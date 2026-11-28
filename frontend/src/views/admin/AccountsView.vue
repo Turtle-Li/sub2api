@@ -555,7 +555,7 @@
       @close="showAssignToPool = false"
       @assigned="handleAssignedToPool"
     />
-    <CreateAccountModal v-if="loadedModals.create" :show="showCreate" :proxies="proxies" :groups="groups" @close="showCreate = false" @created="reload" />
+    <CreateAccountModal v-if="loadedModals.create" :show="showCreate" :proxies="proxies" :groups="groups" @close="showCreate = false" @created="handleAccountsCreated" />
     <EditAccountModal
       v-if="loadedModals.edit"
       :show="showEdit"
@@ -720,24 +720,29 @@ const router = useRouter()
 const authStore = useAuthStore()
 
 const proxies = ref<AccountProxy[]>([])
-let proxiesLoaded = false
+// Do not count proxies at page mount. The pickers refresh on every open and
+// after batch creation; an older successful response cannot replace a newer one.
+let proxiesLoadSeq = 0
+let proxiesAppliedSeq = 0
+const loadProxies = async (): Promise<void> => {
+  const seq = ++proxiesLoadSeq
+  try {
+    const list = await adminAPI.proxies.getAllWithCount()
+    if (seq > proxiesAppliedSeq) {
+      proxiesAppliedSeq = seq
+      proxies.value = list
+    }
+  } catch (error: unknown) {
+    console.error('Failed to load proxies:', error)
+  }
+}
 let proxiesInFlight: Promise<void> | null = null
 const ensureProxiesLoaded = async () => {
-  if (proxiesLoaded) return
+  if (proxiesAppliedSeq > 0) return
   if (proxiesInFlight) return proxiesInFlight
-  if (!adminAPI.proxies?.getAll) return
-  proxiesInFlight = Promise.resolve()
-    .then(() => adminAPI.proxies.getAll())
-    .then((list) => {
-      proxies.value = list
-      proxiesLoaded = true
-    })
-    .catch((error) => {
-      console.error('Failed to load proxies:', error)
-    })
-    .finally(() => {
-      proxiesInFlight = null
-    })
+  proxiesInFlight = loadProxies().finally(() => {
+    proxiesInFlight = null
+  })
   return proxiesInFlight
 }
 const groups = ref<AdminGroup[]>([])
@@ -825,6 +830,17 @@ const showTest = ref(false)
 const showStats = ref(false)
 const showErrorPassthrough = ref(false)
 const showTLSFingerprintProfiles = ref(false)
+
+watch([showCreate, showEdit, showBulkEdit], (open: boolean[], wasOpen: boolean[] | undefined) => {
+  if (open.some((isOpen: boolean, i: number) => isOpen && !wasOpen?.[i])) void loadProxies()
+})
+// Batch creation can partially succeed and keep the dialog open for the
+// remaining items, so refresh counts on every successful creation too.
+const handleAccountsCreated = (): void => {
+  void reload()
+  void loadProxies()
+}
+
 const edAcc = ref<Account | null>(null)
 const tempUnschedAcc = ref<Account | null>(null)
 const deletingAcc = ref<Account | null>(null)
@@ -1992,7 +2008,6 @@ const handleLiveRefreshPageUsage = () => {
 }
 
 const openCreateModal = async () => {
-  void ensureProxiesLoaded()
   void ensureGroupCountsLoaded()
   await ensureModalReady('create')
   showCreate.value = true
@@ -2359,7 +2374,6 @@ const loadAccountDetails = async (account: Pick<AccountListItem, 'id'>): Promise
 }
 
 const handleEdit = async (a: AccountListItem) => {
-  void ensureProxiesLoaded()
   void ensureGroupCountsLoaded()
   const account = await loadAccountDetails(a)
   if (!account) return
@@ -2624,7 +2638,6 @@ const collectSelectionMetadata = (rows: Account[]) => {
 }
 
 const openBulkEditSelected = async () => {
-  void ensureProxiesLoaded()
   void ensureGroupCountsLoaded()
   await ensureModalReady('bulkEdit')
   bulkEditTarget.value = {
@@ -2637,7 +2650,6 @@ const openBulkEditSelected = async () => {
 }
 
 const openBulkEditFiltered = async () => {
-  void ensureProxiesLoaded()
   void ensureGroupCountsLoaded()
   const filters = buildBulkEditFilterSnapshot()
   const [preview] = await Promise.all([
