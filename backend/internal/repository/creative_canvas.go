@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -21,7 +22,7 @@ func NewCreativeCanvasRepository(db *sql.DB) service.CreativeCanvasStore {
 const boardFields = `id::text,title,revision,updated_at`
 
 func (r *creativeCanvasRepository) List(ctx context.Context, u int64) ([]service.CanvasSummary, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT `+boardFields+` FROM creative_canvases WHERE user_id=$1 ORDER BY updated_at DESC,id`, u)
+	rows, err := r.db.QueryContext(ctx, `SELECT `+boardFields+`,document FROM creative_canvases WHERE user_id=$1 ORDER BY updated_at DESC,id`, u)
 	if err != nil {
 		return nil, err
 	}
@@ -29,9 +30,15 @@ func (r *creativeCanvasRepository) List(ctx context.Context, u int64) ([]service
 	items := []service.CanvasSummary{}
 	for rows.Next() {
 		var b service.CanvasSummary
-		if err = rows.Scan(&b.ID, &b.Title, &b.Revision, &b.UpdatedAt); err != nil {
+		var raw []byte
+		if err = rows.Scan(&b.ID, &b.Title, &b.Revision, &b.UpdatedAt, &raw); err != nil {
 			return nil, err
 		}
+		var doc service.CanvasDocument
+		if err = json.Unmarshal(raw, &doc); err != nil {
+			return nil, fmt.Errorf("decode canvas summary document: %w", err)
+		}
+		b.SetDocumentSummary(doc)
 		items = append(items, b)
 	}
 	return items, rows.Err()
@@ -39,8 +46,26 @@ func (r *creativeCanvasRepository) List(ctx context.Context, u int64) ([]service
 func emptyBoard() service.CreativeCanvas {
 	return service.CreativeCanvas{Document: service.CanvasDocument{Viewport: service.CanvasViewport{Zoom: 1}, Nodes: []service.CanvasNode{}, Edges: []service.CanvasEdge{}}, Assets: map[string]service.CanvasAsset{}, Attempts: []service.CanvasAttempt{}}
 }
-func (r *creativeCanvasRepository) Create(ctx context.Context, u int64, title string) (service.CreativeCanvas, error) {
+func (r *creativeCanvasRepository) Create(ctx context.Context, u int64, q service.CanvasCreate) (service.CreativeCanvas, error) {
+	if _, err := q.ValidatedLineage(); err != nil {
+		return service.CreativeCanvas{}, err
+	}
+	return r.create(ctx, u, q, "")
+}
+
+func (r *creativeCanvasRepository) Duplicate(ctx context.Context, u int64, sourceID, title string) (service.CreativeCanvas, error) {
+	if !service.CanvasID(sourceID) {
+		return service.CreativeCanvas{}, service.ErrCanvasNotFound
+	}
+	return r.create(ctx, u, service.CanvasCreate{Title: title}, sourceID)
+}
+
+func (r *creativeCanvasRepository) create(ctx context.Context, u int64, q service.CanvasCreate, sourceID string) (service.CreativeCanvas, error) {
 	b := emptyBoard()
+	title := q.Title
+	if q.Document != nil {
+		b.Document = *q.Document
+	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return b, err
@@ -50,6 +75,17 @@ func (r *creativeCanvasRepository) Create(ctx context.Context, u int64, title st
 	// Serialize the per-owner cap, including two different tabs creating their first board at once.
 	if err = tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, u).Scan(&user); err != nil {
 		return b, err
+	}
+	if sourceID != "" {
+		source, err := canvasRead(ctx, tx, u, sourceID, false)
+		if err != nil {
+			return b, err
+		}
+		title, err = service.CanvasDuplicateTitle(source.Title, title)
+		if err != nil {
+			return b, err
+		}
+		b.Document = source.Document.Duplicate()
 	}
 	var count int
 	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM creative_canvases WHERE user_id=$1`, u).Scan(&count); err != nil {
@@ -66,6 +102,7 @@ func (r *creativeCanvasRepository) Create(ctx context.Context, u int64, title st
 	if err != nil {
 		return b, err
 	}
+	b.SetDocumentSummary(b.Document)
 	return b, tx.Commit()
 }
 func canvasRead(ctx context.Context, tx *sql.Tx, u int64, id string, lock bool) (service.CreativeCanvas, error) {
@@ -85,6 +122,7 @@ func canvasRead(ctx context.Context, tx *sql.Tx, u int64, id string, lock bool) 
 	if err = json.Unmarshal(doc, &b.Document); err != nil {
 		return b, err
 	}
+	b.SetDocumentSummary(b.Document)
 	return b, nil
 }
 func (r *creativeCanvasRepository) Get(ctx context.Context, u int64, id string) (service.CreativeCanvas, error) {
@@ -121,26 +159,37 @@ func (r *creativeCanvasRepository) Get(ctx context.Context, u int64, id string) 
 	return b, tx.Commit()
 }
 
-// Old bindings stored {route,batchId,itemId,index} or JSON null. Keep those identities byte-compatible;
-// a video binding is identified by its immutable studio job ID, not the URL or extracted bytes.
-func canvasInputSnapshot(in service.CanvasInput) ([]byte, error) {
+type canvasBindingSnapshot struct {
+	service.CanvasDraftInput
+	Edges []service.CanvasEdge `json:"edges,omitempty"`
+}
+
+// Keep legacy image, video and text identities unchanged. Role-bearing bindings also persist
+// edge identities, so deleting and later restoring a draft cannot substitute an equivalent edge.
+func canvasInputSnapshot(in service.CanvasDraftInput, edges []service.CanvasEdge) ([]byte, error) {
+	if slices.ContainsFunc(edges, func(e service.CanvasEdge) bool { return e.Role != "" }) {
+		return json.Marshal(canvasBindingSnapshot{CanvasDraftInput: in, Edges: edges})
+	}
 	if in.VideoID != "" {
-		return json.Marshal(in)
+		return json.Marshal(in.CanvasInput)
 	}
 	return json.Marshal(in.Image)
 }
 
-func decodeCanvasInputSnapshot(data []byte) (service.CanvasInput, error) {
+func decodeCanvasInputSnapshot(data []byte) (canvasBindingSnapshot, error) {
 	var v struct {
 		*service.CanvasImage
-		VideoID string `json:"video_id"`
+		canvasBindingSnapshot
 	}
 	if len(data) > 0 {
 		if err := json.Unmarshal(data, &v); err != nil {
-			return service.CanvasInput{}, err
+			return canvasBindingSnapshot{}, err
 		}
 	}
-	return service.CanvasInput{Image: v.CanvasImage, VideoID: v.VideoID}, nil
+	if v.CanvasImage != nil {
+		v.Image = v.CanvasImage
+	}
+	return v.canvasBindingSnapshot, nil
 }
 
 func (r *creativeCanvasRepository) Save(ctx context.Context, u int64, id string, update service.CanvasUpdate) error {
@@ -160,11 +209,12 @@ func (r *creativeCanvasRepository) Save(ctx context.Context, u int64, id string,
 	if err != nil {
 		return err
 	}
-	lineage, err := update.Document.Lineage()
+	lineage, err := update.Document.ValidatedLineage()
 	if err != nil {
 		return err
 	}
-	if err := service.CheckCanvasGraphVersion(update.GraphVersion, len(oldLineage.Continuation) > 0 || len(lineage.Continuation) > 0); err != nil {
+	required := max(b.Document.RequiredGraphVersion(), update.Document.RequiredGraphVersion())
+	if err := service.CheckCanvasGraphVersion(update.GraphVersion, required); err != nil {
 		return err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT request_id::text,node_id::text,source_image FROM creative_canvas_attempts WHERE user_id=$1 AND canvas_id=$2`, u, id)
@@ -173,7 +223,7 @@ func (r *creativeCanvasRepository) Save(ctx context.Context, u int64, id string,
 	}
 	defer rows.Close()
 	bound := map[string]string{}
-	sources := map[string]service.CanvasInput{}
+	sources := map[string][]canvasBindingSnapshot{}
 	for rows.Next() {
 		var a, n string
 		var data []byte
@@ -185,25 +235,34 @@ func (r *creativeCanvasRepository) Save(ctx context.Context, u int64, id string,
 			return err
 		}
 		bound[a] = n
-		sources[n] = source
+		sources[n] = append(sources[n], source)
 	}
 	if err = rows.Err(); err != nil {
 		return err
 	}
-	for _, edge := range lineage.Parent {
-		if edge.TakeID != "" && bound[edge.TakeID] != edge.Source {
-			return service.ErrCanvasInvalid
+	for _, incoming := range lineage.Incoming {
+		for _, edge := range incoming {
+			if edge.TakeID != "" && bound[edge.TakeID] != edge.Source {
+				return service.ErrCanvasInvalid
+			}
 		}
 	}
 	for _, n := range update.Document.Nodes {
 		if n.PinnedID != "" && bound[n.PinnedID] != n.ID {
 			return service.ErrCanvasInvalid
 		}
-		if original, ok := sources[n.ID]; ok {
-			if n.Kind != "video-draft" {
-				return service.ErrCanvasInvalid
-			}
-			if next := lineage.Input[n.ID]; (next.Image != nil || next.VideoID != "") && !original.Equal(next) {
+		originals := sources[n.ID]
+		if len(originals) == 0 {
+			continue
+		}
+		input, edges := lineage.DraftInput(n.ID), lineage.Incoming[n.ID]
+		if _, existed := oldLineage.Input[n.ID]; existed &&
+			(!slices.Equal(oldLineage.Incoming[n.ID], edges) || !canvasRetainsUpstream(n.ID, oldLineage, lineage)) {
+			return service.ErrCanvasInvalid
+		}
+		for _, original := range originals {
+			if n.Kind != "video-draft" || !original.Equal(input) ||
+				(len(original.Edges) > 0 && !slices.Equal(original.Edges, edges)) {
 				return service.ErrCanvasInvalid
 			}
 		}
@@ -218,6 +277,28 @@ func (r *creativeCanvasRepository) Save(ctx context.Context, u int64, id string,
 	}
 	return tx.Commit()
 }
+
+// A bound draft depends on each direct source, and on the primary ancestors of unpinned inputs.
+// Compare node identities even when a replacement resolves to the same media (or to text).
+func canvasRetainsUpstream(draft string, old, next service.CanvasLineage) bool {
+	for _, edge := range old.Incoming[draft] {
+		for {
+			if _, exists := next.Input[edge.Source]; !exists {
+				return false
+			}
+			if edge.TakeID != "" {
+				break
+			}
+			parent, inherits := old.Parent[edge.Source]
+			if !inherits {
+				break
+			}
+			edge = parent
+		}
+	}
+	return true
+}
+
 func (r *creativeCanvasRepository) Remove(ctx context.Context, u int64, id string, rev int64) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -237,7 +318,7 @@ func (r *creativeCanvasRepository) Remove(ctx context.Context, u int64, id strin
 	}
 	return tx.Commit()
 }
-func (r *creativeCanvasRepository) Bind(ctx context.Context, u int64, id, node, request string, revision int64) error {
+func (r *creativeCanvasRepository) Bind(ctx context.Context, u int64, id, node, request string, revision int64, graphVersion int) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -257,7 +338,10 @@ func (r *creativeCanvasRepository) Bind(ctx context.Context, u int64, id, node, 
 	if err != nil {
 		return err
 	}
-	source, err := canvasInputSnapshot(lineage.Input[node])
+	if err := service.CheckCanvasGraphVersion(graphVersion, lineage.RequiredGraphVersionForDraft(node)); err != nil {
+		return err
+	}
+	source, err := canvasInputSnapshot(lineage.DraftInput(node), lineage.Incoming[node])
 	if err != nil {
 		return err
 	}

@@ -72,7 +72,7 @@
             <b>状态：</b>{{ statusText(item.activeTake) }}
           </div>
           <div v-if="item.activeTake?.job?.model && !item.activeTake.unavailable" class="cc-kv">
-            <b>模型：</b>{{ item.activeTake.job.model }}
+            <b>模型：</b>{{ videoModelDisplayName(item.activeTake.job.model) }}
           </div>
 
           <div v-if="item.takes.length > 1" class="cc-takes-strip">
@@ -118,7 +118,7 @@
 
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import type { VideoJob } from '@/features/video-studio/api'
+import { videoModelDisplayName, type VideoJob } from '@/features/video-studio/api'
 import VideoPoster from '@/features/video-studio/VideoPoster.vue'
 import type { VideoPosterCache } from '@/features/video-studio/posterCache'
 import { formatVideoDuration, measuredDurationMs, type WorkspaceDurationStore } from '@/features/video-studio/mediaDuration'

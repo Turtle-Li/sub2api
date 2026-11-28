@@ -204,6 +204,62 @@ func TestCreativeCanvasJWTPostgresJourney(t *testing.T) {
 	require.Equal(t, 1, count)
 }
 
+func TestCreativeCanvasV3TemplateAndDuplicatePostgres(t *testing.T) {
+	ctx := t.Context()
+	owner := mustCreateUser(t, testEntClient(t), &service.User{Balance: 5})
+	store := NewCreativeCanvasRepository(integrationDB)
+	const version = service.CanvasExtensionVersion
+	source, draft, group := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	doc := service.CanvasDocument{
+		Viewport: service.CanvasViewport{Zoom: 1},
+		Nodes: []service.CanvasNode{
+			{ID: source, Kind: "video-draft", Title: "Opening"},
+			{ID: draft, Kind: "video-draft", Title: "Next shot"},
+			{ID: group, Kind: service.CanvasNodeKindGroup, Width: 800, Height: 400, Color: "teal"},
+		},
+		Edges: []service.CanvasEdge{{Source: source, Target: draft, Role: service.CanvasEdgeRoleFirstFrame}},
+	}
+	create := service.CanvasCreate{Title: "Storyboard", GraphVersion: version - 1, Document: &doc}
+	_, err := store.Create(ctx, owner.ID, create)
+	require.ErrorIs(t, err, service.ErrCanvasConflict)
+	boards, err := store.List(ctx, owner.ID)
+	require.NoError(t, err)
+	require.Empty(t, boards, "invalid template must not leave an empty board")
+	create.GraphVersion = version
+	b, err := store.Create(ctx, owner.ID, create)
+	require.NoError(t, err)
+	persisted, err := store.Get(ctx, owner.ID, b.ID)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, persisted.Revision)
+	require.Equal(t, doc, persisted.Document)
+	require.Equal(t, []service.CanvasPreviewEdge{{Source: 0, Target: 1}}, persisted.PreviewEdges)
+	receipt := uuid.NewString()
+	require.ErrorIs(t, store.Bind(ctx, owner.ID, b.ID, draft, receipt, b.Revision, version-1), service.ErrCanvasConflict)
+	require.NoError(t, store.Bind(ctx, owner.ID, b.ID, draft, receipt, b.Revision, version))
+	trimmed := doc
+	trimmed.Nodes, trimmed.Edges = doc.Nodes[1:], []service.CanvasEdge{}
+	write := service.CanvasUpdate{Title: b.Title, Revision: b.Revision, GraphVersion: version, Document: trimmed}
+	require.ErrorIs(t, store.Save(ctx, owner.ID, b.ID, write), service.ErrCanvasInvalid)
+	write.Document, write.GraphVersion = doc, version-1
+	require.ErrorIs(t, store.Save(ctx, owner.ID, b.ID, write), service.ErrCanvasConflict)
+	copyBoard, err := store.Duplicate(ctx, owner.ID, b.ID, "Second cut")
+	require.NoError(t, err)
+	copyBoard, err = store.Get(ctx, owner.ID, copyBoard.ID)
+	require.NoError(t, err)
+	require.Empty(t, copyBoard.Attempts)
+	require.Len(t, copyBoard.Document.Nodes, len(doc.Nodes))
+	for i, n := range copyBoard.Document.Nodes {
+		require.NotEqual(t, doc.Nodes[i].ID, n.ID)
+	}
+	require.Equal(t, []service.CanvasEdge{{Source: copyBoard.Document.Nodes[0].ID, Target: copyBoard.Document.Nodes[1].ID, Role: service.CanvasEdgeRoleFirstFrame}}, copyBoard.Document.Edges)
+	persisted, err = store.Get(ctx, owner.ID, b.ID)
+	require.NoError(t, err)
+	require.Equal(t, b.Revision, persisted.Revision)
+	require.Equal(t, doc, persisted.Document)
+	require.Len(t, persisted.Attempts, 1)
+	require.Equal(t, receipt, persisted.Attempts[0].RequestID)
+}
+
 func canvasWalletTestRouter(t *testing.T) (*gin.Engine, *service.User, *service.Group, service.CreativeCanvasStore, service.VideoStudioStore) {
 	t.Helper()
 	ctx := t.Context()
@@ -236,14 +292,14 @@ func canvasWalletTestRouter(t *testing.T) (*gin.Engine, *service.User, *service.
 func TestCreativeCanvasSimultaneousReceiptsStayOnTheirBranches(t *testing.T) {
 	ctx := t.Context()
 	route, u, group, store, jobs := canvasWalletTestRouter(t)
-	b, e := store.Create(ctx, u.ID, "镜头比对")
+	b, e := store.Create(ctx, u.ID, service.CanvasCreate{Title: "镜头比对"})
 	require.NoError(t, e)
 	a, z := uuid.NewString(), uuid.NewString()
 	b.Document.Nodes = []service.CanvasNode{{ID: a, Kind: "video-draft"}, {ID: z, Kind: "video-draft"}}
 	require.NoError(t, store.Save(ctx, u.ID, b.ID, service.CanvasUpdate{Title: b.Title, Revision: 1, Document: b.Document}))
 	s1, s2, s3 := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	for _, p := range [][2]string{{a, s1}, {a, s2}, {z, s3}} {
-		require.NoError(t, store.Bind(ctx, u.ID, b.ID, p[0], p[1], 2))
+		require.NoError(t, store.Bind(ctx, u.ID, b.ID, p[0], p[1], 2, 0))
 	}
 	read := func() service.CreativeCanvas {
 		w := httptest.NewRecorder()
@@ -284,8 +340,8 @@ func TestCreativeCanvasSimultaneousReceiptsStayOnTheirBranches(t *testing.T) {
 	require.True(t, again.Assets[b.Document.Nodes[2].ID].Available)
 	require.Len(t, again.Attempts, 3)
 	// A recorded association is not permission to submit from an out-of-date tab.
-	require.ErrorIs(t, store.Bind(ctx, u.ID, b.ID, a, s1, 2), service.ErrCanvasConflict)
-	require.NoError(t, store.Bind(ctx, u.ID, b.ID, a, s1, again.Revision))
+	require.ErrorIs(t, store.Bind(ctx, u.ID, b.ID, a, s1, 2, 0), service.ErrCanvasConflict)
+	require.NoError(t, store.Bind(ctx, u.ID, b.ID, a, s1, again.Revision, 0))
 	require.NoError(t, store.Remove(ctx, u.ID, b.ID, 3))
 	_, err := jobs.FindVideoStudioJob(ctx, u.ID, s3)
 	require.NoError(t, err)
@@ -295,7 +351,7 @@ func TestCreativeCanvasSimultaneousReceiptsStayOnTheirBranches(t *testing.T) {
 func TestCreativeCanvasContinuationAuthorityAndLegacyEditor(t *testing.T) {
 	ctx := t.Context()
 	route, u, group, store, jobs := canvasWalletTestRouter(t)
-	board, err := store.Create(ctx, u.ID, "多镜分支")
+	board, err := store.Create(ctx, u.ID, service.CanvasCreate{Title: "多镜分支"})
 	require.NoError(t, err)
 	a, b, c, clip, loose := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 	v1, v2, other := uuid.NewString(), uuid.NewString(), uuid.NewString()
@@ -363,6 +419,15 @@ func TestCreativeCanvasContinuationAuthorityAndLegacyEditor(t *testing.T) {
 	require.Equal(t, 409, bind(c, request, 2, 2).Code)
 	require.Equal(t, 200, bind(c, request, 3, 2).Code)
 	require.Equal(t, 200, bind(c, request, 3, 2).Code)
+	t.Run("bound grandchild cannot lose its first media edge", func(t *testing.T) {
+		withoutMedia := doc
+		withoutMedia.Edges = doc.Edges[1:]
+		require.Equal(t, 400, save(withoutMedia, 3, 2).Code)
+		unchanged := read()
+		require.EqualValues(t, 3, unchanged.Revision)
+		require.Equal(t, v1, unchanged.Inputs[c].VideoID)
+		require.True(t, unchanged.Inputs[c].Available)
+	})
 	doc.Nodes[0].PinnedID = v2
 	require.Equal(t, 200, save(doc, 3, 2).Code)
 	require.Equal(t, v1, read().Inputs[c].VideoID, "changing the parent preview must not switch descendant media")

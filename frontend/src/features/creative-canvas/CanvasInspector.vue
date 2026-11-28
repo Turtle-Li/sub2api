@@ -62,6 +62,14 @@
           + 新建视频草稿
         </button>
         <button
+          v-if="imageAvailable"
+          type="button"
+          class="cc-btn is-sm"
+          @click="emit('previewImage', node.id)"
+        >
+          查看大图
+        </button>
+        <button
           v-if="branchCount > 0"
           type="button"
           class="cc-btn is-sm"
@@ -79,6 +87,46 @@
       <div v-if="inputUnavailable" class="cc-hint-box is-warn" role="alert">
         <b>来源不可用：</b>关联原图或固定成片已过期或失去访问权限，不会降级为无图付费提交。
       </div>
+      <div v-if="hasUnsupportedMultiRole" class="cc-hint-box is-warn" role="alert">
+        <b>暂不支持多输入直接提交：</b>
+        {{
+          isBound
+            ? '当前视频工作台仅自动带入单一主来源，且该分镜已有提交记录不可直接断开输入连线。请先点击下方「复制节点」创建新草稿并重新连线，或直接在视频工作台手动上传素材。'
+            : '当前视频工作台仅自动带入单一主来源。请先断开尾帧/参考图连线，或直接在视频工作台手动上传尾帧与参考素材。'
+        }}
+      </div>
+      <div v-if="incomingMediaEdges.length" class="cc-incoming-edges-box">
+        <div class="cc-kv"><b>输入连线（{{ incomingMediaEdges.length }}）</b></div>
+        <div class="cc-incoming-edge-list">
+          <div
+            v-for="item in incomingMediaEdges"
+            :key="`${item.edge.source}->${item.edge.target}`"
+            class="cc-incoming-edge-row"
+          >
+            <button
+              type="button"
+              class="cc-upstream-chip"
+              :title="`定位到来源：${item.sourceNode.title || fallbackTitle(item.sourceNode.kind)}`"
+              @click="emit('locateNode', item.sourceNode.id)"
+            >
+              {{ item.sourceNode.title || fallbackTitle(item.sourceNode.kind) }}
+            </button>
+            <span class="cc-pill" :class="item.role === 'first_frame' ? 'is-img' : 'is-warn'">
+              {{ roleDisplayLabel(item.role) }}
+            </span>
+            <button
+              type="button"
+              class="cc-btn is-sm is-danger"
+              :disabled="isBound"
+              :title="isBound ? '该分镜已有提交记录，不可断开输入连线' : '断开此输入连线'"
+              @click="emit('removeEdge', item.edge.source, item.edge.target)"
+            >
+              断开
+            </button>
+          </div>
+        </div>
+      </div>
+
       <label class="cc-kv" style="display: grid; gap: 4px">
         <b>运镜与画面描述</b>
         <textarea
@@ -189,6 +237,22 @@
     </template>
 
     <template v-else-if="node.kind === 'note'">
+      <div class="cc-kv" style="display: grid; gap: 6px">
+        <b>便签配色</b>
+        <div class="cc-swatch-row" role="group" aria-label="便签配色">
+          <button
+            v-for="swatch in SWATCHES"
+            :key="swatch"
+            type="button"
+            class="cc-swatch-dot is-lg"
+            :class="[`is-${swatch}`, { 'is-active': node.color === swatch }]"
+            :aria-label="`设为${SWATCH_LABELS[swatch]}色`"
+            :title="SWATCH_LABELS[swatch]"
+            @click="emit('updateStyle', node.id, { color: node.color === swatch ? '' : swatch }, true)"
+          />
+        </div>
+      </div>
+
       <label class="cc-kv" style="display: grid; gap: 4px">
         <b>便签内容</b>
         <textarea
@@ -202,7 +266,39 @@
       </label>
     </template>
 
+    <template v-else-if="node.kind === 'group'">
+      <div class="cc-kv" style="display: grid; gap: 6px">
+        <b>区域配色</b>
+        <div class="cc-swatch-row" role="group" aria-label="区域配色">
+          <button
+            v-for="swatch in SWATCHES"
+            :key="swatch"
+            type="button"
+            class="cc-swatch-dot is-lg"
+            :class="[`is-${swatch}`, { 'is-active': (node.color || 'teal') === swatch }]"
+            :aria-label="`设为${SWATCH_LABELS[swatch]}色`"
+            :title="SWATCH_LABELS[swatch]"
+            @click="emit('updateStyle', node.id, { color: swatch }, true)"
+          />
+        </div>
+      </div>
+      <div class="cc-kv">
+        <b>区域尺寸：</b>{{ Math.round(node.width ?? 520) }} × {{ Math.round(node.height ?? 360) }} px（可拖拽右下角调整）
+      </div>
+      <div class="cc-hint-box">
+        区域标注仅作背景划分与视觉归类，拖动标题只会移动色块本身，不会自动带动内部卡片；如需整体移动请先框选多张卡片。
+      </div>
+    </template>
+
     <div class="cc-node-foot" style="padding-top: 6px; border-top: 1px solid var(--cc-line)">
+      <button
+        type="button"
+        class="cc-btn is-sm"
+        title="在旁边复制一份此节点 (⌘D)"
+        @click="emit('duplicateNode', node.id)"
+      >
+        复制节点
+      </button>
       <button
         type="button"
         class="cc-btn is-danger is-sm"
@@ -223,13 +319,33 @@
 import { computed } from 'vue'
 import type { VideoJob } from '@/features/video-studio/api'
 import { formatVideoDuration, measuredDurationMs, type WorkspaceDurationStore } from '@/features/video-studio/mediaDuration'
-import type { CanvasAssetStatus, CanvasNodeDoc, CanvasNodeKind, CanvasResolvedInput, CanvasTake } from './types'
+import type { IncomingMediaEdge } from './document'
+import type {
+  CanvasAssetStatus,
+  CanvasEdgeRole,
+  CanvasNodeColor,
+  CanvasNodeDoc,
+  CanvasNodeKind,
+  CanvasResolvedInput,
+  CanvasTake,
+} from './types'
+
+const SWATCHES: readonly CanvasNodeColor[] = ['slate', 'teal', 'blue', 'violet', 'amber', 'rose']
+const SWATCH_LABELS: Readonly<Record<CanvasNodeColor, string>> = {
+  slate: '石板灰',
+  teal: '青玉',
+  blue: '海蓝',
+  violet: '紫罗兰',
+  amber: '琥珀',
+  rose: '玫瑰',
+}
 
 const props = withDefaults(defineProps<{
   node: CanvasNodeDoc | null
   asset?: CanvasAssetStatus
   resolvedInput?: CanvasResolvedInput
   sourceNode: CanvasNodeDoc | null
+  incomingMediaEdges?: readonly IncomingMediaEdge[]
   upstreamChain?: readonly CanvasNodeDoc[]
   provenanceDetail?: string
   compareParentId?: string | null
@@ -237,6 +353,7 @@ const props = withDefaults(defineProps<{
   takes: readonly CanvasTake[]
   durations: WorkspaceDurationStore
 }>(), {
+  incomingMediaEdges: () => [],
   upstreamChain: () => [],
   provenanceDetail: '无（纯文字草稿）',
   compareParentId: null,
@@ -247,20 +364,36 @@ const emit = defineEmits<{
   locateNode: [nodeId: string]
   updateTitle: [nodeId: string, title: string]
   updatePrompt: [nodeId: string, prompt: string]
+  updateStyle: [nodeId: string, patch: { color?: CanvasNodeColor | ''; width?: number; height?: number }, shouldCommit: boolean]
   commitEdit: []
   createDraft: [sourceNodeId: string]
   compare: [parentNodeId: string]
   openInVideoStudio: [draftNodeId: string]
   pinTake: [draftNodeId: string, requestId: string]
   previewJob: [job: VideoJob, trigger: HTMLElement, nodeId?: string]
+  previewImage: [nodeId: string]
+  duplicateNode: [nodeId: string]
+  removeEdge: [sourceId: string, targetId: string]
   removeNode: [nodeId: string]
 }>()
+
+const isBound = computed(() => props.takes.length > 0)
+const hasUnsupportedMultiRole = computed(() =>
+  props.incomingMediaEdges.some(item => item.role === 'last_frame' || item.role === 'reference'),
+)
+
+function roleDisplayLabel(role: CanvasEdgeRole): string {
+  if (role === 'last_frame') return '尾帧'
+  if (role === 'reference') return '参考图'
+  return '主来源'
+}
 
 const kindLabel = computed(() => {
   const kind = props.node?.kind
   if (kind === 'image') return '图片原图'
   if (kind === 'video') return '视频作品'
   if (kind === 'video-draft') return '视频分镜草稿'
+  if (kind === 'group') return '区域标注'
   return '灵感便签'
 })
 
@@ -268,6 +401,7 @@ function fallbackTitle(kind: CanvasNodeKind): string {
   if (kind === 'image') return '图片原图'
   if (kind === 'video') return '视频作品'
   if (kind === 'video-draft') return '上游分镜'
+  if (kind === 'group') return '区域标注'
   return '便签'
 }
 

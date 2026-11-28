@@ -21,7 +21,7 @@ function canvasPath(id: string): string {
   return `${base}/${encodeURIComponent(id)}`
 }
 
-export const CANVAS_GRAPH_VERSION = 2
+export const CANVAS_GRAPH_VERSION = 3
 
 function normalizeCanvas(raw: CreativeCanvas): CreativeCanvas {
   return {
@@ -73,11 +73,28 @@ export const creativeCanvasApi = {
     return Array.isArray(data?.items) ? data.items : []
   },
 
-  async create(title: string, signal?: AbortSignal): Promise<CreativeCanvas> {
+  async create(title: string, signal?: AbortSignal, initialDocument?: CanvasDocument): Promise<CreativeCanvas> {
     const cleanTitle = title.trim().slice(0, MAX_BOARD_TITLE_LENGTH) || '未命名画布'
+    const payload = initialDocument
+      ? {
+          title: cleanTitle,
+          graph_version: CANVAS_GRAPH_VERSION,
+          document: sanitizeDocument(initialDocument),
+        }
+      : { title: cleanTitle }
     const { data } = await apiClient.post<CreativeCanvas>(
       base,
-      { title: cleanTitle },
+      payload,
+      sessionConfig(signal),
+    )
+    return normalizeCanvas(data)
+  },
+
+  async duplicate(id: string, title?: string, signal?: AbortSignal): Promise<CreativeCanvas> {
+    const cleanTitle = title ? title.trim().slice(0, MAX_BOARD_TITLE_LENGTH) : ''
+    const { data } = await apiClient.post<CreativeCanvas>(
+      `${canvasPath(id)}/duplicate`,
+      cleanTitle ? { title: cleanTitle } : {},
       sessionConfig(signal),
     )
     return normalizeCanvas(data)

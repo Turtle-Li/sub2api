@@ -1,5 +1,16 @@
 <template>
-  <div ref="stageEl" class="cc-stage-wrap">
+  <div
+    ref="stageEl"
+    class="cc-stage-wrap"
+    :class="{
+      'is-space-panning': spacePanning,
+      'is-inspector-open': inspectorOpen,
+      'has-inspector-trigger': Boolean(selectedNodeId) && !inspectorOpen,
+    }"
+    @dblclick="onStageDblClick"
+  >
+    <div class="cc-stage-grid" :style="gridStyle" aria-hidden="true" />
+
     <VueFlow
       v-model:nodes="flowNodes"
       v-model:edges="flowEdges"
@@ -8,29 +19,56 @@
       :default-viewport="doc.viewport"
       :min-zoom="0.2"
       :max-zoom="2.2"
-      :nodes-draggable="true"
+      :zoom-on-double-click="false"
+      :nodes-draggable="!spacePanning"
       :nodes-connectable="true"
       :elements-selectable="true"
-      :selection-on-drag="boxSelectMode"
-      :pan-on-drag="!boxSelectMode"
+      :selection-on-drag="boxSelectMode && !spacePanning"
+      :pan-on-drag="spacePanning || !boxSelectMode"
+      :snap-to-grid="snapGridEnabled"
+      :snap-grid="[20, 20]"
       selection-key-code="Shift"
       multi-selection-key-code="Shift"
       :delete-key-code="null"
       :is-valid-connection="checkConnection"
       @node-click="onNodeClick"
+      @edge-click="onEdgeClick"
       @pane-click="onPaneClick"
+      @pane-context-menu="onPaneContextMenu"
+      @node-context-menu="onNodeContextMenu"
       @node-drag-stop="onNodeDragStop"
       @connect="onConnect"
       @connect-end="onConnectEnd"
       @move-end="onMoveEnd"
     >
+      <template #edge-canvas="slotProps">
+        <CanvasEdge
+          :id="slotProps.id"
+          :source="slotProps.source"
+          :target="slotProps.target"
+          :source-x="slotProps.sourceX"
+          :source-y="slotProps.sourceY"
+          :target-x="slotProps.targetX"
+          :target-y="slotProps.targetY"
+          :source-position="slotProps.sourcePosition"
+          :target-position="slotProps.targetPosition"
+          :selected="slotProps.selected"
+          :label="slotProps.label"
+          :data="edgeDataOf(slotProps.data)"
+          :style="edgeStyleOf(slotProps.style)"
+          @remove-edge="(sourceId, targetId) => emit('removeEdge', sourceId, targetId)"
+          @select-edge="edgeId => onSelectEdge(edgeId)"
+        />
+      </template>
+
       <template #node-image="slotProps">
         <ImageCanvasNode
           :node="nodeOf(slotProps.data)"
           :asset="assets[slotProps.id]"
-          :selected="selectedNodeId === slotProps.id"
+          :selected="Boolean(slotProps.selected) || selectedNodeId === slotProps.id"
           :branch-count="branchCountOf(slotProps.id)"
           :thumb-cache="thumbCache"
+          @preview-image="emit('previewImage', $event)"
           @create-draft="emit('createDraft', $event)"
           @compare="emit('compare', $event)"
         />
@@ -58,6 +96,7 @@
           :source-asset="sourceAssetOf(slotProps.id)"
           :resolved-input="inputs[slotProps.id]"
           :provenance-badge="provenanceBadgeOf(slotProps.id)"
+          :extra-input-badge="extraInputBadgeOf(slotProps.id)"
           :compare-parent-id="compareParentOf(slotProps.id)"
           :takes="takesOf(slotProps.id)"
           :active-take="activeTakeOf(slotProps.id)"
@@ -80,13 +119,48 @@
       <template #node-note="slotProps">
         <NoteCanvasNode
           :node="nodeOf(slotProps.data)"
-          :selected="selectedNodeId === slotProps.id"
+          :selected="Boolean(slotProps.selected) || selectedNodeId === slotProps.id"
+          :zoom="viewport.zoom || 1"
           @update-title="(id, title) => emit('updateTitle', id, title)"
           @update-prompt="(id, prompt) => emit('updatePrompt', id, prompt)"
+          @update-style="(id, patch, commit) => emit('updateStyle', id, patch, commit)"
+          @commit-edit="emit('commitEdit')"
+        />
+      </template>
+
+      <template #node-group="slotProps">
+        <GroupCanvasNode
+          :node="nodeOf(slotProps.data)"
+          :selected="Boolean(slotProps.selected) || selectedNodeId === slotProps.id"
+          :zoom="viewport.zoom || 1"
+          @update-title="(id, title) => emit('updateTitle', id, title)"
+          @update-style="(id, patch, commit) => emit('updateStyle', id, patch, commit)"
           @commit-edit="emit('commitEdit')"
         />
       </template>
     </VueFlow>
+
+    <div
+      v-if="selectedNodeIds.length >= 2"
+      class="cc-multi-bar"
+      role="toolbar"
+      aria-label="多选节点对齐与批量操作"
+    >
+      <span class="cc-multi-bar-count">已选 {{ selectedNodeIds.length }} 项</span>
+      <span class="cc-multi-bar-sep" aria-hidden="true" />
+      <button type="button" class="cc-btn is-sm" title="左对齐" @click="onAlign('left')">左对齐</button>
+      <button type="button" class="cc-btn is-sm" title="水平居中" @click="onAlign('center-x')">水平居中</button>
+      <button type="button" class="cc-btn is-sm" title="顶对齐" @click="onAlign('top')">顶对齐</button>
+      <button type="button" class="cc-btn is-sm" title="垂直居中" @click="onAlign('center-y')">垂直居中</button>
+      <template v-if="selectedNodeIds.length >= 3">
+        <span class="cc-multi-bar-sep" aria-hidden="true" />
+        <button type="button" class="cc-btn is-sm" title="横向等距分布" @click="onAlign('distribute-x')">横向等距</button>
+        <button type="button" class="cc-btn is-sm" title="纵向等距分布" @click="onAlign('distribute-y')">纵向等距</button>
+      </template>
+      <span class="cc-multi-bar-sep" aria-hidden="true" />
+      <button type="button" class="cc-btn is-sm" title="复制所选节点" @click="emit('duplicateNodes', [...selectedNodeIds])">复制</button>
+      <button type="button" class="cc-btn is-sm is-danger" title="删除所选节点" @click="emit('removeNodes', [...selectedNodeIds])">删除</button>
+    </div>
 
     <div class="cc-zoom-bar" role="toolbar" aria-label="画布视图与框选控制">
       <button type="button" class="cc-btn is-sm" aria-label="缩小" @click="onZoomOut">−</button>
@@ -95,26 +169,130 @@
       <button type="button" class="cc-btn is-sm" title="适配全部节点" @click="onFitView">全览</button>
       <button
         type="button"
-        class="cc-btn is-sm"
+        class="cc-btn is-sm cc-zoom-tool-ext"
         :class="{ 'is-active': boxSelectMode }"
         :aria-pressed="boxSelectMode"
-        title="切换拖拽框选节点（也可按住 Shift 拖拽框选）"
+        title="切换拖拽框选节点（也可按住 Shift 拖拽框选，按住 Space 临时抓手拖动）"
         @click="boxSelectMode = !boxSelectMode"
       >
         框选
       </button>
       <button
+        type="button"
+        class="cc-btn is-sm cc-zoom-tool-ext"
+        :class="{ 'is-active': snapGridEnabled }"
+        :aria-pressed="snapGridEnabled"
+        title="切换 20px 网格吸附"
+        @click="snapGridEnabled = !snapGridEnabled"
+      >
+        吸附
+      </button>
+      <button
+        type="button"
+        class="cc-btn is-sm cc-desktop-only"
+        :class="{ 'is-active': showMiniMap }"
+        :aria-pressed="showMiniMap"
+        title="显示或隐藏小地图"
+        @click="showMiniMap = !showMiniMap"
+      >
+        小地图
+      </button>
+      <button
         v-if="selectedNodeId"
         type="button"
-        class="cc-btn is-sm"
+        class="cc-btn is-sm cc-zoom-tool-ext"
         title="将视口定位到当前选中节点"
         @click="focusNode(selectedNodeId)"
       >
         定位当前
       </button>
-      <span v-if="multiSelectedCount > 1" class="cc-multi-select-pill" role="status">
-        已选 {{ multiSelectedCount }} 项 · 可批量拖动
-      </span>
+    </div>
+
+    <CanvasMiniMap
+      v-if="showMiniMap && doc.nodes.length > 0"
+      :nodes="doc.nodes"
+      :edges="doc.edges"
+      :viewport="currentViewport"
+      :stage-width="stageSize.width"
+      :stage-height="stageSize.height"
+      :selected-node-id="selectedNodeId"
+      @pan-to="onMiniMapPanTo"
+      @close="showMiniMap = false"
+    />
+
+    <div
+      v-if="contextMenu"
+      ref="contextMenuEl"
+      class="cc-context-menu"
+      role="menu"
+      :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
+      @mousedown.stop
+      @click.stop
+    >
+      <template v-if="contextMenu.kind === 'pane'">
+        <div class="cc-context-menu-title">在此处新建</div>
+        <button type="button" class="cc-context-menu-item" role="menuitem" @click="runMenuAction('addRootDraft')">
+          新建视频分镜
+        </button>
+        <button type="button" class="cc-context-menu-item" role="menuitem" @click="runMenuAction('addNote')">
+          新建文字便签
+        </button>
+        <button type="button" class="cc-context-menu-item" role="menuitem" @click="runMenuAction('addGroup')">
+          新建区域标注
+        </button>
+        <div class="cc-context-menu-sep" role="separator" />
+        <button type="button" class="cc-context-menu-item" role="menuitem" @click="runMenuAction('importImage')">
+          导入图库图片…
+        </button>
+        <button type="button" class="cc-context-menu-item" role="menuitem" @click="runMenuAction('importVideo')">
+          导入视频成片…
+        </button>
+      </template>
+      <template v-else-if="contextMenuNode">
+        <div class="cc-context-menu-title">{{ contextMenuNodeTitle }}</div>
+        <button
+          v-if="contextMenuNode.kind === 'image' || contextMenuNode.kind === 'video' || contextMenuNode.kind === 'video-draft'"
+          type="button"
+          class="cc-context-menu-item"
+          role="menuitem"
+          @click="runMenuAction('createDraft')"
+        >
+          新建下游分镜
+        </button>
+        <button
+          v-if="contextMenuNode.kind === 'video-draft'"
+          type="button"
+          class="cc-context-menu-item"
+          role="menuitem"
+          @click="runMenuAction('openStudio')"
+        >
+          在视频工坊打开
+        </button>
+        <button
+          v-if="contextMenuNode.kind === 'image'"
+          type="button"
+          class="cc-context-menu-item"
+          role="menuitem"
+          @click="runMenuAction('previewImage')"
+        >
+          查看大图
+        </button>
+        <button type="button" class="cc-context-menu-item" role="menuitem" @click="runMenuAction('focusNode')">
+          定位到此节点
+        </button>
+        <button type="button" class="cc-context-menu-item" role="menuitem" @click="runMenuAction('duplicateNodes')">
+          复制{{ contextMenuTargetIds.length > 1 ? `所选 ${contextMenuTargetIds.length} 项` : '节点' }}
+        </button>
+        <div class="cc-context-menu-sep" role="separator" />
+        <button
+          type="button"
+          class="cc-context-menu-item is-danger"
+          role="menuitem"
+          @click="runMenuAction('removeNodes')"
+        >
+          删除{{ contextMenuTargetIds.length > 1 ? `所选 ${contextMenuTargetIds.length} 项` : '节点' }}
+        </button>
+      </template>
     </div>
 
     <slot name="overlay" />
@@ -122,13 +300,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, type CSSProperties } from 'vue'
 import {
   VueFlow,
   setupVueFlow,
   type ConnectEndEvent,
   type Connection,
   type Edge,
+  type EdgeMouseEvent,
   type Node,
   type NodeDragEvent,
   type NodeMouseEvent,
@@ -142,11 +321,15 @@ import {
   DEFAULT_NODE_HEIGHT,
   DEFAULT_NODE_WIDTH,
   findDerivedDraftNodes,
+  findIncomingMediaEdges,
   findParentMediaEdge,
   findSourceImageNode,
   isValidCanvasConnection,
 } from './document'
 import type { CanvasImageThumbCache } from './imageThumbCache'
+import CanvasEdge from './CanvasEdge.vue'
+import CanvasMiniMap from './CanvasMiniMap.vue'
+import GroupCanvasNode from './nodes/GroupCanvasNode.vue'
 import ImageCanvasNode from './nodes/ImageCanvasNode.vue'
 import NoteCanvasNode from './nodes/NoteCanvasNode.vue'
 import VideoCanvasNode from './nodes/VideoCanvasNode.vue'
@@ -160,17 +343,27 @@ import {
   isViewportEqual,
   reconcileFlowEdges,
   reconcileFlowNodes,
+  type FlowEdgeData,
   type FlowNodeData,
 } from './screenModel'
 import type {
   CanvasAssetStatus,
   CanvasAttempt,
   CanvasDocument,
+  CanvasNodeColor,
   CanvasNodeDoc,
   CanvasResolvedInput,
   CanvasTake,
   CanvasViewport,
 } from './types'
+
+interface ContextMenuState {
+  kind: 'pane' | 'node'
+  x: number
+  y: number
+  flowPos: { x: number; y: number }
+  nodeId?: string
+}
 
 const props = withDefaults(defineProps<{
   boardId: string
@@ -179,33 +372,59 @@ const props = withDefaults(defineProps<{
   inputs?: Readonly<Record<string, CanvasResolvedInput>>
   attempts: readonly CanvasAttempt[]
   selectedNodeId: string | null
+  requestedSelection?: readonly string[]
+  selectedEdgeId?: string | null
+  inspectorOpen?: boolean
+  hasOverlayOpen?: boolean
   posterCache: VideoPosterCache
   posterRevision: number
   durations: WorkspaceDurationStore
   thumbCache: CanvasImageThumbCache
 }>(), {
   inputs: () => ({}),
+  requestedSelection: () => [],
+  selectedEdgeId: null,
+  inspectorOpen: false,
+  hasOverlayOpen: false,
 })
 
 const emit = defineEmits<{
   selectNode: [id: string | null]
+  selectEdge: [edgeId: string | null]
+  selectionChange: [nodeIds: string[]]
   moveNodes: [points: { id: string; x: number; y: number }[]]
   connect: [sourceId: string, targetId: string]
+  removeEdge: [sourceId: string, targetId: string]
   newDraftAt: [sourceNodeId: string, at: { x: number; y: number }]
+  addRootDraftAt: [at: { x: number; y: number }]
+  addNoteAt: [at: { x: number; y: number }]
+  addGroupAt: [at: { x: number; y: number }]
+  openImportAt: [tab: 'image' | 'video']
   createDraft: [sourceNodeId: string]
   compare: [parentNodeId: string]
   openInVideoStudio: [draftNodeId: string]
   pinTake: [draftNodeId: string, requestId: string]
   previewJob: [job: VideoJob, trigger: HTMLElement, nodeId?: string]
+  previewImage: [nodeId: string]
   inspectDraft: [draftNodeId: string, trigger: HTMLElement]
   updateTitle: [nodeId: string, title: string]
   updatePrompt: [nodeId: string, prompt: string]
+  updateStyle: [nodeId: string, patch: { color?: CanvasNodeColor | ''; width?: number; height?: number }, shouldCommit: boolean]
+  duplicateNodes: [ids: string[]]
+  alignNodes: [ids: string[], mode: 'left' | 'center-x' | 'top' | 'center-y' | 'distribute-x' | 'distribute-y']
+  removeNodes: [ids: string[]]
   commitEdit: []
   changeViewport: [viewport: CanvasViewport]
 }>()
 
 const stageEl = ref<HTMLElement>()
+const contextMenuEl = ref<HTMLElement>()
 const boxSelectMode = ref(false)
+const snapGridEnabled = ref(false)
+const showMiniMap = ref(false)
+const spacePanning = ref(false)
+const stageSize = ref({ width: 960, height: 600 })
+const contextMenu = ref<ContextMenuState | null>(null)
 const { viewport, setViewport, zoomIn, zoomOut, fitView, screenToFlowPosition } = setupVueFlow()
 let syncingViewport = false
 let suppressNextPaneClickUntil = 0
@@ -215,24 +434,86 @@ const branchIndices = computed(() => buildBranchIndexMap(props.doc))
 const flowNodes = shallowRef<Node<FlowNodeData>[]>([])
 const flowEdges = shallowRef<Edge[]>([])
 const zoomPercent = computed(() => Math.round((viewport.value.zoom || 1) * 100))
-const multiSelectedCount = computed(() => flowNodes.value.filter(n => n.selected).length)
+const currentViewport = computed<CanvasViewport>(() => ({
+  x: viewport.value.x,
+  y: viewport.value.y,
+  zoom: viewport.value.zoom || 1,
+}))
+const gridStyle = computed(() => {
+  const zoom = viewport.value.zoom || 1
+  // Keep drawn grid step aligned to exact powers-of-two multiples of the 20px world snap grid
+  let worldStep = 20
+  while (worldStep * zoom < 12) {
+    worldStep *= 2
+  }
+  const step = Math.round(worldStep * zoom * 100) / 100
+  const ox = ((viewport.value.x % step) + step) % step
+  const oy = ((viewport.value.y % step) + step) % step
+  return {
+    '--cc-grid-x': `${Math.round(ox * 100) / 100}px`,
+    '--cc-grid-y': `${Math.round(oy * 100) / 100}px`,
+    '--cc-grid-step': `${step}px`,
+  }
+})
+const selectedNodeIds = computed(() => flowNodes.value.filter(n => n.selected).map(n => n.id))
+const multiSelectedCount = computed(() => selectedNodeIds.value.length)
+
+const contextMenuNode = computed<CanvasNodeDoc | null>(() => {
+  const nodeId = contextMenu.value?.nodeId
+  if (!nodeId) return null
+  return props.doc.nodes.find(n => n.id === nodeId) ?? null
+})
+const contextMenuNodeTitle = computed(() => {
+  const node = contextMenuNode.value
+  if (!node) return ''
+  if (node.title?.trim()) return node.title.trim()
+  if (node.kind === 'image') return '图片素材'
+  if (node.kind === 'video') return '视频素材'
+  if (node.kind === 'video-draft') return '视频分镜'
+  if (node.kind === 'group') return '区域标注'
+  return '文字便签'
+})
+const contextMenuTargetIds = computed<string[]>(() => {
+  const node = contextMenuNode.value
+  if (!node) return []
+  if (selectedNodeIds.value.length > 1 && selectedNodeIds.value.includes(node.id)) {
+    return selectedNodeIds.value
+  }
+  return [node.id]
+})
 
 watch(
-  [() => props.boardId, () => props.doc, () => props.selectedNodeId, () => props.attempts] as const,
-  ([boardId, doc, selectedId], previous) => {
+  [
+    () => props.boardId,
+    () => props.doc,
+    () => props.selectedNodeId,
+    () => props.requestedSelection,
+    () => props.selectedEdgeId,
+    () => props.attempts,
+  ] as const,
+  ([boardId, doc, selectedId, propSelectedIds, selectedEdgeId, attempts], previous) => {
     const boardChanged = Boolean(previous && previous[0] !== boardId)
+    if (boardChanged) contextMenu.value = null
     const selectionChanged = Boolean(previous && previous[2] !== selectedId)
-    const existingMulti =
-      !boardChanged && !selectionChanged && multiSelectedCount.value > 1
-        ? new Set(flowNodes.value.filter(n => n.selected).map(n => n.id))
-        : undefined
+    const prevSelectedIds = previous?.[3]
+    const propMultiChanged = Boolean(
+      prevSelectedIds &&
+        (prevSelectedIds.length !== propSelectedIds.length ||
+          propSelectedIds.some((id, idx) => id !== prevSelectedIds[idx])),
+    )
+    let multiSet: ReadonlySet<string> | undefined
+    if (!boardChanged && propSelectedIds.length > 1) {
+      multiSet = new Set(propSelectedIds)
+    } else if (!boardChanged && !selectionChanged && !propMultiChanged && multiSelectedCount.value > 1) {
+      multiSet = new Set(selectedNodeIds.value)
+    }
     const labels = branchLabels.value
     const indices = branchIndices.value
     flowNodes.value = reconcileFlowNodes(
       boardChanged ? [] : flowNodes.value,
       doc,
       selectedId,
-      existingMulti,
+      multiSet,
     )
     flowEdges.value = reconcileFlowEdges(
       boardChanged ? [] : flowEdges.value,
@@ -240,13 +521,33 @@ watch(
       selectedId,
       labels,
       indices,
+      attempts,
+      selectedEdgeId,
     )
   },
   { immediate: true },
 )
 
+watch(
+  () => props.hasOverlayOpen,
+  open => {
+    if (open) {
+      closeContextMenu()
+      spacePanning.value = false
+    }
+  },
+)
+
 function nodeOf(data: unknown): CanvasNodeDoc {
   return (data as FlowNodeData).node
+}
+
+function edgeDataOf(data: unknown): FlowEdgeData | undefined {
+  return data as FlowEdgeData | undefined
+}
+
+function edgeStyleOf(style: unknown): CSSProperties | undefined {
+  return style && typeof style === 'object' ? (style as CSSProperties) : undefined
 }
 
 function branchCountOf(sourceNodeId: string): number {
@@ -264,6 +565,17 @@ function sourceAssetOf(draftNodeId: string): CanvasAssetStatus | undefined {
 
 function provenanceBadgeOf(draftNodeId: string): string {
   return describeDraftProvenance(props.doc, draftNodeId, props.attempts).badge
+}
+
+function extraInputBadgeOf(draftNodeId: string): string {
+  const incoming = findIncomingMediaEdges(props.doc, draftNodeId)
+  if (incoming.length <= 1) return ''
+  const hasLastFrame = incoming.some(item => item.role === 'last_frame')
+  const refCount = incoming.filter(item => item.role === 'reference').length
+  const parts: string[] = []
+  if (hasLastFrame) parts.push('+尾帧')
+  if (refCount > 0) parts.push(`+${refCount}参考图`)
+  return parts.join(' ')
 }
 
 function compareParentOf(draftNodeId: string): string | null {
@@ -293,16 +605,145 @@ function checkConnection(connection: Edge | Connection): boolean {
   return isValidCanvasConnection(props.doc, connection.source, connection.target, props.attempts)
 }
 
+watch(selectedNodeIds, (ids, prev) => {
+  if (prev && ids.length === prev.length && ids.every((id, idx) => id === prev[idx])) return
+  emit('selectionChange', [...ids])
+})
+
+function closeContextMenu() {
+  contextMenu.value = null
+}
+
+function openContextMenu(kind: 'pane' | 'node', clientX: number, clientY: number, nodeId?: string) {
+  const rect = stageEl.value?.getBoundingClientRect()
+  const rawX = rect ? clientX - rect.left : clientX
+  const rawY = rect ? clientY - rect.top : clientY
+  const maxX = rect ? Math.max(8, rect.width - 216) : rawX
+  const maxY = rect ? Math.max(8, rect.height - 260) : rawY
+  const projected = screenToFlowPosition({ x: clientX, y: clientY })
+  const flowPos = projected
+    ? { x: Math.round(projected.x), y: Math.round(projected.y) }
+    : { x: 0, y: 0 }
+  contextMenu.value = {
+    kind,
+    x: Math.max(8, Math.min(maxX, Math.round(rawX))),
+    y: Math.max(8, Math.min(maxY, Math.round(rawY))),
+    flowPos,
+    nodeId,
+  }
+  void nextTick(() => {
+    const menuEl = contextMenuEl.value
+    const cur = contextMenu.value
+    if (!menuEl || !cur || !rect) return
+    const mRect = menuEl.getBoundingClientRect()
+    const clampedX = Math.max(8, Math.min(Math.max(8, Math.round(rect.width - mRect.width - 8)), Math.round(rawX)))
+    const clampedY = Math.max(8, Math.min(Math.max(8, Math.round(rect.height - mRect.height - 8)), Math.round(rawY)))
+    if (clampedX !== cur.x || clampedY !== cur.y) {
+      contextMenu.value = { ...cur, x: clampedX, y: clampedY }
+    }
+  })
+}
+
+function onSelectEdge(edgeId: string) {
+  closeContextMenu()
+  emit('selectNode', null)
+  emit('selectEdge', edgeId)
+}
+
+function onEdgeClick(payload: EdgeMouseEvent) {
+  onSelectEdge(payload.edge.id)
+}
+
 function onNodeClick(payload: NodeMouseEvent) {
+  closeContextMenu()
+  emit('selectEdge', null)
+  const isAdditive = 'shiftKey' in payload.event && Boolean(payload.event.shiftKey)
+  if (isAdditive) {
+    // Allow Shift+click multi-selection to accumulate without resetting other selected nodes
+    const currentSet = new Set(selectedNodeIds.value)
+    if (currentSet.has(payload.node.id) && currentSet.size > 1) {
+      currentSet.delete(payload.node.id)
+    } else {
+      currentSet.add(payload.node.id)
+    }
+    const nextIds = Array.from(currentSet)
+    emit('selectionChange', nextIds)
+    if (nextIds.length === 1) {
+      emit('selectNode', nextIds[0]!)
+    }
+    return
+  }
+  emit('selectionChange', [payload.node.id])
   emit('selectNode', payload.node.id)
 }
 
 function onPaneClick() {
+  closeContextMenu()
   if (Date.now() < suppressNextPaneClickUntil) {
     suppressNextPaneClickUntil = 0
     return
   }
   emit('selectNode', null)
+  emit('selectEdge', null)
+}
+
+function onPaneContextMenu(event: MouseEvent) {
+  event.preventDefault()
+  openContextMenu('pane', event.clientX, event.clientY)
+}
+
+function onNodeContextMenu(payload: NodeMouseEvent) {
+  payload.event.preventDefault()
+  const client = pointerClientXY(payload.event)
+  if (!client) return
+  if (!selectedNodeIds.value.includes(payload.node.id)) {
+    emit('selectEdge', null)
+    emit('selectNode', payload.node.id)
+  }
+  openContextMenu('node', client.x, client.y, payload.node.id)
+}
+
+function onStageDblClick(event: MouseEvent) {
+  const target = event.target as HTMLElement | null
+  if (!target || !target.classList.contains('vue-flow__pane')) return
+  openContextMenu('pane', event.clientX, event.clientY)
+}
+
+function onAlign(mode: 'left' | 'center-x' | 'top' | 'center-y' | 'distribute-x' | 'distribute-y') {
+  if (selectedNodeIds.value.length < 2) return
+  emit('alignNodes', [...selectedNodeIds.value], mode)
+}
+
+function runMenuAction(
+  action:
+    | 'addRootDraft'
+    | 'addNote'
+    | 'addGroup'
+    | 'importImage'
+    | 'importVideo'
+    | 'createDraft'
+    | 'openStudio'
+    | 'previewImage'
+    | 'focusNode'
+    | 'duplicateNodes'
+    | 'removeNodes',
+) {
+  const menu = contextMenu.value
+  const node = contextMenuNode.value
+  const targetIds = [...contextMenuTargetIds.value]
+  closeContextMenu()
+  if (!menu) return
+  if (action === 'addRootDraft') emit('addRootDraftAt', menu.flowPos)
+  else if (action === 'addNote') emit('addNoteAt', menu.flowPos)
+  else if (action === 'addGroup') emit('addGroupAt', menu.flowPos)
+  else if (action === 'importImage') emit('openImportAt', 'image')
+  else if (action === 'importVideo') emit('openImportAt', 'video')
+  else if (action === 'createDraft' && node) emit('createDraft', node.id)
+  else if (action === 'openStudio' && node) emit('openInVideoStudio', node.id)
+  else if (action === 'previewImage' && node) emit('previewImage', node.id)
+  else if (action === 'focusNode' && node) void focusNode(node.id)
+  else if (action === 'duplicateNodes' && targetIds.length) emit('duplicateNodes', targetIds)
+  else if (action === 'removeNodes' && targetIds.length) emit('removeNodes', targetIds)
 }
 
 function onNodeDragStop(payload: NodeDragEvent) {
@@ -411,9 +852,101 @@ function onZoomOut() {
   void commitViewportAfterControl(() => zoomOut({ duration: 150 }))
 }
 
-function onFitView() {
-  void commitViewportAfterControl(() => fitView({ padding: 0.14, maxZoom: 1.15, duration: 180 }))
+async function fitAll() {
+  await commitViewportAfterControl(() => fitView({ padding: 0.14, maxZoom: 1.15, duration: 180 }))
 }
+
+function onFitView() {
+  void fitAll()
+}
+
+function onMiniMapPanTo(flowPoint: { x: number; y: number }, animate = false) {
+  const z = viewport.value.zoom || 1
+  const nextX = Math.round((stageSize.value.width / 2 - flowPoint.x * z) * 100) / 100
+  const nextY = Math.round((stageSize.value.height / 2 - flowPoint.y * z) * 100) / 100
+  void commitViewportAfterControl(() =>
+    setViewport({ x: nextX, y: nextY, zoom: z }, animate ? { duration: 140 } : { duration: 0 }),
+  )
+}
+
+function isInteractiveOrEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  const tag = target.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY') {
+    return true
+  }
+  if (target.isContentEditable) return true
+  if (target.closest('button, a, [role="button"], [role="menuitem"], [role="tab"], [role="radio"], [role="checkbox"], [role="dialog"], [role="menu"]')) {
+    return true
+  }
+  return false
+}
+
+function onWindowKeyDown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && contextMenu.value) {
+    event.preventDefault()
+    closeContextMenu()
+    return
+  }
+  if (
+    (event.code === 'Space' || event.key === ' ') &&
+    !event.defaultPrevented &&
+    !event.isComposing &&
+    !props.hasOverlayOpen &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    !isInteractiveOrEditableTarget(event.target)
+  ) {
+    event.preventDefault()
+    spacePanning.value = true
+  }
+}
+
+function onWindowKeyUp(event: KeyboardEvent) {
+  if (event.code === 'Space' || event.key === ' ') {
+    spacePanning.value = false
+  }
+}
+
+function onWindowBlur() {
+  spacePanning.value = false
+  closeContextMenu()
+}
+
+function onWindowPointerDown() {
+  if (contextMenu.value) closeContextMenu()
+}
+
+function updateStageSize() {
+  const rect = stageEl.value?.getBoundingClientRect()
+  if (rect && rect.width > 0 && rect.height > 0) {
+    stageSize.value = { width: Math.round(rect.width), height: Math.round(rect.height) }
+  }
+}
+
+let stageResizeObserver: ResizeObserver | null = null
+
+onMounted(() => {
+  updateStageSize()
+  if (typeof ResizeObserver !== 'undefined' && stageEl.value) {
+    stageResizeObserver = new ResizeObserver(() => updateStageSize())
+    stageResizeObserver.observe(stageEl.value)
+  }
+  window.addEventListener('keydown', onWindowKeyDown)
+  window.addEventListener('keyup', onWindowKeyUp)
+  window.addEventListener('blur', onWindowBlur)
+  window.addEventListener('mousedown', onWindowPointerDown)
+})
+
+onBeforeUnmount(() => {
+  stageResizeObserver?.disconnect()
+  stageResizeObserver = null
+  window.removeEventListener('keydown', onWindowKeyDown)
+  window.removeEventListener('keyup', onWindowKeyUp)
+  window.removeEventListener('blur', onWindowBlur)
+  window.removeEventListener('mousedown', onWindowPointerDown)
+})
 
 async function focusNode(nodeId: string, avoidInspector = false) {
   const target = props.doc.nodes.find(n => n.id === nodeId)
@@ -423,8 +956,8 @@ async function focusNode(nodeId: string, avoidInspector = false) {
   const height = rect && rect.height > 0 ? rect.height : 600
   const safeWidth = width > 768 && avoidInspector ? Math.max(360, width - 316) : width
   const z = Math.max(0.75, Math.min(1.15, viewport.value.zoom || 0.9))
-  const cx = target.x + DEFAULT_NODE_WIDTH / 2
-  const cy = target.y + DEFAULT_NODE_HEIGHT[target.kind] / 2
+  const cx = target.x + (target.width ?? DEFAULT_NODE_WIDTH) / 2
+  const cy = target.y + (target.height ?? DEFAULT_NODE_HEIGHT[target.kind]) / 2
   const nextX = Math.round((safeWidth / 2 - cx * z) * 100) / 100
   const nextY = Math.round(((height - 36) / 2 - cy * z) * 100) / 100
   await commitViewportAfterControl(() => setViewport({ x: nextX, y: nextY, zoom: z }, { duration: 220 }))
@@ -503,5 +1036,9 @@ function getSuggestedPosition(avoidInspector = false): { x: number; y: number } 
   }
 }
 
-defineExpose({ getSuggestedPosition, focusNode, ensureNodeVisible })
+function getSelectedNodeIds(): string[] {
+  return [...selectedNodeIds.value]
+}
+
+defineExpose({ getSuggestedPosition, focusNode, ensureNodeVisible, fitAll, getSelectedNodeIds, closeContextMenu })
 </script>

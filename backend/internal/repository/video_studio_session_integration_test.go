@@ -160,13 +160,13 @@ func TestVideoStudioZeroKeyJWTPostgresJourney(t *testing.T) {
 	ch := handler.NewCreativeCanvasHandler(boardStore, keys, gw, nil, cfg)
 	cg := router.Group("/canvas", gin.HandlerFunc(middleware.NewJWTAuthMiddleware(auth, us, nil, nil)))
 	cg.GET("/:id", ch.Get)
-	board, e := boardStore.Create(ctx, u.ID, "两种镜头")
+	board, e := boardStore.Create(ctx, u.ID, service.CanvasCreate{Title: "两种镜头"})
 	require.NoError(t, e)
 	first, second, waiting := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	board.Document.Nodes = []service.CanvasNode{{ID: first, Kind: "video-draft", Prompt: "推进"}, {ID: second, Kind: "video-draft", Prompt: "静止"}}
 	require.NoError(t, boardStore.Save(ctx, u.ID, board.ID, service.CanvasUpdate{Revision: 1, Title: board.Title, Document: board.Document}))
-	require.NoError(t, boardStore.Bind(ctx, u.ID, board.ID, second, waiting, 2))
-	require.NoError(t, boardStore.Bind(ctx, u.ID, board.ID, first, id, 2))
+	require.NoError(t, boardStore.Bind(ctx, u.ID, board.ID, second, waiting, 2, 0))
+	require.NoError(t, boardStore.Bind(ctx, u.ID, board.ID, first, id, 2, 0))
 	readBoard := func() service.CreativeCanvas {
 		r := httptest.NewRequest("GET", "/canvas/"+board.ID, nil)
 		r.Header.Set("Authorization", "Bearer "+session)

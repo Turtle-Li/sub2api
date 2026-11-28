@@ -10,6 +10,7 @@ func registerCreativeCanvasRoutes(auth *gin.RouterGroup, h *handler.CreativeCanv
 	g.GET("", h.List)
 	g.POST("", h.Create)
 	g.GET("/:id", h.Get)
+	g.POST("/:id/duplicate", h.Duplicate)
 	g.PUT("/:id", h.Put)
 	g.DELETE("/:id", h.Delete)
 	g.POST("/:id/nodes/:node/attempts", h.Bind)

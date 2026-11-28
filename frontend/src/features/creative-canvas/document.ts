@@ -4,7 +4,9 @@ import type {
   CanvasDocument,
   CanvasDraftContinuationMode,
   CanvasEdgeDoc,
+  CanvasEdgeRole,
   CanvasImageLocator,
+  CanvasNodeColor,
   CanvasNodeDoc,
   CanvasNodeKind,
   CanvasViewport,
@@ -12,25 +14,55 @@ import type {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const ZERO_UUID = '00000000-0000-0000-0000-000000000000'
-const VALID_KINDS = new Set<CanvasNodeKind>(['image', 'video', 'video-draft', 'note'])
+const VALID_KINDS = new Set<CanvasNodeKind>(['image', 'video', 'video-draft', 'note', 'group'])
+const VALID_COLORS = new Set<CanvasNodeColor>(['slate', 'teal', 'blue', 'violet', 'amber', 'rose'])
+const VALID_EDGE_ROLES = new Set<CanvasEdgeRole>(['first_frame', 'last_frame', 'reference'])
 
 export const MAX_BOARD_TITLE_LENGTH = 100
 export const MAX_NODE_TITLE_LENGTH = 120
 export const MAX_PROMPT_LENGTH = 4000
 export const MAX_CANVAS_NODES = 160
 export const MAX_CANVAS_EDGES = 320
+export const MAX_REFERENCE_EDGES = 10
+export const MIN_NODE_WIDTH = 160
+export const MAX_NODE_WIDTH = 4000
+export const MIN_NODE_HEIGHT = 120
+export const MAX_NODE_HEIGHT = 4000
 
 export const DEFAULT_VIEWPORT: CanvasViewport = Object.freeze({ x: 0, y: 0, zoom: 1 })
 export const DEFAULT_NODE_WIDTH = 296
+export const DEFAULT_GROUP_WIDTH = 520
 export const DEFAULT_NODE_HEIGHT: Readonly<Record<CanvasNodeKind, number>> = Object.freeze({
   image: 344,
   video: 364,
   'video-draft': 412,
   note: 232,
+  group: 360,
 })
 
 export function isCanvasUuid(value: unknown): value is string {
   return typeof value === 'string' && UUID_RE.test(value) && value !== ZERO_UUID
+}
+
+export function isCanvasNodeColor(value: unknown): value is CanvasNodeColor {
+  return typeof value === 'string' && VALID_COLORS.has(value as CanvasNodeColor)
+}
+
+export function isCanvasEdgeRole(value: unknown): value is CanvasEdgeRole {
+  return typeof value === 'string' && VALID_EDGE_ROLES.has(value as CanvasEdgeRole)
+}
+
+export function getNodeDimensions(node: Pick<CanvasNodeDoc, 'kind' | 'width' | 'height'>): { width: number; height: number } {
+  const defaultWidth = node.kind === 'group' ? DEFAULT_GROUP_WIDTH : DEFAULT_NODE_WIDTH
+  const defaultHeight = DEFAULT_NODE_HEIGHT[node.kind]
+  const canResize = node.kind === 'group' || node.kind === 'note'
+  const width = canResize && typeof node.width === 'number' && Number.isFinite(node.width)
+    ? Math.max(MIN_NODE_WIDTH, Math.min(MAX_NODE_WIDTH, node.width))
+    : defaultWidth
+  const height = canResize && typeof node.height === 'number' && Number.isFinite(node.height)
+    ? Math.max(MIN_NODE_HEIGHT, Math.min(MAX_NODE_HEIGHT, node.height))
+    : defaultHeight
+  return { width, height }
 }
 
 export function createCanvasUuid(): string {
@@ -123,6 +155,9 @@ export function sanitizeNode(raw: unknown): CanvasNodeDoc | null {
     image?: CanvasImageLocator
     video_id?: string
     pinned_id?: string
+    width?: number
+    height?: number
+    color?: CanvasNodeColor
   } = {
     id: input.id,
     kind,
@@ -133,8 +168,10 @@ export function sanitizeNode(raw: unknown): CanvasNodeDoc | null {
   const title = sanitizeOptionalText(input.title, MAX_NODE_TITLE_LENGTH)
   if (title !== undefined) node.title = title
 
-  const prompt = sanitizeOptionalText(input.prompt, MAX_PROMPT_LENGTH)
-  if (prompt !== undefined) node.prompt = prompt
+  if (kind !== 'group') {
+    const prompt = sanitizeOptionalText(input.prompt, MAX_PROMPT_LENGTH)
+    if (prompt !== undefined) node.prompt = prompt
+  }
 
   if (kind === 'image') {
     const image = sanitizeImageLocator(input.image)
@@ -147,6 +184,18 @@ export function sanitizeNode(raw: unknown): CanvasNodeDoc | null {
 
   if (kind === 'video-draft' && isCanvasUuid(input.pinned_id)) {
     node.pinned_id = input.pinned_id
+  }
+
+  if (kind === 'group' || kind === 'note') {
+    if (typeof input.width === 'number' && Number.isFinite(input.width) && input.width > 0) {
+      node.width = Math.round(Math.max(MIN_NODE_WIDTH, Math.min(MAX_NODE_WIDTH, input.width)) * 100) / 100
+    }
+    if (typeof input.height === 'number' && Number.isFinite(input.height) && input.height > 0) {
+      node.height = Math.round(Math.max(MIN_NODE_HEIGHT, Math.min(MAX_NODE_HEIGHT, input.height)) * 100) / 100
+    }
+    if (isCanvasNodeColor(input.color)) {
+      node.color = input.color
+    }
   }
 
   return node
@@ -194,7 +243,10 @@ export function sanitizeDocument(raw: Partial<CanvasDocument> | null | undefined
 
   const edges: CanvasEdgeDoc[] = []
   const edgeKeys = new Set<string>()
-  const draftMediaParents = new Set<string>()
+  const primaryParents = new Set<string>()
+  const lastFrameParents = new Set<string>()
+  const referenceCounts = new Map<string, number>()
+
   if (Array.isArray(raw?.edges)) {
     for (const item of raw.edges) {
       if (edges.length >= MAX_CANVAS_EDGES) break
@@ -211,19 +263,46 @@ export function sanitizeDocument(raw: Partial<CanvasDocument> | null | undefined
       const key = `${source}->${target}`
       if (edgeKeys.has(key)) continue
       const isMedia = isMediaEdgeKinds(sourceNode.kind, targetNode.kind)
-      if (isMedia && draftMediaParents.has(target)) {
-        continue
+      let role: CanvasEdgeRole | undefined
+      if (isMedia) {
+        if (candidate.role !== undefined && candidate.role !== ('' as unknown)) {
+          if (!isCanvasEdgeRole(candidate.role)) continue
+          role = candidate.role
+        }
+        const refCount = referenceCounts.get(target) ?? 0
+        const hasFrame = primaryParents.has(target) || lastFrameParents.has(target)
+        if (role === 'reference') {
+          if (hasFrame || refCount >= MAX_REFERENCE_EDGES) continue
+        } else if (role === 'last_frame') {
+          if (refCount > 0 || lastFrameParents.has(target)) continue
+        } else {
+          if (refCount > 0 || primaryParents.has(target)) continue
+        }
       }
       if (wouldCreateCycle(edges, source, target)) continue
       edgeKeys.add(key)
       if (isMedia) {
-        draftMediaParents.add(target)
+        if (role === 'reference') {
+          referenceCounts.set(target, (referenceCounts.get(target) ?? 0) + 1)
+        } else if (role === 'last_frame') {
+          lastFrameParents.add(target)
+        } else {
+          primaryParents.add(target)
+        }
       }
       const takeId =
         sourceNode.kind === 'video-draft' && isCanvasUuid(candidate.take_id)
           ? candidate.take_id
           : undefined
-      edges.push(takeId ? { source, target, take_id: takeId } : { source, target })
+      const cleanEdge: {
+        source: string
+        target: string
+        take_id?: string
+        role?: CanvasEdgeRole
+      } = { source, target }
+      if (takeId) cleanEdge.take_id = takeId
+      if (isMedia && role) cleanEdge.role = role
+      edges.push(cleanEdge)
     }
   }
 
@@ -242,12 +321,39 @@ export function cloneCanvasDocument(doc: CanvasDocument): CanvasDocument {
   return sanitizeDocument(doc)
 }
 
+export interface IncomingMediaEdge {
+  readonly edge: CanvasEdgeDoc
+  readonly sourceNode: CanvasNodeDoc
+  readonly role: CanvasEdgeRole
+}
+
+export function normalizeEdgeRole(role?: CanvasEdgeRole): CanvasEdgeRole {
+  if (role === 'last_frame' || role === 'reference') return role
+  return 'first_frame'
+}
+
+export function findIncomingMediaEdges(
+  doc: CanvasDocument,
+  draftNodeId: string,
+): IncomingMediaEdge[] {
+  const result: IncomingMediaEdge[] = []
+  for (const edge of doc.edges) {
+    if (edge.target !== draftNodeId) continue
+    const sourceNode = doc.nodes.find(node => node.id === edge.source)
+    if (sourceNode && isMediaEdgeKinds(sourceNode.kind, 'video-draft')) {
+      result.push({ edge, sourceNode, role: normalizeEdgeRole(edge.role) })
+    }
+  }
+  return result
+}
+
 export function findParentMediaEdge(
   doc: CanvasDocument,
   draftNodeId: string,
 ): { readonly edge: CanvasEdgeDoc; readonly sourceNode: CanvasNodeDoc } | null {
   for (const edge of doc.edges) {
     if (edge.target !== draftNodeId) continue
+    if (edge.role === 'last_frame' || edge.role === 'reference') continue
     const sourceNode = doc.nodes.find(node => node.id === edge.source)
     if (sourceNode && isMediaEdgeKinds(sourceNode.kind, 'video-draft')) {
       return { edge, sourceNode }
@@ -269,7 +375,7 @@ export function findDerivedDraftNodes(
   sourceNodeId: string,
 ): CanvasNodeDoc[] {
   const sourceNode = doc.nodes.find(node => node.id === sourceNodeId)
-  if (!sourceNode || sourceNode.kind === 'note') return []
+  if (!sourceNode || sourceNode.kind === 'note' || sourceNode.kind === 'group') return []
   const targetIds = new Set(
     doc.edges.filter(edge => edge.source === sourceNodeId).map(edge => edge.target),
   )
@@ -364,6 +470,7 @@ export function isValidCanvasConnection(
   sourceId: string,
   targetId: string,
   attempts?: readonly Pick<CanvasAttempt, 'node_id'>[],
+  role?: CanvasEdgeRole,
 ): boolean {
   if (!isCanvasUuid(sourceId) || !isCanvasUuid(targetId) || sourceId === targetId) return false
   if (doc.edges.length >= MAX_CANVAS_EDGES) return false
@@ -372,12 +479,324 @@ export function isValidCanvasConnection(
   if (!source || !target) return false
   if (!isAllowedEdgeKinds(source.kind, target.kind)) return false
   if (doc.edges.some(edge => edge.source === sourceId && edge.target === targetId)) return false
-  // A video-draft can have at most one incoming media edge, and bound drafts cannot swap sources.
   if (isMediaEdgeKinds(source.kind, target.kind)) {
-    if (findParentMediaEdge(doc, targetId) !== null) return false
     if (attempts?.some(attempt => attempt.node_id === targetId)) return false
+    const incoming = findIncomingMediaEdges(doc, targetId)
+    const hasPrimary = incoming.some(item => item.role === 'first_frame')
+    const hasLast = incoming.some(item => item.role === 'last_frame')
+    const refCount = incoming.filter(item => item.role === 'reference').length
+    const effectiveRole = role ?? 'first_frame'
+    if (effectiveRole === 'reference') {
+      if (hasPrimary || hasLast || refCount >= MAX_REFERENCE_EDGES) return false
+    } else if (effectiveRole === 'last_frame') {
+      if (refCount > 0 || hasLast) return false
+    } else {
+      if (refCount > 0 || hasPrimary) return false
+    }
+  } else if (role !== undefined) {
+    return false
   }
   return !wouldCreateCycle(doc.edges, sourceId, targetId)
+}
+
+export function resolveNextMediaRole(
+  doc: CanvasDocument,
+  sourceId: string,
+  targetId: string,
+  attempts?: readonly Pick<CanvasAttempt, 'node_id'>[],
+): { readonly valid: true; readonly role?: CanvasEdgeRole } | { readonly valid: false } {
+  const source = doc.nodes.find(n => n.id === sourceId)
+  const target = doc.nodes.find(n => n.id === targetId)
+  if (!source || !target) return { valid: false }
+  if (!isMediaEdgeKinds(source.kind, target.kind)) {
+    return isValidCanvasConnection(doc, sourceId, targetId, attempts)
+      ? { valid: true }
+      : { valid: false }
+  }
+  if (isValidCanvasConnection(doc, sourceId, targetId, attempts)) {
+    return { valid: true }
+  }
+  if (isValidCanvasConnection(doc, sourceId, targetId, attempts, 'last_frame')) {
+    return { valid: true, role: 'last_frame' }
+  }
+  if (isValidCanvasConnection(doc, sourceId, targetId, attempts, 'reference')) {
+    return { valid: true, role: 'reference' }
+  }
+  return { valid: false }
+}
+
+export function canRemoveEdge(
+  doc: CanvasDocument,
+  sourceId: string,
+  targetId: string,
+  attempts?: readonly Pick<CanvasAttempt, 'node_id'>[],
+): { readonly ok: boolean; readonly reason?: string } {
+  const edge = doc.edges.find(item => item.source === sourceId && item.target === targetId)
+  if (!edge) return { ok: false, reason: '找不到该连线。' }
+  const src = doc.nodes.find(n => n.id === sourceId)
+  const dst = doc.nodes.find(n => n.id === targetId)
+  if (src && dst && isMediaEdgeKinds(src.kind, dst.kind)) {
+    if (attempts?.some(attempt => attempt.node_id === targetId)) {
+      return {
+        ok: false,
+        reason: '该分镜已有提交记录，为保证计费与溯源一致，不可断开其输入连线。',
+      }
+    }
+    const simulated: CanvasDocument = {
+      viewport: doc.viewport,
+      nodes: doc.nodes,
+      edges: doc.edges.filter(item => !(item.source === sourceId && item.target === targetId)),
+    }
+    const lock = checkBoundDraftInputsUnchanged(doc, simulated, attempts)
+    if (!lock.ok) return lock
+  }
+  return { ok: true }
+}
+
+function boundMediaSignature(doc: CanvasDocument, draftId: string): string {
+  const incoming = findIncomingMediaEdges(doc, draftId)
+    .map(item => ({
+      source: item.edge.source,
+      target: item.edge.target,
+      take_id: item.edge.take_id || '',
+      role: item.edge.role || '',
+    }))
+    .sort((a, b) => `${a.role}:${a.source}:${a.take_id}`.localeCompare(`${b.role}:${b.source}:${b.take_id}`))
+  const lineage = resolveDraftLineage(doc, draftId)
+  return JSON.stringify({
+    incoming,
+    image: lineage.image ?? null,
+    videoId: lineage.videoId ?? '',
+    takeId: lineage.takeId ?? '',
+  })
+}
+
+// An unrendered ancestor still carries a bound shot's provenance even when its resolved input is text.
+function retainsBoundSources(doc: CanvasDocument, draftId: string, retained: ReadonlySet<string>): boolean {
+  return findIncomingMediaEdges(doc, draftId).every(input => {
+    let edge: CanvasEdgeDoc | undefined = input.edge
+    const visited = new Set<string>()
+    while (edge) {
+      if (!retained.has(edge.source) || visited.has(edge.source)) return false
+      if (edge.take_id) break
+      visited.add(edge.source)
+      edge = findParentMediaEdge(doc, edge.source)?.edge
+    }
+    return true
+  })
+}
+
+function checkBoundDraftInputsUnchanged(
+  beforeDoc: CanvasDocument,
+  afterDoc: CanvasDocument,
+  attempts?: readonly Pick<CanvasAttempt, 'node_id'>[],
+): { readonly ok: boolean; readonly reason?: string; readonly blockedDraftTitles?: readonly string[] } {
+  if (!attempts?.length) return { ok: true }
+  const boundDraftIds = new Set(attempts.map(item => item.node_id))
+  const remainingBoundDrafts = afterDoc.nodes.filter(
+    node => node.kind === 'video-draft' && boundDraftIds.has(node.id),
+  )
+  if (!remainingBoundDrafts.length) return { ok: true }
+
+  const blockedTitles: string[] = []
+  const retained = afterDoc.nodes.length < beforeDoc.nodes.length ? new Set(afterDoc.nodes.map(n => n.id)) : null
+  for (const draft of remainingBoundDrafts) {
+    if ((retained && !retainsBoundSources(beforeDoc, draft.id, retained)) ||
+        boundMediaSignature(beforeDoc, draft.id) !== boundMediaSignature(afterDoc, draft.id)) {
+      blockedTitles.push(draft.title?.trim() || '已提交分镜')
+    }
+  }
+  if (!blockedTitles.length) return { ok: true }
+  const label = blockedTitles.slice(0, 2).map(t => `「${t}」`).join('、')
+  const suffix = blockedTitles.length > 2 ? `等 ${blockedTitles.length} 个分镜` : ''
+  return {
+    ok: false,
+    blockedDraftTitles: blockedTitles,
+    reason: `${label}${suffix}已有提交记录并依赖该上游素材，为保护计费与溯源一致，不可单独删除此节点；如需移除，请一并移除相关分镜。`,
+  }
+}
+
+export function canRemoveNodes(
+  doc: CanvasDocument,
+  ids: readonly string[],
+  attempts?: readonly Pick<CanvasAttempt, 'node_id'>[],
+): { readonly ok: boolean; readonly reason?: string; readonly blockedDraftTitles?: readonly string[] } {
+  if (!ids.length || !attempts?.length) return { ok: true }
+  const idSet = new Set(ids)
+  const simulated: CanvasDocument = {
+    viewport: doc.viewport,
+    nodes: doc.nodes.filter(n => !idSet.has(n.id)),
+    edges: doc.edges.filter(e => !idSet.has(e.source) && !idSet.has(e.target)),
+  }
+  return checkBoundDraftInputsUnchanged(doc, simulated, attempts)
+}
+
+export function computeAutoLayout(doc: CanvasDocument): CanvasDocument {
+  const groups = doc.nodes.filter(n => n.kind === 'group')
+  const regular = doc.nodes.filter(n => n.kind !== 'group')
+  if (!regular.length) return doc
+
+  // Track which regular nodes lived inside each group before layout so groups wrap them cleanly after.
+  const groupMembers = new Map<string, string[]>()
+  for (const grp of groups) {
+    const gDim = getNodeDimensions(grp)
+    const members: string[] = []
+    for (const node of regular) {
+      const nDim = getNodeDimensions(node)
+      const cx = node.x + nDim.width / 2
+      const cy = node.y + nDim.height / 2
+      if (cx >= grp.x && cx <= grp.x + gDim.width && cy >= grp.y && cy <= grp.y + gDim.height) {
+        members.push(node.id)
+      }
+    }
+    groupMembers.set(grp.id, members)
+  }
+
+  const regularIds = new Set(regular.map(n => n.id))
+  const inEdges = new Map<string, string[]>()
+  const outEdges = new Map<string, string[]>()
+  const undirected = new Map<string, Set<string>>()
+  for (const node of regular) {
+    inEdges.set(node.id, [])
+    outEdges.set(node.id, [])
+    undirected.set(node.id, new Set())
+  }
+  for (const edge of doc.edges) {
+    if (!regularIds.has(edge.source) || !regularIds.has(edge.target)) continue
+    outEdges.get(edge.source)!.push(edge.target)
+    inEdges.get(edge.target)!.push(edge.source)
+    undirected.get(edge.source)!.add(edge.target)
+    undirected.get(edge.target)!.add(edge.source)
+  }
+
+  // Split into connected components ordered by their original top-left anchor.
+  const visited = new Set<string>()
+  const components: CanvasNodeDoc[][] = []
+  const sortedRegular = [...regular].sort((a, b) => (a.y - b.y) || (a.x - b.x))
+  for (const start of sortedRegular) {
+    if (visited.has(start.id)) continue
+    const comp: CanvasNodeDoc[] = []
+    const queue = [start.id]
+    visited.add(start.id)
+    while (queue.length) {
+      const currId = queue.shift()!
+      const currNode = regular.find(n => n.id === currId)
+      if (currNode) comp.push(currNode)
+      for (const nextId of undirected.get(currId) ?? []) {
+        if (!visited.has(nextId)) {
+          visited.add(nextId)
+          queue.push(nextId)
+        }
+      }
+    }
+    components.push(comp)
+  }
+
+  const colGap = 110
+  const rowGap = 56
+  const compGap = 96
+  const startX = 80
+  let cursorY = 80
+
+  const nextCoords = new Map<string, { x: number; y: number }>()
+
+  for (const comp of components) {
+    const compIds = new Set(comp.map(n => n.id))
+    const depth = new Map<string, number>()
+    const indeg = new Map<string, number>()
+    for (const node of comp) {
+      const parents = (inEdges.get(node.id) ?? []).filter(id => compIds.has(id))
+      indeg.set(node.id, parents.length)
+      depth.set(node.id, 0)
+    }
+    const topoQueue = comp
+      .filter(n => (indeg.get(n.id) ?? 0) === 0)
+      .sort((a, b) => (a.y - b.y) || (a.x - b.x))
+      .map(n => n.id)
+    while (topoQueue.length) {
+      const curr = topoQueue.shift()!
+      const currDepth = depth.get(curr) ?? 0
+      for (const child of outEdges.get(curr) ?? []) {
+        if (!compIds.has(child)) continue
+        depth.set(child, Math.max(depth.get(child) ?? 0, currDepth + 1))
+        const rem = (indeg.get(child) ?? 1) - 1
+        indeg.set(child, rem)
+        if (rem === 0) topoQueue.push(child)
+      }
+    }
+
+    const columns = new Map<number, CanvasNodeDoc[]>()
+    for (const node of comp) {
+      const col = depth.get(node.id) ?? 0
+      const list = columns.get(col)
+      if (list) list.push(node)
+      else columns.set(col, [node])
+    }
+
+    const sortedCols = Array.from(columns.keys()).sort((a, b) => a - b)
+    let xCursor = startX
+    let compBottom = cursorY
+    for (const col of sortedCols) {
+      const items = columns.get(col)!.sort((a, b) => (a.y - b.y) || (a.x - b.x))
+      let maxColW = DEFAULT_NODE_WIDTH
+      let yCursor = cursorY
+      for (const item of items) {
+        const dim = getNodeDimensions(item)
+        maxColW = Math.max(maxColW, dim.width)
+        nextCoords.set(item.id, { x: Math.round(xCursor), y: Math.round(yCursor) })
+        yCursor += dim.height + rowGap
+      }
+      compBottom = Math.max(compBottom, yCursor - rowGap)
+      xCursor += maxColW + colGap
+    }
+    cursorY = compBottom + compGap
+  }
+
+  const nextNodes = doc.nodes.map(node => {
+    if (node.kind !== 'group') {
+      const pt = nextCoords.get(node.id)
+      return pt ? { ...node, x: pt.x, y: pt.y } : node
+    }
+    const members = groupMembers.get(node.id) ?? []
+    if (!members.length) {
+      const gDim = getNodeDimensions(node)
+      const y = Math.round(cursorY)
+      cursorY += gDim.height + compGap
+      return { ...node, x: startX, y }
+    }
+    let minX = Infinity
+    let minY = Infinity
+    let maxX = -Infinity
+    let maxY = -Infinity
+    for (const mId of members) {
+      const mNode = regular.find(n => n.id === mId)
+      const pt = nextCoords.get(mId)
+      if (!mNode || !pt) continue
+      const dim = getNodeDimensions(mNode)
+      minX = Math.min(minX, pt.x)
+      minY = Math.min(minY, pt.y)
+      maxX = Math.max(maxX, pt.x + dim.width)
+      maxY = Math.max(maxY, pt.y + dim.height)
+    }
+    if (!Number.isFinite(minX)) return node
+    const padLeft = 28
+    const padRight = 64
+    const padTop = 52
+    const padBottom = 36
+    return {
+      ...node,
+      x: Math.round(minX - padLeft),
+      y: Math.round(minY - padTop),
+      width: Math.max(MIN_NODE_WIDTH, Math.round(maxX - minX + padLeft + padRight)),
+      height: Math.max(MIN_NODE_HEIGHT, Math.round(maxY - minY + padTop + padBottom)),
+    }
+  })
+
+  return sanitizeDocument({
+    viewport: doc.viewport,
+    nodes: nextNodes,
+    edges: doc.edges,
+  })
 }
 
 export function branchLetter(index: number): string {

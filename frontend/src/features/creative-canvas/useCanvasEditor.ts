@@ -52,11 +52,36 @@ function isAmbiguousSaveError(error: unknown): boolean {
 }
 
 function toSummary(canvas: CreativeCanvas): CanvasSummary {
+  const nodes = canvas.document?.nodes ?? []
+  const edges = canvas.document?.edges ?? []
+  const previewSlice = nodes.slice(0, 24)
+  const indexById = new Map<string, number>()
+  const previewNodes = previewSlice.map((node, idx) => {
+    indexById.set(node.id, idx)
+    return {
+      kind: node.kind,
+      x: node.x,
+      y: node.y,
+    }
+  })
+  const previewEdges: { source: number; target: number }[] = []
+  for (const edge of edges) {
+    if (previewEdges.length >= 48) break
+    const srcIdx = indexById.get(edge.source)
+    const dstIdx = indexById.get(edge.target)
+    if (srcIdx !== undefined && dstIdx !== undefined) {
+      previewEdges.push({ source: srcIdx, target: dstIdx })
+    }
+  }
   return {
     id: canvas.id,
     title: canvas.title,
     revision: canvas.revision,
     updated_at: canvas.updated_at,
+    node_count: nodes.length,
+    edge_count: edges.length,
+    preview_nodes: previewNodes,
+    ...(previewEdges.length ? { preview_edges: previewEdges } : {}),
   }
 }
 
@@ -87,6 +112,7 @@ export function useCanvasEditor() {
   let followUpAfterInFlight = false
   let syncingBaseline = false
   let boardLoadToken = 0
+  let saveGeneration = 0
 
   const { commit, undo, redo, canUndo, canRedo, clear } = useManualRefHistory(doc, {
     clone: cloneCanvasDocument,
@@ -135,6 +161,7 @@ export function useCanvasEditor() {
 
   function resetBoardState(): void {
     boardLoadToken += 1
+    saveGeneration += 1
     clearAutosaveTimers()
     inFlightSave = null
     syncingBaseline = true
@@ -175,6 +202,7 @@ export function useCanvasEditor() {
 
   function applyLoadedBoard(loaded: CreativeCanvas): void {
     boardLoadToken += 1
+    saveGeneration += 1
     clearAutosaveTimers()
     inFlightSave = null
     syncingBaseline = true
@@ -234,8 +262,9 @@ export function useCanvasEditor() {
     }
   }
 
-  async function create(boardTitle: string): Promise<CreativeCanvas | null> {
+  async function create(boardTitle: string, initialDocument?: CanvasDocument): Promise<CreativeCanvas | null> {
     boardLoadToken += 1
+    saveGeneration += 1
     clearAutosaveTimers()
     inFlightSave = null
     saving.value = false
@@ -248,7 +277,7 @@ export function useCanvasEditor() {
     busy.value = true
     error.value = ''
     try {
-      const created = await creativeCanvasApi.create(boardTitle, run.signal)
+      const created = await creativeCanvasApi.create(boardTitle, run.signal, initialDocument)
       if (!session.isCurrent(run)) return null
       applyLoadedBoard(created)
       return created
@@ -276,6 +305,7 @@ export function useCanvasEditor() {
       return false
     }
     const wasUnconfirmed = saveUnconfirmed.value
+    saveGeneration += 1
     saving.value = true
     error.value = ''
     saveErrorKind.value = null
@@ -583,6 +613,69 @@ export function useCanvasEditor() {
     }
   }
 
+  async function duplicateBoard(sourceId: string, customTitle?: string): Promise<CreativeCanvas | null> {
+    if (!isCanvasUuid(sourceId)) return null
+    const run = session.startRun()
+    if (!run) {
+      clearAllForOwnerLoss()
+      error.value = '请先登录创作画布。'
+      return null
+    }
+    busy.value = true
+    error.value = ''
+    try {
+      const duplicated = await creativeCanvasApi.duplicate(sourceId, customTitle, run.signal)
+      if (!session.isCurrent(run)) return null
+      upsertSummary(duplicated)
+      return duplicated
+    } catch (err) {
+      if (!session.isCurrent(run) || isAbortError(err)) return null
+      error.value = getApiErrorMessage(err, '复制画布失败，请稍后重试。')
+      return null
+    } finally {
+      if (session.isCurrent(run)) busy.value = false
+    }
+  }
+
+  let silentRefreshInFlight = false
+  async function refreshBoardSilently(): Promise<void> {
+    const current = board.value
+    if (!current || busy.value || saving.value || conflict.value || silentRefreshInFlight) return
+    const loadToken = boardLoadToken
+    const startSaveGen = saveGeneration
+    const expectedRevision = current.revision
+    const ownerId = session.currentUserId()
+    if (ownerId === null) return
+    silentRefreshInFlight = true
+    try {
+      const fresh = await creativeCanvasApi.get(current.id)
+      if (
+        loadToken !== boardLoadToken ||
+        startSaveGen !== saveGeneration ||
+        saving.value ||
+        conflict.value ||
+        session.currentUserId() !== ownerId ||
+        board.value?.id !== current.id ||
+        board.value.revision !== expectedRevision ||
+        fresh.revision !== expectedRevision
+      ) {
+        return
+      }
+      // Refresh live runtime status (assets, attempts, inputs) only for the exact matching revision snapshot.
+      const { inputs: _droppedInputs, ...baseBoard } = board.value
+      board.value = {
+        ...baseBoard,
+        assets: fresh.assets,
+        attempts: fresh.attempts,
+        ...(fresh.inputs ? { inputs: fresh.inputs } : {}),
+      }
+    } catch {
+      // Silent background status poll ignores transient failures.
+    } finally {
+      silentRefreshInFlight = false
+    }
+  }
+
   function rename(nextTitle: string): void {
     if (!board.value) return
     title.value = nextTitle.slice(0, MAX_BOARD_TITLE_LENGTH)
@@ -620,6 +713,8 @@ export function useCanvasEditor() {
     canRedo,
     open,
     create,
+    duplicateBoard,
+    refreshBoardSilently,
     save,
     removeBoard,
     rename,
