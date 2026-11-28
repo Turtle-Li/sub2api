@@ -23,20 +23,20 @@ import (
 
 // antigravityRetryLoopParams 重试循环的参数
 type antigravityRetryLoopParams struct {
-	ctx             context.Context
-	prefix          string
-	account         *Account
-	proxyURL        string
-	accessToken     string
-	action          string
-	body            []byte
-	c               *gin.Context
-	httpUpstream    HTTPUpstream
-	settingService  *SettingService
-	accountRepo     AccountRepository // 用于智能重试的模型级别限流
-	handleError     func(ctx context.Context, prefix string, account *Account, statusCode int, headers http.Header, body []byte, requestedModel string, groupID int64, sessionHash string, isStickySession bool) *handleModelRateLimitResult
-	requestedModel  string // 用于限流检查的原始请求模型
-	isStickySession bool   // 是否为粘性会话（用于账号切换时的缓存计费判断）
+	ctx              context.Context
+	prefix           string
+	account          *Account
+	proxyURL         string
+	accessToken      string
+	action           string
+	body             []byte
+	c                *gin.Context
+	httpUpstream     HTTPUpstream
+	settingService   *SettingService
+	accountRepo      AccountRepository // 用于智能重试的模型级别限流
+	handleError      func(ctx context.Context, prefix string, account *Account, statusCode int, headers http.Header, body []byte, requestedModel string, groupID int64, sessionHash string, isStickySession bool) *handleModelRateLimitResult
+	requestedModel   string // 用于限流检查的原始请求模型
+	isStickySession  bool   // 是否为粘性会话（用于账号切换时的缓存计费判断）
 	groupID          int64  // 用于模型级限流时清除粘性会话
 	sessionHash      string // 用于模型级限流时清除粘性会话
 	overagesInjected bool   // 预检查已主动注入 AI Credits
@@ -136,7 +136,9 @@ func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParam
 	// 免费配额耗尽（QUOTA_EXHAUSTED）：上游已明确该账号在配额重置前不可用（重置时间通常以小时计），
 	// 同号指数退避重试只会多打必然失败的请求并白等数秒，积分路径还会被逐次重复尝试。
 	// 积分未接住时，按重试用尽时的同一套规则冷却账号，并像 RATE_LIMIT_EXCEEDED 长延迟一样立即切换账号。
-	if resp.StatusCode == http.StatusTooManyRequests &&
+	// 已归类的余额失败本身就是不可同号重试的切换信号，走下方冷却逻辑并保留脱敏错误。
+	if creditsBalanceFailure == nil &&
+		resp.StatusCode == http.StatusTooManyRequests &&
 		category == antigravity429QuotaExhausted &&
 		p.account.Platform == PlatformAntigravity {
 		logger.LegacyPrintf("service.antigravity_gateway", "%s status=%d quota_exhausted account=%d body=%s (cool down and switch account, skip same-account retries)",
@@ -208,9 +210,7 @@ func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParam
 	if creditsBalanceFailure != nil {
 		// No explicit model cooldown was stored above. Apply the normal 429
 		// policy to the free-tier response before ending this account attempt.
-		if p.handleError != nil {
-			p.handleError(p.ctx, p.prefix, p.account, resp.StatusCode, resp.Header, respBody, p.requestedModel, p.groupID, p.sessionHash, p.isStickySession)
-		}
+		s.applyAntigravity429Cooldown(p, resp, respBody)
 		return &smartRetryResult{action: smartRetryActionBreakWithResp, err: creditsBalanceFailure}
 	}
 
@@ -964,6 +964,9 @@ func (s *AntigravityGatewayService) setAntigravityModelRateLimits(ctx context.Co
 // 无原因、无重置时间的裸 429 每个请求最多冷却一个账号：它更可能由请求本身触发，
 // 不能让同一个请求把它碰到的每个账号都冷却掉。
 func (s *AntigravityGatewayService) applyAntigravity429Cooldown(p antigravityRetryLoopParams, resp *http.Response, respBody []byte) {
+	if p.handleError == nil {
+		return
+	}
 	if isBareAntigravity429(resp.StatusCode, respBody) && !claimBare429Cooldown(p.c, p.account.ID) {
 		logger.LegacyPrintf("service.antigravity_gateway", "%s status=%d bare_429_cooldown_skipped account=%d (this request already cooled another account; the request is the likely cause)", p.prefix, resp.StatusCode, p.account.ID)
 		return

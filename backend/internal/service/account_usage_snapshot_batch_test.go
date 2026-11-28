@@ -252,7 +252,7 @@ func TestAccountUsageServiceAntigravityStaleWhileRevalidate(t *testing.T) {
 	staleUsage := &UsageInfo{
 		Source: "active",
 		AntigravityQuota: map[string]*AntigravityModelQuota{
-			"claude-opus-4-6": {Utilization: 35, ResetTime: staleReset.Format(time.RFC3339)},
+			"claude-opus-4-6": {Utilization: 35.25, ResetTime: staleReset.Format(time.RFC3339)},
 		},
 	}
 	// Seed expired cache entry (older than apiCacheTTL).
@@ -280,7 +280,7 @@ func TestAccountUsageServiceAntigravityStaleWhileRevalidate(t *testing.T) {
 	require.Equal(t, "snapshot", usageMap[202].Source)
 	require.Equal(t, snapshotRefreshStateRefreshing, usageMap[202].SnapshotRefreshState)
 	require.NotNil(t, usageMap[202].AntigravityQuota["claude-opus-4-6"])
-	require.Equal(t, 35, usageMap[202].AntigravityQuota["claude-opus-4-6"].Utilization)
+	require.Equal(t, 35.25, usageMap[202].AntigravityQuota["claude-opus-4-6"].Utilization, "stale quota retains fractional precision")
 
 	// All 5 remaining cold accounts (including the 3rd batch: 206, 207) are queued as "refreshing", not dropped.
 	for id := int64(203); id <= 207; id++ {
