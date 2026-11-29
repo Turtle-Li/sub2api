@@ -1,0 +1,18 @@
+[Unit]
+Description=Sample Sub2API host memory pressure and container memory charges
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /opt/sub2api/scripts/sub2api-memory-pressure.py sample
+TimeoutStartSec=8s
+Nice=10
+CPUWeight=10
+MemoryMax=64M
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+RestrictAddressFamilies=AF_UNIX
+StandardOutput=journal
+StandardError=journal

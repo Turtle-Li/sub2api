@@ -31,6 +31,9 @@ This directory contains files for deploying Sub2API on Linux servers and Apple-s
 
 ## Explicit Production Releases (Dedicated Server)
 
+For single-host memory telemetry, the optional release headroom gate and its
+separate host installation, see [Memory Pressure Safeguards](MEMORY_PRESSURE_RUNBOOK.md).
+
 Ordinary pushes and tags do not start GitHub Actions. CI, security scans,
 artifact releases, and production deployment are all manually dispatched.
 The production workflow checks out the exact fork `main` commit on a

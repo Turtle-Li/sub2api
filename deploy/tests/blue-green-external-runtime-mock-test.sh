@@ -1330,6 +1330,42 @@ if (
 fi
 assert_contains "$OUTPUT" 'UNIFIED_PAYMENT_WEBHOOK_PUBLIC_KEYS_JSON is invalid'
 
+# Memory gate failures must leave both serving upstream and recovery authority
+# untouched. Stub only the numeric observer; run the real blue-green control flow.
+mkdir -p "$APP_DIR/scripts"
+touch "$APP_DIR/scripts/sub2api-memory-pressure.py"
+printf '%s\n' '{"before-start":768,"before-switch":400}' >"$APP_DIR/.sub2api-release-memory.json"
+cat >"$FAKE_BIN/timeout" <<'EOF'
+#!/usr/bin/env bash
+[[ "$1" = 7s && "$2" = /usr/bin/python3 && "$6" = check ]] || exit 64
+printf 'memory-check %s\n' "$7" >>"$FAKE_DOCKER_CALLS"
+[ "$7" != "${FAKE_MEMORY_REFUSE_STAGE:-}" ]
+EOF
+chmod +x "$FAKE_BIN/timeout"
+for memory_stage in before-start before-switch; do
+  rm -rf "$(state_path sub2api-green)"
+  printf 'reverse_proxy sub2api:8080\n' >"$APP_DIR/Caddyfile"
+  cp "$APP_DIR/Caddyfile" "$CADDY_STARTUP_FILE"
+  cp "$APP_DIR/Caddyfile" "$CADDY_ACTIVE_FILE"
+  : >"$CALLS"
+  if FAKE_DOCKER_CADDY_FLOW=true FAKE_MEMORY_REFUSE_STAGE="$memory_stage" run_helper >"$OUTPUT" 2>&1; then
+    fail "memory gate allowed a refused stage: $memory_stage"
+  fi
+  assert_contains "$OUTPUT" "release memory gate refused $memory_stage"
+  assert_contains "$CALLS" "memory-check $memory_stage"
+  assert_not_contains "$CALLS" 'caddy reload'
+  assert_contains "$APP_DIR/Caddyfile" 'reverse_proxy sub2api:8080'
+  cmp "$APP_DIR/Caddyfile" "$CADDY_STARTUP_FILE"
+  cmp "$APP_DIR/Caddyfile" "$CADDY_ACTIVE_FILE"
+  [ ! -e "$APP_DIR/.sub2api-blue-green-caddy-transaction.env" ] || fail 'memory denial published a switch transaction'
+  if [ "$memory_stage" = before-start ]; then
+    [ ! -e "$(state_path sub2api-green)" ] || fail 'memory denial started or created a candidate'
+  else
+    [ -d "$(state_path sub2api-green)" ] || fail 'test did not exercise the warmed candidate'
+  fi
+done
+rm -f "$APP_DIR/.sub2api-release-memory.json" "$APP_DIR/scripts/sub2api-memory-pressure.py" "$FAKE_BIN/timeout"
+
 # The Caddy switch publishes recovery authority before its first in-place
 # write. A remount failure after the startup file write must restore host,
 # startup, and active views and remove only the completed transaction.

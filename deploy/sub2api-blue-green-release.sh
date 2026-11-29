@@ -234,6 +234,23 @@ die() {
   exit 1
 }
 
+release_memory_check() {
+  local stage="$1" policy="${APP_DIR}/.sub2api-release-memory.json"
+  local helper="${APP_DIR}/scripts/sub2api-memory-pressure.py"
+  # An opted-in forward release has to pass both checks. Recovery and a
+  # stopped precreate must remain available, even during memory pressure.
+  [ "$ALLOW_ISOLATED_OLD_CONTAINER" = false ] && [ "$ROUTE_CONTRACT_WARN_ONLY" = false ] \
+    && [ "$PRECREATE_ONLY" = false ] || return 0
+  [ -e "$policy" ] || [ -L "$policy" ] || return 0
+  if [ "$stage" = before-start ] && container_running "$NEW_CONTAINER"; then
+    return 0
+  fi
+  [ ! -L "$helper" ] && [ -f "$helper" ] && [ "$(stat -c '%u:%g:%a' "$helper")" = '0:0:750' ] \
+    || die "release memory helper is missing or not a root:root regular file with mode 0750"
+  timeout 7s /usr/bin/python3 -I -B "$helper" check "$stage" "$policy" \
+    || die "release memory gate refused ${stage}; existing traffic was not switched"
+}
+
 caddy_namespace_remount() {
   local container_pid="$1" access_mode="$2"
   case "$CADDY_CONFIG_PATH" in
@@ -2215,6 +2232,8 @@ if [ "${UNIFIED_PAYMENT_ENABLED:-false}" = true ]; then
     || die "Docker volume $UNIFIED_PAYMENT_VAULT_VOLUME does not exist"
 fi
 
+release_memory_check before-start
+
 if [ "$DEPENDENCY_MODE" = external ]; then
   if container_exists "$NEW_CONTAINER"; then
     if [ "$PRECREATE_ONLY" = true ]; then
@@ -2396,6 +2415,7 @@ else
     || die "Caddy candidate validation failed before any live mutation"
   route_contract_check_file "$container_release_caddy" \
     || die "Caddy candidate image route contract failed before any live mutation"
+  release_memory_check before-switch
   publish_caddy_switch_transaction \
     || die "could not publish the Caddy upstream recovery transaction"
 
