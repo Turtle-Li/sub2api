@@ -271,7 +271,7 @@ func ExtractInteractionAudioWAV(respBody []byte) ([]byte, string, error) {
 	}
 
 	if lastData == "" {
-		return nil, "", errors.New("Gemini interactions response did not contain an audio block")
+		return nil, "", errors.New("gemini interactions response did not contain an audio block")
 	}
 	raw, err := base64.StdEncoding.DecodeString(lastData)
 	if err != nil {
@@ -385,20 +385,20 @@ func estimateGeminiInteractionInputTokens(reqBody []byte) int {
 	input := gjson.GetBytes(reqBody, "input")
 	switch {
 	case input.Type == gjson.String:
-		sb.WriteString(input.String())
+		_, _ = sb.WriteString(input.String())
 	case input.IsArray():
 		input.ForEach(func(_, turn gjson.Result) bool {
 			if t := turn.Get("text").String(); t != "" {
-				sb.WriteString(t)
+				_, _ = sb.WriteString(t)
 			}
 			turn.Get("content").ForEach(func(_, item gjson.Result) bool {
 				if t := item.Get("text").String(); t != "" {
-					sb.WriteString(t)
+					_, _ = sb.WriteString(t)
 				}
 				item.Get("annotations").ForEach(func(_, ann gjson.Result) bool {
 					if style := ann.Get("style").String(); style != "" {
-						sb.WriteString(" ")
-						sb.WriteString(style)
+						_, _ = sb.WriteString(" ")
+						_, _ = sb.WriteString(style)
 					}
 					return true
 				})

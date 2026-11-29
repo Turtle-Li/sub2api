@@ -37,7 +37,7 @@ func (s *OpenAIGatewayService) museStudioLedger() DurableVideoJobRepository {
 func (s *OpenAIGatewayService) FindMuseStudioJob(ctx context.Context, k *APIKey, id string) (*DurableVideoJob, error) {
 	r := s.museStudioLedger()
 	if r == nil {
-		return nil, errors.New("Muse Studio ledger unavailable")
+		return nil, errors.New("muse studio ledger unavailable")
 	}
 	if k == nil || k.GroupID == nil || k.ID != VideoStudioWalletSlot || !IsMuseVideoTaskID(id) {
 		return nil, nil
@@ -148,7 +148,7 @@ func (s *OpenAIGatewayService) reconcileMuseStudioWallet(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != 200 {
 		return
 	}

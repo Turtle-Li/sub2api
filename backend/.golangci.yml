@@ -140,6 +140,12 @@ linters:
         linters: [ gosec ]
         text: 'G70[34]'
 
+issues:
+  # Report every finding. The defaults (3 per identical message, 50 per linter)
+  # hid half of the backlog and let a new finding hide behind older ones.
+  max-same-issues: 0
+  max-issues-per-linter: 0
+
 formatters:
   enable:
     - gofmt

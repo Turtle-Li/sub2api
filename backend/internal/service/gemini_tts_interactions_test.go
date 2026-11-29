@@ -36,7 +36,7 @@ func buildTestPCM16MonoWAV(durationSec float64, withExtraChunk bool) ([]byte, []
 
 	var chunks bytes.Buffer
 	// fmt chunk
-	chunks.WriteString("fmt ")
+	_, _ = chunks.WriteString("fmt ")
 	_ = binary.Write(&chunks, binary.LittleEndian, uint32(16))
 	_ = binary.Write(&chunks, binary.LittleEndian, uint16(1))
 	_ = binary.Write(&chunks, binary.LittleEndian, uint16(channels))
@@ -47,21 +47,21 @@ func buildTestPCM16MonoWAV(durationSec float64, withExtraChunk bool) ([]byte, []
 
 	if withExtraChunk {
 		extra := []byte("sub2api-meta")
-		chunks.WriteString("LIST")
+		_, _ = chunks.WriteString("LIST")
 		_ = binary.Write(&chunks, binary.LittleEndian, uint32(len(extra)))
-		chunks.Write(extra)
+		_, _ = chunks.Write(extra)
 	}
 
 	// data chunk
-	chunks.WriteString("data")
+	_, _ = chunks.WriteString("data")
 	_ = binary.Write(&chunks, binary.LittleEndian, uint32(len(pcm)))
-	chunks.Write(pcm)
+	_, _ = chunks.Write(pcm)
 
 	var wav bytes.Buffer
-	wav.WriteString("RIFF")
+	_, _ = wav.WriteString("RIFF")
 	_ = binary.Write(&wav, binary.LittleEndian, uint32(4+chunks.Len()))
-	wav.WriteString("WAVE")
-	wav.Write(chunks.Bytes())
+	_, _ = wav.WriteString("WAVE")
+	_, _ = wav.Write(chunks.Bytes())
 	return wav.Bytes(), pcm
 }
 

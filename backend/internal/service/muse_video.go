@@ -112,7 +112,7 @@ func (s *OpenAIGatewayService) forwardMuseVideo(ctx context.Context, c *gin.Cont
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		if endpoint == MuseVideoCreate && resp.StatusCode == http.StatusConflict {
 			if q, ok := ctx.Value(videoStudioQuoteKey{}).(videoStudioQuote); ok && q.requestID != "" {
-				return nil, nil, errors.New("Muse submission receipt is uncertain")
+				return nil, nil, errors.New("muse submission receipt is uncertain")
 			}
 		}
 		return nil, nil, museUpstreamError(c, resp.StatusCode, endpoint.IsVideoLookupRequest())

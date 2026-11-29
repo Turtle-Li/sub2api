@@ -11,7 +11,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/runtimegate"
 	"github.com/google/uuid"
-	"github.com/redis/go-redis/v9"
 )
 
 const (
@@ -19,17 +18,6 @@ const (
 	opsAlertDeliveryLease   = 90 * time.Second
 	opsAlertDeliveryPoll    = 2 * time.Second
 )
-
-// One shared rolling-hour quota survives active generation changes. Quota is
-// consumed immediately before dispatch; transient failures count as attempts.
-var opsAlertDeliveryRateScript = redis.NewScript(`
-local now = tonumber(ARGV[1])
-redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - 3600000)
-if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[2]) then return 0 end
-redis.call('ZADD', KEYS[1], now, ARGV[3])
-redis.call('PEXPIRE', KEYS[1], 3600000)
-return 1
-`)
 
 func (s *OpsAlertEvaluatorService) planOpsAlertDeliveries(ctx context.Context, runtimeCfg *OpsAlertRuntimeSettings, rule *OpsAlertRule, event *OpsAlertEvent) []OpsAlertDeliveryTarget {
 	plan := make([]OpsAlertDeliveryTarget, 0, 2)
@@ -246,9 +234,8 @@ func (s *OpsAlertEvaluatorService) allowOpsAlertDelivery(ctx context.Context, ch
 	if limit <= 0 {
 		return true, nil
 	}
-	if s.redisClient != nil {
-		allowed, err := opsAlertDeliveryRateScript.Run(ctx, s.redisClient, []string{"ops:alert:delivery-rate:" + channel}, now.UnixMilli(), limit, uuid.NewString()).Int()
-		return allowed == 1, err
+	if allowed, shared, err := s.reserveSharedOpsAlertDeliveryQuota(ctx, channel, limit, now); shared {
+		return allowed, err
 	}
 	limiter := s.emailLimiter
 	if channel == OpsAlertDeliveryFeishu {

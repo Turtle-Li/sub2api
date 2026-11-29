@@ -127,7 +127,7 @@ func (s *ChannelService) PreviewPlatformDisplayModels(ctx context.Context, draft
 
 func canSyncPlatform(g *Group, platform string) bool {
 	return (g.Platform == PlatformComposite || g.Platform == platform) &&
-		!(g.Platform == PlatformOpenAI && g.CodexModelsManifestConfig.Enabled)
+		(g.Platform != PlatformOpenAI || !g.CodexModelsManifestConfig.Enabled)
 }
 
 func platformDisplayNames(ch *Channel, platform string, models []SupportedModel) []string {

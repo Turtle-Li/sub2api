@@ -25,11 +25,11 @@ func IsTailnetIP(ip netip.Addr) bool { return tailnetIPv4.Contains(ip) }
 func ValidateControlURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "http" || u.User != nil || u.Path != "" || u.Port() != ControlPort || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return errors.New("Shanghai delivery control must be a Tailnet IPv4 origin on port " + ControlPort)
+		return errors.New("shanghaidelivery: control must be a Tailnet IPv4 origin on port " + ControlPort)
 	}
 	ip, err := netip.ParseAddr(u.Hostname())
 	if err != nil || !IsTailnetIP(ip) {
-		return errors.New("Shanghai delivery control address is not a Tailnet IPv4 address")
+		return errors.New("shanghaidelivery: control address is not a Tailnet IPv4 address")
 	}
 	return nil
 }

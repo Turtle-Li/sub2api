@@ -62,7 +62,7 @@ func TestCtxPoolUnavailableUsesAuthoritativeTerminalOrFailsOnce(t *testing.T) {
 			})
 			defer server.Close()
 			cli := dialPassthroughLifecycleClient(t, server)
-			defer cli.CloseNow()
+			defer func() { _ = cli.CloseNow() }()
 			up.Send(tc.first)
 			first, err := readPassthroughLifecycleFrame(t, cli, 3*time.Second)
 			require.NoError(t, err)

@@ -7,7 +7,7 @@ import (
 	"net/http"
 )
 
-var errMuseMediaOnlyUpstream = errors.New("Muse account only supports native image and video forwarding")
+var errMuseMediaOnlyUpstream = errors.New("muse account only supports native image and video forwarding")
 
 func (s *OpenAIGatewayService) SetPluginManager(manager *PluginManager) {
 	s.pluginManager = manager

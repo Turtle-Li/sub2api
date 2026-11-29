@@ -23,7 +23,7 @@ ORDER BY j.id LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var pending []service.BatchImageShanghaiAcknowledgement
 	for rows.Next() {
 		var item service.BatchImageShanghaiAcknowledgement

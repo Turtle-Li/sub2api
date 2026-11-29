@@ -18,7 +18,7 @@ func (r *apiKeyRepository) VideoStudioGroupIDs(ctx context.Context, user int64) 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var ids []int64
 	for rows.Next() {
 		var id int64
@@ -64,7 +64,7 @@ func (r *apiKeyRepository) FindVideoStudioJob(ctx context.Context, user int64, i
 	if err != nil {
 		return service.VideoStudioJob{}, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	if !rows.Next() {
 		if err := rows.Err(); err != nil {
 			return service.VideoStudioJob{}, err
@@ -78,7 +78,7 @@ func (r *apiKeyRepository) ListVideoStudioJobs(ctx context.Context, user int64, 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	items := []service.VideoStudioJob{}
 	for rows.Next() {
 		j, err := scanStudioJob(rows)

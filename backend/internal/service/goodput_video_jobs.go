@@ -20,8 +20,8 @@ const (
 )
 
 var (
-	ErrGoodPutVideoFunds = errors.New("Insufficient balance or API key allowance for this video")
-	ErrGoodPutVideoLimit = errors.New("A previous video submission is still running or unconfirmed; check the original task instead of resubmitting")
+	ErrGoodPutVideoFunds = errors.New("insufficient balance or API key allowance for this video")
+	ErrGoodPutVideoLimit = errors.New("a previous video submission is still running or unconfirmed; check the original task instead of resubmitting")
 	ErrGoodPutVideoGroup = errors.New("GoodPut H3 submissions are not enabled for this group")
 )
 

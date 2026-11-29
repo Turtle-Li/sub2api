@@ -46,7 +46,11 @@ func main() {
 	if root == "" || !path.IsAbs(root) || strings.Contains(root, ":") {
 		log.Fatal("missing private systemd state directory")
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		log.Fatal("default HTTP transport is not *http.Transport")
+	}
+	transport := base.Clone()
 	transport.Proxy = nil
 	transport.DisableCompression = true
 	transport.DialContext = (&net.Dialer{Timeout: 4 * time.Second}).DialContext

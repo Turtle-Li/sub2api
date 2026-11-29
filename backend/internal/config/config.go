@@ -3754,7 +3754,7 @@ func (c *Config) Validate() error {
 			c.BatchImage.ShanghaiDeliveryCanaryUserID < 0 || c.BatchImage.DeliveryCOSForcePathStyle ||
 			c.BatchImage.DeliveryCOSRegion != "ap-shanghai" || c.BatchImage.DeliveryCOSEndpoint != "https://cos.ap-shanghai.myqcloud.com" ||
 			time.Duration(c.ImageUpscale.JobTimeoutSeconds)*time.Second >= shanghaidelivery.TicketTTL {
-			return fmt.Errorf("Shanghai Image Studio delivery requires a non-negative canary user ID, enabled Mini and Aliyun, a bounded job timeout, and virtual-hosted Shanghai COS")
+			return fmt.Errorf("batch image: Shanghai Image Studio delivery requires a non-negative canary user ID, enabled Mini and Aliyun, a bounded job timeout, and virtual-hosted Shanghai COS")
 		}
 	}
 	if _, raw := os.LookupEnv("IMAGE_UPSCALE_ALIYUN_CREDENTIALS"); raw {

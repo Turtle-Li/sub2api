@@ -167,7 +167,7 @@ func validateStudioImage(ctx context.Context, s string) error {
 }
 func (q studioSubmission) providerBody(ctx context.Context, m service.VideoStudioModel) ([]byte, error) {
 	if q.Model == service.MuseVideoModel && q.Seconds != service.MuseVideoDefaultSeconds {
-		return nil, errors.New("Muse 成片时长由渠道决定，不能自定义秒数")
+		return nil, errors.New("成片时长由 Muse 渠道决定，不能自定义秒数")
 	}
 	if q.Model != m.ID || q.Seconds < m.MinSeconds || q.Seconds > m.MaxSeconds || (q.Size != "" && !slices.Contains(m.Sizes, q.Size)) {
 		return nil, errors.New("此模型不支持所选时长或画幅")

@@ -85,6 +85,11 @@ func (s *Server) Ingress() http.Handler {
 	return mux
 }
 
+// withSlot is the only producer of slot directories. gosec G703 annotations in
+// this file refer to this boundary: dir is filepath.Join(s.Root, id), id passed
+// validID (exactly 64 lowercase hex characters, so no separators or dot
+// segments), and Root is the absolute systemd STATE_DIRECTORY (mode 0700,
+// owned by the service's DynamicUser), which requests cannot influence.
 func (s *Server) withSlot(w http.ResponseWriter, r *http.Request, run func(string, string)) {
 	id := r.PathValue("id")
 	if !validID(id) {
@@ -268,7 +273,7 @@ func (s *Server) reserveLocked(dir string, size int64) bool {
 	if err != nil {
 		return false
 	}
-	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) && len(entries) >= maxSlots {
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) && len(entries) >= maxSlots { //nolint:gosec // G703: slot path, see withSlot
 		return false
 	}
 	for _, entry := range entries {
@@ -286,11 +291,11 @@ func (s *Server) reserveLocked(dir string, size int64) bool {
 			return false
 		}
 	}
-	return os.Mkdir(dir, 0700) == nil || isDirectory(dir)
+	return os.Mkdir(dir, 0700) == nil || isDirectory(dir) //nolint:gosec // G703: slot path, see withSlot
 }
 
 func isDirectory(dir string) bool {
-	info, err := os.Stat(dir)
+	info, err := os.Stat(dir) //nolint:gosec // G703: slot path, see withSlot
 	return err == nil && info.IsDir()
 }
 
@@ -314,8 +319,8 @@ func (s *Server) stageImage(w http.ResponseWriter, r *http.Request, dir string, 
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
-	defer func() { _ = f.Close(); _ = os.Remove(name) }()
-	sha, md := sha256.New(), md5.New() // COS verifies single-part Content-MD5; SHA-256 identifies the staged bytes.
+	defer func() { _ = f.Close(); _ = os.Remove(name) }() //nolint:gosec // G703: slot path, see withSlot
+	sha, md := sha256.New(), md5.New()                    // COS verifies single-part Content-MD5; SHA-256 identifies the staged bytes.
 	n, err := io.Copy(io.MultiWriter(f, sha, md), http.MaxBytesReader(w, r.Body, MaxImage))
 	if err != nil || n != r.ContentLength || r.Context().Err() != nil {
 		w.WriteHeader(http.StatusBadRequest)
@@ -335,7 +340,7 @@ func (s *Server) stageImage(w http.ResponseWriter, r *http.Request, dir string, 
 	slot.Image = &Image{Bytes: n, Width: cfg.Width, Height: cfg.Height, MimeType: mime,
 		SHA256: hex.EncodeToString(sha.Sum(nil)), MD5Base64: base64.StdEncoding.EncodeToString(md.Sum(nil))}
 	if f.Sync() != nil || f.Close() != nil || writeState(dir, "slot", slot) != nil ||
-		os.Rename(name, filepath.Join(dir, "image")) != nil || syncDir(dir) != nil || syncDir(s.Root) != nil {
+		os.Rename(name, filepath.Join(dir, "image")) != nil || syncDir(dir) != nil || syncDir(s.Root) != nil { //nolint:gosec // G703: slot path, see withSlot
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
@@ -348,7 +353,7 @@ func (s *Server) openStagingFile(dir, name string, size int64) (*os.File, error)
 	if !s.reserveLocked(dir, size) {
 		return nil, errors.New("delivery spool is at capacity")
 	}
-	return os.OpenFile(name, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0600)
+	return os.OpenFile(name, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0600) //nolint:gosec // G703: slot path, see withSlot
 }
 
 func (s *Server) publish(w http.ResponseWriter, r *http.Request) {
@@ -417,7 +422,7 @@ func (s *Server) matchObject(ctx context.Context, u *url.URL, expected *Image) (
 	if err != nil {
 		return false, false
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusNotFound {
 		return false, true
 	}
@@ -430,11 +435,11 @@ func (s *Server) matchObject(ctx context.Context, u *url.URL, expected *Image) (
 }
 
 func (s *Server) putObject(ctx context.Context, u *url.URL, dir string, img *Image) bool {
-	file, err := os.Open(filepath.Join(dir, "image"))
+	file, err := os.Open(filepath.Join(dir, "image")) //nolint:gosec // G703: slot path, see withSlot
 	if err != nil {
 		return false
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u.String(), file)
 	if err != nil {
 		return false
@@ -444,11 +449,11 @@ func (s *Server) putObject(ctx context.Context, u *url.URL, dir string, img *Ima
 	req.Header.Set("Content-MD5", img.MD5Base64)
 	req.Header.Set("X-Cos-Meta-Sub2-Sha256", img.SHA256)
 	req.Header.Set("X-Cos-Forbid-Overwrite", "true")
-	resp, err := s.HTTP.Do(req)
+	resp, err := s.HTTP.Do(req) //nolint:gosec // G704: u 已经 destination() 校验为 https+固定 COSHost+slot 绑定对象路径+短期签名；客户端禁用代理与重定向
 	if err != nil {
 		return false
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	return resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusConflict
 }
 
@@ -459,7 +464,7 @@ func (s *Server) acknowledge(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusConflict)
 			return
 		}
-		if os.RemoveAll(dir) != nil || syncDir(s.Root) != nil {
+		if os.RemoveAll(dir) != nil || syncDir(s.Root) != nil { //nolint:gosec // G703: slot path, see withSlot
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
@@ -479,12 +484,12 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer s.thumbnail.Unlock()
-		f, err := os.Open(filepath.Join(dir, "image"))
+		f, err := os.Open(filepath.Join(dir, "image")) //nolint:gosec // G703: slot path, see withSlot
 		if err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 		encoded, err := studiothumbnail.Encode(f)
 		if err != nil {
 			w.WriteHeader(http.StatusUnprocessableEntity)
@@ -498,7 +503,7 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request) {
 
 func readSlot(dir string) (Slot, error) {
 	var value Slot
-	if _, err := os.Stat(filepath.Join(dir, "image")); err == nil {
+	if _, err := os.Stat(filepath.Join(dir, "image")); err == nil { //nolint:gosec // G703: slot path, see withSlot
 		if err := readState(dir, "slot", &value); err != nil {
 			return Slot{}, err
 		}
@@ -528,7 +533,7 @@ func readTicket(dir string) (ticket, error) {
 }
 
 func readState(dir, name string, dst any) error {
-	raw, err := os.ReadFile(filepath.Join(dir, name))
+	raw, err := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // G703: slot path, see withSlot
 	if err != nil {
 		return err
 	}
@@ -540,7 +545,7 @@ func writeState(dir, name string, value any) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = f.Close(); _ = os.Remove(f.Name()) }()
+	defer func() { _ = f.Close(); _ = os.Remove(f.Name()) }() //nolint:gosec // G703: slot path, see withSlot
 	if err = json.NewEncoder(f).Encode(value); err == nil {
 		err = f.Sync()
 	}
@@ -548,7 +553,7 @@ func writeState(dir, name string, value any) error {
 		err = closeErr
 	}
 	if err == nil {
-		err = os.Rename(f.Name(), filepath.Join(dir, name))
+		err = os.Rename(f.Name(), filepath.Join(dir, name)) //nolint:gosec // G703: slot path, see withSlot
 	}
 	if err == nil {
 		err = syncDir(dir)
@@ -557,11 +562,11 @@ func writeState(dir, name string, value any) error {
 }
 
 func syncDir(dir string) error {
-	f, err := os.Open(dir)
+	f, err := os.Open(dir) //nolint:gosec // G703: slot path, see withSlot
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	return f.Sync()
 }
 

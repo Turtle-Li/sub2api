@@ -165,11 +165,12 @@ func TestUpstreamBalanceHTTPProtocolEntriesDoNotCommitOrRetry(t *testing.T) {
 				require.NoError(t, err)
 				switch tc.route {
 				case "claude", "claude passthrough", "bedrock":
-					if tc.route == "bedrock" {
+					switch tc.route {
+					case "bedrock":
 						account.Type = AccountTypeBedrock
 						account.Credentials["auth_mode"] = "apikey"
 						account.Credentials["region"] = "us-east-1"
-					} else if tc.route == "claude passthrough" {
+					case "claude passthrough":
 						account.Extra["anthropic_passthrough"] = true
 					}
 					_, err = gateway.Forward(ctx, c, account, parsed)
@@ -212,7 +213,8 @@ func TestUpstreamBalanceHTTPProtocolEntriesDoNotCommitOrRetry(t *testing.T) {
 				require.False(t, c.Writer.Written())
 				require.False(t, IsResponseCommitted(c))
 				value, _ := c.Get(OpsUpstreamErrorsKey)
-				events := value.([]*OpsUpstreamErrorEvent)
+				events, ok := value.([]*OpsUpstreamErrorEvent)
+				require.True(t, ok)
 				require.Len(t, events, 1)
 				require.Equal(t, status, events[0].UpstreamStatusCode)
 				require.Equal(t, "insufficient_quota", events[0].ProviderCode)
@@ -254,7 +256,8 @@ func TestOpsUpstreamProviderCodeSurvivesBodyLoggingDisabled(t *testing.T) {
 		Platform: PlatformOpenAI, AccountID: 258, UpstreamStatusCode: 503,
 	})
 	value, _ := c.Get(OpsUpstreamErrorsKey)
-	events := value.([]*OpsUpstreamErrorEvent)
+	events, ok := value.([]*OpsUpstreamErrorEvent)
+	require.True(t, ok)
 	require.Len(t, events, 2)
 	require.Equal(t, "vendor:capacity", events[0].ProviderCode)
 	require.Empty(t, events[0].UpstreamResponseBody)

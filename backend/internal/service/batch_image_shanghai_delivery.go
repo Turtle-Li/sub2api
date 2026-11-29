@@ -27,7 +27,7 @@ const (
 	batchImageShanghaiSigningTTL = time.Minute
 )
 
-var errShanghaiMiniWon = errors.New("Shanghai already has the Mini result")
+var errShanghaiMiniWon = errors.New("shanghai delivery: already has the Mini result")
 
 func batchImageUsesShanghai(job *BatchImageJob) bool {
 	return job != nil && batchImageDerefString(job.ProviderOutputRef) == BatchImageShanghaiSourceRef
@@ -57,7 +57,10 @@ func batchImageShanghaiJobShape(job *BatchImageJob) bool {
 }
 
 var batchImageShanghaiHTTP = func() *http.Client {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport := &http.Transport{ForceAttemptHTTP2: true, MaxIdleConns: 100, IdleConnTimeout: 90 * time.Second, TLSHandshakeTimeout: 10 * time.Second}
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport = base.Clone()
+	}
 	transport.Proxy = nil
 	transport.DialContext = (&net.Dialer{Timeout: 4 * time.Second}).DialContext
 	transport.ResponseHeaderTimeout = batchImageShanghaiTimeout
@@ -94,7 +97,7 @@ func (s *batchImageShanghaiSlot) request(ctx context.Context, method, subpath st
 	}
 	req, err := http.NewRequestWithContext(ctx, method, s.endpoint+subpath, r)
 	if err != nil {
-		return errors.New("Shanghai controller request invalid")
+		return errors.New("shanghai controller request invalid")
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
@@ -104,16 +107,16 @@ func (s *batchImageShanghaiSlot) request(ctx context.Context, method, subpath st
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return errors.New("Shanghai controller transport failed")
+		return errors.New("shanghai controller transport failed")
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
 		return shanghaiHTTPStatus(resp.StatusCode)
 	}
 	if out != nil {
 		decoder := json.NewDecoder(io.LimitReader(resp.Body, 16384))
 		if decoder.Decode(out) != nil || !errors.Is(decoder.Decode(new(any)), io.EOF) {
-			return errors.New("Shanghai controller response invalid")
+			return errors.New("shanghai controller response invalid")
 		}
 	}
 	return nil
@@ -467,15 +470,15 @@ func (i *BatchImageResultIndexer) indexShanghai(ctx context.Context, job *BatchI
 func (s *batchImageShanghaiSlot) preview(ctx context.Context) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.endpoint+"/thumbnail", nil)
 	if err != nil {
-		return nil, errors.New("Shanghai preview request invalid")
+		return nil, errors.New("shanghai preview request invalid")
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return nil, errors.New("Shanghai preview transport failed")
+		return nil, errors.New("shanghai preview transport failed")
 	}
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "image/jpeg" {
 		_ = resp.Body.Close()
-		return nil, errors.New("Shanghai preview unavailable")
+		return nil, errors.New("shanghai preview unavailable")
 	}
 	return readBoundedResponse(resp, studioThumbnailMaxStoredBytes)
 }

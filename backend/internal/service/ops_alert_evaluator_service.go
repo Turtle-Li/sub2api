@@ -32,6 +32,17 @@ type opsGoodPutVideoAlertRepository interface {
 	SyncGoodPutVideoAlerts(context.Context, *OpsAlertRule, *int64) ([]*OpsAlertEvent, error)
 }
 
+// One shared rolling-hour delivery quota survives active generation changes. Quota is
+// consumed immediately before dispatch; transient failures count as attempts.
+var opsAlertDeliveryRateScript = redis.NewScript(`
+local now = tonumber(ARGV[1])
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - 3600000)
+if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[2]) then return 0 end
+redis.call('ZADD', KEYS[1], now, ARGV[3])
+redis.call('PEXPIRE', KEYS[1], 3600000)
+return 1
+`)
+
 var opsAlertEvaluatorReleaseScript = redis.NewScript(`
 if redis.call("GET", KEYS[1]) == ARGV[1] then
   return redis.call("DEL", KEYS[1])
@@ -1150,4 +1161,17 @@ func countAccountsByCondition(accounts map[int64]*AccountAvailability, condition
 		}
 	}
 	return count
+}
+
+// reserveSharedOpsAlertDeliveryQuota consumes one slot of the shared Redis
+// delivery quota for channel. shared is false when no Redis client is
+// configured, in which case the caller falls back to its in-process limiter.
+// The Redis access lives here because this file is the service layer's
+// depguard-approved owner of the evaluator's Redis client.
+func (s *OpsAlertEvaluatorService) reserveSharedOpsAlertDeliveryQuota(ctx context.Context, channel string, limit int, now time.Time) (allowed bool, shared bool, err error) {
+	if s.redisClient == nil {
+		return false, false, nil
+	}
+	result, err := opsAlertDeliveryRateScript.Run(ctx, s.redisClient, []string{"ops:alert:delivery-rate:" + channel}, now.UnixMilli(), limit, uuid.NewString()).Int()
+	return result == 1, true, err
 }

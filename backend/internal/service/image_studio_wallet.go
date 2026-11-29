@@ -96,7 +96,7 @@ func (s *SettingService) SetImageStudioWalletConfig(ctx context.Context, expecte
 		CompareAndSet(context.Context, string, string, string) (bool, error)
 	})
 	if !ok {
-		return ImageStudioWalletConfig{}, errors.New("Image Studio wallet configuration updates are unavailable")
+		return ImageStudioWalletConfig{}, errors.New("image studio wallet configuration updates are unavailable")
 	}
 	encoded, err := json.Marshal(config)
 	if err != nil {

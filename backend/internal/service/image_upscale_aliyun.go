@@ -46,10 +46,8 @@ func newAliyunImageUpscaler(cfg config.ImageUpscaleConfig) func(context.Context,
 // The generated Advance method builds a second upload client without the caller's
 // context. Use its AuthorizeFileUpload/OSS contract explicitly, then the signed
 // generated WithContext method. No retries or redirects on the paid request.
-func (a *aliyunUpscaler) upscale(ctx context.Context, source []byte, scale int) (*ImageUpscaleResult, error) {
-	return a.upscaleWithPaidGate(ctx, source, scale, nil)
-}
-
+// beforePaid (optional) runs after the source is staged and immediately before
+// the paid request; an error from it aborts without sending that request.
 func (a *aliyunUpscaler) upscaleWithPaidGate(ctx context.Context, source []byte, scale int, beforePaid func() error) (*ImageUpscaleResult, error) {
 	if ctx.Err() != nil {
 		return nil, imageUpscaleError("JOB_TIMEOUT", 0, false, ctx.Err())
@@ -131,7 +129,7 @@ func (a *aliyunUpscaler) sdkConfig(ctx context.Context) (*api.Config, error) {
 type aliyunRPCTransport struct{ client *http.Client }
 
 func (t aliyunRPCTransport) Call(req *http.Request, _ *http.Transport) (*http.Response, error) {
-	resp, err := t.client.Do(req)
+	resp, err := t.client.Do(req) //nolint:gosec // G704: 端点固定为代码内的阿里云上海域名（openplatform/imageenhan/OSS 校验），客户端禁用重定向
 	if err != nil {
 		return nil, errors.New("aliyun request failed")
 	}

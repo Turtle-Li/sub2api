@@ -42,7 +42,7 @@ func decodeStudioVideoFrame(ctx context.Context, open func(context.Context) (*ht
 	if err != nil {
 		return nil, err
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode != http.StatusOK || (res.ContentLength >= 0 && res.ContentLength < 12) {
 		return nil, errStudioFrameUnavailable
 	}
@@ -50,7 +50,7 @@ func decodeStudioVideoFrame(ctx context.Context, open func(context.Context) (*ht
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	if err = os.Remove(file.Name()); err != nil {
 		return nil, err
 	}

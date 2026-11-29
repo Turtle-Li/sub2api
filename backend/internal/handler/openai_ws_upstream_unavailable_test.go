@@ -8,11 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/service"
-	"github.com/alicebob/miniredis/v2"
 	coderws "github.com/coder/websocket"
-	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 )
 
@@ -37,7 +34,7 @@ func TestResponsesWSCtxPool_UnavailableReleasesBothSlotsWithoutReplaying(t *test
 				if err != nil {
 					return
 				}
-				defer conn.CloseNow()
+				defer func() { _ = conn.CloseNow() }()
 				if _, _, err = conn.Read(ctx); err != nil {
 					return
 				}
@@ -82,9 +79,7 @@ func TestResponsesWSCtxPool_UnavailableReleasesBothSlotsWithoutReplaying(t *test
 				_, err := settings.UpdateCPRQuotaSettings(context.Background(), "", &empty)
 				require.NoError(t, err)
 			})
-			rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
-			t.Cleanup(func() { _ = rdb.Close() })
-			slots := repository.NewConcurrencyCache(rdb, 30, 60)
+			slots := newWSSlotCounter()
 			h := newOpenAIWSModeHandlerHarness(t, upstream.URL, service.OpenAIWSIngressModeCtxPool, 900, slots)
 			request := []byte(`{"type":"response.create","model":"gpt-5.1","input":"hello"}`)
 			require.NoError(t, h.clientConn.Write(ctx, coderws.MessageText, request))
@@ -191,7 +186,7 @@ func TestResponsesWSCtxPool_LateFailureUsageSettlesAndReleasesBothSlots(t *testi
 		if err != nil {
 			return
 		}
-		defer conn.CloseNow()
+		defer func() { _ = conn.CloseNow() }()
 		if _, _, err := conn.Read(ctx); err != nil {
 			return
 		}
@@ -215,9 +210,7 @@ func TestResponsesWSCtxPool_LateFailureUsageSettlesAndReleasesBothSlots(t *testi
 		}
 	}))
 	t.Cleanup(upstream.Close)
-	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
-	t.Cleanup(func() { _ = rdb.Close() })
-	slots := repository.NewConcurrencyCache(rdb, 30, 60)
+	slots := newWSSlotCounter()
 	h := newOpenAIWSModeHandlerHarness(t, upstream.URL, service.OpenAIWSIngressModeCtxPool, 900, slots)
 	require.NoError(t, h.clientConn.Write(ctx, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5.1","input":"hello"}`)))
 	_, msg, err := h.clientConn.Read(ctx)

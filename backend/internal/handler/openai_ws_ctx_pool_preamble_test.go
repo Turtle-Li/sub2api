@@ -159,7 +159,7 @@ func newOpenAIWSPreambleUpstream(t *testing.T, attempts [][]string) (string, *at
 		if err != nil {
 			return
 		}
-		defer conn.CloseNow()
+		defer func() { _ = conn.CloseNow() }()
 		for {
 			if _, _, err := conn.Read(ctx); err != nil {
 				return

@@ -40,7 +40,12 @@ func TestReconcileCommittedCOSObjectAfterConnectionLossAndRestart(t *testing.T) 
 			}
 			digest.Store(r.Header.Get("X-Cos-Meta-Sub2-Sha256"))
 			saved.Store(true)
-			conn, _, err := w.(http.Hijacker).Hijack()
+			hijacker, ok := w.(http.Hijacker)
+			if !ok {
+				t.Error("test server response writer cannot be hijacked")
+				return
+			}
+			conn, _, err := hijacker.Hijack()
 			if err == nil {
 				_ = conn.Close() // COS committed, but the PUT response never arrived.
 			}
@@ -51,7 +56,8 @@ func TestReconcileCommittedCOSObjectAfterConnectionLossAndRestart(t *testing.T) 
 			}
 			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 			w.Header().Set("Content-Type", "image/png")
-			w.Header().Set("X-Cos-Meta-Sub2-Sha256", digest.Load().(string))
+			sum, _ := digest.Load().(string)
+			w.Header().Set("X-Cos-Meta-Sub2-Sha256", sum)
 		}
 	}))
 	defer cos.Close()

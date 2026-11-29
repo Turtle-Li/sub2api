@@ -29,7 +29,7 @@ func loadBundledDetector() (*lmfpd.Detector, error) {
 	if err != nil {
 		return nil, fmt.Errorf("prepare LM Detector local data: %w", err)
 	}
-	defer os.RemoveAll(stagingDir)
+	defer func() { _ = os.RemoveAll(stagingDir) }()
 	if err := os.CopyFS(stagingDir, assets); err != nil {
 		return nil, fmt.Errorf("stage LM Detector local data: %w", err)
 	}

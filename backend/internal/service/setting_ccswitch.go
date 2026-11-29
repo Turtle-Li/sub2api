@@ -16,7 +16,7 @@ func normalizeCCSwitchCodexModel(value string) (string, error) {
 	}
 	valid := len(value) <= 100
 	for _, char := range value {
-		if !(char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || strings.ContainsRune("-._:/", char)) {
+		if (char < 'a' || char > 'z') && (char < 'A' || char > 'Z') && (char < '0' || char > '9') && !strings.ContainsRune("-._:/", char) {
 			valid = false
 			break
 		}

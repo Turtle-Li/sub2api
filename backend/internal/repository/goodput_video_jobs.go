@@ -247,14 +247,15 @@ func (r videoJobLedger) finishVideoJob(ctx context.Context, id, state string, bi
 		// Preserve a review incident for Ops even if reconciliation wins the race
 		// with the next notification cycle (including rows from the old binary).
 		const retainReview = `review_reason=CASE WHEN state='review' AND review_reason='' THEN 'legacy_review' ELSE review_reason END`
-		if state == "completed" {
+		switch state {
+		case "completed":
 			query = `UPDATE goodput_video_jobs SET state=$2,billed_seconds=$3,` + retainReview + `
 				WHERE id=$1 AND native_id IS NOT NULL AND created_at > NOW()-INTERVAL '24 hours'
 				AND (state='pending' OR (state='review' AND review_reason IN ('','completed_usage_unverified')))
 				AND ((model='minimax/h3' AND $3 BETWEEN 4 AND seconds)
 				 OR (model='minimax/h3-fast' AND $3 BETWEEN 5 AND LEAST(14,seconds)))`
 			args = append(args, billedSeconds)
-		} else if state == "failed" {
+		case "failed":
 			// A review with a bound receipt can represent an earlier completion
 			// (including legacy rows). A later failed status must not refund it.
 			query = `UPDATE goodput_video_jobs SET state=$2 WHERE id=$1 AND state IN ('pending','submitting')`

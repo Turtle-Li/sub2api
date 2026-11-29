@@ -324,7 +324,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 	}
 
 	// Bound Muse/GoodPut tasks can still be read after the wallet or key quota is used up.
-	if !(endpoint.IsMuseMedia() || endpoint.IsGoodPutVideo() || endpoint.IsHiAPIVideo()) || endpoint.IsGenerationRequest() {
+	if (!endpoint.IsMuseMedia() && !endpoint.IsGoodPutVideo() && !endpoint.IsHiAPIVideo()) || endpoint.IsGenerationRequest() {
 		if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
 			reqLog.Info("grok_media.billing_eligibility_check_failed", zap.Error(err))
 			status, code, message, retryAfter := billingErrorDetails(err)

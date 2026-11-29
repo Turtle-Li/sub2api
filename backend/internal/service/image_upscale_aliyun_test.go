@@ -36,7 +36,7 @@ func TestAliyunUpscaleSignedLifecycle(t *testing.T) {
 		name    string
 		scale   int
 		failure string
-	}{{"native_2x", 2, ""}, {"native_4x", 4, ""}, {"lost_paid_response", 2, "PROCESS"}, {"invalid_upload_region", 2, "UPLOAD_POLICY"}, {"redirect", 2, "DOWNLOAD"}, {"wrong_size", 4, "RESULT_DIMENSIONS"}, {"oversize_result", 2, "DOWNLOAD"}} {
+	}{{"native_2x", 2, ""}, {"native_4x", 4, ""}, {"lost_paid_response", 2, "PROCESS"}, {"invalid_upload_region", 2, "UPLOAD_POLICY"}, {"redirect", 2, "DOWNLOAD"}, {"wrong_size", 4, "RESULT_DIMENSIONS"}, {"oversize_result", 2, "DOWNLOAD"}, {"paid_gate_refused", 2, "GATE"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			const access = `{"access_key_id":"fixture-id","access_key_secret":"fixture-secret"}`
 			const bucket = "temporary-input.oss-cn-shanghai.aliyuncs.com"
@@ -120,7 +120,27 @@ func TestAliyunUpscaleSignedLifecycle(t *testing.T) {
 			if tc.name == "oversize_result" {
 				s.maxBytes = 4
 			}
-			got, err := s.upscale(t.Context(), input, tc.scale)
+			gateCalls := 0
+			gateErr := errors.New("paid gate refused")
+			gate := func() error {
+				gateCalls++
+				if tc.failure == "GATE" {
+					return gateErr
+				}
+				return nil
+			}
+			got, err := s.upscaleWithPaidGate(t.Context(), input, tc.scale, gate)
+			if tc.failure == "GATE" {
+				require.ErrorIs(t, err, gateErr)
+				require.Nil(t, got)
+				require.Equal(t, 1, calls["openplatform.aliyuncs.com"])
+				require.Equal(t, 1, calls[bucket], "source is staged before the paid gate")
+				require.Zero(t, calls["imageenhan.cn-shanghai.aliyuncs.com"], "a refused gate must not send the paid request")
+				return
+			}
+			if tc.failure != "UPLOAD_POLICY" {
+				require.Equal(t, 1, gateCalls, "the paid gate runs exactly once before the paid request")
+			}
 			if tc.failure != "" {
 				requireImageUpscaleError(t, err, "ALIYUN_"+tc.failure)
 				require.Nil(t, got)
@@ -236,9 +256,9 @@ func TestImageUpscaleFallbackSkipsAndFailsTruthfully(t *testing.T) {
 func TestAliyunInvalidSourceOrCredentialDoesNotSend(t *testing.T) {
 	s := newAliyunTestUpscaler(aliyunTestTransport(func(*http.Request) (*http.Response, error) { t.Fatal("unexpected network call"); return nil, nil }), `{"access_key_id":"missing secret"}`)
 	source := imageUpscaleTestPNG(t, 32, 32)
-	_, err := s.upscale(t.Context(), source, 2)
+	_, err := s.upscaleWithPaidGate(t.Context(), source, 2, nil)
 	requireImageUpscaleError(t, err, "ALIYUN_CREDENTIAL_UNAVAILABLE")
-	_, err = s.upscale(t.Context(), source[:len(source)/2], 2)
+	_, err = s.upscaleWithPaidGate(t.Context(), source[:len(source)/2], 2, nil)
 	requireImageUpscaleError(t, err, "INVALID_SOURCE_IMAGE")
 	require.NotContains(t, strings.ToLower(err.Error()), "fixture-secret")
 }
