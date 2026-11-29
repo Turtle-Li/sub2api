@@ -149,6 +149,7 @@
             type="button"
             class="cc-take-chip"
             :class="{ 'is-active': take.isActive }"
+            :disabled="!isUsableTake(take)"
             @click="emit('pinTake', node.id, take.requestId)"
           >
             v{{ take.takeNumber }} · {{ takeStatusLabel(take) }}
@@ -320,6 +321,7 @@ import { computed } from 'vue'
 import type { VideoJob } from '@/features/video-studio/api'
 import { formatVideoDuration, measuredDurationMs, type WorkspaceDurationStore } from '@/features/video-studio/mediaDuration'
 import type { IncomingMediaEdge } from './document'
+import { isUsableTake } from './upstreamAdapter'
 import type {
   CanvasAssetStatus,
   CanvasEdgeRole,

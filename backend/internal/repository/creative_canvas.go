@@ -26,7 +26,7 @@ func (r *creativeCanvasRepository) List(ctx context.Context, u int64) ([]service
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	items := []service.CanvasSummary{}
 	for rows.Next() {
 		var b service.CanvasSummary
@@ -70,7 +70,7 @@ func (r *creativeCanvasRepository) create(ctx context.Context, u int64, q servic
 	if err != nil {
 		return b, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	var user int64
 	// Serialize the per-owner cap, including two different tabs creating their first board at once.
 	if err = tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, u).Scan(&user); err != nil {
@@ -130,7 +130,7 @@ func (r *creativeCanvasRepository) Get(ctx context.Context, u int64, id string) 
 	if err != nil {
 		return service.CreativeCanvas{}, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	b, err := canvasRead(ctx, tx, u, id, false)
 	if err != nil {
 		return b, err
@@ -139,7 +139,7 @@ func (r *creativeCanvasRepository) Get(ctx context.Context, u int64, id string) 
 	if err != nil {
 		return b, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	live := map[string]bool{}
 	for _, n := range b.Document.Nodes {
 		live[n.ID] = n.Kind == "video-draft"
@@ -197,7 +197,7 @@ func (r *creativeCanvasRepository) Save(ctx context.Context, u int64, id string,
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	b, err := canvasRead(ctx, tx, u, id, true)
 	if err != nil {
 		return err
@@ -221,7 +221,7 @@ func (r *creativeCanvasRepository) Save(ctx context.Context, u int64, id string,
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	bound := map[string]string{}
 	sources := map[string][]canvasBindingSnapshot{}
 	for rows.Next() {
@@ -256,14 +256,16 @@ func (r *creativeCanvasRepository) Save(ctx context.Context, u int64, id string,
 			continue
 		}
 		input, edges := lineage.DraftInput(n.ID), lineage.Incoming[n.ID]
+		// Binding a take does not bump the revision, so an editor can pass the revision check while
+		// unaware of the new binding: report a bound source change as a reloadable conflict.
 		if _, existed := oldLineage.Input[n.ID]; existed &&
 			(!slices.Equal(oldLineage.Incoming[n.ID], edges) || !canvasRetainsUpstream(n.ID, oldLineage, lineage)) {
-			return service.ErrCanvasInvalid
+			return service.ErrCanvasBoundSource
 		}
 		for _, original := range originals {
 			if n.Kind != "video-draft" || !original.Equal(input) ||
 				(len(original.Edges) > 0 && !slices.Equal(original.Edges, edges)) {
-				return service.ErrCanvasInvalid
+				return service.ErrCanvasBoundSource
 			}
 		}
 	}
@@ -304,7 +306,7 @@ func (r *creativeCanvasRepository) Remove(ctx context.Context, u int64, id strin
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	b, err := canvasRead(ctx, tx, u, id, true)
 	if err != nil {
 		return err
@@ -323,7 +325,7 @@ func (r *creativeCanvasRepository) Bind(ctx context.Context, u int64, id, node, 
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	b, err := canvasRead(ctx, tx, u, id, true)
 	if err != nil {
 		return err
@@ -399,7 +401,7 @@ func (r *creativeCanvasRepository) ResolveImages(ctx context.Context, u int64, i
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var s service.CanvasImage
 		var source *string
@@ -418,7 +420,7 @@ func (r *creativeCanvasRepository) ReadJobs(ctx context.Context, u int64, ids []
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []service.VideoStudioJob
 	for rows.Next() {
 		j, e := scanStudioJob(rows)

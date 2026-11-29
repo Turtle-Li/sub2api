@@ -38,7 +38,7 @@ import type {
   CanvasViewport,
   CreativeCanvas,
 } from './types'
-import { placeNewCanvasNode, resolveDraftTakes } from './upstreamAdapter'
+import { isUsableTake, placeNewCanvasNode, resolveContinuationTake, resolveDraftTakes } from './upstreamAdapter'
 
 export function isCanvasDirty(
   board: CreativeCanvas | null,
@@ -72,14 +72,9 @@ export function useCanvasDocOps(
       return { ok: true }
     }
     if (sourceNode.kind === 'video-draft') {
-      const { activeTake } = resolveDraftTakes(sourceNode, currentBoard.attempts)
-      if (
-        activeTake &&
-        !activeTake.unavailable &&
-        activeTake.job?.status === 'completed' &&
-        isCanvasUuid(activeTake.requestId)
-      ) {
-        return { ok: true, takeId: activeTake.requestId, takeNumber: activeTake.takeNumber }
+      const take = resolveContinuationTake(sourceNode, currentBoard.attempts)
+      if (take && isCanvasUuid(take.requestId)) {
+        return { ok: true, takeId: take.requestId, takeNumber: take.takeNumber }
       }
       // Unrendered draft: inherits sourceNode's input, unless that upstream input is known unavailable.
       const lineage = resolveDraftLineage(currentDoc, sourceNode.id)
@@ -601,7 +596,8 @@ export function useCanvasDocOps(
     const target = current.nodes.find(n => n.id === draftId && n.kind === 'video-draft')
     if (!target || target.pinned_id === requestId) return
     const { takes } = resolveDraftTakes(target, board.value.attempts)
-    if (!takes.some(t => t.requestId === requestId && !t.unavailable)) return
+    // Only a completed, still-authorized take may become the displayed/continued version.
+    if (!takes.some(t => t.requestId === requestId && isUsableTake(t))) return
     const nodes = current.nodes.map(n => (n.id === draftId ? { ...n, pinned_id: requestId } : n))
     doc.value = sanitizeDocument({ viewport: current.viewport, nodes, edges: current.edges })
     commit()

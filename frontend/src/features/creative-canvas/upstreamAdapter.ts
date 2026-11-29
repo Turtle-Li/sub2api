@@ -1,17 +1,14 @@
 /**
  * Thin adapter over vendored BeatDesign upstream helpers.
- * Reuses BeatDesign's resolveCanvasPlacement, resolveNonOverlappingPlacement,
- * buildGenerationTakes, and resolvePinnedGenerationOutputId without reimplementing them.
+ * Reuses BeatDesign's resolveCanvasPlacement, resolveNonOverlappingPlacement and
+ * resolvePinnedGenerationOutputId without reimplementing them.
  */
 import {
   resolveCanvasPlacement,
   resolveNonOverlappingPlacement,
   type CanvasOccupiedFrame,
 } from './upstream/upload-layout'
-import {
-  buildGenerationTakes,
-  resolvePinnedGenerationOutputId,
-} from './upstream/generation-history'
+import { resolvePinnedGenerationOutputId } from './upstream/generation-history'
 import {
   resolveVideoFrameTimestamp,
   type ExtractedVideoFrame,
@@ -94,29 +91,47 @@ function mapAttemptStatus(attempt: CanvasAttempt): CanvasCardStatus {
   return 'pending'
 }
 
+/** A take can be pinned or continued from only once it is a completed, still-authorized video. */
+export function isUsableTake(take: Pick<CanvasTake, 'unavailable' | 'job'>): boolean {
+  return !take.unavailable && take.job?.status === 'completed' && Boolean(take.job.id)
+}
+
+// Fixed-width ISO keys make the vendored string comparison chronological regardless of the
+// server's fractional-second precision; unparseable times sort first.
+function attemptTimeKey(attempt: CanvasAttempt): string {
+  const ms = Date.parse(attempt.created_at || '')
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : ''
+}
+
 /**
- * Resolves generation takes and pinned take strictly for a single video-draft node.
- * Attempts belonging to other branches are always excluded.
- * Never attaches arbitrary URLs: url is always null, resultText carries only the
- * authorized internal job ID for completed usable takes.
+ * The single "current take" resolver for a video-draft node, shared by the board, inspector,
+ * top bar, branch labels, continuation (newDraft), pin and the video studio handoff.
+ *
+ * - Only attempts of this node are included (other branches are excluded).
+ * - Takes are numbered v1..vN chronologically over every attempt, failed ones included, so a
+ *   label never shifts when a sibling take fails or completes out of order.
+ * - The current take is BeatDesign's resolvePinnedGenerationOutputId: the pinned take when it is
+ *   a usable completed video, otherwise the newest usable completed take, otherwise the newest
+ *   non-failed attempt (honest running status), otherwise the newest attempt.
+ * Never attaches arbitrary URLs: url is always null and resultText carries only the authorized
+ * internal job ID of a usable completed take.
  */
 export function resolveDraftTakes(
   draftNode: Pick<CanvasNodeDoc, 'id' | 'pinned_id'>,
   allAttempts: readonly CanvasAttempt[],
 ): { takes: CanvasTake[]; activeTake: CanvasTake | null; pinnedRequestId: string | null } {
-  const scopedAttempts = allAttempts.filter(attempt => attempt.node_id === draftNode.id)
-  if (!scopedAttempts.length) {
+  const scoped = allAttempts
+    .filter(attempt => attempt.node_id === draftNode.id)
+    .map(attempt => ({ attempt, key: attemptTimeKey(attempt) }))
+    .sort((a, b) => a.key.localeCompare(b.key) || a.attempt.request_id.localeCompare(b.attempt.request_id))
+  if (!scoped.length) {
     return { takes: [], activeTake: null, pinnedRequestId: null }
   }
 
-  const attemptById = new Map<string, CanvasAttempt>()
-  const outputs: CanvasOutputCard[] = []
-
-  for (const attempt of scopedAttempts) {
-    attemptById.set(attempt.request_id, attempt)
+  const outputs: CanvasOutputCard[] = scoped.map(({ attempt, key }) => {
     const status = mapAttemptStatus(attempt)
-    const usableCompleted = status === 'succeeded' && !attempt.unavailable && Boolean(attempt.job?.id)
-    outputs.push({
+    const usableCompleted = status === 'succeeded' && Boolean(attempt.job?.id)
+    return {
       kind: 'output',
       id: attempt.request_id,
       sourceConfigCardId: attempt.node_id,
@@ -124,65 +139,41 @@ export function resolveDraftTakes(
       url: null,
       status,
       resultText: usableCompleted ? attempt.job!.id : null,
-      generationSnapshot: { capturedAt: attempt.created_at || '' },
-    })
-  }
-
-  const pinnedOutputId = draftNode.pinned_id ?? null
-  const upstreamTakes = buildGenerationTakes({ outputs, pinnedOutputId })
-  const resolvedPinnedId = resolvePinnedGenerationOutputId({ outputs, pinnedOutputId })
-
-  const includedIds = new Set<string>()
-  const takes: CanvasTake[] = upstreamTakes.map(take => {
-    includedIds.add(take.id)
-    const raw = attemptById.get(take.id)
-    return {
-      requestId: take.id,
-      createdAt: raw?.created_at ?? '',
-      unavailable: Boolean(raw?.unavailable),
-      job: raw?.job,
-      isPinned: take.isPinned,
-      isActive: take.isPinned,
-      takeNumber: take.takeNumber,
+      generationSnapshot: { capturedAt: key },
     }
   })
+  const pinnedOutputId = draftNode.pinned_id ?? null
+  const currentId =
+    resolvePinnedGenerationOutputId({ outputs, pinnedOutputId }) ?? scoped[scoped.length - 1]!.attempt.request_id
+  const effectivePin = pinnedOutputId === currentId ? pinnedOutputId : null
 
-  // Also surface failed/expired/unavailable attempts chronologically after active takes
-  // so users never see an indefinitely pending state when a job failed or lost authorization.
-  const failedOrUnavailable = scopedAttempts
-    .filter(attempt => !includedIds.has(attempt.request_id))
-    .sort(
-      (a, b) =>
-        (a.created_at || '').localeCompare(b.created_at || '') ||
-        a.request_id.localeCompare(b.request_id),
-    )
-
-  for (const raw of failedOrUnavailable) {
-    takes.push({
-      requestId: raw.request_id,
-      createdAt: raw.created_at || '',
-      unavailable: Boolean(raw.unavailable),
-      job: raw.job,
-      isPinned: false,
-      isActive: false,
-      takeNumber: takes.length + 1,
-    })
-  }
-
-  let activeTake = takes.find(take => take.isPinned) ?? null
-  if (!activeTake && takes.length > 0) {
-    // Prefer newest non-failed, otherwise newest failed/unavailable attempt so honest status is shown.
-    activeTake = takes[takes.length - 1]
-  }
+  const takes: CanvasTake[] = scoped.map(({ attempt }, index) => ({
+    requestId: attempt.request_id,
+    createdAt: attempt.created_at || '',
+    unavailable: Boolean(attempt.unavailable),
+    job: attempt.job,
+    isPinned: attempt.request_id === effectivePin,
+    isActive: attempt.request_id === currentId,
+    takeNumber: index + 1,
+  }))
 
   return {
-    takes: takes.map(take => ({
-      ...take,
-      isActive: activeTake?.requestId === take.requestId,
-    })),
-    activeTake,
-    pinnedRequestId: resolvedPinnedId,
+    takes,
+    activeTake: takes.find(take => take.isActive) ?? null,
+    pinnedRequestId: effectivePin,
   }
+}
+
+/**
+ * The take a continuation (tail-frame next shot) uses: the current take when it is a usable
+ * completed video. Shared by the top-bar label, newDraft's take_id and the new draft's title.
+ */
+export function resolveContinuationTake(
+  draftNode: Pick<CanvasNodeDoc, 'id' | 'pinned_id'>,
+  allAttempts: readonly CanvasAttempt[],
+): CanvasTake | null {
+  const { activeTake } = resolveDraftTakes(draftNode, allAttempts)
+  return activeTake && isUsableTake(activeTake) ? activeTake : null
 }
 
 function waitForAbortableVideoEvent(

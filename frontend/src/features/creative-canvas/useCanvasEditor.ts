@@ -2,6 +2,7 @@ import { computed, getCurrentScope, onScopeDispose, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useManualRefHistory } from '@vueuse/core'
 import {
+  cleanCanvasTitle,
   creativeCanvasApi,
   getApiErrorMessage,
   getApiErrorStatus,
@@ -312,7 +313,7 @@ export function useCanvasEditor() {
     const sentDoc = sanitizeDocument(doc.value)
     const sentDocJson = JSON.stringify(sentDoc)
     const sentTitle = title.value
-    const normalizedSentTitle = sentTitle.trim().slice(0, MAX_BOARD_TITLE_LENGTH) || '未命名画布'
+    const normalizedSentTitle = cleanCanvasTitle(sentTitle) || '未命名画布'
     try {
       const saved = await creativeCanvasApi.save(
         current.id,

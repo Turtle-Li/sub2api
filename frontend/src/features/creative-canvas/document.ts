@@ -114,9 +114,21 @@ export function sanitizeImageLocator(raw: unknown): CanvasImageLocator | undefin
   return isSafeStudioOriginal(clean) ? clean : undefined
 }
 
+/** Mirrors backend service.CanvasBodyLimit: the server rejects larger board request bodies. */
+export const CANVAS_BODY_LIMIT_BYTES = 512 * 1024
+
+// Go unicode.IsControl (Unicode Cc: U+0000-U+001F, U+007F-U+009F incl. U+0085) except \t \n \r,
+// which the server's canvasText rejects in board titles, node titles and prompts.
+// eslint-disable-next-line no-control-regex
+const SERVER_REJECTED_CONTROL_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g
+
+export function stripCanvasControlChars(value: string): string {
+  return value.replace(SERVER_REJECTED_CONTROL_RE, '')
+}
+
 function sanitizeOptionalText(value: unknown, maxLength: number): string | undefined {
   if (typeof value !== 'string') return undefined
-  const trimmed = value.slice(0, maxLength)
+  const trimmed = stripCanvasControlChars(value).slice(0, maxLength)
   return trimmed.length > 0 ? trimmed : undefined
 }
 

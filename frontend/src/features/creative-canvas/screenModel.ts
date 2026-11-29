@@ -8,6 +8,7 @@ import {
   isMediaEdgeKinds,
   resolveDraftLineage,
 } from './document'
+import { resolveDraftTakes } from './upstreamAdapter'
 import type { CompareBranchEntry } from './BranchCompareModal.vue'
 import type {
   CanvasAssetStatus,
@@ -49,33 +50,12 @@ export function edgeRoleLabel(role?: CanvasEdgeRole): string {
   return ''
 }
 
+/** Takes of one draft; delegates to the single shared resolver so every view agrees. */
 export function buildTakesForDraft(
   draft: CanvasNodeDoc,
   attempts: readonly CanvasAttempt[],
 ): CanvasTake[] {
-  const mine = attempts
-    .filter(item => item.node_id === draft.id)
-    .slice()
-    .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
-
-  if (!mine.length) return []
-
-  const pinnedExists = Boolean(
-    draft.pinned_id && mine.some(item => item.request_id === draft.pinned_id),
-  )
-  const activeRequestId = pinnedExists
-    ? draft.pinned_id!
-    : mine[mine.length - 1].request_id
-
-  return mine.map((item, index) => ({
-    requestId: item.request_id,
-    createdAt: item.created_at,
-    unavailable: Boolean(item.unavailable),
-    job: item.job,
-    isPinned: item.request_id === draft.pinned_id,
-    isActive: item.request_id === activeRequestId,
-    takeNumber: index + 1,
-  }))
+  return resolveDraftTakes(draft, attempts).takes
 }
 
 export function activeTakeFromList(takes: readonly CanvasTake[]): CanvasTake | null {

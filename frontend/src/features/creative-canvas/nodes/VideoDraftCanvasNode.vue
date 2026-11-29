@@ -105,6 +105,7 @@
           type="button"
           class="cc-take-chip"
           :class="{ 'is-active': take.isActive }"
+          :disabled="!isUsableTake(take)"
           @click.stop="emit('pinTake', node.id, take.requestId)"
         >
           v{{ take.takeNumber }}{{ !take.unavailable && take.job?.status === 'completed' ? ' ✓' : take.unavailable ? ' !' : '' }}
@@ -188,6 +189,7 @@ import VideoPoster from '@/features/video-studio/VideoPoster.vue'
 import type { VideoPosterCache } from '@/features/video-studio/posterCache'
 import { formatVideoDuration, measuredDurationMs, type WorkspaceDurationStore } from '@/features/video-studio/mediaDuration'
 import type { CanvasImageThumbCache } from '../imageThumbCache'
+import { isUsableTake } from '../upstreamAdapter'
 import type { CanvasAssetStatus, CanvasNodeDoc, CanvasResolvedInput, CanvasTake } from '../types'
 
 const props = defineProps<{

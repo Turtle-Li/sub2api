@@ -82,6 +82,7 @@
               type="button"
               class="cc-take-chip"
               :class="{ 'is-active': take.isActive }"
+              :disabled="!isUsableTake(take)"
               @click="emit('pinTake', item.node.id, take.requestId)"
             >
               v{{ take.takeNumber }}{{ !take.unavailable && take.job?.status === 'completed' ? ' ✓' : take.unavailable ? ' !' : '' }}
@@ -123,6 +124,7 @@ import VideoPoster from '@/features/video-studio/VideoPoster.vue'
 import type { VideoPosterCache } from '@/features/video-studio/posterCache'
 import { formatVideoDuration, measuredDurationMs, type WorkspaceDurationStore } from '@/features/video-studio/mediaDuration'
 import type { CanvasNodeDoc, CanvasTake } from './types'
+import { isUsableTake } from './upstreamAdapter'
 
 export interface CompareBranchEntry {
   readonly node: CanvasNodeDoc

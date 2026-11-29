@@ -362,7 +362,6 @@ import {
 } from '@/features/creative-canvas/document'
 import { createCanvasImageThumbCache } from '@/features/creative-canvas/imageThumbCache'
 import {
-  activeTakeFromList,
   buildBranchLabelMap,
   buildCompareEntries,
   buildStoryboardChain,
@@ -377,6 +376,7 @@ import type {
   CanvasNodeColor,
   CanvasNodeDoc,
 } from '@/features/creative-canvas/types'
+import { resolveContinuationTake } from '@/features/creative-canvas/upstreamAdapter'
 import { useCanvasEditor } from '@/features/creative-canvas/useCanvasEditor'
 
 const route = useRoute()
@@ -530,8 +530,7 @@ const activeBranchSourceId = computed(() => {
     const asset = editor.board.value?.assets[node.id]
     return asset?.available === true && asset.job?.status === 'completed' ? node.id : null
   }
-  const activeTake = activeTakeFromList(selectedTakes.value)
-  if (activeTake && !activeTake.unavailable && activeTake.job?.status === 'completed') {
+  if (resolveContinuationTake(node, editor.board.value?.attempts ?? [])) {
     return node.id
   }
   if (editor.board.value?.inputs?.[node.id]?.available === false) return null
@@ -546,10 +545,8 @@ const topbarCreateLabel = computed(() => {
   if (!node || !activeBranchSourceId.value) return '+ 文字视频分镜'
   if (node.kind === 'image') return '+ 视频草稿'
   if (node.kind === 'video') return '+ 尾帧续镜'
-  const activeTake = activeTakeFromList(selectedTakes.value)
-  if (activeTake && !activeTake.unavailable && activeTake.job?.status === 'completed') {
-    return `+ v${activeTake.takeNumber} 尾帧续镜`
-  }
+  const take = resolveContinuationTake(node, editor.board.value?.attempts ?? [])
+  if (take) return `+ v${take.takeNumber} 尾帧续镜`
   return '+ 沿用素材续镜'
 })
 

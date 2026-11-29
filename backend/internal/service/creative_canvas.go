@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"regexp"
 	"slices"
@@ -31,9 +32,13 @@ var (
 	ErrCanvasInvalid  = errors.New("画布内容无效")
 	ErrCanvasNotFound = errors.New("画布不存在或不可访问")
 	ErrCanvasConflict = errors.New("画布已变化，请重新加载后再保存")
-	ErrCanvasLimit    = errors.New("已达画布容量限制")
-	ErrCanvasAsset    = errors.New("作品不可用，请重新选择本人的作品")
-	canvasSegment     = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$`)
+	// ErrCanvasBoundSource rejects a save that alters the inputs of a draft already bound to a
+	// take. The take may have been bound by another tab at the editor's own revision (binding does
+	// not bump the board revision), so it is a conflict resolved by reloading, not invalid input.
+	ErrCanvasBoundSource = fmt.Errorf("%w（视频草稿已提交生成，其来源不可再修改）", ErrCanvasConflict)
+	ErrCanvasLimit       = errors.New("已达画布容量限制")
+	ErrCanvasAsset       = errors.New("作品不可用，请重新选择本人的作品")
+	canvasSegment        = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$`)
 )
 
 type CanvasViewport struct {

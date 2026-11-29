@@ -161,7 +161,7 @@ func TestCreativeCanvasJWTPostgresJourney(t *testing.T) {
 	otherSource.Batch = "ours_" + uuid.NewString()
 	batch(u.ID, otherSource)
 	d.Nodes[0].Image = &otherSource
-	require.Equal(t, 400, save(d, 2).Code)
+	require.Equal(t, 409, save(d, 2).Code, "a bound source change is a reloadable conflict")
 	d.Nodes[0].Image = &src
 	_, e = db.ExecContext(ctx, `UPDATE batch_image_jobs SET output_expires_at=now()-interval '1 minute' WHERE batch_id=$1`, src.Batch)
 	require.NoError(t, e)
@@ -245,7 +245,7 @@ func TestCreativeCanvasV3TemplateAndDuplicatePostgres(t *testing.T) {
 	trimmed := doc
 	trimmed.Nodes, trimmed.Edges = doc.Nodes[1:], []service.CanvasEdge{}
 	write := service.CanvasUpdate{Title: b.Title, Revision: b.Revision, GraphVersion: version, Document: trimmed}
-	require.ErrorIs(t, store.Save(ctx, owner.ID, b.ID, write), service.ErrCanvasInvalid)
+	require.ErrorIs(t, store.Save(ctx, owner.ID, b.ID, write), service.ErrCanvasBoundSource)
 	write.Document, write.GraphVersion = doc, version-1
 	require.ErrorIs(t, store.Save(ctx, owner.ID, b.ID, write), service.ErrCanvasConflict)
 	copyBoard, err := store.Duplicate(ctx, owner.ID, b.ID, "Second cut")
@@ -431,7 +431,7 @@ func TestCreativeCanvasContinuationAuthorityAndLegacyEditor(t *testing.T) {
 	t.Run("bound grandchild cannot lose its first media edge", func(t *testing.T) {
 		withoutMedia := doc
 		withoutMedia.Edges = doc.Edges[1:]
-		require.Equal(t, 400, save(withoutMedia, 3, 2).Code)
+		require.Equal(t, 409, save(withoutMedia, 3, 2).Code)
 		unchanged := read()
 		require.EqualValues(t, 3, unchanged.Revision)
 		require.Equal(t, v1, unchanged.Inputs[c].VideoID)
@@ -441,7 +441,7 @@ func TestCreativeCanvasContinuationAuthorityAndLegacyEditor(t *testing.T) {
 	require.Equal(t, 200, save(doc, 3, 2).Code)
 	require.Equal(t, v1, read().Inputs[c].VideoID, "changing the parent preview must not switch descendant media")
 	doc.Edges[0].TakeID = v2
-	require.Equal(t, 400, save(doc, 4, 2).Code, "already bound grandchild keeps its original input")
+	require.Equal(t, 409, save(doc, 4, 2).Code, "already bound grandchild keeps its original input")
 	doc.Edges[0].TakeID = v1
 	next := uuid.NewString()
 	doc.Nodes = append(doc.Nodes, service.CanvasNode{ID: next, Kind: "video-draft"})

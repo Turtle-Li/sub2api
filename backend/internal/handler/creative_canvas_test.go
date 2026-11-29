@@ -151,7 +151,14 @@ func TestCanvasReadBindAndSaveVerifyAllMediaSlots(t *testing.T) {
 	encoded, err := json.Marshal(update)
 	require.NoError(t, err)
 	require.NoError(t, json.Unmarshal(encoded, &raw))
-	raw["document"].(map[string]any)["nodes"].([]any)[5].(map[string]any)["media_url"] = "https://invalid.example"
+	doc, ok := raw["document"].(map[string]any)
+	require.True(t, ok)
+	nodes, ok := doc["nodes"].([]any)
+	require.True(t, ok)
+	require.Greater(t, len(nodes), 5)
+	node, ok := nodes[5].(map[string]any)
+	require.True(t, ok)
+	node["media_url"] = "https://invalid.example"
 	require.Equal(t, http.StatusBadRequest, call(http.MethodPut, "", raw).Code)
 }
 
@@ -265,5 +272,19 @@ func TestCanvasCreateStarterAndDuplicateDoNotFailAfterCommit(t *testing.T) {
 				require.True(t, response.Data.Inputs[draft].References[0].Available)
 			}
 		})
+	}
+}
+
+func TestCanvasBoundSourceChangeIsReloadableConflict(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for err, want := range map[error]int{
+		service.ErrCanvasBoundSource: http.StatusConflict,
+		service.ErrCanvasConflict:    http.StatusConflict,
+		service.ErrCanvasInvalid:     http.StatusBadRequest,
+	} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		canvasErr(c, err)
+		require.Equal(t, want, w.Code, err.Error())
 	}
 }

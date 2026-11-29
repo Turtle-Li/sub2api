@@ -1,6 +1,12 @@
 import apiClient from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
-import { isCanvasUuid, MAX_BOARD_TITLE_LENGTH, sanitizeDocument } from './document'
+import {
+  CANVAS_BODY_LIMIT_BYTES,
+  isCanvasUuid,
+  MAX_BOARD_TITLE_LENGTH,
+  sanitizeDocument,
+  stripCanvasControlChars,
+} from './document'
 import type { CanvasDocument, CanvasSummary, CreativeCanvas } from './types'
 
 const base = '/creative-canvases'
@@ -22,6 +28,27 @@ function canvasPath(id: string): string {
 }
 
 export const CANVAS_GRAPH_VERSION = 3
+
+/** Board titles follow the server rule: no rejected control characters, trimmed, at most 100. */
+export function cleanCanvasTitle(title: string): string {
+  return stripCanvasControlChars(title).trim().slice(0, MAX_BOARD_TITLE_LENGTH)
+}
+
+/** Raised locally, before any request, when a board body would exceed the server limit. */
+export class CanvasTooLargeError extends Error {
+  readonly status = 413
+  constructor(readonly bytes: number) {
+    super(
+      `画布内容过大（约 ${Math.ceil(bytes / 1024)} KiB，上限 ${CANVAS_BODY_LIMIT_BYTES / 1024} KiB），本次未保存。请删除部分节点或缩短提示词后重试。`,
+    )
+    this.name = 'CanvasTooLargeError'
+  }
+}
+
+function assertCanvasBodyFits(body: unknown): void {
+  const bytes = new TextEncoder().encode(JSON.stringify(body)).length
+  if (bytes > CANVAS_BODY_LIMIT_BYTES) throw new CanvasTooLargeError(bytes)
+}
 
 function normalizeCanvas(raw: CreativeCanvas): CreativeCanvas {
   return {
@@ -74,7 +101,7 @@ export const creativeCanvasApi = {
   },
 
   async create(title: string, signal?: AbortSignal, initialDocument?: CanvasDocument): Promise<CreativeCanvas> {
-    const cleanTitle = title.trim().slice(0, MAX_BOARD_TITLE_LENGTH) || '未命名画布'
+    const cleanTitle = cleanCanvasTitle(title) || '未命名画布'
     const payload = initialDocument
       ? {
           title: cleanTitle,
@@ -82,6 +109,7 @@ export const creativeCanvasApi = {
           document: sanitizeDocument(initialDocument),
         }
       : { title: cleanTitle }
+    assertCanvasBodyFits(payload)
     const { data } = await apiClient.post<CreativeCanvas>(
       base,
       payload,
@@ -91,7 +119,7 @@ export const creativeCanvasApi = {
   },
 
   async duplicate(id: string, title?: string, signal?: AbortSignal): Promise<CreativeCanvas> {
-    const cleanTitle = title ? title.trim().slice(0, MAX_BOARD_TITLE_LENGTH) : ''
+    const cleanTitle = title ? cleanCanvasTitle(title) : ''
     const { data } = await apiClient.post<CreativeCanvas>(
       `${canvasPath(id)}/duplicate`,
       cleanTitle ? { title: cleanTitle } : {},
@@ -110,18 +138,18 @@ export const creativeCanvasApi = {
     payload: { readonly revision: number; readonly title: string; readonly document: CanvasDocument },
     signal?: AbortSignal,
   ): Promise<CreativeCanvas> {
-    const cleanTitle = payload.title.trim().slice(0, MAX_BOARD_TITLE_LENGTH) || '未命名画布'
+    const cleanTitle = cleanCanvasTitle(payload.title) || '未命名画布'
     const cleanDoc = sanitizeDocument(payload.document)
-    const { data } = await apiClient.put<CreativeCanvas>(
-      canvasPath(id),
-      {
-        graph_version: CANVAS_GRAPH_VERSION,
-        revision: payload.revision,
-        title: cleanTitle,
-        document: cleanDoc,
-      },
-      sessionConfig(signal),
-    )
+    const body = {
+      graph_version: CANVAS_GRAPH_VERSION,
+      revision: payload.revision,
+      title: cleanTitle,
+      document: cleanDoc,
+    }
+    const path = canvasPath(id)
+    // Checked before sending so autosave reports a readable error instead of repeating a 413.
+    assertCanvasBodyFits(body)
+    const { data } = await apiClient.put<CreativeCanvas>(path, body, sessionConfig(signal))
     return normalizeCanvas(data)
   },
 

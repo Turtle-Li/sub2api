@@ -244,7 +244,9 @@ func TestCanvasSaveEnforcesBoundSecondaryMediaAndEdgeIdentity(t *testing.T) {
 					mock.ExpectQuery(canvasSelectBindings).WithArgs(7, id).WillReturnRows(sqlmock.NewRows([]string{"request_id", "node_id", "source_image"}).AddRow(request, draft, snapshot))
 					if !scenario.valid {
 						mock.ExpectRollback()
-						require.ErrorIs(t, store.Save(t.Context(), 7, id, update), service.ErrCanvasInvalid)
+						err := store.Save(t.Context(), 7, id, update)
+						require.ErrorIs(t, err, service.ErrCanvasBoundSource)
+						require.ErrorIs(t, err, service.ErrCanvasConflict)
 						return
 					}
 					mock.ExpectExec(`UPDATE creative_canvases SET title=$3,document=$4::jsonb,revision=revision+1,updated_at=now() WHERE user_id=$1 AND id=$2`).
@@ -399,7 +401,9 @@ func TestCanvasSaveUpstreamDeletionRequiresRemovingBoundDraft(t *testing.T) {
 					update := service.CanvasUpdate{Revision: 2, Title: "Edited", Document: edited, GraphVersion: service.CanvasContinuationVersion}
 					if !removeDraft {
 						mock.ExpectRollback()
-						require.ErrorIs(t, store.Save(t.Context(), 7, id, update), service.ErrCanvasInvalid)
+						err := store.Save(t.Context(), 7, id, update)
+						require.ErrorIs(t, err, service.ErrCanvasBoundSource)
+						require.ErrorIs(t, err, service.ErrCanvasConflict)
 						return
 					}
 					var written canvasDocumentArg
