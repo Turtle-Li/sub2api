@@ -9,6 +9,7 @@ import {
 
 const {
   updateAccountMock,
+  syncUpstreamModelsMock,
   bulkUpdateMock,
   previewUpstreamGroup,
   checkMixedChannelRiskMock,
@@ -17,6 +18,7 @@ const {
   authIsSimpleMode
 } = vi.hoisted(() => ({
   updateAccountMock: vi.fn(),
+  syncUpstreamModelsMock: vi.fn(),
   bulkUpdateMock: vi.fn(),
   previewUpstreamGroup: vi.fn(),
   checkMixedChannelRiskMock: vi.fn(),
@@ -65,7 +67,8 @@ vi.mock('@/api/admin', () => ({
 }))
 
 vi.mock('@/api/admin/accounts', () => ({
-  getAntigravityDefaultModelMapping: vi.fn()
+  getAntigravityDefaultModelMapping: vi.fn(),
+  accountsAPI: { syncUpstreamModels: syncUpstreamModelsMock }
 }))
 
 vi.mock('vue-i18n', async () => {
@@ -350,7 +353,8 @@ function buildOpenAIOAuthParentAccount() {
 function mountModal(
   account = buildAccount(),
   renderGroupSelector = false,
-  pools: Array<{ id: number; name: string; platform: string; stats: { total: number } }> = []
+  pools: Array<{ id: number; name: string; platform: string; stats: { total: number } }> = [],
+  renderModelWhitelist = false
 ) {
   return mount(EditAccountModal, {
     props: {
@@ -367,13 +371,74 @@ function mountModal(
         Icon: true,
         ProxySelector: ProxySelectorStub,
         GroupSelector: renderGroupSelector ? false : GroupSelectorStub,
-        ModelWhitelistSelector: ModelWhitelistSelectorStub
+        ModelWhitelistSelector: renderModelWhitelist ? false : ModelWhitelistSelectorStub
       }
     }
   })
 }
 
 describe('EditAccountModal', () => {
+  it.each(['oauth', 'setup-token'])('syncs a Claude %s account and saves an account whitelist without Fable', async (type) => {
+    const account = {
+      ...buildAccount(),
+      name: 'Claude Pro',
+      platform: 'anthropic',
+      type,
+      priority: 1,
+      group_ids: [17],
+      credentials: { scope: 'user:inference' }
+    }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    syncUpstreamModelsMock.mockReset().mockResolvedValue({
+      models: ['claude-fable-5-2', 'claude-sonnet-5', 'claude-opus-5']
+    })
+    const wrapper = mountModal(account, false, [], true)
+    await wrapper.get('[data-testid="sync-upstream-models"]').trigger('click')
+    await flushPromises()
+    expect(syncUpstreamModelsMock).toHaveBeenCalledWith(account.id)
+    expect(updateAccountMock).not.toHaveBeenCalled()
+
+    await wrapper.get('[aria-label="common.remove claude-fable-5-2"]').trigger('click')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    const payload = updateAccountMock.mock.calls[0]?.[1]
+    expect(payload.credentials).toMatchObject({
+      scope: 'user:inference',
+      model_mapping: { 'claude-sonnet-5': 'claude-sonnet-5', 'claude-opus-5': 'claude-opus-5' }
+    })
+    expect(payload.credentials.model_mapping).not.toHaveProperty('claude-fable-5-2')
+    expect(payload.priority).toBe(1)
+    expect(payload.group_ids).toEqual([17])
+    wrapper.unmount()
+  })
+
+  it('reopens a saved Claude whitelist and can clear it without changing credentials from a prior import', async () => {
+    const account = {
+      ...buildAccount(),
+      platform: 'anthropic',
+      type: 'oauth',
+      credentials: { model_mapping: { 'claude-sonnet-5': 'claude-sonnet-5', 'claude-fable-*': 'claude-fable-5-2' } }
+    }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account, false, [], true)
+
+    expect(wrapper.find('[aria-label="common.remove claude-sonnet-5"]').exists()).toBe(true)
+    expect(wrapper.find('[aria-label="common.remove claude-fable-*"]').exists()).toBe(true)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock.mock.calls[0]?.[1]?.credentials.model_mapping).toEqual(account.credentials.model_mapping)
+
+    for (const id of ['claude-sonnet-5', 'claude-fable-*']) {
+      await wrapper.get(`[aria-label="common.remove ${id}"]`).trigger('click')
+    }
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock.mock.calls[1]?.[1]?.credentials.model_mapping).toEqual({})
+    wrapper.unmount()
+  })
+
   it('loads and saves a daily call limit without requiring a monetary limit', async () => {
     const account = {
       ...buildAccount(),

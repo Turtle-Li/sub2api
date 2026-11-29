@@ -517,6 +517,47 @@ func TestGatewayService_SelectAccountForModelWithPlatform_PriorityAndLastUsed(t 
 	require.Equal(t, int64(2), acc.ID, "同优先级应选择最久未用的账户")
 }
 
+func TestGatewayService_ClaudeSubscriptionWhitelistFiltersBeforePriority(t *testing.T) {
+	const sonnet = "claude-sonnet-5"
+	for _, accountType := range []string{AccountTypeOAuth, AccountTypeSetupToken} {
+		t.Run(accountType, func(t *testing.T) {
+			ctx := context.Background()
+			repo := &mockAccountRepoForPlatform{
+				accounts: []Account{
+					{ID: 1, Platform: PlatformAnthropic, Type: accountType, Priority: 1, Status: StatusActive, Schedulable: true, Concurrency: 5,
+						Credentials: map[string]any{"model_mapping": map[string]any{sonnet: sonnet}}},
+					{ID: 2, Platform: PlatformAnthropic, Type: AccountTypeOAuth, Priority: 2, Status: StatusActive, Schedulable: true, Concurrency: 5},
+				},
+				accountsByID: map[int64]*Account{},
+			}
+			for i := range repo.accounts {
+				repo.accountsByID[repo.accounts[i].ID] = &repo.accounts[i]
+			}
+			for _, mode := range []string{"legacy", "load-aware"} {
+				t.Run(mode, func(t *testing.T) {
+					cfg := testConfig()
+					cfg.Gateway.Scheduling.LoadBatchEnabled = mode == "load-aware"
+					cache := &mockGatewayCacheForPlatform{sessionBindings: map[string]int64{}}
+					svc := &GatewayService{accountRepo: repo, cache: cache, cfg: cfg,
+						concurrencyService: NewConcurrencyService(&mockConcurrencyCache{})}
+
+					result, err := svc.SelectAccountWithLoadAwareness(ctx, nil, "", sonnet, nil, "", 0)
+					require.NoError(t, err)
+					require.Equal(t, int64(1), result.Account.ID)
+
+					for _, fable := range []string{"claude-fable-5", "claude-fable-5-1", "claude-fable-5-2"} {
+						// A previous turn stuck to Pro must not keep using it for Fable.
+						cache.sessionBindings[fable] = 1
+						result, err := svc.SelectAccountWithLoadAwareness(ctx, nil, fable, fable, nil, "", 0)
+						require.NoError(t, err)
+						require.Equal(t, int64(2), result.Account.ID, "model %s", fable)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestGatewayService_SelectAccountForModelWithPlatform_GeminiOAuthPreference(t *testing.T) {
 	ctx := context.Background()
 
