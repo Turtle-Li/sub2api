@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -289,13 +290,13 @@ func (p *remoteURLPrefetcher) fetch(ctx context.Context, raw string) (string, in
 func (p *remoteURLPrefetcher) fetchOnce(ctx context.Context, u *url.URL, raw string) (string, int, error) {
 	requestCtx, cancel := context.WithTimeout(ctx, p.config.Timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(requestCtx, http.MethodGet, u.String(), nil)
+	req, err := http.NewRequestWithContext(requestCtx, http.MethodGet, u.String(), nil) //nolint:gosec // G704: URL 已经 validateRemoteImageURL 校验 https；仅作请求构造
 	if err != nil {
 		return "", 0, permanentRemoteImageError{err: err}
 	}
 	req.Header.Set("Accept", "image/avif,image/webp,image/png,image/jpeg;q=0.9,*/*;q=0.1")
 	req.Header.Set("User-Agent", "Sub2API-AttachmentGateway/1")
-	resp, err := p.client.Do(req)
+	resp, err := p.client.Do(req) //nolint:gosec // G704: 客户端禁用代理，safeRemoteDialContext 只拨经 forbiddenRemoteIP 校验的解析地址，重定向逐跳复验
 	if err != nil {
 		return "", 0, err
 	}
@@ -611,6 +612,61 @@ func safeRemoteDialContext(ctx context.Context, network, address string) (net.Co
 	return nil, errors.New("attachment gateway: remote image host resolves to a forbidden address")
 }
 
+// remoteNAT64Prefix is the RFC 6052 well-known NAT64 prefix. Addresses in it
+// are checked by the IPv4 address they embed, so DNS64 hosts can still reach
+// public IPv4-only image hosts while 64:ff9b::a9fe:a9fe (169.254.169.254) or
+// 64:ff9b::a00:1 (10.0.0.1) stay blocked.
+var remoteNAT64Prefix = netip.MustParsePrefix("64:ff9b::/96")
+
+// forbiddenRemotePrefixes lists special-purpose ranges that net.IP's
+// classification helpers do not cover (RFC 6890 and the IANA special-purpose
+// registries). 100.64.0.0/10 matters in practice: Tailscale and several cloud
+// metadata services (for example 100.100.100.200) live there.
+var forbiddenRemotePrefixes = func() []netip.Prefix {
+	ranges := []string{
+		"0.0.0.0/8",       // "this network"
+		"100.64.0.0/10",   // shared address space / CGNAT / Tailscale
+		"192.0.0.0/24",    // IETF protocol assignments
+		"192.0.2.0/24",    // TEST-NET-1
+		"192.88.99.0/24",  // deprecated 6to4 relay anycast
+		"198.18.0.0/15",   // benchmarking
+		"198.51.100.0/24", // TEST-NET-2
+		"203.0.113.0/24",  // TEST-NET-3
+		"240.0.0.0/4",     // reserved, includes 255.255.255.255
+		"::/96",           // deprecated IPv4-compatible IPv6
+		"64:ff9b:1::/48",  // local-use NAT64 (RFC 8215)
+		"100::/64",        // discard-only
+		"2001::/32",       // Teredo
+		"2001:db8::/32",   // documentation
+		"2002::/16",       // 6to4, can embed any IPv4 address
+		"fec0::/10",       // deprecated site-local
+	}
+	prefixes := make([]netip.Prefix, 0, len(ranges))
+	for _, r := range ranges {
+		prefixes = append(prefixes, netip.MustParsePrefix(r))
+	}
+	return prefixes
+}()
+
 func forbiddenRemoteIP(ip net.IP) bool {
-	return ip == nil || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast()
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return true
+	}
+	addr = addr.Unmap()
+	if remoteNAT64Prefix.Contains(addr) {
+		embedded := addr.As16()
+		addr = netip.AddrFrom4([4]byte(embedded[12:16]))
+	}
+	// IsGlobalUnicast rejects unspecified, loopback, link-local, multicast and
+	// the IPv4 limited broadcast address; private ranges need their own check.
+	if !addr.IsGlobalUnicast() || addr.IsPrivate() {
+		return true
+	}
+	for _, prefix := range forbiddenRemotePrefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
