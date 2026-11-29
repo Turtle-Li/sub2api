@@ -10,6 +10,7 @@ import type { CreativeCanvas, CanvasDocument } from '../types'
 
 const mocks = vi.hoisted(() => ({
   list: vi.fn(),
+  create: vi.fn(),
   get: vi.fn(),
   save: vi.fn(),
   push: vi.fn(),
@@ -1021,5 +1022,71 @@ describe('canvas edit lifetime', () => {
     }
     expect(mocks.save.mock.calls[2]?.[1].document.viewport).toEqual({ x: 10, y: 12, zoom: 0.75 })
     expect(editor.dirty.value).toBe(false)
+  })
+
+  it('fences refreshBoardSilently against concurrent saves and stale revisions, and passes initialDocument atomically on create', async () => {
+    const editor = init()
+    const current = board()
+    const initialInputs = { [draftId]: { image: { route: 0, batchId: 'one', itemId: 'one', index: 0 }, available: true } }
+    mocks.get.mockResolvedValueOnce({ ...current, inputs: initialInputs })
+    await editor.open(current.id)
+    expect(editor.board.value?.inputs).toEqual(initialInputs)
+
+    // 1. Stale refresh response (revision mismatch or superseded by save) is ignored
+    let resolveStaleGet!: (reply: CreativeCanvas) => void
+    mocks.get.mockImplementationOnce(() => new Promise<CreativeCanvas>(resolve => { resolveStaleGet = resolve }))
+    const refreshPromise = editor.refreshBoardSilently()
+    editor.rename('保存后标题')
+    mocks.save.mockResolvedValueOnce({
+      ...current,
+      revision: 3,
+      title: '保存后标题',
+      document: editor.doc.value,
+      assets: { [imageId]: { available: true } },
+    })
+    await editor.save()
+    resolveStaleGet({
+      ...current,
+      revision: 2,
+      assets: { [imageId]: { available: false } },
+      attempts: [{ node_id: draftId, request_id: uuid(99), created_at: '2026-07-01T10:01:00Z' }],
+    })
+    await refreshPromise
+    expect(editor.board.value?.revision).toBe(3)
+    expect(editor.board.value?.assets[imageId]?.available).toBe(true)
+    expect(editor.board.value?.attempts).toEqual([])
+
+    // 2. Fresh refresh response with matching revision updates attempts and replaces/clears omitted inputs
+    mocks.get.mockResolvedValueOnce({
+      ...current,
+      revision: 3,
+      title: '保存后标题',
+      document: editor.doc.value,
+      assets: { [imageId]: { available: true } },
+      attempts: [{ node_id: draftId, request_id: uuid(88), created_at: '2026-07-01T10:02:00Z' }],
+    })
+    await editor.refreshBoardSilently()
+    expect(editor.board.value?.attempts).toHaveLength(1)
+    expect(editor.board.value?.inputs).toBeUndefined()
+
+    // 3. Atomic create passes initialDocument directly to creativeCanvasApi.create without extra PUT
+    const templateDoc: CanvasDocument = {
+      viewport: { x: 0, y: 0, zoom: 1 },
+      nodes: [{ id: uuid(55), kind: 'video-draft', x: 100, y: 100, title: '模板镜头' }],
+      edges: [],
+    }
+    mocks.create.mockResolvedValueOnce({
+      id: uuid(56),
+      title: '三镜模板',
+      revision: 1,
+      updated_at: '2026-07-01T11:00:00Z',
+      document: templateDoc,
+      assets: {},
+      attempts: [],
+    })
+    const created = await editor.create('三镜模板', templateDoc)
+    expect(created?.id).toBe(uuid(56))
+    expect(mocks.create).toHaveBeenCalledWith('三镜模板', expect.any(AbortSignal), templateDoc)
+    expect(mocks.save).toHaveBeenCalledTimes(1)
   })
 })

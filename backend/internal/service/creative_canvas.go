@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -20,6 +21,10 @@ const (
 	CanvasMaxAttempts      = 256
 	CanvasMaxDraftAttempts = 48
 	CanvasBodyLimit        = 512 << 10
+	CanvasMaxTitleRunes    = 100
+	CanvasMaxPreviewNodes  = 24
+	CanvasMaxPreviewEdges  = 48
+	CanvasNodeKindGroup    = "group"
 )
 
 var (
@@ -52,11 +57,15 @@ type CanvasNode struct {
 	Image    *CanvasImage `json:"image,omitempty"`
 	VideoID  string       `json:"video_id,omitempty"`
 	PinnedID string       `json:"pinned_id,omitempty"`
+	Width    float64      `json:"width,omitempty"`
+	Height   float64      `json:"height,omitempty"`
+	Color    string       `json:"color,omitempty"`
 }
 type CanvasEdge struct {
 	Source string `json:"source"`
 	Target string `json:"target"`
 	TakeID string `json:"take_id,omitempty"`
+	Role   string `json:"role,omitempty"`
 }
 type CanvasDocument struct {
 	Viewport CanvasViewport `json:"viewport"`
@@ -64,11 +73,52 @@ type CanvasDocument struct {
 	Edges    []CanvasEdge   `json:"edges"`
 }
 type CanvasSummary struct {
-	ID        string    `json:"id"`
-	Title     string    `json:"title"`
-	Revision  int64     `json:"revision"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID           string              `json:"id"`
+	Title        string              `json:"title"`
+	Revision     int64               `json:"revision"`
+	UpdatedAt    time.Time           `json:"updated_at"`
+	NodeCount    int                 `json:"node_count"`
+	EdgeCount    int                 `json:"edge_count"`
+	PreviewNodes []CanvasPreviewNode `json:"preview_nodes,omitempty"`
+	PreviewEdges []CanvasPreviewEdge `json:"preview_edges,omitempty"`
 }
+type CanvasPreviewNode struct {
+	Kind string  `json:"kind"`
+	X    float64 `json:"x"`
+	Y    float64 `json:"y"`
+}
+
+type CanvasPreviewEdge struct {
+	Source int `json:"source"`
+	Target int `json:"target"`
+}
+
+func (s *CanvasSummary) SetDocumentSummary(d CanvasDocument) {
+	s.NodeCount, s.EdgeCount = len(d.Nodes), len(d.Edges)
+	s.PreviewNodes, s.PreviewEdges = nil, nil
+	indices := make(map[string]int, min(len(d.Nodes), CanvasMaxPreviewNodes))
+	for _, n := range d.Nodes {
+		if len(s.PreviewNodes) == CanvasMaxPreviewNodes {
+			break
+		}
+		switch n.Kind {
+		case "image", "video", "video-draft", "note", CanvasNodeKindGroup:
+			indices[n.ID] = len(s.PreviewNodes)
+			s.PreviewNodes = append(s.PreviewNodes, CanvasPreviewNode{Kind: n.Kind, X: n.X, Y: n.Y})
+		}
+	}
+	for _, e := range d.Edges {
+		if len(s.PreviewEdges) == CanvasMaxPreviewEdges {
+			break
+		}
+		source, hasSource := indices[e.Source]
+		target, hasTarget := indices[e.Target]
+		if hasSource && hasTarget {
+			s.PreviewEdges = append(s.PreviewEdges, CanvasPreviewEdge{Source: source, Target: target})
+		}
+	}
+}
+
 type CanvasAsset struct {
 	Available bool            `json:"available"`
 	Job       *VideoStudioJob `json:"job,omitempty"`
@@ -87,6 +137,31 @@ type CreativeCanvas struct {
 	Attempts []CanvasAttempt                `json:"attempts"`
 	Inputs   map[string]CanvasResolvedInput `json:"inputs,omitempty"`
 }
+type CanvasCreate struct {
+	Title        string          `json:"title"`
+	Document     *CanvasDocument `json:"document,omitempty"`
+	GraphVersion int             `json:"graph_version,omitempty"`
+}
+
+// A new board has no bound attempts to supply pinned takes or preview versions.
+func (q CanvasCreate) ValidatedLineage() (CanvasLineage, error) {
+	if q.Document == nil {
+		return CanvasLineage{}, nil
+	}
+	lineage, err := q.Document.ValidatedLineage()
+	if err != nil {
+		return CanvasLineage{}, err
+	}
+	if err := CheckCanvasGraphVersion(q.GraphVersion, q.Document.RequiredGraphVersion()); err != nil {
+		return CanvasLineage{}, err
+	}
+	if slices.ContainsFunc(q.Document.Nodes, func(n CanvasNode) bool { return n.PinnedID != "" }) ||
+		slices.ContainsFunc(q.Document.Edges, func(e CanvasEdge) bool { return e.TakeID != "" }) {
+		return CanvasLineage{}, ErrCanvasInvalid
+	}
+	return lineage, nil
+}
+
 type CanvasUpdate struct {
 	GraphVersion int            `json:"graph_version,omitempty"`
 	Title        string         `json:"title"`
@@ -97,11 +172,12 @@ type CanvasUpdate struct {
 // The canvas store has no submission, provider-poll, media-download or billing capabilities.
 type CreativeCanvasStore interface {
 	List(context.Context, int64) ([]CanvasSummary, error)
-	Create(context.Context, int64, string) (CreativeCanvas, error)
+	Create(context.Context, int64, CanvasCreate) (CreativeCanvas, error)
+	Duplicate(context.Context, int64, string, string) (CreativeCanvas, error)
 	Get(context.Context, int64, string) (CreativeCanvas, error)
 	Save(context.Context, int64, string, CanvasUpdate) error
 	Remove(context.Context, int64, string, int64) error
-	Bind(context.Context, int64, string, string, string, int64) error
+	Bind(context.Context, int64, string, string, string, int64, int) error
 	ResolveImages(context.Context, int64, []CanvasImage) (map[CanvasImage]bool, error)
 	ReadJobs(context.Context, int64, []string) ([]VideoStudioJob, error)
 }
@@ -113,36 +189,96 @@ func CanvasID(s string) bool {
 func canvasText(s string, max int) bool {
 	return utf8.ValidString(s) && utf8.RuneCountInString(s) <= max && strings.IndexFunc(s, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' && r != '\r' }) < 0
 }
-func CanvasTitle(s string) bool  { return strings.TrimSpace(s) != "" && canvasText(s, 100) }
+func CanvasTitle(s string) bool {
+	return strings.TrimSpace(s) != "" && canvasText(s, CanvasMaxTitleRunes)
+}
+
+func CanvasDuplicateTitle(source, requested string) (string, error) {
+	if title := strings.TrimSpace(requested); title != "" {
+		if !CanvasTitle(requested) {
+			return "", ErrCanvasInvalid
+		}
+		return title, nil
+	}
+	const suffix = " (副本)"
+	runes := []rune(source)
+	return string(runes[:min(len(runes), CanvasMaxTitleRunes-utf8.RuneCountInString(suffix))]) + suffix, nil
+}
+
+func (d CanvasDocument) Duplicate() CanvasDocument {
+	d.Nodes, d.Edges = slices.Clone(d.Nodes), slices.Clone(d.Edges)
+	ids := make(map[string]string, len(d.Nodes))
+	for i := range d.Nodes {
+		n := &d.Nodes[i]
+		id := uuid.NewString()
+		ids[n.ID], n.ID, n.PinnedID = id, id, ""
+		if n.Image != nil {
+			image := *n.Image
+			n.Image = &image
+		}
+	}
+	for i := range d.Edges {
+		e := &d.Edges[i]
+		e.Source, e.Target, e.TakeID = ids[e.Source], ids[e.Target], ""
+	}
+	return d
+}
+
 func canvasCoord(f float64) bool { return !math.IsNaN(f) && math.Abs(f) <= 1e7 }
+func canvasDimension(f float64, minimum float64) bool {
+	return f == 0 || (f >= minimum && f <= 4000)
+}
+
+func (n CanvasNode) validStyle() bool {
+	if n.Kind != "note" && n.Kind != CanvasNodeKindGroup {
+		return n.Width == 0 && n.Height == 0 && n.Color == ""
+	}
+	if !canvasDimension(n.Width, 160) || !canvasDimension(n.Height, 120) {
+		return false
+	}
+	switch n.Color {
+	case "", "slate", "teal", "blue", "violet", "amber", "rose":
+		return true
+	default:
+		return false
+	}
+}
 func (d CanvasDocument) Validate() error {
+	_, err := d.ValidatedLineage()
+	return err
+}
+
+func (d CanvasDocument) ValidatedLineage() (CanvasLineage, error) {
 	if d.Nodes == nil || d.Edges == nil || len(d.Nodes) > CanvasMaxNodes || len(d.Edges) > CanvasMaxEdges || !canvasCoord(d.Viewport.X) || !canvasCoord(d.Viewport.Y) || !canvasCoord(d.Viewport.Zoom) || d.Viewport.Zoom < 0.05 || d.Viewport.Zoom > 8 {
-		return ErrCanvasInvalid
+		return CanvasLineage{}, ErrCanvasInvalid
 	}
 	kinds := make(map[string]string, len(d.Nodes))
 	for _, n := range d.Nodes {
-		if !CanvasID(n.ID) || kinds[n.ID] != "" || !canvasCoord(n.X) || !canvasCoord(n.Y) || !canvasText(n.Title, 120) || !canvasText(n.Prompt, 4000) {
-			return ErrCanvasInvalid
+		if !CanvasID(n.ID) || kinds[n.ID] != "" || !canvasCoord(n.X) || !canvasCoord(n.Y) || !canvasText(n.Title, 120) || !canvasText(n.Prompt, 4000) || !n.validStyle() {
+			return CanvasLineage{}, ErrCanvasInvalid
 		}
 		kinds[n.ID] = n.Kind
 		if (n.Kind == "image") != (n.Image != nil) || (n.Kind == "video") != (n.VideoID != "") || (n.PinnedID != "" && (n.Kind != "video-draft" || !CanvasID(n.PinnedID))) {
-			return ErrCanvasInvalid
+			return CanvasLineage{}, ErrCanvasInvalid
 		}
 		switch n.Kind {
 		case "image":
 			i := n.Image
 			if i.Route < 0 || i.Route > 1<<53-1 || i.Index < 0 || i.Index > 4095 || !canvasSegment.MatchString(i.Batch) || !canvasSegment.MatchString(i.Item) {
-				return ErrCanvasInvalid
+				return CanvasLineage{}, ErrCanvasInvalid
 			}
 		case "video":
 			if !CanvasID(n.VideoID) {
-				return ErrCanvasInvalid
+				return CanvasLineage{}, ErrCanvasInvalid
 			}
 		case "video-draft", "note":
+		case CanvasNodeKindGroup:
+			if n.Prompt != "" {
+				return CanvasLineage{}, ErrCanvasInvalid
+			}
 		default:
-			return ErrCanvasInvalid
+			return CanvasLineage{}, ErrCanvasInvalid
 		}
 	}
-	_, err := d.Lineage()
-	return err
+	return d.Lineage()
 }

@@ -6,6 +6,7 @@ import {
   isCanvasConflictError,
 } from '@/features/creative-canvas/api'
 import {
+  findIncomingMediaEdges,
   findSourceImageNode,
   isCanvasUuid,
   resolveDraftLineage,
@@ -260,6 +261,29 @@ export async function verifyCanvasDraft(options: VerifyCanvasDraftOptions): Prom
           canvasId,
           nodeId,
           message: '画布中未找到对应的视频草稿节点，可能已被删除或类型已变更。',
+          retryable: false,
+        },
+        source: null,
+      }
+    }
+
+    const incomingMedia = findIncomingMediaEdges(canvas.document, nodeId)
+    const serverResolved = canvas.inputs?.[nodeId]
+    const hasUnsupportedMultiRole =
+      incomingMedia.some(item => item.role === 'last_frame' || item.role === 'reference') ||
+      Boolean(serverResolved?.last_frame) ||
+      Boolean(serverResolved?.references?.length)
+    if (hasUnsupportedMultiRole) {
+      clearImage()
+      const isBound = (canvas.attempts ?? []).some(attempt => attempt.node_id === nodeId)
+      return {
+        state: {
+          status: 'invalid',
+          canvasId,
+          nodeId,
+          message: isBound
+            ? '该画布分镜包含尾帧或参考图多输入，当前视频工作台暂不支持自动恢复此类多输入。由于该分镜已有提交记录无法直接断开输入边，请返回画布复制该节点后重新连线单一主来源，或在工作台手动上传素材。'
+            : '该画布分镜包含尾帧或参考图多输入，当前视频工作台暂不支持自动恢复此类多输入。为避免静默降级付费提交，已阻止生成，请返回画布调整为单一主来源或在工作台手动上传素材。',
           retryable: false,
         },
         source: null,

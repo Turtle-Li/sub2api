@@ -27,24 +27,28 @@ import (
 
 type grokCredentialHandlerRepo struct {
 	service.AccountRepository
-	mu             sync.Mutex
-	accounts       []service.Account
-	setErrorIDs    []int64
-	setTempIDs     []int64
-	rateLimitIDs   []int64
-	updateExtraIDs []int64
-	selectionCalls int
-	setErrorErr    error
-	setTempErr     error
-	missingOnGet   map[int64]bool
+	mu                sync.Mutex
+	accounts          []service.Account
+	setErrorIDs       []int64
+	setTempIDs        []int64
+	rateLimitIDs      []int64
+	updateExtraIDs    []int64
+	selectionCalls    int
+	selectionPlatform string
+	setErrorErr       error
+	setTempErr        error
+	missingOnGet      map[int64]bool
 }
 
 func (r *grokCredentialHandlerRepo) ListSchedulableByPlatform(_ context.Context, platform string) ([]service.Account, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	// One Grok pool read marks each selector attempt. Multi-model provider
-	// buckets are additional candidates, not credential failover reselections.
-	if platform == service.PlatformGrok {
+	// Count the primary platform read, not additional multi-model provider buckets.
+	primaryPlatform := r.selectionPlatform
+	if primaryPlatform == "" {
+		primaryPlatform = service.PlatformGrok
+	}
+	if platform == primaryPlatform {
 		r.selectionCalls++
 	}
 	out := make([]service.Account, 0, len(r.accounts))

@@ -40,5 +40,9 @@ it('accepts persisted edges when Vue Flow 2 validates its input and separately r
     await nextTick(); await wrapper.setProps({ selectedNodeId: id(1) })
     expect((engine.props('nodes') as Node[])[0]).toMatchObject({ selected: true, measured: { width: 270, height: 210 } })
     expect(doc.nodes[0]).not.toHaveProperty('measured')
+    await wrapper.setProps({ requestedSelection: [id(2), id(3)], selectedNodeId: null })
+    expect((engine.props('nodes') as Node[]).filter(n => n.selected).map(n => n.id)).toEqual([id(2), id(3)])
+    await wrapper.get('button[title="复制所选节点"]').trigger('click')
+    expect(wrapper.emitted('duplicateNodes')?.at(-1)).toEqual([[id(2), id(3)]])
   } finally { wrapper.unmount() }
 })

@@ -14,7 +14,11 @@ export interface CanvasImageLocator {
   readonly index: number
 }
 
-export type CanvasNodeKind = 'image' | 'video' | 'video-draft' | 'note'
+export type CanvasNodeKind = 'image' | 'video' | 'video-draft' | 'note' | 'group'
+
+export type CanvasNodeColor = 'slate' | 'teal' | 'blue' | 'violet' | 'amber' | 'rose'
+
+export type CanvasEdgeRole = 'first_frame' | 'last_frame' | 'reference'
 
 export interface CanvasNodeDoc {
   readonly id: string
@@ -26,12 +30,16 @@ export interface CanvasNodeDoc {
   readonly image?: CanvasImageLocator
   readonly video_id?: string
   readonly pinned_id?: string
+  readonly width?: number
+  readonly height?: number
+  readonly color?: CanvasNodeColor
 }
 
 export interface CanvasEdgeDoc {
   readonly source: string
   readonly target: string
   readonly take_id?: string
+  readonly role?: CanvasEdgeRole
 }
 
 export interface CanvasDocument {
@@ -40,11 +48,26 @@ export interface CanvasDocument {
   readonly edges: readonly CanvasEdgeDoc[]
 }
 
+export interface CanvasPreviewNode {
+  readonly kind: CanvasNodeKind
+  readonly x: number
+  readonly y: number
+}
+
+export interface CanvasPreviewEdge {
+  readonly source: number
+  readonly target: number
+}
+
 export interface CanvasSummary {
   readonly id: string
   readonly title: string
   readonly revision: number
   readonly updated_at: string
+  readonly node_count?: number
+  readonly edge_count?: number
+  readonly preview_nodes?: readonly CanvasPreviewNode[]
+  readonly preview_edges?: readonly CanvasPreviewEdge[]
 }
 
 export interface CanvasAssetStatus {
@@ -60,10 +83,18 @@ export interface CanvasAttempt {
   readonly job?: VideoJob
 }
 
+export interface CanvasResolvedMedia {
+  readonly image?: CanvasImageLocator
+  readonly video_id?: string
+  readonly available: boolean
+}
+
 export interface CanvasResolvedInput {
   readonly image?: CanvasImageLocator
   readonly video_id?: string
   readonly available: boolean
+  readonly last_frame?: CanvasResolvedMedia
+  readonly references?: readonly CanvasResolvedMedia[]
 }
 
 export interface CreativeCanvas {

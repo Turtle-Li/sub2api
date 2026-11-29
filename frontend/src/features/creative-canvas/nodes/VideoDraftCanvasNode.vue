@@ -15,7 +15,7 @@
 
     <div class="cc-node-head">
       <div class="cc-head-badges">
-        <span class="cc-pill" :class="statusPillClass">{{ statusLabel }}</span>
+        <span class="cc-pill" :class="[statusPillClass, { 'is-live-pulse': isInFlight }]">{{ statusLabel }}</span>
         <span v-if="activeTake" class="cc-version-tag">v{{ activeTake.takeNumber }}</span>
       </div>
       <span class="cc-branch-tag">{{ branchLabel }}</span>
@@ -24,7 +24,10 @@
     <div class="cc-node-body">
       <div class="cc-draft-title-row">
         <p class="cc-node-title">{{ node.title || '视频草稿' }}</p>
-        <span class="cc-provenance-chip" :class="{ 'is-warn': inputUnavailable }">{{ provenanceBadge }}</span>
+        <div class="cc-draft-chips">
+          <span class="cc-provenance-chip" :class="{ 'is-warn': inputUnavailable }">{{ provenanceBadge }}</span>
+          <span v-if="extraInputBadge" class="cc-provenance-chip is-multi">{{ extraInputBadge }}</span>
+        </div>
       </div>
 
       <button
@@ -139,9 +142,10 @@
           class="cc-btn is-sm"
           :class="{ 'is-primary': !isCompleted }"
           :disabled="sourceAuthUnknown || inputUnavailable"
+          title="前往视频工作台核对实时报价并手动确认生成"
           @click.stop="emit('openInVideoStudio', node.id)"
         >
-          前往工作台确认生成
+          {{ isCompleted ? '再去生成' : '前往工作台生成' }}
         </button>
 
         <button
@@ -192,6 +196,7 @@ const props = defineProps<{
   sourceAsset?: CanvasAssetStatus
   resolvedInput?: CanvasResolvedInput
   provenanceBadge: string
+  extraInputBadge?: string
   compareParentId: string | null
   takes: readonly CanvasTake[]
   activeTake: CanvasTake | null
@@ -214,6 +219,10 @@ const emit = defineEmits<{
 }>()
 
 const activeJob = computed(() => props.activeTake?.job ?? null)
+const isInFlight = computed(() => {
+  const s = activeJob.value?.status
+  return !props.activeTake?.unavailable && (s === 'submitting' || s === 'queued' || s === 'running')
+})
 const isCompleted = computed(
   () => activeJob.value?.status === 'completed' && !props.activeTake?.unavailable,
 )

@@ -41,7 +41,7 @@ vi.mock('@/api/admin', () => ({
       getBatchUsage,
       getUpstreamBillingProbeSettings
     },
-    proxies: { getAll: getAllProxies },
+    proxies: { getAllWithCount: getAllProxies },
     groups: { getAll: getAllGroups },
     accountPools: { list: listAccountPools }
   }

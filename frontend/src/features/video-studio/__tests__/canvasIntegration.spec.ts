@@ -430,6 +430,46 @@ describe('Canvas -> Video Studio round-trip verification & safe bind-before-crea
     if (result403.state.status === 'source-unavailable') {
       expect(result403.state.message).toContain('私有引用')
     }
+
+    // Fail-closed guard when a canvas draft carries last_frame or reference edges (never silently downgrade)
+    const secondImageId = '22222222-2222-4222-8222-222222222229'
+    canvasApiMock.get.mockResolvedValueOnce(makeCanvas({
+      document: {
+        viewport: { x: 0, y: 0, zoom: 1 },
+        nodes: [
+          { id: NODE_IMAGE_ID, kind: 'image', x: 40, y: 40, image: { route: 12, batchId: 'imgbatch_01', itemId: 'item_01', index: 0 } },
+          { id: secondImageId, kind: 'image', x: 40, y: 240, image: { route: 12, batchId: 'imgbatch_02', itemId: 'item_02', index: 0 } },
+          { id: NODE_DRAFT_ID, kind: 'video-draft', x: 360, y: 40, title: '首尾帧分镜', prompt: '推进' },
+        ],
+        edges: [
+          { source: NODE_IMAGE_ID, target: NODE_DRAFT_ID, role: 'first_frame' },
+          { source: secondImageId, target: NODE_DRAFT_ID, role: 'last_frame' },
+        ],
+      },
+      assets: {
+        [NODE_IMAGE_ID]: { available: true },
+        [secondImageId]: { available: true },
+      },
+      inputs: {
+        [NODE_DRAFT_ID]: {
+          image: { route: 12, batchId: 'imgbatch_01', itemId: 'item_01', index: 0 },
+          available: true,
+          last_frame: { image: { route: 12, batchId: 'imgbatch_02', itemId: 'item_02', index: 0 }, available: true },
+        },
+      },
+    }))
+    const multiRoleResult = await verifyCanvasDraft({
+      userId: OWNER_ID,
+      canvasId: CANVAS_ID,
+      nodeId: NODE_DRAFT_ID,
+      canvasEnabled: true,
+      signal: new AbortController().signal,
+    })
+    expect(multiRoleResult.state.status).toBe('invalid')
+    if (multiRoleResult.state.status === 'invalid') {
+      expect(multiRoleResult.state.message).toContain('尾帧')
+    }
+    expect(pendingImage(OWNER_ID)).toBeNull()
   })
 
   it('keeps heldId query-only on refresh (never starts a new paid task) and warns on attempt.unavailable', async () => {

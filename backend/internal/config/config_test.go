@@ -195,6 +195,25 @@ func TestLoadMinOutputTokensFromEnv(t *testing.T) {
 	require.Equal(t, 16, cfg.Gateway.MinOutputTokens)
 }
 
+func TestLoadAntigravityGeminiOmitIncludeThoughtsFromEnv(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	t.Setenv("GATEWAY_ANTIGRAVITY_GEMINI_OMIT_INCLUDE_THOUGHTS", "true")
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.True(t, cfg.Gateway.AntigravityGeminiOmitIncludeThoughts)
+}
+
+func TestLoadAntigravityCompatPreContentKeepaliveOptIn(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.False(t, cfg.Gateway.AntigravityCompatPreContentKeepalive)
+	t.Setenv("GATEWAY_ANTIGRAVITY_COMPAT_PRE_CONTENT_KEEPALIVE", "true")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.True(t, cfg.Gateway.AntigravityCompatPreContentKeepalive)
+}
+
 func TestLoadGeminiSameAccountRetries(t *testing.T) {
 	resetViperWithJWTSecret(t)
 	cfg, err := Load()

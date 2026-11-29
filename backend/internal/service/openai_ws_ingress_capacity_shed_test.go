@@ -194,26 +194,31 @@ func TestProxyResponsesWebSocketFromClient_MarksCyberPolicyBeforeEarlyReturn(t *
 	gin.SetMode(gin.TestMode)
 
 	tests := []struct {
-		name          string
-		upstreamEvent []byte
-		wantFailover  bool
-		wantClientMsg bool
-		wantInput     int
-		wantOutput    int
+		name            string
+		upstreamEvent   []byte
+		wantFailover    bool
+		wantClientEvent string
+		wantInput       int
+		wantOutput      int
 	}{
 		{
-			name:          "error_before_rate_limit_failover",
-			upstreamEvent: []byte(`{"type":"error","error":{"type":"rate_limit_error","code":"cyber_policy","message":"rate limit exceeded by cyber policy"},"usage":{"input_tokens":5,"output_tokens":1}}`),
+			name:          "error_before_rate_limit_failover_without_usage",
+			upstreamEvent: []byte(`{"type":"error","error":{"type":"rate_limit_error","code":"cyber_policy","message":"rate limit exceeded by cyber policy"}}`),
 			wantFailover:  true,
-			wantInput:     5,
-			wantOutput:    1,
 		},
 		{
-			name:          "response_failed_terminal",
-			upstreamEvent: []byte(`{"type":"response.failed","response":{"id":"resp_cyber","status":"failed","error":{"code":"cyber_policy","message":"blocked by cyber policy"},"usage":{"input_tokens":9,"output_tokens":2}}}`),
-			wantClientMsg: true,
-			wantInput:     9,
-			wantOutput:    2,
+			name:            "error_with_usage_is_not_replayed",
+			upstreamEvent:   []byte(`{"type":"error","error":{"type":"rate_limit_error","code":"cyber_policy","message":"rate limit exceeded by cyber policy"},"usage":{"input_tokens":5,"output_tokens":1}}`),
+			wantClientEvent: "error",
+			wantInput:       5,
+			wantOutput:      1,
+		},
+		{
+			name:            "response_failed_terminal",
+			upstreamEvent:   []byte(`{"type":"response.failed","response":{"id":"resp_cyber","status":"failed","error":{"code":"cyber_policy","message":"blocked by cyber policy"},"usage":{"input_tokens":9,"output_tokens":2}}}`),
+			wantClientEvent: "response.failed",
+			wantInput:       9,
+			wantOutput:      2,
 		},
 	}
 
@@ -285,12 +290,12 @@ func TestProxyResponsesWebSocketFromClient_MarksCyberPolicyBeforeEarlyReturn(t *
 			cancelWrite()
 			require.NoError(t, err)
 
-			if tt.wantClientMsg {
+			if tt.wantClientEvent != "" {
 				readCtx, cancelRead := context.WithTimeout(context.Background(), 3*time.Second)
 				_, message, readErr := clientConn.Read(readCtx)
 				cancelRead()
 				require.NoError(t, readErr)
-				require.Equal(t, "response.failed", gjson.GetBytes(message, "type").String())
+				require.Equal(t, tt.wantClientEvent, gjson.GetBytes(message, "type").String())
 			}
 
 			select {

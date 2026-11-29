@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -17,6 +18,10 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
+
+type canvasTitleRequest struct {
+	Title string `json:"title"`
+}
 
 type canvasKeys interface {
 	GetByID(context.Context, int64) (*service.APIKey, error)
@@ -71,9 +76,16 @@ func (h *CreativeCanvasHandler) user(c *gin.Context) int64 {
 	return s.UserID
 }
 func canvasDecode(c *gin.Context, v any) bool {
+	return canvasDecodeBody(c, v, false)
+}
+
+func canvasDecodeBody(c *gin.Context, v any, optional bool) bool {
 	d := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, service.CanvasBodyLimit))
 	d.DisallowUnknownFields()
 	if err := d.Decode(v); err != nil {
+		if optional && errors.Is(err, io.EOF) {
+			return true
+		}
 		var large *http.MaxBytesError
 		if errors.As(err, &large) {
 			response.Error(c, 413, "画布过大")
@@ -106,9 +118,7 @@ func (h *CreativeCanvasHandler) Create(c *gin.Context) {
 	if u == 0 {
 		return
 	}
-	var q struct {
-		Title string `json:"title"`
-	}
+	var q service.CanvasCreate
 	if !canvasDecode(c, &q) {
 		return
 	}
@@ -116,13 +126,61 @@ func (h *CreativeCanvasHandler) Create(c *gin.Context) {
 		canvasErr(c, service.ErrCanvasInvalid)
 		return
 	}
-	b, e := h.store.Create(c.Request.Context(), u, strings.TrimSpace(q.Title))
+	q.Title = strings.TrimSpace(q.Title)
+	if q.Document != nil {
+		lineage, err := q.ValidatedLineage()
+		if err != nil {
+			canvasErr(c, err)
+			return
+		}
+		check := canvasChangedInputs(*q.Document, lineage, service.CanvasDocument{}, service.CanvasLineage{})
+		if err := h.verifyInputs(c, u, check); err != nil {
+			canvasErr(c, err)
+			return
+		}
+	}
+	b, e := h.store.Create(c.Request.Context(), u, q)
 	if e != nil {
 		canvasErr(c, e)
 		return
 	}
+	if q.Document != nil {
+		h.resolveCreated(c, u, &b)
+	}
 	response.Success(c, b)
 }
+
+func (h *CreativeCanvasHandler) Duplicate(c *gin.Context) {
+	u := h.user(c)
+	if u == 0 {
+		return
+	}
+	q := &canvasTitleRequest{}
+	if !canvasDecodeBody(c, &q, true) {
+		return
+	}
+	if q == nil {
+		canvasErr(c, service.ErrCanvasInvalid)
+		return
+	}
+	b, err := h.store.Duplicate(c.Request.Context(), u, c.Param("id"), q.Title)
+	if err != nil {
+		canvasErr(c, err)
+		return
+	}
+	h.resolveCreated(c, u, &b)
+	response.Created(c, b)
+}
+
+func (h *CreativeCanvasHandler) resolveCreated(c *gin.Context, u int64, b *service.CreativeCanvas) {
+	if err := h.resolve(c, u, b); err != nil {
+		// The board is already committed. A later GET can resolve media without replaying POST.
+		slog.WarnContext(c.Request.Context(), "creative canvas media resolution failed after commit", "error", err)
+		b.Assets = map[string]service.CanvasAsset{}
+		b.Inputs = nil
+	}
+}
+
 func (h *CreativeCanvasHandler) read(c *gin.Context, u int64) {
 	b, e := h.store.Get(c.Request.Context(), u, c.Param("id"))
 	if e == nil {
@@ -148,8 +206,13 @@ func (h *CreativeCanvasHandler) Put(c *gin.Context) {
 	if !canvasDecode(c, &q) {
 		return
 	}
-	if q.Revision < 1 || !service.CanvasTitle(q.Title) || q.Document.Validate() != nil {
+	if q.Revision < 1 || !service.CanvasTitle(q.Title) {
 		canvasErr(c, service.ErrCanvasInvalid)
+		return
+	}
+	lineage, e := q.Document.ValidatedLineage()
+	if e != nil {
+		canvasErr(c, e)
 		return
 	}
 	q.Title = strings.TrimSpace(q.Title)
@@ -163,47 +226,19 @@ func (h *CreativeCanvasHandler) Put(c *gin.Context) {
 		canvasErr(c, service.ErrCanvasConflict)
 		return
 	}
+	required := max(old.Document.RequiredGraphVersion(), q.Document.RequiredGraphVersion())
+	if e := service.CheckCanvasGraphVersion(q.GraphVersion, required); e != nil {
+		canvasErr(c, e)
+		return
+	}
 	oldLineage, e := old.Document.Lineage()
 	if e != nil {
 		canvasErr(c, e)
 		return
 	}
-	lineage, e := q.Document.Lineage()
-	if e != nil {
+	if e = h.verifyInputs(c, u, canvasChangedInputs(q.Document, lineage, old.Document, oldLineage)); e != nil {
 		canvasErr(c, e)
 		return
-	}
-	if e := service.CheckCanvasGraphVersion(q.GraphVersion, len(oldLineage.Continuation) > 0 || len(lineage.Continuation) > 0); e != nil {
-		canvasErr(c, e)
-		return
-	}
-	// Already-persisted references keep their positions after revocation/expiry. Never accept a new foreign reference as a placeholder.
-	prev := map[string]service.CanvasNode{}
-	for _, n := range old.Document.Nodes {
-		prev[n.ID] = n
-	}
-	check := service.CreativeCanvas{Assets: map[string]service.CanvasAsset{}}
-	for _, n := range q.Document.Nodes {
-		p := prev[n.ID]
-		if n.Image != nil && (p.Image == nil || *p.Image != *n.Image) || n.VideoID != "" && p.VideoID != n.VideoID {
-			check.Document.Nodes = append(check.Document.Nodes, n)
-		}
-		if n.Kind == "video-draft" && (lineage.Parent[n.ID] != oldLineage.Parent[n.ID] || !lineage.Input[n.ID].Equal(oldLineage.Input[n.ID])) {
-			in := lineage.Input[n.ID]
-			if in.Image != nil || in.VideoID != "" {
-				check.Document.Nodes = append(check.Document.Nodes, service.CanvasNode{ID: n.ID, Image: in.Image, VideoID: in.VideoID})
-			}
-		}
-	}
-	if e = h.resolve(c, u, &check); e != nil {
-		canvasErr(c, e)
-		return
-	}
-	for _, n := range check.Document.Nodes {
-		if !check.Assets[n.ID].Available {
-			canvasErr(c, service.ErrCanvasAsset)
-			return
-		}
 	}
 	if e = h.store.Save(ctx, u, c.Param("id"), q); e != nil {
 		canvasErr(c, e)
@@ -211,6 +246,29 @@ func (h *CreativeCanvasHandler) Put(c *gin.Context) {
 	}
 	h.read(c, u)
 }
+
+func canvasChangedInputs(doc service.CanvasDocument, lineage service.CanvasLineage, old service.CanvasDocument, oldLineage service.CanvasLineage) []service.CanvasInput {
+	// Already-persisted references keep their positions after revocation/expiry. Never accept a new foreign reference as a placeholder.
+	prev := map[string]service.CanvasNode{}
+	for _, n := range old.Nodes {
+		prev[n.ID] = n
+	}
+	var check []service.CanvasInput
+	for _, n := range doc.Nodes {
+		p := prev[n.ID]
+		if n.Image != nil && (p.Image == nil || *p.Image != *n.Image) || n.VideoID != "" && p.VideoID != n.VideoID {
+			check = append(check, service.CanvasInput{Image: n.Image, VideoID: n.VideoID})
+		}
+		for _, edge := range lineage.Incoming[n.ID] {
+			in := lineage.EdgeInput(edge)
+			if in.HasMedia() && (!slices.Contains(oldLineage.Incoming[n.ID], edge) || !in.Equal(oldLineage.EdgeInput(edge))) {
+				check = append(check, in)
+			}
+		}
+	}
+	return check
+}
+
 func (h *CreativeCanvasHandler) Delete(c *gin.Context) {
 	u := h.user(c)
 	if u == 0 {
@@ -264,31 +322,41 @@ func (h *CreativeCanvasHandler) Bind(c *gin.Context) {
 		canvasErr(c, err)
 		return
 	}
-	if err := service.CheckCanvasGraphVersion(q.GraphVersion, lineage.Continuation[node]); err != nil {
+	if err := service.CheckCanvasGraphVersion(q.GraphVersion, lineage.RequiredGraphVersionForDraft(node)); err != nil {
 		canvasErr(c, err)
 		return
 	}
-	if input := lineage.Input[node]; input.Image != nil || input.VideoID != "" {
-		check := service.CreativeCanvas{Document: service.CanvasDocument{Nodes: []service.CanvasNode{{ID: node, Image: input.Image, VideoID: input.VideoID}}}}
-		if err = h.resolve(c, u, &check); err != nil {
-			canvasErr(c, err)
-			return
-		}
-		if !check.Assets[node].Available {
-			canvasErr(c, service.ErrCanvasAsset)
-			return
-		}
+	input := lineage.DraftInput(node)
+	media := input.Media()
+	if slices.ContainsFunc(media[1:], func(in service.CanvasInput) bool { return !in.HasMedia() }) {
+		canvasErr(c, service.ErrCanvasAsset)
+		return
 	}
-	if e := h.store.Bind(c.Request.Context(), u, c.Param("id"), node, q.ID, q.Revision); e != nil {
+	if err = h.verifyInputs(c, u, media); err != nil {
+		canvasErr(c, err)
+		return
+	}
+	if e := h.store.Bind(ctx, u, c.Param("id"), node, q.ID, q.Revision, q.GraphVersion); e != nil {
 		canvasErr(c, e)
 		return
 	}
 	response.Success(c, gin.H{"request_id": q.ID})
 }
 
-// Reuse the studio grant checks and private poster index. This reads only stored metadata, never media/URL/provider status.
+func (h *CreativeCanvasHandler) verifyInputs(c *gin.Context, u int64, inputs []service.CanvasInput) error {
+	lookup, err := h.resolveMedia(c, u, inputs, nil)
+	if err != nil {
+		return err
+	}
+	for _, in := range inputs {
+		if in.HasMedia() && !lookup.available(in) {
+			return service.ErrCanvasAsset
+		}
+	}
+	return nil
+}
+
 func (h *CreativeCanvasHandler) resolve(c *gin.Context, u int64, b *service.CreativeCanvas) error {
-	ctx := c.Request.Context()
 	if b.Assets == nil {
 		b.Assets = map[string]service.CanvasAsset{}
 	}
@@ -296,32 +364,88 @@ func (h *CreativeCanvasHandler) resolve(c *gin.Context, u int64, b *service.Crea
 	if err != nil {
 		return err
 	}
-	if len(lineage.Continuation) > 0 {
-		b.Inputs = make(map[string]service.CanvasResolvedInput, len(lineage.Continuation))
-		for id := range lineage.Continuation {
-			in := lineage.Input[id]
-			b.Inputs[id] = service.CanvasResolvedInput{CanvasInput: in, Available: in.Image == nil && in.VideoID == ""}
-		}
-	}
-	imgs := []service.CanvasImage{}
-	ids := map[string]bool{}
+	inputs := make([]service.CanvasInput, 0, len(b.Document.Nodes))
 	for _, n := range b.Document.Nodes {
-		if n.Image != nil {
-			imgs = append(imgs, *n.Image)
-		}
-		if n.VideoID != "" {
-			ids[n.VideoID] = true
+		inputs = append(inputs, service.CanvasInput{Image: n.Image, VideoID: n.VideoID})
+	}
+	drafts := make(map[string]service.CanvasDraftInput, len(lineage.Continuation))
+	for id := range lineage.Continuation {
+		in := lineage.DraftInput(id)
+		drafts[id] = in
+		inputs = append(inputs, in.Media()...)
+	}
+	lookup, err := h.resolveMedia(c, u, inputs, b.Attempts)
+	if err != nil {
+		return err
+	}
+	if len(drafts) > 0 {
+		b.Inputs = make(map[string]service.CanvasResolvedInput, len(drafts))
+		for id, in := range drafts {
+			resolved := service.CanvasResolvedInput{CanvasInput: in.CanvasInput, Available: !in.HasMedia() || lookup.available(in.CanvasInput)}
+			if in.LastFrame != nil {
+				resolved.LastFrame = &service.CanvasResolvedMedia{CanvasInput: *in.LastFrame, Available: lookup.available(*in.LastFrame)}
+			}
+			for _, ref := range in.References {
+				resolved.References = append(resolved.References, service.CanvasResolvedMedia{CanvasInput: ref, Available: lookup.available(ref)})
+			}
+			b.Inputs[id] = resolved
 		}
 	}
-	for _, a := range b.Attempts {
+	for _, n := range b.Document.Nodes {
+		in := service.CanvasInput{Image: n.Image, VideoID: n.VideoID}
+		if in.HasMedia() {
+			b.Assets[n.ID] = service.CanvasAsset{Available: lookup.available(in), Job: lookup.jobs[n.VideoID]}
+		}
+	}
+	for i := range b.Attempts {
+		a := &b.Attempts[i]
+		a.Job = lookup.jobs[a.RequestID]
+		if a.Job == nil {
+			a.Unavailable = lookup.denied[a.RequestID]
+		}
+	}
+	return nil
+}
+
+type canvasMediaLookup struct {
+	images map[service.CanvasImage]bool
+	jobs   map[string]*service.VideoStudioJob
+	denied map[string]bool
+}
+
+func (l canvasMediaLookup) available(in service.CanvasInput) bool {
+	if in.Image != nil {
+		return l.images[*in.Image]
+	}
+	j := l.jobs[in.VideoID]
+	return j != nil && j.Status == "completed" && j.Receipt != ""
+}
+
+// Reuse the studio grant checks and private poster index. This reads only stored metadata, never media/URL/provider status.
+func (h *CreativeCanvasHandler) resolveMedia(c *gin.Context, u int64, inputs []service.CanvasInput, attempts []service.CanvasAttempt) (canvasMediaLookup, error) {
+	ctx := c.Request.Context()
+	var result canvasMediaLookup
+	var imgs []service.CanvasImage
+	seenImages := make(map[service.CanvasImage]bool)
+	ids := map[string]bool{}
+	for _, in := range inputs {
+		if in.Image != nil && !seenImages[*in.Image] {
+			seenImages[*in.Image] = true
+			imgs = append(imgs, *in.Image)
+		}
+		if in.VideoID != "" {
+			ids[in.VideoID] = true
+		}
+	}
+	for _, a := range attempts {
 		ids[a.RequestID] = true
 	}
 	if len(ids)+len(imgs) == 0 {
-		return nil
+		return result, nil
 	}
 	images, e := h.store.ResolveImages(ctx, u, imgs)
 	if e != nil {
-		return e
+		return result, e
 	}
 	list := make([]string, 0, len(ids))
 	for id := range ids {
@@ -329,7 +453,7 @@ func (h *CreativeCanvasHandler) resolve(c *gin.Context, u int64, b *service.Crea
 	}
 	jobs, e := h.store.ReadJobs(ctx, u, list)
 	if e != nil {
-		return e
+		return result, e
 	}
 	legacy := map[int64]*service.APIKey{}
 	keyFor := func(id int64) (*service.APIKey, error) {
@@ -353,21 +477,17 @@ func (h *CreativeCanvasHandler) resolve(c *gin.Context, u int64, b *service.Crea
 		legacy[id] = key
 		return key, nil
 	}
-	allowedImages := make(map[service.CanvasImage]bool, len(images))
-	for _, n := range b.Document.Nodes {
-		if n.Image == nil {
-			continue
-		}
-		ok := images[*n.Image]
-		if ok && n.Image.Route != service.ImageStudioWalletOwnerSlot {
-			k, err := keyFor(n.Image.Route)
+	result.images = make(map[service.CanvasImage]bool, len(images))
+	for _, image := range imgs {
+		ok := images[image]
+		if ok && image.Route != service.ImageStudioWalletOwnerSlot {
+			k, err := keyFor(image.Route)
 			if err != nil {
-				return err
+				return result, err
 			}
 			ok = k != nil
 		}
-		allowedImages[*n.Image] = ok
-		b.Assets[n.ID] = service.CanvasAsset{Available: ok}
+		result.images[image] = ok
 	}
 	groups := map[int64]bool{}
 	for _, j := range jobs {
@@ -383,7 +503,7 @@ func (h *CreativeCanvasHandler) resolve(c *gin.Context, u int64, b *service.Crea
 		}
 		keys, err := h.keys.VideoStudioWalletGrants(ctx, u, groupIDs)
 		if err != nil {
-			return err
+			return result, err
 		}
 		for _, k := range keys {
 			if k != nil && k.GroupID != nil {
@@ -405,7 +525,7 @@ func (h *CreativeCanvasHandler) resolve(c *gin.Context, u int64, b *service.Crea
 		} else {
 			k, e = keyFor(j.KeyID)
 			if e != nil {
-				return e
+				return result, e
 			}
 		}
 		if matchesStudioGrant(k, j) {
@@ -415,37 +535,14 @@ func (h *CreativeCanvasHandler) resolve(c *gin.Context, u int64, b *service.Crea
 	if len(visible) > 0 {
 		h.media.MarkVideoStudioPosters(ctx, visible)
 	}
-	denied := make(map[string]bool, len(jobs))
+	result.denied = make(map[string]bool, len(jobs))
 	for _, j := range jobs {
-		denied[j.ID] = true
+		result.denied[j.ID] = true
 	}
-	lookup := map[string]*service.VideoStudioJob{}
+	result.jobs = make(map[string]*service.VideoStudioJob, len(visible))
 	for i := range visible {
-		lookup[visible[i].ID] = &visible[i]
-		delete(denied, visible[i].ID)
+		result.jobs[visible[i].ID] = &visible[i]
+		delete(result.denied, visible[i].ID)
 	}
-	playable := func(j *service.VideoStudioJob) bool { return j != nil && j.Status == "completed" && j.Receipt != "" }
-	for id, in := range b.Inputs {
-		switch {
-		case in.Image != nil:
-			in.Available = allowedImages[*in.Image]
-		case in.VideoID != "":
-			in.Available = playable(lookup[in.VideoID])
-		}
-		b.Inputs[id] = in
-	}
-	for _, n := range b.Document.Nodes {
-		if n.VideoID != "" {
-			j := lookup[n.VideoID]
-			b.Assets[n.ID] = service.CanvasAsset{Available: playable(j), Job: j}
-		}
-	}
-	for i := range b.Attempts {
-		a := &b.Attempts[i]
-		a.Job = lookup[a.RequestID]
-		if a.Job == nil {
-			a.Unavailable = denied[a.RequestID]
-		}
-	}
-	return nil
+	return result, nil
 }

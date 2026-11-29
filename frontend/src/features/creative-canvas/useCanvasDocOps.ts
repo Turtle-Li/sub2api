@@ -1,21 +1,43 @@
 import type { Ref } from 'vue'
 import {
   branchLetter,
+  canRemoveEdge,
+  canRemoveNodes,
+  computeAutoLayout,
   createCanvasUuid,
+  DEFAULT_GROUP_WIDTH,
+  DEFAULT_NODE_HEIGHT,
   findDerivedDraftNodes,
   finiteNumber,
+  getNodeDimensions,
+  isCanvasEdgeRole,
+  isCanvasNodeColor,
   isCanvasUuid,
+  isMediaEdgeKinds,
   isValidCanvasConnection,
   MAX_CANVAS_EDGES,
   MAX_CANVAS_NODES,
+  MAX_NODE_HEIGHT,
   MAX_NODE_TITLE_LENGTH,
+  MAX_NODE_WIDTH,
   MAX_PROMPT_LENGTH,
+  MIN_NODE_HEIGHT,
+  MIN_NODE_WIDTH,
   resolveDraftLineage,
+  resolveNextMediaRole,
   sanitizeDocument,
   sanitizeImageLocator,
   sanitizeViewport,
 } from './document'
-import type { CanvasDocument, CanvasEdgeDoc, CanvasNodeDoc, CanvasViewport, CreativeCanvas } from './types'
+import type {
+  CanvasDocument,
+  CanvasEdgeDoc,
+  CanvasEdgeRole,
+  CanvasNodeColor,
+  CanvasNodeDoc,
+  CanvasViewport,
+  CreativeCanvas,
+} from './types'
 import { placeNewCanvasNode, resolveDraftTakes } from './upstreamAdapter'
 
 export function isCanvasDirty(
@@ -170,19 +192,175 @@ export function useCanvasDocOps(
     return id
   }
 
-  function connect(sourceId: string, targetId: string): void {
+  function addImageNode(
+    image: { readonly route: number; readonly batchId: string; readonly itemId: string; readonly index: number },
+    title?: string,
+    at?: { x: number; y: number },
+  ): string | null {
+    if (!board.value) return null
+    const cleanImage = sanitizeImageLocator(image)
+    if (!cleanImage) return null
+    const current = doc.value
+    if (current.nodes.length >= MAX_CANVAS_NODES) return null
+    const pos = placeNewCanvasNode({
+      existingNodes: current.nodes,
+      explicitDropPosition: at ?? null,
+      kind: 'image',
+    })
+    const id = createCanvasUuid()
+    const imageNode: CanvasNodeDoc = {
+      id,
+      kind: 'image',
+      x: pos.x,
+      y: pos.y,
+      title: (title || '生图原图').trim().slice(0, MAX_NODE_TITLE_LENGTH) || '生图原图',
+      image: cleanImage,
+    }
+    doc.value = sanitizeDocument({
+      viewport: current.viewport,
+      nodes: [...current.nodes, imageNode],
+      edges: current.edges,
+    })
+    commit()
+    return id
+  }
+
+  function addVideoNode(videoId: string, title?: string, at?: { x: number; y: number }): string | null {
+    if (!board.value || !isCanvasUuid(videoId)) return null
+    const current = doc.value
+    if (current.nodes.length >= MAX_CANVAS_NODES) return null
+    const pos = placeNewCanvasNode({
+      existingNodes: current.nodes,
+      explicitDropPosition: at ?? null,
+      kind: 'video',
+    })
+    const id = createCanvasUuid()
+    const videoNode: CanvasNodeDoc = {
+      id,
+      kind: 'video',
+      x: pos.x,
+      y: pos.y,
+      title: (title || '视频成片').trim().slice(0, MAX_NODE_TITLE_LENGTH) || '视频成片',
+      video_id: videoId,
+    }
+    doc.value = sanitizeDocument({
+      viewport: current.viewport,
+      nodes: [...current.nodes, videoNode],
+      edges: current.edges,
+    })
+    commit()
+    return id
+  }
+
+  function addGroup(at?: { x: number; y: number }, color: CanvasNodeColor = 'teal'): string | null {
+    if (!board.value) return null
+    const current = doc.value
+    if (current.nodes.length >= MAX_CANVAS_NODES) return null
+    const pos = at
+      ? { x: Math.round(finiteNumber(at.x, 80)), y: Math.round(finiteNumber(at.y, 80)) }
+      : placeNewCanvasNode({
+          existingNodes: current.nodes,
+          explicitDropPosition: null,
+          kind: 'group',
+        })
+    const id = createCanvasUuid()
+    const groupNode: CanvasNodeDoc = {
+      id,
+      kind: 'group',
+      x: pos.x,
+      y: pos.y,
+      title: '区域标注',
+      width: DEFAULT_GROUP_WIDTH,
+      height: DEFAULT_NODE_HEIGHT.group,
+      color,
+    }
+    doc.value = sanitizeDocument({
+      viewport: current.viewport,
+      nodes: [...current.nodes, groupNode],
+      edges: current.edges,
+    })
+    commit()
+    return id
+  }
+
+  function updateNodeStyle(
+    id: string,
+    patch: { color?: CanvasNodeColor | ''; width?: number; height?: number },
+    shouldCommit = true,
+  ): void {
     if (!board.value) return
     const current = doc.value
-    if (!isValidCanvasConnection(current, sourceId, targetId, board.value.attempts)) return
+    let changed = false
+    const nodes = current.nodes.map(node => {
+      if (node.id !== id || (node.kind !== 'group' && node.kind !== 'note')) return node
+      const next: {
+        id: string
+        kind: CanvasNodeDoc['kind']
+        x: number
+        y: number
+        title?: string
+        prompt?: string
+        width?: number
+        height?: number
+        color?: CanvasNodeColor
+      } = { ...node }
+      if (patch.color !== undefined) {
+        const nextColor = patch.color === '' ? undefined : isCanvasNodeColor(patch.color) ? patch.color : node.color
+        if (nextColor !== node.color) {
+          if (nextColor) next.color = nextColor
+          else delete next.color
+          changed = true
+        }
+      }
+      if (patch.width !== undefined && Number.isFinite(patch.width)) {
+        const w = Math.round(Math.max(MIN_NODE_WIDTH, Math.min(MAX_NODE_WIDTH, patch.width)))
+        if (w !== node.width) {
+          next.width = w
+          changed = true
+        }
+      }
+      if (patch.height !== undefined && Number.isFinite(patch.height)) {
+        const h = Math.round(Math.max(MIN_NODE_HEIGHT, Math.min(MAX_NODE_HEIGHT, patch.height)))
+        if (h !== node.height) {
+          next.height = h
+          changed = true
+        }
+      }
+      return next
+    })
+    if (!changed) return
+    doc.value = sanitizeDocument({ viewport: current.viewport, nodes, edges: current.edges })
+    if (shouldCommit) commit()
+  }
+
+  function connect(sourceId: string, targetId: string, requestedRole?: CanvasEdgeRole | 'auto'): void {
+    if (!board.value) return
+    const current = doc.value
     const sourceNode = current.nodes.find(n => n.id === sourceId)
     const targetNode = current.nodes.find(n => n.id === targetId)
     if (!sourceNode || !targetNode) return
-    let edge: CanvasEdgeDoc = { source: sourceId, target: targetId }
+
+    let finalRole: CanvasEdgeRole | undefined
+    if (requestedRole === 'auto') {
+      const resolved = resolveNextMediaRole(current, sourceId, targetId, board.value.attempts)
+      if (!resolved.valid) return
+      finalRole = resolved.role
+    } else {
+      if (!isValidCanvasConnection(current, sourceId, targetId, board.value.attempts, requestedRole)) return
+      finalRole = requestedRole
+    }
+
+    let edge: CanvasEdgeDoc = finalRole
+      ? { source: sourceId, target: targetId, role: finalRole }
+      : { source: sourceId, target: targetId }
+
     if (sourceNode.kind !== 'note') {
       const check = canSourceNodeBranch(board.value, current, sourceNode)
       if (!check.ok) return
       if (check.takeId) {
-        edge = { source: sourceId, target: targetId, take_id: check.takeId }
+        edge = finalRole
+          ? { source: sourceId, target: targetId, take_id: check.takeId, role: finalRole }
+          : { source: sourceId, target: targetId, take_id: check.takeId }
       }
     }
     doc.value = sanitizeDocument({
@@ -193,16 +371,185 @@ export function useCanvasDocOps(
     commit()
   }
 
-  function removeNode(id: string): void {
-    if (!board.value) return
+  function setEdgeRole(sourceId: string, targetId: string, nextRole: CanvasEdgeRole | ''): boolean {
+    if (!board.value) return false
     const current = doc.value
-    if (!current.nodes.some(n => n.id === id)) return
+    const idx = current.edges.findIndex(e => e.source === sourceId && e.target === targetId)
+    if (idx < 0) return false
+    const existing = current.edges[idx]!
+    const src = current.nodes.find(n => n.id === sourceId)
+    const dst = current.nodes.find(n => n.id === targetId)
+    if (!src || !dst || !isMediaEdgeKinds(src.kind, dst.kind)) return false
+    if (board.value.attempts.some(attempt => attempt.node_id === targetId)) return false
+    const cleanRole = nextRole && isCanvasEdgeRole(nextRole) ? nextRole : undefined
+    const withoutTarget = current.edges.filter((_, i) => i !== idx)
+    const tempDoc: CanvasDocument = { ...current, edges: withoutTarget }
+    if (!isValidCanvasConnection(tempDoc, sourceId, targetId, board.value.attempts, cleanRole)) {
+      return false
+    }
+    const updatedEdge: CanvasEdgeDoc = {
+      source: existing.source,
+      target: existing.target,
+      ...(existing.take_id ? { take_id: existing.take_id } : {}),
+      ...(cleanRole ? { role: cleanRole } : {}),
+    }
+    const nextEdges = current.edges.map((e, i) => (i === idx ? updatedEdge : e))
+    doc.value = sanitizeDocument({
+      viewport: current.viewport,
+      nodes: current.nodes,
+      edges: nextEdges,
+    })
+    commit()
+    return true
+  }
+
+  function removeEdge(sourceId: string, targetId: string): { readonly ok: boolean; readonly reason?: string } {
+    if (!board.value) return { ok: false, reason: '请先打开一个画布。' }
+    const current = doc.value
+    const check = canRemoveEdge(current, sourceId, targetId, board.value.attempts)
+    if (!check.ok) return check
+    doc.value = sanitizeDocument({
+      viewport: current.viewport,
+      nodes: current.nodes,
+      edges: current.edges.filter(e => !(e.source === sourceId && e.target === targetId)),
+    })
+    commit()
+    return { ok: true }
+  }
+
+  function removeNode(id: string): { readonly ok: boolean; readonly reason?: string } {
+    if (!board.value) return { ok: false, reason: '请先打开一个画布。' }
+    const current = doc.value
+    if (!current.nodes.some(n => n.id === id)) return { ok: false }
+    const check = canRemoveNodes(current, [id], board.value.attempts)
+    if (!check.ok) return check
     doc.value = sanitizeDocument({
       viewport: current.viewport,
       nodes: current.nodes.filter(n => n.id !== id),
       edges: current.edges.filter(e => e.source !== id && e.target !== id),
     })
     commit()
+    return { ok: true }
+  }
+
+  function removeNodes(ids: readonly string[]): { readonly ok: boolean; readonly reason?: string } {
+    if (!board.value || !ids.length) return { ok: false }
+    const idSet = new Set(ids)
+    const current = doc.value
+    const remainingNodes = current.nodes.filter(n => !idSet.has(n.id))
+    if (remainingNodes.length === current.nodes.length) return { ok: false }
+    const check = canRemoveNodes(current, ids, board.value.attempts)
+    if (!check.ok) return check
+    doc.value = sanitizeDocument({
+      viewport: current.viewport,
+      nodes: remainingNodes,
+      edges: current.edges.filter(e => !idSet.has(e.source) && !idSet.has(e.target)),
+    })
+    commit()
+    return { ok: true }
+  }
+
+  function duplicateNodes(ids: readonly string[]): string[] {
+    if (!board.value || !ids.length) return []
+    const current = doc.value
+    const idSet = new Set(ids)
+    const selected = current.nodes.filter(n => idSet.has(n.id))
+    if (!selected.length) return []
+    const room = MAX_CANVAS_NODES - current.nodes.length
+    if (room <= 0) return []
+    const toCopy = selected.slice(0, room)
+    const idMap = new Map<string, string>()
+    const copiedNodes: CanvasNodeDoc[] = toCopy.map(node => {
+      const nextId = createCanvasUuid()
+      idMap.set(node.id, nextId)
+      const baseTitle = node.title ? `${node.title} 副本`.slice(0, MAX_NODE_TITLE_LENGTH) : undefined
+      const copy: CanvasNodeDoc = {
+        ...node,
+        id: nextId,
+        x: Math.round((node.x + 48) * 100) / 100,
+        y: Math.round((node.y + 48) * 100) / 100,
+        ...(baseTitle ? { title: baseTitle } : {}),
+      }
+      // Never copy pinned_id onto fresh unbound drafts
+      if (copy.kind === 'video-draft' && 'pinned_id' in copy) {
+        const { pinned_id: _dropped, ...rest } = copy
+        return rest
+      }
+      return copy
+    })
+    const copiedEdges: CanvasEdgeDoc[] = []
+    for (const edge of current.edges) {
+      if (current.edges.length + copiedEdges.length >= MAX_CANVAS_EDGES) break
+      const nextSource = idMap.get(edge.source)
+      const nextTarget = idMap.get(edge.target)
+      if (!nextSource || !nextTarget) continue
+      // Strip take_id on duplicated edges so copied drafts inherit cleanly without stale take bindings
+      copiedEdges.push(
+        edge.role
+          ? { source: nextSource, target: nextTarget, role: edge.role }
+          : { source: nextSource, target: nextTarget },
+      )
+    }
+    doc.value = sanitizeDocument({
+      viewport: current.viewport,
+      nodes: [...current.nodes, ...copiedNodes],
+      edges: [...current.edges, ...copiedEdges],
+    })
+    commit()
+    return copiedNodes.map(n => n.id)
+  }
+
+  function alignNodes(
+    ids: readonly string[],
+    mode: 'left' | 'top' | 'distribute-h' | 'distribute-v',
+  ): void {
+    if (!board.value || ids.length < 2) return
+    const current = doc.value
+    const idSet = new Set(ids)
+    const targets = current.nodes.filter(n => idSet.has(n.id))
+    if (targets.length < 2) return
+    const nextPos = new Map<string, { x: number; y: number }>()
+    if (mode === 'left') {
+      const minX = Math.min(...targets.map(n => n.x))
+      for (const n of targets) nextPos.set(n.id, { x: minX, y: n.y })
+    } else if (mode === 'top') {
+      const minY = Math.min(...targets.map(n => n.y))
+      for (const n of targets) nextPos.set(n.id, { x: n.x, y: minY })
+    } else if (mode === 'distribute-h') {
+      const ordered = [...targets].sort((a, b) => a.x - b.x)
+      let cursor = ordered[0]!.x
+      for (const n of ordered) {
+        nextPos.set(n.id, { x: Math.round(cursor), y: n.y })
+        cursor += getNodeDimensions(n).width + 64
+      }
+    } else if (mode === 'distribute-v') {
+      const ordered = [...targets].sort((a, b) => a.y - b.y)
+      let cursor = ordered[0]!.y
+      for (const n of ordered) {
+        nextPos.set(n.id, { x: n.x, y: Math.round(cursor) })
+        cursor += getNodeDimensions(n).height + 48
+      }
+    }
+    let changed = false
+    const nodes = current.nodes.map(node => {
+      const pt = nextPos.get(node.id)
+      if (!pt || (pt.x === node.x && pt.y === node.y)) return node
+      changed = true
+      return { ...node, x: pt.x, y: pt.y }
+    })
+    if (!changed) return
+    doc.value = sanitizeDocument({ viewport: current.viewport, nodes, edges: current.edges })
+    commit()
+  }
+
+  function autoLayout(): boolean {
+    if (!board.value || doc.value.nodes.length === 0) return false
+    const before = JSON.stringify(doc.value.nodes)
+    const laidOut = computeAutoLayout(doc.value)
+    if (JSON.stringify(laidOut.nodes) === before) return false
+    doc.value = laidOut
+    commit()
+    return true
   }
 
   function changeNode(id: string, patch: { title?: string; prompt?: string }): void {
@@ -265,9 +612,19 @@ export function useCanvasDocOps(
     branchFromNode: newDraft,
     addRootDraft,
     addNote,
+    addGroup,
+    addImageNode,
+    addVideoNode,
     connect,
+    setEdgeRole,
+    removeEdge,
     removeNode,
+    removeNodes,
+    duplicateNodes,
+    alignNodes,
+    autoLayout,
     changeNode,
+    updateNodeStyle,
     moveNodes,
     changeViewport,
     pin,

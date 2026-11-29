@@ -199,7 +199,7 @@ describe('BoardTopbar save status visibility and touch affordances (U5 P2)', () 
     wrapper.unmount()
   })
 
-  it('uses LiquidSelect for board switching, preserves selection/keyboard semantics, and never closes or rebuilds on background save updates', async () => {
+  it('exposes a unified board switcher modal trigger and inline title display with edit icon and full-title tooltip', async () => {
     const secondBoard = {
       id: 'b0000000-0000-4000-8000-000000000002',
       title: '第二分镜画布',
@@ -213,58 +213,24 @@ describe('BoardTopbar save status visibility and touch affordances (U5 P2)', () 
       ],
     })
 
-    const trigger = wrapper.get('button.lg-select-trigger[aria-label="切换画布"]')
-    const triggerEl = trigger.element as HTMLButtonElement
-    expect(trigger.text()).toContain(sampleBoard.title)
-    expect(trigger.attributes('aria-haspopup')).toBe('listbox')
-    expect(trigger.attributes('aria-expanded')).toBe('false')
+    const switcherBtn = wrapper.get('button.cc-boards-trigger[aria-label="切换画布"]')
+    expect(switcherBtn.text()).toContain('2')
+    await switcherBtn.trigger('click')
+    expect(wrapper.emitted('openSwitcher')).toHaveLength(1)
 
-    // Open via click and verify listbox renders in portal with current selection preserved
-    triggerEl.focus()
-    await trigger.trigger('click')
-    expect(trigger.attributes('aria-expanded')).toBe('true')
-    const menuEl = document.body.querySelector<HTMLElement>('.lg-select-menu[role="listbox"][aria-label="切换画布"]')
-    expect(menuEl).not.toBeNull()
-    expect(menuEl?.querySelectorAll('[role="option"]')).toHaveLength(3)
-    expect(menuEl?.querySelector('[role="option"][aria-selected="true"]')?.textContent).toContain(sampleBoard.title)
+    const titleText = wrapper.get('.cc-title-text')
+    expect(titleText.text()).toBe(sampleBoard.title)
+    expect(titleText.attributes('title')).toBe(sampleBoard.title)
 
-    // Background autosave lifecycle (dirty -> saving -> saved with bumped revision & updated_at)
-    // must NOT disable, close, rebuild the menu DOM node, or steal focus
-    await wrapper.setProps({ dirty: true })
-    await wrapper.setProps({ dirty: true, saving: true })
-    expect(trigger.attributes('disabled')).toBeUndefined()
-    expect(trigger.attributes('aria-expanded')).toBe('true')
-    expect(document.body.querySelector('.lg-select-menu[role="listbox"][aria-label="切换画布"]')).toBe(menuEl)
-    expect(document.activeElement).toBe(triggerEl)
+    // Click edit pencil icon to enter inline rename mode
+    await wrapper.get('button.cc-title-edit-btn[aria-label="重命名画布"]').trigger('click')
+    const input = wrapper.get('input.cc-title-input.is-editing')
+    await input.setValue('重命名后的画布标题')
+    expect(wrapper.emitted('rename')?.[0]).toEqual(['重命名后的画布标题'])
 
-    await wrapper.setProps({
-      dirty: false,
-      saving: false,
-      lastSavedAt: '2026-11-22T06:35:00Z',
-      board: { ...sampleBoard, revision: 5, updated_at: '2026-11-22T06:35:00Z' },
-      boards: [
-        { id: sampleBoard.id, title: sampleBoard.title, revision: 5, updated_at: '2026-11-22T06:35:00Z' },
-        secondBoard,
-      ],
-    })
-    expect(trigger.attributes('aria-expanded')).toBe('true')
-    expect(document.body.querySelector('.lg-select-menu[role="listbox"][aria-label="切换画布"]')).toBe(menuEl)
-    expect(document.activeElement).toBe(triggerEl)
-
-    // Keyboard navigation (ArrowDown -> Enter) selects the second board and restores focus
-    await trigger.trigger('keydown', { key: 'ArrowDown' })
-    await trigger.trigger('keydown', { key: 'Enter' })
-    expect(wrapper.emitted('selectBoard')).toEqual([[secondBoard.id]])
-    expect(trigger.attributes('aria-expanded')).toBe('false')
-    expect(document.activeElement).toBe(triggerEl)
-
-    // Reopen and Escape via exposed closeMenus() closes and restores focus
-    await trigger.trigger('click')
-    expect(trigger.attributes('aria-expanded')).toBe('true')
-    expect(wrapper.vm.closeMenus()).toBe(true)
-    await wrapper.vm.$nextTick()
-    expect(trigger.attributes('aria-expanded')).toBe('false')
-    expect(document.activeElement).toBe(triggerEl)
+    // Escape cancels rename and closes editing state
+    await input.trigger('keydown', { key: 'Escape' })
+    expect(wrapper.find('input.cc-title-input.is-editing').exists()).toBe(false)
 
     wrapper.unmount()
   })

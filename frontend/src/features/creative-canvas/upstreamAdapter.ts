@@ -17,7 +17,7 @@ import {
   type ExtractedVideoFrame,
 } from './upstream/video-frame'
 import type { CanvasCardStatus, CanvasOutputCard } from './upstream/canvas-types'
-import { DEFAULT_NODE_HEIGHT, DEFAULT_NODE_WIDTH } from './document'
+import { DEFAULT_NODE_HEIGHT, DEFAULT_NODE_WIDTH, getNodeDimensions } from './document'
 import type {
   CanvasAttempt,
   CanvasNodeDoc,
@@ -38,20 +38,22 @@ function frameForNode(
   measuredSizes?: ReadonlyMap<string, { readonly width: number; readonly height: number }>,
 ): CanvasOccupiedFrame {
   const measured = measuredSizes?.get(node.id)
+  const fallback = getNodeDimensions(node)
   return {
     x: node.x,
     y: node.y,
-    w: measured && measured.width > 0 ? measured.width : DEFAULT_NODE_WIDTH,
-    h: measured && measured.height > 0 ? measured.height : DEFAULT_NODE_HEIGHT[node.kind],
+    w: measured && measured.width > 0 ? measured.width : fallback.width,
+    h: measured && measured.height > 0 ? measured.height : fallback.height,
   }
 }
 
 export function placeNewCanvasNode(options: PlacementOptions): { x: number; y: number } {
-  const w = DEFAULT_NODE_WIDTH
-  const h = DEFAULT_NODE_HEIGHT[options.kind]
-  const occupied: CanvasOccupiedFrame[] = options.existingNodes.map(node =>
-    frameForNode(node, options.measuredSizes),
-  )
+  const fallback = getNodeDimensions({ kind: options.kind })
+  const w = fallback.width || DEFAULT_NODE_WIDTH
+  const h = fallback.height || DEFAULT_NODE_HEIGHT[options.kind]
+  const occupied: CanvasOccupiedFrame[] = options.existingNodes
+    .filter(node => node.kind !== 'group')
+    .map(node => frameForNode(node, options.measuredSizes))
 
   if (options.explicitDropPosition != null) {
     const placed = resolveNonOverlappingPlacement({

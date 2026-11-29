@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -186,10 +187,62 @@ func TestAntigravityCompatToolSchemaItemsMatchSelectedType(t *testing.T) {
 	}
 }
 
+func TestConvertAntigravityCompatResponsesToAnthropic_VersionlessCodex(t *testing.T) {
+	const identity = "You are Codex, a coding agent."
+	const task = "\n  Keep subsequent instructions and GPT-6 model ids."
+	for _, placement := range []string{"instructions", "system/string", "system/array", "developer/string", "developer/array"} {
+		for _, text := range []string{identity + task, "Example:\n" + identity, identity + "example", "You are Codex, a coding agent helping with tests."} {
+			t.Run(placement+"/"+text, func(t *testing.T) {
+				input := []map[string]any{{"role": "user", "content": identity}}
+				body := map[string]any{
+					"model": "gemini-3.1-pro-high",
+					"tools": []map[string]any{{
+						"type": "function", "name": "example", "description": identity,
+						"parameters": map[string]any{"type": "object", "properties": map[string]any{"query": map[string]string{"type": "string", "description": identity}}},
+					}},
+				}
+				if placement == "instructions" {
+					body["instructions"] = text
+				} else {
+					role, form, _ := strings.Cut(placement, "/")
+					var content any = text
+					if form == "array" {
+						content = []map[string]string{{"type": "input_text", "text": text}}
+					}
+					input = append([]map[string]any{{"role": role, "content": content}}, input...)
+				}
+				body["input"] = input
+				encoded, err := json.Marshal(body)
+				require.NoError(t, err)
+				var request apicompat.ResponsesRequest
+				require.NoError(t, json.Unmarshal(encoded, &request))
+				got, err := convertAntigravityCompatResponsesToAnthropic(&request)
+				require.NoError(t, err)
+				want := text
+				if text == identity+task {
+					want = "You are an AI agent." + task
+				}
+				var system string
+				require.NoError(t, json.Unmarshal(got.System, &system))
+				require.Equal(t, want, system)
+				require.Len(t, got.Messages, 1)
+				require.Equal(t, "user", got.Messages[0].Role)
+				var userText string
+				require.NoError(t, json.Unmarshal(got.Messages[0].Content, &userText))
+				require.Equal(t, identity, userText)
+				require.Len(t, got.Tools, 1)
+				require.Equal(t, "example", got.Tools[0].Name)
+				require.Equal(t, identity, got.Tools[0].Description)
+				require.JSONEq(t, gjson.GetBytes(encoded, "tools.0.parameters").Raw, string(got.Tools[0].InputSchema))
+			})
+		}
+	}
+}
+
 func TestAntigravitySystemIdentityAcrossProtocols(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	const task = "\nKeep GPT-5.6, gpt-6 and Claude model ids unchanged."
-	for _, identity := range []string{"You are Codex, based on GPT-5.6.", "You are Codex, an agent based on GPT-6.", "You are GPT-6 running in the Codex CLI.", "You are Claude Code, Anthropic's official CLI for Claude."} {
+	for _, identity := range []string{"You are Codex, based on GPT-5.6.", "You are Codex, an agent based on GPT-6.", "You are Codex, a coding agent.", "You are GPT-6 running in the Codex CLI.", "You are Claude Code, Anthropic's official CLI for Claude."} {
 		for _, model := range []string{"gemini-3.1-pro-high", "claude-sonnet-4-6"} {
 			for _, protocol := range []string{"responses", "chat", "messages"} {
 				for _, arraySystem := range []bool{false, true} {
@@ -1107,6 +1160,252 @@ func TestAntigravityCompatKeepaliveAfterFirstEvent(t *testing.T) {
 	require.NoError(t, reader.Close())
 }
 
+func TestAntigravityCompatPreContentKeepalive(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tt := range []struct {
+		name    string
+		adapter antigravityCompatStreamAdapter
+		want    string
+	}{
+		{"chat completions", newAntigravityChatStreamAdapter("gemini-3.1-pro", false), "data: "},
+		{"responses", newAntigravityResponsesStreamAdapter("gemini-3.1-pro"), "event: "},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, recorder := newAntigravityCompatContext(http.MethodPost, "/", nil)
+			writer := newAntigravityClientWriter(c.Writer, c.Writer, "test")
+			writer.beforeFirstWrite = func() { c.Header("Content-Type", "text/event-stream") }
+			start := time.Now().Add(-20 * time.Second)
+			session := newAntigravityCompatStreamSession("gemini-3.1-pro", start, tt.adapter, writer)
+			session.writePreContentKeepalive(c, start.Add(14*time.Second))
+			require.Empty(t, recorder.Body.String())
+			session.consumeClaudeData("message_start", `{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant"}}`)
+			require.False(t, session.hasMeaningfulData())
+			session.writePreContentKeepalive(c, start.Add(14*time.Second))
+			require.Empty(t, recorder.Body.String())
+			session.writePreContentKeepalive(c, start.Add(15*time.Second))
+			require.Equal(t, ": ping\n\n", recorder.Body.String())
+			require.Nil(t, session.firstTokenMs)
+			session.consumeClaudeData("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}}`)
+			require.True(t, session.hasMeaningfulData())
+			require.NotNil(t, session.firstTokenMs)
+			require.GreaterOrEqual(t, *session.firstTokenMs, 20000)
+			require.Contains(t, recorder.Body.String(), tt.want)
+			require.Greater(t, strings.Index(recorder.Body.String(), tt.want), strings.Index(recorder.Body.String(), ": ping"))
+			before := recorder.Body.String()
+			session.writePreContentKeepalive(c, start.Add(30*time.Second))
+			require.Equal(t, before, recorder.Body.String())
+		})
+	}
+}
+
+func TestAntigravityCompatHandlerPreContentKeepalive(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tt := range []struct {
+		name    string
+		adapter func() antigravityCompatStreamAdapter
+		line    string
+		want    string
+	}{
+		{"silent chat", func() antigravityCompatStreamAdapter { return newAntigravityChatStreamAdapter("gemini-3.1-pro", false) }, "", `"upstream_error"`},
+		{"signature-only responses", func() antigravityCompatStreamAdapter { return newAntigravityResponsesStreamAdapter("gemini-3.1-pro") }, `data: {"response":{"candidates":[{"content":{"parts":[{"thoughtSignature":"sig","text":""}]}}]}}` + "\n\n", "event: error"},
+	} {
+		for _, enabled := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/enabled=%t", tt.name, enabled), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					svc := newAntigravityCompatService(config.GatewayConfig{
+						MaxLineSize: defaultMaxLineSize, StreamDataIntervalTimeout: 30,
+						AntigravityCompatPreContentKeepalive: enabled,
+					}, nil)
+					c, recorder := newAntigravityCompatContext(http.MethodPost, "/", nil)
+					reader, pipeWriter := io.Pipe()
+					defer func() { _ = reader.Close(); _ = pipeWriter.Close() }()
+					resp := &http.Response{StatusCode: http.StatusOK, Body: reader}
+					done := make(chan error, 1)
+					go func() {
+						_, err := svc.handleAntigravityCompatStream(c, resp, time.Now(), "gemini-3.1-pro", tt.adapter(), "test")
+						done <- err
+					}()
+					if tt.line != "" {
+						_, err := io.WriteString(pipeWriter, tt.line)
+						require.NoError(t, err)
+					}
+					synctest.Wait()
+					time.Sleep(antigravityCompatPreContentKeepaliveInterval + time.Second)
+					synctest.Wait()
+					if enabled {
+						require.Equal(t, ": ping\n\n", recorder.Body.String())
+					} else {
+						require.Empty(t, recorder.Body.String())
+					}
+					require.NoError(t, pipeWriter.Close())
+					err := <-done
+					if enabled {
+						require.True(t, IsAntigravityCompatCommittedNoContent(err), "got %v", err)
+						require.Contains(t, recorder.Body.String(), tt.want)
+						require.True(t, IsResponseCommitted(c))
+					} else {
+						var failover *UpstreamFailoverError
+						require.ErrorAs(t, err, &failover)
+						require.Empty(t, recorder.Body.String())
+						require.False(t, IsResponseCommitted(c))
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestAntigravityCompatHandlerRepeatsPreContentKeepalive(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := newAntigravityCompatService(config.GatewayConfig{
+			MaxLineSize: defaultMaxLineSize, StreamDataIntervalTimeout: 30, StreamKeepaliveInterval: 0,
+		}, nil)
+		c, recorder := newAntigravityCompatContext(http.MethodPost, "/", nil)
+		reader, pipeWriter := io.Pipe()
+		defer func() { _ = reader.Close() }()
+		resp := &http.Response{StatusCode: http.StatusOK, Body: reader}
+		done := make(chan error, 1)
+		go func() {
+			_, err := svc.handleAntigravityCompatStreamWithTiming(
+				c, resp, time.Now().Add(-15*time.Millisecond), time.Now(), "gemini-3.1-pro",
+				newAntigravityResponsesStreamAdapter("gemini-3.1-pro"), "test", 15*time.Millisecond, time.Second,
+			)
+			done <- err
+		}()
+		// Start the handler and scanner before advancing the virtual clock.
+		synctest.Wait()
+		time.Sleep(55 * time.Millisecond)
+		require.NoError(t, pipeWriter.Close())
+		require.Error(t, <-done)
+		require.GreaterOrEqual(t, strings.Count(recorder.Body.String(), ": ping\n\n"), 3)
+		require.Contains(t, recorder.Body.String(), "event: error")
+		require.True(t, IsResponseCommitted(c))
+	})
+}
+
+func TestAntigravityCompatHandlerPreContentDeadlineWithCommentOnlyStream(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := newAntigravityCompatService(config.GatewayConfig{MaxLineSize: defaultMaxLineSize, StreamDataIntervalTimeout: 1}, nil)
+	c, recorder := newAntigravityCompatContext(http.MethodPost, "/v1/responses", nil)
+	reader, pipeWriter := io.Pipe()
+	defer func() { _ = reader.Close() }()
+	resp := &http.Response{StatusCode: http.StatusOK, Body: reader}
+	done := make(chan error, 1)
+	go func() {
+		_, err := svc.handleAntigravityCompatStreamWithTiming(c, resp, time.Now(), time.Now(), "gemini-3.1-pro",
+			newAntigravityResponsesStreamAdapter("gemini-3.1-pro"), "test", 10*time.Millisecond, 100*time.Millisecond)
+		done <- err
+	}()
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		ticker := time.NewTicker(5 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				if _, err := io.WriteString(pipeWriter, ": upstream ping\n\n"); err != nil {
+					return
+				}
+			}
+		}
+	}()
+	select {
+	case err := <-done:
+		require.ErrorContains(t, err, "pre-content stream timeout")
+	case <-time.After(time.Second):
+		t.Fatal("comment-only stream exceeded pre-content deadline")
+	}
+	require.Contains(t, recorder.Body.String(), ": ping\n\n")
+	require.Contains(t, recorder.Body.String(), "event: error")
+	require.True(t, IsResponseCommitted(c))
+	_ = pipeWriter.Close()
+}
+
+func TestAntigravityCompatExpiredPreContentDeadlineDoesNotCommit(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := newAntigravityCompatService(config.GatewayConfig{MaxLineSize: defaultMaxLineSize}, nil)
+	c, recorder := newAntigravityCompatContext(http.MethodPost, "/v1/responses", nil)
+	reader, pipeWriter := io.Pipe()
+	defer func() { _ = reader.Close() }()
+	defer func() { _ = pipeWriter.Close() }()
+	resp := &http.Response{StatusCode: http.StatusOK, Body: reader}
+	expiredStart := time.Now().Add(-time.Minute)
+	result, err := svc.handleAntigravityCompatStreamWithTiming(c, resp,
+		expiredStart, expiredStart, "gemini-3.1-pro",
+		newAntigravityResponsesStreamAdapter("gemini-3.1-pro"), "test", 10*time.Millisecond, 20*time.Millisecond)
+	require.Nil(t, result)
+	var failoverErr *UpstreamFailoverError
+	require.ErrorAs(t, err, &failoverErr)
+	require.Empty(t, recorder.Body.String())
+	require.False(t, IsResponseCommitted(c))
+}
+
+func TestAntigravityCompatHandlerErrorsAfterPreContentPing(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name string
+		wait time.Duration
+		want string
+	}{
+		{"read error", time.Second, "stream_read_error"},
+		{"timeout", 25 * time.Millisecond, "stream_timeout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := newAntigravityCompatService(config.GatewayConfig{MaxLineSize: defaultMaxLineSize}, nil)
+			c, recorder := newAntigravityCompatContext(http.MethodPost, "/v1/responses", nil)
+			reader, pipeWriter := io.Pipe()
+			defer func() { _ = reader.Close() }()
+			defer func() { _ = pipeWriter.Close() }()
+			if tc.name == "read error" {
+				go func() {
+					time.Sleep(15 * time.Millisecond)
+					_ = pipeWriter.CloseWithError(io.ErrUnexpectedEOF)
+				}()
+			}
+			resp := &http.Response{StatusCode: http.StatusOK, Body: reader}
+			_, err := svc.handleAntigravityCompatStreamWithTiming(c, resp,
+				time.Now().Add(-20*time.Millisecond), time.Now(), "gemini-3.1-pro",
+				newAntigravityResponsesStreamAdapter("gemini-3.1-pro"), "test", 10*time.Millisecond, tc.wait)
+			require.Error(t, err)
+			require.Contains(t, recorder.Body.String(), ": ping\n\n")
+			require.Contains(t, recorder.Body.String(), tc.want)
+			require.True(t, IsResponseCommitted(c))
+		})
+	}
+}
+
+func TestAntigravityCompatEmptyAfterKeepaliveReportsStreamError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tt := range []struct {
+		name    string
+		adapter antigravityCompatStreamAdapter
+		want    string
+	}{
+		{"chat completions", newAntigravityChatStreamAdapter("gemini-3.1-pro", false), `"upstream_error"`},
+		{"responses", newAntigravityResponsesStreamAdapter("gemini-3.1-pro"), "event: error"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, recorder := newAntigravityCompatContext(http.MethodPost, "/", nil)
+			writer := newAntigravityClientWriter(c.Writer, c.Writer, "test")
+			writer.beforeFirstWrite = func() { c.Header("Content-Type", "text/event-stream") }
+			start := time.Now().Add(-20 * time.Second)
+			session := newAntigravityCompatStreamSession("gemini-3.1-pro", start, tt.adapter, writer)
+			session.consumeClaudeData("message_start", `{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant"}}`)
+			session.writePreContentKeepalive(c, start.Add(15*time.Second))
+			result, err := finishAntigravityCompatNoContent(c, session, "empty_stream")
+			require.Error(t, err)
+			var failoverErr *UpstreamFailoverError
+			require.NotErrorAs(t, err, &failoverErr)
+			require.NotNil(t, result)
+			require.True(t, IsResponseCommitted(c))
+			require.Contains(t, recorder.Body.String(), tt.want)
+		})
+	}
+}
+
 func TestAntigravityCompatGeminiThinkingConfig(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
@@ -1198,6 +1497,25 @@ func TestAntigravityCompatGeminiThinkingConfig(t *testing.T) {
 		require.True(t, cfg.Get("includeThoughts").Bool(), "thinkingConfig=%s", cfg.Raw)
 	})
 
+	t.Run("streaming chat can omit includeThoughts and keep the requested effort", func(t *testing.T) {
+		reply := antigravityCompatSuccessResponse()
+		reply.Body = io.NopCloser(strings.NewReader(`data: {"response":{"candidates":[{"content":{"parts":[{"thought":true,"text":"summary"},{"text":"answer"}]},"finishReason":"STOP"}]}}` + "\n\n"))
+		upstream := &queuedHTTPUpstreamStub{responses: []*http.Response{reply}}
+		svc := newAntigravityCompatService(config.GatewayConfig{AntigravityGeminiOmitIncludeThoughts: true}, upstream)
+		account := newAntigravityCompatAccount(AccountTypeOAuth)
+		account.Credentials["model_mapping"] = map[string]any{"gemini-3.5-flash": "gemini-3.5-flash"}
+		body := []byte(`{"model":"gemini-3.5-flash","reasoning_effort":"medium","stream":true,"messages":[{"role":"user","content":"hello"}]}`)
+		c, recorder := newAntigravityCompatContext(http.MethodPost, "/v1/chat/completions", body)
+		_, err := svc.ForwardAsChatCompletions(context.Background(), c, account, body, nil)
+		require.NoError(t, err)
+		require.Len(t, upstream.requestBodies, 1)
+		cfg := gjson.GetBytes(upstream.requestBodies[0], "request.generationConfig.thinkingConfig")
+		require.False(t, cfg.Get("includeThoughts").Exists())
+		require.Equal(t, "medium", cfg.Get("thinkingLevel").String())
+		require.Contains(t, recorder.Body.String(), `"reasoning_content":"summary"`)
+		require.Contains(t, recorder.Body.String(), `"content":"answer"`)
+	})
+
 	t.Run("non-streaming responses do not force includeThoughts", func(t *testing.T) {
 		upstream := &queuedHTTPUpstreamStub{responses: []*http.Response{antigravityCompatSuccessResponse()}}
 		svc := newAntigravityCompatService(config.GatewayConfig{MaxLineSize: defaultMaxLineSize}, upstream)
@@ -1230,9 +1548,10 @@ func TestAntigravityCompatHeaderWaitExceedingPreContentLimitDoesNotAbortStream(t
 		for _, committedKeepalive := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/keepalive=%t", name, committedKeepalive), func(t *testing.T) {
 				svc := newAntigravityCompatService(config.GatewayConfig{
-					MaxLineSize:               defaultMaxLineSize,
-					StreamDataIntervalTimeout: 180,
-					StreamKeepaliveInterval:   10,
+					MaxLineSize:                          defaultMaxLineSize,
+					StreamDataIntervalTimeout:            180,
+					StreamKeepaliveInterval:              10,
+					AntigravityCompatPreContentKeepalive: true,
 				}, nil)
 				c, recorder := newAntigravityCompatContext(http.MethodPost, path, nil)
 				if committedKeepalive {

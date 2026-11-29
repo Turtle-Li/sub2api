@@ -20,11 +20,17 @@
         :can-create-draft="Boolean(activeBranchSourceId)"
         :create-draft-label="topbarCreateLabel"
         :can-compare="Boolean(compareTargetNodeId)"
+        :completed-shot-count="storyboardShots.length"
         :searchable-nodes="searchableNodes"
         @select-board="handleSelectBoard"
+        @open-switcher="switcherModalOpen = true"
         @open-create="createModalOpen = true"
+        @open-import="openAssetImport"
         @rename="editor.rename"
         @add-note="handleAddNote"
+        @add-group="handleAddGroup"
+        @auto-layout="handleAutoLayout"
+        @open-reel="handleOpenReel"
         @create-draft="handleCreateDraftFromTopbar"
         @add-root-draft="handleAddRootDraft"
         @compare="handleCompareFromTopbar"
@@ -35,6 +41,7 @@
         @toggle-focus="focusMode = !focusMode"
         @delete-board="handleDeleteBoard"
         @locate-node="handleLocateNode"
+        @menu-opened="stageRef?.closeContextMenu()"
       />
 
       <div v-if="editor.conflict.value" class="cc-banner" role="alert">
@@ -62,12 +69,20 @@
         </div>
       </div>
 
+      <div v-else-if="noticeMessage" class="cc-banner" role="status" aria-live="polite">
+        <span>{{ noticeMessage }}</span>
+        <button type="button" class="cc-btn is-sm" @click="clearNotice">
+          知道了
+        </button>
+      </div>
+
       <BoardEmptyState
         v-if="!editor.board.value"
         :boards="editor.boards.value"
         :busy="editor.busy.value"
         :error="editor.error.value"
         @open-board="handleSelectBoard"
+        @open-switcher="switcherModalOpen = true"
         @create-board="handleCreateBoard"
         @retry="handleRetry"
       />
@@ -81,22 +96,38 @@
         :inputs="editor.board.value.inputs"
         :attempts="editor.board.value.attempts"
         :selected-node-id="selectedNodeId"
+        :requested-selection="multiSelectedIds"
+        :selected-edge-id="selectedEdgeId"
+        :inspector-open="inspectorOpen && Boolean(selectedNode)"
+        :has-overlay-open="hasAnyModalOpen"
         :poster-cache="posterCache"
         :poster-revision="posterRevision"
         :durations="durations"
         :thumb-cache="thumbCache"
         @select-node="handleSelectNode"
+        @select-edge="handleSelectEdge"
+        @selection-change="handleSelectionChange"
         @move-nodes="editor.moveNodes"
         @connect="editor.connect"
+        @remove-edge="handleRemoveEdge"
         @new-draft-at="handleNewDraftAt"
+        @add-root-draft-at="handleAddRootDraftAt"
+        @add-note-at="handleAddNoteAt"
+        @add-group-at="handleAddGroupAt"
+        @open-import-at="openAssetImport"
         @create-draft="handleCreateDraft"
         @compare="openCompareModal"
         @open-in-video-studio="handleOpenInVideoStudio"
         @pin-take="editor.pin"
         @preview-job="handlePreviewJob"
+        @preview-image="handlePreviewImage"
         @inspect-draft="handleInspectDraft"
         @update-title="handleUpdateTitle"
         @update-prompt="handleUpdatePrompt"
+        @update-style="handleUpdateStyle"
+        @duplicate-nodes="handleDuplicateNodes"
+        @align-nodes="handleAlignNodes"
+        @remove-nodes="handleRemoveNodes"
         @commit-edit="editor.commit()"
         @change-viewport="editor.changeViewport"
       >
@@ -105,28 +136,44 @@
             v-if="editor.doc.value.nodes.length === 0"
             class="cc-empty-stage-guide"
             role="region"
-            aria-label="空白画布新手引导"
+            aria-label="空白画布快捷入口"
           >
             <div class="cc-empty-stage-card">
-              <span class="cc-pill is-draft">视频分镜编排 · 编排与自动保存不扣费</span>
-              <h2>从文字、已有原图或成片开始编排</h2>
-              <p>画布用于多分支对比与固定尾帧续镜，不支持在画布内直接生成图片；仅在进入视频工作台点击确认后才提交扣费。</p>
-              <div class="cc-empty-stage-actions">
-                <button type="button" class="cc-btn is-primary" @click="handleAddRootDraft">
-                  + 用文字做视频分镜
+              <div class="cc-empty-stage-grid">
+                <button type="button" class="cc-start-tile is-draft" @click="handleAddRootDraft">
+                  <span class="cc-start-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M12 20h9" />
+                      <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" />
+                    </svg>
+                  </span>
+                  <span class="cc-start-title">文字分镜</span>
                 </button>
-                <button type="button" class="cc-btn" @click="router.push('/image-studio')">
-                  去生图工作台做图 / 加入原图
+                <button type="button" class="cc-start-tile is-image" @click="openAssetImport('image')">
+                  <span class="cc-start-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="3" y="3" width="18" height="18" rx="3" />
+                      <circle cx="9" cy="9" r="1.8" />
+                      <path d="m21 15-4.5-4.5a2 2 0 0 0-2.8 0L6 18" />
+                    </svg>
+                  </span>
+                  <span class="cc-start-title">导入原图</span>
                 </button>
-                <button type="button" class="cc-btn" @click="router.push('/video-studio')">
-                  从视频工作台导入成片
+                <button type="button" class="cc-start-tile is-video" @click="openAssetImport('video')">
+                  <span class="cc-start-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="2.5" y="4.5" width="19" height="15" rx="3" />
+                      <path d="m10 9 5 3-5 3V9Z" fill="currentColor" stroke="none" />
+                    </svg>
+                  </span>
+                  <span class="cc-start-title">导入成片</span>
                 </button>
               </div>
             </div>
           </div>
 
           <nav
-            v-if="selectedNode && selectedUpstreamChain.length"
+            v-if="selectedNode && selectedUpstreamChain.length && !inspectorOpen"
             class="cc-lineage-hud"
             aria-label="当前节点上游溯源"
           >
@@ -156,6 +203,7 @@
             :asset="editor.board.value.assets[selectedNode.id]"
             :resolved-input="editor.board.value.inputs?.[selectedNode.id]"
             :source-node="selectedSourceNode"
+            :incoming-media-edges="selectedIncomingMediaEdges"
             :upstream-chain="selectedUpstreamChain"
             :provenance-detail="selectedProvenanceDetail"
             :compare-parent-id="selectedCompareParentId"
@@ -166,12 +214,16 @@
             @locate-node="handleLocateNode"
             @update-title="handleUpdateTitle"
             @update-prompt="handleUpdatePrompt"
+            @update-style="handleUpdateStyle"
             @commit-edit="editor.commit()"
             @create-draft="handleCreateDraft"
             @compare="openCompareModal"
             @open-in-video-studio="handleOpenInVideoStudio"
             @pin-take="editor.pin"
             @preview-job="handlePreviewJob"
+            @preview-image="handlePreviewImage"
+            @duplicate-node="id => handleDuplicateNodes([id])"
+            @remove-edge="handleRemoveEdge"
             @remove-node="handleRemoveNode"
           />
           <button
@@ -208,6 +260,58 @@
       @confirm="handleCreateBoard"
     />
 
+    <BoardSwitcherModal
+      :open="switcherModalOpen"
+      :boards="editor.boards.value"
+      :current-board-id="editor.board.value?.id"
+      :current-document="editor.board.value ? editor.doc.value : null"
+      :busy="editor.busy.value"
+      @close="switcherModalOpen = false"
+      @select-board="handleSelectBoard"
+      @create-board="switcherModalOpen = false; createModalOpen = true"
+      @duplicate-board="handleDuplicateBoard"
+    />
+
+    <ImageLightboxModal
+      :open="Boolean(lightboxNode)"
+      :node="lightboxNode"
+      :available="lightboxAvailable"
+      :user-id="authStore.user?.id"
+      :thumb-cache="thumbCache"
+      @close="lightboxNodeId = null"
+      @create-draft="id => { lightboxNodeId = null; handleCreateDraft(id) }"
+    />
+
+    <StoryboardReelModal
+      :open="reelOpen"
+      :shots="storyboardShots"
+      :poster-cache="posterCache"
+      :initial-node-id="selectedNodeId"
+      @close="reelOpen = false"
+      @locate-node="id => { reelOpen = false; handleLocateNode(id) }"
+    />
+
+    <CanvasAssetImportModal
+      :open="importModalOpen"
+      :initial-tab="importModalTab"
+      :user-id="authStore.user?.id"
+      :busy="editor.busy.value || editor.saving.value"
+      @close="importModalOpen = false"
+      @import-image="handleImportImage"
+      @import-video="handleImportVideo"
+    />
+
+    <CanvasConfirmModal
+      :open="confirmState.open"
+      :title="confirmState.title"
+      :message="confirmState.message"
+      :confirm-text="confirmState.confirmText"
+      :danger="confirmState.danger"
+      :busy="editor.busy.value"
+      @confirm="resolveConfirm(true)"
+      @cancel="resolveConfirm(false)"
+    />
+
     <VideoDelivery
       ref="deliveryRef"
       :mobile="isMobile"
@@ -231,29 +335,48 @@ import VideoDelivery, { type DeliveryCanvasContext } from '@/features/video-stud
 import { createWorkspaceDurationStore } from '@/features/video-studio/mediaDuration'
 import { createVideoPosterCache } from '@/features/video-studio/posterCache'
 import '@/features/creative-canvas/canvas.css'
-import BoardCreateModal from '@/features/creative-canvas/BoardCreateModal.vue'
+import BoardCreateModal, { type CanvasTemplateId } from '@/features/creative-canvas/BoardCreateModal.vue'
 import BoardEmptyState from '@/features/creative-canvas/BoardEmptyState.vue'
 import BoardStage from '@/features/creative-canvas/BoardStage.vue'
+import BoardSwitcherModal from '@/features/creative-canvas/BoardSwitcherModal.vue'
 import BoardTopbar, { type SearchableNodeEntry } from '@/features/creative-canvas/BoardTopbar.vue'
 import BranchCompareModal from '@/features/creative-canvas/BranchCompareModal.vue'
+import CanvasAssetImportModal from '@/features/creative-canvas/CanvasAssetImportModal.vue'
+import CanvasConfirmModal from '@/features/creative-canvas/CanvasConfirmModal.vue'
 import CanvasInspector from '@/features/creative-canvas/CanvasInspector.vue'
+import ImageLightboxModal from '@/features/creative-canvas/ImageLightboxModal.vue'
+import StoryboardReelModal from '@/features/creative-canvas/StoryboardReelModal.vue'
+import type { StudioOriginal } from '@/features/image-studio/workspaceAPI'
 import {
+  canRemoveNodes,
+  createCanvasUuid,
+  emptyCanvasDocument,
   findDerivedDraftNodes,
+  findIncomingMediaEdges,
   findParentMediaEdge,
   findSourceImageNode,
   findUpstreamChain,
+  getNodeDimensions,
   isCanvasUuid,
+  sanitizeDocument,
 } from '@/features/creative-canvas/document'
 import { createCanvasImageThumbCache } from '@/features/creative-canvas/imageThumbCache'
 import {
   activeTakeFromList,
   buildBranchLabelMap,
   buildCompareEntries,
+  buildStoryboardChain,
   buildTakesForDraft,
   collectBoardVideoJobs,
   describeDraftProvenance,
+  hasInFlightBoardVideoJobs,
   resolveCompareImageId,
 } from '@/features/creative-canvas/screenModel'
+import type {
+  CanvasDocument,
+  CanvasNodeColor,
+  CanvasNodeDoc,
+} from '@/features/creative-canvas/types'
 import { useCanvasEditor } from '@/features/creative-canvas/useCanvasEditor'
 
 const route = useRoute()
@@ -270,10 +393,86 @@ const topbarRef = ref<InstanceType<typeof BoardTopbar>>()
 const stageRef = ref<InstanceType<typeof BoardStage>>()
 const deliveryRef = ref<InstanceType<typeof VideoDelivery>>()
 const selectedNodeId = ref<string | null>(null)
+const selectedEdgeId = ref<string | null>(null)
+const multiSelectedIds = ref<string[]>([])
 const inspectorOpen = ref(false)
 const focusMode = ref(false)
 const compareParentId = ref<string | null>(null)
+const lightboxNodeId = ref<string | null>(null)
+const reelOpen = ref(false)
 const createModalOpen = ref(false)
+const switcherModalOpen = ref(false)
+const importModalOpen = ref(false)
+const importModalTab = ref<'image' | 'video'>('image')
+const noticeMessage = ref('')
+let noticeTimer: ReturnType<typeof setTimeout> | null = null
+let pendingFitBoardId: string | null = null
+
+function clearNotice() {
+  if (noticeTimer !== null) {
+    clearTimeout(noticeTimer)
+    noticeTimer = null
+  }
+  noticeMessage.value = ''
+}
+
+function showNotice(message: string) {
+  clearNotice()
+  noticeMessage.value = message
+  noticeTimer = setTimeout(() => {
+    noticeTimer = null
+    noticeMessage.value = ''
+  }, 4500)
+}
+
+function fitStageAll() {
+  const stage = stageRef.value as (InstanceType<typeof BoardStage> & { fitAll?: () => void }) | undefined
+  stage?.fitAll?.()
+}
+const confirmState = ref<{
+  open: boolean
+  title: string
+  message: string
+  confirmText: string
+  danger: boolean
+}>({
+  open: false,
+  title: '',
+  message: '',
+  confirmText: '确认',
+  danger: false,
+})
+let confirmResolver: ((ok: boolean) => void) | null = null
+
+function askConfirm(opts: { title: string; message: string; confirmText?: string; danger?: boolean }): Promise<boolean> {
+  if (confirmResolver) {
+    confirmResolver(false)
+    confirmResolver = null
+  }
+  confirmState.value = {
+    open: true,
+    title: opts.title,
+    message: opts.message,
+    confirmText: opts.confirmText || '确认',
+    danger: Boolean(opts.danger),
+  }
+  return new Promise(resolve => {
+    confirmResolver = resolve
+  })
+}
+
+function resolveConfirm(ok: boolean) {
+  confirmState.value.open = false
+  const resolver = confirmResolver
+  confirmResolver = null
+  resolver?.(ok)
+}
+
+function openAssetImport(tab: 'image' | 'video') {
+  if (!editor.board.value) return
+  importModalTab.value = tab
+  importModalOpen.value = true
+}
 const previewedJob = shallowRef<VideoJob | null>(null)
 const deliveryCanvasContext = shallowRef<DeliveryCanvasContext | null>(null)
 const isMobile = ref(typeof window !== 'undefined' ? window.innerWidth <= 768 : false)
@@ -288,6 +487,11 @@ const selectedSourceNode = computed(() =>
   selectedNode.value?.kind === 'video-draft'
     ? findSourceImageNode(editor.doc.value, selectedNode.value.id)
     : null,
+)
+const selectedIncomingMediaEdges = computed(() =>
+  selectedNode.value?.kind === 'video-draft'
+    ? findIncomingMediaEdges(editor.doc.value, selectedNode.value.id)
+    : [],
 )
 const selectedUpstreamChain = computed(() =>
   selectedNode.value ? findUpstreamChain(editor.doc.value, selectedNode.value.id) : [],
@@ -306,7 +510,7 @@ const selectedCompareParentId = computed(() => {
     : null
 })
 const selectedBranchCount = computed(() =>
-  selectedNode.value && selectedNode.value.kind !== 'note'
+  selectedNode.value && selectedNode.value.kind !== 'note' && selectedNode.value.kind !== 'group'
     ? findDerivedDraftNodes(editor.doc.value, selectedNode.value.id).length
     : 0,
 )
@@ -318,7 +522,7 @@ const selectedTakes = computed(() =>
 
 const activeBranchSourceId = computed(() => {
   const node = selectedNode.value
-  if (!node || node.kind === 'note') return null
+  if (!node || node.kind === 'note' || node.kind === 'group') return null
   if (node.kind === 'image') {
     return editor.board.value?.assets[node.id]?.available === true ? node.id : null
   }
@@ -355,7 +559,7 @@ const compareTargetNodeId = computed(() =>
 
 const compareParentNode = computed(() =>
   compareParentId.value
-    ? editor.doc.value.nodes.find(n => n.id === compareParentId.value && n.kind !== 'note') ?? null
+    ? editor.doc.value.nodes.find(n => n.id === compareParentId.value && n.kind !== 'note' && n.kind !== 'group') ?? null
     : null,
 )
 
@@ -373,12 +577,57 @@ const compareEntries = computed(() =>
     : [],
 )
 
+const lightboxNode = computed(() =>
+  lightboxNodeId.value
+    ? editor.doc.value.nodes.find(n => n.id === lightboxNodeId.value && n.kind === 'image') ?? null
+    : null,
+)
+
+const lightboxAvailable = computed(() =>
+  Boolean(lightboxNode.value && editor.board.value?.assets[lightboxNode.value.id]?.available === true),
+)
+
+const storyboardShots = computed(() =>
+  editor.board.value
+    ? buildStoryboardChain(
+        editor.doc.value,
+        editor.board.value.attempts,
+        editor.board.value.assets,
+        selectedNodeId.value,
+      )
+    : [],
+)
+
+const hasAnyModalOpen = computed(() =>
+  Boolean(
+    compareParentId.value ||
+      createModalOpen.value ||
+      switcherModalOpen.value ||
+      importModalOpen.value ||
+      confirmState.value.open ||
+      lightboxNodeId.value ||
+      reelOpen.value,
+  ),
+)
+
+const hasInFlightVideoJobs = computed(() => hasInFlightBoardVideoJobs(editor.board.value))
+
 const searchableNodes = computed<SearchableNodeEntry[]>(() => {
   const labels = buildBranchLabelMap(editor.doc.value, editor.board.value?.attempts ?? [])
   return editor.doc.value.nodes.map(node => ({
     id: node.id,
     kind: node.kind,
-    title: node.title || (node.kind === 'image' ? '图片原图' : node.kind === 'video' ? '视频作品' : node.kind === 'video-draft' ? '视频分镜草稿' : '灵感便签'),
+    title:
+      node.title ||
+      (node.kind === 'image'
+        ? '图片原图'
+        : node.kind === 'video'
+          ? '视频作品'
+          : node.kind === 'video-draft'
+            ? '视频分镜草稿'
+            : node.kind === 'group'
+              ? '分镜分组'
+              : '灵感便签'),
     subtitle: [labels.get(node.id), node.prompt?.slice(0, 36)].filter(Boolean).join(' · '),
   }))
 })
@@ -400,9 +649,12 @@ function routeNodeId(): string | undefined {
   return typeof val === 'string' && isCanvasUuid(val.trim()) ? val.trim() : undefined
 }
 
-function confirmDiscardIfDirty(message = '当前画布有未保存或未确认的修改，继续操作可能丢失这些更改。确定要继续吗？'): boolean {
+async function confirmDiscardIfDirty(
+  message = '当前画布有未保存或未确认的修改，继续操作可能丢失这些更改。确定要继续吗？',
+  title = '放弃未保存的修改？',
+): Promise<boolean> {
   if (!editor.dirty.value && !editor.saving.value && !editor.saveUnconfirmed.value && !editor.conflict.value) return true
-  return window.confirm(message)
+  return askConfirm({ title, message, confirmText: '继续', danger: false })
 }
 
 async function openAndRestoreSelection(boardId?: string, requestedNodeId?: string) {
@@ -412,6 +664,11 @@ async function openAndRestoreSelection(boardId?: string, requestedNodeId?: strin
     if (!isMobile.value) {
       inspectorOpen.value = true
     }
+  }
+  if (pendingFitBoardId && editor.board.value?.id === pendingFitBoardId) {
+    pendingFitBoardId = null
+    await nextTick()
+    fitStageAll()
   }
 }
 
@@ -433,8 +690,13 @@ watch(
       return
     }
     selectedNodeId.value = null
+    selectedEdgeId.value = null
+    multiSelectedIds.value = []
     inspectorOpen.value = false
     compareParentId.value = null
+    lightboxNodeId.value = null
+    reelOpen.value = false
+    clearNotice()
     void openAndRestoreSelection(boardId, targetNode)
   },
   { immediate: true },
@@ -443,14 +705,93 @@ watch(
 watch(
   () => editor.doc.value.nodes,
   nodes => {
-    if (selectedNodeId.value && !nodes.some(n => n.id === selectedNodeId.value)) {
+    const idSet = new Set(nodes.map(n => n.id))
+    if (selectedNodeId.value && !idSet.has(selectedNodeId.value)) {
       selectedNodeId.value = null
       inspectorOpen.value = false
     }
-    if (compareParentId.value && !nodes.some(n => n.id === compareParentId.value)) {
+    if (multiSelectedIds.value.length) {
+      const next = multiSelectedIds.value.filter(id => idSet.has(id))
+      if (next.length !== multiSelectedIds.value.length) {
+        multiSelectedIds.value = next
+      }
+    }
+    if (compareParentId.value && !idSet.has(compareParentId.value)) {
       compareParentId.value = null
     }
+    if (lightboxNodeId.value && !idSet.has(lightboxNodeId.value)) {
+      lightboxNodeId.value = null
+    }
   },
+)
+
+watch(
+  () => editor.doc.value.edges,
+  edges => {
+    if (!selectedEdgeId.value) return
+    const exists = edges.some(e => `${e.source}->${e.target}` === selectedEdgeId.value)
+    if (!exists) {
+      selectedEdgeId.value = null
+    }
+  },
+)
+
+const POLL_INTERVAL_MS = 4000
+let pollTimer: ReturnType<typeof setInterval> | null = null
+
+function stopVideoJobPolling() {
+  if (pollTimer !== null) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
+
+function syncVideoJobPolling(immediateCheck = false) {
+  const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden'
+  if (!editor.board.value || !hasInFlightVideoJobs.value || hidden) {
+    stopVideoJobPolling()
+    return
+  }
+  if (immediateCheck) {
+    void editor.refreshBoardSilently()
+  }
+  if (pollTimer === null) {
+    pollTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        stopVideoJobPolling()
+        return
+      }
+      if (!editor.board.value || !hasInFlightVideoJobs.value) {
+        stopVideoJobPolling()
+        return
+      }
+      void editor.refreshBoardSilently()
+    }, POLL_INTERVAL_MS)
+  }
+}
+
+function onDocumentVisibilityChange() {
+  if (typeof document === 'undefined') return
+  if (document.visibilityState === 'hidden') {
+    stopVideoJobPolling()
+  } else {
+    syncVideoJobPolling(true)
+  }
+}
+
+watch(
+  () => [editor.board.value?.id ?? null, hasInFlightVideoJobs.value] as const,
+  ([boardId, inFlight], previous) => {
+    if (previous && previous[0] !== boardId) {
+      stopVideoJobPolling()
+    }
+    if (boardId && inFlight) {
+      syncVideoJobPolling(false)
+    } else {
+      stopVideoJobPolling()
+    }
+  },
+  { immediate: true },
 )
 
 function closeInspector() {
@@ -471,6 +812,9 @@ function openInspectorForSelected() {
 
 function handleSelectNode(id: string | null) {
   selectedNodeId.value = id
+  if (id) {
+    selectedEdgeId.value = null
+  }
   if (!id) {
     inspectorOpen.value = false
     return
@@ -481,9 +825,26 @@ function handleSelectNode(id: string | null) {
   void stageRef.value?.ensureNodeVisible(id, { avoidInspector: !isMobile.value && inspectorOpen.value })
 }
 
+function handleSelectEdge(edgeId: string | null) {
+  selectedEdgeId.value = edgeId
+  if (edgeId) {
+    selectedNodeId.value = null
+    multiSelectedIds.value = []
+    inspectorOpen.value = false
+  }
+}
+
+function handleSelectionChange(nodeIds: string[]) {
+  multiSelectedIds.value = [...nodeIds]
+  if (nodeIds.length > 0) {
+    selectedEdgeId.value = null
+  }
+}
+
 function handleInspectDraft(draftId: string, trigger?: HTMLElement) {
   inspectorOpener = trigger ?? null
   selectedNodeId.value = draftId
+  selectedEdgeId.value = null
   inspectorOpen.value = true
   void stageRef.value?.ensureNodeVisible(draftId, { avoidInspector: !isMobile.value })
 }
@@ -491,6 +852,7 @@ function handleInspectDraft(draftId: string, trigger?: HTMLElement) {
 function handleLocateNode(nodeId: string) {
   if (!editor.doc.value.nodes.some(n => n.id === nodeId)) return
   selectedNodeId.value = nodeId
+  selectedEdgeId.value = null
   if (!isMobile.value) {
     inspectorOpen.value = true
   }
@@ -500,7 +862,7 @@ function handleLocateNode(nodeId: string) {
 async function handleSelectBoard(nextId: string) {
   const currentId = editor.board.value?.id || ''
   if (nextId === currentId) return
-  if (!confirmDiscardIfDirty()) return
+  if (!(await confirmDiscardIfDirty())) return
   const query = { ...route.query }
   if (nextId) {
     query.board = nextId
@@ -510,13 +872,146 @@ async function handleSelectBoard(nextId: string) {
   await router.replace({ query })
 }
 
-async function handleCreateBoard(title: string) {
-  if (!confirmDiscardIfDirty()) return
+async function handleDuplicateBoard(sourceId: string) {
+  if (!(await confirmDiscardIfDirty())) return
+  const duplicated = await editor.duplicateBoard(sourceId)
+  if (!duplicated) return
+  switcherModalOpen.value = false
+  await router.replace({ query: { ...route.query, board: duplicated.id } })
+}
+
+function buildTemplateDocument(templateId: Exclude<CanvasTemplateId, 'blank'>): CanvasDocument {
+  const base = emptyCanvasDocument()
+  if (templateId === 'three-angles') {
+    const nodes: CanvasNodeDoc[] = [
+      {
+        id: createCanvasUuid(),
+        kind: 'group',
+        x: 40,
+        y: 40,
+        width: 1380,
+        height: 520,
+        color: 'teal',
+        title: '一图三运镜对比',
+      },
+      {
+        id: createCanvasUuid(),
+        kind: 'note',
+        x: 72,
+        y: 112,
+        width: 296,
+        height: 248,
+        color: 'amber',
+        title: '使用指引',
+        prompt:
+          '1. 点击顶部或右键「导入原图」，将同一张底图放入左侧区域\n2. 从原图右侧端口分别拖线连接到右侧 3 个运镜草稿\n3. 出片后点击「对比分支」即可并排对照运镜效果',
+      },
+      {
+        id: createCanvasUuid(),
+        kind: 'video-draft',
+        x: 424,
+        y: 112,
+        title: '运镜 A · 缓慢推镜',
+        prompt: '镜头缓慢平稳向前推进，主体保持画面中央，景深逐渐变浅，电影级光影质感。',
+      },
+      {
+        id: createCanvasUuid(),
+        kind: 'video-draft',
+        x: 756,
+        y: 112,
+        title: '运镜 B · 环绕跟拍',
+        prompt: '镜头围绕主体平滑半圆环绕移动，背景产生自然视差，光线随视角柔和变化。',
+      },
+      {
+        id: createCanvasUuid(),
+        kind: 'video-draft',
+        x: 1088,
+        y: 112,
+        title: '运镜 C · 升格拉远',
+        prompt: '镜头平稳缓缓拉远并微微抬升，展现完整环境与空间纵深，氛围克制舒缓。',
+      },
+    ]
+    return sanitizeDocument({
+      viewport: base.viewport,
+      nodes,
+      edges: [],
+    })
+  }
+
+  const shot1Id = createCanvasUuid()
+  const shot2Id = createCanvasUuid()
+  const shot3Id = createCanvasUuid()
+  const nodes: CanvasNodeDoc[] = [
+    {
+      id: createCanvasUuid(),
+      kind: 'group',
+      x: 40,
+      y: 40,
+      width: 1180,
+      height: 740,
+      color: 'blue',
+      title: '三镜分镜规划',
+    },
+    {
+      id: createCanvasUuid(),
+      kind: 'note',
+      x: 72,
+      y: 104,
+      width: 460,
+      height: 152,
+      color: 'amber',
+      title: '短片制作步骤',
+      prompt:
+        '1. 先完善「镜 1」描述并前往视频工作台出片\n2. 镜 1 完成后，点其右侧 + 号即可用成片尾帧续接下一镜（也可以独立完成 3 镜后再整理）\n3. 形成 2 镜及以上续镜链后，顶栏会自动出现「串片连播」入口',
+    },
+    {
+      id: shot1Id,
+      kind: 'video-draft',
+      x: 72,
+      y: 292,
+      title: '镜 1 · 起镜（建立环境）',
+      prompt: '广角建立镜头，交代主场景与时间氛围，镜头缓慢平稳横移入场，节奏从容。',
+    },
+    {
+      id: shot2Id,
+      kind: 'video-draft',
+      x: 460,
+      y: 292,
+      title: '镜 2 · 承镜（主体推进）',
+      prompt: '平稳推进至中近景，聚焦主体动作与情绪细节，光线自然过渡。',
+    },
+    {
+      id: shot3Id,
+      kind: 'video-draft',
+      x: 848,
+      y: 292,
+      title: '镜 3 · 收镜（留白收束）',
+      prompt: '镜头由主体缓缓拉远并留白定格，画面干净完整，情绪自然收束。',
+    },
+  ]
+  return sanitizeDocument({
+    viewport: base.viewport,
+    nodes,
+    edges: [],
+  })
+}
+
+async function handleCreateBoard(title: string, templateId: CanvasTemplateId = 'blank') {
+  if (!(await confirmDiscardIfDirty())) return
   createModalOpen.value = false
-  await editor.create(title)
-  const createdId = editor.board.value?.id
+  const initialDoc = templateId !== 'blank' ? buildTemplateDocument(templateId) : undefined
+  const created = await editor.create(title, initialDoc)
+  if (!created) return
+  const createdId = editor.board.value?.id || created.id
+  if (templateId !== 'blank') {
+    pendingFitBoardId = createdId
+  }
   if (createdId && routeBoardId() !== createdId) {
     await router.replace({ query: { ...route.query, board: createdId } })
+  } else if (templateId !== 'blank') {
+    pendingFitBoardId = null
+    await nextTick()
+    fitStageAll()
   }
 }
 
@@ -525,7 +1020,7 @@ async function handleSave() {
 }
 
 async function handleReloadBoard() {
-  if (!confirmDiscardIfDirty('重新加载将覆盖当前未保存修改，确定继续吗？')) return
+  if (!(await confirmDiscardIfDirty('重新加载将覆盖当前未保存修改，确定继续吗？', '重新加载最新画布？'))) return
   posterRevision.value += 1
   await editor.open(routeBoardId())
 }
@@ -541,9 +1036,12 @@ async function handleRetry() {
 
 async function handleDeleteBoard() {
   if (!editor.board.value) return
-  const ok = window.confirm(
-    `确定删除画布「${editor.title.value || '未命名画布'}」吗？画布中的生图与视频原作品不会被删除。`,
-  )
+  const ok = await askConfirm({
+    title: '删除当前画布',
+    message: `确定删除画布「${editor.title.value || '未命名画布'}」吗？画布中的生图与视频原作品不会被删除。`,
+    confirmText: '确认删除',
+    danger: true,
+  })
   if (!ok) return
   const removed = await editor.removeBoard()
   if (removed) {
@@ -553,9 +1051,41 @@ async function handleDeleteBoard() {
   }
 }
 
+async function handleImportImage(payload: { original: StudioOriginal; title: string }) {
+  const at = stageRef.value?.getSuggestedPosition(!isMobile.value)
+  const id = editor.addImageNode(payload.original, payload.title, at)
+  if (!id) return
+  handleSelectNode(id)
+  await editor.save()
+}
+
+async function handleImportVideo(payload: { videoId: string; title: string }) {
+  const at = stageRef.value?.getSuggestedPosition(!isMobile.value)
+  const id = editor.addVideoNode(payload.videoId, payload.title, at)
+  if (!id) return
+  handleSelectNode(id)
+  await editor.save()
+}
+
 function handleAddNote() {
   const at = stageRef.value?.getSuggestedPosition(!isMobile.value)
   const id = editor.addNote(at)
+  if (id) handleSelectNode(id)
+}
+
+function handleAddNoteAt(at: { x: number; y: number }) {
+  const id = editor.addNote(at)
+  if (id) handleSelectNode(id)
+}
+
+function handleAddGroup() {
+  const at = stageRef.value?.getSuggestedPosition(!isMobile.value)
+  const id = editor.addGroup(at)
+  if (id) handleSelectNode(id)
+}
+
+function handleAddGroupAt(at: { x: number; y: number }) {
+  const id = editor.addGroup(at)
   if (id) handleSelectNode(id)
 }
 
@@ -563,6 +1093,29 @@ function handleAddRootDraft() {
   const at = stageRef.value?.getSuggestedPosition(!isMobile.value)
   const id = editor.addRootDraft(at)
   if (id) handleSelectNode(id)
+}
+
+function handleAddRootDraftAt(at: { x: number; y: number }) {
+  const id = editor.addRootDraft(at)
+  if (id) handleSelectNode(id)
+}
+
+function handleAutoLayout() {
+  const changed = editor.autoLayout()
+  if (changed) {
+    void nextTick(() => fitStageAll())
+  }
+}
+
+function handleOpenReel() {
+  if (!storyboardShots.value.length) return
+  reelOpen.value = true
+}
+
+function handlePreviewImage(nodeId: string) {
+  const target = editor.doc.value.nodes.find(n => n.id === nodeId && n.kind === 'image')
+  if (!target) return
+  lightboxNodeId.value = nodeId
 }
 
 function handleCreateDraft(sourceNodeId: string) {
@@ -597,12 +1150,151 @@ function handleUpdatePrompt(nodeId: string, prompt: string) {
   editor.changeNode(nodeId, { prompt })
 }
 
+function handleUpdateStyle(
+  nodeId: string,
+  patch: { color?: CanvasNodeColor | ''; width?: number; height?: number },
+  shouldCommit: boolean,
+) {
+  editor.updateNodeStyle(nodeId, patch, shouldCommit)
+}
+
+function handleDuplicateNodes(ids: string[]) {
+  if (!ids.length) return
+  const created = editor.duplicateNodes(ids)
+  if (!created.length) return
+  selectedEdgeId.value = null
+  multiSelectedIds.value = created
+  handleSelectNode(created[created.length - 1]!)
+}
+
+type AlignNodesMode =
+  | 'left'
+  | 'center-x'
+  | 'top'
+  | 'center-y'
+  | 'distribute-x'
+  | 'distribute-y'
+  | 'distribute-h'
+  | 'distribute-v'
+
+function handleAlignNodes(ids: string[], mode: AlignNodesMode) {
+  if (ids.length < 2) return
+  if (mode === 'left' || mode === 'top') {
+    editor.alignNodes(ids, mode)
+    return
+  }
+  if (mode === 'distribute-x' || mode === 'distribute-h') {
+    editor.alignNodes(ids, 'distribute-h')
+    return
+  }
+  if (mode === 'distribute-y' || mode === 'distribute-v') {
+    editor.alignNodes(ids, 'distribute-v')
+    return
+  }
+  const idSet = new Set(ids)
+  const targets = editor.doc.value.nodes.filter(n => idSet.has(n.id))
+  if (targets.length < 2) return
+  if (mode === 'center-x') {
+    const minX = Math.min(...targets.map(n => n.x))
+    const maxX = Math.max(...targets.map(n => n.x + getNodeDimensions(n).width))
+    const midX = (minX + maxX) / 2
+    editor.moveNodes(
+      targets.map(n => ({
+        id: n.id,
+        x: Math.round(midX - getNodeDimensions(n).width / 2),
+        y: n.y,
+      })),
+    )
+    return
+  }
+  if (mode === 'center-y') {
+    const minY = Math.min(...targets.map(n => n.y))
+    const maxY = Math.max(...targets.map(n => n.y + getNodeDimensions(n).height))
+    const midY = (minY + maxY) / 2
+    editor.moveNodes(
+      targets.map(n => ({
+        id: n.id,
+        x: n.x,
+        y: Math.round(midY - getNodeDimensions(n).height / 2),
+      })),
+    )
+  }
+}
+
+function handleRemoveEdge(sourceId: string, targetId: string) {
+  const result = editor.removeEdge(sourceId, targetId)
+  if (!result.ok) {
+    showNotice(result.reason || '该连线当前不可断开。')
+    return
+  }
+  if (selectedEdgeId.value === `${sourceId}->${targetId}`) {
+    selectedEdgeId.value = null
+  }
+}
+
 function handleRemoveNode(nodeId: string) {
-  editor.removeNode(nodeId)
+  const result = editor.removeNode(nodeId)
+  if (!result.ok) {
+    if (result.reason) showNotice(result.reason)
+    return
+  }
   if (selectedNodeId.value === nodeId) {
     selectedNodeId.value = null
     inspectorOpen.value = false
   }
+  if (lightboxNodeId.value === nodeId) {
+    lightboxNodeId.value = null
+  }
+  if (multiSelectedIds.value.includes(nodeId)) {
+    multiSelectedIds.value = multiSelectedIds.value.filter(id => id !== nodeId)
+  }
+}
+
+async function handleRemoveNodes(ids: string[]) {
+  const uniqueIds = Array.from(new Set(ids))
+  if (!uniqueIds.length) return
+  if (uniqueIds.length === 1) {
+    handleRemoveNode(uniqueIds[0]!)
+    return
+  }
+  const attempts = editor.board.value?.attempts ?? []
+  const lockCheck = canRemoveNodes(editor.doc.value, uniqueIds, attempts)
+  if (!lockCheck.ok) {
+    showNotice(lockCheck.reason || '所选节点包含已被已提交分镜依赖的上游素材，暂不可单独移除。')
+    return
+  }
+  const idSet = new Set(uniqueIds)
+  const targets = editor.doc.value.nodes.filter(n => idSet.has(n.id))
+  if (!targets.length) return
+  const hasProtectedNode = targets.some(node => {
+    if (node.kind === 'image' || node.kind === 'video') return true
+    if (node.kind === 'video-draft') {
+      return attempts.some(a => a.node_id === node.id)
+    }
+    return false
+  })
+  if (hasProtectedNode) {
+    const ok = await askConfirm({
+      title: `移除选中的 ${targets.length} 个节点？`,
+      message: '所选节点包含图片/视频素材或已有生成记录的分镜。此操作仅从画布移除引用，不会删除原作品或取消任务。',
+      confirmText: '确认移除',
+      danger: true,
+    })
+    if (!ok) return
+  }
+  const result = editor.removeNodes(uniqueIds)
+  if (!result.ok) {
+    if (result.reason) showNotice(result.reason)
+    return
+  }
+  if (selectedNodeId.value && idSet.has(selectedNodeId.value)) {
+    selectedNodeId.value = null
+    inspectorOpen.value = false
+  }
+  if (lightboxNodeId.value && idSet.has(lightboxNodeId.value)) {
+    lightboxNodeId.value = null
+  }
+  multiSelectedIds.value = multiSelectedIds.value.filter(id => !idSet.has(id))
 }
 
 async function handleOpenInVideoStudio(draftNodeId: string) {
@@ -664,6 +1356,16 @@ function onKeydown(event: KeyboardEvent) {
       createModalOpen.value = false
       return
     }
+    if (lightboxNodeId.value) {
+      event.preventDefault()
+      lightboxNodeId.value = null
+      return
+    }
+    if (reelOpen.value) {
+      event.preventDefault()
+      reelOpen.value = false
+      return
+    }
     if (compareParentId.value) {
       event.preventDefault()
       compareParentId.value = null
@@ -681,7 +1383,17 @@ function onKeydown(event: KeyboardEvent) {
     }
   }
   if (!editor.board.value) return
-  if (compareParentId.value || createModalOpen.value) return
+  if (
+    compareParentId.value ||
+    createModalOpen.value ||
+    switcherModalOpen.value ||
+    importModalOpen.value ||
+    confirmState.value.open ||
+    lightboxNodeId.value ||
+    reelOpen.value
+  ) {
+    return
+  }
   const mod = event.metaKey || event.ctrlKey
   const key = event.key.toLowerCase()
   if (mod && key === 's') {
@@ -697,6 +1409,18 @@ function onKeydown(event: KeyboardEvent) {
     return
   }
   if (isEditableTarget(event.target)) return
+  if (mod && key === 'd') {
+    event.preventDefault()
+    const targetIds = multiSelectedIds.value.length > 0
+      ? multiSelectedIds.value
+      : selectedNodeId.value
+        ? [selectedNodeId.value]
+        : []
+    if (targetIds.length > 0) {
+      handleDuplicateNodes(targetIds)
+    }
+    return
+  }
   if (!mod && key === 'b' && activeBranchSourceId.value) {
     event.preventDefault()
     handleCreateDraft(activeBranchSourceId.value)
@@ -712,9 +1436,25 @@ function onKeydown(event: KeyboardEvent) {
     if (editor.canRedo.value) editor.redo()
     return
   }
-  if ((event.key === 'Delete' || event.key === 'Backspace') && selectedNodeId.value) {
-    event.preventDefault()
-    handleRemoveNode(selectedNodeId.value)
+  if (event.key === 'Delete' || event.key === 'Backspace') {
+    if (selectedEdgeId.value) {
+      event.preventDefault()
+      const [sourceId, targetId] = selectedEdgeId.value.split('->')
+      if (sourceId && targetId) {
+        handleRemoveEdge(sourceId, targetId)
+      }
+      selectedEdgeId.value = null
+      return
+    }
+    if (multiSelectedIds.value.length > 1) {
+      event.preventDefault()
+      void handleRemoveNodes([...multiSelectedIds.value])
+      return
+    }
+    if (selectedNodeId.value) {
+      event.preventDefault()
+      handleRemoveNode(selectedNodeId.value)
+    }
   }
 }
 
@@ -732,18 +1472,22 @@ function onBeforeUnload(event: BeforeUnloadEvent) {
   event.returnValue = ''
 }
 
-onBeforeRouteLeave(() => confirmDiscardIfDirty())
+onBeforeRouteLeave(async () => await confirmDiscardIfDirty())
 
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('resize', onResize)
   window.addEventListener('beforeunload', onBeforeUnload)
+  document.addEventListener('visibilitychange', onDocumentVisibilityChange)
 })
 
 onBeforeUnmount(() => {
+  stopVideoJobPolling()
+  clearNotice()
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('resize', onResize)
   window.removeEventListener('beforeunload', onBeforeUnload)
+  document.removeEventListener('visibilitychange', onDocumentVisibilityChange)
   posterCache.value.dispose()
   thumbCache.value.dispose()
   durations.clear()

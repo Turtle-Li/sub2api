@@ -3,14 +3,17 @@ import type { VideoJob } from '@/features/video-studio/api'
 import {
   branchLetter,
   findDerivedDraftNodes,
+  findIncomingMediaEdges,
   findParentMediaEdge,
   isMediaEdgeKinds,
   resolveDraftLineage,
 } from './document'
 import type { CompareBranchEntry } from './BranchCompareModal.vue'
 import type {
+  CanvasAssetStatus,
   CanvasAttempt,
   CanvasDocument,
+  CanvasEdgeRole,
   CanvasNodeDoc,
   CanvasTake,
   CanvasViewport,
@@ -19,6 +22,31 @@ import type {
 
 export interface FlowNodeData extends Record<string, unknown> {
   readonly node: CanvasNodeDoc
+}
+
+export interface FlowEdgeData extends Record<string, unknown> {
+  readonly source: string
+  readonly target: string
+  readonly role?: CanvasEdgeRole
+  readonly label?: string
+  readonly locked: boolean
+  readonly isMedia: boolean
+}
+
+export interface StoryboardShot {
+  readonly shotNumber: number
+  readonly nodeId: string
+  readonly nodeTitle: string
+  readonly prompt: string
+  readonly takeLabel: string
+  readonly job: VideoJob
+}
+
+export function edgeRoleLabel(role?: CanvasEdgeRole): string {
+  if (role === 'last_frame') return '尾帧'
+  if (role === 'reference') return '参考'
+  if (role === 'first_frame') return '首帧'
+  return ''
 }
 
 export function buildTakesForDraft(
@@ -61,7 +89,7 @@ export function buildBranchLabelMap(
 ): Map<string, string> {
   const labels = new Map<string, string>()
   for (const node of doc.nodes) {
-    if (node.kind === 'note') continue
+    if (node.kind === 'note' || node.kind === 'group') continue
     const derived = findDerivedDraftNodes(doc, node.id)
     if (!derived.length) continue
     const parentTakes = node.kind === 'video-draft' ? buildTakesForDraft(node, attempts) : []
@@ -91,7 +119,7 @@ export function buildBranchLabelMap(
 export function buildBranchIndexMap(doc: CanvasDocument): Map<string, number> {
   const indices = new Map<string, number>()
   for (const node of doc.nodes) {
-    if (node.kind === 'note') continue
+    if (node.kind === 'note' || node.kind === 'group') continue
     const derived = findDerivedDraftNodes(doc, node.id)
     derived.forEach((draft, idx) => {
       indices.set(draft.id, idx)
@@ -179,6 +207,7 @@ export function toFlowNodes(
     type: node.kind,
     position: { x: node.x, y: node.y },
     selected: node.id === selectedId,
+    ...(node.kind === 'group' ? { zIndex: -1, class: 'cc-flow-node-group' } : {}),
     data: { node },
   }))
 }
@@ -198,12 +227,16 @@ export function reconcileFlowNodes(
     const selected = multiSelectedIds?.size
       ? multiSelectedIds.has(docNode.id)
       : docNode.id === selectedId
+    const groupExtras = docNode.kind === 'group'
+      ? { zIndex: -1, class: 'cc-flow-node-group' }
+      : { zIndex: undefined, class: undefined }
     if (!prev) {
       return {
         id: docNode.id,
         type: docNode.kind,
         position: { x: docNode.x, y: docNode.y },
         selected,
+        ...(docNode.kind === 'group' ? { zIndex: -1, class: 'cc-flow-node-group' } : {}),
         data: { node: docNode },
       }
     }
@@ -212,6 +245,7 @@ export function reconcileFlowNodes(
       (prev.position.x === docNode.x && prev.position.y === docNode.y)
     return {
       ...prev,
+      ...groupExtras,
       type: docNode.kind,
       position: keepPosition ? prev.position : { x: docNode.x, y: docNode.y },
       selected,
@@ -225,36 +259,62 @@ export function toFlowEdges(
   selectedId: string | null,
   branchLabels: ReadonlyMap<string, string>,
   branchIndices?: ReadonlyMap<string, number>,
-): Edge[] {
+  attempts?: readonly CanvasAttempt[],
+  selectedEdgeId?: string | null,
+): Edge<FlowEdgeData>[] {
   const indices = branchIndices ?? buildBranchIndexMap(doc)
   const nodeKindById = new Map(doc.nodes.map(n => [n.id, n.kind] as const))
+  const boundDraftIds = new Set((attempts ?? []).map(a => a.node_id))
   return doc.edges.map(edge => {
-    const active = selectedId === edge.source || selectedId === edge.target
-    const label = branchLabels.get(edge.target)
+    const id = `${edge.source}->${edge.target}`
+    const active = selectedId === edge.source || selectedId === edge.target || selectedEdgeId === id
     const srcKind = nodeKindById.get(edge.source)
     const dstKind = nodeKindById.get(edge.target)
     const isBranchEdge = Boolean(srcKind && dstKind && isMediaEdgeKinds(srcKind, dstKind))
     const isContinuationEdge = isBranchEdge && srcKind !== 'image'
     const branchIdx = indices.get(edge.target)
+    const incomingMediaCount = isBranchEdge ? findIncomingMediaEdges(doc, edge.target).length : 0
+    const explicitRoleTag = edge.role === 'last_frame'
+      ? '尾帧'
+      : edge.role === 'reference'
+        ? '参考图'
+        : incomingMediaCount > 1 && (!edge.role || edge.role === 'first_frame')
+          ? '首帧'
+          : ''
+    const baseLabel = edge.role === 'last_frame' || edge.role === 'reference'
+      ? explicitRoleTag
+      : [explicitRoleTag, branchLabels.get(edge.target)].filter(Boolean).join(' · ')
     const classes = ['cc-edge', isBranchEdge ? 'cc-edge-branch' : 'cc-edge-note']
     if (isContinuationEdge) {
       classes.push(edge.take_id ? 'cc-edge-tail' : 'cc-edge-inherit')
+    }
+    if (edge.role === 'last_frame') {
+      classes.push('cc-edge-role-last')
+    } else if (edge.role === 'reference') {
+      classes.push('cc-edge-role-ref')
     }
     if (isBranchEdge && branchIdx !== undefined) {
       classes.push(`cc-branch-${branchIdx % 4}`)
     }
     if (active) classes.push('is-active')
+    const locked = isBranchEdge && boundDraftIds.has(edge.target)
     return {
-      id: `${edge.source}->${edge.target}`,
-      type: 'default',
+      id,
+      type: 'canvas',
       source: edge.source,
       target: edge.target,
-      label: label || undefined,
-      labelShowBg: Boolean(label),
-      labelBgPadding: [8, 4] as [number, number],
-      labelBgBorderRadius: 999,
+      label: baseLabel || undefined,
+      selected: selectedEdgeId === id,
       class: classes.join(' '),
-      selectable: false,
+      selectable: true,
+      data: {
+        source: edge.source,
+        target: edge.target,
+        role: edge.role,
+        label: baseLabel || undefined,
+        locked,
+        isMedia: isBranchEdge,
+      },
     }
   })
 }
@@ -265,15 +325,237 @@ export function reconcileFlowEdges(
   selectedId: string | null,
   branchLabels: ReadonlyMap<string, string>,
   branchIndices?: ReadonlyMap<string, number>,
-): Edge[] {
+  attempts?: readonly CanvasAttempt[],
+  selectedEdgeId?: string | null,
+): Edge<FlowEdgeData>[] {
   const existingById = new Map<string, Edge>()
   for (const item of current) {
     existingById.set(item.id, item)
   }
-  return toFlowEdges(doc, selectedId, branchLabels, branchIndices).map(next => {
-    const prev = existingById.get(next.id)
-    return prev ? { ...prev, ...next } : next
-  })
+  return toFlowEdges(doc, selectedId, branchLabels, branchIndices, attempts, selectedEdgeId).map(
+    (next): Edge<FlowEdgeData> => {
+      const prev = existingById.get(next.id)
+      if (!prev) return next
+      return {
+        ...prev,
+        ...next,
+        data: next.data,
+      } as Edge<FlowEdgeData>
+    },
+  )
+}
+
+export function hasInFlightBoardVideoJobs(board: CreativeCanvas | null): boolean {
+  if (!board) return false
+  const isPending = (status?: VideoJob['status']) =>
+    status === 'submitting' || status === 'queued' || status === 'running'
+  for (const status of Object.values(board.assets)) {
+    if (status?.available !== false && isPending(status?.job?.status)) return true
+  }
+  for (const attempt of board.attempts) {
+    if (!attempt.unavailable && isPending(attempt.job?.status)) return true
+  }
+  return false
+}
+
+export function buildStoryboardChain(
+  doc: CanvasDocument,
+  attempts: readonly CanvasAttempt[],
+  assets: Readonly<Record<string, CanvasAssetStatus>>,
+  preferredNodeId?: string | null,
+): StoryboardShot[] {
+  const playableNodes = doc.nodes.filter(n => n.kind === 'video' || n.kind === 'video-draft')
+  if (playableNodes.length < 2) return []
+
+  const nodeById = new Map(doc.nodes.map(n => [n.id, n] as const))
+  const completedShotByNode = new Map<string, Omit<StoryboardShot, 'shotNumber'>>()
+  for (const node of playableNodes) {
+    if (node.kind === 'video') {
+      const asset = assets[node.id]
+      if (asset?.available === true && asset.job?.status === 'completed') {
+        completedShotByNode.set(node.id, {
+          nodeId: node.id,
+          nodeTitle: node.title || '视频作品',
+          prompt: node.prompt || '',
+          takeLabel: '导入成片',
+          job: asset.job,
+        })
+      }
+    } else {
+      const takes = buildTakesForDraft(node, attempts)
+      const active = activeTakeFromList(takes)
+      if (active && !active.unavailable && active.job?.status === 'completed') {
+        completedShotByNode.set(node.id, {
+          nodeId: node.id,
+          nodeTitle: node.title || '视频分镜',
+          prompt: node.prompt || '',
+          takeLabel: `v${active.takeNumber}${active.isPinned ? ' · 已固定' : ''}`,
+          job: active.job,
+        })
+      }
+    }
+  }
+  if (completedShotByNode.size < 2) return []
+
+  // Only genuine sequential continuation edges (video/video-draft -> video-draft, excluding reference/last_frame roles)
+  // belong to a linear storyboard reel. Parallel A/B branches off the same image are alternatives for Branch Compare.
+  const contOut = new Map<string, string[]>()
+  const contIn = new Map<string, number>()
+  const contUndirected = new Map<string, Set<string>>()
+  let continuationEdgeCount = 0
+  for (const n of playableNodes) {
+    contOut.set(n.id, [])
+    contIn.set(n.id, 0)
+    contUndirected.set(n.id, new Set())
+  }
+  for (const edge of doc.edges) {
+    if (edge.role === 'last_frame' || edge.role === 'reference') continue
+    const src = nodeById.get(edge.source)
+    const dst = nodeById.get(edge.target)
+    if (!src || !dst) continue
+    if ((src.kind !== 'video' && src.kind !== 'video-draft') || dst.kind !== 'video-draft') continue
+    contOut.get(src.id)!.push(dst.id)
+    contIn.set(dst.id, (contIn.get(dst.id) ?? 0) + 1)
+    contUndirected.get(src.id)!.add(dst.id)
+    contUndirected.get(dst.id)!.add(src.id)
+    continuationEdgeCount += 1
+  }
+  if (continuationEdgeCount === 0) return []
+
+  const comparePos = (aId: string, bId: string) => {
+    const a = nodeById.get(aId)!
+    const b = nodeById.get(bId)!
+    return (a.y - b.y) || (a.x - b.x)
+  }
+
+  // Partition playable nodes that participate in at least one continuation edge into connected components.
+  const visitedComp = new Set<string>()
+  const components: string[][] = []
+  const sortedPlayableIds = [...playableNodes]
+    .filter(n => (contUndirected.get(n.id)?.size ?? 0) > 0)
+    .sort((a, b) => (a.y - b.y) || (a.x - b.x))
+    .map(n => n.id)
+
+  for (const startId of sortedPlayableIds) {
+    if (visitedComp.has(startId)) continue
+    const comp: string[] = []
+    const queue = [startId]
+    visitedComp.add(startId)
+    while (queue.length) {
+      const curr = queue.shift()!
+      comp.push(curr)
+      for (const nb of contUndirected.get(curr) ?? []) {
+        if (!visitedComp.has(nb)) {
+          visitedComp.add(nb)
+          queue.push(nb)
+        }
+      }
+    }
+    components.push(comp)
+  }
+
+  // If the user selected a node inside one continuation component, prioritize that component.
+  if (preferredNodeId) {
+    const matchIdx = components.findIndex(c => c.includes(preferredNodeId))
+    if (matchIdx > 0) {
+      const [picked] = components.splice(matchIdx, 1)
+      components.unshift(picked!)
+    }
+  }
+
+  // Within a component, if a node branches into parallel continuation alternatives, pick one coherent linear branch
+  // (preferring the branch containing preferredNodeId, otherwise the deepest completed branch).
+  const subtreeHasPreferred = (rootId: string, seen = new Set<string>()): boolean => {
+    if (!preferredNodeId) return false
+    if (rootId === preferredNodeId) return true
+    if (seen.has(rootId)) return false
+    seen.add(rootId)
+    return (contOut.get(rootId) ?? []).some(child => subtreeHasPreferred(child, seen))
+  }
+  const bestCompletedDepth = (rootId: string, seen = new Set<string>()): number => {
+    if (seen.has(rootId)) return 0
+    seen.add(rootId)
+    const selfScore = completedShotByNode.has(rootId) ? 1 : 0
+    let maxChild = 0
+    for (const child of contOut.get(rootId) ?? []) {
+      maxChild = Math.max(maxChild, bestCompletedDepth(child, new Set(seen)))
+    }
+    return selfScore + maxChild
+  }
+
+  const orderedIds: string[] = []
+  for (const comp of components) {
+    const compSet = new Set(comp)
+    const indeg = new Map<string, number>()
+    for (const id of comp) indeg.set(id, 0)
+    // Select primary linear edges per parent (when a node fans out into parallel continuations, pick one active line)
+    const activeOut = new Map<string, string[]>()
+    for (const id of comp) {
+      const rawChildren = (contOut.get(id) ?? []).filter(cid => compSet.has(cid))
+      let chosen = rawChildren
+      if (rawChildren.length > 1) {
+        const sortedChildren = [...rawChildren].sort((a, b) => {
+          const prefDiff = Number(subtreeHasPreferred(b)) - Number(subtreeHasPreferred(a))
+          if (prefDiff !== 0) return prefDiff
+          const depthDiff = bestCompletedDepth(b) - bestCompletedDepth(a)
+          if (depthDiff !== 0) return depthDiff
+          return comparePos(a, b)
+        })
+        chosen = [sortedChildren[0]!]
+      }
+      activeOut.set(id, chosen)
+      for (const cid of chosen) {
+        indeg.set(cid, (indeg.get(cid) ?? 0) + 1)
+      }
+    }
+
+    // Reachable from component roots (nodes with original in-degree 0 in comp) via chosen linear edges
+    const roots = comp.filter(id => (contIn.get(id) ?? 0) === 0).sort(comparePos)
+    const reachable = new Set<string>()
+    const stack = [...roots]
+    while (stack.length) {
+      const cur = stack.pop()!
+      if (reachable.has(cur)) continue
+      reachable.add(cur)
+      for (const nxt of activeOut.get(cur) ?? []) stack.push(nxt)
+    }
+
+    // Kahn topological sort over reachable nodes
+    const kahnIn = new Map<string, number>()
+    for (const id of reachable) kahnIn.set(id, 0)
+    for (const id of reachable) {
+      for (const nxt of activeOut.get(id) ?? []) {
+        if (reachable.has(nxt)) kahnIn.set(nxt, (kahnIn.get(nxt) ?? 0) + 1)
+      }
+    }
+    const ready = Array.from(reachable)
+      .filter(id => (kahnIn.get(id) ?? 0) === 0)
+      .sort(comparePos)
+    while (ready.length) {
+      const cur = ready.shift()!
+      orderedIds.push(cur)
+      for (const nxt of activeOut.get(cur) ?? []) {
+        if (!reachable.has(nxt)) continue
+        const rem = (kahnIn.get(nxt) ?? 1) - 1
+        kahnIn.set(nxt, rem)
+        if (rem === 0) {
+          ready.push(nxt)
+          ready.sort(comparePos)
+        }
+      }
+    }
+  }
+
+  const shots: StoryboardShot[] = []
+  for (const id of orderedIds) {
+    const shot = completedShotByNode.get(id)
+    if (!shot) continue
+    shots.push({
+      shotNumber: shots.length + 1,
+      ...shot,
+    })
+  }
+  return shots.length >= 2 ? shots : []
 }
 
 export function collectBoardVideoJobs(board: CreativeCanvas | null): VideoJob[] {
@@ -328,6 +610,7 @@ const kindSearchNames: Readonly<Record<CanvasNodeDoc['kind'], string>> = {
   video: '视频作品 导入视频',
   'video-draft': '视频草稿 分镜 续镜',
   note: '灵感便签 笔记',
+  group: '分组框 章节 区域',
 }
 
 export function searchCanvasNodes(

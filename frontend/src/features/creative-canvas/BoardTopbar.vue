@@ -1,34 +1,63 @@
 <template>
   <header class="cc-topbar">
     <div class="cc-brand">
-      <span class="cc-dot" aria-hidden="true"></span>
-
-      <LiquidSelect
-        ref="boardSelectRef"
-        :model-value="board?.id || ''"
-        :options="boardOptions"
-        ariaLabel="切换画布"
-        wrapper-class="cc-board-select-wrap"
-        native-class="cc-board-select"
-        compact
-        :min-menu-width="216"
+      <button
+        type="button"
+        class="cc-boards-trigger"
         :disabled="busy"
-        :placeholder="`画布列表 (${boards.length})`"
-        @select="onSelectBoard"
-      />
+        aria-label="切换画布"
+        :title="`切换或管理全部画布（共 ${boards.length} 张）`"
+        @click="emit('openSwitcher')"
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="3" width="7" height="7" rx="1.5" />
+          <rect x="14" y="3" width="7" height="7" rx="1.5" />
+          <rect x="3" y="14" width="7" height="7" rx="1.5" />
+          <rect x="14" y="14" width="7" height="7" rx="1.5" />
+        </svg>
+        <span class="cc-boards-trigger-label">画布</span>
+        <span v-if="boards.length" class="cc-boards-count">{{ boards.length }}</span>
+      </button>
 
-      <input
-        v-if="board"
-        class="cc-title-input cc-desktop-only"
-        type="text"
-        maxlength="100"
-        aria-label="当前画布名称"
-        placeholder="输入画布名称"
-        :value="title"
-        :disabled="busy"
-        @input="emit('rename', ($event.target as HTMLInputElement).value)"
-        @keydown.enter="($event.target as HTMLInputElement).blur()"
-      />
+      <template v-if="board">
+        <span class="cc-brand-sep" aria-hidden="true">/</span>
+        <div v-if="!editingTitle" class="cc-title-display" :title="title || '未命名画布'">
+          <span
+            class="cc-title-text"
+            :title="title || '未命名画布'"
+            @dblclick="startTitleEdit"
+          >{{ title || '未命名画布' }}</span>
+          <button
+            type="button"
+            class="cc-title-edit-btn"
+            aria-label="重命名画布"
+            title="重命名画布"
+            :disabled="busy"
+            @click="startTitleEdit"
+          >
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 20h9" />
+              <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" />
+            </svg>
+          </button>
+        </div>
+        <div v-else class="cc-title-edit-wrap">
+          <input
+            ref="titleInputRef"
+            class="cc-title-input is-editing"
+            type="text"
+            maxlength="100"
+            aria-label="当前画布名称"
+            placeholder="输入画布名称"
+            :value="title"
+            :disabled="busy"
+            @input="emit('rename', ($event.target as HTMLInputElement).value)"
+            @keydown.enter.prevent="finishTitleEdit"
+            @keydown.esc.stop.prevent="cancelTitleEdit"
+            @blur="finishTitleEdit"
+          />
+        </div>
+      </template>
 
       <button
         v-if="board"
@@ -174,7 +203,7 @@
     </div>
 
     <div class="cc-top-actions">
-      <div v-if="board" class="cc-search-wrap cc-desktop-only">
+      <div v-if="board" class="cc-search-wrap cc-desktop-only cc-topbar-search-wrap">
         <input
           ref="searchInputRef"
           v-model="searchQuery"
@@ -204,8 +233,8 @@
           >
             <span class="cc-pill" :class="kindClass(item.kind)">{{ kindShort(item.kind) }}</span>
             <span class="cc-search-option-copy">
-              <strong>{{ item.title }}</strong>
-              <small v-if="item.subtitle">{{ item.subtitle }}</small>
+              <strong :title="item.title">{{ item.title }}</strong>
+              <small v-if="item.subtitle" :title="item.subtitle">{{ item.subtitle }}</small>
             </span>
           </button>
           <p v-if="!searchResults.length" class="cc-search-empty">没有匹配的节点</p>
@@ -236,7 +265,22 @@
           + 文字视频分镜
         </button>
 
-        <button type="button" class="cc-btn cc-desktop-only" :disabled="busy" @click="emit('addNote')">
+        <button
+          v-if="(completedShotCount ?? 0) > 0"
+          type="button"
+          class="cc-btn cc-desktop-only cc-topbar-reel-btn cc-reel-trigger"
+          :disabled="busy"
+          title="按续镜链路连续播放已完成成片"
+          @click="emit('openReel')"
+        >
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true">
+            <path d="M4 3.2 12.8 8 4 12.8V3.2Z" />
+          </svg>
+          <span>串片连播</span>
+          <span v-if="(completedShotCount ?? 0) > 1" class="cc-boards-count">{{ completedShotCount }}</span>
+        </button>
+
+        <button type="button" class="cc-btn cc-desktop-only cc-topbar-note-btn" :disabled="busy" @click="emit('addNote')">
           + 便签
         </button>
 
@@ -254,7 +298,7 @@
 
         <button
           type="button"
-          class="cc-btn cc-desktop-only"
+          class="cc-btn cc-desktop-only cc-topbar-focus-btn"
           :class="{ 'is-active': focusMode }"
           :aria-pressed="focusMode"
           aria-label="切换专注全屏模式"
@@ -297,12 +341,15 @@
                   @input="emit('rename', ($event.target as HTMLInputElement).value)"
                 />
               </label>
+            </div>
+
+            <div class="cc-more-compact-search">
               <label class="cc-more-field">
                 <span>查找节点</span>
                 <input
                   v-model="searchQuery"
                   type="search"
-                  aria-label="移动端查找画布节点"
+                  aria-label="紧凑模式查找画布节点"
                   placeholder="输入节点名称或提示词…"
                 />
               </label>
@@ -324,13 +371,28 @@
             <button type="button" role="menuitem" class="cc-more-item cc-mobile-only" :disabled="!canSave" @click="moreOpen = false; emit('save')">
               {{ saving ? '正在保存…' : '立即保存画布' }}
             </button>
-            <button type="button" role="menuitem" class="cc-more-item cc-mobile-only" :disabled="busy" @click="moreOpen = false; emit('addNote')">
+            <button type="button" role="menuitem" class="cc-more-item cc-more-note-compact" :disabled="busy" @click="moreOpen = false; emit('addNote')">
               + 添加灵感便签
             </button>
-            <button type="button" role="menuitem" class="cc-more-item cc-mobile-only" @click="moreOpen = false; emit('toggleFocus')">
+            <button type="button" role="menuitem" class="cc-more-item cc-more-focus-compact" @click="moreOpen = false; emit('toggleFocus')">
               {{ focusMode ? '退出专注模式' : '开启专注模式' }}
             </button>
 
+            <button type="button" role="menuitem" class="cc-more-item" :disabled="busy" @click="moreOpen = false; emit('addGroup')">
+              + 新建区域标注
+            </button>
+            <button type="button" role="menuitem" class="cc-more-item" :disabled="busy" @click="moreOpen = false; emit('autoLayout')">
+              一键整理布局
+            </button>
+            <button v-if="(completedShotCount ?? 0) > 0" type="button" role="menuitem" class="cc-more-item cc-more-reel-compact" :disabled="busy" @click="moreOpen = false; emit('openReel')">
+              串片连播 ({{ completedShotCount }} 镜)
+            </button>
+            <button type="button" role="menuitem" class="cc-more-item" :disabled="busy" @click="moreOpen = false; emit('openImport', 'image')">
+              导入生图原图…
+            </button>
+            <button type="button" role="menuitem" class="cc-more-item" :disabled="busy" @click="moreOpen = false; emit('openImport', 'video')">
+              导入视频成片…
+            </button>
             <button type="button" role="menuitem" class="cc-more-item" :disabled="busy" @click="moreOpen = false; emit('openCreate')">
               + 新建画布
             </button>
@@ -358,8 +420,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
-import LiquidSelect, { type LiquidSelectOption } from '@/features/studio-ui/LiquidSelect.vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import type { CanvasNodeKind, CanvasSummary, CreativeCanvas } from './types'
 import type { CanvasSaveErrorKind } from './useCanvasEditor'
 
@@ -401,6 +462,7 @@ const props = withDefaults(defineProps<{
   canCreateDraft: boolean
   createDraftLabel?: string
   canCompare: boolean
+  completedShotCount?: number
   searchableNodes?: readonly SearchableNodeEntry[]
 }>(), {
   saving: false,
@@ -410,14 +472,20 @@ const props = withDefaults(defineProps<{
   hasSavedInSession: false,
   focusMode: false,
   createDraftLabel: '+ 续接下一镜',
+  completedShotCount: 0,
   searchableNodes: () => [],
 })
 
 const emit = defineEmits<{
   selectBoard: [id: string]
+  openSwitcher: []
   openCreate: []
+  openImport: [tab: 'image' | 'video']
   rename: [title: string]
   addNote: []
+  addGroup: []
+  autoLayout: []
+  openReel: []
   createDraft: []
   addRootDraft: []
   compare: []
@@ -428,11 +496,14 @@ const emit = defineEmits<{
   toggleFocus: []
   deleteBoard: []
   locateNode: [nodeId: string]
+  menuOpened: []
 }>()
 
 const statusPopoverId = `cc-status-popover-${useId()}`
 const statusPopoverDescId = `cc-status-popover-desc-${useId()}`
-const boardSelectRef = ref<InstanceType<typeof LiquidSelect>>()
+const titleInputRef = ref<HTMLInputElement>()
+const editingTitle = ref(false)
+let titleBeforeEdit = ''
 const searchInputRef = ref<HTMLInputElement>()
 const statusBtnRef = ref<HTMLButtonElement>()
 const statusPopoverRef = ref<HTMLElement>()
@@ -444,14 +515,27 @@ const statusOpen = ref(false)
 const moreOpen = ref(false)
 const highlightedIndex = ref(0)
 
-const boardOptions = computed<LiquidSelectOption[]>(() => [
-  { value: '', label: `画布列表 (${props.boards.length})` },
-  ...props.boards.map(item => ({
-    value: item.id,
-    label: item.title || '未命名画布',
-    meta: `v${item.revision}`,
-  })),
-])
+async function startTitleEdit() {
+  if (props.busy || !props.board) return
+  titleBeforeEdit = props.title
+  editingTitle.value = true
+  await nextTick()
+  titleInputRef.value?.focus()
+  titleInputRef.value?.select()
+}
+
+function finishTitleEdit() {
+  editingTitle.value = false
+}
+
+function cancelTitleEdit() {
+  emit('rename', titleBeforeEdit)
+  editingTitle.value = false
+}
+
+watch(() => props.board?.id, () => {
+  editingTitle.value = false
+})
 
 const searchResults = computed(() => {
   const q = searchQuery.value.trim().toLowerCase()
@@ -617,9 +701,9 @@ function toggleStatusPopover() {
   const next = !statusOpen.value
   statusOpen.value = next
   if (next) {
-    boardSelectRef.value?.close(false)
     moreOpen.value = false
     searchOpen.value = false
+    emit('menuOpened')
   }
 }
 
@@ -635,9 +719,9 @@ function toggleMoreMenu() {
   const next = !moreOpen.value
   moreOpen.value = next
   if (next) {
-    boardSelectRef.value?.close(false)
     statusOpen.value = false
     searchOpen.value = false
+    emit('menuOpened')
   }
 }
 
@@ -645,6 +729,7 @@ function kindShort(kind: CanvasNodeKind): string {
   if (kind === 'image') return '原图'
   if (kind === 'video') return '视频'
   if (kind === 'video-draft') return '分镜'
+  if (kind === 'group') return '分组'
   return '便签'
 }
 
@@ -652,6 +737,7 @@ function kindClass(kind: CanvasNodeKind): string {
   if (kind === 'image') return 'is-img'
   if (kind === 'video') return 'is-vid'
   if (kind === 'video-draft') return 'is-draft'
+  if (kind === 'group') return 'is-group'
   return ''
 }
 
@@ -707,8 +793,8 @@ function onOutsidePointerDown(event: PointerEvent) {
 }
 
 function closeMenus(): boolean {
-  if (boardSelectRef.value?.isOpen) {
-    boardSelectRef.value.close(true)
+  if (editingTitle.value) {
+    finishTitleEdit()
     return true
   }
   if (statusOpen.value) {
@@ -727,16 +813,11 @@ function closeMenus(): boolean {
 }
 
 function focusSearch() {
-  boardSelectRef.value?.close(false)
   statusOpen.value = false
   moreOpen.value = false
   searchOpen.value = true
   searchInputRef.value?.focus()
   searchInputRef.value?.select()
-}
-
-function onSelectBoard(nextId: string) {
-  emit('selectBoard', nextId)
 }
 
 onMounted(() => window.addEventListener('pointerdown', onOutsidePointerDown))
@@ -746,10 +827,136 @@ defineExpose({ focusSearch, closeMenus })
 </script>
 
 <style scoped>
-.cc-board-select-wrap {
-  width: auto;
-  max-width: 184px;
-  min-width: 0;
+.cc-boards-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--cc-line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--cc-field) 86%, transparent);
+  color: var(--cc-ink);
+  font-size: 12.5px;
+  font-weight: 650;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+.cc-boards-trigger:hover:not(:disabled) {
+  border-color: var(--cc-accent);
+  background: var(--cc-accent-soft);
+  color: var(--cc-accent);
+}
+.cc-boards-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--cc-accent) 14%, transparent);
+  color: var(--cc-accent);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.cc-brand-sep {
+  color: var(--cc-muted);
+  opacity: 0.45;
+  font-size: 13px;
+  user-select: none;
+  flex-shrink: 0;
+}
+.cc-title-display {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 96px;
   flex: 0 1 auto;
+  max-width: min(360px, 34vw);
+  padding: 3px 6px 3px 8px;
+  border-radius: 9px;
+  transition: background-color 0.14s ease;
+}
+.cc-title-display:hover {
+  background: color-mix(in srgb, var(--cc-field) 82%, transparent);
+}
+.cc-title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--cc-ink);
+  letter-spacing: -0.01em;
+}
+.cc-title-edit-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--cc-muted);
+  opacity: 0.65;
+  flex-shrink: 0;
+  cursor: pointer;
+  align-self: flex-start;
+  transition: opacity 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+.cc-title-display:hover .cc-title-edit-btn,
+.cc-title-edit-btn:focus-visible {
+  opacity: 1;
+}
+.cc-title-edit-btn:hover:not(:disabled) {
+  background: var(--cc-accent-soft);
+  color: var(--cc-accent);
+}
+.cc-title-edit-wrap {
+  min-width: 120px;
+  max-width: min(320px, 42vw);
+  flex: 1 1 200px;
+}
+@media (max-width: 768px) {
+  .cc-boards-trigger {
+    padding: 0 7px;
+    gap: 4px;
+  }
+  .cc-brand-sep {
+    display: none;
+  }
+  .cc-title-display {
+    min-width: 64px;
+    max-width: 38vw;
+    padding: 3px 4px;
+  }
+  .cc-title-edit-wrap {
+    min-width: 80px;
+    max-width: 42vw;
+    flex: 1 1 110px;
+  }
+}
+@media (max-width: 480px) {
+  .cc-title-edit-btn {
+    display: none;
+  }
+}
+.cc-title-input.is-editing {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 1.5px solid var(--cc-accent);
+  border-radius: 9px;
+  background: var(--cc-surface);
+  color: var(--cc-ink);
+  font-size: 13.5px;
+  font-weight: 650;
+  box-shadow: 0 0 0 3px var(--cc-accent-soft);
+  outline: none;
 }
 </style>

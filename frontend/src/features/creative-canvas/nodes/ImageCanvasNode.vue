@@ -13,14 +13,31 @@
     <div class="cc-node-body">
       <p class="cc-node-title">{{ node.title || '生图作品' }}</p>
 
-      <div class="cc-thumb-box">
+      <button
+        v-if="available && thumb.status === 'ready' && thumb.url"
+        type="button"
+        class="cc-thumb-box is-interactive nodrag nopan"
+        :aria-label="`查看大图：${node.title || '图片原图'}`"
+        title="点击查看高清原图"
+        @click.stop="emit('previewImage', node.id)"
+      >
         <img
-          v-if="available && thumb.status === 'ready' && thumb.url"
           :src="thumb.url"
           :alt="node.title || '图片缩略图'"
           draggable="false"
         />
-        <div v-else class="cc-thumb-placeholder" role="status">
+        <span class="cc-thumb-zoom-badge" aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="7" cy="7" r="4.5" />
+            <path d="m10.5 10.5 3 3M7 5v4M5 7h4" />
+          </svg>
+        </span>
+        <div v-if="node.image" class="cc-thumb-overlay">
+          <span class="cc-media-chip">第 {{ node.image.index + 1 }} 张</span>
+        </div>
+      </button>
+      <div v-else class="cc-thumb-box">
+        <div class="cc-thumb-placeholder" role="status">
           <template v-if="asset?.available === false || !node.image">
             <strong>素材已失效，可重新选择</strong>
             <span>原位置已保留，不会自动替换</span>
@@ -111,6 +128,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   createDraft: [sourceNodeId: string]
   compare: [parentNodeId: string]
+  previewImage: [nodeId: string]
 }>()
 
 const available = computed(() => props.asset?.available === true && Boolean(props.node.image))
