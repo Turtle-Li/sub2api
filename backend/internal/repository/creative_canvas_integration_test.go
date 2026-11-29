@@ -26,7 +26,9 @@ func TestCreativeCanvasJWTPostgresJourney(t *testing.T) {
 	db := integrationDB
 	users := NewUserRepository(client, db)
 	u := mustCreateUser(t, client, &service.User{Balance: 5})
+	cleanupCommittedFixture(t, `DELETE FROM users WHERE id = $1`, u.ID)
 	other := mustCreateUser(t, client, &service.User{Balance: 5})
+	cleanupCommittedFixture(t, `DELETE FROM users WHERE id = $1`, other.ID)
 	cfg := &config.Config{}
 	cfg.JWT.Secret = uuid.NewString()
 	cfg.JWT.ExpireHour = 1
@@ -95,6 +97,9 @@ func TestCreativeCanvasJWTPostgresJourney(t *testing.T) {
 
 	im, a, z := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	imageGroup := mustCreateGroup(t, client, &service.Group{Name: "Canvas Images " + uuid.NewString()})
+	cleanupCommittedFixture(t, `DELETE FROM groups WHERE id = $1`, imageGroup.ID)
+	cleanupCommittedFixture(t, `DELETE FROM batch_image_jobs WHERE user_id = $1`, u.ID)
+	cleanupCommittedFixture(t, `DELETE FROM batch_image_jobs WHERE user_id = $1`, other.ID)
 	src := service.CanvasImage{Route: 0, Batch: "board_" + uuid.NewString(), Item: "cover", Index: 1}
 	batch := func(user int64, ref service.CanvasImage) {
 		_, e := db.ExecContext(ctx, `INSERT INTO batch_image_jobs(batch_id,user_id,api_key_id,studio_group_id,provider,model,status,item_count,currency) VALUES($1,$2,0,$3,'openai','fixture','completed',1,'USD')`, ref.Batch, user, imageGroup.ID)
@@ -207,6 +212,7 @@ func TestCreativeCanvasJWTPostgresJourney(t *testing.T) {
 func TestCreativeCanvasV3TemplateAndDuplicatePostgres(t *testing.T) {
 	ctx := t.Context()
 	owner := mustCreateUser(t, testEntClient(t), &service.User{Balance: 5})
+	cleanupCommittedFixture(t, `DELETE FROM users WHERE id = $1`, owner.ID)
 	store := NewCreativeCanvasRepository(integrationDB)
 	const version = service.CanvasExtensionVersion
 	source, draft, group := uuid.NewString(), uuid.NewString(), uuid.NewString()
@@ -267,7 +273,9 @@ func canvasWalletTestRouter(t *testing.T) (*gin.Engine, *service.User, *service.
 	client := testEntClient(t)
 	users := NewUserRepository(client, db)
 	u := mustCreateUser(t, client, &service.User{Balance: 3})
+	cleanupCommittedFixture(t, `DELETE FROM users WHERE id = $1`, u.ID)
 	group := mustCreateGroup(t, client, &service.Group{Name: "Camera variants " + uuid.NewString(), Platform: service.PlatformOpenAI, IsExclusive: true, RateMultiplier: 1, ModelAllowlist: service.GroupModelAllowlist{Enabled: true, Models: []string{service.MuseVideoModel}}})
+	cleanupCommittedFixture(t, `DELETE FROM groups WHERE id = $1`, group.ID)
 	_, err := db.ExecContext(ctx, `UPDATE groups SET allow_image_generation=true WHERE id=$1`, group.ID)
 	require.NoError(t, err)
 	cfg := &config.Config{RunMode: config.RunModeStandard}
@@ -397,6 +405,7 @@ func TestCreativeCanvasContinuationAuthorityAndLegacyEditor(t *testing.T) {
 	doc.Edges[0].TakeID = uuid.NewString()
 	require.Equal(t, 422, save(doc, 2, 2).Code, "a missing media reference cannot be attached")
 	otherOwner := mustCreateUser(t, testEntClient(t), &service.User{Balance: 5})
+	cleanupCommittedFixture(t, `DELETE FROM users WHERE id = $1`, otherOwner.ID)
 	foreign := uuid.NewString()
 	inserted, e := jobs.ClaimVideoStudioJob(ctx, service.VideoStudioJob{ID: foreign, UserID: otherOwner.ID, KeyID: 0, GroupID: group.ID, Model: service.MuseVideoModel, Seconds: 6, Size: "16:9", Fingerprint: "other-local"})
 	require.NoError(t, e)
