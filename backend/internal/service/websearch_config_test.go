@@ -4,11 +4,32 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/websearch"
 	"github.com/stretchr/testify/require"
 )
+
+func TestWebSearchReadErrorIsNotAnEditableEmptyConfig(t *testing.T) {
+	previous := webSearchEmulationCache.Load()
+	clearGlobalWebSearchConfig()
+	t.Cleanup(func() {
+		if previous != nil {
+			webSearchEmulationCache.Store(previous)
+		} else {
+			clearGlobalWebSearchConfig()
+		}
+	})
+	errDB := errors.New("settings store unavailable")
+	repo := &panelRateLimitSettingRepo{getValueErr: errDB}
+	s := NewSettingService(repo, nil)
+	for range 2 {
+		_, err := s.GetWebSearchEmulationConfig(context.Background())
+		require.ErrorIs(t, err, errDB)
+	}
+	require.Equal(t, 1, repo.getValueCalls, "retries within the negative-cache TTL must not requery storage")
+}
 
 // --- validateWebSearchConfig ---
 

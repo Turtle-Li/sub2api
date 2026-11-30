@@ -412,6 +412,19 @@ func (s *PaymentConfigService) parsePaymentConfig(vals map[string]string) *Payme
 	return cfg
 }
 
+// PurchaseEntries reads the two discovery flags from storage, including their legacy defaults.
+func (s *PaymentConfigService) PurchaseEntries(ctx context.Context) (map[string]bool, error) {
+	keys := []string{SettingPaymentEntryEnabled, SettingShopEntryEnabled}
+	vals, err := s.settingRepo.GetMultiple(ctx, keys)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]bool{
+		SettingPaymentEntryEnabled: paymentEntryEnabledFromValue(vals[SettingPaymentEntryEnabled]),
+		SettingShopEntryEnabled:    paymentEntryEnabledFromValue(vals[SettingShopEntryEnabled]),
+	}, nil
+}
+
 // An absent setting preserves the existing visible entry. Invalid persisted
 // values hide discovery links; the independent payment switch is unchanged.
 func paymentEntryEnabledFromValue(raw string) bool {

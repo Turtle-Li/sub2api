@@ -109,6 +109,7 @@ func SetupRouter(
 			settingService.SetOnUpdateCallback(refreshDynamicOrigins)
 		} else {
 			// Register combined callback: invalidate HTML cache + refresh frame origins
+			settingService.SetOnPublicDisplayChange(frontendServer.InvalidateCache)
 			settingService.SetOnUpdateCallback(func() {
 				frontendServer.InvalidateCache()
 				refreshDynamicOrigins()

@@ -11,6 +11,7 @@ import SettingsView from "../SettingsView.vue";
 const {
   getSettings,
   updateSettings,
+  updatePurchaseEntries, getPurchaseEntries, applyPurchaseEntries, showInfo,
   getWebSearchEmulationConfig,
   updateWebSearchEmulationConfig,
   getAdminApiKey,
@@ -39,6 +40,7 @@ const {
 } = vi.hoisted(() => ({
   getSettings: vi.fn(),
   updateSettings: vi.fn(),
+  updatePurchaseEntries: vi.fn(), getPurchaseEntries: vi.fn(), applyPurchaseEntries: vi.fn(), showInfo: vi.fn(),
   getWebSearchEmulationConfig: vi.fn(),
   updateWebSearchEmulationConfig: vi.fn(),
   getAdminApiKey: vi.fn(),
@@ -86,6 +88,7 @@ vi.mock("@/api", () => ({
     settings: {
       getSettings,
       updateSettings,
+      updatePurchaseEntries, getPurchaseEntries,
       getWebSearchEmulationConfig,
       updateWebSearchEmulationConfig,
       getAdminApiKey,
@@ -125,8 +128,9 @@ vi.mock("@/stores", () => ({
     showError,
     showSuccess,
     showWarning: vi.fn(),
-    showInfo: vi.fn(),
+    showInfo,
     fetchPublicSettings,
+    applyPurchaseEntries,
   }),
 }));
 
@@ -135,6 +139,11 @@ vi.mock("@/stores/adminSettings", () => ({
     fetch: adminSettingsFetch,
   }),
 }));
+
+vi.mock("@/api/admin/affiliates", () => {
+  const affiliatesAPI = { listUsers: vi.fn().mockResolvedValue({ items: [], total: 0 }) };
+  return { default: affiliatesAPI, affiliatesAPI };
+});
 
 vi.mock("@/composables/useClipboard", () => ({
   useClipboard: () => ({
@@ -564,6 +573,9 @@ function mountView() {
         ProxySelector: true,
         ImageUpload: ImageUploadStub,
         BackupSettings: true,
+        AdminAccessKeysSettings: true,
+        UnifiedPaymentBinding: true,
+        RouterLink: true,
         PricingCurrencySettingsCard: true,
       },
     },
@@ -578,6 +590,11 @@ async function openPaymentTab(wrapper: ReturnType<typeof mountView>) {
   expect(paymentTabButton).toBeDefined();
   await paymentTabButton?.trigger("click");
   await flushPromises();
+}
+
+// Exercise the compatibility PUT with a real edit. An unchanged form no longer writes.
+async function editSiteName(wrapper: ReturnType<typeof mountView>) {
+  await wrapper.get('input[placeholder="admin.settings.site.siteNamePlaceholder"]').setValue('Updated Site');
 }
 
 async function openFeaturesTab(wrapper: ReturnType<typeof mountView>) {
@@ -641,6 +658,10 @@ describe("admin SettingsView payment visible method controls", () => {
   beforeEach(() => {
     getSettings.mockReset();
     updateSettings.mockReset();
+    updatePurchaseEntries.mockReset().mockImplementation(async (changes) => changes);
+    getPurchaseEntries.mockReset();
+    showInfo.mockClear();
+    applyPurchaseEntries.mockClear();
     getWebSearchEmulationConfig.mockReset();
     updateWebSearchEmulationConfig.mockReset();
     getAdminApiKey.mockReset();
@@ -887,6 +908,7 @@ describe("admin SettingsView payment visible method controls", () => {
     await flushPromises();
     await openPaymentTab(wrapper);
     expect(wrapper.find('[aria-label="Alipay payment route"]').exists()).toBe(true);
+    await editSiteName(wrapper);
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
 
@@ -894,7 +916,7 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(wrapper.text()).toContain("admin.settings.payment.unifiedNotConfigured");
   });
 
-  it("loads a disabled purchase-entry switch and persists it", async () => {
+  it("loads a disabled purchase-entry switch without rewriting an unchanged form", async () => {
     getSettings.mockResolvedValue({
       ...baseSettingsResponse,
       payment_entry_enabled: false,
@@ -909,9 +931,8 @@ describe("admin SettingsView payment visible method controls", () => {
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
 
-    expect(updateSettings).toHaveBeenCalledWith(
-      expect.objectContaining({ payment_entry_enabled: false }),
-    );
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(updatePurchaseEntries).not.toHaveBeenCalled();
   });
 
   it("defaults the purchase-entry switch on when the backend omits it", async () => {
@@ -926,9 +947,9 @@ describe("admin SettingsView payment visible method controls", () => {
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
 
-    expect(updateSettings).toHaveBeenCalledWith(
-      expect.objectContaining({ payment_entry_enabled: false }),
-    );
+    expect(updatePurchaseEntries).toHaveBeenCalledWith({ payment_entry_enabled: false });
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(updateWebSearchEmulationConfig).not.toHaveBeenCalled();
   });
 
   it("loads and saves the two independent visibility switches in features", async () => {
@@ -946,7 +967,110 @@ describe("admin SettingsView payment visible method controls", () => {
     await rechargeToggle.setValue(false);
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
-    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({ shop_entry_enabled: true, payment_entry_enabled: false, payment_enabled: true }));
+    expect(updatePurchaseEntries).toHaveBeenCalledWith({ shop_entry_enabled: true, payment_entry_enabled: false });
+    expect(updateSettings).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("verifies a lost receipt once, without rewriting or overwriting the next edit", async () => {
+    let finish!: (value: unknown) => void;
+    getPurchaseEntries.mockImplementationOnce(() => new Promise(resolve => {finish = resolve}));
+    updatePurchaseEntries.mockRejectedValueOnce({status: 0});
+    const wrapper = mountView(); await flushPromises(); await openFeaturesTab(wrapper);
+    const toggle = wrapper.get<HTMLInputElement>('[data-testid="shop-entry-toggle"]');
+    await toggle.setValue(false); await wrapper.find('form').trigger('submit.prevent'); await flushPromises();
+    expect(getPurchaseEntries).toHaveBeenCalledTimes(1);
+    expect(wrapper.find('.settings-save-dock .animate-spin').exists()).toBe(false);
+    await toggle.setValue(true);
+    finish({shop_entry_enabled:false, payment_entry_enabled:true}); await flushPromises();
+    expect(toggle.element.checked).toBe(true);
+    expect(showSuccess).toHaveBeenCalledWith('admin.settings.features.purchaseEntries.verified');
+    expect(updatePurchaseEntries).toHaveBeenCalledTimes(1);
+    await wrapper.find('form').trigger('submit.prevent'); await flushPromises();
+    expect(updatePurchaseEntries).toHaveBeenLastCalledWith({shop_entry_enabled:true});
+    wrapper.unmount();
+  });
+
+  it("keeps the draft when verification fails or disagrees; recheck is read-only", async () => {
+    updatePurchaseEntries.mockRejectedValueOnce({status:502}); getPurchaseEntries.mockRejectedValueOnce({status:0});
+    const wrapper=mountView(); await flushPromises(); await openFeaturesTab(wrapper);
+    const toggle=wrapper.get<HTMLInputElement>('[data-testid="payment-entry-toggle"]'); await toggle.setValue(false);
+    await wrapper.find('form').trigger('submit.prevent'); await flushPromises();
+    expect(showInfo).toHaveBeenCalledWith('admin.settings.features.purchaseEntries.unconfirmed');
+    getPurchaseEntries.mockResolvedValueOnce({payment_entry_enabled:true,shop_entry_enabled:true});
+    await wrapper.get('.settings-save-dock button[type="button"]').trigger('click');await flushPromises();
+    expect(toggle.element.checked).toBe(false);expect(showSuccess).not.toHaveBeenCalled();expect(updatePurchaseEntries).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+  });
+
+  it("does not verify a rejected write, or write when a switch is changed back", async () => {
+    updatePurchaseEntries.mockRejectedValueOnce({status:403,message:'Forbidden'});
+    const wrapper=mountView(); await flushPromises(); await openFeaturesTab(wrapper);
+    const toggle=wrapper.get('[data-testid="shop-entry-toggle"]');await toggle.setValue(false);await toggle.setValue(true);
+    await wrapper.find('form').trigger('submit.prevent');await flushPromises();expect(updateSettings).not.toHaveBeenCalled();expect(updatePurchaseEntries).not.toHaveBeenCalled();
+    await toggle.setValue(false);await wrapper.find('form').trigger('submit.prevent');await flushPromises();
+    expect(showError).toHaveBeenCalled();expect(showSuccess).not.toHaveBeenCalled();expect(getPurchaseEntries).not.toHaveBeenCalled();wrapper.unmount();
+  });
+
+  it("saves mixed edits via the full PUT without waiting for refresh or writing unloaded search", async () => {
+    getWebSearchEmulationConfig.mockRejectedValueOnce({status:404});fetchPublicSettings.mockReturnValueOnce(new Promise(()=>{}));
+    adminSettingsFetch.mockRejectedValueOnce(new Error('cache offline'));
+    const wrapper=mountView();await flushPromises();await openFeaturesTab(wrapper);
+    await wrapper.get('[data-testid="shop-entry-toggle"]').setValue(false);await editSiteName(wrapper);
+    await wrapper.find('form').trigger('submit.prevent');await flushPromises();
+    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({shop_entry_enabled:false,site_name:'Updated Site'}));expect(updatePurchaseEntries).not.toHaveBeenCalled();expect(updateWebSearchEmulationConfig).not.toHaveBeenCalled();expect(showSuccess).toHaveBeenCalledWith('admin.settings.settingsSaved');wrapper.unmount();
+  });
+
+  it("retries just the failed web search read and saves only a changed web search draft", async () => {
+    getWebSearchEmulationConfig.mockRejectedValueOnce({ status: 503 });
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    const toggle = wrapper.get<HTMLInputElement>('[data-testid="web-search-toggle"]');
+    expect(toggle.element.disabled).toBe(true);
+    await wrapper.get('[data-testid="web-search-retry"]').trigger("click");
+    await flushPromises();
+    expect(getWebSearchEmulationConfig).toHaveBeenCalledTimes(2);
+    expect(toggle.element.disabled).toBe(false);
+    expect(updateWebSearchEmulationConfig).not.toHaveBeenCalled();
+    await toggle.setValue(true);
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateWebSearchEmulationConfig).toHaveBeenCalledTimes(1);
+    expect(updateWebSearchEmulationConfig).toHaveBeenCalledWith({ enabled: true, providers: [] });
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(showSuccess).toHaveBeenCalledWith("admin.settings.settingsSaved");
+    wrapper.unmount();
+  });
+
+  it("does not replay a timed-out web search write or report that it succeeded", async () => {
+    updateWebSearchEmulationConfig.mockRejectedValueOnce({ status: 0 });
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    await wrapper.get('[data-testid="web-search-toggle"]').setValue(true);
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateWebSearchEmulationConfig).toHaveBeenCalledTimes(1);
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(showInfo).toHaveBeenCalledWith("admin.settings.searchSaveUnconfirmed");
+    expect(showSuccess).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("keeps the draft and reports partial success if a later full-save stage fails", async () => {
+    updateSettings.mockRejectedValueOnce({ status: 400, reason: "INVALID_PAYMENT_CONFIG", metadata: { system_settings_written: "true" } });
+    const wrapper = mountView();
+    await flushPromises();
+    await editSiteName(wrapper);
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(showError).toHaveBeenCalledWith("admin.settings.partialSave");
+    expect(showSuccess).not.toHaveBeenCalled();
+    expect(updateWebSearchEmulationConfig).not.toHaveBeenCalled();
+    expect(wrapper.get<HTMLInputElement>('input[placeholder="admin.settings.site.siteNamePlaceholder"]').element.value).toBe("Updated Site");
     wrapper.unmount();
   });
 
@@ -1324,6 +1448,7 @@ describe("admin SettingsView payment visible method controls", () => {
 
     await flushPromises();
     await openPaymentTab(wrapper);
+    await editSiteName(wrapper);
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
 
@@ -1341,6 +1466,7 @@ describe("admin SettingsView payment visible method controls", () => {
     await flushPromises();
     await openPaymentTab(wrapper);
     expect(wrapper.findAll("textarea").some(el => el.attributes("placeholder")?.startsWith('[{"amount":20'))).toBe(false);
+    await editSiteName(wrapper);
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
     expect(updateSettings).toHaveBeenCalledTimes(1);
@@ -1357,6 +1483,7 @@ describe("admin SettingsView payment visible method controls", () => {
     const wrapper = mountView();
 
     await flushPromises();
+    await editSiteName(wrapper);
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
 
@@ -1377,6 +1504,7 @@ describe("admin SettingsView payment visible method controls", () => {
     const wrapper = mountView();
 
     await flushPromises();
+    await editSiteName(wrapper);
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
 
@@ -1397,6 +1525,7 @@ describe("admin SettingsView payment visible method controls", () => {
     const wrapper = mountView();
 
     await flushPromises();
+    await editSiteName(wrapper);
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
 
@@ -1419,6 +1548,7 @@ describe("admin SettingsView payment visible method controls", () => {
     const wrapper = mountView();
 
     await flushPromises();
+    await editSiteName(wrapper);
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
 
@@ -1453,6 +1583,7 @@ describe("admin SettingsView payment visible method controls", () => {
     const wrapper = mountView();
 
     await flushPromises();
+    await editSiteName(wrapper);
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
 
@@ -1508,6 +1639,9 @@ describe("admin SettingsView payment visible method controls", () => {
           Icon: true,
           ConfirmDialog: true,
           PaymentProviderList: PaymentProviderListStub,
+          AdminAccessKeysSettings: true,
+          UnifiedPaymentBinding: true,
+          RouterLink: true,
           PaymentProviderDialog: true,
           GroupBadge: true,
           GroupOptionItem: true,
@@ -1725,6 +1859,7 @@ describe("admin SettingsView payment visible method controls", () => {
     await flushPromises();
     const input = wrapper.get<HTMLInputElement>('[data-testid="openai-oauth-scheduling-rate-multiplier"]');
     expect(input.element.value).toBe("");
+    await editSiteName(wrapper);
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
     expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({
@@ -1854,6 +1989,9 @@ describe("admin SettingsView payment visible method controls", () => {
           Icon: true,
           ConfirmDialog: true,
           PaymentProviderList: PaymentProviderListCapture,
+          AdminAccessKeysSettings: true,
+          UnifiedPaymentBinding: true,
+          RouterLink: true,
           PaymentProviderDialog: true,
           GroupBadge: true,
           GroupOptionItem: true,
@@ -2108,6 +2246,7 @@ describe("admin SettingsView wechat connect controls", () => {
 
     await flushPromises();
     await openSecurityTab(wrapper);
+    await editSiteName(wrapper);
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
 
@@ -2186,6 +2325,7 @@ describe("admin SettingsView platform quota matrix", () => {
     await flushPromises();
     await openUsersTab(wrapper);
 
+    await editSiteName(wrapper);
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
 
@@ -2225,6 +2365,7 @@ describe("admin SettingsView platform quota matrix", () => {
     await flushPromises();
     await openUsersTab(wrapper);
 
+    await editSiteName(wrapper);
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
 

@@ -55,26 +55,35 @@ func (c *HTMLCache) Invalidate() {
 
 // Get returns the cached HTML or nil if cache is stale
 func (c *HTMLCache) Get() *CachedHTML {
+	cached, _ := c.snapshot()
+	return cached
+}
+
+func (c *HTMLCache) snapshot() (*CachedHTML, uint64) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
 	if c.cachedHTML == nil || !time.Now().Before(c.expiresAt) {
-		return nil
+		return nil, c.settingsVersion
 	}
 	return &CachedHTML{
 		Content: c.cachedHTML,
 		ETag:    c.etag,
-	}
+	}, c.settingsVersion
 }
 
-// Set updates the cache with new rendered HTML
-func (c *HTMLCache) Set(html []byte, settingsJSON []byte) {
+// store publishes only a render started in the current cache generation.
+func (c *HTMLCache) store(version uint64, html []byte, settingsJSON []byte) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if version != c.settingsVersion {
+		return ""
+	}
 
 	c.cachedHTML = html
 	c.etag = c.generateETag(settingsJSON)
 	c.expiresAt = time.Now().Add(injectedSettingsCacheTTL)
+	return c.etag
 }
 
 // generateETag creates an ETag from base HTML hash + settings hash

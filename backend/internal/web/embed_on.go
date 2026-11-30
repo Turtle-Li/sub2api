@@ -152,7 +152,7 @@ func (s *FrontendServer) serveIndexHTML(c *gin.Context) {
 	nonce := middleware.GetNonceFromContext(c)
 
 	// Check cache first
-	cached := s.cache.Get()
+	cached, version := s.cache.snapshot()
 	if cached != nil {
 		// A matching ETag is only enough for 304 when the response has no
 		// per-request nonce. Otherwise the browser would reuse HTML carrying a
@@ -199,15 +199,17 @@ func (s *FrontendServer) serveIndexHTML(c *gin.Context) {
 	}
 
 	rendered := s.injectSettings(settingsJSON)
-	s.cache.Set(rendered, settingsJSON)
+	etag := s.cache.store(version, rendered, settingsJSON)
+	if etag == "" {
+		// Settings changed during this read. Let the browser fetch current settings instead.
+		rendered = s.baseHTML
+	} else {
+		c.Header("ETag", etag)
+	}
 
 	// Replace nonce placeholder with actual nonce before serving
 	content := replaceNoncePlaceholder(rendered, nonce)
 
-	cached = s.cache.Get()
-	if cached != nil {
-		c.Header("ETag", cached.ETag)
-	}
 	applyHTMLNoCacheHeaders(c.Writer.Header())
 	c.Data(http.StatusOK, "text/html; charset=utf-8", content)
 	c.Abort()

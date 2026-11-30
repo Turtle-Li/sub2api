@@ -3,6 +3,7 @@
 package admin
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
 
@@ -10,6 +11,21 @@ import (
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestUpdateSettingsReportsCommittedStageWithoutLosingPaymentError(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{service.SettingKeySiteName: "before"})
+	h.paymentConfigService = service.NewPaymentConfigService(nil, repo, nil)
+	rec := doUpdateSettings(t, h, map[string]any{"site_name": "after", "payment_recharge_fee_rate": 101}, nil)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	var envelope struct {
+		Reason   string            `json:"reason"`
+		Metadata map[string]string `json:"metadata"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &envelope))
+	require.Equal(t, "INVALID_RECHARGE_FEE_RATE", envelope.Reason)
+	require.Equal(t, "true", envelope.Metadata["system_settings_written"])
+	require.Equal(t, "after", repo.values[service.SettingKeySiteName])
+}
 
 // Saving settings is a whole-document PUT. A client that sends only the field it
 // cares about must not reset everything else: a payload as small as

@@ -1086,7 +1086,7 @@ func TestHTMLCache(t *testing.T) {
 
 		html := []byte("<html><body>test</body></html>")
 		settings := []byte(`{"key":"value"}`)
-		cache.Set(html, settings)
+		cache.store(0, html, settings)
 
 		result := cache.Get()
 		require.NotNil(t, result)
@@ -1100,7 +1100,7 @@ func TestHTMLCache(t *testing.T) {
 
 		html := []byte("<html><body>test</body></html>")
 		settings := []byte(`{"key":"value"}`)
-		cache.Set(html, settings)
+		cache.store(0, html, settings)
 
 		require.NotNil(t, cache.Get())
 
@@ -1115,11 +1115,15 @@ func TestHTMLCache(t *testing.T) {
 
 		html := []byte("<html><body>test</body></html>")
 
-		cache.Set(html, []byte(`{"v":1}`))
+		_, version := cache.snapshot()
+		cache.store(version, html, []byte(`{"v":1}`))
 		etag1 := cache.Get().ETag
 
 		cache.Invalidate()
-		cache.Set(html, []byte(`{"v":2}`))
+		require.Empty(t, cache.store(version, html, []byte(`{"v":1}`)))
+		require.Nil(t, cache.Get())
+		_, version = cache.snapshot()
+		cache.store(version, html, []byte(`{"v":2}`))
 		etag2 := cache.Get().ETag
 
 		assert.NotEqual(t, etag1, etag2)
@@ -1129,7 +1133,7 @@ func TestHTMLCache(t *testing.T) {
 		cache := NewHTMLCache()
 		cache.SetBaseHTML([]byte("<html></html>"))
 
-		cache.Set([]byte("<html></html>"), []byte(`{}`))
+		cache.store(0, []byte("<html></html>"), []byte(`{}`))
 		result := cache.Get()
 
 		// ETag should be quoted

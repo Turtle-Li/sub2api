@@ -12,7 +12,9 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
@@ -495,6 +497,8 @@ func settingsAuditRequest(req UpdateSettingsRequest) UpdateSettingsRequest {
 }
 
 func (h *SettingHandler) UpdateSettings(c *gin.Context) {
+	ctx := c.Request.Context()
+	servertiming.HandlerEntered(ctx)
 	var sentFields map[string]json.RawMessage
 	if err := c.ShouldBindBodyWith(&sentFields, binding.JSON); err != nil {
 		response.BadRequest(c, "Invalid request: "+err.Error())
@@ -514,17 +518,22 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		ccswitchCodexModel = *req.CCSwitchCodexModel
 	}
 
-	previousSettings, err := h.settingService.GetAllSettings(c.Request.Context())
+	endRead := servertiming.Observe(ctx, "stage_settings_read")
+	defer endRead()
+	previousSettings, err := h.settingService.GetAllSettings(ctx)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
-	previousAuthSourceDefaults, err := h.settingService.GetAuthSourceDefaultSettings(c.Request.Context())
+	previousAuthSourceDefaults, err := h.settingService.GetAuthSourceDefaultSettings(ctx)
+	endRead()
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
 
+	endValidation := servertiming.Observe(ctx, "stage_validation")
+	defer endValidation()
 	// 两个安全开关的请求字段为指针：省略字段=保持现值，避免旧客户端/脚本
 	// 用不含新字段的全量 payload 保存设置时把安全开关静默重置。
 	sessionBindingEnabled := previousSettings.SessionBindingEnabled
@@ -2111,9 +2120,20 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		},
 		ForceEmailOnThirdPartySignup: boolValueOrDefault(req.ForceEmailOnThirdPartySignup, previousAuthSourceDefaults.ForceEmailOnThirdPartySignup),
 	}
-	if err := h.settingService.UpdateSettingsWithAuthSourceDefaultsOmitting(c.Request.Context(), settings, authSourceDefaults, omitted); err != nil {
+	endValidation()
+	if err := h.settingService.UpdateSettingsWithAuthSourceDefaultsOmitting(ctx, settings, authSourceDefaults, omitted); err != nil {
 		response.ErrorFrom(c, err)
 		return
+	}
+	// This legacy endpoint commits in stages. Preserve each original error and
+	// explicitly tell clients when the main settings have already been written.
+	afterCommitError := func(err error) {
+		e := infraerrors.Clone(infraerrors.FromError(err))
+		if e.Metadata == nil {
+			e.Metadata = make(map[string]string)
+		}
+		e.Metadata["system_settings_written"] = "true"
+		response.ErrorFrom(c, e)
 	}
 	if h.opsService != nil {
 		h.opsService.SetMonitoringEnabled(settings.OpsMonitoringEnabled)
@@ -2122,7 +2142,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	// Update OpenAI fast policy (stored under dedicated key, only when provided).
 	if req.OpenAIFastPolicySettings != nil {
 		if err := h.settingService.SetOpenAIFastPolicySettings(c.Request.Context(), openaiFastPolicySettingsFromDTO(req.OpenAIFastPolicySettings)); err != nil {
-			response.BadRequest(c, err.Error())
+			afterCommitError(infraerrors.BadRequest("", err.Error()))
 			return
 		}
 	}
@@ -2162,11 +2182,16 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			AlipayForceQRCode:             req.PaymentAlipayForceQRCode,
 			AlipayMobilePrecreateDeepLink: req.PaymentAlipayMobilePrecreateDeepLink,
 		}
-		if err := h.paymentConfigService.UpdatePaymentConfig(c.Request.Context(), paymentReq); err != nil {
-			response.ErrorFrom(c, err)
+		endPayment := servertiming.Observe(ctx, "stage_payment_write")
+		err := h.paymentConfigService.UpdatePaymentConfig(ctx, paymentReq)
+		endPayment()
+		if err != nil {
+			afterCommitError(err)
 			return
 		}
-		// Refresh in-memory provider registry so config changes take effect immediately
+		if paymentReq.EntryEnabled != nil || paymentReq.ShopEntryEnabled != nil {
+			h.settingService.NotifyPublicDisplayChange()
+		}
 		if h.paymentService != nil {
 			h.paymentService.RefreshProviders(c.Request.Context())
 		}
@@ -2175,15 +2200,17 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	h.auditSettingsUpdate(c, previousSettings, settings, previousAuthSourceDefaults, authSourceDefaults, auditReq)
 
 	// 重新获取设置返回
-	updatedSettings, err := h.settingService.GetAllSettings(c.Request.Context())
+	endReadback := servertiming.Observe(ctx, "stage_settings_readback_dto")
+	defer endReadback()
+	updatedSettings, err := h.settingService.GetAllSettings(ctx)
 	if err != nil {
-		response.ErrorFrom(c, err)
+		afterCommitError(err)
 		return
 	}
 	h.ensureDingTalkSyncAttributes(c.Request.Context(), updatedSettings)
 	updatedAuthSourceDefaults, err := h.settingService.GetAuthSourceDefaultSettings(c.Request.Context())
 	if err != nil {
-		response.ErrorFrom(c, err)
+		afterCommitError(err)
 		return
 	}
 	updatedDefaultSubscriptions := make([]dto.DefaultSubscriptionSetting, 0, len(updatedSettings.DefaultSubscriptions))
@@ -2491,7 +2518,9 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	} else {
 		payload.DefaultPlatformQuotas = platformQuotas
 	}
-	response.Success(c, systemSettingsResponseData(payload, updatedAuthSourceDefaults))
+	data := systemSettingsResponseData(payload, updatedAuthSourceDefaults)
+	endReadback()
+	response.Success(c, data)
 }
 
 // hasPaymentFields returns true if any payment-related field was explicitly provided.

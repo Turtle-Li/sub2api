@@ -379,6 +379,21 @@ describe('useAppStore', () => {
       expect(getPublicSettings).toHaveBeenCalledTimes(2)
     })
 
+    it('an in-flight public settings read cannot undo a confirmed entry write', async () => {
+      const store = useAppStore()
+      const initial = createPublicSettings({shop_entry_enabled:true, payment_entry_enabled:true})
+      vi.mocked(getPublicSettings).mockResolvedValueOnce(initial)
+      await store.fetchPublicSettings(true)
+      const old = createDeferred<PublicSettings>()
+      vi.mocked(getPublicSettings).mockReturnValueOnce(old.promise)
+      const pending = store.fetchPublicSettings(true)
+      store.applyPurchaseEntries({shop_entry_enabled:false})
+      old.resolve(initial); await pending
+      expect(store.cachedPublicSettings?.shop_entry_enabled).toBe(false)
+      expect(window.__APP_CONFIG__?.shop_entry_enabled).toBe(false)
+      expect(store.cachedPublicSettings?.payment_entry_enabled).toBe(true)
+    })
+
     it('并发请求失败时所有调用得到 null，且不会标记设置已加载', async () => {
       const deferred = createDeferred<PublicSettings>()
       vi.mocked(getPublicSettings).mockReturnValue(deferred.promise)

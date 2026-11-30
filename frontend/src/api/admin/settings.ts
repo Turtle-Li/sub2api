@@ -1110,10 +1110,20 @@ export interface UpdateSettingsRequest {
   allow_user_view_error_requests?: boolean;
 }
 
-/**
- * Get all system settings
- * @returns System settings
- */
+/** Discovery flags only; neither setting authorizes a payment. */
+export type PurchaseEntries = { shop_entry_enabled: boolean; payment_entry_enabled: boolean };
+export type PurchaseEntryChanges = Partial<PurchaseEntries>;
+
+export async function getPurchaseEntries(): Promise<PurchaseEntries> {
+  const { data } = await apiClient.get<PurchaseEntries>("/admin/settings/purchase-entries", { timeout: 3500 });
+  return data;
+}
+
+export async function updatePurchaseEntries(changes: PurchaseEntryChanges): Promise<PurchaseEntryChanges> {
+  const { data } = await apiClient.patch<PurchaseEntryChanges>("/admin/settings/purchase-entries", changes, { timeout: 8000, skipAuthReplay: true });
+  return data;
+}
+
 export async function getSettings(options?: { summary?: boolean }): Promise<SystemSettings> {
   const { data } = await apiClient.get<SystemSettings>("/admin/settings", {
     params: options?.summary ? { summary: '1' } : undefined,
@@ -1132,6 +1142,7 @@ export async function updateSettings(
   const { data } = await apiClient.put<SystemSettings>(
     "/admin/settings",
     settings,
+    { skipAuthReplay: true },
   );
   return data;
 }
@@ -1786,6 +1797,7 @@ export async function updateWebSearchEmulationConfig(
   const { data } = await apiClient.put<WebSearchEmulationConfig>(
     "/admin/settings/web-search-emulation",
     config,
+    { skipAuthReplay: true },
   );
   return data;
 }
@@ -1810,6 +1822,8 @@ export async function resetWebSearchUsage(payload: {
 }
 
 export const settingsAPI = {
+  getPurchaseEntries,
+  updatePurchaseEntries,
   getSettings,
   updateSettings,
   testSmtpConnection,

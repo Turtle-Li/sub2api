@@ -71,6 +71,7 @@ const sfKeyWebSearchConfig = "web_search_emulation_config"
 
 type cachedWebSearchEmulationConfig struct {
 	config    *WebSearchEmulationConfig
+	err       error // A failed read is not an authoritative disabled configuration.
 	expiresAt int64 // unix nano
 }
 
@@ -86,8 +87,8 @@ const (
 // GetWebSearchEmulationConfig returns the configuration with in-process cache + singleflight.
 func (s *SettingService) GetWebSearchEmulationConfig(ctx context.Context) (*WebSearchEmulationConfig, error) {
 	if cached := webSearchEmulationCache.Load(); cached != nil {
-		if c, ok := cached.(*cachedWebSearchEmulationConfig); ok && time.Now().UnixNano() < c.expiresAt {
-			return c.config, nil
+		if c, ok := cached.(*cachedWebSearchEmulationConfig); ok && c != nil && time.Now().UnixNano() < c.expiresAt {
+			return c.config, c.err
 		}
 	}
 	result, err, _ := webSearchEmulationSF.Do(sfKeyWebSearchConfig, func() (any, error) {
@@ -119,6 +120,7 @@ func (s *SettingService) loadWebSearchConfigFromDB() (*WebSearchEmulationConfig,
 		}
 		webSearchEmulationCache.Store(&cachedWebSearchEmulationConfig{
 			config:    &WebSearchEmulationConfig{},
+			err:       err,
 			expiresAt: time.Now().Add(webSearchEmulationErrorTTL).UnixNano(),
 		})
 		return &WebSearchEmulationConfig{}, err

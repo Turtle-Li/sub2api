@@ -5910,11 +5910,17 @@
                     {{ t("admin.settings.webSearchEmulation.enabledHint") }}
                   </p>
                 </div>
-                <Toggle v-model="webSearchConfig.enabled" />
+                <Toggle v-model="webSearchConfig.enabled" data-testid="web-search-toggle" :disabled="webSearchStatus !== 'ready'" />
+              </div>
+              <div v-if="webSearchStatus !== 'ready'" class="flex items-center gap-3 text-sm text-gray-500" role="status">
+                {{ t(webSearchStatus === 'loading' ? 'common.loading' : 'admin.settings.searchNotLoaded') }}
+                <button v-if="webSearchStatus === 'failed'" type="button" class="btn btn-secondary btn-sm" data-testid="web-search-retry" @click="loadWebSearchConfig">
+                  {{ t('common.retry') }}
+                </button>
               </div>
 
               <!-- Providers -->
-              <div v-if="webSearchConfig.enabled" class="space-y-4">
+              <div v-if="webSearchStatus === 'ready' && webSearchConfig.enabled" class="space-y-4">
                 <div class="flex items-center justify-between">
                   <label
                     class="text-sm font-medium text-gray-700 dark:text-gray-300"
@@ -8980,9 +8986,13 @@
 
         <!-- Save dock — sticky so long tabs never require scrolling to the end -->
         <div v-show="activeTab !== 'backup'" class="settings-save-dock">
+          <button v-if="unconfirmedEntries" type="button" :disabled="saving || checkingEntries" class="btn btn-secondary" @click="verifyEntries">
+            {{ t('admin.settings.features.purchaseEntries.recheck') }}
+          </button>
           <button
+            v-else
             type="submit"
-            :disabled="saving || loadFailed"
+            :disabled="saving || checkingEntries || loadFailed"
             class="btn btn-primary"
           >
             <svg
@@ -9082,6 +9092,7 @@ import type {
   OpenAIFastPolicyRule,
   WeChatConnectMode,
   WebSearchEmulationConfig,
+  PurchaseEntryChanges,
   WebSearchProviderConfig,
   WebSearchTestResult,
   PaymentVisibleMethod,
@@ -10422,6 +10433,8 @@ const webSearchConfig = reactive<WebSearchEmulationConfig>({
   enabled: false,
   providers: [],
 });
+const webSearchStatus = ref<"loading" | "ready" | "failed">("loading");
+let savedWebSearch = JSON.stringify(webSearchConfig);
 
 const expandedProviders = reactive<Record<number, boolean>>({});
 const apiKeyVisible = reactive<Record<number, boolean>>({});
@@ -10542,28 +10555,22 @@ async function testWebSearchProvider() {
 }
 
 async function loadWebSearchConfig() {
+  webSearchStatus.value = "loading";
   try {
-    const [resp, proxiesResp] = await Promise.all([
-      adminAPI.settings.getWebSearchEmulationConfig(),
-      adminAPI.proxies.list().catch(() => ({ items: [] as Proxy[] })),
-    ]);
-    if (resp) {
-      webSearchConfig.enabled = resp.enabled || false;
-      webSearchConfig.providers = resp.providers || [];
-    }
-    webSearchProxies.value = proxiesResp.items || [];
-  } catch (err: unknown) {
-    // 404 is expected when config hasn't been created yet; show error for other failures
-    const status = (err as { status?: number })?.status;
-    if (status !== 404 && status !== undefined) {
-      appStore.showError(extractApiErrorMessage(err, t("common.error")));
-    }
+    const resp = await adminAPI.settings.getWebSearchEmulationConfig();
+    webSearchConfig.enabled = resp.enabled;
+    webSearchConfig.providers = resp.providers || [];
+    savedWebSearch = JSON.stringify(webSearchConfig);
+    webSearchStatus.value = "ready";
+  } catch {
+    webSearchStatus.value = "failed";
   }
 }
 
-async function saveWebSearchConfig(): Promise<boolean> {
+async function saveWebSearchConfig(draft: string): Promise<boolean> {
   try {
-    for (const p of webSearchConfig.providers) {
+    const config: WebSearchEmulationConfig = JSON.parse(draft);
+    for (const p of config.providers) {
       const raw = p.quota_limit;
       if (raw != null && Number(raw) !== 0 && Number(raw) < 1) {
         appStore.showError(
@@ -10572,19 +10579,21 @@ async function saveWebSearchConfig(): Promise<boolean> {
         return false;
       }
     }
-    const providers = webSearchConfig.providers.map(
+    const providers = config.providers.map(
       (p: WebSearchProviderConfig) => ({
         ...p,
         quota_limit: Number(p.quota_limit) > 0 ? Number(p.quota_limit) : null,
       }),
     );
     await adminAPI.settings.updateWebSearchEmulationConfig({
-      enabled: webSearchConfig.enabled,
+      enabled: config.enabled,
       providers,
     });
+    savedWebSearch = draft;
     return true;
   } catch (err: unknown) {
-    appStore.showError(extractApiErrorMessage(err, t("common.error")));
+    if (unconfirmedWrite(err)) appStore.showInfo(t('admin.settings.searchSaveUnconfirmed'));
+    else appStore.showError(extractApiErrorMessage(err, t("common.error")));
     return false;
   }
 }
@@ -11356,8 +11365,13 @@ async function loadSettings() {
       openaiFastPolicyLoaded.value = true;
     }
 
-    // Load web search emulation config separately
-    await loadWebSearchConfig();
+    savedDraft = settingsDraft();
+    // A secondary read must not hold the main form hostage.
+    void loadWebSearchConfig();
+    void adminAPI.proxies.list().then(
+      ({ items }) => { webSearchProxies.value = items || []; },
+      () => { webSearchProxies.value = []; },
+    );
   } catch (error: unknown) {
     loadFailed.value = true;
     appStore.showError(
@@ -11454,9 +11468,125 @@ const siteBillingModeHint = computed(() =>
   t(`admin.settings.features.siteBillingMode.hints.${SITE_BILLING_MODE_I18N_KEYS[siteBillingMode.value]}`),
 );
 
+const entryKeys = ['shop_entry_enabled', 'payment_entry_enabled'] as const;
+function settingsDraft() {
+  const { shop_entry_enabled, payment_entry_enabled, ...other } = form;
+  return {
+    entries: { shop_entry_enabled, payment_entry_enabled },
+    // Include editors outside `form` whose values feed the existing PUT.
+    other: JSON.stringify([
+      other, authSourceDefaults, openaiFastPolicyForm.rules,
+      claudeOAuthSystemPromptBlocks.value, codexBlacklistRows.value, codexFingerprintRows.value,
+      codexWhitelistRows.value, registrationEmailSuffixWhitelistTags.value, registrationEmailSuffixWhitelistDraft.value,
+      forwardedClientIpHeaderDraft.value, tablePageSizeOptionsInput.value,
+    ]),
+  };
+}
+let savedDraft: ReturnType<typeof settingsDraft> | null = null;
+const checkingEntries = ref(false);
+const unconfirmedEntries = ref<PurchaseEntryChanges | null>(null);
+const entriesText = (key: string) => t(`admin.settings.features.purchaseEntries.${key}`);
+function unconfirmedWrite(error: unknown) {
+  const status = (error as { status?: number } | null)?.status;
+  return status === 0 || status === 408 || (status !== undefined && status >= 500);
+}
+function matchesEntries(receipt: PurchaseEntryChanges | null, changes: PurchaseEntryChanges) {
+  return receipt && entryKeys.every(k => changes[k] === undefined || receipt[k] === changes[k]);
+}
+function acceptEntries(entries: PurchaseEntryChanges) {
+  if (savedDraft) Object.assign(savedDraft.entries, entries);
+  appStore.applyPurchaseEntries(entries);
+}
+async function verifyEntries() {
+  const target = unconfirmedEntries.value;
+  if (!target || checkingEntries.value) return;
+  checkingEntries.value = true;
+  try {
+    const current = await adminAPI.settings.getPurchaseEntries();
+    if (!current || entryKeys.some(k => typeof current[k] !== 'boolean')) {
+      throw new Error('Incomplete settings');
+    }
+    // Verify only submitted fields; a simultaneous edit of the other field is not ours.
+    const observed: PurchaseEntryChanges = {};
+    for (const k of entryKeys) if (target[k] !== undefined) observed[k] = current[k];
+    acceptEntries(observed);
+    unconfirmedEntries.value = null;
+    if (matchesEntries(current, target)) {
+      appStore.showSuccess(entriesText('verified'));
+    } else {
+      const values = entryKeys.filter(k => target[k] !== undefined).map(k => {
+        const label = entriesText(k === 'shop_entry_enabled' ? 'shop' : 'recharge');
+        return `${label}: ${t(current[k] ? 'common.enabled' : 'common.disabled')}`;
+      });
+      appStore.showInfo(t('admin.settings.features.purchaseEntries.mismatch', { values: values.join(' · ') }));
+    }
+  } catch {
+    appStore.showInfo(entriesText('unconfirmed'));
+  } finally {
+    checkingEntries.value = false;
+  }
+}
+
 async function saveSettings() {
+  if (saving.value || checkingEntries.value || !savedDraft || loadFailed.value) return;
+  if (unconfirmedEntries.value) {
+    await verifyEntries();
+    return;
+  }
   saving.value = true;
   try {
+    // Keyboard submission need not blur the active chip editor first.
+    if (registrationEmailSuffixWhitelistDraft.value) {
+      const suffix = normalizeRegistrationEmailSuffixDomain(registrationEmailSuffixWhitelistDraft.value);
+      if (!isRegistrationEmailSuffixDomainValid(suffix)) {
+        appStore.showError(t('admin.settings.invalidEmailSuffix'));
+        return;
+      }
+      commitRegistrationEmailSuffixWhitelistDraft();
+    }
+    if (forwardedClientIpHeaderDraft.value) {
+      const result = addForwardedClientIpHeader(forwardedClientIpHeaderDraft.value);
+      if (result === 'invalid' || result === 'full') {
+        showForwardedClientIpHeaderError(result);
+        return;
+      }
+      forwardedClientIpHeaderDraft.value = '';
+    }
+    const draft = settingsDraft();
+    const entryChanges: PurchaseEntryChanges = {};
+    for (const k of entryKeys) {
+      if (draft.entries[k] !== savedDraft.entries[k]) entryChanges[k] = draft.entries[k];
+    }
+    const entriesDirty = Object.keys(entryChanges).length > 0;
+    const web = JSON.stringify(webSearchConfig);
+    const webDirty = savedWebSearch !== web;
+    if (webDirty && webSearchStatus.value !== "ready") {
+      appStore.showError(t("admin.settings.searchNotLoaded"));
+      return;
+    }
+    if (draft.other === savedDraft.other && !webDirty && entriesDirty) {
+      let receipt: PurchaseEntryChanges | null = null;
+      try {
+        receipt = await settingsStepUp.run(() => adminAPI.settings.updatePurchaseEntries(entryChanges));
+      } catch (error) {
+        if (!unconfirmedWrite(error)) throw error;
+      }
+      if (matchesEntries(receipt, entryChanges)) {
+        acceptEntries(entryChanges);
+        appStore.showSuccess(entriesText('saved'));
+      } else {
+        saving.value = false;
+        unconfirmedEntries.value = entryChanges;
+        appStore.showInfo(entriesText('checking'));
+        await verifyEntries();
+      }
+      return;
+    }
+    if (draft.other === savedDraft.other && !entriesDirty) {
+      if (!webDirty) appStore.showInfo(t('admin.settings.noChanges'));
+      else if (await saveWebSearchConfig(web)) appStore.showSuccess(t('admin.settings.settingsSaved'));
+      return;
+    }
     let normalizedRechargeOptions: Array<Record<string, unknown>>;
     try {
       const parsed = JSON.parse(form.payment_recharge_options_json || "[]");
@@ -12018,120 +12148,118 @@ async function saveSettings() {
       );
     }
 
+    const submitted = settingsDraft();
     const updated = await settingsStepUp.run(() =>
       adminAPI.settings.updateSettings(payload),
     );
-    loadedRechargeOptionsJSON = form.payment_recharge_options_json;
-    loadedRecommendedRechargeAmount = Number(form.payment_recommended_recharge_amount) || 0;
-    for (const [key, value] of Object.entries(updated)) {
-      if (key === "openai_fast_policy_settings") continue;
-      if (value !== null && value !== undefined) {
-        (form as Record<string, unknown>)[key] = value;
-      }
+    unconfirmedEntries.value = null;
+    const now = settingsDraft();
+    if (now.other === submitted.other && matchesEntries(now.entries, submitted.entries)) {
+      applyUpdatedSettings(updated);
+      savedDraft = settingsDraft();
+    } else {
+      savedDraft = submitted;
     }
-    syncUnifiedPaymentSettings(updated);
-    if (updated.openai_oauth_scheduling_rate_multiplier === null) {
-      form.openai_oauth_scheduling_rate_multiplier = null;
-    }
-    Object.assign(authSourceDefaults, buildAuthSourceDefaultsState(updated));
-    form.default_platform_quotas = normalizePlatformQuotasMap(updated.default_platform_quotas);
-    form.account_scheduling_thresholds = normalizeAccountSchedulingThresholdsMap(
-      updated.account_scheduling_thresholds,
-    );
-    registrationEmailSuffixWhitelistTags.value =
-      normalizeRegistrationEmailSuffixDomains(
-        updated.registration_email_suffix_whitelist,
-      );
-    form.forwarded_client_ip_headers = normalizeForwardedClientIpHeaders(
-      updated.forwarded_client_ip_headers,
-    );
-    forwardedClientIpHeaderDraft.value = "";
-    tablePageSizeOptionsInput.value = formatTablePageSizeOptions(
-      Array.isArray(updated.table_page_size_options)
-        ? updated.table_page_size_options
-        : [10, 20, 50, 100],
-    );
-    registrationEmailSuffixWhitelistDraft.value = "";
-    form.smtp_password = "";
-    smtpPasswordManuallyEdited.value = false;
-    form.turnstile_secret_key = "";
-    form.aliyun_captcha_access_key_secret = "";
-    form.linuxdo_connect_client_secret = "";
-    form.dingtalk_connect_client_secret = "";
-    form.github_oauth_client_secret = "";
-    form.google_oauth_client_secret = "";
-    form.wechat_connect_app_secret = "";
-    form.wechat_connect_open_app_secret = "";
-    form.wechat_connect_mp_app_secret = "";
-    form.wechat_connect_mobile_app_secret = "";
-    const updatedWechatCapabilities = resolveWeChatConnectModeCapabilities(
-      updated.wechat_connect_open_enabled,
-      updated.wechat_connect_mp_enabled,
-      updated.wechat_connect_mobile_enabled,
-      updated.wechat_connect_mode,
-    );
-    form.wechat_connect_open_enabled = updatedWechatCapabilities.openEnabled;
-    form.wechat_connect_mp_enabled = updatedWechatCapabilities.mpEnabled;
-    form.wechat_connect_mobile_enabled =
-      updatedWechatCapabilities.mobileEnabled;
-    form.wechat_connect_mode = deriveWeChatConnectStoredMode(
-      updatedWechatCapabilities.openEnabled,
-      updatedWechatCapabilities.mpEnabled,
-      updatedWechatCapabilities.mobileEnabled,
-      updated.wechat_connect_mode,
-    );
-    form.wechat_connect_scopes = defaultWeChatConnectScopesForMode(
-      form.wechat_connect_mode,
-    );
-    form.oidc_connect_client_secret = "";
-    // Refresh OpenAI fast/flex policy from server response
-    if (
-      updated.openai_fast_policy_settings &&
-      Array.isArray(updated.openai_fast_policy_settings.rules)
-    ) {
-      openaiFastPolicyForm.rules =
-        updated.openai_fast_policy_settings.rules.map((rule) => ({
-          ...rule,
-          user_ids: rule.user_ids ? [...rule.user_ids] : [],
-          model_whitelist: rule.model_whitelist
-            ? [...rule.model_whitelist]
-            : [],
-        }));
-      openaiFastPolicyLoaded.value = true;
-    }
-    // Save web search emulation config separately (errors handled internally)
-    const wsOk = await saveWebSearchConfig();
-    // Refresh cached settings so sidebar/header update immediately
-    await appStore.fetchPublicSettings(true);
-    await adminSettingsStore.fetch(true);
-    if (wsOk) {
-      appStore.showSuccess(t("admin.settings.settingsSaved"));
-    }
+    const acknowledged: PurchaseEntryChanges = {};
+    for (const k of entryKeys) if (typeof updated[k] === 'boolean') acknowledged[k] = updated[k];
+    acceptEntries(acknowledged);
+    // These reads are cache maintenance, never a second vote on a committed write.
+    void Promise.allSettled([appStore.fetchPublicSettings(true), adminSettingsStore.fetch(true)]);
+    if (!webDirty || (await saveWebSearchConfig(web))) appStore.showSuccess(t('admin.settings.settingsSaved'));
+    else appStore.showInfo(t('admin.settings.onlyMainSaved'));
   } catch (error: unknown) {
-    // 用户取消 step-up 验证：静默返回，不弹错误
-    if (isStepUpCancelled(error)) {
-      return;
-    }
+    if (isStepUpCancelled(error)) return;
     if (isStepUpBlocked(error)) {
-      appStore.showError(
-        stepUpBlockReason(error) === "STEP_UP_ADMIN_API_KEY_FORBIDDEN"
-          ? t("stepUp.adminApiKeyForbidden")
-          : t("stepUp.notEnabled"),
-      );
-      return;
-    }
-    // 开启 step-up 开关但本人未启用 2FA：给出可操作的专用提示
-    if (
-      (error as { reason?: string })?.reason === "STEP_UP_ENABLE_REQUIRES_TOTP"
-    ) {
-      appStore.showError(t("admin.settings.security.stepUpEnableRequiresTotp"));
-      return;
-    }
-    appStore.showError(
-      extractApiErrorMessage(error, t("admin.settings.failedToSave")),
-    );
+      appStore.showError(stepUpBlockReason(error) === 'STEP_UP_ADMIN_API_KEY_FORBIDDEN' ? t('stepUp.adminApiKeyForbidden') : t('stepUp.notEnabled'));
+    } else if ((error as {reason?: string})?.reason === 'STEP_UP_ENABLE_REQUIRES_TOTP') {
+      appStore.showError(t('admin.settings.security.stepUpEnableRequiresTotp'));
+    } else if ((error as {metadata?: {system_settings_written?: string}})?.metadata?.system_settings_written === 'true') {
+      appStore.showError(t('admin.settings.partialSave', {reason: extractApiErrorMessage(error, t('admin.settings.failedToSave'))}));
+    } else if (unconfirmedWrite(error)) appStore.showInfo(t('admin.settings.saveUnconfirmed'));
+    else appStore.showError(extractApiErrorMessage(error, t('admin.settings.failedToSave')));
   } finally {
     saving.value = false;
+  }
+}
+
+function applyUpdatedSettings(updated: SystemSettings) {
+  loadedRechargeOptionsJSON = form.payment_recharge_options_json;
+  loadedRecommendedRechargeAmount = Number(form.payment_recommended_recharge_amount) || 0;
+  for (const [key, value] of Object.entries(updated)) {
+    if (key === "openai_fast_policy_settings") continue;
+    if (value !== null && value !== undefined) {
+      (form as Record<string, unknown>)[key] = value;
+    }
+  }
+  syncUnifiedPaymentSettings(updated);
+  if (updated.openai_oauth_scheduling_rate_multiplier === null) {
+    form.openai_oauth_scheduling_rate_multiplier = null;
+  }
+  Object.assign(authSourceDefaults, buildAuthSourceDefaultsState(updated));
+  form.default_platform_quotas = normalizePlatformQuotasMap(updated.default_platform_quotas);
+  form.account_scheduling_thresholds = normalizeAccountSchedulingThresholdsMap(
+    updated.account_scheduling_thresholds,
+  );
+  registrationEmailSuffixWhitelistTags.value =
+    normalizeRegistrationEmailSuffixDomains(
+      updated.registration_email_suffix_whitelist,
+    );
+  form.forwarded_client_ip_headers = normalizeForwardedClientIpHeaders(
+    updated.forwarded_client_ip_headers,
+  );
+  forwardedClientIpHeaderDraft.value = "";
+  tablePageSizeOptionsInput.value = formatTablePageSizeOptions(
+    Array.isArray(updated.table_page_size_options)
+      ? updated.table_page_size_options
+      : [10, 20, 50, 100],
+  );
+  registrationEmailSuffixWhitelistDraft.value = "";
+  form.smtp_password = "";
+  smtpPasswordManuallyEdited.value = false;
+  form.turnstile_secret_key = "";
+  form.aliyun_captcha_access_key_secret = "";
+  form.linuxdo_connect_client_secret = "";
+  form.dingtalk_connect_client_secret = "";
+  form.github_oauth_client_secret = "";
+  form.google_oauth_client_secret = "";
+  form.wechat_connect_app_secret = "";
+  form.wechat_connect_open_app_secret = "";
+  form.wechat_connect_mp_app_secret = "";
+  form.wechat_connect_mobile_app_secret = "";
+  const updatedWechatCapabilities = resolveWeChatConnectModeCapabilities(
+    updated.wechat_connect_open_enabled,
+    updated.wechat_connect_mp_enabled,
+    updated.wechat_connect_mobile_enabled,
+    updated.wechat_connect_mode,
+  );
+  form.wechat_connect_open_enabled = updatedWechatCapabilities.openEnabled;
+  form.wechat_connect_mp_enabled = updatedWechatCapabilities.mpEnabled;
+  form.wechat_connect_mobile_enabled =
+    updatedWechatCapabilities.mobileEnabled;
+  form.wechat_connect_mode = deriveWeChatConnectStoredMode(
+    updatedWechatCapabilities.openEnabled,
+    updatedWechatCapabilities.mpEnabled,
+    updatedWechatCapabilities.mobileEnabled,
+    updated.wechat_connect_mode,
+  );
+  form.wechat_connect_scopes = defaultWeChatConnectScopesForMode(
+    form.wechat_connect_mode,
+  );
+  form.oidc_connect_client_secret = "";
+  // Refresh OpenAI fast/flex policy from server response
+  if (
+    updated.openai_fast_policy_settings &&
+    Array.isArray(updated.openai_fast_policy_settings.rules)
+  ) {
+    openaiFastPolicyForm.rules =
+      updated.openai_fast_policy_settings.rules.map((rule) => ({
+        ...rule,
+        user_ids: rule.user_ids ? [...rule.user_ids] : [],
+        model_whitelist: rule.model_whitelist
+          ? [...rule.model_whitelist]
+          : [],
+      }));
+    openaiFastPolicyLoaded.value = true;
   }
 }
 

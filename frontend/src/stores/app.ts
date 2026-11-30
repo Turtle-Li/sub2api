@@ -400,6 +400,7 @@ export const useAppStore = defineStore('app', () => {
 
     const request = apiRequest
       .then((data) => {
+        if (publicSettingsRequest !== request) return cachedPublicSettings.value
         applySettings(data)
         return data
       })
@@ -424,6 +425,17 @@ export const useAppStore = defineStore('app', () => {
   function clearPublicSettingsCache(): void {
     publicSettingsLoaded.value = false
     cachedPublicSettings.value = null
+  }
+
+  // Fence older reads before publishing the authoritative receipt. A later fetch can
+  // still observe another administrator's newer change; this is not a sticky override.
+  function applyPurchaseEntries(entries: Partial<Pick<PublicSettings, 'shop_entry_enabled' | 'payment_entry_enabled'>>) {
+    publicSettingsRequest = null
+    publicSettingsLoading.value = false
+    if (window.__APP_CONFIG__) Object.assign(window.__APP_CONFIG__, entries)
+    const current = cachedPublicSettings.value ?? window.__APP_CONFIG__
+    if (current) applySettings({ ...current, ...entries })
+    else void fetchPublicSettings(true)
   }
 
   /**
@@ -495,6 +507,7 @@ export const useAppStore = defineStore('app', () => {
 
     // Public settings actions
     fetchPublicSettings,
+    applyPurchaseEntries,
     clearPublicSettingsCache,
     initFromInjectedConfig
   }
