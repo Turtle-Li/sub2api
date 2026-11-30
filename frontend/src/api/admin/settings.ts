@@ -1124,6 +1124,23 @@ export async function updatePurchaseEntries(changes: PurchaseEntryChanges): Prom
   return data;
 }
 
+export const GENERAL_SETTINGS_KEYS = [
+  'site_name', 'site_subtitle', 'site_logo', 'api_base_url', 'ccswitch_codex_model', 'contact_info', 'doc_url', 'home_content',
+  'compact_home_enabled', 'backend_mode_enabled', 'hide_ccs_import_button', 'table_default_page_size', 'table_page_size_options',
+  'custom_menu_items', 'custom_endpoints',
+] as const satisfies readonly (keyof SystemSettings)[];
+export type GeneralSettings = Required<Pick<SystemSettings, typeof GENERAL_SETTINGS_KEYS[number]>>;
+
+export async function getGeneralSettings(): Promise<GeneralSettings> {
+  const { data } = await apiClient.get<GeneralSettings>('/admin/settings/general');
+  return data;
+}
+
+export async function updateGeneralSettings(changes: Partial<GeneralSettings>): Promise<Partial<GeneralSettings>> {
+  const { data } = await apiClient.patch<Partial<GeneralSettings>>('/admin/settings/general', changes, { skipAuthReplay: true });
+  return data;
+}
+
 export async function getSettings(options?: { summary?: boolean }): Promise<SystemSettings> {
   const { data } = await apiClient.get<SystemSettings>("/admin/settings", {
     params: options?.summary ? { summary: '1' } : undefined,
@@ -1825,6 +1842,8 @@ export const settingsAPI = {
   getPurchaseEntries,
   updatePurchaseEntries,
   getSettings,
+  getGeneralSettings,
+  updateGeneralSettings,
   updateSettings,
   testSmtpConnection,
   sendTestEmail,

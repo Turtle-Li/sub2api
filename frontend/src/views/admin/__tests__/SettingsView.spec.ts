@@ -10,6 +10,7 @@ import SettingsView from "../SettingsView.vue";
 
 const {
   getSettings,
+  getGeneralSettings, updateGeneralSettings,
   updateSettings,
   updatePurchaseEntries, getPurchaseEntries, applyPurchaseEntries, showInfo,
   getWebSearchEmulationConfig,
@@ -39,6 +40,7 @@ const {
   showSuccess,
 } = vi.hoisted(() => ({
   getSettings: vi.fn(),
+  getGeneralSettings: vi.fn(), updateGeneralSettings: vi.fn(),
   updateSettings: vi.fn(),
   updatePurchaseEntries: vi.fn(), getPurchaseEntries: vi.fn(), applyPurchaseEntries: vi.fn(), showInfo: vi.fn(),
   getWebSearchEmulationConfig: vi.fn(),
@@ -87,6 +89,7 @@ vi.mock("@/api", () => ({
   adminAPI: {
     settings: {
       getSettings,
+      getGeneralSettings, updateGeneralSettings,
       updateSettings,
       updatePurchaseEntries, getPurchaseEntries,
       getWebSearchEmulationConfig,
@@ -395,6 +398,7 @@ const baseSettingsResponse = {
   site_logo: "",
   site_subtitle: "",
   api_base_url: "",
+  ccswitch_codex_model: "project-model",
   contact_info: "",
   doc_url: "",
   home_content: "",
@@ -556,6 +560,11 @@ const baseSettingsResponse = {
     antigravity: { daily: null, weekly: null, monthly: null },
   },
 };
+
+beforeEach(() => {
+  getGeneralSettings.mockReset().mockImplementation(async () => ({ ...baseSettingsResponse }));
+  updateGeneralSettings.mockReset().mockImplementation(async changes => changes);
+});
 
 function mountView() {
   return mount(SettingsView, {
@@ -752,6 +761,137 @@ describe("admin SettingsView payment visible method controls", () => {
     adminSettingsFetch.mockResolvedValue(undefined);
   });
 
+  it("opens General with one bounded read, without mounting or fetching any hidden panel", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    expect(wrapper.get('[data-testid="compact-home-toggle"]').exists()).toBe(true);
+    expect(getGeneralSettings).toHaveBeenCalledTimes(1);
+    for (const read of [getSettings, getGroups, getAdminApiKey, getPanelRateLimitSettings, getUpstreamBillingProbeSettings, getOverloadCooldownSettings, getProviders, getWebSearchEmulationConfig, listProxies]) {
+      expect(read).not.toHaveBeenCalled();
+    }
+    expect(wrapper.findComponent({ name: 'BackupSettings' }).exists()).toBe(false);
+    expect(wrapper.findComponent({ name: 'PaymentProviderDialog' }).exists()).toBe(false);
+    expect(wrapper.find('[data-testid="shop-entry-toggle"]').exists()).toBe(false);
+    await openPaymentTab(wrapper);
+    await wrapper.get('#settings-tab-general').trigger('click');
+    await openPaymentTab(wrapper);
+    expect(getProviders).toHaveBeenCalledTimes(1);
+    expect(getSettings).toHaveBeenCalledTimes(1);
+    expect(getWebSearchEmulationConfig).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it('does not expose a writable default form after a failed or incomplete General read; retries only General', async () => {
+    getGeneralSettings.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ site_name: 'partial' });
+    const wrapper = mountView();
+    await flushPromises();
+    const retry = '[data-testid="settings-read-retry"]';
+    for (let i = 0; i < 2; i++) {
+      expect(wrapper.find('button[type="submit"]').exists()).toBe(false);
+      await wrapper.get('form').trigger('submit.prevent');
+      expect(updateGeneralSettings).not.toHaveBeenCalled();
+      expect(updateSettings).not.toHaveBeenCalled();
+      await wrapper.get(retry).trigger('click');
+      await flushPromises();
+    }
+    expect(getGeneralSettings).toHaveBeenCalledTimes(3);
+    expect(getSettings).not.toHaveBeenCalled();
+    await editSiteName(wrapper);
+    await wrapper.get('form').trigger('submit.prevent');
+    await flushPromises();
+    expect(updateGeneralSettings).toHaveBeenCalledWith({ site_name: 'Updated Site' });
+    wrapper.unmount();
+  });
+
+  it('lets the selected editor load independently of a stalled General read and ignores its late result', async () => {
+    let complete!: (value: typeof baseSettingsResponse) => void;
+    getGeneralSettings.mockReturnValueOnce(new Promise(resolve => { complete = resolve; }));
+    const wrapper = mountView();
+    await openPaymentTab(wrapper);
+    expect(getSettings).toHaveBeenCalledTimes(1);
+    expect(getProviders).toHaveBeenCalledTimes(1);
+    await wrapper.get('#settings-tab-general').trigger('click');
+    await editSiteName(wrapper);
+    complete({ ...baseSettingsResponse, site_name: 'obsolete' });
+    await flushPromises();
+    expect(wrapper.get<HTMLInputElement>('input[placeholder="admin.settings.site.siteNamePlaceholder"]').element.value).toBe('Updated Site');
+    wrapper.unmount();
+  });
+
+  it('deduplicates the full read and preserves edits made in General while it is pending', async () => {
+    let complete!: (value: typeof baseSettingsResponse) => void;
+    getSettings.mockReturnValueOnce(new Promise(resolve => { complete = resolve; }));
+    const wrapper = mountView();
+    await flushPromises();
+    await wrapper.get('#settings-tab-gateway').trigger('click');
+    await wrapper.get('#settings-tab-payment').trigger('click');
+    await wrapper.get('#settings-tab-general').trigger('click');
+    await editSiteName(wrapper);
+    const tableOptions = wrapper.get<HTMLInputElement>('input[placeholder="admin.settings.site.tablePageSizeOptionsPlaceholder"]');
+    await tableOptions.setValue('5, 25');
+    complete({ ...baseSettingsResponse, site_name: 'older' });
+    await flushPromises();
+    expect(tableOptions.element.value).toBe('5, 25');
+    expect(getProviders).not.toHaveBeenCalled();
+    expect(getWebSearchEmulationConfig).not.toHaveBeenCalled();
+    await openFeaturesTab(wrapper);
+    await wrapper.get('[data-testid="shop-entry-toggle"]').setValue(false);
+    await wrapper.get('form').trigger('submit.prevent');
+    await flushPromises();
+    expect(getSettings).toHaveBeenCalledTimes(1);
+    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({ site_name: 'Updated Site', table_page_size_options: [5, 25], shop_entry_enabled: false }));
+    wrapper.unmount();
+  });
+
+  it('keeps General editable when the advanced snapshot is unavailable or is only a summary', async () => {
+    getSettings.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ custom_menu_items: [] });
+    const wrapper = mountView();
+    await flushPromises();
+    await editSiteName(wrapper);
+    await openPaymentTab(wrapper);
+    await wrapper.get('[data-testid="settings-read-retry"]').trigger('click');
+    await flushPromises();
+    expect(getProviders).not.toHaveBeenCalled();
+    await wrapper.get('form').trigger('submit.prevent');
+    expect(updateSettings).not.toHaveBeenCalled();
+    await wrapper.get('#settings-tab-general').trigger('click');
+    await wrapper.get('form').trigger('submit.prevent');
+    await flushPromises();
+    expect(updateGeneralSettings).toHaveBeenCalledWith({ site_name: 'Updated Site' });
+    wrapper.unmount();
+  });
+
+  it('does not start panel requests for an editor that was closed during its first read', async () => {
+    let complete!: (value: typeof baseSettingsResponse) => void;
+    getSettings.mockReturnValueOnce(new Promise(resolve => { complete = resolve; }));
+    const wrapper = mountView();
+    await flushPromises();
+    await wrapper.get('#settings-tab-payment').trigger('click');
+    wrapper.unmount();
+    complete({ ...baseSettingsResponse });
+    await flushPromises();
+    expect(getProviders).not.toHaveBeenCalled();
+  });
+
+  it('keeps a newer General edit made before the narrow save receipt returns', async () => {
+    let complete!: (value: { site_name: string }) => void;
+    updateGeneralSettings.mockReturnValueOnce(new Promise(resolve => { complete = resolve; }));
+    const wrapper = mountView();
+    await flushPromises();
+    await editSiteName(wrapper);
+    await wrapper.get('form').trigger('submit.prevent');
+    const input = wrapper.get<HTMLInputElement>('input[placeholder="admin.settings.site.siteNamePlaceholder"]');
+    await input.setValue('My next edit');
+    complete({ site_name: 'Updated Site' });
+    await flushPromises();
+    expect(input.element.value).toBe('My next edit');
+    await wrapper.get('form').trigger('submit.prevent');
+    await flushPromises();
+    expect(updateGeneralSettings).toHaveBeenLastCalledWith({ site_name: 'My next edit' });
+    expect(updateSettings).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
   it("does not expose TT Switch settings in the service admin", async () => {
     const wrapper = mountView();
 
@@ -766,7 +906,7 @@ describe("admin SettingsView payment visible method controls", () => {
       { id: "docs", label: "Docs", url: "https://example.com/docs", icon_svg: "", visibility: "user", sort_order: 0 },
       { id: "help", label: "Help", url: "https://example.com/help", icon_svg: "", visibility: "user", sort_order: 1, hide_open_button: true },
     ];
-    getSettings.mockResolvedValue({ ...baseSettingsResponse, custom_menu_items: menuItems });
+    getGeneralSettings.mockResolvedValue({ ...baseSettingsResponse, custom_menu_items: menuItems });
     const wrapper = mountView();
     await flushPromises();
 
@@ -777,12 +917,13 @@ describe("admin SettingsView payment visible method controls", () => {
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
 
-    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({
+    expect(updateGeneralSettings).toHaveBeenCalledWith({
       custom_menu_items: [
         { ...menuItems[0], hide_open_button: true },
         { ...menuItems[1], hide_open_button: false },
       ],
-    }));
+    });
+    expect(updateSettings).not.toHaveBeenCalled();
     wrapper.unmount();
   });
 
@@ -797,9 +938,8 @@ describe("admin SettingsView payment visible method controls", () => {
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
 
-    expect(updateSettings).toHaveBeenCalledWith(
-      expect.objectContaining({ compact_home_enabled: true }),
-    );
+    expect(updateGeneralSettings).toHaveBeenCalledWith({ compact_home_enabled: true });
+    expect(updateSettings).not.toHaveBeenCalled();
   });
 
   it("renders panel rate limit card and saves settings", async () => {
@@ -816,6 +956,7 @@ describe("admin SettingsView payment visible method controls", () => {
 
     const wrapper = mountView();
     await flushPromises();
+    await openSecurityTab(wrapper);
 
     expect(getPanelRateLimitSettings).toHaveBeenCalled();
     expect(wrapper.text()).toContain("admin.settings.panelRateLimit.title");
@@ -1064,6 +1205,7 @@ describe("admin SettingsView payment visible method controls", () => {
     updateSettings.mockRejectedValueOnce({ status: 400, reason: "INVALID_PAYMENT_CONFIG", metadata: { system_settings_written: "true" } });
     const wrapper = mountView();
     await flushPromises();
+    await openPaymentTab(wrapper);
     await editSiteName(wrapper);
     await wrapper.get("form").trigger("submit.prevent");
     await flushPromises();
@@ -1483,6 +1625,7 @@ describe("admin SettingsView payment visible method controls", () => {
     const wrapper = mountView();
 
     await flushPromises();
+    await openFeaturesTab(wrapper);
     await editSiteName(wrapper);
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
@@ -1504,6 +1647,7 @@ describe("admin SettingsView payment visible method controls", () => {
     const wrapper = mountView();
 
     await flushPromises();
+    await openGatewayTab(wrapper);
     await editSiteName(wrapper);
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
@@ -1525,6 +1669,7 @@ describe("admin SettingsView payment visible method controls", () => {
     const wrapper = mountView();
 
     await flushPromises();
+    await openGatewayTab(wrapper);
     await editSiteName(wrapper);
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
@@ -1548,6 +1693,7 @@ describe("admin SettingsView payment visible method controls", () => {
     const wrapper = mountView();
 
     await flushPromises();
+    await openGatewayTab(wrapper);
     await editSiteName(wrapper);
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
@@ -1583,6 +1729,7 @@ describe("admin SettingsView payment visible method controls", () => {
     const wrapper = mountView();
 
     await flushPromises();
+    await openGatewayTab(wrapper);
     await editSiteName(wrapper);
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
@@ -1665,6 +1812,7 @@ describe("admin SettingsView payment visible method controls", () => {
     const wrapper = mountView();
 
     await flushPromises();
+    await openGatewayTab(wrapper);
 
     expect(wrapper.text()).toContain("OpenAI 实验调度策略");
     expect(wrapper.text()).toContain(
@@ -1827,6 +1975,7 @@ describe("admin SettingsView payment visible method controls", () => {
     });
     const wrapper = mountView();
     await flushPromises();
+    await openGatewayTab(wrapper);
     const input = wrapper.get('[data-testid="openai-oauth-scheduling-rate-multiplier"]');
     expect(input.attributes("required")).toBeUndefined();
     await input.setValue("");
@@ -1857,6 +2006,7 @@ describe("admin SettingsView payment visible method controls", () => {
     });
     const wrapper = mountView();
     await flushPromises();
+    await openGatewayTab(wrapper);
     const input = wrapper.get<HTMLInputElement>('[data-testid="openai-oauth-scheduling-rate-multiplier"]');
     expect(input.element.value).toBe("");
     await editSiteName(wrapper);
@@ -1871,6 +2021,7 @@ describe("admin SettingsView payment visible method controls", () => {
     const wrapper = mountView();
 
     await flushPromises();
+    await openGatewayTab(wrapper);
     expect(
       wrapper.find('[data-testid="openai-oauth-scheduling-rate-multiplier"]').exists(),
     ).toBe(false);
@@ -1975,8 +2126,10 @@ describe("admin SettingsView payment visible method controls", () => {
         },
       },
       setup(props) {
-        receivedProviders = props.providers as Array<Record<string, unknown>>;
-        return () => h("div", { class: "provider-list-capture" });
+        return () => {
+          receivedProviders = props.providers as Array<Record<string, unknown>>;
+          return h("div", { class: "provider-list-capture" });
+        };
       },
     });
 

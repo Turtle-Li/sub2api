@@ -15,7 +15,17 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); localStorage.clear() })
 
 describe('admin settings fetch retry', () => {
-  it.each(['settings', 'payment'])('retries a failed initial %s request without forcing a refresh', async (source) => {
+  it.each([true, false])('uses the explicit summary payment flag (%s) without loading full payment configuration', async (enabled) => {
+    mocks.getSettings.mockResolvedValueOnce({ payment_enabled: enabled })
+    const store = useAdminSettingsStore()
+    await store.fetch()
+    expect(mocks.getSettings).toHaveBeenCalledWith({ summary: true })
+    expect(mocks.getConfig).not.toHaveBeenCalled()
+    expect(store.paymentEnabled).toBe(enabled)
+    expect(store.loaded).toBe(true)
+  })
+
+  it.each(['settings', 'payment'])('retries an older server’s failed initial %s request without forcing a refresh', async (source) => {
     const request = source === 'settings' ? mocks.getSettings : mocks.getConfig
     request.mockRejectedValueOnce(new Error('Temporarily unavailable'))
     const store = useAdminSettingsStore()
@@ -24,7 +34,7 @@ describe('admin settings fetch retry', () => {
     expect(store.loading).toBe(false)
     await store.fetch()
     expect(mocks.getSettings).toHaveBeenCalledTimes(2)
-    expect(mocks.getConfig).toHaveBeenCalledTimes(2)
+    expect(mocks.getConfig).toHaveBeenCalledTimes(source === 'settings' ? 1 : 2)
     expect(store.loaded).toBe(true)
     expect(store.paymentEnabled).toBe(true)
     expect(store.customMenuItems).toEqual([{ id: 'custom', title: 'Custom' }])

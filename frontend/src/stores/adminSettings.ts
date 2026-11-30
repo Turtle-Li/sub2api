@@ -57,10 +57,11 @@ export const useAdminSettingsStore = defineStore('adminSettings', () => {
 
     loading.value = true
     try {
-      const [settings, paymentConfigResp] = await Promise.all([
-        adminAPI.settings.getSettings({ summary: true }),
-        adminAPI.payment.getConfig()
-      ])
+      const settings = await adminAPI.settings.getSettings({ summary: true })
+      // The sidebar needs a flag, not provider details. Older servers may omit it.
+      const payment = typeof settings.payment_enabled === 'boolean'
+        ? settings.payment_enabled
+        : (await adminAPI.payment.getConfig()).data?.enabled ?? false
       opsMonitoringEnabled.value = settings.ops_monitoring_enabled ?? true
       writeCachedBool('ops_monitoring_enabled_cached', opsMonitoringEnabled.value)
 
@@ -72,7 +73,7 @@ export const useAdminSettingsStore = defineStore('adminSettings', () => {
 
       customMenuItems.value = Array.isArray(settings.custom_menu_items) ? settings.custom_menu_items : []
 
-      paymentEnabled.value = paymentConfigResp.data?.enabled ?? false
+      paymentEnabled.value = payment
       writeCachedBool('payment_enabled_cached', paymentEnabled.value)
 
       loaded.value = true

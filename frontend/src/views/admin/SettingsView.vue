@@ -1,15 +1,8 @@
 <template>
   <AppLayout>
     <div class="mx-auto max-w-6xl space-y-6">
-      <!-- Loading State -->
-      <div v-if="loading" class="flex items-center justify-center py-12">
-        <div
-          class="h-8 w-8 animate-spin rounded-full border-b-2 border-primary-600"
-        ></div>
-      </div>
-
       <!-- Settings Form -->
-      <form v-else @submit.prevent="saveSettings" class="space-y-6" novalidate>
+      <form @submit.prevent="saveSettings" class="space-y-6" novalidate>
         <!-- Tab Navigation -->
         <div class="settings-tabs-shell">
           <nav
@@ -24,6 +17,7 @@
                 :id="`settings-tab-${tab.key}`"
                 type="button"
                 role="tab"
+                :disabled="saving || checkingEntries"
                 :aria-selected="activeTab === tab.key"
                 :tabindex="activeTab === tab.key ? 0 : -1"
                 :class="[
@@ -44,8 +38,16 @@
           </nav>
         </div>
 
+        <div v-if="!mountedTabs.has(activeTab)" class="flex items-center justify-center gap-3 py-12" role="status">
+          <template v-if="loadFailed">
+            {{ t('admin.settings.failedToLoad') }}
+            <button type="button" class="btn btn-secondary" data-testid="settings-read-retry" @click="activateSettingsTab(activeTab)">{{ t('common.retry') }}</button>
+          </template>
+          <template v-else><span class="h-6 w-6 animate-spin rounded-full border-b-2 border-primary-600" />{{ t('common.loading') }}</template>
+        </div>
+
         <!-- Tab: Security — Admin API Key -->
-        <div v-show="activeTab === 'security'" class="space-y-6">
+        <div v-if="mountedTabs.has('security')" v-show="activeTab === 'security'" class="space-y-6">
           <AdminAccessKeysSettings />
           <!-- 已有全权密钥只提供轮换和删除入口。 -->
           <details v-if="adminApiKeyExists" class="card">
@@ -162,7 +164,7 @@
         <!-- /Tab: Security — Admin API Key -->
 
         <!-- Tab: Gateway -->
-        <div v-show="activeTab === 'gateway'" class="space-y-6">
+        <div v-if="mountedTabs.has('gateway')" v-show="activeTab === 'gateway'" class="space-y-6">
           <PaidFallbackSettingsCard />
           <PaidFallbackOpsCard />
           <CPRQuotaSettingsCard />
@@ -1387,7 +1389,7 @@
         <!-- /Tab: Gateway -->
 
         <!-- Tab: Security — Registration, Turnstile, LinuxDo -->
-        <div v-show="activeTab === 'security'" class="space-y-6">
+        <div v-if="mountedTabs.has('security')" v-show="activeTab === 'security'" class="space-y-6">
           <!-- Registration Settings -->
           <div class="card">
             <div
@@ -3791,7 +3793,7 @@
         <!-- /Tab: Security — Registration, Turnstile, LinuxDo, OIDC -->
 
         <!-- Tab: Users -->
-        <div v-show="activeTab === 'users'" class="space-y-6">
+        <div v-if="mountedTabs.has('users')" v-show="activeTab === 'users'" class="space-y-6">
           <!-- Default Settings -->
           <div class="card">
             <div
@@ -4407,7 +4409,7 @@
         <!-- /Tab: Users -->
 
         <!-- Tab: Gateway — Claude Code, Scheduling -->
-        <div v-show="activeTab === 'gateway'" class="space-y-6">
+        <div v-if="mountedTabs.has('gateway')" v-show="activeTab === 'gateway'" class="space-y-6">
           <!-- Claude Code Settings -->
           <div class="card">
             <div
@@ -6360,7 +6362,7 @@
         <!-- /Tab: Gateway — Claude Code, Scheduling -->
 
         <!-- Tab: General -->
-        <div v-show="activeTab === 'general'" class="space-y-6">
+        <div v-if="mountedTabs.has('general')" v-show="activeTab === 'general'" class="space-y-6">
           <!-- Site Settings -->
           <div class="card">
             <div
@@ -6958,7 +6960,7 @@
 	        <!-- /Tab: General -->
 
 	        <!-- Tab: Login Agreement -->
-	        <div v-show="activeTab === 'agreement'" class="space-y-6">
+	        <div v-if="mountedTabs.has('agreement')" v-show="activeTab === 'agreement'" class="space-y-6">
 	          <div class="card">
 	            <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
 	              <div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
@@ -7160,7 +7162,7 @@
         <!-- /Tab: Login Agreement -->
 
 	        <!-- Tab: Features (功能开关) -->
-        <div v-show="activeTab === 'features'" class="space-y-6">
+        <div v-if="mountedTabs.has('features')" v-show="activeTab === 'features'" class="space-y-6">
 
         <div class="card" data-testid="purchase-entry-settings">
           <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
@@ -7941,7 +7943,7 @@
 
         <!-- Tab: Email -->
         <!-- Tab: Payment -->
-        <div v-show="activeTab === 'payment'" class="space-y-6">
+        <div v-if="mountedTabs.has('payment')" v-show="activeTab === 'payment'" class="space-y-6">
           <PricingCurrencySettingsCard />
 
           <!-- Payment System Settings -->
@@ -8558,7 +8560,7 @@
           />
         </div>
 
-        <div v-show="activeTab === 'email'" class="space-y-6">
+        <div v-if="mountedTabs.has('email')" v-show="activeTab === 'email'" class="space-y-6">
           <!-- Email disabled hint - show when email_verify_enabled is off -->
           <div v-if="!form.email_verify_enabled" class="card">
             <div class="p-6">
@@ -8980,19 +8982,19 @@
         <!-- /Tab: Email -->
 
         <!-- Tab: Storage & Backup -->
-        <div v-show="activeTab === 'backup'">
+        <div v-if="mountedTabs.has('backup')" v-show="activeTab === 'backup'">
           <BackupSettings />
         </div>
 
         <!-- Save dock — sticky so long tabs never require scrolling to the end -->
-        <div v-show="activeTab !== 'backup'" class="settings-save-dock">
+        <div v-if="activeTab !== 'backup' && mountedTabs.has(activeTab)" class="settings-save-dock">
           <button v-if="unconfirmedEntries" type="button" :disabled="saving || checkingEntries" class="btn btn-secondary" @click="verifyEntries">
             {{ t('admin.settings.features.purchaseEntries.recheck') }}
           </button>
           <button
             v-else
             type="submit"
-            :disabled="saving || checkingEntries || loadFailed"
+            :disabled="saving || checkingEntries || loadFailed || editorPending"
             class="btn btn-primary"
           >
             <svg
@@ -9026,6 +9028,7 @@
 
       <!-- Provider dialogs placed outside the settings form to prevent form submission bubbling -->
       <PaymentProviderDialog
+        v-if="mountedTabs.has('payment')"
         ref="providerDialogRef"
         :show="showProviderDialog"
         :saving="providerSaving"
@@ -9063,12 +9066,13 @@
 
 <script setup lang="ts">
 import { OPENAI_CC_SWITCH_CODEX_MODEL } from "@/utils/ccswitchImport";
-import { ref, reactive, computed, onMounted, watch } from "vue";
+import { ref, reactive, computed, defineAsyncComponent, onBeforeUnmount, onMounted, watch } from "vue";
 import { listPlatformIds } from "@/constants/platformCatalog";
 import { useI18n } from "vue-i18n";
 import { adminAPI } from "@/api";
 import {
   appendAuthSourceDefaultsToUpdateRequest,
+  GENERAL_SETTINGS_KEYS,
   buildAuthSourceDefaultsState,
   normalizeAccountSchedulingThresholdsMap,
   normalizePlatformQuotasMap,
@@ -9086,6 +9090,7 @@ import type {
   AuthSourceDefaultsState,
   AuthSourceType,
   SystemSettings,
+  GeneralSettings,
   UpdateSettingsRequest,
   DefaultSubscriptionSetting,
   DefaultPlatformQuotasMap,
@@ -9125,8 +9130,6 @@ import UnifiedPaymentBinding from "@/components/payment/UnifiedPaymentBinding.vu
 import ProxySelector from "@/components/common/ProxySelector.vue";
 import ImageUpload from "@/components/common/ImageUpload.vue";
 import PaymentBannerEditor from "@/components/payment/PaymentBannerEditor.vue";
-import BackupSettings from "@/views/admin/BackupView.vue";
-import EmailTemplateEditor from "@/views/admin/settings/EmailTemplateEditor.vue";
 import RechargeBonusTierEditor from "@/components/admin/settings/RechargeBonusTierEditor.vue";
 import {
   normalizeRechargeBonusMode,
@@ -9137,11 +9140,6 @@ import {
 } from "@/utils/rechargeBonus";
 import RegistrationEmailBlacklistEditor from "@/components/admin/settings/RegistrationEmailBlacklistEditor.vue";
 import OpenAIFastPolicyUserSelector from "@/views/admin/settings/OpenAIFastPolicyUserSelector.vue";
-import PricingCurrencySettingsCard from "@/views/admin/settings/PricingCurrencySettingsCard.vue";
-import PaidFallbackSettingsCard from "@/views/admin/settings/PaidFallbackSettingsCard.vue";
-import CPRQuotaSettingsCard from "@/views/admin/settings/CPRQuotaSettingsCard.vue";
-import OpenAIModelBillingSettingsCard from "@/views/admin/settings/OpenAIModelBillingSettingsCard.vue";
-import PaidFallbackOpsCard from "@/views/admin/settings/PaidFallbackOpsCard.vue";
 import { useClipboard } from "@/composables/useClipboard";
 import {
   useStepUp,
@@ -9149,7 +9147,6 @@ import {
   isStepUpBlocked,
   stepUpBlockReason,
 } from "@/composables/useStepUp";
-import AdminAccessKeysSettings from "@/components/admin/settings/AdminAccessKeysSettings.vue";
 import TotpStepUpDialog from "@/components/auth/TotpStepUpDialog.vue";
 import { affiliatesAPI, type AffiliateAdminEntry, type SimpleUser as AffiliateSimpleUser } from "@/api/admin/affiliates";
 import { extractApiErrorMessage, extractI18nErrorMessage } from "@/utils/apiError";
@@ -9169,6 +9166,16 @@ import {
   defaultFingerprintSignalRows,
   type FingerprintSignalRow,
 } from "./codexFingerprintSignals";
+
+// Dedicated panels are not even downloaded for visits limited to General.
+const BackupSettings = defineAsyncComponent(() => import("@/views/admin/BackupView.vue"));
+const EmailTemplateEditor = defineAsyncComponent(() => import("@/views/admin/settings/EmailTemplateEditor.vue"));
+const AdminAccessKeysSettings = defineAsyncComponent(() => import("@/components/admin/settings/AdminAccessKeysSettings.vue"));
+const PricingCurrencySettingsCard = defineAsyncComponent(() => import("@/views/admin/settings/PricingCurrencySettingsCard.vue"));
+const PaidFallbackSettingsCard = defineAsyncComponent(() => import("@/views/admin/settings/PaidFallbackSettingsCard.vue"));
+const PaidFallbackOpsCard = defineAsyncComponent(() => import("@/views/admin/settings/PaidFallbackOpsCard.vue"));
+const CPRQuotaSettingsCard = defineAsyncComponent(() => import("@/views/admin/settings/CPRQuotaSettingsCard.vue"));
+const OpenAIModelBillingSettingsCard = defineAsyncComponent(() => import("@/views/admin/settings/OpenAIModelBillingSettingsCard.vue"));
 
 const { t, locale } = useI18n();
 const appStore = useAppStore();
@@ -9204,6 +9211,7 @@ type SettingsTab =
   | "email"
   | "backup";
 const activeTab = ref<SettingsTab>("general");
+const mountedTabs = reactive(new Set<SettingsTab>());
 const settingsTabs = [
   { key: "general" as SettingsTab, icon: "home" as const },
   { key: "agreement" as SettingsTab, icon: "document" as const },
@@ -9226,7 +9234,9 @@ const settingsTabKeyboardActions = {
 } as const;
 
 function selectSettingsTab(tab: SettingsTab): void {
+  if (saving.value || checkingEntries.value) return;
   activeTab.value = tab;
+  void activateSettingsTab(tab);
 }
 
 function focusSettingsTab(tab: SettingsTab): void {
@@ -9268,8 +9278,10 @@ function handleSettingsTabKeydown(event: KeyboardEvent, tab: SettingsTab): void 
 
 const { copyToClipboard } = useClipboard();
 
-const loading = ref(true);
-const loadFailed = ref(false);
+const generalFailed = ref(false);
+const editorFailed = ref(false);
+const editorPending = ref(false);
+const loadFailed = computed(() => activeTab.value === 'general' ? generalFailed.value : editorFailed.value);
 const saving = ref(false);
 const testingSmtp = ref(false);
 const sendingTestEmail = ref(false);
@@ -11172,11 +11184,56 @@ const claudeSyncedVersionLabel = computed(() => {
   });
 });
 
-async function loadSettings() {
-  loading.value = true;
-  loadFailed.value = false;
+let generalBase: GeneralSettings | undefined;
+let generalRequest: Promise<boolean> | undefined;
+let editorRequest: Promise<boolean> | undefined;
+let editorClosed = false;
+
+function generalSnapshot(): GeneralSettings {
+  // Copy nested item lists: edits in the form must not change the acknowledged baseline.
+  return JSON.parse(JSON.stringify(Object.fromEntries(GENERAL_SETTINGS_KEYS.map(k => [k, form[k]]))));
+}
+
+function generalDiff(current: GeneralSettings, before: GeneralSettings): Partial<GeneralSettings> {
+  const changed = GENERAL_SETTINGS_KEYS.filter(key => JSON.stringify(current[key]) !== JSON.stringify(before[key]));
+  return Object.fromEntries(changed.map(key => [key, current[key]]));
+}
+
+async function loadGeneralSettings(): Promise<boolean> {
+  generalFailed.value = false;
+  try {
+    const values = await adminAPI.settings.getGeneralSettings();
+    if (editorClosed) return false;
+    // A full snapshot can win the race after a tab switch. Its form may already be edited.
+    if (savedDraft) return true;
+    if (!values || GENERAL_SETTINGS_KEYS.some(k => values[k] == null)) throw new Error(t('admin.settings.failedToLoad'));
+    Object.assign(form, Object.fromEntries(GENERAL_SETTINGS_KEYS.map(k => [k, values[k]])));
+    tablePageSizeOptionsInput.value = formatTablePageSizeOptions(form.table_page_size_options);
+    generalBase = generalSnapshot();
+    return true;
+  } catch (error) {
+    if (editorClosed) return false;
+    if (savedDraft) return true;
+    generalFailed.value = true;
+    if (activeTab.value === 'general') appStore.showError(extractApiErrorMessage(error, t('admin.settings.failedToLoad')));
+    return false;
+  }
+}
+
+async function loadSettings(): Promise<boolean> {
+  editorPending.value = true;
+  editorFailed.value = false;
   try {
     const settings = await adminAPI.settings.getSettings();
+    if (editorClosed) return false;
+    // Neither the sidebar summary nor General is an authoritative full-editor snapshot.
+    if (typeof settings?.registration_enabled !== 'boolean' || typeof settings.default_concurrency !== 'number' || typeof settings.smtp_host !== 'string') {
+      throw new Error(t('admin.settings.failedToLoad'));
+    }
+    // Snapshot at response time, not request start: the operator can keep editing General.
+    const pendingGeneral = generalBase ? generalDiff(generalSnapshot(), generalBase) : {};
+    const pendingTableText = generalBase && tablePageSizeOptionsInput.value !== formatTablePageSizeOptions(generalBase.table_page_size_options)
+      ? tablePageSizeOptionsInput.value : undefined;
     settings.payment_load_balance_strategy =
       settings.payment_load_balance_strategy || "round-robin";
     // Only assign non-null values from backend (null means unconfigured, keep defaults)
@@ -11366,19 +11423,21 @@ async function loadSettings() {
     }
 
     savedDraft = settingsDraft();
-    // A secondary read must not hold the main form hostage.
-    void loadWebSearchConfig();
-    void adminAPI.proxies.list().then(
-      ({ items }) => { webSearchProxies.value = items || []; },
-      () => { webSearchProxies.value = []; },
-    );
+    generalBase = generalSnapshot();
+    Object.assign(form, pendingGeneral);
+    if (pendingTableText !== undefined) tablePageSizeOptionsInput.value = pendingTableText;
+    generalFailed.value = false;
+    mountedTabs.add('general');
+    return true;
   } catch (error: unknown) {
-    loadFailed.value = true;
-    appStore.showError(
-      extractApiErrorMessage(error, t("admin.settings.failedToLoad")),
-    );
+    if (editorClosed) return false;
+    editorFailed.value = true;
+    if (activeTab.value !== 'general' && activeTab.value !== 'backup') {
+      appStore.showError(extractApiErrorMessage(error, t("admin.settings.failedToLoad")));
+    }
+    return false;
   } finally {
-    loading.value = false;
+    editorPending.value = false;
   }
 }
 
@@ -11527,14 +11586,84 @@ async function verifyEntries() {
   }
 }
 
+function normalizeGeneralTableDraft(): boolean {
+  const normalizedTableDefaultPageSize = Math.floor(
+    Number(form.table_default_page_size),
+  );
+  if (
+    !Number.isInteger(normalizedTableDefaultPageSize) ||
+    normalizedTableDefaultPageSize < tablePageSizeMin ||
+    normalizedTableDefaultPageSize > tablePageSizeMax
+  ) {
+    appStore.showError(
+      t("admin.settings.site.tableDefaultPageSizeRangeError", {
+        min: tablePageSizeMin,
+        max: tablePageSizeMax,
+      }),
+    );
+    return false;
+  }
+
+  const normalizedTablePageSizeOptions = parseTablePageSizeOptionsInput(
+    tablePageSizeOptionsInput.value,
+  );
+  if (!normalizedTablePageSizeOptions) {
+    appStore.showError(
+      t("admin.settings.site.tablePageSizeOptionsFormatError", {
+        min: tablePageSizeMin,
+        max: tablePageSizeMax,
+      }),
+    );
+    return false;
+  }
+
+  form.table_default_page_size = normalizedTableDefaultPageSize;
+  form.table_page_size_options = normalizedTablePageSizeOptions;
+  return true;
+}
+
+async function saveGeneralDraft(baseline: GeneralSettings) {
+  if (!normalizeGeneralTableDraft()) return;
+  const submitted = generalSnapshot();
+  const tableText = tablePageSizeOptionsInput.value;
+  const changes = generalDiff(submitted, baseline);
+  const keys = GENERAL_SETTINGS_KEYS.filter(key => key in changes);
+  if (!keys.length) {
+    appStore.showInfo(t('admin.settings.noChanges'));
+    return;
+  }
+  const receipt = await settingsStepUp.run(() => adminAPI.settings.updateGeneralSettings(changes));
+  if (!receipt || keys.some(key => receipt[key] == null)) {
+    appStore.showInfo(t('admin.settings.saveUnconfirmed'));
+    return;
+  }
+  for (const key of keys) {
+    // The returned menu IDs and other normalized values belong to this write, not a later edit.
+    if (JSON.stringify(form[key]) === JSON.stringify(submitted[key])) {
+      Object.assign(form, { [key]: receipt[key] });
+    }
+    Object.assign(baseline, { [key]: JSON.parse(JSON.stringify(receipt[key])) });
+  }
+  if (receipt.table_page_size_options && tablePageSizeOptionsInput.value === tableText) {
+    tablePageSizeOptionsInput.value = formatTablePageSizeOptions(receipt.table_page_size_options);
+  }
+  void Promise.allSettled([appStore.fetchPublicSettings(true), adminSettingsStore.fetch(true)]);
+  appStore.showSuccess(t('admin.settings.settingsSaved'));
+}
+
 async function saveSettings() {
-  if (saving.value || checkingEntries.value || !savedDraft || loadFailed.value) return;
+  if (saving.value || checkingEntries.value || editorPending.value || loadFailed.value || !mountedTabs.has(activeTab.value) || activeTab.value === 'backup') return;
   if (unconfirmedEntries.value) {
     await verifyEntries();
     return;
   }
   saving.value = true;
   try {
+    if (!savedDraft) {
+      // No legacy full PUT is permitted from a partial snapshot.
+      if (activeTab.value === 'general' && generalBase) await saveGeneralDraft(generalBase);
+      return;
+    }
     // Keyboard submission need not blur the active chip editor first.
     if (registrationEmailSuffixWhitelistDraft.value) {
       const suffix = normalizeRegistrationEmailSuffixDomain(registrationEmailSuffixWhitelistDraft.value);
@@ -11605,38 +11734,7 @@ async function saveSettings() {
       appStore.showError("充值档位必须是 JSON 数组。 Recharge presets must be a JSON array.");
       return;
     }
-    const normalizedTableDefaultPageSize = Math.floor(
-      Number(form.table_default_page_size),
-    );
-    if (
-      !Number.isInteger(normalizedTableDefaultPageSize) ||
-      normalizedTableDefaultPageSize < tablePageSizeMin ||
-      normalizedTableDefaultPageSize > tablePageSizeMax
-    ) {
-      appStore.showError(
-        t("admin.settings.site.tableDefaultPageSizeRangeError", {
-          min: tablePageSizeMin,
-          max: tablePageSizeMax,
-        }),
-      );
-      return;
-    }
-
-    const normalizedTablePageSizeOptions = parseTablePageSizeOptionsInput(
-      tablePageSizeOptionsInput.value,
-    );
-    if (!normalizedTablePageSizeOptions) {
-      appStore.showError(
-        t("admin.settings.site.tablePageSizeOptionsFormatError", {
-          min: tablePageSizeMin,
-          max: tablePageSizeMax,
-        }),
-      );
-      return;
-    }
-
-    form.table_default_page_size = normalizedTableDefaultPageSize;
-    form.table_page_size_options = normalizedTablePageSizeOptions;
+    if (!normalizeGeneralTableDraft()) return;
 
     const normalizedLoginAgreementDocuments =
       normalizeLoginAgreementDocumentsForSave();
@@ -13261,21 +13359,50 @@ async function handleDeleteProvider() {
   }
 }
 
-onMounted(() => {
-  loadSettings();
-  loadSubscriptionGroups();
-  loadAdminApiKey();
-  loadUpstreamBillingProbeSettings();
-  loadOllamaCloudUsageSettings();
-  loadOpenCodeGoUsageSettings();
-  loadOverloadCooldownSettings();
-  loadRateLimit429CooldownSettings();
-  loadPanelRateLimitSettings();
-  loadStreamTimeoutSettings();
-  loadRectifierSettings();
-  loadBetaPolicySettings();
-  loadProviders();
-});
+async function activateSettingsTab(tab: SettingsTab) {
+  if (mountedTabs.has(tab)) return;
+  if (tab === 'general' && !generalBase) {
+    generalRequest ??= loadGeneralSettings().finally(() => { generalRequest = undefined; });
+    if (!await generalRequest) return;
+  } else if (tab !== 'general' && tab !== 'backup' && !savedDraft) {
+    // Complex, cross-tab edits use one authoritative snapshot. Never synthesize it from panel defaults.
+    editorRequest ??= loadSettings().finally(() => { editorRequest = undefined; });
+    if (!await editorRequest) return;
+  }
+  // A slow response for a tab that was left must not launch its auxiliary requests.
+  if (editorClosed || activeTab.value !== tab || mountedTabs.has(tab)) return;
+  mountedTabs.add(tab);
+  switch (tab) {
+    case 'users':
+      void loadSubscriptionGroups();
+      break;
+    case 'security':
+      void loadAdminApiKey();
+      void loadPanelRateLimitSettings();
+      break;
+    case 'payment':
+      void loadProviders();
+      break;
+    case 'gateway':
+      void loadUpstreamBillingProbeSettings();
+      void loadOllamaCloudUsageSettings();
+      void loadOpenCodeGoUsageSettings();
+      void loadOverloadCooldownSettings();
+      void loadRateLimit429CooldownSettings();
+      void loadStreamTimeoutSettings();
+      void loadRectifierSettings();
+      void loadBetaPolicySettings();
+      void loadWebSearchConfig();
+      void adminAPI.proxies.list().then(
+        ({ items }) => { webSearchProxies.value = items || []; },
+        () => { webSearchProxies.value = []; },
+      );
+      break;
+  }
+}
+
+onMounted(() => { void activateSettingsTab('general'); });
+onBeforeUnmount(() => { editorClosed = true; });
 
 // =========================
 // Affiliate (邀请返利) 专属用户管理
@@ -13622,7 +13749,7 @@ async function submitAffiliateBatchModal() {
 // after the settings load — so this fires either when the saved value is
 // truthy on first paint, or when the admin manually toggles it on.
 watch(
-  () => form.affiliate_enabled,
+  () => mountedTabs.has('features') && form.affiliate_enabled,
   (enabled, prev) => {
     if (enabled && !prev) {
       loadAffiliateUsers();
