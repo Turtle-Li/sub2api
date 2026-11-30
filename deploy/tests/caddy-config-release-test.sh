@@ -439,6 +439,20 @@ case "${1:-}" in
           fi
           ;;
         '{{.State.Running}} {{.State.Health.Status}}') printf 'true healthy\n' ;;
+        '{{.Id}}')
+          case "$target" in
+            sub2api-caddy) printf '%064d\n' 1 ;;
+            sub2api-blue) printf '%064d\n' 2 ;;
+            sub2api-green) printf '%064d\n' 3 ;;
+            *) exit 3 ;;
+          esac
+          ;;
+        '{{.Id}} {{.State.Running}} {{.State.Health.Status}} {{index .Config.Labels "org.opencontainers.image.revision"}}')
+          id_byte=2
+          [ "$target" != sub2api-green ] || id_byte=3
+          if [ -e "$FAKE_ROUTER_STATE/replaced-source" ]; then id_byte=4; fi
+          printf '%064d true healthy %s\n' "$id_byte" "$FAKE_COMMIT"
+          ;;
         '{{.State.Pid}}') printf '4242\n' ;;
         '{{range .Config.Env}}{{println .}}{{end}}')
           case "$target" in
@@ -523,6 +537,10 @@ case "${1:-}" in
       sha256sum)
         [ "${2:-}" = /etc/caddy/Caddyfile ] || exit 9
         sha256sum "$FAKE_STARTUP_CADDY"
+        ;;
+      cat)
+        [ "${2:-}" = /etc/caddy/Caddyfile ] || exit 9
+        cat "$FAKE_STARTUP_CADDY"
         ;;
       sh)
         args="$*"
@@ -1087,6 +1105,26 @@ mkdir -p "$router_scripts" "$FAKE_ROUTER_STATE/background"
 cp "$RECEIVER" "$DEPLOY_DIR/sub2api-maintenance-lock.sh" "$DEPLOY_DIR/sub2api-release-router.py" "$router_scripts/"
 RECEIVER="${router_scripts}/sub2api-caddy-config-release.sh"
 export FAKE_ROUTER_CONTROLLER="${router_scripts}/sub2api-release-router.py"
+cat >"${router_scripts}/sub2api-origin-connection-probe.py" <<'PY'
+import os, pathlib, signal, sys
+state = pathlib.Path(os.environ["FAKE_ROUTER_STATE"])
+active = pathlib.Path(os.environ["FAKE_ACTIVE_JSON"]).read_bytes()
+if b"sub2api-release-proxy:8080" in active:
+    kill = state / "crash"
+    if kill.exists():
+        kill.unlink()
+        # receiver -> timeout -> this probe. Simulate loss of the receiver
+        # before its EXIT trap has a chance to restore the live settings.
+        status = pathlib.Path(f"/proc/{os.getppid()}/status").read_text().splitlines()
+        pid = int(next(s.split()[1] for s in status if s.startswith("PPid:")))
+        os.kill(pid, signal.SIGKILL)
+        raise SystemExit(1)
+    failure = state / "probe-failure"
+    if failure.exists():
+        print("origin_probe=" + failure.read_text().strip() + "_failed")
+        raise SystemExit(1)
+print("origin_probe=http_200,websocket_101")
+PY
 cat >"${router_scripts}/sub2api-release-router.sh" <<'EOF'
 sub2api_router() {
   case "$1" in
@@ -1099,7 +1137,9 @@ sub2api_router() {
     *) return 1 ;;
   esac
 }
-sub2api_router_memory_gate() { [ "$2" = before-start ] && [ ! -e "$FAKE_ROUTER_STATE/low-memory" ]; }
+sub2api_router_memory_gate() {
+  [ ! -e "$FAKE_ROUTER_STATE/low-memory" ] && [ ! -e "$FAKE_ROUTER_STATE/low-memory-$2" ]
+}
 EOF
 cat >>"$CONFIG_FILE" <<EOF
 SUB2API_DUAL_NODE_RUNTIME_ENABLED=true
@@ -1115,6 +1155,10 @@ before_sha="$(file_sha "$HOST_CADDY")"
 snapshot="${TEST_ROOT}/router-snapshot.Caddyfile"
 cp "$HOST_CADDY" "$snapshot"
 printf 'sub2api-green\n' >"$FAKE_ROUTER_STATE/slot"
+printf 'accepting\n' >"$FAKE_ROUTER_STATE/traffic-state"
+printf 'active\n' >"$FAKE_ROUTER_STATE/background/sub2api-green"
+printf 'active\n' >"$FAKE_ROUTER_STATE/background/sub2api-blue"
+chmod 644 "$FAKE_ROUTER_STATE/traffic-state" "$FAKE_ROUTER_STATE/background/"*
 touch "$FAKE_ROUTER_STATE/low-memory"
 if run_receiver "$snapshot" "" "${TEST_ROOT}/attach-low-memory.log" "$CONFIG_FILE" --attach-release-router; then
   fail 'attached the router without memory headroom'
@@ -1123,6 +1167,13 @@ assert_contains "${TEST_ROOT}/attach-low-memory.log" 'memory gate refused releas
 assert_equal "$(file_sha "$HOST_CADDY")" "$before_sha" 'refused attach preserved host bytes'
 assert_not_contains "$DOCKER_LOG" 'caddy reload'
 rm "$FAKE_ROUTER_STATE/low-memory"
+touch "$FAKE_ROUTER_STATE/low-memory-before-switch"
+if run_receiver "$snapshot" "" "${TEST_ROOT}/attach-low-memory-final.log" "$CONFIG_FILE" --attach-release-router; then
+  fail 'attached the router when headroom was lost during preparation'
+fi
+assert_contains "${TEST_ROOT}/attach-low-memory-final.log" 'memory gate refused attachment before Caddy mutation'
+assert_not_contains "$DOCKER_LOG" 'caddy reload'
+rm "$FAKE_ROUTER_STATE/low-memory-before-switch"
 
 touch "$FAIL_RELOAD"
 if run_receiver "$snapshot" "" "${TEST_ROOT}/attach-reload-failure.log" "$CONFIG_FILE" --attach-release-router; then
@@ -1133,6 +1184,54 @@ assert_equal "$(file_sha "$HOST_CADDY")" "$before_sha" 'failed attach restored d
 cmp -s "$HOST_CADDY" "$STARTUP_CADDY" || fail 'failed attach did not restore the startup file'
 run_receiver "$snapshot" "" "${TEST_ROOT}/attach-ack.log" "$CONFIG_FILE" --acknowledge-rollback \
   || { cat "${TEST_ROOT}/attach-ack.log"; fail 'could not acknowledge restored attachment'; }
+
+for failure in http websocket; do
+  printf '%s\n' "$failure" >"$FAKE_ROUTER_STATE/probe-failure"
+  if run_receiver "$snapshot" "" "${TEST_ROOT}/attach-${failure}-failure.log" "$CONFIG_FILE" --attach-release-router; then
+    fail "attachment succeeded despite repeated ${failure} failures"
+  fi
+  assert_contains "${TEST_ROOT}/attach-${failure}-failure.log" "origin_probe=${failure}_failed"
+  assert_contains "${TEST_ROOT}/attach-${failure}-failure.log" 'previous Caddy configuration was restored'
+  assert_equal "$(file_sha "$HOST_CADDY")" "$before_sha" "${failure}: restored direct host bytes"
+  cmp -s "$HOST_CADDY" "$STARTUP_CADDY" || fail "${failure}: did not restore startup bytes"
+  assert_not_contains "$ACTIVE_JSON" 'sub2api-release-proxy:8080'
+  rm "$FAKE_ROUTER_STATE/probe-failure"
+  run_receiver "$snapshot" "" "${TEST_ROOT}/attach-${failure}-ack.log" "$CONFIG_FILE" --acknowledge-rollback \
+    || fail "${failure}: verified rollback not acknowledged"
+done
+
+touch "$FAKE_ROUTER_STATE/crash"
+if run_receiver "$snapshot" "" "${TEST_ROOT}/attach-crash.log" "$CONFIG_FILE" --attach-release-router; then
+  fail 'SIGKILL scenario unexpectedly succeeded'
+fi
+assert_contains "$TRANSACTION_PATH" 'PHASE=reload-attempted'
+assert_contains "$ACTIVE_JSON" 'sub2api-release-proxy:8080'
+assert_not_contains "${TEST_ROOT}/attach-crash.log" 'previous Caddy configuration was restored'
+if INVOCATION_ID=00000000000000000000000000000002 run_receiver \
+    "$snapshot" "" "${TEST_ROOT}/attach-crash-mismatched.log" "$CONFIG_FILE" --recover-router-attachment; then
+  fail 'stop-post accepted a different systemd runtime cycle'
+fi
+assert_contains "${TEST_ROOT}/attach-crash-mismatched.log" 'will not touch a different Caddy transaction'
+touch "$FAKE_ROUTER_STATE/replaced-source"
+if run_receiver "$snapshot" "" "${TEST_ROOT}/attach-crash-source.log" "$CONFIG_FILE" --recover-router-attachment; then
+  fail 'stop-post accepted a different source container ID'
+fi
+rm "$FAKE_ROUTER_STATE/replaced-source"
+assert_contains "$ACTIVE_JSON" 'sub2api-release-proxy:8080'
+# Router still running but not ready; the interrupted path must not ask it
+# where to send traffic. Emulate a partially written startup bind as well.
+printf 'bad-router-direction\n' >"$FAKE_ROUTER_STATE/slot"
+head -c 17 "$HOST_CADDY" >"$STARTUP_CADDY"
+run_receiver "$snapshot" "" "${TEST_ROOT}/attach-stop-post.log" "$CONFIG_FILE" --recover-router-attachment \
+  || { cat "${TEST_ROOT}/attach-stop-post.log"; fail 'stop-post did not restore an interrupted attachment'; }
+assert_contains "${TEST_ROOT}/attach-stop-post.log" 'CADDY_ATTACHMENT_DIRECT_VERIFIED'
+assert_equal "$(file_sha "$HOST_CADDY")" "$before_sha" 'stop-post restored direct host bytes'
+cmp -s "$HOST_CADDY" "$STARTUP_CADDY" || fail 'stop-post did not restore startup bytes'
+assert_not_contains "$ACTIVE_JSON" 'sub2api-release-proxy:8080'
+run_receiver "$snapshot" "" "${TEST_ROOT}/attach-crash-ack.log" "$CONFIG_FILE" --acknowledge-rollback \
+  || { cat "${TEST_ROOT}/attach-crash-ack.log"; fail 'could not acknowledge stop-post rollback'; }
+printf 'sub2api-green\n' >"$FAKE_ROUTER_STATE/slot"
+
 run_receiver "$snapshot" "" "${TEST_ROOT}/attach.log" "$CONFIG_FILE" --attach-release-router \
   || { cat "${TEST_ROOT}/attach.log"; fail 'router attachment failed'; }
 assert_contains "$HOST_CADDY" 'reverse_proxy sub2api-release-proxy:8080'

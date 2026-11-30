@@ -54,14 +54,13 @@ Until attachment and smoke pass, the legacy direct path is not a slow-switch
 fallback for a routine release; keep it on hold unless an operator has
 separately approved the expected interruption.
 
-**Independent rollback gate:** If the deploying session itself uses this
-Sub2API ingress, a successful direct SSH check from that session proves only
-host access. Before attaching Caddy or changing live weights, have a second
-operator or an independently usable control path verify host access and
-privileged rollback without the model or affected ingress. Keep the reviewed
-recovery commands, serving SHA, backup identity and rollback triggers at that
-control point. If it is not ready, hold the change; do not depend on this
-agent reconnecting to recover it.
+**Independent rollback gate:** A successful SSH check from the deploying
+session does not establish recovery. For first attachment, the root systemd
+service below owns the complete receiver transaction and its original
+snapshot. It has no interactive input, agent or SSH dependency. Verify this
+control path and `ExecStopPost` in a disposable environment before use. A
+separate operator/control path must also be able to read the host journal and
+recover if the host-local path itself fails. If either is not ready, hold.
 
 1. Follow [the production runbook](README.md), the AWS host record and the
    shared maintenance lock. Confirm the exact healthy serving color/OCI SHA,
@@ -99,22 +98,53 @@ agent reconnecting to recover it.
    private IP, and check health from the Caddy namespace while Caddy is
    still direct. Sample the additional proxy memory. If any check fails,
    leave Caddy direct.
-4. Release the outer lock before invoking the receiver — it acquires the same
-   lock itself. With a copy of the **exact current** Caddyfile as stdin, call
-   its privileged `--attach-release-router` mode with the **running** app's
-   SHA and the copy's `sha256:` digest, not the new candidate's SHA. The
-   receiver changes only the app dial, retains unrelated sites/routes,
-   validates the 128 MiB ingress contract, and checks host/startup/Admin API
-   convergence and health. Test the public smoke below before any app release.
+4. Release the outer lock before submitting the receiver — it acquires the
+   same lock itself. Keep the **exact current** Caddyfile in a root-owned
+   `0700` directory as a `0600` regular file; its absolute path must contain
+   only simple path characters (no whitespace, `%`, `$` or shell syntax).
+   Pin the **running** app's SHA and the snapshot digest, not the new app
+   candidate's SHA. The receiver changes only the app dial and the intended
+   stream-close behavior. It retains other routes, verifies the 128 MiB
+   ingress contract and the host/startup/Admin API views, and rechecks RAM
+   immediately before mutating Caddy.
 
 ```bash
-# From the verified AWS operator session, with the canonical receiver installed.
-# $caddy_snapshot = exact protected copy of the live Caddyfile.
-# $active_sha = currently running app OCI revision, not a pending build.
-digest="sha256:$(sha256sum "$caddy_snapshot" | awk '{print $1}')"
-sudo /opt/sub2api/scripts/sub2api-caddy-config-release.sh \
-  --attach-release-router "$active_sha" "$digest" < "$caddy_snapshot"
+# From the documented root operator context. Never add --pty, --pipe,
+# --scope or --user. $caddy_snapshot and $active_sha were verified in step 4.
+receiver=/opt/sub2api/scripts/sub2api-caddy-config-release.sh
+digest="sha256:$(sha256sum -- "$caddy_snapshot" | awk '{print $1}')"
+unit="sub2api-edge-attach-$(tr -d '-' </proc/sys/kernel/random/uuid).service"
+systemd-run --unit="$unit" --property=Type=exec \
+  --property="StandardInput=file:$caddy_snapshot" \
+  --property="ExecStopPost=$receiver --recover-router-attachment $active_sha $digest" \
+  --property=RuntimeMaxSec=120s --property=TimeoutStopSec=45s \
+  --setenv="SUB2API_EDGE_ATTACHMENT_UNIT=$unit" \
+  "$receiver" --attach-release-router "$active_sha" "$digest"
+# Optional follow only; dropping this terminal does not stop the service.
+journalctl -u "$unit" --no-pager
 ```
+
+The origin guard requires HTTPS `/health` 200 with the expected JSON and an
+authenticated HTTP/1.1 `/v1/responses` upgrade (101 with a valid WebSocket
+accept header) on the pinned origin. It uses only the existing protected
+release-probe key. No model turn, customer stream or paid POST is replayed.
+The same probes must pass on the direct route before any write. The receiver
+then probes immediately after reload and every two seconds for at least 60
+seconds. An isolated failed sample is retried once after one second; two
+failures restore the exact original direct config without asking the failed
+router for health or direction. The same systemd invocation's `ExecStopPost`
+can recover an interrupted transaction by checking the locked journal,
+exact source/container, host inode and allowed config snapshots. It does not
+touch a transaction it does not own or clear the evidence of a rollback.
+
+Wait for `CADDY_CONFIG_RELEASED` from this invocation and verify the public
+API host, alias and www from outside the origin. A successful pinned-origin
+check is not proof of CDN/transport, upstream model response, or recovery
+from a dead AWS host. This automatic direct rollback covers only the first
+attachment window with the original app still serving exclusively; do not
+keep a stale watchdog that could later overwrite an app rollout or newer
+config. After an undo, confirm HTTP/WS and use the normal rollback
+acknowledgement procedure before attempting another change.
 
 To return Caddy to direct mode, use the same receiver with
 `--detach-release-router`, a fresh exact Caddyfile snapshot/digest and the
@@ -190,6 +220,14 @@ image source. Check `/var/log/sub2api-release/`, the router `status`/`intent`,
 node state and container versions before choosing a direction. Use no raw
 Runtime API `set map`, `docker rm`, `docker stop`, or Caddy reload to get past a
 gate. Do not lower memory thresholds merely to get a promotion through.
+
+The first-attachment watchdog is not an application rollback controller.
+Do not increase live app weights if automatic rollback is a requirement
+and you have not separately rehearsed the authorized `abort` path from an
+independent control point, including the in-flight and refund gates. A
+candidate failure currently pauses with its intent retained; it does not
+guarantee instant backshift. Do not apply a stale Caddy snapshot to bypass
+these protections.
 
 - `--recover-release-router finish` revalidates the retained target, reconciles
   a split disk/runtime write, and continues or finishes ownership/drain. If a

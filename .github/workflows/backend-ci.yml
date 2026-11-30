@@ -57,6 +57,7 @@ jobs:
           /bin/bash deploy/tests/real-request-probe-test.sh
           /bin/bash deploy/tests/blue-green-external-runtime-mock-test.sh
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v deploy.tests.test_memory_pressure
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v deploy.tests.test_origin_connection_probe
           /bin/bash -n deploy/sub2api-unified-payment-config.sh
           /bin/bash deploy/tests/unified-payment-config-test.sh
           /bin/bash -n deploy/sub2api-unified-payment-vault-container.sh

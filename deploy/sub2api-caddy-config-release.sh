@@ -14,6 +14,7 @@ Usage: sub2api-caddy-config-release.sh COMMIT CONFIG_DIGEST < Caddyfile
        sub2api-caddy-config-release.sh --acknowledge-rollback COMMIT CONFIG_DIGEST < Caddyfile
        sub2api-caddy-config-release.sh --attach-release-router COMMIT CONFIG_DIGEST < CURRENT_CADDYFILE
        sub2api-caddy-config-release.sh --detach-release-router COMMIT CONFIG_DIGEST < CURRENT_CADDYFILE
+       sub2api-caddy-config-release.sh --recover-router-attachment COMMIT CONFIG_DIGEST < ORIGINAL_CADDYFILE
 
 COMMIT         Full 40-character lowercase Git commit.
 CONFIG_DIGEST  sha256:<64 lowercase hexadecimal characters> for stdin.
@@ -32,7 +33,7 @@ die() {
 
 MODE=release
 case "${1:-}" in
-  --acknowledge-rollback|--attach-release-router|--detach-release-router)
+  --acknowledge-rollback|--attach-release-router|--detach-release-router|--recover-router-attachment)
     MODE="${1#--}"
     shift
     ;;
@@ -70,6 +71,14 @@ BEFORE_CONFIG_SHA=""
 BEFORE_INDEPENDENT_PROXY_SHA=""
 AFTER_CONFIG_SHA=""
 COMPLETION_RECORD_CREATED=false
+ATTACH_GUARD=false
+ATTACH_UNIT_ID="${INVOCATION_ID:-}"
+ATTACH_UNIT="${SUB2API_EDGE_ATTACHMENT_UNIT:-}"
+ATTACH_SOURCE_ID=""
+ATTACH_CADDY_ID=""
+case "$MODE" in
+  attach-release-router|recover-router-attachment) ATTACH_GUARD=true ;;
+esac
 
 file_metadata() {
   stat -c '%u:%g:%a' "$1" 2>/dev/null || stat -f '%u:%g:%Lp' "$1"
@@ -269,9 +278,19 @@ if [ "$TEST_MODE" = 1 ]; then
   test_path_is_bounded SUB2API_MAINTENANCE_LOCK_FILE "$MAINTENANCE_LOCK_FILE"
 fi
 
-for command_name in awk chmod cp curl date docker flock id mkdir mktemp mv nsenter python3 rm sha256sum sleep stat; do
+for command_name in awk chmod cp curl date docker flock id mkdir mktemp mv nsenter python3 rm sha256sum sleep stat timeout; do
   require_cmd "$command_name"
 done
+
+# The attach and stop-post paths must never wait indefinitely on the Docker
+# daemon. Normal Caddy releases keep their existing command behavior.
+docker() {
+  if [ "$ATTACH_GUARD" = true ]; then
+    timeout --kill-after=1s 4s docker "$@" 8>&-
+  else
+    command docker "$@"
+  fi
+}
 
 remount_caddy_startup_read_only() {
   local container_pid="${CADDY_RW_PID:-}"
@@ -286,6 +305,7 @@ remount_caddy_startup_read_only() {
 
 caddy_namespace_remount() {
   local container_pid="$1" access_mode="$2"
+  local -a run=()
 
   case "$CADDY_CONFIG_PATH" in
     /*) ;;
@@ -295,7 +315,10 @@ caddy_namespace_remount() {
     rw|ro) ;;
     *) return 1 ;;
   esac
-  nsenter -t "$container_pid" -m -- \
+  if [ "$ATTACH_GUARD" = true ]; then
+    run=(timeout --kill-after=1s 4s)
+  fi
+  "${run[@]}" nsenter -t "$container_pid" -m -- \
     /bin/mount -n -o "remount,${access_mode},bind" "$CADDY_CONFIG_PATH" "$CADDY_CONFIG_PATH"
 }
 
@@ -759,7 +782,9 @@ verify_converged_views() {
   [ "$host_config" = "$expected_config" ] \
     && [ "$startup_config" = "$expected_config" ] \
     && [ "$active_config" = "$expected_config" ] || return 1
-  wait_for_public_health
+  if [ "$ATTACH_GUARD" != true ]; then
+    wait_for_public_health
+  fi
 }
 
 wait_for_public_health() {
@@ -777,14 +802,69 @@ wait_for_public_health() {
   return 1
 }
 
-acknowledge_rolled_back_transaction() {
-  local fields key value recorded_before_sha="" recorded_after_sha="" recorded_slot=""
-  local recorded_backup="" recorded_candidate="" archive
+origin_connection_probe() {
+  local probe="${SCRIPT_DIR}/sub2api-origin-connection-probe.py"
+  [ -f "$probe" ] && [ ! -L "$probe" ] \
+    && { [ "$TEST_MODE" = 1 ] || [ "$(file_metadata "$probe")" = '0:0:750' ]; } \
+    || return 1
+  timeout --kill-after=1s 3s /usr/bin/python3 -I -B "$probe" \
+    "${SUB2API_RELEASE_REAL_REQUEST_PROBE_KEY_FILE:-}" 8>&-
+}
+
+origin_connection_confirm() {
+  if ! origin_connection_probe; then
+    sleep 1
+    origin_connection_probe || return 1
+  fi
+}
+
+watch_router_attachment() {
+  local round
+  # The receiver retains its original backup, journal and maintenance lock
+  # throughout the window. Failure goes straight to its own undo path, not
+  # through the now potentially broken router or a competing SSH command.
+  origin_connection_confirm || return 1
+  for ((round = 1; round <= 30; round++)); do
+    sleep 2
+    origin_connection_confirm || return 1
+  done
+}
+
+verify_attachment_supervisor() {
+  local stop_post self
+  [ "$PPID" -eq 1 ] && [[ "$ATTACH_UNIT_ID" =~ ^[0-9a-f]{32}$ ]] \
+    && [[ "$ATTACH_UNIT" =~ ^sub2api-edge-attach-[0-9a-f]{12,32}\.service$ ]] \
+    && [ "$(systemctl show --value --property=InvocationID "$ATTACH_UNIT")" = "$ATTACH_UNIT_ID" ] \
+    || return 1
+  [ "$MODE" = attach-release-router ] || return 0
+  [ "$(systemctl show --value --property=MainPID "$ATTACH_UNIT")" = "$$" ] || return 1
+  self="${SCRIPT_DIR}/sub2api-caddy-config-release.sh"
+  stop_post="$(systemctl show --value --property=ExecStopPost "$ATTACH_UNIT")" || return 1
+  [ "$stop_post" != "${stop_post#*"argv[]=${self} --recover-router-attachment ${COMMIT} ${REQUESTED_DIGEST} ; ignore_errors=no ;"}" ]
+}
+
+guarded_source_ok() {
+  local source="sub2api-${BEFORE_SLOT}" state_dir="${SUB2API_NODE_STATE_DIR:-/var/lib/sub2api/runtime}"
+  local traffic background state_file state
+  [[ "$BEFORE_SLOT" =~ ^(blue|green)$ ]] || return 1
+  traffic="${SUB2API_TRAFFIC_STATE_FILE_HOST:-${state_dir}/traffic-state}"
+  background="${SUB2API_BACKGROUND_STATE_DIR_HOST:-${state_dir}/background}/${source}"
+  for state_file in "$traffic" "$background"; do
+    [ -f "$state_file" ] && [ ! -L "$state_file" ] \
+      && { [ "$TEST_MODE" = 1 ] || [ "$(file_metadata "$state_file")" = '0:0:644' ]; } || return 1
+  done
+  [ "$(cat "$traffic")" = accepting ] && [ "$(cat "$background")" = active ] || return 1
+  state="$(docker inspect "$source" --format '{{.Id}} {{.State.Running}} {{.State.Health.Status}} {{index .Config.Labels "org.opencontainers.image.revision"}}')" || return 1
+  [ "$state" = "${ATTACH_SOURCE_ID} true healthy ${COMMIT}" ] \
+    && [ "$(docker inspect "$CADDY_CONTAINER" --format '{{.Id}}')" = "$ATTACH_CADDY_ID" ]
+}
+
+read_recorded_transaction() {
 
   validate_root_owned_readonly_file 'Caddy configuration transaction' "$TRANSACTION_PATH"
   [ "$(file_metadata "$TRANSACTION_PATH" | awk -F: '{print $3}')" = 600 ] \
     || die 'Caddy configuration transaction must be mode 0600'
-  fields="$(python3 - "$TRANSACTION_PATH" "$COMMIT" "$REQUESTED_DIGEST" "$CADDYFILE" "$BACKUP_DIR" <<'PY'
+  python3 - "$TRANSACTION_PATH" "$COMMIT" "$REQUESTED_DIGEST" "$CADDYFILE" "$BACKUP_DIR" <<'PY'
 import pathlib
 import re
 import sys
@@ -799,15 +879,27 @@ for line in payload.decode("utf-8").splitlines():
     if not separator or key in fields:
         raise SystemExit(1)
     fields[key] = value
-if set(fields) != {"VERSION", "CADDYFILE", "BACKUP_PATH", "CANDIDATE_PATH",
-                   "BEFORE_SHA", "AFTER_SHA", "COMMIT", "REQUESTED_DIGEST",
-                   "ACTIVE_SLOT", "PHASE"}:
+common = {"VERSION", "CADDYFILE", "BACKUP_PATH", "CANDIDATE_PATH",
+          "BEFORE_SHA", "AFTER_SHA", "COMMIT", "REQUESTED_DIGEST", "ACTIVE_SLOT", "PHASE"}
+guard = ("ATTACH_UNIT_ID", "ATTACH_SOURCE_ID", "ATTACH_CADDY_ID", "HOST_INODE",
+         "BEFORE_CONFIG_SHA", "AFTER_CONFIG_SHA")
+version = fields.get("VERSION")
+if version not in {"1", "2"} or set(fields) != (common | (set(guard) if version == "2" else set())):
     raise SystemExit(1)
-if (fields["VERSION"] != "1" or fields["COMMIT"] != commit
+if (fields["COMMIT"] != commit
         or fields["REQUESTED_DIGEST"] != digest or fields["CADDYFILE"] != caddyfile
         or fields["ACTIVE_SLOT"] not in {"blue", "green", "legacy", "router"}
         or fields["PHASE"] not in {"prepared", "reload-attempted"}):
     raise SystemExit(1)
+if version == "2":
+    if (fields["ACTIVE_SLOT"] not in {"blue", "green"}
+            or digest != "sha256:" + fields["BEFORE_SHA"]
+            or not re.fullmatch(r"[0-9a-f]{32}", fields["ATTACH_UNIT_ID"])
+            or not re.fullmatch(r"[0-9]+:[0-9]+", fields["HOST_INODE"])):
+        raise SystemExit(1)
+    for key in ("ATTACH_SOURCE_ID", "ATTACH_CADDY_ID", "BEFORE_CONFIG_SHA", "AFTER_CONFIG_SHA"):
+        if not re.fullmatch(r"[0-9a-f]{64}", fields[key]):
+            raise SystemExit(1)
 for key in ("BEFORE_SHA", "AFTER_SHA"):
     if not re.fullmatch(r"[0-9a-f]{64}", fields[key]):
         raise SystemExit(1)
@@ -816,10 +908,19 @@ for key, kind in (("BACKUP_PATH", "before"), ("CANDIDATE_PATH", "candidate")):
     pattern = r"Caddyfile\." + kind + r"-caddy-config-release-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}\.[A-Za-z0-9]+"
     if str(artifact.parent) != backup_dir or not re.fullmatch(pattern, artifact.name):
         raise SystemExit(1)
-for key in ("BEFORE_SHA", "AFTER_SHA", "ACTIVE_SLOT", "BACKUP_PATH", "CANDIDATE_PATH"):
+for key in ("BEFORE_SHA", "AFTER_SHA", "ACTIVE_SLOT", "BACKUP_PATH", "CANDIDATE_PATH", *guard):
+    if key not in fields:
+        continue
     print(key + "=" + fields[key])
 PY
-)" || die 'Caddy rollback transaction does not match the exact commit, digest and protected paths'
+}
+
+acknowledge_rolled_back_transaction() {
+  local fields key value recorded_before_sha="" recorded_after_sha="" recorded_slot=""
+  local recorded_backup="" recorded_candidate="" archive
+
+  fields="$(read_recorded_transaction)" \
+    || die 'Caddy rollback transaction does not match the exact commit, digest and protected paths'
   while IFS='=' read -r key value; do
     case "$key" in
       BEFORE_SHA) recorded_before_sha="$value" ;;
@@ -855,7 +956,14 @@ write_transaction() {
 
   temporary="$(mktemp "${TRANSACTION_PATH}.tmp.XXXXXX")" || return 1
   {
-    printf 'VERSION=1\n'
+    if [ "$MODE" = attach-release-router ]; then
+      printf 'VERSION=2\nATTACH_UNIT_ID=%s\nATTACH_SOURCE_ID=%s\nATTACH_CADDY_ID=%s\n' \
+        "$ATTACH_UNIT_ID" "$ATTACH_SOURCE_ID" "$ATTACH_CADDY_ID"
+      printf 'HOST_INODE=%s\nBEFORE_CONFIG_SHA=%s\nAFTER_CONFIG_SHA=%s\n' \
+        "$HOST_INODE" "$BEFORE_CONFIG_SHA" "$AFTER_CONFIG_SHA"
+    else
+      printf 'VERSION=1\n'
+    fi
     printf 'CADDYFILE=%s\n' "$CADDYFILE"
     printf 'BACKUP_PATH=%s\n' "$BACKUP_PATH"
     printf 'CANDIDATE_PATH=%s\n' "$CANDIDATE_PATH"
@@ -905,6 +1013,10 @@ rollback_previous_configuration() {
 
   [ -n "$BACKUP_PATH" ] && [ -f "$BACKUP_PATH" ] && [ -n "$BEFORE_SHA" ] \
     || return 1
+  if [ "$ATTACH_GUARD" = true ]; then
+    guarded_source_ok && [ "$(file_sha "$BACKUP_PATH")" = "$BEFORE_SHA" ] \
+      && [ "$(file_identity "$CADDYFILE")" = "$HOST_INODE" ] || return 1
+  fi
   if ! write_file_preserving_inode "$BACKUP_PATH" "$CADDYFILE"; then
     log 'ERROR: could not restore the host Caddyfile inode from its backup' >&2
     result=1
@@ -920,7 +1032,80 @@ rollback_previous_configuration() {
     || result=1
   verify_converged_views "$BEFORE_SHA" "$BEFORE_SLOT" "$BEFORE_CONFIG_SHA" false \
     || result=1
+  if [ "$ATTACH_GUARD" = true ]; then
+    origin_connection_confirm || result=1
+  fi
   [ "$result" -eq 0 ]
+}
+
+recover_guarded_attachment() {
+  local fields key value recorded_unit="" active_json active_facts active_sha
+
+  # ExecStopPost can run after normal success, before any writes, or after an
+  # unexpected receiver death. Only the journal from this invocation is ours.
+  if [ ! -e "$TRANSACTION_PATH" ] && [ ! -L "$TRANSACTION_PATH" ]; then
+    return 0
+  fi
+  fields="$(read_recorded_transaction)" || die 'stop-post found an unrecognized Caddy transaction'
+  while IFS='=' read -r key value; do
+    case "$key" in
+      BEFORE_SHA) BEFORE_SHA="$value" ;;
+      AFTER_SHA) AFTER_SHA="$value" ;;
+      ACTIVE_SLOT) BEFORE_SLOT="$value" ;;
+      BACKUP_PATH) BACKUP_PATH="$value" ;;
+      CANDIDATE_PATH) CANDIDATE_PATH="$value" ;;
+      ATTACH_UNIT_ID) recorded_unit="$value" ;;
+      ATTACH_SOURCE_ID) ATTACH_SOURCE_ID="$value" ;;
+      ATTACH_CADDY_ID) ATTACH_CADDY_ID="$value" ;;
+      HOST_INODE) HOST_INODE="$value" ;;
+      BEFORE_CONFIG_SHA) BEFORE_CONFIG_SHA="$value" ;;
+      AFTER_CONFIG_SHA) AFTER_CONFIG_SHA="$value" ;;
+    esac
+  done <<<"$fields"
+  [ -n "$recorded_unit" ] && [ "$recorded_unit" = "$ATTACH_UNIT_ID" ] \
+    || die 'stop-post will not touch a different Caddy transaction'
+  validate_root_owned_directory 'Caddy rollback backup directory' "$BACKUP_DIR"
+  validate_root_owned_readonly_file 'Caddy rollback backup' "$BACKUP_PATH"
+  validate_root_owned_readonly_file 'retained Caddy candidate' "$CANDIDATE_PATH"
+  [ "$(file_sha "$BACKUP_PATH")" = "$BEFORE_SHA" ] \
+    && [ "$(file_sha "$CANDIDATE_PATH")" = "$AFTER_SHA" ] \
+    && [ "$(file_identity "$CADDYFILE")" = "$HOST_INODE" ] \
+    && guarded_source_ok || die 'stop-post could not verify the original/candidate files and serving generation'
+
+  active_json="$(read_active_config)" && active_facts="$(caddy_json_proxy_facts "$active_json")" \
+    && active_sha="$(caddy_json_sha "$active_json" "active:${active_facts%% *}")" \
+    || die 'stop-post could not identify active Caddy configuration'
+  case "${active_facts%% *}:${active_sha}" in
+    "${BEFORE_SLOT}:${BEFORE_CONFIG_SHA}"|"router:${AFTER_CONFIG_SHA}") ;;
+    *) die 'stop-post refuses to overwrite an unrelated active Caddy configuration' ;;
+  esac
+
+  # A killed write may leave a prefix of either known artifact. Reject any
+  # other edit, even with a matching invocation ID and open transaction.
+  if ! docker exec "$CADDY_CONTAINER" cat "$CADDY_CONFIG_PATH" | python3 -c '
+import pathlib, sys
+original, candidate, host = (pathlib.Path(p).read_bytes() for p in sys.argv[1:])
+startup = sys.stdin.buffer.read(262145)
+for live in (host, startup):
+    if not (original.startswith(live) or candidate.startswith(live)):
+        raise SystemExit(1)
+' "$BACKUP_PATH" "$CANDIDATE_PATH" "$CADDYFILE"; then
+    die 'stop-post found host/startup Caddyfile bytes outside the transaction'
+  fi
+
+  if ! verify_converged_views "$BEFORE_SHA" "$BEFORE_SLOT" "$BEFORE_CONFIG_SHA" false; then
+    CONTAINER_ROLLBACK_PATH="/tmp/sub2api-caddy-config-rollback-${COMMIT}-${$}.Caddyfile"
+    rollback_previous_configuration || die 'stop-post could not verify rollback; retained the transaction'
+  elif ! origin_connection_confirm; then
+    die 'stop-post sees the original Caddy configuration but origin probes are failing'
+  fi
+  RECORD_PATH="${BACKUP_PATH}.release.env"
+  if [ -e "$RECORD_PATH" ] || [ -L "$RECORD_PATH" ]; then
+    validate_root_owned_readonly_file 'interrupted Caddy completion record' "$RECORD_PATH"
+    mv -- "$RECORD_PATH" "${RECORD_PATH}.interrupted" \
+      || die 'stop-post could not preserve interrupted completion evidence'
+  fi
+  log 'CADDY_ATTACHMENT_DIRECT_VERIFIED; journal and backup retained for acknowledgement'
 }
 
 cleanup() {
@@ -963,6 +1148,11 @@ cleanup() {
   exit "$exit_status"
 }
 trap cleanup EXIT
+if [ "$MODE" = attach-release-router ]; then
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+fi
 
 read_input() {
   local input_dir
@@ -1019,6 +1209,15 @@ require_no_pending_transactions() {
   done
 }
 
+if [ "$ATTACH_GUARD" = true ]; then
+  if [ "$TEST_MODE" != 1 ]; then
+    verify_attachment_supervisor \
+      || die 'guarded Caddy attachment must run detached as a root systemd service (see the cutover runbook)'
+  else
+    ATTACH_UNIT_ID="${ATTACH_UNIT_ID:-00000000000000000000000000000001}"
+  fi
+fi
+
 read_input
 ACTUAL_SHA="$(file_sha "$INPUT_PATH")" || die 'could not calculate Caddyfile digest'
 [ "$REQUESTED_DIGEST" = "sha256:${ACTUAL_SHA}" ] \
@@ -1029,8 +1228,12 @@ validate_root_owned_readonly_file 'host Caddyfile' "$CADDYFILE"
 if ! sub2api_maintenance_lock_open "$MAINTENANCE_LOCK_FILE"; then
   die "unsafe maintenance lock: ${SUB2API_MAINTENANCE_LOCK_ERROR}"
 fi
-flock -w 120 -x 8 || die 'timed out waiting for the maintenance lock'
-if [ "$MODE" = acknowledge-rollback ]; then
+if [ "$ATTACH_GUARD" = true ]; then
+  flock -w 2 -x 8 || die 'guarded attachment could not acquire the maintenance lock'
+else
+  flock -w 120 -x 8 || die 'timed out waiting for the maintenance lock'
+fi
+if [ "$MODE" = acknowledge-rollback ] || [ "$MODE" = recover-router-attachment ]; then
   require_no_pending_transactions "$TRANSACTION_PATH"
 else
   require_no_pending_transactions
@@ -1039,6 +1242,12 @@ docker inspect "$CADDY_CONTAINER" >/dev/null 2>&1 \
   || die "Caddy container is missing: ${CADDY_CONTAINER}"
 [ "$(docker inspect "$CADDY_CONTAINER" --format '{{.State.Running}}')" = true ] \
   || die "Caddy container is not running: ${CADDY_CONTAINER}"
+if [ "$MODE" = recover-router-attachment ]; then
+  [ ! -e "$LOCAL_RELEASE_STATE_PATH" ] && [ ! -L "$LOCAL_RELEASE_STATE_PATH" ] \
+    || die 'stop-post will not change Caddy during a local application release'
+  recover_guarded_attachment
+  exit 0
+fi
 
 HOST_INODE="$(file_identity "$CADDYFILE")" || die 'could not record host Caddyfile inode'
 BEFORE_SHA="$(file_sha "$CADDYFILE")" || die 'could not calculate current host Caddyfile digest'
@@ -1104,6 +1313,13 @@ if [ "$MODE" = acknowledge-rollback ]; then
   acknowledge_rolled_back_transaction
   exit 0
 fi
+if [ "$MODE" = attach-release-router ]; then
+  ATTACH_SOURCE_ID="$(docker inspect "$ROUTED_CONTAINER" --format '{{.Id}}')" \
+    && ATTACH_CADDY_ID="$(docker inspect "$CADDY_CONTAINER" --format '{{.Id}}')" \
+    && [[ "$ATTACH_SOURCE_ID" =~ ^[0-9a-f]{64}$ && "$ATTACH_CADDY_ID" =~ ^[0-9a-f]{64}$ ]] \
+    && guarded_source_ok || die 'could not verify the exact direct serving and background generation'
+  origin_connection_confirm || die 'direct origin HTTP/WS baseline failed; Caddy unchanged'
+fi
 
 ensure_backup_directory
 release_stamp="$(date -u '+%Y%m%dT%H%M%SZ')-${COMMIT:0:12}"
@@ -1145,6 +1361,10 @@ verify_caddy_json_body_contract "$candidate_json" \
   || die 'candidate Caddy JSON does not enforce the exact 128 MiB body contract'
 AFTER_CONFIG_SHA="$(caddy_json_sha "$candidate_json" "$CONTAINER_CANDIDATE_PATH")" \
   || die 'could not normalize candidate Caddy JSON'
+if [ "$MODE" = attach-release-router ]; then
+  sub2api_router_memory_gate "$APP_DIR" before-switch \
+    || die 'memory gate refused attachment before Caddy mutation'
+fi
 
 write_transaction prepared || die 'could not publish the Caddy configuration transaction'
 write_file_preserving_inode "$CANDIDATE_PATH" "$CADDYFILE" \
@@ -1158,6 +1378,11 @@ docker exec "$CADDY_CONTAINER" caddy reload --force --config "$CADDY_CONFIG_PATH
   || die 'Caddy reload failed'
 verify_converged_views "$AFTER_SHA" "$AFTER_SLOT" "$AFTER_CONFIG_SHA" true \
   || die 'host, startup, and active Caddy views did not converge after reload'
+if [ "$MODE" = attach-release-router ]; then
+  watch_router_attachment || die 'guarded attachment failed its origin HTTP/WS checks'
+  guarded_source_ok && [ "$(sub2api_router selected)" = "$ROUTED_CONTAINER" ] \
+    || die 'guarded attachment no longer exclusively selects the original generation'
+fi
 write_completion_record || die 'could not record the completed Caddy configuration release'
 rm -f "$TRANSACTION_PATH" || die 'could not clear the completed Caddy configuration transaction'
 TRANSACTION_CREATED=false

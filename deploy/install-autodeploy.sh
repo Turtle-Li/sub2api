@@ -802,6 +802,7 @@ for file in \
   deploy/sub2api-autodeploy.sh \
   deploy/sub2api-github-image-release.sh \
   deploy/sub2api-caddy-config-release.sh \
+  deploy/sub2api-origin-connection-probe.py \
   deploy/sub2api-server-release.sh \
   deploy/sub2api-release-router.sh \
   deploy/sub2api-release-router.py \
@@ -999,6 +1000,8 @@ install -D -m 750 "${SOURCE_ROOT}/deploy/sub2api-github-image-release.sh" \
   "${SCRIPT_DIR}/sub2api-github-image-release.sh"
 install -D -m 750 "${SOURCE_ROOT}/deploy/sub2api-caddy-config-release.sh" \
   "${SCRIPT_DIR}/sub2api-caddy-config-release.sh"
+install -D -m 750 "${SOURCE_ROOT}/deploy/sub2api-origin-connection-probe.py" \
+  "${SCRIPT_DIR}/sub2api-origin-connection-probe.py"
 install -D -m 750 "${SOURCE_ROOT}/deploy/sub2api-server-release.sh" \
   "${SCRIPT_DIR}/sub2api-server-release.sh"
 install -D -m 750 "${SOURCE_ROOT}/deploy/sub2api-reviewed-refunds-rollout.sh" \
