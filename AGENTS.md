@@ -466,6 +466,17 @@
 
 ## Release boundary
 
+- For same-host connection-safe routing, read
+  `deploy/CONNECTION_SAFE_CUTOVER_RUNBOOK.md` before preparing, promoting, or
+  recovering a release. Default to gradual new-request/WS-handshake traffic
+  and drain existing connections. Only an evidenced critical incident may
+  use one-shot `--force-cutover INC-…`; an ordinary failure or low memory
+  never implies permission to disconnect users. First Caddy attachment is
+  a separate, explicitly scheduled edge change. Before changing live routing,
+  verify a rollback operator/control path that remains usable if the current
+  agent loses its Sub2API connection. Do not fall back to a
+  connection-breaking direct release without separate approval.
+
 - Before changing or re-enabling the production runtime guard, read
   `docs/bugs/deployment/BUG-20260917-runtime-guard-vault-mount-contract.md`.
   Keep approved Vault mount validation aligned with the canonical blue-green

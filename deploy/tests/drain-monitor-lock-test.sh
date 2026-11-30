@@ -39,9 +39,10 @@ cat >"${FAKE_BIN}/docker" <<'EOF'
 printf 'docker:%s\n' "$*" >>"$FAKE_EVENTS"
 case "${1:-}" in
   inspect)
-    case "${3:-}" in
+    case "${3:-} ${4:-}" in
       *State.Running*) printf 'true\n' ;;
       *State.Health*) printf 'healthy\n' ;;
+      *'{{.Id}}'*) printf '%s\n' "$FAKE_CONTAINER_ID" ;;
     esac
     ;;
   exec)
@@ -93,8 +94,11 @@ run_monitor() {
     FAKE_EVENTS="$EVENTS" \
     FAKE_FLOCK_MODE="${FAKE_FLOCK_MODE:-success}" \
     FAKE_SLEEP_RESULT="${FAKE_SLEEP_RESULT:-0}" \
+    FAKE_CONTAINER_ID="${FAKE_CONTAINER_ID:-}" \
+    FAKE_ROUTER_BUSY="${FAKE_ROUTER_BUSY:-false}" \
     APP_DIR="${TEST_ROOT}/app" \
     DRAIN_CONTAINER=sub2api-blue \
+    ROUTER_DRAIN_CONTAINER_ID="${ROUTER_DRAIN_CONTAINER_ID:-}" \
     ACTIVE_CONTAINER=sub2api-green \
     REQUIRED_CADDY_UPSTREAM=sub2api-green:8080 \
     FORBIDDEN_CADDY_UPSTREAM=sub2api-blue:8080 \
@@ -131,5 +135,45 @@ grep -Fq -- 'flock:-n 8' "$EVENTS" || fail 'maintenance lock contention was not 
 if grep -Fq -- 'docker:stop sub2api-blue' "$EVENTS"; then
   fail 'drained container was stopped without the maintenance lock'
 fi
+
+router_scripts="${TEST_ROOT}/router-scripts"
+mkdir -p "$router_scripts"
+cp "$MONITOR" "${TEST_DIR}/../sub2api-maintenance-lock.sh" "$router_scripts/"
+MONITOR="${router_scripts}/sub2api-drain-monitor.sh"
+printf 'reverse_proxy sub2api-release-proxy:8080\n' >"${TEST_ROOT}/app/Caddyfile"
+cat >"${router_scripts}/sub2api-release-router.sh" <<'EOF'
+sub2api_router_percent() { case "$1" in sub2api-green) echo 100;; sub2api-blue) echo 0;; *) return 1;; esac; }
+sub2api_router_verify_caddy() { :; }
+sub2api_router() {
+  case "$1" in
+    selected) printf 'sub2api-green\n' ;;
+    ready) [ "$2" = sub2api-green ] ;;
+    empty) printf 'router:empty %s\n' "$2" >>"$FAKE_EVENTS"; [ "$FAKE_ROUTER_BUSY" = false ] ;;
+    *) return 1 ;;
+  esac
+}
+EOF
+
+ROUTER_DRAIN_CONTAINER_ID="$(printf '%064d' 1)"
+FAKE_CONTAINER_ID="$(printf '%064d' 2)"
+: >"$EVENTS"
+if run_monitor >"$TEST_ROOT/stale.log" 2>&1; then
+  fail 'a stale drain monitor was allowed to stop a replacement container'
+fi
+grep -Fq 'no longer matches sub2api-blue' "$TEST_ROOT/stale.log" || fail 'stale monitor identity was not checked'
+if grep -Fq -- 'docker:stop' "$EVENTS"; then fail 'stale monitor stopped an unrelated generation'; fi
+
+FAKE_CONTAINER_ID="$ROUTER_DRAIN_CONTAINER_ID"
+: >"$EVENTS"
+if FAKE_ROUTER_BUSY=true FAKE_SLEEP_RESULT=88 run_monitor >/dev/null 2>&1; then
+  fail 'a live proxy session was reported as drained'
+fi
+grep -Fq -- 'router:empty sub2api-blue' "$EVENTS" || fail 'router session check did not run'
+if grep -Fq -- 'docker:stop' "$EVENTS"; then fail 'a live proxy session was interrupted'; fi
+
+: >"$EVENTS"
+run_monitor >/dev/null
+assert_before 'flock:-n 8' "docker:stop ${ROUTER_DRAIN_CONTAINER_ID}"
+[ "$(grep -Fc 'router:empty sub2api-blue' "$EVENTS")" -eq 2 ] || fail 'router drain should recheck sessions under lock'
 
 printf 'Drain monitor maintenance-lock tests passed.\n'

@@ -93,7 +93,7 @@ cat >"${APP_DIR}/scripts/verify_image_route_contract.py" <<'EOF'
 cat >/dev/null
 printf '%s\n' "$*" >>"$FAKE_ROUTE_VERIFIER_CALLS"
 EOF
-chmod +x "${APP_DIR}/scripts/verify_image_route_contract.py"
+chmod 750 "${APP_DIR}/scripts/verify_image_route_contract.py"
 
 reset_caddy_views() {
   printf 'reverse_proxy sub2api-green:8080\n' >"${APP_DIR}/Caddyfile"

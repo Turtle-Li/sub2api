@@ -12,6 +12,8 @@ usage() {
   cat >&2 <<'EOF'
 Usage: sub2api-caddy-config-release.sh COMMIT CONFIG_DIGEST < Caddyfile
        sub2api-caddy-config-release.sh --acknowledge-rollback COMMIT CONFIG_DIGEST < Caddyfile
+       sub2api-caddy-config-release.sh --attach-release-router COMMIT CONFIG_DIGEST < CURRENT_CADDYFILE
+       sub2api-caddy-config-release.sh --detach-release-router COMMIT CONFIG_DIGEST < CURRENT_CADDYFILE
 
 COMMIT         Full 40-character lowercase Git commit.
 CONFIG_DIGEST  sha256:<64 lowercase hexadecimal characters> for stdin.
@@ -29,10 +31,12 @@ die() {
 }
 
 MODE=release
-if [ "${1:-}" = --acknowledge-rollback ]; then
-  MODE=acknowledge-rollback
-  shift
-fi
+case "${1:-}" in
+  --acknowledge-rollback|--attach-release-router|--detach-release-router)
+    MODE="${1#--}"
+    shift
+    ;;
+esac
 [ "$#" -eq 2 ] || usage
 COMMIT="$1"
 REQUESTED_DIGEST="$2"
@@ -60,6 +64,8 @@ RECORD_PATH=""
 BEFORE_SHA=""
 AFTER_SHA=""
 BEFORE_SLOT=""
+AFTER_SLOT=""
+ROUTED_CONTAINER=""
 BEFORE_CONFIG_SHA=""
 BEFORE_INDEPENDENT_PROXY_SHA=""
 AFTER_CONFIG_SHA=""
@@ -209,6 +215,7 @@ TRANSACTION_PATH="${SUB2API_CADDY_CONFIG_RELEASE_TRANSACTION_PATH:-${APP_DIR}/.s
 GCP_TRANSACTION_PATH="${APP_DIR}/.gcp-tw-caddy-transaction.env"
 CUSTOMER_TRANSACTION_PATH="${APP_DIR}/.cf-opt-totools-caddy.env"
 BLUE_GREEN_TRANSACTION_PATH="${APP_DIR}/.sub2api-blue-green-caddy-transaction.env"
+LOCAL_RELEASE_STATE_PATH="${SUB2API_LOCAL_RELEASE_STATE_FILE_HOST:-${SUB2API_NODE_STATE_DIR:-/var/lib/sub2api/runtime}/local-release.env}"
 MAX_INPUT_BYTES=262144
 
 require_absolute_path SUB2API_APP_DIR "$APP_DIR"
@@ -379,7 +386,8 @@ config = json.load(sys.stdin)
 if type(config) is not dict:
     raise SystemExit(1)
 api_host = sys.argv[1]
-slots = {"sub2api-blue:8080": "blue", "sub2api-green:8080": "green", "sub2api:8080": "legacy"}
+slots = {"sub2api-blue:8080": "blue", "sub2api-green:8080": "green",
+         "sub2api:8080": "legacy", "sub2api-release-proxy:8080": "router"}
 
 def walk(value):
     if type(value) is dict:
@@ -535,7 +543,7 @@ rollback_patterns = (
 )
 if source_identity.startswith("active:"):
     active_slot = source_identity.removeprefix("active:")
-    if active_slot not in {"blue", "green", "legacy"}:
+    if active_slot not in {"blue", "green", "legacy", "router"}:
         raise SystemExit(1)
 else:
     active_slot = None
@@ -590,12 +598,14 @@ if "\x00" in text:
 if re.search(r"(?i)\b(?:16|100)\s*(?:mb|mib)\b|\b100000000\b", text):
     raise SystemExit(1)
 
-upstreams = re.findall(r"\bsub2api(?:-(?:blue|green))?:8080\b", text)
+upstreams = re.findall(r"\bsub2api(?:-(?:blue|green|release-proxy))?:8080\b", text)
 if template_mode == "template":
     if not upstreams or set(upstreams) != {"sub2api-blue:8080"} or "sub2api-green" in text:
         raise SystemExit(1)
 else:
-    expected = "sub2api:8080" if expected_slot == "legacy" else "sub2api-{}:8080".format(expected_slot)
+    expected = {"legacy": "sub2api:8080", "router": "sub2api-release-proxy:8080"}.get(
+        expected_slot, "sub2api-{}:8080".format(expected_slot)
+    )
     if not upstreams or set(upstreams) != {expected}:
         raise SystemExit(1)
 
@@ -618,14 +628,32 @@ PY
 }
 
 render_candidate() {
-  python3 - "$INPUT_PATH" "$BACKUP_PATH" "$CANDIDATE_PATH" "$BEFORE_SLOT" "$BEFORE_INDEPENDENT_PROXY_SHA" <<'PY'
+  python3 - "$INPUT_PATH" "$BACKUP_PATH" "$CANDIDATE_PATH" "$BEFORE_SLOT" "$AFTER_SLOT" "$BEFORE_INDEPENDENT_PROXY_SHA" "$MODE" <<'PY'
 import re
 import sys
 
-source_path, backup_path, candidate_path, slot, independent_proxy_sha = sys.argv[1:]
+source_path, backup_path, candidate_path, before_slot, after_slot, independent_proxy_sha, mode = sys.argv[1:]
+def dial(slot):
+    return {"legacy": b"sub2api:8080", "router": b"sub2api-release-proxy:8080"}.get(
+        slot, f"sub2api-{slot}:8080".encode("ascii")
+    )
+
 source = open(source_path, "rb").read()
+if mode in {"attach-release-router", "detach-release-router"}:
+    # One-time wiring may change only the application dial in the exact old
+    # host bytes. Never use a release template that drops unrelated sites.
+    old = open(backup_path, "rb").read()
+    if source != old:
+        raise SystemExit(1)
+    source, count = re.subn(rb"(?<![\w.-])" + re.escape(dial(before_slot)) + rb"(?![\w.-])",
+                            dial(after_slot), old)
+    if not count:
+        raise SystemExit(1)
+    open(candidate_path, "wb").write(source)
+    raise SystemExit(0)
+
 expected = b"sub2api-blue:8080"
-replacement = ("sub2api:8080" if slot == "legacy" else "sub2api-{}:8080".format(slot)).encode("ascii")
+replacement = dial(after_slot)
 if expected not in source or b"sub2api-green" in source:
     raise SystemExit(1)
 source = source.replace(expected, replacement)
@@ -639,7 +667,7 @@ if independent_proxy_sha != "none":
         rb"[ \t]*\}[ \t]*\r?\n"
     )
     old = open(backup_path, "rb").read()
-    app_dials = {b"sub2api-blue:8080", b"sub2api-green:8080", b"sub2api:8080"}
+    app_dials = {dial(slot) for slot in ("blue", "green", "legacy", "router")}
     blocks = [match[0] for match in block.finditer(old) if match[1] not in app_dials]
     anchor = re.compile(rb"(?m)^[ \t]*# sub2api: preserve host-managed exact-path proxies[ \t]*\r?\n")
     if not blocks or len(anchor.findall(source)) != 1:
@@ -654,6 +682,7 @@ PY
 check_active_runtime_contract() {
   local active_container="sub2api-${BEFORE_SLOT}" active_revision
   [ "$BEFORE_SLOT" != legacy ] || active_container=sub2api
+  [ "$BEFORE_SLOT" != router ] || active_container="$ROUTED_CONTAINER"
 
   docker inspect "$active_container" --format '{{range .Config.Env}}{{println .}}{{end}}' \
     | python3 -c '
@@ -776,7 +805,7 @@ if set(fields) != {"VERSION", "CADDYFILE", "BACKUP_PATH", "CANDIDATE_PATH",
     raise SystemExit(1)
 if (fields["VERSION"] != "1" or fields["COMMIT"] != commit
         or fields["REQUESTED_DIGEST"] != digest or fields["CADDYFILE"] != caddyfile
-        or fields["ACTIVE_SLOT"] not in {"blue", "green", "legacy"}
+        or fields["ACTIVE_SLOT"] not in {"blue", "green", "legacy", "router"}
         or fields["PHASE"] not in {"prepared", "reload-attempted"}):
     raise SystemExit(1)
 for key in ("BEFORE_SHA", "AFTER_SHA"):
@@ -856,7 +885,7 @@ write_completion_record() {
     printf 'COMMIT=%s\n' "$COMMIT"
     printf 'REQUESTED_DIGEST=%s\n' "$REQUESTED_DIGEST"
     printf 'FINAL_SHA=%s\n' "$AFTER_SHA"
-    printf 'ACTIVE_SLOT=%s\n' "$BEFORE_SLOT"
+    printf 'ACTIVE_SLOT=%s\n' "$AFTER_SLOT"
     printf 'BACKUP_PATH=%s\n' "$BACKUP_PATH"
     printf 'COMPLETED_AT=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
   } >"$temporary"
@@ -1014,10 +1043,63 @@ docker inspect "$CADDY_CONTAINER" >/dev/null 2>&1 \
 HOST_INODE="$(file_identity "$CADDYFILE")" || die 'could not record host Caddyfile inode'
 BEFORE_SHA="$(file_sha "$CADDYFILE")" || die 'could not calculate current host Caddyfile digest'
 assert_current_views
+AFTER_SLOT="$BEFORE_SLOT"
+if [ "$BEFORE_SLOT" = router ] || [ "$MODE" = attach-release-router ] || [ "$MODE" = detach-release-router ]; then
+  [ ! -e "$LOCAL_RELEASE_STATE_PATH" ] && [ ! -L "$LOCAL_RELEASE_STATE_PATH" ] \
+    || die 'cannot reload Caddy during a local application release'
+  # shellcheck disable=SC1091 # Installed alongside the Caddy release receiver.
+  . "${SCRIPT_DIR}/sub2api-release-router.sh"
+  sub2api_router idle || die 'cannot reload Caddy while a release-router intent is pending'
+  if [ "$MODE" = detach-release-router ] && [ "$BEFORE_SLOT" = router ] \
+    && [ "$(docker inspect sub2api-release-proxy --format '{{.State.Running}}')" = false ]; then
+    # Recover from a stopped proxy, not from an ambiguous live split. The
+    # startup map is the committed direction when no intent is pending.
+    if sub2api_router live >/dev/null 2>&1; then
+      die 'unexpected live router socket for a stopped proxy'
+    fi
+    ROUTED_CONTAINER="$(sub2api_router startup-selected)" || die 'no exclusive committed router direction'
+    local_state_dir="${SUB2API_NODE_STATE_DIR:-/var/lib/sub2api/runtime}"
+    traffic_state="${SUB2API_TRAFFIC_STATE_FILE_HOST:-${local_state_dir}/traffic-state}"
+    background_state="${SUB2API_BACKGROUND_STATE_DIR_HOST:-${local_state_dir}/background}/${ROUTED_CONTAINER}"
+    for state_file in "$traffic_state" "$background_state"; do
+      [ -f "$state_file" ] && [ ! -L "$state_file" ] && [ "$(file_metadata "$state_file")" = '0:0:644' ] \
+        || die 'offline detach requires protected runtime state files'
+    done
+    [ "$(cat "$traffic_state")" = accepting ] && [ "$(cat "$background_state")" = active ] \
+      && [ "$(docker inspect "$ROUTED_CONTAINER" --format '{{.State.Running}} {{.State.Health.Status}}')" = 'true healthy' ] \
+      || die 'offline detach requires a verified healthy serving/background slot'
+    log "offline detach targets only the committed active slot ${ROUTED_CONTAINER}"
+  else
+    ROUTED_CONTAINER="$(sub2api_router selected)" || die 'release-router direction is not exclusive and converged'
+    sub2api_router ready "$ROUTED_CONTAINER" || die 'selected release-router target is not healthy'
+    timeout 8s docker exec "$CADDY_CONTAINER" sh -c \
+      'wget -Y off -q -T 6 -O /dev/null http://sub2api-release-proxy:8080/health' \
+      || die 'Caddy cannot reach the private release-router listener'
+  fi
+  if [ "$MODE" = attach-release-router ]; then
+    [ "$ROUTED_CONTAINER" = "sub2api-${BEFORE_SLOT}" ] \
+      || die 'release router must exclusively select the current direct blue/green slot before attachment'
+    [ "${SUB2API_DUAL_NODE_RUNTIME_ENABLED:-false}" = true ] \
+      && [ "${SUB2API_RUNTIME_GUARD_DEPENDENCY_MODE:-local}" = external ] \
+      || die 'release-router attachment requires external dependencies and the local background fence'
+    sub2api_router_memory_gate "$APP_DIR" before-start || die 'memory gate refused release-router attachment'
+    AFTER_SLOT=router
+  elif [ "$MODE" = detach-release-router ]; then
+    [ "$BEFORE_SLOT" = router ] || die 'Caddy is not attached to the release router'
+    AFTER_SLOT="${ROUTED_CONTAINER#sub2api-}"
+  fi
+fi
 check_active_runtime_contract \
   || die "active sub2api-${BEFORE_SLOT} does not expose the required 128 MiB HTTP/WS ingress limits and matching OCI revision"
-verify_source_contract "$INPUT_PATH" "$BEFORE_SLOT" template \
-  || die 'candidate template does not have the required blue-only 128 MiB Caddy contract'
+if [ "$MODE" = attach-release-router ] || [ "$MODE" = detach-release-router ] \
+  || { [ "$MODE" = acknowledge-rollback ] && [ "$ACTUAL_SHA" = "$BEFORE_SHA" ]; }; then
+  if [ "$ACTUAL_SHA" != "$BEFORE_SHA" ] || ! verify_source_contract "$INPUT_PATH" "$BEFORE_SLOT" projected; then
+    die 'router wiring requires the exact current protected Caddyfile and its 128 MiB contract'
+  fi
+else
+  verify_source_contract "$INPUT_PATH" "$BEFORE_SLOT" template \
+    || die 'candidate template does not have the required blue-only 128 MiB Caddy contract'
+fi
 if [ "$MODE" = acknowledge-rollback ]; then
   acknowledge_rolled_back_transaction
   exit 0
@@ -1035,7 +1117,7 @@ chmod 0600 "$BACKUP_PATH" "$CANDIDATE_PATH" || die 'could not protect Caddy rele
 [ "$(file_sha "$BACKUP_PATH")" = "$BEFORE_SHA" ] \
   || die 'host Caddyfile changed while its backup was captured'
 render_candidate || die 'could not project the active slot and retain host-managed proxy routes from the verified Caddy backup'
-verify_source_contract "$CANDIDATE_PATH" "$BEFORE_SLOT" projected \
+verify_source_contract "$CANDIDATE_PATH" "$AFTER_SLOT" projected \
   || die 'projected Caddyfile does not have the required 128 MiB Caddy contract'
 AFTER_SHA="$(file_sha "$CANDIDATE_PATH")" || die 'could not calculate projected Caddyfile digest'
 [ "$(file_sha "$CADDYFILE")" = "$BEFORE_SHA" ] \
@@ -1051,8 +1133,12 @@ candidate_json="$(docker exec "$CADDY_CONTAINER" caddy adapt --config "$CONTAINE
   || die 'could not adapt candidate Caddyfile'
 candidate_facts="$(caddy_json_proxy_facts "$candidate_json")" \
   || die 'candidate Caddyfile does not uniquely select the active slot'
-[ "${candidate_facts%% *}" = "$BEFORE_SLOT" ] \
-  || die 'candidate Caddyfile does not uniquely select the active slot'
+[ "${candidate_facts%% *}" = "$AFTER_SLOT" ] \
+  || die 'candidate Caddyfile does not uniquely select the expected application upstream'
+if [ "$AFTER_SLOT" = router ]; then
+  printf '%s\n' "$candidate_json" | sub2api_router view \
+    || die 'candidate Caddy configuration does not exclusively use the release router'
+fi
 [ "${candidate_facts#* }" = "$BEFORE_INDEPENDENT_PROXY_SHA" ] \
   || die 'candidate Caddyfile changes host-managed proxy routes'
 verify_caddy_json_body_contract "$candidate_json" \
@@ -1070,10 +1156,10 @@ sync_caddy_startup_file \
 write_transaction reload-attempted || die 'could not record the Caddy reload attempt'
 docker exec "$CADDY_CONTAINER" caddy reload --force --config "$CADDY_CONFIG_PATH" --adapter caddyfile >/dev/null 2>&1 \
   || die 'Caddy reload failed'
-verify_converged_views "$AFTER_SHA" "$BEFORE_SLOT" "$AFTER_CONFIG_SHA" true \
+verify_converged_views "$AFTER_SHA" "$AFTER_SLOT" "$AFTER_CONFIG_SHA" true \
   || die 'host, startup, and active Caddy views did not converge after reload'
 write_completion_record || die 'could not record the completed Caddy configuration release'
 rm -f "$TRANSACTION_PATH" || die 'could not clear the completed Caddy configuration transaction'
 TRANSACTION_CREATED=false
 rm -f "$CANDIDATE_PATH" || true
-log "CADDY_CONFIG_RELEASED commit=${COMMIT} requested_digest=${REQUESTED_DIGEST} final_sha=${AFTER_SHA} active_slot=${BEFORE_SLOT} backup=${BACKUP_PATH} record=${RECORD_PATH}"
+log "CADDY_CONFIG_RELEASED mode=${MODE} commit=${COMMIT} requested_digest=${REQUESTED_DIGEST} final_sha=${AFTER_SHA} active_slot=${AFTER_SLOT} backup=${BACKUP_PATH} record=${RECORD_PATH}"

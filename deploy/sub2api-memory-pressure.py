@@ -18,7 +18,7 @@ MIB = 1024**2
 MEMINFO_KEYS = ("MemTotal", "MemAvailable", "SwapTotal", "SwapFree")
 SWAP_KEYS = ("pswpin", "pswpout")
 CONTAINERS = (
-    "sub2api", "sub2api-blue", "sub2api-green", "sub2api-caddy", "sub2api-candidate-caddy",
+    "sub2api", "sub2api-blue", "sub2api-green", "sub2api-caddy", "sub2api-candidate-caddy", "sub2api-release-proxy",
     "sub2api-daypass-vault", "sub2api-upscale-vault", "sub2api-feishu-vault", "sub2api-payment-vault",
 )
 MIN_FLOOR_MIB = 400

@@ -301,9 +301,13 @@ inventory/fence/CAS gates in
 ### Release the application with the current Caddy routes
 
 For an ordinary app release, use `deployment_target=aws-candidate` with
-`deploy_caddy=false` (the default). The same verified image receiver and
-blue-green helper switch the application upstream; only the later template
-publish is skipped. Review the live Caddy routes before and after the switch.
+`deploy_caddy=false` (the default). On production, verify the first attachment
+of the private release router before an ordinary release. The same image
+receiver then gradually switches new traffic without reloading Caddy. The
+legacy direct path still reloads Caddy; do not use it as a fallback without
+separate approval for the connection interruption.
+See the [connection-safe cutover runbook](CONNECTION_SAFE_CUTOVER_RUNBOOK.md)
+for installation, emergency force cutover, recovery, and verification.
 
 Set `deploy_caddy=true` only for an approved edge configuration change. The
 production receiver is installed separately from the app image: verify its

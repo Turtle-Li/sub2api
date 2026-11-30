@@ -27,6 +27,7 @@ CADDY_UPSTREAM_TO="${CADDY_UPSTREAM_TO:-$NEW_CONTAINER:$APP_PORT}"
 RUN_BACKUP="${RUN_BACKUP:-true}"
 PULL_IMAGE="${PULL_IMAGE:-true}"
 PRECREATE_ONLY="${PRECREATE_ONLY:-false}"
+ROUTER_PREPARE_ONLY="${SUB2API_ROUTER_PREPARE_ONLY:-false}"
 HEALTH_ATTEMPTS="${HEALTH_ATTEMPTS:-60}"
 HEALTH_INTERVAL_SECONDS="${HEALTH_INTERVAL_SECONDS:-3}"
 DRAIN_INTERVAL_SECONDS="${DRAIN_INTERVAL_SECONDS:-60}"
@@ -2024,6 +2025,7 @@ case "$DEPENDENCY_MODE" in
   *) die "SUB2API_RUNTIME_GUARD_DEPENDENCY_MODE must be local or external" ;;
 esac
 require_bool PRECREATE_ONLY "$PRECREATE_ONLY"
+require_bool SUB2API_ROUTER_PREPARE_ONLY "$ROUTER_PREPARE_ONLY"
 require_bool REMOVE_EXISTING_NEW_CONTAINER "$REMOVE_EXISTING_NEW_CONTAINER"
 require_bool ALLOW_ISOLATED_OLD_CONTAINER "$ALLOW_ISOLATED_OLD_CONTAINER"
 require_bool SUB2API_RELEASE_ROUTE_CONTRACT_WARN_ONLY "$ROUTE_CONTRACT_WARN_ONLY"
@@ -2190,6 +2192,14 @@ fi
   || die "unfinished customer Host Caddy transaction exists; commit or rollback it before a blue-green release"
 container_exists "$CADDY_CONTAINER" || die "Caddy container $CADDY_CONTAINER does not exist"
 [ -f "$CADDYFILE" ] && [ ! -L "$CADDYFILE" ] || die "invalid Caddyfile: $CADDYFILE"
+if grep -qF 'sub2api-release-proxy:8080' "$CADDYFILE"; then
+  [ "$ROUTER_PREPARE_ONLY" = true ] && [ "$SERVER_WRAPPER_OWNS_CADDY_RECOVERY" = true ] \
+    && [ "$PRECREATE_ONLY" = false ] && [ "$DUAL_NODE_RUNTIME_ENABLED" = true ] \
+    && [ "$ALLOW_ISOLATED_OLD_CONTAINER" = false ] && [ "$ROUTE_CONTRACT_WARN_ONLY" = false ] \
+    || die "router-mode candidates must be prepared by sub2api-server-release.sh"
+elif [ "$ROUTER_PREPARE_ONLY" = true ]; then
+  die "release router is not configured in Caddy"
+fi
 if [ "$ALLOW_ISOLATED_OLD_CONTAINER" = true ]; then
   [ "$PRECREATE_ONLY" = false ] \
     || die "isolated-old recovery cannot precreate a target"
@@ -2381,6 +2391,13 @@ if [ "$REAL_REQUEST_PROBE_ENABLED" = true ]; then
   log "running authenticated real-request probe against $NEW_CONTAINER"
   "$REAL_REQUEST_PROBE_SCRIPT" "$NEW_CONTAINER" "$REAL_REQUEST_PROBE_KEY_FILE" "$REAL_REQUEST_PROBE_MODEL" \
     || die "authenticated real-request probe failed; Caddy was not changed"
+fi
+
+if [ "$ROUTER_PREPARE_ONLY" = true ]; then
+  # The wrapper holds the lock and will run the same before-switch memory
+  # check at each HAProxy stage. Neither Caddy nor any proxy is mutated here.
+  log "prepared healthy standby ${NEW_CONTAINER}; Caddy and HAProxy unchanged"
+  exit 0
 fi
 
 if grep -qF "$CADDY_UPSTREAM_TO" "$CADDYFILE"; then

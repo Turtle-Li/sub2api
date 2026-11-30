@@ -160,6 +160,14 @@ read_state() {
 active_container() {
   local upstream count
   [ -r "$CADDYFILE" ] || die "Caddyfile is not readable: $CADDYFILE"
+  if grep -qF 'sub2api-release-proxy:8080' "$CADDYFILE"; then
+    # shellcheck disable=SC1091 # Installed together with the node-state helper.
+    . "${NODE_STATE_SCRIPT_DIR}/sub2api-release-router.sh"
+    sub2api_router_verify_caddy "$CADDYFILE" "${SUB2API_CADDY_CONTAINER:-sub2api-caddy}" \
+      "${SUB2API_RELEASE_CADDY_CONFIG_PATH:-/etc/caddy/Caddyfile}" || return 1
+    sub2api_router selected
+    return
+  fi
   upstream="$(grep -oE 'sub2api(-(blue|green))?:8080' "$CADDYFILE" | sort -u || true)"
   count="$(printf '%s\n' "$upstream" | sed '/^$/d' | wc -l | tr -d '[:space:]')"
   [ "$count" -eq 1 ] || die "Caddy upstream is ambiguous: $upstream"

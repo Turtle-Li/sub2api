@@ -23,7 +23,7 @@ DEFAULT_API_HOST = "api.turtleligpt.com"
 # ``allow_localhost=False`` policy because its candidate must never proxy to an
 # arbitrary process on the host; the generic node-local template may use
 # localhost during a standalone deployment.
-APP_UPSTREAM_RE = re.compile(r"^(?:sub2api(?:-(?:blue|green))?|localhost):8080$")
+APP_UPSTREAM_RE = re.compile(r"^(?:sub2api(?:-(?:blue|green|release-proxy))?|localhost):8080$")
 
 # These are the paths used by the product and by Codex's image client. The task
 # path is represented by a stable placeholder because the real value is a

@@ -8,6 +8,15 @@
 
 set -Eeuo pipefail
 
+CUTOVER_ARGS=()
+if [ "${1:-}" = --force-cutover ]; then
+  # The restricted GitHub SSH trigger still passes exactly three fixed
+  # arguments. Only a direct privileged operator can request this override.
+  [ "$(id -u)" -eq 0 ] && [[ "${2:-}" =~ ^INC-[A-Za-z0-9][A-Za-z0-9._-]{0,58}$ ]] \
+    || { echo '--force-cutover requires root and an INC-<incident-id> argument' >&2; exit 2; }
+  CUTOVER_ARGS=(--force-cutover "$2")
+  shift 2
+fi
 if [ "$#" -ne 3 ]; then
   echo "Usage: sub2api-github-image-release.sh COMMIT VERSION ARCHIVE_DIGEST" >&2
   exit 2
@@ -185,7 +194,7 @@ archive_bytes=${archive_bytes}
 EOF
 
 log "Archive digest and image identity verified; starting blue-green release with ${RELEASE_IMAGE}"
-if ! "$RELEASE_HELPER" \
+if ! "$RELEASE_HELPER" ${CUTOVER_ARGS[@]+"${CUTOVER_ARGS[@]}"} \
   --prebuilt "$RELEASE_IMAGE" "$COMMIT" "$VERSION" "$PUBLIC_HEALTH_URL" "$RUN_ID"; then
   die "blue-green release rejected or rolled back the GitHub-built image"
 fi

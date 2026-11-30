@@ -3,6 +3,7 @@ set -euo pipefail
 
 APP_DIR="${APP_DIR:-/opt/sub2api}"
 DRAIN_CONTAINER="${DRAIN_CONTAINER:-sub2api}"
+ROUTER_DRAIN_CONTAINER_ID="${ROUTER_DRAIN_CONTAINER_ID:-}"
 ACTIVE_CONTAINER="${ACTIVE_CONTAINER:-}"
 REQUIRED_CADDY_UPSTREAM="${REQUIRED_CADDY_UPSTREAM:-}"
 FORBIDDEN_CADDY_UPSTREAM="${FORBIDDEN_CADDY_UPSTREAM:-}"
@@ -30,6 +31,19 @@ MAINTENANCE_LOCK_HELPER="${DRAIN_MONITOR_SCRIPT_DIR}/sub2api-maintenance-lock.sh
 # shellcheck disable=SC1090,SC1091 # Installed alongside this root-owned executable.
 . "$MAINTENANCE_LOCK_HELPER"
 MAINTENANCE_LOCK_FILE="${SUB2API_MAINTENANCE_LOCK_FILE:-$SUB2API_MAINTENANCE_LOCK_DEFAULT_FILE}"
+ROUTER_DRAIN=false
+if [ -n "$REQUIRED_CADDY_UPSTREAM" ] && grep -qF 'sub2api-release-proxy:8080' "$CADDYFILE"; then
+  ROUTER_DRAIN=true
+  # shellcheck disable=SC1091 # Installed alongside the drain monitor.
+  . "${DRAIN_MONITOR_SCRIPT_DIR}/sub2api-release-router.sh"
+  if ! sub2api_router_percent "$ACTIVE_CONTAINER" >/dev/null \
+    || ! sub2api_router_percent "$DRAIN_CONTAINER" >/dev/null \
+    || ! [[ "$ROUTER_DRAIN_CONTAINER_ID" =~ ^[0-9a-f]{64}$ ]] \
+    || [ "$ACTIVE_CONTAINER" = "$DRAIN_CONTAINER" ]; then
+    log 'invalid router drain slot identities'
+    exit 1
+  fi
+fi
 if ! sub2api_maintenance_lock_validate_configured_path "$MAINTENANCE_LOCK_FILE"; then
   log "unsafe maintenance lock: ${SUB2API_MAINTENANCE_LOCK_ERROR}"
   exit 1
@@ -79,6 +93,16 @@ require_active_ok() {
 
 require_caddy_ok() {
   if [ -z "$REQUIRED_CADDY_UPSTREAM" ]; then
+    return 0
+  fi
+
+  if [ "$ROUTER_DRAIN" = true ]; then
+    if ! sub2api_router_verify_caddy "$CADDYFILE" "$CADDY_CONTAINER" "$CADDY_ACTIVE_CONFIG_PATH" \
+      || [ "$(sub2api_router selected)" != "$ACTIVE_CONTAINER" ] \
+      || ! sub2api_router ready "$ACTIVE_CONTAINER"; then
+      log "release router cannot verify exclusive routing to $ACTIVE_CONTAINER; leaving $DRAIN_CONTAINER untouched"
+      exit 1
+    fi
     return 0
   fi
 
@@ -151,7 +175,7 @@ fi
 
 cd "$APP_DIR"
 
-if [ -n "$REQUIRED_CADDY_UPSTREAM" ]; then
+if [ -n "$REQUIRED_CADDY_UPSTREAM" ] && [ "$ROUTER_DRAIN" = false ]; then
   if ! grep -qF "$REQUIRED_CADDY_UPSTREAM" "$CADDYFILE"; then
     log "required Caddy upstream $REQUIRED_CADDY_UPSTREAM not found in $CADDYFILE; refusing to stop $DRAIN_CONTAINER"
     exit 1
@@ -190,7 +214,7 @@ while true; do
     last_count="$count"
     log "$DRAIN_CONTAINER established_port_${PORT}=${count}"
 
-    if [ "$count" = "0" ]; then
+    if [ "$count" = "0" ] && { [ "$ROUTER_DRAIN" = false ] || sub2api_router empty "$DRAIN_CONTAINER"; }; then
       if [ "$STOP_DRAIN_CONTAINER" = "true" ]; then
         if ! flock -n 8; then
           log "production maintenance or runtime recovery is active; delaying stop of $DRAIN_CONTAINER"
@@ -206,8 +230,21 @@ while true; do
           log "$DRAIN_CONTAINER was stopped by another coordinated operation"
           exit 0
         fi
-        log "stopping drained container $DRAIN_CONTAINER"
-        docker stop "$DRAIN_CONTAINER" >/dev/null
+        if [ "$ROUTER_DRAIN" = true ]; then
+          if [ "$(docker inspect "$DRAIN_CONTAINER" --format '{{.Id}}')" != "$ROUTER_DRAIN_CONTAINER_ID" ]; then
+            log "drain monitor no longer matches $DRAIN_CONTAINER; leaving it untouched"
+            exit 1
+          fi
+          if [ "$(established_count "$DRAIN_CONTAINER")" != "0" ] || ! sub2api_router empty "$DRAIN_CONTAINER"; then
+            log "drain evidence changed or is unavailable under lock; not stopping $DRAIN_CONTAINER"
+            flock -u 8
+            sleep "$INTERVAL_SECONDS"
+            continue
+          fi
+          docker stop "$ROUTER_DRAIN_CONTAINER_ID" >/dev/null
+        else
+          docker stop "$DRAIN_CONTAINER" >/dev/null
+        fi
         log "$DRAIN_CONTAINER stopped after drain"
       else
         log "$DRAIN_CONTAINER drained; STOP_DRAIN_CONTAINER=false so it remains running"

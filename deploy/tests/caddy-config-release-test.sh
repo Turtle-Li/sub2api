@@ -30,6 +30,7 @@ BAD_ACTIVE_WS_ENV="${TEST_ROOT}/bad-active-ws-env"
 BAD_ACTIVE_REVISION="${TEST_ROOT}/bad-active-revision"
 FAIL_TRANSACTION_CLEAR="${TEST_ROOT}/fail-transaction-clear"
 PUBLIC_HEALTH_FAILURES="${TEST_ROOT}/public-health-failures"
+FAKE_ROUTER_STATE="${TEST_ROOT}/router"
 SLEEP_LOG="${TEST_ROOT}/sleep.log"
 TRANSACTION_PATH="${APP_DIR}/.sub2api-caddy-config-release-transaction.env"
 COMMIT='0123456789abcdef0123456789abcdef01234567'
@@ -309,6 +310,7 @@ run_receiver() {
     FAKE_COMMIT="$COMMIT" \
     FAKE_CURL_LOG="$CURL_LOG" \
     FAKE_PUBLIC_HEALTH_FAILURES="$PUBLIC_HEALTH_FAILURES" \
+    FAKE_ROUTER_STATE="$FAKE_ROUTER_STATE" \
     FAKE_SLEEP_LOG="$SLEEP_LOG" \
     FAKE_DOCKER_LOG="$DOCKER_LOG" \
     FAKE_FAIL_TRANSACTION_CLEAR="$FAIL_TRANSACTION_CLEAR" \
@@ -424,12 +426,19 @@ case "${1:-}" in
   inspect)
     target="${2:-}"
     case "$target" in
-      sub2api-caddy|sub2api-blue|sub2api-green|sub2api) ;;
+      sub2api-caddy|sub2api-blue|sub2api-green|sub2api|sub2api-release-proxy) ;;
       *) exit 2 ;;
     esac
     if [ "${3:-}" = --format ]; then
       case "${4:-}" in
-        '{{.State.Running}}') printf 'true\n' ;;
+        '{{.State.Running}}')
+          if [ "$target" = sub2api-release-proxy ] && [ -e "$FAKE_ROUTER_STATE/stopped" ]; then
+            printf 'false\n'
+          else
+            printf 'true\n'
+          fi
+          ;;
+        '{{.State.Running}} {{.State.Health.Status}}') printf 'true healthy\n' ;;
         '{{.State.Pid}}') printf '4242\n' ;;
         '{{range .Config.Env}}{{println .}}{{end}}')
           case "$target" in
@@ -1070,5 +1079,101 @@ fi
 assert_contains "${TEST_ROOT}/active-revision.log" 'matching OCI revision'
 assert_equal "$(file_sha "$HOST_CADDY")" "$before_sha" 'active revision gate host hash'
 cmp -s "$HOST_CADDY" "$STARTUP_CADDY" || fail 'active revision gate changed startup Caddyfile'
+
+# Run the receiver's real projection, validation, write, reload and restoration
+# logic with a fake router boundary. The proxy rehearsal handles the real socket.
+router_scripts="${TEST_ROOT}/router-scripts"
+mkdir -p "$router_scripts" "$FAKE_ROUTER_STATE/background"
+cp "$RECEIVER" "$DEPLOY_DIR/sub2api-maintenance-lock.sh" "$DEPLOY_DIR/sub2api-release-router.py" "$router_scripts/"
+RECEIVER="${router_scripts}/sub2api-caddy-config-release.sh"
+export FAKE_ROUTER_CONTROLLER="${router_scripts}/sub2api-release-router.py"
+cat >"${router_scripts}/sub2api-release-router.sh" <<'EOF'
+sub2api_router() {
+  case "$1" in
+    idle) [ ! -e "$FAKE_ROUTER_STATE/pending" ] ;;
+    selected) [ ! -e "$FAKE_ROUTER_STATE/stopped" ] && cat "$FAKE_ROUTER_STATE/slot" ;;
+    startup-selected) [ ! -e "$FAKE_ROUTER_STATE/pending" ] && cat "$FAKE_ROUTER_STATE/slot" ;;
+    live) [ ! -e "$FAKE_ROUTER_STATE/stopped" ] && printf '100\n' ;;
+    ready) [ "$2" = "$(cat "$FAKE_ROUTER_STATE/slot")" ] ;;
+    view) python3 -I -B "$FAKE_ROUTER_CONTROLLER" view ;;
+    *) return 1 ;;
+  esac
+}
+sub2api_router_memory_gate() { [ "$2" = before-start ] && [ ! -e "$FAKE_ROUTER_STATE/low-memory" ]; }
+EOF
+cat >>"$CONFIG_FILE" <<EOF
+SUB2API_DUAL_NODE_RUNTIME_ENABLED=true
+SUB2API_RUNTIME_GUARD_DEPENDENCY_MODE=external
+SUB2API_NODE_STATE_DIR=${FAKE_ROUTER_STATE}
+EOF
+
+reset_fixture green 128MiB 134217728
+add_independent_proxy "$HOST_CADDY" "$PRIVATE_PATH" "$PRIVATE_DIAL"
+cp "$HOST_CADDY" "$STARTUP_CADDY"
+"$FAKE_JSON" "$HOST_CADDY" /etc/caddy/Caddyfile >"$ACTIVE_JSON"
+before_sha="$(file_sha "$HOST_CADDY")"
+snapshot="${TEST_ROOT}/router-snapshot.Caddyfile"
+cp "$HOST_CADDY" "$snapshot"
+printf 'sub2api-green\n' >"$FAKE_ROUTER_STATE/slot"
+touch "$FAKE_ROUTER_STATE/low-memory"
+if run_receiver "$snapshot" "" "${TEST_ROOT}/attach-low-memory.log" "$CONFIG_FILE" --attach-release-router; then
+  fail 'attached the router without memory headroom'
+fi
+assert_contains "${TEST_ROOT}/attach-low-memory.log" 'memory gate refused release-router attachment'
+assert_equal "$(file_sha "$HOST_CADDY")" "$before_sha" 'refused attach preserved host bytes'
+assert_not_contains "$DOCKER_LOG" 'caddy reload'
+rm "$FAKE_ROUTER_STATE/low-memory"
+
+touch "$FAIL_RELOAD"
+if run_receiver "$snapshot" "" "${TEST_ROOT}/attach-reload-failure.log" "$CONFIG_FILE" --attach-release-router; then
+  fail 'attachment succeeded despite Caddy reload failure'
+fi
+assert_contains "${TEST_ROOT}/attach-reload-failure.log" 'previous Caddy configuration was restored'
+assert_equal "$(file_sha "$HOST_CADDY")" "$before_sha" 'failed attach restored direct host bytes'
+cmp -s "$HOST_CADDY" "$STARTUP_CADDY" || fail 'failed attach did not restore the startup file'
+run_receiver "$snapshot" "" "${TEST_ROOT}/attach-ack.log" "$CONFIG_FILE" --acknowledge-rollback \
+  || { cat "${TEST_ROOT}/attach-ack.log"; fail 'could not acknowledge restored attachment'; }
+run_receiver "$snapshot" "" "${TEST_ROOT}/attach.log" "$CONFIG_FILE" --attach-release-router \
+  || { cat "${TEST_ROOT}/attach.log"; fail 'router attachment failed'; }
+assert_contains "$HOST_CADDY" 'reverse_proxy sub2api-release-proxy:8080'
+assert_contains "$HOST_CADDY" "reverse_proxy ${PRIVATE_DIAL}"
+assert_not_contains "$ACTIVE_JSON" 'sub2api-green:8080'
+cmp -s "$HOST_CADDY" "$STARTUP_CADDY" || fail 'attach did not synchronize the startup file'
+
+cp "$HOST_CADDY" "$snapshot"
+touch "$FAKE_ROUTER_STATE/pending"
+if run_receiver "$snapshot" "" "${TEST_ROOT}/detach-pending.log" "$CONFIG_FILE" --detach-release-router; then
+  fail 'detached during a retained release'
+fi
+assert_contains "${TEST_ROOT}/detach-pending.log" 'release-router intent is pending'
+rm "$FAKE_ROUTER_STATE/pending"
+# Demonstrate detachment uses the current committed slot, not the attach source.
+printf 'sub2api-blue\n' >"$FAKE_ROUTER_STATE/slot"
+run_receiver "$snapshot" "" "${TEST_ROOT}/detach.log" "$CONFIG_FILE" --detach-release-router \
+  || { cat "${TEST_ROOT}/detach.log"; fail 'router detachment failed'; }
+assert_contains "$HOST_CADDY" 'reverse_proxy sub2api-blue:8080'
+assert_contains "$HOST_CADDY" "reverse_proxy ${PRIVATE_DIAL}"
+assert_not_contains "$ACTIVE_JSON" 'sub2api-release-proxy:8080'
+cmp -s "$HOST_CADDY" "$STARTUP_CADDY" || fail 'detach did not synchronize the startup file'
+
+# Exercise the real root metadata gate when the fixture runs in a local Linux container.
+if [ "$(id -u)" -eq 0 ]; then
+  cp "$HOST_CADDY" "$snapshot"
+  run_receiver "$snapshot" "" "${TEST_ROOT}/attach-offline-setup.log" "$CONFIG_FILE" --attach-release-router \
+    || { cat "${TEST_ROOT}/attach-offline-setup.log"; fail 'offline detach fixture could not attach'; }
+  cp "$HOST_CADDY" "$snapshot"
+  touch "$FAKE_ROUTER_STATE/stopped"
+  printf 'accepting\n' >"$FAKE_ROUTER_STATE/traffic-state"
+  printf 'standby\n' >"$FAKE_ROUTER_STATE/background/sub2api-blue"
+  chmod 644 "$FAKE_ROUTER_STATE/traffic-state" "$FAKE_ROUTER_STATE/background/sub2api-blue"
+  if run_receiver "$snapshot" "" "${TEST_ROOT}/offline-detach-fenced.log" "$CONFIG_FILE" --detach-release-router; then
+    fail 'offline detach accepted a slot without background authority'
+  fi
+  assert_contains "${TEST_ROOT}/offline-detach-fenced.log" 'requires a verified healthy serving/background slot'
+  printf 'active\n' >"$FAKE_ROUTER_STATE/background/sub2api-blue"
+  run_receiver "$snapshot" "" "${TEST_ROOT}/offline-detach.log" "$CONFIG_FILE" --detach-release-router \
+    || { cat "${TEST_ROOT}/offline-detach.log"; fail 'verified offline router detachment failed'; }
+  assert_contains "$HOST_CADDY" 'reverse_proxy sub2api-blue:8080'
+fi
 
 printf 'caddy config release receiver tests passed\n'

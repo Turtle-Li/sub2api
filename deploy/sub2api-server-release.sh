@@ -7,8 +7,36 @@
 
 set -Eeuo pipefail
 
+CUTOVER_INCIDENT=none
+ROUTER_RECOVERY=""
+ROUTER_FORCE_EXPECTED_SHA=""
+if [ "${1:-}" = --force-cutover ]; then
+  [ "$(id -u)" -eq 0 ] && [[ "${2:-}" =~ ^INC-[A-Za-z0-9][A-Za-z0-9._-]{0,58}$ ]] \
+    || { echo '--force-cutover requires root and an INC-<incident-id> argument' >&2; exit 2; }
+  CUTOVER_INCIDENT="$2"
+  shift 2
+  if [ "${1:-}" = --recover-release-router ]; then
+    [ "$#" -eq 3 ] && [ "$2" = finish ] && [[ "$3" =~ ^[0-9a-f]{40}$ ]] \
+      || { echo '--force-cutover recovery requires finish and the exact reviewed 40-character commit SHA' >&2; exit 2; }
+    ROUTER_FORCE_EXPECTED_SHA="$3"
+    set -- "$1" "$2"
+  elif [ "${1:-}" != --prebuilt ]; then
+    echo '--force-cutover requires a reviewed prebuilt image or a prepared release to finish by exact SHA' >&2
+    exit 2
+  fi
+fi
 RECOVER_RETAINED_CADDY_EXPOSURE=false
-if [ "$#" -eq 1 ] && [ "$1" = "--recover-retained-caddy-exposure" ]; then
+if [ "$#" -eq 2 ] && [ "$1" = --recover-release-router ]; then
+  case "$2" in finish|abort|drain) ROUTER_RECOVERY="$2" ;; *) echo 'Expected finish, abort or drain' >&2; exit 2 ;; esac
+  PREBUILT_MODE=true
+  SOURCE_DIR=""
+  IMAGE=""
+  COMMIT="router-recovery"
+  VERSION="router-recovery"
+  PUBLIC_HEALTH_URL="${SUB2API_PUBLIC_HEALTH_URL:-}"
+  PUBLIC_HEALTH_RESOLVE="${SUB2API_PUBLIC_HEALTH_RESOLVE:-}"
+  RUN_ID="router-${ROUTER_RECOVERY}-$(date -u '+%Y%m%d-%H%M%S')-$$"
+elif [ "$#" -eq 1 ] && [ "$1" = "--recover-retained-caddy-exposure" ]; then
   # This is the only restart-safe path for a wrapper-owned transaction after a
   # live Caddy reload was attempted. It deliberately has no image/build input:
   # the durable local and Caddy transactions supply the exact old/candidate
@@ -25,6 +53,9 @@ if [ "$#" -eq 1 ] && [ "$1" = "--recover-retained-caddy-exposure" ]; then
 elif [ "$#" -ne 6 ]; then
   echo "Usage: sub2api-server-release.sh SOURCE_DIR IMAGE COMMIT VERSION HEALTH_URL RUN_ID" >&2
   echo "   or: sub2api-server-release.sh --prebuilt IMAGE COMMIT VERSION HEALTH_URL RUN_ID" >&2
+  echo "   or: sub2api-server-release.sh --force-cutover INC-ID --prebuilt IMAGE COMMIT VERSION HEALTH_URL RUN_ID" >&2
+  echo "   or: sub2api-server-release.sh --recover-release-router finish|abort|drain" >&2
+  echo "   or: sub2api-server-release.sh --force-cutover INC-ID --recover-release-router finish EXPECTED_SHA" >&2
   echo "   or: sub2api-server-release.sh --recover-retained-caddy-exposure" >&2
   exit 2
 else
@@ -66,6 +97,7 @@ IMAGE_ROUTE_API_HOST="${SUB2API_IMAGE_ROUTE_API_HOST:-api.turtleligpt.com}"
 CADDY_TRANSACTION_PATH="${APP_DIR}/.gcp-tw-caddy-transaction.env"
 CADDY_CUSTOMER_HOST_TRANSACTION_PATH="${APP_DIR}/.cf-opt-totools-caddy.env"
 CADDY_SWITCH_TRANSACTION_PATH="${APP_DIR}/.sub2api-blue-green-caddy-transaction.env"
+ROUTER_MODE=false
 ALLOW_PREEXISTING_DRAINING_CONTAINER="${SUB2API_RELEASE_ALLOW_PREEXISTING_DRAINING_CONTAINER:-false}"
 DRAIN_MONITOR_SCRIPT="${SUB2API_DRAIN_MONITOR_SCRIPT:-${APP_DIR}/scripts/sub2api-drain-monitor.sh}"
 DRAIN_INTERVAL_SECONDS="${SUB2API_RELEASE_DRAIN_INTERVAL_SECONDS:-60}"
@@ -354,7 +386,7 @@ if [ "$DEPENDENCY_MODE" = external ]; then
   SWITCH_RUN_BACKUP=false
 fi
 
-if [ "$RECOVER_RETAINED_CADDY_EXPOSURE" != true ]; then
+if [ "$RECOVER_RETAINED_CADDY_EXPOSURE" != true ] && [ -z "$ROUTER_RECOVERY" ]; then
   if [ "$PREBUILT_MODE" != "true" ]; then
     case "$SOURCE_DIR" in
       "${WORK_ROOT%/}"/*) ;;
@@ -380,6 +412,9 @@ if ! sub2api_maintenance_lock_open "$MAINTENANCE_LOCK_FILE"; then
   die "unsafe maintenance lock: ${SUB2API_MAINTENANCE_LOCK_ERROR}"
 fi
 flock -n 8 || die "production maintenance or runtime recovery is already running"
+[ ! -e "${APP_DIR}/.sub2api-caddy-config-release-transaction.env" ] \
+  && [ ! -L "${APP_DIR}/.sub2api-caddy-config-release-transaction.env" ] \
+  || die "unfinished Caddy configuration publication exists"
 [ ! -e "$CADDY_TRANSACTION_PATH" ] && [ ! -L "$CADDY_TRANSACTION_PATH" ] \
   || die "unfinished GCP Taiwan Caddy listener transaction exists; commit or rollback it before a production release"
 [ ! -e "$CADDY_CUSTOMER_HOST_TRANSACTION_PATH" ] && [ ! -L "$CADDY_CUSTOMER_HOST_TRANSACTION_PATH" ] \
@@ -410,6 +445,23 @@ esac
 [ "$RECOVER_RETAINED_CADDY_EXPOSURE" != true ] || [ "$DUAL_NODE_RUNTIME_ENABLED" = true ] \
   || die "guarded retained-Caddy recovery requires SUB2API_DUAL_NODE_RUNTIME_ENABLED=true"
 
+if grep -qF 'sub2api-release-proxy:8080' "${APP_DIR}/Caddyfile"; then
+  [ "$RECOVER_RETAINED_CADDY_EXPOSURE" = false ] && [ "$PREBUILT_MODE" = true ] \
+    && [ "$DUAL_NODE_RUNTIME_ENABLED" = true ] && [ "$DEPENDENCY_MODE" = external ] \
+    && [ "$RELEASE_BACKGROUND_MODE" = activate ] && [ -n "$PUBLIC_HEALTH_URL" ] \
+    && [ -n "$PUBLIC_HEALTH_RESOLVE" ] \
+    || die "release-router mode requires prebuilt/external/active operation and a pinned local-origin health check"
+  ROUTER_MODE=true
+  # shellcheck disable=SC1091 # Installed beside the root-owned coordinator.
+  . "${SERVER_RELEASE_SCRIPT_DIR}/sub2api-release-router.sh"
+  # shellcheck disable=SC1091 # Installed beside the root-owned coordinator.
+  . "${SERVER_RELEASE_SCRIPT_DIR}/sub2api-router-release-lifecycle.sh"
+  sub2api_router_verify_caddy "${APP_DIR}/Caddyfile" "$CADDY_CONTAINER" "$DRAIN_CADDY_CONFIG_PATH" \
+    || die "release router is not consistently wired into Caddy"
+elif [ "$CUTOVER_INCIDENT" != none ] || [ -n "$ROUTER_RECOVERY" ]; then
+  die "force cutover/recovery is unavailable without the installed release router"
+fi
+
 run_node_state() {
   if [ "$DUAL_NODE_RUNTIME_ENABLED" != true ]; then
 	case "${1:-}" in
@@ -435,15 +487,19 @@ require_no_unfinished_local_transaction_before_stale_target_removal() {
   fi
 }
 
-if [ "$RECOVER_RETAINED_CADDY_EXPOSURE" != true ]; then
+if [ "$RECOVER_RETAINED_CADDY_EXPOSURE" != true ] && [ -z "$ROUTER_RECOVERY" ]; then
   available_bytes="$(df --output=avail -B1 / | tail -1 | tr -d '[:space:]')"
   [ "$available_bytes" -ge "$MIN_FREE_BYTES" ] || die "less than 8 GiB is free on the server"
 
-  active_upstream="$(grep -oE 'sub2api(-(blue|green))?:8080' "${APP_DIR}/Caddyfile" | sort -u)"
-  upstream_count="$(printf '%s\n' "$active_upstream" | sed '/^$/d' | wc -l)"
-  [ "$upstream_count" -eq 1 ] || die "Caddy upstream is ambiguous: $active_upstream"
-
-  OLD_CONTAINER="${active_upstream%:8080}"
+  if [ "$ROUTER_MODE" = true ]; then
+    sub2api_router idle || die "unfinished release-router intent"
+    OLD_CONTAINER="$(sub2api_router selected)" || die "no exclusive release-router slot"
+  else
+    active_upstream="$(grep -oE 'sub2api(-(blue|green))?:8080' "${APP_DIR}/Caddyfile" | sort -u)"
+    upstream_count="$(printf '%s\n' "$active_upstream" | sed '/^$/d' | wc -l)"
+    [ "$upstream_count" -eq 1 ] || die "Caddy upstream is ambiguous: $active_upstream"
+    OLD_CONTAINER="${active_upstream%:8080}"
+  fi
 # Three names remain available so a deliberately approved long-lived drain can
 # be retained. By default, however, a release refuses to start while any
 # inactive application container is still running: every application container
@@ -472,7 +528,7 @@ for candidate in "${release_candidates[@]}"; do
   fi
 done
 if [ "${#running_inactive_containers[@]}" -gt 0 ] \
-  && [ "$ALLOW_PREEXISTING_DRAINING_CONTAINER" != "true" ]; then
+  && { [ "$ROUTER_MODE" = true ] || [ "$ALLOW_PREEXISTING_DRAINING_CONTAINER" != "true" ]; }; then
   die "pre-existing inactive container(s) are still running: ${running_inactive_containers[*]}; wait for the drain monitor or stop them only after verifying zero active connections, because they can consume shared background queues"
 fi
 
@@ -485,6 +541,8 @@ for candidate in "${release_candidates[@]}"; do
   fi
 done
 [ -n "$NEW_CONTAINER" ] || die "no absent or stopped release target; other colors are still draining"
+[ "$ROUTER_MODE" != true ] || sub2api_router_percent "$NEW_CONTAINER" >/dev/null \
+  || die "the release router supports exactly two application slots"
 
 OLD_UPSTREAM="${OLD_CONTAINER}:8080"
 NEW_UPSTREAM="${NEW_CONTAINER}:8080"
@@ -492,7 +550,8 @@ OLD_IMAGE="$(docker inspect "$OLD_CONTAINER" --format '{{.Config.Image}}' 2>/dev
 OLD_RUNNING="$(docker inspect "$OLD_CONTAINER" --format '{{.State.Running}}' 2>/dev/null || true)"
 OLD_HEALTH="$(docker inspect "$OLD_CONTAINER" --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' 2>/dev/null || true)"
 [ "$OLD_RUNNING" = "true" ] || die "active container is not running: $OLD_CONTAINER"
-[ "$OLD_HEALTH" = "healthy" ] || die "active container is not healthy: $OLD_CONTAINER ($OLD_HEALTH)"
+[ "$OLD_HEALTH" = healthy ] || [ "$CUTOVER_INCIDENT" != none ] \
+  || die "active container is not healthy: $OLD_CONTAINER ($OLD_HEALTH)"
   if ! verify_image_route_contract_views; then
     die "current Caddy image route contract is invalid; refusing to start a release"
   fi
@@ -515,6 +574,12 @@ caddy_views_point_uniquely_to_upstream() {
   local caddy_config
   local host_config
   local startup_config
+
+  if [ "$ROUTER_MODE" = true ]; then
+    sub2api_router_verify_caddy "${APP_DIR}/Caddyfile" "$CADDY_CONTAINER" "$DRAIN_CADDY_CONFIG_PATH" \
+      && [ "$(sub2api_router selected)" = "${expected_upstream%:8080}" ]
+    return
+  fi
 
   if ! host_config="$(cat "${APP_DIR}/Caddyfile")"; then
     log "WARNING: could not read host Caddyfile while checking ${expected_upstream}" >&2
@@ -993,6 +1058,23 @@ if [ "$RECOVER_RETAINED_CADDY_EXPOSURE" = true ]; then
   exit 0
 fi
 
+if [ -n "$ROUTER_RECOVERY" ]; then
+  if [ "$ROUTER_RECOVERY" = drain ]; then
+    router_resume_drain
+  else
+    recover_router_release "$ROUTER_RECOVERY" "$ROUTER_FORCE_EXPECTED_SHA"
+  fi
+  exit 0
+fi
+
+if [ "$ROUTER_MODE" = true ]; then
+  # Run before a stopped target is removed or another application starts.
+  router_reviewed_image_id "$IMAGE" "$COMMIT" >/dev/null \
+    || die "release-router image is not the exact reviewed prebuilt revision"
+  sub2api_router_memory_gate "$APP_DIR" before-start \
+    || die "before-start memory gate refused the router release"
+fi
+
 run_node_state bootstrap >>"${LOG_DIR}/node-state.log" \
   || die "could not bootstrap node runtime state"
 node_state_status="$(run_node_state status)" \
@@ -1061,6 +1143,11 @@ fi
 
 docker image inspect "$IMAGE" >/dev/null || die "built image is missing"
 log "Image ready: $(docker image inspect "$IMAGE" --format '{{.Id}} {{.Size}} bytes')"
+
+if [ "$ROUTER_MODE" = true ]; then
+  run_router_release
+  exit 0
+fi
 
 rollback() {
   local rollback_source_running

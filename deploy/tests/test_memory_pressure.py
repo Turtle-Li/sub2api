@@ -104,11 +104,13 @@ class MemoryPressureTest(unittest.TestCase):
         self.write(f"{fixture}/memory.events", "low 0\noom 2\noom_kill 1\n")
         self.write(f"{fixture}/memory.swap.current", "2097152\n")
         response = subprocess.CompletedProcess([], 1,
-            f"/sub2api-blue {identity} 81\n/sub2api-candidate-caddy {identity} 82\n/other {identity} 81\n/sub2api-green {identity} 0\n",
+            f"/sub2api-blue {identity} 81\n/sub2api-candidate-caddy {identity} 82\n/other {identity} 81\n"
+            f"/sub2api-release-proxy {identity} 81\n/sub2api-green {identity} 0\n",
             "intentionally absent slots")
         with patch.object(memory.subprocess, "run", return_value=response):
             actual = memory.container_memory(self.proc, self.proc / "sys/fs/cgroup")
-        self.assertEqual(actual, {"sub2api-blue": {"current_mib": 12, "anon_mib": 8, "file_mib": 3, "oom": 2, "oom_kill": 1, "swap_mib": 2},
+        expected = {"current_mib": 12, "anon_mib": 8, "file_mib": 3, "oom": 2, "oom_kill": 1, "swap_mib": 2}
+        self.assertEqual(actual, {"sub2api-blue": expected, "sub2api-release-proxy": expected,
                                   "sub2api-candidate-caddy": {"status": "unavailable"}})
 
 

@@ -833,7 +833,7 @@ unique_upstream_from_file() {
   local count
 
   [ -r "$config_file" ] || return 1
-  matches="$(grep -oE 'sub2api(-(blue|green))?:8080' "$config_file" | sort -u || true)"
+  matches="$(grep -oE 'sub2api(-(blue|green|release-proxy))?:8080' "$config_file" | sort -u || true)"
   count="$(printf '%s\n' "$matches" | awk 'NF { count += 1 } END { print count + 0 }')"
   [ "$count" -eq 1 ] || return 1
   printf '%s\n' "$matches"
@@ -844,7 +844,7 @@ unique_upstream_from_text() {
   local matches
   local count
 
-  matches="$(printf '%s\n' "$config_text" | grep -oE 'sub2api(-(blue|green))?:8080' | sort -u || true)"
+  matches="$(printf '%s\n' "$config_text" | grep -oE 'sub2api(-(blue|green|release-proxy))?:8080' | sort -u || true)"
   count="$(printf '%s\n' "$matches" | awk 'NF { count += 1 } END { print count + 0 }')"
   [ "$count" -eq 1 ] || return 1
   printf '%s\n' "$matches"
@@ -1704,11 +1704,23 @@ fi
   || die "unfinished customer Host Caddy transaction exists; runtime recovery is fenced until commit or rollback"
 [ ! -e "$CADDY_SWITCH_TRANSACTION_PATH" ] && [ ! -L "$CADDY_SWITCH_TRANSACTION_PATH" ] \
   || die "unfinished blue-green Caddy upstream transaction exists; runtime recovery is fenced until the release helper recovers it"
+[ ! -e "${APP_DIR}/.sub2api-caddy-config-release-transaction.env" ] \
+  && [ ! -L "${APP_DIR}/.sub2api-caddy-config-release-transaction.env" ] \
+  || die "unfinished Caddy configuration publication exists; runtime recovery is fenced"
 
 if ! ACTIVE_UPSTREAM="$(unique_upstream_from_file "$CADDYFILE")"; then
   die "Caddyfile must contain exactly one supported active upstream: ${CADDYFILE}"
 fi
-ACTIVE_CONTAINER="${ACTIVE_UPSTREAM%:8080}"
+if [ "$ACTIVE_UPSTREAM" = 'sub2api-release-proxy:8080' ]; then
+  # shellcheck disable=SC1091 # Installed beside the root-owned runtime guard.
+  . "${RUNTIME_GUARD_SCRIPT_DIR}/sub2api-release-router.sh"
+  [ "$DUAL_NODE_RUNTIME_ENABLED" = true ] && [ "$DEPENDENCY_MODE" = external ] \
+    || die "release-router recovery requires the external runtime and background fence"
+  sub2api_router idle || die "interrupted router release requires guarded operator recovery; no slot restarted or promoted"
+  ACTIVE_CONTAINER="$(sub2api_router selected)" || die "cannot verify the exclusive release-router slot"
+else
+  ACTIVE_CONTAINER="${ACTIVE_UPSTREAM%:8080}"
+fi
 case "$ACTIVE_CONTAINER" in
   sub2api|sub2api-blue|sub2api-green) ;;
   *) die "unsupported active container parsed from Caddyfile: ${ACTIVE_CONTAINER}" ;;
@@ -1743,6 +1755,10 @@ verify_caddy_matches "$ACTIVE_UPSTREAM" \
   || die "host Caddyfile and Caddy admin configuration are not consistent"
 verify_caddy_startup_file "$ACTIVE_UPSTREAM" \
   || die "host Caddyfile and Caddy startup configuration are not consistent"
+if [ "$ACTIVE_UPSTREAM" = 'sub2api-release-proxy:8080' ]; then
+  sub2api_router_verify_caddy "$CADDYFILE" "$CADDY_CONTAINER" "$CADDY_CONFIG_PATH" \
+    || die "release-router Caddy wiring is not verified"
+fi
 
 ACTIVE_RUNTIME_STATE_INVALID=false
 if container_is_healthy "$ACTIVE_CONTAINER"; then
@@ -1784,6 +1800,13 @@ if [ "$ACTIVE_RUNTIME_STATE_INVALID" != true ] && try_restore_active; then
   isolate_active_container \
     || die "could not isolate recovered active container with stale runtime-state binds"
   ACTIVE_RUNTIME_STATE_INVALID=true
+fi
+
+if [ "$ACTIVE_UPSTREAM" = 'sub2api-release-proxy:8080' ]; then
+  # Automatic historical selection could re-admit a generation intentionally
+  # isolated in an emergency. Only same-slot repair is automatic here.
+  write_failure_state 'release-router-selected-slot-not-recoverable'
+  die "selected router slot did not recover in place; historical fallback requires explicit guarded recovery"
 fi
 
 # A previous release may still have its old color draining.  Only after the

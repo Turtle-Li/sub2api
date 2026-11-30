@@ -1,0 +1,20 @@
+# Run as a separate Compose project. This intentionally has no published ports.
+services:
+  release-proxy:
+    image: ${SUB2API_RELEASE_ROUTER_IMAGE:?set a reviewed linux/amd64 HAProxy 3.0 image by digest}
+    container_name: sub2api-release-proxy
+    command: [haproxy, -f, /etc/sub2api-release-router/haproxy.cfg]
+    user: '0:0' # Own the root-only Unix socket; no Linux capabilities.
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    restart: unless-stopped
+    volumes:
+      - /etc/sub2api-release-router:/etc/sub2api-release-router:ro
+      - /etc/sub2api-release-router/admin:/etc/sub2api-release-router/admin:rw
+    networks: [application]
+
+networks:
+  application:
+    external: true
+    name: ${SUB2API_RUNTIME_GUARD_NETWORK:-sub2api_default}

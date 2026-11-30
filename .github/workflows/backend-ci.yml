@@ -49,6 +49,7 @@ jobs:
           /bin/bash -n deploy/sub2api-github-deploy-trigger.sh
           /bin/bash -n deploy/install-github-deploy-trigger.sh
           /bin/bash -n deploy/sub2api-server-release.sh
+          /bin/bash deploy/tests/router-release-lifecycle-test.sh
           /bin/bash -n deploy/sub2api-reviewed-refunds-rollout.sh
           /bin/bash deploy/tests/reviewed-refunds-rollout-test.sh
           /bin/bash -n deploy/sub2api-blue-green-release.sh
@@ -78,6 +79,8 @@ jobs:
           /bin/bash deploy/gcp-taiwan-line/tests/transport-config-test.sh
           shellcheck \
             deploy/sub2api-caddy-config-release.sh \
+            deploy/sub2api-release-router.sh \
+            deploy/sub2api-router-release-lifecycle.sh \
             deploy/tests/caddy-config-release-test.sh \
             deploy/gcp-taiwan-line/azure-caddy-listeners.sh \
             deploy/gcp-taiwan-line/gcp-startup-bootstrap.sh \
@@ -100,6 +103,8 @@ jobs:
         env:
           SUB2API_NODE_STATE_DOCKER_BIND_REQUIRE: '1'
         run: /bin/bash deploy/tests/node-state-docker-bind-test.sh
+      - name: Rehearse connection-safe cutover through Caddy and HAProxy
+        run: python3 deploy/tests/rehearse_release_router.py --pull
 
   test:
     runs-on: ubuntu-latest

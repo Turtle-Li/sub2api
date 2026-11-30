@@ -803,6 +803,9 @@ for file in \
   deploy/sub2api-github-image-release.sh \
   deploy/sub2api-caddy-config-release.sh \
   deploy/sub2api-server-release.sh \
+  deploy/sub2api-release-router.sh \
+  deploy/sub2api-release-router.py \
+  deploy/sub2api-router-release-lifecycle.sh \
   deploy/sub2api-reviewed-refunds-rollout.sh \
   deploy/sub2api-real-request-probe.sh \
   deploy/sub2api-drain-monitor.sh \
@@ -833,6 +836,8 @@ bash -n "${SOURCE_ROOT}/deploy/sub2api-autodeploy.sh"
 bash -n "${SOURCE_ROOT}/deploy/sub2api-github-image-release.sh"
 bash -n "${SOURCE_ROOT}/deploy/sub2api-caddy-config-release.sh"
 bash -n "${SOURCE_ROOT}/deploy/sub2api-server-release.sh"
+bash -n "${SOURCE_ROOT}/deploy/sub2api-release-router.sh"
+bash -n "${SOURCE_ROOT}/deploy/sub2api-router-release-lifecycle.sh"
 bash -n "${SOURCE_ROOT}/deploy/sub2api-reviewed-refunds-rollout.sh"
 bash -n "${SOURCE_ROOT}/deploy/sub2api-real-request-probe.sh"
 bash -n "${SOURCE_ROOT}/deploy/sub2api-url-allowlist-config.sh"
@@ -1032,6 +1037,14 @@ install -D -m 750 "${SOURCE_ROOT}/deploy/sub2api-runtime-guard.sh" \
   "$RUNTIME_GUARD_EXECUTABLE"
 install -D -m 750 "${SOURCE_ROOT}/deploy/sub2api-maintenance-lock.sh" \
   "${RUNTIME_GUARD_EXECUTABLE%/*}/sub2api-maintenance-lock.sh"
+for router_helper in sub2api-release-router.sh sub2api-release-router.py sub2api-router-release-lifecycle.sh; do
+  install -D -m 750 "${SOURCE_ROOT}/deploy/${router_helper}" "${SCRIPT_DIR}/${router_helper}"
+done
+if [ "${RUNTIME_GUARD_EXECUTABLE%/*}" != "$SCRIPT_DIR" ]; then
+  for router_helper in sub2api-release-router.sh sub2api-release-router.py; do
+    install -D -m 750 "${SOURCE_ROOT}/deploy/${router_helper}" "${RUNTIME_GUARD_EXECUTABLE%/*}/${router_helper}"
+  done
+fi
 install -D -m 755 "${SOURCE_ROOT}/deploy/sub2api-github-deploy-trigger.sh" \
   "${SCRIPT_DIR}/sub2api-github-deploy-trigger.sh"
 install -D -m 750 "${SOURCE_ROOT}/deploy/install-github-deploy-trigger.sh" \
