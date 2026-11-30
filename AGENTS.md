@@ -125,6 +125,12 @@
   existing delivery, not generation; preserve staged bytes, holds and claims
   until the original deadline and ledger rules can be applied.
 
+## Codex Responses billing errors
+
+- Before changing Codex balance or subscription errors, read
+  `docs/operations/CODEX_BILLING_ERROR_COMPAT_20260913.md`. Preserve the
+  Chinese HTTP error and pre-upgrade, billing-only WebSocket fallback.
+
 ## Codex OAuth relay Fast compatibility
 
 - Before changing CPR relay billing declarations or usage-list Fast badges, read

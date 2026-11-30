@@ -142,9 +142,8 @@ func responsesQueueStreamEnabled(c *gin.Context, requested bool) bool {
 	return requested && !isCodexBillingCompatibilityRequest(c)
 }
 
-// writeCodexBillingErrorResponse uses the Codex HTTP error path that displays a
-// UTF-8 response body verbatim and does not retry. Codex discards ordinary 429
-// bodies, while its usage-limit promo header only accepts ASCII text.
+// writeCodexBillingErrorResponse sends verbatim UTF-8 guidance over HTTP and
+// requests HTTP fallback on rejected official Codex WebSocket handshakes.
 func writeCodexBillingErrorResponse(c *gin.Context, code, message string) bool {
 	if !isCodexBillingCompatibilityRequest(c) {
 		return false
@@ -156,7 +155,7 @@ func writeCodexBillingErrorResponse(c *gin.Context, code, message string) bool {
 	}
 
 	c.Header(openai.CodexBillingErrorCodeHeader, normalizedCode)
-	c.Data(http.StatusBadRequest, "text/plain; charset=utf-8", []byte(message))
+	c.Data(openai.CodexBillingErrorHTTPStatus(c.Request), "text/plain; charset=utf-8", []byte(message))
 	return true
 }
 

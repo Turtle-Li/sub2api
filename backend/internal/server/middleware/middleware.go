@@ -82,16 +82,14 @@ func AbortWithError(c *gin.Context, statusCode int, code, message string) {
 }
 
 // abortWithClientBillingError preserves the existing Sub2 business response for
-// ordinary clients. Recognized Codex-engine Responses requests receive a
-// non-retryable plain-text 400 because those clients display that body verbatim;
-// ordinary 429 bodies are discarded, and the Codex usage-limit promo header
-// cannot carry Chinese text.
+// ordinary clients. Codex Responses POSTs receive non-retryable plain-text
+// guidance; a rejected official Codex WebSocket handshake requests HTTP fallback.
 func abortWithClientBillingError(c *gin.Context, statusCode int, code, message string) {
 	if c != nil && c.Request != nil && isOpenAICompatibleAPIKeyRequest(c) &&
 		openai.IsCodexBillingErrorClientByHeaders(c.GetHeader("User-Agent"), c.GetHeader("originator")) {
 		if normalizedCode, ok := openai.NormalizeCodexBillingErrorCode(code); ok {
 			c.Header(openai.CodexBillingErrorCodeHeader, normalizedCode)
-			c.Data(http.StatusBadRequest, "text/plain; charset=utf-8", []byte(message))
+			c.Data(openai.CodexBillingErrorHTTPStatus(c.Request), "text/plain; charset=utf-8", []byte(message))
 			c.Abort()
 			return
 		}

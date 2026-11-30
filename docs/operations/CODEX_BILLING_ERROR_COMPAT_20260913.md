@@ -10,9 +10,9 @@ Sub2 prompt instead of
 `exceeded retry limit, last status: 429 Too Many Requests`.
 
 For a strictly recognized official Codex client, or an exact
-production-observed compatible client listed below, on a Responses route, both
-business rejections use HTTP 400 with a UTF-8 `text/plain` body containing the
-existing Chinese message verbatim. Subscription exhaustion must use the message
+production-observed compatible client listed below, a normal Responses HTTP
+request receives HTTP 400 with a UTF-8 `text/plain` body containing the existing
+Chinese message verbatim. Subscription exhaustion must use the message
 produced by `SubscriptionUsageLimitMessage`, including the current reset-card
 count when that lookup succeeds. For example:
 
@@ -49,9 +49,42 @@ Codex streaming requests must not commit an SSE heartbeat before the
 post-queue billing check. Compact keepalive starts only after that check. The
 Responses WebSocket path checks subscription or wallet funding before ingress
 admission and once more immediately before `coderws.Accept`; after upgrade it
-checks only platform quota, API-key windows, and RPM. This keeps terminal
-subscription and wallet errors on the HTTP 400 path even when funding changes
-between API-key middleware and the WebSocket handshake.
+checks only platform quota, API-key windows, and RPM. This keeps funding
+rejections before upgrade even when funding changes between API-key middleware
+and the WebSocket handshake.
+
+### WebSocket handshake fallback (2026-11-30)
+
+Read-only production evidence from revision `6edd05806231ac1f286c3353ecd90d10e8b1de75`
+at 2026-11-30 09:48 UTC: 16 Responses wallet denials from Desktop engine
+`0.171.0-alpha.13.2` returned HTTP 400 with Chinese guidance. Of the 13 request
+IDs found in the bounded access log, all 13 were `GET` against the Responses
+WebSocket route; three could not be correlated. Different failures can also
+produce an exclamation mark; this evidence covers the wallet rejection path.
+
+Loopback tests with the bundled Desktop engine and CLI `0.172.0` both yielded an
+empty terminal error when a failed WebSocket handshake's headers arrived 50 ms
+before its UTF-8 400 body. Writing them together preserved the message. Returning
+426 on the handshake instead produced one authenticated HTTP POST and the full
+Chinese terminal `error.message`, without a model call. This establishes the
+transport failure, not which release first introduced it.
+
+Pre-merge acceptance on the `5610f1fdb` main base used the patched Sub2 API-key
+middleware and an in-memory zero-balance fixture, with no upstream configured.
+Each client made one `GET 426` and one authenticated `POST 400`. The Desktop
+app-server emitted one terminal error with the original Chinese text and
+`willRetry=false`; CLI `0.172.0` printed that text in its normal terminal output.
+The Desktop GUI and production edge were not tested.
+
+For official Codex identities only, a `GET` Responses WebSocket handshake
+rejected by one of the four allowlisted billing codes now returns HTTP 426,
+retaining the same body and `X-Sub2-Error-Code` for diagnostics. The client needs
+only the status to fall back, not any part of the handshake body. The ordinary
+POST re-runs admission and returns the original 400 advice if still ineligible.
+No WebSocket is accepted, no turn was forwarded by the rejected handshake, and
+Sub2 does not replay anything. A Codex session that falls back can stay on HTTP
+for the rest of that session. Healthy WebSockets, already-upgraded streams,
+Claudian, other clients, and non-billing errors retain their previous behavior.
 
 ## Fixed upstream reference
 
@@ -86,6 +119,22 @@ local runtime probe with Codex Desktop `0.154.0-alpha.6.2` on 2026-09-13
 displayed both Chinese messages verbatim, including a two-card subscription
 count.
 
+The handshake fallback also uses the official `rust-v0.172.0` reference at
+`3d86e43b075adeba2193ec5c22ac92f55afd82e6` (Apache-2.0):
+
+- `codex-rs/core/src/client.rs`: HTTP 426 from WebSocket connection setup
+  triggers HTTP fallback, both at preconnect and when opening a turn stream.
+  The September revision above also has a 426 fallback.
+- `codex-rs/core/tests/suite/client.rs`:
+  `provider_auth_command_refreshes_during_websocket_preconnect` exercises a
+  426 handshake response followed by an authenticated HTTP stream.
+- `codex-rs/codex-api/src/endpoint/responses_websocket.rs`: `map_ws_error`
+  maps the handshake response body only when bytes are present and valid UTF-8.
+- `codex-rs/codex-api/src/api_bridge_tests.rs`:
+  `map_api_error_keeps_other_400_errors_generic` preserves the whole 400 body;
+  `map_api_error_distinguishes_http_quota_errors_from_rate_limits` checks
+  separate 429 error classifications, not verbatim message display.
+
 ## Regression scope
 
 Keep coverage for the pre-forward billing writers and protocol boundaries:
@@ -97,8 +146,9 @@ Keep coverage for the pre-forward billing writers and protocol boundaries:
 - streamed Responses queue and compact keepalive before billing recheck
 
 Each must cover subscription exhaustion and insufficient balance, preserve the
-non-Codex contract, and assert the Codex status, UTF-8 content type, exact
-Chinese body, and `X-Sub2-Error-Code` header. Client recognition must use the
+non-Codex contract, and assert the Codex status (426 on a rejected official
+WebSocket handshake, 400 on HTTP), UTF-8 content type, exact Chinese body,
+and `X-Sub2-Error-Code` header. Client recognition must use the
 strict official matcher or a documented exact billing-only client prefix or
 originator. Embedded tokens in a browser User-Agent must not activate the
 adapter. Ops coverage must ensure the header restores the original billing
@@ -118,8 +168,9 @@ expiry time, authentication returns `SUBSCRIPTION_EXPIRED` with:
 
 > 订阅已到期，请续费或切换至其他有效订阅分组后重试。
 
-Recognized Codex Responses clients receive the existing terminal plain-text 400
-format and business-code header. Other clients retain 403 and their JSON
+Recognized Codex Responses clients receive the terminal plain-text 400 on HTTP
+and business-code header, with the same official-handshake fallback above.
+Other clients retain 403 and their JSON
 response shape; Gemini uses the same guidance in its native error envelope.
 Unexpected subscription lookup failures return 500 `SUBSCRIPTION_LOOKUP_FAILED`
 (native numeric code for Gemini) rather than incorrectly asking users to renew.

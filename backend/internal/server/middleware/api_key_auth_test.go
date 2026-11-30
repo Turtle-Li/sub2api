@@ -1613,6 +1613,7 @@ func TestAPIKeyAuthRejectsExhaustedBalance(t *testing.T) {
 	cfg := &config.Config{RunMode: config.RunModeStandard}
 	apiKeyService := service.NewAPIKeyService(apiKeyRepo, nil, nil, nil, nil, nil, cfg)
 	router := newAuthTestRouter(apiKeyService, nil, cfg)
+	router.GET("/v1/responses", func(c *gin.Context) { c.Status(http.StatusSwitchingProtocols) })
 
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/t", nil)
@@ -1660,6 +1661,40 @@ func TestAPIKeyAuthRejectsExhaustedBalance(t *testing.T) {
 	require.Empty(t, w.Header().Get("X-Codex-Promo-Message"))
 	require.Empty(t, w.Header().Get("Retry-After"))
 	require.Equal(t, "账户余额不足，请充值后再试。", w.Body.String())
+
+	const desktopUA = "Codex Desktop/0.171.0-alpha.13.2"
+	for _, tc := range []struct {
+		name, method, userAgent, connection string
+		status                              int
+	}{
+		{"official handshake falls back", http.MethodGet, desktopUA, "keep-alive, Upgrade", http.StatusUpgradeRequired},
+		{"official HTTP fallback preserves guidance", http.MethodPost, desktopUA, "", http.StatusBadRequest},
+		{"non-upgrade header token", http.MethodGet, desktopUA, "not-an-upgrade", http.StatusBadRequest},
+		{"Claudian keeps its previous contract", http.MethodGet, "claudian/0.153.4 unknown (claudian; 1.0.0)", "Upgrade", http.StatusBadRequest},
+		{"non-Codex keeps its previous contract", http.MethodGet, "test-websocket-client/1.0", "Upgrade", http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(tc.method, "/v1/responses", nil)
+			req.Header.Set("Authorization", "Bearer "+apiKey.Key)
+			req.Header.Set("User-Agent", tc.userAgent)
+			if tc.connection != "" {
+				req.Header.Set("Connection", tc.connection)
+				req.Header.Set("Upgrade", "websocket")
+			}
+			router.ServeHTTP(w, req)
+
+			require.Equal(t, tc.status, w.Code)
+			if tc.status == http.StatusForbidden {
+				require.Empty(t, w.Header().Get("X-Sub2-Error-Code"))
+				requireAPIKeyAuthError(t, w, "INSUFFICIENT_BALANCE", "账户余额不足，请充值后再试。")
+				return
+			}
+			require.Equal(t, "text/plain; charset=utf-8", w.Header().Get("Content-Type"))
+			require.Equal(t, "INSUFFICIENT_BALANCE", w.Header().Get("X-Sub2-Error-Code"))
+			require.Equal(t, "账户余额不足，请充值后再试。", w.Body.String())
+		})
+	}
 }
 
 func TestAPIKeyAuthOpenAIQuotaErrorFormat(t *testing.T) {

@@ -1,8 +1,11 @@
 package openai
 
 import (
+	"net/http"
 	"regexp"
 	"strings"
+
+	"golang.org/x/net/http/httpguts"
 )
 
 // CodexBillingErrorCodeHeader preserves the Sub2 business classification when
@@ -25,10 +28,25 @@ func IsCodexBillingErrorClientByHeaders(userAgent, originator string) bool {
 	if strings.HasPrefix(normalizeCodexClientHeader(userAgent), codexBillingErrorClaudianOriginator+"/") {
 		return isClaudianBillingErrorClient(userAgent, originator)
 	}
-	if IsCodexOfficialClientRequestStrict(userAgent) || IsCodexOfficialClientOriginator(originator) {
-		return true
+	return isOfficialCodexBillingErrorClient(userAgent, originator)
+}
+
+func isOfficialCodexBillingErrorClient(userAgent, originator string) bool {
+	return IsCodexOfficialClientRequestStrict(userAgent) || IsCodexOfficialClientOriginator(originator)
+}
+
+// CodexBillingErrorHTTPStatus is only for an already matched Responses billing
+// rejection. Codex can lose the HTTP body of a failed WebSocket handshake. A
+// 426 asks the official client to fall back before any turn reached upstream;
+// the normal POST then rechecks funding and carries the original UTF-8 text.
+func CodexBillingErrorHTTPStatus(r *http.Request) int {
+	if r != nil && r.Method == http.MethodGet &&
+		httpguts.HeaderValuesContainsToken(r.Header.Values("Connection"), "upgrade") &&
+		httpguts.HeaderValuesContainsToken(r.Header.Values("Upgrade"), "websocket") &&
+		isOfficialCodexBillingErrorClient(r.UserAgent(), r.Header.Get("originator")) {
+		return http.StatusUpgradeRequired
 	}
-	return false
+	return http.StatusBadRequest
 }
 
 func isClaudianBillingErrorClient(userAgent, originator string) bool {

@@ -136,7 +136,7 @@ func TestOpenAIResponsesWebSocketFinalFundingCheckRejectsCodexSubscriptionBefore
 
 	h.ResponsesWebSocket(c)
 
-	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Equal(t, http.StatusUpgradeRequired, w.Code)
 	require.Equal(t, "text/plain; charset=utf-8", w.Header().Get("Content-Type"))
 	require.Equal(t, "USAGE_LIMIT_EXCEEDED", w.Header().Get("X-Sub2-Error-Code"))
 	require.Equal(t, 2, billingCacheSource.calls, "funding must be rechecked immediately before upgrade")
