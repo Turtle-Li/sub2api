@@ -40,7 +40,7 @@ const (
 
 	notificationEmailTemplateKeyPrefix    = "notification_email_template:"
 	notificationEmailPreferenceKeyPrefix  = "notification_email_preference:"
-	notificationEmailDeliveryKeyPrefix    = "notification_email_delivery:"
+	NotificationEmailDeliveryKeyPrefix    = "notification_email_delivery:"
 	notificationEmailLocaleUserKeyPrefix  = "notification_email_locale:user:"
 	notificationEmailLocaleEmailKeyPrefix = "notification_email_locale:email:"
 	notificationEmailUnsubscribeSecretKey = "notification_email_unsubscribe_secret"
@@ -880,14 +880,14 @@ func notificationEmailDeliveryKey(event, sourceType, sourceID, recipient, remind
 		strings.ToLower(strings.TrimSpace(recipient)),
 		safeNotificationEmailKeyPart(reminderKey),
 	}, "\x00")
-	return notificationEmailDeliveryKeyPrefix + "v2:" + notificationEmailHash(identity)
+	return NotificationEmailDeliveryKeyPrefix + "v2:" + notificationEmailHash(identity)
 }
 
 func legacyNotificationEmailDeliveryKey(event, sourceType, sourceID, recipient, reminderKey string) string {
 	if strings.TrimSpace(sourceType) == "" || strings.TrimSpace(sourceID) == "" || strings.TrimSpace(recipient) == "" {
 		return ""
 	}
-	parts := []string{notificationEmailDeliveryKeyPrefix, event, ":", safeNotificationEmailKeyPart(sourceType), ":", safeNotificationEmailKeyPart(sourceID), ":", notificationEmailHash(recipient)}
+	parts := []string{NotificationEmailDeliveryKeyPrefix, event, ":", safeNotificationEmailKeyPart(sourceType), ":", safeNotificationEmailKeyPart(sourceID), ":", notificationEmailHash(recipient)}
 	if strings.TrimSpace(reminderKey) != "" {
 		parts = append(parts, ":", safeNotificationEmailKeyPart(reminderKey))
 	}

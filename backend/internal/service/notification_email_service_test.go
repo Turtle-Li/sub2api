@@ -629,7 +629,7 @@ func TestNotificationEmailDeliveryKeyUsesShortStableHash(t *testing.T) {
 	)
 	require.NotEmpty(t, key)
 	require.LessOrEqual(t, len(key), 100)
-	require.True(t, strings.HasPrefix(key, notificationEmailDeliveryKeyPrefix+"v2:"))
+	require.True(t, strings.HasPrefix(key, NotificationEmailDeliveryKeyPrefix+"v2:"))
 	require.Equal(t, key, notificationEmailDeliveryKey(
 		NotificationEmailEventSubscriptionExpiryReminder,
 		"user_subscription",

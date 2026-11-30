@@ -318,7 +318,9 @@ func (r *settingRepository) SetMultiple(ctx context.Context, settings map[string
 }
 
 func (r *settingRepository) GetAll(ctx context.Context) (map[string]string, error) {
-	settings, err := r.client.Setting.Query().All(ctx)
+	// Configuration snapshots do not own notification delivery receipts. The
+	// mail service continues to read its durable idempotency records by exact key.
+	settings, err := r.client.Setting.Query().Where(setting.Not(setting.KeyHasPrefix(service.NotificationEmailDeliveryKeyPrefix))).Select(setting.FieldKey, setting.FieldValue).All(ctx)
 	if err != nil {
 		return nil, err
 	}
