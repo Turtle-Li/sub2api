@@ -1067,14 +1067,17 @@ recover_guarded_attachment() {
   validate_root_owned_directory 'Caddy rollback backup directory' "$BACKUP_DIR"
   validate_root_owned_readonly_file 'Caddy rollback backup' "$BACKUP_PATH"
   validate_root_owned_readonly_file 'retained Caddy candidate' "$CANDIDATE_PATH"
-  [ "$(file_sha "$BACKUP_PATH")" = "$BEFORE_SHA" ] \
-    && [ "$(file_sha "$CANDIDATE_PATH")" = "$AFTER_SHA" ] \
-    && [ "$(file_identity "$CADDYFILE")" = "$HOST_INODE" ] \
-    && guarded_source_ok || die 'stop-post could not verify the original/candidate files and serving generation'
+  if [ "$(file_sha "$BACKUP_PATH")" != "$BEFORE_SHA" ] \
+    || [ "$(file_sha "$CANDIDATE_PATH")" != "$AFTER_SHA" ] \
+    || [ "$(file_identity "$CADDYFILE")" != "$HOST_INODE" ] \
+    || ! guarded_source_ok; then
+    die 'stop-post could not verify the original/candidate files and serving generation'
+  fi
 
-  active_json="$(read_active_config)" && active_facts="$(caddy_json_proxy_facts "$active_json")" \
-    && active_sha="$(caddy_json_sha "$active_json" "active:${active_facts%% *}")" \
-    || die 'stop-post could not identify active Caddy configuration'
+  if ! active_json="$(read_active_config)" || ! active_facts="$(caddy_json_proxy_facts "$active_json")" \
+    || ! active_sha="$(caddy_json_sha "$active_json" "active:${active_facts%% *}")"; then
+    die 'stop-post could not identify active Caddy configuration'
+  fi
   case "${active_facts%% *}:${active_sha}" in
     "${BEFORE_SLOT}:${BEFORE_CONFIG_SHA}"|"router:${AFTER_CONFIG_SHA}") ;;
     *) die 'stop-post refuses to overwrite an unrelated active Caddy configuration' ;;
@@ -1314,10 +1317,12 @@ if [ "$MODE" = acknowledge-rollback ]; then
   exit 0
 fi
 if [ "$MODE" = attach-release-router ]; then
-  ATTACH_SOURCE_ID="$(docker inspect "$ROUTED_CONTAINER" --format '{{.Id}}')" \
-    && ATTACH_CADDY_ID="$(docker inspect "$CADDY_CONTAINER" --format '{{.Id}}')" \
-    && [[ "$ATTACH_SOURCE_ID" =~ ^[0-9a-f]{64}$ && "$ATTACH_CADDY_ID" =~ ^[0-9a-f]{64}$ ]] \
-    && guarded_source_ok || die 'could not verify the exact direct serving and background generation'
+  if ! ATTACH_SOURCE_ID="$(docker inspect "$ROUTED_CONTAINER" --format '{{.Id}}')" \
+    || ! ATTACH_CADDY_ID="$(docker inspect "$CADDY_CONTAINER" --format '{{.Id}}')" \
+    || [[ ! "$ATTACH_SOURCE_ID" =~ ^[0-9a-f]{64}$ || ! "$ATTACH_CADDY_ID" =~ ^[0-9a-f]{64}$ ]] \
+    || ! guarded_source_ok; then
+    die 'could not verify the exact direct serving and background generation'
+  fi
   origin_connection_confirm || die 'direct origin HTTP/WS baseline failed; Caddy unchanged'
 fi
 
