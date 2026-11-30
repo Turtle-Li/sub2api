@@ -44,6 +44,10 @@ func TestDeriveOpenAIContentSessionSeed_ResponsesLeadingPrefix(t *testing.T) {
 				require.Contains(t, seed, "Developer B")
 				require.Contains(t, seed, "First question")
 				require.Equal(t, seed, deriveOpenAIContentSessionSeed(continued), "later reminders must not change the session identity")
+				wantCurrent, wantLegacy := deriveOpenAISessionHashes(seed)
+				current, legacy := deriveOpenAIContentSessionHashes(continued)
+				require.Equal(t, wantCurrent, current)
+				require.Equal(t, wantLegacy, legacy)
 			})
 		}
 	}

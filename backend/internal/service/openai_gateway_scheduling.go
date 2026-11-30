@@ -168,6 +168,13 @@ func (s *OpenAIGatewayService) GenerateSessionHash(c *gin.Context, body []byte) 
 
 	sessionID := explicitOpenAIRequestSessionID(c, body)
 	if sessionID == "" && len(body) > 0 {
+		if !isGrokRequestContext(c) {
+			currentHash, legacyHash := deriveOpenAIContentSessionHashes(body)
+			if currentHash != "" {
+				attachOpenAILegacySessionHashToGin(c, legacyHash)
+			}
+			return currentHash
+		}
 		sessionID = deriveOpenAIContentSessionSeed(body)
 	}
 	if sessionID == "" {

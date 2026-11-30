@@ -773,7 +773,9 @@ func TestOpenAIGatewayService_GenerateSessionHash_ContentFallback(t *testing.T) 
 	body := []byte(`{"model":"gpt-5.4","messages":[{"role":"system","content":"You are helpful."},{"role":"user","content":"Hello"}]}`)
 
 	hash := svc.GenerateSessionHash(c, body)
-	require.NotEmpty(t, hash, "content-based fallback should produce a hash")
+	wantCurrent, wantLegacy := deriveOpenAISessionHashes(referenceDeriveOpenAIContentSessionSeed(body))
+	require.Equal(t, wantCurrent, hash, "preserve the current content-derived sticky key")
+	require.Equal(t, wantLegacy, openAILegacySessionHashFromContext(c.Request.Context()), "preserve legacy sticky lookup")
 
 	hash2 := svc.GenerateSessionHash(c, body)
 	require.Equal(t, hash, hash2, "same content should produce same hash")

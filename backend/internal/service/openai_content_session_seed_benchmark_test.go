@@ -1,8 +1,11 @@
 package service
 
 import (
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/gin-gonic/gin"
 )
 
 var benchmarkOpenAIContentSessionSeed string
@@ -25,5 +28,20 @@ func BenchmarkDeriveOpenAIContentSessionSeedLargeBody(b *testing.B) {
 				benchmarkOpenAIContentSessionSeed = deriveOpenAIContentSessionSeed(test.body)
 			}
 		})
+	}
+}
+
+func BenchmarkOpenAIContentDerivedSessionHashInlineImage(b *testing.B) {
+	body := []byte(`{"model":"gpt-5.4","input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,` +
+		strings.Repeat("A", 16<<20) + `"}]}]}`)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	request := httptest.NewRequest("POST", "/v1/responses", nil)
+	service := &OpenAIGatewayService{}
+	b.ReportAllocs()
+	b.SetBytes(int64(len(body)))
+	b.ResetTimer()
+	for range b.N {
+		c.Request = request
+		benchmarkOpenAIContentSessionSeed = service.GenerateSessionHash(c, body)
 	}
 }

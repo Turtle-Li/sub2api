@@ -274,6 +274,26 @@ func TestDeriveOpenAIContentSessionSeed_SingleScanMatchesLegacyBytes(t *testing.
 			body: []byte(`{"metadata":"` + largeValue + `","model":"gpt-5.4","instructions":"Be concise.","tools":[{"type":"function","name":"lookup"}],"input":[{"role":"system","content":"System prompt"},{"role":"user","content":[{"type":"input_text","text":"Hello"}]}]}`),
 		},
 		{
+			name: "large image with canonicalized composite content",
+			body: []byte(`{"model":"gpt-5.4","input":[{"role":"user","content":[{"type":"input_text","text":"<Describe>&"},{"type":"input_image","image_url":"data:image/png;base64,` + strings.Repeat("AB/+", 1<<16) + `","detail":"high"}]}]}`),
+		},
+		{
+			name: "trim only the end of the complete seed",
+			body: []byte(`{"model":"gpt-5.4 ","instructions":"Keep this space ","input":"  prompt  \u2003\n"}`),
+		},
+		{
+			name: "trailing field contains only whitespace",
+			body: []byte(`{"input":[{"type":"input_text","text":" \t\u00a0"}]}`),
+		},
+		{
+			name: "keep spaces in instructions before an all-whitespace input",
+			body: []byte(`{"instructions":"x  ","input":"   "}`),
+		},
+		{
+			name: "no seed",
+			body: []byte(`{}`),
+		},
+		{
 			name: "fields in reverse order",
 			body: []byte(`{"input":"fallback input","messages":[{"role":"user","content":"chat wins"}],"instructions":"Be concise.","functions":[{"name":"lookup"}],"tools":[{"type":"function","name":"lookup"}],"model":"gpt-5.4"}`),
 		},
@@ -329,7 +349,12 @@ func TestDeriveOpenAIContentSessionSeed_SingleScanMatchesLegacyBytes(t *testing.
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			require.Equal(t, referenceDeriveOpenAIContentSessionSeed(test.body), deriveOpenAIContentSessionSeed(test.body))
+			want := referenceDeriveOpenAIContentSessionSeed(test.body)
+			require.Equal(t, want, deriveOpenAIContentSessionSeed(test.body))
+			wantCurrent, wantLegacy := deriveOpenAISessionHashes(want)
+			gotCurrent, gotLegacy := deriveOpenAIContentSessionHashes(test.body)
+			require.Equal(t, wantCurrent, gotCurrent)
+			require.Equal(t, wantLegacy, gotLegacy)
 		})
 	}
 }

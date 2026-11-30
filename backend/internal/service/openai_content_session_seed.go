@@ -2,9 +2,14 @@ package service
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"strings"
+	"unicode"
 
+	"github.com/cespare/xxhash/v2"
 	"github.com/tidwall/gjson"
 )
 
@@ -22,8 +27,46 @@ const contentStablePrefixSessionSeedPrefix = "compat_csp_"
 // prompt prefix, instructions (Responses API), and the first user message.
 // Supports both Chat Completions (messages) and Responses API (input).
 func deriveOpenAIContentSessionSeed(body []byte) string {
+	var scratch [16]string
+	return strings.Join(appendOpenAIContentSessionSeed(scratch[:0], body), "")
+}
+
+// deriveOpenAIContentSessionHashes hashes the same seed as the legacy string
+// path, without joining its fields into another full copy of an inline image.
+func deriveOpenAIContentSessionHashes(body []byte) (currentHash, legacyHash string) {
+	var scratch [16]string
+	parts := appendOpenAIContentSessionSeed(scratch[:0], body)
+	if len(parts) == 0 {
+		return "", ""
+	}
+	// The fixed prefix prevents leading whitespace. Strip only the trailing
+	// whitespace of the joined seed, not whitespace inside earlier fields.
+	for last := len(parts) - 1; last >= 0; last-- {
+		parts[last] = strings.TrimRightFunc(parts[last], unicode.IsSpace)
+		if parts[last] != "" {
+			parts = parts[:last+1]
+			break
+		}
+	}
+	current := xxhash.New()
+	legacy := sha256.New()
+	var block [8 << 10]byte
+	for _, part := range parts {
+		_, _ = current.WriteString(part)
+		// hash.Hash accepts bytes only. Copy through fixed storage instead of
+		// converting a potentially enormous string to a new []byte.
+		for len(part) > 0 {
+			n := copy(block[:], part)
+			_, _ = legacy.Write(block[:n])
+			part = part[n:]
+		}
+	}
+	return fmt.Sprintf("%016x", current.Sum64()), hex.EncodeToString(legacy.Sum(nil))
+}
+
+func appendOpenAIContentSessionSeed(dst []string, body []byte) []string {
 	if len(body) == 0 {
-		return ""
+		return dst
 	}
 
 	const (
@@ -47,10 +90,10 @@ func deriveOpenAIContentSessionSeed(body []byte) string {
 			root = body[i:]
 			goto scanRoot
 		case '[':
-			return ""
+			return dst
 		}
 	}
-	return ""
+	return dst
 
 scanRoot:
 	nextKeyOffset := 1
@@ -91,26 +134,22 @@ scanRoot:
 		return seen != allContentSessionSeedFields
 	})
 
-	var b strings.Builder
+	parts := append(dst, contentSessionSeedPrefix)
 
 	if model := fields[modelField].String(); model != "" {
-		_, _ = b.WriteString("model=")
-		_, _ = b.WriteString(model)
+		parts = append(parts, "model=", model)
 	}
 
 	if tools := fields[toolsField]; tools.Exists() && tools.IsArray() && tools.Raw != "[]" {
-		_, _ = b.WriteString("|tools=")
-		_, _ = b.WriteString(normalizeCompatSeedJSON(json.RawMessage(tools.Raw)))
+		parts = append(parts, "|tools=", normalizeCompatSeedJSON(json.RawMessage(tools.Raw)))
 	}
 
 	if funcs := fields[functionsField]; funcs.Exists() && funcs.IsArray() && funcs.Raw != "[]" {
-		_, _ = b.WriteString("|functions=")
-		_, _ = b.WriteString(normalizeCompatSeedJSON(json.RawMessage(funcs.Raw)))
+		parts = append(parts, "|functions=", normalizeCompatSeedJSON(json.RawMessage(funcs.Raw)))
 	}
 
 	if instr := fields[instructionsField].String(); instr != "" {
-		_, _ = b.WriteString("|instructions=")
-		_, _ = b.WriteString(instr)
+		parts = append(parts, "|instructions=", instr)
 	}
 
 	firstUserCaptured := false
@@ -123,17 +162,17 @@ scanRoot:
 			switch role {
 			case "system", "developer":
 				if systemPrefixOpen {
-					_, _ = b.WriteString("|system=")
+					parts = append(parts, "|system=")
 					if c := msg.Get("content"); c.Exists() {
-						_, _ = b.WriteString(normalizeCompatSeedJSON(json.RawMessage(c.Raw)))
+						parts = append(parts, normalizeCompatSeedJSON(json.RawMessage(c.Raw)))
 					}
 				}
 			case "user":
 				systemPrefixOpen = false
 				if !firstUserCaptured {
-					_, _ = b.WriteString("|first_user=")
+					parts = append(parts, "|first_user=")
 					if c := msg.Get("content"); c.Exists() {
-						_, _ = b.WriteString(normalizeCompatSeedJSON(json.RawMessage(c.Raw)))
+						parts = append(parts, normalizeCompatSeedJSON(json.RawMessage(c.Raw)))
 					}
 					firstUserCaptured = true
 				}
@@ -144,8 +183,7 @@ scanRoot:
 		})
 	} else if inp := fields[inputField]; inp.Exists() {
 		if inp.Type == gjson.String {
-			_, _ = b.WriteString("|input=")
-			_, _ = b.WriteString(inp.String())
+			parts = append(parts, "|input=", inp.String())
 		} else if inp.IsArray() {
 			systemPrefixOpen := true
 			inp.ForEach(func(_, item gjson.Result) bool {
@@ -153,17 +191,17 @@ scanRoot:
 				switch role {
 				case "system", "developer":
 					if systemPrefixOpen {
-						_, _ = b.WriteString("|system=")
+						parts = append(parts, "|system=")
 						if c := item.Get("content"); c.Exists() {
-							_, _ = b.WriteString(normalizeCompatSeedJSON(json.RawMessage(c.Raw)))
+							parts = append(parts, normalizeCompatSeedJSON(json.RawMessage(c.Raw)))
 						}
 					}
 				case "user":
 					systemPrefixOpen = false
 					if !firstUserCaptured {
-						_, _ = b.WriteString("|first_user=")
+						parts = append(parts, "|first_user=")
 						if c := item.Get("content"); c.Exists() {
-							_, _ = b.WriteString(normalizeCompatSeedJSON(json.RawMessage(c.Raw)))
+							parts = append(parts, normalizeCompatSeedJSON(json.RawMessage(c.Raw)))
 						}
 						firstUserCaptured = true
 					}
@@ -173,9 +211,9 @@ scanRoot:
 					systemPrefixOpen = false
 				}
 				if !firstUserCaptured && item.Get("type").String() == "input_text" {
-					_, _ = b.WriteString("|first_user=")
+					parts = append(parts, "|first_user=")
 					if text := item.Get("text").String(); text != "" {
-						_, _ = b.WriteString(text)
+						parts = append(parts, text)
 					}
 					firstUserCaptured = true
 				}
@@ -184,10 +222,10 @@ scanRoot:
 		}
 	}
 
-	if b.Len() == 0 {
-		return ""
+	if len(parts) == len(dst)+1 {
+		return dst
 	}
-	return contentSessionSeedPrefix + b.String()
+	return parts
 }
 
 // deriveOpenAIAnchoredContentSessionSeed returns the legacy content-derived
