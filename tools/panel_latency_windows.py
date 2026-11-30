@@ -14,6 +14,8 @@ ROUTES = {
     ("POST", "/api/v1/admin/accounts/list-runtime"): "account_columns",
     ("GET", "/api/v1/admin/settings"): "admin_settings",
     ("PUT", "/api/v1/admin/settings"): "save_settings",
+    ("GET", "/api/v1/admin/settings/general"): "general_settings",
+    ("PATCH", "/api/v1/admin/settings/general"): "save_general",
     ("GET", "/api/v1/admin/settings/purchase-entries"): "verify_entries",
     ("PATCH", "/api/v1/admin/settings/purchase-entries"): "save_entries",
     ("GET", "/api/v1/settings/public"): "public_settings",

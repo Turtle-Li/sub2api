@@ -22,12 +22,16 @@ class PanelWindows(unittest.TestCase):
                 line("GET", "/api/v1/admin/settings/purchase-entries", 7, 200),
                 line("POST", "/api/v1/admin/accounts/list-runtime", 10001, 503),
                 line("GET", "/api/v1/admin/accounts", 62, 200),
+                line("GET", "/api/v1/admin/settings/general", 12, 200),
+                line("PATCH", "/api/v1/admin/settings/general", 19, 200),
             ]
         )
         self.assertEqual(result["routes"]["accounts"]["at_least_10s"], 0)
         self.assertEqual(result["routes"]["account_columns"]["5xx"], 1)
         self.assertEqual(result["routes"]["save_entries"]["p95_ms"], 18)
         self.assertEqual(result["routes"]["verify_entries"]["n"], 1)
+        self.assertEqual(result["routes"]["general_settings"]["p95_ms"], 12)
+        self.assertEqual(result["routes"]["save_general"]["n"], 1)
 
     def test_cross_minute_dedup_and_privacy(self):
         def record(stamp, method, path, ms, req):

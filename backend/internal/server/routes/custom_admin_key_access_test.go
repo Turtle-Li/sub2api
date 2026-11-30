@@ -114,6 +114,8 @@ func TestScopedAdminRegisteredRoutesEnforceDefaultDenyAndAccountScope(t *testing
 				{"GET", "/api/v1/admin/users"},
 				{"PUT", "/api/v1/admin/settings"},
 				{"GET", "/api/v1/admin/settings/purchase-entries"},
+				{"GET", "/api/v1/admin/settings/general"},
+				{"PATCH", "/api/v1/admin/settings/general"},
 				{"PATCH", "/api/v1/admin/settings/purchase-entries"},
 				{"POST", "/api/v1/admin/accounts/list-runtime"},
 				{"GET", "/api/v1/admin/settings/admin-api-keys"},

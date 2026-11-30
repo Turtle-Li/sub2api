@@ -635,7 +635,7 @@ func ParseCustomMenuItems(raw string) []CustomMenuItem {
 		return []CustomMenuItem{}
 	}
 	var items []CustomMenuItem
-	if err := json.Unmarshal([]byte(raw), &items); err != nil {
+	if err := json.Unmarshal([]byte(raw), &items); err != nil || items == nil {
 		return []CustomMenuItem{}
 	}
 	return items
@@ -661,7 +661,7 @@ func ParseCustomEndpoints(raw string) []CustomEndpoint {
 		return []CustomEndpoint{}
 	}
 	var items []CustomEndpoint
-	if err := json.Unmarshal([]byte(raw), &items); err != nil {
+	if err := json.Unmarshal([]byte(raw), &items); err != nil || items == nil {
 		return []CustomEndpoint{}
 	}
 	return items

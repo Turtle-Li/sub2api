@@ -702,6 +702,8 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpA
 		adminSettings.PUT("/paid-fallback/notifications", h.Admin.Setting.UpdatePaidFallbackNotifications)
 		adminSettings.GET("/paid-fallback/report", h.Admin.Setting.GetPaidFallbackReport)
 		adminSettings.GET("", h.Admin.Setting.GetSettings)
+		adminSettings.GET("/general", h.Admin.Setting.GetGeneralSettings)
+		adminSettings.PATCH("/general", h.Admin.Setting.UpdateGeneralSettings)
 		adminSettings.GET("/purchase-entries", h.Admin.Setting.GetPurchaseEntries)
 		adminSettings.PATCH("/purchase-entries", h.Admin.Setting.UpdatePurchaseEntries)
 		adminSettings.GET("/unified-payment-binding", h.Admin.Setting.GetUnifiedPaymentBinding)

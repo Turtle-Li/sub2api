@@ -393,3 +393,9 @@ func TestCreativeCanvasPrivateLayoutDoesNotEnterAuditBody(t *testing.T) {
 		}
 	}
 }
+
+func TestSettingsWritesOmitOpaqueSiteContentFromAuditBody(t *testing.T) {
+	for _, route := range []string{"PUT /api/v1/admin/settings", "PATCH /api/v1/admin/settings/general"} {
+		require.True(t, shouldOmitAuditRequestBody(route), route)
+	}
+}

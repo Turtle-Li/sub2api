@@ -68,7 +68,10 @@ func panelLatencyRoute(c *gin.Context) bool {
 		return false
 	}
 	switch c.Request.Method + " " + c.Request.URL.Path {
-	case "GET /api/v1/settings/public", "GET /api/v1/admin/settings", "PUT /api/v1/admin/settings", "GET /api/v1/admin/settings/purchase-entries", "PATCH /api/v1/admin/settings/purchase-entries", "GET /api/v1/admin/accounts", "POST /api/v1/admin/accounts/list-runtime":
+	case "GET /api/v1/settings/public", "GET /api/v1/admin/settings", "PUT /api/v1/admin/settings",
+		"GET /api/v1/admin/settings/general", "PATCH /api/v1/admin/settings/general",
+		"GET /api/v1/admin/settings/purchase-entries", "PATCH /api/v1/admin/settings/purchase-entries",
+		"GET /api/v1/admin/accounts", "POST /api/v1/admin/accounts/list-runtime":
 		return true
 	}
 	return false

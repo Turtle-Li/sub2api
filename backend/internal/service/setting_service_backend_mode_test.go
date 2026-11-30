@@ -197,3 +197,25 @@ func TestUpdateSettings_InvalidatesBackendModeCache(t *testing.T) {
 	require.Equal(t, "false", repo.updates[SettingKeyBackendModeEnabled])
 	require.False(t, svc.IsBackendModeEnabled(context.Background()))
 }
+
+func TestSaveGeneralSettingsUpdatesOnlyRelevantCaches(t *testing.T) {
+	resetBackendModeTestCache(t)
+	repo := &bmUpdateRepoStub{}
+	svc := NewSettingService(repo, &config.Config{})
+	var displays, originRefreshes int
+	svc.SetOnPublicDisplayChange(func() { displays++ })
+	svc.SetOnUpdateCallback(func() { originRefreshes++ })
+	ctx := context.Background()
+	_, err := svc.SaveGeneralSettings(ctx, map[string]string{SettingKeyBackendModeEnabled: "true"})
+	require.NoError(t, err)
+	require.True(t, svc.IsBackendModeEnabled(ctx)) // a database read would panic
+	require.Equal(t, map[string]string{SettingKeyBackendModeEnabled: "true"}, repo.updates)
+	require.Equal(t, 1, displays)
+	require.Zero(t, originRefreshes)
+	_, err = svc.SaveGeneralSettings(ctx, map[string]string{SettingKeyHomeContent: "https://example.test"})
+	require.NoError(t, err)
+	require.Equal(t, 1, originRefreshes)
+	_, err = svc.SaveGeneralSettings(ctx, map[string]string{SettingKeyStepUpEnabled: "false"})
+	require.Error(t, err)
+	require.Equal(t, map[string]string{SettingKeyHomeContent: "https://example.test"}, repo.updates)
+}

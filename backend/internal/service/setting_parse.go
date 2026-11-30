@@ -365,26 +365,10 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		AliyunCaptchaRegion:                    normalizeAliyunCaptchaRegion(settings[SettingKeyAliyunCaptchaRegion]),
 		APIKeyACLTrustForwardedIP:              apiKeyACLTrustForwardedIP,
 		ForwardedClientIPHeaders:               forwardedClientIPHeaders,
-		SiteName:                               s.getStringOrDefault(settings, SettingKeySiteName, "Sub2API"),
-		SiteLogo:                               settings[SettingKeySiteLogo],
-		SiteSubtitle:                           s.getStringOrDefault(settings, SettingKeySiteSubtitle, "Subscription to API Conversion Platform"),
-		APIBaseURL:                             settings[SettingKeyAPIBaseURL],
-		CCSwitchCodexModel:                     s.getStringOrDefault(settings, SettingKeyCCSwitchCodexModel, DefaultCCSwitchCodexModel),
-		ContactInfo:                            settings[SettingKeyContactInfo],
-		DocURL:                                 settings[SettingKeyDocURL],
-		HomeContent:                            settings[SettingKeyHomeContent],
-		CompactHomeEnabled:                     settings[SettingKeyCompactHomeEnabled] == "true",
-		HideCcsImportButton:                    settings[SettingKeyHideCcsImportButton] == "true",
 		PurchaseSubscriptionEnabled:            settings[SettingKeyPurchaseSubscriptionEnabled] == "true",
 		PurchaseSubscriptionURL:                strings.TrimSpace(settings[SettingKeyPurchaseSubscriptionURL]),
-		CustomMenuItems:                        settings[SettingKeyCustomMenuItems],
-		CustomEndpoints:                        settings[SettingKeyCustomEndpoints],
-		BackendModeEnabled:                     settings[SettingKeyBackendModeEnabled] == "true",
 	}
-	result.TableDefaultPageSize, result.TablePageSizeOptions = parseTablePreferences(
-		settings[SettingKeyTableDefaultPageSize],
-		settings[SettingKeyTablePageSizeOptions],
-	)
+	s.fillGeneralSettings(result, settings)
 
 	// 解析整数类型
 	if port, err := strconv.Atoi(settings[SettingKeySMTPPort]); err == nil {
@@ -1360,4 +1344,30 @@ func normalizeTablePreferences(defaultPageSize int, options []int) (int, []int) 
 	}
 
 	return defaultPageSize, normalizedOptions
+}
+
+func (s *SettingService) fillGeneralSettings(result *SystemSettings, settings map[string]string) {
+	result.SiteName = s.getStringOrDefault(settings, SettingKeySiteName, "Sub2API")
+	result.SiteLogo = settings[SettingKeySiteLogo]
+	result.SiteSubtitle = s.getStringOrDefault(settings, SettingKeySiteSubtitle, "Subscription to API Conversion Platform")
+	result.APIBaseURL = settings[SettingKeyAPIBaseURL]
+	result.CCSwitchCodexModel = s.getStringOrDefault(settings, SettingKeyCCSwitchCodexModel, DefaultCCSwitchCodexModel)
+	result.ContactInfo = settings[SettingKeyContactInfo]
+	result.DocURL = settings[SettingKeyDocURL]
+	result.HomeContent = settings[SettingKeyHomeContent]
+	result.CompactHomeEnabled = settings[SettingKeyCompactHomeEnabled] == "true"
+	result.HideCcsImportButton = settings[SettingKeyHideCcsImportButton] == "true"
+	result.CustomMenuItems = settings[SettingKeyCustomMenuItems]
+	result.CustomEndpoints = settings[SettingKeyCustomEndpoints]
+	result.BackendModeEnabled = settings[SettingKeyBackendModeEnabled] == "true"
+	result.TableDefaultPageSize, result.TablePageSizeOptions = parseTablePreferences(
+		settings[SettingKeyTableDefaultPageSize],
+		settings[SettingKeyTablePageSizeOptions],
+	)
+}
+
+func (s *SettingService) generalSettingsFromMap(values map[string]string) *SystemSettings {
+	var result SystemSettings
+	s.fillGeneralSettings(&result, values)
+	return &result
 }
