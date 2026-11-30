@@ -28,6 +28,10 @@ func RejectRequestBodyReadError(c *gin.Context, component string, err error) boo
 // RejectRequestBodyMemoryOverload keeps temporary capacity errors distinct
 // from invalid JSON and the per-request 413 size limit.
 func RejectRequestBodyMemoryOverload(c *gin.Context, err error) bool {
+	if errors.Is(err, pkghttputil.ErrLargeRequestBodyBusy) {
+		rejectLargeRequestBodyBusy(c)
+		return true
+	}
 	if !errors.Is(err, pkghttputil.ErrRequestBodyMemoryBudget) {
 		return false
 	}
@@ -35,4 +39,32 @@ func RejectRequestBodyMemoryOverload(c *gin.Context, err error) bool {
 	groupModelAllowlistErrorWriter(c)(c, http.StatusServiceUnavailable, "Request body buffering capacity is exhausted; retry later")
 	c.Abort()
 	return true
+}
+
+func rejectLargeRequestBodyBusy(c *gin.Context) {
+	MarkIngressRejected(c, IngressRejectLargeRequestBodyBusy)
+	// Large requests can hold the slot for a stream or an asynchronous task.
+	// A one-second retry just encourages SDKs to resend megabytes immediately.
+	c.Header("Retry-After", "10")
+	if c.Request.ProtoMajor == 1 {
+		// Do not drain an unfinished upload before returning the response.
+		// This applies only to the rejected HTTP/1 request, not to other streams.
+		c.Header("Connection", "close")
+	}
+	const message = "Large request body capacity is busy; retry later"
+	const status = http.StatusServiceUnavailable
+	path := c.FullPath()
+	if path == "" {
+		path = c.Request.URL.Path
+	}
+	_, protocol := ingressRejectRoute(path)
+	switch protocol {
+	case "google":
+		c.JSON(status, gin.H{"error": gin.H{"code": status, "status": "UNAVAILABLE", "message": message}})
+	case "anthropic":
+		c.JSON(status, gin.H{"type": "error", "error": gin.H{"type": "overloaded_error", "message": message}})
+	default:
+		c.JSON(status, gin.H{"error": gin.H{"type": "server_error", "code": "large_request_body_busy", "message": message}})
+	}
+	c.Abort()
 }

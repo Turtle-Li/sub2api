@@ -67,11 +67,12 @@ func WithRequestBodyMemoryScope(ctx context.Context) (context.Context, func()) {
 // holds for the retained body and reserves only the remainder, so the body is
 // never charged twice; reservations made through the returned ctx accumulate on
 // it. The handler's release does not affect it, so the caller owns release and
-// must call it when the work ends. Without a request budget in ctx it is a no-op.
+// must call it when the work ends. Detached work also keeps the request's large
+// body slot alive until both the handler and detached work have released it.
 func DetachRequestBodyMemory(ctx context.Context, n int64) (context.Context, func(), error) {
 	parent, _ := ctx.Value(bodyMemoryReservationKey{}).(*bodyMemoryReservation)
 	if parent == nil {
-		return ctx, func() {}, nil
+		return ctx, retainLargeRequestBodyAdmission(ctx), nil
 	}
 	detached, release := WithRequestBodyMemoryScope(ctx)
 	r, _ := detached.Value(bodyMemoryReservationKey{}).(*bodyMemoryReservation)
@@ -102,7 +103,11 @@ func DetachRequestBodyMemory(ctx context.Context, n int64) (context.Context, fun
 		release()
 		return ctx, func() {}, err
 	}
-	return detached, release, nil
+	releaseAdmission := retainLargeRequestBodyAdmission(ctx)
+	return detached, func() {
+		release()
+		releaseAdmission()
+	}, nil
 }
 
 func (r *bodyMemoryReservation) release() {

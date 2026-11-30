@@ -1286,6 +1286,11 @@ type GatewayConfig struct {
 	// RequestBodyMemoryBudgetBytes bounds buffered ingress allocations per instance; 0 disables it.
 	// When unset in config and env it defaults to 1/4 of the memory limit (at least 1 GiB).
 	RequestBodyMemoryBudgetBytes int64 `mapstructure:"request_body_memory_budget_bytes"`
+	// Large bodies share an independently bounded lane. A zero threshold disables it.
+	LargeRequestBodyThresholdBytes int64 `mapstructure:"large_request_body_threshold_bytes"`
+	LargeRequestBodyMaxInFlight    int   `mapstructure:"large_request_body_max_in_flight"`
+	LargeRequestBodyMaxWaiters     int   `mapstructure:"large_request_body_max_waiters"`
+	LargeRequestBodyWaitMs         int   `mapstructure:"large_request_body_wait_ms"`
 	// RequestBodyReadTimeoutSeconds bounds each socket read during upload; 0 disables it.
 	RequestBodyReadTimeoutSeconds int `mapstructure:"request_body_read_timeout_seconds"`
 	// DownstreamWriteTimeoutSeconds bounds each HTTP write/flush, not the lifetime of a stream.
@@ -2992,6 +2997,10 @@ func setDefaults() {
 	// Without explicit config or env, load() replaces this with a size derived
 	// from the memory limit (see autoRequestBodyMemoryBudget).
 	viper.SetDefault("gateway.request_body_memory_budget_bytes", defaultRequestBodyMemoryBudgetBytes)
+	viper.SetDefault("gateway.large_request_body_threshold_bytes", int64(0))
+	viper.SetDefault("gateway.large_request_body_max_in_flight", 1)
+	viper.SetDefault("gateway.large_request_body_max_waiters", 2)
+	viper.SetDefault("gateway.large_request_body_wait_ms", 3000)
 	viper.SetDefault("gateway.request_body_read_timeout_seconds", 120)
 	viper.SetDefault("gateway.downstream_write_timeout_seconds", 120)
 	viper.SetDefault("gateway.text_max_body_size", int64(32*1024*1024))
@@ -4031,6 +4040,20 @@ func (c *Config) Validate() error {
 	}
 	if c.Gateway.RequestBodyMemoryBudgetBytes < 0 {
 		return fmt.Errorf("gateway.request_body_memory_budget_bytes must be non-negative")
+	}
+	if c.Gateway.LargeRequestBodyThresholdBytes < 0 || c.Gateway.LargeRequestBodyThresholdBytes > c.Gateway.MaxBodySize {
+		return fmt.Errorf("gateway.large_request_body_threshold_bytes must be between 0 and gateway.max_body_size")
+	}
+	if c.Gateway.LargeRequestBodyThresholdBytes > 0 {
+		if c.Gateway.LargeRequestBodyMaxInFlight < 1 || c.Gateway.LargeRequestBodyMaxInFlight > 32 {
+			return fmt.Errorf("gateway.large_request_body_max_in_flight must be between 1 and 32")
+		}
+		if c.Gateway.LargeRequestBodyMaxWaiters < 0 || c.Gateway.LargeRequestBodyMaxWaiters > 64 {
+			return fmt.Errorf("gateway.large_request_body_max_waiters must be between 0 and 64")
+		}
+		if c.Gateway.LargeRequestBodyWaitMs < 0 || c.Gateway.LargeRequestBodyWaitMs > 30_000 {
+			return fmt.Errorf("gateway.large_request_body_wait_ms must be between 0 and 30000")
+		}
 	}
 	if c.Gateway.RequestBodyReadTimeoutSeconds < 0 || c.Gateway.RequestBodyReadTimeoutSeconds > 3600 {
 		return fmt.Errorf("gateway.request_body_read_timeout_seconds must be between 0 and 3600")

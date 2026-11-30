@@ -292,6 +292,13 @@ gateway:
   # 实例级请求体分配预算；超出返回 503 + Retry-After，0 禁用。
   # 不配置时自动取内存上限（物理内存/cgroup 限额/GOMEMLIMIT 的最小值）的 1/4，最低 1GiB；显式配置后不再自适应。
   # request_body_memory_budget_bytes: 1073741824
+  # Opt-in gateway HTTP admission for raw or decoded bodies larger than this size.
+  # Validate slow HTTP/1 uploads through the serving proxy before enabling; see MEMORY_PRESSURE_RUNBOOK.md.
+  # 可选的大 HTTP 请求独立准入。0 关闭；未达到阈值的请求及 WebSocket 不进此队列。
+  large_request_body_threshold_bytes: 0
+  large_request_body_max_in_flight: 1
+  large_request_body_max_waiters: 2
+  large_request_body_wait_ms: 3000
   # Individual socket read/write idle deadlines, not the entire SSE lifetime; 0 disables.
   # 上传单次读取、下游单次写入/flush 超时（秒），不会限制正常长流的总时长；0 禁用。
   request_body_read_timeout_seconds: 120

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
@@ -30,8 +31,11 @@ func RegisterGatewayRoutes(
 	cfg *config.Config,
 ) {
 	bodyMemoryBudget := pkghttputil.NewBodyMemoryBudget(cfg.Gateway.RequestBodyMemoryBudgetBytes)
-	bodyLimit := middleware.RequestBodyLimit(cfg.Gateway.MaxBodySize, bodyMemoryBudget)
-	textBodyLimit := middleware.RequestBodyLimit(cfg.Gateway.TextMaxBodySize, bodyMemoryBudget)
+	bodyGate := pkghttputil.NewLargeRequestBodyGate(cfg.Gateway.LargeRequestBodyThresholdBytes,
+		cfg.Gateway.LargeRequestBodyMaxInFlight, cfg.Gateway.LargeRequestBodyMaxWaiters,
+		time.Duration(cfg.Gateway.LargeRequestBodyWaitMs)*time.Millisecond)
+	bodyLimit := middleware.GatewayRequestBodyLimit(cfg.Gateway.MaxBodySize, cfg.Server.MaxRequestBodySize, bodyMemoryBudget, bodyGate)
+	textBodyLimit := middleware.GatewayRequestBodyLimit(cfg.Gateway.TextMaxBodySize, cfg.Server.MaxRequestBodySize, bodyMemoryBudget, bodyGate)
 	// 分组链上的中间件（白名单、字段歧义检查、合成路由）会在 handler 之前读完
 	// 请求体，路由级的上限来不及生效；纯文本入口的上限必须在分组层按路由选择。
 	textBodyRoutes := map[string]bool{
@@ -677,9 +681,11 @@ func gatewayMediaBodyLimits(c *gin.Context) {
 				museModel = service.MuseVideoModel
 				if service.IsHiAPIVideoGroup(key.Group) {
 					c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, service.HiAPIVideoRequestMaxBytes)
+					c.Request = pkghttputil.WithLowerLargeRequestBodyWireLimit(c.Request, service.HiAPIVideoRequestMaxBytes)
 				}
 				if service.IsGoodPutVideoGroup(key.Group) {
 					c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, service.GoodPutVideoRequestMaxBytes)
+					c.Request = pkghttputil.WithLowerLargeRequestBodyWireLimit(c.Request, service.GoodPutVideoRequestMaxBytes)
 				}
 			}
 			if c.GetHeader("Content-Encoding") != "" && museModel != "" && groupExplicitlyAllowsMuse(key.Group, museModel) {

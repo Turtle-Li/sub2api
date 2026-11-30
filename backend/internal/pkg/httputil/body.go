@@ -106,6 +106,14 @@ func readRequestBodyWithBudget(req *http.Request) (requestBodyBuffer, error) {
 	if preread, ok := req.Body.(*PrereadBody); ok {
 		return requestBodyBuffer{data: preread.Bytes()}, nil
 	}
+	admission := bodyAdmissionFromContext(req.Context())
+	wireLimit := admission.maxWireBytes(req.Context())
+	if wireLimit > 0 && req.ContentLength > wireLimit {
+		return requestBodyBuffer{}, &http.MaxBytesError{Limit: wireLimit}
+	}
+	if err := admission.admit(req.Context(), req.ContentLength, true); err != nil {
+		return requestBodyBuffer{}, err
+	}
 
 	capHint := requestBodyReadInitCap
 	if req.ContentLength > 0 {
@@ -120,7 +128,7 @@ func readRequestBodyWithBudget(req *http.Request) (requestBodyBuffer, error) {
 	}
 
 	startedAt := time.Now()
-	raw, err := readRequestBodyChunksWithBudget(req.Context(), req.Body, capHint, req.ContentLength)
+	raw, err := readRequestBodyChunksWithBudget(req.Context(), req.Body, capHint, req.ContentLength, wireLimit)
 	if err != nil {
 		var readErr *RequestBodyReadError
 		if errors.As(err, &readErr) {
@@ -150,7 +158,7 @@ func readRequestBodyWithBudget(req *http.Request) (requestBodyBuffer, error) {
 // Read bounded chunks as bytes arrive, then assemble the exact-size result.
 // This avoids doubling large buffers or eagerly allocating an untrusted
 // Content-Length before the corresponding bytes have arrived.
-func readRequestBodyChunksWithBudget(ctx context.Context, reader io.Reader, initialCapacity int, contentLength int64) (result requestBodyBuffer, err error) {
+func readRequestBodyChunksWithBudget(ctx context.Context, reader io.Reader, initialCapacity int, contentLength, sizeLimit int64) (result requestBodyBuffer, err error) {
 	var reserved int64
 	defer func() {
 		// Chunks and the EOF probe are temporary once the final buffer is
@@ -160,10 +168,17 @@ func readRequestBodyChunksWithBudget(ctx context.Context, reader io.Reader, init
 	capacity := initialCapacity
 	var chunks [][]byte
 	total := 0
+	admission := bodyAdmissionFromContext(ctx)
+	threshold := admission.unadmittedThreshold(sizeLimit)
 	for {
 		chunkCapacity := capacity
 		if remaining := contentLength - int64(total); remaining >= 0 && remaining < int64(chunkCapacity) {
 			chunkCapacity = int(remaining) + 1
+		}
+		// For an unknown-length or expanding body, read only one byte past the
+		// boundary to establish that it is large. Never wait with buffered data.
+		if threshold > 0 && threshold-int64(total) < int64(chunkCapacity) {
+			chunkCapacity = int(threshold-int64(total)) + 1
 		}
 		if err := reserveRequestBodyMemory(ctx, int64(chunkCapacity)); err != nil {
 			return requestBodyBuffer{}, err
@@ -187,6 +202,12 @@ func readRequestBodyChunksWithBudget(ctx context.Context, reader io.Reader, init
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return requestBodyBuffer{}, &RequestBodyReadError{Err: ctxErr, BytesRead: int64(total + n)}
+		}
+		if threshold > 0 && int64(total+n) > threshold {
+			if err := admission.admit(ctx, int64(total+n), false); err != nil {
+				return requestBodyBuffer{}, err
+			}
+			threshold = 0
 		}
 		if n > 0 {
 			chunks = append(chunks, chunk[:n])
@@ -279,7 +300,7 @@ func decompressRequestBodyWithBudget(ctx context.Context, encoding string, raw [
 	default:
 		return requestBodyBuffer{}, errors.New("unsupported Content-Encoding")
 	}
-	decoded, err := readRequestBodyChunksWithBudget(ctx, io.LimitReader(reader, limit+1), requestBodyReadInitCap, -1)
+	decoded, err := readRequestBodyChunksWithBudget(ctx, io.LimitReader(reader, limit+1), requestBodyReadInitCap, -1, limit)
 	if err != nil {
 		return requestBodyBuffer{}, err
 	}
@@ -340,6 +361,9 @@ func normalizeLenientJSONRequestBody(ctx context.Context, body []byte, maxNormal
 	}
 	if normalizedSize == int64(len(body)) {
 		return requestBodyBuffer{data: body}, nil
+	}
+	if err := bodyAdmissionFromContext(ctx).admit(ctx, normalizedSize, false); err != nil {
+		return requestBodyBuffer{}, err
 	}
 	if err := reserveRequestBodyMemory(ctx, normalizedSize); err != nil {
 		return requestBodyBuffer{}, err

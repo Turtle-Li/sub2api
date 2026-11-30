@@ -145,6 +145,33 @@ func TestLoadRequestBodyMemoryBudget(t *testing.T) {
 	})
 }
 
+func TestLoadLargeRequestBodyAdmission(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Zero(t, cfg.Gateway.LargeRequestBodyThresholdBytes)
+	require.Equal(t, 1, cfg.Gateway.LargeRequestBodyMaxInFlight)
+	require.Equal(t, 2, cfg.Gateway.LargeRequestBodyMaxWaiters)
+	require.Equal(t, 3000, cfg.Gateway.LargeRequestBodyWaitMs)
+
+	t.Setenv("GATEWAY_LARGE_REQUEST_BODY_THRESHOLD_BYTES", "16777216")
+	t.Setenv("GATEWAY_LARGE_REQUEST_BODY_MAX_IN_FLIGHT", "2")
+	t.Setenv("GATEWAY_LARGE_REQUEST_BODY_MAX_WAITERS", "0")
+	t.Setenv("GATEWAY_LARGE_REQUEST_BODY_WAIT_MS", "0")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, int64(16<<20), cfg.Gateway.LargeRequestBodyThresholdBytes)
+	require.Equal(t, 2, cfg.Gateway.LargeRequestBodyMaxInFlight)
+	require.Zero(t, cfg.Gateway.LargeRequestBodyMaxWaiters)
+	require.Zero(t, cfg.Gateway.LargeRequestBodyWaitMs)
+
+	t.Setenv("GATEWAY_LARGE_REQUEST_BODY_THRESHOLD_BYTES", "0")
+	t.Setenv("GATEWAY_LARGE_REQUEST_BODY_MAX_IN_FLIGHT", "0")
+	cfg, err = Load()
+	require.NoError(t, err, "rollback must ignore inactive lane settings")
+	require.Zero(t, cfg.Gateway.LargeRequestBodyThresholdBytes)
+}
+
 func TestLoadDefaultModelsListReadMaxBytes(t *testing.T) {
 	resetViperWithJWTSecret(t)
 	cfg, err := Load()
@@ -1848,6 +1875,37 @@ func TestValidateConfigErrors(t *testing.T) {
 			name:    "negative ingress memory budget",
 			mutate:  func(c *Config) { c.Gateway.RequestBodyMemoryBudgetBytes = -1 },
 			wantErr: "gateway.request_body_memory_budget_bytes",
+		},
+		{
+			name: "large request threshold exceeds the gateway size cap",
+			mutate: func(c *Config) {
+				c.Gateway.LargeRequestBodyThresholdBytes = c.Gateway.MaxBodySize + 1
+			},
+			wantErr: "gateway.large_request_body_threshold_bytes",
+		},
+		{
+			name: "large request active slots must be positive",
+			mutate: func(c *Config) {
+				c.Gateway.LargeRequestBodyThresholdBytes = 16 << 20
+				c.Gateway.LargeRequestBodyMaxInFlight = 0
+			},
+			wantErr: "gateway.large_request_body_max_in_flight",
+		},
+		{
+			name: "large request queue must be bounded",
+			mutate: func(c *Config) {
+				c.Gateway.LargeRequestBodyThresholdBytes = 16 << 20
+				c.Gateway.LargeRequestBodyMaxWaiters = 65
+			},
+			wantErr: "gateway.large_request_body_max_waiters",
+		},
+		{
+			name: "large request wait duration must be bounded",
+			mutate: func(c *Config) {
+				c.Gateway.LargeRequestBodyThresholdBytes = 16 << 20
+				c.Gateway.LargeRequestBodyWaitMs = 30_001
+			},
+			wantErr: "gateway.large_request_body_wait_ms",
 		},
 		{
 			name:    "negative upload timeout",

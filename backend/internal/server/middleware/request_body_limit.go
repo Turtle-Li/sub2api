@@ -1,9 +1,9 @@
 package middleware
 
 import (
-	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"net/http"
 
+	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/gin-gonic/gin"
 )
 
@@ -17,5 +17,31 @@ func RequestBodyLimit(maxBytes int64, budgets ...*pkghttputil.BodyMemoryBudget) 
 		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBytes)
 		c.Next()
+	}
+}
+
+// GatewayRequestBodyLimit shares a gate across public gateway routes. The
+// budget/size wrappers still run for every route, but only buffered HTTP
+// uploads can acquire a slot. GET upgrades (including WebSockets) bypass it.
+func GatewayRequestBodyLimit(maxBytes, globalMaxBytes int64, budget *pkghttputil.BodyMemoryBudget, gate *pkghttputil.LargeRequestBodyGate) gin.HandlerFunc {
+	limit := RequestBodyLimit(maxBytes, budget)
+	if gate == nil {
+		return limit
+	}
+	wireLimit := maxBytes
+	if globalMaxBytes > 0 {
+		wireLimit = min(wireLimit, globalMaxBytes)
+	}
+	return func(c *gin.Context) {
+		r := c.Request
+		switch r.Method {
+		case http.MethodPost, http.MethodPut, http.MethodPatch:
+			if r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0 {
+				ctx, release := pkghttputil.WithLargeRequestBodyAdmission(r.Context(), gate, wireLimit)
+				defer release()
+				c.Request = r.WithContext(ctx)
+			}
+		}
+		limit(c)
 	}
 }
