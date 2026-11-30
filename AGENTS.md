@@ -237,7 +237,7 @@
 
 ## Payment catalog and reset-card purchases
 
-- For purchase-entry save receipts, account-list row/column boundaries and latency verification, read `docs/operations/ADMIN_PANEL_LATENCY_20261201.md` before adding work to either request path.
+- For settings first-open, purchase-entry save receipts, account-list rows/columns and latency verification, read `docs/operations/ADMIN_PANEL_LATENCY_20261201.md` before adding work to these paths.
 
 - For local-first user cancellation, late-payment refunds and existing-order checkout recovery, read `docs/operations/PAYMENT_LOCAL_CANCELLATION_20260922.md`. This owner-requested contract supersedes the September 19 wait-for-provider user-cancellation rule; preserve trusted payment facts and independent review fences.
 
