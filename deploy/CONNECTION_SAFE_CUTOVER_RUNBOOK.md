@@ -45,11 +45,12 @@ proxy memory with observed peak production traffic before attachment.
 ## First installation and rollback of the proxy wiring
 
 This is a separate, low-traffic maintenance change. **The first Caddy reload
-can interrupt existing WebSocket connections.** Adding a stream close delay
-to the new Caddy config does not retroactively change the prior config's
-unload behavior. Do not combine attachment with a new app image, a body
-admission setting, or edge/template redesign. Ordinary Git pushes, CI, and
-building the app image do not install the host helpers or attach Caddy.
+can interrupt existing WebSocket connections.** The old config determines
+what happens to its sockets on unload. Attachment changes only the upstream
+dial; it does not add a stream close delay. Do not combine it with a new app
+image, a body admission setting, or edge/template redesign. Ordinary Git
+pushes, CI, and building the app image do not install the host helpers or
+attach Caddy.
 Until attachment and smoke pass, the legacy direct path is not a slow-switch
 fallback for a routine release; keep it on hold unless an operator has
 separately approved the expected interruption.
@@ -103,10 +104,9 @@ recover if the host-local path itself fails. If either is not ready, hold.
    `0700` directory as a `0600` regular file; its absolute path must contain
    only simple path characters (no whitespace, `%`, `$` or shell syntax).
    Pin the **running** app's SHA and the snapshot digest, not the new app
-   candidate's SHA. The receiver changes only the app dial and the intended
-   stream-close behavior. It retains other routes, verifies the 128 MiB
-   ingress contract and the host/startup/Admin API views, and rechecks RAM
-   immediately before mutating Caddy.
+   candidate's SHA. The receiver changes only the app dial. It retains other
+   routes, verifies the 128 MiB ingress contract and the host/startup/Admin
+   API views, and rechecks RAM immediately before mutating Caddy.
 
 ```bash
 # From the documented root operator context. Never add --pty, --pipe,
@@ -140,10 +140,15 @@ touch a transaction it does not own or clear the evidence of a rollback.
 Wait for `CADDY_CONFIG_RELEASED` from this invocation and verify the public
 API host, alias and www from outside the origin. A successful pinned-origin
 check is not proof of CDN/transport, upstream model response, or recovery
-from a dead AWS host. This automatic direct rollback covers only the first
-attachment window with the original app still serving exclusively; do not
-keep a stale watchdog that could later overwrite an app rollout or newer
-config. After an undo, confirm HTTP/WS and use the normal rollback
+from a dead AWS host. Begin these external checks during the observation
+window. If they uncover an attachment regression while this exact unit is
+still observing, stop **that** unit through the verified direct/Tailnet
+operator path and look for `CADDY_ATTACHMENT_DIRECT_VERIFIED` in its journal.
+If success has already committed, use the guarded detach procedure below;
+stopping a completed unit is not a rollback. Automatic direct rollback covers
+only the first attachment window with the original app still serving
+exclusively; do not keep a stale watchdog that could later overwrite an app
+rollout or newer config. After an undo, confirm HTTP/WS and use the normal rollback
 acknowledgement procedure before attempting another change.
 
 To return Caddy to direct mode, use the same receiver with
@@ -280,3 +285,10 @@ increase headroom on the existing node rather than bypassing the gate.
   `python3 deploy/tests/rehearse_release_router.py` exercises real Caddy and
   HAProxy with local fake backends; it does not test AWS capacity or authorize
   production activation. Use reviewed images for any additional rehearsal.
+- `deploy/tests/rehearse_origin_guard.py` verifies the real HTTPS/WS probes
+  through Caddy and a running proxy that returns synthetic failures. Before
+  live attachment, also rehearse the exact receiver in a disposable systemd
+  environment with real Caddy and HAProxy. Exit the launcher, fail HTTP and
+  WS separately, then kill the receiver after the reload in another run.
+  Require the original host/startup bytes, working HTTP/WS and the journal's
+  rollback marker without relying on a second reload command from the launcher.
