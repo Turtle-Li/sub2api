@@ -1463,7 +1463,7 @@ export interface Account {
 
 // The admin account list may return this compact shape when lite=1. Detail
 // operations still use Account from /admin/accounts/:id.
-export type AccountListItem = Omit<Account, 'groups'>
+export type AccountListItem = Omit<Account, 'groups'> & { runtime_deferred?: boolean; usage_deferred?: boolean }
 
 export interface AccountSchedulerGroupScore {
   group_id?: number | null

@@ -79,6 +79,13 @@ export interface AccountListWithEtagResult {
   data: PaginatedResponse<AccountListItem> | null
 }
 
+export type AccountPanelRuntime = Pick<Account, 'id' | 'current_concurrency' | 'current_window_cost' | 'active_sessions' | 'current_rpm' | 'scheduler_score' | 'scheduler_scores' | 'ollama_cloud_usage' | 'opencode_go_usage'>
+
+export async function listRuntime(request: { ids: number[]; capacity: boolean; capacity_details: boolean; scores: boolean; usage: boolean }, filters: Record<string, unknown>, signal: AbortSignal) {
+  const { data } = await apiClient.post<{items: AccountPanelRuntime[]; unavailable: string[]}>('/admin/accounts/list-runtime', request, { params: filters, signal, timeout: 8000 })
+  return data
+}
+
 export interface AccountUpstreamBillingRatesWithEtagResult {
   notModified: boolean
   etag: string | null
@@ -1174,6 +1181,7 @@ export async function refreshOpenCodeGoUsage(id: number): Promise<OpenCodeGoUsag
 }
 
 export const accountsAPI = {
+  listRuntime,
   list,
   listWithEtag,
   getUpstreamBillingRatesWithEtag,

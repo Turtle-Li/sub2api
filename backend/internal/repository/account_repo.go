@@ -28,6 +28,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 
@@ -1551,6 +1552,9 @@ func (r *accountRepository) ListWithAccountFilter(ctx context.Context, params pa
 // ListWithAccountFilterLite is a lightweight variant for admin list views (lite=1)
 // that hydrates proxy metadata and group_ids without loading full group records.
 func (r *accountRepository) ListWithAccountFilterLite(ctx context.Context, params pagination.PaginationParams, filter service.AccountListFilter) ([]service.Account, *pagination.PaginationResult, error) {
+	if filter.Panel != nil {
+		return r.listPanelAccounts(ctx, params, filter)
+	}
 	return r.listWithFilteredQuery(ctx, params, r.accountListQueryFromFilter(filter), true)
 }
 
@@ -1572,7 +1576,9 @@ func (r *accountRepository) listWithFilteredQuery(ctx context.Context, params pa
 	// deleted_at IS NULL) don't accumulate on the shared builder and pollute the
 	// subsequent list query. Same pattern used in group_repo/promo_code_repo/user_repo
 	// (P1-03 audit fix, commit 2588fa6a).
+	endCount := servertiming.Observe(ctx, "stage_count")
 	total, err := q.Clone().Count(ctx)
+	endCount()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1584,12 +1590,15 @@ func (r *accountRepository) listWithFilteredQuery(ctx context.Context, params pa
 		accountsQuery = accountsQuery.Order(order)
 	}
 
+	endRows := servertiming.Observe(ctx, "stage_rows")
 	accounts, err := accountsQuery.All(ctx)
+	endRows()
 	if err != nil {
 		return nil, nil, err
 	}
 
 	var outAccounts []service.Account
+	defer servertiming.Observe(ctx, "stage_relations")()
 	if lite {
 		outAccounts, err = r.accountsToServiceLite(ctx, accounts)
 	} else {

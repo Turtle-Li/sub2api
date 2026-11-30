@@ -358,6 +358,34 @@ func TestVideoStudioSubmitDoesNotAuditPromptOrImageBytes(t *testing.T) {
 	require.True(t, shouldOmitAuditRequestBody("POST /api/v1/video-studio/jobs"))
 }
 
+func TestPanelRuntimeIsAnAuditedReadOnlyForMachineAccess(t *testing.T) {
+	const path = "/api/v1/admin/accounts/list-runtime"
+	repo := &auditCaptureRepository{}
+	svc := service.NewAuditLogService(repo, nil)
+	svc.Start()
+	for _, auth := range []string{service.AuditAuthMethodJWT, service.AuditAuthMethodMCPOAuth} {
+		r := gin.New()
+		r.Use(func(c *gin.Context) {
+			c.Set("auth_method", auth)
+			SetAuditExtra(c, map[string]any{"mcp_grant_id": "test-grant"})
+		}, gin.HandlerFunc(NewAuditLogMiddleware(svc)))
+		r.POST(path, func(c *gin.Context) {
+			var input map[string]any
+			require.NoError(t, c.ShouldBindJSON(&input))
+			require.Contains(t, input, "ids")
+			c.Status(http.StatusOK)
+		})
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("POST", path, bytes.NewBufferString(`{"ids":[32]}`)))
+		require.Equal(t, 200, w.Code)
+	}
+	svc.Stop()
+	require.Len(t, repo.logs, 1)
+	require.Equal(t, "admin.accounts.list_runtime.read", repo.logs[0].Action)
+	require.Equal(t, "test-grant", repo.logs[0].Extra["mcp_grant_id"])
+	require.Empty(t, repo.logs[0].RequestBody)
+}
+
 func TestCreativeCanvasPrivateLayoutDoesNotEnterAuditBody(t *testing.T) {
 	for _, key := range []string{"POST /api/v1/creative-canvases", "PUT /api/v1/creative-canvases/:id", "POST /api/v1/creative-canvases/:id/nodes/:node/attempts"} {
 		if !shouldOmitAuditRequestBody(key) {

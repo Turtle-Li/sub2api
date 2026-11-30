@@ -1,5 +1,6 @@
 export default {
     accounts: {
+      runtimeUnavailable: 'Some live data is unavailable. You can still use the account list.',
       title: 'Account Management',
       description: 'Manage AI platform accounts and credentials',
       createAccount: 'Create Account',

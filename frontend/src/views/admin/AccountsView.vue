@@ -216,6 +216,7 @@
         />
       </template>
       <template #table>
+        <p v-if="panelRuntimeUnavailable" role="status" class="mb-2 text-sm text-gray-500">{{ t('admin.accounts.runtimeUnavailable') }}</p>
         <AccountBulkActionsBar
           :selected-ids="selIds"
           :total-results="pagination.total"
@@ -650,6 +651,7 @@ import { sanitizeUrl } from '@/utils/url'
 import { getFloatingPanelPosition } from '@/utils/floatingPanel'
 import { formatMultiplier } from '@/utils/formatters'
 import type { Account, AccountListItem, AccountPlatform, AccountSchedulerGroupScore, AccountType, AccountUsageInfo, Proxy as AccountProxy, AdminGroup, WindowStats, ClaudeModel, UpstreamBillingProbeSnapshot } from '@/types'
+import type { AccountPanelRuntime } from '@/api/admin/accounts'
 
 // Heavy modals are code-split and loaded only when first opened, keeping the
 // initial /admin/accounts route chunk small (excluding ~30k LOC + chart.js).
@@ -906,8 +908,10 @@ const toggleCompactView = () => {
     // Ignore storage failures.
   }
   syncAccountListDerivedParams()
-  if (!prevIncludeSchedulerScore && shouldIncludeSchedulerScore()) {
+  if (!prevIncludeSchedulerScore && shouldIncludeSchedulerScore() && !hasPanelPage()) {
     void load()
+  } else {
+    void refreshPanelRuntime()
   }
   if (!next && isColumnVisible('upstream_billing_rate') && upstreamBillingProbeGloballyEnabled.value === undefined) {
     void loadUpstreamBillingProbeGlobalState()
@@ -1529,11 +1533,11 @@ const toggleColumn = (key: string) => {
     void loadUpstreamBillingProbeGlobalState()
   }
   if (key === 'scheduler_score') {
-    // The server only returns scheduler scores when this column is visible, so reload the current page immediately.
     syncAccountListDerivedParams()
-    load().catch((error) => {
-      console.error('Failed to reload accounts after toggling scheduler score column:', error)
-    })
+    if (hasPanelPage()) void refreshPanelRuntime()
+    else load().catch((error) => console.error('Failed to reload legacy account scores:', error))
+  } else if (key === 'capacity' || key === 'usage') {
+    void refreshPanelRuntime()
   }
 }
 
@@ -1560,7 +1564,11 @@ const {
   handlePageChange: baseHandlePageChange,
   handlePageSizeChange: baseHandlePageSizeChange
 } = useTableLoader<AccountListItem, any>({
-  fetchFn: adminAPI.accounts.list,
+  fetchFn: (page, size, filters, options) => {
+    cancelPanelReads()
+    return adminAPI.accounts.list(page, size, { ...filters, view: 'rows' }, options)
+  },
+  onLoaded: () => { void refreshPanelRuntime() },
   initialParams: {
     ...loadInitialAccountFilterValues(),
     type: '',
@@ -1628,8 +1636,67 @@ useSwipeSelect(accountTableRef, {
 }, swipeVirtualContext)
 
 const resetAutoRefreshCache = () => {
+  cancelPanelReads()
   autoRefreshETag.value = null
   upstreamBillingRateETag.value = null
+}
+
+const panelRuntimeUnavailable = ref(false)
+let panelReadVersion = 0
+let panelRuntimeController: AbortController | null = null
+let autoListController: AbortController | null = null
+function cancelPanelReads() {
+  panelReadVersion++
+  panelRuntimeController?.abort()
+  autoListController?.abort()
+  panelRuntimeUnavailable.value = false
+}
+function panelKey() {
+  return JSON.stringify([pagination.page, pagination.page_size, params, isColumnVisible('capacity'), isColumnVisible('usage'), shouldIncludeSchedulerScore()])
+}
+function hasPanelPage() {
+  return !loading.value && accounts.value.length > 0 && accounts.value.every(row => row.runtime_deferred)
+}
+async function refreshPanelRuntime() {
+  panelRuntimeController?.abort()
+  const rows = accounts.value.filter(a => a.runtime_deferred)
+  const capacity = isColumnVisible('capacity')
+  const usage = isColumnVisible('usage') && rows.some(a => a.usage_deferred)
+  const scores = shouldIncludeSchedulerScore() && rows.some(a => a.platform === 'openai')
+  panelRuntimeUnavailable.value = false
+  if (!rows.length || !(capacity || usage || scores) || isViewUnmounted) return
+  const controller = new AbortController()
+  panelRuntimeController = controller
+  const key = panelKey()
+  const versions = new Map(rows.map(a => [a.id, a.updated_at]))
+  const current = () => !controller.signal.aborted && !isViewUnmounted && key === panelKey()
+  const capacity_details = capacity && rows.some(a => a.platform === 'anthropic' && (a.window_cost_limit || a.max_sessions || a.base_rpm))
+  let items: AccountPanelRuntime[] = []
+  try {
+    const result = await adminAPI.accounts.listRuntime({ ids: rows.map(a => a.id), capacity, capacity_details, usage, scores }, { ...params }, controller.signal)
+    if (!current()) return
+    items = result.items
+    panelRuntimeUnavailable.value = result.unavailable.length > 0
+  } catch {
+    if (!current()) return
+    panelRuntimeUnavailable.value = true
+  }
+  const byID = new Map(items.map(item => [item.id, item]))
+  accounts.value = accounts.value.map(row => {
+    if (!row.runtime_deferred || !versions.has(row.id) || versions.get(row.id) !== row.updated_at) return row
+    const item = byID.get(row.id)
+    return {
+      ...row,
+      current_concurrency: item?.current_concurrency,
+      current_window_cost: item?.current_window_cost,
+      active_sessions: item?.active_sessions,
+      current_rpm: item?.current_rpm,
+      scheduler_score: item?.scheduler_score,
+      scheduler_scores: item?.scheduler_scores,
+      ollama_cloud_usage: item?.ollama_cloud_usage,
+      opencode_go_usage: item?.opencode_go_usage,
+    }
+  })
 }
 
 type AccountLoadOptions = {
@@ -1952,15 +2019,18 @@ const mergeAccountsIncrementally = (nextRows: Account[]) => {
 }
 
 const refreshAccountsIncrementally = async () => {
-  if (autoRefreshFetching.value) return
+  if (autoRefreshFetching.value || loading.value) return
   loadPoolsIfStale()
   syncAccountListDerivedParams()
   autoRefreshFetching.value = true
+  const version = panelReadVersion, key = panelKey()
+  const controller = new AbortController()
+  autoListController = controller
   try {
     const result = await adminAPI.accounts.listWithEtag(
       pagination.page,
       pagination.page_size,
-      toRaw(params) as {
+      { ...toRaw(params), view: 'rows' } as {
         platform?: string
         type?: string
         status?: string
@@ -1970,11 +2040,11 @@ const refreshAccountsIncrementally = async () => {
         search?: string
         sort_by?: string
         sort_order?: AccountSortOrder
-
       },
-      { etag: autoRefreshETag.value }
+      { etag: autoRefreshETag.value, signal: controller.signal }
     )
 
+    if (controller.signal.aborted || version !== panelReadVersion || key !== panelKey()) return
     if (result.etag) {
       autoRefreshETag.value = result.etag
     }
@@ -1984,6 +2054,7 @@ const refreshAccountsIncrementally = async () => {
       mergeAccountsIncrementally(result.data.items || [])
       hasPendingListSync.value = false
     }
+    void refreshPanelRuntime()
     upstreamBillingNow.value = Date.now()
 
     await refreshTodayStatsBatch()
@@ -3277,6 +3348,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  cancelPanelReads()
   isViewUnmounted = true
   usageBatchRequestToken += 1
   usageBatchRequestTokenByAccountId.value = {}

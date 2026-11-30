@@ -11,7 +11,8 @@
         color="amber"
       />
     </div>
-    <template v-if="showUsageWindows">
+    <span v-if="panelUsageUnknown" class="text-xs text-gray-400" :title="t('admin.accounts.runtimeUnavailable')">—</span>
+    <template v-else-if="showUsageWindows">
     <!-- Anthropic OAuth and Setup Token accounts: fetch real usage data -->
     <template
       v-if="
@@ -805,7 +806,7 @@
 import { ref, computed, onMounted, onBeforeUnmount, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
-import type { Account, AccountUsageInfo, GeminiCredentials, WindowStats } from '@/types'
+import type { Account, AccountListItem, AccountUsageInfo, GeminiCredentials, WindowStats } from '@/types'
 import { buildAccountUsageRefreshKey, isCPRQuotaSyncAccount, isOpenAICodexUsageAccount } from '@/utils/accountUsageRefresh'
 import { enqueueUsageRequest } from '@/utils/usageLoadQueue'
 import { formatCompactNumber, formatDateTime } from '@/utils/format'
@@ -834,7 +835,7 @@ const USAGE_CACHE_TTL = 5 * 60 * 1000 // 5 minutes
 
 const props = withDefaults(
   defineProps<{
-    account: Account
+    account: AccountListItem
     todayStats?: WindowStats | null
     todayStatsLoading?: boolean
     manualRefreshToken?: number
@@ -914,6 +915,10 @@ const cprQuotaLastError = computed(() => {
   return typeof value === 'string' ? value.trim() : ''
 })
 
+// A deferred provider is already known to be eligible. Never substitute another vendor's probe.
+const panelUsageUnknown = computed(() => props.account.usage_deferred === true &&
+  !props.account.ollama_cloud_usage && !props.account.opencode_go_usage)
+
 // Show usage windows for OAuth and Setup Token accounts
 const showUsageWindows = computed(() => {
   // The backend determines eligibility from the saved upstream URL. Account
@@ -932,6 +937,7 @@ const showUsageWindows = computed(() => {
 })
 
 const shouldFetchUsage = computed(() => {
+  if (panelUsageUnknown.value) return false
   if (props.account.platform === 'anthropic') {
     return props.account.type === 'oauth' || props.account.type === 'setup-token'
   }
@@ -1566,7 +1572,7 @@ const hasIneligibleTiers = computed(() => {
   if (!loadCodeAssist) return false
 
   const ineligibleTiers = loadCodeAssist.ineligibleTiers as unknown[] | undefined
-  return Array.isArray(ineligibleTiers) && ineligibleTiers.length > 0
+  return loadCodeAssist.has_ineligible_tiers === true || (Array.isArray(ineligibleTiers) && ineligibleTiers.length > 0)
 })
 
 // Antigravity 403 forbidden 状态

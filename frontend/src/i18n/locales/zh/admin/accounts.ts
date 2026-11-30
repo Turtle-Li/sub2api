@@ -1,5 +1,6 @@
 export default {
     accounts: {
+      runtimeUnavailable: '部分实时数据暂不可用，账号列表仍可操作。',
       title: '账号管理',
       description: '管理 AI 平台账号和 Cookie',
       createAccount: '添加账号',

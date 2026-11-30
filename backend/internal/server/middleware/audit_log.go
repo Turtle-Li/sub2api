@@ -203,10 +203,16 @@ func shouldOmitAuditRequestBody(routeKey string) bool {
 func NewAuditLogMiddleware(auditService *service.AuditLogService) AuditLogMiddleware {
 	return AuditLogMiddleware(func(c *gin.Context) {
 		routeKey := c.Request.Method + " " + c.FullPath()
+		// A bounded read uses POST only to keep the visible ID set out of URLs.
+		// Apply ordinary read attribution and never capture its body.
+		auditMethod := c.Request.Method
+		if routeKey == "POST /api/v1/admin/accounts/list-runtime" {
+			auditMethod = "GET"
+		}
 
 		record := false
 		action := ""
-		switch c.Request.Method {
+		switch auditMethod {
 		case "POST", "PUT", "PATCH", "DELETE":
 			record = true
 			if v, ok := auditActionOverrides[routeKey]; ok {
@@ -220,6 +226,9 @@ func NewAuditLogMiddleware(auditService *service.AuditLogService) AuditLogMiddle
 				// Machine credentials can read user data in bulk; every MCP tool
 				// call is attributable to its grant via audit extra fields.
 				record = true
+				if auditMethod != c.Request.Method {
+					action = "admin.accounts.list_runtime.read"
+				}
 			}
 		}
 		if !record {
@@ -233,7 +242,7 @@ func NewAuditLogMiddleware(auditService *service.AuditLogService) AuditLogMiddle
 		var bodyRedacted string
 		if shouldOmitAuditRequestBody(routeKey) {
 			bodyRedacted = "<credential-bearing body omitted>"
-		} else if c.Request.Body != nil && c.Request.Method != "GET" {
+		} else if c.Request.Body != nil && auditMethod != "GET" {
 			orig := c.Request.Body
 			raw, err := io.ReadAll(io.LimitReader(orig, service.AuditRequestBodyCaptureLimit+1))
 			if err == nil {

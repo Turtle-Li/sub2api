@@ -38,6 +38,7 @@ var (
 // AccountListFilter is the admin account list filter including pool scoping.
 // PoolID: 0 = all accounts, AccountListPoolNone = only accounts without a pool, >0 = that pool.
 type AccountListFilter struct {
+	Panel       *AccountPanelRead // nil preserves the existing full and lite APIs
 	Platform    string
 	Type        string
 	Status      string
@@ -45,6 +46,13 @@ type AccountListFilter struct {
 	GroupID     int64
 	PrivacyMode string
 	PoolID      int64
+}
+
+// IDs is nil for a base page. A nonempty subset requests only runtime data for visible rows.
+type AccountPanelRead struct {
+	IDs                            []int64
+	ParentDisplay                  bool // internal batch for shadow rows; not accepted from HTTP
+	Scores, Usage, CapacityDetails bool
 }
 
 // AccountListPoolFilterNone is the query value selecting accounts outside any pool.

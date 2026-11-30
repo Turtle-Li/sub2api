@@ -75,6 +75,9 @@ func (s *adminServiceImpl) ListAccountsFilteredLite(ctx context.Context, page, p
 		}
 		return accounts, result.Total, nil
 	}
+	if filter.Panel != nil {
+		return nil, 0, errors.New("account repository does not support panel projection")
+	}
 	return s.ListAccountsFiltered(ctx, page, pageSize, filter, sortBy, sortOrder)
 }
 

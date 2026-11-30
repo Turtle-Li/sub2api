@@ -26,6 +26,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
@@ -455,7 +456,7 @@ func (h *AccountHandler) scoreOpenAIAccountSchedulerPool(ctx context.Context, ac
 	}
 
 	if loadMap == nil {
-		loadMap = h.fetchOpenAIAccountLoadMap(ctx, openAIAccounts)
+		loadMap, _ = h.fetchOpenAIAccountLoadMap(ctx, openAIAccounts)
 	}
 
 	var scores map[int64]service.OpenAIAccountSchedulerScoreSnapshot
@@ -478,10 +479,10 @@ func (h *AccountHandler) scoreOpenAIAccountSchedulerPool(ctx context.Context, ac
 
 // fetchOpenAIAccountLoadMap 一次性批查给定 OpenAI 账号的负载数据；
 // 失败时记录日志并返回空表（分数按零负载计算，属可接受降级）。
-func (h *AccountHandler) fetchOpenAIAccountLoadMap(ctx context.Context, openAIAccounts []*service.Account) map[int64]*service.AccountLoadInfo {
+func (h *AccountHandler) fetchOpenAIAccountLoadMap(ctx context.Context, openAIAccounts []*service.Account) (map[int64]*service.AccountLoadInfo, bool) {
 	loadMap := map[int64]*service.AccountLoadInfo{}
 	if h.concurrencyService == nil || len(openAIAccounts) == 0 {
-		return loadMap
+		return loadMap, len(openAIAccounts) == 0
 	}
 	seen := make(map[int64]struct{}, len(openAIAccounts))
 	loadReq := make([]service.AccountWithConcurrency, 0, len(openAIAccounts))
@@ -500,19 +501,20 @@ func (h *AccountHandler) fetchOpenAIAccountLoadMap(ctx context.Context, openAIAc
 	}
 	if batchLoad, err := h.concurrencyService.GetAccountsLoadBatch(ctx, loadReq); err != nil {
 		slog.Warn("openai_scheduler_score_load_batch_failed", "error", err)
+		return loadMap, false
 	} else if batchLoad != nil {
-		loadMap = batchLoad
+		return batchLoad, len(batchLoad) == len(seen)
 	}
-	return loadMap
+	return loadMap, false
 }
 
 func (h *AccountHandler) buildOpenAIAccountSchedulerScores(
 	ctx context.Context,
 	accounts []service.Account,
 	filterPool []service.Account,
-) (map[int64]*AccountSchedulerScore, map[int64][]AccountSchedulerGroupScore) {
+) (map[int64]*AccountSchedulerScore, map[int64][]AccountSchedulerGroupScore, bool) {
 	if len(accounts) == 0 {
-		return nil, nil
+		return nil, nil, true
 	}
 	if len(filterPool) == 0 {
 		filterPool = accounts
@@ -541,7 +543,7 @@ func (h *AccountHandler) buildOpenAIAccountSchedulerScores(
 		}
 	}
 	if len(pageOpenAIAccountIDs) == 0 {
-		return nil, nil
+		return nil, nil, true
 	}
 
 	// 先取各分组池，再对"过滤池 ∪ 分组池"的账号并集做一次负载批查，
@@ -552,6 +554,7 @@ func (h *AccountHandler) buildOpenAIAccountSchedulerScores(
 	}
 	sort.Slice(groupIDList, func(i, j int) bool { return groupIDList[i] < groupIDList[j] })
 
+	complete := true
 	groupPools := make(map[int64][]service.Account, len(groupIDList))
 	if h.adminService != nil && len(groupIDList) > 0 {
 		now := time.Now()
@@ -559,6 +562,7 @@ func (h *AccountHandler) buildOpenAIAccountSchedulerScores(
 		for _, gid := range groupIDList {
 			if raw, ok := h.schedulerGroupPoolCache.Load(gid); ok {
 				if cached, ok := raw.(cachedSchedulerAccountPool); ok && now.Sub(cached.fetchedAt) < schedulerScorePoolCacheTTL {
+					servertiming.Record(ctx, "stage_score_group_hit", now, time.Now(), 1)
 					groupPools[gid] = cached.accounts
 					continue
 				}
@@ -566,12 +570,14 @@ func (h *AccountHandler) buildOpenAIAccountSchedulerScores(
 			missingGroupIDs = append(missingGroupIDs, gid)
 		}
 		if len(missingGroupIDs) > 0 {
+			endMiss := servertiming.Observe(ctx, "stage_score_group_miss")
 			if batchSvc, ok := h.adminService.(interface {
 				ListOpenAISchedulableAccountsForSchedulerScoreBatch(context.Context, []int64) (map[int64][]service.Account, error)
 			}); ok {
 				fetched, err := batchSvc.ListOpenAISchedulableAccountsForSchedulerScoreBatch(ctx, missingGroupIDs)
 				if err != nil {
-					slog.Warn("openai_scheduler_group_score_pool_batch_failed", "group_ids", missingGroupIDs, "error", err)
+					complete = false
+					slog.Warn("openai_scheduler_group_score_pool_batch_failed", "error", err)
 				} else {
 					fetchedAt := time.Now()
 					for _, gid := range missingGroupIDs {
@@ -588,7 +594,8 @@ func (h *AccountHandler) buildOpenAIAccountSchedulerScores(
 					gid := groupID
 					pool, err := h.adminService.ListOpenAISchedulableAccountsForSchedulerScore(ctx, &gid)
 					if err != nil {
-						slog.Warn("openai_scheduler_group_score_pool_failed", "group_id", gid, "error", err)
+						complete = false
+						slog.Warn("openai_scheduler_group_score_pool_failed", "error", err)
 						continue
 					}
 					groupPools[gid] = pool
@@ -598,6 +605,7 @@ func (h *AccountHandler) buildOpenAIAccountSchedulerScores(
 					})
 				}
 			}
+			endMiss()
 		}
 	}
 
@@ -613,7 +621,7 @@ func (h *AccountHandler) buildOpenAIAccountSchedulerScores(
 	for _, pool := range groupPools {
 		collectOpenAIAccounts(pool)
 	}
-	loadMap := h.fetchOpenAIAccountLoadMap(ctx, loadUnion)
+	loadMap, loadOK := h.fetchOpenAIAccountLoadMap(ctx, loadUnion)
 
 	baseScores := make(map[int64]*AccountSchedulerScore)
 	for accountID, score := range h.scoreOpenAIAccountSchedulerPool(ctx, filterPool, loadMap) {
@@ -675,7 +683,7 @@ func (h *AccountHandler) buildOpenAIAccountSchedulerScores(
 			return *left.GroupID < *right.GroupID
 		})
 	}
-	return baseScores, groupScoresByAccount
+	return baseScores, groupScoresByAccount, complete && loadOK
 }
 
 func (h *AccountHandler) listAccountSchedulerScoreFilterPool(
@@ -683,33 +691,42 @@ func (h *AccountHandler) listAccountSchedulerScoreFilterPool(
 	platform, accountType, status, search string,
 	groupID int64,
 	privacyMode string,
-) []service.Account {
+) ([]service.Account, bool) {
 	if h.adminService == nil || (platform != "" && platform != service.PlatformOpenAI) {
-		return nil
+		return nil, false
 	}
 	cacheKey := fmt.Sprintf("%s|%s|%s|%d|%s", accountType, status, search, groupID, privacyMode)
+	started := time.Now()
 	if raw, ok := h.schedulerFilterPoolCache.Load(cacheKey); ok {
 		if cached, ok := raw.(cachedSchedulerAccountPool); ok && time.Since(cached.fetchedAt) < schedulerScorePoolCacheTTL {
-			return cached.accounts
+			servertiming.Record(ctx, "stage_score_pool_hit", started, time.Now(), 1)
+			return cached.accounts, true
 		}
 	}
 	// 池只用于 OpenAI 分数计算（非 OpenAI 账号会在打分时被丢弃），
 	// 无论列表页平台过滤为何，查询一律限定 openai，避免无过滤时全表扫描。
 	accounts, err := h.adminService.ListAccountsForSchedulerScoreFilter(ctx, service.PlatformOpenAI, accountType, status, search, groupID, privacyMode)
+	servertiming.Record(ctx, "stage_score_pool_miss", started, time.Now(), 1)
 	if err != nil {
 		slog.Warn("openai_scheduler_filter_score_pool_failed", "error", err)
-		return nil
+		return nil, false
 	}
 	h.schedulerFilterPoolCache.Store(cacheKey, cachedSchedulerAccountPool{
 		accounts:  accounts,
 		fetchedAt: time.Now(),
 	})
-	return accounts
+	return accounts, true
 }
 
 // List handles listing all accounts with pagination
 // GET /api/v1/admin/accounts
 func (h *AccountHandler) List(c *gin.Context) {
+	h.listAccounts(c, nil)
+}
+
+func (h *AccountHandler) listAccounts(c *gin.Context, runtime *panelRuntimeRequest) {
+	ctx := c.Request.Context()
+	servertiming.HandlerEntered(ctx)
 	page, pageSize := response.ParsePagination(c)
 	platform := c.Query("platform")
 	accountType := c.Query("type")
@@ -766,11 +783,52 @@ func (h *AccountHandler) List(c *gin.Context) {
 	// reads directly, so lite=1 can stay on the lightweight repository path even when
 	// include_scheduler_score=1 is requested.
 	useLiteRepo := lite && !h.isSimpleMode()
+	panelRows := useLiteRepo && c.Query("view") == "rows" && runtime == nil
+	if panelRows || runtime != nil {
+		listFilter.Panel = &service.AccountPanelRead{}
+		useLiteRepo = true
+		if runtime != nil {
+			listFilter.Panel = &service.AccountPanelRead{IDs: runtime.IDs, Usage: runtime.Usage, Scores: runtime.Scores, CapacityDetails: runtime.Capacity && runtime.CapacityDetails}
+			page, pageSize = 1, len(runtime.IDs)
+			includeSchedulerScore = runtime.Scores
+		} else {
+			includeSchedulerScore = false
+		}
+	}
+	readEnd := servertiming.Observe(ctx, "stage_list")
+	view := "full"
+	switch {
+	case runtime != nil:
+		view = "runtime"
+	case panelRows:
+		view = "rows"
+	case h.isSimpleMode():
+		view = "simple"
+	case lite:
+		view = "lite"
+	}
+	c.Set("panel_view", view)
+	platformLabel := "other"
+	switch platform {
+	case "":
+		platformLabel = "all"
+	case "openai", "anthropic", "gemini", "opencode_go", "grok", "antigravity":
+		platformLabel = platform
+	}
+	c.Set("panel_platform", platformLabel)
+	for _, bound := range [...]int{20, 50, 100, 250, 500, 1000} {
+		if pageSize <= bound {
+			c.Set("panel_page_size", bound)
+			break
+		}
+	}
+	c.Set("panel_scores", includeSchedulerScore)
 	if useLiteRepo {
-		if liteSvc, ok := h.adminService.(interface {
-			ListAccountsFilteredLite(context.Context, int, int, service.AccountListFilter, string, string) ([]service.Account, int64, error)
-		}); ok {
+		if liteSvc, ok := h.adminService.(accountPanelReader); ok {
 			accounts, total, err = liteSvc.ListAccountsFilteredLite(c.Request.Context(), page, pageSize, listFilter, sortBy, sortOrder)
+		} else if listFilter.Panel != nil {
+			response.InternalError(c, "Panel reader unavailable")
+			return
 		} else if poolID == 0 {
 			accounts, total, err = h.adminService.ListAccounts(c.Request.Context(), page, pageSize, platform, accountType, status, search, groupID, privacyMode, sortBy, sortOrder)
 		} else {
@@ -781,154 +839,63 @@ func (h *AccountHandler) List(c *gin.Context) {
 	} else {
 		accounts, total, err = h.adminService.ListAccountsFiltered(c.Request.Context(), page, pageSize, listFilter, sortBy, sortOrder)
 	}
+	readEnd()
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
-	if len(accounts) > 0 {
-		accountPointers := make([]*service.Account, len(accounts))
-		for index := range accounts {
-			accountPointers[index] = &accounts[index]
-		}
-		if h.ollamaCloudUsage != nil {
-			if err := h.ollamaCloudUsage.ResolveAccounts(c.Request.Context(), accountPointers); err != nil {
-				response.ErrorFrom(c, err)
-				return
-			}
-		}
-		if h.opencodeGoUsage != nil {
-			if err := h.opencodeGoUsage.ResolveOpenCodeGoUsageAccounts(c.Request.Context(), accountPointers); err != nil {
-				response.ErrorFrom(c, err)
-				return
-			}
-		}
+	c.Set("panel_row_count", len(accounts))
+	if panelRows {
+		h.writePanelRows(c, accounts, total, page, pageSize, listFilter)
+		return
 	}
-
-	// Get current concurrency counts for all accounts
-	accountIDs := make([]int64, len(accounts))
-	for i, acc := range accounts {
-		accountIDs[i] = acc.ID
+	live, err := h.readListLive(ctx, accounts, listFilter, includeSchedulerScore, runtime)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
 	}
-
-	concurrencyCounts := make(map[int64]int)
-	var windowCosts map[int64]float64
-	var activeSessions map[int64]int
-	var rpmCounts map[int64]int
-	// 双重门控：用户要看该列，且当前页确实有 OpenAI 账号，才进入昂贵的候选池打分路径。
-	var schedulerScores map[int64]*AccountSchedulerScore
-	var schedulerGroupScores map[int64][]AccountSchedulerGroupScore
-	pageHasOpenAIAccounts := false
-	for i := range accounts {
-		if accounts[i].Platform == service.PlatformOpenAI {
-			pageHasOpenAIAccounts = true
-			break
-		}
+	if runtime != nil {
+		h.writePanelRuntime(c, accounts, live, runtime.Usage)
+		return
 	}
-	if includeSchedulerScore && pageHasOpenAIAccounts {
-		schedulerFilterPool := h.listAccountSchedulerScoreFilterPool(c.Request.Context(), platform, accountType, status, search, groupID, privacyMode)
-		schedulerScores, schedulerGroupScores = h.buildOpenAIAccountSchedulerScores(c.Request.Context(), accounts, schedulerFilterPool)
-	}
-
-	// 始终获取并发数（Redis ZCARD，极低开销）
-	if h.concurrencyService != nil {
-		if cc, ccErr := h.concurrencyService.GetAccountConcurrencyBatch(c.Request.Context(), accountIDs); ccErr == nil && cc != nil {
-			concurrencyCounts = cc
-		}
-	}
-
-	// 识别需要查询窗口费用、会话数和 RPM 的账号（Anthropic OAuth/SetupToken 且启用了相应功能）
-	windowCostAccountIDs := make([]int64, 0)
-	sessionLimitAccountIDs := make([]int64, 0)
-	rpmAccountIDs := make([]int64, 0)
-	sessionIdleTimeouts := make(map[int64]time.Duration) // 各账号的会话空闲超时配置
-	for i := range accounts {
-		acc := &accounts[i]
-		if acc.IsAnthropicOAuthOrSetupToken() {
-			if acc.GetWindowCostLimit() > 0 {
-				windowCostAccountIDs = append(windowCostAccountIDs, acc.ID)
-			}
-			if acc.GetMaxSessions() > 0 {
-				sessionLimitAccountIDs = append(sessionLimitAccountIDs, acc.ID)
-				sessionIdleTimeouts[acc.ID] = time.Duration(acc.GetSessionIdleTimeoutMinutes()) * time.Minute
-			}
-			if acc.GetBaseRPM() > 0 {
-				rpmAccountIDs = append(rpmAccountIDs, acc.ID)
-			}
-		}
-	}
-
-	// 始终获取 RPM 计数（Redis GET，极低开销）
-	if len(rpmAccountIDs) > 0 && h.rpmCache != nil {
-		rpmCounts, _ = h.rpmCache.GetRPMBatch(c.Request.Context(), rpmAccountIDs)
-		if rpmCounts == nil {
-			rpmCounts = make(map[int64]int)
-		}
-	}
-
-	// 始终获取活跃会话数（Redis ZCARD，低开销）
-	if len(sessionLimitAccountIDs) > 0 && h.sessionLimitCache != nil {
-		activeSessions, _ = h.sessionLimitCache.GetActiveSessionCountBatch(c.Request.Context(), sessionLimitAccountIDs, sessionIdleTimeouts)
-		if activeSessions == nil {
-			activeSessions = make(map[int64]int)
-		}
-	}
-
-	// 批量获取窗口费用（优先命中 60s 短缓存，未命中时单条多起点 SQL 聚合，避免 N+1 查 usage_logs）
-	if len(windowCostAccountIDs) > 0 && h.accountUsageService != nil {
-		startByAccount := make(map[int64]time.Time, len(windowCostAccountIDs))
-		for i := range accounts {
-			acc := &accounts[i]
-			if !acc.IsAnthropicOAuthOrSetupToken() || acc.GetWindowCostLimit() <= 0 {
-				continue
-			}
-			startByAccount[acc.ID] = acc.GetCurrentWindowStartTime()
-		}
-		if statsByAccount, statsErr := h.accountUsageService.GetAccountWindowStatsBatchByStarts(c.Request.Context(), startByAccount); statsErr == nil && len(statsByAccount) > 0 {
-			windowCosts = make(map[int64]float64, len(statsByAccount))
-			for accountID, stats := range statsByAccount {
-				if stats != nil {
-					windowCosts[accountID] = stats.StandardCost // 使用标准费用
-				}
-			}
-		}
-	}
-
-	// Build response with concurrency info
+	endDTO := servertiming.Observe(ctx, "stage_dto")
 	result := make([]AccountWithConcurrency, len(accounts))
 	for i := range accounts {
 		acc := &accounts[i]
-		accountResponse := h.accountResponseFromService(acc)
+		var accountResponse *dto.Account
 		if lite {
 			accountResponse = h.accountListResponseFromService(acc)
 			if h.isSimpleMode() {
 				accountResponse.GroupIDs = filterSimpleModeGroupIDs(accountResponse.GroupIDs, simpleModeCompositeServiceGroupIDs(acc))
 			}
+		} else {
+			accountResponse = h.accountResponseFromService(acc)
 		}
 		item := AccountWithConcurrency{
 			Account:            accountResponse,
 			simpleMode:         h.isSimpleMode(),
-			CurrentConcurrency: concurrencyCounts[acc.ID],
-			SchedulerScore:     schedulerScores[acc.ID],
-			SchedulerScores:    schedulerGroupScores[acc.ID],
+			CurrentConcurrency: live.concurrency[acc.ID],
+			SchedulerScore:     live.scores[acc.ID],
+			SchedulerScores:    live.groupScores[acc.ID],
 		}
 
 		// 添加窗口费用（仅当启用时）
-		if windowCosts != nil {
-			if cost, ok := windowCosts[acc.ID]; ok {
+		if live.windowCosts != nil {
+			if cost, ok := live.windowCosts[acc.ID]; ok {
 				item.CurrentWindowCost = &cost
 			}
 		}
 
 		// 添加活跃会话数（仅当启用时）
-		if activeSessions != nil {
-			if count, ok := activeSessions[acc.ID]; ok {
+		if live.sessions != nil {
+			if count, ok := live.sessions[acc.ID]; ok {
 				item.ActiveSessions = &count
 			}
 		}
 
 		// 添加 RPM 计数（仅当启用时）
-		if rpmCounts != nil {
-			if rpm, ok := rpmCounts[acc.ID]; ok {
+		if live.rpm != nil {
+			if rpm, ok := live.rpm[acc.ID]; ok {
 				item.CurrentRPM = &rpm
 			}
 		}
@@ -952,30 +919,12 @@ func (h *AccountHandler) List(c *gin.Context) {
 				CurrentRPM:         item.CurrentRPM,
 			}
 		}
-		etag := buildAccountsListETag(compact, total, page, pageSize, platform, accountType, status, search, true)
-		if etag != "" {
-			c.Header("ETag", etag)
-			c.Header("Vary", "If-None-Match")
-			if ifNoneMatchMatched(c.GetHeader("If-None-Match"), etag) {
-				c.Status(http.StatusNotModified)
-				return
-			}
-		}
-		response.Paginated(c, compact, total, page, pageSize)
+		endDTO()
+		writeAccountPage(c, compact, total, page, pageSize, listFilter, true)
 		return
 	}
-
-	etag := buildAccountsListETag(result, total, page, pageSize, platform, accountType, status, search, false)
-	if etag != "" {
-		c.Header("ETag", etag)
-		c.Header("Vary", "If-None-Match")
-		if ifNoneMatchMatched(c.GetHeader("If-None-Match"), etag) {
-			c.Status(http.StatusNotModified)
-			return
-		}
-	}
-
-	response.Paginated(c, result, total, page, pageSize)
+	endDTO()
+	writeAccountPage(c, result, total, page, pageSize, listFilter, false)
 }
 
 func buildAccountsListETag[T any](

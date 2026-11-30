@@ -357,6 +357,22 @@ describe('AccountUsageCell', () => {
     expect(updatedAccount?.ollama_cloud_usage?.auto_refresh_enabled).toBe(false)
   })
 
+  it('does not mount another provider’s probe while optional panel usage is unknown', async () => {
+    const account = { ...makeAccount({ id: 9002, platform: 'kimi', type: 'apikey', credentials: { account_mode: 'coding' } }), usage_deferred: true }
+    const wrapper = mount(AccountUsageCell, {
+      props: { account },
+      global: { stubs: cnUsageCellStubs },
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-test="cn-quota-cell"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="cn-balance-cell"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('—')
+    await wrapper.setProps({ account: { ...account, ollama_cloud_usage: makeOllamaUsage(9002) } })
+    expect(wrapper.find('[data-test="embedded-ollama"]').exists()).toBe(true)
+    expect(getUsage).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it.each(['kimi', 'zhipu', 'deepseek', 'minimax'] as const)(
     '%s apikey 账号 Ollama Cloud eligible 时渲染 Ollama 用量单元格并跳过 CN 子单元格',
     async (platform) => {

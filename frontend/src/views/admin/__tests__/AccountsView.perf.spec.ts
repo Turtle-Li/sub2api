@@ -4,6 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 
 const {
   listAccounts,
+  listRuntime,
   getAllProxies,
   getAllGroups,
   listAccountPools,
@@ -12,6 +13,7 @@ const {
   getUpstreamBillingProbeSettings
 } = vi.hoisted(() => ({
   listAccounts: vi.fn(),
+  listRuntime: vi.fn(),
   getAllProxies: vi.fn(),
   getAllGroups: vi.fn(),
   listAccountPools: vi.fn(),
@@ -37,6 +39,7 @@ vi.mock('@/api/admin', () => ({
   adminAPI: {
     accounts: {
       list: listAccounts,
+      listRuntime,
       getBatchTodayStats,
       getBatchUsage,
       getUpstreamBillingProbeSettings
@@ -54,7 +57,7 @@ const DataTableStub = defineComponent({
   template: `
     <div data-test="data-table">
       <span v-for="col in columns" :key="col.key" data-test="column-key">{{ col.key }}</span>
-      <div v-for="row in data" :key="row.id">
+      <div v-for="row in data" :key="row.id" :data-id="row.id" :data-current="row.current_concurrency ?? 'unknown'">
         <slot name="cell-usage" :row="row" :value="null" />
       </div>
     </div>
@@ -86,7 +89,7 @@ const mountView = () =>
         AccountUsageCell: UsageCellStub,
         AccountActionMenu: true,
         CreateAccountModal: { props: ['show'], template: '<div data-test="create-modal" :data-show="String(show)" />' },
-        Pagination: true,
+        Pagination: { template: `<button data-test="next-page" @click="$emit('update:page', 2)">Next</button>` },
         ConfirmDialog: true,
         TotpStepUpDialog: true,
         Icon: true,
@@ -100,6 +103,7 @@ describe('AccountsView performance & compact view safeguards', () => {
   beforeEach(() => {
     localStorage.clear()
     vi.clearAllMocks()
+    listRuntime.mockReset()
     vi.spyOn(window, 'matchMedia').mockImplementation(() => ({
       matches: true,
       addEventListener: vi.fn(),
@@ -122,6 +126,55 @@ describe('AccountsView performance & compact view safeguards', () => {
     getBatchTodayStats.mockResolvedValue({ stats: {} })
     getBatchUsage.mockResolvedValue({ usage: {}, errors: {} })
     getUpstreamBillingProbeSettings.mockResolvedValue({ enabled: true })
+  })
+
+  it('shows actionable base rows before runtime and ignores a late response after paging', async () => {
+    const page = (id: number) => ({ items: [{ id, platform: 'openai', type: 'oauth', concurrency: 4, runtime_deferred: true, updated_at: 'v1' }], total: 30, pages: 2 })
+    listAccounts.mockResolvedValueOnce(page(1)).mockResolvedValueOnce(page(2))
+    let finishFirst!: (v: unknown) => void
+    listRuntime.mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve }))
+      .mockResolvedValueOnce({ items: [{ id: 2, current_concurrency: 0 }], unavailable: [] })
+    const wrapper = mountView()
+    try {
+      await flushPromises()
+      expect(wrapper.get('[data-id="1"]').attributes('data-current')).toBe('unknown')
+      expect(listRuntime.mock.calls[0][0]).toMatchObject({ ids: [1], scores: false, capacity: true })
+      await wrapper.get('[data-test="next-page"]').trigger('click')
+      await flushPromises()
+      expect(listRuntime.mock.calls[0][2].aborted).toBe(true)
+      expect(wrapper.get('[data-id="2"]').attributes('data-current')).toBe('0')
+      finishFirst({ items: [{ id: 2, current_concurrency: 99 }], unavailable: [] })
+      await flushPromises()
+      expect(wrapper.get('[data-id="2"]').attributes('data-current')).toBe('0')
+    } finally { wrapper.unmount() }
+  })
+
+  it('loads a newly visible score without fetching the base page again', async () => {
+    localStorage.setItem('account-compact-view', '1')
+    localStorage.setItem('account-hidden-columns', JSON.stringify(['today_stats']))
+    localStorage.setItem('account-hidden-columns-version', 'scheduler-score-hidden-by-default')
+    listAccounts.mockResolvedValueOnce({ items: [{ id: 8, platform: 'openai', type: 'oauth', runtime_deferred: true }], total: 1, pages: 1 })
+    listRuntime.mockResolvedValue({ items: [], unavailable: [] })
+    const wrapper = mountView()
+    try {
+      await flushPromises()
+      expect(listRuntime.mock.calls[0][0].scores).toBe(false)
+      await wrapper.get('[data-testid="accounts-compact-view-toggle"]').trigger('click')
+      await flushPromises()
+      expect(listRuntime.mock.lastCall?.[0]).toMatchObject({ ids: [8], scores: true })
+      expect(listAccounts).toHaveBeenCalledTimes(1)
+    } finally { wrapper.unmount() }
+  })
+
+  it('keeps the base row on failed optional reads without showing a measured zero', async () => {
+    listAccounts.mockResolvedValueOnce({ items: [{ id: 8, platform: 'openai', type: 'oauth', runtime_deferred: true }], total: 1, pages: 1 })
+    listRuntime.mockRejectedValueOnce(new Error('optional service unavailable'))
+    const wrapper = mountView()
+    try {
+      await flushPromises()
+      expect(wrapper.get('[data-id="8"]').attributes('data-current')).toBe('unknown')
+      expect(wrapper.text()).toContain('admin.accounts.runtimeUnavailable')
+    } finally { wrapper.unmount() }
   })
 
   it('defers proxies/all until create modal opens, skips group counts, and skips today-stats for oauth-only pages', async () => {
