@@ -1,13 +1,16 @@
 package middleware
 
 import (
+	"math/rand/v2"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 )
 
 const (
@@ -17,8 +20,10 @@ const (
 
 type serverTimingResponseWriter struct {
 	gin.ResponseWriter
-	context *gin.Context
-	once    sync.Once
+	context    *gin.Context
+	once       sync.Once
+	emitHeader bool
+	panel      bool
 }
 
 func (w *serverTimingResponseWriter) Unwrap() http.ResponseWriter {
@@ -27,27 +32,46 @@ func (w *serverTimingResponseWriter) Unwrap() http.ResponseWriter {
 
 // ServerTiming collects timing for Admin and User web UI requests when enabled.
 func ServerTiming(enabled bool) gin.HandlerFunc {
-	if !enabled {
-		return func(c *gin.Context) {
-			c.Next()
-		}
-	}
 	return func(c *gin.Context) {
-		if !shouldCollectServerTiming(c) || c.Request == nil {
+		panel := panelLatencyRoute(c)
+		header := enabled && shouldCollectServerTiming(c)
+		if (!panel && !header) || c.Request == nil {
 			c.Next()
 			return
 		}
 
-		collector := servertiming.New(time.Now())
+		start := time.Now()
+		collector := servertiming.New(start)
 		c.Request = c.Request.WithContext(servertiming.WithCollector(c.Request.Context(), collector))
 		writer := &serverTimingResponseWriter{
 			ResponseWriter: c.Writer,
 			context:        c,
+			emitHeader:     header,
+			panel:          panel,
 		}
 		c.Writer = writer
 		c.Next()
 		writer.finalize()
+		if panel && (time.Since(start) >= time.Second || c.Writer.Status() >= 500 || rand.IntN(100) == 0) {
+			logger.FromContext(c.Request.Context()).Info("panel request timing",
+				zap.String("route", c.Request.Method+" "+c.FullPath()), zap.Int("status", c.Writer.Status()),
+				zap.Int("bytes", c.Writer.Size()), zap.Int("rows", c.GetInt("panel_row_count")),
+				zap.String("view", c.GetString("panel_view")), zap.String("platform", c.GetString("panel_platform")),
+				zap.Int("page_size_bound", c.GetInt("panel_page_size")), zap.Bool("score_requested", c.GetBool("panel_scores")),
+				zap.String("timing", collector.HeaderValue(time.Now(), responseCacheStatus(c.Writer.Header()))))
+		}
 	}
+}
+
+func panelLatencyRoute(c *gin.Context) bool {
+	if c == nil || c.Request == nil || c.Request.URL == nil {
+		return false
+	}
+	switch c.Request.Method + " " + c.Request.URL.Path {
+	case "GET /api/v1/settings/public", "GET /api/v1/admin/settings", "PUT /api/v1/admin/settings", "GET /api/v1/admin/settings/purchase-entries", "PATCH /api/v1/admin/settings/purchase-entries", "GET /api/v1/admin/accounts", "POST /api/v1/admin/accounts/list-runtime":
+		return true
+	}
+	return false
 }
 
 func (w *serverTimingResponseWriter) WriteHeader(statusCode int) {
@@ -61,6 +85,9 @@ func (w *serverTimingResponseWriter) WriteHeaderNow() {
 
 func (w *serverTimingResponseWriter) Write(data []byte) (int, error) {
 	w.finalize()
+	if w.panel {
+		defer servertiming.Observe(w.context.Request.Context(), "stage_write")()
+	}
 	return w.ResponseWriter.Write(data)
 }
 
@@ -79,6 +106,9 @@ func (w *serverTimingResponseWriter) finalize() {
 		return
 	}
 	w.once.Do(func() {
+		if !w.emitHeader {
+			return
+		}
 		if value := ServerTimingHeaderValue(w.context); value != "" {
 			w.ResponseWriter.Header().Set(servertiming.HeaderName, value)
 		}

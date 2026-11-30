@@ -9,6 +9,19 @@ import (
 	"time"
 )
 
+func TestPanelStagesDoNotCountAsDependencies(t *testing.T) {
+	start := time.Unix(100, 0)
+	c := New(start)
+	c.Record("stage_rows", start, start.Add(90*time.Millisecond), 1)
+	c.Record(MetricDatabase, start, start.Add(20*time.Millisecond), 1)
+	result := c.HeaderValue(start.Add(100*time.Millisecond), "")
+	for _, want := range []string{"stage_rows;dur=90.0", "app;dur=80.0", `deps;dur=0.0;desc="calls=0"`} {
+		if !strings.Contains(result, want) {
+			t.Errorf("want %s in %s", want, result)
+		}
+	}
+}
+
 func TestCollectorHeaderValueAggregatesIntervals(t *testing.T) {
 	startedAt := time.Unix(100, 0)
 	collector := New(startedAt)

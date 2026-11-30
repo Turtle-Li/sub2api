@@ -145,6 +145,23 @@ func TestServerTimingCollectorIsRequestScoped(t *testing.T) {
 	}
 }
 
+func TestPanelTimingStaysServerSideWhenHeadersDisabled(t *testing.T) {
+	for _, path := range []string{"/api/v1/admin/accounts", "/api/v1/settings/public", "/api/v1/admin/users"} {
+		r := runServerTimingRequest(t, false, path, "1", "", "admin", func(c *gin.Context) {
+			if servertiming.Active(c.Request.Context()) != (path != "/api/v1/admin/users") {
+				t.Errorf("unexpected collection scope: %s", path)
+			}
+			c.JSON(200, gin.H{"ok": true})
+			if path != "/api/v1/admin/users" && !strings.Contains(servertiming.HeaderValue(c.Request.Context(), time.Now(), ""), "stage_write;") {
+				t.Error("missing completed write stage")
+			}
+		})
+		if r.Header().Get(servertiming.HeaderName) != "" {
+			t.Fatalf("leaked diagnostics for %s", path)
+		}
+	}
+}
+
 func TestServerTimingCollectorForUserUIMarker(t *testing.T) {
 	active := false
 	// Use a non-allowlisted path so collection depends on the user UI marker.

@@ -133,8 +133,11 @@ func (c *Collector) record(name string, startedAt, endedAt time.Time, count int)
 // Observe starts a metric span and returns an idempotent completion function.
 func Observe(ctx context.Context, name string) func() {
 	collector, ok := FromContext(ctx)
+	if !ok {
+		return func() {}
+	}
 	name = normalizeMetricName(name)
-	if !ok || name == "" {
+	if name == "" {
 		return func() {}
 	}
 	startedAt := time.Now()
@@ -149,6 +152,13 @@ func Observe(ctx context.Context, name string) func() {
 // ObserveDependency starts a named external dependency span.
 func ObserveDependency(ctx context.Context, module string) func() {
 	return Observe(ctx, dependencyMetricName(module))
+}
+
+// HandlerEntered records wall time before the handler, including authentication and admission.
+func HandlerEntered(ctx context.Context) {
+	if c, ok := FromContext(ctx); ok {
+		c.Record("stage_before_handler", c.startedAt, time.Now(), 1)
+	}
 }
 
 // RecordDependency records a completed external dependency interval.
@@ -200,7 +210,10 @@ func (c *Collector) HeaderValue(endedAt time.Time, cacheStatus string) string {
 	for name, source := range c.metrics {
 		copied := metric{count: source.count, intervals: append([]interval(nil), source.intervals...)}
 		metrics[name] = copied
-		allIntervals = append(allIntervals, copied.intervals...)
+		// Stages overlap application work as well as DB/Redis; don't subtract them from app time.
+		if !strings.HasPrefix(name, "stage_") {
+			allIntervals = append(allIntervals, copied.intervals...)
+		}
 		if strings.HasPrefix(name, dependencyPrefix) {
 			dependencyIntervals = append(dependencyIntervals, copied.intervals...)
 			dependencyCount += copied.count
@@ -237,7 +250,7 @@ func (c *Collector) HeaderValue(endedAt time.Time, cacheStatus string) string {
 
 	dependencyNames := make([]string, 0)
 	for name := range metrics {
-		if strings.HasPrefix(name, dependencyPrefix) {
+		if strings.HasPrefix(name, dependencyPrefix) || strings.HasPrefix(name, "stage_") {
 			dependencyNames = append(dependencyNames, name)
 		}
 	}

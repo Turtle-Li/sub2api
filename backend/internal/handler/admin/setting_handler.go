@@ -10,6 +10,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
@@ -108,6 +109,7 @@ func (h *SettingHandler) SetStepUpDeps(totpService *service.TotpService, userSer
 // GET /api/v1/admin/settings
 func (h *SettingHandler) GetSettings(c *gin.Context) {
 	ctx := c.Request.Context()
+	servertiming.HandlerEntered(ctx)
 	if parseBoolQueryWithDefault(c.Query("summary"), false) {
 		summaryKeys := []string{
 			service.SettingKeyOpsMonitoringEnabled,
@@ -117,7 +119,9 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 			service.SettingKeyAccountQuotaNotifyEnabled,
 			service.SettingPaymentEnabled,
 		}
+		endRead := servertiming.Observe(ctx, "stage_summary_keys")
 		vals, err := h.settingService.GetSettingsValues(ctx, summaryKeys)
+		endRead()
 		if err != nil {
 			response.ErrorFrom(c, err)
 			return
@@ -135,7 +139,9 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		return
 	}
 
+	endRead := servertiming.Observe(ctx, "stage_settings_read")
 	rawSettings, err := h.settingService.GetAllRawSettings(ctx)
+	endRead()
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 )
 
@@ -247,7 +248,9 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		SettingKeyAllowUserViewErrorRequests,
 	}
 
+	endRead := servertiming.Observe(ctx, "stage_public_keys")
 	settings, err := s.settingRepo.GetMultiple(ctx, keys)
+	endRead()
 	if err != nil {
 		return nil, fmt.Errorf("get public settings: %w", err)
 	}

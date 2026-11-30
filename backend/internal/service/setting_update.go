@@ -14,6 +14,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
 )
 
 // OmittedSettingKeys marks setting keys the caller's payload never carried.
@@ -74,9 +75,13 @@ func (s *SettingService) UpdateSettingsWithAuthSourceDefaultsOmitting(ctx contex
 	}
 	omitted.dropFrom(updates)
 
-	if err := s.settingRepo.SetMultiple(ctx, updates); err != nil {
+	endWrite := servertiming.Observe(ctx, "stage_settings_write")
+	err = s.settingRepo.SetMultiple(ctx, updates)
+	endWrite()
+	if err != nil {
 		return err
 	}
+	defer servertiming.Observe(ctx, "stage_settings_cache")()
 	s.refreshCachedSettingsAfterWrite(ctx, settings, omitted)
 	return nil
 }
