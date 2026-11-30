@@ -17,6 +17,7 @@ import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 
 import en from '@/i18n/locales/en/admin/resources'
+import enDashboard from '@/i18n/locales/en/dashboard'
 import zh from '@/i18n/locales/zh/admin/resources'
 import UsageTable from '../UsageTable.vue'
 
@@ -33,6 +34,9 @@ const localizedMessages: Record<'en' | 'zh', Record<string, string>> = {
 }
 
 const messages: Record<string, string> = {
+  ...Object.fromEntries(Object.entries(enDashboard.usage).map(([key, value]) => [`usage.${key}`, value])),
+  'admin.usage.cacheCreationTokens': en.usage.cacheCreationTokens,
+  'admin.usage.cacheReadTokens': en.usage.cacheReadTokens,
   'usage.outputTps': 'Output TPS',
   'admin.usage.userDeletedBadge': 'Deleted',
   'usage.costDetails': 'Cost Breakdown',
@@ -184,6 +188,66 @@ describe('admin UsageTable tooltip', () => {
     }
   })
 
+  it('does not describe a recorded 1h write as a replacement from 5m', async () => {
+    const row = {
+      ...baseImageRow,
+      model: 'claude-sonnet-4-6',
+      image_count: 0,
+      billing_mode: 'token',
+      cache_creation_tokens: 3600,
+      cache_creation_1h_tokens: 3600,
+      cache_ttl_overridden: true,
+    }
+    const wrapper = mount(UsageTable, {
+      props: { data: [row], loading: false, columns: [] },
+      global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
+    })
+    try {
+      await wrapper.get('.group.relative').trigger('mouseenter')
+      const details = wrapper.get('.fixed').text()
+      expect(details).not.toMatch(/R-5m|Billed as 1h/)
+      expect(details).toContain('1h')
+      expect(details).toContain('3,600')
+      expect(details).toContain('Cache write buckets classified by gateway policy')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each([
+    { name: '5m only', total: 500, short: 500, long: 0, reads: 0, labels: ['5m'], counts: ['500'] },
+    { name: '1h only', total: 3600, short: 0, long: 3600, reads: 0, labels: ['1h'], counts: ['3,600'] },
+    { name: 'mixed', total: 4100, short: 500, long: 3600, reads: 0, labels: ['5m', '1h'], counts: ['500', '3,600'] },
+    { name: 'unknown lifetime', total: 850, short: 0, long: 0, reads: 0, labels: [], counts: ['850'] },
+    { name: 'cache read only', total: 0, short: 0, long: 0, reads: 700, labels: [], counts: [] },
+  ])('shows only the recorded write lifetimes in the list and details: $name', async ({ total, short, long, reads, labels, counts }) => {
+    const row = {
+      ...baseImageRow,
+      model: 'claude-sonnet-4-6',
+      image_count: 0,
+      billing_mode: 'token',
+      cache_creation_tokens: total,
+      cache_creation_5m_tokens: short,
+      cache_creation_1h_tokens: long,
+      cache_read_tokens: reads,
+    }
+    const wrapper = mount(UsageTable, {
+      props: { data: [row], loading: false, columns: [] },
+      global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
+    })
+    try {
+      expect(wrapper.findAll('[data-testid="cache-write-ttl"]').map((badge) => badge.text())).toEqual(labels)
+
+      await wrapper.get('.group.relative').trigger('mouseenter')
+      const details = wrapper.get('.fixed')
+      expect(details.findAll('[data-testid="cache-write-ttl"]').map((badge) => badge.text())).toEqual(labels)
+      expect(details.findAll('[data-testid="cache-write-count"]').map((value) => value.text())).toEqual(counts)
+      if (reads) expect(details.text()).toContain('Cache Read Tokens700')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('shows the two OpenAI cache-write buckets without Anthropic lifetime labels', async () => {
     const row = { ...baseImageRow, image_count: 0, billing_mode: 'token', cache_creation_tokens: 2399, cache_creation_30m_tokens: 9, cache_creation_12h_tokens: 2390 }
     const wrapper = mount(UsageTable, {
@@ -191,14 +255,12 @@ describe('admin UsageTable tooltip', () => {
       global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
     })
     try {
+      expect(wrapper.findAll('[data-testid="cache-write-ttl"]').map((badge) => badge.text())).toEqual(['30m', '12h'])
       await wrapper.find('.group.relative').trigger('mouseenter')
       await nextTick()
-      const text = wrapper.get('.fixed').text()
-      expect(text).toContain('30m')
-      expect(text).toContain('12h')
-      expect(text).toContain('2,390')
-      expect(text).not.toContain('5m')
-      expect(text).not.toMatch(/\b1h\b/)
+      const details = wrapper.get('.fixed')
+      expect(details.findAll('[data-testid="cache-write-ttl"]').map((badge) => badge.text())).toEqual(['30m', '12h'])
+      expect(details.findAll('[data-testid="cache-write-count"]').map((value) => value.text())).toEqual(['9', '2,390'])
     } finally {
       wrapper.unmount()
     }

@@ -31,6 +31,11 @@ export ANTHROPIC_CUSTOM_HEADERS="X-Cache-TTL: 1h"     # 长任务、中途要走
 ```
 
 也可写在 `~/.claude/settings.json` 的 `env` 块里做默认值。自定义客户端直接在 `cache_control` 上写 `ttl` 即可。
+SDK 若只加载项目配置或显式排除用户设置，需由启动进程注入 `ANTHROPIC_CUSTOM_HEADERS`，在已有请求头中添加或更新 `X-Cache-TTL`。只设置 Claude 原生 TTL 不等于声明网关请求头：Claude 可能将 5m 作为默认值而省略请求体里的 `ttl`。
+
+## 用量展示
+
+列表和明细中的时长取自用量记录里非零的 `cache_creation_*_tokens` 分桶。混合写入同时列出各档，只有总量或只有读取时不推断写入时长。`cache_ttl_overridden` 仅表示网关应用了分类策略，不能反推出原 TTL 或上游收费结果。
 
 ## 选档依据
 
