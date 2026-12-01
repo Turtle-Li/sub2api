@@ -394,7 +394,7 @@ function Workspace({ keys, wallet, directoryCurrent, userId, onVideo, onCanvas }
         </button>
       </div>
     )}
-    <dialog ref={composer} open={!mobile} className={`studio-composer${railTransition !== 'idle' ? ` is-${railTransition}` : ''}`} aria-label="创作设置" aria-hidden={!mobile && railCollapsed ? true : undefined} onClick={event => { if (mobile && event.target === event.currentTarget) composer.current?.close() }}>
+    <dialog ref={composer} open={!mobile} className={`studio-composer${railTransition !== 'idle' ? ` is-${railTransition}` : ''}`} aria-label="创作设置" aria-modal={mobile || undefined} aria-hidden={!mobile && railCollapsed ? true : undefined} onClick={event => { if (mobile && event.target === event.currentTarget) composer.current?.close() }}>
       <div className="studio-composer-heading wb-rail-head">
         <h2>{parent ? '继续改图' : '创作设置'}</h2>
         {!mobile && (

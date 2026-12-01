@@ -597,7 +597,7 @@ export function ModelPicker({ models, value, size, disabled, loading = false, on
         </div>
       )}
     </>,
-    document.body,
+    triggerRef.current?.closest('dialog[open][aria-modal="true"]') ?? document.body,
   ) : null
 
   return (

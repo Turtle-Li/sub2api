@@ -803,6 +803,22 @@ describe('作品、跟踪、取片与移动端', () => {
     expect(revokedUrl).toHaveBeenCalledWith('blob:studio-1'); expect(video.poster).toHaveBeenCalledTimes(2)
     expect(video.get).not.toHaveBeenCalled(); expect(video.content).not.toHaveBeenCalled()
   })
+  it('手机模型菜单和详情挂在创作抽屉内，Escape 每次只收起最内层', async () => {
+    desktop = false; mountPage(); await flushPromises(); await click('展开 ↑')
+    const sheet = get('#vs-composer').element as HTMLDialogElement
+    const trigger = get('.mp-trigger').element as HTMLButtonElement
+    await get('.mp-trigger-info-btn').trigger('click'); await nextTick()
+    expect(sheet.querySelector('.mp-detail-popover')).not.toBeNull()
+    sheet.querySelector<HTMLButtonElement>('.mp-detail-close')!.click(); await nextTick()
+    trigger.click(); await nextTick()
+    sheet.querySelector<HTMLButtonElement>('.mp-card .mp-info-btn')!.click(); await nextTick()
+    const esc = async () => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); await nextTick()
+    }
+    await esc(); expect(sheet.querySelector('.mp-detail-popover')).toBeNull(); expect(sheet.querySelector('.mp-dropdown')).not.toBeNull()
+    await esc(); expect(sheet.querySelector('.mp-dropdown')).toBeNull(); expect(sheet.open).toBe(true); expect(document.activeElement).toBe(trigger)
+    expect(video.create).not.toHaveBeenCalled()
+  })
   it('手机先看作品；创作抽屉支持 Esc 回焦且不丢失未提交描述', async () => {
     desktop = false; mountPage(); await flushPromises(); const launcher = button('展开 ↑'); expect(get('#vs-composer').attributes('open')).toBeUndefined()
     launcher.focus(); launcher.click(); await flushPromises(); expect(modalShow).toHaveBeenCalledTimes(1); expect(document.activeElement).toBe(get('textarea').element)

@@ -1,5 +1,5 @@
 <template>
-  <Teleport to="body">
+  <Teleport :to="overlayTarget ?? 'body'">
     <template v-if="isOpen">
       <div class="mp-backdrop" @click="close" />
       <div
@@ -176,7 +176,7 @@ import { mediaPriceBasis } from '@/utils/mediaPrice'
 import { videoDurationMode, videoModelDisplayName, type VideoModel, type VideoReferenceKind } from './api'
 import { videoQuoteAmount, videoQuoteComparison } from './quote'
 
-const props = defineProps<{ models: VideoModel[]; mobile?: boolean }>()
+const props = defineProps<{ models: VideoModel[]; mobile?: boolean; overlayTarget?: HTMLDialogElement }>()
 const emit = defineEmits<{ choose: [model: VideoModel] }>()
 const menuEl = ref<HTMLElement>()
 const searchInput = ref<HTMLInputElement>()

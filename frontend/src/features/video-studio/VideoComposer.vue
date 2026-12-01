@@ -1,6 +1,6 @@
 <template>
   <aside v-show="!mobile" ref="rail" class="vs-rail" :class="transitionState !== 'idle' ? `is-${transitionState}` : ''" :aria-hidden="collapsed || undefined" aria-labelledby="vs-compose-title"></aside>
-  <dialog id="vs-composer" ref="sheet" class="vs-sheet" aria-labelledby="vs-compose-title" @close="restoreFocus" @keydown.esc="close"></dialog>
+  <dialog id="vs-composer" ref="sheet" class="vs-sheet" aria-labelledby="vs-compose-title" @close="restoreFocus" @keydown.esc="onSheetEscape"></dialog>
   <Teleport v-if="rail && sheet" :to="mobile ? sheet : rail">
     <form class="vs-form" novalidate @submit.prevent="submit">
       <div class="vs-form-head wb-rail-head">
@@ -305,7 +305,7 @@
       </footer>
     </form>
   </Teleport>
-  <VideoModelPicker ref="picker" :models="models" :mobile="mobile" @choose="requestModel" />
+  <VideoModelPicker ref="picker" :models="models" :mobile="mobile" :overlay-target="mobile ? sheet : undefined" @choose="requestModel" />
 </template>
 
 <script setup lang="ts">
@@ -858,6 +858,11 @@ async function submit() {
 }
 function restoreFocus() { if (opener?.isConnected) opener.focus(); opener = undefined }
 function close() { if (sheet.value?.open) sheet.value.close() }
+function onSheetEscape(event: KeyboardEvent) {
+  if (event.defaultPrevented || picker.value?.isOpen || picker.value?.infoId) return
+  event.preventDefault()
+  close()
+}
 function open(trigger?: HTMLElement) {
   if (props.mobile && sheet.value && !sheet.value.open) { opener = trigger; sheet.value.showModal() }
   void nextTick(() => (props.heldId || promptInput.value?.disabled ? heading.value : promptInput.value)?.focus())

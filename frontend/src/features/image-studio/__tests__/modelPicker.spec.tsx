@@ -13,6 +13,23 @@ let cleanup = () => {}
 afterEach(() => { cleanup(); cleanup = () => {}; document.body.replaceChildren() })
 
 describe('image model selection (Liquid Glass dropdown)', () => {
+  it.each([true, false])('keeps model help and options in the correct interaction layer (modal: %s)', async modal => {
+    const sheet = document.createElement('dialog')
+    sheet.open = true
+    if (modal) sheet.setAttribute('aria-modal', 'true')
+    const host = document.createElement('div')
+    sheet.append(host); document.body.append(sheet)
+    const root = createRoot(host)
+    cleanup = () => { act(() => root.unmount()); sheet.remove() }
+    await act(async () => root.render(<ModelPicker models={[first]} value="openai_images:image-a" size="1K" disabled={false} onChange={vi.fn()} />))
+    const layer = modal ? sheet : document.body
+    await act(async () => host.querySelector<HTMLElement>('.mp-trigger-info-btn')!.click())
+    expect(layer.querySelector(':scope > .mp-detail-popover')).not.toBeNull()
+    await act(async () => layer.querySelector<HTMLButtonElement>('.mp-detail-close')!.click())
+    await act(async () => host.querySelector<HTMLButtonElement>('.mp-trigger')!.click())
+    expect(layer.querySelector(':scope > .mp-dropdown [role="option"]')).not.toBeNull()
+  })
+
   it.each(['gemini-3-pro-image', 'gemini-3.1-flash-image'])('collapses legacy %s aliases with omitted capabilities and preserves a real capability difference', async id => {
     const stable: BatchImageModel = { id, provider: 'vertex', object: 'model', prices: { '1K': { min: .5692, max: .5692 } } }
     const preview = { ...stable, id: `${id}-preview` }
