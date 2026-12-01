@@ -393,6 +393,7 @@ describe('创作栏：能力、素材和原图归属', () => {
     expect(get('.vs-model-trigger').text()).toContain('H3')
     expect(current!.find('.vs-combo-notice').exists()).toBe(true)
     expect(get('.vs-combo-notice').text()).toContain('4 秒 + 1344 × 768 + 纯文本')
+    expect(get('.vs-combo-notice').text()).not.toContain('H3 Fast')
     expect(generate().disabled).toBe(true)
 
     await Promise.all([form().trigger('submit'), form().trigger('submit')])

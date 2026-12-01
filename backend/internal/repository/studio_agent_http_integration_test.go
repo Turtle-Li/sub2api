@@ -295,6 +295,37 @@ func TestStudioAgentHTTPPanelToAssetsAndRecordedCharges(t *testing.T) {
 			require.False(t, entry.Get("can_generate").Bool())
 		})
 	}
+	t.Run("blocked H3 text combination never reserves or dispatches", func(t *testing.T) {
+		type walletState struct {
+			balance, frozen                   float64
+			orders, goodput, workbuddy, usage int
+		}
+		snapshot := func() (state walletState) {
+			t.Helper()
+			err := integrationDB.QueryRowContext(ctx, `SELECT u.balance, u.frozen_balance,
+			 (SELECT count(*) FROM video_studio_jobs WHERE user_id=u.id),
+			 (SELECT count(*) FROM goodput_video_jobs WHERE user_id=u.id),
+			 (SELECT count(*) FROM workbuddy_video_jobs WHERE user_id=u.id),
+			 (SELECT count(*) FROM usage_logs WHERE user_id=u.id) FROM users u WHERE u.id=$1`, user.ID).
+				Scan(&state.balance, &state.frozen, &state.orders, &state.goodput, &state.workbuddy, &state.usage)
+			require.NoError(t, err)
+			return state
+		}
+		before, posts := snapshot(), video.posts["h3"]
+		request := forTest(t)
+		for _, route := range []struct{ path, token string }{{"/api/v1/video-studio", jwt}, {base("video", h3), vp.token}} {
+			models := request("GET", route.path+"/models", route.token, nil, 200)
+			quote := gjson.GetBytes(models, `data.items.#(id=="minimax/h3").quote_id`).String()
+			require.NotEmpty(t, quote)
+			response := request("POST", route.path+"/jobs", route.token, map[string]any{
+				"request_id": uuid.NewString(), "model": service.GoodPutH3Model, "quote_id": quote,
+				"prompt": "offline cube", "seconds": 4, "size": "1344x768",
+			}, 400)
+			require.Contains(t, gjson.GetBytes(response, "message").String(), "4 秒")
+			require.Equal(t, posts, video.posts["h3"])
+			require.Equal(t, before, snapshot())
+		}
+	})
 	for _, s := range []struct {
 		group, other    int64
 		model, provider string

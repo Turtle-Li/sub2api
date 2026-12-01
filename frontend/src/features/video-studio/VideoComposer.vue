@@ -526,7 +526,7 @@ const h3TextSizeDurationBlocked = computed(() =>
 )
 const h3CombinationNotice = computed(() =>
   h3TextSizeDurationBlocked.value
-    ? '当前组合不可用：标准 H3（minimax/h3）不支持「4 秒 + 1344 × 768 + 纯文本」请求（上游会拒绝）。请上传可用的首帧或参考素材、改选其他尺寸或自动、将时长调为 5 秒及以上，或切换为 H3 Fast / Muse。'
+    ? '标准 H3 不能用「4 秒 + 1344 × 768 + 纯文本」生成。要保留当前画幅和纯文本，请选 5 秒或更长；要保留 4 秒，可添加首帧或参考素材，或从当前目录另选画幅。修改后请重新确认报价。'
     : '',
 )
 const canSubmit = computed(() => !props.heldId && !busy.value && !loading.value && !canvasBlocked.value && !insufficientBalanceNotice.value && !h3TextSizeDurationBlocked.value && !!prompt.value.trim() && !tooLong.value && amount.value !== null && seedValid.value && advancedValid.value && (!canvasRequiresMedia.value || (supportsMaterials.value && Boolean(materials.value?.canvasSourceIntact))) && (!supportsMaterials.value || materials.value?.ready))
