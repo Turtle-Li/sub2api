@@ -6,9 +6,10 @@ import enMembership from '@/i18n/locales/en/membership'
 import zhMembership from '@/i18n/locales/zh/membership'
 import { tierPalette } from '@/components/membership/tierArt'
 import { membershipLevels, type MembershipLevel } from '@/types/membership'
+import { useAppStore as useRealAppStore } from '@/stores/app'
 import AppHeader from '../AppHeader.vue'
 
-const { authState, shellState } = vi.hoisted(() => ({
+const { authState, shellState, appState, routeState } = vi.hoisted(() => ({
   authState: {
     user: {
       id: 1,
@@ -26,15 +27,22 @@ const { authState, shellState } = vi.hoisted(() => ({
   shellState: {
     identity: null as null | { level: MembershipLevel; displayName: string },
   },
-}))
-
-vi.mock('@/stores', () => ({
-  useAppStore: () => ({
+  appState: {
     contactInfo: '',
     docUrl: '',
     cachedPublicSettings: null,
     toggleMobileSidebar: vi.fn(),
-  }),
+  },
+  routeState: {
+    name: 'Dashboard',
+    path: '/dashboard',
+    params: {} as Record<string, string>,
+    meta: { title: '仪表盘', description: '' } as Record<string, string>,
+  },
+}))
+
+vi.mock('@/stores', () => ({
+  useAppStore: () => appState,
   useAuthStore: () => authState,
   useOnboardingStore: () => ({ replay: vi.fn() }),
 }))
@@ -47,7 +55,7 @@ vi.mock('vue-router', async (importOriginal) => {
   const actual = await importOriginal<typeof import('vue-router')>()
   return {
     ...actual,
-    useRoute: () => ({ name: 'Dashboard', path: '/dashboard', params: {}, meta: { title: '仪表盘' } }),
+    useRoute: () => routeState,
     useRouter: () => ({ push: vi.fn() }),
   }
 })
@@ -113,15 +121,26 @@ const makeI18n = (locale: 'zh' | 'en' = 'zh') =>
     },
   })
 
-function mountHeader(locale: 'zh' | 'en' = 'zh') {
+function mountHeader(locale: 'zh' | 'en' = 'zh', options?: { attachTo?: HTMLElement; enablePlaza?: boolean }) {
+  const pinia = createPinia()
+  if (options?.enablePlaza) {
+    const realAppStore = useRealAppStore(pinia)
+    realAppStore.cachedPublicSettings = {
+      ...(realAppStore.cachedPublicSettings ?? {}),
+      model_plaza_enabled: true,
+      channel_monitor_enabled: true,
+    } as typeof realAppStore.cachedPublicSettings
+  }
   return mount(AppHeader, {
+    attachTo: options?.attachTo,
     global: {
-      plugins: [createPinia(), makeI18n(locale)],
+      plugins: [pinia, makeI18n(locale)],
       stubs: {
         RouterLink: RouterLinkStub,
         LocaleSwitcher: true,
         SubscriptionProgressMini: true,
         AnnouncementBell: true,
+        transition: false,
       },
     },
   })
@@ -274,5 +293,148 @@ describe('AppHeader avatar-edge membership emblem', () => {
     await menuBtn.trigger('click')
     expect(wrapper.find('[data-test="dropdown-tier-pill"]').exists()).toBe(false)
     expect(wrapper.findAllComponents(RouterLinkStub).some((l) => l.props('to') === '/membership')).toBe(false)
+  })
+})
+
+describe('AppHeader responsive width constraints and keyboard accessibility', () => {
+  afterEach(() => {
+    shellState.identity = null
+    authState.user.username = '测试用户'
+    authState.user.role = 'user'
+    authState.user.avatar_url = ''
+    appState.docUrl = ''
+    routeState.name = 'Dashboard'
+    routeState.path = '/dashboard'
+    routeState.meta = { title: '仪表盘', description: '' }
+  })
+
+  it('folds top-bar secondary links into the user menu below sm while keeping all actions, touch targets and membership badge accessible for 320px', async () => {
+    appState.docUrl = 'https://docs.example.test/guide'
+    shellState.identity = { level: 3, displayName: '白金会员' }
+    const wrapper = mountHeader('zh', { enablePlaza: true })
+
+    const row = wrapper.get('header > div')
+    expect(row.classes()).toContain('min-w-0')
+
+    // Top-bar secondary links stay hidden below sm so 320px keeps menu + bell + locale + subscription + avatar within viewport.
+    const topStatus = wrapper.get('[data-test="header-channel-status"]')
+    const topPlaza = wrapper.get('[data-test="header-model-plaza"]')
+    const topDocs = wrapper.get('a[href="https://docs.example.test/guide"]')
+    for (const el of [topStatus, topPlaza, topDocs]) {
+      expect(el.classes()).toContain('hidden')
+      expect(el.classes()).toContain('sm:flex')
+      expect(el.classes()).toContain('whitespace-nowrap')
+    }
+
+    // Membership badge remains intact on the avatar trigger.
+    const menuBtn = wrapper.get('button[aria-expanded]')
+    expect(menuBtn.attributes('aria-haspopup')).toBe('menu')
+    expect(menuBtn.find('[data-test="header-avatar-badge"]').exists()).toBe(true)
+
+    // Opening the user menu exposes all folded shortcuts on narrow screens with 40px touch height and viewport-bounded dropdown.
+    await menuBtn.trigger('click')
+    const dropdown = wrapper.get('.dropdown')
+    expect(dropdown.classes()).toContain('max-w-[calc(100vw-1rem)]')
+
+    const mobileShortcuts = dropdown.get('[data-test="dropdown-mobile-shortcuts"]')
+    expect(mobileShortcuts.classes()).toContain('sm:hidden')
+
+    const statusLink = mobileShortcuts.findAllComponents(RouterLinkStub).find((l) => l.props('to') === '/monitor')
+    const plazaLink = mobileShortcuts.findAllComponents(RouterLinkStub).find((l) => {
+      const to = l.props('to') as { path?: string }
+      return to?.path === '/model-plaza'
+    })
+    const docsLink = mobileShortcuts.get('[data-test="dropdown-docs-link"]')
+
+    expect(statusLink?.exists()).toBe(true)
+    expect(statusLink?.classes()).toContain('min-h-[40px]')
+    expect(plazaLink?.exists()).toBe(true)
+    expect(plazaLink?.classes()).toContain('min-h-[40px]')
+    expect(docsLink.attributes('href')).toBe('https://docs.example.test/guide')
+    expect(docsLink.classes()).toContain('min-h-[40px]')
+  })
+
+  it('truncates long desktop title/description and bounds right-side labels to prevent 1280px English admin overflow while preserving 1400px+ layout', () => {
+    appState.docUrl = 'https://docs.example.test/guide'
+    authState.user.username = 'VeryLongAdminAccountName@example.test'
+    authState.user.role = 'admin'
+    routeState.name = 'AdminImageModels'
+    routeState.path = '/admin/image-models'
+    routeState.meta = {
+      title: 'Image and video management',
+      description: 'Manage image and video workspace models using existing permissions and billing.',
+    }
+
+    const wrapper = mountHeader('en', { enablePlaza: true })
+
+    // Left title container must shrink/truncate instead of forcing shrink-0 overflow at 1280px with expanded sidebar.
+    const leftGroup = wrapper.get('header > div > div:first-child')
+    expect(leftGroup.classes()).toContain('min-w-0')
+    expect(leftGroup.classes()).toContain('flex-1')
+    expect(leftGroup.classes()).not.toContain('shrink-0')
+
+    const heading = wrapper.get('h1')
+    const description = wrapper.get('header p')
+    expect(heading.classes()).toContain('truncate')
+    expect(heading.attributes('title')).toBe('Image and video management')
+    expect(description.classes()).toContain('truncate')
+    expect(description.attributes('title')).toBe(
+      'Manage image and video workspace models using existing permissions and billing.'
+    )
+
+    // Secondary nav labels collapse to icon-only with accessible title/aria-label across sm/md/lg/xl (640px..1399px), restoring labels at 1400px+.
+    for (const selector of [
+      '[data-test="header-channel-status"]',
+      '[data-test="header-model-plaza"]',
+      'a[href="https://docs.example.test/guide"]',
+    ]) {
+      const el = wrapper.get(selector)
+      expect(el.attributes('title')).toBeTruthy()
+      expect(el.attributes('aria-label')).toBeTruthy()
+      const labelSpan = el.get('span')
+      expect(labelSpan.classes()).toContain('hidden')
+      expect(labelSpan.classes()).not.toContain('sm:inline')
+      expect(labelSpan.classes()).toContain('min-[1400px]:inline')
+    }
+
+    // Username and role labels stay bounded and truncated across 768px (md), 1280px (xl), and 1400px+.
+    const nameBlock = wrapper.get('button[aria-expanded] .md\\:block')
+    expect(nameBlock.classes()).toContain('min-w-0')
+    const lines = nameBlock.findAll('div')
+    expect(lines).toHaveLength(2)
+    for (const line of lines) {
+      expect(line.classes()).toContain('truncate')
+      expect(line.classes()).toContain('max-w-[6rem]')
+      expect(line.classes()).toContain('xl:max-w-[7.5rem]')
+      expect(line.classes()).toContain('min-[1400px]:max-w-[10rem]')
+    }
+  })
+
+  it('closes the user dropdown on Escape and restores keyboard focus to the trigger button', async () => {
+    const wrapper = mount(AppHeader, {
+      attachTo: document.body,
+      global: {
+        plugins: [createPinia(), makeI18n('zh')],
+        stubs: {
+          RouterLink: RouterLinkStub,
+          LocaleSwitcher: true,
+          SubscriptionProgressMini: true,
+          AnnouncementBell: true,
+          transition: { template: '<slot />' },
+        },
+      },
+    })
+
+    const menuBtn = wrapper.get('button[aria-expanded]')
+    await menuBtn.trigger('click')
+    expect(menuBtn.attributes('aria-expanded')).toBe('true')
+    expect(wrapper.find('.dropdown').exists()).toBe(true)
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await wrapper.vm.$nextTick()
+
+    expect(menuBtn.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('.dropdown').exists()).toBe(false)
+    expect(document.activeElement).toBe(menuBtn.element)
   })
 })

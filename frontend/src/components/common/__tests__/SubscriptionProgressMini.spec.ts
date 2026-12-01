@@ -20,4 +20,27 @@ describe('subscription expiry calendar labels', () => {
     await w.get('button').trigger('click')
     expect(w.text()).toContain('subscriptionProgress.' + label)
   })
+
+  it('constrains popover within narrow mobile viewports and closes on Escape restoring trigger focus', async () => {
+    store.activeSubscriptions = [{ id: 1, group_id: 1, expires_at: new Date(2026, 8, 25, 12).toISOString(), group: { name: 'Plan' } }]
+    const w = mount(SubscriptionProgressMini, {
+      attachTo: document.body,
+      global: { stubs: { Icon: true, RouterLink: true, transition: { template: '<slot />' } } },
+    })
+
+    const trigger = w.get('button')
+    await trigger.trigger('click')
+    expect(trigger.attributes('aria-expanded')).toBe('true')
+
+    const popover = w.get('.fixed.inset-x-2')
+    expect(popover.classes()).toContain('sm:absolute')
+    expect(popover.classes()).toContain('sm:w-[340px]')
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await w.vm.$nextTick()
+
+    expect(trigger.attributes('aria-expanded')).toBe('false')
+    expect(w.find('.fixed.inset-x-2').exists()).toBe(false)
+    expect(document.activeElement).toBe(trigger.element)
+  })
 })
