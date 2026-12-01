@@ -192,7 +192,7 @@ func (q studioSubmission) providerBody(ctx context.Context, m service.VideoStudi
 		return nil, errors.New("此模型不支持所选时长或画幅")
 	}
 	if len(q.References) > m.MaxReferences || q.Last != "" && q.First == "" || (q.First != "" || q.Last != "") && (!m.SupportsFrames || len(q.References) > 0) {
-		return nil, errors.New("请使用首帧和可选尾帧，或单独使用参考图")
+		return nil, errors.New("请使用首帧和可选尾帧，或单独使用参考素材；两种模式不能混用")
 	}
 	if err := service.ValidateGoodPutVideoIntent(q.Model, q.Size, int64(q.Seconds), q.First != "" || len(q.References) > 0); err != nil {
 		return nil, err
