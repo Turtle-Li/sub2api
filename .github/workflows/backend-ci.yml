@@ -36,6 +36,7 @@ jobs:
           /bin/bash -n deploy/sub2api-caddy-config-release.sh
           /bin/bash deploy/tests/autodeploy-control-flow-test.sh
           /bin/bash deploy/tests/github-image-release-test.sh
+          /bin/bash deploy/tests/standby-receive-release-test.sh
           /bin/bash deploy/tests/caddy-config-release-test.sh
           PYTHONDONTWRITEBYTECODE=1 python3 deploy/tests/github-deploy-trigger-install-test.py -v
           PYTHONDONTWRITEBYTECODE=1 python3 deploy/tests/github-aws-runner-ssh-workflow-test.py -v

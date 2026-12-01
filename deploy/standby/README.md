@@ -36,6 +36,24 @@ bundle. Neither the packaging job nor the verification job can activate GCP.
 
 ## Receiver contract
 
+On the **trusted operator host**:
+
+```sh
+bash deploy/standby/receive-release.sh RUN_ID AWS_SERVING_COMMIT AWS_BINARY_SHA256 [PRIVATE_INBOX]
+```
+
+Observe the full revision and `/app/sub2api` SHA-256 on the actual healthy,
+routed primary slot; do not take either from the artifact or `main`. With no
+inbox this checks only authenticated run/job/artifact metadata. With an existing
+operator-owned `0700` inbox it also checks GitHub's archive digest, both inner
+checksums and the independent primary binary identity before staging one
+non-executable binary without overwriting a different file. Requires `gh` with
+read access to the owner's Actions, `jq`, Bash and Python 3.11+. No GitHub token
+is sent to a secondary. A build-only run, failed primary, mismatched rerun or
+expired artifact does not qualify. Missing or incomplete evidence defers
+handoff; take a fresh primary/selector reading at promotion. An operator receipt
+neither installs nor restarts a service, grants billing access or changes DNS.
+
 - Accept only the authenticated, successful owner-repository workflow run for
   the exact AWS serving revision and a verified artifact from that run. Never
   treat a sibling checksum, filename or arbitrary download as provenance.
