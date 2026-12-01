@@ -284,6 +284,136 @@ describe('目标 A：标准 H3 参考视频入口、校验复用与路由说明'
 })
 
 describe('目标 B：慢提交实时在途卡片、去重、权威轮询与防重复提交', () => {
+  it('整页重载后列表已查到同一运行中任务：解除待核提示，但绝不重发', async () => {
+    const id = '11111111-2222-4333-8444-555555555555'
+    sessionStorage.setItem('sub2:video-studio:intents:19', JSON.stringify({ heldByScope: { standalone: id }, pending: [id] }))
+    video.list.mockResolvedValueOnce({ items: [job({ id, status: 'running' })] })
+    mountPage()
+    await flushPromises()
+    expect(get(`#vs-job-${id} .vs-status`).attributes('data-state')).toBe('running')
+    expect(current!.find('.vs-outstanding').exists()).toBe(false)
+    expect(get('.vs-receipt').text()).toContain('正在生成')
+    expect(current!.find('button[type=submit]').exists()).toBe(false)
+    expect(video.create).not.toHaveBeenCalled()
+  })
+
+  it('列表先返回已完成，随后收到较早的排队回执：保留完成状态、真实时长和结算', async () => {
+    let ack!: (value: VideoJob) => void
+    video.create.mockImplementationOnce(() => new Promise<VideoJob>(resolve => { ack = resolve }))
+    mountPage()
+    await flushPromises()
+    await describeShot()
+    await get('.vs-form').trigger('submit')
+    await vi.waitFor(() => expect(video.create).toHaveBeenCalledTimes(1))
+    const id = video.create.mock.calls[0][0].request_id as string
+    video.list.mockResolvedValueOnce({ items: [job({ id, status: 'completed', actual_duration_ms: 5017, charged_amount: 1, charged_currency: 'CNY' })] })
+    await click('刷新索引')
+    expect(get(`#vs-job-${id} .vs-status`).attributes('data-state')).toBe('completed')
+    ack(job({ id, status: 'queued' }))
+    await flushPromises()
+    expect(current!.findAll('.vs-card')).toHaveLength(1)
+    expect(get(`#vs-job-${id} .vs-status`).attributes('data-state')).toBe('completed')
+    expect(get('.vs-receipt').text()).not.toContain('正在生成')
+    expect(get('.vs-follow').text()).toContain('已完成')
+    await get(`#vs-job-${id} .vs-details-button`).trigger('click')
+    await nextTick()
+    expect(get('.vs-job-details').text()).toContain('视频时长5 秒')
+    expect(get('.vs-job-details').text()).toContain('1 CNY · 已结算')
+    expect(video.create).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['submitting', 'uncertain'] as const)('整页重载后列表仅查到 %s 或未查到时保持待核，不冒充已确认或成功，也不重发', async status => {
+    const id = '22222222-3333-4444-8555-666666666666'
+    sessionStorage.setItem('sub2:video-studio:intents:19', JSON.stringify({ heldByScope: { standalone: id }, pending: [id] }))
+    video.list.mockResolvedValueOnce({ items: [job({ id, status })] })
+    mountPage()
+    await flushPromises()
+
+    expect(current!.find('.vs-outstanding').exists()).toBe(true)
+    expect(get('.vs-receipt').text()).toContain('未收到服务端回执')
+    expect(get('.vs-receipt').text()).not.toContain('另起新草稿')
+    expect(current!.find('button[type=submit]').exists()).toBe(false)
+    expect(video.create).not.toHaveBeenCalled()
+    expect(video.get).not.toHaveBeenCalled()
+  })
+
+  it('列表先返回 running 时，较早的 queued 回执不倒退且继续轮询；若前一观测较旧（queued）则允许回执推进到 completed 且不重启轮询', async () => {
+    vi.useFakeTimers()
+    let ack1!: (value: VideoJob) => void
+    video.create.mockImplementationOnce(() => new Promise<VideoJob>(resolve => { ack1 = resolve }))
+    mountPage()
+    await flushPromises()
+    await describeShot()
+
+    await get('.vs-form').trigger('submit')
+    await vi.waitFor(() => expect(video.create).toHaveBeenCalledTimes(1))
+    const id1 = video.create.mock.calls[0][0].request_id as string
+
+    // 列表先拿到 running
+    video.list.mockResolvedValueOnce({ items: [job({ id: id1, status: 'running' })] })
+    await click('刷新索引')
+    expect(get(`#vs-job-${id1} .vs-status`).attributes('data-state')).toBe('running')
+
+    // 较早的 queued 回执到达 -> 保持 running 且表单与跟踪均使用 running，继续轮询
+    ack1(job({ id: id1, status: 'queued' }))
+    await flushPromises()
+    expect(get(`#vs-job-${id1} .vs-status`).attributes('data-state')).toBe('running')
+    expect(get('.vs-receipt').text()).toContain('正在生成')
+    expect(get('.vs-follow').text()).toContain('生成中')
+
+    video.get.mockResolvedValueOnce(job({ id: id1, status: 'completed', charged_amount: 1.25, charged_currency: 'CNY' }))
+    await vi.advanceTimersByTimeAsync(6000)
+    await flushPromises()
+    expect(get(`#vs-job-${id1} .vs-status`).attributes('data-state')).toBe('completed')
+
+    // 第二单：列表先拿到较旧的 queued，随后 POST 回执返回更新的 completed -> 允许向前推进，且不启动多余轮询
+    await click('另起新草稿')
+    await describeShot('验证较旧观测可推进')
+    let ack2!: (value: VideoJob) => void
+    video.create.mockImplementationOnce(() => new Promise<VideoJob>(resolve => { ack2 = resolve }))
+    await get('.vs-form').trigger('submit')
+    await vi.waitFor(() => expect(video.create).toHaveBeenCalledTimes(2))
+    const id2 = video.create.mock.calls[1][0].request_id as string
+
+    video.list.mockResolvedValueOnce({ items: [job({ id: id2, status: 'queued' }), job({ id: id1, status: 'completed' })] })
+    await click('刷新索引')
+    expect(get(`#vs-job-${id2} .vs-status`).attributes('data-state')).toBe('queued')
+
+    ack2(job({ id: id2, status: 'completed', actual_duration_ms: 4800, charged_amount: 1.5, charged_currency: 'CNY' }))
+    await flushPromises()
+    expect(get(`#vs-job-${id2} .vs-status`).attributes('data-state')).toBe('completed')
+    expect(get('.vs-follow').text()).toContain('已完成')
+    expect(get('.vs-receipt').text()).not.toContain('正在生成')
+
+    const getsBefore = video.get.mock.calls.length
+    await vi.advanceTimersByTimeAsync(12_000)
+    await flushPromises()
+    expect(video.get).toHaveBeenCalledTimes(getsBefore)
+    expect(video.create).toHaveBeenCalledTimes(2)
+  })
+
+  it('已过期任务不被较早的 completed 或 queued 快照倒退覆盖', async () => {
+    let ack!: (value: VideoJob) => void
+    video.create.mockImplementationOnce(() => new Promise<VideoJob>(resolve => { ack = resolve }))
+    mountPage()
+    await flushPromises()
+    await describeShot()
+
+    await get('.vs-form').trigger('submit')
+    await vi.waitFor(() => expect(video.create).toHaveBeenCalledTimes(1))
+    const id = video.create.mock.calls[0][0].request_id as string
+
+    video.list.mockResolvedValueOnce({ items: [job({ id, status: 'expired' })] })
+    await click('刷新索引')
+    expect(get(`#vs-job-${id} .vs-status`).attributes('data-state')).toBe('expired')
+
+    ack(job({ id, status: 'completed', has_poster: true }))
+    await flushPromises()
+    expect(get(`#vs-job-${id} .vs-status`).attributes('data-state')).toBe('expired')
+    expect(video.poster).not.toHaveBeenCalled()
+    expect(video.create).toHaveBeenCalledTimes(1)
+  })
+
   it('无历史请求时页面加载不发生成也不造假卡片；提交发出回执未到时“我的视频”立刻显示同 request_id 在途卡片且不误报待核网络错误', async () => {
     let resolveCreate!: (value: VideoJob) => void
     video.create.mockImplementationOnce(() => new Promise<VideoJob>(resolve => { resolveCreate = resolve }))

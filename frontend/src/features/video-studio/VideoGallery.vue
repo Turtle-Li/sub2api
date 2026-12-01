@@ -69,18 +69,21 @@ import { videoModelDisplayName, videoStudio, type VideoJob } from '@/features/vi
 import VideoDelivery from './VideoDelivery.vue'
 import VideoPoster from './VideoPoster.vue'
 import { useGalleryLayout } from './galleryLayout'
+import { isConfirmedVideoJobStatus, mergeVideoJob } from './jobState'
 import { createWorkspaceDurationStore, formatVideoDuration, measuredDurationMs } from './mediaDuration'
 import { createVideoPosterCache } from './posterCache'
 
 const props = withDefaults(defineProps<{
   outstanding: string[]
   inFlightIds?: readonly string[]
+  heldIds?: readonly string[]
   example: string
   mobile: boolean
   canvasEnabled?: boolean
   modelLabels?: Readonly<Record<string, string>>
 }>(), {
   inFlightIds: () => [],
+  heldIds: () => [],
   canvasEnabled: false,
   modelLabels: () => ({}),
 })
@@ -264,17 +267,24 @@ async function load(more = false) {
   try {
     const page = await videoStudio.list(more ? cursor.value : undefined, lifetime.signal)
     if (lifetime.signal.aborted) return
+    const existingById = new Map<string, VideoJob>()
+    for (const existing of jobs.value) existingById.set(existing.id, existing)
     const pageItems = page.items || []
     const pageById = new Map<string, VideoJob>()
-    for (const item of pageItems) {
-      if (!pageById.has(item.id)) pageById.set(item.id, item)
-    }
     const resolvedFromServer = new Set<string>()
-    for (const item of pageById.values()) {
-      if (hasLocalPending(item.id)) {
+    const trackedIds = new Set<string>([...props.outstanding, ...props.heldIds])
+    for (const item of pageItems) {
+      if (pageById.has(item.id)) continue
+      const existing = existingById.get(item.id)
+      const wasLocal = hasLocalPending(item.id)
+      const merged = mergeVideoJob(existing, item, { existingLocal: wasLocal, preferExistingOnTie: more && !wasLocal })
+      pageById.set(item.id, merged)
+      if (wasLocal) {
         removeLocalPending(item.id)
         resolvedFromServer.add(item.id)
-        emit('resolved', item)
+      }
+      if ((wasLocal || trackedIds.has(item.id)) && isConfirmedVideoJobStatus(merged.status)) {
+        emit('resolved', merged)
       }
     }
     if (more) {
@@ -282,14 +292,14 @@ async function load(more = false) {
       const seen = new Set<string>()
       for (const existing of jobs.value) {
         const authoritative = pageById.get(existing.id)
-        if (authoritative && resolvedFromServer.has(existing.id)) {
+        if (authoritative && (resolvedFromServer.has(existing.id) || authoritative !== existing)) {
           merged.push(authoritative)
         } else {
           merged.push(existing)
         }
         seen.add(existing.id)
       }
-      for (const item of pageItems) {
+      for (const item of pageById.values()) {
         if (!seen.has(item.id)) {
           seen.add(item.id)
           merged.push(item)
@@ -301,11 +311,14 @@ async function load(more = false) {
       for (const j of jobs.value) {
         const isLocal = hasLocalPending(j.id)
         const isFreshServer = !isLocal && !resolvedFromServer.has(j.id) && (changes.get(j.id) || 0) > start
-        if (isFreshServer || (isLocal && !pageById.has(j.id))) {
+        if (isFreshServer) {
+          const fromPage = pageById.get(j.id)
+          unique.set(j.id, fromPage ? mergeVideoJob(j, fromPage, { preferExistingOnTie: true }) : j)
+        } else if (isLocal && !pageById.has(j.id)) {
           unique.set(j.id, j)
         }
       }
-      for (const item of pageItems) {
+      for (const item of pageById.values()) {
         if (!unique.has(item.id)) unique.set(item.id, item)
       }
       jobs.value = [...unique.values()]
@@ -333,8 +346,11 @@ async function readTracked() {
     const job = await videoStudio.get(id, controller.signal)
     if (controller.signal.aborted) return
     if (job.id !== id) throw new Error('原任务号不匹配')
+    const existing = jobs.value.find(j => j.id === job.id)
+    const wasLocal = hasLocalPending(job.id)
+    const merged = mergeVideoJob(existing, job, { existingLocal: wasLocal })
     removeLocalPending(job.id)
-    put(job); emit('resolved', job); auto.value = pending(job); schedule()
+    put(merged); emit('resolved', merged); auto.value = pending(merged); schedule()
   } catch (e) {
     if (!controller.signal.aborted) {
       const error = e as { status?: number; response?: { status?: number } } | null
@@ -347,8 +363,18 @@ function lookup(id: string) {
   stopTracking(); tracked.value = id; auto.value = true; void readTracked()
   void nextTick(() => trackingPanel.value?.focus())
 }
-function adopt(job: VideoJob) {
-  stopTracking(); removeLocalPending(job.id); put(job); filter.value = 'all'; tracked.value = job.id; auto.value = pending(job); schedule()
+function adopt(job: VideoJob): VideoJob {
+  stopTracking()
+  const existing = jobs.value.find(j => j.id === job.id)
+  const wasLocal = hasLocalPending(job.id)
+  const merged = mergeVideoJob(existing, job, { existingLocal: wasLocal, preferExistingOnTie: true })
+  removeLocalPending(job.id)
+  put(merged)
+  filter.value = 'all'
+  tracked.value = merged.id
+  auto.value = pending(merged)
+  schedule()
+  return merged
 }
 function focusCard(id: string) { (document.getElementById(`vs-job-${id}`) || galleryHeading.value)?.focus() }
 function markExpired(id: string) {
