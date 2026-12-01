@@ -83,9 +83,16 @@ func TestAccountPanelReadContracts(t *testing.T) {
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &res))
 		return res.Data
 	}
+	onlyItem := func(data map[string]any) any {
+		t.Helper()
+		rows, ok := data["items"].([]any)
+		require.True(t, ok, "items must be a JSON array")
+		require.Len(t, rows, 1)
+		return rows[0]
+	}
 	missing := request(`{"ids":[7],"capacity":true}`)
 	require.Contains(t, missing["unavailable"], "current_concurrency")
-	require.NotContains(t, missing["items"].([]any)[0], "current_concurrency")
+	require.NotContains(t, onlyItem(missing), "current_concurrency")
 	f := reader.filters[len(reader.filters)-1]
 	require.Equal(t, "openai", f.Platform)
 	require.EqualValues(t, service.AccountListPoolNone, f.PoolID)
@@ -94,11 +101,11 @@ func TestAccountPanelReadContracts(t *testing.T) {
 	require.Zero(t, reader.schedulerScoreFilterCalls)
 	unscored := request(`{"ids":[7],"scores":true}`)
 	require.Contains(t, unscored["unavailable"], "scheduler_score")
-	require.NotContains(t, unscored["items"].([]any)[0], "scheduler_score")
+	require.NotContains(t, onlyItem(unscored), "scheduler_score")
 	h.concurrencyService = service.NewConcurrencyService(panelLoadCache{})
 	scored := request(`{"ids":[7],"scores":true}`)
 	require.Empty(t, scored["unavailable"])
-	require.Contains(t, scored["items"].([]any)[0], "scheduler_score")
+	require.Contains(t, onlyItem(scored), "scheduler_score")
 	for _, body := range []string{`{}`, `{"ids":[],"scores":true}`, `{"ids":[0],"capacity":true}`, `{"ids":[7]}`, `{"ids":[` + strings.Repeat("7,", 1000) + `7],"scores":true}`} {
 		require.Equal(t, 400, call("POST", optional, body, "").Code)
 	}

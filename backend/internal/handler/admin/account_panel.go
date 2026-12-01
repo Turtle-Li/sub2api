@@ -41,7 +41,7 @@ type panelRuntimeRow struct {
 func (h *AccountHandler) ListRuntime(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10)
 	var req panelRuntimeRequest
-	if err := c.ShouldBindJSON(&req); err != nil || !(req.Capacity || req.Usage || req.Scores) || h.isSimpleMode() {
+	if err := c.ShouldBindJSON(&req); err != nil || (!req.Capacity && !req.Usage && !req.Scores) || h.isSimpleMode() {
 		response.BadRequest(c, "Invalid panel runtime request")
 		return
 	}
@@ -60,7 +60,7 @@ func (h *AccountHandler) writePanelRows(c *gin.Context, accounts []service.Accou
 	items := make([]AccountWithConcurrency, len(accounts))
 	for i := range accounts {
 		items[i].Account = dto.AccountFromServiceShallow(&accounts[i])
-		items[i].Account.Proxy = dto.ProxyFromService(accounts[i].Proxy)
+		items[i].Proxy = dto.ProxyFromService(accounts[i].Proxy)
 	}
 	h.enrichPanelParents(ctx, items)
 	rows := make([]panelAccountRow, len(items))
