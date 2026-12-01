@@ -32,8 +32,7 @@ fresh successful discovery and still passes server authorization/pricing.
 Cached display never grants access or authorizes a generation POST.
 
 The November 9 gallery initially published each history channel as it returned.
-The current 24-card paging contract supersedes that behavior: the gallery waits
-for the scoped metadata replies before publishing each visible page and retains
+The current 24-card paging contract supersedes that behavior: the gallery coalesces fast scoped metadata replies in a single paint. When one scope is slow, it shows at most one provisional first page 250 ms after the first authorized rows arrive, then commits the complete sorted page. No private history is written to browser storage. It retains
 independent cursors and asset ownership. Thumbnail loads and the incremental
 model catalogue remain independent of this commit boundary.
 

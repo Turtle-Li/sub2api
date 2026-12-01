@@ -84,6 +84,20 @@ export function useGalleryHistory(api: HistoryAPI, signal: AbortSignal, filters:
     request.current = ticket
     publish({ ...start, phase: 'reading', failure: null })
 
+    // Fast scopes still paint together. On a long tail show one provisional, authorized page only.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let provisional = false
+    const arrived: StudioTask[] = []
+    const stageScope = (rows: StudioTask[]) => {
+      if (start.tasks.length || provisional || !canCommit()) return
+      arrived.push(...rows)
+      if (timer === undefined) timer = setTimeout(() => {
+        if (!canCommit() || !arrived.length) return
+        provisional = true
+        publish({ ...latest.current, tasks: appendTasks([], arrived).slice(0, galleryPageSize) })
+      }, 250)
+    }
+
     async function read() {
       let tasks: StudioTask[] = []
       let continuations: ItemContinuation[] = []
@@ -97,7 +111,7 @@ export function useGalleryHistory(api: HistoryAPI, signal: AbortSignal, filters:
       try {
         let cursor = ''
         do {
-          const next = await api.tasks(cursor, filters)
+          const next = await api.tasks(cursor, filters, !cursor && !start.tasks.length ? stageScope : undefined)
           if (!canCommit()) return
           next.deniedBatchIds.forEach(id => denied.add(id))
           tasks = appendTasks(tasks, next.tasks)
@@ -114,10 +128,11 @@ export function useGalleryHistory(api: HistoryAPI, signal: AbortSignal, filters:
         } while (cursor && pages < start.pages)
 
         const current = withoutDenied(latest.current, denied)
-        publish({ ...current, tasks: reconcileTasks(current.tasks, tasks.filter(task => !denied.has(task.job.id))), continuations: continuations.filter(item => !denied.has(item.job.id)), cursor: cursor || null, pages })
+        publish({ ...current, tasks: reconcileTasks(provisional ? [] : current.tasks, tasks.filter(task => !denied.has(task.job.id))), continuations: continuations.filter(item => !denied.has(item.job.id)), cursor: cursor || null, pages })
       } catch {
         if (canCommit()) publish({ ...patchLoadedTasks(), failure: 'read' })
       } finally {
+        clearTimeout(timer)
         if (currentRequest()) {
           request.current = null
           publish({ ...latest.current, phase: 'idle' })
@@ -126,7 +141,7 @@ export function useGalleryHistory(api: HistoryAPI, signal: AbortSignal, filters:
     }
 
     void read()
-    return () => { request.current = null; revision.current++ }
+    return () => { clearTimeout(timer); request.current = null; revision.current++ }
   }, [api, filters, publish, refresh, signal])
 
   const history = state.filters === filters ? state : emptyHistory(filters)

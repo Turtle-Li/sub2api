@@ -100,6 +100,21 @@ it('commits the first page once instead of showing 1, 5, 10 and then 14 cards', 
   expect(host.querySelector('.studio-gallery-heading')?.textContent).toBe('我的作品')
 })
 
+it('shows one authorized preview for a slow channel and sorts the complete page without streaming each scope', async () => {
+  const slower = deferred<ReturnType<typeof page>>()
+  const slowest = deferred<ReturnType<typeof page>>()
+  const early = task('ready', 3), middle = task('middle', 5), newest = task('newest', 8)
+  vi.mocked(listKeys).mockResolvedValue([fixtureKey(60), fixtureKey(61), fixtureKey(62)])
+  vi.mocked(studioAPI).mockImplementation(key => clientWith(vi.fn(() => key === 60 ? Promise.resolve(page([early])) : key === 61 ? slower.promise : slowest.promise)))
+  await show()
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)) })
+  expect(ids()).toEqual([early.id])
+  await act(async () => slower.resolve(page([middle])))
+  expect(ids()).toEqual([early.id])
+  await act(async () => slowest.resolve(page([newest])))
+  expect(ids()).toEqual([newest.id, middle.id, early.id])
+})
+
 it('shows 24 combined metadata rows at a time and does not fetch again for a buffered page', async () => {
   const rows = Array.from({ length: 77 }, (_, i) => task(`work-${i}`, 100 - i))
   const next = deferred<ReturnType<typeof page>>()
