@@ -8,6 +8,13 @@ paid-fallback account. Its session-key namespace is separate. A retryable
 pre-acceptance failure can select the other allowed account. This is not
 permission to replay an uncertain or already-billed request.
 
+Restricted nodes verify the primary's complete migration manifest in one
+read-only repeatable-read snapshot (including a nonempty Atlas baseline).
+Missing, extra, duplicate or changed SQL entries stop startup; a secondary
+never takes the primary's migration lock, sends DDL or seeds a new session
+signing key. It uses the existing shared signing key and the usual synchronous
+billing path. Do not grant schema CREATE or security-secret write permissions.
+
 `Deploy Sub2API production` exports the executable from the **actual image**
 only after the AWS image switch and any requested Caddy update succeeded.
 A separate job runs config, scheduling and forwarding tests (it checks their
