@@ -358,6 +358,11 @@ func TestVideoStudioSubmitDoesNotAuditPromptOrImageBytes(t *testing.T) {
 	require.True(t, shouldOmitAuditRequestBody("POST /api/v1/video-studio/jobs"))
 }
 
+func TestMembershipAssignmentDoesNotAuditFreeText(t *testing.T) {
+	require.True(t, shouldOmitAuditRequestBody("PUT /api/v1/admin/users/:id/membership"))
+	require.True(t, shouldOmitAuditRequestBody("PUT /api/v1/admin/membership/tiers"))
+}
+
 func TestCreativeCanvasPrivateLayoutDoesNotEnterAuditBody(t *testing.T) {
 	for _, key := range []string{"POST /api/v1/creative-canvases", "PUT /api/v1/creative-canvases/:id", "POST /api/v1/creative-canvases/:id/nodes/:node/attempts"} {
 		if !shouldOmitAuditRequestBody(key) {

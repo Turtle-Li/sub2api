@@ -231,11 +231,13 @@ func ProvideHandlers(
 	asyncImageHandler *AsyncImageHandler,
 	batchImageHandler *BatchImageHandler,
 	creativeCanvas *CreativeCanvasHandler,
+	membership *MembershipHandler,
 	_ *service.IdempotencyCoordinator,
 	_ *service.IdempotencyCleanupService,
 	_ *service.OpenAIQuotaAutoResetService,
 ) *Handlers {
 	return &Handlers{
+		Membership:       membership,
 		Auth:             authHandler,
 		User:             userHandler,
 		MCPOAuth:         mcpOAuthHandler,
@@ -267,6 +269,7 @@ func ProvideHandlers(
 // ProviderSet is the Wire provider set for all handlers
 var ProviderSet = wire.NewSet(
 	NewCreativeCanvasHandler,
+	NewMembershipHandler,
 	// Top-level handlers
 	NewAuthHandler,
 	NewUserHandler,

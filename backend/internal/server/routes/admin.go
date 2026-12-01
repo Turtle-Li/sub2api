@@ -372,6 +372,8 @@ func registerDashboardRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 }
 
 func registerUserManagementRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+	admin.GET("/membership/tiers", h.Membership.Catalog)
+	admin.PUT("/membership/tiers", h.Membership.PublishCatalog)
 	users := admin.Group("/users")
 	{
 		users.GET("", h.Admin.User.List)
@@ -384,6 +386,9 @@ func registerUserManagementRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		users.GET("/:id/api-keys", h.Admin.User.GetUserAPIKeys)
 		users.GET("/:id/usage", h.Admin.User.GetUserUsage)
 		users.GET("/:id/balance-history", h.Admin.User.GetBalanceHistory)
+		users.GET("/:id/membership", h.Membership.AdminGet)
+		users.PUT("/:id/membership", h.Membership.Assign)
+		users.DELETE("/:id/membership", h.Membership.Restore)
 		users.POST("/:id/replace-group", h.Admin.User.ReplaceGroup)
 		users.GET("/:id/rpm-status", h.Admin.User.GetUserRPMStatus)
 		users.POST("/batch-concurrency", h.Admin.User.BatchUpdateConcurrency)

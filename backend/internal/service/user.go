@@ -69,6 +69,8 @@ type User struct {
 
 	APIKeys       []APIKey
 	Subscriptions []UserSubscription
+
+	MembershipLevel int `json:"-"` // admin list projection only, never part of an auth snapshot
 }
 
 func (u *User) IsAdmin() bool {

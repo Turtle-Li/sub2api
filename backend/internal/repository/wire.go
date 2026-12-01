@@ -83,6 +83,7 @@ func ProvideCurrencyAwareBillingCache(rdb *redis.Client, bypass *runtimegate.Cur
 // ProviderSet is the Wire provider set for all repositories
 var ProviderSet = wire.NewSet(
 	NewCreativeCanvasRepository,
+	NewMembershipRepository,
 	ProvideUserRepository,
 	NewMCPOAuthRepository,
 	NewAPIKeyRepository,
