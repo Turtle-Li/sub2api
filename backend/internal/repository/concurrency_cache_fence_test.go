@@ -31,6 +31,45 @@ func markAuthorizationFenceReady(t *testing.T, ctx context.Context, cache *concu
 	require.True(t, ready)
 }
 
+func TestOpenAIStandbyMatchFence(t *testing.T) {
+	c, _ := newAuthorizationFenceCacheForTest(t)
+	ctx := t.Context()
+	want := map[int64]service.UserConcurrencyAuthorizationFenceProjection{}
+	for i := int64(1); i <= 130; i++ {
+		want[i] = service.UserConcurrencyAuthorizationFenceProjection{Revision: i, Ceiling: int(i % 3)}
+		_, err := c.SetUserConcurrencyAuthorizationCeiling(ctx, i, want[i])
+		require.NoError(t, err)
+	}
+	ok, err := c.MatchUserConcurrencyProjections(ctx, want)
+	require.NoError(t, err)
+	require.True(t, ok)
+	for _, change := range []string{"missing", "revision", "ceiling", "invalid"} {
+		t.Run(change, func(t *testing.T) {
+			fixture := map[int64]service.UserConcurrencyAuthorizationFenceProjection{1: want[1]}
+			p := fixture[1]
+			switch change {
+			case "missing":
+				fixture[999] = p
+			case "revision":
+				p.Revision++
+				fixture[1] = p
+			case "ceiling":
+				p.Ceiling++
+				fixture[1] = p
+			case "invalid":
+				p.Ceiling = -1
+				fixture[1] = p
+			}
+			ok, err := c.MatchUserConcurrencyProjections(ctx, fixture)
+			require.NoError(t, err)
+			require.False(t, ok)
+		})
+	}
+	ok, err = c.MatchUserConcurrencyProjections(ctx, want)
+	require.NoError(t, err)
+	require.True(t, ok)
+}
+
 func TestUserConcurrencyAuthorizationCeilingCASRejectsStaleWidenAndAllowsNewerRestore(t *testing.T) {
 	ctx := context.Background()
 	cache, _ := newAuthorizationFenceCacheForTest(t)

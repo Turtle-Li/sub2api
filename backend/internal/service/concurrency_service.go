@@ -290,6 +290,7 @@ type ConcurrencyService struct {
 	cache ConcurrencyCache
 
 	userAuthorizationFenceEnabled atomic.Bool
+	standbyFenceObserver          bool // immutable after Wire construction; global rebuild is primary-owned
 	userAuthorizationFenceMu      sync.RWMutex
 	userAuthorizationFenceState   func(context.Context) (map[int64]UserConcurrencyAuthorizationFenceProjection, error)
 	userAuthorizationFenceUser    func(context.Context, int64) (UserConcurrencyAuthorizationFenceProjection, bool, error)
@@ -477,6 +478,12 @@ func (s *ConcurrencyService) reconcileUserConcurrencyAuthorizationFence(ctx cont
 	s.userAuthorizationFenceMu.RUnlock()
 	if snapshot == nil {
 		return errors.New("user concurrency authorization fence snapshot is unavailable")
+	}
+	if s.standbyFenceObserver {
+		_, err, _ := s.userAuthorizationFenceGroup.Do("observe-primary", func() (any, error) {
+			return nil, observeStandbyAuthorizationFence(ctx, cache, snapshot)
+		})
+		return err
 	}
 	_, err, _ := s.userAuthorizationFenceGroup.Do("reconcile", func() (any, error) {
 		// A short bounded retry is enough to close the only unsafe window: a

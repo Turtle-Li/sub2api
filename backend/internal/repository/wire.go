@@ -51,6 +51,11 @@ func ProvideSessionLimitCache(rdb *redis.Client, cfg *config.Config) service.Ses
 
 // ProvideSchedulerCache 创建调度快照缓存，并注入快照分块参数。
 func ProvideSchedulerCache(rdb *redis.Client, cfg *config.Config) service.SchedulerCache {
+	if cfg != nil && cfg.Gateway.OpenAIStandby.Enabled {
+		// A cache miss normally republishes the whole group. A restricted
+		// node only sees part of it; never hand it the primary's cache.
+		return nil
+	}
 	mgetChunkSize := defaultSchedulerSnapshotMGetChunkSize
 	writeChunkSize := defaultSchedulerSnapshotWriteChunkSize
 	if cfg != nil {

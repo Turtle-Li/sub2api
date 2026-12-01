@@ -424,12 +424,13 @@ jobs:
       - name: Verify scheduler, both failover directions, final forwarding and config
         working-directory: backend
         run: |
-          go test -json -mod=readonly -count=1 -run '^TestOpenAIStandby' ./internal/config ./internal/service > "$RUNNER_TEMP/standby-tests.jsonl"
+          go test -json -mod=readonly -count=1 -run '^TestOpenAIStandby' ./internal/config ./internal/repository ./internal/service > "$RUNNER_TEMP/standby-tests.jsonl"
           python3 - "$RUNNER_TEMP/standby-tests.jsonl" <<'PY'
           import json, sys
           tests = [json.loads(line) for line in open(sys.argv[1])]
           passed = {(t['Package'].split('/')[-1], t['Test']) for t in tests if t['Action'] == 'pass' and 'Test' in t}
-          required = {('config','TestOpenAIStandbyConfig'), ('service','TestOpenAIStandbyNormalPool'), ('service','TestOpenAIStandbyChecksBeforeForward')}
+          required = {('config','TestOpenAIStandbyConfig'), ('service','TestOpenAIStandbyNormalPool'), ('service','TestOpenAIStandbyChecksBeforeForward'), ('repository','TestOpenAIStandbySchema'), ('repository','TestOpenAIStandbyExistingSessionKey'), ('service','TestOpenAIStandbyObserveFence'), ('repository','TestOpenAIStandbyMatchFence')}
+          required.add(('repository','TestOpenAIStandbyIsolatesSharedScheduler'))
           if required - passed: raise SystemExit(f'missing required standby tests: {required-passed}')
           PY
       - name: Require the primary job's immutable input artifact ID

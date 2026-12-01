@@ -3226,6 +3226,9 @@ func (c *Config) Validate() error {
 	if err := c.Gateway.OpenAIStandby.validate(c.RunMode); err != nil {
 		return err
 	}
+	if c.Gateway.OpenAIStandby.Enabled && !c.Gateway.Scheduling.DbFallbackEnabled {
+		return fmt.Errorf("gateway.openai_standby requires gateway.scheduling.db_fallback_enabled; the primary's scheduler cache is not used")
+	}
 	if c.Gateway.VideoStudioMuseGroupID < 0 || c.Gateway.VideoStudioH3GroupID < 0 || c.Gateway.VideoStudioKlingGroupID < 0 {
 		return fmt.Errorf("video studio group IDs must be non-negative")
 	}

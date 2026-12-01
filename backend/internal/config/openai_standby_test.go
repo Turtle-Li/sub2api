@@ -22,4 +22,8 @@ func TestOpenAIStandbyConfig(t *testing.T) {
 	cfg, err := Load()
 	require.NoError(t, err)
 	require.Equal(t, valid, cfg.Gateway.OpenAIStandby)
+	cfg.Gateway.Scheduling.DbFallbackEnabled = false
+	require.ErrorContains(t, cfg.Validate(), "db_fallback_enabled")
+	cfg.Gateway.OpenAIStandby = OpenAIStandbyConfig{}
+	require.NoError(t, cfg.Validate(), "normal nodes may rely on the shared scheduler cache")
 }

@@ -8,6 +8,23 @@ paid-fallback account. Its session-key namespace is separate. A retryable
 pre-acceptance failure can select the other allowed account. This is not
 permission to replay an uncertain or already-billed request.
 
+The restricted node never reads or fills the primary's `sched:*` Redis
+snapshots: publishing its partial group on a cache miss would also restrict
+the primary. It uses the existing bounded database scheduler fallback, with
+normal group authorization. Shared billing and per-request concurrency are
+not moved into private caches.
+
+Restricted nodes verify the primary's complete migration manifest in one
+read-only repeatable-read snapshot (including a nonempty Atlas baseline).
+Missing, extra, duplicate or changed SQL entries stop startup; a secondary
+never takes the primary's migration lock, sends DDL or seeds a new session
+signing key. It uses the existing shared signing key and the usual synchronous
+billing path. Do not grant schema CREATE or security-secret write permissions.
+The secondary compares the primary's published refund/concurrency projections
+against durable state without withdrawing global readiness or sweeping shared
+slots. If Redis lost the primary's fence it must be rebuilt by the primary;
+never open admission by manually synthesizing the ready marker.
+
 `Deploy Sub2API production` exports the executable from the **actual image**
 only after the AWS image switch and any requested Caddy update succeeded.
 A separate job runs config, scheduling and forwarding tests (it checks their

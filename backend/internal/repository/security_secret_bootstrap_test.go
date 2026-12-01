@@ -75,6 +75,35 @@ func TestEnsureBootstrapSecretsLoadExistingJWTSecret(t *testing.T) {
 	require.Equal(t, "existing-jwt-secret-32bytes-long!!!!", cfg.JWT.Secret)
 }
 
+func TestOpenAIStandbyExistingSessionKey(t *testing.T) {
+	for _, stored := range []string{"", "too-short", "existing-primary-session-signing-key-only"} {
+		t.Run(fmt.Sprintf("length-%d", len(stored)), func(t *testing.T) {
+			client := newSecuritySecretTestClient(t)
+			if stored != "" {
+				_, err := client.SecuritySecret.Create().SetKey(securitySecretKeyJWT).SetValue(stored).Save(t.Context())
+				require.NoError(t, err)
+			}
+			cfg := &config.Config{}
+			cfg.Gateway.OpenAIStandby.Enabled = true
+			cfg.JWT.Secret = "a-stale-node-local-key-must-never-be-persisted"
+			err := ensureBootstrapSecrets(t.Context(), client, cfg)
+			if len(stored) < 32 {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, stored, cfg.JWT.Secret)
+			}
+			values, err := client.SecuritySecret.Query().Select(securitysecret.FieldValue).Strings(t.Context())
+			require.NoError(t, err)
+			if stored == "" {
+				require.Empty(t, values)
+			} else {
+				require.Equal(t, []string{stored}, values)
+			}
+		})
+	}
+}
+
 func TestEnsureBootstrapSecretsRejectInvalidStoredSecret(t *testing.T) {
 	client := newSecuritySecretTestClient(t)
 	_, err := client.SecuritySecret.Create().SetKey(securitySecretKeyJWT).SetValue("too-short").Save(context.Background())
