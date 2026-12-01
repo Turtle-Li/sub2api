@@ -23,6 +23,7 @@ import (
 // UserWithConcurrency wraps AdminUser with current concurrency info
 type UserWithConcurrency struct {
 	dto.AdminUser
+	MembershipLevel    int `json:"membership_level"`
 	CurrentConcurrency int `json:"current_concurrency"`
 }
 
@@ -152,6 +153,19 @@ func (h *UserHandler) List(c *gin.Context) {
 		filters.IncludeSubscriptions = &includeSubscriptions
 	}
 	principal := adminaccess.RestrictedFromContext(c.Request.Context())
+	filters.IncludeMembership = principal == nil
+	if raw, ok := c.GetQuery("membership_level"); ok {
+		if principal != nil {
+			response.Forbidden(c, "Full administrator access required")
+			return
+		}
+		level, err := strconv.Atoi(raw)
+		if err != nil || !service.ValidMembershipLevel(level) {
+			response.BadRequest(c, "Invalid membership level")
+			return
+		}
+		filters.MembershipLevel = &level
+	}
 	if principal != nil {
 		includeSubscriptions := false
 		filters.IncludeSubscriptions = &includeSubscriptions
@@ -189,7 +203,8 @@ func (h *UserHandler) List(c *gin.Context) {
 	out := make([]UserWithConcurrency, len(users))
 	for i := range users {
 		out[i] = UserWithConcurrency{
-			AdminUser: *dto.UserFromServiceAdmin(&users[i]),
+			AdminUser:       *dto.UserFromServiceAdmin(&users[i]),
+			MembershipLevel: users[i].MembershipLevel,
 		}
 		if info := loadInfo[users[i].ID]; info != nil {
 			out[i].CurrentConcurrency = info.CurrentConcurrency

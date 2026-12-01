@@ -205,3 +205,25 @@ describe('personal studio navigation', () => {
     if (images && video) expect(paths.indexOf('/video-studio')).toBe(paths.indexOf('/image-studio') + 1)
   })
 })
+
+describe('member center navigation entry', () => {
+  afterEach(() => { access.admin = true; appStore.sidebarCollapsed = false })
+  const mountUser = () => { access.admin = false; return mount(AppSidebar, { global: { stubs: { RouterLink: RouterLinkStub, VersionBadge: true } } }) }
+  const entry = (wrapper: ReturnType<typeof mountUser>) => wrapper.findAllComponents(RouterLinkStub).find(link => link.props('to') === '/membership')!
+
+  it('keeps the 会员中心 entry in the same monochrome outline style as adjacent nav items', () => {
+    const wrapper = mountUser()
+    const link = entry(wrapper)
+    expect(link.exists()).toBe(true)
+    expect(link.text()).toBe('membership.center')
+    expect(link.find('[data-badge]').exists()).toBe(false)
+    expect(link.find('[data-test="sidebar-tier-tag"]').exists()).toBe(false)
+    expect(link.find('svg').attributes('fill')).toBe('none')
+    expect(link.find('svg').attributes('stroke')).toBe('currentColor')
+  })
+
+  it('uses the plain entry label in the collapsed tooltip', () => {
+    appStore.sidebarCollapsed = true
+    expect(entry(mountUser()).attributes('title')).toBe('membership.center')
+  })
+})

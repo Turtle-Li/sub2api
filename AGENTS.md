@@ -1,5 +1,10 @@
 # Sub2API project operations
 
+## Membership titles
+
+- See `docs/features/MEMBERSHIP_LEVELS.md` for the versioned admin tier catalog, approved initial thresholds, historical recharge basis and manual precedence. The self endpoint and member UI reveal only the current tier and next open goal; keep the full catalog admin-only. Reference concurrency is descriptive: never copy it into account limits.
+- Claude owns the membership center's visual design. The owner assigned the low-key daily shell (one badge on the avatar, neutral sidebar and dashboard) to Gemini Neon. Keep Codex's role to business contracts, integration and verification against the actual app shell.
+
 ## Shop product catalog and SKU
 
 - Read `docs/features/SHOP_UNIFIED_SKU_20261108.md` before changing shop product

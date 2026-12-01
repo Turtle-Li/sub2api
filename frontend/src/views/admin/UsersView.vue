@@ -35,6 +35,10 @@
               />
             </div>
 
+            <div v-if="visibleFilters.has('membership')" class="w-full sm:w-36">
+              <Select v-model="filters.membership" :options="membershipFilterOptions" @change="applyFilter" />
+            </div>
+
             <!-- Status Filter (visible when enabled) -->
             <div v-if="visibleFilters.has('status')" class="w-full sm:w-32">
               <Select
@@ -340,6 +344,13 @@
             <span :class="['badge', value === 'admin' ? 'badge-purple' : 'badge-gray']">
               {{ t('admin.users.roles.' + value) }}
             </span>
+          </template>
+
+          <template #cell-membership_level="{ row }">
+            <button type="button" class="inline-flex items-baseline gap-1.5 whitespace-nowrap rounded-md px-1.5 py-0.5 text-sm text-gray-800 hover:bg-gray-100 hover:text-primary-700 dark:text-gray-200 dark:hover:bg-dark-700 dark:hover:text-primary-300" :title="t('membership.manage')" @click="membershipUser = row">
+              <template v-if="row.membership_level != null"><span class="text-xs tabular-nums text-gray-500 dark:text-dark-300">{{ levelTag(row.membership_level) }}</span><span>{{ tierTitle(row.membership_level, tierCatalog) }}</span></template>
+              <span v-else class="text-primary-700 dark:text-primary-300">{{ t('membership.manage') }}</span>
+            </button>
           </template>
 
           <template #cell-groups="{ row }">
@@ -734,6 +745,13 @@
 
               <!-- Balance History -->
               <button
+                @click="membershipUser = user; closeActionMenu()"
+                class="flex w-full items-center gap-2 px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-dark-700"
+              >
+                <Icon name="user" size="sm" class="text-gray-400" />
+                {{ t('membership.title') }}
+              </button>
+              <button
                 @click="handleBalanceHistory(user); closeActionMenu()"
                 class="flex w-full items-center gap-2 px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-dark-700"
               >
@@ -784,6 +802,9 @@
     />
     <UserApiKeysModal :show="showApiKeysModal" :user="viewingUser" @close="closeApiKeysModal" />
     <UserAllowedGroupsModal :show="showAllowedGroupsModal" :user="allowedGroupsUser" @close="closeAllowedGroupsModal" @success="loadUsers" />
+    <BaseDialog v-if="membershipUser" :show="true" :title="`${t('membership.title')} · ${membershipUser.email}`" @close="membershipUser = null">
+      <MembershipPanel :key="membershipUser.id" :user-id="membershipUser.id" can-edit admin-view @changed="loadUsers" />
+    </BaseDialog>
     <UserBalanceModal :show="showBalanceModal" :user="balanceUser" :operation="balanceOperation" @close="closeBalanceModal" @success="loadUsers" />
     <UserBalanceHistoryModal :show="showBalanceHistoryModal" :user="balanceHistoryUser" @close="closeBalanceHistoryModal" @deposit="handleDepositFromHistory" @withdraw="handleWithdrawFromHistory" />
     <GroupReplaceModal :show="showGroupReplaceModal" :user="groupReplaceUser" :old-group="groupReplaceOldGroup" :all-groups="allGroups" @close="closeGroupReplaceModal" @success="loadUsers" />
@@ -812,6 +833,11 @@ import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import BaseDialog from '@/components/common/BaseDialog.vue'
+import MembershipPanel from '@/components/user/profile/MembershipPanel.vue'
+import { membershipLevels, type MembershipLevel, type MembershipTier } from '@/types/membership'
+import { levelTag, useTierLabels } from '@/components/membership/presentation'
+import { membershipAPI } from '@/api/membership'
 import EmptyState from '@/components/common/EmptyState.vue'
 import GroupBadge from '@/components/common/GroupBadge.vue'
 import Select from '@/components/common/Select.vue'
@@ -888,6 +914,7 @@ const allColumns = computed<Column[]>(() => [
   // Dynamic attribute columns
   ...attributeColumns.value,
   { key: 'role', label: t('admin.users.columns.role'), sortable: true },
+  { key: 'membership_level', label: t('membership.title'), sortable: false },
   { key: 'groups', label: t('admin.users.columns.groups'), sortable: false },
   { key: 'subscriptions', label: t('admin.users.columns.subscriptions'), sortable: false },
   { key: 'balance', label: t('admin.users.columns.balance'), sortable: true },
@@ -1127,6 +1154,7 @@ const apiKeyGroupFilterOptions = computed(() =>
 
 // Filter values (role, status, and custom attributes)
 const filters = reactive({
+  membership: null as MembershipLevel | null,
   role: '',
   status: '',
   group: '',  // group name for fuzzy match, '' = all
@@ -1158,9 +1186,17 @@ const filterableAttributes = computed(() =>
 // Built-in filter definitions
 const builtInFilters = computed(() => [
   { key: 'role', name: t('admin.users.columns.role'), type: 'select' as const },
+  { key: 'membership', name: t('membership.title'), type: 'select' as const },
   { key: 'status', name: t('admin.users.columns.status'), type: 'select' as const },
   { key: 'group', name: t('admin.users.authorizedGroupFilter'), type: 'select' as const },
   { key: 'apiKeyGroup', name: t('admin.users.apiKeyGroupFilter'), type: 'select' as const }
+])
+
+const tierCatalog = ref<MembershipTier[]>([])
+const { title: tierTitle } = useTierLabels()
+const membershipFilterOptions = computed(() => [
+  { value: null, label: t('membership.all') },
+  ...membershipLevels.map(value => ({ value, label: tierTitle(value, tierCatalog.value) })),
 ])
 
 // Load saved filters from localStorage
@@ -1178,6 +1214,7 @@ const loadSavedFilters = () => {
       const parsed = JSON.parse(savedValues)
       if (parsed.role) filters.role = parsed.role
       if (parsed.status) filters.status = parsed.status
+      if (membershipLevels.includes(parsed.membership)) filters.membership = parsed.membership
       if (parsed.group) filters.group = parsed.group
       if (typeof parsed.apiKeyGroup === 'number') filters.apiKeyGroup = parsed.apiKeyGroup
       if (parsed.attributes) {
@@ -1197,6 +1234,7 @@ const saveFiltersToStorage = () => {
     // Save filter values
     const values = {
       role: filters.role,
+      membership: filters.membership,
       status: filters.status,
       group: filters.group,
       apiKeyGroup: filters.apiKeyGroup,
@@ -1558,6 +1596,7 @@ const balanceOperation = ref<'add' | 'subtract'>('add')
 // Balance History modal state
 const showBalanceHistoryModal = ref(false)
 const balanceHistoryUser = ref<AdminUser | null>(null)
+const membershipUser = ref<AdminUser | null>(null)
 
 // 计算剩余天数
 const getDaysRemaining = (expiresAt: string): number => {
@@ -1606,6 +1645,7 @@ const loadUsers = async () => {
         search: searchQuery.value || undefined,
         group_name: filters.group || undefined,
         api_key_group_id: filters.apiKeyGroup ?? undefined,
+        membership_level: filters.membership ?? undefined,
         attributes: Object.keys(attrFilters).length > 0 ? attrFilters : undefined,
         // 始终请求 subscriptions：列隐藏时仍需用于 UserPlatformQuotaModal 的 active-subscription 警示 banner
         include_subscriptions: true,
@@ -1694,6 +1734,7 @@ const toggleBuiltInFilter = (key: string) => {
   if (visibleFilters.has(key)) {
     visibleFilters.delete(key)
     if (key === 'role') filters.role = ''
+    if (key === 'membership') filters.membership = null
     if (key === 'status') filters.status = ''
     if (key === 'group') filters.group = ''
     if (key === 'apiKeyGroup') filters.apiKeyGroup = null
@@ -1889,6 +1930,8 @@ const handleScroll = () => {
 }
 
 onMounted(async () => {
+  // The user list remains usable with built-in tier names if the catalog is unavailable.
+  void membershipAPI.catalog().then(catalog => { tierCatalog.value = catalog.tiers }).catch(() => {})
   await loadAttributeDefinitions()
   loadSavedFilters()
   loadSavedColumns()

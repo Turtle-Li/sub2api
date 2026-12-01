@@ -388,24 +388,17 @@ func (r *redeemCodeRepository) ListByUserPaginated(ctx context.Context, userID i
 
 // SumPositiveBalanceByUser returns total recharged amount (sum of value > 0 where type is balance/admin_balance).
 func (r *redeemCodeRepository) SumPositiveBalanceByUser(ctx context.Context, userID int64) (float64, error) {
-	var result []struct {
-		Sum float64 `json:"sum"`
-	}
-	err := r.client.RedeemCode.Query().
-		Where(
-			redeemcode.UsedByEQ(userID),
-			redeemcode.ValueGT(0),
-			redeemcode.TypeIn("balance", "admin_balance"),
-		).
-		Aggregate(dbent.As(dbent.Sum(redeemcode.FieldValue), "sum")).
-		Scan(ctx, &result)
+	// Use the same read-only projection as membership; an empty history is zero.
+	var rows entsql.Rows
+	err := r.client.Driver().Query(ctx, `SELECT COALESCE((SELECT total_recharged
+		FROM user_balance_history_totals WHERE user_id=$1), 0)`, []any{userID}, &rows)
 	if err != nil {
 		return 0, err
 	}
-	if len(result) == 0 {
-		return 0, nil
-	}
-	return result[0].Sum, nil
+	defer func() { _ = rows.Close() }()
+	var total float64
+	err = entsql.ScanOne(&rows, &total)
+	return total, err
 }
 
 func redeemCodeEntityToService(m *dbent.RedeemCode) *service.RedeemCode {

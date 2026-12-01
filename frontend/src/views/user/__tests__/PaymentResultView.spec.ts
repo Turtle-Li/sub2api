@@ -11,6 +11,8 @@ const verifyOrder = vi.hoisted(() => vi.fn())
 const verifyOrderPublic = vi.hoisted(() => vi.fn())
 const resolveOrderPublicByResumeToken = vi.hoisted(() => vi.fn())
 const refreshUser = vi.hoisted(() => vi.fn())
+const membershipChanged = vi.hoisted(() => vi.fn())
+vi.mock('@/api/membership', () => ({ notifyMembershipChanged: membershipChanged }))
 
 vi.mock('vue-router', async () => {
   const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
@@ -39,6 +41,7 @@ vi.mock('@/stores/payment', () => ({
 
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({
+    user: { id: 9 },
     refreshUser,
   }),
 }))
@@ -190,6 +193,7 @@ describe('PaymentResultView', () => {
     verifyOrderPublic.mockReset()
     resolveOrderPublicByResumeToken.mockReset()
     refreshUser.mockReset()
+    membershipChanged.mockClear()
     refreshUser.mockResolvedValue({})
     window.localStorage.clear()
     window.sessionStorage.clear()
@@ -197,6 +201,23 @@ describe('PaymentResultView', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it.each([
+    ['COMPLETED', 'balance', 9, true], ['COMPLETED', 'balance', 12, false],
+    ['PAID', 'balance', 9, false], ['COMPLETED', 'subscription', 9, false],
+  ] as const)('refreshes membership only for the fulfilled personal balance order: %s %s %s', async (status, order_type, user_id, expected) => {
+    routeState.query = { order_id: '42' }
+    pollOrderStatus.mockResolvedValue({ ...orderFactory(status), order_type, user_id })
+    mount(PaymentResultView, { global: { stubs: { OrderStatusBadge: true } } }); await flushPromises()
+    expect(membershipChanged.mock.calls).toEqual(expected ? [[9]] : [])
+  })
+
+  it('does not attribute a public receipt to the open account, even with extra fields', async () => {
+    routeState.query = { resume_token: 'fixture' }
+    resolveOrderPublicByResumeToken.mockResolvedValue({ data: orderFactory('COMPLETED') })
+    mount(PaymentResultView, { global: { stubs: { OrderStatusBadge: true } } }); await flushPromises()
+    expect(resolveOrderPublicByResumeToken).toHaveBeenCalledOnce(); expect(membershipChanged).not.toHaveBeenCalled()
   })
 
   it('shows paid shop progress and does not refresh wallet for manual delivery', async () => {

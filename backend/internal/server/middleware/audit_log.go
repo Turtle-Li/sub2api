@@ -52,6 +52,7 @@ func SkipAudit(c *gin.Context) {
 // scalar, non-secret operation summaries. Request bodies and arbitrary maps
 // are never accepted through this channel.
 var auditExtraAllowedKeys = map[string]struct{}{
+	"membership_level": {}, "membership_revision": {},
 	"admin_key_id": {}, "full_access": {}, "full_access_before": {},
 	"mcp_grant_id": {}, "mcp_tool": {},
 	"result": {}, "error_code": {}, "enabled": {}, "blocking_enabled": {},
@@ -157,8 +158,11 @@ var auditActionOverrides = map[string]string{
 var auditBodyOmittedRoutes = map[string]struct{}{
 	// Site HTML, logos and endpoint URLs are opaque content. Keep the audit
 	// event; successful settings handlers separately log field names, not values.
-	"PUT /api/v1/admin/settings":                                {},
-	"PATCH /api/v1/admin/settings/general":                      {},
+	"PUT /api/v1/admin/settings":           {},
+	"PATCH /api/v1/admin/settings/general": {},
+	"PUT /api/v1/admin/membership/tiers":   {}, // log the revision, not free-form catalog notes
+	// Keep the free-text operator note on the assignment itself; audit records the level.
+	"PUT /api/v1/admin/users/:id/membership":                    {},
 	"PUT /api/v1/creative-canvases/:id":                         {},
 	"POST /api/v1/creative-canvases":                            {},
 	"POST /api/v1/creative-canvases/:id/nodes/:node/attempts":   {},

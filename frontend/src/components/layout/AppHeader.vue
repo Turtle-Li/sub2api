@@ -111,19 +111,35 @@
           <button
             @click="toggleDropdown"
             class="flex items-center gap-2 rounded-xl p-1.5 transition-colors hover:bg-gray-100 dark:hover:bg-dark-800"
-            :aria-label="t('common.userMenu')"
+            :aria-label="identity ? `${t('common.userMenu')} · ${identityLabel}` : t('common.userMenu')"
+            :title="identityLabel || undefined"
+            :aria-expanded="dropdownOpen"
           >
-            <div class="flex h-8 w-8 items-center justify-center overflow-hidden rounded-xl bg-gradient-to-br from-primary-500 to-primary-600 text-sm font-medium text-white shadow-sm">
-              <img
-                v-if="avatarUrl"
-                :src="avatarUrl"
-                :alt="displayName"
-                class="h-full w-full object-cover"
+            <div class="relative h-8 w-8 shrink-0">
+              <div
+                class="flex h-8 w-8 items-center justify-center overflow-hidden rounded-xl bg-gradient-to-br from-primary-500 to-primary-600 text-sm font-medium text-white shadow-sm"
+                :class="avatarTierStyle && 'header-avatar-inset'"
+                :style="avatarTierStyle"
+                :data-tier="avatarTierLevel"
+                data-test="header-avatar"
               >
-              <span v-else>{{ userInitials }}</span>
+                <img
+                  v-if="avatarUrl"
+                  :src="avatarUrl"
+                  :alt="displayName"
+                  class="h-full w-full object-cover"
+                >
+                <span v-else data-test="header-avatar-initials">{{ userInitials }}</span>
+              </div>
+              <MembershipBadge
+                v-if="identity"
+                :level="identity.level"
+                class="pointer-events-none absolute -bottom-[4.5px] -right-0.5 h-3.5 w-3.5 select-none"
+                data-test="header-avatar-badge"
+              />
             </div>
             <div class="hidden text-left md:block">
-              <div class="text-sm font-medium text-gray-900 dark:text-white">
+              <div class="max-w-[10rem] truncate text-sm font-medium text-gray-900 dark:text-white">
                 {{ displayName }}
               </div>
               <div class="text-xs text-gray-500 dark:text-dark-400">
@@ -138,10 +154,10 @@
             <div v-if="dropdownOpen" class="dropdown right-0 mt-2 w-56">
               <!-- User Info -->
               <div class="border-b border-gray-100 px-4 py-3 dark:border-dark-700">
-                <div class="text-sm font-medium text-gray-900 dark:text-white">
+                <div class="truncate text-sm font-medium text-gray-900 dark:text-white">
                   {{ displayName }}
                 </div>
-                <div class="text-xs text-gray-500 dark:text-dark-400">{{ user.email }}</div>
+                <div class="truncate text-xs text-gray-500 dark:text-dark-400">{{ user.email }}</div>
               </div>
 
               <!-- Balance (mobile only) -->
@@ -166,6 +182,11 @@
                 <router-link to="/keys" @click="closeDropdown" class="dropdown-item">
                   <Icon name="key" size="sm" />
                   {{ t('nav.apiKeys') }}
+                </router-link>
+
+                <router-link v-if="identity" to="/membership" @click="closeDropdown" class="dropdown-item" data-test="dropdown-membership-link">
+                  <Icon name="badge" size="sm" />
+                  {{ t('membership.center') }}
                 </router-link>
 
                 <a
@@ -268,6 +289,10 @@ import { sanitizeUrl } from '@/utils/url'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { resolveRouteMetaKeys } from '@/router/title'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
+import { useShellMembership } from '@/composables/useShellMembership'
+import MembershipBadge from '@/components/membership/MembershipBadge.vue'
+import { levelTag } from '@/components/membership/presentation'
+import { tierVars } from '@/components/membership/tierArt'
 
 const router = useRouter()
 const route = useRoute()
@@ -278,6 +303,21 @@ const adminSettingsStore = useAdminSettingsStore()
 const onboardingStore = useOnboardingStore()
 
 const user = computed(() => authStore.user)
+const { identity } = useShellMembership()
+const identityLabel = computed(() =>
+  identity.value
+    ? t('membership.shell.currentLevel', {
+      title: identity.value.displayName,
+      level: levelTag(identity.value.level),
+    })
+    : ''
+)
+const avatarTierLevel = computed(() =>
+  identity.value && identity.value.level >= 1 ? identity.value.level : undefined
+)
+const avatarTierStyle = computed(() =>
+  avatarTierLevel.value ? tierVars(avatarTierLevel.value) : undefined
+)
 const dropdownOpen = ref(false)
 const dropdownRef = ref<HTMLElement | null>(null)
 const contactInfo = computed(() => appStore.contactInfo)
@@ -398,6 +438,79 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.header-avatar-inset {
+  position: relative;
+}
+
+.header-avatar-inset::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 2px var(--tier-core);
+}
+
+.header-avatar-inset[data-tier='1']::after {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--tier-ink) 50%, var(--tier-core)),
+    inset 0 0 0 2px color-mix(in srgb, var(--tier-light) 55%, var(--tier-glow));
+}
+
+.header-avatar-inset[data-tier='2']::after {
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--tier-core) 45%, var(--tier-glow));
+}
+
+.header-avatar-inset[data-tier='3']::after {
+  box-shadow:
+    inset 0 0 0 1px var(--tier-ink),
+    inset 0 0 0 2px var(--tier-night);
+}
+
+.header-avatar-inset[data-tier='4']::after {
+  box-shadow: inset 0 0 0 2px var(--tier-core);
+}
+
+.header-avatar-inset[data-tier='5']::after {
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--tier-core) 62%, var(--tier-glow));
+}
+
+.header-avatar-inset[data-tier='6']::after {
+  box-shadow:
+    inset 0 0 0 1px var(--tier-ink),
+    inset 0 0 0 2px var(--tier-night);
+}
+
+.dark .header-avatar-inset::after {
+  box-shadow: inset 0 0 0 2px var(--tier-glow);
+}
+
+.dark .header-avatar-inset[data-tier='1']::after {
+  box-shadow: inset 0 0 0 2px var(--tier-night);
+}
+
+.dark .header-avatar-inset[data-tier='2']::after {
+  box-shadow: inset 0 0 0 2px var(--tier-glow);
+}
+
+.dark .header-avatar-inset[data-tier='3']::after {
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--tier-night) 65%, var(--tier-glow));
+}
+
+.dark .header-avatar-inset[data-tier='4']::after {
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--tier-glow) 68%, var(--tier-core));
+}
+
+.dark .header-avatar-inset[data-tier='5']::after {
+  box-shadow: inset 0 0 0 2px var(--tier-glow);
+}
+
+.dark .header-avatar-inset[data-tier='6']::after {
+  box-shadow:
+    inset 0 0 0 1px var(--tier-night),
+    inset 0 0 0 2px var(--tier-ink);
+}
+
 .dropdown-enter-active,
 .dropdown-leave-active {
   transition: all 0.2s ease;

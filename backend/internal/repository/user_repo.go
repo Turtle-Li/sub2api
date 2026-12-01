@@ -584,6 +584,13 @@ func (r *userRepository) ListWithFilters(ctx context.Context, params pagination.
 	if filters.Role != "" {
 		q = q.Where(dbuser.RoleEQ(filters.Role))
 	}
+	if filters.MembershipLevel != nil {
+		q = q.Where(func(s *entsql.Selector) {
+			m := entsql.Table("user_membership_status")
+			s.Where(entsql.In(s.C(dbuser.FieldID), entsql.Select(m.C("user_id")).From(m).
+				Where(entsql.EQ(m.C("level"), *filters.MembershipLevel))))
+		})
+	}
 	if filters.Search != "" {
 		q = q.Where(
 			dbuser.Or(
@@ -659,6 +666,11 @@ func (r *userRepository) ListWithFilters(ctx context.Context, params pagination.
 	}
 
 	shouldLoadSubscriptions := filters.IncludeSubscriptions == nil || *filters.IncludeSubscriptions
+	if filters.IncludeMembership {
+		if err := r.loadMembershipLevels(ctx, userIDs, userMap); err != nil {
+			return nil, nil, err
+		}
+	}
 	if shouldLoadSubscriptions {
 		// Batch load active subscriptions with groups to avoid N+1.
 		subs, err := r.client.UserSubscription.Query().

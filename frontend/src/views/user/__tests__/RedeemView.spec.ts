@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import RedeemView from '../RedeemView.vue'
+const membershipChanged = vi.hoisted(() => vi.fn())
+vi.mock('@/api/membership', () => ({ notifyMembershipChanged: membershipChanged }))
 
 const { redeem, getHistory, refreshUser, fetchActiveSubscriptions, showError, showWarning, showSuccess } = vi.hoisted(() => ({
   redeem: vi.fn(),
@@ -17,7 +19,7 @@ vi.mock('@/api', () => ({
   authAPI: { getPublicSettings: vi.fn().mockResolvedValue({}) },
 }))
 vi.mock('@/stores/auth', () => ({
-  useAuthStore: () => ({ user: { balance: 10, concurrency: 2 }, refreshUser }),
+  useAuthStore: () => ({ user: { id: 9, balance: 10, concurrency: 2 }, refreshUser }),
 }))
 vi.mock('@/stores/subscriptions', () => ({
   useSubscriptionStore: () => ({ fetchActiveSubscriptions }),
@@ -66,6 +68,7 @@ describe('RedeemView refresh after redemption', () => {
       const wrapper = await submitCode()
 
       expect(redeem).toHaveBeenCalledWith('REDEEM-CODE')
+      expect(membershipChanged.mock.calls).toEqual(type === 'balance' ? [[9]] : [])
       expect(showError).not.toHaveBeenCalled()
       expect(showWarning).toHaveBeenCalledWith('redeem.userRefreshFailed')
       expect(showSuccess).toHaveBeenCalledWith('redeem.codeRedeemSuccess')

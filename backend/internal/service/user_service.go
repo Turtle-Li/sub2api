@@ -81,6 +81,9 @@ type UserListFilters struct {
 	// IncludeDeleted 为 true 时绕过软删除过滤，返回含已删除（deleted_at 非空）的用户。
 	// 仅供 /admin/usage 的 SearchUsers 端点使用，其他列表调用方不要设置。
 	IncludeDeleted bool
+
+	MembershipLevel   *int // resolved level, including manually assigned Standard (0)
+	IncludeMembership bool // admin list projection; not needed by other list consumers
 }
 
 // UserUpdateFields 声明 UserRepository.Update 允许写回的列。

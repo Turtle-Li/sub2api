@@ -198,6 +198,7 @@ issues/
 # Own Codex monitor integration contract
 !docs/features/
 docs/features/*
+!docs/features/MEMBERSHIP_LEVELS.md
 !docs/features/own-codex-monitor-panel.md
 !docs/features/MODELTRACE_ALERTS_20261021.md
 !docs/features/PAID_FALLBACK_PHASE1_20261022.md
