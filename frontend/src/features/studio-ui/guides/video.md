@@ -35,6 +35,8 @@ printf '%s\n' "$CATALOG" | jq '.data.items'
 
 参考素材使用 `data:<MIME>;base64,<本地文件的 Base64>`，不是本机路径、网盘地址或上游 URL。`last_frame` 必须与 `first_frame` 配对，首尾帧不和 `references` 混用。单个素材至多 8 MiB；Muse 的请求总计不超过 24 MiB，H3 整个请求不超过 8 MiB（含 Base64 开销）。
 
+标准 H3 上传参考视频时，将视频放进有序的 `references`（例如第一项是 `data:video/mp4;base64,…`），保留用户指定的素材顺序。网关只派给支持参考视频的渠道；无需自己选上游，也不要为了成交而删除视频或改成首帧。没有通用参考素材时，网关按用户选择的时长、画幅和首尾帧正常调度。Muse 按目录中 `default_seconds` 对应的整单报价结算，**不是按播放器显示的成片秒数收费**。
+
 ## 2. 确认后只提交一单
 
 以下是纯文字下单示例。先让用户确认模型、画幅、时长、金额和币种。设置 `MODEL`、`SIZE`、`QUOTE`（已确认报价的 `quote_id`）、`PROMPT` 和**已保存**的本单 `REQUEST_ID`（UUID）。可选时长的模型用 `VIDEO_SECONDS` 填已确认的整数；Muse 是自动时长，应留空或取消设置。带参考素材时按上表另行构造请求。
@@ -59,6 +61,8 @@ printf '%s' "$BODY" | curl --fail-with-body -sS "$API/jobs" -H "Authorization: B
 ```
 
 保存 `data.id`、渠道、模型、币种与确认价。报价变化会被拒绝：刷新目录并重新向用户确认。网络中断时先用已保存的 UUID 查原任务；同一任务标识不能改请求内容，不能改投其他渠道。受理或返回 202 **不是** 成片、交付或最终扣费证明。
+
+即使创建请求较慢，也不要开第二次 POST。`submitting`（正在提交）、`queued`（排队）、`running`（生成中）都不是失败。请求超时或一时查不到原任务时，只按原 UUID 查询；不要新建 UUID 再生成。
 
 ## 3. 查历史、下载、核对实扣
 
