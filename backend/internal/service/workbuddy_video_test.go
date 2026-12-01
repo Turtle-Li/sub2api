@@ -63,7 +63,9 @@ func TestWorkBuddyVideoAccountCannotServeTextOrSeedance(t *testing.T) {
 		OpenAIEndpointCapabilityGoodPutVideo, OpenAIEndpointCapabilitySeedance, OpenAIEndpointCapabilityHiAPIVideo, OpenAIEndpointCapabilityMuseVideo} {
 		require.False(t, a.SupportsOpenAIEndpointCapability(cap), cap)
 	}
-	a.Credentials["model_mapping"].(map[string]any)["other-model"] = "other-model"
+	mapping, ok := a.Credentials["model_mapping"].(map[string]any)
+	require.True(t, ok)
+	mapping["other-model"] = "other-model"
 	require.False(t, a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityWorkBuddyVideo))
 	require.False(t, a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityChatCompletions))
 }

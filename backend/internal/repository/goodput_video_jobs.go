@@ -445,9 +445,10 @@ func (r videoJobLedger) recordVideoSettlement(ctx context.Context, tx *sql.Tx, j
 		return err
 	}
 	mode, inbound, upstream, media := string(service.BillingModeVideo), "/v1/videos", "/v1/videos", "video"
-	if r.table == hiAPIVideoTable {
+	switch r.table {
+	case hiAPIVideoTable:
 		upstream = "/v1/tasks"
-	} else if r.table == workBuddyVideoTable {
+	case workBuddyVideoTable:
 		upstream = "/v1/videos/generations"
 	}
 	log := &service.UsageLog{UserID: job.UserID, APIKeyID: job.APIKeyID, AccountID: job.AccountID, GroupID: &job.GroupID,

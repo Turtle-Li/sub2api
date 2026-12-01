@@ -3234,7 +3234,7 @@ func (c *Config) Validate() error {
 	if id := c.Gateway.GoodPutVideoWanGroupID; id < 0 || (c.Gateway.GoodPutVideoWanEnabled && id == 0) {
 		return fmt.Errorf("goodput_video_wan_group_id must identify a dedicated group when Wan is enabled")
 	} else if id > 0 && (id == c.Gateway.GoodPutVideoPublicGroupID || id == c.Gateway.VideoStudioMuseGroupID || id == c.Gateway.VideoStudioKlingGroupID) {
-		return fmt.Errorf("Wan 3.0 must use a separate video group")
+		return fmt.Errorf("a separate video group is required for Wan 3.0")
 	}
 	if raw := strings.TrimSpace(c.Gateway.WorkBuddyVideoBaseURL); raw != "" && WorkBuddyVideoOrigin(raw) == "" {
 		return fmt.Errorf("workbuddy_video_base_url must be a relay origin, optionally ending in /v1")

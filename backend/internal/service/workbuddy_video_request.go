@@ -74,7 +74,7 @@ func (a *Account) supportsWorkBuddyVideo() bool {
 
 func ParseKlingVideoRequest(contentType string, body []byte) (*GoodPutVideoRequest, error) {
 	if len(body) > WorkBuddyVideoRequestMaxBytes {
-		return nil, errors.New("Kling 3.0 request exceeds the 4 MiB limit including encoded frames")
+		return nil, errors.New("request for Kling 3.0 exceeds the 4 MiB limit including encoded frames")
 	}
 	return parseFrameVideoRequest(contentType, body, true)
 }

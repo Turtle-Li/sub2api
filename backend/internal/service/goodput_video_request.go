@@ -161,7 +161,7 @@ func parseFrameVideoRequest(contentType string, body []byte, kling bool) (*GoodP
 	}
 	if err != nil || seconds < minimum || seconds > 15 {
 		if kling {
-			return nil, errors.New("Kling 3.0 seconds must be an integer from 5 to 15")
+			return nil, errors.New("seconds for Kling 3.0 must be an integer from 5 to 15")
 		}
 		if fast {
 			return nil, errors.New("H3 Fast seconds must be an integer from 5 to 15")

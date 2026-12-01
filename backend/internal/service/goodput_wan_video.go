@@ -55,7 +55,7 @@ func goodPutWanHasConfiguredPrice(group *Group, resolution string) bool {
 func parseGoodPutWanVideo(req goodPutVideoPayload) (*GoodPutVideoRequest, error) {
 	seconds, err := req.Seconds.Int64()
 	if err != nil || seconds < goodPutWanMinSeconds || seconds > goodPutWanMaxSeconds {
-		return nil, errors.New("Wan 3.0 seconds must be an integer from 2 to 30")
+		return nil, errors.New("seconds for Wan 3.0 must be an integer from 2 to 30")
 	}
 	if req.Size == "" {
 		req.Size = goodPutWanDefaultSize
@@ -67,11 +67,11 @@ func parseGoodPutWanVideo(req goodPutVideoPayload) (*GoodPutVideoRequest, error)
 		return nil, errors.New("size must match a supported Wan 3.0 canvas at 480p, 720p, or 1080p")
 	}
 	if req.Seed != nil && (*req.Seed < 0 || *req.Seed > 1<<31-1) {
-		return nil, errors.New("Wan 3.0 seed must be an integer from 0 to 2147483647")
+		return nil, errors.New("seed for Wan 3.0 must be an integer from 0 to 2147483647")
 	}
 	for _, media := range req.Media {
 		if media.Type != "first_frame" && media.Type != "last_frame" {
-			return nil, errors.New("Wan 3.0 is enabled for text and first/last frames only")
+			return nil, errors.New("only text and first/last frames are enabled for Wan 3.0")
 		}
 	}
 	images, err := goodPutVideoReferenceImages(req)

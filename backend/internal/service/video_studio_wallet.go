@@ -29,8 +29,11 @@ func (s *APIKeyService) VideoStudioWalletGrants(ctx context.Context, userID int6
 		if err != nil {
 			return nil, err
 		}
-		if g == nil || g.ID != id || !g.IsActive() || g.SubscriptionType != SubscriptionTypeStandard || !GroupAllowsImageGeneration(g) ||
-			!(g.IsMuseMediaOnly() || IsGoodPutVideoGroup(g) || (IsKlingVideoGroup(g) && g.IsExclusive)) || !studioWalletAccess(s.cfg, user, g) {
+		if g == nil || g.ID != id || !g.IsActive() || g.SubscriptionType != SubscriptionTypeStandard || !GroupAllowsImageGeneration(g) {
+			continue
+		}
+		videoGroup := g.IsMuseMediaOnly() || IsGoodPutVideoGroup(g) || (IsKlingVideoGroup(g) && g.IsExclusive)
+		if !videoGroup || !studioWalletAccess(s.cfg, user, g) {
 			continue
 		}
 		grants = append(grants, &APIKey{ID: VideoStudioWalletSlot, UserID: user.ID, User: user, GroupID: &g.ID, Group: g, Status: StatusActive})

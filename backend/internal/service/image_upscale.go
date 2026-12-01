@@ -37,7 +37,7 @@ const (
 )
 
 var errImageUpscaleResultTooLarge = errors.New("response body exceeds limit")
-var errMiniSubmitNotAdmitted = errors.New("Mini rejected submission before enqueue")
+var errMiniSubmitNotAdmitted = errors.New("submission rejected by Mini before enqueue")
 
 type imageDirectUploadContextKey struct{}
 
