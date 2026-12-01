@@ -31,6 +31,7 @@ const (
 type workBuddyRouteJobs struct {
 	goodPutVideoTestJobs
 	workBuddy *workBuddyRouteLedger
+	cache     *grokMediaSlotBindings
 }
 
 func (r *workBuddyRouteJobs) WorkBuddyVideoJobs() service.WorkBuddyVideoJobRepository {
@@ -94,10 +95,10 @@ func newWorkBuddyVideoRouteHandler(t *testing.T, withPreferred bool) (*OpenAIGat
 	billing := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
 	t.Cleanup(billing.Stop)
 	prices := service.NewBillingService(cfg, nil)
-	jobs := &workBuddyRouteJobs{workBuddy: &workBuddyRouteLedger{}}
+	jobs := &workBuddyRouteJobs{workBuddy: &workBuddyRouteLedger{}, cache: &grokMediaSlotBindings{}}
 	upstream := &grokMediaSlotUpstream{}
 	gateway := service.NewOpenAIGatewayService(repo, grokMediaSlotUsage{bindings: &grokMediaSlotBindings{}}, jobs, nil, nil, nil,
-		&grokMediaSlotBindings{}, cfg, nil, concurrency, prices, nil, nil, upstream, service.NewDeferredService(repo, nil, 0), nil,
+		jobs.cache, cfg, nil, concurrency, prices, nil, nil, upstream, service.NewDeferredService(repo, nil, 0), nil,
 		service.NewGrokTokenProvider(repo, nil), service.NewModelPricingResolver(nil, prices), nil, nil, nil, nil)
 	t.Cleanup(gateway.CloseOpenAIWSPool)
 	return NewOpenAIGatewayHandler(gateway, concurrency, billing, service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg), nil, nil, nil, nil, cfg), jobs, slots, upstream

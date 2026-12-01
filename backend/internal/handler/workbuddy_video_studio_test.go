@@ -3,7 +3,11 @@
 package handler
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"image"
+	"image/jpeg"
 	"io"
 	"net/http"
 	"testing"
@@ -14,6 +18,82 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
+
+func TestWorkBuddyH3CachedStudioPoster(t *testing.T) {
+	h, jobs, slots, relay := newWorkBuddyVideoRouteHandler(t, true)
+	key, store, user, run := studioJourney(t, h, service.GoodPutH3Model)
+	key.User.Balance = 0                         // Reading an already settled work must not require another balance check.
+	h.cfg.Gateway.WorkBuddyVideoPreferH3 = false // A dispatch preference must not move an existing receipt.
+	relay.call = func(*http.Request, int64) (*http.Response, error) {
+		t.Fatal("a cached poster read must not contact either provider")
+		return nil, nil
+	}
+	start := time.Now().UTC().Truncate(time.Second)
+	id := uuid.NewString()
+	const receipt = "vjob_0123456789abcdef0123456789abcdef"
+	j := service.VideoStudioJob{ID: id, UserID: key.UserID, KeyID: service.VideoStudioWalletSlot, GroupID: *key.GroupID, Model: service.GoodPutH3Model, Receipt: receipt, Status: "completed", CreatedAt: start}
+	store.rows[id] = j
+	original := service.DurableVideoJob{StudioRequestID: id, PublicID: receipt, NativeID: "h3-native", Model: j.Model, UserID: j.UserID, APIKeyID: j.KeyID, GroupID: j.GroupID, AccountID: 2, RelayOrigin: testWorkBuddyOrigin, State: "completed", CreatedAt: start}
+	jobs.workBuddy.job = original
+	var jpegBytes bytes.Buffer
+	require.NoError(t, jpeg.Encode(&jpegBytes, image.NewGray(image.Rect(0, 0, 2, 2)), nil))
+	cacheKey := fmt.Sprintf("%d:%d:%d:%s:%s", j.UserID, j.GroupID, j.KeyID, id, receipt)
+	jobs.cache.posters = map[string][]byte{cacheKey: jpegBytes.Bytes()}
+	path := "jobs/" + id + "/poster"
+	t.Run("advertised until the original relay deadline", func(t *testing.T) {
+		w := run(http.MethodGet, "jobs", nil)
+		require.Equal(t, http.StatusOK, w.Code)
+		require.True(t, gjson.GetBytes(w.Body.Bytes(), "data.items.0.has_poster").Bool())
+		require.True(t, start.Add(12*time.Hour).Equal(gjson.GetBytes(w.Body.Bytes(), "data.items.0.poster_expires_at").Time()))
+	})
+	t.Run("cached JPEG after handover", func(t *testing.T) {
+		w := run(http.MethodGet, path, nil)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		require.Equal(t, "image/jpeg", w.Header().Get("Content-Type"))
+		require.Equal(t, "private, no-store", w.Header().Get("Cache-Control"))
+		require.Equal(t, jpegBytes.Bytes(), w.Body.Bytes())
+	})
+	for _, tc := range []struct {
+		name   string
+		change func(*service.DurableVideoJob)
+		want   int
+	}{
+		{"wrong source account", func(j *service.DurableVideoJob) { j.AccountID = 1 }, 404},
+		{"wrong source origin", func(j *service.DurableVideoJob) { j.RelayOrigin = "https://other.example" }, 404},
+		{"no accepted native receipt", func(j *service.DurableVideoJob) { j.NativeID = "" }, 404},
+		{"wrong studio binding", func(j *service.DurableVideoJob) { j.StudioRequestID = uuid.NewString() }, 404},
+		{"wrong owner", func(j *service.DurableVideoJob) { j.UserID++ }, 404},
+		{"wrong group", func(j *service.DurableVideoJob) { j.GroupID++ }, 404},
+		{"wrong key", func(j *service.DurableVideoJob) { j.APIKeyID++ }, 404},
+		{"wrong public model", func(j *service.DurableVideoJob) { j.Model = service.GoodPutH3FastModel }, 404},
+		{"expired receipt", func(j *service.DurableVideoJob) { j.CreatedAt = start.Add(-13 * time.Hour) }, 404},
+		{"failed", func(j *service.DurableVideoJob) { j.State = "failed" }, 404},
+		{"outcome unknown", func(j *service.DurableVideoJob) {
+			j.State, j.ReviewReason = "review", service.GoodPutReviewReceiptExpired
+		}, 404},
+		{"completed but usage unverified", func(j *service.DurableVideoJob) {
+			j.State, j.ReviewReason = "review", service.GoodPutReviewUsageUnverified
+		}, 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			jobs.workBuddy.job = original
+			tc.change(&jobs.workBuddy.job)
+			require.Equal(t, tc.want, run(http.MethodGet, path, nil).Code)
+		})
+	}
+	jobs.workBuddy.job = original
+	t.Run("changed or revoked original relay", func(t *testing.T) {
+		prior := h.cfg.Gateway.WorkBuddyVideoBaseURL
+		defer func() { h.cfg.Gateway.WorkBuddyVideoBaseURL = prior }()
+		for _, origin := range []string{"https://other.example", ""} {
+			h.cfg.Gateway.WorkBuddyVideoBaseURL = origin
+			require.Equal(t, http.StatusNotFound, run(http.MethodGet, path, nil).Code)
+		}
+	})
+	*user++
+	require.Equal(t, http.StatusNotFound, run(http.MethodGet, path, nil).Code)
+	slots.assertReleased(t)
+}
 
 func TestWorkBuddyVideoH3StudioKeepsAcceptedRouteAfterPreferenceChanges(t *testing.T) {
 	h, jobs, slots, upstream := newWorkBuddyVideoRouteHandler(t, true)
