@@ -44,13 +44,18 @@ type membershipReader interface {
 
 const tierColumns = `t.level, t.display_name, t.required_recharge, t.reference_concurrency, t.benefit_note`
 
-func readCatalog(ctx context.Context, db membershipReader) (*service.MembershipCatalog, error) {
+func readCatalog(ctx context.Context, db membershipReader) (result *service.MembershipCatalog, err error) {
 	rows, err := db.QueryContext(ctx, `SELECT s.revision, `+tierColumns+`
 		FROM membership_catalog_state s CROSS JOIN membership_tiers t ORDER BY t.level`)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			result = nil
+			err = errors.Join(err, closeErr)
+		}
+	}()
 	var catalog service.MembershipCatalog
 	for rows.Next() {
 		var t service.MembershipTier
