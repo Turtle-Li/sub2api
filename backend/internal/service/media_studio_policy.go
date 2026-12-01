@@ -1,0 +1,276 @@
+package service
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+)
+
+const mediaStudioPolicySetting = "media_studio_model_policy"
+
+const mediaStudioH3OfficialTier = "768p"
+
+type MediaStudioKind string
+
+const (
+	MediaStudioImage MediaStudioKind = "image"
+	MediaStudioVideo MediaStudioKind = "video"
+)
+
+type MediaStudioPriceUnit string
+
+const (
+	MediaStudioPerImage  MediaStudioPriceUnit = "image"
+	MediaStudioPerSecond MediaStudioPriceUnit = "second"
+	MediaStudioPerVideo  MediaStudioPriceUnit = "video"
+)
+
+// Official source prices are display-only and must never enter a wallet debit.
+type MediaStudioOfficialPrice struct {
+	Amount     float64              `json:"amount"`
+	Currency   string               `json:"currency"`
+	Unit       MediaStudioPriceUnit `json:"unit"`
+	SourceName string               `json:"source_name"`
+	SourceURL  string               `json:"source_url"`
+	VerifiedOn string               `json:"verified_on"`
+}
+
+type MediaStudioModelPolicy struct {
+	Disabled       bool                                `json:"disabled"`
+	OfficialPrices map[string]MediaStudioOfficialPrice `json:"official_prices"`
+}
+
+type MediaStudioPolicy struct {
+	Image map[string]MediaStudioModelPolicy `json:"image"`
+	Video map[string]MediaStudioModelPolicy `json:"video"`
+}
+
+type MediaStudioPolicySnapshot struct {
+	Revision string            `json:"revision"`
+	Models   MediaStudioPolicy `json:"models"`
+}
+
+type MediaStudioPolicyChange struct {
+	ExpectedRevision string
+	Kind             MediaStudioKind
+	Model            string
+	Policy           MediaStudioModelPolicy
+}
+
+var (
+	ErrMediaStudioPolicyInvalid = infraerrors.BadRequest("MEDIA_STUDIO_POLICY_INVALID", "Invalid model or official reference price")
+	ErrMediaStudioPolicyChanged = infraerrors.Conflict("MEDIA_STUDIO_POLICY_CHANGED", "Model settings have changed; reload before saving")
+	ErrMediaStudioModelDisabled = infraerrors.Forbidden("MEDIA_STUDIO_MODEL_DISABLED", "This model is paused for new workspace jobs")
+	mediaStudioModelID          = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._/:-]{0,127}$`)
+)
+
+func (p MediaStudioPolicy) Model(kind MediaStudioKind, model string) MediaStudioModelPolicy {
+	model = normalizeChannelPricingModelName(model)
+	switch kind {
+	case MediaStudioImage:
+		return p.Image[model]
+	case MediaStudioVideo:
+		return p.Video[model]
+	default:
+		return MediaStudioModelPolicy{}
+	}
+}
+
+func (p MediaStudioPolicy) applyDefaults() {
+	const aliyunBeijing = "阿里云百炼（华北 2 · 北京）"
+	for _, seed := range []struct {
+		models                    map[string]MediaStudioModelPolicy
+		id, source, documentation string
+		unit                      MediaStudioPriceUnit
+		prices                    map[string]float64
+	}{
+		{p.Video, GoodPutWanVideoModel, aliyunBeijing, "https://help.aliyun.com/zh/model-studio/wan3-0-video",
+			MediaStudioPerSecond, map[string]float64{"480p": 0.30, "720p": 0.60, "1080p": 1.20}},
+		{p.Video, GoodPutH3Model, "MiniMax 开放平台（中国大陆）", "https://platform.minimax.cn/docs/pricing/overview",
+			MediaStudioPerSecond, map[string]float64{mediaStudioH3OfficialTier: 0.50}},
+		{p.Image, "wan2.7-image", aliyunBeijing, "https://help.aliyun.com/zh/model-studio/wan2-7-image",
+			MediaStudioPerImage, map[string]float64{"1K": 0.20, "2K": 0.20}},
+		{p.Image, "wan2.7-image-pro", aliyunBeijing, "https://help.aliyun.com/zh/model-studio/wan2-7-image-pro",
+			MediaStudioPerImage, map[string]float64{"1K": 0.50, "2K": 0.50}},
+	} {
+		if _, overridden := seed.models[seed.id]; overridden {
+			continue
+		}
+		prices := make(map[string]MediaStudioOfficialPrice, len(seed.prices))
+		for tier, amount := range seed.prices {
+			prices[tier] = MediaStudioOfficialPrice{
+				Amount: amount, Currency: PricingCurrencyCNY, Unit: seed.unit,
+				SourceName: seed.source, SourceURL: seed.documentation, VerifiedOn: "2026-11-22",
+			}
+		}
+		seed.models[seed.id] = MediaStudioModelPolicy{OfficialPrices: prices}
+	}
+}
+
+func mediaStudioPriceUnit(kind MediaStudioKind, model, tier string) MediaStudioPriceUnit {
+	switch kind {
+	case MediaStudioImage:
+		if _, ok := batchImageModelPlatform(model); ok && (tier == "1K" || tier == "2K" || tier == "4K") {
+			return MediaStudioPerImage
+		}
+	case MediaStudioVideo:
+		if slices.Contains(mediaStudioVideoOfficialTiers(model), tier) {
+			if model == MuseVideoModel {
+				return MediaStudioPerVideo
+			}
+			return MediaStudioPerSecond
+		}
+	}
+	return ""
+}
+
+func mediaStudioVideoOfficialTiers(model string) []string {
+	switch model {
+	case GoodPutWanVideoModel:
+		return []string{VideoBillingResolution480P, VideoBillingResolution720P, VideoBillingResolution1080P}
+	case GoodPutH3Model:
+		return []string{mediaStudioH3OfficialTier}
+	case KlingVideoModel:
+		return []string{VideoBillingResolution720P}
+	case MuseVideoModel:
+		return []string{"default"}
+	default:
+		return nil
+	}
+}
+
+func (c MediaStudioPolicyChange) valid() bool {
+	if !mediaStudioModelID.MatchString(c.Model) || c.Model != normalizeChannelPricingModelName(c.Model) || c.Policy.OfficialPrices == nil {
+		return false
+	}
+	if c.Kind == MediaStudioImage {
+		if _, ok := batchImageModelPlatform(c.Model); !ok {
+			return false
+		}
+	} else if c.Kind != MediaStudioVideo || !isVideoStudioCatalogueModel(c.Model) {
+		return false
+	}
+	for tier, price := range c.Policy.OfficialPrices {
+		unit := mediaStudioPriceUnit(c.Kind, c.Model, tier)
+		if unit == "" || !price.valid(unit) {
+			return false
+		}
+	}
+	return true
+}
+
+func (p MediaStudioOfficialPrice) valid(unit MediaStudioPriceUnit) bool {
+	if !finitePositiveVideoCost(p.Amount) || p.Unit != unit || (p.Currency != PricingCurrencyCNY && p.Currency != PricingCurrencyUSD) ||
+		strings.TrimSpace(p.SourceName) == "" || len(p.SourceName) > 160 || len(p.SourceURL) > 512 {
+		return false
+	}
+	parsed, err := url.Parse(p.SourceURL)
+	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || parsed.RawQuery != "" {
+		return false
+	}
+	_, err = time.Parse(time.DateOnly, p.VerifiedOn)
+	return err == nil
+}
+
+func (s *SettingService) readMediaStudioPolicy(ctx context.Context) (MediaStudioPolicySnapshot, string, error) {
+	var snapshot MediaStudioPolicySnapshot
+	raw, err := s.settingRepo.GetValue(ctx, mediaStudioPolicySetting)
+	if err != nil && !errors.Is(err, ErrSettingNotFound) {
+		return snapshot, "", fmt.Errorf("read media studio model policy: %w", err)
+	}
+	if raw != "" {
+		if err := json.Unmarshal([]byte(raw), &snapshot.Models); err != nil {
+			return snapshot, "", fmt.Errorf("decode media studio model policy: %w", err)
+		}
+	}
+	if snapshot.Models.Image == nil {
+		snapshot.Models.Image = make(map[string]MediaStudioModelPolicy)
+	}
+	if snapshot.Models.Video == nil {
+		snapshot.Models.Video = make(map[string]MediaStudioModelPolicy)
+	}
+	snapshot.Revision = mediaStudioPolicyRevision(raw)
+	return snapshot, raw, nil
+}
+
+func (s *SettingService) MediaStudioPolicy(ctx context.Context) (MediaStudioPolicySnapshot, error) {
+	snapshot, _, err := s.readMediaStudioPolicy(ctx)
+	if err == nil {
+		snapshot.Models.applyDefaults()
+	}
+	return snapshot, err
+}
+
+func (s *SettingService) UpdateMediaStudioPolicy(ctx context.Context, change MediaStudioPolicyChange) (MediaStudioPolicySnapshot, error) {
+	if !change.valid() {
+		return MediaStudioPolicySnapshot{}, ErrMediaStudioPolicyInvalid
+	}
+	snapshot, before, err := s.readMediaStudioPolicy(ctx)
+	if err != nil {
+		return MediaStudioPolicySnapshot{}, err
+	}
+	if snapshot.Revision != change.ExpectedRevision {
+		return MediaStudioPolicySnapshot{}, ErrMediaStudioPolicyChanged
+	}
+	models := snapshot.Models.Video
+	if change.Kind == MediaStudioImage {
+		models = snapshot.Models.Image
+	}
+	if _, exists := models[change.Model]; !exists && len(models) >= 128 {
+		return MediaStudioPolicySnapshot{}, ErrMediaStudioPolicyInvalid
+	}
+	models[change.Model] = change.Policy
+	encoded, err := json.Marshal(snapshot.Models)
+	if err != nil {
+		return MediaStudioPolicySnapshot{}, fmt.Errorf("encode media studio model policy: %w", err)
+	}
+	repo, ok := s.settingRepo.(interface {
+		CompareAndSet(context.Context, string, string, string) (bool, error)
+	})
+	if !ok {
+		return MediaStudioPolicySnapshot{}, errors.New("media studio policy updates unavailable")
+	}
+	saved, err := repo.CompareAndSet(ctx, mediaStudioPolicySetting, before, string(encoded))
+	if err != nil {
+		return MediaStudioPolicySnapshot{}, fmt.Errorf("save media studio model policy: %w", err)
+	}
+	if !saved {
+		return MediaStudioPolicySnapshot{}, ErrMediaStudioPolicyChanged
+	}
+	s.mediaCatalogueMu.Lock()
+	s.mediaCatalogueUntil = time.Time{}
+	s.mediaCatalogueMu.Unlock()
+	snapshot.Revision = mediaStudioPolicyRevision(string(encoded))
+	snapshot.Models.applyDefaults()
+	return snapshot, nil
+}
+
+// MediaCatalogueDisplay caches configured labels/prices/visibility only; never user grants or generation quotes.
+func (s *SettingService) MediaCatalogueDisplay(ctx context.Context) (MediaStudioPolicySnapshot, error) {
+	s.mediaCatalogueMu.Lock()
+	defer s.mediaCatalogueMu.Unlock()
+	if time.Now().Before(s.mediaCatalogueUntil) {
+		return s.mediaCatalogueDisplay, nil
+	}
+	value, err := s.MediaStudioPolicy(ctx)
+	if err == nil {
+		s.mediaCatalogueDisplay = value
+		s.mediaCatalogueUntil = time.Now().Add(time.Minute) // another serving instance may have edited the shared setting
+	}
+	return value, err
+}
+
+func mediaStudioPolicyRevision(raw string) string {
+	digest := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(digest[:])
+}

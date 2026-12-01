@@ -54,6 +54,7 @@ func RegisterGatewayRoutes(
 	clientRequestID := middleware.ClientRequestID()
 	opsErrorLogger := handler.OpsErrorLoggerMiddleware(opsService)
 	endpointNorm := handler.InboundEndpointMiddleware()
+	registerStudioAgentRoutes(r, h, apiKeyService, cfg, groupBodyLimit, bodyMemoryBudget, clientRequestID, opsErrorLogger, endpointNorm, handler.MediaStudioPolicyRoutes(settingService))
 	compositeTarget := compositeTargetPlatformMiddleware(compositeResolver)
 	compositeGeminiTarget := compositeGeminiTargetPlatformMiddleware(compositeResolver)
 
@@ -156,6 +157,10 @@ func RegisterGatewayRoutes(
 	}
 	videoGenerationHandler := func(c *gin.Context) {
 		if key, ok := middleware.GetAPIKeyFromContext(c); ok && key != nil && key.Group != nil && key.Group.Platform == service.PlatformOpenAI {
+			if service.IsKlingVideoGroup(key.Group) {
+				h.OpenAIGateway.KlingVideoGeneration(c)
+				return
+			}
 			if service.IsHiAPIVideoGroup(key.Group) {
 				h.OpenAIGateway.HiAPIVideoGeneration(c)
 				return
@@ -183,6 +188,10 @@ func RegisterGatewayRoutes(
 		})
 	}
 	videoStatusHandler := func(c *gin.Context) {
+		if getGroupPlatform(c) == service.PlatformOpenAI && service.IsWorkBuddyVideoTaskID(c.Param("request_id")) {
+			h.OpenAIGateway.WorkBuddyVideoStatus(c)
+			return
+		}
 		if getGroupPlatform(c) == service.PlatformOpenAI && service.IsHiAPIVideoTaskID(c.Param("request_id")) {
 			h.OpenAIGateway.HiAPIVideoStatus(c)
 			return
@@ -211,6 +220,10 @@ func RegisterGatewayRoutes(
 		})
 	}
 	videoContentHandler := func(c *gin.Context) {
+		if getGroupPlatform(c) == service.PlatformOpenAI && service.IsWorkBuddyVideoTaskID(c.Param("request_id")) {
+			h.OpenAIGateway.WorkBuddyVideoContent(c)
+			return
+		}
 		if getGroupPlatform(c) == service.PlatformOpenAI && service.IsHiAPIVideoTaskID(c.Param("request_id")) {
 			h.OpenAIGateway.HiAPIVideoContent(c)
 			return
@@ -679,6 +692,9 @@ func gatewayMediaBodyLimits(c *gin.Context) {
 				museModel = service.MuseImageModel
 			case "/videos", "/videos/generations":
 				museModel = service.MuseVideoModel
+				if service.IsKlingVideoGroup(key.Group) {
+					c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, service.WorkBuddyVideoRequestMaxBytes)
+				}
 				if service.IsHiAPIVideoGroup(key.Group) {
 					c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, service.HiAPIVideoRequestMaxBytes)
 					c.Request = pkghttputil.WithLowerLargeRequestBodyWireLimit(c.Request, service.HiAPIVideoRequestMaxBytes)

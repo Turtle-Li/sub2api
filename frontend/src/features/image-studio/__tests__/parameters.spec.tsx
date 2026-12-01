@@ -29,10 +29,9 @@ function element<T extends Element>(host: HTMLElement, selector: string): T {
 async function change(host: HTMLElement, name: string, value: string) {
  if (name === '图片模型') {
   await act(async () => { element<HTMLButtonElement>(host, 'button[aria-label="图片模型"]').click() })
-  const option = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="option"]')).find(button => button.querySelector('strong')?.textContent === value)
+  const option = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="option"]')).find(button => button.querySelector('strong')?.textContent === value)
   if (!option) throw new Error(`Missing model ${value}`)
   await act(async () => { option.click() })
-  await act(async () => { element<HTMLButtonElement>(host, '.studio-picker-confirm').click() })
   return
  }
  await act(async () => { const select = element<HTMLSelectElement>(host, `select[aria-label="${name}"]`); select.value = value; select.dispatchEvent(new Event('change', { bubbles: true })) })

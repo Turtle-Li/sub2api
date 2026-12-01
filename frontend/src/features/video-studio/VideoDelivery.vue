@@ -1,5 +1,5 @@
 <template>
-  <dialog v-if="job" ref="dialog" class="vs-player vs-delivery-dialog" :class="{ 'vs-player-mobile': mobile, 'vs-details-open': action === 'details' }"
+  <dialog v-if="job" ref="dialog" class="vs-player vs-delivery-dialog" :class="{ 'vs-player-mobile': mobile, 'vs-details-open': action === 'details', 'is-inspector-collapsed': !inspectorOpen }"
     :data-layout="layoutMode" :style="deliveryStyle"
     aria-labelledby="vs-player-title" @close="closed" @keydown.esc.capture="escapeInline" @keydown="onDialogKeydown">
     <header class="vs-player-head">
@@ -8,6 +8,14 @@
         <span class="vs-status" :data-state="job.status"><i aria-hidden="true"></i>{{ states[job.status] }}</span>
       </div>
       <div class="vs-inspector-nav">
+        <button
+          type="button"
+          class="vs-inspector-toggle"
+          :aria-expanded="inspectorOpen"
+          @click="inspectorOpen = !inspectorOpen"
+        >
+          {{ inspectorOpen ? '收起参数' : '查看参数' }}
+        </button>
         <template v-if="navigableJobs.length > 1">
           <button type="button" class="vs-icon" aria-label="上一条作品" title="上一条作品 (←)" :disabled="!hasPrev" @click="step(-1)">
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5 5.5 8 10 12.5" /></svg>
@@ -84,8 +92,8 @@
       </div>
     </div>
 
-      <!-- Right / Bottom: Production Inspector -->
-      <div class="vs-delivery-inspector">
+      <!-- Right / Bottom: Compact Collapsible Inspector -->
+      <div v-show="inspectorOpen" class="vs-delivery-inspector">
         <div class="vs-inspector-scroll">
         <div v-if="canvasContext" class="vs-canvas-shot-card" role="note" aria-label="画布分镜上下文">
           <div class="vs-section-head">
@@ -139,6 +147,18 @@
             <div v-if="showSeed">
               <dt>Seed</dt>
               <dd>{{ seedDescription }}</dd>
+            </div>
+            <div v-if="job.parameters?.audio !== undefined">
+              <dt>原生配音</dt>
+              <dd>{{ job.parameters.audio ? '开启' : '关闭' }}</dd>
+            </div>
+            <div v-if="job.parameters?.watermark !== undefined">
+              <dt>画面水印</dt>
+              <dd>{{ job.parameters.watermark ? '开启' : '关闭' }}</dd>
+            </div>
+            <div v-if="job.parameters?.prompt_extend !== undefined">
+              <dt>提示词扩展</dt>
+              <dd>{{ job.parameters.prompt_extend ? '开启' : '关闭' }}</dd>
             </div>
             <div v-if="job.parameters?.native_size">
               <dt>原生画布意图</dt>
@@ -347,6 +367,11 @@ const decodeError = ref(false)
 const error = ref('')
 const copiedId = ref(false)
 const moreOpen = ref(false)
+const inspectorOpen = ref(true)
+watch(action, next => {
+  if (next === 'play') inspectorOpen.value = false
+  else if (next === 'details') inspectorOpen.value = true
+})
 const autoplayBlocked = ref(false)
 const posterDimensions = shallowRef<MediaDimensions | null>(null)
 const mediaDimensions = shallowRef<MediaDimensions | null>(null)

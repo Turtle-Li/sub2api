@@ -1,5 +1,6 @@
 <template>
   <AppLayout>
+    <StudioAgentGuide v-if="auth.isAuthenticated && auth.user && !sessionChanged" kind="video" />
     <VideoWorkspace v-if="auth.isAuthenticated && auth.user && !sessionChanged" :key="auth.user.id" :user-id="auth.user.id" />
     <p v-else class="text-sm text-gray-600 dark:text-gray-300" role="status">{{ sessionChanged ? '登录账号已变化，请刷新后继续。' : '请登录后查看你的视频工作台。' }}</p>
   </AppLayout>
@@ -9,6 +10,7 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getStoredUserID } from '@/api/tokenRefresh'
 import AppLayout from '@/components/layout/AppLayout.vue'
+import StudioAgentGuide from '@/features/studio-ui/StudioAgentGuide.vue'
 import { clearCanvasDraftHandoff } from '@/features/creative-canvas/handoff'
 import { clearImage } from '@/features/video-studio/source'
 import VideoWorkspace from '@/features/video-studio/VideoWorkspace.vue'

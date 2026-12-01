@@ -33,9 +33,8 @@ it('prefers an exact available 2.6 variant without overriding a deliberate selec
   expect(trigger.title).toContain('gpt-image-2.6-sunburst')
 
   await act(async () => trigger.click())
-  const previous = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="option"]')).find(b => b.textContent?.includes('gpt-image-2.5-sunburst'))!
+  const previous = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="option"]')).find(b => b.textContent?.includes('gpt-image-2.5-sunburst'))!
   await act(async () => previous.click())
-  await act(async () => host.querySelector<HTMLButtonElement>('.studio-picker-confirm')?.click())
   const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000)
   try {
     await act(async () => window.dispatchEvent(new Event('focus')))

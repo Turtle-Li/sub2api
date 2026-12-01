@@ -26,7 +26,7 @@ it('opens a priced wallet catalogue for a logged-in user with no keys', async ()
   await act(async () => root.render(<Studio userId={1} />))
   expect(vi.mocked(studioAPI).mock.calls.map(([route]) => route)).toEqual([studioWalletRoute])
   expect(host.textContent).toContain('wan2.7-image-pro')
-  expect(host.textContent).toContain('0.6 额度 / 张')
+  expect(host.textContent).toContain('0.6点/张')
   expect(host.querySelector('a[href="/keys"]')).toBeNull()
 })
 it('renders cached choices before key/model requests resolve and removes them on owner change', async () => {

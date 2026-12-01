@@ -591,7 +591,7 @@ const routes: RouteRecordRaw[] = [
     meta: {
       requiresAuth: true,
       requiresAdmin: true,
-      title: 'Image Management',
+      title: 'Image and Video Management',
       titleKey: 'admin.imageModels.title',
       descriptionKey: 'admin.imageModels.description'
     }

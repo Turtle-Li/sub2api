@@ -39,7 +39,7 @@ const (
 
 // DefaultCSPPolicy is the default Content-Security-Policy with nonce support
 // __CSP_NONCE__ will be replaced with actual nonce at request time by the SecurityHeaders middleware
-const DefaultCSPPolicy = "default-src 'self'; worker-src 'self' blob:; script-src 'self' __CSP_NONCE__ https://challenges.cloudflare.com https://*.alicdn.com https://static.cloudflareinsights.com https://turing.captcha.qcloud.com https://turing.captcha.gtimg.com https://ca.turing.captcha.qcloud.com https://global.turing.captcha.gtimg.com https://www.tycaptcha.com https://cloudcache.tencentcs.com https://*.stripe.com https://static.airwallex.com https://checkout.airwallex.com https://static-demo.airwallex.com https://checkout-demo.airwallex.com; style-src 'self' 'unsafe-inline' https://*.captcha.gtimg.com https://fonts.googleapis.com https://*.alicdn.com https://static.airwallex.com https://checkout.airwallex.com https://static-demo.airwallex.com https://checkout-demo.airwallex.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self' https://turing.captcha.qcloud.com https://www.tycaptcha.com https://rce.tencentrio.com https:; frame-src 'self' https://challenges.cloudflare.com https://turing.captcha.qcloud.com https://ca.turing.captcha.qcloud.com https://www.tycaptcha.com https://*.stripe.com https://checkout.airwallex.com https://checkout-demo.airwallex.com https://openapi.alipay.com https://openapi-sandbox.dl.alipaydev.com https://excashier.alipay.com https://unitradeprod.alipay.com https://*.alipay.com https://*.alipaydev.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+const DefaultCSPPolicy = "default-src 'self'; worker-src 'self' blob:; script-src 'self' __CSP_NONCE__ https://challenges.cloudflare.com https://*.alicdn.com https://static.cloudflareinsights.com https://turing.captcha.qcloud.com https://turing.captcha.gtimg.com https://ca.turing.captcha.qcloud.com https://global.turing.captcha.gtimg.com https://www.tycaptcha.com https://cloudcache.tencentcs.com https://*.stripe.com https://static.airwallex.com https://checkout.airwallex.com https://static-demo.airwallex.com https://checkout-demo.airwallex.com; style-src 'self' 'unsafe-inline' https://*.captcha.gtimg.com https://fonts.googleapis.com https://*.alicdn.com https://static.airwallex.com https://checkout.airwallex.com https://static-demo.airwallex.com https://checkout-demo.airwallex.com; img-src 'self' data: blob: https:; media-src 'self' blob:; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self' https://turing.captcha.qcloud.com https://www.tycaptcha.com https://rce.tencentrio.com https:; frame-src 'self' https://challenges.cloudflare.com https://turing.captcha.qcloud.com https://ca.turing.captcha.qcloud.com https://www.tycaptcha.com https://*.stripe.com https://checkout.airwallex.com https://checkout-demo.airwallex.com https://openapi.alipay.com https://openapi-sandbox.dl.alipaydev.com https://excashier.alipay.com https://unitradeprod.alipay.com https://*.alipay.com https://*.alipaydev.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 
 // UMQ（用户消息队列）模式常量
 const (
@@ -1253,12 +1253,18 @@ const (
 
 // GatewayConfig API网关相关配置
 type GatewayConfig struct {
-	VideoStudioH3GroupID             int64 `mapstructure:"video_studio_h3_group_id"`
-	VideoStudioShareConfiguredGroups bool  `mapstructure:"video_studio_share_configured_groups"`
-	VideoStudioMuseGroupID           int64 `mapstructure:"video_studio_muse_group_id"`
-	VideoStudioEnabled               bool  `mapstructure:"video_studio_enabled"`
-	CreativeCanvasEnabled            bool  `mapstructure:"creative_canvas_enabled"`
-	GoodPutVideoPublicGroupID        int64 `mapstructure:"goodput_video_public_group_id"`
+	VideoStudioH3GroupID             int64  `mapstructure:"video_studio_h3_group_id"`
+	VideoStudioKlingGroupID          int64  `mapstructure:"video_studio_kling_group_id"`
+	VideoStudioShareConfiguredGroups bool   `mapstructure:"video_studio_share_configured_groups"`
+	VideoStudioMuseGroupID           int64  `mapstructure:"video_studio_muse_group_id"`
+	VideoStudioEnabled               bool   `mapstructure:"video_studio_enabled"`
+	CreativeCanvasEnabled            bool   `mapstructure:"creative_canvas_enabled"`
+	GoodPutVideoPublicGroupID        int64  `mapstructure:"goodput_video_public_group_id"`
+	GoodPutVideoWanGroupID           int64  `mapstructure:"goodput_video_wan_group_id"`
+	GoodPutVideoWanEnabled           bool   `mapstructure:"goodput_video_wan_enabled"`
+	WorkBuddyVideoBaseURL            string `mapstructure:"workbuddy_video_base_url"`
+	WorkBuddyVideoPreferH3           bool   `mapstructure:"workbuddy_video_prefer_h3"`
+	WorkBuddyVideoKlingEnabled       bool   `mapstructure:"workbuddy_video_kling_enabled"`
 
 	// MinOutputTokens is the minimum max_output_tokens used when
 	// converting Chat Completions or Anthropic requests to Responses.
@@ -2406,8 +2412,14 @@ func setDefaults() {
 	viper.SetDefault("gateway.creative_canvas_enabled", false)
 	viper.SetDefault("gateway.video_studio_muse_group_id", 0)
 	viper.SetDefault("gateway.video_studio_h3_group_id", 0)
+	viper.SetDefault("gateway.video_studio_kling_group_id", 0)
+	viper.SetDefault("gateway.workbuddy_video_base_url", "")
+	viper.SetDefault("gateway.workbuddy_video_prefer_h3", true)
+	viper.SetDefault("gateway.workbuddy_video_kling_enabled", true)
 	viper.SetDefault("gateway.video_studio_share_configured_groups", false)
 	viper.SetDefault("gateway.goodput_video_public_group_id", 0)
+	viper.SetDefault("gateway.goodput_video_wan_group_id", 0)
+	viper.SetDefault("gateway.goodput_video_wan_enabled", false)
 	viper.SetDefault("gateway.min_output_tokens", 128)
 	viper.SetDefault("simple_mode.auto_create_default_groups", true)
 	viper.SetDefault("simple_mode_key_rate_limit_enabled", false)
@@ -3207,7 +3219,7 @@ func setEnvReachableDefaults() {
 }
 
 func (c *Config) Validate() error {
-	if c.Gateway.VideoStudioMuseGroupID < 0 || c.Gateway.VideoStudioH3GroupID < 0 {
+	if c.Gateway.VideoStudioMuseGroupID < 0 || c.Gateway.VideoStudioH3GroupID < 0 || c.Gateway.VideoStudioKlingGroupID < 0 {
 		return fmt.Errorf("video studio group IDs must be non-negative")
 	}
 	if c.Gateway.VideoStudioH3GroupID > 0 && c.Gateway.VideoStudioH3GroupID != c.Gateway.GoodPutVideoPublicGroupID {
@@ -3215,6 +3227,17 @@ func (c *Config) Validate() error {
 	}
 	if c.Gateway.VideoStudioMuseGroupID > 0 && c.Gateway.VideoStudioMuseGroupID == c.Gateway.VideoStudioH3GroupID {
 		return fmt.Errorf("video studio providers must use different dedicated groups")
+	}
+	if id := c.Gateway.VideoStudioKlingGroupID; id > 0 && (id == c.Gateway.VideoStudioMuseGroupID || id == c.Gateway.GoodPutVideoPublicGroupID) {
+		return fmt.Errorf("video studio providers must use different dedicated groups")
+	}
+	if id := c.Gateway.GoodPutVideoWanGroupID; id < 0 || (c.Gateway.GoodPutVideoWanEnabled && id == 0) {
+		return fmt.Errorf("goodput_video_wan_group_id must identify a dedicated group when Wan is enabled")
+	} else if id > 0 && (id == c.Gateway.GoodPutVideoPublicGroupID || id == c.Gateway.VideoStudioMuseGroupID || id == c.Gateway.VideoStudioKlingGroupID) {
+		return fmt.Errorf("Wan 3.0 must use a separate video group")
+	}
+	if raw := strings.TrimSpace(c.Gateway.WorkBuddyVideoBaseURL); raw != "" && WorkBuddyVideoOrigin(raw) == "" {
+		return fmt.Errorf("workbuddy_video_base_url must be a relay origin, optionally ending in /v1")
 	}
 
 	if c.ShopDaypass.MaxConcurrency != 0 && c.ShopDaypass.MaxConcurrency != 2 && c.ShopDaypass.MaxConcurrency != 3 {

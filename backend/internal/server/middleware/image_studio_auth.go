@@ -44,6 +44,10 @@ func OwnedSessionKeyAuth(keys studioAPIKeyReader, subscriptions *service.Subscri
 			AbortWithError(c, http.StatusNotFound, "API_KEY_NOT_FOUND", "API key not found")
 			return
 		}
+		if service.IsStudioAgentLedgerKey(key.Key) && c.Request.Method != http.MethodGet {
+			AbortWithError(c, http.StatusForbidden, "STUDIO_AGENT_ONLY", "Media agent billing identities cannot create panel requests")
+			return
+		}
 		admitLoadedAPIKey(c, key, keys, subscriptions, cfg)
 	}
 }

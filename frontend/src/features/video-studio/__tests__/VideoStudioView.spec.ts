@@ -26,6 +26,8 @@ const museRich: VideoModel = {
   muse_options: { resolution_max_bytes: 64, extra_max_bytes: 4096, timeout_max: 600, native_size_max_bytes: 64 },
 }
 const fast: VideoModel = { ...h3, id: 'minimax/h3-fast', label: 'H3 Fast', supports_seed: true, max_seconds: 15, quote_id: 'c'.repeat(64) }
+const kling: VideoModel = { ...h3, id: 'kling-video-v3', label: '可灵 3.0', provider: 'kling', min_seconds: 5, sizes: ['1280x720', '720x1280'],
+  max_references: 0, reference_kinds: ['image'], quotes: { 5: 1.6 }, quote_id: 'd'.repeat(64) }
 const id = '126b7cb9-a15a-4fd1-b580-daedb64b9ab2'
 const job = (other: Partial<VideoJob> = {}): VideoJob => ({ id, model: h3.id, status: 'queued', seconds: 5, size: '1344x768', created_at: '2026-11-20T18:22:01Z', ...other })
 const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADElEQVR42mP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'
@@ -55,8 +57,6 @@ async function chooseModel(label: string) {
     .find(node => node.querySelector('strong')?.textContent?.trim() === label)
   if (!option) throw new Error(`缺少模型选项：${label}`)
   option.click()
-  await nextTick()
-  button('使用此模型', '.vs-model-dialog').click()
   await flushPromises()
 }
 async function upload(label: string, file: File) {
@@ -90,17 +90,134 @@ beforeEach(() => {
 afterEach(() => { current?.unmount(); current = undefined; document.body.replaceChildren(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers() })
 
 describe('创作栏：能力、素材和原图归属', () => {
-  it('打开只读目录和元数据；示例填入草稿；真实币种与时长报价联动（Muse 自动时长无滑块）', async () => {
+  it('H3 与可灵分别报价，不展示内部渠道；可灵可提交完整首尾帧', async () => {
+    video.models.mockResolvedValue({ enabled: true, items: [{ ...h3, provider: 'h3' }, kling] })
     mountPage(); await flushPromises()
-    expect(current!.text()).toContain('还没有视频作品'); expect(current!.text()).toContain('最高冻结1.25 USD')
+    expect(get('.vs-price').text()).toContain('最高冻结')
+    expect(get('.vs-price strong').text()).toBe('1.25 点')
+    await chooseModel('可灵 3.0')
+    expect(get('.vs-price').text()).toContain('预计消耗')
+    expect(get('.vs-price strong').text()).toBe('1.6 点')
+    expect(current!.find('.mp-discount-pill').exists()).toBe(false)
+    expect(current!.text()).not.toMatch(/GoodPut|WorkBuddy/)
+    expect(current!.find('[aria-label="素材用途"]').exists()).toBe(false)
+    expect(current!.find('[aria-label="随机种子"]').exists()).toBe(false)
+    const start = get('input[aria-label="上传首帧"]')
+    const end = get('input[aria-label="上传尾帧"]')
+    expect((end.element as HTMLInputElement).disabled).toBe(true)
+    expect((start.element as HTMLInputElement).disabled).toBe(false)
+    await upload('上传首帧', pngFile('首帧.png'))
+    await upload('上传尾帧', pngFile('尾帧.png'))
+    await get('textarea').setValue('平静的湖面逐渐泛起涟漪')
+    expect(generate().disabled).toBe(false)
+    await submit()
+    await vi.waitFor(() => expect(video.create).toHaveBeenCalledTimes(1))
+    expect(video.create.mock.calls[0][0]).toMatchObject({ model: 'kling-video-v3', seconds: 5, quote_id: kling.quote_id,
+      first_frame: expect.stringMatching(/^data:image\/png;base64,/), last_frame: expect.stringMatching(/^data:image\/png;base64,/) })
+  })
+  it('打开只读目录和元数据；示例填入草稿；点数随时长变化（Muse 自动时长无滑块）', async () => {
+    mountPage(); await flushPromises()
+    expect(current!.text()).toContain('还没有视频作品'); expect(get('.vs-price strong').text()).toBe('1.25 点')
     expect(video.create).not.toHaveBeenCalled(); expect(video.get).not.toHaveBeenCalled(); expect(video.content).not.toHaveBeenCalled()
     await click('使用示例描述'); expect((get('textarea').element as HTMLTextAreaElement).value).toContain('蒸汽')
-    await get('[aria-label="请求时长"]').setValue('7'); expect(current!.text()).toContain('1.75 USD')
-    await chooseModel('Muse'); expect(current!.text()).toContain('预计消耗1.5 CNY')
+    await get('[aria-label="请求时长"]').setValue('7'); expect(get('.vs-price strong').text()).toBe('1.75 点')
+    await chooseModel('Muse'); expect(get('.vs-price strong').text()).toBe('1.5 点')
     expect(current!.find('[aria-label="请求时长"]').exists()).toBe(false)
-    expect(current!.text()).toContain('时长自动'); expect(current!.text()).toContain('按默认档报价')
+    expect(current!.text()).toContain('按默认档报价')
+    await get('.mp-trigger .mp-trigger-info-btn').trigger('click'); await nextTick()
+    expect(document.body.querySelector('.mp-detail-popover')?.textContent).toContain('时长自动')
+    await get('.mp-trigger .mp-trigger-info-btn').trigger('click'); await nextTick()
+    expect(document.body.querySelector('.mp-detail-popover')).toBeNull()
     expect(current!.text()).not.toContain('渠道自动')
     expect(current!.find('[aria-label="上传首帧"]').exists()).toBe(false); expect(current!.find('[aria-label="上传参考图 1"]').exists()).toBe(true)
+    expect(video.create).not.toHaveBeenCalled()
+  })
+  it('Wan 按所选尺寸和秒数实时计价，缺档时不借默认价，且原价折扣仅在模型下拉中展示', async () => {
+    const reference = { amount: .3, currency: 'CNY', unit: 'second', source_name: '测试参考', source_url: 'https://example.test/pricing', verified_on: '2026-11-22' } as const
+    const wan: VideoModel = {
+      ...h3, id: 'wan/wan3.0-video', label: '万相 3.0', provider: 'wan', min_seconds: 2, max_seconds: 30,
+      sizes: ['832x480', '1280x720'], max_references: 0, quotes: { 5: 3, 6: 3.6 },
+      size_quotes: { '832x480': { 5: 1.2, 6: 1.44 }, '1280x720': { 5: 3 } },
+      official_prices: { '832x480': reference, '1280x720': { ...reference, amount: .6 } },
+    }
+    video.models.mockResolvedValue({ enabled: true, items: [wan] })
+    mountPage(); await flushPromises(); await describeShot()
+    expect(get('.vs-price strong').text()).toBe('1.2 点')
+    expect(get('.mp-trigger-price-main strong').text()).toBe('0.24')
+    expect(current!.find('.vs-price .mp-discount-pill').exists()).toBe(false)
+    expect(current!.find('.mp-trigger .mp-discount-pill').exists()).toBe(false)
+    // Open dropdown to verify per-second original strike price + discount pill
+    await get('.vs-model-trigger').trigger('click'); await nextTick()
+    expect(document.body.querySelector('.mp-dropdown .mp-card-strike')?.textContent).toBe('¥0.30/秒')
+    expect(document.body.querySelector('.mp-dropdown .mp-discount-pill')?.textContent).toBe('8 折')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); await nextTick()
+
+    expect(generate().disabled).toBe(false)
+    await get('[aria-label="请求时长"]').setValue('6')
+    expect(get('.vs-price strong').text()).toBe('1.44 点')
+    // Top model price stays at fixed per-second unit rate despite duration change
+    expect(get('.mp-trigger-price-main strong').text()).toBe('0.24')
+    const tierSelect = get('select[aria-label="清晰度"]')
+    await tierSelect.setValue('720p')
+    expect(get('.vs-price strong').text()).toBe('报价不可用')
+    expect(generate().disabled).toBe(true)
+    await get('[aria-label="请求时长"]').setValue('5')
+    expect(get('.vs-price strong').text()).toBe('3 点')
+    expect(video.create).not.toHaveBeenCalled()
+  })
+  it('Wan 3.0 布尔开关默认省略、显式 false 保留提交，且切到非 Wan 模型自动清空不发送', async () => {
+    const wan: VideoModel = {
+      ...h3, id: 'wan/wan3.0-video', label: '万相 3.0', provider: 'wan', min_seconds: 2, max_seconds: 30,
+      sizes: ['1280x720'], max_references: 0, supports_seed: true,
+      supports_audio: true, supports_watermark: true, supports_prompt_extend: true,
+      quotes: { 5: 2 }, size_quotes: { '1280x720': { 5: 2 } },
+    }
+    video.models.mockResolvedValue({ enabled: true, items: [wan, h3] })
+    mountPage(); await flushPromises(); await describeShot()
+
+    // Default state omits all three booleans
+    await submit(); await vi.waitFor(() => expect(video.create).toHaveBeenCalledTimes(1))
+    const defaultBody: VideoSubmission = video.create.mock.calls[0][0]
+    expect('audio' in defaultBody).toBe(false)
+    expect('watermark' in defaultBody).toBe(false)
+    expect('prompt_extend' in defaultBody).toBe(false)
+
+    // Explicit false and true values are preserved
+    await click('另起新草稿'); await describeShot()
+    await click('关闭', '[aria-label="原生配音"]')
+    await click('开启', '[aria-label="画面水印"]')
+    await click('关闭', '[aria-label="提示词扩展"]')
+    await submit(); await vi.waitFor(() => expect(video.create).toHaveBeenCalledTimes(2))
+    const explicitBody: VideoSubmission = video.create.mock.calls[1][0]
+    expect(explicitBody.audio).toBe(false)
+    expect(explicitBody.watermark).toBe(true)
+    expect(explicitBody.prompt_extend).toBe(false)
+
+    // Switching to H3 clears and omits unsupported switches
+    await click('另起新草稿'); await describeShot()
+    await chooseModel('H3')
+    expect(current!.find('[aria-label="原生配音"]').exists()).toBe(false)
+    await submit(); await vi.waitFor(() => expect(video.create).toHaveBeenCalledTimes(3))
+    const h3Body: VideoSubmission = video.create.mock.calls[2][0]
+    expect('audio' in h3Body).toBe(false)
+    expect('watermark' in h3Body).toBe(false)
+    expect('prompt_extend' in h3Body).toBe(false)
+  })
+  it('H3 保留冻结报价且下拉面板显示原价与折扣，外侧保持极简现价', async () => {
+    const price = { amount: .5, currency: 'CNY', unit: 'second', source_name: '测试参考', source_url: 'https://example.test/pricing', verified_on: '2026-11-22', comparison_material_modes: ['text', 'first_frame', 'first_last_frame'] } as const
+    video.models.mockResolvedValue({ enabled: true, items: [{ ...h3, official_prices: { '1344x768': price } }] })
+    mountPage(); await flushPromises()
+    expect(get('.vs-price strong').text()).toBe('1.25 点')
+    expect(get('.mp-trigger-price-main strong').text()).toBe('0.25')
+    expect(current!.find('.vs-price .mp-discount-pill').exists()).toBe(false)
+    await get('.vs-model-trigger').trigger('click'); await nextTick()
+    expect(document.body.querySelector('.mp-dropdown .mp-card-strike')?.textContent).toBe('¥0.50/秒')
+    expect(document.body.querySelector('.mp-dropdown .mp-discount-pill')?.textContent).toBe('5 折')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); await nextTick()
+    await click('参考图', '.vs-segment')
+    expect(get('.vs-price strong').text()).toBe('1.25 点')
+    await click('首尾帧', '.vs-segment')
+    expect(get('.vs-price strong').text()).toBe('1.25 点')
     expect(video.create).not.toHaveBeenCalled()
   })
   it('只在付费确认之后按原授权读取原图；两张帧切到 Muse 必须同意，取消不切模型，提交省略 seconds 且可调整顺序', async () => {
@@ -149,7 +266,7 @@ describe('创作栏：能力、素材和原图归属', () => {
   it.each([
     ['非图像', new File(['x'], '说明.txt', { type: 'text/plain' }), 'PNG、JPEG 或 WebP'],
     ['伪装 PNG', new File(['not png'], '错误.png', { type: 'image/png' }), '原图数据无效'],
-    ['超过编码预算', new File([new Uint8Array(6 * 1024 * 1024)], '大图.jpg', { type: 'image/jpeg' }), 'H3 整份请求'],
+    ['超过编码预算', new File([new Uint8Array(6 * 1024 * 1024)], '大图.jpg', { type: 'image/jpeg' }), '整份请求的 8 MiB'],
     ['超过单张上限', new File([new Uint8Array(8 * 1024 * 1024 + 1)], '大图.png', { type: 'image/png' }), '单张图片超过'],
   ] as const)('在浏览器阻止%s；不得降级为纯文字生成', async (_, file, message) => {
     mountPage(); await flushPromises(); await describeShot(); await upload('上传首帧', file)
@@ -198,7 +315,7 @@ describe('创作栏：能力、素材和原图归属', () => {
     expect(firstBody.native_size).toBe('1280x720'); expect(firstBody.size).toBeUndefined(); expect('seconds' in firstBody).toBe(false)
 
     await click('另起新草稿'); await describeShot()
-    await click('自动', '.vs-choice-grid')
+    await get('select[aria-label="画幅比例"]').setValue('')
     await submit(); await vi.waitFor(() => expect(video.create).toHaveBeenCalledTimes(2))
     const secondBody: VideoSubmission = video.create.mock.calls[1][0]
     expect(secondBody.size).toBeUndefined(); expect(secondBody.native_size).toBeUndefined(); expect('seconds' in secondBody).toBe(false)
@@ -220,29 +337,17 @@ describe('创作栏：能力、素材和原图归属', () => {
     await input.setValue(''); await submit(); await vi.waitFor(() => expect(video.create).toHaveBeenCalledTimes(3))
     expect('timeout' in video.create.mock.calls[2][0]).toBe(false)
   })
-  it('模型选择器聚焦取消按 Enter 不切换模型且回焦；手机端不显示键盘提示', async () => {
+  it('模型下拉按 Escape 收起不切换模型且回焦；点击遮罩同样收起', async () => {
     video.models.mockResolvedValue({ enabled: true, items: [museRich, fast] })
     mountPage(); await flushPromises()
     const trigger = get('[aria-label="选择视频模型"]').element as HTMLButtonElement
     trigger.focus(); trigger.click(); await nextTick()
-    expect(current!.find('.vs-picker-kbd').exists()).toBe(true)
-    const fastOption = [...document.querySelectorAll<HTMLButtonElement>('.vs-model-dialog [role="option"]')]
-      .find(node => node.querySelector('strong')?.textContent?.trim() === 'H3 Fast')!
-    fastOption.click(); await nextTick()
-    const cancelBtn = button('取消', '.vs-model-dialog')
-    cancelBtn.focus()
-    const enterEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
-    cancelBtn.dispatchEvent(enterEvent)
-    expect(enterEvent.defaultPrevented).toBe(false)
-    cancelBtn.click(); await flushPromises()
+    expect(document.body.querySelector('.vs-model-dialog')).not.toBeNull()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(document.body.querySelector('.vs-model-dialog')).toBeNull()
     expect(get('.vs-model-trigger').text()).toContain('Muse')
     expect(document.activeElement).toBe(trigger)
-
-    current!.unmount(); desktop = false
-    mountPage(); await flushPromises()
-    await click('展开 ↑')
-    await get('[aria-label="选择视频模型"]').trigger('click'); await nextTick()
-    expect(current!.find('.vs-picker-kbd').exists()).toBe(false)
   })
   it('从 H3 切回 Muse 不带入时长；历史 Muse 参数复用也不带入 seconds', async () => {
     video.models.mockResolvedValue({ enabled: true, items: [h3, museRich] })
@@ -280,6 +385,115 @@ describe('创作栏：能力、素材和原图归属', () => {
     sources.pendingImage.mockReturnValue(source); sources.readImage.mockRejectedValue({ status: 410 }); mountPage(); await flushPromises(); await submit()
     expect(sources.readImage).toHaveBeenCalledTimes(1); expect(current!.text()).toContain('无法读取带入的原图'); expect(video.create).not.toHaveBeenCalled()
   })
+  it('标准 minimax/h3 选择 4 秒 + 1344x768 + 纯文本时阻塞并禁止二次提交，不自动改时长或换模型', async () => {
+    mountPage(); await flushPromises(); await describeShot()
+    const slider = get('[aria-label="请求时长"]')
+    await slider.setValue('4')
+    expect((slider.element as HTMLInputElement).value).toBe('4')
+    expect(get('.vs-model-trigger').text()).toContain('H3')
+    expect(current!.find('.vs-combo-notice').exists()).toBe(true)
+    expect(get('.vs-combo-notice').text()).toContain('4 秒 + 1344 × 768 + 纯文本')
+    expect(generate().disabled).toBe(true)
+
+    await Promise.all([form().trigger('submit'), form().trigger('submit')])
+    await flushPromises()
+    expect(video.create).not.toHaveBeenCalled()
+
+    await upload('上传首帧', new File(['not png'], '错误.png', { type: 'image/png' }))
+    expect(current!.text()).toContain('原图数据无效')
+    expect(current!.find('.vs-combo-notice').exists()).toBe(true)
+    expect(generate().disabled).toBe(true)
+    await submit()
+    expect(video.create).not.toHaveBeenCalled()
+  })
+  it('标准 minimax/h3 4 秒 + 1344x768 上传可用首帧或参考图后立即恢复；移除后重新阻塞', async () => {
+    mountPage(); await flushPromises(); await describeShot()
+    await get('[aria-label="请求时长"]').setValue('4')
+    expect(generate().disabled).toBe(true)
+
+    await upload('上传首帧', pngFile('有效首帧.png'))
+    expect(current!.find('.vs-combo-notice').exists()).toBe(false)
+    expect(generate().disabled).toBe(false)
+    expect((get('[aria-label="请求时长"]').element as HTMLInputElement).value).toBe('4')
+    await submit(); await vi.waitFor(() => expect(video.create).toHaveBeenCalledTimes(1))
+    expect(video.create.mock.calls[0][0]).toMatchObject({ model: h3.id, seconds: 4, size: '1344x768', first_frame: expect.stringMatching(/^data:image\/png;base64,/) })
+
+    await click('另起新草稿'); await describeShot()
+    expect(current!.find('.vs-combo-notice').exists()).toBe(true)
+    expect(generate().disabled).toBe(true)
+    await click('参考图', '.vs-segment')
+    expect(current!.find('.vs-combo-notice').exists()).toBe(true)
+    await upload('上传参考图 1', pngFile('参考图.png'))
+    expect(current!.find('.vs-combo-notice').exists()).toBe(false)
+    expect(generate().disabled).toBe(false)
+
+    await get('[aria-label="移除参考图 1"]').trigger('click'); await nextTick()
+    expect(current!.find('.vs-combo-notice').exists()).toBe(true)
+    expect(generate().disabled).toBe(true)
+  })
+  it('标准 minimax/h3 4 秒 + 1344x768 携带生图原图时不误伤；换尺寸、换 5 秒或切 H3 Fast / Muse 均恢复可用', async () => {
+    sources.pendingImage.mockReturnValue(source); sources.readImage.mockResolvedValue(png)
+    mountPage(); await flushPromises(); await describeShot()
+    await get('[aria-label="请求时长"]').setValue('4')
+    expect(current!.find('.vs-combo-notice').exists()).toBe(false)
+    expect(generate().disabled).toBe(false)
+
+    await get('[aria-label="移除首帧"]').trigger('click'); await nextTick()
+    expect(current!.find('.vs-combo-notice').exists()).toBe(true)
+    expect(generate().disabled).toBe(true)
+
+    await get('select[aria-label="画幅比例"]').setValue('768x1344')
+    expect(current!.find('.vs-combo-notice').exists()).toBe(false)
+    expect((get('[aria-label="请求时长"]').element as HTMLInputElement).value).toBe('4')
+    expect(generate().disabled).toBe(false)
+    await submit(); await vi.waitFor(() => expect(video.create).toHaveBeenCalledTimes(1))
+    expect(video.create.mock.calls[0][0]).toMatchObject({ model: h3.id, seconds: 4, size: '768x1344' })
+
+    await click('另起新草稿'); await describeShot()
+    await get('select[aria-label="画幅比例"]').setValue('1344x768')
+    expect(current!.find('.vs-combo-notice').exists()).toBe(true)
+    await get('select[aria-label="画幅比例"]').setValue('')
+    expect(current!.find('.vs-combo-notice').exists()).toBe(false)
+    expect(generate().disabled).toBe(false)
+
+    await get('select[aria-label="画幅比例"]').setValue('1344x768')
+    expect(current!.find('.vs-combo-notice').exists()).toBe(true)
+    await get('[aria-label="请求时长"]').setValue('5')
+    expect(current!.find('.vs-combo-notice').exists()).toBe(false)
+    expect(generate().disabled).toBe(false)
+    await submit(); await vi.waitFor(() => expect(video.create).toHaveBeenCalledTimes(2))
+    expect(video.create.mock.calls[1][0]).toMatchObject({ model: h3.id, seconds: 5, size: '1344x768' })
+
+    await click('另起新草稿'); await describeShot()
+    await get('[aria-label="请求时长"]').setValue('4')
+    expect(current!.find('.vs-combo-notice').exists()).toBe(true)
+    await chooseModel('H3 Fast')
+    expect(current!.find('.vs-combo-notice').exists()).toBe(false)
+    expect(generate().disabled).toBe(false)
+
+    await chooseModel('Muse')
+    expect(current!.find('.vs-combo-notice').exists()).toBe(false)
+    expect(generate().disabled).toBe(false)
+  })
+  it('复填历史 4 秒 1344x768 任务与 390px 移动端抽屉均显示约束提示、禁止误发并可恢复', async () => {
+    mountPage(); await flushPromises()
+    current!.findComponent(VideoComposer).vm.reuse(job({ model: h3.id, seconds: 4, size: '1344x768' }))
+    await flushPromises(); await describeShot()
+    expect((get('[aria-label="请求时长"]').element as HTMLInputElement).value).toBe('4')
+    expect(current!.find('.vs-combo-notice').exists()).toBe(true)
+    expect(generate().disabled).toBe(true)
+    await submit(); expect(video.create).not.toHaveBeenCalled()
+
+    current!.unmount(); desktop = false
+    mountPage(); await flushPromises()
+    await click('展开 ↑'); await describeShot()
+    await get('[aria-label="请求时长"]').setValue('4')
+    expect(get('#vs-composer .vs-combo-notice').text()).toContain('4 秒 + 1344 × 768 + 纯文本')
+    expect(generate().disabled).toBe(true)
+    await get('[aria-label="请求时长"]').setValue('5')
+    expect(current!.find('#vs-composer .vs-combo-notice').exists()).toBe(false)
+    expect(generate().disabled).toBe(false)
+  })
 })
 
 describe('收费意图与恢复', () => {
@@ -296,7 +510,7 @@ describe('收费意图与恢复', () => {
   it('服务器二次拒绝旧报价：更新展示，不跟发 POST', async () => {
     mountPage(); await flushPromises(); await describeShot()
     video.create.mockRejectedValueOnce({ status: 409, message: '视频报价或通道已变化，请刷新并重新确认' }); video.models.mockResolvedValueOnce({ enabled: true, items: [h3] }).mockResolvedValue({ enabled: true, items: [{ ...h3, quotes: { '5': 9 }, currency: 'CNY' }] })
-    await submit(); expect(current!.text()).toContain('重新确认'); expect(current!.text()).toContain('9 CNY'); expect(video.create).toHaveBeenCalledTimes(1)
+    await submit(); expect(current!.text()).toContain('重新确认'); expect(current!.text()).toContain('9 点'); expect(video.create).toHaveBeenCalledTimes(1)
     const old = video.create.mock.calls[0][0].request_id; await submit(); expect(video.create.mock.calls[1][0].request_id).not.toBe(old)
   })
   it.each([400, 401, 402, 403, 413, 415, 422, 429])('明确拒绝 %i 不标记为待核对，也不自动重发', async status => {

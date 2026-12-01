@@ -262,6 +262,7 @@ type CreateGroupRequest struct {
 
 // UpdateGroupRequest represents update group request
 type UpdateGroupRequest struct {
+	ExpectedUpdatedAt         *time.Time                     `json:"expected_updated_at"`
 	Name                      string                         `json:"name"`
 	Description               *string                        `json:"description"`
 	I18n                      *service.GroupI18n             `json:"i18n"` // 缺省不修改，传入则整体替换
@@ -829,6 +830,7 @@ func (h *GroupHandler) Update(c *gin.Context) {
 	}
 
 	group, err := h.adminService.UpdateGroup(c.Request.Context(), groupID, &service.UpdateGroupInput{
+		ExpectedUpdatedAt:               req.ExpectedUpdatedAt,
 		Name:                            req.Name,
 		Description:                     req.Description,
 		I18n:                            req.I18n,

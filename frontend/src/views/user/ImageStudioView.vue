@@ -1,5 +1,6 @@
 <template>
   <AppLayout>
+    <StudioAgentGuide v-if="auth.isAuthenticated && auth.user" kind="image" />
     <div ref="host" />
     <AddToCanvasDialog
       v-if="canvasEnabled && canvasDialogOpen"
@@ -15,6 +16,7 @@ import { useRouter } from 'vue-router'
 import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import AppLayout from '@/components/layout/AppLayout.vue'
+import StudioAgentGuide from '@/features/studio-ui/StudioAgentGuide.vue'
 import { useAuthStore } from '@/stores/auth'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { Studio } from '@/features/image-studio/Studio'

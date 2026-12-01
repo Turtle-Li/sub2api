@@ -40,9 +40,21 @@ func (s *OpenAIGatewayService) HasGoodPutVideoPrice(ctx context.Context, key *AP
 }
 
 func (s *OpenAIGatewayService) hasGoodPutVideoPrice(ctx context.Context, key *APIKey, model string) bool {
-	if key == nil || !IsGoodPutVideoGroup(key.Group) {
+	if key == nil || !IsGoodPutVideoGroup(key.Group) || !slices.Contains(key.Group.ModelAllowlist.Models, model) {
 		return false
 	}
+	if model == GoodPutWanVideoModel {
+		for _, tier := range goodPutWanVideoTiers {
+			if !goodPutWanHasConfiguredPrice(key.Group, tier.resolution) {
+				return false
+			}
+		}
+		return true
+	}
+	return s.hasExplicitVideoPrice(ctx, key, model)
+}
+
+func (s *OpenAIGatewayService) hasExplicitVideoPrice(ctx context.Context, key *APIKey, model string) bool {
 	if resolved := s.resolveOpenAIChannelPricing(ctx, model, key); resolved != nil {
 		if resolved.Mode != BillingModeVideo {
 			return false
@@ -61,6 +73,9 @@ func (s *OpenAIGatewayService) hasGoodPutVideoPrice(ctx context.Context, key *AP
 		}
 	}
 	price := key.Group.GetVideoPriceForModel(model, VideoBillingResolution720P)
+	if model == KlingVideoModel {
+		price = LookupVideoModelPrice(key.Group.VideoModelPrices, model, VideoBillingResolution720P)
+	}
 	return price != nil && *price > 0 && !math.IsInf(*price, 0)
 }
 
@@ -74,11 +89,12 @@ type GoodPutVideoError struct {
 func (e *GoodPutVideoError) Error() string { return e.Message }
 
 type GoodPutVideoTask struct {
-	nativeID string
-	state    string
-	seconds  int
-	progress int
-	created  int64
+	nativeID   string
+	state      string
+	seconds    int
+	resolution string
+	progress   int
+	created    int64
 }
 
 func (t GoodPutVideoTask) ID() string {
@@ -91,12 +107,26 @@ func (t GoodPutVideoTask) Completed() bool  { return t.state == "completed" }
 
 // BillableSeconds returns zero when the receipt does not substantiate a
 // charge within the originally quoted duration for this model.
-func (t GoodPutVideoTask) BillableSeconds(model string, quotedSeconds int) int {
-	if !t.Completed() || !IsGoodPutVideoModel(model) || t.seconds < 4 || t.seconds > 15 ||
-		t.seconds > quotedSeconds || (model == GoodPutH3FastModel && (t.seconds < 5 || t.seconds > 14)) {
+func (t GoodPutVideoTask) BillableSeconds(model string, quotedSeconds int, quotedResolution string) int {
+	if !t.Completed() || t.seconds > quotedSeconds {
 		return 0
 	}
-	return t.seconds
+	switch model {
+	case GoodPutWanVideoModel:
+		if t.seconds >= goodPutWanMinSeconds && t.seconds <= goodPutWanMaxSeconds &&
+			t.resolution != "" && t.resolution == quotedResolution {
+			return t.seconds
+		}
+	case GoodPutH3Model:
+		if t.seconds >= 4 && t.seconds <= 15 {
+			return t.seconds
+		}
+	case GoodPutH3FastModel:
+		if t.seconds >= 5 && t.seconds <= 14 {
+			return t.seconds
+		}
+	}
+	return 0
 }
 
 func (t GoodPutVideoTask) Public(model string, billedSeconds int) gin.H {
@@ -162,10 +192,19 @@ func decodeGoodPutVideoTask(reader io.Reader, expectedNativeID string) (GoodPutV
 	case "completed":
 		task := GoodPutVideoTask{nativeID: receipt.ID, state: receipt.Status, progress: 100, created: receipt.CreatedAt}
 		var usage struct {
-			Seconds int `json:"duration_seconds"`
+			Seconds int             `json:"duration_seconds"`
+			SR      json.RawMessage `json:"SR"`
+			Count   json.RawMessage `json:"video_count"`
 		}
 		if json.Unmarshal(receipt.Usage, &usage) == nil {
 			task.seconds = usage.Seconds
+			var sr string
+			if err := json.Unmarshal(usage.SR, &sr); err != nil {
+				sr = string(usage.SR) // GoodPut documents numeric SR; accept its tier label as well.
+			}
+			if len(usage.Count) == 0 || string(usage.Count) == "1" {
+				task.resolution, _ = LookupVideoBillingResolution(sr)
+			}
 		}
 		return task, nil
 	}

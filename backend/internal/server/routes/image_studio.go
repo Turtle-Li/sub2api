@@ -10,12 +10,13 @@ import (
 
 func registerImageStudioRoutes(authenticated *gin.RouterGroup, h *handler.Handlers, keys *service.APIKeyService, subscriptions *service.SubscriptionService, cfg *config.Config, settings *service.SettingService) {
 	studio := authenticated.Group("/image-studio")
+	policy := handler.MediaStudioPolicyRoutes(settings)
 	if settings != nil {
 		studio.GET("/keys", h.BatchImage.ImageStudioWalletDirectory(settings), h.APIKey.ListImageStudioKeys)
 		wallet := studio.Group("/wallet", middleware.RequestBodyLimit(cfg.Gateway.MaxBodySize))
 		admit := h.BatchImage.ImageStudioWalletSession(settings, true)
-		wallet.POST("/batches", admit, h.BatchImage.Submit)
-		wallet.GET("/batches/models", admit, h.BatchImage.Models)
+		wallet.POST("/batches", admit, policy, h.BatchImage.Submit)
+		wallet.GET("/batches/models", admit, policy, h.BatchImage.Models)
 		registerImageStudioBatchHistory(wallet.Group("", h.BatchImage.ImageStudioWalletSession(settings, false)), h.BatchImage)
 	} else {
 		studio.GET("/keys", h.APIKey.ListImageStudioKeys)
@@ -23,8 +24,8 @@ func registerImageStudioRoutes(authenticated *gin.RouterGroup, h *handler.Handle
 	legacy := studio.Group("", middleware.RequestBodyLimit(cfg.Gateway.MaxBodySize),
 		middleware.ImageStudioKeyAuth(keys, subscriptions, cfg), middleware.GroupModelAllowlist(),
 		middleware.RequireGroupAssignment(settings, middleware.OpenAIErrorWriter))
-	legacy.POST("/batches", h.BatchImage.Submit)
-	legacy.GET("/batches/models", h.BatchImage.Models)
+	legacy.POST("/batches", policy, h.BatchImage.Submit)
+	legacy.GET("/batches/models", policy, h.BatchImage.Models)
 	registerImageStudioBatchHistory(legacy, h.BatchImage)
 }
 

@@ -1,5 +1,23 @@
 <template>
-  <div class="video-studio vs-workspace wb-root">
+  <div class="video-studio vs-workspace wb-root" :class="{ 'is-rail-collapsed': !mobile && railCollapsed }">
+    <div v-if="!mobile" class="wb-rail-pocket-anchor">
+      <button
+        type="button"
+        class="wb-rail-pocket"
+        :class="{ 'is-visible': railCollapsed }"
+        aria-label="展开创作栏"
+        :aria-expanded="!railCollapsed"
+        :aria-hidden="!railCollapsed"
+        :tabindex="railCollapsed ? 0 : -1"
+        title="展开创作栏"
+        @click="setRailCollapsed(false)"
+      >
+        <svg class="wb-rail-pocket-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m9 6 6 6-6 6" />
+        </svg>
+        <span class="wb-rail-pocket-label">展开创作</span>
+      </button>
+    </div>
     <nav v-if="canReturnCanvas" class="vs-canvas-return-bar" aria-label="画布上下文导航">
       <div class="vs-canvas-return-copy">
         <span class="vs-canvas-return-dot" :data-state="canvasDraft.status" aria-hidden="true"></span>
@@ -26,11 +44,11 @@
         </button>
       </div>
     </nav>
-    <VideoComposer ref="composer" :source="source" :user-id="userId" :mobile="mobile" :held-id="heldId"
+    <VideoComposer ref="composer" :source="source" :user-id="userId" :mobile="mobile" :collapsed="!mobile && railCollapsed" :transition-state="railTransition" :held-id="heldId"
       :failed="heldStatus === 'failed'" :unconfirmed="!!heldId && outstanding.includes(heldId)" :example="example" :reserve="reserve"
       :canvas-draft="canvasDraft" :can-return-canvas="canReturnCanvas"
       @accepted="accept" @rejected="release" @new-draft="newDraft" @next-canvas-take="nextCanvasTake" @lookup="lookup"
-      @clear-canvas-draft="clearCanvasDraft" @retry-canvas-draft="syncCanvasDraft" @return-canvas="returnToCanvas" @canvas-conflict="handleCanvasConflict" @models-loaded="syncModelLabels" />
+      @clear-canvas-draft="clearCanvasDraft" @retry-canvas-draft="syncCanvasDraft" @return-canvas="returnToCanvas" @canvas-conflict="handleCanvasConflict" @models-loaded="syncModelLabels" @collapse="setRailCollapsed(true)" />
     <VideoGallery ref="gallery" :example="example" :mobile="mobile" :outstanding="outstanding" :canvas-enabled="canvasEnabled" :model-labels="modelLabels"
       @resolved="settle" @example="useExample" @reuse="reuseJob" @canvas="openAddToCanvas" />
     <div v-if="mobile" class="vs-mobile-create">
@@ -48,7 +66,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useMediaQuery } from '@vueuse/core'
 import AddToCanvasDialog from '@/features/creative-canvas/AddToCanvasDialog.vue'
@@ -69,6 +87,33 @@ const route = useRoute()
 const router = useRouter()
 const desktop = useMediaQuery('(min-width: 821px)')
 const mobile = computed(() => !desktop.value)
+const railStorageKey = 'sub2:video-studio:rail-collapsed'
+const railCollapsed = ref(false)
+const railTransition = ref<'idle' | 'collapsing' | 'expanding'>('idle')
+let railAnimTimer: ReturnType<typeof setTimeout> | undefined
+try {
+  railCollapsed.value = localStorage.getItem(railStorageKey) === '1'
+} catch { /* Private browsing or restricted storage. */ }
+function setRailCollapsed(next: boolean) {
+  if (next === railCollapsed.value) return
+  if (!mobile.value) {
+    gallery.value?.captureFlipRects()
+    if (railAnimTimer !== undefined) clearTimeout(railAnimTimer)
+    railTransition.value = next ? 'collapsing' : 'expanding'
+    railAnimTimer = setTimeout(() => {
+      railAnimTimer = undefined
+      railTransition.value = 'idle'
+    }, next ? 260 : 360)
+  }
+  railCollapsed.value = next
+  try {
+    if (next) localStorage.setItem(railStorageKey, '1')
+    else localStorage.removeItem(railStorageKey)
+  } catch { /* ignore storage errors */ }
+  if (!mobile.value) {
+    void nextTick(() => gallery.value?.playFlipLayout())
+  }
+}
 const canvasEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.creativeCanvas))
 const composer = ref<InstanceType<typeof VideoComposer> | null>(null)
 const gallery = ref<InstanceType<typeof VideoGallery> | null>(null)
@@ -249,6 +294,7 @@ async function syncCanvasDraft() {
     if (result.state.status === 'ready') {
       lastValidCanvas.value = { canvasId: result.state.canvasId, nodeId: result.state.nodeId }
       if (mobile.value && !heldId.value) composer.value?.open(launcher.value)
+      else if (railCollapsed.value) setRailCollapsed(false)
     } else if (!heldId.value) {
       lastValidCanvas.value = null
     }
@@ -358,8 +404,14 @@ function lookup(id: string) {
   composer.value?.close()
   gallery.value?.lookup(id)
 }
-function useExample(opener: HTMLElement) { composer.value?.useExample(opener) }
-function reuseJob(job: VideoJob, opener?: HTMLElement) { composer.value?.reuse(job, opener) }
+function useExample(opener: HTMLElement) {
+  if (!mobile.value && railCollapsed.value) setRailCollapsed(false)
+  composer.value?.useExample(opener)
+}
+function reuseJob(job: VideoJob, opener?: HTMLElement) {
+  if (!mobile.value && railCollapsed.value) setRailCollapsed(false)
+  composer.value?.reuse(job, opener)
+}
 
 watch(
   [() => canvasRoute.value.present, () => canvasRoute.value.canvasId, () => canvasRoute.value.nodeId, canvasEnabled],
@@ -369,8 +421,12 @@ watch(
   },
   { immediate: true },
 )
-onMounted(() => { if (mobile.value && source.value && !heldId.value) composer.value?.open(launcher.value) })
+onMounted(() => {
+  if (mobile.value && source.value && !heldId.value) composer.value?.open(launcher.value)
+  else if (!mobile.value && source.value && railCollapsed.value) setRailCollapsed(false)
+})
 onBeforeUnmount(() => {
+  if (railAnimTimer !== undefined) clearTimeout(railAnimTimer)
   verifyController?.abort()
   verifyController = undefined
   closeCanvasDialog()

@@ -385,14 +385,19 @@ func (r *opsRepository) UpdateAlertEventStatus(ctx context.Context, eventID int6
 		return fmt.Errorf("invalid status")
 	}
 
-	q := `
-UPDATE ops_alert_events
-SET status = $2,
-    resolved_at = $3
-WHERE id = $1`
-
-	_, err := r.db.ExecContext(ctx, q, eventID, strings.TrimSpace(status), opsNullTime(resolvedAt))
-	return err
+	var videoReview bool
+	err := r.db.QueryRowContext(ctx, `WITH updated AS (
+UPDATE ops_alert_events SET status=$2,resolved_at=$3 WHERE id=$1 AND workbuddy_video_job_id IS NULL
+)
+SELECT EXISTS(SELECT 1 FROM ops_alert_events WHERE id=$1 AND workbuddy_video_job_id IS NOT NULL)`,
+		eventID, strings.TrimSpace(status), opsNullTime(resolvedAt)).Scan(&videoReview)
+	if err != nil {
+		return err
+	}
+	if videoReview {
+		return service.ErrWorkBuddyVideoReviewState
+	}
+	return nil
 }
 
 func (r *opsRepository) UpdateAlertEventEmailSent(ctx context.Context, eventID int64, emailSent bool) error {

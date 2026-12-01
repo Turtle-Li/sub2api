@@ -45,12 +45,27 @@ func (h *OpenAIGatewayHandler) studioAccess(c *gin.Context) (service.VideoStudio
 }
 func (h *OpenAIGatewayHandler) studioModels(c *gin.Context, store service.VideoStudioStore, user int64) ([]service.VideoStudioModel, error) {
 	ctx := c.Request.Context()
+	policy, err := loadMediaStudioPolicy(c)
+	if err != nil {
+		return nil, err
+	}
+	if c.GetString(middleware.StudioAgentKindKey) == "video" {
+		key, ok := middleware.GetAPIKeyFromContext(c)
+		if !ok || key == nil || key.UserID != user || key.ID <= 0 || key.GroupID == nil {
+			return nil, service.ErrStudioAgentInvalid
+		}
+		models, err := h.gatewayService.VideoStudioModels(ctx, []*service.APIKey{key})
+		if err != nil {
+			return nil, err
+		}
+		return policy.VideoCatalogue(models), nil
+	}
 	ids, err := store.VideoStudioGroupIDs(ctx, user)
 	if err != nil {
 		return nil, err
 	}
 	if h.cfg != nil && h.cfg.Gateway.VideoStudioShareConfiguredGroups {
-		for _, id := range []int64{h.cfg.Gateway.VideoStudioMuseGroupID, h.cfg.Gateway.VideoStudioH3GroupID} {
+		for _, id := range []int64{h.cfg.Gateway.VideoStudioMuseGroupID, h.cfg.Gateway.VideoStudioH3GroupID, h.cfg.Gateway.VideoStudioKlingGroupID} {
 			if id > 0 && !slices.Contains(ids, id) {
 				ids = append(ids, id)
 			}
@@ -60,7 +75,11 @@ func (h *OpenAIGatewayHandler) studioModels(c *gin.Context, store service.VideoS
 	if err != nil {
 		return nil, err
 	}
-	return h.gatewayService.VideoStudioModels(c.Request.Context(), keys)
+	models, err := h.gatewayService.VideoStudioModels(ctx, keys)
+	if err != nil {
+		return nil, err
+	}
+	return policy.VideoCatalogue(models), nil
 }
 func (h *OpenAIGatewayHandler) VideoStudioModels(c *gin.Context) {
 	store, user := h.studioAccess(c)
@@ -90,7 +109,19 @@ func (h *OpenAIGatewayHandler) VideoStudioList(c *gin.Context) {
 		return
 	}
 	const page = 24
-	items, err := store.ListVideoStudioJobs(c.Request.Context(), user, cursor, page+1)
+	var items []service.VideoStudioJob
+	var err error
+	if c.GetString(middleware.StudioAgentKindKey) == "video" {
+		key, ok := middleware.GetAPIKeyFromContext(c)
+		bound, supported := store.(service.VideoStudioBoundLister)
+		if !ok || key == nil || key.UserID != user || key.ID <= 0 || key.GroupID == nil || !supported {
+			studioStop(c, 503, "无法核对当前 Key 的视频历史")
+			return
+		}
+		items, err = bound.ListBoundVideoStudioJobs(c.Request.Context(), user, key.ID, *key.GroupID, cursor, page+1)
+	} else {
+		items, err = store.ListVideoStudioJobs(c.Request.Context(), user, cursor, page+1)
+	}
 	if err != nil {
 		studioStop(c, 503, "暂时无法读取视频历史")
 		return
@@ -139,8 +170,12 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 		return
 	}
 	fingerprint := q.fingerprint()
-	existing, err := store.FindVideoStudioJob(ctx, user, q.ID)
+	existing, err := findStudioJob(c, store, ctx, user, q.ID)
 	if err == nil {
+		if !studioAgentOwnsJob(c, existing) {
+			studioStop(c, 404, "视频任务不存在")
+			return
+		}
 		if existing.Fingerprint != fingerprint {
 			studioStop(c, 409, "同一任务标识不能用于不同的请求")
 			return
@@ -167,7 +202,7 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 			continue
 		}
 		if q.Quote != m.QuoteID {
-			studioStop(c, 409, "视频报价或通道已变化，请刷新并重新确认")
+			studioStop(c, 409, "视频报价或授权已变化，请刷新并重新确认")
 			return
 		}
 		body, err := q.providerBody(ctx, m)
@@ -179,8 +214,13 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 			studioStop(c, 400, err.Error())
 			return
 		}
+		price, priced := m.QuoteFor(q.Size, q.Seconds)
+		if !priced {
+			studioStop(c, 400, "此模型不支持所选时长或画幅")
+			return
+		}
 		j := service.VideoStudioJob{ID: q.ID, UserID: user, KeyID: m.KeyID, GroupID: m.GroupID, Model: q.Model, Seconds: q.Seconds, Size: q.Size, Fingerprint: fingerprint, Parameters: q.parameters()}
-		c.Set(studioPreparedKey, studioDispatch{job: j, body: body, price: m.Quotes[q.Seconds], currency: m.Currency})
+		c.Set(studioPreparedKey, studioDispatch{job: j, body: body, price: price, currency: m.Currency})
 		return
 	}
 	studioStop(c, 403, "当前没有此视频模型的可用授权")
@@ -195,13 +235,17 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioRead(c *gin.Context) {
 		studioStop(c, 404, "视频任务不存在")
 		return
 	}
-	job, err := store.FindVideoStudioJob(c.Request.Context(), user, id)
+	job, err := findStudioJob(c, store, c.Request.Context(), user, id)
 	if errors.Is(err, service.ErrVideoStudioNotFound) {
 		studioStop(c, 404, "视频任务不存在")
 		return
 	}
 	if err != nil {
 		studioStop(c, 503, "暂时无法读取视频任务")
+		return
+	}
+	if !studioAgentOwnsJob(c, job) {
+		studioStop(c, 404, "视频任务不存在")
 		return
 	}
 	c.Set(studioPreparedKey, studioDispatch{job: job})
@@ -264,9 +308,35 @@ func matchesStudioGrant(key *service.APIKey, job service.VideoStudioJob) bool {
 		return false
 	}
 	if job.Model == service.MuseVideoModel {
-		return (key.ID == service.VideoStudioWalletSlot || g.IsExclusive) && g.IsMuseMediaOnly()
+		return (key.ID == service.VideoStudioWalletSlot || g.IsExclusive || (service.IsStudioAgentLedgerKey(key.Key) && key.User != nil && key.User.CanBindGroup(g.ID, g.IsExclusive))) && g.IsMuseMediaOnly()
+	}
+	if job.Model == service.KlingVideoModel {
+		return service.IsKlingVideoGroup(g) && g.IsExclusive
+	}
+	if job.Model == service.GoodPutWanVideoModel {
+		return service.IsGoodPutWanVideoGroup(g) && g.IsExclusive
 	}
 	return service.IsGoodPutVideoModel(job.Model) && service.IsGoodPutVideoGroup(g)
+}
+
+func studioAgentOwnsJob(c *gin.Context, j service.VideoStudioJob) bool {
+	if c.GetString(middleware.StudioAgentKindKey) != "video" {
+		return true
+	}
+	key, ok := middleware.GetAPIKeyFromContext(c)
+	return ok && key != nil && key.ID > 0 && key.ID == j.KeyID && key.UserID == j.UserID && key.GroupID != nil && *key.GroupID == j.GroupID
+}
+
+func findStudioJob(c *gin.Context, store service.VideoStudioStore, ctx context.Context, user int64, id string) (service.VideoStudioJob, error) {
+	if c.GetString(middleware.StudioAgentKindKey) != "video" {
+		return store.FindVideoStudioJob(ctx, user, id)
+	}
+	k, ok := middleware.GetAPIKeyFromContext(c)
+	r, supported := store.(service.VideoStudioBoundLister)
+	if !ok || !supported || k == nil || k.UserID != user || k.ID <= 0 || k.GroupID == nil {
+		return service.VideoStudioJob{}, service.ErrVideoStudioNotFound
+	}
+	return r.FindBoundVideoStudioJob(ctx, user, k.ID, *k.GroupID, id)
 }
 
 func (h *OpenAIGatewayHandler) VideoStudioSubmit(c *gin.Context) {
@@ -286,8 +356,8 @@ func (h *OpenAIGatewayHandler) VideoStudioSubmit(c *gin.Context) {
 		return
 	}
 	if !claimed {
-		current, err := store.FindVideoStudioJob(ctx, p.job.UserID, p.job.ID)
-		if err != nil || current.Fingerprint != p.job.Fingerprint {
+		current, err := findStudioJob(c, store, ctx, p.job.UserID, p.job.ID)
+		if err != nil || !studioAgentOwnsJob(c, current) || current.Fingerprint != p.job.Fingerprint {
 			studioStop(c, 409, "提交标识冲突，请核对任务")
 			return
 		}
@@ -301,6 +371,8 @@ func (h *OpenAIGatewayHandler) VideoStudioSubmit(c *gin.Context) {
 	ep := service.MuseVideoCreate
 	if service.IsGoodPutVideoModel(p.job.Model) {
 		ep = service.GoodPutVideoCreate
+	} else if p.job.Model == service.KlingVideoModel {
+		ep = service.KlingVideoCreate
 	}
 	r := studioJSON(c, func() { h.handleGrokMedia(c, ep, "") })
 	receipt, state, review := studioCreateOutcome(p.job.Model, r)
@@ -310,7 +382,7 @@ func (h *OpenAIGatewayHandler) VideoStudioSubmit(c *gin.Context) {
 		studioStop(c, 503, "生成结果待核对，请查询原任务，不要重新提交")
 		return
 	}
-	j, err := store.FindVideoStudioJob(save, p.job.UserID, p.job.ID)
+	j, err := findStudioJob(c, store, save, p.job.UserID, p.job.ID)
 	if err != nil {
 		studioStop(c, 503, "请查询原任务，不要重新提交")
 		return
@@ -328,7 +400,7 @@ func studioFailureMessage(status int, code string) string {
 	switch {
 	case code == "studio_quote_changed":
 		return "报价已变化，请刷新模型后重新确认"
-	case code == "goodput_video_price_unavailable" || code == "muse_video_price_unavailable":
+	case code == "goodput_video_price_unavailable" || code == "muse_video_price_unavailable" || code == "video_price_unavailable":
 		return "通道暂时无法确认视频价格，未向渠道生成视频"
 	case status == 429:
 		return "当前通道已达到限额或已有进行中的任务，请查看原任务"
@@ -353,7 +425,9 @@ func (h *OpenAIGatewayHandler) VideoStudioGet(c *gin.Context) {
 	posterCtx, source := service.WatchStudioPosterSource(c.Request.Context())
 	c.Request = c.Request.WithContext(posterCtx)
 	ep := service.MuseVideoStatus
-	if service.IsGoodPutVideoModel(j.Model) {
+	if service.IsWorkBuddyVideoTaskID(j.Receipt) {
+		ep = service.WorkBuddyVideoStatus
+	} else if service.IsGoodPutVideoModel(j.Model) {
 		ep = service.GoodPutVideoStatus
 	}
 	setActualUpstreamEndpoint(c, EndpointVideos)
@@ -375,7 +449,7 @@ func (h *OpenAIGatewayHandler) VideoStudioGet(c *gin.Context) {
 		studioStop(c, 503, "暂时无法更新视频记录")
 		return
 	}
-	current, err := store.FindVideoStudioJob(c.Request.Context(), j.UserID, j.ID)
+	current, err := findStudioJob(c, store, c.Request.Context(), j.UserID, j.ID)
 	if err != nil {
 		studioStop(c, 503, "暂时无法读取视频记录")
 		return
@@ -400,7 +474,9 @@ func (h *OpenAIGatewayHandler) VideoStudioContent(c *gin.Context) {
 		return
 	}
 	ep := service.MuseVideoContent
-	if service.IsGoodPutVideoModel(j.Model) {
+	if service.IsWorkBuddyVideoTaskID(j.Receipt) {
+		ep = service.WorkBuddyVideoContent
+	} else if service.IsGoodPutVideoModel(j.Model) {
 		ep = service.GoodPutVideoContent
 	}
 	setActualUpstreamEndpoint(c, EndpointVideos)
@@ -467,7 +543,18 @@ func studioJSON(c *gin.Context, run func()) studioResult {
 	return r
 }
 func studioReceiptState(model, id string, r studioResult) (string, bool) {
-	if r.status < 200 || r.status >= 300 || id == "" || r.payload.ID != id || (service.IsGoodPutVideoModel(model) && !service.IsGoodPutVideoTaskID(id)) || (model == service.MuseVideoModel && !service.IsMuseVideoTaskID(id)) {
+	var matches bool
+	switch model {
+	case service.MuseVideoModel:
+		matches = service.IsMuseVideoTaskID(id)
+	case service.GoodPutH3Model:
+		matches = service.IsGoodPutVideoTaskID(id) || service.IsWorkBuddyVideoTaskID(id)
+	case service.GoodPutH3FastModel, service.GoodPutWanVideoModel:
+		matches = service.IsGoodPutVideoTaskID(id)
+	case service.KlingVideoModel:
+		matches = service.IsWorkBuddyVideoTaskID(id)
+	}
+	if r.status < 200 || r.status >= 300 || r.payload.ID != id || !matches {
 		return "", false
 	}
 	switch r.payload.Status {
@@ -479,6 +566,10 @@ func studioReceiptState(model, id string, r studioResult) (string, bool) {
 		return "completed", service.IsGoodPutVideoModel(model) && r.payload.Usage.Seconds <= 0
 	case "failed":
 		return "failed", false
+	case "review":
+		if service.IsWorkBuddyVideoTaskID(id) {
+			return "uncertain", false
+		}
 	}
 	return "", false
 }
@@ -492,7 +583,7 @@ func studioCreateOutcome(model string, r studioResult) (string, string, bool) {
 	// These errors are issued locally before the generation POST. Never infer
 	// rejection from a generic upstream 5xx, malformed receipt, or timeout.
 	switch r.errorKind() {
-	case "studio_wallet_unavailable", "goodput_video_price_unavailable", "goodput_video_unavailable", "goodput_video_no_eligible_account", "muse_video_price_unavailable", "muse_video_no_eligible_account":
+	case "studio_wallet_unavailable", "goodput_video_price_unavailable", "goodput_video_unavailable", "goodput_video_no_eligible_account", "muse_video_price_unavailable", "muse_video_no_eligible_account", "video_price_unavailable", "video_unavailable", "video_no_eligible_account":
 		return "", "failed", false
 	}
 	switch r.status {

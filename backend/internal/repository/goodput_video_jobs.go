@@ -10,12 +10,15 @@ import (
 
 var _ service.GoodPutVideoJobRepository = (*usageBillingRepository)(nil)
 
+var errInvalidBillableVideoDuration = errors.New("invalid billable video duration")
+
 type videoJobTable string
 
 const (
 	goodPutVideoTable    videoJobTable = "goodput_video_jobs"
 	hiAPIVideoTable      videoJobTable = "hiapi_video_jobs"
 	museStudioVideoTable videoJobTable = "muse_studio_video_jobs"
+	workBuddyVideoTable  videoJobTable = "workbuddy_video_jobs"
 )
 
 type videoJobLedger struct {
@@ -31,8 +34,14 @@ func (r *usageBillingRepository) HiAPIVideoJobs() service.DurableVideoJobReposit
 	return videoJobLedger{r, hiAPIVideoTable}
 }
 
+func (r *usageBillingRepository) WorkBuddyVideoJobs() service.WorkBuddyVideoJobRepository {
+	return videoJobLedger{r, workBuddyVideoTable}
+}
+
 func (r *usageBillingRepository) ReserveVideoJob(ctx context.Context, job service.DurableVideoJob, publicEnabled bool) error {
-	job.Resolution = service.VideoBillingResolution720P
+	if job.Model != service.GoodPutWanVideoModel {
+		job.Resolution = service.VideoBillingResolution720P
+	}
 	return videoJobLedger{r, goodPutVideoTable}.ReserveVideoJob(ctx, job, publicEnabled)
 }
 
@@ -53,15 +62,32 @@ func (r *usageBillingRepository) FinishVideoJob(ctx context.Context, id, state s
 }
 
 func (r *usageBillingRepository) CompleteGoodPutVideoJob(ctx context.Context, id string, billedSeconds int) (bool, error) {
-	return videoJobLedger{r, goodPutVideoTable}.finishVideoJob(ctx, id, "completed", billedSeconds)
+	applied, err := (videoJobLedger{r, goodPutVideoTable}).finishVideoJob(ctx, id, "completed", billedSeconds)
+	if err != nil || applied || (billedSeconds >= 4 && billedSeconds <= 15) {
+		return applied, err
+	}
+	// Wan extends the ledger's range, but an out-of-range legacy H3 meter
+	// is still invalid, not a routine no-op such as a duplicated settlement.
+	var legacy bool
+	if err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM goodput_video_jobs WHERE id=$1 AND model<>$2)`, id, service.GoodPutWanVideoModel).Scan(&legacy); err != nil {
+		return false, err
+	}
+	if legacy {
+		return false, errInvalidBillableVideoDuration
+	}
+	return false, nil
 }
 
 func (r *usageBillingRepository) ReviewGoodPutVideoJob(ctx context.Context, id, reason string) (bool, error) {
+	return videoJobLedger{r, goodPutVideoTable}.reviewMeteredVideoJob(ctx, id, reason)
+}
+
+func (r videoJobLedger) reviewMeteredVideoJob(ctx context.Context, id, reason string) (bool, error) {
 	if reason != service.GoodPutReviewUsageUnverified && reason != service.GoodPutReviewReceiptExpired {
 		return false, errors.New("invalid GoodPut video review reason")
 	}
 	var applied bool
-	err := r.db.QueryRowContext(ctx, `WITH revised AS (UPDATE goodput_video_jobs SET state='review',review_reason=$2,next_poll_at=NOW()+INTERVAL '5 minutes'
+	err := r.db.QueryRowContext(ctx, `WITH revised AS (UPDATE `+string(r.table)+` SET state='review',review_reason=$2,next_poll_at=NOW()+INTERVAL '5 minutes'
  WHERE id=$1 AND native_id IS NOT NULL AND (state='pending' OR (state='review' AND review_reason='')) RETURNING *),
  studio AS (UPDATE video_studio_jobs j SET state='completed',billing_review=true FROM revised r
  WHERE $2='completed_usage_unverified' AND r.api_key_id=0 AND j.id=r.studio_request_id AND j.user_id=r.user_id AND j.group_id=r.group_id AND j.api_key_id=0 AND j.model=r.model AND j.charged_amount IS NULL) SELECT EXISTS(SELECT 1 FROM revised)`, id, reason).Scan(&applied)
@@ -87,7 +113,7 @@ func (r videoJobLedger) ReserveVideoJob(ctx context.Context, job service.Durable
 	} else if err != nil {
 		return err
 	}
-	if !exclusive && (!publicEnabled || r.table == hiAPIVideoTable) {
+	if !exclusive && (!publicEnabled || r.table == hiAPIVideoTable || job.Model == service.KlingVideoModel || job.Model == service.GoodPutWanVideoModel) {
 		return service.ErrGoodPutVideoGroup
 	}
 	// Wallet first, then API key, matching normal usage billing lock order.
@@ -108,12 +134,19 @@ func (r videoJobLedger) ReserveVideoJob(ctx context.Context, job service.Durable
 	} else if err := r.checkBearerReservation(ctx, tx, job); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO `+string(r.table)+`
+	insert := `INSERT INTO ` + string(r.table) + `
 		(id,user_id,api_key_id,group_id,account_id,model,seconds,hold_amount,reference_amount,rate_multiplier,currency,
-		account_rate,account_quota_cost,account_quota_daily,account_quota_weekly,account_request_count,resolution,next_poll_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,NOW()+INTERVAL '2 minutes')`, job.ID, job.UserID, job.APIKeyID, job.GroupID,
+		account_rate,account_quota_cost,account_quota_daily,account_quota_weekly,account_request_count,resolution,next_poll_at`
+	values := `) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,NOW()+INTERVAL '2 minutes'`
+	args := []any{job.ID, job.UserID, job.APIKeyID, job.GroupID,
 		job.AccountID, job.Model, job.Seconds, job.HoldAmount, job.ReferenceAmount, job.Multiplier, job.Currency, job.AccountRate, job.AccountQuotaCost,
-		job.AccountQuotaDaily, job.AccountQuotaWeekly, job.AccountRequestCount, job.Resolution); err != nil {
+		job.AccountQuotaDaily, job.AccountQuotaWeekly, job.AccountRequestCount, job.Resolution}
+	if r.table == workBuddyVideoTable {
+		insert += ",relay_origin"
+		values += ",$18"
+		args = append(args, job.RelayOrigin)
+	}
+	if _, err := tx.ExecContext(ctx, insert+values+")", args...); err != nil {
 		return err
 	}
 	if job.APIKeyID == service.VideoStudioWalletSlot {
@@ -131,15 +164,16 @@ func (r videoJobLedger) checkBearerReservation(ctx context.Context, tx *sql.Tx, 
 	var allowance bool
 	// A confirmed completion with unverified usage is not an in-flight job.
 	// Its still-frozen quote must nevertheless count against this key's limits.
-	goodPut := r.table == goodPutVideoTable
+	meteredVideo := (r.table == goodPutVideoTable || r.table == workBuddyVideoTable) && service.IsGoodPutVideoModel(job.Model)
 	err := tx.QueryRowContext(ctx, `SELECT (quota = 0 OR quota_used + budget.amount <= quota)
 		AND (rate_limit_5h = 0 OR (CASE WHEN window_5h_start + INTERVAL '5 hours' > NOW() THEN usage_5h ELSE 0 END) + budget.amount <= rate_limit_5h)
 		AND (rate_limit_1d = 0 OR (CASE WHEN window_1d_start + INTERVAL '24 hours' > NOW() THEN usage_1d ELSE 0 END) + budget.amount <= rate_limit_1d)
 		AND (rate_limit_7d = 0 OR (CASE WHEN window_7d_start + INTERVAL '7 days' > NOW() THEN usage_7d ELSE 0 END) + budget.amount <= rate_limit_7d)
-		FROM api_keys CROSS JOIN (SELECT $4::numeric + COALESCE(SUM(hold_amount),0) AS amount FROM goodput_video_jobs
-			WHERE $5 AND api_key_id=$1 AND state='review' AND review_reason='completed_usage_unverified') budget
+		FROM api_keys CROSS JOIN (SELECT $4::numeric + COALESCE(SUM(hold_amount),0) AS amount FROM (
+			SELECT hold_amount FROM goodput_video_jobs WHERE $5 AND api_key_id=$1 AND state='review' AND review_reason='completed_usage_unverified'
+			UNION ALL SELECT hold_amount FROM workbuddy_video_jobs WHERE $5 AND api_key_id=$1 AND state='review' AND review_reason='completed_usage_unverified') frozen) budget
 		WHERE id=$1 AND user_id=$2 AND group_id=$3 AND deleted_at IS NULL AND status='active'
-		AND (expires_at IS NULL OR expires_at > NOW()) FOR UPDATE OF api_keys`, job.APIKeyID, job.UserID, job.GroupID, job.HoldAmount, goodPut).Scan(&allowance)
+		AND (expires_at IS NULL OR expires_at > NOW()) FOR UPDATE OF api_keys`, job.APIKeyID, job.UserID, job.GroupID, job.HoldAmount, meteredVideo).Scan(&allowance)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && !allowance) {
 		return service.ErrGoodPutVideoFunds
 	}
@@ -150,7 +184,9 @@ func (r videoJobLedger) checkBearerReservation(ctx context.Context, tx *sql.Tx, 
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
 		SELECT 1 FROM goodput_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')
 			AND NOT ($2 AND state='review' AND review_reason='completed_usage_unverified')
-		UNION ALL SELECT 1 FROM hiapi_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review'))`, job.APIKeyID, goodPut).Scan(&pending); err != nil {
+		UNION ALL SELECT 1 FROM workbuddy_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')
+			AND NOT ($2 AND state='review' AND review_reason='completed_usage_unverified')
+		UNION ALL SELECT 1 FROM hiapi_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review'))`, job.APIKeyID, meteredVideo).Scan(&pending); err != nil {
 		return err
 	}
 	if pending {
@@ -180,19 +216,22 @@ const durableVideoJobColumns = `id,COALESCE(public_id,''),COALESCE(native_id,'')
 
 func (r videoJobLedger) jobColumns() string {
 	if r.table == goodPutVideoTable {
-		return durableVideoJobColumns + `,COALESCE(billed_seconds,0),content_failure_at IS NOT NULL,COALESCE(studio_request_id::text,'')`
+		return durableVideoJobColumns + `,COALESCE(billed_seconds,0),content_failure_at IS NOT NULL,COALESCE(studio_request_id::text,''),'',review_reason`
+	}
+	if r.table == workBuddyVideoTable {
+		return durableVideoJobColumns + `,COALESCE(billed_seconds,0),false,COALESCE(studio_request_id::text,''),relay_origin,review_reason`
 	}
 	if r.table == museStudioVideoTable {
-		return durableVideoJobColumns + `,0,false,COALESCE(studio_request_id::text,'')`
+		return durableVideoJobColumns + `,0,false,COALESCE(studio_request_id::text,''),'',''`
 	}
-	return durableVideoJobColumns + `,0,false,''`
+	return durableVideoJobColumns + `,0,false,'','',''`
 }
 
 func scanDurableVideoJob(row *sql.Row) (*service.DurableVideoJob, error) {
 	var job service.DurableVideoJob
 	err := row.Scan(&job.ID, &job.PublicID, &job.NativeID, &job.UserID, &job.APIKeyID, &job.GroupID, &job.AccountID,
 		&job.Model, &job.Seconds, &job.HoldAmount, &job.ReferenceAmount, &job.Multiplier, &job.Currency, &job.AccountRate, &job.AccountQuotaCost,
-		&job.AccountQuotaDaily, &job.AccountQuotaWeekly, &job.AccountRequestCount, &job.CreatedAt, &job.Resolution, &job.State, &job.BilledSeconds, &job.ContentFailed, &job.StudioRequestID)
+		&job.AccountQuotaDaily, &job.AccountQuotaWeekly, &job.AccountRequestCount, &job.CreatedAt, &job.Resolution, &job.State, &job.BilledSeconds, &job.ContentFailed, &job.StudioRequestID, &job.RelayOrigin, &job.ReviewReason)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -208,15 +247,19 @@ func (r videoJobLedger) FindVideoJob(ctx context.Context, publicID string, userI
 }
 
 func (r videoJobLedger) ClaimVideoJob(ctx context.Context) (*service.DurableVideoJob, error) {
-	if r.table == goodPutVideoTable {
+	if r.table == goodPutVideoTable || r.table == workBuddyVideoTable {
 		// Legacy review rows with a receipt can be checked again, but not
 		// submissions with no receipt nor receipts outside the read window.
-		return scanDurableVideoJob(r.db.QueryRowContext(ctx, `UPDATE goodput_video_jobs
+		window := `INTERVAL '24 hours'`
+		if r.table == workBuddyVideoTable {
+			window = `INTERVAL '12 hours'`
+		}
+		return scanDurableVideoJob(r.db.QueryRowContext(ctx, `UPDATE `+string(r.table)+`
 			SET next_poll_at=NOW()+CASE WHEN state='review' THEN INTERVAL '5 minutes' ELSE INTERVAL '20 seconds' END,
 				state=CASE WHEN state='submitting' THEN 'review' ELSE state END
-			WHERE id=(SELECT id FROM goodput_video_jobs WHERE next_poll_at <= NOW()
+			WHERE id=(SELECT id FROM `+string(r.table)+` WHERE next_poll_at <= NOW()
 				AND (state IN ('submitting','pending') OR (state='review' AND native_id IS NOT NULL
-					AND review_reason IN ('','completed_usage_unverified') AND created_at > NOW()-INTERVAL '24 hours'))
+					AND review_reason IN ('','completed_usage_unverified') AND created_at > NOW()-`+window+`))
 				ORDER BY next_poll_at,id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING `+r.jobColumns()))
 	}
 	return scanDurableVideoJob(r.db.QueryRowContext(ctx, `UPDATE `+string(r.table)+` SET next_poll_at=NOW()+INTERVAL '20 seconds',
@@ -230,11 +273,28 @@ func (r videoJobLedger) FinishVideoJob(ctx context.Context, id, state string) (b
 }
 
 func (r videoJobLedger) finishVideoJob(ctx context.Context, id, state string, billedSeconds int) (bool, error) {
+	return r.transitionVideoJob(ctx, id, state, billedSeconds, false)
+}
+
+func (r videoJobLedger) ReleaseWorkBuddyVideoForFallback(ctx context.Context, id string) (bool, error) {
+	return r.transitionVideoJob(ctx, id, "failed", 0, true)
+}
+
+func (r videoJobLedger) CompleteWorkBuddyVideoJob(ctx context.Context, id string, billedSeconds int) (bool, error) {
+	return r.finishVideoJob(ctx, id, "completed", billedSeconds)
+}
+
+func (r videoJobLedger) ReviewWorkBuddyVideoJob(ctx context.Context, id, reason string) (bool, error) {
+	return r.reviewMeteredVideoJob(ctx, id, reason)
+}
+
+func (r videoJobLedger) transitionVideoJob(ctx context.Context, id, state string, billedSeconds int, forFallback bool) (bool, error) {
 	if state != "completed" && state != "failed" && state != "review" {
 		return false, errors.New("invalid video settlement state")
 	}
-	if r.table == goodPutVideoTable && state == "completed" && (billedSeconds < 4 || billedSeconds > 15) {
-		return false, errors.New("invalid GoodPut billable duration")
+	if state == "completed" && ((r.table == goodPutVideoTable && (billedSeconds < 2 || billedSeconds > 30)) ||
+		(r.table == workBuddyVideoTable && (billedSeconds < 4 || billedSeconds > 15))) {
+		return false, errInvalidBillableVideoDuration
 	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -253,7 +313,8 @@ func (r videoJobLedger) finishVideoJob(ctx context.Context, id, state string, bi
 				WHERE id=$1 AND native_id IS NOT NULL AND created_at > NOW()-INTERVAL '24 hours'
 				AND (state='pending' OR (state='review' AND review_reason IN ('','completed_usage_unverified')))
 				AND ((model='minimax/h3' AND $3 BETWEEN 4 AND seconds)
-				 OR (model='minimax/h3-fast' AND $3 BETWEEN 5 AND LEAST(14,seconds)))`
+				 OR (model='minimax/h3-fast' AND $3 BETWEEN 5 AND LEAST(14,seconds))
+				 OR (model='wan/wan3.0-video' AND $3 BETWEEN 2 AND seconds))`
 			args = append(args, billedSeconds)
 		case "failed":
 			// A review with a bound receipt can represent an earlier completion
@@ -261,43 +322,24 @@ func (r videoJobLedger) finishVideoJob(ctx context.Context, id, state string, bi
 			query = `UPDATE goodput_video_jobs SET state=$2 WHERE id=$1 AND state IN ('pending','submitting')`
 		}
 	}
+	if r.table == workBuddyVideoTable {
+		switch {
+		case forFallback:
+			query = `UPDATE workbuddy_video_jobs SET state=$2 WHERE id=$1 AND model='minimax/h3' AND state='submitting' AND native_id IS NULL`
+		case state == "completed":
+			query = `UPDATE workbuddy_video_jobs SET state=$2,billed_seconds=$3 WHERE id=$1 AND native_id IS NOT NULL
+				AND created_at > NOW()-INTERVAL '12 hours' AND (state='pending' OR (state='review' AND review_reason='completed_usage_unverified'))
+				AND ((model='minimax/h3' AND $3 BETWEEN 4 AND seconds) OR (model='kling-video-v3' AND $3=seconds))`
+			args = append(args, billedSeconds)
+		}
+	}
 	job, err := scanDurableVideoJob(tx.QueryRowContext(ctx, query+` RETURNING `+r.jobColumns(), args...))
 	if err != nil || job == nil {
 		return false, err
 	}
 	if state != "review" {
-		settlement := *job
-		if job.BilledSeconds > 0 {
-			// Scale only the submitted snapshot, with the ledger's numeric precision.
-			err := tx.QueryRowContext(ctx, `SELECT round(hold_amount*billed_seconds/seconds,8),
-				round(reference_amount*billed_seconds/seconds,8),round(account_quota_cost*billed_seconds/seconds,8)
-				FROM goodput_video_jobs WHERE id=$1`, id).Scan(&settlement.HoldAmount, &settlement.ReferenceAmount, &settlement.AccountQuotaCost)
-			if err != nil {
-				return false, err
-			}
-			settlement.Seconds = job.BilledSeconds
-		}
-		debit := settlement.HoldAmount
-		if state == "failed" {
-			debit = 0
-		}
-		var ownerID int64
-		if err := tx.QueryRowContext(ctx, `UPDATE users SET frozen_balance=frozen_balance-$2, balance=balance+($2-$3), updated_at=NOW()
-			WHERE id=$1 AND frozen_balance >= $2 RETURNING id`, job.UserID, job.HoldAmount, debit).Scan(&ownerID); err != nil {
+		if err := r.applyVideoJobSettlement(ctx, tx, *job, !forFallback); err != nil {
 			return false, err
-		}
-		if job.APIKeyID == service.VideoStudioWalletSlot {
-			// The ledger owns the charge; the history row is a private display snapshot in the same atomic commit.
-			if _, err := tx.ExecContext(ctx, `UPDATE video_studio_jobs SET state=$3,billing_review=false,
-    charged_amount=CASE WHEN $3='completed' THEN $4::numeric ELSE NULL END, charged_currency=CASE WHEN $3='completed' THEN $5::text ELSE NULL END
-    WHERE user_id=$1 AND id=$2 AND group_id=$6 AND api_key_id=0 AND model=$7 AND (receipt IS NULL OR receipt=$8)`, job.UserID, job.StudioRequestID, state, debit, job.Currency, job.GroupID, job.Model, job.PublicID); err != nil {
-				return false, err
-			}
-		}
-		if state == "completed" {
-			if err := r.recordVideoSettlement(ctx, tx, settlement); err != nil {
-				return false, err
-			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -306,15 +348,54 @@ func (r videoJobLedger) finishVideoJob(ctx context.Context, id, state string, bi
 	return true, nil
 }
 
+// The caller has already claimed the job's terminal transition in this transaction.
+func (r videoJobLedger) applyVideoJobSettlement(ctx context.Context, tx *sql.Tx, job service.DurableVideoJob, updateStudio bool) error {
+	settlement := job
+	if job.BilledSeconds > 0 {
+		// Scale only the submitted snapshot, with the ledger's numeric precision.
+		if err := tx.QueryRowContext(ctx, `SELECT round(hold_amount*billed_seconds/seconds,8),
+			round(reference_amount*billed_seconds/seconds,8),round(account_quota_cost*billed_seconds/seconds,8)
+			FROM `+string(r.table)+` WHERE id=$1`, job.ID).Scan(&settlement.HoldAmount, &settlement.ReferenceAmount, &settlement.AccountQuotaCost); err != nil {
+			return err
+		}
+		settlement.Seconds = job.BilledSeconds
+	}
+	debit := settlement.HoldAmount
+	if job.State == "failed" {
+		debit = 0
+	}
+	var ownerID int64
+	if err := tx.QueryRowContext(ctx, `UPDATE users SET frozen_balance=frozen_balance-$2, balance=balance+($2-$3), updated_at=NOW()
+		WHERE id=$1 AND frozen_balance >= $2 RETURNING id`, job.UserID, job.HoldAmount, debit).Scan(&ownerID); err != nil {
+		return err
+	}
+	if job.APIKeyID == service.VideoStudioWalletSlot && updateStudio {
+		// The studio index is a private display snapshot, not a separate ledger.
+		if _, err := tx.ExecContext(ctx, `UPDATE video_studio_jobs SET state=$3,billing_review=false,receipt=COALESCE(receipt,NULLIF($8,'')),
+    charged_amount=CASE WHEN $3='completed' THEN $4::numeric ELSE NULL END, charged_currency=CASE WHEN $3='completed' THEN $5::text ELSE NULL END
+    WHERE user_id=$1 AND id=$2 AND group_id=$6 AND api_key_id=0 AND model=$7 AND (receipt IS NULL OR receipt=$8)`, job.UserID, job.StudioRequestID, job.State, debit, job.Currency, job.GroupID, job.Model, job.PublicID); err != nil {
+			return err
+		}
+	}
+	if job.State == "completed" {
+		return r.recordVideoSettlement(ctx, tx, settlement)
+	}
+	return nil
+}
+
 // The user row is already locked. A wallet slot is unique only within (user,group),
 // never a shared per-key quota. Recheck the live entitlement in the hold transaction.
 func (r videoJobLedger) checkStudioReservation(ctx context.Context, tx *sql.Tx, job service.DurableVideoJob) error {
-	if (r.table != museStudioVideoTable || job.Model != service.MuseVideoModel) && (r.table != goodPutVideoTable || !service.IsGoodPutVideoModel(job.Model)) {
+	allowedLane := (r.table == museStudioVideoTable && job.Model == service.MuseVideoModel) ||
+		(r.table == goodPutVideoTable && service.IsGoodPutVideoModel(job.Model)) ||
+		(r.table == workBuddyVideoTable && (job.Model == service.GoodPutH3Model || job.Model == service.KlingVideoModel))
+	if !allowedLane {
 		return service.ErrGoodPutVideoGroup
 	}
 	var allowed bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM groups g JOIN users u ON u.id=$1 WHERE g.id=$2 AND g.deleted_at IS NULL AND g.status='active' AND g.subscription_type='standard' AND g.platform='openai' AND g.allow_image_generation AND COALESCE((g.models_list_config->>'enabled')::boolean,false) AND (g.models_list_config->'models') ? $3
- AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(g.models_list_config->'models') AS model_id WHERE NOT (CASE WHEN $3='muse-video' THEN model_id IN ('muse-video','muse-image','muse-spark') ELSE model_id IN ('minimax/h3','minimax/h3-fast') END)) AND ((NOT g.is_exclusive OR $4) AND NOT u.restrict_public_groups OR EXISTS(SELECT 1 FROM user_allowed_groups a WHERE a.user_id=u.id AND a.group_id=g.id)))`, job.UserID, job.GroupID, job.Model, job.StudioGroupShared).Scan(&allowed)
+		 AND ($3 NOT IN ('kling-video-v3','wan/wan3.0-video') OR g.is_exclusive)
+		 AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(g.models_list_config->'models') AS model_id WHERE NOT (CASE WHEN $3='muse-video' THEN model_id IN ('muse-video','muse-image','muse-spark') WHEN $3 IN ('kling-video-v3','wan/wan3.0-video') THEN model_id=$3 ELSE model_id IN ('minimax/h3','minimax/h3-fast') END)) AND ((NOT g.is_exclusive OR $4) AND NOT u.restrict_public_groups OR EXISTS(SELECT 1 FROM user_allowed_groups a WHERE a.user_id=u.id AND a.group_id=g.id)))`, job.UserID, job.GroupID, job.Model, job.StudioGroupShared).Scan(&allowed)
 	if err != nil {
 		return err
 	}
@@ -322,7 +403,14 @@ func (r videoJobLedger) checkStudioReservation(ctx context.Context, tx *sql.Tx, 
 		return service.ErrGoodPutVideoGroup
 	}
 	var pending bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM `+string(r.table)+` WHERE user_id=$1 AND group_id=$2 AND api_key_id=0 AND state IN ('submitting','pending','review'))`, job.UserID, job.GroupID).Scan(&pending); err != nil {
+	where := ` WHERE user_id=$1 AND group_id=$2 AND api_key_id=0 AND state IN ('submitting','pending','review')`
+	query := `SELECT 1 FROM ` + string(r.table) + where
+	if r.table == goodPutVideoTable {
+		query += ` UNION ALL SELECT 1 FROM workbuddy_video_jobs` + where
+	} else if r.table == workBuddyVideoTable && job.Model == service.GoodPutH3Model {
+		query += ` UNION ALL SELECT 1 FROM goodput_video_jobs` + where
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(`+query+`)`, job.UserID, job.GroupID).Scan(&pending); err != nil {
 		return err
 	}
 	if pending {
@@ -359,6 +447,8 @@ func (r videoJobLedger) recordVideoSettlement(ctx context.Context, tx *sql.Tx, j
 	mode, inbound, upstream, media := string(service.BillingModeVideo), "/v1/videos", "/v1/videos", "video"
 	if r.table == hiAPIVideoTable {
 		upstream = "/v1/tasks"
+	} else if r.table == workBuddyVideoTable {
+		upstream = "/v1/videos/generations"
 	}
 	log := &service.UsageLog{UserID: job.UserID, APIKeyID: job.APIKeyID, AccountID: job.AccountID, GroupID: &job.GroupID,
 		RequestID: service.StableGrokVideoBillingRequestID(job.PublicID), Model: job.Model, RequestedModel: job.Model,

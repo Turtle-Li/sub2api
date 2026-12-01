@@ -248,8 +248,21 @@ gateway:
   video_studio_muse_group_id: 0
   # Must match the existing explicitly approved goodput_video_public_group_id.
   video_studio_h3_group_id: 0
+  # Independent Kling group. A zero ID hides Kling from the session catalogue.
+  video_studio_kling_group_id: 0
+  # Exact, exclusive Wan 3.0 wallet group. Its own grants and price tiers are required.
+  # Keep the ID and original account configured while draining; turn off only the submit switch.
+  goodput_video_wan_group_id: 0
+  goodput_video_wan_enabled: false
+  # Operator-approved self-hosted WorkBuddy2API origin. Leave blank until rollout;
+  # keep it unchanged while existing WorkBuddy jobs are settling and downloadable.
+  workbuddy_video_base_url: ""
+  # Only equivalent minimax/h3 requests. H3 Fast remains on its existing route.
+  workbuddy_video_prefer_h3: true
+  # Turn off new Kling submissions without changing wallet grants or existing receipts.
+  workbuddy_video_kling_enabled: true
   # Studio-only opt-in for unrestricted logged-in users, including users with zero keys/grants.
-  # A zero/unconfigured group is NEVER shared. This does not grant access on /v1.
+  # A zero/unconfigured group is NEVER shared. Wan is not included. This does not grant access on /v1.
   video_studio_share_configured_groups: false
   # Minimum max_output_tokens when converting Chat Completions or Anthropic requests to Responses (minimum 16, default 128)
   # Chat Completions 或 Anthropic 请求转换为 Responses 时的最小 max_output_tokens（最小 16，默认 128）

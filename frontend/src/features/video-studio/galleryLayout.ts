@@ -86,6 +86,12 @@ export function useGalleryLayout(container: Ref<HTMLElement | undefined>, items:
   watch(items, () => { void nextTick(schedule) }, { flush: 'post' })
   window.addEventListener('resize', schedule, { passive: true })
 
+  function relayoutNow() {
+    if (frame !== undefined) { cancelAnimationFrame(frame); frame = undefined }
+    if (fallback !== undefined) { clearTimeout(fallback); fallback = undefined }
+    sync()
+  }
+
   onBeforeUnmount(() => {
     if (frame !== undefined) cancelAnimationFrame(frame)
     if (fallback !== undefined) clearTimeout(fallback)
@@ -93,4 +99,6 @@ export function useGalleryLayout(container: Ref<HTMLElement | undefined>, items:
     observed.clear()
     window.removeEventListener('resize', schedule)
   })
+
+  return { relayoutNow }
 }

@@ -105,6 +105,7 @@ func (r *apiKeyRepository) withAPIKeyGroupLimitTx(
 		query := client.APIKey.Query().Where(
 			apikey.UserIDEQ(userID),
 			apikey.GroupIDEQ(groupID),
+			apikey.StatusNEQ(service.StudioAgentRetired),
 			apikey.DeletedAtIsNil(),
 		)
 		if excludeKeyID > 0 {
@@ -700,7 +701,7 @@ func (r *apiKeyRepository) VerifyOwnership(ctx context.Context, userID int64, ap
 }
 
 func (r *apiKeyRepository) CountByUserID(ctx context.Context, userID int64) (int64, error) {
-	count, err := r.activeQuery().Where(apikey.UserIDEQ(userID)).Count(ctx)
+	count, err := r.activeQuery().Where(apikey.UserIDEQ(userID), apikey.StatusNEQ(service.StudioAgentRetired)).Count(ctx)
 	return int64(count), err
 }
 

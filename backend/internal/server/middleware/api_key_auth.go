@@ -191,7 +191,9 @@ func admitLoadedAPIKey(c *gin.Context, apiKey *service.APIKey, apiKeyService api
 		AbortWithError(c, 403, "API_KEY_EXPIRED", "API key 已过期")
 		return
 	}
-	skipBilling := c.Request.URL.Path == "/v1/usage" || billingInfoRequest ||
+	// All registered GETs on this closed media-only router are non-submitting.
+	scopedMediaRead := c.Request.Method == http.MethodGet && c.GetString(StudioAgentKindKey) != ""
+	skipBilling := scopedMediaRead || c.Request.URL.Path == "/v1/usage" || billingInfoRequest ||
 		isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path) || boundVideoRead
 
 	// ── 4. SimpleMode → early return ─────────────────────────────
@@ -444,7 +446,7 @@ func isBoundOpenAIVideoTaskRead(c *gin.Context, key *service.APIKey) bool {
 		(c.Request.Method == http.MethodPost && path == "/api/v1/video-studio/jobs") {
 		// Set only by a server-side owner lookup. An identical POST returning an existing
 		// receipt is a read; a new POST (including a different ID) never sets this key.
-		return key.ID > 0 && c.GetInt64(VideoStudioBoundReadKey) == key.ID && (key.Group.IsMuseMediaOnly() || service.IsGoodPutVideoGroup(key.Group))
+		return key.ID > 0 && c.GetInt64(VideoStudioBoundReadKey) == key.ID && (key.Group.IsMuseMediaOnly() || service.IsGoodPutVideoGroup(key.Group) || service.IsKlingVideoGroup(key.Group))
 	}
 	if c.Request.Method != http.MethodGet {
 		return false
@@ -456,6 +458,7 @@ func isBoundOpenAIVideoTaskRead(c *gin.Context, key *service.APIKey) bool {
 		"/videos/generations/:request_id", "/videos/generations/:request_id/content":
 		id := c.Param("request_id")
 		return service.IsMuseVideoTaskID(id) || (service.IsGoodPutVideoGroup(key.Group) && service.IsGoodPutVideoTaskID(id)) ||
+			((service.IsGoodPutVideoGroup(key.Group) || service.IsKlingVideoGroup(key.Group)) && service.IsWorkBuddyVideoTaskID(id)) ||
 			(service.IsHiAPIVideoGroup(key.Group) && service.IsHiAPIVideoTaskID(id))
 	default:
 		return false

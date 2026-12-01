@@ -8,7 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// GatewayGroupModelAllowlist adds the Muse endpoint policy on public gateway
+// GatewayGroupModelAllowlist adds dedicated media endpoint policy on public gateway
 // routes. Media-only surfaces like Image Studio keep the model check alone.
 func GatewayGroupModelAllowlist() gin.HandlerFunc {
 	allowlist := GroupModelAllowlist()
@@ -20,8 +20,40 @@ func GatewayGroupModelAllowlist() gin.HandlerFunc {
 			c.Abort()
 			return
 		}
+		if c.Request != nil && key != nil && !videoOnlyGroupRouteAllowed(c) {
+			var model string
+			switch {
+			case service.IsKlingVideoGroup(key.Group):
+				model = "Kling 3.0"
+			case service.IsGoodPutWanVideoGroup(key.Group):
+				model = "Wan 3.0"
+			}
+			if model != "" {
+				service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
+				groupModelAllowlistErrorWriter(c)(c, http.StatusNotFound, model+" is available only through the Videos API")
+				c.Abort()
+				return
+			}
+		}
 		allowlist(c)
 	}
+}
+
+func videoOnlyGroupRouteAllowed(c *gin.Context) bool {
+	path := strings.TrimPrefix(c.FullPath(), "/v1")
+	switch c.Request.Method {
+	case http.MethodPost:
+		return path == "/videos" || path == "/videos/generations"
+	case http.MethodGet:
+		switch path {
+		case "/models":
+			return c.Query("client_version") == ""
+		case "/models/:model", "/usage", "/sub2api/billing",
+			"/videos/:request_id", "/videos/:request_id/content", "/videos/generations/:request_id", "/videos/generations/:request_id/content":
+			return true
+		}
+	}
+	return false
 }
 
 func museMediaGroupRouteAllowed(c *gin.Context) bool {

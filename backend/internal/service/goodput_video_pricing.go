@@ -16,6 +16,9 @@ var goodPutDecimalPrice = regexp.MustCompile(`^[0-9]{1,6}(\.[0-9]{1,18})?$`)
 
 func (s *OpenAIGatewayService) checkGoodPutVideoCatalogPrice(ctx context.Context, account *Account, model string) error {
 	paused := &GoodPutVideoError{Status: 503, Code: "goodput_video_price_unavailable", Message: "GoodPut H3 is paused: its CNY promotion price could not be verified at or below 0.09 per second"}
+	if model == GoodPutWanVideoModel {
+		paused.Message = "GoodPut Wan 3.0 is paused: its CNY resolution-tiered prices could not be verified within the configured cost ceilings"
+	}
 	if _, err := s.validateUpstreamBaseURL(goodPutVideoCatalogURL); err != nil {
 		return paused
 	}
@@ -57,13 +60,12 @@ func goodPutVideoCatalogAllows(reader io.Reader, model string) bool {
 	if err := json.Unmarshal(body, &catalog); err != nil {
 		return false
 	}
-	ceiling := big.NewRat(9, 100)
 	found := false
 	for _, item := range catalog.Models {
 		if item.Model != model {
 			continue
 		}
-		if found || !goodPutVideoPriceAllows(item.Price, ceiling) {
+		if found || !goodPutVideoPriceAllows(item.Price, model) {
 			return false
 		}
 		found = true
@@ -71,12 +73,18 @@ func goodPutVideoCatalogAllows(reader io.Reader, model string) bool {
 	return found
 }
 
-func goodPutVideoPriceAllows(data json.RawMessage, ceiling *big.Rat) bool {
+type goodPutVideoCatalogMeter struct {
+	Meter string `json:"meter"`
+	Unit  string `json:"unit"`
+	Price string `json:"price_per_unit"`
+}
+
+func goodPutVideoPriceAllows(data json.RawMessage, model string) bool {
 	var price struct {
 		Mode     string                     `json:"mode"`
 		Currency string                     `json:"currency"`
 		Seconds  string                     `json:"per_video_second"`
-		ResTiers map[string]json.RawMessage `json:"per_video_second_tiers"`
+		ResTiers map[string]string          `json:"per_video_second_tiers"`
 		Tiers    []json.RawMessage          `json:"tiers"`
 		Windows  []json.RawMessage          `json:"windows"`
 		Image    *json.RawMessage           `json:"per_image"`
@@ -85,22 +93,43 @@ func goodPutVideoPriceAllows(data json.RawMessage, ceiling *big.Rat) bool {
 		Output   *json.RawMessage           `json:"output_per_1m"`
 		Read     *json.RawMessage           `json:"cache_read_per_1m"`
 		Cache    *json.RawMessage           `json:"cache_creation_per_1m"`
-		Meters   []struct {
-			Meter string `json:"meter"`
-			Unit  string `json:"unit"`
-			Price string `json:"price_per_unit"`
-		} `json:"meter_prices"`
+		Meters   []goodPutVideoCatalogMeter `json:"meter_prices"`
 	}
 	if err := json.Unmarshal(data, &price); err != nil || price.Mode != "meter" || price.Currency != "CNY" ||
-		len(price.ResTiers)+len(price.Tiers)+len(price.Windows) != 0 || len(price.Meters) != 1 ||
+		len(price.Tiers)+len(price.Windows) != 0 ||
 		price.Image != nil || price.Chars != nil || price.Input != nil || price.Output != nil || price.Read != nil || price.Cache != nil {
 		return false
 	}
-	m := price.Meters[0]
-	if m.Meter != "video_seconds" || m.Unit != "second" || !goodPutDecimalPrice.MatchString(price.Seconds) || !goodPutDecimalPrice.MatchString(m.Price) {
+	if model == GoodPutWanVideoModel {
+		return price.Seconds == "" && goodPutWanCatalogTiersAllow(price.ResTiers, price.Meters)
+	}
+	return isGoodPutH3VideoModel(model) && len(price.ResTiers) == 0 && len(price.Meters) == 1 &&
+		price.Meters[0].Meter == "video_seconds" && goodPutMeterAllows(price.Seconds, price.Meters[0], 9)
+}
+
+func goodPutWanCatalogTiersAllow(prices map[string]string, meters []goodPutVideoCatalogMeter) bool {
+	if len(prices) != len(goodPutWanVideoTiers) || len(meters) != len(goodPutWanVideoTiers) {
 		return false
 	}
-	rate, ok := new(big.Rat).SetString(price.Seconds)
-	meter, parsed := new(big.Rat).SetString(m.Price)
-	return ok && parsed && rate.Sign() > 0 && rate.Cmp(ceiling) <= 0 && rate.Cmp(meter) == 0
+	for _, tier := range goodPutWanVideoTiers {
+		matches := 0
+		for _, m := range meters {
+			if m.Meter == "video_seconds_"+tier.resolution && goodPutMeterAllows(prices[tier.resolution], m, tier.ceilingCents) {
+				matches++
+			}
+		}
+		if matches != 1 {
+			return false
+		}
+	}
+	return true
+}
+
+func goodPutMeterAllows(perSecond string, meter goodPutVideoCatalogMeter, ceilingCents int64) bool {
+	if meter.Unit != "second" || !goodPutDecimalPrice.MatchString(perSecond) || !goodPutDecimalPrice.MatchString(meter.Price) {
+		return false
+	}
+	rate, ok := new(big.Rat).SetString(perSecond)
+	meterRate, parsed := new(big.Rat).SetString(meter.Price)
+	return ok && parsed && rate.Sign() > 0 && rate.Cmp(big.NewRat(ceilingCents, 100)) <= 0 && rate.Cmp(meterRate) == 0
 }

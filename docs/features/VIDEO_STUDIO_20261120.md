@@ -23,6 +23,8 @@
 
 ## 目标、范围和归属
 
+> WorkBuddy 路由版：新建目录只列一个 H3，现有 H3 Fast API 与历史作品保留；可灵 3.0 使用独立组和价格。模型路由、回退、交付时限和上线配置以 [WorkBuddy 视频接入](WORKBUDDY_VIDEO_ROUTING_20261122.md) 为准。以下是一期记录。
+
 独立登录页 `/video-studio` 与 `/image-studio` 相邻；仍用同一套产品工作台，图片详情的结果动作只创建草稿，不生成视频。已获授权的用户无需粘贴 Key。首期仅 Muse、H3 和 H3 Fast，不接 SD，不新增无 Key 视频钱包，不动既有公网 `/v1/videos` 兼容协议。
 
 服务端只在本人有效 Key 中选择：检查用户、分组、IP ACL、精确模型身份、可调度的映射及有效价格。Muse 需专属 Muse 组；H3 仅走配置批准的钱包组。排在首位的合格授权作为报价范围；不因已有任务或提交失败切换 Key、渠道或账号重发。配置 `gateway.video_studio_enabled`（或 `GATEWAY_VIDEO_STUDIO_ENABLED`）只控制目录和新建；停新单时已有任务的查询、取片和原 H3 结算仍保留。公共设置仅暴露布尔开关，不是准入依据。

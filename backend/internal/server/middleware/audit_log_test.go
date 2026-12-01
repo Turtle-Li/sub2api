@@ -147,6 +147,12 @@ func TestPromptAuditMutationAuditRoutesHaveStableActionsAndOmitBodies(t *testing
 	}
 }
 
+func TestWorkBuddyVideoReviewAuditOmitsRawEvidence(t *testing.T) {
+	const route = "POST /api/v1/admin/ops/workbuddy-video-reviews/:id/resolve"
+	require.True(t, shouldOmitAuditRequestBody(route))
+	require.Equal(t, "admin.ops.workbuddy_video_review.resolve", auditActionOverrides[route])
+}
+
 func TestPasskeyLoginAuditUsesCanonicalLoginActionAndOmitsCredentialBody(t *testing.T) {
 	route := "POST /api/v1/auth/passkey/login/finish"
 	require.Equal(t, service.AuditActionLogin, auditActionOverrides[route])

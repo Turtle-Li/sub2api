@@ -416,7 +416,7 @@ func (r *creativeCanvasRepository) ReadJobs(ctx context.Context, u int64, ids []
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	rows, err := r.db.QueryContext(ctx, `SELECT `+studioColumns+` FROM video_studio_jobs WHERE user_id=$1 AND id=ANY($2::uuid[])`, u, pq.Array(ids))
+	rows, err := r.db.QueryContext(ctx, studioJobSelect+`AND j.id=ANY($2::uuid[])`, u, pq.Array(ids))
 	if err != nil {
 		return nil, err
 	}

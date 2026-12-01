@@ -1,0 +1,32 @@
+{
+  "h3": {
+    "group_id": 46,
+    "model_pricing_entry": {
+      "platform": "openai",
+      "models": ["minimax/h3"],
+      "billing_mode": "video",
+      "currency": "USD",
+      "per_request_price": 0.20,
+      "intervals": []
+    }
+  },
+  "wan": {
+    "name": "Wan 3.0 视频",
+    "platform": "openai",
+    "subscription_type": "standard",
+    "is_exclusive": true,
+    "rate_multiplier": 1,
+    "allow_image_generation": true,
+    "model_allowlist": {
+      "enabled": true,
+      "models": ["wan/wan3.0-video"]
+    },
+    "video_model_prices": {
+      "wan/wan3.0-video": {
+        "480p": 0.30,
+        "720p": 0.60,
+        "1080p": 1.20
+      }
+    }
+  }
+}

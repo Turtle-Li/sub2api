@@ -55,6 +55,11 @@ func RegisterAdminRoutes(
 		registerGroupRoutes(admin, h)
 		admin.GET("/image-studio/wallet-group", h.BatchImage.AdminImageStudioWalletGroup(settingService))
 		admin.PUT("/image-studio/wallet-group", h.BatchImage.AdminImageStudioWalletGroup(settingService))
+		if settingService != nil && h.OpenAIGateway != nil {
+			mediaPolicy := h.OpenAIGateway.AdminMediaStudioPolicy(settingService)
+			admin.GET("/media-studio/model-policy", mediaPolicy)
+			admin.PUT("/media-studio/model-policy", mediaPolicy)
+		}
 
 		// 账号管理
 		registerAccountRoutes(admin, h, stepUpAuth)
@@ -100,7 +105,7 @@ func RegisterAdminRoutes(
 		registerAttachmentGatewayRoutes(admin, h, stepUpAuth)
 
 		// 运维监控（Ops）
-		registerOpsRoutes(admin, h)
+		registerOpsRoutes(admin, h, stepUpAuth)
 
 		// 系统管理
 		registerSystemRoutes(admin, h)
@@ -258,7 +263,7 @@ func registerAdminAPIKeyRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	}
 }
 
-func registerOpsRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+func registerOpsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAuth middleware.StepUpAuthMiddleware) {
 	ops := admin.Group("/ops")
 	{
 		// Realtime ops signals
@@ -280,6 +285,7 @@ func registerOpsRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		ops.GET("/alert-events/:id", h.Admin.Ops.GetAlertEvent)
 		ops.PUT("/alert-events/:id/status", h.Admin.Ops.UpdateAlertEventStatus)
 		ops.POST("/alert-silences", h.Admin.Ops.CreateAlertSilence)
+		ops.POST("/workbuddy-video-reviews/:id/resolve", gin.HandlerFunc(stepUpAuth), h.Admin.Ops.ResolveWorkBuddyVideoReview)
 
 		// Email notification config (DB-backed)
 		ops.GET("/email-notification/config", h.Admin.Ops.GetEmailNotificationConfig)

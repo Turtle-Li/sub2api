@@ -24,6 +24,12 @@ func RegisterUserRoutes(
 	authenticated := registerUserAuthenticatedRoutes(v1, h, jwtAuth, auditLog, settingService, panelRateLimiter)
 	registerImageStudioRoutes(authenticated, h, apiKeyService, subscriptionService, cfg, settingService)
 	registerVideoStudioRoutes(authenticated, h, apiKeyService, subscriptionService, cfg, settingService)
+	if h.APIKey != nil {
+		a := authenticated.Group("/studio-agent/:kind", middleware.RequestBodyLimit(4096))
+		a.GET("/settings", h.APIKey.StudioAgentManage)
+		a.POST("/keys", h.APIKey.StudioAgentManage)
+		a.DELETE("/keys/:id", h.APIKey.StudioAgentManage)
+	}
 	if h.CreativeCanvas != nil {
 		registerCreativeCanvasRoutes(authenticated, h.CreativeCanvas)
 	}

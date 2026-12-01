@@ -39,7 +39,9 @@ const { videoMock, canvasApiMock, readImageMock, studioPropsSpy } = vi.hoisted((
   studioPropsSpy: vi.fn(),
 }))
 
-vi.mock('@/i18n', () => ({ getLocale: () => 'zh-CN' }))
+vi.mock('@/i18n', async importOriginal => ({
+  ...await importOriginal<typeof import('@/i18n')>(), getLocale: () => 'zh-CN',
+}))
 vi.mock('@/features/video-studio/api', async importOriginal => ({
   ...await importOriginal<typeof import('@/features/video-studio/api')>(),
   videoStudio: videoMock,
@@ -816,31 +818,35 @@ describe('VideoModelPicker search & current model badge', () => {
     await (picker.vm as InstanceType<typeof VideoModelPicker>).open(museModel, opener)
     await flushPromises()
 
-    expect(picker.findAll('.vs-model-option')).toHaveLength(2)
-    expect(picker.find('.vs-model-current-pill').text()).toBe('当前')
-    expect(picker.text()).not.toMatch(/渠道|GoodPut|goodput|线路|API Key|分组/)
+    const dropdown = document.body.querySelector<HTMLElement>('.mp-dropdown')!
+    expect(dropdown.querySelectorAll('.vs-model-option')).toHaveLength(2)
+    expect(dropdown.querySelector('[aria-selected="true"] strong')?.textContent).toBe('Muse Video')
+    expect(dropdown.textContent).not.toMatch(/渠道|GoodPut|goodput|线路|API Key|分组/)
 
-    const search = picker.get('input[aria-label="搜索视频模型"]')
-    await search.setValue('H3')
+    const search = dropdown.querySelector<HTMLInputElement>('input[aria-label="搜索视频模型"]')!
+    search.value = 'H3'
+    search.dispatchEvent(new Event('input', { bubbles: true }))
     await flushPromises()
-    expect(picker.findAll('.vs-model-option')).toHaveLength(1)
-    expect(picker.find('.mp-detail').exists()).toBe(false)
-    expect(picker.get('.vs-model-option').attributes('aria-label')).toContain('4–15 秒')
-    await picker.get('button.mp-info-btn').trigger('click')
-    expect(picker.get('.mp-detail').text()).toContain('4–15 秒')
-    await picker.get('button.mp-detail-close').trigger('click')
-    expect(picker.find('.mp-detail').exists()).toBe(false)
+    expect(dropdown.querySelectorAll('.vs-model-option')).toHaveLength(1)
+    expect(document.body.querySelector('.mp-detail-popover')).toBeNull()
+    expect(dropdown.querySelector('.vs-model-option')?.getAttribute('aria-label')).toContain('4–15 秒')
+    dropdown.querySelector<HTMLButtonElement>('button.mp-info-btn')!.click()
+    await flushPromises()
+    expect(document.body.querySelector('.mp-detail-popover')?.textContent).toContain('4–15 秒')
+    document.body.querySelector<HTMLButtonElement>('button.mp-detail-close')!.click()
+    await flushPromises()
+    expect(document.body.querySelector('.mp-detail-popover')).toBeNull()
 
-    await search.setValue('nonexistent-model-xyz')
+    search.value = 'nonexistent-model-xyz'
+    search.dispatchEvent(new Event('input', { bubbles: true }))
     await flushPromises()
-    expect(picker.findAll('.vs-model-option')).toHaveLength(0)
-    expect(picker.text()).toContain('没有匹配的视频模型')
-    expect(picker.get('button.vs-primary').attributes('disabled')).toBeDefined()
+    expect(dropdown.querySelectorAll('.vs-model-option')).toHaveLength(0)
+    expect(dropdown.textContent).toContain('没有匹配的视频模型')
 
     picker.unmount()
   })
 
-  it('preserves full long Chinese names in detail/ARIA and uniformly stacks price rows when any price is long', async () => {
+  it('preserves full long Chinese names in detail/ARIA inside Liquid Glass dropdown', async () => {
     const longTitleModel: VideoModel = {
       id: 'minimax/h3',
       label: '超长中文视频旗舰大模型专业电影运镜增强版预览型号',
@@ -867,23 +873,21 @@ describe('VideoModelPicker search & current model badge', () => {
     await (picker.vm as InstanceType<typeof VideoModelPicker>).open(longTitleModel, opener)
     await flushPromises()
 
-    const list = picker.get('.mp-list')
-    expect(list.classes()).toContain('is-stacked-price')
-
-    const options = picker.findAll('[role="option"]')
+    const dropdown = document.body.querySelector<HTMLElement>('.mp-dropdown')!
+    const options = Array.from(dropdown.querySelectorAll<HTMLButtonElement>('[role="option"]'))
     expect(options).toHaveLength(2)
-    expect(options[1].attributes('title')).toBe(longTitleModel.label)
-    expect(options[1].attributes('aria-label')).toContain(longTitleModel.label)
-    expect(options[1].attributes('aria-label')).toContain('12345.6789 USD · 15秒')
-    expect(picker.find('.mp-detail').exists()).toBe(false)
-    const longModelInfo = picker.get<HTMLButtonElement>('.mp-option-row:nth-child(2) button.mp-info-btn').element
-    longModelInfo.focus()
+    expect(options[1].getAttribute('title')).toBe(longTitleModel.label)
+    expect(options[1].getAttribute('aria-label')).toContain(longTitleModel.label)
+    expect(options[1].getAttribute('aria-label')).toContain('823.0453')
+    expect(document.body.querySelector('.mp-detail-popover')).toBeNull()
+    const longModelInfo = dropdown.querySelectorAll<HTMLButtonElement>('button.mp-info-btn')[1]!
+    longModelInfo.click()
     await flushPromises()
-    expect(picker.get('.mp-detail h3').text()).toBe(longTitleModel.label)
-    expect(picker.text()).not.toMatch(/渠道|GoodPut|goodput|线路|API Key|分组/)
-    longModelInfo.blur()
+    expect(document.body.querySelector('.mp-detail-popover h3')?.textContent).toBe(longTitleModel.label)
+    expect(dropdown.textContent).not.toMatch(/渠道|GoodPut|goodput|线路|API Key|分组/)
+    longModelInfo.click()
     await flushPromises()
-    expect(picker.find('.mp-detail').exists()).toBe(false)
+    expect(document.body.querySelector('.mp-detail-popover')).toBeNull()
 
     picker.unmount()
   })

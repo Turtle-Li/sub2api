@@ -145,7 +145,72 @@ const visibleJobs = computed(() => jobs.value.filter(job => {
   return true
 }))
 const cards = ref<HTMLElement>()
-useGalleryLayout(cards, visibleJobs)
+const { relayoutNow } = useGalleryLayout(cards, visibleJobs)
+let flipCleanup: (() => void) | null = null
+let pendingFlipSnapshot: Map<string, DOMRect> | null = null
+
+function captureFlipRects() {
+  const el = cards.value
+  if (!el) { pendingFlipSnapshot = null; return }
+  const snapshot = new Map<string, DOMRect>()
+  el.querySelectorAll<HTMLElement>('.vs-card[id]').forEach(card => {
+    snapshot.set(card.id, card.getBoundingClientRect())
+  })
+  pendingFlipSnapshot = snapshot.size ? snapshot : null
+}
+
+function playFlipLayout() {
+  const el = cards.value
+  const snapshot = pendingFlipSnapshot
+  pendingFlipSnapshot = null
+  if (!el) return
+  relayoutNow()
+  if (!snapshot || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+
+  flipCleanup?.()
+  const animated: HTMLElement[] = []
+  el.querySelectorAll<HTMLElement>('.vs-card[id]').forEach(card => {
+    const prev = snapshot.get(card.id)
+    if (!prev || prev.width <= 0 || prev.height <= 0) return
+    const next = card.getBoundingClientRect()
+    if (next.width <= 0 || next.height <= 0) return
+    const dx = prev.left - next.left
+    const dy = prev.top - next.top
+    const sx = prev.width / next.width
+    const sy = prev.height / next.height
+    if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5 && Math.abs(sx - 1) < 0.005 && Math.abs(sy - 1) < 0.005) return
+    card.style.transition = 'none'
+    card.style.transformOrigin = 'top left'
+    card.style.willChange = 'transform'
+    card.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sy})`
+    animated.push(card)
+  })
+  if (!animated.length) return
+  void el.offsetHeight
+
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const clearStyles = () => {
+    if (timer !== undefined) { clearTimeout(timer); timer = undefined }
+    for (const card of animated) {
+      card.style.transition = ''
+      card.style.transform = ''
+      card.style.transformOrigin = ''
+      card.style.willChange = ''
+    }
+    flipCleanup = null
+  }
+  const frame = requestAnimationFrame(() => {
+    for (const card of animated) {
+      card.style.transition = 'transform 380ms cubic-bezier(0.22, 1, 0.36, 1)'
+      card.style.transform = ''
+    }
+    timer = setTimeout(clearStyles, 420)
+  })
+  flipCleanup = () => {
+    cancelAnimationFrame(frame)
+    clearStyles()
+  }
+}
 const tracked = ref('')
 const trackedJob = computed(() => jobs.value.find(j => j.id === tracked.value))
 const auto = ref(false)
@@ -221,6 +286,6 @@ function markExpired(id: string) {
 }
 function visibility() { if (document.visibilityState !== 'visible') cancelRead(); else if (auto.value) void readTracked() }
 onMounted(() => { document.addEventListener('visibilitychange', visibility); void load() })
-onBeforeUnmount(() => { lifetime.abort(); stopTracking(); posterCache.dispose(); measuredDurations.clear(); document.removeEventListener('visibilitychange', visibility) })
-defineExpose({ lookup, adopt })
+onBeforeUnmount(() => { flipCleanup?.(); lifetime.abort(); stopTracking(); posterCache.dispose(); measuredDurations.clear(); document.removeEventListener('visibilitychange', visibility) })
+defineExpose({ lookup, adopt, captureFlipRects, playFlipLayout })
 </script>

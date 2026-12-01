@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/group"
@@ -287,6 +288,14 @@ func (r *groupRepository) GetByIDLite(ctx context.Context, id int64) (*service.G
 }
 
 func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) error {
+	return r.update(ctx, groupIn, nil)
+}
+
+func (r *groupRepository) UpdateIfCurrent(ctx context.Context, groupIn *service.Group, expected time.Time) error {
+	return r.update(ctx, groupIn, &expected)
+}
+
+func (r *groupRepository) update(ctx context.Context, groupIn *service.Group, expected *time.Time) error {
 	if err := service.NormalizeModelPricingCurrencies(groupIn.ModelPricing); err != nil {
 		return fmt.Errorf("normalize group model pricing currency: %w", err)
 	}
@@ -450,9 +459,15 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 		i18n = service.GroupI18n{}
 	}
 	builder = builder.SetI18n(i18n)
+	if expected != nil {
+		builder = builder.Where(group.UpdatedAtEQ(*expected))
+	}
 
 	updated, err := builder.Save(ctx)
 	if err != nil {
+		if expected != nil && dbent.IsNotFound(err) {
+			return service.ErrGroupChanged
+		}
 		return translatePersistenceError(err, service.ErrGroupNotFound, service.ErrGroupExists)
 	}
 	groupIn.UpdatedAt = updated.UpdatedAt

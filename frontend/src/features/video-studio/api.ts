@@ -3,6 +3,7 @@ import apiClient, { boundedBlobConfig } from '@/api/client'
 import { getStoredUserID } from '@/api/tokenRefresh'
 import { useAuthStore } from '@/stores/auth'
 import { hasRasterSignature } from '@/utils/batchImageArchive'
+import type { VideoOfficialPrice } from './quote'
 
 export type VideoReferenceKind = 'image' | 'video' | 'audio' | 'file'
 export type VideoDurationMode = 'automatic' | 'selectable'
@@ -10,7 +11,7 @@ export type VideoDurationMode = 'automatic' | 'selectable'
 export interface VideoModel {
   readonly id: string
   readonly label: string
-  readonly provider: 'muse' | 'goodput'
+  readonly provider: 'muse' | 'h3' | 'kling' | 'wan' | 'goodput' // 'goodput' only for the previous server version.
   readonly duration_mode?: VideoDurationMode
   readonly min_seconds: number
   readonly max_seconds: number
@@ -18,6 +19,9 @@ export interface VideoModel {
   readonly sizes: string[]
   readonly supports_frames: boolean
   readonly supports_seed: boolean
+  readonly supports_audio?: boolean
+  readonly supports_watermark?: boolean
+  readonly supports_prompt_extend?: boolean
   readonly max_references: number
   readonly reference_kinds?: VideoReferenceKind[]
   readonly muse_options?: {
@@ -27,8 +31,22 @@ export interface VideoModel {
     readonly native_size_max_bytes: number
   }
   readonly quotes: Record<string, number>
+  readonly size_quotes?: Readonly<Record<string, Readonly<Record<string, number>>>>
+  readonly official_prices?: Readonly<Record<string, VideoOfficialPrice>>
   readonly currency: 'USD' | 'CNY'
   readonly quote_id: string
+}
+
+export function isH3Video(model: Pick<VideoModel, 'id'>): boolean {
+  return model.id === 'minimax/h3' || model.id === 'minimax/h3-fast'
+}
+
+export function videoModelLabel(id: string): string {
+  return ({ 'minimax/h3': 'H3', 'minimax/h3-fast': 'H3 Fast', 'muse-video': 'Muse', 'kling-video-v3': '可灵 3.0', 'wan/wan3.0-video': '万相 3.0' } as Record<string, string>)[id] || id
+}
+
+export function videoFrameRequestMiB(model: Pick<VideoModel, 'id'>): number | null {
+  return isH3Video(model) || model.id === 'wan/wan3.0-video' ? 8 : model.id === 'kling-video-v3' ? 4 : null
 }
 
 export function videoDurationMode(model: Pick<VideoModel, 'id' | 'provider' | 'duration_mode'>): VideoDurationMode {
@@ -40,6 +58,8 @@ const canonicalVideoModelLabels: Readonly<Record<string, string>> = {
   'muse-video': 'Muse',
   'minimax/h3': 'H3',
   'minimax/h3-fast': 'H3 Fast',
+  'kling-video-v3': '可灵 3.0',
+  'wan/wan3.0-video': '万相 3.0',
 }
 
 /** Single public display-name resolver across picker, trigger, gallery, detail, and canvas. */
@@ -64,6 +84,9 @@ export interface VideoSubmission {
   readonly seconds?: number
   readonly size?: string
   readonly seed?: number
+  readonly audio?: boolean
+  readonly watermark?: boolean
+  readonly prompt_extend?: boolean
   readonly first_frame?: string
   readonly last_frame?: string
   readonly references?: string[]
@@ -78,6 +101,9 @@ export interface VideoJobParameters {
   readonly reference_count: number
   readonly duration_mode?: VideoDurationMode
   readonly seed?: number
+  readonly audio?: boolean
+  readonly watermark?: boolean
+  readonly prompt_extend?: boolean
   readonly reference_kinds?: VideoReferenceKind[]
   readonly resolution?: string
   readonly native_size?: string
@@ -205,6 +231,12 @@ export const videoStudio = {
     if ((body.model === 'minimax/h3' || body.model === 'minimax/h3-fast') &&
         new TextEncoder().encode(JSON.stringify(body)).byteLength > VIDEO_IMAGE_MAX_BYTES) {
       throw new RangeError('H3 整个请求（含 Base64 和提示词）不能超过 8 MiB。')
+    }
+    if (body.model === 'wan/wan3.0-video' && new TextEncoder().encode(JSON.stringify(body)).byteLength > VIDEO_IMAGE_MAX_BYTES) {
+      throw new RangeError('万相 3.0 整个请求（含 Base64 和提示词）不能超过 8 MiB。')
+    }
+    if (body.model === 'kling-video-v3' && new TextEncoder().encode(JSON.stringify(body)).byteLength > 4 * 1024 * 1024) {
+      throw new RangeError('可灵 3.0 整个请求（含 Base64 和提示词）不能超过 4 MiB。')
     }
     return (await apiClient.post<VideoJob>(`${base}/jobs`, body, {
       ...config, skipAuthReplay: true, timeout: 120_000,

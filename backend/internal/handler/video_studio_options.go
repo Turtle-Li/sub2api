@@ -3,12 +3,33 @@ package handler
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
+
+// Decode as a value (not a pointer) so JSON null cannot masquerade as omission.
+type studioJSONBool struct{ value *bool }
+
+func (b *studioJSONBool) UnmarshalJSON(data []byte) error {
+	if err := json.Unmarshal(data, &b.value); err != nil {
+		return err
+	}
+	if b.value == nil {
+		return errors.New("video option must be a JSON boolean")
+	}
+	return nil
+}
+
+func (q studioSubmission) validateBooleanOptions(m service.VideoStudioModel) error {
+	if (q.Audio != nil && !m.SupportsAudio) || (q.Watermark != nil && !m.SupportsWatermark) || (q.PromptExtend != nil && !m.SupportsPromptExtend) {
+		return errors.New("此模型不支持所选音频、水印或提示词扩写参数")
+	}
+	return nil
+}
 
 func (q studioSubmission) validateMuseOptions(m service.VideoStudioModel) error {
 	if q.NativeSize == "" && q.Resolution == "" && q.Timeout == nil && q.Extra == "" {

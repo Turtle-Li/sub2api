@@ -871,6 +871,9 @@ func (s *AccountTestService) testBedrockAccountConnection(c *gin.Context, ctx co
 
 // testOpenAIAccountConnection tests an OpenAI account's connection
 func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account *Account, modelID string, prompt string, mode string, opts ...AccountTestOptions) error {
+	if account.isWorkBuddyVideoOnly() {
+		return s.sendErrorAndEnd(c, "This account is video-only; the text/connection test does not submit video jobs")
+	}
 	ctx := c.Request.Context()
 	mode = normalizeAccountTestMode(mode)
 

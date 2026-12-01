@@ -31,11 +31,15 @@ func (j VideoStudioJob) posterTTL(now time.Time) time.Duration {
 	if j.Status != "completed" || j.Receipt == "" || j.CreatedAt.IsZero() || j.UserID <= 0 || j.GroupID <= 0 || j.KeyID < 0 {
 		return 0
 	}
-	ttl := j.CreatedAt.Add(studioPosterLifetime).Sub(now)
+	lifetime := studioPosterLifetime
+	if IsWorkBuddyVideoTaskID(j.Receipt) {
+		lifetime = workBuddyVideoReceiptWindow
+	}
+	ttl := j.CreatedAt.Add(lifetime).Sub(now)
 	if ttl <= 0 {
 		return 0
 	}
-	return min(studioPosterLifetime, ttl)
+	return min(lifetime, ttl)
 }
 
 func (j VideoStudioJob) posterKey() string {
@@ -195,6 +199,8 @@ func (s *OpenAIGatewayService) ReadVideoStudioPoster(ctx context.Context, j Vide
 				return nil, ErrVideoStudioNotFound
 			}
 			accountID = job.AccountID
+		} else if j.Model == GoodPutWanVideoModel {
+			return nil, ErrVideoStudioNotFound
 		} else {
 			pending, loadErr := s.LoadGrokVideoPendingBilling(ctx, j.Receipt, k.UserID, k.ID)
 			if loadErr != nil || pending == nil || pending.Model != j.Model {

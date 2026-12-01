@@ -4,12 +4,14 @@
 
 ## UI / API 实现契约
 
+Wan 3.0 的分组、尺寸报价和前端兼容规则另见 [GoodPut Wan 3.0](../goodput-wan-video.md)；下表记录既有渠道契约。
+
 沿用登录态 `/api/v1/video-studio`，不接收浏览器组 ID、Key ID 或凭据。`/models` 返回已获准且有价格/账户的目录，含已有 seconds/sizes/supports_frames/supports_seed/quotes 等；新增 `reference_kinds: ('image'|'video'|'audio'|'file')[]`、`muse_options?: {resolution_max_bytes:number,extra_max_bytes:number,timeout_max:number,native_size_max_bytes:number}`。目录缺少可选字段时按老目录（仅参考图，不显示额外项）处理。
 
 | 请求项 | Muse | H3 | H3 Fast |
 |---|---|---|---|
 | 提示词（必填，最多 8192 UTF-8 字节） | 是 | 是 | 是 |
-| 创作时的时长设置 | **渠道自动**，不提供时长控件，提交不带 `seconds` | 可选整数 4–15 秒；默认 5 | 可选整数 5–14 秒；默认 5 |
+| 创作时的时长设置 | **渠道自动**，不提供时长控件，提交不带 `seconds` | 可选整数 4–15 秒；默认 5。1344×768 纯文字新单仅 5–15 秒（已复现上游拒绝 4 秒）；不擅自加时 | 可选整数 5–14 秒；默认 5 |
 | `size`（已有字段） | 画幅 auto/16:9/9:16/1:1；原生画质与比例是创作意图，不保证成片尺寸 | auto/1344x768/768x1344/768x768/1024x768/768x1024/1536x672 | auto/1344x768/768x1344 |
 | 可选 `native_size`、`resolution` | 原生画布意图（最多64字节，和所选画幅互斥）、画质文字意图（最多64字节），非计费分辨率 | — | — |
 | 可选 `timeout`、`extra` | 原生任务等待上限1–600秒（留空由渠道决定）、补充描述文本（最多4096字节）；不是网页超时或任意 JSON | — | — |

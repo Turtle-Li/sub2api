@@ -22,6 +22,9 @@ type VideoStudioParameters struct {
 	MaterialMode   string                  `json:"material_mode"`
 	ReferenceCount int                     `json:"reference_count"`
 	Seed           *int64                  `json:"seed,omitempty"`
+	Audio          *bool                   `json:"audio,omitempty"`
+	Watermark      *bool                   `json:"watermark,omitempty"`
+	PromptExtend   *bool                   `json:"prompt_extend,omitempty"`
 }
 
 // VideoStudioJob is a private history index, not a provider job or a second billing ledger.
@@ -51,8 +54,12 @@ func (j VideoStudioJob) Visible(now time.Time) VideoStudioJob {
 	if j.KeyID == VideoStudioWalletSlot && j.Status == "completed" && j.ChargedAmount == nil {
 		j.BillingReview = true
 	}
-	if IsGoodPutVideoModel(j.Model) || (j.Model == MuseVideoModel && j.KeyID == VideoStudioWalletSlot) {
-		expiry := j.CreatedAt.Add(goodPutVideoReceiptWindow)
+	if IsStudioFrameVideoModel(j.Model) || (j.Model == MuseVideoModel && j.KeyID == VideoStudioWalletSlot) {
+		window := goodPutVideoReceiptWindow
+		if IsWorkBuddyVideoTaskID(j.Receipt) {
+			window = workBuddyVideoReceiptWindow
+		}
+		expiry := j.CreatedAt.Add(window)
 		j.ExpiresAt = &expiry
 		if !now.Before(expiry) && j.Receipt != "" && j.Status != "failed" {
 			j.Status = "expired"
@@ -80,6 +87,11 @@ type VideoStudioStore interface {
 	UpdateVideoStudioJob(context.Context, int64, string, string, string, bool) error
 }
 
+type VideoStudioBoundLister interface {
+	FindBoundVideoStudioJob(context.Context, int64, int64, int64, string) (VideoStudioJob, error)
+	ListBoundVideoStudioJobs(context.Context, int64, int64, int64, string, int) ([]VideoStudioJob, error)
+}
+
 func (s *APIKeyService) VideoStudioStore() VideoStudioStore {
 	if s == nil {
 		return nil
@@ -105,24 +117,35 @@ const (
 )
 
 type VideoStudioModel struct {
-	DurationMode   VideoStudioDurationMode `json:"duration_mode"`
-	ReferenceKinds []string                `json:"reference_kinds"`
-	MuseOptions    *VideoStudioMuseOptions `json:"muse_options,omitempty"`
-	ID             string                  `json:"id"`
-	Label          string                  `json:"label"`
-	Provider       string                  `json:"provider"`
-	MinSeconds     int                     `json:"min_seconds"`
-	MaxSeconds     int                     `json:"max_seconds"`
-	DefaultSeconds int                     `json:"default_seconds"`
-	Sizes          []string                `json:"sizes"`
-	SupportsFrames bool                    `json:"supports_frames"`
-	SupportsSeed   bool                    `json:"supports_seed"`
-	MaxReferences  int                     `json:"max_references"`
-	Quotes         map[int]float64         `json:"quotes"`
-	Currency       string                  `json:"currency"`
-	QuoteID        string                  `json:"quote_id"`
-	KeyID          int64                   `json:"-"`
-	GroupID        int64                   `json:"-"`
+	OfficialPrices       map[string]MediaStudioVideoOfficialPrice `json:"official_prices,omitempty"`
+	DurationMode         VideoStudioDurationMode                  `json:"duration_mode"`
+	ReferenceKinds       []string                                 `json:"reference_kinds"`
+	MuseOptions          *VideoStudioMuseOptions                  `json:"muse_options,omitempty"`
+	ID                   string                                   `json:"id"`
+	Label                string                                   `json:"label"`
+	Provider             string                                   `json:"provider"`
+	MinSeconds           int                                      `json:"min_seconds"`
+	MaxSeconds           int                                      `json:"max_seconds"`
+	DefaultSeconds       int                                      `json:"default_seconds"`
+	Sizes                []string                                 `json:"sizes"`
+	SupportsFrames       bool                                     `json:"supports_frames"`
+	SupportsSeed         bool                                     `json:"supports_seed"`
+	SupportsAudio        bool                                     `json:"supports_audio"`
+	SupportsWatermark    bool                                     `json:"supports_watermark"`
+	SupportsPromptExtend bool                                     `json:"supports_prompt_extend"`
+	MaxReferences        int                                      `json:"max_references"`
+	Quotes               map[int]float64                          `json:"quotes"`
+	SizeQuotes           map[string]map[int]float64               `json:"size_quotes,omitempty"`
+	Currency             string                                   `json:"currency"`
+	QuoteID              string                                   `json:"quote_id"`
+	KeyID                int64                                    `json:"-"`
+	GroupID              int64                                    `json:"-"`
+}
+
+var videoStudioCatalogueModels = [...]string{MuseVideoModel, GoodPutH3Model, KlingVideoModel, GoodPutWanVideoModel}
+
+func isVideoStudioCatalogueModel(id string) bool {
+	return slices.Contains(videoStudioCatalogueModels[:], id)
 }
 
 func studioModel(id string) VideoStudioModel {
@@ -137,21 +160,56 @@ func studioModel(id string) VideoStudioModel {
 		m.MinSeconds, m.MaxSeconds, m.DefaultSeconds = MuseVideoDefaultSeconds, MuseVideoDefaultSeconds, MuseVideoDefaultSeconds
 		m.Sizes = []string{"16:9", "9:16", "1:1"}
 	case GoodPutH3Model:
-		m.Provider = "goodput"
+		m.Provider = "h3"
 		m.Label = "H3"
 		m.SupportsFrames = true
 		m.MinSeconds = 4
 		m.Sizes = []string{"1344x768", "768x1344", "768x768", "1024x768", "768x1024", "1536x672"}
 	case GoodPutH3FastModel:
-		m.Provider = "goodput"
+		// Preserve the distinct legacy variant's metadata without offering a new
+		// Fast entry in the session catalogue or routing it as standard H3.
+		m.Provider = "h3"
 		m.Label = "H3 Fast"
 		m.SupportsFrames = true
 		m.SupportsSeed = true
 		m.MinSeconds = 5
 		m.MaxSeconds = 14
 		m.Sizes = []string{"1344x768", "768x1344"}
+	case KlingVideoModel:
+		m.Provider = "kling"
+		m.Label = "可灵 3.0"
+		m.SupportsFrames = true
+		m.MinSeconds = 5
+		m.MaxReferences = 0
+		m.ReferenceKinds = []string{"image"}
+		m.Sizes = []string{"1280x720", "720x1280", "720x720"}
+	case GoodPutWanVideoModel:
+		m.Provider = "wan"
+		m.Label = "万相 3.0"
+		m.MinSeconds, m.MaxSeconds, m.DefaultSeconds = goodPutWanMinSeconds, goodPutWanMaxSeconds, goodPutWanDefaultSeconds
+		m.SupportsFrames = true
+		m.SupportsSeed = true
+		m.SupportsAudio = true
+		m.SupportsWatermark = true
+		m.SupportsPromptExtend = true
+		m.MaxReferences = 0
+		m.ReferenceKinds = []string{"image"}
+		for _, tier := range goodPutWanVideoTiers {
+			m.Sizes = append(m.Sizes, tier.sizes[:]...)
+		}
 	}
 	return m
+}
+
+// QuoteFor uses the default-size quote only when the caller omitted size, or
+// when all advertised sizes share the same pricing table.
+func (m VideoStudioModel) QuoteFor(size string, seconds int) (float64, bool) {
+	quotes := m.Quotes
+	if m.SizeQuotes != nil && size != "" {
+		quotes = m.SizeQuotes[size]
+	}
+	amount := quotes[seconds]
+	return amount, finitePositiveVideoCost(amount)
 }
 
 // Listing is advisory. A fresh catalogue is compared on submit, then shared key admission and the media gateway run.
@@ -167,70 +225,108 @@ func (s *OpenAIGatewayService) VideoStudioModels(ctx context.Context, keys []*AP
 		if !g.IsActive() || g.IsSubscriptionType() || !GroupAllowsImageGeneration(g) || !studioWalletAccess(s.cfg, k.User, g) {
 			continue
 		}
-		muse := s.StudioModelGroup(g, MuseVideoModel)
-		h3 := s.StudioModelGroup(g, GoodPutH3Model) || s.StudioModelGroup(g, GoodPutH3FastModel)
-		if !muse && !h3 {
-			continue
-		}
-		accounts, ok := accountsByGroup[g.ID]
-		if !ok {
-			var err error
-			accounts, err = s.accountRepo.ListSchedulableByGroupIDAndPlatform(ctx, g.ID, PlatformOpenAI)
-			if err != nil {
-				return nil, err
-			}
-			accountsByGroup[g.ID] = accounts
-		}
-		for _, id := range []string{MuseVideoModel, GoodPutH3Model, GoodPutH3FastModel} {
-			if seen[id] || (id == MuseVideoModel) != muse || !slices.Contains(g.ModelAllowlist.Models, id) {
+		for _, id := range videoStudioCatalogueModels {
+			if seen[id] || !s.StudioModelGroup(g, id) || (id == KlingVideoModel && !s.CanSubmitKlingVideo(g)) ||
+				(id == GoodPutWanVideoModel && !s.CanSubmitGoodPutVideo(g)) {
 				continue
 			}
-			cap := OpenAIEndpointCapabilityGoodPutVideo
-			if muse {
-				cap = OpenAIEndpointCapabilityMuseVideo
+			accounts, ok := accountsByGroup[g.ID]
+			if !ok {
+				var err error
+				accounts, err = s.accountRepo.ListSchedulableByGroupIDAndPlatform(ctx, g.ID, PlatformOpenAI)
+				if err != nil {
+					return nil, err
+				}
+				accountsByGroup[g.ID] = accounts
 			}
 			mapped := slices.ContainsFunc(accounts, func(a Account) bool {
-				return a.IsSchedulable() && a.SupportsOpenAIEndpointCapability(cap) && a.GetModelMapping()[id] == id
+				if !a.IsSchedulable() {
+					return false
+				}
+				switch id {
+				case MuseVideoModel:
+					return a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityMuseVideo) && a.GetModelMapping()[id] == id
+				case GoodPutH3Model:
+					return (a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityGoodPutVideo) && a.GetModelMapping()[id] == id) ||
+						(s.PreferWorkBuddyVideoH3(g) && s.WorkBuddyVideoAccountMatches(&a, id))
+				case KlingVideoModel:
+					return s.WorkBuddyVideoAccountMatches(&a, id)
+				case GoodPutWanVideoModel:
+					return a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityGoodPutVideo) && a.GetModelMapping()[id] == id
+				}
+				return false
 			})
 			if !mapped {
 				continue
 			}
-			if (muse && !s.HasMuseVideoPrice(ctx, k)) || (h3 && !s.HasGoodPutVideoPrice(ctx, k, id)) {
+			if (id == MuseVideoModel && !s.HasMuseVideoPrice(ctx, k)) || (IsGoodPutVideoModel(id) && !s.HasGoodPutVideoPrice(ctx, k, id)) ||
+				(id == KlingVideoModel && !s.HasKlingVideoPrice(ctx, k)) {
 				continue
 			}
 			m := studioModel(id)
 			m.KeyID = k.ID
 			m.GroupID = g.ID
-			m.Quotes = map[int]float64{}
-			factor := resolveVideoRateMultiplier(k, s.ResolveUserGroupRateMultiplier(ctx, k.UserID, g.ID, g.RateMultiplier))
-			if !finitePositiveVideoCost(factor) {
+			if !s.priceVideoStudioModel(ctx, k, &m) {
 				continue
 			}
-			for n := m.MinSeconds; n <= m.MaxSeconds; n++ {
-				cost := s.calculateOpenAIVideoCost(ctx, id, k, &OpenAIForwardResult{VideoCount: 1, VideoDurationSeconds: n, VideoResolution: VideoBillingResolution720P}, factor)
-				finalizeUsageCurrency(cost, k, false)
-				amount := QuantizeUsageBillingAmount(cost.ActualCost)
-				unit := costCurrency(cost)
-				if !finitePositiveVideoCost(amount) || (m.Currency != "" && m.Currency != unit) {
-					break
-				}
-				m.Currency = unit
-				m.Quotes[n] = amount
-			}
-			if len(m.Quotes) != m.MaxSeconds-m.MinSeconds+1 {
-				continue
-			}
-			prices, _ := json.Marshal(m.Quotes)
-			sum := sha256.Sum256([]byte(fmt.Sprintf("%d:%d:%d:%s:%s:%s", k.UserID, k.ID, g.ID, id, m.Currency, prices)))
-			m.QuoteID = hex.EncodeToString(sum[:])
 			out = append(out, m)
 			seen[id] = true
 		}
-		if len(out) == 3 {
+		if len(out) == len(videoStudioCatalogueModels) {
 			break
 		}
 	}
 	return out, nil
+}
+
+func (s *OpenAIGatewayService) priceVideoStudioModel(ctx context.Context, k *APIKey, m *VideoStudioModel) bool {
+	factor := resolveVideoRateMultiplier(k, s.ResolveUserGroupRateMultiplier(ctx, k.UserID, k.Group.ID, k.Group.RateMultiplier))
+	if !finitePositiveVideoCost(factor) {
+		return false
+	}
+	quoteTier := func(tier string) (map[int]float64, bool) {
+		quotes := make(map[int]float64, m.MaxSeconds-m.MinSeconds+1)
+		for n := m.MinSeconds; n <= m.MaxSeconds; n++ {
+			cost := s.calculateOpenAIVideoCost(ctx, m.ID, k, &OpenAIForwardResult{VideoCount: 1, VideoDurationSeconds: n, VideoResolution: tier}, factor)
+			finalizeUsageCurrency(cost, k, false)
+			amount, unit := QuantizeUsageBillingAmount(cost.ActualCost), costCurrency(cost)
+			if !finitePositiveVideoCost(amount) || (m.Currency != "" && m.Currency != unit) {
+				return nil, false
+			}
+			m.Currency = unit
+			quotes[n] = amount
+		}
+		return quotes, true
+	}
+	var priceTable any
+	if m.ID == GoodPutWanVideoModel {
+		m.SizeQuotes = make(map[string]map[int]float64, len(m.Sizes))
+		for _, tier := range goodPutWanVideoTiers {
+			quotes, ok := quoteTier(tier.resolution)
+			if !ok {
+				return false
+			}
+			for _, size := range tier.sizes {
+				m.SizeQuotes[size] = quotes
+			}
+		}
+		m.Quotes = m.SizeQuotes[goodPutWanDefaultSize]
+		priceTable = []any{goodPutWanDefaultSize, m.SizeQuotes}
+	} else {
+		var ok bool
+		m.Quotes, ok = quoteTier(VideoBillingResolution720P)
+		if !ok {
+			return false
+		}
+		priceTable = m.Quotes
+	}
+	prices, err := json.Marshal(priceTable)
+	if err != nil {
+		return false
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%d:%d:%d:%s:%s:%s", k.UserID, k.ID, k.Group.ID, m.ID, m.Currency, prices)))
+	m.QuoteID = hex.EncodeToString(sum[:])
+	return true
 }
 
 type videoStudioQuoteKey struct{}

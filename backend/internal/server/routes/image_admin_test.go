@@ -36,12 +36,14 @@ func TestImageAdminRoutesRejectAnonymousAndAllScopedPermissions(t *testing.T) {
 	users := service.NewUserService(&scopedRouteUsers{}, nil, nil, nil)
 	auth := middleware.NewAdminAuthMiddleware(nil, users, settings, nil)
 	router := gin.New()
-	RegisterAdminRoutes(router.Group("/api/v1"), &handler.Handlers{Admin: &handler.AdminHandlers{}}, auth,
+	RegisterAdminRoutes(router.Group("/api/v1"), &handler.Handlers{Admin: &handler.AdminHandlers{}, OpenAIGateway: &handler.OpenAIGatewayHandler{}}, auth,
 		middleware.AuditLogMiddleware(func(c *gin.Context) { c.Next() }),
-		middleware.StepUpAuthMiddleware(func(c *gin.Context) { c.Next() }), nil, nil)
+		middleware.StepUpAuthMiddleware(func(c *gin.Context) { c.Next() }), settings, nil)
 	for _, tc := range []struct{ method, path, body string }{
 		{"GET", "/api/v1/admin/groups/2/image-models", ""},
 		{"PATCH", "/api/v1/admin/accounts/2/workbuddy-image-policy", `{"native_retry_accepted":true}`},
+		{"GET", "/api/v1/admin/media-studio/model-policy", ""},
+		{"PUT", "/api/v1/admin/media-studio/model-policy", `{}`},
 	} {
 		for _, credential := range []string{"", key} {
 			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))

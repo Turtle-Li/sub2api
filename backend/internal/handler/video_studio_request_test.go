@@ -53,6 +53,16 @@ func TestVideoStudioRequestSeparatesRolesAndUsesNativePayloads(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestVideoStudioH3RejectsKnownLandscapeTextOrderBeforeDispatch(t *testing.T) {
+	m := service.VideoStudioModel{ID: service.GoodPutH3Model, MinSeconds: 4, MaxSeconds: 15, SupportsFrames: true, Sizes: []string{"1344x768"}}
+	q := studioSubmission{Model: m.ID, Prompt: "Clouds move", Seconds: 4, Size: "1344x768"}
+	_, err := q.providerBody(t.Context(), m)
+	require.ErrorContains(t, err, "5 秒")
+	q.First = testStudioPNG
+	_, err = q.providerBody(t.Context(), m)
+	require.NoError(t, err)
+}
+
 func TestVideoStudioMuseAutomaticDurationWireContract(t *testing.T) {
 	ctx := t.Context()
 	m := service.VideoStudioModel{ID: service.MuseVideoModel, MinSeconds: 6, MaxSeconds: 6, DefaultSeconds: 6}
@@ -126,4 +136,24 @@ func TestVideoStudioRejectsDamagedRasterUnknownArrayAndExhaustedBudget(t *testin
 	require.NoError(t, err)
 	_, err = decodeStudioSubmission([]byte(strings.TrimSuffix(string(b), "}") + `,"references":["","",""]}`))
 	require.Error(t, err)
+}
+
+func TestVideoStudioBooleanOptionsRequireJSONBooleans(t *testing.T) {
+	const legacy = `{"request_id":"01636b55-d5ba-46a0-87d8-292de0c73810","model":"wan/wan3.0-video","quote_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","prompt":"pan","seconds":5,"size":"1280x720","seed":0}`
+	q, err := decodeStudioSubmission([]byte(legacy))
+	require.NoError(t, err)
+	encoded, err := json.Marshal(q)
+	require.NoError(t, err)
+	require.Equal(t, legacy, string(encoded), "omitting the options must preserve historical fingerprint input")
+
+	for _, field := range []string{"audio", "watermark", "prompt_extend"} {
+		t.Run(field, func(t *testing.T) {
+			for _, value := range []string{`"false"`, "1", "null", "{}", "[]"} {
+				_, err := decodeStudioSubmission([]byte(strings.TrimSuffix(legacy, "}") + `,"` + field + `":` + value + "}"))
+				require.Error(t, err, value)
+			}
+			_, err := decodeStudioSubmission([]byte(strings.TrimSuffix(legacy, "}") + `,"` + field + `":true,"` + field + `":false}`))
+			require.Error(t, err, "duplicate option")
+		})
+	}
 }

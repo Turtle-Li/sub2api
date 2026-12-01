@@ -1,6 +1,11 @@
 package service
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
 
 func TestVideoStudioDurationCapabilities(t *testing.T) {
 	for _, tc := range []struct {
@@ -23,5 +28,19 @@ func TestVideoStudioQuoteBindsBothPriceAndWalletCurrency(t *testing.T) {
 	}
 	if !acceptsStudioQuote(t.Context(), 0.75, "USD") {
 		t.Fatal("existing non-studio API requests have no studio quote")
+	}
+}
+
+func TestVideoStudioBooleanCapabilitiesJSON(t *testing.T) {
+	for _, id := range videoStudioCatalogueModels {
+		t.Run(id, func(t *testing.T) {
+			body, err := json.Marshal(studioModel(id))
+			require.NoError(t, err)
+			var item map[string]any
+			require.NoError(t, json.Unmarshal(body, &item))
+			for _, field := range []string{"supports_audio", "supports_watermark", "supports_prompt_extend"} {
+				require.Equal(t, id == GoodPutWanVideoModel, item[field], field)
+			}
+		})
 	}
 }

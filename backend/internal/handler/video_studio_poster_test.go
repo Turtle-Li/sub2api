@@ -71,7 +71,7 @@ func TestVideoStudioGalleryCompletedBeforeFirstPlay(t *testing.T) {
 		name, model string
 		immediate   bool
 	}{
-		{"Muse observed completion", service.MuseVideoModel, false}, {"H3 observed completion", service.GoodPutH3Model, false}, {"H3 immediate complete without verified meter", service.GoodPutH3FastModel, true},
+		{"Muse observed completion", service.MuseVideoModel, false}, {"H3 observed completion", service.GoodPutH3Model, false}, {"H3 immediate complete without verified meter", service.GoodPutH3Model, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			model := tc.model

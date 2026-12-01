@@ -1,4 +1,5 @@
 import { buildGatewayUrl } from './client'
+import type { OfficialMediaPrice } from '@/utils/mediaPrice'
 
 export type BatchImageStatus =
   | 'submitting'
@@ -112,6 +113,7 @@ export interface BatchImageModelCapabilities {
 
 export interface BatchImageModel {
   readonly prices?: Readonly<Record<string, { readonly min: number; readonly max: number }>>
+  readonly official_prices?: Readonly<Record<string, OfficialMediaPrice>>
   capabilities?: BatchImageModelCapabilities
   id: string
   object: string

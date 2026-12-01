@@ -894,6 +894,8 @@ export interface CreateGroupRequest {
 }
 
 export interface UpdateGroupRequest {
+  /** Raw server updated_at value when saving an edit optimistically. */
+  readonly expected_updated_at?: string
   name?: string
   description?: string | null
   i18n?: GroupI18n

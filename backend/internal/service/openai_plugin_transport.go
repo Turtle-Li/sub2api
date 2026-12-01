@@ -36,6 +36,9 @@ func (s *OpenAIGatewayService) doOpenAIModelUpstream(request *http.Request, prox
 // doOpenAIUpstream 只在 OpenAI OAuth 能力绑定已启用时把真实请求交给插件。
 // 插件返回标准 http.Response，响应解析、错误映射、SSE 和计费仍由现有核心链处理。
 func (s *OpenAIGatewayService) doOpenAIUpstream(request *http.Request, _ string, account *Account) (*http.Response, error) {
+	if account.isWorkBuddyVideoOnly() {
+		return nil, errors.New("video relay account cannot be used for this endpoint")
+	}
 	// Native public media uses doMuseRequest; only the native batch provider
 	// may use this shared transport for a Muse account.
 	if account.IsMuseMediaOnly() {

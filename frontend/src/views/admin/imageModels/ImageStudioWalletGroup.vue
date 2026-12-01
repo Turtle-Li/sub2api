@@ -5,6 +5,7 @@ import type { AdminGroup } from '@/types'
 import { extractApiErrorMessage } from '@/utils/apiError'
 
 const props = defineProps<{ groups: readonly AdminGroup[] }>()
+const emit = defineEmits<{ changed: [config: ImageStudioWalletConfig] }>()
 const current = ref<ImageStudioWalletConfig | null>(null)
 const draftGroup = ref(0)
 const draftAccounts = ref('')
@@ -46,8 +47,10 @@ async function save() {
   error.value = ''
   saved.value = false
   try {
-    adopt(await setImageStudioWalletGroup(draft.value, current.value))
+    const updated = await setImageStudioWalletGroup(draft.value, current.value)
+    adopt(updated)
     saved.value = true
+    emit('changed', updated)
   } catch (cause) {
     error.value = extractApiErrorMessage(cause, '保存工作台分组失败。请重新读取设置后再试。')
   } finally { saving.value = false }

@@ -1,0 +1,91 @@
+import { apiClient } from '../client'
+
+const modelPolicyRoute = '/admin/media-studio/model-policy'
+
+export type MediaStudioModelKind = 'image' | 'video'
+
+export type MediaStudioOfficialPriceCurrency = 'CNY' | 'USD'
+
+export type MediaStudioOfficialPriceUnit = 'image' | 'second' | 'video'
+
+/**
+ * Independent official reference price for display/comparison only.
+ * Never used as site billing or settlement pricing.
+ */
+export interface MediaStudioOfficialPrice {
+  amount: number
+  currency: MediaStudioOfficialPriceCurrency
+  unit: MediaStudioOfficialPriceUnit
+  source_name: string
+  source_url: string
+  verified_on: string
+}
+
+export type MediaStudioOfficialPrices = Record<string, MediaStudioOfficialPrice>
+
+export interface MediaStudioModelPolicyEntry {
+  disabled: boolean
+  official_prices?: MediaStudioOfficialPrices | null
+}
+
+export interface MediaStudioModelPolicyUpdateEntry {
+  disabled: boolean
+  official_prices: MediaStudioOfficialPrices
+}
+
+export interface MediaStudioModelPolicyModels {
+  image: Record<string, MediaStudioModelPolicyEntry>
+  video: Record<string, MediaStudioModelPolicyEntry>
+}
+
+export interface MediaStudioModelPolicySnapshot {
+  revision: string
+  models: MediaStudioModelPolicyModels
+}
+
+export type MediaStudioVideoPriceStorage = 'model_pricing' | 'video_model_prices'
+
+export interface MediaStudioVideoModel {
+  id: string
+  label: string
+  group_id: number
+  dispatch_enabled: boolean
+  price_storage: MediaStudioVideoPriceStorage
+  price_tiers: string[]
+  official_price_tiers: string[]
+}
+
+export interface MediaStudioVideoCatalog {
+  enabled: boolean
+  models: MediaStudioVideoModel[]
+}
+
+export interface MediaStudioModelPolicyResponse {
+  policy: MediaStudioModelPolicySnapshot
+  video: MediaStudioVideoCatalog
+}
+
+export interface UpdateMediaStudioModelPolicyRequest {
+  expected_revision: string
+  kind: MediaStudioModelKind
+  model: string
+  policy: MediaStudioModelPolicyUpdateEntry
+}
+
+export async function getMediaStudioModelPolicy(
+  signal?: AbortSignal,
+): Promise<MediaStudioModelPolicyResponse> {
+  const { data } = await apiClient.get<MediaStudioModelPolicyResponse>(modelPolicyRoute, { signal })
+  return data
+}
+
+/**
+ * Persists a single model's workspace toggle and official reference prices.
+ * Leaves 409 conflict errors from apiClient untouched for caller re-read/confirmation.
+ */
+export async function updateMediaStudioModelPolicy(
+  change: UpdateMediaStudioModelPolicyRequest,
+): Promise<MediaStudioModelPolicySnapshot> {
+  const { data } = await apiClient.put<MediaStudioModelPolicySnapshot>(modelPolicyRoute, change)
+  return data
+}

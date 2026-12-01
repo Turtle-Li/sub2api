@@ -53,20 +53,23 @@ func (r *studioReferences) UnmarshalJSON(data []byte) error {
 }
 
 type studioSubmission struct {
-	ID         string           `json:"request_id"`
-	Model      string           `json:"model"`
-	Quote      string           `json:"quote_id"`
-	Prompt     string           `json:"prompt"`
-	Seconds    int              `json:"seconds"`
-	Size       string           `json:"size,omitempty"`
-	Seed       *int64           `json:"seed,omitempty"`
-	First      string           `json:"first_frame,omitempty"`
-	Last       string           `json:"last_frame,omitempty"`
-	References studioReferences `json:"references,omitempty"`
-	NativeSize string           `json:"native_size,omitempty"`
-	Resolution string           `json:"resolution,omitempty"`
-	Timeout    *int             `json:"timeout,omitempty"`
-	Extra      string           `json:"extra,omitempty"`
+	ID           string           `json:"request_id"`
+	Model        string           `json:"model"`
+	Quote        string           `json:"quote_id"`
+	Prompt       string           `json:"prompt"`
+	Seconds      int              `json:"seconds"`
+	Size         string           `json:"size,omitempty"`
+	Seed         *int64           `json:"seed,omitempty"`
+	First        string           `json:"first_frame,omitempty"`
+	Last         string           `json:"last_frame,omitempty"`
+	References   studioReferences `json:"references,omitempty"`
+	NativeSize   string           `json:"native_size,omitempty"`
+	Resolution   string           `json:"resolution,omitempty"`
+	Timeout      *int             `json:"timeout,omitempty"`
+	Extra        string           `json:"extra,omitempty"`
+	Audio        *bool            `json:"audio,omitempty"`
+	Watermark    *bool            `json:"watermark,omitempty"`
+	PromptExtend *bool            `json:"prompt_extend,omitempty"`
 }
 
 func (q studioSubmission) parameters() *service.VideoStudioParameters {
@@ -83,10 +86,22 @@ func (q studioSubmission) parameters() *service.VideoStudioParameters {
 	for _, v := range q.References {
 		kinds = append(kinds, studioMediaKind(v))
 	}
-	p := &service.VideoStudioParameters{MaterialMode: mode, ReferenceCount: len(q.References), Seed: q.Seed, ReferenceKinds: kinds, NativeSize: q.NativeSize, Resolution: q.Resolution, Timeout: q.Timeout, HasExtra: q.Extra != ""}
+	p := &service.VideoStudioParameters{
+		MaterialMode:   mode,
+		ReferenceCount: len(q.References),
+		ReferenceKinds: kinds,
+		Seed:           q.Seed,
+		NativeSize:     q.NativeSize,
+		Resolution:     q.Resolution,
+		Timeout:        q.Timeout,
+		HasExtra:       q.Extra != "",
+		Audio:          q.Audio,
+		Watermark:      q.Watermark,
+		PromptExtend:   q.PromptExtend,
+	}
 	if q.Model == service.MuseVideoModel {
 		p.DurationMode = service.VideoStudioDurationAutomatic
-	} else if service.IsGoodPutVideoModel(q.Model) {
+	} else if service.IsStudioFrameVideoModel(q.Model) {
 		p.DurationMode = service.VideoStudioDurationSelectable
 	}
 	return p
@@ -109,11 +124,15 @@ func decodeStudioSubmission(raw []byte) (studioSubmission, error) {
 	d.DisallowUnknownFields()
 	input := struct {
 		*studioSubmission
-		Seconds json.RawMessage `json:"seconds"`
+		Seconds      json.RawMessage `json:"seconds"`
+		Audio        studioJSONBool  `json:"audio"`
+		Watermark    studioJSONBool  `json:"watermark"`
+		PromptExtend studioJSONBool  `json:"prompt_extend"`
 	}{studioSubmission: &q}
 	if err := d.Decode(&input); err != nil || d.Decode(new(json.RawMessage)) != io.EOF {
 		return q, bad
 	}
+	q.Audio, q.Watermark, q.PromptExtend = input.Audio.value, input.Watermark.value, input.PromptExtend.value
 	// Normalize an absent Muse duration before fingerprinting. Explicit historical seconds
 	// keep the original fingerprint for receipt lookups; only new dispatches use today's catalogue.
 	if input.Seconds == nil && q.Model == service.MuseVideoModel {
@@ -122,7 +141,7 @@ func decodeStudioSubmission(raw []byte) (studioSubmission, error) {
 		return q, errors.New("时长字段无效：Muse 由渠道决定，其他模型须提交正整数秒数")
 	}
 	q.Prompt = strings.TrimSpace(q.Prompt)
-	if !validStudioID(q.ID) || q.Prompt == "" || !utf8.ValidString(q.Prompt) || len(q.Prompt) > 8192 || len(q.Quote) != 64 || (!service.IsGoodPutVideoModel(q.Model) && q.Model != service.MuseVideoModel) {
+	if !validStudioID(q.ID) || q.Prompt == "" || !utf8.ValidString(q.Prompt) || len(q.Prompt) > 8192 || len(q.Quote) != 64 || (!service.IsStudioFrameVideoModel(q.Model) && q.Model != service.MuseVideoModel) {
 		return q, errors.New("请检查模型、提示词或任务标识并刷新报价")
 	}
 	return q, nil
@@ -175,8 +194,14 @@ func (q studioSubmission) providerBody(ctx context.Context, m service.VideoStudi
 	if len(q.References) > m.MaxReferences || q.Last != "" && q.First == "" || (q.First != "" || q.Last != "") && (!m.SupportsFrames || len(q.References) > 0) {
 		return nil, errors.New("请使用首帧和可选尾帧，或单独使用参考图")
 	}
+	if err := service.ValidateGoodPutVideoIntent(q.Model, q.Size, int64(q.Seconds), q.First != "" || len(q.References) > 0); err != nil {
+		return nil, err
+	}
 	if q.Seed != nil && (!m.SupportsSeed || *q.Seed < 0 || *q.Seed > 2147483647) {
 		return nil, errors.New("此模型不支持所选随机种子")
+	}
+	if err := q.validateBooleanOptions(m); err != nil {
+		return nil, err
 	}
 	if err := q.validateMuseOptions(m); err != nil {
 		return nil, err
@@ -222,6 +247,15 @@ func (q studioSubmission) providerBody(ctx context.Context, m service.VideoStudi
 		if q.Seed != nil {
 			body["seed"] = *q.Seed
 		}
+		if q.Audio != nil {
+			body["audio"] = *q.Audio
+		}
+		if q.Watermark != nil {
+			body["watermark"] = *q.Watermark
+		}
+		if q.PromptExtend != nil {
+			body["prompt_extend"] = *q.PromptExtend
+		}
 		type media struct {
 			Type string `json:"type"`
 			URL  string `json:"url"`
@@ -242,7 +276,13 @@ func (q studioSubmission) providerBody(ctx context.Context, m service.VideoStudi
 	}
 	b, err := json.Marshal(body)
 	if service.IsGoodPutVideoModel(q.Model) && len(b) > service.GoodPutVideoRequestMaxBytes {
+		if q.Model == service.GoodPutWanVideoModel {
+			return nil, errors.New("万相 3.0 的整个请求不能超过 8 MiB，请缩小图片")
+		}
 		return nil, errors.New("H3 的整个请求不能超过 8 MiB，请缩小图片")
+	}
+	if q.Model == service.KlingVideoModel && len(b) > service.WorkBuddyVideoRequestMaxBytes {
+		return nil, errors.New("可灵 3.0 的整个请求不能超过 4 MiB，请缩小图片")
 	}
 	return b, err
 }

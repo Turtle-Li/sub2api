@@ -215,12 +215,17 @@ dialog.vs-player.vs-delivery-dialog[open] {
   flex-direction: column;
 }
 
+dialog.vs-player.vs-delivery-dialog {
+  width: min(1100px, calc(100vw - 32px));
+  max-height: min(88dvh, 780px);
+}
+
 dialog.vs-player.vs-delivery-dialog[data-layout="portrait"] {
-  width: min(860px, calc(100vw - 48px));
+  width: min(980px, calc(100vw - 36px));
 }
 
 dialog.vs-player.vs-delivery-dialog[data-layout="record"] {
-  width: min(680px, calc(100vw - 32px));
+  width: min(760px, calc(100vw - 32px));
 }
 
 dialog.vs-player.vs-delivery-dialog > .vs-player-head {
@@ -231,50 +236,92 @@ dialog.vs-player.vs-delivery-dialog > .vs-player-head {
   gap: 10px;
   padding: 12px 18px;
   border-bottom: 1px solid var(--vs-line);
-  background: var(--vs-surface);
+  background: color-mix(in srgb, var(--vs-surface) 88%, transparent);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  backdrop-filter: blur(20px) saturate(160%);
+}
+
+.vs-inspector-toggle {
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--vs-line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--vs-field) 84%, transparent);
+  color: var(--vs-ink);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.vs-inspector-toggle:hover,
+.vs-inspector-toggle[aria-expanded="true"] {
+  border-color: var(--vs-soft-line);
+  background: var(--vs-soft);
+  color: var(--vs-accent);
 }
 
 .vs-delivery-body {
   flex: 1 1 auto;
   min-height: 0;
   min-width: 0;
-  display: flex;
-  flex-direction: column;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 296px;
+  overflow: hidden;
+}
+
+dialog.vs-player.vs-delivery-dialog.is-inspector-collapsed .vs-delivery-body {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 dialog.vs-player.vs-delivery-dialog[data-layout="portrait"] .vs-delivery-body {
   display: grid;
-  grid-template-columns: minmax(260px, 0.92fr) minmax(320px, 1.08fr);
+  grid-template-columns: minmax(0, 1fr) 296px;
   overflow: hidden;
 }
 
-/* Media Stage (dark cinema matte, strictly sized by measured media aspect) */
+dialog.vs-player.vs-delivery-dialog.is-inspector-collapsed[data-layout="portrait"] .vs-delivery-body {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* Media Stage (cinema-first dominant viewport) */
 .vs-delivery-stage {
-  --stage-max-h: min(50dvh, 450px);
+  --stage-max-h: min(72dvh, 640px);
   position: relative;
-  flex: none;
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   min-width: 0;
-  min-height: 0;
-  padding: 14px 18px;
-  background: radial-gradient(circle at 50% 42%, #111c24 0%, #080d10 74%);
+  min-height: min(56dvh, 460px);
+  padding: 16px 20px;
+  background: radial-gradient(circle at 50% 42%, #111c24 0%, #070b0f 76%);
   color: #f1f5f9;
   overflow: hidden;
 }
 
 dialog.vs-player.vs-delivery-dialog[data-layout="portrait"] .vs-delivery-stage {
-  --stage-max-h: min(64dvh, 540px);
+  --stage-max-h: min(74dvh, 660px);
   padding: 18px;
 }
 
 dialog.vs-player.vs-delivery-dialog[data-layout="record"] .vs-delivery-stage {
+  min-height: 240px;
   padding: 16px 18px;
+}
+
+@media (max-width: 820px) {
+  .vs-delivery-body,
+  dialog.vs-player.vs-delivery-dialog[data-layout="portrait"] .vs-delivery-body {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+  }
+  .vs-delivery-stage {
+    min-height: min(44dvh, 340px);
+    --stage-max-h: min(52dvh, 420px);
+  }
 }
 
 .vs-stage-overlay-top {

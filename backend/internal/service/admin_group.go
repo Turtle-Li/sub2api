@@ -824,6 +824,9 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	if err := s.validateSimpleModeGroupAccess(group); err != nil {
 		return nil, err
 	}
+	if input.ExpectedUpdatedAt != nil && !group.UpdatedAt.Equal(*input.ExpectedUpdatedAt) {
+		return nil, ErrGroupChanged
+	}
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple && input.Platform == PlatformComposite {
 		return nil, infraerrors.BadRequest("SIMPLE_MODE_GROUP_NOT_BINDABLE", "composite groups are not supported in simple mode")
 	}
@@ -1144,7 +1147,7 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 		}
 	}
 
-	if err := s.groupRepo.Update(ctx, group); err != nil {
+	if err := s.saveGroupUpdate(ctx, group, input.ExpectedUpdatedAt); err != nil {
 		return nil, err
 	}
 
@@ -1228,6 +1231,19 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	}
 
 	return group, nil
+}
+
+func (s *adminServiceImpl) saveGroupUpdate(ctx context.Context, group *Group, expected *time.Time) error {
+	if expected == nil {
+		return s.groupRepo.Update(ctx, group)
+	}
+	repo, ok := s.groupRepo.(interface {
+		UpdateIfCurrent(context.Context, *Group, time.Time) error
+	})
+	if !ok {
+		return infraerrors.ServiceUnavailable("GROUP_REVISION_UNAVAILABLE", "Cannot safely save this group revision")
+	}
+	return repo.UpdateIfCurrent(ctx, group, *expected)
 }
 
 func normalizeGroupModelPricing(platform string, pricing []ChannelModelPricing) ([]ChannelModelPricing, error) {

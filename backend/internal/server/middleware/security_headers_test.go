@@ -17,6 +17,28 @@ func init() {
 	gin.SetMode(gin.TestMode)
 }
 
+func TestStudioPrivateMediaPolicy(t *testing.T) {
+	for _, tc := range []struct{ name, policy, expected string }{
+		{"default_allows_private_object_urls", "", "media-src 'self' blob:"},
+		{"explicit_restriction_is_preserved", "default-src 'self'; media-src 'none'", "media-src 'none'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := gin.New()
+			r.Use(SecurityHeaders(config.CSPConfig{Enabled: true, Policy: tc.policy}, nil))
+			r.GET("/video-studio", func(c *gin.Context) { c.Status(http.StatusOK) })
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/video-studio", nil))
+			var media []string
+			for _, d := range strings.Split(w.Header().Get("Content-Security-Policy"), ";") {
+				if d = strings.TrimSpace(d); strings.HasPrefix(d, "media-src ") {
+					media = append(media, d)
+				}
+			}
+			require.Equal(t, []string{tc.expected}, media)
+		})
+	}
+}
+
 func TestGenerateNonce(t *testing.T) {
 	t.Run("generates_valid_base64_string", func(t *testing.T) {
 		nonce, err := GenerateNonce()

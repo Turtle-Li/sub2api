@@ -14,14 +14,15 @@ func registerVideoStudioRoutes(auth *gin.RouterGroup, h *handler.Handlers, keys 
 	g := h.OpenAIGateway
 	bind := g.VideoStudioBind(middleware.OwnedSessionKeyAuth(keys, subs, cfg, handler.VideoStudioKeyID))
 	group := middleware.RequireGroupAssignment(settings, middleware.OpenAIErrorWriter)
-	v.GET("/models", g.VideoStudioModels)
+	policy := handler.MediaStudioPolicyRoutes(settings)
+	v.GET("/models", policy, g.VideoStudioModels)
 	v.GET("/jobs", g.VideoStudioList)
 	// Session routes do not inherit the public media ingress memory budget.
 	limit := int64(512 << 20)
 	if cfg != nil && cfg.Gateway.RequestBodyMemoryBudgetBytes > 0 {
 		limit = min(limit, cfg.Gateway.RequestBodyMemoryBudgetBytes)
 	}
-	v.POST("/jobs", middleware.RequestBodyLimit(handler.VideoStudioBodyLimit, httputil.NewBodyMemoryBudget(limit)), g.PrepareVideoStudioSubmit, bind, group, g.VideoStudioSubmit)
+	v.POST("/jobs", middleware.RequestBodyLimit(handler.VideoStudioBodyLimit, httputil.NewBodyMemoryBudget(limit)), policy, g.PrepareVideoStudioSubmit, bind, group, g.VideoStudioSubmit)
 	v.GET("/jobs/:id", g.PrepareVideoStudioRead, bind, group, g.VideoStudioGet)
 	v.GET("/jobs/:id/poster", g.PrepareVideoStudioRead, bind, group, g.VideoStudioPoster)
 	v.GET("/jobs/:id/content", g.PrepareVideoStudioRead, bind, group, g.VideoStudioContent)

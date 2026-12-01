@@ -1,0 +1,118 @@
+import type { ChannelModelPricing, PricingInterval } from '@/api/admin/channels'
+import type { MediaStudioModelKind, MediaStudioVideoPriceStorage } from '@/api/admin/mediaStudio'
+import type { AdminGroup, UpdateGroupRequest } from '@/types'
+
+export interface MediaPriceTarget {
+  readonly kind: MediaStudioModelKind
+  readonly id: string
+  readonly groupId: number
+  readonly storage: MediaStudioVideoPriceStorage
+  readonly tiers: readonly string[]
+}
+
+type PriceGroup = Pick<AdminGroup, 'id' | 'platform' | 'updated_at' | 'model_pricing' | 'video_model_prices'>
+
+export type MediaGroupPrice =
+  | { readonly editable: false; readonly reason: string }
+  | {
+    readonly editable: true
+    readonly currency: 'CNY' | 'USD'
+    readonly values: Readonly<Record<string, number | null>>
+    readonly buildUpdate: (edits: Readonly<Record<string, number>>) => UpdateGroupRequest | null
+  }
+
+const normalizeModel = (id: string) => id.trim().toLowerCase()
+const isPrice = (value: number) => Number.isFinite(value) && value > 0
+const hasOwn = (object: object, key: string) => Object.prototype.hasOwnProperty.call(object, key)
+
+function blankCard(group: PriceGroup, target: MediaPriceTarget, currency: 'CNY' | 'USD'): ChannelModelPricing {
+  return {
+    platform: group.platform, models: [target.id], billing_mode: target.kind, currency,
+    input_price: null, output_price: null, cache_write_price: null, cache_read_price: null,
+    image_input_price: null, image_output_price: null, per_request_price: null,
+    intervals: [], time_pricing: null,
+  }
+}
+
+function priceInterval(tier: string, amount: number, sortOrder: number): PricingInterval {
+  return {
+    min_tokens: 0, max_tokens: null, tier_label: tier, sort_order: sortOrder, per_request_price: amount,
+    input_price: null, output_price: null, cache_write_price: null, cache_read_price: null,
+    input_multiplier: null, output_multiplier: null, cache_write_multiplier: null, cache_read_multiplier: null,
+  }
+}
+
+/** Read and update only the bound group's precise billing fields. Never use fallback rates as authored amounts. */
+export function readMediaGroupPrice(group: PriceGroup, target: MediaPriceTarget): MediaGroupPrice {
+  if (target.groupId <= 0 || group.id !== target.groupId || !group.updated_at || !target.tiers.length) {
+    return { editable: false, reason: '未取得固定分组或可编辑档位，无法保存本站价。' }
+  }
+  const expected_updated_at = group.updated_at
+  const readValues = (read: (tier: string) => number | null): Record<string, number | null> =>
+    Object.fromEntries(target.tiers.map(tier => [tier, read(tier)]))
+  function changed(values: Record<string, number | null>, edits: Readonly<Record<string, number>>) {
+    const entries = Object.entries(edits)
+    if (entries.some(([tier, amount]) => !hasOwn(values, tier) || !isPrice(amount))) return []
+    return entries.filter(([tier, amount]) => values[tier] !== amount)
+  }
+
+  if (target.storage === 'video_model_prices') {
+    const allPrices = group.video_model_prices ?? {}
+    const tierPrices = hasOwn(allPrices, target.id) ? allPrices[target.id] : undefined
+    const values = readValues(tier => tierPrices?.[tier] ?? null)
+    return {
+      editable: true, currency: 'CNY', values,
+      buildUpdate(edits) {
+        const entries = changed(values, edits)
+        if (!entries.length) return null
+        return { expected_updated_at, video_model_prices: { ...allPrices, [target.id]: { ...tierPrices, ...Object.fromEntries(entries) } } }
+      },
+    }
+  }
+
+  const cards = group.model_pricing ?? []
+  const id = normalizeModel(target.id)
+  const matches = cards.filter(card => card.models.some(name => normalizeModel(name) === id))
+  const original = matches[0]
+  const currency = original ? (original.currency || 'USD') : (target.kind === 'image' ? 'CNY' : 'USD')
+  const compatible = !original || (target.kind === 'image'
+    ? currency === 'CNY' && (original.billing_mode === 'image' || original.billing_mode === 'per_request')
+    : original.billing_mode === 'video' && (currency === 'CNY' || currency === 'USD'))
+  const wildcard = cards.some(card => card.models.some(name => {
+    const pattern = normalizeModel(name)
+    return pattern.endsWith('*') && id.startsWith(pattern.slice(0, -1))
+  }))
+  const tierMatches = (entry: PricingInterval, tier: string) => target.kind === 'image'
+    ? entry.tier_label.toUpperCase() === tier
+    : entry.tier_label === tier
+  const intervals = original?.intervals ?? []
+  if (!compatible || matches.length > 1 || wildcard || (currency !== 'CNY' && currency !== 'USD') ||
+    target.tiers.some(tier => intervals.filter(interval => tierMatches(interval, tier)).length > 1)) {
+    return { editable: false, reason: '现有价卡口径、通配符或分档不能安全拆分，请在原分组核对。' }
+  }
+
+  const values = readValues(tier => intervals.find(interval => tierMatches(interval, tier))?.per_request_price ?? original?.per_request_price ?? null)
+  return {
+    editable: true, currency, values,
+    buildUpdate(edits) {
+      const entries = changed(values, edits)
+      if (!entries.length) return null
+      const card = { ...(original ?? blankCard(group, target, currency)), models: [target.id], intervals: [...intervals] }
+      for (const [tier, amount] of entries) {
+        const index = card.intervals.findIndex(interval => tierMatches(interval, tier))
+        if (index >= 0) card.intervals[index] = { ...card.intervals[index], per_request_price: amount }
+        else if (target.kind === 'video' && target.tiers.length === 1 && !intervals.length) card.per_request_price = amount
+        else card.intervals.push(priceInterval(tier, amount, card.intervals.length))
+      }
+      if (!original) return { expected_updated_at, model_pricing: [...cards, card] }
+      const otherModels = original.models.filter(name => normalizeModel(name) !== id)
+      if (otherModels.length) delete card.id
+      return {
+        expected_updated_at,
+        model_pricing: cards.flatMap(item => item !== original ? [item] : otherModels.length
+          ? [{ ...original, models: otherModels }, card]
+          : [card]),
+      }
+    },
+  }
+}

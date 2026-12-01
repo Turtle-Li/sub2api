@@ -13,6 +13,7 @@ export type ModelThemeKey =
   | 'muse'
   | 'minimax'
   | 'h3-fast'
+  | 'kling'
   | 'hunyuan'
   | 'neutral'
 
@@ -84,6 +85,14 @@ export const MODEL_THEME_META: Readonly<Record<ModelThemeKey, ModelThemeMeta>> =
       'M13.6 2.3a.8.8 0 0 1 .74 1.09L11.7 10h6.4a.8.8 0 0 1 .64 1.28l-8.5 10.6a.8.8 0 0 1-1.39-.77L11.4 14H5.8a.8.8 0 0 1-.63-1.29l7.75-10.1a.8.8 0 0 1 .68-.31z',
     ],
   },
+  kling: {
+    key: 'kling',
+    mark: 'K',
+    viewBox: '0 0 24 24',
+    paths: [
+      'M5.5 3.5a1.5 1.5 0 0 1 1.5 1.5v5.36l6.72-6.44a1.5 1.5 0 1 1 2.08 2.16L10.42 11.2l6.94 7.77a1.5 1.5 0 1 1-2.24 2L8.35 13.4 7 14.7V19a1.5 1.5 0 0 1-3 0V5a1.5 1.5 0 0 1 1.5-1.5zm12.8 1.2a1.2 1.2 0 0 1 1.7 0l.9.9a1.2 1.2 0 0 1 0 1.7l-.9.9a1.2 1.2 0 0 1-1.7 0l-.9-.9a1.2 1.2 0 0 1 0-1.7l.9-.9z',
+    ],
+  },
   hunyuan: {
     key: 'hunyuan',
     mark: 'H',
@@ -118,11 +127,12 @@ export function resolveVideoModelTheme(provider: string, modelId = ''): ModelThe
   const p = provider.trim().toLowerCase()
   const m = modelId.trim().toLowerCase()
   if (p === 'muse' || m.includes('muse')) return 'muse'
+  if (p === 'kling' || m.includes('kling')) return 'kling'
+  if (p === 'wan' || m.includes('wan')) return 'wan'
   if (m.includes('h3-fast') || m.includes('fast')) return 'h3-fast'
-  if (p === 'goodput' || m.includes('minimax') || m.includes('h3')) return 'minimax'
+  if (p === 'h3' || p === 'goodput' || m.includes('minimax') || m.includes('h3')) return 'minimax'
   if (m.includes('gemini') || m.includes('veo')) return 'gemini'
   if (m.includes('seedance') || m.includes('seedream')) return 'seedream'
-  if (m.includes('wan')) return 'wan'
   return 'neutral'
 }
 

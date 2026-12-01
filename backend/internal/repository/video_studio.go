@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 
@@ -14,7 +15,7 @@ func (r *apiKeyRepository) VideoStudioGroupIDs(ctx context.Context, user int64) 
 	rows, err := r.sql.QueryContext(ctx, `SELECT g.id FROM groups g JOIN users u ON u.id=$1 AND u.status='active' AND u.deleted_at IS NULL
  WHERE g.deleted_at IS NULL AND g.status='active' AND g.platform='openai' AND g.subscription_type='standard' AND g.allow_image_generation
  AND ((NOT g.is_exclusive AND NOT u.restrict_public_groups) OR EXISTS (SELECT 1 FROM user_allowed_groups a WHERE a.user_id=u.id AND a.group_id=g.id))
- AND g.models_list_config->'models' ?| ARRAY['muse-video','minimax/h3','minimax/h3-fast'] ORDER BY g.sort_order,g.id`, user)
+ AND g.models_list_config->'models' ?| ARRAY['muse-video','minimax/h3','kling-video-v3',$2::text] ORDER BY g.sort_order,g.id`, user, service.GoodPutWanVideoModel)
 	if err != nil {
 		return nil, err
 	}
@@ -46,7 +47,18 @@ func (r *apiKeyRepository) ClaimVideoStudioJob(ctx context.Context, j service.Vi
 	return n == 1, err
 }
 
-const studioColumns = `id::text,user_id,api_key_id,group_id,model,seconds,size,fingerprint,COALESCE(receipt,''),state,billing_review,created_at,parameters,charged_amount,charged_currency,COALESCE(actual_duration_ms,0)`
+// Panel, canvas and bearer reads must agree without polling a provider. Wallet
+// jobs keep their existing charge; an agent job uses only its own posted receipt.
+// Both joins are at most one row (child key; request_id + api_key_id).
+const studioJobSelect = `SELECT j.id::text,j.user_id,j.api_key_id,j.group_id,j.model,j.seconds,j.size,j.fingerprint,
+ COALESCE(j.receipt,''),j.state,j.billing_review,j.created_at,j.parameters,
+ CASE WHEN b.api_key_id IS NULL THEN j.charged_amount ELSE u.actual_cost END,
+ CASE WHEN b.api_key_id IS NULL THEN j.charged_currency ELSE u.currency END,COALESCE(j.actual_duration_ms,0)
+ FROM video_studio_jobs j LEFT JOIN studio_agent_key_routes b ON b.api_key_id=j.api_key_id AND b.group_id=j.group_id
+ LEFT JOIN usage_logs u ON u.api_key_id=b.api_key_id AND u.request_id='grok-video:'||j.receipt
+ AND u.user_id=j.user_id AND u.group_id=j.group_id AND u.model=j.model WHERE j.user_id=$1 `
+
+const studioAgentJobSelect = studioJobSelect + `AND b.api_key_id=$2 AND j.group_id=$3 `
 
 type studioScanner interface{ Scan(...any) error }
 
@@ -60,7 +72,14 @@ func scanStudioJob(row studioScanner) (service.VideoStudioJob, error) {
 	return j, err
 }
 func (r *apiKeyRepository) FindVideoStudioJob(ctx context.Context, user int64, id string) (service.VideoStudioJob, error) {
-	rows, err := r.sql.QueryContext(ctx, `SELECT `+studioColumns+` FROM video_studio_jobs WHERE user_id=$1 AND id=$2`, user, id)
+	rows, err := r.sql.QueryContext(ctx, studioJobSelect+`AND j.id=$2`, user, id)
+	return readStudioRow(rows, err)
+}
+func (r *apiKeyRepository) FindBoundVideoStudioJob(ctx context.Context, user, key, group int64, id string) (service.VideoStudioJob, error) {
+	rows, err := r.sql.QueryContext(ctx, studioAgentJobSelect+`AND j.id=$4`, user, key, group, id)
+	return readStudioRow(rows, err)
+}
+func readStudioRow(rows *sql.Rows, err error) (service.VideoStudioJob, error) {
 	if err != nil {
 		return service.VideoStudioJob{}, err
 	}
@@ -74,7 +93,14 @@ func (r *apiKeyRepository) FindVideoStudioJob(ctx context.Context, user int64, i
 	return scanStudioJob(rows)
 }
 func (r *apiKeyRepository) ListVideoStudioJobs(ctx context.Context, user int64, cursor string, limit int) ([]service.VideoStudioJob, error) {
-	rows, err := r.sql.QueryContext(ctx, `SELECT `+studioColumns+` FROM video_studio_jobs WHERE user_id=$1 AND ($2::text='' OR (created_at,id)<(SELECT created_at,id FROM video_studio_jobs WHERE user_id=$1 AND id=NULLIF($2,'')::uuid)) ORDER BY created_at DESC,id DESC LIMIT $3`, user, cursor, limit)
+	rows, err := r.sql.QueryContext(ctx, studioJobSelect+`AND ($2::text='' OR (j.created_at,j.id)<(SELECT created_at,id FROM video_studio_jobs WHERE user_id=$1 AND id=NULLIF($2,'')::uuid)) ORDER BY j.created_at DESC,j.id DESC LIMIT $3`, user, cursor, limit)
+	return readStudioRows(rows, err)
+}
+func (r *apiKeyRepository) ListBoundVideoStudioJobs(ctx context.Context, user, key, group int64, cursor string, limit int) ([]service.VideoStudioJob, error) {
+	rows, err := r.sql.QueryContext(ctx, studioAgentJobSelect+`AND ($4::text='' OR (j.created_at,j.id)<(SELECT created_at,id FROM video_studio_jobs WHERE user_id=$1 AND api_key_id=$2 AND group_id=$3 AND id=NULLIF($4,'')::uuid)) ORDER BY j.created_at DESC,j.id DESC LIMIT $5`, user, key, group, cursor, limit)
+	return readStudioRows(rows, err)
+}
+func readStudioRows(rows *sql.Rows, err error) ([]service.VideoStudioJob, error) {
 	if err != nil {
 		return nil, err
 	}

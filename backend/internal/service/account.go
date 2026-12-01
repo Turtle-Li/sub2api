@@ -1997,6 +1997,12 @@ func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapa
 	if a == nil {
 		return false
 	}
+	if capability == OpenAIEndpointCapabilityWorkBuddyVideo {
+		return a.supportsWorkBuddyVideo()
+	}
+	if a.isWorkBuddyVideoOnly() {
+		return false
+	}
 	if capability == OpenAIEndpointCapabilityHiAPIVideo {
 		return a.supportsHiAPIVideo()
 	}

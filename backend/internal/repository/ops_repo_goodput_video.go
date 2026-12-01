@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
@@ -59,12 +60,16 @@ WHERE e.rule_id=$1 AND e.status='firing' AND e.goodput_video_job_id=job.id
 		return nil, err
 	}
 
+	return pendingVideoIncidentNotifications(ctx, tx, rule.ID, "goodput_video_job_id")
+}
+
+func pendingVideoIncidentNotifications(ctx context.Context, tx *sql.Tx, ruleID int64, jobColumn string) ([]*service.OpsAlertEvent, error) {
 	// A real incident may recover before its first notification. Give those
 	// events a short delivery window without sending a second recovery email.
 	rows, err := tx.QueryContext(ctx, opsAlertEventRead+`
-WHERE rule_id=$1 AND goodput_video_job_id IS NOT NULL AND NOT email_sent
+WHERE rule_id=$1 AND `+jobColumn+` IS NOT NULL AND NOT email_sent
   AND (status='firing' OR (status='resolved' AND fired_at > NOW()-INTERVAL '30 minutes'))
-ORDER BY fired_at DESC,id DESC LIMIT 16`, rule.ID)
+ORDER BY fired_at DESC,id DESC LIMIT 16`, ruleID)
 	if err != nil {
 		return nil, err
 	}

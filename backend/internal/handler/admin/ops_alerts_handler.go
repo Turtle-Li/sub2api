@@ -29,6 +29,7 @@ var validOpsAlertMetricTypes = []string{
 	"concurrency_queue_depth",
 	service.OpsAlertMetricGoodPutVideoIncident,
 	service.OpsAlertMetricAccountUpstreamError,
+	service.OpsAlertMetricWorkBuddyVideoIncident,
 	"group_available_accounts",
 	"group_available_ratio",
 	"group_rate_limit_ratio",

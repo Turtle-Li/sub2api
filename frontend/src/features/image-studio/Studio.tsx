@@ -5,7 +5,7 @@ import { modelIdentity, workspaceAPI, type StudioOriginal } from './workspaceAPI
 import { cachedStudioKeys, cachedStudioWalletMode, cacheStudioKeys } from './cache'
 import TaskCard from './upstream/components/TaskCard'
 import TaskGrid from './upstream/components/TaskGrid'
-import InputBar from './upstream/components/InputBar'
+import InputBar, { type BatchDraftItem } from './upstream/components/InputBar'
 import { useGlobalClickSuppression } from './upstream/lib/clickSuppression'
 import { dismissAllTooltips } from './upstream/lib/tooltipDismiss'
 import { useEditContinuation } from './useEditContinuation'
@@ -68,7 +68,37 @@ function Workspace({ keys, wallet, directoryCurrent, userId, onVideo, onCanvas }
     return { client: workspaceAPI(routes, controller.signal, { modelKeys, historyKeys, userId }), controller }
   })
   const composer = useRef<HTMLDialogElement>(null)
+  const workspaceRef = useRef<HTMLDivElement>(null)
+  const flipRectsRef = useRef<Map<string, DOMRect> | null>(null)
+  const railAnimTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [mobile, setMobile] = useState(() => Boolean(window.matchMedia?.('(max-width: 760px)').matches))
+  const [railCollapsed, setRailCollapsed] = useState(() => {
+    try { return localStorage.getItem('sub2:image-studio:rail-collapsed') === '1' } catch { return false }
+  })
+  const [railTransition, setRailTransition] = useState<'idle' | 'collapsing' | 'expanding'>('idle')
+  useEffect(() => () => { if (railAnimTimer.current !== null) clearTimeout(railAnimTimer.current) }, [])
+  const updateRailCollapsed = useCallback((next: boolean) => {
+    if (next === railCollapsed) return
+    if (!mobile && workspaceRef.current) {
+      const snapshot = new Map<string, DOMRect>()
+      workspaceRef.current.querySelectorAll<HTMLElement>('.studio-source-grid [data-task-id]').forEach(el => {
+        const id = el.getAttribute('data-task-id')
+        if (id) snapshot.set(id, el.getBoundingClientRect())
+      })
+      flipRectsRef.current = snapshot.size ? snapshot : null
+      if (railAnimTimer.current !== null) clearTimeout(railAnimTimer.current)
+      setRailTransition(next ? 'collapsing' : 'expanding')
+      railAnimTimer.current = setTimeout(() => {
+        railAnimTimer.current = null
+        setRailTransition('idle')
+      }, next ? 260 : 360)
+    }
+    setRailCollapsed(next)
+    try {
+      if (next) localStorage.setItem('sub2:image-studio:rail-collapsed', '1')
+      else localStorage.removeItem('sub2:image-studio:rail-collapsed')
+    } catch { /* ignore storage errors */ }
+  }, [mobile, railCollapsed])
   const [batchMode, setBatchMode] = useState(false)
   const [filter, setFilter] = useState<GalleryFilter>('all')
   const [notice, setNotice] = useState('')
@@ -86,15 +116,26 @@ function Workspace({ keys, wallet, directoryCurrent, userId, onVideo, onCanvas }
   const [catalogueRefresh, setCatalogueRefresh] = useState(0)
   const lastCatalogueCheck = useRef(0)
   const [refs, setRefs] = useState<string[]>([])
+  const [batchItems, setBatchItems] = useState<BatchDraftItem[]>(() => [
+    { id: crypto.randomUUID(), prompt: '', refs: [] },
+    { id: crypto.randomUUID(), prompt: '', refs: [] },
+  ])
   const [imageSize, setImageSize] = useState('')
   const [aspectRatio, setAspectRatio] = useState('')
   const capabilities = models.find(item => modelIdentity(item) === model)?.capabilities
   const selectedSize = capabilities?.image_sizes.includes(imageSize) ? imageSize : capabilities?.image_sizes.includes(capabilities.default_image_size) ? capabilities.default_image_size : capabilities?.image_sizes[0]
   const selectedAspect = capabilities?.aspect_ratios.includes(aspectRatio) ? aspectRatio : capabilities?.aspect_ratios.includes(capabilities.default_aspect_ratio) ? capabilities.default_aspect_ratio : capabilities?.aspect_ratios[0]
   useEffect(() => { setImageSize(selectedSize || ''); setAspectRatio(selectedAspect || '') }, [selectedSize, selectedAspect])
-  const referenceError = capabilities && refs.length > capabilities.max_reference_images ? `当前模型最多支持 ${capabilities.max_reference_images} 张参考图，请移除多余图片后生成。` : ''
   const [prompt, setPrompt] = useState('')
   const [parent, setParent] = useState<StudioTask | null>(null)
+  const overLimitBatchIdx = batchMode && !parent && capabilities
+    ? batchItems.findIndex(item => item.refs.length > capabilities.max_reference_images)
+    : -1
+  const referenceError = capabilities
+    ? batchMode && !parent
+      ? (overLimitBatchIdx >= 0 ? `第 ${overLimitBatchIdx + 1} 张任务的参考图超过上限（当前模型最多支持 ${capabilities.max_reference_images} 张），请移除多余图片后生成。` : '')
+      : (refs.length > capabilities.max_reference_images ? `当前模型最多支持 ${capabilities.max_reference_images} 张参考图，请移除多余图片后生成。` : '')
+    : ''
   const rootBatch = parent ? taskRoot(parent) : ''
   const [detail, setDetail] = useState<StudioTask | null>(null)
   const [search, setSearch] = useState('')
@@ -167,6 +208,7 @@ function Workspace({ keys, wallet, directoryCurrent, userId, onVideo, onCanvas }
       if (sourceModel) { manuallySelectedModel.current = true; setModel(modelIdentity(sourceModel)) }
       setNotice(linked ? '' : '原模型暂不可用，已保留参考图，可选择模型创建新作品。')
       if (window.matchMedia?.('(max-width: 760px)').matches) composer.current?.showModal()
+      else if (railCollapsed) updateRailCollapsed(false)
     } catch (error) { setError(outputErrorMessage(error)) }
   }
   async function changeModel(value: string) {
@@ -202,11 +244,96 @@ function Workspace({ keys, wallet, directoryCurrent, userId, onVideo, onCanvas }
     const selection = continuation.beginSelection()
     try { const picked = Array.from(files); if (picked.some(file => !['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 8 * 1024 * 1024)) throw new Error('请选择 8 MB 以内的 PNG、JPEG 或 WebP 图片'); const images = await Promise.all(picked.map(file => readImage(file))); if (continuation.isCurrent(selection)) setRefs(previous => [...previous, ...images]) } catch (error) { setError(errorMessage(error)) }
   }
+  function switchBatchMode(next: boolean) {
+    if (next === batchMode) return
+    if (next) {
+      setBatchItems(prev => {
+        const allEmpty = prev.every(item => !item.prompt.trim() && item.refs.length === 0)
+        if (allEmpty && (prompt.trim() || refs.length > 0)) {
+          return [
+            { id: prev[0]?.id || crypto.randomUUID(), prompt, refs: [...refs] },
+            { id: prev[1]?.id || crypto.randomUUID(), prompt: '', refs: [] },
+          ]
+        }
+        return prev.length ? prev : [{ id: crypto.randomUUID(), prompt: '', refs: [] }, { id: crypto.randomUUID(), prompt: '', refs: [] }]
+      })
+    } else if (!prompt.trim() && refs.length === 0 && batchItems[0] && (batchItems[0].prompt.trim() || batchItems[0].refs.length > 0)) {
+      setPrompt(batchItems[0].prompt)
+      setRefs([...batchItems[0].refs])
+    }
+    setBatchMode(next)
+  }
+  function addBatchItem() {
+    setBatchItems(prev => prev.length >= 20 ? prev : [...prev, { id: crypto.randomUUID(), prompt: '', refs: [] }])
+  }
+  function duplicateBatchItem(id: string) {
+    setBatchItems(prev => {
+      if (prev.length >= 20) return prev
+      const idx = prev.findIndex(item => item.id === id)
+      if (idx < 0) return prev
+      const copy: BatchDraftItem = { id: crypto.randomUUID(), prompt: prev[idx].prompt, refs: [...prev[idx].refs] }
+      const next = [...prev]
+      next.splice(idx + 1, 0, copy)
+      return next
+    })
+  }
+  function removeBatchItem(id: string) {
+    setBatchItems(prev => prev.length <= 1 ? prev : prev.filter(item => item.id !== id))
+  }
+  function updateBatchPrompt(id: string, text: string) {
+    setBatchItems(prev => prev.map(item => item.id === id ? { ...item, prompt: text } : item))
+  }
+  async function uploadBatchRefs(id: string, files: FileList | null) {
+    if (!files?.length) return
+    const target = batchItems.find(item => item.id === id)
+    if (!target) return
+    if (capabilities && target.refs.length + files.length > capabilities.max_reference_images) {
+      setError(`当前模型每张任务最多支持 ${capabilities.max_reference_images} 张参考图，请减少选择或先移除已有图片。`)
+      return
+    }
+    try {
+      const picked = Array.from(files)
+      if (picked.some(file => !['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 8 * 1024 * 1024)) {
+        throw new Error('请选择 8 MB 以内的 PNG、JPEG 或 WebP 图片')
+      }
+      const images = await Promise.all(picked.map(file => readImage(file)))
+      setBatchItems(prev => prev.map(item => item.id === id ? { ...item, refs: [...item.refs, ...images] } : item))
+    } catch (error) { setError(errorMessage(error)) }
+  }
+  function removeBatchRef(id: string, index: number) {
+    setBatchItems(prev => prev.map(item => item.id === id ? { ...item, refs: item.refs.filter((_, i) => i !== index) } : item))
+  }
   async function submit() {
     const selected = models.find(item => modelIdentity(item) === model)
-    if (!directoryCurrent || !selected || !prompt.trim() || busy || referenceError) return
-    const prompts = parent || !batchMode ? [prompt.trim()] : prompt.split(/\n\s*---\s*\n/).map(value => value.trim()).filter(Boolean)
-    const body: BatchImageSubmitRequest = { model: selected.id, ...(selectedSize ? { image_size: selectedSize } : {}), ...(selectedAspect ? { aspect_ratio: selectedAspect } : {}), ...(capabilities?.response_mime_types[0] ? { response_mime_type: capabilities.response_mime_types[0] } : {}), provider: selected.provider, parent_batch_id: parent ? taskRoot(parent) : undefined, items: prompts.map((text, i) => ({ custom_id: `image-${i + 1}`, prompt: text, output_count: 1, reference_images: refs.map(data => ({ mime_type: data.slice(5, data.indexOf(';')), data: data.slice(data.indexOf(',') + 1) })) })), metadata: parent ? { source_batch_id: parent.job.id, source_item_id: parent.item.custom_id } : {} }
+    const isBatch = batchMode && !parent
+    const preparedItems = isBatch
+      ? batchItems
+        .filter(item => item.prompt.trim().length > 0)
+        .map((item, i) => ({
+          custom_id: `image-${i + 1}`,
+          prompt: item.prompt.trim(),
+          output_count: 1,
+          reference_images: item.refs.map(data => ({ mime_type: data.slice(5, data.indexOf(';')), data: data.slice(data.indexOf(',') + 1) })),
+        }))
+      : prompt.trim()
+        ? [{
+          custom_id: 'image-1',
+          prompt: prompt.trim(),
+          output_count: 1,
+          reference_images: refs.map(data => ({ mime_type: data.slice(5, data.indexOf(';')), data: data.slice(data.indexOf(',') + 1) })),
+        }]
+        : []
+    if (!directoryCurrent || !selected || !preparedItems.length || busy || referenceError) return
+    const body: BatchImageSubmitRequest = {
+      model: selected.id,
+      ...(selectedSize ? { image_size: selectedSize } : {}),
+      ...(selectedAspect ? { aspect_ratio: selectedAspect } : {}),
+      ...(capabilities?.response_mime_types[0] ? { response_mime_type: capabilities.response_mime_types[0] } : {}),
+      provider: selected.provider,
+      parent_batch_id: parent ? taskRoot(parent) : undefined,
+      items: preparedItems,
+      metadata: parent ? { source_batch_id: parent.job.id, source_item_id: parent.item.custom_id } : {},
+    }
     const serialized = JSON.stringify(body)
     if (attempt.current?.body !== serialized) attempt.current = { body: serialized, key: crypto.randomUUID() }
     const selection = continuation.beginSelection()
@@ -216,9 +343,16 @@ function Workspace({ keys, wallet, directoryCurrent, userId, onVideo, onCanvas }
       if (api.controller.signal.aborted) return
       if (parent) continuation.expectOutput(submitted.id, selection)
       attempt.current = null
-      setPrompt(current => current === prompt ? '' : current)
+      if (isBatch) {
+        setBatchItems([
+          { id: crypto.randomUUID(), prompt: '', refs: [] },
+          { id: crypto.randomUUID(), prompt: '', refs: [] },
+        ])
+      } else {
+        setPrompt(current => current === prompt ? '' : current)
+      }
       if (mobile) composer.current?.close()
-      setNotice(`已提交 ${submitted.item_count || prompts.length} 张图片任务，生成结果会自动更新。`)
+      setNotice(`已提交 ${submitted.item_count || preparedItems.length} 张图片任务，生成结果会自动更新。`)
       setRefresh(value => value + 1)
     }
     catch (error) { if (!api.controller.signal.aborted) setError(`${errorMessage(error)}。请求结果未确认时，保持内容重试会复用同一提交编号。`) }
@@ -238,14 +372,79 @@ function Workspace({ keys, wallet, directoryCurrent, userId, onVideo, onCanvas }
   const galleryCards = visible.length ? parent
     ? <div className="studio-thread">{[...visible].sort((a, b) => a.job.created_at - b.job.created_at).map(task => <div key={task.id}><p className="studio-message">{task.item.prompt_preview}</p><TaskCard record={task} previews={api.client.previews} measureMissingPreview onOpen={() => setDetail(task)} onEditOutputs={() => void edit(task)} /></div>)}</div>
     : expiredHistory ? <ExpiredGallery tasks={visible} open={setDetail} />
-      : <TaskGrid tasks={visible} previews={api.client.previews} open={task => { dismissAllTooltips(); setDetail(task) }} edit={task => void edit(task)} />
+      : <TaskGrid tasks={visible} previews={api.client.previews} layoutKey={railCollapsed} flipRectsRef={flipRectsRef} open={task => { dismissAllTooltips(); setDetail(task) }} edit={task => void edit(task)} />
     : null
-  return <div className="studio-workspace">
-    <dialog ref={composer} open={!mobile} className="studio-composer" aria-label="创作设置" onClick={event => { if (mobile && event.target === event.currentTarget) composer.current?.close() }}>
-      <div className="studio-composer-heading wb-rail-head"><h2>{parent ? '继续改图' : '创作设置'}</h2><button className="studio-mobile-only" aria-label="关闭创作设置" onClick={() => composer.current?.close()}>关闭</button></div>
+  return <div ref={workspaceRef} className={`studio-workspace${!mobile && railCollapsed ? ' is-rail-collapsed' : ''}`}>
+    {!mobile && (
+      <div className="wb-rail-pocket-anchor">
+        <button
+          type="button"
+          className={`wb-rail-pocket${railCollapsed ? ' is-visible' : ''}`}
+          aria-label="展开创作栏"
+          aria-expanded={!railCollapsed}
+          aria-hidden={!railCollapsed}
+          tabIndex={railCollapsed ? 0 : -1}
+          title="展开创作栏"
+          onClick={() => updateRailCollapsed(false)}
+        >
+          <svg className="wb-rail-pocket-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="m9 6 6 6-6 6" />
+          </svg>
+          <span className="wb-rail-pocket-label">展开创作</span>
+        </button>
+      </div>
+    )}
+    <dialog ref={composer} open={!mobile} className={`studio-composer${railTransition !== 'idle' ? ` is-${railTransition}` : ''}`} aria-label="创作设置" aria-hidden={!mobile && railCollapsed ? true : undefined} onClick={event => { if (mobile && event.target === event.currentTarget) composer.current?.close() }}>
+      <div className="studio-composer-heading wb-rail-head">
+        <h2>{parent ? '继续改图' : '创作设置'}</h2>
+        {!mobile && (
+          <button
+            type="button"
+            className="wb-rail-collapse-btn"
+            aria-label="收起创作栏"
+            title="收起创作栏"
+            onClick={() => updateRailCollapsed(true)}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="m15 6-6 6 6 6" />
+            </svg>
+            <span>收起</span>
+          </button>
+        )}
+        <button className="studio-mobile-only" aria-label="关闭创作设置" onClick={() => composer.current?.close()}>关闭</button>
+      </div>
       {parent && <p className="studio-edit-source studio-muted">基于当前参考图续改 · {parent.job.model}</p>}
       {mobile && error && <p className="studio-error" role="alert">{error}</p>}
-      <InputBar capabilities={capabilities} imageSize={selectedSize || ''} aspectRatio={selectedAspect || ''} setImageSize={setImageSize} setAspectRatio={setAspectRatio} referenceError={referenceError} refs={refs} removeRef={index => { continuation.beginSelection(); setRefs(refs.filter((_, i) => i !== index)) }} prompt={prompt} setPrompt={setPrompt} editing={Boolean(parent)} upload={files => void upload(files)} models={models} modelLoading={modelsUpdating} model={model} setModel={value => void changeModel(value)} busy={busy} submitDisabled={!directoryCurrent} submit={() => void submit()} batchMode={batchMode} setBatchMode={setBatchMode} />
+      <InputBar
+        capabilities={capabilities}
+        imageSize={selectedSize || ''}
+        aspectRatio={selectedAspect || ''}
+        setImageSize={setImageSize}
+        setAspectRatio={setAspectRatio}
+        referenceError={referenceError}
+        refs={refs}
+        removeRef={index => { continuation.beginSelection(); setRefs(refs.filter((_, i) => i !== index)) }}
+        prompt={prompt}
+        setPrompt={setPrompt}
+        editing={Boolean(parent)}
+        upload={files => void upload(files)}
+        models={models}
+        modelLoading={modelsUpdating}
+        model={model}
+        setModel={value => void changeModel(value)}
+        busy={busy}
+        submitDisabled={!directoryCurrent}
+        submit={() => void submit()}
+        batchMode={batchMode}
+        setBatchMode={switchBatchMode}
+        batchItems={batchItems}
+        onAddBatchItem={addBatchItem}
+        onDuplicateBatchItem={duplicateBatchItem}
+        onRemoveBatchItem={removeBatchItem}
+        onUpdateBatchPrompt={updateBatchPrompt}
+        onUploadBatchRefs={(id, files) => void uploadBatchRefs(id, files)}
+        onRemoveBatchRef={removeBatchRef}
+      />
     </dialog>
     <section className="studio-gallery wb-gallery" aria-label="图片画廊"><div className="studio-toolbar wb-gallery-head"><div className="studio-gallery-heading wb-gallery-title"><h2>{parent ? '连续改图' : '我的作品'}</h2></div>
       <div className="studio-tabs studio-gallery-tabs" aria-label="筛选任务">{filterOptions.map(([value, label]) => <button key={value} aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}</button>)}</div>

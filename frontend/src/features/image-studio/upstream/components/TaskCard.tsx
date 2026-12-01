@@ -181,7 +181,7 @@ export default function TaskCard({ record, previews, measureMissingPreview = fal
                 data-image-id={outputImages[0]}
                 data-output-image-ids={outputImages.join(',')}
                 className="saveable-image w-full h-auto block object-cover"
-                decoding="async"
+                decoding="sync"
                 alt={record.item.prompt_preview || "生成图片"}
                 onError={onDecodeError}
                 onLoad={measureMissingPreview && metadataAspect === undefined ? event => {

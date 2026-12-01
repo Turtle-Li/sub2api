@@ -27,7 +27,9 @@ var (
 
 type DurableVideoJob struct {
 	StudioRequestID                         string
-	StudioGroupShared                       bool // Transaction input only, never restored or inherited from a receipt.
+	StudioGroupShared                       bool   // Transaction input only, never restored or inherited from a receipt.
+	RelayOrigin                             string // Private WorkBuddy dispatch origin, frozen before the POST.
+	ReviewReason                            string
 	ID, PublicID, NativeID, Model, Currency string
 	Resolution, State                       string
 	UserID, APIKeyID, GroupID, AccountID    int64
@@ -64,10 +66,13 @@ func (s *OpenAIGatewayService) goodPutVideoJobs() GoodPutVideoJobRepository {
 }
 
 func (s *OpenAIGatewayService) goodPutPublicGroup(group *Group) bool {
-	return s != nil && s.cfg != nil && group != nil && group.ID > 0 && s.cfg.Gateway.GoodPutVideoPublicGroupID == group.ID
+	return s != nil && s.cfg != nil && group != nil && group.ID > 0 && !IsGoodPutWanVideoGroup(group) && s.cfg.Gateway.GoodPutVideoPublicGroupID == group.ID
 }
 
 func (s *OpenAIGatewayService) CanSubmitGoodPutVideo(group *Group) bool {
+	if IsGoodPutWanVideoGroup(group) {
+		return s != nil && isConfiguredGoodPutWanVideoGroup(s.cfg, group) && s.cfg.Gateway.GoodPutVideoWanEnabled
+	}
 	return IsGoodPutVideoGroup(group) && (group.IsExclusive || s.goodPutPublicGroup(group))
 }
 
@@ -103,12 +108,12 @@ func (s *OpenAIGatewayService) SubmitGoodPutVideoJob(ctx context.Context, key *A
 	}
 	key = s.apiKeyWithFreshGroupMediaPricing(ctx, key)
 	info := req.Info()
-	if !s.CanSubmitGoodPutVideo(key.Group) || !s.hasGoodPutVideoPrice(ctx, key, info.Model) {
-		return GoodPutVideoTask{}, &GoodPutVideoError{Status: 503, Code: "goodput_video_price_unavailable", Message: "GoodPut H3 video pricing is not configured for this group"}
+	if !s.CanSubmitGoodPutVideo(key.Group) || !key.Group.ModelAllowlist.Allows(info.Model) || !s.hasGoodPutVideoPrice(ctx, key, info.Model) {
+		return GoodPutVideoTask{}, &GoodPutVideoError{Status: 503, Code: "goodput_video_price_unavailable", Message: "GoodPut video pricing is not configured for this group"}
 	}
 	job, err := s.quoteDurableVideoJob(ctx, key, account, info)
 	if err != nil {
-		return GoodPutVideoTask{}, &GoodPutVideoError{Status: 503, Code: "goodput_video_price_unavailable", Message: "GoodPut H3 requires a positive wallet quote"}
+		return GoodPutVideoTask{}, &GoodPutVideoError{Status: 503, Code: "goodput_video_price_unavailable", Message: "GoodPut video requires a positive wallet quote"}
 	}
 	if !acceptsStudioQuote(ctx, job.HoldAmount, job.Currency) {
 		return GoodPutVideoTask{}, &GoodPutVideoError{Status: 409, Code: "studio_quote_changed", Message: "Video studio quote changed; confirm the new price"}
@@ -245,7 +250,7 @@ func (s *OpenAIGatewayService) reconcileGoodPutVideo(ctx context.Context) {
 			s.BindGoodPutStudioPoster(posterCtx, account, task)
 			defer s.CaptureVideoStudioPoster(ctx, VideoStudioJob{ID: job.StudioRequestID, UserID: job.UserID, GroupID: job.GroupID, KeyID: job.APIKeyID, Model: job.Model, Receipt: job.PublicID, Status: "completed", CreatedAt: job.CreatedAt}, src, s.studioMediaWriter())
 		}
-		if seconds := task.BillableSeconds(job.Model, job.Seconds); seconds > 0 {
+		if seconds := task.BillableSeconds(job.Model, job.Seconds, job.Resolution); seconds > 0 {
 			applied, err := repo.CompleteGoodPutVideoJob(ctx, job.ID, seconds)
 			s.afterDurableVideoFinish(ctx, *job, "completed", applied, err)
 		} else {
@@ -287,6 +292,9 @@ func (s *OpenAIGatewayService) startDurableVideoReconciliation() {
 	}
 	if s.goodPutVideoJobs() != nil {
 		stops = append(stops, startVideoReconciliation(s.reconcileGoodPutVideo))
+	}
+	if s.workBuddyVideoJobs() != nil {
+		stops = append(stops, startVideoReconciliation(s.reconcileWorkBuddyVideo))
 	}
 	if s.hiAPIVideoJobs() != nil {
 		stops = append(stops, startVideoReconciliation(s.reconcileHiAPIVideo))

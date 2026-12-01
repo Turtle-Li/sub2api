@@ -62,7 +62,11 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 	}
 	if endpoint.IsGoodPutVideo() {
 		platform = service.PlatformOpenAI
-		noAccountCode, noAccountMessage = "goodput_video_no_eligible_account", "No eligible GoodPut H3 account"
+		noAccountCode, noAccountMessage = "goodput_video_no_eligible_account", "Video generation is temporarily unavailable"
+	}
+	if endpoint.IsWorkBuddyVideo() {
+		platform = service.PlatformOpenAI
+		noAccountCode, noAccountMessage = "video_no_eligible_account", "Video generation is temporarily unavailable"
 	}
 	if endpoint.IsHiAPIVideo() {
 		platform = service.PlatformOpenAI
@@ -86,11 +90,15 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		return
 	}
 	if endpoint.IsGoodPutVideo() && !service.IsGoodPutVideoGroup(apiKey.Group) {
-		h.errorResponse(c, http.StatusNotFound, "not_found_error", "GoodPut H3 is not available for this group")
+		h.errorResponse(c, http.StatusNotFound, "not_found_error", "GoodPut video is not available for this group")
 		return
 	}
 	if endpoint == service.GoodPutVideoCreate && !h.gatewayService.CanSubmitGoodPutVideo(apiKey.Group) {
-		h.errorResponse(c, http.StatusForbidden, "goodput_video_group_not_enabled", "GoodPut H3 submissions are not enabled for this public group")
+		h.errorResponse(c, http.StatusForbidden, "goodput_video_group_not_enabled", "GoodPut video submissions are not enabled for this group")
+		return
+	}
+	if endpoint == service.KlingVideoCreate && !h.gatewayService.CanSubmitKlingVideo(apiKey.Group) {
+		h.errorResponse(c, http.StatusForbidden, "video_group_not_enabled", "Kling 3.0 is not enabled for this group")
 		return
 	}
 	if endpoint.IsHiAPIVideo() && !service.IsHiAPIVideoGroup(apiKey.Group) {
@@ -132,6 +140,8 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 	var goodPutRequest *service.GoodPutVideoRequest
 	var goodPutPending *service.GrokVideoPendingBilling
 	var goodPutJob *service.DurableVideoJob
+	var workBuddyJob *service.DurableVideoJob
+	var workBuddyBody []byte
 	var hiAPIRequest *service.HiAPIVideoRequest
 	var hiAPIJob *service.DurableVideoJob
 	switch {
@@ -142,16 +152,27 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			return
 		}
 		requestInfo = hiAPIRequest.Info()
-	case endpoint == service.GoodPutVideoCreate:
-		goodPutRequest, err = service.ParseGoodPutVideoRequest(contentType, body)
+	case endpoint == service.GoodPutVideoCreate || endpoint == service.KlingVideoCreate:
+		if endpoint == service.KlingVideoCreate {
+			goodPutRequest, err = service.ParseKlingVideoRequest(contentType, body)
+		} else {
+			goodPutRequest, err = service.ParseGoodPutVideoRequest(contentType, body)
+		}
 		if err != nil {
 			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 			return
 		}
 		requestInfo = goodPutRequest.Info()
 		if !apiKey.Group.ModelAllowlist.Allows(requestInfo.Model) {
-			h.errorResponse(c, http.StatusNotFound, "not_found_error", "GoodPut model is not available for this group")
+			h.errorResponse(c, http.StatusNotFound, "not_found_error", "This video model is not available for this group")
 			return
+		}
+		if endpoint == service.KlingVideoCreate || (requestInfo.Model == service.GoodPutH3Model && h.gatewayService.PreferWorkBuddyVideoH3(apiKey.Group)) {
+			workBuddyBody, err = goodPutRequest.WorkBuddyVideoBody()
+			if err != nil && endpoint == service.KlingVideoCreate {
+				h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+				return
+			}
 		}
 	case endpoint == service.SeedanceEndpointCreate:
 		requestInfo, err = service.ParseSeedanceRequest(body)
@@ -231,12 +252,13 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			goodPutJob, err = h.gatewayService.FindGoodPutVideoJob(c.Request.Context(), apiKey, requestID)
 			if err == nil && goodPutJob != nil {
 				goodPutPending = &service.GrokVideoPendingBilling{Model: goodPutJob.Model,
-					VideoDurationSeconds: goodPutJob.Seconds, UpstreamTaskID: goodPutJob.NativeID}
-			} else if err == nil {
+					VideoDurationSeconds: goodPutJob.Seconds, VideoResolution: goodPutJob.Resolution, UpstreamTaskID: goodPutJob.NativeID}
+			} else if err == nil && !service.IsGoodPutWanVideoGroup(apiKey.Group) {
 				goodPutPending, err = h.gatewayService.LoadGrokVideoPendingBilling(c.Request.Context(), requestID, subject.UserID, apiKey.ID)
 			}
 		}
-		if err != nil || goodPutPending == nil || !service.IsGoodPutVideoModel(goodPutPending.Model) || !apiKey.Group.ModelAllowlist.Allows(goodPutPending.Model) {
+		if err != nil || goodPutPending == nil || !service.IsGoodPutVideoModel(goodPutPending.Model) || !apiKey.Group.ModelAllowlist.Allows(goodPutPending.Model) ||
+			(goodPutPending.Model == service.GoodPutWanVideoModel && !(service.IsGoodPutWanVideoGroup(apiKey.Group) && apiKey.Group.IsExclusive)) {
 			h.errorResponse(c, http.StatusNotFound, "not_found_error", "GoodPut video task not found")
 			return
 		}
@@ -254,6 +276,18 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		}
 		requestInfo.Model = hiAPIJob.Model
 	}
+	if endpoint.IsWorkBuddyVideo() && endpoint.IsTaskLookupRequest() {
+		workBuddyJob, err = h.gatewayService.FindWorkBuddyVideoJob(c.Request.Context(), apiKey, requestID)
+		if err != nil {
+			h.errorResponse(c, http.StatusServiceUnavailable, "upstream_error", "Video task is temporarily unavailable")
+			return
+		}
+		if workBuddyJob == nil || !service.GroupAllowsImageGeneration(apiKey.Group) {
+			h.errorResponse(c, http.StatusNotFound, "not_found_error", "Video task not found")
+			return
+		}
+		requestInfo.Model = workBuddyJob.Model
+	}
 	requestModel := requestInfo.Model
 	routingModel := service.NormalizeGrokMediaModelForEndpoint(endpoint, requestModel, requestInfo.HasInputImage())
 	if endpoint.IsGenerationRequest() && strings.TrimSpace(requestModel) == "" {
@@ -268,6 +302,11 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 	reqLog = reqLog.With(zap.String("model", requestModel))
 	setOpsRequestContext(c, requestModel, false)
 	setOpsEndpointContext(c, "", int16(service.RequestTypeSync))
+	if endpoint == service.WorkBuddyVideoStatus {
+		c.Header("Cache-Control", "private, no-store")
+		c.JSON(http.StatusOK, service.WorkBuddyVideoPublic(workBuddyJob))
+		return
+	}
 
 	if endpoint.IsGenerationRequest() {
 		if !service.GroupAllowsImageGeneration(apiKey.Group) {
@@ -275,7 +314,11 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			return
 		}
 		if endpoint == service.GoodPutVideoCreate && !h.gatewayService.HasGoodPutVideoPrice(c.Request.Context(), apiKey, requestModel) {
-			h.errorResponse(c, http.StatusServiceUnavailable, "goodput_video_price_unavailable", "GoodPut H3 video pricing is not configured for this group")
+			h.errorResponse(c, http.StatusServiceUnavailable, "goodput_video_price_unavailable", "GoodPut video pricing is not configured for this group")
+			return
+		}
+		if endpoint == service.KlingVideoCreate && !h.gatewayService.HasKlingVideoPrice(c.Request.Context(), apiKey) {
+			h.errorResponse(c, http.StatusServiceUnavailable, "video_price_unavailable", "Kling 3.0 pricing is not configured for this group")
 			return
 		}
 		if endpoint == service.MuseVideoCreate && !h.gatewayService.HasMuseVideoPrice(c.Request.Context(), apiKey) {
@@ -324,7 +367,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 	}
 
 	// Bound Muse/GoodPut tasks can still be read after the wallet or key quota is used up.
-	if (!endpoint.IsMuseMedia() && !endpoint.IsGoodPutVideo() && !endpoint.IsHiAPIVideo()) || endpoint.IsGenerationRequest() {
+	if !(endpoint.IsMuseMedia() || endpoint.IsGoodPutVideo() || endpoint.IsHiAPIVideo() || endpoint.IsWorkBuddyVideo()) || endpoint.IsGenerationRequest() {
 		if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
 			reqLog.Info("grok_media.billing_eligibility_check_failed", zap.Error(err))
 			status, code, message, retryAfter := billingErrorDetails(err)
@@ -379,7 +422,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 	boundLookupAccountID := int64(0)
 	if endpoint.IsTaskLookupRequest() {
 		sessionHash = service.GrokMediaVideoRequestSessionHash(requestID, subject.UserID, apiKey.ID)
-		if apiKey.ID == service.VideoStudioWalletSlot && (museWalletJob != nil || goodPutJob != nil) {
+		if apiKey.ID == service.VideoStudioWalletSlot && (museWalletJob != nil || goodPutJob != nil || workBuddyJob != nil) {
 			sessionHash = service.StudioBoundVideoHash(requestID, apiKey)
 		}
 		if museWalletJob != nil {
@@ -388,6 +431,8 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			boundLookupAccountID = goodPutJob.AccountID
 		} else if hiAPIJob != nil {
 			boundLookupAccountID = hiAPIJob.AccountID
+		} else if workBuddyJob != nil {
+			boundLookupAccountID = workBuddyJob.AccountID
 		} else {
 			boundLookupAccountID, err = h.gatewayService.ResolveGrokMediaVideoRequestAccount(
 				c.Request.Context(), apiKey.GroupID, requestID, subject.UserID, apiKey.ID,
@@ -430,8 +475,17 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 	}
 	routingStart := time.Now()
 	requiredCapability := grokMediaRequiredCapability(endpoint)
+	preferWorkBuddyH3 := endpoint == service.GoodPutVideoCreate && len(workBuddyBody) > 0
+	if preferWorkBuddyH3 {
+		requiredCapability = service.OpenAIEndpointCapabilityWorkBuddyVideo
+	}
+	useGoodPutFallback := func(reason string) {
+		reqLog.Info("h3_video.preferred_route_not_dispatched", zap.String("reason", reason))
+		preferWorkBuddyH3 = false
+		requiredCapability = service.OpenAIEndpointCapabilityGoodPutVideo
+	}
 	var boundCapability service.OpenAIEndpointCapability
-	if endpoint.IsMuseMedia() {
+	if endpoint.IsMuseMedia() || endpoint.IsWorkBuddyVideo() {
 		boundCapability = requiredCapability
 	}
 	var accountReleaseFunc func()
@@ -475,6 +529,10 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		if selection != nil && selection.Acquired {
 			selection.ReleaseFunc = wrapReleaseOnDone(requestCtx, selection.ReleaseFunc)
 			accountReleaseFunc = selection.ReleaseFunc
+		}
+		if preferWorkBuddyH3 && (errors.Is(err, service.ErrNoAvailableAccounts) || (err == nil && (selection == nil || selection.Account == nil))) {
+			useGoodPutFallback("no_schedulable_account")
+			continue
 		}
 		if err != nil {
 			if failoverClientGone(c) {
@@ -545,7 +603,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		)
 
 		account := selection.Account
-		if endpoint.IsGenerationRequest() && !endpoint.IsSeedance() && !endpoint.IsMuseMedia() && !endpoint.IsGoodPutVideo() && !endpoint.IsHiAPIVideo() {
+		if endpoint.IsGenerationRequest() && !endpoint.IsSeedance() && !endpoint.IsMuseMedia() && !endpoint.IsGoodPutVideo() && !endpoint.IsHiAPIVideo() && !endpoint.IsWorkBuddyVideo() {
 			eligible, eligibilityReason, eligibilityErr := h.ensureGrokMediaAccountEligibility(requestCtx, account)
 			if !eligible {
 				releaseAccount()
@@ -594,6 +652,30 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		service.SetOpsLatencyMs(c, service.OpsRoutingLatencyMsKey, time.Since(routingStart).Milliseconds())
 		if walletMuse {
 			h.forwardStudioWalletMuse(c, requestCtx, endpoint, requestID, museWalletJob, apiKey, account, requestInfo, body)
+			return
+		}
+		if preferWorkBuddyH3 || endpoint == service.KlingVideoCreate {
+			job, submitErr := h.gatewayService.SubmitWorkBuddyVideoJob(requestCtx, apiKey, account, requestInfo, workBuddyBody)
+			if errors.Is(submitErr, service.ErrWorkBuddyVideoNotAccepted) {
+				if preferWorkBuddyH3 {
+					useGoodPutFallback("confirmed_not_accepted")
+					continue
+				}
+				markOpsRoutingCapacityLimited(c)
+				h.errorResponse(c, http.StatusServiceUnavailable, noAccountCode, noAccountMessage)
+				return
+			}
+			if submitErr != nil {
+				h.writeWorkBuddyVideoError(c, reqLog, submitErr)
+				return
+			}
+			h.gatewayService.ReportOpenAIAccountScheduleResult(account, requestModel, true, nil)
+			c.Header("Cache-Control", "private, no-store")
+			c.JSON(http.StatusAccepted, service.WorkBuddyVideoPublic(job))
+			return
+		}
+		if workBuddyJob != nil {
+			h.forwardWorkBuddyVideoContent(requestCtx, c, account, workBuddyJob, reqLog)
 			return
 		}
 		if endpoint.IsGoodPutVideo() {
@@ -800,6 +882,9 @@ func (h *OpenAIGatewayHandler) ensureGrokMediaAccountEligibility(ctx context.Con
 }
 
 func grokMediaRequiredCapability(endpoint service.GrokMediaEndpoint) service.OpenAIEndpointCapability {
+	if endpoint.IsWorkBuddyVideo() {
+		return service.OpenAIEndpointCapabilityWorkBuddyVideo
+	}
 	if endpoint.IsHiAPIVideo() {
 		return service.OpenAIEndpointCapabilityHiAPIVideo
 	}
@@ -833,7 +918,7 @@ func grokMediaScheduleModel(account *service.Account, routingModel string, resul
 
 func isGrokVideoCreateEndpoint(endpoint service.GrokMediaEndpoint) bool {
 	switch endpoint {
-	case service.SeedanceEndpointCreate, service.MuseVideoCreate, service.GoodPutVideoCreate, service.GrokMediaEndpointVideosGenerations,
+	case service.SeedanceEndpointCreate, service.MuseVideoCreate, service.GoodPutVideoCreate, service.KlingVideoCreate, service.GrokMediaEndpointVideosGenerations,
 		service.GrokMediaEndpointVideosEdits,
 		service.GrokMediaEndpointVideosExtensions:
 		return true

@@ -51,7 +51,7 @@ func (h *OpenAIGatewayHandler) forwardGoodPutVideo(ctx context.Context, c *gin.C
 		h.gatewayService.ReportOpenAIAccountScheduleResult(opts.account, model, true, nil)
 		c.Header("Cache-Control", "private, no-store")
 		h.gatewayService.BindGoodPutStudioPoster(ctx, opts.account, task)
-		c.JSON(http.StatusAccepted, task.Public(model, task.BillableSeconds(model, info.DurationSeconds)))
+		c.JSON(http.StatusAccepted, task.Public(model, task.BillableSeconds(model, info.DurationSeconds, info.Resolution)))
 		return
 	}
 	pending := opts.pending
@@ -64,10 +64,10 @@ func (h *OpenAIGatewayHandler) forwardGoodPutVideo(ctx context.Context, c *gin.C
 		h.errorResponse(c, http.StatusBadGateway, "upstream_error", "GoodPut returned a mismatched video task")
 		return
 	}
-	billedSeconds := task.BillableSeconds(pending.Model, pending.VideoDurationSeconds)
+	billedSeconds := task.BillableSeconds(pending.Model, pending.VideoDurationSeconds, pending.VideoResolution)
 	if opts.job != nil && opts.job.State == "completed" {
 		billedSeconds = opts.job.BilledSeconds
-		if billedSeconds == 0 {
+		if billedSeconds == 0 && pending.Model != service.GoodPutWanVideoModel {
 			// Before actual-usage settlement, completed rows required an exact match.
 			billedSeconds = opts.job.Seconds
 		}

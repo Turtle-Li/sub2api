@@ -18,7 +18,8 @@ func (r *apiKeyRepository) ListImageStudioKeys(ctx context.Context, userID int64
  COALESCE(g.name, ''), k.expires_at,
  (k.expires_at IS NOT NULL AND k.expires_at <= CURRENT_TIMESTAMP),
  (k.quota > 0 AND k.quota_used >= k.quota),
- COALESCE(g.status = 'active' AND g.platform IN ('gemini', 'openai') AND g.allow_batch_image_generation, false),
+ COALESCE(g.status = 'active' AND g.platform IN ('gemini', 'openai') AND g.allow_batch_image_generation, false)
+ AND NOT EXISTS (SELECT 1 FROM studio_agent_key_routes b WHERE b.api_key_id=k.id),
  EXISTS (SELECT 1 FROM batch_image_jobs j WHERE j.user_id = k.user_id
    AND j.api_key_id = k.id AND j.user_deleted_at IS NULL), COUNT(*) OVER ()`+
 		imageStudioKeysFrom+` ORDER BY k.id ASC LIMIT $2 OFFSET $3`, userID, params.Limit(), params.Offset())

@@ -1,0 +1,25 @@
+# GoodPut Wan 3.0 标准版接入
+
+## 参数与价卡（2026-11-22，只读核对）
+
+使用 GoodPut 标准版 `wan/wan3.0-video`，不直连百炼，不接 Prime。复用异步 `POST /v1/videos`、`GET /v1/videos/{id}` 和 `/content`。见 [GoodPut 模型卡](https://goodputai.cn/zh-CN/models/wan/wan3.0-video)、[Videos API](https://goodputai.cn/zh-CN/docs/video-generation) 和 [百炼参数参考](https://docs.bailian.console.aliyun.com/zh/model-studio/wan3-video-generation-api-reference)。
+
+- 文生不传 `media`；图生用 `first_frame`；首尾帧使用 `media: [{"type":"first_frame","url":"…"},{"type":"last_frame","url":"…"}]`。首尾各最多一张，尾帧不能单独提交。公网 URL 或内联图片均可，Sub2 整份请求最大 8 MiB。`input_reference` 是 API 的首帧简写，进入 GoodPut 前统一成 `media.first_frame`。
+- `seconds` 支持 2–30 整秒，默认 5，不开放智能时长。`size` 默认 `1280x720`；480P/720P/1080P 各接受横、竖、方、4:3、3:4 的推荐尺寸。帧输入时实际画幅跟随输入图，`size` 仍选择计费档位。`seed` 可选 0–2147483647；API 和工作台均接受可选布尔 `audio`、`prompt_extend`、`watermark`；省略时沿用渠道默认值，不影响尺寸秒数报价。见[工作台参数契约](../backend/dev-docs/video-studio-optional-parameters.md)。首版不接通用参考素材，特别是不接会额外计费的输入视频。
+- [百炼中国站标准版原价](https://help.aliyun.com/zh/model-studio/wan3-0-video) 为 480P **¥0.30**、720P **¥0.60**、1080P **¥1.20** 每秒。按标准 OpenAI 钱包的原数字口径，1× 分组配置为 **0.30 / 0.60 / 1.20 点每计费秒**（5 秒分别为 1.50 / 3.00 / 6.00 点）。GoodPut 公开折扣价 **¥0.15 / ¥0.30 / ¥0.60** 是进货价，作为派发上限，不是用户售价。
+
+## 分组与结算
+
+- 使用另一个专属标准 OpenAI 视频钱包组，模型白名单只有 `wan/wan3.0-video`，不复用 H3 #46 或其下游许可。仅明确获准的用户可以使用，不继承工作台公共共享开关。专用 GoodPut OpenAI API Key 账号只做 `wan/wan3.0-video` → `wan/wan3.0-video` 的精确映射；未经批准不复制凭据、不扩大账号或用户权限。公开目录不证明现有账号具备 Wan 权限。
+- [价格配置稿](../deploy/video-wallet-pricing-20261122.json) 的 `wan` 可作为后台新建分组的请求体。Wan 价卡只读这个组的精确 `video_model_prices` 三档，不回退到全组固定价、渠道价或无关默认。部署兼容 [迁移 296](../backend/migrations/296_goodput_wan_video_durations.sql) 后，按 [项目发布文档](../deploy/README.md) 和既有 GoodPut 出站策略配置账号和分组；确认用途、权限及成本后才配置 `gateway.goodput_video_wan_group_id` 并开启 `gateway.goodput_video_wan_enabled`。两项默认均不开通。
+- 工作台后端以 `provider: "wan"`、`label: "万相 3.0"` 发布参数。`size_quotes[size][seconds]` 是指定尺寸的报价；省略 `size` 时才用 `quotes[seconds]`（720P）。`quote_id` 绑定整张价格表、用户、分组和币种；提交重新校验该尺寸的金额。不认识 `size_quotes` 的旧页面不可开放 Wan 入口。前端接线由项目指定执行方完成：登记 Wan 模型、按已选尺寸显示报价，并在模型、尺寸或价格变更时要求重新确认；本次不改前端。
+- 只向 GoodPut 派发一次。640×480 和 832×480 等同档画幅共享每秒价，结算只信完成回执 `usage.duration_seconds` 和 `usage.SR`（示例为数字 `480`），两者必须在报价范围内且分辨率档位与原单一致。缺少用量、档位不同或超报价时保留冻结进入审核，允许原授权取片，不自动扣款、退款或重发。明确失败释放冻结。历史任务用原价快照。
+- 停止新提交时只关闭 `goodput_video_wan_enabled`；保留组 ID、原授权和原账号，原回执仍能查询、对账和取片。先处理待对账任务、保留原交付窗口，再回退到不能识别 Wan 的二进制。不要回迁或删除任务账本。
+
+## H3 调价（独立变更）
+
+更新既有 #46 分组的 `model_pricing`，将配置稿 `h3.model_pricing_entry` 合入为精确 `minimax/h3` 价卡，计费模式为 `video`。每单位是一个计费秒；`per_request_price: 0.20` 是旧字段名，不表示整单 0.20。保持卡片 `currency: "USD"`（标准 OpenAI 钱包参考价单位），1× 时 5 个计费秒扣 1.00 点；不修改分组倍率或个别用户的倍率。
+
+先读取并保留原 `model_pricing`。如旧卡同时包含 `minimax/h3` 与 Fast，仅从旧卡移除 `minimax/h3`，保留 Fast 的其他字段和分组通用价；不能将整列价卡替换成单条，也不能只改 `video_price_720p`。保存应走现有分组管理更新，触发鉴权快照失效。不改分组授权、账号映射、WorkBuddy 优先或 GoodPut 兜底，不重算历史订单。回滚只恢复原 `model_pricing`，并确认期间没有需要保留的并发改动。
+
+本次只完成本地接入和价格配置稿；未写线上配置，未运行测试或生成视频，未实测首尾帧效果。

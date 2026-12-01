@@ -63,6 +63,10 @@ func TestGoodPutVideoRequest(t *testing.T) {
 		seconds    int
 	}{
 		{"standard accepts 4 seconds and a square", `{"model":"minimax/h3","prompt":"Clouds move","seconds":4,"size":"768x768"}`, 4},
+		{"known rejected landscape text combination", `{"model":"minimax/h3","prompt":"Clouds move","seconds":4,"size":"1344x768"}`, 0},
+		{"landscape text verified at five", `{"model":"minimax/h3","prompt":"Clouds move","seconds":5,"size":"1344x768"}`, 5},
+		{"four-second first frame is not text-only", `{"model":"minimax/h3","prompt":"Clouds move","seconds":4,"size":"1344x768","media":[{"type":"first_frame","url":"https://media.example/frame.jpg"}]}`, 4},
+		{"four-second legacy image is not text-only", `{"model":"minimax/h3","prompt":"Clouds move","seconds":4,"size":"1344x768","input_reference":"https://media.example/frame.jpg"}`, 4},
 		{"fast accepts string seconds and seed", `{"model":"minimax/h3-fast","prompt":"Clouds move","seconds":"15","size":"768x1344","seed":7}`, 14},
 		{"fast defaults to five seconds", `{"model":"minimax/h3-fast","prompt":"Clouds move"}`, 5},
 		{"related model is not H3", `{"model":"minimax/h3-lite","prompt":"Clouds move","seconds":5}`, 0},

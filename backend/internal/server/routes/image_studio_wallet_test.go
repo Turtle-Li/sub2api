@@ -19,10 +19,29 @@ import (
 
 type walletRouteSettings struct {
 	service.SettingRepository
-	value string
+	value       string
+	mediaPolicy string
 }
 
-func (r *walletRouteSettings) GetValue(context.Context, string) (string, error) { return r.value, nil }
+func (r *walletRouteSettings) GetValue(_ context.Context, key string) (string, error) {
+	switch key {
+	case "image_studio_wallet":
+		return r.value, nil
+	case "media_studio_model_policy":
+		if r.mediaPolicy != "" {
+			return r.mediaPolicy, nil
+		}
+	}
+	return "", service.ErrSettingNotFound
+}
+
+func (r *walletRouteSettings) CompareAndSet(_ context.Context, key, before, after string) (bool, error) {
+	if key != "media_studio_model_policy" || before != r.mediaPolicy {
+		return false, nil
+	}
+	r.mediaPolicy = after
+	return true, nil
+}
 
 type walletRouteGroups struct{ group *service.Group }
 
@@ -175,6 +194,21 @@ func TestImageStudioWalletRoutesRequireLoginButNotAPIKeyOrGroupMembership(t *tes
 		require.Equal(t, http.StatusUnauthorized, request(http.MethodPost, "/wallet/batches", "", payload).Code)
 		require.Equal(t, http.StatusBadRequest, get("/batches/models", "unassigned").Code, "legacy route still requires a key")
 		require.Equal(t, http.StatusNotFound, get("/wallet/batches/batch-owned", "other-user").Code)
+	})
+	t.Run("model policy hides a priced model and prevents only new orders", func(t *testing.T) {
+		prior, err := settings.MediaStudioPolicy(t.Context())
+		require.NoError(t, err)
+		_, err = settings.UpdateMediaStudioPolicy(t.Context(), service.MediaStudioPolicyChange{ExpectedRevision: prior.Revision, Kind: service.MediaStudioImage, Model: model, Policy: service.MediaStudioModelPolicy{Disabled: true, OfficialPrices: map[string]service.MediaStudioOfficialPrice{}}})
+		require.NoError(t, err)
+		models := get("/wallet/batches/models", "unassigned")
+		require.Equal(t, http.StatusOK, models.Code, models.Body.String())
+		require.NotContains(t, models.Body.String(), model)
+		before := len(billing.reservations)
+		blocked := request(http.MethodPost, "/wallet/batches", "unassigned", payload)
+		require.Equal(t, http.StatusForbidden, blocked.Code, blocked.Body.String())
+		require.Contains(t, blocked.Body.String(), "MEDIA_STUDIO_MODEL_DISABLED")
+		require.Len(t, billing.reservations, before)
+		require.Equal(t, http.StatusOK, get("/wallet/batches/batch-owned", "unassigned").Code)
 	})
 	t.Run("missing configuration group fails closed", func(t *testing.T) {
 		repo.value = `{"group_id":46,"account_ids":[249]}`

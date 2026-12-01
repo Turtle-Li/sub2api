@@ -123,6 +123,8 @@ var auditSensitiveReads = map[string]string{
 	"GET /api/v1/admin/data-management/s3/config":    "admin.data_management.s3_config.read",
 }
 
+const workBuddyVideoReviewAuditRoute = "POST /api/v1/admin/ops/workbuddy-video-reviews/:id/resolve"
+
 // auditActionOverrides 变更类请求的动作名精确映射（未命中时自动推导）。
 var auditActionOverrides = map[string]string{
 	"POST /api/v1/auth/login":                                 service.AuditActionLogin,
@@ -147,6 +149,7 @@ var auditActionOverrides = map[string]string{
 	"POST /api/v1/admin/prompt-audit/events/batch-delete":     "admin.prompt_audit.events.batch_delete",
 	"POST /api/v1/admin/prompt-audit/events/delete-preview":   "admin.prompt_audit.events.delete_preview",
 	"POST /api/v1/admin/prompt-audit/events/delete-by-filter": "admin.prompt_audit.events.filter_delete",
+	workBuddyVideoReviewAuditRoute:                            "admin.ops.workbuddy_video_review.resolve",
 }
 
 // auditBodyOmittedRoutes 请求体几乎整体由凭证构成的路由（如整块粘贴 auth JSON 的导入接口）。
@@ -183,6 +186,8 @@ var auditBodyOmittedRoutes = map[string]struct{}{
 	// dedicated immutable refund audit keeps the bounded, validated evidence;
 	// the generic request audit must not duplicate the raw body.
 	"POST /api/v1/admin/payment/orders/:id/refund/confirm-external": {},
+	// WorkBuddy's transactional review audit stores only the checked evidence reference.
+	workBuddyVideoReviewAuditRoute: {},
 }
 
 const codexTurnStateAuditPathPrefix = "/api/v1/admin/codex-turn-state/"

@@ -7,6 +7,7 @@ import (
 	"io"
 	"mime"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
@@ -30,16 +31,27 @@ func (e GrokMediaEndpoint) IsGoodPutVideo() bool {
 }
 
 func IsGoodPutVideoModel(model string) bool {
+	return model == GoodPutWanVideoModel || isGoodPutH3VideoModel(model)
+}
+
+func isGoodPutH3VideoModel(model string) bool {
 	return model == GoodPutH3Model || model == GoodPutH3FastModel
 }
 
+func isGoodPutWalletGroup(group *Group) bool {
+	return group != nil && group.Platform == PlatformOpenAI && !group.IsSubscriptionType() &&
+		group.ModelAllowlist.Enabled && len(group.ModelAllowlist.Models) > 0
+}
+
 func IsGoodPutVideoGroup(group *Group) bool {
-	if group == nil || group.Platform != PlatformOpenAI || group.IsSubscriptionType() ||
-		!group.ModelAllowlist.Enabled || len(group.ModelAllowlist.Models) == 0 {
+	if IsGoodPutWanVideoGroup(group) {
+		return true
+	}
+	if !isGoodPutWalletGroup(group) {
 		return false
 	}
 	for _, model := range group.ModelAllowlist.Models {
-		if !IsGoodPutVideoModel(model) {
+		if !isGoodPutH3VideoModel(model) {
 			return false
 		}
 	}
@@ -55,8 +67,11 @@ func (a *Account) supportsGoodPutVideo() bool {
 		return false
 	}
 	mapping := a.GetModelMapping()
+	if mapping[GoodPutWanVideoModel] == GoodPutWanVideoModel {
+		return len(mapping) == 1
+	}
 	for model, target := range mapping {
-		if !IsGoodPutVideoModel(model) || target != model {
+		if !isGoodPutH3VideoModel(model) || target != model {
 			return false
 		}
 	}
@@ -81,26 +96,46 @@ type goodPutVideoPayload struct {
 	Seed           *int64              `json:"seed,omitempty"`
 	InputReference string              `json:"input_reference,omitempty"`
 	Media          []goodPutVideoMedia `json:"media,omitempty"`
+	Audio          *bool               `json:"audio,omitempty"`
+	Watermark      *bool               `json:"watermark,omitempty"`
+	PromptExtend   *bool               `json:"prompt_extend,omitempty"`
 }
 
 func (r *GoodPutVideoRequest) Info() GrokMediaRequestInfo { return r.info }
 
+// ValidateGoodPutVideoIntent restricts new submissions, not historical receipts or billing.
+// The standard four-second landscape text order was rejected twice by the provider;
+// neither other canvases nor reference-backed orders were shown to be affected.
+func ValidateGoodPutVideoIntent(model, size string, seconds int64, hasMedia bool) error {
+	if model == GoodPutH3Model && size == "1344x768" && seconds == 4 && !hasMedia {
+		return errors.New("标准 H3 暂不支持 1344×768 的 4 秒纯文字请求；请选择 5 秒或更长时长后重新确认报价")
+	}
+	return nil
+}
+
 func ParseGoodPutVideoRequest(contentType string, body []byte) (*GoodPutVideoRequest, error) {
+	return parseFrameVideoRequest(contentType, body, false)
+}
+
+func parseFrameVideoRequest(contentType string, body []byte, kling bool) (*GoodPutVideoRequest, error) {
 	mediaType, _, err := mime.ParseMediaType(contentType)
 	if err != nil || mediaType != "application/json" {
-		return nil, errors.New("GoodPut H3 requires application/json; use media URLs or inline data URLs for references")
+		return nil, errors.New("video requests require application/json; use media URLs or inline data URLs for references")
 	}
 	if len(body) > GoodPutVideoRequestMaxBytes {
-		return nil, errors.New("GoodPut H3 request exceeds the media size limit")
+		return nil, errors.New("video request exceeds the media size limit")
 	}
 	var req goodPutVideoPayload
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&req); err != nil || decoder.Decode(new(json.RawMessage)) != io.EOF {
-		return nil, errors.New("invalid GoodPut H3 request fields")
+		return nil, errors.New("invalid video request fields")
 	}
-	if !IsGoodPutVideoModel(req.Model) {
-		return nil, errors.New("model must be minimax/h3 or minimax/h3-fast")
+	if kling && req.Model != KlingVideoModel {
+		return nil, errors.New("model must be kling-video-v3")
+	}
+	if !kling && !IsGoodPutVideoModel(req.Model) {
+		return nil, errors.New("model must be minimax/h3, minimax/h3-fast, or wan/wan3.0-video")
 	}
 	req.Prompt = strings.TrimSpace(req.Prompt)
 	if req.Prompt == "" {
@@ -108,14 +143,26 @@ func ParseGoodPutVideoRequest(contentType string, body []byte) (*GoodPutVideoReq
 	}
 	if req.Seconds == "" {
 		req.Seconds = "5"
+		if req.Model == GoodPutWanVideoModel {
+			req.Seconds = json.Number(strconv.Itoa(goodPutWanDefaultSeconds))
+		}
+	}
+	if req.Model == GoodPutWanVideoModel {
+		return parseGoodPutWanVideo(req)
+	}
+	if req.Audio != nil || req.Watermark != nil || req.PromptExtend != nil {
+		return nil, errors.New("audio, watermark, and prompt_extend are supported only by Wan 3.0")
 	}
 	seconds, err := req.Seconds.Int64()
 	fast := req.Model == GoodPutH3FastModel
 	minimum := int64(4)
-	if fast {
+	if fast || kling {
 		minimum = 5
 	}
 	if err != nil || seconds < minimum || seconds > 15 {
+		if kling {
+			return nil, errors.New("Kling 3.0 seconds must be an integer from 5 to 15")
+		}
 		if fast {
 			return nil, errors.New("H3 Fast seconds must be an integer from 5 to 15")
 		}
@@ -134,17 +181,29 @@ func ParseGoodPutVideoRequest(contentType string, body []byte) (*GoodPutVideoReq
 			return nil, errors.New("H3 Fast seed must be an integer from 0 to 2147483647")
 		}
 	}
-	if !goodPutVideoCanvasAllowed(req.Size, fast) {
+	if kling && !klingVideoCanvasAllowed(req.Size) {
+		return nil, errors.New("size does not match a supported Kling 3.0 canvas")
+	}
+	if !kling && !goodPutVideoCanvasAllowed(req.Size, fast) {
 		return nil, errors.New("size does not match a supported GoodPut H3 canvas for this model")
 	}
 	images, err := goodPutVideoReferenceImages(req)
 	if err != nil {
 		return nil, err
 	}
-	return &GoodPutVideoRequest{payload: req, info: GrokMediaRequestInfo{
+	if err := ValidateGoodPutVideoIntent(req.Model, req.Size, seconds, req.InputReference != "" || len(req.Media) > 0); err != nil {
+		return nil, err
+	}
+	parsed := &GoodPutVideoRequest{payload: req, info: GrokMediaRequestInfo{
 		Model: req.Model, Prompt: req.Prompt, Size: req.Size, N: 1, InputImageURLs: images,
 		Resolution: VideoBillingResolution720P, DurationSeconds: int(seconds),
-	}}, nil
+	}}
+	if kling {
+		if _, err := parsed.WorkBuddyVideoBody(); err != nil {
+			return nil, err
+		}
+	}
+	return parsed, nil
 }
 
 func goodPutVideoCanvasAllowed(size string, fast bool) bool {

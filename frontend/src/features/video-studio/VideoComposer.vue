@@ -1,10 +1,23 @@
 <template>
-  <aside v-show="!mobile" ref="rail" class="vs-rail" aria-labelledby="vs-compose-title"></aside>
+  <aside v-show="!mobile" ref="rail" class="vs-rail" :class="transitionState !== 'idle' ? `is-${transitionState}` : ''" :aria-hidden="collapsed || undefined" aria-labelledby="vs-compose-title"></aside>
   <dialog id="vs-composer" ref="sheet" class="vs-sheet" aria-labelledby="vs-compose-title" @close="restoreFocus" @keydown.esc="close"></dialog>
   <Teleport v-if="rail && sheet" :to="mobile ? sheet : rail">
     <form class="vs-form" novalidate @submit.prevent="submit">
       <div class="vs-form-head wb-rail-head">
         <h2 id="vs-compose-title" ref="heading" tabindex="-1">创作设置</h2>
+        <button
+          v-if="!mobile"
+          type="button"
+          class="wb-rail-collapse-btn"
+          aria-label="收起创作栏"
+          title="收起创作栏"
+          @click="emit('collapse')"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m15 6-6 6 6 6" />
+          </svg>
+          <span>收起</span>
+        </button>
         <button v-if="mobile" type="button" class="vs-icon" aria-label="关闭创作栏" @click="close"><Icon name="x" size="sm" aria-hidden="true" /></button>
       </div>
       <div class="vs-fields wb-composer-body">
@@ -47,9 +60,9 @@
           <p>已带入本人原图，不会自动生成。请确认模型、素材用途与报价。</p>
         </div>
         <fieldset class="vs-controls wb-field-stack" :disabled="busy || !!heldId || loading || canvasBlocked">
-          <div v-if="model || models.length" class="vs-field wb-field">
+          <div v-if="model || models.length" class="vs-field wb-field mp-picker-root">
             <span class="vs-label-row wb-label-row"><span class="wb-label">视频模型</span></span>
-            <button type="button" class="vs-model-trigger mp-trigger" :data-model-theme="activeModelTheme" aria-label="选择视频模型" aria-haspopup="dialog" :title="model ? modelDisplayName(model) : undefined" @click="openModelPicker">
+            <button type="button" class="vs-model-trigger mp-trigger" :data-model-theme="activeModelTheme" aria-label="选择视频模型" aria-haspopup="dialog" :aria-expanded="Boolean(picker?.isOpen)" :title="model ? modelDisplayName(model) : undefined" @click="openModelPicker">
               <span class="vs-picker-badge mp-trigger-mark" aria-hidden="true">
                 <svg :viewBox="activeModelThemeMeta.viewBox" fill="currentColor" focusable="false">
                   <path v-for="(d, pathIdx) in activeModelThemeMeta.paths" :key="pathIdx" :d="d" />
@@ -57,31 +70,130 @@
                 <span class="mp-sr-only">{{ model ? modelDisplayName(model).slice(0, 1).toUpperCase() : 'V' }}</span>
               </span>
               <span class="vs-model-trigger-copy mp-trigger-copy">
-                <strong>{{ model ? modelDisplayName(model) : '' }}</strong>
-                <small v-if="model">{{ durationSummary(model) }} · {{ materialSummary(model) }}</small>
+                <span class="mp-trigger-title-row">
+                  <strong :title="model ? modelDisplayName(model) : undefined">{{ model ? modelDisplayName(model) : '' }}</strong>
+                  <span
+                    v-if="model"
+                    class="mp-info-wrap"
+                    @pointerenter="onTriggerInfoEnter(model, $event)"
+                    @pointerleave="onTriggerInfoLeave(model.id, $event)"
+                  >
+                    <span
+                      role="button"
+                      tabindex="0"
+                      class="mp-info-btn mp-trigger-info-btn"
+                      :aria-label="`查看 ${modelDisplayName(model)} 详情`"
+                      :aria-expanded="!picker?.isOpen && picker?.infoId === model.id"
+                      :title="`查看 ${modelDisplayName(model)} 详情`"
+                      @click.stop.prevent="onTriggerInfoToggle(model, $event.currentTarget as HTMLElement | null)"
+                      @keydown.enter.stop.prevent="onTriggerInfoToggle(model, $event.currentTarget as HTMLElement | null)"
+                      @keydown.space.stop.prevent="onTriggerInfoToggle(model, $event.currentTarget as HTMLElement | null)"
+                    >
+                      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="8" cy="8" r="6.2" />
+                        <path d="M6.4 6.2a1.7 1.7 0 0 1 3.3.55c0 1.1-1.7 1.35-1.7 2.35" />
+                        <circle cx="8" cy="11.5" r="0.6" fill="currentColor" stroke="none" />
+                      </svg>
+                    </span>
+                  </span>
+                </span>
               </span>
-              <svg class="vs-model-trigger-chevron mp-trigger-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m7 10 5 5 5-5" /></svg>
+              <span v-if="model" class="mp-trigger-price" :title="triggerPriceSub">
+                <span class="mp-trigger-price-main">
+                  <strong>{{ triggerUnitRate === null ? '—' : formatPoints(triggerUnitRate) }}</strong>
+                  <span v-if="triggerUnitRate !== null" class="mp-trigger-price-unit">{{ isAutomatic(model) ? '点/次' : '点/秒' }}</span>
+                </span>
+              </span>
+              <svg class="vs-model-trigger-chevron mp-trigger-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
             </button>
           </div>
-          <div v-if="reconcileNotice" class="vs-notice vs-reconcile" role="status">
-            <span>{{ reconcileNotice }}</span>
-            <button type="button" class="vs-text" aria-label="关闭参数适配提示" @click="reconcileNotice = ''"><Icon name="x" size="xs" aria-hidden="true" /></button>
-          </div>
           <div v-if="model && activeBounds" class="vs-field wb-field">
-            <span class="vs-label-row wb-label-row"><span class="wb-label">请求时长</span><output class="vs-range-value">{{ seconds }} 秒</output></span>
-            <div class="vs-range-wrap">
-              <input v-model.number="seconds" class="vs-range" type="range" aria-label="请求时长" :min="activeBounds.min" :max="activeBounds.max" step="1" />
-              <div class="vs-range-ticks" aria-hidden="true"><span>{{ activeBounds.min }} 秒</span><span>{{ activeBounds.max }} 秒</span></div>
+            <span class="vs-label-row wb-label-row">
+              <span class="wb-label">生成时长</span>
+              <div class="vs-duration-stepper" role="group" aria-label="微调时长">
+                <button
+                  type="button"
+                  class="vs-stepper-btn"
+                  aria-label="减少 1 秒"
+                  :disabled="seconds <= activeBounds.min"
+                  @click="stepDuration(-1)"
+                >−</button>
+                <output class="vs-stepper-val">{{ seconds }}s</output>
+                <button
+                  type="button"
+                  class="vs-stepper-btn"
+                  aria-label="增加 1 秒"
+                  :disabled="seconds >= activeBounds.max"
+                  @click="stepDuration(1)"
+                >+</button>
+              </div>
+            </span>
+            <div class="vs-slider-box" :class="{ 'is-dragging': sliderActive }">
+              <div class="vs-slider-shell" :style="{ '--vs-progress': `${durationProgress}%` }">
+                <div class="vs-slider-bubble" aria-hidden="true">{{ seconds }}s</div>
+                <div class="vs-slider-track" aria-hidden="true">
+                  <div class="vs-slider-fill" />
+                </div>
+                <div class="vs-slider-dots" aria-hidden="true">
+                  <span
+                    v-for="mark in durationMarks"
+                    :key="mark.value"
+                    class="vs-slider-dot"
+                    :class="{ 'is-passed': seconds >= mark.value }"
+                    :style="{ left: `${mark.pct}%` }"
+                  />
+                </div>
+                <input
+                  v-model.number="seconds"
+                  class="vs-range-glass"
+                  type="range"
+                  aria-label="请求时长"
+                  :min="activeBounds.min"
+                  :max="activeBounds.max"
+                  step="1"
+                  @pointerdown="sliderActive = true"
+                  @pointerup="sliderActive = false"
+                  @pointercancel="sliderActive = false"
+                  @blur="sliderActive = false"
+                />
+              </div>
+              <div class="vs-slider-scale" aria-hidden="true">
+                <button
+                  v-for="mark in durationMarks"
+                  :key="mark.value"
+                  type="button"
+                  tabindex="-1"
+                  class="vs-scale-mark"
+                  :class="{ 'is-active': seconds === mark.value }"
+                  @click="seconds = mark.value"
+                >{{ mark.value }}s</button>
+              </div>
             </div>
           </div>
-          <div v-if="model?.sizes?.length" class="vs-field wb-field">
-            <span class="vs-label-row wb-label-row">
-              <span class="wb-label">{{ model.provider === 'muse' ? '画幅比例' : '提交尺寸' }}</span>
-              <small class="wb-label-meta">{{ model.provider === 'muse' ? '创作意图，不保证成片尺寸' : '像素规格' }}</small>
-            </span>
-            <div class="vs-choice-grid" role="group" aria-label="画幅或提交尺寸">
-              <button type="button" :aria-pressed="!size && !nativeSize.trim()" @click="pickAutoSize">自动</button>
-              <button v-for="option in model.sizes" :key="option" type="button" :aria-pressed="size === option" @click="pickSize(option)">{{ formatSize(option) }}</button>
+          <div v-if="model?.sizes?.length" class="vs-size-row" :class="{ 'is-single': isAspectOnlyModel }">
+            <div v-if="!isAspectOnlyModel" class="vs-field wb-field">
+              <span class="vs-label-row wb-label-row">
+                <span class="wb-label">清晰度</span>
+              </span>
+              <LiquidSelect
+                :model-value="activeSizeTier"
+                :options="tierSelectOptions"
+                ariaLabel="清晰度"
+                :disabled="!hasMultipleTiers"
+                @update:model-value="pickResolutionTier"
+              />
+            </div>
+            <div class="vs-field wb-field">
+              <span class="vs-label-row wb-label-row">
+                <span class="wb-label">画幅比例</span>
+                <small v-if="isAspectOnlyModel" class="wb-label-meta">创作意图</small>
+              </span>
+              <LiquidSelect
+                :model-value="size"
+                :options="aspectSelectOptions"
+                ariaLabel="画幅比例"
+                @update:model-value="onSelectAspectSize"
+              />
             </div>
           </div>
           <label class="vs-field wb-field"><span class="vs-label-row wb-label-row"><span class="wb-label">画面与运镜描述</span><small class="wb-label-meta">{{ promptBytes }} / 8192 字节</small></span>
@@ -109,12 +221,47 @@
             </div>
           </div>
           <template v-if="model">
-            <details v-if="hasSeed || model.muse_options" class="vs-channel-params" :open="advancedExpanded" @toggle="onAdvancedToggle">
+            <details v-if="hasAdvancedOptions" class="vs-channel-params" :open="advancedExpanded" @toggle="onAdvancedToggle">
               <summary class="vs-label-row wb-label-row vs-channel-params-head">
                 <span class="wb-label">高级参数</span>
                 <small class="wb-label-meta">{{ advancedCount > 0 ? `已设 ${advancedCount} 项` : '选填' }}</small>
               </summary>
               <div class="vs-channel-params-body">
+                <div v-if="hasAudioOption || hasWatermarkOption || hasPromptExtendOption" class="vs-bool-grid">
+                  <div v-if="hasAudioOption" class="vs-bool-row">
+                    <span class="vs-bool-label">
+                      <span>原生配音</span>
+                      <small>默认开启</small>
+                    </span>
+                    <div class="vs-tristate" role="group" aria-label="原生配音">
+                      <button type="button" class="vs-tristate-btn" :aria-pressed="audioChoice === ''" @click="audioChoice = ''">默认</button>
+                      <button type="button" class="vs-tristate-btn" :aria-pressed="audioChoice === 'true'" @click="audioChoice = 'true'">开启</button>
+                      <button type="button" class="vs-tristate-btn" :aria-pressed="audioChoice === 'false'" @click="audioChoice = 'false'">关闭</button>
+                    </div>
+                  </div>
+                  <div v-if="hasWatermarkOption" class="vs-bool-row">
+                    <span class="vs-bool-label">
+                      <span>画面水印</span>
+                      <small>默认关闭</small>
+                    </span>
+                    <div class="vs-tristate" role="group" aria-label="画面水印">
+                      <button type="button" class="vs-tristate-btn" :aria-pressed="watermarkChoice === ''" @click="watermarkChoice = ''">默认</button>
+                      <button type="button" class="vs-tristate-btn" :aria-pressed="watermarkChoice === 'true'" @click="watermarkChoice = 'true'">开启</button>
+                      <button type="button" class="vs-tristate-btn" :aria-pressed="watermarkChoice === 'false'" @click="watermarkChoice = 'false'">关闭</button>
+                    </div>
+                  </div>
+                  <div v-if="hasPromptExtendOption" class="vs-bool-row">
+                    <span class="vs-bool-label">
+                      <span>提示词扩展</span>
+                      <small>默认开启</small>
+                    </span>
+                    <div class="vs-tristate" role="group" aria-label="提示词扩展">
+                      <button type="button" class="vs-tristate-btn" :aria-pressed="promptExtendChoice === ''" @click="promptExtendChoice = ''">默认</button>
+                      <button type="button" class="vs-tristate-btn" :aria-pressed="promptExtendChoice === 'true'" @click="promptExtendChoice = 'true'">开启</button>
+                      <button type="button" class="vs-tristate-btn" :aria-pressed="promptExtendChoice === 'false'" @click="promptExtendChoice = 'false'">关闭</button>
+                    </div>
+                  </div>
+                </div>
                 <div v-if="hasSeed" class="vs-field wb-field"><span class="vs-label-row wb-label-row"><span class="wb-label">随机种子（Seed）</span><small class="wb-label-meta">0–2147483647，留空随机</small></span>
                   <div class="vs-number-row"><input v-model="seed" aria-label="随机种子" type="text" inputmode="numeric" placeholder="留空则随机" /><button type="button" class="vs-button" @click="randomSeed">随机</button></div>
                 </div>
@@ -144,11 +291,15 @@
           </div>
         </div>
         <template v-else>
+          <div v-if="h3CombinationNotice" class="vs-notice vs-combo-notice" role="alert">{{ h3CombinationNotice }}</div>
           <div v-if="notice" class="vs-notice" role="alert">{{ notice }}</div>
           <div v-else-if="insufficientBalanceNotice" class="vs-notice" role="status">{{ insufficientBalanceNotice }}</div>
-          <div class="vs-price" aria-live="polite"><span>{{ model?.provider === 'goodput' ? '最高冻结' : '预计消耗' }}</span><strong>{{ amount === null ? '报价不可用' : `${amount} ${model?.currency}` }}</strong></div>
-          <div v-if="model && enabled && eligible && !catalogError && amount === null" class="vs-hint">金额或币种不完整，暂不能生成。<button type="button" class="vs-text" :disabled="busy || loading" @click="loadModels">刷新报价</button></div>
-          <p v-else class="vs-hint">{{ model?.provider === 'goodput' ? '按核实的秒数结算，多余冻结将释放。' : model ? '按默认档报价，完成时结算；最终时长与画幅以成片为准。' : '以当前可用报价为准。' }}</p>
+          <div class="vs-price" aria-live="polite">
+            <span class="vs-price-label">{{ isMaxHoldVideo(model) ? '最高冻结' : '预计消耗' }}</span>
+            <strong>{{ amount === null ? '报价不可用' : `${formatPoints(amount)} 点` }}</strong>
+          </div>
+          <div v-if="model && enabled && eligible && !catalogError && amount === null" class="vs-hint">当前所选尺寸或时长暂无有效报价，暂不能生成，请刷新后再确认。<button type="button" class="vs-text" :disabled="busy || loading" @click="loadModels">刷新报价</button></div>
+          <p v-else class="vs-hint">{{ priceHint }}</p>
           <button class="vs-primary" type="submit" :disabled="!canSubmit"><Icon name="play" size="sm" aria-hidden="true" />{{ phase || '确认生成视频' }}</button>
         </template>
       </footer>
@@ -163,9 +314,11 @@ import Icon from '@/components/icons/Icon.vue'
 import { useAuthStore } from '@/stores/auth'
 import { creativeCanvasApi } from '@/features/creative-canvas/api'
 import { getModelThemeMeta, resolveVideoModelTheme } from '@/features/studio-ui/modelThemes'
-import { videoDurationMode, videoModelDisplayName, videoStudio, type VideoModel, type VideoJob, type VideoSubmission } from '@/features/video-studio/api'
+import LiquidSelect, { type LiquidSelectOption } from '@/features/studio-ui/LiquidSelect.vue'
+import { isH3Video, videoDurationMode, videoFrameRequestMiB, videoModelDisplayName, videoStudio, type VideoModel, type VideoJob, type VideoSubmission } from '@/features/video-studio/api'
 import type { pendingImage } from '@/features/video-studio/source'
 import { formatCanvasBindError, type CanvasDraftState } from './canvasDraft'
+import { videoQuoteAmount } from './quote'
 import VideoMaterials from './VideoMaterials.vue'
 import VideoModelPicker from './VideoModelPicker.vue'
 import './composer.css'
@@ -174,6 +327,8 @@ const props = withDefaults(defineProps<{
   userId: number
   source: ReturnType<typeof pendingImage>
   mobile: boolean
+  collapsed?: boolean
+  transitionState?: 'idle' | 'collapsing' | 'expanding'
   heldId: string
   unconfirmed: boolean
   failed: boolean
@@ -182,6 +337,8 @@ const props = withDefaults(defineProps<{
   canvasDraft?: CanvasDraftState
   canReturnCanvas?: boolean
 }>(), {
+  collapsed: false,
+  transitionState: 'idle',
   canvasDraft: () => ({ status: 'none' }),
   canReturnCanvas: false,
 })
@@ -196,6 +353,7 @@ const emit = defineEmits<{
   returnCanvas: []
   canvasConflict: [message: string]
   modelsLoaded: [models: readonly VideoModel[]]
+  collapse: []
 }>()
 const auth = useAuthStore()
 const sameOwner = () => auth.isAuthenticated && auth.user?.id === props.userId
@@ -230,15 +388,19 @@ const models = shallowRef<VideoModel[]>([])
 const enabled = ref(false)
 const loading = ref(true)
 const catalogError = ref(false)
+type OptionalBoolChoice = '' | 'true' | 'false'
 const seconds = ref(0)
 const size = ref('')
 const seed = ref('')
+const audioChoice = ref<OptionalBoolChoice>('')
+const watermarkChoice = ref<OptionalBoolChoice>('')
+const promptExtendChoice = ref<OptionalBoolChoice>('')
 const nativeSize = ref('')
 const resolution = ref('')
 const timeout = ref('')
 const extra = ref('')
 const notice = ref('')
-const reconcileNotice = ref('')
+const sliderActive = ref(false)
 const phase = ref('')
 const busy = computed(() => !!phase.value)
 const lifetime = new AbortController()
@@ -246,6 +408,16 @@ const { signal } = lifetime
 let opener: HTMLElement | undefined
 
 const isAutomatic = (m: VideoModel | null) => !!m && videoDurationMode(m) === 'automatic'
+const isWanVideo = (m: Pick<VideoModel, 'id' | 'provider'> | null) => !!m && m.provider === 'wan' && m.id === 'wan/wan3.0-video'
+const isMaxHoldVideo = (m: VideoModel | null) => !!m && (isH3Video(m) || isWanVideo(m))
+const priceHint = computed(() => {
+  const m = model.value
+  if (!m) return '以当前账号的可用报价为准。'
+  if (isWanVideo(m)) return '按核实的实际秒数与分辨率档位结算，多余冻结将释放。'
+  if (isH3Video(m)) return '按核实的秒数结算，多余冻结将释放。'
+  if (m.id === 'kling-video-v3') return '生成成功后按提交前确认的报价结算。图生画幅以成片为准。'
+  return '按默认档报价，完成时结算；最终时长与画幅以成片为准。'
+})
 function durationBounds(m: VideoModel): { min: number; max: number } | null {
   if (isAutomatic(m)) return null
   let min = m.min_seconds
@@ -264,6 +436,12 @@ const activeBounds = computed(() => model.value ? durationBounds(model.value) : 
 const eligible = computed(() => models.value.some(m => m.id === model.value?.id))
 const availability = computed(() => catalogError.value ? '暂时无法读取模型' : loading.value ? '' : !enabled.value ? '新建视频已暂停' : !models.value.length ? '暂无可用的视频模型' : !eligible.value ? '所选模型暂不可用，请重新选择' : '')
 const hasSeed = computed(() => !!model.value?.supports_seed)
+const hasAudioOption = computed(() => model.value?.supports_audio === true)
+const hasWatermarkOption = computed(() => model.value?.supports_watermark === true)
+const hasPromptExtendOption = computed(() => model.value?.supports_prompt_extend === true)
+const hasAdvancedOptions = computed(() =>
+  hasSeed.value || hasAudioOption.value || hasWatermarkOption.value || hasPromptExtendOption.value || !!model.value?.muse_options,
+)
 const supportsMaterials = computed(() => !!model.value && (model.value.supports_frames || model.value.max_references > 0))
 const rawSeed = computed(() => String(seed.value ?? '').trim())
 const rawTimeout = computed(() => String(timeout.value ?? '').trim())
@@ -288,6 +466,9 @@ const advancedValid = computed(() => !advancedError.value)
 const advancedToggled = ref(false)
 const advancedCount = computed(() => [
   rawSeed.value,
+  hasAudioOption.value ? audioChoice.value : '',
+  hasWatermarkOption.value ? watermarkChoice.value : '',
+  hasPromptExtendOption.value ? promptExtendChoice.value : '',
   nativeSize.value.trim(),
   resolution.value.trim(),
   rawTimeout.value,
@@ -297,69 +478,226 @@ const advancedExpanded = computed(() => advancedToggled.value || advancedCount.v
 function onAdvancedToggle(event: Event) {
   advancedToggled.value = (event.currentTarget as HTMLDetailsElement).open
 }
+const pointsFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 4 })
+const formatPoints = (value: number) => pointsFormat.format(value)
 const quoteSeconds = (m: VideoModel | null) => !m ? 0 : isAutomatic(m) ? m.default_seconds : seconds.value
-const price = (m: VideoModel | null, s: number) => {
-  const n = m?.quotes?.[s]
-  return m?.quote_id?.trim() && (m.currency === 'USD' || m.currency === 'CNY') && typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : null
-}
-const amount = computed(() => enabled.value && eligible.value && !catalogError.value ? price(model.value, quoteSeconds(model.value)) : null)
+const quoteAmount = (m: VideoModel | null, s: number, selectedSize = size.value) => videoQuoteAmount(m, selectedSize, s)
+const amount = computed(() => enabled.value && eligible.value && !catalogError.value ? quoteAmount(model.value, quoteSeconds(model.value)) : null)
+const triggerUnitRate = computed(() => {
+  const m = model.value
+  if (!m || !enabled.value || !eligible.value || catalogError.value) return null
+  const refSize = size.value || m.sizes?.[0] || ''
+  if (isAutomatic(m)) return quoteAmount(m, m.default_seconds, refSize)
+  const baseSeconds = m.default_seconds > 0 ? m.default_seconds : (activeBounds.value?.min || 1)
+  const baseTotal = quoteAmount(m, baseSeconds, refSize)
+  if (baseTotal !== null) return baseTotal / baseSeconds
+  const table = refSize && m.size_quotes !== undefined ? m.size_quotes?.[refSize] : m.quotes
+  if (!table) return null
+  for (const [secKey, val] of Object.entries(table)) {
+    const sec = Number(secKey)
+    if (Number.isSafeInteger(sec) && sec > 0 && typeof val === 'number' && Number.isFinite(val) && val > 0) {
+      return val / sec
+    }
+  }
+  return null
+})
+const triggerPriceSub = computed(() => {
+  const m = model.value
+  if (!m) return ''
+  if (isAutomatic(m)) return '按次计费'
+  const cur = parsedSizes.value.find(item => item.raw === size.value)
+  if (cur && cur.tierKey !== 'aspect' && cur.tierKey !== 'default') return cur.tierLabel
+  return '按秒计费'
+})
 const insufficientBalanceNotice = computed(() => {
   const bal = (auth.user as { balance?: unknown } | null)?.balance
-  if (typeof bal !== 'number' || !Number.isFinite(bal) || amount.value === null || model.value?.currency !== 'USD') return ''
-  return bal < amount.value ? `当前可用余额（$${bal.toFixed(2)}）低于本次预计消耗（${amount.value} USD），请先补充额度后再提交。` : ''
+  if (typeof bal !== 'number' || !Number.isFinite(bal) || amount.value === null) return ''
+  const label = isMaxHoldVideo(model.value) ? '最高冻结' : '预计消耗'
+  return bal < amount.value ? `当前可用余额（${formatPoints(bal)} 点）低于本次${label}（${formatPoints(amount.value)} 点），请先补充额度后再提交。` : ''
 })
-const canSubmit = computed(() => !props.heldId && !busy.value && !loading.value && !canvasBlocked.value && !insufficientBalanceNotice.value && !!prompt.value.trim() && !tooLong.value && amount.value !== null && seedValid.value && advancedValid.value && (!canvasRequiresMedia.value || (supportsMaterials.value && Boolean(materials.value?.canvasSourceIntact))) && (!supportsMaterials.value || materials.value?.ready))
+const hasUsableMaterials = computed(() => Boolean(supportsMaterials.value && materials.value?.hasUsableMaterial))
+const h3TextSizeDurationBlocked = computed(() =>
+  !availability.value &&
+  model.value?.id === 'minimax/h3' &&
+  !isAutomatic(model.value) &&
+  seconds.value === 4 &&
+  size.value.trim().toLowerCase() === '1344x768' &&
+  !hasUsableMaterials.value,
+)
+const h3CombinationNotice = computed(() =>
+  h3TextSizeDurationBlocked.value
+    ? '当前组合不可用：标准 H3（minimax/h3）不支持「4 秒 + 1344 × 768 + 纯文本」请求（上游会拒绝）。请上传可用的首帧或参考素材、改选其他尺寸或自动、将时长调为 5 秒及以上，或切换为 H3 Fast / Muse。'
+    : '',
+)
+const canSubmit = computed(() => !props.heldId && !busy.value && !loading.value && !canvasBlocked.value && !insufficientBalanceNotice.value && !h3TextSizeDurationBlocked.value && !!prompt.value.trim() && !tooLong.value && amount.value !== null && seedValid.value && advancedValid.value && (!canvasRequiresMedia.value || (supportsMaterials.value && Boolean(materials.value?.canvasSourceIntact))) && (!supportsMaterials.value || materials.value?.ready))
 
 const modelDisplayName = (m: VideoModel) => videoModelDisplayName(m)
 const activeModelTheme = computed(() =>
   model.value ? resolveVideoModelTheme(model.value.provider, model.value.id) : 'neutral',
 )
 const activeModelThemeMeta = computed(() => getModelThemeMeta(activeModelTheme.value))
-function durationSummary(m: VideoModel) {
-  if (isAutomatic(m)) return '时长自动'
-  const bounds = durationBounds(m)
-  return bounds ? `${bounds.min}–${bounds.max} 秒` : '时长不可用'
+function onTriggerInfoEnter(target: VideoModel, event: PointerEvent) {
+  if (event.pointerType !== 'mouse') return
+  const anchor = (event.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>('.mp-trigger-info-btn') ?? (event.currentTarget as HTMLElement | null)
+  picker.value?.hoverInfo(target, anchor)
 }
-function materialSummary(m: VideoModel) {
-  if (m.supports_frames && m.max_references > 0) return '首尾帧 / 参考素材'
-  if (m.supports_frames) return '首尾帧'
-  if (m.max_references > 0) return `最多 ${Math.min(10, m.max_references)} 个参考素材`
-  return '纯文字生成'
+function onTriggerInfoLeave(id: string, event: PointerEvent) {
+  if (event.pointerType !== 'mouse') return
+  picker.value?.leaveInfo(id, event.relatedTarget)
 }
-const formatSize = (value: string) => value.replace(/x/i, ' × ')
+function onTriggerInfoToggle(target: VideoModel, anchor: HTMLElement | null) {
+  picker.value?.toggleInfo(target, anchor)
+}
+const durationProgress = computed(() => {
+  const b = activeBounds.value
+  if (!b || b.max <= b.min) return 0
+  return Math.max(0, Math.min(100, ((seconds.value - b.min) / (b.max - b.min)) * 100))
+})
+const durationMarks = computed(() => {
+  const b = activeBounds.value
+  if (!b) return [] as Array<{ value: number; pct: number }>
+  const span = Math.max(1, b.max - b.min)
+  const mid = Math.round((b.min + b.max) / 2)
+  const raw = b.max >= 20
+    ? [b.min, Math.min(10, mid), mid, b.max]
+    : [b.min, mid, b.max]
+  const unique = [...new Set(raw.filter(n => n >= b.min && n <= b.max))].sort((a, z) => a - z)
+  return unique.map(value => ({ value, pct: ((value - b.min) / span) * 100 }))
+})
+function stepDuration(delta: number) {
+  const b = activeBounds.value
+  if (!b) return
+  seconds.value = Math.max(b.min, Math.min(b.max, seconds.value + delta))
+}
+
+interface ParsedSizeOption {
+  readonly raw: string
+  readonly tierKey: string
+  readonly tierLabel: string
+  readonly ratio: string
+  readonly label: string
+}
+
+const ratioHints: Readonly<Record<string, string>> = {
+  '16:9': '横屏',
+  '9:16': '竖屏',
+  '1:1': '方形',
+  '4:3': '标准横屏',
+  '3:4': '标准竖屏',
+  '21:9': '电影宽屏',
+}
+
+const tierHints: Readonly<Record<string, string>> = {
+  '480p': '标清 · 快速',
+  '720p': '高清',
+  '1080p': '超清',
+}
+
+function parseVideoSizeOption(raw: string): ParsedSizeOption {
+  if (raw.includes(':')) {
+    return { raw, tierKey: 'aspect', tierLabel: '画幅', ratio: raw, label: raw }
+  }
+  const m = raw.match(/^(\d+)\s*[x×*]\s*(\d+)$/i)
+  if (!m) return { raw, tierKey: 'default', tierLabel: '默认', ratio: '16:9', label: raw }
+  const w = Number(m[1])
+  const h = Number(m[2])
+  const shortSide = Math.min(w, h)
+  const tierKey = shortSide >= 1000 ? '1080p' : shortSide >= 670 ? '720p' : '480p'
+  const tierLabel = tierKey.toUpperCase()
+  const r = w / h
+  let ratio = `${w}:${h}`
+  if (Math.abs(r - 1) < 0.06) ratio = '1:1'
+  else if (Math.abs(r - 16 / 9) < 0.12) ratio = '16:9'
+  else if (Math.abs(r - 9 / 16) < 0.06) ratio = '9:16'
+  else if (Math.abs(r - 4 / 3) < 0.08) ratio = '4:3'
+  else if (Math.abs(r - 3 / 4) < 0.08) ratio = '3:4'
+  else if (Math.abs(r - 21 / 9) < 0.2) ratio = '21:9'
+  return { raw, tierKey, tierLabel, ratio, label: ratio }
+}
+
+const parsedSizes = computed(() => (model.value?.sizes || []).map(parseVideoSizeOption))
+const isAspectOnlyModel = computed(() => parsedSizes.value.length > 0 && parsedSizes.value.every(item => item.tierKey === 'aspect'))
+const sizeTiers = computed(() => {
+  const order = ['480p', '720p', '1080p', 'aspect', 'default']
+  const seen = new Map<string, string>()
+  for (const item of parsedSizes.value) {
+    if (!seen.has(item.tierKey)) seen.set(item.tierKey, item.tierLabel)
+  }
+  return [...seen.entries()]
+    .sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0]))
+    .map(([key, label]) => ({ key, label }))
+})
+const hasMultipleTiers = computed(() => sizeTiers.value.length > 1)
+const preferredTier = ref('720p')
+const activeSizeTier = computed(() => {
+  const cur = parsedSizes.value.find(item => item.raw === size.value)
+  if (cur) return cur.tierKey
+  if (sizeTiers.value.some(t => t.key === preferredTier.value)) return preferredTier.value
+  return sizeTiers.value[0]?.key || '720p'
+})
+const visibleAspectOptions = computed(() =>
+  hasMultipleTiers.value
+    ? parsedSizes.value.filter(item => item.tierKey === activeSizeTier.value)
+    : parsedSizes.value,
+)
+const tierSelectOptions = computed<LiquidSelectOption[]>(() =>
+  sizeTiers.value.map(tier => ({
+    value: tier.key,
+    label: tier.label,
+    meta: hasMultipleTiers.value ? (tierHints[tier.key] || '') : '唯一档位',
+  })),
+)
+const aspectSelectOptions = computed<LiquidSelectOption[]>(() => [
+  { value: '', label: '自动', meta: '按素材或默认' },
+  ...visibleAspectOptions.value.map(item => {
+    const hint = ratioHints[item.ratio] || ''
+    const px = item.raw.includes(':') ? '' : item.raw.replace(/x/i, '×')
+    return {
+      value: item.raw,
+      label: hint ? `${item.label} ${hint}` : item.label,
+      meta: px || undefined,
+    }
+  }),
+])
+function pickResolutionTier(tierKey: string) {
+  preferredTier.value = tierKey
+  const cur = parsedSizes.value.find(item => item.raw === size.value)
+  const inTier = parsedSizes.value.filter(item => item.tierKey === tierKey)
+  const matched = (cur && inTier.find(item => item.ratio === cur.ratio)) || inTier[0]
+  if (matched) pickSize(matched.raw)
+}
+function onSelectAspectSize(value: string) {
+  if (!value) pickAutoSize()
+  else pickSize(value)
+}
 
 function choose(m: VideoModel) {
   const previous = model.value
   const different = previous?.id !== m.id
-  const adjustments: string[] = []
   model.value = m
   if (isAutomatic(m)) {
-    if (previous && !isAutomatic(previous) && seconds.value > 0) adjustments.push('时长改为自动')
     seconds.value = 0
   } else {
     const options = secondsOptions(m)
     if (!options.includes(seconds.value)) {
-      const hadSelectable = !!previous && !isAutomatic(previous) && seconds.value > 0
       seconds.value = options.includes(m.default_seconds) ? m.default_seconds : options[0] || 0
-      if (hadSelectable) adjustments.push(`时长调整为 ${seconds.value} 秒`)
     }
   }
   if (!m.muse_options) {
-    if (nativeSize.value || resolution.value || timeout.value || extra.value) adjustments.push('不支持的扩展参数已清除')
     nativeSize.value = ''; resolution.value = ''; timeout.value = ''; extra.value = ''
   }
   if (!previous || different) {
     if (!m.sizes?.includes(size.value)) {
       size.value = m.sizes?.[0] || ''
-      if (previous) adjustments.push('画幅/尺寸已按新能力重置')
     }
   } else if (size.value && !m.sizes?.includes(size.value)) {
     size.value = m.sizes?.[0] || ''
-    adjustments.push('画幅/尺寸已按新能力重置')
   }
-  if (!m.supports_seed) { if (seed.value) adjustments.push('Seed 已清除'); seed.value = '' }
+  if (!m.supports_seed) seed.value = ''
+  if (m.supports_audio !== true) audioChoice.value = ''
+  if (m.supports_watermark !== true) watermarkChoice.value = ''
+  if (m.supports_prompt_extend !== true) promptExtendChoice.value = ''
   if (different) notice.value = ''
-  if (adjustments.length) reconcileNotice.value = `已按新模型能力调整：${adjustments.join('；')}。`
 }
 function requestModel(target: VideoModel) {
   if (materials.value) {
@@ -378,7 +716,10 @@ function randomSeed() {
 }
 function directory(result: Awaited<ReturnType<typeof videoStudio.models>>) {
   enabled.value = result.enabled
-  models.value = (result.items || []).filter(m => m.provider === 'muse' ? m.id === 'muse-video' : m.provider === 'goodput' && ['minimax/h3', 'minimax/h3-fast'].includes(m.id))
+  models.value = (result.items || []).filter(m =>
+    (m.provider === 'muse' && m.id === 'muse-video') || (m.provider === 'h3' && m.id === 'minimax/h3') ||
+    (m.provider === 'goodput' && isH3Video(m)) || (m.provider === 'kling' && m.id === 'kling-video-v3') ||
+    (m.provider === 'wan' && m.id === 'wan/wan3.0-video'))
   emit('modelsLoaded', models.value)
   catalogError.value = false
   const selected = model.value ? models.value.find(m => m.id === model.value?.id) : models.value[0]
@@ -393,9 +734,11 @@ async function loadModels() {
 function snapshot(m: VideoModel) {
   const qSec = quoteSeconds(m)
   return JSON.stringify([
-    m.id, m.quote_id, m.currency, videoDurationMode(m), price(m, qSec), qSec, size.value,
-    m.supports_frames, m.supports_seed, m.max_references, m.reference_kinds || null, m.muse_options || null,
-    rawSeed.value, nativeSize.value.trim(), resolution.value.trim(), rawTimeout.value, extra.value.trim(),
+    m.id, m.quote_id, m.currency, videoDurationMode(m), quoteAmount(m, qSec), qSec, size.value,
+    m.supports_frames, m.supports_seed, m.supports_audio === true, m.supports_watermark === true, m.supports_prompt_extend === true,
+    m.max_references, m.reference_kinds || null, m.muse_options || null,
+    rawSeed.value, audioChoice.value, watermarkChoice.value, promptExtendChoice.value,
+    nativeSize.value.trim(), resolution.value.trim(), rawTimeout.value, extra.value.trim(),
   ])
 }
 function errorInfo(error: unknown) {
@@ -412,7 +755,11 @@ async function submit() {
     await loadModels()
     signal.throwIfAborted()
     if (canvasBlocked.value) { notice.value = '画布草稿状态已变化，暂不能提交。'; return }
-    if (availability.value || amount.value === null) { notice.value = '未提交。当前无法确认此模型的授权或报价。'; return }
+    if (availability.value || amount.value === null) {
+      notice.value = availability.value ? '未提交。当前无法确认此模型的授权或报价。' : '未提交。当前所选尺寸或时长暂无有效报价，请刷新后重新确认。'
+      return
+    }
+    if (h3TextSizeDurationBlocked.value) { notice.value = h3CombinationNotice.value; return }
     const requiresCanvasMedia = Boolean(activeCanvas && (activeCanvas.hasSourceImage || activeCanvas.hasTailFrameSource))
     if (requiresCanvasMedia && (!supportsMaterials.value || !materials.value?.canvasSourceIntact)) {
       notice.value = '当前画布分支约定的固定来源素材已被移除、替换、调序或与当前模型不兼容，未绑定画布也未提交视频。请恢复约定素材、返回画布调整来源，或脱离画布另建独立任务。'
@@ -422,6 +769,11 @@ async function submit() {
     phase.value = '正在检查素材…'
     const images = supportsMaterials.value ? await materials.value!.prepare(signal) : {}
     signal.throwIfAborted()
+    const hasPreparedMedia = Boolean(images.first_frame || images.last_frame || images.references?.length)
+    if (model.value.id === 'minimax/h3' && !isAutomatic(model.value) && seconds.value === 4 && size.value.trim().toLowerCase() === '1344x768' && !hasPreparedMedia) {
+      notice.value = '当前组合不可用：标准 H3（minimax/h3）不支持「4 秒 + 1344 × 768 + 纯文本」请求，未提交。'
+      return
+    }
     if (requiresCanvasMedia) {
       const primaryMedia = images.first_frame || images.references?.[0]
       if (!primaryMedia) {
@@ -438,15 +790,18 @@ async function submit() {
       ...(isAutomatic(model.value) ? {} : { seconds: seconds.value }),
       ...(size.value ? { size: size.value } : {}),
       ...(hasSeed.value && rawSeed.value !== '' ? { seed: Number(rawSeed.value) } : {}),
+      ...(hasAudioOption.value && audioChoice.value !== '' ? { audio: audioChoice.value === 'true' } : {}),
+      ...(hasWatermarkOption.value && watermarkChoice.value !== '' ? { watermark: watermarkChoice.value === 'true' } : {}),
+      ...(hasPromptExtendOption.value && promptExtendChoice.value !== '' ? { prompt_extend: promptExtendChoice.value === 'true' } : {}),
       ...images,
       ...(muse && nativeSize.value.trim() ? { native_size: nativeSize.value.trim() } : {}),
       ...(muse && resolution.value.trim() ? { resolution: resolution.value.trim() } : {}),
       ...(muse && rawTimeout.value !== '' ? { timeout: Number(rawTimeout.value) } : {}),
       ...(muse && extra.value.trim() ? { extra: extra.value.trim() } : {}),
     }
-    const h3 = model.value.provider === 'goodput'
+    const maxMiB = videoFrameRequestMiB(model.value) ?? 24
     const wireSize = new Blob([JSON.stringify(body).replace(/[<>&\u2028\u2029]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)]).size
-    if (wireSize > (h3 ? 8 : 24) * 1024 * 1024) { notice.value = `编码后的请求超过 ${h3 ? 8 : 24} MiB，请缩小或减少素材。未提交。`; return }
+    if (wireSize > maxMiB * 1024 * 1024) { notice.value = `编码后的请求超过 ${maxMiB} MiB，请缩小或减少素材。未提交。`; return }
     if (!sameOwner()) return
     if (activeCanvas) {
       const current = canvasReady.value
@@ -525,7 +880,7 @@ function freshDraft() {
   if (props.unconfirmed) return
   emit('newDraft')
   if (canvasActive.value) emit('clearCanvasDraft')
-  materials.value?.reset(); prompt.value = ''; seed.value = ''; nativeSize.value = ''; resolution.value = ''; timeout.value = ''; extra.value = ''; notice.value = ''
+  materials.value?.reset(); prompt.value = ''; seed.value = ''; audioChoice.value = ''; watermarkChoice.value = ''; promptExtendChoice.value = ''; nativeSize.value = ''; resolution.value = ''; timeout.value = ''; extra.value = ''; notice.value = ''
   void nextTick(() => promptInput.value?.focus())
 }
 function reuse(job: VideoJob, trigger?: HTMLElement) {
@@ -541,6 +896,9 @@ function reuse(job: VideoJob, trigger?: HTMLElement) {
   else if (job.size && target.sizes.includes(job.size)) size.value = job.size
   else if (!job.size) size.value = ''
   seed.value = target.supports_seed && job.parameters?.seed !== undefined ? String(job.parameters.seed) : ''
+  audioChoice.value = target.supports_audio === true && typeof job.parameters?.audio === 'boolean' ? String(job.parameters.audio) as OptionalBoolChoice : ''
+  watermarkChoice.value = target.supports_watermark === true && typeof job.parameters?.watermark === 'boolean' ? String(job.parameters.watermark) as OptionalBoolChoice : ''
+  promptExtendChoice.value = target.supports_prompt_extend === true && typeof job.parameters?.prompt_extend === 'boolean' ? String(job.parameters.prompt_extend) as OptionalBoolChoice : ''
   resolution.value = target.muse_options && job.parameters?.resolution ? job.parameters.resolution : ''
   timeout.value = target.muse_options && job.parameters?.timeout !== undefined ? String(job.parameters.timeout) : ''
   extra.value = ''; prompt.value = ''; notice.value = '已回填仍兼容的已记录参数。历史未保存文字描述、补充文本和本地素材，请重新提供并确认当前报价。'
@@ -571,3 +929,300 @@ onMounted(loadModels)
 onBeforeUnmount(() => { lifetime.abort(); picker.value?.close(); close() })
 defineExpose({ open, close, useExample, reuse })
 </script>
+
+<style scoped>
+.vs-price {
+  flex-wrap: wrap;
+}
+.vs-price-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Modern AI Tool Duration Stepper + Aurora Glass Slider */
+.vs-duration-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--vs-line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--vs-field) 86%, transparent);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+.vs-stepper-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  min-height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--vs-muted);
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
+}
+.vs-stepper-btn:hover:not(:disabled) {
+  background: var(--vs-soft);
+  color: var(--vs-accent);
+}
+.vs-stepper-btn:active:not(:disabled) {
+  transform: scale(0.92);
+}
+.vs-stepper-btn:disabled {
+  opacity: 0.32;
+  cursor: not-allowed;
+}
+.vs-stepper-val {
+  min-width: 34px;
+  padding: 0 4px;
+  text-align: center;
+  color: var(--vs-accent);
+  font-size: 0.78rem;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+.vs-slider-box {
+  display: grid;
+  gap: 8px;
+  padding: 14px 14px 10px;
+  border: 1px solid var(--vs-line);
+  border-radius: 14px;
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--vs-surface) 74%, transparent), color-mix(in srgb, var(--vs-field) 88%, transparent));
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
+  backdrop-filter: blur(16px) saturate(150%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.4),
+    0 2px 10px -6px rgba(15, 23, 42, 0.14);
+  transition: border-color 0.18s ease, box-shadow 0.2s ease;
+}
+.vs-slider-box:hover,
+.vs-slider-box.is-dragging {
+  border-color: color-mix(in srgb, var(--vs-accent) 42%, var(--vs-line));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    0 0 0 3px color-mix(in srgb, var(--vs-accent) 10%, transparent);
+}
+.vs-slider-shell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 22px;
+}
+.vs-slider-bubble {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: clamp(14px, var(--vs-progress, 0%), calc(100% - 14px));
+  transform: translateX(-50%) translateY(4px) scale(0.92);
+  padding: 2px 7px;
+  border: 1px solid color-mix(in srgb, var(--vs-accent) 36%, transparent);
+  border-radius: 999px;
+  background: var(--vs-surface);
+  color: var(--vs-accent);
+  font-size: 0.6875rem;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 6px 16px -6px rgba(15, 23, 42, 0.28);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.14s ease, transform 0.14s ease;
+  z-index: 3;
+}
+.vs-slider-box:hover .vs-slider-bubble,
+.vs-slider-box.is-dragging .vs-slider-bubble {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0) scale(1);
+}
+.vs-slider-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--vs-line-strong, var(--vs-line)) 65%, transparent);
+  overflow: hidden;
+  pointer-events: none;
+}
+.vs-slider-fill {
+  height: 100%;
+  width: var(--vs-progress, 0%);
+  border-radius: 999px;
+  background: linear-gradient(90deg, #38bdf8 0%, #6366f1 52%, var(--vs-accent) 100%);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--vs-accent) 55%, transparent);
+  transition: width 0.06s linear;
+}
+.vs-slider-dots {
+  position: absolute;
+  inset: 0 8px;
+  pointer-events: none;
+  z-index: 1;
+}
+.vs-slider-dot {
+  position: absolute;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: var(--vs-surface);
+  border: 1.5px solid color-mix(in srgb, var(--vs-muted) 45%, transparent);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.vs-slider-dot.is-passed {
+  border-color: var(--vs-accent);
+  background: #ffffff;
+}
+.vs-range-glass {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  height: 22px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+.vs-range-glass:focus-visible {
+  outline: none;
+}
+.vs-range-glass::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2.5px solid var(--vs-accent);
+  background: radial-gradient(circle at 35% 30%, #ffffff 45%, #e2e8f0 100%);
+  box-shadow:
+    0 2px 8px rgba(15, 23, 42, 0.24),
+    0 0 0 3px color-mix(in srgb, var(--vs-accent) 16%, transparent);
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.16s ease;
+}
+.vs-range-glass::-webkit-slider-thumb:hover,
+.vs-slider-box.is-dragging .vs-range-glass::-webkit-slider-thumb {
+  transform: scale(1.15);
+  box-shadow:
+    0 3px 12px rgba(15, 23, 42, 0.3),
+    0 0 0 5px color-mix(in srgb, var(--vs-accent) 24%, transparent);
+}
+.vs-range-glass::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2.5px solid var(--vs-accent);
+  background: #ffffff;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.24);
+}
+.vs-slider-scale {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+}
+.vs-scale-mark {
+  min-height: 20px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--vs-muted);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: color 0.14s ease, background-color 0.14s ease;
+}
+.vs-scale-mark:hover {
+  color: var(--vs-ink);
+  background: var(--vs-soft);
+}
+.vs-scale-mark.is-active {
+  color: var(--vs-accent);
+  font-weight: 750;
+}
+
+/* 2-Column Resolution + Aspect Ratio LiquidSelect Row */
+.vs-size-row {
+  display: grid;
+  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
+  gap: 10px;
+  align-items: start;
+}
+.vs-size-row.is-single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* Liquid Glass Tri-state Boolean Toggles (Wan 3.0 audio / watermark / prompt_extend) */
+.vs-bool-grid {
+  display: grid;
+  gap: 9px;
+}
+.vs-bool-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.vs-bool-label {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.vs-bool-label > span {
+  font-size: 0.78rem;
+  font-weight: 650;
+  color: var(--vs-ink);
+}
+.vs-bool-label > small {
+  font-size: 0.68rem;
+  color: var(--vs-muted);
+}
+.vs-tristate {
+  display: inline-grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--vs-line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--vs-surface) 76%, transparent);
+  flex-shrink: 0;
+}
+.vs-tristate-btn {
+  min-width: 40px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--vs-muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.vs-tristate-btn:hover {
+  color: var(--vs-ink);
+}
+.vs-tristate-btn[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--vs-accent) 34%, transparent);
+  background: var(--vs-soft);
+  color: var(--vs-accent);
+  font-weight: 700;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+</style>

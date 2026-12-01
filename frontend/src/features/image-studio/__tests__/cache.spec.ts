@@ -17,6 +17,13 @@ describe('display-only studio metadata cache', () => {
     expect(cachedStudioKeys(1)?.[0]?.id).toBe(20)
     expect(JSON.stringify(sessionStorage)).not.toContain('SECRET_CANARY')
   })
+  it('retains safe same-tier official price references and rejects non-HTTPS links', () => {
+    const price = { amount: .5, currency: 'CNY', unit: 'image', source_name: 'Pricing', source_url: 'https://example.test/pricing', verified_on: '2026-11-22' } as const
+    cacheStudioModels(1, 20, [{ ...model, official_prices: {
+      '1K': price, '2K': { ...price, source_url: 'javascript:alert(1)' },
+    } }])
+    expect(cachedStudioModels(1, 20)).toEqual([{ ...model, official_prices: { '1K': price } }])
+  })
   it('rejects expired, malformed and oversized entries', () => {
     vi.useFakeTimers()
     cacheStudioModels(1, 20, [model])

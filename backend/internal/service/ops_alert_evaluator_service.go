@@ -18,7 +18,8 @@ import (
 )
 
 const (
-	OpsAlertMetricGoodPutVideoIncident = "goodput_video_incident"
+	OpsAlertMetricGoodPutVideoIncident   = "goodput_video_incident"
+	OpsAlertMetricWorkBuddyVideoIncident = "workbuddy_video_incident"
 
 	opsAlertEvaluatorJobName = "ops_alert_evaluator"
 
@@ -42,6 +43,10 @@ redis.call('ZADD', KEYS[1], now, ARGV[3])
 redis.call('PEXPIRE', KEYS[1], 3600000)
 return 1
 `)
+
+type opsWorkBuddyVideoAlertRepository interface {
+	SyncWorkBuddyVideoAlerts(context.Context, *OpsAlertRule, *int64) ([]*OpsAlertEvent, error)
+}
 
 var opsAlertEvaluatorReleaseScript = redis.NewScript(`
 if redis.call("GET", KEYS[1]) == ARGV[1] then
@@ -246,9 +251,9 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 		rulesEnabled++
 
 		scopePlatform, scopeGroupID, scopeRegion := parseOpsAlertRuleScope(rule.Filters)
-		if rule.MetricType == OpsAlertMetricGoodPutVideoIncident {
+		if rule.MetricType == OpsAlertMetricGoodPutVideoIncident || rule.MetricType == OpsAlertMetricWorkBuddyVideoIncident {
 			if scopePlatform == "" || scopePlatform == PlatformOpenAI {
-				emailsSent += s.evaluateGoodPutVideoAlerts(ctx, runtimeCfg, rule, scopeGroupID)
+				emailsSent += s.evaluateVideoIncidentAlerts(ctx, runtimeCfg, rule, scopeGroupID)
 				rulesEvaluated++
 			}
 			continue
@@ -378,14 +383,27 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 	s.recordHeartbeatSuccess(runAt, time.Since(startedAt), result)
 }
 
-func (s *OpsAlertEvaluatorService) evaluateGoodPutVideoAlerts(ctx context.Context, cfg *OpsAlertRuntimeSettings, rule *OpsAlertRule, groupID *int64) int {
-	repo, ok := s.opsRepo.(opsGoodPutVideoAlertRepository)
-	if !ok || !runtimegate.SharedWorkAllowed() {
+func (s *OpsAlertEvaluatorService) evaluateVideoIncidentAlerts(ctx context.Context, cfg *OpsAlertRuntimeSettings, rule *OpsAlertRule, groupID *int64) int {
+	if !runtimegate.SharedWorkAllowed() {
 		return 0
 	}
-	unsent, err := repo.SyncGoodPutVideoAlerts(ctx, rule, groupID)
+	var syncAlerts func(context.Context, *OpsAlertRule, *int64) ([]*OpsAlertEvent, error)
+	switch rule.MetricType {
+	case OpsAlertMetricGoodPutVideoIncident:
+		if repo, ok := s.opsRepo.(opsGoodPutVideoAlertRepository); ok {
+			syncAlerts = repo.SyncGoodPutVideoAlerts
+		}
+	case OpsAlertMetricWorkBuddyVideoIncident:
+		if repo, ok := s.opsRepo.(opsWorkBuddyVideoAlertRepository); ok {
+			syncAlerts = repo.SyncWorkBuddyVideoAlerts
+		}
+	}
+	if syncAlerts == nil {
+		return 0
+	}
+	unsent, err := syncAlerts(ctx, rule, groupID)
 	if err != nil {
-		logger.LegacyPrintf("service.ops_alert_evaluator", "[OpsAlertEvaluator] GoodPut incident scan failed: %v", err)
+		logger.LegacyPrintf("service.ops_alert_evaluator", "[OpsAlertEvaluator] %s incident scan failed: %v", rule.MetricType, err)
 		return 0
 	}
 	sent := 0

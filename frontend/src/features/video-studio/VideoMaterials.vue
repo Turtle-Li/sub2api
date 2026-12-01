@@ -1,7 +1,7 @@
 <template>
   <fieldset class="vs-materials" :disabled="disabled">
     <legend>{{ mode === 'frames' ? '首尾帧素材' : refNoun() }} <small>选填</small></legend>
-    <div v-if="canFrame(model)" class="vs-segment" role="group" aria-label="素材用途">
+    <div v-if="canFrame(model) && refLimit(model) > 0" class="vs-segment" role="group" aria-label="素材用途">
       <button v-for="choice in modes" :key="choice.value" type="button" :aria-pressed="mode === choice.value"
         :disabled="!!change || inspecting" @click="requestChange(model, choice.value)">{{ choice.label }}</button>
     </div>
@@ -37,7 +37,7 @@
     <button v-if="mode === 'refs' && assets.length === 2" type="button" class="vs-text" :disabled="!!change || inspecting" @click="swap">
       <Icon name="swap" size="xs" aria-hidden="true" /> 交换{{ refNoun() }}顺序
     </button>
-    <p class="vs-hint">{{ formatHint }}，每个不超过 8 MiB；最多 {{ mode === 'frames' ? 2 : refLimit(model) }} 个。<template v-if="model.provider === 'goodput'">H3 编码后的整份请求限 8 MiB。</template></p>
+    <p class="vs-hint">{{ formatHint }}，最多 {{ mode === 'frames' ? 2 : refLimit(model) }} 个。<template v-if="requestMiB">编码后的整份请求限 {{ requestMiB }} MiB。</template><template v-else>每个不超过 8 MiB。</template></p>
     <p v-if="inspecting" role="status" class="vs-hint">正在检查素材…</p>
     <div v-if="canvasSourceBrokenReason" role="alert" class="vs-notice vs-canvas-source-alert">
       <strong>画布分支约定来源已变动 · 已暂停按原分支提交</strong>
@@ -56,7 +56,8 @@
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import Icon from '@/components/icons/Icon.vue'
 import { clearImage, readImage, pendingImage } from '@/features/video-studio/source'
-import { validateVideoImage, validateVideoReference, videoReferenceTypes, VIDEO_IMAGE_MAX_BYTES as maxFile, type VideoModel, type VideoReferenceKind, type VideoSubmission } from '@/features/video-studio/api'
+import { validateVideoImage, validateVideoReference, videoFrameRequestMiB, videoReferenceTypes, VIDEO_IMAGE_MAX_BYTES as maxFile, type VideoModel, type VideoReferenceKind, type VideoSubmission } from '@/features/video-studio/api'
+import type { VideoMaterialMode } from './quote'
 
 type Source = NonNullable<ReturnType<typeof pendingImage>>
 type Asset = { label: string; file: File; preview: string; kind: VideoReferenceKind } | { label: string; source: Source; preview?: never; kind: 'image' }
@@ -67,7 +68,8 @@ const props = withDefaults(defineProps<{ model: VideoModel; userId: number; sour
   canvasSourceRequired: false,
 })
 const emit = defineEmits<{ choose: [model: VideoModel]; detachCanvasDraft: [] }>()
-const canFrame = (m: VideoModel) => m.provider === 'goodput' && m.supports_frames
+const canFrame = (m: VideoModel) => m.supports_frames
+const requestMiB = computed(() => videoFrameRequestMiB(props.model))
 const refLimit = (m: VideoModel) => Math.max(0, Math.min(10, m.max_references))
 const modelRefKinds = (m: VideoModel): VideoReferenceKind[] => m.reference_kinds?.length ? [...new Set(m.reference_kinds)] : ['image']
 const refNoun = (m: VideoModel = props.model) => {
@@ -106,6 +108,12 @@ const invalidRoles = computed(() => {
   if (mode.value === 'refs' && assets.value.some(asset => !referenceKinds.value.includes(asset.kind))) return '当前模型不支持其中一种素材类型，请移除后再提交。'
   return ''
 })
+const materialMode = computed<VideoMaterialMode>(() => {
+  if (mode.value === 'refs') return 'references'
+  if (slots.value[1]) return 'first_last_frame'
+  if (slots.value[0]) return 'first_frame'
+  return 'text'
+})
 const primarySlotAsset = computed(() => (mode.value === 'frames' ? slots.value[0] : assets.value[0]) ?? null)
 const canvasSourceIntact = computed(() => {
   if (!props.canvasSourceRequired) return true
@@ -138,6 +146,14 @@ const canvasSourceBrokenReason = computed(() => {
   return `你已移除或替换了该分支约定的「${noun}」。为避免付费生成无图/错源结果却记入原分支，请恢复约定素材、返回画布改源，或脱离画布另建独立任务。`
 })
 const ready = computed(() => !change.value && !invalidRoles.value && !fileError.value && !inspecting.value && canvasSourceIntact.value)
+const isUsableAsset = (asset: Asset | null | undefined) =>
+  Boolean(asset && ('file' in asset || (!spentSource.value && asset.source.userId === props.userId)))
+const hasUsableMaterial = computed(() => {
+  if (mode.value === 'frames') {
+    return canFrame(props.model) && isUsableAsset(slots.value[0])
+  }
+  return refLimit(props.model) > 0 && assets.value.some(asset => isUsableAsset(asset) && referenceKinds.value.includes(asset.kind))
+})
 const conversionText = computed(() => {
   if (!change.value) return ''
   let position = 0
@@ -190,6 +206,10 @@ function requestChange(target: VideoModel, next: Mode) {
 }
 function chooseModel(target: VideoModel) {
   if (inspecting.value || props.disabled) return
+  if (canFrame(target) && refLimit(target) === 0) {
+    requestChange(target, 'frames')
+    return
+  }
   if (!assets.value.length) {
     const next: Mode = canFrame(target) ? (canFrame(props.model) ? mode.value : 'frames') : 'refs'
     apply(target, next)
@@ -279,7 +299,7 @@ async function pick(i: number, event: Event) {
       throw new Error(mode.value === 'frames' ? '单张图片超过 8 MiB，请压缩后再选择。' : '单个素材超过 8 MiB，请压缩后再选择。')
     }
     const estimate = slots.value.reduce((n, a, index) => n + (index !== i && a && 'file' in a ? 4 * Math.ceil(a.file.size / 3) : 0), 4 * Math.ceil(file.size / 3))
-    if (props.model.provider === 'goodput' && estimate >= maxFile) throw new Error('素材编码后已超过 H3 整份请求的 8 MiB 上限，请缩小文件。')
+    if (requestMiB.value && estimate >= requestMiB.value * 1024 * 1024) throw new Error(`素材编码后已超过整份请求的 ${requestMiB.value} MiB 上限，请缩小文件。`)
     // Preserve MIME type on the sliced header Blob so DataURL prefix matches the declared file type.
     const head = await fileData(file.slice(0, 32, file.type), lifetime.signal)
     if (videoReferenceTypes.image.includes(file.type)) validateVideoImage(head)
@@ -338,5 +358,5 @@ watch(() => props.source, (nextSource, prevSource) => {
   slots.value = mode.value === 'frames' ? filtered : filtered.filter(a => a !== null)
   spentSource.value = false
 })
-defineExpose({ chooseModel, prepare, reset, ready, canvasSourceIntact, restoreCanvasSource })
+defineExpose({ chooseModel, prepare, reset, ready, materialMode, hasUsableMaterial, canvasSourceIntact, restoreCanvasSource })
 </script>

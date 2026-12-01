@@ -36,6 +36,13 @@ func (h *BatchImageHandler) Submit(c *gin.Context) {
 		batchImageError(c, infraerrors.New(http.StatusUnauthorized, "API_KEY_REQUIRED", "API key is required"))
 		return
 	}
+	if c.GetString(middleware.StudioAgentKindKey) == "image" {
+		values := c.Request.Header.Values("Idempotency-Key")
+		if len(values) != 1 || strings.TrimSpace(values[0]) == "" || len(values[0]) > 128 {
+			batchImageError(c, infraerrors.BadRequest("STUDIO_IDEMPOTENCY_KEY_REQUIRED", "Provide one stable Idempotency-Key of at most 128 bytes"))
+			return
+		}
+	}
 	var req service.BatchImageSubmitRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		batchImageError(c, service.ErrBatchImageInvalidItems)
@@ -57,6 +64,15 @@ func (h *BatchImageHandler) Submit(c *gin.Context) {
 	}
 	if replayed != nil {
 		c.JSON(http.StatusOK, replayed)
+		return
+	}
+	policy, err := loadMediaStudioPolicy(c)
+	if err != nil {
+		batchImageError(c, infraerrors.ServiceUnavailable("MEDIA_STUDIO_POLICY_UNAVAILABLE", "Image workspace settings are unavailable").WithCause(err))
+		return
+	}
+	if policy.Model(service.MediaStudioImage, req.Model).Disabled {
+		batchImageError(c, service.ErrMediaStudioModelDisabled)
 		return
 	}
 	if !h.checkSecurityAuditBeforeSubmit(c, &req) {
@@ -170,6 +186,14 @@ func (h *BatchImageHandler) Models(c *gin.Context) {
 		got.Data = filterBatchImageModelsByAllowlist(got.Data, apiKey.Group.ModelAllowlist)
 	} else if wallet, ok := batchImageStudioWalletContext(c); ok && wallet.group != nil {
 		got.Data = filterBatchImageModelsByAllowlist(got.Data, wallet.group.ModelAllowlist)
+	}
+	if _, scoped := c.Get(mediaStudioPolicyContext); scoped {
+		policy, err := loadMediaStudioPolicy(c)
+		if err != nil {
+			batchImageError(c, infraerrors.ServiceUnavailable("MEDIA_STUDIO_POLICY_UNAVAILABLE", "Image workspace settings are unavailable").WithCause(err))
+			return
+		}
+		got.Data = policy.ImageCatalogue(got.Data)
 	}
 	body, err := json.Marshal(got)
 	if err != nil {

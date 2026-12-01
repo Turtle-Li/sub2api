@@ -183,11 +183,12 @@ type BatchImagePublicListResponse struct {
 }
 
 type BatchImagePublicModel struct {
-	Prices       map[string]BatchImageModelPriceRange `json:"prices,omitempty"`
-	Capabilities *BatchImageModelCapabilities         `json:"capabilities,omitempty"`
-	ID           string                               `json:"id"`
-	Object       string                               `json:"object"`
-	Provider     string                               `json:"provider"`
+	OfficialPrices map[string]MediaStudioOfficialPrice  `json:"official_prices,omitempty"`
+	Prices         map[string]BatchImageModelPriceRange `json:"prices,omitempty"`
+	Capabilities   *BatchImageModelCapabilities         `json:"capabilities,omitempty"`
+	ID             string                               `json:"id"`
+	Object         string                               `json:"object"`
+	Provider       string                               `json:"provider"`
 }
 
 type BatchImagePublicModelsResponse struct {
@@ -1862,7 +1863,7 @@ func (s *BatchImagePublicService) ensureGroupAllowsBatchImage(ctx context.Contex
 	}
 	if len(models) > 0 && strings.TrimSpace(models[0]) != "" {
 		modelPlatform, ok := batchImageModelPlatform(models[0])
-		if !ok || platform != modelPlatform {
+		if !ok || platform != modelPlatform || !group.ModelAllowlist.Allows(models[0]) {
 			return ErrBatchImageGroupDisabled
 		}
 	}
