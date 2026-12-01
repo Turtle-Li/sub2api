@@ -418,4 +418,121 @@ describe('VideoComposer warm-open catalogue and authority separation', () => {
     expect(current!.get('.vs-price strong').text()).toBe('1.25 点')
     expect((current!.get('button[type="submit"]').element as HTMLButtonElement).disabled).toBe(false)
   })
+
+  it('strips stale quotes, comparisons, detail prices and ARIA labels after a 5xx revalidation failure without blaming missing config, then shows only new authoritative values on recovery', async () => {
+    const oldOfficial = {
+      amount: 0.5,
+      currency: 'CNY',
+      unit: 'second',
+      source_name: '官方参考价',
+      source_url: 'https://example.test/pricing',
+      verified_on: '2026-12-01',
+    } as const
+    const h3Initial: VideoModel = {
+      ...h3,
+      official_prices: { '1344x768': oldOfficial },
+    }
+    const h3Recovered: VideoModel = {
+      ...h3,
+      quotes: Object.fromEntries(Array.from({ length: 12 }, (_, n) => [n + 4, (n + 4) * 0.4])),
+      official_prices: { '1344x768': oldOfficial },
+      quote_id: 'e'.repeat(64),
+    }
+    const unpricedKling: VideoModel = {
+      ...h3,
+      id: 'kling-video-v3',
+      label: '可灵 3.0',
+      provider: 'kling',
+      min_seconds: 5,
+      sizes: ['1280x720'],
+      quotes: {},
+      quote_id: '',
+    }
+
+    video.models
+      .mockResolvedValueOnce({ enabled: true, items: [h3Initial, muse] }) // initial authoritative load
+      .mockRejectedValueOnce({ status: 503, message: 'Service Unavailable' }) // pre-submit revalidation 5xx
+      .mockResolvedValueOnce({ enabled: true, items: [h3Recovered, unpricedKling] }) // recovery authoritative load
+
+    mountPage()
+    await flushPromises()
+
+    // Confirm initial authoritative price and discount are displayed.
+    expect(current!.get('.vs-price strong').text()).toBe('1.25 点')
+    expect(current!.get('.mp-trigger-price-main strong').text()).toBe('0.25')
+
+    // User types prompt and submits -> pre-submit /models revalidation fails with 503.
+    await current!.get('textarea').setValue('保留用户输入内容')
+    await current!.get('.vs-form').trigger('submit')
+    await flushPromises()
+
+    // Submission blocked, prompt and selected model preserved, no POST sent.
+    expect(video.create).not.toHaveBeenCalled()
+    expect((current!.get('textarea').element as HTMLTextAreaElement).value).toBe('保留用户输入内容')
+    expect(current!.get('[aria-label="选择视频模型"]').text()).toContain('H3')
+    expect((current!.get('button[type="submit"]').element as HTMLButtonElement).disabled).toBe(true)
+    expect(current!.get('.vs-price strong').text()).toBe('报价不可用')
+    expect(current!.get('.mp-trigger-price-main strong').text()).toBe('—')
+
+    // Open model picker while in 5xx unverified state: no stale quotes, comparisons, discounts, or "价格待配置".
+    await current!.get('[aria-label="选择视频模型"]').trigger('click')
+    await nextTick()
+    const dialog = document.body.querySelector('.vs-model-dialog')!
+    expect(dialog).toBeTruthy()
+    expect(dialog.textContent).not.toContain('0.25')
+    expect(dialog.textContent).not.toContain('1.5')
+    expect(dialog.textContent).not.toContain('¥0.50')
+    expect(dialog.textContent).not.toContain('5 折')
+    expect(dialog.textContent).not.toContain('价格待配置')
+    expect(dialog.querySelector('.mp-discount-pill')).toBeNull()
+    expect(dialog.querySelector('.mp-card-strike')).toBeNull()
+
+    const h3Option = [...dialog.querySelectorAll<HTMLElement>('[role="option"]')]
+      .find(el => el.querySelector('strong')?.textContent?.trim() === 'H3')!
+    const h3Aria = h3Option.getAttribute('aria-label') || ''
+    expect(h3Aria).not.toContain('0.25')
+    expect(h3Aria).not.toContain('5 折')
+    expect(h3Aria).not.toContain('价格待配置')
+
+    // Open model detail popover from the picker: no stale price/official reference and no "未下发有效报价".
+    h3Option.querySelector<HTMLButtonElement>('.mp-info-btn')!.click()
+    await nextTick()
+    const popover = document.body.querySelector('.mp-detail-popover')!
+    expect(popover).toBeTruthy()
+    expect(popover.textContent).not.toContain('0.25')
+    expect(popover.textContent).not.toContain('¥0.50')
+    expect(popover.textContent).not.toContain('5 折')
+    expect(popover.textContent).not.toContain('官网参考')
+    expect(popover.textContent).not.toContain('未下发有效报价')
+
+    // Close popover & picker, then manually retry to recover fresh authoritative quotes.
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await nextTick()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await nextTick()
+
+    const retryBtn = [...current!.findAll('button')].find(b => b.text().trim() === '重新读取模型')
+    expect(retryBtn).toBeTruthy()
+    await retryBtn!.trigger('click')
+    await flushPromises()
+
+    // Recovered authoritative values replace old values; confirmed unpriced model still uses "价格待配置" / "未下发有效报价".
+    expect(current!.get('.vs-price strong').text()).toBe('2 点')
+    expect(current!.get('.mp-trigger-price-main strong').text()).toBe('0.4')
+
+    await current!.get('[aria-label="选择视频模型"]').trigger('click')
+    await nextTick()
+    const recoveredDialog = document.body.querySelector('.vs-model-dialog')!
+    expect(recoveredDialog.textContent).toContain('0.4')
+    expect(recoveredDialog.textContent).toContain('8 折')
+    expect(recoveredDialog.textContent).not.toContain('0.25')
+    expect(recoveredDialog.textContent).not.toContain('5 折')
+
+    const klingOption = [...recoveredDialog.querySelectorAll<HTMLElement>('[role="option"]')]
+      .find(el => el.querySelector('strong')?.textContent?.trim() === '可灵 3.0')!
+    expect(klingOption.textContent).toContain('价格待配置')
+    klingOption.querySelector<HTMLButtonElement>('.mp-info-btn')!.click()
+    await nextTick()
+    expect(document.body.querySelector('.mp-detail-popover')?.textContent).toContain('未下发有效报价')
+  })
 })

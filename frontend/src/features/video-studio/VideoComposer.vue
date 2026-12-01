@@ -306,7 +306,7 @@
       </footer>
     </form>
   </Teleport>
-  <VideoModelPicker ref="picker" :models="models" :mobile="mobile" :overlay-target="mobile ? sheet : undefined" :quotes-pending="quotesPending" @choose="requestModel" />
+  <VideoModelPicker ref="picker" :models="pickerModels" :mobile="mobile" :overlay-target="mobile ? sheet : undefined" :quote-state="pickerQuoteState" @choose="requestModel" />
 </template>
 
 <script setup lang="ts">
@@ -395,6 +395,22 @@ const usingCachedCatalog = ref(initialCachedModels.length > 0)
 const catalogError = ref(false)
 const catalogAuthError = ref<0 | 401 | 403>(0)
 const quotesPending = computed(() => loading.value && usingCachedCatalog.value && !catalogVerified.value && !catalogError.value)
+const pickerQuoteState = computed<'verified' | 'pending' | 'unavailable'>(() => {
+  if (catalogVerified.value && enabled.value && !catalogError.value) return 'verified'
+  if (loading.value && !catalogError.value) return 'pending'
+  return 'unavailable'
+})
+const pickerModels = computed<VideoModel[]>(() =>
+  pickerQuoteState.value === 'verified'
+    ? models.value
+    : models.value.map(item => ({
+        ...item,
+        quotes: {},
+        size_quotes: undefined,
+        official_prices: undefined,
+        quote_id: '',
+      })),
+)
 type OptionalBoolChoice = '' | 'true' | 'false'
 const seconds = ref(0)
 const size = ref('')
@@ -536,6 +552,8 @@ const triggerUnitRate = computed(() => {
 const triggerPriceSub = computed(() => {
   const m = model.value
   if (!m) return ''
+  if (pickerQuoteState.value === 'pending') return '正在核对最新报价'
+  if (pickerQuoteState.value === 'unavailable') return '暂时无法核对报价'
   if (isAutomatic(m)) return '按次计费'
   const cur = parsedSizes.value.find(item => item.raw === size.value)
   if (cur && cur.tierKey !== 'aspect' && cur.tierKey !== 'default') return cur.tierLabel

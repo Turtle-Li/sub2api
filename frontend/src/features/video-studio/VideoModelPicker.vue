@@ -176,7 +176,16 @@ import { mediaPriceBasis } from '@/utils/mediaPrice'
 import { videoDurationMode, videoModelDisplayName, type VideoModel, type VideoReferenceKind } from './api'
 import { videoQuoteAmount, videoQuoteComparison } from './quote'
 
-const props = defineProps<{ models: VideoModel[]; mobile?: boolean; overlayTarget?: HTMLDialogElement; quotesPending?: boolean }>()
+const props = defineProps<{
+  models: VideoModel[]
+  mobile?: boolean
+  overlayTarget?: HTMLDialogElement
+  quotesPending?: boolean
+  quoteState?: 'verified' | 'pending' | 'unavailable'
+}>()
+const resolvedQuoteState = computed<'verified' | 'pending' | 'unavailable'>(() =>
+  props.quoteState ?? (props.quotesPending ? 'pending' : 'verified'),
+)
 const emit = defineEmits<{ choose: [model: VideoModel] }>()
 const menuEl = ref<HTMLElement>()
 const searchInput = ref<HTMLInputElement>()
@@ -390,6 +399,7 @@ function optionDefaultSize(model: VideoModel): string {
   return sizes[0] || ''
 }
 function optionUnitRate(model: VideoModel): number | null {
+  if (resolvedQuoteState.value !== 'verified') return null
   const size = optionDefaultSize(model)
   const total = videoQuoteAmount(model, size, model.default_seconds)
   if (total === null) return null
@@ -399,6 +409,7 @@ function optionUnitLabel(model: VideoModel) {
   return isAutomatic(model) ? '点/次' : '点/秒'
 }
 function optionComparison(model: VideoModel) {
+  if (resolvedQuoteState.value !== 'verified') return null
   return videoQuoteComparison(model, optionDefaultSize(model), model.default_seconds, model.supports_frames ? 'text' : 'references')
 }
 function optionDiscount(model: VideoModel) {
@@ -411,7 +422,11 @@ function optionOfficialPriceText(model: VideoModel) {
 }
 function optionPriceValue(model: VideoModel) {
   const v = optionUnitRate(model)
-  if (v === null) return props.quotesPending ? '核对报价中' : '价格待配置'
+  if (v === null) {
+    if (resolvedQuoteState.value === 'pending') return '核对报价中'
+    if (resolvedQuoteState.value === 'unavailable') return '报价暂不可用'
+    return '价格待配置'
+  }
   return pointsFormat.format(v)
 }
 function optionPriceMeta(model: VideoModel) {
@@ -437,6 +452,9 @@ function detailSubtitle(model: VideoModel) {
 
 function optionAccessibleLabel(model: VideoModel) {
   const cur = activeModelId.value === model.id ? '当前模型，' : ''
+  if (resolvedQuoteState.value !== 'verified') {
+    return `${displayLabel(model)}，${cur}${optionCapabilitySummary(model)}，${optionPriceValue(model)}`
+  }
   const disc = optionDiscount(model) ? `，${optionDiscount(model)}` : ''
   return `${displayLabel(model)}，${cur}${optionCapabilitySummary(model)}，${optionPriceValue(model)} ${optionPriceMeta(model)}${disc}`
 }
@@ -478,7 +496,11 @@ function optionCapability(model: VideoModel) {
 
 function priceCapability(model: VideoModel) {
   const v = optionUnitRate(model)
-  if (v === null) return props.quotesPending ? '正在核对最新报价…' : '未下发有效报价'
+  if (v === null) {
+    if (resolvedQuoteState.value === 'pending') return '正在核对最新报价…'
+    if (resolvedQuoteState.value === 'unavailable') return '暂时无法核对报价，请刷新后确认'
+    return '未下发有效报价'
+  }
   const pts = `${pointsFormat.format(v)} ${optionUnitLabel(model)}`
   return isAutomatic(model) ? `${pts}（按次计费，以成片为准）` : `${pts}（按核实秒数结算）`
 }
