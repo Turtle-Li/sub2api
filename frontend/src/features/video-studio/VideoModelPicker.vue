@@ -83,10 +83,10 @@
                   <span class="mp-card-sub" :title="optionCapabilitySummary(item)">{{ optionCapabilitySummary(item) }}</span>
                 </span>
                 <span class="mp-card-right">
-                  <span class="mp-card-price" :data-price-state="optionPriceValue(item) === '价格待配置' ? 'unavailable' : 'ready'">
+                  <span class="mp-card-price" :data-price-state="optionUnitRate(item) === null ? 'unavailable' : 'ready'">
                     <span class="mp-card-price-top">
                       <strong>{{ optionPriceValue(item) }}</strong>
-                      <small v-if="optionPriceValue(item) !== '价格待配置'">{{ optionUnitLabel(item) }}</small>
+                      <small v-if="optionUnitRate(item) !== null">{{ optionUnitLabel(item) }}</small>
                     </span>
                     <span v-if="optionComparison(item)" class="mp-card-price-sub">
                       <span :class="optionDiscount(item) ? 'mp-card-strike' : ''">{{ optionOfficialPriceText(item) }}</span>
@@ -176,7 +176,7 @@ import { mediaPriceBasis } from '@/utils/mediaPrice'
 import { videoDurationMode, videoModelDisplayName, type VideoModel, type VideoReferenceKind } from './api'
 import { videoQuoteAmount, videoQuoteComparison } from './quote'
 
-const props = defineProps<{ models: VideoModel[]; mobile?: boolean; overlayTarget?: HTMLDialogElement }>()
+const props = defineProps<{ models: VideoModel[]; mobile?: boolean; overlayTarget?: HTMLDialogElement; quotesPending?: boolean }>()
 const emit = defineEmits<{ choose: [model: VideoModel] }>()
 const menuEl = ref<HTMLElement>()
 const searchInput = ref<HTMLInputElement>()
@@ -411,7 +411,8 @@ function optionOfficialPriceText(model: VideoModel) {
 }
 function optionPriceValue(model: VideoModel) {
   const v = optionUnitRate(model)
-  return v === null ? '价格待配置' : pointsFormat.format(v)
+  if (v === null) return props.quotesPending ? '核对报价中' : '价格待配置'
+  return pointsFormat.format(v)
 }
 function optionPriceMeta(model: VideoModel) {
   return isAutomatic(model) ? '按次计费' : '按秒计费'
@@ -477,7 +478,7 @@ function optionCapability(model: VideoModel) {
 
 function priceCapability(model: VideoModel) {
   const v = optionUnitRate(model)
-  if (v === null) return '未下发有效报价'
+  if (v === null) return props.quotesPending ? '正在核对最新报价…' : '未下发有效报价'
   const pts = `${pointsFormat.format(v)} ${optionUnitLabel(model)}`
   return isAutomatic(model) ? `${pts}（按次计费，以成片为准）` : `${pts}（按核实秒数结算）`
 }

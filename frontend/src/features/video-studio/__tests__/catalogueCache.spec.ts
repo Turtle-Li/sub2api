@@ -1,0 +1,421 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { nextTick, reactive } from 'vue'
+import VideoStudioView from '@/views/user/VideoStudioView.vue'
+import type { VideoJob, VideoModel, VideoSubmission } from '@/features/video-studio/api'
+import {
+  clearCachedVideoModels,
+  readCachedVideoModels,
+  writeCachedVideoModels,
+} from '@/features/video-studio/catalogueCache'
+import { videoQuoteAmount } from '@/features/video-studio/quote'
+
+const { video, sources } = vi.hoisted(() => ({
+  video: { models: vi.fn(), list: vi.fn(), get: vi.fn(), content: vi.fn(), poster: vi.fn(), create: vi.fn() },
+  sources: { pendingImage: vi.fn(), readImage: vi.fn(), clearImage: vi.fn() },
+}))
+
+vi.mock('@/features/video-studio/api', async importOriginal => ({
+  ...await importOriginal<typeof import('@/features/video-studio/api')>(),
+  videoStudio: video,
+}))
+vi.mock('@/features/video-studio/source', () => sources)
+vi.mock('@/components/layout/AppLayout.vue', () => ({ default: { template: '<main><slot /></main>' } }))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
+
+const auth = reactive<{ user: { id: number; balance?: number } | null; isAuthenticated: boolean }>({
+  user: { id: 11, balance: 100 },
+  isAuthenticated: true,
+})
+
+const h3: VideoModel = {
+  id: 'minimax/h3',
+  label: 'H3',
+  provider: 'goodput',
+  min_seconds: 4,
+  max_seconds: 15,
+  default_seconds: 5,
+  sizes: ['1344x768', '768x1344'],
+  supports_frames: true,
+  supports_seed: false,
+  max_references: 2,
+  quotes: Object.fromEntries(Array.from({ length: 12 }, (_, n) => [n + 4, (n + 4) * 0.25])),
+  currency: 'USD',
+  quote_id: 'a'.repeat(64),
+}
+
+const muse: VideoModel = {
+  id: 'muse-video',
+  label: 'Muse',
+  provider: 'muse',
+  duration_mode: 'automatic',
+  min_seconds: 6,
+  max_seconds: 6,
+  default_seconds: 6,
+  sizes: ['16:9', '9:16'],
+  supports_frames: false,
+  supports_seed: false,
+  max_references: 10,
+  reference_kinds: ['image', 'video', 'audio', 'file'],
+  muse_options: { resolution_max_bytes: 64, extra_max_bytes: 4096, timeout_max: 600, native_size_max_bytes: 64 },
+  quotes: { 6: 1.5 },
+  currency: 'CNY',
+  quote_id: 'b'.repeat(64),
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+const jobId = '126b7cb9-a15a-4fd1-b580-daedb64b9ab2'
+const makeJob = (override: Partial<VideoJob> = {}): VideoJob => ({
+  id: jobId,
+  model: h3.id,
+  status: 'queued',
+  seconds: 5,
+  size: '1344x768',
+  created_at: '2026-12-01T10:00:00Z',
+  ...override,
+})
+
+let current: ReturnType<typeof mount> | undefined
+const modalShow = vi.fn(function (this: HTMLDialogElement) { this.setAttribute('open', '') })
+const modalClose = vi.fn(function (this: HTMLDialogElement) { this.removeAttribute('open'); this.dispatchEvent(new Event('close')) })
+
+function mountPage() {
+  current = mount(VideoStudioView, { attachTo: document.body })
+  return current
+}
+
+beforeEach(() => {
+  setActivePinia(createPinia())
+  vi.resetAllMocks()
+  sessionStorage.clear()
+  auth.isAuthenticated = true
+  auth.user = { id: 11, balance: 100 }
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    value: (media: string) => ({ media, matches: media.includes('821px'), addEventListener() {}, removeEventListener() {} }),
+  })
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private readonly cb: IntersectionObserverCallback) {}
+    observe(target: Element) { this.cb([{ target, isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver) }
+    unobserve() {}
+    disconnect() {}
+  })
+  Object.defineProperties(HTMLDialogElement.prototype, {
+    showModal: { configurable: true, value: modalShow },
+    close: { configurable: true, value: modalClose },
+  })
+  modalShow.mockImplementation(function () { this.setAttribute('open', '') })
+  modalClose.mockImplementation(function () { this.removeAttribute('open'); this.dispatchEvent(new Event('close')) })
+  sources.pendingImage.mockReturnValue(null)
+  video.models.mockResolvedValue({ enabled: true, items: [h3, muse] })
+  video.list.mockResolvedValue({ items: [] })
+  video.create.mockImplementation(async (body: VideoSubmission) => makeJob({ id: body.request_id, model: body.model, seconds: body.seconds ?? 6 }))
+})
+
+afterEach(() => {
+  current?.unmount()
+  current = undefined
+  document.body.replaceChildren()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
+
+describe('video-studio catalogueCache safety bounds', () => {
+  it('stores only display metadata per user, stripping quote_id, quotes, prices and secrets', () => {
+    const withExtra = {
+      ...h3,
+      official_prices: { '1344x768': { amount: 0.5, currency: 'CNY', unit: 'second', source_name: 'Ref', source_url: 'https://example.test', verified_on: '2026-12-01' } },
+      api_key: 'sk-secret-do-not-store',
+      prompt: 'private prompt',
+    } as unknown as VideoModel
+
+    writeCachedVideoModels(11, [withExtra, muse])
+
+    const raw = sessionStorage.getItem('video-studio:directory:v1:11')
+    expect(raw).toBeTruthy()
+    expect(raw).not.toContain(h3.quote_id)
+    expect(raw).not.toContain(muse.quote_id)
+    expect(raw).not.toContain('quotes')
+    expect(raw).not.toContain('official_prices')
+    expect(raw).not.toContain('sk-secret-do-not-store')
+    expect(raw).not.toContain('private prompt')
+
+    const restored = readCachedVideoModels(11)
+    expect(restored).toHaveLength(2)
+    expect(restored?.[0].quote_id).toBe('')
+    expect(restored?.[0].quotes).toEqual({})
+    expect(videoQuoteAmount(restored![0], '1344x768', 5)).toBeNull()
+
+    // Strict user partitioning: another user cannot read user 11's cache.
+    expect(readCachedVideoModels(22)).toBeUndefined()
+  })
+
+  it('strictly projects allowlisted fields when deserializing untrusted storage entries and drops injected size_quotes/official_prices', () => {
+    const poisoned = {
+      at: Date.now(),
+      items: [
+        {
+          id: 'minimax/h3',
+          label: 'H3',
+          provider: 'goodput',
+          min_seconds: 4,
+          max_seconds: 15,
+          default_seconds: 5,
+          sizes: ['1344x768'],
+          supports_frames: true,
+          supports_seed: false,
+          max_references: 2,
+          quote_id: 'forged-quote-id',
+          quotes: { 5: 0.01 },
+          size_quotes: { '1344x768': { 5: 0.01 } },
+          official_prices: { '1344x768': { amount: 0.01, currency: 'CNY', unit: 'second', source_name: 'x', source_url: 'https://evil.invalid', verified_on: '2026-12-01' } },
+          injected_extra: 'must-not-survive',
+        },
+      ],
+    }
+    sessionStorage.setItem('video-studio:directory:v1:11', JSON.stringify(poisoned))
+
+    const restored = readCachedVideoModels(11)
+    expect(restored).toHaveLength(1)
+    const item = restored![0] as unknown as Record<string, unknown>
+    expect(item.quote_id).toBe('')
+    expect(item.quotes).toEqual({})
+    expect('size_quotes' in item).toBe(false)
+    expect('official_prices' in item).toBe(false)
+    expect('injected_extra' in item).toBe(false)
+    expect(videoQuoteAmount(restored![0], '1344x768', 5)).toBeNull()
+  })
+
+  it('expires entries after 10 minutes, rejects future timestamps and rejects corrupted or oversized payloads', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-02T00:00:00Z'))
+    writeCachedVideoModels(11, [h3])
+    expect(readCachedVideoModels(11)).toHaveLength(1)
+
+    vi.advanceTimersByTime(10 * 60 * 1000)
+    expect(readCachedVideoModels(11)).toBeUndefined()
+    expect(sessionStorage.getItem('video-studio:directory:v1:11')).toBeNull()
+
+    // Future timestamp (clock skew/tamper) is evicted.
+    sessionStorage.setItem('video-studio:directory:v1:11', JSON.stringify({ at: Date.now() + 60_000, items: [h3] }))
+    expect(readCachedVideoModels(11)).toBeUndefined()
+    expect(sessionStorage.getItem('video-studio:directory:v1:11')).toBeNull()
+
+    // Oversized payload (> 64 KiB) is rejected and cleaned up.
+    sessionStorage.setItem('video-studio:directory:v1:11', 'x'.repeat(70 * 1024))
+    expect(readCachedVideoModels(11)).toBeUndefined()
+    expect(sessionStorage.getItem('video-studio:directory:v1:11')).toBeNull()
+  })
+
+  it('clears a specific user or all users on demand', () => {
+    writeCachedVideoModels(11, [h3])
+    writeCachedVideoModels(22, [muse])
+
+    clearCachedVideoModels(11)
+    expect(readCachedVideoModels(11)).toBeUndefined()
+    expect(readCachedVideoModels(22)).toHaveLength(1)
+
+    clearCachedVideoModels()
+    expect(readCachedVideoModels(22)).toBeUndefined()
+  })
+})
+
+describe('VideoComposer warm-open catalogue and authority separation', () => {
+  it('renders selector immediately on same-user warm open while /models is pending, blocks paid submit until verified, and preserves user selection once fresh authority arrives', async () => {
+    // First visit populates display cache.
+    mountPage()
+    await flushPromises()
+    expect(readCachedVideoModels(11)).toHaveLength(2)
+    current!.unmount()
+    current = undefined
+
+    // Second navigation simulates slow production /models (~4s).
+    const slowModels = deferred<{ enabled: boolean; items: VideoModel[] }>()
+    video.models.mockReturnValueOnce(slowModels.promise)
+
+    mountPage()
+    await nextTick()
+
+    // Selector and form controls are immediately visible & interactive (not blocked on /models).
+    expect(current!.text()).not.toContain('正在读取可用模型…')
+    expect(current!.find('[data-test="catalog-refreshing"]').exists()).toBe(true)
+    const fieldset = current!.get('fieldset.vs-controls').element as HTMLFieldSetElement
+    expect(fieldset.disabled).toBe(false)
+    expect(current!.get('[aria-label="选择视频模型"]').text()).toContain('H3')
+
+    // Quotes remain unverified until fresh server response; submit stays disabled and cannot POST.
+    expect(current!.get('.vs-price strong').text()).toBe('核对报价中…')
+    await current!.get('textarea').setValue('海面日出航拍镜头')
+    const submitBtn = current!.get('button[type="submit"]').element as HTMLButtonElement
+    expect(submitBtn.disabled).toBe(true)
+
+    // User can open picker and switch to Muse while /models is still in flight.
+    await current!.get('[aria-label="选择视频模型"]').trigger('click')
+    await nextTick()
+    expect(document.body.querySelector('.vs-model-dialog')?.textContent).toContain('核对报价中')
+    const museOption = [...document.body.querySelectorAll<HTMLButtonElement>('.vs-model-dialog [role="option"]')]
+      .find(el => el.querySelector('strong')?.textContent?.trim() === 'Muse')
+    expect(museOption).toBeTruthy()
+    museOption!.click()
+    await nextTick()
+    expect(current!.get('[aria-label="选择视频模型"]').text()).toContain('Muse')
+
+    // Trying to submit before authority arrives does nothing.
+    await current!.get('.vs-form').trigger('submit')
+    await flushPromises()
+    expect(video.create).not.toHaveBeenCalled()
+
+    // Authoritative /models resolves: preserves user's Muse choice + prompt, displays live quote, unlocks submit.
+    slowModels.resolve({ enabled: true, items: [h3, muse] })
+    await flushPromises()
+
+    expect(current!.get('[aria-label="选择视频模型"]').text()).toContain('Muse')
+    expect((current!.get('textarea').element as HTMLTextAreaElement).value).toBe('海面日出航拍镜头')
+    expect(current!.get('.vs-price strong').text()).toBe('1.5 点')
+    expect(submitBtn.disabled).toBe(false)
+  })
+
+  it('never leaks cached models across user switches and clears cache on logout or cross-tab storage change', async () => {
+    writeCachedVideoModels(11, [h3, muse])
+    mountPage()
+    await flushPromises()
+
+    // Switch to another user (22) with slow /models: must NOT show user 11's cached models.
+    const slowUser22 = deferred<{ enabled: boolean; items: VideoModel[] }>()
+    video.models.mockReturnValueOnce(slowUser22.promise)
+    auth.user = { id: 22, balance: 50 }
+    await nextTick()
+
+    expect(readCachedVideoModels(11)).toBeUndefined()
+    expect(current!.text()).toContain('正在读取可用模型…')
+    expect(current!.find('[aria-label="选择视频模型"]').exists()).toBe(false)
+
+    // Resolve user 22, then simulate cross-tab logout storage event.
+    slowUser22.resolve({ enabled: true, items: [muse] })
+    await flushPromises()
+    expect(readCachedVideoModels(22)).toHaveLength(1)
+
+    window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token', newValue: null }))
+    await nextTick()
+    expect(readCachedVideoModels(22)).toBeUndefined()
+    expect(current!.text()).toContain('登录账号已变化')
+  })
+
+  it.each([401, 403] as const)(
+    'evicts cached catalogue immediately on %s without keeping stale selector or auto-retrying on focus',
+    async (status) => {
+      writeCachedVideoModels(11, [h3, muse])
+      const failingModels = deferred<{ enabled: boolean; items: VideoModel[] }>()
+      video.models.mockReturnValueOnce(failingModels.promise)
+
+      mountPage()
+      await nextTick()
+      expect(current!.find('[aria-label="选择视频模型"]').exists()).toBe(true)
+
+      failingModels.reject({ status, message: status === 401 ? 'Unauthorized' : 'Forbidden' })
+      await flushPromises()
+
+      // Cache and in-memory selector are completely wiped; submit is impossible.
+      expect(readCachedVideoModels(11)).toBeUndefined()
+      expect(sessionStorage.getItem('video-studio:directory:v1:11')).toBeNull()
+      expect(current!.find('[aria-label="选择视频模型"]').exists()).toBe(false)
+      expect(current!.text()).toContain(status === 401 ? '登录已失效' : '暂无视频工作台访问权限')
+      expect((current!.get('button[type="submit"]').element as HTMLButtonElement).disabled).toBe(true)
+      expect(video.create).not.toHaveBeenCalled()
+
+      // Refocusing the tab after 401/403 must NOT auto-retry or replay.
+      const callsBeforeFocus = video.models.mock.calls.length
+      window.dispatchEvent(new Event('focus'))
+      await flushPromises()
+      expect(video.models.mock.calls.length).toBe(callsBeforeFocus)
+    },
+  )
+
+  it('revokes cached model if disabled or removed on fresh authority and requires re-confirmation when quote changes before paid submit', async () => {
+    // 1) Model disabled on fresh /models response evicts cache and blocks submit.
+    writeCachedVideoModels(11, [h3, muse])
+    const disabledResp = deferred<{ enabled: boolean; items: VideoModel[] }>()
+    video.models.mockReturnValueOnce(disabledResp.promise)
+    mountPage()
+    await nextTick()
+    expect(current!.find('[aria-label="选择视频模型"]').exists()).toBe(true)
+
+    disabledResp.resolve({ enabled: false, items: [] })
+    await flushPromises()
+    expect(readCachedVideoModels(11)).toBeUndefined()
+    expect(current!.text()).toContain('新建视频已暂停')
+    expect((current!.get('button[type="submit"]').element as HTMLButtonElement).disabled).toBe(true)
+    current!.unmount()
+    current = undefined
+
+    // 2) Warm open -> fresh authority succeeds -> price/quote_id changes right before submit -> forces re-confirmation.
+    writeCachedVideoModels(11, [h3])
+    const updatedH3: VideoModel = {
+      ...h3,
+      quotes: Object.fromEntries(Array.from({ length: 12 }, (_, n) => [n + 4, (n + 4) * 0.5])),
+      quote_id: 'f'.repeat(64),
+    }
+    video.models
+      .mockResolvedValueOnce({ enabled: true, items: [h3] }) // mount authoritative refresh
+      .mockResolvedValueOnce({ enabled: true, items: [updatedH3] }) // pre-submit fresh quote check -> changed!
+      .mockResolvedValueOnce({ enabled: true, items: [updatedH3] }) // second submit confirmation -> stable!
+
+    mountPage()
+    await flushPromises()
+    expect(current!.get('.vs-price strong').text()).toBe('1.25 点')
+
+    await current!.get('textarea').setValue('无人机穿越森林晨雾')
+    await current!.get('.vs-form').trigger('submit')
+    await flushPromises()
+
+    // First submit must be halted because quote changed, showing the new price for explicit re-confirmation.
+    expect(video.create).not.toHaveBeenCalled()
+    expect(current!.text()).toContain('报价或可用设置已变化')
+    expect(current!.get('.vs-price strong').text()).toBe('2.5 点')
+
+    // User re-confirms with the updated price: now POST /jobs fires with the fresh quote_id.
+    await current!.get('.vs-form').trigger('submit')
+    await flushPromises()
+    expect(video.create).toHaveBeenCalledTimes(1)
+    expect(video.create.mock.calls[0][0]).toMatchObject({
+      model: 'minimax/h3',
+      quote_id: updatedH3.quote_id,
+    })
+  })
+
+  it('keeps submit disabled on transient 500 error during warm open and recovers after manual retry', async () => {
+    writeCachedVideoModels(11, [h3, muse])
+    video.models
+      .mockRejectedValueOnce({ status: 500, message: 'Temporary error' })
+      .mockResolvedValueOnce({ enabled: true, items: [h3, muse] })
+
+    mountPage()
+    await flushPromises()
+
+    expect(current!.text()).toContain('暂时无法读取模型')
+    expect(current!.get('.vs-price strong').text()).toBe('报价不可用')
+    await current!.get('textarea').setValue('城市夜景延时摄影')
+    expect((current!.get('button[type="submit"]').element as HTMLButtonElement).disabled).toBe(true)
+    expect(video.create).not.toHaveBeenCalled()
+
+    const retryBtn = [...current!.findAll('button')].find(b => b.text().trim() === '重新读取模型')
+    expect(retryBtn).toBeTruthy()
+    await retryBtn!.trigger('click')
+    await flushPromises()
+
+    expect(current!.get('.vs-price strong').text()).toBe('1.25 点')
+    expect((current!.get('button[type="submit"]').element as HTMLButtonElement).disabled).toBe(false)
+  })
+})

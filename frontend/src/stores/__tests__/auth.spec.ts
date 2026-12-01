@@ -387,4 +387,21 @@ describe('useAuthStore', () => {
       expect(store.isSimpleMode).toBe(false)
     })
   })
+
+  describe('video studio catalogue cache cleanup', () => {
+    it('退出登录时清除所有视频工作台目录缓存', async () => {
+      mockLogin.mockResolvedValue(fakeAuthResponse)
+      mockLogout.mockResolvedValue(undefined)
+      const store = useAuthStore()
+      await store.login({ email: 'test@example.com', password: '123456' })
+
+      sessionStorage.setItem('video-studio:directory:v1:1', JSON.stringify({ at: Date.now(), items: [] }))
+      sessionStorage.setItem('video-studio:directory:v1:2', JSON.stringify({ at: Date.now(), items: [] }))
+
+      await store.logout()
+
+      expect(sessionStorage.getItem('video-studio:directory:v1:1')).toBeNull()
+      expect(sessionStorage.getItem('video-studio:directory:v1:2')).toBeNull()
+    })
+  })
 })

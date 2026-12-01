@@ -22,9 +22,10 @@
       </div>
       <div class="vs-fields wb-composer-body">
         <div v-if="loading && !model" class="vs-hint" role="status">正在读取可用模型…</div>
+        <div v-else-if="loading && usingCachedCatalog && !catalogError" class="vs-hint" role="status" data-test="catalog-refreshing">正在同步最新可用模型与报价…</div>
         <div v-if="availability" class="vs-notice" role="status">
-          <strong>{{ availability }}</strong><p>{{ catalogError ? '未取得有效报价，暂不能生成。' : '已有视频仍可查看。需要开通视频权限时，请联系管理员。' }}</p>
-          <button class="vs-text" type="button" :disabled="busy || loading" @click="loadModels">重新读取模型</button>
+          <strong>{{ availability }}</strong><p>{{ availabilityDetail }}</p>
+          <button v-if="catalogAuthError !== 401" class="vs-text" type="button" :disabled="busy || loading" @click="loadModels">重新读取模型</button>
         </div>
         <div v-if="canvasVerifying" class="vs-hint vs-canvas-status" role="status">
           <div class="vs-label-row">
@@ -59,7 +60,7 @@
           <div><strong>来自生图草稿 · 尚未提交</strong><button type="button" class="vs-text" :disabled="busy || !!heldId" @click="clearDraft">清除草稿</button></div>
           <p>已带入本人原图，不会自动生成。请确认模型、素材用途与报价。</p>
         </div>
-        <fieldset class="vs-controls wb-field-stack" :disabled="busy || !!heldId || loading || canvasBlocked">
+        <fieldset class="vs-controls wb-field-stack" :disabled="busy || !!heldId || (loading && !model) || canvasBlocked">
           <div v-if="model || models.length" class="vs-field wb-field mp-picker-root">
             <span class="vs-label-row wb-label-row"><span class="wb-label">视频模型</span></span>
             <button type="button" class="vs-model-trigger mp-trigger" :data-model-theme="activeModelTheme" aria-label="选择视频模型" aria-haspopup="dialog" :aria-expanded="Boolean(picker?.isOpen)" :title="model ? modelDisplayName(model) : undefined" @click="openModelPicker">
@@ -296,16 +297,16 @@
           <div v-else-if="insufficientBalanceNotice" class="vs-notice" role="status">{{ insufficientBalanceNotice }}</div>
           <div class="vs-price" aria-live="polite">
             <span class="vs-price-label">{{ isMaxHoldVideo(model) ? '最高冻结' : '预计消耗' }}</span>
-            <strong>{{ amount === null ? '报价不可用' : `${formatPoints(amount)} 点` }}</strong>
+            <strong>{{ amount === null ? (quotesPending ? '核对报价中…' : '报价不可用') : `${formatPoints(amount)} 点` }}</strong>
           </div>
-          <div v-if="model && enabled && eligible && !catalogError && amount === null" class="vs-hint">当前所选尺寸或时长暂无有效报价，暂不能生成，请刷新后再确认。<button type="button" class="vs-text" :disabled="busy || loading" @click="loadModels">刷新报价</button></div>
-          <p v-else class="vs-hint">{{ priceHint }}</p>
+          <div v-if="model && catalogVerified && enabled && eligible && !catalogError && amount === null" class="vs-hint">当前所选尺寸或时长暂无有效报价，暂不能生成，请刷新后再确认。<button type="button" class="vs-text" :disabled="busy || loading" @click="loadModels">刷新报价</button></div>
+          <p v-else class="vs-hint">{{ quotesPending ? '已按上次目录展开选择器；正在向服务端核对当前授权与最新报价。' : priceHint }}</p>
           <button class="vs-primary" type="submit" :disabled="!canSubmit"><Icon name="play" size="sm" aria-hidden="true" />{{ phase || '确认生成视频' }}</button>
         </template>
       </footer>
     </form>
   </Teleport>
-  <VideoModelPicker ref="picker" :models="models" :mobile="mobile" :overlay-target="mobile ? sheet : undefined" @choose="requestModel" />
+  <VideoModelPicker ref="picker" :models="models" :mobile="mobile" :overlay-target="mobile ? sheet : undefined" :quotes-pending="quotesPending" @choose="requestModel" />
 </template>
 
 <script setup lang="ts">
@@ -315,8 +316,9 @@ import { useAuthStore } from '@/stores/auth'
 import { creativeCanvasApi } from '@/features/creative-canvas/api'
 import { getModelThemeMeta, resolveVideoModelTheme } from '@/features/studio-ui/modelThemes'
 import LiquidSelect, { type LiquidSelectOption } from '@/features/studio-ui/LiquidSelect.vue'
-import { isH3Video, videoDurationMode, videoFrameRequestMiB, videoModelDisplayName, videoStudio, type VideoModel, type VideoJob, type VideoSubmission } from '@/features/video-studio/api'
+import { isH3Video, observeVideoOwner, videoDurationMode, videoFrameRequestMiB, videoModelDisplayName, videoStudio, type VideoModel, type VideoJob, type VideoSubmission } from '@/features/video-studio/api'
 import type { pendingImage } from '@/features/video-studio/source'
+import { clearCachedVideoModels, isSupportedVideoStudioModel, readCachedVideoModels, writeCachedVideoModels } from './catalogueCache'
 import { formatCanvasBindError, type CanvasDraftState } from './canvasDraft'
 import { videoQuoteAmount } from './quote'
 import VideoMaterials from './VideoMaterials.vue'
@@ -383,11 +385,16 @@ const canvasErrorTitle = computed(() => {
 })
 const prompt = ref(props.canvasDraft.status === 'ready' ? props.canvasDraft.prompt : (!canvasActive.value && props.source ? props.example : ''))
 const draftCleared = ref(false)
+const initialCachedModels = sameOwner() ? (readCachedVideoModels(props.userId) ?? []) : []
 const model = shallowRef<VideoModel | null>(null)
-const models = shallowRef<VideoModel[]>([])
+const models = shallowRef<VideoModel[]>(initialCachedModels)
 const enabled = ref(false)
 const loading = ref(true)
+const catalogVerified = ref(false)
+const usingCachedCatalog = ref(initialCachedModels.length > 0)
 const catalogError = ref(false)
+const catalogAuthError = ref<0 | 401 | 403>(0)
+const quotesPending = computed(() => loading.value && usingCachedCatalog.value && !catalogVerified.value && !catalogError.value)
 type OptionalBoolChoice = '' | 'true' | 'false'
 const seconds = ref(0)
 const size = ref('')
@@ -434,7 +441,32 @@ function secondsOptions(m: VideoModel) {
 
 const activeBounds = computed(() => model.value ? durationBounds(model.value) : null)
 const eligible = computed(() => models.value.some(m => m.id === model.value?.id))
-const availability = computed(() => catalogError.value ? '暂时无法读取模型' : loading.value ? '' : !enabled.value ? '新建视频已暂停' : !models.value.length ? '暂无可用的视频模型' : !eligible.value ? '所选模型暂不可用，请重新选择' : '')
+const availability = computed(() =>
+  catalogAuthError.value === 401
+    ? '登录已失效，请重新登录'
+    : catalogAuthError.value === 403
+      ? '暂无视频工作台访问权限'
+      : catalogError.value
+        ? '暂时无法读取模型'
+        : loading.value && !catalogVerified.value
+          ? ''
+          : !enabled.value
+            ? '新建视频已暂停'
+            : !models.value.length
+              ? '暂无可用的视频模型'
+              : !eligible.value
+                ? '所选模型暂不可用，请重新选择'
+                : '',
+)
+const availabilityDetail = computed(() =>
+  catalogAuthError.value === 401
+    ? '登录状态已失效，已清除本地目录缓存，不会自动重发。'
+    : catalogAuthError.value === 403
+      ? '当前账号暂无视频权限或权限已变更，已清除本地目录缓存，不会自动重发。'
+      : catalogError.value
+        ? '未取得有效报价，暂不能生成。'
+        : '已有视频仍可查看。需要开通视频权限时，请联系管理员。',
+)
 const hasSeed = computed(() => !!model.value?.supports_seed)
 const hasAudioOption = computed(() => model.value?.supports_audio === true)
 const hasWatermarkOption = computed(() => model.value?.supports_watermark === true)
@@ -482,10 +514,10 @@ const pointsFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 4 }
 const formatPoints = (value: number) => pointsFormat.format(value)
 const quoteSeconds = (m: VideoModel | null) => !m ? 0 : isAutomatic(m) ? m.default_seconds : seconds.value
 const quoteAmount = (m: VideoModel | null, s: number, selectedSize = size.value) => videoQuoteAmount(m, selectedSize, s)
-const amount = computed(() => enabled.value && eligible.value && !catalogError.value ? quoteAmount(model.value, quoteSeconds(model.value)) : null)
+const amount = computed(() => catalogVerified.value && enabled.value && eligible.value && !catalogError.value ? quoteAmount(model.value, quoteSeconds(model.value)) : null)
 const triggerUnitRate = computed(() => {
   const m = model.value
-  if (!m || !enabled.value || !eligible.value || catalogError.value) return null
+  if (!m || !catalogVerified.value || !enabled.value || !eligible.value || catalogError.value) return null
   const refSize = size.value || m.sizes?.[0] || ''
   if (isAutomatic(m)) return quoteAmount(m, m.default_seconds, refSize)
   const baseSeconds = m.default_seconds > 0 ? m.default_seconds : (activeBounds.value?.min || 1)
@@ -529,7 +561,7 @@ const h3CombinationNotice = computed(() =>
     ? '标准 H3 不能用「4 秒 + 1344 × 768 + 纯文本」生成。要保留当前画幅和纯文本，请选 5 秒或更长；要保留 4 秒，可添加首帧或参考素材，或从当前目录另选画幅。修改后请重新确认报价。'
     : '',
 )
-const canSubmit = computed(() => !props.heldId && !busy.value && !loading.value && !canvasBlocked.value && !insufficientBalanceNotice.value && !h3TextSizeDurationBlocked.value && !!prompt.value.trim() && !tooLong.value && amount.value !== null && seedValid.value && advancedValid.value && (!canvasRequiresMedia.value || (supportsMaterials.value && Boolean(materials.value?.canvasSourceIntact))) && (!supportsMaterials.value || materials.value?.ready))
+const canSubmit = computed(() => !props.heldId && !busy.value && !loading.value && catalogVerified.value && !canvasBlocked.value && !insufficientBalanceNotice.value && !h3TextSizeDurationBlocked.value && !!prompt.value.trim() && !tooLong.value && amount.value !== null && seedValid.value && advancedValid.value && (!canvasRequiresMedia.value || (supportsMaterials.value && Boolean(materials.value?.canvasSourceIntact))) && (!supportsMaterials.value || materials.value?.ready))
 
 const modelDisplayName = (m: VideoModel) => videoModelDisplayName(m)
 const activeModelTheme = computed(() =>
@@ -714,22 +746,82 @@ function randomSeed() {
   const values = new Uint32Array(1); crypto.getRandomValues(values)
   seed.value = String(values[0] % 2147483648)
 }
+let catalogVersion = 0
+let lastCatalogCheckAt = 0
+let modelsController: AbortController | undefined
+
+function clearCatalogState(authStatus: 0 | 401 | 403 = 0) {
+  clearCachedVideoModels(props.userId)
+  picker.value?.close()
+  models.value = []
+  model.value = null
+  enabled.value = false
+  usingCachedCatalog.value = false
+  catalogVerified.value = false
+  catalogAuthError.value = authStatus
+  emit('modelsLoaded', [])
+}
+
 function directory(result: Awaited<ReturnType<typeof videoStudio.models>>) {
   enabled.value = result.enabled
-  models.value = (result.items || []).filter(m =>
-    (m.provider === 'muse' && m.id === 'muse-video') || (m.provider === 'h3' && m.id === 'minimax/h3') ||
-    (m.provider === 'goodput' && isH3Video(m)) || (m.provider === 'kling' && m.id === 'kling-video-v3') ||
-    (m.provider === 'wan' && m.id === 'wan/wan3.0-video'))
-  emit('modelsLoaded', models.value)
+  models.value = (result.items || []).filter(isSupportedVideoStudioModel)
+  catalogVerified.value = true
+  usingCachedCatalog.value = false
   catalogError.value = false
+  catalogAuthError.value = 0
+  lastCatalogCheckAt = Date.now()
+  if (result.enabled && models.value.length > 0) writeCachedVideoModels(props.userId, models.value)
+  else clearCachedVideoModels(props.userId)
+  emit('modelsLoaded', models.value)
   const selected = model.value ? models.value.find(m => m.id === model.value?.id) : models.value[0]
   if (selected) choose(selected)
 }
+
 async function loadModels() {
+  if (signal.aborted) return
+  if (!sameOwner()) {
+    clearCatalogState(401)
+    catalogError.value = true
+    loading.value = false
+    return
+  }
+  const version = ++catalogVersion
+  modelsController?.abort()
+  const controller = new AbortController()
+  modelsController = controller
+  const onLifetimeAbort = () => controller.abort(signal.reason)
+  signal.addEventListener('abort', onLifetimeAbort, { once: true })
   loading.value = true
-  try { const result = await videoStudio.models(signal); if (!signal.aborted) directory(result) }
-  catch { if (!signal.aborted) catalogError.value = true }
-  finally { if (!signal.aborted) loading.value = false }
+  try {
+    const result = await videoStudio.models(controller.signal)
+    if (signal.aborted || controller.signal.aborted || version !== catalogVersion) return
+    if (!sameOwner()) {
+      clearCatalogState(401)
+      catalogError.value = true
+      return
+    }
+    directory(result)
+  } catch (error) {
+    if (signal.aborted || controller.signal.aborted || version !== catalogVersion) return
+    const { status } = errorInfo(error)
+    if (status === 401 || status === 403) {
+      clearCatalogState(status)
+      catalogError.value = true
+    } else {
+      catalogError.value = true
+      catalogVerified.value = false
+      catalogAuthError.value = 0
+    }
+  } finally {
+    signal.removeEventListener('abort', onLifetimeAbort)
+    if (modelsController === controller) modelsController = undefined
+    if (!signal.aborted && version === catalogVersion) loading.value = false
+  }
+}
+
+if (initialCachedModels.length > 0) {
+  choose(initialCachedModels[0])
+  emit('modelsLoaded', initialCachedModels)
 }
 function snapshot(m: VideoModel) {
   const qSec = quoteSeconds(m)
@@ -849,10 +941,13 @@ async function submit() {
     emit('rejected', sentId)
     if (conflict && /报价|价格|通道已变化|quote|price/i.test(`${message} ${code}`)) {
       await loadModels(); notice.value = '报价或模型配置已变化，本次请求未获接受。请核对新报价后重新确认。'
-    } else if (status === 401) notice.value = '登录已失效，本次请求被拒绝。请重新登录；不会自动重发。'
-    else if (status === 429 || conflict) notice.value = '本次请求被拒绝，请先查看已有任务或稍后再操作。不会自动切换模型。'
+    } else if (status === 401) {
+      clearCatalogState(401)
+      catalogError.value = true
+      notice.value = '登录已失效，本次请求被拒绝。请重新登录；不会自动重发。'
+    } else if (status === 429 || conflict) notice.value = '本次请求被拒绝，请先查看已有任务或稍后再操作。不会自动切换模型。'
     else if (status === 402) notice.value = '余额或额度不足，本次请求被拒绝。'
-    else if (status === 403) { await loadModels(); notice.value = '权限、可用状态或内容校验未通过，本次请求被拒绝。' }
+    else if (status === 403) { clearCachedVideoModels(props.userId); await loadModels(); notice.value = '权限、可用状态或内容校验未通过，本次请求被拒绝。' }
     else notice.value = message || '请求被拒绝，请检查素材与设置后再确认。'
   } finally { phase.value = '' }
 }
@@ -929,9 +1024,44 @@ watch(() => props.heldId, (nextHeld, prevHeld) => {
     notice.value = ''
   }
 })
+function onWindowRevalidate() {
+  if (
+    typeof document === 'undefined' ||
+    document.visibilityState !== 'visible' ||
+    !sameOwner() ||
+    busy.value ||
+    props.heldId ||
+    loading.value ||
+    catalogAuthError.value === 401 ||
+    catalogAuthError.value === 403
+  ) {
+    return
+  }
+  if (Date.now() - lastCatalogCheckAt >= 60_000) {
+    void loadModels()
+  }
+}
+
+const stopOwnerWatch = observeVideoOwner(props.userId, () => {
+  modelsController?.abort()
+  clearCatalogState(401)
+})
+
 watch(() => props.mobile, v => { if (!v) close() })
-onMounted(loadModels)
-onBeforeUnmount(() => { lifetime.abort(); picker.value?.close(); close() })
+onMounted(() => {
+  window.addEventListener('focus', onWindowRevalidate)
+  document.addEventListener('visibilitychange', onWindowRevalidate)
+  void loadModels()
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('focus', onWindowRevalidate)
+  document.removeEventListener('visibilitychange', onWindowRevalidate)
+  stopOwnerWatch()
+  modelsController?.abort()
+  lifetime.abort()
+  picker.value?.close()
+  close()
+})
 defineExpose({ open, close, useExample, reuse })
 </script>
 
