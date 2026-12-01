@@ -21,7 +21,7 @@ func prepareRuntimeSchema(ctx context.Context, db *sql.DB, files fs.FS, restrict
 // A restricted secondary never initializes or upgrades the shared ledger. Check
 // the same trimmed SQL bytes as the primary, but require an exact set in both
 // directions: a newer database is not evidence this binary is compatible.
-func verifyStandbySchema(ctx context.Context, db *sql.DB, files fs.FS) error {
+func verifyStandbySchema(ctx context.Context, db *sql.DB, files fs.FS) (retErr error) {
 	names, err := fs.Glob(files, "*.sql")
 	if err != nil {
 		return fmt.Errorf("standby: list embedded migrations: %w", err)
@@ -56,7 +56,11 @@ func verifyStandbySchema(ctx context.Context, db *sql.DB, files fs.FS) error {
 	if err != nil {
 		return fmt.Errorf("standby: read shared migration manifest: %w", err)
 	}
-	defer rows.Close()
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("standby: close shared migration manifest: %w", closeErr))
+		}
+	}()
 	for rows.Next() {
 		var name, sum string
 		if err := rows.Scan(&name, &sum); err != nil {
