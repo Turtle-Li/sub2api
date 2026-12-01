@@ -132,8 +132,13 @@ func TestWorkBuddyVideoUnacknowledgedHoldBlocksStandby(t *testing.T) {
 
 func assertWorkBuddyTestWallet(t *testing.T, userID int64, balance, frozen float64) {
 	t.Helper()
+	assertVideoTestWallet(t, integrationDB, userID, balance, frozen)
+}
+
+func assertVideoTestWallet(t *testing.T, db *sql.DB, userID int64, balance, frozen float64) {
+	t.Helper()
 	var b, f float64
-	require.NoError(t, integrationDB.QueryRowContext(t.Context(), `SELECT balance,frozen_balance FROM users WHERE id=$1`, userID).Scan(&b, &f))
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT balance,frozen_balance FROM users WHERE id=$1`, userID).Scan(&b, &f))
 	require.InDelta(t, balance, b, 1e-8)
 	require.InDelta(t, frozen, f, 1e-8)
 }

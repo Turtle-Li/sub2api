@@ -11,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
+	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/google/uuid"
@@ -33,11 +36,13 @@ func offlineVideoJSON(body string) *http.Response {
 
 func TestGoodPutWanVideoBillingDurationAndReceiptTier(t *testing.T) {
 	ctx := t.Context()
-	client := testEntClient(t)
+	db := testEmptyDatabase(t)
+	require.NoError(t, ApplyMigrations(ctx, db))
+	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
 	group := mustCreateGroup(t, client, &service.Group{Name: "Wan billing " + uuid.NewString(), Platform: service.PlatformOpenAI, IsExclusive: true})
 	account := mustCreateAccount(t, client, &service.Account{Name: "Offline Wan billing", Type: service.AccountTypeAPIKey, Platform: service.PlatformOpenAI,
 		Credentials: map[string]any{"base_url": "https://api.goodputai.cn/v1", "api_key": "fixture-only", "model_mapping": map[string]any{service.GoodPutWanVideoModel: service.GoodPutWanVideoModel}}})
-	repo := &usageBillingRepository{db: integrationDB}
+	repo := &usageBillingRepository{db: db}
 	tests := []struct {
 		name, size, tier, wantState string
 		seconds, receiptTier        int
@@ -64,7 +69,7 @@ func TestGoodPutWanVideoBillingDurationAndReceiptTier(t *testing.T) {
 			Multiplier: 1, Currency: "USD"}
 		require.NoError(t, repo.ReserveVideoJob(ctx, tc.job, false))
 		require.NoError(t, repo.AttachVideoReceipt(ctx, id, "gpv_"+id, native))
-		assertWorkBuddyTestWallet(t, user.ID, 50-tc.price, tc.price)
+		assertVideoTestWallet(t, db, user.ID, 50-tc.price, tc.price)
 		receipts["/v1/videos/"+native] = fmt.Sprintf(`{"id":%q,"status":"completed","usage":{"duration_seconds":%d,"SR":%d,"video_count":1}}`, native, tc.seconds, tc.receiptTier)
 	}
 	var unexpected atomic.Int32
@@ -76,8 +81,8 @@ func TestGoodPutWanVideoBillingDurationAndReceiptTier(t *testing.T) {
 		}
 		return offlineVideoJSON(body), nil
 	}}
-	conc := service.NewConcurrencyService(NewConcurrencyCache(integrationRedis, 2, 15))
-	gw := service.NewOpenAIGatewayService(NewAccountRepository(client, integrationDB, nil), nil, repo, nil, nil, nil, nil,
+	conc := service.NewConcurrencyService(NewConcurrencyCache(testRedis(t), 2, 15))
+	gw := service.NewOpenAIGatewayService(NewAccountRepository(client, db, nil), nil, repo, nil, nil, nil, nil,
 		&config.Config{}, nil, conc, nil, nil, nil, upstream, nil, nil, nil, nil, nil, nil, nil, nil)
 	t.Cleanup(gw.CloseOpenAIWSPool)
 	for _, tc := range tests {
@@ -93,15 +98,15 @@ func TestGoodPutWanVideoBillingDurationAndReceiptTier(t *testing.T) {
 			var cost, quotaUsed float64
 			var duration int
 			var tier string
-			require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(actual_cost),0),
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(actual_cost),0),
 				COALESCE(MAX(video_duration_seconds),0),COALESCE(MAX(video_resolution),'') FROM usage_logs WHERE api_key_id=$1`, job.APIKeyID).Scan(&count, &cost, &duration, &tier))
-			require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT quota_used FROM api_keys WHERE id=$1`, job.APIKeyID).Scan(&quotaUsed))
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT quota_used FROM api_keys WHERE id=$1`, job.APIKeyID).Scan(&quotaUsed))
 			if tc.wantState == "review" {
 				require.Equal(t, service.GoodPutReviewUsageUnverified, job.ReviewReason)
 				require.Zero(t, job.BilledSeconds)
 				require.Zero(t, count)
 				require.Zero(t, quotaUsed)
-				assertWorkBuddyTestWallet(t, job.UserID, 50-tc.price, tc.price)
+				assertVideoTestWallet(t, db, job.UserID, 50-tc.price, tc.price)
 				return
 			}
 			require.Equal(t, tc.seconds, job.BilledSeconds)
@@ -110,7 +115,7 @@ func TestGoodPutWanVideoBillingDurationAndReceiptTier(t *testing.T) {
 			require.Equal(t, tc.tier, tier)
 			require.InDelta(t, tc.price, cost, 1e-8)
 			require.InDelta(t, tc.price, quotaUsed, 1e-8)
-			assertWorkBuddyTestWallet(t, job.UserID, 50-tc.price, 0)
+			assertVideoTestWallet(t, db, job.UserID, 50-tc.price, 0)
 		})
 	}
 	require.Zero(t, unexpected.Load())

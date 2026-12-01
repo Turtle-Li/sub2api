@@ -5,7 +5,6 @@ package repository
 import (
 	"database/sql"
 	"io/fs"
-	"net/url"
 	"testing"
 	"testing/fstest"
 
@@ -23,15 +22,7 @@ func TestGoodPutWanMigration296FreshAndUpgrade(t *testing.T) {
 	})
 	t.Run("upgrade from 295", func(t *testing.T) {
 		ctx := t.Context()
-		name := "upgrade_295_" + uuid.New().String()[:8]
-		_, err := integrationDB.ExecContext(ctx, `CREATE DATABASE `+pq.QuoteIdentifier(name))
-		require.NoError(t, err)
-		dsn, err := url.Parse(integrationDSN)
-		require.NoError(t, err)
-		dsn.Path = "/" + name
-		db, err := sql.Open("postgres", dsn.String())
-		require.NoError(t, err)
-		t.Cleanup(func() { _ = db.Close() }) // Testcontainers removes the whole cluster.
+		db := testEmptyDatabase(t)
 
 		prior := fstest.MapFS{}
 		files, err := fs.Glob(migrations.FS, "*.sql")

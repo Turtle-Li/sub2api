@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"os/exec"
 	"strconv"
@@ -18,12 +19,13 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	_ "github.com/Wei-Shaw/sub2api/ent/runtime"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 
 	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
 	redisclient "github.com/redis/go-redis/v9"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 	tcredis "github.com/testcontainers/testcontainers-go/modules/redis"
@@ -200,6 +202,27 @@ func pingWithTimeout(ctx context.Context, db *sql.DB, timeout time.Duration) err
 	pingCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	return db.PingContext(pingCtx)
+}
+
+// testEmptyDatabase isolates tests whose workers must see committed transactions.
+func testEmptyDatabase(t *testing.T) *sql.DB {
+	t.Helper()
+	dsn, err := url.Parse(integrationDSN)
+	require.NoError(t, err)
+	name := "it_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	_, err = integrationDB.ExecContext(t.Context(), `CREATE DATABASE `+pq.QuoteIdentifier(name))
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, err := integrationDB.ExecContext(ctx, `DROP DATABASE `+pq.QuoteIdentifier(name))
+		require.NoError(t, err)
+	})
+	dsn.Path = "/" + name
+	db, err := sql.Open("postgres", dsn.String())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	return db
 }
 
 func testTx(t *testing.T) *sql.Tx {
