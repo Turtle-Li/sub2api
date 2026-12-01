@@ -22,6 +22,12 @@ func (s *OpenAIGatewayService) selectAccountWithScheduler(
 	}
 	var selection *AccountSelectionResult
 	var decision OpenAIAccountScheduleDecision
+	if s.openAIStandbyEnabled() {
+		if groupID == nil || *groupID <= 0 || NormalizeOpenAICompatiblePlatform(platform) != PlatformOpenAI || ctx.Value(paidFallbackOnlyKey{}) == true {
+			return nil, decision, ErrNoAvailableAccounts
+		}
+		return selectPool(ctx)
+	}
 	err := ErrNoAvailableAccounts
 	paidTextCapability := requiredCapability == "" || requiredCapability == OpenAIEndpointCapabilityChatCompletions || requiredCapability == OpenAIEndpointCapabilityResponses
 	paidTextRequest := paidTextCapability && requiredImageCapability == "" && !requireCompact &&
@@ -179,5 +185,8 @@ func (s *OpenAIGatewayService) paidFallbackContinuationAccount(ctx context.Conte
 }
 
 func (s *OpenAIGatewayService) PaidFallbackRetryAllowed(ctx context.Context, groupID *int64, account *Account) bool {
+	if s.openAIStandbyEnabled() {
+		return false
+	}
 	return account != nil && !account.IsPaidFallback() && ctx.Err() == nil && s.settingService.paidFallbackAllowed(ctx, groupID)
 }

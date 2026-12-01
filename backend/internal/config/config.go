@@ -1253,6 +1253,8 @@ const (
 
 // GatewayConfig API网关相关配置
 type GatewayConfig struct {
+	OpenAIStandby OpenAIStandbyConfig `mapstructure:"openai_standby"`
+
 	VideoStudioH3GroupID             int64  `mapstructure:"video_studio_h3_group_id"`
 	VideoStudioKlingGroupID          int64  `mapstructure:"video_studio_kling_group_id"`
 	VideoStudioShareConfiguredGroups bool   `mapstructure:"video_studio_share_configured_groups"`
@@ -2408,6 +2410,8 @@ func configureConfigSource(setConfigFile, addConfigPath func(string)) {
 
 func setDefaults() {
 	viper.SetDefault("run_mode", RunModeStandard)
+	viper.SetDefault("gateway.openai_standby.enabled", false)
+	viper.SetDefault("gateway.openai_standby.account_ids", []int64{})
 	viper.SetDefault("gateway.video_studio_enabled", false)
 	viper.SetDefault("gateway.creative_canvas_enabled", false)
 	viper.SetDefault("gateway.video_studio_muse_group_id", 0)
@@ -3219,6 +3223,9 @@ func setEnvReachableDefaults() {
 }
 
 func (c *Config) Validate() error {
+	if err := c.Gateway.OpenAIStandby.validate(c.RunMode); err != nil {
+		return err
+	}
 	if c.Gateway.VideoStudioMuseGroupID < 0 || c.Gateway.VideoStudioH3GroupID < 0 || c.Gateway.VideoStudioKlingGroupID < 0 {
 		return fmt.Errorf("video studio group IDs must be non-negative")
 	}

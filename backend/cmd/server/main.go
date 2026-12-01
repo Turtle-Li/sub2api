@@ -7,6 +7,7 @@ import (
 	_ "embed"
 	"errors"
 	"flag"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -60,7 +61,25 @@ func main() {
 	// Parse command line flags
 	setupMode := flag.Bool("setup", false, "Run setup wizard in CLI mode")
 	showVersion := flag.Bool("version", false, "Show version information")
+	requireStandby := flag.Bool("require-openai-standby", false, "Require explicit restricted OpenAI configuration; never start setup or claim global background work")
+	checkStandby := flag.Bool("check-openai-standby", false, "Validate the effective restricted configuration and report the build and account set, without starting services")
 	flag.Parse()
+
+	if *checkStandby || *requireStandby {
+		if *setupMode || *showVersion || flag.NArg() != 0 {
+			log.Fatal("standby guard cannot run in setup/version mode or with positional arguments")
+		}
+		cfg, err := loadRequiredOpenAIStandby()
+		if err != nil {
+			log.Fatal(err)
+		}
+		if *checkStandby {
+			fmt.Printf("openai-standby-v1 %s %s\n", Commit, cfg.Gateway.OpenAIStandby.CanonicalIDs())
+			return
+		}
+		runConfiguredServer(cfg)
+		return
+	}
 
 	if *showVersion {
 		log.Printf("Sub2API %s (commit: %s, built: %s)\n", Version, Commit, Date)
@@ -136,6 +155,15 @@ func runMainServer() {
 	cfg, err := config.LoadForBootstrap()
 	if err != nil {
 		log.Fatalf("Failed to load config: %v", err)
+	}
+	runConfiguredServer(cfg)
+}
+
+func runConfiguredServer(cfg *config.Config) {
+	if cfg.Gateway.OpenAIStandby.Enabled {
+		// This secondary serves synchronous requests only; even durable background
+		// recovery remains with the primary, independent of its blue/green state.
+		runtimegate.SetProcessActive(false)
 	}
 	if err := logger.Init(logger.OptionsFromConfig(cfg.Log)); err != nil {
 		log.Fatalf("Failed to initialize logger: %v", err)
