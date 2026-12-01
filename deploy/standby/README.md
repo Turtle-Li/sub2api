@@ -14,6 +14,10 @@ Missing, extra, duplicate or changed SQL entries stop startup; a secondary
 never takes the primary's migration lock, sends DDL or seeds a new session
 signing key. It uses the existing shared signing key and the usual synchronous
 billing path. Do not grant schema CREATE or security-secret write permissions.
+The secondary compares the primary's published refund/concurrency projections
+against durable state without withdrawing global readiness or sweeping shared
+slots. If Redis lost the primary's fence it must be rebuilt by the primary;
+never open admission by manually synthesizing the ready marker.
 
 `Deploy Sub2API production` exports the executable from the **actual image**
 only after the AWS image switch and any requested Caddy update succeeded.

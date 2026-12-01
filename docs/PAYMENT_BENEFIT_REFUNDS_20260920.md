@@ -33,7 +33,7 @@ migration255 新增 `payment_refund_benefit_sources`（实际发放与退款状�
 
 API-key auth 缓存含并发字段，仅删缓存不足以阻止旧值写回。启用自动并发回收前须有严格 admission/cache fence，并覆盖并发 0 表示无限制的原语义和 Live/WS 路径。已有请求不强制中断，后续准入使用正确限制。
 
-首次自动回收启用必须与旧进程排空、退款回滚 readiness 和 canonical 发布衔接，不能假设旧 WebSocket 已随 Caddy 切流退出。精确启用顺序见本文“前向发布补充”和 `deploy/README.md` 的 Restrictive forward-upgrade refund pause；启动时 `PaymentService.SetConcurrencyAuthorizationFence` 必须完成版本化 Redis 投影对账，否则应用启动失败。
+首次自动回收启用必须与旧进程排空、退款回滚 readiness 和 canonical 发布衔接，不能假设旧 WebSocket 已随 Caddy 切流退出。精确启用顺序见本文“前向发布补充”和 `deploy/README.md` 的 Restrictive forward-upgrade refund pause；启动时 `PaymentService.SetConcurrencyAuthorizationFence` 必须完成版本化 Redis 投影对账，否则应用启动失败。受限 OpenAI 异地备机只观察主站已发布的投影：核对前后两份持久化版本、逐用户的 Redis 版本和上限，以及对账前后的 ready 标记；缺失或不一致时不接流，不在启动或请求中清除全局 ready、接管重建、清理主站槽位。正常逐用户鉴权、变更标记和 Lua 并发准入保持不变。
 
 ## 验证与发布
 
