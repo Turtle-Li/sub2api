@@ -69,11 +69,18 @@ class GitHubAwsRunnerSshWorkflowTest(unittest.TestCase):
         self.assertIn("!inputs.build_only && inputs.deploy_caddy", self.workflow)
 
     def test_summary_reports_the_real_outcome_of_each_release_step(self) -> None:
-        summary = self.workflow.split("- name: Record release summary\n", 1)[1]
+        step = re.search(
+            r"(?m)^      - name: Record release summary\n((?:^ {8}.*\n|^\n)+)",
+            self.workflow,
+        )
+        self.assertIsNotNone(step, "expected the release summary step")
+        summary = step[1]
         self.assertIn("!cancelled() && steps.archive.outcome == 'success'", summary)
         self.assertIn("IMAGE_DEPLOY_OUTCOME: ${{ steps.deploy_image.outcome }}", summary)
         self.assertIn("CADDY_DEPLOY_OUTCOME: ${{ steps.deploy_caddy.outcome }}", summary)
-        command = dedent(summary.split("run: |\n", 1)[1]).replace(
+        run = re.search(r"(?m)^        run: \|\n((?:^ {10}.*\n|^\n)+)", summary)
+        self.assertIsNotNone(run, "expected an inline release summary script")
+        command = dedent(run[1]).replace(
             "${{ inputs.deployment_target }}", "aws-candidate"
         )
         cases = (
