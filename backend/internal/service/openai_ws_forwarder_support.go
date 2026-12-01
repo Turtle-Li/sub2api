@@ -595,7 +595,7 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 	}
 
 	accountID, err := store.GetResponseAccount(ctx, derefGroupID(groupID), responseID)
-	if err != nil || accountID <= 0 {
+	if err != nil || accountID <= 0 || !s.openAIStandbyAllowsID(accountID) {
 		return 0, nil, "", nil
 	}
 	if excludedIDs != nil {

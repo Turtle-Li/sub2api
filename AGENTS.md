@@ -149,6 +149,11 @@
 
 ## Upstream release integration
 
+- Preserve the opt-in OpenAI secondary account restriction, forwarding guards,
+  isolated affinity, and restricted startup flags during upstream merges. See
+  `deploy/standby/README.md`; never install an unrestricted upstream image on
+  a configured secondary or bypass its post-primary release checks.
+
 - Read `docs/operations/UPSTREAM_V0224_20261120.md` for the v0.2.24 update.
   Retain media body limits before ingress parsing, fixed-egress metadata-only
   snapshots, and explicit client/account cache TTL precedence.

@@ -1536,7 +1536,7 @@ func (s *OpenAIGatewayService) listSchedulableAccounts(ctx context.Context, grou
 			return nil, err
 		}
 		for _, account := range candidates {
-			if !seen[account.ID] {
+			if !seen[account.ID] && s.openAIStandbyAllows(&account) {
 				accounts = append(accounts, account)
 				seen[account.ID] = true
 			}
@@ -1595,7 +1595,7 @@ func (s *OpenAIGatewayService) resolveFreshSchedulableOpenAIAccount(ctx context.
 }
 
 func (s *OpenAIGatewayService) resolveFreshSchedulableOpenAIAccountBeforeProfit(ctx context.Context, account *Account, platform string, requestedModel string, requireCompact bool, requiredCapability OpenAIEndpointCapability) *Account {
-	if account == nil {
+	if account == nil || !s.openAIStandbyAllows(account) {
 		return nil
 	}
 	platform = NormalizeOpenAICompatiblePlatform(platform)
@@ -1653,7 +1653,7 @@ func (s *OpenAIGatewayService) recheckSelectedOpenAIAccountFromDB(ctx context.Co
 }
 
 func (s *OpenAIGatewayService) recheckSelectedOpenAIAccountFromDBBeforeProfit(ctx context.Context, account *Account, groupID *int64, platform string, requestedModel string, requireCompact bool, requiredCapability OpenAIEndpointCapability) *Account {
-	if account == nil {
+	if account == nil || !s.openAIStandbyAllows(account) {
 		return nil
 	}
 	platform = NormalizeOpenAICompatiblePlatform(platform)
@@ -1677,7 +1677,7 @@ func (s *OpenAIGatewayService) recheckSelectedOpenAIAccountFromDBBeforeProfit(ct
 	}
 
 	latest, err := s.accountRepo.GetByID(ctx, account.ID)
-	if err != nil || latest == nil {
+	if err != nil || latest == nil || !s.openAIStandbyAllows(latest) {
 		return nil
 	}
 	if !s.openAIAccountMatchesSchedulingGroup(latest, groupID) {
@@ -1712,6 +1712,9 @@ func (s *OpenAIGatewayService) openAIAccountMatchesSchedulingGroup(account *Acco
 }
 
 func (s *OpenAIGatewayService) getSchedulableAccount(ctx context.Context, accountID int64) (*Account, error) {
+	if !s.openAIStandbyAllowsID(accountID) {
+		return nil, nil
+	}
 	var (
 		account *Account
 		err     error
@@ -1724,7 +1727,7 @@ func (s *OpenAIGatewayService) getSchedulableAccount(ctx context.Context, accoun
 	if err != nil || account == nil {
 		return account, err
 	}
-	if !paidFallbackAccountInPool(ctx, account) {
+	if !s.openAIStandbyAllows(account) || !paidFallbackAccountInPool(ctx, account) {
 		return nil, errPaidFallbackPoolMismatch
 	}
 	if s.isOpenAIAccountBlockedBySchedulingThreshold(ctx, account) {
@@ -1772,6 +1775,9 @@ func (s *OpenAIGatewayService) isOpenAIAccountBlockedBySchedulingThreshold(ctx c
 }
 
 func (s *OpenAIGatewayService) hydrateSelectedAccount(ctx context.Context, account *Account) (*Account, error) {
+	if !s.openAIStandbyAllows(account) {
+		return nil, ErrNoAvailableAccounts
+	}
 	if account == nil || s.schedulerSnapshot == nil {
 		return account, nil
 	}
@@ -1782,7 +1788,7 @@ func (s *OpenAIGatewayService) hydrateSelectedAccount(ctx context.Context, accou
 	if hydrated == nil {
 		return nil, fmt.Errorf("selected openai account %d not found during hydration", account.ID)
 	}
-	if !paidFallbackAccountInPool(ctx, hydrated) || !supportsHydratedAccountGroupModel(ctx, account, hydrated) {
+	if !s.openAIStandbyAllows(hydrated) || !paidFallbackAccountInPool(ctx, hydrated) || !supportsHydratedAccountGroupModel(ctx, account, hydrated) {
 		return nil, fmt.Errorf("%w (selected account model mapping changed during hydration)", ErrNoAvailableAccounts)
 	}
 	return hydrated, nil

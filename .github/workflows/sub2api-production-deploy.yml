@@ -40,6 +40,8 @@ concurrency:
 jobs:
   build-and-deploy:
     name: Build verified image and optionally deploy
+    outputs:
+      standby_input_id: ${{ steps.standby_input.outputs.artifact-id }}
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -378,3 +380,81 @@ jobs:
               fi
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # Only a successful real primary deployment can produce a secondary candidate.
+      # Nothing here has GCP credentials or changes the primary or the traffic selector.
+      - name: Export the exact AWS image executable for standby checks
+        if: ${{ success() && !inputs.build_only && steps.deploy_image.outcome == 'success' }}
+        env:
+          IMAGE_TAG: ${{ steps.metadata.outputs.image_tag }}
+        run: |
+          dir="$RUNNER_TEMP/standby-source"
+          mkdir -m 700 "$dir"
+          id=$(docker create --network=none "$IMAGE_TAG")
+          trap 'docker rm "$id" >/dev/null' EXIT
+          docker cp "$id:/app/sub2api" "$dir/sub2api"
+          gzip -n -1 "$dir/sub2api"
+
+      - name: Pass executable to the independent standby verification job
+        id: standby_input
+        if: ${{ success() && !inputs.build_only && steps.deploy_image.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: standby-input-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/standby-source/sub2api.gz
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+  standby-candidate:
+    name: Verify restricted standby candidate (no host activation)
+    needs: build-and-deploy
+    if: ${{ success() && !inputs.build_only }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Verify scheduler, both failover directions, final forwarding and config
+        working-directory: backend
+        run: |
+          go test -json -mod=readonly -count=1 -run '^TestOpenAIStandby' ./internal/config ./internal/service > "$RUNNER_TEMP/standby-tests.jsonl"
+          python3 - "$RUNNER_TEMP/standby-tests.jsonl" <<'PY'
+          import json, sys
+          tests = [json.loads(line) for line in open(sys.argv[1])]
+          passed = {(t['Package'].split('/')[-1], t['Test']) for t in tests if t['Action'] == 'pass' and 'Test' in t}
+          required = {('config','TestOpenAIStandbyConfig'), ('service','TestOpenAIStandbyNormalPool'), ('service','TestOpenAIStandbyChecksBeforeForward')}
+          if required - passed: raise SystemExit(f'missing required standby tests: {required-passed}')
+          PY
+      - name: Require the primary job's immutable input artifact ID
+        env:
+          INPUT_ARTIFACT: ${{ needs.build-and-deploy.outputs.standby_input_id }}
+        run: '[[ "$INPUT_ARTIFACT" =~ ^[1-9][0-9]*$ ]]'
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.build-and-deploy.outputs.standby_input_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/standby-check
+      - name: Smoke the actual candidate without a database or upstream
+        run: |
+          cd "$RUNNER_TEMP/standby-check"
+          gzip -dk sub2api.gz
+          chmod 0500 sub2api
+          bash "$GITHUB_WORKSPACE/deploy/standby/verify-release.sh" "$PWD/sub2api" "$GITHUB_SHA"
+          sha256sum sub2api sub2api.gz > SHA256SUMS
+          printf '%s\n' "$GITHUB_SHA" > REVISION
+          rm sub2api
+      - name: Publish the checked bundle for an idle standby
+        uses: actions/upload-artifact@v7
+        with:
+          name: standby-verified-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/standby-check/
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error

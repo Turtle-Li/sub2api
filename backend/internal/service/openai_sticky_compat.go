@@ -88,12 +88,19 @@ func (s *OpenAIGatewayService) openAISessionHashDualWriteOldEnabled() bool {
 	return s.cfg.Gateway.OpenAIWS.SessionHashDualWriteOld
 }
 
+func (s *OpenAIGatewayService) openAISessionCachePrefix() string {
+	if s.openAIStandbyEnabled() {
+		return "openai-standby:"
+	}
+	return "openai:"
+}
+
 func (s *OpenAIGatewayService) openAISessionCacheKey(sessionHash string) string {
 	normalized := strings.TrimSpace(sessionHash)
 	if normalized == "" {
 		return ""
 	}
-	return "openai:" + normalized
+	return s.openAISessionCachePrefix() + normalized
 }
 
 func (s *OpenAIGatewayService) openAILegacySessionCacheKey(ctx context.Context, sessionHash string) string {
@@ -101,7 +108,7 @@ func (s *OpenAIGatewayService) openAILegacySessionCacheKey(ctx context.Context, 
 	if legacyHash == "" {
 		return ""
 	}
-	legacyKey := "openai:" + legacyHash
+	legacyKey := s.openAISessionCachePrefix() + legacyHash
 	if legacyKey == s.openAISessionCacheKey(sessionHash) {
 		return ""
 	}

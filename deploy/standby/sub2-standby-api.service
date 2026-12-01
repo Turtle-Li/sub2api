@@ -1,0 +1,36 @@
+[Unit]
+Description=Sub2 restricted secondary API (no shared background ownership)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/sub2-standby-api/release.env
+ConditionPathExists=/etc/sub2-standby-api/policy.env
+ConditionPathExists=/etc/sub2-standby-api/config.yaml
+
+[Service]
+DynamicUser=yes
+StateDirectory=sub2-standby-api
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/sub2-standby-api
+EnvironmentFile=/etc/sub2-standby-api/release.env
+EnvironmentFile=/etc/sub2-standby-api/policy.env
+LoadCredential=config.yaml:/etc/sub2-standby-api/config.yaml
+Environment=SERVER_HOST=127.0.0.1 SERVER_PORT=18196 AUTO_SETUP=false SKIP_SETUP=true
+ExecStart=/usr/bin/python3 /opt/sub2api-gcp-standby/receiver/guard.py run ${STANDBY_BINARY} ${STANDBY_REVISION} ${STANDBY_DIGEST} %d/config.yaml ${STANDBY_ACCOUNT_IDS}
+Restart=no
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+# Only local authenticated origin/data-plane adapters are permitted. Never put
+# model provider IP ranges here, including as a repair for a dead adapter.
+IPAddressDeny=any
+IPAddressAllow=localhost
+UMask=0077
+
+# Start only under a verified release/traffic controller. No boot enablement.
