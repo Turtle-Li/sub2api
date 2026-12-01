@@ -184,6 +184,44 @@ func TestAccountHandlerGetAvailableModels_OpenAIOAuthUsesExplicitModelMapping(t 
 	require.Equal(t, "gpt-5", resp.Data[0].ID)
 }
 
+func TestAccountHandlerGetAvailableModels_ClaudeSubscriptionUsesWhitelist(t *testing.T) {
+	for _, accountType := range []string{service.AccountTypeOAuth, service.AccountTypeSetupToken} {
+		t.Run(accountType, func(t *testing.T) {
+			svc := &availableModelsAdminService{
+				stubAdminService: newStubAdminService(),
+				account: service.Account{
+					ID:       42,
+					Platform: service.PlatformAnthropic,
+					Type:     accountType,
+					Credentials: map[string]any{
+						"model_mapping": map[string]any{"claude-sonnet-5": "claude-sonnet-5"},
+					},
+				},
+			}
+			router := setupAvailableModelsRouter(svc)
+			getModelIDs := func() []string {
+				t.Helper()
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts/42/models", nil))
+				require.Equal(t, http.StatusOK, rec.Code)
+				var resp struct {
+					Data []struct{ ID string } `json:"data"`
+				}
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+				ids := make([]string, 0, len(resp.Data))
+				for _, model := range resp.Data {
+					ids = append(ids, model.ID)
+				}
+				return ids
+			}
+			require.Equal(t, []string{"claude-sonnet-5"}, getModelIDs())
+
+			svc.account.Credentials["model_mapping"] = map[string]any{}
+			require.Contains(t, getModelIDs(), "claude-fable-5-2")
+		})
+	}
+}
+
 func TestAccountHandlerGetAvailableModels_OpenAIOAuthPassthroughFallsBackToDefaults(t *testing.T) {
 	svc := &availableModelsAdminService{
 		stubAdminService: newStubAdminService(),

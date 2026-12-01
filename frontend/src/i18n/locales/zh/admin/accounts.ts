@@ -1050,6 +1050,7 @@ export default {
       },
       modelRestriction: '模型限制（可选）',
       modelWhitelist: '模型白名单',
+      anthropicSubscriptionModelWhitelistHint: '只将选中的模型调度到此账号；留空表示不限制。同步只添加候选模型，不会验证订阅权限，保存前请移除此账号不能使用的模型。',
       modelMapping: '模型映射',
       fromModel: '请求模型',
       toModel: '目标模型',

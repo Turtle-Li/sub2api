@@ -3025,14 +3025,13 @@ func (h *AccountHandler) respondAvailableModels(c *gin.Context, account *service
 		return
 	}
 
-	// Handle Claude/Anthropic accounts
-	// For OAuth and Setup-Token accounts: return default models
-	if account.IsOAuth() {
+	// Claude subscriptions and API keys expose their configured model IDs.
+	// Other OAuth providers that reach this legacy fallback keep the default list.
+	if account.IsOAuth() && !account.IsAnthropic() {
 		response.Success(c, claude.DefaultModels)
 		return
 	}
 
-	// For API Key accounts: return models based on model_mapping
 	mapping := account.GetModelMapping()
 	if len(mapping) == 0 {
 		// No mapping configured, return default models

@@ -18,6 +18,7 @@
             </span>
             <button
               type="button"
+              :aria-label="`${t('common.remove')} ${model}`"
               @click.stop="removeModel(model)"
               class="shrink-0 rounded-full hover:bg-gray-200 dark:hover:bg-dark-500"
             >

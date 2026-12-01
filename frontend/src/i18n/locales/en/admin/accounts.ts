@@ -932,6 +932,7 @@ export default {
       },
       modelRestriction: 'Model Restriction (Optional)',
       modelWhitelist: 'Model Whitelist',
+      anthropicSubscriptionModelWhitelistHint: 'Only selected models can be routed to this account. Leave empty for no restriction. Sync adds candidate models without checking subscription access; remove any models this account cannot use before saving.',
       modelMapping: 'Model Mapping',
       fromModel: 'Request model',
       toModel: 'Target model',

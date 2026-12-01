@@ -889,6 +889,19 @@
         </div>
       </div>
 
+      <div
+        v-if="isAnthropicSubscriptionAccount"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600"
+      >
+        <label class="input-label">{{ t('admin.accounts.modelWhitelist') }}</label>
+        <p class="input-hint mb-3">{{ t('admin.accounts.anthropicSubscriptionModelWhitelistHint') }}</p>
+        <ModelWhitelistSelector
+          v-model="allowedModels"
+          platform="anthropic"
+          :account-id="account.id"
+        />
+      </div>
+
       <!-- OpenAI/Grok OAuth Model Mapping (OAuth 类型没有 apikey 容器，需要独立的模型映射区域) -->
       <div
         v-if="(account.platform === 'openai' || account.platform === 'grok') && account.type === 'oauth'"
@@ -4143,6 +4156,10 @@ const grokClientToolCacheEnabled = ref(true)
 const isGrokOAuthAccount = computed(
   () => props.account?.platform === 'grok' && props.account?.type === 'oauth'
 )
+const isAnthropicSubscriptionAccount = computed(
+  () => props.account?.platform === 'anthropic' &&
+    (props.account.type === 'oauth' || props.account.type === 'setup-token')
+)
 const grokMediaEligibilityMode = ref<GrokMediaEligibilityMode>('auto')
 const grokMediaEligibilityInitialMode = ref<GrokMediaEligibilityMode>('auto')
 const grokMediaEligibilityState = ref<GrokMediaEligibilityState | null>(null)
@@ -5172,8 +5189,13 @@ const syncFormFromAccount = (newAccount: Account | null) => {
             : 'https://api.anthropic.com'
     editBaseUrl.value = platformDefaultUrl
 
-    // Load model mappings for OpenAI/Grok OAuth accounts
-    if ((newAccount.platform === 'openai' || newAccount.platform === 'grok') && newAccount.credentials) {
+    if (isAnthropicSubscriptionAccount.value) {
+      const parsed = splitModelMappingObject(credentials?.model_mapping as Record<string, unknown> | undefined)
+      modelRestrictionMode.value = 'whitelist'
+      modelMappings.value = parsed.modelMappings
+      // Subscription forwarding uses Claude's own model IDs. Existing mapping keys still affect scheduling.
+      allowedModels.value = [...parsed.allowedModels, ...parsed.modelMappings.map(({ from }) => from)]
+    } else if ((newAccount.platform === 'openai' || newAccount.platform === 'grok') && newAccount.credentials) {
       const oauthCredentials = newAccount.credentials as Record<string, unknown>
       loadModelRestrictionFromMapping(oauthCredentials.model_mapping as Record<string, unknown> | undefined)
     } else {
@@ -6211,9 +6233,16 @@ const handleSubmit = async () => {
 
       updatePayload.credentials = newCredentials
     } else {
-      // For oauth/setup-token types, only update intercept_warmup_requests if changed
       const currentCredentials = (props.account.credentials as Record<string, unknown>) || {}
       const newCredentials: Record<string, unknown> = { ...currentCredentials }
+
+      if (isAnthropicSubscriptionAccount.value &&
+          (allowedModels.value.length > 0 || currentCredentials.model_mapping !== undefined)) {
+        const existingMappings = new Map(modelMappings.value.map(({ from, to }) => [from, to]))
+        newCredentials.model_mapping = Object.fromEntries(
+          allowedModels.value.map(model => [model, existingMappings.get(model) ?? model])
+        )
+      }
 
       applyInterceptWarmup(newCredentials, interceptWarmupRequests.value, 'edit')
       applyAccountSchedulingThresholdOverridePatch(newCredentials, currentCredentials)
