@@ -47,7 +47,8 @@
               <button v-if="canvasEnabled && job.status === 'completed'" type="button" class="vs-icon vs-canvas-button" aria-label="加入画布" title="加入画布" @click.stop="emit('canvas', job)"><Icon name="grid" size="xs" aria-hidden="true" /></button>
               <button v-if="job.status === 'completed'" type="button" class="vs-icon" aria-label="下载" title="下载" @click.stop="delivery?.open(job, 'download', $event.currentTarget as HTMLElement)"><Icon name="download" size="xs" aria-hidden="true" /></button>
               <button type="button" class="vs-icon vs-details-button" aria-label="详情" title="详情" @click.stop="delivery?.open(job, 'details', $event.currentTarget as HTMLElement)"><Icon name="infoCircle" size="xs" aria-hidden="true" /></button>
-              <button v-if="!['completed', 'expired', 'failed'].includes(job.status)" type="button" class="vs-text vs-query-button" :disabled="checking && tracked === job.id" @click.stop="lookup(job.id)">{{ job.status === 'uncertain' ? '核对原任务' : '查询状态' }}</button>
+              <button v-if="!['completed', 'expired', 'failed'].includes(job.status) && !isLocalInFlight(job.id)" type="button" class="vs-text vs-query-button" :disabled="checking && tracked === job.id" @click.stop="lookup(job.id)">{{ job.status === 'uncertain' ? '核对原任务' : '查询状态' }}</button>
+              <span v-else-if="isLocalInFlight(job.id)" class="vs-inflight-tag">等待确认</span>
             </div>
           </div>
           <div v-if="job.parameters?.material_mode === 'references' || job.billing_review" class="vs-card-flags">
@@ -73,11 +74,13 @@ import { createVideoPosterCache } from './posterCache'
 
 const props = withDefaults(defineProps<{
   outstanding: string[]
+  inFlightIds?: readonly string[]
   example: string
   mobile: boolean
   canvasEnabled?: boolean
   modelLabels?: Readonly<Record<string, string>>
 }>(), {
+  inFlightIds: () => [],
   canvasEnabled: false,
   modelLabels: () => ({}),
 })
@@ -223,11 +226,36 @@ const lifetime = new AbortController()
 let lookupController: AbortController | undefined
 let timer: ReturnType<typeof setTimeout> | undefined
 const pending = (j: VideoJob) => ['submitting', 'queued', 'running'].includes(j.status)
+const localPendingIds = ref<string[]>([])
+const hasLocalPending = (id: string) => localPendingIds.value.includes(id)
+const addLocalPending = (id: string) => {
+  if (!localPendingIds.value.includes(id)) localPendingIds.value = [id, ...localPendingIds.value]
+}
+const removeLocalPending = (id: string) => {
+  if (localPendingIds.value.includes(id)) localPendingIds.value = localPendingIds.value.filter(item => item !== id)
+}
+const isLocalInFlight = (id: string) => props.inFlightIds.includes(id) && hasLocalPending(id)
 const changes = new Map<string, number>()
 let revision = 0
 function put(job: VideoJob) {
   changes.set(job.id, ++revision)
   jobs.value = jobs.value.some(j => j.id === job.id) ? jobs.value.map(j => j.id === job.id ? job : j) : [job, ...jobs.value]
+}
+function stageLocal(job: VideoJob) {
+  if (jobs.value.some(j => j.id === job.id)) return
+  addLocalPending(job.id)
+  put(job)
+  filter.value = 'all'
+}
+function markLocalUncertain(id: string) {
+  if (!hasLocalPending(id)) return
+  const current = jobs.value.find(j => j.id === id)
+  if (current) put({ ...current, status: 'uncertain' })
+}
+function discardLocal(id: string) {
+  if (!hasLocalPending(id)) return
+  removeLocalPending(id)
+  jobs.value = jobs.value.filter(j => j.id !== id)
 }
 async function load(more = false) {
   if (listing.value) return
@@ -236,10 +264,53 @@ async function load(more = false) {
   try {
     const page = await videoStudio.list(more ? cursor.value : undefined, lifetime.signal)
     if (lifetime.signal.aborted) return
-    const fresh = jobs.value.filter(j => (changes.get(j.id) || 0) > start)
-    const unique = new Map<string, VideoJob>()
-    for (const j of [...(more ? jobs.value : fresh), ...(page.items || [])]) if (!unique.has(j.id)) unique.set(j.id, j)
-    jobs.value = [...unique.values()]; cursor.value = page.next_cursor || ''
+    const pageItems = page.items || []
+    const pageById = new Map<string, VideoJob>()
+    for (const item of pageItems) {
+      if (!pageById.has(item.id)) pageById.set(item.id, item)
+    }
+    const resolvedFromServer = new Set<string>()
+    for (const item of pageById.values()) {
+      if (hasLocalPending(item.id)) {
+        removeLocalPending(item.id)
+        resolvedFromServer.add(item.id)
+        emit('resolved', item)
+      }
+    }
+    if (more) {
+      const merged: VideoJob[] = []
+      const seen = new Set<string>()
+      for (const existing of jobs.value) {
+        const authoritative = pageById.get(existing.id)
+        if (authoritative && resolvedFromServer.has(existing.id)) {
+          merged.push(authoritative)
+        } else {
+          merged.push(existing)
+        }
+        seen.add(existing.id)
+      }
+      for (const item of pageItems) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id)
+          merged.push(item)
+        }
+      }
+      jobs.value = merged
+    } else {
+      const unique = new Map<string, VideoJob>()
+      for (const j of jobs.value) {
+        const isLocal = hasLocalPending(j.id)
+        const isFreshServer = !isLocal && !resolvedFromServer.has(j.id) && (changes.get(j.id) || 0) > start
+        if (isFreshServer || (isLocal && !pageById.has(j.id))) {
+          unique.set(j.id, j)
+        }
+      }
+      for (const item of pageItems) {
+        if (!unique.has(item.id)) unique.set(item.id, item)
+      }
+      jobs.value = [...unique.values()]
+    }
+    cursor.value = page.next_cursor || ''
     if (!more) posterRevision.value += 1
   } catch { if (!lifetime.signal.aborted) { listError.value = true; retryMore.value = more } }
   finally { listing.value = false }
@@ -262,6 +333,7 @@ async function readTracked() {
     const job = await videoStudio.get(id, controller.signal)
     if (controller.signal.aborted) return
     if (job.id !== id) throw new Error('原任务号不匹配')
+    removeLocalPending(job.id)
     put(job); emit('resolved', job); auto.value = pending(job); schedule()
   } catch (e) {
     if (!controller.signal.aborted) {
@@ -276,7 +348,7 @@ function lookup(id: string) {
   void nextTick(() => trackingPanel.value?.focus())
 }
 function adopt(job: VideoJob) {
-  stopTracking(); put(job); filter.value = 'all'; tracked.value = job.id; auto.value = pending(job); schedule()
+  stopTracking(); removeLocalPending(job.id); put(job); filter.value = 'all'; tracked.value = job.id; auto.value = pending(job); schedule()
 }
 function focusCard(id: string) { (document.getElementById(`vs-job-${id}`) || galleryHeading.value)?.focus() }
 function markExpired(id: string) {
@@ -287,5 +359,5 @@ function markExpired(id: string) {
 function visibility() { if (document.visibilityState !== 'visible') cancelRead(); else if (auto.value) void readTracked() }
 onMounted(() => { document.addEventListener('visibilitychange', visibility); void load() })
 onBeforeUnmount(() => { flipCleanup?.(); lifetime.abort(); stopTracking(); posterCache.dispose(); measuredDurations.clear(); document.removeEventListener('visibilitychange', visibility) })
-defineExpose({ lookup, adopt, captureFlipRects, playFlipLayout })
+defineExpose({ lookup, adopt, stageLocal, markLocalUncertain, discardLocal, captureFlipRects, playFlipLayout })
 </script>

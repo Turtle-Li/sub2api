@@ -166,7 +166,7 @@ func (s *OpenAIGatewayService) MarkVideoStudioPosters(ctx context.Context, jobs 
 	for i, n := range sizes {
 		if n > 64 && n <= StudioPosterMaxBytes {
 			j := &jobs[ix[i]]
-			expiry := j.CreatedAt.Add(studioPosterLifetime)
+			expiry := now.Add(j.posterTTL(now))
 			j.HasPoster = true
 			j.PosterExpiresAt = &expiry
 		}
@@ -185,7 +185,22 @@ func (s *OpenAIGatewayService) ReadVideoStudioPoster(ctx context.Context, j Vide
 	var accountID int64
 	var err error
 	cap := OpenAIEndpointCapabilityMuseVideo
-	if IsGoodPutVideoModel(j.Model) {
+	if IsWorkBuddyVideoTaskID(j.Receipt) {
+		// Standard H3 has two receipt types. A cached frame follows the account
+		// and relay of the original delivery, not today's dispatch preference.
+		cap = OpenAIEndpointCapabilityWorkBuddyVideo
+		job, err := s.FindWorkBuddyVideoJob(ctx, k, j.Receipt)
+		if err != nil {
+			return nil, err
+		}
+		if job == nil || j.KeyID != VideoStudioWalletSlot || job.StudioRequestID != j.ID ||
+			job.PublicID != j.Receipt || job.UserID != j.UserID || job.APIKeyID != j.KeyID || job.GroupID != j.GroupID || job.Model != j.Model ||
+			job.AccountID <= 0 || !workBuddyNativeVideoID.MatchString(job.NativeID) || job.RelayOrigin != s.workBuddyVideoOrigin() ||
+			(job.State != "completed" && !(job.State == "review" && job.ReviewReason == GoodPutReviewUsageUnverified)) {
+			return nil, ErrVideoStudioNotFound
+		}
+		accountID = job.AccountID
+	} else if IsGoodPutVideoModel(j.Model) {
 		cap = OpenAIEndpointCapabilityGoodPutVideo
 		if !IsGoodPutVideoTaskID(j.Receipt) {
 			return nil, ErrVideoStudioNotFound
@@ -230,7 +245,14 @@ func (s *OpenAIGatewayService) ReadVideoStudioPoster(ctx context.Context, j Vide
 	if selection != nil && selection.ReleaseFunc != nil {
 		defer selection.ReleaseFunc()
 	}
-	if err != nil || selection == nil || selection.Account == nil || selection.Account.ID != accountID || selection.Account.GetModelMapping()[j.Model] != j.Model {
+	if err != nil || selection == nil || selection.Account == nil || selection.Account.ID != accountID {
+		return nil, ErrVideoStudioNotFound
+	}
+	if cap == OpenAIEndpointCapabilityWorkBuddyVideo {
+		if !s.WorkBuddyVideoAccountMatches(selection.Account, j.Model) {
+			return nil, ErrVideoStudioNotFound
+		}
+	} else if selection.Account.GetModelMapping()[j.Model] != j.Model {
 		return nil, ErrVideoStudioNotFound
 	}
 	body, err := cache.StudioPosterBytes(ctx, j.posterKey())

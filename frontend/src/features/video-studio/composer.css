@@ -170,7 +170,62 @@
   color: var(--vs-accent);
 }
 
+.vs-ref-video-bar {
+  display: grid;
+  gap: 6px;
+  padding: 9px 10px;
+  border: 1px solid var(--vs-line);
+  border-radius: 10px;
+  background: var(--vs-field);
+  transition: border-color .15s, background-color .15s;
+}
+.vs-ref-video-bar.is-active {
+  border-color: var(--vs-soft-line);
+  background: var(--vs-soft);
+}
+.vs-ref-video-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.video-studio .vs-ref-video-trigger {
+  position: relative;
+  min-height: 32px;
+  padding: 5px 10px;
+  font-size: .75rem;
+}
+.video-studio .vs-ref-video-trigger.is-disabled {
+  opacity: .56;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+.vs-ref-video-badge {
+  padding: 2px 7px;
+  border: 1px solid var(--vs-line);
+  border-radius: 999px;
+  background: var(--vs-surface);
+  color: var(--vs-muted);
+  font-size: .6875rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.vs-ref-video-bar.is-active .vs-ref-video-badge {
+  border-color: var(--vs-soft-line);
+  color: var(--vs-accent);
+}
+.vs-ref-video-note {
+  margin: 0;
+  font-size: .72rem;
+  line-height: 1.5;
+}
+
 @media (max-width: 820px) {
+  .video-studio .vs-ref-video-trigger {
+    min-height: 44px;
+    font-size: .8125rem;
+  }
   .video-studio .vs-choice-grid button {
     min-height: 44px;
     font-size: .8125rem;

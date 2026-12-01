@@ -41,15 +41,16 @@ const placeholderTitle = computed(() => {
   if (url.value) return ''
   if (loading.value) return '正在读取封面帧…'
   if (props.job.status === 'completed') return '历史成片暂无封面'
-  return ({ submitting: '正在提交原任务', queued: '任务正在排队', running: '正在生成视频', failed: '本次未生成成片', uncertain: '提交结果待核实', expired: '成片已经过期' } as Partial<Record<VideoJob['status'], string>>)[props.job.status] || '暂无封面帧'
+  return ({ submitting: '正在提交，等待服务端确认', queued: '任务正在排队', running: '正在生成视频', failed: '本次未生成成片', uncertain: '提交结果待核实', expired: '成片已经过期' } as Partial<Record<VideoJob['status'], string>>)[props.job.status] || '暂无封面帧'
 })
 const placeholderDetail = computed(() => {
   if (failure.value === 'unauthorized') return '当前登录或原任务授权已失效'
   if (failure.value === 'expired') return '封面有效期已结束，可手动尝试播放'
   if (failure.value === 'decode' || failure.value === 'error') return '可手动刷新重试，不会自动重复请求'
   if (props.job.status === 'completed') return '仍可手动加载播放'
-  if (['submitting', 'queued', 'running'].includes(props.job.status)) return '真实封面将在成片后提供'
-  if (props.job.status === 'uncertain') return '请按原任务号查询，不要重发'
+  if (props.job.status === 'submitting') return '请勿重发，正在等待服务端回执'
+  if (['queued', 'running'].includes(props.job.status)) return '真实封面将在成片后提供'
+  if (props.job.status === 'uncertain') return '未收到服务端回执，请核对原任务，不要重发'
   return '这里不会使用参考图或虚构封面'
 })
 

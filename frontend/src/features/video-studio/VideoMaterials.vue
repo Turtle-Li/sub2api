@@ -6,6 +6,40 @@
         :disabled="!!change || inspecting" @click="requestChange(model, choice.value)">{{ choice.label }}</button>
     </div>
     <p class="vs-hint">{{ mode === 'frames' ? '用首帧确定开场；想指定结尾时，再加尾帧。' : '按当前顺序参考素材内容，不锁定首帧或尾帧。' }}</p>
+    <div v-if="isStandardH3VideoRef" class="vs-ref-video-bar" :class="{ 'is-active': hasReferenceVideo }">
+      <div class="vs-ref-video-head">
+        <button
+          v-if="needsFrameSwitchForVideo"
+          type="button"
+          class="vs-button vs-ref-video-trigger"
+          :disabled="disabled || !!change || inspecting"
+          @click="requestChange(model, 'refs')"
+        >
+          <Icon name="plus" size="xs" aria-hidden="true" />上传参考视频
+        </button>
+        <label
+          v-else
+          class="vs-button vs-ref-video-trigger"
+          :class="{ 'is-disabled': !canPickReferenceVideo }"
+        >
+          <input
+            type="file"
+            class="vs-sr"
+            :accept="videoReferenceTypes.video.join(',')"
+            aria-label="上传参考视频"
+            :disabled="!canPickReferenceVideo"
+            @change="pickReferenceVideo($event)"
+          />
+          <Icon name="plus" size="xs" aria-hidden="true" />上传参考视频
+        </label>
+        <span class="vs-ref-video-badge">{{ hasReferenceVideo ? '已含参考视频' : 'MP4 / WebM' }}</span>
+      </div>
+      <p class="vs-hint vs-ref-video-note">
+        {{ hasReferenceVideo
+          ? '已添加参考视频：本次将走支持视频参考的渠道，按槽位顺序本地提交。'
+          : '带参考视频时将走支持视频参考的渠道；不含参考视频且参数兼容的请求优先走默认路由。' }}
+      </p>
+    </div>
     <div v-if="change" class="vs-notice" role="group" aria-label="确认更改素材用途">
       <strong>更改素材用途？</strong>
       <p>{{ conversionText }}。素材不会被静默丢弃。</p>
@@ -77,6 +111,9 @@ const refNoun = (m: VideoModel = props.model) => {
   return kinds.length === 1 && kinds[0] === 'image' ? '参考图' : '参考素材'
 }
 const referenceKinds = computed(() => modelRefKinds(props.model))
+const isStandardH3VideoRef = computed(() =>
+  props.model.id === 'minimax/h3' && refLimit(props.model) > 0 && referenceKinds.value.includes('video'),
+)
 const allowedTypes = computed(() => referenceKinds.value.flatMap(kind => videoReferenceTypes[kind]))
 const accept = computed(() => mode.value === 'frames' ? videoReferenceTypes.image.join(',') : allowedTypes.value.join(','))
 const formatHint = computed(() => mode.value === 'frames' ? 'PNG、JPEG、WebP' : referenceKinds.value.map(kind => ({ image: 'PNG/JPEG/WebP', video: 'MP4/WebM', audio: 'MP3/WAV', file: 'PDF' } as const)[kind]).join('、'))
@@ -93,6 +130,15 @@ const fileError = ref('')
 const spentSource = ref(false)
 const inspecting = ref(false)
 const lifetime = new AbortController()
+const hasReferenceVideo = computed(() =>
+  mode.value === 'refs' && assets.value.some(asset => asset.kind === 'video'),
+)
+const needsFrameSwitchForVideo = computed(() =>
+  mode.value === 'frames' && assets.value.length > 0,
+)
+const canPickReferenceVideo = computed(() =>
+  !props.disabled && !change.value && !inspecting.value && assets.value.length < refLimit(props.model),
+)
 
 const invalidRoles = computed(() => {
   const spentAsset = assets.value.find(a => 'source' in a)
@@ -285,18 +331,36 @@ function fileData(blob: Blob, signal: AbortSignal): Promise<string> {
     reader.readAsDataURL(blob)
   })
 }
-async function pick(i: number, event: Event) {
-  const input = event.currentTarget as HTMLInputElement
-  const file = input.files?.[0]; input.value = ''
-  if (!file || props.disabled || !canPick(i)) return
+async function inspectAndAssign(
+  i: number,
+  file: File,
+  options: { onlyVideo?: boolean; switchToRefs?: boolean } = {},
+) {
   inspecting.value = true
   try {
-    const allowed = mode.value === 'frames' ? videoReferenceTypes.image : allowedTypes.value
+    const effectiveMode: Mode = options.switchToRefs ? 'refs' : mode.value
+    const allowed = options.onlyVideo
+      ? videoReferenceTypes.video
+      : effectiveMode === 'frames'
+        ? videoReferenceTypes.image
+        : allowedTypes.value
     if (!allowed.includes(file.type) || !file.size) {
-      throw new Error(mode.value === 'frames' ? '请选择非空的 PNG、JPEG 或 WebP 图片。' : `请选择非空的 ${formatHint.value} 素材。`)
+      throw new Error(
+        options.onlyVideo
+          ? '请选择非空的 MP4 或 WebM 参考视频。'
+          : effectiveMode === 'frames'
+            ? '请选择非空的 PNG、JPEG 或 WebP 图片。'
+            : `请选择非空的 ${formatHint.value} 素材。`,
+      )
     }
     if (file.size > maxFile) {
-      throw new Error(mode.value === 'frames' ? '单张图片超过 8 MiB，请压缩后再选择。' : '单个素材超过 8 MiB，请压缩后再选择。')
+      throw new Error(
+        options.onlyVideo
+          ? '单个参考视频超过 8 MiB，请压缩后再选择。'
+          : effectiveMode === 'frames'
+            ? '单张图片超过 8 MiB，请压缩后再选择。'
+            : '单个素材超过 8 MiB，请压缩后再选择。',
+      )
     }
     const estimate = slots.value.reduce((n, a, index) => n + (index !== i && a && 'file' in a ? 4 * Math.ceil(a.file.size / 3) : 0), 4 * Math.ceil(file.size / 3))
     if (requestMiB.value && estimate >= requestMiB.value * 1024 * 1024) throw new Error(`素材编码后已超过整份请求的 ${requestMiB.value} MiB 上限，请缩小文件。`)
@@ -305,13 +369,34 @@ async function pick(i: number, event: Event) {
     if (videoReferenceTypes.image.includes(file.type)) validateVideoImage(head)
     else validateVideoReference(head)
     lifetime.signal.throwIfAborted()
-    const kind = mode.value === 'frames' ? 'image' : referenceKinds.value.find(item => videoReferenceTypes[item].includes(file.type))
+    const kind = options.onlyVideo
+      ? 'video'
+      : effectiveMode === 'frames'
+        ? 'image'
+        : referenceKinds.value.find(item => videoReferenceTypes[item].includes(file.type))
     if (!kind) throw new Error('当前模型不支持这种素材类型。')
-    const next = [...slots.value]
+    const next = options.switchToRefs ? [...assets.value] : [...slots.value]
     const asset: Asset = { label: file.name, file, preview: kind === 'image' ? URL.createObjectURL(file) : '', kind }
-    dispose(next[i], true); next[i] = asset; slots.value = next; fileError.value = ''
+    dispose(next[i], true)
+    next[i] = asset
+    if (options.switchToRefs) mode.value = 'refs'
+    slots.value = next
+    fileError.value = ''
   } catch (error) { if (!lifetime.signal.aborted) fileError.value = error instanceof Error ? error.message : '无法读取这个素材，请重新选择。' }
   finally { inspecting.value = false }
+}
+async function pick(i: number, event: Event) {
+  const input = event.currentTarget as HTMLInputElement
+  const file = input.files?.[0]; input.value = ''
+  if (!file || props.disabled || !canPick(i)) return
+  await inspectAndAssign(i, file)
+}
+async function pickReferenceVideo(event: Event) {
+  const input = event.currentTarget as HTMLInputElement
+  const file = input.files?.[0]; input.value = ''
+  if (!file || props.disabled || !isStandardH3VideoRef.value || !canPickReferenceVideo.value || needsFrameSwitchForVideo.value) return
+  const targetIndex = mode.value === 'frames' ? 0 : assets.value.length
+  await inspectAndAssign(targetIndex, file, { onlyVideo: true, switchToRefs: mode.value === 'frames' })
 }
 async function prepare(signal: AbortSignal): Promise<Pick<VideoSubmission, 'first_frame' | 'last_frame' | 'references'>> {
   if (!ready.value) throw new Error(invalidRoles.value || fileError.value || '请先确认素材用途。')

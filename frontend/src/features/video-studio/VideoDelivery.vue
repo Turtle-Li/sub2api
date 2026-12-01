@@ -464,7 +464,7 @@ const emptyTitle = computed(() => {
   if (status === 'uncertain') return '提交结果待核实'
   if (status === 'running') return '正在生成视频'
   if (status === 'queued') return '任务正在排队'
-  if (status === 'submitting') return '正在提交原任务'
+  if (status === 'submitting') return '正在提交，等待服务端确认'
   return '这条记录没有封面帧'
 })
 
@@ -473,6 +473,7 @@ const emptySubtitle = computed(() => {
   if (status === 'completed') return '仍可手动加载播放，不会使用参考图或虚构封面。'
   if (status === 'expired') return '保留有效期已过，无法加载播放或下载原文件。'
   if (status === 'failed') return '本次未产出成片，可复用已记录参数重新创作。'
+  if (status === 'submitting') return '请求已发出，正在等待服务端回执，请勿重复提交。'
   if (status === 'uncertain') return '原任务号已保留，请返回画廊核对原任务，不要重发。'
   return '详情页不自动轮询上游；完成后将提供真实封面与成片。'
 })

@@ -122,6 +122,9 @@ func (s *OpenAIGatewayService) SubmitGoodPutVideoJob(ctx context.Context, key *A
 		if errors.Is(err, ErrGoodPutVideoGroup) {
 			return GoodPutVideoTask{}, &GoodPutVideoError{Status: 403, Code: "goodput_video_group_not_enabled", Message: err.Error()}
 		}
+		if job.StudioRequestID != "" && errors.Is(err, ErrGoodPutVideoFunds) {
+			return GoodPutVideoTask{}, &GoodPutVideoError{Status: 402, Code: "insufficient_balance", Message: "Insufficient available video wallet balance"}
+		}
 		if errors.Is(err, ErrGoodPutVideoFunds) || errors.Is(err, ErrGoodPutVideoLimit) {
 			return GoodPutVideoTask{}, &GoodPutVideoError{Status: 429, Code: "goodput_video_limit", Message: err.Error()}
 		}

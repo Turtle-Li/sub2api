@@ -45,11 +45,11 @@
       </div>
     </nav>
     <VideoComposer ref="composer" :source="source" :user-id="userId" :mobile="mobile" :collapsed="!mobile && railCollapsed" :transition-state="railTransition" :held-id="heldId"
-      :failed="heldStatus === 'failed'" :unconfirmed="!!heldId && outstanding.includes(heldId)" :example="example" :reserve="reserve"
+      :held-status="heldStatus" :submitting="Boolean(heldId && inFlightIds.includes(heldId))" :failed="heldStatus === 'failed'" :unconfirmed="Boolean(heldId && unconfirmedOutstanding.includes(heldId))" :example="example" :reserve="reserve"
       :canvas-draft="canvasDraft" :can-return-canvas="canReturnCanvas"
-      @accepted="accept" @rejected="release" @new-draft="newDraft" @next-canvas-take="nextCanvasTake" @lookup="lookup"
+      @accepted="accept" @rejected="release" @unconfirmed="markUnconfirmed" @new-draft="newDraft" @next-canvas-take="nextCanvasTake" @lookup="lookup"
       @clear-canvas-draft="clearCanvasDraft" @retry-canvas-draft="syncCanvasDraft" @return-canvas="returnToCanvas" @canvas-conflict="handleCanvasConflict" @models-loaded="syncModelLabels" @collapse="setRailCollapsed(true)" />
-    <VideoGallery ref="gallery" :example="example" :mobile="mobile" :outstanding="outstanding" :canvas-enabled="canvasEnabled" :model-labels="modelLabels"
+    <VideoGallery ref="gallery" :example="example" :mobile="mobile" :outstanding="unconfirmedOutstanding" :in-flight-ids="inFlightIds" :canvas-enabled="canvasEnabled" :model-labels="modelLabels"
       @resolved="settle" @example="useExample" @reuse="reuseJob" @canvas="openAddToCanvas" />
     <div v-if="mobile" class="vs-mobile-create">
       <span>{{ heldId ? '原任务已保留，展开后可查询状态' : '描述画面主体、运镜和节奏…' }}</span>
@@ -170,6 +170,8 @@ const currentScopeKey = computed(() => scopeKeyFor(canvasRoute.value))
 const heldByScope = ref<Record<string, string>>({})
 const statusById = ref<Record<string, VideoJob['status']>>({})
 const outstanding = ref<string[]>([])
+const inFlightIds = ref<string[]>([])
+const unconfirmedOutstanding = computed(() => outstanding.value.filter(id => !inFlightIds.value.includes(id)))
 const isId = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value)
 try {
   const state = JSON.parse(sessionStorage.getItem(key) || '{}')
@@ -349,7 +351,7 @@ function returnToCanvas() {
   void router.push({ name: 'CreativeCanvas', query: { board: target.canvasId, node: target.nodeId } })
 }
 
-function reserve(id: string) {
+function reserve(id: string, pendingJob?: VideoJob) {
   const scope = currentScopeKey.value
   const previousHeld = { ...heldByScope.value }
   const previousOutstanding = outstanding.value
@@ -363,12 +365,21 @@ function reserve(id: string) {
     outstanding.value = previousOutstanding
     throw new Error('无法保存原任务号。请允许此站点使用标签页存储后再试；未提交视频。')
   }
+  inFlightIds.value = [id, ...inFlightIds.value.filter(item => item !== id)]
+  if (pendingJob) gallery.value?.stageLocal(pendingJob)
+}
+function clearInFlight(id: string) {
+  if (inFlightIds.value.includes(id)) {
+    inFlightIds.value = inFlightIds.value.filter(item => item !== id)
+  }
 }
 function resolve(id: string) {
   outstanding.value = outstanding.value.filter(item => item !== id)
   remember()
 }
 function release(id: string) {
+  clearInFlight(id)
+  gallery.value?.discardLocal(id)
   const next = { ...heldByScope.value }
   for (const [scope, val] of Object.entries(next)) {
     if (val === id) delete next[scope]
@@ -376,11 +387,18 @@ function release(id: string) {
   heldByScope.value = next
   resolve(id)
 }
+function markUnconfirmed(id: string) {
+  clearInFlight(id)
+  if (outstanding.value.includes(id)) {
+    gallery.value?.markLocalUncertain(id)
+  }
+}
 function settle(job: VideoJob) {
   statusById.value = { ...statusById.value, [job.id]: job.status }
   if (job.status !== 'uncertain') resolve(job.id)
 }
 function accept(job: VideoJob) {
+  clearInFlight(job.id)
   if (canvasDraft.value.status === 'ready') {
     lastValidCanvas.value = { canvasId: canvasDraft.value.canvasId, nodeId: canvasDraft.value.canvasId ? canvasDraft.value.nodeId : '' }
     clearCanvasDraftHandoff(props.userId)
