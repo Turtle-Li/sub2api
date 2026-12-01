@@ -752,6 +752,7 @@ const flagOpsMonitoring = () => adminSettingsStore.opsMonitoringEnabled
 const flagBatchImageAccess = () => canUseBatchImage.value
 const flagVideoStudio = makeSidebarFlag(FeatureFlags.videoStudio)
 const flagCreativeCanvas = makeSidebarFlag(FeatureFlags.creativeCanvas)
+const MembershipIcon = { render: () => h(Icon, { name: 'badge' }) }
 const VideoStudioIcon = { render: () => h(Icon, { name: 'play' }) }
 const CreativeCanvasIcon = {
   render: () =>
@@ -790,6 +791,7 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
     { path: '/orders', label: t('nav.myOrders'), icon: OrderListIcon, hideInSimpleMode: true },
     { path: '/redeem', label: t('nav.redeem'), icon: GiftIcon, hideInSimpleMode: true },
     { path: '/affiliate', label: t('nav.affiliate'), icon: UsersIcon, hideInSimpleMode: true, featureFlag: flagAffiliate },
+    { path: '/membership', label: t('membership.center'), icon: MembershipIcon },
     { path: '/profile', label: t('nav.profile'), icon: UserIcon },
     { path: '/settings/mcp', label: t('mcp.title'), icon: MCPIcon, featureFlag: flagMCP },
     ...customMenuItemsForUser.value.map((item): NavItem => ({
@@ -836,6 +838,7 @@ const adminNavItems = computed((): NavItem[] => {
     { path: '/admin/dashboard', label: t('nav.dashboard'), icon: DashboardIcon },
     { path: '/admin/ops', label: t('nav.ops'), icon: ChartIcon, featureFlag: flagOpsMonitoring },
     { path: '/admin/users', label: t('nav.users'), icon: UsersIcon, hideInSimpleMode: true },
+    { path: '/admin/membership', label: t('membership.adminTitle'), icon: MembershipIcon },
     { path: '/admin/groups', label: t('nav.groups'), icon: FolderIcon },
     { path: '/admin/image-models', label: t('admin.imageModels.title'), icon: BatchImageIcon },
     {

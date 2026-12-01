@@ -144,6 +144,7 @@ import {
 import { usePaymentStore } from '@/stores/payment'
 import { useAuthStore } from '@/stores/auth'
 import { paymentAPI } from '@/api/payment'
+import { notifyMembershipChanged } from '@/api/membership'
 import type { PublicOrderVerifyResult } from '@/api/payment'
 import type { OrderStatus, PaymentOrder } from '@/types/payment'
 import { formatPaymentAmount, normalizePaymentCurrency } from '@/components/payment/currency'
@@ -446,9 +447,10 @@ async function resolveOrderFromResumeToken(resumeToken: string): Promise<Resolve
 }
 
 async function resolveOrderFromOutTradeNo(outTradeNo: string): Promise<ResolvedOrder | null> {
+  const generation = lifecycleGeneration
   try {
     const result = await paymentAPI.verifyOrder(outTradeNo)
-    return result.data
+    return receivedPersonalOrder(result.data, generation)
   } catch (_err: unknown) {
     try {
       const result = await paymentAPI.verifyOrderPublic(outTradeNo)
@@ -468,11 +470,21 @@ function clearStatusRefreshTimer(): void {
 
 async function pollOrderById(orderId: number): Promise<PaymentOrder | null> {
   if (orderId <= 0) return null
+  const generation = lifecycleGeneration
   try {
-    return await paymentStore.pollOrderStatus(orderId)
+    return receivedPersonalOrder(await paymentStore.pollOrderStatus(orderId), generation)
   } catch (_err: unknown) {
     return null
   }
+}
+
+// Only the authenticated lookup can establish ownership. Public callbacks, even
+// ones visited by a signed-in user, never invalidate that user's membership.
+function receivedPersonalOrder(order: PaymentOrder | null, generation: number) {
+  if (isCurrentLifecycle(generation) && order?.order_type === 'balance' && normalizeOrderStatus(order.status) === 'COMPLETED' && authStore.user && authStore.user.id === order.user_id) {
+    notifyMembershipChanged(order.user_id)
+  }
+  return order
 }
 
 function recoveryMatch(nextOrder?: ResolvedOrder | null): { orderId?: number; resumeToken?: string } | undefined {

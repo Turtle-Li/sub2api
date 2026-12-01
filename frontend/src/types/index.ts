@@ -102,6 +102,7 @@ export interface User {
 }
 
 export interface AdminUser extends User {
+  membership_level?: import('./membership').MembershipLevel // full admin list only
   // 管理员备注（普通用户接口不返回）
   notes: string
   last_used_at?: string | null

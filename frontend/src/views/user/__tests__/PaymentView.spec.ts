@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, shallowMount, type VueWrapper } from '@vue/test-utils'
 import PaymentView from '../PaymentView.vue'
+import MembershipPanel from '@/components/user/profile/MembershipPanel.vue'
+import { onMembershipChanged } from '@/api/membership'
 import {
   PAYMENT_CANCELLATION_STORAGE_KEY,
   PAYMENT_RECOVERY_STORAGE_KEY,
@@ -461,6 +463,12 @@ describe('PaymentView help text', () => {
     await flushPromises()
     return wrapper
   }
+
+  it('shows the signed-in user a read-only membership summary on recharge, not a reason to start a payment', async () => {
+    const page = await mountHelp('')
+    expect(page.getComponent(MembershipPanel).props()).toMatchObject({ userId: 9, canEdit: false, compact: true })
+    expect(createOrder).not.toHaveBeenCalled()
+  })
 
   it('renders headings, emphasis, links, and lists in payment help without starting checkout', async () => {
     const wrapper = await mountHelp('## Recharge help\n\n**Read first**\n\n- [Contact support](https://example.com/help)')
@@ -945,8 +953,15 @@ describe('PaymentView payment discount coupons', () => {
     await flushPromises()
     const panel = wrapper.findComponent(PaymentStatusPanel)
     refreshUser.mockResolvedValue(undefined)
-    panel.vm.$emit('success')
-    panel.vm.$emit('success')
+    const membershipChanged = vi.fn()
+    const listener = onMembershipChanged(membershipChanged)
+    try {
+      panel.vm.$emit('success', { id: 702, order_type: 'balance' })
+      panel.vm.$emit('success')
+      expect(membershipChanged).not.toHaveBeenCalled()
+      panel.vm.$emit('success', { id: 701, order_type: 'balance' })
+      expect(membershipChanged.mock.calls).toEqual([[9]])
+    } finally { listener.off() }
     await flushPromises()
     expect(input.props('modelValue')).toBe('')
     expect(input.props('applied')).toBeNull()

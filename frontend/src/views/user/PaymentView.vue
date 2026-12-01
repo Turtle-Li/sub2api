@@ -22,6 +22,9 @@
         </header>
 
         <PaymentPromoBanner :banner="checkout.banner" />
+        <div v-if="user && activeTab === 'recharge' && tabs.some(tab => tab.key === 'recharge')" class="card mb-4 p-4">
+          <MembershipPanel :key="user.id" :user-id="user.id" :can-edit="false" compact />
+        </div>
 
         <div v-if="tabs.length" class="mb-6 flex flex-wrap items-center justify-between gap-3" data-test="purchase-toolbar">
           <div v-if="tabs.length > 1" role="tablist" class="payment-segment shrink-0">
@@ -438,6 +441,8 @@ import { platformAccentBarClass, platformBadgeLightClass, platformLabel } from '
 import SubscriptionPlanCard from '@/components/payment/SubscriptionPlanCard.vue'
 import ResetCardShop from '@/components/payment/ResetCardShop.vue'
 import PaymentPromoBanner from '@/components/payment/PaymentPromoBanner.vue'
+import MembershipPanel from '@/components/user/profile/MembershipPanel.vue'
+import { notifyMembershipChanged } from '@/api/membership'
 import PaymentOrderRail from '@/components/payment/PaymentOrderRail.vue'
 import PaymentDiscountCodeInput from '@/components/payment/PaymentDiscountCodeInput.vue'
 import PaymentStatusPanel from '@/components/payment/PaymentStatusPanel.vue'
@@ -942,6 +947,7 @@ async function onPaymentSuccess(paid?: Pick<PaymentOrder, 'id' | 'order_type'>) 
     return
   }
   // Ordinary payments retain their existing confirmation and refresh behavior.
+  if (paid?.order_type === 'balance' && user.value) notifyMembershipChanged(user.value.id)
   authStore.refreshUser().catch(() => {})
   if (paymentState.value.orderType === 'subscription' || paymentState.value.orderType === 'reset_card') {
     subscriptionStore.fetchActiveSubscriptions(true).catch(() => {})

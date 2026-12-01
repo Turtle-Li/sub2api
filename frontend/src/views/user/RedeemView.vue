@@ -369,6 +369,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
+import { notifyMembershipChanged } from '@/api/membership'
 import { useAppStore } from '@/stores/app'
 import { useSubscriptionStore } from '@/stores/subscriptions'
 import { redeemAPI, authAPI, type RedeemHistoryItem } from '@/api'
@@ -481,10 +482,12 @@ const handleRedeem = async () => {
   errorMessage.value = ''
   redeemResult.value = null
 
+  const accountId = authStore.user?.id
   try {
     const result = await redeemAPI.redeem(redeemCode.value.trim())
 
     redeemResult.value = result
+    if (result.type === 'balance' && result.value > 0 && accountId != null) notifyMembershipChanged(accountId)
 
     // Refresh user data to get updated balance/concurrency
     try {

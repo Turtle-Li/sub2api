@@ -4,6 +4,9 @@ import { flushPromises, mount } from '@vue/test-utils'
 import type { AdminUser } from '@/types'
 import UsersView from '../UsersView.vue'
 
+const { loadTierCatalog } = vi.hoisted(() => ({ loadTierCatalog: vi.fn(async () => ({ tiers: [] as { level: number; display_name: string }[] })) }))
+vi.mock('@/api/membership', () => ({ membershipAPI: { catalog: loadTierCatalog } }))
+
 const {
   listUsers,
   toggleStatus,
@@ -107,6 +110,7 @@ const DataTableStub = {
         <slot :name="'header-' + col.key" :column="col" />
       </template>
       <div v-for="row in data" :key="row.id">
+        <div :data-test="'membership-' + row.id"><slot name="cell-membership_level" :row="row" /></div>
         <slot name="cell-last_used_at" :value="row.last_used_at" :row="row" />
         <div :data-test="'actions-' + row.id"><slot name="cell-actions" :row="row" /></div>
       </div>
@@ -161,6 +165,8 @@ const mountBulkDeleteView = () => mount(UsersView, {
       UserAllowedGroupsModal: true,
       UserBalanceModal: true,
       UserBalanceHistoryModal: true,
+      BaseDialog: { props: ['show', 'title'], template: '<div v-if="show" role="dialog"><slot /></div>' },
+      MembershipPanel: { props: { userId: Number, canEdit: Boolean, adminView: Boolean }, template: '<div data-test="membership-editor">{{ userId }}:{{ canEdit }}:{{ adminView }}</div>' },
       GroupReplaceModal: true,
       Icon: true,
       Teleport: true
@@ -207,6 +213,22 @@ describe('admin UsersView', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it('includes the Standard filter in the server query and opens the selected user’s level editor', async () => {
+    localStorage.setItem('user-visible-filters', JSON.stringify(['membership']))
+    localStorage.setItem('user-filter-values', JSON.stringify({ membership: 0 }))
+    listUsers.mockResolvedValue({ items: [createAdminUser({ membership_level: 0 })], total: 1, page: 1, page_size: 20, pages: 1 })
+    const wrapper = mountBulkDeleteView()
+    await flushPromises()
+    expect(listUsers).toHaveBeenCalledWith(1, 20, expect.objectContaining({ membership_level: 0 }), expect.any(Object))
+    expect(wrapper.get('[data-test="columns"]').text()).toContain('membership_level')
+    const button = wrapper.get('[data-test="membership-42"] button')
+    expect(button.text()).toBe('Lv.0membership.levels.0')
+    expect(button.find('svg').exists()).toBe(false)
+    await button.trigger('click')
+    expect(wrapper.get('[data-test="membership-editor"]').text()).toBe('42:true:true')
+    wrapper.unmount()
   })
 
   it('cancels bulk deletion without deleting or clearing selected users', async () => {

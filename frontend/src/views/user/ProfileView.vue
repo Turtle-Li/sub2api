@@ -15,6 +15,10 @@
         :wechat-mp-enabled="wechatOAuthMPEnabled"
       />
 
+      <div v-if="user" class="card px-6 py-5">
+        <MembershipPanel :key="user.id" :user-id="user.id" :can-edit="false" compact />
+      </div>
+
       <div
         v-if="contactInfo"
         class="card border-primary-200 bg-primary-50 p-6 dark:bg-primary-900/20"
@@ -56,6 +60,7 @@ import { Icon } from '@/components/icons'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import ProfileBalanceNotifyCard from '@/components/user/profile/ProfileBalanceNotifyCard.vue'
 import ProfileInfoCard from '@/components/user/profile/ProfileInfoCard.vue'
+import MembershipPanel from '@/components/user/profile/MembershipPanel.vue'
 import ProfilePasswordForm from '@/components/user/profile/ProfilePasswordForm.vue'
 import ProfileTotpCard from '@/components/user/profile/ProfileTotpCard.vue'
 import ProfilePasskeyCard from '@/components/user/profile/ProfilePasskeyCard.vue'
