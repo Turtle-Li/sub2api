@@ -69,7 +69,6 @@ type AccountHandler struct {
 	upstreamBillingProbe    *service.UpstreamBillingProbeService
 	ollamaCloudUsage        *service.OllamaCloudUsageService
 	opencodeGoUsage         *service.OpenCodeGoUsageService
-	clineUpstream           *service.ClineUpstreamService
 	cfg                     *config.Config
 
 	// Short-TTL caches (10s) for OpenAI scheduler score pools so paginating or
@@ -83,11 +82,6 @@ const schedulerScorePoolCacheTTL = 10 * time.Second
 type cachedSchedulerAccountPool struct {
 	accounts  []service.Account
 	fetchedAt time.Time
-}
-
-// SetClineUpstreamService attaches the optional Cline Pass upstream pinning service.
-func (h *AccountHandler) SetClineUpstreamService(clineUpstream *service.ClineUpstreamService) {
-	h.clineUpstream = clineUpstream
 }
 
 // SetUpstreamBillingProbeService attaches the optional remote billing probe service.

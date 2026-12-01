@@ -194,19 +194,9 @@ var auditBodyOmittedRoutes = map[string]struct{}{
 	workBuddyVideoReviewAuditRoute: {},
 }
 
-const codexTurnStateAuditPathPrefix = "/api/v1/admin/codex-turn-state/"
-
-// shouldOmitAuditRequestBody keeps opaque Codex manager payloads out of the
-// generic audit body capture. Proxy-source imports can embed proxy passwords
-// or API tokens in ordinary content fields, which key-based redaction cannot
-// reliably identify. The audit event itself is still recorded.
 func shouldOmitAuditRequestBody(routeKey string) bool {
-	if _, omit := auditBodyOmittedRoutes[routeKey]; omit {
-		return true
-	}
-
-	_, routePath, found := strings.Cut(routeKey, " ")
-	return found && strings.HasPrefix(routePath, codexTurnStateAuditPathPrefix)
+	_, omit := auditBodyOmittedRoutes[routeKey]
+	return omit
 }
 
 // NewAuditLogMiddleware 创建审计中间件。

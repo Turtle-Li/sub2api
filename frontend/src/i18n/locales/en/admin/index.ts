@@ -1,4 +1,3 @@
-import codexTurnState from './codexTurnState'
 import overview from './overview'
 import channels from './channels'
 import accounts from './accounts'
@@ -9,12 +8,10 @@ import audit from './audit'
 import promptAudit from './promptAudit'
 import plugins from './plugins'
 import modelTrace from './modelTrace'
-import clineUpstream from './clineUpstream'
 import paidFallback from './paidFallback'
 import imageModels from './imageModels'
 
 export default {
-  ...codexTurnState,
   ...overview,
   ...channels,
   ...accounts,
@@ -25,7 +22,6 @@ export default {
   ...promptAudit,
   ...plugins,
   ...modelTrace,
-  ...clineUpstream,
   ...paidFallback,
   ...imageModels,
 }

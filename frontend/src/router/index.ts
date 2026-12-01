@@ -56,18 +56,6 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
-    path: '/admin/cline-upstreams',
-    name: 'AdminClineUpstreams',
-    component: () => import('@/views/admin/ClineUpstreamView.vue'),
-    meta: {
-      requiresAuth: true,
-      requiresAdmin: true,
-      title: 'Cline Upstreams',
-      titleKey: 'admin.clineUpstream.title',
-      descriptionKey: 'admin.clineUpstream.description'
-    }
-  },
-  {
     path: '/login',
     name: 'Login',
     component: () => import('@/views/auth/LoginView.vue'),
@@ -654,12 +642,6 @@ const routes: RouteRecordRaw[] = [
       titleKey: 'admin.subscriptions.title',
       descriptionKey: 'admin.subscriptions.description'
     }
-  },
-  {
-    path: '/admin/codex-turn-state',
-    name: 'AdminCodexTurnState',
-    component: () => import('@/views/admin/CodexTurnStateView.vue'),
-    meta: { requiresAuth: true, requiresAdmin: true, title: 'Degradation Fix', titleKey: 'admin.codexTurnState.title', descriptionKey: 'admin.codexTurnState.description' }
   },
   {
     path: '/admin/accounts',

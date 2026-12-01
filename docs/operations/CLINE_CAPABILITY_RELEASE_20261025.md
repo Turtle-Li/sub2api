@@ -1,5 +1,7 @@
 # Cline capability pin release, 2026-10-25
 
+> 历史记录：此管理功能已从代码中移除，以下为当时的实现与验收，不是当前操作指南。
+
 The owner authorized fixing the existing lint warning, committing/merging the
 Cline capability pin change to `Turtle-Li/sub2api` main, and publishing after
 verification. The implementation and 24 live Cline requests are documented in

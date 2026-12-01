@@ -889,10 +889,6 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		delete(normalizedExtra, OpenCodeGoUsageAutoRefreshExtraKey)
 		delete(normalizedExtra, OpenCodeGoUsageSnapshotExtraKey)
 		delete(normalizedExtra, ModelTraceExtraKey)
-		// Cline 上游钉住配置与探测快照只经 /accounts/:id/cline-upstreams 写入，
-		// 普通账号编辑不得携带，也不得被其清空（见下方保留列表）。
-		delete(normalizedExtra, ClineUpstreamPinsExtraKey)
-		delete(normalizedExtra, ClineUpstreamMetaExtraKey)
 		// 目录观察和能力 metadata 只由同步写入。表单里的旧值或注入值不能进入本次更新。
 		delete(normalizedExtra, grokObservedModelsExtraKey)
 		delete(normalizedExtra, UpstreamModelMetadataExtraKey)
@@ -922,10 +918,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 			OpenCodeGoUsageAutoRefreshExtraKey,
 			OpenCodeGoUsageSnapshotExtraKey,
 			OpenAIAutoResetCreditStateExtraKey,
-			PinnedCodexTurnStatesExtraKey,
 			ModelTraceExtraKey,
-			ClineUpstreamPinsExtraKey,
-			ClineUpstreamMetaExtraKey,
 		} {
 			if v, ok := account.Extra[key]; ok {
 				normalizedExtra[key] = v
@@ -1226,8 +1219,6 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	delete(input.Extra, OllamaCloudUsageSnapshotExtraKey)
 	delete(input.Extra, OpenCodeGoUsageAutoRefreshExtraKey)
 	delete(input.Extra, OpenCodeGoUsageSnapshotExtraKey)
-	delete(input.Extra, ClineUpstreamPinsExtraKey)
-	delete(input.Extra, ClineUpstreamMetaExtraKey)
 
 	if len(input.AccountIDs) == 0 && input.Filters != nil {
 		accountIDs, err := s.resolveBulkUpdateTargetIDs(ctx, input.Filters)

@@ -33,15 +33,6 @@ func RegisterAdminRoutes(
 	// 受限密钥的账户操作走独立资源校验，普通管理员保持原处理器。
 	admin.Use(h.Admin.Account.ScopedAdminKeyAccounts)
 	{
-		// Existing private Codex manager, protected by the normal admin middleware.
-		admin.GET("/codex-turn-state/*path", h.Admin.CodexTurnStatePanel.Proxy)
-		admin.POST("/codex-turn-state/*path", h.Admin.CodexTurnStatePanel.Proxy)
-		admin.DELETE("/codex-turn-state/*path", h.Admin.CodexTurnStatePanel.Proxy)
-
-		// 降智测试：仅测固定 turn-state 票据路径。不能挂在 /codex-turn-state 下，那里是 *path 通配代理。
-		registerCodexDegradationProbeRoutes(admin, h)
-		registerCodexGatewayHunterRoutes(admin, h)
-
 		// 部署与运营合规确认
 		registerAdminComplianceRoutes(admin, h)
 
@@ -474,10 +465,6 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.PUT("/:id/grok-media-eligibility", h.Admin.Account.UpdateGrokMediaEligibility)
 		accounts.PUT("/:id/upstream-billing-probe", h.Admin.Account.SetUpstreamBillingProbeEnabled)
 		accounts.POST("/:id/upstream-billing-probe", h.Admin.Account.ProbeUpstreamBilling)
-		accounts.GET("/:id/pinned-turn-states", h.Admin.Account.GetPinnedCodexTurnStates)
-		accounts.PUT("/:id/pinned-turn-states", h.Admin.Account.SetPinnedCodexTurnStates)
-		accounts.DELETE("/:id/pinned-turn-states/:model", h.Admin.Account.DeletePinnedCodexTurnState)
-		accounts.DELETE("/:id/pinned-turn-states", h.Admin.Account.DeleteAllPinnedCodexTurnStates)
 		accounts.GET("/:id/ollama-cloud-usage", h.Admin.Account.GetOllamaCloudUsage)
 		accounts.PUT("/:id/ollama-cloud-usage/session", h.Admin.Account.SaveOllamaCloudUsageSession)
 		accounts.DELETE("/:id/ollama-cloud-usage/session", h.Admin.Account.DeleteOllamaCloudUsageSession)
@@ -486,12 +473,6 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.GET("/:id/opencode-go-usage", h.Admin.Account.GetOpenCodeGoUsage)
 		accounts.PUT("/:id/opencode-go-usage/auto-refresh", h.Admin.Account.SetOpenCodeGoUsageAutoRefresh)
 		accounts.POST("/:id/opencode-go-usage/refresh", h.Admin.Account.RefreshOpenCodeGoUsage)
-		// Cline Pass 上游钉住：枚举/校验/钉住订阅模型背后的上游渠道。
-		accounts.GET("/:id/cline-upstreams", h.Admin.Account.GetClineUpstreams)
-		accounts.PUT("/:id/cline-upstreams", h.Admin.Account.UpdateClineUpstreams)
-		accounts.POST("/:id/cline-upstreams/probe", h.Admin.Account.ProbeClineUpstreams)
-		accounts.POST("/:id/cline-upstreams/validate", h.Admin.Account.ValidateClineUpstreams)
-		accounts.POST("/:id/cline-upstreams/test", h.Admin.Account.TestClineUpstreams)
 		accounts.DELETE("/:id", h.Admin.Account.Delete)
 		accounts.POST("/:id/test", h.Admin.Account.Test)
 		accounts.POST("/:id/recover-state", h.Admin.Account.RecoverState)
@@ -678,27 +659,6 @@ func registerPromoCodeRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		promoCodes.PUT("/:id", h.Admin.Promo.Update)
 		promoCodes.DELETE("/:id", h.Admin.Promo.Delete)
 		promoCodes.GET("/:id/usages", h.Admin.Promo.GetUsages)
-	}
-}
-
-func registerCodexGatewayHunterRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
-	hunter := admin.Group("/codex-gateway-hunter")
-	{
-		hunter.GET("/state", h.Admin.CodexGatewayHunter.State)
-		hunter.PUT("/config", h.Admin.CodexGatewayHunter.UpdateConfig)
-		hunter.POST("/start", h.Admin.CodexGatewayHunter.Start)
-		hunter.POST("/stop", h.Admin.CodexGatewayHunter.Stop)
-	}
-}
-
-func registerCodexDegradationProbeRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
-	probes := admin.Group("/codex-degradation-probes")
-	{
-		probes.GET("", h.Admin.CodexDegradationProbe.List)
-		probes.POST("", h.Admin.CodexDegradationProbe.Create)
-		probes.DELETE("", h.Admin.CodexDegradationProbe.DeleteAll)
-		probes.GET("/:id", h.Admin.CodexDegradationProbe.Get)
-		probes.DELETE("/:id", h.Admin.CodexDegradationProbe.Delete)
 	}
 }
 

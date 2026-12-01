@@ -355,6 +355,20 @@ func TestApplyOpenAICodexBetaFeatures(t *testing.T) {
 // WS 握手与 HTTP 出站必须给出同一份会话级 beta 头：真实 Codex 的
 // build_websocket_headers 复用 build_responses_headers（client.rs），
 // 两侧不一致还会让预热连接与实际请求落进不同的连接池兼容分桶。
+func TestBuildOpenAIWSHeaders_IgnoresRetiredPins(t *testing.T) {
+	svc := &OpenAIGatewayService{}
+	const model = "gpt-5.6-codex"
+	account := &Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth, Extra: map[string]any{"pinned_codex_turn_states": map[string]any{model: map[string]any{"state": "stale-state", "cookie": "legacy=value"}}}}
+	for _, current := range []string{"", "session-state"} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+		headers, _, err := svc.buildOpenAIWSHeaders(context.Background(), c, account, "test-token", OpenAIWSProtocolDecision{Transport: OpenAIUpstreamTransportResponsesWebsocketV2}, true, current, "", "", model, "")
+		require.NoError(t, err)
+		require.Equal(t, current, headers.Get(openAICodexTurnStateHeader))
+		require.Empty(t, headers.Get("Cookie"))
+	}
+}
+
 func TestBuildOpenAIWSHeaders_CarriesSessionBetaFeatures(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	svc := &OpenAIGatewayService{}

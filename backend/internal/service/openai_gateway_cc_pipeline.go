@@ -222,10 +222,6 @@ func (s *OpenAIGatewayService) sendCCUpstreamRequest(
 	body = ensureDeepSeekChatReasoningPlaceholders(account, body)
 	// AI Studio rejects replayed tool calls without a Gemini thought signature.
 	body = ensureGeminiChatThoughtSignatures(account, body)
-	// Cline Pass 上游钉住：按账号每模型配置注入 provider / providerOptions.gateway 偏好。
-	// 放在最后一步，确保 /v1/responses→CC 的类型化重建与 Responses 形状的 CC 转换之后注入，
-	// 客户端自带的同名字段不会残留。非 Cline 账号或无配置时原样返回。
-	body = ApplyClineUpstreamPin(account, body)
 	upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)
 	requestCtx := upstreamCtx
 	if account.Platform == PlatformGrok {

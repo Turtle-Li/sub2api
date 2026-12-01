@@ -11,9 +11,6 @@ import (
 
 // ProvideAdminHandlers creates the AdminHandlers struct
 func ProvideAdminHandlers(
-	codexTurnStatePanelHandler *admin.CodexTurnStatePanelHandler,
-	codexDegradationProbeHandler *admin.CodexDegradationProbeHandler,
-	codexGatewayHunterHandler *admin.CodexGatewayHunterHandler,
 	dashboardHandler *admin.DashboardHandler,
 	userHandler *admin.UserHandler,
 	groupHandler *admin.GroupHandler,
@@ -58,17 +55,12 @@ func ProvideAdminHandlers(
 	ollamaCloudUsage *service.OllamaCloudUsageService,
 	opencodeGoUsage *service.OpenCodeGoUsageService,
 	claudeResetCredits *service.ClaudeResetCreditService,
-	clineUpstream *service.ClineUpstreamService,
 ) *AdminHandlers {
 	accountHandler.SetUpstreamBillingProbeService(upstreamBillingProbe)
 	accountHandler.SetOllamaCloudUsageService(ollamaCloudUsage)
 	accountHandler.SetOpenCodeGoUsageService(opencodeGoUsage)
 	accountHandler.SetClaudeResetCreditService(claudeResetCredits)
-	accountHandler.SetClineUpstreamService(clineUpstream)
 	return &AdminHandlers{
-		CodexTurnStatePanel:    codexTurnStatePanelHandler,
-		CodexDegradationProbe:  codexDegradationProbeHandler,
-		CodexGatewayHunter:     codexGatewayHunterHandler,
 		Dashboard:              dashboardHandler,
 		User:                   userHandler,
 		Group:                  groupHandler,
@@ -296,9 +288,6 @@ var ProviderSet = wire.NewSet(
 	ProvideBatchImageHandler,
 
 	// Admin handlers
-	admin.NewCodexTurnStatePanelHandler,
-	admin.NewCodexDegradationProbeHandler,
-	admin.NewCodexGatewayHunterHandler,
 	admin.NewDashboardHandler,
 	admin.NewUserHandler,
 	admin.NewGroupHandlerWithConfig,

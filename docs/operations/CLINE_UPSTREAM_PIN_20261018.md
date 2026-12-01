@@ -1,5 +1,7 @@
 # Cline Pass upstream pinning (2026-10-18)
 
+> 历史记录：此管理功能已从代码中移除，以下为当时的实现与验收，不是当前操作指南。
+
 ## October 24 capability correction
 
 Read [the measured capability-filter contract](CLINE_CAPABILITY_PIN_20261024.md)

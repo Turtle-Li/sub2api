@@ -86,6 +86,21 @@ func TestClineGatewayForwardsToChatCompletions(t *testing.T) {
 
 // 连接测试未指定模型时：订阅了 ClinePass 用订阅模型（不消耗积分），否则用按量模型；
 // ClinePass 钱包冷却中也用按量模型；自适应与固定 Chat Completions 一致。
+func TestClinePassIgnoresRetiredPin(t *testing.T) {
+	const model = "cline-pass/deepseek-v4.1-flash-1017"
+	for _, ingress := range routingMatrixIngresses() {
+		upstream := &httpUpstreamRecorder{err: errors.New("stop after capture")}
+		svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+		account := clineTestAccount(3)
+		account.Extra = map[string]any{"cline_upstream_pins": map[string]any{model: map[string]any{"mode": "strict", "upstreams": []any{"test-provider"}}}}
+		body := routingMatrixCase{ingress: ingress, model: model}.body()
+		_ = ingress.forward(svc, adaptiveProtocolTestContext(ingress.path, body), account, body)
+		require.Equal(t, model, gjson.GetBytes(upstream.lastBody, "model").String(), ingress.name)
+		require.False(t, gjson.GetBytes(upstream.lastBody, "provider").Exists(), ingress.name)
+		require.False(t, gjson.GetBytes(upstream.lastBody, "providerOptions.gateway").Exists(), ingress.name)
+	}
+}
+
 func TestAccountTestService_ClineDefaultTestModel(t *testing.T) {
 	cases := []struct {
 		subscribed  bool

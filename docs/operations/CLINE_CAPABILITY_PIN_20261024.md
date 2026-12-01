@@ -1,5 +1,7 @@
 # Cline Pass capability-assisted pinning (2026-10-24)
 
+> 历史记录：此管理功能已从代码中移除，以下为当时的实现与验收，不是当前操作指南。
+
 ## Verified scope
 
 At source baseline `c4d096ebea9dbbcd0a495ebe56f815181e6f2484`, the owner

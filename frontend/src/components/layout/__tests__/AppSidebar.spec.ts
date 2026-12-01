@@ -110,6 +110,16 @@ describe('AppSidebar collapsible groups', () => {
   })
 })
 
+describe('retired admin tools', () => {
+  it('removes both links without hiding account management', () => {
+    const wrapper = mount(AppSidebar, { global: { stubs: { RouterLink: RouterLinkStub, VersionBadge: true } } })
+    const links = wrapper.findAllComponents(RouterLinkStub).map(link => link.props('to'))
+    expect(links).toContain('/admin/accounts')
+    expect(links).not.toContain('/admin/codex-turn-state')
+    expect(links).not.toContain('/admin/cline-upstreams')
+  })
+})
+
 describe('AppSidebar admin order access', () => {
   it('keeps order management as a direct admin link when public purchasing is disabled', () => {
     expect(componentSource).toContain('...(adminSettingsStore.paymentEnabled')

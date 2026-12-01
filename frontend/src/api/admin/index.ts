@@ -39,7 +39,6 @@ import adminComplianceAPI from './compliance'
 import auditAPI from './audit'
 import attachmentGatewayAPI from './attachmentGateway'
 import pluginsAPI from './plugins'
-import clineUpstreamAPI from './clineUpstream'
 
 /**
  * Unified admin API object for convenient access
@@ -80,8 +79,7 @@ export const adminAPI = {
   compliance: adminComplianceAPI,
   audit: auditAPI,
   attachmentGateway: attachmentGatewayAPI,
-  plugins: pluginsAPI,
-  clineUpstream: clineUpstreamAPI
+  plugins: pluginsAPI
 }
 
 export {
@@ -120,8 +118,7 @@ export {
   adminComplianceAPI,
   auditAPI,
   attachmentGatewayAPI,
-  pluginsAPI,
-  clineUpstreamAPI
+  pluginsAPI
 }
 
 export default adminAPI

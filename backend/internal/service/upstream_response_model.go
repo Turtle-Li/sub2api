@@ -114,8 +114,7 @@ func (o *upstreamResponseModelObserver) ObserveOpenAI(payload []byte, eventType 
 
 // ObserveUpstreamProvider records the provider that served the response.
 //
-// Two upstream shapes are recognised, matching the Cline Pass routing
-// pipelines documented in cline_upstream_pin.go:
+// Two upstream response shapes are recognised:
 //   - planner (Vercel AI Gateway): provider_metadata.gateway.routing.finalProvider
 //   - direct (OpenRouter): top-level provider (a display name, slugified)
 //

@@ -7,9 +7,6 @@ import (
 
 // AdminHandlers contains all admin-related HTTP handlers
 type AdminHandlers struct {
-	CodexTurnStatePanel    *admin.CodexTurnStatePanelHandler
-	CodexDegradationProbe  *admin.CodexDegradationProbeHandler
-	CodexGatewayHunter     *admin.CodexGatewayHunterHandler
 	Dashboard              *admin.DashboardHandler
 	User                   *admin.UserHandler
 	Group                  *admin.GroupHandler

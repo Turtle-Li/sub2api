@@ -572,7 +572,7 @@
     <AccountTestModal v-if="loadedModals.test" :show="showTest" :account="testingAcc" @close="closeTestModal" />
     <AccountStatsModal v-if="loadedModals.stats" :show="showStats" :account="statsAcc" @close="closeStatsModal" />
     <ScheduledTestsPanel v-if="loadedModals.schedule" :show="showSchedulePanel" :account-id="scheduleAcc?.id ?? null" :model-options="scheduleModelOptions" @close="closeSchedulePanel" />
-    <AccountActionMenu :show="menu.show" :account="menu.acc" :anchor-rect="menu.anchorRect" @close="menu.show = false" @test="handleTest" @stats="handleViewStats" @schedule="handleSchedule" @duplicate="handleDuplicateAccount" @reauth="handleReAuth" @refresh-token="handleRefresh" @recover-state="handleRecoverState" @reset-quota="handleResetQuota" @set-privacy="handleSetPrivacy" @create-spark-shadow="handleCreateSparkShadow" @cline-upstream="handleClineUpstream" />
+    <AccountActionMenu :show="menu.show" :account="menu.acc" :anchor-rect="menu.anchorRect" @close="menu.show = false" @test="handleTest" @stats="handleViewStats" @schedule="handleSchedule" @duplicate="handleDuplicateAccount" @reauth="handleReAuth" @refresh-token="handleRefresh" @recover-state="handleRecoverState" @reset-quota="handleResetQuota" @set-privacy="handleSetPrivacy" @create-spark-shadow="handleCreateSparkShadow" />
     <SyncFromCrsModal v-if="loadedModals.sync" :show="showSync" @close="showSync = false" @synced="reload" />
     <ImportDataModal v-if="loadedModals.importData" :show="showImportData" @close="showImportData = false" @imported="handleDataImported" />
     <BulkEditAccountModal
@@ -607,7 +607,6 @@ import { isPaidFallback } from '@/utils/paidFallback'
 import { ref, reactive, computed, defineAsyncComponent, onMounted, onUnmounted, toRaw, watch } from 'vue'
 import { useIntervalFn } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
-import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { adminAPI } from '@/api/admin'
@@ -718,7 +717,6 @@ const ensureModalReady = (key: LazyModalKey): void => {
 
 const { t } = useI18n()
 const appStore = useAppStore()
-const router = useRouter()
 const authStore = useAuthStore()
 
 const proxies = ref<AccountProxy[]>([])
@@ -2453,10 +2451,6 @@ const handleEdit = async (a: AccountListItem) => {
   showEdit.value = true
   // The editor offers pool membership, so make sure its choices are current.
   void loadPools()
-}
-/** Cline 账号：跳到 Cline 上游钉住页并预选该账号。 */
-const handleClineUpstream = (a: Account) => {
-  void router.push({ path: '/admin/cline-upstreams', query: { account: String(a.id) } })
 }
 const openMenu = (a: Account, e: MouseEvent) => {
   menu.acc = a
