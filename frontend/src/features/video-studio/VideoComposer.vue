@@ -279,15 +279,15 @@
         </fieldset>
       </div>
       <footer class="vs-submit wb-composer-foot">
-        <div v-if="heldId && !busy" class="vs-receipt" role="status">
-          <strong>{{ unconfirmed ? '未收到服务端回执 · 已锁定原任务号' : failed ? '本次生成失败' : '已提交本次创作' }}</strong>
-          <p class="vs-hint">{{ unconfirmed ? '请勿重发。只能凭原任务号核对结果；明确分类后才能新建。' : failed ? '已查询原任务，未自动重发。' : '查看原任务不需要再次生成。' }}</p>
+        <div v-if="heldId" class="vs-receipt" role="status">
+          <strong>{{ receiptHeading }}</strong>
+          <p class="vs-hint">{{ receiptSummary }}</p>
           <code>{{ heldId }}</code>
           <div class="vs-actions">
-            <button class="vs-button" type="button" @click="emit('lookup', heldId)">查询原任务</button>
+            <button v-if="!submitting" class="vs-button" type="button" @click="emit('lookup', heldId)">查询原任务</button>
             <button v-if="canReturnCanvas" class="vs-text" type="button" @click="emit('returnCanvas')">返回画布</button>
-            <button v-if="!unconfirmed && canvasActive" class="vs-text" type="button" @click="emit('nextCanvasTake')">在此分支再生成一版</button>
-            <button v-if="!unconfirmed" class="vs-text" type="button" @click="freshDraft">另起新草稿</button>
+            <button v-if="!submitting && !unconfirmed && canvasActive" class="vs-text" type="button" @click="emit('nextCanvasTake')">在此分支再生成一版</button>
+            <button v-if="!submitting && !unconfirmed" class="vs-text" type="button" @click="freshDraft">另起新草稿</button>
           </div>
         </div>
         <template v-else>
@@ -315,7 +315,7 @@ import { useAuthStore } from '@/stores/auth'
 import { creativeCanvasApi } from '@/features/creative-canvas/api'
 import { getModelThemeMeta, resolveVideoModelTheme } from '@/features/studio-ui/modelThemes'
 import LiquidSelect, { type LiquidSelectOption } from '@/features/studio-ui/LiquidSelect.vue'
-import { isH3Video, videoDurationMode, videoFrameRequestMiB, videoModelDisplayName, videoStudio, type VideoModel, type VideoJob, type VideoSubmission } from '@/features/video-studio/api'
+import { isH3Video, videoDurationMode, videoFrameRequestMiB, videoModelDisplayName, videoReferenceKind, videoStudio, type VideoModel, type VideoJob, type VideoReferenceKind, type VideoSubmission } from '@/features/video-studio/api'
 import type { pendingImage } from '@/features/video-studio/source'
 import { formatCanvasBindError, type CanvasDraftState } from './canvasDraft'
 import { videoQuoteAmount } from './quote'
@@ -330,21 +330,26 @@ const props = withDefaults(defineProps<{
   collapsed?: boolean
   transitionState?: 'idle' | 'collapsing' | 'expanding'
   heldId: string
+  heldStatus?: VideoJob['status']
+  submitting?: boolean
   unconfirmed: boolean
   failed: boolean
   example: string
-  reserve: (id: string) => void
+  reserve: (id: string, pendingJob?: VideoJob) => void
   canvasDraft?: CanvasDraftState
   canReturnCanvas?: boolean
 }>(), {
   collapsed: false,
   transitionState: 'idle',
+  heldStatus: undefined,
+  submitting: false,
   canvasDraft: () => ({ status: 'none' }),
   canReturnCanvas: false,
 })
 const emit = defineEmits<{
   accepted: [job: VideoJob]
   rejected: [id: string]
+  unconfirmed: [id: string]
   lookup: [id: string]
   newDraft: []
   nextCanvasTake: []
@@ -410,12 +415,36 @@ let opener: HTMLElement | undefined
 const isAutomatic = (m: VideoModel | null) => !!m && videoDurationMode(m) === 'automatic'
 const isWanVideo = (m: Pick<VideoModel, 'id' | 'provider'> | null) => !!m && m.provider === 'wan' && m.id === 'wan/wan3.0-video'
 const isMaxHoldVideo = (m: VideoModel | null) => !!m && (isH3Video(m) || isWanVideo(m))
+const receiptHeading = computed(() => {
+  if (props.submitting) return '正在提交 · 等待服务端确认'
+  if (props.unconfirmed) return '未收到服务端回执 · 已锁定原任务号'
+  if (props.failed) return '本次生成失败'
+  if (props.heldStatus === 'submitting' || props.heldStatus === 'queued' || props.heldStatus === 'running') {
+    return '正在生成中 · 已锁定原任务号'
+  }
+  return '已提交本次创作'
+})
+const receiptSummary = computed(() => {
+  if (props.submitting) return '请求已发出，正在等待服务端回执，请勿重复提交。右侧列表已同步显示原任务。'
+  if (props.unconfirmed) return '请勿重发。只能凭原任务号核对结果；明确分类后才能新建。'
+  if (props.failed) return '已查询原任务，未自动重发。'
+  if (props.heldStatus === 'submitting' || props.heldStatus === 'queued' || props.heldStatus === 'running') {
+    return '已收到服务端回执，列表将自动轮询权威状态；查看进度不需要再次生成。'
+  }
+  return '查看原任务不需要再次生成。'
+})
 const priceHint = computed(() => {
   const m = model.value
   if (!m) return '以当前账号的可用报价为准。'
   if (isWanVideo(m)) return '按核实的实际秒数与分辨率档位结算，多余冻结将释放。'
   if (isH3Video(m)) return '按核实的秒数结算，多余冻结将释放。'
   if (m.id === 'kling-video-v3') return '生成成功后按提交前确认的报价结算。图生画幅以成片为准。'
+  if (isAutomatic(m)) {
+    if (amount.value !== null && Number.isSafeInteger(m.default_seconds) && m.default_seconds > 0) {
+      return `按默认档报价（固定 ${m.default_seconds} 个计费秒），完成时结算；成片时长由渠道决定，不按播放时长补扣。`
+    }
+    return '按默认档报价，完成时结算；成片时长由渠道决定，不按播放时长补扣。'
+  }
   return '按默认档报价，完成时结算；最终时长与画幅以成片为准。'
 })
 function durationBounds(m: VideoModel): { min: number; max: number } | null {
@@ -834,7 +863,30 @@ async function submit() {
       }
     }
     if (!sameOwner()) return
-    props.reserve(body.request_id); sentId = body.request_id; phase.value = '正在提交…'
+    const referenceKinds = images.references?.map(value => videoReferenceKind(value)).filter((kind): kind is VideoReferenceKind => Boolean(kind))
+    const pendingJob: VideoJob = {
+      id: body.request_id,
+      model: body.model,
+      status: 'submitting',
+      seconds: body.seconds ?? 0,
+      size: body.size ?? '',
+      created_at: new Date().toISOString(),
+      parameters: {
+        material_mode: images.last_frame ? 'first_last_frame' : images.first_frame ? 'first_frame' : images.references?.length ? 'references' : 'text',
+        reference_count: images.references?.length ?? 0,
+        ...(referenceKinds?.length ? { reference_kinds: referenceKinds } : {}),
+        duration_mode: videoDurationMode(model.value),
+        ...(body.seed !== undefined ? { seed: body.seed } : {}),
+        ...(body.audio !== undefined ? { audio: body.audio } : {}),
+        ...(body.watermark !== undefined ? { watermark: body.watermark } : {}),
+        ...(body.prompt_extend !== undefined ? { prompt_extend: body.prompt_extend } : {}),
+        ...(body.native_size ? { native_size: body.native_size } : {}),
+        ...(body.resolution ? { resolution: body.resolution } : {}),
+        ...(body.timeout !== undefined ? { timeout: body.timeout } : {}),
+        ...(body.extra ? { has_extra: true } : {}),
+      },
+    }
+    props.reserve(body.request_id, pendingJob); sentId = body.request_id; phase.value = '正在提交…'
     const job = await videoStudio.create(body, signal)
     signal.throwIfAborted()
     if (!job || job.id !== sentId) throw new Error('任务回执不匹配')
@@ -843,9 +895,15 @@ async function submit() {
     if (signal.aborted) return
     const { status, message, code } = errorInfo(error)
     if (!sentId) { notice.value = message || '准备失败，未提交视频。'; return }
-    if (![400, 401, 402, 403, 404, 405, 409, 413, 415, 422, 429].includes(status)) return
+    if (![400, 401, 402, 403, 404, 405, 409, 413, 415, 422, 429].includes(status)) {
+      emit('unconfirmed', sentId)
+      return
+    }
     const conflict = status === 409
-    if (conflict && /同一任务标识|idempoten|fingerprint|request_id_conflict/i.test(`${message} ${code}`)) return
+    if (conflict && /同一任务标识|idempoten|fingerprint|request_id_conflict/i.test(`${message} ${code}`)) {
+      emit('unconfirmed', sentId)
+      return
+    }
     emit('rejected', sentId)
     if (conflict && /报价|价格|通道已变化|quote|price/i.test(`${message} ${code}`)) {
       await loadModels(); notice.value = '报价或模型配置已变化，本次请求未获接受。请核对新报价后重新确认。'
@@ -882,14 +940,14 @@ function clearDraft() {
   void nextTick(() => promptInput.value?.focus())
 }
 function freshDraft() {
-  if (props.unconfirmed) return
+  if (props.unconfirmed || props.submitting || busy.value) return
   emit('newDraft')
   if (canvasActive.value) emit('clearCanvasDraft')
   materials.value?.reset(); prompt.value = ''; seed.value = ''; audioChoice.value = ''; watermarkChoice.value = ''; promptExtendChoice.value = ''; nativeSize.value = ''; resolution.value = ''; timeout.value = ''; extra.value = ''; notice.value = ''
   void nextTick(() => promptInput.value?.focus())
 }
 function reuse(job: VideoJob, trigger?: HTMLElement) {
-  if (props.unconfirmed || busy.value) return
+  if (props.unconfirmed || props.submitting || busy.value) return
   const target = models.value.find(item => item.id === job.model)
   if (!target) { notice.value = '原模型当前不可用，未回填参数。'; return }
   if (props.heldId) emit('newDraft')
