@@ -86,7 +86,13 @@ type shanghaiTestFixture struct {
 }
 
 func newShanghaiTestFixture(t *testing.T) *shanghaiTestFixture {
-	f := &shanghaiTestFixture{t: t, bitmap: batchImageUpscaleTestPNG(64, 96), miniAnswer: `{"state":"completed","result_uploaded":true,"result_ready":true}`}
+	return newShanghaiTestFixtureWithImage(t, 32, 48)
+}
+
+func newShanghaiTestFixtureWithImage(t *testing.T, width, height int) *shanghaiTestFixture {
+	t.Helper()
+	source := batchImageUpscaleTestPNG(width, height)
+	f := &shanghaiTestFixture{t: t, bitmap: batchImageUpscaleTestPNG(width*2, height*2), miniAnswer: `{"state":"completed","result_uploaded":true,"result_ready":true}`}
 	f.cfg, f.upscaler = newBatchImageUpscaleTestService("https://mini.example", "studio/prod")
 	f.cfg.BatchImage.ShanghaiDeliveryURL = "http://100.64.0.3:18486"
 	f.cfg.BatchImage.ShanghaiDeliveryCanaryUserID = 101
@@ -94,7 +100,9 @@ func newShanghaiTestFixture(t *testing.T) *shanghaiTestFixture {
 	f.upscaler.cfg.RetryMax = 2
 	f.upscaler.httpClient = &http.Client{Transport: shanghaiTestTransport(f.mini)}
 	f.upscaler.cloudSlots = make(chan struct{}, 1)
-	f.upscaler.cloudUpscale = func(_ context.Context, _ []byte, _ int, beforePaid func() error) (*ImageUpscaleResult, error) {
+	f.upscaler.cloudUpscale = func(_ context.Context, data []byte, scale int, beforePaid func() error) (*ImageUpscaleResult, error) {
+		require.Equal(t, source, data)
+		require.Equal(t, 2, scale)
 		if err := beforePaid(); err != nil {
 			return nil, err
 		}
@@ -102,7 +110,7 @@ func newShanghaiTestFixture(t *testing.T) *shanghaiTestFixture {
 		if f.failCloud {
 			return nil, errors.New("response lost after accepted paid request")
 		}
-		return &ImageUpscaleResult{Data: bytes.Clone(f.bitmap), MimeType: "image/png", Width: 64, Height: 96}, nil
+		return &ImageUpscaleResult{Data: bytes.Clone(f.bitmap), MimeType: "image/png", Width: width * scale, Height: height * scale}, nil
 	}
 	f.store = &shanghaiTestStore{batchImageUpscaleTestStore: newBatchImageUpscaleTestStore(), signedHost: "cos.example"}
 	f.spool = &shanghaidelivery.Server{
@@ -129,7 +137,7 @@ func newShanghaiTestFixture(t *testing.T) *shanghaiTestFixture {
 	f.repo.jobs[f.job.BatchID] = f.job
 	f.repo.items[f.job.BatchID] = []CreateBatchImageItemParams{{JobID: f.job.BatchID, CustomID: "image-1", Status: BatchImageItemStatusPending}}
 	_, err := f.repo.SaveBatchImageCheckpoint(t.Context(), f.job.BatchID, "image-1", BatchImageCheckpointSource, BatchImageResultCheckpoint{
-		Data: batchImageUpscaleTestResultLine("image-1", batchImageUpscaleTestPNG(32, 48)), MimeType: "application/x-ndjson",
+		Data: batchImageUpscaleTestResultLine("image-1", source), MimeType: "application/x-ndjson",
 	})
 	require.NoError(t, err)
 	f.key, err = batchImageUpscaleObjectKey(f.cfg, f.job.BatchID, "image-1", 0, "png")
@@ -355,4 +363,101 @@ func TestShanghaiMiniRecoveryAndCloudAdmission(t *testing.T) {
 		require.Equal(t, 1, f.uploads)
 		require.Zero(t, f.cloudCalls+f.puts)
 	})
+}
+
+func TestShanghaiMiniAuthFailover(t *testing.T) {
+	const (
+		health        = "/health"
+		submit        = "/v1/upscale"
+		poll          = "/v1/jobs/" + shanghaiTestMiniID
+		denied        = `{"detail":"invalid bearer token"}`
+		unknownSubmit = "SHANGHAI_MINI_SUBMIT_UNCONFIRMED"
+	)
+	for _, tc := range []struct {
+		name, path string
+		status     int
+		body       string
+		wantErr    string // Empty: a single Aliyun fallback may finish delivery.
+	}{
+		{"health unauthorized before submit", health, 401, "", ""},
+		{"health forbidden before submit", health, 403, "", ""},
+		{"incompatible health response", health, 200, `{}`, "SHANGHAI_MINI_RECOVERY_UNSUPPORTED"},
+		{"native invalid key before enqueue", submit, 401, denied, ""},
+		{"native missing key before enqueue", submit, 401, `{"detail":"missing bearer token"}`, ""},
+		{"unknown unauthorized response", submit, 401, `{"detail":"sign in first"}`, unknownSubmit},
+		{"ambiguous repeated auth detail", submit, 401, `{"detail":"unexpected","detail":"invalid bearer token"}`, unknownSubmit},
+		{"contradictory receipt", submit, 401, `{"detail":"invalid bearer token","job":{"id":"mini"}}`, unknownSubmit},
+		{"forbidden not a native submit rejection", submit, 403, denied, unknownSubmit},
+		{"upstream error after submit", submit, 503, denied, unknownSubmit},
+		{"unauthorized polling an accepted job", poll, 401, denied, "SHANGHAI_MINI_OUTCOME_UNCONFIRMED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newShanghaiTestFixtureWithImage(t, 1024, 512)
+			f.miniAnswer = `{"state":"running"}`
+			f.loseCOSReply = true
+			posts := 0
+			f.upscaler.httpClient.Transport = shanghaiTestTransport(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == submit && r.Method == http.MethodPost {
+					posts++
+				}
+				if r.URL.Path != tc.path {
+					return f.mini(r)
+				}
+				w := httptest.NewRecorder()
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+				return w.Result(), nil
+			})
+			if tc.wantErr == "" {
+				_, err := f.index()
+				require.ErrorContains(t, err, "SHANGHAI_COS_RECEIPT_UNCONFIRMED")
+				result, err := f.index()
+				require.NoError(t, err)
+				require.Equal(t, 1, result.SuccessCount)
+				require.Equal(t, 1, f.cloudCalls)
+				require.Equal(t, 1, f.stages)
+				require.Equal(t, 1, f.puts)
+			} else {
+				for range 2 {
+					_, err := f.index()
+					require.ErrorContains(t, err, tc.wantErr)
+				}
+				require.Zero(t, f.cloudCalls)
+				require.Zero(t, f.puts)
+			}
+			if tc.path == health {
+				require.Zero(t, posts)
+			} else {
+				require.Equal(t, 1, posts)
+			}
+		})
+	}
+}
+
+func TestShanghaiMiniRedirectIsNotARejectionOrASecondSubmit(t *testing.T) {
+	f := newShanghaiTestFixture(t)
+	submits, redirects := 0, 0
+	f.upscaler.httpClient.Transport = shanghaiTestTransport(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		switch r.URL.Path {
+		case "/v1/upscale":
+			submits++
+			w.Header().Set("Location", "/moved")
+			w.WriteHeader(http.StatusTemporaryRedirect)
+		case "/moved":
+			redirects++
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"detail":"invalid bearer token"}`)
+		default:
+			return f.mini(r)
+		}
+		return w.Result(), nil
+	})
+	for range 2 {
+		_, err := f.index()
+		require.ErrorContains(t, err, "SHANGHAI_MINI_SUBMIT_UNCONFIRMED")
+	}
+	require.Equal(t, 1, submits)
+	require.Zero(t, redirects)
+	require.Zero(t, f.cloudCalls)
 }

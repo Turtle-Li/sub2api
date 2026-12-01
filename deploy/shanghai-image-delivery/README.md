@@ -64,9 +64,15 @@ services. The video workspace and upstream Video URL retention are out of scope.
   path pulls those pixels back through AWS, checkpointing them before staging
   to Shanghai. Already-2K sources and completed Aliyun bytes also use the final
   checkpoint.
-- Local queue overflow, a Mini outage detected before submission, explicit
-  rejection (429), or a recorded failed Mini job with no output can trigger
-  Aliyun. Keep the shared limiter and persist the one-shot claim immediately
+- Local queue overflow, a Mini outage (including a 401/403 on the health GET
+  before any submission), explicit submit rejection (429 or the pinned Mini's
+  native 401 `missing bearer token` / `invalid bearer token`), or a recorded
+  failed Mini job with no output can trigger Aliyun. In the pinned companion
+  `0169abe976f3251e6ff9f3ac7c66fa3dd4ae2390`, `upscale_api/app.py` authenticates
+  before creating the job (`tests/test_app.py` covers failed authentication).
+  A generic submit challenge, 403, redirect, lost receipt or authentication
+  failure while polling an accepted job is not proof of rejection. Do not
+  follow submit redirects. Keep the shared limiter and persist the one-shot claim immediately
   before the paid request. A failed direct upload with output, ticket expiry,
   missing Mini job status, or an ambiguous paid response does not authorize
   new work. Keep any recoverable result with retries and Feishu alerts. If a

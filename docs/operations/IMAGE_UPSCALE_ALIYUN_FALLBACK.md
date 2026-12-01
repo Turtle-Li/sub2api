@@ -32,6 +32,10 @@ retain the dependency license/notice. Reference methods: `client/client.go`
   and result-download failures likewise transfer the **same** source. No replay
   of an ambiguous Mini POST. A late Mini direct upload can only target its own
   scoped object, not the cloud result or a second customer settlement.
+- Wallet Image 2.6 jobs pinned to [Shanghai delivery](../../deploy/shanghai-image-delivery/README.md)
+  use its stricter persistent claim: Mini auth refusal **before** acceptance
+  can transfer the same source; loss of access to an **accepted** Mini job
+  does not authorize a cloud submission. Neither path refreshes credentials.
 - Reserve one third of the remaining per-item deadline (max 3 min) for cloud;
   a prompt Mini rejection leaves all remaining time available. The cloud has
   one independent process-wide slot and at most eight waiting sources shared

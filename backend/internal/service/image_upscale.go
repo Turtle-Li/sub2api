@@ -37,6 +37,7 @@ const (
 )
 
 var errImageUpscaleResultTooLarge = errors.New("response body exceeds limit")
+var errMiniSubmitNotAdmitted = errors.New("Mini rejected submission before enqueue")
 
 type imageDirectUploadContextKey struct{}
 
@@ -589,6 +590,10 @@ func (s *ImageUpscaleService) submit(ctx context.Context, source []byte, scale i
 }
 
 func (s *ImageUpscaleService) submitWithOptions(ctx context.Context, source []byte, scale int, apiKey []byte, options imageUpscaleSubmitOptions) (string, error) {
+	// A 307/308 would replay this non-idempotent POST; a redirected response
+	// is not evidence about admission at the original Mini endpoint either.
+	client := &http.Client{Transport: s.httpClient.Transport, Timeout: s.httpClient.Timeout, Jar: s.httpClient.Jar,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	var lastErr error
 	for attempt := 0; attempt <= s.cfg.RetryMax; attempt++ {
 		var body bytes.Buffer
@@ -621,7 +626,7 @@ func (s *ImageUpscaleService) submitWithOptions(ctx context.Context, source []by
 		}
 		req.Header.Set("Authorization", "Bearer "+string(apiKey))
 		req.Header.Set("Content-Type", writer.FormDataContentType())
-		resp, requestErr := s.httpClient.Do(req)
+		resp, requestErr := client.Do(req)
 		if requestErr != nil {
 			return "", imageUpscaleError("SUBMIT_TRANSPORT_FAILED", 0, true, requestErr)
 		}
@@ -640,7 +645,11 @@ func (s *ImageUpscaleService) submitWithOptions(ctx context.Context, source []by
 			}
 			return strings.TrimSpace(envelope.Job.ID), nil
 		}
-		lastErr = imageUpscaleError(upscaleHTTPErrorCode("SUBMIT", resp.StatusCode), resp.StatusCode, resp.StatusCode == 429 || resp.StatusCode >= 500, nil)
+		var cause error
+		if miniSubmitRejectedBeforeQueue(resp.StatusCode, responseBody) {
+			cause = errMiniSubmitNotAdmitted
+		}
+		lastErr = imageUpscaleError(upscaleHTTPErrorCode("SUBMIT", resp.StatusCode), resp.StatusCode, resp.StatusCode == 429 || resp.StatusCode >= 500, cause)
 		if options.noSubmitRetry || s.cloudUpscale != nil || resp.StatusCode != http.StatusTooManyRequests || attempt == s.cfg.RetryMax {
 			return "", lastErr
 		}
@@ -649,6 +658,23 @@ func (s *ImageUpscaleService) submitWithOptions(ctx context.Context, source []by
 		}
 	}
 	return "", lastErr
+}
+
+func miniSubmitRejectedBeforeQueue(status int, body []byte) bool {
+	if status != http.StatusUnauthorized {
+		return status == http.StatusTooManyRequests
+	}
+	// Only the native require_api_key response precedes job creation. A proxy
+	// challenge or an envelope with a receipt leaves the submission uncertain.
+	var compact bytes.Buffer
+	if json.Compact(&compact, body) != nil {
+		return false
+	}
+	switch compact.String() {
+	case `{"detail":"invalid bearer token"}`, `{"detail":"missing bearer token"}`:
+		return true
+	}
+	return false
 }
 
 func (s *ImageUpscaleService) waitForCompletion(ctx context.Context, jobID string, apiKey []byte) error {

@@ -328,8 +328,7 @@ func (s *ImageUpscaleService) runShanghaiMini(ctx context.Context, a *shanghaiUp
 		}
 		id, err = s.submitWithOptions(ctx, source, scale, key, options)
 		if err != nil {
-			var rejection *ImageUpscaleError
-			if errors.As(err, &rejection) && rejection.Code == "SUBMIT_RATE_LIMITED" {
+			if errors.Is(err, errMiniSubmitNotAdmitted) {
 				return a.confirmMiniFailure(ctx, "", err)
 			}
 			return nil, batchImageDeliveryError("shanghai_mini", "SHANGHAI_MINI_SUBMIT_UNCONFIRMED", err)
@@ -400,6 +399,10 @@ func (s *ImageUpscaleService) shanghaiMiniHealth(ctx context.Context) error {
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		return imageUpscaleError("MINI_HEALTH_UNREACHABLE", 0, true, nil)
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		_ = resp.Body.Close()
+		return imageUpscaleError("MINI_HEALTH_AUTH_FAILED", resp.StatusCode, false, nil)
 	}
 	if resp.StatusCode >= 500 {
 		_ = resp.Body.Close()
