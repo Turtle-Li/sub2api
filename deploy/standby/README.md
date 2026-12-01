@@ -8,6 +8,12 @@ paid-fallback account. Its session-key namespace is separate. A retryable
 pre-acceptance failure can select the other allowed account. This is not
 permission to replay an uncertain or already-billed request.
 
+The restricted node never reads or fills the primary's `sched:*` Redis
+snapshots: publishing its partial group on a cache miss would also restrict
+the primary. It uses the existing bounded database scheduler fallback, with
+normal group authorization. Shared billing and per-request concurrency are
+not moved into private caches.
+
 Restricted nodes verify the primary's complete migration manifest in one
 read-only repeatable-read snapshot (including a nonempty Atlas baseline).
 Missing, extra, duplicate or changed SQL entries stop startup; a secondary

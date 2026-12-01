@@ -430,6 +430,7 @@ jobs:
           tests = [json.loads(line) for line in open(sys.argv[1])]
           passed = {(t['Package'].split('/')[-1], t['Test']) for t in tests if t['Action'] == 'pass' and 'Test' in t}
           required = {('config','TestOpenAIStandbyConfig'), ('service','TestOpenAIStandbyNormalPool'), ('service','TestOpenAIStandbyChecksBeforeForward'), ('repository','TestOpenAIStandbySchema'), ('repository','TestOpenAIStandbyExistingSessionKey'), ('service','TestOpenAIStandbyObserveFence'), ('repository','TestOpenAIStandbyMatchFence')}
+          required.add(('repository','TestOpenAIStandbyIsolatesSharedScheduler'))
           if required - passed: raise SystemExit(f'missing required standby tests: {required-passed}')
           PY
       - name: Require the primary job's immutable input artifact ID

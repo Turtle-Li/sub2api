@@ -15,9 +15,10 @@ PY
 )
 printf 'run_mode: standard\ngateway:\n  openai_standby:\n    enabled: true\n    account_ids: [202, 101]\n' > "$scratch/restricted.yaml"
 printf 'run_mode: standard\n' > "$scratch/unrestricted.yaml"
+printf 'run_mode: standard\ngateway:\n  openai_standby:\n    enabled: true\n    account_ids: [202, 101]\n  scheduling:\n    db_fallback_enabled: false\n' > "$scratch/primary-cache-only.yaml"
 guard() { python3 "$here/guard.py" check "$bin" "$rev" "$digest" "$1" "$2"; }
 guard "$scratch/restricted.yaml" 101,202
-if guard "$scratch/unrestricted.yaml" 101,202 || guard "$scratch/restricted.yaml" 101; then
+if guard "$scratch/unrestricted.yaml" 101,202 || guard "$scratch/restricted.yaml" 101 || guard "$scratch/primary-cache-only.yaml" 101,202; then
   echo 'unsafe candidate: standby policy was not enforced' >&2; exit 1
 fi
 # In actual launch mode a missing/disabled policy must exit before a listener,
