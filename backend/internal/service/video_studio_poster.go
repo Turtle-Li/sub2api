@@ -196,7 +196,7 @@ func (s *OpenAIGatewayService) ReadVideoStudioPoster(ctx context.Context, j Vide
 		if job == nil || j.KeyID != VideoStudioWalletSlot || job.StudioRequestID != j.ID ||
 			job.PublicID != j.Receipt || job.UserID != j.UserID || job.APIKeyID != j.KeyID || job.GroupID != j.GroupID || job.Model != j.Model ||
 			job.AccountID <= 0 || !workBuddyNativeVideoID.MatchString(job.NativeID) || job.RelayOrigin != s.workBuddyVideoOrigin() ||
-			(job.State != "completed" && !(job.State == "review" && job.ReviewReason == GoodPutReviewUsageUnverified)) {
+			(job.State != "completed" && (job.State != "review" || job.ReviewReason != GoodPutReviewUsageUnverified)) {
 			return nil, ErrVideoStudioNotFound
 		}
 		accountID = job.AccountID

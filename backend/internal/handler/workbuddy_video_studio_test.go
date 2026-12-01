@@ -71,6 +71,9 @@ func TestWorkBuddyH3CachedStudioPoster(t *testing.T) {
 		{"outcome unknown", func(j *service.DurableVideoJob) {
 			j.State, j.ReviewReason = "review", service.GoodPutReviewReceiptExpired
 		}, 404},
+		{"unverified usage without a completed delivery", func(j *service.DurableVideoJob) {
+			j.State, j.ReviewReason = "running", service.GoodPutReviewUsageUnverified
+		}, 404},
 		{"completed but usage unverified", func(j *service.DurableVideoJob) {
 			j.State, j.ReviewReason = "review", service.GoodPutReviewUsageUnverified
 		}, 200},
