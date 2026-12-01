@@ -116,6 +116,7 @@ func TestStudioAgentHTTPPanelToAssetsAndRecordedCharges(t *testing.T) {
 	}
 	const imageID = "gpt-image-2.6-flare"
 	const gemID = "gemini-3-pro-image-preview"
+	accountOf := map[int64]int64{}
 	group := func(platform, model, host string) int64 {
 		// Production's standard public image/Muse/H3 channels do not require a
 		// private allowlist grant. The independent rotation test covers private groups.
@@ -123,6 +124,7 @@ func TestStudioAgentHTTPPanelToAssetsAndRecordedCharges(t *testing.T) {
 		creds := map[string]any{"api_key": "unroutable-test-fixture", "base_url": host, "model_mapping": map[string]any{model: model}}
 		a := mustCreateAccount(t, client, &service.Account{Name: "agent-http-" + uuid.NewString(), Platform: platform, Type: service.AccountTypeAPIKey, Credentials: creds, Concurrency: 5})
 		mustBindAccountToGroup(t, client, a.ID, g.ID, 1)
+		accountOf[g.ID] = a.ID
 		testSQL(`UPDATE groups SET allow_image_generation=true,allow_batch_image_generation=true,image_price_1k=0.2,batch_image_discount_multiplier=1,batch_image_hold_multiplier=1,video_price_720p=0.15 WHERE id=$1`, g.ID)
 		return g.ID
 	}
@@ -130,12 +132,22 @@ func TestStudioAgentHTTPPanelToAssetsAndRecordedCharges(t *testing.T) {
 	gem := group(service.PlatformGemini, gemID, "https://gemini.example")
 	muse := group(service.PlatformOpenAI, service.MuseVideoModel, "https://muse.example/v1")
 	h3 := group(service.PlatformOpenAI, service.GoodPutH3Model, "https://api.goodputai.cn/v1")
+	wan := mustCreateGroup(t, client, &service.Group{Name: "agent-http-" + uuid.NewString(), Platform: service.PlatformOpenAI, SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 1, ModelAllowlist: service.GroupModelAllowlist{Enabled: true, Models: []string{service.GoodPutWanVideoModel}}}).ID
+	mustBindAccountToGroup(t, client, accountOf[h3], wan, 1)
+	testSQL(`UPDATE accounts SET credentials=jsonb_set(credentials,'{model_mapping}',$2::jsonb) WHERE id=$1`, accountOf[h3], `{"minimax/h3":"minimax/h3","minimax/h3-fast":"minimax/h3-fast","wan/wan3.0-video":"wan/wan3.0-video"}`)
+	testSQL(`UPDATE groups SET allow_image_generation=true,video_model_prices=$2::jsonb WHERE id=$1`, wan, `{"wan/wan3.0-video":{"480p":0.33,"720p":0.67,"1080p":1.33}}`)
+	kling := group(service.PlatformOpenAI, service.KlingVideoModel, testWorkBuddyRelayOrigin)
+	testSQL(`UPDATE accounts SET credentials=jsonb_set(credentials,'{model_mapping}',$2::jsonb) WHERE id=$1`, accountOf[kling], `{"kling-video-v3":"cn:kling-video-v3"}`)
+	testSQL(`UPDATE groups SET model_pricing=$2::jsonb WHERE id=$1`, kling, `[{"platform":"openai","models":["kling-video-v3"],"billing_mode":"video","currency":"USD","per_request_price":0.36,"intervals":[]}]`)
 	var privateGrants int
 	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT count(*) FROM user_allowed_groups WHERE user_id=$1`, user.ID).Scan(&privateGrants))
 	require.Zero(t, privateGrants)
 	cfg.Gateway.VideoStudioMuseGroupID = muse
 	cfg.Gateway.VideoStudioH3GroupID = h3
 	cfg.Gateway.GoodPutVideoPublicGroupID = h3
+	cfg.Gateway.GoodPutVideoWanEnabled, cfg.Gateway.GoodPutVideoWanGroupID = true, wan
+	cfg.Gateway.WorkBuddyVideoKlingEnabled, cfg.Gateway.VideoStudioKlingGroupID = true, kling
+	cfg.Gateway.WorkBuddyVideoBaseURL = testWorkBuddyRelayOrigin
 	gp := service.NewBillingService(cfg, nil)
 	mp := service.NewModelPricingResolver(nil, gp)
 	realPrice := &service.BatchImageModelPricingResolver{Resolver: mp}
@@ -228,9 +240,31 @@ func TestStudioAgentHTTPPanelToAssetsAndRecordedCharges(t *testing.T) {
 		return v
 	}
 	ip := issue("image", img, gem)
-	vp := issue("video", muse, h3)
+	vp := issue("video", muse, h3, wan, kling)
 	var imageJob, videoJob string
 	base := func(kind string, id int64) string { return fmt.Sprintf("/v1/media/%s/channels/%d", kind, id) }
+	t.Run("public video quotes on the panel and self-issued key", func(t *testing.T) {
+		read := forTest(t)
+		panel := read("GET", "/api/v1/video-studio/models", jwt, nil, 200)
+		for _, m := range []struct {
+			id      string
+			group   int64
+			amounts map[string]float64
+		}{
+			{service.GoodPutWanVideoModel, wan, map[string]float64{"size_quotes.832x480.5": 1.65, "size_quotes.1280x720.5": 3.35, "size_quotes.1920x1080.5": 6.65}},
+			{service.KlingVideoModel, kling, map[string]float64{"quotes.5": 1.80}},
+		} {
+			channel := read("GET", base("video", m.group)+"/models", vp.token, nil, 200)
+			require.Len(t, gjson.GetBytes(channel, "data.items").Array(), 1)
+			for _, body := range [][]byte{panel, channel} {
+				model := gjson.GetBytes(body, `data.items.#(id=="`+m.id+`")`)
+				require.NotEmpty(t, model.Get("quote_id").String(), m.id)
+				for path, amount := range m.amounts {
+					require.InDelta(t, amount, model.Get(path).Float(), 0.000001, "%s %s", m.id, path)
+				}
+			}
+		}
+	})
 	request("GET", "/v1/media/image/channels", vp.token, nil, 401)
 	request("GET", base("video", img)+"/usage", vp.token, nil, 401)
 	for _, s := range []struct {

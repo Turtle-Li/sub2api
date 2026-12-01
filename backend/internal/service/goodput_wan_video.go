@@ -32,7 +32,7 @@ func IsGoodPutWanVideoGroup(group *Group) bool {
 }
 
 func isConfiguredGoodPutWanVideoGroup(cfg *config.Config, group *Group) bool {
-	return cfg != nil && IsGoodPutWanVideoGroup(group) && group.IsExclusive && group.ID > 0 && cfg.Gateway.GoodPutVideoWanGroupID == group.ID
+	return cfg != nil && IsGoodPutWanVideoGroup(group) && group.ID > 0 && cfg.Gateway.GoodPutVideoWanGroupID == group.ID
 }
 
 func goodPutWanVideoResolution(size string) string {

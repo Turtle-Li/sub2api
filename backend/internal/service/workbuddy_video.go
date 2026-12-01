@@ -45,9 +45,13 @@ func (s *OpenAIGatewayService) PreferWorkBuddyVideoH3(group *Group) bool {
 		!IsGoodPutWanVideoGroup(group) && s.CanSubmitGoodPutVideo(group)
 }
 
+func isConfiguredKlingVideoGroup(cfg *config.Config, group *Group) bool {
+	return cfg != nil && IsKlingVideoGroup(group) && group.SubscriptionType == SubscriptionTypeStandard &&
+		group.ID > 0 && cfg.Gateway.VideoStudioKlingGroupID == group.ID
+}
+
 func (s *OpenAIGatewayService) CanSubmitKlingVideo(group *Group) bool {
-	return s.workBuddyVideoOrigin() != "" && s.cfg.Gateway.WorkBuddyVideoKlingEnabled && IsKlingVideoGroup(group) && group.IsExclusive &&
-		group.ID > 0 && s.cfg.Gateway.VideoStudioKlingGroupID == group.ID
+	return s.workBuddyVideoOrigin() != "" && s.cfg.Gateway.WorkBuddyVideoKlingEnabled && isConfiguredKlingVideoGroup(s.cfg, group)
 }
 
 // Only the selected relay is trusted to open its signed result URL. Sub2 never

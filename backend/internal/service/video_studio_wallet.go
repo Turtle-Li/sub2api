@@ -32,7 +32,7 @@ func (s *APIKeyService) VideoStudioWalletGrants(ctx context.Context, userID int6
 		if g == nil || g.ID != id || !g.IsActive() || g.SubscriptionType != SubscriptionTypeStandard || !GroupAllowsImageGeneration(g) {
 			continue
 		}
-		videoGroup := g.IsMuseMediaOnly() || IsGoodPutVideoGroup(g) || (IsKlingVideoGroup(g) && g.IsExclusive)
+		videoGroup := g.IsMuseMediaOnly() || IsGoodPutVideoGroup(g) || (IsKlingVideoGroup(g) && (g.IsExclusive || isConfiguredKlingVideoGroup(s.cfg, g)))
 		if !videoGroup || !studioWalletAccess(s.cfg, user, g) {
 			continue
 		}
@@ -55,7 +55,7 @@ func (s *OpenAIGatewayService) StudioModelGroup(g *Group, model string) bool {
 		return g.IsExclusive
 	}
 	if model == KlingVideoModel {
-		return IsKlingVideoGroup(g) && g.IsExclusive
+		return (IsKlingVideoGroup(g) && g.IsExclusive) || (s != nil && isConfiguredKlingVideoGroup(s.cfg, g))
 	}
 	if model == GoodPutWanVideoModel {
 		return s != nil && isConfiguredGoodPutWanVideoGroup(s.cfg, g)

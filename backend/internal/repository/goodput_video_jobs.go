@@ -108,12 +108,18 @@ func (r videoJobLedger) ReserveVideoJob(ctx context.Context, job service.Durable
 	}
 	defer func() { _ = tx.Rollback() }()
 	var exclusive bool
-	if err := tx.QueryRowContext(ctx, `SELECT is_exclusive FROM groups WHERE id=$1 AND deleted_at IS NULL AND status='active'`, job.GroupID).Scan(&exclusive); errors.Is(err, sql.ErrNoRows) {
+	// For a newly public Wan/Kling channel, verify the exact live catalogue under
+	// the same transaction as the hold; a stale service snapshot cannot broaden it.
+	if err := tx.QueryRowContext(ctx, `SELECT is_exclusive FROM groups WHERE id=$1 AND deleted_at IS NULL AND status='active'
+		AND (is_exclusive OR $2::text NOT IN ('wan/wan3.0-video','kling-video-v3') OR
+		 (platform='openai' AND subscription_type='standard' AND allow_image_generation AND models_list_config @> '{"enabled":true}'::jsonb
+		  AND models_list_config->'models'=jsonb_build_array($2::text))) FOR SHARE`, job.GroupID, job.Model).Scan(&exclusive); errors.Is(err, sql.ErrNoRows) {
 		return service.ErrGoodPutVideoGroup
 	} else if err != nil {
 		return err
 	}
-	if !exclusive && (!publicEnabled || r.table == hiAPIVideoTable || job.Model == service.KlingVideoModel || job.Model == service.GoodPutWanVideoModel) {
+	if !exclusive && (!publicEnabled || r.table == hiAPIVideoTable ||
+		(job.Model == service.KlingVideoModel && r.table != workBuddyVideoTable) || (job.Model == service.GoodPutWanVideoModel && r.table != goodPutVideoTable)) {
 		return service.ErrGoodPutVideoGroup
 	}
 	// Wallet first, then API key, matching normal usage billing lock order.
@@ -394,7 +400,6 @@ func (r videoJobLedger) checkStudioReservation(ctx context.Context, tx *sql.Tx, 
 	}
 	var allowed bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM groups g JOIN users u ON u.id=$1 WHERE g.id=$2 AND g.deleted_at IS NULL AND g.status='active' AND g.subscription_type='standard' AND g.platform='openai' AND g.allow_image_generation AND COALESCE((g.models_list_config->>'enabled')::boolean,false) AND (g.models_list_config->'models') ? $3
-		 AND ($3 NOT IN ('kling-video-v3','wan/wan3.0-video') OR g.is_exclusive)
 		 AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(g.models_list_config->'models') AS model_id WHERE NOT (CASE WHEN $3='muse-video' THEN model_id IN ('muse-video','muse-image','muse-spark') WHEN $3 IN ('kling-video-v3','wan/wan3.0-video') THEN model_id=$3 ELSE model_id IN ('minimax/h3','minimax/h3-fast') END)) AND ((NOT g.is_exclusive OR $4) AND NOT u.restrict_public_groups OR EXISTS(SELECT 1 FROM user_allowed_groups a WHERE a.user_id=u.id AND a.group_id=g.id)))`, job.UserID, job.GroupID, job.Model, job.StudioGroupShared).Scan(&allowed)
 	if err != nil {
 		return err

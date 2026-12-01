@@ -67,11 +67,8 @@ func (a *Account) supportsGoodPutVideo() bool {
 		return false
 	}
 	mapping := a.GetModelMapping()
-	if mapping[GoodPutWanVideoModel] == GoodPutWanVideoModel {
-		return len(mapping) == 1
-	}
 	for model, target := range mapping {
-		if !isGoodPutH3VideoModel(model) || target != model {
+		if !IsGoodPutVideoModel(model) || target != model {
 			return false
 		}
 	}

@@ -118,7 +118,7 @@ func (s *OpenAIGatewayService) SubmitGoodPutVideoJob(ctx context.Context, key *A
 	if !acceptsStudioQuote(ctx, job.HoldAmount, job.Currency) {
 		return GoodPutVideoTask{}, &GoodPutVideoError{Status: 409, Code: "studio_quote_changed", Message: "Video studio quote changed; confirm the new price"}
 	}
-	if err := repo.ReserveVideoJob(ctx, job, s.goodPutPublicGroup(key.Group)); err != nil {
+	if err := repo.ReserveVideoJob(ctx, job, s.goodPutPublicGroup(key.Group) || isConfiguredGoodPutWanVideoGroup(s.cfg, key.Group)); err != nil {
 		if errors.Is(err, ErrGoodPutVideoGroup) {
 			return GoodPutVideoTask{}, &GoodPutVideoError{Status: 403, Code: "goodput_video_group_not_enabled", Message: err.Error()}
 		}

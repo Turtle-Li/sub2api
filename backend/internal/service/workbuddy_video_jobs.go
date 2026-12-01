@@ -95,7 +95,8 @@ func (s *OpenAIGatewayService) SubmitWorkBuddyVideoJob(ctx context.Context, key 
 	if !s.WorkBuddyVideoAccountMatches(account, info.Model) {
 		return nil, ErrWorkBuddyVideoNotAccepted
 	}
-	if err := repo.ReserveVideoJob(ctx, job, h3 && s.goodPutPublicGroup(key.Group)); err != nil {
+	publicEnabled := (h3 && s.goodPutPublicGroup(key.Group)) || (info.Model == KlingVideoModel && isConfiguredKlingVideoGroup(s.cfg, key.Group))
+	if err := repo.ReserveVideoJob(ctx, job, publicEnabled); err != nil {
 		switch {
 		case errors.Is(err, ErrGoodPutVideoFunds), errors.Is(err, ErrGoodPutVideoLimit):
 			return nil, &GoodPutVideoError{Status: 429, Code: "video_limit", Message: err.Error()}

@@ -311,10 +311,10 @@ func matchesStudioGrant(key *service.APIKey, job service.VideoStudioJob) bool {
 		return (key.ID == service.VideoStudioWalletSlot || g.IsExclusive || (service.IsStudioAgentLedgerKey(key.Key) && key.User != nil && key.User.CanBindGroup(g.ID, g.IsExclusive))) && g.IsMuseMediaOnly()
 	}
 	if job.Model == service.KlingVideoModel {
-		return service.IsKlingVideoGroup(g) && g.IsExclusive
+		return service.IsKlingVideoGroup(g)
 	}
 	if job.Model == service.GoodPutWanVideoModel {
-		return service.IsGoodPutWanVideoGroup(g) && g.IsExclusive
+		return service.IsGoodPutWanVideoGroup(g)
 	}
 	return service.IsGoodPutVideoModel(job.Model) && service.IsGoodPutVideoGroup(g)
 }

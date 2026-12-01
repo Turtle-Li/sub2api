@@ -258,7 +258,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			}
 		}
 		if err != nil || goodPutPending == nil || !service.IsGoodPutVideoModel(goodPutPending.Model) || !apiKey.Group.ModelAllowlist.Allows(goodPutPending.Model) ||
-			(goodPutPending.Model == service.GoodPutWanVideoModel && (!service.IsGoodPutWanVideoGroup(apiKey.Group) || !apiKey.Group.IsExclusive)) {
+			(goodPutPending.Model == service.GoodPutWanVideoModel && !service.IsGoodPutWanVideoGroup(apiKey.Group)) {
 			h.errorResponse(c, http.StatusNotFound, "not_found_error", "GoodPut video task not found")
 			return
 		}
