@@ -49,7 +49,7 @@
       :canvas-draft="canvasDraft" :can-return-canvas="canReturnCanvas"
       @accepted="accept" @rejected="release" @unconfirmed="markUnconfirmed" @new-draft="newDraft" @next-canvas-take="nextCanvasTake" @lookup="lookup"
       @clear-canvas-draft="clearCanvasDraft" @retry-canvas-draft="syncCanvasDraft" @return-canvas="returnToCanvas" @canvas-conflict="handleCanvasConflict" @models-loaded="syncModelLabels" @collapse="setRailCollapsed(true)" />
-    <VideoGallery ref="gallery" :example="example" :mobile="mobile" :outstanding="unconfirmedOutstanding" :in-flight-ids="inFlightIds" :canvas-enabled="canvasEnabled" :model-labels="modelLabels"
+    <VideoGallery ref="gallery" :example="example" :mobile="mobile" :outstanding="unconfirmedOutstanding" :in-flight-ids="inFlightIds" :held-ids="heldIds" :canvas-enabled="canvasEnabled" :model-labels="modelLabels"
       @resolved="settle" @example="useExample" @reuse="reuseJob" @canvas="openAddToCanvas" />
     <div v-if="mobile" class="vs-mobile-create">
       <span>{{ heldId ? '原任务已保留，展开后可查询状态' : '描述画面主体、运镜和节奏…' }}</span>
@@ -77,6 +77,7 @@ import { clearImage, pendingImage } from '@/features/video-studio/source'
 import { videoModelDisplayName, type VideoJob, type VideoModel } from '@/features/video-studio/api'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { parseCanvasDraftQuery, stripCanvasDraftQuery, verifyCanvasDraft, type CanvasDraftState, type CanvasRouteRef } from './canvasDraft'
+import { isConfirmedVideoJobStatus, selectMonotonicStatus } from './jobState'
 import VideoComposer from './VideoComposer.vue'
 import VideoGallery from './VideoGallery.vue'
 import './studio.css'
@@ -187,6 +188,7 @@ try {
   }
 } catch { /* Private browsing can make session storage unavailable. */ }
 const heldId = computed(() => heldByScope.value[currentScopeKey.value] || '')
+const heldIds = computed(() => [...new Set(Object.values(heldByScope.value).filter(Boolean))])
 const heldStatus = computed(() => (heldId.value ? statusById.value[heldId.value] : undefined))
 function setScopedHeld(scope: string, id: string) {
   const next = { ...heldByScope.value }
@@ -394,8 +396,9 @@ function markUnconfirmed(id: string) {
   }
 }
 function settle(job: VideoJob) {
-  statusById.value = { ...statusById.value, [job.id]: job.status }
-  if (job.status !== 'uncertain') resolve(job.id)
+  const nextStatus = selectMonotonicStatus(statusById.value[job.id], job.status)
+  statusById.value = { ...statusById.value, [job.id]: nextStatus }
+  if (isConfirmedVideoJobStatus(nextStatus)) resolve(job.id)
 }
 function accept(job: VideoJob) {
   clearInFlight(job.id)
@@ -403,8 +406,8 @@ function accept(job: VideoJob) {
     lastValidCanvas.value = { canvasId: canvasDraft.value.canvasId, nodeId: canvasDraft.value.canvasId ? canvasDraft.value.nodeId : '' }
     clearCanvasDraftHandoff(props.userId)
   }
-  settle(job)
-  gallery.value?.adopt(job)
+  const effective = gallery.value?.adopt(job) ?? job
+  settle(effective)
   composer.value?.close()
 }
 function newDraft() {
