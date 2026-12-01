@@ -52,7 +52,7 @@ gateway:
 ```
 
 1. 先发布兼容迁移 295 的版本（默认 `workbuddy_video_base_url: ""`，不发新 WorkBuddy 单）；保留现有 H3 组配置和 GoodPut 账号。按项目既有出站策略允许批准的自有 origin，不放宽全局策略。Sub2 新建专用 OpenAI API Key 类型的**视频账号**：`base_url` 必须与批准的 origin 一致（可带 `/v1`），仅映射 `minimax/h3 → cn:minimax-video-h3` 和/或 `kling-video-v3 → cn:kling-video-v3`，绑定各自组。不修改已有 WorkBuddy 文本或生图账号的映射。
-2. 先启用 H3 优先；工作台仍使用既有 `video_studio_enabled`。可灵只有在单独的 OpenAI 钱包组（`standard`、专属、允许视频的媒体能力、精确白名单仅 `kling-video-v3`）有可用账号、已批准的正数模型级视频报价且用户有该组授权时才进入工作台目录。未配置价格、只有组通用价或 ID 为零时不新建。公共 API `/v1/videos` 需要该组的有效 Key；工作台的共享授权不授予公网 API 权限。
+2. 可灵使用自己的公开 `standard` 钱包组 #49，允许媒体生成、精确白名单仅 `kling-video-v3`；可复用 H3 的 WorkBuddy 视频账号，但不复用 H3 的价格。1× 本站价为 **¥0.36/所选秒**，5 秒 ¥1.80。只有配置的组、已启用的调度、可用的映射和有效模型价卡才能形成工作台报价。普通用户不需要逐人授权，工作台可直接用钱包，Agent 则自行在「管理生视频 Key」选择渠道；限制公开组的用户仍遵守原有限制。未配置价卡、仅有组通用价或组 ID 为零时不新建。原生 `/v1/videos` 使用对应分组的有效 Key；仅工作台共享授权不授予公网 API 权限。
 3. 停新单：设置 `workbuddy_video_prefer_h3: false` 和 `workbuddy_video_kling_enabled: false`。保留 origin、分组及用户授权、原 Sub2 上游账号和中转任务账本；不要先清空 URL、归属或价格相关配置。新 H3 恢复原 GoodPut 路径，现有任务仍能对账、查询和取片。
 4. 排空后再移除中转配置或回退旧二进制。确认 `workbuddy_video_jobs` 无未解决的 `submitting`、`pending`、`review`，并让最后一批可下载任务的 12 小时窗口走完；审核单通过已批准的对账流程处理，不用重发或直接改动数据库清账。不删除迁移或账本记录，不恢复旧数据库快照。
 

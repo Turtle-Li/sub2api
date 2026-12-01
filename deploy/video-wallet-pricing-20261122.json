@@ -14,7 +14,7 @@
     "name": "Wan 3.0 视频",
     "platform": "openai",
     "subscription_type": "standard",
-    "is_exclusive": true,
+    "is_exclusive": false,
     "rate_multiplier": 1,
     "allow_image_generation": true,
     "model_allowlist": {
@@ -27,6 +27,18 @@
         "720p": 0.67,
         "1080p": 1.33
       }
+    }
+  },
+  "kling": {
+    "group_id": 49,
+    "is_exclusive": false,
+    "model_pricing_entry": {
+      "platform": "openai",
+      "models": ["kling-video-v3"],
+      "billing_mode": "video",
+      "currency": "USD",
+      "per_request_price": 0.36,
+      "intervals": []
     }
   }
 }

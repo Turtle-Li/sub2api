@@ -18,7 +18,9 @@ The pilot supports JSON text-to-video, first/last frames and reference URLs/inli
 - Only the creating user, key, group and originally selected account may read a task, for 24 hours. Read access does not depend on `is_exclusive` or on remaining balance or Key quota. Revoked access, expired Keys and all ordinary group/account checks still apply. The 720p bucket is a billing key, not an output canvas.
 - Before each new submit, the adapter checks the unauthenticated GoodPut catalog for that exact ID, CNY, and a single known seconds meter at or below CNY 0.09. It refuses to submit for a missing/unverifiable price, a new meter, or a higher price. This check is not a locked price from GoodPut. Use a dedicated Key budget, compare the first live bill, and drain tasks before changing Sub2 prices. Existing task reads do not depend on the promotion still being active.
 
-## Configure only after approval
+## Original owner-only pilot (historical)
+
+For the current shared GoodPut account, see [Wan 3.0 provisioning and rollback](goodput-wan-video.md#分组与结算). The account may advertise exact H3, H3 Fast and standard Wan mappings together; the H3 and Wan customer groups, prices and task grants remain separate. The account and group restrictions in the following pilot steps describe the initial smoke, not the current public rollout.
 
 1. For this pilot, reuse the GoodPut account already configured in Sub2; keep its upstream credential inside the existing runtime. No Vault import, new upstream key, or secret extraction is part of this test. Use a low provider spend cap and verify model entitlement and available balance with supported account/model discovery and the provider console.
 2. Add an OpenAI **API Key** account with base `https://api.goodputai.cn/v1`. Use only exact identity mappings `minimax/h3` and `minimax/h3-fast` (or one of them). No Ark, Grok or Muse capability and no paid fallback account. When the existing outbound URL allowlist is enabled, review approval for the exact GoodPut API and public catalog hosts separately; do not disable the allowlist.

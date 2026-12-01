@@ -32,7 +32,7 @@
 读取既有 `GET /api/v1/admin/groups/:id`；用 `PUT` 同一个地址保存**原计费字段**，不把本站价放进 `official_prices`。提交打开编辑器时的**原始字符串** `expected_updated_at: group.updated_at`，不要转成浏览器时间对象而丢掉亚毫秒精度。`409 GROUP_CHANGED` 保留草稿并要求刷新。不同配置项分别保存，不能把只成功一部分描述为全部成功。
 
 - 生图工作台钱包：确切 `model_pricing`，币种字段 `CNY`、模式 `image`（兼容既有 `per_request`），每张基础价取 `per_request_price`，`intervals[].tier_label` (`1K/2K/4K`) 的 `per_request_price` 优先。不把 API 组的 `image_price_*` 冒充工作台价。旧生图分组默认价、共享白名单、绑定账号继续留在高级区域。
-- Wan：只更新现有 `video_model_prices["wan/wan3.0-video"]` 各档每计费秒，不改组上通用 `video_price_*`。Group 生效前必须正确绑定并独立授权，不提供前端按钮替代运行时接入。
+- Wan：只更新现有 `video_model_prices["wan/wan3.0-video"]` 各档每计费秒，不改组上通用 `video_price_*`。与 H3 共用 GoodPut 账号但独立绑定组、白名单和价卡；公开组按普通用户既有绑定规则准入，不需要逐人授权。价格编辑器不替代运行时接入。
 - H3、可灵、Muse：独立分组的精确 `model_pricing` 视频卡（通常 `USD` 来源参考、`video` 模式）。`per_request_price` 在该模式是**每计费秒**；`intervals` 同档 `tier_label` 的 `per_request_price` 仅在该档已有或确需覆盖时更新。编辑器显示配置价与来源；现行回退价、倍率、用户折扣可能不同，不能把配置价标为最终扣费。H3 标准版、Muse 和 Wan 的配置记录及 H3/Fast 拆卡规则见 [GoodPut Wan 接入](../goodput-wan-video.md#h3-调价独立变更)。
 - 不发送其他分组字段。提交价卡数组／映射时从当前读到的完整值合入，保留所有别的模型、细分档、倍率和顺序。如果目标与其它模型共用已有价卡，须把目标 ID 从共享卡拆出，保留其它 ID 和原字段；不能把整张 H3/Fast 共用卡改成 H3 新价。对不能安全解释的旧卡只展示并跳原分组高级配置。
 - 调价只影响新报价，视频已有 `quote_id` 返回 `409` 后必须重新确认。已入账和已冻结订单继续使用原计费快照，不重新扣款。

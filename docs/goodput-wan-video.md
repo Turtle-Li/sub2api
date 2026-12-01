@@ -19,11 +19,11 @@
 
 ## 分组与结算
 
-- 使用另一个专属标准 OpenAI 视频钱包组，模型白名单只有 `wan/wan3.0-video`，不复用 H3 #46 或其下游许可。仅明确获准的用户可以使用，不继承工作台公共共享开关。专用 GoodPut OpenAI API Key 账号只做 `wan/wan3.0-video` → `wan/wan3.0-video` 的精确映射；未经批准不复制凭据、不扩大账号或用户权限。公开目录不证明现有账号具备 Wan 权限。
-- 生产专属组 **#48 `Wan 3.0 视频`** 已保存上述价卡；保存时没有绑定账号、用户授权或 Key，运行时尚未启用 Wan 派单。**有价卡不等于可以生成。** [价格配置稿](../deploy/video-wallet-pricing-20261122.json) 的 `wan` 是配置样例，不要重复创建生产组。Wan 价卡只读这个组的精确 `video_model_prices` 三档，不回退到全组固定价、渠道价或无关默认。部署兼容 [迁移 296](../backend/migrations/296_goodput_wan_video_durations.sql) 后，按 [项目发布文档](../deploy/README.md) 和既有 GoodPut 出站策略配置账号和分组；确认用途、权限及成本后才配置 `gateway.goodput_video_wan_group_id` 并开启 `gateway.goodput_video_wan_enabled`。
+- H3 与标准万相共用已有的 GoodPut 视频账号 **#256**，不复制上游 Key。账号映射只允许 `minimax/h3`、`minimax/h3-fast`、`wan/wan3.0-video`（或其非空子集）精确同名，不得使用别名或通配符。下游仍分组：#46 的 H3 白名单不加万相；**#48 `Wan 3.0 视频`** 只允许 `wan/wan3.0-video`，独立使用本组 `video_model_prices` 三档售价，不回落到上游成本、组通用价或其他模型价格。
+- #48 按公开 `standard` 钱包组配置。普通用户在工作台使用自己的钱包；需要 API 时自行在「管理生视频 Key」勾选此渠道，不需要逐人加白或由管理员代发 Key。已有公开组限制、账号状态、余额、报价确认及原任务归属不变。部署兼容[迁移 296](../backend/migrations/296_goodput_wan_video_durations.sql)和混合账号映射的版本后，按[发布流程](../deploy/README.md)保留 #256 的原绑定、追加 #48，配置 `gateway.goodput_video_wan_group_id` 和 `gateway.goodput_video_wan_enabled`。用普通身份同时读工作台报价和 Key 渠道；保存价卡、账号发现和真实履约是不同证据。
 - 工作台后端以 `provider: "wan"`、`label: "万相 3.0"` 发布参数。`size_quotes[size][seconds]` 是指定尺寸的报价；省略 `size` 时才用 `quotes[seconds]`（720P）。`quote_id` 绑定整张价格表、用户、分组和币种；提交重新校验该尺寸的金额。不认识 `size_quotes` 的旧页面不可开放 Wan 入口。前端接线由项目指定执行方完成：登记 Wan 模型、按已选尺寸显示报价，并在模型、尺寸或价格变更时要求重新确认；本次不改前端。
 - 只向 GoodPut 派发一次。640×480 和 832×480 等同档画幅共享每秒价，结算只信完成回执 `usage.duration_seconds` 和 `usage.SR`（示例为数字 `480`），两者必须在报价范围内且分辨率档位与原单一致。缺少用量、档位不同或超报价时保留冻结进入审核，允许原授权取片，不自动扣款、退款或重发。明确失败释放冻结。历史任务用原价快照。
-- 停止新提交时只关闭 `goodput_video_wan_enabled`；保留组 ID、原授权和原账号，原回执仍能查询、对账和取片。先处理待对账任务、保留原交付窗口，再回退到不能识别 Wan 的二进制。不要回迁或删除任务账本。
+- 停新单与回退二进制是两步：先关万相新单，保留组、账号、原回执及账本，处理在途/待核单并保留交付窗口。优先回退到同样支持混合映射的制品；如须回退到不支持它的版本，排空后先在兼容版本上恢复 #256 的原 H3 映射和绑定、核对 #46，再恢复旧组准入和启动配置。混合映射存在时不可直接让旧版本接流；不要覆盖并发变更或回滚数据库。
 
 ## H3 调价（独立变更）
 
