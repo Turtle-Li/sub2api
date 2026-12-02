@@ -161,6 +161,13 @@
   `deploy/standby/README.md`; never install an unrestricted upstream image on
   a configured secondary or bypass its post-primary release checks.
 
+- Read `docs/operations/UPSTREAM_V0227_20261202.md` for the v0.2.27 update.
+  Keep retirement-fence Lua writes and standby pool isolation alongside MGET
+  diff-skip cache writes; preserve synchronous Muse/async-image moderation,
+  post-selection batch-image/Gemini moderation hooks, admin `FullPrompt`
+  evidence, paid-fallback and proxy-timezone WS replay boundaries, and admin
+  Excel currency alignment.
+
 - Read `docs/operations/UPSTREAM_V0224_20261120.md` for the v0.2.24 update.
   Retain media body limits before ingress parsing, fixed-egress metadata-only
   snapshots, and explicit client/account cache TTL precedence.
