@@ -247,6 +247,28 @@ func TestMembershipThresholdSeedPreservesPublishedPolicy(t *testing.T) {
 	}
 }
 
+func TestMembershipLegacyNameCleanupPreservesPublishedTierPolicy(t *testing.T) {
+	ctx := t.Context()
+	tx := testTx(t)
+	_, err := tx.ExecContext(ctx, `UPDATE membership_tiers SET display_name = CASE level
+		WHEN 1 THEN '白银会员' WHEN 6 THEN 'King' ELSE '定制会员' END, benefit_note='保留此权益'`)
+	require.NoError(t, err)
+	want, err := readCatalog(ctx, tx)
+	require.NoError(t, err)
+	want.Tiers[1].DisplayName = ""
+	want.Tiers[6].DisplayName = ""
+	want.Revision++
+	ddl, err := migrations.FS.ReadFile("304_rewards_refinements.sql")
+	require.NoError(t, err)
+	for range 2 {
+		_, err = tx.ExecContext(ctx, string(ddl))
+		require.NoError(t, err)
+		got, err := readCatalog(ctx, tx)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+}
+
 func TestMembershipCatalogPublishAndConcurrentEditors(t *testing.T) {
 	ctx := t.Context()
 	store := NewMembershipRepository(integrationDB)

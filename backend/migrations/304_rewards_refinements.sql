@@ -227,6 +227,13 @@ WHERE id = 1
   AND config_json ? 'cards';
 
 -- Clear legacy default tier names carrying "会员" or "王者" so clean short titles (普通..至尊) apply.
-UPDATE membership_tiers
-SET display_name = '', updated_at = NOW()
-WHERE display_name IN ('普通会员', '白银会员', '黄金会员', '白金会员', '钻石会员', '星耀会员', '王者会员', '王者', 'King');
+-- Serialize with admin catalog publication (state first, then tiers). An editor
+-- holding the old names must reload, but a no-op must not invalidate a draft.
+SELECT revision FROM membership_catalog_state WHERE singleton FOR UPDATE;
+WITH cleared AS (
+    UPDATE membership_tiers SET display_name = ''
+    WHERE display_name IN ('普通会员', '白银会员', '黄金会员', '白金会员', '钻石会员', '星耀会员', '王者会员', '王者', 'King')
+    RETURNING level
+)
+UPDATE membership_catalog_state SET revision = revision + 1
+WHERE singleton AND EXISTS (SELECT 1 FROM cleared);
