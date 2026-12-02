@@ -51,23 +51,36 @@ func (s *OpenAIGatewayService) HasMuseVideoPrice(ctx context.Context, key *APIKe
 }
 
 type museNativeVideoTask struct {
-	ID       string   `json:"id"`
-	Status   string   `json:"status"`
-	Progress int      `json:"progress"`
-	Kind     string   `json:"kind"`
-	Created  int64    `json:"created_at"`
-	Elapsed  *float64 `json:"elapsed"`
+	ID       string          `json:"id"`
+	Status   string          `json:"status"`
+	Progress int             `json:"progress"`
+	Kind     string          `json:"kind"`
+	Created  int64           `json:"created_at"`
+	Elapsed  *float64        `json:"elapsed"`
+	Error    json.RawMessage `json:"error"`
 	Result   struct {
 		Filename string `json:"filename"`
 		Bytes    int64  `json:"bytes"`
 	} `json:"result"`
 }
 
+const museOutputTimeoutReason = "output_timeout"
+
 func (t museNativeVideoTask) public(id string) gin.H {
 	out := gin.H{"id": id, "task_id": id, "object": "video.task", "model": MuseVideoModel,
 		"status": t.Status, "progress": min(100, max(0, t.Progress)), "created_at": t.Created}
 	if t.Elapsed != nil {
 		out["elapsed"] = *t.Elapsed
+	}
+	if t.Status == "failed" {
+		failure := gin.H{"code": "generation_failed", "message": "Muse could not generate this video"}
+		var cause string
+		// Unknown native errors can contain prompts, account details or media URLs.
+		if json.Unmarshal(t.Error, &cause) == nil && cause == "等待生成超时，未出现新的生成结果" {
+			failure["reason"] = museOutputTimeoutReason
+			failure["message"] = "Muse did not return a playable video before the generation timeout"
+		}
+		out["error"] = failure
 	}
 	return out
 }
@@ -158,8 +171,6 @@ func (s *OpenAIGatewayService) forwardMuseVideo(ctx context.Context, c *gin.Cont
 			out["url"] = content
 			out["video"] = gin.H{"url": content}
 			out["result"] = gin.H{"url": content, "kind": "video", "bytes": task.Result.Bytes}
-		} else if task.Status == "failed" {
-			out["error"] = gin.H{"code": "generation_failed", "message": "Muse could not generate this video"}
 		}
 		c.JSON(http.StatusOK, out)
 	}

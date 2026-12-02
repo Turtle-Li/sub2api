@@ -10,12 +10,14 @@ import (
 	"image"
 	"image/jpeg"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -124,6 +126,81 @@ func TestMuseVideoStatusExposesOnlyPublicDownload(t *testing.T) {
 	require.NotContains(t, w.Body.String(), "private.example")
 	require.NotContains(t, w.Body.String(), "secret prompt")
 	require.NotContains(t, w.Body.String(), "internal")
+}
+
+func TestMuseVideoTerminalFailureIsSanitized(t *testing.T) {
+	const nativeID = "task_0123456789abcdef0123"
+	const id = "muse_" + nativeID
+	for _, tc := range []struct {
+		name, status string
+		detail       any
+		reason       string
+	}{
+		{"no new output", "failed", "等待生成超时，未出现新的生成结果", "output_timeout"},
+		{"other failure", "failed", "private-test-detail after timeout", ""},
+		{"structured unknown failure", "failed", map[string]string{"message": "private-test-detail"}, ""},
+		{"pending is not a failure", "processing", "等待生成超时，未出现新的生成结果", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := json.Marshal(map[string]any{"id": nativeID, "kind": "video", "status": tc.status, "error": tc.detail, "prompt": "private-test-prompt"})
+			require.NoError(t, err)
+			svc := &OpenAIGatewayService{httpUpstream: &grokMediaContentUpstreamStub{response: grokMediaContentStatusResponse(string(body))}}
+			account := &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://muse.example", "api_key": "test", "model_mapping": map[string]any{MuseVideoModel: MuseVideoModel}}}
+			c, w := grokMediaContentTestContext(http.MethodGet, "/v1/videos/"+id, nil)
+			result, receipt, err := svc.ForwardMuseVideo(t.Context(), c, account, MuseVideoStatus, id, nil)
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, w.Code)
+			require.Zero(t, result.VideoCount)
+			require.NotContains(t, w.Body.String(), "private-test-")
+			require.NotContains(t, w.Body.String(), "等待生成超时")
+			internal, err := json.Marshal(receipt)
+			require.NoError(t, err)
+			require.JSONEq(t, w.Body.String(), string(internal))
+			var safe struct {
+				Error *struct{ Code, Reason, Message string }
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &safe))
+			if tc.status != "failed" {
+				require.Nil(t, safe.Error)
+				return
+			}
+			require.NotNil(t, safe.Error)
+			require.Equal(t, "generation_failed", safe.Error.Code)
+			require.Equal(t, tc.reason, safe.Error.Reason)
+			require.NotEmpty(t, safe.Error.Message)
+		})
+	}
+}
+
+type museFailureEventStore struct{ goodPutReconcileStore }
+
+func (s *museFailureEventStore) MuseStudioVideoJobs() DurableVideoJobRepository { return s }
+
+func TestMuseStudioTerminalFailureLoggedOnceAfterSettlement(t *testing.T) {
+	var log bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&log, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	for _, tc := range []struct{ reason, want string }{{"output_timeout", "output_timeout"}, {"private-test-detail", "generation_failed"}} {
+		log.Reset()
+		job := &DurableVideoJob{ID: "hold", PublicID: "muse_task_0123456789abcdef0123", State: "pending", StudioRequestID: "studio-order"}
+		store := &museFailureEventStore{goodPutReconcileStore{job: job}}
+		svc := &OpenAIGatewayService{usageBillingRepo: store}
+		svc.ObserveMuseStudioJob(t.Context(), job, gin.H{"id": job.PublicID, "status": "processing"})
+		svc.ObserveMuseStudioJob(t.Context(), job, gin.H{"id": "muse_task_1123456789abcdef0123", "status": "failed"})
+		require.Empty(t, store.states)
+		require.Empty(t, log.String())
+		receipt := gin.H{"id": job.PublicID, "status": "failed", "error": gin.H{"reason": tc.reason, "message": "private-test-detail"}}
+		svc.ObserveMuseStudioJob(t.Context(), job, receipt)
+		svc.ObserveMuseStudioJob(t.Context(), job, receipt)
+		require.Equal(t, []string{"failed"}, store.states)
+		var event map[string]any
+		require.NoError(t, json.Unmarshal(log.Bytes(), &event)) // exactly one event despite two terminal reads
+		require.Equal(t, "muse_studio.generation_failed", event["msg"])
+		require.Equal(t, job.StudioRequestID, event["studio_request_id"])
+		require.Equal(t, tc.want, event["reason"])
+		require.NotContains(t, log.String(), "private-test-detail")
+	}
 }
 
 func TestMuseVideoDownloadUsesOnlyBoundOriginAndSendsNoCredential(t *testing.T) {

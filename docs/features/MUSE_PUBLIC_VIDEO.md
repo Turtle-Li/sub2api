@@ -66,6 +66,9 @@ independent of the actual output dimensions. First completed status/content
 observation schedules one video charge. Failed or unobserved tasks do not
 produce a debit under this policy. POST is not automatically replayed.
 
+For a confirmed failed video, the status API keeps `error.code=generation_failed`.
+`error.reason=output_timeout` means native Muse explicitly timed out waiting for a new playable output, not that the client timed out while submitting or downloading. Other native error text is not forwarded. For a Studio wallet job, look up its UUID in the `muse_studio.generation_failed` event emitted on the first applied failed settlement, then check the original receipt and ledger. A queued receipt is not a delivery; never replay a customer's generation to diagnose it.
+
 ## Configuration and verification
 
 Keep the exclusive Muse group and existing keys. Configure the exact allowlist

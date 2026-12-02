@@ -12,8 +12,7 @@ func (h *OpenAIGatewayHandler) forwardStudioWalletMuse(c *gin.Context, ctx conte
 	if endpoint != service.MuseVideoCreate {
 		_, r, err := h.gatewayService.ForwardMuseVideo(ctx, c, a, endpoint, id, nil)
 		if err == nil {
-			status, _ := r["status"].(string)
-			h.gatewayService.ObserveMuseStudioJob(ctx, j, status)
+			h.gatewayService.ObserveMuseStudioJob(ctx, j, r)
 		} else if !c.Writer.Written() && !service.IsResponseCommitted(c) {
 			h.errorResponse(c, 502, "upstream_error", "Could not read Muse receipt")
 		}
