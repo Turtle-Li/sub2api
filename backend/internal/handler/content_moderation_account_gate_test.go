@@ -10,9 +10,11 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/securityaudit"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	attachmentgateway "github.com/Wei-Shaw/sub2api/internal/service/attachment_gateway"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -269,4 +271,89 @@ func TestSecurityAuditErrors_StreamingCommittedEmitsSSEEventsInsteadOfRawJSON(t 
 	anthOut := recAnth.Body.String()
 	require.Contains(t, anthOut, ": ping\n\ndata: {\"type\":\"error\"")
 	require.Contains(t, anthOut, "内容审计拦截测试")
+}
+
+type stubAttachmentOptimizer struct{ enabled bool }
+
+func (s stubAttachmentOptimizer) Enabled() bool { return s.enabled }
+func (s stubAttachmentOptimizer) Optimize(_ context.Context, body []byte) attachmentgateway.Result {
+	return attachmentgateway.Result{Body: body}
+}
+func (s stubAttachmentOptimizer) RehydrateFromCache(_ context.Context, body []byte) attachmentgateway.Result {
+	return attachmentgateway.Result{Body: body}
+}
+
+type stubAttachmentURLExternalizer struct{ enabled bool }
+
+func (s stubAttachmentURLExternalizer) Enabled() bool { return s.enabled }
+func (s stubAttachmentURLExternalizer) Externalize(_ context.Context, body []byte) attachmentgateway.URLResult {
+	return attachmentgateway.URLResult{Body: body}
+}
+func (s stubAttachmentURLExternalizer) ExternalizeWithWriteGuard(_ context.Context, body []byte, _ func() bool) attachmentgateway.URLResult {
+	return attachmentgateway.URLResult{Body: body}
+}
+func (s stubAttachmentURLExternalizer) ExternalizeSelected(_ context.Context, body []byte, _ []int) attachmentgateway.URLResult {
+	return attachmentgateway.URLResult{Body: body}
+}
+func (s stubAttachmentURLExternalizer) ExternalizeSelectedWithWriteGuard(_ context.Context, body []byte, _ []int, _ func() bool) attachmentgateway.URLResult {
+	return attachmentgateway.URLResult{Body: body}
+}
+
+func TestAccountModerationGate_ResponsesAttachmentExternalizeStaysSynchronous(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	modSvc, coord := newDeferredModerationTestSuite(t, nil)
+	groupID := int64(7)
+	key := &service.APIKey{ID: 11, GroupID: &groupID, Group: &service.Group{ID: groupID, Platform: service.PlatformOpenAI}}
+	subject := middleware2.AuthSubject{UserID: 99}
+	riskyBody := []byte(`{"model":"gpt-5.4","input":"please show risky-secret"}`)
+
+	rewriteCfg := &config.Config{
+		Gateway: config.GatewayConfig{
+			AttachmentGateway: config.AttachmentGatewayConfig{
+				AttachmentOptimizerEnabled:  true,
+				AttachmentOptimizerDryRun:   false,
+				URLRewriteEnabled:           true,
+				AllowedAPIKeyIDs:            []int64{11},
+				OptimizeTimeoutMilliseconds: 500,
+			},
+		},
+	}
+	hRewrite := &OpenAIGatewayHandler{
+		cfg:                       rewriteCfg,
+		contentModerationService:  modSvc,
+		securityAuditCoordinator:  coord,
+		attachmentOptimizer:       stubAttachmentOptimizer{enabled: true},
+		attachmentURLExternalizer: stubAttachmentURLExternalizer{enabled: true},
+	}
+
+	for _, stage := range []string{"http", "first_turn"} {
+		t.Run("rewrite_blocks_before_externalize_"+stage, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			decision := hRewrite.checkResponsesSecurityAudit(c, nil, key, subject, "gpt-5.4", riskyBody, stage, true)
+			require.NotNil(t, decision)
+			require.False(t, decision.AllowNextStage, "must block synchronously before Attachment Gateway can prefetch or upload media")
+			_, deferred := c.Get(pendingAccountModerationContextKey)
+			require.False(t, deferred)
+		})
+	}
+
+	t.Run("dry_run_still_defers_for_excluded_accounts", func(t *testing.T) {
+		dryRunCfg := *rewriteCfg
+		dryRunCfg.Gateway.AttachmentGateway.AttachmentOptimizerDryRun = true
+		hDryRun := &OpenAIGatewayHandler{
+			cfg:                       &dryRunCfg,
+			contentModerationService:  modSvc,
+			securityAuditCoordinator:  coord,
+			attachmentOptimizer:       stubAttachmentOptimizer{enabled: true},
+			attachmentURLExternalizer: stubAttachmentURLExternalizer{enabled: true},
+		}
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		decision := hDryRun.checkResponsesSecurityAudit(c, nil, key, subject, "gpt-5.4", riskyBody, "http", true)
+		require.NotNil(t, decision)
+		require.True(t, decision.AllowNextStage, "dry_run does not write to object storage and may keep deferred account moderation")
+		_, deferred := c.Get(pendingAccountModerationContextKey)
+		require.True(t, deferred)
+	})
 }

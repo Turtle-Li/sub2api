@@ -64,6 +64,30 @@ func (h *OpenAIGatewayHandler) checkSecurityAudit(c *gin.Context, reqLog *zap.Lo
 	return runSecurityAudit(c, reqLog, h.securityAuditCoordinator, h.contentModerationService, apiKey, subject, protocol, model, body, "http")
 }
 
+// checkResponsesSecurityAudit runs synchronous moderation before Attachment
+// Gateway can prefetch remote URLs or upload inline media to object storage;
+// otherwise it uses the standard account-deferred path.
+func (h *OpenAIGatewayHandler) checkResponsesSecurityAudit(
+	c *gin.Context,
+	reqLog *zap.Logger,
+	apiKey *service.APIKey,
+	subject middleware2.AuthSubject,
+	model string,
+	body []byte,
+	stage string,
+	attachmentPathEligible bool,
+) *securityaudit.Decision {
+	if h == nil {
+		return nil
+	}
+	if attachmentPathEligible && c != nil && c.Request != nil &&
+		openAICompatibleRequestPlatform(c.Request.Context(), apiKey) == service.PlatformOpenAI &&
+		h.responsesAttachmentsMayExternalize(apiKey) {
+		return h.checkSecurityAuditStageImmediately(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIResponses, model, body, stage)
+	}
+	return h.checkSecurityAuditStage(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIResponses, model, body, stage)
+}
+
 func (h *OpenAIGatewayHandler) checkSecurityAuditStage(c *gin.Context, reqLog *zap.Logger, apiKey *service.APIKey, subject middleware2.AuthSubject, protocol, model string, body []byte, stage string) *securityaudit.Decision {
 	if h == nil {
 		return nil

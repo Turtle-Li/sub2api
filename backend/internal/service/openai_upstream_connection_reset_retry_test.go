@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -274,6 +275,54 @@ func TestOpenAIForwardDoesNotRetryConnectionResetOnDelegatedStream(t *testing.T)
 	require.Len(t, upstream.requests, 1, "a plugin stream failure must not be replayed as a local HTTP/2 incident")
 }
 
+func TestOpenAIForwardDoesNotRetryConnectionResetOnPaidFallback(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	newPaidFallbackAccount := func() *Account {
+		acc := newOpenAIResetRetryAccount()
+		acc.Extra = map[string]any{PaidFallbackExtraKey: true}
+		return acc
+	}
+
+	t.Run("transport_reset_on_paid_fallback_account", func(t *testing.T) {
+		upstream := &openAIResetRetryUpstream{
+			errors: []error{syscall.ECONNRESET, nil},
+			responses: []*http.Response{
+				nil,
+				openAIResetRetryStreamResponse("rid-unused", io.NopCloser(strings.NewReader(openAIResetRetryCompletedStream))),
+			},
+		}
+		c, _, body, svc := newOpenAIResetRetryForward(t, upstream, nil)
+		_, err := svc.Forward(c.Request.Context(), c, newPaidFallbackAccount(), body)
+		require.Error(t, err)
+		require.Len(t, upstream.requests, 1, "paid fallback account must not replay an ambiguous transport reset")
+	})
+
+	t.Run("stream_reset_on_paid_fallback_account", func(t *testing.T) {
+		upstream := &openAIResetRetryUpstream{
+			responses: []*http.Response{
+				openAIResetRetryStreamResponse("rid-paid-reset", &openAIStreamReadThenErrorCloser{
+					reader: strings.NewReader(""),
+					err:    syscall.ECONNRESET,
+				}),
+				openAIResetRetryStreamResponse("rid-unused", io.NopCloser(strings.NewReader(openAIResetRetryCompletedStream))),
+			},
+		}
+		c, _, body, svc := newOpenAIResetRetryForward(t, upstream, nil)
+		_, err := svc.Forward(c.Request.Context(), c, newPaidFallbackAccount(), body)
+		require.Error(t, err)
+		require.Len(t, upstream.requests, 1, "paid fallback account must not replay an ambiguous stream reset")
+	})
+
+	t.Run("permit_guard_blocks_reset_retry_helper", func(t *testing.T) {
+		ordinary := newOpenAIResetRetryAccount()
+		require.False(t, isOpenAIPaidFallbackResetRetryBlocked(context.Background(), ordinary))
+		require.True(t, isOpenAIPaidFallbackResetRetryBlocked(context.Background(), newPaidFallbackAccount()))
+		permitCtx := context.WithValue(context.Background(), paidFallbackPermitKey{}, &paidFallbackPermit{accountID: 8933})
+		require.True(t, isOpenAIPaidFallbackResetRetryBlocked(permitCtx, ordinary))
+	})
+}
+
 func TestOpenAIUpstreamConnectionResetClassifier(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -295,6 +344,11 @@ func TestOpenAIUpstreamConnectionResetClassifier(t *testing.T) {
 		{name: "connection_refused", err: errors.New("dial tcp 192.0.2.1:443: connect: connection refused"), want: false},
 		{name: "dial_reset", err: &url.Error{Op: "Post", URL: "https://upstream.example/v1/responses", Err: &net.OpError{
 			Op: "dial", Net: "tcp", Err: syscall.ECONNRESET,
+		}}, want: false},
+		{name: "dial_wrapped_econnreset", err: fmt.Errorf("dial tcp 192.0.2.1:443: %w", syscall.ECONNRESET), want: false},
+		{name: "proxyconnect_eof", err: fmt.Errorf("proxyconnect tcp: %w", io.EOF), want: false},
+		{name: "proxyconnect_op_error", err: &url.Error{Op: "Post", URL: "https://upstream.example/v1/responses", Err: &net.OpError{
+			Op: "proxyconnect", Net: "tcp", Err: io.EOF,
 		}}, want: false},
 		{name: "dns", err: errors.New(`lookup upstream.example: no such host`), want: false},
 		{name: "unrelated", err: errors.New("boom"), want: false},

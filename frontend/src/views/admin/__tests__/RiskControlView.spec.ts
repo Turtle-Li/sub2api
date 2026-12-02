@@ -633,4 +633,30 @@ describe('admin RiskControlView', () => {
     )
     wrapper.unmount()
   })
+
+  it('tolerates missing excluded_accounts from older backend responses', async () => {
+    const legacyConfig = { ...baseConfig() } as Record<string, unknown>
+    delete legacyConfig.excluded_accounts
+    getConfig.mockResolvedValue(legacyConfig as ReturnType<typeof baseConfig>)
+
+    const wrapper = mount(RiskControlView, {
+      global: {
+        stubs: {
+          AppLayout: AppLayoutStub,
+          BaseDialog: BaseDialogStub,
+          Icon: true,
+          Select: true,
+          Toggle: true,
+          Pagination: true,
+          ModelWhitelistSelector: ModelWhitelistSelectorStub,
+          ProxySelector: true,
+        },
+      },
+    })
+
+    await flushPromises()
+    expect(showError).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-test="excluded-accounts-overview"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
 })

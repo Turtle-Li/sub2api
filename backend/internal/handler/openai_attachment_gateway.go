@@ -161,6 +161,20 @@ func (h *OpenAIGatewayHandler) optimizeResponsesAttachments(
 	return h.prepareResponsesAttachments(ctx, reqLog, apiKey, body).Body
 }
 
+func (h *OpenAIGatewayHandler) responsesAttachmentsMayExternalize(apiKey *service.APIKey) bool {
+	if h == nil || h.attachmentOptimizer == nil || !h.attachmentOptimizer.Enabled() {
+		return false
+	}
+	experiment := h.attachmentGatewayConfig()
+	if !responsesAttachmentOptimizerInScope(experiment, apiKey) || experiment.OptimizeTimeoutMilliseconds <= 0 {
+		return false
+	}
+	if resolveAttachmentGatewayRolloutMode(experiment) != attachmentGatewayRolloutRewrite {
+		return false
+	}
+	return experiment.URLRewriteEnabled && h.attachmentURLExternalizer != nil && h.attachmentURLExternalizer.Enabled()
+}
+
 func (h *OpenAIGatewayHandler) prepareResponsesAttachments(
 	ctx context.Context,
 	reqLog *zap.Logger,

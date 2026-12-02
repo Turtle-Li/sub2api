@@ -63,12 +63,18 @@ func isOpenAIUpstreamConnectionResetError(err error) bool {
 	if errors.As(err, &netErr) && netErr.Timeout() {
 		return false
 	}
-	// A reset during the TCP/TLS handshake belongs to dialing, not to an
-	// established connection: nothing was sent upstream yet, so the normal
-	// reachability handling must own it.
+	// A reset during the TCP/TLS or proxy CONNECT handshake belongs to dialing,
+	// not to an established connection: nothing was sent upstream yet, so the
+	// normal reachability handling must own it.
 	var opErr *net.OpError
-	if errors.As(err, &opErr) && opErr.Op == "dial" {
+	if errors.As(err, &opErr) && (opErr.Op == "dial" || opErr.Op == "proxyconnect") {
 		return false
+	}
+	lower := strings.ToLower(strings.TrimSpace(err.Error()))
+	for _, marker := range openAIUpstreamNonResetMarkers {
+		if strings.Contains(lower, marker) {
+			return false
+		}
 	}
 	if errors.Is(err, syscall.ECONNRESET) ||
 		errors.Is(err, syscall.ECONNABORTED) ||
@@ -77,14 +83,23 @@ func isOpenAIUpstreamConnectionResetError(err error) bool {
 		errors.Is(err, io.EOF) {
 		return true
 	}
-	lower := strings.ToLower(strings.TrimSpace(err.Error()))
-	for _, marker := range openAIUpstreamNonResetMarkers {
-		if strings.Contains(lower, marker) {
-			return false
-		}
-	}
 	for _, marker := range openAIUpstreamConnectionResetMarkers {
 		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// isOpenAIPaidFallbackResetRetryBlocked prevents replaying an ambiguous reset on
+// paid fallback reserves, where the upstream may already have received and billed
+// the first attempt while the customer is billed once.
+func isOpenAIPaidFallbackResetRetryBlocked(ctx context.Context, account *Account) bool {
+	if account != nil && account.IsPaidFallback() {
+		return true
+	}
+	if ctx != nil {
+		if permit, _ := ctx.Value(paidFallbackPermitKey{}).(*paidFallbackPermit); permit != nil {
 			return true
 		}
 	}

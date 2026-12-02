@@ -163,10 +163,10 @@
 
 - Read `docs/operations/UPSTREAM_V0227_20261202.md` for the v0.2.27 update.
   Keep retirement-fence Lua writes and standby pool isolation alongside MGET
-  diff-skip cache writes; preserve synchronous Muse/async-image moderation,
-  post-selection batch-image/Gemini moderation hooks, admin `FullPrompt`
-  evidence, paid-fallback and proxy-timezone WS replay boundaries, and admin
-  Excel currency alignment.
+  diff-skip cache writes; preserve synchronous Muse/async-image/Attachment
+  Gateway externalize moderation, post-selection batch-image/Gemini moderation
+  hooks, admin `FullPrompt` evidence, paid-fallback HTTP/2 reset-retry exclusion
+  and WS replay boundaries, and admin Excel currency alignment.
 
 - Read `docs/operations/UPSTREAM_V0224_20261120.md` for the v0.2.24 update.
   Retain media body limits before ingress parsing, fixed-egress metadata-only

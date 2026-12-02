@@ -1855,7 +1855,9 @@ function applyConfig(config: ContentModerationConfig) {
   configForm.sample_rate = config.sample_rate ?? 100
   configForm.all_groups = config.all_groups
   configForm.group_ids = Array.isArray(config.group_ids) ? [...config.group_ids] : []
-  configForm.excluded_accounts = config.excluded_accounts.map((item) => ({ ...item }))
+  configForm.excluded_accounts = Array.isArray(config.excluded_accounts)
+    ? config.excluded_accounts.map((item) => ({ ...item }))
+    : []
   configForm.record_non_hits = config.record_non_hits
   configForm.worker_count = config.worker_count || 4
   configForm.queue_size = config.queue_size || 32768
