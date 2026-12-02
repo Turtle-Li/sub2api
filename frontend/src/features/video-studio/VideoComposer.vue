@@ -306,7 +306,7 @@
       </footer>
     </form>
   </Teleport>
-  <VideoModelPicker ref="picker" :models="pickerModels" :mobile="mobile" :overlay-target="mobile ? sheet : undefined" :quote-state="pickerQuoteState" @choose="requestModel" />
+  <VideoModelPicker ref="picker" :models="pickerModels" :mobile="mobile" :overlay-target="mobile ? sheet : undefined" :quote-state="pickerQuoteState" :selected-model-id="model?.id" :selected-size="size" :selected-seconds="seconds" @choose="requestModel" />
 </template>
 
 <script setup lang="ts">
@@ -320,7 +320,7 @@ import { isH3Video, observeVideoOwner, videoDurationMode, videoFrameRequestMiB, 
 import type { pendingImage } from '@/features/video-studio/source'
 import { clearCachedVideoModels, isSupportedVideoStudioModel, readCachedVideoModels, writeCachedVideoModels } from './catalogueCache'
 import { formatCanvasBindError, type CanvasDraftState } from './canvasDraft'
-import { videoQuoteAmount } from './quote'
+import { videoQuoteAmount, videoQuoteUnitRate } from './quote'
 import VideoMaterials from './VideoMaterials.vue'
 import VideoModelPicker from './VideoModelPicker.vue'
 import './composer.css'
@@ -563,26 +563,14 @@ const amount = computed(() => catalogVerified.value && enabled.value && eligible
 const triggerUnitRate = computed(() => {
   const m = model.value
   if (!m || !catalogVerified.value || !enabled.value || !eligible.value || catalogError.value) return null
-  const refSize = size.value || m.sizes?.[0] || ''
-  if (isAutomatic(m)) return quoteAmount(m, m.default_seconds, refSize)
-  const baseSeconds = m.default_seconds > 0 ? m.default_seconds : (activeBounds.value?.min || 1)
-  const baseTotal = quoteAmount(m, baseSeconds, refSize)
-  if (baseTotal !== null) return baseTotal / baseSeconds
-  const table = refSize && m.size_quotes !== undefined ? m.size_quotes?.[refSize] : m.quotes
-  if (!table) return null
-  for (const [secKey, val] of Object.entries(table)) {
-    const sec = Number(secKey)
-    if (Number.isSafeInteger(sec) && sec > 0 && typeof val === 'number' && Number.isFinite(val) && val > 0) {
-      return val / sec
-    }
-  }
-  return null
+  return videoQuoteUnitRate(m, size.value, isAutomatic(m) ? m.default_seconds : seconds.value)
 })
 const triggerPriceSub = computed(() => {
   const m = model.value
   if (!m) return ''
   if (pickerQuoteState.value === 'pending') return '正在核对最新报价'
   if (pickerQuoteState.value === 'unavailable') return '暂时无法核对报价'
+  if (triggerUnitRate.value === null) return '当前档位暂无报价'
   if (isAutomatic(m)) return '按次计费'
   const cur = parsedSizes.value.find(item => item.raw === size.value)
   if (cur && cur.tierKey !== 'aspect' && cur.tierKey !== 'default') return cur.tierLabel

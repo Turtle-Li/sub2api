@@ -38,7 +38,7 @@
                 role="option"
                 tabindex="0"
                 class="mp-card vs-model-option"
-                :aria-selected="activeModelId === item.id"
+                :aria-selected="effectiveActiveModelId === item.id"
                 :aria-label="optionAccessibleLabel(item)"
                 :data-model-index="index"
                 :data-model-theme="modelTheme(item)"
@@ -174,7 +174,7 @@ import '@/styles/model-picker.css'
 import { getModelThemeMeta, resolveVideoModelTheme } from '@/features/studio-ui/modelThemes'
 import { mediaPriceBasis } from '@/utils/mediaPrice'
 import { videoDurationMode, videoModelDisplayName, type VideoModel, type VideoReferenceKind } from './api'
-import { videoQuoteAmount, videoQuoteComparison } from './quote'
+import { isWanVideoModel, videoQuoteComparison, videoQuoteUnitRate } from './quote'
 
 const props = defineProps<{
   models: VideoModel[]
@@ -182,6 +182,9 @@ const props = defineProps<{
   overlayTarget?: HTMLDialogElement
   quotesPending?: boolean
   quoteState?: 'verified' | 'pending' | 'unavailable'
+  selectedModelId?: string
+  selectedSize?: string
+  selectedSeconds?: number
 }>()
 const resolvedQuoteState = computed<'verified' | 'pending' | 'unavailable'>(() =>
   props.quoteState ?? (props.quotesPending ? 'pending' : 'verified'),
@@ -200,6 +203,7 @@ let externalAnchor: HTMLElement | null = null
 let infoLeaveTimer: ReturnType<typeof setTimeout> | null = null
 const popoverId = `vs-model-detail-${Math.random().toString(36).slice(2, 8)}`
 const activeModelId = ref('')
+const effectiveActiveModelId = computed(() => activeModelId.value || props.selectedModelId || '')
 const query = ref('')
 let opener: HTMLElement | undefined
 
@@ -388,9 +392,22 @@ function durationBadge(model: VideoModel) {
   return b ? `${b.min}–${b.max} 秒` : '时长不可用'
 }
 
+function sizeTierLabel(rawSize: string): string {
+  const m = rawSize.match(/^(\d+)\s*[x×*]\s*(\d+)$/i)
+  if (!m) return ''
+  const shortSide = Math.min(Number(m[1]), Number(m[2]))
+  return shortSide >= 1000 ? '1080P' : shortSide >= 670 ? '720P' : '480P'
+}
+
+function hasMultipleResolutionTiers(model: VideoModel): boolean {
+  const tiers = new Set((model.sizes || []).map(sizeTierLabel).filter(Boolean))
+  return tiers.size > 1
+}
+
 function optionDefaultSize(model: VideoModel): string {
   const sizes = model.sizes || []
   if (!sizes.length) return ''
+  if (isWanVideoModel(model)) return sizes[0] || ''
   const official = model.official_prices
   if (official) {
     const withOfficial = sizes.find(s => Boolean(official[s]))
@@ -398,19 +415,33 @@ function optionDefaultSize(model: VideoModel): string {
   }
   return sizes[0] || ''
 }
+
+function optionEffectiveSize(model: VideoModel): string {
+  if (effectiveActiveModelId.value === model.id && props.selectedSize !== undefined) {
+    if (props.selectedSize === '') return ''
+    if (model.sizes?.includes(props.selectedSize)) return props.selectedSize
+  }
+  return optionDefaultSize(model)
+}
+
+function optionTierLabel(model: VideoModel): string {
+  if (!hasMultipleResolutionTiers(model)) return ''
+  const size = optionEffectiveSize(model)
+  return size ? sizeTierLabel(size) : ''
+}
+
 function optionUnitRate(model: VideoModel): number | null {
   if (resolvedQuoteState.value !== 'verified') return null
-  const size = optionDefaultSize(model)
-  const total = videoQuoteAmount(model, size, model.default_seconds)
-  if (total === null) return null
-  return isAutomatic(model) ? total : total / model.default_seconds
+  const size = optionEffectiveSize(model)
+  const preferredSeconds = effectiveActiveModelId.value === model.id ? props.selectedSeconds : undefined
+  return videoQuoteUnitRate(model, size, preferredSeconds)
 }
 function optionUnitLabel(model: VideoModel) {
   return isAutomatic(model) ? '点/次' : '点/秒'
 }
 function optionComparison(model: VideoModel) {
-  if (resolvedQuoteState.value !== 'verified') return null
-  return videoQuoteComparison(model, optionDefaultSize(model), model.default_seconds, model.supports_frames ? 'text' : 'references')
+  if (resolvedQuoteState.value !== 'verified' || isWanVideoModel(model)) return null
+  return videoQuoteComparison(model, optionEffectiveSize(model), model.default_seconds, model.supports_frames ? 'text' : 'references')
 }
 function optionDiscount(model: VideoModel) {
   return optionComparison(model)?.discount ?? ''
@@ -451,12 +482,13 @@ function detailSubtitle(model: VideoModel) {
 }
 
 function optionAccessibleLabel(model: VideoModel) {
-  const cur = activeModelId.value === model.id ? '当前模型，' : ''
-  if (resolvedQuoteState.value !== 'verified') {
+  const cur = effectiveActiveModelId.value === model.id ? '当前模型，' : ''
+  if (resolvedQuoteState.value !== 'verified' || optionUnitRate(model) === null) {
     return `${displayLabel(model)}，${cur}${optionCapabilitySummary(model)}，${optionPriceValue(model)}`
   }
+  const tierPrefix = optionTierLabel(model) ? `${optionTierLabel(model)} ` : ''
   const disc = optionDiscount(model) ? `，${optionDiscount(model)}` : ''
-  return `${displayLabel(model)}，${cur}${optionCapabilitySummary(model)}，${optionPriceValue(model)} ${optionPriceMeta(model)}${disc}`
+  return `${displayLabel(model)}，${cur}${optionCapabilitySummary(model)}，${tierPrefix}${optionPriceValue(model)} ${optionUnitLabel(model)}（${optionPriceMeta(model)}）${disc}`
 }
 
 function durationCapability(model: VideoModel) {
@@ -502,7 +534,9 @@ function priceCapability(model: VideoModel) {
     return '未下发有效报价'
   }
   const pts = `${pointsFormat.format(v)} ${optionUnitLabel(model)}`
-  return isAutomatic(model) ? `${pts}（按次计费，以成片为准）` : `${pts}（按核实秒数结算）`
+  if (isAutomatic(model)) return `${pts}（按次计费，以成片为准）`
+  const tier = optionTierLabel(model)
+  return tier ? `${pts}（${tier}，按核实秒数结算）` : `${pts}（按核实秒数结算）`
 }
 
 const filteredModels = computed(() => {

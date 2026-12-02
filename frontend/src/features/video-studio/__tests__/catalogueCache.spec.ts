@@ -535,4 +535,89 @@ describe('VideoComposer warm-open catalogue and authority separation', () => {
     await nextTick()
     expect(document.body.querySelector('.mp-detail-popover')?.textContent).toContain('未下发有效报价')
   })
+
+  it('keeps Wan 3.0 pending/unavailable states free of unverified prices or official references, and shows only actual site quote once verified', async () => {
+    const wanOfficial = {
+      amount: 0.6,
+      currency: 'CNY' as const,
+      unit: 'second' as const,
+      source_name: '百炼官网参考',
+      source_url: 'https://example.test/wan-pricing',
+      verified_on: '2026-12-02',
+    }
+    const wan: VideoModel = {
+      id: 'wan/wan3.0-video',
+      label: '万相 3.0',
+      provider: 'wan',
+      duration_mode: 'selectable',
+      min_seconds: 2,
+      max_seconds: 30,
+      default_seconds: 5,
+      sizes: ['1280x720', '832x480'],
+      supports_frames: true,
+      supports_seed: true,
+      max_references: 0,
+      quotes: { 5: 3.35 },
+      size_quotes: { '1280x720': { 5: 3.35 }, '832x480': { 5: 1.65 } },
+      official_prices: { '1280x720': wanOfficial, '832x480': { ...wanOfficial, amount: 0.3 } },
+      currency: 'CNY',
+      quote_id: 'f'.repeat(64),
+    }
+
+    writeCachedVideoModels(11, [wan])
+    let resolvePending!: (v: { enabled: boolean; items: VideoModel[] }) => void
+    const pendingModels = new Promise<{ enabled: boolean; items: VideoModel[] }>(resolve => {
+      resolvePending = resolve
+    })
+    video.models
+      .mockReturnValueOnce(pendingModels)
+      .mockRejectedValueOnce({ status: 503, message: 'Service Unavailable' })
+
+    mountPage()
+    await nextTick()
+
+    // Pending state from warm cache: no prices, no official reference, submit disabled
+    expect(current!.get('.mp-trigger-price-main strong').text()).toBe('—')
+    expect(current!.get('.vs-price strong').text()).toBe('核对报价中…')
+    await current!.get('textarea').setValue('海面日出航拍')
+    expect((current!.get('button[type="submit"]').element as HTMLButtonElement).disabled).toBe(true)
+
+    await current!.get('[aria-label="选择视频模型"]').trigger('click')
+    await nextTick()
+    const pendingOption = document.body.querySelector<HTMLElement>('.vs-model-dialog [role="option"]')!
+    expect(pendingOption.textContent).toContain('核对报价中')
+    expect(pendingOption.textContent).not.toMatch(/0\.67|0\.60|3\.35|¥|官网参考|折/)
+    expect(pendingOption.getAttribute('aria-label')).toContain('核对报价中')
+    expect(pendingOption.getAttribute('aria-label')).not.toMatch(/0\.67|0\.60|3\.35|¥|官网参考|折/)
+    pendingOption.querySelector<HTMLButtonElement>('.mp-info-btn')!.click()
+    await nextTick()
+    expect(document.body.querySelector('.mp-detail-popover')?.textContent).toContain('正在核对最新报价')
+    expect(document.body.querySelector('.mp-detail-popover')?.textContent).not.toMatch(/0\.67|0\.60|¥|官网参考/)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await nextTick()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await nextTick()
+
+    // Resolve authoritative catalog: displays only 0.67 点/秒 and 3.35 点 without 0.60 reference
+    resolvePending({ enabled: true, items: [wan] })
+    await flushPromises()
+    expect(current!.get('.mp-trigger-price-main strong').text()).toBe('0.67')
+    expect(current!.get('.vs-price strong').text()).toBe('3.35 点')
+
+    // Trigger pre-submit revalidation 503 -> must strip verified prices and stay free of official reference
+    await current!.get('.vs-form').trigger('submit')
+    await flushPromises()
+    expect(video.create).not.toHaveBeenCalled()
+    expect(current!.get('.mp-trigger-price-main strong').text()).toBe('—')
+    expect(current!.get('.vs-price strong').text()).toBe('报价不可用')
+    await current!.get('[aria-label="选择视频模型"]').trigger('click')
+    await nextTick()
+    const unavailableOption = document.body.querySelector<HTMLElement>('.vs-model-dialog [role="option"]')!
+    expect(unavailableOption.textContent).toContain('报价暂不可用')
+    expect(unavailableOption.textContent).not.toMatch(/0\.67|0\.60|3\.35|¥|官网参考|折/)
+    unavailableOption.querySelector<HTMLButtonElement>('.mp-info-btn')!.click()
+    await nextTick()
+    expect(document.body.querySelector('.mp-detail-popover')?.textContent).toContain('暂时无法核对报价')
+    expect(document.body.querySelector('.mp-detail-popover')?.textContent).not.toMatch(/0\.67|0\.60|¥|官网参考/)
+  })
 })

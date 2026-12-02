@@ -132,37 +132,211 @@ describe('创作栏：能力、素材和原图归属', () => {
     expect(current!.find('[aria-label="上传首帧"]').exists()).toBe(false); expect(current!.find('[aria-label="上传参考图 1"]').exists()).toBe(true)
     expect(video.create).not.toHaveBeenCalled()
   })
-  it('Wan 按所选尺寸和秒数实时计价，缺档时不借默认价，且原价折扣仅在模型下拉中展示', async () => {
-    const reference = { amount: .3, currency: 'CNY', unit: 'second', source_name: '测试参考', source_url: 'https://example.test/pricing', verified_on: '2026-11-22' } as const
-    const wan: VideoModel = {
-      ...h3, id: 'wan/wan3.0-video', label: '万相 3.0', provider: 'wan', min_seconds: 2, max_seconds: 30,
-      sizes: ['832x480', '1280x720'], max_references: 0, quotes: { 5: 3, 6: 3.6 },
-      size_quotes: { '832x480': { 5: 1.2, 6: 1.44 }, '1280x720': { 5: 3 } },
-      official_prices: { '832x480': reference, '1280x720': { ...reference, amount: .6 } },
+  it('Wan 仅展示当前档位本站单价与按时长实付，触发器/卡片/详情/ARIA 均不展示第二个官方参考价、折扣或空占位，且保留非 Wan 原有折扣', async () => {
+    const wanOfficial = (amount: number) => ({
+      amount,
+      currency: 'CNY' as const,
+      unit: 'second' as const,
+      source_name: '百炼官网参考',
+      source_url: 'https://example.test/wan-pricing',
+      verified_on: '2026-12-02',
+    })
+    const h3Official = {
+      amount: 0.5,
+      currency: 'CNY' as const,
+      unit: 'second' as const,
+      source_name: 'H3 官网参考',
+      source_url: 'https://example.test/h3-pricing',
+      verified_on: '2026-12-02',
+      comparison_material_modes: ['text', 'first_frame', 'first_last_frame'] as const,
     }
-    video.models.mockResolvedValue({ enabled: true, items: [wan] })
+    const wan: VideoModel = {
+      ...h3,
+      id: 'wan/wan3.0-video',
+      label: '万相 3.0',
+      provider: 'wan',
+      min_seconds: 2,
+      max_seconds: 30,
+      default_seconds: 5,
+      sizes: ['1280x720', '832x480', '1920x1080'],
+      max_references: 0,
+      currency: 'CNY',
+      quotes: { 5: 3.35, 6: 4.02 },
+      size_quotes: {
+        '1280x720': { 5: 3.35, 6: 4.02 },
+        '832x480': { 5: 1.65, 6: 1.98 },
+        '1920x1080': { 5: 6.65 },
+      },
+      official_prices: {
+        '1280x720': wanOfficial(0.6),
+        '832x480': wanOfficial(0.3),
+        '1920x1080': wanOfficial(1.2),
+      },
+    }
+    const h3WithDiscount: VideoModel = { ...h3, official_prices: { '1344x768': h3Official } }
+    video.models.mockResolvedValue({ enabled: true, items: [wan, h3WithDiscount] })
     mountPage(); await flushPromises(); await describeShot()
-    expect(get('.vs-price strong').text()).toBe('1.2 点')
-    expect(get('.mp-trigger-price-main strong').text()).toBe('0.24')
+
+    // 720P default: 0.67 点/秒 and 5s = 3.35 点, zero official reference / discount / placeholder
+    expect(get('.vs-price').text()).toContain('最高冻结')
+    expect(get('.vs-price strong').text()).toBe('3.35 点')
+    expect(get('.mp-trigger-price-main strong').text()).toBe('0.67')
+    expect(get('.mp-trigger-price-unit').text()).toBe('点/秒')
+    expect(get('.vs-model-trigger').text()).not.toMatch(/0\.60|¥|折|官网参考/)
     expect(current!.find('.vs-price .mp-discount-pill').exists()).toBe(false)
     expect(current!.find('.mp-trigger .mp-discount-pill').exists()).toBe(false)
-    // Open dropdown to verify per-second original strike price + discount pill
+    expect(current!.find('.mp-trigger .mp-card-price-sub').exists()).toBe(false)
+
+    // Trigger info popover for Wan 720P: only actual site quote, no 官网参考 row
+    await get('.mp-trigger .mp-trigger-info-btn').trigger('click'); await nextTick()
+    const triggerPopover = document.body.querySelector('.mp-detail-popover')!
+    expect(triggerPopover).toBeTruthy()
+    expect(triggerPopover.textContent).toContain('0.67 点/秒')
+    expect(triggerPopover.textContent).not.toMatch(/0\.60|¥|官网参考|百炼官网参考|折/)
+    await get('.mp-trigger .mp-trigger-info-btn').trigger('click'); await nextTick()
+
+    // Open model picker: Wan card + ARIA + detail show only 0.67 点/秒; H3 preserves 5 折 comparison
     await get('.vs-model-trigger').trigger('click'); await nextTick()
-    expect(document.body.querySelector('.mp-dropdown .mp-card-strike')?.textContent).toBe('¥0.30/秒')
-    expect(document.body.querySelector('.mp-dropdown .mp-discount-pill')?.textContent).toBe('8 折')
+    const options = [...document.body.querySelectorAll<HTMLElement>('.mp-dropdown [role="option"]')]
+    const wanOption = options.find(el => el.querySelector('.mp-card-name')?.textContent?.trim() === '万相 3.0')!
+    const h3Option = options.find(el => el.querySelector('.mp-card-name')?.textContent?.trim() === 'H3')!
+    expect(wanOption.querySelector('.mp-card-price-top strong')?.textContent).toBe('0.67')
+    expect(wanOption.querySelector('.mp-card-price-top small')?.textContent).toBe('点/秒')
+    expect(wanOption.querySelector('.mp-card-price-sub')).toBeNull()
+    expect(wanOption.querySelector('.mp-card-strike')).toBeNull()
+    expect(wanOption.querySelector('.mp-discount-pill')).toBeNull()
+    expect(wanOption.textContent).not.toMatch(/0\.60|¥|官网参考|折/)
+    const wanAria720 = wanOption.getAttribute('aria-label') || ''
+    expect(wanAria720).toContain('0.67')
+    expect(wanAria720).not.toMatch(/0\.60|¥|官网参考|折/)
+
+    // Picker detail popover for Wan
+    wanOption.querySelector<HTMLButtonElement>('.mp-info-btn')!.click(); await nextTick()
+    const pickerWanPopover = document.body.querySelector('.mp-detail-popover')!
+    expect(pickerWanPopover.textContent).toContain('0.67 点/秒')
+    expect(pickerWanPopover.textContent).not.toMatch(/0\.60|¥|官网参考|百炼官网参考|折/)
+
+    // Non-Wan H3 keeps its meaningful 5 折 card and detail reference
+    expect(h3Option.querySelector('.mp-card-strike')?.textContent).toBe('¥0.50/秒')
+    expect(h3Option.querySelector('.mp-discount-pill')?.textContent).toBe('5 折')
+    h3Option.querySelector<HTMLButtonElement>('.mp-info-btn')!.click(); await nextTick()
+    const pickerH3Popover = document.body.querySelector('.mp-detail-popover')!
+    expect(pickerH3Popover.textContent).toContain('官网参考')
+    expect(pickerH3Popover.textContent).toContain('¥0.50/秒')
+    expect(pickerH3Popover.textContent).toContain('5 折')
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); await nextTick()
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); await nextTick()
 
-    expect(generate().disabled).toBe(false)
-    await get('[aria-label="请求时长"]').setValue('6')
-    expect(get('.vs-price strong').text()).toBe('1.44 点')
-    // Top model price stays at fixed per-second unit rate despite duration change
-    expect(get('.mp-trigger-price-main strong').text()).toBe('0.24')
+    // Switch tier to 480P: trigger, footer, picker card, ARIA, and detail all sync to 0.33 点/秒 & 5s = 1.65 点
     const tierSelect = get('select[aria-label="清晰度"]')
-    await tierSelect.setValue('720p')
+    await tierSelect.setValue('480p')
+    expect(get('.mp-trigger-price-main strong').text()).toBe('0.33')
+    expect(get('.vs-price strong').text()).toBe('1.65 点')
+    expect(generate().disabled).toBe(false)
+
+    await get('.mp-trigger .mp-trigger-info-btn').trigger('click'); await nextTick()
+    expect(document.body.querySelector('.mp-detail-popover')?.textContent).toContain('0.33 点/秒')
+    expect(document.body.querySelector('.mp-detail-popover')?.textContent).not.toMatch(/0\.30|0\.60|0\.67|¥|官网参考|折/)
+    await get('.mp-trigger .mp-trigger-info-btn').trigger('click'); await nextTick()
+
+    await get('.vs-model-trigger').trigger('click'); await nextTick()
+    const wanOption480 = [...document.body.querySelectorAll<HTMLElement>('.mp-dropdown [role="option"]')]
+      .find(el => el.querySelector('.mp-card-name')?.textContent?.trim() === '万相 3.0')!
+    expect(wanOption480.querySelector('.mp-card-price-top strong')?.textContent).toBe('0.33')
+    expect(wanOption480.querySelector('.mp-card-price-sub')).toBeNull()
+    expect(wanOption480.getAttribute('aria-label')).toContain('0.33')
+    expect(wanOption480.getAttribute('aria-label')).not.toMatch(/0\.30|0\.60|0\.67|¥|官网参考|折/)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); await nextTick()
+
+    // Duration 6s on 480P -> 1.98 点, unit rate stays 0.33 点/秒
+    await get('[aria-label="请求时长"]').setValue('6')
+    expect(get('.vs-price strong').text()).toBe('1.98 点')
+    expect(get('.mp-trigger-price-main strong').text()).toBe('0.33')
+
+    // Switch tier to 1080P at 6s (missing 6s quote): footer blocks submission, never borrows 480P/720P or official 1.20
+    await tierSelect.setValue('1080p')
     expect(get('.vs-price strong').text()).toBe('报价不可用')
     expect(generate().disabled).toBe(true)
+    expect(get('.mp-trigger-price-main strong').text()).toBe('—')
+    expect(get('.mp-trigger-price').attributes('title')).toBe('当前档位暂无报价')
+    await get('.vs-model-trigger').trigger('click'); await nextTick()
+    const missingDurationCard = [...document.body.querySelectorAll<HTMLElement>('.mp-dropdown [role="option"]')]
+      .find(el => el.querySelector('.mp-card-name')?.textContent?.trim() === '万相 3.0')!
+    expect(missingDurationCard.textContent).toContain('价格待配置')
+    expect(missingDurationCard.getAttribute('aria-label')).not.toMatch(/1\.33|1\.20/)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); await nextTick()
+
+    // Back to 5s on 1080P: 6.65 点, card & detail sync to 1.33 点/秒 without 1.20 reference
     await get('[aria-label="请求时长"]').setValue('5')
-    expect(get('.vs-price strong').text()).toBe('3 点')
+    expect(get('.vs-price strong').text()).toBe('6.65 点')
+    expect(generate().disabled).toBe(false)
+    await get('.mp-trigger .mp-trigger-info-btn').trigger('click'); await nextTick()
+    expect(document.body.querySelector('.mp-detail-popover')?.textContent).toContain('1.33 点/秒')
+    expect(document.body.querySelector('.mp-detail-popover')?.textContent).not.toMatch(/1\.20|¥|官网参考|折/)
+    await get('.mp-trigger .mp-trigger-info-btn').trigger('click'); await nextTick()
+
+    // Auto aspect ratio ('') falls back to default quotes (720P 0.67 点/秒, 3.35 点) consistently across trigger, footer, and card
+    await get('select[aria-label="画幅比例"]').setValue('')
+    expect(get('.mp-trigger-price-main strong').text()).toBe('0.67')
+    expect(get('.vs-price strong').text()).toBe('3.35 点')
+    await get('.vs-model-trigger').trigger('click'); await nextTick()
+    const wanOptionAuto = [...document.body.querySelectorAll<HTMLElement>('.mp-dropdown [role="option"]')]
+      .find(el => el.querySelector('.mp-card-name')?.textContent?.trim() === '万相 3.0')!
+    expect(wanOptionAuto.querySelector('.mp-card-price-top strong')?.textContent).toBe('0.67')
+    expect(wanOptionAuto.querySelector('.mp-card-price-sub')).toBeNull()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); await nextTick()
+    expect(video.create).not.toHaveBeenCalled()
+  })
+  it('Wan 档位缺失实际报价或存在低于参考价时，绝不用官方参考价推断报价也不展示折扣', async () => {
+    const reference = { amount: 0.6, currency: 'CNY', unit: 'second', source_name: '百炼官网参考', source_url: 'https://example.test/pricing', verified_on: '2026-12-02' } as const
+    const wanMissingTier: VideoModel = {
+      ...h3,
+      id: 'wan/wan3.0-video',
+      label: '万相 3.0',
+      provider: 'wan',
+      min_seconds: 2,
+      max_seconds: 30,
+      default_seconds: 5,
+      sizes: ['832x480', '1280x720'],
+      max_references: 0,
+      currency: 'CNY',
+      quotes: { 5: 3.35 },
+      // 480P priced below 0.30 reference (0.24/s), 720P missing actual size_quotes while official_prices still exists
+      size_quotes: { '832x480': { 5: 1.2 } },
+      official_prices: {
+        '832x480': { ...reference, amount: 0.3 },
+        '1280x720': reference,
+      },
+    }
+    video.models.mockResolvedValue({ enabled: true, items: [wanMissingTier] })
+    mountPage(); await flushPromises(); await describeShot()
+
+    // Even when 480P (0.24) is below official 0.30, no strike price or discount pill is shown for Wan
+    expect(get('.mp-trigger-price-main strong').text()).toBe('0.24')
+    expect(get('.vs-price strong').text()).toBe('1.2 点')
+    await get('.vs-model-trigger').trigger('click'); await nextTick()
+    const opt480 = document.body.querySelector('.mp-dropdown [role="option"]')!
+    expect(opt480.querySelector('.mp-card-price-top strong')?.textContent).toBe('0.24')
+    expect(opt480.querySelector('.mp-card-price-sub')).toBeNull()
+    expect(opt480.textContent).not.toMatch(/0\.30|0\.60|¥|8 折|官网参考/)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); await nextTick()
+
+    // Switch to 720P where size_quotes is absent but official_prices (0.60) exists: must show unavailable, never infer 0.60 or default quotes
+    await get('select[aria-label="清晰度"]').setValue('720p')
+    expect(get('.mp-trigger-price-main strong').text()).toBe('—')
+    expect(get('.vs-price strong').text()).toBe('报价不可用')
+    expect(generate().disabled).toBe(true)
+    await get('.vs-model-trigger').trigger('click'); await nextTick()
+    const opt720 = document.body.querySelector('.mp-dropdown [role="option"]')!
+    expect(opt720.querySelector('.mp-card-price-top strong')?.textContent).toBe('价格待配置')
+    expect(opt720.querySelector('.mp-card-price-sub')).toBeNull()
+    expect(opt720.textContent).not.toMatch(/0\.60|0\.67|¥|官网参考/)
+    expect(opt720.getAttribute('aria-label')).toContain('价格待配置')
+    expect(opt720.getAttribute('aria-label')).not.toMatch(/0\.60|0\.67|¥|官网参考/)
+    opt720.querySelector<HTMLButtonElement>('.mp-info-btn')!.click(); await nextTick()
+    expect(document.body.querySelector('.mp-detail-popover')?.textContent).toContain('未下发有效报价')
+    expect(document.body.querySelector('.mp-detail-popover')?.textContent).not.toMatch(/0\.60|0\.67|¥|官网参考/)
     expect(video.create).not.toHaveBeenCalled()
   })
   it('Wan 3.0 布尔开关默认省略、显式 false 保留提交，且切到非 Wan 模型自动清空不发送', async () => {
