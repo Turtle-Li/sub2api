@@ -52,7 +52,7 @@ func (s *CardCollectionService) AdminListCatalog(ctx context.Context) (RewardDat
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	var revision int64
 	if err = tx.QueryRowContext(ctx, `SELECT revision FROM reward_system_configs WHERE id=1`).Scan(&revision); err != nil {
 		return nil, err
@@ -68,7 +68,7 @@ ORDER BY series_key,sort_order,card_id`)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var item catalogAdminItem
 		if err = rows.Scan(append(item.destinations(), &item.Holders)...); err != nil {
@@ -110,7 +110,7 @@ func (s *CardCollectionService) adminSaveCard(ctx context.Context, actor int64, 
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if _, err = tx.ExecContext(ctx, `SET LOCAL lock_timeout = '1s'; SET LOCAL statement_timeout = '3s'`); err != nil {
 		return nil, err
 	}
@@ -299,7 +299,11 @@ FROM (SELECT count(*) FILTER(WHERE card_id=ANY($1)) AS owned,count(*) FILTER(WHE
 	if err != nil {
 		return nil, err
 	}
-	return v.(RewardData), nil
+	stats, ok := v.(RewardData)
+	if !ok {
+		return nil, errors.New("unexpected collector stats type")
+	}
+	return stats, nil
 }
 
 func (s *CardCollectionService) AdminGetCardStats(ctx context.Context) (RewardData, error) {
@@ -321,7 +325,7 @@ func (s *CardCollectionService) AdminGetCardStats(ctx context.Context) (RewardDa
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var source CardSource
 		var n int64
@@ -337,7 +341,7 @@ func (s *CardCollectionService) AdminGetCardStats(ctx context.Context) (RewardDa
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var packs int64
 	for rows.Next() {
 		var pack string

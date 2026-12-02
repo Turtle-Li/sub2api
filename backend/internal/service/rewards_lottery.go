@@ -52,7 +52,7 @@ func (s *RewardsService) Lottery(ctx context.Context, uid int64) (RewardData, er
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	records := make([]RewardData, 0)
 	for rows.Next() {
 		var id int64

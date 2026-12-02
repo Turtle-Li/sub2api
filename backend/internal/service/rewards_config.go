@@ -347,7 +347,7 @@ func (s *RewardsService) PublishConfig(ctx context.Context, actor, revision int6
 	if err != nil {
 		return RewardConfigView{}, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	v := RewardConfigView{Config: cfg, Captcha: capStatus}
 	err = tx.QueryRowContext(ctx, `UPDATE reward_system_configs SET config_json=$1,revision=revision+1,updated_at=NOW(),updated_by=$2 WHERE id=1 AND revision=$3 RETURNING revision,updated_at`, string(raw), actor, revision).Scan(&v.Revision, &v.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -360,7 +360,7 @@ func (s *RewardsService) PublishConfig(ctx context.Context, actor, revision int6
 	if err != nil {
 		return v, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var key string
 		if err = rows.Scan(&key); err != nil {
@@ -393,7 +393,7 @@ func checkCardSeriesInUse(ctx context.Context, tx *sql.Tx, cfg CardConfig) error
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var key string
 		if err = rows.Scan(&key); err != nil {

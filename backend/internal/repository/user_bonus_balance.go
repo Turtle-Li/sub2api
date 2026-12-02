@@ -40,7 +40,7 @@ func (r *userRepository) GetMeteredBalance(ctx context.Context, uid int64) (floa
 	if err != nil {
 		return 0, time.Time{}, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	if !rows.Next() {
 		if err = rows.Err(); err != nil {
 			return 0, time.Time{}, err
@@ -64,7 +64,7 @@ func (r *userRepository) DeductMeteredBalance(ctx context.Context, uid int64, am
 	if err != nil {
 		return 0, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	_, _, _, bonus, err := bonusbalance.Deduct(ctx, tx, uid, usageBillingAmount(amount), disallow)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, service.ErrUserNotFound

@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/redis/go-redis/v9"
 )
 
 func cardCacheKeys(uid int64) (data, fill string) {
@@ -21,24 +20,18 @@ func cardCacheKeys(uid int64) (data, fill string) {
 	return "rewards:cards:u:" + tag, "rewards:cards:fill:u:" + tag
 }
 
-var cardCacheCAS = redis.NewScript(`
-if redis.call('GET',KEYS[1]) ~= ARGV[1] then return 0 end
-redis.call('SET',KEYS[2],ARGV[2],'PX',ARGV[3])
-redis.call('DEL',KEYS[1])
-return 1`)
-
 func (s *CardCollectionService) invalidateCardView(ctx context.Context, uid int64) {
-	if s.redis == nil {
+	if s.cache == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 250*time.Millisecond)
 	defer cancel()
 	data, fill := cardCacheKeys(uid)
-	_ = s.redis.Del(ctx, data, fill).Err() // A Redis outage is bounded by the data TTL.
+	_ = s.cache.Del(ctx, data, fill) // A Redis outage is bounded by the data TTL.
 }
 
 func (s *CardCollectionService) invalidateCardViews(ctx context.Context, uids []int64) {
-	if s.redis == nil || len(uids) == 0 {
+	if s.cache == nil || len(uids) == 0 {
 		return
 	}
 	if len(uids) == 1 {
@@ -47,17 +40,16 @@ func (s *CardCollectionService) invalidateCardViews(ctx context.Context, uids []
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 250*time.Millisecond)
 	defer cancel()
-	_, _ = s.redis.Pipelined(ctx, func(pipe redis.Pipeliner) error {
-		for _, uid := range uids {
-			data, fill := cardCacheKeys(uid)
-			pipe.Del(ctx, data, fill)
-		}
-		return nil
-	})
+	pairs := make([][2]string, len(uids))
+	for i, uid := range uids {
+		data, fill := cardCacheKeys(uid)
+		pairs[i] = [2]string{data, fill}
+	}
+	_ = s.cache.DelPairs(ctx, pairs)
 }
 
 func (s *CardCollectionService) loadCardView(ctx context.Context, uid int64, snap *cardSnapshot) (rawCardView, error) {
-	if s.redis == nil {
+	if s.cache == nil {
 		return s.readCards(ctx, uid, snap, snap.cfg.RecentDropsLimit)
 	}
 	data, fill := cardCacheKeys(uid)
@@ -65,7 +57,7 @@ func (s *CardCollectionService) loadCardView(ctx context.Context, uid int64, sna
 		var state rawCardView
 		rctx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
 		defer cancel()
-		b, err := s.redis.Get(rctx, data).Bytes()
+		b, err := s.cache.GetBytes(rctx, data)
 		ok := err == nil && json.Unmarshal(b, &state) == nil && state.Revision == snap.revision
 		return state, ok
 	}
@@ -74,7 +66,7 @@ func (s *CardCollectionService) loadCardView(ctx context.Context, uid int64, sna
 	}
 	token := uuid.NewString()
 	rctx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
-	owner, _ := s.redis.SetNX(rctx, fill, token, 5*time.Second).Result()
+	owner, _ := s.cache.SetNX(rctx, fill, token, 5*time.Second)
 	cancel()
 	if !owner {
 		// Another reader may have filled between GET and SET NX; never write
@@ -87,7 +79,7 @@ func (s *CardCollectionService) loadCardView(ctx context.Context, uid int64, sna
 	if err == nil && owner {
 		if payload, e := json.Marshal(state); e == nil {
 			rctx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
-			written, e := cardCacheCAS.Run(rctx, s.redis, []string{fill, data}, token, payload, 80000+rand.IntN(20001)).Int()
+			written, e := s.cache.CompareAndSet(rctx, fill, data, token, payload, 80000+rand.IntN(20001))
 			cancel()
 			if e == nil && written == 0 {
 				return s.readCards(ctx, uid, snap, snap.cfg.RecentDropsLimit)
@@ -117,7 +109,11 @@ func (s *CardCollectionService) GetCardsView(ctx context.Context, uid int64, inc
 		if result.Err != nil {
 			return nil, result.Err
 		}
-		return buildCardsView(snap, result.Val.(rawCardView), includeCatalog), nil
+		view, ok := result.Val.(rawCardView)
+		if !ok {
+			return nil, errors.New("unexpected card view type")
+		}
+		return buildCardsView(snap, view, includeCatalog), nil
 	}
 }
 
@@ -770,7 +766,7 @@ SELECT user_id FROM user_card_drop_events WHERE created_at<$1 LIMIT 5000
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var ids []int64
 	for rows.Next() {
 		var uid int64

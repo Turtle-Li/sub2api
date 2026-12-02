@@ -106,13 +106,13 @@ func finishBatchImageBonus(ctx context.Context, tx *sql.Tx, cmd *service.BatchIm
 	for rows.Next() {
 		var a allocation
 		if err = rows.Scan(&a.id, &a.amount, &a.revokeUnused); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return
 		}
 		entries = append(entries, a)
 	}
 	err = rows.Err()
-	rows.Close()
+	_ = rows.Close()
 	if err != nil {
 		return
 	}

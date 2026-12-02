@@ -42,7 +42,7 @@ func list(ctx context.Context, q Queryer, uid int64, lock bool) ([]Bucket, error
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	buckets := make([]Bucket, 0)
 	for rows.Next() {
 		var b Bucket

@@ -71,14 +71,14 @@ func (t *rewardTx) farmState(ctx context.Context, m *Membership, write bool) ([]
 	for rows.Next() {
 		var p rewardFarmPlot
 		if err = rows.Scan(&p.Index, &p.Crop, &p.Planted, &p.Mature, &p.Watered, &p.Pest, &p.Cleared); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return nil, w, err
 		}
 		p.Unlocked = p.Index < unlocked
 		plots = append(plots, p)
 	}
 	err = rows.Err()
-	rows.Close()
+	_ = rows.Close()
 	if err != nil {
 		return nil, w, err
 	}
@@ -156,7 +156,7 @@ func (s *RewardsService) Farm(ctx context.Context, uid int64) (RewardData, error
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	view, err := loadRewardConfig(ctx, tx, false)
 	if err != nil {
 		return nil, err

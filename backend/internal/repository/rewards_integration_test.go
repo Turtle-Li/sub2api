@@ -278,6 +278,8 @@ func TestRewardsServiceFlowsWithPostgresAndRedis(t *testing.T) {
 	initial.AntiAbuse.MinChallengeDelayMS = 0
 	initial.Checkin.RewardMode = "fixed"
 	initial.Checkin.FixedCredit = 0.1
+	initial.Checkin.DailyBonusMode = ""
+	initial.Checkin.DailyBonusItems = nil
 	initial.AntiAbuse.MaxCheckinsPerIPDaily = 1
 	initial.Cards.Sources.Checkin.DailyChance = 1
 	initial.Cards.Sources.Checkin.StreakNodeChance = 1

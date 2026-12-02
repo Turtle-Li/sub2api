@@ -36,7 +36,7 @@ func (s *RewardsService) Minigames(ctx context.Context, uid int64) (RewardData, 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	records := make([]RewardData, 0, 3)
 	for rows.Next() {
 		var key string

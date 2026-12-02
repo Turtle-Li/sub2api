@@ -15,7 +15,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/bonusbalance"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/google/uuid"
-	"github.com/redis/go-redis/v9"
 	"github.com/shopspring/decimal"
 )
 
@@ -25,37 +24,41 @@ var rewardGames = []string{"turtle_run", "2048", "minesweeper"}
 
 const rewardChallengeLife = 60 * time.Second
 
+type rewardChallengeCache interface {
+	Set(ctx context.Context, key string, val []byte, ttl time.Duration) error
+	Get(ctx context.Context, key string) (val string, found bool, err error)
+	ConsumeIfEquals(ctx context.Context, key, val string) (bool, error)
+}
+
 // RewardsService uses the same PostgreSQL row-lock protocol as usage settlement.
 // Reward wallet, activity, week-bucket and credit ledger writes commit together.
 type RewardsService struct {
-	db         *sql.DB
-	redis      *redis.Client
-	members    MembershipStore
-	auth       *AuthService
-	settings   *SettingService
-	balances   *BillingCacheService
-	cards      *CardCollectionService
-	challenges sync.Map
-	now        func() time.Time
-	cancel     context.CancelFunc
-	done       chan struct{}
+	db             *sql.DB
+	challengeCache rewardChallengeCache
+	members        MembershipStore
+	auth           *AuthService
+	settings       *SettingService
+	balances       *BillingCacheService
+	cards          *CardCollectionService
+	challenges     sync.Map
+	now            func() time.Time
+	cancel         context.CancelFunc
+	done           chan struct{}
 }
 
-func NewRewardsService(db *sql.DB, rdb *redis.Client, members MembershipStore, auth *AuthService, settings *SettingService, balances *BillingCacheService, cards ...*CardCollectionService) *RewardsService {
-	s := &RewardsService{db: db, redis: rdb, members: members, auth: auth, settings: settings, balances: balances, now: time.Now}
+func newRewardsService(db *sql.DB, cache rewardChallengeCache, members MembershipStore, auth *AuthService, settings *SettingService, balances *BillingCacheService, cards ...*CardCollectionService) *RewardsService {
+	s := &RewardsService{db: db, challengeCache: cache, members: members, auth: auth, settings: settings, balances: balances, now: time.Now}
 	if len(cards) > 0 {
 		s.cards = cards[0]
 	}
 	return s
 }
 
-func ProvideRewardsService(db *sql.DB, rdb *redis.Client, members MembershipStore, auth *AuthService, settings *SettingService, balances *BillingCacheService, cards *CardCollectionService) *RewardsService {
-	s := NewRewardsService(db, rdb, members, auth, settings, balances, cards)
+func (s *RewardsService) startExpiryLoop() {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
 	s.done = make(chan struct{})
 	go s.expiryLoop(ctx)
-	return s
 }
 
 func (s *RewardsService) Stop() {
@@ -86,7 +89,8 @@ func (s *RewardsService) expiryLoop(ctx context.Context) {
 	var lastHistoryPrune string
 	for {
 		s.challenges.Range(func(k, v any) bool {
-			if s.now().Sub(v.(rewardChallenge).Created) >= rewardChallengeLife {
+			ch, ok := v.(rewardChallenge)
+			if !ok || s.now().Sub(ch.Created) >= rewardChallengeLife {
 				s.challenges.CompareAndDelete(k, v)
 			}
 			return true
@@ -192,13 +196,13 @@ func (s *RewardsService) SweepExpired(ctx context.Context) error {
 		for rows.Next() {
 			var id int64
 			if err = rows.Scan(&id); err != nil {
-				rows.Close()
+				_ = rows.Close()
 				return err
 			}
 			ids = append(ids, id)
 		}
 		err = rows.Err()
-		rows.Close()
+		_ = rows.Close()
 		if err != nil {
 			return err
 		}
@@ -222,7 +226,7 @@ func (s *RewardsService) expireUser(ctx context.Context, uid int64) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if _, err = bonusbalance.LockUser(ctx, tx, uid); errors.Is(err, sql.ErrNoRows) {
 		return nil
 	} else if err != nil {
@@ -320,12 +324,12 @@ func (s *RewardsService) Challenge(ctx context.Context, uid int64, client Reward
 	}
 	token := rewardChallenge{ID: uuid.NewString(), UserID: uid, Action: action, IP: client.address(), UAHash: sha256.Sum256([]byte(client.UserAgent)), Created: s.now()}
 	key := rewardChallengeKey(uid, action)
-	if s.redis != nil {
+	if s.challengeCache != nil {
 		raw, err := json.Marshal(token)
 		if err != nil {
 			return nil, err
 		}
-		if err = s.redis.Set(ctx, key, raw, rewardChallengeLife).Err(); err != nil {
+		if err = s.challengeCache.Set(ctx, key, raw, rewardChallengeLife); err != nil {
 			return nil, ErrServiceUnavailable
 		}
 	} else {
@@ -334,7 +338,6 @@ func (s *RewardsService) Challenge(ctx context.Context, uid int64, client Reward
 	return RewardData{"challenge_id": token.ID, "expires_in_seconds": 60, "min_delay_ms": view.Config.AntiAbuse.MinChallengeDelayMS}, nil
 }
 
-var consumeRewardChallenge = redis.NewScript(`if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) end return 0`)
 var errRewardChallenge = infraerrors.New(400, "INVALID_CHALLENGE", "Challenge is missing, expired or already used")
 
 func (s *RewardsService) consumeChallenge(ctx context.Context, uid int64, client RewardClient, action, id string, delay int) error {
@@ -344,14 +347,15 @@ func (s *RewardsService) consumeChallenge(ctx context.Context, uid int64, client
 	key := rewardChallengeKey(uid, action)
 	var ch rewardChallenge
 	var raw string
-	if s.redis != nil {
+	if s.challengeCache != nil {
+		var found bool
 		var err error
-		raw, err = s.redis.Get(ctx, key).Result()
-		if errors.Is(err, redis.Nil) {
-			return errRewardChallenge
-		}
+		raw, found, err = s.challengeCache.Get(ctx, key)
 		if err != nil {
 			return ErrServiceUnavailable
+		}
+		if !found {
+			return errRewardChallenge
 		}
 		if err = json.Unmarshal([]byte(raw), &ch); err != nil {
 			return errRewardChallenge
@@ -361,17 +365,20 @@ func (s *RewardsService) consumeChallenge(ctx context.Context, uid int64, client
 		if !ok {
 			return errRewardChallenge
 		}
-		ch = v.(rewardChallenge)
+		ch, ok = v.(rewardChallenge)
+		if !ok {
+			return errRewardChallenge
+		}
 	}
 	if err := validateRewardChallenge(ch, uid, client, action, id, delay, s.now()); err != nil {
 		return err
 	}
-	if s.redis != nil {
-		n, err := consumeRewardChallenge.Run(ctx, s.redis, []string{key}, raw).Int()
+	if s.challengeCache != nil {
+		consumed, err := s.challengeCache.ConsumeIfEquals(ctx, key, raw)
 		if err != nil {
 			return ErrServiceUnavailable
 		}
-		if n != 1 {
+		if !consumed {
 			return errRewardChallenge
 		}
 	} else if !s.challenges.CompareAndDelete(key, ch) {
@@ -519,7 +526,7 @@ func (s *RewardsService) userMutation(ctx context.Context, uid int64, fn func(*r
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if _, err = bonusbalance.LockUser(ctx, tx, uid); errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrUserNotFound
 	} else if err != nil {

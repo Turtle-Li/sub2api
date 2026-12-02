@@ -196,7 +196,7 @@ func (s *RewardsService) Overview(ctx context.Context, uid int64) (RewardData, e
 		cycle = (streak-1)%c.Checkin.CycleDays + 1
 	}
 	if checked && len(records) > 0 {
-		if previous := records[0]["cycle_day"].(int); previous <= c.Checkin.CycleDays {
+		if previous, ok := records[0]["cycle_day"].(int); ok && previous <= c.Checkin.CycleDays {
 			cycle = previous
 		}
 	}
@@ -216,7 +216,7 @@ func (s *RewardsService) checkinHistory(ctx context.Context, uid int64) ([]Rewar
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := make([]RewardData, 0)
 	for rows.Next() {
 		var date string

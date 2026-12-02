@@ -312,7 +312,7 @@ func (s *CardCollectionService) reload(ctx context.Context, force bool) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	v, err := loadRewardConfig(ctx, tx, false)
 	if err != nil {
 		return err
@@ -321,7 +321,7 @@ func (s *CardCollectionService) reload(ctx context.Context, force bool) error {
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	catalog := make([]CardCatalogItem, 0)
 	for rows.Next() {
 		var item CardCatalogItem

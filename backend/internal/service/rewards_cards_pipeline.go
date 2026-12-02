@@ -13,9 +13,16 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
-	"github.com/redis/go-redis/v9"
 	"golang.org/x/sync/singleflight"
 )
+
+type cardCollectionCache interface {
+	GetBytes(ctx context.Context, key string) ([]byte, error)
+	SetNX(ctx context.Context, key, token string, ttl time.Duration) (bool, error)
+	CompareAndSet(ctx context.Context, fillKey, dataKey, token string, payload []byte, ttlMs int) (int, error)
+	Del(ctx context.Context, keys ...string) error
+	DelPairs(ctx context.Context, pairs [][2]string) error
+}
 
 const (
 	cardQueueCapacity = 8192
@@ -83,7 +90,7 @@ func (c *cardCappedCache) has(uid int64, snap *cardSnapshot, now int64) bool {
 
 type CardCollectionService struct {
 	db                            *sql.DB
-	redis                         *redis.Client
+	cache                         cardCollectionCache
 	snap                          atomic.Pointer[cardSnapshot]
 	queue                         chan cardJob
 	admission                     atomic.Uint64
@@ -101,25 +108,8 @@ type CardCollectionService struct {
 	collectors                    singleflight.Group
 }
 
-func newCardCollectionService(db *sql.DB, rdb *redis.Client, capacity int) *CardCollectionService {
-	return &CardCollectionService{db: db, redis: rdb, queue: make(chan cardJob, capacity), stopping: make(chan struct{}), producersDone: make(chan struct{}, 1), done: make(chan struct{}), pollDone: make(chan struct{}), capped: new(cardCappedCache), instanceID: uuid.NewString()}
-}
-
-func ProvideCardCollectionService(db *sql.DB, rdb *redis.Client, gateway *GatewayService, openai *OpenAIGatewayService) *CardCollectionService {
-	if rdb != nil {
-		// The shared client may use seconds-long socket timeouts even when a
-		// command context is short. Share its pool, not its socket deadline.
-		rdb = rdb.WithTimeout(100 * time.Millisecond)
-	}
-	s := newCardCollectionService(db, rdb, cardQueueCapacity)
-	s.start()
-	if gateway != nil {
-		gateway.SetCardDropSink(s)
-	}
-	if openai != nil {
-		openai.SetCardDropSink(s)
-	}
-	return s
+func newCardCollectionServiceWithCache(db *sql.DB, cache cardCollectionCache, capacity int) *CardCollectionService {
+	return &CardCollectionService{db: db, cache: cache, queue: make(chan cardJob, capacity), stopping: make(chan struct{}), producersDone: make(chan struct{}, 1), done: make(chan struct{}), pollDone: make(chan struct{}), capped: new(cardCappedCache), instanceID: uuid.NewString()}
 }
 
 func (s *CardCollectionService) start() {

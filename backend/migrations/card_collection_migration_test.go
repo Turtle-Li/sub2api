@@ -46,7 +46,7 @@ func TestCardCollectionMigrationPostgres(t *testing.T) {
 	defer cancel()
 	tx, err := db.BeginTx(ctx, nil)
 	require.NoError(t, err)
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	// All DDL and fixtures are rolled back; pg_temp is not suitable for FK tables.
 	schema := pq.QuoteIdentifier(fmt.Sprintf("card_migration_test_%d", time.Now().UnixNano()))
 	_, err = tx.ExecContext(ctx, `CREATE SCHEMA `+schema+`; SET LOCAL search_path TO `+schema+`; CREATE TABLE users(id bigint PRIMARY KEY); CREATE TABLE usage_logs(id bigint PRIMARY KEY); INSERT INTO users(id) VALUES(1)`)
@@ -72,7 +72,7 @@ func TestCardCollectionMigrationPostgres(t *testing.T) {
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT series_key,count(*) FILTER(WHERE rarity='common'),count(*) FILTER(WHERE rarity='rare'),count(*) FILTER(WHERE rarity='epic'),count(*) FILTER(WHERE rarity='legendary'),count(*) FILTER(WHERE rarity='mythic') FROM reward_card_catalog GROUP BY series_key`)
 	require.NoError(t, err)
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	series := map[string]bool{}
 	for rows.Next() {
 		var key string

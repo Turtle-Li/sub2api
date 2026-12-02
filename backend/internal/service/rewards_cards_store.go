@@ -152,7 +152,7 @@ func (s *CardCollectionService) runCardMutation(ctx context.Context, uid int64, 
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if _, err = tx.ExecContext(ctx, `SET LOCAL lock_timeout = '1s'; SET LOCAL statement_timeout = '3s'`); err != nil {
 		return err
 	}
@@ -245,7 +245,7 @@ func (t *cardTx) existingDropKeys(ctx context.Context, keys []string) (map[strin
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	result := make(map[string]bool, len(keys))
 	for rows.Next() {
 		var k string
@@ -264,7 +264,7 @@ func (t *cardTx) lockDropCatalog(ctx context.Context, ids []string) (map[string]
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := make(map[string]*CardCatalogItem, len(ids))
 	for rows.Next() {
 		c := new(CardCatalogItem)
@@ -368,7 +368,7 @@ func (t *cardTx) lockOwnedCardRows(ctx context.Context, ids []string) (map[strin
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	return scanOwnedCardRows(rows)
 }
 
@@ -392,7 +392,7 @@ ORDER BY position RETURNING id,idempotency_key`, t.uid, pq.Array(ids), pq.Array(
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var id int64
 		var key string
@@ -438,7 +438,7 @@ func queryOwnedCards(ctx context.Context, tx *sql.Tx, uid int64, lock bool) (map
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	return scanOwnedCardRows(rows)
 }
 
@@ -477,7 +477,7 @@ func (s *CardCollectionService) readCards(ctx context.Context, uid int64, snap *
 	if err != nil {
 		return v, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if v.Wallet, err = readCardWallet(ctx, tx, uid, false); err != nil {
 		return v, err
 	}
@@ -489,7 +489,7 @@ FROM user_card_drop_events WHERE user_id=$1 ORDER BY id DESC LIMIT $2`, uid, lim
 	if err != nil {
 		return v, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var d RecentCardDrop
 		if err = rows.Scan(&d.EventID, &d.CardID, &d.Source, &d.SourceDetail, &d.IsNew, &d.IsHolo, &d.IsNewHolo, &d.IsDuplicate, &d.ShardsAwarded, &d.CreatedAt); err != nil {

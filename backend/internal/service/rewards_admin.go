@@ -35,7 +35,7 @@ func (s *RewardsService) Credits(ctx context.Context, uid int64, page RewardPage
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	const where = ` FROM bonus_credit_ledger WHERE user_id=$1 AND ($2='' OR event_type=$2)`
 	var total int64
 	if err = tx.QueryRowContext(ctx, `SELECT count(*)`+where, uid, event).Scan(&total); err != nil {
@@ -45,7 +45,7 @@ func (s *RewardsService) Credits(ctx context.Context, uid int64, page RewardPage
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	items := make([]RewardData, 0)
 	for rows.Next() {
 		var id, bucket int64
@@ -127,7 +127,7 @@ func (s *RewardsService) Buckets(ctx context.Context, page RewardPage, filter Re
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	const where = rewardBucketTables + ` WHERE ($1::bigint=0 OR b.user_id=$1) AND ($2='' OR strpos(lower(u.email),lower($2))>0) AND ($3='' OR b.status=$3) AND ($4='' OR b.bucket_key=$4)`
 	params := []any{filter.UserID, strings.TrimSpace(filter.Email), filter.Status, filter.BucketKey}
 	var total int64
@@ -139,7 +139,7 @@ func (s *RewardsService) Buckets(ctx context.Context, page RewardPage, filter Re
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	items := make([]RewardData, 0)
 	for rows.Next() {
 		b, err := scanRewardBucket(rows)
