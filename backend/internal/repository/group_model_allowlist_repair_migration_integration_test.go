@@ -13,12 +13,35 @@ import (
 
 const groupModelAllowlistRepairMigration = "236_group_model_allowlist_repair.sql"
 
+// Reconstruct the pre-236 table in this transaction. Today's public.groups has
+// dependents (including the video price directory) that didn't exist at 236.
+func groupModelAllowlistRepairTx(t *testing.T) *sql.Tx {
+	t.Helper()
+	tx := testTx(t)
+	ctx := t.Context()
+	_, err := tx.ExecContext(ctx, `
+SET LOCAL search_path TO pg_temp, pg_catalog;
+CREATE TEMP TABLE groups (
+    id BIGSERIAL PRIMARY KEY,
+    name VARCHAR(100) NOT NULL UNIQUE,
+    platform VARCHAR(50) NOT NULL DEFAULT 'anthropic',
+    rate_multiplier DECIMAL(10,4) NOT NULL DEFAULT 1,
+    status VARCHAR(20) NOT NULL DEFAULT 'active'
+) ON COMMIT DROP;`)
+	require.NoError(t, err)
+	legacy, err := dbmigrations.FS.ReadFile("143_group_models_list_config.sql")
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, string(legacy))
+	require.NoError(t, err)
+	return tx
+}
+
 // 236 keeps the fork's rolling-upgrade storage contract: both Ent and old
 // binaries use groups.models_list_config. It repairs databases that previously
 // accepted upstream's physical model_allowlist column without letting it
 // overwrite canonical policy data.
 func TestMigration236PreservesLegacyCanonicalStorage(t *testing.T) {
-	tx := testTx(t)
+	tx := groupModelAllowlistRepairTx(t)
 	ctx := context.Background()
 
 	// Exercise nullable/no-default recovery while preserving every non-SQL-NULL
@@ -63,7 +86,7 @@ RETURNING id
 }
 
 func TestMigration236PreservesCanonicalDataWhenBothColumnsExist(t *testing.T) {
-	tx := testTx(t)
+	tx := groupModelAllowlistRepairTx(t)
 	ctx := context.Background()
 
 	_, err := tx.ExecContext(ctx,
@@ -96,7 +119,7 @@ RETURNING id
 }
 
 func TestMigration236RestoresCanonicalColumnFromAlternateOnlyAndIsRepeatable(t *testing.T) {
-	tx := testTx(t)
+	tx := groupModelAllowlistRepairTx(t)
 	ctx := context.Background()
 
 	_, err := tx.ExecContext(ctx, `
@@ -131,11 +154,13 @@ RETURNING id
 }
 
 func TestMigration236CreatesCanonicalColumnWhenBothAreMissing(t *testing.T) {
-	tx := testTx(t)
+	tx := groupModelAllowlistRepairTx(t)
 	ctx := context.Background()
 
 	_, err := tx.ExecContext(ctx, "ALTER TABLE groups DROP COLUMN models_list_config")
 	require.NoError(t, err)
+	requireColumnPresence(ctx, t, tx, "models_list_config", false)
+	requireColumnPresence(ctx, t, tx, "model_allowlist", false)
 
 	var groupID int64
 	require.NoError(t, tx.QueryRowContext(ctx, `
