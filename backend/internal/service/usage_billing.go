@@ -37,13 +37,15 @@ type UsageBillingCommand struct {
 	CacheCreationTokens int
 	CacheReadTokens     int
 	ImageCount          int
+	VideoCount          int
 	MediaType           string
 
-	BalanceCost         float64
-	SubscriptionCost    float64
-	APIKeyQuotaCost     float64
-	APIKeyRateLimitCost float64
-	AccountQuotaCost    float64
+	DisallowBonusBalance bool // Media billed against permanent credit only; not part of request identity.
+	BalanceCost          float64
+	SubscriptionCost     float64
+	APIKeyQuotaCost      float64
+	APIKeyRateLimitCost  float64
+	AccountQuotaCost     float64
 	// AccountRequestCount is an optional settlement hint, excluded from the
 	// fingerprint so quota configuration changes preserve request deduplication.
 	AccountRequestCount int
@@ -59,6 +61,7 @@ func (c *UsageBillingCommand) Normalize() {
 		return
 	}
 	c.RequestID = strings.TrimSpace(c.RequestID)
+	c.DisallowBonusBalance = c.DisallowBonusBalance || c.VideoCount > 0
 	if strings.TrimSpace(c.RequestFingerprint) == "" {
 		c.RequestFingerprint = buildUsageBillingFingerprint(c)
 	}
@@ -176,6 +179,8 @@ type UsageBillingApplyResult struct {
 	Applied              bool
 	APIKeyQuotaExhausted bool
 	NewBalance           *float64           // post-deduction balance (nil = no balance deduction)
+	BonusBalanceChanged  bool               // Invalidate the fenced effective balance after commit.
+	BonusDeducted        float64            // Actual complimentary credit used for this request.
 	BalanceOverdrafted   bool               // true when the sufficient-balance guard missed and debt was still recorded
 	QuotaState           *AccountQuotaState // post-increment quota state (nil = no quota increment)
 }
@@ -228,6 +233,7 @@ type BatchImageBalanceHoldResult struct {
 	Applied       bool
 	NewBalance    *float64
 	FrozenBalance *float64
+	BonusDeducted float64
 }
 
 type UsageBillingRepository interface {

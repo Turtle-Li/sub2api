@@ -22,6 +22,7 @@ func RegisterUserRoutes(
 	cfg *config.Config,
 ) {
 	authenticated := registerUserAuthenticatedRoutes(v1, h, jwtAuth, auditLog, settingService, panelRateLimiter)
+	registerRewardsUserRoutes(authenticated, h.Rewards)
 	registerImageStudioRoutes(authenticated, h, apiKeyService, subscriptionService, cfg, settingService)
 	registerVideoStudioRoutes(authenticated, h, apiKeyService, subscriptionService, cfg, settingService)
 	if h.APIKey != nil {

@@ -617,6 +617,27 @@ func (_u *UsageLogUpdate) AddActualCost(v float64) *UsageLogUpdate {
 	return _u
 }
 
+// SetBonusCost sets the "bonus_cost" field.
+func (_u *UsageLogUpdate) SetBonusCost(v float64) *UsageLogUpdate {
+	_u.mutation.ResetBonusCost()
+	_u.mutation.SetBonusCost(v)
+	return _u
+}
+
+// SetNillableBonusCost sets the "bonus_cost" field if the given value is not nil.
+func (_u *UsageLogUpdate) SetNillableBonusCost(v *float64) *UsageLogUpdate {
+	if v != nil {
+		_u.SetBonusCost(*v)
+	}
+	return _u
+}
+
+// AddBonusCost adds value to the "bonus_cost" field.
+func (_u *UsageLogUpdate) AddBonusCost(v float64) *UsageLogUpdate {
+	_u.mutation.AddBonusCost(v)
+	return _u
+}
+
 // SetCurrency sets the "currency" field.
 func (_u *UsageLogUpdate) SetCurrency(v string) *UsageLogUpdate {
 	_u.mutation.SetCurrency(v)
@@ -1353,6 +1374,12 @@ func (_u *UsageLogUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.AddedActualCost(); ok {
 		_spec.AddField(usagelog.FieldActualCost, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.BonusCost(); ok {
+		_spec.SetField(usagelog.FieldBonusCost, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedBonusCost(); ok {
+		_spec.AddField(usagelog.FieldBonusCost, field.TypeFloat64, value)
 	}
 	if value, ok := _u.mutation.Currency(); ok {
 		_spec.SetField(usagelog.FieldCurrency, field.TypeString, value)
@@ -2224,6 +2251,27 @@ func (_u *UsageLogUpdateOne) AddActualCost(v float64) *UsageLogUpdateOne {
 	return _u
 }
 
+// SetBonusCost sets the "bonus_cost" field.
+func (_u *UsageLogUpdateOne) SetBonusCost(v float64) *UsageLogUpdateOne {
+	_u.mutation.ResetBonusCost()
+	_u.mutation.SetBonusCost(v)
+	return _u
+}
+
+// SetNillableBonusCost sets the "bonus_cost" field if the given value is not nil.
+func (_u *UsageLogUpdateOne) SetNillableBonusCost(v *float64) *UsageLogUpdateOne {
+	if v != nil {
+		_u.SetBonusCost(*v)
+	}
+	return _u
+}
+
+// AddBonusCost adds value to the "bonus_cost" field.
+func (_u *UsageLogUpdateOne) AddBonusCost(v float64) *UsageLogUpdateOne {
+	_u.mutation.AddBonusCost(v)
+	return _u
+}
+
 // SetCurrency sets the "currency" field.
 func (_u *UsageLogUpdateOne) SetCurrency(v string) *UsageLogUpdateOne {
 	_u.mutation.SetCurrency(v)
@@ -2990,6 +3038,12 @@ func (_u *UsageLogUpdateOne) sqlSave(ctx context.Context) (_node *UsageLog, err 
 	}
 	if value, ok := _u.mutation.AddedActualCost(); ok {
 		_spec.AddField(usagelog.FieldActualCost, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.BonusCost(); ok {
+		_spec.SetField(usagelog.FieldBonusCost, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedBonusCost(); ok {
+		_spec.AddField(usagelog.FieldBonusCost, field.TypeFloat64, value)
 	}
 	if value, ok := _u.mutation.Currency(); ok {
 		_spec.SetField(usagelog.FieldCurrency, field.TypeString, value)

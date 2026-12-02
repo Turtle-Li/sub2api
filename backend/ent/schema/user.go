@@ -52,6 +52,9 @@ func (User) Fields() []ent.Field {
 		field.Float("frozen_balance").
 			SchemaType(map[string]string{dialect.Postgres: "decimal(20,8)"}).
 			Default(0),
+		field.Float("bonus_balance").
+			SchemaType(map[string]string{dialect.Postgres: "decimal(20,8)"}).
+			Default(0),
 		// wallet_available_paid and wallet_frozen_paid are the refundable paid
 		// principal contained in the two aggregate balance buckets. Gifted and
 		// legacy-unattributed credit is the remainder. PostgreSQL migration 245

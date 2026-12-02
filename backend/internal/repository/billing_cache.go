@@ -16,13 +16,16 @@ import (
 )
 
 const (
-	// Balance cache entries use a v2 key so a draining pre-fence binary cannot
-	// repopulate the authorization value that a compatible reader will accept.
-	// The strict invalidator removes both keys so the old process also loses its
-	// cached value promptly while it drains.
-	billingBalanceKeyPrefix       = "billing:balance:v2:"
-	billingBalanceLegacyKeyPrefix = "billing:balance:"
-	billingBalanceFenceKeyPrefix  = "billing:balance:fence:v2:"
+	// Balance cache entries use a v3 key so a draining pre-bonus-balance v2
+	// binary never reads the combined (permanent + bonus) authorization balance
+	// or overwrites its PEXPIREAT deadline during blue/green traffic split.
+	// The strict invalidator advances both v3 and v2 fences and removes v3, v2,
+	// and legacy keys so draining processes also lose stale balances promptly.
+	billingBalanceKeyPrefix        = "billing:balance:v3:"
+	billingBalanceV2KeyPrefix      = "billing:balance:v2:"
+	billingBalanceLegacyKeyPrefix  = "billing:balance:"
+	billingBalanceFenceKeyPrefix   = "billing:balance:fence:v3:"
+	billingBalanceV2FenceKeyPrefix = "billing:balance:fence:v2:"
 	// v2 isolates fenced subscription authorization entries from an older
 	// binary's unconditional HSET writes during a rolling release. The
 	// invalidator still deletes the legacy key so a draining process loses its
@@ -62,12 +65,20 @@ func billingBalanceKey(userID int64) string {
 	return fmt.Sprintf("%s%d", billingBalanceKeyPrefix, userID)
 }
 
+func billingBalanceV2Key(userID int64) string {
+	return fmt.Sprintf("%s%d", billingBalanceV2KeyPrefix, userID)
+}
+
 func legacyBillingBalanceKey(userID int64) string {
 	return fmt.Sprintf("%s%d", billingBalanceLegacyKeyPrefix, userID)
 }
 
 func billingBalanceFenceKey(userID int64) string {
 	return fmt.Sprintf("%s%d", billingBalanceFenceKeyPrefix, userID)
+}
+
+func billingBalanceV2FenceKey(userID int64) string {
+	return fmt.Sprintf("%s%d", billingBalanceV2FenceKeyPrefix, userID)
 }
 
 // billingSubKey generates the Redis key for subscription cache.
@@ -113,8 +124,7 @@ var (
 			return 0
 		end
 		local newVal = tonumber(current) - tonumber(ARGV[1])
-		redis.call('SET', KEYS[1], newVal)
-		redis.call('EXPIRE', KEYS[1], ARGV[2])
+		redis.call('SET', KEYS[1], newVal, 'KEEPTTL')
 		return 1
 	`)
 
@@ -178,13 +188,14 @@ var (
 		return ARGV[1]
 	`)
 
-	// balanceCacheInvalidateScript replaces the shared token and removes both
-	// compatible and legacy balance entries atomically. Tokens are unique, so
-	// expiry cannot recreate generation zero and admit a delayed pre-refund
+	// balanceCacheInvalidateScript replaces the shared v3 and v2 tokens and
+	// removes v3, v2, and legacy balance entries atomically. Tokens are unique,
+	// so expiry cannot recreate generation zero and admit a delayed pre-refund
 	// writer (the ABA failure of an expiring integer counter).
 	balanceCacheInvalidateScript = redis.NewScript(`
 		redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
-		redis.call('DEL', KEYS[2], KEYS[3])
+		redis.call('SET', KEYS[4], ARGV[1], 'EX', ARGV[2])
+		redis.call('DEL', KEYS[2], KEYS[3], KEYS[5])
 		return 1
 	`)
 
@@ -200,7 +211,16 @@ var (
 		if current ~= ARGV[1] then
 			return 0
 		end
+		local deadline = tonumber(ARGV[4])
+		local now
+		if deadline > 0 then
+			now = redis.call('TIME')
+			if deadline <= tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000) then return 0 end
+		end
 		redis.call('SET', KEYS[2], ARGV[2], 'EX', ARGV[3])
+		if deadline > 0 and redis.call('PTTL', KEYS[2]) > deadline - (tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)) then
+			redis.call('PEXPIREAT', KEYS[2], deadline)
+		end
 		return 1
 	`)
 
@@ -309,6 +329,10 @@ func (c *billingCache) CaptureBalanceCacheFence(ctx context.Context, userID int6
 // result means a concurrent invalidation won, so a caller holding a prior DB
 // snapshot must not recreate the authorization value.
 func (c *billingCache) SetUserBalanceIfFence(ctx context.Context, userID int64, balance float64, fence string) (bool, error) {
+	return c.SetUserBalanceIfFenceUntil(ctx, userID, balance, fence, time.Time{})
+}
+
+func (c *billingCache) SetUserBalanceIfFenceUntil(ctx context.Context, userID int64, balance float64, fence string, expiry time.Time) (bool, error) {
 	if c.bypassCurrencyCache() || strings.TrimSpace(fence) == "" {
 		return false, nil
 	}
@@ -317,6 +341,7 @@ func (c *billingCache) SetUserBalanceIfFence(ctx context.Context, userID int64, 
 		fence,
 		strconv.FormatFloat(balance, 'f', -1, 64),
 		int(jitteredTTL().Seconds()),
+		expiry.UnixMilli(),
 	).Int64()
 	if err != nil {
 		return false, err
@@ -329,7 +354,7 @@ func (c *billingCache) DeductUserBalance(ctx context.Context, userID int64, amou
 		return nil
 	}
 	key := billingBalanceKey(userID)
-	_, err := deductBalanceScript.Run(ctx, c.rdb, []string{key}, amount, int(jitteredTTL().Seconds())).Result()
+	_, err := deductBalanceScript.Run(ctx, c.rdb, []string{key}, amount).Result()
 	if err != nil && !errors.Is(err, redis.Nil) {
 		log.Printf("Warning: deduct balance cache failed for user %d: %v", userID, err)
 		return err
@@ -347,7 +372,13 @@ func (c *billingCache) InvalidateUserBalance(ctx context.Context, userID int64) 
 // extension used by strict reviewed-refund authorization boundaries.
 func (c *billingCache) InvalidateUserBalanceWithFence(ctx context.Context, userID int64) error {
 	_, err := balanceCacheInvalidateScript.Run(ctx, c.rdb,
-		[]string{billingBalanceFenceKey(userID), billingBalanceKey(userID), legacyBillingBalanceKey(userID)},
+		[]string{
+			billingBalanceFenceKey(userID),
+			billingBalanceKey(userID),
+			legacyBillingBalanceKey(userID),
+			billingBalanceV2FenceKey(userID),
+			billingBalanceV2Key(userID),
+		},
 		uuid.NewString(),
 		int(billingBalanceFenceTTL.Seconds()),
 	).Result()

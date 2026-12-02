@@ -11,6 +11,7 @@ import (
 	"github.com/lib/pq"
 	"github.com/shopspring/decimal"
 
+	"github.com/Wei-Shaw/sub2api/internal/bonusbalance"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
@@ -74,6 +75,10 @@ func (r *usageBillingRepository) ApplyBatch(ctx context.Context, cmds []*service
 	for i := range cmds {
 		if applied[i] {
 			outcomes[i].Result = &service.UsageBillingApplyResult{Applied: true}
+		} else if outcomes[i].Result != nil && cmds[i].BalanceCost > 0 && !cmds[i].DisallowBonusBalance {
+			if err := readUsageBonusReceipt(ctx, tx, cmds[i], outcomes[i].Result); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -348,29 +353,45 @@ func applyUsageBillingBatchBalance(ctx context.Context, tx *sql.Tx, userID int64
 		return nil
 	}
 
-	var newBalance decimal.Decimal
-	err := tx.QueryRowContext(ctx, `
-		UPDATE users
-		SET balance = balance - $1,
-			updated_at = NOW()
-		WHERE id = $2 AND deleted_at IS NULL
-		RETURNING balance
-	`, group.sum, userID).Scan(&newBalance)
-	if errors.Is(err, sql.ErrNoRows) {
-		return service.ErrUserNotFound
-	}
-	if err != nil {
-		return err
-	}
-
-	running := newBalance.Add(group.sum)
-	for _, i := range group.indexes {
-		cost := usageBillingAmount(cmds[i].BalanceCost)
-		sufficient := running.GreaterThanOrEqual(cost)
-		running = running.Sub(cost)
-		balance := running.InexactFloat64()
-		outcomes[i].Result.NewBalance = &balance
-		outcomes[i].Result.BalanceOverdrafted = !sufficient
+	// Normally the batch is a single debit. A mixed policy batch applies
+	// contiguous runs in request order so a permanent-only debit cannot
+	// consume bonus or change another request's overdraft assessment.
+	for start := 0; start < len(group.indexes); {
+		end := start + 1
+		disallow := cmds[group.indexes[start]].DisallowBonusBalance
+		for end < len(group.indexes) && cmds[group.indexes[end]].DisallowBonusBalance == disallow {
+			end++
+		}
+		sum := group.sum
+		if start != 0 || end != len(group.indexes) {
+			sum = decimal.Zero
+			for _, i := range group.indexes[start:end] {
+				sum = sum.Add(usageBillingAmount(cmds[i].BalanceCost))
+			}
+		}
+		after, _, changed, bonus, err := bonusbalance.Deduct(ctx, tx, userID, sum, disallow)
+		if errors.Is(err, sql.ErrNoRows) {
+			return service.ErrUserNotFound
+		}
+		if err != nil {
+			return err
+		}
+		running := after.Add(sum)
+		for _, i := range group.indexes[start:end] {
+			cost := usageBillingAmount(cmds[i].BalanceCost)
+			running = running.Sub(cost)
+			used := decimal.Min(bonus, cost)
+			bonus = bonus.Sub(used)
+			balance := running.InexactFloat64()
+			outcomes[i].Result.NewBalance = &balance
+			outcomes[i].Result.BalanceOverdrafted = running.IsNegative()
+			outcomes[i].Result.BonusBalanceChanged = changed
+			outcomes[i].Result.BonusDeducted = used.InexactFloat64()
+			if err := storeUsageBonusReceipt(ctx, tx, cmds[i].RequestID, cmds[i].APIKeyID, used); err != nil {
+				return err
+			}
+		}
+		start = end
 	}
 	return nil
 }

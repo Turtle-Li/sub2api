@@ -205,6 +205,11 @@ func ActualCost(v float64) predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldEQ(FieldActualCost, v))
 }
 
+// BonusCost applies equality check predicate on the "bonus_cost" field. It's identical to BonusCostEQ.
+func BonusCost(v float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEQ(FieldBonusCost, v))
+}
+
 // Currency applies equality check predicate on the "currency" field. It's identical to CurrencyEQ.
 func Currency(v string) predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldEQ(FieldCurrency, v))
@@ -1643,6 +1648,46 @@ func ActualCostLT(v float64) predicate.UsageLog {
 // ActualCostLTE applies the LTE predicate on the "actual_cost" field.
 func ActualCostLTE(v float64) predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldLTE(FieldActualCost, v))
+}
+
+// BonusCostEQ applies the EQ predicate on the "bonus_cost" field.
+func BonusCostEQ(v float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEQ(FieldBonusCost, v))
+}
+
+// BonusCostNEQ applies the NEQ predicate on the "bonus_cost" field.
+func BonusCostNEQ(v float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNEQ(FieldBonusCost, v))
+}
+
+// BonusCostIn applies the In predicate on the "bonus_cost" field.
+func BonusCostIn(vs ...float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldIn(FieldBonusCost, vs...))
+}
+
+// BonusCostNotIn applies the NotIn predicate on the "bonus_cost" field.
+func BonusCostNotIn(vs ...float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNotIn(FieldBonusCost, vs...))
+}
+
+// BonusCostGT applies the GT predicate on the "bonus_cost" field.
+func BonusCostGT(v float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldGT(FieldBonusCost, v))
+}
+
+// BonusCostGTE applies the GTE predicate on the "bonus_cost" field.
+func BonusCostGTE(v float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldGTE(FieldBonusCost, v))
+}
+
+// BonusCostLT applies the LT predicate on the "bonus_cost" field.
+func BonusCostLT(v float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldLT(FieldBonusCost, v))
+}
+
+// BonusCostLTE applies the LTE predicate on the "bonus_cost" field.
+func BonusCostLTE(v float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldLTE(FieldBonusCost, v))
 }
 
 // CurrencyEQ applies the EQ predicate on the "currency" field.

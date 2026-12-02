@@ -114,6 +114,9 @@ func (UsageLog) Fields() []ent.Field {
 		field.Float("actual_cost").
 			Default(0).
 			SchemaType(map[string]string{dialect.Postgres: "decimal(20,10)"}),
+		field.Float("bonus_cost").
+			Default(0).
+			SchemaType(map[string]string{dialect.Postgres: "numeric(20,8)"}),
 		field.String("currency").
 			MaxLen(3).
 			Default("USD").

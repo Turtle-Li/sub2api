@@ -29,6 +29,18 @@ import (
 	"github.com/tidwall/sjson"
 )
 
+func TestUsageRecordTaskRetainsVideoFundingPolicy(t *testing.T) {
+	ctx := service.WithPermanentMediaFunding(context.Background())
+	task, abandon := wrapUsageRecordTaskContext(ctx, func(worker context.Context) {
+		require.True(t, service.RequiresPermanentMeteredBalance(worker))
+	})
+	defer abandon()
+	task(context.Background())
+	require.False(t, service.RequiresPermanentMeteredBalance(usageRecordContext(
+		service.WithAsyncImageTaskStorage(context.Background(), "test-image-task"), context.Background(),
+	)))
+}
+
 func TestOpenAIHandleStreamingAwareError_JSONEscaping(t *testing.T) {
 	tests := []struct {
 		name    string

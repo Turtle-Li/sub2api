@@ -1,0 +1,883 @@
+<template>
+  <AppLayout>
+    <div class="mx-auto max-w-6xl space-y-6 pb-8">
+      <!-- Page Header -->
+      <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 class="text-xl font-semibold tracking-tight text-gray-900 dark:text-white">
+            {{ t('rewards.center.title') }}
+          </h1>
+          <p class="mt-1 text-sm text-gray-500 dark:text-dark-400">
+            {{ t('rewards.center.subtitle') }}
+          </p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <router-link
+            to="/games"
+            class="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3.5 py-2 text-sm font-medium text-gray-700 shadow-sm transition-colors hover:bg-gray-50 dark:border-dark-700 dark:bg-dark-800 dark:text-dark-100 dark:hover:bg-dark-700"
+          >
+            <svg class="h-4 w-4 text-primary-600 dark:text-primary-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.6">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M14.25 6.087c0-.355.186-.676.401-.959.221-.29.349-.634.349-1.003 0-1.036-1.007-1.875-2.25-1.875s-2.25.84-2.25 1.875c0 .369.128.713.349 1.003.215.283.401.604.401.959v0a.64.64 0 01-.657.643 48.39 48.39 0 01-4.163-.3c.186 1.613.293 3.25.315 4.907a.656.656 0 01-.658.663v0c-.355 0-.676-.186-.959-.401a1.647 1.647 0 00-1.003-.349c-1.036 0-1.875 1.007-1.875 2.25s.84 2.25 1.875 2.25c.369 0 .713-.128 1.003-.349.283-.215.604-.401.959-.401v0c.31 0 .555.26.532.57a48.039 48.039 0 01-.642 5.056c1.518.19 3.058.309 4.616.354a.64.64 0 00.657-.643v0c0-.355-.186-.676-.401-.959a1.647 1.647 0 01-.349-1.003c0-1.035 1.008-1.875 2.25-1.875 1.243 0 2.25.84 2.25 1.875 0 .369-.128.713-.349 1.003-.215.283-.4.604-.4.959v0c0 .333.277.599.61.58a48.1 48.1 0 005.427-.63 48.05 48.05 0 00.582-4.717.532.532 0 00-.533-.57v0c-.355 0-.676.186-.959.401-.29.221-.634.349-1.003.349-1.035 0-1.875-1.007-1.875-2.25s.84-2.25 1.875-2.25c.37 0 .713.128 1.003.349.283.215.604.401.96.401v0a.656.656 0 00.658-.663 48.422 48.422 0 00-.37-5.36c-1.886.342-3.81.574-5.766.689a.578.578 0 01-.61-.58v0z" />
+            </svg>
+            {{ t('rewards.common.goToGames') }}
+          </router-link>
+          <button
+            type="button"
+            class="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-50 dark:border-dark-700 dark:bg-dark-800 dark:text-dark-300 dark:hover:bg-dark-700"
+            :disabled="loading"
+            @click="refreshAll"
+          >
+            <svg class="h-4 w-4" :class="loading && 'animate-spin'" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.6">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" />
+            </svg>
+            {{ t('rewards.common.refresh') }}
+          </button>
+        </div>
+      </div>
+
+      <!-- Loading Skeleton -->
+      <div v-if="loading && !overview" class="grid gap-4 md:grid-cols-3">
+        <div v-for="n in 3" :key="n" class="h-36 animate-pulse rounded-2xl border border-gray-200 bg-gray-100/70 dark:border-dark-700 dark:bg-dark-800/70" />
+      </div>
+
+      <!-- Disabled State -->
+      <div
+        v-else-if="overview && !overview.enabled"
+        class="rounded-2xl border border-gray-200 bg-white p-10 text-center dark:border-dark-700 dark:bg-dark-800"
+      >
+        <p class="text-base font-medium text-gray-900 dark:text-white">{{ t('rewards.common.disabledTitle') }}</p>
+        <p class="mt-1 text-sm text-gray-500 dark:text-dark-400">{{ t('rewards.common.disabledDesc') }}</p>
+      </div>
+
+      <template v-else-if="overview">
+        <!-- Top 3 Summary Cards -->
+        <div class="grid gap-4 lg:grid-cols-3">
+          <!-- Card 1: Membership & Multiplier -->
+          <div class="rounded-2xl border border-gray-200/80 bg-white p-5 shadow-sm dark:border-dark-700 dark:bg-dark-800/90">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-dark-400">
+                {{ t('rewards.center.levelMultiplier') }}
+              </span>
+              <span class="rounded-full bg-primary-50 px-2.5 py-0.5 text-xs font-semibold text-primary-700 dark:bg-primary-900/30 dark:text-primary-300">
+                {{ overview.membership.multiplier_percent }}%
+              </span>
+            </div>
+            <div class="mt-3 flex items-center gap-3">
+              <MembershipBadge :level="badgeLevel" class="h-10 w-10 shrink-0" />
+              <div class="min-w-0">
+                <div class="flex items-center gap-2">
+                  <span class="truncate text-base font-semibold text-gray-900 dark:text-white">
+                    {{ overview.membership.display_name }}
+                  </span>
+                  <span class="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[11px] text-gray-600 dark:bg-dark-700 dark:text-dark-300">
+                    Lv.{{ overview.membership.level }}
+                  </span>
+                </div>
+                <p class="mt-0.5 text-xs text-gray-500 dark:text-dark-400">
+                  {{ t('rewards.games.farmStatusUnlocked', { count: overview.membership.unlocked_plots }) }}
+                  <template v-if="overview.membership.monthly_makeup_limit > 0">
+                    · {{ t('rewards.center.makeupProtection', { left: Math.max(0, overview.membership.monthly_makeup_limit - overview.membership.monthly_makeup_used), limit: overview.membership.monthly_makeup_limit }) }}
+                  </template>
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Card 2: Weekly Expiring Bonus Balance -->
+          <div class="rounded-2xl border border-emerald-200/80 bg-gradient-to-br from-emerald-50/60 via-white to-white p-5 shadow-sm dark:border-emerald-900/50 dark:from-emerald-950/30 dark:via-dark-800/90 dark:to-dark-800/90">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-medium uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
+                {{ t('rewards.center.activeBonus') }}
+              </span>
+              <span class="text-xs text-gray-500 dark:text-dark-400">
+                {{ t('rewards.center.activeBonusCap', { cap: formatMoney(overview.bonus_balance.max_active_limit) }) }}
+              </span>
+            </div>
+            <div class="mt-2 flex items-baseline gap-2">
+              <span class="text-2xl font-bold tracking-tight text-emerald-700 dark:text-emerald-300" data-test="rewards-bonus-total">
+                {{ formatMoney(overview.bonus_balance.total_remaining) }}
+              </span>
+              <span class="text-xs text-gray-500 dark:text-dark-400">
+                {{ t('rewards.center.currentWeekBucket', { bucket: overview.bonus_balance.current_bucket_key }) }}
+              </span>
+            </div>
+            <div v-if="overview.bonus_balance.active_buckets.length > 0" class="mt-2.5 space-y-1">
+              <div
+                v-for="(bucket, idx) in overview.bonus_balance.active_buckets"
+                :key="bucket.id || bucket.bucket_key"
+                class="flex items-center justify-between rounded-lg bg-white/80 px-2.5 py-1 text-xs dark:bg-dark-900/60"
+              >
+                <div class="flex items-center gap-1.5">
+                  <span class="font-mono text-gray-700 dark:text-dark-200">{{ bucket.bucket_key }}</span>
+                  <span
+                    v-if="idx === 0"
+                    class="rounded bg-emerald-600/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-200"
+                  >
+                    {{ t('rewards.center.bucketPriorityTag') }}
+                  </span>
+                </div>
+                <div class="flex items-center gap-2">
+                  <span class="font-semibold text-emerald-700 dark:text-emerald-300">{{ formatMoney(bucket.remaining_amount) }}</span>
+                  <span class="text-[11px] text-gray-400 dark:text-dark-400">{{ formatShortTime(bucket.expires_at) }}</span>
+                </div>
+              </div>
+            </div>
+            <p v-else class="mt-2 text-xs text-gray-500 dark:text-dark-400">
+              {{ t('rewards.center.noActiveBonus') }}
+            </p>
+            <p class="mt-2 text-[11px] text-emerald-800/75 dark:text-emerald-300/75">
+              {{ t('rewards.common.asyncExcludedHint') }}
+            </p>
+          </div>
+
+          <!-- Card 3: Reward Wallet -->
+          <div class="rounded-2xl border border-gray-200/80 bg-white p-5 shadow-sm dark:border-dark-700 dark:bg-dark-800/90">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-dark-400">
+                {{ t('rewards.center.walletTitle') }}
+              </span>
+              <router-link to="/games/farm" class="text-xs font-medium text-primary-600 hover:underline dark:text-primary-400">
+                {{ t('rewards.games.enterFarm') }} →
+              </router-link>
+            </div>
+            <div class="mt-3 grid grid-cols-3 gap-2.5">
+              <div class="rounded-xl bg-gray-50 p-2.5 text-center dark:bg-dark-900/60">
+                <div class="text-lg font-bold text-gray-900 dark:text-white">{{ overview.wallet.lottery_tickets }}</div>
+                <div class="mt-0.5 text-[11px] text-gray-500 dark:text-dark-400">{{ t('rewards.common.ticketsUnit') }}</div>
+              </div>
+              <div class="rounded-xl bg-gray-50 p-2.5 text-center dark:bg-dark-900/60">
+                <div class="text-lg font-bold text-amber-600 dark:text-amber-400">{{ overview.wallet.farm_coins }}</div>
+                <div class="mt-0.5 text-[11px] text-gray-500 dark:text-dark-400">{{ t('rewards.common.coinsUnit') }}</div>
+              </div>
+              <div class="rounded-xl bg-gray-50 p-2.5 text-center dark:bg-dark-900/60">
+                <div class="text-lg font-bold text-sky-600 dark:text-sky-400">{{ overview.wallet.water_drops }}</div>
+                <div class="mt-0.5 text-[11px] text-gray-500 dark:text-dark-400">{{ t('rewards.common.dropsUnit') }}</div>
+              </div>
+            </div>
+            <p class="mt-2.5 text-[11px] text-gray-500 dark:text-dark-400">
+              {{ t('rewards.common.weeklyBucketHint') }}
+            </p>
+          </div>
+        </div>
+
+        <!-- Eligibility Gate Banner -->
+        <div
+          v-if="!overview.eligibility.eligible"
+          class="flex flex-col gap-3 rounded-2xl border border-amber-200 bg-amber-50/80 p-4 sm:flex-row sm:items-center sm:justify-between dark:border-amber-800/60 dark:bg-amber-950/30"
+          data-test="rewards-eligibility-banner"
+        >
+          <div class="space-y-1">
+            <h2 class="text-sm font-semibold text-amber-900 dark:text-amber-200">
+              {{ t('rewards.center.eligibilityBlockedTitle') }}
+            </h2>
+            <p class="text-xs text-amber-800/90 dark:text-amber-300/90">
+              {{
+                overview.eligibility.match_mode === 'and'
+                  ? t('rewards.center.eligibilityBlockedAnd', {
+                      minRecharged: overview.eligibility.min_total_recharged,
+                      minLevel: overview.eligibility.min_membership_level,
+                      currentRecharged: overview.eligibility.current_recharged.toFixed(2),
+                    })
+                  : t('rewards.center.eligibilityBlockedOr', {
+                      minRecharged: overview.eligibility.min_total_recharged,
+                      minLevel: overview.eligibility.min_membership_level,
+                      currentRecharged: overview.eligibility.current_recharged.toFixed(2),
+                    })
+              }}
+            </p>
+          </div>
+          <router-link
+            to="/purchase"
+            class="inline-flex shrink-0 items-center justify-center rounded-xl bg-amber-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-amber-700"
+          >
+            {{ t('rewards.common.goToRecharge') }}
+          </router-link>
+        </div>
+
+        <!-- Main Dual-Column Area: Daily Check-in + Blind Box Lottery -->
+        <div class="grid gap-6 lg:grid-cols-12">
+          <!-- Left 7 Cols: Daily Check-in -->
+          <section
+            v-if="overview.checkin_enabled"
+            class="rounded-2xl border border-gray-200/80 bg-white p-6 shadow-sm lg:col-span-7 dark:border-dark-700 dark:bg-dark-800/90"
+          >
+            <div class="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 class="text-base font-semibold text-gray-900 dark:text-white">
+                  {{ t('rewards.center.checkinCardTitle') }}
+                </h2>
+                <p class="mt-0.5 text-xs text-gray-500 dark:text-dark-400">
+                  {{
+                    t('rewards.center.streakStats', {
+                      current: overview.checkin.current_streak,
+                      longest: overview.checkin.longest_streak,
+                      total: overview.checkin.total_checkins,
+                    })
+                  }}
+                </p>
+              </div>
+              <span class="rounded-full bg-gray-100 px-3 py-1 text-xs font-medium text-gray-700 dark:bg-dark-700 dark:text-dark-200">
+                {{
+                  t('rewards.center.checkinCycleProgress', {
+                    day: overview.checkin.cycle_day,
+                    total: overview.checkin.cycle_days,
+                  })
+                }}
+              </span>
+            </div>
+
+            <!-- 7-Day Cycle Stepper -->
+            <div class="mt-5 grid grid-cols-4 gap-2.5 sm:grid-cols-7">
+              <div
+                v-for="day in cycleDaySlots"
+                :key="day"
+                class="relative flex flex-col items-center justify-between rounded-xl border p-2.5 text-center transition-all"
+                :class="getDaySlotClass(day)"
+              >
+                <span class="text-[11px] font-medium">
+                  {{ t('rewards.center.dayLabel', { day }) }}
+                </span>
+                <div class="my-2 flex h-7 w-7 items-center justify-center rounded-full" :class="getDayCircleClass(day)">
+                  <svg
+                    v-if="day <= completedCycleDays"
+                    class="h-4 w-4"
+                    fill="none"
+                    viewBox="0 0 24 24"
+                    stroke="currentColor"
+                    stroke-width="2.2"
+                  >
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M4.5 12.75l6 6 9-13.5" />
+                  </svg>
+                  <svg
+                    v-else-if="day === overview.checkin.cycle_days"
+                    class="h-4 w-4"
+                    fill="none"
+                    viewBox="0 0 24 24"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                  >
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M21 11.25v8.25a1.5 1.5 0 01-1.5 1.5H5.25a1.5 1.5 0 01-1.5-1.5v-8.25M12 4.875A2.625 2.625 0 109.375 7.5H12m0-2.625V7.5m0-2.625A2.625 2.625 0 1114.625 7.5H12m0 0V21m-8.625-9.75h18c.621 0 1.125-.504 1.125-1.125v-1.5c0-.621-.504-1.125-1.125-1.125h-18c-.621 0-1.125.504-1.125 1.125v1.5c0 .621.504 1.125 1.125 1.125z" />
+                  </svg>
+                  <span v-else class="text-xs font-semibold">{{ day }}</span>
+                </div>
+                <span
+                  v-if="day === overview.checkin.cycle_days"
+                  class="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-900/40 dark:text-amber-200"
+                >
+                  {{ t('rewards.center.milestoneTag') }}
+                </span>
+                <span v-else class="text-[10px] opacity-75">
+                  +{{ overview.checkin.daily_water_drops }}{{ t('rewards.common.dropsUnit') }}
+                </span>
+              </div>
+            </div>
+
+            <!-- Estimate & Action -->
+            <div class="mt-5 rounded-xl bg-gray-50 p-4 dark:bg-dark-900/60">
+              <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div class="space-y-1">
+                  <p class="text-xs font-medium text-gray-800 dark:text-dark-100">
+                    {{
+                      t('rewards.center.todayEstimate', {
+                        range: checkinEstimateRange,
+                        percent: overview.membership.multiplier_percent,
+                      })
+                    }}
+                  </p>
+                  <p class="text-[11px] text-gray-500 dark:text-dark-400">
+                    {{
+                      t('rewards.center.day7Milestone', {
+                        days: overview.checkin.cycle_days,
+                        credit: formatMoney(overview.checkin.streak_bonus_credit),
+                        tickets: overview.checkin.streak_bonus_lottery_tickets,
+                      })
+                    }}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-test="rewards-checkin-btn"
+                  class="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold shadow-sm transition-all disabled:cursor-not-allowed disabled:opacity-55"
+                  :class="
+                    overview.checkin.checked_in_today
+                      ? 'border border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-300'
+                      : 'bg-primary-600 text-white hover:bg-primary-700'
+                  "
+                  :disabled="!overview.eligibility.eligible || overview.checkin.checked_in_today || checkingIn"
+                  @click="startCheckinFlow"
+                >
+                  <svg v-if="overview.checkin.checked_in_today" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M4.5 12.75l6 6 9-13.5" />
+                  </svg>
+                  {{ overview.checkin.checked_in_today ? t('rewards.center.checkedInButton') : t('rewards.center.checkinButton') }}
+                </button>
+              </div>
+            </div>
+
+            <!-- Last Check-in Receipt -->
+            <div
+              v-if="lastCheckinResult"
+              class="mt-4 rounded-xl border border-emerald-200 bg-emerald-50/80 p-3.5 text-xs text-emerald-900 dark:border-emerald-800/60 dark:bg-emerald-950/30 dark:text-emerald-200"
+            >
+              <div class="font-semibold">{{ t('rewards.center.checkinSuccessTitle') }}</div>
+              <p class="mt-1">
+                {{
+                  t('rewards.center.checkinSuccessDesc', {
+                    amount: formatMoney(lastCheckinResult.final_credit + lastCheckinResult.streak_bonus_credit),
+                    bucket: lastCheckinResult.bucket_key,
+                    expires: formatShortTime(lastCheckinResult.expires_at),
+                  })
+                }}
+              </p>
+              <p v-if="lastCheckinResult.balance_capped" class="mt-1 text-amber-700 dark:text-amber-300">
+                {{ t('rewards.center.checkinCappedNote') }}
+              </p>
+            </div>
+
+            <!-- Recent Check-in Chips -->
+            <div v-if="overview.checkin.recent_records.length > 0" class="mt-4 flex flex-wrap gap-2">
+              <div
+                v-for="rec in overview.checkin.recent_records.slice(0, 5)"
+                :key="rec.checkin_date"
+                class="inline-flex items-center gap-1.5 rounded-lg border border-gray-200/80 bg-white px-2.5 py-1 text-[11px] text-gray-600 dark:border-dark-700 dark:bg-dark-900/40 dark:text-dark-300"
+              >
+                <span class="font-mono">{{ rec.checkin_date }}</span>
+                <span class="font-semibold text-emerald-600 dark:text-emerald-400">+{{ formatMoney(rec.final_credit + rec.streak_bonus_credit) }}</span>
+              </div>
+            </div>
+          </section>
+
+          <!-- Right 5 Cols: Blind-Box Lottery -->
+          <section
+            v-if="overview.lottery_enabled"
+            class="rounded-2xl border border-gray-200/80 bg-white p-6 shadow-sm lg:col-span-5 dark:border-dark-700 dark:bg-dark-800/90"
+          >
+            <div class="flex items-start justify-between gap-3">
+              <div>
+                <h2 class="text-base font-semibold text-gray-900 dark:text-white">
+                  {{ t('rewards.center.lotteryCardTitle') }}
+                </h2>
+                <p class="mt-0.5 text-xs text-gray-500 dark:text-dark-400">
+                  {{ t('rewards.center.lotteryTicketsLeft', { count: lottery?.tickets ?? overview.wallet.lottery_tickets }) }}
+                </p>
+              </div>
+              <span v-if="lottery" class="rounded-full bg-gray-100 px-2.5 py-0.5 text-[11px] text-gray-600 dark:bg-dark-700 dark:text-dark-300">
+                {{ t('rewards.center.lotteryDailyLimit', { used: lottery.daily_draws_used, limit: lottery.daily_draw_limit }) }}
+              </span>
+            </div>
+
+            <!-- Prize Grid -->
+            <div v-if="lottery && lottery.prizes.length > 0" class="mt-4 grid grid-cols-2 gap-2">
+              <div
+                v-for="(prize, idx) in lottery.prizes"
+                :key="prize.id"
+                class="rounded-xl border p-2.5 transition-all duration-150"
+                :class="
+                  highlightedPrizeIndex === idx
+                    ? 'scale-[1.02] border-primary-500 bg-primary-50/90 shadow-md ring-2 ring-primary-400/50 dark:border-primary-400 dark:bg-primary-950/40'
+                    : 'border-gray-200/80 bg-gray-50/70 dark:border-dark-700 dark:bg-dark-900/40'
+                "
+              >
+                <div class="flex items-center justify-between gap-1">
+                  <span class="truncate text-xs font-semibold text-gray-900 dark:text-white">{{ prize.name }}</span>
+                  <span class="shrink-0 font-mono text-[10px] text-gray-400 dark:text-dark-400">
+                    {{ prize.probability_percent.toFixed(1) }}%
+                  </span>
+                </div>
+                <div class="mt-1 flex items-center justify-between text-[11px]">
+                  <span :class="prizeTypeColor(prize.type)">{{ formatPrizeValue(prize.type, prize.amount) }}</span>
+                  <span class="text-[10px] text-gray-400 dark:text-dark-400">{{ t(`rewards.center.prizeTypes.${prize.type}`) }}</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="mt-4">
+              <button
+                type="button"
+                data-test="rewards-lottery-draw-btn"
+                class="w-full rounded-xl bg-gray-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-primary-600 dark:hover:bg-primary-700"
+                :disabled="!canDrawLottery || drawing"
+                @click="handleDrawLottery"
+              >
+                {{ drawing ? t('rewards.center.drawingButton') : t('rewards.center.drawButton') }}
+              </button>
+              <p v-if="(lottery?.tickets ?? overview.wallet.lottery_tickets) <= 0" class="mt-2 text-center text-[11px] text-gray-500 dark:text-dark-400">
+                {{ t('rewards.center.noTicketsHint') }}
+              </p>
+            </div>
+
+            <!-- Last Draw Result -->
+            <div
+              v-if="lastDrawResult"
+              class="mt-3 rounded-xl border border-primary-200 bg-primary-50/80 p-3 text-xs text-primary-900 dark:border-primary-800/60 dark:bg-primary-950/30 dark:text-primary-200"
+            >
+              <span class="font-semibold">{{ t('rewards.center.drawSuccess', { name: lastDrawResult.prize.name }) }}</span>
+              <span class="ml-1.5 opacity-85">{{ formatPrizeValue(lastDrawResult.prize.type, lastDrawResult.prize.amount) }}</span>
+            </div>
+
+            <!-- Recent Draws -->
+            <div class="mt-4 border-t border-gray-100 pt-3 dark:border-dark-700">
+              <h3 class="text-xs font-medium text-gray-500 dark:text-dark-400">
+                {{ t('rewards.center.recentDrawsTitle') }}
+              </h3>
+              <div v-if="lottery && lottery.recent_records.length > 0" class="mt-2 space-y-1.5">
+                <div
+                  v-for="item in lottery.recent_records.slice(0, 4)"
+                  :key="item.id"
+                  class="flex items-center justify-between text-xs"
+                >
+                  <span class="truncate text-gray-700 dark:text-dark-200">{{ item.prize_name }}</span>
+                  <span class="shrink-0 font-mono text-[11px] text-gray-400 dark:text-dark-400">{{ formatShortTime(item.created_at) }}</span>
+                </div>
+              </div>
+              <p v-else class="mt-2 text-xs text-gray-400 dark:text-dark-500">{{ t('rewards.center.noDrawsYet') }}</p>
+            </div>
+          </section>
+        </div>
+
+        <!-- Bottom: Expiring Bonus Credit Ledger -->
+        <section class="rounded-2xl border border-gray-200/80 bg-white p-6 shadow-sm dark:border-dark-700 dark:bg-dark-800/90">
+          <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <h2 class="text-base font-semibold text-gray-900 dark:text-white">
+              {{ t('rewards.center.ledgerTitle') }}
+            </h2>
+            <div class="inline-flex rounded-xl bg-gray-100 p-1 text-xs dark:bg-dark-900">
+              <button
+                v-for="filter in ledgerFilters"
+                :key="filter.value"
+                type="button"
+                class="rounded-lg px-3 py-1.5 font-medium transition-colors"
+                :class="
+                  ledgerFilter === filter.value
+                    ? 'bg-white text-gray-900 shadow-sm dark:bg-dark-700 dark:text-white'
+                    : 'text-gray-500 hover:text-gray-700 dark:text-dark-400 dark:hover:text-dark-200'
+                "
+                @click="selectLedgerFilter(filter.value)"
+              >
+                {{ filter.label }}
+              </button>
+            </div>
+          </div>
+
+          <div class="mt-4 overflow-x-auto">
+            <table class="w-full min-w-[640px] text-left text-xs">
+              <thead>
+                <tr class="border-b border-gray-100 text-gray-500 dark:border-dark-700 dark:text-dark-400">
+                  <th class="pb-2.5 pr-4 font-medium">{{ t('rewards.center.ledgerColumns.time') }}</th>
+                  <th class="px-3 pb-2.5 font-medium">{{ t('rewards.center.ledgerColumns.source') }}</th>
+                  <th class="px-3 pb-2.5 font-medium">{{ t('rewards.center.ledgerColumns.bucket') }}</th>
+                  <th class="px-3 pb-2.5 text-right font-medium">{{ t('rewards.center.ledgerColumns.amount') }}</th>
+                  <th class="px-4 pb-2.5 font-medium">{{ t('rewards.center.ledgerColumns.expires') }}</th>
+                  <th class="pb-2.5 pl-3 font-medium">{{ t('rewards.center.ledgerColumns.notes') }}</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-gray-100 dark:divide-dark-700/60">
+                <tr v-for="row in ledgerItems" :key="row.id" class="text-gray-700 dark:text-dark-200">
+                  <td class="py-2.5 pr-4 font-mono text-[11px] text-gray-500 dark:text-dark-400">{{ formatShortTime(row.created_at) }}</td>
+                  <td class="px-3 py-2.5 font-medium">{{ sourceLabel(row.source_type) }}</td>
+                  <td class="px-3 py-2.5 font-mono text-[11px]">{{ row.bucket_key }}</td>
+                  <td class="px-3 py-2.5 text-right font-mono font-semibold" :class="row.amount >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'">
+                    {{ row.amount >= 0 ? `+${formatMoney(row.amount)}` : `-${formatMoney(Math.abs(row.amount))}` }}
+                  </td>
+                  <td class="px-4 py-2.5 font-mono text-[11px] text-gray-500 dark:text-dark-400">{{ formatShortTime(row.expires_at) }}</td>
+                  <td class="py-2.5 pl-3 text-gray-500 dark:text-dark-400">{{ row.notes || '—' }}</td>
+                </tr>
+                <tr v-if="ledgerItems.length === 0">
+                  <td colspan="6" class="py-8 text-center text-gray-400 dark:text-dark-500">
+                    {{ t('rewards.center.ledgerEmpty') }}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div v-if="ledgerTotal > ledgerPageSize" class="mt-4 flex items-center justify-end gap-2 text-xs">
+            <button
+              type="button"
+              class="rounded-lg border border-gray-200 px-3 py-1 disabled:opacity-40 dark:border-dark-700"
+              :disabled="ledgerPage <= 1"
+              @click="loadLedger(ledgerPage - 1)"
+            >
+              ‹
+            </button>
+            <span class="text-gray-500 dark:text-dark-400">{{ ledgerPage }} / {{ Math.ceil(ledgerTotal / ledgerPageSize) }}</span>
+            <button
+              type="button"
+              class="rounded-lg border border-gray-200 px-3 py-1 disabled:opacity-40 dark:border-dark-700"
+              :disabled="ledgerPage * ledgerPageSize >= ledgerTotal"
+              @click="loadLedger(ledgerPage + 1)"
+            >
+              ›
+            </button>
+          </div>
+        </section>
+      </template>
+
+      <!-- Captcha Challenge Modal -->
+      <RewardCaptchaModal
+        :open="captchaOpen"
+        action="checkin"
+        :captcha-required="Boolean(overview?.captcha.required)"
+        @close="captchaOpen = false"
+        @confirmed="submitCheckinWithProof"
+      />
+
+      <!-- Check-in Reward Celebration Modal -->
+      <Teleport to="body">
+        <div
+          v-if="rewardModalOpen && lastCheckinResult"
+          class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-sm"
+          data-test="checkin-reward-modal"
+          @click.self="rewardModalOpen = false"
+        >
+          <div class="relative w-full max-w-md overflow-hidden rounded-3xl border border-emerald-200/80 bg-white shadow-2xl dark:border-emerald-800/60 dark:bg-dark-900">
+            <!-- Top Accent Header -->
+            <div class="relative bg-gradient-to-br from-emerald-600 via-teal-600 to-cyan-700 px-6 pb-7 pt-6 text-center text-white">
+              <div class="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-white/18 shadow-inner ring-1 ring-white/30">
+                <svg class="h-7 w-7 text-amber-200" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M21 11.25v8.25a1.5 1.5 0 01-1.5 1.5H5.25a1.5 1.5 0 01-1.5-1.5v-8.25M12 4.875A2.625 2.625 0 109.375 7.5H12m0-2.625V7.5m0-2.625A2.625 2.625 0 1114.625 7.5H12m0 0V21m-8.625-9.75h18c.621 0 1.125-.504 1.125-1.125v-1.5c0-.621-.504-1.125-1.125-1.125h-18c-.621 0-1.125.504-1.125 1.125v1.5c0 .621.504 1.125 1.125 1.125z" />
+                </svg>
+              </div>
+              <h3 class="mt-3 text-lg font-bold tracking-tight">
+                {{ t('rewards.center.checkinSuccessTitle') }}
+              </h3>
+              <p class="mt-1 text-xs text-emerald-100">
+                {{ t('rewards.center.checkinModalSubtitle', { day: lastCheckinResult.cycle_day }) }}
+              </p>
+            </div>
+
+            <!-- Reward Breakdown Body -->
+            <div class="-mt-4 rounded-t-3xl bg-white px-6 pb-6 pt-5 dark:bg-dark-900">
+              <!-- Main Bonus Credit Pill -->
+              <div class="rounded-2xl border border-emerald-200/80 bg-emerald-50/70 p-4 text-center dark:border-emerald-800/50 dark:bg-emerald-950/30">
+                <div class="text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                  {{ t('rewards.center.prizeTypes.bonus_credit') }}
+                </div>
+                <div class="mt-1 font-mono text-3xl font-extrabold tracking-tight text-emerald-700 dark:text-emerald-300">
+                  +{{ formatMoney(lastCheckinResult.final_credit + lastCheckinResult.streak_bonus_credit) }}
+                </div>
+                <div class="mt-1.5 text-[11px] text-emerald-800/80 dark:text-emerald-200/80">
+                  {{
+                    t('rewards.center.checkinModalFormula', {
+                      base: formatMoney(lastCheckinResult.base_credit),
+                      percent: Math.round(lastCheckinResult.multiplier_bps / 100),
+                    })
+                  }}
+                </div>
+                <div
+                  v-if="lastCheckinResult.streak_bonus_credit > 0"
+                  class="mt-1 inline-flex rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800 dark:bg-amber-900/50 dark:text-amber-200"
+                >
+                  {{
+                    t('rewards.center.checkinModalStreakExtra', {
+                      day: lastCheckinResult.cycle_day,
+                      credit: formatMoney(lastCheckinResult.streak_bonus_credit),
+                    })
+                  }}
+                </div>
+              </div>
+
+              <!-- Secondary Item Chips (Tickets & Water Drops) -->
+              <div
+                v-if="lastCheckinResult.bonus_water_drops > 0 || lastCheckinResult.bonus_lottery_tickets > 0"
+                class="mt-3 grid gap-2.5"
+                :class="lastCheckinResult.bonus_water_drops > 0 && lastCheckinResult.bonus_lottery_tickets > 0 ? 'grid-cols-2' : 'grid-cols-1'"
+              >
+                <div
+                  v-if="lastCheckinResult.bonus_water_drops > 0"
+                  class="flex items-center justify-between rounded-xl border border-sky-200/70 bg-sky-50/70 px-3.5 py-2.5 text-xs dark:border-sky-800/50 dark:bg-sky-950/30"
+                >
+                  <span class="font-medium text-sky-800 dark:text-sky-200">{{ t('rewards.center.prizeTypes.water_drops') }}</span>
+                  <span class="font-mono font-bold text-sky-700 dark:text-sky-300">+{{ lastCheckinResult.bonus_water_drops }}</span>
+                </div>
+                <div
+                  v-if="lastCheckinResult.bonus_lottery_tickets > 0"
+                  class="flex items-center justify-between rounded-xl border border-violet-200/70 bg-violet-50/70 px-3.5 py-2.5 text-xs dark:border-violet-800/50 dark:bg-violet-950/30"
+                >
+                  <span class="font-medium text-violet-800 dark:text-violet-200">{{ t('rewards.center.checkinModalTicketsLabel') }}</span>
+                  <span class="font-mono font-bold text-violet-700 dark:text-violet-300">+{{ lastCheckinResult.bonus_lottery_tickets }}</span>
+                </div>
+              </div>
+
+              <!-- Bucket & Expiry Notice -->
+              <p class="mt-3.5 text-center text-[11px] leading-relaxed text-gray-500 dark:text-dark-400">
+                {{
+                  t('rewards.center.checkinModalBucketNote', {
+                    bucket: lastCheckinResult.bucket_key,
+                    expires: formatShortTime(lastCheckinResult.expires_at),
+                  })
+                }}
+              </p>
+
+              <p
+                v-if="lastCheckinResult.balance_capped"
+                class="mt-2 rounded-xl bg-amber-50 px-3 py-2 text-center text-[11px] text-amber-800 dark:bg-amber-950/30 dark:text-amber-200"
+              >
+                {{ t('rewards.center.checkinCappedNote') }}
+              </p>
+
+              <button
+                type="button"
+                class="mt-5 w-full rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-emerald-700"
+                @click="rewardModalOpen = false"
+              >
+                {{ t('rewards.center.checkinModalConfirm') }}
+              </button>
+            </div>
+          </div>
+        </div>
+      </Teleport>
+    </div>
+  </AppLayout>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import AppLayout from '@/components/layout/AppLayout.vue'
+import MembershipBadge from '@/components/membership/MembershipBadge.vue'
+import RewardCaptchaModal from '@/components/rewards/RewardCaptchaModal.vue'
+import { useAppStore } from '@/stores'
+import { rewardsAPI } from '@/api/rewards'
+import type { MembershipLevel } from '@/types/membership'
+import type {
+  BonusCreditLedgerItem,
+  CaptchaSubmission,
+  CheckinResult,
+  LotteryDrawResult,
+  LotteryOverview,
+  RewardPrizeType,
+  RewardsOverview,
+} from '@/types/rewards'
+
+const { t } = useI18n()
+const appStore = useAppStore()
+
+const loading = ref(false)
+const overview = ref<RewardsOverview | null>(null)
+const lottery = ref<LotteryOverview | null>(null)
+const ledgerItems = ref<BonusCreditLedgerItem[]>([])
+const ledgerTotal = ref(0)
+const ledgerPage = ref(1)
+const ledgerPageSize = 10
+const ledgerFilter = ref('')
+
+const captchaOpen = ref(false)
+const checkingIn = ref(false)
+const lastCheckinResult = ref<CheckinResult | null>(null)
+const rewardModalOpen = ref(false)
+
+const drawing = ref(false)
+const highlightedPrizeIndex = ref<number | null>(null)
+const lastDrawResult = ref<LotteryDrawResult | null>(null)
+
+const ledgerFilters = computed(() => [
+  { value: '', label: t('rewards.center.ledgerFilterAll') },
+  { value: 'grant', label: t('rewards.center.ledgerFilterGrant') },
+  { value: 'expired', label: t('rewards.center.ledgerFilterExpired') },
+  { value: 'revoked', label: t('rewards.center.ledgerFilterRevoked') },
+])
+
+const cycleDaySlots = computed(() => {
+  const days = overview.value?.checkin.cycle_days || 7
+  return Array.from({ length: days }, (_, idx) => idx + 1)
+})
+
+const completedCycleDays = computed(() => overview.value?.checkin.cycle_day || 0)
+
+const badgeLevel = computed<MembershipLevel>(() => {
+  const raw = Math.round(overview.value?.membership.level ?? 0)
+  return Math.max(0, Math.min(6, raw)) as MembershipLevel
+})
+
+const checkinEstimateRange = computed(() => {
+  const ci = overview.value?.checkin
+  if (!ci) return '$0.00'
+  if (ci.reward_mode === 'fixed' || Math.abs(ci.estimated_max_credit - ci.estimated_min_credit) < 1e-6) {
+    return formatMoney(ci.estimated_min_credit)
+  }
+  return `${formatMoney(ci.estimated_min_credit)} ~ ${formatMoney(ci.estimated_max_credit)}`
+})
+
+const canDrawLottery = computed(() => {
+  if (!overview.value?.eligibility.eligible) return false
+  const tickets = lottery.value?.tickets ?? overview.value.wallet.lottery_tickets
+  if (tickets <= 0) return false
+  if (lottery.value && lottery.value.daily_draws_used >= lottery.value.daily_draw_limit) return false
+  return true
+})
+
+function formatMoney(val: number): string {
+  if (!Number.isFinite(val)) return '$0.00'
+  return `$${val.toFixed(val > 0 && val < 0.01 ? 4 : 2)}`
+}
+
+function formatShortTime(iso: string): string {
+  if (!iso) return '—'
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return iso
+  const mm = String(date.getMonth() + 1).padStart(2, '0')
+  const dd = String(date.getDate()).padStart(2, '0')
+  const hh = String(date.getHours()).padStart(2, '0')
+  const mi = String(date.getMinutes()).padStart(2, '0')
+  return `${mm}-${dd} ${hh}:${mi}`
+}
+
+function sourceLabel(source: string): string {
+  const key = `rewards.center.sources.${source}`
+  const localized = t(key)
+  return localized === key ? source : localized
+}
+
+function prizeTypeColor(type: RewardPrizeType): string {
+  switch (type) {
+    case 'bonus_credit':
+      return 'font-semibold text-emerald-600 dark:text-emerald-400'
+    case 'farm_coins':
+      return 'font-semibold text-amber-600 dark:text-amber-400'
+    case 'water_drops':
+      return 'font-semibold text-sky-600 dark:text-sky-400'
+    default:
+      return 'font-semibold text-violet-600 dark:text-violet-400'
+  }
+}
+
+function formatPrizeValue(type: RewardPrizeType, amount: number): string {
+  if (type === 'bonus_credit') return formatMoney(amount)
+  if (type === 'farm_coins') return `+${amount} ${t('rewards.common.coinsUnit')}`
+  if (type === 'water_drops') return `+${amount} ${t('rewards.common.dropsUnit')}`
+  return `×${amount}`
+}
+
+function getDaySlotClass(day: number): string {
+  if (day <= completedCycleDays.value) {
+    return 'border-emerald-200 bg-emerald-50/70 text-emerald-800 dark:border-emerald-800/60 dark:bg-emerald-950/30 dark:text-emerald-200'
+  }
+  const nextDay = completedCycleDays.value + 1
+  if (!overview.value?.checkin.checked_in_today && day === nextDay) {
+    return 'border-primary-400 bg-primary-50/70 text-primary-900 ring-1 ring-primary-400/40 dark:border-primary-500 dark:bg-primary-950/30 dark:text-primary-200'
+  }
+  return 'border-gray-200/80 bg-white text-gray-500 dark:border-dark-700 dark:bg-dark-900/40 dark:text-dark-400'
+}
+
+function getDayCircleClass(day: number): string {
+  if (day <= completedCycleDays.value) {
+    return 'bg-emerald-600 text-white dark:bg-emerald-500'
+  }
+  const nextDay = completedCycleDays.value + 1
+  if (!overview.value?.checkin.checked_in_today && day === nextDay) {
+    return 'bg-primary-600 text-white'
+  }
+  if (day === overview.value?.checkin.cycle_days) {
+    return 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300'
+  }
+  return 'bg-gray-100 text-gray-500 dark:bg-dark-800 dark:text-dark-400'
+}
+
+async function loadLedger(page = 1) {
+  try {
+    const res = await rewardsAPI.getCredits({
+      page,
+      page_size: ledgerPageSize,
+      event_type: ledgerFilter.value || undefined,
+    })
+    ledgerItems.value = res.items || []
+    ledgerTotal.value = res.total || 0
+    ledgerPage.value = res.page || page
+  } catch (err) {
+    console.error('Failed to load rewards ledger:', err)
+  }
+}
+
+function selectLedgerFilter(filter: string) {
+  ledgerFilter.value = filter
+  void loadLedger(1)
+}
+
+async function refreshAll() {
+  loading.value = true
+  try {
+    const ov = await rewardsAPI.getOverview()
+    overview.value = ov
+    const tasks: Promise<unknown>[] = [loadLedger(1)]
+    if (ov.enabled && ov.lottery_enabled) {
+      tasks.push(
+        rewardsAPI.getLottery().then((lot) => {
+          lottery.value = lot
+        }),
+      )
+    }
+    await Promise.all(tasks)
+  } catch (err: any) {
+    appStore.showError(err?.message || t('common.unknownError'))
+  } finally {
+    loading.value = false
+  }
+}
+
+function startCheckinFlow() {
+  if (!overview.value || !overview.value.eligibility.eligible || overview.value.checkin.checked_in_today) return
+  captchaOpen.value = true
+}
+
+async function submitCheckinWithProof(proof: CaptchaSubmission) {
+  captchaOpen.value = false
+  checkingIn.value = true
+  try {
+    const res = await rewardsAPI.checkin(proof)
+    lastCheckinResult.value = res
+    rewardModalOpen.value = true
+    if (res.card_drops && res.card_drops.length > 0) {
+      appStore.showSuccess(t('rewards.cards.droppedHint', { count: res.card_drops.length }))
+    } else {
+      appStore.showSuccess(t('rewards.center.checkinSuccessTitle'))
+    }
+    await refreshAll()
+  } catch (err: any) {
+    appStore.showError(err?.message || t('common.unknownError'))
+  } finally {
+    checkingIn.value = false
+  }
+}
+
+async function handleDrawLottery() {
+  if (!canDrawLottery.value || drawing.value) return
+  drawing.value = true
+  lastDrawResult.value = null
+
+  const prizeList = lottery.value?.prizes || []
+  let spinStep = 0
+  const timer = window.setInterval(() => {
+    if (prizeList.length > 0) {
+      highlightedPrizeIndex.value = spinStep % prizeList.length
+      spinStep += 1
+    }
+  }, 90)
+
+  try {
+    const [result] = await Promise.all([
+      rewardsAPI.drawLottery(),
+      new Promise((resolve) => setTimeout(resolve, 650)),
+    ])
+    window.clearInterval(timer)
+    const idx = prizeList.findIndex((p) => p.id === result.prize.id)
+    highlightedPrizeIndex.value = idx >= 0 ? idx : null
+    if (result.card_drops && result.card_drops.length > 0) {
+      appStore.showSuccess(t('rewards.cards.droppedHint', { count: result.card_drops.length }))
+    }
+    lastDrawResult.value = result
+    appStore.showSuccess(t('rewards.center.drawSuccess', { name: result.prize.name }))
+    await refreshAll()
+  } catch (err: any) {
+    window.clearInterval(timer)
+    highlightedPrizeIndex.value = null
+    appStore.showError(err?.message || t('common.unknownError'))
+  } finally {
+    drawing.value = false
+  }
+}
+
+onMounted(() => {
+  void refreshAll()
+})
+</script>

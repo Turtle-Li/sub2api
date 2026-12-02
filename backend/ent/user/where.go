@@ -95,6 +95,11 @@ func FrozenBalance(v float64) predicate.User {
 	return predicate.User(sql.FieldEQ(FieldFrozenBalance, v))
 }
 
+// BonusBalance applies equality check predicate on the "bonus_balance" field. It's identical to BonusBalanceEQ.
+func BonusBalance(v float64) predicate.User {
+	return predicate.User(sql.FieldEQ(FieldBonusBalance, v))
+}
+
 // WalletAvailablePaid applies equality check predicate on the "wallet_available_paid" field. It's identical to WalletAvailablePaidEQ.
 func WalletAvailablePaid(v float64) predicate.User {
 	return predicate.User(sql.FieldEQ(FieldWalletAvailablePaid, v))
@@ -598,6 +603,46 @@ func FrozenBalanceLT(v float64) predicate.User {
 // FrozenBalanceLTE applies the LTE predicate on the "frozen_balance" field.
 func FrozenBalanceLTE(v float64) predicate.User {
 	return predicate.User(sql.FieldLTE(FieldFrozenBalance, v))
+}
+
+// BonusBalanceEQ applies the EQ predicate on the "bonus_balance" field.
+func BonusBalanceEQ(v float64) predicate.User {
+	return predicate.User(sql.FieldEQ(FieldBonusBalance, v))
+}
+
+// BonusBalanceNEQ applies the NEQ predicate on the "bonus_balance" field.
+func BonusBalanceNEQ(v float64) predicate.User {
+	return predicate.User(sql.FieldNEQ(FieldBonusBalance, v))
+}
+
+// BonusBalanceIn applies the In predicate on the "bonus_balance" field.
+func BonusBalanceIn(vs ...float64) predicate.User {
+	return predicate.User(sql.FieldIn(FieldBonusBalance, vs...))
+}
+
+// BonusBalanceNotIn applies the NotIn predicate on the "bonus_balance" field.
+func BonusBalanceNotIn(vs ...float64) predicate.User {
+	return predicate.User(sql.FieldNotIn(FieldBonusBalance, vs...))
+}
+
+// BonusBalanceGT applies the GT predicate on the "bonus_balance" field.
+func BonusBalanceGT(v float64) predicate.User {
+	return predicate.User(sql.FieldGT(FieldBonusBalance, v))
+}
+
+// BonusBalanceGTE applies the GTE predicate on the "bonus_balance" field.
+func BonusBalanceGTE(v float64) predicate.User {
+	return predicate.User(sql.FieldGTE(FieldBonusBalance, v))
+}
+
+// BonusBalanceLT applies the LT predicate on the "bonus_balance" field.
+func BonusBalanceLT(v float64) predicate.User {
+	return predicate.User(sql.FieldLT(FieldBonusBalance, v))
+}
+
+// BonusBalanceLTE applies the LTE predicate on the "bonus_balance" field.
+func BonusBalanceLTE(v float64) predicate.User {
+	return predicate.User(sql.FieldLTE(FieldBonusBalance, v))
 }
 
 // WalletAvailablePaidEQ applies the EQ predicate on the "wallet_available_paid" field.

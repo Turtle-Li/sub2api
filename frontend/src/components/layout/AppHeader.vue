@@ -81,6 +81,7 @@
         <div
           v-if="user"
           class="group relative hidden shrink-0 items-center gap-2 whitespace-nowrap rounded-xl bg-primary-50 px-2.5 py-1.5 dark:bg-primary-900/20 sm:flex xl:px-3"
+          data-test="header-balance-pill"
         >
           <svg
             class="h-4 w-4 text-primary-600 dark:text-primary-400"
@@ -95,7 +96,7 @@
               d="M2.25 18.75a60.07 60.07 0 0115.797 2.101c.727.198 1.453-.342 1.453-1.096V18.75M3.75 4.5v.75A.75.75 0 013 6h-.75m0 0v-.375c0-.621.504-1.125 1.125-1.125H20.25M2.25 6v9m18-10.5v.75c0 .414.336.75.75.75h.75m-1.5-1.5h.375c.621 0 1.125.504 1.125 1.125v9.75c0 .621-.504 1.125-1.125 1.125h-.375m1.5-1.5H21a.75.75 0 00-.75.75v.75m0 0H3.75m0 0h-.375a1.125 1.125 0 01-1.125-1.125V15m1.5 1.5v-.75A.75.75 0 003 15h-.75M15 10.5a3 3 0 11-6 0 3 3 0 016 0zm3 0h.008v.008H18V10.5zm-12 0h.008v.008H6V10.5z"
             />
           </svg>
-          <span class="text-sm font-semibold text-primary-700 dark:text-primary-300">
+          <span class="text-sm font-semibold text-primary-700 dark:text-primary-300" data-test="header-balance-amount">
             {{ formatHeaderMoney(availableBalance) }}
           </span>
           <span
@@ -105,12 +106,57 @@
             {{ balanceFrozenLabel }}
           </span>
           <div
-            class="pointer-events-none absolute right-0 top-full mt-2 hidden w-56 rounded-lg border border-gray-200 bg-white p-3 text-xs shadow-lg group-hover:block dark:border-dark-700 dark:bg-dark-800"
+            class="pointer-events-none absolute right-0 top-full z-40 mt-2 hidden w-72 whitespace-normal rounded-xl border border-gray-200 bg-white p-3.5 text-xs shadow-xl group-hover:block dark:border-dark-700 dark:bg-dark-800"
+            data-test="header-balance-popover"
           >
-            <div class="flex items-center justify-between">
+            <div v-if="bonusBalance > 0" class="flex items-center justify-between">
+              <span class="text-gray-500 dark:text-dark-400">{{ balancePermanentText }}</span>
+              <span class="font-medium text-gray-900 dark:text-white">{{ formatHeaderMoney(permanentBalance) }}</span>
+            </div>
+            <div v-else class="flex items-center justify-between">
               <span class="text-gray-500 dark:text-dark-400">{{ balanceAvailableText }}</span>
               <span class="font-medium text-gray-900 dark:text-white">{{ formatHeaderMoney(availableBalance) }}</span>
             </div>
+
+            <div
+              v-if="bonusBalance > 0"
+              class="mt-2.5 rounded-lg border border-emerald-200/70 bg-emerald-50/70 p-2.5 dark:border-emerald-800/60 dark:bg-emerald-950/30"
+              data-test="header-bonus-breakdown"
+            >
+              <div class="flex items-center justify-between">
+                <span class="font-medium text-emerald-800 dark:text-emerald-200">{{ balanceBonusText }}</span>
+                <span class="font-semibold text-emerald-700 dark:text-emerald-300">{{ formatHeaderMoney(bonusBalance) }}</span>
+              </div>
+              <p class="mt-1 text-[11px] leading-snug text-emerald-700/80 dark:text-emerald-300/80">
+                {{ balanceBonusScopeHint }}
+              </p>
+              <div v-if="activeBonusBuckets.length > 0" class="mt-2 space-y-1.5 border-t border-emerald-200/60 pt-2 dark:border-emerald-800/50">
+                <div
+                  v-for="(bucket, idx) in activeBonusBuckets"
+                  :key="bucket.id || bucket.bucket_key"
+                  class="flex items-center justify-between gap-2 text-[11px]"
+                >
+                  <div class="flex min-w-0 items-center gap-1.5">
+                    <span class="truncate font-mono text-gray-700 dark:text-dark-200">{{ bucket.bucket_key }}</span>
+                    <span
+                      v-if="idx === 0"
+                      class="shrink-0 rounded bg-emerald-600/15 px-1 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-200"
+                    >
+                      {{ balanceBonusPriorityText }}
+                    </span>
+                  </div>
+                  <div class="shrink-0 text-right">
+                    <span class="font-semibold text-emerald-700 dark:text-emerald-300">
+                      {{ formatHeaderMoney(bucket.remaining_amount) }}
+                    </span>
+                    <span class="ml-1.5 text-[10px] text-gray-500 dark:text-dark-400">
+                      {{ formatBucketExpiry(bucket.expires_at) }}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
             <div class="mt-2 flex items-center justify-between">
               <span class="text-gray-500 dark:text-dark-400">{{ balanceFrozenText }}</span>
               <span class="font-medium text-amber-700 dark:text-amber-200">{{ formatHeaderMoney(frozenBalance) }}</span>
@@ -188,6 +234,12 @@
                 </div>
                 <div class="text-sm font-semibold text-primary-600 dark:text-primary-400">
                   {{ formatHeaderMoney(availableBalance) }}
+                </div>
+                <div v-if="bonusBalance > 0" class="mt-1 text-xs text-emerald-600 dark:text-emerald-300">
+                  {{ balanceBonusText }} {{ formatHeaderMoney(bonusBalance) }}
+                  <span v-if="activeBonusBuckets[0]" class="text-[11px] opacity-80">
+                    ({{ formatBucketExpiry(activeBonusBuckets[0].expires_at) }})
+                  </span>
                 </div>
                 <div v-if="frozenBalance > 0" class="mt-1 text-xs text-amber-600 dark:text-amber-300">
                   {{ balanceFrozenText }} {{ formatHeaderMoney(frozenBalance) }}
@@ -354,6 +406,7 @@ import { useShellMembership } from '@/composables/useShellMembership'
 import MembershipBadge from '@/components/membership/MembershipBadge.vue'
 import { levelTag } from '@/components/membership/presentation'
 import { tierVars } from '@/components/membership/tierArt'
+import { onRewardsChanged } from '@/api/rewards'
 
 const router = useRouter()
 const route = useRoute()
@@ -387,10 +440,22 @@ const docUrl = computed(() => sanitizeUrl(appStore.docUrl))
 const modelPlazaEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.modelPlaza))
 const channelStatusEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.channelMonitor))
 const avatarUrl = computed(() => user.value?.avatar_url?.trim() || '')
-const availableBalance = computed(() => Number(user.value?.balance || 0))
+const permanentBalance = computed(() => Number(user.value?.balance || 0))
+const bonusBalance = computed(() => Math.max(0, Number(user.value?.bonus_balance || 0)))
+const activeBonusBuckets = computed(() => {
+  const buckets = user.value?.bonus_balance_buckets ?? []
+  return [...buckets]
+    .filter((b) => Number(b.remaining_amount) > 0)
+    .sort((a, b) => new Date(a.expires_at).getTime() - new Date(b.expires_at).getTime())
+})
+const availableBalance = computed(() => permanentBalance.value + bonusBalance.value)
 const frozenBalance = computed(() => Number(user.value?.frozen_balance || 0))
 const totalBalance = computed(() => availableBalance.value + frozenBalance.value)
 const balanceAvailableText = computed(() => t('common.availableBalance') === 'common.availableBalance' ? '可用余额' : t('common.availableBalance'))
+const balancePermanentText = computed(() => t('common.permanentBalance') === 'common.permanentBalance' ? '永久余额' : t('common.permanentBalance'))
+const balanceBonusText = computed(() => t('common.bonusBalance') === 'common.bonusBalance' ? '限时免费余额' : t('common.bonusBalance'))
+const balanceBonusScopeHint = computed(() => t('common.bonusBalanceScopeHint') === 'common.bonusBalanceScopeHint' ? '可用于对话与生图，按过期时间优先扣除，不可用于视频生成' : t('common.bonusBalanceScopeHint'))
+const balanceBonusPriorityText = computed(() => t('common.bonusPriorityFirst') === 'common.bonusPriorityFirst' ? '优先扣除' : t('common.bonusPriorityFirst'))
 const balanceFrozenText = computed(() => t('common.frozenBalance') === 'common.frozenBalance' ? '冻结金额' : t('common.frozenBalance'))
 const balanceTotalText = computed(() => t('common.totalBalance') === 'common.totalBalance' ? '总余额' : t('common.totalBalance'))
 const balanceFrozenLabel = computed(() => `${balanceFrozenText.value} ${formatHeaderMoney(frozenBalance.value)}`)
@@ -484,6 +549,20 @@ function formatHeaderMoney(value: number) {
   return `$${value.toFixed(2)}`
 }
 
+function formatBucketExpiry(expiresAt: string) {
+  const date = new Date(expiresAt)
+  if (Number.isNaN(date.getTime())) return expiresAt
+  const mm = String(date.getMonth() + 1).padStart(2, '0')
+  const dd = String(date.getDate()).padStart(2, '0')
+  const hh = String(date.getHours()).padStart(2, '0')
+  const mi = String(date.getMinutes()).padStart(2, '0')
+  const formatted = `${mm}/${dd} ${hh}:${mi}`
+  const localized = t('common.bonusExpiresAt', { time: formatted })
+  return localized === 'common.bonusExpiresAt' ? `${formatted} 过期` : localized
+}
+
+let stopRewardsSync: (() => void) | null = null
+
 function handleClickOutside(event: MouseEvent) {
   if (dropdownRef.value && !dropdownRef.value.contains(event.target as Node)) {
     closeDropdown()
@@ -501,11 +580,18 @@ function handleKeydown(event: KeyboardEvent) {
 onMounted(() => {
   document.addEventListener('click', handleClickOutside)
   document.addEventListener('keydown', handleKeydown)
+  const listener = onRewardsChanged(() => {
+    if (typeof authStore.refreshUser === 'function') {
+      void authStore.refreshUser().catch(() => {})
+    }
+  })
+  stopRewardsSync = listener.off
 })
 
 onBeforeUnmount(() => {
   document.removeEventListener('click', handleClickOutside)
   document.removeEventListener('keydown', handleKeydown)
+  stopRewardsSync?.()
 })
 </script>
 

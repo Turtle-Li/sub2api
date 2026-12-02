@@ -5,6 +5,7 @@ package repository
 import (
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/google/uuid"
@@ -18,6 +19,11 @@ func TestVideoStudioMuseWalletWithoutAnyKey(t *testing.T) {
 	store := &apiKeyRepository{sql: integrationDB}
 	r := (&usageBillingRepository{db: integrationDB}).MuseStudioVideoJobs()
 	u := mustCreateUser(t, client, &service.User{Balance: 2})
+	rewardBalanceFixture(t, u.ID, struct {
+		key    string
+		amount float64
+		delta  time.Duration
+	}{"2026-W01", 3, time.Hour})
 	other := mustCreateUser(t, client, &service.User{Balance: 2})
 	g := mustCreateGroup(t, client, &service.Group{Name: "Muse Wallet " + uuid.NewString(), Platform: service.PlatformOpenAI, IsExclusive: true, ModelAllowlist: service.GroupModelAllowlist{Enabled: true, Models: []string{service.MuseVideoModel}}})
 	a := mustCreateAccount(t, client, &service.Account{Name: "local-only " + uuid.NewString(), Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey})
@@ -64,6 +70,7 @@ func TestVideoStudioMuseWalletWithoutAnyKey(t *testing.T) {
 	insufficient.HoldAmount = 2.01
 	require.ErrorIs(t, r.ReserveVideoJob(ctx, insufficient, false), service.ErrGoodPutVideoFunds)
 	wallet(2, 0)
+	requireRewardConsumed(t, u.ID, 0)
 	require.NoError(t, r.ReserveVideoJob(ctx, j, false))
 	wallet(1.1, .9)
 	next := j
@@ -98,6 +105,8 @@ func TestVideoStudioMuseWalletWithoutAnyKey(t *testing.T) {
 	require.NoError(t, parallel.Wait())
 	require.EqualValues(t, 1, applied.Load())
 	wallet(1.1, 0)
+	requireRewardConsumed(t, u.ID, 0)
+	requireRewardBalance(t, u.ID, 1.1, 3)
 	require.Zero(t, countKeys())
 	charged, err := r.FindVideoJob(ctx, id, u.ID, 0, g.ID)
 	require.NoError(t, err)

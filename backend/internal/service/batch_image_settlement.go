@@ -69,7 +69,10 @@ type BatchImageSettlementService struct {
 	Pricing      BatchImagePricingResolver
 	AuthCache    APIKeyAuthCacheInvalidator
 	Config       *config.Config
+	cardDrops    cardSinkPointer
 }
+
+func (s *BatchImageSettlementService) SetCardDropSink(sink CardDropSink) { s.cardDrops.set(sink) }
 
 type BatchImageSettlementResult struct {
 	BatchID        string
@@ -145,7 +148,8 @@ func (s *BatchImageSettlementService) Settle(ctx context.Context, batchID string
 		return nil, s.settlementFailure(ctx, job, "SETTLEMENT_COST_EXCEEDS_HOLD", msg, ErrBatchImageSettlementCostExceedsHold)
 	}
 
-	if err := captureBatchImageBalanceHold(ctx, s.BillingRepo, job, actualCost, manifestHash); err != nil {
+	bonusCost, err := captureBatchImageBalanceHold(ctx, s.BillingRepo, job, actualCost, manifestHash, s.cardDrops.get())
+	if err != nil {
 		return nil, s.settlementFailure(ctx, job, "SETTLEMENT_BILLING_FAILED", err.Error(), err)
 	}
 	s.invalidateAuthCache(ctx, job.UserID)
@@ -164,12 +168,13 @@ func (s *BatchImageSettlementService) Settle(ctx context.Context, batchID string
 			"success_count": job.SuccessCount,
 			"fail_count":    job.FailCount,
 			"actual_cost":   actualCost,
+			"bonus_cost":    bonusCost,
 			"manifest_hash": manifestHash,
 		},
 	}); err != nil {
 		return nil, s.settlementFailure(ctx, job, "SETTLEMENT_FINALIZATION_FAILED", "settlement state write failed", err)
 	}
-	s.recordUsageLog(ctx, job, actualCost, result.RequestID, now)
+	s.recordUsageLog(ctx, job, actualCost, bonusCost, result.RequestID, now)
 
 	return result, nil
 }
@@ -247,7 +252,7 @@ func (s *BatchImageSettlementService) failExhaustedSettlement(ctx context.Contex
 	return ErrBatchImageSettlementBillingFailed
 }
 
-func (s *BatchImageSettlementService) recordUsageLog(ctx context.Context, job *BatchImageJob, actualCost float64, requestID string, createdAt time.Time) {
+func (s *BatchImageSettlementService) recordUsageLog(ctx context.Context, job *BatchImageJob, actualCost, bonusCost float64, requestID string, createdAt time.Time) {
 	// Usage logs require a real API key foreign key. Session-wallet jobs are
 	// accounted for by their existing job and balance hold/capture ledger.
 	if s == nil || s.UsageLogRepo == nil || job == nil || job.APIKeyID == nil || *job.APIKeyID <= 0 || job.AccountID == nil {
@@ -275,6 +280,7 @@ func (s *BatchImageSettlementService) recordUsageLog(ctx context.Context, job *B
 		ImageOutputCost:       actualCost,
 		TotalCost:             actualCost,
 		ActualCost:            actualCost,
+		BonusCost:             bonusCost,
 		RateMultiplier:        job.GroupRateMultiplier * job.BatchDiscountMultiplier,
 		AccountRateMultiplier: &accountRateMultiplier,
 		BillingType:           BillingTypeBalance,

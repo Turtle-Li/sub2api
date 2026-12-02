@@ -426,8 +426,11 @@ func (s *AuthService) VerifyCaptchaForRegister(ctx context.Context, proof Captch
 	return s.VerifyCaptcha(ctx, proof, remoteIP)
 }
 
+type requiredActionCaptchaKey struct{}
+
 func (s *AuthService) VerifyCaptcha(ctx context.Context, proof CaptchaProof, remoteIP string) error {
-	required := s.cfg != nil && s.cfg.Server.Mode == "release" && s.cfg.Turnstile.Required
+	actionRequired, _ := ctx.Value(requiredActionCaptchaKey{}).(bool)
+	required := actionRequired || s.cfg != nil && s.cfg.Server.Mode == "release" && s.cfg.Turnstile.Required
 	if s.settingService == nil {
 		if required {
 			return ErrTurnstileNotConfigured

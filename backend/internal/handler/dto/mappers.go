@@ -20,6 +20,8 @@ func UserFromServiceShallow(u *service.User) *User {
 		Role:                       u.Role,
 		Balance:                    u.Balance,
 		FrozenBalance:              u.FrozenBalance,
+		BonusBalance:               u.BonusBalance,
+		BonusBalanceBuckets:        append([]service.UserBonusBucket{}, u.BonusBalanceBuckets...),
 		Concurrency:                u.Concurrency,
 		Status:                     u.Status,
 		AllowedGroups:              u.AllowedGroups,

@@ -74,6 +74,8 @@ const (
 	FieldTotalCost = "total_cost"
 	// FieldActualCost holds the string denoting the actual_cost field in the database.
 	FieldActualCost = "actual_cost"
+	// FieldBonusCost holds the string denoting the bonus_cost field in the database.
+	FieldBonusCost = "bonus_cost"
 	// FieldCurrency holds the string denoting the currency field in the database.
 	FieldCurrency = "currency"
 	// FieldRateMultiplier holds the string denoting the rate_multiplier field in the database.
@@ -198,6 +200,7 @@ var Columns = []string{
 	FieldCacheReadCost,
 	FieldTotalCost,
 	FieldActualCost,
+	FieldBonusCost,
 	FieldCurrency,
 	FieldRateMultiplier,
 	FieldLongContextBillingApplied,
@@ -278,6 +281,8 @@ var (
 	DefaultTotalCost float64
 	// DefaultActualCost holds the default value on creation for the "actual_cost" field.
 	DefaultActualCost float64
+	// DefaultBonusCost holds the default value on creation for the "bonus_cost" field.
+	DefaultBonusCost float64
 	// DefaultCurrency holds the default value on creation for the "currency" field.
 	DefaultCurrency string
 	// CurrencyValidator is a validator for the "currency" field. It is called by the builders before save.
@@ -470,6 +475,11 @@ func ByTotalCost(opts ...sql.OrderTermOption) OrderOption {
 // ByActualCost orders the results by the actual_cost field.
 func ByActualCost(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldActualCost, opts...).ToFunc()
+}
+
+// ByBonusCost orders the results by the bonus_cost field.
+func ByBonusCost(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldBonusCost, opts...).ToFunc()
 }
 
 // ByCurrency orders the results by the currency field.

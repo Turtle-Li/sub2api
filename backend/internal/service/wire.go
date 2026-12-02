@@ -124,7 +124,7 @@ func ProvideBatchImagePublicService(
 ) *BatchImagePublicService {
 	svc := NewBatchImagePublicService(
 		repo, accountRepo, groupRepo, userGroupRateRepo, queue,
-		pricing, billingRepo, authCache, cfg,
+		pricing, billingRepo, withBatchImageFundingCache(authCache, openAIGateway), cfg,
 	)
 	svc.ProviderRegistry = NewBatchImageProviderRegistryWithRuntime(cfg, deliveryStore, openAIGateway)
 	return svc
@@ -961,6 +961,7 @@ func ProvideAPIKeyService(
 	svc := NewAPIKeyService(apiKeyRepo, userRepo, groupRepo, userSubRepo, userGroupRateRepo, cache, cfg)
 	svc.setCurrencyCutoverCacheBypass(currencyCutoverCacheBypass)
 	svc.SetRateLimitCacheInvalidator(billingCacheService)
+	svc.meteredBalanceCache = billingCacheService
 	svc.SetConcurrencyService(concurrencyService)
 	return svc
 }
@@ -987,6 +988,8 @@ var ProviderSet = wire.NewSet(
 	ProvidePricingService,
 	ProvideCurrencyAwareBillingService,
 	ProvideBillingCacheService,
+	ProvideRewardsService,
+	ProvideCardCollectionService,
 	NewAnnouncementService,
 	NewAdminService,
 	NewGatewayService,

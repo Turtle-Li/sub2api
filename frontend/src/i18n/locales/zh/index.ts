@@ -1,6 +1,7 @@
 import adminAccessKeys from './adminAccessKeys'
 import mcp from './mcp'
 import membership from './membership'
+import rewards from './rewards'
 import landing from './landing'
 import common from './common'
 import dashboard from './dashboard'
@@ -14,6 +15,7 @@ export default {
   adminAccessKeys,
   mcp,
   membership,
+  rewards,
   ...landing,
   ...common,
   ...dashboard,

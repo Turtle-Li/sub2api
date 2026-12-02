@@ -304,7 +304,12 @@ func admitLoadedAPIKey(c *gin.Context, apiKey *service.APIKey, apiKeyService api
 			}
 		} else {
 			// 非订阅模式 或 订阅模式但 subscriptionService 未注入：回退到余额检查
-			if apiKeyBalanceBelowAuthThreshold(apiKey.User.Balance, cfg) {
+			balance, balanceErr := apiKeyAdmissionBalance(c, apiKey, apiKeyService)
+			if balanceErr != nil {
+				abortWithClientBillingError(c, http.StatusServiceUnavailable, "BILLING_SERVICE_UNAVAILABLE", "Balance verification is temporarily unavailable")
+				return
+			}
+			if apiKeyBalanceBelowAuthThreshold(balance, cfg) {
 				message := "Insufficient account balance"
 				if isOpenAICompatibleAPIKeyRequest(c) {
 					message = "账户余额不足，请充值后再试。"
@@ -615,4 +620,25 @@ func abortIfAPIKeyLookupClientGone(c *gin.Context, err error) bool {
 	}
 	logger.FromContext(ctx).Warn("api key lookup failed", zap.Error(err))
 	return false
+}
+
+func apiKeyAdmissionBalance(c *gin.Context, key *service.APIKey, source any) (float64, error) {
+	main := key.User.Balance
+	if main > 0 || permanentOnlyAPIKeyRoute(c) {
+		return main, nil
+	}
+	if balances, ok := source.(interface {
+		EffectiveBalanceForAuth(context.Context, *service.User) (float64, error)
+	}); ok {
+		return balances.EffectiveBalanceForAuth(c.Request.Context(), key.User)
+	}
+	return main, nil
+}
+
+func permanentOnlyAPIKeyRoute(c *gin.Context) bool {
+	if c.GetString(StudioAgentKindKey) == "video" {
+		return true
+	}
+	path := c.FullPath()
+	return strings.Contains(path, "/videos/") || strings.HasSuffix(path, "/videos") || strings.Contains(path, "/video-studio/")
 }

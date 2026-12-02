@@ -407,6 +407,20 @@ func (_c *UsageLogCreate) SetNillableActualCost(v *float64) *UsageLogCreate {
 	return _c
 }
 
+// SetBonusCost sets the "bonus_cost" field.
+func (_c *UsageLogCreate) SetBonusCost(v float64) *UsageLogCreate {
+	_c.mutation.SetBonusCost(v)
+	return _c
+}
+
+// SetNillableBonusCost sets the "bonus_cost" field if the given value is not nil.
+func (_c *UsageLogCreate) SetNillableBonusCost(v *float64) *UsageLogCreate {
+	if v != nil {
+		_c.SetBonusCost(*v)
+	}
+	return _c
+}
+
 // SetCurrency sets the "currency" field.
 func (_c *UsageLogCreate) SetCurrency(v string) *UsageLogCreate {
 	_c.mutation.SetCurrency(v)
@@ -813,6 +827,10 @@ func (_c *UsageLogCreate) defaults() {
 		v := usagelog.DefaultActualCost
 		_c.mutation.SetActualCost(v)
 	}
+	if _, ok := _c.mutation.BonusCost(); !ok {
+		v := usagelog.DefaultBonusCost
+		_c.mutation.SetBonusCost(v)
+	}
 	if _, ok := _c.mutation.Currency(); !ok {
 		v := usagelog.DefaultCurrency
 		_c.mutation.SetCurrency(v)
@@ -952,6 +970,9 @@ func (_c *UsageLogCreate) check() error {
 	}
 	if _, ok := _c.mutation.ActualCost(); !ok {
 		return &ValidationError{Name: "actual_cost", err: errors.New(`ent: missing required field "UsageLog.actual_cost"`)}
+	}
+	if _, ok := _c.mutation.BonusCost(); !ok {
+		return &ValidationError{Name: "bonus_cost", err: errors.New(`ent: missing required field "UsageLog.bonus_cost"`)}
 	}
 	if _, ok := _c.mutation.Currency(); !ok {
 		return &ValidationError{Name: "currency", err: errors.New(`ent: missing required field "UsageLog.currency"`)}
@@ -1155,6 +1176,10 @@ func (_c *UsageLogCreate) createSpec() (*UsageLog, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.ActualCost(); ok {
 		_spec.SetField(usagelog.FieldActualCost, field.TypeFloat64, value)
 		_node.ActualCost = value
+	}
+	if value, ok := _c.mutation.BonusCost(); ok {
+		_spec.SetField(usagelog.FieldBonusCost, field.TypeFloat64, value)
+		_node.BonusCost = value
 	}
 	if value, ok := _c.mutation.Currency(); ok {
 		_spec.SetField(usagelog.FieldCurrency, field.TypeString, value)
@@ -1884,6 +1909,24 @@ func (u *UsageLogUpsert) UpdateActualCost() *UsageLogUpsert {
 // AddActualCost adds v to the "actual_cost" field.
 func (u *UsageLogUpsert) AddActualCost(v float64) *UsageLogUpsert {
 	u.Add(usagelog.FieldActualCost, v)
+	return u
+}
+
+// SetBonusCost sets the "bonus_cost" field.
+func (u *UsageLogUpsert) SetBonusCost(v float64) *UsageLogUpsert {
+	u.Set(usagelog.FieldBonusCost, v)
+	return u
+}
+
+// UpdateBonusCost sets the "bonus_cost" field to the value that was provided on create.
+func (u *UsageLogUpsert) UpdateBonusCost() *UsageLogUpsert {
+	u.SetExcluded(usagelog.FieldBonusCost)
+	return u
+}
+
+// AddBonusCost adds v to the "bonus_cost" field.
+func (u *UsageLogUpsert) AddBonusCost(v float64) *UsageLogUpsert {
+	u.Add(usagelog.FieldBonusCost, v)
 	return u
 }
 
@@ -2884,6 +2927,27 @@ func (u *UsageLogUpsertOne) AddActualCost(v float64) *UsageLogUpsertOne {
 func (u *UsageLogUpsertOne) UpdateActualCost() *UsageLogUpsertOne {
 	return u.Update(func(s *UsageLogUpsert) {
 		s.UpdateActualCost()
+	})
+}
+
+// SetBonusCost sets the "bonus_cost" field.
+func (u *UsageLogUpsertOne) SetBonusCost(v float64) *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetBonusCost(v)
+	})
+}
+
+// AddBonusCost adds v to the "bonus_cost" field.
+func (u *UsageLogUpsertOne) AddBonusCost(v float64) *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.AddBonusCost(v)
+	})
+}
+
+// UpdateBonusCost sets the "bonus_cost" field to the value that was provided on create.
+func (u *UsageLogUpsertOne) UpdateBonusCost() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateBonusCost()
 	})
 }
 
@@ -4110,6 +4174,27 @@ func (u *UsageLogUpsertBulk) AddActualCost(v float64) *UsageLogUpsertBulk {
 func (u *UsageLogUpsertBulk) UpdateActualCost() *UsageLogUpsertBulk {
 	return u.Update(func(s *UsageLogUpsert) {
 		s.UpdateActualCost()
+	})
+}
+
+// SetBonusCost sets the "bonus_cost" field.
+func (u *UsageLogUpsertBulk) SetBonusCost(v float64) *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetBonusCost(v)
+	})
+}
+
+// AddBonusCost adds v to the "bonus_cost" field.
+func (u *UsageLogUpsertBulk) AddBonusCost(v float64) *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.AddBonusCost(v)
+	})
+}
+
+// UpdateBonusCost sets the "bonus_cost" field to the value that was provided on create.
+func (u *UsageLogUpsertBulk) UpdateBonusCost() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateBonusCost()
 	})
 }
 

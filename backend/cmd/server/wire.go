@@ -138,6 +138,8 @@ func provideCleanup(
 	channelMonitorRunner *service.ChannelMonitorRunner,
 	channelMonitorV2Aggregator *service.ChannelMonitorV2Aggregator,
 	channelMonitorV3GroupProber *service.ChannelMonitorV3GroupProber,
+	rewards *service.RewardsService,
+	cards *service.CardCollectionService,
 	quotaFlusher *service.UserPlatformQuotaUsageFlusher,
 	upstreamBillingProbe *service.UpstreamBillingProbeService,
 	ollamaCloudUsage *service.OllamaCloudUsageService,
@@ -470,6 +472,12 @@ func provideCleanup(
 				}
 				return nil
 			}},
+			{"RewardsService", func() error {
+				if rewards != nil {
+					rewards.Stop()
+				}
+				return nil
+			}},
 			{"UserPlatformQuotaUsageFlusher", func() error {
 				if quotaFlusher != nil {
 					quotaFlusher.Stop()
@@ -497,6 +505,7 @@ func provideCleanup(
 		}
 
 		infraSteps := []cleanupStep{
+			{"CardCollectionService", func() error { cards.Stop(); return nil }},
 			{"Redis", func() error {
 				if rdb == nil {
 					return nil

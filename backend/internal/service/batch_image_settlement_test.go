@@ -71,9 +71,10 @@ func TestBatchImageSettlementUsageEndpointMatchesProvider(t *testing.T) {
 			job.Provider = tt.provider
 			usageLogs := &openAIRecordUsageLogRepoStub{}
 			(&BatchImageSettlementService{UsageLogRepo: usageLogs}).recordUsageLog(
-				context.Background(), job, 0.25, "request-endpoint", time.Now(),
+				context.Background(), job, 0.25, 0.15, "request-endpoint", time.Now(),
 			)
 			require.NotNil(t, usageLogs.lastLog)
+			require.Equal(t, 0.15, usageLogs.lastLog.BonusCost)
 			require.Equal(t, tt.want, batchImageDerefString(usageLogs.lastLog.UpstreamEndpoint))
 		})
 	}

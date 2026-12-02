@@ -737,6 +737,34 @@ const flagBatchImageAccess = () => canUseBatchImage.value
 const flagVideoStudio = makeSidebarFlag(FeatureFlags.videoStudio)
 const flagCreativeCanvas = makeSidebarFlag(FeatureFlags.creativeCanvas)
 const MembershipIcon = { render: () => h(Icon, { name: 'badge' }) }
+const RewardsCheckinIcon = {
+  render: () =>
+    h(
+      'svg',
+      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
+      [
+        h('path', {
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round',
+          d: 'M6.75 3v2.25M17.25 3v2.25M3 18.75V7.5a2.25 2.25 0 012.25-2.25h13.5A2.25 2.25 0 0121 7.5v11.25m-18 0A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75m-18 0v-7.5A2.25 2.25 0 015.25 9h13.5A2.25 2.25 0 0121 11.25v7.5m-11.25-4.5l1.5 1.5 3.75-3.75',
+        }),
+      ],
+    ),
+}
+const MiniGamesIcon = {
+  render: () =>
+    h(
+      'svg',
+      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
+      [
+        h('path', {
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round',
+          d: 'M6.75 8.25h10.5a4.5 4.5 0 014.37 5.565l-.72 2.88A2.25 2.25 0 0118.718 18.4c-.795 0-1.534-.425-1.936-1.11l-.84-1.43a1.5 1.5 0 00-1.294-.74h-5.296a1.5 1.5 0 00-1.294.74l-.84 1.43a2.25 2.25 0 01-1.936 1.11 2.25 2.25 0 01-2.182-1.705l-.72-2.88A4.5 4.5 0 016.75 8.25zM8.25 11.25v3m-1.5-1.5h3m5.25-.75h.008v.008H15V12zm2.25 1.5h.008v.008h-.008v-.008z',
+        }),
+      ],
+    ),
+}
 const VideoStudioIcon = { render: () => h(Icon, { name: 'play' }) }
 const CreativeCanvasIcon = {
   render: () =>
@@ -776,6 +804,8 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
     { path: '/redeem', label: t('nav.redeem'), icon: GiftIcon, hideInSimpleMode: true },
     { path: '/affiliate', label: t('nav.affiliate'), icon: UsersIcon, hideInSimpleMode: true, featureFlag: flagAffiliate },
     { path: '/membership', label: t('membership.center'), icon: MembershipIcon },
+    { path: '/rewards', label: t('rewards.nav.rewardsCenter'), icon: RewardsCheckinIcon, hideInSimpleMode: true },
+    { path: '/games', label: t('rewards.nav.gamesHub'), icon: MiniGamesIcon, hideInSimpleMode: true },
     { path: '/profile', label: t('nav.profile'), icon: UserIcon },
     { path: '/settings/mcp', label: t('mcp.title'), icon: MCPIcon, featureFlag: flagMCP },
     ...customMenuItemsForUser.value.map((item): NavItem => ({
@@ -823,6 +853,7 @@ const adminNavItems = computed((): NavItem[] => {
     { path: '/admin/ops', label: t('nav.ops'), icon: ChartIcon, featureFlag: flagOpsMonitoring },
     { path: '/admin/users', label: t('nav.users'), icon: UsersIcon, hideInSimpleMode: true },
     { path: '/admin/membership', label: t('membership.adminTitle'), icon: MembershipIcon },
+    { path: '/admin/rewards', label: t('rewards.nav.adminRewards'), icon: RewardsCheckinIcon },
     { path: '/admin/groups', label: t('nav.groups'), icon: FolderIcon },
     { path: '/admin/image-models', label: t('admin.imageModels.title'), icon: BatchImageIcon },
     {

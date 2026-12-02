@@ -2582,6 +2582,8 @@ func TestOpenAIGatewayServiceRecordUsage_GrokVideoUsesDefaultRateCard(t *testing
 	groupID := int64(1261)
 	usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
 	svc := newOpenAIRecordUsageServiceForTest(usageRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
+	billing := &openAIRecordUsageBillingRepoStub{}
+	svc.usageBillingRepo = billing
 
 	err := svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
 		Result: &OpenAIForwardResult{
@@ -2617,8 +2619,36 @@ func TestOpenAIGatewayServiceRecordUsage_GrokVideoUsesDefaultRateCard(t *testing
 	require.NotNil(t, usageRepo.lastLog.BillingMode)
 	require.Equal(t, string(BillingModeVideo), *usageRepo.lastLog.BillingMode)
 	require.Equal(t, 1, usageRepo.lastLog.VideoCount)
+	require.True(t, billing.lastCmd.DisallowBonusBalance)
 	require.NotNil(t, usageRepo.lastLog.VideoDurationSeconds)
 	require.Equal(t, VideoBillingDefaultDurationSeconds, *usageRepo.lastLog.VideoDurationSeconds)
+}
+
+func TestAsyncImageUsageAllowsBonusAcrossProviders(t *testing.T) {
+	for _, tc := range []struct{ platform, model string }{
+		{PlatformOpenAI, "gpt-image-1"}, {PlatformGrok, "grok-imagine-image"}, {PlatformOpenAI, MuseImageModel},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			logs := &openAIRecordUsageLogRepoStub{inserted: true}
+			svc := newOpenAIRecordUsageServiceForTest(logs, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
+			billing := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true, BonusDeducted: .05}}
+			svc.usageBillingRepo = billing
+			price, gid := .10, int64(120)
+			result := &OpenAIForwardResult{RequestID: "test-async-image-" + tc.model, Model: tc.model, ImageCount: 1, ImageSize: ImageBillingSize1K}
+			if tc.model == MuseImageModel {
+				result.museImageUnitPrice = price
+			}
+			ctx := WithAsyncImageTaskStorage(context.Background(), "test-image-task")
+			require.NoError(t, svc.RecordUsage(ctx, &OpenAIRecordUsageInput{
+				Result: result, Account: &Account{ID: 1, Platform: tc.platform}, User: &User{ID: 1},
+				APIKey: &APIKey{ID: 1, GroupID: &gid, Group: &Group{ID: gid, Platform: tc.platform, RateMultiplier: 1, ImagePrice1K: &price}},
+			}))
+			require.NotNil(t, billing.lastCmd)
+			require.False(t, billing.lastCmd.DisallowBonusBalance)
+			require.Positive(t, billing.lastCmd.BalanceCost)
+			require.Equal(t, .05, logs.lastLog.BonusCost)
+		})
+	}
 }
 
 func TestOpenAIGatewayServiceRecordUsage_GroupImagePriceOverridesChannelImagePrice(t *testing.T) {

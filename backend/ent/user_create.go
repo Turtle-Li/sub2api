@@ -130,6 +130,20 @@ func (_c *UserCreate) SetNillableFrozenBalance(v *float64) *UserCreate {
 	return _c
 }
 
+// SetBonusBalance sets the "bonus_balance" field.
+func (_c *UserCreate) SetBonusBalance(v float64) *UserCreate {
+	_c.mutation.SetBonusBalance(v)
+	return _c
+}
+
+// SetNillableBonusBalance sets the "bonus_balance" field if the given value is not nil.
+func (_c *UserCreate) SetNillableBonusBalance(v *float64) *UserCreate {
+	if v != nil {
+		_c.SetBonusBalance(*v)
+	}
+	return _c
+}
+
 // SetWalletAvailablePaid sets the "wallet_available_paid" field.
 func (_c *UserCreate) SetWalletAvailablePaid(v float64) *UserCreate {
 	_c.mutation.SetWalletAvailablePaid(v)
@@ -668,6 +682,10 @@ func (_c *UserCreate) defaults() error {
 		v := user.DefaultFrozenBalance
 		_c.mutation.SetFrozenBalance(v)
 	}
+	if _, ok := _c.mutation.BonusBalance(); !ok {
+		v := user.DefaultBonusBalance
+		_c.mutation.SetBonusBalance(v)
+	}
 	if _, ok := _c.mutation.WalletAvailablePaid(); !ok {
 		v := user.DefaultWalletAvailablePaid
 		_c.mutation.SetWalletAvailablePaid(v)
@@ -768,6 +786,9 @@ func (_c *UserCreate) check() error {
 	}
 	if _, ok := _c.mutation.FrozenBalance(); !ok {
 		return &ValidationError{Name: "frozen_balance", err: errors.New(`ent: missing required field "User.frozen_balance"`)}
+	}
+	if _, ok := _c.mutation.BonusBalance(); !ok {
+		return &ValidationError{Name: "bonus_balance", err: errors.New(`ent: missing required field "User.bonus_balance"`)}
 	}
 	if _, ok := _c.mutation.WalletAvailablePaid(); !ok {
 		return &ValidationError{Name: "wallet_available_paid", err: errors.New(`ent: missing required field "User.wallet_available_paid"`)}
@@ -887,6 +908,10 @@ func (_c *UserCreate) createSpec() (*User, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.FrozenBalance(); ok {
 		_spec.SetField(user.FieldFrozenBalance, field.TypeFloat64, value)
 		_node.FrozenBalance = value
+	}
+	if value, ok := _c.mutation.BonusBalance(); ok {
+		_spec.SetField(user.FieldBonusBalance, field.TypeFloat64, value)
+		_node.BonusBalance = value
 	}
 	if value, ok := _c.mutation.WalletAvailablePaid(); ok {
 		_spec.SetField(user.FieldWalletAvailablePaid, field.TypeFloat64, value)
@@ -1331,6 +1356,24 @@ func (u *UserUpsert) UpdateFrozenBalance() *UserUpsert {
 // AddFrozenBalance adds v to the "frozen_balance" field.
 func (u *UserUpsert) AddFrozenBalance(v float64) *UserUpsert {
 	u.Add(user.FieldFrozenBalance, v)
+	return u
+}
+
+// SetBonusBalance sets the "bonus_balance" field.
+func (u *UserUpsert) SetBonusBalance(v float64) *UserUpsert {
+	u.Set(user.FieldBonusBalance, v)
+	return u
+}
+
+// UpdateBonusBalance sets the "bonus_balance" field to the value that was provided on create.
+func (u *UserUpsert) UpdateBonusBalance() *UserUpsert {
+	u.SetExcluded(user.FieldBonusBalance)
+	return u
+}
+
+// AddBonusBalance adds v to the "bonus_balance" field.
+func (u *UserUpsert) AddBonusBalance(v float64) *UserUpsert {
+	u.Add(user.FieldBonusBalance, v)
 	return u
 }
 
@@ -1792,6 +1835,27 @@ func (u *UserUpsertOne) AddFrozenBalance(v float64) *UserUpsertOne {
 func (u *UserUpsertOne) UpdateFrozenBalance() *UserUpsertOne {
 	return u.Update(func(s *UserUpsert) {
 		s.UpdateFrozenBalance()
+	})
+}
+
+// SetBonusBalance sets the "bonus_balance" field.
+func (u *UserUpsertOne) SetBonusBalance(v float64) *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.SetBonusBalance(v)
+	})
+}
+
+// AddBonusBalance adds v to the "bonus_balance" field.
+func (u *UserUpsertOne) AddBonusBalance(v float64) *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.AddBonusBalance(v)
+	})
+}
+
+// UpdateBonusBalance sets the "bonus_balance" field to the value that was provided on create.
+func (u *UserUpsertOne) UpdateBonusBalance() *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.UpdateBonusBalance()
 	})
 }
 
@@ -2468,6 +2532,27 @@ func (u *UserUpsertBulk) AddFrozenBalance(v float64) *UserUpsertBulk {
 func (u *UserUpsertBulk) UpdateFrozenBalance() *UserUpsertBulk {
 	return u.Update(func(s *UserUpsert) {
 		s.UpdateFrozenBalance()
+	})
+}
+
+// SetBonusBalance sets the "bonus_balance" field.
+func (u *UserUpsertBulk) SetBonusBalance(v float64) *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.SetBonusBalance(v)
+	})
+}
+
+// AddBonusBalance adds v to the "bonus_balance" field.
+func (u *UserUpsertBulk) AddBonusBalance(v float64) *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.AddBonusBalance(v)
+	})
+}
+
+// UpdateBonusBalance sets the "bonus_balance" field to the value that was provided on create.
+func (u *UserUpsertBulk) UpdateBonusBalance() *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.UpdateBonusBalance()
 	})
 }
 

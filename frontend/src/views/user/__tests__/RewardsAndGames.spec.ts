@@ -1,0 +1,588 @@
+import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
+import { createPinia } from 'pinia'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createI18n } from 'vue-i18n'
+import zhRewards from '@/i18n/locales/zh/rewards'
+import enRewards from '@/i18n/locales/en/rewards'
+import zhMembership from '@/i18n/locales/zh/membership'
+import enMembership from '@/i18n/locales/en/membership'
+import AppHeader from '@/components/layout/AppHeader.vue'
+import RewardsView from '../RewardsView.vue'
+import GamesHubView from '../GamesHubView.vue'
+import CardCollectionView from '../CardCollectionView.vue'
+import RewardsAdminView from '../../admin/RewardsAdminView.vue'
+import type {
+  AdminRewardsConfigResponse,
+  AdminRewardsStats,
+  CardsOverview,
+  FarmOverview,
+  LotteryOverview,
+  MinigamesOverview,
+  RewardsOverview,
+} from '@/types/rewards'
+
+const mockOverview: RewardsOverview = {
+  enabled: true,
+  checkin_enabled: true,
+  lottery_enabled: true,
+  farm_enabled: true,
+  minigames_enabled: true,
+  timezone: 'Asia/Shanghai',
+  eligibility: {
+    eligible: false,
+    reason: 'RECHARGE_OR_LEVEL_REQUIRED',
+    current_recharged: 20,
+    min_total_recharged: 50,
+    current_level: 0,
+    min_membership_level: 1,
+    match_mode: 'or',
+  },
+  membership: {
+    level: 2,
+    display_name: '黄金',
+    multiplier_bps: 13000,
+    multiplier_percent: 130,
+    unlocked_plots: 6,
+    monthly_makeup_limit: 1,
+    monthly_makeup_used: 0,
+  },
+  bonus_balance: {
+    total_remaining: 0.85,
+    max_active_limit: 5,
+    expire_weeks_after_bucket: 1,
+    current_bucket_key: '2026-W49',
+    current_bucket_expires_at: '2026-12-13T16:00:00Z',
+    active_buckets: [
+      {
+        id: 101,
+        bucket_key: '2026-W48',
+        granted_amount: 0.5,
+        remaining_amount: 0.3,
+        expires_at: '2026-12-06T16:00:00Z',
+        status: 'active',
+      },
+      {
+        id: 102,
+        bucket_key: '2026-W49',
+        granted_amount: 0.55,
+        remaining_amount: 0.55,
+        expires_at: '2026-12-13T16:00:00Z',
+        status: 'active',
+      },
+    ],
+  },
+  checkin: {
+    today_date: '2026-12-02',
+    checked_in_today: false,
+    cycle_day: 3,
+    cycle_days: 7,
+    current_streak: 3,
+    longest_streak: 10,
+    total_checkins: 18,
+    reward_mode: 'random_range',
+    estimated_min_credit: 0.065,
+    estimated_max_credit: 0.195,
+    streak_bonus_credit: 0.2,
+    streak_bonus_lottery_tickets: 1,
+    daily_water_drops: 1,
+    recent_records: [],
+  },
+  wallet: {
+    lottery_tickets: 2,
+    farm_coins: 180,
+    water_drops: 4,
+    seed_inventory: { cache_lotus: 1 },
+  },
+  captcha: {
+    required: true,
+    provider_configured: true,
+  },
+  minigame_daily_claimed: false,
+}
+
+const mockLottery: LotteryOverview = {
+  enabled: true,
+  tickets: 2,
+  daily_draws_used: 0,
+  daily_draw_limit: 10,
+  prizes: [
+    { id: 'bonus_small', name: '小额算力包', type: 'bonus_credit', amount: 0.15, probability_percent: 60 },
+    { id: 'coins', name: '丰收算力果', type: 'farm_coins', amount: 120, probability_percent: 40 },
+  ],
+  recent_records: [],
+}
+
+const mockFarm: FarmOverview = {
+  enabled: true,
+  eligible: true,
+  unlocked_plots: 6,
+  water_speedup_percent: 20,
+  daily_pest_clears_used: 0,
+  daily_pest_clear_limit: 5,
+  pest_clear_coins: 5,
+  server_time: '2026-12-02T03:00:00Z',
+  plots: [
+    { plot_index: 0, unlocked: true, crop_key: 'flash_sprout', watered: false, pest_active: false, ready: true },
+    { plot_index: 1, unlocked: true, crop_key: 'sonnet_berry', watered: true, pest_active: false, ready: false },
+  ],
+  crops: [],
+  exchange_items: [],
+  wallet: mockOverview.wallet,
+}
+
+const mockMinigames: MinigamesOverview = {
+  enabled: true,
+  daily_claim_enabled: true,
+  daily_claimed_today: false,
+  daily_reward_coins: 40,
+  daily_reward_water_drops: 1,
+  daily_reward_bonus_credit: 0,
+  thresholds: { turtle_run: 300, '2048': 256, minesweeper: 1 },
+  records: [
+    { game_key: 'turtle_run', best_score: 480, best_meta: {}, play_count: 3, last_played_at: '2026-12-02T02:00:00Z' },
+  ],
+}
+
+const mockAdminConfig: AdminRewardsConfigResponse = {
+  revision: 4,
+  updated_at: '2026-12-02T02:00:00Z',
+  captcha_status: { configured: true, active_provider: 'turnstile' },
+  config: {
+    enabled: true,
+    checkin_enabled: true,
+    lottery_enabled: true,
+    farm_enabled: true,
+    minigames_enabled: true,
+    timezone: 'Asia/Shanghai',
+    eligibility: { min_total_recharged: 50, min_membership_level: 1, match_mode: 'or' },
+    anti_abuse: {
+      require_captcha: true,
+      min_challenge_delay_ms: 800,
+      max_checkins_per_ip_daily: 3,
+      max_active_bonus_balance: 5,
+      daily_global_credit_budget: 200,
+    },
+    bonus_policy: { expire_weeks_after_bucket: 1 },
+    checkin: {
+      reward_mode: 'random_range',
+      fixed_credit: 0.1,
+      min_credit: 0.05,
+      max_credit: 0.15,
+      cycle_days: 7,
+      streak_bonus_credit: 0.2,
+      streak_bonus_lottery_tickets: 1,
+      daily_water_drops: 1,
+      level_multipliers_bps: [10000, 11500, 13000, 15000, 17500, 20000, 25000],
+      monthly_makeup_protection_by_level: [0, 0, 1, 1, 2, 2, 3],
+    },
+    lottery: {
+      daily_draw_limit: 10,
+      prizes: [
+        { id: 'p1', name: '小额包', type: 'bonus_credit', amount: 0.2, weight: 50, enabled: true },
+        { id: 'p2', name: '算力果', type: 'farm_coins', amount: 100, weight: 50, enabled: true },
+      ],
+    },
+    farm: {
+      plots_by_level: [4, 5, 6, 7, 8, 9, 12],
+      water_speedup_percent: 20,
+      daily_pest_clear_limit: 5,
+      pest_clear_coins: 5,
+      crops: [],
+      exchange_items: [],
+    },
+    minigames: {
+      daily_claim_enabled: true,
+      daily_reward_coins: 40,
+      daily_reward_water_drops: 1,
+      daily_reward_bonus_credit: 0,
+      thresholds: { turtle_run: 300, '2048': 256, minesweeper: 1 },
+    },
+  },
+}
+
+const mockAdminStats: AdminRewardsStats = {
+  today_date: '2026-12-02',
+  today_issued_credit: 12.4,
+  daily_global_credit_budget: 200,
+  active_bonus_pool_total: 88.5,
+  active_bonus_user_count: 24,
+  expired_last_7d_credit: 19.2,
+  today_checkin_count: 35,
+  today_lottery_draws: 6,
+  today_farm_exchanges: 4,
+  today_minigame_claims: 9,
+}
+
+const { authState, appState, routeState, rewardsApiMock } = vi.hoisted(() => ({
+  authState: {
+    user: {
+      id: 7,
+      username: 'tester',
+      email: 'tester@example.com',
+      role: 'admin',
+      balance: 10,
+      frozen_balance: 2,
+      bonus_balance: 0.85,
+      bonus_balance_buckets: [
+        { id: 102, bucket_key: '2026-W49', granted_amount: 0.55, remaining_amount: 0.55, expires_at: '2026-12-13T16:00:00Z' },
+        { id: 101, bucket_key: '2026-W48', granted_amount: 0.5, remaining_amount: 0.3, expires_at: '2026-12-06T16:00:00Z' },
+      ],
+      avatar_url: '',
+    },
+    isAdmin: true,
+    isSimpleMode: false,
+    logout: vi.fn(),
+    refreshUser: vi.fn().mockResolvedValue(undefined),
+  },
+  appState: {
+    contactInfo: '',
+    docUrl: '',
+    cachedPublicSettings: null,
+    toggleMobileSidebar: vi.fn(),
+    showError: vi.fn(),
+    showSuccess: vi.fn(),
+  },
+  routeState: {
+    name: 'Rewards',
+    path: '/rewards',
+    params: {},
+    meta: { title: '福利签到' },
+  },
+  rewardsApiMock: {
+    getOverview: vi.fn(),
+    getLottery: vi.fn(),
+    getCredits: vi.fn(),
+    getFarm: vi.fn(),
+    getMinigames: vi.fn(),
+    getCards: vi.fn(),
+    markCardsSeen: vi.fn(),
+    openCardPack: vi.fn(),
+    salvageCards: vi.fn(),
+    upgradeCardHolo: vi.fn(),
+    updateCardShowcase: vi.fn(),
+    getAdminConfig: vi.fn(),
+    getAdminStats: vi.fn(),
+    getAdminBuckets: vi.fn(),
+    publishAdminConfig: vi.fn(),
+  },
+}))
+
+vi.mock('@/stores', () => ({
+  useAppStore: () => appState,
+  useAuthStore: () => authState,
+  useOnboardingStore: () => ({ replay: vi.fn() }),
+}))
+
+vi.mock('@/stores/adminSettings', () => ({
+  useAdminSettingsStore: () => ({ customMenuItems: [] }),
+}))
+
+vi.mock('@/composables/useShellMembership', async () => {
+  const { computed } = await import('vue')
+  return { useShellMembership: () => ({ identity: computed(() => null) }) }
+})
+
+vi.mock('vue-router', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('vue-router')>()
+  return {
+    ...actual,
+    useRoute: () => routeState,
+    useRouter: () => ({ push: vi.fn() }),
+  }
+})
+
+vi.mock('@/api/rewards', () => ({
+  onRewardsChanged: () => ({ off: vi.fn() }),
+  notifyRewardsChanged: vi.fn(),
+  rewardsAPI: rewardsApiMock,
+}))
+
+enableAutoUnmount(afterEach)
+
+const makeI18n = () =>
+  createI18n({
+    legacy: false,
+    locale: 'zh',
+    messages: {
+      zh: {
+        rewards: zhRewards,
+        membership: zhMembership,
+        common: {
+          toggleMenu: '切换菜单',
+          userMenu: '用户菜单',
+          balance: '余额',
+          availableBalance: '可用余额',
+          permanentBalance: '永久余额',
+          bonusBalance: '限时免费余额',
+          bonusBalanceShort: '赠额',
+          bonusBalanceScopeHint: '可用于对话与生图，按过期时间优先扣除，不可用于视频生成',
+          bonusPriorityFirst: '优先扣除',
+          bonusExpiresAt: '{time} 过期',
+          frozenBalance: '冻结金额',
+          totalBalance: '总余额',
+          contactSupport: '联系客服',
+          saving: '保存中...',
+          unknownError: '未知错误',
+        },
+        nav: { docs: '文档', channelStatus: '状态', modelPlaza: '广场', profile: '资料', apiKeys: '密钥', logout: '退出' },
+        admin: { users: { roles: { user: '用户', admin: '管理员' } } },
+        onboarding: { restartTour: '重新引导' },
+      },
+      en: { rewards: enRewards, membership: enMembership },
+    },
+  })
+
+describe('Rewards, Weekly Bonus Balance & Mini Games UI', () => {
+  it('shows combined available balance and sorted weekly bonus buckets in AppHeader', () => {
+    const wrapper = mount(AppHeader, {
+      global: {
+        plugins: [createPinia(), makeI18n()],
+        stubs: {
+          RouterLink: RouterLinkStub,
+          LocaleSwitcher: true,
+          SubscriptionProgressMini: true,
+          AnnouncementBell: true,
+          Icon: true,
+          MembershipBadge: true,
+        },
+      },
+    })
+
+    // 10 permanent + 0.85 bonus = $10.85 displayed in the pill; bonus pill is hidden by default (popover only)
+    expect(wrapper.get('[data-test="header-balance-amount"]').text()).toBe('$10.85')
+    expect(wrapper.find('[data-test="header-bonus-tag"]').exists()).toBe(false)
+
+    const popoverText = wrapper.get('[data-test="header-balance-popover"]').text()
+    expect(popoverText).toContain('永久余额')
+    expect(popoverText).toContain('$10.00')
+    expect(popoverText).toContain('2026-W48')
+    expect(popoverText).toContain('2026-W49')
+    expect(popoverText).toContain('优先扣除')
+    expect(popoverText).toContain('不可用于视频生成')
+    // Earliest bucket (W48) appears before W49
+    expect(popoverText.indexOf('2026-W48')).toBeLessThan(popoverText.indexOf('2026-W49'))
+    // Total balance = 10 + 0.85 + 2 = $12.85
+    expect(popoverText).toContain('$12.85')
+  })
+
+  it('renders RewardsView with tier multiplier, eligibility notice and weekly buckets', async () => {
+    rewardsApiMock.getOverview.mockResolvedValue(mockOverview)
+    rewardsApiMock.getLottery.mockResolvedValue(mockLottery)
+    rewardsApiMock.getCredits.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 10 })
+
+    const wrapper = mount(RewardsView, {
+      global: {
+        plugins: [createPinia(), makeI18n()],
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          RouterLink: RouterLinkStub,
+          MembershipBadge: true,
+          RewardCaptchaModal: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="rewards-bonus-total"]').text()).toBe('$0.85')
+    expect(wrapper.find('[data-test="rewards-eligibility-banner"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('130%')
+    expect(wrapper.text()).toContain('2026-W48')
+    expect((wrapper.get('[data-test="rewards-checkin-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('renders independent GamesHubView with 4 game cards and no public leaderboard', async () => {
+    rewardsApiMock.getOverview.mockResolvedValue(mockOverview)
+    rewardsApiMock.getFarm.mockResolvedValue(mockFarm)
+    rewardsApiMock.getMinigames.mockResolvedValue(mockMinigames)
+
+    const wrapper = mount(GamesHubView, {
+      global: {
+        plugins: [createPinia(), makeI18n()],
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          RouterLink: RouterLinkStub,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="game-card-farm"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="game-card-turtle_run"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="game-card-2048"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="game-card-minesweeper"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('Best 480')
+    expect(wrapper.text()).not.toContain('排行榜')
+  })
+
+  it('renders RewardsAdminView with KPIs and live expected lottery cost calculation', async () => {
+    rewardsApiMock.getAdminConfig.mockResolvedValue(mockAdminConfig)
+    rewardsApiMock.getAdminStats.mockResolvedValue(mockAdminStats)
+
+    const wrapper = mount(RewardsAdminView, {
+      global: {
+        plugins: [createPinia(), makeI18n()],
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('v4')
+    expect(wrapper.text()).toContain('$12.40')
+    expect(wrapper.text()).toContain('$88.50')
+    // Publish button disabled until draft modified
+    expect((wrapper.get('[data-test="admin-rewards-publish-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('renders CardCollectionView with recent drops notification, zero-img unowned slots, and shard workshop', async () => {
+    const mockCardsOverview: CardsOverview = {
+      enabled: true,
+      catalog_revision: 5,
+      card_assets_base_url: '',
+      server_time: '2026-12-02T05:00:00Z',
+      progress: {
+        owned: 1,
+        total: 2,
+        percent: 50,
+        holo_owned: 1,
+        holo_percent: 50,
+        by_rarity: {
+          common: { owned: 0, total: 1 },
+          rare: { owned: 0, total: 0 },
+          epic: { owned: 0, total: 0 },
+          legendary: { owned: 0, total: 0 },
+          mythic: { owned: 1, total: 1 },
+        },
+      },
+      series: [
+        {
+          series_key: 'arcade_relics',
+          name: '摸鱼街机与龟壳圣物',
+          sort_order: 50,
+          enabled: true,
+          owned: 1,
+          total: 2,
+          holo_owned: 1,
+          percent: 50,
+        },
+      ],
+      wallet: {
+        shards: 360,
+        unopened_packs: 0,
+        salvageable_copies: 1,
+        salvage_value: 500,
+        salvage_by_rarity: {
+          common: { copies: 0, shards: 0 },
+          rare: { copies: 0, shards: 0 },
+          epic: { copies: 0, shards: 0 },
+          legendary: { copies: 0, shards: 0 },
+          mythic: { copies: 1, shards: 500 },
+        },
+      },
+      owned: {
+        arcade_astral_turtle: {
+          count: 2,
+          total_obtained: 2,
+          is_holo: true,
+          holo_obtained_at: '2026-12-02T04:00:00Z',
+          first_obtained_at: '2026-12-02T04:00:00Z',
+          first_source: 'api_usage',
+          first_source_detail: 'claude-opus-5-5',
+          last_obtained_at: '2026-12-02T04:30:00Z',
+        },
+      },
+      recent_drops: [
+        {
+          event_id: 901,
+          card_id: 'arcade_astral_turtle',
+          source: 'api_usage',
+          source_detail: 'claude-opus-5-5',
+          is_new: true,
+          is_holo: true,
+          is_new_holo: true,
+          is_duplicate: false,
+          shards_awarded: 0,
+          is_unread: true,
+          created_at: '2026-12-02T04:30:00Z',
+        },
+      ],
+      unread_count: 1,
+      last_seen_drop_id: 0,
+      showcase_card_ids: ['arcade_astral_turtle'],
+      pricing: {
+        packs: {
+          all: { enabled: true, cost_shards: 120 },
+          series: { enabled: true, cost_shards: 180 },
+          premium: { enabled: true, cost_shards: 600 },
+        },
+        max_open_quantity: 10,
+        holo_upgrade_shards: { common: 100, rare: 250, epic: 600, legendary: 1500, mythic: 4000 },
+        salvage_shards: { common: 10, rare: 25, epic: 60, legendary: 180, mythic: 500 },
+      },
+      odds: {
+        holo_chance: 0.03,
+        rarity: { common: 0.58, rare: 0.26, epic: 0.11, legendary: 0.042, mythic: 0.008 },
+        premium_rarity: { epic: 0.72, legendary: 0.23, mythic: 0.05 },
+        sources: [{ source: 'api_usage', description: '0.2% ~ 6.0%' }],
+      },
+      catalog: [
+        {
+          card_id: 'arcade_turtle_runner',
+          series_key: 'arcade_relics',
+          code: 'A-01',
+          name: '像素小乌龟跑酷手',
+          rarity: 'common',
+          lore: '只要起跳时机刚刚好。',
+          sources: ['minigame'],
+          image_key: 'arcade_turtle_runner',
+          image_version: 1,
+          popout_mode: 'none',
+          has_popout: false,
+          sort_order: 501,
+          enabled: true,
+        },
+        {
+          card_id: 'arcade_astral_turtle',
+          series_key: 'arcade_relics',
+          code: 'A-15',
+          name: '量子星穹玄武',
+          rarity: 'mythic',
+          lore: '12ms 内辟出唯一绿色星轨。',
+          sources: ['minigame', 'lottery'],
+          image_key: 'arcade_astral_turtle',
+          image_version: 1,
+          popout_mode: 'right',
+          has_popout: true,
+          sort_order: 515,
+          enabled: true,
+        },
+      ],
+    }
+
+    rewardsApiMock.getCards.mockResolvedValue(mockCardsOverview)
+    rewardsApiMock.markCardsSeen.mockResolvedValue({ last_seen_drop_id: 901, unread_count: 0 })
+
+    const wrapper = mount(CardCollectionView, {
+      global: {
+        plugins: [createPinia(), makeI18n()],
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          RouterLink: RouterLinkStub,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="cards-progress-percent"]').text()).toContain('50.0%')
+    expect(wrapper.get('[data-test="cards-wallet-shards"]').text()).toContain('360')
+    expect(wrapper.find('[data-test="cards-replay-btn"]').exists()).toBe(true)
+    // In the binder grid of 2 cards (1 owned + 1 unowned), only the owned card renders an <img>
+    const binderImgs = wrapper.get('[data-test="cards-binder-grid"]').findAll('img')
+    expect(binderImgs.length).toBe(1)
+
+    await wrapper.get('[data-test="cards-mark-seen-btn"]').trigger('click')
+    await flushPromises()
+    expect(rewardsApiMock.markCardsSeen).toHaveBeenCalledWith(901)
+  })
+})

@@ -224,12 +224,14 @@ func ProvideHandlers(
 	batchImageHandler *BatchImageHandler,
 	creativeCanvas *CreativeCanvasHandler,
 	membership *MembershipHandler,
+	rewards *RewardsHandler,
 	_ *service.IdempotencyCoordinator,
 	_ *service.IdempotencyCleanupService,
 	_ *service.OpenAIQuotaAutoResetService,
 ) *Handlers {
 	return &Handlers{
 		Membership:       membership,
+		Rewards:          rewards,
 		Auth:             authHandler,
 		User:             userHandler,
 		MCPOAuth:         mcpOAuthHandler,
@@ -262,6 +264,7 @@ func ProvideHandlers(
 var ProviderSet = wire.NewSet(
 	NewCreativeCanvasHandler,
 	NewMembershipHandler,
+	NewRewardsHandler,
 	// Top-level handlers
 	NewAuthHandler,
 	NewUserHandler,

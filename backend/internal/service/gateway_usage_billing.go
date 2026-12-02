@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -74,6 +75,7 @@ type usageLogBestEffortWriter interface {
 
 // postUsageBillingParams 统一扣费所需的参数
 type postUsageBillingParams struct {
+	DisallowBonusBalance  bool
 	Cost                  *CostBreakdown
 	User                  *User
 	APIKey                *APIKey
@@ -144,7 +146,7 @@ func (p *postUsageBillingParams) shouldUpdateAccountQuota() bool {
 // postUsageBilling is the legacy fallback billing path used when the unified
 // billing repo is unavailable (nil). Production uses applyUsageBilling → repo.Apply
 // for atomic billing. This path only runs in tests or degraded mode.
-func postUsageBilling(ctx context.Context, p *postUsageBillingParams, deps *billingDeps) {
+func postUsageBilling(ctx context.Context, p *postUsageBillingParams, deps *billingDeps) (bonusDeducted float64) {
 	billingCtx, cancel := detachedBillingContext(ctx)
 	defer cancel()
 
@@ -160,10 +162,18 @@ func postUsageBilling(ctx context.Context, p *postUsageBillingParams, deps *bill
 		}
 	} else {
 		if cost.ActualCost > 0 {
-			if err := deps.userRepo.DeductBalance(billingCtx, p.User.ID, cost.ActualCost); err != nil {
+			var err error
+			if repo, ok := deps.userRepo.(interface {
+				DeductMeteredBalance(context.Context, int64, float64, bool) (float64, error)
+			}); ok {
+				bonusDeducted, err = repo.DeductMeteredBalance(billingCtx, p.User.ID, cost.ActualCost, p.DisallowBonusBalance)
+			} else {
+				err = deps.userRepo.DeductBalance(billingCtx, p.User.ID, cost.ActualCost)
+			}
+			if err != nil {
 				slog.Error("deduct balance failed", "user_id", p.User.ID, "error", err)
 			} else if deps.billingCacheService != nil {
-				if err := deps.billingCacheService.InvalidateUserBalance(billingCtx, p.User.ID); err != nil {
+				if err := deps.billingCacheService.InvalidateUserBalanceWithFence(billingCtx, p.User.ID); err != nil {
 					slog.Warn("invalidate balance cache after legacy deduction failed", "user_id", p.User.ID, "error", err)
 				}
 			}
@@ -213,6 +223,7 @@ func postUsageBilling(ctx context.Context, p *postUsageBillingParams, deps *bill
 	// cache updates. The legacy path does DB writes directly; the finalize path
 	// does cache queue + notifications. Notifications are dispatched separately
 	// by the caller after recording the usage log.
+	return bonusDeducted
 }
 
 func resolveUsageBillingRequestID(ctx context.Context, upstreamRequestID string) string {
@@ -294,12 +305,13 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 	}
 
 	cmd := &UsageBillingCommand{
-		RequestID:          requestID,
-		APIKeyID:           p.APIKey.ID,
-		UserID:             p.User.ID,
-		AccountID:          p.Account.ID,
-		AccountType:        p.Account.Type,
-		RequestPayloadHash: strings.TrimSpace(p.RequestPayloadHash),
+		RequestID:            requestID,
+		APIKeyID:             p.APIKey.ID,
+		UserID:               p.User.ID,
+		AccountID:            p.Account.ID,
+		AccountType:          p.Account.Type,
+		RequestPayloadHash:   strings.TrimSpace(p.RequestPayloadHash),
+		DisallowBonusBalance: p.DisallowBonusBalance,
 	}
 	if usageLog != nil {
 		cmd.Model = usageLog.Model
@@ -309,6 +321,7 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 		cmd.CacheCreationTokens = usageLog.CacheCreationTokens
 		cmd.CacheReadTokens = usageLog.CacheReadTokens
 		cmd.ImageCount = usageLog.ImageCount
+		cmd.VideoCount = usageLog.VideoCount
 		if usageLog.ServiceTier != nil {
 			cmd.ServiceTier = *usageLog.ServiceTier
 		}
@@ -382,7 +395,12 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 		}
 		// The legacy path is only a fallback for standard billing. Simple mode
 		// must retain request-id deduplication and never bill other balances.
-		postUsageBilling(ctx, p, deps)
+		funding := *p
+		funding.DisallowBonusBalance = p.DisallowBonusBalance || (usageLog != nil && usageLog.VideoCount > 0)
+		bonus := postUsageBilling(ctx, &funding, deps)
+		if usageLog != nil {
+			usageLog.BonusCost = bonus
+		}
 		return true, nil
 	}
 
@@ -391,6 +409,9 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	cancelApply()
 	if err != nil {
 		return false, err
+	}
+	if result != nil && usageLog != nil {
+		usageLog.BonusCost = result.BonusDeducted
 	}
 
 	if result == nil || !result.Applied {
@@ -409,6 +430,12 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	}
 
 	finalizePostUsageBilling(billingCtx, p, deps, result)
+	if deps.cardDrops != nil && !p.IsSubscriptionBill && !p.SimpleModeKeyRateLimitOnly && cmd.BalanceCost > 0 && cmd.VideoCount == 0 {
+		// ActualCost is already finalized in wallet credits (including any bonus
+		// portion). Settlement currency is compatibility metadata, not another FX.
+		deps.cardDrops.OfferUsage(CardUsageEvent{UserID: cmd.UserID, Amount: cmd.BalanceCost, Image: cmd.ImageCount > 0,
+			IdemKey: "api:" + cmd.RequestID + ":" + strconv.FormatInt(cmd.APIKeyID, 10), Detail: cmd.Model, At: time.Now()})
+	}
 	return true, nil
 }
 
@@ -489,9 +516,9 @@ func syncBalanceCacheAfterDeduction(ctx context.Context, p *postUsageBillingPara
 	if p == nil || p.Cost == nil || p.User == nil || deps == nil || deps.billingCacheService == nil {
 		return
 	}
-	if result != nil && result.NewBalance != nil && deps.billingCacheService.balanceBelowEligibilityThreshold(*result.NewBalance) {
-		if err := deps.billingCacheService.InvalidateUserBalance(ctx, p.User.ID); err != nil {
-			slog.Warn("invalidate balance cache after exhausted deduction failed",
+	if result != nil && result.NewBalance != nil && (result.BonusBalanceChanged || deps.billingCacheService.balanceBelowEligibilityThreshold(*result.NewBalance)) {
+		if err := deps.billingCacheService.InvalidateUserBalanceWithFence(ctx, p.User.ID); err != nil {
+			slog.Warn("invalidate balance cache after deduction failed",
 				"user_id", p.User.ID,
 				"new_balance", *result.NewBalance,
 				"balance_overdrafted", result.BalanceOverdrafted,
@@ -631,6 +658,7 @@ func detachUpstreamContext(ctx context.Context, drainTimeout ...time.Duration) (
 
 // billingDeps 扣费逻辑依赖的服务（由各 gateway service 提供）
 type billingDeps struct {
+	cardDrops             CardDropSink
 	accountRepo           AccountRepository
 	userRepo              UserRepository
 	userSubRepo           UserSubscriptionRepository
@@ -651,8 +679,11 @@ func (s *GatewayService) billingDeps() *billingDeps {
 		balanceNotifyService:  s.balanceNotifyService,
 		userPlatformQuotaRepo: s.userPlatformQuotaRepo,
 		cfg:                   s.cfg,
+		cardDrops:             s.cardDrops.get(),
 	}
 }
+
+func (s *GatewayService) SetCardDropSink(sink CardDropSink) { s.cardDrops.set(sink) }
 
 func writeUsageLogBestEffort(ctx context.Context, repo UsageLogRepository, usageLog *UsageLog, logKey string) {
 	if usageLog != nil && usageLog.PaidFallback {
@@ -939,6 +970,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	}
 	requestID := usageLog.RequestID
 	_, billingErr := applyUsageBilling(ctx, requestID, usageLog, &postUsageBillingParams{
+		DisallowBonusBalance:       RequiresPermanentMeteredBalance(ctx),
 		Cost:                       cost,
 		User:                       user,
 		APIKey:                     apiKey,

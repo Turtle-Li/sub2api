@@ -31,6 +31,8 @@ const (
 	FieldBalance = "balance"
 	// FieldFrozenBalance holds the string denoting the frozen_balance field in the database.
 	FieldFrozenBalance = "frozen_balance"
+	// FieldBonusBalance holds the string denoting the bonus_balance field in the database.
+	FieldBonusBalance = "bonus_balance"
 	// FieldWalletAvailablePaid holds the string denoting the wallet_available_paid field in the database.
 	FieldWalletAvailablePaid = "wallet_available_paid"
 	// FieldWalletFrozenPaid holds the string denoting the wallet_frozen_paid field in the database.
@@ -210,6 +212,7 @@ var Columns = []string{
 	FieldRole,
 	FieldBalance,
 	FieldFrozenBalance,
+	FieldBonusBalance,
 	FieldWalletAvailablePaid,
 	FieldWalletFrozenPaid,
 	FieldWalletComponentVersion,
@@ -274,6 +277,8 @@ var (
 	DefaultBalance float64
 	// DefaultFrozenBalance holds the default value on creation for the "frozen_balance" field.
 	DefaultFrozenBalance float64
+	// DefaultBonusBalance holds the default value on creation for the "bonus_balance" field.
+	DefaultBonusBalance float64
 	// DefaultWalletAvailablePaid holds the default value on creation for the "wallet_available_paid" field.
 	DefaultWalletAvailablePaid float64
 	// DefaultWalletFrozenPaid holds the default value on creation for the "wallet_frozen_paid" field.
@@ -358,6 +363,11 @@ func ByBalance(opts ...sql.OrderTermOption) OrderOption {
 // ByFrozenBalance orders the results by the frozen_balance field.
 func ByFrozenBalance(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldFrozenBalance, opts...).ToFunc()
+}
+
+// ByBonusBalance orders the results by the bonus_balance field.
+func ByBonusBalance(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldBonusBalance, opts...).ToFunc()
 }
 
 // ByWalletAvailablePaid orders the results by the wallet_available_paid field.

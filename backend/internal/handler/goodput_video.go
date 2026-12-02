@@ -79,7 +79,7 @@ func (h *OpenAIGatewayHandler) forwardGoodPutVideo(ctx context.Context, c *gin.C
 			Duration: service.GrokVideoE2EDuration(pending.CreatedAt, time.Now()),
 		}
 		if bill := prepareGrokVideoCompletionBilling(ctx, h, opts.log, opts.key, opts.subject, task.ID(), result); bill != nil {
-			recordGrokMediaUsage(c, h, opts.log, opts.key, opts.subject, nil, opts.account, bill, bill.Model, nil, task.ID())
+			recordGrokMediaUsage(c, h, opts.log, opts.key, opts.subject, nil, opts.account, bill, bill.Model, nil, task.ID(), true)
 		}
 	}
 	h.gatewayService.ReportOpenAIAccountScheduleResult(opts.account, pending.Model, true, nil)

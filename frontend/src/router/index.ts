@@ -343,6 +343,48 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true, requiresAdmin: false, title: 'Membership', titleKey: 'membership.center' }
   },
   {
+    path: '/rewards',
+    name: 'Rewards',
+    component: () => import('@/views/user/RewardsView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Daily Rewards', titleKey: 'rewards.nav.rewardsCenter' }
+  },
+  {
+    path: '/games',
+    name: 'GamesHub',
+    component: () => import('@/views/user/GamesHubView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Mini Games', titleKey: 'rewards.nav.gamesHub' }
+  },
+  {
+    path: '/games/cards',
+    name: 'CardCollection',
+    component: () => import('@/views/user/CardCollectionView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Card Album', titleKey: 'rewards.cards.title' }
+  },
+  {
+    path: '/games/farm',
+    name: 'ComputeFarm',
+    component: () => import('@/components/games/ComputeFarmGame.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Compute Farm', titleKey: 'rewards.games.farm.title' }
+  },
+  {
+    path: '/games/turtle-run',
+    name: 'GameTurtleRun',
+    component: () => import('@/views/user/GamePlayView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, gameKey: 'turtle_run', title: 'Turtle Jump 429', titleKey: 'rewards.games.cards.turtle_run.title' }
+  },
+  {
+    path: '/games/2048',
+    name: 'Game2048',
+    component: () => import('@/views/user/GamePlayView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, gameKey: '2048', title: 'Minimal 2048', titleKey: 'rewards.games.cards.2048.title' }
+  },
+  {
+    path: '/games/minesweeper',
+    name: 'GameMinesweeper',
+    component: () => import('@/views/user/GamePlayView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, gameKey: 'minesweeper', title: 'Classic Minesweeper', titleKey: 'rewards.games.cards.minesweeper.title' }
+  },
+  {
     path: '/profile',
     name: 'Profile',
     component: () => import('@/views/user/ProfileView.vue'),
@@ -555,6 +597,10 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/admin/membership', name: 'AdminMembership', component: () => import('@/views/admin/MembershipView.vue'),
     meta: { requiresAuth: true, requiresAdmin: true, title: 'Membership management', titleKey: 'membership.adminTitle' }
+  },
+  {
+    path: '/admin/rewards', name: 'AdminRewards', component: () => import('@/views/admin/RewardsAdminView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'Rewards & Games', titleKey: 'rewards.nav.adminRewards' }
   },
   {
     path: '/admin/users',

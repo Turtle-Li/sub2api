@@ -100,14 +100,15 @@ const (
 
 // cacheWriteTask 缓存写入任务
 type cacheWriteTask struct {
-	kind          cacheWriteKind
-	userID        int64
-	groupID       int64
-	apiKeyID      int64
-	balance       float64
-	balanceFence  string
-	balanceFenced bool
-	amount        float64
+	kind           cacheWriteKind
+	userID         int64
+	groupID        int64
+	apiKeyID       int64
+	balance        float64
+	balanceFence   string
+	balanceFenced  bool
+	balanceExpires time.Time
+	amount         float64
 }
 
 // apiKeyRateLimitLoader defines the interface for loading rate limit data from DB.
@@ -262,7 +263,7 @@ func (s *BillingCacheService) cacheWriteWorker(ch <-chan cacheWriteTask) {
 		ctx, cancel := context.WithTimeout(context.Background(), cacheWriteTimeout)
 		switch task.kind {
 		case cacheWriteSetBalance:
-			s.setBalanceCache(ctx, task.userID, task.balance, task.balanceFence, task.balanceFenced)
+			s.setBalanceCache(ctx, task.userID, task.balance, task.balanceFence, task.balanceFenced, task.balanceExpires)
 		case cacheWriteUpdateSubscriptionUsage:
 			if s.cache != nil {
 				if err := s.cache.UpdateSubscriptionUsage(ctx, task.userID, task.groupID, task.amount); err != nil {
@@ -370,7 +371,7 @@ func (s *BillingCacheService) GetUserBalance(ctx context.Context, userID int64) 
 			// safe but populating a new authorization cache entry is not.
 			fenced = false
 		}
-		balance, err := s.getUserBalanceFromDB(loadCtx, userID)
+		balance, expiry, err := s.getUserBalanceSnapshot(loadCtx, userID)
 		if err != nil {
 			return nil, err
 		}
@@ -380,11 +381,12 @@ func (s *BillingCacheService) GetUserBalance(ctx context.Context, userID int64) 
 		// that do not implement the fence intentionally remain DB-only.
 		if fenced {
 			_ = s.enqueueCacheWrite(cacheWriteTask{
-				kind:          cacheWriteSetBalance,
-				userID:        userID,
-				balance:       balance,
-				balanceFence:  fence,
-				balanceFenced: true,
+				kind:           cacheWriteSetBalance,
+				userID:         userID,
+				balance:        balance,
+				balanceFence:   fence,
+				balanceFenced:  true,
+				balanceExpires: expiry,
 			})
 		}
 		return balance, nil
@@ -401,16 +403,26 @@ func (s *BillingCacheService) GetUserBalance(ctx context.Context, userID int64) 
 
 // getUserBalanceFromDB 从数据库获取用户余额
 func (s *BillingCacheService) getUserBalanceFromDB(ctx context.Context, userID int64) (float64, error) {
+	balance, _, err := s.getUserBalanceSnapshot(ctx, userID)
+	return balance, err
+}
+
+func (s *BillingCacheService) getUserBalanceSnapshot(ctx context.Context, userID int64) (float64, time.Time, error) {
+	if repo, ok := s.userRepo.(interface {
+		GetMeteredBalance(context.Context, int64) (float64, time.Time, error)
+	}); ok {
+		return repo.GetMeteredBalance(ctx, userID)
+	}
 	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
-		return 0, fmt.Errorf("get user balance: %w", err)
+		return 0, time.Time{}, fmt.Errorf("get user balance: %w", err)
 	}
-	return user.Balance, nil
+	return user.Balance, time.Time{}, nil
 }
 
 // setBalanceCache conditionally sets a balance cache entry. A bare write is
 // forbidden because the DB snapshot may predate a reviewed refund reservation.
-func (s *BillingCacheService) setBalanceCache(ctx context.Context, userID int64, balance float64, fence string, fenced bool) {
+func (s *BillingCacheService) setBalanceCache(ctx context.Context, userID int64, balance float64, fence string, fenced bool, expiry time.Time) {
 	if s.cache == nil || !fenced {
 		return
 	}
@@ -418,7 +430,17 @@ func (s *BillingCacheService) setBalanceCache(ctx context.Context, userID int64,
 	if !ok {
 		return
 	}
-	wrote, err := store.SetUserBalanceIfFence(ctx, userID, balance, fence)
+	var wrote bool
+	var err error
+	if expiry.IsZero() {
+		wrote, err = store.SetUserBalanceIfFence(ctx, userID, balance, fence)
+	} else if expiring, ok := store.(interface {
+		SetUserBalanceIfFenceUntil(context.Context, int64, float64, string, time.Time) (bool, error)
+	}); ok {
+		wrote, err = expiring.SetUserBalanceIfFenceUntil(ctx, userID, balance, fence, expiry)
+	} else {
+		return
+	}
 	if err != nil {
 		logger.LegacyPrintf("service.billing_cache", "Warning: set balance cache failed for user %d: %v", userID, err)
 		return
@@ -466,6 +488,18 @@ func (s *BillingCacheService) InvalidateUserBalance(ctx context.Context, userID 
 		return err
 	}
 	return nil
+}
+
+// InvalidateUserBalanceWithFence invalidates a committed bonus mutation. The
+// Redis adapter advances the fence as it clears the effective balance.
+func (s *BillingCacheService) InvalidateUserBalanceWithFence(ctx context.Context, userID int64) error {
+	if s == nil || s.cache == nil {
+		return nil
+	}
+	if store, ok := s.balanceCacheFenceStore(); ok {
+		return store.InvalidateUserBalanceWithFence(ctx, userID)
+	}
+	return s.InvalidateUserBalance(ctx, userID)
 }
 
 func (s *BillingCacheService) balanceCacheFenceStore() (balanceCacheFenceStore, bool) {
@@ -1285,7 +1319,7 @@ func (s *BillingCacheService) balanceBelowEligibilityThreshold(balance float64) 
 
 // checkBalanceEligibility 检查余额模式资格
 func (s *BillingCacheService) checkBalanceEligibility(ctx context.Context, userID int64) error {
-	balance, err := s.GetUserBalance(ctx, userID)
+	balance, err := s.fundingBalance(ctx, userID)
 	if err != nil {
 		if s.circuitBreaker != nil {
 			s.circuitBreaker.OnFailure(err)
@@ -1779,4 +1813,32 @@ func (s *BillingCacheService) HasUserPlatformQuotaLimit(ctx context.Context, use
 		return true
 	}
 	return entry.DailyLimitUSD != nil || entry.WeeklyLimitUSD != nil || entry.MonthlyLimitUSD != nil
+}
+
+// RequiresPermanentMeteredBalance reports an explicitly video-scoped request.
+func RequiresPermanentMeteredBalance(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(permanentMediaFundingKey{}) == true
+}
+
+type permanentMediaFundingKey struct{}
+
+// WithPermanentMediaFunding scopes the shared preflight to permanent credit.
+func WithPermanentMediaFunding(ctx context.Context) context.Context {
+	return context.WithValue(ctx, permanentMediaFundingKey{}, true)
+}
+
+func (s *BillingCacheService) fundingBalance(ctx context.Context, uid int64) (float64, error) {
+	if !RequiresPermanentMeteredBalance(ctx) {
+		return s.GetUserBalance(ctx, uid)
+	}
+	if repo, ok := s.userRepo.(interface {
+		GetPermanentBalance(context.Context, int64) (float64, error)
+	}); ok {
+		return repo.GetPermanentBalance(ctx, uid)
+	}
+	u, err := s.userRepo.GetByID(ctx, uid)
+	if err != nil {
+		return 0, err
+	}
+	return u.Balance, nil
 }

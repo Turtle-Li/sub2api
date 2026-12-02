@@ -294,6 +294,7 @@ type RateLimitCacheInvalidator interface {
 }
 
 type APIKeyService struct {
+	meteredBalanceCache         *BillingCacheService
 	apiKeyRepo                  APIKeyRepository
 	userRepo                    UserRepository
 	groupRepo                   GroupRepository
@@ -1243,4 +1244,14 @@ func (s *APIKeyService) UpdateRateLimitUsage(ctx context.Context, apiKeyID int64
 		return nil
 	}
 	return s.apiKeyRepo.IncrementRateLimitUsage(ctx, apiKeyID, cost)
+}
+
+// EffectiveBalanceForAuth is only needed when a cached permanent balance is
+// exhausted. Keep bonus out of API-key snapshots and re-use the fenced metered
+// balance cache instead of admitting stale reward credit from an auth snapshot.
+func (s *APIKeyService) EffectiveBalanceForAuth(ctx context.Context, u *User) (float64, error) {
+	if s.meteredBalanceCache == nil {
+		return u.Balance, nil
+	}
+	return s.meteredBalanceCache.GetUserBalance(ctx, u.ID)
 }

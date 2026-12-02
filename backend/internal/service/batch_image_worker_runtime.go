@@ -38,7 +38,9 @@ func ProvideBatchImageWorkerRuntime(
 	openAIGateway *OpenAIGatewayService,
 	cfg *config.Config,
 	alerts *OperationalAlerts,
+	cards *CardCollectionService,
 ) *BatchImageWorkerRuntime {
+	authCache = withBatchImageFundingCache(authCache, openAIGateway)
 	upscaler := SharedImageUpscaleService(cfg)
 	upscaleStore, _ := deliveryStore.(BatchImageUpscaleObjectStore)
 	highResolutionFinalizeConcurrency := batchImageHighResolutionFinalizeConcurrency(cfg)
@@ -86,6 +88,9 @@ func ProvideBatchImageWorkerRuntime(
 			AuthCache:    authCache,
 			Config:       cfg,
 		},
+	}
+	if cards != nil {
+		processor.SettlementService.SetCardDropSink(cards)
 	}
 	workerOptions := NewBatchImageWorkerOptionsFromConfig(cfg)
 	runtime := NewBatchImageWorkerRuntime(NewBatchImageWorker(queue, processor, workerOptions), cfg)

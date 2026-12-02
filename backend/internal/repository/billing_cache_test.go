@@ -19,22 +19,22 @@ func TestBillingBalanceKey(t *testing.T) {
 		{
 			name:     "normal_user_id",
 			userID:   123,
-			expected: "billing:balance:v2:123",
+			expected: "billing:balance:v3:123",
 		},
 		{
 			name:     "zero_user_id",
 			userID:   0,
-			expected: "billing:balance:v2:0",
+			expected: "billing:balance:v3:0",
 		},
 		{
 			name:     "negative_user_id",
 			userID:   -1,
-			expected: "billing:balance:v2:-1",
+			expected: "billing:balance:v3:-1",
 		},
 		{
 			name:     "max_int64",
 			userID:   math.MaxInt64,
-			expected: "billing:balance:v2:9223372036854775807",
+			expected: "billing:balance:v3:9223372036854775807",
 		},
 	}
 

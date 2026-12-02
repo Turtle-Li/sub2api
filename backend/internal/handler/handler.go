@@ -52,6 +52,7 @@ type AdminHandlers struct {
 // Handlers contains all HTTP handlers
 type Handlers struct {
 	Membership       *MembershipHandler
+	Rewards          *RewardsHandler
 	CreativeCanvas   *CreativeCanvasHandler
 	Auth             *AuthHandler
 	User             *UserHandler

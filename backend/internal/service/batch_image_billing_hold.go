@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"go.uber.org/zap"
@@ -85,22 +86,54 @@ func reserveBatchImageBalanceHold(ctx context.Context, repo UsageBillingReposito
 	return nil
 }
 
-func captureBatchImageBalanceHold(ctx context.Context, repo UsageBillingRepository, job *BatchImageJob, actualAmount float64, payloadHash string) error {
+func captureBatchImageBalanceHold(ctx context.Context, repo UsageBillingRepository, job *BatchImageJob, actualAmount float64, payloadHash string, cards CardDropSink) (float64, error) {
 	if repo == nil {
-		return ErrBatchImageSettlementBillingFailed.WithCause(errors.New("batch image billing repository is not configured"))
+		return 0, ErrBatchImageSettlementBillingFailed.WithCause(errors.New("batch image billing repository is not configured"))
 	}
 	cmd, err := buildBatchImageHoldCommand(job, BatchImageCaptureRequestID(job.BatchID), actualAmount, payloadHash)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if job.AccountID != nil {
 		cmd.AccountID = *job.AccountID
 		cmd.AccountRequestCount = job.SuccessCount
 	}
-	if _, err := repo.CaptureBatchImageBalance(ctx, cmd); err != nil {
-		return ErrBatchImageSettlementBillingFailed.WithCause(err)
+	result, err := repo.CaptureBatchImageBalance(ctx, cmd)
+	if err != nil {
+		return 0, ErrBatchImageSettlementBillingFailed.WithCause(err)
 	}
-	return nil
+	if result == nil {
+		return 0, nil
+	}
+	if cards != nil && result.Applied && cmd.ActualAmount > 0 {
+		cards.OfferUsage(CardUsageEvent{UserID: cmd.UserID, Amount: cmd.ActualAmount, Image: true, IdemKey: "img:" + job.BatchID, Detail: job.Model, At: time.Now()})
+	}
+	return result.BonusDeducted, nil
+}
+
+type batchImageFundingCache struct {
+	APIKeyAuthCacheInvalidator
+	billing *BillingCacheService
+}
+
+func (c batchImageFundingCache) InvalidateAuthCacheByUserID(ctx context.Context, uid int64) {
+	if c.billing != nil {
+		cacheCtx, cancel := detachedBillingContext(ctx)
+		if err := c.billing.InvalidateUserBalanceWithFence(cacheCtx, uid); err != nil {
+			logger.L().Warn("batch_image.funding_cache_invalidation_failed", zap.Int64("user_id", uid), zap.Error(err))
+		}
+		cancel()
+	}
+	if c.APIKeyAuthCacheInvalidator != nil {
+		c.APIKeyAuthCacheInvalidator.InvalidateAuthCacheByUserID(ctx, uid)
+	}
+}
+
+func withBatchImageFundingCache(auth APIKeyAuthCacheInvalidator, gateway *OpenAIGatewayService) APIKeyAuthCacheInvalidator {
+	if gateway == nil || gateway.billingCacheService == nil {
+		return auth
+	}
+	return batchImageFundingCache{APIKeyAuthCacheInvalidator: auth, billing: gateway.billingCacheService}
 }
 
 func releaseBatchImageBalanceHold(ctx context.Context, repo UsageBillingRepository, job *BatchImageJob, payloadHash string) error {

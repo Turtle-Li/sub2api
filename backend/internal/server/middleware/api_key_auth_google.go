@@ -3,6 +3,7 @@ package middleware
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -224,7 +225,12 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 
 			c.Set(string(ContextKeySubscription), subscription)
 		} else {
-			if apiKeyBalanceBelowAuthThreshold(apiKey.User.Balance, cfg) {
+			balance, balanceErr := apiKeyAdmissionBalance(c, apiKey, apiKeyService)
+			if balanceErr != nil {
+				abortWithGoogleError(c, http.StatusServiceUnavailable, "Balance verification is temporarily unavailable")
+				return
+			}
+			if apiKeyBalanceBelowAuthThreshold(balance, cfg) {
 				abortWithGoogleError(c, 403, "Insufficient account balance")
 				return
 			}
