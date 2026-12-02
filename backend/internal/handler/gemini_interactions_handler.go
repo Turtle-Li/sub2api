@@ -267,6 +267,14 @@ func (h *GatewayHandler) executeGeminiInteraction(
 			continue
 		}
 
+		writeModerationError := h.openAISecurityAuditError
+		if nativePassthrough {
+			writeModerationError = googleSecurityAuditError
+		}
+		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), writeModerationError) {
+			return
+		}
+
 		accountReleaseFunc := selection.ReleaseFunc
 		if !selection.Acquired {
 			if selection.WaitPlan == nil {

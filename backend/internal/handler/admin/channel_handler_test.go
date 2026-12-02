@@ -610,6 +610,9 @@ func TestSyncPricingModels_ValidPlatform_EmptyService(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
 		require.NotNil(t, body.Data.Models, "models must not be null for platform=%s", platform)
+		if platform == service.PlatformKimi {
+			require.Equal(t, []string{"kimi-k3", "kimi-k3.1-pro"}, body.Data.Models)
+		}
 	}
 }
 

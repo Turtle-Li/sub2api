@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/redis/go-redis/v9"
 	"github.com/tidwall/gjson"
@@ -103,8 +104,12 @@ if redis.call('EXISTS', KEYS[3]) == 1 then
     return false
 end
 local previous = redis.call('GET', KEYS[2])
-redis.call('SET', KEYS[1], ARGV[1])
-redis.call('SET', KEYS[2], ARGV[2])
+if redis.pcall('GET', KEYS[1]) ~= ARGV[1] then
+    redis.call('SET', KEYS[1], ARGV[1])
+end
+if previous ~= ARGV[2] then
+    redis.call('SET', KEYS[2], ARGV[2])
+end
 return previous
 `)
 
@@ -1314,122 +1319,133 @@ func decodeCachedAccountPayload(payload string) (*service.Account, error) {
 	return &account, nil
 }
 
-// writeAccountIDs 分块写入整账号与精简记录，返回成功编码并写入的有序账号 ID。
-// 每块在追加下一个账号前才执行，最后一块总是非空；所涉平台的修订号追加在最后一块末尾，
-// 与最后一批精简记录同一次往返发出，且排在全部精简记录写入之后。
-// 精简记录在带退休栅栏的 Lua 中写入并取回旧值：旧值的平台与新平台不同时，旧平台 bucket 中可能仍缓存着该账号，
-// 全部写入完成后另行写入全局修订号。该检测尽力而为（客户端在 pipeline 内部重试时取回的可能已是本次写入的值），
-// 漏检由进程内快照缓存的直接复用时长与宽限期兜底。
-// 任一块执行出错时，此前已执行的块与出错的块都可能已有精简记录生效，返回时启动后台写入全局修订号。
+// schedulerAccountCacheWrite is an encoded account waiting to be published.
+type schedulerAccountCacheWrite struct {
+	keyID       string
+	platform    string
+	fullPayload []byte
+	metaPayload []byte
+	protected   bool
+	clearMeta   string
+}
+
+// writeAccountIDs compares each chunk's cached payloads before queueing writes.
+// Unchanged accounts still contribute their IDs to the bucket. For actual writes
+// MGET is advisory: Lua checks the retirement fence and returns the real prior
+// metadata atomically even if another publisher wrote after the read.
+// Platform revisions travel in the last write pipeline, after all payloads;
+// a platform move or a partially failed write invalidates globally.
 func (c *schedulerCache) writeAccountIDs(ctx context.Context, accounts []service.Account) ([]int64, error) {
 	if len(accounts) == 0 {
 		return nil, nil
 	}
-
-	type metaWrite struct {
-		platform string
-		previous *redis.Cmd
+	chunkSize := c.writeChunkSize
+	if chunkSize <= 0 {
+		chunkSize = defaultSchedulerSnapshotWriteChunkSize
 	}
-	pipe := c.rdb.Pipeline()
+
+	writes := make([]schedulerAccountCacheWrite, 0, len(accounts))
 	accountIDs := make([]int64, 0, len(accounts))
-	platforms := make([]string, 0, 1)
-	writes := make([]metaWrite, 0, min(len(accounts), c.writeChunkSize))
-	pending := 0
-	execFailed := false
-	platformChanged := false
-	defer func() {
-		if execFailed {
-			c.scheduleGlobalAccountMetaRevision(ctx)
-		}
-	}()
-	exec := func() error {
-		cmds, err := pipe.Exec(ctx)
-		if err != nil && !errors.Is(err, redis.Nil) {
-			execFailed = true
-			return err
-		}
-		// SET ... GET 在键原本不存在时返回 redis.Nil，不算失败；其余命令的错误逐条检查。
-		for _, cmd := range cmds {
-			if cmdErr := cmd.Err(); cmdErr != nil && !errors.Is(cmdErr, redis.Nil) {
-				execFailed = true
-				return cmdErr
-			}
-		}
-		for _, write := range writes {
-			if schedulerMetaPlatformChanged(write.previous, write.platform) {
-				platformChanged = true
-			}
-		}
-		writes = writes[:0]
-		pipe = c.rdb.Pipeline()
-		pending = 0
-		return nil
-	}
-
+	seenIDs := make(map[int64]struct{}, len(accounts))
+	hasDuplicates := false
 	for _, account := range accounts {
-		protected := service.ShouldRetireFixedEgressSchedulerSnapshot(&account)
-		var fullPayload, metaPayload []byte
+		write := schedulerAccountCacheWrite{
+			keyID: strconv.FormatInt(account.ID, 10), platform: account.Platform,
+			protected: service.ShouldRetireFixedEgressSchedulerSnapshot(&account),
+		}
 		var err error
-		clearMeta := ""
-		if protected {
-			metaPayload, err = marshalSchedulerMetadataAccount(account)
+		if write.protected {
+			write.metaPayload, err = marshalSchedulerMetadataAccount(account)
 			if err != nil {
-				clearMeta = "1"
+				write.clearMeta = "1"
 				slog.Warn("scheduler cache retires account with unencodable metadata",
 					"account_id", account.ID, "error", err)
 			}
 		} else {
-			fullPayload, metaPayload, err = marshalSchedulerCacheAccount(account)
+			write.fullPayload, write.metaPayload, err = marshalSchedulerCacheAccount(account)
 			if err != nil {
 				slog.Warn("scheduler cache skips account with unencodable payload",
 					"account_id", account.ID, "error", err)
 				continue
 			}
 		}
-		if pending >= c.writeChunkSize {
-			if err := exec(); err != nil {
-				return nil, err
-			}
+		if _, seen := seenIDs[account.ID]; seen {
+			hasDuplicates = true
 		}
-		id := strconv.FormatInt(account.ID, 10)
-		if protected {
-			previous := retireSchedulerAccountSnapshotScript.Eval(ctx, pipe, []string{
-				schedulerAccountKey(id),
-				schedulerAccountMetaKey(id),
-				schedulerAccountRetiredKey(id),
-				schedulerLastUsedKey(id),
-				schedulerAccountMetaRevisionKey,
-			}, string(metaPayload), clearMeta, "")
-			writes = append(writes, metaWrite{platform: account.Platform, previous: previous})
-			// Keep the member in its bucket. sched:meta remains available for
-			// selection, while any full-account hydration falls back to DB.
-			accountIDs = append(accountIDs, account.ID)
-			pending++
-		} else {
-			previous := writeSchedulerOrdinaryAccountScript.Eval(ctx, pipe, []string{
-				schedulerAccountKey(id),
-				schedulerAccountMetaKey(id),
-				schedulerAccountRetiredKey(id),
-			}, fullPayload, metaPayload)
-			writes = append(writes, metaWrite{platform: account.Platform, previous: previous})
-			// Keep the hot LastUsedAt side key untouched: a lagging snapshot rebuild
-			// must not overwrite a newer scheduler update.
-			accountIDs = append(accountIDs, account.ID)
-			pending++
-		}
-		if !slices.Contains(platforms, account.Platform) {
-			platforms = append(platforms, account.Platform)
-		}
+		seenIDs[account.ID] = struct{}{}
+		writes = append(writes, write)
+		accountIDs = append(accountIDs, account.ID)
 	}
 
-	if pending == 0 {
+	// Repeated IDs must preserve their write order; an earlier occurrence can
+	// invalidate a later occurrence's comparison with the old Redis payload.
+	changes, lastWrite := c.planSchedulerAccountWrites(ctx, writes, chunkSize, hasDuplicates)
+	if lastWrite < 0 {
 		return accountIDs, nil
 	}
-	for _, platform := range platforms {
-		pipe.Set(ctx, schedulerAccountMetaRevisionKeyForPlatform(platform), newSchedulerAccountMetaRevision(), 0)
+
+	type metaWrite struct {
+		platform string
+		previous *redis.Cmd
 	}
-	if err := exec(); err != nil {
-		return nil, err
+	execFailed := false
+	defer func() {
+		if execFailed {
+			c.scheduleGlobalAccountMetaRevision(ctx)
+		}
+	}()
+	platformChanged := false
+	platforms := make([]string, 0, 2)
+	for start := 0; start <= lastWrite; start += chunkSize {
+		end := min(start+chunkSize, len(writes))
+		pipe := c.rdb.Pipeline()
+		metaWrites := make([]metaWrite, 0, end-start)
+		for index := start; index < end; index++ {
+			if !changes[index] {
+				continue
+			}
+			write := writes[index]
+			keys := []string{schedulerAccountKey(write.keyID), schedulerAccountMetaKey(write.keyID), schedulerAccountRetiredKey(write.keyID)}
+			var previous *redis.Cmd
+			if write.protected {
+				keys = append(keys, schedulerLastUsedKey(write.keyID), schedulerAccountMetaRevisionKey)
+				previous = retireSchedulerAccountSnapshotScript.Eval(ctx, pipe, keys, string(write.metaPayload), write.clearMeta, "")
+			} else {
+				// Leave the hot LastUsedAt side key intact; a lagging rebuild must
+				// not overwrite scheduler activity newer than its source data.
+				previous = writeSchedulerOrdinaryAccountScript.Eval(ctx, pipe, keys, write.fullPayload, write.metaPayload)
+			}
+			metaWrites = append(metaWrites, metaWrite{platform: write.platform, previous: previous})
+			if !slices.Contains(platforms, write.platform) {
+				platforms = append(platforms, write.platform)
+			}
+		}
+		if len(metaWrites) == 0 {
+			continue
+		}
+		if lastWrite < end {
+			for _, platform := range platforms {
+				pipe.Set(ctx, schedulerAccountMetaRevisionKeyForPlatform(platform), newSchedulerAccountMetaRevision(), 0)
+			}
+		}
+		cmds, err := pipe.Exec(ctx)
+		if err != nil && !errors.Is(err, redis.Nil) {
+			execFailed = true
+			return nil, err
+		}
+		// Missing previous metadata and a blocked ordinary write both return nil.
+		// Check each reply so a nil earlier in the pipe cannot hide a real error.
+		for _, cmd := range cmds {
+			if cmdErr := cmd.Err(); cmdErr != nil && !errors.Is(cmdErr, redis.Nil) {
+				execFailed = true
+				return nil, cmdErr
+			}
+		}
+		for _, write := range metaWrites {
+			if schedulerMetaPlatformChanged(write.previous, write.platform) {
+				platformChanged = true
+			}
+		}
 	}
 	if platformChanged {
 		c.advanceGlobalAccountMetaRevision(ctx)
@@ -1437,8 +1453,66 @@ func (c *schedulerCache) writeAccountIDs(ctx context.Context, accounts []service
 	return accountIDs, nil
 }
 
-// schedulerMetaPlatformChanged 判断 Lua 取回的旧精简记录是否属于另一个平台；
-// 旧值不是合法 JSON 或缺少字符串类型的顶层 Platform 时按已变化处理。
+// planSchedulerAccountWrites falls back to guarded writes when a chunk cannot
+// be read. A protected account is only unchanged when its tombstone is already
+// correct, full and last-used keys are absent, and its metadata matches.
+func (c *schedulerCache) planSchedulerAccountWrites(ctx context.Context, writes []schedulerAccountCacheWrite, chunkSize int, unconditional bool) ([]bool, int) {
+	changes := make([]bool, len(writes))
+	lastWrite := -1
+	for start := 0; start < len(writes); start += chunkSize {
+		end := min(start+chunkSize, len(writes))
+		chunk := writes[start:end]
+		var values []any
+		if !unconditional {
+			keys := make([]string, 0, len(chunk)*2)
+			for _, write := range chunk {
+				keys = append(keys, schedulerAccountKey(write.keyID), schedulerAccountMetaKey(write.keyID))
+				if write.protected {
+					keys = append(keys, schedulerAccountRetiredKey(write.keyID), schedulerLastUsedKey(write.keyID))
+				}
+			}
+			var err error
+			values, err = c.mgetChunked(ctx, keys)
+			if err != nil || len(values) != len(keys) {
+				slog.Warn("scheduler cache falls back to unconditional guarded account writes", "error", err,
+					"keys", len(keys), "values", len(values))
+				unconditional = true
+			}
+		}
+
+		valueIndex := 0
+		for offset, write := range chunk {
+			changed := true
+			if !unconditional {
+				full, meta := values[valueIndex], values[valueIndex+1]
+				valueIndex += 2
+				if write.protected {
+					retired, lastUsed := values[valueIndex], values[valueIndex+1]
+					valueIndex += 2
+					// Redis MGET reports non-string keys as nil as well as missing keys.
+					// Only an intact protected projection can skip the retirement script.
+					metaMatches := write.clearMeta == "" && schedulerPayloadEquals(meta, write.metaPayload)
+					changed = retired != "protected" || full != nil || lastUsed != nil || !metaMatches
+				} else {
+					changed = !schedulerPayloadEquals(full, write.fullPayload) || !schedulerPayloadEquals(meta, write.metaPayload)
+				}
+			}
+			changes[start+offset] = changed
+			if changed {
+				lastWrite = start + offset
+			}
+		}
+	}
+	return changes, lastWrite
+}
+
+func schedulerPayloadEquals(value any, expected []byte) bool {
+	payload, err := schedulerCachePayload(value)
+	return err == nil && payload == string(expected)
+}
+
+// schedulerMetaPlatformChanged treats malformed metadata as a global change.
+// Redis retries can return this same write's metadata; memo TTL bounds a miss.
 func schedulerMetaPlatformChanged(previous *redis.Cmd, platform string) bool {
 	raw, err := previous.Text()
 	if err != nil {
@@ -1545,7 +1619,7 @@ func (c *schedulerCache) mgetChunked(ctx context.Context, keys []string) ([]any,
 }
 
 func buildSchedulerMetadataAccount(account service.Account) service.Account {
-	return service.Account{
+	metadata := service.Account{
 		ID:                      account.ID,
 		Name:                    account.Name,
 		Platform:                account.Platform,
@@ -1574,6 +1648,21 @@ func buildSchedulerMetadataAccount(account service.Account) service.Account {
 		Credentials:             filterSchedulerCredentials(account.Credentials),
 		Extra:                   filterSchedulerExtra(account.Extra),
 	}
+	// Media admission runs on this projection before full-account hydration.
+	// Preserve the live JWT tier precedence without copying tokens to metadata.
+	if account.IsGrokOAuth() {
+		tier := xai.SubscriptionTierFromJWT(account.GetCredential("access_token"))
+		if tier == "" {
+			tier = account.GetCredential("subscription_tier")
+		}
+		if tier != "" {
+			if metadata.Credentials == nil {
+				metadata.Credentials = make(map[string]any)
+			}
+			metadata.Credentials["subscription_tier"] = tier
+		}
+	}
+	return metadata
 }
 
 func filterSchedulerAccountGroups(accountGroups []service.AccountGroup) []service.AccountGroup {

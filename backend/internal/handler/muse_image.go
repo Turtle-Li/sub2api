@@ -38,7 +38,7 @@ func (h *OpenAIGatewayHandler) MuseImageContent(c *gin.Context) {
 
 func (h *OpenAIGatewayHandler) prepareMuseMedia(c *gin.Context, log *zap.Logger, key *service.APIKey, subject middleware.AuthSubject, info service.GrokMediaRequestInfo, req *service.MuseMediaRequest) bool {
 	audit := func(stage string) bool {
-		decision := h.checkSecurityAuditStage(c, log, key, subject, service.ContentModerationProtocolOpenAIImages, info.Model, info.ModerationBody(), stage)
+		decision := h.checkSecurityAuditStageImmediately(c, log, key, subject, service.ContentModerationProtocolOpenAIImages, info.Model, info.ModerationBody(), stage)
 		if decision != nil && !decision.AllowNextStage {
 			h.openAISecurityAuditError(c, decision)
 			return false

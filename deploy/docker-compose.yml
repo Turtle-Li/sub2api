@@ -165,6 +165,9 @@ services:
       - ANTIGRAVITY_USER_AGENT_VERSION=${ANTIGRAVITY_USER_AGENT_VERSION:-}
       # Claude Fable 5.1 requires Claude Code 2.1.251 or newer.
       - SUB2API_CLAUDE_CLI_VERSION=${SUB2API_CLAUDE_CLI_VERSION:-2.1.251}
+      # Antigravity upstream overrides; empty keeps the built-in behavior.
+      - GATEWAY_ANTIGRAVITY_FORWARD_BASE_URL=${GATEWAY_ANTIGRAVITY_FORWARD_BASE_URL:-}
+      - GATEWAY_ANTIGRAVITY_FALLBACK_COOLDOWN_SECONDS=${GATEWAY_ANTIGRAVITY_FALLBACK_COOLDOWN_SECONDS:-}
 
       # =======================================================================
       # Security Configuration (URL Allowlist)

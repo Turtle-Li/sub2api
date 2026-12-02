@@ -14,22 +14,27 @@ func (s *OpenAIGatewayService) SetPluginManager(manager *PluginManager) {
 }
 
 func (s *OpenAIGatewayService) doOpenAIModelUpstream(request *http.Request, proxyURL string, account *Account) (*http.Response, error) {
-	if permit, _ := request.Context().Value(paidFallbackPermitKey{}).(*paidFallbackPermit); permit != nil && request.GetBody != nil {
-		body, err := request.GetBody()
-		if err != nil {
-			return nil, errors.New("paid fallback upstream model unavailable")
+	ctx := request.Context()
+	if permit, _ := ctx.Value(paidFallbackPermitKey{}).(*paidFallbackPermit); permit != nil {
+		if request.GetBody != nil {
+			body, err := request.GetBody()
+			if err != nil {
+				return nil, errors.New("paid fallback upstream model unavailable")
+			}
+			var value struct {
+				Model string `json:"model"`
+			}
+			err = json.NewDecoder(body).Decode(&value)
+			_ = body.Close()
+			if err != nil {
+				return nil, errors.New("paid fallback upstream model unavailable")
+			}
+			ctx = context.WithValue(ctx, paidFallbackUpstreamModelKey{}, value.Model)
 		}
-		var value struct {
-			Model string `json:"model"`
-		}
-		err = json.NewDecoder(body).Decode(&value)
-		_ = body.Close()
-		if err != nil {
-			return nil, errors.New("paid fallback upstream model unavailable")
-		}
-		request = request.WithContext(context.WithValue(request.Context(), paidFallbackUpstreamModelKey{}, value.Model))
+		// This request belongs to one dispatch. Keep the pointer observed by
+		// the caller's reset-retry check identical to the actual sent request.
+		*request = *request.WithContext(WithPaidFallbackModelSend(ctx))
 	}
-	request = request.WithContext(WithPaidFallbackModelSend(request.Context()))
 	return s.doOpenAIUpstream(request, proxyURL, account)
 }
 
