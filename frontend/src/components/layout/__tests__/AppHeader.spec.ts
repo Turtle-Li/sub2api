@@ -1,15 +1,17 @@
-import { enableAutoUnmount, mount, RouterLinkStub } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createI18n } from 'vue-i18n'
 import enMembership from '@/i18n/locales/en/membership'
 import zhMembership from '@/i18n/locales/zh/membership'
+import enRewards from '@/i18n/locales/en/rewards'
+import zhRewards from '@/i18n/locales/zh/rewards'
 import { tierPalette } from '@/components/membership/tierArt'
 import { membershipLevels, type MembershipLevel } from '@/types/membership'
 import { useAppStore as useRealAppStore } from '@/stores/app'
 import AppHeader from '../AppHeader.vue'
 
-const { authState, shellState, appState, routeState } = vi.hoisted(() => ({
+const { authState, shellState, appState, routeState, rewardsMock } = vi.hoisted(() => ({
   authState: {
     user: {
       id: 1,
@@ -23,6 +25,7 @@ const { authState, shellState, appState, routeState } = vi.hoisted(() => ({
     isAdmin: false,
     isSimpleMode: false,
     logout: vi.fn(),
+    refreshUser: vi.fn().mockResolvedValue(undefined),
   },
   shellState: {
     identity: null as null | { level: MembershipLevel; displayName: string },
@@ -31,7 +34,10 @@ const { authState, shellState, appState, routeState } = vi.hoisted(() => ({
     contactInfo: '',
     docUrl: '',
     cachedPublicSettings: null,
+    backendModeEnabled: false,
     toggleMobileSidebar: vi.fn(),
+    showSuccess: vi.fn(),
+    showError: vi.fn(),
   },
   routeState: {
     name: 'Dashboard',
@@ -39,7 +45,40 @@ const { authState, shellState, appState, routeState } = vi.hoisted(() => ({
     params: {} as Record<string, string>,
     meta: { title: '仪表盘', description: '' } as Record<string, string>,
   },
+  rewardsMock: {
+    getOverview: vi.fn().mockRejectedValue(new Error('disabled in default test')),
+    createChallenge: vi.fn().mockResolvedValue({ challenge_id: 'ch-1', min_delay_ms: 0, expires_in_seconds: 60 }),
+    checkin: vi.fn().mockResolvedValue({
+      checkin_date: '2026-12-03',
+      cycle_day: 4,
+      current_streak: 4,
+      base_credit: 0.5,
+      multiplier_bps: 13000,
+      final_credit: 0.65,
+      streak_bonus_credit: 0,
+      bonus_lottery_tickets: 0,
+      bonus_water_drops: 1,
+      used_makeup_protection: false,
+      balance_capped: false,
+      bucket_key: '2026-W49',
+      expires_at: '2026-12-13T23:59:59+08:00',
+      total_bonus_balance: 2.1,
+    }),
+  },
 }))
+
+vi.mock('@/api/rewards', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/rewards')>()
+  return {
+    ...actual,
+    rewardsAPI: {
+      ...actual.rewardsAPI,
+      getOverview: rewardsMock.getOverview,
+      createChallenge: rewardsMock.createChallenge,
+      checkin: rewardsMock.checkin,
+    },
+  }
+})
 
 vi.mock('@/stores', () => ({
   useAppStore: () => appState,
@@ -74,6 +113,7 @@ const makeI18n = (locale: 'zh' | 'en' = 'zh') =>
     messages: {
       zh: {
         membership: zhMembership,
+        rewards: zhRewards,
         common: {
           toggleMenu: '切换菜单',
           userMenu: '用户菜单',
@@ -97,6 +137,7 @@ const makeI18n = (locale: 'zh' | 'en' = 'zh') =>
       },
       en: {
         membership: enMembership,
+        rewards: enRewards,
         common: {
           toggleMenu: 'Toggle menu',
           userMenu: 'User menu',
@@ -146,13 +187,13 @@ function mountHeader(locale: 'zh' | 'en' = 'zh', options?: { attachTo?: HTMLElem
   })
 }
 
-describe('AppHeader luxury member avatar frame & identity pill', () => {
+describe('AppHeader subtle member avatar frame & identity pill', () => {
   afterEach(() => {
     shellState.identity = null
     authState.user.avatar_url = ''
   })
 
-  it.each(membershipLevels)('renders luxury MemberAvatarFrame, tier nameplate chip and seated MembershipBadge for Lv.%s', (level) => {
+  it.each(membershipLevels)('renders compact subtle MemberAvatarFrame without LV text or corner badge for Lv.%s', (level) => {
     const fullName = zhMembership.levels[level]
     shellState.identity = { level, displayName: fullName }
     const wrapper = mountHeader()
@@ -163,23 +204,28 @@ describe('AppHeader luxury member avatar frame & identity pill', () => {
     expect((menuBtn.element as HTMLElement).style.getPropertyValue('--tier-glow')).toBe(tierPalette[level].glow)
 
     const frame = menuBtn.get('[data-test="member-avatar-frame"]')
+    expect(frame.classes()).toContain('maf-xs')
+    expect(frame.classes()).toContain('maf-subtle')
     expect(frame.classes()).toContain(`maf-tier-${level}`)
+    expect(frame.find('.maf-crest-svg').exists()).toBe(false)
+    expect(frame.find('.maf-crown').exists()).toBe(false)
     const avatar = menuBtn.get('[data-test="header-avatar"]')
 
     if (level >= 1) {
       expect(frame.classes()).toContain('maf-framed')
+      expect(frame.find('.maf-subtle-crest').exists()).toBe(true)
       expect(avatar.attributes('data-tier')).toBe(String(level))
     } else {
       expect(frame.classes()).not.toContain('maf-framed')
+      expect(frame.find('.maf-subtle-crest').exists()).toBe(false)
       expect(avatar.attributes('data-tier')).toBeUndefined()
     }
 
-    const badge = menuBtn.get(`svg[data-test="header-avatar-badge"][data-badge="${level}"]`)
-    expect(badge.attributes('aria-hidden')).toBe('true')
-    expect(badge.classes()).toContain('pointer-events-none')
-
-    const tierPill = menuBtn.get('[data-test="header-tier-pill"]')
-    expect(tierPill.text()).toBe(fullName)
+    // No intrusive corner badge, no LV tag, and no inline tier chip in the top-right header pill.
+    expect(menuBtn.find('[data-test="header-avatar-badge"]').exists()).toBe(false)
+    expect(menuBtn.find('[data-badge]').exists()).toBe(false)
+    expect(menuBtn.find('[data-test="header-tier-pill"]').exists()).toBe(false)
+    expect(menuBtn.text()).not.toContain(`Lv.${level}`)
 
     const initials = menuBtn.find('[data-test="header-avatar-initials"]')
     expect(initials.exists()).toBe(true)
@@ -194,22 +240,21 @@ describe('AppHeader luxury member avatar frame & identity pill', () => {
     expect(menuBtn.attributes('aria-label')).toBe(`用户菜单 · ${expectedLabel}`)
   })
 
-  it('does not steal menu clicks on the badge, renders the premium dropdown identity card, and links to /membership', async () => {
+  it('opens the dropdown identity card without LV tags or corner badges and links to /membership', async () => {
     shellState.identity = { level: 1, displayName: '白银' }
     const wrapper = mountHeader()
 
     const menuBtn = wrapper.find('button[aria-expanded]')
-    const badgeWrap = wrapper.find('[data-test="header-avatar-badge"]')
-    expect(badgeWrap.find('a, button').exists()).toBe(false)
-
-    await badgeWrap.trigger('click')
+    await menuBtn.trigger('click')
     expect(menuBtn.attributes('aria-expanded')).toBe('true')
 
     const card = wrapper.find('[data-test="membership-shell-card"]')
     expect(card.exists()).toBe(true)
     expect(card.text()).toContain('测试用户')
     expect(card.text()).toContain('member@example.test')
-    expect(wrapper.find('[data-test="dropdown-tier-pill"]').text()).toContain('白银')
+    expect(wrapper.find('[data-test="dropdown-tier-pill"]').text()).toBe('白银')
+    expect(card.text()).not.toContain('Lv.1')
+    expect(card.find('[data-badge]').exists()).toBe(false)
 
     const memberLinks = wrapper.findAllComponents(RouterLinkStub).filter((l) => l.props('to') === '/membership')
     expect(memberLinks.length).toBeGreaterThanOrEqual(1)
@@ -225,21 +270,23 @@ describe('AppHeader luxury member avatar frame & identity pill', () => {
     expect(zhWrapper.find('img[src="https://example.test/avatar.png"]').exists()).toBe(true)
     expect(zhWrapper.find('[data-test="header-avatar-initials"]').exists()).toBe(false)
     expect(zhFrame.classes()).toContain('maf-framed')
+    expect(zhFrame.classes()).toContain('maf-subtle')
     expect((zhFrame.element as HTMLElement).style.getPropertyValue('--tier-glow')).toBe(tierPalette[4].glow)
-    expect(zhWrapper.find('[data-test="header-avatar-badge"]').exists()).toBe(true)
+    expect(zhWrapper.find('[data-test="header-avatar-badge"]').exists()).toBe(false)
     expect(zhBtn.attributes('title')).toBe('当前会员等级：合伙人（Lv.4）')
     expect(zhBtn.attributes('aria-label')).toBe('用户菜单 · 当前会员等级：合伙人（Lv.4）')
-    expect(zhBtn.get('[data-test="header-tier-pill"]').text()).toBe('合伙人')
+    expect(zhBtn.find('[data-test="header-tier-pill"]').exists()).toBe(false)
 
     shellState.identity = { level: 6, displayName: enMembership.levels[6] }
     const enWrapper = mountHeader('en')
     const enBtn = enWrapper.find('button[aria-expanded]')
     const enFrame = enBtn.get('[data-test="member-avatar-frame"]')
     expect(enFrame.classes()).toContain('maf-tier-6')
-    expect(enFrame.find('.maf-crown').exists()).toBe(true)
+    expect(enFrame.classes()).toContain('maf-subtle')
+    expect(enFrame.find('.maf-crown').exists()).toBe(false)
     expect(enBtn.attributes('title')).toBe('Membership level: Supreme (Lv.6)')
     expect(enBtn.attributes('aria-label')).toBe('User menu · Membership level: Supreme (Lv.6)')
-    expect(enBtn.find('svg[data-badge="6"]').exists()).toBe(true)
+    expect(enBtn.find('svg[data-badge="6"]').exists()).toBe(false)
 
     shellState.identity = { level: 0, displayName: zhMembership.levels[0] }
     const l0PhotoWrapper = mountHeader('zh')
@@ -298,10 +345,11 @@ describe('AppHeader responsive width constraints and keyboard accessibility', ()
       expect(el.classes()).toContain('whitespace-nowrap')
     }
 
-    // Membership badge remains intact on the avatar trigger.
+    // Subtle avatar frame stays intact on the avatar trigger without corner badge clutter.
     const menuBtn = wrapper.get('button[aria-expanded]')
     expect(menuBtn.attributes('aria-haspopup')).toBe('menu')
-    expect(menuBtn.find('[data-test="header-avatar-badge"]').exists()).toBe(true)
+    expect(menuBtn.find('[data-test="member-avatar-frame"]').classes()).toContain('maf-subtle')
+    expect(menuBtn.find('[data-test="header-avatar-badge"]').exists()).toBe(false)
 
     // Opening the user menu exposes all folded shortcuts on narrow screens with 40px touch height and viewport-bounded dropdown.
     await menuBtn.trigger('click')
@@ -407,5 +455,116 @@ describe('AppHeader responsive width constraints and keyboard accessibility', ()
     expect(menuBtn.attributes('aria-expanded')).toBe('false')
     expect(wrapper.find('.dropdown').exists()).toBe(false)
     expect(document.activeElement).toBe(menuBtn.element)
+  })
+})
+
+describe('AppHeader dropdown quick check-in', () => {
+  afterEach(() => {
+    authState.isSimpleMode = false
+    appState.backendModeEnabled = false
+    rewardsMock.getOverview.mockReset().mockRejectedValue(new Error('disabled in default test'))
+    rewardsMock.createChallenge.mockClear()
+    rewardsMock.checkin.mockClear()
+    appState.showSuccess.mockClear()
+    appState.showError.mockClear()
+  })
+
+  it('loads status on dropdown open and performs one-click check-in directly inside the user menu', async () => {
+    rewardsMock.getOverview.mockClear()
+    rewardsMock.getOverview.mockResolvedValue({
+      enabled: true,
+      checkin_enabled: true,
+      lottery_enabled: true,
+      farm_enabled: true,
+      minigames_enabled: true,
+      timezone: 'Asia/Shanghai',
+      eligibility: {
+        eligible: true,
+        reason: '',
+        current_recharged: 500,
+        min_total_recharged: 50,
+        current_level: 2,
+        min_membership_level: 1,
+        match_mode: 'or',
+      },
+      membership: {
+        level: 2,
+        display_name: '黄金',
+        multiplier_bps: 13000,
+        multiplier_percent: 130,
+        unlocked_plots: 6,
+        monthly_makeup_limit: 1,
+        monthly_makeup_used: 0,
+      },
+      bonus_balance: {
+        total_remaining: 1.45,
+        max_active_limit: 15,
+        expire_weeks_after_bucket: 1,
+        current_bucket_key: '2026-W49',
+        current_bucket_expires_at: '2026-12-13T23:59:59+08:00',
+        active_buckets: [],
+      },
+      checkin: {
+        today_date: '2026-12-03',
+        checked_in_today: false,
+        cycle_day: 3,
+        cycle_days: 7,
+        current_streak: 3,
+        longest_streak: 7,
+        total_checkins: 18,
+        reward_mode: 'random_range',
+        estimated_min_credit: 0.39,
+        estimated_max_credit: 1.3,
+        streak_bonus_credit: 1,
+        streak_bonus_lottery_tickets: 1,
+        daily_water_drops: 1,
+        recent_records: [],
+      },
+      wallet: { lottery_tickets: 1, farm_coins: 120, water_drops: 2, rare_seeds: {} },
+      captcha: { required: false, provider_configured: false },
+      minigame_daily_claimed: false,
+    })
+
+    const wrapper = mountHeader('zh')
+    // Must not call overview before dropdown opens.
+    expect(rewardsMock.getOverview).not.toHaveBeenCalled()
+
+    await wrapper.get('button[aria-expanded]').trigger('click')
+    await flushPromises()
+
+    expect(rewardsMock.getOverview).toHaveBeenCalledTimes(1)
+    const row = wrapper.get('[data-test="dropdown-quick-checkin"]')
+    expect(row.text()).toContain('每日签到')
+    expect(row.text()).toContain('连签 3 天')
+
+    const btn = row.get('[data-test="dropdown-quick-checkin-btn"]')
+    expect(btn.text()).toContain('签到')
+
+    await btn.trigger('click')
+    await flushPromises()
+
+    expect(rewardsMock.checkin).toHaveBeenCalledWith({ challenge_id: 'ch-1' })
+    expect(row.text()).toContain('今日已签')
+    expect(row.text()).toContain('+$0.65')
+    expect(row.find('[data-test="dropdown-quick-checkin-btn"]').exists()).toBe(false)
+    expect(row.find('[data-test="dropdown-quick-checkin-link"]').exists()).toBe(true)
+    expect(appState.showSuccess).toHaveBeenCalledTimes(1)
+  })
+
+  it('hides the quick check-in strip when check-in is disabled or in simple mode', async () => {
+    rewardsMock.getOverview.mockResolvedValue({
+      enabled: true,
+      checkin_enabled: false,
+    })
+    const wrapper = mountHeader('zh')
+    await wrapper.get('button[aria-expanded]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="dropdown-quick-checkin"]').exists()).toBe(false)
+
+    authState.isSimpleMode = true
+    const simpleWrapper = mountHeader('zh')
+    await simpleWrapper.get('button[aria-expanded]').trigger('click')
+    await flushPromises()
+    expect(simpleWrapper.find('[data-test="dropdown-quick-checkin"]').exists()).toBe(false)
   })
 })

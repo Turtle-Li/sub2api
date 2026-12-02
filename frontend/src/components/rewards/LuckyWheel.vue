@@ -5,24 +5,29 @@
       <!-- Subtle ambient shadow/halo -->
       <div class="lw-halo" aria-hidden="true" />
 
-      <!-- Minimal Architectural Top Pointer -->
+      <!-- Sculpted Gilded Ruby-Set Top Pointer -->
       <div class="lw-pointer" :class="{ 'is-ticking': spinning }" aria-hidden="true">
-        <svg viewBox="0 0 36 42" class="h-9 w-8 drop-shadow-sm">
+        <svg viewBox="0 0 36 44" class="h-10 w-8 drop-shadow">
           <defs>
             <linearGradient :id="`lwPointerGrad-${uid}`" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stop-color="#14796e" />
-              <stop offset="55%" stop-color="#0f5c54" />
-              <stop offset="100%" stop-color="#1e293b" />
+              <stop offset="0%" stop-color="#fde68a" />
+              <stop offset="48%" stop-color="#d97706" />
+              <stop offset="100%" stop-color="#92400e" />
             </linearGradient>
+            <radialGradient :id="`lwGemGrad-${uid}`" cx="35%" cy="30%" r="70%">
+              <stop offset="0%" stop-color="#fecdd3" />
+              <stop offset="45%" stop-color="#e11d48" />
+              <stop offset="100%" stop-color="#881337" />
+            </radialGradient>
           </defs>
           <path
-            d="M18 40 L6.5 14.5 A12.5 12.5 0 1 1 29.5 14.5 Z"
+            d="M18 42 L6 15 A12.5 12.5 0 1 1 30 15 Z"
             :fill="`url(#lwPointerGrad-${uid})`"
-            stroke="rgba(255,255,255,0.88)"
+            stroke="#fffbeb"
             stroke-width="1.8"
             stroke-linejoin="round"
           />
-          <circle cx="18" cy="14.5" r="4" fill="#f1f5f9" opacity="0.92" />
+          <circle cx="18" cy="14.5" r="5" :fill="`url(#lwGemGrad-${uid})`" stroke="#fef3c7" stroke-width="1.1" />
         </svg>
       </div>
 
@@ -201,10 +206,6 @@ const slices = computed(() => {
   const step = 360 / count
   const radius = 144
 
-  // Highlight at most one special mystery/credit sector gently in muted champagne parchment;
-  // all remaining sectors alternate calmly across low-saturation slate/sage tones.
-  const firstCreditIdx = list.findIndex((p) => p.type === 'bonus_credit')
-
   return list.map((prize, idx) => {
     const startDeg = idx * step
     const endDeg = (idx + 1) * step
@@ -221,14 +222,7 @@ const slices = computed(() => {
         ? `M 0 0 m -${radius}, 0 a ${radius},${radius} 0 1,0 ${radius * 2},0 a ${radius},${radius} 0 1,0 -${radius * 2},0`
         : `M 0 0 L ${x1.toFixed(2)} ${y1.toFixed(2)} A ${radius} ${radius} 0 ${largeArc} 1 ${x2.toFixed(2)} ${y2.toFixed(2)} Z`
 
-    let toneClass = 'is-tone-0'
-    if (idx === firstCreditIdx) {
-      toneClass = 'is-tone-accent'
-    } else if (idx % 3 === 1) {
-      toneClass = 'is-tone-1'
-    } else if (idx % 3 === 2) {
-      toneClass = 'is-tone-2'
-    }
+    const toneClass = `is-tone-${idx % 6}`
 
     return {
       prize,
@@ -345,34 +339,42 @@ defineExpose({
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  /* Muted, low-saturation Sub2API slate-sage palette (Light Mode) */
-  --lw-slice-0: #f7faf9;
-  --lw-slice-1: #ebf3f1;
-  --lw-slice-2: #e3eceb;
-  --lw-slice-accent: #f2ece0;
-  --lw-text-0: #334155;
-  --lw-text-1: #1f443e;
-  --lw-text-2: #2b3e47;
-  --lw-text-accent: #685334;
-  --lw-divider: rgba(148, 163, 184, 0.42);
-  --lw-winner-fill: rgba(20, 148, 134, 0.15);
-  --lw-winner-stroke: #0f766e;
-  --lw-rim-line: rgba(148, 163, 184, 0.4);
+  /* Warm Champagne-Gold & Jewel Pastel Palette (Refined, Festive, High-Craft) */
+  --lw-slice-0: #fef3d4;
+  --lw-slice-1: #dff7f0;
+  --lw-slice-2: #e5efff;
+  --lw-slice-3: #ffecef;
+  --lw-slice-4: #f1e9ff;
+  --lw-slice-5: #e7f6e6;
+  --lw-text-0: #854d0e;
+  --lw-text-1: #0f5f54;
+  --lw-text-2: #1e4b8f;
+  --lw-text-3: #9b2c46;
+  --lw-text-4: #5a3494;
+  --lw-text-5: #1f5f35;
+  --lw-divider: rgba(180, 138, 66, 0.34);
+  --lw-winner-fill: rgba(245, 158, 11, 0.2);
+  --lw-winner-stroke: #d97706;
+  --lw-rim-line: rgba(180, 138, 66, 0.45);
 }
 
 :global(.dark) .lw-root {
-  --lw-slice-0: #1b2530;
-  --lw-slice-1: #1f2f31;
-  --lw-slice-2: #16202a;
-  --lw-slice-accent: #28251e;
-  --lw-text-0: #cbd5e1;
-  --lw-text-1: #b9e2d8;
-  --lw-text-2: #9fb2c4;
-  --lw-text-accent: #dfd0ac;
-  --lw-divider: rgba(148, 163, 184, 0.18);
-  --lw-winner-fill: rgba(45, 212, 191, 0.18);
-  --lw-winner-stroke: #5eead4;
-  --lw-rim-line: rgba(148, 163, 184, 0.2);
+  --lw-slice-0: #332717;
+  --lw-slice-1: #16302c;
+  --lw-slice-2: #182740;
+  --lw-slice-3: #361c26;
+  --lw-slice-4: #271e3a;
+  --lw-slice-5: #1a2e22;
+  --lw-text-0: #fde68a;
+  --lw-text-1: #99f6e4;
+  --lw-text-2: #bfdbfe;
+  --lw-text-3: #fecdd3;
+  --lw-text-4: #ddd6fe;
+  --lw-text-5: #bbf7d0;
+  --lw-divider: rgba(212, 175, 90, 0.26);
+  --lw-winner-fill: rgba(251, 191, 36, 0.2);
+  --lw-winner-stroke: #fbbf24;
+  --lw-rim-line: rgba(212, 175, 90, 0.35);
 }
 
 .lw-stage {
@@ -385,20 +387,20 @@ defineExpose({
 
 .lw-halo {
   position: absolute;
-  inset: -10px;
+  inset: -12px;
   border-radius: 9999px;
-  background: radial-gradient(circle, rgba(20, 148, 134, 0.1) 0%, rgba(100, 116, 139, 0.05) 48%, transparent 72%);
+  background: radial-gradient(circle, rgba(245, 158, 11, 0.16) 0%, rgba(16, 185, 129, 0.06) 46%, transparent 72%);
   pointer-events: none;
   transition: opacity 0.3s ease;
 }
 
 .lw-stage.is-spinning .lw-halo {
-  background: radial-gradient(circle, rgba(20, 148, 134, 0.18) 0%, rgba(100, 116, 139, 0.08) 52%, transparent 74%);
+  background: radial-gradient(circle, rgba(245, 158, 11, 0.28) 0%, rgba(236, 72, 153, 0.08) 52%, transparent 74%);
 }
 
 .lw-pointer {
   position: absolute;
-  top: -11px;
+  top: -13px;
   left: 50%;
   z-index: 20;
   transform: translateX(-50%);
@@ -406,72 +408,94 @@ defineExpose({
 }
 
 .lw-pointer.is-ticking {
-  animation: lw-tick 0.22s ease-in-out infinite alternate;
+  animation: lw-tick 0.2s ease-in-out infinite alternate;
 }
 
-/* Matte Brushed Slate-Silver Compass Bezel */
+/* Warm Brushed Champagne-Gold Metallic Bezel */
 .lw-bezel {
   position: relative;
   width: 282px;
   height: 282px;
   border-radius: 9999px;
   padding: 13px;
-  background: linear-gradient(145deg, #e5ebf0 0%, #cfd8e0 38%, #b3c0cc 74%, #dbe3ea 100%);
+  background: conic-gradient(
+    from 135deg,
+    #f9e8bc 0deg,
+    #d7a64d 68deg,
+    #b67d27 142deg,
+    #fcefc7 218deg,
+    #c99136 294deg,
+    #f9e8bc 360deg
+  );
   box-shadow:
-    0 14px 30px -20px rgba(15, 23, 42, 0.35),
-    0 2px 6px -2px rgba(15, 23, 42, 0.12),
-    inset 0 1.5px 2px rgba(255, 255, 255, 0.85),
-    inset 0 -2px 4px rgba(71, 85, 105, 0.22);
+    0 16px 32px -18px rgba(120, 74, 16, 0.45),
+    0 3px 8px -2px rgba(120, 74, 16, 0.18),
+    inset 0 2px 3px rgba(255, 251, 235, 0.9),
+    inset 0 -3px 6px rgba(120, 68, 12, 0.35);
   display: grid;
   place-items: center;
 }
 
 :global(.dark) .lw-bezel {
-  background: linear-gradient(145deg, #354354 0%, #24303e 42%, #18222e 78%, #2e3b4b 100%);
+  background: conic-gradient(
+    from 135deg,
+    #c9a24e 0deg,
+    #6b4f1e 72deg,
+    #3f2e12 145deg,
+    #dfbd6d 220deg,
+    #70521f 298deg,
+    #c9a24e 360deg
+  );
   box-shadow:
-    0 18px 34px -18px rgba(0, 0, 0, 0.72),
-    inset 0 1.5px 2px rgba(226, 232, 240, 0.14),
-    inset 0 -2px 5px rgba(0, 0, 0, 0.55);
+    0 18px 38px -16px rgba(0, 0, 0, 0.78),
+    inset 0 1.5px 2px rgba(254, 243, 199, 0.34),
+    inset 0 -3px 6px rgba(0, 0, 0, 0.65);
 }
 
-/* Restrained Precision Index Rivets (instead of bright yellow carnival bulbs) */
+/* Luminous Pearl & Amber Rim Bulbs */
 .lw-bulb {
   position: absolute;
   top: 50%;
   left: 50%;
-  width: 4.5px;
-  height: 4.5px;
-  margin: -2.25px 0 0 -2.25px;
+  width: 5.5px;
+  height: 5.5px;
+  margin: -2.75px 0 0 -2.75px;
   border-radius: 9999px;
-  background: #64748b;
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.75);
-  opacity: 0.52;
+  background: #fffbeb;
+  box-shadow:
+    0 0 4px rgba(255, 251, 235, 0.95),
+    0 1px 1px rgba(120, 74, 16, 0.45);
+  opacity: 0.9;
   pointer-events: none;
   z-index: 5;
 }
 
 .lw-bulb.is-alt {
-  background: #0f766e;
-  opacity: 0.65;
+  background: #fde047;
+  box-shadow:
+    0 0 6px rgba(253, 224, 71, 0.85),
+    0 1px 1px rgba(120, 74, 16, 0.45);
+  opacity: 0.95;
 }
 
 :global(.dark) .lw-bulb {
-  background: #64748b;
-  box-shadow: 0 0 3px rgba(148, 163, 184, 0.28);
-  opacity: 0.55;
+  background: #fef3c7;
+  box-shadow: 0 0 5px rgba(254, 243, 199, 0.75);
+  opacity: 0.82;
 }
 
 :global(.dark) .lw-bulb.is-alt {
-  background: #5eead4;
-  opacity: 0.55;
+  background: #fbbf24;
+  box-shadow: 0 0 6px rgba(251, 191, 36, 0.85);
+  opacity: 0.9;
 }
 
 .lw-stage.is-spinning .lw-bulb {
-  animation: lw-bulb-pulse 0.5s ease-in-out infinite alternate;
+  animation: lw-bulb-pulse 0.42s ease-in-out infinite alternate;
 }
 
 .lw-stage.is-spinning .lw-bulb.is-alt {
-  animation-delay: 0.25s;
+  animation-delay: 0.21s;
 }
 
 .lw-disc {
@@ -480,15 +504,15 @@ defineExpose({
   border-radius: 9999px;
   overflow: hidden;
   box-shadow:
-    inset 0 0 0 1.5px rgba(255, 255, 255, 0.55),
-    0 0 0 1.5px rgba(100, 116, 139, 0.28);
+    inset 0 0 0 1.5px rgba(255, 251, 235, 0.72),
+    0 0 0 2px rgba(146, 94, 24, 0.28);
   will-change: transform;
 }
 
 :global(.dark) .lw-disc {
   box-shadow:
-    inset 0 0 0 1.5px rgba(255, 255, 255, 0.08),
-    0 0 0 1.5px rgba(15, 23, 42, 0.7);
+    inset 0 0 0 1.5px rgba(254, 243, 199, 0.14),
+    0 0 0 2px rgba(15, 23, 42, 0.78);
 }
 
 /* Sector Fills & Ink Colors */
@@ -498,12 +522,16 @@ defineExpose({
 .lw-slice-path.is-tone-0 { fill: var(--lw-slice-0); }
 .lw-slice-path.is-tone-1 { fill: var(--lw-slice-1); }
 .lw-slice-path.is-tone-2 { fill: var(--lw-slice-2); }
-.lw-slice-path.is-tone-accent { fill: var(--lw-slice-accent); }
+.lw-slice-path.is-tone-3 { fill: var(--lw-slice-3); }
+.lw-slice-path.is-tone-4 { fill: var(--lw-slice-4); }
+.lw-slice-path.is-tone-5 { fill: var(--lw-slice-5); }
 
 .lw-slice-label.is-tone-0 { color: var(--lw-text-0); }
 .lw-slice-label.is-tone-1 { color: var(--lw-text-1); }
 .lw-slice-label.is-tone-2 { color: var(--lw-text-2); }
-.lw-slice-label.is-tone-accent { color: var(--lw-text-accent); }
+.lw-slice-label.is-tone-3 { color: var(--lw-text-3); }
+.lw-slice-label.is-tone-4 { color: var(--lw-text-4); }
+.lw-slice-label.is-tone-5 { color: var(--lw-text-5); }
 
 .lw-slice-winner {
   fill: var(--lw-winner-fill);
@@ -514,42 +542,42 @@ defineExpose({
   stroke: var(--lw-rim-line);
 }
 
-/* Refined Matte Center Hub */
+/* Gilded Gemstone Center Trigger Hub */
 .lw-hub {
   position: absolute;
   z-index: 15;
-  width: 62px;
-  height: 62px;
+  width: 64px;
+  height: 64px;
   border-radius: 9999px;
-  padding: 3.5px;
-  background: linear-gradient(145deg, #f1f5f9 0%, #cbd5e1 55%, #94a3b8 100%);
+  padding: 4px;
+  background: conic-gradient(from 120deg, #fffbeb 0deg, #e5b24c 70deg, #9a6019 150deg, #fde68a 230deg, #c28426 305deg, #fffbeb 360deg);
   box-shadow:
-    0 6px 16px -4px rgba(15, 23, 42, 0.28),
-    0 0 0 3px rgba(255, 255, 255, 0.65);
-  transition: transform 0.16s ease, filter 0.16s ease, box-shadow 0.16s ease;
+    0 8px 18px -4px rgba(120, 68, 12, 0.42),
+    0 0 0 3px rgba(255, 251, 235, 0.85);
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), filter 0.18s ease, box-shadow 0.18s ease;
 }
 
 :global(.dark) .lw-hub {
-  background: linear-gradient(145deg, #475569 0%, #334155 58%, #1e293b 100%);
+  background: conic-gradient(from 120deg, #fef08a 0deg, #ca8a24 75deg, #654312 155deg, #facc15 235deg, #925c16 305deg, #fef08a 360deg);
   box-shadow:
-    0 8px 18px rgba(0, 0, 0, 0.55),
-    0 0 0 3px rgba(15, 23, 42, 0.72);
+    0 8px 20px rgba(0, 0, 0, 0.65),
+    0 0 0 3px rgba(15, 23, 42, 0.78);
 }
 
 .lw-hub:not(:disabled):hover {
-  transform: scale(1.05);
+  transform: scale(1.06);
   box-shadow:
-    0 8px 20px -4px rgba(15, 118, 110, 0.34),
-    0 0 0 3px rgba(255, 255, 255, 0.8);
+    0 10px 24px -4px rgba(217, 119, 6, 0.48),
+    0 0 0 3px rgba(255, 251, 235, 0.95);
 }
 
 .lw-hub:not(:disabled):active {
-  transform: scale(0.96);
+  transform: scale(0.95);
 }
 
 .lw-hub:disabled {
   cursor: not-allowed;
-  filter: saturate(0.5) opacity(0.76);
+  filter: saturate(0.45) opacity(0.76);
 }
 
 .lw-hub-inner {
@@ -559,14 +587,17 @@ defineExpose({
   align-items: center;
   justify-content: center;
   border-radius: 9999px;
-  background: radial-gradient(circle at 32% 28%, #1f5f58 0%, #153438 85%);
-  color: #f0fdfa;
-  box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.22);
+  background: radial-gradient(circle at 30% 25%, #10b981 0%, #0f766e 56%, #0c4a46 100%);
+  color: #fffbeb;
+  text-shadow: 0 1px 2px rgba(6, 46, 42, 0.5);
+  box-shadow:
+    inset 0 2px 3px rgba(255, 255, 255, 0.36),
+    inset 0 -2px 4px rgba(6, 46, 42, 0.45);
 }
 
 :global(.dark) .lw-hub-inner {
-  background: radial-gradient(circle at 32% 28%, #155e59 0%, #0f172a 88%);
-  color: #ccfbf1;
+  background: radial-gradient(circle at 30% 25%, #14b8a6 0%, #0f766e 58%, #0d3a3a 100%);
+  color: #fef3c7;
 }
 
 @keyframes lw-tick {

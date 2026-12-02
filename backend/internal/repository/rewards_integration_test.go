@@ -319,9 +319,9 @@ func TestRewardsServiceFlowsWithPostgresAndRedis(t *testing.T) {
 	checkin, err := svc.Checkin(ctx, u.ID, browser, challenge(u.ID, "checkin"))
 	require.NoError(t, err)
 	assertCardDrop(checkin, "checkin")
-	require.Equal(t, 11500, checkin["multiplier_bps"])
-	require.Equal(t, .115, checkin["final_credit"])
-	requireRewardBalance(t, u.ID, 1, .115)
+	require.Equal(t, 10500, checkin["multiplier_bps"])
+	require.Equal(t, .105, checkin["final_credit"])
+	requireRewardBalance(t, u.ID, 1, .105)
 	_, err = svc.Checkin(ctx, u.ID, browser, service.RewardProof{})
 	requireRewardStatus(t, err, 409, "ALREADY_CHECKED_IN")
 	_, err = members.SetOverride(ctx, unqualified.ID, admin.ID, &m, "second test title")
@@ -329,7 +329,7 @@ func TestRewardsServiceFlowsWithPostgresAndRedis(t *testing.T) {
 	browser.IP = "2001:db8:1234:5678::ffff"
 	_, err = svc.Checkin(ctx, unqualified.ID, browser, challenge(unqualified.ID, "checkin"))
 	requireRewardStatus(t, err, 429, "IP_DAILY_LIMIT")
-	initial.AntiAbuse.DailyGlobalCreditBudget = .115
+	initial.AntiAbuse.DailyGlobalCreditBudget = .105
 	published, err = svc.PublishConfig(ctx, admin.ID, published.Revision, initial)
 	require.NoError(t, err)
 	browser.IP = "192.0.2.26"
@@ -342,7 +342,7 @@ func TestRewardsServiceFlowsWithPostgresAndRedis(t *testing.T) {
 	requireRewardBalance(t, admin.ID, 1, 2)
 	var issued float64
 	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT issued_credit FROM reward_daily_budgets WHERE budget_date=$1`, checkin["checkin_date"]).Scan(&issued))
-	require.Equal(t, .115, issued)
+	require.Equal(t, .105, issued)
 	initial.AntiAbuse.DailyGlobalCreditBudget = 200
 	published, err = svc.PublishConfig(ctx, admin.ID, published.Revision, initial)
 	require.NoError(t, err)
@@ -439,14 +439,14 @@ func TestRewardsServiceFlowsWithPostgresAndRedis(t *testing.T) {
 	var coins int64
 	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT farm_coins FROM user_reward_wallets WHERE user_id=$1`, u.ID).Scan(&coins))
 	require.GreaterOrEqual(t, coins, int64(1000))
-	initial.AntiAbuse.MaxActiveBonusBalance = .315
+	initial.AntiAbuse.MaxActiveBonusBalance = .305
 	published, err = svc.PublishConfig(ctx, admin.ID, published.Revision, initial)
 	require.NoError(t, err)
 	exchange, err = svc.ExchangeFarm(ctx, u.ID, browser, "ex_credit_020", challenge(u.ID, "farm_exchange"))
 	require.NoError(t, err)
 	require.Equal(t, .20, exchange["reward_amount"])
 	require.Equal(t, 1, exchange["used_this_week"])
-	requireRewardBalance(t, u.ID, 1, .315)
+	requireRewardBalance(t, u.ID, 1, .305)
 	_, err = svc.ExchangeFarm(ctx, u.ID, browser, "ex_credit_020", challenge(u.ID, "farm_exchange"))
 	requireRewardStatus(t, err, 429, "FARM_WEEKLY_LIMIT")
 	score, err := svc.SaveMinigameScore(ctx, u.ID, "2048", 800, nil)
@@ -486,7 +486,7 @@ func TestRewardsServiceFlowsWithPostgresAndRedis(t *testing.T) {
 	requireRewardStatus(t, err, 409, "MINIGAME_ALREADY_CLAIMED")
 	bucket, err := svc.AdminGrant(ctx, admin.ID, u.ID, .1, "test grant", "")
 	require.NoError(t, err)
-	requireRewardBalance(t, u.ID, 1, .415)
+	requireRewardBalance(t, u.ID, 1, .405)
 	page, err := svc.Buckets(ctx, service.RewardPage{Page: 1, Size: 20}, service.RewardBucketFilter{UserID: u.ID, Email: u.Email, Status: "active"})
 	require.NoError(t, err)
 	require.Equal(t, int64(1), page["total"])
@@ -503,7 +503,7 @@ func TestRewardsServiceFlowsWithPostgresAndRedis(t *testing.T) {
 	t.Run("concurrent users cannot overspend the shared budget", func(t *testing.T) {
 		var spent float64
 		require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT issued_credit FROM reward_daily_budgets WHERE budget_date=$1`, checkin["checkin_date"]).Scan(&spent))
-		initial.AntiAbuse.DailyGlobalCreditBudget = spent + .115
+		initial.AntiAbuse.DailyGlobalCreditBudget = spent + .105
 		limit, err := svc.PublishConfig(ctx, admin.ID, published.Revision, initial)
 		require.NoError(t, err)
 		published = limit
@@ -541,7 +541,7 @@ func TestRewardsServiceFlowsWithPostgresAndRedis(t *testing.T) {
 		require.Equal(t, 1, accepted)
 		var total float64
 		require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT issued_credit FROM reward_daily_budgets WHERE budget_date=$1`, checkin["checkin_date"]).Scan(&total))
-		require.InDelta(t, spent+.115, total, 1e-9)
+		require.InDelta(t, spent+.105, total, 1e-9)
 	})
 }
 

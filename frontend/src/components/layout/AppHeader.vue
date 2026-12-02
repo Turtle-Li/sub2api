@@ -176,7 +176,7 @@
             ref="userMenuButtonRef"
             type="button"
             @click="toggleDropdown"
-            class="header-user-pill group flex items-center gap-2.5 rounded-2xl border px-2 py-1 pr-2.5 transition-all duration-200"
+            class="header-user-pill group flex items-center gap-2 rounded-xl border px-1.5 py-1 pr-2 transition-all duration-200"
             :class="[
               identity ? `pill-tier-${identity.level}` : 'pill-neutral',
               dropdownOpen && 'is-open',
@@ -192,33 +192,19 @@
               :avatar-url="avatarUrl"
               :initials="userInitials"
               :alt="displayName"
-              size="sm"
+              size="xs"
+              variant="subtle"
+              :show-badge="false"
               :interactive="true"
               avatar-data-test="header-avatar"
               initials-data-test="header-avatar-initials"
-              badge-data-test="header-avatar-badge"
             />
             <div class="hidden min-w-0 text-left md:block">
-              <div class="flex items-center gap-1.5">
-                <span class="max-w-[6rem] truncate text-sm font-semibold text-gray-900 dark:text-white xl:max-w-[7.5rem] min-[1400px]:max-w-[10rem]" data-test="header-username">
-                  {{ displayName }}
-                </span>
-                <span
-                  v-if="identity"
-                  class="header-tier-chip hidden shrink-0 items-center rounded-md px-1.5 py-0.5 text-[10px] font-bold tracking-wide min-[1400px]:inline-flex"
-                  :class="`chip-tier-${identity.level}`"
-                  data-test="header-tier-pill"
-                >
-                  {{ identity.displayName }}
-                </span>
+              <div class="max-w-[6rem] truncate text-[13px] font-medium leading-tight text-gray-900 dark:text-white xl:max-w-[7.5rem] min-[1400px]:max-w-[10rem]" data-test="header-username">
+                {{ displayName }}
               </div>
-              <div class="flex items-center gap-1.5 text-[11px] leading-tight text-gray-500 dark:text-dark-400">
-                <span class="max-w-[6rem] truncate xl:max-w-[7.5rem] min-[1400px]:max-w-[10rem]" data-test="header-user-role">
-                  {{ t('admin.users.roles.' + user.role) }}
-                </span>
-                <span v-if="identity" class="hidden font-mono text-[10px] opacity-75 min-[1400px]:inline">
-                  · {{ levelTag(identity.level) }}
-                </span>
+              <div class="max-w-[6rem] truncate text-[11px] leading-tight text-gray-500 dark:text-dark-400 xl:max-w-[7.5rem] min-[1400px]:max-w-[10rem]" data-test="header-user-role">
+                {{ t('admin.users.roles.' + user.role) }}
               </div>
             </div>
             <Icon
@@ -237,7 +223,7 @@
               :class="identity && `menu-tier-${identity.level}`"
               :style="pillTierStyle"
             >
-              <!-- Premium Member Identity Header Card -->
+              <!-- Member Identity Header Card -->
               <div
                 class="dropdown-member-card relative border-b px-4 py-3.5"
                 :class="identity && `card-tier-${identity.level}`"
@@ -249,7 +235,9 @@
                     :avatar-url="avatarUrl"
                     :initials="userInitials"
                     :alt="displayName"
-                    size="md"
+                    size="sm"
+                    variant="subtle"
+                    :show-badge="false"
                   />
                   <div class="min-w-0 flex-1">
                     <div class="truncate text-sm font-semibold text-gray-900 dark:text-white">
@@ -260,15 +248,81 @@
                       <router-link
                         to="/membership"
                         @click="closeDropdown"
-                        class="header-tier-chip inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-bold transition-transform hover:scale-[1.02]"
+                        class="header-tier-chip inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold transition-transform hover:scale-[1.02]"
                         :class="`chip-tier-${identity.level}`"
                         data-test="dropdown-tier-pill"
                       >
                         <span>{{ identity.displayName }}</span>
-                        <span class="font-mono opacity-80">{{ levelTag(identity.level) }}</span>
                       </router-link>
                     </div>
                   </div>
+                </div>
+              </div>
+
+              <!-- Quick Check-in Strip -->
+              <div
+                v-if="showQuickCheckinRow"
+                class="dropdown-quick-checkin border-b border-gray-100 px-3.5 py-2.5 dark:border-dark-700"
+                data-test="dropdown-quick-checkin"
+              >
+                <div class="flex items-center justify-between gap-2.5">
+                  <div class="flex min-w-0 items-center gap-2">
+                    <span
+                      class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
+                      :class="
+                        quickCheckedIn
+                          ? 'bg-emerald-500/12 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-300'
+                          : 'bg-primary-500/12 text-primary-600 dark:bg-primary-500/20 dark:text-primary-300'
+                      "
+                    >
+                      <svg v-if="quickCheckedIn" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.4">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M4.5 12.75l6 6 9-13.5" />
+                      </svg>
+                      <svg v-else class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M6.75 3v2.25M17.25 3v2.25M3 18.75V7.5a2.25 2.25 0 012.25-2.25h13.5A2.25 2.25 0 0121 7.5v11.25m-18 0A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75m-18 0v-7.5A2.25 2.25 0 015.25 9h13.5A2.25 2.25 0 0121 11.25v7.5m-9-3.75l1.5 1.5 3-3.75" />
+                      </svg>
+                    </span>
+                    <div class="min-w-0">
+                      <div class="truncate text-xs font-semibold text-gray-900 dark:text-white">
+                        {{ quickCheckedIn ? quickCheckinDoneText : quickCheckinTitleText }}
+                      </div>
+                      <div
+                        class="truncate text-[11px] leading-tight"
+                        :class="
+                          quickCheckinEarned !== null
+                            ? 'font-medium text-emerald-600 dark:text-emerald-300'
+                            : 'text-gray-500 dark:text-dark-400'
+                        "
+                      >
+                        {{ quickCheckinSubtext }}
+                      </div>
+                    </div>
+                  </div>
+
+                  <button
+                    v-if="quickCanCheckin"
+                    type="button"
+                    data-test="dropdown-quick-checkin-btn"
+                    :disabled="quickCheckingIn"
+                    @click.stop="handleQuickCheckin"
+                    class="inline-flex shrink-0 items-center justify-center gap-1 rounded-lg bg-primary-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-primary-700 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    <svg v-if="quickCheckingIn" class="h-3 w-3 animate-spin" viewBox="0 0 24 24" fill="none">
+                      <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
+                      <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
+                    </svg>
+                    <span>{{ quickCheckingIn ? quickCheckinSubmittingText : quickCheckinActionText }}</span>
+                  </button>
+                  <router-link
+                    v-else
+                    to="/rewards"
+                    data-test="dropdown-quick-checkin-link"
+                    @click="closeDropdown"
+                    class="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-gray-200/80 bg-white/80 px-2.5 py-1 text-[11px] font-medium text-gray-600 transition-colors hover:border-primary-300 hover:text-primary-600 dark:border-dark-600 dark:bg-dark-800/80 dark:text-dark-200 dark:hover:border-primary-500/50 dark:hover:text-primary-300"
+                  >
+                    <span>{{ quickCheckinViewText }}</span>
+                    <span aria-hidden="true">›</span>
+                  </router-link>
                 </div>
               </div>
 
@@ -430,11 +484,20 @@
         </div>
       </div>
     </div>
+
+    <RewardCaptchaModal
+      v-if="quickCaptchaOpen"
+      :open="quickCaptchaOpen"
+      action="checkin"
+      :captcha-required="Boolean(quickOverview?.captcha.required)"
+      @close="quickCaptchaOpen = false"
+      @confirmed="submitQuickCheckin"
+    />
   </header>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, defineAsyncComponent, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore, useAuthStore, useOnboardingStore } from '@/stores'
@@ -451,7 +514,10 @@ import { useShellMembership } from '@/composables/useShellMembership'
 import MemberAvatarFrame from '@/components/membership/MemberAvatarFrame.vue'
 import { levelTag } from '@/components/membership/presentation'
 import { tierVars } from '@/components/membership/tierArt'
-import { onRewardsChanged } from '@/api/rewards'
+import { onRewardsChanged, rewardsAPI } from '@/api/rewards'
+import type { CaptchaSubmission, RewardsOverview } from '@/types/rewards'
+
+const RewardCaptchaModal = defineAsyncComponent(() => import('@/components/rewards/RewardCaptchaModal.vue'))
 
 const router = useRouter()
 const route = useRoute()
@@ -591,6 +657,215 @@ function formatHeaderMoney(value: number) {
   return `$${value.toFixed(2)}`
 }
 
+function tOr(key: string, fallback: string, params?: Record<string, unknown>) {
+  const translated = params ? t(key, params) : t(key)
+  return translated === key ? fallback : translated
+}
+
+// ==================== Quick Check-in in User Dropdown ====================
+const quickOverview = ref<RewardsOverview | null>(null)
+const quickOverviewUserId = ref<number | null>(null)
+const quickCheckingIn = ref(false)
+const quickCaptchaOpen = ref(false)
+const quickCheckinEarned = ref<number | null>(null)
+const quickPrefetchedChallenge = ref<{
+  challengeId: string
+  issuedAt: number
+  minDelayMs: number
+  expiresAt: number
+} | null>(null)
+let quickOverviewInFlight: Promise<void> | null = null
+
+const quickCheckinFeatureAvailable = computed(
+  () => Boolean(user.value) && !authStore.isSimpleMode && !appStore.backendModeEnabled
+)
+const showQuickCheckinRow = computed(
+  () => quickCheckinFeatureAvailable.value && Boolean(quickOverview.value?.enabled && quickOverview.value?.checkin_enabled)
+)
+const quickCheckedIn = computed(() => Boolean(quickOverview.value?.checkin?.checked_in_today))
+const quickCanCheckin = computed(() =>
+  Boolean(quickOverview.value?.eligibility?.eligible && !quickCheckedIn.value)
+)
+
+const quickCheckinTitleText = computed(() => tOr('rewards.center.quickCheckinTitle', '每日签到'))
+const quickCheckinActionText = computed(() => tOr('rewards.center.quickCheckinAction', '签到'))
+const quickCheckinSubmittingText = computed(() => tOr('rewards.center.quickCheckinSubmitting', '签到中...'))
+const quickCheckinDoneText = computed(() => tOr('rewards.center.quickCheckinDone', '今日已签'))
+const quickCheckinViewText = computed(() => tOr('rewards.center.quickCheckinViewPage', '详情'))
+const quickCheckinSubtext = computed(() => {
+  const ov = quickOverview.value
+  if (!ov) return ''
+  if (quickCheckinEarned.value !== null) {
+    const amount = formatHeaderMoney(quickCheckinEarned.value)
+    return tOr(
+      'rewards.center.quickCheckinEarned',
+      `+${amount} · 连签 ${ov.checkin.current_streak} 天`,
+      { amount, current: ov.checkin.current_streak }
+    )
+  }
+  if (!ov.eligibility.eligible) {
+    return tOr('rewards.center.quickCheckinIneligible', '未满足参与门槛')
+  }
+  if (ov.checkin.current_streak > 0) {
+    return tOr(
+      'rewards.center.quickCheckinStreak',
+      `连签 ${ov.checkin.current_streak} 天 · ${ov.checkin.cycle_day}/${ov.checkin.cycle_days}`,
+      {
+        current: ov.checkin.current_streak,
+        day: ov.checkin.cycle_day,
+        total: ov.checkin.cycle_days,
+      }
+    )
+  }
+  return tOr('rewards.center.quickCheckinReadyHint', '点击领今日限时额度')
+})
+
+async function prefetchQuickChallenge() {
+  const ov = quickOverview.value
+  if (
+    !ov ||
+    !ov.enabled ||
+    !ov.checkin_enabled ||
+    !ov.eligibility.eligible ||
+    ov.checkin.checked_in_today ||
+    ov.captcha.required
+  ) {
+    quickPrefetchedChallenge.value = null
+    return
+  }
+  if (quickPrefetchedChallenge.value && Date.now() < quickPrefetchedChallenge.value.expiresAt) {
+    return
+  }
+  try {
+    const ch = await rewardsAPI.createChallenge('checkin')
+    const now = Date.now()
+    quickPrefetchedChallenge.value = {
+      challengeId: ch.challenge_id,
+      issuedAt: now,
+      minDelayMs: Math.max(0, Number(ch.min_delay_ms || 0)),
+      expiresAt: now + Math.max(10, Number(ch.expires_in_seconds || 60) - 8) * 1000,
+    }
+  } catch {
+    quickPrefetchedChallenge.value = null
+  }
+}
+
+async function loadQuickCheckinState(force = false) {
+  if (!quickCheckinFeatureAvailable.value || !user.value?.id) return
+  const uid = user.value.id
+  if (!force && quickOverview.value && quickOverviewUserId.value === uid) {
+    void prefetchQuickChallenge()
+    return
+  }
+  if (quickOverviewInFlight) return quickOverviewInFlight
+  quickOverviewInFlight = (async () => {
+    try {
+      const ov = await rewardsAPI.getOverview()
+      if (user.value?.id !== uid) return
+      quickOverview.value = ov
+      quickOverviewUserId.value = uid
+      void prefetchQuickChallenge()
+    } catch {
+      // Fail silently when rewards module is unavailable or unmocked.
+    } finally {
+      quickOverviewInFlight = null
+    }
+  })()
+  return quickOverviewInFlight
+}
+
+async function handleQuickCheckin() {
+  if (!quickCanCheckin.value || quickCheckingIn.value || !quickOverview.value) return
+  if (quickOverview.value.captcha.required) {
+    closeDropdown()
+    quickCaptchaOpen.value = true
+    return
+  }
+  quickCheckingIn.value = true
+  try {
+    let token = quickPrefetchedChallenge.value
+    if (!token || Date.now() >= token.expiresAt) {
+      const ch = await rewardsAPI.createChallenge('checkin')
+      const now = Date.now()
+      token = {
+        challengeId: ch.challenge_id,
+        issuedAt: now,
+        minDelayMs: Math.max(0, Number(ch.min_delay_ms || 0)),
+        expiresAt: now + Math.max(10, Number(ch.expires_in_seconds || 60) - 8) * 1000,
+      }
+    }
+    quickPrefetchedChallenge.value = null
+    const elapsed = Date.now() - token.issuedAt
+    if (token.minDelayMs > 0 && elapsed < token.minDelayMs) {
+      await new Promise((resolve) => setTimeout(resolve, token.minDelayMs - elapsed + 50))
+    }
+    await submitQuickCheckin({ challenge_id: token.challengeId })
+  } catch (err: any) {
+    if (typeof appStore.showError === 'function') {
+      appStore.showError(err?.message || t('common.unknownError'))
+    }
+    quickCheckingIn.value = false
+  }
+}
+
+async function submitQuickCheckin(proof: CaptchaSubmission) {
+  quickCaptchaOpen.value = false
+  quickCheckingIn.value = true
+  try {
+    const res = await rewardsAPI.checkin(proof)
+    const earned = Number(res.final_credit || 0) + Number(res.streak_bonus_credit || 0)
+    quickCheckinEarned.value = earned
+    if (quickOverview.value) {
+      quickOverview.value = {
+        ...quickOverview.value,
+        checkin: {
+          ...quickOverview.value.checkin,
+          checked_in_today: true,
+          current_streak: res.current_streak,
+          cycle_day: res.cycle_day,
+        },
+      }
+    }
+    if (typeof appStore.showSuccess === 'function') {
+      if (res.card_drops && res.card_drops.length > 0) {
+        appStore.showSuccess(
+          tOr('rewards.cards.droppedHint', `掉落 ${res.card_drops.length} 张收藏卡`, {
+            count: res.card_drops.length,
+          })
+        )
+      } else {
+        const title = tOr('rewards.center.checkinSuccessTitle', '签到成功')
+        appStore.showSuccess(`${title} · +${formatHeaderMoney(earned)}`)
+      }
+    }
+  } catch (err: any) {
+    quickPrefetchedChallenge.value = null
+    if (typeof appStore.showError === 'function') {
+      appStore.showError(err?.message || t('common.unknownError'))
+    }
+  } finally {
+    quickCheckingIn.value = false
+  }
+}
+
+watch(dropdownOpen, (open) => {
+  if (open) {
+    void loadQuickCheckinState()
+  }
+})
+
+watch(
+  () => user.value?.id,
+  (nextId, prevId) => {
+    if (nextId !== prevId) {
+      quickOverview.value = null
+      quickOverviewUserId.value = null
+      quickCheckinEarned.value = null
+      quickPrefetchedChallenge.value = null
+    }
+  }
+)
+
 function formatBucketExpiry(expiresAt: string) {
   const date = new Date(expiresAt)
   if (Number.isNaN(date.getTime())) return expiresAt
@@ -626,6 +901,13 @@ onMounted(() => {
     if (typeof authStore.refreshUser === 'function') {
       void authStore.refreshUser().catch(() => {})
     }
+    if (!quickCheckingIn.value) {
+      quickOverviewUserId.value = null
+      quickPrefetchedChallenge.value = null
+      if (dropdownOpen.value) {
+        void loadQuickCheckinState(true)
+      }
+    }
   })
   stopRewardsSync = listener.off
 })
@@ -638,95 +920,75 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-/* Luxury Member Identity Pill */
+/* Low-profile Member Identity Pill */
 .header-user-pill {
-  background: rgba(255, 255, 255, 0.72);
-  border-color: rgba(226, 232, 240, 0.85);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  background: rgba(255, 255, 255, 0.56);
+  border-color: rgba(226, 232, 240, 0.72);
+  box-shadow: none;
 }
 .header-user-pill:hover,
 .header-user-pill.is-open {
-  background: rgba(255, 255, 255, 0.96);
-  border-color: rgba(203, 213, 225, 0.95);
-  box-shadow: 0 6px 18px -10px rgba(15, 23, 42, 0.22);
+  background: rgba(255, 255, 255, 0.94);
+  border-color: rgba(203, 213, 225, 0.92);
+  box-shadow: 0 2px 8px -4px rgba(15, 23, 42, 0.14);
 }
 
 .dark .header-user-pill {
-  background: rgba(30, 41, 59, 0.65);
-  border-color: rgba(51, 65, 85, 0.8);
+  background: rgba(30, 41, 59, 0.45);
+  border-color: rgba(51, 65, 85, 0.65);
 }
 .dark .header-user-pill:hover,
 .dark .header-user-pill.is-open {
-  background: rgba(30, 41, 59, 0.95);
-  border-color: rgba(100, 116, 139, 0.65);
-  box-shadow: 0 8px 20px -10px rgba(0, 0, 0, 0.65);
+  background: rgba(30, 41, 59, 0.88);
+  border-color: rgba(100, 116, 139, 0.55);
+  box-shadow: 0 4px 12px -6px rgba(0, 0, 0, 0.45);
 }
 
 .header-user-pill[class*='pill-tier-']:not(.pill-tier-0):not(.pill-tier-6) {
-  border-color: color-mix(in srgb, var(--tier-core) 26%, #e2e8f0);
-  background: linear-gradient(
-    135deg,
-    color-mix(in srgb, var(--tier-light) 32%, rgba(255, 255, 255, 0.9)) 0%,
-    rgba(255, 255, 255, 0.84) 68%
-  );
+  border-color: color-mix(in srgb, var(--tier-core) 18%, #e2e8f0);
+  background: color-mix(in srgb, var(--tier-light) 14%, rgba(255, 255, 255, 0.72));
 }
 .header-user-pill[class*='pill-tier-']:not(.pill-tier-0):not(.pill-tier-6):hover,
 .header-user-pill[class*='pill-tier-']:not(.pill-tier-0):not(.pill-tier-6).is-open {
-  border-color: color-mix(in srgb, var(--tier-core) 45%, #cbd5e1);
-  box-shadow: 0 8px 22px -12px color-mix(in srgb, var(--tier-core) 42%, transparent);
+  border-color: color-mix(in srgb, var(--tier-core) 32%, #cbd5e1);
+  background: rgba(255, 255, 255, 0.95);
 }
 .dark .header-user-pill[class*='pill-tier-']:not(.pill-tier-0):not(.pill-tier-6) {
-  border-color: color-mix(in srgb, var(--tier-glow) 28%, #334155);
-  background: linear-gradient(
-    135deg,
-    color-mix(in srgb, var(--tier-core) 22%, rgba(15, 23, 42, 0.85)) 0%,
-    rgba(15, 23, 42, 0.78) 70%
-  );
+  border-color: color-mix(in srgb, var(--tier-glow) 20%, #334155);
+  background: color-mix(in srgb, var(--tier-core) 10%, rgba(15, 23, 42, 0.6));
 }
 
-/* Lv.6 King Light-Mode Champagne-Obsidian Reserve Pill (Soft & Airy on Light Header) */
+/* Lv.6 King Subtle Warm Trim */
 .header-user-pill.pill-tier-6 {
-  border-color: rgba(176, 138, 66, 0.48);
-  background: linear-gradient(135deg, #fbf7ee 0%, #f1e8d6 54%, #faf7f1 100%);
-  box-shadow:
-    0 4px 16px -10px rgba(84, 63, 24, 0.28),
-    inset 0 1px 0 rgba(255, 252, 244, 0.92),
-    inset 0 -1px 0 rgba(186, 146, 72, 0.14);
+  border-color: rgba(182, 144, 68, 0.34);
+  background: linear-gradient(135deg, rgba(251, 247, 238, 0.82) 0%, rgba(255, 255, 255, 0.86) 100%);
 }
 .header-user-pill.pill-tier-6:hover,
 .header-user-pill.pill-tier-6.is-open {
-  border-color: rgba(186, 142, 58, 0.74);
-  background: linear-gradient(135deg, #fdfaf2 0%, #efe3cb 52%, #fbf8f1 100%);
-  box-shadow:
-    0 8px 22px -12px rgba(138, 102, 34, 0.38),
-    inset 0 1px 0 rgba(255, 252, 244, 0.96);
+  border-color: rgba(186, 142, 58, 0.54);
+  background: #fdfbf5;
 }
 .header-user-pill.pill-tier-6 [data-test='header-username'] {
   color: #241d14;
 }
-.header-user-pill.pill-tier-6 [data-test='header-user-role'],
-.header-user-pill.pill-tier-6 .font-mono {
+.header-user-pill.pill-tier-6 [data-test='header-user-role'] {
   color: #705d42;
 }
 
-/* Dark Mode Lv.6 Obsidian Black-Gold Reserve Pill */
 .dark .header-user-pill.pill-tier-6 {
-  border-color: rgba(212, 175, 90, 0.56);
-  background: linear-gradient(135deg, #272118 0%, #15120d 100%);
-  box-shadow: 0 6px 20px -10px rgba(10, 8, 5, 0.72), inset 0 1px 0 rgba(245, 212, 144, 0.22);
+  border-color: rgba(212, 175, 90, 0.36);
+  background: linear-gradient(135deg, rgba(39, 33, 24, 0.78) 0%, rgba(21, 18, 13, 0.72) 100%);
 }
 .dark .header-user-pill.pill-tier-6:hover,
 .dark .header-user-pill.pill-tier-6.is-open {
-  border-color: rgba(242, 210, 124, 0.85);
-  background: linear-gradient(135deg, #30281d 0%, #1a1610 100%);
-  box-shadow: 0 8px 24px -10px rgba(212, 175, 90, 0.45);
+  border-color: rgba(242, 210, 124, 0.58);
+  background: rgba(42, 35, 25, 0.92);
 }
 .dark .header-user-pill.pill-tier-6 [data-test='header-username'] {
   color: #fef3c7;
 }
-.dark .header-user-pill.pill-tier-6 [data-test='header-user-role'],
-.dark .header-user-pill.pill-tier-6 .font-mono {
-  color: rgba(235, 212, 157, 0.8);
+.dark .header-user-pill.pill-tier-6 [data-test='header-user-role'] {
+  color: rgba(235, 212, 157, 0.78);
 }
 
 /* Miniature Metallic Tier Nameplate Chip */

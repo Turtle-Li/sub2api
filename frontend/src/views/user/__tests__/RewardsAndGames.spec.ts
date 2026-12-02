@@ -1,12 +1,13 @@
 import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { createPinia } from 'pinia'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createI18n } from 'vue-i18n'
 import zhRewards from '@/i18n/locales/zh/rewards'
 import enRewards from '@/i18n/locales/en/rewards'
 import zhMembership from '@/i18n/locales/zh/membership'
 import enMembership from '@/i18n/locales/en/membership'
 import AppHeader from '@/components/layout/AppHeader.vue'
+import { resetCardAlbumCache } from '@/composables/useCardAlbumCache'
 import RewardsView from '../RewardsView.vue'
 import GamesHubView from '../GamesHubView.vue'
 import CardCollectionView from '../CardCollectionView.vue'
@@ -335,6 +336,12 @@ const makeI18n = () =>
   })
 
 describe('Rewards, Weekly Bonus Balance & Mini Games UI', () => {
+  beforeEach(() => {
+    resetCardAlbumCache()
+    window.sessionStorage.clear()
+    vi.clearAllMocks()
+  })
+
   it('shows combined available balance and sorted weekly bonus buckets in AppHeader', () => {
     const wrapper = mount(AppHeader, {
       global: {
@@ -385,6 +392,7 @@ describe('Rewards, Weekly Bonus Balance & Mini Games UI', () => {
     })
     await flushPromises()
 
+    expect(wrapper.get('h1').text()).toBe('签到')
     expect(wrapper.get('[data-test="rewards-bonus-total"]').text()).toBe('$0.85')
     expect(wrapper.find('[data-test="rewards-eligibility-banner"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('130%')
@@ -639,10 +647,13 @@ describe('Rewards, Weekly Bonus Balance & Mini Games UI', () => {
     })
     await flushPromises()
 
-    // Cards render immediately on the default book gallery spread without needing to scroll past banners
+    // Cards render immediately on the default book gallery spread in fixed 8-slot two-page layout
     expect(wrapper.get('[data-test="cards-wallet-shards"]').text()).toContain('360')
+    const binderGrid = wrapper.get('[data-test="cards-binder-grid"]')
+    expect(binderGrid.findAll('.album-card-slot').length).toBe(8)
+    expect(binderGrid.findAll('.album-blank-slot').length).toBe(6)
     // In the binder grid of 2 cards (1 owned + 1 unowned), only the owned card renders an <img>
-    const binderImgs = wrapper.get('[data-test="cards-binder-grid"]').findAll('img')
+    const binderImgs = binderGrid.findAll('img')
     expect(binderImgs.length).toBe(1)
 
     // Bookmark edge tab switches to Progress view
@@ -661,5 +672,130 @@ describe('Rewards, Weekly Bonus Balance & Mini Games UI', () => {
 
     // Independent Shop / Workshop modal trigger exists
     expect(wrapper.find('[data-test="cards-open-shop-btn"]').exists()).toBe(true)
+
+    // Re-mounting the album reuses warm cache without refetching or flashing cold loading state
+    const callsBeforeRemount = rewardsApiMock.getCards.mock.calls.length
+    const secondMount = mount(CardCollectionView, {
+      global: {
+        plugins: [createPinia(), makeI18n()],
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          RouterLink: RouterLinkStub,
+        },
+      },
+    })
+    expect(secondMount.find('[data-test="cards-loading-spread"]').exists()).toBe(false)
+    expect(secondMount.get('[data-test="cards-wallet-shards"]').text()).toContain('360')
+    await flushPromises()
+    expect(rewardsApiMock.getCards.mock.calls.length).toBe(callsBeforeRemount)
+  })
+
+  it('shows chapter ribbon and archival mystery ? slots while card album cold-loads without grey empty screen', async () => {
+    let resolveCards!: (value: CardsOverview) => void
+    const pending = new Promise<CardsOverview>((resolve) => {
+      resolveCards = resolve
+    })
+    rewardsApiMock.getCards.mockReturnValueOnce(pending)
+
+    const wrapper = mount(CardCollectionView, {
+      global: {
+        plugins: [createPinia(), makeI18n()],
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          RouterLink: RouterLinkStub,
+        },
+      },
+    })
+
+    // Immediately shows chapter names (e.g. 算力圣殿) and 8 archival '?' slots before API returns
+    expect(wrapper.text()).toContain('算力圣殿')
+    expect(wrapper.get('[data-test="cards-loading-spread"]').findAll('.album-mystery-slot').length).toBe(8)
+
+    resolveCards({
+      enabled: true,
+      catalog_revision: 5,
+      card_assets_base_url: '',
+      server_time: '2026-12-02T05:00:00Z',
+      progress: {
+        owned: 0,
+        total: 1,
+        percent: 0,
+        holo_owned: 0,
+        holo_percent: 0,
+        by_rarity: {
+          common: { owned: 0, total: 1 },
+          rare: { owned: 0, total: 0 },
+          epic: { owned: 0, total: 0 },
+          legendary: { owned: 0, total: 0 },
+          mythic: { owned: 0, total: 0 },
+        },
+      },
+      series: [
+        {
+          series_key: 'neural_pantheon',
+          name: '算力圣殿',
+          sort_order: 20,
+          enabled: true,
+          owned: 0,
+          total: 1,
+          holo_owned: 0,
+          percent: 0,
+        },
+      ],
+      wallet: {
+        shards: 0,
+        unopened_packs: 0,
+        salvageable_copies: 0,
+        salvage_value: 0,
+        salvage_by_rarity: {
+          common: { copies: 0, shards: 0 },
+          rare: { copies: 0, shards: 0 },
+          epic: { copies: 0, shards: 0 },
+          legendary: { copies: 0, shards: 0 },
+          mythic: { copies: 0, shards: 0 },
+        },
+      },
+      owned: {},
+      recent_drops: [],
+      unread_count: 0,
+      last_seen_drop_id: 0,
+      showcase_card_ids: [],
+      pricing: {
+        packs: {
+          all: { enabled: true, cost_shards: 120 },
+          series: { enabled: true, cost_shards: 180 },
+          premium: { enabled: true, cost_shards: 600 },
+        },
+        max_open_quantity: 10,
+        holo_upgrade_shards: { common: 100, rare: 250, epic: 600, legendary: 1500, mythic: 4000 },
+        salvage_shards: { common: 10, rare: 25, epic: 60, legendary: 180, mythic: 500 },
+      },
+      odds: {
+        holo_chance: 0.03,
+        rarity: { common: 0.58, rare: 0.26, epic: 0.11, legendary: 0.042, mythic: 0.008 },
+        premium_rarity: { epic: 0.72, legendary: 0.23, mythic: 0.05 },
+        sources: [],
+      },
+      catalog: [
+        {
+          card_id: 'neural_token_imp',
+          series_key: 'neural_pantheon',
+          code: 'N-01',
+          name: '词元小鬼',
+          rarity: 'common',
+          lore: '测试',
+          sources: ['api_usage'],
+          image_key: 'neural_token_imp',
+          image_version: 1,
+          popout_mode: 'none',
+          has_popout: false,
+          sort_order: 201,
+          enabled: true,
+        },
+      ],
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-test="cards-loading-spread"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="cards-binder-grid"]').findAll('.album-card-slot').length).toBe(8)
   })
 })

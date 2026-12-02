@@ -346,7 +346,7 @@ const routes: RouteRecordRaw[] = [
     path: '/rewards',
     name: 'Rewards',
     component: () => import('@/views/user/RewardsView.vue'),
-    meta: { requiresAuth: true, requiresAdmin: false, title: 'Daily Rewards', titleKey: 'rewards.nav.rewardsCenter' }
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Check-in', titleKey: 'rewards.nav.rewardsCenter' }
   },
   {
     path: '/games',

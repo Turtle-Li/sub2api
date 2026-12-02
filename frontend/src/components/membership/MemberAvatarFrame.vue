@@ -3,20 +3,21 @@
     class="maf-root"
     :class="[
       `maf-${size}`,
+      variant === 'subtle' && 'maf-subtle',
       tierLevel !== undefined && `maf-tier-${tierLevel}`,
       tierLevel !== undefined && tierLevel >= 1 && 'maf-framed',
-      tierLevel !== undefined && tierLevel >= 2 && 'maf-winged',
+      variant !== 'subtle' && tierLevel !== undefined && tierLevel >= 2 && 'maf-winged',
       interactive && 'maf-interactive',
     ]"
     :style="frameStyle"
     data-test="member-avatar-frame"
   >
-    <!-- Ambient soft glow behind higher tiers -->
-    <span v-if="tierLevel !== undefined && tierLevel >= 2" class="maf-halo" aria-hidden="true" />
+    <!-- Ambient soft glow behind higher tiers (full showcase variant only) -->
+    <span v-if="variant !== 'subtle' && tierLevel !== undefined && tierLevel >= 2" class="maf-halo" aria-hidden="true" />
 
-    <!-- Outward-Protruding Sculpted Angular Wings & Crests (Back Layer) -->
+    <!-- Outward-Protruding Sculpted Angular Wings & Crests (Back Layer, showcase variant only) -->
     <svg
-      v-if="tierLevel !== undefined && tierLevel >= 1"
+      v-if="variant !== 'subtle' && tierLevel !== undefined && tierLevel >= 1"
       class="maf-crest-svg maf-crest-back"
       viewBox="-34 -24 168 148"
       fill="none"
@@ -135,9 +136,9 @@
       </g>
     </svg>
 
-    <!-- Front Crown Overlay for Lv.6 King (sits crisply above top edge of bezel) -->
+    <!-- Front Crown Overlay for Lv.6 King (showcase variant only) -->
     <svg
-      v-if="tierLevel === 6"
+      v-if="variant !== 'subtle' && tierLevel === 6"
       class="maf-crest-svg maf-crest-front maf-crown"
       viewBox="-34 -24 168 148"
       fill="none"
@@ -160,10 +161,104 @@
       <path d="M46 -4 L50 -12 L54 -4 L50 1 Z" fill="#2b241b" stroke="#fff3c4" stroke-width="1.1" />
     </svg>
 
+    <!-- Subtle Micro-Ornament Crest for Header Compact Mode (Lv.1~Lv.6 refined, tight +3px trim) -->
+    <svg
+      v-if="variant === 'subtle' && tierLevel !== undefined && tierLevel >= 1"
+      class="maf-subtle-crest"
+      viewBox="-14 -12 128 124"
+      fill="none"
+      aria-hidden="true"
+    >
+      <defs>
+        <linearGradient :id="`mafSubSilver-${uid}`" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#f8fbff" />
+          <stop offset="52%" stop-color="#9cb2c9" />
+          <stop offset="100%" stop-color="#53687e" />
+        </linearGradient>
+        <linearGradient :id="`mafSubGold-${uid}`" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#fff4cc" />
+          <stop offset="48%" stop-color="#e5b04d" />
+          <stop offset="100%" stop-color="#9a6019" />
+        </linearGradient>
+        <linearGradient :id="`mafSubJade-${uid}`" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#ecfff9" />
+          <stop offset="48%" stop-color="#5cccb3" />
+          <stop offset="100%" stop-color="#1e6258" />
+        </linearGradient>
+        <linearGradient :id="`mafSubBlue-${uid}`" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#f0f6ff" />
+          <stop offset="48%" stop-color="#6b96f6" />
+          <stop offset="100%" stop-color="#2146a8" />
+        </linearGradient>
+        <linearGradient :id="`mafSubViolet-${uid}`" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#faf0ff" />
+          <stop offset="48%" stop-color="#b48cf0" />
+          <stop offset="100%" stop-color="#57368c" />
+        </linearGradient>
+        <linearGradient :id="`mafSubKing-${uid}`" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#fff6d1" />
+          <stop offset="46%" stop-color="#e2b95d" />
+          <stop offset="100%" stop-color="#7c5516" />
+        </linearGradient>
+      </defs>
+
+      <!-- Lv.1 Silver: Subtle brushed titanium side notches -->
+      <g v-if="tierLevel === 1">
+        <path d="M1 38 L-5 50 L1 62 Z" :fill="`url(#mafSubSilver-${uid})`" stroke="#51667c" stroke-width="1.3" stroke-linejoin="round" />
+        <path d="M99 38 L105 50 L99 62 Z" :fill="`url(#mafSubSilver-${uid})`" stroke="#51667c" stroke-width="1.3" stroke-linejoin="round" />
+      </g>
+
+      <!-- Lv.2 Gold: Delicate gilded side chevron clasps + top accent -->
+      <g v-else-if="tierLevel === 2">
+        <path d="M1 34 L-7 45 L-4 50 L-7 55 L1 66 Z" :fill="`url(#mafSubGold-${uid})`" stroke="#8b5516" stroke-width="1.3" stroke-linejoin="round" />
+        <path d="M99 34 L107 45 L104 50 L107 55 L99 66 Z" :fill="`url(#mafSubGold-${uid})`" stroke="#8b5516" stroke-width="1.3" stroke-linejoin="round" />
+        <path d="M41 0 L50 -6 L59 0 L50 3 Z" :fill="`url(#mafSubGold-${uid})`" stroke="#8b5516" stroke-width="1.2" stroke-linejoin="round" />
+      </g>
+
+      <!-- Lv.3 Platinum: Sculpted jade-platinum micro fins + top gem tip -->
+      <g v-else-if="tierLevel === 3">
+        <path d="M1 30 L-9 39 L-5 50 L-9 61 L1 70 Z" :fill="`url(#mafSubJade-${uid})`" stroke="#1e5f56" stroke-width="1.3" stroke-linejoin="round" />
+        <path d="M99 30 L109 39 L105 50 L109 61 L99 70 Z" :fill="`url(#mafSubJade-${uid})`" stroke="#1e5f56" stroke-width="1.3" stroke-linejoin="round" />
+        <path d="M39 0 L50 -7.5 L61 0 L50 3.5 Z" :fill="`url(#mafSubJade-${uid})`" stroke="#1e5f56" stroke-width="1.25" stroke-linejoin="round" />
+        <path d="M44 100 L50 105.5 L56 100 Z" :fill="`url(#mafSubJade-${uid})`" stroke="#1e5f56" stroke-width="1.15" stroke-linejoin="round" />
+      </g>
+
+      <!-- Lv.4 Diamond: Faceted sapphire micro-wings + delicate top diamond facet -->
+      <g v-else-if="tierLevel === 4">
+        <path d="M2 27 L-10 34 L-6 46 L-11 53 L-5 63 L2 72 Z" :fill="`url(#mafSubBlue-${uid})`" stroke="#1d3f9c" stroke-width="1.35" stroke-linejoin="round" />
+        <path d="M0 36 L-6 43 L-3 54 L0 61 Z" fill="#e8f1ff" opacity="0.65" />
+        <path d="M98 27 L110 34 L106 46 L111 53 L105 63 L98 72 Z" :fill="`url(#mafSubBlue-${uid})`" stroke="#1d3f9c" stroke-width="1.35" stroke-linejoin="round" />
+        <path d="M100 36 L106 43 L103 54 L100 61 Z" fill="#e8f1ff" opacity="0.65" />
+        <path d="M39 0 L50 -9 L61 0 L50 4 Z" :fill="`url(#mafSubBlue-${uid})`" stroke="#1d3f9c" stroke-width="1.3" stroke-linejoin="round" />
+        <path d="M46 -3.5 L50 -7.5 L54 -3.5 L50 0 Z" fill="#ffffff" opacity="0.82" />
+        <path d="M43 100 L50 106.5 L57 100 Z" :fill="`url(#mafSubBlue-${uid})`" stroke="#1d3f9c" stroke-width="1.2" stroke-linejoin="round" />
+      </g>
+
+      <!-- Lv.5 Starlight: Swept amethyst-starlight micro wings + 4-point star crest -->
+      <g v-else-if="tierLevel === 5">
+        <path d="M2 24 L-11 29 L-6 44 L-12 52 L-5 64 L2 74 Z" :fill="`url(#mafSubViolet-${uid})`" stroke="#4c2c7d" stroke-width="1.35" stroke-linejoin="round" />
+        <path d="M0 34 L-7 41 L-3 55 L0 63 Z" fill="#f7ebff" opacity="0.68" />
+        <path d="M98 24 L111 29 L106 44 L112 52 L105 64 L98 74 Z" :fill="`url(#mafSubViolet-${uid})`" stroke="#4c2c7d" stroke-width="1.35" stroke-linejoin="round" />
+        <path d="M100 34 L107 41 L103 55 L100 63 Z" fill="#f7ebff" opacity="0.68" />
+        <path d="M50 -10.5 L52.6 -3.8 L59.5 -1.2 L52.6 1.4 L50 5.5 L47.4 1.4 L40.5 -1.2 L47.4 -3.8 Z" fill="#fff7ff" stroke="#57368c" stroke-width="1.2" stroke-linejoin="round" />
+        <path d="M42 100 L50 107 L58 100 Z" :fill="`url(#mafSubViolet-${uid})`" stroke="#4c2c7d" stroke-width="1.2" stroke-linejoin="round" />
+      </g>
+
+      <!-- Lv.6 King: Sculpted obsidian-gold layered micro wings + crisp mini royal crown -->
+      <g v-else-if="tierLevel === 6">
+        <path d="M2 23 L-12 27 L-7 42 L-13 51 L-6 64 L2 76 Z" :fill="`url(#mafSubKing-${uid})`" stroke="#3d2c11" stroke-width="1.4" stroke-linejoin="round" />
+        <path d="M1 32 L-7 38 L-4 52 L-7 60 L1 66 Z" fill="#272017" stroke="#f0cd74" stroke-width="1" stroke-linejoin="round" />
+        <path d="M98 23 L112 27 L107 42 L113 51 L106 64 L98 76 Z" :fill="`url(#mafSubKing-${uid})`" stroke="#3d2c11" stroke-width="1.4" stroke-linejoin="round" />
+        <path d="M99 32 L107 38 L104 52 L107 60 L99 66 Z" fill="#272017" stroke="#f0cd74" stroke-width="1" stroke-linejoin="round" />
+        <path d="M34 1 L39 -8.5 L45 -2.5 L50 -10.5 L55 -2.5 L61 -8.5 L66 1 L50 3.5 Z" :fill="`url(#mafSubKing-${uid})`" stroke="#2f2518" stroke-width="1.35" stroke-linejoin="round" />
+        <path d="M41 100 L50 107.5 L59 100 Z" fill="#272017" stroke="#e2b95d" stroke-width="1.25" stroke-linejoin="round" />
+      </g>
+    </svg>
+
     <!-- Layered Metallic / Jewel Bezel Ring -->
     <div class="maf-bezel">
-      <!-- Subtle specular sheen sweep on high tiers -->
-      <span v-if="tierLevel !== undefined && tierLevel >= 4" class="maf-sheen" aria-hidden="true" />
+      <!-- Subtle specular sheen sweep on high tiers (showcase variant only) -->
+      <span v-if="variant !== 'subtle' && tierLevel !== undefined && tierLevel >= 4" class="maf-sheen" aria-hidden="true" />
 
       <!-- Recessed separation groove so the frame never clashes with photo pixels -->
       <div class="maf-groove">
@@ -220,7 +315,8 @@ const props = withDefaults(
     avatarUrl?: string
     initials?: string
     alt?: string
-    size?: 'sm' | 'md' | 'lg'
+    size?: 'xs' | 'sm' | 'md' | 'lg'
+    variant?: 'default' | 'subtle'
     showBadge?: boolean
     interactive?: boolean
     avatarDataTest?: string
@@ -235,6 +331,7 @@ const props = withDefaults(
     initials: 'U',
     alt: '',
     size: 'sm',
+    variant: 'default',
     showBadge: true,
     interactive: false,
     avatarDataTest: undefined,
@@ -266,7 +363,8 @@ const frameStyle = computed(() =>
 }
 
 /* Size Scales */
-.maf-sm { width: 38px; height: 38px; --maf-radius: 13px; --maf-bezel-pad: 2.2px; --maf-groove-pad: 1.5px; --maf-font: 0.78rem; }
+.maf-xs { width: 32px; height: 32px; --maf-radius: 10px; --maf-bezel-pad: 1.8px; --maf-groove-pad: 1px; --maf-font: 0.72rem; }
+.maf-sm { width: 36px; height: 36px; --maf-radius: 12px; --maf-bezel-pad: 2px; --maf-groove-pad: 1.3px; --maf-font: 0.76rem; }
 .maf-md { width: 48px; height: 48px; --maf-radius: 15px; --maf-bezel-pad: 2.6px; --maf-groove-pad: 2px; --maf-font: 0.95rem; }
 .maf-lg { width: 80px; height: 80px; --maf-radius: 22px; --maf-bezel-pad: 3.5px; --maf-groove-pad: 2.5px; --maf-font: 1.5rem; }
 
@@ -274,6 +372,76 @@ const frameStyle = computed(() =>
 .maf-sm.maf-winged { margin: 0 7px; }
 .maf-md.maf-winged { margin: 0 9px; }
 .maf-lg.maf-winged { margin: 4px 16px; }
+
+/* Subtle low-profile header frame: compact sculpted trim (+3~4px max), refined per tier */
+.maf-subtle {
+  margin: 0 3px;
+}
+.maf-subtle.maf-tier-0 {
+  margin: 0;
+}
+.maf-subtle-crest {
+  position: absolute;
+  left: -14%;
+  top: -12%;
+  width: 128%;
+  height: 124%;
+  z-index: 3;
+  pointer-events: none;
+  overflow: visible;
+  filter: drop-shadow(0 1px 2px rgba(15, 23, 42, 0.2));
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.dark .maf-subtle-crest {
+  filter: drop-shadow(0 1.5px 3px rgba(0, 0, 0, 0.55));
+}
+.maf-subtle.maf-interactive:hover .maf-subtle-crest {
+  transform: scale(1.04);
+}
+.maf-subtle .maf-bezel {
+  box-shadow:
+    0 1.5px 4px rgba(15, 23, 42, 0.14),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.65);
+}
+.dark .maf-subtle .maf-bezel {
+  box-shadow:
+    0 2px 6px rgba(0, 0, 0, 0.42),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.14);
+}
+.maf-subtle[class*='maf-tier-'] .maf-bezel {
+  background: conic-gradient(
+    from 130deg,
+    color-mix(in srgb, var(--tier-light) 92%, #ffffff) 0deg,
+    color-mix(in srgb, var(--tier-core) 82%, #94a3b8) 72deg,
+    color-mix(in srgb, var(--tier-ink) 74%, #64748b) 150deg,
+    color-mix(in srgb, var(--tier-light) 85%, #ffffff) 230deg,
+    color-mix(in srgb, var(--tier-core) 86%, #64748b) 310deg,
+    color-mix(in srgb, var(--tier-light) 92%, #ffffff) 360deg
+  );
+}
+.dark .maf-subtle[class*='maf-tier-'] .maf-bezel {
+  background: conic-gradient(
+    from 130deg,
+    color-mix(in srgb, var(--tier-glow) 82%, #e2e8f0) 0deg,
+    color-mix(in srgb, var(--tier-core) 78%, #1e293b) 75deg,
+    color-mix(in srgb, var(--tier-ink) 75%, #0f172a) 155deg,
+    color-mix(in srgb, var(--tier-glow) 72%, #cbd5e1) 235deg,
+    color-mix(in srgb, var(--tier-core) 76%, #1e293b) 310deg,
+    color-mix(in srgb, var(--tier-glow) 82%, #e2e8f0) 360deg
+  );
+}
+.maf-subtle.maf-tier-0 .maf-bezel {
+  background: linear-gradient(140deg, #e2e8f0 0%, #cbd5e1 100%);
+}
+.dark .maf-subtle.maf-tier-0 .maf-bezel {
+  background: linear-gradient(140deg, #475569 0%, #334155 100%);
+}
+.maf-subtle.maf-tier-6 .maf-bezel {
+  background: conic-gradient(from 120deg, #fff5cc 0deg, #dfba62 55deg, #3a3022 120deg, #f7dd8b 200deg, #463928 275deg, #cf9f3d 330deg, #fff5cc 360deg);
+}
+.maf-subtle.maf-interactive:hover .maf-bezel {
+  transform: none;
+}
 
 /* Outward Sculpted SVG Wing & Crest Overlay */
 .maf-crest-svg {
@@ -499,49 +667,31 @@ const frameStyle = computed(() =>
   color: #f6d57a;
 }
 
-/* Medallion Badge Seat */
+/* Frameless Emblem Anchor (Transparent, no solid white circle halo) */
 .maf-badge-seat {
   position: absolute;
   z-index: 7;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 9999px;
-  background: radial-gradient(circle at 35% 30%, #ffffff 0%, #f1f5f9 100%);
-  box-shadow:
-    0 2px 6px rgba(15, 23, 42, 0.24),
-    0 0 0 1.5px #ffffff;
+  background: transparent;
+  box-shadow: none;
   pointer-events: none;
 }
 
-.dark .maf-badge-seat {
-  background: radial-gradient(circle at 35% 30%, #1e293b 0%, #0f172a 100%);
-  box-shadow:
-    0 2px 8px rgba(0, 0, 0, 0.6),
-    0 0 0 1.5px #0f172a;
-}
-
-.maf-tier-6 .maf-badge-seat {
-  background: radial-gradient(circle at 35% 30%, #faf4e6 0%, #e8dcc2 100%);
-  box-shadow:
-    0 2px 6px rgba(45, 35, 18, 0.3),
-    0 0 0 1.5px rgba(206, 166, 78, 0.85);
-}
-
-.dark .maf-tier-6 .maf-badge-seat {
-  background: radial-gradient(circle at 35% 30%, #2b251c 0%, #12100c 100%);
-  box-shadow:
-    0 2px 8px rgba(0, 0, 0, 0.65),
-    0 0 0 1.5px rgba(212, 175, 90, 0.8);
-}
-
-.maf-sm .maf-badge-seat { right: -4px; bottom: -4px; width: 17px; height: 17px; padding: 1.8px; }
-.maf-md .maf-badge-seat { right: -4px; bottom: -4px; width: 22px; height: 22px; padding: 2.5px; }
-.maf-lg .maf-badge-seat { right: -5px; bottom: -5px; width: 32px; height: 32px; padding: 3.5px; }
+.maf-xs .maf-badge-seat { right: -3px; bottom: -3px; width: 13px; height: 13px; }
+.maf-sm .maf-badge-seat { right: -3px; bottom: -3px; width: 15px; height: 15px; }
+.maf-md .maf-badge-seat { right: -4px; bottom: -4px; width: 20px; height: 20px; }
+.maf-lg .maf-badge-seat { right: -5px; bottom: -5px; width: 28px; height: 28px; }
 
 .maf-badge-svg {
   width: 100%;
   height: 100%;
+  filter: drop-shadow(0 1.5px 2.5px rgba(15, 23, 42, 0.34));
+}
+
+.dark .maf-badge-svg {
+  filter: drop-shadow(0 1.5px 3.5px rgba(0, 0, 0, 0.72));
 }
 
 @keyframes maf-sweep {

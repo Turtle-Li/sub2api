@@ -12,9 +12,13 @@
           </p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
+          <CardAlbumBookEntry
+            data-test="game-card-collection"
+            @open="openCardAlbum('gallery')"
+          />
           <router-link
             to="/rewards"
-            class="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3.5 py-2 text-sm font-medium text-gray-700 shadow-sm transition-colors hover:bg-gray-50 dark:border-dark-700 dark:bg-dark-800 dark:text-dark-100 dark:hover:bg-dark-700"
+            class="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3.5 py-2 text-xs font-medium text-gray-700 shadow-sm transition-colors hover:bg-gray-50 dark:border-dark-700 dark:bg-dark-800 dark:text-dark-100 dark:hover:bg-dark-700"
           >
             {{ t('rewards.common.goToRewards') }}
           </router-link>
@@ -95,34 +99,6 @@
           </div>
         </div>
 
-        <!-- Zero-Noise Card Album Entry Banner (Opens Hardcover Book Modal directly) -->
-        <button
-          type="button"
-          data-test="game-card-collection"
-          class="group flex w-full flex-col justify-between gap-4 overflow-hidden rounded-2xl border border-indigo-200/80 bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 p-5 text-left text-white shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-indigo-400 hover:shadow-lg sm:flex-row sm:items-center dark:border-indigo-800/70"
-          @click="openCardAlbum('gallery')"
-        >
-          <div class="flex items-center gap-4">
-            <div class="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-cyan-400 via-fuchsia-500 to-amber-400 text-xl shadow-md">
-              📖
-            </div>
-            <div>
-              <div class="flex flex-wrap items-center gap-2">
-                <h2 class="text-base font-bold tracking-tight text-white">{{ t('rewards.cards.title') }}</h2>
-                <span class="rounded-full bg-white/15 px-2.5 py-0.5 text-[10.5px] font-semibold text-cyan-200">
-                  75 TCG · HOLO · MYTHIC
-                </span>
-              </div>
-              <p class="mt-1 text-xs text-slate-300">
-                {{ t('rewards.cards.hubCardDesc') }}
-              </p>
-            </div>
-          </div>
-          <span class="inline-flex shrink-0 items-center gap-1.5 self-start rounded-xl bg-white/15 px-4 py-2 text-xs font-semibold text-white transition-colors group-hover:bg-white/25 sm:self-center">
-            {{ t('rewards.cards.enterAlbum') }} →
-          </span>
-        </button>
-
         <!-- Game Cards Grid -->
         <div class="grid gap-5 md:grid-cols-2" data-test="games-hub-grid">
           <article
@@ -190,16 +166,18 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import GameCardArtwork from '@/components/games/GameCardArtwork.vue'
+import CardAlbumBookEntry from '@/components/rewards/CardAlbumBookEntry.vue'
 import { useCardAlbumModal } from '@/composables/useCardAlbumModal'
 import { rewardsAPI } from '@/api/rewards'
 import type { FarmOverview, MinigameKey, MinigamesOverview, RewardsOverview } from '@/types/rewards'
 
 const { t } = useI18n()
-const { openCardAlbum } = useCardAlbumModal()
+const { openCardAlbum, prefetchCardAlbum } = useCardAlbumModal()
+let albumPrefetchTimer: number | null = null
 
 const loading = ref(false)
 const overview = ref<RewardsOverview | null>(null)
@@ -325,5 +303,15 @@ async function loadHub() {
 
 onMounted(() => {
   void loadHub()
+  albumPrefetchTimer = window.setTimeout(() => {
+    prefetchCardAlbum()
+  }, 450)
+})
+
+onBeforeUnmount(() => {
+  if (albumPrefetchTimer !== null) {
+    window.clearTimeout(albumPrefetchTimer)
+    albumPrefetchTimer = null
+  }
 })
 </script>
