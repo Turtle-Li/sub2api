@@ -60,10 +60,16 @@ func (s *RewardsService) Credits(ctx context.Context, uid int64, page RewardPage
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
+	retentionDays := 30
+	if cfgView, cfgErr := loadRewardConfig(ctx, tx, false); cfgErr == nil {
+		retentionDays = cfgView.Config.effectiveLedgerRetentionDays()
+	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
-	return page.result(items, total), nil
+	res := page.result(items, total)
+	res["retention_days"] = retentionDays
+	return res, nil
 }
 
 func (s *RewardsService) Stats(ctx context.Context) (RewardData, error) {

@@ -19,6 +19,9 @@
         <slot />
       </main>
     </div>
+
+    <!-- Global Collectible Card Album Hardcover Book Modal -->
+    <CardAlbumBookModal />
   </div>
 </template>
 
@@ -31,6 +34,7 @@ import { useOnboardingTour } from '@/composables/useOnboardingTour'
 import { useOnboardingStore } from '@/stores/onboarding'
 import AppSidebar from './AppSidebar.vue'
 import AppHeader from './AppHeader.vue'
+import CardAlbumBookModal from '@/components/rewards/CardAlbumBookModal.vue'
 
 const appStore = useAppStore()
 const authStore = useAuthStore()

@@ -16,11 +16,35 @@
           <span class="stage-ring" aria-hidden="true" />
           <span v-for="(s, i) in sparkles" :key="i" class="sparkle" :style="s" aria-hidden="true" />
           <span v-if="celebrating" class="burst" aria-hidden="true"><i v-for="n in 12" :key="n" :style="{ '--a': `${n * 30}deg` }" /></span>
-          <MembershipBadge :level="data.level" :label="t('membership.badgeLabel', { title: currentTitle })" class="stage-badge" />
+          <MemberAvatarFrame
+            v-if="showAvatarFrameStage"
+            :level="data.level"
+            :avatar-url="memberAvatarUrl"
+            :initials="memberInitials"
+            :alt="memberDisplayName"
+            size="lg"
+            :interactive="true"
+            class="stage-avatar-frame"
+          />
+          <MembershipBadge
+            v-else
+            :level="data.level"
+            :label="t('membership.badgeLabel', { title: currentTitle })"
+            class="stage-badge"
+          />
         </div>
 
         <div class="identity min-w-0">
-          <p class="eyebrow"><span class="lv-plate">{{ levelTag(data.level) }}</span><span>{{ t('membership.current') }}</span></p>
+          <p class="eyebrow">
+            <span class="lv-plate">{{ levelTag(data.level) }}</span>
+            <span>{{ t('membership.current') }}</span>
+            <MembershipBadge
+              v-if="showAvatarFrameStage"
+              :level="data.level"
+              :label="t('membership.badgeLabel', { title: currentTitle })"
+              class="h-4 w-4 shrink-0"
+            />
+          </p>
           <h2 class="name" data-test="current-title">{{ currentTitle }}</h2>
           <p class="mt-2 flex flex-wrap gap-1.5">
             <span v-if="data.manual_level !== null" class="chip chip-manual">{{ t('membership.manual') }}</span>
@@ -96,7 +120,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { getActivePinia } from 'pinia'
+import { useAuthStore } from '@/stores/auth'
 import { membershipLevels, type Membership, type MembershipTierInfo } from '@/types/membership'
+import MemberAvatarFrame from './MemberAvatarFrame.vue'
 import MembershipBadge from './MembershipBadge.vue'
 import { idleStatusKey, levelTag, memberScope, useTierLabels } from './presentation'
 import { tierVars } from './tierArt'
@@ -105,6 +132,11 @@ import { tierVars } from './tierArt'
 const props = defineProps<{ data: Membership; seenKey?: string }>()
 const { t } = useI18n()
 const { title, amount } = useTierLabels()
+const authStore = getActivePinia() ? useAuthStore() : null
+const memberAvatarUrl = computed(() => authStore?.user?.avatar_url?.trim() || '')
+const memberDisplayName = computed(() => authStore?.user?.username?.trim() || authStore?.user?.email?.split('@')[0] || '')
+const memberInitials = computed(() => (memberDisplayName.value ? memberDisplayName.value.substring(0, 2).toUpperCase() : 'U'))
+const showAvatarFrameStage = computed(() => Boolean(authStore?.user))
 const scope = computed(() => memberScope(props.data))
 const currentTitle = computed(() => title(props.data.level, props.data.tiers))
 const percent = computed(() => {
@@ -173,8 +205,9 @@ watch([() => props.seenKey, () => props.data.level, () => props.data.manual_leve
 }
 
 /* Badge stage: halo, slow light rays, tier-scaled sparks. */
-.stage { position: relative; width: 5.5rem; height: 5.5rem; display: grid; place-items: center; }
-@container (min-width: 30rem) { .stage { width: 8rem; height: 8rem; } }
+.stage { position: relative; width: 6.5rem; height: 6rem; display: grid; place-items: center; overflow: visible; }
+@container (min-width: 30rem) { .stage { width: 9rem; height: 8.5rem; } }
+.stage-avatar-frame { margin: 0 !important; }
 .stage-badge { position: relative; width: 78%; height: 78%; filter: drop-shadow(0 5px 9px color-mix(in srgb, var(--tier-ink) 24%, transparent)); animation: bob 5s ease-in-out infinite; }
 .stage-ring { position: absolute; inset: 6%; border-radius: 9999px;
   background: radial-gradient(circle, color-mix(in srgb, var(--tier-glow) 34%, transparent) 0%, transparent 68%);
@@ -253,14 +286,19 @@ watch([() => props.seenKey, () => props.data.level, () => props.data.manual_leve
 .burst i { position: absolute; left: 50%; top: 50%; width: 4px; height: 14px; margin: -7px 0 0 -2px; border-radius: 2px; background: var(--tier-glow);
   transform: rotate(var(--a)) translateY(0); opacity: 0; animation: burst 1.1s ease-out .25s both; }
 
-/* ---------- King (Lv.6): black-gold ----------
-   The only tier whose nameplate is obsidian in both themes, with gold foil for the rim,
-   plate, name and bar, so it never reads as Lv.2 gold (warm cream wash + gold enamel). */
-.hero.tier-6 { border-color: #3b3328; box-shadow: 0 1px 3px rgb(0 0 0 / .12), 0 18px 40px -22px rgb(20 16 10 / .6); }
+/* ---------- King (Lv.6): satin obsidian & gold ----------
+   The only tier whose nameplate is satin obsidian-bronze with gold foil for the rim,
+   plate, name and bar, softened slightly in light mode so it sits harmoniously on light pages
+   while remaining unmistakably distinct from Lv.2 gold. */
+.hero.tier-6 { border-color: rgba(182, 146, 70, 0.48); box-shadow: 0 2px 6px rgb(40 31 16 / .12), 0 18px 38px -22px rgb(34 26 14 / .42); }
 .dark .hero.tier-6 { border-color: rgb(201 162 74 / .38); box-shadow: 0 18px 40px -24px rgb(201 162 74 / .3); }
 .hero.tier-6::before { content: ''; position: absolute; inset: 0 0 auto 0; height: 2px; z-index: 1;
-  background: linear-gradient(90deg, transparent, #8a6a2a 12%, #ecd290 50%, #8a6a2a 88%, transparent); }
-.hero.tier-6 .hero-bg, .dark .hero.tier-6 .hero-bg { background:
+  background: linear-gradient(90deg, transparent, #9a7732 12%, #f1d99a 50%, #9a7732 88%, transparent); }
+.hero.tier-6 .hero-bg { background:
+    radial-gradient(24rem 15rem at 6% 0%, rgb(217 180 92 / .26), transparent 70%),
+    repeating-linear-gradient(135deg, transparent 0 22px, rgb(217 180 92 / .055) 22px 23px),
+    linear-gradient(135deg, #362e23 0%, #262018 52%, #1d1812 100%); }
+.dark .hero.tier-6 .hero-bg { background:
     radial-gradient(24rem 15rem at 4% 0%, rgb(201 162 74 / .2), transparent 70%),
     repeating-linear-gradient(135deg, transparent 0 22px, rgb(201 162 74 / .05) 22px 23px),
     linear-gradient(135deg, #25211b 0%, #16140f 52%, #0e0d0b 100%); }

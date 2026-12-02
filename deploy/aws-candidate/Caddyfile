@@ -111,6 +111,10 @@ www.turtleligpt.com {
 		root * /data/sub2-web/home
 		file_server
 	}
+	@hashed_assets path /assets/* /fonts/*
+	handle @hashed_assets {
+		import sub2_proxy
+	}
 	handle {
 		header Cache-Control "no-store"
 		import sub2_proxy

@@ -71,6 +71,17 @@ type cardWallet struct {
 	api, farm, events int
 }
 
+func (w *cardWallet) creditShards(amount int64) error {
+	if amount < 0 {
+		return errCardUnavailable
+	}
+	if w.Shards > math.MaxInt64-amount {
+		return rewardConflict("WALLET_CAPACITY", "Shard wallet capacity exceeded")
+	}
+	w.Shards += amount
+	return nil
+}
+
 const cardWalletColumns = `shards,unopened_packs,last_seen_drop_id,showcase_card_ids,daily_drop_date::text,daily_api_drops,daily_farm_drops,events_since_prune`
 
 func readCardWallet(ctx context.Context, q rewardRowReader, uid int64, lock bool) (cardWallet, error) {
@@ -92,11 +103,15 @@ var errCardNotOwned = rewardConflict("CARD_NOT_OWNED", "Card is not owned or is 
 var errCardIdempotency = rewardConflict("IDEMPOTENCY_CONFLICT", "Request ID was already used with different parameters")
 var errCardUserNotFound = infraerrors.New(404, "USER_NOT_FOUND", "User not found")
 
+// ErrCardEconomyBusy is safe to retry with the same open-pack request ID.
+var ErrCardEconomyBusy = infraerrors.TooManyRequests("CARD_ECONOMY_BUSY", "Card collection is busy; try again shortly")
+
 type cardTx struct {
 	*sql.Tx
 	uid                int64
 	w                  cardWallet
 	snap               *cardSnapshot
+	policyRevision     int64
 	now                time.Time
 	changed            bool
 	persisted, skipped uint64
@@ -107,15 +122,47 @@ func (s *CardCollectionService) cardMutation(ctx context.Context, uid int64, sna
 }
 
 func (s *CardCollectionService) cardMutationWithInvalidation(ctx context.Context, uid int64, snap *cardSnapshot, fn func(context.Context, *cardTx) error, invalidate func(context.Context, int64)) error {
+	return s.runCardMutation(ctx, uid, snap, fn, invalidate, false)
+}
+
+func (s *CardCollectionService) cardEconomyMutation(ctx context.Context, uid int64, snap *cardSnapshot, fn func(context.Context, *cardTx) error) error {
+	err := s.runCardMutation(ctx, uid, snap, fn, s.invalidateCardView, true)
+	var pg *pq.Error
+	if errors.As(err, &pg) && pg.Code == "55P03" {
+		return ErrCardEconomyBusy
+	}
+	return err
+}
+
+func (t *cardTx) checkEconomyPolicy() error {
+	if t.policyRevision != t.snap.revision {
+		return errRewardConfigConflict
+	}
+	if !t.snap.enabled {
+		return rewardDisabled()
+	}
+	return nil
+}
+
+func (s *CardCollectionService) runCardMutation(ctx context.Context, uid int64, snap *cardSnapshot, fn func(context.Context, *cardTx) error, invalidate func(context.Context, int64), lockPolicy bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	tx, err := s.db.BeginTx(ctx, nil)
+	// Receipt lookups must see the previous writer's commit after the wallet lock wait.
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, `SET LOCAL lock_timeout = '1s'; SET LOCAL statement_timeout = '3s'`); err != nil {
 		return err
+	}
+	var policyRevision int64
+	if lockPolicy {
+		// Check-in takes the config lock before crediting the card wallet. Keep that
+		// same order and prevent publication while an economy mutation uses its policy.
+		if err = tx.QueryRowContext(ctx, `SELECT revision FROM reward_system_configs WHERE id=1 FOR SHARE`).Scan(&policyRevision); err != nil {
+			return err
+		}
 	}
 	// FK KEY SHARE is compatible with bonusbalance.LockUser (NO KEY UPDATE).
 	if _, err = tx.ExecContext(ctx, `INSERT INTO user_card_wallets(user_id) VALUES($1) ON CONFLICT DO NOTHING`, uid); err != nil {
@@ -129,14 +176,19 @@ func (s *CardCollectionService) cardMutationWithInvalidation(ctx context.Context
 	if err != nil {
 		return err
 	}
-	t := &cardTx{Tx: tx, uid: uid, w: w, snap: snap, now: time.Now()}
+	t := &cardTx{Tx: tx, uid: uid, w: w, snap: snap, policyRevision: policyRevision, now: time.Now()}
 	if err = fn(ctx, t); err != nil {
 		return err
 	}
 	if t.changed {
-		if _, err = t.ExecContext(ctx, `UPDATE user_card_wallets SET shards=$2,unopened_packs=$3,last_seen_drop_id=$4,showcase_card_ids=$5,
-daily_drop_date=$6::date,daily_api_drops=$7,daily_farm_drops=$8,events_since_prune=$9,version=version+1,updated_at=NOW() WHERE user_id=$1`,
-			uid, t.w.Shards, t.w.Packs, t.w.Seen, pq.Array(t.w.Showcase), t.w.day, t.w.api, t.w.farm, t.w.events); err != nil {
+		result, err := t.ExecContext(ctx, `UPDATE user_card_wallets SET shards=$2,unopened_packs=$3,last_seen_drop_id=$4,showcase_card_ids=$5,
+daily_drop_date=$6::date,daily_api_drops=$7,daily_farm_drops=$8,events_since_prune=$9,version=version+1,updated_at=NOW()
+WHERE user_id=$1 AND shards=$10 AND unopened_packs=$11`,
+			uid, t.w.Shards, t.w.Packs, t.w.Seen, pq.Array(t.w.Showcase), t.w.day, t.w.api, t.w.farm, t.w.events, w.Shards, w.Packs)
+		if err != nil {
+			return err
+		}
+		if err := requireCardRowUpdate(result); err != nil {
 			return err
 		}
 	}
@@ -147,6 +199,17 @@ daily_drop_date=$6::date,daily_api_drops=$7,daily_farm_drops=$8,events_since_pru
 	s.metrics.skipped.Add(t.skipped)
 	if t.changed {
 		invalidate(ctx, uid)
+	}
+	return nil
+}
+
+func requireCardRowUpdate(result sql.Result) error {
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return errCardUnavailable
 	}
 	return nil
 }
@@ -258,10 +321,9 @@ func (t *cardTx) applyDrops(ctx context.Context, drops []cardPendingDrop) ([]Car
 			o.Count++
 		} else {
 			r.ShardsAwarded = t.snap.cfg.SalvageShards[item.Rarity]
-			if t.w.Shards > math.MaxInt64-r.ShardsAwarded {
-				return nil, rewardConflict("WALLET_CAPACITY", "Shard wallet capacity exceeded")
+			if err := t.w.creditShards(r.ShardsAwarded); err != nil {
+				return nil, err
 			}
-			t.w.Shards += r.ShardsAwarded
 		}
 		o.TotalObtained++
 		o.LastObtainedAt = t.now
@@ -364,7 +426,15 @@ func (t *cardTx) receipt(ctx context.Context, kind, ref string, dest any) (bool,
 }
 
 func readOwnedCards(ctx context.Context, tx *sql.Tx, uid int64) (map[string]OwnedCard, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT card_id,`+cardOwnedColumns+` FROM user_cards WHERE user_id=$1 ORDER BY card_id`, uid)
+	return queryOwnedCards(ctx, tx, uid, false)
+}
+
+func queryOwnedCards(ctx context.Context, tx *sql.Tx, uid int64, lock bool) (map[string]OwnedCard, error) {
+	query := `SELECT card_id,` + cardOwnedColumns + ` FROM user_cards WHERE user_id=$1 ORDER BY card_id`
+	if lock {
+		query += ` FOR UPDATE`
+	}
+	rows, err := tx.QueryContext(ctx, query, uid)
 	if err != nil {
 		return nil, err
 	}

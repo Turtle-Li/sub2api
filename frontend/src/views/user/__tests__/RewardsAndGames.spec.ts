@@ -252,6 +252,8 @@ const { authState, appState, routeState, rewardsApiMock } = vi.hoisted(() => ({
     getOverview: vi.fn(),
     getLottery: vi.fn(),
     getCredits: vi.fn(),
+    createChallenge: vi.fn(),
+    checkin: vi.fn(),
     getFarm: vi.fn(),
     getMinigames: vi.fn(),
     getCards: vi.fn(),
@@ -388,6 +390,69 @@ describe('Rewards, Weekly Bonus Balance & Mini Games UI', () => {
     expect(wrapper.text()).toContain('130%')
     expect(wrapper.text()).toContain('2026-W48')
     expect((wrapper.get('[data-test="rewards-checkin-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+    // Lucky wheel hides probability percentages and credit amounts
+    const wheelSection = wrapper.get('[data-test="rewards-lucky-wheel-section"]')
+    expect(wheelSection.find('[data-test="lucky-wheel-disc"]').exists()).toBe(true)
+    expect(wheelSection.text()).not.toContain('%')
+    expect(wheelSection.text()).not.toContain('$0.15')
+    // Ledger shows auto-prune retention window hint
+    expect(wrapper.get('[data-test="rewards-ledger-retention-hint"]').text()).toContain('30')
+  })
+
+  it('supports frictionless one-click check-in without opening captcha modal when captcha is not required', async () => {
+    const eligibleOverview = {
+      ...mockOverview,
+      eligibility: { ...mockOverview.eligibility, eligible: true, reason: '' },
+      captcha: { required: false, provider_configured: false },
+      checkin: {
+        ...mockOverview.checkin,
+        daily_bonus_mode: 'random_one',
+        daily_bonus_items: [{ id: 'checkin_shards', name: '图鉴星屑', type: 'card_shards', amount: 8 }],
+      },
+    }
+    rewardsApiMock.getOverview.mockResolvedValue(eligibleOverview)
+    rewardsApiMock.getLottery.mockResolvedValue(mockLottery)
+    rewardsApiMock.getCredits.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 10, retention_days: 30 })
+    rewardsApiMock.createChallenge.mockResolvedValue({ challenge_id: 'ch-silent-1', expires_in_seconds: 60, min_delay_ms: 0 })
+    rewardsApiMock.checkin.mockResolvedValue({
+      checkin_date: '2026-12-02',
+      cycle_day: 3,
+      current_streak: 3,
+      base_credit: 0.6,
+      multiplier_bps: 13000,
+      final_credit: 0.78,
+      streak_bonus_credit: 0,
+      bonus_lottery_tickets: 0,
+      bonus_water_drops: 0,
+      bonus_card_shards: 8,
+      bonus_extra_items: [{ id: 'checkin_shards', name: '图鉴星屑', type: 'card_shards', amount: 8 }],
+      used_makeup_protection: false,
+      balance_capped: false,
+      bucket_key: '2026-W49',
+      expires_at: '2026-12-13T15:59:59Z',
+      total_bonus_balance: 1.63,
+      card_drops: [],
+    })
+
+    const wrapper = mount(RewardsView, {
+      global: {
+        plugins: [createPinia(), makeI18n()],
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          RouterLink: RouterLinkStub,
+          MembershipBadge: true,
+          RewardCaptchaModal: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-test="rewards-checkin-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(rewardsApiMock.checkin).toHaveBeenCalledWith({ challenge_id: 'ch-silent-1' })
+    const modal = wrapper.findComponent({ name: 'RewardCaptchaModal' })
+    expect(modal.props('open')).toBe(false)
   })
 
   it('renders independent GamesHubView with 4 game cards and no public leaderboard', async () => {
@@ -574,15 +639,27 @@ describe('Rewards, Weekly Bonus Balance & Mini Games UI', () => {
     })
     await flushPromises()
 
-    expect(wrapper.get('[data-test="cards-progress-percent"]').text()).toContain('50.0%')
+    // Cards render immediately on the default book gallery spread without needing to scroll past banners
     expect(wrapper.get('[data-test="cards-wallet-shards"]').text()).toContain('360')
-    expect(wrapper.find('[data-test="cards-replay-btn"]').exists()).toBe(true)
     // In the binder grid of 2 cards (1 owned + 1 unowned), only the owned card renders an <img>
     const binderImgs = wrapper.get('[data-test="cards-binder-grid"]').findAll('img')
     expect(binderImgs.length).toBe(1)
 
+    // Bookmark edge tab switches to Progress view
+    await wrapper.get('[data-test="album-tab-progress"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-test="cards-progress-percent"]').text()).toContain('50.0%')
+
+    // Bookmark edge tab switches to Recent Drops view with replay & mark-all-seen
+    await wrapper.get('[data-test="album-tab-drops"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="cards-replay-btn"]').exists()).toBe(true)
+
     await wrapper.get('[data-test="cards-mark-seen-btn"]').trigger('click')
     await flushPromises()
     expect(rewardsApiMock.markCardsSeen).toHaveBeenCalledWith(901)
+
+    // Independent Shop / Workshop modal trigger exists
+    expect(wrapper.find('[data-test="cards-open-shop-btn"]').exists()).toBe(true)
   })
 })

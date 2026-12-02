@@ -1,7 +1,7 @@
 export default {
   // Shared
   center: 'Membership', adminTitle: 'Membership management', title: 'Membership level', openCenter: 'Membership', current: 'Current level', nextLevel: 'Next level',
-  levels: { 0: 'Standard', 1: 'Silver', 2: 'Gold', 3: 'Platinum', 4: 'Diamond', 5: 'Star', 6: 'King' },
+  levels: { 0: 'Standard', 1: 'Silver', 2: 'Gold', 3: 'Platinum', 4: 'Diamond', 5: 'Star', 6: 'Supreme' },
   credits: '{amount} credits', all: 'All membership levels', retry: 'Reload',
   loadFailed: 'Could not load membership details.',
 

@@ -7,13 +7,13 @@ import type { MembershipLevel } from '@/types/membership'
 
 interface ShellIdentity { level: MembershipLevel; displayName: string }
 
-/** Personal authenticated routes only; this deliberately does not expose the ladder or recharge amounts. */
+/** Authenticated routes (both personal and admin views); projects only the signed-in member's effective tier. */
 export function useShellMembership() {
   const route = useRoute()
   const auth = useAuthStore()
   const self = useSelfMembershipStore()
   const { title } = useTierLabels()
-  const owner = computed(() => route?.meta?.requiresAuth === true && !route.meta.requiresAdmin ? self.owner : null)
+  const owner = computed(() => route?.meta?.requiresAuth === true ? self.owner : null)
   // Reuse the app's existing profile refresh and normal navigation rather than adding a poller.
   watch([owner, () => route?.path, () => auth.user, () => self.revision], () => {
     if (owner.value !== null) void self.read(owner.value)

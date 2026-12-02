@@ -65,17 +65,19 @@ describe('membership identity on the personal shell', () => {
     expect(output()[0]).toEqual({ level: 4, displayName: 'Partner' })
   })
 
-  it('never reads for guests, public routes or staff screens, even with a warm cache', async () => {
+  it('never reads for guests or public routes, and shows signed-in member identity across both personal and admin routes', async () => {
     http.get.mockResolvedValue(reply(6))
     const { auth, router, output } = await open('/dashboard', null)
     expect(output()[0]).toBeNull()
     await router.push('/public'); auth.$patch({ token: 'fixture', user: { id: 23, role: 'admin' } }); await flushPromises()
-    await router.push('/admin'); await flushPromises()
     expect(http.get).not.toHaveBeenCalled()
+    await router.push('/admin'); await flushPromises()
+    expect(output()[0]).toEqual({ level: 6, displayName: zh.levels[6] })
     await router.push('/keys'); await flushPromises()
     expect(output()[0]).toEqual({ level: 6, displayName: zh.levels[6] })
     await router.push('/admin'); await flushPromises()
-    expect(output()).toEqual([null, null]); expect(http.get.mock.calls).toEqual([['/user/membership', { sessionUserId: 23 }]])
+    expect(output()).toEqual(Array(2).fill({ level: 6, displayName: zh.levels[6] }))
+    expect(http.get.mock.calls).toEqual([['/user/membership', { sessionUserId: 23 }]])
   })
 
   it('clears synchronously on logout and ignores late replies, even after the same ID signs in again', async () => {

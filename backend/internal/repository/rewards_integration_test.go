@@ -274,8 +274,10 @@ func TestRewardsServiceFlowsWithPostgresAndRedis(t *testing.T) {
 		_, _ = integrationDB.Exec(`UPDATE reward_system_configs SET config_json=$1,revision=$2,updated_by=NULL WHERE id=1`, string(originalRaw), original.Revision)
 	})
 	initial := original.Config
+	initial.AntiAbuse.RequireCaptcha = true
 	initial.AntiAbuse.MinChallengeDelayMS = 0
 	initial.Checkin.RewardMode = "fixed"
+	initial.Checkin.FixedCredit = 0.1
 	initial.AntiAbuse.MaxCheckinsPerIPDaily = 1
 	initial.Cards.Sources.Checkin.DailyChance = 1
 	initial.Cards.Sources.Checkin.StreakNodeChance = 1

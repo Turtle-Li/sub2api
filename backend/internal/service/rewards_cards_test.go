@@ -10,9 +10,70 @@ import (
 	"testing"
 	"time"
 
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/migrations"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
+
+func TestCardPackRejectsMalformedRequestsBeforeDatabase(t *testing.T) {
+	s := new(CardCollectionService)
+	id := uuid.NewString()
+	zero, negative, aboveMax, huge := 0, -1, 11, math.MaxInt
+	for _, tc := range []struct {
+		name string
+		req  CardOpenRequest
+	}{
+		{"missing ID", CardOpenRequest{PackType: "all"}},
+		{"nil UUID", CardOpenRequest{RequestID: uuid.Nil.String(), PackType: "all"}},
+		{"noncanonical UUID", CardOpenRequest{RequestID: strings.ReplaceAll(id, "-", ""), PackType: "all"}},
+		{"empty quantity", CardOpenRequest{RequestID: id, PackType: "all", Quantity: &zero}},
+		{"negative quantity", CardOpenRequest{RequestID: id, PackType: "gift", Quantity: &negative}},
+		{"above batch limit", CardOpenRequest{RequestID: id, PackType: "all", Quantity: &aboveMax}},
+		{"overflow-sized quantity", CardOpenRequest{RequestID: id, PackType: "premium", Quantity: &huge}},
+		{"unknown pack", CardOpenRequest{RequestID: id, PackType: "inventory"}},
+		{"wrong-case pack", CardOpenRequest{RequestID: id, PackType: "All"}},
+		{"empty series", CardOpenRequest{RequestID: id, PackType: "series"}},
+		{"invalid series", CardOpenRequest{RequestID: id, PackType: "series", SeriesKey: "INVALID"}},
+		{"gift spoofing a series", CardOpenRequest{RequestID: id, PackType: "gift", SeriesKey: "protocol_chronicles"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := s.OpenPacks(context.Background(), 1, tc.req)
+			require.Nil(t, out)
+			require.Equal(t, "INVALID_REWARD_REQUEST", infraerrors.Reason(err))
+		})
+	}
+	normalized, err := normalizeCardRequestID(strings.ToUpper(id))
+	require.NoError(t, err)
+	require.Equal(t, id, normalized)
+}
+
+func TestCardPackDebitAndShardCreditBoundaries(t *testing.T) {
+	w := cardWallet{Shards: math.MaxInt64, Packs: 1}
+	before := w
+	_, err := w.debitPack(cardPackPremium, math.MaxInt64, 2)
+	require.ErrorIs(t, err, errCardUnavailable)
+	require.Equal(t, before, w)
+	_, err = w.debitPack(cardPackAll, 0, 1)
+	require.ErrorIs(t, err, errCardUnavailable)
+	require.Equal(t, before, w)
+	_, err = w.debitPack(cardPackAll, 1, 0)
+	require.Equal(t, "INVALID_REWARD_REQUEST", infraerrors.Reason(err))
+	require.Equal(t, before, w)
+	require.Equal(t, "WALLET_CAPACITY", infraerrors.Reason(w.creditShards(1)))
+	require.Equal(t, before, w)
+	cost, err := w.debitPack(cardPackGift, 123, 1)
+	require.NoError(t, err)
+	require.Zero(t, cost)
+	require.Zero(t, w.Packs)
+	require.Equal(t, before.Shards, w.Shards)
+	_, err = w.debitPack(cardPackGift, 0, 1)
+	require.Equal(t, "NO_UNOPENED_PACKS", infraerrors.Reason(err))
+	cost, err = w.debitPack(cardPackAll, math.MaxInt64, 1)
+	require.NoError(t, err)
+	require.Equal(t, int64(math.MaxInt64), cost)
+	require.Zero(t, w.Shards)
+}
 
 func cardTestConfig(t testing.TB) RewardSystemConfig {
 	t.Helper()

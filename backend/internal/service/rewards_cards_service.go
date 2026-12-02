@@ -228,10 +228,18 @@ func buildCardsView(snap *cardSnapshot, v rawCardView, includeCatalog bool) Rewa
 	return out
 }
 
-func (s *CardCollectionService) cardWriteSnapshot() (*cardSnapshot, error) {
+func (s *CardCollectionService) cardMutationSnapshot() (*cardSnapshot, error) {
 	snap := s.snap.Load()
 	if snap == nil || s.breakerOpen(time.Now()) {
 		return nil, errCardUnavailable
+	}
+	return snap, nil
+}
+
+func (s *CardCollectionService) cardWriteSnapshot() (*cardSnapshot, error) {
+	snap, err := s.cardMutationSnapshot()
+	if err != nil {
+		return nil, err
 	}
 	if !snap.enabled {
 		return nil, rewardDisabled()
@@ -311,27 +319,32 @@ func (s *CardCollectionService) OpenPacks(ctx context.Context, uid int64, req Ca
 	if !rewardInt(qty, 1, 10) || (req.PackType == "series" && !cardSeriesKey.MatchString(req.SeriesKey)) || (req.PackType != "series" && req.SeriesKey != "") {
 		return nil, rewardInvalid("Invalid pack quantity or series")
 	}
-	snap, err := s.cardWriteSnapshot()
+	src := CardSource("pack_" + req.PackType)
+	switch src {
+	case cardPackAll, cardPackSeries, cardPackPremium, cardPackGift:
+	default:
+		return nil, rewardInvalid("Invalid pack type")
+	}
+	snap, err := s.cardMutationSnapshot()
 	if err != nil {
 		return nil, err
 	}
 	var price CardPackConfig
-	switch req.PackType {
-	case "all":
+	switch src {
+	case cardPackAll:
 		price = snap.cfg.Packs.All
-	case "series":
+	case cardPackSeries:
 		price = snap.cfg.Packs.Series
-	case "premium":
+	case cardPackPremium:
 		price = snap.cfg.Packs.Premium.CardPackConfig
-	case "gift":
+	case cardPackGift:
 		price.Enabled = true
-	default:
-		return nil, rewardInvalid("Invalid pack type")
 	}
-	src := CardSource("pack_" + req.PackType)
-	err = s.cardMutation(ctx, uid, snap, func(ctx context.Context, t *cardTx) error {
+	err = s.cardEconomyMutation(ctx, uid, snap, func(ctx context.Context, t *cardTx) error {
 		const activity = "card_pack_open"
 		var receipt cardPackReceipt
+		// The wallet lock serializes receipt readers with writers. The receipt is
+		// immutable; only insertion needs a write lock, after the owned-card updates.
 		replayed, err := t.receipt(ctx, activity, id, &receipt)
 		if err != nil {
 			return err
@@ -341,6 +354,9 @@ func (s *CardCollectionService) OpenPacks(ctx context.Context, uid int64, req Ca
 				return errCardIdempotency
 			}
 		} else {
+			if err := t.checkEconomyPolicy(); err != nil {
+				return err
+			}
 			if qty > snap.cfg.Packs.MaxOpenQuantity {
 				return rewardInvalid("Invalid pack quantity")
 			}
@@ -349,17 +365,17 @@ func (s *CardCollectionService) OpenPacks(ctx context.Context, uid int64, req Ca
 			}
 			profile := snap.profiles[src]
 			if src == cardPackSeries {
+				if !snap.activeSeries[req.SeriesKey] {
+					return rewardConflict("SERIES_UNAVAILABLE", "No eligible cards are available")
+				}
 				profile = snap.seriesProfiles[req.SeriesKey]
 			}
 			if profile.total <= 0 {
 				return rewardConflict("SERIES_UNAVAILABLE", "No eligible cards are available")
 			}
-			cost := price.CostShards * int64(qty)
-			if t.w.Shards < cost {
-				return errCardFunds
-			}
-			if src == cardPackGift && t.w.Packs < qty {
-				return rewardConflict("NO_UNOPENED_PACKS", "Not enough unopened packs")
+			cost, err := t.w.debitPack(src, price.CostShards, qty)
+			if err != nil {
+				return err
 			}
 			drops := make([]cardPendingDrop, 0, qty)
 			for i := 0; i < qty; i++ {
@@ -372,10 +388,6 @@ func (s *CardCollectionService) OpenPacks(ctx context.Context, uid int64, req Ca
 					return err
 				}
 				drops = append(drops, cardPendingDrop{item: item, source: src, key: fmt.Sprintf("pack:%s:%d", id, i), detail: req.SeriesKey, holo: r < snap.cfg.HoloChance})
-			}
-			t.w.Shards -= cost
-			if src == cardPackGift {
-				t.w.Packs -= qty
 			}
 			results, err := t.applyDrops(ctx, drops)
 			if err != nil {
@@ -393,6 +405,28 @@ func (s *CardCollectionService) OpenPacks(ctx context.Context, uid int64, req Ca
 	return
 }
 
+func (w *cardWallet) debitPack(src CardSource, unitPrice int64, qty int) (int64, error) {
+	if !rewardInt(qty, 1, 10) {
+		return 0, rewardInvalid("Invalid pack quantity")
+	}
+	if src == cardPackGift {
+		if w.Packs < qty {
+			return 0, rewardConflict("NO_UNOPENED_PACKS", "Not enough unopened packs")
+		}
+		w.Packs -= qty
+		return 0, nil
+	}
+	if unitPrice <= 0 || unitPrice > math.MaxInt64/int64(qty) {
+		return 0, errCardUnavailable
+	}
+	cost := unitPrice * int64(qty)
+	if w.Shards < cost {
+		return 0, errCardFunds
+	}
+	w.Shards -= cost
+	return cost, nil
+}
+
 func (s *CardCollectionService) SalvageDuplicates(ctx context.Context, uid int64, rarities []string) (out RewardData, err error) {
 	filter := make(map[string]bool, len(rarities))
 	for _, rarity := range rarities {
@@ -401,12 +435,15 @@ func (s *CardCollectionService) SalvageDuplicates(ctx context.Context, uid int64
 		}
 		filter[rarity] = true
 	}
-	snap, err := s.cardWriteSnapshot()
+	snap, err := s.cardMutationSnapshot()
 	if err != nil {
 		return nil, err
 	}
-	err = s.cardMutation(ctx, uid, snap, func(ctx context.Context, t *cardTx) error {
-		owned, err := readOwnedCards(ctx, t.Tx, uid)
+	err = s.cardEconomyMutation(ctx, uid, snap, func(ctx context.Context, t *cardTx) error {
+		if err := t.checkEconomyPolicy(); err != nil {
+			return err
+		}
+		owned, err := queryOwnedCards(ctx, t.Tx, uid, true)
 		if err != nil {
 			return err
 		}
@@ -424,11 +461,18 @@ func (s *CardCollectionService) SalvageDuplicates(ctx context.Context, uid int64
 			if o.Count <= 1 || item == nil || (rarities != nil && !filter[item.Rarity]) {
 				continue
 			}
-			if _, err = t.ExecContext(ctx, `UPDATE user_cards SET count=1 WHERE user_id=$1 AND card_id=$2`, uid, id); err != nil {
+			result, err := t.ExecContext(ctx, `UPDATE user_cards SET count=1 WHERE user_id=$1 AND card_id=$2 AND count=$3 AND count>1`, uid, id, o.Count)
+			if err != nil {
+				return err
+			}
+			if err := requireCardRowUpdate(result); err != nil {
 				return err
 			}
 			n := o.Count - 1
 			amount := int64(n) * snap.cfg.SalvageShards[item.Rarity]
+			if err := t.w.creditShards(amount); err != nil {
+				return err
+			}
 			p := by[item.Rarity]
 			p.Copies += n
 			p.Shards += amount
@@ -440,7 +484,6 @@ func (s *CardCollectionService) SalvageDuplicates(ctx context.Context, uid int64
 			owned[id] = o
 		}
 		if cards > 0 {
-			t.w.Shards += shards
 			t.changed = true
 			if err = t.activity(ctx, "card_salvage", "", RewardData{"by_rarity": by, "shards": shards}); err != nil {
 				return err
@@ -456,11 +499,14 @@ func (s *CardCollectionService) UpgradeHolo(ctx context.Context, uid int64, id s
 	if !cardIDPattern.MatchString(id) {
 		return nil, rewardInvalid("Invalid card_id")
 	}
-	snap, err := s.cardWriteSnapshot()
+	snap, err := s.cardMutationSnapshot()
 	if err != nil {
 		return nil, err
 	}
-	err = s.cardMutation(ctx, uid, snap, func(ctx context.Context, t *cardTx) error {
+	err = s.cardEconomyMutation(ctx, uid, snap, func(ctx context.Context, t *cardTx) error {
+		if err := t.checkEconomyPolicy(); err != nil {
+			return err
+		}
 		items, err := t.lockDropCatalog(ctx, []string{id})
 		if err != nil {
 			return err
@@ -484,7 +530,11 @@ func (s *CardCollectionService) UpgradeHolo(ctx context.Context, uid int64, id s
 		if t.w.Shards < cost {
 			return errCardFunds
 		}
-		if err = t.QueryRowContext(ctx, `UPDATE user_cards SET is_holo=TRUE,holo_obtained_at=NOW() WHERE user_id=$1 AND card_id=$2 RETURNING `+cardOwnedColumns, uid, id).Scan(o.destinations()...); err != nil {
+		err = t.QueryRowContext(ctx, `UPDATE user_cards SET is_holo=TRUE,holo_obtained_at=NOW() WHERE user_id=$1 AND card_id=$2 AND NOT is_holo RETURNING `+cardOwnedColumns, uid, id).Scan(o.destinations()...)
+		if errors.Is(err, sql.ErrNoRows) {
+			return rewardConflict("ALREADY_HOLO", "Card is already holo")
+		}
+		if err != nil {
 			return err
 		}
 		t.w.Shards -= cost

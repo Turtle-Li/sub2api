@@ -6,9 +6,11 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -25,6 +27,11 @@ import (
 )
 
 func cardIntegrationStores(t *testing.T) (*sql.DB, *redis.Client) {
+	t.Helper()
+	return cardIntegrationStoresWithIsolation(t, "read committed")
+}
+
+func cardIntegrationStoresWithIsolation(t *testing.T, isolation string) (*sql.DB, *redis.Client) {
 	t.Helper()
 	dsn, addr := os.Getenv("SUB2API_CARD_TEST_DSN"), os.Getenv("SUB2API_CARD_TEST_REDIS")
 	if dsn == "" || addr == "" {
@@ -49,6 +56,7 @@ func cardIntegrationStores(t *testing.T) (*sql.DB, *redis.Client) {
 	})
 	q := u.Query()
 	q.Set("search_path", schema)
+	q.Set("default_transaction_isolation", isolation)
 	u.RawQuery = q.Encode()
 	db, err := sql.Open("postgres", u.String())
 	require.NoError(t, err)
@@ -77,6 +85,334 @@ func setupCardIntegration(t *testing.T) (*CardCollectionService, *sql.DB, *redis
 	t.Cleanup(s.Stop)
 	require.NotNil(t, s.snap.Load())
 	return s, db, rdb
+}
+
+type cardEconomyRaceResult struct {
+	data RewardData
+	err  error
+}
+
+func raceCardEconomy(n int, run func(int) (RewardData, error)) []cardEconomyRaceResult {
+	results := make([]cardEconomyRaceResult, n)
+	start := make(chan struct{})
+	var workers sync.WaitGroup
+	workers.Add(n)
+	for i := range n {
+		go func() {
+			defer workers.Done()
+			<-start
+			results[i].data, results[i].err = run(i)
+		}()
+	}
+	close(start)
+	workers.Wait()
+	return results
+}
+
+func TestCardsIntegrationConcurrentPackDebitsAndReceipts(t *testing.T) {
+	// A connection default of REPEATABLE READ makes this exercise the service's
+	// explicit READ COMMITTED choice, not just PostgreSQL's usual default.
+	db, rdb := cardIntegrationStoresWithIsolation(t, "repeatable read")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var isolation string
+	require.NoError(t, db.QueryRowContext(ctx, `SHOW default_transaction_isolation`).Scan(&isolation))
+	require.Equal(t, "repeatable read", isolation)
+	left, right := newCardCollectionService(db, rdb, 1), newCardCollectionService(db, rdb, 1)
+	require.NoError(t, left.reload(ctx, true))
+	require.NoError(t, right.reload(ctx, true))
+	services := []*CardCollectionService{left, right}
+	cfg := left.snap.Load().cfg
+	const series = "protocol_chronicles"
+	for j, tc := range []struct {
+		typ, series, exhausted string
+		shards                 int64
+		packs                  int
+	}{
+		{"all", "", "INSUFFICIENT_SHARDS", cfg.Packs.All.CostShards, 0},
+		{"series", series, "INSUFFICIENT_SHARDS", cfg.Packs.Series.CostShards, 0},
+		{"premium", "", "INSUFFICIENT_SHARDS", cfg.Packs.Premium.CostShards, 0},
+		{"gift", "", "NO_UNOPENED_PACKS", 0, 1},
+	} {
+		for k, sameID := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/same-request=%t", tc.typ, sameID), func(t *testing.T) {
+				uid := int64(1 + 2*j + k)
+				_, err := db.ExecContext(ctx, `INSERT INTO user_card_wallets(user_id,shards,unopened_packs) VALUES($1,$2,$3)`, uid, tc.shards, tc.packs)
+				require.NoError(t, err)
+				id := uuid.NewString()
+				one := 1
+				results := raceCardEconomy(10, func(i int) (RewardData, error) {
+					req := CardOpenRequest{RequestID: id, PackType: tc.typ, SeriesKey: tc.series}
+					if !sameID {
+						req.RequestID = uuid.NewString()
+					} else if i%2 == 1 {
+						req.RequestID, req.Quantity = strings.ToUpper(id), &one
+					}
+					return services[i%2].OpenPacks(ctx, uid, req)
+				})
+				var opened, replays, denied int
+				var expected RewardData
+				for _, result := range results {
+					if result.err != nil {
+						require.Equal(t, tc.exhausted, infraerrors.Reason(result.err), "%v", result.err)
+						denied++
+						continue
+					}
+					if result.data["replayed"].(bool) {
+						replays++
+					} else {
+						opened++
+					}
+					require.Equal(t, tc.shards, result.data["cost_shards"])
+					drops := result.data["results"].([]CardDropResult)
+					require.Len(t, drops, 1)
+					require.Positive(t, drops[0].EventID)
+					require.Equal(t, CardSource("pack_"+tc.typ), drops[0].Source)
+					if tc.typ == "series" {
+						require.Equal(t, series, drops[0].SeriesKey)
+					}
+					if tc.typ == "premium" {
+						require.Contains(t, []string{"epic", "legendary", "mythic"}, drops[0].Rarity)
+					}
+					if expected == nil {
+						expected = result.data
+					} else {
+						for _, key := range []string{"request_id", "pack_type", "cost_shards", "results", "wallet"} {
+							require.Equal(t, expected[key], result.data[key], key)
+						}
+					}
+				}
+				require.Equal(t, 1, opened)
+				if sameID {
+					require.Equal(t, 9, replays)
+					require.Zero(t, denied)
+				} else {
+					require.Zero(t, replays)
+					require.Equal(t, 9, denied)
+				}
+				var receipts, drops, owned int
+				require.NoError(t, db.QueryRowContext(ctx, `SELECT
+(SELECT count(*) FROM reward_activity_logs WHERE user_id=$1 AND activity_type='card_pack_open'),
+(SELECT count(*) FROM user_card_drop_events WHERE user_id=$1),
+(SELECT COALESCE(sum(count),0) FROM user_cards WHERE user_id=$1)`, uid).Scan(&receipts, &drops, &owned))
+				require.Equal(t, [3]int{1, 1, 1}, [3]int{receipts, drops, owned})
+				wallet, err := readCardWallet(ctx, db, uid, false)
+				require.NoError(t, err)
+				require.Zero(t, wallet.Packs)
+				require.Zero(t, wallet.Shards)
+			})
+		}
+	}
+	uid := int64(4) // Account that opened the shared series receipt.
+	var receiptID string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT ref_key FROM reward_activity_logs WHERE user_id=$1 AND activity_type='card_pack_open'`, uid).Scan(&receiptID))
+	two := 2
+	for _, changed := range []CardOpenRequest{
+		{RequestID: receiptID, PackType: "premium"},
+		{RequestID: receiptID, PackType: "series", SeriesKey: series, Quantity: &two},
+		{RequestID: receiptID, PackType: "series", SeriesKey: "neural_pantheon"},
+	} {
+		out, err := right.OpenPacks(ctx, uid, changed)
+		require.Nil(t, out)
+		require.Equal(t, "IDEMPOTENCY_CONFLICT", infraerrors.Reason(err))
+	}
+}
+
+func TestCardsIntegrationConcurrentInventoryWrites(t *testing.T) {
+	db, rdb := cardIntegrationStores(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	const card = "proto_200_slime"
+	// One eligible card and no random holos make exact accounting independent of scheduling.
+	_, err := db.ExecContext(ctx, `UPDATE reward_card_catalog SET enabled=(card_id='proto_200_slime');
+UPDATE reward_system_configs SET revision=revision+1,config_json=jsonb_set(config_json,'{cards,holo_chance}','0') WHERE id=1`)
+	require.NoError(t, err)
+	a, b := newCardCollectionService(db, rdb, 1), newCardCollectionService(db, rdb, 1)
+	require.NoError(t, a.reload(ctx, true))
+	require.NoError(t, b.reload(ctx, true))
+	services := []*CardCollectionService{a, b}
+	cfg := a.snap.Load().cfg
+	salvage, holo, pack := cfg.SalvageShards["common"], cfg.HoloUpgradeShards["common"], cfg.Packs.All.CostShards
+	seed := func(t *testing.T, uid, shards int64, packs, copies int) {
+		t.Helper()
+		_, err := db.ExecContext(ctx, `INSERT INTO user_card_wallets(user_id,shards,unopened_packs) VALUES($1,$2,$3)`, uid, shards, packs)
+		require.NoError(t, err)
+		_, err = db.ExecContext(ctx, `INSERT INTO user_cards(user_id,card_id,count,total_obtained,first_source) VALUES($1,$2,$3,$3,'admin_grant')`, uid, card, copies)
+		require.NoError(t, err)
+	}
+	t.Run("salvage once", func(t *testing.T) {
+		const uid = 1
+		seed(t, uid, 0, 0, 5)
+		var credits int64
+		for _, result := range raceCardEconomy(10, func(i int) (RewardData, error) {
+			return services[i%2].SalvageDuplicates(ctx, uid, nil)
+		}) {
+			require.NoError(t, result.err)
+			credits += result.data["shards_gained"].(int64)
+		}
+		require.Equal(t, 4*salvage, credits)
+		var count, total, logs int
+		var shards int64
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT c.count,c.total_obtained,w.shards,
+(SELECT count(*) FROM reward_activity_logs WHERE user_id=$1 AND activity_type='card_salvage')
+FROM user_cards c JOIN user_card_wallets w USING(user_id) WHERE c.user_id=$1`, uid).Scan(&count, &total, &shards, &logs))
+		require.Equal(t, [3]int{1, 5, 1}, [3]int{count, total, logs})
+		require.Equal(t, credits, shards)
+	})
+	t.Run("holo once even with funds for retries", func(t *testing.T) {
+		const uid = 2
+		seed(t, uid, 10*holo, 0, 1)
+		var upgrades int
+		for _, result := range raceCardEconomy(10, func(i int) (RewardData, error) {
+			return services[i%2].UpgradeHolo(ctx, uid, card)
+		}) {
+			if result.err == nil {
+				upgrades++
+				require.Equal(t, holo, result.data["cost_shards"])
+				continue
+			}
+			require.Equal(t, "ALREADY_HOLO", infraerrors.Reason(result.err), "%v", result.err)
+		}
+		require.Equal(t, 1, upgrades)
+		var upgraded bool
+		var shards int64
+		var logs int
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT c.is_holo AND c.holo_obtained_at IS NOT NULL,w.shards,
+(SELECT count(*) FROM reward_activity_logs WHERE user_id=$1 AND activity_type='card_holo_upgrade')
+FROM user_cards c JOIN user_card_wallets w USING(user_id) WHERE c.user_id=$1`, uid).Scan(&upgraded, &shards, &logs))
+		require.True(t, upgraded)
+		require.Equal(t, 1, logs)
+		require.Equal(t, 9*holo, shards)
+	})
+	t.Run("mixed open salvage and holo preserve the ledger", func(t *testing.T) {
+		const uid = 3
+		seed(t, uid, holo+pack, 4, 4)
+		results := raceCardEconomy(10, func(i int) (RewardData, error) {
+			s := services[i%2]
+			switch {
+			case i < 4:
+				return s.OpenPacks(ctx, uid, CardOpenRequest{RequestID: uuid.NewString(), PackType: "gift"})
+			case i == 4:
+				return s.OpenPacks(ctx, uid, CardOpenRequest{RequestID: uuid.NewString(), PackType: "all"})
+			case i < 8:
+				return s.SalvageDuplicates(ctx, uid, nil)
+			default:
+				return s.UpgradeHolo(ctx, uid, card)
+			}
+		})
+		var salvaged, alreadyHolo int
+		for i, result := range results {
+			if i >= 8 && result.err != nil {
+				require.Equal(t, "ALREADY_HOLO", infraerrors.Reason(result.err), "%v", result.err)
+				alreadyHolo++
+				continue
+			}
+			require.NoError(t, result.err)
+			if i >= 5 && i < 8 {
+				salvaged += result.data["salvaged_copies"].(int)
+			}
+		}
+		require.Equal(t, 1, alreadyHolo)
+		var count, total, packs, receipts int
+		var shards int64
+		var upgraded bool
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT c.count,c.total_obtained,c.is_holo,w.shards,w.unopened_packs,
+(SELECT count(*) FROM reward_activity_logs WHERE user_id=$1 AND activity_type='card_pack_open')
+FROM user_cards c JOIN user_card_wallets w USING(user_id) WHERE c.user_id=$1`, uid).Scan(&count, &total, &upgraded, &shards, &packs, &receipts))
+		require.True(t, upgraded)
+		require.Equal(t, [4]int{9, 9, 0, 5}, [4]int{count + salvaged, total, packs, receipts})
+		require.Equal(t, int64(salvaged)*salvage, shards)
+	})
+	t.Run("salvage overflow rolls back all card changes", func(t *testing.T) {
+		const uid = 4
+		seed(t, uid, math.MaxInt64-salvage, 0, 2)
+		_, err := db.ExecContext(ctx, `INSERT INTO user_cards(user_id,card_id,count,total_obtained,first_source) VALUES($1,'proto_304_sprite',2,2,'admin_grant')`, uid)
+		require.NoError(t, err)
+		out, err := a.SalvageDuplicates(ctx, uid, nil)
+		require.Nil(t, out)
+		require.Equal(t, "WALLET_CAPACITY", infraerrors.Reason(err))
+		var copies, logs int
+		var shards int64
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT w.shards,
+(SELECT sum(count) FROM user_cards WHERE user_id=$1),
+(SELECT count(*) FROM reward_activity_logs WHERE user_id=$1 AND activity_type='card_salvage')
+FROM user_card_wallets w WHERE w.user_id=$1`, uid).Scan(&shards, &copies, &logs))
+		require.Equal(t, math.MaxInt64-salvage, shards)
+		require.Equal(t, 4, copies)
+		require.Zero(t, logs)
+	})
+}
+
+func TestCardsIntegrationPolicyAndLockContentionRejectWithoutMutation(t *testing.T) {
+	db, rdb := cardIntegrationStores(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	s := newCardCollectionService(db, rdb, 1)
+	require.NoError(t, s.reload(ctx, true))
+	const uid = 1
+	const series = "protocol_chronicles"
+	_, err := db.ExecContext(ctx, `INSERT INTO user_card_wallets(user_id,shards,unopened_packs) VALUES($1,10000,1)`, uid)
+	require.NoError(t, err)
+	req := CardOpenRequest{RequestID: uuid.NewString(), PackType: "series", SeriesKey: series}
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer tx.Rollback()
+	_, err = readCardWallet(ctx, tx, uid, true)
+	require.NoError(t, err)
+	_, err = s.OpenPacks(ctx, uid, req)
+	require.ErrorIs(t, err, ErrCardEconomyBusy)
+	require.NoError(t, tx.Rollback())
+	original, err := s.OpenPacks(ctx, uid, req)
+	require.NoError(t, err)
+	w := original["wallet"].(CardWalletView)
+	_, err = db.ExecContext(ctx, `UPDATE reward_system_configs SET revision=revision+1,
+config_json=jsonb_set(config_json,'{cards,series,0,enabled}','false') WHERE id=1`)
+	require.NoError(t, err)
+	changed := req
+	changed.RequestID = uuid.NewString()
+	_, err = s.OpenPacks(ctx, uid, changed)
+	require.ErrorIs(t, err, errRewardConfigConflict)
+	_, err = s.SalvageDuplicates(ctx, uid, nil)
+	require.ErrorIs(t, err, errRewardConfigConflict)
+	_, err = s.UpgradeHolo(ctx, uid, "proto_200_slime")
+	require.ErrorIs(t, err, errRewardConfigConflict)
+	require.NoError(t, s.reload(ctx, false))
+	require.False(t, s.snap.Load().activeSeries[series])
+	_, err = s.OpenPacks(ctx, uid, changed)
+	require.Equal(t, "SERIES_UNAVAILABLE", infraerrors.Reason(err))
+	changed.SeriesKey = "unknown_series"
+	_, err = s.OpenPacks(ctx, uid, changed)
+	require.Equal(t, "SERIES_UNAVAILABLE", infraerrors.Reason(err))
+	_, err = db.ExecContext(ctx, `UPDATE reward_card_catalog SET enabled=false;
+UPDATE reward_system_configs SET revision=revision+1 WHERE id=1`)
+	require.NoError(t, err)
+	require.NoError(t, s.reload(ctx, false))
+	for _, req := range []CardOpenRequest{
+		{RequestID: uuid.NewString(), PackType: "all"},
+		{RequestID: uuid.NewString(), PackType: "series", SeriesKey: "neural_pantheon"},
+		{RequestID: uuid.NewString(), PackType: "premium"},
+		{RequestID: uuid.NewString(), PackType: "gift"},
+	} {
+		_, err = s.OpenPacks(ctx, uid, req)
+		require.Equal(t, "SERIES_UNAVAILABLE", infraerrors.Reason(err))
+	}
+	_, err = db.ExecContext(ctx, `UPDATE reward_system_configs SET revision=revision+1,
+config_json=jsonb_set(config_json,'{cards,enabled}','false') WHERE id=1`)
+	require.NoError(t, err)
+	require.NoError(t, s.reload(ctx, false))
+	replay, err := s.OpenPacks(ctx, uid, req)
+	require.NoError(t, err)
+	require.Equal(t, true, replay["replayed"])
+	require.Equal(t, original["results"], replay["results"])
+	wallet, err := readCardWallet(ctx, db, uid, false)
+	require.NoError(t, err)
+	require.Equal(t, w.Shards, wallet.Shards)
+	require.Equal(t, w.UnopenedPacks, wallet.Packs)
+	var receipts, events int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT
+(SELECT count(*) FROM reward_activity_logs WHERE user_id=$1),
+(SELECT count(*) FROM user_card_drop_events WHERE user_id=$1)`, uid).Scan(&receipts, &events))
+	require.Equal(t, [2]int{1, 1}, [2]int{receipts, events})
 }
 
 func TestCardsIntegration(t *testing.T) {

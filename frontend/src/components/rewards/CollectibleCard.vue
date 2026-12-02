@@ -73,12 +73,18 @@
             <div class="cc-shell">
               <div class="cc-inner">
                 <div class="cc-art-wrap">
+                  <div v-if="!artLoaded" class="cc-art-skeleton" aria-hidden="true" />
                   <img
                     class="cc-art-img"
+                    :class="{ 'is-loaded': artLoaded }"
                     :src="artSrc"
                     :alt="card.name"
-                    :loading="compact ? 'lazy' : 'eager'"
+                    :loading="eager || !compact ? 'eager' : 'lazy'"
+                    :fetchpriority="eager || !compact ? 'high' : 'auto'"
+                    referrerpolicy="no-referrer"
                     decoding="async"
+                    @load="artLoaded = true"
+                    @error="onArtError"
                   />
                   <!-- Optical Holo Layers (Zero Extra Image Generation!) -->
                   <div v-if="isHolo || card.rarity === 'mythic'" class="cc-holo cc-holo-spec" />
@@ -120,7 +126,7 @@
         <!-- MYTHIC 1:1 Pixel-Aligned Frame-Break Foreground (Detail View Only, Zero Clip Artifacts) -->
         <template v-if="enablePopout">
           <div class="cc-popout-layer">
-            <img :src="popoutSrc" :alt="card.name" decoding="async" />
+            <img :src="popoutSrc" :alt="card.name" referrerpolicy="no-referrer" decoding="async" @error="onPopoutError" />
           </div>
           <div class="cc-popout-badge">
             <span class="cc-rarity-tag cc-rarity-mythic">✦ {{ rarityFull }}</span>
@@ -180,9 +186,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { resolveCardAssetUrl } from '@/utils/cardAssets'
+import { resolveCardAssetUrl, resolveLocalCardAssetUrl } from '@/utils/cardAssets'
 
 export interface CardDisplayMeta {
   card_id: string
@@ -210,6 +216,7 @@ const props = withDefaults(
     sourceHint?: string
     assetsBaseUrl?: string
     compact?: boolean
+    eager?: boolean
     flippable?: boolean
     clickable?: boolean
     highlight?: boolean
@@ -224,6 +231,7 @@ const props = withDefaults(
     sourceHint: '',
     assetsBaseUrl: '',
     compact: false,
+    eager: false,
     flippable: false,
     clickable: true,
     highlight: false,
@@ -238,6 +246,9 @@ const { t } = useI18n()
 
 const sceneRef = ref<HTMLElement | null>(null)
 const isFlipped = ref(false)
+const artLoaded = ref(false)
+const fallbackLocalArt = ref(false)
+const fallbackLocalPopout = ref(false)
 const rx = ref(0)
 const ry = ref(0)
 const px = ref(46)
@@ -245,19 +256,46 @@ const py = ref(36)
 const shx = ref(-5)
 const shy = ref(8)
 
-const artSrc = computed(() =>
-  resolveCardAssetUrl(props.card.image_key, props.compact ? '384' : '768', {
+const artSrc = computed(() => {
+  const variant = props.compact ? '384' : '768'
+  if (fallbackLocalArt.value) {
+    return resolveLocalCardAssetUrl(props.card.image_key, variant)
+  }
+  return resolveCardAssetUrl(props.card.image_key, variant, {
     baseUrl: props.assetsBaseUrl,
     imageVersion: props.card.image_version,
-  }),
-)
+  })
+})
 
-const popoutSrc = computed(() =>
-  resolveCardAssetUrl(props.card.image_key, 'fg-768', {
+const popoutSrc = computed(() => {
+  if (fallbackLocalPopout.value) {
+    return resolveLocalCardAssetUrl(props.card.image_key, 'fg-768')
+  }
+  return resolveCardAssetUrl(props.card.image_key, 'fg-768', {
     baseUrl: props.assetsBaseUrl,
     imageVersion: props.card.image_version,
-  }),
-)
+  })
+})
+
+watch([() => props.card.image_key, () => props.assetsBaseUrl, () => props.compact], () => {
+  fallbackLocalArt.value = false
+  fallbackLocalPopout.value = false
+  artLoaded.value = false
+})
+
+function onArtError() {
+  if (!fallbackLocalArt.value && props.assetsBaseUrl?.trim()) {
+    fallbackLocalArt.value = true
+    return
+  }
+  artLoaded.value = true
+}
+
+function onPopoutError() {
+  if (!fallbackLocalPopout.value && props.assetsBaseUrl?.trim()) {
+    fallbackLocalPopout.value = true
+  }
+}
 
 const popoutMode = computed<'top' | 'right'>(() =>
   props.card.popout_mode === 'right' ? 'right' : 'top',
@@ -540,11 +578,37 @@ function onCardClick() {
   overflow: hidden;
   background: #070b15;
 }
+.cc-art-skeleton {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: linear-gradient(
+    110deg,
+    rgba(30, 41, 59, 0.72) 25%,
+    rgba(71, 85, 105, 0.55) 45%,
+    rgba(30, 41, 59, 0.72) 65%
+  );
+  background-size: 220% 100%;
+  animation: cc-shimmer 1.3s ease-in-out infinite;
+}
 .cc-art-img {
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
+  opacity: 0;
+  transition: opacity 0.2s ease-out;
+}
+.cc-art-img.is-loaded {
+  opacity: 1;
+}
+@keyframes cc-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
 }
 
 /* Optical Holo Layers inside .cc-art-wrap (never blurs bottom nameplate!) */

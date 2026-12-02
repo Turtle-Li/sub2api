@@ -176,55 +176,100 @@
             ref="userMenuButtonRef"
             type="button"
             @click="toggleDropdown"
-            class="flex items-center gap-2 rounded-xl p-1.5 transition-colors hover:bg-gray-100 dark:hover:bg-dark-800"
+            class="header-user-pill group flex items-center gap-2.5 rounded-2xl border px-2 py-1 pr-2.5 transition-all duration-200"
+            :class="[
+              identity ? `pill-tier-${identity.level}` : 'pill-neutral',
+              dropdownOpen && 'is-open',
+            ]"
+            :style="pillTierStyle"
             :aria-label="identity ? `${t('common.userMenu')} · ${identityLabel}` : t('common.userMenu')"
             :title="identityLabel || undefined"
             :aria-expanded="dropdownOpen"
             aria-haspopup="menu"
           >
-            <div class="relative h-8 w-8 shrink-0">
-              <div
-                class="flex h-8 w-8 items-center justify-center overflow-hidden rounded-xl bg-gradient-to-br from-primary-500 to-primary-600 text-sm font-medium text-white shadow-sm"
-                :class="avatarTierStyle && 'header-avatar-inset'"
-                :style="avatarTierStyle"
-                :data-tier="avatarTierLevel"
-                data-test="header-avatar"
-              >
-                <img
-                  v-if="avatarUrl"
-                  :src="avatarUrl"
-                  :alt="displayName"
-                  class="h-full w-full object-cover"
-                >
-                <span v-else data-test="header-avatar-initials">{{ userInitials }}</span>
-              </div>
-              <MembershipBadge
-                v-if="identity"
-                :level="identity.level"
-                class="pointer-events-none absolute -bottom-[4.5px] -right-0.5 h-3.5 w-3.5 select-none"
-                data-test="header-avatar-badge"
-              />
-            </div>
+            <MemberAvatarFrame
+              :level="identity?.level ?? null"
+              :avatar-url="avatarUrl"
+              :initials="userInitials"
+              :alt="displayName"
+              size="sm"
+              :interactive="true"
+              avatar-data-test="header-avatar"
+              initials-data-test="header-avatar-initials"
+              badge-data-test="header-avatar-badge"
+            />
             <div class="hidden min-w-0 text-left md:block">
-              <div class="max-w-[6rem] truncate text-sm font-medium text-gray-900 dark:text-white xl:max-w-[7.5rem] min-[1400px]:max-w-[10rem]">
-                {{ displayName }}
+              <div class="flex items-center gap-1.5">
+                <span class="max-w-[6rem] truncate text-sm font-semibold text-gray-900 dark:text-white xl:max-w-[7.5rem] min-[1400px]:max-w-[10rem]" data-test="header-username">
+                  {{ displayName }}
+                </span>
+                <span
+                  v-if="identity"
+                  class="header-tier-chip hidden shrink-0 items-center rounded-md px-1.5 py-0.5 text-[10px] font-bold tracking-wide min-[1400px]:inline-flex"
+                  :class="`chip-tier-${identity.level}`"
+                  data-test="header-tier-pill"
+                >
+                  {{ identity.displayName }}
+                </span>
               </div>
-              <div class="max-w-[6rem] truncate text-xs text-gray-500 dark:text-dark-400 xl:max-w-[7.5rem] min-[1400px]:max-w-[10rem]">
-                {{ t('admin.users.roles.' + user.role) }}
+              <div class="flex items-center gap-1.5 text-[11px] leading-tight text-gray-500 dark:text-dark-400">
+                <span class="max-w-[6rem] truncate xl:max-w-[7.5rem] min-[1400px]:max-w-[10rem]" data-test="header-user-role">
+                  {{ t('admin.users.roles.' + user.role) }}
+                </span>
+                <span v-if="identity" class="hidden font-mono text-[10px] opacity-75 min-[1400px]:inline">
+                  · {{ levelTag(identity.level) }}
+                </span>
               </div>
             </div>
-            <Icon name="chevronDown" size="sm" class="hidden shrink-0 text-gray-400 md:block" />
+            <Icon
+              name="chevronDown"
+              size="sm"
+              class="hidden shrink-0 text-gray-400 transition-transform duration-200 md:block"
+              :class="dropdownOpen && 'rotate-180'"
+            />
           </button>
 
           <!-- Dropdown Menu -->
           <transition name="dropdown">
-            <div v-if="dropdownOpen" class="dropdown right-0 mt-2 w-56 max-w-[calc(100vw-1rem)]">
-              <!-- User Info -->
-              <div class="border-b border-gray-100 px-4 py-3 dark:border-dark-700">
-                <div class="truncate text-sm font-medium text-gray-900 dark:text-white">
-                  {{ displayName }}
+            <div
+              v-if="dropdownOpen"
+              class="dropdown dropdown-themed right-0 mt-2 w-64 max-w-[calc(100vw-1rem)] overflow-hidden"
+              :class="identity && `menu-tier-${identity.level}`"
+              :style="pillTierStyle"
+            >
+              <!-- Premium Member Identity Header Card -->
+              <div
+                class="dropdown-member-card relative border-b px-4 py-3.5"
+                :class="identity && `card-tier-${identity.level}`"
+                data-test="membership-shell-card"
+              >
+                <div class="relative z-[1] flex items-center gap-3">
+                  <MemberAvatarFrame
+                    :level="identity?.level ?? null"
+                    :avatar-url="avatarUrl"
+                    :initials="userInitials"
+                    :alt="displayName"
+                    size="md"
+                  />
+                  <div class="min-w-0 flex-1">
+                    <div class="truncate text-sm font-semibold text-gray-900 dark:text-white">
+                      {{ displayName }}
+                    </div>
+                    <div class="truncate text-xs text-gray-500 dark:text-dark-300">{{ user.email }}</div>
+                    <div v-if="identity" class="mt-1.5 flex items-center gap-1.5">
+                      <router-link
+                        to="/membership"
+                        @click="closeDropdown"
+                        class="header-tier-chip inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-bold transition-transform hover:scale-[1.02]"
+                        :class="`chip-tier-${identity.level}`"
+                        data-test="dropdown-tier-pill"
+                      >
+                        <span>{{ identity.displayName }}</span>
+                        <span class="font-mono opacity-80">{{ levelTag(identity.level) }}</span>
+                      </router-link>
+                    </div>
+                  </div>
                 </div>
-                <div class="truncate text-xs text-gray-500 dark:text-dark-400">{{ user.email }}</div>
               </div>
 
               <!-- Balance (mobile only) -->
@@ -403,7 +448,7 @@ import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { resolveRouteMetaKeys } from '@/router/title'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
 import { useShellMembership } from '@/composables/useShellMembership'
-import MembershipBadge from '@/components/membership/MembershipBadge.vue'
+import MemberAvatarFrame from '@/components/membership/MemberAvatarFrame.vue'
 import { levelTag } from '@/components/membership/presentation'
 import { tierVars } from '@/components/membership/tierArt'
 import { onRewardsChanged } from '@/api/rewards'
@@ -426,11 +471,8 @@ const identityLabel = computed(() =>
     })
     : ''
 )
-const avatarTierLevel = computed(() =>
-  identity.value && identity.value.level >= 1 ? identity.value.level : undefined
-)
-const avatarTierStyle = computed(() =>
-  avatarTierLevel.value ? tierVars(avatarTierLevel.value) : undefined
+const pillTierStyle = computed(() =>
+  identity.value ? tierVars(identity.value.level) : undefined
 )
 const dropdownOpen = ref(false)
 const dropdownRef = ref<HTMLElement | null>(null)
@@ -596,77 +638,204 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.header-avatar-inset {
-  position: relative;
+/* Luxury Member Identity Pill */
+.header-user-pill {
+  background: rgba(255, 255, 255, 0.72);
+  border-color: rgba(226, 232, 240, 0.85);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+.header-user-pill:hover,
+.header-user-pill.is-open {
+  background: rgba(255, 255, 255, 0.96);
+  border-color: rgba(203, 213, 225, 0.95);
+  box-shadow: 0 6px 18px -10px rgba(15, 23, 42, 0.22);
 }
 
-.header-avatar-inset::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  box-shadow: inset 0 0 0 2px var(--tier-core);
+.dark .header-user-pill {
+  background: rgba(30, 41, 59, 0.65);
+  border-color: rgba(51, 65, 85, 0.8);
+}
+.dark .header-user-pill:hover,
+.dark .header-user-pill.is-open {
+  background: rgba(30, 41, 59, 0.95);
+  border-color: rgba(100, 116, 139, 0.65);
+  box-shadow: 0 8px 20px -10px rgba(0, 0, 0, 0.65);
 }
 
-.header-avatar-inset[data-tier='1']::after {
+.header-user-pill[class*='pill-tier-']:not(.pill-tier-0):not(.pill-tier-6) {
+  border-color: color-mix(in srgb, var(--tier-core) 26%, #e2e8f0);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--tier-light) 32%, rgba(255, 255, 255, 0.9)) 0%,
+    rgba(255, 255, 255, 0.84) 68%
+  );
+}
+.header-user-pill[class*='pill-tier-']:not(.pill-tier-0):not(.pill-tier-6):hover,
+.header-user-pill[class*='pill-tier-']:not(.pill-tier-0):not(.pill-tier-6).is-open {
+  border-color: color-mix(in srgb, var(--tier-core) 45%, #cbd5e1);
+  box-shadow: 0 8px 22px -12px color-mix(in srgb, var(--tier-core) 42%, transparent);
+}
+.dark .header-user-pill[class*='pill-tier-']:not(.pill-tier-0):not(.pill-tier-6) {
+  border-color: color-mix(in srgb, var(--tier-glow) 28%, #334155);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--tier-core) 22%, rgba(15, 23, 42, 0.85)) 0%,
+    rgba(15, 23, 42, 0.78) 70%
+  );
+}
+
+/* Lv.6 King Light-Mode Champagne-Obsidian Reserve Pill (Soft & Airy on Light Header) */
+.header-user-pill.pill-tier-6 {
+  border-color: rgba(176, 138, 66, 0.48);
+  background: linear-gradient(135deg, #fbf7ee 0%, #f1e8d6 54%, #faf7f1 100%);
   box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--tier-ink) 50%, var(--tier-core)),
-    inset 0 0 0 2px color-mix(in srgb, var(--tier-light) 55%, var(--tier-glow));
+    0 4px 16px -10px rgba(84, 63, 24, 0.28),
+    inset 0 1px 0 rgba(255, 252, 244, 0.92),
+    inset 0 -1px 0 rgba(186, 146, 72, 0.14);
 }
-
-.header-avatar-inset[data-tier='2']::after {
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--tier-core) 45%, var(--tier-glow));
-}
-
-.header-avatar-inset[data-tier='3']::after {
+.header-user-pill.pill-tier-6:hover,
+.header-user-pill.pill-tier-6.is-open {
+  border-color: rgba(186, 142, 58, 0.74);
+  background: linear-gradient(135deg, #fdfaf2 0%, #efe3cb 52%, #fbf8f1 100%);
   box-shadow:
-    inset 0 0 0 1px var(--tier-ink),
-    inset 0 0 0 2px var(--tier-night);
+    0 8px 22px -12px rgba(138, 102, 34, 0.38),
+    inset 0 1px 0 rgba(255, 252, 244, 0.96);
+}
+.header-user-pill.pill-tier-6 [data-test='header-username'] {
+  color: #241d14;
+}
+.header-user-pill.pill-tier-6 [data-test='header-user-role'],
+.header-user-pill.pill-tier-6 .font-mono {
+  color: #705d42;
 }
 
-.header-avatar-inset[data-tier='4']::after {
-  box-shadow: inset 0 0 0 2px var(--tier-core);
+/* Dark Mode Lv.6 Obsidian Black-Gold Reserve Pill */
+.dark .header-user-pill.pill-tier-6 {
+  border-color: rgba(212, 175, 90, 0.56);
+  background: linear-gradient(135deg, #272118 0%, #15120d 100%);
+  box-shadow: 0 6px 20px -10px rgba(10, 8, 5, 0.72), inset 0 1px 0 rgba(245, 212, 144, 0.22);
+}
+.dark .header-user-pill.pill-tier-6:hover,
+.dark .header-user-pill.pill-tier-6.is-open {
+  border-color: rgba(242, 210, 124, 0.85);
+  background: linear-gradient(135deg, #30281d 0%, #1a1610 100%);
+  box-shadow: 0 8px 24px -10px rgba(212, 175, 90, 0.45);
+}
+.dark .header-user-pill.pill-tier-6 [data-test='header-username'] {
+  color: #fef3c7;
+}
+.dark .header-user-pill.pill-tier-6 [data-test='header-user-role'],
+.dark .header-user-pill.pill-tier-6 .font-mono {
+  color: rgba(235, 212, 157, 0.8);
 }
 
-.header-avatar-inset[data-tier='5']::after {
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--tier-core) 62%, var(--tier-glow));
+/* Miniature Metallic Tier Nameplate Chip */
+.header-tier-chip {
+  line-height: 1.25;
+  border: 1px solid color-mix(in srgb, var(--tier-core) 28%, transparent);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--tier-light) 75%, white), color-mix(in srgb, var(--tier-glow) 22%, white));
+  color: var(--tier-ink);
+}
+.dark .header-tier-chip {
+  border-color: color-mix(in srgb, var(--tier-glow) 34%, transparent);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--tier-core) 38%, #0f172a), color-mix(in srgb, var(--tier-ink) 45%, #0f172a));
+  color: var(--tier-night);
+}
+.header-tier-chip.chip-tier-6 {
+  border-color: rgba(196, 156, 74, 0.72);
+  background: linear-gradient(135deg, #3c3224 0%, #231d14 100%);
+  color: #f8e09a;
 }
 
-.header-avatar-inset[data-tier='6']::after {
-  box-shadow:
-    inset 0 0 0 1px var(--tier-ink),
-    inset 0 0 0 2px var(--tier-night);
+/* Seamless Vertical-Gradient Dropdown Surface (Eliminates Harsh Pure-White Bottom Cut) */
+.dropdown-themed {
+  background: linear-gradient(180deg, #f8fafb 0%, #f4f7f9 100%) !important;
+  border: 1px solid rgba(203, 213, 225, 0.78);
+}
+.dark .dropdown-themed {
+  background: linear-gradient(180deg, #1b2434 0%, #111827 100%) !important;
+  border-color: rgba(51, 65, 85, 0.85);
 }
 
-.dark .header-avatar-inset::after {
-  box-shadow: inset 0 0 0 2px var(--tier-glow);
+.dropdown-themed[class*='menu-tier-']:not(.menu-tier-0):not(.menu-tier-6) {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--tier-light) 42%, #ffffff) 0%,
+    color-mix(in srgb, var(--tier-light) 20%, #f8fafc) 38%,
+    color-mix(in srgb, var(--tier-light) 8%, #f6f8fa) 100%
+  ) !important;
+  border-color: color-mix(in srgb, var(--tier-core) 24%, #e2e8f0);
+}
+.dark .dropdown-themed[class*='menu-tier-']:not(.menu-tier-0):not(.menu-tier-6) {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--tier-core) 20%, #1b2434) 0%,
+    color-mix(in srgb, var(--tier-core) 10%, #131b29) 42%,
+    #0f172a 100%
+  ) !important;
+  border-color: color-mix(in srgb, var(--tier-glow) 26%, #334155);
 }
 
-.dark .header-avatar-inset[data-tier='1']::after {
-  box-shadow: inset 0 0 0 2px var(--tier-night);
+/* Lv.6 Light Dropdown: Warm Obsidian-Gold Top Softly Blending Into Warm Champagne-Pearl Menu Body */
+.dropdown-themed.menu-tier-6 {
+  background: linear-gradient(180deg, #ece3cf 0%, #f4ede0 34%, #faf6ed 100%) !important;
+  border-color: rgba(182, 144, 68, 0.42);
+  box-shadow: 0 18px 38px -18px rgba(48, 36, 16, 0.28), 0 4px 12px -6px rgba(48, 36, 16, 0.14);
+}
+.dropdown-themed.menu-tier-6 :deep(.border-t),
+.dropdown-themed.menu-tier-6 :deep(.border-b) {
+  border-color: rgba(168, 132, 62, 0.16);
+}
+.dropdown-themed.menu-tier-6 :deep(.dropdown-item:hover) {
+  background-color: rgba(182, 142, 66, 0.11);
+}
+.dark .dropdown-themed.menu-tier-6 {
+  background: linear-gradient(180deg, #272118 0%, #1b1711 45%, #13100c 100%) !important;
+  border-color: rgba(212, 175, 90, 0.34);
+}
+.dark .dropdown-themed.menu-tier-6 :deep(.border-t),
+.dark .dropdown-themed.menu-tier-6 :deep(.border-b) {
+  border-color: rgba(212, 175, 90, 0.16);
 }
 
-.dark .header-avatar-inset[data-tier='2']::after {
-  box-shadow: inset 0 0 0 2px var(--tier-glow);
+/* Dropdown Member Identity Banner */
+.dropdown-member-card {
+  border-bottom-color: rgba(148, 163, 184, 0.18);
+  background: linear-gradient(180deg, rgba(241, 245, 249, 0.65) 0%, rgba(248, 250, 252, 0.15) 100%);
 }
-
-.dark .header-avatar-inset[data-tier='3']::after {
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--tier-night) 65%, var(--tier-glow));
+.dark .dropdown-member-card {
+  border-bottom-color: rgba(71, 85, 105, 0.35);
+  background: linear-gradient(180deg, rgba(30, 41, 59, 0.72) 0%, rgba(15, 23, 42, 0.18) 100%);
 }
-
-.dark .header-avatar-inset[data-tier='4']::after {
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--tier-glow) 68%, var(--tier-core));
+.dropdown-member-card[class*='card-tier-']:not(.card-tier-0):not(.card-tier-6) {
+  border-bottom-color: color-mix(in srgb, var(--tier-core) 16%, transparent);
+  background:
+    radial-gradient(16rem 8rem at 0% 0%, color-mix(in srgb, var(--tier-glow) 22%, transparent), transparent 72%),
+    linear-gradient(180deg, color-mix(in srgb, var(--tier-light) 55%, white) 0%, color-mix(in srgb, var(--tier-light) 18%, transparent) 100%);
 }
-
-.dark .header-avatar-inset[data-tier='5']::after {
-  box-shadow: inset 0 0 0 2px var(--tier-glow);
+.dark .dropdown-member-card[class*='card-tier-']:not(.card-tier-0):not(.card-tier-6) {
+  border-bottom-color: color-mix(in srgb, var(--tier-glow) 18%, transparent);
+  background:
+    radial-gradient(16rem 8rem at 0% 0%, color-mix(in srgb, var(--tier-glow) 20%, transparent), transparent 72%),
+    linear-gradient(180deg, color-mix(in srgb, var(--tier-core) 26%, #1e293b) 0%, rgba(15, 23, 42, 0.12) 100%);
 }
-
-.dark .header-avatar-inset[data-tier='6']::after {
-  box-shadow:
-    inset 0 0 0 1px var(--tier-night),
-    inset 0 0 0 2px var(--tier-ink);
+.dropdown-member-card.card-tier-6 {
+  background:
+    radial-gradient(14rem 8rem at 8% 0%, rgba(226, 188, 98, 0.3), transparent 74%),
+    linear-gradient(180deg, #3c3325 0%, #2d261c 74%, #473c2b 100%);
+  border-bottom-color: rgba(212, 175, 90, 0.36);
+}
+.dark .dropdown-member-card.card-tier-6 {
+  background:
+    radial-gradient(14rem 8rem at 8% 0%, rgba(212, 175, 90, 0.26), transparent 72%),
+    linear-gradient(180deg, #2b2419 0%, #1b1711 100%);
+  border-bottom-color: rgba(212, 175, 90, 0.24);
+}
+.dropdown-member-card.card-tier-6 .text-gray-900 {
+  color: #fef3c7;
+}
+.dropdown-member-card.card-tier-6 .text-gray-500 {
+  color: rgba(242, 224, 178, 0.84);
 }
 
 .dropdown-enter-active,

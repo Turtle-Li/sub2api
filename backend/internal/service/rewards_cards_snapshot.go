@@ -246,7 +246,7 @@ func newCardSnapshot(v RewardConfigView, catalog []CardCatalogItem) (*cardSnapsh
 		var desc string
 		switch src {
 		case cardAPI, cardImage:
-			desc = fmt.Sprintf("单次消费 0.10 钱包单位约 %.2f%%，共享每日软上限 %d 张", s.usageChance(0.1, src == cardImage)*100, cfg.Sources.API.DailySoftCap)
+			desc = fmt.Sprintf("单次消费 1.00 额度约 %.2f%%（累计约 10–14 额度期望掉落 1 张），共享每日软上限 %d 张", s.usageChance(1.0, src == cardImage)*100, cfg.Sources.API.DailySoftCap)
 		case cardFarm:
 			desc = fmt.Sprintf("每块收获独立判定，默认 %.2f%%，每日软上限 %d 张", cfg.Sources.Farm.DefaultChance*100, cfg.Sources.Farm.DailySoftCap)
 		case cardCheckin:

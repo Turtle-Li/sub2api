@@ -17,6 +17,16 @@ func publicRewardPrize(p RewardPrize) RewardData {
 	return out
 }
 
+// publicWheelPrize intentionally omits prize amounts and probabilities from
+// the user-facing wheel display while keeping full economics admin-only.
+func publicWheelPrize(p RewardPrize) RewardData {
+	out := RewardData{"id": p.ID, "name": p.Name, "type": p.Type}
+	if p.ItemKey != "" {
+		out["item_key"] = p.ItemKey
+	}
+	return out
+}
+
 func (s *RewardsService) Lottery(ctx context.Context, uid int64) (RewardData, error) {
 	view, err := loadRewardConfig(ctx, s.db, false)
 	if err != nil {
@@ -33,12 +43,9 @@ func (s *RewardsService) Lottery(ctx context.Context, uid int64) (RewardData, er
 		return nil, err
 	}
 	prizes := make([]RewardData, 0)
-	total := lotteryWeight(c.Lottery.Prizes)
 	for _, p := range c.Lottery.Prizes {
 		if p.Enabled && p.Weight > 0 {
-			v := publicRewardPrize(p)
-			v["probability_percent"] = p.Weight / total * 100
-			prizes = append(prizes, v)
+			prizes = append(prizes, publicWheelPrize(p))
 		}
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id,payload,created_at FROM reward_activity_logs WHERE user_id=$1 AND activity_type='lottery_draw' ORDER BY id DESC LIMIT 20`, uid)

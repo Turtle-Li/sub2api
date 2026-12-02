@@ -13,20 +13,15 @@
     </div>
 
     <div :class="props.embedded ? 'space-y-3' : 'flex flex-col gap-5 px-6 py-6 sm:flex-row sm:items-start'">
-      <div
-        :class="props.embedded
-          ? 'flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-2xl bg-gradient-to-br from-primary-500 to-primary-600 text-xl font-bold text-white shadow-lg shadow-primary-500/20'
-          : 'flex h-24 w-24 shrink-0 items-center justify-center overflow-hidden rounded-2xl bg-gradient-to-br from-primary-500 to-primary-600 text-3xl font-bold text-white shadow-lg shadow-primary-500/20'"
-      >
-        <img
-          v-if="avatarPreviewUrl"
-          data-testid="profile-avatar-preview"
-          :src="avatarPreviewUrl"
-          :alt="displayName"
-          class="h-full w-full object-cover"
-        >
-        <span v-else>{{ avatarInitial }}</span>
-      </div>
+      <MemberAvatarFrame
+        :level="activeTierLevel"
+        :avatar-url="avatarPreviewUrl"
+        :initials="avatarInitial"
+        :alt="displayName"
+        :size="props.embedded ? 'md' : 'lg'"
+        :show-badge="activeTierLevel !== null"
+        img-data-test="profile-avatar-preview"
+      />
 
       <div :class="props.embedded ? 'space-y-3' : 'min-w-0 flex-1 space-y-4'">
         <div class="space-y-1">
@@ -81,10 +76,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { getActivePinia } from 'pinia'
 import { userAPI } from '@/api'
+import MemberAvatarFrame from '@/components/membership/MemberAvatarFrame.vue'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
+import { useSelfMembershipStore } from '@/stores/selfMembership'
 import type { User } from '@/types'
+import type { MembershipLevel } from '@/types/membership'
 import { extractApiErrorMessage } from '@/utils/apiError'
 
 const props = withDefaults(defineProps<{
@@ -97,6 +96,12 @@ const props = withDefaults(defineProps<{
 const { t } = useI18n()
 const authStore = useAuthStore()
 const appStore = useAppStore()
+const selfMembership = getActivePinia() ? useSelfMembershipStore() : null
+const activeTierLevel = computed<MembershipLevel | null>(() => {
+  if (!selfMembership?.data) return null
+  if (props.user?.id && selfMembership.owner !== null && selfMembership.owner !== props.user.id) return null
+  return selfMembership.data.level
+})
 
 const targetAvatarUploadBytes = 20 * 1024
 const avatarScaleSteps = [1, 0.92, 0.84, 0.76, 0.68, 0.6, 0.52, 0.44, 0.36]

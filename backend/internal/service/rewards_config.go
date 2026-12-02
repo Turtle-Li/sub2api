@@ -35,19 +35,22 @@ type RewardSystemConfig struct {
 		DailyGlobalCreditBudget float64 `json:"daily_global_credit_budget"`
 	} `json:"anti_abuse"`
 	BonusPolicy struct {
-		ExpireWeeks int `json:"expire_weeks_after_bucket"`
+		ExpireWeeks         int `json:"expire_weeks_after_bucket"`
+		LedgerRetentionDays int `json:"ledger_retention_days,omitempty"`
 	} `json:"bonus_policy"`
 	Checkin struct {
-		RewardMode                string  `json:"reward_mode"`
-		FixedCredit               float64 `json:"fixed_credit"`
-		MinCredit                 float64 `json:"min_credit"`
-		MaxCredit                 float64 `json:"max_credit"`
-		CycleDays                 int     `json:"cycle_days"`
-		StreakBonusCredit         float64 `json:"streak_bonus_credit"`
-		StreakBonusLotteryTickets int     `json:"streak_bonus_lottery_tickets"`
-		DailyWaterDrops           int     `json:"daily_water_drops"`
-		LevelMultipliers          []int   `json:"level_multipliers_bps"`
-		MonthlyMakeup             []int   `json:"monthly_makeup_protection_by_level"`
+		RewardMode                string             `json:"reward_mode"`
+		FixedCredit               float64            `json:"fixed_credit"`
+		MinCredit                 float64            `json:"min_credit"`
+		MaxCredit                 float64            `json:"max_credit"`
+		CycleDays                 int                `json:"cycle_days"`
+		StreakBonusCredit         float64            `json:"streak_bonus_credit"`
+		StreakBonusLotteryTickets int                `json:"streak_bonus_lottery_tickets"`
+		DailyWaterDrops           int                `json:"daily_water_drops"`
+		DailyBonusMode            string             `json:"daily_bonus_mode,omitempty"`
+		DailyBonusItems           []CheckinBonusItem `json:"daily_bonus_items,omitempty"`
+		LevelMultipliers          []int              `json:"level_multipliers_bps"`
+		MonthlyMakeup             []int              `json:"monthly_makeup_protection_by_level"`
 	} `json:"checkin"`
 	Lottery struct {
 		DailyDrawLimit int           `json:"daily_draw_limit"`
@@ -68,6 +71,22 @@ type RewardSystemConfig struct {
 		DailyRewardBonusCredit float64        `json:"daily_reward_bonus_credit"`
 		Thresholds             map[string]int `json:"thresholds"`
 	} `json:"minigames"`
+}
+
+type CheckinBonusItem struct {
+	ID      string  `json:"id"`
+	Name    string  `json:"name"`
+	Type    string  `json:"type"`
+	Amount  int     `json:"amount"`
+	Weight  float64 `json:"weight"`
+	Enabled bool    `json:"enabled"`
+}
+
+func (c RewardSystemConfig) effectiveLedgerRetentionDays() int {
+	if c.BonusPolicy.LedgerRetentionDays <= 0 {
+		return 30
+	}
+	return c.BonusPolicy.LedgerRetentionDays
 }
 
 type RewardPrize struct {
@@ -147,8 +166,31 @@ func (c RewardSystemConfig) validate() error {
 	if !rewardInt(a.MinChallengeDelayMS, 0, 59000) || !rewardInt(a.MaxCheckinsPerIPDaily, 1, 100000) || !rewardMoney(a.MaxActiveBonusBalance) || !rewardMoney(a.DailyGlobalCreditBudget) || !rewardInt(c.BonusPolicy.ExpireWeeks, 1, 12) {
 		return rewardInvalid("Invalid credit or anti-abuse policy")
 	}
+	if c.BonusPolicy.LedgerRetentionDays != 0 && !rewardInt(c.BonusPolicy.LedgerRetentionDays, 7, 365) {
+		return rewardInvalid("Ledger retention days must be between 7 and 365")
+	}
 	if (d.RewardMode != "fixed" && d.RewardMode != "random_range") || !rewardMoney(d.FixedCredit) || !rewardMoney(d.MinCredit) || !rewardMoney(d.MaxCredit) || d.MinCredit > d.MaxCredit || !rewardInt(d.CycleDays, 1, 31) || !rewardMoney(d.StreakBonusCredit) || !rewardInt(d.StreakBonusLotteryTickets, 0, rewardMaxValue) || !rewardInt(d.DailyWaterDrops, 0, rewardMaxValue) {
 		return rewardInvalid("Invalid check-in settings")
+	}
+	switch d.DailyBonusMode {
+	case "", "disabled", "fixed_all", "random_one":
+	default:
+		return rewardInvalid("Invalid daily check-in bonus mode")
+	}
+	if len(d.DailyBonusItems) > 20 {
+		return rewardInvalid("Too many daily check-in bonus items")
+	}
+	seenBonus := map[string]bool{}
+	for _, item := range d.DailyBonusItems {
+		if seenBonus[item.ID] || !rewardKey(item.ID) || !rewardName(item.Name) || !rewardInt(item.Amount, 1, rewardMaxValue) || !rewardNumber(item.Weight, 0, rewardMaxValue) {
+			return rewardInvalid("Invalid daily check-in bonus item")
+		}
+		seenBonus[item.ID] = true
+		switch item.Type {
+		case "water_drops", "farm_coins", "card_shards", "lottery_ticket":
+		default:
+			return rewardInvalid("Invalid daily check-in bonus item type")
+		}
 	}
 	if len(d.LevelMultipliers) != 7 || len(d.MonthlyMakeup) != 7 || len(f.PlotsByLevel) != 7 {
 		return rewardInvalid("Exactly seven membership tiers are required")

@@ -262,6 +262,11 @@
                       <input v-model.number="draft.bonus_policy.expire_weeks_after_bucket" type="number" min="1" max="12" class="input mt-1 w-32 text-xs" />
                       <span class="mt-1 block text-[11px] text-gray-400">{{ t('rewards.admin.sections.expireWeeksHint') }}</span>
                     </label>
+                    <label class="block text-xs sm:col-span-3">
+                      <span class="font-medium text-gray-700 dark:text-dark-200">{{ t('rewards.admin.sections.ledgerRetentionDays') }}</span>
+                      <input v-model.number="draft.bonus_policy.ledger_retention_days" type="number" min="7" max="365" class="input mt-1 w-32 text-xs" />
+                      <span class="mt-1 block text-[11px] text-gray-400">{{ t('rewards.admin.sections.ledgerRetentionHint') }}</span>
+                    </label>
                   </div>
                 </div>
               </section>
@@ -310,6 +315,79 @@
                     <input v-model.number="draft.checkin.daily_water_drops" type="number" min="0" class="input mt-1 w-full text-xs" />
                   </label>
                 </div>
+              </section>
+
+              <!-- Configurable Daily Extra Perks -->
+              <section class="space-y-4 rounded-2xl border border-gray-200/80 bg-white p-5 shadow-sm dark:border-dark-700 dark:bg-dark-800/90">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('rewards.admin.sections.dailyBonusTitle') }}</h2>
+                    <div class="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                      <span class="text-gray-500 dark:text-dark-400">{{ t('rewards.admin.sections.dailyBonusMode') }}</span>
+                      <select v-model="draft.checkin.daily_bonus_mode" class="input w-48 py-1 text-xs">
+                        <option value="random_one">{{ t('rewards.admin.sections.dailyBonusModeRandom') }}</option>
+                        <option value="fixed_all">{{ t('rewards.admin.sections.dailyBonusModeFixed') }}</option>
+                        <option value="disabled">{{ t('rewards.admin.sections.dailyBonusModeDisabled') }}</option>
+                      </select>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    class="rounded-xl border border-gray-200 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-dark-700 dark:text-dark-200 dark:hover:bg-dark-700"
+                    @click="addDailyBonusItemRow"
+                  >
+                    + {{ t('rewards.admin.sections.addDailyBonusItem') }}
+                  </button>
+                </div>
+
+                <div
+                  v-if="draft.checkin.daily_bonus_items && draft.checkin.daily_bonus_items.length > 0"
+                  class="overflow-x-auto"
+                  :class="{ 'opacity-55': draft.checkin.daily_bonus_mode === 'disabled' }"
+                >
+                  <table class="w-full min-w-[580px] text-left text-xs">
+                    <thead>
+                      <tr class="border-b border-gray-100 text-gray-500 dark:border-dark-700 dark:text-dark-400">
+                        <th class="pb-2 font-medium">{{ t('rewards.admin.sections.prizeName') }}</th>
+                        <th class="pb-2 font-medium">{{ t('rewards.admin.sections.prizeType') }}</th>
+                        <th class="pb-2 font-medium">{{ t('rewards.admin.sections.prizeAmount') }}</th>
+                        <th class="pb-2 font-medium">{{ t('rewards.admin.sections.prizeWeight') }}</th>
+                        <th class="pb-2 font-medium">{{ t('rewards.admin.sections.prizeEnabled') }}</th>
+                        <th class="pb-2 text-right font-medium" />
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-gray-100 dark:divide-dark-700/60">
+                      <tr v-for="(item, idx) in draft.checkin.daily_bonus_items" :key="item.id">
+                        <td class="py-2 pr-2">
+                          <input v-model="item.name" type="text" maxlength="100" class="input w-36 text-xs" />
+                        </td>
+                        <td class="py-2 pr-2">
+                          <select v-model="item.type" class="input w-32 text-xs">
+                            <option value="water_drops">{{ t('rewards.center.prizeTypes.water_drops') }}</option>
+                            <option value="farm_coins">{{ t('rewards.center.prizeTypes.farm_coins') }}</option>
+                            <option value="card_shards">{{ t('rewards.center.prizeTypes.card_shards') }}</option>
+                            <option value="lottery_ticket">{{ t('rewards.center.prizeTypes.lottery_ticket') }}</option>
+                          </select>
+                        </td>
+                        <td class="py-2 pr-2">
+                          <input v-model.number="item.amount" type="number" min="1" class="input w-20 text-xs" />
+                        </td>
+                        <td class="py-2 pr-2">
+                          <input v-model.number="item.weight" type="number" min="0" class="input w-20 text-xs" />
+                        </td>
+                        <td class="py-2 pr-2">
+                          <input v-model="item.enabled" type="checkbox" class="h-4 w-4 rounded text-primary-600" />
+                        </td>
+                        <td class="py-2 text-right">
+                          <button type="button" class="text-rose-500 hover:underline" @click="draft.checkin.daily_bonus_items!.splice(idx, 1)">×</button>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+                <p v-else class="text-xs text-gray-400 dark:text-dark-500">
+                  {{ t('rewards.admin.sections.dailyBonusEmpty') }}
+                </p>
               </section>
 
               <section class="rounded-2xl border border-gray-200/80 bg-white p-5 shadow-sm dark:border-dark-700 dark:bg-dark-800/90">
@@ -1009,7 +1087,32 @@ function fromPct(raw: string): number {
 }
 
 function cloneConfig(cfg: RewardSystemConfig): RewardSystemConfig {
-  return JSON.parse(JSON.stringify(cfg)) as RewardSystemConfig
+  const cloned = JSON.parse(JSON.stringify(cfg)) as RewardSystemConfig
+  if (!cloned.bonus_policy.ledger_retention_days) {
+    cloned.bonus_policy.ledger_retention_days = 30
+  }
+  if (!cloned.checkin.daily_bonus_mode) {
+    cloned.checkin.daily_bonus_mode = cloned.checkin.daily_bonus_items?.length ? 'random_one' : 'disabled'
+  }
+  if (!Array.isArray(cloned.checkin.daily_bonus_items)) {
+    cloned.checkin.daily_bonus_items = []
+  }
+  return cloned
+}
+
+function addDailyBonusItemRow() {
+  if (!draft.value) return
+  if (!Array.isArray(draft.value.checkin.daily_bonus_items)) {
+    draft.value.checkin.daily_bonus_items = []
+  }
+  draft.value.checkin.daily_bonus_items.push({
+    id: `bonus_${Date.now().toString(36)}`,
+    name: '图鉴星屑',
+    type: 'card_shards',
+    amount: 8,
+    weight: 20,
+    enabled: true,
+  })
 }
 
 function flattenDiff(a: unknown, b: unknown, prefix = ''): Array<{ path: string; oldVal: string; newVal: string }> {
@@ -1033,23 +1136,23 @@ const hasUnsavedChanges = computed(() => diffRows.value.length > 0)
 function applyPreset(preset: 'conservative' | 'balanced' | 'festival') {
   if (!draft.value) return
   if (preset === 'conservative') {
-    draft.value.anti_abuse.daily_global_credit_budget = 80
-    draft.value.anti_abuse.max_active_bonus_balance = 3
-    draft.value.checkin.min_credit = 0.03
-    draft.value.checkin.max_credit = 0.08
-    draft.value.checkin.streak_bonus_credit = 0.1
-  } else if (preset === 'balanced') {
-    draft.value.anti_abuse.daily_global_credit_budget = 200
-    draft.value.anti_abuse.max_active_bonus_balance = 5
-    draft.value.checkin.min_credit = 0.05
-    draft.value.checkin.max_credit = 0.15
-    draft.value.checkin.streak_bonus_credit = 0.2
-  } else {
-    draft.value.anti_abuse.daily_global_credit_budget = 500
-    draft.value.anti_abuse.max_active_bonus_balance = 10
-    draft.value.checkin.min_credit = 0.1
-    draft.value.checkin.max_credit = 0.25
+    draft.value.anti_abuse.daily_global_credit_budget = 250
+    draft.value.anti_abuse.max_active_bonus_balance = 8
+    draft.value.checkin.min_credit = 0.2
+    draft.value.checkin.max_credit = 0.5
     draft.value.checkin.streak_bonus_credit = 0.5
+  } else if (preset === 'balanced') {
+    draft.value.anti_abuse.daily_global_credit_budget = 500
+    draft.value.anti_abuse.max_active_bonus_balance = 15
+    draft.value.checkin.min_credit = 0.3
+    draft.value.checkin.max_credit = 1.0
+    draft.value.checkin.streak_bonus_credit = 1.0
+  } else {
+    draft.value.anti_abuse.daily_global_credit_budget = 1000
+    draft.value.anti_abuse.max_active_bonus_balance = 25
+    draft.value.checkin.min_credit = 0.5
+    draft.value.checkin.max_credit = 1.5
+    draft.value.checkin.streak_bonus_credit = 2.0
   }
 }
 

@@ -1,12 +1,15 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
@@ -16,9 +19,77 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-type RewardsHandler struct{ svc *service.RewardsService }
+type RewardsHandler struct {
+	svc         *service.RewardsService
+	cardMu      sync.Mutex
+	cardPending map[int64]*cardEconomyQueue
+}
 
-func NewRewardsHandler(svc *service.RewardsService) *RewardsHandler { return &RewardsHandler{svc} }
+func NewRewardsHandler(svc *service.RewardsService) *RewardsHandler {
+	return &RewardsHandler{svc: svc}
+}
+
+const cardEconomyMaxPending = 16
+
+type cardEconomyQueue struct {
+	active  chan struct{}
+	pending int
+}
+
+// Admit at most one database operation per account on this API instance, with
+// a bounded waiting room. PostgreSQL's wallet lock still serializes replicas.
+func (h *RewardsHandler) acquireCardEconomy(ctx context.Context, uid int64) (func(), error) {
+	h.cardMu.Lock()
+	if h.cardPending == nil {
+		h.cardPending = make(map[int64]*cardEconomyQueue)
+	}
+	queue := h.cardPending[uid]
+	if queue == nil {
+		queue = &cardEconomyQueue{active: make(chan struct{}, 1)}
+		h.cardPending[uid] = queue
+	}
+	if queue.pending >= cardEconomyMaxPending {
+		h.cardMu.Unlock()
+		return nil, service.ErrCardEconomyBusy
+	}
+	queue.pending++
+	h.cardMu.Unlock()
+	leave := func() {
+		h.cardMu.Lock()
+		defer h.cardMu.Unlock()
+		queue.pending--
+		if queue.pending == 0 {
+			delete(h.cardPending, uid)
+		}
+	}
+	wait, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	select {
+	case queue.active <- struct{}{}:
+		if wait.Err() == nil {
+			return func() { <-queue.active; leave() }, nil
+		}
+		<-queue.active
+	case <-wait.Done():
+	}
+	leave()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return nil, service.ErrCardEconomyBusy
+}
+
+func (h *RewardsHandler) cardEconomyRequest(c *gin.Context, uid int64, run func() (service.RewardData, error)) (data service.RewardData, err error) {
+	release, err := h.acquireCardEconomy(c.Request.Context(), uid)
+	if err == nil {
+		defer release()
+		data, err = run()
+	}
+	if errors.Is(err, service.ErrCardEconomyBusy) {
+		c.Header("Retry-After", "1")
+	}
+	return data, err
+}
 
 func rewardResponse(c *gin.Context, data any, err error) {
 	if !response.ErrorFrom(c, err) {
@@ -285,7 +356,9 @@ func (h *RewardsHandler) userCards(c *gin.Context, uid int64, action string) {
 		if !bindReward(c, &req, false) {
 			return
 		}
-		data, err = svc.OpenPacks(ctx, uid, req)
+		data, err = h.cardEconomyRequest(c, uid, func() (service.RewardData, error) {
+			return svc.OpenPacks(ctx, uid, req)
+		})
 	case "cards/salvage":
 		var req struct {
 			Rarities []string `json:"rarities"`
@@ -293,7 +366,9 @@ func (h *RewardsHandler) userCards(c *gin.Context, uid int64, action string) {
 		if !bindReward(c, &req, true) {
 			return
 		}
-		data, err = svc.SalvageDuplicates(ctx, uid, req.Rarities)
+		data, err = h.cardEconomyRequest(c, uid, func() (service.RewardData, error) {
+			return svc.SalvageDuplicates(ctx, uid, req.Rarities)
+		})
 	case "cards/holo":
 		var req struct {
 			CardID string `json:"card_id"`
@@ -301,7 +376,9 @@ func (h *RewardsHandler) userCards(c *gin.Context, uid int64, action string) {
 		if !bindReward(c, &req, false) {
 			return
 		}
-		data, err = svc.UpgradeHolo(ctx, uid, req.CardID)
+		data, err = h.cardEconomyRequest(c, uid, func() (service.RewardData, error) {
+			return svc.UpgradeHolo(ctx, uid, req.CardID)
+		})
 	case "cards/showcase":
 		var req struct {
 			CardIDs []string `json:"card_ids"`

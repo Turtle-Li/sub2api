@@ -1,7 +1,7 @@
 export default {
   // Shared
   center: '会员中心', adminTitle: '会员管理', title: '会员等级', openCenter: '会员中心', current: '当前等级', nextLevel: '下一等级',
-  levels: { 0: '普通会员', 1: '白银会员', 2: '黄金会员', 3: '白金会员', 4: '钻石会员', 5: '星耀会员', 6: '王者会员' },
+  levels: { 0: '普通', 1: '白银', 2: '黄金', 3: '白金', 4: '钻石', 5: '星耀', 6: '至尊' },
   credits: '{amount} 额度', all: '全部会员等级', retry: '重新加载',
   loadFailed: '未能读取会员信息。',
 

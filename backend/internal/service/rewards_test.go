@@ -129,3 +129,66 @@ func TestRewardLotteryWeightsSkipDisabledAndZero(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "b", p.ID)
 }
+
+func TestPublicWheelPrizeOmitsAmountAndProbability(t *testing.T) {
+	p := RewardPrize{ID: "bonus_small", Name: "微光算力礼", Type: "bonus_credit", Amount: 0.30, Weight: 36, Enabled: true}
+	pub := publicWheelPrize(p)
+	require.Equal(t, "bonus_small", pub["id"])
+	require.Equal(t, "微光算力礼", pub["name"])
+	require.Equal(t, "bonus_credit", pub["type"])
+	_, hasAmount := pub["amount"]
+	_, hasProb := pub["probability_percent"]
+	require.False(t, hasAmount)
+	require.False(t, hasProb)
+}
+
+func TestCheckinBonusItemsAndRetentionValidation(t *testing.T) {
+	cfg := RewardSystemConfig{Timezone: "Asia/Shanghai"}
+	cfg.Eligibility.MatchMode = "or"
+	cfg.AntiAbuse.MaxCheckinsPerIPDaily = 3
+	cfg.BonusPolicy.ExpireWeeks = 1
+	cfg.Checkin.RewardMode = "random_range"
+	cfg.Checkin.MinCredit = 0.3
+	cfg.Checkin.MaxCredit = 1.0
+	cfg.Checkin.CycleDays = 7
+	cfg.Checkin.DailyWaterDrops = 1
+	cfg.Checkin.LevelMultipliers = []int{10000, 11500, 13000, 15000, 17500, 20000, 25000}
+	cfg.Checkin.MonthlyMakeup = []int{0, 0, 1, 1, 2, 2, 3}
+	cfg.Farm.PlotsByLevel = []int{4, 5, 6, 7, 8, 9, 12}
+	cfg.Lottery.DailyDrawLimit = 10
+	cfg.Lottery.Prizes = []RewardPrize{{ID: "p1", Name: "微光算力礼", Type: "bonus_credit", Amount: 0.3, Weight: 10, Enabled: true}}
+	cfg.Minigames.Thresholds = map[string]int{"turtle_run": 300, "2048": 256, "minesweeper": 1}
+
+	require.Equal(t, 30, cfg.effectiveLedgerRetentionDays())
+	require.NoError(t, cfg.validate())
+
+	cfg.BonusPolicy.LedgerRetentionDays = 3
+	require.Error(t, cfg.validate())
+	cfg.BonusPolicy.LedgerRetentionDays = 30
+	require.NoError(t, cfg.validate())
+
+	// Legacy fallback grants daily_water_drops when mode & items are empty.
+	items, err := resolveCheckinBonusItems(cfg)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, "water_drops", items[0].Type)
+
+	// Disabled mode grants nothing.
+	cfg.Checkin.DailyBonusMode = "disabled"
+	items, err = resolveCheckinBonusItems(cfg)
+	require.NoError(t, err)
+	require.Empty(t, items)
+
+	// Configurable random_one picks exactly one enabled positive-weight item.
+	cfg.Checkin.DailyBonusMode = "random_one"
+	cfg.Checkin.DailyBonusItems = []CheckinBonusItem{
+		{ID: "shards", Name: "图鉴星屑", Type: "card_shards", Amount: 8, Weight: 10, Enabled: true},
+		{ID: "off", Name: "停用项", Type: "water_drops", Amount: 2, Weight: 99, Enabled: false},
+	}
+	require.NoError(t, cfg.validate())
+	items, err = resolveCheckinBonusItems(cfg)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, "card_shards", items[0].Type)
+	require.Equal(t, 8, items[0].Amount)
+}

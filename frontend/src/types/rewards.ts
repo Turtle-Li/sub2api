@@ -2,6 +2,20 @@ export type RewardActionType = 'checkin' | 'lottery' | 'farm_exchange' | 'miniga
 export type MinigameKey = 'turtle_run' | '2048' | 'minesweeper'
 export type RewardPrizeType = 'bonus_credit' | 'farm_coins' | 'water_drops' | 'rare_seed'
 export type FarmExchangeTargetType = 'bonus_credit' | 'lottery_ticket' | 'water_drops'
+export type CheckinBonusItemType = 'water_drops' | 'farm_coins' | 'card_shards' | 'lottery_ticket'
+export type CheckinBonusMode = 'disabled' | 'fixed_all' | 'random_one'
+
+export interface CheckinBonusItemPublic {
+  id: string
+  name: string
+  type: CheckinBonusItemType
+  amount: number
+}
+
+export interface CheckinBonusItemConfig extends CheckinBonusItemPublic {
+  weight: number
+  enabled: boolean
+}
 
 export interface BonusBalanceBucket {
   id: number
@@ -53,6 +67,7 @@ export interface RewardBonusBalanceSummary {
   total_remaining: number
   max_active_limit: number
   expire_weeks_after_bucket: number
+  ledger_retention_days?: number
   current_bucket_key: string
   current_bucket_expires_at: string
   active_buckets: BonusBalanceBucket[]
@@ -65,6 +80,7 @@ export interface CheckinRecordSummary {
   streak_bonus_credit: number
   bonus_lottery_tickets: number
   bonus_water_drops: number
+  bonus_extra_items?: CheckinBonusItemPublic[]
   multiplier_bps: number
   used_makeup_protection: boolean
 }
@@ -83,6 +99,8 @@ export interface RewardCheckinSummary {
   streak_bonus_credit: number
   streak_bonus_lottery_tickets: number
   daily_water_drops: number
+  daily_bonus_mode?: CheckinBonusMode | string
+  daily_bonus_items?: CheckinBonusItemPublic[]
   recent_records: CheckinRecordSummary[]
 }
 
@@ -124,6 +142,9 @@ export interface CheckinResult {
   streak_bonus_credit: number
   bonus_lottery_tickets: number
   bonus_water_drops: number
+  bonus_farm_coins?: number
+  bonus_card_shards?: number
+  bonus_extra_items?: CheckinBonusItemPublic[]
   used_makeup_protection: boolean
   balance_capped: boolean
   bucket_key: string
@@ -150,6 +171,7 @@ export interface BonusCreditLedgerPage {
   total: number
   page: number
   page_size: number
+  retention_days?: number
 }
 
 export interface LotteryPrizePublic {
@@ -157,8 +179,8 @@ export interface LotteryPrizePublic {
   name: string
   type: RewardPrizeType
   item_key?: string
-  amount: number
-  probability_percent: number
+  amount?: number
+  probability_percent?: number
 }
 
 export interface LotteryDrawRecord {
@@ -357,6 +379,7 @@ export interface RewardSystemConfig {
   }
   bonus_policy: {
     expire_weeks_after_bucket: number
+    ledger_retention_days?: number
   }
   checkin: {
     reward_mode: 'fixed' | 'random_range'
@@ -367,6 +390,8 @@ export interface RewardSystemConfig {
     streak_bonus_credit: number
     streak_bonus_lottery_tickets: number
     daily_water_drops: number
+    daily_bonus_mode?: CheckinBonusMode | ''
+    daily_bonus_items?: CheckinBonusItemConfig[]
     level_multipliers_bps: number[]
     monthly_makeup_protection_by_level: number[]
   }

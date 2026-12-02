@@ -146,65 +146,45 @@ function mountHeader(locale: 'zh' | 'en' = 'zh', options?: { attachTo?: HTMLElem
   })
 }
 
-describe('AppHeader avatar-edge membership emblem', () => {
+describe('AppHeader luxury member avatar frame & identity pill', () => {
   afterEach(() => {
     shellState.identity = null
     authState.user.avatar_url = ''
   })
 
-  it.each(membershipLevels)('reuses MembershipBadge for Lv.%s at the avatar edge without text pill or outer frame, and applies inset edge only for Lv.1+', (level) => {
+  it.each(membershipLevels)('renders luxury MemberAvatarFrame, tier nameplate chip and seated MembershipBadge for Lv.%s', (level) => {
     const fullName = zhMembership.levels[level]
     shellState.identity = { level, displayName: fullName }
     const wrapper = mountHeader()
 
-    expect(wrapper.find('.header-tier-line').exists()).toBe(false)
-    expect(wrapper.find('.header-avatar-tier').exists()).toBe(false)
-    expect(wrapper.find('[data-test="header-tier-pill"]').exists()).toBe(false)
-    expect(wrapper.find('.tier-pill').exists()).toBe(false)
-
     const menuBtn = wrapper.find('button[aria-expanded]')
+    expect(menuBtn.classes()).toContain('header-user-pill')
+    expect(menuBtn.classes()).toContain(`pill-tier-${level}`)
+    expect((menuBtn.element as HTMLElement).style.getPropertyValue('--tier-glow')).toBe(tierPalette[level].glow)
+
+    const frame = menuBtn.get('[data-test="member-avatar-frame"]')
+    expect(frame.classes()).toContain(`maf-tier-${level}`)
     const avatar = menuBtn.get('[data-test="header-avatar"]')
-    expect(avatar.classes()).toContain('h-8')
-    expect(avatar.classes()).toContain('w-8')
-    expect(avatar.classes()).toContain('rounded-xl')
-    expect(avatar.classes()).toContain('overflow-hidden')
-    expect(avatar.classes()).toContain('shadow-sm')
 
     if (level >= 1) {
-      expect(avatar.classes()).toContain('header-avatar-inset')
+      expect(frame.classes()).toContain('maf-framed')
       expect(avatar.attributes('data-tier')).toBe(String(level))
-      expect((avatar.element as HTMLElement).style.getPropertyValue('--tier-glow')).toBe(tierPalette[level].glow)
-      expect((avatar.element as HTMLElement).style.getPropertyValue('--tier-core')).toBe(tierPalette[level].core)
     } else {
-      expect(avatar.classes()).not.toContain('header-avatar-inset')
+      expect(frame.classes()).not.toContain('maf-framed')
       expect(avatar.attributes('data-tier')).toBeUndefined()
-      expect(avatar.attributes('style')).toBeUndefined()
     }
 
     const badge = menuBtn.get(`svg[data-test="header-avatar-badge"][data-badge="${level}"]`)
     expect(badge.attributes('aria-hidden')).toBe('true')
     expect(badge.classes()).toContain('pointer-events-none')
 
-    // Transparent emblem with no solid backing disc, border/ring, or drop shadow.
-    const badgeClasses = badge.classes()
-    expect(badgeClasses.some((c) => /(?:^|:)bg-(?!transparent$)/.test(c))).toBe(false)
-    expect(badgeClasses.some((c) => /(?:^|:)(?:rounded|ring|border|outline|shadow|drop-shadow|backdrop)-?/.test(c))).toBe(false)
-
-    expect(badgeClasses).toContain('absolute')
-    expect(badgeClasses).toContain('-bottom-[4.5px]')
-    expect(badgeClasses).toContain('-right-0.5')
+    const tierPill = menuBtn.get('[data-test="header-tier-pill"]')
+    expect(tierPill.text()).toBe(fullName)
 
     const initials = menuBtn.find('[data-test="header-avatar-initials"]')
     expect(initials.exists()).toBe(true)
     expect(initials.text()).toBe('测试')
-    expect(initials.classes()).toEqual([])
-    expect(initials.element.parentElement).toBe(avatar.element)
-    expect(badge.element.previousElementSibling).toBe(avatar.element)
-    expect(badge.element.parentElement?.classList.contains('relative')).toBe(true)
-    expect(badge.element.closest('.md\\:block')).toBeNull()
 
-    // Visible trigger text stays strictly baseline username + role (no tier words).
-    expect(menuBtn.text()).not.toContain(fullName)
     expect(menuBtn.text()).toContain('测试用户')
     expect(menuBtn.text()).toContain('用户')
 
@@ -214,8 +194,8 @@ describe('AppHeader avatar-edge membership emblem', () => {
     expect(menuBtn.attributes('aria-label')).toBe(`用户菜单 · ${expectedLabel}`)
   })
 
-  it('does not steal menu clicks on the badge, omits tier text in dropdown header, and keeps plain /membership entry', async () => {
-    shellState.identity = { level: 1, displayName: '白银会员' }
+  it('does not steal menu clicks on the badge, renders the premium dropdown identity card, and links to /membership', async () => {
+    shellState.identity = { level: 1, displayName: '白银' }
     const wrapper = mountHeader()
 
     const menuBtn = wrapper.find('button[aria-expanded]')
@@ -224,19 +204,16 @@ describe('AppHeader avatar-edge membership emblem', () => {
 
     await badgeWrap.trigger('click')
     expect(menuBtn.attributes('aria-expanded')).toBe('true')
-    expect(wrapper.find('[data-test="membership-shell-card"]').exists()).toBe(false)
-    expect(wrapper.find('[data-test="dropdown-tier-pill"]').exists()).toBe(false)
 
-    const dropdown = wrapper.find('.dropdown')
-    expect(dropdown.exists()).toBe(true)
-    const userInfo = dropdown.find('.border-b')
-    expect(userInfo.text()).toContain('测试用户')
-    expect(userInfo.text()).toContain('member@example.test')
-    expect(userInfo.text()).not.toContain('白银')
+    const card = wrapper.find('[data-test="membership-shell-card"]')
+    expect(card.exists()).toBe(true)
+    expect(card.text()).toContain('测试用户')
+    expect(card.text()).toContain('member@example.test')
+    expect(wrapper.find('[data-test="dropdown-tier-pill"]').text()).toContain('白银')
 
-    const memberLink = wrapper.findAllComponents(RouterLinkStub).find((l) => l.props('to') === '/membership')
-    expect(memberLink?.exists()).toBe(true)
-    expect(memberLink?.text()).toContain('会员中心')
+    const memberLinks = wrapper.findAllComponents(RouterLinkStub).filter((l) => l.props('to') === '/membership')
+    expect(memberLinks.length).toBeGreaterThanOrEqual(1)
+    expect(wrapper.find('[data-test="dropdown-membership-link"]').text()).toContain('会员中心')
   })
 
   it('preserves full custom and localized tier titles in hover/screen-reader labels and supports image avatars', () => {
@@ -244,49 +221,44 @@ describe('AppHeader avatar-edge membership emblem', () => {
     shellState.identity = { level: 4, displayName: '合伙人' }
     const zhWrapper = mountHeader('zh')
     const zhBtn = zhWrapper.find('button[aria-expanded]')
-    const zhAvatar = zhBtn.get('[data-test="header-avatar"]')
+    const zhFrame = zhBtn.get('[data-test="member-avatar-frame"]')
     expect(zhWrapper.find('img[src="https://example.test/avatar.png"]').exists()).toBe(true)
     expect(zhWrapper.find('[data-test="header-avatar-initials"]').exists()).toBe(false)
-    expect(zhAvatar.classes()).toContain('header-avatar-inset')
-    expect((zhAvatar.element as HTMLElement).style.getPropertyValue('--tier-glow')).toBe(tierPalette[4].glow)
+    expect(zhFrame.classes()).toContain('maf-framed')
+    expect((zhFrame.element as HTMLElement).style.getPropertyValue('--tier-glow')).toBe(tierPalette[4].glow)
     expect(zhWrapper.find('[data-test="header-avatar-badge"]').exists()).toBe(true)
     expect(zhBtn.attributes('title')).toBe('当前会员等级：合伙人（Lv.4）')
     expect(zhBtn.attributes('aria-label')).toBe('用户菜单 · 当前会员等级：合伙人（Lv.4）')
-    expect(zhBtn.text()).not.toContain('合伙人')
+    expect(zhBtn.get('[data-test="header-tier-pill"]').text()).toBe('合伙人')
 
     shellState.identity = { level: 6, displayName: enMembership.levels[6] }
     const enWrapper = mountHeader('en')
     const enBtn = enWrapper.find('button[aria-expanded]')
-    const enAvatar = enBtn.get('[data-test="header-avatar"]')
-    expect(enAvatar.classes()).toContain('header-avatar-inset')
-    expect((enAvatar.element as HTMLElement).style.getPropertyValue('--tier-glow')).toBe(tierPalette[6].glow)
-    expect(enBtn.attributes('title')).toBe('Membership level: King (Lv.6)')
-    expect(enBtn.attributes('aria-label')).toBe('User menu · Membership level: King (Lv.6)')
+    const enFrame = enBtn.get('[data-test="member-avatar-frame"]')
+    expect(enFrame.classes()).toContain('maf-tier-6')
+    expect(enFrame.find('.maf-crown').exists()).toBe(true)
+    expect(enBtn.attributes('title')).toBe('Membership level: Supreme (Lv.6)')
+    expect(enBtn.attributes('aria-label')).toBe('User menu · Membership level: Supreme (Lv.6)')
     expect(enBtn.find('svg[data-badge="6"]').exists()).toBe(true)
 
-    // Normal tier photo avatar also stays free of the inset edge.
     shellState.identity = { level: 0, displayName: zhMembership.levels[0] }
     const l0PhotoWrapper = mountHeader('zh')
-    const l0PhotoAvatar = l0PhotoWrapper.get('[data-test="header-avatar"]')
+    const l0Frame = l0PhotoWrapper.get('[data-test="member-avatar-frame"]')
     expect(l0PhotoWrapper.find('img[src="https://example.test/avatar.png"]').exists()).toBe(true)
-    expect(l0PhotoAvatar.classes()).not.toContain('header-avatar-inset')
-    expect(l0PhotoAvatar.attributes('style')).toBeUndefined()
+    expect(l0Frame.classes()).not.toContain('maf-framed')
   })
 
-  it('keeps a completely neutral header and dropdown when shell identity is absent (failure or admin routes)', async () => {
+  it('keeps a clean neutral header and dropdown when shell identity is absent', async () => {
     const wrapper = mountHeader()
     const menuBtn = wrapper.find('button[aria-expanded]')
     const avatar = menuBtn.get('[data-test="header-avatar"]')
 
     expect(wrapper.find('[data-test="header-avatar-badge"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="header-tier-pill"]').exists()).toBe(false)
     expect(wrapper.find('[data-badge]').exists()).toBe(false)
-    expect(avatar.classes()).not.toContain('header-avatar-inset')
     expect(avatar.attributes('data-tier')).toBeUndefined()
-    expect(avatar.classes()).toContain('shadow-sm')
-    expect(avatar.attributes('style')).toBeUndefined()
     const initials = menuBtn.find('[data-test="header-avatar-initials"]')
     expect(initials.exists()).toBe(true)
-    expect(initials.classes()).toEqual([])
     expect(menuBtn.attributes('aria-label')).toBe('用户菜单')
     expect(menuBtn.attributes('title')).toBeUndefined()
 
@@ -400,9 +372,8 @@ describe('AppHeader responsive width constraints and keyboard accessibility', ()
     // Username and role labels stay bounded and truncated across 768px (md), 1280px (xl), and 1400px+.
     const nameBlock = wrapper.get('button[aria-expanded] .md\\:block')
     expect(nameBlock.classes()).toContain('min-w-0')
-    const lines = nameBlock.findAll('div')
-    expect(lines).toHaveLength(2)
-    for (const line of lines) {
+    for (const selector of ['[data-test="header-username"]', '[data-test="header-user-role"]']) {
+      const line = nameBlock.get(selector)
       expect(line.classes()).toContain('truncate')
       expect(line.classes()).toContain('max-w-[6rem]')
       expect(line.classes()).toContain('xl:max-w-[7.5rem]')

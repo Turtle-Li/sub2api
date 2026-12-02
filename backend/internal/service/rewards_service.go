@@ -83,6 +83,7 @@ func (s *RewardsService) expiryLoop(ctx context.Context) {
 	ticker := time.NewTicker(5 * time.Minute)
 	defer ticker.Stop()
 	var lastCardSweep string
+	var lastHistoryPrune string
 	for {
 		s.challenges.Range(func(k, v any) bool {
 			if s.now().Sub(v.(rewardChallenge).Created) >= rewardChallengeLife {
@@ -93,8 +94,17 @@ func (s *RewardsService) expiryLoop(ctx context.Context) {
 		if err := s.SweepExpired(ctx); err != nil && ctx.Err() == nil {
 			slog.Error("expire rewards balances", "error", err)
 		}
+		day := s.now().UTC().Format(time.DateOnly)
+		if day != lastHistoryPrune {
+			if _, err := s.PruneExpiredHistory(ctx); err != nil {
+				if ctx.Err() == nil {
+					slog.Error("prune expired rewards history", "error", err)
+				}
+			} else {
+				lastHistoryPrune = day
+			}
+		}
 		if s.cards != nil {
-			day := s.now().UTC().Format(time.DateOnly)
 			if day != lastCardSweep {
 				if err := s.cards.pruneOldCardEvents(ctx); err != nil {
 					if ctx.Err() == nil {
@@ -111,6 +121,64 @@ func (s *RewardsService) expiryLoop(ctx context.Context) {
 		case <-ticker.C:
 		}
 	}
+}
+
+// PruneExpiredHistory removes settled bonus ledger entries and ephemeral reward logs
+// older than the configured retention window (default 30 days). Active buckets and
+// their ledger rows are never pruned.
+func (s *RewardsService) PruneExpiredHistory(ctx context.Context) (int64, error) {
+	view, err := loadRewardConfig(ctx, s.db, false)
+	if err != nil {
+		return 0, err
+	}
+	days := view.Config.effectiveLedgerRetentionDays()
+	cutoff := s.now().UTC().AddDate(0, 0, -days)
+	cutoffDate := cutoff.Format(time.DateOnly)
+	var totalDeleted int64
+	for {
+		res, err := s.db.ExecContext(ctx, `DELETE FROM bonus_credit_ledger
+WHERE ctid IN (
+	SELECT l.ctid
+	FROM bonus_credit_ledger l
+	JOIN bonus_balance_buckets b ON b.id = l.bucket_id
+	WHERE l.created_at < $1 AND b.status <> 'active'
+	LIMIT 2000
+)`, cutoff)
+		if err != nil {
+			return totalDeleted, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return totalDeleted, err
+		}
+		totalDeleted += n
+		if n < 2000 || ctx.Err() != nil {
+			break
+		}
+	}
+	for {
+		res, err := s.db.ExecContext(ctx, `DELETE FROM reward_activity_logs
+WHERE ctid IN (
+	SELECT ctid FROM reward_activity_logs
+	WHERE activity_type = 'lottery_draw' AND created_at < $1
+	LIMIT 2000
+)`, cutoff)
+		if err != nil {
+			return totalDeleted, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return totalDeleted, err
+		}
+		totalDeleted += n
+		if n < 2000 || ctx.Err() != nil {
+			break
+		}
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM reward_checkin_networks WHERE checkin_date < $1::date`, cutoffDate); err != nil {
+		return totalDeleted, err
+	}
+	return totalDeleted, nil
 }
 
 func (s *RewardsService) SweepExpired(ctx context.Context) error {

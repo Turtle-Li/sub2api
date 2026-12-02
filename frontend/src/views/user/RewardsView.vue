@@ -12,6 +12,15 @@
           </p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-test="rewards-open-album-btn"
+            class="inline-flex items-center gap-1.5 rounded-xl border border-amber-300/80 bg-amber-50/80 px-3.5 py-2 text-sm font-medium text-amber-900 shadow-sm transition-colors hover:bg-amber-100/80 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200 dark:hover:bg-amber-900/40"
+            @click="openCardAlbum('gallery')"
+          >
+            <span aria-hidden="true">📖</span>
+            {{ t('rewards.cards.enterAlbum') }}
+          </button>
           <router-link
             to="/games"
             class="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3.5 py-2 text-sm font-medium text-gray-700 shadow-sm transition-colors hover:bg-gray-50 dark:border-dark-700 dark:bg-dark-800 dark:text-dark-100 dark:hover:bg-dark-700"
@@ -266,8 +275,8 @@
                 >
                   {{ t('rewards.center.milestoneTag') }}
                 </span>
-                <span v-else class="text-[10px] opacity-75">
-                  +{{ overview.checkin.daily_water_drops }}{{ t('rewards.common.dropsUnit') }}
+                <span v-else class="truncate text-[10px] opacity-75">
+                  {{ dailyExtraSlotLabel }}
                 </span>
               </div>
             </div>
@@ -347,51 +356,45 @@
             </div>
           </section>
 
-          <!-- Right 5 Cols: Blind-Box Lottery -->
+          <!-- Right 5 Cols: Lucky Wheel -->
           <section
             v-if="overview.lottery_enabled"
-            class="rounded-2xl border border-gray-200/80 bg-white p-6 shadow-sm lg:col-span-5 dark:border-dark-700 dark:bg-dark-800/90"
+            class="flex flex-col justify-between rounded-2xl border border-gray-200/80 bg-white p-6 shadow-sm lg:col-span-5 dark:border-dark-700 dark:bg-dark-800/90"
+            data-test="rewards-lucky-wheel-section"
           >
-            <div class="flex items-start justify-between gap-3">
-              <div>
-                <h2 class="text-base font-semibold text-gray-900 dark:text-white">
-                  {{ t('rewards.center.lotteryCardTitle') }}
-                </h2>
-                <p class="mt-0.5 text-xs text-gray-500 dark:text-dark-400">
-                  {{ t('rewards.center.lotteryTicketsLeft', { count: lottery?.tickets ?? overview.wallet.lottery_tickets }) }}
+            <div>
+              <div class="flex items-start justify-between gap-3">
+                <div>
+                  <h2 class="text-base font-semibold text-gray-900 dark:text-white">
+                    {{ t('rewards.center.lotteryCardTitle') }}
+                  </h2>
+                  <p class="mt-0.5 text-xs text-gray-500 dark:text-dark-400">
+                    {{ t('rewards.center.lotteryTicketsLeft', { count: lottery?.tickets ?? overview.wallet.lottery_tickets }) }}
+                  </p>
+                </div>
+                <span v-if="lottery" class="rounded-full bg-gray-100 px-2.5 py-0.5 text-[11px] text-gray-600 dark:bg-dark-700 dark:text-dark-300">
+                  {{ t('rewards.center.lotteryDailyLimit', { used: lottery.daily_draws_used, limit: lottery.daily_draw_limit }) }}
+                </span>
+              </div>
+
+              <!-- Lucky Wheel Stage (Only shows prize names & animations, never amounts or odds) -->
+              <div v-if="lottery && lottery.prizes.length > 0" class="my-4 flex flex-col items-center">
+                <LuckyWheel
+                  ref="luckyWheelRef"
+                  :prizes="lottery.prizes"
+                  :disabled="!canDrawLottery"
+                  :hub-text="t('rewards.center.wheelHubStart')"
+                  :spinning-label="t('rewards.center.wheelHubSpinning')"
+                  :spin-label="t('rewards.center.drawButton')"
+                  @spin="handleDrawLottery"
+                />
+                <p class="mt-3 text-center text-[11px] text-gray-500 dark:text-dark-400">
+                  {{ t('rewards.center.wheelSubtitle') }}
                 </p>
               </div>
-              <span v-if="lottery" class="rounded-full bg-gray-100 px-2.5 py-0.5 text-[11px] text-gray-600 dark:bg-dark-700 dark:text-dark-300">
-                {{ t('rewards.center.lotteryDailyLimit', { used: lottery.daily_draws_used, limit: lottery.daily_draw_limit }) }}
-              </span>
             </div>
 
-            <!-- Prize Grid -->
-            <div v-if="lottery && lottery.prizes.length > 0" class="mt-4 grid grid-cols-2 gap-2">
-              <div
-                v-for="(prize, idx) in lottery.prizes"
-                :key="prize.id"
-                class="rounded-xl border p-2.5 transition-all duration-150"
-                :class="
-                  highlightedPrizeIndex === idx
-                    ? 'scale-[1.02] border-primary-500 bg-primary-50/90 shadow-md ring-2 ring-primary-400/50 dark:border-primary-400 dark:bg-primary-950/40'
-                    : 'border-gray-200/80 bg-gray-50/70 dark:border-dark-700 dark:bg-dark-900/40'
-                "
-              >
-                <div class="flex items-center justify-between gap-1">
-                  <span class="truncate text-xs font-semibold text-gray-900 dark:text-white">{{ prize.name }}</span>
-                  <span class="shrink-0 font-mono text-[10px] text-gray-400 dark:text-dark-400">
-                    {{ prize.probability_percent.toFixed(1) }}%
-                  </span>
-                </div>
-                <div class="mt-1 flex items-center justify-between text-[11px]">
-                  <span :class="prizeTypeColor(prize.type)">{{ formatPrizeValue(prize.type, prize.amount) }}</span>
-                  <span class="text-[10px] text-gray-400 dark:text-dark-400">{{ t(`rewards.center.prizeTypes.${prize.type}`) }}</span>
-                </div>
-              </div>
-            </div>
-
-            <div class="mt-4">
+            <div>
               <button
                 type="button"
                 data-test="rewards-lottery-draw-btn"
@@ -404,33 +407,34 @@
               <p v-if="(lottery?.tickets ?? overview.wallet.lottery_tickets) <= 0" class="mt-2 text-center text-[11px] text-gray-500 dark:text-dark-400">
                 {{ t('rewards.center.noTicketsHint') }}
               </p>
-            </div>
 
-            <!-- Last Draw Result -->
-            <div
-              v-if="lastDrawResult"
-              class="mt-3 rounded-xl border border-primary-200 bg-primary-50/80 p-3 text-xs text-primary-900 dark:border-primary-800/60 dark:bg-primary-950/30 dark:text-primary-200"
-            >
-              <span class="font-semibold">{{ t('rewards.center.drawSuccess', { name: lastDrawResult.prize.name }) }}</span>
-              <span class="ml-1.5 opacity-85">{{ formatPrizeValue(lastDrawResult.prize.type, lastDrawResult.prize.amount) }}</span>
-            </div>
-
-            <!-- Recent Draws -->
-            <div class="mt-4 border-t border-gray-100 pt-3 dark:border-dark-700">
-              <h3 class="text-xs font-medium text-gray-500 dark:text-dark-400">
-                {{ t('rewards.center.recentDrawsTitle') }}
-              </h3>
-              <div v-if="lottery && lottery.recent_records.length > 0" class="mt-2 space-y-1.5">
-                <div
-                  v-for="item in lottery.recent_records.slice(0, 4)"
-                  :key="item.id"
-                  class="flex items-center justify-between text-xs"
-                >
-                  <span class="truncate text-gray-700 dark:text-dark-200">{{ item.prize_name }}</span>
-                  <span class="shrink-0 font-mono text-[11px] text-gray-400 dark:text-dark-400">{{ formatShortTime(item.created_at) }}</span>
-                </div>
+              <!-- Last Draw Result -->
+              <div
+                v-if="lastDrawResult"
+                class="mt-3 rounded-xl border border-primary-200 bg-primary-50/80 p-3 text-xs text-primary-900 dark:border-primary-800/60 dark:bg-primary-950/30 dark:text-primary-200"
+                data-test="rewards-lottery-result"
+              >
+                <span class="font-semibold">{{ t('rewards.center.drawSuccess', { name: lastDrawResult.prize.name }) }}</span>
+                <span class="ml-1.5 opacity-85">{{ formatPrizeValue(lastDrawResult.prize.type, lastDrawResult.prize.amount) }}</span>
               </div>
-              <p v-else class="mt-2 text-xs text-gray-400 dark:text-dark-500">{{ t('rewards.center.noDrawsYet') }}</p>
+
+              <!-- Recent Draws -->
+              <div class="mt-4 border-t border-gray-100 pt-3 dark:border-dark-700">
+                <h3 class="text-xs font-medium text-gray-500 dark:text-dark-400">
+                  {{ t('rewards.center.recentDrawsTitle') }}
+                </h3>
+                <div v-if="lottery && lottery.recent_records.length > 0" class="mt-2 space-y-1.5">
+                  <div
+                    v-for="item in lottery.recent_records.slice(0, 4)"
+                    :key="item.id"
+                    class="flex items-center justify-between text-xs"
+                  >
+                    <span class="truncate text-gray-700 dark:text-dark-200">{{ item.prize_name }}</span>
+                    <span class="shrink-0 font-mono text-[11px] text-gray-400 dark:text-dark-400">{{ formatShortTime(item.created_at) }}</span>
+                  </div>
+                </div>
+                <p v-else class="mt-2 text-xs text-gray-400 dark:text-dark-500">{{ t('rewards.center.noDrawsYet') }}</p>
+              </div>
             </div>
           </section>
         </div>
@@ -438,9 +442,14 @@
         <!-- Bottom: Expiring Bonus Credit Ledger -->
         <section class="rounded-2xl border border-gray-200/80 bg-white p-6 shadow-sm dark:border-dark-700 dark:bg-dark-800/90">
           <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <h2 class="text-base font-semibold text-gray-900 dark:text-white">
-              {{ t('rewards.center.ledgerTitle') }}
-            </h2>
+            <div>
+              <h2 class="text-base font-semibold text-gray-900 dark:text-white">
+                {{ t('rewards.center.ledgerTitle') }}
+              </h2>
+              <p class="mt-0.5 text-[11px] text-gray-500 dark:text-dark-400" data-test="rewards-ledger-retention-hint">
+                {{ t('rewards.center.ledgerRetentionHint', { days: ledgerRetentionDays }) }}
+              </p>
+            </div>
             <div class="inline-flex rounded-xl bg-gray-100 p-1 text-xs dark:bg-dark-900">
               <button
                 v-for="filter in ledgerFilters"
@@ -577,25 +586,20 @@
                 </div>
               </div>
 
-              <!-- Secondary Item Chips (Tickets & Water Drops) -->
+              <!-- Secondary Item Chips (Configurable Daily Extras + Streak Tickets) -->
               <div
-                v-if="lastCheckinResult.bonus_water_drops > 0 || lastCheckinResult.bonus_lottery_tickets > 0"
+                v-if="checkinModalExtraChips.length > 0"
                 class="mt-3 grid gap-2.5"
-                :class="lastCheckinResult.bonus_water_drops > 0 && lastCheckinResult.bonus_lottery_tickets > 0 ? 'grid-cols-2' : 'grid-cols-1'"
+                :class="checkinModalExtraChips.length > 1 ? 'grid-cols-2' : 'grid-cols-1'"
               >
                 <div
-                  v-if="lastCheckinResult.bonus_water_drops > 0"
-                  class="flex items-center justify-between rounded-xl border border-sky-200/70 bg-sky-50/70 px-3.5 py-2.5 text-xs dark:border-sky-800/50 dark:bg-sky-950/30"
+                  v-for="chip in checkinModalExtraChips"
+                  :key="chip.key"
+                  class="flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-xs"
+                  :class="chip.boxClass"
                 >
-                  <span class="font-medium text-sky-800 dark:text-sky-200">{{ t('rewards.center.prizeTypes.water_drops') }}</span>
-                  <span class="font-mono font-bold text-sky-700 dark:text-sky-300">+{{ lastCheckinResult.bonus_water_drops }}</span>
-                </div>
-                <div
-                  v-if="lastCheckinResult.bonus_lottery_tickets > 0"
-                  class="flex items-center justify-between rounded-xl border border-violet-200/70 bg-violet-50/70 px-3.5 py-2.5 text-xs dark:border-violet-800/50 dark:bg-violet-950/30"
-                >
-                  <span class="font-medium text-violet-800 dark:text-violet-200">{{ t('rewards.center.checkinModalTicketsLabel') }}</span>
-                  <span class="font-mono font-bold text-violet-700 dark:text-violet-300">+{{ lastCheckinResult.bonus_lottery_tickets }}</span>
+                  <span class="truncate font-medium" :class="chip.labelClass">{{ chip.label }}</span>
+                  <span class="shrink-0 font-mono font-bold" :class="chip.valueClass">+{{ chip.amount }}</span>
                 </div>
               </div>
 
@@ -636,7 +640,9 @@ import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import MembershipBadge from '@/components/membership/MembershipBadge.vue'
+import LuckyWheel from '@/components/rewards/LuckyWheel.vue'
 import RewardCaptchaModal from '@/components/rewards/RewardCaptchaModal.vue'
+import { useCardAlbumModal } from '@/composables/useCardAlbumModal'
 import { useAppStore } from '@/stores'
 import { rewardsAPI } from '@/api/rewards'
 import type { MembershipLevel } from '@/types/membership'
@@ -652,6 +658,7 @@ import type {
 
 const { t } = useI18n()
 const appStore = useAppStore()
+const { openCardAlbum } = useCardAlbumModal()
 
 const loading = ref(false)
 const overview = ref<RewardsOverview | null>(null)
@@ -661,14 +668,21 @@ const ledgerTotal = ref(0)
 const ledgerPage = ref(1)
 const ledgerPageSize = 10
 const ledgerFilter = ref('')
+const ledgerRetentionFromApi = ref<number | null>(null)
 
 const captchaOpen = ref(false)
 const checkingIn = ref(false)
 const lastCheckinResult = ref<CheckinResult | null>(null)
 const rewardModalOpen = ref(false)
+const prefetchedChallenge = ref<{
+  challengeId: string
+  issuedAt: number
+  minDelayMs: number
+  expiresAt: number
+} | null>(null)
 
+const luckyWheelRef = ref<InstanceType<typeof LuckyWheel> | null>(null)
 const drawing = ref(false)
-const highlightedPrizeIndex = ref<number | null>(null)
 const lastDrawResult = ref<LotteryDrawResult | null>(null)
 
 const ledgerFilters = computed(() => [
@@ -707,6 +721,92 @@ const canDrawLottery = computed(() => {
   return true
 })
 
+const ledgerRetentionDays = computed(
+  () => ledgerRetentionFromApi.value ?? overview.value?.bonus_balance.ledger_retention_days ?? 30,
+)
+
+const dailyExtraSlotLabel = computed(() => {
+  const ci = overview.value?.checkin
+  if (!ci) return t('rewards.center.checkinExtraCreditTag')
+  const mode = ci.daily_bonus_mode
+  const items = ci.daily_bonus_items || []
+  if (mode === 'disabled') return t('rewards.center.checkinExtraCreditTag')
+  if (mode === 'random_one') return items.length > 0 ? t('rewards.center.checkinExtraRandomTag') : t('rewards.center.checkinExtraCreditTag')
+  if (items.length === 1) {
+    const first = items[0]
+    const unit =
+      first.type === 'water_drops'
+        ? t('rewards.common.dropsUnit')
+        : first.type === 'farm_coins'
+          ? t('rewards.common.coinsUnit')
+          : first.type === 'card_shards'
+            ? t('rewards.common.shardsUnit')
+            : t('rewards.common.ticketsUnit')
+    return `+${first.amount}${unit}`
+  }
+  if (items.length > 1) return t('rewards.center.checkinExtraFixedTag')
+  if (ci.daily_water_drops > 0) return `+${ci.daily_water_drops}${t('rewards.common.dropsUnit')}`
+  return t('rewards.center.checkinExtraCreditTag')
+})
+
+const checkinModalExtraChips = computed(() => {
+  const res = lastCheckinResult.value
+  if (!res) return []
+  const styleByType: Record<string, { boxClass: string; labelClass: string; valueClass: string }> = {
+    water_drops: {
+      boxClass: 'border-sky-200/70 bg-sky-50/70 dark:border-sky-800/50 dark:bg-sky-950/30',
+      labelClass: 'text-sky-800 dark:text-sky-200',
+      valueClass: 'text-sky-700 dark:text-sky-300',
+    },
+    farm_coins: {
+      boxClass: 'border-amber-200/70 bg-amber-50/70 dark:border-amber-800/50 dark:bg-amber-950/30',
+      labelClass: 'text-amber-800 dark:text-amber-200',
+      valueClass: 'text-amber-700 dark:text-amber-300',
+    },
+    card_shards: {
+      boxClass: 'border-fuchsia-200/70 bg-fuchsia-50/70 dark:border-fuchsia-800/50 dark:bg-fuchsia-950/30',
+      labelClass: 'text-fuchsia-800 dark:text-fuchsia-200',
+      valueClass: 'text-fuchsia-700 dark:text-fuchsia-300',
+    },
+    lottery_ticket: {
+      boxClass: 'border-violet-200/70 bg-violet-50/70 dark:border-violet-800/50 dark:bg-violet-950/30',
+      labelClass: 'text-violet-800 dark:text-violet-200',
+      valueClass: 'text-violet-700 dark:text-violet-300',
+    },
+  }
+  const chips: Array<{ key: string; label: string; amount: number; boxClass: string; labelClass: string; valueClass: string }> = []
+  let extraTicketCount = 0
+  if (res.bonus_extra_items && res.bonus_extra_items.length > 0) {
+    for (const item of res.bonus_extra_items) {
+      if (item.type === 'lottery_ticket') extraTicketCount += item.amount
+      const st = styleByType[item.type] || styleByType.water_drops
+      chips.push({
+        key: `${item.id}-${item.type}`,
+        label: item.name || t(`rewards.center.prizeTypes.${item.type}`),
+        amount: item.amount,
+        ...st,
+      })
+    }
+  } else if (res.bonus_water_drops > 0) {
+    chips.push({
+      key: 'legacy-water',
+      label: t('rewards.center.prizeTypes.water_drops'),
+      amount: res.bonus_water_drops,
+      ...styleByType.water_drops,
+    })
+  }
+  const streakTickets = Math.max(0, (res.bonus_lottery_tickets || 0) - extraTicketCount)
+  if (streakTickets > 0) {
+    chips.push({
+      key: 'streak-tickets',
+      label: t('rewards.center.checkinModalTicketsLabel'),
+      amount: streakTickets,
+      ...styleByType.lottery_ticket,
+    })
+  }
+  return chips
+})
+
 function formatMoney(val: number): string {
   if (!Number.isFinite(val)) return '$0.00'
   return `$${val.toFixed(val > 0 && val < 0.01 ? 4 : 2)}`
@@ -727,19 +827,6 @@ function sourceLabel(source: string): string {
   const key = `rewards.center.sources.${source}`
   const localized = t(key)
   return localized === key ? source : localized
-}
-
-function prizeTypeColor(type: RewardPrizeType): string {
-  switch (type) {
-    case 'bonus_credit':
-      return 'font-semibold text-emerald-600 dark:text-emerald-400'
-    case 'farm_coins':
-      return 'font-semibold text-amber-600 dark:text-amber-400'
-    case 'water_drops':
-      return 'font-semibold text-sky-600 dark:text-sky-400'
-    default:
-      return 'font-semibold text-violet-600 dark:text-violet-400'
-  }
 }
 
 function formatPrizeValue(type: RewardPrizeType, amount: number): string {
@@ -784,6 +871,9 @@ async function loadLedger(page = 1) {
     ledgerItems.value = res.items || []
     ledgerTotal.value = res.total || 0
     ledgerPage.value = res.page || page
+    if (typeof res.retention_days === 'number' && res.retention_days > 0) {
+      ledgerRetentionFromApi.value = res.retention_days
+    }
   } catch (err) {
     console.error('Failed to load rewards ledger:', err)
   }
@@ -792,6 +882,32 @@ async function loadLedger(page = 1) {
 function selectLedgerFilter(filter: string) {
   ledgerFilter.value = filter
   void loadLedger(1)
+}
+
+async function prefetchSilentCheckinChallenge() {
+  if (
+    !overview.value ||
+    !overview.value.enabled ||
+    !overview.value.checkin_enabled ||
+    !overview.value.eligibility.eligible ||
+    overview.value.checkin.checked_in_today ||
+    overview.value.captcha.required
+  ) {
+    prefetchedChallenge.value = null
+    return
+  }
+  try {
+    const ch = await rewardsAPI.createChallenge('checkin')
+    const now = Date.now()
+    prefetchedChallenge.value = {
+      challengeId: ch.challenge_id,
+      issuedAt: now,
+      minDelayMs: Math.max(0, Number(ch.min_delay_ms || 0)),
+      expiresAt: now + Math.max(10, Number(ch.expires_in_seconds || 60) - 8) * 1000,
+    }
+  } catch {
+    prefetchedChallenge.value = null
+  }
 }
 
 async function refreshAll() {
@@ -808,6 +924,7 @@ async function refreshAll() {
       )
     }
     await Promise.all(tasks)
+    void prefetchSilentCheckinChallenge()
   } catch (err: any) {
     appStore.showError(err?.message || t('common.unknownError'))
   } finally {
@@ -815,9 +932,36 @@ async function refreshAll() {
   }
 }
 
-function startCheckinFlow() {
-  if (!overview.value || !overview.value.eligibility.eligible || overview.value.checkin.checked_in_today) return
-  captchaOpen.value = true
+async function startCheckinFlow() {
+  if (!overview.value || !overview.value.eligibility.eligible || overview.value.checkin.checked_in_today || checkingIn.value) return
+  if (overview.value.captcha.required) {
+    captchaOpen.value = true
+    return
+  }
+  // Frictionless one-click check-in when interactive captcha is not required.
+  checkingIn.value = true
+  try {
+    let token = prefetchedChallenge.value
+    if (!token || Date.now() >= token.expiresAt) {
+      const ch = await rewardsAPI.createChallenge('checkin')
+      const now = Date.now()
+      token = {
+        challengeId: ch.challenge_id,
+        issuedAt: now,
+        minDelayMs: Math.max(0, Number(ch.min_delay_ms || 0)),
+        expiresAt: now + Math.max(10, Number(ch.expires_in_seconds || 60) - 8) * 1000,
+      }
+    }
+    prefetchedChallenge.value = null
+    const elapsed = Date.now() - token.issuedAt
+    if (token.minDelayMs > 0 && elapsed < token.minDelayMs) {
+      await new Promise((resolve) => setTimeout(resolve, token.minDelayMs - elapsed + 50))
+    }
+    await submitCheckinWithProof({ challenge_id: token.challengeId })
+  } catch (err: any) {
+    appStore.showError(err?.message || t('common.unknownError'))
+    checkingIn.value = false
+  }
 }
 
 async function submitCheckinWithProof(proof: CaptchaSubmission) {
@@ -844,24 +988,13 @@ async function handleDrawLottery() {
   if (!canDrawLottery.value || drawing.value) return
   drawing.value = true
   lastDrawResult.value = null
-
-  const prizeList = lottery.value?.prizes || []
-  let spinStep = 0
-  const timer = window.setInterval(() => {
-    if (prizeList.length > 0) {
-      highlightedPrizeIndex.value = spinStep % prizeList.length
-      spinStep += 1
-    }
-  }, 90)
+  luckyWheelRef.value?.startIdleSpin()
 
   try {
-    const [result] = await Promise.all([
-      rewardsAPI.drawLottery(),
-      new Promise((resolve) => setTimeout(resolve, 650)),
-    ])
-    window.clearInterval(timer)
-    const idx = prizeList.findIndex((p) => p.id === result.prize.id)
-    highlightedPrizeIndex.value = idx >= 0 ? idx : null
+    const result = await rewardsAPI.drawLottery()
+    if (luckyWheelRef.value) {
+      await luckyWheelRef.value.landOn(result.prize.id)
+    }
     if (result.card_drops && result.card_drops.length > 0) {
       appStore.showSuccess(t('rewards.cards.droppedHint', { count: result.card_drops.length }))
     }
@@ -869,8 +1002,7 @@ async function handleDrawLottery() {
     appStore.showSuccess(t('rewards.center.drawSuccess', { name: result.prize.name }))
     await refreshAll()
   } catch (err: any) {
-    window.clearInterval(timer)
-    highlightedPrizeIndex.value = null
+    luckyWheelRef.value?.resetSpin()
     appStore.showError(err?.message || t('common.unknownError'))
   } finally {
     drawing.value = false
