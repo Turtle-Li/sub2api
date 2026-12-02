@@ -28,6 +28,8 @@ func (s *APIKeyService) InvalidateAuthCacheByGroupID(ctx context.Context, groupI
 	if groupID <= 0 {
 		return
 	}
+	// The group write has committed; do not delay mandatory auth invalidation.
+	defer s.warmVideoStudioDirectory(ctx, groupID)
 	keys, err := s.apiKeyRepo.ListKeysByGroupID(ctx, groupID)
 	if err != nil {
 		return

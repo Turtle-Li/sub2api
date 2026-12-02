@@ -88,6 +88,8 @@
 
 ## Session video workspace
 
+- For video model/price reads, prewarming after edits, live grants and paid quote rechecks, see `docs/features/VIDEO_STUDIO_PRICE_DIRECTORY.md`. Share base cards only, not a user's final quote or access.
+
 - For the unified image/video directory, right-hand policy and price editors and optional WorkBuddy/Wan routing, read `docs/features/MEDIA_STUDIO_MANAGEMENT_20261122.md`, `docs/features/WORKBUDDY_VIDEO_ROUTING_20261122.md` and `docs/goodput-wan-video.md`. A deployment does not authorize changing any group, price or provider.
 - For both workspaces' copyable Markdown guides, multi-channel media keys, job ownership and posted prices, read `docs/features/STUDIO_AGENT_API.md`. A panel-only sharing grant is never an Agent API grant.
 - Read `docs/features/VIDEO_STUDIO_20261120.md` and `docs/features/VIDEO_STUDIO_GALLERY_20261121.md` (real output frames, private cache and submitted parameters) before changing the session catalogue, receipt index, image handoff or video UI. The newer `docs/features/VIDEO_STUDIO_WALLET_CONTROLS.md` owns group-paid zero-key sessions, the parameter matrix, picker and video details. Keep explicit workspace-only sharing separate from public keys, never replay a paid POST or poll providers while listing history. Historical bearer work keeps its original binding. The owner assigns frontend design and implementation to an external client, not Codex.

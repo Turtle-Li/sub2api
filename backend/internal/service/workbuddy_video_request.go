@@ -59,8 +59,12 @@ func (a *Account) isWorkBuddyVideoOnly() bool {
 }
 
 func (a *Account) supportsWorkBuddyVideo() bool {
+	return a.supportsWorkBuddyVideoWithKey(a != nil && strings.TrimSpace(a.GetCredential("api_key")) != "")
+}
+
+func (a *Account) supportsWorkBuddyVideoWithKey(hasKey bool) bool {
 	if !a.isWorkBuddyVideoOnly() || a.Platform != PlatformOpenAI || a.Type != AccountTypeAPIKey ||
-		config.WorkBuddyVideoOrigin(a.GetCredential("base_url")) == "" || strings.TrimSpace(a.GetCredential("api_key")) == "" {
+		config.WorkBuddyVideoOrigin(a.GetCredential("base_url")) == "" || !hasKey {
 		return false
 	}
 	mapping := a.GetModelMapping()

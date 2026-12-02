@@ -52,6 +52,17 @@ func loadMediaStudioPolicy(c *gin.Context) (service.MediaStudioPolicy, error) {
 	return snapshot.Models, err
 }
 
+func loadVideoStudioPolicy(c *gin.Context) (service.MediaStudioPolicy, error) {
+	v, _ := c.Get(mediaStudioPolicyContext)
+	if reader, ok := v.(interface {
+		CurrentMediaCatalogueDisplay(context.Context) (service.MediaStudioPolicySnapshot, error)
+	}); ok && c.Request.Method == http.MethodGet {
+		snapshot, err := reader.CurrentMediaCatalogueDisplay(c.Request.Context())
+		return snapshot.Models, err
+	}
+	return loadMediaStudioPolicy(c)
+}
+
 func (h *OpenAIGatewayHandler) AdminMediaStudioPolicy(settings mediaStudioPolicyEditor) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Header("Cache-Control", "private, no-store")

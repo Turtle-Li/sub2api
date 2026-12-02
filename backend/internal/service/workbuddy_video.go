@@ -34,8 +34,12 @@ func (s *OpenAIGatewayService) workBuddyVideoOrigin() string {
 }
 
 func (s *OpenAIGatewayService) WorkBuddyVideoAccountMatches(account *Account, model string) bool {
+	return s.workBuddyVideoAccountMatches(account, model, account != nil && strings.TrimSpace(account.GetCredential("api_key")) != "")
+}
+
+func (s *OpenAIGatewayService) workBuddyVideoAccountMatches(account *Account, model string, hasKey bool) bool {
 	origin := s.workBuddyVideoOrigin()
-	return origin != "" && account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityWorkBuddyVideo) &&
+	return origin != "" && account.supportsWorkBuddyVideoWithKey(hasKey) &&
 		config.WorkBuddyVideoOrigin(account.GetCredential("base_url")) == origin &&
 		workBuddyVideoNativeModel(model) != "" && account.GetModelMapping()[model] == workBuddyVideoNativeModel(model)
 }

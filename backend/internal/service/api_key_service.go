@@ -370,6 +370,7 @@ func NewAPIKeyService(
 	}
 	svc.authLookupSlots = make(chan struct{}, lookupConcurrency)
 	svc.invalidAuthAbuse = newInvalidAuthAbuseLimiter(cfg)
+	svc.warmVideoStudioDirectory(context.Background(), 0)
 	return svc
 }
 

@@ -183,14 +183,19 @@ func (p MediaStudioOfficialPrice) valid(unit MediaStudioPriceUnit) bool {
 }
 
 func (s *SettingService) readMediaStudioPolicy(ctx context.Context) (MediaStudioPolicySnapshot, string, error) {
-	var snapshot MediaStudioPolicySnapshot
 	raw, err := s.settingRepo.GetValue(ctx, mediaStudioPolicySetting)
 	if err != nil && !errors.Is(err, ErrSettingNotFound) {
-		return snapshot, "", fmt.Errorf("read media studio model policy: %w", err)
+		return MediaStudioPolicySnapshot{}, "", fmt.Errorf("read media studio model policy: %w", err)
 	}
+	snapshot, err := decodeMediaStudioPolicy(raw)
+	return snapshot, raw, err
+}
+
+func decodeMediaStudioPolicy(raw string) (MediaStudioPolicySnapshot, error) {
+	var snapshot MediaStudioPolicySnapshot
 	if raw != "" {
 		if err := json.Unmarshal([]byte(raw), &snapshot.Models); err != nil {
-			return snapshot, "", fmt.Errorf("decode media studio model policy: %w", err)
+			return snapshot, fmt.Errorf("decode media studio model policy: %w", err)
 		}
 	}
 	if snapshot.Models.Image == nil {
@@ -200,7 +205,7 @@ func (s *SettingService) readMediaStudioPolicy(ctx context.Context) (MediaStudio
 		snapshot.Models.Video = make(map[string]MediaStudioModelPolicy)
 	}
 	snapshot.Revision = mediaStudioPolicyRevision(raw)
-	return snapshot, raw, nil
+	return snapshot, nil
 }
 
 func (s *SettingService) MediaStudioPolicy(ctx context.Context) (MediaStudioPolicySnapshot, error) {
@@ -240,6 +245,15 @@ func (s *SettingService) UpdateMediaStudioPolicy(ctx context.Context, change Med
 	if !ok {
 		return MediaStudioPolicySnapshot{}, errors.New("media studio policy updates unavailable")
 	}
+	// Materialize the detached display snapshot before the write. Publish only
+	// after CAS succeeds, in the same order as successful local writes.
+	display, err := decodeMediaStudioPolicy(string(encoded))
+	if err != nil {
+		return MediaStudioPolicySnapshot{}, err
+	}
+	display.Models.applyDefaults()
+	s.mediaCatalogueMu.Lock()
+	defer s.mediaCatalogueMu.Unlock()
 	saved, err := repo.CompareAndSet(ctx, mediaStudioPolicySetting, before, string(encoded))
 	if err != nil {
 		return MediaStudioPolicySnapshot{}, fmt.Errorf("save media studio model policy: %w", err)
@@ -247,12 +261,38 @@ func (s *SettingService) UpdateMediaStudioPolicy(ctx context.Context, change Med
 	if !saved {
 		return MediaStudioPolicySnapshot{}, ErrMediaStudioPolicyChanged
 	}
-	s.mediaCatalogueMu.Lock()
-	s.mediaCatalogueUntil = time.Time{}
-	s.mediaCatalogueMu.Unlock()
+	s.mediaCatalogueDisplay = display
+	s.mediaCatalogueUntil = time.Now().Add(time.Minute)
 	snapshot.Revision = mediaStudioPolicyRevision(string(encoded))
 	snapshot.Models.applyDefaults()
 	return snapshot, nil
+}
+
+// CurrentMediaCatalogueDisplay fences video quotes against the shared setting,
+// including a save on another serving slot. No TTL can mask a pause or edit.
+func (s *SettingService) CurrentMediaCatalogueDisplay(ctx context.Context) (MediaStudioPolicySnapshot, error) {
+	s.mediaCatalogueMu.Lock()
+	before := s.mediaCatalogueDisplay.Revision
+	s.mediaCatalogueMu.Unlock()
+	raw, err := s.settingRepo.GetValue(ctx, mediaStudioPolicySetting)
+	if err != nil && !errors.Is(err, ErrSettingNotFound) {
+		return MediaStudioPolicySnapshot{}, err
+	}
+	s.mediaCatalogueMu.Lock()
+	defer s.mediaCatalogueMu.Unlock()
+	if s.mediaCatalogueDisplay.Revision == mediaStudioPolicyRevision(raw) {
+		return s.mediaCatalogueDisplay, nil
+	}
+	v, err := decodeMediaStudioPolicy(raw)
+	if err != nil {
+		return MediaStudioPolicySnapshot{}, err
+	}
+	v.Models.applyDefaults()
+	if s.mediaCatalogueDisplay.Revision == before {
+		s.mediaCatalogueDisplay = v
+		s.mediaCatalogueUntil = time.Now().Add(time.Minute)
+	}
+	return v, nil
 }
 
 // MediaCatalogueDisplay caches configured labels/prices/visibility only; never user grants or generation quotes.

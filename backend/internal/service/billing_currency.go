@@ -43,7 +43,10 @@ func (s *BillingService) settleCost(cost *CostBreakdown) {
 	if cost == nil || cost.settlementCurrency != "" {
 		return
 	}
-	policy := s.currentCurrencyPolicy()
+	settleCostWithPolicy(cost, s.currentCurrencyPolicy())
+}
+
+func settleCostWithPolicy(cost *CostBreakdown, policy PricingCurrencySettings) {
 	if policy.SettlementCurrency == "CNY" {
 		applyCostBreakdownMultiplier(cost, policy.USDToCNYRate)
 		cost.settlementCurrency = "CNY"

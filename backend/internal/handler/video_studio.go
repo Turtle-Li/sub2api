@@ -45,16 +45,24 @@ func (h *OpenAIGatewayHandler) studioAccess(c *gin.Context) (service.VideoStudio
 }
 func (h *OpenAIGatewayHandler) studioModels(c *gin.Context, store service.VideoStudioStore, user int64) ([]service.VideoStudioModel, error) {
 	ctx := c.Request.Context()
-	policy, err := loadMediaStudioPolicy(c)
+	policy, err := loadVideoStudioPolicy(c)
 	if err != nil {
 		return nil, err
 	}
+	var agent *service.APIKey
 	if c.GetString(middleware.StudioAgentKindKey) == "video" {
 		key, ok := middleware.GetAPIKeyFromContext(c)
 		if !ok || key == nil || key.UserID != user || key.ID <= 0 || key.GroupID == nil {
 			return nil, service.ErrStudioAgentInvalid
 		}
-		models, err := h.gatewayService.VideoStudioModels(ctx, []*service.APIKey{key})
+		agent = key
+	}
+	if c.Request.Method == http.MethodGet {
+		models, err := h.gatewayService.VideoStudioDirectory(ctx, store, user, agent)
+		return policy.VideoCatalogue(models), err
+	}
+	if agent != nil {
+		models, err := h.gatewayService.VideoStudioModels(ctx, []*service.APIKey{agent})
 		if err != nil {
 			return nil, err
 		}

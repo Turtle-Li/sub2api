@@ -80,6 +80,7 @@ type VideoStudioDurationWriter interface {
 
 type VideoStudioStore interface {
 	VideoStudioDurationWriter
+	VideoStudioCatalogueGroups(ctx context.Context, userID, boundGroupID int64, shared []int64) ([]VideoStudioCatalogueGroup, error)
 	VideoStudioGroupIDs(context.Context, int64) ([]int64, error)
 	ClaimVideoStudioJob(context.Context, VideoStudioJob) (bool, error)
 	FindVideoStudioJob(context.Context, int64, string) (VideoStudioJob, error)
@@ -214,9 +215,7 @@ func (m VideoStudioModel) QuoteFor(size string, seconds int) (float64, bool) {
 
 // Listing is advisory. A fresh catalogue is compared on submit, then shared key admission and the media gateway run.
 func (s *OpenAIGatewayService) VideoStudioModels(ctx context.Context, keys []*APIKey) ([]VideoStudioModel, error) {
-	out := []VideoStudioModel{}
-	seen := map[string]bool{}
-	accountsByGroup := map[int64][]Account{}
+	var wallets []videoCatalogueWallet
 	for _, k := range keys {
 		if k == nil || k.Group == nil || k.GroupID == nil || k.Group.ID != *k.GroupID || k.User == nil || k.User.ID != k.UserID || !k.User.IsActive() || !k.IsActive() || k.IsExpired() || k.IsQuotaExhausted() {
 			continue
@@ -225,21 +224,31 @@ func (s *OpenAIGatewayService) VideoStudioModels(ctx context.Context, keys []*AP
 		if !g.IsActive() || g.IsSubscriptionType() || !GroupAllowsImageGeneration(g) || !studioWalletAccess(s.cfg, k.User, g) {
 			continue
 		}
+		factor, err := s.freshStudioVideoRate(ctx, k)
+		if err != nil {
+			return nil, err
+		}
+		wallets = append(wallets, videoCatalogueWallet{k, factor})
+	}
+	return s.videoStudioModels(ctx, wallets)
+}
+
+func (s *OpenAIGatewayService) videoStudioModels(ctx context.Context, wallets []videoCatalogueWallet) ([]VideoStudioModel, error) {
+	out := []VideoStudioModel{}
+	seen := map[string]bool{}
+	accountsByGroup, err := s.videoCatalogueAccounts(ctx, wallets)
+	if err != nil {
+		return nil, err
+	}
+	for _, w := range wallets {
+		k := w.key
+		g := k.Group
 		for _, id := range videoStudioCatalogueModels {
 			if seen[id] || !s.StudioModelGroup(g, id) || (id == KlingVideoModel && !s.CanSubmitKlingVideo(g)) ||
 				(id == GoodPutWanVideoModel && !s.CanSubmitGoodPutVideo(g)) {
 				continue
 			}
-			accounts, ok := accountsByGroup[g.ID]
-			if !ok {
-				var err error
-				accounts, err = s.accountRepo.ListSchedulableByGroupIDAndPlatform(ctx, g.ID, PlatformOpenAI)
-				if err != nil {
-					return nil, err
-				}
-				accountsByGroup[g.ID] = accounts
-			}
-			mapped := slices.ContainsFunc(accounts, func(a Account) bool {
+			mapped := slices.ContainsFunc(accountsByGroup[g.ID], func(a VideoStudioCatalogueAccount) bool {
 				if !a.IsSchedulable() {
 					return false
 				}
@@ -248,9 +257,9 @@ func (s *OpenAIGatewayService) VideoStudioModels(ctx context.Context, keys []*AP
 					return a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityMuseVideo) && a.GetModelMapping()[id] == id
 				case GoodPutH3Model:
 					return (a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityGoodPutVideo) && a.GetModelMapping()[id] == id) ||
-						(s.PreferWorkBuddyVideoH3(g) && s.WorkBuddyVideoAccountMatches(&a, id))
+						(s.PreferWorkBuddyVideoH3(g) && s.workBuddyVideoAccountMatches(&a.Account, id, a.HasAPIKey))
 				case KlingVideoModel:
-					return s.WorkBuddyVideoAccountMatches(&a, id)
+					return s.workBuddyVideoAccountMatches(&a.Account, id, a.HasAPIKey)
 				case GoodPutWanVideoModel:
 					return a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityGoodPutVideo) && a.GetModelMapping()[id] == id
 				}
@@ -266,7 +275,7 @@ func (s *OpenAIGatewayService) VideoStudioModels(ctx context.Context, keys []*AP
 			m := studioModel(id)
 			m.KeyID = k.ID
 			m.GroupID = g.ID
-			if !s.priceVideoStudioModel(ctx, k, &m) {
+			if !s.priceVideoStudioModel(ctx, k, &m, w.factor) {
 				continue
 			}
 			out = append(out, m)
@@ -279,15 +288,38 @@ func (s *OpenAIGatewayService) VideoStudioModels(ctx context.Context, keys []*AP
 	return out, nil
 }
 
-func (s *OpenAIGatewayService) priceVideoStudioModel(ctx context.Context, k *APIKey, m *VideoStudioModel) bool {
-	factor := resolveVideoRateMultiplier(k, s.ResolveUserGroupRateMultiplier(ctx, k.UserID, k.Group.ID, k.Group.RateMultiplier))
+func (s *OpenAIGatewayService) priceVideoStudioModel(ctx context.Context, k *APIKey, m *VideoStudioModel, factor float64) bool {
 	if !finitePositiveVideoCost(factor) {
 		return false
 	}
+	// Admission above requires an explicit group price. A group video card
+	// wins over the legacy group rates except for Wan's exact model/tier map.
+	// No channel fallback or inferred default can create a Studio quote.
+	var card *ResolvedPricing
+	consumption := 1.0
+	if m.ID != GoodPutWanVideoModel && s.resolver != nil && matchGroupModelPricing(k.Group, m.ID) != nil {
+		r := s.resolveOpenAIChannelPricing(ctx, m.ID, k)
+		if r != nil && r.Source == PricingSourceGroup && r.Mode == BillingModeVideo {
+			card = r
+			consumption = s.billingService.modelConsumptionMultiplier(m.ID)
+		}
+	}
+	policy := s.billingService.currentCurrencyPolicy()
 	quoteTier := func(tier string) (map[int]float64, bool) {
+		var rate float64
+		if card != nil {
+			rate = resolvedRequestUnitPrice(card, CostInput{SizeTier: tier, Resolver: s.resolver})
+		} else if v := k.Group.GetVideoPriceForModel(m.ID, tier); v != nil {
+			rate = *v
+		}
+		if !finitePositiveVideoCost(rate) {
+			return nil, false
+		}
 		quotes := make(map[int]float64, m.MaxSeconds-m.MinSeconds+1)
 		for n := m.MinSeconds; n <= m.MaxSeconds; n++ {
-			cost := s.calculateOpenAIVideoCost(ctx, m.ID, k, &OpenAIForwardResult{VideoCount: 1, VideoDurationSeconds: n, VideoResolution: tier}, factor)
+			cost := mediaUnitCost(rate*float64(n), factor)
+			applyConsumptionMultiplier(cost, consumption)
+			settleCostWithPolicy(cost, policy)
 			finalizeUsageCurrency(cost, k, false)
 			amount, unit := QuantizeUsageBillingAmount(cost.ActualCost), costCurrency(cost)
 			if !finitePositiveVideoCost(amount) || (m.Currency != "" && m.Currency != unit) {
@@ -355,7 +387,10 @@ func (s *OpenAIGatewayService) StudioMuseQuoteMatches(ctx context.Context, k *AP
 	if k == nil || k.Group == nil || k.GroupID == nil {
 		return false
 	}
-	factor := resolveVideoRateMultiplier(k, s.ResolveUserGroupRateMultiplier(ctx, k.UserID, *k.GroupID, k.Group.RateMultiplier))
+	factor, err := s.freshStudioVideoRate(ctx, k)
+	if err != nil {
+		return false
+	}
 	cost := s.calculateOpenAIVideoCost(ctx, MuseVideoModel, k, &OpenAIForwardResult{VideoCount: 1, VideoDurationSeconds: seconds, VideoResolution: VideoBillingResolution720P}, factor)
 	finalizeUsageCurrency(cost, k, false)
 	return acceptsStudioQuote(ctx, QuantizeUsageBillingAmount(cost.ActualCost), costCurrency(cost))

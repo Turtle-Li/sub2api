@@ -242,10 +242,18 @@ func applyCostBreakdownMultiplier(cost *CostBreakdown, multiplier float64) {
 // per-token prices. TotalCost is the adjusted pre-group cost, while ActualCost
 // stays exactly equal to the amount later deducted after the group/user rate.
 func (s *BillingService) applyOpenAIConsumptionMultiplier(model string, cost *CostBreakdown) {
-	multiplier := openAIConsumptionMultiplier(model)
+	multiplier := s.modelConsumptionMultiplier(model)
+	applyConsumptionMultiplier(cost, multiplier)
+}
+
+func (s *BillingService) modelConsumptionMultiplier(model string) float64 {
 	if s != nil && s.settingService != nil {
-		multiplier = s.settingService.OpenAIConsumptionMultiplier(model)
+		return s.settingService.OpenAIConsumptionMultiplier(model)
 	}
+	return openAIConsumptionMultiplier(model)
+}
+
+func applyConsumptionMultiplier(cost *CostBreakdown, multiplier float64) {
 	if cost == nil || multiplier == 1 {
 		return
 	}
@@ -2120,6 +2128,11 @@ func (s *BillingService) calculatePerRequestCost(resolved *ResolvedPricing, inpu
 		units = float64(count)
 	}
 
+	unitPrice := resolvedRequestUnitPrice(resolved, input)
+	return mediaUnitCost(unitPrice*units, input.RateMultiplier), nil
+}
+
+func resolvedRequestUnitPrice(resolved *ResolvedPricing, input CostInput) float64 {
 	var unitPrice float64
 
 	if input.SizeTier != "" {
@@ -2136,13 +2149,11 @@ func (s *BillingService) calculatePerRequestCost(resolved *ResolvedPricing, inpu
 		unitPrice = resolved.DefaultPerRequestPrice
 	}
 
-	totalCost := unitPrice * units
-	actualCost := totalCost * input.RateMultiplier
+	return unitPrice
+}
 
-	return &CostBreakdown{
-		TotalCost:  totalCost,
-		ActualCost: actualCost,
-	}, nil
+func mediaUnitCost(total, rate float64) *CostBreakdown {
+	return &CostBreakdown{TotalCost: total, ActualCost: total * rate}
 }
 
 // CalculateCost 计算使用费用
@@ -2599,13 +2610,9 @@ func (s *BillingService) CalculateVideoCost(model string, resolution string, vid
 	if rateMultiplier < 0 {
 		rateMultiplier = 0
 	}
-	actualCost := totalCost * rateMultiplier
-
-	return &CostBreakdown{
-		TotalCost:   totalCost,
-		ActualCost:  actualCost,
-		BillingMode: string(BillingModeVideo),
-	}
+	cost := mediaUnitCost(totalCost, rateMultiplier)
+	cost.BillingMode = string(BillingModeVideo)
+	return cost
 }
 
 // getImageUnitPrice 获取图片单价

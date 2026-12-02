@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -17,10 +18,14 @@ type mediaStudioPolicyMemory struct {
 	reads         int
 	raw           string
 	forceConflict bool
+	readErr       error
 }
 
 func (r *mediaStudioPolicyMemory) GetValue(_ context.Context, key string) (string, error) {
 	r.reads++
+	if r.readErr != nil {
+		return "", r.readErr
+	}
 	if key != mediaStudioPolicySetting || r.raw == "" {
 		return "", ErrSettingNotFound
 	}
@@ -191,6 +196,26 @@ func TestGroupMediaPriceCASRejectsAStaleRevisionAndDefersRaceToRepository(t *tes
 	require.True(t, repo.comparison.IsZero())
 	require.ErrorIs(t, svc.saveGroupUpdate(t.Context(), group, &actualTime), ErrGroupChanged)
 	require.Equal(t, actualTime, repo.comparison)
+}
+
+func TestVideoDisplayDirectoryChecksPeerSaveAndOutageBeforeServing(t *testing.T) {
+	r := &mediaStudioPolicyMemory{}
+	writer, peer := NewSettingService(r, nil), NewSettingService(r, nil)
+	ctx := t.Context()
+	first, err := peer.CurrentMediaCatalogueDisplay(ctx)
+	require.NoError(t, err)
+	model := []VideoStudioModel{{ID: GoodPutH3Model}}
+	require.Len(t, first.Models.VideoCatalogue(model), 1)
+	saved, err := writer.UpdateMediaStudioPolicy(ctx, MediaStudioPolicyChange{ExpectedRevision: first.Revision, Kind: MediaStudioVideo, Model: GoodPutH3Model, Policy: MediaStudioModelPolicy{Disabled: true, OfficialPrices: map[string]MediaStudioOfficialPrice{}}})
+	require.NoError(t, err)
+	updated, err := peer.CurrentMediaCatalogueDisplay(ctx)
+	require.NoError(t, err)
+	require.Equal(t, saved.Revision, updated.Revision)
+	require.Empty(t, updated.Models.VideoCatalogue(model))
+	r.readErr = errors.New("policy store unavailable")
+	got, err := peer.CurrentMediaCatalogueDisplay(ctx)
+	require.ErrorIs(t, err, r.readErr)
+	require.Empty(t, got.Revision)
 }
 
 func TestMediaStudioDisplayCacheDoesNotAuthorizeAndInvalidatesOnSave(t *testing.T) {

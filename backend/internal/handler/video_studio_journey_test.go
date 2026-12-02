@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -28,10 +29,11 @@ import (
 
 type studioJourneyRepo struct {
 	service.APIKeyRepository
-	key         *service.APIKey
-	rows        map[string]service.VideoStudioJob
-	failSave    bool
-	bearerReads int
+	key          *service.APIKey
+	rows         map[string]service.VideoStudioJob
+	failSave     bool
+	directoryErr error
+	bearerReads  int
 }
 
 func (r *studioJourneyRepo) GetByID(_ context.Context, id int64) (*service.APIKey, error) {
@@ -42,6 +44,16 @@ func (r *studioJourneyRepo) GetByID(_ context.Context, id int64) (*service.APIKe
 	return nil, service.ErrAPIKeyNotFound
 }
 func (*studioJourneyRepo) UpdateLastUsed(context.Context, int64, time.Time) error { return nil }
+func (r *studioJourneyRepo) VideoStudioCatalogueGroups(_ context.Context, user, bound int64, _ []int64) ([]service.VideoStudioCatalogueGroup, error) {
+	if r.directoryErr != nil {
+		return nil, r.directoryErr
+	}
+	k := r.key
+	if k.UserID != user || !k.User.IsActive() || (bound != 0 && bound != k.Group.ID) {
+		return nil, nil
+	}
+	return []service.VideoStudioCatalogueGroup{{Group: k.Group, Allowed: slices.Contains(k.User.AllowedGroups, k.Group.ID), Restricted: k.User.RestrictPublicGroups}}, nil
+}
 func (r *studioJourneyRepo) VideoStudioGroupIDs(_ context.Context, user int64) ([]int64, error) {
 	if user != r.key.UserID {
 		return nil, nil
@@ -158,6 +170,45 @@ func studioJourney(t *testing.T, h *OpenAIGatewayHandler, model string) (*servic
 		return w
 	}
 	return k, repo, &user, run
+}
+
+func TestVideoStudioSavedPriceInvalidatesPreviouslyIssuedQuoteBeforeReservation(t *testing.T) {
+	model := service.GoodPutH3Model
+	h, _, ledger, upstream := newGrokMediaSlotHandler(t, false, false, service.PlatformOpenAI, model)
+	k, jobs, _, run := studioJourney(t, h, model)
+	upstream.call = func(*http.Request, int64) (*http.Response, error) {
+		t.Fatal("stale quote reached upstream")
+		return nil, nil
+	}
+	quote := func() string {
+		w := run("GET", "models", nil)
+		require.Equal(t, 200, w.Code)
+		var result struct {
+			Data struct{ Items []service.VideoStudioModel }
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
+		require.Len(t, result.Data.Items, 1)
+		require.Len(t, result.Data.Items[0].QuoteID, 64)
+		return result.Data.Items[0].QuoteID
+	}
+	old, balance := quote(), k.User.Balance
+	updated := 0.205
+	k.Group.ModelPricing[0].PerRequestPrice = &updated
+	require.NotEqual(t, old, quote())
+	b, err := json.Marshal(studioSubmission{ID: uuid.NewString(), Model: model, Quote: old, Prompt: "pan", Seconds: 5})
+	require.NoError(t, err)
+	w := run("POST", "jobs", b)
+	require.Equal(t, 409, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "重新确认")
+	require.Empty(t, jobs.rows)
+	require.Equal(t, service.DurableVideoJob{}, ledger.goodPut.job)
+	require.Empty(t, ledger.usage)
+	require.Equal(t, balance, k.User.Balance)
+	jobs.directoryErr = errors.New("live grants unavailable")
+	w = run("GET", "models", nil)
+	require.Equal(t, 503, w.Code)
+	require.Equal(t, "private, no-store", w.Header().Get("Cache-Control"))
+	require.NotContains(t, w.Body.String(), "quote_id")
 }
 
 func TestVideoStudioH3SessionJourney(t *testing.T) {

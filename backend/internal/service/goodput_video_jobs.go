@@ -170,7 +170,16 @@ func (s *OpenAIGatewayService) SubmitGoodPutVideoJob(ctx context.Context, key *A
 }
 
 func (s *OpenAIGatewayService) quoteDurableVideoJob(ctx context.Context, key *APIKey, account *Account, info GrokMediaRequestInfo) (DurableVideoJob, error) {
-	factor := resolveVideoRateMultiplier(key, s.ResolveUserGroupRateMultiplier(ctx, key.UserID, *key.GroupID, key.Group.RateMultiplier))
+	var factor float64
+	if ctx.Value(videoStudioQuoteKey{}) != nil {
+		var err error
+		factor, err = s.freshStudioVideoRate(ctx, key)
+		if err != nil {
+			return DurableVideoJob{}, err
+		}
+	} else {
+		factor = resolveVideoRateMultiplier(key, s.ResolveUserGroupRateMultiplier(ctx, key.UserID, *key.GroupID, key.Group.RateMultiplier))
+	}
 	cost := s.calculateOpenAIVideoCost(ctx, info.Model, key, &OpenAIForwardResult{
 		VideoCount: 1, VideoDurationSeconds: info.DurationSeconds, VideoResolution: info.Resolution,
 	}, factor)
