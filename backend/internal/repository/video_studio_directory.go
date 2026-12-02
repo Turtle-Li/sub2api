@@ -2,15 +2,23 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 )
 
+func closeVideoCatalogueRows(rows *sql.Rows, result *error) {
+	if err := rows.Close(); err != nil {
+		*result = errors.Join(*result, err)
+	}
+}
+
 // The card is already built when this read starts (migration 303). The caller,
 // grant and override below are live joins, never part of the shared card.
-func (r *apiKeyRepository) VideoStudioCatalogueGroups(ctx context.Context, user, bound int64, shared []int64) ([]service.VideoStudioCatalogueGroup, error) {
+func (r *apiKeyRepository) VideoStudioCatalogueGroups(ctx context.Context, user, bound int64, shared []int64) (groups []service.VideoStudioCatalogueGroup, retErr error) {
 	snapshot := r.videoDirectory.snapshot()
 	rows, err := r.sql.QueryContext(ctx, `SELECT d.group_id,d.revision,
    CASE WHEN d.revision IS DISTINCT FROM ($4::jsonb->>d.group_id::text)::bigint THEN d.card END,
@@ -25,8 +33,7 @@ func (r *apiKeyRepository) VideoStudioCatalogueGroups(ctx context.Context, user,
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var groups []service.VideoStudioCatalogueGroup
+	defer closeVideoCatalogueRows(rows, &retErr)
 	for rows.Next() {
 		var raw []byte
 		var id, rev int64
@@ -49,7 +56,7 @@ const videoCredentialSpace = "\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2
 
 // No proxy, secondary groups, tokens or usable key material are fetched. Quota
 // fields are request-local inputs to the ordinary Account.IsSchedulable gate.
-func (r *accountRepository) VideoStudioCatalogueAccounts(ctx context.Context, groups []int64) (map[int64][]service.VideoStudioCatalogueAccount, error) {
+func (r *accountRepository) VideoStudioCatalogueAccounts(ctx context.Context, groups []int64) (out map[int64][]service.VideoStudioCatalogueAccount, retErr error) {
 	rows, err := r.sql.QueryContext(ctx, `SELECT ag.group_id,jsonb_build_object('base_url',
       CASE WHEN jsonb_typeof(a.credentials->'base_url') IN ('string','number') THEN a.credentials->'base_url' END,
       'model_mapping',a.credentials->'model_mapping'),
@@ -63,8 +70,8 @@ func (r *accountRepository) VideoStudioCatalogueAccounts(ctx context.Context, gr
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := make(map[int64][]service.VideoStudioCatalogueAccount, len(groups))
+	defer closeVideoCatalogueRows(rows, &retErr)
+	out = make(map[int64][]service.VideoStudioCatalogueAccount, len(groups))
 	for rows.Next() {
 		var gid int64
 		var attrs, quota []byte

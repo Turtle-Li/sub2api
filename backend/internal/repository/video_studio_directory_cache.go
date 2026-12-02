@@ -91,13 +91,13 @@ func (c *videoDirectoryCache) resolve(sent *videoDirectorySnapshot, id, revision
 	return g, nil
 }
 
-func (r *apiKeyRepository) WarmVideoStudioDirectory(ctx context.Context, id int64) error {
+func (r *apiKeyRepository) WarmVideoStudioDirectory(ctx context.Context, id int64) (retErr error) {
 	snap := r.videoDirectory.snapshot()
 	rows, err := r.sql.QueryContext(ctx, `SELECT group_id,revision,card FROM video_studio_price_directory WHERE ($1::bigint=0 OR group_id=$1) AND revision IS DISTINCT FROM ($2::jsonb->>group_id::text)::bigint ORDER BY group_id LIMIT $3`, id, snap.versions, videoDirectoryCacheLimit)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer closeVideoCatalogueRows(rows, &retErr)
 	for rows.Next() {
 		var gid, rev int64
 		var raw []byte
