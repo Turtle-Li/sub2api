@@ -6,7 +6,9 @@
 
 ## 1. 准备一次 API Key 与网关地址
 
-请用户在面板左侧「API 密钥」页面创建一把绑定目标生图分组（如 GPT Image、Gemini、万相、即梦等）的普通 API Key，写入本地环境变量或项目根目录 `.env` 文件（例如 `SUB2_IMAGE_API_KEY=sk-...`；请确保 `.env` 已加入 `.gitignore`，切勿把真实密钥粘贴到聊天、Markdown 或日志里）。如需调用不同生图分组，可为各分组建 Key 并在 `.env` 中按变量区分。下列 `$API` 是唯一接收密钥的网关：
+请引导用户前往面板左侧「API 密钥」页面，**直接创建 1 把绑定「生图聚合分组」（全平台生图分组）的普通 API Key（`sk-...`）**——一把 Key 即可覆盖 GPT Image 2.6 / 2.5 / 2、Gemini、万相、即梦 Seedream、Muse 等全部生图平台，无需为每个平台分别建 Key（如用户只需调用单一平台，也可按需绑定对应独立生图分组）。
+
+将 Key 写入本地环境变量或项目根目录 `.env` 文件（例如 `SUB2_IMAGE_API_KEY=sk-...`；请确保 `.env` 已加入 `.gitignore`，切勿把真实密钥粘贴到聊天、Markdown 或日志里）。下列 `$API` 是唯一接收密钥的网关：
 
 ```sh
 API='{{GATEWAY_V1}}'
@@ -14,9 +16,9 @@ API='{{GATEWAY_V1}}'
 curl --fail-with-body -sS "$API/models" -H "Authorization: Bearer $SUB2_IMAGE_API_KEY"
 ```
 
-根据场景在下面 **两种标准接口** 中二选一即可：
-- **单张 / 少量实时出图或改图**：用 **方式 A（标准 OpenAI 协议 `/images/generations` & `/images/edits`）**，请求完成后直接返回图片。
-- **多张批量出图 / 批量 2K·4K 出图 / Gemini Batch**：用 **方式 B（全平台批量异步接口 `/images/batches`）**，支持全部生图平台，后端会等整组全部超分完成后统一交付，避免长耗时请求超时。
+根据场景在下面 **两种标准接口** 中选择即可：
+- **绑定「生图聚合分组」跨全平台出图 / 多张批量出图 / 批量 2K·4K 出图 / Gemini Batch**：优先用 **方式 B（全平台批量异步接口 `/images/batches`）**，支持只提交 1 张或一次提交多张，自动按 `model` 跨全部生图平台路由，并等整组全部超分完成后统一交付，避免长耗时请求超时。
+- **单张 / 少量实时出图或改图**：用 **方式 A（标准 OpenAI 协议 `/images/generations` & `/images/edits`）**，请求完成后直接返回图片（适合 OpenAI 兼容模型或对应独立分组的单张即时出图）。
 
 ## 2. 方式 A：单次实时生图 / 改图（标准 OpenAI 协议）
 

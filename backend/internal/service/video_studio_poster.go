@@ -27,7 +27,7 @@ const (
 	StudioPosterMaxBytes = 128 << 10
 )
 
-var studioPosterSlots = make(chan struct{}, 4)
+var studioPosterSlots = make(chan struct{}, 2)
 
 func (s *OpenAIGatewayService) SetMediaCloud(mc *MediaCloudService) {
 	if s == nil {
@@ -146,7 +146,7 @@ func (s *OpenAIGatewayService) CaptureVideoStudioMedia(ctx context.Context, j *V
 	}
 	timeout := 6 * time.Second
 	if wantArchive {
-		timeout = 25 * time.Second
+		timeout = 12 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -170,7 +170,7 @@ func (s *OpenAIGatewayService) CaptureVideoStudioMedia(ctx context.Context, j *V
 	if wantArchive {
 		jobSnapshot := *j
 		onArchive = func(file *os.File, size int64, contentType string, posterJPEG []byte) {
-			archiveCtx, archiveCancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+			archiveCtx, archiveCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer archiveCancel()
 			meta, archiveErr := s.mediaCloud.ArchiveVideo(archiveCtx, jobSnapshot, file, size, contentType, posterJPEG)
 			if archiveErr != nil {

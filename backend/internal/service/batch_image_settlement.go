@@ -160,6 +160,8 @@ func (s *BatchImageSettlementService) Settle(ctx context.Context, batchID string
 	retention := s.outputRetentionAfterTerminal()
 	if isWebStudio {
 		retention = s.outputRetentionAfterTerminalForUser(ctx, job.UserID)
+	} else if s.MediaCloud != nil && retention > 24*time.Hour {
+		retention = 24 * time.Hour
 	}
 	outputExpiresAt := now.Add(retention)
 	if err := s.Repo.MarkBatchImageJobSettled(ctx, MarkBatchImageJobSettledParams{

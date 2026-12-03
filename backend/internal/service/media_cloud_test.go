@@ -217,6 +217,16 @@ func TestMediaCloudArchiveVideoSuccessAndOrphanCleanup(t *testing.T) {
 	require.Nil(t, meta2)
 	require.NotContains(t, objStore.objects, "prod-media/video-studio/u42/job-002/video.mp4")
 	require.NotContains(t, objStore.objects, "prod-media/video-studio/u42/job-002/poster.jpg")
+
+	// When DB save returns saved=false (already archived/deleted concurrently), redundant COS objects must also be deleted.
+	store.saveErr = nil
+	store.saveResult = false
+	job3 := VideoStudioJob{ID: "job-003", UserID: 42, Status: "completed"}
+	meta3, err := svc.ArchiveVideo(t.Context(), job3, tmpFile, int64(len(payload)), "video/mp4", poster)
+	require.NoError(t, err)
+	require.Nil(t, meta3)
+	require.NotContains(t, objStore.objects, "prod-media/video-studio/u42/job-003/video.mp4")
+	require.NotContains(t, objStore.objects, "prod-media/video-studio/u42/job-003/poster.jpg")
 }
 
 func TestMediaCloudEnforceUserQuotaMixedFIFOAndProtection(t *testing.T) {
@@ -351,6 +361,30 @@ func TestVideoStudioJobVisibleArchivedVsLegacy(t *testing.T) {
 	require.False(t, visEvicted.MediaArchived)
 	require.NotNil(t, visEvicted.ExpiresAt)
 	require.True(t, visEvicted.ExpiresAt.Equal(deletedAt))
+}
+
+func TestBatchImageResultIndexerPersistsSourceByteLength(t *testing.T) {
+	repo := newFakeBatchImageRepository()
+	job := &BatchImageJob{
+		BatchID:   "imgbatch_bytes_check",
+		UserID:    11,
+		Provider:  BatchImageProviderGeminiAPI,
+		Model:     "gemini-3-pro-image-preview",
+		ImageSize: "1K",
+		Status:    BatchImageJobStatusIndexing,
+		ItemCount: 1,
+	}
+	repo.jobs[job.BatchID] = job
+	repo.items[job.BatchID] = []CreateBatchImageItemParams{{JobID: job.BatchID, CustomID: "shot-01", Status: BatchImageItemStatusPending}}
+
+	line := `{"key":"shot-01","response":{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="}}]}}]}}`
+	indexer := &BatchImageResultIndexer{Repo: repo}
+	res, err := indexer.Index(t.Context(), job, &fakeProcessorProvider{result: line + "\n"}, &Account{ID: 1})
+	require.NoError(t, err)
+	require.Equal(t, 1, res.SuccessCount)
+	require.Len(t, repo.items[job.BatchID], 1)
+	require.NotNil(t, repo.items[job.BatchID][0].SourceByteLength)
+	require.Equal(t, int64(len(line)), *repo.items[job.BatchID][0].SourceByteLength)
 }
 
 func TestBatchImageSettlementUsesMembershipRetention(t *testing.T) {

@@ -140,7 +140,16 @@ type batchImageUpscaledOutput struct {
 	mimeType    string
 	extension   string
 	imageCount  int
+	sizeBytes   int64
 	previewSize *BatchImagePreviewSize
+}
+
+func batchImagePositiveInt64Ptr(v int64) *int64 {
+	if v <= 0 {
+		return nil
+	}
+	n := v
+	return &n
 }
 
 type batchImageUpscaleDelivery struct {
@@ -253,6 +262,7 @@ func (d batchImageUpscaleDelivery) publish(ctx context.Context, job *BatchImageJ
 	}
 	return &batchImageUpscaledOutput{
 		mimeType: checkpoint.MimeType, extension: ext, imageCount: 1,
+		sizeBytes:   int64(len(checkpoint.Data)),
 		previewSize: &BatchImagePreviewSize{Width: checkpoint.Width, Height: checkpoint.Height},
 	}, nil
 }

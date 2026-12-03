@@ -288,7 +288,10 @@ func (s *MediaCloudService) ArchiveVideo(
 		return nil, fmt.Errorf("persist video archive metadata: %w", err)
 	}
 	if !saved {
-		// Another worker already archived or deleted this job; avoid overwriting.
+		// Another worker already archived or deleted this job; remove our redundant upload.
+		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_ = s.objectStore.Delete(cleanCtx, uploadedKeys)
+		cancel()
 		return nil, nil
 	}
 	s.ScheduleUserQuotaSweep(j.UserID, j.ID)
@@ -346,7 +349,12 @@ func (s *MediaCloudService) ScheduleUserQuotaSweep(userID int64, protectID strin
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if _, _, _, err := s.EnforceUserQuota(ctx, userID, time.Now(), protectID); err != nil {
+		leaseCtx, release, acquired := s.leaderLock.try(ctx)
+		if !acquired {
+			return
+		}
+		defer release()
+		if _, _, _, err := s.EnforceUserQuota(leaseCtx, userID, time.Now(), protectID); err != nil {
 			slog.Warn("media cloud user quota sweep failed", "user_id", userID, "error", err)
 		}
 	}()

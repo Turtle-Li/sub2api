@@ -189,8 +189,24 @@ func (r *mediaCloudRepository) ListOverQuotaUserIDs(ctx context.Context, now tim
 		FROM combined c
 		LEFT JOIN user_membership_status m ON m.user_id = c.user_id
 		LEFT JOIN membership_tiers t ON t.level = COALESCE(m.level, 0)
-		WHERE c.used_bytes > COALESCE(t.media_storage_quota_mb, 512)::bigint * 1024 * 1024
-		ORDER BY (c.used_bytes - COALESCE(t.media_storage_quota_mb, 512)::bigint * 1024 * 1024) DESC
+		WHERE c.used_bytes > COALESCE(t.media_storage_quota_mb, CASE COALESCE(m.level, 0)
+				WHEN 1 THEN 1024
+				WHEN 2 THEN 2048
+				WHEN 3 THEN 5120
+				WHEN 4 THEN 10240
+				WHEN 5 THEN 20480
+				WHEN 6 THEN 51200
+				ELSE 512
+			END)::bigint * 1024 * 1024
+		ORDER BY (c.used_bytes - COALESCE(t.media_storage_quota_mb, CASE COALESCE(m.level, 0)
+				WHEN 1 THEN 1024
+				WHEN 2 THEN 2048
+				WHEN 3 THEN 5120
+				WHEN 4 THEN 10240
+				WHEN 5 THEN 20480
+				WHEN 6 THEN 51200
+				ELSE 512
+			END)::bigint * 1024 * 1024) DESC
 		LIMIT $2
 	`, now, limit)
 	if err != nil {

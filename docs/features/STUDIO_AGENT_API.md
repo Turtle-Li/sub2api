@@ -1,6 +1,6 @@
 # 工作台 AI 接入指南与标准媒体 API
 
-用户入口是生图/生视频工作台列表顶栏中的紧凑按钮「接入 AI」，不单独占用顶部整行高度。弹窗引导用户在「API 密钥」页（`/keys`）创建绑定目标分组的普通 API Key（`sk-...`），写入环境变量或 `.env`，再复制标准协议 Markdown 给 AI 使用。文件源：[生图](../../frontend/src/features/studio-ui/guides/image.md)、[生视频](../../frontend/src/features/studio-ui/guides/video.md)。
+用户入口是生图/生视频工作台列表顶栏中的紧凑按钮「接入 AI」，不单独占用顶部整行高度。弹窗引导用户在「API 密钥」页（`/keys`）直接创建 1 把绑定「生图聚合分组」或「生视频聚合分组」的普通 API Key（`sk-...`，一把 Key 覆盖对应全平台模型，也可按需绑定单个专用分组），写入环境变量或 `.env`，再复制标准协议 Markdown 给 AI 使用。文件源：[生图](../../frontend/src/features/studio-ui/guides/image.md)、[生视频](../../frontend/src/features/studio-ui/guides/video.md)。
 
 ## 接口收敛与云盘隔离策略
 

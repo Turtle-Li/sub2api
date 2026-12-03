@@ -548,6 +548,7 @@ func (i *BatchImageResultIndexer) Index(ctx context.Context, job *BatchImageJob,
 				} else {
 					item.Status = BatchImageItemStatusSuccess
 					item.ProviderSourceObject = batchImageOptionalStringPtr(batchImageUpscaleMarker)
+					item.SourceByteLength = batchImagePositiveInt64Ptr(output.sizeBytes)
 					item.MimeType = batchImageOptionalStringPtr(output.mimeType)
 					item.FileExtension = batchImageOptionalStringPtr(output.extension)
 					item.ImageCount = output.imageCount
@@ -556,6 +557,7 @@ func (i *BatchImageResultIndexer) Index(ctx context.Context, job *BatchImageJob,
 				}
 			} else {
 				item.Status = BatchImageItemStatusSuccess
+				item.SourceByteLength = batchImagePositiveInt64Ptr(int64(len(line)))
 				item.MimeType = batchImageOptionalStringPtr(parsed.MimeType)
 				item.FileExtension = batchImageOptionalStringPtr(parsed.FileExtension)
 				item.PreviewSize = parsed.PreviewSize
@@ -669,6 +671,7 @@ func (i *BatchImageResultIndexer) recoverFinalCheckpoints(ctx context.Context, j
 		items = append(items, CreateBatchImageItemParams{
 			JobID: job.BatchID, CustomID: id, Status: BatchImageItemStatusSuccess,
 			ProviderSourceObject: batchImageOptionalStringPtr(batchImageUpscaleMarker),
+			SourceByteLength:     batchImagePositiveInt64Ptr(output.sizeBytes),
 			MimeType:             batchImageOptionalStringPtr(output.mimeType), FileExtension: batchImageOptionalStringPtr(output.extension),
 			ImageCount: output.imageCount, PreviewSize: output.previewSize, IndexedAt: &now,
 		})

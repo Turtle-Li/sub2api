@@ -9,6 +9,7 @@ describe.each(['image', 'video'] as const)('%s agent handout', kind => {
     expect(doc).toContain(kind === 'image' ? '$SUB2_IMAGE_API_KEY' : '$SUB2_VIDEO_API_KEY')
     expect(doc).toContain('.env')
     expect(doc).toContain('API 密钥')
+    expect(doc).toContain(kind === 'image' ? '生图聚合分组' : '生视频聚合分组')
     expect(doc).toContain('不')
     expect(doc).toContain('云盘')
     expect(doc).not.toMatch(/管理生图 Key|管理生视频 Key|\/channels\/\$CHANNEL|\/v1\/media\/(?:image|video)/)

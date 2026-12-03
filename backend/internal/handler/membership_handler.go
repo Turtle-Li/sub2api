@@ -161,15 +161,20 @@ func (h *MembershipHandler) PublishCatalog(c *gin.Context) {
 		response.BadRequest(c, "Provide the current revision and all fields of all seven tiers")
 		return
 	}
-	var existing *service.MembershipCatalog
+	var existingByLevel map[int]service.MembershipTier
 	for _, row := range req.Tiers {
 		if len(row.MediaStorageQuotaMB) == 0 || len(row.MediaRetentionDays) == 0 {
-			existing, _ = h.store.Catalog(c.Request.Context())
+			if existing, err := h.store.Catalog(c.Request.Context()); err == nil && existing != nil {
+				existingByLevel = make(map[int]service.MembershipTier, len(existing.Tiers))
+				for _, et := range existing.Tiers {
+					existingByLevel[et.Level] = et
+				}
+			}
 			break
 		}
 	}
 	catalog := service.MembershipCatalog{Revision: req.Revision}
-	for i, row := range req.Tiers {
+	for _, row := range req.Tiers {
 		t := service.MembershipTier{Level: *row.Level, DisplayName: strings.TrimSpace(*row.DisplayName), BenefitNote: strings.TrimSpace(*row.BenefitNote)}
 		if json.Unmarshal(row.RequiredRecharge, &t.RequiredRecharge) != nil || json.Unmarshal(row.ReferenceConcurrency, &t.ReferenceConcurrency) != nil {
 			response.BadRequest(c, "Threshold and reference concurrency must be numbers or null")
@@ -180,16 +185,16 @@ func (h *MembershipHandler) PublishCatalog(c *gin.Context) {
 				response.BadRequest(c, "Media storage quota must be an integer or null")
 				return
 			}
-		} else if existing != nil && i < len(existing.Tiers) {
-			t.MediaStorageQuotaMB = existing.Tiers[i].MediaStorageQuotaMB
+		} else if existing, ok := existingByLevel[t.Level]; ok {
+			t.MediaStorageQuotaMB = existing.MediaStorageQuotaMB
 		}
 		if len(row.MediaRetentionDays) > 0 {
 			if json.Unmarshal(row.MediaRetentionDays, &t.MediaRetentionDays) != nil {
 				response.BadRequest(c, "Media retention days must be an integer or null")
 				return
 			}
-		} else if existing != nil && i < len(existing.Tiers) {
-			t.MediaRetentionDays = existing.Tiers[i].MediaRetentionDays
+		} else if existing, ok := existingByLevel[t.Level]; ok {
+			t.MediaRetentionDays = existing.MediaRetentionDays
 		}
 		catalog.Tiers = append(catalog.Tiers, t)
 	}

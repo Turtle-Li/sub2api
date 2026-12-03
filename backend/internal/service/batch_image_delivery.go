@@ -280,12 +280,23 @@ func (s *BatchImageDeliveryService) indexCompletedArchive(ctx context.Context, j
 	marker := batchImageCOSArchiveMarker(len(output.Files))
 	now := time.Now()
 	params := make([]CreateBatchImageItemParams, 0, len(expected))
-	for _, item := range expected {
+	perItemBytes := int64(0)
+	remBytes := int64(0)
+	if len(expected) > 0 && output.SourceBytes > 0 {
+		perItemBytes = output.SourceBytes / int64(len(expected))
+		remBytes = output.SourceBytes % int64(len(expected))
+	}
+	for idx, item := range expected {
+		itemBytes := perItemBytes
+		if idx == 0 {
+			itemBytes += remBytes
+		}
 		params = append(params, CreateBatchImageItemParams{
 			JobID:                job.BatchID,
 			CustomID:             item.CustomID,
 			Status:               BatchImageItemStatusResultAvailable,
 			ProviderSourceObject: &marker,
+			SourceByteLength:     batchImagePositiveInt64Ptr(itemBytes),
 			ImageCount:           1,
 			IndexedAt:            &now,
 		})

@@ -16,6 +16,7 @@ export interface CloudStorageBadgeProps {
 export function CloudStorageBadge({ userId, refreshKey, onOpenMembership }: CloudStorageBadgeProps) {
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const seqRef = useRef(0)
+  const prevRefreshRef = useRef(refreshKey)
   const [usage, setUsage] = useState<UserMediaCloudUsage | null>(null)
   const [loading, setLoading] = useState(false)
   const [open, setOpen] = useState(false)
@@ -40,6 +41,7 @@ export function CloudStorageBadge({ userId, refreshKey, onOpenMembership }: Clou
   useEffect(() => {
     setUsage(null)
     setOpen(false)
+    prevRefreshRef.current = refreshKey
     void load()
     return () => {
       seqRef.current += 1
@@ -47,7 +49,8 @@ export function CloudStorageBadge({ userId, refreshKey, onOpenMembership }: Clou
   }, [load])
 
   useEffect(() => {
-    if (refreshKey && refreshKey > 0) {
+    if (refreshKey !== undefined && refreshKey !== prevRefreshRef.current) {
+      prevRefreshRef.current = refreshKey
       void load()
     }
   }, [refreshKey, load])

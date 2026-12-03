@@ -465,6 +465,7 @@ func (i *BatchImageResultIndexer) indexShanghai(ctx context.Context, job *BatchI
 	return i.commitItems(ctx, job, []CreateBatchImageItemParams{{
 		JobID: job.BatchID, CustomID: customID, Status: BatchImageItemStatusSuccess,
 		ProviderSourceObject: batchImageOptionalStringPtr(batchImageUpscaleMarker),
+		SourceByteLength:     batchImagePositiveInt64Ptr(output.sizeBytes),
 		MimeType:             batchImageOptionalStringPtr(output.mimeType), FileExtension: batchImageOptionalStringPtr(output.extension),
 		ImageCount: output.imageCount, PreviewSize: output.previewSize, IndexedAt: &now,
 	}}, &BatchImageIndexResult{SuccessCount: 1, TotalCount: 1})
@@ -590,6 +591,7 @@ func (d batchImageUpscaleDelivery) publishShanghai(ctx context.Context, job *Bat
 	}
 	return &batchImageUpscaledOutput{
 		mimeType: image.MimeType, extension: ext, imageCount: 1,
+		sizeBytes:   image.Bytes,
 		previewSize: &BatchImagePreviewSize{Width: image.Width, Height: image.Height},
 	}, nil
 }

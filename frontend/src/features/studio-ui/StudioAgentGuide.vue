@@ -22,7 +22,7 @@
         to="/keys"
         class="mx-1 font-medium text-primary-600 underline dark:text-primary-400"
         @click="closeDialog"
-      >API 密钥</router-link>页面创建一把绑定对应{{ label }}分组的普通 API Key，写入本地环境变量或 <code class="rounded bg-gray-100 px-1 py-0.5 text-xs dark:bg-dark-800">.env</code> 文件（如 <code class="rounded bg-gray-100 px-1 py-0.5 text-xs dark:bg-dark-800">{{ envKeyName }}</code>），再把下面的 Markdown 复制给你的 AI。指南不含密钥，请勿把真实 Key 发到聊天里。<strong>通过 API 生成的作品独立交付，默认不进入网页工作台列表，也不占用个人云盘空间。</strong>
+      >API 密钥</router-link>页面创建一把绑定「<strong>{{ label }}聚合分组</strong>」（一把 Key 即可覆盖全部{{ label }}模型，也可按需绑定单个专用分组）的普通 API Key，写入本地环境变量或 <code class="rounded bg-gray-100 px-1 py-0.5 text-xs dark:bg-dark-800">.env</code> 文件（如 <code class="rounded bg-gray-100 px-1 py-0.5 text-xs dark:bg-dark-800">{{ envKeyName }}</code>），再把下面的 Markdown 复制给你的 AI。指南不含密钥，请勿把真实 Key 发到聊天里。<strong>通过 API 生成的作品独立交付，默认不进入网页工作台列表，也不占用个人云盘空间。</strong>
     </p>
     <label
       :for="`guide-${kind}-text`"
