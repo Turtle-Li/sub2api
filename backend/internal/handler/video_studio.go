@@ -74,11 +74,23 @@ func (h *OpenAIGatewayHandler) studioModels(c *gin.Context, store service.VideoS
 		return nil, err
 	}
 	if h.cfg != nil && h.cfg.Gateway.VideoStudioShareConfiguredGroups {
-		for _, id := range []int64{h.cfg.Gateway.VideoStudioMuseGroupID, h.cfg.Gateway.VideoStudioH3GroupID, h.cfg.Gateway.VideoStudioKlingGroupID} {
+		for _, id := range []int64{h.cfg.Gateway.VideoStudioUnifiedGroupID, h.cfg.Gateway.VideoStudioMuseGroupID, h.cfg.Gateway.VideoStudioH3GroupID, h.cfg.Gateway.VideoStudioKlingGroupID} {
 			if id > 0 && !slices.Contains(ids, id) {
 				ids = append(ids, id)
 			}
 		}
+	}
+	if h.cfg != nil && h.cfg.Gateway.VideoStudioUnifiedGroupID > 0 && len(ids) > 1 {
+		unifiedID := h.cfg.Gateway.VideoStudioUnifiedGroupID
+		slices.SortStableFunc(ids, func(a, b int64) int {
+			if (a == unifiedID) == (b == unifiedID) {
+				return 0
+			}
+			if a == unifiedID {
+				return -1
+			}
+			return 1
+		})
 	}
 	keys, err := h.apiKeyService.VideoStudioWalletGrants(ctx, user, ids)
 	if err != nil {
@@ -384,15 +396,16 @@ func matchesStudioGrant(key *service.APIKey, job service.VideoStudioJob) bool {
 		return false
 	}
 	if job.Model == service.MuseVideoModel {
-		return (key.ID == service.VideoStudioWalletSlot || g.IsExclusive || (key.User != nil && key.User.CanBindGroup(g.ID, g.IsExclusive))) && g.IsMuseMediaOnly()
+		return (key.ID == service.VideoStudioWalletSlot || g.IsExclusive || (key.User != nil && key.User.CanBindGroup(g.ID, g.IsExclusive))) &&
+			(g.IsMuseMediaOnly() || service.IsUnifiedVideoGroup(g))
 	}
 	if job.Model == service.KlingVideoModel {
-		return service.IsKlingVideoGroup(g)
+		return service.IsKlingVideoGroup(g) || service.IsUnifiedVideoGroup(g)
 	}
 	if job.Model == service.GoodPutWanVideoModel {
-		return service.IsGoodPutWanVideoGroup(g)
+		return service.IsGoodPutWanVideoGroup(g) || service.IsUnifiedVideoGroup(g)
 	}
-	return service.IsGoodPutVideoModel(job.Model) && service.IsGoodPutVideoGroup(g)
+	return service.IsGoodPutVideoModel(job.Model) && (service.IsGoodPutVideoGroup(g) || service.IsUnifiedVideoGroup(g))
 }
 
 func studioAgentOwnsJob(c *gin.Context, j service.VideoStudioJob) bool {

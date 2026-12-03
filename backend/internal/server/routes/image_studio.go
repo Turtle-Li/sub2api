@@ -12,6 +12,9 @@ func registerImageStudioRoutes(authenticated *gin.RouterGroup, h *handler.Handle
 	studio := authenticated.Group("/image-studio")
 	policy := handler.MediaStudioPolicyRoutes(settings)
 	if settings != nil {
+		if h.BatchImage != nil {
+			h.BatchImage.SetImageStudioWalletSettings(settings)
+		}
 		studio.GET("/keys", h.BatchImage.ImageStudioWalletDirectory(settings), h.APIKey.ListImageStudioKeys)
 		wallet := studio.Group("/wallet", middleware.RequestBodyLimit(cfg.Gateway.MaxBodySize))
 		admit := h.BatchImage.ImageStudioWalletSession(settings, true)

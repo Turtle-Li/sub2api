@@ -62,6 +62,33 @@ func TestCountGeminiImageOutputs(t *testing.T) {
 			want: 2,
 		},
 		{
+			// Gemini 思考生图模型（如 gemini-3-pro-image）会在 parts 里返回 thought=true 的中间草图，
+			// 上游只对最终成品图按图片计费，不能把思考草图算成第 2 张图。
+			name: "thought draft image plus final image counts once",
+			payload: geminiImageResponse(`{"thought":true,"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},` +
+				`{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}}`),
+			want: 1,
+		},
+		{
+			name: "thought fileData draft image ignored",
+			payload: geminiImageResponse(`{"thought":true,"fileData":{"mimeType":"image/png","fileUri":"gs://bucket/draft.png"}},` +
+				`{"fileData":{"mimeType":"image/png","fileUri":"gs://bucket/final.png"}}`),
+			want: 1,
+		},
+		{
+			name: "multiple thought draft images plus two final images",
+			payload: geminiImageResponse(`{"thought":true,"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},` +
+				`{"thought":true,"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},` +
+				`{"thought":false,"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},` +
+				`{"inlineData":{"mimeType":"image/webp","data":"` + geminiTestPNG + `"}}`),
+			want: 2,
+		},
+		{
+			name:    "only thought draft image counts zero",
+			payload: geminiImageResponse(`{"thought":true,"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}}`),
+			want:    0,
+		},
+		{
 			name:    "uppercase mime type",
 			payload: geminiImageResponse(`{"inlineData":{"mimeType":"IMAGE/PNG","data":"` + geminiTestPNG + `"}}`),
 			want:    1,
@@ -245,6 +272,29 @@ func TestHandleNativeNonStreamingResponse_FeedsImageCounter(t *testing.T) {
 
 	require.Equal(t, 1, observedGeminiImageOutputs(c))
 	require.Equal(t, 1, resolveGeminiImageCount(c, "nana-banana-2", "nana-banana-2"))
+}
+
+func TestHandleNativeNonStreamingResponse_SkipsThoughtDraftImage(t *testing.T) {
+	c := newGeminiImageTestContext(t)
+	beginGeminiImageOutputObservation(c)
+
+	body := geminiImageResponse(
+		`{"thought":true,"text":"planning composition"},` +
+			`{"thought":true,"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}},` +
+			`{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}}`)
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+
+	svc := &GeminiMessagesCompatService{}
+	usage, err := svc.handleNativeNonStreamingResponse(c, resp, false, nil, "")
+	require.NoError(t, err)
+	require.NotNil(t, usage)
+
+	require.Equal(t, 1, observedGeminiImageOutputs(c))
+	require.Equal(t, 1, resolveGeminiImageCount(c, "gemini-3-pro-image", "gemini-3-pro-image"))
 }
 
 // fileData from a custom native model must reach per-image billing without

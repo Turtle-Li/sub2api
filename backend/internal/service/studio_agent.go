@@ -96,6 +96,9 @@ func eligibleStudioAgentChannel(cfg *config.Config, kind string, g *Group) bool 
 		if cfg == nil || !cfg.Gateway.VideoStudioEnabled || !GroupAllowsImageGeneration(g) {
 			return false
 		}
+		if isConfiguredUnifiedVideoGroup(cfg, g) {
+			return true
+		}
 		if g.IsMuseMediaOnly() && slices.Contains(g.ModelAllowlist.Models, MuseVideoModel) {
 			pin := cfg.Gateway.VideoStudioMuseGroupID
 			return pin == g.ID || (pin == 0 && g.IsExclusive)

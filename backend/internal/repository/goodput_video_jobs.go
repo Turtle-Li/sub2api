@@ -113,7 +113,10 @@ func (r videoJobLedger) ReserveVideoJob(ctx context.Context, job service.Durable
 	if err := tx.QueryRowContext(ctx, `SELECT is_exclusive FROM groups WHERE id=$1 AND deleted_at IS NULL AND status='active'
 		AND (is_exclusive OR $2::text NOT IN ('wan/wan3.0-video','kling-video-v3') OR
 		 (platform='openai' AND subscription_type='standard' AND allow_image_generation AND models_list_config @> '{"enabled":true}'::jsonb
-		  AND models_list_config->'models'=jsonb_build_array($2::text))) FOR SHARE`, job.GroupID, job.Model).Scan(&exclusive); errors.Is(err, sql.ErrNoRows) {
+		  AND (models_list_config->'models'=jsonb_build_array($2::text)
+		       OR (models_list_config->'models' ? $2::text
+		           AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(models_list_config->'models') AS m(val)
+		                           WHERE m.val NOT IN ('muse-video','minimax/h3','minimax/h3-fast','wan/wan3.0-video','kling-video-v3')))))) FOR SHARE`, job.GroupID, job.Model).Scan(&exclusive); errors.Is(err, sql.ErrNoRows) {
 		return service.ErrGoodPutVideoGroup
 	} else if err != nil {
 		return err

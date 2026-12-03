@@ -1268,6 +1268,7 @@ const (
 type GatewayConfig struct {
 	OpenAIStandby OpenAIStandbyConfig `mapstructure:"openai_standby"`
 
+	VideoStudioUnifiedGroupID        int64  `mapstructure:"video_studio_unified_group_id"`
 	VideoStudioH3GroupID             int64  `mapstructure:"video_studio_h3_group_id"`
 	VideoStudioKlingGroupID          int64  `mapstructure:"video_studio_kling_group_id"`
 	VideoStudioShareConfiguredGroups bool   `mapstructure:"video_studio_share_configured_groups"`
@@ -2430,6 +2431,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.openai_standby.account_ids", []int64{})
 	viper.SetDefault("gateway.video_studio_enabled", false)
 	viper.SetDefault("gateway.creative_canvas_enabled", false)
+	viper.SetDefault("gateway.video_studio_unified_group_id", 0)
 	viper.SetDefault("gateway.video_studio_muse_group_id", 0)
 	viper.SetDefault("gateway.video_studio_h3_group_id", 0)
 	viper.SetDefault("gateway.video_studio_kling_group_id", 0)
@@ -3255,7 +3257,7 @@ func (c *Config) Validate() error {
 	if c.Gateway.OpenAIStandby.Enabled && !c.Gateway.Scheduling.DbFallbackEnabled {
 		return fmt.Errorf("gateway.openai_standby requires gateway.scheduling.db_fallback_enabled; the primary's scheduler cache is not used")
 	}
-	if c.Gateway.VideoStudioMuseGroupID < 0 || c.Gateway.VideoStudioH3GroupID < 0 || c.Gateway.VideoStudioKlingGroupID < 0 {
+	if c.Gateway.VideoStudioUnifiedGroupID < 0 || c.Gateway.VideoStudioMuseGroupID < 0 || c.Gateway.VideoStudioH3GroupID < 0 || c.Gateway.VideoStudioKlingGroupID < 0 {
 		return fmt.Errorf("video studio group IDs must be non-negative")
 	}
 	if c.Gateway.VideoStudioH3GroupID > 0 && c.Gateway.VideoStudioH3GroupID != c.Gateway.GoodPutVideoPublicGroupID {

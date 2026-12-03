@@ -226,3 +226,106 @@ func TestImageStudioWalletRoutesRequireLoginButNotAPIKeyOrGroupMembership(t *tes
 		require.Equal(t, []int64{7, service.ImageStudioWalletOwnerSlot}, jobs.owner)
 	})
 }
+
+type walletRouteMultiAccounts struct {
+	service.BatchImageAccountSelectionRepository
+	accounts []*service.Account
+}
+
+func (r walletRouteMultiAccounts) GetByIDs(_ context.Context, ids []int64) ([]*service.Account, error) {
+	var out []*service.Account
+	for _, id := range ids {
+		for _, a := range r.accounts {
+			if a.ID == id {
+				out = append(out, a)
+			}
+		}
+	}
+	return out, nil
+}
+
+type walletRouteVertexProvider struct{ service.BatchImageProvider }
+
+func (walletRouteVertexProvider) Name() string                          { return service.BatchImageProviderVertex }
+func (walletRouteVertexProvider) SupportsAccount(*service.Account) bool { return true }
+
+func TestAggregatedImageWalletPlainAPIKeyRoutesAcrossProviders(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cfg := &config.Config{BatchImage: config.BatchImageConfig{Enabled: true}}
+	cfg.Gateway.MaxBodySize = 1024 * 1024
+	repo := &walletRouteSettings{value: `{"group_id":45,"account_ids":[3,249]}`}
+	settings := service.NewSettingService(repo, cfg)
+	priceOpenAI := 0.20
+	priceGemini := 0.413952
+	groupID := int64(45)
+	group := &service.Group{
+		ID: groupID, Status: service.StatusActive, Platform: service.PlatformOpenAI,
+		SubscriptionType: service.SubscriptionTypeStandard, AllowImageGeneration: true,
+		AllowBatchImageGeneration: true, IsExclusive: false,
+		RateMultiplier: 1, ImageRateIndependent: true, ImageRateMultiplier: 1,
+		BatchImageDiscountMultiplier: 1, BatchImageHoldMultiplier: 1,
+		ModelAllowlist: service.GroupModelAllowlist{
+			Enabled: true,
+			Models:  []string{"gpt-image-2.6-flare", "gemini-3-pro-image"},
+		},
+		ModelPricing: []service.ChannelModelPricing{
+			{
+				Models: []string{"gpt-image-2.6-flare"}, BillingMode: service.BillingModeImage, Currency: service.PricingCurrencyCNY,
+				Intervals: []service.PricingInterval{{TierLabel: "1K", PerRequestPrice: &priceOpenAI}},
+			},
+			{
+				Models: []string{"gemini-3-pro-image"}, BillingMode: service.BillingModeImage, Currency: service.PricingCurrencyCNY,
+				Intervals: []service.PricingInterval{{TierLabel: "1K", PerRequestPrice: &priceGemini}},
+			},
+		},
+	}
+	accounts := []*service.Account{
+		{
+			ID: 3, Status: service.StatusActive, Schedulable: true, Platform: service.PlatformGemini,
+			Type:        service.AccountTypeServiceAccount,
+			Credentials: map[string]any{"model_mapping": map[string]any{"gemini-3-pro-image": "gemini-3-pro-image"}},
+		},
+		{
+			ID: 249, Status: service.StatusActive, Schedulable: true, Platform: service.PlatformOpenAI,
+			Type:        service.AccountTypeAPIKey,
+			Credentials: map[string]any{"model_mapping": map[string]any{"gpt-image-2.6-flare": "gpt-image-2.6-flare"}},
+		},
+	}
+	jobs := &walletRouteJobs{}
+	billing := &walletRouteBilling{}
+	batch := handler.NewBatchImageHandler(&service.BatchImagePublicService{
+		Config: cfg, Repo: jobs, GroupRepo: walletRouteGroups{group}, AccountRepo: walletRouteMultiAccounts{accounts: accounts},
+		BillingRepo: billing, Pricing: walletRoutePricing{},
+		ProviderRegistry: service.NewBatchImageProviderRegistry(walletRouteProvider{}, walletRouteVertexProvider{}),
+	}, nil, nil)
+	batch.SetImageStudioWalletSettings(settings)
+
+	apiKey := &service.APIKey{ID: 196, UserID: 9, GroupID: &groupID, Group: group}
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyAPIKey), apiKey)
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 9})
+		c.Next()
+	})
+	router.GET("/v1/media/image/models", batch.Models)
+	router.POST("/v1/media/image/jobs", batch.Submit)
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/media/image/models", nil))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"gemini-3-pro-image"`)
+	require.Contains(t, w.Body.String(), `"gpt-image-2.6-flare"`)
+	require.Contains(t, w.Body.String(), `0.413952`)
+
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/media/image/jobs",
+		strings.NewReader(`{"model":"gemini-3-pro-image","provider":"vertex","image_size":"1K","items":[{"custom_id":"s1","prompt":"cat"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", "agg-img-key-1")
+	router.ServeHTTP(w, req)
+	require.Equal(t, http.StatusPaymentRequired, w.Code, w.Body.String())
+	require.Len(t, billing.reservations, 1)
+	require.EqualValues(t, 9, billing.reservations[0].UserID)
+	require.EqualValues(t, 196, billing.reservations[0].APIKeyID)
+	require.InDelta(t, priceGemini, billing.reservations[0].HoldAmount, 1e-9)
+}

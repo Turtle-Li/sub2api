@@ -40,7 +40,7 @@ func (s *OpenAIGatewayService) HasGoodPutVideoPrice(ctx context.Context, key *AP
 }
 
 func (s *OpenAIGatewayService) hasGoodPutVideoPrice(ctx context.Context, key *APIKey, model string) bool {
-	if key == nil || !IsGoodPutVideoGroup(key.Group) || !slices.Contains(key.Group.ModelAllowlist.Models, model) {
+	if key == nil || (!IsGoodPutVideoGroup(key.Group) && !isVideoStudioModelOnly(key.Group)) || !slices.Contains(key.Group.ModelAllowlist.Models, model) {
 		return false
 	}
 	if model == GoodPutWanVideoModel {

@@ -54,6 +54,9 @@ func RegisterGatewayRoutes(
 	clientRequestID := middleware.ClientRequestID()
 	opsErrorLogger := handler.OpsErrorLoggerMiddleware(opsService)
 	endpointNorm := handler.InboundEndpointMiddleware()
+	if h.BatchImage != nil && settingService != nil {
+		h.BatchImage.SetImageStudioWalletSettings(settingService)
+	}
 	registerStudioAgentRoutes(r, h, apiKeyService, cfg, groupBodyLimit, bodyMemoryBudget, clientRequestID, opsErrorLogger, endpointNorm, handler.MediaStudioPolicyRoutes(settingService))
 	compositeTarget := compositeTargetPlatformMiddleware(compositeResolver)
 	compositeGeminiTarget := compositeGeminiTargetPlatformMiddleware(compositeResolver)
@@ -157,6 +160,26 @@ func RegisterGatewayRoutes(
 	}
 	videoGenerationHandler := func(c *gin.Context) {
 		if key, ok := middleware.GetAPIKeyFromContext(c); ok && key != nil && key.Group != nil && key.Group.Platform == service.PlatformOpenAI {
+			if service.IsUnifiedVideoGroup(key.Group) {
+				body, err := pkghttputil.ReadRequestBodyWithPrealloc(c.Request)
+				if err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"type": "invalid_request_error", "message": "Failed to read request body"}})
+					return
+				}
+				requestmodel.ResetRequestBody(c.Request, body)
+				model := strings.TrimSpace(requestmodel.FromBody(c.GetHeader("Content-Type"), body))
+				switch {
+				case model == service.KlingVideoModel:
+					h.OpenAIGateway.KlingVideoGeneration(c)
+				case service.IsGoodPutVideoModel(model):
+					h.OpenAIGateway.GoodPutVideoGeneration(c)
+				case model == service.MuseVideoModel:
+					h.OpenAIGateway.MuseVideoGeneration(c)
+				default:
+					c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"type": "invalid_request_error", "message": "Unsupported video model for this group"}})
+				}
+				return
+			}
 			if service.IsKlingVideoGroup(key.Group) {
 				h.OpenAIGateway.KlingVideoGeneration(c)
 				return

@@ -20,18 +20,29 @@ import (
 )
 
 type BatchImageHandler struct {
-	service  *service.BatchImagePublicService
-	download *service.BatchImageDownloadService
-	cleanup  *service.BatchImageCleanupService
-	openAI   *OpenAIGatewayHandler
+	service        *service.BatchImagePublicService
+	download       *service.BatchImageDownloadService
+	cleanup        *service.BatchImageCleanupService
+	openAI         *OpenAIGatewayHandler
+	walletSettings imageStudioWalletSettings
 }
 
 func NewBatchImageHandler(service *service.BatchImagePublicService, download *service.BatchImageDownloadService, cleanup *service.BatchImageCleanupService) *BatchImageHandler {
 	return &BatchImageHandler{service: service, download: download, cleanup: cleanup}
 }
 
+func (h *BatchImageHandler) SetImageStudioWalletSettings(settings imageStudioWalletSettings) {
+	if h != nil {
+		h.walletSettings = settings
+	}
+}
+
 func (h *BatchImageHandler) Submit(c *gin.Context) {
-	owner, ok := batchImageOwnerFromContext(c)
+	owner, ok, err := h.batchImageOwnerForRouting(c)
+	if err != nil {
+		batchImageError(c, err)
+		return
+	}
 	if !ok {
 		batchImageError(c, infraerrors.New(http.StatusUnauthorized, "API_KEY_REQUIRED", "API key is required"))
 		return
@@ -182,7 +193,11 @@ func (h *BatchImageHandler) List(c *gin.Context) {
 }
 
 func (h *BatchImageHandler) Models(c *gin.Context) {
-	owner, ok := batchImageOwnerFromContext(c)
+	owner, ok, err := h.batchImageOwnerForRouting(c)
+	if err != nil {
+		batchImageError(c, err)
+		return
+	}
 	if !ok {
 		batchImageError(c, infraerrors.New(http.StatusUnauthorized, "API_KEY_REQUIRED", "API key is required"))
 		return
@@ -403,6 +418,25 @@ func (h *BatchImageHandler) DeleteOutputs(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, got)
+}
+
+func (h *BatchImageHandler) batchImageOwnerForRouting(c *gin.Context) (service.BatchImageOwner, bool, error) {
+	owner, ok := batchImageOwnerFromContext(c)
+	if !ok || owner.StudioWallet {
+		return owner, ok, nil
+	}
+	if h == nil || h.walletSettings == nil || owner.GroupID == nil || *owner.GroupID <= 0 {
+		return owner, true, nil
+	}
+	cfg, err := h.walletSettings.ImageStudioWalletConfig(c.Request.Context())
+	if err != nil {
+		return service.BatchImageOwner{}, false, infraerrors.ServiceUnavailable("IMAGE_STUDIO_WALLET_UNAVAILABLE", "Image wallet configuration is unavailable").WithCause(err)
+	}
+	if cfg.GroupID > 0 && *owner.GroupID == cfg.GroupID && len(cfg.AccountIDs) > 0 {
+		owner.AggregatedWallet = true
+		owner.StudioAccountIDs = cfg.AccountIDs
+	}
+	return owner, true, nil
 }
 
 func batchImageOwnerFromContext(c *gin.Context) (service.BatchImageOwner, bool) {

@@ -32,7 +32,7 @@ func (s *APIKeyService) VideoStudioWalletGrants(ctx context.Context, userID int6
 		if g == nil || g.ID != id || !g.IsActive() || g.SubscriptionType != SubscriptionTypeStandard || !GroupAllowsImageGeneration(g) {
 			continue
 		}
-		videoGroup := g.IsMuseMediaOnly() || IsGoodPutVideoGroup(g) || (IsKlingVideoGroup(g) && (g.IsExclusive || isConfiguredKlingVideoGroup(s.cfg, g)))
+		videoGroup := isConfiguredUnifiedVideoGroup(s.cfg, g) || g.IsMuseMediaOnly() || IsGoodPutVideoGroup(g) || (IsKlingVideoGroup(g) && (g.IsExclusive || isConfiguredKlingVideoGroup(s.cfg, g)))
 		if !videoGroup || !studioWalletAccess(s.cfg, user, g) {
 			continue
 		}
@@ -44,6 +44,20 @@ func (s *APIKeyService) VideoStudioWalletGrants(ctx context.Context, userID int6
 func (s *OpenAIGatewayService) StudioModelGroup(g *Group, model string) bool {
 	if g == nil || !slices.Contains(g.ModelAllowlist.Models, model) {
 		return false
+	}
+	if s != nil && isConfiguredUnifiedVideoGroup(s.cfg, g) {
+		switch model {
+		case MuseVideoModel:
+			return true
+		case KlingVideoModel:
+			return s.CanSubmitKlingVideo(g)
+		case GoodPutWanVideoModel:
+			return s.cfg != nil && s.cfg.Gateway.GoodPutVideoWanEnabled
+		case GoodPutH3Model:
+			return true
+		default:
+			return false
+		}
 	}
 	if model == MuseVideoModel {
 		if !g.IsMuseMediaOnly() {
@@ -88,7 +102,8 @@ func studioSharedGroup(cfg *config.Config, g *Group) bool {
 	if cfg == nil || g == nil || g.ID <= 0 || !cfg.Gateway.VideoStudioShareConfiguredGroups {
 		return false
 	}
-	return (cfg.Gateway.VideoStudioMuseGroupID == g.ID && g.IsMuseMediaOnly()) ||
+	return isConfiguredUnifiedVideoGroup(cfg, g) ||
+		(cfg.Gateway.VideoStudioMuseGroupID == g.ID && g.IsMuseMediaOnly()) ||
 		(cfg.Gateway.VideoStudioH3GroupID == g.ID && cfg.Gateway.GoodPutVideoPublicGroupID == g.ID && IsGoodPutVideoGroup(g)) ||
 		(cfg.Gateway.VideoStudioKlingGroupID == g.ID && IsKlingVideoGroup(g) && g.IsExclusive)
 }

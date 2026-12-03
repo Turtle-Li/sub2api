@@ -74,7 +74,7 @@ func (s *OpenAIGatewayService) SubmitMuseStudioJob(ctx context.Context, c *gin.C
 	if err != nil {
 		return nil, fmt.Errorf("%w: Muse channel unavailable", ErrGoodPutVideoGroup)
 	}
-	if err := r.ReserveVideoJob(ctx, j, s.cfg != nil && s.cfg.Gateway.VideoStudioMuseGroupID == j.GroupID); err != nil {
+	if err := r.ReserveVideoJob(ctx, j, s.cfg != nil && (s.cfg.Gateway.VideoStudioMuseGroupID == j.GroupID || s.cfg.Gateway.VideoStudioUnifiedGroupID == j.GroupID)); err != nil {
 		return nil, err
 	}
 	s.invalidateGoodPutWallet(ctx, j.UserID)

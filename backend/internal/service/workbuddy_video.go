@@ -45,13 +45,23 @@ func (s *OpenAIGatewayService) workBuddyVideoAccountMatches(account *Account, mo
 }
 
 func (s *OpenAIGatewayService) PreferWorkBuddyVideoH3(group *Group) bool {
-	return s.workBuddyVideoOrigin() != "" && s.cfg.Gateway.WorkBuddyVideoPreferH3 &&
-		!IsGoodPutWanVideoGroup(group) && s.CanSubmitGoodPutVideo(group)
+	if s.workBuddyVideoOrigin() == "" || !s.cfg.Gateway.WorkBuddyVideoPreferH3 {
+		return false
+	}
+	if isConfiguredUnifiedVideoGroup(s.cfg, group) {
+		return group.ModelAllowlist.Allows(GoodPutH3Model)
+	}
+	return !IsGoodPutWanVideoGroup(group) && s.CanSubmitGoodPutVideo(group)
 }
 
 func isConfiguredKlingVideoGroup(cfg *config.Config, group *Group) bool {
-	return cfg != nil && IsKlingVideoGroup(group) && group.SubscriptionType == SubscriptionTypeStandard &&
-		group.ID > 0 && cfg.Gateway.VideoStudioKlingGroupID == group.ID
+	if cfg == nil || group == nil || group.ID <= 0 || group.SubscriptionType != SubscriptionTypeStandard {
+		return false
+	}
+	if isConfiguredUnifiedVideoGroup(cfg, group) {
+		return group.ModelAllowlist.Allows(KlingVideoModel)
+	}
+	return IsKlingVideoGroup(group) && cfg.Gateway.VideoStudioKlingGroupID == group.ID
 }
 
 func (s *OpenAIGatewayService) CanSubmitKlingVideo(group *Group) bool {

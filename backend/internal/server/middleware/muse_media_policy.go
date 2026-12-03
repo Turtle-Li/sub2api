@@ -27,6 +27,8 @@ func GatewayGroupModelAllowlist() gin.HandlerFunc {
 				model = "Kling 3.0"
 			case service.IsGoodPutWanVideoGroup(key.Group):
 				model = "Wan 3.0"
+			case service.IsUnifiedVideoGroup(key.Group):
+				model = "Video studio"
 			}
 			if model != "" {
 				service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)

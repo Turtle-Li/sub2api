@@ -100,7 +100,12 @@ type BatchImageOwner struct {
 	APIKeyID         int64
 	GroupID          *int64
 	StudioWallet     bool
+	AggregatedWallet bool
 	StudioAccountIDs []int64
+}
+
+func (o BatchImageOwner) usesStudioWalletRouting() bool {
+	return o.StudioWallet || o.AggregatedWallet
 }
 
 type BatchImagePublicService struct {
@@ -883,7 +888,7 @@ func (s *BatchImagePublicService) ListModels(ctx context.Context, owner BatchIma
 		return nil, err
 	}
 	for _, providerName := range batchImageProviderSelectionOrder("") {
-		if !owner.StudioWallet && groupPlatform != "" && batchImageProviderPlatform(providerName) != groupPlatform {
+		if !owner.usesStudioWalletRouting() && groupPlatform != "" && batchImageProviderPlatform(providerName) != groupPlatform {
 			continue
 		}
 		provider, ok := s.ProviderRegistry.Get(providerName)
@@ -965,7 +970,7 @@ func (s *BatchImagePublicService) ListModels(ctx context.Context, owner BatchIma
 		for _, model := range models {
 			prices := pricesByProvider[providerName][model]
 			caps := s.modelCapabilities(model)
-			if owner.StudioWallet {
+			if owner.usesStudioWalletRouting() {
 				caps = s.imageStudioWalletCapabilities(model, prices)
 				if len(caps.ImageSizes) == 0 {
 					continue
@@ -1914,7 +1919,7 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 			return nil, ErrBatchImageSettlementPricingMissing
 		}
 		if (!owner.StudioWallet && !group.AllowBatchImageGeneration) ||
-			(owner.StudioWallet && (!isImageStudioWalletGroup(group) || !group.ModelAllowlist.Allows(req.Model))) {
+			(owner.usesStudioWalletRouting() && (!isImageStudioWalletGroup(group) || !group.ModelAllowlist.Allows(req.Model))) {
 			return nil, ErrBatchImageGroupDisabled
 		}
 		groupDefaultMultiplier := group.RateMultiplier
@@ -1945,7 +1950,7 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 		if group.BatchImageHoldMultiplier >= 0 {
 			holdMultiplier = group.BatchImageHoldMultiplier
 		}
-		if owner.StudioWallet {
+		if owner.usesStudioWalletRouting() {
 			unit, err = imageStudioWalletUnitPrice(group, req.Model, req.ImageSize)
 			if err != nil {
 				return nil, err
@@ -2010,7 +2015,7 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 	if resolver, ok := s.Pricing.(*BatchImageModelPricingResolver); ok && resolver.Resolver != nil {
 		policy := resolver.Resolver.billingService.currentCurrencyPolicy()
 		currency = policy.SettlementCurrency
-		if currency == "CNY" && !owner.StudioWallet && !batchImageUsesOpenAIWalletPricing(provider, group) {
+		if currency == "CNY" && !owner.usesStudioWalletRouting() && !batchImageUsesOpenAIWalletPricing(provider, group) {
 			unit *= policy.USDToCNYRate
 		}
 	}

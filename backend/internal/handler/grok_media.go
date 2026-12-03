@@ -89,7 +89,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		h.errorResponse(c, http.StatusUnauthorized, "authentication_error", "Invalid API key")
 		return
 	}
-	if endpoint.IsGoodPutVideo() && !service.IsGoodPutVideoGroup(apiKey.Group) {
+	if endpoint.IsGoodPutVideo() && !service.IsGoodPutVideoGroup(apiKey.Group) && !service.IsUnifiedVideoGroup(apiKey.Group) {
 		h.errorResponse(c, http.StatusNotFound, "not_found_error", "GoodPut video is not available for this group")
 		return
 	}
@@ -253,12 +253,12 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			if err == nil && goodPutJob != nil {
 				goodPutPending = &service.GrokVideoPendingBilling{Model: goodPutJob.Model,
 					VideoDurationSeconds: goodPutJob.Seconds, VideoResolution: goodPutJob.Resolution, UpstreamTaskID: goodPutJob.NativeID}
-			} else if err == nil && !service.IsGoodPutWanVideoGroup(apiKey.Group) {
+			} else if err == nil && !service.IsGoodPutWanVideoGroup(apiKey.Group) && !service.IsUnifiedVideoGroup(apiKey.Group) {
 				goodPutPending, err = h.gatewayService.LoadGrokVideoPendingBilling(c.Request.Context(), requestID, subject.UserID, apiKey.ID)
 			}
 		}
 		if err != nil || goodPutPending == nil || !service.IsGoodPutVideoModel(goodPutPending.Model) || !apiKey.Group.ModelAllowlist.Allows(goodPutPending.Model) ||
-			(goodPutPending.Model == service.GoodPutWanVideoModel && !service.IsGoodPutWanVideoGroup(apiKey.Group)) {
+			(goodPutPending.Model == service.GoodPutWanVideoModel && !service.IsGoodPutWanVideoGroup(apiKey.Group) && !service.IsUnifiedVideoGroup(apiKey.Group)) {
 			h.errorResponse(c, http.StatusNotFound, "not_found_error", "GoodPut video task not found")
 			return
 		}

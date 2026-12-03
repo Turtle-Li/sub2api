@@ -39,6 +39,9 @@ func (s *OpenAIGatewayService) workBuddyVideoJobs() WorkBuddyVideoJobRepository 
 }
 
 func belongsToWorkBuddyVideoGroup(group *Group, model string) bool {
+	if isVideoStudioModelOnly(group) && group.ModelAllowlist.Allows(model) {
+		return model == GoodPutH3Model || model == KlingVideoModel
+	}
 	return (model == GoodPutH3Model && IsGoodPutVideoGroup(group) && group.ModelAllowlist.Allows(model)) ||
 		(model == KlingVideoModel && IsKlingVideoGroup(group))
 }
@@ -61,7 +64,7 @@ func (s *OpenAIGatewayService) FindWorkBuddyVideoJob(ctx context.Context, key *A
 // Require the separate Kling price: neither an unrelated flat group price nor
 // a channel/default fallback enables its catalogue or paid submission.
 func (s *OpenAIGatewayService) hasKlingVideoPrice(ctx context.Context, key *APIKey) bool {
-	if key == nil || !IsKlingVideoGroup(key.Group) {
+	if key == nil || (!IsKlingVideoGroup(key.Group) && !(isVideoStudioModelOnly(key.Group) && key.Group.ModelAllowlist.Allows(KlingVideoModel))) {
 		return false
 	}
 	return s.hasExplicitVideoPrice(ctx, key, KlingVideoModel)

@@ -170,7 +170,7 @@ func isImageStudioWalletAccount(account *Account) bool {
 }
 
 func (s *BatchImagePublicService) batchImageAccountsForOwner(ctx context.Context, owner BatchImageOwner) (func(string) ([]Account, error), error) {
-	if !owner.StudioWallet {
+	if !owner.usesStudioWalletRouting() {
 		return func(platform string) ([]Account, error) { return s.listCandidateAccounts(ctx, owner.GroupID, platform) }, nil
 	}
 	accounts, err := s.AccountRepo.GetByIDs(ctx, owner.StudioAccountIDs)
@@ -187,20 +187,38 @@ func (s *BatchImagePublicService) batchImageAccountsForOwner(ctx context.Context
 }
 
 func (s *BatchImagePublicService) ensureBatchImageOwnerGroup(ctx context.Context, owner BatchImageOwner, model string) error {
-	if !owner.StudioWallet {
-		return s.ensureGroupAllowsBatchImage(ctx, owner.GroupID, model)
+	if owner.StudioWallet {
+		if owner.APIKeyID != ImageStudioWalletOwnerSlot || owner.GroupID == nil || len(owner.StudioAccountIDs) == 0 {
+			return ErrImageStudioWalletUnavailable
+		}
+		group, err := s.ImageStudioWalletGroup(ctx, *owner.GroupID)
+		if err != nil {
+			return ErrImageStudioWalletUnavailable.WithCause(err)
+		}
+		if model != "" && !group.ModelAllowlist.Allows(model) {
+			return ErrBatchImageInvalidModel
+		}
+		return nil
 	}
-	if owner.APIKeyID != ImageStudioWalletOwnerSlot || owner.GroupID == nil || len(owner.StudioAccountIDs) == 0 {
-		return ErrImageStudioWalletUnavailable
+	if owner.AggregatedWallet {
+		if owner.APIKeyID <= 0 || owner.GroupID == nil || *owner.GroupID <= 0 || len(owner.StudioAccountIDs) == 0 {
+			return ErrBatchImageGroupDisabled
+		}
+		group, err := s.ImageStudioWalletGroup(ctx, *owner.GroupID)
+		if err != nil {
+			return ErrBatchImageGroupDisabled
+		}
+		if !group.AllowBatchImageGeneration {
+			return ErrBatchImageGroupDisabled
+		}
+		if strings.TrimSpace(model) != "" {
+			if _, ok := batchImageModelPlatform(model); !ok || !group.ModelAllowlist.Allows(model) {
+				return ErrBatchImageInvalidModel
+			}
+		}
+		return nil
 	}
-	group, err := s.ImageStudioWalletGroup(ctx, *owner.GroupID)
-	if err != nil {
-		return ErrImageStudioWalletUnavailable.WithCause(err)
-	}
-	if model != "" && !group.ModelAllowlist.Allows(model) {
-		return ErrBatchImageInvalidModel
-	}
-	return nil
+	return s.ensureGroupAllowsBatchImage(ctx, owner.GroupID, model)
 }
 
 // A workbench route shares the group/account multipliers but never the shared

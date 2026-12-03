@@ -112,18 +112,31 @@ func MediaStudioVideoAdminConfig(cfg *config.Config) MediaStudioAdminVideo {
 			PriceStorage: "model_pricing", PriceTiers: []string{VideoBillingResolution720P},
 			OfficialPriceTiers: mediaStudioVideoOfficialTiers(id),
 		}
+		unified := gateway.VideoStudioUnifiedGroupID
 		switch id {
 		case MuseVideoModel:
 			model.GroupID = gateway.VideoStudioMuseGroupID
+			if unified > 0 {
+				model.GroupID = unified
+			}
 			model.DispatchEnabled = true // An eligible exclusive Muse group can also be selected per user.
 		case GoodPutH3Model:
 			model.GroupID = gateway.GoodPutVideoPublicGroupID
-			model.DispatchEnabled = model.GroupID > 0 && (gateway.VideoStudioH3GroupID == 0 || model.GroupID == gateway.VideoStudioH3GroupID)
+			if unified > 0 {
+				model.GroupID = unified
+			}
+			model.DispatchEnabled = model.GroupID > 0 && (unified > 0 || gateway.VideoStudioH3GroupID == 0 || model.GroupID == gateway.VideoStudioH3GroupID)
 		case KlingVideoModel:
 			model.GroupID = gateway.VideoStudioKlingGroupID
+			if unified > 0 {
+				model.GroupID = unified
+			}
 			model.DispatchEnabled = model.GroupID > 0 && gateway.WorkBuddyVideoKlingEnabled && config.WorkBuddyVideoOrigin(gateway.WorkBuddyVideoBaseURL) != ""
 		case GoodPutWanVideoModel:
 			model.GroupID = gateway.GoodPutVideoWanGroupID
+			if unified > 0 {
+				model.GroupID = unified
+			}
 			model.DispatchEnabled = model.GroupID > 0 && gateway.GoodPutVideoWanEnabled
 			model.PriceStorage = "video_model_prices"
 			model.PriceTiers = []string{VideoBillingResolution480P, VideoBillingResolution720P, VideoBillingResolution1080P}

@@ -91,6 +91,7 @@ func resolveGeminiImageCount(c *gin.Context, originalModel, mappedModel string) 
 
 // countGeminiImageOutputs 统计一段 Gemini 响应 JSON 里的图片 part。
 // 同时识别 inlineData、fileData 及 SDK/中转使用的 snake_case 字段。
+// 跳过思考模型返回的中间草图（"thought": true），Google 上游不对思考草图按成品图计费。
 func countGeminiImageOutputs(payload []byte) int {
 	if len(payload) == 0 || !gjson.ValidBytes(payload) {
 		return 0
@@ -98,6 +99,9 @@ func countGeminiImageOutputs(payload []byte) int {
 	count := 0
 	gjson.GetBytes(payload, "candidates").ForEach(func(_, candidate gjson.Result) bool {
 		candidate.Get("content.parts").ForEach(func(_, part gjson.Result) bool {
+			if part.Get("thought").Bool() {
+				return true
+			}
 			if geminiPartIsImage(part) {
 				count++
 			}

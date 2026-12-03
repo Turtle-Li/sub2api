@@ -71,7 +71,7 @@ func (s *OpenAIGatewayService) VideoStudioDirectory(ctx context.Context, store V
 	var shared []int64
 	if agent == nil && s.cfg != nil && s.cfg.Gateway.VideoStudioShareConfiguredGroups {
 		g := s.cfg.Gateway
-		shared = []int64{g.VideoStudioMuseGroupID, g.VideoStudioH3GroupID, g.VideoStudioKlingGroupID}
+		shared = []int64{g.VideoStudioUnifiedGroupID, g.VideoStudioMuseGroupID, g.VideoStudioH3GroupID, g.VideoStudioKlingGroupID}
 	}
 	rows, err := store.VideoStudioCatalogueGroups(ctx, userID, bound, shared)
 	if err != nil {
@@ -92,6 +92,20 @@ func (s *OpenAIGatewayService) VideoStudioDirectory(ctx context.Context, store V
 		}
 		k := &APIKey{ID: keyID, UserID: userID, GroupID: &g.ID, Group: g}
 		wallets = append(wallets, videoCatalogueWallet{k, resolveVideoRateMultiplier(k, factor)})
+	}
+	if agent == nil && s.cfg != nil && s.cfg.Gateway.VideoStudioUnifiedGroupID > 0 && len(wallets) > 1 {
+		unifiedID := s.cfg.Gateway.VideoStudioUnifiedGroupID
+		slices.SortStableFunc(wallets, func(a, b videoCatalogueWallet) int {
+			aUnified := a.key.Group.ID == unifiedID
+			bUnified := b.key.Group.ID == unifiedID
+			if aUnified == bUnified {
+				return 0
+			}
+			if aUnified {
+				return -1
+			}
+			return 1
+		})
 	}
 	return s.videoStudioModels(ctx, wallets)
 }
