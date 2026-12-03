@@ -178,12 +178,56 @@ func (s *BatchImagePublicService) batchImageAccountsForOwner(ctx context.Context
 		return nil, err
 	}
 	byPlatform := make(map[string][]Account)
-	for _, account := range accounts {
-		if isImageStudioWalletAccount(account) && account.IsSchedulable() {
-			byPlatform[account.Platform] = append(byPlatform[account.Platform], *account)
+	seenByPlatform := make(map[string]map[int64]struct{})
+	addAccount := func(account *Account) {
+		if account == nil || account.ID <= 0 || !isImageStudioWalletAccount(account) || !account.IsSchedulable() {
+			return
 		}
+		seen := seenByPlatform[account.Platform]
+		if seen == nil {
+			seen = make(map[int64]struct{})
+			seenByPlatform[account.Platform] = seen
+		}
+		if _, dup := seen[account.ID]; dup {
+			return
+		}
+		seen[account.ID] = struct{}{}
+		byPlatform[account.Platform] = append(byPlatform[account.Platform], *account)
 	}
-	return func(platform string) ([]Account, error) { return slices.Clone(byPlatform[platform]), nil }, nil
+	for _, account := range accounts {
+		addAccount(account)
+	}
+	return func(platform string) ([]Account, error) {
+		merged := slices.Clone(byPlatform[platform])
+		if owner.GroupID != nil && *owner.GroupID > 0 {
+			direct, err := s.listCandidateAccounts(ctx, owner.GroupID, platform)
+			if err != nil {
+				return nil, err
+			}
+			seen := make(map[int64]struct{}, len(merged))
+			for i := range merged {
+				seen[merged[i].ID] = struct{}{}
+			}
+			for i := range direct {
+				acc := direct[i]
+				// Include accounts explicitly bound to the unified group (e.g.
+				// community/free-tier accounts attached directly to group 45)
+				// while still isolating unrelated accounts outside the group.
+				if !slices.Contains(acc.GroupIDs, *owner.GroupID) {
+					continue
+				}
+				if _, dup := seen[acc.ID]; dup {
+					continue
+				}
+				if !isImageStudioWalletAccount(&acc) || !acc.IsSchedulable() {
+					continue
+				}
+				seen[acc.ID] = struct{}{}
+				merged = append(merged, acc)
+			}
+		}
+		return merged, nil
+	}, nil
 }
 
 func (s *BatchImagePublicService) ensureBatchImageOwnerGroup(ctx context.Context, owner BatchImageOwner, model string) error {
@@ -221,15 +265,19 @@ func (s *BatchImagePublicService) ensureBatchImageOwnerGroup(ctx context.Context
 	return s.ensureGroupAllowsBatchImage(ctx, owner.GroupID, model)
 }
 
-// A workbench route shares the group/account multipliers but never the shared
-// resolution defaults: every exact model must have its own wallet-unit tariff.
+// A workbench route shares the group/account multipliers. Exact model cards in
+// group.ModelPricing take precedence; OpenAI native image models (such as
+// gpt-image-2 on group-bound accounts) may fall back to the group's base image
+// resolution tariff when no explicit per-model card is configured.
 func imageStudioWalletUnitPrice(group *Group, model, size string) (float64, error) {
 	model = normalizeChannelPricingModelName(model)
+	matchedCard := false
 	for i := range group.ModelPricing {
 		card := &group.ModelPricing[i]
 		if !slices.ContainsFunc(card.Models, func(name string) bool { return normalizeChannelPricingModelName(name) == model }) {
 			continue
 		}
+		matchedCard = true
 		if card.Currency != PricingCurrencyCNY || (card.BillingMode != BillingModeImage && card.BillingMode != BillingModePerRequest) {
 			break
 		}
@@ -238,6 +286,20 @@ func imageStudioWalletUnitPrice(group *Group, model, size string) (float64, erro
 			return *price, nil
 		}
 		break
+	}
+	if !matchedCard && IsGPTImageGenerationModel(model) {
+		var fallback *float64
+		switch strings.ToUpper(strings.TrimSpace(size)) {
+		case ImageBillingSize1K:
+			fallback = group.ImagePrice1K
+		case ImageBillingSize2K:
+			fallback = group.ImagePrice2K
+		case ImageBillingSize4K:
+			fallback = group.ImagePrice4K
+		}
+		if positiveNativeImagePrice(fallback) {
+			return *fallback, nil
+		}
 	}
 	return 0, ErrBatchImageSettlementPricingMissing
 }

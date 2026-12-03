@@ -131,9 +131,10 @@ func (h *GatewayHandler) ServeAggregatedGeminiOpenAIImages(
 		defer inflightRelease()
 	}
 
-	// 3) Resolve compatible Gemini accounts from the unified wallet pool.
-	allGeminiAccounts, err := h.gatewayService.ListSchedulableAccountsByIDsAndPlatform(
+	// 3) Resolve compatible Gemini accounts from the unified group and wallet pool.
+	allGeminiAccounts, err := h.gatewayService.ListSchedulableAccountsByGroupOrIDsAndPlatform(
 		c.Request.Context(),
+		apiKey.GroupID,
 		walletCfg.AccountIDs,
 		service.PlatformGemini,
 	)

@@ -76,6 +76,10 @@ func (r walletRouteAccounts) GetByIDs(_ context.Context, ids []int64) ([]*servic
 	return nil, nil
 }
 
+func (walletRouteAccounts) ListSchedulableByGroupIDAndPlatform(context.Context, int64, string) ([]service.Account, error) {
+	return nil, nil
+}
+
 type walletRouteProvider struct{ service.BatchImageProvider }
 
 func (walletRouteProvider) Name() string                          { return service.BatchImageProviderOpenAI }

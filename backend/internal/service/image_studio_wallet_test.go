@@ -202,3 +202,85 @@ func TestImageStudioWalletMissingGroupCannotUseUnboundAccounts(t *testing.T) {
 	require.ErrorIs(t, err, ErrImageStudioWalletUnavailable)
 	require.Empty(t, vertex.submits)
 }
+
+func TestImageStudioWalletMergesDirectGroupAccountsAndGPTImage2Fallback(t *testing.T) {
+	svc, _, _, _, vertex := newTestBatchImagePublicService(true)
+	image := publicBatchImageProvider{name: BatchImageProviderOpenAI}
+	svc.ProviderRegistry = NewBatchImageProviderRegistry(&image, vertex)
+
+	groupID := int64(45)
+	group := &Group{
+		ID:                        groupID,
+		Status:                    StatusActive,
+		Platform:                  PlatformOpenAI,
+		SubscriptionType:          SubscriptionTypeStandard,
+		AllowImageGeneration:      true,
+		AllowBatchImageGeneration: true,
+		ImagePrice1K:              ptrFloat64(0.2),
+		RateMultiplier:            1,
+		ModelAllowlist: GroupModelAllowlist{
+			Enabled: true,
+			Models:  []string{"gpt-image-2", "gpt-image-2.6-sunburst", "gemini-2.5-flash-image"},
+		},
+		ModelPricing: []ChannelModelPricing{
+			{Models: []string{"gpt-image-2.6-sunburst"}, BillingMode: BillingModeImage, Currency: PricingCurrencyCNY, Intervals: []PricingInterval{{TierLabel: "1K", PerRequestPrice: ptrFloat64(0.2)}}},
+			{Models: []string{"gemini-2.5-flash-image"}, BillingMode: BillingModeImage, Currency: PricingCurrencyCNY, Intervals: []PricingInterval{{TierLabel: "1K", PerRequestPrice: ptrFloat64(0.119196)}}},
+		},
+	}
+	svc.GroupRepo = &publicBatchImageGroupRepo{groups: map[int64]*Group{groupID: group}}
+
+	// #251: direct group-bound community account (not listed in StudioAccountIDs).
+	directCommunity := testBatchImageMappedAccount(251, AccountTypeAPIKey, map[string]any{"gpt-image-2": "gpt-image-2"})
+	directCommunity.Platform = PlatformOpenAI
+	directCommunity.GroupIDs = []int64{groupID}
+
+	// #249 & #3: accounts listed in image_studio_wallet.account_ids.
+	walletGPT := testBatchImageMappedAccount(249, AccountTypeAPIKey, map[string]any{"gpt-image-2.6-sunburst": "gpt-image-2.6-sunburst"})
+	walletGPT.Platform = PlatformOpenAI
+	walletGemini := testBatchImageMappedAccount(3, AccountTypeServiceAccount, map[string]any{"gemini-2.5-flash-image": "gemini-2.5-flash-image"})
+
+	// #999: unrelated account outside group 45 must never be included.
+	outsider := testBatchImageMappedAccount(999, AccountTypeAPIKey, map[string]any{"gpt-image-2.6-flare": "gpt-image-2.6-flare"})
+	outsider.Platform = PlatformOpenAI
+	outsider.GroupIDs = []int64{6}
+
+	svc.AccountRepo = &publicBatchImageAccountRepo{accounts: []Account{directCommunity, walletGPT, walletGemini, outsider}}
+	owner := BatchImageOwner{
+		UserID:           1,
+		APIKeyID:         207,
+		GroupID:          &groupID,
+		AggregatedWallet: true,
+		StudioAccountIDs: []int64{3, 249},
+	}
+
+	// All 3 allowlisted models (including direct group-bound gpt-image-2) must appear.
+	list, err := svc.ListModels(t.Context(), owner)
+	require.NoError(t, err)
+	ids := make([]string, 0, len(list.Data))
+	for _, m := range list.Data {
+		ids = append(ids, m.ID)
+	}
+	require.ElementsMatch(t, []string{"gpt-image-2", "gpt-image-2.6-sunburst", "gemini-2.5-flash-image"}, ids)
+
+	// gpt-image-2 must resolve to the direct group-bound account #251 with 1K=0.20 fallback tariff.
+	_, acc, err := svc.selectProviderAndAccount(t.Context(), owner, "", "gpt-image-2")
+	require.NoError(t, err)
+	require.Equal(t, int64(251), acc.ID)
+	snap, err := svc.resolvePricingSnapshot(t.Context(), owner, BatchImageSubmitRequest{Model: "gpt-image-2", ImageSize: "1K"}, BatchImageProviderOpenAI, acc)
+	require.NoError(t, err)
+	require.InDelta(t, 0.2, snap.BillableUnitPrice, 1e-9)
+
+	// Outsider account outside group 45 remains strictly excluded.
+	_, _, err = svc.selectProviderAndAccount(t.Context(), owner, "", "gpt-image-2.6-flare")
+	require.ErrorIs(t, err, ErrBatchImageNoAccountAvailable)
+
+	// Removing gpt-image-2 from the group allowlist removes it from the catalog immediately.
+	group.ModelAllowlist.Models = []string{"gpt-image-2.6-sunburst", "gemini-2.5-flash-image"}
+	listAfter, err := svc.ListModels(t.Context(), owner)
+	require.NoError(t, err)
+	idsAfter := make([]string, 0, len(listAfter.Data))
+	for _, m := range listAfter.Data {
+		idsAfter = append(idsAfter, m.ID)
+	}
+	require.ElementsMatch(t, []string{"gpt-image-2.6-sunburst", "gemini-2.5-flash-image"}, idsAfter)
+}

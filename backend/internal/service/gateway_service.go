@@ -1889,31 +1889,56 @@ func (s *GatewayService) GetSchedulablePlatforms(ctx context.Context, groupID *i
 // ListSchedulableAccountsByIDsAndPlatform loads accounts by ID allowlist and
 // returns the schedulable accounts matching platform sorted by priority then ID.
 func (s *GatewayService) ListSchedulableAccountsByIDsAndPlatform(ctx context.Context, ids []int64, platform string) ([]*Account, error) {
-	if s == nil || s.accountRepo == nil || len(ids) == 0 {
+	return s.ListSchedulableAccountsByGroupOrIDsAndPlatform(ctx, nil, ids, platform)
+}
+
+// ListSchedulableAccountsByGroupOrIDsAndPlatform returns the deduplicated union
+// of schedulable accounts directly bound to groupID and those listed in ids for
+// platform, sorted by priority then ID.
+func (s *GatewayService) ListSchedulableAccountsByGroupOrIDsAndPlatform(ctx context.Context, groupID *int64, ids []int64, platform string) ([]*Account, error) {
+	if s == nil || s.accountRepo == nil {
 		return nil, nil
 	}
 	platform = strings.TrimSpace(platform)
-	fetched, err := s.accountRepo.GetByIDs(ctx, ids)
-	if err != nil {
-		return nil, err
-	}
-	seen := make(map[int64]struct{}, len(fetched))
-	out := make([]*Account, 0, len(fetched))
-	for _, acc := range fetched {
+	seen := make(map[int64]struct{}, len(ids))
+	out := make([]*Account, 0, len(ids))
+	appendEligible := func(acc *Account) {
 		if acc == nil || acc.ID <= 0 {
-			continue
+			return
 		}
 		if _, dup := seen[acc.ID]; dup {
-			continue
+			return
 		}
 		if platform != "" && strings.TrimSpace(acc.Platform) != platform {
-			continue
+			return
 		}
 		if !acc.IsSchedulable() {
-			continue
+			return
 		}
 		seen[acc.ID] = struct{}{}
 		out = append(out, acc)
+	}
+	if len(ids) > 0 {
+		fetched, err := s.accountRepo.GetByIDs(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
+		for _, acc := range fetched {
+			appendEligible(acc)
+		}
+	}
+	if groupID != nil && *groupID > 0 && platform != "" {
+		direct, err := s.accountRepo.ListSchedulableByGroupIDAndPlatform(ctx, *groupID, platform)
+		if err != nil {
+			return nil, err
+		}
+		for i := range direct {
+			copied := direct[i]
+			if copied.IsPaidFallback() {
+				continue
+			}
+			appendEligible(&copied)
+		}
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Priority != out[j].Priority {

@@ -1839,7 +1839,7 @@ func (s *BillingService) CalculateCostUnified(input CostInput) (result *CostBrea
 	switch resolved.Mode {
 	case BillingModePerRequest, BillingModeImage, BillingModeVideo:
 		breakdown, err = s.calculatePerRequestCost(resolved, input)
-		if err == nil && breakdown != nil && resolved.authoredInCNY {
+		if err == nil && breakdown != nil && resolved.authoredInCNY && resolved.Mode == BillingModeImage {
 			breakdown.authoredInCNY = true
 		}
 		if err == nil && resolved.channelPricing != nil {
