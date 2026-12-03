@@ -138,6 +138,23 @@ func ProvideBatchImageCleanupService(repo BatchImageRepository, accountRepo Acco
 	return svc
 }
 
+func ProvideMediaCloudService(
+	store MediaCloudStore,
+	deliveryStore BatchImageDeliveryObjectStore,
+	batchCleanup *BatchImageCleanupService,
+	openAIGateway *OpenAIGatewayService,
+	lockCache LeaderLockCache,
+	db *sql.DB,
+	cfg *config.Config,
+) *MediaCloudService {
+	objStore, _ := deliveryStore.(BatchImageUpscaleObjectStore)
+	svc := NewMediaCloudService(store, objStore, batchCleanup, cfg)
+	svc.leaderLock = newSingletonJobLock(lockCache, db, "media-cloud-cleanup", 2*time.Minute)
+	openAIGateway.SetMediaCloud(svc)
+	svc.Start()
+	return svc
+}
+
 func ProvideBatchImageDownloadService(repo BatchImageRepository, accountRepo AccountRepository, limiter BatchImageDownloadLimiter, store BatchImageDeliveryObjectStore, cfg *config.Config, lockCache LeaderLockCache, db *sql.DB) *BatchImageDownloadService {
 	svc := NewBatchImageDownloadService(repo, accountRepo, limiter, store, cfg)
 	svc.thumbnailLock = newSingletonJobLock(lockCache, db, "image-studio-thumbnails", 2*time.Minute)
@@ -1002,6 +1019,7 @@ var ProviderSet = wire.NewSet(
 	ProvideBatchImagePublicService,
 	ProvideBatchImageDownloadService,
 	ProvideBatchImageCleanupService,
+	ProvideMediaCloudService,
 	ProvideBatchImageWorkerRuntime,
 	wire.Bind(new(AccountRuntimeBlocker), new(*OpenAIGatewayService)),
 	NewOAuthService,

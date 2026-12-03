@@ -16,7 +16,8 @@
       <div class="vs-filters" role="group" aria-label="筛选视频作品">
         <button v-for="option in filters" :key="option.value" type="button" :aria-pressed="filter === option.value" @click="selectFilter(option.value)">{{ option.label }}</button>
       </div>
-      <button class="vs-button vs-refresh" type="button" title="仅读取本地索引，不拉取媒体" :disabled="listing" @click="load()"><Icon name="refresh" size="sm" aria-hidden="true" />刷新索引</button>
+      <button class="vs-button vs-refresh" type="button" title="仅读取本地索引，不拉取媒体" :disabled="listing" @click="refreshAll"><Icon name="refresh" size="sm" aria-hidden="true" />刷新索引</button>
+      <StudioCloudBadge :user-id="userId" :refresh-key="cloudRefreshKey" />
       <button v-if="showAiGuide" class="vs-button vs-ai-guide-btn" type="button" aria-haspopup="dialog" title="查看 API 接入指南，让你的 AI 直接调用生视频" @click="emit('openAiGuide')"><Icon name="book" size="sm" aria-hidden="true" />接入 AI</button>
     </div>
     <div v-if="listError" class="vs-notice" role="alert">无法读取视频列表。已显示的记录不会被清空。
@@ -70,6 +71,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import Icon from '@/components/icons/Icon.vue'
+import StudioCloudBadge from '@/features/studio-ui/StudioCloudBadge.vue'
 import { videoModelDisplayName, videoStudio, type VideoJob } from '@/features/video-studio/api'
 import VideoDelivery from './VideoDelivery.vue'
 import VideoPoster from './VideoPoster.vue'
@@ -79,6 +81,7 @@ import { createWorkspaceDurationStore, formatVideoDuration, measuredDurationMs }
 import { createVideoPosterCache } from './posterCache'
 
 const props = withDefaults(defineProps<{
+  userId?: number
   outstanding: string[]
   inFlightIds?: readonly string[]
   heldIds?: readonly string[]
@@ -88,12 +91,18 @@ const props = withDefaults(defineProps<{
   modelLabels?: Readonly<Record<string, string>>
   showAiGuide?: boolean
 }>(), {
+  userId: undefined,
   inFlightIds: () => [],
   heldIds: () => [],
   canvasEnabled: false,
   modelLabels: () => ({}),
   showAiGuide: false,
 })
+const cloudRefreshKey = ref(0)
+function refreshAll() {
+  cloudRefreshKey.value += 1
+  void load()
+}
 const emit = defineEmits<{ resolved: [job: VideoJob]; example: [opener: HTMLElement]; reuse: [job: VideoJob, opener?: HTMLElement]; canvas: [job: VideoJob]; openAiGuide: [] }>()
 const states: Record<VideoJob['status'], string> = { submitting: '提交中', queued: '排队中', running: '生成中', completed: '已完成', failed: '生成失败', uncertain: '状态待核实', expired: '已过期' }
 const modelLabel = (id: string) => videoModelDisplayName(id, props.modelLabels)
@@ -392,7 +401,7 @@ async function readTracked() {
     const wasLocal = hasLocalPending(job.id)
     const merged = mergeVideoJob(existing, job, { existingLocal: wasLocal })
     removeLocalPending(job.id)
-    put(merged); emit('resolved', merged); auto.value = pending(merged); schedule()
+    put(merged); emit('resolved', merged); if (merged.status === 'completed') cloudRefreshKey.value += 1; auto.value = pending(merged); schedule()
   } catch (e) {
     if (!controller.signal.aborted) {
       const error = e as { status?: number; response?: { status?: number } } | null

@@ -13,6 +13,7 @@ import { useGalleryHistory } from './useGalleryHistory'
 import ExpiredGallery from './ExpiredGallery'
 import GalleryTail from './GalleryTail'
 import { DetailModal } from './DetailModal'
+import { CloudStorageBadge } from './CloudStorageBadge'
 import { LiquidSelect } from '@/features/studio-ui/LiquidSelect'
 import './studio.css'
 import '@/styles/studio-workbench.css'
@@ -21,6 +22,7 @@ type OriginalAction = (original: StudioOriginal) => Promise<void>
 interface StudioProps {
   readonly userId: number
   readonly onAiGuide?: () => void
+  readonly onOpenMembership?: () => void
   readonly onVideo?: OriginalAction
   readonly onCanvas?: OriginalAction
 }
@@ -36,7 +38,7 @@ export function Studio(props: StudioProps) {
   return <StudioSession key={props.userId} {...props} />
 }
 
-function StudioSession({ userId, onAiGuide, onVideo, onCanvas }: StudioProps) {
+function StudioSession({ userId, onAiGuide, onOpenMembership, onVideo, onCanvas }: StudioProps) {
   useGlobalClickSuppression()
   const [directory, setDirectory] = useState<{ keys: StudioKey[] | null; wallet: StudioWalletMode; current: boolean }>(() => ({ keys: cachedStudioKeys(userId) ?? null, wallet: cachedStudioWalletMode(userId), current: false }))
   const [error, setError] = useState('')
@@ -54,12 +56,12 @@ function StudioSession({ userId, onAiGuide, onVideo, onCanvas }: StudioProps) {
   return <div className="image-studio wb-root">
     {error && <p className="studio-error" role="alert">{error}</p>}
     {keys && (keys.length || wallet !== 'legacy')
-      ? <Workspace key={`${userId}:${wallet}:${keys.map(key => `${key.id}:${key.group_id}:${key.can_generate}:${key.has_history}`).join(',')}`} keys={keys} wallet={wallet} directoryCurrent={current} userId={userId} onAiGuide={onAiGuide} onVideo={onVideo} onCanvas={onCanvas} />
+      ? <Workspace key={`${userId}:${wallet}:${keys.map(key => `${key.id}:${key.group_id}:${key.can_generate}:${key.has_history}`).join(',')}`} keys={keys} wallet={wallet} directoryCurrent={current} userId={userId} onAiGuide={onAiGuide} onOpenMembership={onOpenMembership} onVideo={onVideo} onCanvas={onCanvas} />
       : <div className="studio-empty" role="status">{keys === null && !error ? '正在读取可用模型…' : <p>暂无可用的生图权限，请联系管理员。</p>}</div>}
   </div>
 }
 
-function Workspace({ keys, wallet, directoryCurrent, userId, onAiGuide, onVideo, onCanvas }: StudioProps & { readonly keys: readonly StudioKey[]; readonly wallet: StudioWalletMode; readonly directoryCurrent: boolean }) {
+function Workspace({ keys, wallet, directoryCurrent, userId, onAiGuide, onOpenMembership, onVideo, onCanvas }: StudioProps & { readonly keys: readonly StudioKey[]; readonly wallet: StudioWalletMode; readonly directoryCurrent: boolean }) {
   const [api] = useState(() => {
     const controller = new AbortController()
     const walletRoutes = wallet === 'legacy' ? [] : [studioWalletRoute]
@@ -462,6 +464,7 @@ function Workspace({ keys, wallet, directoryCurrent, userId, onAiGuide, onVideo,
         }}
       />
       <div className="studio-toolbar-actions">{parent && <button onClick={() => { continuation.beginSelection(); setParent(null) }}>返回画廊</button>}
+        <CloudStorageBadge userId={userId} refreshKey={refresh} onOpenMembership={onOpenMembership} />
         {onAiGuide && (
           <button
             type="button"

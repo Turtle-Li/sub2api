@@ -6,6 +6,8 @@ export interface MembershipTierInfo {
   display_name: string
   reference_concurrency: number | null
   benefit_note: string
+  media_storage_quota_mb?: number | null
+  media_retention_days?: number | null
 }
 
 export interface MembershipTier extends MembershipTierInfo { required_recharge: number | null }

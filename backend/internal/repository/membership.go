@@ -42,7 +42,7 @@ type membershipReader interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
-const tierColumns = `t.level, t.display_name, t.required_recharge, t.reference_concurrency, t.benefit_note`
+const tierColumns = `t.level, t.display_name, t.required_recharge, t.reference_concurrency, t.benefit_note, t.media_storage_quota_mb, t.media_retention_days`
 
 func readCatalog(ctx context.Context, db membershipReader) (result *service.MembershipCatalog, err error) {
 	rows, err := db.QueryContext(ctx, `SELECT s.revision, `+tierColumns+`
@@ -59,7 +59,7 @@ func readCatalog(ctx context.Context, db membershipReader) (result *service.Memb
 	var catalog service.MembershipCatalog
 	for rows.Next() {
 		var t service.MembershipTier
-		if err := rows.Scan(&catalog.Revision, &t.Level, &t.DisplayName, &t.RequiredRecharge, &t.ReferenceConcurrency, &t.BenefitNote); err != nil {
+		if err := rows.Scan(&catalog.Revision, &t.Level, &t.DisplayName, &t.RequiredRecharge, &t.ReferenceConcurrency, &t.BenefitNote, &t.MediaStorageQuotaMB, &t.MediaRetentionDays); err != nil {
 			return nil, err
 		}
 		catalog.Tiers = append(catalog.Tiers, t)
@@ -95,7 +95,7 @@ func (r *membershipRepository) PublishCatalog(ctx context.Context, catalog servi
 		return nil, err
 	}
 	for _, t := range catalog.Tiers {
-		res, err := tx.ExecContext(ctx, `UPDATE membership_tiers SET display_name=$2, required_recharge=$3, reference_concurrency=$4, benefit_note=$5 WHERE level=$1`, t.Level, t.DisplayName, t.RequiredRecharge, t.ReferenceConcurrency, t.BenefitNote)
+		res, err := tx.ExecContext(ctx, `UPDATE membership_tiers SET display_name=$2, required_recharge=$3, reference_concurrency=$4, benefit_note=$5, media_storage_quota_mb=$6, media_retention_days=$7 WHERE level=$1`, t.Level, t.DisplayName, t.RequiredRecharge, t.ReferenceConcurrency, t.BenefitNote, t.MediaStorageQuotaMB, t.MediaRetentionDays)
 		if err != nil {
 			return nil, err
 		}
@@ -127,7 +127,7 @@ func readMembership(ctx context.Context, db membershipReader, userID int64) (*se
 	for rows.Next() {
 		var tier service.MembershipTier
 		var remaining *float64
-		if err := rows.Scan(&m.Level, &m.AutomaticLevel, &m.ManualLevel, &m.TotalRecharged, &m.AssignmentReason, &m.AccountConcurrency, &tier.Level, &tier.DisplayName, &tier.RequiredRecharge, &tier.ReferenceConcurrency, &tier.BenefitNote, &remaining); err != nil {
+		if err := rows.Scan(&m.Level, &m.AutomaticLevel, &m.ManualLevel, &m.TotalRecharged, &m.AssignmentReason, &m.AccountConcurrency, &tier.Level, &tier.DisplayName, &tier.RequiredRecharge, &tier.ReferenceConcurrency, &tier.BenefitNote, &tier.MediaStorageQuotaMB, &tier.MediaRetentionDays, &remaining); err != nil {
 			return nil, err
 		}
 		// Subtract in PostgreSQL NUMERIC, before rounding either balance to a JSON number.

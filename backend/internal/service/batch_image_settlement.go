@@ -69,6 +69,7 @@ type BatchImageSettlementService struct {
 	Pricing      BatchImagePricingResolver
 	AuthCache    APIKeyAuthCacheInvalidator
 	Config       *config.Config
+	MediaCloud   *MediaCloudService
 	cardDrops    cardSinkPointer
 }
 
@@ -155,7 +156,7 @@ func (s *BatchImageSettlementService) Settle(ctx context.Context, batchID string
 	s.invalidateAuthCache(ctx, job.UserID)
 
 	now := time.Now()
-	outputExpiresAt := now.Add(s.outputRetentionAfterTerminal())
+	outputExpiresAt := now.Add(s.outputRetentionAfterTerminalForUser(ctx, job.UserID))
 	if err := s.Repo.MarkBatchImageJobSettled(ctx, MarkBatchImageJobSettledParams{
 		BatchID:         job.BatchID,
 		ActualCost:      actualCost,
@@ -175,6 +176,9 @@ func (s *BatchImageSettlementService) Settle(ctx context.Context, batchID string
 		return nil, s.settlementFailure(ctx, job, "SETTLEMENT_FINALIZATION_FAILED", "settlement state write failed", err)
 	}
 	s.recordUsageLog(ctx, job, actualCost, bonusCost, result.RequestID, now)
+	if s.MediaCloud != nil && job.SuccessCount > 0 {
+		s.MediaCloud.ScheduleUserQuotaSweep(job.UserID, job.BatchID)
+	}
 
 	return result, nil
 }
@@ -335,6 +339,15 @@ func (s *BatchImageSettlementService) settlementUnitPrice(ctx context.Context, j
 		return 0, err
 	}
 	return unitPrice, nil
+}
+
+func (s *BatchImageSettlementService) outputRetentionAfterTerminalForUser(ctx context.Context, userID int64) time.Duration {
+	if s != nil && s.MediaCloud != nil {
+		if d, ok := s.MediaCloud.RetentionForUser(ctx, userID); ok && d > 0 {
+			return d
+		}
+	}
+	return s.outputRetentionAfterTerminal()
 }
 
 func (s *BatchImageSettlementService) outputRetentionAfterTerminal() time.Duration {

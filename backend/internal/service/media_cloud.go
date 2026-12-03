@@ -1,0 +1,542 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/runtimegate"
+)
+
+const (
+	VideoArchiveMaxBytes               = 100_000_000
+	defaultMediaCloudCleanupInterval   = 30 * time.Minute
+	defaultMediaCloudCleanupBatchSize  = 100
+	defaultMediaCloudOverQuotaUsers    = 50
+	defaultMediaCloudEvictBatchSize    = 100
+	defaultMediaCloudImageProtectGrace = 10 * time.Minute
+)
+
+var (
+	ErrMediaCloudUnavailable = errors.New("media cloud storage unavailable")
+)
+
+type MediaCloudPolicy struct {
+	MembershipLevel int   `json:"membership_level"`
+	QuotaMB         int   `json:"quota_mb"`
+	QuotaBytes      int64 `json:"quota_bytes"`
+	RetentionDays   int   `json:"retention_days"`
+}
+
+type UserMediaCloudUsage struct {
+	MembershipLevel int   `json:"membership_level"`
+	QuotaMB         int   `json:"quota_mb"`
+	QuotaBytes      int64 `json:"quota_bytes"`
+	RetentionDays   int   `json:"retention_days"`
+	UsedBytes       int64 `json:"used_bytes"`
+	ImageBytes      int64 `json:"image_bytes"`
+	VideoBytes      int64 `json:"video_bytes"`
+	ImageCount      int64 `json:"image_count"`
+	VideoCount      int64 `json:"video_count"`
+	ArchiveEnabled  bool  `json:"archive_enabled"`
+}
+
+type VideoStudioArchiveMetadata struct {
+	UserID           int64
+	JobID            string
+	MediaObjectKey   string
+	MediaContentType string
+	MediaSizeBytes   int64
+	PosterObjectKey  string
+	ArchivedAt       time.Time
+	ExpiresAt        time.Time
+}
+
+type MediaCloudAsset struct {
+	Kind            string // "video" or "image"
+	ID              string // video UUID or batch_id
+	UserID          int64
+	SizeBytes       int64
+	CreatedAt       time.Time
+	MediaObjectKey  string
+	PosterObjectKey string
+}
+
+type MediaCloudCleanupResult struct {
+	ExpiredVideosCleaned int
+	QuotaVideosEvicted   int
+	QuotaImagesEvicted   int
+	BytesFreed           int64
+	UsersChecked         int
+}
+
+type MediaCloudImageCleaner interface {
+	CleanupOutput(ctx context.Context, batchID string, reason string) error
+}
+
+type MediaCloudStore interface {
+	UserMediaCloudPolicy(ctx context.Context, userID int64) (MediaCloudPolicy, error)
+	UserMediaCloudUsage(ctx context.Context, userID int64, now time.Time) (*UserMediaCloudUsage, error)
+	SaveVideoStudioArchive(ctx context.Context, meta VideoStudioArchiveMetadata) (bool, error)
+	ListExpiredVideoArchives(ctx context.Context, now time.Time, limit int) ([]MediaCloudAsset, error)
+	MarkVideoArchiveDeleted(ctx context.Context, userID int64, jobID, reason string, deletedAt time.Time) error
+	ListOverQuotaUserIDs(ctx context.Context, now time.Time, limit int) ([]int64, error)
+	ListUserEvictableMediaAssets(ctx context.Context, userID int64, now time.Time, imageGrace time.Duration, limit int) ([]MediaCloudAsset, error)
+}
+
+type MediaCloudService struct {
+	store        MediaCloudStore
+	objectStore  BatchImageUpscaleObjectStore
+	imageCleaner MediaCloudImageCleaner
+	cfg          *config.Config
+	leaderLock   *singletonJobLock
+
+	mu           sync.Mutex
+	sweepRunning map[int64]bool
+	cancel       context.CancelFunc
+	done         chan struct{}
+}
+
+func NewMediaCloudService(
+	store MediaCloudStore,
+	objectStore BatchImageUpscaleObjectStore,
+	imageCleaner MediaCloudImageCleaner,
+	cfg *config.Config,
+) *MediaCloudService {
+	return &MediaCloudService{
+		store:        store,
+		objectStore:  objectStore,
+		imageCleaner: imageCleaner,
+		cfg:          cfg,
+		sweepRunning: make(map[int64]bool),
+	}
+}
+
+func (s *MediaCloudService) ArchiveEnabled() bool {
+	return s != nil && s.store != nil && s.objectStore != nil
+}
+
+func (s *MediaCloudService) cosPrefix() string {
+	if s == nil || s.cfg == nil {
+		return "video-studio"
+	}
+	base := strings.Trim(strings.TrimSpace(s.cfg.BatchImage.DeliveryCOSPrefix), "/")
+	if base == "" {
+		return "video-studio"
+	}
+	return path.Join(base, "video-studio")
+}
+
+func videoExtensionForContentType(contentType string) string {
+	switch strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0])) {
+	case "video/webm":
+		return ".webm"
+	case "video/quicktime":
+		return ".mov"
+	case "video/3gpp":
+		return ".3gp"
+	default:
+		return ".mp4"
+	}
+}
+
+func (s *MediaCloudService) GetUserPolicy(ctx context.Context, userID int64) (MediaCloudPolicy, error) {
+	if s == nil || s.store == nil || userID <= 0 {
+		return defaultMediaCloudPolicy(0), nil
+	}
+	p, err := s.store.UserMediaCloudPolicy(ctx, userID)
+	if err != nil {
+		return defaultMediaCloudPolicy(0), err
+	}
+	return normalizeMediaCloudPolicy(p), nil
+}
+
+func defaultMediaCloudPolicy(level int) MediaCloudPolicy {
+	quotaMB := DefaultMediaStorageQuotaMB(level)
+	days := DefaultMediaRetentionDays(level)
+	return MediaCloudPolicy{
+		MembershipLevel: level,
+		QuotaMB:         quotaMB,
+		QuotaBytes:      int64(quotaMB) * 1024 * 1024,
+		RetentionDays:   days,
+	}
+}
+
+func normalizeMediaCloudPolicy(p MediaCloudPolicy) MediaCloudPolicy {
+	if !ValidMembershipLevel(p.MembershipLevel) {
+		p.MembershipLevel = 0
+	}
+	if p.QuotaMB < MinMediaStorageQuotaMB {
+		p.QuotaMB = DefaultMediaStorageQuotaMB(p.MembershipLevel)
+	}
+	if p.RetentionDays < MinMediaRetentionDays {
+		p.RetentionDays = DefaultMediaRetentionDays(p.MembershipLevel)
+	}
+	p.QuotaBytes = int64(p.QuotaMB) * 1024 * 1024
+	return p
+}
+
+// RetentionForUser returns the retention duration for the user's effective membership tier.
+func (s *MediaCloudService) RetentionForUser(ctx context.Context, userID int64) (time.Duration, bool) {
+	if s == nil || s.store == nil || userID <= 0 {
+		return 0, false
+	}
+	policy, err := s.GetUserPolicy(ctx, userID)
+	if err != nil || policy.RetentionDays <= 0 {
+		return 0, false
+	}
+	return time.Duration(policy.RetentionDays) * 24 * time.Hour, true
+}
+
+func (s *MediaCloudService) GetUserUsage(ctx context.Context, userID int64) (*UserMediaCloudUsage, error) {
+	if s == nil || s.store == nil {
+		return nil, ErrMediaCloudUnavailable
+	}
+	usage, err := s.store.UserMediaCloudUsage(ctx, userID, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	policy := normalizeMediaCloudPolicy(MediaCloudPolicy{
+		MembershipLevel: usage.MembershipLevel,
+		QuotaMB:         usage.QuotaMB,
+		RetentionDays:   usage.RetentionDays,
+	})
+	usage.MembershipLevel = policy.MembershipLevel
+	usage.QuotaMB = policy.QuotaMB
+	usage.QuotaBytes = policy.QuotaBytes
+	usage.RetentionDays = policy.RetentionDays
+	usage.UsedBytes = usage.ImageBytes + usage.VideoBytes
+	usage.ArchiveEnabled = s.ArchiveEnabled()
+	return usage, nil
+}
+
+// ArchiveVideo uploads a completed video file (and optional JPEG poster) to private COS
+// and persists the archive metadata on video_studio_jobs, then asynchronously triggers
+// oldest-first FIFO quota cleanup if the user exceeds their membership tier quota.
+func (s *MediaCloudService) ArchiveVideo(
+	ctx context.Context,
+	j VideoStudioJob,
+	videoFile *os.File,
+	videoSize int64,
+	contentType string,
+	posterJPEG []byte,
+) (*VideoStudioArchiveMetadata, error) {
+	if !s.ArchiveEnabled() {
+		return nil, ErrMediaCloudUnavailable
+	}
+	if j.UserID <= 0 || j.ID == "" || videoFile == nil || videoSize <= 0 || videoSize > VideoArchiveMaxBytes {
+		return nil, errors.New("invalid video archive input")
+	}
+	ct := strings.TrimSpace(strings.Split(contentType, ";")[0])
+	if ct == "" {
+		ct = "video/mp4"
+	}
+	ext := videoExtensionForContentType(ct)
+	baseDir := path.Join(s.cosPrefix(), fmt.Sprintf("u%d/%s", j.UserID, j.ID))
+	mediaKey := path.Join(baseDir, "video"+ext)
+	var posterKey string
+	var uploadedKeys []string
+
+	if _, err := videoFile.Seek(0, io.SeekStart); err != nil {
+		return nil, fmt.Errorf("seek video archive file: %w", err)
+	}
+	if err := s.objectStore.Put(ctx, mediaKey, ct, videoFile, videoSize); err != nil {
+		return nil, fmt.Errorf("upload video archive to COS: %w", err)
+	}
+	uploadedKeys = append(uploadedKeys, mediaKey)
+
+	if validStudioJPEG(posterJPEG) {
+		pk := path.Join(baseDir, "poster.jpg")
+		if err := s.objectStore.Put(ctx, pk, "image/jpeg", bytes.NewReader(posterJPEG), int64(len(posterJPEG))); err != nil {
+			slog.Warn("video studio poster COS upload failed; video archive kept", "job_id", j.ID, "error", err)
+		} else {
+			posterKey = pk
+			uploadedKeys = append(uploadedKeys, pk)
+		}
+	}
+
+	policy, err := s.GetUserPolicy(ctx, j.UserID)
+	if err != nil {
+		policy = defaultMediaCloudPolicy(0)
+	}
+	now := time.Now().UTC()
+	meta := VideoStudioArchiveMetadata{
+		UserID:           j.UserID,
+		JobID:            j.ID,
+		MediaObjectKey:   mediaKey,
+		MediaContentType: ct,
+		MediaSizeBytes:   videoSize,
+		PosterObjectKey:  posterKey,
+		ArchivedAt:       now,
+		ExpiresAt:        now.Add(time.Duration(policy.RetentionDays) * 24 * time.Hour),
+	}
+	saved, err := s.store.SaveVideoStudioArchive(ctx, meta)
+	if err != nil {
+		// Clean up orphan objects on DB failure.
+		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_ = s.objectStore.Delete(cleanCtx, uploadedKeys)
+		cancel()
+		return nil, fmt.Errorf("persist video archive metadata: %w", err)
+	}
+	if !saved {
+		// Another worker already archived or deleted this job; avoid overwriting.
+		return nil, nil
+	}
+	s.ScheduleUserQuotaSweep(j.UserID, j.ID)
+	return &meta, nil
+}
+
+func (s *MediaCloudService) OpenArchivedVideo(ctx context.Context, objectKey string) (io.ReadCloser, int64, string, error) {
+	if !s.ArchiveEnabled() || strings.TrimSpace(objectKey) == "" {
+		return nil, 0, "", ErrMediaCloudUnavailable
+	}
+	return s.objectStore.Open(ctx, objectKey)
+}
+
+func (s *MediaCloudService) ReadArchivedPoster(ctx context.Context, objectKey string) ([]byte, error) {
+	if !s.ArchiveEnabled() || strings.TrimSpace(objectKey) == "" {
+		return nil, ErrMediaCloudUnavailable
+	}
+	reader, size, _, err := s.objectStore.Open(ctx, objectKey)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = reader.Close() }()
+	if size > StudioPosterMaxBytes {
+		return nil, ErrVideoStudioNotFound
+	}
+	body, err := io.ReadAll(io.LimitReader(reader, StudioPosterMaxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if !validStudioJPEG(body) {
+		return nil, ErrVideoStudioNotFound
+	}
+	return body, nil
+}
+
+// ScheduleUserQuotaSweep runs an asynchronous, per-user deduplicated FIFO check after
+// a new media asset is archived or settled so over-quota storage is reclaimed promptly.
+func (s *MediaCloudService) ScheduleUserQuotaSweep(userID int64, protectID string) {
+	if s == nil || s.store == nil || userID <= 0 || !runtimegate.SharedWorkAllowed() {
+		return
+	}
+	s.mu.Lock()
+	if s.sweepRunning[userID] {
+		s.mu.Unlock()
+		return
+	}
+	s.sweepRunning[userID] = true
+	s.mu.Unlock()
+
+	go func() {
+		defer func() {
+			s.mu.Lock()
+			delete(s.sweepRunning, userID)
+			s.mu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if _, _, _, err := s.EnforceUserQuota(ctx, userID, time.Now(), protectID); err != nil {
+			slog.Warn("media cloud user quota sweep failed", "user_id", userID, "error", err)
+		}
+	}()
+}
+
+// EnforceUserQuota evicts the user's oldest media assets (videos + images) until total
+// usage is within their membership tier quota. The newest asset (and protectID if given)
+// is always kept so newly created work is never immediately evicted.
+func (s *MediaCloudService) EnforceUserQuota(
+	ctx context.Context,
+	userID int64,
+	now time.Time,
+	protectID string,
+) (videosEvicted int, imagesEvicted int, bytesFreed int64, err error) {
+	if s == nil || s.store == nil || userID <= 0 {
+		return 0, 0, 0, nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	usage, err := s.GetUserUsage(ctx, userID)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	if usage.UsedBytes <= usage.QuotaBytes {
+		return 0, 0, 0, nil
+	}
+	excess := usage.UsedBytes - usage.QuotaBytes
+	assets, err := s.store.ListUserEvictableMediaAssets(ctx, userID, now, defaultMediaCloudImageProtectGrace, defaultMediaCloudEvictBatchSize)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	if len(assets) <= 1 {
+		// Always retain at least the user's single newest asset.
+		return 0, 0, 0, nil
+	}
+	// Assets are ordered oldest-first; keep the last (newest) asset protected.
+	candidates := assets[:len(assets)-1]
+	for _, asset := range candidates {
+		if excess <= 0 {
+			break
+		}
+		if protectID != "" && asset.ID == protectID {
+			continue
+		}
+		switch asset.Kind {
+		case "video":
+			if delErr := s.deleteVideoArchiveAsset(ctx, asset, "quota_fifo", now); delErr != nil {
+				slog.Warn("media cloud FIFO video eviction failed", "user_id", userID, "job_id", asset.ID, "error", delErr)
+				continue
+			}
+			videosEvicted++
+			bytesFreed += asset.SizeBytes
+			excess -= asset.SizeBytes
+		case "image":
+			if s.imageCleaner == nil {
+				continue
+			}
+			if delErr := s.imageCleaner.CleanupOutput(ctx, asset.ID, "quota_fifo"); delErr != nil {
+				slog.Warn("media cloud FIFO image eviction failed", "user_id", userID, "batch_id", asset.ID, "error", delErr)
+				continue
+			}
+			imagesEvicted++
+			bytesFreed += asset.SizeBytes
+			excess -= asset.SizeBytes
+		}
+	}
+	return videosEvicted, imagesEvicted, bytesFreed, nil
+}
+
+func (s *MediaCloudService) deleteVideoArchiveAsset(ctx context.Context, asset MediaCloudAsset, reason string, now time.Time) error {
+	keys := make([]string, 0, 2)
+	if k := strings.TrimSpace(asset.MediaObjectKey); k != "" {
+		keys = append(keys, k)
+	}
+	if k := strings.TrimSpace(asset.PosterObjectKey); k != "" {
+		keys = append(keys, k)
+	}
+	if len(keys) > 0 && s.objectStore != nil {
+		if err := s.objectStore.Delete(ctx, keys); err != nil {
+			return fmt.Errorf("delete COS video objects: %w", err)
+		}
+	}
+	return s.store.MarkVideoArchiveDeleted(ctx, asset.UserID, asset.ID, reason, now)
+}
+
+func (s *MediaCloudService) RunCleanupOnce(ctx context.Context, now time.Time) (MediaCloudCleanupResult, error) {
+	if s == nil || s.store == nil {
+		return MediaCloudCleanupResult{}, nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	leaseCtx, release, acquired := s.leaderLock.try(ctx)
+	if !acquired {
+		return MediaCloudCleanupResult{}, nil
+	}
+	defer release()
+	ctx = leaseCtx
+
+	var result MediaCloudCleanupResult
+	expired, err := s.store.ListExpiredVideoArchives(ctx, now, defaultMediaCloudCleanupBatchSize)
+	if err != nil {
+		return result, err
+	}
+	for _, asset := range expired {
+		if delErr := s.deleteVideoArchiveAsset(ctx, asset, "expired", now); delErr != nil {
+			slog.Warn("media cloud expired video cleanup failed", "user_id", asset.UserID, "job_id", asset.ID, "error", delErr)
+			continue
+		}
+		result.ExpiredVideosCleaned++
+		result.BytesFreed += asset.SizeBytes
+	}
+
+	overQuotaUsers, err := s.store.ListOverQuotaUserIDs(ctx, now, defaultMediaCloudOverQuotaUsers)
+	if err != nil {
+		return result, err
+	}
+	for _, uid := range overQuotaUsers {
+		result.UsersChecked++
+		vEvicted, iEvicted, freed, enfErr := s.EnforceUserQuota(ctx, uid, now, "")
+		if enfErr != nil {
+			slog.Warn("media cloud periodic quota enforcement failed", "user_id", uid, "error", enfErr)
+			continue
+		}
+		result.QuotaVideosEvicted += vEvicted
+		result.QuotaImagesEvicted += iEvicted
+		result.BytesFreed += freed
+	}
+	return result, nil
+}
+
+func (s *MediaCloudService) Start() {
+	if s == nil || s.store == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.cancel != nil {
+		s.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	s.cancel = cancel
+	s.done = done
+	s.mu.Unlock()
+
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(defaultMediaCloudCleanupInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if !runtimegate.SharedWorkAllowed() {
+					continue
+				}
+				runCtx, runCancel := context.WithTimeout(ctx, 2*time.Minute)
+				res, err := s.RunCleanupOnce(runCtx, time.Now())
+				runCancel()
+				if err != nil {
+					slog.Warn("media cloud periodic cleanup failed", "error", err)
+				} else if res.ExpiredVideosCleaned > 0 || res.QuotaVideosEvicted > 0 || res.QuotaImagesEvicted > 0 {
+					slog.Info("media cloud periodic cleanup completed",
+						"expired_videos", res.ExpiredVideosCleaned,
+						"quota_videos", res.QuotaVideosEvicted,
+						"quota_images", res.QuotaImagesEvicted,
+						"bytes_freed", res.BytesFreed)
+				}
+			}
+		}
+	}()
+}
+
+func (s *MediaCloudService) Stop() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	cancel := s.cancel
+	done := s.done
+	s.cancel = nil
+	s.done = nil
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
+}

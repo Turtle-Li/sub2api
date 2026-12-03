@@ -163,6 +163,15 @@ func ProvideOpenAIGatewayHandler(
 	return h
 }
 
+func ProvideMembershipHandler(
+	store service.MembershipStore,
+	mediaCloud *service.MediaCloudService,
+) *MembershipHandler {
+	h := NewMembershipHandler(store)
+	h.SetMediaCloud(mediaCloud)
+	return h
+}
+
 func ProvideBatchImageHandler(
 	batchService *service.BatchImagePublicService,
 	download *service.BatchImageDownloadService,
@@ -263,7 +272,7 @@ func ProvideHandlers(
 // ProviderSet is the Wire provider set for all handlers
 var ProviderSet = wire.NewSet(
 	NewCreativeCanvasHandler,
-	NewMembershipHandler,
+	ProvideMembershipHandler,
 	NewRewardsHandler,
 	// Top-level handlers
 	NewAuthHandler,

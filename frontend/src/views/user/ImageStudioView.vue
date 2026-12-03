@@ -76,6 +76,7 @@ function render() {
     key: userId,
     userId,
     onAiGuide: () => aiGuide.value?.openDialog(),
+    onOpenMembership: () => { void router.push('/membership') },
     onVideo: videoEnabled.value ? (original: StudioOriginal) => openVideo(userId, original) : undefined,
     onCanvas: canvasEnabled.value ? (original: StudioOriginal) => openCanvas(userId, original) : undefined,
   }) : null)

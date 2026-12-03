@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/runtimegate"
@@ -25,7 +27,25 @@ const (
 	StudioPosterMaxBytes = 128 << 10
 )
 
-var studioPosterSlots = make(chan struct{}, 2)
+var studioPosterSlots = make(chan struct{}, 4)
+
+func (s *OpenAIGatewayService) SetMediaCloud(mc *MediaCloudService) {
+	if s == nil {
+		return
+	}
+	s.mediaCloud = mc
+}
+
+func (s *OpenAIGatewayService) MediaCloudArchiveEnabled() bool {
+	return s != nil && s.mediaCloud != nil && s.mediaCloud.ArchiveEnabled()
+}
+
+func (s *OpenAIGatewayService) OpenArchivedVideoStudioContent(ctx context.Context, j VideoStudioJob) (io.ReadCloser, int64, string, error) {
+	if !s.MediaCloudArchiveEnabled() || j.MediaObjectKey == "" || j.MediaDeletedAt != nil {
+		return nil, 0, "", ErrMediaCloudUnavailable
+	}
+	return s.mediaCloud.OpenArchivedVideo(ctx, j.MediaObjectKey)
+}
 
 func (j VideoStudioJob) posterTTL(now time.Time) time.Duration {
 	if j.Status != "completed" || j.Receipt == "" || j.CreatedAt.IsZero() || j.UserID <= 0 || j.GroupID <= 0 || j.KeyID < 0 {
@@ -85,43 +105,109 @@ func (s *OpenAIGatewayService) BindGoodPutStudioPoster(ctx context.Context, a *A
 // Optional work follows the durable state/settlement transition, never playback or a history read.
 // There is no waiting queue. Failure to get a frame must not change the receipt or hide the video.
 func (s *OpenAIGatewayService) CaptureVideoStudioPoster(ctx context.Context, j VideoStudioJob, src *StudioPosterSource, writer VideoStudioDurationWriter) int64 {
-	if !runtimegate.SharedWorkAllowed() || src == nil || src.open == nil || src.receipt != j.Receipt || j.posterTTL(time.Now()) <= 0 {
+	return s.CaptureVideoStudioMedia(ctx, &j, src, writer)
+}
+
+// CaptureVideoStudioMedia extracts the first-frame poster, probes duration, and—when private COS
+// media archiving is enabled—persists the completed video and poster to COS so playback outlives
+// the short upstream download window. Updates *j in place when archive metadata or duration is recorded.
+func (s *OpenAIGatewayService) CaptureVideoStudioMedia(ctx context.Context, j *VideoStudioJob, src *StudioPosterSource, writer VideoStudioDurationWriter) int64 {
+	if !runtimegate.SharedWorkAllowed() || j == nil || src == nil || src.open == nil || src.receipt != j.Receipt {
 		return 0
 	}
-	cache, ok := s.cache.(VideoStudioPosterCache)
-	if !ok {
+	wantArchive := s.MediaCloudArchiveEnabled() && j.MediaObjectKey == "" && j.MediaDeletedAt == nil && j.Status == "completed"
+	ttl := j.posterTTL(time.Now())
+	if ttl <= 0 && !wantArchive {
 		return 0
 	}
-	select {
-	case studioPosterSlots <- struct{}{}:
-		defer func() { <-studioPosterSlots }()
-	default:
+	cache, hasCache := s.cache.(VideoStudioPosterCache)
+	if !hasCache && !wantArchive {
 		return 0
 	}
-	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	if wantArchive {
+		waitTimer := time.NewTimer(time.Second)
+		select {
+		case studioPosterSlots <- struct{}{}:
+			waitTimer.Stop()
+			defer func() { <-studioPosterSlots }()
+		case <-waitTimer.C:
+			return 0
+		case <-ctx.Done():
+			waitTimer.Stop()
+			return 0
+		}
+	} else {
+		select {
+		case studioPosterSlots <- struct{}{}:
+			defer func() { <-studioPosterSlots }()
+		default:
+			return 0
+		}
+	}
+	timeout := 6 * time.Second
+	if wantArchive {
+		timeout = 25 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	key, lease := j.posterKey(), uuid.NewString()
-	got, err := cache.ClaimStudioPoster(ctx, key, lease, min(2*time.Minute, j.posterTTL(time.Now())))
-	if err != nil {
-		slog.Warn("video studio poster cache unavailable", "job_id", j.ID)
-		return 0
+
+	var key, lease string
+	if hasCache && ttl > 0 {
+		key, lease = j.posterKey(), uuid.NewString()
+		got, err := cache.ClaimStudioPoster(ctx, key, lease, min(2*time.Minute, ttl))
+		if err != nil {
+			slog.Warn("video studio poster cache unavailable", "job_id", j.ID)
+			if !wantArchive {
+				return 0
+			}
+			hasCache = false
+		} else if !got {
+			return 0
+		}
 	}
-	if !got {
-		return 0
+
+	var onArchive func(*os.File, int64, string, []byte)
+	if wantArchive {
+		jobSnapshot := *j
+		onArchive = func(file *os.File, size int64, contentType string, posterJPEG []byte) {
+			archiveCtx, archiveCancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+			defer archiveCancel()
+			meta, archiveErr := s.mediaCloud.ArchiveVideo(archiveCtx, jobSnapshot, file, size, contentType, posterJPEG)
+			if archiveErr != nil {
+				slog.Warn("video studio COS archive failed", "job_id", jobSnapshot.ID, "error", archiveErr)
+				return
+			}
+			if meta != nil {
+				j.MediaObjectKey = meta.MediaObjectKey
+				j.MediaContentType = meta.MediaContentType
+				j.MediaSizeBytes = meta.MediaSizeBytes
+				j.PosterObjectKey = meta.PosterObjectKey
+				archivedAt := meta.ArchivedAt
+				expiresAt := meta.ExpiresAt
+				j.MediaArchivedAt = &archivedAt
+				j.MediaExpiresAt = &expiresAt
+			}
+		}
 	}
-	preview, err := decodeStudioVideoFrame(ctx, src.open)
+
+	preview, err := decodeStudioVideoMedia(ctx, src.open, onArchive)
 	if err != nil {
 		slog.Info("video studio frame unavailable", "job_id", j.ID, "model", j.Model)
 		return 0
 	}
-	if ttl := j.posterTTL(time.Now()); ttl > 0 {
-		if err := cache.SaveStudioPoster(ctx, key, lease, preview.jpeg, ttl); err != nil {
-			slog.Warn("video studio poster write unavailable", "job_id", j.ID)
+	if hasCache {
+		if saveTTL := j.posterTTL(time.Now()); saveTTL > 0 {
+			if err := cache.SaveStudioPoster(ctx, key, lease, preview.jpeg, saveTTL); err != nil {
+				slog.Warn("video studio poster write unavailable", "job_id", j.ID)
+			}
 		}
 	}
-	if preview.durationMS > 0 && writer != nil {
-		if err := writer.RecordVideoStudioDuration(ctx, j, preview.durationMS); err != nil {
-			slog.Warn("video studio duration write unavailable", "job_id", j.ID)
+	if preview.durationMS > 0 {
+		j.ActualDurationMS = preview.durationMS
+		if writer != nil {
+			if err := writer.RecordVideoStudioDuration(ctx, *j, preview.durationMS); err != nil {
+				slog.Warn("video studio duration write unavailable", "job_id", j.ID)
+			}
 		}
 	}
 	return preview.durationMS
@@ -139,22 +225,32 @@ func (s *OpenAIGatewayService) studioMediaWriter() VideoStudioDurationWriter {
 
 // The collection reads byte lengths in one cache round trip, never the images or upstream tasks.
 func (s *OpenAIGatewayService) MarkVideoStudioPosters(ctx context.Context, jobs []VideoStudioJob) {
-	cache, ok := s.cache.(VideoStudioPosterCache)
-	if !ok {
-		return
-	}
 	now := time.Now()
+	archiveEnabled := s.MediaCloudArchiveEnabled()
 	var keys []string
 	var ix []int
 	for i, j := range jobs {
 		jobs[i].HasPoster = false
 		jobs[i].PosterExpiresAt = nil
+		if archiveEnabled && j.Status == "completed" && j.MediaDeletedAt == nil && j.PosterObjectKey != "" &&
+			(j.MediaExpiresAt == nil || now.Before(*j.MediaExpiresAt)) {
+			jobs[i].HasPoster = true
+			if j.MediaExpiresAt != nil {
+				expiry := *j.MediaExpiresAt
+				jobs[i].PosterExpiresAt = &expiry
+			}
+			continue
+		}
 		if j.posterTTL(now) > 0 {
 			keys = append(keys, j.posterKey())
 			ix = append(ix, i)
 		}
 	}
 	if len(keys) == 0 {
+		return
+	}
+	cache, ok := s.cache.(VideoStudioPosterCache)
+	if !ok {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
@@ -175,7 +271,42 @@ func (s *OpenAIGatewayService) MarkVideoStudioPosters(ctx context.Context, jobs 
 
 // A cached frame must not outlive the authorization required to open its original video.
 func (s *OpenAIGatewayService) ReadVideoStudioPoster(ctx context.Context, j VideoStudioJob, k *APIKey) ([]byte, error) {
-	if k == nil || k.GroupID == nil || j.UserID != k.UserID || j.KeyID != k.ID || j.GroupID != *k.GroupID || j.posterTTL(time.Now()) <= 0 {
+	if k == nil || k.GroupID == nil || j.UserID != k.UserID || j.KeyID != k.ID || j.GroupID != *k.GroupID {
+		return nil, ErrVideoStudioNotFound
+	}
+	if j.PosterObjectKey != "" && j.MediaDeletedAt == nil && j.Status == "completed" && s.MediaCloudArchiveEnabled() {
+		now := time.Now()
+		if j.MediaExpiresAt != nil && !now.Before(*j.MediaExpiresAt) {
+			return nil, ErrVideoStudioNotFound
+		}
+		cache, hasCache := s.cache.(VideoStudioPosterCache)
+		if hasCache {
+			if cached, err := cache.StudioPosterBytes(ctx, j.posterKey()); err == nil && validStudioJPEG(cached) {
+				return cached, nil
+			}
+		}
+		body, err := s.mediaCloud.ReadArchivedPoster(ctx, j.PosterObjectKey)
+		if err != nil {
+			if errors.Is(err, ErrStudioThumbnailObjectMissing) || errors.Is(err, ErrVideoStudioNotFound) {
+				return nil, ErrVideoStudioNotFound
+			}
+			return nil, err
+		}
+		if hasCache {
+			fillTTL := studioPosterLifetime
+			if j.MediaExpiresAt != nil {
+				if rem := j.MediaExpiresAt.Sub(now); rem > 0 && rem < fillTTL {
+					fillTTL = rem
+				}
+			}
+			key, lease := j.posterKey(), uuid.NewString()
+			if got, claimErr := cache.ClaimStudioPoster(ctx, key, lease, min(2*time.Minute, fillTTL)); claimErr == nil && got {
+				_ = cache.SaveStudioPoster(ctx, key, lease, body, fillTTL)
+			}
+		}
+		return body, nil
+	}
+	if j.posterTTL(time.Now()) <= 0 {
 		return nil, ErrVideoStudioNotFound
 	}
 	cache, ok := s.cache.(VideoStudioPosterCache)

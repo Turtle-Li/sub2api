@@ -103,9 +103,11 @@
           <dl class="mt-3 space-y-1.5 text-sm">
             <div v-if="item.kind === 'next' && scope.goal" class="tier-line"><dt class="sr-only">{{ t('membership.threshold') }}</dt><dd>{{ t('membership.upgradeAt', { amount: amount(scope.goal.target) }) }}</dd></div>
             <div v-if="item.tier.reference_concurrency != null" class="tier-line"><dt>{{ t('membership.referenceConcurrency') }}</dt><dd class="font-medium tabular-nums text-gray-900 dark:text-white">{{ item.tier.reference_concurrency }}</dd></div>
+            <div v-if="item.tier.media_storage_quota_mb != null" class="tier-line"><dt>{{ t('membership.cloudQuotaLabel') }}</dt><dd class="font-medium tabular-nums text-gray-900 dark:text-white">{{ formatStorageQuotaMB(item.tier.media_storage_quota_mb) }}</dd></div>
+            <div v-if="item.tier.media_retention_days != null" class="tier-line"><dt>{{ t('membership.retentionDaysLabel') }}</dt><dd class="font-medium tabular-nums text-gray-900 dark:text-white">{{ t('membership.retentionDaysValue', { days: item.tier.media_retention_days }) }}</dd></div>
           </dl>
           <p v-if="item.tier.benefit_note" class="mt-2 whitespace-pre-line break-words text-sm text-gray-600 dark:text-dark-300">{{ item.tier.benefit_note }}</p>
-          <p v-else-if="item.kind === 'current' && item.tier.reference_concurrency == null" class="mt-2 text-sm text-gray-400 dark:text-dark-400">{{ t('membership.noDetails') }}</p>
+          <p v-else-if="item.kind === 'current' && item.tier.reference_concurrency == null && item.tier.media_storage_quota_mb == null && item.tier.media_retention_days == null" class="mt-2 text-sm text-gray-400 dark:text-dark-400">{{ t('membership.noDetails') }}</p>
         </li>
       </ol>
     </section>
@@ -113,6 +115,7 @@
     <div class="space-y-1 px-1 text-xs leading-relaxed text-gray-500 dark:text-dark-400">
       <p>{{ t('membership.historyNote') }}</p>
       <p v-if="showsReference">{{ t('membership.referenceNote') }}</p>
+      <p v-if="showsCloud">{{ t('membership.cloudNote') }}</p>
     </div>
   </div>
 </template>
@@ -121,6 +124,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getActivePinia } from 'pinia'
+import { formatStorageQuotaMB } from '@/api/mediaCloud'
 import { useAuthStore } from '@/stores/auth'
 import { membershipLevels, type Membership, type MembershipTierInfo } from '@/types/membership'
 import MemberAvatarFrame from './MemberAvatarFrame.vue'
@@ -156,6 +160,7 @@ const tierCards = computed(() => {
   return cards
 })
 const showsReference = computed(() => tierCards.value.some(card => card.tier.reference_concurrency != null))
+const showsCloud = computed(() => tierCards.value.some(card => card.tier.media_storage_quota_mb != null || card.tier.media_retention_days != null))
 
 // Ornament grows with the tier: higher tiers earn more orbiting sparks around the badge.
 const sparkSpots = [[8, 18], [86, 14], [92, 70], [14, 82], [50, 2], [2, 48]]

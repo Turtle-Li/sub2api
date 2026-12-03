@@ -34,9 +34,17 @@ type studioVideoPreview struct {
 }
 
 func decodeStudioVideoFrame(ctx context.Context, open func(context.Context) (*http.Response, error)) (*studioVideoPreview, error) {
-	binary, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		return nil, err
+	return decodeStudioVideoMedia(ctx, open, nil)
+}
+
+func decodeStudioVideoMedia(
+	ctx context.Context,
+	open func(context.Context) (*http.Response, error),
+	onArchive func(file *os.File, size int64, contentType string, posterJPEG []byte),
+) (*studioVideoPreview, error) {
+	binary, ffmpegErr := exec.LookPath("ffmpeg")
+	if ffmpegErr != nil && onArchive == nil {
+		return nil, ffmpegErr
 	}
 	res, err := open(ctx)
 	if err != nil {
@@ -65,8 +73,9 @@ func decodeStudioVideoFrame(ctx context.Context, open func(context.Context) (*ht
 	if _, err = file.ReadAt(header[:], 0); err != nil {
 		return nil, err
 	}
+	contentType := sniffMuseMedia(header[:])
 	var format string
-	switch sniffMuseMedia(header[:]) {
+	switch contentType {
 	case "video/mp4", "video/quicktime", "video/3gpp":
 		format = "mov"
 	case "video/webm":
@@ -75,6 +84,9 @@ func decodeStudioVideoFrame(ctx context.Context, open func(context.Context) (*ht
 		return nil, errStudioFrameUnavailable
 	}
 	encode := func() ([]byte, error) {
+		if ffmpegErr != nil {
+			return nil, ffmpegErr
+		}
 		if _, err := file.Seek(0, io.SeekStart); err != nil {
 			return nil, err
 		}
@@ -111,6 +123,33 @@ func decodeStudioVideoFrame(ctx context.Context, open func(context.Context) (*ht
 		}
 		return result
 	}
+
+	if onArchive != nil && (res.ContentLength < 0 || res.ContentLength <= VideoArchiveMaxBytes) {
+		total := n
+		complete := res.ContentLength == n || (res.ContentLength < 0 && n < studioFramePrefix)
+		if !complete && err == nil {
+			if _, seekErr := file.Seek(n, io.SeekStart); seekErr == nil {
+				rest, copyErr := io.Copy(file, io.LimitReader(res.Body, VideoArchiveMaxBytes-n+1))
+				if copyErr == nil {
+					total = n + rest
+					complete = total <= VideoArchiveMaxBytes && (res.ContentLength < 0 || total == res.ContentLength)
+				}
+			}
+		}
+		frame, frameErr := encode()
+		var result *studioVideoPreview
+		if frameErr == nil {
+			result = preview(frame, complete)
+		}
+		if complete {
+			onArchive(file, total, contentType, frame)
+		}
+		if frameErr != nil {
+			return nil, frameErr
+		}
+		return result, nil
+	}
+
 	frame, err := encode()
 	if err == nil {
 		return preview(frame, res.ContentLength == n || (res.ContentLength < 0 && n < studioFramePrefix)), nil

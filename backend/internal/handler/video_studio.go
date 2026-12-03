@@ -467,9 +467,7 @@ func (h *OpenAIGatewayHandler) VideoStudioSubmit(c *gin.Context) {
 		studioStop(c, r.status, studioFailureMessage(r.status, r.errorKind()))
 		return
 	}
-	if ms := h.gatewayService.CaptureVideoStudioPoster(ctx, j, source, store); ms > 0 {
-		j.ActualDurationMS = ms
-	}
+	h.gatewayService.CaptureVideoStudioMedia(ctx, &j, source, store)
 	response.Accepted(c, h.studioView(c, j))
 }
 func studioFailureMessage(status int, code string) string {
@@ -494,7 +492,7 @@ func (h *OpenAIGatewayHandler) VideoStudioGet(c *gin.Context) {
 		return
 	}
 	j := p.job.Visible(time.Now())
-	if j.Receipt == "" || j.Status == "expired" || j.Status == "failed" || (j.Status == "completed" && !j.BillingReview && j.Model != service.MuseVideoModel) {
+	if j.Receipt == "" || j.Status == "expired" || j.Status == "failed" || (j.Status == "completed" && !j.BillingReview && (j.Model != service.MuseVideoModel || j.MediaObjectKey != "")) {
 		response.Success(c, h.studioView(c, j))
 		return
 	}
@@ -530,9 +528,7 @@ func (h *OpenAIGatewayHandler) VideoStudioGet(c *gin.Context) {
 		studioStop(c, 503, "暂时无法读取视频记录")
 		return
 	}
-	if ms := h.gatewayService.CaptureVideoStudioPoster(c.Request.Context(), current, source, store); ms > 0 {
-		current.ActualDurationMS = ms
-	}
+	h.gatewayService.CaptureVideoStudioMedia(c.Request.Context(), &current, source, store)
 	response.Success(c, h.studioView(c, current))
 }
 func (h *OpenAIGatewayHandler) VideoStudioContent(c *gin.Context) {
@@ -540,10 +536,42 @@ func (h *OpenAIGatewayHandler) VideoStudioContent(c *gin.Context) {
 	if !ok {
 		return
 	}
-	j := p.job.Visible(time.Now())
+	now := time.Now()
+	j := p.job.Visible(now)
 	if j.Status == "expired" {
 		studioStop(c, 410, "视频已过期")
 		return
+	}
+	if j.MediaObjectKey != "" && j.MediaDeletedAt == nil && h.gatewayService.MediaCloudArchiveEnabled() {
+		reader, size, ct, err := h.gatewayService.OpenArchivedVideoStudioContent(c.Request.Context(), j)
+		if err == nil {
+			defer func() { _ = reader.Close() }()
+			contentType := strings.TrimSpace(j.MediaContentType)
+			if contentType == "" {
+				contentType = strings.TrimSpace(ct)
+			}
+			if contentType == "" {
+				contentType = "video/mp4"
+			}
+			if size <= 0 {
+				size = -1
+			}
+			c.DataFromReader(http.StatusOK, size, contentType, reader, map[string]string{
+				"X-Content-Type-Options": "nosniff",
+			})
+			return
+		}
+		if !errors.Is(err, service.ErrStudioThumbnailObjectMissing) {
+			studioStop(c, 503, "视频暂时无法读取")
+			return
+		}
+		// Archived object was removed externally; only fall back to upstream if still inside its window.
+		fallbackJob := p.job
+		fallbackJob.MediaObjectKey = ""
+		if fallbackJob.Visible(now).Status == "expired" {
+			studioStop(c, 410, "视频已过期")
+			return
+		}
 	}
 	if j.Receipt == "" {
 		studioStop(c, 409, "视频尚不可读取")

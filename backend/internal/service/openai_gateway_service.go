@@ -502,6 +502,7 @@ type OpenAIGatewayService struct {
 	pluginManager         *PluginManager
 	imageUpscaler         *ImageUpscaleService
 	imageStorageResolver  ImageStorageResolver
+	mediaCloud            *MediaCloudService
 	deferredService       *DeferredService
 	openAITokenProvider   *OpenAITokenProvider
 	grokTokenProvider     *GrokTokenProvider

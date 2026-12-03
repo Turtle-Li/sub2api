@@ -127,6 +127,8 @@ export interface VideoJob {
   readonly charged_amount?: number
   readonly charged_currency?: string
   readonly parameters?: VideoJobParameters
+  readonly media_archived?: boolean
+  readonly media_size_bytes?: number
 }
 
 const base = '/video-studio'

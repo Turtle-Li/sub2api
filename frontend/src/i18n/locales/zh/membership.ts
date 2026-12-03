@@ -7,12 +7,14 @@ export default {
 
   // Member view
   historyTotal: '累计充值', actualConcurrency: '账户并发', referenceConcurrency: '参考并发',
+  cloudQuotaLabel: '作品云盘空间', retentionDaysLabel: '作品保留期', retentionDaysValue: '最长 {days} 天',
   untilNext: '距离{title}还差 {amount} 额度', progress: '升级进度', toward: '已累计 {total} / {target}',
   manual: '管理员设定', manualProgress: '当前等级由管理员设定，充值不会改变等级。',
   highest: '已是最高等级。', topPublished: '更高等级暂未开放。', unpublished: '会员升级暂未开放。',
   tierDetails: '等级说明', upgradeAt: '累计充值达到 {amount} 额度', noDetails: '暂无额外说明',
   historyNote: '累计充值按余额入账记录合计，包含充值赠送等入账；消费不会减少累计值。',
   referenceNote: '参考并发只是该等级的建议值。实际可用并发以账户并发为准，不会因等级变化自动调整。',
+  cloudNote: '作品云盘空间与保留期同时适用于生图与生视频工作台；到期或超出空间上限后将自动从最早的作品开始清理，不会阻断新创作。',
 
   // Member view: game layer
   badgeLabel: '{title}徽章', questTitle: '升级之路', percentDone: '已完成 {n}%', almost: '即将升级', lockedTier: '待解锁',
@@ -32,9 +34,11 @@ export default {
   editorTitle: '等级规则', editorIntro: '用户只能看到自己的当前等级和紧接着的下一级。完整的等级、门槛和说明只在这里显示。',
   assignUser: '给用户指定等级', testMine: '测试我的等级',
   tiers: '会员等级', level: '等级', displayName: '名称', threshold: '累计充值门槛', benefitNote: '用户可见说明',
+  mediaStorageQuota: '云盘上限 (MB)', mediaRetentionDays: '保留天数',
   registration: '注册即得', notOpen: '不开放', notSet: '未设置',
   ruleThreshold: '门槛按累计充值计算，须逐级递增；留空表示该等级不开放自动升级。修改后已有用户会按新门槛重新定级，可能升也可能降。',
   ruleConcurrency: '参考并发只用于展示，不会修改任何账户的实际并发。',
+  ruleCloud: '云盘上限与保留天数作用于生图与生视频作品。超过保留天数或超出云盘上限后，系统将从最早的作品开始自动清理，不阻断新作品生成。',
   ruleNote: '说明只写已经提供的内容，填写文字不会自动开通任何权限。',
   unsaved: '已修改', draftCount: '{n} 个等级有未发布的修改', noChanges: '没有未发布的修改', published: '会员规则已发布。',
   review: '检查并发布', publish: '确认发布', discardDraft: '撤销修改',
@@ -43,7 +47,10 @@ export default {
   catalogLoadFailed: '未能读取会员规则。', catalogSaveFailed: '未能确认发布结果，请重新加载核对后再试。',
   conflict: '另一位管理员已发布新版本。本页修改已保留，但不能覆盖新版本。请核对后重新加载。',
   thresholdError: 'Lv.{level}：门槛须为正数，最多两位小数，不超过 10 亿。', orderError: 'Lv.{level}：门槛须高于所有已开放的较低等级。',
-  concurrencyError: 'Lv.{level}：参考并发须为 1 至 10000 的整数，或留空。', nameError: 'Lv.{level}：名称最多 32 个字符。', noteError: 'Lv.{level}：说明最多 160 个字符。',
+  concurrencyError: 'Lv.{level}：参考并发须为 1 至 10000 的整数，或留空。',
+  storageQuotaError: 'Lv.{level}：云盘上限须为 50 至 1048576 的整数（MB），或留空使用默认值。',
+  retentionDaysError: 'Lv.{level}：保留天数须为 1 至 3650 的整数，或留空使用默认值。',
+  nameError: 'Lv.{level}：名称最多 32 个字符。', noteError: 'Lv.{level}：说明最多 160 个字符。',
 
   // User shell (header): own tier only
   shell: { currentLevel: '当前会员等级：{title}（{level}）' },

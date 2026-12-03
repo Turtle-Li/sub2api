@@ -188,6 +188,7 @@
           <dl class="vs-lifecycle-list">
             <div><dt>创建时间</dt><dd>{{ localDate(job.created_at) }}</dd></div>
             <div><dt>保留有效期</dt><dd>{{ job.expires_at ? localDate(job.expires_at) : '未提供' }}</dd></div>
+            <div v-if="job.media_size_bytes"><dt>云盘占用</dt><dd>{{ formatStorageBytes(job.media_size_bytes) }}</dd></div>
             <div class="vs-job-id">
               <dt>任务 ID</dt>
               <dd class="vs-job-id-row">
@@ -291,6 +292,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import Icon from '@/components/icons/Icon.vue'
+import { formatStorageBytes } from '@/api/mediaCloud'
 import { videoModelDisplayName, videoStudio, VIDEO_CONTENT_MAX_BYTES, type VideoJob, type VideoReferenceKind } from '@/features/video-studio/api'
 import { createWorkspaceDurationStore, durationSecondsToMs, formatVideoDuration, measuredDurationMs, type WorkspaceDurationStore } from './mediaDuration'
 import type { VideoPosterCache } from './posterCache'

@@ -7,12 +7,14 @@ export default {
 
   // Member view
   historyTotal: 'Total recharged', actualConcurrency: 'Account concurrency', referenceConcurrency: 'Reference concurrency',
+  cloudQuotaLabel: 'Media cloud storage', retentionDaysLabel: 'Media retention', retentionDaysValue: 'Up to {days} days',
   untilNext: '{amount} more credits to reach {title}', progress: 'Upgrade progress', toward: '{total} of {target}',
   manual: 'Set by admin', manualProgress: 'Your level was set by an administrator. Recharges do not change it.',
   highest: 'You are at the highest level.', topPublished: 'Higher levels are not open yet.', unpublished: 'Membership upgrades are not open yet.',
   tierDetails: 'Level details', upgradeAt: 'Reached at {amount} credits recharged', noDetails: 'No additional details',
   historyNote: 'Total recharged sums your balance credits, including recharge bonuses. Spending does not reduce it.',
   referenceNote: 'Reference concurrency is a suggested value for the level. Your account concurrency is the actual limit and does not change with your level.',
+  cloudNote: 'Media cloud storage and retention apply across Image Studio and Video Studio. Items past retention or over quota are automatically cleaned oldest-first without blocking new creations.',
 
   // Member view: game layer
   badgeLabel: '{title} badge', questTitle: 'Road to the next level', percentDone: '{n}% complete', almost: 'Almost there', lockedTier: 'Locked',
@@ -32,9 +34,11 @@ export default {
   editorTitle: 'Level rules', editorIntro: 'Users only see their current level and the one right after it. The full list of levels, thresholds and notes is shown only here.',
   assignUser: 'Assign a user’s level', testMine: 'Test my level',
   tiers: 'Membership levels', level: 'Level', displayName: 'Name', threshold: 'Recharge threshold', benefitNote: 'Note shown to users',
+  mediaStorageQuota: 'Cloud storage (MB)', mediaRetentionDays: 'Retention (days)',
   registration: 'On sign-up', notOpen: 'Closed', notSet: 'Not set',
   ruleThreshold: 'Thresholds use total recharged and must increase level by level. Leave blank to keep a level closed. Existing users are re-levelled under new thresholds and may move up or down.',
   ruleConcurrency: 'Reference concurrency is display-only and never changes any account’s actual concurrency.',
+  ruleCloud: 'Cloud storage quota and retention apply across Image Studio and Video Studio. Items past retention or over quota are cleaned up oldest-first without blocking new creations.',
   ruleNote: 'Describe only what you already provide. The note does not grant any access.',
   unsaved: 'Edited', draftCount: '{n} level(s) with unpublished changes', noChanges: 'No unpublished changes', published: 'Membership rules published.',
   review: 'Review and publish', publish: 'Publish rules', discardDraft: 'Undo changes',
@@ -43,7 +47,10 @@ export default {
   catalogLoadFailed: 'Could not load the level rules.', catalogSaveFailed: 'Publication was not confirmed. Reload and check before trying again.',
   conflict: 'Another administrator published a newer version. Your edits are kept here but cannot overwrite it. Review, then reload.',
   thresholdError: 'Lv.{level}: enter a positive threshold up to 1 billion, with at most two decimal places.', orderError: 'Lv.{level}: the threshold must exceed every open lower level.',
-  concurrencyError: 'Lv.{level}: use a whole number from 1 to 10000, or leave blank.', nameError: 'Lv.{level}: use at most 32 characters for the name.', noteError: 'Lv.{level}: use at most 160 characters for the note.',
+  concurrencyError: 'Lv.{level}: use a whole number from 1 to 10000, or leave blank.',
+  storageQuotaError: 'Lv.{level}: use a whole number from 50 to 1048576 MB, or leave blank for default.',
+  retentionDaysError: 'Lv.{level}: use a whole number from 1 to 3650 days, or leave blank for default.',
+  nameError: 'Lv.{level}: use at most 32 characters for the name.', noteError: 'Lv.{level}: use at most 160 characters for the note.',
 
   // User shell (header): own tier only
   shell: { currentLevel: 'Membership level: {title} ({level})' },

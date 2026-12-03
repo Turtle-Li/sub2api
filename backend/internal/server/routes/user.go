@@ -57,6 +57,7 @@ func registerUserAuthenticatedRoutes(
 		{
 			user.GET("/profile", h.User.GetProfile)
 			user.GET("/membership", h.Membership.Mine)
+			user.GET("/media-cloud", h.Membership.MediaCloudUsage)
 			if h.MCPOAuth != nil {
 				user.GET("/mcp/config", h.MCPOAuth.ConnectionConfig)
 				user.GET("/mcp/grants", h.MCPOAuth.ListGrants)

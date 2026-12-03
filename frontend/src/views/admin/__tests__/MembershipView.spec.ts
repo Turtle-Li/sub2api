@@ -8,7 +8,7 @@ import MembershipView from '../MembershipView.vue'
 const api = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn() }))
 vi.mock('@/api/client', () => ({ apiClient: api }))
 vi.mock('vue-router', () => ({ onBeforeRouteLeave: vi.fn() }))
-const initial = (): MembershipCatalog => ({ revision: 4, tiers: membershipLevels.map(level => ({ level, display_name: '', benefit_note: '', required_recharge: null, reference_concurrency: null })) })
+const initial = (): MembershipCatalog => ({ revision: 4, tiers: membershipLevels.map(level => ({ level, display_name: '', benefit_note: '', required_recharge: null, reference_concurrency: null, media_storage_quota_mb: null, media_retention_days: null })) })
 const mountPage = () => mount(MembershipView, { attachTo: document.body, global: {
   plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { membership: zh } } })],
   stubs: { AppLayout: { template: '<div><slot /></div>' }, RouterLink: { template: '<a><slot /></a>' }, ConfirmDialog: { props: ['show', 'message'], emits: ['confirm', 'cancel'], template: '<aside v-if="show">{{ message }}<slot/><button data-confirm @click="$emit(\'confirm\')">OK</button></aside>' } },

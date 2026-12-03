@@ -39,6 +39,7 @@ func ProvideBatchImageWorkerRuntime(
 	cfg *config.Config,
 	alerts *OperationalAlerts,
 	cards *CardCollectionService,
+	mediaCloud *MediaCloudService,
 ) *BatchImageWorkerRuntime {
 	authCache = withBatchImageFundingCache(authCache, openAIGateway)
 	upscaler := SharedImageUpscaleService(cfg)
@@ -87,6 +88,7 @@ func ProvideBatchImageWorkerRuntime(
 			Pricing:      pricing,
 			AuthCache:    authCache,
 			Config:       cfg,
+			MediaCloud:   mediaCloud,
 		},
 	}
 	if cards != nil {

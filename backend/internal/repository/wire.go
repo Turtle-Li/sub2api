@@ -89,6 +89,7 @@ func ProvideCurrencyAwareBillingCache(rdb *redis.Client, bypass *runtimegate.Cur
 var ProviderSet = wire.NewSet(
 	NewCreativeCanvasRepository,
 	NewMembershipRepository,
+	NewMediaCloudRepository,
 	ProvideUserRepository,
 	NewMCPOAuthRepository,
 	NewAPIKeyRepository,

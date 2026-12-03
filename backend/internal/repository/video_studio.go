@@ -53,7 +53,9 @@ func (r *apiKeyRepository) ClaimVideoStudioJob(ctx context.Context, j service.Vi
 const studioJobSelect = `SELECT j.id::text,j.user_id,j.api_key_id,j.group_id,j.model,j.seconds,j.size,j.fingerprint,
  COALESCE(j.receipt,''),j.state,j.billing_review,j.created_at,j.parameters,
  CASE WHEN j.api_key_id > 0 THEN COALESCE(u.actual_cost, j.charged_amount) ELSE j.charged_amount END,
- CASE WHEN j.api_key_id > 0 THEN COALESCE(u.currency, j.charged_currency) ELSE j.charged_currency END,COALESCE(j.actual_duration_ms,0)
+ CASE WHEN j.api_key_id > 0 THEN COALESCE(u.currency, j.charged_currency) ELSE j.charged_currency END,COALESCE(j.actual_duration_ms,0),
+ COALESCE(j.media_object_key,''),COALESCE(j.media_content_type,''),COALESCE(j.media_size_bytes,0),COALESCE(j.poster_object_key,''),
+ j.media_archived_at,j.media_expires_at,j.media_deleted_at,COALESCE(j.media_delete_reason,'')
  FROM video_studio_jobs j
  LEFT JOIN usage_logs u ON j.api_key_id > 0 AND u.api_key_id=j.api_key_id AND u.request_id='grok-video:'||j.receipt
  AND u.user_id=j.user_id AND u.group_id=j.group_id AND u.model=j.model WHERE j.user_id=$1 `
@@ -65,7 +67,12 @@ type studioScanner interface{ Scan(...any) error }
 func scanStudioJob(row studioScanner) (service.VideoStudioJob, error) {
 	var j service.VideoStudioJob
 	var params []byte
-	err := row.Scan(&j.ID, &j.UserID, &j.KeyID, &j.GroupID, &j.Model, &j.Seconds, &j.Size, &j.Fingerprint, &j.Receipt, &j.Status, &j.BillingReview, &j.CreatedAt, &params, &j.ChargedAmount, &j.ChargedCurrency, &j.ActualDurationMS)
+	err := row.Scan(
+		&j.ID, &j.UserID, &j.KeyID, &j.GroupID, &j.Model, &j.Seconds, &j.Size, &j.Fingerprint,
+		&j.Receipt, &j.Status, &j.BillingReview, &j.CreatedAt, &params, &j.ChargedAmount, &j.ChargedCurrency, &j.ActualDurationMS,
+		&j.MediaObjectKey, &j.MediaContentType, &j.MediaSizeBytes, &j.PosterObjectKey,
+		&j.MediaArchivedAt, &j.MediaExpiresAt, &j.MediaDeletedAt, &j.MediaDeleteReason,
+	)
 	if err == nil && len(params) > 0 {
 		err = json.Unmarshal(params, &j.Parameters)
 	}

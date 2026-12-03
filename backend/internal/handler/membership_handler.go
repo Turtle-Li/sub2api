@@ -14,10 +14,20 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-type MembershipHandler struct{ store service.MembershipStore }
+type MembershipHandler struct {
+	store      service.MembershipStore
+	mediaCloud *service.MediaCloudService
+}
 
 func NewMembershipHandler(store service.MembershipStore) *MembershipHandler {
-	return &MembershipHandler{store}
+	return &MembershipHandler{store: store}
+}
+
+func (h *MembershipHandler) SetMediaCloud(mc *service.MediaCloudService) {
+	if h == nil {
+		return
+	}
+	h.mediaCloud = mc
 }
 
 // The self endpoint exposes just one recharge target. Never serialize the
@@ -27,6 +37,8 @@ type selfMembershipTier struct {
 	DisplayName          string `json:"display_name"`
 	ReferenceConcurrency *int   `json:"reference_concurrency"`
 	BenefitNote          string `json:"benefit_note"`
+	MediaStorageQuotaMB  *int   `json:"media_storage_quota_mb"`
+	MediaRetentionDays   *int   `json:"media_retention_days"`
 }
 
 type selfMembership struct {
@@ -47,7 +59,8 @@ func membershipForSelf(m *service.Membership) selfMembership {
 	for _, tier := range m.Tiers {
 		if tier.Level == m.Level || (view.NextUpgrade != nil && tier.Level == view.NextUpgrade.Level) {
 			view.Tiers = append(view.Tiers, selfMembershipTier{Level: tier.Level, DisplayName: tier.DisplayName,
-				ReferenceConcurrency: tier.ReferenceConcurrency, BenefitNote: tier.BenefitNote})
+				ReferenceConcurrency: tier.ReferenceConcurrency, BenefitNote: tier.BenefitNote,
+				MediaStorageQuotaMB: tier.MediaStorageQuotaMB, MediaRetentionDays: tier.MediaRetentionDays})
 		}
 	}
 	return view
@@ -66,6 +79,25 @@ func (h *MembershipHandler) Mine(c *gin.Context) {
 	}
 	c.Header("Cache-Control", "private, no-store")
 	response.Success(c, membershipForSelf(data))
+}
+
+func (h *MembershipHandler) MediaCloudUsage(c *gin.Context) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	if h.mediaCloud == nil {
+		response.Error(c, http.StatusServiceUnavailable, "个人云盘统计暂不可用")
+		return
+	}
+	usage, err := h.mediaCloud.GetUserUsage(c.Request.Context(), subject.UserID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
+	response.Success(c, usage)
 }
 
 func membershipAdminActor(c *gin.Context) (actorID int64, ok bool) {
@@ -120,6 +152,8 @@ func (h *MembershipHandler) PublishCatalog(c *gin.Context) {
 			BenefitNote          *string         `json:"benefit_note" binding:"required"`
 			RequiredRecharge     json.RawMessage `json:"required_recharge" binding:"required"`
 			ReferenceConcurrency json.RawMessage `json:"reference_concurrency" binding:"required"`
+			MediaStorageQuotaMB  json.RawMessage `json:"media_storage_quota_mb"`
+			MediaRetentionDays   json.RawMessage `json:"media_retention_days"`
 		} `json:"tiers" binding:"len=7,dive"`
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32768)
@@ -127,12 +161,35 @@ func (h *MembershipHandler) PublishCatalog(c *gin.Context) {
 		response.BadRequest(c, "Provide the current revision and all fields of all seven tiers")
 		return
 	}
-	catalog := service.MembershipCatalog{Revision: req.Revision}
+	var existing *service.MembershipCatalog
 	for _, row := range req.Tiers {
+		if len(row.MediaStorageQuotaMB) == 0 || len(row.MediaRetentionDays) == 0 {
+			existing, _ = h.store.Catalog(c.Request.Context())
+			break
+		}
+	}
+	catalog := service.MembershipCatalog{Revision: req.Revision}
+	for i, row := range req.Tiers {
 		t := service.MembershipTier{Level: *row.Level, DisplayName: strings.TrimSpace(*row.DisplayName), BenefitNote: strings.TrimSpace(*row.BenefitNote)}
 		if json.Unmarshal(row.RequiredRecharge, &t.RequiredRecharge) != nil || json.Unmarshal(row.ReferenceConcurrency, &t.ReferenceConcurrency) != nil {
 			response.BadRequest(c, "Threshold and reference concurrency must be numbers or null")
 			return
+		}
+		if len(row.MediaStorageQuotaMB) > 0 {
+			if json.Unmarshal(row.MediaStorageQuotaMB, &t.MediaStorageQuotaMB) != nil {
+				response.BadRequest(c, "Media storage quota must be an integer or null")
+				return
+			}
+		} else if existing != nil && i < len(existing.Tiers) {
+			t.MediaStorageQuotaMB = existing.Tiers[i].MediaStorageQuotaMB
+		}
+		if len(row.MediaRetentionDays) > 0 {
+			if json.Unmarshal(row.MediaRetentionDays, &t.MediaRetentionDays) != nil {
+				response.BadRequest(c, "Media retention days must be an integer or null")
+				return
+			}
+		} else if existing != nil && i < len(existing.Tiers) {
+			t.MediaRetentionDays = existing.Tiers[i].MediaRetentionDays
 		}
 		catalog.Tiers = append(catalog.Tiers, t)
 	}

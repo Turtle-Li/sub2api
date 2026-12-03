@@ -21,7 +21,7 @@
 
         <form id="membership-rules" class="card overflow-hidden" novalidate @submit.prevent="review">
           <div class="rule-head" aria-hidden="true">
-            <span>{{ t('membership.level') }}</span><span>{{ t('membership.displayName') }}</span><span>{{ t('membership.threshold') }}</span><span>{{ t('membership.referenceConcurrency') }}</span><span>{{ t('membership.benefitNote') }}</span>
+            <span>{{ t('membership.level') }}</span><span>{{ t('membership.displayName') }}</span><span>{{ t('membership.threshold') }}</span><span>{{ t('membership.referenceConcurrency') }}</span><span>{{ t('membership.mediaStorageQuota') }}</span><span>{{ t('membership.mediaRetentionDays') }}</span><span>{{ t('membership.benefitNote') }}</span>
           </div>
           <fieldset :disabled="busy" class="divide-y divide-gray-100 dark:divide-dark-700">
             <legend class="sr-only">{{ t('membership.tiers') }}</legend>
@@ -45,6 +45,14 @@
                 <input v-model="tier.reference_concurrency" class="input tabular-nums" :data-field="`reference_concurrency-${tier.level}`" inputmode="numeric" :placeholder="t('membership.notSet')" :aria-invalid="invalid(tier.level, 'reference_concurrency')" />
               </label>
               <label class="rule-field">
+                <span class="rule-label">{{ t('membership.mediaStorageQuota') }}</span>
+                <input v-model="tier.media_storage_quota_mb" class="input tabular-nums" :data-field="`media_storage_quota_mb-${tier.level}`" inputmode="numeric" :placeholder="t('membership.notSet')" :aria-invalid="invalid(tier.level, 'media_storage_quota_mb')" />
+              </label>
+              <label class="rule-field">
+                <span class="rule-label">{{ t('membership.mediaRetentionDays') }}</span>
+                <input v-model="tier.media_retention_days" class="input tabular-nums" :data-field="`media_retention_days-${tier.level}`" inputmode="numeric" :placeholder="t('membership.notSet')" :aria-invalid="invalid(tier.level, 'media_retention_days')" />
+              </label>
+              <label class="rule-field">
                 <span class="rule-label">{{ t('membership.benefitNote') }}</span>
                 <textarea v-model="tier.benefit_note" class="input min-h-[42px] resize-y" :data-field="`benefit_note-${tier.level}`" rows="1" maxlength="160" :aria-invalid="invalid(tier.level, 'benefit_note')" />
               </label>
@@ -55,6 +63,7 @@
         <ul class="space-y-1 px-1 text-xs leading-relaxed text-gray-500 dark:text-dark-400">
           <li>{{ t('membership.ruleThreshold') }}</li>
           <li>{{ t('membership.ruleConcurrency') }}</li>
+          <li>{{ t('membership.ruleCloud') }}</li>
           <li>{{ t('membership.ruleNote') }}</li>
         </ul>
 
@@ -96,7 +105,14 @@ const saved = ref<MembershipCatalog | null>(null), rows = ref<TierDraft[]>([])
 const loading = ref(false), saving = ref(false), busy = computed(() => loading.value || saving.value)
 const needsReload = ref(false), error = ref(''), published = ref(false), issue = ref<DraftError | null>(null)
 const dialog = ref<'publish' | 'reload' | null>(null)
-const fields = { display_name: 'displayName', required_recharge: 'threshold', reference_concurrency: 'referenceConcurrency', benefit_note: 'benefitNote' } as const
+const fields = {
+  display_name: 'displayName',
+  required_recharge: 'threshold',
+  reference_concurrency: 'referenceConcurrency',
+  media_storage_quota_mb: 'mediaStorageQuota',
+  media_retention_days: 'mediaRetentionDays',
+  benefit_note: 'benefitNote',
+} as const
 const name = (tier: TierDraft) => tier.display_name.trim() || t(`membership.levels.${tier.level}`)
 const threshold = (tier: TierDraft) => tier.level === 0 ? t('membership.registration') : tier.required_recharge.trim() ? t('membership.credits', { amount: tier.required_recharge.trim() }) : t('membership.notOpen')
 function changes(tier: TierDraft) {
@@ -150,17 +166,17 @@ onMounted(load)
 #membership-rules { container: membership-rules / inline-size; }
 .rule-head { display: none; }
 .rule-row { display: grid; gap: .75rem; padding: 1rem; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-.rule-row > :nth-child(1), .rule-row > :nth-child(2), .rule-row > :nth-child(5) { grid-column: 1 / -1; }
+.rule-row > :nth-child(1), .rule-row > :nth-child(2), .rule-row > :nth-child(7) { grid-column: 1 / -1; }
 .rule-row.is-dirty { @apply bg-amber-50/60 dark:bg-amber-900/10; box-shadow: inset 3px 0 0 theme('colors.amber.400'); }
 .rule-field { display: flex; flex-direction: column; gap: .3rem; min-width: 0; }
 .rule-label { @apply text-xs font-medium text-gray-600 dark:text-dark-300; }
 .rule-field .input[aria-invalid='true'] { @apply border-red-400 ring-1 ring-red-300 dark:border-red-500; }
 @container membership-rules (min-width: 40rem) {
-  .rule-row { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr); }
+  .rule-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .rule-row > :nth-child(2) { grid-column: auto; }
 }
-@container membership-rules (min-width: 48rem) {
-  .rule-head, .rule-row { display: grid; grid-template-columns: 4.5rem minmax(9rem, 1fr) 9.5rem 7.5rem minmax(12rem, 2fr); gap: .75rem; align-items: center; }
+@container membership-rules (min-width: 60rem) {
+  .rule-head, .rule-row { display: grid; grid-template-columns: 4.25rem minmax(7.5rem, .95fr) 7.75rem 6rem 7.25rem 5.5rem minmax(10rem, 1.6fr); gap: .625rem; align-items: center; }
   .rule-head { @apply border-b border-gray-100 bg-gray-50 px-4 py-2.5 text-xs font-medium text-gray-500 dark:border-dark-700 dark:bg-dark-800 dark:text-dark-300; }
   .rule-row { padding: .75rem 1rem; }
   .rule-row > :nth-child(n) { grid-column: auto; }

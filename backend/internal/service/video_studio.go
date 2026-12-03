@@ -29,32 +29,58 @@ type VideoStudioParameters struct {
 
 // VideoStudioJob is a private history index, not a provider job or a second billing ledger.
 type VideoStudioJob struct {
-	ChargedAmount    *float64               `json:"charged_amount,omitempty"`
-	ChargedCurrency  *string                `json:"charged_currency,omitempty"`
-	ID               string                 `json:"id"`
-	Model            string                 `json:"model"`
-	Seconds          int                    `json:"seconds"` // Submission/quote basis, never playback duration.
-	ActualDurationMS int64                  `json:"actual_duration_ms,omitempty"`
-	Size             string                 `json:"size"`
-	Status           string                 `json:"status"`
-	CreatedAt        time.Time              `json:"created_at"`
-	ExpiresAt        *time.Time             `json:"expires_at,omitempty"`
-	BillingReview    bool                   `json:"billing_review,omitempty"`
-	UserID           int64                  `json:"-"`
-	KeyID            int64                  `json:"-"`
-	GroupID          int64                  `json:"-"`
-	Fingerprint      string                 `json:"-"`
-	Parameters       *VideoStudioParameters `json:"parameters,omitempty"`
-	HasPoster        bool                   `json:"has_poster,omitempty"`
-	PosterExpiresAt  *time.Time             `json:"poster_expires_at,omitempty"`
-	Receipt          string                 `json:"-"`
+	ChargedAmount     *float64               `json:"charged_amount,omitempty"`
+	ChargedCurrency   *string                `json:"charged_currency,omitempty"`
+	ID                string                 `json:"id"`
+	Model             string                 `json:"model"`
+	Seconds           int                    `json:"seconds"` // Submission/quote basis, never playback duration.
+	ActualDurationMS  int64                  `json:"actual_duration_ms,omitempty"`
+	Size              string                 `json:"size"`
+	Status            string                 `json:"status"`
+	CreatedAt         time.Time              `json:"created_at"`
+	ExpiresAt         *time.Time             `json:"expires_at,omitempty"`
+	BillingReview     bool                   `json:"billing_review,omitempty"`
+	UserID            int64                  `json:"-"`
+	KeyID             int64                  `json:"-"`
+	GroupID           int64                  `json:"-"`
+	Fingerprint       string                 `json:"-"`
+	Parameters        *VideoStudioParameters `json:"parameters,omitempty"`
+	HasPoster         bool                   `json:"has_poster,omitempty"`
+	PosterExpiresAt   *time.Time             `json:"poster_expires_at,omitempty"`
+	Receipt           string                 `json:"-"`
+	MediaArchived     bool                   `json:"media_archived,omitempty"`
+	MediaSizeBytes    int64                  `json:"media_size_bytes,omitempty"`
+	MediaObjectKey    string                 `json:"-"`
+	MediaContentType  string                 `json:"-"`
+	PosterObjectKey   string                 `json:"-"`
+	MediaArchivedAt   *time.Time             `json:"-"`
+	MediaExpiresAt    *time.Time             `json:"-"`
+	MediaDeletedAt    *time.Time             `json:"-"`
+	MediaDeleteReason string                 `json:"-"`
 }
 
 func (j VideoStudioJob) Visible(now time.Time) VideoStudioJob {
 	if j.KeyID == VideoStudioWalletSlot && j.Status == "completed" && j.ChargedAmount == nil {
 		j.BillingReview = true
 	}
-	if IsStudioFrameVideoModel(j.Model) || (j.Model == MuseVideoModel && j.KeyID == VideoStudioWalletSlot) {
+	switch {
+	case j.MediaDeletedAt != nil:
+		j.MediaArchived = false
+		deletedAt := *j.MediaDeletedAt
+		j.ExpiresAt = &deletedAt
+		if j.Status != "failed" {
+			j.Status = "expired"
+		}
+	case j.MediaObjectKey != "":
+		j.MediaArchived = true
+		if j.MediaExpiresAt != nil {
+			expiry := *j.MediaExpiresAt
+			j.ExpiresAt = &expiry
+			if !now.Before(expiry) && j.Status != "failed" {
+				j.Status = "expired"
+			}
+		}
+	case IsStudioFrameVideoModel(j.Model) || (j.Model == MuseVideoModel && j.KeyID == VideoStudioWalletSlot):
 		window := goodPutVideoReceiptWindow
 		if IsWorkBuddyVideoTaskID(j.Receipt) {
 			window = workBuddyVideoReceiptWindow

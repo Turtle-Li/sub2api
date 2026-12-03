@@ -10,9 +10,53 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
-const HighestMembershipLevel = 6
+const (
+	HighestMembershipLevel = 6
+	MinMediaStorageQuotaMB = 50
+	MaxMediaStorageQuotaMB = 1048576 // 1 TB
+	MinMediaRetentionDays  = 1
+	MaxMediaRetentionDays  = 3650
+)
 
 func ValidMembershipLevel(level int) bool { return level >= 0 && level <= HighestMembershipLevel }
+
+func DefaultMediaStorageQuotaMB(level int) int {
+	switch level {
+	case 1:
+		return 1024
+	case 2:
+		return 2048
+	case 3:
+		return 5120
+	case 4:
+		return 10240
+	case 5:
+		return 20480
+	case 6:
+		return 51200
+	default:
+		return 512
+	}
+}
+
+func DefaultMediaRetentionDays(level int) int {
+	switch level {
+	case 1:
+		return 15
+	case 2:
+		return 30
+	case 3:
+		return 60
+	case 4:
+		return 90
+	case 5:
+		return 180
+	case 6:
+		return 365
+	default:
+		return 7
+	}
+}
 
 type MembershipTier struct {
 	Level                int      `json:"level"`
@@ -20,6 +64,8 @@ type MembershipTier struct {
 	RequiredRecharge     *float64 `json:"required_recharge"`
 	ReferenceConcurrency *int     `json:"reference_concurrency"` // informational, never an admission limit
 	BenefitNote          string   `json:"benefit_note"`
+	MediaStorageQuotaMB  *int     `json:"media_storage_quota_mb"`
+	MediaRetentionDays   *int     `json:"media_retention_days"`
 }
 
 type MembershipCatalog struct {
@@ -51,6 +97,12 @@ func (c *MembershipCatalog) Validate() error {
 		}
 		if v := tier.ReferenceConcurrency; v != nil && (*v < 1 || *v > 10000) {
 			return invalid(fmt.Sprintf("Reference concurrency at level %d must be 1–10000", i))
+		}
+		if v := tier.MediaStorageQuotaMB; v != nil && (*v < MinMediaStorageQuotaMB || *v > MaxMediaStorageQuotaMB) {
+			return invalid(fmt.Sprintf("Media storage quota at level %d must be %d–%d MB", i, MinMediaStorageQuotaMB, MaxMediaStorageQuotaMB))
+		}
+		if v := tier.MediaRetentionDays; v != nil && (*v < MinMediaRetentionDays || *v > MaxMediaRetentionDays) {
+			return invalid(fmt.Sprintf("Media retention days at level %d must be %d–%d", i, MinMediaRetentionDays, MaxMediaRetentionDays))
 		}
 		if p := tier.RequiredRecharge; p != nil {
 			v := *p
