@@ -214,129 +214,73 @@
                 </div>
               </div>
 
-              <!-- Open Two-Page Card Spread (Fixed Left 2x2 + Spine + Right 2x2 = 8 Slots) -->
-              <div class="album-spread-wrap relative flex-1 min-h-0 overflow-y-auto lg:overflow-hidden">
-                <!-- Center Spine Crease (Desktop) -->
-                <div class="album-spine-crease hidden lg:block" aria-hidden="true" />
-
+              <!-- Smooth-Scrolling Unified Card Gallery (Inside Fixed Album Frame) -->
+              <div
+                ref="galleryScrollRef"
+                class="album-gallery-scroll relative flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5"
+              >
                 <!-- Initial Cold Hydration Placeholder: Archival '?' Mystery Card Slots (Zero Grey Box Flash) -->
                 <div
                   v-if="isColdLoading"
-                  class="album-two-page-spread"
+                  class="album-card-grid"
                   data-test="cards-loading-spread"
                 >
-                  <div class="album-page album-page-left">
-                    <div
-                      v-for="slot in 4"
-                      :key="`sk-l-${slot}`"
-                      class="album-card-slot"
-                    >
-                      <div class="album-mystery-slot">
-                        <span class="album-mystery-code">{{ activeSeriesPrefix }}-0{{ slot }}</span>
-                        <span class="album-mystery-q">?</span>
-                        <span class="album-mystery-foot">{{ t('rewards.cards.unownedLabel') }}</span>
-                      </div>
-                    </div>
-                  </div>
-                  <div class="album-page album-page-right">
-                    <div
-                      v-for="slot in 4"
-                      :key="`sk-r-${slot}`"
-                      class="album-card-slot"
-                    >
-                      <div class="album-mystery-slot">
-                        <span class="album-mystery-code">{{ activeSeriesPrefix }}-0{{ slot + 4 }}</span>
-                        <span class="album-mystery-q">?</span>
-                        <span class="album-mystery-foot">{{ t('rewards.cards.unownedLabel') }}</span>
-                      </div>
+                  <div
+                    v-for="slot in 8"
+                    :key="`sk-${slot}`"
+                    class="album-card-slot"
+                  >
+                    <div class="album-mystery-slot">
+                      <span class="album-mystery-code">{{ activeSeriesPrefix }}-0{{ slot }}</span>
+                      <span class="album-mystery-q">?</span>
+                      <span class="album-mystery-foot">{{ t('rewards.cards.unownedLabel') }}</span>
                     </div>
                   </div>
                 </div>
 
-                <!-- Hydrated Spread with Directional Page Turn -->
-                <transition v-else :name="pageTurnTransitionName" mode="out-in">
+                <!-- Hydrated Scrollable Card Grid (Owned First -> Rarity High to Low) -->
+                <div
+                  v-else-if="filteredSeriesCards.length > 0"
+                  class="album-card-grid"
+                  data-test="cards-binder-grid"
+                >
                   <div
-                    v-if="pagedCards.length > 0"
-                    :key="`${activeSeriesKey}-${ownedFilter}-${rarityFilter}-${currentPage}`"
-                    class="album-two-page-spread"
-                    data-test="cards-binder-grid"
+                    v-for="card in filteredSeriesCards"
+                    :key="card.card_id"
+                    :data-card-id="card.card_id"
+                    class="album-card-slot"
                   >
-                    <!-- Left Page (Slots 0..3) -->
-                    <div class="album-page album-page-left">
-                      <div
-                        v-for="(card, idx) in leftPageSlots"
-                        :key="card ? card.card_id : `empty-l-${idx}`"
-                        class="album-card-slot"
-                      >
-                        <div
-                          v-if="card"
-                          class="album-card-holder"
-                        >
-                          <CollectibleCard
-                            :card="card"
-                            :owned="Boolean(overview?.owned[card.card_id])"
-                            :is-holo="Boolean(overview?.owned[card.card_id]?.is_holo)"
-                            :count="overview?.owned[card.card_id]?.count || 0"
-                            :is-new="unreadCardIdSet.has(card.card_id)"
-                            :series-label="seriesNameByKey[card.series_key]"
-                            :source-hint="formatSourcesHint(card.sources)"
-                            :assets-base-url="overview?.card_assets_base_url || ''"
-                            :compact="true"
-                            :eager="true"
-                            :highlight="highlightedCardId === card.card_id"
-                            @select="onSelectBinderCard(card)"
-                          />
-                        </div>
-                        <div v-else class="album-blank-slot" aria-hidden="true" />
-                      </div>
-                    </div>
-
-                    <!-- Right Page (Slots 4..7) -->
-                    <div class="album-page album-page-right">
-                      <div
-                        v-for="(card, idx) in rightPageSlots"
-                        :key="card ? card.card_id : `empty-r-${idx}`"
-                        class="album-card-slot"
-                      >
-                        <div
-                          v-if="card"
-                          class="album-card-holder"
-                        >
-                          <CollectibleCard
-                            :card="card"
-                            :owned="Boolean(overview?.owned[card.card_id])"
-                            :is-holo="Boolean(overview?.owned[card.card_id]?.is_holo)"
-                            :count="overview?.owned[card.card_id]?.count || 0"
-                            :is-new="unreadCardIdSet.has(card.card_id)"
-                            :series-label="seriesNameByKey[card.series_key]"
-                            :source-hint="formatSourcesHint(card.sources)"
-                            :assets-base-url="overview?.card_assets_base_url || ''"
-                            :compact="true"
-                            :eager="true"
-                            :highlight="highlightedCardId === card.card_id"
-                            @select="onSelectBinderCard(card)"
-                          />
-                        </div>
-                        <div v-else class="album-blank-slot" aria-hidden="true" />
-                      </div>
+                    <div class="album-card-holder">
+                      <CollectibleCard
+                        :card="card"
+                        :owned="Boolean(overview?.owned[card.card_id])"
+                        :is-holo="Boolean(overview?.owned[card.card_id]?.is_holo)"
+                        :count="overview?.owned[card.card_id]?.count || 0"
+                        :is-new="unreadCardIdSet.has(card.card_id)"
+                        :series-label="seriesNameByKey[card.series_key]"
+                        :assets-base-url="overview?.card_assets_base_url || ''"
+                        :compact="true"
+                        :eager="true"
+                        :highlight="highlightedCardId === card.card_id"
+                        @select="onSelectBinderCard(card)"
+                      />
                     </div>
                   </div>
+                </div>
 
-                  <div
-                    v-else
-                    :key="'empty'"
-                    class="flex h-full min-h-[320px] items-center justify-center text-sm text-stone-400 dark:text-slate-500"
-                  >
-                    {{ t('rewards.cards.bookEmptyPage') }}
-                  </div>
-                </transition>
+                <div
+                  v-else
+                  class="flex h-full min-h-[320px] items-center justify-center text-sm text-stone-400 dark:text-slate-500"
+                >
+                  {{ t('rewards.cards.bookEmptyPage') }}
+                </div>
               </div>
 
-              <!-- Book Footer Pagination -->
+              <!-- Slim Gallery Summary Bar (No Mechanical Pagination) -->
               <footer class="flex shrink-0 items-center justify-between border-t border-stone-200/80 px-4 py-2 text-xs text-stone-600 dark:border-slate-800 dark:text-slate-400">
                 <div class="flex items-center gap-2">
                   <span class="font-mono text-[11px]">
-                    {{ activeSeriesObj?.name || activeSeriesFallbackName }} · {{ filteredSeriesCards.length }}
+                    {{ activeSeriesObj?.name || activeSeriesFallbackName }} · {{ filteredOwnedCount }} / {{ filteredSeriesCards.length }}
                   </span>
                   <button
                     v-if="(overview?.unread_count || 0) > 0"
@@ -348,33 +292,14 @@
                   </button>
                 </div>
 
-                <div class="flex items-center gap-2">
-                  <button
-                    type="button"
-                    class="rounded-lg border border-stone-300/80 bg-white/80 px-2.5 py-1 text-xs font-medium text-stone-700 hover:bg-white disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-                    :disabled="currentPage <= 1"
-                    @click="goPrevPage"
-                  >
-                    ← {{ t('rewards.cards.bookPrevPage') }}
-                  </button>
-                  <span class="min-w-[78px] text-center font-mono text-[11px] font-semibold">
-                    {{ t('rewards.cards.bookPageIndicator', { page: currentPage, total: totalPages }) }}
-                  </span>
-                  <button
-                    type="button"
-                    class="rounded-lg border border-stone-300/80 bg-white/80 px-2.5 py-1 text-xs font-medium text-stone-700 hover:bg-white disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-                    :disabled="currentPage >= totalPages"
-                    @click="goNextPage"
-                  >
-                    {{ t('rewards.cards.bookNextPage') }} →
-                  </button>
-                </div>
+                <span v-if="overview?.enabled" class="font-mono text-[11px] text-stone-400 dark:text-slate-500">
+                  {{ overview.progress.owned }} / {{ overview.progress.total }} · {{ overview.progress.percent.toFixed(0) }}%
+                </span>
               </footer>
             </div>
 
             <!-- ==================== TAB 2: FRONTISPIECE SHOWCASE ==================== -->
-            <div v-else-if="activeTab === 'showcase' && overview" class="album-spread-wrap relative flex-1 min-h-0 overflow-y-auto px-4 py-4 sm:px-6" data-test="cards-showcase-spread">
-              <div class="album-spine-crease hidden lg:block" aria-hidden="true" />
+            <div v-else-if="activeTab === 'showcase' && overview" class="album-gallery-scroll relative flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6" data-test="cards-showcase-spread">
               <div class="relative z-[1] grid gap-5 lg:grid-cols-2 lg:gap-10">
                 <!-- Left Page: Collector Honor Plaque + Interactive Quick-Pin Shelf -->
                 <div class="flex flex-col gap-4">
@@ -703,7 +628,7 @@
             </div>
 
             <!-- ==================== TAB 3: RECENT DROPS ==================== -->
-            <div v-else-if="activeTab === 'drops' && overview" class="album-spread-wrap relative flex-1 min-h-0 overflow-y-auto p-5 sm:p-6" data-test="cards-recent-drops-strip">
+            <div v-else-if="activeTab === 'drops' && overview" class="album-gallery-scroll relative flex-1 min-h-0 overflow-y-auto overscroll-contain p-5 sm:p-6" data-test="cards-recent-drops-strip">
               <div class="flex flex-wrap items-center justify-between gap-3 border-b border-stone-200/80 pb-4 dark:border-slate-800">
                 <div>
                   <h3 class="text-base font-bold text-stone-900 dark:text-amber-50">
@@ -775,7 +700,7 @@
             </div>
 
             <!-- ==================== TAB 4: COLLECTION PROGRESS ==================== -->
-            <div v-else-if="activeTab === 'progress' && overview" class="album-spread-wrap relative flex-1 min-h-0 overflow-y-auto p-5 sm:p-6">
+            <div v-else-if="activeTab === 'progress' && overview" class="album-gallery-scroll relative flex-1 min-h-0 overflow-y-auto overscroll-contain p-5 sm:p-6">
               <div class="grid gap-5 lg:grid-cols-2">
                 <!-- Overall + Holo Bars -->
                 <div class="space-y-4 rounded-2xl border border-stone-200/80 bg-white/80 p-5 dark:border-slate-800 dark:bg-slate-900/60">
@@ -930,16 +855,31 @@
                 </div>
               </div>
 
-              <button
-                v-if="overview.wallet.unopened_packs > 0"
-                type="button"
-                data-test="open-pack-gift-btn"
-                class="shrink-0 rounded-xl bg-gradient-to-r from-fuchsia-600 to-rose-600 px-4 py-2 text-xs font-bold text-white shadow-sm transition-all hover:brightness-110 disabled:opacity-45"
-                :disabled="busy"
-                @click="handleOpenPack('gift')"
-              >
-                ✂ {{ t('rewards.cards.openGiftBtn') }}
-              </button>
+              <div v-if="overview.wallet.unopened_packs > 0" class="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-test="open-pack-gift-btn"
+                  class="shrink-0 rounded-xl bg-gradient-to-r from-fuchsia-600 to-rose-600 px-4 py-2 text-xs font-bold text-white shadow-sm transition-all hover:brightness-110 disabled:opacity-45"
+                  :disabled="busy"
+                  @click="handleOpenPack('gift')"
+                >
+                  ✂ {{ t('rewards.cards.openGiftBtn') }}
+                </button>
+                <button
+                  v-if="overview.wallet.unopened_packs >= 2"
+                  type="button"
+                  data-test="open-all-gifts-shop-btn"
+                  class="shrink-0 rounded-xl border border-fuchsia-400/60 bg-fuchsia-500/15 px-3.5 py-2 text-xs font-bold text-fuchsia-800 transition-all hover:bg-fuchsia-500/25 disabled:opacity-45 dark:text-fuchsia-200"
+                  :disabled="busy"
+                  @click="handleOpenAllGiftPacks"
+                >
+                  🔥 {{
+                    t('rewards.cards.packOpenAllGiftsBtn', {
+                      count: Math.min(overview.wallet.unopened_packs, overview.pricing.max_open_quantity || 10),
+                    })
+                  }}
+                </button>
+              </div>
             </div>
           </div>
 
@@ -1110,9 +1050,19 @@
       :items="revealItems"
       :catalog-by-id="catalogById"
       :assets-base-url="overview.card_assets_base_url"
+      :pack-sequence="revealSequence"
+      :fast-open="revealFastOpen"
+      :can-open-next="canOpenNextPack"
+      :next-pack-cost-label="nextPackCostLabel"
+      :opening-next="busy"
+      :remaining-gift-packs="overview.wallet.unopened_packs || 0"
+      :max-open-quantity="overview.pricing.max_open_quantity || 10"
       @close="closeReveal"
       @inspect="inspectFromReveal"
       @open-shop="reopenShopFromStage"
+      @open-next="handleOpenNextFromStage(false)"
+      @open-next-fast="handleOpenNextFromStage(true)"
+      @open-all-gifts="handleOpenAllGiftPacks"
     />
 
     <!-- ==================== ODDS MODAL ==================== -->
@@ -1160,7 +1110,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import CollectibleCard from '@/components/rewards/CollectibleCard.vue'
 import CardInspectModal from '@/components/rewards/CardInspectModal.vue'
@@ -1206,8 +1156,7 @@ const emit = defineEmits<{
   close: []
 }>()
 
-const RARITY_ORDER: CardRarity[] = ['common', 'rare', 'epic', 'legendary', 'mythic']
-const PAGE_SIZE = 8
+const RARITY_ORDER: CardRarity[] = ['mythic', 'legendary', 'epic', 'rare', 'common']
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -1220,6 +1169,7 @@ const {
 } = useCardAlbumCache()
 
 const busy = ref(false)
+const galleryScrollRef = ref<HTMLElement | null>(null)
 
 const activeTab = ref<CardAlbumBookTab>(props.initialTab)
 const activeSeriesKey = ref(
@@ -1227,8 +1177,6 @@ const activeSeriesKey = ref(
 )
 const ownedFilter = ref<'all' | 'owned' | 'unowned' | 'holo'>('all')
 const rarityFilter = ref<CardRarity | ''>('')
-const currentPage = ref(1)
-const pageDirection = ref<'next' | 'prev'>('next')
 const highlightedCardId = ref('')
 const inspectCardId = ref<string | null>(null)
 
@@ -1244,9 +1192,36 @@ const oddsModalOpen = ref(false)
 const revealOpen = ref(false)
 const revealMode = ref<'pack' | 'replay'>('pack')
 const revealPackType = ref<CardPackType>('all')
+const revealSeriesKey = ref<string | undefined>(undefined)
 const revealSeriesLabel = ref('')
 const revealQuantity = ref(1)
+const revealSequence = ref(0)
+const revealFastOpen = ref(false)
 const revealItems = ref<Array<Pick<CardDropResult, 'event_id' | 'card_id' | 'is_new' | 'is_holo' | 'is_new_holo' | 'shards_awarded'>>>([])
+
+const canOpenNextPack = computed(() => {
+  if (!overview.value || revealMode.value !== 'pack') return false
+  const pt = revealPackType.value
+  if (pt === 'gift') {
+    return (overview.value.wallet.unopened_packs || 0) >= 1
+  }
+  const packCfg = overview.value.pricing.packs[pt]
+  if (!packCfg?.enabled) return false
+  if (pt === 'series' && !(revealSeriesKey.value || selectedPackSeries.value)) return false
+  return overview.value.wallet.shards >= packCfg.cost_shards * revealQuantity.value
+})
+
+const nextPackCostLabel = computed(() => {
+  if (!overview.value || revealMode.value !== 'pack') return ''
+  const pt = revealPackType.value
+  if (pt === 'gift') {
+    return `×${overview.value.wallet.unopened_packs || 0}`
+  }
+  const packCfg = overview.value.pricing.packs[pt]
+  if (!packCfg) return ''
+  const totalCost = packCfg.cost_shards * revealQuantity.value
+  return revealQuantity.value > 1 ? `×${revealQuantity.value} · ${totalCost} 💎` : `${totalCost} 💎`
+})
 
 const selectedShowcaseCardId = ref<string | null>(null)
 let economyActionInFlight = false
@@ -1405,81 +1380,71 @@ const ownedFilters = computed(() => [
 
 const filteredSeriesCards = computed(() => {
   if (!overview.value) return []
+  const ownedMap = overview.value.owned
   return catalog.value
     .filter((c) => c.series_key === activeSeriesKey.value)
-    .filter((c) => c.enabled || Boolean(overview.value?.owned[c.card_id]))
+    .filter((c) => c.enabled || Boolean(ownedMap[c.card_id]))
     .filter((c) => {
-      const own = overview.value?.owned[c.card_id]
+      const own = ownedMap[c.card_id]
       if (ownedFilter.value === 'owned') return Boolean(own)
       if (ownedFilter.value === 'unowned') return !own
       if (ownedFilter.value === 'holo') return Boolean(own?.is_holo)
       return true
     })
     .filter((c) => (!rarityFilter.value ? true : c.rarity === rarityFilter.value))
-    .sort((a, b) => a.sort_order - b.sort_order)
+    .sort((a, b) => {
+      const ownA = ownedMap[a.card_id]
+      const ownB = ownedMap[b.card_id]
+      // 1. Owned cards always come first
+      if (Boolean(ownA) !== Boolean(ownB)) return ownA ? -1 : 1
+      // 2. Higher rarity first (MYTHIC > LEGENDARY > EPIC > RARE > COMMON)
+      const rarityDiff = (RARITY_PRIORITY[b.rarity] || 0) - (RARITY_PRIORITY[a.rarity] || 0)
+      if (rarityDiff !== 0) return rarityDiff
+      // 3. Holo cards first within the same owned rarity tier
+      if (ownA && ownB && ownA.is_holo !== ownB.is_holo) return ownA.is_holo ? -1 : 1
+      // 4. Stable catalog sort order
+      return a.sort_order - b.sort_order
+    })
 })
 
-const totalPages = computed(() => Math.max(1, Math.ceil(filteredSeriesCards.value.length / PAGE_SIZE)))
-
-const pagedCards = computed(() => {
-  const start = (currentPage.value - 1) * PAGE_SIZE
-  return filteredSeriesCards.value.slice(start, start + PAGE_SIZE)
+const filteredOwnedCount = computed(() => {
+  const ownedMap = overview.value?.owned
+  if (!ownedMap) return 0
+  return filteredSeriesCards.value.filter((c) => Boolean(ownedMap[c.card_id])).length
 })
-
-const leftPageSlots = computed<Array<CardCatalogItem | null>>(() =>
-  [0, 1, 2, 3].map((i) => pagedCards.value[i] || null),
-)
-
-const rightPageSlots = computed<Array<CardCatalogItem | null>>(() =>
-  [4, 5, 6, 7].map((i) => pagedCards.value[i] || null),
-)
-
-const pageTurnTransitionName = computed(() =>
-  pageDirection.value === 'prev' ? 'page-turn-prev' : 'page-turn-next',
-)
 
 const inspectedCard = computed(() => (inspectCardId.value ? catalogById.value[inspectCardId.value] || null : null))
 const inspectedOwned = computed(() => (inspectCardId.value ? overview.value?.owned[inspectCardId.value] || null : null))
+
+function resetGalleryScroll() {
+  if (galleryScrollRef.value) {
+    galleryScrollRef.value.scrollTop = 0
+  }
+}
 
 function switchTab(tab: CardAlbumBookTab) {
   activeTab.value = tab
 }
 
-function goPrevPage() {
-  if (currentPage.value <= 1) return
-  pageDirection.value = 'prev'
-  currentPage.value--
-}
-
-function goNextPage() {
-  if (currentPage.value >= totalPages.value) return
-  pageDirection.value = 'next'
-  currentPage.value++
-}
-
 function selectSeries(key: string) {
-  pageDirection.value = 'next'
   activeSeriesKey.value = key
-  currentPage.value = 1
+  resetGalleryScroll()
 }
 
 function setOwnedFilter(filter: 'all' | 'owned' | 'unowned' | 'holo') {
-  pageDirection.value = 'next'
   ownedFilter.value = filter
-  currentPage.value = 1
+  resetGalleryScroll()
 }
 
 function setRarityFilter(rarity: CardRarity | '') {
-  pageDirection.value = 'next'
   rarityFilter.value = rarity
-  currentPage.value = 1
+  resetGalleryScroll()
 }
 
 function jumpToSeries(key: string) {
-  pageDirection.value = 'next'
   activeSeriesKey.value = key
-  currentPage.value = 1
   activeTab.value = 'gallery'
+  void nextTick(resetGalleryScroll)
 }
 
 function rarityTagShort(r: CardRarity): string {
@@ -1505,11 +1470,6 @@ function formatSource(source: CardSource | string): string {
   const key = `rewards.cards.sources.${source}`
   const label = t(key)
   return label === key ? source : label
-}
-
-function formatSourcesHint(sources?: CardSource[]): string {
-  if (!sources || sources.length === 0) return ''
-  return sources.slice(0, 2).map((s) => formatSource(s)).join(' / ')
 }
 
 function formatShortTime(iso: string): string {
@@ -1586,8 +1546,7 @@ function onSelectBinderCard(card: CardCatalogItem) {
   if (overview.value?.owned[card.card_id]) {
     inspectCardId.value = card.card_id
   } else {
-    const hint = formatSourcesHint(card.sources)
-    appStore.showSuccess(hint ? `${card.code} · ${hint}` : t('rewards.cards.unownedLabel'))
+    appStore.showSuccess(`${card.code} · ${t('rewards.cards.unownedLabel')}`)
   }
 }
 
@@ -1598,9 +1557,13 @@ function locateAndInspect(cardId: string) {
   activeSeriesKey.value = card.series_key
   ownedFilter.value = 'all'
   rarityFilter.value = ''
-  const idx = filteredSeriesCards.value.findIndex((c) => c.card_id === cardId)
-  currentPage.value = idx >= 0 ? Math.floor(idx / PAGE_SIZE) + 1 : 1
   highlightedCardId.value = cardId
+  void nextTick(() => {
+    const el = galleryScrollRef.value?.querySelector(`[data-card-id="${cardId}"]`)
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }
+  })
   if (overview.value?.owned[cardId]) {
     inspectCardId.value = cardId
   }
@@ -1612,6 +1575,7 @@ function locateAndInspect(cardId: string) {
 function openUnreadReplay() {
   if (unreadDrops.value.length === 0) return
   revealMode.value = 'replay'
+  revealFastOpen.value = false
   revealItems.value = [...unreadDrops.value].reverse()
   revealOpen.value = true
 }
@@ -1678,12 +1642,15 @@ function handleCardEconomyError(err: any) {
   appStore.showError(err?.message || t('common.unknownError'))
 }
 
-async function handleOpenPack(packType: CardPackType) {
+async function handleOpenPack(
+  packType: CardPackType,
+  opts?: { fastOpen?: boolean; quantity?: number; seriesKey?: string },
+) {
   if (!overview.value || economyActionInFlight) return
   economyActionInFlight = true
   busy.value = true
-  const qty = packType === 'gift' ? 1 : openQty.value
-  const seriesKey = packType === 'series' ? selectedPackSeries.value : undefined
+  const qty = opts?.quantity ?? (packType === 'gift' ? 1 : openQty.value)
+  const seriesKey = packType === 'series' ? (opts?.seriesKey ?? selectedPackSeries.value) : undefined
   const signature = `${packType}:${seriesKey || ''}:${qty}`
   const requestId =
     pendingPackRequest && pendingPackRequest.signature === signature
@@ -1700,11 +1667,17 @@ async function handleOpenPack(packType: CardPackType) {
     })
     pendingPackRequest = null
     shopModalOpen.value = false
+    if (res.wallet && overview.value) {
+      overview.value.wallet = res.wallet
+    }
     revealMode.value = 'pack'
     revealPackType.value = packType
+    revealSeriesKey.value = seriesKey
     revealSeriesLabel.value = seriesKey ? seriesNameByKey.value[seriesKey] || seriesKey : ''
     revealQuantity.value = qty
+    revealFastOpen.value = Boolean(opts?.fastOpen)
     revealItems.value = res.results
+    revealSequence.value += 1
     revealOpen.value = true
     await loadAlbum(true, true)
   } catch (err: any) {
@@ -1718,6 +1691,31 @@ async function handleOpenPack(packType: CardPackType) {
     busy.value = false
     economyActionInFlight = false
   }
+}
+
+function handleOpenNextFromStage(fastOpen: boolean) {
+  if (!canOpenNextPack.value) return
+  const nextQty =
+    revealPackType.value === 'gift'
+      ? 1
+      : revealQuantity.value
+  void handleOpenPack(revealPackType.value, {
+    fastOpen,
+    quantity: nextQty,
+    seriesKey: revealSeriesKey.value,
+  })
+}
+
+function handleOpenAllGiftPacks() {
+  if (!overview.value) return
+  const remaining = overview.value.wallet.unopened_packs || 0
+  if (remaining <= 0) return
+  const maxBatch = overview.value.pricing.max_open_quantity || 10
+  const batchQty = Math.max(1, Math.min(remaining, maxBatch))
+  void handleOpenPack('gift', {
+    fastOpen: true,
+    quantity: batchQty,
+  })
 }
 
 async function handleSalvageAll() {
@@ -1796,14 +1794,6 @@ function handleBookKeydown(event: KeyboardEvent) {
   }
   if (event.key === 'Escape' && props.isModal) {
     emit('close')
-    return
-  }
-  if (activeTab.value === 'gallery') {
-    if (event.key === 'ArrowLeft') {
-      goPrevPage()
-    } else if (event.key === 'ArrowRight') {
-      goNextPage()
-    }
   }
 }
 
@@ -1936,41 +1926,87 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 
-.album-spread-wrap {
-  perspective: 1800px;
+.album-gallery-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(168, 134, 84, 0.36) transparent;
 }
 
-/* ==================== SYMMETRIC TWO-PAGE SPREAD (4 LEFT + SPINE + 4 RIGHT) ==================== */
-.album-two-page-spread {
+.album-gallery-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.album-gallery-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.album-gallery-scroll::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+  background: rgba(168, 134, 84, 0.32);
+}
+
+.album-gallery-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(168, 134, 84, 0.52);
+}
+
+.dark .album-gallery-scroll {
+  scrollbar-color: rgba(148, 163, 184, 0.28) transparent;
+}
+
+.dark .album-gallery-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.24);
+}
+
+.dark .album-gallery-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.42);
+}
+
+/* ==================== UNIFIED SMOOTH-SCROLLING CARD GRID ==================== */
+.album-card-grid {
   position: relative;
   z-index: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 14px;
-}
-
-.album-page {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: 14px;
+  align-content: start;
+}
+
+@media (min-width: 640px) {
+  .album-card-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+  }
+}
+
+@media (min-width: 1024px) {
+  .album-card-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 16px 18px;
+  }
 }
 
 .album-card-slot {
   display: flex;
-  align-items: center;
+  align-items: stretch;
   justify-content: center;
   min-width: 0;
-  min-height: 0;
 }
 
 .album-card-holder {
   width: 100%;
+  aspect-ratio: 3 / 4.25;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
   border-radius: 16px;
   background: rgba(28, 25, 23, 0.035);
   padding: 5px;
   box-shadow: inset 0 0 0 1px rgba(120, 96, 62, 0.14);
   transition: transform 0.16s ease;
+}
+
+.album-card-holder > * {
+  width: 100%;
+  height: 100%;
 }
 
 .album-card-holder:hover {
@@ -1980,11 +2016,6 @@ onBeforeUnmount(() => {
 .dark .album-card-holder {
   background: rgba(255, 255, 255, 0.025);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
-}
-
-/* Blank unoccupied pocket on short pages (hidden on compact mobile stacks, preserved on desktop spreads) */
-.album-blank-slot {
-  display: none;
 }
 
 /* Archival Mystery '?' Card Slot during cold hydration (Replaces grey pulse boxes) */
@@ -2035,103 +2066,6 @@ onBeforeUnmount(() => {
   font-size: 9.5px;
   font-weight: 500;
   opacity: 0.6;
-}
-
-@media (min-width: 1024px) {
-  .album-two-page-spread {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: 40px;
-    height: 100%;
-    padding: 14px 24px;
-  }
-
-  .album-page {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-template-rows: repeat(2, minmax(0, 1fr));
-    gap: 12px 16px;
-    height: 100%;
-    min-height: 0;
-  }
-
-  .album-card-slot {
-    height: 100%;
-  }
-
-  .album-card-holder {
-    height: 100%;
-    max-height: 254px;
-    width: auto;
-    max-width: 100%;
-    aspect-ratio: 3 / 4.25;
-    display: flex;
-    align-items: stretch;
-    justify-content: center;
-  }
-
-  .album-card-holder > * {
-    width: 100%;
-    height: 100%;
-  }
-
-  .album-blank-slot {
-    display: block;
-    height: 100%;
-    max-height: 254px;
-    width: auto;
-    max-width: 100%;
-    aspect-ratio: 3 / 4.25;
-    border-radius: 16px;
-    border: 1px dashed rgba(168, 140, 98, 0.18);
-    background: rgba(168, 140, 98, 0.025);
-  }
-
-  .dark .album-blank-slot {
-    border-color: rgba(148, 163, 184, 0.12);
-    background: rgba(255, 255, 255, 0.015);
-  }
-
-  .album-mystery-slot {
-    height: 100%;
-    max-height: 254px;
-    width: auto;
-    max-width: 100%;
-  }
-}
-
-/* Realistic Center Book Spine Crease */
-.album-spine-crease {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 50%;
-  width: 38px;
-  transform: translateX(-50%);
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    rgba(68, 52, 33, 0.04) 28%,
-    rgba(68, 52, 33, 0.13) 48%,
-    rgba(35, 24, 14, 0.2) 50%,
-    rgba(68, 52, 33, 0.12) 52%,
-    rgba(68, 52, 33, 0.04) 72%,
-    transparent 100%
-  );
-  pointer-events: none;
-  z-index: 2;
-}
-
-.dark .album-spine-crease {
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    rgba(0, 0, 0, 0.14) 28%,
-    rgba(0, 0, 0, 0.34) 48%,
-    rgba(0, 0, 0, 0.52) 50%,
-    rgba(0, 0, 0, 0.32) 52%,
-    rgba(0, 0, 0, 0.14) 72%,
-    transparent 100%
-  );
 }
 
 /* ==================== REFINED ARCHIVAL BOOKMARK TABS (ZERO LAYOUT SHIFT) ==================== */
@@ -2240,37 +2174,7 @@ onBeforeUnmount(() => {
   .dark .tab-emerald:not(.is-active) { background: #182723; color: #a7d5c6; border-color: rgba(110, 200, 168, 0.2); }
 }
 
-/* Directional Page-Turn Motion */
-.page-turn-next-enter-active,
-.page-turn-next-leave-active,
-.page-turn-prev-enter-active,
-.page-turn-prev-leave-active {
-  transition: opacity 0.18s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.page-turn-next-enter-from {
-  opacity: 0;
-  transform: translateX(16px) rotateY(-4deg);
-}
-.page-turn-next-leave-to {
-  opacity: 0;
-  transform: translateX(-16px) rotateY(4deg);
-}
-
-.page-turn-prev-enter-from {
-  opacity: 0;
-  transform: translateX(-16px) rotateY(4deg);
-}
-.page-turn-prev-leave-to {
-  opacity: 0;
-  transform: translateX(16px) rotateY(-4deg);
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .page-turn-next-enter-active,
-  .page-turn-next-leave-active,
-  .page-turn-prev-enter-active,
-  .page-turn-prev-leave-active,
   .book-edge-tab,
   .album-card-holder {
     transition: none;

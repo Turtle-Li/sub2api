@@ -28,9 +28,6 @@
         <div class="truncate font-semibold text-gray-700 dark:text-slate-200" :class="compact ? 'text-[11px]' : 'text-xs'">
           {{ hideNameWhenUnowned ? t('rewards.cards.unownedMystery') : card.name }}
         </div>
-        <div v-if="sourceHint" class="mt-0.5 truncate text-[10px] text-gray-500 dark:text-slate-400">
-          {{ sourceHint }}
-        </div>
       </div>
     </div>
 
@@ -126,7 +123,15 @@
         <!-- MYTHIC 1:1 Pixel-Aligned Frame-Break Foreground (Detail View Only, Zero Clip Artifacts) -->
         <template v-if="enablePopout">
           <div class="cc-popout-layer">
-            <img :src="popoutSrc" :alt="card.name" referrerpolicy="no-referrer" decoding="async" @error="onPopoutError" />
+            <img
+              :src="popoutSrc"
+              :alt="card.name"
+              loading="eager"
+              fetchpriority="high"
+              referrerpolicy="no-referrer"
+              decoding="async"
+              @error="onPopoutError"
+            />
           </div>
           <div class="cc-popout-badge">
             <span class="cc-rarity-tag cc-rarity-mythic">✦ {{ rarityFull }}</span>

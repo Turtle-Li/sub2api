@@ -56,13 +56,21 @@
         </div>
       </div>
 
-      <!-- Loading Skeleton -->
-      <div v-if="loading && !overview" class="grid gap-4 lg:grid-cols-12">
+      <!-- Loading Skeleton (Height-Matched to Real Bento Layout — Zero Layout Jump) -->
+      <div v-if="loading && !overview" class="grid items-start gap-4 lg:grid-cols-12">
         <div class="space-y-4 lg:col-span-7">
-          <div class="h-32 animate-pulse rounded-2xl border border-gray-200 bg-gray-100/70 dark:border-dark-700 dark:bg-dark-800/70" />
-          <div class="h-64 animate-pulse rounded-2xl border border-gray-200 bg-gray-100/70 dark:border-dark-700 dark:bg-dark-800/70" />
+          <div class="h-[106px] animate-pulse rounded-2xl border border-gray-200 bg-gray-100/70 dark:border-dark-700 dark:bg-dark-800/70" />
+          <div class="h-[304px] animate-pulse rounded-2xl border border-gray-200 bg-gray-100/70 dark:border-dark-700 dark:bg-dark-800/70" />
         </div>
-        <div class="h-[412px] animate-pulse rounded-2xl border border-gray-200 bg-gray-100/70 lg:col-span-5 dark:border-dark-700 dark:bg-dark-800/70" />
+        <div class="flex h-[426px] flex-col items-center justify-between rounded-2xl border border-gray-200 bg-white/80 p-5 lg:col-span-5 dark:border-dark-700 dark:bg-dark-800/70">
+          <div class="h-5 w-36 animate-pulse self-start rounded-lg bg-gray-200/70 dark:bg-dark-700/70" />
+          <div class="flex h-[286px] w-[286px] items-center justify-center">
+            <div class="relative flex h-[264px] w-[264px] items-center justify-center rounded-full border-[10px] border-amber-200/60 bg-amber-50/40 dark:border-amber-700/35 dark:bg-dark-900/50">
+              <div class="h-12 w-12 animate-spin rounded-full border-2 border-amber-300/60 border-t-amber-500 dark:border-amber-700/50 dark:border-t-amber-400" />
+            </div>
+          </div>
+          <div class="h-9 w-full animate-pulse rounded-xl bg-gray-200/70 dark:bg-dark-700/70" />
+        </div>
       </div>
 
       <!-- Disabled State -->
@@ -371,9 +379,10 @@
                 </span>
               </div>
 
-              <!-- Lucky Wheel Stage (Only shows prize names & animations, never amounts or odds) -->
-              <div v-if="lottery && lottery.prizes.length > 0" class="my-3 flex flex-col items-center">
+              <!-- Lucky Wheel Stage (Fixed 286px Height — Never Starts Collapsed or Jumps on Hydration) -->
+              <div class="my-3 flex h-[286px] flex-col items-center justify-center">
                 <LuckyWheel
+                  v-if="lottery && lottery.prizes.length > 0"
                   ref="luckyWheelRef"
                   :prizes="lottery.prizes"
                   :disabled="!canDrawLottery"
@@ -382,6 +391,16 @@
                   :spin-label="t('rewards.center.drawButton')"
                   @spin="handleDrawLottery"
                 />
+                <div
+                  v-else
+                  data-test="rewards-wheel-placeholder"
+                  class="relative flex h-[264px] w-[264px] items-center justify-center rounded-full border-[10px] border-amber-200/70 bg-gradient-to-br from-amber-50/75 via-white/80 to-emerald-50/50 shadow-inner dark:border-amber-700/40 dark:from-dark-900/70 dark:via-dark-800/80 dark:to-dark-900/70"
+                  aria-busy="true"
+                >
+                  <div class="flex h-16 w-16 items-center justify-center rounded-full border-2 border-amber-300/70 bg-white/90 shadow-sm dark:border-amber-600/50 dark:bg-dark-800">
+                    <span class="h-6 w-6 animate-spin rounded-full border-2 border-amber-300/50 border-t-amber-600 dark:border-amber-700/60 dark:border-t-amber-400" />
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -628,7 +647,7 @@ import LuckyWheel from '@/components/rewards/LuckyWheel.vue'
 import RewardCaptchaModal from '@/components/rewards/RewardCaptchaModal.vue'
 import CardAlbumBookEntry from '@/components/rewards/CardAlbumBookEntry.vue'
 import { useCardAlbumModal } from '@/composables/useCardAlbumModal'
-import { useAppStore } from '@/stores'
+import { useAppStore, useAuthStore } from '@/stores'
 import { onRewardsChanged, rewardsAPI } from '@/api/rewards'
 import type { MembershipLevel } from '@/types/membership'
 import type {
@@ -643,12 +662,51 @@ import type {
 
 const { t } = useI18n()
 const appStore = useAppStore()
+const authStore = useAuthStore()
 const { openCardAlbum, prefetchCardAlbum } = useCardAlbumModal()
 let albumPrefetchTimer: number | null = null
 
+const REWARDS_VIEW_CACHE_KEY = 'sub2api:rewards-view:v1'
+
+interface CachedRewardsView {
+  uid: number
+  overview: RewardsOverview | null
+  lottery: LotteryOverview | null
+}
+
+function readCachedRewardsView(uid: number | undefined): CachedRewardsView | null {
+  if (!uid || typeof sessionStorage === 'undefined') return null
+  try {
+    const raw = sessionStorage.getItem(REWARDS_VIEW_CACHE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<CachedRewardsView>
+    if (parsed.uid !== uid || !parsed.overview) return null
+    return {
+      uid,
+      overview: parsed.overview,
+      lottery: parsed.lottery ?? null,
+    }
+  } catch {
+    return null
+  }
+}
+
+function writeCachedRewardsView(uid: number | undefined, ov: RewardsOverview | null, lot: LotteryOverview | null): void {
+  if (!uid || !ov || typeof sessionStorage === 'undefined') return
+  try {
+    sessionStorage.setItem(
+      REWARDS_VIEW_CACHE_KEY,
+      JSON.stringify({ uid, overview: ov, lottery: lot } satisfies CachedRewardsView),
+    )
+  } catch {
+    // Ignore storage failures.
+  }
+}
+
+const initialCachedRewards = readCachedRewardsView(authStore.user?.id)
 const loading = ref(false)
-const overview = ref<RewardsOverview | null>(null)
-const lottery = ref<LotteryOverview | null>(null)
+const overview = ref<RewardsOverview | null>(initialCachedRewards?.overview ?? null)
+const lottery = ref<LotteryOverview | null>(initialCachedRewards?.lottery ?? null)
 const ledgerItems = ref<BonusCreditLedgerItem[]>([])
 const ledgerTotal = ref(0)
 const ledgerPage = ref(1)
@@ -899,18 +957,33 @@ async function prefetchSilentCheckinChallenge() {
 async function refreshAll() {
   loading.value = true
   try {
-    const ov = await rewardsAPI.getOverview()
-    overview.value = ov
-    const tasks: Promise<unknown>[] = [loadLedger(1)]
-    if (ov.enabled && ov.lottery_enabled) {
-      tasks.push(
-        rewardsAPI.getLottery().then((lot) => {
+    // Launch overview, lottery, and ledger in parallel; commit each as soon as it arrives
+    // while fixed-height wheel container keeps 0px vertical layout shift.
+    const overviewPromise = rewardsAPI.getOverview().then((ov) => {
+      overview.value = ov
+      if (!ov.enabled || !ov.lottery_enabled) {
+        lottery.value = null
+      }
+      writeCachedRewardsView(authStore.user?.id, overview.value, lottery.value)
+      void prefetchSilentCheckinChallenge()
+      return ov
+    })
+    const lotteryPromise = rewardsAPI
+      .getLottery()
+      .then((lot) => {
+        if (!overview.value || (overview.value.enabled && overview.value.lottery_enabled)) {
           lottery.value = lot
-        }),
-      )
+          writeCachedRewardsView(authStore.user?.id, overview.value, lottery.value)
+        }
+        return lot
+      })
+      .catch(() => null)
+    const ledgerPromise = loadLedger(1)
+
+    const [ovResult] = await Promise.allSettled([overviewPromise, lotteryPromise, ledgerPromise])
+    if (ovResult.status === 'rejected') {
+      throw ovResult.reason
     }
-    await Promise.all(tasks)
-    void prefetchSilentCheckinChallenge()
   } catch (err: any) {
     appStore.showError(err?.message || t('common.unknownError'))
   } finally {

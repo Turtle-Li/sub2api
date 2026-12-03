@@ -647,11 +647,14 @@ describe('Rewards, Weekly Bonus Balance & Mini Games UI', () => {
     })
     await flushPromises()
 
-    // Cards render immediately on the default book gallery spread in fixed 8-slot two-page layout
+    // Cards render in the unified smooth-scrolling binder grid (owned first, then rarity high-to-low)
     expect(wrapper.get('[data-test="cards-wallet-shards"]').text()).toContain('360')
     const binderGrid = wrapper.get('[data-test="cards-binder-grid"]')
-    expect(binderGrid.findAll('.album-card-slot').length).toBe(8)
-    expect(binderGrid.findAll('.album-blank-slot').length).toBe(6)
+    const slots = binderGrid.findAll('.album-card-slot')
+    expect(slots.length).toBe(2)
+    // Owned mythic card comes first ahead of the unowned common card regardless of sort_order
+    expect(slots[0].attributes('data-card-id')).toBe('arcade_astral_turtle')
+    expect(slots[1].attributes('data-card-id')).toBe('arcade_turtle_runner')
     // In the binder grid of 2 cards (1 owned + 1 unowned), only the owned card renders an <img>
     const binderImgs = binderGrid.findAll('img')
     expect(binderImgs.length).toBe(1)
@@ -796,6 +799,79 @@ describe('Rewards, Weekly Bonus Balance & Mini Games UI', () => {
     })
     await flushPromises()
     expect(wrapper.find('[data-test="cards-loading-spread"]').exists()).toBe(false)
-    expect(wrapper.get('[data-test="cards-binder-grid"]').findAll('.album-card-slot').length).toBe(8)
+    expect(wrapper.get('[data-test="cards-binder-grid"]').findAll('.album-card-slot').length).toBe(1)
+  })
+
+  it('sorts binder cards with owned cards first and higher rarities (mythic -> common) before lower ones', async () => {
+    resetCardAlbumCache()
+    const makeCard = (card_id: string, rarity: 'common' | 'rare' | 'epic' | 'legendary' | 'mythic', sort_order: number) => ({
+      card_id,
+      series_key: 'protocol_chronicles',
+      code: card_id,
+      name: card_id,
+      rarity,
+      lore: 'test',
+      sources: ['api_usage' as const],
+      image_key: card_id,
+      image_version: 1,
+      popout_mode: 'none' as const,
+      has_popout: false,
+      sort_order,
+      enabled: true,
+    })
+
+    rewardsApiMock.getCards.mockResolvedValue({
+      enabled: true,
+      catalog_revision: 3,
+      card_assets_base_url: '',
+      server_time: '2026-12-03T03:00:00Z',
+      progress: { owned: 3, total: 5, percent: 60, holo_owned: 0, holo_percent: 0, by_rarity: {} },
+      series: [{ series_key: 'protocol_chronicles', name: '协议与状态码', sort_order: 10, enabled: true, owned: 3, total: 5, holo_owned: 0, percent: 60 }],
+      wallet: { shards: 0, unopened_packs: 0, salvageable_copies: 0, salvage_value: 0, salvage_by_rarity: {} },
+      owned: {
+        owned_common: { count: 1, total_obtained: 1, is_holo: false, first_obtained_at: '2026-12-03T01:00:00Z', first_source: 'checkin', last_obtained_at: '2026-12-03T01:00:00Z' },
+        owned_mythic: { count: 1, total_obtained: 1, is_holo: false, first_obtained_at: '2026-12-03T01:00:00Z', first_source: 'api_usage', last_obtained_at: '2026-12-03T01:00:00Z' },
+        owned_legendary: { count: 1, total_obtained: 1, is_holo: false, first_obtained_at: '2026-12-03T01:00:00Z', first_source: 'lottery', last_obtained_at: '2026-12-03T01:00:00Z' },
+      },
+      recent_drops: [],
+      unread_count: 0,
+      last_seen_drop_id: 0,
+      showcase_card_ids: [],
+      pricing: {
+        packs: { all: { enabled: true, cost_shards: 120 }, series: { enabled: true, cost_shards: 180 }, premium: { enabled: true, cost_shards: 600 } },
+        max_open_quantity: 10,
+        holo_upgrade_shards: { common: 100, rare: 250, epic: 600, legendary: 1500, mythic: 4000 },
+        salvage_shards: { common: 10, rare: 25, epic: 60, legendary: 180, mythic: 500 },
+      },
+      odds: { holo_chance: 0.03, rarity: {}, premium_rarity: {}, sources: [] },
+      catalog: [
+        makeCard('owned_common', 'common', 1),
+        makeCard('unowned_common', 'common', 2),
+        makeCard('owned_legendary', 'legendary', 10),
+        makeCard('unowned_mythic', 'mythic', 15),
+        makeCard('owned_mythic', 'mythic', 14),
+      ],
+    })
+
+    const wrapper = mount(CardCollectionView, {
+      global: {
+        plugins: [createPinia(), makeI18n()],
+        stubs: { AppLayout: { template: '<div><slot /></div>' }, RouterLink: RouterLinkStub },
+      },
+    })
+    await flushPromises()
+
+    const orderedIds = wrapper
+      .get('[data-test="cards-binder-grid"]')
+      .findAll('.album-card-slot')
+      .map((el) => el.attributes('data-card-id'))
+
+    expect(orderedIds).toEqual([
+      'owned_mythic',
+      'owned_legendary',
+      'owned_common',
+      'unowned_mythic',
+      'unowned_common',
+    ])
   })
 })

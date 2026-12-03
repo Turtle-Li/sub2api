@@ -176,6 +176,8 @@
             ref="userMenuButtonRef"
             type="button"
             @click="toggleDropdown"
+            @mouseenter="prefetchQuickCheckinOnIntent"
+            @focus="prefetchQuickCheckinOnIntent"
             class="header-user-pill group flex items-center gap-2 rounded-xl border px-1.5 py-1 pr-2 transition-all duration-200"
             :class="[
               identity ? `pill-tier-${identity.level}` : 'pill-neutral',
@@ -259,13 +261,13 @@
                 </div>
               </div>
 
-              <!-- Quick Check-in Strip -->
+              <!-- Quick Check-in Strip (Fixed 56px Slot — Zero Dropdown Height Shift) -->
               <div
                 v-if="showQuickCheckinRow"
-                class="dropdown-quick-checkin border-b border-gray-100 px-3.5 py-2.5 dark:border-dark-700"
+                class="dropdown-quick-checkin flex h-[56px] items-center border-b border-gray-100 px-3.5 dark:border-dark-700"
                 data-test="dropdown-quick-checkin"
               >
-                <div class="flex items-center justify-between gap-2.5">
+                <div class="flex w-full items-center justify-between gap-2.5">
                   <div class="flex min-w-0 items-center gap-2">
                     <span
                       class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
@@ -299,13 +301,24 @@
                     </div>
                   </div>
 
+                  <span
+                    v-if="quickLoadingState"
+                    data-test="dropdown-quick-checkin-loading"
+                    class="inline-flex h-[30px] w-[52px] shrink-0 items-center justify-center rounded-lg border border-gray-200/80 bg-gray-100/80 text-primary-600 dark:border-dark-600 dark:bg-dark-800/80 dark:text-primary-300"
+                    aria-busy="true"
+                  >
+                    <svg class="h-3.5 w-3.5 animate-spin" viewBox="0 0 24 24" fill="none">
+                      <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3.5" />
+                      <path class="opacity-85" fill="currentColor" d="M4 12a8 8 0 018-8v3.5a4.5 4.5 0 00-4.5 4.5H4z" />
+                    </svg>
+                  </span>
                   <button
-                    v-if="quickCanCheckin"
+                    v-else-if="quickCanCheckin"
                     type="button"
                     data-test="dropdown-quick-checkin-btn"
                     :disabled="quickCheckingIn"
                     @click.stop="handleQuickCheckin"
-                    class="inline-flex shrink-0 items-center justify-center gap-1 rounded-lg bg-primary-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-primary-700 disabled:cursor-not-allowed disabled:opacity-60"
+                    class="inline-flex h-[30px] min-w-[52px] shrink-0 items-center justify-center gap-1 rounded-lg bg-primary-600 px-3 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-primary-700 disabled:cursor-not-allowed disabled:opacity-60"
                   >
                     <svg v-if="quickCheckingIn" class="h-3 w-3 animate-spin" viewBox="0 0 24 24" fill="none">
                       <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
@@ -318,7 +331,7 @@
                     to="/rewards"
                     data-test="dropdown-quick-checkin-link"
                     @click="closeDropdown"
-                    class="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-gray-200/80 bg-white/80 px-2.5 py-1 text-[11px] font-medium text-gray-600 transition-colors hover:border-primary-300 hover:text-primary-600 dark:border-dark-600 dark:bg-dark-800/80 dark:text-dark-200 dark:hover:border-primary-500/50 dark:hover:text-primary-300"
+                    class="inline-flex h-[30px] shrink-0 items-center gap-0.5 rounded-lg border border-gray-200/80 bg-white/80 px-2.5 text-[11px] font-medium text-gray-600 transition-colors hover:border-primary-300 hover:text-primary-600 dark:border-dark-600 dark:bg-dark-800/80 dark:text-dark-200 dark:hover:border-primary-500/50 dark:hover:text-primary-300"
                   >
                     <span>{{ quickCheckinViewText }}</span>
                     <span aria-hidden="true">›</span>
@@ -663,8 +676,67 @@ function tOr(key: string, fallback: string, params?: Record<string, unknown>) {
 }
 
 // ==================== Quick Check-in in User Dropdown ====================
-const quickOverview = ref<RewardsOverview | null>(null)
+const QUICK_CHECKIN_CACHE_KEY = 'sub2api:quick-checkin:v1'
+
+interface CachedQuickCheckin {
+  uid: number
+  date: string
+  disabled: boolean
+  overview: RewardsOverview | null
+}
+
+function localDateStamp(): string {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+function readCachedQuickCheckin(uid: number | undefined): CachedQuickCheckin | null {
+  if (!uid || typeof sessionStorage === 'undefined') return null
+  try {
+    const raw = sessionStorage.getItem(QUICK_CHECKIN_CACHE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<CachedQuickCheckin>
+    if (parsed.uid !== uid || parsed.date !== localDateStamp()) return null
+    return {
+      uid,
+      date: parsed.date,
+      disabled: Boolean(parsed.disabled),
+      overview: parsed.overview ?? null,
+    }
+  } catch {
+    return null
+  }
+}
+
+function writeCachedQuickCheckin(uid: number, disabled: boolean, ov: RewardsOverview | null): void {
+  if (typeof sessionStorage === 'undefined') return
+  try {
+    const payload: CachedQuickCheckin = {
+      uid,
+      date: localDateStamp(),
+      disabled,
+      overview: ov,
+    }
+    sessionStorage.setItem(QUICK_CHECKIN_CACHE_KEY, JSON.stringify(payload))
+  } catch {
+    // Ignore storage failures.
+  }
+}
+
+function clearCachedQuickCheckin(): void {
+  if (typeof sessionStorage === 'undefined') return
+  try {
+    sessionStorage.removeItem(QUICK_CHECKIN_CACHE_KEY)
+  } catch {
+    // Ignore storage failures.
+  }
+}
+
+const initialQuickCache = readCachedQuickCheckin(user.value?.id)
+const quickOverview = ref<RewardsOverview | null>(initialQuickCache?.overview ?? null)
+// Leave live-fetch owner unset on cold session hydration so SWR still reconciles once per session.
 const quickOverviewUserId = ref<number | null>(null)
+const quickCheckinDisabled = ref<boolean>(initialQuickCache?.disabled ?? false)
 const quickCheckingIn = ref(false)
 const quickCaptchaOpen = ref(false)
 const quickCheckinEarned = ref<number | null>(null)
@@ -680,7 +752,10 @@ const quickCheckinFeatureAvailable = computed(
   () => Boolean(user.value) && !authStore.isSimpleMode && !appStore.backendModeEnabled
 )
 const showQuickCheckinRow = computed(
-  () => quickCheckinFeatureAvailable.value && Boolean(quickOverview.value?.enabled && quickOverview.value?.checkin_enabled)
+  () => quickCheckinFeatureAvailable.value && !quickCheckinDisabled.value
+)
+const quickLoadingState = computed(
+  () => showQuickCheckinRow.value && quickOverview.value === null
 )
 const quickCheckedIn = computed(() => Boolean(quickOverview.value?.checkin?.checked_in_today))
 const quickCanCheckin = computed(() =>
@@ -690,11 +765,12 @@ const quickCanCheckin = computed(() =>
 const quickCheckinTitleText = computed(() => tOr('rewards.center.quickCheckinTitle', '每日签到'))
 const quickCheckinActionText = computed(() => tOr('rewards.center.quickCheckinAction', '签到'))
 const quickCheckinSubmittingText = computed(() => tOr('rewards.center.quickCheckinSubmitting', '签到中...'))
+const quickCheckinLoadingText = computed(() => tOr('rewards.center.quickCheckinLoading', '同步状态中...'))
 const quickCheckinDoneText = computed(() => tOr('rewards.center.quickCheckinDone', '今日已签'))
 const quickCheckinViewText = computed(() => tOr('rewards.center.quickCheckinViewPage', '详情'))
 const quickCheckinSubtext = computed(() => {
   const ov = quickOverview.value
-  if (!ov) return ''
+  if (!ov) return quickCheckinLoadingText.value
   if (quickCheckinEarned.value !== null) {
     const amount = formatHeaderMoney(quickCheckinEarned.value)
     return tOr(
@@ -719,6 +795,15 @@ const quickCheckinSubtext = computed(() => {
   }
   return tOr('rewards.center.quickCheckinReadyHint', '点击领今日限时额度')
 })
+
+function prefetchQuickCheckinOnIntent() {
+  if (!quickCheckinFeatureAvailable.value || quickCheckinDisabled.value) return
+  if (quickOverview.value && quickOverviewUserId.value === user.value?.id) {
+    void prefetchQuickChallenge()
+    return
+  }
+  void loadQuickCheckinState()
+}
 
 async function prefetchQuickChallenge() {
   const ov = quickOverview.value
@@ -762,11 +847,19 @@ async function loadQuickCheckinState(force = false) {
     try {
       const ov = await rewardsAPI.getOverview()
       if (user.value?.id !== uid) return
-      quickOverview.value = ov
+      const disabled = !(ov?.enabled && ov?.checkin_enabled)
+      quickCheckinDisabled.value = disabled
+      quickOverview.value = disabled ? null : ov
       quickOverviewUserId.value = uid
-      void prefetchQuickChallenge()
+      writeCachedQuickCheckin(uid, disabled, disabled ? null : ov)
+      if (!disabled) {
+        void prefetchQuickChallenge()
+      }
     } catch {
       // Fail silently when rewards module is unavailable or unmocked.
+      if (!quickOverview.value) {
+        quickCheckinDisabled.value = true
+      }
     } finally {
       quickOverviewInFlight = null
     }
@@ -816,7 +909,7 @@ async function submitQuickCheckin(proof: CaptchaSubmission) {
     const earned = Number(res.final_credit || 0) + Number(res.streak_bonus_credit || 0)
     quickCheckinEarned.value = earned
     if (quickOverview.value) {
-      quickOverview.value = {
+      const updated: RewardsOverview = {
         ...quickOverview.value,
         checkin: {
           ...quickOverview.value.checkin,
@@ -824,6 +917,10 @@ async function submitQuickCheckin(proof: CaptchaSubmission) {
           current_streak: res.current_streak,
           cycle_day: res.cycle_day,
         },
+      }
+      quickOverview.value = updated
+      if (user.value?.id) {
+        writeCachedQuickCheckin(user.value.id, false, updated)
       }
     }
     if (typeof appStore.showSuccess === 'function') {
@@ -858,10 +955,13 @@ watch(
   () => user.value?.id,
   (nextId, prevId) => {
     if (nextId !== prevId) {
-      quickOverview.value = null
+      const cached = readCachedQuickCheckin(nextId)
+      quickOverview.value = cached?.overview ?? null
       quickOverviewUserId.value = null
+      quickCheckinDisabled.value = cached?.disabled ?? false
       quickCheckinEarned.value = null
       quickPrefetchedChallenge.value = null
+      if (!nextId) clearCachedQuickCheckin()
     }
   }
 )
@@ -904,6 +1004,7 @@ onMounted(() => {
     if (!quickCheckingIn.value) {
       quickOverviewUserId.value = null
       quickPrefetchedChallenge.value = null
+      clearCachedQuickCheckin()
       if (dropdownOpen.value) {
         void loadQuickCheckinState(true)
       }

@@ -10,18 +10,26 @@
       @click.self="emit('close')"
     >
       <div
-        class="cim-shell relative w-full max-w-[780px] overflow-visible rounded-3xl border border-white/12 bg-gradient-to-br from-[#121728] via-[#0d1220] to-[#080b14] text-white shadow-2xl"
+        ref="shellRef"
+        class="cim-shell relative w-full max-w-[780px] overflow-visible rounded-3xl text-white"
         :class="[
           isIntroActive && 'is-intro',
           hasCinematicIntro && 'has-cinematic',
+          `is-stage-${cutsceneStage}`,
         ]"
         @click="handleStageTap"
       >
-        <!-- Ambient Radial Aura behind Card Stage -->
-        <div class="cim-ambient-glow" aria-hidden="true" />
+        <!-- Panel Chrome Surface (Hidden While Character Awakens In Open Air; Unfolds Like A Scroll Once Card Locks In!) -->
+        <div
+          class="cim-panel-surface pointer-events-none absolute inset-0 rounded-3xl border border-white/12 bg-gradient-to-br from-[#121728] via-[#0d1220] to-[#080b14] shadow-2xl"
+          aria-hidden="true"
+        >
+          <!-- Ambient Radial Aura behind Card Stage -->
+          <div class="cim-ambient-glow" aria-hidden="true" />
+        </div>
 
         <!-- Top Controls Bar -->
-        <div class="relative z-20 flex items-center justify-between gap-2 px-5 pt-4">
+        <div class="cim-topbar relative z-20 flex items-center justify-between gap-2 px-5 pt-4">
           <div class="flex items-center gap-2">
             <span class="cim-rarity-pill">
               {{ t(`rewards.cards.rarity.${card.rarity}`) }}
@@ -39,7 +47,7 @@
 
           <div class="flex items-center gap-2">
             <button
-              v-if="hasCinematicIntro && !isIntroActive"
+              v-if="hasCinematicIntro && !isIntroActive && !videoCutsceneOpen"
               type="button"
               data-test="card-inspect-replay-btn"
               class="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/8 px-2.5 py-1 text-[11px] font-medium text-amber-200 transition-colors hover:bg-white/15"
@@ -69,6 +77,21 @@
             </button>
           </div>
         </div>
+
+        <!-- Dedicated Borderless Floating -> Spatial Map-Into-Card Mythic Cutscene -->
+        <MythicCutsceneOverlay
+          :open="videoCutsceneOpen"
+          :card="card"
+          :assets-base-url="assetsBaseUrl"
+          :run-key="introRunKey"
+          :get-target-rect="getDestinationCardRect"
+          :get-stage-rect="getInspectStageRect"
+          @mapping-start="handleVideoMappingStart"
+          @unfold-start="handleVideoUnfoldStart"
+          @fusion-start="handleVideoFusionStart"
+          @done="handleVideoCutsceneDone"
+          @error="handleVideoCutsceneError"
+        />
 
         <!-- Theater Stage Body -->
         <div class="relative z-10 grid items-center gap-6 px-6 pb-6 pt-5 md:grid-cols-12 md:gap-8 md:px-8 md:pb-8">
@@ -118,12 +141,16 @@
               aria-hidden="true"
             />
 
-            <!-- 3D Interactive Card (with Entrance Spin Keyframe) -->
+            <!-- 3D Interactive Card (Materializes To Catch The Descending Character, Then Panel Unfolds Mid-Flight!) -->
             <div
-              :key="`card-${card.card_id}-${introRunKey}`"
+              ref="cardTargetRef"
+              :key="`card-${card.card_id}`"
               class="cim-card-entry"
               :class="[
                 isIntroActive ? `entry-${card.rarity}` : 'entry-settled',
+                cutsceneStage === 'awakening' && 'is-awaiting-projection',
+                (cutsceneStage === 'mapping' || cutsceneStage === 'unfolding') && 'is-receiving-projection',
+                cardJustMapped && 'is-mapped-lock',
               ]"
             >
               <CollectibleCard
@@ -220,6 +247,8 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import CollectibleCard from './CollectibleCard.vue'
+import MythicCutsceneOverlay from './MythicCutsceneOverlay.vue'
+import { hasCardIntroVideo, resolveCardAssetUrl } from '@/utils/cardAssets'
 import type { CardCatalogItem, OwnedCard } from '@/types/rewards'
 
 const props = withDefaults(
@@ -251,13 +280,40 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
+const shellRef = ref<HTMLElement | null>(null)
+const cardTargetRef = ref<HTMLElement | null>(null)
 const isIntroActive = ref(false)
+const videoCutsceneOpen = ref(false)
+// 3-Act Mythic Progression:
+// 'awakening' -> panel completely invisible; transparent character materializes in open air above dimmed album
+// 'mapping'   -> character glides into physical card slot while ONLY the card itself materializes to catch her
+// 'unfolding' -> card locked in; detail panel & dossier unfold gracefully from behind the card like a scroll
+// 'settled'   -> normal interactive 3D inspect state
+const cutsceneStage = ref<'settled' | 'awakening' | 'mapping' | 'unfolding'>('settled')
+const cardJustMapped = ref(false)
 const introRunKey = ref(0)
 let introTimer: number | null = null
+let mappedFlashTimer: number | null = null
+
+const hasVideoIntro = computed(() => hasCardIntroVideo(props.card?.image_key))
 
 const hasCinematicIntro = computed(
-  () => props.card?.rarity === 'mythic' || props.card?.rarity === 'legendary',
+  () => props.card?.rarity === 'mythic' || props.card?.rarity === 'legendary' || hasVideoIntro.value,
 )
+
+function getInspectStageRect(): DOMRect | null {
+  return shellRef.value ? shellRef.value.getBoundingClientRect() : null
+}
+
+function getDestinationCardRect(): DOMRect | null {
+  const el = cardTargetRef.value
+  if (!el) return null
+  // Measure the EXACT `.cc-art-wrap` box (excluding card metallic frame & bottom nameplate) for 1:1 cover alignment!
+  const artWrap = (el.querySelector('.cc-art-wrap') as HTMLElement | null)
+    || (el.querySelector('.cc-card') as HTMLElement | null)
+    || el
+  return artWrap.getBoundingClientRect()
+}
 
 const formattedFirstObtained = computed(() => {
   const iso = props.owned?.first_obtained_at
@@ -280,6 +336,10 @@ function clearIntroTimer() {
     window.clearTimeout(introTimer)
     introTimer = null
   }
+  if (mappedFlashTimer !== null) {
+    window.clearTimeout(mappedFlashTimer)
+    mappedFlashTimer = null
+  }
 }
 
 function prefersReducedMotion(): boolean {
@@ -287,7 +347,7 @@ function prefersReducedMotion(): boolean {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
-function playIntro() {
+function playCssFallbackIntro() {
   clearIntroTimer()
   if (!props.card || !hasCinematicIntro.value || prefersReducedMotion()) {
     isIntroActive.value = false
@@ -300,6 +360,82 @@ function playIntro() {
     isIntroActive.value = false
     introTimer = null
   }, duration)
+}
+
+/** Pre-decode 768px main & popout textures during the 4s cutscene so the first-ever fusion into static card has zero decode jank! */
+function predecodeDetailCardArt() {
+  if (typeof window === 'undefined' || !props.card) return
+  const opts = { baseUrl: props.assetsBaseUrl, imageVersion: props.card.image_version }
+  const urls = [resolveCardAssetUrl(props.card.image_key, '768', opts)]
+  if (props.card.has_popout || props.card.rarity === 'mythic') {
+    urls.push(resolveCardAssetUrl(props.card.image_key, 'fg-768', opts))
+  }
+  for (const url of urls) {
+    const img = new window.Image()
+    img.referrerPolicy = 'no-referrer'
+    img.src = url
+    if (typeof img.decode === 'function') {
+      void img.decode().catch(() => {})
+    }
+  }
+}
+
+function playIntro() {
+  clearIntroTimer()
+  cardJustMapped.value = false
+  predecodeDetailCardArt()
+  if (!props.card || !hasCinematicIntro.value || prefersReducedMotion()) {
+    isIntroActive.value = false
+    videoCutsceneOpen.value = false
+    cutsceneStage.value = 'settled'
+    return
+  }
+  if (hasVideoIntro.value) {
+    introRunKey.value += 1
+    isIntroActive.value = false
+    cutsceneStage.value = 'awakening'
+    videoCutsceneOpen.value = true
+    return
+  }
+  cutsceneStage.value = 'settled'
+  playCssFallbackIntro()
+}
+
+function handleVideoMappingStart() {
+  cutsceneStage.value = 'mapping'
+}
+
+function handleVideoUnfoldStart() {
+  // Overlapping Action: begin unfolding the dossier panel while the character is STILL gliding smoothly into the card!
+  if (cutsceneStage.value === 'mapping') {
+    cutsceneStage.value = 'unfolding'
+  }
+}
+
+function handleVideoFusionStart() {
+  // Trigger the gentle luminous settle breathe on the card right as the star-core wash sweeps across it!
+  cardJustMapped.value = true
+  if (mappedFlashTimer !== null) {
+    window.clearTimeout(mappedFlashTimer)
+    mappedFlashTimer = null
+  }
+  mappedFlashTimer = window.setTimeout(() => {
+    cardJustMapped.value = false
+    mappedFlashTimer = null
+  }, 820)
+}
+
+function handleVideoCutsceneDone() {
+  videoCutsceneOpen.value = false
+  isIntroActive.value = false
+  cutsceneStage.value = 'settled'
+}
+
+function handleVideoCutsceneError() {
+  videoCutsceneOpen.value = false
+  cutsceneStage.value = 'settled'
+  // Gracefully degrade to built-in sigil flourish if cutscene video cannot load
+  playCssFallbackIntro()
 }
 
 function handleStageTap() {
@@ -315,6 +451,9 @@ watch(
     if (!id) {
       clearIntroTimer()
       isIntroActive.value = false
+      videoCutsceneOpen.value = false
+      cutsceneStage.value = 'settled'
+      cardJustMapped.value = false
       return
     }
     playIntro()
@@ -328,9 +467,99 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+/* Gentle backdrop fade-in so opening a Mythic card never snaps abruptly */
+.cim-backdrop {
+  animation: cim-backdrop-in 0.72s cubic-bezier(0.32, 0, 0.2, 1) both;
+}
+@keyframes cim-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
 .cim-shell {
   --cim-accent: #94a3b8;
   --cim-glow: rgba(148, 163, 184, 0.16);
+}
+
+/* ==================== 3-ACT OVERLAPPING MYTHIC REVEAL PROGRESSION ==================== */
+.cim-panel-surface {
+  transition:
+    opacity 0.86s cubic-bezier(0.25, 0.1, 0.25, 1),
+    clip-path 0.92s cubic-bezier(0.25, 0.1, 0.25, 1);
+  clip-path: inset(0 0 0 0 round 24px);
+}
+.cim-topbar,
+.cim-dossier,
+.cim-card-stage > p,
+.cim-sigil-ring {
+  transition: opacity 0.78s cubic-bezier(0.25, 0.1, 0.25, 1), transform 0.84s cubic-bezier(0.25, 0.1, 0.25, 1);
+}
+
+/* Act 1 (awakening) & start of Act 2 (mapping): ZERO dark modal box chrome! */
+.cim-shell.is-stage-awakening .cim-panel-surface,
+.cim-shell.is-stage-mapping .cim-panel-surface {
+  opacity: 0;
+  clip-path: inset(0 54% 0 0 round 24px);
+}
+.cim-shell.is-stage-awakening .cim-topbar,
+.cim-shell.is-stage-mapping .cim-topbar,
+.cim-shell.is-stage-awakening .cim-dossier,
+.cim-shell.is-stage-mapping .cim-dossier,
+.cim-shell.is-stage-awakening .cim-card-stage > p,
+.cim-shell.is-stage-mapping .cim-card-stage > p,
+.cim-shell.is-stage-awakening .cim-sigil-ring,
+.cim-shell.is-stage-mapping .cim-sigil-ring {
+  opacity: 0;
+  pointer-events: none;
+}
+.cim-shell.is-stage-awakening .cim-dossier,
+.cim-shell.is-stage-mapping .cim-dossier {
+  transform: translateX(-16px);
+}
+
+/* Mid-flight overlapping unfold -> settled: dark panel & dossier glide open WHILE figure is still arriving! */
+.cim-shell.is-stage-unfolding .cim-panel-surface,
+.cim-shell.is-stage-settled .cim-panel-surface {
+  opacity: 1;
+  clip-path: inset(0 0 0 0 round 24px);
+}
+.cim-shell.is-stage-unfolding .cim-topbar,
+.cim-shell.is-stage-unfolding .cim-dossier,
+.cim-shell.is-stage-unfolding .cim-card-stage > p {
+  opacity: 1;
+  transform: translateX(0);
+  transition-delay: 0.1s;
+}
+
+/* Keep awaiting card strictly at scale(1) so `.cc-art-wrap` measurement is 100% pixel-accurate!
+   Use opacity: 0.001 (invisible on 8-bit displays) + translateZ(0) while awaiting so Chromium pre-uploads
+   the 768px card & popout GPU textures during the cutscene instead of hitching on the very first reveal! */
+.cim-card-entry {
+  will-change: opacity, filter;
+  transform: translateZ(0);
+  transition: opacity 0.66s cubic-bezier(0.25, 0.1, 0.25, 1) 0.56s, filter 0.6s ease;
+}
+.cim-card-entry.is-awaiting-projection {
+  opacity: 0.001;
+  pointer-events: none;
+  transition-delay: 0s;
+}
+.cim-card-entry.is-receiving-projection {
+  opacity: 1;
+}
+.cim-card-entry.is-mapped-lock {
+  animation: cim-mapped-lock-in 0.78s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes cim-mapped-lock-in {
+  0% {
+    filter: brightness(1.06) saturate(1.04);
+  }
+  26% {
+    filter: brightness(1.16) saturate(1.1) drop-shadow(0 0 22px rgba(251, 191, 36, 0.36));
+  }
+  100% {
+    filter: brightness(1) saturate(1) drop-shadow(0 0 0 rgba(251, 191, 36, 0));
+  }
 }
 .cim-rarity-rare .cim-shell {
   --cim-accent: #38bdf8;

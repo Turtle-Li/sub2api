@@ -8,14 +8,76 @@ import { useAuthStore } from './auth'
 
 const FRESH_MS = 60_000
 const FAILURE_COOLDOWN_MS = 15_000
+const SESSION_CACHE_KEY = 'sub2api:self-membership:v1'
 
-/** One memory-only snapshot of /user/membership, shared by the shell and personal views. */
+interface CachedMembershipSnapshot {
+  uid: number
+  tfp: string
+  data: Membership
+}
+
+function tokenFingerprint(token: string | null | undefined): string {
+  if (!token) return ''
+  // Non-reversible FNV-1a 32-bit digest: binds cache to current session without duplicating token secret.
+  let hash = 0x811c9dc5
+  for (let i = 0; i < token.length; i += 1) {
+    hash ^= token.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return `${token.length}:${(hash >>> 0).toString(16)}`
+}
+
+function readCachedMembership(uid: number | null, token: string | null | undefined): Membership | null {
+  if (uid === null || !token || typeof sessionStorage === 'undefined') return null
+  try {
+    const raw = sessionStorage.getItem(SESSION_CACHE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<CachedMembershipSnapshot>
+    if (
+      parsed.uid !== uid ||
+      parsed.tfp !== tokenFingerprint(token) ||
+      !parsed.data ||
+      !membershipLevels.includes(parsed.data.level) ||
+      !Array.isArray(parsed.data.tiers)
+    ) {
+      return null
+    }
+    return parsed.data
+  } catch {
+    return null
+  }
+}
+
+function writeCachedMembership(uid: number, token: string | null | undefined, data: Membership): void {
+  if (!token || typeof sessionStorage === 'undefined') return
+  try {
+    const payload: CachedMembershipSnapshot = {
+      uid,
+      tfp: tokenFingerprint(token),
+      data,
+    }
+    sessionStorage.setItem(SESSION_CACHE_KEY, JSON.stringify(payload))
+  } catch {
+    // Ignore storage quota / private mode failures.
+  }
+}
+
+function clearCachedMembership(): void {
+  if (typeof sessionStorage === 'undefined') return
+  try {
+    sessionStorage.removeItem(SESSION_CACHE_KEY)
+  } catch {
+    // Ignore storage failures.
+  }
+}
+
+/** Session-hydrated snapshot of /user/membership, shared by the shell and personal views. */
 export const useSelfMembershipStore = defineStore('selfMembership', () => {
   const auth = useAuthStore()
   const account = computed(() => auth.isAuthenticated ? auth.user?.id ?? null : null)
   const sessionMismatch = ref(false)
   const owner = computed(() => sessionMismatch.value ? null : account.value)
-  const data = shallowRef<Membership | null>(null)
+  const data = shallowRef<Membership | null>(readCachedMembership(owner.value, auth.token))
   const loading = ref(false)
   const failed = ref(false)
   const revision = ref(0)
@@ -28,6 +90,7 @@ export const useSelfMembershipStore = defineStore('selfMembership', () => {
     data.value = null
     loading.value = failed.value = false
     revision.value++
+    clearCachedMembership()
   }
   watch(owner, invalidate, { flush: 'sync' })
   watch(account, () => { sessionMismatch.value = false }, { flush: 'sync' })
@@ -55,10 +118,12 @@ export const useSelfMembershipStore = defineStore('selfMembership', () => {
         throw new Error('Invalid self membership')
       }
       data.value = result
+      writeCachedMembership(id, auth.token, result)
       validUntil = Date.now() + FRESH_MS
     }).catch(() => {
       if (generation !== revision.value) return
       data.value = null // No invented default tier or stale title after a failed read.
+      clearCachedMembership()
       failed.value = true
       validUntil = Date.now() + FAILURE_COOLDOWN_MS
     }).finally(() => {

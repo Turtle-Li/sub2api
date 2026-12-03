@@ -460,6 +460,7 @@ describe('AppHeader responsive width constraints and keyboard accessibility', ()
 
 describe('AppHeader dropdown quick check-in', () => {
   afterEach(() => {
+    sessionStorage.clear()
     authState.isSimpleMode = false
     appState.backendModeEnabled = false
     rewardsMock.getOverview.mockReset().mockRejectedValue(new Error('disabled in default test'))
@@ -467,6 +468,32 @@ describe('AppHeader dropdown quick check-in', () => {
     rewardsMock.checkin.mockClear()
     appState.showSuccess.mockClear()
     appState.showError.mockClear()
+  })
+
+  it('reserves the quick check-in slot with a spinner while cold-loading so the dropdown height never jumps', async () => {
+    sessionStorage.clear()
+    let resolveOverview!: (v: unknown) => void
+    rewardsMock.getOverview.mockReturnValueOnce(new Promise((r) => { resolveOverview = r }))
+
+    const wrapper = mountHeader('zh')
+    await wrapper.get('button[aria-expanded]').trigger('click')
+
+    // Immediately reserves the strip with an inline loading spinner before API resolves
+    const row = wrapper.get('[data-test="dropdown-quick-checkin"]')
+    expect(row.find('[data-test="dropdown-quick-checkin-loading"]').exists()).toBe(true)
+    expect(row.text()).toContain('每日签到')
+
+    resolveOverview({
+      enabled: true,
+      checkin_enabled: true,
+      eligibility: { eligible: true, reason: '', current_recharged: 200, min_total_recharged: 50, current_level: 1, min_membership_level: 1, match_mode: 'or' },
+      checkin: { today_date: '2026-12-03', checked_in_today: false, cycle_day: 2, cycle_days: 7, current_streak: 2, longest_streak: 2, total_checkins: 2, reward_mode: 'random_range', estimated_min_credit: 0.21, estimated_max_credit: 0.525, streak_bonus_credit: 0.4, streak_bonus_lottery_tickets: 1, daily_water_drops: 1, recent_records: [] },
+      captcha: { required: false, provider_configured: false },
+    })
+    await flushPromises()
+
+    expect(row.find('[data-test="dropdown-quick-checkin-loading"]').exists()).toBe(false)
+    expect(row.find('[data-test="dropdown-quick-checkin-btn"]').exists()).toBe(true)
   })
 
   it('loads status on dropdown open and performs one-click check-in directly inside the user menu', async () => {

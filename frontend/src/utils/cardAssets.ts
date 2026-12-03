@@ -23,6 +23,53 @@ for (const [fullPath, resolvedUrl] of Object.entries(bundledCardAssets)) {
 
 export type CardAssetVariant = '384' | '768' | 'fg-768'
 
+// Registry of Mythic cards that have a dedicated cinematic reveal cutscene (`{image_key}-intro.mp4`).
+// Keeping an explicit allowlist prevents spurious 404 requests for cards without video assets yet.
+export const CARD_INTRO_VIDEO_KEYS = new Set<string>([
+  'neural_singularity_deity',
+])
+
+export function hasCardIntroVideo(imageKey?: string | null): boolean {
+  return Boolean(imageKey && CARD_INTRO_VIDEO_KEYS.has(imageKey))
+}
+
+export interface CardIntroVideoSources {
+  webm: string
+  mov: string
+  mp4: string
+  audio: string
+}
+
+export function resolveCardIntroVideoSources(
+  imageKey: string,
+  options?: {
+    baseUrl?: string
+    imageVersion?: number
+  },
+): CardIntroVideoSources | null {
+  if (!CARD_INTRO_VIDEO_KEYS.has(imageKey)) return null
+  const cleanBase = (options?.baseUrl || '').trim().replace(/\/+$/, '')
+  const prefix = cleanBase
+    ? `${cleanBase}/v${options?.imageVersion && options.imageVersion > 0 ? options.imageVersion : 1}/${imageKey}-intro`
+    : `/assets/cards/${imageKey}-intro`
+  return {
+    webm: `${prefix}.webm`,
+    mov: `${prefix}.mov`,
+    mp4: `${prefix}.mp4`,
+    audio: `${prefix}.mp3`,
+  }
+}
+
+export function resolveCardIntroVideoUrl(
+  imageKey: string,
+  options?: {
+    baseUrl?: string
+    imageVersion?: number
+  },
+): string | null {
+  return resolveCardIntroVideoSources(imageKey, options)?.webm || null
+}
+
 export function resolveLocalCardAssetUrl(imageKey: string, variant: CardAssetVariant): string {
   const filename = `${imageKey}-${variant}.webp`
   return bundledByFilename[filename] || `/assets/cards/${filename}`
