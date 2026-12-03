@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +27,8 @@ type openAIWSPassthroughHandlerHarness struct {
 	gatewayCache   service.GatewayCache
 	apiKey         *service.APIKey
 	usageLogs      <-chan *service.UsageLog
+	finalOpsTurn   *atomic.Int64
+	finalAuditTurn *atomic.Int64
 }
 
 func newOpenAIWSPassthroughHandlerHarness(t *testing.T, upstreamURL string, settings ...map[string]string) *openAIWSPassthroughHandlerHarness {
@@ -102,7 +105,7 @@ func newOpenAIWSModeHandlerWithAccountsAndConfigHarness(t *testing.T, accounts [
 	}
 
 	accountRepo := &openAIWSFailoverHandlerAccountRepoStub{accounts: accounts}
-	usageRepo := &openAIWSUsageHandlerUsageLogRepoStub{created: make(chan *service.UsageLog, 2)}
+	usageRepo := &openAIWSUsageHandlerUsageLogRepoStub{created: make(chan *service.UsageLog, 8)}
 	billingCacheSvc := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
 	t.Cleanup(billingCacheSvc.Stop)
 	concurrencySvc := service.NewConcurrencyService(concurrencyCache)
@@ -130,6 +133,8 @@ func newOpenAIWSModeHandlerWithAccountsAndConfigHarness(t *testing.T, accounts [
 		User:    &service.User{ID: 1751, Status: service.StatusActive},
 	}
 	handlerDone := make(chan struct{})
+	finalOpsTurn := &atomic.Int64{}
+	finalAuditTurn := &atomic.Int64{}
 	router := gin.New()
 	router.Use(func(c *gin.Context) {
 		c.Set(string(middleware.ContextKeyAPIKey), apiKey)
@@ -138,6 +143,14 @@ func newOpenAIWSModeHandlerWithAccountsAndConfigHarness(t *testing.T, accounts [
 	})
 	router.GET("/openai/v1/responses", func(c *gin.Context) {
 		h.ResponsesWebSocket(c)
+		if v, ok := c.Get(service.OpsStreamTurnKey); ok {
+			if turnNo, ok := v.(int); ok {
+				finalOpsTurn.Store(int64(turnNo))
+			}
+		}
+		if turnNo, ok := securityAuditWSTurn(c); ok {
+			finalAuditTurn.Store(int64(turnNo))
+		}
 		close(handlerDone)
 	})
 	handlerServer := httptest.NewServer(router)
@@ -157,6 +170,8 @@ func newOpenAIWSModeHandlerWithAccountsAndConfigHarness(t *testing.T, accounts [
 		gatewayCache:   gatewayCache,
 		apiKey:         apiKey,
 		usageLogs:      usageRepo.created,
+		finalOpsTurn:   finalOpsTurn,
+		finalAuditTurn: finalAuditTurn,
 	}
 }
 

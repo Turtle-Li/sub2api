@@ -188,3 +188,109 @@ func (h *openAIWSLegacyBridgeHistory) close() {
 	h.resize(0)
 	h.budget.LogSize(openAIWSLegacyBridgeHistoryPath)
 }
+
+const (
+	openAIWSIngressFailoverHistoryPath         = "openai_ws_ingress_failover"
+	openAIWSIngressFailoverHistoryConnLimit    = 8 << 20
+	openAIWSIngressFailoverHistoryProcessLimit = 48 << 20
+)
+
+var sharedOpenAIWSIngressFailoverHistory responsesWSBridgeProcessHistory
+
+// openAIWSIngressFailoverHistory bounds per-connection and process-wide memory
+// retained by native WS ingress (ctx_pool/shared/dedicated) solely for
+// cross-account turn>1 failover. Overflow gracefully degrades to 1013
+// client-reconnect without aborting normal turns or bloating host memory.
+type openAIWSIngressFailoverHistory struct {
+	process      *responsesWSBridgeProcessHistory
+	connLimit    int
+	processLimit int64
+	held         int
+}
+
+func newOpenAIWSIngressFailoverHistory() *openAIWSIngressFailoverHistory {
+	return newOpenAIWSIngressFailoverHistoryWithLimits(
+		&sharedOpenAIWSIngressFailoverHistory,
+		openAIWSIngressFailoverHistoryConnLimit,
+		openAIWSIngressFailoverHistoryProcessLimit,
+	)
+}
+
+func newOpenAIWSIngressFailoverHistoryWithLimits(
+	process *responsesWSBridgeProcessHistory,
+	connLimit int,
+	processLimit int64,
+) *openAIWSIngressFailoverHistory {
+	if process == nil {
+		process = &sharedOpenAIWSIngressFailoverHistory
+	}
+	if connLimit <= 0 {
+		connLimit = openAIWSIngressFailoverHistoryConnLimit
+	}
+	if processLimit <= 0 {
+		processLimit = openAIWSIngressFailoverHistoryProcessLimit
+	}
+	return &openAIWSIngressFailoverHistory{
+		process:      process,
+		connLimit:    connLimit,
+		processLimit: processLimit,
+	}
+}
+
+func (h *openAIWSIngressFailoverHistory) maxConnBytes() int {
+	if h == nil || h.connLimit <= 0 {
+		return openAIWSIngressFailoverHistoryConnLimit
+	}
+	return h.connLimit
+}
+
+func (h *openAIWSIngressFailoverHistory) reserve(size int) bool {
+	if h == nil || size <= 0 {
+		return size == 0
+	}
+	if size > h.connLimit-h.held {
+		total := h.process.overflows.Add(1)
+		logOpenAIWSModeDebug("bridge_history_limit path=%s reason=connection connection_bytes=%d process_bytes=%d overflows=%d",
+			openAIWSIngressFailoverHistoryPath, h.held, h.process.bytes.Load(), total)
+		return false
+	}
+	for {
+		current := h.process.bytes.Load()
+		if int64(size) > h.processLimit-current {
+			total := h.process.overflows.Add(1)
+			logOpenAIWSModeDebug("bridge_history_limit path=%s reason=process connection_bytes=%d process_bytes=%d overflows=%d",
+				openAIWSIngressFailoverHistoryPath, h.held, current, total)
+			return false
+		}
+		if h.process.bytes.CompareAndSwap(current, current+int64(size)) {
+			h.held += size
+			return true
+		}
+	}
+}
+
+func (h *openAIWSIngressFailoverHistory) resize(size int) bool {
+	if h == nil {
+		return false
+	}
+	if size < 0 {
+		size = 0
+	}
+	if size > h.held {
+		return h.reserve(size - h.held)
+	}
+	if release := h.held - size; release > 0 {
+		h.held = size
+		h.process.bytes.Add(-int64(release))
+	}
+	return true
+}
+
+func (h *openAIWSIngressFailoverHistory) close() {
+	if h == nil {
+		return
+	}
+	h.resize(0)
+	logOpenAIWSModeDebug("bridge_history_bytes path=%s connection_bytes=%d process_bytes=%d",
+		openAIWSIngressFailoverHistoryPath, h.held, h.process.bytes.Load())
+}

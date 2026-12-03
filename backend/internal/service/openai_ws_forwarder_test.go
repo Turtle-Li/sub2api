@@ -2,14 +2,20 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 // TestIsOpenAIWSTokenEvent_TerminalEventsExcluded 覆盖 isOpenAIWSTokenEvent 的回归用例。
@@ -359,6 +365,341 @@ func TestIsOpenAIWSTokenEvent_DisjointWithTerminal(t *testing.T) {
 		t.Run(ev, func(t *testing.T) {
 			require.True(t, isOpenAIWSTerminalEvent(ev), "expected terminal event %q to be classified as terminal", ev)
 			require.False(t, isOpenAIWSTokenEvent(ev), "terminal event %q must NOT be classified as token event (issue #2651)", ev)
+		})
+	}
+}
+
+func TestSanitizeOpenAIWSCrossAccountReplayItems(t *testing.T) {
+	t.Run("drops all reasoning and strips upstream id and status while backfilling tool call_id", func(t *testing.T) {
+		origOpaque := json.RawMessage(`{"type":"reasoning","id":"rs_1","encrypted_content":"enc_1"}`)
+		origSummary := json.RawMessage(`{"type":"reasoning","id":"rs_2","encrypted_content":"enc_2","content":null,"summary":[{"type":"summary_text","text":"plan"}]}`)
+		origMsg := json.RawMessage(`{"type":"message","id":"msg_1","status":"completed","role":"assistant","content":[{"type":"output_text","text":"ok"}]}`)
+		origToolWithCallID := json.RawMessage(`{"type":"function_call","id":"fc_1","call_id":"call_1","status":"completed","name":"inspect","arguments":"{}"}`)
+		origToolMissingCallID := json.RawMessage(`{"type":"function_call","id":"fc_fallback","status":"completed","name":"lookup","arguments":"{}"}`)
+		origWebSearch := json.RawMessage(`{"type":"web_search_call","id":"ws_1","status":"completed"}`)
+		origMCPCall := json.RawMessage(`{"type":"mcp_call","id":"mcp_1","status":"completed","name":"docs","arguments":"{}"}`)
+		origCompactionPlain := json.RawMessage(`{"type":"compaction","summary":"plain"}`)
+		input := []json.RawMessage{
+			origOpaque,
+			origSummary,
+			origMsg,
+			origToolWithCallID,
+			origToolMissingCallID,
+			origWebSearch,
+			origMCPCall,
+			origCompactionPlain,
+		}
+
+		sanitized, safe := sanitizeOpenAIWSCrossAccountReplayItems(input)
+		require.True(t, safe)
+		require.Len(t, sanitized, 6)
+		// Message: strips id and status, keeps role/content.
+		require.False(t, gjson.GetBytes(sanitized[0], "id").Exists())
+		require.False(t, gjson.GetBytes(sanitized[0], "status").Exists())
+		require.Equal(t, "ok", gjson.GetBytes(sanitized[0], "content.0.text").String())
+		// Function call with call_id: strips id/status, preserves call_id.
+		require.False(t, gjson.GetBytes(sanitized[1], "id").Exists())
+		require.False(t, gjson.GetBytes(sanitized[1], "status").Exists())
+		require.Equal(t, "call_1", gjson.GetBytes(sanitized[1], "call_id").String())
+		// Function call without call_id: backfills call_id from id before deleting id.
+		require.False(t, gjson.GetBytes(sanitized[2], "id").Exists())
+		require.False(t, gjson.GetBytes(sanitized[2], "status").Exists())
+		require.Equal(t, "fc_fallback", gjson.GetBytes(sanitized[2], "call_id").String())
+		// Web search call: strips id/status.
+		require.False(t, gjson.GetBytes(sanitized[3], "id").Exists())
+		require.False(t, gjson.GetBytes(sanitized[3], "status").Exists())
+		require.Equal(t, "web_search_call", gjson.GetBytes(sanitized[3], "type").String())
+		// MCP call: strips id/status while preserving name/arguments.
+		require.False(t, gjson.GetBytes(sanitized[4], "id").Exists())
+		require.False(t, gjson.GetBytes(sanitized[4], "status").Exists())
+		require.Equal(t, "docs", gjson.GetBytes(sanitized[4], "name").String())
+		// Plain compaction without encrypted_content passes through unchanged.
+		require.Equal(t, string(origCompactionPlain), string(sanitized[5]))
+		// Must not mutate original bytes in place.
+		require.Contains(t, string(origMsg), "msg_1")
+		require.Contains(t, string(origToolMissingCallID), "fc_fallback")
+	})
+
+	t.Run("rejects encrypted compaction items", func(t *testing.T) {
+		for _, typ := range []string{"compaction", "compaction_summary"} {
+			items := []json.RawMessage{
+				json.RawMessage(`{"type":"` + typ + `","id":"cmp_1","encrypted_content":"secret"}`),
+			}
+			sanitized, safe := sanitizeOpenAIWSCrossAccountReplayItems(items)
+			require.False(t, safe, "type=%s", typ)
+			require.Nil(t, sanitized)
+		}
+	})
+
+	t.Run("rejects item_reference items", func(t *testing.T) {
+		items := []json.RawMessage{
+			json.RawMessage(`{"type":"item_reference","id":"msg_old"}`),
+		}
+		sanitized, safe := sanitizeOpenAIWSCrossAccountReplayItems(items)
+		require.False(t, safe)
+		require.Nil(t, sanitized)
+	})
+}
+
+func TestOpenAIWSIngressFailoverHistoryBudgetAndDegrade(t *testing.T) {
+	t.Run("enforces per-connection and process limits and releases cleanly", func(t *testing.T) {
+		var proc responsesWSBridgeProcessHistory
+		h1 := newOpenAIWSIngressFailoverHistoryWithLimits(&proc, 512, 768)
+		h2 := newOpenAIWSIngressFailoverHistoryWithLimits(&proc, 512, 768)
+
+		require.True(t, h1.reserve(400))
+		require.Equal(t, int64(400), proc.bytes.Load())
+		require.False(t, h1.reserve(200), "must enforce per-connection cap")
+		require.Equal(t, int64(400), proc.bytes.Load())
+
+		require.True(t, h2.reserve(300))
+		require.Equal(t, int64(700), proc.bytes.Load())
+		require.False(t, h2.reserve(100), "must enforce shared process cap")
+
+		require.True(t, h1.resize(150))
+		require.Equal(t, int64(450), proc.bytes.Load())
+		h1.close()
+		h2.close()
+		require.Zero(t, proc.bytes.Load(), "process budget must return to zero after close")
+	})
+
+	t.Run("ctx_pool degrades to nil retryPayload on history overflow without breaking turn 1", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		cfg := newOpenAIWSExecutionScopeTestConfig()
+		cfg.Gateway.OpenAIWS.ModeRouterV2Enabled = true
+		cfg.Gateway.OpenAIWS.ReadTimeoutSeconds = 30
+		up := newStagedPassthroughConn()
+		pool := newOpenAIWSConnPool(cfg)
+		pool.setClientDialerForTest(&stagedPassthroughDialer{conn: up})
+		defer pool.Close()
+
+		svc := newPassthroughLifecycleService(cfg, up)
+		svc.openaiWSPool = pool
+		account := passthroughLifecycleAccount()
+		account.Extra["openai_apikey_responses_websockets_v2_mode"] = OpenAIWSIngressModeCtxPool
+
+		var proc responsesWSBridgeProcessHistory
+		tinyHistory := newOpenAIWSIngressFailoverHistoryWithLimits(&proc, 64, 64)
+		var proxyErr error
+		proxyErrCh := make(chan error, 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := coderws.Accept(w, r, nil)
+			if err != nil {
+				proxyErrCh <- err
+				return
+			}
+			defer func() { _ = conn.CloseNow() }()
+			_, firstMsg, err := conn.Read(ctx)
+			if err != nil {
+				proxyErrCh <- err
+				return
+			}
+			ginCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ginCtx.Request = r.Clone(ctx)
+			proxyErrCh <- svc.ProxyResponsesWebSocketFromClient(ctx, ginCtx, conn, account, "sk-test", firstMsg, &OpenAIWSIngressHooks{
+				ingressFailoverHistory: tinyHistory,
+			})
+		}))
+		defer server.Close()
+
+		cli, _, err := coderws.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+		require.NoError(t, err)
+		defer func() { _ = cli.CloseNow() }()
+
+		// Turn 1 exceeds the 64-byte failover history budget, yet completes normally.
+		require.NoError(t, cli.Write(ctx, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5.1","store":true,"input":"`+strings.Repeat("a", 120)+`"}`)))
+		turn1Done := `{"type":"response.completed","response":{"id":"resp_tiny_1","model":"gpt-5.1","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":5,"output_tokens":2}}}`
+		up.Send(turn1Done)
+		frame, err := readPassthroughLifecycleFrame(t, cli, 3*time.Second)
+		require.NoError(t, err)
+		require.JSONEq(t, turn1Done, string(frame))
+
+		// Turn 2 references resp_tiny_1 and hits usage_limit_reached -> must degrade to nil retryPayload (1013).
+		require.NoError(t, cli.Write(ctx, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5.1","store":true,"previous_response_id":"resp_tiny_1","input":"next"}`)))
+		up.Send(`{"type":"error","error":{"code":"usage_limit_reached","type":"usage_limit_reached","message":"limit"}}`)
+
+		select {
+		case proxyErr = <-proxyErrCh:
+		case <-time.After(3 * time.Second):
+			t.Fatal("proxy did not exit")
+		}
+		var failoverErr *UpstreamFailoverError
+		require.ErrorAs(t, proxyErr, &failoverErr)
+		retryPayload, isCurrentTurn := OpenAIWSCurrentTurnRetryPayload(proxyErr)
+		require.True(t, isCurrentTurn)
+		require.Nil(t, retryPayload, "overflowed history must degrade to nil retryPayload")
+		require.Zero(t, proc.bytes.Load(), "process budget must be fully released after proxy exits")
+	})
+
+	t.Run("oauth without web search keeps full same-account replay items when failover budget overflows", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		cfg := newOpenAIWSExecutionScopeTestConfig()
+		cfg.Gateway.OpenAIWS.OAuthEnabled = true
+		cfg.Gateway.OpenAIWS.ModeRouterV2Enabled = true
+		cfg.Gateway.OpenAIWS.ReadTimeoutSeconds = 30
+		up := newStagedPassthroughConn()
+		pool := newOpenAIWSConnPool(cfg)
+		pool.setClientDialerForTest(&stagedPassthroughDialer{conn: up})
+		defer pool.Close()
+
+		svc := newPassthroughLifecycleService(cfg, up)
+		svc.openaiWSPool = pool
+		account := &Account{
+			ID:          77,
+			Name:        "oauth-ctx-pool-b1",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeOAuth,
+			Status:      StatusActive,
+			Schedulable: true,
+			Concurrency: 1,
+			Credentials: map[string]any{"access_token": "tok-test", "api_key": "tok-test"},
+			Extra: map[string]any{
+				"responses_websockets_v2_enabled": true,
+				"responses_websockets_v2_mode":    OpenAIWSIngressModeCtxPool,
+			},
+		}
+
+		var proc responsesWSBridgeProcessHistory
+		tinyHistory := newOpenAIWSIngressFailoverHistoryWithLimits(&proc, 64, 64)
+		turnResults := make(chan *OpenAIForwardResult, 1)
+		proxyErrCh := make(chan error, 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := coderws.Accept(w, r, nil)
+			if err != nil {
+				proxyErrCh <- err
+				return
+			}
+			defer func() { _ = conn.CloseNow() }()
+			_, firstMsg, err := conn.Read(ctx)
+			if err != nil {
+				proxyErrCh <- err
+				return
+			}
+			ginCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ginCtx.Request = r.Clone(ctx)
+			proxyErrCh <- svc.ProxyResponsesWebSocketFromClient(ctx, ginCtx, conn, account, "tok-test", firstMsg, &OpenAIWSIngressHooks{
+				ingressFailoverHistory: tinyHistory,
+				AfterTurn: func(_ int, res *OpenAIForwardResult, _ error) {
+					turnResults <- res
+				},
+			})
+		}))
+		defer server.Close()
+
+		cli, _, err := coderws.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+		require.NoError(t, err)
+		defer func() { _ = cli.CloseNow() }()
+
+		// Turn 1 declares no web_search tool (so lease.initializedWithoutWebSearch() is true)
+		// and exceeds the 64-byte cross-account failover budget.
+		require.NoError(t, cli.Write(ctx, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5.1","store":false,"input":"`+strings.Repeat("x", 120)+`"}`)))
+		turn1Done := `{"type":"response.completed","response":{"id":"resp_oauth_1","model":"gpt-5.1","output":[{"type":"reasoning","id":"rs_o1","summary":[{"type":"summary_text","text":"keep reasoning"}]},{"type":"message","id":"msg_o1","role":"assistant","content":[{"type":"output_text","text":"assistant reply"}]},{"type":"function_call","id":"fc_o1","call_id":"call_o1","name":"inspect","arguments":"{}"}],"usage":{"input_tokens":10,"output_tokens":5}}}`
+		up.Send(turn1Done)
+		frame, err := readPassthroughLifecycleFrame(t, cli, 3*time.Second)
+		require.NoError(t, err)
+		require.JSONEq(t, turn1Done, string(frame))
+
+		select {
+		case res := <-turnResults:
+			require.NotNil(t, res)
+			require.True(t, res.wsAccountFailoverReplayOverflow, "cross-account failover history must mark overflow")
+			require.True(t, res.wsReplayInputExists, "same-account OAuth replay input must stay populated")
+			require.Len(t, res.wsReplayInput, 3, "same-account OAuth replay must retain reasoning, assistant message, and function_call")
+			require.Contains(t, string(res.wsReplayInput[0]), "keep reasoning")
+			require.Contains(t, string(res.wsReplayInput[1]), "assistant reply")
+			require.Contains(t, string(res.wsReplayInput[2]), "call_o1")
+		case <-time.After(3 * time.Second):
+			t.Fatal("did not receive turn result")
+		}
+
+		_ = cli.CloseNow()
+		select {
+		case <-proxyErrCh:
+		case <-time.After(3 * time.Second):
+			t.Fatal("proxy did not exit")
+		}
+		require.Zero(t, proc.bytes.Load())
+	})
+}
+
+func TestCtxPoolBareErrorDefersOpsFailureUntilTerminalOrEOF(t *testing.T) {
+	const bareServerErr = `{"type":"error","error":{"type":"server_error","code":"server_error","message":"transient"}}`
+	const completed = `{"type":"response.completed","response":{"id":"resp_ok","status":"completed","usage":{"input_tokens":5,"output_tokens":2}}}`
+	const incomplete = `{"type":"response.incomplete","response":{"id":"resp_inc","status":"incomplete","usage":{"input_tokens":5,"output_tokens":1}}}`
+
+	for _, tc := range []struct {
+		name             string
+		followup         string
+		wantMarkedFailed bool
+	}{
+		{name: "bare_server_error_then_completed_does_not_mark_sla_failure", followup: completed, wantMarkedFailed: false},
+		{name: "bare_server_error_then_incomplete_marks_ops_failure", followup: incomplete, wantMarkedFailed: true},
+		{name: "bare_server_error_then_eof_marks_ops_failure", followup: "", wantMarkedFailed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			cfg := newOpenAIWSExecutionScopeTestConfig()
+			cfg.Gateway.OpenAIWS.ModeRouterV2Enabled = true
+			cfg.Gateway.OpenAIWS.ReadTimeoutSeconds = 30
+			up := newStagedPassthroughConn()
+			pool := newOpenAIWSConnPool(cfg)
+			pool.setClientDialerForTest(&stagedPassthroughDialer{conn: up})
+			defer pool.Close()
+
+			svc := newPassthroughLifecycleService(cfg, up)
+			svc.openaiWSPool = pool
+			account := passthroughLifecycleAccount()
+			account.Extra["openai_apikey_responses_websockets_v2_mode"] = OpenAIWSIngressModeCtxPool
+
+			type outcome struct {
+				err          error
+				markedFailed bool
+			}
+			settled := make(chan outcome, 2)
+			server, ended := startPassthroughLifecycleServerWithHooks(t, ctx, svc, account, func(c *gin.Context) *OpenAIWSIngressHooks {
+				return &OpenAIWSIngressHooks{AfterTurn: func(_ int, _ *OpenAIForwardResult, err error) {
+					failure, marked := GetOpsStreamError(c)
+					settled <- outcome{err: err, markedFailed: marked && failure.CountTowardsSLA}
+				}}
+			})
+			defer server.Close()
+			cli := dialPassthroughLifecycleClient(t, server)
+			defer func() { _ = cli.CloseNow() }()
+
+			up.Send(bareServerErr)
+			first, err := readPassthroughLifecycleFrame(t, cli, 3*time.Second)
+			require.NoError(t, err)
+			require.JSONEq(t, bareServerErr, string(first))
+
+			if tc.followup != "" {
+				up.Send(tc.followup)
+				second, err := readPassthroughLifecycleFrame(t, cli, 3*time.Second)
+				require.NoError(t, err)
+				require.JSONEq(t, tc.followup, string(second))
+			} else {
+				up.Fail(io.ErrUnexpectedEOF)
+			}
+
+			select {
+			case res := <-settled:
+				if tc.followup == "" {
+					require.True(t, errors.Is(res.err, io.ErrUnexpectedEOF))
+				} else {
+					require.NoError(t, res.err)
+				}
+				require.Equal(t, tc.wantMarkedFailed, res.markedFailed)
+			case <-time.After(3 * time.Second):
+				t.Fatal("turn did not settle")
+			}
+			_ = cli.CloseNow()
+			select {
+			case <-ended:
+			case <-time.After(3 * time.Second):
+				t.Fatal("handler did not exit")
+			}
 		})
 	}
 }

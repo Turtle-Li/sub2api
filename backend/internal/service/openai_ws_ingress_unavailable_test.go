@@ -87,6 +87,7 @@ func TestCtxPoolUnavailableUsesAuthoritativeTerminalOrFailsOnce(t *testing.T) {
 				if tc.followup == "" {
 					require.ErrorIs(t, turn.err, io.ErrUnexpectedEOF)
 					require.Nil(t, turn.result)
+					require.True(t, turn.markedFailed)
 				} else {
 					require.NoError(t, turn.err)
 					require.NotNil(t, turn.result)

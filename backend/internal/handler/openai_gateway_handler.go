@@ -1086,7 +1086,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					switchCount++
 					if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
 						if !enteredPaidFallbackThisSwitch {
-							if account.Platform == service.PlatformOpenAI && !service.IsPaidFallbackOnly(c.Request.Context()) && h.gatewayService.PaidFallbackRetryAllowed(c.Request.Context(), apiKey.GroupID, account) {
+							if account.Platform == service.PlatformOpenAI && !oauth429FailoverState.GrokFollowupPending() && !service.IsPaidFallbackOnly(c.Request.Context()) && h.gatewayService.PaidFallbackRetryAllowed(c.Request.Context(), apiKey.GroupID, account) {
 								c.Request = c.Request.WithContext(service.WithPaidFallbackOnly(c.Request.Context()))
 							} else {
 								h.handleFailoverExhausted(c, failoverErr, streamStarted)
@@ -1687,7 +1687,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 					switchCount++
 					if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
 						if !enteredPaidFallbackThisSwitch {
-							if account.Platform == service.PlatformOpenAI && !service.IsPaidFallbackOnly(c.Request.Context()) && h.gatewayService.PaidFallbackRetryAllowed(c.Request.Context(), apiKey.GroupID, account) {
+							if account.Platform == service.PlatformOpenAI && !oauth429FailoverState.GrokFollowupPending() && !service.IsPaidFallbackOnly(c.Request.Context()) && h.gatewayService.PaidFallbackRetryAllowed(c.Request.Context(), apiKey.GroupID, account) {
 								c.Request = c.Request.WithContext(service.WithPaidFallbackOnly(c.Request.Context()))
 							} else {
 								h.handleAnthropicFailoverExhausted(c, failoverErr, streamStarted)
@@ -2996,6 +2996,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	switchCount := 0
 	profitVetoCount := 0
 	failedAccountIDs := make(map[int64]struct{})
+	failedAccountAt := make(map[int64]time.Time)
 	sameAccountRetryCount := make(map[int64]int)
 	var capacityShedRetryExhaustion openAICapacityShedRequestTracker
 	var lastFailoverErr *service.UpstreamFailoverError
@@ -3003,6 +3004,12 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	// Keep the attachment-prepared body as the replay baseline. A failover on
 	// the first turn must not silently drop transformed file/image inputs.
 	wsAttemptMessage := append([]byte(nil), forwardFirstMessage...)
+	wsAttemptAuditMessage := append([]byte(nil), firstMessage...)
+	var completedLogicalTurns atomic.Int64
+	var attemptBaseTurn atomic.Int64
+	logicalTurn := func(turn int) int {
+		return int(attemptBaseTurn.Load()) + turn
+	}
 	waitForWSSameAccountRetry := func(account *service.Account, failoverErr *service.UpstreamFailoverError) bool {
 		if account == nil || failoverErr == nil || failoverErr.StatusCode != http.StatusTooManyRequests || failoverErr.SameAccountRetryDeadline.IsZero() {
 			return false
@@ -3064,6 +3071,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		h.gatewayService.RecordOpenAIAccountSwitch()
 		ctx = service.WithPaidFallbackFailure(ctx, account, failoverErr.StatusCode)
 		failedAccountIDs[account.ID] = struct{}{}
+		failedAccountAt[account.ID] = time.Now()
 		lastFailoverErr = failoverErr
 		enteredPaidFallbackThisSwitch := false
 		if switchCount >= maxAccountSwitches && h.gatewayService.PaidFallbackRetryAllowed(ctx, apiKey.GroupID, account) && switchCount == maxAccountSwitches {
@@ -3076,7 +3084,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		switchCount++
 		if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
 			if !enteredPaidFallbackThisSwitch {
-				if account.Platform == service.PlatformOpenAI && !service.IsPaidFallbackOnly(ctx) && h.gatewayService.PaidFallbackRetryAllowed(ctx, apiKey.GroupID, account) {
+				if account.Platform == service.PlatformOpenAI && !oauth429FailoverState.GrokFollowupPending() && !service.IsPaidFallbackOnly(ctx) && h.gatewayService.PaidFallbackRetryAllowed(ctx, apiKey.GroupID, account) {
 					ctx = service.WithPaidFallbackOnly(ctx)
 				} else {
 					closeOpenAIWSFailoverExhausted(c, wsConn, failoverErr)
@@ -3178,6 +3186,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "no available account")
 					return
 				}
+				failedAccountAt[account.ID] = time.Now()
 				continue
 			}
 			account = latest
@@ -3215,6 +3224,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "no available account")
 					return
 				}
+				failedAccountAt[account.ID] = time.Now()
 				continue
 			}
 			account = latest
@@ -3304,11 +3314,14 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			MaxReasoningEffort:          maxReasoningEffort,
 			MaxReasoningEffortOverLimit: maxReasoningEffortOverLimit,
 			ReasoningEffortMappings:     reasoningEffortMappings,
-			TurnStarted:                 recordTurnStart,
+			TurnStarted: func(turn int, startedAt time.Time) {
+				recordTurnStart(logicalTurn(turn), startedAt)
+			},
 			BeforeRequest: func(turn int, payload []byte, originalModel string) error {
-				c.Set(securityAuditWSTurnContextKey, turn)
-				service.BeginOpsStreamTurn(c, turn)
-				setCyberTurnBody(turn, payload)
+				lt := logicalTurn(turn)
+				c.Set(securityAuditWSTurnContextKey, lt)
+				service.BeginOpsStreamTurn(c, lt)
+				setCyberTurnBody(lt, payload)
 				// 连接级 cyber session gate 也在 BeforeRequest 先执行，使 native 与
 				// passthrough ingress 都能在 BeforeTurn 及上游写入前无副作用地拒绝。
 				// BeforeTurn 中保留同一检查作为防御式兜底。
@@ -3367,7 +3380,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				)
 				if reason := h.gatewayService.RevalidateOpenAIResponsesImageModelRequirements(turnImageRequirements, account, requestPlatform); reason != "" {
 					reqLog.Info("openai.websocket_turn_image_model_unsupported",
-						zap.Int("turn", turn),
+						zap.Int("turn", lt),
 						zap.Int64("account_id", account.ID),
 						zap.String("reason", reason),
 					)
@@ -3375,10 +3388,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				turnCtx, done, err := reserveInflightBalanceCtx(ctx, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(model, payload))
 				if err != nil {
-					reqLog.Info("openai.websocket_turn_inflight_reservation_rejected", zap.Int("turn", turn), zap.Error(err))
+					reqLog.Info("openai.websocket_turn_inflight_reservation_rejected", zap.Int("turn", lt), zap.Error(err))
 					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "billing check failed", err)
 				}
-				turnInflight.Store(turn, turnCtx, done)
+				turnInflight.Store(lt, turnCtx, done)
 				return nil
 			},
 			TransformRequest: func(turn int, payload []byte, originalModel string) ([]byte, error) {
@@ -3386,7 +3399,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					return payload, nil
 				}
 				turnLog := reqLog.With(
-					zap.Int("ws_turn", turn),
+					zap.Int("ws_turn", logicalTurn(turn)),
 					zap.Bool("ws_subsequent_turn", true),
 				)
 				prepared := h.prepareResponsesAttachments(ctx, turnLog, apiKey, payload)
@@ -3430,7 +3443,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					return
 				}
 				turnLog := reqLog.With(
-					zap.Int("ws_turn", turn),
+					zap.Int("ws_turn", logicalTurn(turn)),
 					zap.Bool("ws_http_bridge", true),
 				)
 				stats, inspectErr := attachmentgateway.InspectInlineAttachments(payload)
@@ -3457,6 +3470,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				)
 			},
 			MapRequestModel: func(turn int, originalModel string) (string, error) {
+				lt := logicalTurn(turn)
 				model := strings.TrimSpace(originalModel)
 				if model == "" {
 					model = reqModel
@@ -3473,16 +3487,17 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				mapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(ctx, apiKey.GroupID, routeModel)
 				mappedModelUnchanged := false
-				if previous := turnChannelMapping.Load(); previous != nil && previous.turn < turn {
+				if previous := turnChannelMapping.Load(); previous != nil && previous.turn < lt {
 					mappedModelUnchanged = strings.TrimSpace(previous.mapping.MappedModel) == strings.TrimSpace(mapping.MappedModel)
 				}
 				if turn > 1 && !mappedModelUnchanged && !account.IsModelSupported(model) && !account.IsModelSupported(mapping.MappedModel) {
 					return "", newOpenAIWSUnsupportedModelSwitchError(mapping.MappedModel)
 				}
-				turnChannelMapping.Store(&openAIWSTurnChannelMappingSnapshot{turn: turn, mapping: mapping})
+				turnChannelMapping.Store(&openAIWSTurnChannelMappingSnapshot{turn: lt, mapping: mapping})
 				return mapping.MappedModel, nil
 			},
 			BeforeTurn: func(turn int) error {
+				lt := logicalTurn(turn)
 				// turn==1 的会话屏蔽已由握手层检查覆盖；连接内 flag 只拦截后续 turn。
 				if cyberBlockedThisConn && !h.cyberPolicyLogOnly(c, apiKey) {
 					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, cyberSessionBlockedClientMsg, nil)
@@ -3490,18 +3505,18 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				// 长连接跨峰谷/倍率刷新防护：每个 turn 按当前时刻重装门并复核
 				// 当前账号，越线即要求客户端重连重选（连接绑定单一上游账号，
 				// 无法中途换号）。本 turn 的准入与计费共用同一 pricingAt。
-				turnBillingCtx := turnBillingAPIKeys.begin(ctx, h.apiKeyService, turn, apiKey)
+				turnBillingCtx := turnBillingAPIKeys.begin(ctx, h.apiKeyService, lt, apiKey)
 				turnCtx, turnAt := h.gatewayService.WithOpenAITurnPricingContext(turnBillingCtx, apiKey.GroupID)
 				turnCtx = service.ContextWithPaidFallbackSelection(turnCtx, selection)
 				if _, vetoed, reason := h.gatewayService.ProfitControlVetoLatest(turnCtx, account); vetoed {
 					reqLog.Info("openai.websocket_turn_profit_vetoed",
-						zap.Int("turn", turn),
+						zap.Int("turn", lt),
 						zap.Int64("account_id", account.ID),
 						zap.String("reason", reason))
 					return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "account is no longer eligible for this connection, please reconnect", nil)
 				}
 				turnPricing.freeze(turnAt)
-				service.RecordPaidFallbackWSAdmission(turnCtx, account.ID, turn)
+				service.RecordPaidFallbackWSAdmission(turnCtx, account.ID, lt)
 				if turn == 1 {
 					return nil
 				}
@@ -3533,13 +3548,25 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				return checkSimpleModeTurnBilling()
 			},
 			AfterTurn: func(turn int, result *service.OpenAIForwardResult, turnErr error) {
-				turnCtx, turnDone := turnInflight.Take(turn, ctx)
+				lt := logicalTurn(turn)
+				turnCtx, turnDone := turnInflight.Take(lt, ctx)
 				defer turnDone()
 				if turnErr == nil && result != nil {
+					completedLogicalTurns.Add(1)
 					capacityShedRetryExhaustion.resetAfterSuccessfulTurn()
+					// Reset per-turn failover budgets after a turn settles so long multi-turn
+					// sessions do not accumulate switch counts across unrelated turns, while
+					// keeping recently failed accounts excluded for openAIWSFailedAccountTTL
+					// to prevent immediate ping-pong back to a just-exhausted account.
+					switchCount = 0
+					profitVetoCount = 0
+					clear(sameAccountRetryCount)
+					lastFailoverErr = nil
+					oauth429FailoverState = service.OpenAIOAuth429FailoverState{}
+					pruneExpiredOpenAIWSFailedAccounts(failedAccountIDs, failedAccountAt, time.Now(), openAIWSFailedAccountTTL)
 				}
-				turnStart := getTurnStart(turn)
-				cyberBlockBody := takeCyberTurnBody(turn)
+				turnStart := getTurnStart(lt)
+				cyberBlockBody := takeCyberTurnBody(lt)
 				// 每次 attempt 都清 cyber mark；failover 链结束前保留 recorded guard，
 				// 避免同一逻辑 turn 换号后重复落风控。CyberBlocked 必须在 submit 前
 				// 同步预捕获（task 闭包由 worker 池异步执行，届时 mark 已清除）。
@@ -3558,7 +3585,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					turnUpstreamModel = strings.TrimSpace(result.UpstreamModel)
 				}
 				var turnMapping service.ChannelMappingResult
-				if snapshot := turnChannelMapping.Load(); snapshot != nil && snapshot.turn == turn {
+				if snapshot := turnChannelMapping.Load(); snapshot != nil && snapshot.turn == lt {
 					turnMapping = snapshot.mapping
 				} else {
 					turnMapping, _ = h.gatewayService.ResolveChannelMappingAndRestrict(ctx, apiKey.GroupID, turnRequestedModel)
@@ -3600,7 +3627,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				result.BillingModel = openAIWSTurnBillingModel(result, turnMapping, turnRequestedModel, turnUpstreamModel)
 				reqLog.Debug("openai.websocket_turn_billing",
-					zap.Int("turn", turn),
+					zap.Int("turn", lt),
 					zap.String("turn_requested_model", turnRequestedModel),
 					zap.String("turn_upstream_model", turnUpstreamModel),
 					zap.String("billing_model", result.BillingModel),
@@ -3623,7 +3650,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				quotaPlatform := service.QuotaPlatform(c.Request.Context(), apiKey)
 				sessionID := service.ExtractClientSessionID(c)
 				turnRecordPricingAt := turnPricing.currentOr(turnStart)
-				turnBillingAPIKey := turnBillingAPIKeys.forTurn(turn, apiKey)
+				turnBillingAPIKey := turnBillingAPIKeys.forTurn(lt, apiKey)
 				cyberBlocked := service.GetOpsCyberPolicy(c) != nil
 				h.submitOpenAIUsageRecordTask(turnCtx, result, func(taskCtx context.Context) {
 					if err := h.gatewayService.RecordUsage(taskCtx, &service.OpenAIRecordUsageInput{
@@ -3675,6 +3702,17 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 
 		for {
+			attemptBaseTurn.Store(completedLogicalTurns.Load())
+			firstLogicalTurn := logicalTurn(1)
+			if firstLogicalTurn > 1 {
+				c.Set(securityAuditWSTurnContextKey, firstLogicalTurn)
+				if curTurn, _ := c.Get(service.OpsStreamTurnKey); curTurn != firstLogicalTurn {
+					service.BeginOpsStreamTurn(c, firstLogicalTurn)
+				}
+			}
+			setCyberTurnBody(firstLogicalTurn, wsAttemptAuditMessage)
+			turnChannelMapping.Store(&openAIWSTurnChannelMappingSnapshot{turn: firstLogicalTurn, mapping: channelMappingWS})
+
 			attemptModel := gjson.GetBytes(wsFirstMessage, "model").String()
 			if attemptModel == "" {
 				attemptModel = reqModel
@@ -3685,7 +3723,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "billing check failed")
 				return
 			}
-			turnInflight.Store(1, attemptCtx, attemptDone)
+			turnInflight.Store(firstLogicalTurn, attemptCtx, attemptDone)
 
 			err := h.gatewayService.ProxyResponsesWebSocketFromClient(ctx, c, wsConn, account, token, wsFirstMessage, hooks)
 			if err == nil {
@@ -3707,15 +3745,53 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				wsAttemptMessage = nextAttemptMessage
 				if retryCurrentTurn {
+					if maxForwardBytes := h.openAIResponsesMaxForwardBodyBytes(); maxForwardBytes > 0 && len(retryPayload) > 0 && int64(len(retryPayload)) > maxForwardBytes {
+						reqLog.Warn("openai.websocket_current_turn_failover_payload_too_large",
+							zap.Int64("account_id", account.ID),
+							zap.Int("retry_payload_bytes", len(retryPayload)),
+							zap.Int64("max_forward_body_bytes", maxForwardBytes),
+						)
+						closeOpenAIWSFailoverExhausted(c, wsConn, failoverErr)
+						return
+					}
 					previousResponseID = ""
 					retryModPayload := retryPayload
 					if len(retryModPayload) == 0 {
 						retryModPayload = wsAttemptMessage
 					}
+					wsAttemptAuditMessage = append([]byte(nil), retryModPayload...)
 					retryModModel := strings.TrimSpace(gjson.GetBytes(retryModPayload, "model").String())
 					if retryModModel == "" {
 						retryModModel = reqModel
 					}
+					if retryModModel != "" && retryModModel != reqModel {
+						if apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite {
+							closeOpenAIWSFailoverExhausted(c, wsConn, failoverErr)
+							return
+						}
+						reqModel = retryModModel
+						wsRouteModel = retryModModel
+						channelMappingWS, _ = h.gatewayService.ResolveChannelMappingAndRestrict(ctx, apiKey.GroupID, wsRouteModel)
+						wsForwardModel = openAIChannelForwardModel(channelMappingWS, wsRouteModel)
+						setOpsRequestContext(c, reqModel, true)
+					}
+					retryImageIntent := service.IsExplicitImageGenerationIntent("/v1/responses", reqModel, retryModPayload)
+					if retryImageIntent && !service.GroupAllowsImageGeneration(apiKey.Group) {
+						closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, service.ImageGenerationPermissionMessage())
+						return
+					}
+					imageIntent = retryImageIntent
+					var retryImageModels []string
+					if imageIntent {
+						retryImageModels = service.OpenAIResponsesNativeImageGenerationToolModels(retryModPayload)
+					}
+					ctx = service.WithOpenAIResponsesImageModelRequirements(ctx, retryImageModels)
+					if imageIntent && requestPlatform == service.PlatformOpenAI {
+						requiredCapability = service.OpenAIEndpointCapabilityResponses
+					} else {
+						requiredCapability = service.OpenAIEndpointCapabilityChatCompletions
+					}
+					firstTurnStartedAt = time.Now()
 					if retryDecision := resetWSRetryAccountModeration(
 						c,
 						reqLog,
@@ -3829,7 +3905,28 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			return
 		}
 	}
+}
 
+const openAIWSFailedAccountTTL = 2 * time.Minute
+
+func pruneExpiredOpenAIWSFailedAccounts(
+	failedAccountIDs map[int64]struct{},
+	failedAccountAt map[int64]time.Time,
+	now time.Time,
+	ttl time.Duration,
+) {
+	if ttl <= 0 {
+		clear(failedAccountIDs)
+		clear(failedAccountAt)
+		return
+	}
+	for id := range failedAccountIDs {
+		ts, ok := failedAccountAt[id]
+		if !ok || now.Sub(ts) >= ttl {
+			delete(failedAccountIDs, id)
+			delete(failedAccountAt, id)
+		}
+	}
 }
 
 func (h *OpenAIGatewayHandler) recoverResponsesPanic(c *gin.Context, streamStarted *bool) {

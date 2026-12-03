@@ -839,6 +839,85 @@ func buildOpenAIWSCurrentTurnRetryPayload(
 	return retryPayload, true, nil
 }
 
+// sanitizeOpenAIWSCrossAccountReplayItems prepares accumulated conversation
+// items for replay on a different upstream account:
+//   - item_reference items bind to server-side IDs on the old account and
+//     cannot be replayed across accounts (returns safe=false to fall back to
+//     client reconnect).
+//   - compaction / compaction_summary items carrying encrypted_content are
+//     bound to the old account's encryption key and cannot be dropped silently
+//     without losing compressed context (returns safe=false).
+//   - reasoning items are dropped on cross-account migration so old account
+//     rs_* IDs, encrypted reasoning blobs, or unverified summary shells are
+//     never sent to a different upstream account.
+//   - upstream-generated id and status fields on replayable items (excluding
+//     compaction items) are stripped so the target account does not reject
+//     unknown item IDs; tool calls backfill call_id from id when call_id is
+//     empty before removing id.
+func sanitizeOpenAIWSCrossAccountReplayItems(items []json.RawMessage) ([]json.RawMessage, bool) {
+	if len(items) == 0 {
+		return items, true
+	}
+	needsRewrite := false
+	for _, item := range items {
+		view := openAIWSPayloadStringView(item)
+		itemType := strings.TrimSpace(gjson.Get(view, "type").String())
+		switch itemType {
+		case "item_reference":
+			return nil, false
+		case "compaction", "compaction_summary":
+			if enc := gjson.Get(view, "encrypted_content"); enc.Exists() && strings.TrimSpace(enc.String()) != "" {
+				return nil, false
+			}
+		case "reasoning":
+			needsRewrite = true
+		default:
+			if gjson.Get(view, "id").Exists() || gjson.Get(view, "status").Exists() {
+				needsRewrite = true
+			}
+		}
+	}
+	if !needsRewrite {
+		return items, true
+	}
+	out := make([]json.RawMessage, 0, len(items))
+	for _, item := range items {
+		view := openAIWSPayloadStringView(item)
+		itemType := strings.TrimSpace(gjson.Get(view, "type").String())
+		switch itemType {
+		case "reasoning":
+			continue
+		case "compaction", "compaction_summary":
+			out = append(out, item)
+		default:
+			if !gjson.Get(view, "id").Exists() && !gjson.Get(view, "status").Exists() {
+				out = append(out, item)
+				continue
+			}
+			var decoded map[string]any
+			if err := decodeOpenAIJSONUseNumber(item, &decoded); err != nil {
+				return nil, false
+			}
+			if itemType == "function_call" || itemType == "custom_tool_call" || itemType == "local_shell_call" {
+				callID, _ := decoded["call_id"].(string)
+				if strings.TrimSpace(callID) == "" {
+					if rawID, ok := decoded["id"].(string); ok && strings.TrimSpace(rawID) != "" {
+						decoded["call_id"] = strings.TrimSpace(rawID)
+					}
+				}
+			}
+			delete(decoded, "id")
+			delete(decoded, "status")
+			rebuilt, err := marshalOpenAIUpstreamJSON(decoded)
+			if err != nil {
+				return nil, false
+			}
+			out = append(out, json.RawMessage(rebuilt))
+		}
+	}
+	return out, true
+}
+
 func shouldKeepIngressPreviousResponseID(
 	previousPayload []byte,
 	currentPayload []byte,

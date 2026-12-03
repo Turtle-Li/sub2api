@@ -31,6 +31,12 @@ type OpenAIOAuth429FailoverState struct {
 	openAIOAuth429Switches      int
 }
 
+// GrokFollowupPending reports whether the request already consumed its
+// Grok OAuth 429 followup budget and must not pivot into OpenAI paid fallback.
+func (s *OpenAIOAuth429FailoverState) GrokFollowupPending() bool {
+	return s != nil && s.grokOAuth429FollowupPending
+}
+
 type openAIOAuth429Disposition uint8
 
 const (
