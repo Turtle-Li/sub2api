@@ -211,6 +211,7 @@ type UsageTokens struct {
 type CostBreakdown struct {
 	settlementRate            float64 // rate captured for this breakdown
 	settlementCurrency        string  // prevents repeated conversion through legacy/unified wrappers
+	authoredInCNY             bool    // per-request/image/video price card was authored directly in CNY
 	InputCost                 float64 // 文本输入费用（不含图片输入，图片输入单独记入 ImageInputCost）
 	ImageInputCost            float64 // 图片输入 token 费用（如 gpt-image-2 图片编辑）
 	OutputCost                float64
@@ -1838,6 +1839,9 @@ func (s *BillingService) CalculateCostUnified(input CostInput) (result *CostBrea
 	switch resolved.Mode {
 	case BillingModePerRequest, BillingModeImage, BillingModeVideo:
 		breakdown, err = s.calculatePerRequestCost(resolved, input)
+		if err == nil && breakdown != nil && resolved.authoredInCNY {
+			breakdown.authoredInCNY = true
+		}
 		if err == nil && resolved.channelPricing != nil {
 			applyCostBreakdownMultiplier(breakdown, reasoningEffortBillingMultiplier(input.ReasoningEffort, resolved.channelPricing.ReasoningEffortMultipliers))
 		}

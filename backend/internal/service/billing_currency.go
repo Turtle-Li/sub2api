@@ -75,6 +75,7 @@ func finalizeUsageCurrency(cost *CostBreakdown, key *APIKey, subscription bool) 
 		return
 	}
 	if cost == nil || key == nil || key.Group == nil ||
+		cost.authoredInCNY ||
 		!usesDirectReferenceRate(key.Group) ||
 		cost.settlementCurrency != "CNY" || cost.settlementRate <= 0 {
 		return

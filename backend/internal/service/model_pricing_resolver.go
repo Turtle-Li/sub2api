@@ -42,6 +42,10 @@ type ResolvedPricing struct {
 	channelPricing *ChannelModelPricing
 
 	longContextPricingEnabled bool
+
+	// authoredInCNY records whether the matched pricing card was authored directly
+	// in CNY before pricingCardInUSD normalized it to USD.
+	authoredInCNY bool
 }
 
 // ModelPricingResolver 统一模型定价解析器。
@@ -281,6 +285,9 @@ func applyChannelImagePriceOverrides(chPricing *ChannelModelPricing, pricing *Mo
 
 // applyRequestTierOverrides 应用按次/图片模式的渠道覆盖
 func (r *ModelPricingResolver) applyRequestTierOverrides(chPricing *ChannelModelPricing, resolved *ResolvedPricing) {
+	if chPricing != nil && strings.EqualFold(strings.TrimSpace(chPricing.Currency), PricingCurrencyCNY) {
+		resolved.authoredInCNY = true
+	}
 	chPricing = r.billingService.pricingCardInUSD(chPricing)
 	resolved.channelPricing = chPricing
 	resolved.RequestTiers = filterValidIntervals(chPricing.Intervals)

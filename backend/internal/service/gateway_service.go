@@ -1886,6 +1886,44 @@ func (s *GatewayService) GetSchedulablePlatforms(ctx context.Context, groupID *i
 	return platforms
 }
 
+// ListSchedulableAccountsByIDsAndPlatform loads accounts by ID allowlist and
+// returns the schedulable accounts matching platform sorted by priority then ID.
+func (s *GatewayService) ListSchedulableAccountsByIDsAndPlatform(ctx context.Context, ids []int64, platform string) ([]*Account, error) {
+	if s == nil || s.accountRepo == nil || len(ids) == 0 {
+		return nil, nil
+	}
+	platform = strings.TrimSpace(platform)
+	fetched, err := s.accountRepo.GetByIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[int64]struct{}, len(fetched))
+	out := make([]*Account, 0, len(fetched))
+	for _, acc := range fetched {
+		if acc == nil || acc.ID <= 0 {
+			continue
+		}
+		if _, dup := seen[acc.ID]; dup {
+			continue
+		}
+		if platform != "" && strings.TrimSpace(acc.Platform) != platform {
+			continue
+		}
+		if !acc.IsSchedulable() {
+			continue
+		}
+		seen[acc.ID] = struct{}{}
+		out = append(out, acc)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Priority != out[j].Priority {
+			return out[i].Priority < out[j].Priority
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
+}
+
 func (s *GatewayService) InvalidateAvailableModelsCache(groupID *int64, platform string) {
 	if s == nil || s.modelsListCache == nil {
 		return

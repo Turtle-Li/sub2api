@@ -21,13 +21,14 @@ import (
 )
 
 type BatchImageHandler struct {
-	service          *service.BatchImagePublicService
-	download         *service.BatchImageDownloadService
-	cleanup          *service.BatchImageCleanupService
-	openAI           *OpenAIGatewayHandler
-	walletSettings   imageStudioWalletSettings
-	syncPollInterval time.Duration
-	syncPollTimeout  time.Duration
+	service              *service.BatchImagePublicService
+	download             *service.BatchImageDownloadService
+	cleanup              *service.BatchImageCleanupService
+	openAI               *OpenAIGatewayHandler
+	walletSettings       imageStudioWalletSettings
+	geminiRealtimeImages func(*gin.Context, *service.APIKey, service.ImageStudioWalletConfig, aggregatedOpenAIImageRequest, string, string)
+	syncPollInterval     time.Duration
+	syncPollTimeout      time.Duration
 }
 
 func NewBatchImageHandler(service *service.BatchImagePublicService, download *service.BatchImageDownloadService, cleanup *service.BatchImageCleanupService) *BatchImageHandler {
@@ -37,6 +38,17 @@ func NewBatchImageHandler(service *service.BatchImagePublicService, download *se
 func (h *BatchImageHandler) SetImageStudioWalletSettings(settings imageStudioWalletSettings) {
 	if h != nil {
 		h.walletSettings = settings
+	}
+}
+
+// SetGeminiRealtimeImages injects the real-time Gemini generateContent handler
+// used when unified image group callers invoke OpenAI /v1/images/generations or
+// /v1/images/edits with a Gemini image model.
+func (h *BatchImageHandler) SetGeminiRealtimeImages(
+	fn func(*gin.Context, *service.APIKey, service.ImageStudioWalletConfig, aggregatedOpenAIImageRequest, string, string),
+) {
+	if h != nil {
+		h.geminiRealtimeImages = fn
 	}
 }
 

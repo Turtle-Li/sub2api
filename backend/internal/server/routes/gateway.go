@@ -58,6 +58,7 @@ func RegisterGatewayRoutes(
 		h.BatchImage.SetImageStudioWalletSettings(settingService)
 		if h.Gateway != nil {
 			h.Gateway.SetImageStudioWalletModels(h.BatchImage.AggregatedWalletModelIDs)
+			h.BatchImage.SetGeminiRealtimeImages(h.Gateway.ServeAggregatedGeminiOpenAIImages)
 		}
 	}
 	registerStudioAgentRoutes(r, h, apiKeyService, cfg, groupBodyLimit, bodyMemoryBudget, clientRequestID, opsErrorLogger, endpointNorm, handler.MediaStudioPolicyRoutes(settingService))

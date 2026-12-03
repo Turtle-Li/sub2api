@@ -361,6 +361,9 @@ func (s *OpenAIGatewayService) priceVideoStudioModel(ctx context.Context, k *API
 		quotes := make(map[int]float64, m.MaxSeconds-m.MinSeconds+1)
 		for n := m.MinSeconds; n <= m.MaxSeconds; n++ {
 			cost := mediaUnitCost(rate*float64(n), factor)
+			if card != nil && card.authoredInCNY {
+				cost.authoredInCNY = true
+			}
 			applyConsumptionMultiplier(cost, consumption)
 			settleCostWithPolicy(cost, policy)
 			finalizeUsageCurrency(cost, k, false)

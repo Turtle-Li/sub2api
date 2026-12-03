@@ -89,6 +89,13 @@ func IsBatchImageModel(model string) bool {
 	return ok
 }
 
+// IsGeminiImageModel reports whether model is a Gemini-family image generation
+// model (gemini-2.5-flash-image, gemini-3-pro-image, gemini-3.1-flash-image,
+// gemini-3.1-flash-lite-image, etc.).
+func IsGeminiImageModel(model string) bool {
+	return isGeminiCompatibleImageModel(model)
+}
+
 // IsBatchImageBridgeOrCrossPlatformModel reports whether model should be served
 // via the unified batch image engine when called through OpenAI /v1/images/* on
 // the aggregated image group (i.e. non-OpenAI-direct models such as Gemini,

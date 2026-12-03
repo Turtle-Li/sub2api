@@ -1016,7 +1016,7 @@ func (s *OpenAIGatewayService) tryStickySessionHit(ctx context.Context, groupID 
 		return nil
 	}
 	account = s.recheckSelectedOpenAIAccountFromDB(ctx, account, groupID, platform, requestedModel, requireCompact, requiredCapability)
-	if account == nil || !s.openAIAccountMatchesSchedulingGroup(account, groupID) {
+	if account == nil || !s.openAIAccountMatchesSchedulingGroupCtx(ctx, account, groupID) {
 		_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
 		return nil
 	}
@@ -1248,7 +1248,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 					account = s.recheckSelectedOpenAIAccountFromDB(ctx, account, groupID, platform, requestedModel, requireCompact, requiredCapability)
 					if account == nil {
 						_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
-					} else if !s.openAIAccountMatchesSchedulingGroup(account, groupID) {
+					} else if !s.openAIAccountMatchesSchedulingGroupCtx(ctx, account, groupID) {
 						_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
 					} else if s.isOpenAIAccountRequestRuntimeBlocked(account, multiModelGroupRequestedModel(ctx, account, requestedModel)) {
 						_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
@@ -1559,6 +1559,18 @@ func openAIImageWalletAccountsFromContext(ctx context.Context, groupID *int64) [
 	return scope.accountIDs
 }
 
+func openAIImageWalletAccountAllowed(ctx context.Context, groupID *int64, accountID int64) bool {
+	if accountID <= 0 {
+		return false
+	}
+	for _, id := range openAIImageWalletAccountsFromContext(ctx, groupID) {
+		if id == accountID {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *OpenAIGatewayService) appendOpenAIImageWalletAccounts(
 	ctx context.Context,
 	groupID *int64,
@@ -1763,7 +1775,7 @@ func (s *OpenAIGatewayService) recheckSelectedOpenAIAccountFromDBBeforeProfit(ct
 	if err != nil || latest == nil || !s.openAIStandbyAllows(latest) {
 		return nil
 	}
-	if !s.openAIAccountMatchesSchedulingGroup(latest, groupID) {
+	if !s.openAIAccountMatchesSchedulingGroupCtx(ctx, latest, groupID) {
 		return nil
 	}
 	if s.openAIGroupRequiresPrivacySet(ctx, groupID) && !latest.IsPrivacySet() {
@@ -1792,6 +1804,13 @@ func (s *OpenAIGatewayService) openAIAccountMatchesSchedulingGroup(account *Acco
 		return account != nil
 	}
 	return openAIStickyAccountMatchesGroup(account, groupID)
+}
+
+func (s *OpenAIGatewayService) openAIAccountMatchesSchedulingGroupCtx(ctx context.Context, account *Account, groupID *int64) bool {
+	if s.openAIAccountMatchesSchedulingGroup(account, groupID) {
+		return true
+	}
+	return account != nil && openAIImageWalletAccountAllowed(ctx, groupID, account.ID)
 }
 
 func (s *OpenAIGatewayService) getSchedulableAccount(ctx context.Context, accountID int64) (*Account, error) {

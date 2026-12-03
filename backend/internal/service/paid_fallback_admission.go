@@ -30,7 +30,7 @@ func refreshPaidFallbackAdmission(ctx context.Context, selected *Account) (*Acco
 	ctx = s.withOpenAIQuotaAutoPauseContext(ctx)
 	ctx = s.withOpenAIGroupPrivacyRequirement(ctx, req.GroupID)
 	latest = s.recheckSelectedOpenAIAccountFromDBBeforeProfit(ctx, latest, req.GroupID, req.Platform, req.RequestedModel, req.RequireCompact, req.RequiredCapability)
-	if latest == nil || !latest.IsPaidFallback() || !s.openAIAccountMatchesSchedulingGroup(latest, req.GroupID) ||
+	if latest == nil || !latest.IsPaidFallback() || !s.openAIAccountMatchesSchedulingGroupCtx(ctx, latest, req.GroupID) ||
 		!accountSupportsOpenAICapabilities(latest, req.RequiredCapability, req.RequiredImageCapability) ||
 		!(&defaultOpenAIAccountScheduler{service: s}).isAccountTransportCompatible(latest, req.RequiredTransport) {
 		return selected, false

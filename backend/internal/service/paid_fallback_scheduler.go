@@ -119,7 +119,7 @@ func (s *OpenAIGatewayService) ordinaryPoolUnavailableForPaidFallback(ctx contex
 		if !account.Schedulable && account.Status != StatusError {
 			continue
 		}
-		if account.IsPaidFallback() || !s.openAIAccountMatchesSchedulingGroup(account, req.GroupID) ||
+		if account.IsPaidFallback() || !s.openAIAccountMatchesSchedulingGroupCtx(ctx, account, req.GroupID) ||
 			!supportsGroupPlatformModelWithContext(ctx, account, req.Platform, req.RequestedModel, false) ||
 			!supportsOpenAIRequestModel(account, multiModelGroupRequestedModel(ctx, account, req.RequestedModel), false) ||
 			!accountSupportsOpenAICapabilities(account, req.RequiredCapability, req.RequiredImageCapability) ||

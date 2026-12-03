@@ -14,6 +14,20 @@ type walletPoolTestAccountRepo struct {
 	byID map[int64]*Account
 }
 
+func (r walletPoolTestAccountRepo) GetByID(_ context.Context, id int64) (*Account, error) {
+	if acc, ok := r.byID[id]; ok {
+		copied := *acc
+		return &copied, nil
+	}
+	for i := range r.accounts {
+		if r.accounts[i].ID == id {
+			copied := r.accounts[i]
+			return &copied, nil
+		}
+	}
+	return nil, nil
+}
+
 func (r walletPoolTestAccountRepo) GetByIDs(_ context.Context, ids []int64) ([]*Account, error) {
 	out := make([]*Account, 0, len(ids))
 	for _, id := range ids {
@@ -107,4 +121,161 @@ func TestOpenAIImageWalletAccountsPoolMergesForUnifiedGroupOnly(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, otherList, 1)
 	require.Equal(t, int64(251), otherList[0].ID)
+
+	// Scheduling group membership check must accept wallet pool accounts only for the matching group.
+	walletGPTWithOtherGroup := walletGPT
+	walletGPTWithOtherGroup.GroupIDs = []int64{6}
+	require.False(t, svc.openAIAccountMatchesSchedulingGroupCtx(context.Background(), &walletGPTWithOtherGroup, &groupID))
+	require.True(t, svc.openAIAccountMatchesSchedulingGroupCtx(walletCtx, &walletGPTWithOtherGroup, &groupID))
+	require.True(t, svc.openAIAccountMatchesSchedulingGroupCtx(walletCtx, &walletGPTWithOtherGroup, &otherGroupID))
+	otherUnbound := walletMuse
+	otherUnbound.GroupIDs = []int64{27}
+	require.True(t, svc.openAIAccountMatchesSchedulingGroupCtx(walletCtx, &otherUnbound, &groupID))
+	require.False(t, svc.openAIAccountMatchesSchedulingGroupCtx(walletCtx, &otherUnbound, &otherGroupID))
+
+	// Production path (schedulerSnapshot != nil): DB recheck must pass wallet account #249
+	// for matching group 45 even when #249 only belongs to group 6 or no group in DB,
+	// and must still reject it when wallet context is absent or group does not match.
+	prodRepo := walletPoolTestAccountRepo{
+		schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{directAcc}},
+		byID: map[int64]*Account{
+			249: &walletGPTWithOtherGroup,
+			227: &otherUnbound,
+		},
+	}
+	prodSvc := &OpenAIGatewayService{
+		accountRepo:       prodRepo,
+		schedulerSnapshot: &SchedulerSnapshotService{},
+	}
+	require.Nil(t, prodSvc.recheckSelectedOpenAIAccountFromDB(context.Background(), &walletGPTWithOtherGroup, &groupID, PlatformOpenAI, "gpt-image-2.6-sunburst", false, ""))
+	rechecked := prodSvc.recheckSelectedOpenAIAccountFromDB(walletCtx, &walletGPTWithOtherGroup, &groupID, PlatformOpenAI, "gpt-image-2.6-sunburst", false, "")
+	require.NotNil(t, rechecked)
+	require.Equal(t, int64(249), rechecked.ID)
+	require.Nil(t, prodSvc.recheckSelectedOpenAIAccountFromDB(walletCtx, &otherUnbound, &otherGroupID, PlatformOpenAI, "muse-image", false, ""))
+}
+
+func TestGatewayServiceListSchedulableAccountsByIDsAndPlatform(t *testing.T) {
+	accGeminiHigh := Account{ID: 30, Platform: PlatformGemini, Status: StatusActive, Schedulable: true, Priority: 20}
+	accGeminiLow := Account{ID: 3, Platform: PlatformGemini, Status: StatusActive, Schedulable: true, Priority: 10}
+	accGeminiPaused := Account{ID: 9, Platform: PlatformGemini, Status: StatusActive, Schedulable: false, Priority: 1}
+	accOpenAI := Account{ID: 249, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true, Priority: 1}
+
+	repo := walletPoolTestAccountRepo{
+		byID: map[int64]*Account{
+			30:  &accGeminiHigh,
+			3:   &accGeminiLow,
+			9:   &accGeminiPaused,
+			249: &accOpenAI,
+		},
+	}
+	gw := &GatewayService{accountRepo: repo}
+	got, err := gw.ListSchedulableAccountsByIDsAndPlatform(context.Background(), []int64{30, 249, 9, 3, 3}, PlatformGemini)
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	require.Equal(t, int64(3), got[0].ID)
+	require.Equal(t, int64(30), got[1].ID)
+}
+
+func TestAggregatedGroupGeminiRealtimeImageBillingMatchesGroupModelPricing(t *testing.T) {
+	litePrice := 0.103488
+	proPrice := 0.413952
+	gpt26Price := 0.2
+	fallback1K := 0.2
+	groupID := int64(45)
+	group := &Group{
+		ID:               groupID,
+		Name:             "生图",
+		Platform:         PlatformOpenAI,
+		SubscriptionType: SubscriptionTypeStandard,
+		RateMultiplier:   1.0,
+		ImagePrice1K:     &fallback1K,
+		ModelPricing: []ChannelModelPricing{
+			{
+				Platform:    PlatformOpenAI,
+				Models:      []string{"gpt-image-2.6-sunburst"},
+				BillingMode: BillingModeImage,
+				Currency:    "CNY",
+				Intervals: []PricingInterval{
+					{TierLabel: "1K", PerRequestPrice: &gpt26Price},
+				},
+			},
+			{
+				Platform:    PlatformOpenAI,
+				Models:      []string{"gemini-3.1-flash-lite-image"},
+				BillingMode: BillingModeImage,
+				Currency:    "CNY",
+				Intervals: []PricingInterval{
+					{TierLabel: "1K", PerRequestPrice: &litePrice},
+				},
+			},
+			{
+				Platform:    PlatformOpenAI,
+				Models:      []string{"gemini-3-pro-image"},
+				BillingMode: BillingModeImage,
+				Currency:    "CNY",
+				Intervals: []PricingInterval{
+					{TierLabel: "1K", PerRequestPrice: &proPrice},
+				},
+			},
+		},
+	}
+	apiKey := &APIKey{
+		ID:      205,
+		UserID:  1,
+		GroupID: &groupID,
+		Group:   group,
+		User:    &User{ID: 1, Status: StatusActive},
+	}
+
+	billingSvc := currencyTestBilling(PricingSettlementCurrencyCNY)
+	resolver := NewModelPricingResolver(nil, billingSvc)
+	gw := &GatewayService{
+		billingService: billingSvc,
+		resolver:       resolver,
+	}
+
+	// 1x gemini-3.1-flash-lite-image 1K -> exact CNY 0.103488 from group 45 model_pricing.
+	liteCost := gw.calculateRecordUsageCost(context.Background(), &ForwardResult{
+		Model:          "gemini-3.1-flash-lite-image",
+		UpstreamModel:  "gemini-3.1-flash-lite-image",
+		ImageEndpoint:  true,
+		ImageCount:     1,
+		ImageSize:      ImageBillingSize1K,
+		ImageInputSize: ImageBillingSize1K,
+	}, apiKey, "gemini-3.1-flash-lite-image", 1.0, 1.0, group.CreatedAt)
+	finalizeUsageCurrency(liteCost, apiKey, false)
+	require.NotNil(t, liteCost)
+	require.Equal(t, PricingSettlementCurrencyCNY, costCurrency(liteCost))
+	require.InDelta(t, 0.103488, liteCost.ActualCost, 1e-9)
+
+	// 2x gemini-3-pro-image 1K -> exact CNY 0.827904.
+	proCost := gw.calculateRecordUsageCost(context.Background(), &ForwardResult{
+		Model:          "gemini-3-pro-image",
+		UpstreamModel:  "gemini-3-pro-image",
+		ImageEndpoint:  true,
+		ImageCount:     2,
+		ImageSize:      ImageBillingSize1K,
+		ImageInputSize: ImageBillingSize1K,
+	}, apiKey, "gemini-3-pro-image", 1.0, 1.0, group.CreatedAt)
+	finalizeUsageCurrency(proCost, apiKey, false)
+	require.NotNil(t, proCost)
+	require.Equal(t, PricingSettlementCurrencyCNY, costCurrency(proCost))
+	require.InDelta(t, 0.827904, proCost.ActualCost, 1e-9)
+
+	// 1x gpt-image-2.6-sunburst 1K via OpenAI realtime image path -> exact CNY 0.20 (not divided by FX again).
+	openAIGW := &OpenAIGatewayService{
+		billingService: billingSvc,
+		resolver:       resolver,
+	}
+	gptCost := openAIGW.calculateOpenAIImageCost(context.Background(), "gpt-image-2.6-sunburst", apiKey, &OpenAIForwardResult{
+		Model:         "gpt-image-2.6-sunburst",
+		ImageEndpoint: true,
+		ImageCount:    1,
+		ImageSize:     ImageBillingSize1K,
+	}, 1.0)
+	finalizeUsageCurrency(gptCost, apiKey, false)
+	require.NotNil(t, gptCost)
+	require.Equal(t, PricingSettlementCurrencyCNY, costCurrency(gptCost))
+	require.InDelta(t, 0.2, gptCost.ActualCost, 1e-9)
+	require.InDelta(t, 0.2/6.75, accountQuotaBasis(gptCost), 1e-9)
 }

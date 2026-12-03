@@ -113,7 +113,7 @@ func (h *BatchImageHandler) AggregatedOpenAIImagesMiddleware(next gin.HandlerFun
 		c.Request = c.Request.WithContext(service.WithOpenAIImageWalletAccounts(c.Request.Context(), cfg.GroupID, cfg.AccountIDs))
 
 		// Keep /async endpoints on their native async pipeline.
-		if strings.HasSuffix(c.FullPath(), "/async") || h.service == nil || h.download == nil {
+		if strings.HasSuffix(c.FullPath(), "/async") || ((h.service == nil || h.download == nil) && h.geminiRealtimeImages == nil) {
 			next(c)
 			return
 		}
@@ -186,10 +186,30 @@ func (h *BatchImageHandler) serveAggregatedOpenAIImages(
 		return
 	}
 
-	caps := h.service.ModelCapabilities(parsed.Model)
+	var caps *service.BatchImageModelCapabilities
+	if h.service != nil {
+		caps = h.service.ModelCapabilities(parsed.Model)
+	}
 	imageSize, aspectRatio, err := mapOpenAIImageSizeToBatchSpec(parsed.Size, parsed.ExplicitImageSize, parsed.ExplicitRatio, caps)
 	if err != nil {
 		writeOpenAIImagesCompatError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return
+	}
+
+	// Gemini image models on OpenAI /v1/images/generations and /v1/images/edits
+	// execute directly via real-time Gemini generateContent (10s-class latency)
+	// rather than waiting on the offline Vertex Batch queue.
+	if service.IsGeminiImageModel(parsed.Model) && h.geminiRealtimeImages != nil {
+		geminiAspectRatio := resolveAggregatedGeminiAspectRatio(parsed.Size, parsed.ExplicitRatio)
+		auditReq, _ := buildAggregatedBatchSubmitRequest(parsed, imageSize, geminiAspectRatio)
+		if !h.checkSecurityAuditBeforeSubmit(c, &auditReq) {
+			return
+		}
+		h.geminiRealtimeImages(c, apiKey, walletCfg, parsed, imageSize, geminiAspectRatio)
+		return
+	}
+	if h.service == nil || h.download == nil {
+		writeOpenAIImagesCompatError(c, http.StatusServiceUnavailable, "api_error", "Image generation service is unavailable")
 		return
 	}
 
