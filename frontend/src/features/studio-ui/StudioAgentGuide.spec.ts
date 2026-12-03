@@ -63,7 +63,6 @@ beforeEach(() => {
   mockApiGet.mockReset()
   mockKeysList.mockReset()
   mockKeysCreate.mockReset()
-  // Default: empty channels to verify graceful fallback to /keys link.
   mockApiGet.mockResolvedValue({ data: { channels: [] } })
   mockKeysList.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 10, pages: 0 })
 })
@@ -75,24 +74,21 @@ afterEach(() => {
 })
 
 describe.each(['image', 'video'] as const)('%s studio guide dialog', kind => {
-  const envVar = kind === 'image' ? 'SUB2_IMAGE_API_KEY' : 'SUB2_VIDEO_API_KEY'
   const label = kind === 'image' ? '生图' : '生视频'
 
-  it('renders a compact trigger and falls back cleanly to /keys + .env when no media group is available', async () => {
+  it('renders clean compact two-step UI without raw skill textarea, .env CLI instructions, or sub2 text', async () => {
     await open(kind)
     expect(wrapper!.text()).toContain('接入 AI')
-    expect(wrapper!.text()).not.toContain('管理生图 Key')
-    expect(wrapper!.text()).not.toContain('管理生视频 Key')
     const dialog = document.querySelector('[role="dialog"]')!
-    expect(dialog.textContent).toContain('API 密钥')
-    expect(dialog.textContent).toContain('.env')
-    expect(dialog.textContent).toContain(envVar)
-    expect(dialog.textContent).toContain('切勿直接粘贴到 AI 聊天框')
+    expect(dialog.querySelector('textarea')).toBeNull()
     expect(dialog.querySelector('a[href="/keys"]')).not.toBeNull()
-    expect(dialog.textContent).not.toMatch(/管理生图 Key|管理生视频 Key/)
+    expect(dialog.textContent).toContain('准备 API Key')
+    expect(dialog.textContent).toContain('发送 Skill 给 AI')
+    expect(dialog.textContent).toContain('复制 Skill 指南')
+    expect(dialog.textContent).not.toMatch(/\.env|SUB2_|sub2|切勿直接粘贴到 AI 聊天框|复制 \.env 行/i)
   })
 
-  it('supports quick-creating a regular API key bound to the recommended unified group and copies it separately from the AI guide', async () => {
+  it('uses LiquidSelect for groups, quick-creates a key, copies key separately, and copies skill without leaking key', async () => {
     const saved = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
@@ -103,7 +99,7 @@ describe.each(['image', 'video'] as const)('%s studio guide dialog', kind => {
     mockApiGet.mockResolvedValue({
       data: {
         channels: [
-          { id: unifiedGroupId, name: `${label}聚合分组`, recommended: true },
+          { id: unifiedGroupId, name: label, recommended: true },
           { id: unifiedGroupId + 1, name: `${label}备用分组` },
         ],
       },
@@ -123,43 +119,39 @@ describe.each(['image', 'video'] as const)('%s studio guide dialog', kind => {
 
     try {
       await open(kind)
-      const select = document.querySelector<HTMLSelectElement>(`#guide-${kind}-group`)!
-      expect(select).not.toBeNull()
-      expect(Number(select.value)).toBe(unifiedGroupId)
+      const selectTrigger = document.querySelector<HTMLButtonElement>('[role="dialog"] button.lg-select-trigger')
+      expect(selectTrigger).not.toBeNull()
+      expect(selectTrigger?.textContent).toContain(label)
 
-      dialogButton(`一键创建${label}聚合 Key`).click()
+      dialogButton('一键创建 Key').click()
       await flushPromises()
 
       expect(mockKeysCreate).toHaveBeenCalledWith(`${label}聚合-AI接入`, unifiedGroupId)
 
-      // Copy .env line independently
-      dialogButton('复制 .env 行').click()
-      await flushPromises()
-      expect(writeText).toHaveBeenCalledWith(`${envVar}=${createdSecret}`)
-
-      // Copy raw key independently
-      dialogButton('仅复制 Key').click()
+      // Copy raw key cleanly
+      dialogButton('复制 Key').click()
       await flushPromises()
       expect(writeText).toHaveBeenCalledWith(createdSecret)
 
-      // The Markdown guide sent to AI must NEVER contain the plaintext API key
-      const guideText = document.querySelector<HTMLTextAreaElement>(`#guide-${kind}-text`)!.value
-      expect(guideText).not.toContain(createdSecret)
-      dialogButton('复制给 AI').click()
+      // Copy Skill guide separately; must NEVER contain plaintext key or sub2 branding
+      const expectedGuide = studioGuide(kind, base, window.location.origin)
+      expect(expectedGuide).not.toContain(createdSecret)
+      expect(expectedGuide).not.toMatch(/sub2|SUB2_/i)
+      dialogButton('复制 Skill 指南').click()
       await flushPromises()
-      expect(writeText).toHaveBeenLastCalledWith(guideText)
+      expect(writeText).toHaveBeenLastCalledWith(expectedGuide)
     } finally {
       if (saved) Object.defineProperty(navigator, 'clipboard', saved)
       else Reflect.deleteProperty(navigator, 'clipboard')
     }
   })
 
-  it('reuses an existing active key on the recommended group without requiring a duplicate key', async () => {
+  it('reuses an existing active key on the recommended group and masks it by default', async () => {
     const unifiedGroupId = kind === 'image' ? 301 : 402
     const existingSecret = 'sk-existing-active-11223344'
     mockApiGet.mockResolvedValue({
       data: {
-        channels: [{ id: unifiedGroupId, name: `${label}聚合分组`, recommended: true }],
+        channels: [{ id: unifiedGroupId, name: label, recommended: true }],
       },
     })
     mockKeysList.mockResolvedValue({
@@ -185,40 +177,33 @@ describe.each(['image', 'video'] as const)('%s studio guide dialog', kind => {
 
     await open(kind)
     const dialog = document.querySelector('[role="dialog"]')!
-    expect(dialog.textContent).toContain('当前分组已有可用 Key')
+    expect(dialog.textContent).toContain('当前分组已有 Key')
     expect(dialog.textContent).toContain('已有聚合Key')
-    expect(dialog.textContent).not.toContain(existingSecret) // Masked by default
-    expect(dialogButton('再建一把普通 Key')).toBeDefined()
-    expect(dialogButton('复制 .env 行')).toBeDefined()
-    expect(dialogButton('仅复制 Key')).toBeDefined()
+    expect(dialog.textContent).not.toContain(existingSecret)
+    expect(dialogButton('再建一把')).toBeDefined()
+    expect(dialogButton('复制 Key')).toBeDefined()
   })
 
   it('supports hideTrigger mode controlled via exposed openDialog', async () => {
     await open(kind, true)
     expect(wrapper!.find('button[aria-haspopup="dialog"]').exists()).toBe(false)
-    expect(document.querySelector('[role="dialog"] textarea')).not.toBeNull()
+    expect(dialogButton('复制 Skill 指南')).toBeDefined()
   })
 
-  it('copies exactly the preview; fallback selects the entire guide, without any fetch', async () => {
+  it('copies the skill guide and shows download fallback hint when clipboard is denied', async () => {
     const saved = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
     const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('denied'))
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
     vi.stubGlobal('isSecureContext', true)
     try {
       await open(kind)
-      const text = document.querySelector('textarea')!
       const expected = studioGuide(kind, base, window.location.origin)
-      expect(text.value).toBe(expected)
-      expect(text.readOnly).toBe(true)
-      dialogButton('复制给 AI').click()
+      dialogButton('复制 Skill 指南').click()
       await flushPromises()
       expect(writeText).toHaveBeenCalledWith(expected)
-      dialogButton('已复制').click()
+      dialogButton('已复制 Skill，去发给 AI 吧').click()
       await flushPromises()
-      expect(document.body.textContent).toContain('已选中全文')
-      expect(text.selectionStart).toBe(0)
-      expect(text.selectionEnd).toBe(expected.length)
-      expect(document.activeElement).toBe(text)
+      expect(document.body.textContent).toContain('下载 .md')
       expect(fetch).not.toHaveBeenCalled()
     } finally {
       if (saved) Object.defineProperty(navigator, 'clipboard', saved)
@@ -226,7 +211,7 @@ describe.each(['image', 'video'] as const)('%s studio guide dialog', kind => {
     }
   })
 
-  it('downloads just the preview as a Markdown file without a fetch', async () => {
+  it('downloads the Turtle Skill Markdown file without any fetch', async () => {
     let blob: Blob | undefined
     const originalURL = URL
     vi.stubGlobal('URL', class extends originalURL {
@@ -236,9 +221,9 @@ describe.each(['image', 'video'] as const)('%s studio guide dialog', kind => {
     const files: string[] = []
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { files.push(this.download) })
     await open(kind)
-    const expected = document.querySelector('textarea')!.value
+    const expected = studioGuide(kind, base, window.location.origin)
     dialogButton('下载 .md').click()
-    expect(files).toEqual([`${kind}-studio-guide.md`])
+    expect(files).toEqual([`turtle-${kind}-skill.md`])
     expect(blob?.type).toContain('text/markdown')
     const actual = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader()

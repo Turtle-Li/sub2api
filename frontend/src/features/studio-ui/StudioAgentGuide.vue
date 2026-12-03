@@ -12,93 +12,76 @@
 
   <BaseDialog
     :show="open"
-    :title="`${label} API 接入指南`"
-    width="wide"
+    :title="`${label} AI 接入`"
+    width="normal"
     mobile-sheet
     @close="closeDialog"
   >
-    <!-- 第 1 步：快捷准备普通 API Key（独立复制，绝不写入下方 Markdown 文档） -->
-    <div class="mb-3 rounded-lg border border-gray-200 bg-gray-50/80 p-3 dark:border-dark-600 dark:bg-dark-900/60">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex items-center gap-1.5 text-xs font-semibold text-gray-800 dark:text-dark-100">
-          <Icon name="key" size="sm" class="text-primary-600 dark:text-primary-400" aria-hidden="true" />
-          <span>第 1 步 · 准备普通 API Key（不写入下方指南）</span>
-        </div>
-        <router-link
-          to="/keys"
-          class="inline-flex items-center gap-1 text-xs font-medium text-primary-600 underline hover:text-primary-700 dark:text-primary-400"
-          @click="closeDialog"
-        >
-          <span>前往 API 密钥管理</span>
-          <Icon name="externalLink" size="xs" aria-hidden="true" />
-        </router-link>
-      </div>
-
-      <!-- 加载中 -->
-      <p v-if="loadingChannels" class="mt-2 text-xs text-gray-500 dark:text-dark-400">
-        正在识别可用的{{ label }}聚合分组…
+    <div class="studio-guide">
+      <p class="studio-guide-lead">
+        把 Skill 指南发给你的 AI（Claude、ChatGPT、Cursor 等），AI 阅读后会自动引导你提供 API Key 并完成{{ label }}调用。
       </p>
 
-      <!-- 已识别可用媒体分组：提供快捷一键创建普通 Key -->
-      <div v-else-if="channels.length > 0" class="mt-2 space-y-2">
-        <div class="flex flex-wrap items-center gap-2">
-          <label :for="`guide-${kind}-group`" class="text-xs text-gray-600 dark:text-dark-300">
-            绑定分组
-          </label>
-          <select
-            :id="`guide-${kind}-group`"
-            v-model.number="selectedGroupId"
-            class="rounded-md border border-gray-300 bg-white px-2 py-1 text-xs text-gray-800 focus:border-primary-500 focus:outline-none dark:border-dark-600 dark:bg-dark-800 dark:text-dark-100"
-          >
-            <option v-for="ch in channels" :key="ch.id" :value="ch.id">
-              {{ ch.name }}{{ ch.recommended ? `（推荐 · ${label}聚合分组）` : '' }}
-            </option>
-          </select>
-          <button
-            type="button"
-            class="btn btn-primary btn-xs inline-flex items-center gap-1"
-            :disabled="creatingKey || !selectedGroupId"
-            @click="createQuickKey"
-          >
-            <Icon name="plus" size="xs" aria-hidden="true" />
-            <span>{{ createButtonLabel }}</span>
-          </button>
-          <span
-            v-if="selectedChannel?.recommended"
-            class="rounded bg-primary-50 px-1.5 py-0.5 text-[11px] font-medium text-primary-700 dark:bg-primary-900/30 dark:text-primary-300"
-          >
-            一把 Key 覆盖全平台{{ label }}模型
-          </span>
+      <!-- 第 1 步：准备 API Key -->
+      <section class="studio-guide-section">
+        <div class="studio-guide-head">
+          <div class="studio-guide-head-title">
+            <span class="studio-guide-step" aria-hidden="true">1</span>
+            <h4>准备 API Key</h4>
+          </div>
+          <router-link to="/keys" class="studio-guide-link" @click="closeDialog">
+            <span>密钥管理</span>
+            <Icon name="externalLink" size="xs" aria-hidden="true" />
+          </router-link>
         </div>
 
-        <p v-if="createError" role="alert" class="text-xs text-red-600 dark:text-red-400">
-          {{ createError }}
-        </p>
+        <div v-if="loadingChannels" class="studio-guide-skeleton" aria-busy="true" aria-label="正在加载可用分组" />
 
-        <!-- 展示刚创建或当前分组已有的普通 API Key，提供独立复制按钮 -->
-        <div
-          v-if="activeKey"
-          class="rounded-md border border-primary-200/80 bg-white p-2.5 dark:border-primary-800/50 dark:bg-dark-800"
-        >
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex min-w-0 items-center gap-1.5 text-xs">
-              <span
-                class="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium"
-                :class="
-                  justCreatedKeyId === activeKey.id
-                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
-                    : 'bg-gray-100 text-gray-700 dark:bg-dark-700 dark:text-dark-200'
-                "
-              >
-                {{ justCreatedKeyId === activeKey.id ? '已新建' : '当前分组已有可用 Key' }}
-              </span>
-              <span class="truncate font-medium text-gray-800 dark:text-dark-100">{{ activeKey.name }}</span>
-              <code class="truncate rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[11px] text-gray-700 dark:bg-dark-900 dark:text-dark-200">
-                {{ revealKey ? activeKey.key : maskKey(activeKey.key) }}
-              </code>
+        <div v-else-if="channels.length > 0" class="studio-guide-body">
+          <div class="studio-guide-controls">
+            <LiquidSelect
+              v-model="selectedGroupValue"
+              :options="channelOptions"
+              :ariaLabel="`选择${label}分组`"
+              prefix="分组"
+              :min-menu-width="240"
+              wrapper-class="studio-guide-select"
+            />
+            <button
+              type="button"
+              class="studio-guide-create-btn"
+              :class="activeKey ? 'is-subtle' : 'is-accent'"
+              :disabled="creatingKey || !selectedGroupId"
+              @click="createQuickKey"
+            >
+              <Icon name="plus" size="xs" aria-hidden="true" />
+              <span>{{ createButtonLabel }}</span>
+            </button>
+          </div>
+
+          <p v-if="selectedChannel?.recommended" class="studio-guide-hint">
+            已选全平台聚合分组，一把 Key 即可调用全部{{ label }}模型。
+          </p>
+
+          <p v-if="createError" role="alert" class="studio-guide-error">
+            {{ createError }}
+          </p>
+
+          <!-- 刚创建或当前分组已有可用 Key -->
+          <div v-if="activeKey" class="studio-guide-keycard">
+            <div class="studio-guide-keycard-meta">
+              <div class="studio-guide-keycard-id">
+                <span
+                  class="studio-guide-status"
+                  :class="justCreatedKeyId === activeKey.id ? 'is-new' : 'is-existing'"
+                >
+                  {{ justCreatedKeyId === activeKey.id ? '已创建' : '当前分组已有 Key' }}
+                </span>
+                <span class="studio-guide-keycard-name">{{ activeKey.name }}</span>
+              </div>
               <button
                 type="button"
-                class="rounded p-0.5 text-gray-500 hover:bg-gray-100 hover:text-gray-700 dark:text-dark-400 dark:hover:bg-dark-700 dark:hover:text-dark-200"
+                class="studio-guide-icon-btn"
                 :title="revealKey ? '隐藏密钥' : '显示密钥'"
                 :aria-label="revealKey ? '隐藏密钥' : '显示密钥'"
                 @click="revealKey = !revealKey"
@@ -106,76 +89,68 @@
                 <Icon :name="revealKey ? 'eyeOff' : 'eye'" size="xs" aria-hidden="true" />
               </button>
             </div>
-            <div class="flex flex-wrap items-center gap-1.5">
+
+            <div class="studio-guide-keycard-row">
+              <code class="studio-guide-keyvalue">{{ revealKey ? activeKey.key : maskKey(activeKey.key) }}</code>
               <button
                 type="button"
-                class="btn btn-secondary btn-xs inline-flex items-center gap-1"
-                @click="copyEnvLine"
-              >
-                <Icon :name="copiedKeyMode === 'env' ? 'check' : 'clipboard'" size="xs" aria-hidden="true" />
-                <span>{{ copiedKeyMode === 'env' ? '已复制 .env 行' : '复制 .env 行' }}</span>
-              </button>
-              <button
-                type="button"
-                class="btn btn-secondary btn-xs inline-flex items-center gap-1"
+                class="studio-guide-copy-key"
+                :class="{ 'is-copied': copiedKey }"
                 @click="copyRawKey"
               >
-                <Icon :name="copiedKeyMode === 'raw' ? 'check' : 'clipboard'" size="xs" aria-hidden="true" />
-                <span>{{ copiedKeyMode === 'raw' ? '已复制 Key' : '仅复制 Key' }}</span>
+                <Icon :name="copiedKey ? 'check' : 'clipboard'" size="xs" aria-hidden="true" />
+                <span>{{ copiedKey ? '已复制' : '复制 Key' }}</span>
               </button>
             </div>
+
+            <p v-if="keyCopyFallback" class="studio-guide-warn">
+              无法自动写入剪贴板，请点右上角眼睛图标展开后手动复制。
+            </p>
           </div>
-          <p v-if="keyCopyFallback" class="mt-1.5 text-[11px] text-amber-700 dark:text-amber-300">
-            无法访问系统剪贴板，请点击上方小眼睛展开后手动复制。
+
+          <p v-else-if="loadingKeys" class="studio-guide-hint">
+            正在检查当前分组是否已有可用 Key…
           </p>
         </div>
 
-        <p v-else-if="loadingKeys" class="text-xs text-gray-500 dark:text-dark-400">
-          正在检查当前分组是否已有可用 Key…
+        <p v-else class="studio-guide-fallback">
+          前往<router-link to="/keys" class="studio-guide-inline-link" @click="closeDialog">API 密钥</router-link>页面创建一把绑定「<strong>{{ label }}</strong>」分组的 API Key，按 AI 提示提供即可。
         </p>
-      </div>
+      </section>
 
-      <!-- 无可用媒体分组或加载降级时的文字引导 -->
-      <p v-else class="mt-2 text-xs leading-relaxed text-gray-700 dark:text-dark-300">
-        前往<router-link
-          to="/keys"
-          class="mx-1 font-medium text-primary-600 underline dark:text-primary-400"
-          @click="closeDialog"
-        >API 密钥</router-link>页面创建一把绑定「<strong>{{ label }}聚合分组</strong>」（一把 Key 即可覆盖全部{{ label }}模型，也可按需绑定单个专用分组）的普通 API Key。
-      </p>
+      <!-- 第 2 步：发送 Skill 给 AI -->
+      <section class="studio-guide-section">
+        <div class="studio-guide-head">
+          <div class="studio-guide-head-title">
+            <span class="studio-guide-step" aria-hidden="true">2</span>
+            <h4>发送 Skill 给 AI</h4>
+          </div>
+        </div>
 
-      <p class="mt-2 text-xs leading-relaxed text-gray-600 dark:text-dark-400">
-        请将 Key 写入本地 <code class="rounded bg-gray-100 px-1 py-0.5 text-[11px] dark:bg-dark-800">.env</code>（如 <code class="rounded bg-gray-100 px-1 py-0.5 text-[11px] dark:bg-dark-800">{{ envKeyName }}=sk-...</code>）或系统环境变量，<strong>切勿直接粘贴到 AI 聊天框</strong>（很多 AI 检测到聊天中的明文密钥会拒绝使用并劝你换 Key）。<strong>通过 API 生成的作品独立交付，默认不进入网页工作台列表，也不占用个人云盘空间。</strong>
+        <p class="studio-guide-desc">
+          内含完整接口说明与全部可用模型（不含你的密钥）。复制后直接发给 AI，再按提示提供上方 Key 即可开始使用。
+        </p>
+
+        <div class="studio-guide-actions">
+          <button type="button" class="studio-guide-cta" @click="copySkill">
+            <Icon :name="copied ? 'check' : 'clipboard'" size="sm" aria-hidden="true" />
+            <span>{{ copied ? '已复制 Skill，去发给 AI 吧' : '复制 Skill 指南' }}</span>
+          </button>
+          <button type="button" class="studio-guide-download" @click="downloadSkill">
+            <Icon name="download" size="sm" aria-hidden="true" />
+            <span>下载 .md</span>
+          </button>
+        </div>
+
+        <p v-if="manual" role="status" class="studio-guide-warn">
+          当前环境无法自动写入剪贴板，请点击右侧「下载 .md」发给你的 AI。
+        </p>
+      </section>
+
+      <p class="studio-guide-footnote">
+        通过 API 生成的作品独立交付，默认不进入网页工作台列表，也不占用个人云盘空间。
       </p>
     </div>
-
-    <!-- 第 2 步：不含密钥的纯标准协议接入指南 -->
-    <label
-      :for="`guide-${kind}-text`"
-      class="mb-1 block text-xs font-semibold text-gray-600 dark:text-dark-400"
-    >第 2 步 · {{ label }}接入指南（不含密钥，可直接复制给 AI）</label>
-    <textarea
-      :id="`guide-${kind}-text`"
-      ref="source"
-      :value="markdown"
-      readonly
-      spellcheck="false"
-      class="block h-52 w-full resize-y rounded-lg border border-gray-200 bg-gray-50 p-3 font-mono text-xs leading-relaxed text-gray-800 sm:h-64 dark:border-dark-600 dark:bg-dark-900 dark:text-dark-200"
-    />
-    <p v-if="manual" role="status" class="mt-2 text-sm">
-      无法使用剪贴板，已选中全文。请使用系统复制，或下载 Markdown。
-    </p>
-
-    <template #footer>
-      <div class="flex w-full flex-wrap items-center justify-end gap-2">
-        <button type="button" class="btn btn-secondary btn-sm" @click="download">
-          <Icon name="download" size="sm" aria-hidden="true" />下载 .md
-        </button>
-        <button type="button" class="btn btn-primary btn-sm" @click="copy">
-          <Icon :name="copied ? 'check' : 'clipboard'" size="sm" aria-hidden="true" />{{ copied ? '已复制' : '复制给 AI' }}
-        </button>
-      </div>
-    </template>
   </BaseDialog>
 </template>
 
@@ -188,6 +163,7 @@ import { keysAPI } from '@/api/keys'
 import { useClipboard } from '@/composables/useClipboard'
 import { useAppStore } from '@/stores/app'
 import type { ApiKey } from '@/types'
+import LiquidSelect, { type LiquidSelectOption } from './LiquidSelect.vue'
 import { studioGuide, type StudioGuideKind } from './guides'
 
 interface StudioAgentChannel {
@@ -201,14 +177,13 @@ interface StudioAgentSettingsResponse {
 }
 
 const props = withDefaults(defineProps<{ kind: StudioGuideKind; hideTrigger?: boolean }>(), {
-  hideTrigger: false
+  hideTrigger: false,
 })
 const app = useAppStore()
 const { copyToClipboard: copyGuideToClipboard, copied } = useClipboard()
 const { copyToClipboard: copyKeyToClipboard } = useClipboard()
 const open = ref(false)
 const manual = ref(false)
-const source = ref<HTMLTextAreaElement>()
 
 const loadingChannels = ref(false)
 const channels = ref<StudioAgentChannel[]>([])
@@ -219,7 +194,7 @@ const creatingKey = ref(false)
 const createError = ref('')
 const justCreatedKeyId = ref<number | null>(null)
 const revealKey = ref(false)
-const copiedKeyMode = ref<'env' | 'raw' | null>(null)
+const copiedKey = ref(false)
 const keyCopyFallback = ref(false)
 
 let copiedKeyTimer: number | undefined
@@ -227,9 +202,24 @@ let loadSeq = 0
 let keySeq = 0
 
 const label = computed(() => (props.kind === 'image' ? '生图' : '生视频'))
-const envKeyName = computed(() => (props.kind === 'image' ? 'SUB2_IMAGE_API_KEY' : 'SUB2_VIDEO_API_KEY'))
 const markdown = computed(() => studioGuide(props.kind, app.apiBaseUrl || '', window.location.origin))
 const selectedChannel = computed(() => channels.value.find(ch => ch.id === selectedGroupId.value) ?? null)
+const channelOptions = computed<LiquidSelectOption[]>(() =>
+  channels.value.map(ch => ({
+    value: String(ch.id),
+    label: ch.name,
+    meta: ch.recommended ? '推荐 · 全平台' : undefined,
+  })),
+)
+const selectedGroupValue = computed({
+  get: () => (selectedGroupId.value !== null ? String(selectedGroupId.value) : ''),
+  set: (value: string) => {
+    const parsed = Number(value)
+    if (Number.isFinite(parsed) && parsed > 0) {
+      selectedGroupId.value = parsed
+    }
+  },
+})
 const activeKey = computed(() => {
   if (justCreatedKeyId.value !== null) {
     const found = existingKeys.value.find(k => k.id === justCreatedKeyId.value && Boolean(k.key))
@@ -239,8 +229,8 @@ const activeKey = computed(() => {
 })
 const createButtonLabel = computed(() => {
   if (creatingKey.value) return '创建中…'
-  if (activeKey.value) return '再建一把普通 Key'
-  return selectedChannel.value?.recommended ? `一键创建${label.value}聚合 Key` : '一键创建该分组 Key'
+  if (activeKey.value) return '再建一把'
+  return '一键创建 Key'
 })
 
 function maskKey(key: string): string {
@@ -343,29 +333,21 @@ async function createQuickKey() {
   }
 }
 
-function setCopiedKeyFeedback(mode: 'env' | 'raw') {
-  copiedKeyMode.value = mode
+function setCopiedKeyFeedback() {
+  copiedKey.value = true
   if (copiedKeyTimer !== undefined) {
     window.clearTimeout(copiedKeyTimer)
   }
   copiedKeyTimer = window.setTimeout(() => {
-    copiedKeyMode.value = null
+    copiedKey.value = false
   }, 2000)
-}
-
-async function copyEnvLine() {
-  if (!activeKey.value?.key) return
-  const line = `${envKeyName.value}=${activeKey.value.key}`
-  const ok = await copyKeyToClipboard(line, `已复制 ${envKeyName.value} 配置行，请直接粘贴进本地 .env`)
-  keyCopyFallback.value = !ok
-  if (ok) setCopiedKeyFeedback('env')
 }
 
 async function copyRawKey() {
   if (!activeKey.value?.key) return
-  const ok = await copyKeyToClipboard(activeKey.value.key, '已复制 API Key 到剪贴板（切勿粘贴到聊天框）')
+  const ok = await copyKeyToClipboard(activeKey.value.key, '已复制 API Key')
   keyCopyFallback.value = !ok
-  if (ok) setCopiedKeyFeedback('raw')
+  if (ok) setCopiedKeyFeedback()
 }
 
 function openDialog() {
@@ -384,7 +366,7 @@ watch(open, isOpen => {
     void loadChannels()
   } else {
     revealKey.value = false
-    copiedKeyMode.value = null
+    copiedKey.value = false
     justCreatedKeyId.value = null
   }
 })
@@ -394,24 +376,20 @@ watch(selectedGroupId, nextId => {
   createError.value = ''
   justCreatedKeyId.value = null
   revealKey.value = false
-  copiedKeyMode.value = null
+  copiedKey.value = false
   keyCopyFallback.value = false
   void loadExistingKeys(nextId)
 })
 
-async function copy() {
-  manual.value = !(await copyGuideToClipboard(markdown.value, '已复制指南，可粘贴给你的 AI'))
-  if (manual.value) {
-    source.value?.focus()
-    source.value?.select()
-  }
+async function copySkill() {
+  manual.value = !(await copyGuideToClipboard(markdown.value, '已复制 Skill 指南，直接发给你的 AI 即可'))
 }
 
-function download() {
+function downloadSkill() {
   const url = URL.createObjectURL(new Blob([markdown.value], { type: 'text/markdown;charset=utf-8' }))
   const a = document.createElement('a')
   a.href = url
-  a.download = `${props.kind}-studio-guide.md`
+  a.download = `turtle-${props.kind}-skill.md`
   document.body.appendChild(a)
   a.click()
   a.remove()
@@ -426,3 +404,405 @@ onBeforeUnmount(() => {
 
 defineExpose({ openDialog, closeDialog })
 </script>
+
+<style scoped>
+.studio-guide {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.studio-guide-lead {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--lg-ink-2);
+}
+
+.studio-guide-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 16px;
+  border-top: 1px solid var(--lg-border);
+}
+
+.studio-guide-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.studio-guide-head-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.studio-guide-head-title h4 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--lg-ink);
+}
+
+.studio-guide-step {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--lg-accent-soft);
+  color: var(--lg-accent);
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.studio-guide-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--lg-muted);
+  text-decoration: none;
+  transition: color 0.15s ease;
+}
+
+.studio-guide-link:hover {
+  color: var(--lg-accent);
+}
+
+.studio-guide-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.studio-guide-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.studio-guide-select {
+  min-width: 0;
+}
+
+.studio-guide-create-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 38px;
+  padding: 0 14px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+}
+
+.studio-guide-create-btn.is-accent {
+  border: 1px solid transparent;
+  background: var(--lg-accent);
+  color: var(--lg-on-accent);
+}
+
+.studio-guide-create-btn.is-accent:hover:not(:disabled) {
+  background: var(--lg-accent-hover);
+}
+
+.studio-guide-create-btn.is-subtle {
+  border: 1px solid var(--lg-border-strong);
+  background: var(--lg-surface-strong);
+  color: var(--lg-ink-2);
+}
+
+.studio-guide-create-btn.is-subtle:hover:not(:disabled) {
+  border-color: var(--lg-accent-border);
+  color: var(--lg-accent);
+  background: var(--lg-accent-soft);
+}
+
+.studio-guide-create-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.studio-guide-skeleton {
+  height: 38px;
+  border-radius: 10px;
+  background: var(--lg-hover);
+  animation: studio-guide-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes studio-guide-pulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 0.95; }
+}
+
+.studio-guide-hint,
+.studio-guide-desc,
+.studio-guide-fallback {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--lg-muted);
+}
+
+.studio-guide-inline-link {
+  margin: 0 2px;
+  font-weight: 600;
+  color: var(--lg-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.studio-guide-error {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--lg-danger-border);
+  background: var(--lg-danger-soft);
+  color: var(--lg-danger);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.studio-guide-warn {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--lg-warn);
+}
+
+.studio-guide-keycard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--lg-border);
+  background: var(--lg-field);
+}
+
+.studio-guide-keycard-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.studio-guide-keycard-id {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.studio-guide-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.studio-guide-status.is-new {
+  background: var(--lg-accent-soft);
+  color: var(--lg-accent);
+}
+
+.studio-guide-status.is-existing {
+  background: var(--lg-hover);
+  color: var(--lg-ink-2);
+}
+
+.studio-guide-keycard-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--lg-ink);
+}
+
+.studio-guide-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--lg-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.studio-guide-icon-btn:hover {
+  background: var(--lg-hover);
+  color: var(--lg-ink);
+}
+
+.studio-guide-keycard-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.studio-guide-keyvalue {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12.5px;
+  color: var(--lg-ink-2);
+  user-select: all;
+}
+
+.studio-guide-copy-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--lg-border-strong);
+  border-radius: 8px;
+  background: var(--lg-surface-strong);
+  color: var(--lg-ink);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.studio-guide-copy-key:hover {
+  border-color: var(--lg-accent-border);
+  color: var(--lg-accent);
+  background: var(--lg-accent-soft);
+}
+
+.studio-guide-copy-key.is-copied {
+  border-color: var(--lg-accent-border);
+  background: var(--lg-accent-soft);
+  color: var(--lg-accent);
+}
+
+.studio-guide-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.studio-guide-cta {
+  flex: 1 1 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 42px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--lg-cta-bg);
+  color: var(--lg-on-accent);
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  box-shadow: var(--lg-cta-shadow);
+  transition: background 0.16s ease, transform 0.12s var(--lg-ease), box-shadow 0.16s ease;
+}
+
+.studio-guide-cta:hover {
+  background: var(--lg-cta-hover);
+  transform: translateY(-1px);
+}
+
+.studio-guide-cta:active {
+  transform: translateY(0);
+}
+
+.studio-guide-download {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 42px;
+  padding: 0 14px;
+  border: 1px solid var(--lg-border-strong);
+  border-radius: 12px;
+  background: var(--lg-surface-strong);
+  color: var(--lg-ink-2);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.studio-guide-download:hover {
+  border-color: var(--lg-accent-border);
+  background: var(--lg-accent-soft);
+  color: var(--lg-accent);
+}
+
+.studio-guide-cta:focus-visible,
+.studio-guide-download:focus-visible,
+.studio-guide-create-btn:focus-visible,
+.studio-guide-copy-key:focus-visible,
+.studio-guide-icon-btn:focus-visible {
+  outline: 2px solid var(--lg-accent);
+  outline-offset: 2px;
+}
+
+.studio-guide-footnote {
+  margin: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--lg-border);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--lg-muted);
+}
+
+@media (max-width: 520px) {
+  .studio-guide-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .studio-guide-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .studio-guide-skeleton,
+  .studio-guide-cta,
+  .studio-guide-download,
+  .studio-guide-create-btn,
+  .studio-guide-copy-key {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+</style>

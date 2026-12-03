@@ -12,8 +12,8 @@ from pathlib import Path
 GUIDE = (Path(__file__).resolve().parents[1]
          / "frontend/src/features/studio-ui/guides/video.md").read_text()
 BLOCKS = re.findall(r"^```sh\n(.*?)^```$", GUIDE, re.MULTILINE | re.DOTALL)
-READ, = (b for b in BLOCKS if '"$API/models"' in b)
-SUBMIT, = (b for b in BLOCKS if '"$API/videos"' in b and "--data-binary" in b)
+READ, = (b for b in BLOCKS if '"$TURTLE_API_BASE/models"' in b)
+SUBMIT, = (b for b in BLOCKS if '"$TURTLE_API_BASE/videos"' in b and "--data-binary" in b)
 MOCK = '''
 curl() {
   case " $* " in
@@ -27,15 +27,24 @@ curl() {
 
 class TestVideoGuide(unittest.TestCase):
     def test_catalogue_to_paid_request(self):
-        h3, muse, kling, wan = "minimax/h3", "muse-video", "kling-video-v3", "wan/wan3.0-video"
+        h3, muse, kling, wan, wan_prime, wan27 = (
+            "minimax/h3",
+            "muse-video",
+            "kling-video-v3",
+            "wan/wan3.0-video",
+            "wan/wan3.0-video-prime",
+            "wan/wan2.7-t2v",
+        )
         horizontal = "1344x768"
-        catalog = {"data": [{"id": m} for m in (h3, muse, kling, wan)]}
+        catalog = {"data": [{"id": m} for m in (h3, muse, kling, wan, wan_prime, wan27)]}
         read_block = READ.replace("{{GATEWAY_V1}}", "https://fixture.invalid/v1")
         for name, model_id, size, seconds, accepted in [
             ("H3", h3, horizontal, "5", True),
             ("Muse automatic", muse, "16:9", "", True),
             ("Kling", kling, "1280x720", "5", True),
-            ("Wan explicit", wan, "1920x1080", "5", True),
+            ("Wan 3.0 explicit", wan, "1920x1080", "5", True),
+            ("Wan 3.0 Prime explicit", wan_prime, "1280x720", "5", True),
+            ("Wan 2.7 T2V explicit", wan27, "1280x720", "5", True),
             ("unknown model", "minimax/h3-fast", horizontal, "5", False),
             ("H3 rejected 4s text 1344x768", h3, horizontal, "4", False),
             ("Muse custom seconds rejected", muse, "16:9", "6", False),
@@ -46,7 +55,7 @@ class TestVideoGuide(unittest.TestCase):
                 posts = Path(d) / "posts.ndjson"
                 inputs = dict(PATH=os.environ["PATH"],
                               EXPECTED_API="https://fixture.invalid/v1",
-                              SUB2_VIDEO_API_KEY="sk-fixture-only", MODEL=model_id, SIZE=size,
+                              TURTLE_VIDEO_API_KEY="sk-fixture-only", MODEL=model_id, SIZE=size,
                               VIDEO_SECONDS=seconds, PROMPT='two "clouds"\nin motion',
                               FIXTURE=json.dumps(catalog), POSTS=str(posts))
                 res = subprocess.run(["/bin/sh", "-eu", "-c", MOCK + read_block + "\n" + SUBMIT],
