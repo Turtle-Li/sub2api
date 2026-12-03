@@ -289,7 +289,7 @@ func (s *BatchImageDownloadService) StreamZip(ctx context.Context, owner BatchIm
 	var result *BatchImageZipResult
 	var manifestFiles []batchImageZipManifestFile
 	var zipErrors []batchImageZipError
-	if batchImageJobRequiresUpscale(job) {
+	if batchImageUsesPerItemCOSObjects(job) {
 		result, manifestFiles, zipErrors, err = s.writeZipUpscaledImages(streamCtx, zipWriter, job, successItems)
 	} else {
 		provider, account, providerErr := s.providerAndAccount(ctx, job)

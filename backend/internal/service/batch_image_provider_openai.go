@@ -273,6 +273,9 @@ func (p *OpenAIImagesBatchProvider) status(ctx context.Context, job *BatchImageJ
 	if batchImageUsesShanghai(job) {
 		return batchImageOpenAISucceededStatus(BatchImageShanghaiSourceRef), nil
 	}
+	if batchImageUsesDirectCheckpoints(job) {
+		return batchImageOpenAISucceededStatus(BatchImageDirectCheckpointRef), nil
+	}
 	shanghai := p.checkpoints != nil && batchImageProviderOutputRef(job) == "" && batchImageShanghaiAdmitsNewJob(p.config, job)
 	if shanghai {
 		ready, err := p.checkpoints.ListBatchImageCheckpointIDs(ctx, batchID, BatchImageCheckpointSource)
@@ -291,6 +294,9 @@ func (p *OpenAIImagesBatchProvider) status(ctx context.Context, job *BatchImageJ
 			return nil, cleanupErr
 		}
 		return batchImageOpenAISucceededStatus(outputKey), nil
+	}
+	if p.usesDirectCheckpoints(job, shanghai) {
+		return p.advanceDirectCheckpoints(ctx, job, batchID, account, advance)
 	}
 	var staged map[string]struct{}
 	if p.checkpoints != nil {
@@ -564,7 +570,7 @@ func (p *OpenAIImagesBatchProvider) OpenResult(ctx context.Context, job *BatchIm
 		return nil, "", ErrBatchImageProviderStorageUnavailable
 	}
 	ref := batchImageProviderOutputRef(job)
-	if ref == "" || ref == BatchImageShanghaiSourceRef || ref == BatchImageShanghaiAckedRef {
+	if ref == "" || ref == BatchImageShanghaiSourceRef || ref == BatchImageShanghaiAckedRef || ref == BatchImageDirectCheckpointRef {
 		return nil, "", ErrBatchImageProviderMissingResultRef
 	}
 	body, _, contentType, err := p.store.Open(ctx, ref)

@@ -111,7 +111,8 @@ func (p *BatchImageProviderProcessor) Process(ctx context.Context, batchID strin
 	if delay, err := p.deliveryDelay(ctx, batchID); err != nil || delay > 0 {
 		return BatchImageProcessResult{RequeueAfter: delay}, err
 	}
-	if batchImageUsesShanghai(job) && (job.Status == BatchImageJobStatusSubmitted || job.Status == BatchImageJobStatusRunning || job.Status == BatchImageJobStatusIndexing) {
+	if (batchImageUsesShanghai(job) || batchImageUsesDirectCheckpoints(job)) &&
+		(job.Status == BatchImageJobStatusSubmitted || job.Status == BatchImageJobStatusRunning || job.Status == BatchImageJobStatusIndexing) {
 		if job.Status != BatchImageJobStatusIndexing {
 			if err := p.startIndexing(ctx, job, "SUCCEEDED"); err != nil {
 				return p.retryDelivery(ctx, job, &batchImageDeliveryFailure{stage: "result_index", code: "INDEXING_STATE_SAVE_FAILED", cause: err})
@@ -436,7 +437,7 @@ type BatchImageResultIndexer struct {
 }
 
 func (i *BatchImageResultIndexer) Index(ctx context.Context, job *BatchImageJob, provider BatchImageProvider, account *Account) (*BatchImageIndexResult, error) {
-	if i == nil || i.Repo == nil || job == nil || (provider == nil && !batchImageUsesShanghai(job)) {
+	if i == nil || i.Repo == nil || job == nil || (provider == nil && !batchImageUsesShanghai(job) && !batchImageUsesDirectCheckpoints(job)) {
 		return nil, ErrBatchImageIndexOutputMissing
 	}
 	checkpoints, _ := i.Repo.(BatchImageResultCheckpointStore)
@@ -454,11 +455,14 @@ func (i *BatchImageResultIndexer) Index(ctx context.Context, job *BatchImageJob,
 		config: i.Config, upscaler: i.Upscaler, store: i.UpscaleStore,
 		writeFencer: writeFencer, checkpoints: checkpoints, thumbnails: thumbnails,
 	}
-	if batchImageJobRequiresUpscale(job) && writeFencer == nil {
+	if (batchImageJobRequiresUpscale(job) || batchImageUsesDirectCheckpoints(job)) && writeFencer == nil {
 		return nil, ErrBatchImageUpscaleWriteFenceFailed
 	}
 	if batchImageUsesShanghai(job) {
 		return i.indexShanghai(ctx, job, expected, upscaleDelivery)
+	}
+	if batchImageUsesDirectCheckpoints(job) {
+		return i.indexDirectCheckpoints(ctx, job, expected, upscaleDelivery)
 	}
 
 	r, _, err := provider.OpenResult(ctx, job, account)

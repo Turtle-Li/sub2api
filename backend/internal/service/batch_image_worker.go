@@ -16,7 +16,7 @@ const (
 	defaultBatchImageWorkerLockConflictDelay   = 5 * time.Second
 	defaultBatchImageWorkerErrorRetryDelay     = time.Minute
 	defaultBatchImageWorkerRequeueDelay        = 30 * time.Second
-	defaultBatchImageWorkerDelayedPollInterval = 5 * time.Second
+	defaultBatchImageWorkerDelayedPollInterval = time.Second
 	defaultBatchImageWorkerRecoveryInterval    = 5 * time.Minute
 	defaultBatchImageWorkerStaleActiveAfter    = 10 * time.Minute
 	defaultBatchImageWorkerDelayedMoveLimit    = 100

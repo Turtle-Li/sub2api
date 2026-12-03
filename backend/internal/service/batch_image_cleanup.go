@@ -62,7 +62,7 @@ func (s *BatchImageCleanupService) DeleteOutputsForOwner(ctx context.Context, ow
 		return BatchImageJobToPublic(job), nil
 	}
 	if job.Status != BatchImageJobStatusCompleted &&
-		((job.Status != BatchImageJobStatusFailed && job.Status != BatchImageJobStatusCancelled) || !batchImageJobRequiresUpscale(job)) {
+		((job.Status != BatchImageJobStatusFailed && job.Status != BatchImageJobStatusCancelled) || !batchImageUsesPerItemCOSObjects(job)) {
 		return nil, ErrBatchImageOutputDeleteNotReady
 	}
 	if batchImageJobRequiresUpscale(job) &&
@@ -254,7 +254,7 @@ func (s *BatchImageCleanupService) recordCleanupFailure(ctx context.Context, job
 }
 
 func (s *BatchImageCleanupService) cleanupCOSDelivery(ctx context.Context, job *BatchImageJob) error {
-	if batchImageJobRequiresUpscale(job) {
+	if batchImageUsesPerItemCOSObjects(job) {
 		return s.cleanupUpscaledObjects(ctx, job)
 	}
 	if s == nil || job == nil || s.Config == nil || !s.Config.BatchImage.DeliveryEnabled ||

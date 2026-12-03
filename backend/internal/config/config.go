@@ -393,6 +393,12 @@ type BatchImageConfig struct {
 	ShanghaiDeliveryURL                string `mapstructure:"shanghai_delivery_url"`
 	ShanghaiDeliveryCanaryUserID       int64  `mapstructure:"shanghai_delivery_canary_user_id"`
 	ShanghaiDeliveryAllUsers           bool   `mapstructure:"shanghai_delivery_all_users"`
+	// DirectCheckpointDelivery routes OpenAI-provider-backed batch jobs through
+	// DB source checkpoints and per-item COS delivery (with Shanghai jumpbox
+	// acceleration when enabled) instead of combined results.jsonl round-trips.
+	// Toggling this off only affects newly advanced jobs; jobs already marked
+	// with DirectCheckpointRef continue indexing normally for safe rollback.
+	DirectCheckpointDelivery bool `mapstructure:"direct_checkpoint_delivery"`
 }
 
 // ImageUpscaleAliyunHostAgentSocket is the fixed, separate host credential socket.
@@ -2690,7 +2696,7 @@ func setDefaults() {
 	viper.SetDefault("batch_image.lock_conflict_delay_seconds", 5)
 	viper.SetDefault("batch_image.stale_active_after_seconds", 600)
 	viper.SetDefault("batch_image.provider_submit_timeout_seconds", 600)
-	viper.SetDefault("batch_image.delayed_mover_interval_seconds", 5)
+	viper.SetDefault("batch_image.delayed_mover_interval_seconds", 1)
 	viper.SetDefault("batch_image.recovery_interval_seconds", 300)
 	viper.SetDefault("batch_image.delayed_move_limit", 100)
 	viper.SetDefault("batch_image.recover_limit", 100)
@@ -2725,6 +2731,7 @@ func setDefaults() {
 	viper.SetDefault("batch_image.shanghai_delivery_url", "")
 	viper.SetDefault("batch_image.shanghai_delivery_canary_user_id", 0)
 	viper.SetDefault("batch_image.shanghai_delivery_all_users", false)
+	viper.SetDefault("batch_image.direct_checkpoint_delivery", true)
 	viper.SetDefault("batch_image.delivery_cos_force_path_style", false)
 	viper.SetDefault("image_upscale.enabled", false)
 	viper.SetDefault("image_upscale.aliyun_enabled", false)
