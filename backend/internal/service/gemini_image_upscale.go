@@ -6,10 +6,50 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/google/uuid"
 	"github.com/tidwall/sjson"
 )
+
+type geminiExternalImageURLTracker struct {
+	mu   sync.Mutex
+	urls map[string]struct{}
+}
+
+type geminiExternalImageURLTrackerKey struct{}
+
+// WithGeminiExternalImageURLTracker attaches a per-call provenance tracker so
+// OpenAI compatibility handlers only accept external fileData URLs written by
+// Sub2API's own image storage rewriter during this call.
+func WithGeminiExternalImageURLTracker(ctx context.Context) (context.Context, func(string) bool) {
+	tracker := &geminiExternalImageURLTracker{urls: make(map[string]struct{})}
+	next := context.WithValue(ctx, geminiExternalImageURLTrackerKey{}, tracker)
+	return next, func(rawURL string) bool {
+		trimmed := strings.TrimSpace(rawURL)
+		if trimmed == "" {
+			return false
+		}
+		tracker.mu.Lock()
+		_, ok := tracker.urls[trimmed]
+		tracker.mu.Unlock()
+		return ok
+	}
+}
+
+func recordTrustedGeminiExternalImageURL(ctx context.Context, rawURL string) {
+	trimmed := strings.TrimSpace(rawURL)
+	if ctx == nil || trimmed == "" {
+		return
+	}
+	tracker, ok := ctx.Value(geminiExternalImageURLTrackerKey{}).(*geminiExternalImageURLTracker)
+	if !ok || tracker == nil {
+		return
+	}
+	tracker.mu.Lock()
+	tracker.urls[trimmed] = struct{}{}
+	tracker.mu.Unlock()
+}
 
 type geminiUpscaledImage struct {
 	part        map[string]any
@@ -173,6 +213,7 @@ func processGeminiImageGenerationResponse(
 				}
 				image.part[fileKey] = map[string]any{fileMimeKey: image.contentType, fileURIKey: url}
 				delete(image.part, image.inlineKey)
+				recordTrustedGeminiExternalImageURL(ctx, url)
 			}
 		} else {
 			for i := range images {

@@ -253,6 +253,19 @@ func (i *BatchImageResultIndexer) indexDirectCheckpoints(
 			waveEnd = len(customIDs)
 		}
 		waveIDs := customIDs[waveStart:waveEnd]
+		if requiresUpscale && i.Upscaler != nil {
+			snap := i.Upscaler.DispatcherSnapshot()
+			slog.InfoContext(ctx, "batch_image.upscale_wave_start",
+				"batch_id", job.BatchID,
+				"image_size", job.ImageSize,
+				"wave_start", waveStart,
+				"wave_size", len(waveIDs),
+				"remaining_items", len(customIDs)-waveStart,
+				"colab_warm_cached", snap.ColabWarmCached,
+				"last_decision_action", snap.LastDecision.Action,
+				"last_decision_saving_sec", snap.LastDecision.SavingSec,
+			)
+		}
 		workers := maxWorkers
 		if len(waveIDs) < workers {
 			workers = len(waveIDs)

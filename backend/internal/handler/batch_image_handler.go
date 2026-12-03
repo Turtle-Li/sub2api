@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -373,8 +374,11 @@ func (h *BatchImageHandler) ResultFiles(c *gin.Context) {
 
 // markDownloadedBestEffort 在响应体已写出后标记下载状态；
 // 此时无法再向客户端返回错误，失败只能记日志（不能静默丢弃）。
+// 使用 WithoutCancel + 短超时避免客户端读完响应立即关闭连接导致的无害 context canceled 告警。
 func (h *BatchImageHandler) markDownloadedBestEffort(c *gin.Context, owner service.BatchImageOwner) {
-	if err := h.service.MarkDownloaded(c.Request.Context(), owner, c.Param("id")); err != nil {
+	markCtx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 3*time.Second)
+	defer cancel()
+	if err := h.service.MarkDownloaded(markCtx, owner, c.Param("id")); err != nil {
 		logger.L().Warn("batch_image.mark_downloaded_failed",
 			zap.String("batch_id", c.Param("id")),
 			zap.Error(err),

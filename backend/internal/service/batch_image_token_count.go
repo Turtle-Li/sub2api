@@ -15,7 +15,10 @@ func batchImageOutputTokenCount(model, size string) (int, bool) {
 	}
 	switch model {
 	case "gemini-2.5-flash-image":
-		return 1290, size == "1K"
+		switch size {
+		case "1K", "2K", "4K":
+			return 1290, true
+		}
 	case "gemini-3-pro-image":
 		switch size {
 		case "1K", "2K":

@@ -238,15 +238,32 @@ func TestProcessGeminiImageGenerationResponseStorageSuccessUsesOnlyFileData(t *t
 	uploader := NewImageResultUploader(storage, "images/", 0, nil)
 	body := []byte(`{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"` + source + `"}},{"inline_data":{"mime_type":"image/png","data":"` + source + `"}}]}}]}`)
 
-	out, err := processGeminiImageGenerationResponse(context.Background(), upscaler, func() (*ImageResultUploader, bool) {
+	ctx, isTrusted := WithGeminiExternalImageURLTracker(context.Background())
+	out, err := processGeminiImageGenerationResponse(ctx, upscaler, func() (*ImageResultUploader, bool) {
 		return uploader, true
 	}, body, 2, "antigravity")
 	require.NoError(t, err)
 	require.Len(t, storage.saved, 2)
 	require.False(t, gjson.GetBytes(out, "candidates.0.content.parts.0.inlineData").Exists())
 	require.False(t, gjson.GetBytes(out, "candidates.0.content.parts.1.inline_data").Exists())
-	require.NotEmpty(t, gjson.GetBytes(out, "candidates.0.content.parts.0.fileData.fileUri").String())
-	require.NotEmpty(t, gjson.GetBytes(out, "candidates.0.content.parts.1.file_data.file_uri").String())
+	uri0 := gjson.GetBytes(out, "candidates.0.content.parts.0.fileData.fileUri").String()
+	uri1 := gjson.GetBytes(out, "candidates.0.content.parts.1.file_data.file_uri").String()
+	require.NotEmpty(t, uri0)
+	require.NotEmpty(t, uri1)
+	require.True(t, isTrusted(uri0))
+	require.True(t, isTrusted(uri1))
+	require.False(t, isTrusted("https://relay-cdn.example/x.png?expires=1h"))
+
+	// Partial storage failure falls back to inline and must not trust any external URL.
+	failStorage := &failNthImageStorage{failAt: 2}
+	failUploader := NewImageResultUploader(failStorage, "images/", 0, nil)
+	failCtx, isTrustedOnFail := WithGeminiExternalImageURLTracker(context.Background())
+	_, err = processGeminiImageGenerationResponse(failCtx, upscaler, func() (*ImageResultUploader, bool) {
+		return failUploader, true
+	}, body, 2, "antigravity")
+	require.NoError(t, err)
+	require.Len(t, failStorage.saved, 1)
+	require.False(t, isTrustedOnFail("https://cdn.test/"+failStorage.saved[0].key))
 }
 
 func TestProcessGeminiImageGenerationResponseGivesEachImageItsOwnJobDeadline(t *testing.T) {

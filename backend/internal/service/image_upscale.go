@@ -953,20 +953,29 @@ func newImageUpscaleVaultLoader(socketPath, rawReference string) imageUpscaleAPI
 		if err != nil || resp.StatusCode != http.StatusOK {
 			return nil, errors.New("image upscale vault agent unavailable")
 		}
-		var envelope struct {
-			Data struct {
-				Data map[string]string `json:"data"`
-			} `json:"data"`
-		}
-		if err := json.Unmarshal(body, &envelope); err != nil || len(envelope.Data.Data) != 1 {
-			return nil, errors.New("image upscale vault response invalid")
-		}
-		value, exists := envelope.Data.Data[field]
-		if !exists || value == "" || strings.TrimSpace(value) != value || len(value) > 512 {
-			return nil, errors.New("image upscale vault field invalid")
-		}
-		return []byte(value), nil
+		return parseImageUpscaleVaultResponse(body, field, isAliyunHostCredential)
 	}
+}
+
+func parseImageUpscaleVaultResponse(body []byte, field string, allowTrailingNewline bool) ([]byte, error) {
+	var envelope struct {
+		Data struct {
+			Data map[string]string `json:"data"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil || len(envelope.Data.Data) != 1 {
+		return nil, errors.New("image upscale vault response invalid")
+	}
+	value, exists := envelope.Data.Data[field]
+	if allowTrailingNewline {
+		// Host-encrypted JSON credential files (systemd-creds) may end with a trailing newline;
+		// aliyunUpscaler.sdkConfig still rejects any whitespace inside access_key_id / access_key_secret.
+		value = strings.TrimRight(value, "\r\n")
+	}
+	if !exists || value == "" || strings.TrimSpace(value) != value || len(value) > 512 {
+		return nil, errors.New("image upscale vault field invalid")
+	}
+	return []byte(value), nil
 }
 
 func parseImageUpscaleVaultReference(raw string) (string, string, bool) {

@@ -35,15 +35,15 @@ const (
 )
 
 type aggregatedOpenAIImageRequest struct {
-	Model              string
-	Prompt             string
-	N                  int
-	Size               string
-	ExplicitImageSize  string
-	ExplicitRatio      string
-	ResponseFormat     string
-	Stream             bool
-	References         []service.BatchImageReferenceInput
+	Model             string
+	Prompt            string
+	N                 int
+	Size              string
+	ExplicitImageSize string
+	ExplicitRatio     string
+	ResponseFormat    string
+	Stream            bool
+	References        []service.BatchImageReferenceInput
 }
 
 // AggregatedWalletModelIDs returns the deduplicated model IDs served by the
@@ -163,8 +163,13 @@ func (h *BatchImageHandler) serveAggregatedOpenAIImages(
 		writeOpenAIImagesCompatError(c, http.StatusBadRequest, "invalid_request_error", "streaming is not supported for this image model; omit stream or set stream=false")
 		return
 	}
-	if parsed.ResponseFormat != "" && parsed.ResponseFormat != "b64_json" {
-		writeOpenAIImagesCompatError(c, http.StatusBadRequest, "invalid_request_error", "response_format must be b64_json for this image model")
+	isRealtimeGemini := service.IsGeminiImageModel(parsed.Model) && h.geminiRealtimeImages != nil
+	if parsed.ResponseFormat != "" && parsed.ResponseFormat != "b64_json" && (!isRealtimeGemini || parsed.ResponseFormat != "url") {
+		msg := "response_format must be b64_json for this image model"
+		if isRealtimeGemini {
+			msg = "response_format must be b64_json or url"
+		}
+		writeOpenAIImagesCompatError(c, http.StatusBadRequest, "invalid_request_error", msg)
 		return
 	}
 	if strings.TrimSpace(parsed.Prompt) == "" {
@@ -199,7 +204,7 @@ func (h *BatchImageHandler) serveAggregatedOpenAIImages(
 	// Gemini image models on OpenAI /v1/images/generations and /v1/images/edits
 	// execute directly via real-time Gemini generateContent (10s-class latency)
 	// rather than waiting on the offline Vertex Batch queue.
-	if service.IsGeminiImageModel(parsed.Model) && h.geminiRealtimeImages != nil {
+	if isRealtimeGemini {
 		geminiAspectRatio := resolveAggregatedGeminiAspectRatio(parsed.Size, parsed.ExplicitRatio)
 		auditReq, _ := buildAggregatedBatchSubmitRequest(parsed, imageSize, geminiAspectRatio)
 		if !h.checkSecurityAuditBeforeSubmit(c, &auditReq) {

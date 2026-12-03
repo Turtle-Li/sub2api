@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -225,8 +227,8 @@ func (h *GatewayHandler) ServeAggregatedGeminiOpenAIImages(
 			})
 		}
 
-		for _, b64 := range turnImages {
-			images = append(images, map[string]string{"b64_json": b64})
+		for _, img := range turnImages {
+			images = append(images, formatAggregatedGeminiOpenAIImageItem(img, parsed.ResponseFormat))
 			if len(images) >= n {
 				break
 			}
@@ -255,7 +257,7 @@ func (h *GatewayHandler) executeAggregatedGeminiImageTurn(
 	model string,
 	geminiBody []byte,
 	reqLog *zap.Logger,
-) (images []string, usedAccount *service.Account, forwardRes *service.ForwardResult, statusCode int, errType string, errMsg string) {
+) (images []geminiExtractedImage, usedAccount *service.Account, forwardRes *service.ForwardResult, statusCode int, errType string, errMsg string) {
 	lastStatus := http.StatusServiceUnavailable
 	lastType := "upstream_error"
 	lastMsg := "No available compatible accounts"
@@ -291,6 +293,7 @@ func (h *GatewayHandler) executeAggregatedGeminiImageTurn(
 		}
 
 		callCtx, cancel := context.WithTimeout(c.Request.Context(), defaultAggregatedGeminiCallTimeout)
+		callCtx, isTrustedExternalURL := service.WithGeminiExternalImageURLTracker(callCtx)
 		rec := httptest.NewRecorder()
 		subCtx := cloneGinContextForSubrequest(c, callCtx, rec)
 
@@ -343,7 +346,7 @@ func (h *GatewayHandler) executeAggregatedGeminiImageTurn(
 		}
 
 		rawResp := rec.Body.Bytes()
-		extracted := extractGeminiGeneratedImagesBase64(rawResp)
+		extracted := extractGeminiGeneratedImages(rawResp, isTrustedExternalURL)
 		if len(extracted) == 0 {
 			msg := extractGeminiNoImageReason(rawResp)
 			if msg == "" {
@@ -447,19 +450,68 @@ func normalizeAggregatedGeminiAspectRatio(raw string) string {
 	}
 }
 
-// extractGeminiGeneratedImagesBase64 extracts final generated image payloads
-// (base64) from a Gemini generateContent response, strictly skipping thinking
-// draft images marked with "thought": true.
-func extractGeminiGeneratedImagesBase64(payload []byte) []string {
+type geminiExtractedImage struct {
+	Base64   string
+	URL      string
+	MimeType string
+}
+
+func isSafeGeminiImageOutputURL(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > 8192 {
+		return false
+	}
+	for _, r := range trimmed {
+		if r <= 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil || u.Opaque != "" {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
+		return false
+	}
+	if parsedIP := net.ParseIP(host); parsedIP != nil {
+		if parsedIP.IsLoopback() || parsedIP.IsPrivate() || parsedIP.IsLinkLocalUnicast() || parsedIP.IsLinkLocalMulticast() || parsedIP.IsUnspecified() || parsedIP.IsMulticast() {
+			return false
+		}
+	}
+	return true
+}
+
+func formatAggregatedGeminiOpenAIImageItem(img geminiExtractedImage, responseFormat string) map[string]string {
+	if img.URL != "" {
+		return map[string]string{"url": img.URL}
+	}
+	if strings.EqualFold(strings.TrimSpace(responseFormat), "url") {
+		mimeType := strings.TrimSpace(img.MimeType)
+		if mimeType == "" {
+			mimeType = "image/png"
+		}
+		return map[string]string{"url": "data:" + mimeType + ";base64," + img.Base64}
+	}
+	return map[string]string{"b64_json": img.Base64}
+}
+
+// extractGeminiGeneratedImages extracts final generated image outputs (either
+// inline base64 or safe externalized HTTPS fileData URLs proven to have been
+// written by our image storage rewriter during this call) from a Gemini
+// generateContent response, strictly skipping thinking draft images marked
+// with "thought": true.
+func extractGeminiGeneratedImages(payload []byte, isTrustedExternalURL func(string) bool) []geminiExtractedImage {
 	if len(payload) == 0 || !gjson.ValidBytes(payload) {
 		return nil
 	}
-	var out []string
+	var out []geminiExtractedImage
 	gjson.GetBytes(payload, "candidates").ForEach(func(_, candidate gjson.Result) bool {
 		candidate.Get("content.parts").ForEach(func(_, part gjson.Result) bool {
 			if part.Get("thought").Bool() {
 				return true
 			}
+			matchedInline := false
 			for _, key := range []string{"inlineData", "inline_data"} {
 				img := part.Get(key)
 				if !img.Exists() || !img.IsObject() {
@@ -474,7 +526,32 @@ func extractGeminiGeneratedImagesBase64(payload []byte) []string {
 				}
 				data := strings.TrimSpace(img.Get("data").String())
 				if data != "" {
-					out = append(out, data)
+					out = append(out, geminiExtractedImage{Base64: data, MimeType: mimeType})
+					matchedInline = true
+					break
+				}
+			}
+			if matchedInline {
+				return true
+			}
+			for _, key := range []string{"fileData", "file_data"} {
+				file := part.Get(key)
+				if !file.Exists() || !file.IsObject() {
+					continue
+				}
+				mimeType := strings.ToLower(strings.TrimSpace(file.Get("mimeType").String()))
+				if mimeType == "" {
+					mimeType = strings.ToLower(strings.TrimSpace(file.Get("mime_type").String()))
+				}
+				if !strings.HasPrefix(mimeType, "image/") {
+					continue
+				}
+				uri := strings.TrimSpace(file.Get("fileUri").String())
+				if uri == "" {
+					uri = strings.TrimSpace(file.Get("file_uri").String())
+				}
+				if isTrustedExternalURL != nil && isTrustedExternalURL(uri) && isSafeGeminiImageOutputURL(uri) {
+					out = append(out, geminiExtractedImage{URL: uri, MimeType: mimeType})
 					break
 				}
 			}

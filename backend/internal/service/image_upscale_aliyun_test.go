@@ -27,6 +27,49 @@ func TestAliyunHostCredentialIsScopedToItsFixedSocketAndReference(t *testing.T) 
 	require.NotNil(t, newImageUpscaleVaultLoader(imageUpscaleVaultSocket, aliyunUpscaleVaultRef))
 }
 
+func TestImageUpscaleVaultResponseTrailingNewlinePolicy(t *testing.T) {
+	envelope := func(field, value string) []byte {
+		return fmt.Appendf(nil, `{"data":{"data":{%q:%q}}}`, field, value)
+	}
+	const aliyunJSON = `{"access_key_id":"fixture-id","access_key_secret":"fixture-secret"}`
+
+	// Host-encrypted Aliyun credentials (systemd-creds) frequently end with \n or \r\n.
+	for _, suffix := range []string{"", "\n", "\r\n"} {
+		got, err := parseImageUpscaleVaultResponse(envelope("credentials", aliyunJSON+suffix), "credentials", true)
+		require.NoError(t, err)
+		require.Equal(t, []byte(aliyunJSON), got)
+		cfg, err := (&aliyunUpscaler{
+			http: &http.Client{},
+			load: func(context.Context) ([]byte, error) { return got, nil },
+		}).sdkConfig(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, "fixture-id", *cfg.AccessKeyId)
+		require.Equal(t, "fixture-secret", *cfg.AccessKeySecret)
+	}
+
+	// Leading/trailing spaces or tabs remain rejected even for Aliyun host credentials.
+	for _, bad := range []string{" " + aliyunJSON, aliyunJSON + " \n", "\t" + aliyunJSON + "\n"} {
+		_, err := parseImageUpscaleVaultResponse(envelope("credentials", bad), "credentials", true)
+		require.Error(t, err)
+	}
+
+	// Inner whitespace in access_key_id / access_key_secret is still rejected by sdkConfig.
+	got, err := parseImageUpscaleVaultResponse(envelope("credentials", `{"access_key_id":"fixture-id\n","access_key_secret":"fixture-secret"}`+"\n"), "credentials", true)
+	require.NoError(t, err)
+	_, err = (&aliyunUpscaler{
+		http: &http.Client{},
+		load: func(context.Context) ([]byte, error) { return got, nil },
+	}).sdkConfig(t.Context())
+	requireImageUpscaleError(t, err, "ALIYUN_CREDENTIAL_UNAVAILABLE")
+
+	// Non-Aliyun Bearer tokens (Mini/Colab) keep strict trailing-newline rejection.
+	_, err = parseImageUpscaleVaultResponse(envelope("api_key", "secret-token\n"), "api_key", false)
+	require.Error(t, err)
+	gotToken, err := parseImageUpscaleVaultResponse(envelope("api_key", "secret-token"), "api_key", false)
+	require.NoError(t, err)
+	require.Equal(t, []byte("secret-token"), gotToken)
+}
+
 type aliyunTestTransport func(*http.Request) (*http.Response, error)
 
 func (f aliyunTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
