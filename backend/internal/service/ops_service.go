@@ -91,6 +91,9 @@ type OpsService struct {
 	runtimeRefreshSuccess        atomic.Uint64
 	runtimeRefreshFailure        atomic.Uint64
 	runtimeRefreshLastFailureLog atomic.Int64
+
+	dispatchMonitorOnce sync.Once
+	dispatchMonitor     *opsDispatchMonitor
 }
 
 // CleanupReloader 由 OpsCleanupService 实现。

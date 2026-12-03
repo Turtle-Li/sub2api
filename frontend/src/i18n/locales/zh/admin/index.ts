@@ -10,6 +10,7 @@ import plugins from './plugins'
 import modelTrace from './modelTrace'
 import paidFallback from './paidFallback'
 import imageModels from './imageModels'
+import dispatchMonitor from './dispatchMonitor'
 
 export default {
   ...overview,
@@ -24,4 +25,5 @@ export default {
   ...modelTrace,
   ...paidFallback,
   ...imageModels,
+  ...dispatchMonitor,
 }

@@ -59,6 +59,8 @@ func (s *ImageUpscaleService) routeUpscale(ctx context.Context, class imageUpsca
 	if s.colabUpscale != nil {
 		return s.routeUpscaleWithColab(job, class, req, load)
 	}
+	startedAt := time.Now()
+	var trace []string
 	mini := job
 	if s.cloudUpscale != nil {
 		deadline, _ := job.Deadline()
@@ -76,16 +78,21 @@ func (s *ImageUpscaleService) routeUpscale(ctx context.Context, class imageUpsca
 		}
 	}()
 	if !hasMini {
+		trace = append(trace, "mini:"+upscaleFailureCode(miniErr))
 		if req.shanghai != nil && req.shanghai.state.MiniExpires != nil && !req.shanghai.state.MiniFailed {
+			s.recordUpscaleDispatch(startedAt, class, req.scale, 0, 0, nil, miniErr, trace, "none", "", false)
 			return nil, miniErr
 		}
 		if err := s.acquireCloud(job, miniErr); err != nil {
+			trace = append(trace, "aliyun:"+upscaleFailureCode(err))
+			s.recordUpscaleDispatch(startedAt, class, req.scale, 0, 0, nil, err, trace, "none", "", true)
 			return nil, err
 		}
 		defer func() { <-s.cloudSlots }()
 	}
 	source, err := load(job)
 	if err != nil {
+		s.recordUpscaleDispatch(startedAt, class, req.scale, 0, 0, nil, err, trace, "none", "", !hasMini)
 		return nil, err
 	}
 	defer func() {
@@ -95,6 +102,9 @@ func (s *ImageUpscaleService) routeUpscale(ctx context.Context, class imageUpsca
 	}()
 	width, height, bypass, err := req.prepare(source)
 	if err != nil || bypass != nil {
+		if err != nil {
+			s.recordUpscaleDispatch(startedAt, class, req.scale, width, height, nil, err, trace, "none", "", false)
+		}
 		return bypass, err
 	}
 	if hasMini {
@@ -105,26 +115,86 @@ func (s *ImageUpscaleService) routeUpscale(ctx context.Context, class imageUpsca
 			result, err = s.runMiniUpscale(mini, source, width, height, req.scale)
 		}
 		if err == nil {
+			trace = append(trace, "mini:ok")
+			s.recordUpscaleDispatch(startedAt, class, req.scale, width, height, result, nil, trace, "mini", "mini_direct", false)
 			return result, nil
 		}
+		trace = append(trace, "mini:"+upscaleFailureCode(err))
 		var deliveryFailure *batchImageDeliveryFailure
 		if req.shanghai != nil && errors.As(err, &deliveryFailure) {
+			s.recordUpscaleDispatch(startedAt, class, req.scale, width, height, nil, err, trace, "none", "", false)
 			return nil, err
 		}
 		miniErr = err
 		// Hold Mini admission until cloud admission succeeds: waiting failovers must
 		// not accumulate decoded full-size sources outside both memory budgets.
 		if err = s.acquireCloud(job, miniErr); err != nil {
+			trace = append(trace, "aliyun:"+upscaleFailureCode(err))
+			s.recordUpscaleDispatch(startedAt, class, req.scale, width, height, nil, err, trace, "none", "", true)
 			return nil, err
 		}
 		defer func() { <-s.cloudSlots }()
 		s.release()
 		hasMini = false
 	}
-	return s.runAliyunFallback(job, req, source, miniErr)
+	result, err := s.runAliyunFallback(job, req, source, miniErr)
+	if err == nil {
+		trace = append(trace, "aliyun:ok")
+		s.recordUpscaleDispatch(startedAt, class, req.scale, width, height, result, nil, trace, "aliyun", "dual_fail_to_aliyun", true)
+		return result, nil
+	}
+	trace = append(trace, "aliyun:"+upscaleFailureCode(err))
+	s.recordUpscaleDispatch(startedAt, class, req.scale, width, height, nil, err, trace, "none", "", true)
+	return nil, err
+}
+
+func (s *ImageUpscaleService) recordUpscaleDispatch(
+	startedAt time.Time,
+	class imageUpscaleWorkClass,
+	scale, srcW, srcH int,
+	res *ImageUpscaleResult,
+	err error,
+	trace []string,
+	finalLayer, routeKey string,
+	fallback bool,
+) {
+	if s == nil || s.metrics == nil {
+		return
+	}
+	ev := UpscaleDispatchEvent{
+		Timestamp:    time.Now().UTC(),
+		WorkClass:    upscaleWorkClassName(class),
+		Scale:        scale,
+		SourceWidth:  srcW,
+		SourceHeight: srcH,
+		RouteTrace:   trace,
+		FinalLayer:   finalLayer,
+		Fallback:     fallback,
+		TotalMs:      time.Since(startedAt).Milliseconds(),
+	}
+	if res != nil {
+		ev.TargetWidth = res.Width
+		ev.TargetHeight = res.Height
+		if ev.Scale == 0 {
+			ev.Scale = res.Scale
+		}
+	}
+	if err == nil {
+		ev.Status = "ok"
+	} else {
+		ev.ErrorCode = upscaleFailureCode(err)
+		if isUpscaleClientError(err) {
+			ev.Status = "client_error"
+		} else {
+			ev.Status = "error"
+		}
+	}
+	s.metrics.RecordEvent(ev, routeKey)
 }
 
 func (s *ImageUpscaleService) routeUpscaleWithColab(job context.Context, class imageUpscaleWorkClass, req upscaleSourceRequest, load func(context.Context) ([]byte, error)) (*ImageUpscaleResult, error) {
+	startedAt := time.Now()
+	var trace []string
 	deadline, _ := job.Deadline()
 	reserve := min(time.Until(deadline)/3, 3*time.Minute)
 	mini, cancelMini := context.WithDeadline(job, deadline.Add(-reserve))
@@ -133,6 +203,7 @@ func (s *ImageUpscaleService) routeUpscaleWithColab(job context.Context, class i
 	var source []byte
 	var width, height int
 	var sourceAdmitted bool
+	var bypassed bool
 	defer func() {
 		if req.owned {
 			clearBytes(source)
@@ -160,6 +231,9 @@ func (s *ImageUpscaleService) routeUpscaleWithColab(job context.Context, class i
 			}
 			width, height, result, err = req.prepare(source)
 			if err != nil || result != nil {
+				if result != nil && err == nil {
+					bypassed = true
+				}
 				return result, err, true
 			}
 		}
@@ -168,6 +242,7 @@ func (s *ImageUpscaleService) routeUpscaleWithColab(job context.Context, class i
 	}
 	runColab := func(ctx context.Context) (*ImageUpscaleResult, error, bool) {
 		if err := s.acquireColab(ctx); err != nil {
+			trace = append(trace, "colab:"+upscaleFailureCode(err))
 			return nil, err, false
 		}
 		defer func() { <-s.colabSlots }()
@@ -202,6 +277,13 @@ func (s *ImageUpscaleService) routeUpscaleWithColab(job context.Context, class i
 			}
 			return result, err
 		})
+		if !bypassed {
+			if err == nil {
+				trace = append(trace, "colab:ok")
+			} else {
+				trace = append(trace, "colab:"+upscaleFailureCode(err))
+			}
+		}
 		var rejected *ImageUpscaleError
 		var deliveryFailure *batchImageDeliveryFailure
 		return result, err, terminal || (errors.As(err, &rejected) && rejected.Code == "COLAB_REJECTED") || errors.As(err, &deliveryFailure)
@@ -209,6 +291,7 @@ func (s *ImageUpscaleService) routeUpscaleWithColab(job context.Context, class i
 	runMini := func(granted bool) (*ImageUpscaleResult, error, bool) {
 		if !granted {
 			if err := s.acquireClass(mini, class); err != nil {
+				trace = append(trace, "mini:"+upscaleFailureCode(err))
 				a := req.shanghai
 				return nil, err, a != nil && a.state.MiniExpires != nil && !a.state.MiniFailed
 			}
@@ -220,6 +303,13 @@ func (s *ImageUpscaleService) routeUpscaleWithColab(job context.Context, class i
 			}
 			return s.runMiniUpscale(mini, source, width, height, req.scale)
 		})
+		if !bypassed {
+			if err == nil {
+				trace = append(trace, "mini:ok")
+			} else {
+				trace = append(trace, "mini:"+upscaleFailureCode(err))
+			}
+		}
 		var deliveryFailure *batchImageDeliveryFailure
 		return result, err, terminal || (req.shanghai != nil && errors.As(err, &deliveryFailure))
 	}
@@ -234,11 +324,30 @@ func (s *ImageUpscaleService) routeUpscaleWithColab(job context.Context, class i
 		result, err, terminal := runColab(first)
 		cancel()
 		if terminal {
+			if !bypassed {
+				layer, routeKey := "none", ""
+				if err == nil {
+					layer, routeKey = "colab", "colab_batch_overflow"
+				}
+				s.recordUpscaleDispatch(startedAt, class, req.scale, width, height, result, err, trace, layer, routeKey, false)
+			}
 			return result, err
 		}
 	}
 	result, miniErr, terminal := runMini(fastMini)
 	if terminal {
+		if !bypassed {
+			layer, routeKey := "none", ""
+			if miniErr == nil {
+				layer = "mini"
+				if colabFirst {
+					routeKey = "colab_fallback_to_mini"
+				} else {
+					routeKey = "mini_direct"
+				}
+			}
+			s.recordUpscaleDispatch(startedAt, class, req.scale, width, height, result, miniErr, trace, layer, routeKey, colabFirst)
+		}
 		return result, miniErr
 	}
 	if !colabFirst && (req.shanghai == nil || req.shanghai.state.MiniExpires == nil) {
@@ -249,16 +358,34 @@ func (s *ImageUpscaleService) routeUpscaleWithColab(job context.Context, class i
 			defer cancel()
 		}
 		if result, err, terminal := runColab(colab); terminal {
+			if !bypassed {
+				layer, routeKey := "none", ""
+				if err == nil {
+					layer, routeKey = "colab", "mini_fallback_to_colab"
+				}
+				s.recordUpscaleDispatch(startedAt, class, req.scale, width, height, result, err, trace, layer, routeKey, true)
+			}
 			return result, err
 		}
 	}
 	if err := s.acquireCloud(job, miniErr); err != nil {
+		trace = append(trace, "aliyun:"+upscaleFailureCode(err))
+		s.recordUpscaleDispatch(startedAt, class, req.scale, width, height, nil, err, trace, "none", "", true)
 		return nil, err
 	}
 	defer func() { <-s.cloudSlots }()
 	result, err, _ := withSource(func() (*ImageUpscaleResult, error) {
 		return s.runAliyunFallback(job, req, source, miniErr)
 	})
+	if !bypassed {
+		if err == nil {
+			trace = append(trace, "aliyun:ok")
+			s.recordUpscaleDispatch(startedAt, class, req.scale, width, height, result, nil, trace, "aliyun", "dual_fail_to_aliyun", true)
+		} else {
+			trace = append(trace, "aliyun:"+upscaleFailureCode(err))
+			s.recordUpscaleDispatch(startedAt, class, req.scale, width, height, nil, err, trace, "none", "", true)
+		}
+	}
 	return result, err
 }
 

@@ -174,6 +174,7 @@ func (s *ImageUpscaleService) recordColabResult(err error) {
 		until := time.Now().Add(time.Duration(s.cfg.ColabCooldownSeconds) * time.Second).UnixNano()
 		for old := s.colabCircuitUntil.Load(); until > old; old = s.colabCircuitUntil.Load() {
 			if s.colabCircuitUntil.CompareAndSwap(old, until) {
+				s.metrics.RecordCircuitTrip()
 				return
 			}
 		}

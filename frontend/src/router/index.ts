@@ -583,6 +583,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/dispatch-monitor',
+    name: 'AdminDispatchMonitor',
+    component: () => import('@/views/admin/DispatchMonitorView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Dispatch Monitor',
+      titleKey: 'admin.dispatchMonitor.title',
+      descriptionKey: 'admin.dispatchMonitor.description'
+    }
+  },
+  {
     path: '/admin/audit-logs',
     name: 'AdminAuditLogs',
     component: () => import('@/views/admin/AuditLogView.vue'),

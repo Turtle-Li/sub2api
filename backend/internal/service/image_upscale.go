@@ -112,6 +112,7 @@ type ImageUpscaleService struct {
 	interactiveQueue     []*imageUpscaleWaiter
 	batchQueue           []*imageUpscaleWaiter
 	interactiveBurst     int
+	metrics              *ImageUpscaleMetrics
 }
 
 var sharedImageUpscalers = struct {
@@ -159,6 +160,7 @@ func NewImageUpscaleService(cfg *config.Config) *ImageUpscaleService {
 		httpClient: &http.Client{Transport: transport},
 		loadAPIKey: newImageUpscaleVaultLoader(settings.VaultAgentSocket, settings.APIKeyVaultRef),
 		slots:      make(chan struct{}, maxConcurrent),
+		metrics:    newImageUpscaleMetrics(),
 	}
 	if settings.AliyunEnabled {
 		service.cloudSlots = make(chan struct{}, 1)

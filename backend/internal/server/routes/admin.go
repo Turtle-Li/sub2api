@@ -327,6 +327,10 @@ func registerOpsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAuth m
 		ops.GET("/ingress-rejections/health", h.Admin.Ops.GetIngressRejectHealth)
 		ops.GET("/auth-cache-invalidation/health", h.Admin.Ops.GetAuthCacheInvalidationHealth)
 
+		// Custom internal dispatch monitoring (3-tier upscale + BatchImage queue + node probes).
+		ops.GET("/dispatch/overview", h.Admin.Ops.GetDispatchOverview)
+		ops.GET("/dispatch/events", h.Admin.Ops.GetDispatchEvents)
+
 		// Upstream errors (independent upstream failures)
 		ops.GET("/upstream-errors", h.Admin.Ops.ListUpstreamErrors)
 		ops.GET("/upstream-errors/:id", h.Admin.Ops.GetUpstreamError)
