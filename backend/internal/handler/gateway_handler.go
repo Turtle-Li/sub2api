@@ -62,6 +62,15 @@ type GatewayHandler struct {
 	maxAccountSwitchesGemini   int
 	cfg                        *config.Config
 	settingService             *service.SettingService
+	imageWalletModels          func(context.Context, *service.APIKey) ([]string, bool)
+}
+
+// SetImageStudioWalletModels injects the unified image group catalog resolver
+// so GET /v1/models lists all models served by the configured image wallet group.
+func (h *GatewayHandler) SetImageStudioWalletModels(fn func(context.Context, *service.APIKey) ([]string, bool)) {
+	if h != nil {
+		h.imageWalletModels = fn
+	}
 }
 
 // NewGatewayHandler creates a new GatewayHandler
@@ -1249,6 +1258,25 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 
 	// Get available models from account configurations for the selected group platform.
 	availableModels := h.gatewayService.GetAvailableModels(c.Request.Context(), groupID, platform)
+	if h.imageWalletModels != nil && apiKey != nil {
+		if walletModels, ok := h.imageWalletModels(c.Request.Context(), apiKey); ok && len(walletModels) > 0 {
+			seen := make(map[string]struct{}, len(availableModels)+len(walletModels))
+			merged := make([]string, 0, len(availableModels)+len(walletModels))
+			for _, m := range availableModels {
+				if _, dup := seen[m]; !dup {
+					seen[m] = struct{}{}
+					merged = append(merged, m)
+				}
+			}
+			for _, m := range walletModels {
+				if _, dup := seen[m]; !dup {
+					seen[m] = struct{}{}
+					merged = append(merged, m)
+				}
+			}
+			availableModels = merged
+		}
+	}
 	if platform == service.PlatformAnthropic {
 		var group *service.Group
 		if apiKey != nil {

@@ -56,6 +56,9 @@ func RegisterGatewayRoutes(
 	endpointNorm := handler.InboundEndpointMiddleware()
 	if h.BatchImage != nil && settingService != nil {
 		h.BatchImage.SetImageStudioWalletSettings(settingService)
+		if h.Gateway != nil {
+			h.Gateway.SetImageStudioWalletModels(h.BatchImage.AggregatedWalletModelIDs)
+		}
 	}
 	registerStudioAgentRoutes(r, h, apiKeyService, cfg, groupBodyLimit, bodyMemoryBudget, clientRequestID, opsErrorLogger, endpointNorm, handler.MediaStudioPolicyRoutes(settingService))
 	compositeTarget := compositeTargetPlatformMiddleware(compositeResolver)
@@ -144,6 +147,11 @@ func RegisterGatewayRoutes(
 	museImagesGeneration := museImagesOr(batchImagesHandler)
 	museImagesEdit := museImagesOr(imagesHandler)
 	museImagesAsync := museImagesOr(h.AsyncImage.Submit)
+	if h.BatchImage != nil {
+		museImagesGeneration = h.BatchImage.AggregatedOpenAIImagesMiddleware(museImagesGeneration)
+		museImagesEdit = h.BatchImage.AggregatedOpenAIImagesMiddleware(museImagesEdit)
+		museImagesAsync = h.BatchImage.AggregatedOpenAIImagesMiddleware(museImagesAsync)
+	}
 	imageTaskStatus := func(c *gin.Context) {
 		if service.IsMuseImageTaskID(c.Param("task_id")) {
 			h.OpenAIGateway.MuseImageStatus(c)

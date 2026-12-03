@@ -1526,6 +1526,88 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 	return nil, ErrNoAvailableAccounts
 }
 
+type openAIImageWalletAccountsContextKey struct{}
+
+type openAIImageWalletAccountsScope struct {
+	groupID    int64
+	accountIDs []int64
+}
+
+// WithOpenAIImageWalletAccounts attaches the configured Image Studio wallet
+// account pool to an OpenAI Images / Muse image request for the unified image
+// group, so direct /v1/images/generations and /v1/images/edits calls share the
+// same OpenAI/Muse upstream accounts as /v1/images/batches.
+func WithOpenAIImageWalletAccounts(ctx context.Context, groupID int64, accountIDs []int64) context.Context {
+	if ctx == nil || groupID <= 0 || len(accountIDs) == 0 {
+		return ctx
+	}
+	copied := append([]int64(nil), accountIDs...)
+	return context.WithValue(ctx, openAIImageWalletAccountsContextKey{}, openAIImageWalletAccountsScope{
+		groupID:    groupID,
+		accountIDs: copied,
+	})
+}
+
+func openAIImageWalletAccountsFromContext(ctx context.Context, groupID *int64) []int64 {
+	if ctx == nil || groupID == nil || *groupID <= 0 {
+		return nil
+	}
+	scope, ok := ctx.Value(openAIImageWalletAccountsContextKey{}).(openAIImageWalletAccountsScope)
+	if !ok || scope.groupID != *groupID || len(scope.accountIDs) == 0 {
+		return nil
+	}
+	return scope.accountIDs
+}
+
+func (s *OpenAIGatewayService) appendOpenAIImageWalletAccounts(
+	ctx context.Context,
+	groupID *int64,
+	platform string,
+	existing []Account,
+	requireSchedulable bool,
+) []Account {
+	if s == nil || s.accountRepo == nil || NormalizeOpenAICompatiblePlatform(platform) != PlatformOpenAI {
+		return existing
+	}
+	walletIDs := openAIImageWalletAccountsFromContext(ctx, groupID)
+	if len(walletIDs) == 0 {
+		return existing
+	}
+	fetched, err := s.accountRepo.GetByIDs(ctx, walletIDs)
+	if err != nil || len(fetched) == 0 {
+		return existing
+	}
+	seen := make(map[int64]struct{}, len(existing))
+	for i := range existing {
+		seen[existing[i].ID] = struct{}{}
+	}
+	extras := make([]Account, 0, len(fetched))
+	for _, acc := range fetched {
+		if acc == nil || acc.ID <= 0 || acc.Platform != PlatformOpenAI {
+			continue
+		}
+		if _, dup := seen[acc.ID]; dup {
+			continue
+		}
+		if requireSchedulable {
+			if !acc.IsSchedulable() || !s.openAIStandbyAllows(acc) {
+				continue
+			}
+		} else if !acc.IsActive() || !acc.Schedulable {
+			continue
+		}
+		seen[acc.ID] = struct{}{}
+		extras = append(extras, *acc)
+	}
+	if len(extras) == 0 {
+		return existing
+	}
+	if requireSchedulable {
+		extras = s.filterOpenAIAccountsBySchedulingThreshold(ctx, extras)
+	}
+	return append(existing, extras...)
+}
+
 func (s *OpenAIGatewayService) listSchedulableAccounts(ctx context.Context, groupID *int64, platform string) ([]Account, error) {
 	platform = NormalizeOpenAICompatiblePlatform(platform)
 	var accounts []Account
@@ -1542,6 +1624,7 @@ func (s *OpenAIGatewayService) listSchedulableAccounts(ctx context.Context, grou
 			}
 		}
 	}
+	accounts = s.appendOpenAIImageWalletAccounts(ctx, groupID, platform, accounts, true)
 	return accounts, nil
 }
 

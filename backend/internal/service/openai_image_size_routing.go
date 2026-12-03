@@ -315,6 +315,7 @@ func (s *OpenAIGatewayService) OpenAIImageSizeTierUnsupported(
 	if err != nil {
 		return "", false
 	}
+	accounts = s.appendOpenAIImageWalletAccounts(ctx, queryGroupID, PlatformOpenAI, accounts, false)
 	hasModelSupport := false
 	for i := range accounts {
 		if requestedModel != "" && !accounts[i].IsModelSupported(requestedModel) {

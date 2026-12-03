@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -20,11 +21,13 @@ import (
 )
 
 type BatchImageHandler struct {
-	service        *service.BatchImagePublicService
-	download       *service.BatchImageDownloadService
-	cleanup        *service.BatchImageCleanupService
-	openAI         *OpenAIGatewayHandler
-	walletSettings imageStudioWalletSettings
+	service          *service.BatchImagePublicService
+	download         *service.BatchImageDownloadService
+	cleanup          *service.BatchImageCleanupService
+	openAI           *OpenAIGatewayHandler
+	walletSettings   imageStudioWalletSettings
+	syncPollInterval time.Duration
+	syncPollTimeout  time.Duration
 }
 
 func NewBatchImageHandler(service *service.BatchImagePublicService, download *service.BatchImageDownloadService, cleanup *service.BatchImageCleanupService) *BatchImageHandler {
