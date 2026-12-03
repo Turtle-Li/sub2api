@@ -202,9 +202,10 @@ func TestProxyResponsesWebSocketFromClient_MarksCyberPolicyBeforeEarlyReturn(t *
 		wantOutput      int
 	}{
 		{
-			name:          "error_before_rate_limit_failover_without_usage",
-			upstreamEvent: []byte(`{"type":"error","error":{"type":"rate_limit_error","code":"cyber_policy","message":"rate limit exceeded by cyber policy"}}`),
-			wantFailover:  true,
+			name:            "cyber_policy_rate_limit_error_passes_through_without_failover",
+			upstreamEvent:   []byte(`{"type":"error","error":{"type":"rate_limit_error","code":"cyber_policy","message":"rate limit exceeded by cyber policy"}}`),
+			wantFailover:    false,
+			wantClientEvent: "error",
 		},
 		{
 			name:            "error_with_usage_is_not_replayed",

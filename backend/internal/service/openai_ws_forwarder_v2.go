@@ -251,7 +251,8 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		)
 		var dialErr *openAIWSDialError
 		if errors.As(err, &dialErr) && dialErr != nil && dialErr.StatusCode == http.StatusTooManyRequests {
-			s.persistOpenAIWSRateLimitSignal(ctx, account, dialErr.ResponseHeaders, nil, "rate_limit_exceeded", "rate_limit_error", strings.TrimSpace(err.Error()), mappedModel)
+			s.persistOpenAIWSDialRateLimitSignal(ctx, account, dialErr.ResponseHeaders, dialErr.ResponseBody, mappedModel)
+			return nil, s.newOpenAIWSRateLimitFailoverError(account, dialErr.ResponseHeaders, dialErr.ResponseBody, err.Error())
 		}
 		return nil, wrapOpenAIWSFallback(classifyOpenAIWSAcquireError(err), err)
 	}
@@ -675,7 +676,10 @@ readLoop:
 		if eventType == "error" {
 			s.handleOpenAIWSErrorEventTransientFailure(ctx, account, mappedModel, lease.HandshakeHeaders(), message)
 			errCodeRaw, errTypeRaw, errMsgRaw := parseOpenAIWSErrorEventFields(message)
-			s.persistOpenAIWSRateLimitSignal(ctx, account, lease.HandshakeHeaders(), message, errCodeRaw, errTypeRaw, errMsgRaw, mappedModel)
+			cyberHit, _, _ := detectOpenAICyberPolicy(message)
+			if !cyberHit {
+				s.persistOpenAIWSRateLimitSignal(ctx, account, lease.HandshakeHeaders(), message, errCodeRaw, errTypeRaw, errMsgRaw, mappedModel)
+			}
 			errMsg := strings.TrimSpace(errMsgRaw)
 			if errMsg == "" {
 				errMsg = "Upstream websocket error"
@@ -721,6 +725,9 @@ readLoop:
 			}
 			// error 事件后连接不再可复用，避免回池后污染下一请求。
 			lease.MarkBroken()
+			if !cyberHit && !wroteDownstream && !openAIUsageHasTokens(usage) && imageCounter.Count() == 0 && isOpenAIWSRateLimitError(errCodeRaw, errTypeRaw, errMsgRaw) {
+				return nil, s.newOpenAIWSRateLimitFailoverError(account, openAIWSSemantic429HeadersWithBody(account, mappedModel, lease.HandshakeHeaders(), message), message, errMsg)
+			}
 			if !wroteDownstream && canFallback {
 				return nil, wrapOpenAIWSFallback(fallbackReason, errors.New(errMsg))
 			}
@@ -739,6 +746,15 @@ readLoop:
 				})
 			}
 			return nil, fmt.Errorf("openai ws error event: %s", errMsg)
+		}
+		if eventType == "response.failed" {
+			cyberHit, _, _ := detectOpenAICyberPolicy(message)
+			errCodeRaw, errTypeRaw, errMsgRaw := parseOpenAIWSFailureEventFields(eventType, message)
+			if !cyberHit && !wroteDownstream && !openAIUsageHasTokens(usage) && imageCounter.Count() == 0 && isOpenAIWSRateLimitError(errCodeRaw, errTypeRaw, errMsgRaw) {
+				s.persistOpenAIWSRateLimitSignal(ctx, account, lease.HandshakeHeaders(), message, errCodeRaw, errTypeRaw, errMsgRaw, mappedModel)
+				lease.MarkBroken()
+				return nil, s.newOpenAIWSRateLimitFailoverError(account, openAIWSSemantic429HeadersWithBody(account, mappedModel, lease.HandshakeHeaders(), message), message, errMsgRaw)
+			}
 		}
 
 		if reqStream {

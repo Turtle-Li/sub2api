@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	coderws "github.com/coder/websocket"
 	"github.com/stretchr/testify/require"
@@ -23,6 +24,8 @@ func TestResponsesWSCtxPool_PreambleFailoverAndReplayBoundaries(t *testing.T) {
 	const codexMetadata = `{"type":"codex.response.metadata","metadata":{"source":"account-a"}}`
 	const relayMetadata = `{"type":"response.metadata","headers":{"x-request-id":"req_a"}}`
 	const limited = `{"type":"error","error":{"code":"usage_limit_reached","type":"usage_limit_reached"}}`
+	const cprPoolLimited = `{"type":"error","error":{"code":"usage_limit_reached","type":"usage_limit_reached","message":"No eligible gateway account has quota for this request."}}`
+	const failedLimited = `{"type":"response.failed","response":{"id":"resp_limited","status":"failed","error":{"code":"usage_limit_reached","type":"usage_limit_reached","message":"The usage limit has been reached"}}}`
 	const limitedWithUsage = `{"type":"error","error":{"code":"usage_limit_reached","type":"usage_limit_reached"},"usage":{"input_tokens":13,"output_tokens":2}}`
 	const overloaded = `{"type":"error","error":{"code":"server_is_overloaded","type":"server_error"}}`
 	const genericError = `{"type":"error","error":{"code":"server_error","type":"server_error"}}`
@@ -38,6 +41,8 @@ func TestResponsesWSCtxPool_PreambleFailoverAndReplayBoundaries(t *testing.T) {
 
 	// Each byte-limit test frame fits individually, but the sum exceeds 64 KiB.
 	large := `{"type":"codex.response.metadata","value":"` + strings.Repeat("x", 36<<10) + `"}`
+	huge := `{"type":"codex.response.metadata","value":"` + strings.Repeat("y", 70<<10) + `"}`
+	const prevNotFound = `{"type":"error","error":{"code":"previous_response_not_found","type":"invalid_request_error","message":"Previous response not found"}}`
 	tooManyFrames := make([]string, 0, 11)
 	for i := range 9 {
 		tooManyFrames = append(tooManyFrames, fmt.Sprintf(`{"type":"codex.rate_limits","sequence":%d}`, i))
@@ -45,37 +50,50 @@ func TestResponsesWSCtxPool_PreambleFailoverAndReplayBoundaries(t *testing.T) {
 	tooManyFrames = append(tooManyFrames, limited, failed)
 
 	for _, tc := range []struct {
-		name            string
-		requests        []string
-		attemptsA       [][]string
-		want            [][]string // Downstream frames for each client turn.
-		wantB           bool
-		allLimited      bool
-		noCapacityRetry bool
-		bindPrevious    bool
-		wantLateUsage   bool
+		name               string
+		requests           []string
+		attemptsA          [][]string
+		want               [][]string // Downstream frames for each client turn.
+		wantB              bool
+		allLimited         bool
+		wantCloseTryAgain  bool
+		noCapacityRetry    bool
+		bindPrevious       bool
+		enablePrevRecovery bool
+		wantLateUsage      bool
 	}{
 		{name: "discard_codex_rate_limits", attemptsA: [][]string{{codexLimits, limited}}, want: [][]string{{bMetadata, bCompleted}}, wantB: true},
 		{name: "discard_rate_limits_updated", attemptsA: [][]string{{updatedLimits, limited}}, want: [][]string{{bMetadata, bCompleted}}, wantB: true},
+		{name: "discard_relay_metadata_on_cpr_bare_usage_limit", attemptsA: [][]string{{relayMetadata, cprPoolLimited}}, want: [][]string{{bMetadata, bCompleted}}, wantB: true},
+		{name: "discard_relay_metadata_on_response_failed_usage_limit", attemptsA: [][]string{{relayMetadata, failedLimited}}, want: [][]string{{bMetadata, bCompleted}}, wantB: true},
 		{name: "discard_relay_metadata_on_capacity_failover", attemptsA: [][]string{{relayMetadata, overloaded}}, want: [][]string{{bMetadata, bCompleted}}, wantB: true, noCapacityRetry: true},
 		{name: "discard_codex_metadata_on_rejected_field_retry", requests: []string{`{"type":"response.create","model":"gpt-5.1","input":"hello","max_output_tokens":100}`},
 			attemptsA: [][]string{{codexMetadata, rejected}, {completed}}, want: [][]string{{completed}}},
 		{name: "flush_before_normal_output", attemptsA: [][]string{{codexLimits, relayMetadata, created, delta, completed}}, want: [][]string{{codexLimits, relayMetadata, created, delta, completed}}},
 		{name: "never_replay_after_delta", attemptsA: [][]string{{codexLimits, delta, limited, failed}}, want: [][]string{{codexLimits, delta, limited, failed}}},
 		{name: "never_replay_after_metadata_was_flushed", attemptsA: [][]string{{codexLimits, created, limited, failed}}, want: [][]string{{codexLimits, created, limited, failed}}},
-		{name: "no_buffering_on_later_turn", requests: []string{create, create}, attemptsA: [][]string{{completed}, {codexLimits, limited, failed}}, want: [][]string{{completed}, {codexLimits, limited, failed}}},
-		{name: "no_buffering_on_first_turn_with_previous_response", requests: []string{continueTurn}, bindPrevious: true,
-			attemptsA: [][]string{{codexLimits, limited, failed}}, want: [][]string{{codexLimits, limited, failed}}},
-		{name: "no_buffering_on_tool_output", requests: []string{`{"type":"response.create","model":"gpt-5.1","input":[{"type":"function_call","call_id":"call_tool","name":"check","arguments":"{}"},{"type":"function_call_output","call_id":"call_tool","output":"ok"}]}`},
-			attemptsA: [][]string{{codexLimits, limited, failed}}, want: [][]string{{codexLimits, limited, failed}}},
+		{name: "later_turn_stages_preamble_and_closes_without_leaking_usage_limit", requests: []string{create, create},
+			attemptsA: [][]string{{completed}, {relayMetadata, cprPoolLimited}}, want: [][]string{{completed}, {}}, wantCloseTryAgain: true},
+		{name: "first_turn_with_previous_response_closes_without_cross_account_replay", requests: []string{continueTurn}, bindPrevious: true,
+			attemptsA: [][]string{{codexLimits, limited}}, want: [][]string{{}}, wantCloseTryAgain: true},
+		{name: "first_turn_with_previous_response_after_prev_not_found_recovery_closes_without_cross_account_replay", requests: []string{continueTurn}, bindPrevious: true, enablePrevRecovery: true,
+			attemptsA: [][]string{{codexLimits, prevNotFound}, {relayMetadata, cprPoolLimited}}, want: [][]string{{}}, wantCloseTryAgain: true},
+		{name: "self_contained_tool_output_fails_over_on_turn1", requests: []string{`{"type":"response.create","model":"gpt-5.1","input":[{"type":"function_call","call_id":"call_tool","name":"check","arguments":"{}"},{"type":"function_call_output","call_id":"call_tool","output":"ok"}]}`},
+			attemptsA: [][]string{{relayMetadata, cprPoolLimited}}, want: [][]string{{bMetadata, bCompleted}}, wantB: true},
+		{name: "orphan_tool_output_closes_without_cross_account_replay", requests: []string{`{"type":"response.create","model":"gpt-5.1","input":[{"type":"function_call_output","call_id":"call_missing","output":"ok"}]}`},
+			attemptsA: [][]string{{relayMetadata, cprPoolLimited}}, want: [][]string{{}}, wantCloseTryAgain: true},
 		{name: "flush_before_unknown_type", attemptsA: [][]string{{codexLimits, unknown, limited, failed}}, want: [][]string{{codexLimits, unknown, limited, failed}}},
 		{name: "typeless_frame_closes_replay_gate", attemptsA: [][]string{{typeless, limited, failed}}, want: [][]string{{typeless, limited, failed}}},
 		{name: "flush_when_frame_limit_exceeded", attemptsA: [][]string{tooManyFrames}, want: [][]string{tooManyFrames}},
 		{name: "flush_when_byte_limit_exceeded", attemptsA: [][]string{{large, large, limited, failed}}, want: [][]string{{large, large, limited, failed}}},
+		{name: "oversized_single_metadata_frame_closes_replay_gate", attemptsA: [][]string{{huge, limited, failed}}, want: [][]string{{huge, limited, failed}}},
+		{name: "metadata_after_response_created_closes_replay_gate", attemptsA: [][]string{{created, codexLimits, limited, failed}}, want: [][]string{{created, codexLimits, limited, failed}}},
+		{name: "oversized_single_metadata_then_eof_never_replays", attemptsA: [][]string{{huge, "__CLOSE__"}}, want: [][]string{{huge}}},
 		{name: "flush_before_unreplayable_error_and_late_terminal", attemptsA: [][]string{{codexLimits, genericError, failed}}, want: [][]string{{codexLimits, genericError, failed}}, wantLateUsage: true},
+		{name: "never_replay_after_visible_error_then_eof", attemptsA: [][]string{{genericError, "__CLOSE__"}}, want: [][]string{{genericError}}},
 		{name: "never_replay_error_with_usage", attemptsA: [][]string{{codexLimits, limitedWithUsage, failed}}, want: [][]string{{codexLimits, limitedWithUsage, failed}}, wantLateUsage: true},
 		{name: "never_replay_error_with_usage_then_eof", attemptsA: [][]string{{limitedWithUsage, "__CLOSE__"}}, want: [][]string{{limitedWithUsage}}},
-		{name: "all_accounts_limited", attemptsA: [][]string{{codexLimits, limited}}, want: [][]string{{}}, wantB: true, allLimited: true},
+		{name: "all_accounts_limited", attemptsA: [][]string{{codexLimits, limited}}, want: [][]string{{}}, wantB: true, allLimited: true, wantCloseTryAgain: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Both upstreams remain connected after sending even a bare error.
@@ -98,7 +116,13 @@ func TestResponsesWSCtxPool_PreambleFailoverAndReplayBoundaries(t *testing.T) {
 				acquireUserSlotFn:    func(context.Context, int64, int, string) (bool, error) { return true, nil },
 				acquireAccountSlotFn: func(context.Context, int64, int, string) (bool, error) { return true, nil },
 			}
-			h := newOpenAIWSModeHandlerWithAccountsHarness(t, accounts, 900, cache)
+			var customizeCfg func(*config.Config)
+			if tc.enablePrevRecovery {
+				customizeCfg = func(cfg *config.Config) {
+					cfg.Gateway.OpenAIWS.IngressPreviousResponseRecoveryEnabled = true
+				}
+			}
+			h := newOpenAIWSModeHandlerWithAccountsAndConfigHarness(t, accounts, 900, cache, customizeCfg)
 			h.clientConn.SetReadLimit(128 << 10)
 			requests := tc.requests
 			if len(requests) == 0 {
@@ -119,7 +143,7 @@ func TestResponsesWSCtxPool_PreambleFailoverAndReplayBoundaries(t *testing.T) {
 					require.Equal(t, want, string(frame))
 				}
 			}
-			if tc.allLimited {
+			if tc.wantCloseTryAgain {
 				_, frame, err := h.clientConn.Read(ctx)
 				require.Equal(t, coderws.StatusTryAgainLater, coderws.CloseStatus(err), "must close with no failed-account frames, got frame=%q err=%v", frame, err)
 				require.ErrorContains(t, err, "rate limit")

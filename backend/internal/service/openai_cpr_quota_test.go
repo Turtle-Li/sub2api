@@ -289,3 +289,30 @@ func TestAccountUsageService_GetUsageForCPRAPIKeyAccount(t *testing.T) {
 		t.Fatal("cpr 快照未写入 extra")
 	}
 }
+
+func TestRateLimitService_Handle429_CPRPoolExhaustedFallsBackTo60sCooldown(t *testing.T) {
+	keys := []map[string]any{{"id": "key_1", "prefix": "sk-cpr-tri", "groups": []map[string]any{{"id": "grp_1"}}}}
+	refreshed := time.Now().Add(-1 * time.Minute).Truncate(time.Second)
+	srv := newCPRTestServer(t, keys, nil, cprTestQuota(refreshed.In(time.FixedZone("CST", 8*3600)).Format(time.RFC3339), 50, false, "—", "—"))
+	useCPRQuotaSettings(t, srv.URL, cprTestAdminKey)
+	account := newCPRTestAccount(9105, srv.URL)
+	resetCPRQuotaState(account.ID)
+	t.Cleanup(func() { resetCPRQuotaState(account.ID) })
+
+	repo := &accountUsageCodexProbeRepo{updateExtraCh: make(chan map[string]any, 4), rateLimitCh: make(chan time.Time, 1)}
+	rlSvc := &RateLimitService{accountRepo: repo}
+	body := []byte(`{"type":"error","error":{"code":"usage_limit_reached","type":"usage_limit_reached","message":"No eligible gateway account has quota for this request."}}`)
+
+	before := time.Now()
+	rlSvc.handle429(context.Background(), account, nil, body)
+
+	select {
+	case resetAt := <-repo.rateLimitCh:
+		require.GreaterOrEqual(t, resetAt.Sub(before), 55*time.Second, "CPR pool exhaustion must cool down at least 60s even when snapshot is not exhausted")
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected SetRateLimited to be called for CPR pool exhaustion")
+	}
+
+	require.True(t, isCPRPoolQuotaExhaustedBody(body))
+	require.False(t, isCPRPoolQuotaExhaustedBody([]byte(`{"type":"response.output_text.delta","delta":"No eligible gateway account has quota"}`)), "non-error payload text must not match CPR pool exhaustion")
+}

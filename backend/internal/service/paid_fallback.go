@@ -171,6 +171,14 @@ func WithPaidFallbackOnly(ctx context.Context) context.Context {
 	return context.WithValue(ctx, paidFallbackOnlyKey{}, true)
 }
 
+func IsPaidFallbackOnly(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	only, _ := ctx.Value(paidFallbackOnlyKey{}).(bool)
+	return only
+}
+
 func (s *SettingService) paidFallbackAllowed(ctx context.Context, groupID *int64) bool {
 	if groupID == nil {
 		return false

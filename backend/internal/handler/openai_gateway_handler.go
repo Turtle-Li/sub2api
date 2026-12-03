@@ -1075,16 +1075,24 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					c.Request = c.Request.WithContext(service.WithPaidFallbackFailure(c.Request.Context(), account, failoverErr.StatusCode))
 					failedAccountIDs[account.ID] = struct{}{}
 					lastFailoverErr = failoverErr
+					enteredPaidFallbackThisSwitch := false
 					if switchCount >= maxAccountSwitches && h.gatewayService.PaidFallbackRetryAllowed(c.Request.Context(), apiKey.GroupID, account) && switchCount == maxAccountSwitches {
 						c.Request = c.Request.WithContext(service.WithPaidFallbackOnly(c.Request.Context()))
+						enteredPaidFallbackThisSwitch = true
 					} else if switchCount >= maxAccountSwitches {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
 					switchCount++
 					if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
-						h.handleFailoverExhausted(c, failoverErr, streamStarted)
-						return
+						if !enteredPaidFallbackThisSwitch {
+							if account.Platform == service.PlatformOpenAI && !service.IsPaidFallbackOnly(c.Request.Context()) && h.gatewayService.PaidFallbackRetryAllowed(c.Request.Context(), apiKey.GroupID, account) {
+								c.Request = c.Request.WithContext(service.WithPaidFallbackOnly(c.Request.Context()))
+							} else {
+								h.handleFailoverExhausted(c, failoverErr, streamStarted)
+								return
+							}
+						}
 					}
 					failoverSwitchFields := []zap.Field{
 						zap.Int64("account_id", account.ID),
@@ -1668,16 +1676,24 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 					c.Request = c.Request.WithContext(service.WithPaidFallbackFailure(c.Request.Context(), account, failoverErr.StatusCode))
 					failedAccountIDs[account.ID] = struct{}{}
 					lastFailoverErr = failoverErr
+					enteredPaidFallbackThisSwitch := false
 					if switchCount >= maxAccountSwitches && h.gatewayService.PaidFallbackRetryAllowed(c.Request.Context(), apiKey.GroupID, account) && switchCount == maxAccountSwitches {
 						c.Request = c.Request.WithContext(service.WithPaidFallbackOnly(c.Request.Context()))
+						enteredPaidFallbackThisSwitch = true
 					} else if switchCount >= maxAccountSwitches {
 						h.handleAnthropicFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
 					switchCount++
 					if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
-						h.handleAnthropicFailoverExhausted(c, failoverErr, streamStarted)
-						return
+						if !enteredPaidFallbackThisSwitch {
+							if account.Platform == service.PlatformOpenAI && !service.IsPaidFallbackOnly(c.Request.Context()) && h.gatewayService.PaidFallbackRetryAllowed(c.Request.Context(), apiKey.GroupID, account) {
+								c.Request = c.Request.WithContext(service.WithPaidFallbackOnly(c.Request.Context()))
+							} else {
+								h.handleAnthropicFailoverExhausted(c, failoverErr, streamStarted)
+								return
+							}
+						}
 					}
 					reqLog.Warn("openai_messages.upstream_failover_switching",
 						zap.Int64("account_id", account.ID),
@@ -3049,16 +3065,24 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		ctx = service.WithPaidFallbackFailure(ctx, account, failoverErr.StatusCode)
 		failedAccountIDs[account.ID] = struct{}{}
 		lastFailoverErr = failoverErr
+		enteredPaidFallbackThisSwitch := false
 		if switchCount >= maxAccountSwitches && h.gatewayService.PaidFallbackRetryAllowed(ctx, apiKey.GroupID, account) && switchCount == maxAccountSwitches {
 			ctx = service.WithPaidFallbackOnly(ctx)
+			enteredPaidFallbackThisSwitch = true
 		} else if switchCount >= maxAccountSwitches {
 			closeOpenAIWSFailoverExhausted(c, wsConn, failoverErr)
 			return false
 		}
 		switchCount++
 		if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
-			closeOpenAIWSFailoverExhausted(c, wsConn, failoverErr)
-			return false
+			if !enteredPaidFallbackThisSwitch {
+				if account.Platform == service.PlatformOpenAI && !service.IsPaidFallbackOnly(ctx) && h.gatewayService.PaidFallbackRetryAllowed(ctx, apiKey.GroupID, account) {
+					ctx = service.WithPaidFallbackOnly(ctx)
+				} else {
+					closeOpenAIWSFailoverExhausted(c, wsConn, failoverErr)
+					return false
+				}
+			}
 		}
 		reqLog.Warn("openai.websocket_upstream_failover_switching",
 			zap.Int64("account_id", account.ID),

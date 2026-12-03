@@ -62,6 +62,11 @@ func newOpenAIWSModeHandlerAccount(id int64, upstreamURL, mode string) service.A
 
 func newOpenAIWSModeHandlerWithAccountsHarness(t *testing.T, accounts []service.Account, readTimeoutSeconds int, concurrencyCache service.ConcurrencyCache, settings ...map[string]string) *openAIWSPassthroughHandlerHarness {
 	t.Helper()
+	return newOpenAIWSModeHandlerWithAccountsAndConfigHarness(t, accounts, readTimeoutSeconds, concurrencyCache, nil, settings...)
+}
+
+func newOpenAIWSModeHandlerWithAccountsAndConfigHarness(t *testing.T, accounts []service.Account, readTimeoutSeconds int, concurrencyCache service.ConcurrencyCache, customizeCfg func(*config.Config), settings ...map[string]string) *openAIWSPassthroughHandlerHarness {
+	t.Helper()
 	gatewayCache := testutil.NewRedisGatewayCache(t)
 
 	settingRepo := &contentModerationHandlerSettingRepo{values: map[string]string{
@@ -92,6 +97,9 @@ func newOpenAIWSModeHandlerWithAccountsHarness(t *testing.T, accounts []service.
 	cfg.Gateway.OpenAIWS.ReadTimeoutSeconds = readTimeoutSeconds
 	cfg.Gateway.OpenAIWS.WriteTimeoutSeconds = 3
 	cfg.Gateway.OpenAIWS.IngressInterTurnIdleTimeoutSeconds = 3
+	if customizeCfg != nil {
+		customizeCfg(cfg)
+	}
 
 	accountRepo := &openAIWSFailoverHandlerAccountRepoStub{accounts: accounts}
 	usageRepo := &openAIWSUsageHandlerUsageLogRepoStub{created: make(chan *service.UsageLog, 2)}

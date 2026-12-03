@@ -21,11 +21,14 @@ const (
 	openAIOAuth429StormMaxAccountSwitches = 1
 )
 
-// OpenAIOAuth429FailoverState tracks the request-local follow-up budget after
-// the first Grok OAuth 429. Once that 429 occurs, exactly one different account
-// may be attempted; any failure from that follow-up account ends failover.
+// OpenAIOAuth429FailoverState tracks request-local OAuth 429 failover budgets.
+// For Grok OAuth, once the first 429 occurs, exactly one different account may
+// be attempted; any failure from that follow-up account ends failover.
+// For OpenAI OAuth, it counts only OpenAI OAuth 429 switches so prior non-OAuth
+// or 5xx switches do not prematurely exhaust the OAuth 429 budget.
 type OpenAIOAuth429FailoverState struct {
 	grokOAuth429FollowupPending bool
+	openAIOAuth429Switches      int
 }
 
 type openAIOAuth429Disposition uint8
@@ -67,7 +70,27 @@ func classifyOpenAIOAuth429(headers http.Header, responseBody []byte) (openAIOAu
 		resetAt := time.Unix(*resetUnix, 0)
 		return openAIOAuth429QuotaReset, &resetAt
 	}
+	if isOpenAIExplicitQuotaExhaustedBody(responseBody) {
+		return openAIOAuth429QuotaReset, nil
+	}
 	return openAIOAuth429Transient, nil
+}
+
+func isOpenAIExplicitQuotaExhaustedBody(responseBody []byte) bool {
+	if len(responseBody) == 0 {
+		return false
+	}
+	code, errType, msg := parseOpenAIWSFailureEventFields("response.failed", responseBody)
+	code = strings.ToLower(code)
+	errType = strings.ToLower(errType)
+	msg = strings.ToLower(msg)
+	if strings.Contains(errType, "usage_limit") ||
+		strings.Contains(code, "usage_limit") ||
+		strings.Contains(errType, "insufficient_quota") ||
+		strings.Contains(code, "insufficient_quota") {
+		return true
+	}
+	return strings.Contains(msg, "usage limit") && strings.Contains(msg, "reached")
 }
 
 func openAIAccountStateContext(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -627,8 +650,12 @@ func (s *OpenAIGatewayService) ShouldStopOpenAIOAuth429Failover(account *Account
 	if statusCode != http.StatusTooManyRequests || !isOpenAIOAuthAccount(account) {
 		return false
 	}
-	// Each OpenAI OAuth candidate has already consumed its full same-account
-	// retry window before reaching this switch point. A global storm is useful
-	// telemetry, but must not prevent trying the bounded next-account budget.
+	// Count only OpenAI OAuth 429 switches when request-local state is provided,
+	// so earlier CPR 429s or 5xx switches do not cut off remaining OAuth/API-key
+	// candidates prematurely.
+	if state != nil {
+		state.openAIOAuth429Switches++
+		return state.openAIOAuth429Switches >= openAIOAuth429MaxAccountAttempts
+	}
 	return failedSwitches >= openAIOAuth429MaxAccountAttempts
 }

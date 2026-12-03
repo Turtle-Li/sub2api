@@ -933,8 +933,8 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		)
 		s.handleOpenAIWSDialTransientFailure(ctx, account, capturedSessionModel, dialErr)
 		if statusCode == http.StatusTooManyRequests {
-			s.persistOpenAIWSRateLimitSignal(ctx, account, handshakeHeaders, nil, "rate_limit_exceeded", "rate_limit_error", strings.TrimSpace(err.Error()), capturedSessionModel)
-			return s.newOpenAIWSRateLimitFailoverError(account, handshakeHeaders, nil, err.Error())
+			s.persistOpenAIWSDialRateLimitSignal(ctx, account, handshakeHeaders, responseBody, capturedSessionModel)
+			return s.newOpenAIWSRateLimitFailoverError(account, handshakeHeaders, responseBody, err.Error())
 		}
 		return s.mapOpenAIWSPassthroughDialError(err, statusCode, handshakeHeaders)
 	}
@@ -1374,24 +1374,27 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				if (eventType == "error" || eventType == "response.failed") && markOpenAIWSV2PassthroughCyberPolicy(c, payload) {
 					return nil
 				}
-				errCodeRaw, errTypeRaw, errMsgRaw := parseOpenAIWSErrorEventFields(payload)
-				isPreOutputRateLimit := eventType == "error" && !wroteDownstream && isOpenAIWSRateLimitError(errCodeRaw, errTypeRaw, errMsgRaw)
-				if (eventType == "error" || eventType == "response.failed") && !failureAccountSideEffectsApplied && !isPreOutputRateLimit {
+				errCodeRaw, errTypeRaw, errMsgRaw := parseOpenAIWSFailureEventFields(eventType, payload)
+				isFailureEvent := eventType == "error" || eventType == "response.failed"
+				isPreOutputRateLimit := isFailureEvent && !wroteDownstream && isOpenAIWSRateLimitError(errCodeRaw, errTypeRaw, errMsgRaw)
+				if isFailureEvent && !failureAccountSideEffectsApplied && !isPreOutputRateLimit {
 					failureAccountSideEffectsApplied = s.handleOpenAIWSFailureAccountSideEffects(ctx, account, capturedSessionModel, handshakeHeaders, payload)
 				}
-				if eventType != "error" {
+				if !isFailureEvent {
 					return nil
 				}
-				capacityShed := account.Platform == PlatformOpenAI && isOpenAIWSRequestScopedCapacityShed(errCodeRaw, errTypeRaw, errMsgRaw)
-				if capacityShed {
-					s.recordOpenAIStreamUpstreamError(c, account, false, "", "ws_error_event", payload, errMsgRaw)
-					if !wroteDownstream {
-						return &UpstreamFailoverError{
-							StatusCode:             http.StatusServiceUnavailable,
-							ResponseBody:           append([]byte(nil), payload...),
-							ResponseHeaders:        cloneHeader(handshakeHeaders),
-							RetryableOnSameAccount: true,
-							RequestScopedTransient: true,
+				if eventType == "error" {
+					capacityShed := account.Platform == PlatformOpenAI && isOpenAIWSRequestScopedCapacityShed(errCodeRaw, errTypeRaw, errMsgRaw)
+					if capacityShed {
+						s.recordOpenAIStreamUpstreamError(c, account, false, "", "ws_error_event", payload, errMsgRaw)
+						if !wroteDownstream {
+							return &UpstreamFailoverError{
+								StatusCode:             http.StatusServiceUnavailable,
+								ResponseBody:           append([]byte(nil), payload...),
+								ResponseHeaders:        cloneHeader(handshakeHeaders),
+								RetryableOnSameAccount: true,
+								RequestScopedTransient: true,
+							}
 						}
 					}
 				}
@@ -1413,7 +1416,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 						errors.New("later passthrough turn was rate limited before output"),
 					)
 				}
-				return s.newOpenAIWSRateLimitFailoverError(account, handshakeHeaders, payload, errMsgRaw)
+				return s.newOpenAIWSRateLimitFailoverError(account, openAIWSSemantic429HeadersWithBody(account, capturedSessionModel, handshakeHeaders, payload), payload, errMsgRaw)
 			},
 			OnTrace: func(event openaiwsv2.RelayTraceEvent) {
 				logOpenAIWSV2Passthrough(

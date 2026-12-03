@@ -1660,7 +1660,9 @@ func openAIStreamFailedEventSemanticStatus(payload []byte, message string) int {
 		}
 	}
 	switch {
-	case strings.Contains(combined, "rate_limit"):
+	case strings.Contains(combined, "rate_limit") ||
+		strings.Contains(combined, "usage_limit") ||
+		strings.Contains(combined, "insufficient_quota"):
 		return http.StatusTooManyRequests
 	case isOpenAIUpstreamCapacityShedError(payload, message):
 		return http.StatusServiceUnavailable
@@ -1975,8 +1977,9 @@ func (s *OpenAIGatewayService) handleOpenAIStreamTerminalAccountSideEffects(
 		accountHeaders := headers
 		if statusCode == http.StatusTooManyRequests {
 			// 普通模型的流式 429 不能继承外层 HTTP 200 的全局 quota 快照；
-			// 只有 OAuth/SetupToken 的 Spark 配额 429 才需要保留 headers 读取明确的 5h/7d reset。
-			accountHeaders = openAIWSSemantic429Headers(account, model, headers)
+			// 只有 OAuth/SetupToken 的 Spark 配额 429 才需要保留 headers 读取明确的 5h/7d reset，
+			// 同时提取事件体中内嵌的 headers。
+			accountHeaders = openAIWSSemantic429HeadersWithBody(account, model, headers, payload)
 		}
 		return statusCode, s.handleOpenAIAccountUpstreamError(ctx, account, accountStatus, accountHeaders, payload, model)
 	default:

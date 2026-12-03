@@ -786,11 +786,57 @@ func (s *OpenAIGatewayService) persistOpenAIWSRateLimitSignal(ctx context.Contex
 	}
 	// 非空 responseBody 表示已建立连接后收到的语义错误事件；握手响应头
 	// 可能只是成功连接时的全局快照，不能用于普通模型的 429 账号级限流。
-	// 实际拨号 HTTP 429 使用 nil responseBody，必须保留响应头。
+	// 实际拨号 HTTP 429 使用 persistOpenAIWSDialRateLimitSignal 保留响应头与响应体。
 	if len(responseBody) > 0 {
 		headers = openAIWSSemantic429Headers(account, model, headers)
+		if len(headers) == 0 {
+			headers = extractOpenAIWSJSONEventHeaders(responseBody)
+		}
 	}
 	s.handleOpenAIAccountUpstreamError(ctx, account, http.StatusTooManyRequests, headers, responseBody, model)
+}
+
+func (s *OpenAIGatewayService) persistOpenAIWSDialRateLimitSignal(ctx context.Context, account *Account, headers http.Header, responseBody []byte, canonicalModel ...string) {
+	if s == nil || s.rateLimitService == nil || account == nil || account.Platform != PlatformOpenAI {
+		return
+	}
+	model := firstNonEmpty(canonicalModel...)
+	if model == "" {
+		model = firstNonEmpty(gjson.GetBytes(responseBody, "model").String(), gjson.GetBytes(responseBody, "response.model").String())
+	}
+	s.handleOpenAIAccountUpstreamError(ctx, account, http.StatusTooManyRequests, headers, responseBody, model)
+}
+
+func extractOpenAIWSJSONEventHeaders(message []byte) http.Header {
+	if len(message) == 0 {
+		return nil
+	}
+	hdrField := gjson.GetBytes(message, "headers")
+	if !hdrField.Exists() || !hdrField.IsObject() {
+		return nil
+	}
+	var out http.Header
+	hdrField.ForEach(func(key, val gjson.Result) bool {
+		k := strings.TrimSpace(key.String())
+		v := strings.TrimSpace(val.String())
+		if k == "" || v == "" {
+			return true
+		}
+		if out == nil {
+			out = make(http.Header)
+		}
+		out.Set(k, v)
+		return true
+	})
+	return out
+}
+
+func openAIWSSemantic429HeadersWithBody(account *Account, model string, headers http.Header, responseBody []byte) http.Header {
+	resolved := openAIWSSemantic429Headers(account, model, headers)
+	if len(resolved) > 0 {
+		return resolved
+	}
+	return extractOpenAIWSJSONEventHeaders(responseBody)
 }
 
 func openAIWSSemantic429Headers(account *Account, model string, headers http.Header) http.Header {

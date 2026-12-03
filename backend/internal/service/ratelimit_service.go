@@ -1357,6 +1357,20 @@ func (s *RateLimitService) handle429(ctx context.Context, account *Account, head
 				slog.Info("openai_account_rate_limited", "account_id", account.ID, "reset_at", resetAt, "source", "cpr_quota")
 				return
 			}
+			if isCPRPoolQuotaExhaustedBody(responseBody) {
+				cooldown := 60 * time.Second
+				if configured, enabled := s.get429FallbackCooldown(ctx, account); enabled && configured > cooldown {
+					cooldown = configured
+				}
+				resetAt := time.Now().Add(cooldown)
+				s.notifyAccountSchedulingBlocked(account, resetAt, "429")
+				if err := s.accountRepo.SetRateLimited(ctx, account.ID, resetAt); err != nil {
+					slog.Warn("rate_limit_set_failed", "account_id", account.ID, "error", err)
+					return
+				}
+				slog.Info("openai_account_rate_limited", "account_id", account.ID, "reset_at", resetAt, "source", "cpr_pool_exhausted")
+				return
+			}
 		}
 	}
 
@@ -1473,6 +1487,25 @@ func (s *RateLimitService) handle429(ctx context.Context, account *Account, head
 	}
 
 	slog.Info("account_rate_limited", "account_id", account.ID, "reset_at", resetAt)
+}
+
+func isCPRPoolQuotaExhaustedBody(responseBody []byte) bool {
+	if len(responseBody) == 0 {
+		return false
+	}
+	candidate := ""
+	if gjson.ValidBytes(responseBody) {
+		candidate = firstNonEmpty(
+			gjson.GetBytes(responseBody, "response.error.message").String(),
+			gjson.GetBytes(responseBody, "error.message").String(),
+			gjson.GetBytes(responseBody, "message").String(),
+		)
+	} else {
+		candidate = string(responseBody)
+	}
+	lower := strings.ToLower(strings.TrimSpace(candidate))
+	return strings.Contains(lower, "no eligible gateway account has quota") ||
+		strings.Contains(lower, "all eligible accounts have exhausted their quota")
 }
 
 func (s *RateLimitService) apply429FallbackRateLimit(ctx context.Context, account *Account, reason string) {

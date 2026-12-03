@@ -67,6 +67,10 @@ func TestOpenAIWSIngressEventStartsUnsafeOutput(t *testing.T) {
 		{eventType: "response.created", want: false},
 		{eventType: "response.in_progress", want: false},
 		{eventType: "response.queued", want: false},
+		{eventType: "response.metadata", want: true},
+		{eventType: "codex.rate_limits", want: true},
+		{eventType: "rate_limits.updated", want: true},
+		{eventType: "codex.response.metadata", want: true},
 		{eventType: "error", want: false},
 		{eventType: "response.output_text.delta", want: true},
 		{eventType: "response.output_item.added", want: true},
@@ -77,6 +81,48 @@ func TestOpenAIWSIngressEventStartsUnsafeOutput(t *testing.T) {
 			require.Equal(t, tc.want, openAIWSIngressEventStartsUnsafeOutput(tc.eventType, nil))
 		})
 	}
+}
+
+func TestOpenAIWSPhase1UsageLimitHelpers(t *testing.T) {
+	t.Run("stream semantic status classifies usage_limit and insufficient_quota as 429", func(t *testing.T) {
+		usageLimitBody := []byte(`{"type":"response.failed","response":{"error":{"code":"usage_limit_reached","type":"usage_limit_reached","message":"The usage limit has been reached"}}}`)
+		require.Equal(t, http.StatusTooManyRequests, openAIStreamFailedEventSemanticStatus(usageLimitBody, "The usage limit has been reached"))
+		require.True(t, openAIStreamFailedEventShouldFailover(usageLimitBody, "The usage limit has been reached"))
+		require.True(t, openAIStreamErrorEventShouldFailover(usageLimitBody, "The usage limit has been reached"))
+
+		quotaBody := []byte(`{"type":"error","error":{"code":"insufficient_quota","type":"insufficient_quota","message":"quota exceeded"}}`)
+		require.Equal(t, http.StatusTooManyRequests, openAIStreamFailedEventSemanticStatus(quotaBody, "quota exceeded"))
+		require.True(t, openAIStreamErrorEventShouldFailover(quotaBody, "quota exceeded"))
+	})
+
+	t.Run("parseOpenAIWSFailureEventFields reads response.failed error fields", func(t *testing.T) {
+		payload := []byte(`{"type":"response.failed","response":{"id":"resp_1","error":{"code":"usage_limit_reached","type":"usage_limit_reached","message":"The usage limit has been reached"}}}`)
+		code, errType, msg := parseOpenAIWSFailureEventFields("response.failed", payload)
+		require.Equal(t, "usage_limit_reached", code)
+		require.Equal(t, "usage_limit_reached", errType)
+		require.Equal(t, "The usage limit has been reached", msg)
+	})
+
+	t.Run("openAIWSIngressTurnCanFailoverInPlace checks turn, previous_response_id, and tool coverage", func(t *testing.T) {
+		plain := []byte(`{"type":"response.create","model":"gpt-5.1","input":"hello"}`)
+		selfContained := []byte(`{"type":"response.create","model":"gpt-5.1","input":[{"type":"function_call","call_id":"c1","name":"ls","arguments":"{}"},{"type":"function_call_output","call_id":"c1","output":"ok"}]}`)
+		orphan := []byte(`{"type":"response.create","model":"gpt-5.1","input":[{"type":"function_call_output","call_id":"c_missing","output":"ok"}]}`)
+
+		require.True(t, openAIWSIngressTurnCanFailoverInPlace(1, "", plain))
+		require.True(t, openAIWSIngressTurnCanFailoverInPlace(1, "", selfContained))
+		require.False(t, openAIWSIngressTurnCanFailoverInPlace(1, "", orphan))
+		require.False(t, openAIWSIngressTurnCanFailoverInPlace(1, "resp_prev", selfContained))
+		require.False(t, openAIWSIngressTurnCanFailoverInPlace(2, "", selfContained))
+	})
+
+	t.Run("isCPRPoolQuotaExhaustedBody and extractOpenAIWSJSONEventHeaders", func(t *testing.T) {
+		cprBody := []byte(`{"type":"error","headers":{"x-codex-primary-used-percent":"100"},"error":{"code":"usage_limit_reached","type":"usage_limit_reached","message":"No eligible gateway account has quota for this request."}}`)
+		require.True(t, isCPRPoolQuotaExhaustedBody(cprBody))
+		require.True(t, isCPRPoolQuotaExhaustedBody([]byte(`{"error":{"message":"All eligible accounts have exhausted their quota."}}`)))
+		require.False(t, isCPRPoolQuotaExhaustedBody([]byte(`{"error":{"message":"ordinary error"}}`)))
+		hdrs := extractOpenAIWSJSONEventHeaders(cprBody)
+		require.Equal(t, "100", hdrs.Get("x-codex-primary-used-percent"))
+	})
 }
 
 func TestOpenAIWSCapacityShedErrorClassification(t *testing.T) {

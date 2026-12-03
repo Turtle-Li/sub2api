@@ -168,3 +168,77 @@ func TestForwardOpenAIWSV2_MarksCyberPolicyForFailureEventShapes(t *testing.T) {
 		})
 	}
 }
+
+func TestForwardOpenAIWSV2_UsageLimitPreOutputReturnsFailoverError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	cases := []struct {
+		name   string
+		stream bool
+		events [][]byte
+	}{
+		{
+			name:   "stream_metadata_then_error_usage_limit_reached",
+			stream: true,
+			events: [][]byte{
+				[]byte(`{"type":"response.metadata","headers":{"x-request-id":"req_cpr"}}`),
+				[]byte(`{"type":"error","error":{"code":"usage_limit_reached","type":"usage_limit_reached","message":"No eligible gateway account has quota for this request."}}`),
+			},
+		},
+		{
+			name:   "stream_metadata_then_response_failed_usage_limit_reached",
+			stream: true,
+			events: [][]byte{
+				[]byte(`{"type":"response.metadata","headers":{"x-request-id":"req_cpr"}}`),
+				[]byte(`{"type":"response.failed","response":{"id":"resp_lim","status":"failed","error":{"code":"usage_limit_reached","type":"usage_limit_reached","message":"The usage limit has been reached"}}}`),
+			},
+		},
+		{
+			name:   "nonstream_error_usage_limit_reached",
+			stream: false,
+			events: [][]byte{
+				[]byte(`{"type":"error","error":{"code":"usage_limit_reached","type":"usage_limit_reached","message":"The usage limit has been reached"}}`),
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/openai/v1/responses", nil)
+
+			cfg := newOpenAIWSV2TestConfig()
+			cfg.Security.URLAllowlist.Enabled = false
+			cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+			cfg.Gateway.OpenAIWS.MinIdlePerAccount = 0
+			captureConn := &openAIWSCaptureConn{events: tc.events}
+			pool := newOpenAIWSConnPool(cfg)
+			pool.setClientDialerForTest(&openAIWSCaptureDialer{conn: captureConn})
+			svc := &OpenAIGatewayService{
+				cfg:              cfg,
+				httpUpstream:     &httpUpstreamRecorder{},
+				cache:            &stubGatewayCache{},
+				openaiWSResolver: NewOpenAIWSProtocolResolver(cfg),
+				toolCorrector:    NewCodexToolCorrector(),
+				openaiWSPool:     pool,
+			}
+			account := &Account{
+				ID: 5884, Name: "openai-ws-v2-limit", Platform: PlatformOpenAI,
+				Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Concurrency: 1,
+				Credentials: map[string]any{"api_key": "sk-test"},
+				Extra:       map[string]any{"responses_websockets_v2_enabled": true},
+			}
+
+			body := []byte(fmt.Sprintf(`{"model":"gpt-5.5","stream":%t,"input":"hello"}`, tc.stream))
+			result, err := svc.Forward(context.Background(), c, account, body)
+			require.Nil(t, result)
+			require.Error(t, err)
+
+			var failoverErr *UpstreamFailoverError
+			require.ErrorAs(t, err, &failoverErr, "pre-output usage_limit_reached must return UpstreamFailoverError for account switching")
+			require.Equal(t, http.StatusTooManyRequests, failoverErr.StatusCode)
+			require.Empty(t, recorder.Body.String(), "no bytes must be written to HTTP client before failover")
+		})
+	}
+}

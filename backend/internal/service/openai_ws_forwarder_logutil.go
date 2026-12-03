@@ -222,6 +222,22 @@ func parseOpenAIWSErrorEventFields(message []byte) (code string, errType string,
 	return strings.TrimSpace(values[0].String()), strings.TrimSpace(values[1].String()), strings.TrimSpace(values[2].String())
 }
 
+func parseOpenAIWSFailureEventFields(eventType string, message []byte) (code string, errType string, errMessage string) {
+	if len(message) == 0 {
+		return "", "", ""
+	}
+	if strings.TrimSpace(eventType) == "response.failed" {
+		values := gjson.GetManyBytes(message, "response.error.code", "response.error.type", "response.error.message")
+		code = strings.TrimSpace(values[0].String())
+		errType = strings.TrimSpace(values[1].String())
+		errMessage = strings.TrimSpace(values[2].String())
+		if code != "" || errType != "" || errMessage != "" {
+			return code, errType, errMessage
+		}
+	}
+	return parseOpenAIWSErrorEventFields(message)
+}
+
 func summarizeOpenAIWSErrorEventFieldsFromRaw(codeRaw, errTypeRaw, errMessageRaw string) (code string, errType string, errMessage string) {
 	code = truncateOpenAIWSLogValue(codeRaw, openAIWSLogValueMaxLen)
 	errType = truncateOpenAIWSLogValue(errTypeRaw, openAIWSLogValueMaxLen)
