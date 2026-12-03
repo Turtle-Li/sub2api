@@ -7,13 +7,15 @@ import (
 )
 
 func videoStudioModelFamily(model string) string {
-	switch strings.ToLower(strings.TrimSpace(model)) {
+	normalized := strings.ToLower(strings.TrimSpace(model))
+	if IsGoodPutWanVideoModel(normalized) {
+		return "wan"
+	}
+	switch normalized {
 	case MuseVideoModel:
 		return "muse"
 	case GoodPutH3Model, GoodPutH3FastModel:
 		return "h3"
-	case GoodPutWanVideoModel:
-		return "wan"
 	case KlingVideoModel:
 		return "kling"
 	default:

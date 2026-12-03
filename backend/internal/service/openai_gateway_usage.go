@@ -915,13 +915,13 @@ func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 	if videoCount <= 0 {
 		videoCount = 1
 	}
-	if billingModel == GoodPutWanVideoModel {
-		if n := result.VideoDurationSeconds; n < goodPutWanMinSeconds || n > goodPutWanMaxSeconds {
+	if spec, ok := goodPutWanSpec(billingModel); ok {
+		if n := result.VideoDurationSeconds; n < spec.minSeconds || n > spec.maxSeconds {
 			return &CostBreakdown{}
 		}
 		tier, ok := LookupVideoBillingResolution(result.VideoResolution)
 		key := s.apiKeyWithFreshGroupMediaPricing(ctx, apiKey)
-		if !ok || key == nil || !goodPutWanHasConfiguredPrice(key.Group, tier) {
+		if !ok || key == nil || !goodPutWanHasConfiguredPriceForModel(key.Group, billingModel, tier) {
 			return &CostBreakdown{}
 		}
 		return s.billingService.CalculateVideoCost(billingModel, tier, videoCount, result.VideoDurationSeconds, key.Group.VideoPriceConfig(), multiplier)

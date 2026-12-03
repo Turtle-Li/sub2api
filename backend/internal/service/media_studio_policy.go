@@ -96,6 +96,14 @@ func (p MediaStudioPolicy) applyDefaults() {
 	}{
 		{p.Video, GoodPutWanVideoModel, aliyunBeijing, "https://help.aliyun.com/zh/model-studio/wan3-0-video",
 			MediaStudioPerSecond, map[string]float64{"480p": 0.30, "720p": 0.60, "1080p": 1.20}},
+		{p.Video, GoodPutWanVideoPrimeModel, aliyunBeijing, "https://help.aliyun.com/zh/model-studio/wan3-0-video",
+			MediaStudioPerSecond, map[string]float64{"480p": 0.45, "720p": 0.90, "1080p": 1.80}},
+		{p.Video, GoodPutWan27T2VModel, aliyunBeijing, "https://help.aliyun.com/zh/model-studio/wan2-7-video",
+			MediaStudioPerSecond, map[string]float64{"720p": 0.60, "1080p": 1.00}},
+		{p.Video, GoodPutWan27I2VModel, aliyunBeijing, "https://help.aliyun.com/zh/model-studio/wan2-7-video",
+			MediaStudioPerSecond, map[string]float64{"720p": 0.60, "1080p": 1.00}},
+		{p.Video, GoodPutWan27R2VModel, aliyunBeijing, "https://help.aliyun.com/zh/model-studio/wan2-7-video",
+			MediaStudioPerSecond, map[string]float64{"720p": 0.60, "1080p": 1.00}},
 		{p.Video, GoodPutH3Model, "MiniMax 开放平台（中国大陆）", "https://platform.minimax.cn/docs/pricing/overview",
 			MediaStudioPerSecond, map[string]float64{mediaStudioH3OfficialTier: 0.50}},
 		{p.Image, "wan2.7-image", aliyunBeijing, "https://help.aliyun.com/zh/model-studio/wan2-7-image",
@@ -135,9 +143,19 @@ func mediaStudioPriceUnit(kind MediaStudioKind, model, tier string) MediaStudioP
 }
 
 func mediaStudioVideoOfficialTiers(model string) []string {
+	if spec, ok := goodPutWanSpec(model); ok {
+		tiers := make([]string, 0, len(spec.tiers))
+		// Keep canonical ascending resolution order (480p, 720p, 1080p).
+		for _, res := range []string{VideoBillingResolution480P, VideoBillingResolution720P, VideoBillingResolution1080P} {
+			for _, tier := range spec.tiers {
+				if tier.resolution == res {
+					tiers = append(tiers, res)
+				}
+			}
+		}
+		return tiers
+	}
 	switch model {
-	case GoodPutWanVideoModel:
-		return []string{VideoBillingResolution480P, VideoBillingResolution720P, VideoBillingResolution1080P}
 	case GoodPutH3Model:
 		return []string{mediaStudioH3OfficialTier}
 	case KlingVideoModel:

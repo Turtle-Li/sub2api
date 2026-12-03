@@ -32,11 +32,11 @@ func NormalizeVideoBillingDurationSecondsOrDefault(durationSeconds int) int {
 }
 
 func normalizeVideoBillingDurationForModel(model string, seconds int) int {
-	if model == GoodPutWanVideoModel {
+	if spec, ok := goodPutWanSpec(model); ok {
 		if seconds <= 0 {
-			return goodPutWanDefaultSeconds
+			return spec.defaultSeconds
 		}
-		return min(goodPutWanMaxSeconds, max(goodPutWanMinSeconds, seconds))
+		return min(spec.maxSeconds, max(spec.minSeconds, seconds))
 	}
 	return NormalizeVideoBillingDurationSecondsOrDefault(seconds)
 }

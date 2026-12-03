@@ -15,7 +15,7 @@ func (r *apiKeyRepository) VideoStudioGroupIDs(ctx context.Context, user int64) 
 	rows, err := r.sql.QueryContext(ctx, `SELECT g.id FROM groups g JOIN users u ON u.id=$1 AND u.status='active' AND u.deleted_at IS NULL
  WHERE g.deleted_at IS NULL AND g.status='active' AND g.platform='openai' AND g.subscription_type='standard' AND g.allow_image_generation
  AND ((NOT g.is_exclusive AND NOT u.restrict_public_groups) OR EXISTS (SELECT 1 FROM user_allowed_groups a WHERE a.user_id=u.id AND a.group_id=g.id))
- AND g.models_list_config->'models' ?| ARRAY['muse-video','minimax/h3','kling-video-v3',$2::text] ORDER BY g.sort_order,g.id`, user, service.GoodPutWanVideoModel)
+ AND g.models_list_config->'models' ?| ARRAY['muse-video','minimax/h3','kling-video-v3','wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v'] ORDER BY g.sort_order,g.id`, user)
 	if err != nil {
 		return nil, err
 	}

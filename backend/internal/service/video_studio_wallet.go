@@ -46,13 +46,14 @@ func (s *OpenAIGatewayService) StudioModelGroup(g *Group, model string) bool {
 		return false
 	}
 	if s != nil && isConfiguredUnifiedVideoGroup(s.cfg, g) {
+		if IsGoodPutWanVideoModel(model) {
+			return s.cfg != nil && s.cfg.Gateway.GoodPutVideoWanEnabled
+		}
 		switch model {
 		case MuseVideoModel:
 			return true
 		case KlingVideoModel:
 			return s.CanSubmitKlingVideo(g)
-		case GoodPutWanVideoModel:
-			return s.cfg != nil && s.cfg.Gateway.GoodPutVideoWanEnabled
 		case GoodPutH3Model:
 			return true
 		default:
@@ -71,7 +72,7 @@ func (s *OpenAIGatewayService) StudioModelGroup(g *Group, model string) bool {
 	if model == KlingVideoModel {
 		return (IsKlingVideoGroup(g) && g.IsExclusive) || (s != nil && isConfiguredKlingVideoGroup(s.cfg, g))
 	}
-	if model == GoodPutWanVideoModel {
+	if IsGoodPutWanVideoModel(model) {
 		return s != nil && isConfiguredGoodPutWanVideoGroup(s.cfg, g)
 	}
 	if !IsGoodPutVideoModel(model) || !IsGoodPutVideoGroup(g) || !s.goodPutPublicGroup(g) {

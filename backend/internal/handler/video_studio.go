@@ -413,7 +413,7 @@ func matchesStudioGrant(key *service.APIKey, job service.VideoStudioJob) bool {
 	if job.Model == service.KlingVideoModel {
 		return service.IsKlingVideoGroup(g) || service.IsUnifiedVideoGroup(g)
 	}
-	if job.Model == service.GoodPutWanVideoModel {
+	if service.IsGoodPutWanVideoModel(job.Model) {
 		return service.IsGoodPutWanVideoGroup(g) || service.IsUnifiedVideoGroup(g)
 	}
 	return service.IsGoodPutVideoModel(job.Model) && (service.IsGoodPutVideoGroup(g) || service.IsUnifiedVideoGroup(g))
@@ -677,10 +677,14 @@ func studioReceiptState(model, id string, r studioResult) (string, bool) {
 		matches = service.IsMuseVideoTaskID(id)
 	case service.GoodPutH3Model:
 		matches = service.IsGoodPutVideoTaskID(id) || service.IsWorkBuddyVideoTaskID(id)
-	case service.GoodPutH3FastModel, service.GoodPutWanVideoModel:
+	case service.GoodPutH3FastModel:
 		matches = service.IsGoodPutVideoTaskID(id)
 	case service.KlingVideoModel:
 		matches = service.IsWorkBuddyVideoTaskID(id)
+	default:
+		if service.IsGoodPutWanVideoModel(model) {
+			matches = service.IsGoodPutVideoTaskID(id)
+		}
 	}
 	if r.status < 200 || r.status >= 300 || r.payload.ID != id || !matches {
 		return "", false

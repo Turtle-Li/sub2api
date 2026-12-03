@@ -1,5 +1,5 @@
 import { isOfficialMediaPrice, mediaDiscount, type OfficialMediaPrice } from '@/utils/mediaPrice'
-import { videoDurationMode, type VideoModel } from './api'
+import { isWanVideoId, videoDurationMode, type VideoModel } from './api'
 
 export type VideoMaterialMode = 'text' | 'first_frame' | 'first_last_frame' | 'references'
 export type VideoOfficialPrice = OfficialMediaPrice & {
@@ -7,7 +7,7 @@ export type VideoOfficialPrice = OfficialMediaPrice & {
 }
 
 export function isWanVideoModel(model: Pick<VideoModel, 'id' | 'provider'> | null | undefined): boolean {
-  return Boolean(model && (model.id === 'wan/wan3.0-video' || model.provider === 'wan'))
+  return Boolean(model && (model.provider === 'wan' || isWanVideoId(model.id)))
 }
 
 export function videoQuoteAmount(model: VideoModel | null, size: string, seconds: number): number | null {

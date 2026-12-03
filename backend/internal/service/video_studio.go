@@ -169,7 +169,16 @@ type VideoStudioModel struct {
 	GroupID              int64                                    `json:"-"`
 }
 
-var videoStudioCatalogueModels = [...]string{MuseVideoModel, GoodPutH3Model, KlingVideoModel, GoodPutWanVideoModel}
+var videoStudioCatalogueModels = [...]string{
+	MuseVideoModel,
+	GoodPutH3Model,
+	KlingVideoModel,
+	GoodPutWanVideoModel,
+	GoodPutWanVideoPrimeModel,
+	GoodPutWan27T2VModel,
+	GoodPutWan27I2VModel,
+	GoodPutWan27R2VModel,
+}
 
 func isVideoStudioCatalogueModel(id string) bool {
 	return slices.Contains(videoStudioCatalogueModels[:], id)
@@ -210,19 +219,25 @@ func studioModel(id string) VideoStudioModel {
 		m.MaxReferences = 0
 		m.ReferenceKinds = []string{"image"}
 		m.Sizes = []string{"1280x720", "720x1280", "720x720"}
-	case GoodPutWanVideoModel:
-		m.Provider = "wan"
-		m.Label = "万相 3.0"
-		m.MinSeconds, m.MaxSeconds, m.DefaultSeconds = goodPutWanMinSeconds, goodPutWanMaxSeconds, goodPutWanDefaultSeconds
-		m.SupportsFrames = true
-		m.SupportsSeed = true
-		m.SupportsAudio = true
-		m.SupportsWatermark = true
-		m.SupportsPromptExtend = true
-		m.MaxReferences = 0
-		m.ReferenceKinds = []string{"image"}
-		for _, tier := range goodPutWanVideoTiers {
-			m.Sizes = append(m.Sizes, tier.sizes[:]...)
+	default:
+		if spec, ok := goodPutWanSpec(id); ok {
+			m.Provider = "wan"
+			m.Label = spec.label
+			m.MinSeconds, m.MaxSeconds, m.DefaultSeconds = spec.minSeconds, spec.maxSeconds, spec.defaultSeconds
+			m.SupportsFrames = spec.supportsFrames
+			m.SupportsSeed = true
+			m.SupportsAudio = spec.supportsAudio
+			m.SupportsWatermark = true
+			m.SupportsPromptExtend = true
+			m.MaxReferences = spec.maxReferences
+			if len(spec.referenceKinds) > 0 {
+				m.ReferenceKinds = slices.Clone(spec.referenceKinds)
+			} else {
+				m.ReferenceKinds = nil
+			}
+			for _, tier := range spec.tiers {
+				m.Sizes = append(m.Sizes, tier.sizes[:]...)
+			}
 		}
 	}
 	return m
@@ -271,7 +286,7 @@ func (s *OpenAIGatewayService) videoStudioModels(ctx context.Context, wallets []
 		g := k.Group
 		for _, id := range videoStudioCatalogueModels {
 			if seen[id] || !s.StudioModelGroup(g, id) || (id == KlingVideoModel && !s.CanSubmitKlingVideo(g)) ||
-				(id == GoodPutWanVideoModel && !s.CanSubmitGoodPutVideo(g)) {
+				(IsGoodPutWanVideoModel(id) && !s.CanSubmitGoodPutVideo(g)) {
 				continue
 			}
 			mapped := slices.ContainsFunc(accountsByGroup[g.ID], func(a VideoStudioCatalogueAccount) bool {
@@ -286,8 +301,10 @@ func (s *OpenAIGatewayService) videoStudioModels(ctx context.Context, wallets []
 						(s.PreferWorkBuddyVideoH3(g) && s.workBuddyVideoAccountMatches(&a.Account, id, a.HasAPIKey))
 				case KlingVideoModel:
 					return s.workBuddyVideoAccountMatches(&a.Account, id, a.HasAPIKey)
-				case GoodPutWanVideoModel:
-					return a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityGoodPutVideo) && a.GetModelMapping()[id] == id
+				default:
+					if IsGoodPutWanVideoModel(id) {
+						return a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityGoodPutVideo) && a.GetModelMapping()[id] == id
+					}
 				}
 				return false
 			})
@@ -323,7 +340,7 @@ func (s *OpenAIGatewayService) priceVideoStudioModel(ctx context.Context, k *API
 	// No channel fallback or inferred default can create a Studio quote.
 	var card *ResolvedPricing
 	consumption := 1.0
-	if m.ID != GoodPutWanVideoModel && s.resolver != nil && matchGroupModelPricing(k.Group, m.ID) != nil {
+	if !IsGoodPutWanVideoModel(m.ID) && s.resolver != nil && matchGroupModelPricing(k.Group, m.ID) != nil {
 		r := s.resolveOpenAIChannelPricing(ctx, m.ID, k)
 		if r != nil && r.Source == PricingSourceGroup && r.Mode == BillingModeVideo {
 			card = r
@@ -357,9 +374,9 @@ func (s *OpenAIGatewayService) priceVideoStudioModel(ctx context.Context, k *API
 		return quotes, true
 	}
 	var priceTable any
-	if m.ID == GoodPutWanVideoModel {
+	if spec, ok := goodPutWanSpec(m.ID); ok {
 		m.SizeQuotes = make(map[string]map[int]float64, len(m.Sizes))
-		for _, tier := range goodPutWanVideoTiers {
+		for _, tier := range spec.tiers {
 			quotes, ok := quoteTier(tier.resolution)
 			if !ok {
 				return false
@@ -368,8 +385,8 @@ func (s *OpenAIGatewayService) priceVideoStudioModel(ctx context.Context, k *API
 				m.SizeQuotes[size] = quotes
 			}
 		}
-		m.Quotes = m.SizeQuotes[goodPutWanDefaultSize]
-		priceTable = []any{goodPutWanDefaultSize, m.SizeQuotes}
+		m.Quotes = m.SizeQuotes[spec.defaultSize]
+		priceTable = []any{spec.defaultSize, m.SizeQuotes}
 	} else {
 		var ok bool
 		m.Quotes, ok = quoteTier(VideoBillingResolution720P)

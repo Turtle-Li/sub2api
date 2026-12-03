@@ -39,7 +39,7 @@ func (r *usageBillingRepository) WorkBuddyVideoJobs() service.WorkBuddyVideoJobR
 }
 
 func (r *usageBillingRepository) ReserveVideoJob(ctx context.Context, job service.DurableVideoJob, publicEnabled bool) error {
-	if job.Model != service.GoodPutWanVideoModel {
+	if !service.IsGoodPutWanVideoModel(job.Model) {
 		job.Resolution = service.VideoBillingResolution720P
 	}
 	return videoJobLedger{r, goodPutVideoTable}.ReserveVideoJob(ctx, job, publicEnabled)
@@ -69,7 +69,7 @@ func (r *usageBillingRepository) CompleteGoodPutVideoJob(ctx context.Context, id
 	// Wan extends the ledger's range, but an out-of-range legacy H3 meter
 	// is still invalid, not a routine no-op such as a duplicated settlement.
 	var legacy bool
-	if err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM goodput_video_jobs WHERE id=$1 AND model<>$2)`, id, service.GoodPutWanVideoModel).Scan(&legacy); err != nil {
+	if err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM goodput_video_jobs WHERE id=$1 AND model NOT IN ('wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v'))`, id).Scan(&legacy); err != nil {
 		return false, err
 	}
 	if legacy {
@@ -111,18 +111,18 @@ func (r videoJobLedger) ReserveVideoJob(ctx context.Context, job service.Durable
 	// For a newly public Wan/Kling channel, verify the exact live catalogue under
 	// the same transaction as the hold; a stale service snapshot cannot broaden it.
 	if err := tx.QueryRowContext(ctx, `SELECT is_exclusive FROM groups WHERE id=$1 AND deleted_at IS NULL AND status='active'
-		AND (is_exclusive OR $2::text NOT IN ('wan/wan3.0-video','kling-video-v3') OR
+		AND (is_exclusive OR $2::text NOT IN ('wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v','kling-video-v3') OR
 		 (platform='openai' AND subscription_type='standard' AND allow_image_generation AND models_list_config @> '{"enabled":true}'::jsonb
 		  AND (models_list_config->'models'=jsonb_build_array($2::text)
 		       OR (models_list_config->'models' ? $2::text
 		           AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(models_list_config->'models') AS m(val)
-		                           WHERE m.val NOT IN ('muse-video','minimax/h3','minimax/h3-fast','wan/wan3.0-video','kling-video-v3')))))) FOR SHARE`, job.GroupID, job.Model).Scan(&exclusive); errors.Is(err, sql.ErrNoRows) {
+		                           WHERE m.val NOT IN ('muse-video','minimax/h3','minimax/h3-fast','wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v','kling-video-v3')))))) FOR SHARE`, job.GroupID, job.Model).Scan(&exclusive); errors.Is(err, sql.ErrNoRows) {
 		return service.ErrGoodPutVideoGroup
 	} else if err != nil {
 		return err
 	}
 	if !exclusive && (!publicEnabled || r.table == hiAPIVideoTable ||
-		(job.Model == service.KlingVideoModel && r.table != workBuddyVideoTable) || (job.Model == service.GoodPutWanVideoModel && r.table != goodPutVideoTable)) {
+		(job.Model == service.KlingVideoModel && r.table != workBuddyVideoTable) || (service.IsGoodPutWanVideoModel(job.Model) && r.table != goodPutVideoTable)) {
 		return service.ErrGoodPutVideoGroup
 	}
 	// Wallet first, then API key, matching normal usage billing lock order.
@@ -323,7 +323,7 @@ func (r videoJobLedger) transitionVideoJob(ctx context.Context, id, state string
 				AND (state='pending' OR (state='review' AND review_reason IN ('','completed_usage_unverified')))
 				AND ((model='minimax/h3' AND $3 BETWEEN 4 AND seconds)
 				 OR (model='minimax/h3-fast' AND $3 BETWEEN 5 AND LEAST(14,seconds))
-				 OR (model='wan/wan3.0-video' AND $3 BETWEEN 2 AND seconds))`
+				 OR (model IN ('wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v') AND $3 BETWEEN 2 AND seconds))`
 			args = append(args, billedSeconds)
 		case "failed":
 			// A review with a bound receipt can represent an earlier completion
@@ -403,7 +403,9 @@ func (r videoJobLedger) checkStudioReservation(ctx context.Context, tx *sql.Tx, 
 	}
 	var allowed bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM groups g JOIN users u ON u.id=$1 WHERE g.id=$2 AND g.deleted_at IS NULL AND g.status='active' AND g.subscription_type='standard' AND g.platform='openai' AND g.allow_image_generation AND COALESCE((g.models_list_config->>'enabled')::boolean,false) AND (g.models_list_config->'models') ? $3
-		 AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(g.models_list_config->'models') AS model_id WHERE NOT (CASE WHEN $3='muse-video' THEN model_id IN ('muse-video','muse-image','muse-spark') WHEN $3 IN ('kling-video-v3','wan/wan3.0-video') THEN model_id=$3 ELSE model_id IN ('minimax/h3','minimax/h3-fast') END)) AND ((NOT g.is_exclusive OR $4) AND NOT u.restrict_public_groups OR EXISTS(SELECT 1 FROM user_allowed_groups a WHERE a.user_id=u.id AND a.group_id=g.id)))`, job.UserID, job.GroupID, job.Model, job.StudioGroupShared).Scan(&allowed)
+		 AND (NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(g.models_list_config->'models') AS model_id WHERE NOT (CASE WHEN $3='muse-video' THEN model_id IN ('muse-video','muse-image','muse-spark') WHEN $3='kling-video-v3' THEN model_id=$3 WHEN $3 IN ('wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v') THEN model_id IN ('wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v') ELSE model_id IN ('minimax/h3','minimax/h3-fast') END))
+		      OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(g.models_list_config->'models') AS model_id WHERE model_id NOT IN ('muse-video','minimax/h3','minimax/h3-fast','kling-video-v3','wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v')))
+		 AND ((NOT g.is_exclusive OR $4) AND NOT u.restrict_public_groups OR EXISTS(SELECT 1 FROM user_allowed_groups a WHERE a.user_id=u.id AND a.group_id=g.id)))`, job.UserID, job.GroupID, job.Model, job.StudioGroupShared).Scan(&allowed)
 	if err != nil {
 		return err
 	}

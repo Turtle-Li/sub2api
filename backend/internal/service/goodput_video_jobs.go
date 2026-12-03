@@ -77,7 +77,7 @@ func (s *OpenAIGatewayService) goodPutPublicGroup(group *Group) bool {
 
 func (s *OpenAIGatewayService) CanSubmitGoodPutVideo(group *Group) bool {
 	if s != nil && isConfiguredUnifiedVideoGroup(s.cfg, group) {
-		return group.ModelAllowlist.Allows(GoodPutH3Model) || (s.cfg.Gateway.GoodPutVideoWanEnabled && group.ModelAllowlist.Allows(GoodPutWanVideoModel))
+		return group.ModelAllowlist.Allows(GoodPutH3Model) || (s.cfg.Gateway.GoodPutVideoWanEnabled && groupAllowsAnyGoodPutWanModel(group))
 	}
 	if IsGoodPutWanVideoGroup(group) {
 		return s != nil && isConfiguredGoodPutWanVideoGroup(s.cfg, group) && s.cfg.Gateway.GoodPutVideoWanEnabled
@@ -118,7 +118,7 @@ func (s *OpenAIGatewayService) SubmitGoodPutVideoJob(ctx context.Context, key *A
 	key = s.apiKeyWithFreshGroupMediaPricing(ctx, key)
 	info := req.Info()
 	modelAllowed := s.CanSubmitGoodPutVideo(key.Group) && key.Group.ModelAllowlist.Allows(info.Model)
-	if modelAllowed && info.Model == GoodPutWanVideoModel {
+	if modelAllowed && IsGoodPutWanVideoModel(info.Model) {
 		modelAllowed = isConfiguredGoodPutWanVideoGroup(s.cfg, key.Group) && s.cfg != nil && s.cfg.Gateway.GoodPutVideoWanEnabled
 	}
 	if !modelAllowed || !s.hasGoodPutVideoPrice(ctx, key, info.Model) {

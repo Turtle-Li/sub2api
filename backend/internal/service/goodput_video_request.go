@@ -31,7 +31,7 @@ func (e GrokMediaEndpoint) IsGoodPutVideo() bool {
 }
 
 func IsGoodPutVideoModel(model string) bool {
-	return model == GoodPutWanVideoModel || isGoodPutH3VideoModel(model)
+	return IsGoodPutWanVideoModel(model) || isGoodPutH3VideoModel(model)
 }
 
 func isGoodPutH3VideoModel(model string) bool {
@@ -107,6 +107,14 @@ func ValidateGoodPutVideoIntent(model, size string, seconds int64, hasMedia bool
 	if model == GoodPutH3Model && size == "1344x768" && seconds == 4 && !hasMedia {
 		return errors.New("标准 H3 暂不支持 1344×768 的 4 秒纯文字请求；请选择 5 秒或更长时长后重新确认报价")
 	}
+	if spec, ok := goodPutWanSpec(model); ok {
+		if spec.requireFirstFrame && !hasMedia {
+			return errors.New("万相 2.7 图生视频必须上传首帧图片")
+		}
+		if spec.requireReferences && !hasMedia {
+			return errors.New("万相 2.7 参考生视频必须上传至少一个参考素材")
+		}
+	}
 	return nil
 }
 
@@ -132,7 +140,7 @@ func parseFrameVideoRequest(contentType string, body []byte, kling bool) (*GoodP
 		return nil, errors.New("model must be kling-video-v3")
 	}
 	if !kling && !IsGoodPutVideoModel(req.Model) {
-		return nil, errors.New("model must be minimax/h3, minimax/h3-fast, or wan/wan3.0-video")
+		return nil, errors.New("model must be a supported GoodPut video model (minimax/h3, minimax/h3-fast, wan/wan3.0-video, wan/wan3.0-video-prime, wan/wan2.7-t2v, wan/wan2.7-i2v, or wan/wan2.7-r2v)")
 	}
 	req.Prompt = strings.TrimSpace(req.Prompt)
 	if req.Prompt == "" {
@@ -140,15 +148,15 @@ func parseFrameVideoRequest(contentType string, body []byte, kling bool) (*GoodP
 	}
 	if req.Seconds == "" {
 		req.Seconds = "5"
-		if req.Model == GoodPutWanVideoModel {
-			req.Seconds = json.Number(strconv.Itoa(goodPutWanDefaultSeconds))
+		if spec, ok := goodPutWanSpec(req.Model); ok {
+			req.Seconds = json.Number(strconv.Itoa(spec.defaultSeconds))
 		}
 	}
-	if req.Model == GoodPutWanVideoModel {
+	if IsGoodPutWanVideoModel(req.Model) {
 		return parseGoodPutWanVideo(req)
 	}
 	if req.Audio != nil || req.Watermark != nil || req.PromptExtend != nil {
-		return nil, errors.New("audio, watermark, and prompt_extend are supported only by Wan 3.0")
+		return nil, errors.New("audio, watermark, and prompt_extend are supported only by Wan video models")
 	}
 	seconds, err := req.Seconds.Int64()
 	fast := req.Model == GoodPutH3FastModel

@@ -66,9 +66,10 @@ type MediaStudioVideoOfficialPrice struct {
 }
 
 func videoStudioOfficialTier(model, size string) string {
+	if IsGoodPutWanVideoModel(model) {
+		return goodPutWanVideoResolutionForModel(model, size)
+	}
 	switch model {
-	case GoodPutWanVideoModel:
-		return goodPutWanVideoResolution(size)
 	case GoodPutH3Model:
 		if size != "" && goodPutVideoCanvasAllowed(size, false) {
 			return mediaStudioH3OfficialTier
@@ -132,14 +133,16 @@ func MediaStudioVideoAdminConfig(cfg *config.Config) MediaStudioAdminVideo {
 				model.GroupID = unified
 			}
 			model.DispatchEnabled = model.GroupID > 0 && gateway.WorkBuddyVideoKlingEnabled && config.WorkBuddyVideoOrigin(gateway.WorkBuddyVideoBaseURL) != ""
-		case GoodPutWanVideoModel:
-			model.GroupID = gateway.GoodPutVideoWanGroupID
-			if unified > 0 {
-				model.GroupID = unified
+		default:
+			if _, ok := goodPutWanSpec(id); ok {
+				model.GroupID = gateway.GoodPutVideoWanGroupID
+				if unified > 0 {
+					model.GroupID = unified
+				}
+				model.DispatchEnabled = model.GroupID > 0 && gateway.GoodPutVideoWanEnabled
+				model.PriceStorage = "video_model_prices"
+				model.PriceTiers = mediaStudioVideoOfficialTiers(id)
 			}
-			model.DispatchEnabled = model.GroupID > 0 && gateway.GoodPutVideoWanEnabled
-			model.PriceStorage = "video_model_prices"
-			model.PriceTiers = []string{VideoBillingResolution480P, VideoBillingResolution720P, VideoBillingResolution1080P}
 		}
 		result.Models = append(result.Models, model)
 	}

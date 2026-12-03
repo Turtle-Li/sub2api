@@ -345,7 +345,7 @@ func (s *OpenAIGatewayService) ReadVideoStudioPoster(ctx context.Context, j Vide
 				return nil, ErrVideoStudioNotFound
 			}
 			accountID = job.AccountID
-		} else if j.Model == GoodPutWanVideoModel {
+		} else if IsGoodPutWanVideoModel(j.Model) {
 			return nil, ErrVideoStudioNotFound
 		} else {
 			pending, loadErr := s.LoadGrokVideoPendingBilling(ctx, j.Receipt, k.UserID, k.ID)

@@ -32,6 +32,12 @@ interface CachedVideoModelDisplay {
 }
 
 const isH3VideoId = (id: string): boolean => id === 'minimax/h3' || id === 'minimax/h3-fast'
+const isWanVideoId = (id: string): boolean =>
+  id === 'wan/wan3.0-video' ||
+  id === 'wan/wan3.0-video-prime' ||
+  id === 'wan/wan2.7-t2v' ||
+  id === 'wan/wan2.7-i2v' ||
+  id === 'wan/wan2.7-r2v'
 
 export function isSupportedVideoStudioModel(model: Pick<VideoModel, 'id' | 'provider'>): boolean {
   return (
@@ -39,7 +45,7 @@ export function isSupportedVideoStudioModel(model: Pick<VideoModel, 'id' | 'prov
     (model.provider === 'h3' && model.id === 'minimax/h3') ||
     (model.provider === 'goodput' && isH3VideoId(model.id)) ||
     (model.provider === 'kling' && model.id === 'kling-video-v3') ||
-    (model.provider === 'wan' && model.id === 'wan/wan3.0-video')
+    (model.provider === 'wan' && isWanVideoId(model.id))
   )
 }
 

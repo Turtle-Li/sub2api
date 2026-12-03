@@ -67,7 +67,7 @@ func (h *OpenAIGatewayHandler) forwardGoodPutVideo(ctx context.Context, c *gin.C
 	billedSeconds := task.BillableSeconds(pending.Model, pending.VideoDurationSeconds, pending.VideoResolution)
 	if opts.job != nil && opts.job.State == "completed" {
 		billedSeconds = opts.job.BilledSeconds
-		if billedSeconds == 0 && pending.Model != service.GoodPutWanVideoModel {
+		if billedSeconds == 0 && !service.IsGoodPutWanVideoModel(pending.Model) {
 			// Before actual-usage settlement, completed rows required an exact match.
 			billedSeconds = opts.job.Seconds
 		}

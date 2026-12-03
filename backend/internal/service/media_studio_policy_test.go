@@ -161,7 +161,7 @@ func TestMediaStudioVideoAdminReportsLocalBindings(t *testing.T) {
 	cfg := &config.Config{Gateway: config.GatewayConfig{GoodPutVideoPublicGroupID: 46, VideoStudioH3GroupID: 46, GoodPutVideoWanGroupID: 58}}
 	view := MediaStudioVideoAdminConfig(cfg)
 	require.False(t, view.Enabled)
-	require.Len(t, view.Models, 4)
+	require.Len(t, view.Models, 8)
 	require.Equal(t, GoodPutH3Model, view.Models[1].ID)
 	require.Equal(t, []string{"720p"}, view.Models[1].PriceTiers, "keep the internal legacy tariff key")
 	require.Equal(t, []string{"768p"}, view.Models[1].OfficialPriceTiers)
@@ -171,6 +171,12 @@ func TestMediaStudioVideoAdminReportsLocalBindings(t *testing.T) {
 	require.EqualValues(t, 58, view.Models[3].GroupID)
 	require.False(t, view.Models[3].DispatchEnabled)
 	require.Equal(t, []string{"480p", "720p", "1080p"}, view.Models[3].PriceTiers)
+	require.Equal(t, GoodPutWanVideoPrimeModel, view.Models[4].ID)
+	require.Equal(t, []string{"480p", "720p", "1080p"}, view.Models[4].PriceTiers)
+	require.Equal(t, GoodPutWan27T2VModel, view.Models[5].ID)
+	require.Equal(t, []string{"720p", "1080p"}, view.Models[5].PriceTiers)
+	require.Equal(t, GoodPutWan27I2VModel, view.Models[6].ID)
+	require.Equal(t, GoodPutWan27R2VModel, view.Models[7].ID)
 }
 
 type groupCASStub struct {

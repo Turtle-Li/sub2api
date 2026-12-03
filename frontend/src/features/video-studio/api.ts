@@ -41,12 +41,22 @@ export function isH3Video(model: Pick<VideoModel, 'id'>): boolean {
   return model.id === 'minimax/h3' || model.id === 'minimax/h3-fast'
 }
 
+export function isWanVideoId(id: string): boolean {
+  return (
+    id === 'wan/wan3.0-video' ||
+    id === 'wan/wan3.0-video-prime' ||
+    id === 'wan/wan2.7-t2v' ||
+    id === 'wan/wan2.7-i2v' ||
+    id === 'wan/wan2.7-r2v'
+  )
+}
+
 export function videoModelLabel(id: string): string {
-  return ({ 'minimax/h3': 'H3', 'minimax/h3-fast': 'H3 Fast', 'muse-video': 'Muse', 'kling-video-v3': '可灵 3.0', 'wan/wan3.0-video': '万相 3.0' } as Record<string, string>)[id] || id
+  return canonicalVideoModelLabels[id] || id
 }
 
 export function videoFrameRequestMiB(model: Pick<VideoModel, 'id'>): number | null {
-  return isH3Video(model) || model.id === 'wan/wan3.0-video' ? 8 : model.id === 'kling-video-v3' ? 4 : null
+  return isH3Video(model) || isWanVideoId(model.id) ? 8 : model.id === 'kling-video-v3' ? 4 : null
 }
 
 export function videoDurationMode(model: Pick<VideoModel, 'id' | 'provider' | 'duration_mode'>): VideoDurationMode {
@@ -60,6 +70,10 @@ const canonicalVideoModelLabels: Readonly<Record<string, string>> = {
   'minimax/h3-fast': 'H3 Fast',
   'kling-video-v3': '可灵 3.0',
   'wan/wan3.0-video': '万相 3.0',
+  'wan/wan3.0-video-prime': '万相 3.0 高速版',
+  'wan/wan2.7-t2v': '万相 2.7 文生',
+  'wan/wan2.7-i2v': '万相 2.7 图生',
+  'wan/wan2.7-r2v': '万相 2.7 参考生',
 }
 
 /** Single public display-name resolver across picker, trigger, gallery, detail, and canvas. */
@@ -240,8 +254,8 @@ export const videoStudio = {
         new TextEncoder().encode(JSON.stringify(body)).byteLength > VIDEO_IMAGE_MAX_BYTES) {
       throw new RangeError('H3 整个请求（含 Base64 和提示词）不能超过 8 MiB。')
     }
-    if (body.model === 'wan/wan3.0-video' && new TextEncoder().encode(JSON.stringify(body)).byteLength > VIDEO_IMAGE_MAX_BYTES) {
-      throw new RangeError('万相 3.0 整个请求（含 Base64 和提示词）不能超过 8 MiB。')
+    if (isWanVideoId(body.model) && new TextEncoder().encode(JSON.stringify(body)).byteLength > VIDEO_IMAGE_MAX_BYTES) {
+      throw new RangeError(`${videoModelLabel(body.model)} 整个请求（含 Base64 和提示词）不能超过 8 MiB。`)
     }
     if (body.model === 'kling-video-v3' && new TextEncoder().encode(JSON.stringify(body)).byteLength > 4 * 1024 * 1024) {
       throw new RangeError('可灵 3.0 整个请求（含 Base64 和提示词）不能超过 4 MiB。')

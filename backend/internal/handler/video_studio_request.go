@@ -276,8 +276,8 @@ func (q studioSubmission) providerBody(ctx context.Context, m service.VideoStudi
 	}
 	b, err := json.Marshal(body)
 	if service.IsGoodPutVideoModel(q.Model) && len(b) > service.GoodPutVideoRequestMaxBytes {
-		if q.Model == service.GoodPutWanVideoModel {
-			return nil, errors.New("万相 3.0 的整个请求不能超过 8 MiB，请缩小图片")
+		if service.IsGoodPutWanVideoModel(q.Model) {
+			return nil, errors.New("万相视频的整个请求不能超过 8 MiB，请缩小图片")
 		}
 		return nil, errors.New("H3 的整个请求不能超过 8 MiB，请缩小图片")
 	}

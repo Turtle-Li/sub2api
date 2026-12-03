@@ -38,9 +38,11 @@ func TestVideoStudioBooleanCapabilitiesJSON(t *testing.T) {
 			require.NoError(t, err)
 			var item map[string]any
 			require.NoError(t, json.Unmarshal(body, &item))
-			for _, field := range []string{"supports_audio", "supports_watermark", "supports_prompt_extend"} {
-				require.Equal(t, id == GoodPutWanVideoModel, item[field], field)
-			}
+			wantAudio := id == GoodPutWanVideoModel || id == GoodPutWanVideoPrimeModel
+			wantWan := IsGoodPutWanVideoModel(id)
+			require.Equal(t, wantAudio, item["supports_audio"], "supports_audio")
+			require.Equal(t, wantWan, item["supports_watermark"], "supports_watermark")
+			require.Equal(t, wantWan, item["supports_prompt_extend"], "supports_prompt_extend")
 		})
 	}
 }

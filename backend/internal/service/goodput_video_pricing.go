@@ -16,8 +16,8 @@ var goodPutDecimalPrice = regexp.MustCompile(`^[0-9]{1,6}(\.[0-9]{1,18})?$`)
 
 func (s *OpenAIGatewayService) checkGoodPutVideoCatalogPrice(ctx context.Context, account *Account, model string) error {
 	paused := &GoodPutVideoError{Status: 503, Code: "goodput_video_price_unavailable", Message: "GoodPut H3 is paused: its CNY promotion price could not be verified at or below 0.09 per second"}
-	if model == GoodPutWanVideoModel {
-		paused.Message = "GoodPut Wan 3.0 is paused: its CNY resolution-tiered prices could not be verified within the configured cost ceilings"
+	if IsGoodPutWanVideoModel(model) {
+		paused.Message = "GoodPut Wan video is paused: its CNY resolution-tiered prices could not be verified within the configured cost ceilings"
 	}
 	if _, err := s.validateUpstreamBaseURL(goodPutVideoCatalogURL); err != nil {
 		return paused
@@ -100,18 +100,26 @@ func goodPutVideoPriceAllows(data json.RawMessage, model string) bool {
 		price.Image != nil || price.Chars != nil || price.Input != nil || price.Output != nil || price.Read != nil || price.Cache != nil {
 		return false
 	}
-	if model == GoodPutWanVideoModel {
-		return price.Seconds == "" && goodPutWanCatalogTiersAllow(price.ResTiers, price.Meters)
+	if IsGoodPutWanVideoModel(model) {
+		return price.Seconds == "" && goodPutWanCatalogTiersAllowForModel(model, price.ResTiers, price.Meters)
 	}
 	return isGoodPutH3VideoModel(model) && len(price.ResTiers) == 0 && len(price.Meters) == 1 &&
 		price.Meters[0].Meter == "video_seconds" && goodPutMeterAllows(price.Seconds, price.Meters[0], 9)
 }
 
 func goodPutWanCatalogTiersAllow(prices map[string]string, meters []goodPutVideoCatalogMeter) bool {
-	if len(prices) != len(goodPutWanVideoTiers) || len(meters) != len(goodPutWanVideoTiers) {
+	return goodPutWanCatalogTiersAllowForModel(GoodPutWanVideoModel, prices, meters)
+}
+
+func goodPutWanCatalogTiersAllowForModel(model string, prices map[string]string, meters []goodPutVideoCatalogMeter) bool {
+	spec, ok := goodPutWanSpec(model)
+	if !ok {
 		return false
 	}
-	for _, tier := range goodPutWanVideoTiers {
+	if len(prices) != len(spec.tiers) || len(meters) != len(spec.tiers) {
+		return false
+	}
+	for _, tier := range spec.tiers {
 		matches := 0
 		for _, m := range meters {
 			if m.Meter == "video_seconds_"+tier.resolution && goodPutMeterAllows(prices[tier.resolution], m, tier.ceilingCents) {

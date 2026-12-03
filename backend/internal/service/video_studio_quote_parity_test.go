@@ -22,7 +22,7 @@ func TestVideoStudioDirectoryMatchesPerJobBilling(t *testing.T) {
 					s := &OpenAIGatewayService{billingService: bill, resolver: NewModelPricingResolver(nil, bill)}
 					flat, perModel, card, tier := .100000001, .222222225, .823456789, .734567891
 					g := &Group{ID: 41, Platform: PlatformOpenAI, Status: StatusActive, AllowImageGeneration: true, IsExclusive: true, SubscriptionType: SubscriptionTypeStandard, ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{id}}, VideoPrice720P: &flat, RateMultiplier: 1.37}
-					if source != "flat" || id == GoodPutWanVideoModel {
+					if source != "flat" || IsGoodPutWanVideoModel(id) {
 						g.VideoModelPrices = map[string]map[string]float64{id: {"480p": .135791357, "720p": perModel, "1080p": 1.357913579}}
 					}
 					if source == "CNY" || source == "USD" {
@@ -40,8 +40,8 @@ func TestVideoStudioDirectoryMatchesPerJobBilling(t *testing.T) {
 						require.True(t, s.priceVideoStudioModel(t.Context(), key, &m, resolveVideoRateMultiplier(key, rates.effective)))
 						for _, size := range append([]string{""}, m.Sizes...) {
 							resolution := VideoBillingResolution720P
-							if id == GoodPutWanVideoModel && size != "" {
-								resolution = goodPutWanVideoResolution(size)
+							if IsGoodPutWanVideoModel(id) && size != "" {
+								resolution = goodPutWanVideoResolutionForModel(id, size)
 							}
 							for sec := m.MinSeconds; sec <= m.MaxSeconds; sec++ {
 								cost := s.calculateOpenAIVideoCost(t.Context(), id, key, &OpenAIForwardResult{VideoCount: 1, VideoDurationSeconds: sec, VideoResolution: resolution}, rates.expected)

@@ -43,9 +43,9 @@ func (s *OpenAIGatewayService) hasGoodPutVideoPrice(ctx context.Context, key *AP
 	if key == nil || (!IsGoodPutVideoGroup(key.Group) && !isVideoStudioModelOnly(key.Group)) || !slices.Contains(key.Group.ModelAllowlist.Models, model) {
 		return false
 	}
-	if model == GoodPutWanVideoModel {
-		for _, tier := range goodPutWanVideoTiers {
-			if !goodPutWanHasConfiguredPrice(key.Group, tier.resolution) {
+	if spec, ok := goodPutWanSpec(model); ok {
+		for _, tier := range spec.tiers {
+			if !goodPutWanHasConfiguredPriceForModel(key.Group, model, tier.resolution) {
 				return false
 			}
 		}
@@ -111,12 +111,14 @@ func (t GoodPutVideoTask) BillableSeconds(model string, quotedSeconds int, quote
 	if !t.Completed() || t.seconds > quotedSeconds {
 		return 0
 	}
-	switch model {
-	case GoodPutWanVideoModel:
-		if t.seconds >= goodPutWanMinSeconds && t.seconds <= goodPutWanMaxSeconds &&
+	if spec, ok := goodPutWanSpec(model); ok {
+		if t.seconds >= spec.minSeconds && t.seconds <= spec.maxSeconds &&
 			t.resolution != "" && t.resolution == quotedResolution {
 			return t.seconds
 		}
+		return 0
+	}
+	switch model {
 	case GoodPutH3Model:
 		if t.seconds >= 4 && t.seconds <= 15 {
 			return t.seconds
