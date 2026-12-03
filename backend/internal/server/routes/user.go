@@ -26,6 +26,9 @@ func RegisterUserRoutes(
 	registerImageStudioRoutes(authenticated, h, apiKeyService, subscriptionService, cfg, settingService)
 	registerVideoStudioRoutes(authenticated, h, apiKeyService, subscriptionService, cfg, settingService)
 	if h.APIKey != nil {
+		if settingService != nil {
+			h.APIKey.SetImageStudioWalletSettings(settingService)
+		}
 		a := authenticated.Group("/studio-agent/:kind", middleware.RequestBodyLimit(4096))
 		a.GET("/settings", h.APIKey.StudioAgentManage)
 		a.POST("/keys", h.APIKey.StudioAgentManage)

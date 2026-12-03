@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -41,6 +42,24 @@ func (h *APIKeyHandler) StudioAgentManage(c *gin.Context) {
 	switch c.Request.Method {
 	case http.MethodGet:
 		channels, k, e := h.apiKeyService.StudioAgentSettings(ctx, s.UserID, kind)
+		if e == nil && kind == "image" && h.walletSettings != nil && len(channels) > 0 {
+			if cfg, cfgErr := h.walletSettings.ImageStudioWalletConfig(ctx); cfgErr == nil && cfg.GroupID > 0 {
+				for i := range channels {
+					if channels[i].ID == cfg.GroupID {
+						channels[i].Recommended = true
+					}
+				}
+				slices.SortStableFunc(channels, func(a, b service.StudioAgentChannel) int {
+					if a.Recommended == b.Recommended {
+						return 0
+					}
+					if a.Recommended {
+						return -1
+					}
+					return 1
+				})
+			}
+		}
 		if !response.ErrorFrom(c, e) {
 			response.Success(c, gin.H{"channels": channels, "key": k})
 		}

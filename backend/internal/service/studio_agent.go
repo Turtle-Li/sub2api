@@ -28,8 +28,9 @@ var (
 )
 
 type StudioAgentChannel struct {
-	ID   int64  `json:"id"`
-	Name string `json:"name"`
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Recommended bool   `json:"recommended,omitempty"`
 }
 type StudioAgentKey struct {
 	ID       int64                `json:"id"`
@@ -96,7 +97,7 @@ func eligibleStudioAgentChannel(cfg *config.Config, kind string, g *Group) bool 
 		if cfg == nil || !cfg.Gateway.VideoStudioEnabled || !GroupAllowsImageGeneration(g) {
 			return false
 		}
-		if isConfiguredUnifiedVideoGroup(cfg, g) {
+		if isConfiguredUnifiedVideoGroup(cfg, g) || IsUnifiedVideoGroup(g) {
 			return true
 		}
 		if g.IsMuseMediaOnly() && slices.Contains(g.ModelAllowlist.Models, MuseVideoModel) {
@@ -122,12 +123,38 @@ func (s *APIKeyService) StudioAgentChannels(ctx context.Context, user int64, kin
 		return nil, err
 	}
 	out := []StudioAgentChannel{}
+	hasConfiguredUnifiedVideo := false
+	if kind == "video" {
+		for i := range groups {
+			if isConfiguredUnifiedVideoGroup(s.cfg, &groups[i]) {
+				hasConfiguredUnifiedVideo = true
+				break
+			}
+		}
+	}
 	for i := range groups {
 		g := &groups[i]
 		if eligibleStudioAgentChannel(s.cfg, kind, g) {
-			out = append(out, StudioAgentChannel{ID: g.ID, Name: g.Name})
+			recommended := false
+			if kind == "video" {
+				if hasConfiguredUnifiedVideo {
+					recommended = isConfiguredUnifiedVideoGroup(s.cfg, g)
+				} else {
+					recommended = IsUnifiedVideoGroup(g)
+				}
+			}
+			out = append(out, StudioAgentChannel{ID: g.ID, Name: g.Name, Recommended: recommended})
 		}
 	}
+	slices.SortStableFunc(out, func(a, b StudioAgentChannel) int {
+		if a.Recommended == b.Recommended {
+			return 0
+		}
+		if a.Recommended {
+			return -1
+		}
+		return 1
+	})
 	return out, nil
 }
 func (s *APIKeyService) StudioAgentSettings(ctx context.Context, user int64, kind string) ([]StudioAgentChannel, *StudioAgentKey, error) {

@@ -20,13 +20,22 @@ import (
 
 // APIKeyHandler handles API key-related requests
 type APIKeyHandler struct {
-	apiKeyService *service.APIKeyService
+	apiKeyService  *service.APIKeyService
+	walletSettings imageStudioWalletSettings
 }
 
 // NewAPIKeyHandler creates a new APIKeyHandler
 func NewAPIKeyHandler(apiKeyService *service.APIKeyService) *APIKeyHandler {
 	return &APIKeyHandler{
 		apiKeyService: apiKeyService,
+	}
+}
+
+// SetImageStudioWalletSettings injects image studio wallet settings so Studio
+// Agent channel listings can mark the configured unified image group.
+func (h *APIKeyHandler) SetImageStudioWalletSettings(settings imageStudioWalletSettings) {
+	if h != nil {
+		h.walletSettings = settings
 	}
 }
 
