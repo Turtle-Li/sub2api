@@ -215,14 +215,16 @@ function jobPath(id: string) {
 }
 
 export type VideoListStatus = 'all' | 'current' | 'expired'
+export type VideoListScope = 'all' | 'wallet'
 
 export const videoStudio = {
   async models(signal?: AbortSignal) {
     return (await apiClient.get<{ enabled: boolean; items: VideoModel[] }>(`${base}/models`, session(signal))).data
   },
-  async list(cursor?: string, signal?: AbortSignal, status?: VideoListStatus) {
+  async list(cursor?: string, signal?: AbortSignal, status?: VideoListStatus, scope?: VideoListScope) {
     const params: Record<string, string | undefined> = { cursor }
     if (status) params.status = status
+    if (scope) params.scope = scope
     return (await apiClient.get<{ items: VideoJob[]; next_cursor?: string }>(`${base}/jobs`, {
       ...session(signal), params,
     })).data

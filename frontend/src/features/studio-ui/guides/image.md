@@ -1,49 +1,96 @@
 # 生图 API 接入指南（复制给 AI）
 
-你替用户通过 API 生图、查历史和保存原图。**使用用户在「API 密钥」页面创建、绑定了对应生图分组的普通 API Key（`sk-...`）；该 Key 仅作用于所绑定的生图分组，不能用于生视频。** 不使用网页 Cookie 或面板 JWT，不把密钥发给模型供应商。
+你替用户通过标准 API 生成与保存图片。**使用用户在「API 密钥」页面创建、绑定目标生图分组的普通 API Key（`sk-...`）。** 不使用网页 Cookie 或面板 JWT，不把密钥发给模型供应商。
 
-## 1. 准备一次 API Key，免费查目录
+> **独立交付说明**：通过 API 生成的图片默认**不会出现在网页生图工作台列表中，也不会占用网页个人云盘空间**，请直接由客户端或脚本保存到本地或指定存储。无论单次实时接口还是批量异步接口，请求 `2K` / `4K` 均自动走网关统一的超分调度系统，无需另行发起超分单。
 
-请用户在面板左侧「API 密钥」页面创建一把绑定目标生图分组（如 GPT Image、Gemini、豆包等）的 API Key，并配置到运行环境或项目根目录的 `.env` 文件中（例如 `SUB2_IMAGE_API_KEY=sk-...`；请确保 `.env` 已加入 `.gitignore`，切勿把真实 Key 粘贴到聊天、Markdown 或日志里）。如需使用多个生图分组，可分别为各分组建 Key 并在 `.env` 中按变量区分。下列 `$API` 是唯一接收密钥的网关：
+## 1. 准备一次 API Key 与网关地址
+
+请用户在面板左侧「API 密钥」页面创建一把绑定目标生图分组（如 GPT Image、Gemini、万相、即梦等）的普通 API Key，写入本地环境变量或项目根目录 `.env` 文件（例如 `SUB2_IMAGE_API_KEY=sk-...`；请确保 `.env` 已加入 `.gitignore`，切勿把真实密钥粘贴到聊天、Markdown 或日志里）。如需调用不同生图分组，可为各分组建 Key 并在 `.env` 中按变量区分。下列 `$API` 是唯一接收密钥的网关：
 
 ```sh
-API='{{GATEWAY_V1}}/media/image'
+API='{{GATEWAY_V1}}'
 : "${SUB2_IMAGE_API_KEY:?请先在环境变量或 .env 中设置 SUB2_IMAGE_API_KEY}"
 curl --fail-with-body -sS "$API/models" -H "Authorization: Bearer $SUB2_IMAGE_API_KEY"
 ```
 
-从返回结果读取该 Key 对应分组下可用的 `data[].id`、`provider`、`prices` 和 `capabilities`。Image 2.6 Flare / Sunburst 的 ID 分别是 `gpt-image-2.6-flare` / `gpt-image-2.6-sunburst`；Gemini 使用目录中的精确 ID 与 `vertex` / `gemini_api`。其他模型（例如 `muse-image`）也只使用目录中实际提供的项。不要根据显示名猜模型，不将网页钱包价格套到 API Key。先确认模型、尺寸、张数、计价单位与费用；若目录没有给出价格，去模型广场核对相应分组，不把缺失当免费。
+根据场景在下面 **两种标准接口** 中二选一即可：
+- **单张 / 少量实时出图或改图**：用 **方式 A（标准 OpenAI 协议 `/images/generations` & `/images/edits`）**，请求完成后直接返回图片。
+- **多张批量出图 / 批量 2K·4K 出图 / Gemini Batch**：用 **方式 B（全平台批量异步接口 `/images/batches`）**，支持全部生图平台，后端会等整组全部超分完成后统一交付，避免长耗时请求超时。
 
-## 2. 仅在用户同意后提交一单
+## 2. 方式 A：单次实时生图 / 改图（标准 OpenAI 协议）
 
-下面是 1 张 1K 方图示例，需 `jq`。把用户选择的模型、同一目录项的 provider 与提示词写入变量。为一笔创作生成并保留唯一 `REQUEST_ID`；不要用密钥当作任务编号。
-
-```sh
-: "${MODEL:?填写目录中的 id}" "${PROVIDER:?填写该条目的 provider}" "${PROMPT:?填写提示词}" "${REQUEST_ID:?请保存本单唯一标识}"
-jq -n --arg m "$MODEL" --arg p "$PROVIDER" --arg text "$PROMPT" \
-  '{model:$m,provider:$p,image_size:"1K",aspect_ratio:"1:1",items:[{custom_id:"shot-01",prompt:$text,output_count:1}]}' |
-  curl --fail-with-body -sS "$API/jobs" -H "Authorization: Bearer $SUB2_IMAGE_API_KEY" \
-    -H 'Content-Type: application/json' -H "Idempotency-Key: $REQUEST_ID" --data-binary @-
-```
-
-- `image_size`（如 1K/2K/4K）、`aspect_ratio`、`response_mime_type` 由当前分组/模型决定；只选可用规格。2K 如不可用，不得降为 1K 冒充，也不要另下超分单。
-- `items[]` 中每行使用唯一 `custom_id`；每个 `prompt` 可单独指定 `output_count`（默认 1）。`task_name` 可供搜索历史。张数影响费用。
-- 图生图：对应 item 可加 `reference_images:[{"id":"ref1","mime_type":"image/png","data":"<原图字节的纯 Base64>"}]`。不要填本地路径、预览链接或 `data:` 前缀；数量和格式以该模型能力为准。
-- 多行共用参考图时，在顶层 `shared_reference_images` 放 `{"shared_reference_id":"ref1","mime_type":"image/png","data":"<纯 Base64>"}`，在每个需要它的 item 的 `reference_images` 中以 `{"shared_reference_id":"ref1"}` 引用。`parent_batch_id` 可关联本 Key 的原任务；`metadata` 是可选的字符串键值，不放密钥或私人资料。
-
-## 3. 查历史、取回原图、对账
-
-删除或更换 API Key 前，先下载仍要保留的作品。新 Key 不会接管旧 Key 的任务；删除或禁用不是取消已受理的订单，其原始计费记录仍保留。
-
-提交后保存返回的 **`id`（`imgbatch_…`）+ 原请求标识**，使用同一 Key 查询。以下 `$JOB` 是任务 ID：
+兼容所有生图平台模型（如 `gpt-image-2.6-sunburst`、`gpt-image-2.6-flare`、Gemini、万相等，以 `$API/models` 返回的精确 ID 为准）。仅在用户确认模型、规格与价格后提交：
 
 ```sh
-curl --fail-with-body -sS "$API/jobs/$JOB" -H "Authorization: Bearer $SUB2_IMAGE_API_KEY"
-curl --fail-with-body -sS "$API/jobs/$JOB/items" -H "Authorization: Bearer $SUB2_IMAGE_API_KEY"
-curl --fail-with-body -sS "$API/jobs?limit=20" -H "Authorization: Bearer $SUB2_IMAGE_API_KEY"
-curl --fail-with-body -sS "$API/usage" -H "Authorization: Bearer $SUB2_IMAGE_API_KEY"
+# 1) 文生图（标准 OpenAI 协议）
+: "${MODEL:?填写模型 id}" "${PROMPT:?填写提示词}"
+jq -n --arg m "$MODEL" --arg p "$PROMPT" \
+  '{model:$m, prompt:$p, n:1, size:"1024x1024", response_format:"b64_json"}' |
+  curl --fail-with-body -sS "$API/images/generations" \
+    -H "Authorization: Bearer $SUB2_IMAGE_API_KEY" \
+    -H 'Content-Type: application/json' --data-binary @-
 ```
 
-检查 `success_count`、`fail_count` 和每个 item 的状态。直接交付用 `GET jobs/{id}/items/{custom_id}/content` 保存二进制；归档交付用 `GET jobs/{id}/result-files` 取 `data[].url`，在 `expires_at` 前用**无认证头、无 Cookie 的独立 GET** 下载。JSONL 是清单，不是 PNG：按行匹配任务标识、解码图片 Base64、核对 MIME 和实际尺寸。签名过期重新获取链接，不重下单、不公开签名 URL。
+```sh
+# 2) 图生图 / 改图（multipart 上传原图）
+: "${MODEL:?填写模型 id}" "${PROMPT:?填写修改要求}" "${IMAGE_FILE:?填写本地图片路径}"
+curl --fail-with-body -sS "$API/images/edits" \
+  -H "Authorization: Bearer $SUB2_IMAGE_API_KEY" \
+  -F "model=$MODEL" \
+  -F "prompt=$PROMPT" \
+  -F "image=@$IMAGE_FILE"
+```
 
-`estimated_cost` 是估算、`hold_amount` 是预留、`actual_cost` 是最终结算；`null` 不是零。`GET /usage` 返回当前 Key **在绑定分组近 30 天已入账**的 `data.items[]`，按 `model` 和 `currency` 分开，`requests` 是记录数，`charged_amount` 是该组实扣合计。没有记录不代表任务免费。面板「用量」也可按对应 API Key 名称查账。读历史不触发生成。超时、限流或回执不明时先查原任务/历史并退避；不得用新幂等键、换模型或换 Key 自动补单。401/403 时核对 Key 是否绑定了有效的生图分组、是否启用及额度状态，不向用户索取网页登录信息。
+- 直接从返回 JSON 的 `data[].b64_json` 解码落盘（或按返回的 `url` 下载）；不要把 JSON 错误体保存为图片。
+- 若请求 `2K` / `4K` 规格，网关会自动完成超分后一并返回最终高清图。
+
+## 3. 方式 B：批量异步生图（全平台通用，整组超分后统一交付）
+
+批量接口**不仅支持 Gemini / Vertex，也同样支持 GPT Image 2.6 / 2.5 / 2、万相、Seedream、Muse 等所有平台**。你只需传入目标 `model` 和多条 `items[]`，网关会自动按模型路由到对应平台并发执行、汇总整组结果；如果选择了 `2K` / `4K`，网关会**等待整组图片全部超分完成**后再把任务置为 `completed` 统一交付。
+
+```sh
+# 1) 查询当前 Key 支持批量生图的模型、可用规格与实时报价（免费）
+curl --fail-with-body -sS "$API/images/batches/models" \
+  -H "Authorization: Bearer $SUB2_IMAGE_API_KEY"
+```
+
+```sh
+# 2) 提交一笔批量任务（仅在用户确认模型、规格、张数与价格后提交，保留唯一 REQUEST_ID 防重）
+: "${MODEL:?填写批量目录中的模型 id}" "${REQUEST_ID:?请保存本单唯一标识}"
+jq -n --arg m "$MODEL" '{
+  model: $m,
+  image_size: "2K",
+  aspect_ratio: "1:1",
+  items: [
+    {custom_id: "shot-01", prompt: "第一张画面描述", output_count: 1},
+    {custom_id: "shot-02", prompt: "第二张画面描述", output_count: 1}
+  ]
+}' |
+  curl --fail-with-body -sS "$API/images/batches" \
+    -H "Authorization: Bearer $SUB2_IMAGE_API_KEY" \
+    -H 'Content-Type: application/json' \
+    -H "Idempotency-Key: $REQUEST_ID" --data-binary @-
+```
+
+- `provider` 可省略（网关按 `model` 自动匹配对应平台），也可显式传入目录返回的 `provider`。
+- 图生图可在单个 item 中传 `reference_images:[{"id":"ref1","mime_type":"image/png","data":"<纯 Base64>"}]`；多条共用参考图时放顶层 `shared_reference_images`，item 内用 `{"shared_reference_id":"ref1"}` 引用（不要传本地路径或 `data:` 前缀）。
+- 提交后保存返回的 **`id`（`imgbatch_…`）+ 原 `REQUEST_ID`**，轮询状态直至 `completed` 后及时下载（批量 API 产物默认短期交付保留，不占网页云盘，到期自动清理）：
+
+```sh
+# 3) 轮询进度、查看明细、下载成图
+curl --fail-with-body -sS "$API/images/batches/$JOB" -H "Authorization: Bearer $SUB2_IMAGE_API_KEY"
+curl --fail-with-body -sS "$API/images/batches/$JOB/items" -H "Authorization: Bearer $SUB2_IMAGE_API_KEY"
+# 逐张下载成图：
+curl --fail -sS "$API/images/batches/$JOB/items/shot-01/content" \
+  -H "Authorization: Bearer $SUB2_IMAGE_API_KEY" -o "shot-01.png"
+# 或获取归档下载链接（签名 URL 请用无认证头的独立 GET 下载）：
+curl --fail-with-body -sS "$API/images/batches/$JOB/result-files" \
+  -H "Authorization: Bearer $SUB2_IMAGE_API_KEY"
+```
+
+## 4. 费用核对与异常处理
+
+- 提交前先确认模型、尺寸、张数与计价；不要根据显示名猜模型，2K/4K 不可用时不得降为 1K 冒充。
+- 批量单中 `estimated_cost` 是估算、`hold_amount` 是预留、`actual_cost` 是最终实扣；面板「用量」页可按对应 API Key 名称查明细账单。
+- 超时、限流或回执不明时先查询原任务状态并退避，切勿更换 `Idempotency-Key`、换模型或换 Key 自动补单。401/403 时请检查 Key 是否绑定了有效的生图分组、是否启用及额度状态，不要向用户索取网页登录信息。

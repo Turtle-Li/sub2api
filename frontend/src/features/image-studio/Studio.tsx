@@ -65,9 +65,9 @@ function Workspace({ keys, wallet, directoryCurrent, userId, onAiGuide, onOpenMe
   const [api] = useState(() => {
     const controller = new AbortController()
     const walletRoutes = wallet === 'legacy' ? [] : [studioWalletRoute]
-    const routes = [...walletRoutes, ...keys.map(key => key.id)]
+    const routes = wallet === 'on' ? walletRoutes : [...walletRoutes, ...keys.map(key => key.id)]
     const modelKeys = wallet === 'on' ? walletRoutes : keys.filter(key => key.can_generate !== false).map(key => key.id)
-    const historyKeys = [...walletRoutes, ...keys.filter(key => key.has_history !== false).map(key => key.id)]
+    const historyKeys = wallet === 'on' ? walletRoutes : [...walletRoutes, ...keys.filter(key => key.has_history !== false).map(key => key.id)]
     return { client: workspaceAPI(routes, controller.signal, { modelKeys, historyKeys, userId }), controller }
   })
   const composer = useRef<HTMLDialogElement>(null)

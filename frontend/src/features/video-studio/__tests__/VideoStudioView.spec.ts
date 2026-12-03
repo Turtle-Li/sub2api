@@ -774,15 +774,15 @@ describe('作品、跟踪、取片与移动端', () => {
       .mockResolvedValueOnce({ items: [job({ status: 'failed' }), job({ id: 'older', status: 'expired' })] })
       .mockResolvedValueOnce({ items: [job({ id: 'older', status: 'expired' })] })
     mountPage(); await flushPromises(); await click('加载更多记录')
-    expect(video.list.mock.calls.map(args => [args[0], args[2]])).toEqual([[undefined, 'current'], [id, 'current']])
+    expect(video.list.mock.calls.map(args => [args[0], args[2], args[3]])).toEqual([[undefined, 'current', 'wallet'], [id, 'current', 'wallet']])
     // 默认「全部」不展示已过期卡片
     expect(current!.findAll('.vs-card')).toHaveLength(1)
     expect(current!.text()).not.toContain('内容检查未通过'); await click('详情', '.vs-card.is-failed')
     expect(get('.vs-job-details').text()).toContain('内容检查未通过'); await get('[aria-label="关闭详情"]').trigger('click'); await flushPromises()
     await click('失败'); expect(current!.findAll('.vs-card')).toHaveLength(1); await click('已完成'); expect(current!.findAll('.vs-card')).toHaveLength(0)
-    // 切换至「已过期」时向后端请求 status='expired'
+    // 切换至「已过期」时向后端请求 status='expired' 且 scope='wallet'
     await click('已过期'); await flushPromises()
-    expect(video.list).toHaveBeenLastCalledWith(undefined, expect.any(AbortSignal), 'expired')
+    expect(video.list).toHaveBeenLastCalledWith(undefined, expect.any(AbortSignal), 'expired', 'wallet')
     expect(current!.findAll('.vs-card')).toHaveLength(1)
     expect(current!.find('.vs-gallery-head .vs-ai-guide-btn').exists()).toBe(true)
     expect(current!.text()).not.toContain('管理生视频 Key')

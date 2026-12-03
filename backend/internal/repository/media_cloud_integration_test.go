@@ -43,7 +43,8 @@ func TestMediaCloudRepositoryPolicyUsageArchiveAndFIFO(t *testing.T) {
 	require.Equal(t, *catalog.Tiers[2].MediaStorageQuotaMB, policy.QuotaMB)
 	require.Equal(t, *catalog.Tiers[2].MediaRetentionDays, policy.RetentionDays)
 
-	// 3. Seed one archived video and one completed batch image job for this user.
+	// 3. Seed one web-studio archived video (KeyID = 0) and one completed web-studio batch image job (api_key_id = 0),
+	// plus API-key-submitted video & image jobs (api_key_id > 0) that must stay excluded from web personal cloud quota.
 	g := mustCreateGroup(t, client, &service.Group{
 		Name:           "MediaCloud " + uuid.NewString(),
 		Platform:       service.PlatformOpenAI,
@@ -54,13 +55,29 @@ func TestMediaCloudRepositoryPolicyUsageArchiveAndFIFO(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	vidID := uuid.NewString()
 	won, err := videoStore.ClaimVideoStudioJob(ctx, service.VideoStudioJob{
-		ID: vidID, UserID: u.ID, KeyID: k.ID, GroupID: g.ID,
+		ID: vidID, UserID: u.ID, KeyID: service.VideoStudioWalletSlot, GroupID: g.ID,
 		Model: service.GoodPutH3Model, Seconds: 5, Size: "1344x768", Fingerprint: "fp-vid-1",
 	})
 	require.NoError(t, err)
 	require.True(t, won)
 	require.NoError(t, videoStore.UpdateVideoStudioJob(ctx, u.ID, vidID, "gpv_mc1", "completed", false))
 	_, err = integrationDB.ExecContext(ctx, `UPDATE video_studio_jobs SET created_at = $3 WHERE user_id = $1 AND id = $2`, u.ID, vidID, now.Add(-3*time.Hour))
+	require.NoError(t, err)
+
+	// Also create an API-key video archive to confirm it is excluded from personal cloud accounting.
+	apiVidID := uuid.NewString()
+	won, err = videoStore.ClaimVideoStudioJob(ctx, service.VideoStudioJob{
+		ID: apiVidID, UserID: u.ID, KeyID: k.ID, GroupID: g.ID,
+		Model: service.GoodPutH3Model, Seconds: 5, Size: "1344x768", Fingerprint: "fp-vid-api",
+	})
+	require.NoError(t, err)
+	require.True(t, won)
+	require.NoError(t, videoStore.UpdateVideoStudioJob(ctx, u.ID, apiVidID, "gpv_mcapi", "completed", false))
+	_, err = mcRepo.SaveVideoStudioArchive(ctx, service.VideoStudioArchiveMetadata{
+		UserID: u.ID, JobID: apiVidID, MediaObjectKey: "video-studio/u/api/video.mp4",
+		MediaContentType: "video/mp4", MediaSizeBytes: 50 * 1024 * 1024,
+		ArchivedAt: now.Add(-4 * time.Hour), ExpiresAt: now.Add(14 * 24 * time.Hour),
+	})
 	require.NoError(t, err)
 
 	saved, err := mcRepo.SaveVideoStudioArchive(ctx, service.VideoStudioArchiveMetadata{
@@ -71,7 +88,7 @@ func TestMediaCloudRepositoryPolicyUsageArchiveAndFIFO(t *testing.T) {
 		MediaSizeBytes:   15 * 1024 * 1024,
 		PosterObjectKey:  "video-studio/u/vid1/poster.jpg",
 		ArchivedAt:       now.Add(-3 * time.Hour),
-		ExpiresAt:        now.Add(29 * 24 * time.Hour),
+		ExpiresAt:        now.Add(13 * 24 * time.Hour),
 	})
 	require.NoError(t, err)
 	require.True(t, saved)
@@ -92,23 +109,26 @@ func TestMediaCloudRepositoryPolicyUsageArchiveAndFIFO(t *testing.T) {
 	require.Equal(t, int64(15*1024*1024), found.MediaSizeBytes)
 	require.True(t, found.Visible(now).MediaArchived)
 
-	// Seed two batch image jobs: one old (evictable) and one brand-new (protected by grace period).
+	// Seed web batch image jobs (api_key_id = 0) plus one API-key batch image job (api_key_id = k.ID).
 	oldBatchID := "imgbatch_" + uuid.NewString()[:16]
 	newBatchID := "imgbatch_" + uuid.NewString()[:16]
+	apiBatchID := "imgbatch_" + uuid.NewString()[:16]
 	_, err = integrationDB.ExecContext(ctx, `
-		INSERT INTO batch_image_jobs (batch_id, user_id, provider, model, status, item_count, success_count, created_at, finished_at, output_expires_at)
+		INSERT INTO batch_image_jobs (batch_id, user_id, api_key_id, studio_group_id, provider, model, status, item_count, success_count, created_at, finished_at, output_expires_at)
 		VALUES
-		  ($1, $3, 'openai_images', 'gpt-image-2', 'completed', 2, 2, $4, $4, $6),
-		  ($2, $3, 'openai_images', 'gpt-image-2', 'completed', 1, 1, $5, $5, $6)
-	`, oldBatchID, newBatchID, u.ID, now.Add(-2*time.Hour), now.Add(-2*time.Minute), now.Add(29*24*time.Hour))
+		  ($1, $4, 0, $9, 'openai_images', 'gpt-image-2', 'completed', 2, 2, $5, $5, $7),
+		  ($2, $4, 0, $9, 'openai_images', 'gpt-image-2', 'completed', 1, 1, $6, $6, $7),
+		  ($3, $4, $8, NULL, 'openai_images', 'gpt-image-2', 'completed', 1, 1, $5, $5, $7)
+	`, oldBatchID, newBatchID, apiBatchID, u.ID, now.Add(-2*time.Hour), now.Add(-2*time.Minute), now.Add(13*24*time.Hour), k.ID, g.ID)
 	require.NoError(t, err)
 	_, err = integrationDB.ExecContext(ctx, `
 		INSERT INTO batch_image_items (job_id, custom_id, status, source_byte_length, image_count)
 		VALUES
-		  ($1, 'c1', 'succeeded', $3, 1),
-		  ($1, 'c2', 'succeeded', $4, 1),
-		  ($2, 'c1', 'succeeded', $5, 1)
-	`, oldBatchID, newBatchID, 4*1024*1024, 6*1024*1024, 5*1024*1024)
+		  ($1, 'c1', 'succeeded', $4, 1),
+		  ($1, 'c2', 'succeeded', $5, 1),
+		  ($2, 'c1', 'succeeded', $6, 1),
+		  ($3, 'c1', 'succeeded', $7, 1)
+	`, oldBatchID, newBatchID, apiBatchID, 4*1024*1024, 6*1024*1024, 5*1024*1024, 99*1024*1024)
 	require.NoError(t, err)
 
 	// 4. Verify combined usage query sums images + videos accurately.

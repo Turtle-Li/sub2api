@@ -314,7 +314,7 @@ async function load(more = false) {
   const start = revision
   listing.value = true; listError.value = false
   try {
-    const page = await videoStudio.list(more ? cursor.value : undefined, controller.signal, scope)
+    const page = await videoStudio.list(more ? cursor.value : undefined, controller.signal, scope, 'wallet')
     if (controller.signal.aborted || lifetime.signal.aborted || seq !== loadSeq) return
     const existingById = new Map<string, VideoJob>()
     for (const existing of jobs.value) existingById.set(existing.id, existing)

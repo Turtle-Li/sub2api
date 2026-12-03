@@ -66,6 +66,7 @@ func TestVideoStudioList_StatusFilter(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	now := time.Now()
 	freshID := uuid.NewString()
+	apiJobID := uuid.NewString()
 	expiredID1 := uuid.NewString()
 	expiredID2 := uuid.NewString()
 	olderFreshID := uuid.NewString()
@@ -73,6 +74,7 @@ func TestVideoStudioList_StatusFilter(t *testing.T) {
 	repo := &stubVideoListRepo{
 		jobs: []service.VideoStudioJob{
 			{ID: freshID, UserID: 7, KeyID: 0, GroupID: 46, Model: service.GoodPutH3Model, Status: "completed", Receipt: "gpv_fresh", CreatedAt: now.Add(-2 * time.Hour)},
+			{ID: apiJobID, UserID: 7, KeyID: 88, GroupID: 46, Model: service.GoodPutH3Model, Status: "completed", Receipt: "gpv_api_fresh", CreatedAt: now.Add(-3 * time.Hour)},
 			{ID: expiredID1, UserID: 7, KeyID: 0, GroupID: 46, Model: service.GoodPutH3Model, Status: "completed", Receipt: "gpv_old1", CreatedAt: now.Add(-36 * time.Hour)},
 			{ID: expiredID2, UserID: 7, KeyID: 0, GroupID: 46, Model: service.KlingVideoModel, Status: "completed", Receipt: "vjob_0123456789abcdef0123456789abcdef", CreatedAt: now.Add(-20 * time.Hour)},
 			{ID: olderFreshID, UserID: 7, KeyID: 0, GroupID: 46, Model: service.GoodPutH3Model, Status: "failed", Receipt: "", CreatedAt: now.Add(-48 * time.Hour)},
@@ -113,18 +115,26 @@ func TestVideoStudioList_StatusFilter(t *testing.T) {
 
 	code, ids, next := getIDs("?status=current")
 	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, []string{freshID, apiJobID, olderFreshID}, ids)
+	require.Empty(t, next)
+
+	code, ids, next = getIDs("?status=current&scope=wallet")
+	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, []string{freshID, olderFreshID}, ids)
 	require.Empty(t, next)
 
-	code, ids, next = getIDs("?status=expired")
+	code, ids, next = getIDs("?status=expired&scope=wallet")
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, []string{expiredID1, expiredID2}, ids)
 	require.Empty(t, next)
 
 	code, ids, _ = getIDs("")
 	require.Equal(t, http.StatusOK, code)
-	require.Equal(t, []string{freshID, expiredID1, expiredID2, olderFreshID}, ids)
+	require.Equal(t, []string{freshID, apiJobID, expiredID1, expiredID2, olderFreshID}, ids)
 
 	code, _, _ = getIDs("?status=invalid")
+	require.Equal(t, http.StatusBadRequest, code)
+
+	code, _, _ = getIDs("?scope=invalid")
 	require.Equal(t, http.StatusBadRequest, code)
 }

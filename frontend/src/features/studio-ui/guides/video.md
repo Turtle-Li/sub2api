@@ -1,73 +1,68 @@
 # 生视频 API 接入指南（复制给 AI）
 
-你替用户通过 API 生成、查询和下载视频。**使用用户在「API 密钥」页面创建、绑定了对应生视频分组的普通 API Key（`sk-...`）；该 Key 仅作用于所绑定的生视频分组，不能用于生图。** 不使用网页 Cookie 或面板 JWT，也不提交到供应商的原生地址。
+你替用户通过标准视频 API 生成、轮询和下载视频。**使用用户在「API 密钥」页面创建、绑定目标生视频分组的普通 API Key（`sk-...`）。** 不使用网页 Cookie 或面板 JWT，也不直接提交到供应商原生地址。
 
-## 1. 准备一次 API Key，先读模型和报价
+> **独立交付说明**：通过 API 生成的视频默认**不会出现在网页视频工作台列表中，也不会占用网页个人云盘空间**。成片有上游短期下载有效期，请在任务完成后及时下载保存到本地或指定存储。
 
-请用户在面板左侧「API 密钥」页面创建一把绑定目标生视频分组（如 Muse、H3、万相 3.0、可灵 3.0）的 API Key，写入本地环境变量或项目根目录的 `.env` 文件中（例如 `SUB2_VIDEO_API_KEY=sk-...`；请确保 `.env` 已加入 `.gitignore`，切勿把真实 Key 写入聊天、Markdown 或日志）。如需调用多个视频分组的模型，可分别为各分组建 Key 并在 `.env` 中按变量区分。只向原网关发送认证头：
+## 1. 准备一次 API Key，确认可用模型
+
+请用户在面板左侧「API 密钥」页面创建一把绑定目标生视频分组（如 Muse、H3、可灵 3.0、万相 3.0）的普通 API Key，写入本地环境变量或项目根目录 `.env` 文件（例如 `SUB2_VIDEO_API_KEY=sk-...`；请确保 `.env` 已加入 `.gitignore`，切勿把真实密钥写入聊天、Markdown 或日志）。如需调用多个视频分组，可分别为各分组建 Key 并在 `.env` 中按变量区分。下列 `$API` 是唯一接收密钥的网关：
 
 ```sh
-API='{{GATEWAY_V1}}/media/video'
+API='{{GATEWAY_V1}}'
 : "${SUB2_VIDEO_API_KEY:?请先在环境变量或 .env 中设置 SUB2_VIDEO_API_KEY}"
 CATALOG=$(curl --fail-with-body -sS "$API/models" -H "Authorization: Bearer $SUB2_VIDEO_API_KEY") || exit 1
-printf '%s\n' "$CATALOG" | jq '.data.items'
+printf '%s\n' "$CATALOG" | jq '.data[].id'
 ```
 
-从 **`data.items[]`** 选精确 `id`，读取 `currency`、`quotes`（默认尺寸：秒数 → 金额）、`size_quotes`（如有，显式尺寸必须使用该尺寸及秒数的报价；缺项即不提交）、`quote_id`、`sizes`、`reference_kinds`、`supports_frames`、`supports_seed`。只报价当前 Key 对应分组实际可用的模型；目录出现不保证上游当时能生成。先让用户确认模型、规格和价格。不要擅自换便宜/昂贵模型或延长时长。
+只使用当前 Key 绑定分组实际返回的模型 ID，提交前先与用户确认模型、画幅、时长与对应分组价格（可在面板「模型广场」核对各分组计价），不要擅自换模型或延长时长：
 
-| 模型 | 时长和尺寸 | 素材及可选参数 |
+| 模型 ID | 时长与画幅参数 | 参考素材与可选参数 |
 | --- | --- | --- |
-| `muse-video` | 渠道自动时长；**省略 `seconds`**。按目录 `default_seconds` 对应的 `quotes` 项报价，不承诺成片实长。`size` 使用目录画幅，或用 `native_size` 描述画幅（不同时给两者）；`resolution` 为画质意图 | `references` 支持图片/视频/音频/PDF，有序，最多 10 个；可选 `extra`、`timeout`（1–600 秒）。不支持强制首尾帧或 `seed`。|
-| `minimax/h3` | `seconds` 整数 4–15。**显式 1344×768 的纯文字单仅选 5–15 秒**。`size` 可选目录中的横版、竖版、方形等尺寸 | 可用 `first_frame` + `last_frame` 或 `references`（图片/视频/音频）；不传 `seed`。|
-| `kling-video-v3`（可灵 3.0） | 5–15 秒，使用目录画幅 | 可用首帧及配对尾帧，不传 `references`、`seed` 或万相开关。|
-| `wan/wan3.0-video`（万相 3.0） | 2–30 秒，按 `size_quotes[size][seconds]` 报价 | 可用首尾帧。目录能力允许时可传 `seed` 和布尔开关 `audio`、`watermark`、`prompt_extend`。|
+| `muse-video` | 渠道自动决定时长，**省略 `seconds`**；画幅传 `aspect_ratio`（如 `16:9` / `9:16` / `1:1`）或原生 `size`，可选 `resolution` | 参考素材传 `images: ["data:<MIME>;base64,..."]`（最多 10 个，支持图片/视频/音频/PDF；整个请求 ≤ 24 MiB）；可选 `extra`、`timeout`（1–600） |
+| `minimax/h3` | `seconds`（4–15 整数；纯文 `1344x768` 仅选 5–15）、`size`（如 `1344x768` / `768x1344` / `768x768`） | 可传 `media: [{"type":"first_frame"|"last_frame"|"reference_image"|"reference_video"|"reference_audio","url":"data:..."}]`（首尾帧与参考素材不混用；整个请求 ≤ 8 MiB） |
+| `kling-video-v3`（可灵 3.0） | `seconds`（5–15 整数）、`size`（`1280x720` / `720x1280` / `720x720`） | 可传首尾帧 `media: [{"type":"first_frame","url":"data:..."}, {"type":"last_frame","url":"data:..."}]`（整个请求 ≤ 4 MiB） |
+| `wan/wan3.0-video`（万相 3.0） | `seconds`（2–30 整数）、`size`（对应分辨率档位尺寸） | 可传首尾帧 `media`，可选 `seed` 与布尔开关 `audio`、`watermark`、`prompt_extend`（整个请求 ≤ 8 MiB） |
 
-表格说明参数，不是授权清单。**以当前 Key 对应分组实际返回的模型为准。** 历史作品中的 `minimax/h3-fast`（H3 Fast）不是新建选项。不要把历史模型当作兜底，也不要擅自换 Key 代下单。
+- 参考素材统一使用 `data:<MIME>;base64,<本地文件 Base64>`，不要填本机路径、网盘地址或上游 URL；单个素材不超过 8 MiB，`last_frame` 必须与 `first_frame` 配对。
 
-参考素材使用 `data:<MIME>;base64,<本地文件的 Base64>`，不是本机路径、网盘地址或上游 URL。`last_frame` 必须与 `first_frame` 配对，首尾帧不和 `references` 混用。单个素材至多 8 MiB；Muse 的请求总计不超过 24 MiB，H3 与万相 3.0 整个请求不超过 8 MiB，可灵 3.0 不超过 4 MiB（含 Base64 开销）。
+## 2. 确认后提交一单（`POST /v1/videos`）
 
-标准 H3 上传参考视频时，将视频放进有序的 `references`（例如第一项是 `data:video/mp4;base64,…`），保留用户指定的素材顺序。网关只派给支持参考视频的渠道；无需自己选上游，也不要为了成交而删除视频或改成首帧。没有通用参考素材时，网关按用户选择的时长、画幅和首尾帧正常调度。Muse 按目录中 `default_seconds` 对应的整单报价结算，**不是按播放器显示的成片秒数收费**。
-
-## 2. 确认后只提交一单
-
-以下是纯文字下单示例。先让用户确认模型、画幅、时长、金额和币种。设置 `MODEL`、`SIZE`、`QUOTE`（已确认报价的 `quote_id`）、`PROMPT` 和**已保存**的本单 `REQUEST_ID`（UUID）。可选时长的模型用 `VIDEO_SECONDS` 填已确认的整数；Muse 是自动时长，应留空或取消设置。带参考素材时按上表另行构造请求。
+以下为纯文字生视频示例（需 `jq`）。提交前确认 `MODEL` 在 `$CATALOG` 中可用；`muse-video` 留空 `VIDEO_SECONDS`，其他可选时长模型填写已确认的整数秒数：
 
 ```sh
-: "${CATALOG:?请先读取模型目录}" "${MODEL:?填写模型 id}" "${SIZE:?填写目录中的画幅}" "${QUOTE:?填写 quote_id}" "${PROMPT:?填写描述}" "${REQUEST_ID:?保存本单 UUID}"
-BODY=$(printf '%s\n' "$CATALOG" | jq -ce --arg m "$MODEL" --arg size "$SIZE" --arg sec "${VIDEO_SECONDS:-}" \
-  --arg q "$QUOTE" --arg p "$PROMPT" --arg id "$REQUEST_ID" '
-  first(.data.items[] | select(.id == $m and .quote_id == $q))
-  | select(.sizes | index($size) != null)
-  | (if .duration_mode == "automatic" and $sec == "" then .default_seconds
-     elif .duration_mode == "selectable" and ($sec | test("^[1-9][0-9]*$")) then ($sec | tonumber)
-     else empty end) as $n
-  | (if .size_quotes == null then .quotes else .size_quotes[$size] end) as $prices
-  | select(($prices[$n | tostring] | numbers) > 0)
-  | select(.id != "minimax/h3" or $size != "1344x768" or $n != 4)
-  | {request_id:$id, model:$m, quote_id:$q, prompt:$p, size:$size}
-    + (if .duration_mode == "automatic" then {} else {seconds:$n} end)
-') || { printf '%s\n' '模型、画幅、时长或报价不匹配；未下单。' >&2; exit 1; }
-printf '%s' "$BODY" | curl --fail-with-body -sS "$API/jobs" -H "Authorization: Bearer $SUB2_VIDEO_API_KEY" \
-    -H 'Content-Type: application/json' --data-binary @-
+: "${CATALOG:?请先读取模型列表}" "${MODEL:?填写模型 id}" "${SIZE:?填写画幅或尺寸}" "${PROMPT:?填写画面描述}"
+BODY=$(printf '%s\n' "$CATALOG" | jq -ce --arg m "$MODEL" --arg size "$SIZE" --arg sec "${VIDEO_SECONDS:-}" --arg p "$PROMPT" '
+  first(.data[] | select(.id == $m))
+  | if $m == "muse-video" then
+      select($sec == "")
+      | {model:$m, prompt:$p, aspect_ratio:$size}
+    else
+      select($sec | test("^[1-9][0-9]*$"))
+      | ($sec | tonumber) as $n
+      | select($m != "minimax/h3" or $size != "1344x768" or $n != 4)
+      | {model:$m, prompt:$p, size:$size, seconds:$n}
+    end
+') || { printf '%s\n' '模型或参数校验未通过；未下单。' >&2; exit 1; }
+printf '%s' "$BODY" | curl --fail-with-body -sS "$API/videos" \
+  -H "Authorization: Bearer $SUB2_VIDEO_API_KEY" \
+  -H 'Content-Type: application/json' --data-binary @-
 ```
 
-保存 `data.id`、模型、币种与确认价。报价变化会被拒绝：刷新目录并重新向用户确认。网络中断时先用已保存的 UUID 查原任务；同一任务标识不能改请求内容，不能改投其他 Key。受理或返回 202 **不是** 成片、交付或最终扣费证明。
+- 保存返回 JSON 中的任务 ID（`id`，作为下文 `$JOB`）。
+- 即使创建请求较慢，也不要重复发起第二次 `POST`；超时或网络抖动时先排查状态，不得换 Key 或换模型自动补单。
 
-即使创建请求较慢，也不要开第二次 POST。`submitting`（正在提交）、`queued`（排队）、`running`（生成中）都不是失败。请求超时或一时查不到原任务时，只按原 UUID 查询；不要新建 UUID 再生成。
-
-## 3. 查历史、下载、核对实扣
-
-删除或更换 API Key 前，先下载仍要保留的成片。新 Key 不会接管旧 Key 的任务；删除或禁用不是取消已受理的订单，其原始计费记录仍保留。
+## 3. 轮询状态与下载成片
 
 ```sh
-JOB="$REQUEST_ID"
-curl --fail-with-body -sS "$API/jobs/$JOB" -H "Authorization: Bearer $SUB2_VIDEO_API_KEY"
-curl --fail-with-body -sS "$API/jobs" -H "Authorization: Bearer $SUB2_VIDEO_API_KEY"
-curl --fail-with-body -sS "$API/usage" -H "Authorization: Bearer $SUB2_VIDEO_API_KEY"
-# 仅当 data.status 为 completed 后，保存到新文件名：
-curl --fail -sS "$API/jobs/$JOB/content" -H "Authorization: Bearer $SUB2_VIDEO_API_KEY" -o "video-$JOB.mp4"
+# 1) 轮询任务状态（退避间隔查询，直至 status 变为 completed 或 failed）
+curl --fail-with-body -sS "$API/videos/$JOB" \
+  -H "Authorization: Bearer $SUB2_VIDEO_API_KEY"
+
+# 2) 仅当 status 为 completed 后下载成片到本地新文件：
+curl --fail -sS "$API/videos/$JOB/content" \
+  -H "Authorization: Bearer $SUB2_VIDEO_API_KEY" -o "video-$JOB.mp4"
 ```
 
-列表 `data.items[]` / `data.next_cursor` 只查本 Key 的任务，翻页传 `?cursor=...`（传 `?status=current` 可跳过已过期成片），不会因列表读取生成新片。查询原任务时带退避；Muse 应查询到终态。检查下载字节、时长、可解码性，勿把 JSON 错误保存为 MP4。成片有保留期，请尽快取回。
-
-`charged_amount` / `charged_currency` 是任务已记录的金额/币种；缺失表示未确认。`GET /usage` 返回当前 Key **在绑定分组近 30 天已入账**的 `data.items[]`，按 `model` 和 `currency` 分开，`requests` 是记录数，`charged_amount` 是该组实扣合计。没有记录不代表任务免费。面板「用量」也可按对应 API Key 名称对账。H3 在提交时预留、按核实的计费时长最终结算；明确失败释放预留。不得按成片播放器的时长自行推算实扣。回执不明、结算待核对、限流、余额不足或登录异常，保留原 ID，不自动重试付费 POST，不索取用户 Cookie，不换 Key 或模型试单。
+- `queued`、`processing`、`in_progress`、`running` 都表示进行中，不是失败；下载后校验文件大小与可解码性，切勿把 JSON 错误响应保存为 `.mp4`。
+- 成片仅在短期有效期内可下载，请在完成后尽快取回。账单可在面板「用量」页按对应 API Key 名称核对；401/403 时请核对 Key 是否绑定了有效的视频分组、是否启用及额度状态，不要向用户索取网页登录信息。

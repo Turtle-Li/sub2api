@@ -134,6 +134,12 @@ func (h *OpenAIGatewayHandler) VideoStudioList(c *gin.Context) {
 		studioStop(c, 400, "无效的视频状态筛选")
 		return
 	}
+	scopeFilter := strings.TrimSpace(c.Query("scope"))
+	if scopeFilter != "" && scopeFilter != "all" && scopeFilter != "wallet" {
+		studioStop(c, 400, "无效的视频来源筛选")
+		return
+	}
+	walletOnly := scopeFilter == "wallet" && c.GetString(middleware.StudioAgentKindKey) != "video"
 	const page = 24
 	var listPage func(string, int) ([]service.VideoStudioJob, error)
 	if c.GetString(middleware.StudioAgentKindKey) == "video" {
@@ -153,7 +159,7 @@ func (h *OpenAIGatewayHandler) VideoStudioList(c *gin.Context) {
 		}
 	}
 	now := time.Now()
-	if statusFilter == "" || statusFilter == "all" {
+	if (statusFilter == "" || statusFilter == "all") && !walletOnly {
 		items, err := listPage(cursor, page+1)
 		if err != nil {
 			studioStop(c, 503, "暂时无法读取视频历史")
@@ -172,6 +178,7 @@ func (h *OpenAIGatewayHandler) VideoStudioList(c *gin.Context) {
 		return
 	}
 
+	filterByStatus := statusFilter == "current" || statusFilter == "expired"
 	wantExpired := statusFilter == "expired"
 	const (
 		scanBatch  = page * 2
@@ -193,8 +200,12 @@ func (h *OpenAIGatewayHandler) VideoStudioList(c *gin.Context) {
 		}
 		stoppedEarly := false
 		for _, raw := range rawItems {
+			if walletOnly && raw.KeyID != service.VideoStudioWalletSlot {
+				lastScannedID = raw.ID
+				continue
+			}
 			vis := raw.Visible(now)
-			if (vis.Status == "expired") == wantExpired {
+			if !filterByStatus || (vis.Status == "expired") == wantExpired {
 				if len(matched) < page {
 					matched = append(matched, vis)
 					lastScannedID = raw.ID

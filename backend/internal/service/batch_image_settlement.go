@@ -156,7 +156,12 @@ func (s *BatchImageSettlementService) Settle(ctx context.Context, batchID string
 	s.invalidateAuthCache(ctx, job.UserID)
 
 	now := time.Now()
-	outputExpiresAt := now.Add(s.outputRetentionAfterTerminalForUser(ctx, job.UserID))
+	isWebStudio := job.APIKeyID == nil || *job.APIKeyID <= 0
+	retention := s.outputRetentionAfterTerminal()
+	if isWebStudio {
+		retention = s.outputRetentionAfterTerminalForUser(ctx, job.UserID)
+	}
+	outputExpiresAt := now.Add(retention)
 	if err := s.Repo.MarkBatchImageJobSettled(ctx, MarkBatchImageJobSettledParams{
 		BatchID:         job.BatchID,
 		ActualCost:      actualCost,
@@ -176,7 +181,7 @@ func (s *BatchImageSettlementService) Settle(ctx context.Context, batchID string
 		return nil, s.settlementFailure(ctx, job, "SETTLEMENT_FINALIZATION_FAILED", "settlement state write failed", err)
 	}
 	s.recordUsageLog(ctx, job, actualCost, bonusCost, result.RequestID, now)
-	if s.MediaCloud != nil && job.SuccessCount > 0 {
+	if isWebStudio && s.MediaCloud != nil && job.SuccessCount > 0 {
 		s.MediaCloud.ScheduleUserQuotaSweep(job.UserID, job.BatchID)
 	}
 

@@ -80,7 +80,7 @@ it('commits the first page once instead of showing 1, 5, 10 and then 14 cards', 
     return { key: fixtureKey(route), gate, rows, client: clientWith(vi.fn(() => gate.promise)) }
   })
   vi.mocked(listKeys).mockImplementation(async (_signal, setWalletMode) => {
-    setWalletMode?.('on')
+    setWalletMode?.('hybrid')
     return scopes.slice(1).map(scope => scope.key)
   })
   vi.mocked(studioAPI).mockImplementation(key => {

@@ -68,18 +68,22 @@ func (r *mediaCloudRepository) UserMediaCloudUsage(ctx context.Context, userID i
 	err = r.db.QueryRowContext(ctx, `
 		SELECT
 			(SELECT COUNT(*) FROM video_studio_jobs v
-			 WHERE v.user_id = $1 AND v.media_object_key IS NOT NULL AND v.media_deleted_at IS NULL
+			 WHERE v.user_id = $1 AND COALESCE(v.api_key_id, 0) = 0
+			   AND v.media_object_key IS NOT NULL AND v.media_deleted_at IS NULL
 			   AND (v.media_expires_at IS NULL OR v.media_expires_at > $2)),
 			(SELECT COALESCE(SUM(v.media_size_bytes), 0) FROM video_studio_jobs v
-			 WHERE v.user_id = $1 AND v.media_object_key IS NOT NULL AND v.media_deleted_at IS NULL
+			 WHERE v.user_id = $1 AND COALESCE(v.api_key_id, 0) = 0
+			   AND v.media_object_key IS NOT NULL AND v.media_deleted_at IS NULL
 			   AND (v.media_expires_at IS NULL OR v.media_expires_at > $2)),
 			(SELECT COUNT(DISTINCT j.batch_id) FROM batch_image_jobs j
-			 WHERE j.user_id = $1 AND j.status = 'completed' AND j.output_deleted_at IS NULL
+			 WHERE j.user_id = $1 AND COALESCE(j.api_key_id, 0) = 0
+			   AND j.status = 'completed' AND j.output_deleted_at IS NULL
 			   AND (j.output_expires_at IS NULL OR j.output_expires_at > $2)),
 			(SELECT COALESCE(SUM(COALESCE(i.source_byte_length, 0)), 0)
 			 FROM batch_image_jobs j
 			 JOIN batch_image_items i ON i.job_id = j.batch_id
-			 WHERE j.user_id = $1 AND j.status = 'completed' AND j.output_deleted_at IS NULL
+			 WHERE j.user_id = $1 AND COALESCE(j.api_key_id, 0) = 0
+			   AND j.status = 'completed' AND j.output_deleted_at IS NULL
 			   AND (j.output_expires_at IS NULL OR j.output_expires_at > $2))
 	`, userID, now).Scan(&usage.VideoCount, &usage.VideoBytes, &usage.ImageCount, &usage.ImageBytes)
 	if err != nil {
@@ -159,7 +163,8 @@ func (r *mediaCloudRepository) ListOverQuotaUserIDs(ctx context.Context, now tim
 		WITH video_usage AS (
 			SELECT user_id, COALESCE(SUM(media_size_bytes), 0) AS bytes
 			FROM video_studio_jobs
-			WHERE media_object_key IS NOT NULL
+			WHERE COALESCE(api_key_id, 0) = 0
+			  AND media_object_key IS NOT NULL
 			  AND media_deleted_at IS NULL
 			  AND (media_expires_at IS NULL OR media_expires_at > $1)
 			GROUP BY user_id
@@ -168,7 +173,8 @@ func (r *mediaCloudRepository) ListOverQuotaUserIDs(ctx context.Context, now tim
 			SELECT j.user_id, COALESCE(SUM(COALESCE(i.source_byte_length, 0)), 0) AS bytes
 			FROM batch_image_jobs j
 			JOIN batch_image_items i ON i.job_id = j.batch_id
-			WHERE j.status = 'completed'
+			WHERE COALESCE(j.api_key_id, 0) = 0
+			  AND j.status = 'completed'
 			  AND j.output_deleted_at IS NULL
 			  AND (j.output_expires_at IS NULL OR j.output_expires_at > $1)
 			GROUP BY j.user_id
@@ -219,6 +225,7 @@ func (r *mediaCloudRepository) ListUserEvictableMediaAssets(ctx context.Context,
 			       COALESCE(v.poster_object_key, '') AS poster_object_key
 			FROM video_studio_jobs v
 			WHERE v.user_id = $1
+			  AND COALESCE(v.api_key_id, 0) = 0
 			  AND v.media_object_key IS NOT NULL
 			  AND v.media_deleted_at IS NULL
 			  AND v.media_size_bytes > 0
@@ -236,6 +243,7 @@ func (r *mediaCloudRepository) ListUserEvictableMediaAssets(ctx context.Context,
 			FROM batch_image_jobs j
 			LEFT JOIN batch_image_items i ON i.job_id = j.batch_id
 			WHERE j.user_id = $1
+			  AND COALESCE(j.api_key_id, 0) = 0
 			  AND j.status = 'completed'
 			  AND j.output_deleted_at IS NULL
 			  AND (j.output_expires_at IS NULL OR j.output_expires_at > $2)

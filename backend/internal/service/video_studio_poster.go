@@ -115,7 +115,7 @@ func (s *OpenAIGatewayService) CaptureVideoStudioMedia(ctx context.Context, j *V
 	if !runtimegate.SharedWorkAllowed() || j == nil || src == nil || src.open == nil || src.receipt != j.Receipt {
 		return 0
 	}
-	wantArchive := s.MediaCloudArchiveEnabled() && j.MediaObjectKey == "" && j.MediaDeletedAt == nil && j.Status == "completed"
+	wantArchive := s.MediaCloudArchiveEnabled() && j.KeyID == VideoStudioWalletSlot && j.MediaObjectKey == "" && j.MediaDeletedAt == nil && j.Status == "completed"
 	ttl := j.posterTTL(time.Now())
 	if ttl <= 0 && !wantArchive {
 		return 0

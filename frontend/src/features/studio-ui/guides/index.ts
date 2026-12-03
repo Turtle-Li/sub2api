@@ -21,5 +21,5 @@ function publicGateway(setting: string, origin: string): string {
 }
 
 export function studioGuide(kind: StudioGuideKind, setting: string, origin: string): string {
-  return guides[kind].replace('{{GATEWAY_V1}}', publicGateway(setting, origin))
+  return guides[kind].replace(/\{\{GATEWAY_V1\}\}/g, publicGateway(setting, origin))
 }

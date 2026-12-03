@@ -29,6 +29,22 @@ it('opens a priced wallet catalogue for a logged-in user with no keys', async ()
   expect(host.textContent).toContain('0.6点/张')
   expect(host.querySelector('a[href="/keys"]')).toBeNull()
 })
+it('isolates web studio gallery from external API key jobs when wallet mode is on', async () => {
+  vi.mocked(listKeys).mockImplementation(async (_signal, walletMode) => {
+    walletMode?.('on')
+    return [{ id: 88, name: 'external-api-key', group_name: 'openai', status: 'active', expired: false, quota_exhausted: false, can_generate: true, has_history: true }]
+  })
+  vi.mocked(studioAPI).mockReturnValue({
+    models: vi.fn().mockResolvedValue([]),
+    tasks: vi.fn().mockResolvedValue({ tasks: [], nextCursor: null, itemContinuations: [] }),
+    image: vi.fn(), thumbnail: vi.fn(), archivePreview: vi.fn(), submit: vi.fn(), refreshPending: vi.fn(), items: vi.fn(), cancel: vi.fn(),
+  })
+  const host = document.createElement('div'); document.body.appendChild(host)
+  const root = createRoot(host)
+  cleanup = () => { act(() => root.unmount()); host.remove() }
+  await act(async () => root.render(<Studio userId={1} />))
+  expect(vi.mocked(studioAPI).mock.calls.map(([route]) => route)).toEqual([studioWalletRoute])
+})
 it('renders cached choices before key/model requests resolve and removes them on owner change', async () => {
   cacheStudioKeys(1, [{ id: 20, name: 'studio', group_name: 'fixture', status: 'active', expired: false, quota_exhausted: false, can_generate: true, has_history: false }])
   cacheStudioModels(1, 20, [{ id: 'cached-image', provider: 'fixture', object: 'model' }])
