@@ -354,15 +354,20 @@ func TestVideoStudioJobVisibleArchivedVsLegacy(t *testing.T) {
 }
 
 func TestBatchImageSettlementUsesMembershipRetention(t *testing.T) {
+	expectedDays := []int{3, 7, 14, 21, 30, 30, 30}
+	for lvl, want := range expectedDays {
+		require.Equal(t, want, DefaultMediaRetentionDays(lvl), "level %d default retention days", lvl)
+	}
+
 	store := &fakeMediaCloudStore{
-		policy: MediaCloudPolicy{MembershipLevel: 3, QuotaMB: 5120, RetentionDays: 60},
+		policy: MediaCloudPolicy{MembershipLevel: 3, QuotaMB: 5120, RetentionDays: 21},
 	}
 	mc := NewMediaCloudService(store, nil, nil, nil)
 	settlement := &BatchImageSettlementService{
 		Config:     &config.Config{},
 		MediaCloud: mc,
 	}
-	require.Equal(t, 60*24*time.Hour, settlement.outputRetentionAfterTerminalForUser(t.Context(), 99))
+	require.Equal(t, 21*24*time.Hour, settlement.outputRetentionAfterTerminalForUser(t.Context(), 99))
 
 	// Without MediaCloud, falls back to config default.
 	fallback := &BatchImageSettlementService{Config: &config.Config{}}

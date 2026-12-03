@@ -18,13 +18,13 @@ SET media_storage_quota_mb = COALESCE(media_storage_quota_mb, CASE level
         WHEN 6 THEN 51200
     END),
     media_retention_days = COALESCE(media_retention_days, CASE level
-        WHEN 0 THEN 7
-        WHEN 1 THEN 15
-        WHEN 2 THEN 30
-        WHEN 3 THEN 60
-        WHEN 4 THEN 90
-        WHEN 5 THEN 180
-        WHEN 6 THEN 365
+        WHEN 0 THEN 3
+        WHEN 1 THEN 7
+        WHEN 2 THEN 14
+        WHEN 3 THEN 21
+        WHEN 4 THEN 30
+        WHEN 5 THEN 30
+        WHEN 6 THEN 30
     END);
 
 ALTER TABLE video_studio_jobs

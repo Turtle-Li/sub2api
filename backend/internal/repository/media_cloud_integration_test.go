@@ -22,11 +22,12 @@ func TestMediaCloudRepositoryPolicyUsageArchiveAndFIFO(t *testing.T) {
 	catalog, err := membershipRepo.Catalog(ctx)
 	require.NoError(t, err)
 	require.Len(t, catalog.Tiers, 7)
-	for _, tier := range catalog.Tiers {
+	wantDays := []int{3, 7, 14, 21, 30, 30, 30}
+	for i, tier := range catalog.Tiers {
 		require.NotNil(t, tier.MediaStorageQuotaMB)
 		require.NotNil(t, tier.MediaRetentionDays)
-		require.GreaterOrEqual(t, *tier.MediaStorageQuotaMB, service.MinMediaStorageQuotaMB)
-		require.GreaterOrEqual(t, *tier.MediaRetentionDays, service.MinMediaRetentionDays)
+		require.Equal(t, service.DefaultMediaStorageQuotaMB(i), *tier.MediaStorageQuotaMB)
+		require.Equal(t, wantDays[i], *tier.MediaRetentionDays)
 	}
 
 	// 2. Create test user and assign Lv.2 (default 2048 MB, 30 days).

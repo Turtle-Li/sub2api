@@ -42,19 +42,15 @@ func DefaultMediaStorageQuotaMB(level int) int {
 func DefaultMediaRetentionDays(level int) int {
 	switch level {
 	case 1:
-		return 15
-	case 2:
-		return 30
-	case 3:
-		return 60
-	case 4:
-		return 90
-	case 5:
-		return 180
-	case 6:
-		return 365
-	default:
 		return 7
+	case 2:
+		return 14
+	case 3:
+		return 21
+	case 4, 5, 6:
+		return 30
+	default:
+		return 3
 	}
 }
 
