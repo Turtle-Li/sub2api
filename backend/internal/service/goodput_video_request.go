@@ -62,17 +62,22 @@ func (a *Account) supportsGoodPutVideo() bool {
 	if a.Platform != PlatformOpenAI || a.Type != AccountTypeAPIKey {
 		return false
 	}
-	base := strings.TrimSuffix(strings.TrimSpace(a.GetCredential("base_url")), "/")
-	if base != goodPutVideoOrigin && base != goodPutVideoOrigin+"/v1" {
+	if !isGoodPutOriginURL(a.GetCredential("base_url")) {
 		return false
 	}
 	mapping := a.GetModelMapping()
+	hasVideo := false
 	for model, target := range mapping {
-		if !IsGoodPutVideoModel(model) || target != model {
-			return false
+		if IsGoodPutVideoModel(model) && target == model {
+			hasVideo = true
+			continue
 		}
+		if isGoodPutWanImageMapping(model, target) {
+			continue
+		}
+		return false
 	}
-	return len(mapping) > 0
+	return hasVideo
 }
 
 type goodPutVideoMedia struct {

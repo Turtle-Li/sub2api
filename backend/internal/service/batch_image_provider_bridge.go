@@ -8,11 +8,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"math/big"
 	"net/url"
 	"os"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -25,6 +27,11 @@ type bridgeImageExecutor struct {
 	runner   imageBridgeRunner
 	provider string
 	models   map[string]bridgeModel
+
+	goodPutPriceMu        sync.Mutex
+	goodPutPriceFetchedAt time.Time
+	goodPutPriceRat       *big.Rat
+	goodPutPriceProxy     string
 }
 
 func newBridgeImagesProvider(cfg *config.Config, store BatchImageProviderObjectStore, gateway *OpenAIGatewayService, provider string) *OpenAIImagesBatchProvider {
@@ -54,6 +61,11 @@ func newBridgeImagesProvider(cfg *config.Config, store BatchImageProviderObjectS
 			}
 		}
 	}
+	if provider == BatchImageProviderWan && e.goodPutWanImageAvailable() {
+		if _, ok := e.models[GoodPutWanImageModel]; !ok {
+			e.models[GoodPutWanImageModel] = defaultGoodPutWanImageBridgeModel()
+		}
+	}
 	p := NewOpenAIImagesBatchProvider(store, e, batchImageOpenAIStoragePrefix(cfg))
 	p.providerName = provider
 	return p
@@ -64,9 +76,12 @@ func (e *bridgeImageExecutor) nativeProvider() string {
 	}
 	return "seedream"
 }
-func (e *bridgeImageExecutor) available() bool {
+func (e *bridgeImageExecutor) pythonBridgeAvailable() bool {
 	info, err := os.Stat(e.runner.executable)
 	return err == nil && !info.IsDir() && info.Mode()&0111 != 0 && e.gateway != nil && e.gateway.concurrencyService != nil && len(e.models) > 0
+}
+func (e *bridgeImageExecutor) available() bool {
+	return e.pythonBridgeAvailable() || e.goodPutWanImageAvailable()
 }
 func (e *bridgeImageExecutor) validate(r OpenAIImageBatchItemRequest) error {
 	m, ok := e.models[r.Model]
@@ -81,6 +96,9 @@ func (e *bridgeImageExecutor) validate(r OpenAIImageBatchItemRequest) error {
 	return nil
 }
 func (e *bridgeImageExecutor) Execute(ctx context.Context, a *Account, r OpenAIImageBatchItemRequest, before func() error) (*OpenAIImageBatchItemResult, error) {
+	if e.provider == BatchImageProviderWan && isGoodPutWanImageAccount(a, r.Model) {
+		return e.executeGoodPutWanImage(ctx, a, r, before)
+	}
 	if err := e.validate(r); err != nil {
 		return nil, err
 	}
@@ -117,6 +135,9 @@ var bridgeTaskID = regexp.MustCompile(`^[A-Za-z0-9-]{8,100}$`)
 func (e *bridgeImageExecutor) Resume(ctx context.Context, a *Account, r OpenAIImageBatchItemRequest) (*OpenAIImageBatchItemResult, error) {
 	if e.provider != BatchImageProviderWan {
 		return nil, errors.New("synchronous bridge attempt outcome unknown; replay forbidden")
+	}
+	if isGoodPutWanImageAccount(a, r.Model) {
+		return nil, errors.New("synchronous goodput wan image attempt outcome unknown; replay forbidden")
 	}
 	exists, err := e.store.Exists(ctx, r.StateKey)
 	if err != nil {
@@ -160,7 +181,7 @@ func bridgeImageResult(response *bridgeResponse) (*OpenAIImageBatchItemResult, e
 	return result, nil
 }
 func (e *bridgeImageExecutor) call(ctx context.Context, a *Account, req bridgeRequest, before func() error) (*bridgeResponse, error) {
-	if !e.available() || a == nil || a.Platform != PlatformOpenAI || a.Type != AccountTypeAPIKey {
+	if !e.pythonBridgeAvailable() || a == nil || a.Platform != PlatformOpenAI || a.Type != AccountTypeAPIKey {
 		return nil, ErrBatchImageProviderUnsupportedAccount
 	}
 	if req.Operation == "submit" && !batchImageAccountSupportsProviderModel(e.provider, a, req.Model) {

@@ -25,7 +25,7 @@
 
 ## 二、支持的生图模型（`生图` 分组）
 
-具体可用规格（1K / 2K / 4K）、画幅比例与实时单价，请以接口 `GET /v1/images/batches/models` 返回为准：
+无论是单次实时接口（`/v1/images/generations`、`/v1/images/edits`）还是批量异步接口（`/v1/images/batches`），**均支持 `生图` 分组内的全部 15 个模型**。具体可用规格（1K / 2K / 4K）、画幅比例与实时单价，可通过 `GET /v1/models` 或 `GET /v1/images/batches/models` 查询：
 
 | 系列 | 模型 ID（精确传值） |
 | --- | --- |
@@ -122,7 +122,7 @@ curl --fail-with-body -sS "$TURTLE_API_BASE/images/batches/$JOB_ID/result-files"
 
 ## 四、方式 B：单次实时生图 / 改图（标准 OpenAI 协议）
 
-适合需要**兼容 OpenAI SDK / 单张实时同步返回**的场景（如 GPT Image 系列模型）。
+同样支持 `生图` 分组内**全部 15 个模型**（GPT Image、Gemini、万相、即梦、Muse、混元均可直接传值），适合需要**兼容 OpenAI SDK / 单张实时同步返回**的场景。
 
 ### 1. 文生图：`POST /v1/images/generations`
 
@@ -172,7 +172,7 @@ with open("output.png", "wb") as f:
     f.write(base64.b64decode(resp.data[0].b64_json))
 ```
 
-> **提示**：如果需要跨全部平台（如 Gemini、万相、即梦、混元）或需要一次生成多张 / 稳定输出 2K·4K 超分图，推荐统一使用 **方式 A（`/v1/images/batches`）**。
+> **提示**：两种方式均支持分组内全部模型。单张即时返回优先用 `/v1/images/generations`（或 `/edits`）；需要一次并发多张、或追求 2K·4K 超分防超时交付时，推荐用 `/v1/images/batches`。
 
 ---
 

@@ -313,7 +313,7 @@ func (s *BatchImagePublicService) Submit(ctx context.Context, owner BatchImageOw
 		}
 	}
 
-	provider, account, err := s.selectProviderAndAccount(ctx, owner, normalized.Provider, normalized.Model)
+	provider, account, err := s.selectProviderAndAccountForRequest(ctx, owner, normalized.Provider, normalized.Model, batchImageRequestHasReferences(normalized))
 	if err != nil {
 		return nil, err
 	}
@@ -1804,6 +1804,10 @@ func maxBatchImageReferenceImagesForModel(model string) int {
 }
 
 func (s *BatchImagePublicService) selectProviderAndAccount(ctx context.Context, owner BatchImageOwner, requestedProvider, model string) (BatchImageProvider, *Account, error) {
+	return s.selectProviderAndAccountForRequest(ctx, owner, requestedProvider, model, false)
+}
+
+func (s *BatchImagePublicService) selectProviderAndAccountForRequest(ctx context.Context, owner BatchImageOwner, requestedProvider, model string, hasReferences bool) (BatchImageProvider, *Account, error) {
 	listAccounts, err := s.batchImageAccountsForOwner(ctx, owner)
 	if err != nil {
 		return nil, nil, err
@@ -1825,14 +1829,22 @@ func (s *BatchImagePublicService) selectProviderAndAccount(ctx context.Context, 
 			}
 			return accounts[i].ID < accounts[j].ID
 		})
+		eligible := make([]Account, 0, len(accounts))
 		for i := range accounts {
 			account := accounts[i]
 			if !account.IsSchedulable() || !batchImageAccountSupportsProviderModel(providerName, &account, model) {
 				continue
 			}
 			if provider.SupportsAccount(&account) {
-				return provider, &account, nil
+				eligible = append(eligible, account)
 			}
+		}
+		if providerName == BatchImageProviderWan {
+			eligible = orderWanImageAccounts(ctx, provider, eligible, model, hasReferences)
+		}
+		if len(eligible) > 0 {
+			selected := eligible[0]
+			return provider, &selected, nil
 		}
 	}
 	if requestedProvider != "" {
@@ -2360,7 +2372,13 @@ func batchImageAccountSupportsProviderModel(providerName string, account *Accoun
 		return false
 	}
 	if isImageBridgeProvider(providerName) {
-		return imageBridgeProviderForModel(requestedModel) == providerName && account.Platform == PlatformOpenAI && account.Type == AccountTypeAPIKey && account.GetModelMapping()[requestedModel] == requestedModel
+		if imageBridgeProviderForModel(requestedModel) != providerName || account.Platform != PlatformOpenAI || account.Type != AccountTypeAPIKey {
+			return false
+		}
+		if account.GetModelMapping()[requestedModel] == requestedModel {
+			return true
+		}
+		return providerName == BatchImageProviderWan && isGoodPutWanImageAccount(account, requestedModel)
 	}
 	if imageBridgeProviderForModel(requestedModel) != "" {
 		return false

@@ -128,7 +128,16 @@ func (p *OpenAIImagesBatchProvider) SupportsAccount(account *Account) bool {
 		return workBuddyImageAccountReady(account)
 	}
 	if isImageBridgeProvider(p.Name()) {
-		return account.Type == AccountTypeAPIKey && batchImageProviderAPIKey(account) != "" && account.GetCredential("base_url") != ""
+		if account.Type != AccountTypeAPIKey || batchImageProviderAPIKey(account) == "" || account.GetCredential("base_url") == "" {
+			return false
+		}
+		if e, ok := p.executor.(*bridgeImageExecutor); ok {
+			if p.Name() == BatchImageProviderWan && isGoodPutWanImageAccount(account, GoodPutWanImageModel) {
+				return e.goodPutWanImageAvailable()
+			}
+			return e.pythonBridgeAvailable()
+		}
+		return true
 	}
 	if p.Name() == BatchImageProviderMuse {
 		return account.Type == AccountTypeAPIKey && batchImageProviderAPIKey(account) != "" && strings.TrimSpace(account.GetCredential("base_url")) != ""
@@ -197,6 +206,9 @@ func (p *OpenAIImagesBatchProvider) Submit(ctx context.Context, job *BatchImageJ
 		if e, ok := p.executor.(*bridgeImageExecutor); ok {
 			if !batchImageAccountSupportsProviderModel(p.Name(), account, input.Model) {
 				return nil, ErrBatchImageProviderInvalidInput
+			}
+			if p.Name() == BatchImageProviderWan && isGoodPutWanImageAccount(account, input.Model) && len(item.ReferenceImages) > 0 {
+				return nil, ErrBatchImageProviderUnsupportedAccount
 			}
 			if err := e.validate(OpenAIImageBatchItemRequest{Model: input.Model, Prompt: item.Prompt, ImageSize: input.ImageSize, AspectRatio: input.AspectRatio, ResponseMimeType: input.ResponseMimeType, ReferenceImages: item.ReferenceImages}); err != nil {
 				return nil, err
