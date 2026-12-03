@@ -176,8 +176,8 @@
 
 .vs-rail {
   position: sticky;
-  top: 86px;
-  max-height: calc(100dvh - 104px);
+  top: var(--wb-sticky-top, 76px);
+  max-height: calc(100dvh - 90px);
   min-width: 0;
   border: 1px solid var(--vs-line);
   border-radius: 14px;

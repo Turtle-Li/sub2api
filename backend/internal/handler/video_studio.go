@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
@@ -116,9 +117,13 @@ func (h *OpenAIGatewayHandler) VideoStudioList(c *gin.Context) {
 		studioStop(c, 400, "无效的历史记录游标")
 		return
 	}
+	statusFilter := strings.TrimSpace(c.Query("status"))
+	if statusFilter != "" && statusFilter != "all" && statusFilter != "current" && statusFilter != "expired" {
+		studioStop(c, 400, "无效的视频状态筛选")
+		return
+	}
 	const page = 24
-	var items []service.VideoStudioJob
-	var err error
+	var listPage func(string, int) ([]service.VideoStudioJob, error)
 	if c.GetString(middleware.StudioAgentKindKey) == "video" {
 		key, ok := middleware.GetAPIKeyFromContext(c)
 		bound, supported := store.(service.VideoStudioBoundLister)
@@ -126,25 +131,88 @@ func (h *OpenAIGatewayHandler) VideoStudioList(c *gin.Context) {
 			studioStop(c, 503, "无法核对当前 Key 的视频历史")
 			return
 		}
-		items, err = bound.ListBoundVideoStudioJobs(c.Request.Context(), user, key.ID, *key.GroupID, cursor, page+1)
+		keyID, groupID := key.ID, *key.GroupID
+		listPage = func(cur string, limit int) ([]service.VideoStudioJob, error) {
+			return bound.ListBoundVideoStudioJobs(c.Request.Context(), user, keyID, groupID, cur, limit)
+		}
 	} else {
-		items, err = store.ListVideoStudioJobs(c.Request.Context(), user, cursor, page+1)
-	}
-	if err != nil {
-		studioStop(c, 503, "暂时无法读取视频历史")
-		return
-	}
-	next := ""
-	if len(items) > page {
-		items = items[:page]
-		next = items[page-1].ID
+		listPage = func(cur string, limit int) ([]service.VideoStudioJob, error) {
+			return store.ListVideoStudioJobs(c.Request.Context(), user, cur, limit)
+		}
 	}
 	now := time.Now()
-	for i := range items {
-		items[i] = items[i].Visible(now)
+	if statusFilter == "" || statusFilter == "all" {
+		items, err := listPage(cursor, page+1)
+		if err != nil {
+			studioStop(c, 503, "暂时无法读取视频历史")
+			return
+		}
+		next := ""
+		if len(items) > page {
+			items = items[:page]
+			next = items[page-1].ID
+		}
+		for i := range items {
+			items[i] = items[i].Visible(now)
+		}
+		h.gatewayService.MarkVideoStudioPosters(c.Request.Context(), items)
+		response.Success(c, gin.H{"items": items, "next_cursor": next})
+		return
 	}
-	h.gatewayService.MarkVideoStudioPosters(c.Request.Context(), items)
-	response.Success(c, gin.H{"items": items, "next_cursor": next})
+
+	wantExpired := statusFilter == "expired"
+	const (
+		scanBatch  = page * 2
+		maxBatches = 10
+	)
+	matched := make([]service.VideoStudioJob, 0, page)
+	scanCursor := cursor
+	lastScannedID := ""
+	hasMore := false
+	for batch := 0; batch < maxBatches; batch++ {
+		rawItems, err := listPage(scanCursor, scanBatch)
+		if err != nil {
+			studioStop(c, 503, "暂时无法读取视频历史")
+			return
+		}
+		if len(rawItems) == 0 {
+			hasMore = false
+			break
+		}
+		stoppedEarly := false
+		for _, raw := range rawItems {
+			vis := raw.Visible(now)
+			if (vis.Status == "expired") == wantExpired {
+				if len(matched) < page {
+					matched = append(matched, vis)
+					lastScannedID = raw.ID
+				} else {
+					hasMore = true
+					stoppedEarly = true
+					break
+				}
+			} else {
+				lastScannedID = raw.ID
+			}
+		}
+		if stoppedEarly {
+			break
+		}
+		if len(rawItems) < scanBatch {
+			hasMore = false
+			break
+		}
+		scanCursor = lastScannedID
+		if batch == maxBatches-1 {
+			hasMore = true
+		}
+	}
+	next := ""
+	if hasMore && lastScannedID != "" {
+		next = lastScannedID
+	}
+	h.gatewayService.MarkVideoStudioPosters(c.Request.Context(), matched)
+	response.Success(c, gin.H{"items": matched, "next_cursor": next})
 }
 func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 	store, user := h.studioAccess(c)
@@ -316,7 +384,7 @@ func matchesStudioGrant(key *service.APIKey, job service.VideoStudioJob) bool {
 		return false
 	}
 	if job.Model == service.MuseVideoModel {
-		return (key.ID == service.VideoStudioWalletSlot || g.IsExclusive || (service.IsStudioAgentLedgerKey(key.Key) && key.User != nil && key.User.CanBindGroup(g.ID, g.IsExclusive))) && g.IsMuseMediaOnly()
+		return (key.ID == service.VideoStudioWalletSlot || g.IsExclusive || (key.User != nil && key.User.CanBindGroup(g.ID, g.IsExclusive))) && g.IsMuseMediaOnly()
 	}
 	if job.Model == service.KlingVideoModel {
 		return service.IsKlingVideoGroup(g)

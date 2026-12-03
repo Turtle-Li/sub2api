@@ -52,7 +52,7 @@ html:has(.image-studio) { scrollbar-gutter: stable; }
 .image-studio textarea::placeholder, .image-studio input::placeholder { color: var(--studio-muted); opacity: 1; }
 .studio-muted { color: var(--studio-muted); font-size: 12px; line-height: 1.6; }
 .studio-workspace { display: grid; grid-template-columns: var(--studio-rail) minmax(0, 1fr); align-items: start; gap: var(--studio-gap); }
-.studio-composer { display: block; position: sticky; top: 92px; align-self: start; width: 100%; min-width: 0; margin: 0; padding: 0; background: var(--studio-panel); color: var(--studio-text); border: 1px solid var(--studio-border); border-radius: var(--studio-radius); max-height: calc(100dvh - 112px); overflow: auto; scrollbar-width: thin; }
+.studio-composer { display: block; position: sticky; top: var(--wb-sticky-top, 76px); align-self: start; width: 100%; min-width: 0; margin: 0; padding: 0; background: var(--studio-panel); color: var(--studio-text); border: 1px solid var(--studio-border); border-radius: var(--studio-radius); max-height: calc(100dvh - 90px); overflow: auto; scrollbar-width: thin; }
 .studio-composer-heading { display: flex; position: sticky; top: 0; z-index: 2; align-items: center; justify-content: space-between; gap: 8px; padding: 18px 20px 12px; background: var(--studio-panel); }
 .studio-edit-source { padding: 0 20px; overflow-wrap: anywhere; }
 .studio-input { padding: 0; }
@@ -88,6 +88,8 @@ html:has(.image-studio) { scrollbar-gutter: stable; }
 .studio-gallery-heading h2 { font-size: 14px; }
 .studio-toolbar-actions { margin-left: auto; gap: 4px; order: 3; }
 .image-studio .studio-toolbar-actions button { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; min-width: 36px; padding: 6px; border-color: transparent; color: var(--studio-muted); }
+.image-studio .studio-toolbar-actions button.studio-ai-guide-btn { min-width: auto; gap: 5px; padding: 0 10px; border-color: var(--studio-border); background: var(--studio-panel); color: var(--studio-text); font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+.image-studio .studio-toolbar-actions button.studio-ai-guide-btn:hover:not(:disabled) { border-color: var(--studio-accent); color: var(--studio-accent); background: var(--studio-accent-soft); }
 .image-studio .studio-toolbar-actions button:hover:not(:disabled), .image-studio .studio-toolbar-actions button[aria-pressed="true"] { color: var(--studio-accent); background: var(--studio-accent-soft); }
 .image-studio .studio-gallery-search { display: none; order: 2; flex: 1; width: 160px; min-width: 120px; max-width: 220px; min-height: 32px; margin-left: auto; padding: 5px 10px; font-size: 12px; }
 .image-studio .studio-gallery-search.is-open { display: block; }

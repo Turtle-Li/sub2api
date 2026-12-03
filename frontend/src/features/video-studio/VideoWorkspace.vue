@@ -49,8 +49,8 @@
       :canvas-draft="canvasDraft" :can-return-canvas="canReturnCanvas"
       @accepted="accept" @rejected="release" @unconfirmed="markUnconfirmed" @new-draft="newDraft" @next-canvas-take="nextCanvasTake" @lookup="lookup"
       @clear-canvas-draft="clearCanvasDraft" @retry-canvas-draft="syncCanvasDraft" @return-canvas="returnToCanvas" @canvas-conflict="handleCanvasConflict" @models-loaded="syncModelLabels" @collapse="setRailCollapsed(true)" />
-    <VideoGallery ref="gallery" :example="example" :mobile="mobile" :outstanding="unconfirmedOutstanding" :in-flight-ids="inFlightIds" :held-ids="heldIds" :canvas-enabled="canvasEnabled" :model-labels="modelLabels"
-      @resolved="settle" @example="useExample" @reuse="reuseJob" @canvas="openAddToCanvas" />
+    <VideoGallery ref="gallery" :example="example" :mobile="mobile" :outstanding="unconfirmedOutstanding" :in-flight-ids="inFlightIds" :held-ids="heldIds" :canvas-enabled="canvasEnabled" :model-labels="modelLabels" :show-ai-guide="showAiGuide"
+      @resolved="settle" @example="useExample" @reuse="reuseJob" @canvas="openAddToCanvas" @open-ai-guide="emit('openAiGuide')" />
     <div v-if="mobile" class="vs-mobile-create">
       <span>{{ heldId ? '原任务已保留，展开后可查询状态' : '描述画面主体、运镜和节奏…' }}</span>
       <button ref="launcher" type="button" class="vs-primary" aria-haspopup="dialog" aria-controls="vs-composer"
@@ -83,7 +83,8 @@ import VideoGallery from './VideoGallery.vue'
 import './studio.css'
 import '@/styles/studio-workbench.css'
 
-const props = defineProps<{ userId: number }>()
+const props = withDefaults(defineProps<{ userId: number; showAiGuide?: boolean }>(), { showAiGuide: false })
+const emit = defineEmits<{ openAiGuide: [] }>()
 const route = useRoute()
 const router = useRouter()
 const desktop = useMediaQuery('(min-width: 821px)')

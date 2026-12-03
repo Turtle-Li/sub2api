@@ -212,13 +212,17 @@ function jobPath(id: string) {
   return `${base}/jobs/${encodeURIComponent(id)}`
 }
 
+export type VideoListStatus = 'all' | 'current' | 'expired'
+
 export const videoStudio = {
   async models(signal?: AbortSignal) {
     return (await apiClient.get<{ enabled: boolean; items: VideoModel[] }>(`${base}/models`, session(signal))).data
   },
-  async list(cursor?: string, signal?: AbortSignal) {
+  async list(cursor?: string, signal?: AbortSignal, status?: VideoListStatus) {
+    const params: Record<string, string | undefined> = { cursor }
+    if (status) params.status = status
     return (await apiClient.get<{ items: VideoJob[]; next_cursor?: string }>(`${base}/jobs`, {
-      ...session(signal), params: { cursor },
+      ...session(signal), params,
     })).data
   },
   async create(body: VideoSubmission, signal?: AbortSignal) {

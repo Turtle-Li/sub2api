@@ -12,17 +12,21 @@
     </div>
     <VideoDelivery ref="delivery" :mobile="mobile" :cache="posterCache" :durations="measuredDurations" :jobs="visibleJobs" :model-labels="modelLabels" :canvas-enabled="canvasEnabled" @expired="markExpired" @focus-card="focusCard" @reuse="(job, opener) => emit('reuse', job, opener)" @canvas="job => emit('canvas', job)" />
     <div class="vs-gallery-head wb-gallery-head">
-      <div class="vs-title-line wb-gallery-title"><h2 id="vs-gallery-title" ref="galleryHeading" tabindex="-1">我的视频</h2><span class="vs-count wb-gallery-count">已加载 {{ jobs.length }} 条</span></div>
-      <div v-if="jobs.length" class="vs-filters" role="group" aria-label="筛选已加载的视频">
-        <button v-for="option in filters" :key="option.value" type="button" :aria-pressed="filter === option.value" @click="filter = option.value">{{ option.label }}</button>
+      <div class="vs-title-line wb-gallery-title"><h2 id="vs-gallery-title" ref="galleryHeading" tabindex="-1">我的视频</h2><span v-if="visibleJobs.length" class="vs-count wb-gallery-count">已加载 {{ visibleJobs.length }} 条</span></div>
+      <div class="vs-filters" role="group" aria-label="筛选视频作品">
+        <button v-for="option in filters" :key="option.value" type="button" :aria-pressed="filter === option.value" @click="selectFilter(option.value)">{{ option.label }}</button>
       </div>
       <button class="vs-button vs-refresh" type="button" title="仅读取本地索引，不拉取媒体" :disabled="listing" @click="load()"><Icon name="refresh" size="sm" aria-hidden="true" />刷新索引</button>
-      <p v-if="jobs.length" class="vs-filter-note">仅筛选已加载的 {{ jobs.length }} 条记录，不查询全部分页。</p>
+      <button v-if="showAiGuide" class="vs-button vs-ai-guide-btn" type="button" aria-haspopup="dialog" title="查看 API 接入指南，让你的 AI 直接调用生视频" @click="emit('openAiGuide')"><Icon name="book" size="sm" aria-hidden="true" />接入 AI</button>
     </div>
     <div v-if="listError" class="vs-notice" role="alert">无法读取视频列表。已显示的记录不会被清空。
       <button class="vs-text" type="button" :disabled="listing" @click="load(retryMore)">重新读取</button></div>
-    <div v-if="listing && !jobs.length" class="vs-loading" role="status"><div aria-hidden="true"></div>正在读取视频记录…</div>
-    <div v-else-if="!jobs.length && !listError" class="vs-empty">
+    <div v-if="listing && !visibleJobs.length" class="vs-loading" role="status"><div aria-hidden="true"></div>正在读取视频记录…</div>
+    <div v-else-if="filter === 'expired' && !visibleJobs.length && !listError" class="vs-filter-empty" role="status">
+      <p>暂无已过期记录。成片超过保留期后会移入此处。</p>
+      <button type="button" class="vs-text" @click="selectFilter('all')">返回可用视频</button>
+    </div>
+    <div v-else-if="filter === 'all' && !visibleJobs.length && !listError" class="vs-empty">
       <svg class="vs-film" width="96" height="64" viewBox="0 0 96 64" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
         <rect x="5" y="8" width="86" height="48" rx="7"/><path d="M6 19h84M6 45h84M23 19v26m50-26v26"/>
         <path stroke-linecap="round" stroke-width="2.8" d="M14 14h4m9 0h4m9 0h4m9 0h4m9 0h4m9 0h4M14 50h4m9 0h4m9 0h4m9 0h4m9 0h4m9 0h4"/>
@@ -30,6 +34,7 @@
       </svg>
       <h3>还没有视频作品</h3><p>从一段镜头描述开始，也可以带入图片。</p>
       <div class="vs-example"><p>“{{ example }}”</p><button type="button" class="vs-text" @click="emit('example', $event.currentTarget as HTMLElement)">使用示例描述 <Icon name="arrowRight" size="xs" aria-hidden="true" /></button></div>
+      <p class="vs-hint mt-2">已过期成片不占默认列表，可在<button type="button" class="vs-text" @click="selectFilter('expired')">已过期</button>中查看历史参数。</p>
     </div>
     <ul v-else-if="visibleJobs.length" ref="cards" class="vs-cards">
       <li v-for="job in visibleJobs" :key="job.id" :id="`vs-job-${job.id}`" tabindex="-1" :aria-label="`${modelLabel(job.model)}，${states[job.status]}`" class="vs-card" :class="{ 'is-tracked': tracked === job.id, 'is-failed': job.status === 'failed' }">
@@ -57,7 +62,7 @@
         </div>
       </li>
     </ul>
-    <p v-else-if="jobs.length" class="vs-filter-empty">已加载的记录中没有这种状态。<button type="button" class="vs-text" @click="filter = 'all'">显示全部</button></p>
+    <p v-else-if="!listError" class="vs-filter-empty">已加载的记录中没有这种状态。<button type="button" class="vs-text" @click="selectFilter('all')">显示全部</button></p>
     <div v-if="cursor" class="vs-more"><button type="button" class="vs-button" :disabled="listing" @click="load(true)">{{ listing ? '正在读取…' : '加载更多记录' }}</button></div>
   </section>
 </template>
@@ -81,13 +86,15 @@ const props = withDefaults(defineProps<{
   mobile: boolean
   canvasEnabled?: boolean
   modelLabels?: Readonly<Record<string, string>>
+  showAiGuide?: boolean
 }>(), {
   inFlightIds: () => [],
   heldIds: () => [],
   canvasEnabled: false,
   modelLabels: () => ({}),
+  showAiGuide: false,
 })
-const emit = defineEmits<{ resolved: [job: VideoJob]; example: [opener: HTMLElement]; reuse: [job: VideoJob, opener?: HTMLElement]; canvas: [job: VideoJob] }>()
+const emit = defineEmits<{ resolved: [job: VideoJob]; example: [opener: HTMLElement]; reuse: [job: VideoJob, opener?: HTMLElement]; canvas: [job: VideoJob]; openAiGuide: [] }>()
 const states: Record<VideoJob['status'], string> = { submitting: '提交中', queued: '排队中', running: '生成中', completed: '已完成', failed: '生成失败', uncertain: '状态待核实', expired: '已过期' }
 const modelLabel = (id: string) => videoModelDisplayName(id, props.modelLabels)
 const measuredDurations = createWorkspaceDurationStore()
@@ -141,14 +148,22 @@ const cursor = ref('')
 const listing = ref(false)
 const listError = ref(false)
 const retryMore = ref(false)
-type Filter = 'all' | 'active' | 'completed' | 'issue'
-const filters: { value: Filter; label: string }[] = [{ value: 'all', label: '全部' }, { value: 'active', label: '进行中' }, { value: 'completed', label: '已完成' }, { value: 'issue', label: '异常与过期' }]
+type Filter = 'all' | 'active' | 'completed' | 'issue' | 'expired'
+const filters: { value: Filter; label: string }[] = [
+  { value: 'all', label: '全部' },
+  { value: 'active', label: '进行中' },
+  { value: 'completed', label: '已完成' },
+  { value: 'issue', label: '失败' },
+  { value: 'expired', label: '已过期' },
+]
 const filter = ref<Filter>('all')
+const listScope = computed<'current' | 'expired'>(() => (filter.value === 'expired' ? 'expired' : 'current'))
 const visibleJobs = computed(() => jobs.value.filter(job => {
+  if (filter.value === 'expired') return job.status === 'expired'
   if (filter.value === 'active') return ['submitting', 'queued', 'running'].includes(job.status)
   if (filter.value === 'completed') return job.status === 'completed'
-  if (filter.value === 'issue') return ['failed', 'uncertain', 'expired'].includes(job.status)
-  return true
+  if (filter.value === 'issue') return ['failed', 'uncertain'].includes(job.status)
+  return job.status !== 'expired'
 }))
 const cards = ref<HTMLElement>()
 const { relayoutNow } = useGalleryLayout(cards, visibleJobs)
@@ -226,6 +241,8 @@ const galleryHeading = ref<HTMLElement>()
 const trackingPanel = ref<HTMLElement>()
 const delivery = ref<InstanceType<typeof VideoDelivery>>()
 const lifetime = new AbortController()
+let scopeController = new AbortController()
+let loadSeq = 0
 let lookupController: AbortController | undefined
 let timer: ReturnType<typeof setTimeout> | undefined
 const pending = (j: VideoJob) => ['submitting', 'queued', 'running'].includes(j.status)
@@ -244,11 +261,30 @@ function put(job: VideoJob) {
   changes.set(job.id, ++revision)
   jobs.value = jobs.value.some(j => j.id === job.id) ? jobs.value.map(j => j.id === job.id ? job : j) : [job, ...jobs.value]
 }
+function selectFilter(next: Filter) {
+  const prevScope = listScope.value
+  filter.value = next
+  const nextScope = listScope.value
+  if (nextScope !== prevScope) {
+    scopeController.abort()
+    scopeController = new AbortController()
+    loadSeq += 1
+    listing.value = false
+    listError.value = false
+    cursor.value = ''
+    jobs.value = nextScope === 'current' ? jobs.value.filter(j => hasLocalPending(j.id)) : []
+    void load(false)
+  }
+}
 function stageLocal(job: VideoJob) {
   if (jobs.value.some(j => j.id === job.id)) return
   addLocalPending(job.id)
+  if (listScope.value !== 'current') {
+    selectFilter('all')
+  } else {
+    filter.value = 'all'
+  }
   put(job)
-  filter.value = 'all'
 }
 function markLocalUncertain(id: string) {
   if (!hasLocalPending(id)) return
@@ -261,12 +297,16 @@ function discardLocal(id: string) {
   jobs.value = jobs.value.filter(j => j.id !== id)
 }
 async function load(more = false) {
-  if (listing.value) return
+  if (listing.value && more) return
+  if (lifetime.signal.aborted) return
+  const scope = listScope.value
+  const controller = scopeController
+  const seq = ++loadSeq
   const start = revision
   listing.value = true; listError.value = false
   try {
-    const page = await videoStudio.list(more ? cursor.value : undefined, lifetime.signal)
-    if (lifetime.signal.aborted) return
+    const page = await videoStudio.list(more ? cursor.value : undefined, controller.signal, scope)
+    if (controller.signal.aborted || lifetime.signal.aborted || seq !== loadSeq) return
     const existingById = new Map<string, VideoJob>()
     for (const existing of jobs.value) existingById.set(existing.id, existing)
     const pageItems = page.items || []
@@ -325,8 +365,10 @@ async function load(more = false) {
     }
     cursor.value = page.next_cursor || ''
     if (!more) posterRevision.value += 1
-  } catch { if (!lifetime.signal.aborted) { listError.value = true; retryMore.value = more } }
-  finally { listing.value = false }
+  } catch { if (!controller.signal.aborted && !lifetime.signal.aborted && seq === loadSeq) { listError.value = true; retryMore.value = more } }
+  finally {
+    if (seq === loadSeq) listing.value = false
+  }
 }
 function cancelRead() {
   clearTimeout(timer); lookupController?.abort(); lookupController = undefined; checking.value = false
@@ -369,8 +411,12 @@ function adopt(job: VideoJob): VideoJob {
   const wasLocal = hasLocalPending(job.id)
   const merged = mergeVideoJob(existing, job, { existingLocal: wasLocal, preferExistingOnTie: true })
   removeLocalPending(job.id)
+  if (listScope.value !== 'current') {
+    selectFilter('all')
+  } else {
+    filter.value = 'all'
+  }
   put(merged)
-  filter.value = 'all'
   tracked.value = merged.id
   auto.value = pending(merged)
   schedule()
@@ -384,6 +430,6 @@ function markExpired(id: string) {
 }
 function visibility() { if (document.visibilityState !== 'visible') cancelRead(); else if (auto.value) void readTracked() }
 onMounted(() => { document.addEventListener('visibilitychange', visibility); void load() })
-onBeforeUnmount(() => { flipCleanup?.(); lifetime.abort(); stopTracking(); posterCache.dispose(); measuredDurations.clear(); document.removeEventListener('visibilitychange', visibility) })
+onBeforeUnmount(() => { flipCleanup?.(); scopeController.abort(); lifetime.abort(); stopTracking(); posterCache.dispose(); measuredDurations.clear(); document.removeEventListener('visibilitychange', visibility) })
 defineExpose({ lookup, adopt, stageLocal, markLocalUncertain, discardLocal, captureFlipRects, playFlipLayout })
 </script>

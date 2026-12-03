@@ -12,7 +12,7 @@
 :is(.image-studio, .video-studio).wb-root {
   --wb-rail-width: 376px;
   --wb-gap: 18px;
-  --wb-sticky-top: 86px;
+  --wb-sticky-top: 76px;
   --wb-safe-top: env(safe-area-inset-top, 0px);
   --wb-safe-bottom: env(safe-area-inset-bottom, 0px);
   --wb-panel-pad-x: 18px;
@@ -169,7 +169,7 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  left: -16px;
+  left: -12px;
   width: 0;
   z-index: 28;
   pointer-events: none;
@@ -177,19 +177,19 @@
 
 @media (min-width: 768px) {
   .wb-rail-pocket-anchor {
-    left: -24px;
+    left: -20px;
   }
 }
 
 @media (min-width: 1024px) {
   .wb-rail-pocket-anchor {
-    left: -32px;
+    left: -24px;
   }
 }
 
 :is(.image-studio, .video-studio) button.wb-rail-pocket {
   position: sticky;
-  top: 94px;
+  top: 84px;
   display: inline-flex;
   align-items: center;
   justify-content: flex-start;
@@ -338,7 +338,7 @@
   align-self: start;
   width: 100%;
   min-width: 0;
-  max-height: calc(100dvh - 102px);
+  max-height: calc(100dvh - 90px);
   margin: 0;
   padding: 0;
   border: 1px solid var(--lg-border);

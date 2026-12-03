@@ -38,7 +38,13 @@ const jpg = new File([new Uint8Array([255, 216, 255, 224, 0, 16, 74, 70, 73, 70,
 const source: VideoSource = Object.freeze({ userId: 11, label: '生图作品 · 第 1 张' })
 let current: ReturnType<typeof mount> | undefined
 let desktop = true
-function mountPage() { current = mount(VideoStudioView, { attachTo: document.body }); return current }
+function mountPage() {
+  current = mount(VideoStudioView, {
+    attachTo: document.body,
+    global: { stubs: { RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } } },
+  })
+  return current
+}
 const get = (css: string) => current!.get(css)
 function button(label: string, area = 'body') {
   const element = [...document.querySelectorAll<HTMLButtonElement>(`${area} button`)].find(b => b.textContent?.trim() === label || b.getAttribute('aria-label') === label)
@@ -763,16 +769,24 @@ describe('作品、跟踪、取片与移动端', () => {
     Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: null })
     await get('[aria-label="收起审片"]').trigger('click'); expect(current!.find('.vs-player[open]').exists()).toBe(false); expect(document.activeElement).toBe(opener)
   })
-  it('分页仅取元数据、去重；筛选如实限定已加载记录，失败与过期各自展示', async () => {
+  it('默认列表仅请求并展示未过期记录，已过期记录移入独立「已过期」筛选；列表顶栏内置紧凑「接入 AI」入口', async () => {
     video.list.mockResolvedValueOnce({ items: [job({ status: 'failed', detail: '内容检查未通过' })], next_cursor: id })
       .mockResolvedValueOnce({ items: [job({ status: 'failed' }), job({ id: 'older', status: 'expired' })] })
+      .mockResolvedValueOnce({ items: [job({ id: 'older', status: 'expired' })] })
     mountPage(); await flushPromises(); await click('加载更多记录')
-    expect(video.list.mock.calls.map(args => args[0])).toEqual([undefined, id]); expect(current!.findAll('.vs-card')).toHaveLength(2)
+    expect(video.list.mock.calls.map(args => [args[0], args[2]])).toEqual([[undefined, 'current'], [id, 'current']])
+    // 默认「全部」不展示已过期卡片
+    expect(current!.findAll('.vs-card')).toHaveLength(1)
     expect(current!.text()).not.toContain('内容检查未通过'); await click('详情', '.vs-card.is-failed')
     expect(get('.vs-job-details').text()).toContain('内容检查未通过'); await get('[aria-label="关闭详情"]').trigger('click'); await flushPromises()
-    expect(current!.text()).toContain('已过期'); expect(current!.text()).toContain('仅筛选已加载的 2 条记录')
-    await click('异常与过期'); expect(current!.findAll('.vs-card')).toHaveLength(2); await click('已完成'); expect(current!.findAll('.vs-card')).toHaveLength(0)
-    expect(video.get).not.toHaveBeenCalled(); expect(video.content).not.toHaveBeenCalled(); expect(video.list).toHaveBeenCalledTimes(2)
+    await click('失败'); expect(current!.findAll('.vs-card')).toHaveLength(1); await click('已完成'); expect(current!.findAll('.vs-card')).toHaveLength(0)
+    // 切换至「已过期」时向后端请求 status='expired'
+    await click('已过期'); await flushPromises()
+    expect(video.list).toHaveBeenLastCalledWith(undefined, expect.any(AbortSignal), 'expired')
+    expect(current!.findAll('.vs-card')).toHaveLength(1)
+    expect(current!.find('.vs-gallery-head .vs-ai-guide-btn').exists()).toBe(true)
+    expect(current!.text()).not.toContain('管理生视频 Key')
+    expect(video.get).not.toHaveBeenCalled(); expect(video.content).not.toHaveBeenCalled(); expect(video.list).toHaveBeenCalledTimes(3)
   })
   it('只读当前选中的任务；隐藏时中止在途查询，恢复只查原任务，登出后全部停止', async () => {
     vi.useFakeTimers(); video.list.mockResolvedValue({ items: [job(), job({ id: 'another' })] })
@@ -800,9 +814,10 @@ describe('作品、跟踪、取片与移动端', () => {
     mountPage(); await flushPromises(); await click('下载', '.vs-card'); await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1))
     expect(current!.find('video').exists()).toBe(false); expect(get('a[download]').attributes('download')).toBe(`video-${id}.mov`)
     await get('[aria-label="收起审片"]').trigger('click'); const opener = button('加载播放'); opener.focus(); opener.click(); await flushPromises()
-    expect(current!.text()).toContain('视频文件已过期'); expect(current!.text()).not.toContain('无法解码'); expect(button('详情', '.vs-card')).toBeDefined()
-    expect(current!.find('.vs-card-play').exists()).toBe(false)
-    await get('.vs-player').trigger('keydown', { key: 'Escape' }); expect(document.activeElement).toBe(opener)
+    expect(current!.text()).toContain('视频文件已过期'); expect(current!.text()).not.toContain('无法解码')
+    // 410 标记过期后，默认列表自动隐藏过期卡片，Esc 收起审片焦点安全回落到列表标题
+    expect(current!.find('.vs-card').exists()).toBe(false)
+    await get('.vs-player').trigger('keydown', { key: 'Escape' }); expect(document.activeElement).toBe(get('#vs-gallery-title').element)
   })
   it('若完成筛选在 410 后移除了整条记录，Esc 收起审片时焦点回到记录标题', async () => {
     video.list.mockResolvedValue({ items: [job({ status: 'completed' })] }); video.content.mockRejectedValue({ status: 410 })
@@ -871,9 +886,14 @@ describe('作品、跟踪、取片与移动端', () => {
   })
   it('排队、生成、失败、过期与待核实都不伪造封面或进度', async () => {
     const statuses = ['submitting', 'queued', 'running', 'failed', 'uncertain', 'expired'] as const
-    video.list.mockResolvedValue({ items: statuses.map((status, index) => job({ id: `${id}-${index}`, status, has_poster: true })) })
+    video.list
+      .mockResolvedValueOnce({ items: statuses.map((status, index) => job({ id: `${id}-${index}`, status, has_poster: true })) })
+      .mockResolvedValueOnce({ items: [job({ id: `${id}-expired`, status: 'expired', has_poster: true })] })
     mountPage(); await flushPromises()
-    expect(current!.findAll('.vs-poster-placeholder')).toHaveLength(statuses.length); expect(current!.find('.vs-poster img').exists()).toBe(false)
+    // 默认「全部」不展示过期项，仅渲染其余 5 种状态占位
+    expect(current!.findAll('.vs-poster-placeholder')).toHaveLength(statuses.length - 1); expect(current!.find('.vs-poster img').exists()).toBe(false)
+    await click('已过期'); await flushPromises()
+    expect(current!.findAll('.vs-poster-placeholder')).toHaveLength(1); expect(current!.find('.vs-poster img').exists()).toBe(false)
     expect(video.poster).not.toHaveBeenCalled(); expect(video.content).not.toHaveBeenCalled(); expect(current!.text()).not.toContain('%')
   })
   it('单张封面过期不读取整片，也不影响其他真实帧', async () => {
@@ -954,10 +974,13 @@ describe('作品、跟踪、取片与移动端', () => {
   it('记录切换为失效状态时回收真实帧 URL，不重复读取或额外取片', async () => {
     video.list.mockResolvedValueOnce({ items: [job({ status: 'completed', has_poster: true })] })
       .mockResolvedValueOnce({ items: [job({ status: 'expired', has_poster: false })] })
+      .mockResolvedValueOnce({ items: [job({ status: 'expired', has_poster: false })] })
     video.poster.mockResolvedValue(new Blob(['frame'], { type: 'image/jpeg' }))
     mountPage(); await vi.waitFor(() => expect(current!.find('.vs-poster img').exists()).toBe(true))
     await click('刷新索引')
     expect(revokedUrl).toHaveBeenCalledWith('blob:studio-1'); expect(current!.find('.vs-poster img').exists()).toBe(false)
+    expect(current!.find('.vs-card').exists()).toBe(false)
+    await click('已过期'); await flushPromises()
     expect(current!.text()).toContain('成片已经过期'); expect(video.poster).toHaveBeenCalledTimes(1); expect(video.content).not.toHaveBeenCalled(); expect(video.get).not.toHaveBeenCalled()
   })
   it('卸载中止在途封面请求，迟到字节不会创建或保留跨会话 URL', async () => {

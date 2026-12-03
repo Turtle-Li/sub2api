@@ -17,8 +17,8 @@ SUBMIT, = (b for b in BLOCKS if '"$API/jobs"' in b and "--data-binary" in b)
 MOCK = '''
 curl() {
   case " $* " in
-    *" $BASE/channels/$CHANNEL/models "*) printf '%s' "$FIXTURE";;
-    *" $BASE/channels/$CHANNEL/jobs "*) cat >> "$POSTS"; printf '\\n' >> "$POSTS";;
+    *" $EXPECTED_API/models "*) printf '%s' "$FIXTURE";;
+    *" $EXPECTED_API/jobs "*) cat >> "$POSTS"; printf '\\n' >> "$POSTS";;
     *) return 64;;
   esac
 }
@@ -39,6 +39,7 @@ class TestVideoGuide(unittest.TestCase):
             model(kling, "1280x720", {"5": 1}),
             model(wan, "1920x1080", {"5": .8, "6": 1}, size_quotes={"1920x1080": {"5": 1.5}}),
         ]}}
+        read_block = READ.replace("{{GATEWAY_V1}}", "https://fixture.invalid/v1")
         for name, model_id, size, seconds, quote, accepted in [
             ("H3", h3, horizontal, "5", "confirmed", True),
             ("Muse automatic", muse, "16:9", "", "confirmed", True),
@@ -55,12 +56,13 @@ class TestVideoGuide(unittest.TestCase):
         ]:
             with self.subTest(name=name), tempfile.TemporaryDirectory() as d:
                 posts = Path(d) / "posts.ndjson"
-                inputs = dict(PATH=os.environ["PATH"], BASE="https://fixture.invalid/v1/media/video",
-                              CHANNEL="46", SUB2_VIDEO_API_KEY="fixture-only", MODEL=model_id, SIZE=size,
+                inputs = dict(PATH=os.environ["PATH"],
+                              EXPECTED_API="https://fixture.invalid/v1/media/video",
+                              SUB2_VIDEO_API_KEY="sk-fixture-only", MODEL=model_id, SIZE=size,
                               VIDEO_SECONDS=seconds, QUOTE=quote, PROMPT='two "clouds"\nin motion',
                               REQUEST_ID="64e1c7b5-613b-4ec6-b2cc-2b01fa3e55ff",
                               FIXTURE=json.dumps(catalog), POSTS=str(posts))
-                res = subprocess.run(["/bin/sh", "-eu", "-c", MOCK + READ + "\n" + SUBMIT],
+                res = subprocess.run(["/bin/sh", "-eu", "-c", MOCK + read_block + "\n" + SUBMIT],
                                      env=inputs, capture_output=True, text=True, timeout=5)
                 if not accepted:
                     self.assertNotEqual(res.returncode, 0)

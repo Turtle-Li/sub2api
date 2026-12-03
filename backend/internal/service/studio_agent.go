@@ -54,7 +54,7 @@ type StudioAgentStore interface {
 }
 
 func (s *APIKeyService) StudioAgentCharges(ctx context.Context, key *APIKey) ([]StudioAgentCharge, error) {
-	if key == nil || key.UserID <= 0 || key.ID <= 0 || key.GroupID == nil || *key.GroupID <= 0 || !IsStudioAgentLedgerKey(key.Key) {
+	if key == nil || key.UserID <= 0 || key.ID <= 0 || key.GroupID == nil || *key.GroupID <= 0 {
 		return nil, ErrStudioAgentInvalid
 	}
 	r, err := s.studioAgentStore()
@@ -240,6 +240,31 @@ func (s *APIKeyService) ResolveStudioAgentBinding(ctx context.Context, kind, raw
 		return nil, e
 	}
 	if k == nil || !IsStudioAgentLedgerKey(k.Key) || k.ID != id || k.UserID != user || k.User == nil || k.User.ID != user || !k.User.IsActive() || k.GroupID == nil || *k.GroupID != group || k.Group == nil || k.Group.ID != group || !eligibleStudioAgentChannel(s.cfg, kind, k.Group) || !k.User.CanBindGroup(group, k.Group.IsExclusive) {
+		return nil, ErrStudioAgentInvalid
+	}
+	return k, nil
+}
+
+// ResolvePlainStudioAgentKey resolves a regular user API key (e.g. sk-...) for
+// direct /v1/media/{image|video}/* calls scoped strictly to the key's bound group.
+func (s *APIKeyService) ResolvePlainStudioAgentKey(ctx context.Context, kind, raw string, requiredGroup int64) (*APIKey, error) {
+	if !StudioAgentKind(kind) || raw == "" || len(raw) > MaxAPIKeyCredentialBytes || IsStudioAgentLedgerKey(raw) || strings.HasPrefix(raw, "stm1.") {
+		return nil, ErrStudioAgentInvalid
+	}
+	k, err := s.GetByKey(ctx, raw)
+	if errors.Is(err, ErrAPIKeyNotFound) {
+		return nil, ErrStudioAgentInvalid
+	}
+	if err != nil {
+		return nil, err
+	}
+	if k == nil || k.ID <= 0 || IsStudioAgentLedgerKey(k.Key) || k.User == nil || k.User.ID != k.UserID || !k.User.IsActive() || k.GroupID == nil || *k.GroupID <= 0 || k.Group == nil || k.Group.ID != *k.GroupID {
+		return nil, ErrStudioAgentInvalid
+	}
+	if requiredGroup > 0 && *k.GroupID != requiredGroup {
+		return nil, ErrStudioAgentInvalid
+	}
+	if !eligibleStudioAgentChannel(s.cfg, kind, k.Group) || !k.User.CanBindGroup(*k.GroupID, k.Group.IsExclusive) {
 		return nil, ErrStudioAgentInvalid
 	}
 	return k, nil

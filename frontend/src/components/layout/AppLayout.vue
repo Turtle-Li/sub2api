@@ -15,7 +15,7 @@
       <AppHeader />
 
       <!-- Main Content -->
-      <main class="p-4 md:p-6 lg:p-8">
+      <main :class="compact ? 'px-3 pt-2.5 pb-4 md:px-5 md:pt-3 md:pb-5 lg:px-6 lg:pt-3.5 lg:pb-6' : 'p-4 md:p-6 lg:p-8'">
         <slot />
       </main>
     </div>
@@ -35,6 +35,8 @@ import { useOnboardingStore } from '@/stores/onboarding'
 import AppSidebar from './AppSidebar.vue'
 import AppHeader from './AppHeader.vue'
 import CardAlbumBookModal from '@/components/rewards/CardAlbumBookModal.vue'
+
+withDefaults(defineProps<{ compact?: boolean }>(), { compact: false })
 
 const appStore = useAppStore()
 const authStore = useAuthStore()

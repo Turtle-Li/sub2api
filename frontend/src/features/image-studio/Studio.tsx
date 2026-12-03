@@ -20,6 +20,7 @@ import '@/styles/studio-workbench.css'
 type OriginalAction = (original: StudioOriginal) => Promise<void>
 interface StudioProps {
   readonly userId: number
+  readonly onAiGuide?: () => void
   readonly onVideo?: OriginalAction
   readonly onCanvas?: OriginalAction
 }
@@ -35,7 +36,7 @@ export function Studio(props: StudioProps) {
   return <StudioSession key={props.userId} {...props} />
 }
 
-function StudioSession({ userId, onVideo, onCanvas }: StudioProps) {
+function StudioSession({ userId, onAiGuide, onVideo, onCanvas }: StudioProps) {
   useGlobalClickSuppression()
   const [directory, setDirectory] = useState<{ keys: StudioKey[] | null; wallet: StudioWalletMode; current: boolean }>(() => ({ keys: cachedStudioKeys(userId) ?? null, wallet: cachedStudioWalletMode(userId), current: false }))
   const [error, setError] = useState('')
@@ -53,12 +54,12 @@ function StudioSession({ userId, onVideo, onCanvas }: StudioProps) {
   return <div className="image-studio wb-root">
     {error && <p className="studio-error" role="alert">{error}</p>}
     {keys && (keys.length || wallet !== 'legacy')
-      ? <Workspace key={`${userId}:${wallet}:${keys.map(key => `${key.id}:${key.group_id}:${key.can_generate}:${key.has_history}`).join(',')}`} keys={keys} wallet={wallet} directoryCurrent={current} userId={userId} onVideo={onVideo} onCanvas={onCanvas} />
+      ? <Workspace key={`${userId}:${wallet}:${keys.map(key => `${key.id}:${key.group_id}:${key.can_generate}:${key.has_history}`).join(',')}`} keys={keys} wallet={wallet} directoryCurrent={current} userId={userId} onAiGuide={onAiGuide} onVideo={onVideo} onCanvas={onCanvas} />
       : <div className="studio-empty" role="status">{keys === null && !error ? '正在读取可用模型…' : <p>暂无可用的生图权限，请联系管理员。</p>}</div>}
   </div>
 }
 
-function Workspace({ keys, wallet, directoryCurrent, userId, onVideo, onCanvas }: StudioProps & { readonly keys: readonly StudioKey[]; readonly wallet: StudioWalletMode; readonly directoryCurrent: boolean }) {
+function Workspace({ keys, wallet, directoryCurrent, userId, onAiGuide, onVideo, onCanvas }: StudioProps & { readonly keys: readonly StudioKey[]; readonly wallet: StudioWalletMode; readonly directoryCurrent: boolean }) {
   const [api] = useState(() => {
     const controller = new AbortController()
     const walletRoutes = wallet === 'legacy' ? [] : [studioWalletRoute]
@@ -461,6 +462,21 @@ function Workspace({ keys, wallet, directoryCurrent, userId, onVideo, onCanvas }
         }}
       />
       <div className="studio-toolbar-actions">{parent && <button onClick={() => { continuation.beginSelection(); setParent(null) }}>返回画廊</button>}
+        {onAiGuide && (
+          <button
+            type="button"
+            className="studio-ai-guide-btn"
+            aria-haspopup="dialog"
+            title="查看 API 接入指南，让你的 AI 直接调用生图"
+            onClick={onAiGuide}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+              <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+            </svg>
+            <span>接入 AI</span>
+          </button>
+        )}
         <button className="studio-search-toggle" aria-label="搜索作品" aria-expanded={searchOpen} aria-pressed={searchOpen || Boolean(search)} onClick={() => setSearchOpen(value => !value)}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4 4" /></svg></button>
         <button className="studio-refresh" aria-label="刷新作品" disabled={history.phase === 'reading'} onClick={refreshGallery}><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6.1 7a7 7 0 0 1 11.5-2L20 8M4 16l2.4 3A7 7 0 0 0 18 17" /></svg></button>
       </div>

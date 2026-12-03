@@ -8,14 +8,22 @@ import { studioGuide, type StudioGuideKind } from './guides'
 
 const base = 'https://gateway.example/v1'
 let wrapper: VueWrapper | undefined
-function open(kind: StudioGuideKind) {
+function open(kind: StudioGuideKind, hideTrigger = false) {
   const pinia = createPinia()
   setActivePinia(pinia)
   useAppStore().apiBaseUrl = base
   wrapper = mount(StudioAgentGuide, {
-    props: { kind }, attachTo: document.body,
-    global: { plugins: [pinia], stubs: { RouterLink: { template: '<a><slot /></a>' } } },
+    props: { kind, hideTrigger }, attachTo: document.body,
+    global: {
+      plugins: [pinia],
+      stubs: { RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } },
+    },
   })
+  if (hideTrigger) {
+    const vm = wrapper.vm as unknown as { openDialog: () => void }
+    vm.openDialog()
+    return flushPromises()
+  }
   return wrapper.get('button[aria-haspopup="dialog"]').trigger('click')
 }
 function dialogButton(label: string) {
@@ -30,6 +38,25 @@ beforeEach(() => { vi.stubGlobal('fetch', vi.fn(() => { throw new Error('guide m
 afterEach(() => { wrapper?.unmount(); wrapper = undefined; vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 describe.each(['image', 'video'] as const)('%s studio guide dialog', kind => {
+  it('renders a compact trigger and points users to /keys + .env without studio-key management', async () => {
+    await open(kind)
+    expect(wrapper!.text()).toContain('接入 AI')
+    expect(wrapper!.text()).not.toContain('管理生图 Key')
+    expect(wrapper!.text()).not.toContain('管理生视频 Key')
+    const dialog = document.querySelector('[role="dialog"]')!
+    expect(dialog.textContent).toContain('API 密钥')
+    expect(dialog.textContent).toContain('.env')
+    expect(dialog.textContent).toContain(kind === 'image' ? 'SUB2_IMAGE_API_KEY' : 'SUB2_VIDEO_API_KEY')
+    expect(dialog.querySelector('a[href="/keys"]')).not.toBeNull()
+    expect(dialog.textContent).not.toMatch(/管理生图 Key|管理生视频 Key/)
+  })
+
+  it('supports hideTrigger mode controlled via exposed openDialog', async () => {
+    await open(kind, true)
+    expect(wrapper!.find('button[aria-haspopup="dialog"]').exists()).toBe(false)
+    expect(document.querySelector('[role="dialog"] textarea')).not.toBeNull()
+  })
+
   it('copies exactly the preview; fallback selects the entire guide, without any network operation', async () => {
     const saved = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
     const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('denied'))
@@ -53,6 +80,7 @@ describe.each(['image', 'video'] as const)('%s studio guide dialog', kind => {
       else Reflect.deleteProperty(navigator, 'clipboard')
     }
   })
+
   it('downloads just the preview as a Markdown file without a request', async () => {
     let blob: Blob | undefined
     const originalURL = URL

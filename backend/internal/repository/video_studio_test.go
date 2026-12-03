@@ -30,7 +30,7 @@ func TestVideoStudioBooleanParametersJSONBRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, won)
 
-	mock.ExpectQuery(`FROM video_studio_jobs j LEFT JOIN studio_agent_key_routes .* LEFT JOIN usage_logs .* WHERE j\.user_id=\$1 AND j\.id=\$2`).WithArgs(j.UserID, j.ID).
+	mock.ExpectQuery(`FROM video_studio_jobs j\s+LEFT JOIN usage_logs .* WHERE j\.user_id=\$1 AND j\.id=\$2`).WithArgs(j.UserID, j.ID).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "api_key_id", "group_id", "model", "seconds", "size", "fingerprint",
 			"receipt", "state", "billing_review", "created_at", "parameters", "charged_amount", "charged_currency", "actual_duration_ms"}).
 			AddRow(j.ID, j.UserID, j.KeyID, j.GroupID, j.Model, j.Seconds, j.Size, j.Fingerprint,

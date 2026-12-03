@@ -1,12 +1,12 @@
-# 两个工作台的 AI 调用指南与专用 Key
+# 两个工作台的 AI 接入指南与媒体 API
 
-用户入口是「AI 调用指南」，不要求用户认识 “Skill”。两个工作台各自提供「复制给 AI」「下载 .md」「管理生图 Key / 管理生视频 Key」。指南是同一份静态 Markdown 的预览、剪贴板和下载三种形式，只替换本部署的公开网关地址；不会创建密钥或发起任务。文件源：[生图](../../frontend/src/features/studio-ui/guides/image.md)、[生视频](../../frontend/src/features/studio-ui/guides/video.md)。
+用户入口是工作台列表顶栏中的紧凑按钮「接入 AI」，不单独占用顶部整行高度，也不要求用户认识 “Skill”。弹窗提供前往「API 密钥」页的说明、Markdown 原文预览、「复制给 AI」和「下载 .md」，只替换本部署的公开网关地址；不会创建密钥或发起任务。文件源：[生图](../../frontend/src/features/studio-ui/guides/image.md)、[生视频](../../frontend/src/features/studio-ui/guides/video.md)。
 
 ## 授权与接口
 
-- 登录用户在 `/api/v1/studio-agent/{image|video}` 下使用 `GET /settings`、`POST /keys`（`group_ids`）和 `DELETE /keys/{id}`。每种媒体最多一把有效 Key、1–12 个主动勾选的渠道；两把 Key 独立。新建只返回一次原文，数据库只存父 Key 摘要。指南、网页历史和后续设置读取不返回用户密钥。
-- 普通用户只可选择**本来就能绑定**的分组。生图需要 OpenAI/Gemini 批量生图分组；生视频可自行勾选配置允许的 Muse、H3、万相 3.0、可灵 3.0 渠道。公开视频组不需要逐人授权；限制公开组的用户仍须有相应授权。网页钱包不要求先建 Key。新建 Key 不改变权限、模型或售价，也不继承只给网页的共享授权。选到渠道不等于已有可用报价：以该渠道 `GET /models` 的规格、`quote_id` 和售价为准；Wan 有 `size_quotes` 时按尺寸与时长取价，不能拿默认价替代。
-- 公开请求使用 `Authorization: Bearer <专用 Key>`。`GET /v1/media/{image|video}/channels` 枚举当前有效渠道；其余路径在 `/v1/media/{image|video}/channels/{数值ID}` 下。不接受面板 JWT、普通分组 Key 或另一媒体类型的专用 Key。没有经由此路由的任意网关转发。
+- **推荐方式（普通 API Key 直连）**：用户在「API 密钥」页面（`/keys`）创建绑定目标生图分组或生视频分组的普通 API Key（`sk-...`），写入本地环境变量或 `.env` 文件（如 `SUB2_IMAGE_API_KEY` / `SUB2_VIDEO_API_KEY`）。直接请求 `/v1/media/{image|video}/models|jobs|jobs/{id}|...|usage`，使用 `Authorization: Bearer <API Key>`；后端自动按该 Key 绑定的分组校验媒体类型（生图 Key 不可生视频、生视频 Key 不可生图）、分组绑定权限、IP 限制、有效期与额度，无需传渠道 ID。
+- **向后兼容（存量专用 Key）**：后端仍保留 `/api/v1/studio-agent/{image|video}` 及 `/v1/media/{image|video}/channels`、`/v1/media/{image|video}/channels/{数值ID}/...` 路由，以便历史签发的 `stm1.` 多渠道密钥继续平稳运行或撤销；普通 API Key 亦可访问 `/channels`（返回自身绑定的单个分组）和匹配自身分组 ID 的 `/channels/{id}/...`。不接受面板 JWT、错误媒体类型的 Key 或只给网页的共享授权。没有经由此路由的任意网关转发。
+- 普通用户只可绑定**本来就有权绑定**的分组。生图需要 OpenAI/Gemini 批量生图分组；生视频需要配置允许的 Muse、H3、万相 3.0、可灵 3.0 分组。公开视频组不需要逐人授权；限制公开组的用户仍须有相应授权。网页钱包不要求先建 Key。选到分组不等于已有可用报价：以该分组 `GET /models` 的规格、`quote_id` 和售价为准；Wan 有 `size_quotes` 时按尺寸与时长取价，不能拿默认价替代。
 
 | 操作 | 生图 | 生视频 |
 | --- | --- | --- |

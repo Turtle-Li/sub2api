@@ -1,7 +1,7 @@
 <template>
-  <AppLayout>
-    <StudioAgentGuide v-if="auth.isAuthenticated && auth.user" kind="image" />
+  <AppLayout compact>
     <div ref="host" />
+    <StudioAgentGuide v-if="auth.isAuthenticated && auth.user" ref="aiGuide" kind="image" hide-trigger />
     <AddToCanvasDialog
       v-if="canvasEnabled && canvasDialogOpen"
       :open="canvasDialogOpen"
@@ -26,6 +26,7 @@ import type { AddToCanvasPayload } from '@/features/creative-canvas/types'
 import { clearImage, pendingImage, prepareImage } from '@/features/video-studio/source'
 
 const host = ref<HTMLElement>()
+const aiGuide = ref<InstanceType<typeof StudioAgentGuide> | null>(null)
 const auth = useAuthStore()
 const router = useRouter()
 const videoEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.videoStudio))
@@ -74,6 +75,7 @@ function render() {
   root?.render(userId ? createElement(Studio, {
     key: userId,
     userId,
+    onAiGuide: () => aiGuide.value?.openDialog(),
     onVideo: videoEnabled.value ? (original: StudioOriginal) => openVideo(userId, original) : undefined,
     onCanvas: canvasEnabled.value ? (original: StudioOriginal) => openCanvas(userId, original) : undefined,
   }) : null)

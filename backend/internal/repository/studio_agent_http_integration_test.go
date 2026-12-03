@@ -63,7 +63,6 @@ func (v *agentVideoFixture) Do(req *http.Request, _ string, _ int64, _ int) (*ht
 	if muse {
 		kind = "muse"
 	}
-	const museID = "task_0123456789abcdef0123"
 	const fileName = "0123456789abcdef0123456789abcdef.mp4"
 	ctype := "application/json"
 	var body string
@@ -72,15 +71,23 @@ func (v *agentVideoFixture) Do(req *http.Request, _ string, _ int64, _ int) (*ht
 		body = `{"models":[{"public_model":"minimax/h3","price":{"mode":"meter","currency":"CNY","per_video_second":"0.09","meter_prices":[{"meter":"video_seconds","unit":"second","price_per_unit":"0.09"}]}}]}`
 	case req.Method == "POST" && req.URL.Path == "/v1/videos":
 		v.posts[kind]++
-		body = `{"id":"video_fixture","status":"queued"}`
 		if muse {
+			museID := fmt.Sprintf("task_%020x", v.posts[kind])
 			body = `{"id":"` + museID + `","status":"queued"}`
+		} else {
+			vidID := "video_fixture"
+			if v.posts[kind] > 1 {
+				vidID = fmt.Sprintf("video_fixture_%d", v.posts[kind])
+			}
+			body = `{"id":"` + vidID + `","status":"queued"}`
 		}
-	case req.Method == "GET" && req.URL.Path == "/v1/videos/video_fixture":
-		body = `{"id":"video_fixture","status":"completed","usage":{"duration_seconds":5}}`
-	case req.Method == "GET" && req.URL.Path == "/v1/videos/"+museID:
+	case req.Method == "GET" && strings.HasPrefix(req.URL.Path, "/v1/videos/video_fixture") && !strings.HasSuffix(req.URL.Path, "/content"):
+		vidID := strings.TrimPrefix(req.URL.Path, "/v1/videos/")
+		body = `{"id":"` + vidID + `","status":"completed","usage":{"duration_seconds":5}}`
+	case req.Method == "GET" && strings.HasPrefix(req.URL.Path, "/v1/videos/task_"):
+		museID := strings.TrimPrefix(req.URL.Path, "/v1/videos/")
 		body = `{"id":"` + museID + `","status":"completed","result":{"filename":"` + fileName + `","bytes":36}}`
-	case req.Method == "GET" && (req.URL.Path == "/v1/videos/video_fixture/content" || req.URL.Path == "/v1/media/"+fileName):
+	case req.Method == "GET" && ((strings.HasPrefix(req.URL.Path, "/v1/videos/video_fixture") && strings.HasSuffix(req.URL.Path, "/content")) || req.URL.Path == "/v1/media/"+fileName):
 		body = v.file
 		ctype = "video/mp4"
 	default:
@@ -469,6 +476,90 @@ func TestStudioAgentHTTPPanelToAssetsAndRecordedCharges(t *testing.T) {
 		require.Equal(t, video.file, string(request("GET", base("video", h3)+"/jobs/"+videoJob+"/content", vp.token, nil, 200)))
 		require.Equal(t, 1, open.posts)
 		require.Equal(t, 1, video.posts["h3"])
+	})
+	t.Run("regular API keys work directly on /v1/media/image and /v1/media/video without channel id", func(t *testing.T) {
+		request := forTest(t)
+		testSQL(`UPDATE users SET balance=20 WHERE id=$1`, user.ID)
+		mkKey := func(groupID int64) string {
+			t.Helper()
+			raw := "sk-plain-" + strings.ReplaceAll(uuid.NewString(), "-", "")
+			gid := groupID
+			k := &service.APIKey{UserID: user.ID, GroupID: &gid, Key: raw, Name: "plain-" + strconv.FormatInt(groupID, 10), Status: service.StatusActive}
+			require.NoError(t, store.Create(ctx, k))
+			return raw
+		}
+		plainImgKey := mkKey(img)
+		plainH3Key := mkKey(h3)
+		plainMuseKey := mkKey(muse)
+		plainWanKey := mkKey(wan)
+
+		// Wrong media kind is rejected (image-only key on video, video-only key on image).
+		request("GET", "/v1/media/video/models", plainImgKey, nil, 401)
+		request("GET", "/v1/media/image/models", plainWanKey, nil, 401)
+
+		// /channels returns the key's single bound group for compatibility.
+		imgCh := request("GET", "/v1/media/image/channels", plainImgKey, nil, 200)
+		require.Len(t, gjson.GetBytes(imgCh, "data").Array(), 1)
+		require.EqualValues(t, img, gjson.GetBytes(imgCh, "data.0.id").Int())
+
+		// Direct image submit + settle + usage.
+		cat := request("GET", "/v1/media/image/models", plainImgKey, nil, 200)
+		require.True(t, gjson.GetBytes(cat, `data.#(id=="`+imageID+`")`).Exists())
+		imgRow := request("POST", "/v1/media/image/jobs", plainImgKey, map[string]any{
+			"model": imageID, "provider": open.name, "image_size": "1K", "aspect_ratio": "1:1",
+			"items": []any{map[string]any{"custom_id": "shot-01", "prompt": "plain key cube", "output_count": 1}},
+		}, 200)
+		plainImgJobID := gjson.GetBytes(imgRow, "id").String()
+		require.NotEmpty(t, plainImgJobID)
+		_, err := proc.Process(ctx, plainImgJobID)
+		require.NoError(t, err)
+		_, err = settlement.Settle(ctx, plainImgJobID)
+		require.NoError(t, err)
+		require.Equal(t, pixel.Bytes(), request("GET", "/v1/media/image/jobs/"+plainImgJobID+"/items/shot-01/content", plainImgKey, nil, 200))
+		imgUsage := request("GET", "/v1/media/image/usage", plainImgKey, nil, 200)
+		require.Len(t, gjson.GetBytes(imgUsage, "data.items").Array(), 1)
+		require.Equal(t, .2, gjson.GetBytes(imgUsage, "data.items.0.charged_amount").Float())
+
+		// Direct video submit (Muse public group + H3) + status + content + usage.
+		for _, vc := range []struct {
+			key, model string
+			seconds    int
+			size       string
+		}{
+			{plainH3Key, service.GoodPutH3Model, 5, "1344x768"},
+			{plainMuseKey, service.MuseVideoModel, 0, ""},
+		} {
+			vcat := request("GET", "/v1/media/video/models", vc.key, nil, 200)
+			vm := gjson.GetBytes(vcat, `data.items.#(id=="`+vc.model+`")`)
+			require.True(t, vm.Exists(), "video catalog: %s", vcat)
+			vbody := map[string]any{
+				"request_id": uuid.NewString(), "model": vc.model,
+				"quote_id": vm.Get("quote_id").String(), "prompt": "plain video cube",
+			}
+			if vc.seconds > 0 {
+				vbody["seconds"] = vc.seconds
+			}
+			if vc.size != "" {
+				vbody["size"] = vc.size
+			}
+			vout := request("POST", "/v1/media/video/jobs", vc.key, vbody, 202)
+			vid := gjson.GetBytes(vout, "data.id").String()
+			require.NotEmpty(t, vid)
+			request("GET", "/v1/media/video/jobs/"+vid, vc.key, nil, 200)
+			if vc.model == service.GoodPutH3Model {
+				require.Eventually(t, func() bool {
+					vusage := request("GET", "/v1/media/video/usage", vc.key, nil, 200)
+					return len(gjson.GetBytes(vusage, "data.items").Array()) == 1
+				}, 15*time.Second, 200*time.Millisecond)
+			}
+			require.Equal(t, video.file, string(request("GET", "/v1/media/video/jobs/"+vid+"/content", vc.key, nil, 200)))
+			vlist := request("GET", "/v1/media/video/jobs?status=current", vc.key, nil, 200)
+			require.True(t, gjson.GetBytes(vlist, `data.items.#(id=="`+vid+`")`).Exists())
+			require.Greater(t, gjson.GetBytes(vlist, `data.items.#(id=="`+vid+`").charged_amount`).Float(), 0.0)
+			vusage := request("GET", "/v1/media/video/usage", vc.key, nil, 200)
+			require.Len(t, gjson.GetBytes(vusage, "data.items").Array(), 1)
+			require.Equal(t, vc.model, gjson.GetBytes(vusage, "data.items.0.model").String())
+		}
 	})
 	request("DELETE", fmt.Sprintf("/api/v1/studio-agent/image/keys/%d", ip.id), jwt, nil, 200)
 	request("GET", "/v1/media/image/channels", ip.token, nil, 401)

@@ -404,11 +404,15 @@ describe('目标 B：慢提交实时在途卡片、去重、权威轮询与防�
     const id = video.create.mock.calls[0][0].request_id as string
 
     video.list.mockResolvedValueOnce({ items: [job({ id, status: 'expired' })] })
+      .mockResolvedValueOnce({ items: [job({ id, status: 'expired' })] })
     await click('刷新索引')
-    expect(get(`#vs-job-${id} .vs-status`).attributes('data-state')).toBe('expired')
+    // 过期后默认列表自动隐藏，迟到的 completed 回执不得把已过期任务倒退复活回默认列表
+    expect(current!.find(`#vs-job-${id}`).exists()).toBe(false)
 
     ack(job({ id, status: 'completed', has_poster: true }))
     await flushPromises()
+    expect(current!.find(`#vs-job-${id}`).exists()).toBe(false)
+    await click('已过期')
     expect(get(`#vs-job-${id} .vs-status`).attributes('data-state')).toBe('expired')
     expect(video.poster).not.toHaveBeenCalled()
     expect(video.create).toHaveBeenCalledTimes(1)

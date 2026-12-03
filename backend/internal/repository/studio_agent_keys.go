@@ -121,12 +121,26 @@ func (r *apiKeyRepository) StudioAgentBinding(ctx context.Context, kind, hash st
 	return user, key, err
 }
 
-// Batch-image usage logs may omit group_id. The immutable child key binding
-// identifies its channel even for those rows. Never add different currencies.
+// Batch-image usage logs may omit group_id. Either an immutable studio-agent route
+// or the owning regular API key's current group identifies the channel. Never add different currencies.
 func (r *apiKeyRepository) StudioAgentCharges(ctx context.Context, user, key, group int64) ([]service.StudioAgentCharge, error) {
 	rows, err := r.sql.QueryContext(ctx, `SELECT u.model,u.currency,count(*),sum(u.actual_cost)
-FROM usage_logs u JOIN studio_agent_key_routes b ON b.api_key_id=u.api_key_id
-WHERE u.user_id=$1 AND u.api_key_id=$2 AND b.group_id=$3 AND (u.group_id IS NULL OR u.group_id=$3)
+FROM usage_logs u
+LEFT JOIN studio_agent_key_routes b ON b.api_key_id=u.api_key_id AND b.group_id=$3
+WHERE u.user_id=$1 AND u.api_key_id=$2
+AND (
+	u.group_id=$3
+	OR (
+		u.group_id IS NULL
+		AND (
+			b.api_key_id IS NOT NULL
+			OR EXISTS (
+				SELECT 1 FROM api_keys k
+				WHERE k.id=u.api_key_id AND k.user_id=$1 AND k.group_id=$3 AND k.deleted_at IS NULL
+			)
+		)
+	)
+)
 AND u.created_at >= now()-interval '30 days' GROUP BY u.model,u.currency ORDER BY u.model,u.currency`, user, key, group)
 	if err != nil {
 		return nil, err

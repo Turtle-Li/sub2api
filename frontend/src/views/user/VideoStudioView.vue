@@ -1,8 +1,19 @@
 <template>
-  <AppLayout>
-    <StudioAgentGuide v-if="auth.isAuthenticated && auth.user && !sessionChanged" kind="video" />
-    <VideoWorkspace v-if="auth.isAuthenticated && auth.user && !sessionChanged" :key="auth.user.id" :user-id="auth.user.id" />
+  <AppLayout compact>
+    <VideoWorkspace
+      v-if="auth.isAuthenticated && auth.user && !sessionChanged"
+      :key="auth.user.id"
+      :user-id="auth.user.id"
+      :show-ai-guide="true"
+      @open-ai-guide="aiGuide?.openDialog()"
+    />
     <p v-else class="text-sm text-gray-600 dark:text-gray-300" role="status">{{ sessionChanged ? '登录账号已变化，请刷新后继续。' : '请登录后查看你的视频工作台。' }}</p>
+    <StudioAgentGuide
+      v-if="auth.isAuthenticated && auth.user && !sessionChanged"
+      ref="aiGuide"
+      kind="video"
+      hide-trigger
+    />
   </AppLayout>
 </template>
 
@@ -19,6 +30,7 @@ import { useAuthStore } from '@/stores/auth'
 
 const auth = useAuthStore()
 const sessionChanged = ref(false)
+const aiGuide = ref<InstanceType<typeof StudioAgentGuide> | null>(null)
 watch(() => auth.user?.id, (nextId, prevId) => {
   if (prevId !== undefined && nextId !== prevId) {
     clearCachedVideoModels(prevId)
