@@ -398,6 +398,9 @@ type BatchImageConfig struct {
 // ImageUpscaleAliyunHostAgentSocket is the fixed, separate host credential socket.
 const ImageUpscaleAliyunHostAgentSocket = "/run/sub2api-upscale-vault/aliyun/public.sock"
 
+// ImageUpscaleColabHostAgentSocket is the fixed socket for the scheduler token.
+const ImageUpscaleColabHostAgentSocket = "/run/sub2api-upscale-vault/colab/public.sock"
+
 // ImageUpscaleConfig controls the image post-processing gateways. Secret values
 // come from the memory agents rather than configuration or process environment.
 type ImageUpscaleConfig struct {
@@ -414,6 +417,16 @@ type ImageUpscaleConfig struct {
 	MaxConcurrent         int    `mapstructure:"max_concurrent"`
 	MaxQueue              int    `mapstructure:"max_queue"`
 	MaxResultBytes        int64  `mapstructure:"max_result_bytes"`
+
+	ColabEnabled               bool   `mapstructure:"colab_enabled"`
+	ColabBaseURL               string `mapstructure:"colab_base_url"`
+	ColabTokenVaultRef         string `mapstructure:"colab_token_vault_ref"`
+	ColabAgentSocket           string `mapstructure:"colab_agent_socket"`
+	ColabRequestTimeoutSeconds int    `mapstructure:"colab_request_timeout_seconds"`
+	ColabMaxConcurrent         int    `mapstructure:"colab_max_concurrent"`
+	ColabMaxQueue              int    `mapstructure:"colab_max_queue"`
+	ColabCooldownSeconds       int    `mapstructure:"colab_cooldown_seconds"`
+	ColabPreferForBatch        bool   `mapstructure:"colab_prefer_for_batch"`
 }
 
 func (c ImageUpscaleConfig) Active() bool {
@@ -2711,6 +2724,15 @@ func setDefaults() {
 	viper.SetDefault("image_upscale.enabled", false)
 	viper.SetDefault("image_upscale.aliyun_enabled", false)
 	viper.SetDefault("image_upscale.aliyun_agent_socket", "")
+	viper.SetDefault("image_upscale.colab_enabled", false)
+	viper.SetDefault("image_upscale.colab_base_url", "")
+	viper.SetDefault("image_upscale.colab_token_vault_ref", "")
+	viper.SetDefault("image_upscale.colab_agent_socket", "")
+	viper.SetDefault("image_upscale.colab_request_timeout_seconds", 45)
+	viper.SetDefault("image_upscale.colab_max_concurrent", 2)
+	viper.SetDefault("image_upscale.colab_max_queue", 16)
+	viper.SetDefault("image_upscale.colab_cooldown_seconds", 90)
+	viper.SetDefault("image_upscale.colab_prefer_for_batch", true)
 	viper.SetDefault("image_upscale.base_url", "")
 	viper.SetDefault("image_upscale.api_key_vault_ref", "")
 	viper.SetDefault("image_upscale.vault_agent_socket", "/run/sub2api-upscale-vault/public.sock")
@@ -3812,9 +3834,12 @@ func (c *Config) Validate() error {
 	if c.ImageUpscale.AliyunEnabled && !c.ImageUpscale.Enabled {
 		return fmt.Errorf("image_upscale.aliyun_enabled requires image_upscale.enabled")
 	}
+	if err := c.ImageUpscale.validateColab(); err != nil {
+		return err
+	}
 	if c.ImageUpscale.Enabled {
-		upscaleURL, err := url.Parse(strings.TrimSpace(c.ImageUpscale.BaseURL))
-		if err != nil || upscaleURL.Scheme != "https" || upscaleURL.Host == "" || upscaleURL.User != nil || upscaleURL.RawQuery != "" || upscaleURL.Fragment != "" {
+		upscaleURL, ok := parseImageUpscaleHTTPSURL(strings.TrimSpace(c.ImageUpscale.BaseURL))
+		if !ok {
 			return fmt.Errorf("image_upscale.base_url must be an HTTPS origin")
 		}
 		if upscaleURL.Path != "" && upscaleURL.Path != "/" {
@@ -4651,6 +4676,72 @@ func (c *Config) Validate() error {
 	}
 	if err := ValidateDingTalkConfig(c.DingTalk); err != nil {
 		return fmt.Errorf("dingtalk_connect: %w", err)
+	}
+	return nil
+}
+
+func parseImageUpscaleHTTPSURL(raw string) (*url.URL, bool) {
+	u, err := url.Parse(raw)
+	return u, err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && u.RawQuery == "" && u.Fragment == ""
+}
+
+// ColabOrigin validates the destination before the service can attach a bearer token.
+func (c ImageUpscaleConfig) ColabOrigin() (string, bool) {
+	raw := c.ColabBaseURL
+	u, ok := parseImageUpscaleHTTPSURL(raw)
+	if !ok || raw != strings.TrimSpace(raw) || u.Hostname() == "" || strings.HasSuffix(u.Host, ":") ||
+		u.Path != "" || u.ForceQuery || strings.Contains(raw, "#") {
+		return "", false
+	}
+	host := u.Hostname()
+	if strings.HasPrefix(u.Host, "[") || strings.Contains(host, ":") {
+		ip, err := netip.ParseAddr(host)
+		if err != nil || !ip.Is6() || ip.Zone() != "" || !strings.HasPrefix(u.Host, "[") {
+			return "", false
+		}
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return "", false
+		}
+	}
+	return u.String(), true
+}
+
+func (c ImageUpscaleConfig) validateColab() error {
+	if _, raw := os.LookupEnv("IMAGE_UPSCALE_COLAB_TOKEN"); raw {
+		return fmt.Errorf("raw Colab tokens are not accepted; use image_upscale.colab_token_vault_ref")
+	}
+	switch c.ColabAgentSocket {
+	case "", ImageUpscaleColabHostAgentSocket, "/run/sub2api-upscale-vault/public.sock":
+	default:
+		return fmt.Errorf("image_upscale.colab_agent_socket must use an approved fixed socket")
+	}
+	if !c.ColabEnabled {
+		return nil
+	}
+	if !c.Enabled {
+		return fmt.Errorf("image_upscale.colab_enabled requires image_upscale.enabled")
+	}
+	if _, ok := c.ColabOrigin(); !ok {
+		return fmt.Errorf("image_upscale.colab_base_url must be an HTTPS origin without path, query, userinfo or fragment")
+	}
+	if !validImageUpscaleVaultReference(c.ColabTokenVaultRef) {
+		return fmt.Errorf("image_upscale.colab_token_vault_ref must be an exact vault:// reference")
+	}
+	for _, limit := range []struct {
+		name            string
+		value, min, max int
+	}{
+		{"colab_request_timeout_seconds", c.ColabRequestTimeoutSeconds, 5, 180},
+		{"colab_max_concurrent", c.ColabMaxConcurrent, 1, 4},
+		{"colab_max_queue", c.ColabMaxQueue, 0, 64},
+		{"colab_cooldown_seconds", c.ColabCooldownSeconds, 5, 600},
+	} {
+		if limit.value < limit.min || limit.value > limit.max {
+			return fmt.Errorf("image_upscale.%s must be between %d and %d", limit.name, limit.min, limit.max)
+		}
 	}
 	return nil
 }

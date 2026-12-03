@@ -96,6 +96,12 @@ type ImageUpscaleService struct {
 	cloudUpscale         func(context.Context, []byte, int, func() error) (*ImageUpscaleResult, error)
 	cloudSlots           chan struct{}
 	cloudWaiting         atomic.Int64
+	colabUpscale         func(context.Context, []byte, int, int, int) (*ImageUpscaleResult, error)
+	colabSlots           chan struct{}
+	colabWaiting         atomic.Int64
+	colabCircuitUntil    atomic.Int64
+	colabWorkerErrors    atomic.Int32
+	failoverSourceSlots  chan struct{}
 	cfg                  config.ImageUpscaleConfig
 	httpClient           *http.Client
 	loadAPIKey           imageUpscaleAPIKeyLoader
@@ -157,6 +163,14 @@ func NewImageUpscaleService(cfg *config.Config) *ImageUpscaleService {
 	if settings.AliyunEnabled {
 		service.cloudSlots = make(chan struct{}, 1)
 		service.cloudUpscale = newAliyunImageUpscaler(settings)
+	}
+	if settings.Enabled && settings.ColabEnabled && settings.ColabMaxConcurrent >= 1 && settings.ColabMaxConcurrent <= 4 {
+		if client := newColabUpscaleClient(settings, baseTransport.Clone()); client != nil {
+			service.colabUpscale = client.upscale
+			service.colabSlots = make(chan struct{}, settings.ColabMaxConcurrent)
+			// Bound decoded sources independently of provider slots during handoffs.
+			service.failoverSourceSlots = make(chan struct{}, cap(service.slots)+cap(service.colabSlots)+cap(service.cloudSlots))
+		}
 	}
 	return service
 }
@@ -464,6 +478,23 @@ func imageUpscaleOperationContext(ctx context.Context, cfg config.ImageUpscaleCo
 
 func (s *ImageUpscaleService) acquire(ctx context.Context) error {
 	return s.acquireClass(ctx, imageUpscaleWorkInteractive)
+}
+
+func (s *ImageUpscaleService) tryAcquireMiniSlot(class imageUpscaleWorkClass) bool {
+	if !s.queueMu.TryLock() {
+		return false
+	}
+	defer s.queueMu.Unlock()
+	if len(s.interactiveQueue) != 0 || len(s.batchQueue) != 0 {
+		return false
+	}
+	select {
+	case s.slots <- struct{}{}:
+		s.recordGrantedClassLocked(class)
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *ImageUpscaleService) acquireClass(ctx context.Context, class imageUpscaleWorkClass) error {
@@ -826,7 +857,7 @@ func newImageUpscaleVaultLoader(socketPath, rawReference string) imageUpscaleAPI
 	socketPath = strings.TrimSpace(socketPath)
 	rawReference = strings.TrimSpace(rawReference)
 	isAliyunHostCredential := socketPath == config.ImageUpscaleAliyunHostAgentSocket && rawReference == aliyunUpscaleVaultRef
-	if (socketPath != imageUpscaleVaultSocket && !isAliyunHostCredential) || !filepath.IsAbs(socketPath) || filepath.Clean(socketPath) != socketPath {
+	if (socketPath != imageUpscaleVaultSocket && socketPath != config.ImageUpscaleColabHostAgentSocket && !isAliyunHostCredential) || !filepath.IsAbs(socketPath) || filepath.Clean(socketPath) != socketPath {
 		return nil
 	}
 	path, field, ok := parseImageUpscaleVaultReference(rawReference)

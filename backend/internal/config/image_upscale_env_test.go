@@ -112,3 +112,103 @@ func TestAliyunHostSocketOnlyAcceptsFixedPath(t *testing.T) {
 	_, err = Load()
 	require.ErrorContains(t, err, "must use the dedicated fixed host socket")
 }
+
+func TestImageUpscaleColabDefaultsAndEnv(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.False(t, cfg.ImageUpscale.ColabEnabled)
+	require.True(t, cfg.ImageUpscale.ColabPreferForBatch)
+	require.Equal(t, 45, cfg.ImageUpscale.ColabRequestTimeoutSeconds)
+	require.Equal(t, 2, cfg.ImageUpscale.ColabMaxConcurrent)
+	require.Equal(t, 16, cfg.ImageUpscale.ColabMaxQueue)
+	require.Equal(t, 90, cfg.ImageUpscale.ColabCooldownSeconds)
+
+	t.Setenv("IMAGE_UPSCALE_COLAB_ENABLED", "true")
+	_, err = Load()
+	require.ErrorContains(t, err, "colab_enabled requires image_upscale.enabled")
+
+	t.Setenv("IMAGE_UPSCALE_ENABLED", "true")
+	t.Setenv("IMAGE_UPSCALE_BASE_URL", "https://mini.example.com")
+	t.Setenv("IMAGE_UPSCALE_API_KEY_VAULT_REF", "vault://secret/data/test-mini#key")
+	t.Setenv("IMAGE_UPSCALE_COLAB_BASE_URL", "https://scheduler.example.com:443")
+	t.Setenv("IMAGE_UPSCALE_COLAB_TOKEN_VAULT_REF", "vault://secret/data/test-colab#token")
+	t.Setenv("IMAGE_UPSCALE_COLAB_AGENT_SOCKET", ImageUpscaleColabHostAgentSocket)
+	t.Setenv("IMAGE_UPSCALE_COLAB_REQUEST_TIMEOUT_SECONDS", "5")
+	t.Setenv("IMAGE_UPSCALE_COLAB_MAX_CONCURRENT", "4")
+	t.Setenv("IMAGE_UPSCALE_COLAB_MAX_QUEUE", "0")
+	t.Setenv("IMAGE_UPSCALE_COLAB_COOLDOWN_SECONDS", "600")
+	t.Setenv("IMAGE_UPSCALE_COLAB_PREFER_FOR_BATCH", "false")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.True(t, cfg.ImageUpscale.ColabEnabled)
+	require.False(t, cfg.ImageUpscale.ColabPreferForBatch)
+	require.Equal(t, "https://scheduler.example.com:443", cfg.ImageUpscale.ColabBaseURL)
+	require.Equal(t, "vault://secret/data/test-colab#token", cfg.ImageUpscale.ColabTokenVaultRef)
+	require.Equal(t, ImageUpscaleColabHostAgentSocket, cfg.ImageUpscale.ColabAgentSocket)
+	require.Equal(t, 5, cfg.ImageUpscale.ColabRequestTimeoutSeconds)
+	require.Equal(t, 4, cfg.ImageUpscale.ColabMaxConcurrent)
+	require.Zero(t, cfg.ImageUpscale.ColabMaxQueue)
+	require.Equal(t, 600, cfg.ImageUpscale.ColabCooldownSeconds)
+}
+
+func TestImageUpscaleColabRejectsRawTokenEvenWhenDisabled(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	for _, value := range []string{"test-not-a-real-secret", ""} {
+		t.Setenv("IMAGE_UPSCALE_COLAB_TOKEN", value)
+		_, err := Load()
+		require.ErrorContains(t, err, "raw Colab tokens are not accepted")
+		require.NotContains(t, err.Error(), "test-not-a-real-secret")
+	}
+}
+
+func TestImageUpscaleColabRejectsInvalidConfiguration(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	t.Setenv("IMAGE_UPSCALE_ENABLED", "true")
+	t.Setenv("IMAGE_UPSCALE_BASE_URL", "https://mini.example.com/")
+	t.Setenv("IMAGE_UPSCALE_API_KEY_VAULT_REF", "vault://secret/data/test-mini#key")
+	t.Setenv("IMAGE_UPSCALE_COLAB_ENABLED", "true")
+	t.Setenv("IMAGE_UPSCALE_COLAB_BASE_URL", "https://scheduler.example.com")
+	t.Setenv("IMAGE_UPSCALE_COLAB_TOKEN_VAULT_REF", "vault://secret/data/test-colab#token")
+	t.Setenv("IMAGE_UPSCALE_COLAB_AGENT_SOCKET", "/run/sub2api-upscale-vault/public.sock")
+	_, err := Load()
+	require.NoError(t, err)
+	for _, test := range []struct {
+		key, value, want string
+	}{
+		{"BASE_URL", "http://scheduler.example.com", "HTTPS origin"},
+		{"BASE_URL", "https://scheduler.example.com/", "HTTPS origin"},
+		{"BASE_URL", "https://scheduler.example.com/v1", "HTTPS origin"},
+		{"BASE_URL", "https://scheduler.example.com?q=x", "HTTPS origin"},
+		{"BASE_URL", "https://scheduler.example.com?", "HTTPS origin"},
+		{"BASE_URL", "https://scheduler.example.com#", "HTTPS origin"},
+		{"BASE_URL", "https://scheduler.example.com#x", "HTTPS origin"},
+		{"BASE_URL", "https://user:pass@scheduler.example.com", "HTTPS origin"},
+		{"BASE_URL", "https://:443", "HTTPS origin"},
+		{"BASE_URL", "https://scheduler.example.com:65536", "HTTPS origin"},
+		{"TOKEN_VAULT_REF", "not-a-reference", "exact vault:// reference"},
+		{"TOKEN_VAULT_REF", "vault://secret/../test-colab#token", "exact vault:// reference"},
+		{"AGENT_SOCKET", ImageUpscaleAliyunHostAgentSocket, "approved fixed socket"},
+		{"AGENT_SOCKET", "/run/sub2api-upscale-vault/colab/../public.sock", "approved fixed socket"},
+		{"REQUEST_TIMEOUT_SECONDS", "4", "between 5 and 180"},
+		{"REQUEST_TIMEOUT_SECONDS", "181", "between 5 and 180"},
+		{"MAX_CONCURRENT", "0", "between 1 and 4"},
+		{"MAX_CONCURRENT", "5", "between 1 and 4"},
+		{"MAX_QUEUE", "-1", "between 0 and 64"},
+		{"MAX_QUEUE", "65", "between 0 and 64"},
+		{"COOLDOWN_SECONDS", "4", "between 5 and 600"},
+		{"COOLDOWN_SECONDS", "601", "between 5 and 600"},
+	} {
+		t.Run(test.key+"="+test.value, func(t *testing.T) {
+			t.Setenv("IMAGE_UPSCALE_COLAB_"+test.key, test.value)
+			_, err := Load()
+			require.ErrorContains(t, err, test.want)
+		})
+	}
+	t.Run("socket checked even when disabled", func(t *testing.T) {
+		t.Setenv("IMAGE_UPSCALE_COLAB_ENABLED", "false")
+		t.Setenv("IMAGE_UPSCALE_COLAB_AGENT_SOCKET", "/tmp/colab.sock")
+		_, err := Load()
+		require.ErrorContains(t, err, "approved fixed socket")
+	})
+}

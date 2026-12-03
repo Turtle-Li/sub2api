@@ -123,6 +123,15 @@ CONTAINER_UNIFIED_PAYMENT_VAULT_PATH="/run/sub2api-payment-vault"
 IMAGE_UPSCALE_ENABLED="${IMAGE_UPSCALE_ENABLED:-false}"
 IMAGE_UPSCALE_ALIYUN_ENABLED="${IMAGE_UPSCALE_ALIYUN_ENABLED:-false}"
 IMAGE_UPSCALE_ALIYUN_AGENT_SOCKET="${IMAGE_UPSCALE_ALIYUN_AGENT_SOCKET:-}"
+IMAGE_UPSCALE_COLAB_ENABLED="${IMAGE_UPSCALE_COLAB_ENABLED:-false}"
+IMAGE_UPSCALE_COLAB_BASE_URL="${IMAGE_UPSCALE_COLAB_BASE_URL:-}"
+IMAGE_UPSCALE_COLAB_TOKEN_VAULT_REF="${IMAGE_UPSCALE_COLAB_TOKEN_VAULT_REF:-}"
+IMAGE_UPSCALE_COLAB_AGENT_SOCKET="${IMAGE_UPSCALE_COLAB_AGENT_SOCKET:-}"
+IMAGE_UPSCALE_COLAB_REQUEST_TIMEOUT_SECONDS="${IMAGE_UPSCALE_COLAB_REQUEST_TIMEOUT_SECONDS:-90}"
+IMAGE_UPSCALE_COLAB_MAX_CONCURRENT="${IMAGE_UPSCALE_COLAB_MAX_CONCURRENT:-1}"
+IMAGE_UPSCALE_COLAB_MAX_QUEUE="${IMAGE_UPSCALE_COLAB_MAX_QUEUE:-8}"
+IMAGE_UPSCALE_COLAB_COOLDOWN_SECONDS="${IMAGE_UPSCALE_COLAB_COOLDOWN_SECONDS:-90}"
+IMAGE_UPSCALE_COLAB_PREFER_FOR_BATCH="${IMAGE_UPSCALE_COLAB_PREFER_FOR_BATCH:-true}"
 IMAGE_UPSCALE_BASE_URL="${IMAGE_UPSCALE_BASE_URL:-https://hcmac-mini.tailfc4ed7.ts.net}"
 IMAGE_UPSCALE_API_KEY_VAULT_REF="${IMAGE_UPSCALE_API_KEY_VAULT_REF:-vault://secret/data/infrastructure/office-mini-upscale-api-public-key-20260928#api_key}"
 IMAGE_UPSCALE_VAULT_AGENT_SOCKET="${IMAGE_UPSCALE_VAULT_AGENT_SOCKET:-/run/sub2api-upscale-vault/public.sock}"
@@ -187,8 +196,14 @@ UNIFIED_PAYMENT_ENV_KEYS=(
   UNIFIED_PAYMENT_VAULT_AGENT_SOCKET UNIFIED_PAYMENT_WEBHOOK_PUBLIC_KEYS_JSON
   UNIFIED_PAYMENT_RETURN_URL UNIFIED_PAYMENT_WEBHOOK_URL
 )
+IMAGE_UPSCALE_COLAB_ENV_KEYS=(
+  IMAGE_UPSCALE_COLAB_ENABLED IMAGE_UPSCALE_COLAB_BASE_URL IMAGE_UPSCALE_COLAB_TOKEN_VAULT_REF
+  IMAGE_UPSCALE_COLAB_AGENT_SOCKET IMAGE_UPSCALE_COLAB_REQUEST_TIMEOUT_SECONDS IMAGE_UPSCALE_COLAB_MAX_CONCURRENT
+  IMAGE_UPSCALE_COLAB_MAX_QUEUE IMAGE_UPSCALE_COLAB_COOLDOWN_SECONDS IMAGE_UPSCALE_COLAB_PREFER_FOR_BATCH
+)
 IMAGE_UPSCALE_ENV_KEYS=(
   IMAGE_UPSCALE_ALIYUN_ENABLED IMAGE_UPSCALE_ALIYUN_AGENT_SOCKET
+  "${IMAGE_UPSCALE_COLAB_ENV_KEYS[@]}"
   IMAGE_UPSCALE_ENABLED IMAGE_UPSCALE_BASE_URL IMAGE_UPSCALE_API_KEY_VAULT_REF IMAGE_UPSCALE_VAULT_AGENT_SOCKET
   IMAGE_UPSCALE_REQUEST_TIMEOUT_SECONDS IMAGE_UPSCALE_JOB_TIMEOUT_SECONDS IMAGE_UPSCALE_POLL_INTERVAL_MS
   IMAGE_UPSCALE_RETRY_MAX IMAGE_UPSCALE_MAX_CONCURRENT IMAGE_UPSCALE_MAX_QUEUE IMAGE_UPSCALE_MAX_RESULT_BYTES
@@ -497,6 +512,30 @@ validate_image_upscale_runtime() {
 		[ "$IMAGE_UPSCALE_ENABLED" = true ] || die "Aliyun fallback requires Mini upscaling"
 		ready_action=ready-aliyun-auto
 	fi
+	require_bool IMAGE_UPSCALE_COLAB_ENABLED "$IMAGE_UPSCALE_COLAB_ENABLED"
+	[ "${IMAGE_UPSCALE_COLAB_TOKEN+x}" != x ] || die "raw Colab image upscale token is forbidden"
+	case "$IMAGE_UPSCALE_COLAB_AGENT_SOCKET" in
+		''|"$CONTAINER_IMAGE_UPSCALE_VAULT_PATH/colab/public.sock"|"$CONTAINER_IMAGE_UPSCALE_VAULT_PATH/public.sock") ;;
+		*) die "invalid Colab image upscale agent socket" ;;
+	esac
+	if [ "$IMAGE_UPSCALE_COLAB_ENABLED" = true ]; then
+		[ "$IMAGE_UPSCALE_ENABLED" = true ] || die "Colab upscaling requires Mini upscaling"
+		require_bool IMAGE_UPSCALE_COLAB_PREFER_FOR_BATCH "$IMAGE_UPSCALE_COLAB_PREFER_FOR_BATCH"
+		case "$IMAGE_UPSCALE_COLAB_BASE_URL" in
+			https://*) ;;
+			*) die "IMAGE_UPSCALE_COLAB_BASE_URL must be an HTTPS origin" ;;
+		esac
+		case "$IMAGE_UPSCALE_COLAB_TOKEN_VAULT_REF" in
+			vault://secret/data/*#*) ;;
+			*) die "IMAGE_UPSCALE_COLAB_TOKEN_VAULT_REF must be a valid Vault reference" ;;
+		esac
+		for value in "$IMAGE_UPSCALE_COLAB_REQUEST_TIMEOUT_SECONDS" "$IMAGE_UPSCALE_COLAB_MAX_CONCURRENT" "$IMAGE_UPSCALE_COLAB_COOLDOWN_SECONDS"; do
+			case "$value" in ''|*[!0-9]*|0) die "Colab image upscale positive numeric configuration is invalid" ;; esac
+		done
+		case "$IMAGE_UPSCALE_COLAB_MAX_QUEUE" in ''|*[!0-9]*) die "IMAGE_UPSCALE_COLAB_MAX_QUEUE is invalid" ;; esac
+		[ "$IMAGE_UPSCALE_COLAB_MAX_CONCURRENT" -le 4 ] || die "IMAGE_UPSCALE_COLAB_MAX_CONCURRENT exceeds the pool limit"
+		[ "$IMAGE_UPSCALE_COLAB_MAX_QUEUE" -le 64 ] || die "IMAGE_UPSCALE_COLAB_MAX_QUEUE exceeds the local bound"
+	fi
 	require_bool IMAGE_UPSCALE_ENABLED "$IMAGE_UPSCALE_ENABLED"
 	IMAGE_UPSCALE_VAULT_REQUIRED=false
 	if [ "$IMAGE_UPSCALE_ENABLED" = true ]; then
@@ -534,6 +573,15 @@ validate_image_upscale_runtime() {
 		SUB2API_IMAGE_UPSCALE_VAULT_CONTAINER_ALLOW_NON_ROOT_FOR_TESTS="${SUB2API_MAINTENANCE_LOCK_ALLOW_NON_ROOT_FOR_TESTS:-0}" \
 			bash "$IMAGE_UPSCALE_VAULT_HELPER" "$ready_action" "$sidecar_image" >/dev/null \
 			|| die "image upscale Vault agent failed hardened readiness verification"
+		if [ "$IMAGE_UPSCALE_COLAB_ENABLED" = true ] \
+			&& [ "$IMAGE_UPSCALE_COLAB_AGENT_SOCKET" = "$CONTAINER_IMAGE_UPSCALE_VAULT_PATH/colab/public.sock" ] \
+			&& [ "${SUB2API_MAINTENANCE_LOCK_ALLOW_NON_ROOT_FOR_TESTS:-0}" != 1 ]; then
+			systemctl is-active --quiet sub2api-image-upscale-colab-credential.service \
+				|| die "Colab image upscale host credential service is not active"
+			docker exec sub2api-upscale-vault /app/sub2api-vault-agent check \
+				--public-socket "$IMAGE_UPSCALE_COLAB_AGENT_SOCKET" >/dev/null 2>&1 \
+				|| die "Colab image upscale host credential socket failed readiness check"
+		fi
 		IMAGE_UPSCALE_VAULT_REQUIRED=true
 		IMAGE_UPSCALE_VAULT_MOUNT_ARGS=(
 			--mount "type=volume,source=$IMAGE_UPSCALE_VAULT_VOLUME,target=$CONTAINER_IMAGE_UPSCALE_VAULT_PATH,readonly"
@@ -548,7 +596,7 @@ resolve_image_delivery_rollback_profile() {
   local key value inspect_env
   inspect_env="$(docker inspect "$NEW_CONTAINER" --format '{{range .Config.Env}}{{println .}}{{end}}')" \
     || die "rollback image delivery target environment is unavailable"
-  for key in IMAGE_UPSCALE_ALIYUN_ENABLED IMAGE_UPSCALE_ALIYUN_AGENT_SOCKET "${SHANGHAI_DELIVERY_ENV_KEYS[@]}"; do
+  for key in IMAGE_UPSCALE_ALIYUN_ENABLED IMAGE_UPSCALE_ALIYUN_AGENT_SOCKET "${IMAGE_UPSCALE_COLAB_ENV_KEYS[@]}" "${SHANGHAI_DELIVERY_ENV_KEYS[@]}"; do
     if ! value="$(printf '%s\n' "$inspect_env" | awk -v key="$key" '
       index($0, key "=") == 1 { value = substr($0, length(key) + 2); count++ }
       END { if (count > 1) exit 1; if (count == 1) print "present:" value }
@@ -559,6 +607,15 @@ resolve_image_delivery_rollback_profile() {
       case "$key" in
         IMAGE_UPSCALE_ALIYUN_ENABLED) IMAGE_UPSCALE_ALIYUN_ENABLED=false ;;
         IMAGE_UPSCALE_ALIYUN_AGENT_SOCKET) IMAGE_UPSCALE_ALIYUN_AGENT_SOCKET='' ;;
+        IMAGE_UPSCALE_COLAB_ENABLED) IMAGE_UPSCALE_COLAB_ENABLED=false ;;
+        IMAGE_UPSCALE_COLAB_BASE_URL) IMAGE_UPSCALE_COLAB_BASE_URL='' ;;
+        IMAGE_UPSCALE_COLAB_TOKEN_VAULT_REF) IMAGE_UPSCALE_COLAB_TOKEN_VAULT_REF='' ;;
+        IMAGE_UPSCALE_COLAB_AGENT_SOCKET) IMAGE_UPSCALE_COLAB_AGENT_SOCKET='' ;;
+        IMAGE_UPSCALE_COLAB_REQUEST_TIMEOUT_SECONDS) IMAGE_UPSCALE_COLAB_REQUEST_TIMEOUT_SECONDS=90 ;;
+        IMAGE_UPSCALE_COLAB_MAX_CONCURRENT) IMAGE_UPSCALE_COLAB_MAX_CONCURRENT=1 ;;
+        IMAGE_UPSCALE_COLAB_MAX_QUEUE) IMAGE_UPSCALE_COLAB_MAX_QUEUE=8 ;;
+        IMAGE_UPSCALE_COLAB_COOLDOWN_SECONDS) IMAGE_UPSCALE_COLAB_COOLDOWN_SECONDS=90 ;;
+        IMAGE_UPSCALE_COLAB_PREFER_FOR_BATCH) IMAGE_UPSCALE_COLAB_PREFER_FOR_BATCH=true ;;
         *) unset "$key" ;;
       esac
     fi
@@ -742,6 +799,12 @@ write_image_upscale_overrides() {
 	for key in "${IMAGE_UPSCALE_ENV_KEYS[@]}"; do
 		value="${!key-}"
 		if [ "$key" = IMAGE_UPSCALE_ALIYUN_AGENT_SOCKET ] && [ -z "$value" ]; then continue; fi
+		case "$key" in
+			IMAGE_UPSCALE_COLAB_*)
+				if [ "$IMAGE_UPSCALE_COLAB_ENABLED" != true ]; then continue; fi
+				if [ "$key" = IMAGE_UPSCALE_COLAB_AGENT_SOCKET ] && [ -z "$value" ]; then continue; fi
+				;;
+		esac
 		printf '%s=%s\n' "$key" "$value" >>"$output_file"
 	done
 }
@@ -851,7 +914,7 @@ container_matches_unified_payment_env() {
 container_matches_image_upscale_env() {
 	local inspect_env="$1"
 	local key expected_value actual_value configured_count
-	! grep -Eq '^IMAGE_UPSCALE_(API_KEY|ALIYUN_CREDENTIALS)=' "$inspect_env" || return 1
+	! grep -Eq '^IMAGE_UPSCALE_(API_KEY|ALIYUN_CREDENTIALS|COLAB_TOKEN)=' "$inspect_env" || return 1
 	configured_count="$(awk '
 		/^IMAGE_UPSCALE_[A-Z0-9_]*=/ { count += 1 }
 		END { print count + 0 }
@@ -867,6 +930,12 @@ container_matches_image_upscale_env() {
 		if [ "$key" = IMAGE_UPSCALE_ALIYUN_ENABLED ] && [ "$IMAGE_UPSCALE_ALIYUN_ENABLED" = false ] && ! grep -q "^${key}=" "$inspect_env"; then continue; fi
 		expected_value="${!key-}"
 		if [ "$key" = IMAGE_UPSCALE_ALIYUN_AGENT_SOCKET ] && [ -z "$expected_value" ] && ! grep -q "^${key}=" "$inspect_env"; then continue; fi
+		case "$key" in
+			IMAGE_UPSCALE_COLAB_*)
+				if [ "$IMAGE_UPSCALE_COLAB_ENABLED" = false ] && ! grep -q "^${key}=" "$inspect_env"; then continue; fi
+				if [ "$key" = IMAGE_UPSCALE_COLAB_AGENT_SOCKET ] && [ -z "$expected_value" ] && ! grep -q "^${key}=" "$inspect_env"; then continue; fi
+				;;
+		esac
 		if ! actual_value="$(awk -v expected_key="$key" '
 			index($0, expected_key "=") == 1 { count += 1; value = substr($0, length(expected_key) + 2) }
 			END { if (count != 1) exit 1; print value }
@@ -1198,7 +1267,7 @@ make_runtime_env_file() {
 	  UNIFIED_PAYMENT_REQUEST_PRIVATE_KEY_BASE64)
 		continue
 		;;
-	  IMAGE_UPSCALE_API_KEY|IMAGE_UPSCALE_ALIYUN_CREDENTIALS)
+	  IMAGE_UPSCALE_API_KEY|IMAGE_UPSCALE_ALIYUN_CREDENTIALS|IMAGE_UPSCALE_COLAB_TOKEN)
 		die "raw image upscale bearer environment is forbidden; use the dedicated Vault agent"
 		;;
 	  BATCH_IMAGE_DELIVERY_COS_ACCESS_KEY_ID|BATCH_IMAGE_DELIVERY_COS_SECRET_ACCESS_KEY)
@@ -1207,7 +1276,7 @@ make_runtime_env_file() {
 	  BATCH_IMAGE_DELIVERY_ENABLED)
 		continue
 		;;
-	  IMAGE_UPSCALE_ALIYUN_ENABLED|IMAGE_UPSCALE_ALIYUN_AGENT_SOCKET|IMAGE_UPSCALE_ENABLED|IMAGE_UPSCALE_BASE_URL|IMAGE_UPSCALE_API_KEY_VAULT_REF|IMAGE_UPSCALE_VAULT_AGENT_SOCKET|IMAGE_UPSCALE_REQUEST_TIMEOUT_SECONDS|IMAGE_UPSCALE_JOB_TIMEOUT_SECONDS|IMAGE_UPSCALE_POLL_INTERVAL_MS|IMAGE_UPSCALE_RETRY_MAX|IMAGE_UPSCALE_MAX_CONCURRENT|IMAGE_UPSCALE_MAX_QUEUE|IMAGE_UPSCALE_MAX_RESULT_BYTES)
+	  IMAGE_UPSCALE_ALIYUN_ENABLED|IMAGE_UPSCALE_ALIYUN_AGENT_SOCKET|IMAGE_UPSCALE_COLAB_ENABLED|IMAGE_UPSCALE_COLAB_BASE_URL|IMAGE_UPSCALE_COLAB_TOKEN_VAULT_REF|IMAGE_UPSCALE_COLAB_AGENT_SOCKET|IMAGE_UPSCALE_COLAB_REQUEST_TIMEOUT_SECONDS|IMAGE_UPSCALE_COLAB_MAX_CONCURRENT|IMAGE_UPSCALE_COLAB_MAX_QUEUE|IMAGE_UPSCALE_COLAB_COOLDOWN_SECONDS|IMAGE_UPSCALE_COLAB_PREFER_FOR_BATCH|IMAGE_UPSCALE_ENABLED|IMAGE_UPSCALE_BASE_URL|IMAGE_UPSCALE_API_KEY_VAULT_REF|IMAGE_UPSCALE_VAULT_AGENT_SOCKET|IMAGE_UPSCALE_REQUEST_TIMEOUT_SECONDS|IMAGE_UPSCALE_JOB_TIMEOUT_SECONDS|IMAGE_UPSCALE_POLL_INTERVAL_MS|IMAGE_UPSCALE_RETRY_MAX|IMAGE_UPSCALE_MAX_CONCURRENT|IMAGE_UPSCALE_MAX_QUEUE|IMAGE_UPSCALE_MAX_RESULT_BYTES)
 		continue
 		;;
 	  BATCH_IMAGE_SHANGHAI_DELIVERY_URL|BATCH_IMAGE_SHANGHAI_DELIVERY_CANARY_USER_ID|BATCH_IMAGE_SHANGHAI_DELIVERY_ALL_USERS)

@@ -510,6 +510,7 @@ for forbidden in (
     "UNIFIED_PAYMENT_REQUEST_PRIVATE_KEY_BASE64",
     "IMAGE_UPSCALE_API_KEY",
     "IMAGE_UPSCALE_ALIYUN_CREDENTIALS",
+    "IMAGE_UPSCALE_COLAB_TOKEN",
     "BATCH_IMAGE_DELIVERY_COS_ACCESS_KEY_ID",
     "BATCH_IMAGE_DELIVERY_COS_SECRET_ACCESS_KEY",
     "SUB2API_FEISHU_WEBHOOK_URL",
@@ -535,7 +536,10 @@ def enabled(name):
 payment = enabled("UNIFIED_PAYMENT_ENABLED")
 upscale = enabled("IMAGE_UPSCALE_ENABLED")
 aliyun = enabled("IMAGE_UPSCALE_ALIYUN_ENABLED")
+colab = enabled("IMAGE_UPSCALE_COLAB_ENABLED")
 if aliyun == "true" and upscale != "true":
+    raise SystemExit(1)
+if colab == "true" and upscale != "true":
     raise SystemExit(1)
 feishu = enabled("SUB2API_FEISHU_ENABLED")
 daypass = enabled("SHOP_DAYPASS_ENABLED")
