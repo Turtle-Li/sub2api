@@ -20,6 +20,7 @@ import (
 const (
 	batchImageUpscaleMarker         = "cos-upscaled:v1"
 	batchImageUpscaleImagesPerLine  = 1
+	batchImageUpscaleMaxConcurrency = 4
 	batchImageUpscaleDeleteAttempts = 3
 	batchImageUpscaleDeleteTimeout  = 30 * time.Second
 	batchImageUpscalePutTimeout     = 2 * time.Minute
@@ -179,44 +180,93 @@ func (d batchImageUpscaleDelivery) process(ctx, upscaleCtx context.Context, job 
 		return nil, imageUpscaleError("SOURCE_RESULT_INVALID", 0, false,
 			fmt.Errorf("result line contains %d images, expected %d", len(parts.Images), batchImageUpscaleImagesPerLine))
 	}
-
-	var checkpoint *BatchImageResultCheckpoint
-	if d.checkpoints != nil {
-		checkpoint, err = d.checkpoints.GetBatchImageCheckpoint(ctx, job.BatchID, parts.CustomID, BatchImageCheckpointFinal)
-		if err != nil {
-			return nil, batchImageDeliveryError("final_checkpoint", "IMAGE_FINAL_CHECKPOINT_READ_FAILED", err)
-		}
+	checkpoint, fromCheckpoint, err := d.computeUpscale(ctx, upscaleCtx, job, parts.CustomID, parts.Images[0].Base64Data)
+	if err != nil {
+		return nil, err
 	}
-	if checkpoint == nil {
-		if upscaleCtx.Err() != nil {
-			return nil, imageUpscaleError("JOB_TIMEOUT", 0, true, upscaleCtx.Err())
-		}
-		if d.upscaler == nil || !d.upscaler.Active() {
-			return nil, imageUpscaleError("UNAVAILABLE", 0, false, nil)
-		}
-		result, upscaleErr := d.makeResult(upscaleCtx, job, parts.Images[0].Base64Data)
-		if upscaleErr != nil {
-			return nil, upscaleErr
-		}
-		defer clearBytes(result.Data)
-		checkpoint = &BatchImageResultCheckpoint{Data: result.Data, MimeType: result.MimeType, Width: result.Width, Height: result.Height}
-		if d.checkpoints != nil {
-			created, stageErr := checkpointBatchImageResult(ctx, d.checkpoints, job.BatchID, parts.CustomID, BatchImageCheckpointFinal, *checkpoint)
-			if stageErr != nil {
-				return nil, batchImageDeliveryError("final_checkpoint", "IMAGE_FINAL_CHECKPOINT_WRITE_FAILED", stageErr)
-			}
-			if !created {
-				// A conflicting worker or an unacknowledged commit may have won.
-				// Only the canonical checkpoint can be published.
-				checkpoint, err = d.checkpoints.GetBatchImageCheckpoint(ctx, job.BatchID, parts.CustomID, BatchImageCheckpointFinal)
-				if err != nil || checkpoint == nil {
-					return nil, batchImageDeliveryError("final_checkpoint", "IMAGE_FINAL_CHECKPOINT_READ_FAILED", err)
-				}
-			}
+	if !fromCheckpoint {
+		checkpoint, err = d.persistCheckpoint(ctx, job, parts.CustomID, checkpoint)
+		if err != nil {
+			return nil, err
 		}
 	}
 	defer clearBytes(checkpoint.Data)
 	return d.publish(ctx, job, parts.CustomID, checkpoint)
+}
+
+// computeUpscale performs lock-free checkpoint lookup and pure upscaling without
+// taking the batch_image_jobs FOR UPDATE row lock, so multiple items in a batch
+// can safely upscale in parallel while checkpoint writes and publish stay strictly
+// serialized on the main indexing goroutine.
+func (d batchImageUpscaleDelivery) computeUpscale(
+	ctx, upscaleCtx context.Context,
+	job *BatchImageJob,
+	customID, encodedBase64 string,
+) (*BatchImageResultCheckpoint, bool, error) {
+	if job == nil || d.store == nil || d.writeFencer == nil {
+		return nil, false, imageUpscaleError("UNAVAILABLE", 0, false, nil)
+	}
+	if _, required := RequestedImageUpscaleScale(job.ImageSize); !required {
+		return nil, false, errors.New("batch item does not require upscale")
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, false, imageUpscaleError("JOB_TIMEOUT", 0, true, ctxErr)
+	}
+
+	if d.checkpoints != nil {
+		checkpoint, err := d.checkpoints.GetBatchImageCheckpoint(ctx, job.BatchID, customID, BatchImageCheckpointFinal)
+		if err != nil {
+			return nil, false, batchImageDeliveryError("final_checkpoint", "IMAGE_FINAL_CHECKPOINT_READ_FAILED", err)
+		}
+		if checkpoint != nil {
+			return checkpoint, true, nil
+		}
+	}
+	if upscaleCtx.Err() != nil {
+		return nil, false, imageUpscaleError("JOB_TIMEOUT", 0, true, upscaleCtx.Err())
+	}
+	if d.upscaler == nil || !d.upscaler.Active() {
+		return nil, false, imageUpscaleError("UNAVAILABLE", 0, false, nil)
+	}
+	result, upscaleErr := d.makeResult(upscaleCtx, job, encodedBase64)
+	if upscaleErr != nil {
+		return nil, false, upscaleErr
+	}
+	return &BatchImageResultCheckpoint{Data: result.Data, MimeType: result.MimeType, Width: result.Width, Height: result.Height}, false, nil
+}
+
+// persistCheckpoint saves the final checkpoint on the main indexing goroutine
+// (strictly serialized with publish's FOR UPDATE write fence) and returns the
+// canonical checkpoint to publish. On error, candidate.Data is cleared.
+func (d batchImageUpscaleDelivery) persistCheckpoint(
+	ctx context.Context,
+	job *BatchImageJob,
+	customID string,
+	candidate *BatchImageResultCheckpoint,
+) (*BatchImageResultCheckpoint, error) {
+	if candidate == nil || d.checkpoints == nil {
+		return candidate, nil
+	}
+	persistCtx, cancelPersist := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	created, stageErr := checkpointBatchImageResult(persistCtx, d.checkpoints, job.BatchID, customID, BatchImageCheckpointFinal, *candidate)
+	cancelPersist()
+	if stageErr != nil {
+		clearBytes(candidate.Data)
+		return nil, batchImageDeliveryError("final_checkpoint", "IMAGE_FINAL_CHECKPOINT_WRITE_FAILED", stageErr)
+	}
+	if created {
+		return candidate, nil
+	}
+	clearBytes(candidate.Data)
+	// A conflicting worker or an unacknowledged commit may have won.
+	// Only the canonical checkpoint can be published.
+	readCtx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	canonical, err := d.checkpoints.GetBatchImageCheckpoint(readCtx, job.BatchID, customID, BatchImageCheckpointFinal)
+	cancelRead()
+	if err != nil || canonical == nil {
+		return nil, batchImageDeliveryError("final_checkpoint", "IMAGE_FINAL_CHECKPOINT_READ_FAILED", err)
+	}
+	return canonical, nil
 }
 
 func (d batchImageUpscaleDelivery) makeResult(ctx context.Context, job *BatchImageJob, encoded string) (*ImageUpscaleResult, error) {

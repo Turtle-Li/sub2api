@@ -77,10 +77,11 @@ type OpsDispatchAliyunLayer struct {
 }
 
 type OpsDispatchUpscaleSection struct {
-	Mini   OpsDispatchMiniLayer   `json:"mini"`
-	Colab  OpsDispatchColabLayer  `json:"colab"`
-	Aliyun OpsDispatchAliyunLayer `json:"aliyun"`
-	Stats  UpscaleMetricsStats    `json:"stats"`
+	Mini       OpsDispatchMiniLayer       `json:"mini"`
+	Colab      OpsDispatchColabLayer      `json:"colab"`
+	Aliyun     OpsDispatchAliyunLayer     `json:"aliyun"`
+	Stats      UpscaleMetricsStats        `json:"stats"`
+	Dispatcher *UpscaleDispatcherSnapshot `json:"dispatcher,omitempty"`
 }
 
 type OpsDispatchBatchImageQueue struct {
@@ -326,15 +327,20 @@ func (s *OpsService) collectDispatchOverview(
 	}
 
 	deps := buildDispatchDependencies(mon, upscaleCfg, miniLayer, colabLayer)
+	var dispatcherSnap *UpscaleDispatcherSnapshot
+	if snap := upscaler.DispatcherSnapshot(); snap.Enabled {
+		dispatcherSnap = &snap
+	}
 
 	return &OpsDispatchOverview{
 		GeneratedAt: time.Now().UTC(),
 		Range:       rangeKey,
 		Upscale: OpsDispatchUpscaleSection{
-			Mini:   miniLayer,
-			Colab:  colabLayer,
-			Aliyun: aliyunLayer,
-			Stats:  stats,
+			Mini:       miniLayer,
+			Colab:      colabLayer,
+			Aliyun:     aliyunLayer,
+			Stats:      stats,
+			Dispatcher: dispatcherSnap,
 		},
 		BatchImage:   batchSum,
 		Dependencies: deps,

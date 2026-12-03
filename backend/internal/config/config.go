@@ -427,6 +427,9 @@ type ImageUpscaleConfig struct {
 	ColabMaxQueue              int    `mapstructure:"colab_max_queue"`
 	ColabCooldownSeconds       int    `mapstructure:"colab_cooldown_seconds"`
 	ColabPreferForBatch        bool   `mapstructure:"colab_prefer_for_batch"`
+	CentralDispatchEnabled     bool   `mapstructure:"central_dispatch_enabled"`
+	CentralMaxQueue            int    `mapstructure:"central_max_queue"`
+	ColabMinSavingSeconds      int    `mapstructure:"colab_min_saving_seconds"`
 }
 
 func (c ImageUpscaleConfig) Active() bool {
@@ -2735,6 +2738,9 @@ func setDefaults() {
 	viper.SetDefault("image_upscale.colab_max_queue", 16)
 	viper.SetDefault("image_upscale.colab_cooldown_seconds", 90)
 	viper.SetDefault("image_upscale.colab_prefer_for_batch", true)
+	viper.SetDefault("image_upscale.central_dispatch_enabled", true)
+	viper.SetDefault("image_upscale.central_max_queue", 32)
+	viper.SetDefault("image_upscale.colab_min_saving_seconds", 12)
 	viper.SetDefault("image_upscale.base_url", "")
 	viper.SetDefault("image_upscale.api_key_vault_ref", "")
 	viper.SetDefault("image_upscale.vault_agent_socket", "/run/sub2api-upscale-vault/public.sock")
@@ -4740,6 +4746,8 @@ func (c ImageUpscaleConfig) validateColab() error {
 		{"colab_max_concurrent", c.ColabMaxConcurrent, 1, 4},
 		{"colab_max_queue", c.ColabMaxQueue, 0, 64},
 		{"colab_cooldown_seconds", c.ColabCooldownSeconds, 5, 600},
+		{"central_max_queue", c.CentralMaxQueue, 1, 128},
+		{"colab_min_saving_seconds", c.ColabMinSavingSeconds, 0, 120},
 	} {
 		if limit.value < limit.min || limit.value > limit.max {
 			return fmt.Errorf("image_upscale.%s must be between %d and %d", limit.name, limit.min, limit.max)

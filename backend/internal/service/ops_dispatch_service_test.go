@@ -114,9 +114,12 @@ func TestOpsDispatchOverviewProbesCacheAndEventsFilter(t *testing.T) {
 			ColabBaseURL:       colabSrv.URL,
 			ColabTokenVaultRef: "vault://secret/data/sub2api/colab-image-upscale#token",
 			ColabAgentSocket:   config.ImageUpscaleColabHostAgentSocket,
-			ColabMaxConcurrent: 1,
-			ColabMaxQueue:      8,
-			ColabPreferForBatch: true,
+			ColabMaxConcurrent:     1,
+			ColabMaxQueue:          8,
+			ColabPreferForBatch:    true,
+			CentralDispatchEnabled: true,
+			CentralMaxQueue:        16,
+			ColabMinSavingSeconds:  12,
 		},
 	}
 
@@ -178,6 +181,9 @@ func TestOpsDispatchOverviewProbesCacheAndEventsFilter(t *testing.T) {
 	}
 	if !ov1.Upscale.Colab.Reachable || ov1.Upscale.Colab.PoolState != "warm" || ov1.Upscale.Colab.ActiveWorker != "cvs-up-abc123" || ov1.Upscale.Colab.RemoteTotalCompleted != 19 {
 		t.Fatalf("unexpected colab probe: %+v", ov1.Upscale.Colab)
+	}
+	if ov1.Upscale.Dispatcher == nil || !ov1.Upscale.Dispatcher.Enabled || ov1.Upscale.Dispatcher.CentralMaxQueue != 16 || ov1.Upscale.Dispatcher.MinSavingSec != 12 {
+		t.Fatalf("unexpected central dispatcher snapshot: %+v", ov1.Upscale.Dispatcher)
 	}
 	if !ov1.BatchImage.Available || ov1.BatchImage.Queue.Queued != 3 || len(ov1.BatchImage.Providers) != 1 {
 		t.Fatalf("unexpected batch summary: %+v", ov1.BatchImage)

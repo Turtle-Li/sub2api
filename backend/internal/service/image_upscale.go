@@ -97,11 +97,14 @@ type ImageUpscaleService struct {
 	cloudSlots           chan struct{}
 	cloudWaiting         atomic.Int64
 	colabUpscale         func(context.Context, []byte, int, int, int) (*ImageUpscaleResult, error)
+	colabUpscaleDetailed func(context.Context, []byte, int, int, int, time.Duration) (*ImageUpscaleResult, colabUpscaleMeta, error)
+	colabClient          *colabUpscaleClient
 	colabSlots           chan struct{}
 	colabWaiting         atomic.Int64
 	colabCircuitUntil    atomic.Int64
 	colabWorkerErrors    atomic.Int32
 	failoverSourceSlots  chan struct{}
+	dispatcher           *centralUpscaleDispatcher
 	cfg                  config.ImageUpscaleConfig
 	httpClient           *http.Client
 	loadAPIKey           imageUpscaleAPIKeyLoader
@@ -168,13 +171,73 @@ func NewImageUpscaleService(cfg *config.Config) *ImageUpscaleService {
 	}
 	if settings.Enabled && settings.ColabEnabled && settings.ColabMaxConcurrent >= 1 && settings.ColabMaxConcurrent <= 4 {
 		if client := newColabUpscaleClient(settings, baseTransport.Clone()); client != nil {
+			service.colabClient = client
 			service.colabUpscale = client.upscale
+			service.colabUpscaleDetailed = client.upscaleDetailed
 			service.colabSlots = make(chan struct{}, settings.ColabMaxConcurrent)
 			// Bound decoded sources independently of provider slots during handoffs.
 			service.failoverSourceSlots = make(chan struct{}, cap(service.slots)+cap(service.colabSlots)+cap(service.cloudSlots))
+			service.dispatcher = newCentralUpscaleDispatcher(
+				settings,
+				maxConcurrent,
+				settings.ColabMaxConcurrent,
+				service.isColabCircuitOpen,
+				service.applyRemoteColabCooldown,
+				client.prewarm,
+				client.status,
+			)
 		}
 	}
 	return service
+}
+
+func (s *ImageUpscaleService) applyRemoteColabCooldown(cooldownSec float64) {
+	if s == nil || cooldownSec <= 0 {
+		return
+	}
+	until := time.Now().Add(time.Duration(cooldownSec * float64(time.Second))).UnixNano()
+	for old := s.colabCircuitUntil.Load(); until > old; old = s.colabCircuitUntil.Load() {
+		if s.colabCircuitUntil.CompareAndSwap(old, until) {
+			s.metrics.RecordCircuitTrip()
+			break
+		}
+	}
+}
+
+func (s *ImageUpscaleService) invokeColabUpscale(
+	ctx context.Context,
+	source []byte,
+	width, height, scale int,
+	timeoutOverride time.Duration,
+) (*ImageUpscaleResult, colabUpscaleMeta, error) {
+	if s.colabUpscaleDetailed != nil {
+		return s.colabUpscaleDetailed(ctx, source, width, height, scale, timeoutOverride)
+	}
+	res, err := s.colabUpscale(ctx, source, width, height, scale)
+	return res, colabUpscaleMeta{}, err
+}
+
+func (s *ImageUpscaleService) DispatcherSnapshot() UpscaleDispatcherSnapshot {
+	if s == nil || !s.cfg.CentralDispatchEnabled || s.dispatcher == nil {
+		return UpscaleDispatcherSnapshot{}
+	}
+	return s.dispatcher.Snapshot()
+}
+
+// batchUpscaleConcurrency returns the safe in-batch upscale parallelism.
+// A single-slot Mini-only service stays serial (1) so queued items do not
+// start burning their per-job deadlines before a slot can serve them.
+func (s *ImageUpscaleService) batchUpscaleConcurrency() int {
+	if s == nil {
+		return 1
+	}
+	if s.colabUpscale != nil && s.cfg.CentralDispatchEnabled && s.dispatcher != nil {
+		return batchImageUpscaleMaxConcurrency
+	}
+	if cap(s.slots) > 1 {
+		return min(cap(s.slots), batchImageUpscaleMaxConcurrency)
+	}
+	return 1
 }
 
 func (s *ImageUpscaleService) Active() bool {

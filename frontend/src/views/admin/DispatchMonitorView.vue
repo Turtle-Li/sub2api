@@ -344,6 +344,112 @@
             </div>
           </div>
         </div>
+
+        <!-- Central Work-Stealing Dispatcher & Makespan Card -->
+        <div
+          v-if="dispatcher && dispatcher.enabled"
+          class="rounded-2xl border border-gray-200/80 bg-white p-5 shadow-sm dark:border-dark-800 dark:bg-dark-900"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <span class="text-sm font-semibold text-gray-900 dark:text-white">
+                {{ t('admin.dispatchMonitor.dispatcherTitle') }}
+              </span>
+              <span
+                class="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-medium text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300"
+              >
+                <span class="h-1.5 w-1.5 rounded-full bg-indigo-500"></span>
+                {{ t('admin.dispatchMonitor.dispatcherActive') }}
+              </span>
+            </div>
+            <span class="font-mono text-xs text-gray-500 dark:text-dark-400">
+              min_saving ≥ {{ dispatcher.min_saving_sec }}s
+            </span>
+          </div>
+
+          <div class="mt-4 grid grid-cols-2 gap-3 text-xs lg:grid-cols-4">
+            <div class="rounded-xl bg-gray-50 p-3 dark:bg-dark-800/70">
+              <div class="text-gray-500 dark:text-dark-400">{{ t('admin.dispatchMonitor.dispatcherCentralQueue') }}</div>
+              <div class="mt-1 font-mono text-lg font-semibold tabular-nums text-gray-900 dark:text-white">
+                {{ dispatcher.central_queue_depth }} / {{ dispatcher.central_max_queue }}
+              </div>
+              <div class="mt-0.5 font-mono text-[11px] text-gray-500 dark:text-dark-400">
+                {{ t('admin.dispatchMonitor.interactiveQueue') }} {{ dispatcher.central_queue_interactive }} ·
+                {{ t('admin.dispatchMonitor.batchQueue') }} {{ dispatcher.central_queue_batch }} ·
+                requeue {{ dispatcher.central_queue_requeue }}
+              </div>
+            </div>
+
+            <div class="rounded-xl bg-gray-50 p-3 dark:bg-dark-800/70">
+              <div class="text-gray-500 dark:text-dark-400">{{ t('admin.dispatchMonitor.dispatcherSourcePermits') }}</div>
+              <div class="mt-1 font-mono text-lg font-semibold tabular-nums text-gray-900 dark:text-white">
+                {{ dispatcher.source_permits_in_use }} / {{ dispatcher.source_permits_max }}
+              </div>
+              <div class="mt-0.5 font-mono text-[11px] text-gray-500 dark:text-dark-400">
+                Mini {{ dispatcher.mini_in_flight }}/{{ dispatcher.mini_max_concurrent }} ·
+                T4 {{ dispatcher.colab_in_flight }}/{{ dispatcher.colab_max_concurrent }}
+              </div>
+            </div>
+
+            <div class="rounded-xl bg-gray-50 p-3 dark:bg-dark-800/70">
+              <div class="text-gray-500 dark:text-dark-400">{{ t('admin.dispatchMonitor.dispatcherPrewarmState') }}</div>
+              <div class="mt-1 flex items-center gap-1.5 text-sm font-semibold text-gray-900 dark:text-white">
+                <span
+                  class="h-2 w-2 rounded-full"
+                  :class="
+                    dispatcher.colab_warm_cached
+                      ? 'bg-emerald-500'
+                      : dispatcher.colab_prewarming
+                        ? 'bg-amber-500'
+                        : dispatcher.prewarm_backoff_sec > 0
+                          ? 'bg-red-500'
+                          : 'bg-sky-500'
+                  "
+                ></span>
+                <span>{{ dispatcherWarmStateText }}</span>
+              </div>
+              <div class="mt-0.5 font-mono text-[11px] text-gray-500 dark:text-dark-400">
+                {{ t('admin.dispatchMonitor.dispatcherPrewarmTriggers') }}: {{ dispatcher.prewarm_triggers_total }}
+                <span v-if="dispatcher.colab_warm_cached && dispatcher.colab_warm_remaining_sec > 0">
+                  · {{ formatSec(dispatcher.colab_warm_remaining_sec) }}
+                </span>
+                <span v-else-if="dispatcher.prewarm_backoff_sec > 0">
+                  · {{ formatSec(dispatcher.prewarm_backoff_sec) }}
+                </span>
+              </div>
+            </div>
+
+            <div class="rounded-xl bg-gray-50 p-3 dark:bg-dark-800/70">
+              <div class="text-gray-500 dark:text-dark-400">{{ t('admin.dispatchMonitor.dispatcherLastDecision') }}</div>
+              <div class="mt-1 text-sm font-semibold text-gray-900 dark:text-white">
+                {{ dispatcherDecisionLabel }}
+              </div>
+              <div
+                v-if="dispatcher.last_decision && dispatcher.last_decision.action"
+                class="mt-0.5 font-mono text-[11px] text-gray-500 dark:text-dark-400"
+              >
+                <template v-if="dispatcher.last_decision.mini_makespan_sec > 0">
+                  Mini {{ dispatcher.last_decision.mini_makespan_sec }}s → Hybrid {{ dispatcher.last_decision.hybrid_makespan_sec }}s
+                  ({{ t('admin.dispatchMonitor.dispatcherDecisionSaving') }} {{ dispatcher.last_decision.saving_sec }}s)
+                </template>
+                <template v-else-if="dispatcher.last_decision.at">
+                  {{ formatTime(dispatcher.last_decision.at) }}
+                </template>
+              </div>
+            </div>
+          </div>
+
+          <div class="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 pt-3 text-xs text-gray-600 dark:border-dark-800 dark:text-dark-300">
+            <span class="font-medium">{{ t('admin.dispatchMonitor.dispatcherEmaTitle') }}</span>
+            <div class="flex flex-wrap gap-3 font-mono text-[11px] tabular-nums">
+              <span>Mini 2K: <strong>{{ dispatcher.ema.mini_2k_sec }}s</strong></span>
+              <span>Mini 4K: <strong>{{ dispatcher.ema.mini_4k_sec }}s</strong></span>
+              <span>T4 Boot: <strong>{{ dispatcher.ema.colab_boot_sec }}s</strong></span>
+              <span>T4 2K: <strong>{{ dispatcher.ema.colab_warm_2k_sec }}s</strong></span>
+              <span>T4 4K: <strong>{{ dispatcher.ema.colab_warm_4k_sec }}s</strong></span>
+            </div>
+          </div>
+        </div>
       </div>
 
       <!-- Middle Row: Upscale Routing Distribution + BatchImage Queue & Providers -->
@@ -805,7 +911,33 @@ const mini = computed(() => overview.value!.upscale.mini)
 const colab = computed(() => overview.value!.upscale.colab)
 const aliyun = computed(() => overview.value!.upscale.aliyun)
 const stats = computed(() => overview.value!.upscale.stats)
+const dispatcher = computed(() => overview.value?.upscale.dispatcher || null)
 const batch = computed(() => overview.value!.batch_image)
+
+const dispatcherWarmStateText = computed(() => {
+  const d = dispatcher.value
+  if (!d) return '--'
+  if (d.colab_warm_cached) return t('admin.dispatchMonitor.dispatcherWarmReady')
+  if (d.colab_prewarming) return t('admin.dispatchMonitor.dispatcherPrewarming')
+  if (d.prewarm_backoff_sec > 0) return t('admin.dispatchMonitor.dispatcherBackoff')
+  return t('admin.dispatchMonitor.dispatcherColdStandby')
+})
+
+const dispatcherDecisionLabel = computed(() => {
+  const action = dispatcher.value?.last_decision?.action
+  switch (action) {
+    case 'prewarm':
+      return t('admin.dispatchMonitor.dispatcherActionPrewarm')
+    case 'warm_steal':
+      return t('admin.dispatchMonitor.dispatcherActionWarmSteal')
+    case 'mini_only':
+      return t('admin.dispatchMonitor.dispatcherActionMiniOnly')
+    case 'cooldown_skip':
+      return t('admin.dispatchMonitor.dispatcherActionCooldownSkip')
+    default:
+      return t('admin.dispatchMonitor.dispatcherDecisionNone')
+  }
+})
 
 const lastUpdatedLabel = computed(() => {
   if (!overview.value?.generated_at) return ''
@@ -837,6 +969,7 @@ const routeRows = computed(() => {
   const r = stats.value.routes || {}
   return [
     { key: 'mini_direct', label: t('admin.dispatchMonitor.routeMiniDirect'), count: r.mini_direct || 0 },
+    { key: 'colab_central_steal', label: t('admin.dispatchMonitor.routeColabCentralSteal'), count: r.colab_central_steal || 0 },
     { key: 'colab_batch_overflow', label: t('admin.dispatchMonitor.routeColabOverflow'), count: r.colab_batch_overflow || 0 },
     { key: 'colab_fallback_to_mini', label: t('admin.dispatchMonitor.routeColabFallbackMini'), count: r.colab_fallback_to_mini || 0 },
     { key: 'mini_fallback_to_colab', label: t('admin.dispatchMonitor.routeMiniFallbackColab'), count: r.mini_fallback_to_colab || 0 },

@@ -124,6 +124,7 @@ type ImageUpscaleMetrics struct {
 
 	routeMiniDirect         atomic.Int64
 	routeColabBatchOverflow atomic.Int64
+	routeColabCentralSteal  atomic.Int64
 	routeColabFallbackMini  atomic.Int64
 	routeMiniFallbackColab  atomic.Int64
 	routeDualFailAliyun     atomic.Int64
@@ -185,6 +186,8 @@ func (m *ImageUpscaleMetrics) RecordEvent(ev UpscaleDispatchEvent, routeKey stri
 			m.routeMiniDirect.Add(1)
 		case "colab_batch_overflow":
 			m.routeColabBatchOverflow.Add(1)
+		case "colab_central_steal":
+			m.routeColabCentralSteal.Add(1)
 		case "colab_fallback_to_mini":
 			m.routeColabFallbackMini.Add(1)
 		case "mini_fallback_to_colab":
@@ -231,6 +234,7 @@ func (m *ImageUpscaleMetrics) SnapshotStats() UpscaleMetricsStats {
 			Routes: map[string]int64{
 				"mini_direct":            0,
 				"colab_batch_overflow":   0,
+				"colab_central_steal":    0,
 				"colab_fallback_to_mini": 0,
 				"mini_fallback_to_colab": 0,
 				"dual_fail_to_aliyun":    0,
@@ -260,6 +264,7 @@ func (m *ImageUpscaleMetrics) SnapshotStats() UpscaleMetricsStats {
 		Routes: map[string]int64{
 			"mini_direct":            m.routeMiniDirect.Load(),
 			"colab_batch_overflow":   m.routeColabBatchOverflow.Load(),
+			"colab_central_steal":    m.routeColabCentralSteal.Load(),
 			"colab_fallback_to_mini": m.routeColabFallbackMini.Load(),
 			"mini_fallback_to_colab": m.routeMiniFallbackColab.Load(),
 			"dual_fail_to_aliyun":    m.routeDualFailAliyun.Load(),
@@ -326,17 +331,35 @@ func (s *ImageUpscaleService) LocalSlotSnapshot() UpscaleLocalSlotState {
 		}
 	}
 
+	miniInFlight := len(s.slots)
+	miniMaxConcurrent := cap(s.slots)
+	miniMaxQueue := s.cfg.MaxQueue
+	colabInFlight := len(s.colabSlots)
+	colabMaxConcurrent := cap(s.colabSlots)
+	colabWaiting := s.colabWaiting.Load()
+	if s.cfg.CentralDispatchEnabled && s.dispatcher != nil {
+		snap := s.dispatcher.Snapshot()
+		miniInFlight = snap.MiniInFlight
+		miniMaxConcurrent = snap.MiniMaxConcurrent
+		interactiveQ = snap.CentralQueueInteractive
+		batchQ = snap.CentralQueueBatch
+		miniMaxQueue = snap.CentralMaxQueue
+		colabInFlight = snap.ColabInFlight
+		colabMaxConcurrent = snap.ColabMaxConcurrent
+		colabWaiting = int64(snap.CentralQueueRequeue)
+	}
+
 	return UpscaleLocalSlotState{
 		MiniEnabled:              s.Active(),
-		MiniInFlight:             len(s.slots),
-		MiniMaxConcurrent:        cap(s.slots),
+		MiniInFlight:             miniInFlight,
+		MiniMaxConcurrent:        miniMaxConcurrent,
 		MiniQueueInteractive:     interactiveQ,
 		MiniQueueBatch:           batchQ,
-		MiniMaxQueue:             s.cfg.MaxQueue,
+		MiniMaxQueue:             miniMaxQueue,
 		ColabEnabled:             s.colabUpscale != nil,
-		ColabInFlight:            len(s.colabSlots),
-		ColabMaxConcurrent:       cap(s.colabSlots),
-		ColabWaiting:             s.colabWaiting.Load(),
+		ColabInFlight:            colabInFlight,
+		ColabMaxConcurrent:       colabMaxConcurrent,
+		ColabWaiting:             colabWaiting,
 		ColabMaxQueue:            s.cfg.ColabMaxQueue,
 		ColabCircuitOpen:         circuitOpen,
 		ColabCircuitRemainingSec: circuitRem,

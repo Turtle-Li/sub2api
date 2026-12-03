@@ -131,6 +131,49 @@ export interface OpsDispatchDependencyItem {
   latency_ms?: number
 }
 
+export interface UpscaleDispatcherEMA {
+  mini_2k_sec: number
+  mini_4k_sec: number
+  colab_boot_sec: number
+  colab_warm_2k_sec: number
+  colab_warm_4k_sec: number
+}
+
+export interface UpscaleMakespanDecision {
+  at?: string
+  action: string
+  mini_makespan_sec: number
+  hybrid_makespan_sec: number
+  saving_sec: number
+  mini_only_queued: number
+  colab_only_queued: number
+  flexible_queued: number
+  mini_stalled: boolean
+}
+
+export interface UpscaleDispatcherSnapshot {
+  enabled: boolean
+  central_queue_depth: number
+  central_queue_interactive: number
+  central_queue_batch: number
+  central_queue_requeue: number
+  central_max_queue: number
+  source_permits_in_use: number
+  source_permits_max: number
+  mini_in_flight: number
+  mini_max_concurrent: number
+  colab_in_flight: number
+  colab_max_concurrent: number
+  colab_warm_cached: boolean
+  colab_warm_remaining_sec: number
+  colab_prewarming: boolean
+  prewarm_backoff_sec: number
+  prewarm_triggers_total: number
+  min_saving_sec: number
+  ema: UpscaleDispatcherEMA
+  last_decision: UpscaleMakespanDecision
+}
+
 export interface OpsDispatchOverview {
   generated_at: string
   range: DispatchTimeRange
@@ -139,6 +182,7 @@ export interface OpsDispatchOverview {
     colab: OpsDispatchColabLayer
     aliyun: OpsDispatchAliyunLayer
     stats: UpscaleMetricsStats
+    dispatcher?: UpscaleDispatcherSnapshot
   }
   batch_image: OpsDispatchBatchImageSummary
   dependencies: OpsDispatchDependencyItem[]

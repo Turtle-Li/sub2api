@@ -271,11 +271,12 @@ func (s *batchImageShanghaiSlot) stage(ctx context.Context, checkpoint *BatchIma
 }
 
 type shanghaiUpscaleAttempt struct {
-	slot        *batchImageShanghaiSlot
-	state       shanghaidelivery.Slot
-	batchID     string
-	writeFencer BatchImageUpscaleWriteFencer
-	alerts      *OperationalAlerts
+	slot          *batchImageShanghaiSlot
+	state         shanghaidelivery.Slot
+	batchID       string
+	writeFencer   BatchImageUpscaleWriteFencer
+	alerts        *OperationalAlerts
+	colabProduced bool
 }
 
 func (a *shanghaiUpscaleAttempt) withWrite(ctx context.Context, timeout time.Duration, run func(context.Context) error) error {
@@ -515,6 +516,42 @@ func (d batchImageUpscaleDelivery) stageShanghaiResult(ctx context.Context, job 
 			return result.shanghai, nil
 		}
 		defer clearBytes(result.Data)
+		if a.colabProduced {
+			// P0-3: Never write an immutable BatchImageCheckpointFinal from Colab
+			// before re-verifying under the write fence that neither Mini nor Aliyun
+			// claimed the slot during Colab execution. Staging directly inside
+			// withWrite avoids both TOCTOU races and nested DB row-lock deadlock.
+			colabCandidate := &BatchImageResultCheckpoint{
+				Data: result.Data, MimeType: result.MimeType, Width: result.Width, Height: result.Height,
+			}
+			var image *shanghaidelivery.Image
+			err = a.withWrite(ctx, batchImageShanghaiTimeout, func(op context.Context) error {
+				state, statusErr := a.slot.status(op)
+				if statusErr != nil {
+					return statusErr
+				}
+				if state.Image != nil {
+					if state.Image.Width != result.Width || state.Image.Height != result.Height {
+						return batchImageDeliveryError("shanghai_mini", "SHANGHAI_MINI_DIMENSIONS_INVALID", nil)
+					}
+					image = state.Image
+					return nil
+				}
+				if state.MiniExpires != nil || state.CloudClaimed {
+					return batchImageDeliveryError("shanghai", "SHANGHAI_STAGE_CONFLICT", nil)
+				}
+				image, statusErr = a.slot.stage(op, colabCandidate, state)
+				return statusErr
+			})
+			if err != nil {
+				var deliveryFailure *batchImageDeliveryFailure
+				if errors.As(err, &deliveryFailure) {
+					return nil, err
+				}
+				return nil, batchImageDeliveryError("shanghai", "SHANGHAI_STAGE_UNCONFIRMED", err)
+			}
+			return image, nil
+		}
 		final = &BatchImageResultCheckpoint{Data: result.Data, MimeType: result.MimeType, Width: result.Width, Height: result.Height}
 		created, err := checkpointBatchImageResult(ctx, d.checkpoints, job.BatchID, customID, BatchImageCheckpointFinal, *final)
 		if err != nil {

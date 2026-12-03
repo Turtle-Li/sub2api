@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -13,13 +14,20 @@ import (
 // One capture per indexing pass: storage failures cannot add a timeout per item.
 // Time spent in provider generation/upscaling does not consume this budget.
 type batchImageThumbnailCapture struct {
+	mu        sync.Mutex
 	service   *BatchImageThumbnailService
 	parent    context.Context
 	remaining time.Duration
 }
 
 func (c *batchImageThumbnailCapture) run(ctx context.Context, job *BatchImageJob, persist func(context.Context) error) {
-	if c == nil || c.service == nil || c.remaining <= 0 {
+	if c == nil || c.service == nil {
+		return
+	}
+	c.mu.Lock()
+	remaining := c.remaining
+	c.mu.Unlock()
+	if remaining <= 0 {
 		return
 	}
 	if c.parent != nil {
@@ -33,10 +41,13 @@ func (c *batchImageThumbnailCapture) run(ctx context.Context, job *BatchImageJob
 		return
 	}
 	started := time.Now()
-	previewCtx, cancel := context.WithTimeout(ctx, min(5*time.Second, c.remaining))
+	previewCtx, cancel := context.WithTimeout(ctx, min(5*time.Second, remaining))
 	err := persist(previewCtx)
 	cancel()
-	c.remaining -= time.Since(started)
+	elapsed := time.Since(started)
+	c.mu.Lock()
+	c.remaining -= elapsed
+	c.mu.Unlock()
 	if err != nil {
 		logger.L().Warn("image_studio.thumbnail_write_failed", zap.String("batch_id", job.BatchID))
 	}

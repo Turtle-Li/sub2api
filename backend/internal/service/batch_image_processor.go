@@ -495,6 +495,96 @@ func (i *BatchImageResultIndexer) Index(ctx context.Context, job *BatchImageJob,
 		sourceObject = batchImageDerefString(job.ProviderJobName)
 	}
 
+	type batchUpscaleOutcome struct {
+		checkpoint     *BatchImageResultCheckpoint
+		fromCheckpoint bool
+		err            error
+	}
+	type batchUpscaleFuture struct {
+		itemIdx  int
+		customID string
+		done     chan batchUpscaleOutcome
+	}
+
+	var pendingUpscale []batchUpscaleFuture
+	applyUpscaleFailure := func(itemIdx int, upscaleErr error) error {
+		var deliveryFailure *batchImageDeliveryFailure
+		if ctx.Err() != nil || errors.As(upscaleErr, &deliveryFailure) || errors.Is(upscaleErr, ErrBatchImageIndexStateConflict) || errors.Is(upscaleErr, ErrBatchImageUpscaleWriteFenceFailed) {
+			return upscaleErr
+		}
+		code, message := batchImageUpscaleFailure(upscaleErr)
+		if checkpoints != nil && safeBatchImageUpscaleRetry(upscaleErr) {
+			return batchImageDeliveryError("upscale", code, upscaleErr)
+		}
+		i.Alerts.observeBatchImage(ctx, job.BatchID, "upscale", code)
+		items[itemIdx].ImageCount = 0
+		items[itemIdx].ErrorCode = batchImageOptionalStringPtr(code)
+		items[itemIdx].ErrorMessage = batchImageOptionalStringPtr(message)
+		result.FailCount++
+		return nil
+	}
+	drainPendingForError := func() {
+		// Fast-fail stops dispatching new items while letting already in-flight
+		// workers finish pure upscaling and durably persisting their final
+		// checkpoints serially on the main goroutine (avoiding FOR UPDATE row-lock
+		// contention while preserving any paid fallback work).
+		for _, fut := range pendingUpscale {
+			out := <-fut.done
+			if out.err == nil && out.checkpoint != nil {
+				cp := out.checkpoint
+				if !out.fromCheckpoint && upscaleDelivery.checkpoints != nil {
+					if saved, saveErr := upscaleDelivery.persistCheckpoint(ctx, job, fut.customID, cp); saveErr == nil && saved != nil {
+						cp = saved
+					} else {
+						cp = nil
+					}
+				}
+				if cp != nil {
+					clearBytes(cp.Data)
+				}
+			} else if out.checkpoint != nil {
+				clearBytes(out.checkpoint.Data)
+			}
+		}
+		pendingUpscale = nil
+	}
+	consumeNextUpscale := func() error {
+		fut := pendingUpscale[0]
+		pendingUpscale = pendingUpscale[1:]
+		out := <-fut.done
+		if out.err != nil {
+			if out.checkpoint != nil {
+				clearBytes(out.checkpoint.Data)
+			}
+			return applyUpscaleFailure(fut.itemIdx, out.err)
+		}
+		cp := out.checkpoint
+		if !out.fromCheckpoint {
+			var saveErr error
+			cp, saveErr = upscaleDelivery.persistCheckpoint(ctx, job, fut.customID, cp)
+			if saveErr != nil {
+				return applyUpscaleFailure(fut.itemIdx, saveErr)
+			}
+		}
+		defer clearBytes(cp.Data)
+		output, publishErr := upscaleDelivery.publish(ctx, job, fut.customID, cp)
+		if publishErr != nil {
+			return applyUpscaleFailure(fut.itemIdx, publishErr)
+		}
+		items[fut.itemIdx].Status = BatchImageItemStatusSuccess
+		items[fut.itemIdx].ProviderSourceObject = batchImageOptionalStringPtr(batchImageUpscaleMarker)
+		items[fut.itemIdx].SourceByteLength = batchImagePositiveInt64Ptr(output.sizeBytes)
+		items[fut.itemIdx].MimeType = batchImageOptionalStringPtr(output.mimeType)
+		items[fut.itemIdx].FileExtension = batchImageOptionalStringPtr(output.extension)
+		items[fut.itemIdx].ImageCount = output.imageCount
+		items[fut.itemIdx].PreviewSize = output.previewSize
+		result.SuccessCount++
+		return nil
+	}
+
+	_, jobUpscaleRequired := RequestedImageUpscaleScale(job.ImageSize)
+	upscaleMaxConc := i.Upscaler.batchUpscaleConcurrency()
+
 	for scanner.Scan() {
 		lineNumber++
 		line := strings.TrimSpace(scanner.Text())
@@ -503,6 +593,7 @@ func (i *BatchImageResultIndexer) Index(ctx context.Context, job *BatchImageJob,
 		}
 		parsed, err := ParseBatchImageResultLine([]byte(line), lineNumber)
 		if err != nil {
+			drainPendingForError()
 			return nil, err
 		}
 		// 与提交时的 custom_id 集对账：provider 输出中未知/多余的行不能进入 item 表，
@@ -514,6 +605,7 @@ func (i *BatchImageResultIndexer) Index(ctx context.Context, job *BatchImageJob,
 			}
 		}
 		if firstLine, ok := seen[parsed.CustomID]; ok {
+			drainPendingForError()
 			return nil, ErrBatchImageDuplicateCustomID.WithCause(fmt.Errorf("custom id %q duplicated at lines %d and %d", parsed.CustomID, firstLine, lineNumber))
 		}
 		seen[parsed.CustomID] = lineNumber
@@ -528,49 +620,75 @@ func (i *BatchImageResultIndexer) Index(ctx context.Context, job *BatchImageJob,
 			ImageCount:           parsed.ImageCount,
 			IndexedAt:            &now,
 		}
+		itemIdx := len(items)
+		items = append(items, item)
+		result.TotalCount++
+
 		if parsed.Status == BatchImageParsedStatusSucceeded {
-			if _, upscaleRequired := RequestedImageUpscaleScale(job.ImageSize); upscaleRequired {
-				output, upscaleErr := upscaleDelivery.process(ctx, upscaleCtx, job, []byte(line))
-				if upscaleErr != nil {
-					var deliveryFailure *batchImageDeliveryFailure
-					if ctx.Err() != nil || errors.As(upscaleErr, &deliveryFailure) || errors.Is(upscaleErr, ErrBatchImageIndexStateConflict) || errors.Is(upscaleErr, ErrBatchImageUpscaleWriteFenceFailed) {
-						return nil, upscaleErr
+			if jobUpscaleRequired {
+				// Bound in-flight pure-upscale concurrency to upscaleMaxConc
+				// (4 when central Mini+Colab dispatch is enabled, 1 on single-slot Mini)
+				// so Mini and Colab steal work concurrently while preserving memory bounds
+				// and single-threaded ordered publish/write-fence execution.
+				for len(pendingUpscale) >= upscaleMaxConc {
+					if err := consumeNextUpscale(); err != nil {
+						drainPendingForError()
+						return nil, err
 					}
-					code, message := batchImageUpscaleFailure(upscaleErr)
-					if checkpoints != nil && safeBatchImageUpscaleRetry(upscaleErr) {
-						return nil, batchImageDeliveryError("upscale", code, upscaleErr)
-					}
-					i.Alerts.observeBatchImage(ctx, job.BatchID, "upscale", code)
-					item.ImageCount = 0
-					item.ErrorCode = batchImageOptionalStringPtr(code)
-					item.ErrorMessage = batchImageOptionalStringPtr(message)
-					result.FailCount++
-				} else {
-					item.Status = BatchImageItemStatusSuccess
-					item.ProviderSourceObject = batchImageOptionalStringPtr(batchImageUpscaleMarker)
-					item.SourceByteLength = batchImagePositiveInt64Ptr(output.sizeBytes)
-					item.MimeType = batchImageOptionalStringPtr(output.mimeType)
-					item.FileExtension = batchImageOptionalStringPtr(output.extension)
-					item.ImageCount = output.imageCount
-					item.PreviewSize = output.previewSize
-					result.SuccessCount++
 				}
+				parts, extractErr := ExtractBatchImagePartsFromResultLine([]byte(line))
+				if extractErr != nil || strings.TrimSpace(parts.CustomID) == "" || len(parts.Images) != batchImageUpscaleImagesPerLine {
+					var sourceErr error
+					if extractErr != nil || strings.TrimSpace(parts.CustomID) == "" {
+						sourceErr = imageUpscaleError("SOURCE_RESULT_INVALID", 0, false, extractErr)
+					} else {
+						sourceErr = imageUpscaleError("SOURCE_RESULT_INVALID", 0, false,
+							fmt.Errorf("result line contains %d images, expected %d", len(parts.Images), batchImageUpscaleImagesPerLine))
+					}
+					// Drain earlier items first so item failure order stays deterministic.
+					for len(pendingUpscale) > 0 {
+						if err := consumeNextUpscale(); err != nil {
+							drainPendingForError()
+							return nil, err
+						}
+					}
+					if err := applyUpscaleFailure(itemIdx, sourceErr); err != nil {
+						return nil, err
+					}
+					continue
+				}
+				customID := parts.CustomID
+				encoded := parts.Images[0].Base64Data
+				ch := make(chan batchUpscaleOutcome, 1)
+				go func(cid, b64 string, outCh chan<- batchUpscaleOutcome) {
+					cp, fromCP, upErr := upscaleDelivery.computeUpscale(ctx, upscaleCtx, job, cid, b64)
+					outCh <- batchUpscaleOutcome{checkpoint: cp, fromCheckpoint: fromCP, err: upErr}
+				}(customID, encoded, ch)
+				pendingUpscale = append(pendingUpscale, batchUpscaleFuture{
+					itemIdx:  itemIdx,
+					customID: customID,
+					done:     ch,
+				})
 			} else {
-				item.Status = BatchImageItemStatusSuccess
-				item.SourceByteLength = batchImagePositiveInt64Ptr(int64(len(line)))
-				item.MimeType = batchImageOptionalStringPtr(parsed.MimeType)
-				item.FileExtension = batchImageOptionalStringPtr(parsed.FileExtension)
-				item.PreviewSize = parsed.PreviewSize
+				items[itemIdx].Status = BatchImageItemStatusSuccess
+				items[itemIdx].SourceByteLength = batchImagePositiveInt64Ptr(int64(len(line)))
+				items[itemIdx].MimeType = batchImageOptionalStringPtr(parsed.MimeType)
+				items[itemIdx].FileExtension = batchImageOptionalStringPtr(parsed.FileExtension)
+				items[itemIdx].PreviewSize = parsed.PreviewSize
 				thumbnails.persistLine(ctx, job, []byte(line))
 				result.SuccessCount++
 			}
 		} else {
-			item.ErrorCode = batchImageOptionalStringPtr(parsed.ErrorCode)
-			item.ErrorMessage = batchImageOptionalStringPtr(parsed.ErrorMessage)
+			items[itemIdx].ErrorCode = batchImageOptionalStringPtr(parsed.ErrorCode)
+			items[itemIdx].ErrorMessage = batchImageOptionalStringPtr(parsed.ErrorMessage)
 			result.FailCount++
 		}
-		items = append(items, item)
-		result.TotalCount++
+	}
+	for len(pendingUpscale) > 0 {
+		if err := consumeNextUpscale(); err != nil {
+			drainPendingForError()
+			return nil, err
+		}
 	}
 	if err := scanner.Err(); err != nil {
 		if checkpoints != nil && !errors.Is(err, bufio.ErrTooLong) {
