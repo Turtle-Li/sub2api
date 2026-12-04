@@ -8,9 +8,12 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 )
 
 const (
@@ -298,4 +301,116 @@ func (s *APIKeyService) ResolvePlainStudioAgentKey(ctx context.Context, kind, ra
 		return nil, ErrStudioAgentInvalid
 	}
 	return k, nil
+}
+
+// studioPlainKeyLocks serializes concurrent ensure-key requests per (user, kind)
+// across tabs without allocating unbounded map entries.
+var studioPlainKeyLocks [64]sync.Mutex
+
+func lockStudioPlainKey(userID int64, kind string) func() {
+	slot := uint64(userID)
+	if kind == "video" {
+		slot = slot*31 + 17
+	}
+	mu := &studioPlainKeyLocks[slot%uint64(len(studioPlainKeyLocks))]
+	mu.Lock()
+	return mu.Unlock
+}
+
+func isUsableStudioPlainKey(k *APIKey, groupID int64, now time.Time) bool {
+	if k == nil || k.ID <= 0 || k.Status != StatusActive {
+		return false
+	}
+	if k.GroupID == nil || *k.GroupID != groupID {
+		return false
+	}
+	raw := strings.TrimSpace(k.Key)
+	if raw == "" || IsStudioAgentLedgerKey(raw) || strings.HasPrefix(raw, "stm1.") {
+		return false
+	}
+	if k.ExpiresAt != nil && !k.ExpiresAt.After(now) {
+		return false
+	}
+	if k.Quota > 0 && k.QuotaUsed >= k.Quota {
+		return false
+	}
+	return true
+}
+
+func studioAgentPlainKeyDefaultName(kind string) string {
+	if kind == "video" {
+		return "生视频-AI接入"
+	}
+	return "生图-AI接入"
+}
+
+// FindStudioAgentPlainKey returns the newest usable regular (sk-...) API key
+// owned by userID and bound to groupID, or nil when none is active and usable.
+func (s *APIKeyService) FindStudioAgentPlainKey(ctx context.Context, userID, groupID int64) (*APIKey, error) {
+	if s == nil || s.apiKeyRepo == nil || userID <= 0 || groupID <= 0 {
+		return nil, nil
+	}
+	filters := APIKeyListFilters{
+		GroupID: &groupID,
+		Status:  StatusActive,
+	}
+	var (
+		keys []APIKey
+		err  error
+	)
+	if lister, ok := s.apiKeyRepo.(apiKeyAllByUserIDLister); ok {
+		keys, err = lister.ListAllByUserID(ctx, userID, filters)
+	} else {
+		keys, _, err = s.apiKeyRepo.ListByUserID(ctx, userID, pagination.PaginationParams{
+			Page:      1,
+			PageSize:  50,
+			SortBy:    "created_at",
+			SortOrder: "desc",
+		}, filters)
+	}
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	var best *APIKey
+	for i := range keys {
+		candidate := &keys[i]
+		if !isUsableStudioPlainKey(candidate, groupID, now) {
+			continue
+		}
+		if best == nil ||
+			candidate.CreatedAt.After(best.CreatedAt) ||
+			(candidate.CreatedAt.Equal(best.CreatedAt) && candidate.ID > best.ID) {
+			cp := *candidate
+			best = &cp
+		}
+	}
+	return best, nil
+}
+
+// EnsureStudioAgentPlainKey reuses an existing usable regular API key on the
+// dedicated studio group if one already exists, or creates one automatically.
+func (s *APIKeyService) EnsureStudioAgentPlainKey(ctx context.Context, userID int64, kind string, groupID int64) (*APIKey, bool, error) {
+	if !StudioAgentKind(kind) || userID <= 0 || groupID <= 0 {
+		return nil, false, ErrStudioAgentChannels
+	}
+	unlock := lockStudioPlainKey(userID, kind)
+	defer unlock()
+
+	existing, err := s.FindStudioAgentPlainKey(ctx, userID, groupID)
+	if err != nil {
+		return nil, false, err
+	}
+	if existing != nil {
+		return existing, false, nil
+	}
+	gid := groupID
+	created, err := s.Create(ctx, userID, CreateAPIKeyRequest{
+		Name:    studioAgentPlainKeyDefaultName(kind),
+		GroupID: &gid,
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return created, true, nil
 }

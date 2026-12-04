@@ -35,47 +35,25 @@
           </router-link>
         </div>
 
-        <div v-if="loadingChannels" class="studio-guide-skeleton" aria-busy="true" aria-label="正在加载可用分组" />
+        <div v-if="loadingSettings" class="studio-guide-skeleton" aria-busy="true" aria-label="正在检查 API Key 状态" />
 
-        <div v-else-if="channels.length > 0" class="studio-guide-body">
-          <div class="studio-guide-controls">
-            <LiquidSelect
-              v-model="selectedGroupValue"
-              :options="channelOptions"
-              :ariaLabel="`选择${label}分组`"
-              prefix="分组"
-              :min-menu-width="240"
-              wrapper-class="studio-guide-select"
-            />
-            <button
-              type="button"
-              class="studio-guide-create-btn"
-              :class="activeKey ? 'is-subtle' : 'is-accent'"
-              :disabled="creatingKey || !selectedGroupId"
-              @click="createQuickKey"
-            >
-              <Icon name="plus" size="xs" aria-hidden="true" />
-              <span>{{ createButtonLabel }}</span>
-            </button>
-          </div>
+        <div v-else-if="loadError" class="studio-guide-body">
+          <p role="alert" class="studio-guide-error">{{ loadError }}</p>
+          <button type="button" class="studio-guide-retry" @click="loadSettings">
+            重新加载
+          </button>
+        </div>
 
-          <p v-if="selectedChannel?.recommended" class="studio-guide-hint">
-            已选全平台聚合分组，一把 Key 即可调用全部{{ label }}模型。
-          </p>
-
-          <p v-if="createError" role="alert" class="studio-guide-error">
-            {{ createError }}
-          </p>
-
-          <!-- 刚创建或当前分组已有可用 Key -->
+        <div v-else-if="targetChannel" class="studio-guide-body">
+          <!-- 已有可用 Key（或刚刚自动创建）：直接展示并提供单一「复制 Key」按钮 -->
           <div v-if="activeKey" class="studio-guide-keycard">
             <div class="studio-guide-keycard-meta">
               <div class="studio-guide-keycard-id">
                 <span
                   class="studio-guide-status"
-                  :class="justCreatedKeyId === activeKey.id ? 'is-new' : 'is-existing'"
+                  :class="justCreated ? 'is-new' : 'is-existing'"
                 >
-                  {{ justCreatedKeyId === activeKey.id ? '已创建' : '当前分组已有 Key' }}
+                  {{ justCreated ? '已自动创建' : '已就绪' }}
                 </span>
                 <span class="studio-guide-keycard-name">{{ activeKey.name }}</span>
               </div>
@@ -96,25 +74,46 @@
                 type="button"
                 class="studio-guide-copy-key"
                 :class="{ 'is-copied': copiedKey }"
-                @click="copyRawKey"
+                @click="handleKeyAction"
               >
                 <Icon :name="copiedKey ? 'check' : 'clipboard'" size="xs" aria-hidden="true" />
                 <span>{{ copiedKey ? '已复制' : '复制 Key' }}</span>
               </button>
             </div>
 
-            <p v-if="keyCopyFallback" class="studio-guide-warn">
-              无法自动写入剪贴板，请点右上角眼睛图标展开后手动复制。
+            <p v-if="keyCopyFallback" role="status" class="studio-guide-warn">
+              {{ justCreated ? 'Key 已自动创建，请点击「复制 Key」复制（或点眼睛图标展开后手动复制）。' : '无法自动写入剪贴板，请点右上角眼睛图标展开后手动复制。' }}
             </p>
           </div>
 
-          <p v-else-if="loadingKeys" class="studio-guide-hint">
-            正在检查当前分组是否已有可用 Key…
+          <!-- 尚未创建 Key：单一「创建并复制 Key」按钮，点击自动创建绑定专属分组并复制 -->
+          <template v-else>
+            <p class="studio-guide-desc">
+              尚未创建{{ label }} API Key，点击下方按钮将自动创建并复制（一把 Key 即可调用全部{{ label }}模型）。
+            </p>
+            <button
+              type="button"
+              class="studio-guide-key-cta"
+              :disabled="ensuringKey"
+              @click="handleKeyAction"
+            >
+              <Icon
+                :name="ensuringKey ? 'refresh' : 'key'"
+                size="sm"
+                :class="{ 'studio-guide-spin': ensuringKey }"
+                aria-hidden="true"
+              />
+              <span>{{ ensuringKey ? '创建并复制中…' : '创建并复制 Key' }}</span>
+            </button>
+          </template>
+
+          <p v-if="actionError" role="alert" class="studio-guide-error">
+            {{ actionError }}
           </p>
         </div>
 
         <p v-else class="studio-guide-fallback">
-          前往<router-link to="/keys" class="studio-guide-inline-link" @click="closeDialog">API 密钥</router-link>页面创建一把绑定「<strong>{{ label }}</strong>」分组的 API Key，按 AI 提示提供即可。
+          当前账号暂未开通「<strong>{{ label }}</strong>」分组权限，请前往<router-link to="/keys" class="studio-guide-inline-link" @click="closeDialog">API 密钥</router-link>页面查看或联系管理员。
         </p>
       </section>
 
@@ -159,11 +158,9 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { apiClient } from '@/api/client'
-import { keysAPI } from '@/api/keys'
 import { useClipboard } from '@/composables/useClipboard'
 import { useAppStore } from '@/stores/app'
 import type { ApiKey } from '@/types'
-import LiquidSelect, { type LiquidSelectOption } from './LiquidSelect.vue'
 import { studioGuide, type StudioGuideKind } from './guides'
 
 interface StudioAgentChannel {
@@ -174,6 +171,14 @@ interface StudioAgentChannel {
 
 interface StudioAgentSettingsResponse {
   channels?: StudioAgentChannel[]
+  target_channel?: StudioAgentChannel | null
+  plain_key?: ApiKey | null
+}
+
+interface StudioAgentEnsurePlainKeyResponse {
+  channel?: StudioAgentChannel | null
+  key?: ApiKey | null
+  created?: boolean
 }
 
 const props = withDefaults(defineProps<{ kind: StudioGuideKind; hideTrigger?: boolean }>(), {
@@ -185,53 +190,22 @@ const { copyToClipboard: copyKeyToClipboard } = useClipboard()
 const open = ref(false)
 const manual = ref(false)
 
-const loadingChannels = ref(false)
-const channels = ref<StudioAgentChannel[]>([])
-const selectedGroupId = ref<number | null>(null)
-const loadingKeys = ref(false)
-const existingKeys = ref<ApiKey[]>([])
-const creatingKey = ref(false)
-const createError = ref('')
-const justCreatedKeyId = ref<number | null>(null)
+const loadingSettings = ref(false)
+const loadError = ref('')
+const targetChannel = ref<StudioAgentChannel | null>(null)
+const activeKey = ref<ApiKey | null>(null)
+const ensuringKey = ref(false)
+const actionError = ref('')
+const justCreated = ref(false)
 const revealKey = ref(false)
 const copiedKey = ref(false)
 const keyCopyFallback = ref(false)
 
 let copiedKeyTimer: number | undefined
 let loadSeq = 0
-let keySeq = 0
 
 const label = computed(() => (props.kind === 'image' ? '生图' : '生视频'))
 const markdown = computed(() => studioGuide(props.kind, app.apiBaseUrl || '', window.location.origin))
-const selectedChannel = computed(() => channels.value.find(ch => ch.id === selectedGroupId.value) ?? null)
-const channelOptions = computed<LiquidSelectOption[]>(() =>
-  channels.value.map(ch => ({
-    value: String(ch.id),
-    label: ch.name,
-    meta: ch.recommended ? '推荐 · 全平台' : undefined,
-  })),
-)
-const selectedGroupValue = computed({
-  get: () => (selectedGroupId.value !== null ? String(selectedGroupId.value) : ''),
-  set: (value: string) => {
-    const parsed = Number(value)
-    if (Number.isFinite(parsed) && parsed > 0) {
-      selectedGroupId.value = parsed
-    }
-  },
-})
-const activeKey = computed(() => {
-  if (justCreatedKeyId.value !== null) {
-    const found = existingKeys.value.find(k => k.id === justCreatedKeyId.value && Boolean(k.key))
-    if (found) return found
-  }
-  return existingKeys.value.find(k => Boolean(k.key)) ?? null
-})
-const createButtonLabel = computed(() => {
-  if (creatingKey.value) return '创建中…'
-  if (activeKey.value) return '再建一把'
-  return '一键创建 Key'
-})
 
 function maskKey(key: string): string {
   if (!key) return ''
@@ -239,98 +213,14 @@ function maskKey(key: string): string {
   return `${key.slice(0, 8)}...${key.slice(-4)}`
 }
 
-function buildQuickKeyName(): string {
-  const base = selectedChannel.value?.recommended
-    ? `${label.value}聚合-AI接入`
-    : `${selectedChannel.value?.name || label.value}-AI接入`
-  const trimmed = base.slice(0, 36)
-  if (!existingKeys.value.some(k => k.name === trimmed)) {
-    return trimmed
-  }
-  const now = new Date()
-  const stamp = `${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}-${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`
-  return `${trimmed.slice(0, 26)}-${stamp}`
-}
-
-async function loadExistingKeys(groupId: number | null) {
-  const seq = ++keySeq
-  existingKeys.value = []
-  if (!groupId) {
-    loadingKeys.value = false
-    return
-  }
-  loadingKeys.value = true
-  try {
-    const res = await keysAPI.list(1, 10, { group_id: groupId, status: 'active' })
-    if (seq !== keySeq) return
-    existingKeys.value = (res?.items ?? []).filter(item => Boolean(item.key && item.key.trim()))
-  } catch {
-    if (seq !== keySeq) return
-    existingKeys.value = []
-  } finally {
-    if (seq === keySeq) {
-      loadingKeys.value = false
+function extractErrorMessage(err: unknown, fallback: string): string {
+  if (typeof err === 'object' && err !== null && 'message' in err) {
+    const msg = (err as { message?: unknown }).message
+    if (typeof msg === 'string' && msg.trim()) {
+      return msg.trim()
     }
   }
-}
-
-async function loadChannels() {
-  const seq = ++loadSeq
-  loadingChannels.value = true
-  createError.value = ''
-  try {
-    const { data } = await apiClient.get<StudioAgentSettingsResponse>(`/studio-agent/${props.kind}/settings`)
-    if (seq !== loadSeq) return
-    const list = Array.isArray(data?.channels) ? data.channels : []
-    channels.value = list
-    if (list.length > 0) {
-      const keep = list.find(ch => ch.id === selectedGroupId.value)
-      const recommended = list.find(ch => ch.recommended)
-      const nextId = keep?.id ?? recommended?.id ?? list[0].id
-      const changed = selectedGroupId.value !== nextId
-      selectedGroupId.value = nextId
-      if (!changed) {
-        void loadExistingKeys(nextId)
-      }
-    } else {
-      selectedGroupId.value = null
-      existingKeys.value = []
-    }
-  } catch {
-    if (seq !== loadSeq) return
-    channels.value = []
-    selectedGroupId.value = null
-    existingKeys.value = []
-  } finally {
-    if (seq === loadSeq) {
-      loadingChannels.value = false
-    }
-  }
-}
-
-async function createQuickKey() {
-  if (!selectedGroupId.value || creatingKey.value) return
-  creatingKey.value = true
-  createError.value = ''
-  keyCopyFallback.value = false
-  try {
-    const created = await keysAPI.create(buildQuickKeyName(), selectedGroupId.value)
-    if (created && created.key) {
-      existingKeys.value = [created, ...existingKeys.value.filter(k => k.id !== created.id)]
-      justCreatedKeyId.value = created.id
-      revealKey.value = false
-    } else {
-      await loadExistingKeys(selectedGroupId.value)
-    }
-  } catch (err: unknown) {
-    const msg =
-      typeof err === 'object' && err !== null && 'message' in err && typeof (err as { message?: unknown }).message === 'string'
-        ? (err as { message: string }).message
-        : '创建失败，请前往「API 密钥」页面手动创建'
-    createError.value = msg
-  } finally {
-    creatingKey.value = false
-  }
+  return fallback
 }
 
 function setCopiedKeyFeedback() {
@@ -343,11 +233,68 @@ function setCopiedKeyFeedback() {
   }, 2000)
 }
 
-async function copyRawKey() {
-  if (!activeKey.value?.key) return
-  const ok = await copyKeyToClipboard(activeKey.value.key, '已复制 API Key')
-  keyCopyFallback.value = !ok
-  if (ok) setCopiedKeyFeedback()
+async function loadSettings() {
+  const seq = ++loadSeq
+  loadingSettings.value = true
+  loadError.value = ''
+  actionError.value = ''
+  keyCopyFallback.value = false
+  try {
+    const { data } = await apiClient.get<StudioAgentSettingsResponse>(`/studio-agent/${props.kind}/settings`)
+    if (seq !== loadSeq) return
+    const fallbackRecommended = Array.isArray(data?.channels)
+      ? data.channels.find(ch => ch.recommended) ?? null
+      : null
+    const resolvedTarget = data?.target_channel ?? fallbackRecommended
+    targetChannel.value = resolvedTarget
+    const existing = data?.plain_key && data.plain_key.key?.trim() ? data.plain_key : null
+    activeKey.value = resolvedTarget ? existing : null
+  } catch (err: unknown) {
+    if (seq !== loadSeq) return
+    targetChannel.value = null
+    activeKey.value = null
+    loadError.value = extractErrorMessage(err, '加载失败，请稍后重试')
+  } finally {
+    if (seq === loadSeq) {
+      loadingSettings.value = false
+    }
+  }
+}
+
+async function handleKeyAction() {
+  if (ensuringKey.value) return
+  actionError.value = ''
+  keyCopyFallback.value = false
+
+  // Already have a usable key: copy synchronously within the click gesture.
+  if (activeKey.value?.key) {
+    const ok = await copyKeyToClipboard(activeKey.value.key, '已复制 API Key')
+    keyCopyFallback.value = !ok
+    if (ok) setCopiedKeyFeedback()
+    return
+  }
+
+  if (!targetChannel.value) return
+  ensuringKey.value = true
+  try {
+    const { data } = await apiClient.post<StudioAgentEnsurePlainKeyResponse>(`/studio-agent/${props.kind}/plain-key`, {})
+    const ensured = data?.key && data.key.key?.trim() ? data.key : null
+    if (!ensured) {
+      actionError.value = '未能获取 API Key，请前往「API 密钥」页面查看'
+      return
+    }
+    activeKey.value = ensured
+    justCreated.value = Boolean(data?.created)
+    revealKey.value = false
+    const toastMsg = justCreated.value ? '已自动创建并复制 API Key' : '已复制 API Key'
+    const ok = await copyKeyToClipboard(ensured.key, toastMsg)
+    keyCopyFallback.value = !ok
+    if (ok) setCopiedKeyFeedback()
+  } catch (err: unknown) {
+    actionError.value = extractErrorMessage(err, '创建失败，请前往「API 密钥」页面查看')
+  } finally {
+    ensuringKey.value = false
+  }
 }
 
 function openDialog() {
@@ -360,25 +307,17 @@ function closeDialog() {
 
 watch(open, isOpen => {
   manual.value = false
-  createError.value = ''
+  actionError.value = ''
+  loadError.value = ''
   keyCopyFallback.value = false
   if (isOpen) {
-    void loadChannels()
+    justCreated.value = false
+    void loadSettings()
   } else {
     revealKey.value = false
     copiedKey.value = false
-    justCreatedKeyId.value = null
+    justCreated.value = false
   }
-})
-
-watch(selectedGroupId, nextId => {
-  if (!open.value) return
-  createError.value = ''
-  justCreatedKeyId.value = null
-  revealKey.value = false
-  copiedKey.value = false
-  keyCopyFallback.value = false
-  void loadExistingKeys(nextId)
 })
 
 async function copySkill() {
@@ -483,62 +422,58 @@ defineExpose({ openDialog, closeDialog })
   gap: 10px;
 }
 
-.studio-guide-controls {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px;
-  align-items: center;
-}
-
-.studio-guide-select {
-  min-width: 0;
-}
-
-.studio-guide-create-btn {
+.studio-guide-key-cta {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  height: 38px;
-  padding: 0 14px;
-  border-radius: 10px;
-  font-size: 13px;
-  font-weight: 600;
-  white-space: nowrap;
+  gap: 8px;
+  width: 100%;
+  height: 40px;
+  padding: 0 16px;
+  border: 1px solid var(--lg-accent-border);
+  border-radius: 11px;
+  background: var(--lg-accent-soft);
+  color: var(--lg-accent);
+  font-size: 13.5px;
+  font-weight: 650;
   cursor: pointer;
   transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
 }
 
-.studio-guide-create-btn.is-accent {
-  border: 1px solid transparent;
+.studio-guide-key-cta:hover:not(:disabled) {
+  border-color: transparent;
   background: var(--lg-accent);
   color: var(--lg-on-accent);
 }
 
-.studio-guide-create-btn.is-accent:hover:not(:disabled) {
-  background: var(--lg-accent-hover);
+.studio-guide-key-cta:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
-.studio-guide-create-btn.is-subtle {
+.studio-guide-retry {
+  align-self: flex-start;
+  height: 32px;
+  padding: 0 12px;
   border: 1px solid var(--lg-border-strong);
+  border-radius: 8px;
   background: var(--lg-surface-strong);
   color: var(--lg-ink-2);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
 }
 
-.studio-guide-create-btn.is-subtle:hover:not(:disabled) {
+.studio-guide-retry:hover {
   border-color: var(--lg-accent-border);
   color: var(--lg-accent);
   background: var(--lg-accent-soft);
 }
 
-.studio-guide-create-btn:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
 .studio-guide-skeleton {
-  height: 38px;
-  border-radius: 10px;
+  height: 54px;
+  border-radius: 12px;
   background: var(--lg-hover);
   animation: studio-guide-pulse 1.4s ease-in-out infinite;
 }
@@ -548,7 +483,14 @@ defineExpose({ openDialog, closeDialog })
   50% { opacity: 0.95; }
 }
 
-.studio-guide-hint,
+@keyframes studio-guide-spin {
+  to { transform: rotate(360deg); }
+}
+
+.studio-guide-spin {
+  animation: studio-guide-spin 0.9s linear infinite;
+}
+
 .studio-guide-desc,
 .studio-guide-fallback {
   margin: 0;
@@ -768,7 +710,8 @@ defineExpose({ openDialog, closeDialog })
 
 .studio-guide-cta:focus-visible,
 .studio-guide-download:focus-visible,
-.studio-guide-create-btn:focus-visible,
+.studio-guide-key-cta:focus-visible,
+.studio-guide-retry:focus-visible,
 .studio-guide-copy-key:focus-visible,
 .studio-guide-icon-btn:focus-visible {
   outline: 2px solid var(--lg-accent);
@@ -785,10 +728,6 @@ defineExpose({ openDialog, closeDialog })
 }
 
 @media (max-width: 520px) {
-  .studio-guide-controls {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
   .studio-guide-actions {
     flex-direction: column;
     align-items: stretch;
@@ -797,9 +736,11 @@ defineExpose({ openDialog, closeDialog })
 
 @media (prefers-reduced-motion: reduce) {
   .studio-guide-skeleton,
+  .studio-guide-spin,
   .studio-guide-cta,
   .studio-guide-download,
-  .studio-guide-create-btn,
+  .studio-guide-key-cta,
+  .studio-guide-retry,
   .studio-guide-copy-key {
     animation: none !important;
     transition: none !important;

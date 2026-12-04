@@ -31,6 +31,7 @@ func RegisterUserRoutes(
 		}
 		a := authenticated.Group("/studio-agent/:kind", middleware.RequestBodyLimit(4096))
 		a.GET("/settings", h.APIKey.StudioAgentManage)
+		a.POST("/plain-key", h.APIKey.StudioAgentEnsurePlainKey)
 		a.POST("/keys", h.APIKey.StudioAgentManage)
 		a.DELETE("/keys/:id", h.APIKey.StudioAgentManage)
 	}
