@@ -12,7 +12,6 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
 	"github.com/Wei-Shaw/sub2api/ent/predicate"
-	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
@@ -53,9 +52,8 @@ func (s *PaymentService) RecoverPendingPaymentOrderFulfillments(ctx context.Cont
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	retryBefore := now.Add(-paymentFulfillmentRecoveryRetryDelay)
 	staleLeaseBefore := now.Add(-paymentFulfillmentLeaseDuration)
-	orders, err := s.entClient.PaymentOrder.Query().
+	query := s.entClient.PaymentOrder.Query().
 		Where(
-			paymentorder.OrderTypeNEQ(payment.OrderTypeManualShop),
 			paymentorder.PaidAtNotNil(),
 			paymentFulfillmentRecoveryNoRefundReview(),
 			paymentFulfillmentRecoveryNoResetCardGrantExpiryManualReview(),
@@ -69,7 +67,11 @@ func (s *PaymentService) RecoverPendingPaymentOrderFulfillments(ctx context.Cont
 					paymentorder.UpdatedAtLTE(staleLeaseBefore),
 				),
 			),
-		).
+		)
+	if excluded := forkAutoRecoverySkippedOrderTypes(); len(excluded) > 0 {
+		query.Where(paymentorder.OrderTypeNotIn(excluded...))
+	}
+	orders, err := query.
 		Order(dbent.Asc(paymentorder.FieldUpdatedAt), dbent.Asc(paymentorder.FieldID)).
 		Limit(paymentFulfillmentRecoveryLimit).
 		All(ctx)
@@ -220,7 +222,7 @@ func (s *PaymentService) acquireRecoveryPaymentFulfillmentLease(ctx context.Cont
 }
 
 func isPaymentFulfillmentRecoveryClaimable(order *dbent.PaymentOrder, now time.Time) bool {
-	if order == nil || order.OrderType == payment.OrderTypeManualShop || order.PaidAt == nil || psIsRefundStatus(order.Status) || isResetCardGrantExpiryManualReview(order) || isPaymentDiscountManualReview(order) {
+	if order == nil || isForkAutoRecoverySkippedOrderType(order.OrderType) || order.PaidAt == nil || psIsRefundStatus(order.Status) || isResetCardGrantExpiryManualReview(order) || isPaymentDiscountManualReview(order) {
 		return false
 	}
 	switch order.Status {

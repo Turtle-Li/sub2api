@@ -12,6 +12,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/forkext"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
@@ -44,6 +45,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 		payment.ProviderSet,
 		middleware.ProviderSet,
 		handler.ProviderSet,
+		forkProviderSet,
 
 		// Server layer ProviderSet
 		server.ProviderSet,
@@ -95,7 +97,6 @@ func provideCleanup(
 	opsIngressReject *service.OpsIngressRejectAggregator,
 	apiKeyService *service.APIKeyService,
 	authCacheInvalidationWorker *service.AuthCacheInvalidationWorker,
-	subscriptionCacheInvalidationWorker *service.SubscriptionCacheInvalidationWorker,
 	schedulerSnapshot *service.SchedulerSnapshotService,
 	tokenRefresh *service.TokenRefreshService,
 	accountExpiry *service.AccountExpiryService,
@@ -103,13 +104,12 @@ func provideCleanup(
 	codexVersionSync *service.OpenAICodexVersionSyncService,
 	claudeCodeVersionSync *service.ClaudeCodeVersionSyncService,
 	proxyExpiry *service.ProxyExpiryService,
-	proxyTimezoneBackfill *service.ProxyTimezoneBackfillService,
+	forkWorkers *forkext.WorkerRegistry,
 	subscriptionExpiry *service.SubscriptionExpiryService,
 	usageCleanup *service.UsageCleanupService,
 	idempotencyCleanup *service.IdempotencyCleanupService,
 	geminiCachedContent *service.GeminiCachedContentService,
 	batchImageCleanup *service.BatchImageCleanupService,
-	mediaCloud *service.MediaCloudService,
 	batchImageWorker *service.BatchImageWorkerRuntime,
 	pricing *service.PricingService,
 	emailQueue *service.EmailQueueService,
@@ -126,21 +126,10 @@ func provideCleanup(
 	grokOAuth *service.GrokOAuthService,
 	openAIGateway *service.OpenAIGatewayService,
 	scheduledTestRunner *service.ScheduledTestRunnerService,
-	modelTraceService *service.ModelTraceService,
 	backupSvc *service.BackupService,
 	paymentOrderExpiry *service.PaymentOrderExpiryService,
-	paymentMonthlyResetCardDelivery *service.PaymentMonthlyResetCardDeliveryService,
-	paymentRefundReconciliation *service.PaymentRefundReconciliationService,
-	invoiceNotifications *service.InvoiceNotificationService,
-	shopNotifications *service.ShopNotificationService,
-	feishuPaymentIncidents *service.FeishuPaymentIncidentService,
-	operationalAlerts *service.OperationalAlerts,
-	paidFallbackOps *service.PaidFallbackOpsService,
 	channelMonitorRunner *service.ChannelMonitorRunner,
 	channelMonitorV2Aggregator *service.ChannelMonitorV2Aggregator,
-	channelMonitorV3GroupProber *service.ChannelMonitorV3GroupProber,
-	rewards *service.RewardsService,
-	cards *service.CardCollectionService,
 	quotaFlusher *service.UserPlatformQuotaUsageFlusher,
 	upstreamBillingProbe *service.UpstreamBillingProbeService,
 	ollamaCloudUsage *service.OllamaCloudUsageService,
@@ -194,12 +183,6 @@ func provideCleanup(
 			{"AuthCacheInvalidationWorker", func() error {
 				if authCacheInvalidationWorker != nil {
 					authCacheInvalidationWorker.Stop()
-				}
-				return nil
-			}},
-			{"SubscriptionCacheInvalidationWorker", func() error {
-				if subscriptionCacheInvalidationWorker != nil {
-					subscriptionCacheInvalidationWorker.Stop()
 				}
 				return nil
 			}},
@@ -293,12 +276,6 @@ func provideCleanup(
 				}
 				return nil
 			}},
-			{"MediaCloudService", func() error {
-				if mediaCloud != nil {
-					mediaCloud.Stop()
-				}
-				return nil
-			}},
 			{"BatchImageWorkerRuntime", func() error {
 				if batchImageWorker != nil {
 					batchImageWorker.Stop()
@@ -329,12 +306,6 @@ func provideCleanup(
 			}},
 			{"ProxyExpiryService", func() error {
 				proxyExpiry.Stop()
-				return nil
-			}},
-			{"ProxyTimezoneBackfillService", func() error {
-				if proxyTimezoneBackfill != nil {
-					proxyTimezoneBackfill.Stop()
-				}
 				return nil
 			}},
 			{"SubscriptionExpiryService", func() error {
@@ -403,12 +374,6 @@ func provideCleanup(
 				}
 				return nil
 			}},
-			{"ModelTraceService", func() error {
-				if modelTraceService != nil {
-					modelTraceService.Stop()
-				}
-				return nil
-			}},
 			{"BackupService", func() error {
 				if backupSvc != nil {
 					backupSvc.Stop()
@@ -421,67 +386,15 @@ func provideCleanup(
 				}
 				return nil
 			}},
-			{"PaymentMonthlyResetCardDeliveryService", func() error {
-				if paymentMonthlyResetCardDelivery != nil {
-					paymentMonthlyResetCardDelivery.Stop()
-				}
-				return nil
-			}},
-			{"PaymentRefundReconciliationService", func() error {
-				if paymentRefundReconciliation != nil {
-					paymentRefundReconciliation.Stop()
-				}
-				return nil
-			}},
-			{"InvoiceNotificationService", func() error {
-				if invoiceNotifications != nil {
-					invoiceNotifications.Stop()
-				}
-				return nil
-			}},
-			{"ShopNotificationService", func() error {
-				if shopNotifications != nil {
-					shopNotifications.Stop()
-				}
-				return nil
-			}},
-			{"OperationalAlerts", func() error {
-				operationalAlerts.Stop()
-				return nil
-			}},
-			{"FeishuPaymentIncidentService", func() error {
-				if feishuPaymentIncidents != nil {
-					feishuPaymentIncidents.Stop()
-				}
-				return nil
-			}},
-			{"PaidFallbackOpsService", func() error {
-				if paidFallbackOps != nil {
-					paidFallbackOps.Stop()
-				}
-				return nil
-			}},
 			{"ChannelMonitorV2Aggregator", func() error {
 				if channelMonitorV2Aggregator != nil {
 					channelMonitorV2Aggregator.Stop()
 				}
 				return nil
 			}},
-			{"ChannelMonitorV3GroupProber", func() error {
-				if channelMonitorV3GroupProber != nil {
-					channelMonitorV3GroupProber.Stop()
-				}
-				return nil
-			}},
 			{"ChannelMonitorRunner", func() error {
 				if channelMonitorRunner != nil {
 					channelMonitorRunner.Stop()
-				}
-				return nil
-			}},
-			{"RewardsService", func() error {
-				if rewards != nil {
-					rewards.Stop()
 				}
 				return nil
 			}},
@@ -511,21 +424,28 @@ func provideCleanup(
 			}},
 		}
 
-		infraSteps := []cleanupStep{
-			{"CardCollectionService", func() error { cards.Stop(); return nil }},
-			{"Redis", func() error {
+		for _, step := range forkWorkers.Steps(forkext.StageParallel) {
+			parallelSteps = append(parallelSteps, cleanupStep{step.Name, func() error { return step.Fn(ctx) }})
+		}
+
+		var infraSteps []cleanupStep
+		for _, step := range forkWorkers.Steps(forkext.StagePreInfra) {
+			infraSteps = append(infraSteps, cleanupStep{step.Name, func() error { return step.Fn(ctx) }})
+		}
+		infraSteps = append(infraSteps,
+			cleanupStep{"Redis", func() error {
 				if rdb == nil {
 					return nil
 				}
 				return rdb.Close()
 			}},
-			{"Ent", func() error {
+			cleanupStep{"Ent", func() error {
 				if entClient == nil {
 					return nil
 				}
 				return entClient.Close()
 			}},
-		}
+		)
 
 		runParallel := func(steps []cleanupStep) {
 			var wg sync.WaitGroup

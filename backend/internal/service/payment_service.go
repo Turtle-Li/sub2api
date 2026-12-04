@@ -245,6 +245,7 @@ type BalanceAuthorizationCacheInvalidator interface {
 }
 
 type PaymentService struct {
+	forkFulfillment               forkPaymentFulfillmentRegistry
 	providerMu                    sync.Mutex
 	providersLoaded               bool
 	entClient                     *dbent.Client

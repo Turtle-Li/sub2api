@@ -23,7 +23,7 @@ func RegisterAuthRoutes(
 	panelRateLimiter *servermiddleware.PanelRateLimiter,
 ) {
 	// 创建速率限制器
-	registerChannelMonitorV3PublicRoutes(v1, h, settingService, panelRateLimiter)
+	registerForkPublicV1Routes(PublicV1Scope{V1: v1, Handlers: h, SettingService: settingService, PanelRateLimiter: panelRateLimiter})
 	rateLimiter := middleware.NewRateLimiter(redisClient)
 
 	// 公开接口

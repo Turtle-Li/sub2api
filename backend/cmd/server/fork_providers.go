@@ -1,0 +1,101 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/forkext"
+	"github.com/Wei-Shaw/sub2api/internal/handler"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/server/routes"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/google/wire"
+	"github.com/redis/go-redis/v9"
+)
+
+//nolint:unused // The wireinject build consumes this set when generating wire_gen.go.
+var forkProviderSet = wire.NewSet(provideForkWorkers, NewRedisInternalNonceStore, ProvideInternalAuthHandler, provideForkInternalServerDeps)
+
+// Inputs retain the relative order of the generated fork worker constructors.
+func provideForkWorkers(
+	subscriptionCacheInvalidation *service.SubscriptionCacheInvalidationWorker,
+	modelTrace *service.ModelTraceService,
+	operationalAlerts *service.OperationalAlerts,
+	mediaCloud *service.MediaCloudService,
+	cards *service.CardCollectionService,
+	rewards *service.RewardsService,
+	paymentRefundReconciliation *service.PaymentRefundReconciliationService,
+	proxyTimezoneBackfill *service.ProxyTimezoneBackfillService,
+	paymentMonthlyResetCardDelivery *service.PaymentMonthlyResetCardDeliveryService,
+	invoiceNotifications *service.InvoiceNotificationService,
+	shopNotifications *service.ShopNotificationService,
+	feishuPaymentIncidents *service.FeishuPaymentIncidentService,
+	paidFallbackOps *service.PaidFallbackOpsService,
+	channelMonitorV3GroupProber *service.ChannelMonitorV3GroupProber,
+) *forkext.WorkerRegistry {
+	r := forkext.NewWorkerRegistry()
+	forkext.RegisterStopper(r, "SubscriptionCacheInvalidationWorker", forkext.StageParallel, subscriptionCacheInvalidation)
+	forkext.RegisterStopper(r, "ProxyTimezoneBackfillService", forkext.StageParallel, proxyTimezoneBackfill)
+	forkext.RegisterStopper(r, "MediaCloudService", forkext.StageParallel, mediaCloud)
+	forkext.RegisterStopper(r, "ModelTraceService", forkext.StageParallel, modelTrace)
+	forkext.RegisterStopper(r, "PaymentMonthlyResetCardDeliveryService", forkext.StageParallel, paymentMonthlyResetCardDelivery)
+	forkext.RegisterStopper(r, "PaymentRefundReconciliationService", forkext.StageParallel, paymentRefundReconciliation)
+	forkext.RegisterStopper(r, "InvoiceNotificationService", forkext.StageParallel, invoiceNotifications)
+	forkext.RegisterStopper(r, "ShopNotificationService", forkext.StageParallel, shopNotifications)
+	forkext.RegisterStopper(r, "OperationalAlerts", forkext.StageParallel, operationalAlerts)
+	forkext.RegisterStopper(r, "FeishuPaymentIncidentService", forkext.StageParallel, feishuPaymentIncidents)
+	forkext.RegisterStopper(r, "PaidFallbackOpsService", forkext.StageParallel, paidFallbackOps)
+	forkext.RegisterStopper(r, "ChannelMonitorV3GroupProber", forkext.StageParallel, channelMonitorV3GroupProber)
+	forkext.RegisterStopper(r, "RewardsService", forkext.StageParallel, rewards)
+	forkext.RegisterStopper(r, "CardCollectionService", forkext.StagePreInfra, cards)
+	return r
+}
+
+type redisInternalNonceStore struct{ rdb *redis.Client }
+
+func NewRedisInternalNonceStore(rdb *redis.Client) middleware.InternalNonceStore {
+	if rdb == nil {
+		return nil
+	}
+	return redisInternalNonceStore{rdb: rdb}
+}
+
+func (s redisInternalNonceStore) Claim(ctx context.Context, service, nonce string, ttl time.Duration) (bool, error) {
+	if ttl <= 0 || ttl%time.Second != 0 {
+		return false, errors.New("internal nonce TTL must be whole positive seconds")
+	}
+	return s.rdb.SetNX(ctx, "sub2:internal:nonce:"+service+":"+nonce, 1, ttl).Result()
+}
+
+func ProvideInternalAuthHandler(cfg *config.Config, auth *service.AuthService, users *service.UserService, settings *service.SettingService, members service.MembershipStore) *handler.InternalAuthHandler {
+	var (
+		tokenValidator handler.InternalTokenValidator
+		userReader     handler.InternalUserReader
+		authSettings   handler.InternalAuthSettings
+		activity       handler.InternalActivityToucher
+		revoke         bool
+	)
+	if auth != nil {
+		tokenValidator = auth
+	}
+	if users != nil {
+		userReader = users
+		activity = users
+	}
+	if settings != nil {
+		authSettings = settings
+	}
+	if cfg != nil {
+		revoke = cfg.InternalAPI.IntrospectRevokeOnBindingMismatch
+	}
+	return handler.NewInternalAuthHandler(tokenValidator, userReader, authSettings, members, activity, revoke)
+}
+
+func provideForkInternalServerDeps(cfg *config.Config, nonces middleware.InternalNonceStore, auth *handler.InternalAuthHandler) *routes.ForkInternalServerDeps {
+	if !cfg.InternalAPI.Enabled {
+		return nil
+	}
+	return &routes.ForkInternalServerDeps{HMAC: middleware.NewInternalHMAC(cfg.InternalAPI, cfg.InternalAPI, nonces), Auth: auth}
+}

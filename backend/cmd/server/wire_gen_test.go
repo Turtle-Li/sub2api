@@ -64,7 +64,6 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		nil, // opsIngressRejectAggregator
 		nil, // apiKeyService
 		nil, // authCacheInvalidationWorker
-		nil, // subscriptionCacheInvalidationWorker
 		schedulerSnapshotSvc,
 		tokenRefreshSvc,
 		accountExpirySvc,
@@ -72,13 +71,12 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		codexVersionSyncSvc,
 		claudeCodeVersionSyncSvc,
 		proxyExpirySvc,
-		nil, // proxyTimezoneBackfill
+		nil, // forkWorkers
 		subscriptionExpirySvc,
 		&service.UsageCleanupService{},
 		idempotencyCleanupSvc,
 		service.NewGeminiCachedContentService(nil, nil, cfg),
 		&service.BatchImageCleanupService{},
-		&service.MediaCloudService{},
 		nil, // batchImageWorker
 		pricingSvc,
 		emailQueueSvc,
@@ -95,21 +93,10 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		nil, // grokOAuth
 		nil, // openAIGateway
 		nil, // scheduledTestRunner
-		nil, // modelTraceService
 		nil, // backupSvc
 		nil, // paymentOrderExpiry
-		nil, // paymentMonthlyResetCardDelivery
-		nil, // paymentRefundReconciliation
-		nil, // invoiceNotifications
-		nil, // shopNotifications
-		nil, // feishuPaymentIncidents
-		nil, // operationalAlerts
-		nil,
 		nil, // channelMonitorRunner
 		nil, // channelMonitorV2Aggregator
-		nil, // channelMonitorV3GroupProber
-		nil, // rewards
-		nil, // cards
 		nil, // quotaFlusher
 		nil, // upstreamBillingProbe
 		nil, // ollamaCloudUsage

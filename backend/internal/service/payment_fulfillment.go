@@ -320,14 +320,8 @@ func (s *PaymentService) toPaid(ctx context.Context, o *dbent.PaymentOrder, trad
 	if err := writePaymentAuditTx(txCtx, client, locked.ID, "ORDER_PAID", pk, map[string]any{"tradeNo": tradeNo, "paidAmount": paid}); err != nil {
 		return err
 	}
-	if locked.OrderType == payment.OrderTypeManualShop {
-		locked, err = client.PaymentOrder.Get(txCtx, locked.ID)
-		if err != nil {
-			return err
-		}
-		if err := markShopPaidTx(txCtx, client, locked); err != nil {
-			return err
-		}
+	if err := s.runForkOnPaidTx(txCtx, client, locked); err != nil {
+		return err
 	}
 	if previousStatus == OrderStatusExpired || previousStatus == OrderStatusFailed {
 		if err := writePaymentAuditTx(txCtx, client, locked.ID, "ORDER_RECOVERED", pk, map[string]any{
@@ -398,15 +392,14 @@ func (s *PaymentService) executeFulfillmentWithLeaseAcquirer(ctx context.Context
 	if isPaymentDiscountManualReview(o) {
 		return infraerrors.Conflict("COUPON_MANUAL_REVIEW", "coupon capacity must be resolved before fulfillment")
 	}
+	if f, ok := s.forkFulfillers().Lookup(o.OrderType); ok && f.Fulfill != nil {
+		return f.Fulfill(ctx, o, acquire)
+	}
 	switch o.OrderType {
-	case payment.OrderTypeManualShop:
-		return nil // Payment confirmation already queued manual fulfillment atomically.
 	case payment.OrderTypeCollection:
 		return s.executeCollectionFulfillment(ctx, o, acquire)
 	case payment.OrderTypeSubscription:
 		return s.executeSubscriptionFulfillmentWithLeaseAcquirer(ctx, oid, acquire)
-	case payment.OrderTypeResetCard:
-		return s.executeResetCardFulfillmentWithLeaseAcquirer(ctx, oid, acquire)
 	case payment.OrderTypeBalance:
 		return s.executeBalanceFulfillmentWithLeaseAcquirer(ctx, oid, acquire)
 	default:
@@ -868,7 +861,7 @@ func paymentSnapshotInt64(value any) (int64, bool) {
 
 func isSupportedPaymentOrderType(orderType string) bool {
 	return orderType == payment.OrderTypeBalance || orderType == payment.OrderTypeSubscription ||
-		orderType == payment.OrderTypeCollection || orderType == payment.OrderTypeResetCard || orderType == payment.OrderTypeManualShop
+		orderType == payment.OrderTypeCollection || isForkRegisteredPaymentOrderType(orderType)
 }
 
 func (s *PaymentService) rejectUnsupportedOrderType(ctx context.Context, o *dbent.PaymentOrder) {
@@ -2057,8 +2050,8 @@ func (s *PaymentService) RetryFulfillment(ctx context.Context, oid int64) error 
 	if err != nil {
 		return infraerrors.NotFound("NOT_FOUND", "order not found")
 	}
-	if o.OrderType == payment.OrderTypeManualShop {
-		return infraerrors.BadRequest("SHOP_MANUAL_ACTION_REQUIRED", "请在商城订单中手动处理")
+	if err := s.runForkBeforeRetry(ctx, o); err != nil {
+		return err
 	}
 	if o.PaidAt == nil {
 		return infraerrors.BadRequest("INVALID_STATUS", "order is not paid")

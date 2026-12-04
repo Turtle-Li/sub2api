@@ -22,21 +22,8 @@ func RegisterUserRoutes(
 	cfg *config.Config,
 ) {
 	authenticated := registerUserAuthenticatedRoutes(v1, h, jwtAuth, auditLog, settingService, panelRateLimiter)
-	registerRewardsUserRoutes(authenticated, h.Rewards)
-	registerImageStudioRoutes(authenticated, h, apiKeyService, subscriptionService, cfg, settingService)
-	registerVideoStudioRoutes(authenticated, h, apiKeyService, subscriptionService, cfg, settingService)
-	if h.APIKey != nil {
-		if settingService != nil {
-			h.APIKey.SetImageStudioWalletSettings(settingService)
-		}
-		a := authenticated.Group("/studio-agent/:kind", middleware.RequestBodyLimit(4096))
-		a.GET("/settings", h.APIKey.StudioAgentManage)
-		a.POST("/keys", h.APIKey.StudioAgentManage)
-		a.DELETE("/keys/:id", h.APIKey.StudioAgentManage)
-	}
-	if h.CreativeCanvas != nil {
-		registerCreativeCanvasRoutes(authenticated, h.CreativeCanvas)
-	}
+	registerForkUserRoutes(UserScope{Authenticated: authenticated, Handlers: h, SettingService: settingService,
+		PanelRateLimiter: panelRateLimiter, APIKeyService: apiKeyService, SubscriptionService: subscriptionService, Cfg: cfg})
 }
 
 func registerUserAuthenticatedRoutes(
@@ -185,7 +172,6 @@ func registerUserAuthenticatedRoutes(
 		}
 
 		// V2 passive views require feature on + mode=v2.
-		registerChannelMonitorV3UserRoutes(authenticated, h, settingService, panelRateLimiter)
 		monitorV2 := authenticated.Group("/channel-monitor-v2")
 		monitorV2.Use(panelRateLimiter.Heavy())
 		monitorV2.Use(channelMonitorModeV2Guard(settingService))
