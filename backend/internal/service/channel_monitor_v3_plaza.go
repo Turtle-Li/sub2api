@@ -80,6 +80,28 @@ func (s *ChannelMonitorV3Service) PlazaStatuses(ctx context.Context, groups []Gr
 	if len(groups) == 0 {
 		return out, nil
 	}
+	if s.ext.ModuleState() == "ext" {
+		snap, err := s.ext.readStatus(ctx)
+		if err != nil || snap == nil || anonymous && !snap.PublicEnabled {
+			return out, err
+		}
+		selected := make(map[int64]bool, len(snap.ListedGroupIDs))
+		for _, id := range snap.ListedGroupIDs {
+			selected[id] = true
+		}
+		visible := make(map[int64]bool, len(groups))
+		for _, group := range groups {
+			visible[group.ID] = selected[group.ID] && group.Status == StatusActive && !group.IsExclusive
+		}
+		for _, entry := range snap.Groups {
+			if visible[entry.GroupID] && entry.Status != nil {
+				status := *entry.Status
+				status.DisplayName, status.ProbeModel = entry.DisplayName, entry.ProbeModel
+				out[entry.GroupID] = &status
+			}
+		}
+		return out, nil
+	}
 	groupIDs := make([]int64, len(groups))
 	for i := range groups {
 		groupIDs[i] = groups[i].ID
@@ -342,16 +364,29 @@ func (s *ChannelMonitorV3Service) PlazaStatuses(ctx context.Context, groups []Gr
 // Selection owns publication independently of the scheduled-check switch.
 // Active public groups are the candidates, never an implicit publication list.
 func (s *ChannelMonitorV3Service) PublicStatusGroups(ctx context.Context, anonymous bool) ([]Group, error) {
-	cfg, err := s.repo.GetConfig(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if anonymous && !cfg.PublicEnabled {
-		return nil, ErrChannelMonitorV3NotFound
-	}
-	selected := make(map[int64]bool, len(cfg.GroupProbe.Groups))
-	for _, target := range cfg.GroupProbe.Groups {
-		selected[target.GroupID] = target.IsListed()
+	selected := map[int64]bool{}
+	if s.ext.ModuleState() == "ext" {
+		snap, err := s.ext.readStatus(ctx)
+		if err != nil || snap == nil {
+			return nil, err
+		}
+		if anonymous && !snap.PublicEnabled {
+			return nil, ErrChannelMonitorV3NotFound
+		}
+		for _, id := range snap.ListedGroupIDs {
+			selected[id] = true
+		}
+	} else {
+		cfg, err := s.repo.GetConfig(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if anonymous && !cfg.PublicEnabled {
+			return nil, ErrChannelMonitorV3NotFound
+		}
+		for _, target := range cfg.GroupProbe.Groups {
+			selected[target.GroupID] = target.IsListed()
+		}
 	}
 	catalog, ok := s.groups.(interface {
 		ListActive(context.Context) ([]Group, error)

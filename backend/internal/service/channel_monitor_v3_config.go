@@ -72,6 +72,7 @@ type ChannelMonitorV3Service struct {
 	repo   ChannelMonitorV3Repository
 	groups channelMonitorV3Groups
 	now    func() time.Time
+	ext    *ExtMonitorV3
 }
 
 func NewChannelMonitorV3Service(repo ChannelMonitorV3Repository, groups channelMonitorV3Groups) *ChannelMonitorV3Service {

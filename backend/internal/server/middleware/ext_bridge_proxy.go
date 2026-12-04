@@ -163,7 +163,7 @@ func (p *ExtBridgeProxy) Middleware(module string, authenticated bool) gin.Handl
 				AbortWithError(c, http.StatusServiceUnavailable, "MAINTENANCE_WINDOW", "Module is read-only during maintenance")
 			}
 		case "ext":
-			p.forward(c, p.circuits[module], authenticated)
+			p.forward(c, p.circuits[module], authenticated, module == service.ExtMonitorV3Module)
 		default:
 			extBridgeUnavailable(c)
 		}
@@ -295,7 +295,10 @@ func (p *ExtBridgeProxy) signedBridgeRequest(c *gin.Context, ctx context.Context
 	return outgoing, nil
 }
 
-func (p *ExtBridgeProxy) forward(c *gin.Context, s *extBridgeCircuit, authenticated bool) {
+func (p *ExtBridgeProxy) forward(c *gin.Context, s *extBridgeCircuit, authenticated, noStore bool) {
+	if noStore {
+		c.Header("Cache-Control", "no-store")
+	}
 	if s == nil || p.origin == nil {
 		extBridgeUnavailable(c)
 		return
@@ -353,6 +356,9 @@ func (p *ExtBridgeProxy) forward(c *gin.Context, s *extBridgeCircuit, authentica
 	stripExtBridgeHeaders(resp.Header, false)
 	for name, values := range resp.Header {
 		c.Writer.Header()[name] = slices.Clone(values)
+	}
+	if noStore {
+		c.Header("Cache-Control", "no-store")
 	}
 	c.Status(resp.StatusCode)
 	c.Writer.WriteHeaderNow()

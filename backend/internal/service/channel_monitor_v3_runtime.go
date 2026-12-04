@@ -32,6 +32,8 @@ func (r ChannelMonitorRuntime) V3Active() bool { return r.Enabled && r.Mode == C
 func channelMonitorCollectionEnabled(runtime ChannelMonitorRuntime, v2Enabled bool) bool {
 	return runtime.PassiveAggregationAllowed() && (runtime.V3Active() || v2Enabled)
 }
-func ProvideChannelMonitorV3Service(repo ChannelMonitorV3Repository, groups GroupRepository) *ChannelMonitorV3Service {
-	return NewChannelMonitorV3Service(repo, groups)
+func ProvideChannelMonitorV3Service(repo ChannelMonitorV3Repository, groups GroupRepository, ext *ExtMonitorV3) *ChannelMonitorV3Service {
+	s := NewChannelMonitorV3Service(repo, groups)
+	s.ext = ext
+	return s
 }

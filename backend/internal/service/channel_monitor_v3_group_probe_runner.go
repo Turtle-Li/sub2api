@@ -31,6 +31,7 @@ type channelMonitorV3ProbeExecutor interface {
 
 type ChannelMonitorV3GroupProber struct {
 	repo          ChannelMonitorV3Repository
+	ext           *ExtMonitorV3
 	probes        ChannelMonitorV3GroupProbeRepository
 	groups        channelMonitorV3Groups
 	settings      channelMonitorRuntimeReader
@@ -50,14 +51,18 @@ type ChannelMonitorV3GroupProber struct {
 }
 
 func NewChannelMonitorV3GroupProber(repo ChannelMonitorV3Repository, groups GroupRepository, settings *SettingService,
-	gateway *GatewayService, openai *OpenAIGatewayService, concurrency *ConcurrencyService, db *sql.DB, ops *OpsService, email *NotificationEmailService) *ChannelMonitorV3GroupProber {
+	gateway *GatewayService, openai *OpenAIGatewayService, concurrency *ConcurrencyService, db *sql.DB, ops *OpsService, email *NotificationEmailService, extension ...*ExtMonitorV3) *ChannelMonitorV3GroupProber {
 	ctx, cancel := context.WithCancel(context.Background())
 	probes, _ := repo.(ChannelMonitorV3GroupProbeRepository)
-	return &ChannelMonitorV3GroupProber{repo: repo, probes: probes, groups: groups, settings: settings,
+	p := &ChannelMonitorV3GroupProber{repo: repo, probes: probes, groups: groups, settings: settings,
 		executor: &channelMonitorV3GatewayProbe{gateway: gateway, openai: openai, concurrency: concurrency},
 		lock:     newSingletonJobLock(nil, db, "channel-monitor-v3-group-probes", 2*time.Minute), ops: ops, email: email,
 		emailLimiter: newSlidingWindowLimiter(0, time.Hour), ctx: ctx, cancel: cancel,
 		retryBase: channelMonitorV3ProbeRetryBaseDelay, retryCooldown: channelMonitorV3ProbeCooldownRetryWait}
+	if len(extension) != 0 {
+		p.ext = extension[0]
+	}
+	return p
 }
 
 func (p *ChannelMonitorV3GroupProber) Start() {
@@ -65,6 +70,13 @@ func (p *ChannelMonitorV3GroupProber) Start() {
 		return
 	}
 	p.startOnce.Do(func() {
+		if p.ext.ModuleState() == "ext" {
+			p.wg.Add(1)
+			go func() {
+				defer p.wg.Done()
+				p.ext.pollProbeConfig(p.ctx)
+			}()
+		}
 		p.wg.Add(1)
 		go func() {
 			defer p.wg.Done()
@@ -80,6 +92,17 @@ func (p *ChannelMonitorV3GroupProber) Start() {
 			}
 		}()
 	})
+}
+
+func (p *ChannelMonitorV3GroupProber) probeConfig(ctx context.Context) (*ChannelMonitorV3Config, error) {
+	switch p.ext.ModuleState() {
+	case "ext":
+		return p.ext.activeProbeConfig(ctx)
+	case "frozen":
+		return nil, errExtMonitorProbeUnavailable
+	default:
+		return p.repo.GetConfig(ctx)
+	}
 }
 
 func (p *ChannelMonitorV3GroupProber) Stop() {
@@ -99,7 +122,7 @@ func (p *ChannelMonitorV3GroupProber) RunDue(ctx context.Context, now time.Time)
 		return
 	}
 	defer release()
-	cfg, err := p.repo.GetConfig(ctx)
+	cfg, err := p.probeConfig(ctx)
 	if err != nil || !p.allowed(ctx, cfg) {
 		return
 	}
@@ -223,7 +246,7 @@ func (p *ChannelMonitorV3GroupProber) authorizedGroup(ctx context.Context, targe
 	if ctx.Err() != nil || !runtimegate.SharedWorkAllowed() || target.SourceGroupID != 0 {
 		return nil
 	}
-	cfg, err := p.repo.GetConfig(ctx)
+	cfg, err := p.probeConfig(ctx)
 	if err != nil || !p.allowed(ctx, cfg) {
 		return nil
 	}
@@ -258,6 +281,12 @@ func (p *ChannelMonitorV3GroupProber) notify(ctx context.Context, result Channel
 	if p.ops == nil || p.email == nil || result.Outcome == "cancelled" {
 		return
 	}
+	if p.ext.ModuleState() != "core" {
+		current, err := p.probeConfig(ctx)
+		if err != nil || !p.allowed(ctx, current) || !channelMonitorV3ProbeTargetEnabled(current, result.GroupID, result.Model) {
+			return
+		}
+	}
 	previous, err := p.probes.GroupProbes(ctx, []int64{result.GroupID}, result.Slot.Add(-24*time.Hour), result.Slot)
 	if err != nil {
 		return
@@ -289,7 +318,7 @@ func (p *ChannelMonitorV3GroupProber) notify(ctx context.Context, result Channel
 			SourceID: fmt.Sprintf("%d:%s:%d", result.GroupID, result.Outcome, result.Slot.Unix()/3600), RecipientEmail: recipient,
 			Variables: map[string]string{"rule_name": "Model group availability", "severity": "warning", "alert_status": result.Outcome, "metric_type": "model_group_probe", "alert_description": summary, "triggered_at": result.Slot.Format(time.RFC3339)},
 			BeforeSend: func(checkCtx context.Context) error {
-				current, err := p.repo.GetConfig(checkCtx)
+				current, err := p.probeConfig(checkCtx)
 				if err != nil {
 					return err
 				}

@@ -38,9 +38,16 @@ type InternalCaller struct {
 
 const internalCallerKey = "sub2.internal_caller"
 
-const InternalRewardsScope = "rewards:operate"
+const (
+	InternalRewardsScope = "rewards:operate"
+	InternalMonitorScope = "monitor:operate"
+)
 
 func AbortInternalRewardsError(c *gin.Context, status int, code, message string) {
+	AbortInternalOperationError(c, status, code, message)
+}
+
+func AbortInternalOperationError(c *gin.Context, status int, code, message string) {
 	c.Header("Cache-Control", "private, no-store")
 	c.AbortWithStatusJSON(status, gin.H{"error": gin.H{"code": code, "message": message}})
 }
@@ -122,8 +129,8 @@ func (a *InternalHMAC) InternalHMACAuth(requiredScope string) gin.HandlerFunc {
 	abort := AbortWithError
 	limit := int64(1 << 20)
 	limitMessage := "Request body exceeds 1 MiB"
-	if requiredScope == InternalRewardsScope {
-		abort = AbortInternalRewardsError
+	if requiredScope == InternalRewardsScope || requiredScope == InternalMonitorScope {
+		abort = AbortInternalOperationError
 		limit = extBridgeBodyLimit - 1
 		limitMessage = "Request body must be smaller than 512 KiB"
 	}

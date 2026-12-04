@@ -15,6 +15,10 @@ import (
 )
 
 func RequireExtRewardsAdminJWT(c *gin.Context) {
+	RequireFullExtAdminJWT(c)
+}
+
+func RequireFullExtAdminJWT(c *gin.Context) {
 	if !hasExtRewardsAdminJWT(c) {
 		AbortWithError(c, 403, "FORBIDDEN", "A full administrator JWT is required")
 		return

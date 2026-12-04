@@ -27,7 +27,9 @@ func channelMonitorV3SameProbePool(a, b []int64) bool {
 	return slices.Equal(a, b)
 }
 
-func (s *ChannelMonitorV3Service) validateSharedGroupProbes(ctx context.Context, cfg ChannelMonitorV3GroupProbeConfig) error {
+type channelMonitorV3ConfigReader func(context.Context) (*ChannelMonitorV3Config, error)
+
+func (s *ChannelMonitorV3Service) validateSharedGroupProbes(ctx context.Context, cfg ChannelMonitorV3GroupProbeConfig, readPrevious channelMonitorV3ConfigReader) error {
 	targets := make(map[int64]ChannelMonitorV3GroupProbeTarget, len(cfg.Groups))
 	ids := make([]int64, 0, len(cfg.Groups))
 	for _, t := range cfg.Groups {
@@ -64,7 +66,7 @@ func (s *ChannelMonitorV3Service) validateSharedGroupProbes(ctx context.Context,
 	for _, t := range active {
 		if !channelMonitorV3SameProbePool(pools[t.GroupID], pools[t.SourceGroupID]) {
 			if previous == nil {
-				previous, err = s.repo.GetConfig(ctx)
+				previous, err = readPrevious(ctx)
 				if err != nil {
 					return err
 				}

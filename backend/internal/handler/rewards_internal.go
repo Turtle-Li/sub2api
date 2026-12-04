@@ -16,6 +16,10 @@ import (
 )
 
 func internalRewardsResponse(c *gin.Context, data any, err error) {
+	internalOperationResponse(c, data, err)
+}
+
+func internalOperationResponse(c *gin.Context, data any, err error) {
 	if err == nil {
 		c.JSON(http.StatusOK, data)
 		return
@@ -27,10 +31,14 @@ func internalRewardsResponse(c *gin.Context, data any, err error) {
 	if delay := service.RetryAfterSecondsFromError(err); delay > 0 {
 		c.Header("Retry-After", strconv.Itoa(delay))
 	}
-	middleware.AbortInternalRewardsError(c, int(status.Code), status.Reason, status.Message)
+	middleware.AbortInternalOperationError(c, int(status.Code), status.Reason, status.Message)
 }
 
 func bindInternalRewards(c *gin.Context, dst any, max int64) bool {
+	return bindInternalOperation(c, dst, max, "Request exceeds the rewards body limit")
+}
+
+func bindInternalOperation(c *gin.Context, dst any, max int64, tooLarge string) bool {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, max)
 	dec := json.NewDecoder(c.Request.Body)
 	dec.DisallowUnknownFields()
@@ -43,9 +51,9 @@ func bindInternalRewards(c *gin.Context, dst any, max int64) bool {
 	}
 	var oversized *http.MaxBytesError
 	if errors.As(err, &oversized) {
-		middleware.AbortInternalRewardsError(c, 413, "PAYLOAD_TOO_LARGE", "Request exceeds the rewards body limit")
+		middleware.AbortInternalOperationError(c, 413, "PAYLOAD_TOO_LARGE", tooLarge)
 	} else {
-		middleware.AbortInternalRewardsError(c, 400, "INVALID_REQUEST", "Expected one valid JSON request object")
+		middleware.AbortInternalOperationError(c, 400, "INVALID_REQUEST", "Expected one valid JSON request object")
 	}
 	return false
 }

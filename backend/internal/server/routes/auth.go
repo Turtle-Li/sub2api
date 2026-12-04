@@ -21,9 +21,10 @@ func RegisterAuthRoutes(
 	redisClient *redis.Client,
 	settingService *service.SettingService,
 	panelRateLimiter *servermiddleware.PanelRateLimiter,
+	bridges ...*servermiddleware.ExtBridgeProxy,
 ) {
 	// 创建速率限制器
-	registerForkPublicV1Routes(PublicV1Scope{V1: v1, Handlers: h, SettingService: settingService, PanelRateLimiter: panelRateLimiter})
+	registerForkPublicV1Routes(PublicV1Scope{V1: v1, Handlers: h, SettingService: settingService, PanelRateLimiter: panelRateLimiter, ExtBridge: firstExtBridge(bridges)})
 	rateLimiter := middleware.NewRateLimiter(redisClient)
 
 	// 公开接口

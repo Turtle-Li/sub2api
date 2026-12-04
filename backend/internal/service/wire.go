@@ -1137,6 +1137,7 @@ var ProviderSet = wire.NewSet(
 	NewChannelMonitorQuotaFetcher,
 	ProvideChannelMonitorV2Service,
 	ProvideChannelMonitorV3Service,
+	ProvideExtMonitorV3,
 	ProvideChannelMonitorV3GroupProber,
 	ProvideChannelMonitorV2Aggregator,
 	NewChannelMonitorRequestTemplateService,
@@ -1312,8 +1313,9 @@ func ProvideChannelMonitorV2Aggregator(repo ChannelMonitorV2Repository, db *sql.
 
 func ProvideChannelMonitorV3GroupProber(repo ChannelMonitorV3Repository, groups GroupRepository, settings *SettingService,
 	gateway *GatewayService, openai *OpenAIGatewayService, concurrency *ConcurrencyService, db *sql.DB, ops *OpsService, email *NotificationEmailService,
+	ext *ExtMonitorV3,
 ) *ChannelMonitorV3GroupProber {
-	prober := NewChannelMonitorV3GroupProber(repo, groups, settings, gateway, openai, concurrency, db, ops, email)
+	prober := NewChannelMonitorV3GroupProber(repo, groups, settings, gateway, openai, concurrency, db, ops, email, ext)
 	prober.Start()
 	return prober
 }

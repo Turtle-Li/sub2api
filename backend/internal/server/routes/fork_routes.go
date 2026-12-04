@@ -35,6 +35,7 @@ type PublicV1Scope struct {
 	Handlers         *handler.Handlers
 	SettingService   *service.SettingService
 	PanelRateLimiter *middleware.PanelRateLimiter
+	ExtBridge        *middleware.ExtBridgeProxy
 }
 
 type UserScope struct {
@@ -54,7 +55,7 @@ type AdminScope struct {
 	ExtBridge *middleware.ExtBridgeProxy
 }
 
-func (d *ForkInternalServerDeps) RewardsBridge() *middleware.ExtBridgeProxy {
+func (d *ForkInternalServerDeps) Bridge() *middleware.ExtBridgeProxy {
 	if d == nil {
 		return nil
 	}
@@ -64,6 +65,7 @@ func (d *ForkInternalServerDeps) RewardsBridge() *middleware.ExtBridgeProxy {
 var forkRootRoutes = httproutes.Registry[RootScope]{
 	{Name: "ext_echo", Register: registerExtEchoRoutes},
 	{Name: "internal_rewards", Register: registerInternalRewardsRoutes},
+	{Name: "internal_monitor_v3", Register: registerInternalMonitorV3Routes},
 	{Name: "shop", Register: func(s RootScope) {
 		RegisterShopRoutes(s.V1, s.Handlers.Shop, s.JWTAuth, s.AdminAuth, s.AuditLog, s.SettingService, s.PanelRateLimiter)
 	}},
@@ -126,7 +128,7 @@ func registerExtEchoRoutes(s RootScope) {
 
 var forkPublicV1Routes = httproutes.Registry[PublicV1Scope]{
 	{Name: "channel_monitor_v3_public", Register: func(s PublicV1Scope) {
-		registerChannelMonitorV3PublicRoutes(s.V1, s.Handlers, s.SettingService, s.PanelRateLimiter)
+		registerChannelMonitorV3PublicRoutes(s.V1, s.Handlers, s.SettingService, s.PanelRateLimiter, s.ExtBridge)
 	}},
 }
 
@@ -145,13 +147,13 @@ var forkUserRoutes = httproutes.Registry[UserScope]{
 		}
 	}},
 	{Name: "channel_monitor_v3_user", Register: func(s UserScope) {
-		registerChannelMonitorV3UserRoutes(s.Authenticated, s.Handlers, s.SettingService, s.PanelRateLimiter)
+		registerChannelMonitorV3UserRoutes(s.Authenticated, s.Handlers, s.SettingService, s.PanelRateLimiter, s.ExtBridge)
 	}},
 }
 
 var forkAdminRoutes = httproutes.Registry[AdminScope]{
 	{Name: "rewards_admin", Register: func(s AdminScope) { registerRewardsAdminRoutes(s.Admin, s.Handlers.Rewards, s.ExtBridge) }},
-	{Name: "channel_monitor_v3_admin", Register: func(s AdminScope) { registerChannelMonitorV3AdminRoutes(s.Admin, s.Handlers) }},
+	{Name: "channel_monitor_v3_admin", Register: func(s AdminScope) { registerChannelMonitorV3AdminRoutes(s.Admin, s.Handlers, s.ExtBridge) }},
 }
 
 func RegisterForkRootRoutes(s RootScope)         { forkRootRoutes.Apply(s) }

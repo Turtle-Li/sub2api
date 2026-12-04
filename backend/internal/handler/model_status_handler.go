@@ -29,12 +29,7 @@ func (h *ModelPlazaHandler) GetStatus(c *gin.Context) {
 		return
 	}
 	_, authed := middleware.GetAuthSubjectFromContext(c)
-	groups, err := h.monitorService.PublicStatusGroups(c.Request.Context(), !authed)
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	statuses, err := h.monitorService.PlazaStatuses(c.Request.Context(), groups, !authed)
+	groups, statuses, err := h.monitorService.ModelStatus(c.Request.Context(), !authed)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

@@ -69,6 +69,34 @@ type ChannelMonitorV3GroupProbeRepository interface {
 }
 
 func (s *ChannelMonitorV3Service) validateGroupProbes(ctx context.Context, cfg *ChannelMonitorV3GroupProbeConfig) error {
+	return s.validateGroupProbesWithPrevious(ctx, cfg, func(ctx context.Context) (*ChannelMonitorV3Config, error) {
+		return s.repo.GetConfig(ctx)
+	})
+}
+
+func (s *ChannelMonitorV3Service) validateGroupProbesWithPrevious(ctx context.Context, cfg *ChannelMonitorV3GroupProbeConfig, previous channelMonitorV3ConfigReader) error {
+	if err := normalizeChannelMonitorV3ProbeTargets(cfg, func(target ChannelMonitorV3GroupProbeTarget) error {
+		if !cfg.Enabled || !target.Enabled {
+			return nil
+		}
+		if s.groups == nil {
+			return channelMonitorV3Invalid("group lookup unavailable")
+		}
+		group, err := s.groups.GetByID(ctx, target.GroupID)
+		if err != nil {
+			return err
+		}
+		if group == nil || group.Status != StatusActive || !channelMonitorV3ProbeGroupSupported(group) || !group.ModelAllowlist.Allows(target.Model) || channelMonitorV3ProbeMediaModel(target.Model) {
+			return channelMonitorV3Invalid("probe group or text model is unavailable")
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return s.validateSharedGroupProbes(ctx, *cfg, previous)
+}
+
+func normalizeChannelMonitorV3ProbeTargets(cfg *ChannelMonitorV3GroupProbeConfig, check func(ChannelMonitorV3GroupProbeTarget) error) error {
 	if cfg.Groups == nil {
 		cfg.Groups = []ChannelMonitorV3GroupProbeTarget{}
 	}
@@ -94,21 +122,13 @@ func (s *ChannelMonitorV3Service) validateGroupProbes(ctx context.Context, cfg *
 				return channelMonitorV3Invalid("at most ten checks may be enabled, each with an exact text model")
 			}
 		}
-		if !cfg.Enabled || !target.Enabled {
-			continue
-		}
-		if s.groups == nil {
-			return channelMonitorV3Invalid("group lookup unavailable")
-		}
-		group, err := s.groups.GetByID(ctx, target.GroupID)
-		if err != nil {
-			return err
-		}
-		if group == nil || group.Status != StatusActive || !channelMonitorV3ProbeGroupSupported(group) || !group.ModelAllowlist.Allows(target.Model) || channelMonitorV3ProbeMediaModel(target.Model) {
-			return channelMonitorV3Invalid("probe group or text model is unavailable")
+		if check != nil {
+			if err := check(*target); err != nil {
+				return err
+			}
 		}
 	}
-	return s.validateSharedGroupProbes(ctx, *cfg)
+	return nil
 }
 
 func channelMonitorV3ProbeGroupSupported(group *Group) bool {
