@@ -1,0 +1,73 @@
+name: sub2-ext-local
+services:
+  core:
+    # Build Core from this checkout; no production config or image is needed.
+    image: ${LOCAL_CORE_IMAGE:-sub2api-core:phase1a-local}
+    build:
+      context: ../..
+    pull_policy: never
+    ports:
+      - "127.0.0.1:${LOCAL_CORE_PORT:-18080}:8080"
+    environment:
+      AUTO_SETUP: "true"
+      SERVER_HOST: 0.0.0.0
+      SERVER_PORT: "8080"
+      DATABASE_HOST: core-pg
+      DATABASE_PORT: "5432"
+      DATABASE_USER: sub2api
+      DATABASE_PASSWORD: local_core_db_only
+      DATABASE_DBNAME: sub2api
+      DATABASE_SSLMODE: disable
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      JWT_SECRET: local_smoke_only_jwt_not_a_real_secret
+      INTERNAL_API_ENABLED: "true"
+      INTERNAL_API_SERVICES_FILE: /run/fixtures/core-inbound.json
+      EXT_BRIDGE_ENABLED: "true"
+      EXT_BRIDGE_TARGET_BASE_URL: http://sub2-ext:8090
+      EXT_BRIDGE_BRIDGE_SECRET: local_smoke_only_core_bridge_fixture
+      EXT_BRIDGE_MODULES_ECHO_STATE: ext
+    volumes:
+      - ./local-fixtures:/run/fixtures:ro
+    depends_on:
+      core-pg:
+        condition: service_healthy
+      redis:
+        condition: service_started
+  core-pg:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: sub2api
+      POSTGRES_DB: sub2api
+      POSTGRES_PASSWORD: local_core_db_only
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U sub2api -d sub2api]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+  redis:
+    image: redis:8.4-alpine
+  sub2-ext:
+    build: ../../services/sub2-ext
+    ports:
+      - "127.0.0.1:${LOCAL_EXT_PORT:-18090}:8090"
+    environment:
+      SUB2_EXT_LISTEN_ADDRESS: 0.0.0.0:8090
+      SUB2_EXT_PG_DSN: postgres://sub2ext:local_ext_db_only@ext-pg:5432/sub2ext?sslmode=disable
+      SUB2_EXT_CORE_BASE_URL: http://core:8080
+      SUB2_EXT_OUTBOUND_SECRET: local_smoke_only_sub2_ext_outbound_fixture
+      SUB2_EXT_INBOUND_JSON: '{"core-bridge":{"secret":"local_smoke_only_core_bridge_fixture","scopes":["echo:proxy"]},"core-webhook":{"secret":"local_smoke_only_core_webhook_fixture","scopes":["events:deliver"]}}'
+    depends_on:
+      ext-pg:
+        condition: service_healthy
+  ext-pg:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: sub2ext
+      POSTGRES_DB: sub2ext
+      POSTGRES_PASSWORD: local_ext_db_only
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U sub2ext -d sub2ext]
+      interval: 2s
+      timeout: 2s
+      retries: 20

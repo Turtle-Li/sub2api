@@ -1,0 +1,20 @@
+name: sub2-ext-tokyo-bridge
+services:
+  sub2-int-bridge:
+    image: ${SUB2_INT_BRIDGE_IMAGE:-haproxy:3.0-alpine}
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    ports:
+      - "${TOKYO_TUNNEL_IP:?Set private tunnel address}:18079:18079"
+    volumes:
+      - ./tokyo-bridge.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    networks:
+      candidate:
+        ipv4_address: ${BRIDGE_STATIC_IP:?Set approved static IP within candidate network}
+networks:
+  candidate:
+    name: sub2api-candidate-network
+    external: true

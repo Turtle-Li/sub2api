@@ -1,0 +1,48 @@
+name: sub2-ext-siliconvalley
+services:
+  sub2-ext:
+    image: ${SUB2_EXT_IMAGE:?Set approved sub2-ext image and digest}
+    mem_limit: 256m
+    cpus: 0.75
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    ports:
+      - "${SV_TUNNEL_IP:?Set private tunnel address}:8090:8090"
+    environment:
+      GOMEMLIMIT: 200MiB
+      SUB2_EXT_LISTEN_ADDRESS: 0.0.0.0:8090
+      SUB2_EXT_PG_DSN: ${SUB2_EXT_PG_DSN:?Inject the privately scoped PG DSN}
+      SUB2_EXT_PG_MAX_CONNS: "10"
+      SUB2_EXT_CORE_BASE_URL: http://${TOKYO_TUNNEL_IP:?Set Tokyo private tunnel address}:18079
+      SUB2_EXT_OUTBOUND_FILE: /run/sub2-ext/outbound.json
+      SUB2_EXT_INBOUND_BRIDGE_FILE: /run/sub2-ext/core-bridge.json
+      SUB2_EXT_INBOUND_WEBHOOK_FILE: /run/sub2-ext/core-webhook.json
+    volumes:
+      - ${SUB2_EXT_CREDENTIAL_DIR:?Set private credential directory}:/run/sub2-ext:ro
+    depends_on:
+      sub2-ext-pg:
+        condition: service_healthy
+  sub2-ext-pg:
+    image: ${EXT_POSTGRES_IMAGE:-postgres:18-alpine}
+    mem_limit: 512m
+    cpus: 0.75
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: sub2ext
+      POSTGRES_USER: sub2ext
+      POSTGRES_PASSWORD_FILE: /run/secrets/ext_pg_password
+    secrets: [ext_pg_password]
+    volumes:
+      - ext-postgres:/var/lib/postgresql
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U sub2ext -d sub2ext]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+secrets:
+  ext_pg_password:
+    file: ${EXT_PG_PASSWORD_FILE:?Set private PG password file}
+volumes:
+  ext-postgres:
