@@ -195,6 +195,17 @@ func ProvideSettingHandler(settingService *service.SettingService, buildInfo Bui
 	return h
 }
 
+// ProvideAdminChannelHandler ensures ModelPricingLookupService is wired and
+// custom global default prices are synced into PricingService before serving.
+func ProvideAdminChannelHandler(
+	channelService *service.ChannelService,
+	billingService *service.BillingService,
+	pricingService *service.PricingService,
+	_ *service.ModelPricingLookupService,
+) *admin.ChannelHandler {
+	return admin.NewChannelHandler(channelService, billingService, pricingService)
+}
+
 // ProvideAdminSettingHandler creates admin.SettingHandler with notification template APIs.
 func ProvideAdminSettingHandler(settingService *service.SettingService, emailService *service.EmailService, turnstileService *service.TurnstileService, aliyunCaptchaService *service.AliyunCaptchaService, opsService *service.OpsService, paymentConfigService *service.PaymentConfigService, paymentService *service.PaymentService, userAttributeService *service.UserAttributeService, notificationEmailService *service.NotificationEmailService, totpService *service.TotpService, userService *service.UserService, desktopStorageService *service.DesktopStorageService) *admin.SettingHandler {
 	h := admin.NewSettingHandler(settingService, emailService, turnstileService, opsService, paymentConfigService, paymentService, userAttributeService)
@@ -331,7 +342,7 @@ var ProviderSet = wire.NewSet(
 	admin.NewPluginHandler,
 	admin.NewAdminAPIKeyHandler,
 	admin.NewScheduledTestHandler,
-	admin.NewChannelHandler,
+	ProvideAdminChannelHandler,
 	admin.NewChannelMonitorHandler,
 	admin.NewChannelMonitorRequestTemplateHandler,
 	admin.NewContentModerationHandler,

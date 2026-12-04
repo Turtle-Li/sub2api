@@ -47,7 +47,7 @@ func TestPaidFallbackBulkAccountIntent(t *testing.T) {
 				extra[PaidFallbackExtraKey] = "false"
 			}
 			if intent == "invalid_platform" {
-				repo.accounts[2].Platform = PlatformAnthropic
+				repo.accounts[2].Platform = PlatformGemini
 			}
 			if intent == "missing_target" {
 				delete(repo.accounts, 2)

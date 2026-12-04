@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -12,6 +13,11 @@ import (
 	coderws "github.com/coder/websocket"
 	"github.com/google/uuid"
 )
+
+// ErrPaidFallbackSendBlocked marks local pre-send admission rejections (such as
+// policy kill-switch or audit persistence failure) so transport error handlers
+// do not penalize the reserve account as an upstream network failure.
+var ErrPaidFallbackSendBlocked = errors.New("paid fallback send blocked")
 
 type paidFallbackPublicModelKey struct{}
 type paidFallbackModelSendKey struct{}
@@ -38,10 +44,10 @@ func BeginPaidFallbackHTTPAttempt(ctx context.Context, accountID int64) (func(in
 				return nil, err
 			}
 			if accountID != permit.accountID {
-				return nil, errors.New("paid fallback send account mismatch")
+				return nil, fmt.Errorf("%w: paid fallback send account mismatch", ErrPaidFallbackSendBlocked)
 			}
 			if !permit.settings.paidFallbackAllowed(WithPaidFallbackAPIKey(ctx, permit.apiKeyID), &permit.groupID) {
-				return nil, errors.New("paid fallback admission revoked")
+				return nil, fmt.Errorf("%w: paid fallback admission revoked", ErrPaidFallbackSendBlocked)
 			}
 		}
 		return func(int, error) {}, nil
@@ -68,18 +74,18 @@ func beginPaidFallbackSend(ctx context.Context, accountID int64, turn int, publi
 		return nil, err
 	}
 	if permit.accountID != accountID {
-		return nil, errors.New("paid fallback send account mismatch")
+		return nil, fmt.Errorf("%w: paid fallback send account mismatch", ErrPaidFallbackSendBlocked)
 	}
 	if !permit.settings.paidFallbackAllowed(WithPaidFallbackAPIKey(ctx, permit.apiKeyID), &permit.groupID) {
-		return nil, errors.New("paid fallback admission revoked")
+		return nil, fmt.Errorf("%w: paid fallback admission revoked", ErrPaidFallbackSendBlocked)
 	}
 	store := permit.settings.paidFallbackOpsStore
 	if store == nil {
-		return nil, errors.New("paid fallback audit store unavailable")
+		return nil, fmt.Errorf("%w: paid fallback audit store unavailable", ErrPaidFallbackSendBlocked)
 	}
 	publicModel = strings.TrimSpace(publicModel)
 	if publicModel == "" {
-		return nil, errors.New("paid fallback public model missing")
+		return nil, fmt.Errorf("%w: paid fallback public model missing", ErrPaidFallbackSendBlocked)
 	}
 	if !paidFallbackStillRequired(ctx, permit, turn, publicModel) {
 		return nil, paidFallbackRestartError(transport)
@@ -89,7 +95,7 @@ func beginPaidFallbackSend(ctx context.Context, accountID int64, turn int, publi
 		inbound = uuid.NewString()
 	}
 	id := uuid.NewString()
-	forwardModel := permit.request.RequestedModel
+	forwardModel := permit.forwardModel()
 	if transport != "http" {
 		forwardModel = ""
 	}
@@ -98,7 +104,7 @@ func beginPaidFallbackSend(ctx context.Context, accountID int64, turn int, publi
 	cancel()
 	if err != nil {
 		finishUnsentPaidFallbackAttempt(store, id)
-		return nil, errors.New("paid fallback attempt could not be persisted")
+		return nil, fmt.Errorf("%w: paid fallback attempt could not be persisted", ErrPaidFallbackSendBlocked)
 	}
 	if err := ctx.Err(); err != nil {
 		finishUnsentPaidFallbackAttempt(store, id)
@@ -106,7 +112,7 @@ func beginPaidFallbackSend(ctx context.Context, accountID int64, turn int, publi
 	}
 	if !permit.settings.paidFallbackAllowed(WithPaidFallbackAPIKey(ctx, permit.apiKeyID), &permit.groupID) {
 		finishUnsentPaidFallbackAttempt(store, id)
-		return nil, errors.New("paid fallback admission revoked")
+		return nil, fmt.Errorf("%w: paid fallback admission revoked", ErrPaidFallbackSendBlocked)
 	}
 	if !paidFallbackStillRequired(ctx, permit, turn, publicModel) {
 		finishUnsentPaidFallbackAttempt(store, id)
@@ -143,6 +149,9 @@ func paidFallbackRestartError(transport string) error {
 }
 
 func paidFallbackStillRequired(ctx context.Context, permit *paidFallbackPermit, turn int, publicModel string) bool {
+	if permit.claudeGateway != nil {
+		return permit.claudeGateway.ordinaryClaudePoolUnavailableForPaidFallback(ctx, permit.claudeRequest)
+	}
 	if permit.gateway == nil {
 		return false
 	}

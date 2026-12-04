@@ -10,7 +10,7 @@
         <label for="bulk-paid-fallback" class="input-label">{{ t('admin.paidFallback.account') }}</label>
         <select id="bulk-paid-fallback" v-model="paidFallbackMode" class="input">
           <option value="keep">{{ t('admin.paidFallback.keep') }}</option>
-          <option value="paid" :disabled="!targetSelectedPlatforms.every(platform => platformUsesGateway(platform, 'openai'))">{{ t('admin.paidFallback.paid') }}</option>
+          <option value="paid" :disabled="!targetSelectedPlatforms.every(platform => supportsPaidFallbackPlatform(platform))">{{ t('admin.paidFallback.paid') }}</option>
           <option value="ordinary">{{ t('admin.paidFallback.ordinary') }}</option>
         </select>
         <p class="input-hint">{{ t('admin.paidFallback.accountHint') }}</p>
@@ -1582,7 +1582,7 @@ import type {
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Select from '@/components/common/Select.vue'
-import { platformUsesGateway } from '@/constants/platformCatalog'
+import { supportsPaidFallbackPlatform } from '@/utils/paidFallback'
 
 const paidFallbackMode = ref<'keep' | 'paid' | 'ordinary'>('keep')
 import ProxySelector from '@/components/common/ProxySelector.vue'

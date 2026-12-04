@@ -739,6 +739,13 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpA
 		adminSettings.PUT("/web-search-emulation", h.Admin.Setting.UpdateWebSearchEmulationConfig)
 		adminSettings.POST("/web-search-emulation/test", h.Admin.Setting.TestWebSearchEmulation)
 		adminSettings.POST("/web-search-emulation/reset-usage", h.Admin.Setting.ResetWebSearchUsage)
+		// 新模型自动查价与全局自定义默认价
+		adminSettings.GET("/model-pricing-lookup", h.Admin.Setting.GetModelPricingLookupSettings)
+		adminSettings.PUT("/model-pricing-lookup", h.Admin.Setting.UpdateModelPricingLookupSettings)
+		adminSettings.POST("/model-pricing-lookup/test", h.Admin.Setting.TestModelPricingLookup)
+		adminSettings.GET("/custom-model-pricing", h.Admin.Setting.ListCustomModelPricingDefaults)
+		adminSettings.PUT("/custom-model-pricing", h.Admin.Setting.UpsertCustomModelPricingDefaults)
+		adminSettings.DELETE("/custom-model-pricing/*model", h.Admin.Setting.DeleteCustomModelPricingDefault)
 	}
 }
 
@@ -941,6 +948,7 @@ func registerChannelRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	{
 		channels.GET("", h.Admin.Channel.List)
 		channels.GET("/model-pricing", h.Admin.Channel.GetModelDefaultPricing)
+		channels.POST("/model-pricing/lookup", h.Admin.Channel.LookupModelPricing)
 		channels.GET("/pricing/sync-models", h.Admin.Channel.SyncPricingModels)
 		channels.POST("/gpt-display-models/preview", h.Admin.Channel.PreviewGPTDisplayModels)
 		channels.POST("/display-models/preview", h.Admin.Channel.PreviewPlatformDisplayModels)

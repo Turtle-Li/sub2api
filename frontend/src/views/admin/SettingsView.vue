@@ -169,6 +169,7 @@
           <PaidFallbackOpsCard />
           <CPRQuotaSettingsCard />
           <OpenAIModelBillingSettingsCard />
+          <ModelPricingLookupSettingsCard />
 
           <!-- Overload Cooldown (529) Settings -->
           <div class="card">
@@ -9187,6 +9188,7 @@ const PaidFallbackSettingsCard = defineAsyncComponent(() => import("@/views/admi
 const PaidFallbackOpsCard = defineAsyncComponent(() => import("@/views/admin/settings/PaidFallbackOpsCard.vue"));
 const CPRQuotaSettingsCard = defineAsyncComponent(() => import("@/views/admin/settings/CPRQuotaSettingsCard.vue"));
 const OpenAIModelBillingSettingsCard = defineAsyncComponent(() => import("@/views/admin/settings/OpenAIModelBillingSettingsCard.vue"));
+const ModelPricingLookupSettingsCard = defineAsyncComponent(() => import("@/views/admin/settings/ModelPricingLookupSettingsCard.vue"));
 
 const { t, locale } = useI18n();
 const appStore = useAppStore();

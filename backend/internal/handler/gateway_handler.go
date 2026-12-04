@@ -693,6 +693,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	for {
 		fs := NewFailoverState(h.maxAccountSwitches, hasBoundSession)
 		retryWithFallback := false
+		paidFallbackRestartRetried := false
 
 		for {
 			attemptParsedReq, err := parsedReq.CloneForBody(body)
@@ -711,7 +712,8 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			if fs.balanceFailedAccount(sessionBoundAccountID) {
 				c.Request = c.Request.WithContext(service.WithDeferredBalanceStickyMutation(c.Request.Context(), currentAPIKey.GroupID, sessionKey))
 			}
-			selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), currentAPIKey.GroupID, sessionKey, reqModel, fs.FailedAccountIDs, parsedReq.MetadataUserID, subject.UserID)
+			selectCtx := service.WithPaidFallbackClaudeEligible(c.Request.Context())
+			selection, err := h.gatewayService.SelectAccountWithLoadAwareness(selectCtx, currentAPIKey.GroupID, sessionKey, reqModel, fs.FailedAccountIDs, parsedReq.MetadataUserID, subject.UserID)
 			if err != nil {
 				if failoverClientGone(c) {
 					reqLog.Info("gateway.account_select_aborted_client_disconnected", zap.Error(err))
@@ -942,7 +944,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			// 转发请求 - 根据账号平台分流
 			c.Set("parsed_request", attemptParsedReq)
 			var result *service.ForwardResult
-			requestCtx := admissionCtx
+			requestCtx := service.WithPaidFallbackPublicModel(admissionCtx, reqModel)
 			if fs.SwitchCount > 0 {
 				requestCtx = service.WithAccountSwitchCount(requestCtx, fs.SwitchCount, h.metadataBridgeEnabled())
 			}
@@ -1118,6 +1120,14 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					_ = h.antigravityGatewayService.WriteMappedClaudeError(c, account, promptTooLongErr.StatusCode, promptTooLongErr.RequestID, promptTooLongErr.Body)
 					return
 				}
+				if errors.Is(err, service.ErrPaidFallbackRestartRequired) && !paidFallbackRestartRetried && c.Writer.Size() == writerSizeBeforeForward {
+					paidFallbackRestartRetried = true
+					h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
+					delete(sessionSlotAccounts, account.ID)
+					c.Request = c.Request.WithContext(service.ClearPaidFallbackOnly(c.Request.Context()))
+					reqLog.Info("gateway.paid_fallback_ordinary_recovered_reselect", zap.Int64("account_id", account.ID))
+					continue
+				}
 				var failoverErr *service.UpstreamFailoverError
 				if errors.As(err, &failoverErr) {
 					// 流式内容已写入客户端，无法撤销，禁止 failover 以防止流拼接腐化
@@ -1125,6 +1135,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						h.handleFailoverExhausted(c, failoverErr, account.Platform, true)
 						return
 					}
+					c.Request = c.Request.WithContext(service.WithPaidFallbackFailure(c.Request.Context(), account, failoverErr.StatusCode))
 					action := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
 					switch action {
 					case FailoverContinue:
@@ -1133,6 +1144,13 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						delete(sessionSlotAccounts, account.ID)
 						continue
 					case FailoverExhausted:
+						if !service.IsPaidFallbackOnly(c.Request.Context()) &&
+							h.gatewayService.PaidFallbackRetryAllowed(service.WithPaidFallbackClaudeEligible(c.Request.Context()), currentAPIKey.GroupID, account) {
+							c.Request = c.Request.WithContext(service.WithPaidFallbackOnly(c.Request.Context()))
+							h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
+							delete(sessionSlotAccounts, account.ID)
+							continue
+						}
 						h.handleFailoverExhausted(c, fs.LastFailoverErr, account.Platform, streamStarted)
 						return
 					case FailoverCanceled:
@@ -1187,18 +1205,26 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			// 绑定粘性会话（成功转发后绑定/刷新）
 			// - 无现有绑定（首次请求）：创建绑定
 			// - 选中账号与粘性账号一致：刷新 TTL
+			// - 原粘性绑定为兜底账号、本次已切回恢复的普通账号：强制改绑回普通账号
 			// - 粘性账号因负载/RPM 被跳过、选中了其他账号：不覆盖原绑定，
 			//   下次请求粘性账号恢复后仍可命中
+			recoveredFromPaidFallbackSticky := sessionBoundAccountID != 0 &&
+				sessionBoundAccountID != account.ID &&
+				!account.IsPaidFallback() &&
+				h.gatewayService.IsPaidFallbackAccount(c.Request.Context(), sessionBoundAccountID)
 			if fs.balanceFailedAccount(sessionBoundAccountID) {
 				h.rebindStickyAfterBalanceFailure(c, fs, currentAPIKey.GroupID, sessionKey, sessionBoundAccountID, account)
-			} else if sessionKey != "" && (sessionBoundAccountID == 0 || sessionBoundAccountID == account.ID) {
-				// 写入只覆盖缺失的键与本请求在利润门下 failover 掉的账号（准入时本请求自己写过它），
-				// 转发期间别的请求改绑的值不动。
-				failedOverAccountIDs := make([]int64, 0, len(attemptedAccountIDs))
+			} else if sessionKey != "" && (sessionBoundAccountID == 0 || sessionBoundAccountID == account.ID || recoveredFromPaidFallbackSticky) {
+				// 写入只覆盖缺失的键、本请求在利润门下 failover 掉的账号，以及已被正常池取代的旧兜底账号，
+				// 转发期间别的请求改绑的正常账号值不动。
+				failedOverAccountIDs := make([]int64, 0, len(attemptedAccountIDs)+1)
 				for _, attemptedAccountID := range attemptedAccountIDs {
 					if attemptedAccountID != account.ID {
 						failedOverAccountIDs = append(failedOverAccountIDs, attemptedAccountID)
 					}
+				}
+				if recoveredFromPaidFallbackSticky {
+					failedOverAccountIDs = append(failedOverAccountIDs, sessionBoundAccountID)
 				}
 				// Forward has completed; finish the bounded write even if the client disconnects.
 				bindCtx, cancelBind := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)

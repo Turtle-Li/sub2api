@@ -23,6 +23,7 @@ func platformDisplayFeature(platform string) string {
 type ChannelDisplayPreview struct {
 	ModelsByGroup         map[int64][]string `json:"models_by_group"`
 	PreviousModelsByGroup map[int64][]string `json:"previous_models_by_group"`
+	UnpricedModels        []string           `json:"unpriced_models,omitempty"`
 }
 
 // A preview only owns the groups it actually read. An absent group is not an
@@ -99,6 +100,7 @@ func (s *ChannelService) PreviewPlatformDisplayModels(ctx context.Context, draft
 		return ChannelDisplayPreview{}, fmt.Errorf("list groups for display preview: %w", err)
 	}
 	manual := draft.SupportedModels()
+	var unpricedAll []string
 	for i := range groups {
 		g := &groups[i]
 		if !slices.Contains(draft.GroupIDs, g.ID) || !canSyncPlatform(g, platform) {
@@ -117,7 +119,12 @@ func (s *ChannelService) PreviewPlatformDisplayModels(ctx context.Context, draft
 			return ChannelDisplayPreview{}, err // Never apply a partially read snapshot.
 		}
 		preview.PreviousModelsByGroup[g.ID] = before
-		preview.ModelsByGroup[g.ID] = s.modelCatalog.previewPlatformGroup(draft, g, platform, accounts, manual)
+		models, unpriced := s.modelCatalog.previewPlatformGroupWithUnpriced(draft, g, platform, accounts, manual)
+		preview.ModelsByGroup[g.ID] = models
+		unpricedAll = append(unpricedAll, unpriced...)
+	}
+	if len(unpricedAll) > 0 {
+		preview.UnpricedModels = dedupeAndSortModelIDs(unpricedAll)
 	}
 	if err := ctx.Err(); err != nil {
 		return ChannelDisplayPreview{}, err
@@ -147,6 +154,11 @@ func groupAllowsDisplayName(ch *Channel, g *Group, platform, name string) bool {
 }
 
 func (s *ChannelModelCatalog) previewPlatformGroup(ch *Channel, g *Group, platform string, accounts []Account, manual []SupportedModel) []string {
+	models, _ := s.previewPlatformGroupWithUnpriced(ch, g, platform, accounts, manual)
+	return models
+}
+
+func (s *ChannelModelCatalog) previewPlatformGroupWithUnpriced(ch *Channel, g *Group, platform string, accounts []Account, manual []SupportedModel) ([]string, []string) {
 	// A known public alias may be admitted by a wildcard, but a wildcard is
 	// not a model to publish. Keep request-side names, not upstream targets.
 	manualNames := platformDisplayNames(ch, platform, manual)
@@ -161,6 +173,7 @@ func (s *ChannelModelCatalog) previewPlatformGroup(ch *Channel, g *Group, platfo
 	mapping := newEmptyChannelCache()
 	expandMappingToCache(mapping, ch, g.ID, g.Platform)
 	current := make([]string, 0, len(names))
+	var unpriced []string
 	seen := make(map[string]bool)
 	for _, name := range names {
 		lower := strings.ToLower(name)
@@ -168,12 +181,6 @@ func (s *ChannelModelCatalog) previewPlatformGroup(ch *Channel, g *Group, platfo
 			continue
 		}
 		seen[lower] = true
-		inferredOpenAI := platform == PlatformOpenAI && !configured[lower]
-		if inferredOpenAI && strings.HasPrefix(lower, "gpt-") {
-			if _, ok := s.inferredGPTModel(ch, g, name); !ok {
-				continue
-			}
-		}
 		mapped := lookupMappingAcrossPlatforms(mapping, g.ID, g.Platform, lower)
 		if mapped == "" {
 			mapped = name
@@ -184,6 +191,8 @@ func (s *ChannelModelCatalog) previewPlatformGroup(ch *Channel, g *Group, platfo
 		if platform == PlatformOpenAI && !g.AllowImageGeneration && IsGPTImageGenerationModel(mapped) {
 			continue
 		}
+		inferredOpenAI := platform == PlatformOpenAI && !configured[lower]
+		supportedByAccount := false
 		for i := range accounts {
 			a := &accounts[i]
 			if inferredOpenAI && a.Platform == PlatformOpenAI &&
@@ -191,13 +200,33 @@ func (s *ChannelModelCatalog) previewPlatformGroup(ch *Channel, g *Group, platfo
 				continue // Native GPT discovery publishes declared identities, not inferred aliases.
 			}
 			if catalogAccountSupports(a, platform, mapped) {
-				current = append(current, name)
+				supportedByAccount = true
 				break
+			}
+		}
+		if !supportedByAccount {
+			continue
+		}
+		if inferredOpenAI && strings.HasPrefix(lower, "gpt-") {
+			if _, ok := s.inferredGPTModel(ch, g, name); !ok {
+				// Record concrete GPT text models that were skipped solely because
+				// neither the channel nor the local catalog has pricing yet.
+				if isConcreteGPTCatalogID(name) && !IsGPTImageGenerationModel(name) && !channelRewritesCatalogModel(ch, name) && s.textDisplayPrice(ch, platform, name) == nil {
+					unpriced = append(unpriced, name)
+				}
+				continue
+			}
+		}
+		current = append(current, name)
+		if !IsGPTImageGenerationModel(name) && !IsMuseMediaModel(name) && !obviousNonTextProbeModel(lower) {
+			if s.textDisplayPrice(ch, platform, name) == nil {
+				unpriced = append(unpriced, name)
 			}
 		}
 	}
 	slices.Sort(current)
-	return current
+	slices.Sort(unpriced)
+	return current, unpriced
 }
 
 func nativeGPTDisplayIdentity(a *Account, name string) bool {

@@ -452,7 +452,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		lastWireBody = wireBody
 
 		// 发送请求
-		resp, err = s.httpUpstream.DoWithTLS(upstreamReq, proxyURL, account.ID, account.Concurrency, tlsProfile)
+		resp, err = s.doClaudeModelUpstream(upstreamReq, proxyURL, account, tlsProfile, reqModel)
 		if err != nil {
 			if resp != nil && resp.Body != nil {
 				_ = resp.Body.Close()
@@ -528,7 +528,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 					retryReq, retryWireBody, buildErr := s.buildUpstreamRequest(retryCtx, c, account, filteredBody, token, tokenType, reqModel, reqStream, shouldMimicClaudeCode)
 					releaseRetryCtx()
 					if buildErr == nil {
-						retryResp, retryErr := s.httpUpstream.DoWithTLS(retryReq, proxyURL, account.ID, account.Concurrency, tlsProfile)
+						retryResp, retryErr := s.doClaudeModelUpstream(retryReq, proxyURL, account, tlsProfile, reqModel)
 						if retryErr == nil {
 							if failure := probeUpstreamBalanceResponse(ctx, c, s.rateLimitService, account, retryResp, reqModel); failure != nil {
 								return nil, failure
@@ -574,7 +574,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 									retryReq2, retryWireBody2, buildErr2 := s.buildUpstreamRequest(retryCtx2, c, account, filteredBody2, token, tokenType, reqModel, reqStream, shouldMimicClaudeCode)
 									releaseRetryCtx2()
 									if buildErr2 == nil {
-										retryResp2, retryErr2 := s.httpUpstream.DoWithTLS(retryReq2, proxyURL, account.ID, account.Concurrency, tlsProfile)
+										retryResp2, retryErr2 := s.doClaudeModelUpstream(retryReq2, proxyURL, account, tlsProfile, reqModel)
 										if retryErr2 == nil {
 											if failure := probeUpstreamBalanceResponse(ctx, c, s.rateLimitService, account, retryResp2, reqModel); failure != nil {
 												return nil, failure
@@ -660,7 +660,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 						budgetRetryReq, budgetWireBody, buildErr := s.buildUpstreamRequest(budgetRetryCtx, c, account, rectifiedBody, token, tokenType, reqModel, reqStream, shouldMimicClaudeCode)
 						releaseBudgetRetryCtx()
 						if buildErr == nil {
-							budgetRetryResp, retryErr := s.httpUpstream.DoWithTLS(budgetRetryReq, proxyURL, account.ID, account.Concurrency, tlsProfile)
+							budgetRetryResp, retryErr := s.doClaudeModelUpstream(budgetRetryReq, proxyURL, account, tlsProfile, reqModel)
 							if retryErr == nil {
 								if failure := probeUpstreamBalanceResponse(ctx, c, s.rateLimitService, account, budgetRetryResp, reqModel); failure != nil {
 									return nil, failure

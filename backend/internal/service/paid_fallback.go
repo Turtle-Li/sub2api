@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -17,6 +18,13 @@ const settingKeyPaidFallback = "paid_fallback_settings"
 
 var errPaidFallbackPoolMismatch = errors.New("account belongs to another fallback pool")
 var ErrPaidFallbackRestartRequired = errors.New("paid fallback is no longer eligible; start a new request with full conversation history and without previous_response_id")
+
+// IsPaidFallbackSupportedPlatform reports whether an account platform can be
+// marked as a paid fallback reserve (OpenAI-compatible gateways and native Anthropic).
+func IsPaidFallbackSupportedPlatform(platform string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(platform))
+	return domain.UsesOpenAIGateway(normalized) || normalized == PlatformAnthropic
+}
 
 func validatePaidFallbackExtra(platform string, incoming, existing map[string]any) error {
 	value, exists := incoming[PaidFallbackExtraKey]
@@ -30,8 +38,8 @@ func validatePaidFallbackExtra(platform string, incoming, existing map[string]an
 	if !ok {
 		return infraerrors.BadRequest("PAID_FALLBACK_INVALID", "paid_fallback must be a boolean")
 	}
-	if enabled && !domain.UsesOpenAIGateway(platform) {
-		return infraerrors.BadRequest("PAID_FALLBACK_PLATFORM_INVALID", "paid fallback requires an OpenAI-compatible account")
+	if enabled && !IsPaidFallbackSupportedPlatform(platform) {
+		return infraerrors.BadRequest("PAID_FALLBACK_PLATFORM_INVALID", "paid fallback requires an OpenAI-compatible or Anthropic account")
 	}
 	return nil
 }
@@ -130,14 +138,34 @@ type paidFallbackAPIKeyKey struct{}
 type paidFallbackFailuresKey struct{}
 type paidFallbackPermitKey struct{}
 type paidFallbackOnlyKey struct{}
+type paidFallbackClaudeEligibleKey struct{}
+
+type claudePaidFallbackRequest struct {
+	GroupID        *int64
+	Platform       string
+	RequestedModel string
+	ExcludedIDs    map[int64]struct{}
+}
 
 type paidFallbackPermit struct {
-	settings  *SettingService
-	gateway   *OpenAIGatewayService
-	request   OpenAIAccountScheduleRequest
-	groupID   int64
-	apiKeyID  int64
-	accountID int64
+	settings      *SettingService
+	gateway       *OpenAIGatewayService
+	request       OpenAIAccountScheduleRequest
+	claudeGateway *GatewayService
+	claudeRequest claudePaidFallbackRequest
+	groupID       int64
+	apiKeyID      int64
+	accountID     int64
+}
+
+func (p *paidFallbackPermit) forwardModel() string {
+	if p == nil {
+		return ""
+	}
+	if p.claudeGateway != nil {
+		return p.claudeRequest.RequestedModel
+	}
+	return p.request.RequestedModel
 }
 
 // WithPaidFallbackAPIKey accepts the authenticated key identity, never a client
@@ -171,12 +199,31 @@ func WithPaidFallbackOnly(ctx context.Context) context.Context {
 	return context.WithValue(ctx, paidFallbackOnlyKey{}, true)
 }
 
+func ClearPaidFallbackOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, paidFallbackOnlyKey{}, false)
+}
+
 func IsPaidFallbackOnly(ctx context.Context) bool {
 	if ctx == nil {
 		return false
 	}
 	only, _ := ctx.Value(paidFallbackOnlyKey{}).(bool)
 	return only
+}
+
+// WithPaidFallbackClaudeEligible explicitly marks a Claude model inference
+// request (e.g. /v1/messages, Claude-backed chat/responses) as eligible for
+// paid fallback selection. Auxiliary endpoints such as count_tokens omit it.
+func WithPaidFallbackClaudeEligible(ctx context.Context) context.Context {
+	return context.WithValue(ctx, paidFallbackClaudeEligibleKey{}, true)
+}
+
+func isPaidFallbackClaudeEligible(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	eligible, _ := ctx.Value(paidFallbackClaudeEligibleKey{}).(bool)
+	return eligible
 }
 
 func (s *SettingService) paidFallbackAllowed(ctx context.Context, groupID *int64) bool {
@@ -190,7 +237,19 @@ func (s *SettingService) paidFallbackAllowed(ctx context.Context, groupID *int64
 
 func paidFallbackAccountInPool(ctx context.Context, account *Account) bool {
 	permit, _ := ctx.Value(paidFallbackPermitKey{}).(*paidFallbackPermit)
-	return account != nil && account.IsPaidFallback() == (permit != nil)
+	if account == nil {
+		return false
+	}
+	if permit == nil {
+		return !account.IsPaidFallback()
+	}
+	if !account.IsPaidFallback() {
+		return false
+	}
+	if permit.claudeGateway != nil && !strings.EqualFold(strings.TrimSpace(account.Platform), PlatformAnthropic) {
+		return false
+	}
+	return true
 }
 
 func filterPaidFallbackPool(ctx context.Context, accounts []Account) []Account {

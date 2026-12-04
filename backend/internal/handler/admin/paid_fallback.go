@@ -88,8 +88,8 @@ func (h *AccountHandler) SetPaidFallback(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	if *request.Enabled && !account.IsOpenAICompatible() {
-		response.BadRequest(c, "Paid fallback requires an OpenAI-compatible account")
+	if *request.Enabled && !service.IsPaidFallbackSupportedPlatform(account.Platform) {
+		response.BadRequest(c, "Paid fallback requires an OpenAI-compatible or Anthropic account")
 		return
 	}
 	if err := h.adminService.UpdateAccountExtra(c.Request.Context(), id, map[string]any{service.PaidFallbackExtraKey: *request.Enabled}); err != nil {

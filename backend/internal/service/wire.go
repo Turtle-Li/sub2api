@@ -959,6 +959,45 @@ func ProvideSettingService(scopedKeys ScopedAdminKeyRepository, settingRepo Sett
 	return svc
 }
 
+// ProvideModelPricingLookupService wires live public-catalog + AI pricing lookup
+// and synchronizes persisted custom default model prices into PricingService.
+func ProvideModelPricingLookupService(
+	cfg *config.Config,
+	settingService *SettingService,
+	pricingService *PricingService,
+	billingService *BillingService,
+	accountRepo AccountRepository,
+	proxyRepo ProxyRepository,
+	openAITokenProvider *OpenAITokenProvider,
+	claudeTokenProvider *ClaudeTokenProvider,
+	geminiTokenProvider *GeminiTokenProvider,
+) *ModelPricingLookupService {
+	lookup := NewModelPricingLookupService(
+		cfg,
+		settingService,
+		pricingService,
+		billingService,
+		accountRepo,
+		proxyRepo,
+		openAITokenProvider,
+		claudeTokenProvider,
+		geminiTokenProvider,
+	)
+	if pricingService != nil {
+		pricingService.SetModelPricingLookupService(lookup)
+	}
+	if settingService != nil {
+		settingService.SetModelPricingLookupService(lookup)
+		if pricingService != nil {
+			settingService.SetCustomModelPricingChangeHook(pricingService.SetDynamicPricingOverrides)
+			if err := settingService.SyncCustomModelPricingToPricingService(context.Background()); err != nil {
+				logger.LegacyPrintf("service.pricing", "[Pricing] Warning: failed to sync custom model pricing defaults: %v", err)
+			}
+		}
+	}
+	return lookup
+}
+
 // ProvideBillingCacheService wires BillingCacheService with its RPM dependencies.
 func ProvideBillingCacheService(
 	cache BillingCache,
@@ -1016,6 +1055,7 @@ var ProviderSet = wire.NewSet(
 	NewUsageService,
 	ProvideDashboardService,
 	ProvidePricingService,
+	ProvideModelPricingLookupService,
 	ProvideCurrencyAwareBillingService,
 	ProvideBillingCacheService,
 	ProvideRewardsService,
