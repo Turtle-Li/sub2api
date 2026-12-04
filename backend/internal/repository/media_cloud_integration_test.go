@@ -3,6 +3,7 @@
 package repository
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -33,6 +34,32 @@ func TestMediaCloudRepositoryPolicyUsageArchiveAndFIFO(t *testing.T) {
 	// 2. Create test user and assign Lv.2 (default 2048 MB, 30 days).
 	u := mustCreateUser(t, client, &service.User{Email: uuid.NewString() + "@example.com", PasswordHash: "hash"})
 	admin := mustCreateUser(t, client, &service.User{Email: uuid.NewString() + "@example.com", PasswordHash: "hash", Role: service.RoleAdmin})
+	var createdGroupID int64
+	t.Cleanup(func() {
+		cleanCtx := context.Background()
+		for _, q := range []string{
+			`DELETE FROM batch_image_items WHERE job_id IN (SELECT batch_id FROM batch_image_jobs WHERE user_id=$1)`,
+			`DELETE FROM batch_image_jobs WHERE user_id=$1`,
+			`DELETE FROM video_studio_jobs WHERE user_id=$1`,
+			`DELETE FROM user_membership_overrides WHERE user_id=$1 OR assigned_by=$2`,
+			`DELETE FROM api_keys WHERE user_id IN ($1,$2)`,
+			`DELETE FROM users WHERE id IN ($1,$2)`,
+		} {
+			var err error
+			if q == `DELETE FROM user_membership_overrides WHERE user_id=$1 OR assigned_by=$2` ||
+				q == `DELETE FROM api_keys WHERE user_id IN ($1,$2)` ||
+				q == `DELETE FROM users WHERE id IN ($1,$2)` {
+				_, err = integrationDB.ExecContext(cleanCtx, q, u.ID, admin.ID)
+			} else {
+				_, err = integrationDB.ExecContext(cleanCtx, q, u.ID)
+			}
+			require.NoError(t, err, q)
+		}
+		if createdGroupID > 0 {
+			_, err := integrationDB.ExecContext(cleanCtx, `DELETE FROM groups WHERE id=$1`, createdGroupID)
+			require.NoError(t, err)
+		}
+	})
 	lv2 := 2
 	_, err = membershipRepo.SetOverride(ctx, u.ID, admin.ID, &lv2, "media cloud test")
 	require.NoError(t, err)
@@ -50,6 +77,7 @@ func TestMediaCloudRepositoryPolicyUsageArchiveAndFIFO(t *testing.T) {
 		Platform:       service.PlatformOpenAI,
 		ModelAllowlist: service.GroupModelAllowlist{Enabled: true, Models: []string{service.GoodPutH3Model}},
 	})
+	createdGroupID = g.ID
 	k := mustCreateApiKey(t, client, &service.APIKey{UserID: u.ID, GroupID: &g.ID, Key: "sk-" + uuid.NewString(), Name: "MediaCloudKey"})
 
 	now := time.Now().UTC().Truncate(time.Second)

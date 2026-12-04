@@ -3,12 +3,54 @@
 package repository
 
 import (
+	"context"
 	"strconv"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
+
+func cleanupFinanceLedgerFixture(t *testing.T, date string, groupID, accountID int64, userIDs ...int64) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx := context.Background()
+		for _, q := range []string{
+			`DELETE FROM finance_daily_ledger WHERE ledger_date=$1`,
+			`DELETE FROM finance_daily_reward_grants WHERE ledger_date=$1`,
+			`DELETE FROM finance_daily_ledger_runs WHERE ledger_date=$1`,
+		} {
+			_, err := integrationDB.ExecContext(ctx, q, date)
+			require.NoError(t, err, q)
+		}
+		for _, uid := range userIDs {
+			for _, q := range []string{
+				`DELETE FROM usage_logs WHERE user_id=$1`,
+				`DELETE FROM bonus_credit_ledger WHERE user_id=$1`,
+				`DELETE FROM bonus_balance_buckets WHERE user_id=$1`,
+				`DELETE FROM user_affiliate_ledger WHERE user_id=$1 OR source_user_id=$1`,
+				`DELETE FROM payment_wallet_fundings WHERE user_id=$1`,
+				`DELETE FROM payment_orders WHERE user_id=$1`,
+				`DELETE FROM api_keys WHERE user_id=$1`,
+			} {
+				_, err := integrationDB.ExecContext(ctx, q, uid)
+				require.NoError(t, err, q)
+			}
+		}
+		for _, uid := range userIDs {
+			_, err := integrationDB.ExecContext(ctx, `DELETE FROM users WHERE id=$1`, uid)
+			require.NoError(t, err)
+		}
+		if accountID > 0 {
+			_, err := integrationDB.ExecContext(ctx, `DELETE FROM accounts WHERE id=$1`, accountID)
+			require.NoError(t, err)
+		}
+		if groupID > 0 {
+			_, err := integrationDB.ExecContext(ctx, `DELETE FROM groups WHERE id=$1`, groupID)
+			require.NoError(t, err)
+		}
+	})
+}
 
 func TestFinanceLedgerPostgres(t *testing.T) {
 	ctx := t.Context()
@@ -21,6 +63,7 @@ func TestFinanceLedgerPostgres(t *testing.T) {
 	unused := mustCreateUser(t, integrationEntClient, &service.User{Email: "finance-unused@example.test"})
 	group := mustCreateGroup(t, integrationEntClient, &service.Group{Name: "Finance test group", Platform: service.PlatformOpenAI})
 	account := mustCreateAccount(t, integrationEntClient, &service.Account{Name: "Finance test account", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey})
+	cleanupFinanceLedgerFixture(t, date, group.ID, account.ID, user.ID, referrer.ID, unused.ID)
 	key := mustCreateApiKey(t, integrationEntClient, &service.APIKey{UserID: user.ID, GroupID: &group.ID})
 
 	funding := func(uid int64, currency string, paid, gift, cash, refundedPaid, reclaimedGift, refundedCash int, created string) int64 {
@@ -125,6 +168,7 @@ func TestFinanceLedgerUnknownRateAndMixedBonusSources(t *testing.T) {
 	user := mustCreateUser(t, integrationEntClient, &service.User{Email: "finance-mixed@example.test"})
 	group := mustCreateGroup(t, integrationEntClient, &service.Group{Name: "Finance mixed grants", Platform: service.PlatformOpenAI})
 	account := mustCreateAccount(t, integrationEntClient, &service.Account{Name: "Finance no-rate account", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey})
+	cleanupFinanceLedgerFixture(t, date, group.ID, account.ID, user.ID)
 	key := mustCreateApiKey(t, integrationEntClient, &service.APIKey{UserID: user.ID, GroupID: &group.ID})
 	var bucketID int64
 	require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO bonus_balance_buckets(user_id,bucket_key,granted_amount,remaining_amount,expires_at)
