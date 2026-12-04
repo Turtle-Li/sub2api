@@ -20,6 +20,7 @@ import (
 	"github.com/Turtle-Li/sub2-ext/internal/hmacauth"
 	"github.com/Turtle-Li/sub2-ext/internal/metrics"
 	"github.com/Turtle-Li/sub2-ext/internal/migrations"
+	"github.com/Turtle-Li/sub2-ext/internal/monitorv3"
 	"github.com/Turtle-Li/sub2-ext/internal/outbox"
 	"github.com/Turtle-Li/sub2-ext/internal/rewards"
 	"github.com/gin-gonic/gin"
@@ -68,6 +69,26 @@ func run(ctx context.Context, args []string) error {
 	if len(args) > 0 {
 		return runCLI(ctx, jobs, args)
 	}
+	monitorSync, err := monitorInterval("SUB2_EXT_MONITOR_SYNC_INTERVAL", 30*time.Second)
+	if err != nil {
+		return err
+	}
+	monitorProbe, err := monitorInterval("SUB2_EXT_MONITOR_PROBE_INTERVAL", 5*time.Minute)
+	if err != nil {
+		return err
+	}
+	monitorSnapshot, err := monitorInterval("SUB2_EXT_MONITOR_SNAPSHOT_INTERVAL", 30*time.Second)
+	if err != nil {
+		return err
+	}
+	lockCfg := poolCfg.Copy()
+	lockCfg.MinConns, lockCfg.MinIdleConns, lockCfg.MaxConns = 0, 0, 3
+	monitorLocks, err := pgxpool.NewWithConfig(ctx, lockCfg)
+	if err != nil {
+		return errors.New("cannot create monitor advisory-lock pool")
+	}
+	defer monitorLocks.Close()
+	monitor := monitorv3.New(pool, monitorLocks, core, cfg.MaintenancePaused, m, slog.Default())
 	ready, cancel := context.WithTimeout(ctx, 10*time.Second)
 	err = rewardsSvc.Init(ready)
 	cancel()
@@ -103,6 +124,7 @@ func run(ctx context.Context, args []string) error {
 	r.GET("/metrics", gin.WrapH(m))
 	echo.Register(r, verify, core)
 	rewardsSvc.Register(r, verify)
+	monitor.Register(r, verify)
 	jobs.RegisterAdmin(r, verify)
 	listener, err := net.Listen("tcp", cfg.ListenAddress)
 	if err != nil {
@@ -116,6 +138,7 @@ func run(ctx context.Context, args []string) error {
 	})
 	workers.Go(func() { jobs.Run(work, time.Second) })
 	workers.Go(func() { rewardsSvc.Run(work) })
+	workers.Go(func() { monitor.Run(work, monitorSync, monitorProbe, monitorSnapshot) })
 	defer func() { stopWork(); workers.Wait() }()
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(listener) }()
@@ -153,4 +176,16 @@ func runCLI(ctx context.Context, jobs *outbox.Store, args []string) error {
 	default:
 		return errors.New("unknown outbox action")
 	}
+}
+
+func monitorInterval(env string, fallback time.Duration) (time.Duration, error) {
+	raw, ok := os.LookupEnv(env)
+	if !ok {
+		return fallback, nil
+	}
+	interval, err := time.ParseDuration(raw)
+	if err != nil || interval < time.Second {
+		return 0, fmt.Errorf("%s must be a duration of at least one second", env)
+	}
+	return interval, nil
 }

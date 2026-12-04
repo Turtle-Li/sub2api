@@ -2,7 +2,7 @@
 set -euo pipefail
 
 root=$(cd -- "$(dirname -- "$0")/../../.." && pwd -P)
-logs=${SUB2_EXT_LOCAL_LOG_DIR:-$root/output/phase1b_e2e/logs}
+logs=${SUB2_EXT_LOCAL_LOG_DIR:-$root/output/phase1c_e2e/logs}
 mkdir -p -- "$logs"
 work=$(mktemp -d "$logs/fixture.XXXXXX")
 project="sub2ext-${work##*.}"
@@ -65,6 +65,6 @@ if grep -q -- "--- SKIP:" "$logs/ext-race.log"; then
     exit 1
 fi
 
-for test in TestCrossProcessEchoRoundTrip TestCrossProcessRewardsCutoverAndRollback; do
+for test in TestCrossProcessEchoRoundTrip TestCrossProcessRewardsCutoverAndRollback TestCrossProcessMonitorV3CutoverAndRollback; do
     grep -Fq -- "--- PASS: $test (" "$logs/ext-race.log" || { echo "Missing passing test: $test" >&2; exit 1; }
 done

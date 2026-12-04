@@ -59,6 +59,17 @@ func TestExtBridgeCoreFixtureProcess(t *testing.T) {
 		InternalAPI: config.InternalAPIConfig{Enabled: true, MaxTimestampSkewSec: 60, NonceTTLSec: 120, AllowedCIDRs: []string{"127.0.0.1/32"}, Services: map[string]config.InternalServiceCredential{"sub2-ext": {Enabled: &enabled, Secret: strings.Repeat("ext-outbound-", 3), Scopes: []string{"auth:introspect"}}}},
 		ExtBridge:   config.ExtBridgeConfig{Enabled: true, TargetBaseURL: os.Getenv("PHASE1A_CORE_FIXTURE_EXT"), BridgeServiceName: "core-bridge", BridgeSecret: strings.Repeat("core-bridge-", 3), TimeoutSec: 2, CircuitFailureThreshold: 2, CircuitOpenSec: 15, Modules: map[string]config.ExtBridgeModuleConfig{"echo": {State: os.Getenv("PHASE1A_CORE_FIXTURE_MODE")}}},
 	}
+	monitorState := os.Getenv("PHASE1C_MONITOR_STATE")
+	if monitorState != "" {
+		require.Contains(t, []string{"core", "frozen", "ext"}, monitorState)
+		cfg.ExtBridge.Modules[service.ExtMonitorV3Module] = config.ExtBridgeModuleConfig{State: monitorState}
+		credential := cfg.InternalAPI.Services["sub2-ext"]
+		credential.Scopes = append(credential.Scopes, "monitor:operate")
+		cfg.InternalAPI.Services["sub2-ext"] = credential
+		// Never overwrite a subsequent /mode write on restart.
+		_, err = db.ExecContext(ctx, `INSERT INTO settings(key,value) VALUES ($1,'v3'),($2,'true') ON CONFLICT (key) DO NOTHING`, service.SettingKeyChannelMonitorMode, service.SettingKeyChannelMonitorEnabled)
+		require.NoError(t, err)
+	}
 	rewardsState := os.Getenv("PHASE1B_REWARDS_STATE")
 	var verifier *fixtureTurnstileVerifier
 	if rewardsState != "" {
@@ -190,6 +201,9 @@ func TestExtBridgeCoreFixtureProcess(t *testing.T) {
 			c.JSON(200, gin.H{"verified_client_ips": verifier.verified})
 		})
 	}
+	if monitorState != "" {
+		registerMonitorV3Fixture(t, ctx, r, v1, db, client, rdb, cfg, settings, repo, rates, auth, userSvc, handlers, deps, jwtAuth, adminAuth, audit, limiter, tokens)
+	}
 	routes.RegisterForkRootRoutes(routes.RootScope{Engine: r, V1: v1, Handlers: handlers,
 		JWTAuth: jwtAuth, AdminAuth: adminAuth, AuditLog: audit, PanelRateLimiter: limiter, SettingService: settings, Cfg: cfg, InternalDeps: deps})
 	sock := os.Getenv("PHASE1A_CORE_FIXTURE_LISTEN")
@@ -218,4 +232,69 @@ func (v *fixtureTurnstileVerifier) VerifyToken(_ context.Context, secret, token,
 		v.mu.Unlock()
 	}
 	return &service.TurnstileVerifyResponse{Success: ok}, nil
+}
+
+// A separate route-only fixture mounts the same registration, middleware,
+// service and repositories as Core. No upstream/account credential is issued:
+// exercising a real claim stops at the fixture's intentionally absent gateway.
+func registerMonitorV3Fixture(t *testing.T, ctx context.Context, r *gin.Engine, v1 *gin.RouterGroup,
+	db *sql.DB, client *dbent.Client, rdb *redis.Client, cfg *config.Config, settings *service.SettingService,
+	users service.UserRepository, rates service.UserGroupRateRepository, auth *service.AuthService, userSvc *service.UserService,
+	handlers *handler.Handlers, deps *routes.ForkInternalServerDeps, jwtAuth middleware.JWTAuthMiddleware,
+	adminAuth middleware.AdminAuthMiddleware, audit middleware.AuditLogMiddleware, limiter *middleware.PanelRateLimiter, tokens gin.H) {
+	t.Helper()
+	groups := repository.NewGroupRepository(client, db)
+	monitorRepo := repository.NewChannelMonitorV3Repository(db)
+	ext := service.ProvideExtMonitorV3(cfg, db, rdb, nil, nil)
+	monitor := service.ProvideChannelMonitorV3Service(monitorRepo, groups, ext)
+	access := service.NewAPIKeyService(repository.NewAPIKeyRepository(client, db), users, groups, repository.NewUserSubscriptionRepository(client), rates, nil, cfg)
+	handlers.ChannelMonitorV3 = handler.NewChannelMonitorV3Handler(monitor, access, settings)
+	handlers.ModelPlaza = handler.NewModelPlazaHandler(nil, access, settings, monitor)
+	handlers.OpenAIGateway = &handler.OpenAIGatewayHandler{}
+	handlers.Admin = &handler.AdminHandlers{Account: &admin.AccountHandler{}}
+	require.NoError(t, r.SetTrustedProxies([]string{"127.0.0.1/32"}))
+	adminID := tokens["admin_id"].(int64)
+	_, err := settings.AcceptAdminCompliance(ctx, service.AdminComplianceAcceptInput{
+		AdminUserID: adminID, Language: "en", Phrase: service.AdminComplianceAckPhraseEN, IPAddress: "127.0.0.1", UserAgent: "disposable monitor fixture",
+	})
+	require.NoError(t, err)
+	settings.SetScopedAdminKeyRepository(repository.NewScopedAdminKeyRepository(db))
+	key, _, err := settings.CreateScopedAdminKey(ctx, service.ScopedAdminKeyInput{
+		Name: "monitor fixture (accounts only)", Enabled: true, Policy: adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: []string{"accounts.read"}, AllGroups: true}}},
+	}, adminID)
+	require.NoError(t, err)
+	tokens["restricted_admin_key"] = key
+	onlyMonitor := v1.Group("", func(c *gin.Context) {
+		path := c.FullPath()
+		if path != "/api/v1/model-status" && !strings.Contains(path, "/channel-monitor-v3/") {
+			c.AbortWithStatus(http.StatusNotFound)
+			return
+		}
+		c.Next()
+	})
+	routes.RegisterAuthRoutes(onlyMonitor, handlers, jwtAuth, audit, rdb, settings, limiter, deps.ExtBridge)
+	routes.RegisterUserRoutes(onlyMonitor, handlers, jwtAuth, audit, settings, limiter, nil, nil, cfg, deps.ExtBridge)
+	routes.RegisterAdminRoutes(onlyMonitor, handlers, adminAuth, audit, func(c *gin.Context) { c.Next() }, settings, limiter, deps.ExtBridge)
+	routes.RegisterModelPlazaRoutes(onlyMonitor, handlers, middleware.NewOptionalJWTAuthMiddleware(auth, userSvc, settings, nil), settings, limiter)
+	prober := service.NewChannelMonitorV3GroupProber(monitorRepo, groups, settings, nil, nil, nil, db, nil, nil, ext)
+	r.POST("/fixture-run-probe-due", func(c *gin.Context) {
+		offset, e := strconv.Atoi(c.DefaultQuery("offset", "0"))
+		if e != nil || offset < 0 || offset > 2 {
+			c.Status(http.StatusBadRequest)
+			return
+		}
+		check, cancel := context.WithTimeout(c.Request.Context(), 500*time.Millisecond)
+		defer cancel()
+		// Refresh the real receipt cache after the rehearsal ages the SQL row.
+		// Production refreshes it in the background on its own cadence.
+		if ext.ModuleState() == "ext" {
+			if err := ext.RefreshProbeConfig(check); err != nil {
+				c.Status(http.StatusInternalServerError)
+				return
+			}
+		}
+		prober.RunDue(check, time.Now().UTC().Add(time.Duration(offset)*service.ChannelMonitorV3ProbeInterval))
+		c.Status(http.StatusNoContent)
+	})
+	r.GET("/fixture-monitor-metrics", func(c *gin.Context) { c.JSON(http.StatusOK, ext.MetricsSnapshot()) })
 }
