@@ -167,6 +167,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			h.subscriptionService,
 			subscription,
 			err,
+			c,
 		)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))

@@ -7454,6 +7454,17 @@
               </div>
               <Toggle v-model="form.plugin_management_enabled" />
             </div>
+            <div class="flex items-center justify-between gap-4 border-t border-gray-100 pt-4 dark:border-dark-700">
+              <div>
+                <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                  {{ t('team.admin.featureFlagLabel') }}
+                </label>
+                <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                  {{ t('team.admin.featureFlagDesc') }}
+                </p>
+              </div>
+              <Toggle v-model="form.team_workspace_enabled" />
+            </div>
           </div>
         </div>
 
@@ -10208,6 +10219,8 @@ const form = reactive<SettingsForm>({
   plugin_management_enabled: false,
   // Affiliate (邀请返利) feature switch
   affiliate_enabled: false,
+  // Team Workspace feature switch
+  team_workspace_enabled: false,
   // Allow user view error requests
   allow_user_view_error_requests: false,
 });
@@ -12195,6 +12208,8 @@ async function saveSettings() {
       plugin_management_enabled: form.plugin_management_enabled,
       // Affiliate (邀请返利) feature switch
       affiliate_enabled: form.affiliate_enabled,
+      // Team Workspace feature switch
+      team_workspace_enabled: form.team_workspace_enabled,
       allow_user_view_error_requests: form.allow_user_view_error_requests,
     };
 

@@ -343,6 +343,18 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true, requiresAdmin: false, title: 'Membership', titleKey: 'membership.center' }
   },
   {
+    path: '/teams',
+    name: 'TeamWorkspace',
+    component: () => import('@/views/user/TeamWorkspaceView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Team Workspace', titleKey: 'team.nav.workspace' }
+  },
+  {
+    path: '/teams/join',
+    name: 'TeamInviteJoin',
+    component: () => import('@/views/user/TeamInviteJoinView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Join Team Workspace', titleKey: 'team.nav.joinTitle' }
+  },
+  {
     path: '/rewards',
     name: 'Rewards',
     component: () => import('@/views/user/RewardsView.vue'),
@@ -609,6 +621,12 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/admin/membership', name: 'AdminMembership', component: () => import('@/views/admin/MembershipView.vue'),
     meta: { requiresAuth: true, requiresAdmin: true, title: 'Membership management', titleKey: 'membership.adminTitle' }
+  },
+  {
+    path: '/admin/teams',
+    name: 'AdminTeams',
+    component: () => import('@/views/admin/TeamsAdminView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'Team Workspaces', titleKey: 'team.nav.adminTeams' }
   },
   {
     path: '/admin/rewards', name: 'AdminRewards', component: () => import('@/views/admin/RewardsAdminView.vue'),

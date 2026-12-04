@@ -125,6 +125,9 @@ func (r videoJobLedger) ReserveVideoJob(ctx context.Context, job service.Durable
 		(job.Model == service.KlingVideoModel && r.table != workBuddyVideoTable) || (service.IsGoodPutWanVideoModel(job.Model) && r.table != goodPutVideoTable)) {
 		return service.ErrGoodPutVideoGroup
 	}
+	if err := rejectTeamPrincipalTx(ctx, tx, job.UserID); err != nil {
+		return err
+	}
 	// Wallet first, then API key, matching normal usage billing lock order.
 	result, err := tx.ExecContext(ctx, `UPDATE users SET balance=balance-$2, frozen_balance=frozen_balance+$2, updated_at=NOW()
 		WHERE id=$1 AND status='active' AND deleted_at IS NULL AND balance >= $2`, job.UserID, job.HoldAmount)

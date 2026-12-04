@@ -100,7 +100,7 @@ func (h *GatewayHandler) ServeAggregatedGeminiOpenAIImages(
 	if h.billingCacheService != nil {
 		if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, quotaPlatform); err != nil {
 			reqLog.Info("gemini_openai_images.billing_eligibility_failed", zap.Error(err))
-			status, _, message, retryAfter := billingErrorDetails(err)
+			status, _, message, retryAfter := billingErrorDetails(err, c)
 			if retryAfter > 0 {
 				c.Header("Retry-After", strconv.Itoa(retryAfter))
 			}

@@ -118,6 +118,7 @@ type ownerTestOrderContext struct {
 
 type createOrderOptions struct {
 	ownerTest *ownerTestOrderContext
+	team      *teamRechargeOrder
 }
 
 type ownerTestDispatchLease struct {
@@ -127,7 +128,13 @@ type ownerTestDispatchLease struct {
 }
 
 func createOrderDatabaseOptionsFrom(opts *createOrderOptions) *createOrderDatabaseOptions {
-	if opts == nil || opts.ownerTest == nil {
+	if opts == nil {
+		return nil
+	}
+	if opts.team != nil {
+		return &createOrderDatabaseOptions{team: opts.team}
+	}
+	if opts.ownerTest == nil {
 		return nil
 	}
 	return &createOrderDatabaseOptions{

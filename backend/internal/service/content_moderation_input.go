@@ -57,6 +57,8 @@ func extractContentModerationInputCore(protocol string, body []byte, filterRemin
 	switch protocol {
 	case ContentModerationProtocolAnthropicMessages:
 		collector.collectLastAnthropicUserMessage(gjson.GetBytes(body, "messages"), &parts, imagesPtr)
+	case ContentModerationProtocolOpenAICompletion:
+		collector.collectContentValue(gjson.GetBytes(body, "prompt"), &parts, nil)
 	case ContentModerationProtocolOpenAIChat:
 		collector.collectLastRoleMessage(gjson.GetBytes(body, "messages"), "user", &parts, imagesPtr)
 	case ContentModerationProtocolOpenAIResponses:

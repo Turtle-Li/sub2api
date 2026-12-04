@@ -234,11 +234,13 @@ func ProvideHandlers(
 	creativeCanvas *CreativeCanvasHandler,
 	membership *MembershipHandler,
 	rewards *RewardsHandler,
+	teamWorkspace *TeamWorkspaceHandler,
 	_ *service.IdempotencyCoordinator,
 	_ *service.IdempotencyCleanupService,
 	_ *service.OpenAIQuotaAutoResetService,
 ) *Handlers {
 	return &Handlers{
+		TeamWorkspace:    teamWorkspace,
 		Membership:       membership,
 		Rewards:          rewards,
 		Auth:             authHandler,
@@ -271,6 +273,7 @@ func ProvideHandlers(
 
 // ProviderSet is the Wire provider set for all handlers
 var ProviderSet = wire.NewSet(
+	NewTeamWorkspaceHandler,
 	NewCreativeCanvasHandler,
 	ProvideMembershipHandler,
 	NewRewardsHandler,

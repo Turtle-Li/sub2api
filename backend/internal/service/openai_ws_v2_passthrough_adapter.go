@@ -1037,6 +1037,12 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			}
 			eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
 			isResponseCreate := eventType == "response.create"
+			clientPayload := payload
+			if eventType == "session.update" && hooks != nil && hooks.ValidateControlFrame != nil {
+				if err := hooks.ValidateControlFrame(clientPayload); err != nil {
+					return payload, nil, err
+				}
+			}
 			responseCreateAt := time.Time{}
 			acceptedTurn := false
 			if isResponseCreate {
@@ -1105,7 +1111,11 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					requestModelForThisFrame = capturedSessionModel
 				}
 				if hooks != nil && hooks.BeforeRequest != nil {
-					if err := hooks.BeforeRequest(turnNo, payload, requestModelForThisFrame); err != nil {
+					admissionPayload := payload
+					if hooks.ValidateControlFrame != nil {
+						admissionPayload = clientPayload
+					}
+					if err := hooks.BeforeRequest(turnNo, admissionPayload, requestModelForThisFrame); err != nil {
 						return payload, nil, err
 					}
 				}

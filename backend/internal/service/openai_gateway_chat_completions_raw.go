@@ -73,6 +73,20 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletionsWithStartTime(
 	startTime time.Time,
 ) (*OpenAIForwardResult, error) {
 
+	return s.forwardAsRawOpenAIText(ctx, c, account, body, defaultMappedModel, startTime, false)
+}
+
+// ForwardAsCompletions forwards the native legacy protocol without converting
+// prompts or choices, while using the standard OpenAI token accounting path.
+func (s *OpenAIGatewayService) ForwardAsCompletions(ctx context.Context, c *gin.Context, account *Account, body []byte) (*OpenAIForwardResult, error) {
+	if !account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityCompletions) {
+		return nil, errors.New("upstream account cannot serve native OpenAI Completions")
+	}
+	return s.forwardAsRawOpenAIText(ctx, c, account, body, "", time.Now(), true)
+}
+
+func (s *OpenAIGatewayService) forwardAsRawOpenAIText(ctx context.Context, c *gin.Context, account *Account, body []byte, defaultMappedModel string, startTime time.Time, legacy bool) (*OpenAIForwardResult, error) {
+
 	// 1. Parse minimal fields needed for routing/billing
 	originalModel := gjson.GetBytes(body, "model").String()
 	if originalModel == "" {
@@ -195,7 +209,21 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletionsWithStartTime(
 	)
 
 	// 5. Build and send upstream request via the shared CC pipeline
-	targetURL, err := s.rawChatCompletionsURL(account)
+	endpoint := grokChatRawEndpoint
+	var targetURL string
+	if legacy {
+		endpoint = "/v1/completions"
+		base := account.GetOpenAIBaseURL()
+		if base == "" {
+			base = "https://api.openai.com"
+		}
+		base, err = s.validateUpstreamBaseURL(base)
+		if err == nil {
+			targetURL = buildOpenAIEndpointURL(base, endpoint)
+		}
+	} else {
+		targetURL, err = s.rawChatCompletionsURL(account)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -204,7 +232,7 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletionsWithStartTime(
 		writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
 	}
-	SetActualOpenAIUpstreamEndpoint(c, grokChatRawEndpoint)
+	SetActualOpenAIUpstreamEndpoint(c, endpoint)
 	customUA := account.GetOpenAIUserAgent()
 	if customUA == "" && account.IsGrokOAuth() {
 		customUA = defaultGrokUpstreamUserAgent()
@@ -277,7 +305,7 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletionsWithStartTime(
 	}
 	if result != nil {
 		addOpenAIUsage(&result.Usage, bridgeUsage)
-		result.UpstreamEndpoint = grokChatRawEndpoint
+		result.UpstreamEndpoint = endpoint
 	}
 	return result, forwardErr
 }

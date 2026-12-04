@@ -434,7 +434,11 @@ func (s *PaymentService) VerifyOrderByOutTradeNo(ctx context.Context, outTradeNo
 	if err != nil {
 		return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
 	}
-	if o.UserID != userID {
+	allowed, _, err := canAccessPaymentOrder(ctx, s.entClient, o, userID)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
 		return nil, infraerrors.Forbidden("FORBIDDEN", "no permission for this order")
 	}
 	// A cancellation intent written by an older binary becomes the current
@@ -552,6 +556,13 @@ func (s *PaymentService) VerifyOrderPublic(ctx context.Context, outTradeNo strin
 		Where(paymentorder.OutTradeNo(outTradeNo)).
 		Only(ctx)
 	if err != nil {
+		return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
+	}
+	team, err := paymentOrderUsesTeamPrincipal(ctx, s.entClient, o.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if team {
 		return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
 	}
 	return o, nil

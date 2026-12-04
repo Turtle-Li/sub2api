@@ -296,6 +296,8 @@ export interface PublicSettings {
   video_studio_enabled?: boolean
   /** Opt-in Creative Canvas workspace and gallery add-to-canvas entries. */
   creative_canvas_enabled?: boolean
+  /** Opt-in Team Workspace (shared team wallet, member/key/project budgets & attribution). */
+  team_workspace_enabled?: boolean
   model_plaza_enabled: boolean
   model_plaza_require_auth: boolean
   plugin_management_enabled: boolean

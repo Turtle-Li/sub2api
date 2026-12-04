@@ -736,6 +736,7 @@ const flagOpsMonitoring = () => adminSettingsStore.opsMonitoringEnabled
 const flagBatchImageAccess = () => canUseBatchImage.value
 const flagVideoStudio = makeSidebarFlag(FeatureFlags.videoStudio)
 const flagCreativeCanvas = makeSidebarFlag(FeatureFlags.creativeCanvas)
+const flagTeamWorkspace = makeSidebarFlag(FeatureFlags.teamWorkspace)
 const MembershipIcon = { render: () => h(Icon, { name: 'badge' }) }
 const RewardsCheckinIcon = {
   render: () =>
@@ -792,6 +793,7 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
   }
   items.push(
     { path: '/keys', label: t('nav.apiKeys'), icon: KeyIcon },
+    { path: '/teams', label: t('team.nav.workspace'), icon: UsersIcon, hideInSimpleMode: true, featureFlag: flagTeamWorkspace },
     { path: '/image-studio', label: '生图工作台', icon: BatchImageIcon, hideInSimpleMode: true, featureFlag: flagBatchImageAccess },
     { path: '/video-studio', label: '视频工作台', icon: VideoStudioIcon, hideInSimpleMode: true, featureFlag: flagVideoStudio },
     { path: '/creative-canvas', label: t('nav.creativeCanvas'), icon: CreativeCanvasIcon, hideInSimpleMode: true, featureFlag: flagCreativeCanvas },
@@ -853,6 +855,7 @@ const adminNavItems = computed((): NavItem[] => {
     { path: '/admin/ops', label: t('nav.ops'), icon: ChartIcon, featureFlag: flagOpsMonitoring },
     { path: '/admin/dispatch-monitor', label: t('nav.dispatchMonitor'), icon: ServerIcon },
     { path: '/admin/users', label: t('nav.users'), icon: UsersIcon, hideInSimpleMode: true },
+    { path: '/admin/teams', label: t('team.nav.adminTeams'), icon: UsersIcon, hideInSimpleMode: true },
     { path: '/admin/membership', label: t('membership.adminTitle'), icon: MembershipIcon },
     { path: '/admin/rewards', label: t('rewards.nav.adminRewards'), icon: RewardsCheckinIcon },
     { path: '/admin/groups', label: t('nav.groups'), icon: FolderIcon },

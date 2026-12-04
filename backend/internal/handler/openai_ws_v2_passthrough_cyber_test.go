@@ -70,6 +70,11 @@ func newOpenAIWSModeHandlerWithAccountsHarness(t *testing.T, accounts []service.
 
 func newOpenAIWSModeHandlerWithAccountsAndConfigHarness(t *testing.T, accounts []service.Account, readTimeoutSeconds int, concurrencyCache service.ConcurrencyCache, customizeCfg func(*config.Config), settings ...map[string]string) *openAIWSPassthroughHandlerHarness {
 	t.Helper()
+	return newOpenAIWSModeHandlerWithDependenciesHarness(t, accounts, readTimeoutSeconds, concurrencyCache, customizeCfg, nil, settings...)
+}
+
+func newOpenAIWSModeHandlerWithDependenciesHarness(t *testing.T, accounts []service.Account, readTimeoutSeconds int, concurrencyCache service.ConcurrencyCache, customizeCfg func(*config.Config), setup func(*OpenAIGatewayHandler, *service.APIKey, *service.SettingService), settings ...map[string]string) *openAIWSPassthroughHandlerHarness {
+	t.Helper()
 	gatewayCache := testutil.NewRedisGatewayCache(t)
 
 	settingRepo := &contentModerationHandlerSettingRepo{values: map[string]string{
@@ -131,6 +136,9 @@ func newOpenAIWSModeHandlerWithAccountsAndConfigHarness(t *testing.T, accounts [
 		Key:     "sk-handler-cyber-test",
 		GroupID: &groupID,
 		User:    &service.User{ID: 1751, Status: service.StatusActive},
+	}
+	if setup != nil {
+		setup(h, apiKey, settingSvc)
 	}
 	handlerDone := make(chan struct{})
 	finalOpsTurn := &atomic.Int64{}

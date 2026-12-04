@@ -443,6 +443,12 @@ func ProvideGrokTokenProvider(
 }
 
 // ProvideDashboardAggregationService 创建并启动仪表盘聚合服务
+func ProvideDashboardService(usageRepo UsageLogRepository, aggRepo DashboardAggregationRepository, cache DashboardStatsCache, cfg *config.Config, users UserRepository) *DashboardService {
+	s := NewDashboardService(usageRepo, aggRepo, cache, cfg)
+	s.teamPrincipals, _ = users.(dashboardTeamPrincipalCounter)
+	return s
+}
+
 func ProvideDashboardAggregationService(repo DashboardAggregationRepository, timingWheel *TimingWheelService, lockCache LeaderLockCache, db *sql.DB, cfg *config.Config, settingRepo SettingRepository) *DashboardAggregationService {
 	svc := NewDashboardAggregationService(repo, timingWheel, cfg)
 	svc.settingRepo = settingRepo
@@ -979,12 +985,14 @@ func ProvideAPIKeyService(
 	currencyCutoverCacheBypass *runtimegate.CurrencyCutoverCacheBypass,
 	billingCacheService *BillingCacheService,
 	concurrencyService *ConcurrencyService,
+	settingService *SettingService,
 ) *APIKeyService {
 	svc := NewAPIKeyService(apiKeyRepo, userRepo, groupRepo, userSubRepo, userGroupRateRepo, cache, cfg)
 	svc.setCurrencyCutoverCacheBypass(currencyCutoverCacheBypass)
 	svc.SetRateLimitCacheInvalidator(billingCacheService)
 	svc.meteredBalanceCache = billingCacheService
 	svc.SetConcurrencyService(concurrencyService)
+	svc.teamSettings = settingService
 	return svc
 }
 
@@ -1006,7 +1014,7 @@ var ProviderSet = wire.NewSet(
 	NewRedeemService,
 	NewPromoService,
 	NewUsageService,
-	NewDashboardService,
+	ProvideDashboardService,
 	ProvidePricingService,
 	ProvideCurrencyAwareBillingService,
 	ProvideBillingCacheService,

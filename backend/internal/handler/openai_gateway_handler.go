@@ -681,6 +681,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			h.subscriptionService,
 			subscription,
 			err,
+			c,
 		)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
@@ -688,7 +689,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		h.handleStreamingAwareError(c, status, code, message, streamStarted)
 		return
 	}
-	if deferCodexBillingResponse {
+	if deferCodexBillingResponse && apiKey.Team == nil {
 		stopCompactKeepalive = service.StartOpenAICompactSSEKeepalive(c, h.openAICompactKeepaliveInterval())
 	}
 
@@ -732,7 +733,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, body))
 	if err != nil {
 		reqLog.Info("openai.inflight_reservation_rejected", zap.Error(err))
-		status, code, message, retryAfter := billingErrorDetails(err)
+		status, code, message, retryAfter := billingErrorDetails(err, c)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
@@ -740,6 +741,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 	defer inflightRelease()
+	if deferCodexBillingResponse && apiKey.Team != nil {
+		stopCompactKeepalive = service.StartOpenAICompactSSEKeepalive(c, h.openAICompactKeepaliveInterval())
+	}
 
 	// Generate session hash (header first; fallback to prompt_cache_key)
 	sessionHash := h.gatewayService.GenerateSessionHash(c, sessionHashBody)
@@ -1417,7 +1421,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 
 	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
 		reqLog.Info("openai_messages.billing_eligibility_check_failed", zap.Error(err))
-		status, code, message, retryAfter := billingErrorDetails(err)
+		status, code, message, retryAfter := billingErrorDetails(err, c)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
@@ -2388,6 +2392,9 @@ type openAIWSTurnBillingAPIKeys struct {
 // begin 在 BeforeTurn 重装利润门前调用：后续 turn 重取计费分组并按 turn 记下，
 // 返回换入该分组的上下文供本 turn 的利润门使用。
 func (k *openAIWSTurnBillingAPIKeys) begin(ctx context.Context, apiKeyService *service.APIKeyService, turn int, conn *service.APIKey) context.Context {
+	if conn.Team != nil {
+		return withOpenAIWSTurnBillingGroup(ctx, k.forTurn(turn, conn))
+	}
 	turnKey := conn
 	if turn > 1 && apiKeyService != nil {
 		turnKey = refreshOpenAIWSTurnBillingAPIKey(ctx, apiKeyService, conn)
@@ -2671,6 +2678,13 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	if codexBillingCompat && h.rejectCodexWebSocketFundingError(c, reqLog, apiKey, subscription) {
 		return
 	}
+	if apiKey.Team != nil {
+		if err := h.billingCacheService.CheckTeamBudget(c.Request.Context(), apiKey); err != nil {
+			status, code, message, _ := billingErrorDetails(err, c)
+			h.handleStreamingAwareError(c, status, code, message, false)
+			return
+		}
+	}
 	reqLog.Info("openai.websocket_ingress_started")
 	clientIP := ip.GetClientIP(c)
 	userAgent := strings.TrimSpace(c.GetHeader("User-Agent"))
@@ -2755,6 +2769,15 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "invalid JSON payload")
 		return
 	}
+	if apiKey.Team != nil {
+		latest, err := refreshTeamWSTurn(ctx, h.apiKeyService, apiKey)
+		if err != nil {
+			closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "团队 API Key 已失效或未获授权。")
+			return
+		}
+		apiKey = latest
+		subject.Concurrency = latest.User.Concurrency
+	}
 	reqModel := strings.TrimSpace(gjson.GetBytes(firstMessage, "model").String())
 	if reqModel == "" {
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "model is required in first response.create payload")
@@ -2765,7 +2788,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	// 与 HTTP 准入一致：帧内重复 model 键/大小写变体可能被上游按末值绑定，
 	// 全部候选值逐一校验，任一未命中即拒绝。
 	firstModelCandidates := requestmodel.FromBodyCandidates("", "application/json", firstMessage)
-	if blocked := blockedModelAllowlistCandidate(apiKey.Group, firstModelCandidates); blocked != "" {
+	if blocked := blockedOpenAIWSTeamModelCandidate(apiKey, firstModelCandidates); blocked != "" {
 		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
 		middleware2.MarkIngressRejected(c, middleware2.IngressRejectModelNotAllowed)
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, fmt.Sprintf("Model %q is not available for this group", blocked))
@@ -2890,7 +2913,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	// 必须尽早注册，确保任何 early return 都能释放已获取的并发槽位。
 	defer releaseTurnSlots()
 
-	userReleaseFunc, userAcquired, err := h.concurrencyHelper.TryAcquireUserSlotForAPIKey(ctx, subject.UserID, subject.Concurrency, apiKey.ID)
+	userReleaseFunc, userAcquired, err := h.concurrencyHelper.TryAcquireUserSlotForAPIKey(ctx, subject.UserID, subject.Concurrency, apiKey.ID, apiKey)
 	if err != nil {
 		reqLog.Warn("openai.websocket_user_slot_acquire_failed", zap.Error(err))
 		closeOpenAIClientWS(wsConn, coderws.StatusInternalError, "failed to acquire user concurrency slot")
@@ -2901,11 +2924,15 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		return
 	}
 	currentUserRelease = wrapReleaseOnDone(ctx, userReleaseFunc)
-	ensureUserSlotHeld := func() bool {
+	ensureUserSlotHeld := func(key *service.APIKey) bool {
 		if currentUserRelease != nil {
 			return true
 		}
-		userReleaseFunc, userAcquired, err := h.concurrencyHelper.TryAcquireUserSlotForAPIKey(ctx, subject.UserID, subject.Concurrency, apiKey.ID)
+		concurrency := subject.Concurrency
+		if key.Team != nil {
+			concurrency = key.User.Concurrency
+		}
+		userReleaseFunc, userAcquired, err := h.concurrencyHelper.TryAcquireUserSlotForAPIKey(ctx, subject.UserID, concurrency, key.ID, key)
 		if err != nil {
 			reqLog.Warn("openai.websocket_user_slot_reacquire_failed", zap.Error(err))
 			closeOpenAIClientWS(wsConn, coderws.StatusInternalError, "failed to acquire user concurrency slot")
@@ -3005,6 +3032,15 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	// the first turn must not silently drop transformed file/image inputs.
 	wsAttemptMessage := append([]byte(nil), forwardFirstMessage...)
 	wsAttemptAuditMessage := append([]byte(nil), firstMessage...)
+	type teamTurnModels struct {
+		turn       int
+		candidates []string
+	}
+	var teamModels atomic.Pointer[teamTurnModels]
+	if apiKey.Team != nil {
+		teamModels.Store(&teamTurnModels{turn: 1, candidates: append([]string{reqModel}, firstModelCandidates...)})
+	}
+	attemptedTurn := 0
 	var completedLogicalTurns atomic.Int64
 	var attemptBaseTurn atomic.Int64
 	logicalTurn := func(turn int) int {
@@ -3064,7 +3100,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if !sleepWithContext(ctx, retryDelay) {
 					return false
 				}
-				return ensureUserSlotHeld()
+				return ensureUserSlotHeld(apiKey)
 			}
 		}
 		capacityShedRetryExhaustion.recordRetryExhausted(ctx, h.gatewayService, account, failoverErr)
@@ -3101,7 +3137,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		if ctx.Err() != nil {
 			return false
 		}
-		return ensureUserSlotHeld()
+		return ensureUserSlotHeld(apiKey)
 	}
 
 	// 与 HTTP Responses 路径保持一致：生图意图请求要求账号支持 Responses API（#4417）。
@@ -3331,6 +3367,15 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if turn == 1 {
 					return nil
 				}
+				turnKey := apiKey
+				if apiKey.Team != nil {
+					latest, err := refreshTeamWSTurn(ctx, h.apiKeyService, apiKey)
+					if err != nil {
+						return err
+					}
+					turnKey = latest
+					turnBillingAPIKeys.set(lt, latest)
+				}
 				if !gjson.ValidBytes(payload) {
 					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket request payload", errors.New("invalid json"))
 				}
@@ -3348,10 +3393,13 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				// 防止候选集非空时掩盖被轮换掉的禁用模型。
 				frameModelCandidates := requestmodel.FromBodyCandidates("", "application/json", payload)
 				candidates := append([]string{model}, frameModelCandidates...)
-				if blocked := blockedModelAllowlistCandidate(apiKey.Group, candidates); blocked != "" {
+				if blocked := blockedOpenAIWSTeamModelCandidate(turnKey, candidates); blocked != "" {
 					service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
 					middleware2.MarkIngressRejected(c, middleware2.IngressRejectModelNotAllowed)
 					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, fmt.Sprintf("Model %q is not available for this group", blocked), nil)
+				}
+				if turnKey.Team != nil {
+					teamModels.Store(&teamTurnModels{turn: lt, candidates: candidates})
 				}
 				// 后续 turn 同首帧：帧内有重复字段即关闭连接，避免计费/策略读到的
 				// 值与上游实际绑定的值分叉。
@@ -3359,7 +3407,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					middleware2.MarkIngressRejected(c, middleware2.IngressRejectConflictingRequestFields)
 					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, fmt.Sprintf("websocket request payload declares field %.64q more than once", field), nil)
 				}
-				if decision := h.checkSecurityAuditStage(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIResponses, model, payload, "subsequent_turn"); decision != nil && !decision.AllowNextStage {
+				if decision := h.checkSecurityAuditStage(c, reqLog, turnKey, subject, service.ContentModerationProtocolOpenAIResponses, model, payload, "subsequent_turn"); decision != nil && !decision.AllowNextStage {
 					writeSecurityAuditWSError(ctx, wsConn, decision)
 					return service.NewOpenAIWSClientCloseError(securityAuditWSCloseStatus(decision), securityAuditWSCloseReason(decision), nil)
 				}
@@ -3367,7 +3415,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if turnImageIntent && account.IsPaidFallback() {
 					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "Image generation is unavailable on paid fallback connections", nil)
 				}
-				if turnImageIntent && !service.GroupAllowsImageGeneration(apiKey.Group) {
+				if turnImageIntent && !service.GroupAllowsImageGeneration(turnKey.Group) {
 					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, service.ImageGenerationPermissionMessage(), nil)
 				}
 				var turnResponseImageModels []string
@@ -3386,10 +3434,18 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					)
 					return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "account is no longer eligible for this connection, please reconnect", nil)
 				}
-				turnCtx, done, err := reserveInflightBalanceCtx(ctx, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(model, payload))
+				turnCtx := withOpenAIWSTurnBillingGroup(ctx, turnKey)
+				if turnKey.Team != nil {
+					if err := h.billingCacheService.CheckBillingEligibility(turnCtx, turnKey.User, turnKey, turnKey.Group, nil, service.QuotaPlatform(turnCtx, turnKey)); err != nil {
+						_, _, message, _ := billingErrorDetails(err)
+						return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, message, err)
+					}
+				}
+				turnCtx, done, err := reserveInflightBalanceCtx(turnCtx, h.billingCacheService, h.gatewayService, turnKey, subscription, tokenInflightEstimate(model, payload))
 				if err != nil {
 					reqLog.Info("openai.websocket_turn_inflight_reservation_rejected", zap.Int("turn", lt), zap.Error(err))
-					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "billing check failed", err)
+					_, _, message, _ := billingErrorDetails(err)
+					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, message, err)
 				}
 				turnInflight.Store(lt, turnCtx, done)
 				return nil
@@ -3523,7 +3579,12 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				// 防御式清理：避免异常路径下旧槽位覆盖导致泄漏。
 				releaseTurnSlots()
 				// 非首轮 turn 需要重新抢占并发槽位，避免长连接空闲占槽。
-				userReleaseFunc, userAcquired, err := h.concurrencyHelper.TryAcquireUserSlotForAPIKey(ctx, subject.UserID, subject.Concurrency, apiKey.ID)
+				turnKey := turnBillingAPIKeys.forTurn(lt, apiKey)
+				concurrency := subject.Concurrency
+				if turnKey.Team != nil {
+					concurrency = turnKey.User.Concurrency
+				}
+				userReleaseFunc, userAcquired, err := h.concurrencyHelper.TryAcquireUserSlotForAPIKey(ctx, subject.UserID, concurrency, apiKey.ID, turnKey)
 				if err != nil {
 					return service.NewOpenAIWSClientCloseError(coderws.StatusInternalError, "failed to acquire user concurrency slot", err)
 				}
@@ -3656,7 +3717,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					if err := h.gatewayService.RecordUsage(taskCtx, &service.OpenAIRecordUsageInput{
 						Result:             result,
 						APIKey:             turnBillingAPIKey,
-						User:               apiKey.User,
+						User:               turnBillingAPIKey.User,
 						Account:            account,
 						Subscription:       subscription,
 						InboundEndpoint:    inboundEndpoint,
@@ -3679,6 +3740,19 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					}
 				})
 			},
+		}
+
+		if apiKey.Team != nil {
+			hooks.ValidateControlFrame = func(payload []byte) error {
+				latest, err := refreshTeamWSTurn(ctx, h.apiKeyService, apiKey)
+				if err != nil {
+					return err
+				}
+				if model := blockedOpenAIWSTeamModelCandidate(latest, requestmodel.FromBodyCandidates("", "application/json", payload)); model != "" {
+					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, fmt.Sprintf("Model %q is not available for this group", model), nil)
+				}
+				return nil
+			}
 		}
 
 		wsFirstMessage := wsAttemptMessage
@@ -3717,7 +3791,35 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			if attemptModel == "" {
 				attemptModel = reqModel
 			}
-			attemptCtx, attemptDone, attemptErr := reserveInflightBalanceCtx(ctx, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(attemptModel, wsFirstMessage))
+			attemptKey := turnBillingAPIKeys.forTurn(firstLogicalTurn, apiKey)
+			if apiKey.Team != nil && attemptedTurn > 0 {
+				latest, refreshErr := refreshTeamWSTurn(ctx, h.apiKeyService, apiKey)
+				if refreshErr != nil {
+					closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "团队 API Key 已失效或未获授权。")
+					return
+				}
+				models := teamModels.Load()
+				if models == nil || models.turn != firstLogicalTurn || blockedOpenAIWSTeamModelCandidate(latest, models.candidates) != "" {
+					closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "团队 API Key 不允许本轮请求的模型。")
+					return
+				}
+				// Revalidate the replay against current limits without charging RPM
+				// again for the same logical turn. Historical slots may use old caps.
+				if currentUserRelease != nil {
+					currentUserRelease()
+					currentUserRelease = nil
+				}
+				if !ensureUserSlotHeld(latest) {
+					return
+				}
+				_, releasePrior := turnInflight.Take(firstLogicalTurn, ctx)
+				releasePrior()
+				attemptKey = latest
+				attemptModel = models.candidates[0]
+				turnBillingAPIKeys.set(firstLogicalTurn, latest)
+			}
+			attemptedTurn = firstLogicalTurn
+			attemptCtx, attemptDone, attemptErr := reserveInflightBalanceCtx(ctx, h.billingCacheService, h.gatewayService, attemptKey, subscription, tokenInflightEstimate(attemptModel, wsFirstMessage))
 			if attemptErr != nil {
 				reqLog.Info("openai.websocket_attempt_inflight_reservation_rejected", zap.Error(attemptErr))
 				closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "billing check failed")
@@ -3816,7 +3918,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					if failoverErr.ShouldReportAccountScheduleFailure() {
 						h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, wsForwardModel, false, nil), false, nil, err)
 					}
-					if !ensureUserSlotHeld() {
+					if !ensureUserSlotHeld(apiKey) {
 						return
 					}
 					if currentAccountRelease == nil {
@@ -4622,17 +4724,47 @@ func (h *OpenAIGatewayHandler) rejectCodexWebSocketFundingError(
 	if err == nil {
 		return false
 	}
+	if apiKey.Team != nil && errors.Is(err, service.ErrInsufficientBalance) {
+		err = service.ErrTeamInsufficientBalance
+	}
 	status, code, message, _ := billingErrorDetailsWithSubscriptionGuidance(
 		c.Request.Context(),
 		h.subscriptionService,
 		subscription,
 		err,
+		c,
 	)
 	if reqLog != nil {
 		reqLog.Info("openai.websocket_funding_eligibility_check_failed", zap.Error(err))
 	}
 	h.handleStreamingAwareError(c, status, code, message, false)
 	return true
+}
+
+type teamWSTurnKeyReloader interface {
+	ReloadTeamGatewayKey(context.Context, *service.APIKey) (*service.APIKey, error)
+}
+
+func refreshTeamWSTurn(ctx context.Context, reload teamWSTurnKeyReloader, prior *service.APIKey) (*service.APIKey, error) {
+	if reload != nil {
+		latest, err := reload.ReloadTeamGatewayKey(ctx, prior)
+		if err == nil && latest != nil {
+			return latest, nil
+		}
+	}
+	return nil, service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "团队 API Key 已失效或未获授权。", nil)
+}
+
+func blockedOpenAIWSTeamModelCandidate(key *service.APIKey, candidates []string) string {
+	if blocked := blockedModelAllowlistCandidate(key.Group, candidates); blocked != "" {
+		return blocked
+	}
+	for _, model := range candidates {
+		if !key.AllowsTeamModel(model) {
+			return model
+		}
+	}
+	return ""
 }
 
 func isOpenAIWSUpgradeRequest(r *http.Request) bool {

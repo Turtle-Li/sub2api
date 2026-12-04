@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+
+	pkgerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
 const statusClientClosedRequest = 499
@@ -15,6 +18,12 @@ const (
 )
 
 func concurrencyErrorResponse(err error, slotType string) (int, string, string, string) {
+	if errors.Is(err, service.ErrTeamConcurrencyExceeded) {
+		return http.StatusTooManyRequests, "rate_limit_error", pkgerrors.Reason(err), pkgerrors.Message(err)
+	}
+	if errors.Is(err, service.ErrTeamBillingUnavailable) {
+		return http.StatusServiceUnavailable, "api_error", pkgerrors.Reason(err), pkgerrors.Message(err)
+	}
 	var waitQueueFullErr *WaitQueueFullError
 	if errors.As(err, &waitQueueFullErr) {
 		return http.StatusTooManyRequests, "rate_limit_error", gatewayQueueFullCode,

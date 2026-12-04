@@ -132,6 +132,7 @@ func provideCleanup(
 	paymentMonthlyResetCardDelivery *service.PaymentMonthlyResetCardDeliveryService,
 	paymentRefundReconciliation *service.PaymentRefundReconciliationService,
 	invoiceNotifications *service.InvoiceNotificationService,
+	teamBudgetAlerts *repository.TeamBudgetAlertWorker,
 	shopNotifications *service.ShopNotificationService,
 	feishuPaymentIncidents *service.FeishuPaymentIncidentService,
 	operationalAlerts *service.OperationalAlerts,
@@ -437,6 +438,10 @@ func provideCleanup(
 				if invoiceNotifications != nil {
 					invoiceNotifications.Stop()
 				}
+				return nil
+			}},
+			{"TeamBudgetAlertWorker", func() error {
+				teamBudgetAlerts.Stop()
 				return nil
 			}},
 			{"ShopNotificationService", func() error {

@@ -652,10 +652,17 @@ func (s *PaymentService) CreateOrResubmitInvoiceRequest(ctx context.Context, ord
 
 	var result *PaymentInvoiceRecord
 	err = s.withLockedInvoiceOrder(ctx, orderID, func(txCtx context.Context, client *dbent.Client, order *dbent.PaymentOrder) error {
-		if order.UserID != userID {
+		allowed, team, accessErr := checkLockedPaymentOrderAccess(txCtx, client, order, userID)
+		if accessErr != nil {
+			return accessErr
+		}
+		if !allowed {
 			// Do not confirm an invoice request exists for an order the caller does
 			// not own.
 			return infraerrors.NotFound("INVOICE_ORDER_NOT_FOUND", "order not found")
+		}
+		if team && input.TitleType != InvoiceTitleTypeEnterprise {
+			return infraerrors.BadRequest("TEAM_INVOICE_ENTERPRISE_REQUIRED", "team orders require an enterprise invoice title")
 		}
 		needsReview, reviewErr := unifiedRefundOrderNeedsReview(txCtx, client, order.ID)
 		if reviewErr != nil {
@@ -745,7 +752,7 @@ func (s *PaymentService) CreateOrResubmitInvoiceRequest(ctx context.Context, ord
 
 		invoice, createErr := client.PaymentInvoiceRequest.Create().
 			SetOrderID(order.ID).
-			SetUserID(userID).
+			SetUserID(order.UserID).
 			SetTitleType(input.TitleType).
 			SetTitle(input.Title).
 			SetNillableTaxIdentifier(optionalInvoiceString(input.TaxIdentifier)).
@@ -783,8 +790,22 @@ func (s *PaymentService) CreateOrResubmitInvoiceRequest(ctx context.Context, ord
 }
 
 func (s *PaymentService) GetOrderInvoiceRequest(ctx context.Context, orderID, userID int64) (*PaymentInvoiceRecord, error) {
+	order, err := s.entClient.PaymentOrder.Get(ctx, orderID)
+	if dbent.IsNotFound(err) {
+		return nil, infraerrors.NotFound("INVOICE_NOT_FOUND", "invoice request not found")
+	}
+	if err != nil {
+		return nil, err
+	}
+	allowed, _, err := canAccessPaymentOrder(ctx, s.entClient, order, userID)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
+		return nil, infraerrors.NotFound("INVOICE_NOT_FOUND", "invoice request not found")
+	}
 	invoice, err := s.entClient.PaymentInvoiceRequest.Query().
-		Where(paymentinvoicerequest.OrderIDEQ(orderID), paymentinvoicerequest.UserIDEQ(userID)).
+		Where(paymentinvoicerequest.OrderIDEQ(orderID), paymentinvoicerequest.UserIDEQ(order.UserID)).
 		Only(ctx)
 	if err != nil {
 		if dbent.IsNotFound(err) {

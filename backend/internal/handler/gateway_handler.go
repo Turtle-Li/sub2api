@@ -277,7 +277,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	// 2. 【新增】Wait后二次检查余额/订阅
 	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
 		reqLog.Info("gateway.billing_eligibility_check_failed", zap.Error(err))
-		status, code, message, retryAfter := billingErrorDetails(err)
+		status, code, message, retryAfter := billingErrorDetails(err, c)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
@@ -1063,7 +1063,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 							_ = h.antigravityGatewayService.WriteMappedClaudeError(c, account, promptTooLongErr.StatusCode, promptTooLongErr.RequestID, promptTooLongErr.Body)
 							return
 						}
-						if fallbackGroup.Platform != service.PlatformAnthropic ||
+						if !apiKey.AllowsTeamGroup(fallbackGroup) || fallbackGroup.Platform != service.PlatformAnthropic ||
 							fallbackGroup.SubscriptionType == service.SubscriptionTypeSubscription ||
 							fallbackGroup.FallbackGroupIDOnInvalidRequest != nil {
 							reqLog.Warn("gateway.fallback_group_invalid",
@@ -1075,8 +1075,17 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 							return
 						}
 						fallbackAPIKey := cloneAPIKeyWithGroup(apiKey, fallbackGroup)
-						if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), fallbackAPIKey.User, fallbackAPIKey, fallbackGroup, nil, service.PlatformFromAPIKey(fallbackAPIKey)); err != nil {
-							status, code, message, retryAfter := billingErrorDetails(err)
+						var billingErr error
+						if fallbackAPIKey.Team != nil {
+							// The deterministic first-attempt rejection did not consume usage.
+							// Reprice for the target group rather than carrying over its estimate.
+							inflightRelease()
+							billingErr = h.billingCacheService.CheckTeamFallbackBilling(c.Request.Context(), fallbackAPIKey, service.PlatformFromAPIKey(fallbackAPIKey))
+						} else {
+							billingErr = h.billingCacheService.CheckBillingEligibility(c.Request.Context(), fallbackAPIKey.User, fallbackAPIKey, fallbackGroup, nil, service.PlatformFromAPIKey(fallbackAPIKey))
+						}
+						if billingErr != nil {
+							status, code, message, retryAfter := billingErrorDetails(billingErr, c)
 							if retryAfter > 0 {
 								c.Header("Retry-After", strconv.Itoa(retryAfter))
 							}
@@ -1086,6 +1095,15 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						// 兜底重试按"直接请求兜底分组"处理：清除强制平台，允许按分组平台调度
 						ctx := context.WithValue(c.Request.Context(), ctxkey.ForcePlatform, "")
 						c.Request = c.Request.WithContext(ctx)
+						if fallbackAPIKey.Team != nil {
+							done, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, fallbackAPIKey, nil, tokenInflightEstimate(reqModel, body))
+							if err != nil {
+								status, code, message, _ := billingErrorDetails(err, c)
+								h.handleStreamingAwareError(c, status, code, message, streamStarted)
+								return
+							}
+							defer done()
+						}
 						currentAPIKey = fallbackAPIKey
 						currentSubscription = nil
 						fallbackUsed = true
@@ -1829,6 +1847,16 @@ func (h *GatewayHandler) Usage(c *gin.Context) {
 		if stats, err := h.usageService.GetAPIKeyModelStats(ctx, apiKey.ID, startTime, endTime); err == nil && len(stats) > 0 {
 			modelStats = stats
 		}
+	}
+	if apiKey.Team != nil {
+		remaining, err := h.billingCacheService.TeamOwnBudgetRemaining(ctx, apiKey)
+		if err != nil {
+			h.errorResponse(c, http.StatusServiceUnavailable, "BILLING_SERVICE_UNAVAILABLE", "团队预算暂不可用。")
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"mode": "team_budget", "planName": "团队工作区", "remaining": remaining,
+			"usage": usageData, "daily_usage": dailyUsage, "model_stats": modelStats})
+		return
 	}
 
 	// 判断模式: key 有总额度或速率限制 → quota_limited，否则 → unrestricted
@@ -2760,7 +2788,22 @@ func extractQuotaResetSeconds(err error) int {
 	return int(math.Ceil(secs))
 }
 
-func billingErrorDetails(err error) (status int, code, message string, retryAfter int) {
+func billingErrorDetails(err error, contexts ...*gin.Context) (status int, code, message string, retryAfter int) {
+	if reason := service.TeamBillingReason(err); reason != "" {
+		if len(contexts) > 0 && contexts[0] != nil {
+			contexts[0].Header(service.TeamBillingReasonHeader, reason)
+		}
+		if errors.Is(err, service.ErrTeamInsufficientBalance) {
+			return http.StatusForbidden, "INSUFFICIENT_BALANCE", pkgerrors.Message(err), 0
+		}
+		return http.StatusTooManyRequests, "USAGE_LIMIT_EXCEEDED", pkgerrors.Message(err), 0
+	}
+	if errors.Is(err, service.ErrTeamBillingUnavailable) {
+		return http.StatusServiceUnavailable, "BILLING_SERVICE_UNAVAILABLE", pkgerrors.Message(err), 0
+	}
+	if errors.Is(err, service.ErrTeamRPMExceeded) {
+		return http.StatusTooManyRequests, "rate_limit_exceeded", pkgerrors.Message(err), 60 - int(time.Now().Unix()%60)
+	}
 	if errors.Is(err, service.ErrBillingServiceUnavailable) {
 		msg := pkgerrors.Message(err)
 		if msg == "" {
@@ -2824,9 +2867,10 @@ func billingErrorDetailsWithSubscriptionGuidance(
 	subscriptionService *service.SubscriptionService,
 	subscription *service.UserSubscription,
 	err error,
+	contexts ...*gin.Context,
 ) (status int, code, message string, retryAfter int) {
-	status, code, message, retryAfter = billingErrorDetails(err)
-	if code == "USAGE_LIMIT_EXCEEDED" {
+	status, code, message, retryAfter = billingErrorDetails(err, contexts...)
+	if code == "USAGE_LIMIT_EXCEEDED" && service.TeamBillingReason(err) == "" {
 		message = middleware2.SubscriptionUsageLimitMessage(ctx, subscriptionService, subscription, err)
 	}
 	return status, code, message, retryAfter

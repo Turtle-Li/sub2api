@@ -25,6 +25,13 @@ func (s *PaymentService) GetPublicOrderByResumeToken(ctx context.Context, token 
 	if claims.UserID > 0 && order.UserID != claims.UserID {
 		return nil, invalidResumeTokenMatchError()
 	}
+	team, err := paymentOrderUsesTeamPrincipal(ctx, s.entClient, order.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if team {
+		return nil, invalidResumeTokenMatchError()
+	}
 	snapshot := psOrderProviderSnapshot(order)
 	orderProviderInstanceID := strings.TrimSpace(psStringValue(order.ProviderInstanceID))
 	orderProviderKey := strings.TrimSpace(psStringValue(order.ProviderKey))

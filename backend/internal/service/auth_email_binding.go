@@ -48,6 +48,9 @@ func (s *AuthService) BindEmailIdentity(
 	if err != nil {
 		return nil, err
 	}
+	if IsTeamPrincipalEmail(currentUser.Email) {
+		return nil, ErrTeamPrincipalProtected
+	}
 	firstRealEmailBind := !hasBindableEmailIdentitySubject(currentUser.Email)
 	if firstRealEmailBind && len(password) < 6 {
 		return nil, infraerrors.BadRequest("PASSWORD_TOO_SHORT", "password must be at least 6 characters")
@@ -117,6 +120,9 @@ func (s *AuthService) SendEmailIdentityBindCode(ctx context.Context, userID int6
 			return ErrUserNotFound
 		}
 		return ErrServiceUnavailable
+	}
+	if IsTeamPrincipalEmail(currentUser.Email) {
+		return ErrTeamPrincipalProtected
 	}
 
 	if err := s.ensureEmailIdentityAvailableForUser(ctx, currentUser, normalizedEmail); err != nil {

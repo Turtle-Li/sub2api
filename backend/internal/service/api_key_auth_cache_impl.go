@@ -14,7 +14,7 @@ import (
 	"github.com/dgraph-io/ristretto"
 )
 
-const apiKeyAuthSnapshotVersion = 29 // Invalidates the fork and upstream layouts before the Ultra Fast merge.
+const apiKeyAuthSnapshotVersion = 1030
 
 type apiKeyAuthCacheConfig struct {
 	l1Size        int
@@ -381,6 +381,7 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 		APIKeyID:    apiKey.ID,
 		UserID:      apiKey.UserID,
 		GroupID:     apiKey.GroupID,
+		Team:        apiKey.Team,
 		Name:        apiKey.Name,
 		Status:      apiKey.Status,
 		IPWhitelist: apiKey.IPWhitelist,
@@ -493,6 +494,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 		ID:          snapshot.APIKeyID,
 		UserID:      snapshot.UserID,
 		GroupID:     snapshot.GroupID,
+		Team:        snapshot.Team,
 		Key:         key,
 		Name:        snapshot.Name,
 		Status:      snapshot.Status,

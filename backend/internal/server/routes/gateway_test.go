@@ -466,3 +466,19 @@ func TestGatewayRoutesOpenAICountTokensPathIsRegistered(t *testing.T) {
 	router.ServeHTTP(w, req)
 	require.NotEqual(t, http.StatusNotFound, w.Code)
 }
+
+func TestTeamGatewaySupportedAliasesRegistered(t *testing.T) {
+	router := newGatewayRoutesTestRouter()
+	registered := make(map[string]bool)
+	for _, route := range router.Routes() {
+		registered[route.Method+" "+route.Path] = true
+	}
+	for _, prefix := range []string{"", "/v1", "/openai/v1"} {
+		for _, path := range []string{"/messages", "/chat/completions", "/completions", "/responses", "/embeddings", "/images/generations"} {
+			require.True(t, registered["POST "+prefix+path], prefix+path)
+		}
+		for _, path := range []string{"/responses", "/models", "/usage"} {
+			require.True(t, registered["GET "+prefix+path], prefix+path)
+		}
+	}
+}

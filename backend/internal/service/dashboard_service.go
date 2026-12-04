@@ -34,8 +34,15 @@ type dashboardStatsRangeFetcher interface {
 }
 
 type dashboardStatsCacheEntry struct {
-	Stats     *usagestats.DashboardStats `json:"stats"`
-	UpdatedAt int64                      `json:"updated_at"`
+	Stats                  *usagestats.DashboardStats `json:"stats"`
+	UpdatedAt              int64                      `json:"updated_at"`
+	TeamPrincipalsExcluded bool                       `json:"team_principals_excluded,omitempty"`
+}
+
+type DashboardTeamPrincipalCounts struct{ Total, Today, ActiveToday, ActiveHour int64 }
+
+type dashboardTeamPrincipalCounter interface {
+	DashboardTeamPrincipalCounts(context.Context, time.Time, bool) (DashboardTeamPrincipalCounts, error)
 }
 
 // DashboardService 提供管理员仪表盘统计服务。
@@ -51,6 +58,7 @@ type DashboardService struct {
 	aggInterval    time.Duration
 	aggLookback    time.Duration
 	aggUsageDays   int
+	teamPrincipals dashboardTeamPrincipalCounter
 }
 
 func NewDashboardService(usageRepo UsageLogRepository, aggRepo DashboardAggregationRepository, cache DashboardStatsCache, cfg *config.Config) *DashboardService {
@@ -245,6 +253,9 @@ func (s *DashboardService) getCachedDashboardStats(ctx context.Context) (*usages
 		s.evictDashboardStatsCache(errors.New("仪表盘缓存缺少统计数据"))
 		return nil, false, ErrDashboardStatsCacheMiss
 	}
+	if s.teamPrincipals != nil && !entry.TeamPrincipalsExcluded {
+		return nil, false, ErrDashboardStatsCacheMiss
+	}
 
 	age := time.Since(time.Unix(entry.UpdatedAt, 0))
 	return entry.Stats, age <= s.cacheFreshTTL, nil
@@ -289,14 +300,40 @@ func (s *DashboardService) refreshDashboardStatsAsync() {
 }
 
 func (s *DashboardService) fetchDashboardStats(ctx context.Context) (*usagestats.DashboardStats, error) {
+	var stats *usagestats.DashboardStats
+	var err error
+	live := false
+	now := time.Now().UTC()
 	if !s.aggEnabled {
 		if fetcher, ok := s.usageRepo.(dashboardStatsRangeFetcher); ok {
-			now := time.Now().UTC()
 			start := truncateToDayUTC(now.AddDate(0, 0, -s.aggUsageDays))
-			return fetcher.GetDashboardStatsWithRange(ctx, start, now)
+			stats, err = fetcher.GetDashboardStatsWithRange(ctx, start, now)
+			live = true
 		}
 	}
-	return s.usageRepo.GetDashboardStats(ctx)
+	if !live {
+		stats, err = s.usageRepo.GetDashboardStats(ctx)
+	}
+	if err != nil || stats == nil || s.teamPrincipals == nil {
+		return stats, err
+	}
+	principals, err := s.teamPrincipals.DashboardTeamPrincipalCounts(ctx, now, live)
+	if err != nil {
+		return nil, fmt.Errorf("exclude team principals from dashboard user counts: %w", err)
+	}
+	view := *stats
+	view.TotalUsers = dashboardCountWithoutPrincipals(view.TotalUsers, principals.Total)
+	view.TodayNewUsers = dashboardCountWithoutPrincipals(view.TodayNewUsers, principals.Today)
+	view.ActiveUsers = dashboardCountWithoutPrincipals(view.ActiveUsers, principals.ActiveToday)
+	view.HourlyActiveUsers = dashboardCountWithoutPrincipals(view.HourlyActiveUsers, principals.ActiveHour)
+	return &view, nil
+}
+
+func dashboardCountWithoutPrincipals(count, principals int64) int64 {
+	if count < principals {
+		return 0
+	}
+	return count - principals
 }
 
 func (s *DashboardService) saveDashboardStatsCache(ctx context.Context, stats *usagestats.DashboardStats) {
@@ -305,8 +342,9 @@ func (s *DashboardService) saveDashboardStatsCache(ctx context.Context, stats *u
 	}
 
 	entry := dashboardStatsCacheEntry{
-		Stats:     stats,
-		UpdatedAt: time.Now().Unix(),
+		Stats:                  stats,
+		UpdatedAt:              time.Now().Unix(),
+		TeamPrincipalsExcluded: s.teamPrincipals != nil,
 	}
 	data, err := json.Marshal(entry)
 	if err != nil {

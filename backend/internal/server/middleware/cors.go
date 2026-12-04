@@ -62,7 +62,7 @@ func CORSWithDynamicOrigins(cfg config.CORSConfig, dynamicOrigins func() []strin
 	allowHeaders := []string{
 		"Content-Type", "Content-Length", "Accept-Encoding", "X-CSRF-Token", "Authorization",
 		"accept", "origin", "Cache-Control", "X-Requested-With", "X-API-Key", "X-Admin-UI-Request", "X-User-UI-Request",
-		"MCP-Protocol-Version", "MCP-Session-Id",
+		"MCP-Protocol-Version", "MCP-Session-Id", "X-Sub2-Project", "X-Team-Project",
 	}
 	// OpenAI Node SDK 会发送 x-stainless-* 请求头，需在 CORS 中显式放行。
 	openAIProperties := []string{
@@ -123,7 +123,7 @@ func CORSWithDynamicOrigins(cfg config.CORSConfig, dynamicOrigins func() []strin
 			}
 			c.Writer.Header().Set("Access-Control-Allow-Headers", allowHeadersValue)
 			c.Writer.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS, GET, PUT, DELETE, PATCH")
-			c.Writer.Header().Set("Access-Control-Expose-Headers", "ETag, Server-Timing, WWW-Authenticate")
+			c.Writer.Header().Set("Access-Control-Expose-Headers", "ETag, Server-Timing, WWW-Authenticate, X-Sub2-Billing-Reason, X-Sub2-Error-Code")
 			c.Writer.Header().Set("Access-Control-Max-Age", "86400")
 		}
 		// 处理预检请求

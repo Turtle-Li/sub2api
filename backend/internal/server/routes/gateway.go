@@ -41,6 +41,7 @@ func RegisterGatewayRoutes(
 	textBodyRoutes := map[string]bool{
 		"/v1/systemone":                   true,
 		"/v1/alpha/search":                true,
+		"/v1/completions":                 true,
 		"/v1/embeddings":                  true,
 		"/backend-api/codex/alpha/search": true,
 	}
@@ -138,6 +139,10 @@ func RegisterGatewayRoutes(
 				requestmodel.ResetRequestBody(c.Request, body)
 				models := requestmodel.FromBodyCandidates(c.FullPath(), c.GetHeader("Content-Type"), body)
 				if slices.Contains(models, service.MuseImageModel) || (len(models) == 0 && groupExplicitlyAllowsMuse(key.Group, service.MuseImageModel)) {
+					if key.IsTeamCredential() {
+						middleware.AbortWithError(c, http.StatusForbidden, "TEAM_ENDPOINT_NOT_SUPPORTED", "团队 API Key 不支持 Muse 异步生图。")
+						return
+					}
 					h.OpenAIGateway.MuseImages(c)
 					return
 				}
@@ -323,6 +328,49 @@ func RegisterGatewayRoutes(
 	}
 
 	// API网关（Claude API兼容）
+	messagesHandler := func(c *gin.Context) {
+		if isOpenAIResponsesCompatibleGatewayPlatform(c) {
+			h.OpenAIGateway.Messages(c)
+			return
+		}
+		h.Gateway.Messages(c)
+	}
+	responsesHandler := func(c *gin.Context) {
+		if isOpenAIResponsesCompatibleGatewayPlatform(c) {
+			h.OpenAIGateway.Responses(c)
+			return
+		}
+		h.Gateway.Responses(c)
+	}
+	chatCompletionsHandler := func(c *gin.Context) {
+		if isOpenAIResponsesCompatibleGatewayPlatform(c) {
+			h.OpenAIGateway.ChatCompletions(c)
+			return
+		}
+		h.Gateway.ChatCompletions(c)
+	}
+	completionsHandler := func(c *gin.Context) {
+		if getGroupPlatform(c) != service.PlatformOpenAI {
+			service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
+			c.JSON(http.StatusNotFound, gin.H{"error": gin.H{"type": "not_found_error", "message": "Legacy Completions require an OpenAI API key upstream"}})
+			return
+		}
+		h.OpenAIGateway.Completions(c)
+	}
+	embeddingsHandler := func(c *gin.Context) {
+		if !isOpenAIOnlyEndpointGatewayPlatform(c) {
+			service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
+			c.JSON(http.StatusNotFound, gin.H{
+				"error": gin.H{
+					"type":    "not_found_error",
+					"message": "Embeddings API is not supported for this platform",
+				},
+			})
+			return
+		}
+		h.OpenAIGateway.Embeddings(c)
+	}
+
 	gateway := r.Group("/v1")
 	gateway.Use(groupBodyLimit)
 	gateway.Use(clientRequestID)
@@ -337,13 +385,7 @@ func RegisterGatewayRoutes(
 	gateway.Use(requireGroupAnthropic)
 	{
 		// /v1/messages: auto-route based on group platform
-		gateway.POST("/messages", func(c *gin.Context) {
-			if isOpenAIResponsesCompatibleGatewayPlatform(c) {
-				h.OpenAIGateway.Messages(c)
-				return
-			}
-			h.Gateway.Messages(c)
-		})
+		gateway.POST("/messages", messagesHandler)
 		// System One carries only JSON text; groupBodyLimit applies the text body limit.
 		gateway.POST("/systemone", h.Gateway.SystemOne)
 		// /v1/messages/count_tokens: OpenAI bridges upstream, Grok estimates
@@ -359,45 +401,16 @@ func RegisterGatewayRoutes(
 		gateway.POST("/live", h.OpenAIGateway.Live)
 		gateway.GET("/live/:call_id", h.OpenAIGateway.LiveSideband)
 		// OpenAI Responses API: auto-route based on group platform
-		gateway.POST("/responses", func(c *gin.Context) {
-			if isOpenAIResponsesCompatibleGatewayPlatform(c) {
-				h.OpenAIGateway.Responses(c)
-				return
-			}
-			h.Gateway.Responses(c)
-		})
-		gateway.POST("/responses/*subpath", guardResponsesSubpath(func(c *gin.Context) {
-			if isOpenAIResponsesCompatibleGatewayPlatform(c) {
-				h.OpenAIGateway.Responses(c)
-				return
-			}
-			h.Gateway.Responses(c)
-		}))
+		gateway.POST("/responses", responsesHandler)
+		gateway.POST("/responses/*subpath", guardResponsesSubpath(responsesHandler))
 		gateway.POST("/alpha/search", h.OpenAIGateway.AlphaSearch)
 		gateway.GET("/responses", func(c *gin.Context) {
 			h.OpenAIGateway.ResponsesWebSocket(c)
 		})
 		// OpenAI Chat Completions API: auto-route based on group platform
-		gateway.POST("/chat/completions", func(c *gin.Context) {
-			if isOpenAIResponsesCompatibleGatewayPlatform(c) {
-				h.OpenAIGateway.ChatCompletions(c)
-				return
-			}
-			h.Gateway.ChatCompletions(c)
-		})
-		gateway.POST("/embeddings", func(c *gin.Context) {
-			if !isOpenAIOnlyEndpointGatewayPlatform(c) {
-				service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
-				c.JSON(http.StatusNotFound, gin.H{
-					"error": gin.H{
-						"type":    "not_found_error",
-						"message": "Embeddings API is not supported for this platform",
-					},
-				})
-				return
-			}
-			h.OpenAIGateway.Embeddings(c)
-		})
+		gateway.POST("/chat/completions", chatCompletionsHandler)
+		gateway.POST("/completions", completionsHandler)
+		gateway.POST("/embeddings", embeddingsHandler)
 		gateway.POST("/images/generations", museImagesGeneration)
 		gateway.POST("/images/edits", museImagesEdit)
 		gateway.POST("/images/generations/async", museImagesAsync)
@@ -522,13 +535,7 @@ func RegisterGatewayRoutes(
 	}
 
 	// OpenAI Responses API（不带v1前缀的别名）— auto-route based on group platform
-	responsesHandler := func(c *gin.Context) {
-		if isOpenAIResponsesCompatibleGatewayPlatform(c) {
-			h.OpenAIGateway.Responses(c)
-			return
-		}
-		h.Gateway.Responses(c)
-	}
+
 	// 根路径别名共用中间件链：白名单准入在 apiKeyAuth 之后、compositeTarget
 	// 之前，避免逐条路由手工维护链导致漏挂。
 	rootRoute := func(method, path string, limit gin.HandlerFunc, handler gin.HandlerFunc) {
@@ -562,28 +569,32 @@ func RegisterGatewayRoutes(
 		codexDirect.GET("/models", codexModelsHandler)
 	}
 	// OpenAI Chat Completions API（不带v1前缀的别名）— auto-route based on group platform
-	rootRoute(http.MethodPost, "/chat/completions", bodyLimit, func(c *gin.Context) {
-		if isOpenAIResponsesCompatibleGatewayPlatform(c) {
-			h.OpenAIGateway.ChatCompletions(c)
-			return
-		}
-		h.Gateway.ChatCompletions(c)
-	})
-	rootRoute(http.MethodPost, "/embeddings", textBodyLimit, func(c *gin.Context) {
-		if !isOpenAIOnlyEndpointGatewayPlatform(c) {
-			service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
-			c.JSON(http.StatusNotFound, gin.H{
-				"error": gin.H{
-					"type":    "not_found_error",
-					"message": "Embeddings API is not supported for this platform",
-				},
-			})
-			return
-		}
-		h.OpenAIGateway.Embeddings(c)
-	})
+	rootRoute(http.MethodPost, "/chat/completions", bodyLimit, chatCompletionsHandler)
+	rootRoute(http.MethodPost, "/completions", textBodyLimit, completionsHandler)
+	rootRoute(http.MethodPost, "/embeddings", textBodyLimit, embeddingsHandler)
 	rootRoute(http.MethodPost, "/images/generations", bodyLimit, museImagesGeneration)
 	rootRoute(http.MethodPost, "/images/edits", bodyLimit, museImagesEdit)
+	rootRoute(http.MethodPost, "/messages", bodyLimit, messagesHandler)
+	rootRoute(http.MethodGet, "/usage", bodyLimit, h.Gateway.Usage)
+	for _, route := range []struct {
+		method, path string
+		limit, serve gin.HandlerFunc
+	}{
+		{http.MethodPost, "/messages", bodyLimit, messagesHandler},
+		{http.MethodPost, "/chat/completions", bodyLimit, chatCompletionsHandler},
+		{http.MethodPost, "/completions", textBodyLimit, completionsHandler},
+		{http.MethodPost, "/responses", bodyLimit, responsesHandler},
+		{http.MethodPost, "/responses/*subpath", bodyLimit, guardResponsesSubpath(responsesHandler)},
+		{http.MethodGet, "/responses", bodyLimit, h.OpenAIGateway.ResponsesWebSocket},
+		{http.MethodPost, "/embeddings", textBodyLimit, embeddingsHandler},
+		{http.MethodPost, "/images/generations", bodyLimit, museImagesGeneration},
+		{http.MethodPost, "/images/edits", bodyLimit, museImagesEdit},
+		{http.MethodGet, "/models", bodyLimit, modelsHandler},
+		{http.MethodGet, "/models/:model", bodyLimit, h.Gateway.Models},
+		{http.MethodGet, "/usage", bodyLimit, h.Gateway.Usage},
+	} {
+		rootRoute(route.method, "/openai/v1"+route.path, route.limit, route.serve)
+	}
 	rootRoute(http.MethodPost, "/images/generations/async", bodyLimit, museImagesAsync)
 	rootRoute(http.MethodPost, "/images/edits/async", bodyLimit, museImagesAsync)
 	rootRoute(http.MethodPost, "/images/tasks", bodyLimit, h.OpenAIGateway.MuseImages)

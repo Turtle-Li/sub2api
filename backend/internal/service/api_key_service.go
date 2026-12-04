@@ -294,6 +294,7 @@ type RateLimitCacheInvalidator interface {
 }
 
 type APIKeyService struct {
+	teamSettings                *SettingService
 	meteredBalanceCache         *BillingCacheService
 	apiKeyRepo                  APIKeyRepository
 	userRepo                    UserRepository
@@ -412,6 +413,9 @@ func (s *APIKeyService) GenerateKey() (string, error) {
 
 // ValidateCustomKey 验证自定义API Key格式
 func (s *APIKeyService) ValidateCustomKey(key string) error {
+	if IsTeamKeyCredential(key) {
+		return ErrAPIKeyInvalidChars
+	}
 	// 检查长度
 	if len(key) < 16 {
 		return ErrAPIKeyTooShort

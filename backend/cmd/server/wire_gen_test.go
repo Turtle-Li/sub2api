@@ -101,6 +101,7 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		nil, // paymentMonthlyResetCardDelivery
 		nil, // paymentRefundReconciliation
 		nil, // invoiceNotifications
+		nil, // teamBudgetAlerts
 		nil, // shopNotifications
 		nil, // feishuPaymentIncidents
 		nil, // operationalAlerts

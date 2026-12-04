@@ -77,6 +77,9 @@ func (r *userRepository) BatchDisableUsers(ctx context.Context, userIDs []int64)
 	if r.client == nil {
 		return nil, fmt.Errorf("ent client is not configured")
 	}
+	if err := r.rejectTeamPrincipalIDs(ctx, userIDs); err != nil {
+		return nil, err
+	}
 	tx, err := r.client.Tx(ctx)
 	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
 		return nil, err

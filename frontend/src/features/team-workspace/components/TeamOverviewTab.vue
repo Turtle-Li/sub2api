@@ -1,0 +1,353 @@
+<template>
+  <div class="space-y-6">
+    <!-- Member scoped notice -->
+    <div
+      v-if="!isManager"
+      class="rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-3 text-sm text-blue-800 dark:border-blue-900/50 dark:bg-blue-950/30 dark:text-blue-200"
+    >
+      {{ t('team.overview.memberNotice') }}
+    </div>
+
+    <!-- Top KPI cards -->
+    <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div
+        v-if="isManager"
+        class="rounded-xl border border-gray-200 bg-white p-5 dark:border-dark-700 dark:bg-dark-800"
+      >
+        <div class="flex items-start justify-between gap-2">
+          <div>
+            <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('team.overview.walletBalance') }}</p>
+            <p class="mt-2 text-2xl font-semibold tracking-tight text-gray-900 tabular-nums dark:text-white">
+              {{ formatCredit(wallet?.balance) }}
+            </p>
+          </div>
+          <span
+            class="inline-flex rounded-full px-2 py-0.5 text-xs font-medium"
+            :class="team.status === 'active'
+              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+              : 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300'"
+          >
+            {{ t(`team.status.${team.status}`) }}
+          </span>
+        </div>
+        <div class="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-500 tabular-nums dark:text-gray-400">
+          <span>{{ t('team.overview.frozenBalance') }}: {{ formatCredit(wallet?.frozen_balance) }}</span>
+          <span>{{ t('team.overview.refundablePaid') }}: {{ formatCredit(wallet?.wallet_available_paid) }}</span>
+        </div>
+        <div v-if="writesEnabled && team.status === 'active'" class="mt-4 flex flex-wrap gap-2">
+          <button type="button" class="btn btn-primary btn-xs" @click="emit('navigate-billing', 'recharge')">
+            {{ t('team.overview.quickRecharge') }}
+          </button>
+          <button
+            v-if="isOwner"
+            type="button"
+            class="btn btn-secondary btn-xs"
+            @click="emit('navigate-billing', 'transfer')"
+          >
+            {{ t('team.overview.quickTransfer') }}
+          </button>
+        </div>
+      </div>
+
+      <div class="rounded-xl border border-gray-200 bg-white p-5 dark:border-dark-700 dark:bg-dark-800">
+        <p class="text-xs font-medium text-gray-500 dark:text-gray-400">
+          {{ t('team.overview.periodSpend', { days: trendDays }) }}
+        </p>
+        <p class="mt-2 text-2xl font-semibold tracking-tight text-gray-900 tabular-nums dark:text-white">
+          {{ formatCredit(overview?.debited_amount) }}
+        </p>
+        <p class="mt-3 text-xs text-gray-500 tabular-nums dark:text-gray-400">
+          Token: {{ formatTokens((overview?.input_tokens ?? 0) + (overview?.output_tokens ?? 0)) }}
+        </p>
+      </div>
+
+      <div class="rounded-xl border border-gray-200 bg-white p-5 dark:border-dark-700 dark:bg-dark-800">
+        <p class="text-xs font-medium text-gray-500 dark:text-gray-400">
+          {{ t('team.overview.periodRequests', { days: trendDays }) }}
+        </p>
+        <p class="mt-2 text-2xl font-semibold tracking-tight text-gray-900 tabular-nums dark:text-white">
+          {{ (overview?.request_count ?? 0).toLocaleString() }}
+        </p>
+        <p class="mt-3 text-xs text-gray-500 tabular-nums dark:text-gray-400">
+          Cache Read: {{ formatTokens(overview?.cache_read_tokens) }}
+        </p>
+      </div>
+
+      <div class="rounded-xl border border-gray-200 bg-white p-5 dark:border-dark-700 dark:bg-dark-800">
+        <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('team.overview.cacheHitRate') }}</p>
+        <p class="mt-2 text-2xl font-semibold tracking-tight text-gray-900 tabular-nums dark:text-white">
+          {{ formatCacheHitRate(overview?.cache_hit_rate) }}
+        </p>
+        <div v-if="isManager" class="mt-3 text-xs text-gray-500 dark:text-gray-400">
+          {{ t('team.overview.billingTimezone') }}: {{ team.billing_timezone || 'Asia/Shanghai' }}
+        </div>
+      </div>
+    </div>
+
+    <!-- Team / Self Budget Watermarks & Quick Policy Meta -->
+    <div class="grid gap-4 lg:grid-cols-3">
+      <div class="rounded-xl border border-gray-200 bg-white p-5 lg:col-span-2 dark:border-dark-700 dark:bg-dark-800">
+        <div class="mb-4 flex items-center justify-between">
+          <h3 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('team.overview.budgetTitle') }}</h3>
+          <div class="inline-flex rounded-lg border border-gray-200 p-0.5 text-xs dark:border-dark-600">
+            <button
+              type="button"
+              class="rounded-md px-2.5 py-1 transition"
+              :class="trendDays === 7 ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900' : 'text-gray-600 dark:text-gray-300'"
+              @click="changeDays(7)"
+            >
+              7D
+            </button>
+            <button
+              type="button"
+              class="rounded-md px-2.5 py-1 transition"
+              :class="trendDays === 30 ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900' : 'text-gray-600 dark:text-gray-300'"
+              @click="changeDays(30)"
+            >
+              30D
+            </button>
+          </div>
+        </div>
+
+        <div class="grid gap-4 sm:grid-cols-2">
+          <BudgetProgressBar
+            :label="t('team.common.daily')"
+            :spent="isManager ? team.daily_spent : selfMember?.daily_spent"
+            :cap="isManager ? team.daily_budget_cap : selfMember?.daily_budget_cap"
+            :alert-threshold-pct="isManager ? team.alert_threshold_pct : selfMember?.alert_threshold_pct"
+          />
+          <BudgetProgressBar
+            :label="t('team.common.monthly')"
+            :spent="isManager ? team.monthly_spent : selfMember?.monthly_spent"
+            :cap="isManager ? team.monthly_budget_cap : selfMember?.monthly_budget_cap"
+            :alert-threshold-pct="isManager ? team.alert_threshold_pct : selfMember?.alert_threshold_pct"
+          />
+        </div>
+
+        <!-- Lightweight Trend Bar Chart -->
+        <div class="mt-6">
+          <div class="mb-2 flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
+            <span>{{ t('team.overview.trendTitle') }}</span>
+            <span v-if="loadingTrend">{{ t('common.loading') }}</span>
+          </div>
+          <div
+            v-if="trend.length === 0"
+            class="flex h-28 items-center justify-center rounded-lg bg-gray-50 text-xs text-gray-400 dark:bg-dark-900/60"
+          >
+            {{ t('team.common.noData') }}
+          </div>
+          <div v-else class="flex h-32 items-end gap-1.5 rounded-lg bg-gray-50 px-3 pb-2 pt-4 dark:bg-dark-900/60">
+            <div
+              v-for="point in trend"
+              :key="point.key"
+              class="group relative flex flex-1 flex-col items-center justify-end h-full"
+              :title="`${point.key} | ${formatCredit(point.debited_amount)} | Cache ${formatCacheHitRate(point.cache_hit_rate)}`"
+            >
+              <div
+                class="w-full max-w-[24px] rounded-t bg-primary-500/85 transition group-hover:bg-primary-600"
+                :style="{ height: `${Math.max(6, (point.debited_amount / maxTrendDebit) * 100)}%` }"
+              />
+              <span class="mt-1 hidden text-[10px] text-gray-400 sm:block">
+                {{ point.key.slice(5) }}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Governance Meta -->
+      <div class="rounded-xl border border-gray-200 bg-white p-5 dark:border-dark-700 dark:bg-dark-800">
+        <h3 class="text-sm font-semibold text-gray-900 dark:text-white">{{ team.name }}</h3>
+        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ team.description || team.slug }}</p>
+        <dl class="mt-4 space-y-3 border-t border-gray-100 pt-4 text-xs dark:border-dark-700">
+          <div class="flex items-center justify-between">
+            <dt class="text-gray-500 dark:text-gray-400">{{ t('team.common.role') }}</dt>
+            <dd class="font-medium text-gray-900 dark:text-white">{{ t(`team.roles.${team.role}`) }}</dd>
+          </div>
+          <div v-if="isManager" class="flex items-center justify-between">
+            <dt class="text-gray-500 dark:text-gray-400">{{ t('team.overview.concurrencyRpm') }}</dt>
+            <dd class="font-medium tabular-nums text-gray-900 dark:text-white">
+              {{ team.concurrency || t('team.common.unlimited') }} / {{ team.rpm_limit || t('team.common.unlimited') }}
+            </dd>
+          </div>
+          <div v-if="isManager" class="flex items-center justify-between">
+            <dt class="text-gray-500 dark:text-gray-400">{{ t('team.overview.allowedGroups') }}</dt>
+            <dd class="font-medium tabular-nums text-gray-900 dark:text-white">
+              {{ team.allowed_group_ids?.length ?? 0 }}
+            </dd>
+          </div>
+          <div v-if="!isManager && selfMember" class="flex items-center justify-between">
+            <dt class="text-gray-500 dark:text-gray-400">{{ t('team.overview.concurrencyRpm') }}</dt>
+            <dd class="font-medium tabular-nums text-gray-900 dark:text-white">
+              {{ selfMember.concurrency_limit || t('team.common.unlimited') }} / {{ selfMember.rpm_limit || t('team.common.unlimited') }}
+            </dd>
+          </div>
+        </dl>
+      </div>
+    </div>
+
+    <!-- Top Members & Top Projects -->
+    <div v-if="isManager" class="grid gap-4 lg:grid-cols-2">
+      <div class="rounded-xl border border-gray-200 bg-white p-5 dark:border-dark-700 dark:bg-dark-800">
+        <h3 class="mb-3 text-sm font-semibold text-gray-900 dark:text-white">{{ t('team.overview.topMembers') }}</h3>
+        <div v-if="topMembers.length === 0" class="py-6 text-center text-xs text-gray-400">
+          {{ t('team.common.noData') }}
+        </div>
+        <div v-else class="divide-y divide-gray-100 dark:divide-dark-700">
+          <div
+            v-for="row in topMembers.slice(0, 5)"
+            :key="String(row.key ?? 'none')"
+            class="flex items-center justify-between py-2.5 text-sm"
+          >
+            <div class="min-w-0 pr-3">
+              <p class="truncate font-medium text-gray-900 dark:text-white">{{ memberLabel(row.key) }}</p>
+              <p class="text-xs text-gray-500 tabular-nums dark:text-gray-400">
+                {{ row.request_count }} req · Cache {{ formatCacheHitRate(row.cache_hit_rate) }}
+              </p>
+            </div>
+            <span class="font-semibold tabular-nums text-gray-900 dark:text-white">
+              {{ formatCredit(row.debited_amount) }}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div class="rounded-xl border border-gray-200 bg-white p-5 dark:border-dark-700 dark:bg-dark-800">
+        <h3 class="mb-3 text-sm font-semibold text-gray-900 dark:text-white">{{ t('team.overview.topProjects') }}</h3>
+        <div v-if="topProjects.length === 0" class="py-6 text-center text-xs text-gray-400">
+          {{ t('team.common.noData') }}
+        </div>
+        <div v-else class="divide-y divide-gray-100 dark:divide-dark-700">
+          <div
+            v-for="row in topProjects.slice(0, 5)"
+            :key="String(row.key ?? 'none')"
+            class="flex items-center justify-between py-2.5 text-sm"
+          >
+            <div class="min-w-0 pr-3">
+              <p class="truncate font-medium text-gray-900 dark:text-white">
+                {{ row.key || t('team.reports.unattributed') }}
+              </p>
+              <p class="text-xs text-gray-500 tabular-nums dark:text-gray-400">
+                {{ row.request_count }} req · Cache {{ formatCacheHitRate(row.cache_hit_rate) }}
+              </p>
+            </div>
+            <span class="font-semibold tabular-nums text-gray-900 dark:text-white">
+              {{ formatCredit(row.debited_amount) }}
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { teamAPI } from '@/api/team'
+import type {
+  Team,
+  TeamMember,
+  TeamReportBreakdownItem,
+  TeamReportMetrics,
+  TeamReportTrendItem,
+  TeamWallet,
+} from '@/types/team'
+import BudgetProgressBar from './BudgetProgressBar.vue'
+import {
+  buildReportRange,
+  formatCacheHitRate,
+  formatCredit,
+  formatTokens,
+  isTeamManagerRole,
+  isTeamOwnerRole,
+} from '../utils'
+
+const props = defineProps<{
+  team: Team
+  wallet: TeamWallet | null
+  members: TeamMember[]
+  writesEnabled: boolean
+}>()
+
+const emit = defineEmits<{
+  (event: 'navigate-billing', action: 'recharge' | 'transfer'): void
+}>()
+
+const { t } = useI18n()
+
+const trendDays = ref<7 | 30>(7)
+const loadingTrend = ref(false)
+const overview = ref<TeamReportMetrics | null>(null)
+const trend = ref<TeamReportTrendItem[]>([])
+const topMembers = ref<TeamReportBreakdownItem[]>([])
+const topProjects = ref<TeamReportBreakdownItem[]>([])
+
+const isManager = computed(() => isTeamManagerRole(props.team.role))
+const isOwner = computed(() => isTeamOwnerRole(props.team.role))
+const selfMember = computed(() => props.members[0] || null)
+
+const memberMap = computed(() => {
+  const m = new Map<string, TeamMember>()
+  for (const item of props.members) {
+    m.set(String(item.user_id), item)
+  }
+  return m
+})
+
+const maxTrendDebit = computed(() => {
+  const max = trend.value.reduce((acc, item) => Math.max(acc, item.debited_amount || 0), 0)
+  return max > 0 ? max : 1
+})
+
+function memberLabel(rawKey: string | null): string {
+  if (!rawKey) return t('team.reports.unattributed')
+  const member = memberMap.value.get(rawKey)
+  if (!member) return `#${rawKey}`
+  return member.username ? `${member.username} (${member.email})` : member.email || `#${rawKey}`
+}
+
+async function loadAnalytics() {
+  loadingTrend.value = true
+  try {
+    const range = buildReportRange(trendDays.value === 7 ? '7d' : '30d')
+    const [ov, tr] = await Promise.all([
+      teamAPI.getReportOverview(props.team.id, range),
+      teamAPI.getReportTrend(props.team.id, range),
+    ])
+    overview.value = ov
+    trend.value = tr
+    if (isManager.value) {
+      const [mList, pList] = await Promise.all([
+        teamAPI.getReportBreakdown(props.team.id, { ...range, dimension: 'member' }),
+        teamAPI.getReportBreakdown(props.team.id, { ...range, dimension: 'project' }),
+      ])
+      topMembers.value = mList
+      topProjects.value = pList
+    } else {
+      topMembers.value = []
+      topProjects.value = []
+    }
+  } catch {
+    // Non-fatal overview fetch error; keep prior values cleared cleanly
+    overview.value = null
+    trend.value = []
+  } finally {
+    loadingTrend.value = false
+  }
+}
+
+function changeDays(days: 7 | 30) {
+  if (trendDays.value === days) return
+  trendDays.value = days
+  void loadAnalytics()
+}
+
+watch(
+  () => [props.team.id, props.team.role],
+  () => {
+    void loadAnalytics()
+  },
+  { immediate: true }
+)
+</script>

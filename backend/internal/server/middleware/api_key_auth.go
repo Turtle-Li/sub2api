@@ -129,6 +129,10 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 
 // admitLoadedAPIKey shares authorization and billing admission across key and session credentials.
 func admitLoadedAPIKey(c *gin.Context, apiKey *service.APIKey, apiKeyService apiKeyLastUsedToucher, subscriptionService *service.SubscriptionService, cfg *config.Config) {
+	apiKey, admitted := teamGate.AdmitAPIKey(c, apiKey, apiKeyService)
+	if !admitted {
+		return
+	}
 	// apiKey 已加载（含 User/Group）。即便后续因分组停用/Key 停用/用户停用/
 	// IP 限制等早退中断，也让 Ops 错误日志能回退取到 user/group/platform。
 	SetOpsFallbackAPIKey(c, apiKey)
@@ -193,7 +197,9 @@ func admitLoadedAPIKey(c *gin.Context, apiKey *service.APIKey, apiKeyService api
 	}
 	// All registered GETs on this closed media-only router are non-submitting.
 	scopedMediaRead := c.Request.Method == http.MethodGet && c.GetString(StudioAgentKindKey) != ""
-	skipBilling := scopedMediaRead || c.Request.URL.Path == "/v1/usage" || billingInfoRequest ||
+	usageRead := c.Request.URL.Path == "/v1/usage" || c.FullPath() == "/usage" || c.FullPath() == "/openai/v1/usage" ||
+		(apiKey.Team != nil && c.FullPath() == "/antigravity/v1/usage")
+	skipBilling := scopedMediaRead || usageRead || billingInfoRequest ||
 		isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path) || boundVideoRead
 
 	// ── 4. SimpleMode → early return ─────────────────────────────
@@ -310,6 +316,11 @@ func admitLoadedAPIKey(c *gin.Context, apiKey *service.APIKey, apiKeyService api
 				return
 			}
 			if apiKeyBalanceBelowAuthThreshold(balance, cfg) {
+				if apiKey.Team != nil {
+					c.Header(service.TeamBillingReasonHeader, "TEAM_INSUFFICIENT_BALANCE")
+					abortWithClientBillingError(c, 403, "INSUFFICIENT_BALANCE", "团队钱包余额不足，请联系团队管理员充值。")
+					return
+				}
 				message := "Insufficient account balance"
 				if isOpenAICompatibleAPIKeyRequest(c) {
 					message = "账户余额不足，请充值后再试。"

@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -21,6 +22,14 @@ import (
 // ChatCompletions handles OpenAI Chat Completions API requests.
 // POST /v1/chat/completions
 func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
+	h.openAITextCompletions(c, false)
+}
+
+func (h *OpenAIGatewayHandler) Completions(c *gin.Context) {
+	h.openAITextCompletions(c, true)
+}
+
+func (h *OpenAIGatewayHandler) openAITextCompletions(c *gin.Context, legacy bool) {
 	streamStarted := false
 	defer h.recoverResponsesPanic(c, &streamStarted)
 
@@ -74,6 +83,16 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "model is required")
 		return
 	}
+	protocol := service.ContentModerationProtocolOpenAIChat
+	capability := service.OpenAIEndpointCapabilityChatCompletions
+	if legacy {
+		if !validLegacyCompletionPrompt(gjson.GetBytes(body, "prompt")) {
+			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "prompt must be a string or a nonempty array of strings")
+			return
+		}
+		protocol = service.ContentModerationProtocolOpenAICompletion
+		capability = service.OpenAIEndpointCapabilityCompletions
+	}
 	reqModel := modelResult.String()
 	ensureCompositeTargetPlatform(c, apiKey, reqModel)
 	if !openAICompatibleTextTargetAllowed(c, apiKey, reqModel) {
@@ -105,7 +124,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 	setOpsRequestContext(c, reqModel, reqStream)
 	setOpsEndpointContext(c, "", int16(service.RequestTypeFromLegacy(reqStream, false)))
 
-	if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIChat, reqModel, body); decision != nil && !decision.AllowNextStage {
+	if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, protocol, reqModel, body); decision != nil && !decision.AllowNextStage {
 		h.openAISecurityAuditError(c, decision)
 		return
 	}
@@ -137,7 +156,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 
 	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
 		reqLog.Info("openai_chat_completions.billing_eligibility_check_failed", zap.Error(err))
-		status, code, message, retryAfter := billingErrorDetails(err)
+		status, code, message, retryAfter := billingErrorDetails(err, c)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
@@ -146,7 +165,19 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 	}
 
 	// 余额模式在途预留：防止并发请求在预检时看到同一份余额而集体透支。
-	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, body))
+	estimateRequest := tokenInflightEstimate(reqModel, body)
+	if legacy {
+		promptCount := max(1, len(gjson.GetBytes(body, "prompt").Array()))
+		choices := max(1, gjson.GetBytes(body, "n").Int(), gjson.GetBytes(body, "best_of").Int())
+		if choices > 128 || promptCount > 128 || (estimateRequest.MaxTokens > 0 && estimateRequest.MaxTokens > math.MaxInt/(promptCount*int(choices))) {
+			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Completions request exceeds the maximum supported token estimate")
+			return
+		}
+		// The upstream legacy default is 16 tokens per prompt/candidate.
+		estimateRequest.MaxTokens = max(16, estimateRequest.MaxTokens) * promptCount * int(choices)
+		estimateRequest.Units = promptCount * int(choices)
+	}
+	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, estimateRequest)
 	if err != nil {
 		reqLog.Info("openai_chat_completions.inflight_reservation_rejected", zap.Error(err))
 		status, code, message, retryAfter := billingErrorDetails(err)
@@ -187,7 +218,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			forwardModel,
 			failedAccountIDs,
 			service.OpenAIUpstreamTransportAny,
-			service.OpenAIEndpointCapabilityChatCompletions,
+			capability,
 			false,
 			false,
 			true,
@@ -263,7 +294,11 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 					accountReleaseFunc()
 				}
 			}()
-			return h.gatewayService.ForwardAsChatCompletions(service.WithPaidFallbackPublicModel(service.ContextWithSelectionProfitGate(c.Request.Context(), selection), reqModel), c, account, forwardBody, promptCacheKey, "")
+			forwardCtx := service.WithPaidFallbackPublicModel(service.ContextWithSelectionProfitGate(c.Request.Context(), selection), reqModel)
+			if legacy {
+				return h.gatewayService.ForwardAsCompletions(forwardCtx, c, account, forwardBody)
+			}
+			return h.gatewayService.ForwardAsChatCompletions(forwardCtx, c, account, forwardBody, promptCacheKey, "")
 		}()
 		var cyberBlockBodyChat []byte
 		if service.GetOpsCyberPolicy(c) != nil {
@@ -452,4 +487,21 @@ func resolveOpenAIUpstreamEndpoint(c *gin.Context, account *service.Account, res
 		return EndpointChatCompletions
 	}
 	return GetUpstreamEndpoint(c, account.Platform)
+}
+
+// Token-ID prompts cannot be audited with the gateway's text policy.
+func validLegacyCompletionPrompt(prompt gjson.Result) bool {
+	if prompt.Type == gjson.String {
+		return true
+	}
+	items := prompt.Array()
+	if !prompt.IsArray() || len(items) == 0 {
+		return false
+	}
+	for _, item := range items {
+		if item.Type != gjson.String {
+			return false
+		}
+	}
+	return true
 }

@@ -119,6 +119,9 @@ func reserveInflightBalance(
 	}
 	ctx, done, err := reserveInflightBalanceCtx(c.Request.Context(), billing, estimator, apiKey, subscription, req)
 	if err != nil {
+		if reason := service.TeamBillingReason(err); reason != "" {
+			c.Header(service.TeamBillingReasonHeader, reason)
+		}
 		return inflightNoop, err
 	}
 	c.Request = c.Request.WithContext(ctx)
@@ -135,20 +138,32 @@ func reserveInflightBalanceCtx(
 	subscription *service.UserSubscription,
 	req service.InflightEstimateRequest,
 ) (context.Context, func(), error) {
-	if billing == nil || estimator == nil || apiKey == nil || apiKey.User == nil || !billing.InflightReservationEnabled() {
+	if apiKey == nil || apiKey.User == nil {
+		return ctx, inflightNoop, nil
+	}
+	if billing == nil || estimator == nil {
+		if apiKey.Team != nil {
+			return ctx, inflightNoop, service.ErrTeamBillingUnavailable
+		}
+		return ctx, inflightNoop, nil
+	}
+	if apiKey.Team == nil && !billing.InflightReservationEnabled() {
 		return ctx, inflightNoop, nil
 	}
 	if apiKey.Group != nil && apiKey.Group.IsSubscriptionType() && subscription != nil {
 		return ctx, inflightNoop, nil
 	}
 	estimate, priced := estimator.EstimateInflightReservation(ctx, apiKey, req)
+	if !priced && apiKey.Team != nil {
+		return ctx, inflightNoop, service.ErrTeamBillingUnavailable
+	}
 	if !priced && billing.InflightReservationFailClosedOnUnpriced() {
 		return ctx, inflightNoop, service.ErrInsufficientBalance
 	}
 	if estimate <= 0 {
 		return ctx, inflightNoop, nil
 	}
-	res, err := billing.ReserveInflight(ctx, apiKey.User, apiKey.Group, subscription, estimate)
+	res, err := billing.ReserveGatewayInflight(ctx, apiKey, subscription, estimate)
 	if err != nil {
 		return ctx, inflightNoop, err
 	}

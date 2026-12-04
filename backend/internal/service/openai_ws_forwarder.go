@@ -292,6 +292,8 @@ type OpenAIWSIngressHooks struct {
 	TurnStarted             func(turn int, startedAt time.Time)
 	BeforeTurn              func(turn int) error
 	BeforeRequest           func(turn int, payload []byte, originalModel string) error
+	// ValidateControlFrame checks original session updates before passthrough.
+	ValidateControlFrame func(payload []byte) error
 	// TransformRequest runs after security/policy checks and before the payload
 	// is forwarded. The first frame may already have been transformed by the
 	// handler; callers can return it unchanged for turn 1. Implementations must

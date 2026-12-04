@@ -41,6 +41,7 @@ type UsageBillingCommand struct {
 	MediaType           string
 
 	DisallowBonusBalance bool // Media billed against permanent credit only; not part of request identity.
+	TeamBilling          *TeamUsageBilling
 	BalanceCost          float64
 	SubscriptionCost     float64
 	APIKeyQuotaCost      float64
