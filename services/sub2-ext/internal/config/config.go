@@ -36,6 +36,7 @@ type Config struct {
 	ListenAddress      string
 	PGDSN              string
 	MaxConns           int32
+	MaintenancePaused  bool
 	CoreBaseURL        string
 	OutboundFile       string
 	Outbound           Keys
@@ -53,6 +54,13 @@ func Defaults() Config {
 
 func FromEnv() (Config, error) {
 	c := Defaults()
+	if raw, ok := os.LookupEnv("SUB2_EXT_MAINTENANCE_PAUSED"); ok {
+		value, err := strconv.ParseBool(raw)
+		if err != nil {
+			return Config{}, errors.New("SUB2_EXT_MAINTENANCE_PAUSED must be a boolean")
+		}
+		c.MaintenancePaused = value
+	}
 	for name, dst := range map[string]*string{
 		"LISTEN_ADDRESS": &c.ListenAddress, "PG_DSN": &c.PGDSN, "CORE_BASE_URL": &c.CoreBaseURL,
 		"OUTBOUND_FILE": &c.OutboundFile, "OUTBOUND_SECRET": &c.Outbound.Secret, "OUTBOUND_PREVIOUS_SECRET": &c.Outbound.PreviousSecret,

@@ -1,0 +1,173 @@
+{
+  "enabled": true,
+  "card_assets_base_url": "",
+  "holo_chance": 0.03,
+  "max_copies_per_card": 20,
+  "recent_drops_limit": 20,
+  "drop_event_retention": 100,
+  "rarity_weights": {
+    "common": 58,
+    "rare": 26,
+    "epic": 11,
+    "legendary": 4.2,
+    "mythic": 0.8
+  },
+  "salvage_shards": {
+    "common": 10,
+    "rare": 25,
+    "epic": 60,
+    "legendary": 180,
+    "mythic": 500
+  },
+  "holo_upgrade_shards": {
+    "common": 100,
+    "rare": 250,
+    "epic": 600,
+    "legendary": 1500,
+    "mythic": 4000
+  },
+  "packs": {
+    "max_open_quantity": 10,
+    "all": {
+      "enabled": true,
+      "cost_shards": 120
+    },
+    "series": {
+      "enabled": true,
+      "cost_shards": 180
+    },
+    "premium": {
+      "enabled": true,
+      "cost_shards": 600,
+      "rarity_weights": {
+        "epic": 72,
+        "legendary": 23,
+        "mythic": 5
+      }
+    }
+  },
+  "series": [
+    {
+      "key": "protocol_chronicles",
+      "name": "协议与状态码",
+      "code_prefix": "P",
+      "sort_order": 10,
+      "enabled": true
+    },
+    {
+      "key": "neural_pantheon",
+      "name": "算力圣殿",
+      "code_prefix": "N",
+      "sort_order": 20,
+      "enabled": true
+    },
+    {
+      "key": "midnight_coder",
+      "name": "深夜码农物语",
+      "code_prefix": "D",
+      "sort_order": 30,
+      "enabled": true
+    },
+    {
+      "key": "compute_meadow",
+      "name": "算力农庄秘境",
+      "code_prefix": "F",
+      "sort_order": 40,
+      "enabled": true
+    },
+    {
+      "key": "arcade_relics",
+      "name": "摸鱼街机与龟壳圣物",
+      "code_prefix": "A",
+      "sort_order": 50,
+      "enabled": true
+    }
+  ],
+  "sources": {
+    "api_usage": {
+      "enabled": true,
+      "curve": [
+        {
+          "amount": 0.001,
+          "chance": 0.002
+        },
+        {
+          "amount": 0.1,
+          "chance": 0.012
+        },
+        {
+          "amount": 1.0,
+          "chance": 0.035
+        },
+        {
+          "amount": 10.0,
+          "chance": 0.06
+        }
+      ],
+      "max_chance": 0.06,
+      "image_multiplier": 1.0,
+      "daily_soft_cap": 6,
+      "after_cap_multiplier": 0,
+      "series_weights": {
+        "protocol_chronicles": 32,
+        "neural_pantheon": 32,
+        "midnight_coder": 26,
+        "compute_meadow": 4,
+        "arcade_relics": 6
+      }
+    },
+    "farm_harvest": {
+      "enabled": true,
+      "crop_chances": {
+        "flash_sprout": 0.08,
+        "sonnet_berry": 0.18,
+        "opus_melon": 0.35,
+        "cache_lotus": 0.4
+      },
+      "default_chance": 0.08,
+      "daily_soft_cap": 8,
+      "after_cap_multiplier": 0,
+      "series_weights": {
+        "protocol_chronicles": 6,
+        "neural_pantheon": 6,
+        "midnight_coder": 6,
+        "compute_meadow": 76,
+        "arcade_relics": 6
+      }
+    },
+    "checkin": {
+      "enabled": true,
+      "daily_chance": 0.15,
+      "streak_node_chance": 1.0,
+      "series_weights": {
+        "protocol_chronicles": 8,
+        "neural_pantheon": 8,
+        "midnight_coder": 50,
+        "compute_meadow": 4,
+        "arcade_relics": 30
+      }
+    },
+    "lottery": {
+      "enabled": true,
+      "chance": 0.25,
+      "series_weights": {
+        "protocol_chronicles": 6,
+        "neural_pantheon": 6,
+        "midnight_coder": 20,
+        "compute_meadow": 8,
+        "arcade_relics": 60
+      }
+    },
+    "minigame": {
+      "enabled": true,
+      "chance": 0.2,
+      "series_weights": {
+        "protocol_chronicles": 6,
+        "neural_pantheon": 6,
+        "midnight_coder": 10,
+        "compute_meadow": 8,
+        "arcade_relics": 70
+      }
+    }
+  }
+}

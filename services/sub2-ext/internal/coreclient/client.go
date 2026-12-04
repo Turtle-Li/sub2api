@@ -51,8 +51,9 @@ type Introspection struct {
 }
 
 type HTTPError struct {
-	Status int
-	Code   string
+	Message string
+	Status  int
+	Code    string
 }
 
 func (e *HTTPError) Error() string { return fmt.Sprintf("Core request returned HTTP %d", e.Status) }
@@ -93,7 +94,7 @@ func (c *Client) Introspect(ctx context.Context, token, clientIP, ua string) (In
 	return out, nil
 }
 
-// Grant and Sync expose independent transport budgets without implementing Phase 1b/1c routes.
+// Grant and Sync expose independently bounded POST transports.
 func (c *Client) Grant(ctx context.Context, path, idempotencyKey string, body []byte) (int, []byte, error) {
 	if idempotencyKey == "" {
 		return 0, nil, errors.New("grant requires idempotency key")
@@ -105,6 +106,10 @@ func (c *Client) Sync(ctx context.Context, path string, body []byte) (int, []byt
 }
 
 func (c *Client) post(ctx context.Context, path, idempotencyKey string, body []byte, timeout time.Duration) (int, []byte, error) {
+	return c.request(ctx, http.MethodPost, path, idempotencyKey, body, timeout)
+}
+
+func (c *Client) request(ctx context.Context, method, path, idempotencyKey string, body []byte, timeout time.Duration) (int, []byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	u, err := url.ParseRequestURI(path)
@@ -112,7 +117,7 @@ func (c *Client) post(ctx context.Context, path, idempotencyKey string, body []b
 		return 0, nil, errors.New("invalid Core route")
 	}
 	u.Scheme, u.Host = c.origin.Scheme, c.origin.Host
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, err
 	}

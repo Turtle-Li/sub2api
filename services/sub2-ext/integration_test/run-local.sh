@@ -2,9 +2,9 @@
 set -euo pipefail
 
 root=$(cd -- "$(dirname -- "$0")/../../.." && pwd -P)
-logs=$root/output/phase1a/logs
+logs=${SUB2_EXT_LOCAL_LOG_DIR:-$root/output/phase1a/logs}
 mkdir -p -- "$logs"
-work=$(mktemp -d "$root/output/phase1a/fixture.XXXXXX")
+work=$(mktemp -d "$logs/fixture.XXXXXX")
 project="sub2ext-${work##*.}"
 project=$(printf '%s' "$project" | tr '[:upper:]' '[:lower:]')
 core_pg="${project}-corepg"

@@ -3,6 +3,7 @@ package outbox
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -42,6 +43,8 @@ type Result struct {
 	HTTPStatus     int
 	Code           string
 	TransportError error
+	Body           []byte
+	Value          any
 }
 type Decision struct {
 	Status Status
@@ -56,7 +59,7 @@ func HTTPResult(status int, body []byte) Result {
 		} `json:"error"`
 	}
 	_ = json.Unmarshal(body, &envelope)
-	return Result{HTTPStatus: status, Code: envelope.Error.Code}
+	return Result{HTTPStatus: status, Code: envelope.Error.Code, Body: body}
 }
 
 func Classify(r Result, age time.Duration) Decision {
@@ -101,15 +104,18 @@ type Job struct {
 // Sender must honor cancellation and send the same OperationKey on every attempt.
 // Remote idempotency is required even with a lease: a response can be lost after the remote commit.
 type Handler struct {
-	Send       func(context.Context, Job) Result
-	Finalize   func(context.Context, pgx.Tx, Job, Decision) error
-	Compensate func(context.Context, pgx.Tx, Job) error
+	Send        func(context.Context, Job) Result
+	Resolve     func(Job, Decision, Result, bool) Decision
+	Finalize    func(context.Context, pgx.Tx, Job, Decision, *Result, bool) error
+	AfterCommit func(context.Context, Job, Decision, *Result, bool)
+	Compensate  func(context.Context, pgx.Tx, Job) error
 }
 
 type Observer interface {
 	Alert(kind, reason string)
 	DeadLetter(kind string)
 	Compensation(kind, reason string)
+	LateBucketClosed(kind string)
 }
 
 type Store struct {
@@ -145,14 +151,31 @@ func enqueue(ctx context.Context, q queryRower, kind, key string, userID int64, 
 		return 0, errors.New("invalid outbox job")
 	}
 	var id int64
-	err := q.QueryRow(ctx, `INSERT INTO ext_outbox_jobs(kind,operation_key,user_id,payload) VALUES($1,$2,$3,$4)
-  ON CONFLICT(kind,operation_key) DO UPDATE SET operation_key=EXCLUDED.operation_key
-  WHERE ext_outbox_jobs.user_id=EXCLUDED.user_id AND ext_outbox_jobs.payload=EXCLUDED.payload RETURNING id`, kind, key, userID, payload).Scan(&id)
+	err := q.QueryRow(ctx, enqueueSQL, kind, key, userID, payload, int64(0)).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, ErrPayloadConflict
 	}
 	return id, err
 }
+
+// EnqueueSQLTx participates in the gameplay transaction. A brief worker delay gives the
+// initiating request first use of the same lease; it does not delay crash recovery indefinitely.
+func (s *Store) EnqueueSQLTx(ctx context.Context, tx *sql.Tx, kind, key string, userID int64, payload json.RawMessage) (int64, error) {
+	if !validKind.MatchString(kind) || key == "" || len(key) > 128 || userID <= 0 || !json.Valid(payload) {
+		return 0, errors.New("invalid outbox job")
+	}
+	var id int64
+	err := tx.QueryRowContext(ctx, enqueueSQL, kind, key, userID, payload, GrantSyncHeadStart.Microseconds()).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrPayloadConflict
+	}
+	return id, err
+}
+
+const GrantSyncHeadStart = 12 * time.Second
+const enqueueSQL = `INSERT INTO ext_outbox_jobs(kind,operation_key,user_id,payload,next_attempt_at) VALUES($1,$2,$3,$4,clock_timestamp()+($5 * interval '1 microsecond'))
+ ON CONFLICT(kind,operation_key) DO UPDATE SET operation_key=EXCLUDED.operation_key
+ WHERE ext_outbox_jobs.user_id=EXCLUDED.user_id AND ext_outbox_jobs.payload=EXCLUDED.payload RETURNING id`
 
 const returningJob = `j.id,j.kind,j.operation_key,j.user_id,j.payload,j.status,j.attempt_count,COALESCE(j.owner_token,''),j.created_at,j.retry_started_at`
 
@@ -164,19 +187,19 @@ func scanJob(row pgx.Row) (Job, error) {
 
 // claim is shared by the synchronous Process path and the worker. Only rows past
 // their backoff and without a live lease can acquire a new owner token.
-func (s *Store) claim(ctx context.Context, id int64) (Job, bool, error) {
+func (s *Store) claim(ctx context.Context, id int64, syncFirst bool) (Job, bool, error) {
 	var token [24]byte
 	if _, err := rand.Read(token[:]); err != nil {
 		return Job{}, false, err
 	}
 	j, err := scanJob(s.pool.QueryRow(ctx, `WITH candidate AS (
   SELECT id FROM ext_outbox_jobs WHERE status='pending' AND ($1::bigint=0 OR id=$1)
-  AND (next_attempt_at<=statement_timestamp() OR retry_started_at<=statement_timestamp()-interval '72 hours')
+  AND (($4::bool AND attempt_count=0) OR next_attempt_at<=statement_timestamp() OR retry_started_at<=statement_timestamp()-interval '72 hours')
   AND (lease_until IS NULL OR lease_until<=statement_timestamp())
   ORDER BY next_attempt_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
  ) UPDATE ext_outbox_jobs j SET owner_token=$2,lease_until=clock_timestamp()+($3 * interval '1 microsecond'),
  attempt_count=j.attempt_count+1,updated_at=clock_timestamp()
- FROM candidate WHERE j.id=candidate.id RETURNING `+returningJob, id, hex.EncodeToString(token[:]), leaseDuration.Microseconds()))
+ FROM candidate WHERE j.id=candidate.id RETURNING `+returningJob, id, hex.EncodeToString(token[:]), leaseDuration.Microseconds(), syncFirst))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Job{}, false, nil
 	}
@@ -188,7 +211,7 @@ func Backoff(attempt int) time.Duration {
 }
 func clampAttempt(attempt int) int { return min(11, max(0, attempt-1)) }
 
-func (s *Store) finish(ctx context.Context, j Job, d Decision, r Result) error {
+func (s *Store) finish(ctx context.Context, j Job, d Decision, r *Result, isAsync bool) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -208,7 +231,7 @@ func (s *Store) finish(ctx context.Context, j Job, d Decision, r Result) error {
 		return ErrLeaseLost
 	}
 	if h := s.handlers[j.Kind]; h.Finalize != nil && (d.Status == Committed || d.Status == BusinessRejected) {
-		if err = h.Finalize(ctx, tx, j, d); err != nil {
+		if err = h.Finalize(ctx, tx, j, d, r, isAsync); err != nil {
 			return err
 		}
 	}
@@ -221,8 +244,18 @@ func (s *Store) finish(ctx context.Context, j Job, d Decision, r Result) error {
 		}
 		s.log.Warn("outbox delivery requires attention", "kind", j.Kind, "user_id", j.UserID, "outbox_id", j.ID, "status", d.Status, "http_status", r.HTTPStatus, "code", code, "reason", d.Reason)
 	}
-	if s.metrics != nil && (d.Status == DeadLetter || d.Status == DeadLetterExpired) {
-		s.metrics.DeadLetter(j.Kind)
+	if s.metrics != nil {
+		switch {
+		case d.Status == DeadLetter || d.Status == DeadLetterExpired:
+			s.metrics.DeadLetter(j.Kind)
+		case d.Status == BusinessRejected:
+			s.metrics.Compensation(j.Kind, d.Reason)
+		case d.Status == Committed && d.Reason == "late_bucket_closed":
+			s.metrics.LateBucketClosed(j.Kind)
+		}
+	}
+	if h := s.handlers[j.Kind]; h.AfterCommit != nil && d.Status == Committed {
+		h.AfterCommit(ctx, j, d, r, isAsync)
 	}
 	return nil
 }
@@ -234,9 +267,21 @@ func rollback(ctx context.Context, tx pgx.Tx) {
 }
 
 func (s *Store) Process(ctx context.Context, id int64) (Decision, bool, error) {
-	j, ok, err := s.claim(ctx, id)
+	d, _, ok, err := s.process(ctx, id, true)
+	return d, ok, err
+}
+
+func (s *Store) ProcessSync(ctx context.Context, id int64) (Decision, Result, bool, error) {
+	if id <= 0 {
+		return Decision{}, Result{}, false, errors.New("sync process requires job ID")
+	}
+	return s.process(ctx, id, false)
+}
+
+func (s *Store) process(ctx context.Context, id int64, isAsync bool) (Decision, Result, bool, error) {
+	j, ok, err := s.claim(ctx, id, !isAsync)
 	if err != nil || !ok {
-		return Decision{}, ok, err
+		return Decision{}, Result{}, ok, err
 	}
 	var r Result
 	var d Decision
@@ -249,11 +294,15 @@ func (s *Store) Process(ctx context.Context, id int64) (Decision, bool, error) {
 		r = h.Send(sendCtx, j)
 		cancel()
 		d = Classify(r, time.Since(j.RetryStartedAt))
+		if h.Resolve != nil {
+			d = h.Resolve(j, d, r, isAsync)
+		}
 	}
 	// A canceled caller must not abandon a completed remote transaction before persisting its result.
 	finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	return d, true, s.finish(finalizeCtx, j, d, r)
+	err = s.finish(finalizeCtx, j, d, &r, isAsync)
+	return d, r, true, err
 }
 
 func (s *Store) Run(ctx context.Context, interval time.Duration) {

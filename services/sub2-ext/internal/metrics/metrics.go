@@ -15,19 +15,20 @@ import (
 
 type metricKey struct{ kind, reason string }
 type Metrics struct {
-	mu             sync.Mutex
-	rejected, dead map[string]uint64
-	compensations  map[metricKey]uint64
-	alerts         map[metricKey]uint64
-	monitorLag     *float64
-	Pending        func(context.Context) ([]outbox.PendingStat, error)
+	mu                   sync.Mutex
+	rejected, dead, late map[string]uint64
+	compensations        map[metricKey]uint64
+	alerts               map[metricKey]uint64
+	monitorLag           *float64
+	Pending              func(context.Context) ([]outbox.PendingStat, error)
 }
 
 func New() *Metrics {
-	return &Metrics{rejected: make(map[string]uint64), dead: make(map[string]uint64), compensations: make(map[metricKey]uint64), alerts: make(map[metricKey]uint64)}
+	return &Metrics{rejected: make(map[string]uint64), dead: make(map[string]uint64), late: make(map[string]uint64), compensations: make(map[metricKey]uint64), alerts: make(map[metricKey]uint64)}
 }
-func (m *Metrics) Rejected(reason string) { m.mu.Lock(); defer m.mu.Unlock(); m.rejected[reason]++ }
-func (m *Metrics) DeadLetter(kind string) { m.mu.Lock(); defer m.mu.Unlock(); m.dead[kind]++ }
+func (m *Metrics) Rejected(reason string)       { m.mu.Lock(); defer m.mu.Unlock(); m.rejected[reason]++ }
+func (m *Metrics) DeadLetter(kind string)       { m.mu.Lock(); defer m.mu.Unlock(); m.dead[kind]++ }
+func (m *Metrics) LateBucketClosed(kind string) { m.mu.Lock(); defer m.mu.Unlock(); m.late[kind]++ }
 func (m *Metrics) Alert(kind, reason string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -64,7 +65,7 @@ func (m *Metrics) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var b bytes.Buffer
 	types := []struct{ name, kind string }{
 		{"ext_outbox_pending_count", "gauge"}, {"ext_outbox_oldest_age_seconds", "gauge"}, {"ext_outbox_compensations_total", "counter"},
-		{"ext_outbox_dead_letter_total", "counter"}, {"ext_outbox_alerts_total", "counter"}, {"ext_hmac_rejected_total", "counter"}, {"ext_monitor_facts_lag_seconds", "gauge"},
+		{"ext_outbox_dead_letter_total", "counter"}, {"ext_outbox_late_bucket_closed_total", "counter"}, {"ext_outbox_alerts_total", "counter"}, {"ext_hmac_rejected_total", "counter"}, {"ext_monitor_facts_lag_seconds", "gauge"},
 	}
 	m.mu.Lock()
 	for _, metric := range types {
@@ -81,6 +82,10 @@ func (m *Metrics) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		case "ext_outbox_dead_letter_total":
 			for k, v := range m.dead {
+				samples = append(samples, fmt.Sprintf("{kind=%s} %d", label(k), v))
+			}
+		case "ext_outbox_late_bucket_closed_total":
+			for k, v := range m.late {
 				samples = append(samples, fmt.Sprintf("{kind=%s} %d", label(k), v))
 			}
 		case "ext_hmac_rejected_total":

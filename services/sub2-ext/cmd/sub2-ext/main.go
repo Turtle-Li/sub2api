@@ -21,6 +21,7 @@ import (
 	"github.com/Turtle-Li/sub2-ext/internal/metrics"
 	"github.com/Turtle-Li/sub2-ext/internal/migrations"
 	"github.com/Turtle-Li/sub2-ext/internal/outbox"
+	"github.com/Turtle-Li/sub2-ext/internal/rewards"
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -56,15 +57,23 @@ func run(ctx context.Context, args []string) error {
 		slog.Error("extension database initialization failed", "error_type", fmt.Sprintf("%T", err))
 		return errors.New("extension database initialization failed")
 	}
+	core, err := coreclient.New(cfg)
+	if err != nil {
+		return err
+	}
 	m := metrics.New()
-	jobs := outbox.New(pool, nil, m, slog.Default())
+	rewardsSvc, jobs := rewards.New(pool, core, cfg.MaintenancePaused, m, slog.Default())
+	defer rewardsSvc.Close()
 	m.Pending = jobs.PendingStats
 	if len(args) > 0 {
 		return runCLI(ctx, jobs, args)
 	}
-	core, err := coreclient.New(cfg)
+	ready, cancel := context.WithTimeout(ctx, 10*time.Second)
+	err = rewardsSvc.Init(ready)
+	cancel()
 	if err != nil {
-		return err
+		slog.Error("extension reward catalog initialization failed", "error_type", fmt.Sprintf("%T", err))
+		return errors.New("cannot initialize rewards snapshot")
 	}
 	nonces := hmacauth.PGNonceStore{Pool: pool}
 	verify := hmacauth.Verifier{Credentials: cfg.ReadInbound, Nonces: nonces, Window: cfg.TimeWindow, TTL: cfg.NonceTTL, Rejected: m.Rejected}
@@ -93,6 +102,7 @@ func run(ctx context.Context, args []string) error {
 	})
 	r.GET("/metrics", gin.WrapH(m))
 	echo.Register(r, verify, core)
+	rewardsSvc.Register(r, verify)
 	jobs.RegisterAdmin(r, verify)
 	listener, err := net.Listen("tcp", cfg.ListenAddress)
 	if err != nil {
@@ -105,6 +115,7 @@ func run(ctx context.Context, args []string) error {
 		nonces.RunCleanup(work, func(err error) { slog.Warn("nonce cleanup failed", "error_type", fmt.Sprintf("%T", err)) })
 	})
 	workers.Go(func() { jobs.Run(work, time.Second) })
+	workers.Go(func() { rewardsSvc.Run(work) })
 	defer func() { stopWork(); workers.Wait() }()
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(listener) }()

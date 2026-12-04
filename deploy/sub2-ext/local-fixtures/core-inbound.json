@@ -1,1 +1,1 @@
-{"sub2-ext":{"enabled":true,"secret":"local_smoke_only_sub2_ext_outbound_fixture","scopes":["auth:introspect"]}}
+{"sub2-ext":{"enabled":true,"secret":"local_smoke_only_sub2_ext_outbound_fixture","scopes":["auth:introspect","rewards:operate"]}}
