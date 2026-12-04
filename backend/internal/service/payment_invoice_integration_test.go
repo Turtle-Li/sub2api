@@ -82,7 +82,7 @@ func TestPaymentInvoicePostgresLockingAndDeliveryClaims(t *testing.T) {
 	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
 	t.Cleanup(func() { _ = client.Close() })
 	require.NoError(t, client.Schema.Create(ctx))
-	_, err = db.ExecContext(ctx, `CREATE TABLE unified_payment_refund_attempts(order_id BIGINT,needs_manual_review BOOLEAN NOT NULL DEFAULT FALSE); CREATE TABLE unified_payment_refund_events(order_id BIGINT,action TEXT NOT NULL)`)
+	_, err = db.ExecContext(ctx, `CREATE TABLE unified_payment_refund_attempts(order_id BIGINT,needs_manual_review BOOLEAN NOT NULL DEFAULT FALSE); CREATE TABLE unified_payment_refund_events(order_id BIGINT,action TEXT NOT NULL); CREATE TABLE team_principals(user_id BIGINT PRIMARY KEY,team_id BIGINT NOT NULL)`)
 	require.NoError(t, err)
 	user := createPaymentInvoicePostgresUser(t, ctx, client)
 	svc := &PaymentService{entClient: client}

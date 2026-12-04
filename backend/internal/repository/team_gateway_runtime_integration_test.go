@@ -135,6 +135,15 @@ func TestTeamWorkspaceGatewayAttributionAndDisplay(t *testing.T) {
 	require.NoError(t, err)
 	projectID := int64(teamFixtureDocument(t, project)["id"].(float64))
 	group := mustCreateGroup(t, integrationEntClient, &service.Group{Name: "team-gateway-" + uuid.NewString(), Platform: service.PlatformOpenAI, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 1})
+	t.Cleanup(func() {
+		ctx := context.Background()
+		_, err := db.ExecContext(ctx, `DELETE FROM usage_logs WHERE group_id=$1`, group.ID)
+		require.NoError(t, err)
+		_, err = db.ExecContext(ctx, `DELETE FROM api_keys WHERE group_id=$1`, group.ID)
+		require.NoError(t, err)
+		_, err = db.ExecContext(ctx, `DELETE FROM groups WHERE id=$1`, group.ID)
+		require.NoError(t, err)
+	})
 	admin, _ := teamFixtureUser(t, db, "admin", 0)
 	require.NoError(t, r.SetGroups(ctx, teamID, admin, []service.TeamGroupGrant{{GroupID: group.ID}}))
 	allow := true
@@ -155,6 +164,13 @@ func TestTeamWorkspaceGatewayAttributionAndDisplay(t *testing.T) {
 	require.ErrorIs(t, err, service.ErrInvalidTeamProject)
 	account := mustCreateAccount(t, integrationEntClient, &service.Account{
 		Name: "team-openai-" + uuid.NewString(), Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+	})
+	t.Cleanup(func() {
+		ctx := context.Background()
+		_, err := db.ExecContext(ctx, `DELETE FROM usage_logs WHERE account_id=$1`, account.ID)
+		require.NoError(t, err)
+		_, err = db.ExecContext(ctx, `DELETE FROM accounts WHERE id=$1`, account.ID)
+		require.NoError(t, err)
 	})
 	billingRepo := NewUsageBillingRepository(integrationEntClient, db)
 	gateway := service.NewOpenAIGatewayService(nil, nil, billingRepo, nil, nil, nil, nil, cfg, nil, nil,

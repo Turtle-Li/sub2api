@@ -25,6 +25,21 @@ func teamFixtureUser(t *testing.T, db *sql.DB, role string, balance int) (id int
 	t.Helper()
 	email = uuid.NewString() + "@example.org"
 	require.NoError(t, db.QueryRowContext(t.Context(), `INSERT INTO users(email,password_hash,role,balance) VALUES($1,'fixture',$2,$3) RETURNING id`, email, role, balance).Scan(&id))
+	t.Cleanup(func() {
+		ctx := context.Background()
+		for _, q := range []string{
+			`DELETE FROM content_moderation_logs WHERE user_id=$1`,
+			`DELETE FROM usage_logs WHERE user_id=$1`,
+			`DELETE FROM wallet_principal_events WHERE user_id=$1`,
+			`DELETE FROM payment_invoice_requests WHERE user_id=$1`,
+			`DELETE FROM payment_orders WHERE user_id=$1`,
+			`DELETE FROM api_keys WHERE user_id=$1`,
+			`DELETE FROM users WHERE id=$1`,
+		} {
+			_, err := db.ExecContext(ctx, q, id)
+			require.NoError(t, err, q)
+		}
+	})
 	return
 }
 
@@ -35,6 +50,23 @@ func teamFixtureDocument(t *testing.T, raw json.RawMessage) map[string]any {
 	return doc
 }
 
+func teamFixtureGroup(t *testing.T, db *sql.DB, group *service.Group) *service.Group {
+	t.Helper()
+	created := mustCreateGroup(t, integrationEntClient, group)
+	t.Cleanup(func() {
+		ctx := context.Background()
+		for _, q := range []string{
+			`DELETE FROM usage_logs WHERE group_id=$1`,
+			`DELETE FROM api_keys WHERE group_id=$1`,
+			`DELETE FROM groups WHERE id=$1`,
+		} {
+			_, err := db.ExecContext(ctx, q, created.ID)
+			require.NoError(t, err, q)
+		}
+	})
+	return created
+}
+
 func createTeamWorkspaceFixture(t *testing.T, db *sql.DB, owner int64) (*TeamWorkspaceRepository, int64, int64) {
 	t.Helper()
 	r := NewTeamWorkspaceRepository(db, nil, nil)
@@ -43,6 +75,37 @@ func createTeamWorkspaceFixture(t *testing.T, db *sql.DB, owner int64) (*TeamWor
 	team := int64(teamFixtureDocument(t, raw)["id"].(float64))
 	var principal int64
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT principal_user_id FROM teams WHERE id=$1`, team).Scan(&principal))
+	t.Cleanup(func() {
+		ctx := context.Background()
+		for _, q := range []string{
+			`DELETE FROM team_principals WHERE team_id=$1`,
+			`DELETE FROM team_usage_attributions WHERE team_id=$1`,
+			`DELETE FROM team_budget_counters WHERE team_id=$1`,
+			`DELETE FROM team_budget_alert_outbox WHERE team_id=$1`,
+			`DELETE FROM team_wallet_ledger WHERE team_id=$1`,
+			`DELETE FROM team_audit_logs WHERE team_id=$1`,
+			`DELETE FROM team_payment_orders WHERE team_id=$1`,
+			`DELETE FROM team_api_key_bindings WHERE team_id=$1`,
+			`DELETE FROM team_invitations WHERE team_id=$1`,
+			`DELETE FROM team_projects WHERE team_id=$1`,
+			`DELETE FROM team_members WHERE team_id=$1`,
+		} {
+			_, err := db.ExecContext(ctx, q, team)
+			require.NoError(t, err, q)
+		}
+		for _, q := range []string{
+			`DELETE FROM content_moderation_logs WHERE user_id=$1`,
+			`DELETE FROM usage_logs WHERE user_id=$1`,
+			`DELETE FROM wallet_principal_events WHERE user_id=$1`,
+			`DELETE FROM payment_invoice_requests WHERE user_id=$1`,
+			`DELETE FROM payment_orders WHERE user_id=$1`,
+			`DELETE FROM api_keys WHERE user_id=$1`,
+			`DELETE FROM users WHERE id=$1`,
+		} {
+			_, err := db.ExecContext(ctx, q, principal)
+			require.NoError(t, err, q)
+		}
+	})
 	return r, team, principal
 }
 
@@ -269,7 +332,7 @@ func TestTeamWorkspaceKeyGovernanceAndRotation(t *testing.T) {
 	outsider, _ := teamFixtureUser(t, db, "user", 0)
 	r, team, principal := createTeamWorkspaceFixture(t, db, owner)
 	name := "Key for integration"
-	group := mustCreateGroup(t, integrationEntClient, &service.Group{Name: "team-standard-" + uuid.NewString(), Platform: service.PlatformOpenAI, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard})
+	group := teamFixtureGroup(t, db, &service.Group{Name: "team-standard-" + uuid.NewString(), Platform: service.PlatformOpenAI, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard})
 	input := service.TeamKeyInput{Name: &name, GroupID: &group.ID}
 	invite, err := r.CreateInvite(ctx, team, owner, service.TeamInviteInput{InviteType: "email", TargetEmail: email})
 	require.NoError(t, err)
@@ -367,7 +430,7 @@ func TestTeamWorkspaceModerationSuspendsOnlyFlaggedKey(t *testing.T) {
 	require.NoError(t, err)
 	_, err = r.AcceptInvite(ctx, member, teamFixtureDocument(t, invite)["token"].(string))
 	require.NoError(t, err)
-	group := mustCreateGroup(t, integrationEntClient, &service.Group{Name: "team-moderation-" + uuid.NewString(), Platform: service.PlatformOpenAI, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard})
+	group := teamFixtureGroup(t, db, &service.Group{Name: "team-moderation-" + uuid.NewString(), Platform: service.PlatformOpenAI, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard})
 	createKey := func(name string) int64 {
 		t.Helper()
 		key, err := r.WriteKey(ctx, team, owner, 0, service.TeamKeyCreate, service.TeamKeyInput{Name: &name, GroupID: &group.ID, MemberUserID: &member})
@@ -438,7 +501,7 @@ func TestTeamWorkspaceSettlementLockOrderAcrossWriters(t *testing.T) {
 	r, team, principal := createTeamWorkspaceFixture(t, db, owner)
 	_, err := r.MutateWallet(ctx, team, owner, false, service.TeamWalletMutation{Amount: 10, IdempotencyKey: "starting-credit", AcknowledgeNonRefundable: true})
 	require.NoError(t, err)
-	group := mustCreateGroup(t, integrationEntClient, &service.Group{Name: "team-lock-order-" + uuid.NewString(), Platform: service.PlatformOpenAI, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard})
+	group := teamFixtureGroup(t, db, &service.Group{Name: "team-lock-order-" + uuid.NewString(), Platform: service.PlatformOpenAI, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard})
 	name := "cross-writer regression"
 	issued, err := r.WriteKey(ctx, team, owner, 0, service.TeamKeyCreate, service.TeamKeyInput{Name: &name, GroupID: &group.ID})
 	require.NoError(t, err)
