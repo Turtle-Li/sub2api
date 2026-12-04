@@ -45,7 +45,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 		payment.ProviderSet,
 		middleware.ProviderSet,
 		handler.ProviderSet,
-		forkProviderSet,
+		forkProviderSet, // Fork workers and the internal API / ext bridge dependency bundle.
 
 		// Server layer ProviderSet
 		server.ProviderSet,

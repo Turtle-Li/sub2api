@@ -93,9 +93,17 @@ func ProvideInternalAuthHandler(cfg *config.Config, auth *service.AuthService, u
 	return handler.NewInternalAuthHandler(tokenValidator, userReader, authSettings, members, activity, revoke)
 }
 
-func provideForkInternalServerDeps(cfg *config.Config, nonces middleware.InternalNonceStore, auth *handler.InternalAuthHandler) *routes.ForkInternalServerDeps {
-	if !cfg.InternalAPI.Enabled {
+func provideForkInternalServerDeps(cfg *config.Config, nonces middleware.InternalNonceStore, auth *handler.InternalAuthHandler, users *service.UserService, members service.MembershipStore, rates service.UserGroupRateRepository) *routes.ForkInternalServerDeps {
+	if cfg == nil || (!cfg.InternalAPI.Enabled && !cfg.ExtBridge.Enabled) {
 		return nil
 	}
-	return &routes.ForkInternalServerDeps{HMAC: middleware.NewInternalHMAC(cfg.InternalAPI, cfg.InternalAPI, nonces), Auth: auth}
+	deps := &routes.ForkInternalServerDeps{}
+	if cfg.InternalAPI.Enabled {
+		deps.HMAC = middleware.NewInternalHMAC(cfg.InternalAPI, cfg.InternalAPI, nonces)
+		deps.Auth = auth
+	}
+	if cfg.ExtBridge.Enabled {
+		deps.ExtBridge = middleware.NewExtBridgeProxy(cfg.ExtBridge, users, members, rates)
+	}
+	return deps
 }

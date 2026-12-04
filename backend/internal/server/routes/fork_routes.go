@@ -12,8 +12,9 @@ import (
 )
 
 type ForkInternalServerDeps struct {
-	HMAC *middleware.InternalHMAC
-	Auth *handler.InternalAuthHandler
+	HMAC      *middleware.InternalHMAC
+	Auth      *handler.InternalAuthHandler
+	ExtBridge *middleware.ExtBridgeProxy
 }
 
 type RootScope struct {
@@ -52,6 +53,7 @@ type AdminScope struct {
 }
 
 var forkRootRoutes = httproutes.Registry[RootScope]{
+	{Name: "ext_echo", Register: registerExtEchoRoutes},
 	{Name: "shop", Register: func(s RootScope) {
 		RegisterShopRoutes(s.V1, s.Handlers.Shop, s.JWTAuth, s.AdminAuth, s.AuditLog, s.SettingService, s.PanelRateLimiter)
 	}},
@@ -68,6 +70,48 @@ var forkRootRoutes = httproutes.Registry[RootScope]{
 		}
 		s.Engine.POST("/internal/v1/auth/introspect", deps.HMAC.InternalHMACAuth("auth:introspect"), deps.Auth.Introspect)
 	}},
+}
+
+func registerExtEchoRoutes(s RootScope) {
+	if s.Cfg == nil || !s.Cfg.ExtBridge.Enabled || s.Cfg.ExtBridge.ModuleState("echo") == "core" {
+		return
+	}
+	unavailable := func(c *gin.Context) {
+		middleware.AbortWithError(c, 503, "EXT_BRIDGE_UNAVAILABLE", "Extension service unavailable")
+	}
+	frozen := func(c *gin.Context) {
+		middleware.AbortWithError(c, 503, "MAINTENANCE_WINDOW", "Extension echo is frozen")
+	}
+	public, user := unavailable, unavailable
+	switch {
+	case s.Cfg.ExtBridge.ModuleState("echo") == "frozen":
+		public, user = frozen, frozen
+	case s.InternalDeps != nil && s.InternalDeps.ExtBridge != nil:
+		public = s.InternalDeps.ExtBridge.Middleware("echo", false)
+		user = s.InternalDeps.ExtBridge.Middleware("echo", true)
+	}
+	s.V1.GET("/ext-echo/public", s.PanelRateLimiter.PublicIP(), public)
+	if s.Cfg.ExtBridge.ModuleState("echo") == "frozen" {
+		s.V1.POST("/ext-echo/user", user)
+		s.V1.POST("/ext-echo/admin", user)
+		return
+	}
+	if s.JWTAuth == nil || s.AdminAuth == nil {
+		s.V1.POST("/ext-echo/user", unavailable)
+		s.V1.POST("/ext-echo/admin", unavailable)
+		return
+	}
+	// AdminAuth accepts API keys elsewhere; this route must preserve its JWT identity.
+	jwtOnly := func(c *gin.Context) {
+		if c.GetHeader("X-API-Key") != "" || c.GetHeader("Sec-WebSocket-Protocol") != "" {
+			middleware.AbortWithError(c, 403, "FORBIDDEN", "This route requires JWT authentication only")
+			return
+		}
+		c.Next()
+	}
+	guard := middleware.BackendModeUserGuard(s.SettingService)
+	s.V1.POST("/ext-echo/user", gin.HandlerFunc(s.JWTAuth), guard, s.PanelRateLimiter.Global(), user)
+	s.V1.POST("/ext-echo/admin", gin.HandlerFunc(s.JWTAuth), jwtOnly, gin.HandlerFunc(s.AdminAuth), guard, s.PanelRateLimiter.Global(), user)
 }
 
 var forkPublicV1Routes = httproutes.Registry[PublicV1Scope]{

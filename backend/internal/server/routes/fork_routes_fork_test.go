@@ -76,3 +76,32 @@ func TestForkStudioAgentInjectsWalletSettings(t *testing.T) {
 	require.False(t, field.IsNil())
 	require.Equal(t, reflect.ValueOf(settings).Pointer(), field.Elem().Pointer())
 }
+
+func TestExtBridgeRegistersOnlyExplicitEchoRoutes(t *testing.T) {
+	for _, tc := range []struct {
+		enabled          bool
+		state            string
+		status, expected int
+	}{{false, "ext", 404, 0}, {true, "core", 404, 0}, {true, "frozen", 503, 3}, {true, "ext", 503, 3}} {
+		r := gin.New()
+		pass := func(c *gin.Context) { c.Next() }
+		scope := RootScope{Engine: r, V1: r.Group("/api/v1"), Handlers: &handler.Handlers{Shop: &handler.ShopHandler{}}, JWTAuth: pass, AdminAuth: pass, AuditLog: pass, Cfg: &config.Config{ExtBridge: config.ExtBridgeConfig{Enabled: tc.enabled, Modules: map[string]config.ExtBridgeModuleConfig{"echo": {State: tc.state}}}}}
+		RegisterForkRootRoutes(scope)
+		count := 0
+		for _, route := range r.Routes() {
+			if strings.HasPrefix(route.Path, "/api/v1/ext-echo/") {
+				count++
+			}
+		}
+		require.Equal(t, tc.expected, count)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/ext-echo/admin", nil))
+		require.Equal(t, tc.status, w.Code)
+		if tc.state == "frozen" {
+			require.Contains(t, w.Body.String(), "MAINTENANCE_WINDOW")
+		}
+		w = httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/ext-echo/arbitrary", nil))
+		require.Equal(t, 404, w.Code)
+	}
+}

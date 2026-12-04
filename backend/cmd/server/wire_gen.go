@@ -396,7 +396,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	healthService := server.ProvideHealthService(db, redisClient, paymentRefundReconciliationService)
 	internalNonceStore := NewRedisInternalNonceStore(redisClient)
 	internalAuthHandler := ProvideInternalAuthHandler(configConfig, authService, userService, settingService, membershipStore)
-	forkInternalServerDeps := provideForkInternalServerDeps(configConfig, internalNonceStore, internalAuthHandler)
+	forkInternalServerDeps := provideForkInternalServerDeps(configConfig, internalNonceStore, internalAuthHandler, userService, membershipStore, userGroupRateRepository)
 	engine := server.ProvideRouter(configConfig, handlers, jwtAuthMiddleware, optionalJWTAuthMiddleware, adminAuthMiddleware, apiKeyAuthMiddleware, auditLogMiddleware, stepUpAuthMiddleware, apiKeyService, subscriptionService, opsService, settingService, compositeRouteResolver, redisClient, healthService, forkInternalServerDeps)
 	httpServer := server.ProvideHTTPServer(configConfig, engine)
 	opsMetricsCollector := service.ProvideOpsMetricsCollector(opsRepository, settingRepository, accountRepository, concurrencyService, db, redisClient, configConfig)

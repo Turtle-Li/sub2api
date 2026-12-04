@@ -1,0 +1,66 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/spf13/viper"
+	"github.com/stretchr/testify/require"
+)
+
+const extFixtureKey = "fixture_key_0123456789_0123456789"
+
+func TestExtBridgeConfigDefaultsAndEnv(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	setEnvReachableDefaults()
+	viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	viper.AutomaticEnv()
+	var cfg Config
+	require.NoError(t, viper.Unmarshal(&cfg))
+	require.False(t, cfg.ExtBridge.Enabled)
+	require.Equal(t, "core-bridge", cfg.ExtBridge.BridgeServiceName)
+	require.Equal(t, 12, cfg.ExtBridge.TimeoutSec)
+	require.Equal(t, 5, cfg.ExtBridge.CircuitFailureThreshold)
+	require.Equal(t, 15, cfg.ExtBridge.CircuitOpenSec)
+	t.Setenv("EXT_BRIDGE_ENABLED", "true")
+	t.Setenv("EXT_BRIDGE_TARGET_BASE_URL", "http://127.0.0.1:8090")
+	t.Setenv("EXT_BRIDGE_BRIDGE_SECRET", extFixtureKey)
+	t.Setenv("EXT_BRIDGE_MODULES_ECHO_STATE", "ext")
+	require.NoError(t, viper.Unmarshal(&cfg))
+	require.NoError(t, cfg.ExtBridge.Validate())
+	require.Equal(t, "ext", cfg.ExtBridge.ModuleState("echo"))
+	require.Equal(t, "core", cfg.ExtBridge.ModuleState("missing"))
+}
+
+func TestExtBridgeConfigValidationAndRotation(t *testing.T) {
+	valid := ExtBridgeConfig{Enabled: true, TargetBaseURL: "http://127.0.0.1:8090", BridgeServiceName: "core-bridge", BridgeSecret: extFixtureKey, TimeoutSec: 12, CircuitFailureThreshold: 5, CircuitOpenSec: 15, Modules: map[string]ExtBridgeModuleConfig{"echo": {State: ""}}}
+	require.NoError(t, valid.Validate())
+	require.Equal(t, "", valid.Modules["echo"].State)
+	for name, change := range map[string]func(*ExtBridgeConfig){
+		"origin": func(c *ExtBridgeConfig) { c.TargetBaseURL = "http://name:secret@host/path" }, "service": func(c *ExtBridgeConfig) { c.BridgeServiceName = "BAD" }, "timeout": func(c *ExtBridgeConfig) { c.TimeoutSec = 61 }, "threshold": func(c *ExtBridgeConfig) { c.CircuitFailureThreshold = 0 }, "open": func(c *ExtBridgeConfig) { c.CircuitOpenSec = 301 }, "name": func(c *ExtBridgeConfig) { c.Modules = map[string]ExtBridgeModuleConfig{"other": {}} }, "state": func(c *ExtBridgeConfig) { c.Modules = map[string]ExtBridgeModuleConfig{"echo": {State: "EXT"}} }, "exclusive": func(c *ExtBridgeConfig) { c.BridgeSecretFile = "relative" },
+	} {
+		t.Run(name, func(t *testing.T) { c := valid; change(&c); require.Error(t, c.Validate()) })
+	}
+	path := filepath.Join(t.TempDir(), "bridge.json")
+	c := valid
+	c.BridgeSecret = ""
+	c.BridgeSecretFile = path
+	put := func(value string) { require.NoError(t, os.WriteFile(path, []byte(value), 0600)) }
+	put(`{"secret":"` + extFixtureKey + `"}`)
+	require.NoError(t, c.Validate())
+	next := strings.Repeat("b", 32)
+	put(`{"secret":"` + next + `","previous_secret":"` + extFixtureKey + `"}`)
+	keys, err := c.ReadBridgeKeys()
+	require.NoError(t, err)
+	require.Equal(t, next, keys.Secret)
+	require.Equal(t, extFixtureKey, keys.PreviousSecret)
+	for _, value := range []string{`{"secret":"short"}`, `{"secret":"` + next + `","extra":true}`, `{"secret":"` + next + `"} null`, `{"secret":"` + next + `"}` + strings.Repeat(" ", 64<<10)} {
+		put(value)
+		require.Error(t, c.Validate())
+	}
+	require.NoError(t, os.Remove(path))
+	require.Error(t, c.Validate())
+}

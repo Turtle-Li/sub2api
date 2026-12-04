@@ -77,6 +77,7 @@ type Config struct {
 	Log                     LogConfig                     `mapstructure:"log"`
 	CORS                    CORSConfig                    `mapstructure:"cors"`
 	InternalAPI             InternalAPIConfig             `mapstructure:"internal_api"`
+	ExtBridge               ExtBridgeConfig               `mapstructure:"ext_bridge"`
 	MCP                     MCPConfig                     `mapstructure:"mcp"`
 	Security                SecurityConfig                `mapstructure:"security"`
 	Billing                 BillingConfig                 `mapstructure:"billing"`
@@ -3182,6 +3183,17 @@ func setDefaults() {
 // environment. Any subsystem that wants a richer default still applies it after
 // unmarshal, exactly as before.
 func setEnvReachableDefaults() {
+	viper.SetDefault("ext_bridge.enabled", false)
+	viper.SetDefault("ext_bridge.target_base_url", "")
+	viper.SetDefault("ext_bridge.bridge_service_name", "core-bridge")
+	viper.SetDefault("ext_bridge.bridge_secret_file", "")
+	viper.SetDefault("ext_bridge.bridge_secret", "")
+	viper.SetDefault("ext_bridge.timeout_sec", 12)
+	viper.SetDefault("ext_bridge.circuit_failure_threshold", 5)
+	viper.SetDefault("ext_bridge.circuit_open_sec", 15)
+	viper.SetDefault("ext_bridge.modules.echo.state", "core")
+	viper.SetDefault("ext_bridge.modules.rewards.state", "core")
+	viper.SetDefault("ext_bridge.modules.channel_monitor_v3.state", "core")
 	viper.SetDefault("internal_api.enabled", false)
 	viper.SetDefault("internal_api.services_file", "")
 	viper.SetDefault("internal_api.max_timestamp_skew_sec", 60)
@@ -3272,6 +3284,9 @@ func setEnvReachableDefaults() {
 
 func (c *Config) Validate() error {
 	if err := c.InternalAPI.Validate(); err != nil {
+		return err
+	}
+	if err := c.ExtBridge.Validate(); err != nil {
 		return err
 	}
 	if err := c.Gateway.OpenAIStandby.validate(c.RunMode); err != nil {
