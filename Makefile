@@ -57,3 +57,13 @@ test-frontend:
 
 test-frontend-critical:
 	@pnpm --dir frontend exec vitest run $(FRONTEND_CRITICAL_VITEST)
+
+.PHONY: regen regen-check fork-kpi fork-check-migrations
+regen regen-check:
+	@$(MAKE) -C backend $@
+
+fork-kpi:
+	@python3 scripts/fork/merge_conflict_kpi.py $(if $(UPSTREAM_REF),drift --upstream-ref "$(UPSTREAM_REF)",history)
+
+fork-check-migrations:
+	@python3 scripts/fork/check_fork_migrations.py --upstream-ref "$(UPSTREAM_REF)"

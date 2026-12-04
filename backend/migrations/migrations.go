@@ -12,8 +12,9 @@ import "embed"
 // FS 包含本目录下所有嵌入的 SQL 迁移文件。
 //
 // 迁移命名规范：
-//   - 使用零填充的数字前缀确保正确的执行顺序
-//   - 格式：NNN_description.sql（如 001_init.sql, 002_add_users.sql）
+//   - 上游保留数字前缀；fork 新迁移使用 fork_YYYYMMDDHHMM_description.sql
+//   - 历史迁移保持不变；新增迁移须兼容空库与存量库的不同执行顺序
+//   - 并发索引须使用 _notx.sql，并注册失败后 INVALID 索引的清理钩子
 //   - 描述部分使用下划线分隔的小写单词
 //
 // 迁移文件要求：

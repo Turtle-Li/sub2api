@@ -10,6 +10,15 @@ generate:
 	go generate ./ent
 	go generate ./cmd/server
 
+.PHONY: regen regen-check
+regen: generate
+	go build -o bin/server ./cmd/server
+	rm -f -- "$$(git rev-parse --git-path fork-generated-needs-regen)"
+
+regen-check: generate
+	@status="$$(cd .. && git status --porcelain --untracked-files=all -- backend/ent backend/cmd/server/wire_gen.go)" && \
+		test -z "$$status" || { printf '%s\n' 'Generated code is not clean; run make regen and include the generated changes.' "$$status" >&2; exit 1; }
+
 test:
 	go test ./...
 	golangci-lint run ./...

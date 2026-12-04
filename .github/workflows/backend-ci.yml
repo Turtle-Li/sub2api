@@ -78,6 +78,10 @@ jobs:
           /bin/sh deploy/test-caddyfile-cache.sh
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v deploy.tests.test_verify_image_route_contract
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v deploy.tests.test_gateway_caddy_route_drift
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v deploy.tests.test_internal_caddy_isolation
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest scripts/fork/test_merge_conflict_kpi.py scripts/fork/test_check_fork_migrations.py
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/fork/check_fork_migrations.py --ci-check
+          /bin/bash scripts/fork/test_merge_governance.sh
           /bin/bash deploy/gcp-taiwan-line/tests/transport-config-test.sh
           shellcheck \
             deploy/sub2api-caddy-config-release.sh \
@@ -123,6 +127,8 @@ jobs:
       - name: Verify Go version
         run: |
           go version | grep -q 'go1.27.4'
+      - name: Check generated Ent and Wire code
+        run: make regen-check
       - name: Unit tests
         working-directory: backend
         run: make test-unit

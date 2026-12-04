@@ -20,3 +20,15 @@ backend/migrations/*.sql text eol=lf
 
 # Dockerfile
 Dockerfile text eol=lf
+
+# Fork merge governance: generated Ent/Wire Go files are resolved via make regen.
+backend/ent/*.go merge=fork-generated
+backend/ent/**/*.go merge=fork-generated
+backend/ent/schema/** merge
+backend/ent/*_test.go merge
+backend/ent/**/*_test.go merge
+backend/ent/account_projection.go merge
+backend/ent/driver_access.go merge
+backend/ent/generate.go merge
+backend/ent/tx_context.go merge
+backend/cmd/server/wire_gen.go merge=fork-generated

@@ -6,11 +6,25 @@ This directory contains SQL migration files for database schema changes. The mig
 
 ## Migration File Naming
 
-Format: `NNN_description.sql`
+Upstream format: `NNN_description.sql`
 - `NNN`: Sequential number (e.g., 001, 002, 003)
 - `description`: Brief description in snake_case
 
 Example: `017_add_gemini_tier_id.sql`
+
+For **new fork migrations**, use `fork_YYYYMMDDHHMM_<description>.sql` with a
+valid, unique timestamp and a lowercase snake_case description. Existing
+migrations (including all historical fork numeric names) must not be edited or
+renamed. The exceptional fork bytes for upstream `235` and `236` are fixed by
+the frozen SHA256 manifest. Verify the proposed commit with
+`make fork-check-migrations UPSTREAM_REF=upstream/main` using the actual upstream ref.
+
+Fresh databases sort SQL filenames lexicographically. New upstream numeric
+migrations can interleave with already-applied historical fork numbers and run
+before `fork_*` on a fresh database, but after both sets on an upgraded database.
+Use additive idempotent DDL; never change an existing upstream column type,
+default or constraint. Depend on a new upstream table only after its migration
+has been merged. Test fresh and upgrade paths when introducing a dependency.
 
 ### `_notx.sql` 命名与执行语义（并发索引专用）
 
@@ -29,6 +43,11 @@ Example: `017_add_gemini_tier_id.sql`
 
 - 创建索引：`CREATE INDEX CONCURRENTLY IF NOT EXISTS ...`
 - 删除索引：`DROP INDEX CONCURRENTLY IF EXISTS ...`
+
+新增 `fork_*_notx.sql` 并发创建索引时，必须在
+`prepareNonTransactionalMigration`（或 fork 预处理钩子）注册该索引的
+`dropInvalidIndexIfPresent` 清理。否则失败后残留的 INVALID 索引可能被
+`IF NOT EXISTS` 跳过，导致下次启动误认为索引创建成功。
 
 这样可以保证灾备重放、重复执行时不会因对象已存在/不存在而失败。
 
