@@ -29,6 +29,26 @@ func NewRewardsHandler(svc *service.RewardsService) *RewardsHandler {
 	return &RewardsHandler{svc: svc}
 }
 
+func (h *RewardsHandler) RewardsModuleState() string {
+	if h == nil || h.svc == nil {
+		return "core"
+	}
+	return h.svc.RewardsModuleState()
+}
+
+func (h *RewardsHandler) ExtAdminStats(bridge *middleware.ExtBridgeProxy) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if _, ok := membershipAdminActor(c); !ok {
+			return
+		}
+		stats, err := h.svc.ExtCoreStats(c.Request.Context())
+		if err == nil {
+			bridge.MergeRewardsActivity(c, stats)
+		}
+		rewardResponse(c, stats, err)
+	}
+}
+
 const cardEconomyMaxPending = 16
 
 type cardEconomyQueue struct {

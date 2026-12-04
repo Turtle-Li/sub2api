@@ -10,9 +10,11 @@ import (
 	"log/slog"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/bonusbalance"
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
@@ -44,6 +46,13 @@ type RewardsService struct {
 	now            func() time.Time
 	cancel         context.CancelFunc
 	done           chan struct{}
+	extCfg         config.ExtBridgeConfig
+	idempotency    *IdempotencyCoordinator
+	extPolicy      atomic.Pointer[extRewardsPolicySnapshot]
+	extPolicyMu    sync.Mutex
+	extMetrics     extRewardsMetrics
+	remoteCards    *RemoteCardDropSink
+	policyDone     chan struct{}
 }
 
 func newRewardsService(db *sql.DB, cache rewardChallengeCache, members MembershipStore, auth *AuthService, settings *SettingService, balances *BillingCacheService, cards ...*CardCollectionService) *RewardsService {
@@ -58,6 +67,13 @@ func (s *RewardsService) startExpiryLoop() {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
 	s.done = make(chan struct{})
+	if s.RewardsModuleState() == "ext" {
+		s.policyDone = make(chan struct{})
+		go func() {
+			defer close(s.policyDone)
+			s.runExtPolicyPoll(ctx)
+		}()
+	}
 	go s.expiryLoop(ctx)
 }
 
@@ -65,6 +81,12 @@ func (s *RewardsService) Stop() {
 	if s != nil && s.cancel != nil {
 		s.cancel()
 		<-s.done
+		if s.policyDone != nil {
+			<-s.policyDone
+		}
+		if s.remoteCards != nil {
+			s.remoteCards.Stop()
+		}
 	}
 }
 
@@ -98,7 +120,11 @@ func (s *RewardsService) expiryLoop(ctx context.Context) {
 		if err := s.SweepExpired(ctx); err != nil && ctx.Err() == nil {
 			slog.Error("expire rewards balances", "error", err)
 		}
-		day := s.now().UTC().Format(time.DateOnly)
+		loc := time.UTC
+		if p := s.extPolicy.Load(); p != nil && s.RewardsModuleState() == "ext" {
+			loc = p.cards.loc
+		}
+		day := s.now().In(loc).Format(time.DateOnly)
 		if day != lastHistoryPrune {
 			if _, err := s.PruneExpiredHistory(ctx); err != nil {
 				if ctx.Err() == nil {
@@ -108,7 +134,7 @@ func (s *RewardsService) expiryLoop(ctx context.Context) {
 				lastHistoryPrune = day
 			}
 		}
-		if s.cards != nil {
+		if s.cards != nil && s.RewardsModuleState() == "core" {
 			if day != lastCardSweep {
 				if err := s.cards.pruneOldCardEvents(ctx); err != nil {
 					if ctx.Err() == nil {
@@ -131,12 +157,31 @@ func (s *RewardsService) expiryLoop(ctx context.Context) {
 // older than the configured retention window (default 30 days). Active buckets and
 // their ledger rows are never pruned.
 func (s *RewardsService) PruneExpiredHistory(ctx context.Context) (int64, error) {
-	view, err := loadRewardConfig(ctx, s.db, false)
-	if err != nil {
-		return 0, err
+	state := s.RewardsModuleState()
+	if state == "frozen" {
+		return 0, nil
 	}
-	days := view.Config.effectiveLedgerRetentionDays()
-	cutoff := s.now().UTC().AddDate(0, 0, -days)
+	loc := time.UTC
+	days := 30
+	if state == "ext" {
+		if s.extPolicy.Load() == nil {
+			if err := s.refreshExtPolicy(ctx); err != nil {
+				return 0, err
+			}
+		}
+		if p := s.extPolicy.Load(); p != nil {
+			days, loc = p.policy.LedgerRetentionDays, p.cards.loc
+		} else if view, err := loadRewardConfig(ctx, s.db, false); err == nil {
+			days = view.Config.effectiveLedgerRetentionDays()
+		}
+	} else {
+		view, err := loadRewardConfig(ctx, s.db, false)
+		if err != nil {
+			return 0, err
+		}
+		days = view.Config.effectiveLedgerRetentionDays()
+	}
+	cutoff := s.now().In(loc).AddDate(0, 0, -days)
 	cutoffDate := cutoff.Format(time.DateOnly)
 	var totalDeleted int64
 	for {
@@ -159,6 +204,9 @@ WHERE ctid IN (
 		if n < 2000 || ctx.Err() != nil {
 			break
 		}
+	}
+	if state == "ext" {
+		return totalDeleted, nil
 	}
 	for {
 		res, err := s.db.ExecContext(ctx, `DELETE FROM reward_activity_logs

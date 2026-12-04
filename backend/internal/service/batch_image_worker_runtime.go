@@ -38,7 +38,7 @@ func ProvideBatchImageWorkerRuntime(
 	openAIGateway *OpenAIGatewayService,
 	cfg *config.Config,
 	alerts *OperationalAlerts,
-	cards *CardCollectionService,
+	rewards *RewardsService,
 	mediaCloud *MediaCloudService,
 ) *BatchImageWorkerRuntime {
 	authCache = withBatchImageFundingCache(authCache, openAIGateway)
@@ -91,8 +91,8 @@ func ProvideBatchImageWorkerRuntime(
 			MediaCloud:   mediaCloud,
 		},
 	}
-	if cards != nil {
-		processor.SettlementService.SetCardDropSink(cards)
+	if rewards != nil {
+		processor.SettlementService.SetCardDropSink(rewards)
 	}
 	workerOptions := NewBatchImageWorkerOptionsFromConfig(cfg)
 	runtime := NewBatchImageWorkerRuntime(NewBatchImageWorker(queue, processor, workerOptions), cfg)

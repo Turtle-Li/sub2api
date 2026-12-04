@@ -17,6 +17,9 @@ type ExtBridgeConfig struct {
 	BridgeServiceName       string                           `mapstructure:"bridge_service_name"`
 	BridgeSecretFile        string                           `mapstructure:"bridge_secret_file"`
 	BridgeSecret            string                           `mapstructure:"bridge_secret"`
+	WebhookServiceName      string                           `mapstructure:"webhook_service_name"`
+	WebhookSecretFile       string                           `mapstructure:"webhook_secret_file"`
+	WebhookSecret           string                           `mapstructure:"webhook_secret"`
 	TimeoutSec              int                              `mapstructure:"timeout_sec"`
 	CircuitFailureThreshold int                              `mapstructure:"circuit_failure_threshold"`
 	CircuitOpenSec          int                              `mapstructure:"circuit_open_sec"`
@@ -55,6 +58,9 @@ func (c ExtBridgeConfig) Validate() error {
 	if c.BridgeSecret != "" && c.BridgeSecretFile != "" {
 		return errors.New("ext_bridge: bridge_secret and bridge_secret_file are mutually exclusive")
 	}
+	if c.WebhookSecret != "" && c.WebhookSecretFile != "" {
+		return errors.New("ext_bridge: webhook_secret and webhook_secret_file are mutually exclusive")
+	}
 	if !c.Enabled {
 		return nil
 	}
@@ -73,8 +79,17 @@ func (c ExtBridgeConfig) Validate() error {
 	if c.CircuitOpenSec < 1 || c.CircuitOpenSec > 300 {
 		return errors.New("ext_bridge.circuit_open_sec must be in [1, 300]")
 	}
-	_, err := c.ReadBridgeKeys()
-	return err
+	if _, err := c.ReadBridgeKeys(); err != nil {
+		return err
+	}
+	if c.ModuleState("rewards") == "ext" || c.WebhookSecret != "" || c.WebhookSecretFile != "" {
+		if !ValidInternalServiceName(c.WebhookServiceName) || c.WebhookServiceName == c.BridgeServiceName {
+			return errors.New("ext_bridge: invalid or shared webhook_service_name")
+		}
+		_, err := c.ReadWebhookSigningKeys()
+		return err
+	}
+	return nil
 }
 
 func (c ExtBridgeConfig) TargetOrigin() (*url.URL, error) {
@@ -86,16 +101,43 @@ func (c ExtBridgeConfig) TargetOrigin() (*url.URL, error) {
 }
 
 func (c ExtBridgeConfig) ReadBridgeKeys() (ExtBridgeKeys, error) {
-	keys := ExtBridgeKeys{Secret: c.BridgeSecret}
-	if c.BridgeSecretFile != "" {
-		if c.BridgeSecret != "" || !filepath.IsAbs(c.BridgeSecretFile) {
-			return ExtBridgeKeys{}, errors.New("ext_bridge: bridge_secret_file must be absolute and used alone")
+	return readExtBridgeKeys(c.BridgeSecret, c.BridgeSecretFile, "bridge")
+}
+
+func (c ExtBridgeConfig) ReadWebhookKeys() (ExtBridgeKeys, error) {
+	return readExtBridgeKeys(c.WebhookSecret, c.WebhookSecretFile, "webhook")
+}
+
+// ReadWebhookSigningKeys also checks files reloaded after startup, so changing
+// a credential file cannot silently collapse two signing directions.
+func (c ExtBridgeConfig) ReadWebhookSigningKeys() (ExtBridgeKeys, error) {
+	keys, err := c.ReadWebhookKeys()
+	if err != nil {
+		return ExtBridgeKeys{}, err
+	}
+	bridge, err := c.ReadBridgeKeys()
+	if err != nil {
+		return ExtBridgeKeys{}, err
+	}
+	for _, key := range []string{keys.Secret, keys.PreviousSecret} {
+		if key != "" && (key == bridge.Secret || key == bridge.PreviousSecret) {
+			return ExtBridgeKeys{}, errors.New("ext_bridge: webhook and bridge keys must be independent")
 		}
-		info, err := os.Stat(c.BridgeSecretFile)
+	}
+	return keys, nil
+}
+
+func readExtBridgeKeys(secret, file, purpose string) (ExtBridgeKeys, error) {
+	keys := ExtBridgeKeys{Secret: secret}
+	if file != "" {
+		if secret != "" || !filepath.IsAbs(file) {
+			return ExtBridgeKeys{}, fmt.Errorf("ext_bridge: %s_secret_file must be absolute and used alone", purpose)
+		}
+		info, err := os.Stat(file)
 		if err != nil || !info.Mode().IsRegular() {
 			return ExtBridgeKeys{}, errors.New("ext_bridge: unreadable credentials file")
 		}
-		f, err := os.Open(c.BridgeSecretFile)
+		f, err := os.Open(file)
 		if err != nil {
 			return ExtBridgeKeys{}, errors.New("ext_bridge: unreadable credentials file")
 		}

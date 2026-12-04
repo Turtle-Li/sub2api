@@ -20,10 +20,11 @@ func RegisterUserRoutes(
 	apiKeyService *service.APIKeyService,
 	subscriptionService *service.SubscriptionService,
 	cfg *config.Config,
+	bridges ...*middleware.ExtBridgeProxy,
 ) {
 	authenticated := registerUserAuthenticatedRoutes(v1, h, jwtAuth, auditLog, settingService, panelRateLimiter)
 	registerForkUserRoutes(UserScope{Authenticated: authenticated, Handlers: h, SettingService: settingService,
-		PanelRateLimiter: panelRateLimiter, APIKeyService: apiKeyService, SubscriptionService: subscriptionService, Cfg: cfg})
+		PanelRateLimiter: panelRateLimiter, APIKeyService: apiKeyService, SubscriptionService: subscriptionService, Cfg: cfg, ExtBridge: firstExtBridge(bridges)})
 }
 
 func registerUserAuthenticatedRoutes(

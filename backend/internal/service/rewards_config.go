@@ -294,18 +294,22 @@ func (s *RewardsService) captchaStatus(ctx context.Context) (RewardCaptchaStatus
 	if err != nil {
 		return RewardCaptchaStatus{}, err
 	}
+	return s.rewardCaptchaProviderStatus(cfg), nil
+}
+
+func (s *RewardsService) rewardCaptchaProviderStatus(cfg CaptchaProviderConfig) RewardCaptchaStatus {
 	if captchaProvidersConflict(cfg.TurnstileEnabled, cfg.Tencent.Enabled, cfg.Aliyun.Enabled) {
-		return RewardCaptchaStatus{}, nil
+		return RewardCaptchaStatus{}
 	}
 	switch {
 	case cfg.TurnstileEnabled:
-		return RewardCaptchaStatus{Configured: cfg.TurnstileSecretKey != "" && s.auth.turnstileService != nil, ActiveProvider: "turnstile"}, nil
+		return RewardCaptchaStatus{Configured: cfg.TurnstileSecretKey != "" && s.auth.turnstileService != nil, ActiveProvider: "turnstile"}
 	case cfg.Tencent.Enabled:
-		return RewardCaptchaStatus{Configured: cfg.Tencent.AppID != "" && cfg.Tencent.AppSecretKey != "" && cfg.Tencent.CloudSecretID != "" && cfg.Tencent.CloudSecretKey != "" && s.auth.tencentCaptchaService != nil, ActiveProvider: "tencent"}, nil
+		return RewardCaptchaStatus{Configured: cfg.Tencent.AppID != "" && cfg.Tencent.AppSecretKey != "" && cfg.Tencent.CloudSecretID != "" && cfg.Tencent.CloudSecretKey != "" && s.auth.tencentCaptchaService != nil, ActiveProvider: "tencent"}
 	case cfg.Aliyun.Enabled:
-		return RewardCaptchaStatus{Configured: cfg.Aliyun.AccessKeyID != "" && cfg.Aliyun.AccessKeySecret != "" && cfg.Aliyun.SceneID != "" && s.auth.aliyunCaptchaService != nil, ActiveProvider: "aliyun"}, nil
+		return RewardCaptchaStatus{Configured: cfg.Aliyun.AccessKeyID != "" && cfg.Aliyun.AccessKeySecret != "" && cfg.Aliyun.SceneID != "" && s.auth.aliyunCaptchaService != nil, ActiveProvider: "aliyun"}
 	}
-	return RewardCaptchaStatus{}, nil
+	return RewardCaptchaStatus{}
 }
 
 func (s *RewardsService) Config(ctx context.Context) (RewardConfigView, error) {

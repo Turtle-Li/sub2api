@@ -45,15 +45,25 @@ type UserScope struct {
 	APIKeyService       *service.APIKeyService
 	SubscriptionService *service.SubscriptionService
 	Cfg                 *config.Config
+	ExtBridge           *middleware.ExtBridgeProxy
 }
 
 type AdminScope struct {
-	Admin    *gin.RouterGroup
-	Handlers *handler.Handlers
+	Admin     *gin.RouterGroup
+	Handlers  *handler.Handlers
+	ExtBridge *middleware.ExtBridgeProxy
+}
+
+func (d *ForkInternalServerDeps) RewardsBridge() *middleware.ExtBridgeProxy {
+	if d == nil {
+		return nil
+	}
+	return d.ExtBridge
 }
 
 var forkRootRoutes = httproutes.Registry[RootScope]{
 	{Name: "ext_echo", Register: registerExtEchoRoutes},
+	{Name: "internal_rewards", Register: registerInternalRewardsRoutes},
 	{Name: "shop", Register: func(s RootScope) {
 		RegisterShopRoutes(s.V1, s.Handlers.Shop, s.JWTAuth, s.AdminAuth, s.AuditLog, s.SettingService, s.PanelRateLimiter)
 	}},
@@ -121,7 +131,7 @@ var forkPublicV1Routes = httproutes.Registry[PublicV1Scope]{
 }
 
 var forkUserRoutes = httproutes.Registry[UserScope]{
-	{Name: "rewards_user", Register: func(s UserScope) { registerRewardsUserRoutes(s.Authenticated, s.Handlers.Rewards) }},
+	{Name: "rewards_user", Register: func(s UserScope) { registerRewardsUserRoutes(s.Authenticated, s.Handlers.Rewards, s.ExtBridge) }},
 	{Name: "image_studio", Register: func(s UserScope) {
 		registerImageStudioRoutes(s.Authenticated, s.Handlers, s.APIKeyService, s.SubscriptionService, s.Cfg, s.SettingService)
 	}},
@@ -140,7 +150,7 @@ var forkUserRoutes = httproutes.Registry[UserScope]{
 }
 
 var forkAdminRoutes = httproutes.Registry[AdminScope]{
-	{Name: "rewards_admin", Register: func(s AdminScope) { registerRewardsAdminRoutes(s.Admin, s.Handlers.Rewards) }},
+	{Name: "rewards_admin", Register: func(s AdminScope) { registerRewardsAdminRoutes(s.Admin, s.Handlers.Rewards, s.ExtBridge) }},
 	{Name: "channel_monitor_v3_admin", Register: func(s AdminScope) { registerChannelMonitorV3AdminRoutes(s.Admin, s.Handlers) }},
 }
 

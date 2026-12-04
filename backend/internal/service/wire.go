@@ -1007,7 +1007,7 @@ var ProviderSet = wire.NewSet(
 	ProvideCurrencyAwareBillingService,
 	ProvideBillingCacheService,
 	ProvideRewardsService,
-	ProvideCardCollectionService,
+	ProvideLocalRewardsCards,
 	NewAnnouncementService,
 	NewAdminService,
 	NewGatewayService,
@@ -1375,14 +1375,24 @@ func newCardCollectionService(db *sql.DB, rdb *redis.Client, capacity int) *Card
 	return newCardCollectionServiceWithCache(db, newRedisCardCollectionCache(rdb), capacity)
 }
 
-func ProvideCardCollectionService(db *sql.DB, rdb *redis.Client, gateway *GatewayService, openai *OpenAIGatewayService) *CardCollectionService {
+func ProvideLocalRewardsCards(db *sql.DB, rdb *redis.Client, cfg *config.Config) *CardCollectionService {
 	if rdb != nil {
 		// The shared client may use seconds-long socket timeouts even when a
 		// command context is short. Share its pool, not its socket deadline.
 		rdb = rdb.WithTimeout(100 * time.Millisecond)
 	}
 	s := newCardCollectionService(db, rdb, cardQueueCapacity)
-	s.start()
+	if cfg == nil || cfg.ExtBridge.ModuleState("rewards") == "core" {
+		s.start()
+	} else if cfg.ExtBridge.ModuleState("rewards") == "frozen" {
+		// Keep the immutable catalogue snapshot fresh for frozen reads only.
+		s.startMode(false)
+	}
+	return s
+}
+
+func ProvideCardCollectionService(db *sql.DB, rdb *redis.Client, gateway *GatewayService, openai *OpenAIGatewayService) *CardCollectionService {
+	s := ProvideLocalRewardsCards(db, rdb, nil)
 	if gateway != nil {
 		gateway.SetCardDropSink(s)
 	}
@@ -1430,8 +1440,25 @@ func NewRewardsService(db *sql.DB, rdb *redis.Client, members MembershipStore, a
 	return newRewardsService(db, newRedisRewardChallengeCache(rdb), members, auth, settings, balances, cards...)
 }
 
-func ProvideRewardsService(db *sql.DB, rdb *redis.Client, members MembershipStore, auth *AuthService, settings *SettingService, balances *BillingCacheService, cards *CardCollectionService) *RewardsService {
+func ProvideRewardsService(db *sql.DB, rdb *redis.Client, members MembershipStore, auth *AuthService, settings *SettingService, balances *BillingCacheService, cards *CardCollectionService, cfg *config.Config, coordinator *IdempotencyCoordinator, gateway *GatewayService, openai *OpenAIGatewayService) (*RewardsService, error) {
 	s := NewRewardsService(db, rdb, members, auth, settings, balances, cards)
+	s.idempotency = coordinator
+	if cfg != nil {
+		s.extCfg = cfg.ExtBridge
+		if s.RewardsModuleState() == "ext" {
+			remote, err := newRemoteCardDropSink(s, s.extCfg)
+			if err != nil {
+				return nil, err
+			}
+			s.remoteCards = remote
+		}
+	}
+	if gateway != nil {
+		gateway.SetCardDropSink(s)
+	}
+	if openai != nil {
+		openai.SetCardDropSink(s)
+	}
 	s.startExpiryLoop()
-	return s
+	return s, nil
 }

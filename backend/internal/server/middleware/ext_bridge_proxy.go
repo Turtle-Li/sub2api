@@ -3,10 +3,7 @@ package middleware
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -21,6 +18,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/internalrequest"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
@@ -150,6 +148,8 @@ func (p *ExtBridgeProxy) Snapshot(module string) ExtBridgeSnapshot {
 	return result
 }
 
+func (p *ExtBridgeProxy) ModuleState(module string) string { return p.cfg.ModuleState(module) }
+
 func (p *ExtBridgeProxy) Middleware(module string, authenticated bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		switch p.cfg.ModuleState(module) {
@@ -257,9 +257,42 @@ func formatExtRecharge(value float64) string {
 }
 
 func signExtBridgeRequest(method, uri string, headers internalAuthHeaders, body []byte, secret string) string {
-	mac := hmac.New(sha256.New, []byte(secret))
-	_, _ = io.WriteString(mac, canonicalInternalRequest(method, uri, headers, body))
-	return "v1=" + hex.EncodeToString(mac.Sum(nil))
+	return internalrequest.Signature(canonicalInternalRequest(method, uri, headers, body), secret)
+}
+
+func (p *ExtBridgeProxy) signedBridgeRequest(c *gin.Context, ctx context.Context, method string, parsed *url.URL, body []byte, authenticated, copyHeaders bool) (*http.Request, error) {
+	if p.origin == nil {
+		return nil, errors.New("extension origin unavailable")
+	}
+	keys, err := p.cfg.ReadBridgeKeys()
+	if err != nil {
+		return nil, err
+	}
+	identity, err := p.assertion(c, ctx, authenticated)
+	if err != nil {
+		return nil, err
+	}
+	assertion, actor, err := EncodeExtAssertion(identity)
+	if err != nil || len(assertion) > 32<<10 {
+		return nil, errors.New("extension identity assertion unavailable")
+	}
+	target := *parsed
+	target.Scheme = p.origin.Scheme
+	target.Host = p.origin.Host
+	outgoing, err := http.NewRequestWithContext(ctx, method, target.String(), bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	if copyHeaders {
+		outgoing.Header = c.Request.Header.Clone()
+		stripExtBridgeHeaders(outgoing.Header, true)
+		outgoing.Header.Del("Content-Length")
+	}
+	outgoing.Header.Set(ExtAssertionHeader, assertion)
+	if err := internalrequest.Sign(outgoing, body, p.cfg.BridgeServiceName, keys.Secret, actor, p.now()); err != nil {
+		return nil, err
+	}
+	return outgoing, nil
 }
 
 func (p *ExtBridgeProxy) forward(c *gin.Context, s *extBridgeCircuit, authenticated bool) {
@@ -302,47 +335,11 @@ func (p *ExtBridgeProxy) forward(c *gin.Context, s *extBridgeCircuit, authentica
 	}
 	ctx, cancel := context.WithTimeout(original.Context(), time.Duration(p.cfg.TimeoutSec)*time.Second)
 	defer cancel()
-	keys, err := p.cfg.ReadBridgeKeys()
+	outgoing, err := p.signedBridgeRequest(c, ctx, original.Method, parsed, body, authenticated, true)
 	if err != nil {
 		extBridgeUnavailable(c)
 		return
 	}
-	identity, err := p.assertion(c, ctx, authenticated)
-	if err != nil {
-		extBridgeUnavailable(c)
-		return
-	}
-	assertion, actor, err := EncodeExtAssertion(identity)
-	if err != nil || len(assertion) > 32<<10 {
-		extBridgeUnavailable(c)
-		return
-	}
-	var nonce [24]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
-		extBridgeUnavailable(c)
-		return
-	}
-	h := internalAuthHeaders{service: p.cfg.BridgeServiceName, timestamp: strconv.FormatInt(p.now().Unix(), 10), nonce: base64.RawURLEncoding.EncodeToString(nonce[:]), onBehalfOf: actor}
-	target := *parsed
-	target.Scheme = p.origin.Scheme
-	target.Host = p.origin.Host
-	outgoing, err := http.NewRequestWithContext(ctx, original.Method, target.String(), bytes.NewReader(body))
-	if err != nil {
-		extBridgeUnavailable(c)
-		return
-	}
-	outgoing.Header = original.Header.Clone()
-	stripExtBridgeHeaders(outgoing.Header, true)
-	// Let the transport frame the exact signed body, regardless of incoming framing.
-	outgoing.Header.Del("Content-Length")
-	outgoing.Header.Set("X-Sub2-Service", h.service)
-	outgoing.Header.Set("X-Sub2-Timestamp", h.timestamp)
-	outgoing.Header.Set("X-Sub2-Nonce", h.nonce)
-	outgoing.Header.Set("X-Sub2-On-Behalf-Of", actor)
-	outgoing.Header.Set(ExtAssertionHeader, assertion)
-	outgoing.Header.Set("X-Sub2-Signature", signExtBridgeRequest(original.Method, uri, h, body, keys.Secret))
-	// Disallow body replay by the transport for signed writes.
-	outgoing.GetBody = nil
 	resp, err := p.client.Do(outgoing)
 	if err != nil {
 		if original.Context().Err() == nil {

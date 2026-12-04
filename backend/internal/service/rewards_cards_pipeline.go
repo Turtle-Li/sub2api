@@ -113,14 +113,22 @@ func newCardCollectionServiceWithCache(db *sql.DB, cache cardCollectionCache, ca
 }
 
 func (s *CardCollectionService) start() {
-	ctx, cancel := context.WithCancel(context.Background())
-	s.workerCancel = cancel
+	s.startMode(true)
+}
+
+func (s *CardCollectionService) startMode(writeDrops bool) {
 	pollCtx, pollCancel := context.WithCancel(context.Background())
 	s.pollCancel = pollCancel
 	if err := s.reload(pollCtx, true); err != nil {
 		slog.Warn("card collection snapshot unavailable", "error", err)
 	}
-	go s.runCardWorker(ctx)
+	if writeDrops {
+		ctx, cancel := context.WithCancel(context.Background())
+		s.workerCancel = cancel
+		go s.runCardWorker(ctx)
+	} else {
+		s.admission.Or(cardClosedBit)
+	}
 	go func() {
 		defer close(s.pollDone)
 		ticker := time.NewTicker(15 * time.Second)
@@ -199,17 +207,19 @@ func (s *CardCollectionService) breakerOpen(now time.Time) bool {
 }
 
 func (s *CardCollectionService) Stop() {
-	if s == nil || s.workerCancel == nil {
+	if s == nil || s.pollCancel == nil {
 		return
 	}
 	s.stopOnce.Do(func() {
 		s.admission.Or(cardClosedBit)
 		close(s.stopping)
 		s.pollCancel()
-		timer := time.AfterFunc(5*time.Second, s.workerCancel)
-		<-s.done
-		timer.Stop()
-		s.workerCancel()
+		if s.workerCancel != nil {
+			timer := time.AfterFunc(5*time.Second, s.workerCancel)
+			<-s.done
+			timer.Stop()
+			s.workerCancel()
+		}
 		<-s.pollDone
 	})
 }

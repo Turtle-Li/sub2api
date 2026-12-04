@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/internalrequest"
 	"github.com/gin-gonic/gin"
 )
 
@@ -36,6 +37,13 @@ type InternalCaller struct {
 }
 
 const internalCallerKey = "sub2.internal_caller"
+
+const InternalRewardsScope = "rewards:operate"
+
+func AbortInternalRewardsError(c *gin.Context, status int, code, message string) {
+	c.Header("Cache-Control", "private, no-store")
+	c.AbortWithStatusJSON(status, gin.H{"error": gin.H{"code": code, "message": message}})
+}
 
 func GetInternalCaller(c *gin.Context) (InternalCaller, bool) {
 	value, _ := c.Get(internalCallerKey)
@@ -111,15 +119,23 @@ func (a *InternalHMAC) allowsPeer(remoteAddr string) bool {
 
 // InternalHMACAuth validates the complete signed request before claiming its nonce.
 func (a *InternalHMAC) InternalHMACAuth(requiredScope string) gin.HandlerFunc {
+	abort := AbortWithError
+	limit := int64(1 << 20)
+	limitMessage := "Request body exceeds 1 MiB"
+	if requiredScope == InternalRewardsScope {
+		abort = AbortInternalRewardsError
+		limit = extBridgeBodyLimit - 1
+		limitMessage = "Request body must be smaller than 512 KiB"
+	}
 	return func(c *gin.Context) {
 		unavailable := func() {
-			AbortWithError(c, http.StatusServiceUnavailable, "INTERNAL_AUTH_UNAVAILABLE", "Internal authentication unavailable")
+			abort(c, http.StatusServiceUnavailable, "INTERNAL_AUTH_UNAVAILABLE", "Internal authentication unavailable")
 		}
 		unauthorized := func() {
-			AbortWithError(c, http.StatusUnauthorized, "INTERNAL_AUTH_FAILED", "Internal authentication failed")
+			abort(c, http.StatusUnauthorized, "INTERNAL_AUTH_FAILED", "Internal authentication failed")
 		}
 		if !a.allowsPeer(c.Request.RemoteAddr) {
-			AbortWithError(c, http.StatusForbidden, "INTERNAL_IP_FORBIDDEN", "Internal peer not allowed")
+			abort(c, http.StatusForbidden, "INTERNAL_IP_FORBIDDEN", "Internal peer not allowed")
 			return
 		}
 		headers, ok := readInternalAuthHeaders(c.Request.Header)
@@ -153,22 +169,22 @@ func (a *InternalHMAC) InternalHMACAuth(requiredScope string) gin.HandlerFunc {
 		}
 		rawPath, _, _ := strings.Cut(rawURI, "?")
 		if strings.ContainsAny(rawURI, "\r\n") || invalidInternalPath(rawPath) {
-			AbortWithError(c, http.StatusBadRequest, "INVALID_REQUEST_URI", "Invalid request URI")
+			abort(c, http.StatusBadRequest, "INVALID_REQUEST_URI", "Invalid request URI")
 			return
 		}
 		body := c.Request.Body
 		if body == nil {
 			body = http.NoBody
 		}
-		limited := http.MaxBytesReader(c.Writer, body, 1<<20)
+		limited := http.MaxBytesReader(c.Writer, body, limit)
 		defer func() { _ = limited.Close() }()
 		rawBody, err := io.ReadAll(limited)
 		if err != nil {
 			var tooLarge *http.MaxBytesError
 			if errors.As(err, &tooLarge) {
-				AbortWithError(c, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "Request body exceeds 1 MiB")
+				abort(c, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", limitMessage)
 			} else {
-				AbortWithError(c, http.StatusBadRequest, "INVALID_REQUEST", "Cannot read request body")
+				abort(c, http.StatusBadRequest, "INVALID_REQUEST", "Cannot read request body")
 			}
 			return
 		}
@@ -180,7 +196,7 @@ func (a *InternalHMAC) InternalHMACAuth(requiredScope string) gin.HandlerFunc {
 			return
 		}
 		if !slices.Contains(credential.Scopes, requiredScope) && !slices.Contains(credential.Scopes, "*") {
-			AbortWithError(c, http.StatusForbidden, "INTERNAL_SCOPE_FORBIDDEN", "Internal scope not granted")
+			abort(c, http.StatusForbidden, "INTERNAL_SCOPE_FORBIDDEN", "Internal scope not granted")
 			return
 		}
 		if a.nonces == nil {
@@ -193,7 +209,7 @@ func (a *InternalHMAC) InternalHMACAuth(requiredScope string) gin.HandlerFunc {
 			return
 		}
 		if !claimed {
-			AbortWithError(c, http.StatusUnauthorized, "INTERNAL_REPLAY_DETECTED", "Internal request replay detected")
+			abort(c, http.StatusUnauthorized, "INTERNAL_REPLAY_DETECTED", "Internal request replay detected")
 			return
 		}
 		c.Header("Cache-Control", "private, no-store")
@@ -213,8 +229,7 @@ func invalidInternalPath(path string) bool {
 }
 
 func canonicalInternalRequest(method, rawURI string, headers internalAuthHeaders, body []byte) string {
-	hash := sha256.Sum256(body)
-	return strings.Join([]string{method, rawURI, headers.timestamp, headers.nonce, headers.service, headers.onBehalfOf, hex.EncodeToString(hash[:])}, "\n")
+	return internalrequest.Canonical(method, rawURI, headers.timestamp, headers.nonce, headers.service, headers.onBehalfOf, body)
 }
 
 func validInternalSignature(canonical string, signature []byte, credential config.InternalServiceCredential) bool {

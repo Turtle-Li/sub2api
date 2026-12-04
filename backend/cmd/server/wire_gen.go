@@ -379,8 +379,11 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	mediaCloudStore := repository.NewMediaCloudRepository(db)
 	mediaCloudService := service.ProvideMediaCloudService(mediaCloudStore, batchImageDeliveryObjectStore, batchImageCleanupService, openAIGatewayService, leaderLockCache, db, configConfig)
 	membershipHandler := handler.ProvideMembershipHandler(membershipStore, mediaCloudService)
-	cardCollectionService := service.ProvideCardCollectionService(db, redisClient, gatewayService, openAIGatewayService)
-	rewardsService := service.ProvideRewardsService(db, redisClient, membershipStore, authService, settingService, billingCacheService, cardCollectionService)
+	cardCollectionService := service.ProvideLocalRewardsCards(db, redisClient, configConfig)
+	rewardsService, err := service.ProvideRewardsService(db, redisClient, membershipStore, authService, settingService, billingCacheService, cardCollectionService, configConfig, idempotencyCoordinator, gatewayService, openAIGatewayService)
+	if err != nil {
+		return nil, err
+	}
 	rewardsHandler := handler.NewRewardsHandler(rewardsService)
 	idempotencyCleanupService := service.ProvideIdempotencyCleanupService(idempotencyRepository, configConfig)
 	openAIQuotaAutoResetService := service.ProvideOpenAIQuotaAutoResetService(accountRepository, openAIQuotaService, rateLimitService, idempotencyCoordinator, auditLogService, settingService, leaderLockCache)
@@ -421,7 +424,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	channelMonitorV3GroupProber := service.ProvideChannelMonitorV3GroupProber(channelMonitorV3Repository, groupRepository, settingService, gatewayService, openAIGatewayService, concurrencyService, db, opsService, notificationEmailService)
 	workerRegistry := provideForkWorkers(subscriptionCacheInvalidationWorker, modelTraceService, operationalAlerts, mediaCloudService, cardCollectionService, rewardsService, paymentRefundReconciliationService, proxyTimezoneBackfillService, paymentMonthlyResetCardDeliveryService, invoiceNotificationService, shopNotificationService, feishuPaymentIncidentService, paidFallbackOpsService, channelMonitorV3GroupProber)
 	subscriptionExpiryService := service.ProvideSubscriptionExpiryService(userSubscriptionRepository, settingRepository, notificationEmailService, leaderLockCache, db)
-	batchImageWorkerRuntime := service.ProvideBatchImageWorkerRuntime(batchImageRepository, accountRepository, batchImageQueue, usageBillingRepository, usageLogRepository, batchImageModelPricingResolver, apiKeyAuthCacheInvalidator, batchImageDeliveryObjectStore, openAIGatewayService, configConfig, operationalAlerts, cardCollectionService, mediaCloudService)
+	batchImageWorkerRuntime := service.ProvideBatchImageWorkerRuntime(batchImageRepository, accountRepository, batchImageQueue, usageBillingRepository, usageLogRepository, batchImageModelPricingResolver, apiKeyAuthCacheInvalidator, batchImageDeliveryObjectStore, openAIGatewayService, configConfig, operationalAlerts, rewardsService, mediaCloudService)
 	scheduledTestRunnerService := service.ProvideScheduledTestRunnerService(scheduledTestPlanRepository, scheduledTestService, accountTestService, rateLimitService, configConfig, leaderLockCache, db, concurrencyService)
 	paymentOrderExpiryService := service.ProvidePaymentOrderExpiryService(paymentService, leaderLockCache, db)
 	channelMonitorQuotaFetcher := service.NewChannelMonitorQuotaFetcher(accountUsageService, cnProviderQuotaService, cnProviderBalanceService, accountRepository, configConfig)
