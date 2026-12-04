@@ -18,15 +18,15 @@ import (
 )
 
 func TestValidatePaidFallbackExtra(t *testing.T) {
-	for _, platform := range []string{"openai", "deepseek", "cline"} {
+	for _, platform := range []string{"openai", "deepseek", "cline", "anthropic"} {
 		require.NoError(t, validatePaidFallbackExtra(platform, map[string]any{PaidFallbackExtraKey: true}, nil))
 	}
-	require.Error(t, validatePaidFallbackExtra("anthropic", map[string]any{PaidFallbackExtraKey: true}, nil))
-	require.NoError(t, validatePaidFallbackExtra("anthropic", map[string]any{PaidFallbackExtraKey: false}, nil))
-	require.NoError(t, validatePaidFallbackExtra("anthropic", map[string]any{"other": true}, map[string]any{PaidFallbackExtraKey: nil}))
+	require.Error(t, validatePaidFallbackExtra("gemini", map[string]any{PaidFallbackExtraKey: true}, nil))
+	require.NoError(t, validatePaidFallbackExtra("gemini", map[string]any{PaidFallbackExtraKey: false}, nil))
+	require.NoError(t, validatePaidFallbackExtra("gemini", map[string]any{"other": true}, map[string]any{PaidFallbackExtraKey: nil}))
 	for _, value := range []any{nil, "false", float64(0), []any{}, map[string]any{}} {
 		require.Error(t, validatePaidFallbackExtra("openai", map[string]any{PaidFallbackExtraKey: value}, nil))
-		require.NoError(t, validatePaidFallbackExtra("anthropic", map[string]any{PaidFallbackExtraKey: value}, map[string]any{PaidFallbackExtraKey: value}))
+		require.NoError(t, validatePaidFallbackExtra("gemini", map[string]any{PaidFallbackExtraKey: value}, map[string]any{PaidFallbackExtraKey: value}))
 	}
 }
 

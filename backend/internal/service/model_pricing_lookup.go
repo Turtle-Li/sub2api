@@ -237,10 +237,9 @@ type publicCatalogEntry struct {
 }
 
 type publicCatalogCache struct {
-	mu          sync.RWMutex
-	entries     map[string][]publicCatalogEntry // normalized model id -> candidates
-	expiresAt   time.Time
-	sourceError string
+	mu        sync.RWMutex
+	entries   map[string][]publicCatalogEntry // normalized model id -> candidates
+	expiresAt time.Time
 }
 
 // ModelPricingLookupService resolves pricing for unknown or new models through
@@ -817,7 +816,12 @@ func (s *ModelPricingLookupService) buildOutboundHTTPClient(ctx context.Context,
 	if s.httpClient != nil {
 		return s.httpClient
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	var transport *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport = base.Clone()
+	} else {
+		transport = &http.Transport{}
+	}
 	if proxyID != nil && *proxyID > 0 && s.proxyRepo != nil {
 		if proxy, err := s.proxyRepo.GetByID(ctx, *proxyID); err == nil && proxy != nil {
 			if rawProxy := strings.TrimSpace(proxy.URL()); rawProxy != "" {

@@ -227,27 +227,27 @@ func isChinesePricingPlatformOrModel(platform, model string) bool {
 
 func buildAIPricingLookupPrompt(model, platform, preferredCurrency string, evidence []websearch.SearchResult) string {
 	var b strings.Builder
-	b.WriteString("You are an API pricing verification assistant. Find the EXACT official API token pricing for the requested AI model.\n")
-	b.WriteString("Rules:\n")
-	b.WriteString("1. ONLY report verified official API pricing (standard context tier). NEVER guess, extrapolate from other models, or fabricate prices.\n")
-	b.WriteString("2. If you cannot verify the exact model's official pricing from web search or the provided search results, return {\"found\": false, \"notes\": \"reason\"}.\n")
-	b.WriteString("3. All numeric prices MUST be per 1 MILLION tokens (per MTok), NOT per token and NOT per 1K tokens.\n")
-	b.WriteString("4. Keep the official currency (\"USD\" or \"CNY\") as published on the official pricing page.\n")
-	b.WriteString("5. Respond with ONLY a single valid JSON object matching this exact schema (no markdown commentary outside JSON):\n")
-	b.WriteString(`{"found":true,"currency":"USD","input_per_mtok":2.5,"output_per_mtok":15.0,"cache_write_per_mtok":null,"cache_write_1h_per_mtok":null,"cache_read_per_mtok":0.25,"source_url":"https://...","source_title":"...","confidence":"high","notes":"brief verification note"}`)
-	b.WriteString("\n\n")
+	_, _ = b.WriteString("You are an API pricing verification assistant. Find the EXACT official API token pricing for the requested AI model.\n")
+	_, _ = b.WriteString("Rules:\n")
+	_, _ = b.WriteString("1. ONLY report verified official API pricing (standard context tier). NEVER guess, extrapolate from other models, or fabricate prices.\n")
+	_, _ = b.WriteString("2. If you cannot verify the exact model's official pricing from web search or the provided search results, return {\"found\": false, \"notes\": \"reason\"}.\n")
+	_, _ = b.WriteString("3. All numeric prices MUST be per 1 MILLION tokens (per MTok), NOT per token and NOT per 1K tokens.\n")
+	_, _ = b.WriteString("4. Keep the official currency (\"USD\" or \"CNY\") as published on the official pricing page.\n")
+	_, _ = b.WriteString("5. Respond with ONLY a single valid JSON object matching this exact schema (no markdown commentary outside JSON):\n")
+	_, _ = b.WriteString(`{"found":true,"currency":"USD","input_per_mtok":2.5,"output_per_mtok":15.0,"cache_write_per_mtok":null,"cache_write_1h_per_mtok":null,"cache_read_per_mtok":0.25,"source_url":"https://...","source_title":"...","confidence":"high","notes":"brief verification note"}`)
+	_, _ = b.WriteString("\n\n")
 	fmt.Fprintf(&b, "Target model: %s\n", model)
 	if platform != "" {
 		fmt.Fprintf(&b, "Platform hint: %s\n", platform)
 	}
 	fmt.Fprintf(&b, "Preferred display currency (only a hint, report actual official currency): %s\n", preferredCurrency)
 	if len(evidence) > 0 {
-		b.WriteString("\nLive web search results (prioritize official vendor documentation URLs):\n")
+		_, _ = b.WriteString("\nLive web search results (prioritize official vendor documentation URLs):\n")
 		for i, item := range evidence {
 			fmt.Fprintf(&b, "[%d] Title: %s\nURL: %s\nSnippet: %s\n\n", i+1, item.Title, item.URL, item.Snippet)
 		}
 	} else {
-		b.WriteString("\nUse your built-in web search / grounding tool if available to locate the latest official vendor pricing page.\n")
+		_, _ = b.WriteString("\nUse your built-in web search / grounding tool if available to locate the latest official vendor pricing page.\n")
 	}
 	return b.String()
 }

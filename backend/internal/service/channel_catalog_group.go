@@ -153,11 +153,6 @@ func groupAllowsDisplayName(ch *Channel, g *Group, platform, name string) bool {
 		(platform != PlatformOpenAI || !IsGPTImageGenerationModel(name) || g.AllowImageGeneration)
 }
 
-func (s *ChannelModelCatalog) previewPlatformGroup(ch *Channel, g *Group, platform string, accounts []Account, manual []SupportedModel) []string {
-	models, _ := s.previewPlatformGroupWithUnpriced(ch, g, platform, accounts, manual)
-	return models
-}
-
 func (s *ChannelModelCatalog) previewPlatformGroupWithUnpriced(ch *Channel, g *Group, platform string, accounts []Account, manual []SupportedModel) ([]string, []string) {
 	// A known public alias may be admitted by a wildcard, but a wildcard is
 	// not a model to publish. Keep request-side names, not upstream targets.
