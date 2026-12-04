@@ -16,9 +16,11 @@ import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 
-import en from '@/i18n/locales/en/admin/resources'
-import enDashboard from '@/i18n/locales/en/dashboard'
-import zh from '@/i18n/locales/zh/admin/resources'
+import enLocale from '@/i18n/locales/en'
+import zhLocale from '@/i18n/locales/zh'
+const en = enLocale.admin
+const enDashboard = enLocale
+const zh = zhLocale.admin
 import UsageTable from '../UsageTable.vue'
 
 let locale: 'en' | 'zh' = 'en'

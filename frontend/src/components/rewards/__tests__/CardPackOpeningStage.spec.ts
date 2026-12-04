@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
-import zhRewards from '@/i18n/locales/zh/rewards'
+import zhRewards from '@/i18n/locales/zh/fork/rewards'
 import CardPackOpeningStage, { type PackRevealItem } from '../CardPackOpeningStage.vue'
 import type { CardCatalogItem } from '@/types/rewards'
 

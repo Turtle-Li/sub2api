@@ -4,7 +4,7 @@ import { useAuthStore } from '@/stores/auth'
 import { createI18n } from 'vue-i18n'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { membershipLevels, type AdminMembership, type Membership, type MembershipLevel } from '@/types/membership'
-import membership from '@/i18n/locales/zh/membership'
+import membership from '@/i18n/locales/zh/fork/membership'
 import MembershipPanel from '../MembershipPanel.vue'
 
 const api = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), delete: vi.fn() }))

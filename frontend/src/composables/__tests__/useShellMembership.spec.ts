@@ -8,8 +8,8 @@ import { membershipAPI, notifyMembershipChanged } from '@/api/membership'
 import { useAuthStore } from '@/stores/auth'
 import { useSelfMembershipStore } from '@/stores/selfMembership'
 import { membershipLevels, type Membership, type MembershipLevel } from '@/types/membership'
-import en from '@/i18n/locales/en/membership'
-import zh from '@/i18n/locales/zh/membership'
+import en from '@/i18n/locales/en/fork/membership'
+import zh from '@/i18n/locales/zh/fork/membership'
 import { useShellMembership } from '../useShellMembership'
 
 const http = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), delete: vi.fn() }))

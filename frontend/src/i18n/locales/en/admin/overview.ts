@@ -50,7 +50,7 @@ export default {
       accountCost: 'Cost',
       noDataAvailable: 'No data available',
       recentUsage: 'Recent Usage',
-      actualSpending: 'Actual spending',
+      actualSpending: 'Actual spending ($)',
       viewModelDistribution: 'Model Distribution',
       viewSpendingRanking: 'User Spending Ranking',
       spendingRankingTitle: 'User Spending Ranking',
@@ -72,8 +72,8 @@ export default {
       viewUserAccounts: 'View and manage user accounts',
       manageAccounts: 'Manage Accounts',
       configureAiAccounts: 'Configure AI platform accounts',
-    batchImage: 'Image Studio',
-    batchImageDesc: 'Create images, generate batches and continue editing',
+      batchImage: 'Batch Image',
+      batchImageDesc: 'Submit jobs and copy agent instructions',
       groupPricing: 'Group Pricing',
       groupPricingDesc: 'Configure batch discount and hold ratio',
       systemSettings: 'System Settings',
@@ -1075,7 +1075,7 @@ export default {
       },
       imagePricing: {
         title: 'Image Generation Pricing',
-        description: 'Configure image generation access and USD source base prices. Leave empty to use default prices.',
+        description: 'Configure image generation access and base image prices. Leave empty to use default prices.',
         allowImageGeneration: 'Allow image generation for this group',
         allowBatchImageGeneration: 'Allow batch image generation for this group',
         perImageBilling: 'Bill per generated image',
@@ -1084,9 +1084,8 @@ export default {
         batchDiscountMultiplier: 'Batch image discount',
         batchHoldMultiplier: 'Batch hold price ratio',
         batchSectionHint: 'Batch image settings only apply to batch jobs: settlement applies the batch discount, and the upfront hold is normal image price × batch hold price ratio. Reference images also create upstream input-token usage, so a batch image discount above 0.5 is recommended.',
-        batchOpenAIHint: 'OpenAI/Image batch generation is billed at the full per-image price and does not use the Gemini batch discount. This option only controls whether batch generation is allowed.',
         batchDisabledHint: 'Enable image generation for this group before enabling batch image generation.',
-        batchPlatformOnlyHint: 'Batch image generation is currently available for Gemini and OpenAI/Image groups only.',
+        batchGeminiOnlyHint: 'Batch image generation is currently available only for Gemini groups.',
         modeHint: 'By default, image billing uses image price × current effective group multiplier. Independent mode uses image price × image multiplier.',
         finalPricePreview: 'Final per-image price preview',
         notConfigured: 'Not configured'
@@ -1094,7 +1093,7 @@ export default {
       videoPricing: {
         title: 'Video Generation Pricing',
         description:
-          'Configure USD source Grok video prices per second of output video. Leave empty to use the default per-second rates (grok-imagine-video: $0.05/s 480p, $0.07/s 720p; video-1.5: $0.08/s 480p, $0.14/s 720p, $0.25/s 1080p).',
+          'Configure Grok video generation prices in USD per second of output video. Leave empty to use the default per-second rates (grok-imagine-video: $0.05/s 480p, $0.07/s 720p; video-1.5: $0.08/s 480p, $0.14/s 720p, $0.25/s 1080p).',
         modelOverridesTitle: 'Per-model video price overrides',
         modelOverridesDescription: 'Each populated cell overrides the flat resolution price for that model family. Preview and legacy aliases for video-1.5 use the same family; empty cells fall back to the flat resolution price.',
         independentMultiplier: 'Use independent video multiplier',
@@ -1106,8 +1105,8 @@ export default {
       },
       explicitPricing: {
         title: 'Grok Search & Voice Pricing',
-        description: 'Optional USD source prices for web_search (per 1k calls) and Voice realtime / TTS / STT. Leave empty if unused.',
-        searchPricePer1k: 'Search price per 1k calls (USD source)',
+        description: 'Optional per-group prices for web_search (per 1k calls) and Voice realtime / TTS / STT (USD). Leave empty if unused.',
+        searchPricePer1k: 'Search price per 1k calls (USD)',
         pricePlaceholder: 'optional'
       },
       modelPricing: {
@@ -1119,15 +1118,15 @@ export default {
       },
       voicePricing: {
         title: 'Grok Voice Pricing',
-        description: 'Optional USD source prices for Voice realtime / TTS / STT. Leave empty to leave unpriced.',
-        audioRealtimePerMin: 'Realtime price per minute (USD source)',
-        audioTtsPerMillionChars: 'TTS price per million chars (USD source)',
-        audioSttPerHour: 'STT price per hour (USD source)',
+        description: 'Optional per-group prices for Voice realtime / TTS / STT (USD). Leave empty to leave unpriced.',
+        audioRealtimePerMin: 'Realtime price per minute (USD)',
+        audioTtsPerMillionChars: 'TTS price per million chars (USD)',
+        audioSttPerHour: 'STT price per hour (USD)',
         pricePlaceholder: 'optional'
       },
       webSearchPricing: {
         title: 'Codex Web Search Pricing',
-        pricePerCall: 'Price per search call (USD source)',
+        pricePerCall: 'Price per search call (USD)',
         pricePerCallHint:
           'Leave empty to use the default $0.01 per call (official pricing: $10 per 1,000 calls); 0 means free. The group rate multiplier is applied on top.',
         finalPricePreview: 'Per-call price after current multiplier: {price}'
@@ -1153,19 +1152,14 @@ export default {
       },
       modelAllowlist: {
         title: 'Model Allowlist',
-        hint: 'Suggestions come from accounts bound to this group. When the allowlist is enabled, unlisted models are hidden and requests return 404. You can also enter model IDs or patterns containing *.',
-        claudeHint: ' Claude Code titles, summaries and count_tokens also use the allowlist. Keep the Haiku models you need.',
-        emptyCreate: 'This new group has no bound accounts yet. Add a model manually, or save and bind accounts first.',
-        notInAccountCatalog: 'Not listed by current accounts',
-        selectAccountModels: 'Select only account models',
-        loadFailed: 'Could not load account models. Configured entries are unchanged.',
+        hint: 'When enabled, models outside the allowlist are rejected with 404 model_not_found, and model listing endpoints only show allowlisted models. Entries support exact model IDs and * wildcards anywhere (e.g., gpt-*-codex). Note: Claude Code probes with haiku-family models for titles/summaries and /messages/count_tokens is also allowlist-controlled, so make sure the small models you need are selected too.',
         loading: 'Loading candidate models...',
         empty: 'No candidate models; add custom entries below',
         selectedSummary: 'Selected {selected} / {total}',
         selectAll: 'Select all',
         invertSelection: 'Invert',
         wildcardTag: 'wildcard',
-        customPlaceholder: 'Enter a model ID or wildcard pattern',
+        customPlaceholder: 'Custom entry, e.g. gpt-*-codex or claude-*',
         addCustom: 'Add',
         emptySelectionError: 'The model allowlist is enabled; select or add at least one model entry',
         errors: {

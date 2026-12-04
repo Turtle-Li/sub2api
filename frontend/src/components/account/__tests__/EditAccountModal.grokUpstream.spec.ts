@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { i18n } from '@/i18n'
-import zhCommon from '@/i18n/locales/zh/common'
+import zhCommon from '@/i18n/locales/zh'
 
 const originalI18nT = i18n.global.t.bind(i18n.global)
 

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import { membershipLevels, type MembershipCatalog } from '@/types/membership'
-import zh from '@/i18n/locales/zh/membership'
+import zh from '@/i18n/locales/zh/fork/membership'
 import MembershipView from '../MembershipView.vue'
 
 const api = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn() }))

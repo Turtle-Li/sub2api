@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
-import zh from '@/i18n/locales/zh/channelMonitorV3'
-import en from '@/i18n/locales/en/channelMonitorV3'
+import zh from '@/i18n/locales/zh/fork/channelMonitorV3'
+import en from '@/i18n/locales/en/fork/channelMonitorV3'
 import type { ModelStatusGroup } from '@/api/modelStatus'
 import GroupStatusCard from '../GroupStatusCard.vue'
 

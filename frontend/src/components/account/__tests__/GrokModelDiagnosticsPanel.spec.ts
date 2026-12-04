@@ -5,10 +5,12 @@ import { i18n } from '@/i18n'
 import { formatDateTime } from '@/utils/format'
 
 const originalI18nT = i18n.global.t.bind(i18n.global)
-import enAccounts from '@/i18n/locales/en/admin/accounts'
-import zhAccounts from '@/i18n/locales/zh/admin/accounts'
-import enCommon from '@/i18n/locales/en/common'
-import zhCommon from '@/i18n/locales/zh/common'
+import enLocale from '@/i18n/locales/en'
+import zhLocale from '@/i18n/locales/zh'
+const enAccounts = enLocale.admin
+const zhAccounts = zhLocale.admin
+const enCommon = enLocale
+const zhCommon = zhLocale
 import type { GrokModelDiagnostics } from '@/types'
 
 const { tMock } = vi.hoisted(() => ({

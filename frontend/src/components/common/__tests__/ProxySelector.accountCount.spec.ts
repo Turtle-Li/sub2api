@@ -2,8 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, mount, type VueWrapper } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import ProxySelector from '../ProxySelector.vue'
-import enResources from '@/i18n/locales/en/admin/resources'
-import zhResources from '@/i18n/locales/zh/admin/resources'
+import enLocale from '@/i18n/locales/en'
+import zhLocale from '@/i18n/locales/zh'
+const enResources = enLocale.admin
+const zhResources = zhLocale.admin
 import type { Proxy } from '@/types'
 
 vi.mock('@/api/admin', () => ({ adminAPI: { proxies: { testProxy: vi.fn() } } }))

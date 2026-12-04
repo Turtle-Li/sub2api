@@ -4,8 +4,10 @@ import {
   normalizeGroupOpenAIFast,
   supportsGroupOpenAIFast,
 } from "../groupsOpenAIFast";
-import en from "@/i18n/locales/en/admin/overview";
-import zh from "@/i18n/locales/zh/admin/overview";
+import enLocale from "@/i18n/locales/en";
+import zhLocale from "@/i18n/locales/zh";
+const en = enLocale.admin;
+const zh = zhLocale.admin;
 
 describe("groupsOpenAIFast", () => {
   it("supports OpenAI and composite groups", () => {

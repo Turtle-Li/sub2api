@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AccountListItem } from '@/types'
 import * as accountsAPI from '@/api/admin/accounts'
 import { setWorkBuddyImagePolicy } from '@/api/admin/imageModels'
-import en from '@/i18n/locales/en/admin/imageModels'
+import en from '@/i18n/locales/en/fork/admin/imageModels'
 import ImageGroupAccounts from './ImageGroupAccounts.vue'
 
 vi.mock('@/api/admin/accounts', () => ({ list: vi.fn(), getById: vi.fn() }))

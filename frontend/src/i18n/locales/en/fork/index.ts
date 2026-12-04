@@ -1,0 +1,71 @@
+import { forkAllowedOverrides, forkRemovedKeys } from '../../forkManifest'
+import membership from './membership'
+import rewards from './rewards'
+import channelMonitorV3 from './channelMonitorV3'
+import dispatchMonitor from './admin/dispatchMonitor'
+import imageModels from './admin/imageModels'
+import modelTrace from './admin/modelTrace'
+import paidFallback from './admin/paidFallback'
+import overrideCommon from './overrides/common'
+import overrideDashboard from './overrides/dashboard'
+import overrideBatchImage from './overrides/batchImage'
+import overrideMisc from './overrides/misc'
+import overrideAdminAccounts from './overrides/admin/accounts'
+import overrideAdminChannels from './overrides/admin/channels'
+import overrideAdminOps from './overrides/admin/ops'
+import overrideAdminOverview from './overrides/admin/overview'
+import overrideAdminResources from './overrides/admin/resources'
+import overrideAdminSettings from './overrides/admin/settings'
+
+export const forkPureRootModules = {
+  membership: { membership },
+  rewards: { rewards },
+  channelMonitorV3,
+} as const
+
+export const forkOverrideRootModules = {
+  common: overrideCommon,
+  dashboard: overrideDashboard,
+  batchImage: overrideBatchImage,
+  misc: overrideMisc,
+} as const
+
+export const forkPureAdminModules = {
+  modelTrace,
+  paidFallback,
+  imageModels,
+  dispatchMonitor,
+} as const
+
+export const forkOverrideAdminModules = {
+  accounts: overrideAdminAccounts,
+  channels: overrideAdminChannels,
+  ops: overrideAdminOps,
+  overview: overrideAdminOverview,
+  resources: overrideAdminResources,
+  settings: overrideAdminSettings,
+} as const
+
+export const forkAdditive = {
+  membership,
+  rewards,
+  ...channelMonitorV3,
+  ...overrideCommon,
+  ...overrideDashboard,
+  ...overrideBatchImage,
+  ...overrideMisc,
+  admin: {
+    ...modelTrace,
+    ...paidFallback,
+    ...imageModels,
+    ...dispatchMonitor,
+    ...overrideAdminOverview,
+    ...overrideAdminChannels,
+    ...overrideAdminAccounts,
+    ...overrideAdminResources,
+    ...overrideAdminOps,
+    ...overrideAdminSettings,
+  },
+}
+
+export { forkAllowedOverrides, forkRemovedKeys }

@@ -50,7 +50,7 @@ export default {
       tokens: 'Token',
       cache: '缓存',
       recentUsage: '最近使用',
-      actualSpending: '实际消费',
+      actualSpending: '实际消费 ($)',
       viewModelDistribution: '模型分布',
       viewSpendingRanking: '用户消费榜',
       spendingRankingTitle: '用户消费榜',
@@ -72,8 +72,8 @@ export default {
       viewUserAccounts: '查看和管理用户账户',
       manageAccounts: '管理账号',
       configureAiAccounts: '配置 AI 平台账号',
-    batchImage: '生图工作台',
-    batchImageDesc: '图片创作、批量生成与连续改图',
+      batchImage: '批量生图',
+      batchImageDesc: '提交任务、复制 Agent 调用说明',
       groupPricing: '分组定价',
       groupPricingDesc: '设置批量折扣和冻结比例',
       systemSettings: '系统设置',
@@ -1072,7 +1072,7 @@ export default {
       },
       imagePricing: {
         title: '图片生成计费',
-        description: '配置图片生成能力和 USD 源价格，留空则使用默认价格',
+        description: '配置图片生成能力和图片基础单价，留空则使用默认价格',
         allowImageGeneration: '允许当前分组生图',
         allowBatchImageGeneration: '允许当前分组批量生图',
         perImageBilling: '按张计费',
@@ -1081,9 +1081,8 @@ export default {
         batchDiscountMultiplier: '批量生图折扣倍率',
         batchHoldMultiplier: '批量冻结价格比例',
         batchSectionHint: '批量生图仅影响批量任务：结算价格会叠加批量折扣倍率，提交时冻结金额按普通生图原价 × 批量冻结价格比例计算。参考图也会产生上游输入 token 消耗，建议批量生图折扣倍率设置大于 0.5。',
-        batchOpenAIHint: 'OpenAI/Image 批量生图按单张图片价格全额结算，不使用 Gemini 批量折扣；这里只控制是否允许批量生图。',
         batchDisabledHint: '请先开启当前分组生图，才能开启批量生图。',
-        batchPlatformOnlyHint: '批量生图当前仅支持 Gemini 与 OpenAI/Image 分组。',
+        batchGeminiOnlyHint: '批量生图当前仅支持 Gemini 分组。',
         modeHint: '默认关闭独立倍率时，图片费用 = 图片价格 × 当前分组有效倍率；开启独立倍率后，图片费用 = 图片价格 × 生图独立倍率。',
         finalPricePreview: '最终单张价格预览',
         notConfigured: '未配置'
@@ -1091,7 +1090,7 @@ export default {
       videoPricing: {
         title: '视频生成计费',
         description:
-          '配置 Grok 视频生成的 USD 源每秒单价，留空则使用默认每秒价（grok-imagine-video：480p $0.05/s、720p $0.07/s；video-1.5：480p $0.08/s、720p $0.14/s、1080p $0.25/s）',
+          '配置 Grok 视频生成的每秒单价（USD/秒），留空则使用默认每秒价（grok-imagine-video：480p $0.05/s、720p $0.07/s；video-1.5：480p $0.08/s、720p $0.14/s、1080p $0.25/s）',
         modelOverridesTitle: '按模型覆盖视频价格',
         modelOverridesDescription: '已填写的单元格会覆盖该模型族的平面分辨率价格。video-1.5 的 preview 与 legacy 别名共用同一模型族；留空则回退到平面分辨率价格。',
         independentMultiplier: '视频倍率独立',
@@ -1103,8 +1102,8 @@ export default {
       },
       explicitPricing: {
         title: 'Grok 搜索与 Voice 定价',
-        description: '分组级 web_search（每千次）与 Voice realtime / TTS / STT 的 USD 源价格。留空表示未配置。',
-        searchPricePer1k: '搜索每千次价格（USD 源）',
+        description: '分组级 web_search（每千次）与 Voice realtime / TTS / STT 单价（USD）。留空表示未配置。',
+        searchPricePer1k: '搜索每千次价格（USD）',
         pricePlaceholder: '可选'
       },
       modelPricing: {
@@ -1116,15 +1115,15 @@ export default {
       },
       voicePricing: {
         title: 'Grok Voice 定价',
-        description: '分组级 Voice realtime / TTS / STT 的 USD 源价格。留空表示未配置。',
-        audioRealtimePerMin: 'Realtime 每分钟价格（USD 源）',
-        audioTtsPerMillionChars: 'TTS 每百万字符价格（USD 源）',
-        audioSttPerHour: 'STT 每小时价格（USD 源）',
+        description: '分组级 Voice realtime / TTS / STT 单价（USD）。留空表示未配置。',
+        audioRealtimePerMin: 'Realtime 每分钟价格（USD）',
+        audioTtsPerMillionChars: 'TTS 每百万字符价格（USD）',
+        audioSttPerHour: 'STT 每小时价格（USD）',
         pricePlaceholder: '可选'
       },
       webSearchPricing: {
         title: 'Codex 网页搜索计费',
-        pricePerCall: '搜索单次价格（USD 源/次）',
+        pricePerCall: '搜索单次价格（USD/次）',
         pricePerCallHint:
           '留空使用默认价 $0.01/次（官方定价 $10/1000 次）；填 0 表示免费。实际扣费会叠加分组费率倍数。',
         finalPricePreview: '应用当前倍率后的单次价格：{price}'
@@ -1150,19 +1149,14 @@ export default {
       },
       modelAllowlist: {
         title: '模型白名单',
-        hint: '候选模型来自本分组绑定的账号。开启白名单后，未选中的模型不会展示，请求也会返回 404。可手工添加模型 ID 或含 * 的规则。',
-        claudeHint: ' Claude Code 的标题、摘要和 count_tokens 也受白名单限制，请保留所需的 Haiku 模型。',
-        emptyCreate: '新分组尚未绑定账号。可先手工添加，或保存并绑定账号后再选择。',
-        notInAccountCatalog: '未列入当前账号目录',
-        selectAccountModels: '仅选账号模型',
-        loadFailed: '读取账号模型失败，已配置的条目保持不变。',
+        hint: '开启后，不在白名单中的模型会被拒绝（404 model_not_found），模型列表接口也只展示白名单内的模型。条目支持精确模型 ID 与任意位置的 * 通配（如 gpt-*-codex）。注意：Claude Code 会用 haiku 系小模型做标题/摘要等探测，/messages/count_tokens 同样受白名单控制，请一并勾选所需的小模型。',
         loading: '正在加载候选模型...',
         empty: '暂无候选模型，可在下方手工添加条目',
         selectedSummary: '已选 {selected} / {total}',
         selectAll: '全选',
         invertSelection: '反选',
         wildcardTag: '通配',
-        customPlaceholder: '输入模型 ID 或通配规则',
+        customPlaceholder: '自定义条目，如 gpt-*-codex 或 claude-*',
         addCustom: '添加',
         emptySelectionError: '模型白名单已开启，请至少选择或添加一个模型条目',
         errors: {

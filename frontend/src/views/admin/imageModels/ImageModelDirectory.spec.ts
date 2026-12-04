@@ -4,7 +4,7 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import { getImageModels } from '@/api/admin/imageModels'
 import type { AdminGroup } from '@/types'
 import ImageModelDirectory from './ImageModelDirectory.vue'
-import en from '@/i18n/locales/en/admin/imageModels'
+import en from '@/i18n/locales/en/fork/admin/imageModels'
 
 vi.mock('@/api/admin/imageModels', () => ({ getImageModels: vi.fn() }))
 beforeEach(() => vi.clearAllMocks())

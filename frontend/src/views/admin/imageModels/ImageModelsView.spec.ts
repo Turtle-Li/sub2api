@@ -4,7 +4,7 @@ import { createI18n } from 'vue-i18n'
 import { onBeforeRouteLeave } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useImageGroup } from './useImageGroup'
-import en from '@/i18n/locales/en/admin/imageModels'
+import en from '@/i18n/locales/en/fork/admin/imageModels'
 import ImageModelsView from '../ImageModelsView.vue'
 import ImageStudioWalletGroup from './ImageStudioWalletGroup.vue'
 

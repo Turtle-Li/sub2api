@@ -4,7 +4,7 @@ import { createI18n } from 'vue-i18n'
 import type { PlazaGroupAvailability } from '@/api/modelPlaza'
 import GroupStatusCard from '../GroupStatusCard.vue'
 import { cacheCapability, quotaNotice } from '../statusPresentation'
-import zh from '@/i18n/locales/zh/channelMonitorV3'
+import zh from '@/i18n/locales/zh/fork/channelMonitorV3'
 
 const now = Date.parse('2026-11-09T10:00:00Z')
 const status = (overrides: Partial<PlazaGroupAvailability> = {}): PlazaGroupAvailability => ({
