@@ -7,6 +7,7 @@ import { defineStore } from 'pinia'
 import { ref, computed, readonly } from 'vue'
 import { authAPI, isTotp2FARequired, passkeyAPI, type LoginResponse } from '@/api'
 import { clearCachedVideoModels } from '@/features/video-studio/catalogueCache'
+import { clearUserSessions, getClearOnLogoutPreference } from '@/features/playground/storage'
 import type {
   User,
   LoginRequest,
@@ -73,6 +74,19 @@ function persistPendingAuthSession(session: PendingAuthSessionSummary): void {
 
 function clearPendingAuthSessionStorage(): void {
   localStorage.removeItem(PENDING_AUTH_SESSION_KEY)
+}
+
+function getStoredUserID(): number | null {
+  try {
+    const raw = localStorage.getItem(AUTH_USER_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { id?: unknown } | null
+    return typeof parsed?.id === 'number' && Number.isFinite(parsed.id) && parsed.id > 0
+      ? parsed.id
+      : null
+  } catch {
+    return null
+  }
 }
 
 export const useAuthStore = defineStore('auth', () => {
@@ -415,6 +429,8 @@ export const useAuthStore = defineStore('auth', () => {
    * Clears all authentication state and persisted data
    */
   async function logout(): Promise<void> {
+    // Capture userId BEFORE authAPI.logout() clears localStorage[AUTH_USER_KEY].
+    const logoutUserId = user.value?.id ?? getStoredUserID()
     try {
       // Call API logout (revokes refresh token on server)
       await authAPI.logout()
@@ -423,7 +439,7 @@ export const useAuthStore = defineStore('auth', () => {
       console.warn('Logout API call failed, clearing local session anyway', err)
     } finally {
       // Always clear local state (tokens, user data, refresh timers)
-      clearAuth()
+      clearAuth({ fallbackUserId: logoutUserId })
     }
   }
 
@@ -463,7 +479,12 @@ export const useAuthStore = defineStore('auth', () => {
    * Clear all authentication state
    * Internal helper function
    */
-  function clearAuth(options?: { preservePendingAuthSession?: boolean }): void {
+  function clearAuth(options?: {
+    preservePendingAuthSession?: boolean
+    fallbackUserId?: number | null
+  }): void {
+    const prevUserId = user.value?.id ?? getStoredUserID() ?? options?.fallbackUserId ?? null
+
     // Stop auto-refresh
     stopAutoRefresh()
     // Stop token refresh
@@ -478,6 +499,9 @@ export const useAuthStore = defineStore('auth', () => {
     localStorage.removeItem(REFRESH_TOKEN_KEY)
     localStorage.removeItem(TOKEN_EXPIRES_AT_KEY)
     clearCachedVideoModels()
+    if (prevUserId && getClearOnLogoutPreference()) {
+      void clearUserSessions(prevUserId)
+    }
 
     if (options?.preservePendingAuthSession) {
       pendingAuthSession.value = getPersistedPendingAuthSession()

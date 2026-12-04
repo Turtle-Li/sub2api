@@ -142,8 +142,17 @@
           </template>
 
           <template #cell-name="{ value, row }">
-            <div class="flex items-center gap-1.5">
+            <div
+              class="flex items-center gap-1.5"
+              :class="highlightedKeyId === row.id ? 'rounded-md bg-teal-500/12 px-2 py-0.5 ring-1 ring-teal-500/35 dark:bg-teal-500/20' : ''"
+            >
               <span class="font-medium text-gray-900 dark:text-white">{{ value }}</span>
+              <span
+                v-if="highlightedKeyId === row.id"
+                class="rounded bg-teal-600 px-1.5 py-0.5 text-[10px] font-semibold text-white"
+              >
+                Playground
+              </span>
               <Icon
                 v-if="row.ip_whitelist?.length > 0 || row.ip_blacklist?.length > 0"
                 name="shield"
@@ -1215,7 +1224,8 @@
 </template>
 
 <script setup lang="ts">
-	import { ref, reactive, computed, watch, onMounted, onUnmounted, type ComponentPublicInstance } from 'vue'
+	import { ref, reactive, computed, inject, watch, onMounted, onUnmounted, type ComponentPublicInstance } from 'vue'
+	import { routeLocationKey } from 'vue-router'
 	import { useI18n } from 'vue-i18n'
 	import { useAppStore } from '@/stores/app'
 	import { useOnboardingStore } from '@/stores/onboarding'
@@ -1223,6 +1233,11 @@
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 
 const { t } = useI18n()
+const currentRoute = inject(routeLocationKey, null)
+const highlightedKeyId = computed<number | null>(() => {
+  const raw = Number(currentRoute?.query?.highlight)
+  return Number.isFinite(raw) && raw > 0 ? raw : null
+})
 import { keysAPI, authAPI, usageAPI, userGroupsAPI } from '@/api'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'

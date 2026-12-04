@@ -389,6 +389,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 
 		VideoStudioEnabled:       s.cfg != nil && s.cfg.Gateway.VideoStudioEnabled,
 		CreativeCanvasEnabled:    s.cfg != nil && s.cfg.Gateway.CreativeCanvasEnabled,
+		PlaygroundEnabled:        s.cfg != nil && s.cfg.Gateway.PlaygroundEnabled,
 		AvailableChannelsEnabled: settings[SettingKeyAvailableChannelsEnabled] == "true",
 
 		SubscriptionEnabled: !isFalseSettingValue(settings[SettingKeySubscriptionEnabled]),
@@ -587,6 +588,7 @@ func (s *SettingService) IsUserErrorViewAllowed(ctx context.Context) bool {
 type PublicSettingsInjectionPayload struct {
 	VideoStudioEnabled                  bool                     `json:"video_studio_enabled"`
 	CreativeCanvasEnabled               bool                     `json:"creative_canvas_enabled"`
+	PlaygroundEnabled                   bool                     `json:"playground_enabled"`
 	RegistrationEnabled                 bool                     `json:"registration_enabled"`
 	TeamWorkspaceEnabled                bool                     `json:"team_workspace_enabled"`
 	EmailVerifyEnabled                  bool                     `json:"email_verify_enabled"`
@@ -760,6 +762,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		ChannelMonitorHideUserRanking:        settings.ChannelMonitorHideUserRanking,
 		VideoStudioEnabled:                   settings.VideoStudioEnabled,
 		CreativeCanvasEnabled:                settings.CreativeCanvasEnabled,
+		PlaygroundEnabled:                    settings.PlaygroundEnabled,
 		AvailableChannelsEnabled:             settings.AvailableChannelsEnabled,
 		SubscriptionEnabled:                  settings.SubscriptionEnabled,
 		ModelPlazaEnabled:                    settings.ModelPlazaEnabled,

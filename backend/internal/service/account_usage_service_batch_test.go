@@ -13,6 +13,10 @@ import (
 // Minimal UsageLogRepository stub for batch usage tests (HEAD lacks geminiUsageLogRepoStub).
 type usageBatchLogRepoStub struct{}
 
+func (*usageBatchLogRepoStub) GetUserUsageByRequestIDs(context.Context, int64, []string) (*UsageLog, error) {
+	return nil, ErrUsageLogNotFound
+}
+
 var _ UsageLogRepository = (*usageBatchLogRepoStub)(nil)
 
 func (r *usageBatchLogRepoStub) Create(context.Context, *UsageLog) (bool, error) {

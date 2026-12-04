@@ -1284,6 +1284,7 @@ type GatewayConfig struct {
 	VideoStudioMuseGroupID           int64  `mapstructure:"video_studio_muse_group_id"`
 	VideoStudioEnabled               bool   `mapstructure:"video_studio_enabled"`
 	CreativeCanvasEnabled            bool   `mapstructure:"creative_canvas_enabled"`
+	PlaygroundEnabled                bool   `mapstructure:"playground_enabled"`
 	GoodPutVideoPublicGroupID        int64  `mapstructure:"goodput_video_public_group_id"`
 	GoodPutVideoWanGroupID           int64  `mapstructure:"goodput_video_wan_group_id"`
 	GoodPutVideoWanEnabled           bool   `mapstructure:"goodput_video_wan_enabled"`
@@ -2440,6 +2441,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.openai_standby.account_ids", []int64{})
 	viper.SetDefault("gateway.video_studio_enabled", false)
 	viper.SetDefault("gateway.creative_canvas_enabled", false)
+	viper.SetDefault("gateway.playground_enabled", false)
 	viper.SetDefault("gateway.video_studio_unified_group_id", 0)
 	viper.SetDefault("gateway.video_studio_muse_group_id", 0)
 	viper.SetDefault("gateway.video_studio_h3_group_id", 0)

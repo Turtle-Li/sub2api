@@ -3,6 +3,7 @@ import mcp from './mcp'
 import membership from './membership'
 import rewards from './rewards'
 import team from './team'
+import playground from './playground'
 import landing from './landing'
 import common from './common'
 import dashboard from './dashboard'
@@ -18,6 +19,7 @@ export default {
   membership,
   rewards,
   team,
+  playground,
   ...landing,
   ...common,
   ...dashboard,

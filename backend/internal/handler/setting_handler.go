@@ -122,6 +122,7 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 
 		VideoStudioEnabled:       settings.VideoStudioEnabled,
 		CreativeCanvasEnabled:    settings.CreativeCanvasEnabled,
+		PlaygroundEnabled:        settings.PlaygroundEnabled,
 		AvailableChannelsEnabled: settings.AvailableChannelsEnabled,
 		SubscriptionEnabled:      settings.SubscriptionEnabled,
 

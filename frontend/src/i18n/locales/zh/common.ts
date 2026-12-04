@@ -173,6 +173,7 @@ export default {
     dashboard: '仪表盘',
     announcements: '公告',
     apiKeys: 'API 密钥',
+    playground: '模型调试台',
     batchImage: '批量生图',
     creativeCanvas: '创作画布',
     usage: '使用记录',

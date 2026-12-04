@@ -384,6 +384,7 @@ type DesktopPromotions struct {
 type PublicSettings struct {
 	VideoStudioEnabled                  bool                            `json:"video_studio_enabled"`
 	CreativeCanvasEnabled               bool                            `json:"creative_canvas_enabled"`
+	PlaygroundEnabled                   bool                            `json:"playground_enabled"`
 	RegistrationEnabled                 bool                            `json:"registration_enabled"`
 	TeamWorkspaceEnabled                bool                            `json:"team_workspace_enabled"`
 	EmailVerifyEnabled                  bool                            `json:"email_verify_enabled"`

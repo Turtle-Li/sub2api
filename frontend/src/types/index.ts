@@ -298,6 +298,8 @@ export interface PublicSettings {
   creative_canvas_enabled?: boolean
   /** Opt-in Team Workspace (shared team wallet, member/key/project budgets & attribution). */
   team_workspace_enabled?: boolean
+  /** Opt-in online text/coding LLM Playground workspace. */
+  playground_enabled?: boolean
   model_plaza_enabled: boolean
   model_plaza_require_auth: boolean
   plugin_management_enabled: boolean

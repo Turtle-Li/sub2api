@@ -2645,6 +2645,10 @@ type stubUsageLogRepo struct {
 	userLogs map[int64][]service.UsageLog
 }
 
+func (*stubUsageLogRepo) GetUserUsageByRequestIDs(context.Context, int64, []string) (*service.UsageLog, error) {
+	return nil, service.ErrUsageLogNotFound
+}
+
 func newStubUsageLogRepo() *stubUsageLogRepo {
 	return &stubUsageLogRepo{userLogs: make(map[int64][]service.UsageLog)}
 }

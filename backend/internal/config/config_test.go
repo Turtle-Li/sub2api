@@ -241,6 +241,17 @@ func TestLoadAntigravityCompatPreContentKeepaliveOptIn(t *testing.T) {
 	require.True(t, cfg.Gateway.AntigravityCompatPreContentKeepalive)
 }
 
+func TestLoadPlaygroundEnabledDefaultsOff(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.False(t, cfg.Gateway.PlaygroundEnabled)
+	t.Setenv("GATEWAY_PLAYGROUND_ENABLED", "true")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.True(t, cfg.Gateway.PlaygroundEnabled)
+}
+
 func TestLoadGeminiSameAccountRetries(t *testing.T) {
 	resetViperWithJWTSecret(t)
 	cfg, err := Load()

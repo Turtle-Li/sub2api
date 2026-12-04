@@ -111,6 +111,15 @@
                 >
                   <Icon name="copy" size="sm" aria-hidden="true" />
                 </button>
+                <button
+                  v-if="canTryInPlayground(m)"
+                  type="button"
+                  class="inline-flex h-5 shrink-0 items-center gap-0.5 rounded-md border border-teal-500/30 bg-teal-500/10 px-1.5 text-[10px] font-semibold text-teal-700 transition-colors hover:bg-teal-500/20 dark:border-teal-400/30 dark:bg-teal-500/15 dark:text-teal-300"
+                  :title="t('playground.tryModelTooltip', { model: m.name })"
+                  @click="openInPlayground(m.name)"
+                >
+                  {{ t('playground.tryInPlayground') }}
+                </button>
               </span>
               <!-- 时段徽章紧跟模型名,其余徽章排在后面,空间不足时先换行的是它们 -->
               <span
@@ -364,8 +373,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, inject } from 'vue'
+import { routerKey } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { FeatureFlags, resolveFeatureFlag } from '@/utils/featureFlags'
 import Icon from '@/components/icons/Icon.vue'
 import { useClipboard } from '@/composables/useClipboard'
 import { formatScaled, resolveIntervalPrices } from '@/utils/pricing'
@@ -399,6 +410,7 @@ function reasoningEffortMultipliers(model: PlazaModel): [string, number][] {
 }
 
 const props = defineProps<{
+  groupId?: number
   models: PlazaModel[]
   unit?: PlazaCompactUnit
   /** 分组平台;实付分区底色随平台着色,未知平台回退品牌青。 */
@@ -428,6 +440,24 @@ const props = defineProps<{
 const { t } = useI18n()
 const { copyToClipboard } = useClipboard()
 const appStore = useAppStore()
+const router = inject(routerKey, null)
+const playgroundEnabled = computed(() =>
+  resolveFeatureFlag(appStore.cachedPublicSettings, FeatureFlags.playground)
+)
+function canTryInPlayground(model: PlazaModel): boolean {
+  if (!playgroundEnabled.value || !props.groupId) return false
+  if (model.gpt_image || model.unit_pricing) return false
+  return billingMode(model) === BILLING_MODE_TOKEN
+}
+function openInPlayground(modelName: string) {
+  if (!props.groupId) return
+  const query = { groupId: String(props.groupId), model: modelName }
+  if (router) {
+    void router.push({ path: '/playground', query })
+  } else if (typeof window !== 'undefined') {
+    window.location.assign(`/playground?groupId=${encodeURIComponent(String(props.groupId))}&model=${encodeURIComponent(modelName)}`)
+  }
+}
 const sitePricingCurrency = computed(() => pricingCurrencyFromPublicSettings(appStore.cachedPublicSettings))
 const pricingCurrency = computed(() => {
   const site = sitePricingCurrency.value
