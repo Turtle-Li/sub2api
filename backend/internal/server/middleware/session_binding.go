@@ -19,12 +19,8 @@ func SessionBindingContext(cfg *config.Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		forwardedIPSettings := cfg.ForwardedClientIPSettings()
 		ip.SetForwardedIPSettings(c, forwardedIPSettings.TrustForwardedIP, forwardedIPSettings.Headers)
-		userAgent := normalizePersistentText(c.Request.UserAgent(), maxPersistentUserAgentBytes)
-		c.Request.Header.Set("User-Agent", userAgent)
-		binding := &service.SessionBinding{
-			IP:        ip.GetSecurityClientIP(c, forwardedIPSettings.TrustForwardedIP),
-			UserAgent: userAgent,
-		}
+		binding := service.NormalizeSessionBinding(ip.GetSecurityClientIP(c, forwardedIPSettings.TrustForwardedIP), c.Request.UserAgent())
+		c.Request.Header.Set("User-Agent", binding.UserAgent)
 		c.Request = c.Request.WithContext(service.WithSessionBinding(c.Request.Context(), binding))
 		c.Next()
 	}
@@ -36,10 +32,7 @@ func requestSessionBinding(c *gin.Context) *service.SessionBinding {
 	if binding := service.SessionBindingFromContext(c.Request.Context()); binding != nil {
 		return binding
 	}
-	return &service.SessionBinding{
-		IP:        ip.GetTrustedClientIP(c),
-		UserAgent: normalizePersistentText(c.Request.UserAgent(), maxPersistentUserAgentBytes),
-	}
+	return service.NormalizeSessionBinding(ip.GetTrustedClientIP(c), c.Request.UserAgent())
 }
 
 // SecurityClientIP 返回当前请求用于安全敏感记录（审计日志等）的客户端 IP。
@@ -95,7 +88,7 @@ func enforceSessionBinding(
 			Method:      c.Request.Method,
 			Path:        path,
 			ClientIP:    binding.IP,
-			UserAgent:   normalizePersistentText(c.Request.UserAgent(), maxPersistentUserAgentBytes),
+			UserAgent:   service.NormalizeSessionBinding("", c.Request.UserAgent()).UserAgent,
 			StatusCode:  401,
 		})
 	}

@@ -27,36 +27,42 @@ api.sub2api.com {
 	# =========================================================================
 	# 反向代理配置
 	# =========================================================================
-	reverse_proxy localhost:8080 {
-		# 健康检查
-		health_uri /health
-		health_interval 30s
-		health_timeout 10s
-		health_status 200
+	@internal_v1_denied path /internal /internal/v1 /internal/v1/*
+	handle @internal_v1_denied {
+		respond 404
+	}
+	handle {
+		reverse_proxy localhost:8080 {
+			# 健康检查
+			health_uri /health
+			health_interval 30s
+			health_timeout 10s
+			health_status 200
 
-		# 负载均衡策略（单节点可忽略，多节点时有用）
-		lb_policy round_robin
-		lb_try_duration 5s
-		lb_try_interval 250ms
+			# 负载均衡策略（单节点可忽略，多节点时有用）
+			lb_policy round_robin
+			lb_try_duration 5s
+			lb_try_interval 250ms
 
-		# 仅从实际 TCP 对端生成转发头，避免透传客户端伪造值。
-		header_up X-Real-IP {remote_host}
-		header_up X-Forwarded-For {remote_host}
-		header_up X-Forwarded-Proto {scheme}
-		header_up X-Forwarded-Host {host}
-		# 连接池优化
-		transport http {
-			keepalive 120s
-			keepalive_idle_conns 256
-			read_buffer 16KB
-			write_buffer 16KB
-			compression off
+			# 仅从实际 TCP 对端生成转发头，避免透传客户端伪造值。
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+			header_up X-Forwarded-Host {host}
+			# 连接池优化
+			transport http {
+				keepalive 120s
+				keepalive_idle_conns 256
+				read_buffer 16KB
+				write_buffer 16KB
+				compression off
+			}
+
+			# 故障转移
+			fail_duration 30s
+			max_fails 3
+			unhealthy_status 500 502 503 504
 		}
-
-		# 故障转移
-		fail_duration 30s
-		max_fails 3
-		unhealthy_status 500 502 503 504
 	}
 
 	# =========================================================================

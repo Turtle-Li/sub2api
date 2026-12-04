@@ -95,7 +95,7 @@ func TestSessionBindingContextBoundsPersistedUserAgent(t *testing.T) {
 	r.Use(SessionBindingContext(cfg))
 	r.GET("/t", func(c *gin.Context) {
 		binding := service.SessionBindingFromContext(c.Request.Context())
-		require.Len(t, binding.UserAgent, maxPersistentUserAgentBytes)
+		require.Len(t, binding.UserAgent, 512)
 		require.Equal(t, binding.UserAgent, c.Request.UserAgent())
 		c.Status(200)
 	})

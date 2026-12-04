@@ -76,6 +76,7 @@ type Config struct {
 	Server                  ServerConfig                  `mapstructure:"server"`
 	Log                     LogConfig                     `mapstructure:"log"`
 	CORS                    CORSConfig                    `mapstructure:"cors"`
+	InternalAPI             InternalAPIConfig             `mapstructure:"internal_api"`
 	MCP                     MCPConfig                     `mapstructure:"mcp"`
 	Security                SecurityConfig                `mapstructure:"security"`
 	Billing                 BillingConfig                 `mapstructure:"billing"`
@@ -3181,6 +3182,12 @@ func setDefaults() {
 // environment. Any subsystem that wants a richer default still applies it after
 // unmarshal, exactly as before.
 func setEnvReachableDefaults() {
+	viper.SetDefault("internal_api.enabled", false)
+	viper.SetDefault("internal_api.services_file", "")
+	viper.SetDefault("internal_api.max_timestamp_skew_sec", 60)
+	viper.SetDefault("internal_api.nonce_ttl_sec", 120)
+	viper.SetDefault("internal_api.allowed_cidrs", []string{})
+	viper.SetDefault("internal_api.introspect_revoke_on_binding_mismatch", false)
 	viper.SetDefault("gateway.forced_codex_instructions_template_file", "")
 	viper.SetDefault("gateway.session_idle_timeout_minutes", 0)
 	viper.SetDefault("gateway.user_message_queue.mode", "")
@@ -3264,6 +3271,9 @@ func setEnvReachableDefaults() {
 }
 
 func (c *Config) Validate() error {
+	if err := c.InternalAPI.Validate(); err != nil {
+		return err
+	}
 	if err := c.Gateway.OpenAIStandby.validate(c.RunMode); err != nil {
 		return err
 	}

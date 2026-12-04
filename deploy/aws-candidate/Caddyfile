@@ -25,6 +25,11 @@ api.turtleligpt.com, api-proxy.turtleligpt.com {
 
 	# sub2api: preserve host-managed exact-path proxies
 
+	@internal_v1_denied path /internal /internal/v1 /internal/v1/*
+	handle @internal_v1_denied {
+		respond 404
+	}
+
 	@responses_request_body path /v1/responses /v1/responses/* /responses /responses/* /backend-api/codex/responses /backend-api/codex/responses/* /v1/images/batches
 	@too_large_responses_body {
 		path /v1/responses /v1/responses/* /responses /responses/* /backend-api/codex/responses /backend-api/codex/responses/* /v1/images/batches
@@ -55,6 +60,11 @@ api.turtleligpt.com, api-proxy.turtleligpt.com {
 # DNS-only cutover rehearsal host. It has no imported certificate directive,
 # so it continues to exercise automatic ACME issuance and renewal on AWS.
 aws-test.turtleligpt.com {
+	@internal_v1_denied path /internal /internal/v1 /internal/v1/*
+	handle @internal_v1_denied {
+		respond 404
+	}
+
 	encode zstd gzip
 
 	@responses_request_body path /v1/responses /v1/responses/* /responses /responses/* /backend-api/codex/responses /backend-api/codex/responses/* /v1/images/batches
@@ -85,6 +95,11 @@ aws-test.turtleligpt.com {
 }
 
 www.turtleligpt.com {
+	@internal_v1_denied path /internal /internal/v1 /internal/v1/*
+	handle @internal_v1_denied {
+		respond 404
+	}
+
 	tls /etc/sub2api-certs/www/current/fullchain.pem /etc/sub2api-certs/www/current/privkey.pem
 	encode zstd gzip
 	header Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
@@ -118,5 +133,20 @@ www.turtleligpt.com {
 	handle {
 		header Cache-Control "no-store"
 		import sub2_proxy
+	}
+}
+
+# Docker-internal-only: never publish this port in compose.proxy.yml.
+http://:8079 {
+	@not_private not remote_ip private_ranges
+	handle @not_private {
+		respond 403
+	}
+	@internal_v1 path /internal/v1/* /health
+	handle @internal_v1 {
+		import sub2_proxy
+	}
+	handle {
+		respond 404
 	}
 }

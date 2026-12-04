@@ -1,0 +1,22 @@
+# Import into a Caddyfile that defines (sub2_proxy) to follow the selected Core slot.
+# Keep 8079 on the private container network; never publish it on the host.
+# The peer filter is defense in depth: Core still requires service HMAC and a nonce.
+http://:8079 {
+	@not_private not remote_ip private_ranges
+	handle @not_private {
+		respond 403
+	}
+	@internal_v1 path /internal/v1/* /health
+	handle @internal_v1 {
+		import sub2_proxy
+	}
+	handle {
+		respond 404
+	}
+}
+
+# Phase 1: forward_auth should call a sub2-ext auth endpoint, not Core directly.
+# sub2-ext sends a service-signed POST to /internal/v1/auth/introspect with the
+# user token and original binding context; there is no unsigned GET variant.
+# Remove X-Sub2-* request headers before forward_auth and remove the original
+# Authorization from requests forwarded to the business handler.
