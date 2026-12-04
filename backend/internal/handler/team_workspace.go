@@ -15,7 +15,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
-	"github.com/redis/go-redis/v9"
 )
 
 type TeamWorkspaceHandler struct {
@@ -25,8 +24,11 @@ type TeamWorkspaceHandler struct {
 	payment       *service.PaymentService
 }
 
-func NewTeamWorkspaceHandler(repo service.TeamWorkspaceStore, settings *service.SettingService, redis *redis.Client, payment *service.PaymentService) *TeamWorkspaceHandler {
-	return &TeamWorkspaceHandler{repo: repo, settings: settings, inviteLimiter: ratelimit.NewRateLimiter(redis), payment: payment}
+func NewTeamWorkspaceHandler(repo service.TeamWorkspaceStore, settings *service.SettingService, inviteLimiter *ratelimit.RateLimiter, payment *service.PaymentService) *TeamWorkspaceHandler {
+	if inviteLimiter == nil {
+		inviteLimiter = ratelimit.NewRateLimiter(nil)
+	}
+	return &TeamWorkspaceHandler{repo: repo, settings: settings, inviteLimiter: inviteLimiter, payment: payment}
 }
 
 func (h *TeamWorkspaceHandler) Guard(c *gin.Context) {

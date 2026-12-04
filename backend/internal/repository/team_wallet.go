@@ -25,7 +25,7 @@ func recordTeamRechargeFunding(ctx context.Context, client *dbent.Client, fundin
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var ok bool
 	if !rows.Next() {
 		return errors.Join(errors.New("team recharge ledger returned no result"), rows.Err())
@@ -93,7 +93,7 @@ func lockTeamWallets(ctx context.Context, tx *sql.Tx, principal, owner int64) (d
 	if err != nil {
 		return decimal.Zero, decimal.Zero, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var p, o decimal.Decimal
 	var foundP, foundO bool
 	for rows.Next() {

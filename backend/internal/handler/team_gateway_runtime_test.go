@@ -108,7 +108,7 @@ func TestTeamGatewayWSRejectsNextTurnAfterMemberFrozen(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		defer conn.CloseNow()
+		defer func() { _ = conn.CloseNow() }()
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 		if _, _, err := conn.Read(ctx); err != nil {

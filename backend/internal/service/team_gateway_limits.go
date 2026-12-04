@@ -60,9 +60,9 @@ type teamBudgetProtection struct {
 
 func (p *teamBudgetProtection) read(ctx context.Context, repo teamBudgetReader, teamID int64, dims []TeamBudgetDimension, allowCached bool) ([]TeamBudgetCounter, error) {
 	var id strings.Builder
-	id.WriteString(strconv.FormatInt(teamID, 10))
+	_, _ = id.WriteString(strconv.FormatInt(teamID, 10))
 	for _, d := range dims {
-		id.WriteString("/" + d.Scope + "/" + strconv.FormatInt(d.ID, 10) + "/" + d.Period + "/" + d.Key)
+		_, _ = id.WriteString("/" + d.Scope + "/" + strconv.FormatInt(d.ID, 10) + "/" + d.Period + "/" + d.Key)
 	}
 	key := id.String()
 	p.mu.Lock()
@@ -112,7 +112,11 @@ func (p *teamBudgetProtection) read(ctx context.Context, repo teamBudgetReader, 
 		if result.Err != nil {
 			return nil, result.Err
 		}
-		return result.Val.([]TeamBudgetCounter), nil
+		counters, ok := result.Val.([]TeamBudgetCounter)
+		if !ok {
+			return nil, ErrTeamBillingUnavailable
+		}
+		return counters, nil
 	}
 }
 
@@ -144,11 +148,12 @@ func teamBudgetExceeded(d TeamBudgetDimension) error {
 		period = "每月"
 	}
 	scope := strings.ToUpper(d.Scope)
-	if scope == "TEAM" {
+	switch scope {
+	case "TEAM":
 		scope = ""
-	} else if scope == "API_KEY" {
+	case "API_KEY":
 		scope = "KEY_"
-	} else {
+	default:
 		scope += "_"
 	}
 	return infraerrors.TooManyRequests("TEAM_"+scope+strings.ToUpper(d.Period)+"_BUDGET_EXCEEDED", labels[d.Scope]+period+"预算不足，请联系团队管理员。")

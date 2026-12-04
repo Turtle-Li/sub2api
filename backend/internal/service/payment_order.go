@@ -1495,8 +1495,14 @@ func (s *PaymentService) createOrderInTxWithOptions(ctx context.Context, req Cre
 				return nil, false, fmt.Errorf("recheck reset card payment replay: %w", lookupErr)
 			}
 		}
-		if err := s.checkSinglePendingOrderWithLock(ctx, tx, req.UserID, teamOrder); err != nil {
-			return nil, false, err
+		var pendingErr error
+		if teamOrder {
+			pendingErr = s.checkSinglePendingOrderWithLock(ctx, tx, req.UserID, true)
+		} else {
+			pendingErr = s.checkSinglePendingOrder(ctx, tx, req.UserID)
+		}
+		if pendingErr != nil {
+			return nil, false, pendingErr
 		}
 	} else if err := s.checkPendingLimit(ctx, tx, req.UserID, cfg.MaxPendingOrders); err != nil {
 		return nil, false, err

@@ -149,7 +149,7 @@ func teamJSONRows(ctx context.Context, q teamQueryer, query string, args ...any)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	result := []json.RawMessage{}
 	for rows.Next() {
 		var row json.RawMessage

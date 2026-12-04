@@ -21,7 +21,9 @@ func TestTeamRechargePublicTierKeepsGiftAndStripsPersonalEntitlements(t *testing
 	require.Error(t, validateTeamRechargeOption(cfg, 40))
 	require.Error(t, validateTeamRechargeOption(&PaymentConfig{}, 10))
 	snapshot := buildPaymentBalanceProductSnapshot(10, 12, 10, options)
-	snapshot["entitlements"].(map[string]any)["reset_card_count"] = 3
+	entitlements, ok := snapshot["entitlements"].(map[string]any)
+	require.True(t, ok)
+	entitlements["reset_card_count"] = 3
 	stripTeamRechargePersonalEntitlements(snapshot)
 	ent := paymentOrderEntitlements(&dbent.PaymentOrder{ProductSnapshot: snapshot})
 	require.Equal(t, 2.0, ent.BalanceBonus)

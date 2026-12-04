@@ -19,7 +19,7 @@ func (r *apiKeyRepository) ReadTeamGatewayProject(ctx context.Context, teamID in
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	if !rows.Next() {
 		return nil, rows.Err()
 	}
@@ -62,7 +62,7 @@ func (r *apiKeyRepository) attachTeamSnapshot(ctx context.Context, key *service.
 	if err != nil {
 		return fmt.Errorf("classify API key ownership: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	if !rows.Next() {
 		if err := rows.Err(); err != nil {
 			return err

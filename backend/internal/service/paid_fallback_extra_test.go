@@ -369,7 +369,7 @@ func TestPaidFallbackNotificationWorkerSMTPFences(t *testing.T) {
 			require.NoError(t, settings.UpdatePaidFallbackNotifications(ctx, notifications))
 			ops := &OpsService{settingRepo: repo}
 			config := defaultOpsEmailNotificationConfig()
-			config.Alert.Recipients = []string{"operator@test.invalid"}
+			config.Alert.Recipients = []string{"operator@example.test"}
 			config.Alert.RateLimitPerHour = 10
 			if scenario == "limit_zero" {
 				config.Alert.RateLimitPerHour = 0
@@ -380,7 +380,7 @@ func TestPaidFallbackNotificationWorkerSMTPFences(t *testing.T) {
 				require.NoError(t, repo.Set(ctx, SettingKeyOpsEmailNotificationConfig, string(raw)))
 			}
 			setOps()
-			store := &paidOpsWorkerTestStore{delivery: &PaidFallbackDelivery{ID: "delivery-id", ClaimToken: "claim-token", Recipient: "operator@test.invalid", Kind: "open", Summary: "No prompts or keys"}}
+			store := &paidOpsWorkerTestStore{delivery: &PaidFallbackDelivery{ID: "delivery-id", ClaimToken: "claim-token", Recipient: "operator@example.test", Kind: "open", Summary: "No prompts or keys"}}
 			switch scenario {
 			case "resolved_suppressed":
 				store.delivery.Kind = "recovered"
@@ -398,7 +398,7 @@ func TestPaidFallbackNotificationWorkerSMTPFences(t *testing.T) {
 			case "smtp_failure":
 				smtp.close()
 			case "sent_bookkeeping_failure":
-				repo.failKey = notificationEmailDeliveryKey(NotificationEmailEventOpsAlert, "paid_fallback_incident", "delivery-id", "operator@test.invalid", "")
+				repo.failKey = notificationEmailDeliveryKey(NotificationEmailEventOpsAlert, "paid_fallback_incident", "delivery-id", "operator@example.test", "")
 			}
 			email := NewNotificationEmailService(repo, NewEmailService(repo, nil))
 			worker := NewPaidFallbackOpsService(store, settings, ops, email)

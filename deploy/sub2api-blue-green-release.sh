@@ -943,7 +943,7 @@ container_matches_image_upscale_env() {
 		expected_value="${!key-}"
 		if [ "$key" = IMAGE_UPSCALE_ALIYUN_AGENT_SOCKET ] && [ -z "$expected_value" ] && ! grep -q "^${key}=" "$inspect_env"; then continue; fi
 		case "$key" in
-			IMAGE_UPSCALE_COLAB_*)
+			IMAGE_UPSCALE_COLAB_*|IMAGE_UPSCALE_CENTRAL_*)
 				if [ "$IMAGE_UPSCALE_COLAB_ENABLED" = false ] && ! grep -q "^${key}=" "$inspect_env"; then continue; fi
 				if [ "$key" = IMAGE_UPSCALE_COLAB_AGENT_SOCKET ] && [ -z "$expected_value" ] && ! grep -q "^${key}=" "$inspect_env"; then continue; fi
 				;;

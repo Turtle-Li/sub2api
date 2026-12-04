@@ -199,9 +199,13 @@ func applyTeamBillingPostDeductTx(ctx context.Context, tx *sql.Tx, cmds []*servi
 	sort.Slice(ids, func(i, j int) bool {
 		a, b := ids[i], ids[j]
 		if a[0] != b[0] {
-			return a[0].(string) < b[0].(string)
+			as, _ := a[0].(string)
+			bs, _ := b[0].(string)
+			return as < bs
 		}
-		return a[1].(int64) < b[1].(int64)
+		ai, _ := a[1].(int64)
+		bi, _ := b[1].(int64)
+		return ai < bi
 	})
 	bytes, err := json.Marshal(ids)
 	if err != nil {

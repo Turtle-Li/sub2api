@@ -27,7 +27,7 @@ func (r *apiKeyRepository) ReadTeamBudgetCounters(ctx context.Context, teamID in
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	result := make([]service.TeamBudgetCounter, 0, len(dims))
 	for rows.Next() {
 		var counter service.TeamBudgetCounter
