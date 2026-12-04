@@ -213,6 +213,9 @@ func (s *RateLimitService) handleCNProviderInsufficientBalance(
 	account *Account,
 	upstreamMsg string,
 ) {
+	if suppressSyntheticAccountWrite(ctx, "temporary_unschedulable") {
+		return
+	}
 	msg := cnBalanceLowReason(upstreamMsg)
 
 	if err := s.accountRepo.UpdateExtra(ctx, account.ID, map[string]any{

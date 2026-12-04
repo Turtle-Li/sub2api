@@ -76,6 +76,9 @@ func (p *ClaudeTokenProvider) GetAccessToken(ctx context.Context, account *Accou
 	}
 
 	slog.Debug("claude_token_cache_miss", "account_id", account.ID)
+	if IsSyntheticProbe(ctx) {
+		return syntheticProbeOAuthToken(ctx, account)
+	}
 
 	// 2) Refresh if needed (pre-expiry skew).
 	expiresAt := account.GetCredentialAsTime("expires_at")

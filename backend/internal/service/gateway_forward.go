@@ -88,7 +88,7 @@ func (s *GatewayService) rotatedClaudeAccessToken(ctx context.Context, account *
 	if token == "" || token == rejectedToken {
 		return ""
 	}
-	if p := s.claudeTokenProvider; p != nil && p.tokenCache != nil {
+	if p := s.claudeTokenProvider; p != nil && p.tokenCache != nil && !IsSyntheticProbe(ctx) {
 		if err := p.tokenCache.DeleteAccessToken(ctx, ClaudeTokenCacheKey(latest)); err != nil {
 			slog.Warn("claude_oauth_401_invalidate_cache_failed", "account_id", account.ID, "error", err)
 		}

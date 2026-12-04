@@ -40,10 +40,10 @@ func TestVideoStudioFrameUsesBoundedSingleRead(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := bytes.NewReader(tc.b)
 			calls := 0
-			frame, err := decodeStudioVideoFrame(t.Context(), func(context.Context) (*http.Response, error) {
+			frame, err := decodeStudioVideoMedia(t.Context(), func(context.Context) (*http.Response, error) {
 				calls++
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(r), ContentLength: tc.length}, nil
-			})
+			}, nil)
 			if tc.ok {
 				require.NoError(t, err)
 				require.True(t, validStudioJPEG(frame.jpeg))

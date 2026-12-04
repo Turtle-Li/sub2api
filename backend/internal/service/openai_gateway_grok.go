@@ -1632,6 +1632,9 @@ func (s *OpenAIGatewayService) updateGrokUsageSnapshot(ctx context.Context, acco
 }
 
 func (s *OpenAIGatewayService) updateGrokUsageSnapshotWithRateLimit(ctx context.Context, account *Account, snapshot *xai.QuotaSnapshot, installRateLimit bool) {
+	if IsSyntheticProbe(ctx) {
+		return
+	}
 	if s == nil || account == nil || account.ID <= 0 || snapshot == nil {
 		return
 	}
@@ -1848,6 +1851,9 @@ func isSuccessfulGrokRateLimitRecovery(account *Account, snapshot *xai.QuotaSnap
 }
 
 func clearGrokRateLimitAfterRecovery(ctx context.Context, repo AccountRepository, account *Account) {
+	if suppressSyntheticAccountWrite(ctx, "clear_rate_limit") {
+		return
+	}
 	if repo == nil || account == nil || account.RateLimitedAt == nil || account.RateLimitResetAt == nil || ctx.Err() != nil {
 		return
 	}
@@ -1862,6 +1868,9 @@ func clearGrokRateLimitAfterRecovery(ctx context.Context, repo AccountRepository
 }
 
 func persistGrokRateLimit(ctx context.Context, repo AccountRepository, account *Account, resetAt time.Time) {
+	if suppressSyntheticAccountWrite(ctx, "rate_limit") {
+		return
+	}
 	if repo == nil || account == nil || account.ID <= 0 {
 		return
 	}
@@ -1880,6 +1889,9 @@ func persistGrokRateLimit(ctx context.Context, repo AccountRepository, account *
 }
 
 func (s *OpenAIGatewayService) rateLimitGrok(ctx context.Context, account *Account, resetAt time.Time) {
+	if suppressSyntheticAccountWrite(ctx, "rate_limit") {
+		return
+	}
 	if s == nil || account == nil {
 		return
 	}
@@ -2019,6 +2031,10 @@ func persistGrokTransientModelCooldown(account *Account, decision GrokUpstreamFa
 }
 
 func (s *OpenAIGatewayService) handleGrokAccountUpstreamError(ctx context.Context, account *Account, statusCode int, headers http.Header, responseBody []byte) {
+	if IsSyntheticProbe(ctx) {
+		observeSyntheticUpstreamError(ctx, account, statusCode, headers, responseBody, grokRequestedModelFromCtx(ctx))
+		return
+	}
 	if s == nil || account == nil {
 		return
 	}
@@ -2113,6 +2129,9 @@ func isGrokSpendingLimitError(responseBody []byte) bool {
 }
 
 func (s *OpenAIGatewayService) tempUnscheduleGrok(ctx context.Context, account *Account, cooldown time.Duration, reason string) {
+	if suppressSyntheticAccountWrite(ctx, "temporary_unschedulable") {
+		return
+	}
 	if s == nil || account == nil {
 		return
 	}

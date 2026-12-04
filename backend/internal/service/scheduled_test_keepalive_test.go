@@ -18,16 +18,17 @@ import (
 
 type keepAlivePlanRepoStub struct {
 	ScheduledTestPlanRepository
-	created      bool
-	plans        []*ScheduledTestPlan
-	claimed      bool
-	claims       int
-	advanced     int
-	updates      int
-	success      bool
-	claimedAt    time.Time
-	claimNextRun time.Time
-	nextRun      time.Time
+	created         bool
+	plans           []*ScheduledTestPlan
+	claimed         bool
+	claims          int
+	advanced        int
+	updates         int
+	success         bool
+	syntheticUpdate bool
+	claimedAt       time.Time
+	claimNextRun    time.Time
+	nextRun         time.Time
 }
 
 func (r *keepAlivePlanRepoStub) Create(_ context.Context, plan *ScheduledTestPlan) (*ScheduledTestPlan, error) {
@@ -55,9 +56,10 @@ func (r *keepAlivePlanRepoStub) AdvanceNextRun(context.Context, int64, *time.Tim
 	return nil
 }
 
-func (r *keepAlivePlanRepoStub) UpdateAfterRun(_ context.Context, _ *ScheduledTestPlan, _ time.Time, next time.Time, success bool) error {
+func (r *keepAlivePlanRepoStub) UpdateAfterRun(ctx context.Context, _ *ScheduledTestPlan, _ time.Time, next time.Time, success bool) error {
 	r.updates++
 	r.success = success
+	r.syntheticUpdate = IsSyntheticProbe(ctx)
 	r.nextRun = next
 	return nil
 }
@@ -293,4 +295,38 @@ func TestScheduledTestService_RejectsInvalidKeepAliveThreshold(t *testing.T) {
 		require.Error(t, err)
 		require.False(t, repo.created, "invalid thresholds must not be persisted")
 	}
+}
+
+func TestScheduledTestRunnerSyntheticAutoRecoverRequiresSuccessfulOptIn(t *testing.T) {
+	for _, tc := range []struct {
+		name, status           string
+		autoRecover, wantWrite bool
+	}{
+		{"success without opt-in", "success", false, false},
+		{"failure with opt-in", "failed", true, false},
+		{"success with opt-in", "success", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			planRepo, results := &keepAlivePlanRepoStub{}, &keepAliveResults{}
+			repo := &syntheticProbeRepo{account: &Account{ID: 1, Status: StatusError}}
+			runner := &ScheduledTestRunnerService{
+				planRepo: planRepo, scheduledSvc: NewScheduledTestService(planRepo, results),
+				accountTestSvc: scheduledSyntheticTester{t, tc.status}, rateLimitSvc: &RateLimitService{accountRepo: repo},
+			}
+			runner.runOnePlan(t.Context(), &ScheduledTestPlan{ID: 1, AccountID: 1, CronExpression: "* * * * *", MaxResults: 1, AutoRecover: tc.autoRecover})
+			require.Equal(t, 1, results.saved)
+			require.Equal(t, tc.wantWrite, len(repo.writes) != 0)
+			require.True(t, planRepo.syntheticUpdate)
+		})
+	}
+}
+
+type scheduledSyntheticTester struct {
+	t      *testing.T
+	status string
+}
+
+func (s scheduledSyntheticTester) RunTestBackground(ctx context.Context, _ int64, _ string) (*ScheduledTestResult, error) {
+	require.True(s.t, IsSyntheticProbe(ctx))
+	return &ScheduledTestResult{Status: s.status}, nil
 }

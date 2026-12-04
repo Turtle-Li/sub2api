@@ -42,13 +42,6 @@ import (
 // Some upstream APIs return non-standard "data:" without space (should be "data: ").
 var sseDataPrefix = regexp.MustCompile(`^data:\s*`)
 
-type modelTraceObservationKey struct{}
-
-func accountTestMayChangeAvailability(ctx context.Context) bool {
-	observational, _ := ctx.Value(modelTraceObservationKey{}).(bool)
-	return !observational
-}
-
 const (
 	testClaudeAPIURL            = "https://api.anthropic.com/v1/messages?beta=true"
 	chatgptCodexAPIURL          = "https://chatgpt.com/backend-api/codex/responses"
@@ -64,12 +57,13 @@ type TestEvent struct {
 	Code     string `json:"code,omitempty"`
 	ImageURL string `json:"image_url,omitempty"`
 	// AudioURL / VideoURL are data: or https URLs for in-browser media players.
-	AudioURL string `json:"audio_url,omitempty"`
-	VideoURL string `json:"video_url,omitempty"`
-	MimeType string `json:"mime_type,omitempty"`
-	Data     any    `json:"data,omitempty"`
-	Success  bool   `json:"success,omitempty"`
-	Error    string `json:"error,omitempty"`
+	AudioURL   string   `json:"audio_url,omitempty"`
+	VideoURL   string   `json:"video_url,omitempty"`
+	MimeType   string   `json:"mime_type,omitempty"`
+	Data       any      `json:"data,omitempty"`
+	Success    bool     `json:"success,omitempty"`
+	Error      string   `json:"error,omitempty"`
+	WouldApply []string `json:"would_apply,omitempty"`
 }
 
 // AccountTestOptions carries optional media for admin connectivity tests.
@@ -431,8 +425,13 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 		return s.sendErrorAndEnd(c, "Account not found")
 	}
 	bindAccountTestPlatform(c, account)
-	if !accountTestMayChangeAvailability(ctx) && !modelTraceAccountSupported(account) {
+	if HTTPUpstreamProbeFromContext(ctx) && !modelTraceAccountSupported(account) {
 		return s.sendErrorAndEnd(c, "unsupported ModelTrace account")
+	}
+	// Antigravity has its own test policy. Group probes never enter this path.
+	if account.Platform == PlatformAntigravity && IsSyntheticProbe(ctx) {
+		ctx = context.WithValue(ctx, syntheticProbeKey{}, (*syntheticProbeObservation)(nil))
+		c.Request = c.Request.WithContext(ctx)
 	}
 
 	// Synthetic UI load-test accounts exercise the real SSE parsing and modal
@@ -681,7 +680,7 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 		// 403 只有在不是「客户端策略拒绝」时才代表账号被上游封禁：
 		// 分组只允许官方客户端的拒绝是请求级信号，换客户端即可通过，
 		// 把它写进账号状态会让后台点一次「测试」就把账号打死。
-		if resp.StatusCode == http.StatusForbidden && !isUpstreamClientPolicyDenied("", body) {
+		if resp.StatusCode == http.StatusForbidden && !isUpstreamClientPolicyDenied("", body) && !suppressSyntheticAccountWrite(ctx, "account_error") {
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
 
@@ -751,7 +750,7 @@ func (s *AccountTestService) testClaudeVertexServiceAccountConnection(c *gin.Con
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
 		errMsg := fmt.Sprintf("API returned %d: %s", resp.StatusCode, string(body))
-		if resp.StatusCode == http.StatusForbidden && !isUpstreamClientPolicyDenied("", body) {
+		if resp.StatusCode == http.StatusForbidden && !isUpstreamClientPolicyDenied("", body) && !suppressSyntheticAccountWrite(ctx, "account_error") {
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
 		return s.sendErrorAndEnd(c, errMsg)
@@ -887,7 +886,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	// /responses wire and does NOT apply the legacy compact-only mapping
 	// (post-#5641 semantics: compact_model_mapping is /responses/compact-only).
 	testModelID = account.GetMappedModel(testModelID)
-	if !accountTestMayChangeAvailability(ctx) && isOpenAIImageModel(testModelID) {
+	if HTTPUpstreamProbeFromContext(ctx) && isOpenAIImageModel(testModelID) {
 		return s.sendErrorAndEnd(c, "ModelTrace requires a text model")
 	}
 	if mode == AccountTestModeCompact {
@@ -1039,7 +1038,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if isOAuth && s.accountRepo != nil && accountTestMayChangeAvailability(ctx) {
+	if isOAuth && s.accountRepo != nil && !IsSyntheticProbe(ctx) {
 		if updates, err := extractOpenAICodexProbeUpdates(resp); err == nil && len(updates) > 0 {
 			_ = s.accountRepo.UpdateExtra(ctx, account.ID, updates)
 			mergeAccountExtra(account, updates)
@@ -1049,7 +1048,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(modelTraceBoundedBody(ctx, resp.Body))
 		body = redactAgentIdentitySensitiveBodyForAccount(ctx, s.accountRepo, credentialAccount, body)
-		if !agentIdentityTaskRecoveryWasTried(ctx) && credentialAccount.IsOpenAIAgentIdentity() && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, body) {
+		if !agentIdentityTaskRecoveryWasTried(ctx) && credentialAccount.IsOpenAIAgentIdentity() && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, body) && !suppressSyntheticAccountWrite(ctx, "credential_recovery") {
 			expectedTaskID := credentialAccount.GetCredential("task_id")
 			if err := ensureAgentIdentityTaskForAccount(ctx, s.accountRepo, s.agentIdentityWS, &s.agentIdentityTaskMu, credentialAccount, expectedTaskID); err != nil {
 				return s.sendErrorAndEnd(c, fmt.Sprintf("Agent Identity task recovery failed: %s", err.Error()))
@@ -1061,7 +1060,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 			s.reconcileOpenAI429State(ctx, account, resp.Header, body)
 		}
 		// 401 Unauthorized: 标记账号为永久错误
-		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil && accountTestMayChangeAvailability(ctx) {
+		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil && !suppressSyntheticAccountWrite(ctx, "account_error") {
 			errMsg := fmt.Sprintf("Authentication failed (401): %s", string(body))
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
@@ -1252,6 +1251,23 @@ func (s *AccountTestService) observeGrokTestResponse(ctx context.Context, accoun
 	}
 	snapshot := parseGrokQuotaSnapshot(resp.Header, resp.StatusCode, now)
 	stampGrokQuotaSnapshotForPlan(account, snapshot, grokRequestedModelFromCtx(ctx))
+	if IsSyntheticProbe(ctx) {
+		if _, limited := grokRateLimitResetAtForAccount(account, snapshot, now); limited {
+			suppressSyntheticAccountWrite(ctx, "rate_limit")
+		}
+		if isGrokContentPolicyRejection(resp.StatusCode, responseBody) {
+			return
+		}
+		decision := classifyGrokUpstreamFailure(resp.StatusCode, responseBody, "")
+		switch {
+		case decision.Class == GrokFailureBilling && (isGrokSpendingLimitError(responseBody) || strings.Contains(strings.ToLower(decision.Reason), "credit")):
+			suppressSyntheticAccountWrite(ctx, "rate_limit")
+		case decision.Class == GrokFailureBilling || decision.Class == GrokFailureFreeUsage ||
+			resp.StatusCode == 401 || resp.StatusCode == 402 || resp.StatusCode == 403 || resp.StatusCode >= 500:
+			suppressSyntheticAccountWrite(ctx, "temporary_unschedulable")
+		}
+		return
+	}
 	if snapshot != nil && s.accountRepo != nil {
 		resetAt, limited := grokRateLimitResetAtForAccount(account, snapshot, now)
 		if limited {
@@ -1272,7 +1288,9 @@ func (s *AccountTestService) observeGrokTestResponse(ctx context.Context, accoun
 		if resp.StatusCode == http.StatusPaymentRequired && s.accountRepo != nil {
 			stateCtx, cancel := openAIAccountStateContext(ctx)
 			defer cancel()
-			_ = s.accountRepo.SetTempUnschedulable(stateCtx, account.ID, now.Add(30*time.Minute), "grok payment required")
+			if !suppressSyntheticAccountWrite(stateCtx, "temporary_unschedulable") {
+				_ = s.accountRepo.SetTempUnschedulable(stateCtx, account.ID, now.Add(30*time.Minute), "grok payment required")
+			}
 		}
 		return
 	}
@@ -1285,7 +1303,9 @@ func (s *AccountTestService) observeGrokTestResponse(ctx context.Context, accoun
 			persistGrokRateLimit(ctx, s.accountRepo, account, resetAt)
 		} else {
 			stateCtx, cancel := openAIAccountStateContext(ctx)
-			_ = s.accountRepo.SetTempUnschedulable(stateCtx, account.ID, now.Add(grokFreeUsageProbeCooldown), "grok free usage exhausted")
+			if !suppressSyntheticAccountWrite(stateCtx, "temporary_unschedulable") {
+				_ = s.accountRepo.SetTempUnschedulable(stateCtx, account.ID, now.Add(grokFreeUsageProbeCooldown), "grok free usage exhausted")
+			}
 			cancel()
 		}
 		return
@@ -1311,7 +1331,7 @@ func (s *AccountTestService) observeGrokTestResponse(ctx context.Context, accoun
 	if decision.Class == GrokFailureBilling && cooldown == 0 {
 		cooldown, reason = 30*time.Minute, "grok payment required"
 	}
-	if cooldown > 0 {
+	if cooldown > 0 && !suppressSyntheticAccountWrite(ctx, "temporary_unschedulable") {
 		stateCtx, cancel := openAIAccountStateContext(ctx)
 		defer cancel()
 		until := now.Add(cooldown)
@@ -2305,7 +2325,7 @@ func (s *AccountTestService) testOpenAIChatCompletionsConnection(
 		if resp.StatusCode == http.StatusTooManyRequests {
 			s.reconcileOpenAI429State(ctx, account, resp.Header, body)
 		}
-		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil && accountTestMayChangeAvailability(ctx) {
+		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil && !suppressSyntheticAccountWrite(ctx, "account_error") {
 			errMsg := fmt.Sprintf("Chat Completions authentication failed (401): %s", string(body))
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
@@ -2429,7 +2449,7 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 
 	resp, err := s.doOpenAIAccountTestUpstream(req, proxyURL, account, true)
 	if err != nil {
-		if s.accountRepo != nil {
+		if s.accountRepo != nil && !IsSyntheticProbe(ctx) {
 			updates := buildOpenAICompactProbeExtraUpdates(nil, nil, err, false, time.Now())
 			_ = s.accountRepo.UpdateExtra(ctx, account.ID, updates)
 			mergeAccountExtra(account, updates)
@@ -2440,7 +2460,7 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	body = redactAgentIdentitySensitiveBodyForAccount(ctx, s.accountRepo, credentialAccount, body)
-	if !agentIdentityTaskRecoveryWasTried(ctx) && credentialAccount.IsOpenAIAgentIdentity() && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, body) {
+	if !agentIdentityTaskRecoveryWasTried(ctx) && credentialAccount.IsOpenAIAgentIdentity() && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, body) && !suppressSyntheticAccountWrite(ctx, "credential_recovery") {
 		expectedTaskID := credentialAccount.GetCredential("task_id")
 		if err := ensureAgentIdentityTaskForAccount(ctx, s.accountRepo, s.agentIdentityWS, &s.agentIdentityTaskMu, credentialAccount, expectedTaskID); err != nil {
 			return s.sendErrorAndEnd(c, fmt.Sprintf("Agent Identity task recovery failed: %s", err.Error()))
@@ -2455,7 +2475,7 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 		if codexUpdates, err := extractOpenAICodexProbeUpdates(resp); err == nil && len(codexUpdates) > 0 {
 			updates = mergeExtraUpdates(updates, codexUpdates)
 		}
-		if len(updates) > 0 {
+		if len(updates) > 0 && !IsSyntheticProbe(ctx) {
 			_ = s.accountRepo.UpdateExtra(ctx, account.ID, updates)
 			mergeAccountExtra(account, updates)
 		}
@@ -2466,7 +2486,7 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil {
+		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil && !suppressSyntheticAccountWrite(ctx, "account_error") {
 			errMsg := fmt.Sprintf("Authentication failed (401): %s", string(body))
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
@@ -2483,11 +2503,13 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 }
 
 func (s *AccountTestService) reconcileOpenAI429State(ctx context.Context, account *Account, headers http.Header, body []byte) {
-	if s == nil || s.accountRepo == nil || account == nil || !accountTestMayChangeAvailability(ctx) {
+	if s == nil || s.accountRepo == nil || account == nil {
 		return
 	}
 
-	persistOpenAI429PlanType(ctx, s.accountRepo, account, body)
+	if !IsSyntheticProbe(ctx) {
+		persistOpenAI429PlanType(ctx, s.accountRepo, account, body)
+	}
 
 	var resetAt *time.Time
 	if calculated := calculateOpenAI429ResetTime(headers); calculated != nil {
@@ -2500,6 +2522,9 @@ func (s *AccountTestService) reconcileOpenAI429State(ctx context.Context, accoun
 		return
 	}
 
+	if suppressSyntheticAccountWrite(ctx, "rate_limit") {
+		return
+	}
 	if err := s.accountRepo.SetRateLimited(ctx, account.ID, *resetAt); err != nil {
 		return
 	}
@@ -3441,6 +3466,7 @@ func (s *AccountTestService) sendEvent(c *gin.Context, event TestEvent) {
 		}
 	}
 	if event.Type == "test_complete" {
+		event.WouldApply = syntheticProbeActions(c.Request.Context())
 		if suppress, ok := c.Get(accountTestSuppressCompletionContextKey); ok {
 			if suppressCompletion, _ := suppress.(bool); suppressCompletion {
 				return
@@ -3457,7 +3483,7 @@ func (s *AccountTestService) sendEvent(c *gin.Context, event TestEvent) {
 
 // sendErrorAndEnd sends an error event and ends the stream
 func (s *AccountTestService) sendErrorAndEnd(c *gin.Context, errorMsg string) error {
-	if !accountTestMayChangeAvailability(c.Request.Context()) {
+	if HTTPUpstreamProbeFromContext(c.Request.Context()) {
 		// Provider bodies and transport URLs can contain credentials. Preserve
 		// only an HTTP status or cancellation class in monitoring logs/history.
 		status := modelTraceHTTPStatus.FindStringSubmatch(errorMsg)
@@ -3470,7 +3496,7 @@ func (s *AccountTestService) sendErrorAndEnd(c *gin.Context, errorMsg string) er
 		}
 	}
 	logAccountTestError(c, errorMsg)
-	s.sendEvent(c, TestEvent{Type: "error", Error: errorMsg})
+	s.sendEvent(c, TestEvent{Type: "error", Error: errorMsg, WouldApply: syntheticProbeActions(c.Request.Context())})
 	return fmt.Errorf("%s", errorMsg)
 }
 
@@ -3505,6 +3531,7 @@ func (s *AccountTestService) RunTestBackground(ctx context.Context, accountID in
 		LatencyMs:    finishedAt.Sub(startedAt).Milliseconds(),
 		StartedAt:    startedAt,
 		FinishedAt:   finishedAt,
+		WouldApply:   syntheticProbeActions(ctx),
 	}, nil
 }
 
@@ -3543,7 +3570,7 @@ func (s *AccountTestService) RunModelTraceProbe(
 	prompt string,
 	reasoningEffort string,
 ) (string, error) {
-	ctx = context.WithValue(ctx, modelTraceObservationKey{}, true)
+	ctx = WithSyntheticProbe(ctx)
 	ctx = WithHTTPUpstreamRedirectsDisabled(WithHTTPUpstreamProbe(ctx))
 	w := httptest.NewRecorder()
 	ginCtx, _ := gin.CreateTestContext(w)

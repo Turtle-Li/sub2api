@@ -13,22 +13,22 @@ import (
 )
 
 const (
-	dispatcherDefaultMini2KEmaSec     = 18.0
-	dispatcherDefaultMini4KEmaSec     = 30.0
-	dispatcherDefaultColabBootEmaSec  = 35.0
-	dispatcherDefaultColabWarm2KEma   = 11.0
-	dispatcherDefaultColabWarm4KEma   = 18.0
-	dispatcherEMAAlpha                = 0.3
-	dispatcherEMAMinSec               = 2.0
-	dispatcherEMAMaxSec               = 180.0
-	dispatcherMiniStallFactor         = 2.5
-	dispatcherMiniStallMinSec         = 45.0
-	dispatcherWarmCacheDefaultSec     = 540.0
-	dispatcherWarmBusyFallbackSec     = 120.0
-	dispatcherWarmCacheSafetyMargin   = 10.0
-	dispatcherPrewarmBackoffDuration  = 30 * time.Second
-	dispatcherPrewarmPollInterval     = 3 * time.Second
-	dispatcherPrewarmMaxWaitDuration  = 65 * time.Second
+	dispatcherDefaultMini2KEmaSec    = 18.0
+	dispatcherDefaultMini4KEmaSec    = 30.0
+	dispatcherDefaultColabBootEmaSec = 35.0
+	dispatcherDefaultColabWarm2KEma  = 11.0
+	dispatcherDefaultColabWarm4KEma  = 18.0
+	dispatcherEMAAlpha               = 0.3
+	dispatcherEMAMinSec              = 2.0
+	dispatcherEMAMaxSec              = 180.0
+	dispatcherMiniStallFactor        = 2.5
+	dispatcherMiniStallMinSec        = 45.0
+	dispatcherWarmCacheDefaultSec    = 540.0
+	dispatcherWarmBusyFallbackSec    = 120.0
+	dispatcherWarmCacheSafetyMargin  = 10.0
+	dispatcherPrewarmBackoffDuration = 30 * time.Second
+	dispatcherPrewarmPollInterval    = 3 * time.Second
+	dispatcherPrewarmMaxWaitDuration = 65 * time.Second
 )
 
 type dispatchTarget uint8

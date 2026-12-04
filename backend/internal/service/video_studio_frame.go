@@ -33,10 +33,6 @@ type studioVideoPreview struct {
 	durationMS int64
 }
 
-func decodeStudioVideoFrame(ctx context.Context, open func(context.Context) (*http.Response, error)) (*studioVideoPreview, error) {
-	return decodeStudioVideoMedia(ctx, open, nil)
-}
-
 func decodeStudioVideoMedia(
 	ctx context.Context,
 	open func(context.Context) (*http.Response, error),

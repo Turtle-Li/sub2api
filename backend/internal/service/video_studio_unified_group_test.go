@@ -66,9 +66,9 @@ func TestVideoStudioUnifiedGroup_PredicatesAndAdmission(t *testing.T) {
 	require.True(t, gw.PreferWorkBuddyVideoH3(unified))
 	require.True(t, belongsToWorkBuddyVideoGroup(unified, GoodPutH3Model))
 	require.True(t, belongsToWorkBuddyVideoGroup(unified, KlingVideoModel))
-	require.True(t, goodPutWanHasConfiguredPrice(unified, VideoBillingResolution720P))
-	require.True(t, goodPutWanHasConfiguredPrice(unified, VideoBillingResolution480P))
-	require.True(t, goodPutWanHasConfiguredPrice(unified, VideoBillingResolution1080P))
+	require.True(t, goodPutWanHasConfiguredPriceForModel(unified, GoodPutWanVideoModel, VideoBillingResolution720P))
+	require.True(t, goodPutWanHasConfiguredPriceForModel(unified, GoodPutWanVideoModel, VideoBillingResolution480P))
+	require.True(t, goodPutWanHasConfiguredPriceForModel(unified, GoodPutWanVideoModel, VideoBillingResolution1080P))
 
 	adminCfg := MediaStudioVideoAdminConfig(cfg)
 	require.True(t, adminCfg.Enabled)

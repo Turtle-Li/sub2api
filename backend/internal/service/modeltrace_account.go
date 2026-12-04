@@ -87,7 +87,7 @@ func modelTraceModelSupported(account *Account, requestedModel string) bool {
 }
 
 func modelTraceBoundedBody(ctx context.Context, body io.Reader) io.Reader {
-	if !accountTestMayChangeAvailability(ctx) {
+	if HTTPUpstreamProbeFromContext(ctx) {
 		return io.LimitReader(body, 2<<20)
 	}
 	return body

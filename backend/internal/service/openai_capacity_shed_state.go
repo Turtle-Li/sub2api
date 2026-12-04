@@ -169,6 +169,9 @@ func (s *OpenAIGatewayService) recordOpenAICapacityShedFailure(ctx context.Conte
 	if s == nil || account == nil || account.Platform != PlatformOpenAI {
 		return
 	}
+	if suppressSyntheticAccountWrite(ctx, "capacity_shed_observation") {
+		return
+	}
 	state := s.getOpenAICapacityShedState()
 	if state == nil {
 		return
@@ -221,6 +224,9 @@ func (s *OpenAIGatewayService) RecordOpenAICapacityShedRetryExhausted(ctx contex
 // triggers a second upstream request for the current client response.
 func (s *OpenAIGatewayService) RecordOpenAICapacityShedTerminalFailure(ctx context.Context, account *Account, payload []byte, message string) {
 	if s == nil || account == nil || account.Platform != PlatformOpenAI || !isOpenAIUpstreamCapacityShedError(payload, message) {
+		return
+	}
+	if suppressSyntheticAccountWrite(ctx, "capacity_shed_observation") {
 		return
 	}
 	s.recordOpenAIProxyCapacityShed(account)

@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -161,9 +162,14 @@ func (p *ChannelMonitorV3GroupProber) checkWithRetries(ctx context.Context, id i
 			return result
 		}
 		runCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
-		receipt := p.executor.Check(runCtx, group, target.Model)
+		receipt := p.executor.Check(WithSyntheticProbe(runCtx), group, target.Model)
 		cancel()
 		result.AttemptCount++
+		for _, action := range receipt.WouldApply {
+			if !slices.Contains(result.WouldApply, action) {
+				result.WouldApply = append(result.WouldApply, action)
+			}
+		}
 		result.InputTokens += receipt.InputTokens
 		result.OutputTokens += receipt.OutputTokens
 		if receipt.InputTokens == 0 && receipt.OutputTokens == 0 {

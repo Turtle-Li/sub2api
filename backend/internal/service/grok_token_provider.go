@@ -70,6 +70,9 @@ func (p *GrokTokenProvider) GetAccessToken(ctx context.Context, account *Account
 	if eligibilityErr := grokOAuthRequestAccountEligibilityError(account); eligibilityErr != nil {
 		return "", withGrokCredentialFailureSnapshot(eligibilityErr, account)
 	}
+	if IsSyntheticProbe(ctx) {
+		return syntheticProbeOAuthToken(ctx, account)
+	}
 
 	expiresAt := account.GetCredentialAsTime("expires_at")
 	accountAccessToken := strings.TrimSpace(account.GetGrokAccessToken())
@@ -187,6 +190,9 @@ func (p *GrokTokenProvider) GetAccessTokenForManualTest(ctx context.Context, acc
 	}
 	if account.ProxyID != nil && account.Proxy == nil {
 		return "", errGrokOAuthConfiguredProxyMiss
+	}
+	if IsSyntheticProbe(ctx) {
+		return syntheticProbeOAuthToken(ctx, account)
 	}
 	if strings.TrimSpace(account.GetGrokRefreshToken()) == "" {
 		return "", errGrokOAuthRefreshTokenMissing

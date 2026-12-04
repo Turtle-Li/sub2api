@@ -158,10 +158,6 @@ func isConfiguredGoodPutWanVideoGroup(cfg *config.Config, group *Group) bool {
 	return IsGoodPutWanVideoGroup(group) && cfg.Gateway.GoodPutVideoWanGroupID == group.ID
 }
 
-func goodPutWanVideoResolution(size string) string {
-	return goodPutWanVideoResolutionForModel(GoodPutWanVideoModel, size)
-}
-
 func goodPutWanVideoResolutionForModel(model, size string) string {
 	spec, ok := goodPutWanSpec(model)
 	if !ok {
@@ -175,15 +171,11 @@ func goodPutWanVideoResolutionForModel(model, size string) string {
 	return ""
 }
 
-func goodPutWanHasConfiguredPrice(group *Group, resolution string) bool {
-	return goodPutWanHasConfiguredPriceForModel(group, GoodPutWanVideoModel, resolution)
-}
-
 func goodPutWanHasConfiguredPriceForModel(group *Group, model, resolution string) bool {
 	if !IsGoodPutWanVideoModel(model) {
 		return false
 	}
-	if !IsGoodPutWanVideoGroup(group) && !(isVideoStudioModelOnly(group) && group.ModelAllowlist.Allows(model)) {
+	if !IsGoodPutWanVideoGroup(group) && (!isVideoStudioModelOnly(group) || !group.ModelAllowlist.Allows(model)) {
 		return false
 	}
 	price := LookupVideoModelPrice(group.VideoModelPrices, model, resolution)

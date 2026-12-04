@@ -162,38 +162,6 @@ type batchImageUpscaleDelivery struct {
 	thumbnails  *batchImageThumbnailCapture
 }
 
-func (d batchImageUpscaleDelivery) process(ctx, upscaleCtx context.Context, job *BatchImageJob, line []byte) (*batchImageUpscaledOutput, error) {
-	if job == nil || d.store == nil || d.writeFencer == nil {
-		return nil, imageUpscaleError("UNAVAILABLE", 0, false, nil)
-	}
-	if _, required := RequestedImageUpscaleScale(job.ImageSize); !required {
-		return nil, errors.New("batch item does not require upscale")
-	}
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, imageUpscaleError("JOB_TIMEOUT", 0, true, ctxErr)
-	}
-	parts, err := ExtractBatchImagePartsFromResultLine(line)
-	if err != nil || strings.TrimSpace(parts.CustomID) == "" {
-		return nil, imageUpscaleError("SOURCE_RESULT_INVALID", 0, false, err)
-	}
-	if len(parts.Images) != batchImageUpscaleImagesPerLine {
-		return nil, imageUpscaleError("SOURCE_RESULT_INVALID", 0, false,
-			fmt.Errorf("result line contains %d images, expected %d", len(parts.Images), batchImageUpscaleImagesPerLine))
-	}
-	checkpoint, fromCheckpoint, err := d.computeUpscale(ctx, upscaleCtx, job, parts.CustomID, parts.Images[0].Base64Data)
-	if err != nil {
-		return nil, err
-	}
-	if !fromCheckpoint {
-		checkpoint, err = d.persistCheckpoint(ctx, job, parts.CustomID, checkpoint)
-		if err != nil {
-			return nil, err
-		}
-	}
-	defer clearBytes(checkpoint.Data)
-	return d.publish(ctx, job, parts.CustomID, checkpoint)
-}
-
 // computeUpscale performs lock-free checkpoint lookup and pure upscaling without
 // taking the batch_image_jobs FOR UPDATE row lock, so multiple items in a batch
 // can safely upscale in parallel while checkpoint writes and publish stay strictly

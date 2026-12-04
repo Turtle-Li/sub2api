@@ -185,6 +185,7 @@ func (s *ScheduledTestRunnerService) runOnePlan(ctx context.Context, plan *Sched
 		testCtx, cancel = context.WithTimeout(ctx, 90*time.Second)
 		defer cancel()
 	}
+	testCtx = WithSyntheticProbe(testCtx)
 	result, err := s.accountTestSvc.RunTestBackground(testCtx, plan.AccountID, plan.ModelID)
 	if err != nil {
 		logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] plan=%d RunTestBackground error: %v", plan.ID, err)
@@ -210,7 +211,7 @@ func (s *ScheduledTestRunnerService) runOnePlan(ctx context.Context, plan *Sched
 	if afterCompletion, err := computeNextRun(plan.CronExpression, time.Now()); err == nil && afterCompletion.After(nextRun) {
 		nextRun = afterCompletion
 	}
-	if err := s.planRepo.UpdateAfterRun(ctx, plan, startedAt, nextRun, result.Status == "success"); err != nil {
+	if err := s.planRepo.UpdateAfterRun(WithSyntheticProbe(ctx), plan, startedAt, nextRun, result.Status == "success"); err != nil {
 		logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] plan=%d UpdateAfterRun error: %v", plan.ID, err)
 	}
 }
@@ -243,7 +244,7 @@ func (s *ScheduledTestRunnerService) tryRecoverAccount(ctx context.Context, acco
 		return
 	}
 
-	recovery, err := s.rateLimitSvc.RecoverAccountAfterSuccessfulTest(ctx, accountID)
+	recovery, err := s.rateLimitSvc.recoverAccountAfterSuccessfulScheduledTest(ctx, accountID)
 	if err != nil {
 		logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] plan=%d auto-recover failed: %v", planID, err)
 		return
@@ -256,6 +257,6 @@ func (s *ScheduledTestRunnerService) tryRecoverAccount(ctx context.Context, acco
 		logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] plan=%d auto-recover: account=%d recovered from error status", planID, accountID)
 	}
 	if recovery.ClearedRateLimit {
-		logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] plan=%d auto-recover: account=%d cleared rate-limit/runtime state", planID, accountID)
+		logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] plan=%d auto-recover: account=%d cleared observed rate-limit state", planID, accountID)
 	}
 }

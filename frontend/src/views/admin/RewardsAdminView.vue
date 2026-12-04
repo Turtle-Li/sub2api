@@ -756,6 +756,123 @@
 
             <!-- 6. Weekly Buckets Monitor & Manual Grant -->
             <div v-else class="space-y-5">
+              <!-- Bonus Credit Grants & Rough Cost Estimate -->
+              <section class="rounded-2xl border border-gray-200/80 bg-white p-5 shadow-sm dark:border-dark-700 dark:bg-dark-800/90">
+                <div class="flex flex-wrap items-center justify-between gap-2.5">
+                  <div>
+                    <h2 class="text-sm font-semibold text-gray-900 dark:text-white">
+                      {{ t('rewards.admin.buckets.costSummary.title') }}
+                    </h2>
+                    <p v-if="bonusCostRangeLabel" class="mt-0.5 text-[11px] text-gray-500 dark:text-dark-400">
+                      {{ t('rewards.admin.buckets.costSummary.settledDays', { count: bonusCostLedger?.completed_dates.length || 0, range: bonusCostRangeLabel }) }}
+                    </p>
+                  </div>
+                  <div class="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      class="rounded-lg px-2.5 py-1 text-xs font-medium transition-colors"
+                      :class="bonusCostDays === 7 ? 'bg-primary-600 text-white' : 'border border-gray-200 text-gray-600 hover:bg-gray-50 dark:border-dark-700 dark:text-dark-300 dark:hover:bg-dark-700'"
+                      @click="switchBonusCostDays(7)"
+                    >
+                      {{ t('rewards.admin.buckets.costSummary.range7d') }}
+                    </button>
+                    <button
+                      type="button"
+                      class="rounded-lg px-2.5 py-1 text-xs font-medium transition-colors"
+                      :class="bonusCostDays === 30 ? 'bg-primary-600 text-white' : 'border border-gray-200 text-gray-600 hover:bg-gray-50 dark:border-dark-700 dark:text-dark-300 dark:hover:bg-dark-700'"
+                      @click="switchBonusCostDays(30)"
+                    >
+                      {{ t('rewards.admin.buckets.costSummary.range30d') }}
+                    </button>
+                    <button
+                      type="button"
+                      class="rounded-lg border border-gray-200 px-2.5 py-1 text-xs font-medium text-gray-600 hover:bg-gray-50 disabled:opacity-45 dark:border-dark-700 dark:text-dark-300 dark:hover:bg-dark-700"
+                      :disabled="bonusCostLoading"
+                      @click="loadBonusCostLedger"
+                    >
+                      {{ t('rewards.common.refresh') }}
+                    </button>
+                  </div>
+                </div>
+
+                <div v-if="bonusCostLoading && !bonusCostLedger" class="mt-4 h-20 animate-pulse rounded-xl bg-gray-100/80 dark:bg-dark-700/60" />
+
+                <div
+                  v-else-if="!bonusCostLedger || bonusCostLedger.completed_dates.length === 0"
+                  class="mt-3 rounded-xl bg-gray-50 px-3.5 py-3 text-xs text-gray-500 dark:bg-dark-900/50 dark:text-dark-400"
+                >
+                  {{ t('rewards.admin.buckets.costSummary.noSettledData') }}
+                </div>
+
+                <div v-else class="mt-4 space-y-3.5">
+                  <div class="grid gap-3 md:grid-cols-2">
+                    <!-- Grants Summary -->
+                    <div class="rounded-xl border border-gray-100 bg-gray-50/70 p-3.5 dark:border-dark-700 dark:bg-dark-900/40">
+                      <div class="text-[11px] font-medium text-gray-500 dark:text-dark-400">
+                        {{ t('rewards.admin.buckets.costSummary.totalGranted') }}
+                      </div>
+                      <div class="mt-1 font-mono text-lg font-bold text-gray-900 dark:text-white">
+                        {{ formatLedgerAmount(bonusGrantsTotal) }}
+                      </div>
+                      <div v-if="bonusGrantsBySource.length > 0" class="mt-2.5 flex flex-wrap gap-1.5">
+                        <span
+                          v-for="item in bonusGrantsBySource"
+                          :key="item.source"
+                          class="rounded-lg bg-white px-2 py-0.5 text-[11px] text-gray-700 ring-1 ring-gray-200/80 dark:bg-dark-800 dark:text-dark-200 dark:ring-dark-700"
+                        >
+                          {{ formatBonusSourceLabel(item.source) }}: <strong class="font-mono">{{ formatLedgerAmount(item.amount) }}</strong>
+                        </span>
+                      </div>
+                    </div>
+
+                    <!-- Consumed & Rough Cost by Currency -->
+                    <div class="rounded-xl border border-gray-100 bg-gray-50/70 p-3.5 dark:border-dark-700 dark:bg-dark-900/40">
+                      <div class="text-[11px] font-medium text-gray-500 dark:text-dark-400">
+                        {{ t('rewards.admin.buckets.costSummary.consumedAndCost') }}
+                      </div>
+                      <div v-if="bonusCostLedger.bonus_cost_summary.length === 0" class="mt-2 text-xs text-gray-400 dark:text-dark-400">
+                        {{ t('rewards.admin.buckets.costSummary.noConsumption') }}
+                      </div>
+                      <div v-else class="mt-2 space-y-2.5">
+                        <div
+                          v-for="row in bonusCostLedger.bonus_cost_summary"
+                          :key="row.currency"
+                          class="rounded-lg bg-white p-2.5 ring-1 ring-gray-200/80 dark:bg-dark-800 dark:ring-dark-700"
+                        >
+                          <div class="flex flex-wrap items-baseline justify-between gap-2 text-xs">
+                            <span class="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-gray-700 dark:bg-dark-700 dark:text-dark-200">
+                              {{ row.currency }}
+                            </span>
+                            <div class="flex flex-wrap items-center gap-3 text-[11px] text-gray-600 dark:text-dark-300">
+                              <span>
+                                {{ t('rewards.admin.buckets.costSummary.consumedCredits') }}:
+                                <strong class="font-mono text-gray-900 dark:text-white">{{ formatCurrencyAmount(row.bonus_usage_credits, row.currency) }}</strong>
+                              </span>
+                              <span>
+                                {{ t('rewards.admin.buckets.costSummary.estimatedCost') }}:
+                                <strong class="font-mono text-amber-600 dark:text-amber-400">{{ formatCurrencyAmount(row.bonus_upstream_cost, row.currency) }}</strong>
+                              </span>
+                            </div>
+                          </div>
+                          <div v-if="Object.keys(row.bonus_upstream_cost_by_source || {}).length > 0" class="mt-2 flex flex-wrap gap-1.5">
+                            <span
+                              v-for="[src, val] in Object.entries(row.bonus_upstream_cost_by_source)"
+                              :key="src"
+                              class="rounded bg-gray-50 px-1.5 py-0.5 text-[10px] text-gray-600 dark:bg-dark-900/60 dark:text-dark-300"
+                            >
+                              {{ formatBonusSourceLabel(src) }}: <span class="font-mono">{{ formatCurrencyAmount(val, row.currency) }}</span>
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <p class="text-[11px] text-gray-400 dark:text-dark-400">
+                    {{ t('rewards.admin.buckets.costSummary.disclaimer') }}
+                  </p>
+                </div>
+              </section>
+
               <section class="rounded-2xl border border-gray-200/80 bg-white p-5 shadow-sm dark:border-dark-700 dark:bg-dark-800/90">
                 <h2 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('rewards.admin.buckets.manualGrantTitle') }}</h2>
                 <div class="mt-3 grid gap-3 sm:grid-cols-4">
@@ -960,6 +1077,7 @@ import { useAppStore } from '@/stores'
 import { rewardsAPI } from '@/api/rewards'
 import type {
   AdminBonusBucketItem,
+  AdminBonusCostLedgerResponse,
   AdminCardCatalogItem,
   AdminCardStatsResponse,
   AdminRewardsStats,
@@ -1004,6 +1122,10 @@ const grantingCard = ref(false)
 
 const buckets = ref<AdminBonusBucketItem[]>([])
 const bucketFilter = reactive({ email: '', bucket_key: '', status: '' })
+const bonusCostDays = ref<7 | 30>(7)
+const bonusCostLoading = ref(false)
+const bonusCostLedger = ref<AdminBonusCostLedgerResponse | null>(null)
+let bonusCostRequestSeq = 0
 const grantForm = reactive({ user_id: 0, amount: 0.5, notes: '' })
 const granting = ref(false)
 const revokeTarget = ref<AdminBonusBucketItem | null>(null)
@@ -1057,6 +1179,55 @@ const budgetPercent = computed(() => {
   if (!stats.value || stats.value.daily_global_credit_budget <= 0) return 0
   return Math.min(100, Math.round((stats.value.today_issued_credit / stats.value.daily_global_credit_budget) * 100))
 })
+
+const bonusGrantsBySource = computed(() => {
+  const totals = new Map<string, number>()
+  for (const item of bonusCostLedger.value?.global_reward_grants || []) {
+    const val = Number.parseFloat(item.granted_credits)
+    if (!Number.isFinite(val)) continue
+    totals.set(item.source_type, (totals.get(item.source_type) || 0) + val)
+  }
+  return Array.from(totals.entries())
+    .map(([source, amount]) => ({ source, amount }))
+    .sort((a, b) => b.amount - a.amount)
+})
+
+const bonusGrantsTotal = computed(() => bonusGrantsBySource.value.reduce((sum, item) => sum + item.amount, 0))
+
+const bonusCostRangeLabel = computed(() => {
+  const dates = bonusCostLedger.value?.completed_dates || []
+  if (dates.length === 0) return ''
+  const newest = dates[0]
+  const oldest = dates[dates.length - 1]
+  return oldest === newest ? newest : `${oldest} ~ ${newest}`
+})
+
+function formatShanghaiDate(ms: number): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date(ms))
+  const get = (type: string) => parts.find((p) => p.type === type)?.value || '00'
+  return `${get('year')}-${get('month')}-${get('day')}`
+}
+
+function formatLedgerAmount(val: number | string): string {
+  const n = typeof val === 'number' ? val : Number.parseFloat(val)
+  return Number.isFinite(n) ? n.toFixed(2) : '0.00'
+}
+
+function formatCurrencyAmount(val: number | string, currency: string): string {
+  const symbol = currency === 'CNY' ? '¥' : '$'
+  return `${symbol}${formatLedgerAmount(val)}`
+}
+
+function formatBonusSourceLabel(source: string): string {
+  const key = `rewards.admin.buckets.costSummary.sources.${source}`
+  const translated = t(key)
+  return translated === key ? source : translated
+}
 
 const lotteryEnabledTotalWeight = computed(() =>
   (draft.value?.lottery.prizes || []).reduce((acc, p) => acc + (p.enabled && p.weight > 0 ? p.weight : 0), 0),
@@ -1261,11 +1432,52 @@ async function confirmPublish() {
 
 function selectTab(key: typeof activeTab.value) {
   activeTab.value = key
-  if (key === 'buckets' && buckets.value.length === 0) {
-    void loadBuckets(1)
+  if (key === 'buckets') {
+    if (buckets.value.length === 0) {
+      void loadBuckets(1)
+    }
+    if (!bonusCostLedger.value && !bonusCostLoading.value) {
+      void loadBonusCostLedger()
+    }
   }
   if (key === 'cards' && cardSubTab.value === 'catalog' && cardCatalog.value.length === 0) {
     void loadCardCatalog()
+  }
+}
+
+function switchBonusCostDays(days: 7 | 30) {
+  if (bonusCostDays.value === days && bonusCostLedger.value) return
+  bonusCostDays.value = days
+  void loadBonusCostLedger()
+}
+
+async function loadBonusCostLedger() {
+  const seq = ++bonusCostRequestSeq
+  bonusCostLoading.value = true
+  try {
+    let res: AdminBonusCostLedgerResponse
+    if (bonusCostDays.value === 7) {
+      res = await rewardsAPI.getAdminBonusCostLedger()
+    } else {
+      // 对齐后端 FinanceLedgerLatestCompletedDay: today(now - 1h) - 1d
+      const latestCompletedMs = Date.now() - 25 * 60 * 60 * 1000
+      const fromMs = latestCompletedMs - 29 * 24 * 60 * 60 * 1000
+      res = await rewardsAPI.getAdminBonusCostLedger({
+        from: formatShanghaiDate(fromMs),
+        to: formatShanghaiDate(latestCompletedMs),
+      })
+    }
+    if (seq === bonusCostRequestSeq) {
+      bonusCostLedger.value = res
+    }
+  } catch (err: any) {
+    if (seq === bonusCostRequestSeq) {
+      appStore.showError(err?.message || t('common.unknownError'))
+    }
+  } finally {
+    if (seq === bonusCostRequestSeq) {
+      bonusCostLoading.value = false
+    }
   }
 }
 

@@ -209,3 +209,61 @@ func TestScheduledKeepAlive_EditDuringRunPreservesScheduleAndCountsActualCall(t 
 		`SELECT (extra->>'quota_daily_request_used')::int FROM accounts WHERE id=$1`, executed.AccountID).Scan(&used))
 	require.Equal(t, 1, used, "an edit after sending cannot erase the real keep-alive call")
 }
+
+func TestScheduledKeepAlive_SyntheticCompletionDoesNotWriteAccountQuota(t *testing.T) {
+	ctx := service.WithSyntheticProbe(t.Context())
+	repo, plan, now := keepAliveFixture(t)
+	next := now.Add(6 * time.Hour)
+	claimed, err := repo.ClaimIdleRun(ctx, plan, now, next)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	plan.UpdatedAt = now
+	require.NoError(t, repo.UpdateAfterRun(ctx, plan, now, next, true))
+	loaded, err := repo.GetByID(ctx, plan.ID)
+	require.NoError(t, err)
+	require.WithinDuration(t, now, *loaded.LastSuccessAt, time.Microsecond)
+	var used int
+	require.NoError(t, integrationDB.QueryRowContext(ctx,
+		`SELECT COALESCE((extra->>'quota_daily_request_used')::int, 0) FROM accounts WHERE id=$1`, plan.AccountID).Scan(&used))
+	require.Zero(t, used)
+
+	resultRepo := NewScheduledTestResultRepository(integrationDB)
+	result, err := resultRepo.Create(ctx, &service.ScheduledTestResult{PlanID: plan.ID, Status: "failed", StartedAt: now, FinishedAt: now, WouldApply: []string{"account_error"}})
+	require.NoError(t, err)
+	require.Equal(t, []string{"account_error"}, result.WouldApply)
+	history, err := resultRepo.ListByPlanID(ctx, plan.ID, 5)
+	require.NoError(t, err)
+	require.Len(t, history, 1)
+	require.Equal(t, result.WouldApply, history[0].WouldApply)
+}
+
+func TestScheduledKeepAlive_RecoveryPreservesIndependentAndNewerBlocks(t *testing.T) {
+	ctx := t.Context()
+	_, plan, now := keepAliveFixture(t)
+	repo := newAccountRepositoryWithSQL(testEntClient(t), integrationDB, nil)
+	until := now.Add(time.Hour)
+	require.NoError(t, repo.SetError(ctx, plan.AccountID, "observed error"))
+	require.NoError(t, repo.SetRateLimited(ctx, plan.AccountID, until))
+	require.NoError(t, repo.SetModelRateLimit(ctx, plan.AccountID, "old-model", until))
+	require.NoError(t, repo.SetOverloaded(ctx, plan.AccountID, until))
+	require.NoError(t, repo.SetTempUnschedulable(ctx, plan.AccountID, until, "unrelated timeout"))
+	observed, err := repo.GetByID(ctx, plan.AccountID)
+	require.NoError(t, err)
+	cleared, err := repo.ClearErrorForScheduledTest(ctx, observed)
+	require.NoError(t, err)
+	require.True(t, cleared)
+	require.NoError(t, repo.SetModelRateLimit(ctx, plan.AccountID, "new-model", until.Add(time.Minute)))
+	cleared, err = repo.ClearRateLimitsForScheduledTest(ctx, observed, true, true)
+	require.NoError(t, err)
+	require.True(t, cleared, "only the unchanged global limit is cleared")
+	current, err := repo.GetByID(ctx, plan.AccountID)
+	require.NoError(t, err)
+	require.Equal(t, service.StatusActive, current.Status)
+	require.Nil(t, current.RateLimitResetAt)
+	require.NotNil(t, current.TempUnschedulableUntil)
+	require.NotNil(t, current.OverloadUntil)
+	require.Contains(t, current.Extra["model_rate_limits"], "new-model")
+	cleared, err = repo.ClearErrorForScheduledTest(ctx, observed)
+	require.NoError(t, err)
+	require.False(t, cleared, "cannot recover a different account status revision")
+}

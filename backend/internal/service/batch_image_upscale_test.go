@@ -239,7 +239,7 @@ func TestBatchImageUpscaleWriteFenceSerializesTerminalCleanupAndRejectsPostClean
 
 	firstResult := make(chan error, 1)
 	go func() {
-		_, callErr := (batchImageUpscaleDelivery{config: cfg, upscaler: upscaler, store: store, writeFencer: fencer}).process(context.Background(), context.Background(), job, line)
+		_, callErr := (batchImageUpscaleDelivery{config: cfg, upscaler: upscaler, store: store, writeFencer: fencer}).processForTest(context.Background(), context.Background(), job, line)
 		firstResult <- callErr
 	}()
 	select {
@@ -271,7 +271,7 @@ func TestBatchImageUpscaleWriteFenceSerializesTerminalCleanupAndRejectsPostClean
 	require.Empty(t, baseStore.objects)
 	require.Len(t, baseStore.puts, 1)
 
-	_, err = (batchImageUpscaleDelivery{config: cfg, upscaler: upscaler, store: store, writeFencer: fencer}).process(context.Background(), context.Background(), job, line)
+	_, err = (batchImageUpscaleDelivery{config: cfg, upscaler: upscaler, store: store, writeFencer: fencer}).processForTest(context.Background(), context.Background(), job, line)
 	require.ErrorIs(t, err, ErrBatchImageIndexStateConflict)
 	require.Len(t, baseStore.puts, 1, "a stale worker must be rejected before its post-cleanup Put")
 	require.Empty(t, baseStore.objects)
@@ -316,7 +316,7 @@ func TestUpscaleBatchImageResultLine_RejectsSurplusImagesBeforeSideEffects(t *te
 	job := &BatchImageJob{BatchID: "imgbatch_surplus", Model: "gemini-2.5-flash-image", ImageSize: "2K"}
 	line := batchImageUpscaleTestResultLine("two-images", source, source)
 
-	output, err := (batchImageUpscaleDelivery{config: cfg, upscaler: upscaler, store: store, writeFencer: noopBatchImageUpscaleWriteFencer{}}).process(context.Background(), context.Background(), job, line)
+	output, err := (batchImageUpscaleDelivery{config: cfg, upscaler: upscaler, store: store, writeFencer: noopBatchImageUpscaleWriteFencer{}}).processForTest(context.Background(), context.Background(), job, line)
 	require.Error(t, err)
 	var upscaleErr *ImageUpscaleError
 	require.ErrorAs(t, err, &upscaleErr)
@@ -338,7 +338,7 @@ func TestUpscaleBatchImageResultLine_ExpiredOperationDoesNotSubmit(t *testing.T)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	output, err := (batchImageUpscaleDelivery{config: cfg, upscaler: upscaler, store: store, writeFencer: noopBatchImageUpscaleWriteFencer{}}).process(ctx, ctx, job, line)
+	output, err := (batchImageUpscaleDelivery{config: cfg, upscaler: upscaler, store: store, writeFencer: noopBatchImageUpscaleWriteFencer{}}).processForTest(ctx, ctx, job, line)
 	upscaleErr := requireImageUpscaleError(t, err, "JOB_TIMEOUT")
 	require.ErrorIs(t, upscaleErr, context.Canceled)
 	require.Nil(t, output)
@@ -357,7 +357,7 @@ func TestUpscaleBatchImageResultLine_BoundsBlockingCOSPut(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 
-	_, err := (batchImageUpscaleDelivery{config: cfg, upscaler: upscaler, store: store, writeFencer: noopBatchImageUpscaleWriteFencer{}}).process(ctx, ctx, job, line)
+	_, err := (batchImageUpscaleDelivery{config: cfg, upscaler: upscaler, store: store, writeFencer: noopBatchImageUpscaleWriteFencer{}}).processForTest(ctx, ctx, job, line)
 	require.Error(t, err)
 	var upscaleErr *ImageUpscaleError
 	require.ErrorAs(t, err, &upscaleErr)
@@ -957,4 +957,37 @@ func batchImageUpscaleTestPNG(width, height int) []byte {
 		panic(err)
 	}
 	return encoded.Bytes()
+}
+
+// Drive the same compute, checkpoint and publish stages as the indexing worker.
+func (d batchImageUpscaleDelivery) processForTest(ctx, upscaleCtx context.Context, job *BatchImageJob, line []byte) (*batchImageUpscaledOutput, error) {
+	if job == nil || d.store == nil || d.writeFencer == nil {
+		return nil, imageUpscaleError("UNAVAILABLE", 0, false, nil)
+	}
+	if _, required := RequestedImageUpscaleScale(job.ImageSize); !required {
+		return nil, errors.New("batch item does not require upscale")
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, imageUpscaleError("JOB_TIMEOUT", 0, true, ctxErr)
+	}
+	parts, err := ExtractBatchImagePartsFromResultLine(line)
+	if err != nil || strings.TrimSpace(parts.CustomID) == "" {
+		return nil, imageUpscaleError("SOURCE_RESULT_INVALID", 0, false, err)
+	}
+	if len(parts.Images) != batchImageUpscaleImagesPerLine {
+		return nil, imageUpscaleError("SOURCE_RESULT_INVALID", 0, false,
+			fmt.Errorf("result line contains %d images, expected %d", len(parts.Images), batchImageUpscaleImagesPerLine))
+	}
+	checkpoint, fromCheckpoint, err := d.computeUpscale(ctx, upscaleCtx, job, parts.CustomID, parts.Images[0].Base64Data)
+	if err != nil {
+		return nil, err
+	}
+	if !fromCheckpoint {
+		checkpoint, err = d.persistCheckpoint(ctx, job, parts.CustomID, checkpoint)
+		if err != nil {
+			return nil, err
+		}
+	}
+	defer clearBytes(checkpoint.Data)
+	return d.publish(ctx, job, parts.CustomID, checkpoint)
 }

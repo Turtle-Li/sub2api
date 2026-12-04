@@ -560,7 +560,6 @@ func (s *ImageUpscaleService) routeUpscaleCentral(
 					miniCtx, cancelMini = context.WithDeadline(job, deadline.Add(-reserve))
 					defer cancelMini()
 				}
-				var reusedShanghaiImage bool
 				var resumedShanghaiMiniJob bool
 				if a := req.shanghai; a != nil {
 					fresh, statusErr := a.slot.status(miniCtx)
@@ -572,7 +571,6 @@ func (s *ImageUpscaleService) routeUpscaleCentral(
 						if fresh.Image.Width != width*req.scale || fresh.Image.Height != height*req.scale {
 							return nil, batchImageDeliveryError("shanghai_mini", "SHANGHAI_MINI_DIMENSIONS_INVALID", nil), true
 						}
-						reusedShanghaiImage = true
 						return shanghaiImageResult(fresh.Image), nil, true
 					}
 					resumedShanghaiMiniJob = fresh.MiniJobID != ""
@@ -586,7 +584,7 @@ func (s *ImageUpscaleService) routeUpscaleCentral(
 					res, runErr = s.runMiniUpscale(miniCtx, source, width, height, req.scale)
 				}
 				// P2-11: Exclude reused images and resumed MiniJobID polls from Mini EMA.
-				if runErr == nil && !reusedShanghaiImage && !resumedShanghaiMiniJob {
+				if runErr == nil && !resumedShanghaiMiniJob {
 					s.dispatcher.recordMiniSuccess(req.scale, time.Since(execStart))
 				}
 				return res, runErr, runErr == nil

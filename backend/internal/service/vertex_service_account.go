@@ -183,6 +183,13 @@ func getVertexServiceAccountAccessToken(ctx context.Context, cache GeminiTokenCa
 		}
 	}
 
+	// A service-account assertion can mint a request-local token without
+	// rotating a credential. Do not acquire a shared lock or populate its cache.
+	if IsSyntheticProbe(ctx) {
+		token, _, err := exchangeVertexServiceAccountToken(ctx, key, vertexServiceAccountProxyURL(account))
+		return token, err
+	}
+
 	locked := false
 	if cache != nil {
 		var lockErr error

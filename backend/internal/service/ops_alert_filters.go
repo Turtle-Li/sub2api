@@ -49,6 +49,13 @@ func opsAlertAccountScope(metric string) bool {
 // predicates. Empty lists clear filters; predicates for other metrics never
 // leak into a subsequent metric switch.
 func NormalizeOpsAlertRuleFilters(metric string, filters map[string]any) (map[string]any, error) {
+	if metric == OpsAlertMetricGroupDailyGrossProfit {
+		_, groupID, region := parseOpsAlertRuleScope(filters)
+		currency, _ := filters["currency"].(string)
+		if groupID == nil || !FinanceLedgerCurrency(currency) || region != nil {
+			return nil, fmt.Errorf("group_daily_gross_profit requires a positive group_id and currency USD or CNY; region is not supported")
+		}
+	}
 	parsed, err := parseOpsAccountAlertFilters(metric, filters)
 	if err != nil {
 		return nil, err

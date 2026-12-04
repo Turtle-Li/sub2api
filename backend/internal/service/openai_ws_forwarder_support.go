@@ -342,7 +342,9 @@ func (s *OpenAIGatewayService) handleOpenAIWSTerminalTransientFailure(ctx contex
 	terminalEvent := normalizeOpenAIWSTerminalEvent(eventType)
 	if terminalEvent != "response.failed" {
 		if terminalEvent == "response.completed" || terminalEvent == "response.done" {
-			s.clearOpenAIProxyStreamDisconnect(account)
+			if !IsSyntheticProbe(ctx) {
+				s.clearOpenAIProxyStreamDisconnect(account)
+			}
 		}
 		return terminalEvent
 	}

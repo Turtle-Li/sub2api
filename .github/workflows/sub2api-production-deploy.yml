@@ -38,8 +38,31 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify-backend-ci:
+    name: Require successful backend CI for the dispatch SHA
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Verify backend CI on the exact main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          gh api --method GET "repos/${GITHUB_REPOSITORY}/actions/workflows/backend-ci.yml/runs" \
+            -f branch=main -f "head_sha=${GITHUB_SHA}" -F per_page=100 \
+            | python3 deploy/verify-backend-ci.py "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+
   build-and-deploy:
     name: Build verified image and optionally deploy
+    needs: verify-backend-ci
     outputs:
       standby_input_id: ${{ steps.standby_input.outputs.artifact-id }}
     if: github.ref == 'refs/heads/main'

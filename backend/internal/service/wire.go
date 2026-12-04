@@ -874,6 +874,8 @@ func ProvideOpsService(
 	authCacheInvalidationWorker *AuthCacheInvalidationWorker,
 	subscriptionCacheInvalidationWorker *SubscriptionCacheInvalidationWorker,
 	apiKeyService *APIKeyService,
+	financeLedger FinanceLedgerRepository,
+	timingWheel *TimingWheelService,
 ) *OpsService {
 	svc := NewOpsService(
 		opsRepo,
@@ -899,6 +901,8 @@ func ProvideOpsService(
 	svc.apiKeyService = apiKeyService
 	svc.StartRuntimeSettingsRefresh(context.Background())
 	svc.StartNetworkBandwidthSampler()
+	svc.financeLedger = financeLedger
+	scheduleFinanceLedger(financeLedger, timingWheel)
 	return svc
 }
 

@@ -107,10 +107,6 @@ func goodPutVideoPriceAllows(data json.RawMessage, model string) bool {
 		price.Meters[0].Meter == "video_seconds" && goodPutMeterAllows(price.Seconds, price.Meters[0], 9)
 }
 
-func goodPutWanCatalogTiersAllow(prices map[string]string, meters []goodPutVideoCatalogMeter) bool {
-	return goodPutWanCatalogTiersAllowForModel(GoodPutWanVideoModel, prices, meters)
-}
-
 func goodPutWanCatalogTiersAllowForModel(model string, prices map[string]string, meters []goodPutVideoCatalogMeter) bool {
 	spec, ok := goodPutWanSpec(model)
 	if !ok {

@@ -98,6 +98,9 @@ func RegisterAdminRoutes(
 
 		// 运维监控（Ops）
 		registerOpsRoutes(admin, h, stepUpAuth)
+		if h.Admin.Ops != nil {
+			admin.GET("/finance/ledger", h.Admin.Ops.ListFinanceLedger)
+		}
 
 		// 系统管理
 		registerSystemRoutes(admin, h)

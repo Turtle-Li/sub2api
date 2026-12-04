@@ -1803,10 +1803,6 @@ func maxBatchImageReferenceImagesForModel(model string) int {
 	return 0
 }
 
-func (s *BatchImagePublicService) selectProviderAndAccount(ctx context.Context, owner BatchImageOwner, requestedProvider, model string) (BatchImageProvider, *Account, error) {
-	return s.selectProviderAndAccountForRequest(ctx, owner, requestedProvider, model, false)
-}
-
 func (s *BatchImagePublicService) selectProviderAndAccountForRequest(ctx context.Context, owner BatchImageOwner, requestedProvider, model string, hasReferences bool) (BatchImageProvider, *Account, error) {
 	listAccounts, err := s.batchImageAccountsForOwner(ctx, owner)
 	if err != nil {
