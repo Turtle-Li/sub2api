@@ -317,7 +317,7 @@ func unusedAddress(t *testing.T) string {
 	return addr
 }
 
-func runProcess(t *testing.T, ctx context.Context, logPath, binary string, args []string, env map[string]string) func() {
+func runProcess(t *testing.T, ctx context.Context, logPath, binary string, args []string, env map[string]string, signals ...os.Signal) func() {
 	t.Helper()
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Env = os.Environ()
@@ -332,10 +332,14 @@ func runProcess(t *testing.T, ctx context.Context, logPath, binary string, args 
 	require.NoError(t, f.Close())
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
+	signal := os.Interrupt
+	if len(signals) != 0 {
+		signal = signals[0]
+	}
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
-			if err := cmd.Process.Signal(os.Interrupt); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			if err := cmd.Process.Signal(signal); err != nil && !errors.Is(err, os.ErrProcessDone) {
 				t.Logf("interrupt %s: %v", logPath, err)
 			}
 			select {
