@@ -7,7 +7,7 @@
 ## 接口收敛与云盘隔离策略
 
 - **对外统一采用标准协议，不额外造套娃接口**：
-  - **生图（方式 A 推荐，全平台批量异步）**：`GET /v1/images/batches/models`、`POST /v1/images/batches`、`GET /v1/images/batches/{id}`、`GET /v1/images/batches/{id}/items`、`GET .../items/{custom_id}/content` / `result-files`。支持 GPT Image 2.6/2.5/2、Gemini、万相、即梦 Seedream、Muse、混元全平台，按 `model` 自动路由；当选择 2K/4K 时等待整组图片全部超分完成后统一置为 `completed` 交付。
+  - **生图（方式 A 推荐，全平台批量异步）**：`GET /v1/images/batches/models`、`POST /v1/images/batches`、`GET /v1/images/batches/{id}`、`GET /v1/images/batches/{id}/items`、`GET .../items/{custom_id}/download-url` / `result-files`。支持 GPT Image 2.6/2.5/2、Gemini、万相、即梦 Seedream、Muse、混元全平台，按 `model` 自动路由；当选择 2K/4K 时等待整组图片全部超分完成后统一置为 `completed` 交付。
   - **生图（方式 B，单次实时 OpenAI 协议）**：标准 OpenAI 协议 `POST /v1/images/generations`、`POST /v1/images/edits`（兼容 OpenAI SDK，2K/4K 自动走统一超分调度）。
   - **生视频**：标准视频协议 `GET /v1/models`、`POST /v1/videos`、`GET /v1/videos/{id}`、`GET /v1/videos/{id}/content`（支持 Muse、MiniMax H3、可灵 3.0、万相 3.0 / 3.0 高速版 / 2.7 文生·图生·参考生）。
 - **网页工作台与 API 调用默认隔离（不刷屏、不占个人云盘）**：

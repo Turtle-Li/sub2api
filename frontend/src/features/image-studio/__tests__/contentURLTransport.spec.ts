@@ -62,7 +62,7 @@ afterEach(() => {
   memoryStorage.clear()
 })
 
-describe('content-url transport with real Axios interceptors', () => {
+describe('download-url transport with real Axios interceptors', () => {
   const task = { job: { id: 'imgbatch_1' }, item: { custom_id: 'hero' } }
 
   it('falls back to bounded /content when legacy Gin returns plain-text 404', async () => {
@@ -71,7 +71,7 @@ describe('content-url transport with real Axios interceptors', () => {
       const req = input instanceof Request ? input : new Request(input)
       const pathname = new URL(req.url).pathname
       paths.push(pathname)
-      if (pathname.endsWith('/content-url')) {
+      if (pathname.endsWith('/download-url')) {
         return new Response('404 page not found', {
           status: 404,
           headers: { 'Content-Type': 'text/plain; charset=utf-8' },
@@ -88,7 +88,7 @@ describe('content-url transport with real Axios interceptors', () => {
     })
     expect(blob.size).toBe(PNG_BYTES.byteLength)
     expect(paths).toEqual([
-      '/api/v1/image-studio/batches/imgbatch_1/items/hero/content-url',
+      '/api/v1/image-studio/batches/imgbatch_1/items/hero/download-url',
       '/api/v1/image-studio/batches/imgbatch_1/items/hero/content',
     ])
   })
@@ -110,7 +110,7 @@ describe('content-url transport with real Axios interceptors', () => {
       status: 404,
       error: { code: 'BATCH_IMAGE_NOT_FOUND' },
     })
-    expect(paths).toEqual(['/api/v1/image-studio/batches/imgbatch_1/items/hero/content-url'])
+    expect(paths).toEqual(['/api/v1/image-studio/batches/imgbatch_1/items/hero/download-url'])
   })
 
   it.each([
@@ -130,7 +130,7 @@ describe('content-url transport with real Axios interceptors', () => {
       name: 'DirectImageFetchError',
       code: 'DIRECT_IMAGE_PROTOCOL_ERROR',
     })
-    expect(paths).toEqual(['/api/v1/image-studio/batches/imgbatch_1/items/hero/content-url'])
+    expect(paths).toEqual(['/api/v1/image-studio/batches/imgbatch_1/items/hero/download-url'])
   })
 
   it('times out a 403 re-sign blocked on a shared 401 token refresh lock without canceling the refresh', async () => {
@@ -157,7 +157,7 @@ describe('content-url transport with real Axios interceptors', () => {
           { direct: true, url: cosUrl },
           signal =>
             apiClient
-              .get<BatchImageContentURLCapability>('/image-studio/batches/imgbatch_1/items/hero/content-url', {
+              .get<BatchImageContentURLCapability>('/image-studio/batches/imgbatch_1/items/hero/download-url', {
                 signal,
                 params: { image_index: 0 },
                 sessionUserId: 17,

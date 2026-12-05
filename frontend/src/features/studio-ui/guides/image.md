@@ -108,12 +108,15 @@ curl --fail-with-body -sS "$TURTLE_API_BASE/images/batches/$JOB_ID" \
 curl --fail-with-body -sS "$TURTLE_API_BASE/images/batches/$JOB_ID/items" \
   -H "Authorization: Bearer $TURTLE_IMAGE_API_KEY"
 
-# 3) 逐张下载高清成图到本地（当 /items 中条目 status 为 "success" 时使用）
-curl --fail -sS "$TURTLE_API_BASE/images/batches/$JOB_ID/items/shot-01/content" \
+# 3) 获取单图直连下载链接并下载到本地（当 /items 中条目 status 为 "succeeded" 时使用）
+DOWNLOAD_URL=$(curl --fail-with-body -sS "$TURTLE_API_BASE/images/batches/$JOB_ID/items/shot-01/download-url" \
   -H "Authorization: Bearer $TURTLE_IMAGE_API_KEY" \
-  -o shot-01.png
+  | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("url",""))')
 
-# 4) 获取归档结果文件链接（当 /items 中条目 status 为 "result_available"，或 /content、/download 返回 409 BATCH_IMAGE_ARCHIVE_CLIENT_REQUIRED 时必须使用）
+# 切勿给对象存储直链携带 Authorization 请求头，直接下载到本地（国内直连）
+curl --fail -sS "$DOWNLOAD_URL" -o shot-01.png
+
+# 4) 获取归档结果文件链接（当 /items 中条目 status 为 "result_available"，或 /download-url 返回 409 BATCH_IMAGE_ARCHIVE_CLIENT_REQUIRED 时必须使用）
 curl --fail-with-body -sS "$TURTLE_API_BASE/images/batches/$JOB_ID/result-files" \
   -H "Authorization: Bearer $TURTLE_IMAGE_API_KEY"
 ```
@@ -122,8 +125,10 @@ curl --fail-with-body -sS "$TURTLE_API_BASE/images/batches/$JOB_ID/result-files"
 
 先查看 `GET /images/batches/$JOB_ID/items` 返回的条目 `status`：
 
-1. **`status == "success"`**（如 GPT Image、万相、即梦、混元等任务）：直接调用 `GET /images/batches/$JOB_ID/items/{custom_id}/content` 下载单张原图二进制文件。
-2. **`status == "result_available"`**（常见于 Gemini 批量任务），或请求 `/items/{custom_id}/content`、`/download` 返回 **`409 BATCH_IMAGE_ARCHIVE_CLIENT_REQUIRED`** 时：
+1. **`status == "succeeded"`**（如 GPT Image、万相、即梦、Muse、混元等任务）：
+   - 调用 `GET /images/batches/$JOB_ID/items/{custom_id}/download-url`（带 `Authorization: Bearer ...`），取得返回 JSON 中的短时效直连下载地址 `url`（如链接过期可重新调用该接口刷新，切勿将签名链接打印到公开日志）。
+   - **不要携带 `Authorization` 请求头**，直接 `GET` 下载 `url` 即得到高清原图二进制文件（国内直连对象存储，不经网关中转）。
+2. **`status == "result_available"`**（常见于 Gemini 批量任务），或请求 `/items/{custom_id}/download-url` 返回 **`409 BATCH_IMAGE_ARCHIVE_CLIENT_REQUIRED`** 时：
    - 说明该批量任务的结果以 **JSONL 归档文件** 托管在对象存储中，网关不代解单图或打包 ZIP，**不要重跑任务**，按以下三步直接取图：
      1. 调用 `GET /images/batches/$JOB_ID/result-files`（带 `Authorization: Bearer ...`），取 `data[].url`（短时效签名链接，过期可重新请求该接口刷新；勿将签名链接打印到公开日志）。
      2. **不要携带 `Authorization` 请求头**，直接 `GET` 下载 `data[].url` 得到 `.jsonl` 文件。
@@ -229,7 +234,7 @@ with open("output.png", "wb") as f:
 | 现象 / 状态码 | 常见原因与处理方式 |
 | --- | --- |
 | `401 Unauthorized` | 检查 `Authorization: Bearer sk-...` 格式是否正确、Key 是否被禁用或过期。 |
-| `403 Forbidden` | 检查该 Key 绑定的分组是否为 `生图`（或对应生图分组），以及账号余额 / Key 配额是否充足。 |
+| `403 Forbidden` | 检查该 Key 绑定的分组是否为 `生图`（或对应生图分组），以及账号余额 / Key 配额是否充足。若报 `Error 1010`（Cloudflare UA 拦截），请改用 `curl` / `OpenAI SDK` / `requests` 或在自定义 Python 脚本中设置常规 `User-Agent`；下载 `/download-url` 或 `/result-files` 签出的对象存储链接时切勿携带 `Authorization` 头。 |
 | `400 Bad Request` | 检查 `model` 名称是否与 `/v1/images/batches/models` 返回一致，以及 `image_size` / `aspect_ratio` 是否在该模型支持范围内。若报 `API key group platform is not gemini`，说明拿 `生图` 聚合分组 Key 调了 `/v1beta/models/...:generateContent`，改用 `/v1/images/edits`、`/v1/images/generations` 或 `/v1/images/batches` 即可。 |
 | `409 BATCH_IMAGE_ARCHIVE_CLIENT_REQUIRED` | 任务已完成且结果以 JSONL 归档在对象存储（条目 `status` 为 `result_available`），**无需重跑**；改调 `GET /v1/images/batches/{id}/result-files` 获取签名链接，无 `Authorization` 头下载 `.jsonl` 后按上文示例 Base64 解码即可。 |
 | 批量单超时或网络中断 | **不要换 `Idempotency-Key` 重新下单**，先调用 `GET /v1/images/batches/{id}` 查询原任务进度即可。 |

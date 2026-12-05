@@ -173,7 +173,7 @@ describe('owner-bound, one-use image handoff', () => {
     const directSource = prepareImage(owner, index0Locator)
     await expect(readImage(directSource, new AbortController().signal)).resolves.toBe('data:image/png;base64,iVBORw0KGgo=')
     expect(get).toHaveBeenCalledOnce()
-    expect(get).toHaveBeenCalledWith('/image-studio/batches/imgbatch_child/items/item_000002/content-url', expect.objectContaining({
+    expect(get).toHaveBeenCalledWith('/image-studio/batches/imgbatch_child/items/item_000002/download-url', expect.objectContaining({
       headers: { 'X-API-Key-ID': '43' },
       params: { image_index: 0 },
       sessionUserId: owner,

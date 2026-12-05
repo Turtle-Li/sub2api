@@ -166,7 +166,7 @@ func TestBatchImageHandler_ItemContentURL(t *testing.T) {
 		subExp := time.Now().Add(25 * time.Second)
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
-		c.Request = httptest.NewRequest(http.MethodGet, "/v1/images/batches/"+batchID+"/items/hero/content-url?image_index=0", nil)
+		c.Request = httptest.NewRequest(http.MethodGet, "/v1/images/batches/"+batchID+"/items/hero/download-url?image_index=0", nil)
 		c.Params = gin.Params{{Key: "id", Value: batchID}, {Key: "custom_id", Value: "hero"}}
 		c.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{ID: apiKeyID, UserID: 1, ExpiresAt: &keyExp})
 		c.Set(string(middleware.ContextKeySubscription), &service.UserSubscription{ID: 9, ExpiresAt: subExp})
@@ -191,7 +191,7 @@ func TestBatchImageHandler_ItemContentURL(t *testing.T) {
 	t.Run("invalid image_index returns 400", func(t *testing.T) {
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
-		c.Request = httptest.NewRequest(http.MethodGet, "/v1/images/batches/"+batchID+"/items/hero/content-url?image_index=bad", nil)
+		c.Request = httptest.NewRequest(http.MethodGet, "/v1/images/batches/"+batchID+"/items/hero/download-url?image_index=bad", nil)
 		c.Params = gin.Params{{Key: "id", Value: batchID}, {Key: "custom_id", Value: "hero"}}
 		c.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{ID: apiKeyID, UserID: 1})
 

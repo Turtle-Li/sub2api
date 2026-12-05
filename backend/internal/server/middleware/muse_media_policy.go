@@ -78,7 +78,7 @@ func museMediaGroupRouteAllowed(c *gin.Context) bool {
 		case "/models/:model", "/usage", "/sub2api/billing",
 			"/images/tasks/:task_id", "/images/tasks/:task_id/content",
 			"/images/batches", "/images/batches/models", "/images/batches/:id", "/images/batches/:id/items",
-			"/images/batches/:id/items/:custom_id/content", "/images/batches/:id/items/:custom_id/content-url", "/images/batches/:id/result-files", "/images/batches/:id/download",
+			"/images/batches/:id/items/:custom_id/content", "/images/batches/:id/items/:custom_id/download-url", "/images/batches/:id/items/:custom_id/content-url", "/images/batches/:id/result-files", "/images/batches/:id/download",
 			"/videos/:request_id", "/videos/:request_id/content", "/videos/generations/:request_id", "/videos/generations/:request_id/content":
 			return true
 		}
