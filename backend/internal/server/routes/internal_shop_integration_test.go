@@ -32,6 +32,8 @@ import (
 	_ "github.com/lib/pq"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
+	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
+	tcredis "github.com/testcontainers/testcontainers-go/modules/redis"
 )
 
 type shopPGRedisNonces struct {
@@ -61,17 +63,37 @@ func (m *shopInternalSenderFixture) SendText(_ context.Context, text string) err
 	return nil
 }
 
-// The environment points only to the task's disposable loopback PostgreSQL
-// and Redis. Missing runtime is a failure, never an integration test skip.
+// The environment may point to a disposable loopback PostgreSQL and Redis;
+// when unset (such as in GitHub CI), launch disposable local containers so
+// the integration test never skips.
 func TestShopInternalRoutesPostgres18Redis84(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	dsn, addr := os.Getenv("SHOP_TEST_PG_DSN"), os.Getenv("SHOP_TEST_REDIS_ADDR")
+	if dsn == "" {
+		pgContainer, err := tcpostgres.Run(ctx, "postgres:18-alpine",
+			tcpostgres.WithDatabase("postgres"),
+			tcpostgres.WithUsername("postgres"),
+			tcpostgres.WithPassword("postgres"),
+			tcpostgres.BasicWaitStrategies(),
+		)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = pgContainer.Terminate(context.Background()) })
+		dsn, err = pgContainer.ConnectionString(ctx, "sslmode=disable")
+		require.NoError(t, err)
+	}
+	if addr == "" {
+		redisContainer, err := tcredis.Run(ctx, "redis:8.4-alpine")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = redisContainer.Terminate(context.Background()) })
+		addr, err = redisContainer.Endpoint(ctx, "")
+		require.NoError(t, err)
+	}
 	parsed, err := url.Parse(dsn)
 	require.NoError(t, err)
-	require.Equal(t, "127.0.0.1", parsed.Hostname(), "run on a disposable local PostgreSQL fixture")
-	require.True(t, strings.HasPrefix(addr, "127.0.0.1:"), "run on a disposable local Redis fixture")
+	require.Contains(t, []string{"127.0.0.1", "localhost"}, parsed.Hostname(), "run on a disposable local PostgreSQL fixture")
+	require.True(t, strings.HasPrefix(addr, "127.0.0.1:") || strings.HasPrefix(addr, "localhost:"), "run on a disposable local Redis fixture")
 	root, err := sql.Open("postgres", dsn)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = root.Close() })
