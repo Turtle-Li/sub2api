@@ -40,6 +40,9 @@ UPLOAD_ROOT="${SUB2API_GITHUB_IMAGE_UPLOAD_ROOT:-/var/lib/sub2api-autodeploy/inc
 LOG_ROOT="${SUB2API_RELEASE_LOG_DIR:-/var/log/sub2api-release}"
 LOCK_FILE="${SUB2API_GITHUB_IMAGE_LOCK_FILE:-/var/lock/sub2api-github-image.lock}"
 MAX_UPLOAD_BYTES="${SUB2API_GITHUB_IMAGE_MAX_BYTES:-1073741824}"
+POST_LOAD_SETTLE_MAX_SECONDS="${SUB2API_GITHUB_IMAGE_POST_LOAD_SETTLE_MAX_SECONDS:-30}"
+POST_LOAD_SETTLE_INTERVAL_SECONDS="${SUB2API_GITHUB_IMAGE_POST_LOAD_SETTLE_INTERVAL_SECONDS:-2}"
+MEMORY_PRESSURE_PROC_FILE="${SUB2API_MEMORY_PRESSURE_PROC_FILE:-/proc/pressure/memory}"
 PUBLIC_HEALTH_URL="${SUB2API_PUBLIC_HEALTH_URL:-https://www.turtleligpt.com/health}"
 PRODUCTION_REPO_URL="${SUB2API_AUTODEPLOY_PRODUCTION_REPO_URL:-}"
 EXPECTED_SOURCE="${SUB2API_GITHUB_IMAGE_SOURCE:-${PRODUCTION_REPO_URL%.git}}"
@@ -69,6 +72,87 @@ die() {
 
 require_cmd() {
   command -v "$1" >/dev/null 2>&1 || die "$1 is required"
+}
+
+wait_for_post_load_memory_psi() {
+  if [ "$POST_LOAD_SETTLE_MAX_SECONDS" -eq 0 ] || [ ! -r "$MEMORY_PRESSURE_PROC_FILE" ]; then
+    return 0
+  fi
+
+  python3 - "$MEMORY_PRESSURE_PROC_FILE" "$POST_LOAD_SETTLE_MAX_SECONDS" "$POST_LOAD_SETTLE_INTERVAL_SECONDS" <<'PY' || true
+import re
+import sys
+import time
+from pathlib import Path
+
+proc_file = Path(sys.argv[1])
+max_seconds = int(sys.argv[2])
+interval = int(sys.argv[3])
+max_some = 5.0
+max_full = 1.0
+
+
+def read_psi():
+    psi = {}
+    for line in proc_file.read_text(encoding="ascii").splitlines():
+        match = re.fullmatch(
+            r"(some|full) avg10=([0-9.]+) avg60=[0-9.]+ avg300=[0-9.]+ total=[0-9]+",
+            line,
+        )
+        if match is None or match[1] in psi:
+            return None
+        psi[match[1]] = float(match[2])
+    if psi.keys() != {"some", "full"}:
+        return None
+    return psi
+
+
+def elevated(psi):
+    return psi["some"] >= max_some or psi["full"] >= max_full
+
+
+try:
+    current = read_psi()
+except OSError:
+    sys.exit(0)
+
+if current is None or not elevated(current):
+    sys.exit(0)
+
+start = time.monotonic()
+deadline = start + max_seconds
+print(
+    f"Waiting up to {max_seconds}s for post-load memory PSI to settle "
+    f"(some={current['some']:.2f}%, full={current['full']:.2f}%)",
+    flush=True,
+)
+while True:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        elapsed = time.monotonic() - start
+        print(
+            f"Post-load memory PSI remained elevated after {elapsed:.1f}s "
+            f"(some={current['some']:.2f}%, full={current['full']:.2f}%); "
+            "deferring to release memory gate",
+            flush=True,
+        )
+        sys.exit(0)
+    time.sleep(min(interval, remaining))
+    try:
+        current = read_psi()
+    except OSError:
+        sys.exit(0)
+    if current is None:
+        sys.exit(0)
+    if not elevated(current):
+        elapsed = time.monotonic() - start
+        print(
+            f"Post-load memory PSI settled after {elapsed:.1f}s "
+            f"(some={current['some']:.2f}%, full={current['full']:.2f}%)",
+            flush=True,
+        )
+        sys.exit(0)
+PY
 }
 
 cleanup() {
@@ -105,6 +189,13 @@ case "$MAX_UPLOAD_BYTES" in
   ''|*[!0-9]*) die "SUB2API_GITHUB_IMAGE_MAX_BYTES must be a positive integer" ;;
 esac
 [ "$MAX_UPLOAD_BYTES" -gt 0 ] || die "SUB2API_GITHUB_IMAGE_MAX_BYTES must be positive"
+case "$POST_LOAD_SETTLE_MAX_SECONDS" in
+  ''|*[!0-9]*) die "SUB2API_GITHUB_IMAGE_POST_LOAD_SETTLE_MAX_SECONDS must be a non-negative integer" ;;
+esac
+case "$POST_LOAD_SETTLE_INTERVAL_SECONDS" in
+  ''|*[!0-9]*) die "SUB2API_GITHUB_IMAGE_POST_LOAD_SETTLE_INTERVAL_SECONDS must be a positive integer" ;;
+esac
+[ "$POST_LOAD_SETTLE_INTERVAL_SECONDS" -gt 0 ] || die "SUB2API_GITHUB_IMAGE_POST_LOAD_SETTLE_INTERVAL_SECONDS must be positive"
 case "$EXPECTED_SOURCE" in
   https://github.com/*) ;;
   *) die "SUB2API_GITHUB_IMAGE_SOURCE must be an https://github.com URL" ;;
@@ -182,6 +273,15 @@ esac
   || die "image version label does not match ${VERSION}"
 
 docker tag "$INCOMING_IMAGE" "$RELEASE_IMAGE"
+
+# Release the uploaded compressed archive immediately after docker image load
+# succeeds so its disk space and page cache do not linger into the blue-green
+# memory gate or dual-slot startup window.
+if [ -n "$ARCHIVE" ] && [ -f "$ARCHIVE" ]; then
+  rm -f "$ARCHIVE"
+  ARCHIVE=""
+fi
+
 cat >"${LOG_DIR}/candidate.env" <<EOF
 run_id=${RUN_ID}
 source_commit=${COMMIT}
@@ -192,6 +292,8 @@ incoming_image=${INCOMING_IMAGE}
 release_image=${RELEASE_IMAGE}
 archive_bytes=${archive_bytes}
 EOF
+
+wait_for_post_load_memory_psi
 
 log "Archive digest and image identity verified; starting blue-green release with ${RELEASE_IMAGE}"
 if ! "$RELEASE_HELPER" ${CUTOVER_ARGS[@]+"${CUTOVER_ARGS[@]}"} \

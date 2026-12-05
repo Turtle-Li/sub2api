@@ -147,6 +147,10 @@ chmod +x "${FAKE_BIN}/docker"
 
 cat >"$RELEASE_HELPER" <<'EOF'
 #!/usr/bin/env bash
+if [ -n "${FAKE_UPLOAD_ROOT:-}" ] && [ -d "${FAKE_UPLOAD_ROOT}" ]; then
+  lingering="$(find "${FAKE_UPLOAD_ROOT}" -maxdepth 1 -name 'image.*.tar.zst' | wc -l | tr -d '[:space:]')"
+  printf 'lingering_archives=%s\n' "$lingering" >>"$FAKE_RELEASE_CALLS"
+fi
 printf '%s\n' "$*" >>"$FAKE_RELEASE_CALLS"
 exit 0
 EOF
@@ -163,11 +167,15 @@ run_receiver() {
     FAKE_IMAGE_ID="$LOADED_IMAGE_ID" \
     FAKE_INCOMING_IMAGE="$INCOMING_IMAGE" \
     FAKE_RELEASE_CALLS="$RELEASE_CALLS" \
+    FAKE_UPLOAD_ROOT="${TEST_ROOT}/incoming" \
     FAKE_VERSION="$VERSION" \
     SUB2API_APP_DIR="$APP_DIR" \
     SUB2API_AUTODEPLOY_CONFIG_FILE="$CONFIG_FILE" \
     SUB2API_GITHUB_IMAGE_LOCK_FILE="${TEST_ROOT}/image.lock" \
     SUB2API_GITHUB_IMAGE_MAX_BYTES=1048576 \
+    SUB2API_GITHUB_IMAGE_POST_LOAD_SETTLE_MAX_SECONDS="${SUB2API_GITHUB_IMAGE_POST_LOAD_SETTLE_MAX_SECONDS:-0}" \
+    SUB2API_GITHUB_IMAGE_POST_LOAD_SETTLE_INTERVAL_SECONDS="${SUB2API_GITHUB_IMAGE_POST_LOAD_SETTLE_INTERVAL_SECONDS:-1}" \
+    SUB2API_MEMORY_PRESSURE_PROC_FILE="${SUB2API_MEMORY_PRESSURE_PROC_FILE:-${TEST_ROOT}/absent-psi}" \
     SUB2API_GITHUB_IMAGE_UPLOAD_ROOT="${TEST_ROOT}/incoming" \
     SUB2API_RELEASE_LOG_DIR="${TEST_ROOT}/logs" \
     SUB2API_SERVER_RELEASE_HELPER="$RELEASE_HELPER" \
@@ -182,6 +190,7 @@ assert_contains "$success_output" \
 assert_contains "$DOCKER_CALLS" 'image load'
 assert_contains "$DOCKER_CALLS" "image inspect ${INCOMING_IMAGE} --format {{.Id}}"
 assert_contains "$DOCKER_CALLS" "tag ${INCOMING_IMAGE} sub2api:auto-"
+assert_contains "$RELEASE_CALLS" 'lingering_archives=0'
 assert_contains "$RELEASE_CALLS" '--prebuilt sub2api:auto-'
 assert_contains "$RELEASE_CALLS" "$COMMIT $VERSION https://example.invalid/health gha-"
 if grep -Eq '(^| )build(x)?( |$)' "$DOCKER_CALLS"; then
@@ -286,5 +295,41 @@ if SSH_ORIGINAL_COMMAND=deploy \
 fi
 [ "$(line_count "$SUDO_CALLS")" = "$sudo_count_before" ] \
   || fail 'legacy server-build command reached sudo'
+
+psi_file="${TEST_ROOT}/memory.psi"
+cat >"$psi_file" <<'EOF'
+some avg10=1.20 avg60=0.40 avg300=0.10 total=100
+full avg10=2.50 avg60=0.20 avg300=0.05 total=50
+EOF
+(
+  sleep 1
+  cat >"$psi_file" <<'EOF'
+some avg10=0.10 avg60=0.20 avg300=0.10 total=100
+full avg10=0.05 avg60=0.10 avg300=0.05 total=50
+EOF
+) &
+psi_updater_pid=$!
+psi_settle_output="${TEST_ROOT}/psi-settle.log"
+SUB2API_GITHUB_IMAGE_POST_LOAD_SETTLE_MAX_SECONDS=5 \
+  SUB2API_GITHUB_IMAGE_POST_LOAD_SETTLE_INTERVAL_SECONDS=1 \
+  SUB2API_MEMORY_PRESSURE_PROC_FILE="$psi_file" \
+  run_receiver "$ARCHIVE" "$COMMIT" "$VERSION" "$ARCHIVE_DIGEST" \
+  >"$psi_settle_output" 2>&1
+wait "$psi_updater_pid"
+assert_contains "$psi_settle_output" 'Waiting up to 5s for post-load memory PSI to settle'
+assert_contains "$psi_settle_output" 'Post-load memory PSI settled after'
+
+cat >"$psi_file" <<'EOF'
+some avg10=6.50 avg60=3.00 avg300=1.00 total=200
+full avg10=2.20 avg60=1.00 avg300=0.50 total=90
+EOF
+psi_timeout_output="${TEST_ROOT}/psi-timeout.log"
+SUB2API_GITHUB_IMAGE_POST_LOAD_SETTLE_MAX_SECONDS=1 \
+  SUB2API_GITHUB_IMAGE_POST_LOAD_SETTLE_INTERVAL_SECONDS=1 \
+  SUB2API_MEMORY_PRESSURE_PROC_FILE="$psi_file" \
+  run_receiver "$ARCHIVE" "$COMMIT" "$VERSION" "$ARCHIVE_DIGEST" \
+  >"$psi_timeout_output" 2>&1
+assert_contains "$psi_timeout_output" 'Post-load memory PSI remained elevated after'
+assert_contains "$psi_timeout_output" 'deferring to release memory gate'
 
 printf 'GitHub-built image receiver and forced-command tests passed.\n'
