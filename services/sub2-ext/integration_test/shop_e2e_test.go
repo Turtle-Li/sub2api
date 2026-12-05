@@ -14,7 +14,6 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -349,53 +348,6 @@ func (h *shopE2E) startExt(t *testing.T, tag string, paused bool) func() {
 	return stop
 }
 
-func (h *shopE2E) migrate(t *testing.T, direction, wantError string, flags ...string) {
-	t.Helper()
-	report := filepath.Join(t.TempDir(), "shop-migration.json")
-	cli, err := filepath.Abs("../../../scripts/fork/migrate_sub2ext_shop.py")
-	require.NoError(t, err)
-	cmd := exec.CommandContext(h.ctx, "python3", append([]string{cli, "--direction", direction, "--json-report", report}, flags...)...)
-	cmd.Env = append(os.Environ(), "SUB2_MIGRATE_CORE_DSN="+os.Getenv("SUB2_EXT_E2E_MIGRATE_CORE_DSN"),
-		"SUB2_MIGRATE_EXT_DSN="+os.Getenv("SUB2_EXT_E2E_MIGRATE_EXT_DSN"), "SUB2_MIGRATE_SOURCE_DSN=", "SUB2_MIGRATE_TARGET_DSN=")
-	out, err := cmd.CombinedOutput()
-	if wantError != "" {
-		require.Error(t, err, string(out))
-		require.Contains(t, string(out), wantError)
-		require.Contains(t, string(out), "target commit: not_attempted")
-		t.Logf("%s refused before mutation: %s", direction, strings.TrimSpace(string(out)))
-		return
-	}
-	require.NoError(t, err, string(out))
-	raw, err := os.ReadFile(report)
-	require.NoError(t, err)
-	var parsed struct {
-		Verified bool   `json:"verified"`
-		Commit   string `json:"target_commit"`
-		Tables   map[string]struct {
-			Source, Target json.RawMessage
-			Before         json.RawMessage `json:"target_before_commit"`
-		} `json:"tables"`
-	}
-	require.NoError(t, json.Unmarshal(raw, &parsed))
-	require.True(t, parsed.Verified)
-	require.Equal(t, "confirmed", parsed.Commit)
-	require.Len(t, parsed.Tables, 4)
-	for _, name := range []string{"shop_products", "shop_fulfillments", "shop_notifications", "shop_order_actions"} {
-		require.JSONEq(t, string(parsed.Tables[name].Source), string(parsed.Tables[name].Before), name)
-		require.JSONEq(t, string(parsed.Tables[name].Source), string(parsed.Tables[name].Target), name)
-	}
-	t.Logf("%s verified before and after commit:\n%s", direction, strings.TrimSpace(string(out)))
-}
-
-func assertShopSequences(t *testing.T, db *pgxpool.Pool) {
-	t.Helper()
-	for _, table := range []string{"shop_products", "shop_fulfillments", "shop_notifications", "shop_order_actions"} {
-		maximum := scalar[int64](t, db, `SELECT COALESCE(max(id),0) FROM `+table)
-		require.Equal(t, max(1, maximum), scalar[int64](t, db, `SELECT last_value FROM `+table+`_id_seq`), table)
-		require.Equal(t, maximum != 0, scalar[bool](t, db, `SELECT is_called FROM `+table+`_id_seq`), table)
-	}
-}
-
 func (h *shopE2E) checkout(t *testing.T, item rewardMap, key string, selection rewardMap) response {
 	t.Helper()
 	p := rewardMap{"product_id": item["id"], "product_revision": item["revision"], "payment_type": "alipay"}
@@ -476,10 +428,6 @@ func shopID(o rewardMap) int64 { return int64(o["order_id"].(float64)) }
 
 func TestCrossProcessShopCutoverAndRollback(t *testing.T) {
 	h := newShopE2E(t)
-	stopCore := h.startCore(t, "core")
-	stopExt := h.startExt(t, "init-paused", true)
-	stopExt()
-	historySession := shopFixtureSession("historical-input")
 	retainedSession := shopFixtureSession("ext-input-retained")
 	completedSession := shopFixtureSession("ext-input-completed")
 	daySelection := rewardMap{"daypass": rewardMap{"action": "new"}}
@@ -491,6 +439,17 @@ func TestCrossProcessShopCutoverAndRollback(t *testing.T) {
 		"attributes": rewardMap{"tier": "standard"}}
 	accountBody := rewardMap{"name": "Fixture account", "fulfillment_mode": "account_delivery", "price": 12.5, "enabled": true,
 		"skus": []rewardMap{sku}, "default_sku_id": "fixture-account-sku"}
+
+	// Retired "core" state fails closed on all moved shop routes and checkout.
+	stopCore := h.startCore(t, "core")
+	rewardError(t, h.call(t, http.MethodGet, shopUser+"/products", "user", nil), 503, "MODULE_MOVED_TO_EXT")
+	rewardError(t, h.call(t, http.MethodGet, shopAdmin+"/products", "admin", nil), 503, "MODULE_MOVED_TO_EXT")
+	rewardError(t, h.call(t, http.MethodPost, shopAdmin+"/products", "admin", accountBody), 503, "MODULE_MOVED_TO_EXT")
+	rewardError(t, h.checkout(t, rewardMap{"id": 1, "revision": 1}, "shop-retired-core", nil), 503, "MODULE_MOVED_TO_EXT")
+	stopCore()
+
+	stopCore = h.startCore(t, "ext")
+	stopExt := h.startExt(t, "running", false)
 	day := postProduct(rewardMap{"name": "Fixture Daypass", "fulfillment_mode": "account_delivery", "duration_value": 1,
 		"duration_unit": "day", "price": 6, "enabled": true, "guide_key": "deepseek-daypass", "payment_actions": []rewardMap{{
 			"adapter": shopDaypass, "integration_ref": "fixture-daypass", "integration_version": 1, "params": rewardMap{},
@@ -499,44 +458,18 @@ func TestCrossProcessShopCutoverAndRollback(t *testing.T) {
 	account := postProduct(accountBody)
 	require.Equal(t, "fixture-account-sku", account["default_sku_id"])
 	topup := postProduct(rewardMap{"name": "Fixture session topup", "fulfillment_mode": "session_topup", "input_format": "session_json", "price": 18, "enabled": true})
-	historyPaid := h.buy(t, topup, "shop-history-input", nil)
-	historyID := shopID(historyPaid)
-	h.pay(t, historyID)
-	require.Equal(t, "WAITING_INPUT", h.order(t, historyID, "user")["fulfillment_status"])
-	h.submit(t, historyID, historySession)
-	historyCheckout := h.buy(t, account, "shop-history-pending", accountSelection)
-	historicalPending := shopID(historyCheckout)
-	require.True(t, scalar[bool](t, h.core, `SELECT input_ciphertext IS NOT NULL FROM shop_fulfillments WHERE order_id=$1`, historyID))
-	t.Log("native Core: configured SKU, Daypass, historical pending and Core-encrypted charged order")
-
-	stopCore()
-	stopCore = h.startCore(t, "frozen")
-	frozen := func(r response) {
-		rewardError(t, r, 503, "MAINTENANCE_WINDOW")
-		require.Equal(t, "30", r.header.Get("Retry-After"))
-	}
-	frozen(h.checkout(t, account, "shop-frozen-new", accountSelection))
-	frozen(h.call(t, http.MethodPost, shopPath(shopUser, historyID, "/input"), "user", rewardMap{}))
-	frozen(h.call(t, http.MethodPut, fmt.Sprintf("%s/products/%v", shopAdmin, account["id"]), "admin", accountBody))
-	for _, suffix := range []string{"/input/reveal", "/action", "/automation", "/notifications/retry"} {
-		frozen(h.call(t, http.MethodPost, shopPath(shopAdmin, historyID, suffix), "admin", rewardMap{}))
-	}
-	require.Equal(t, "QUEUED", h.order(t, historyID, "admin")["fulfillment_status"])
-	h.migrate(t, "core-to-ext", "")
-	assertShopSequences(t, h.ext)
-	stopCore()
-	stopCore = h.startCore(t, "ext")
-	stopExt = h.startExt(t, "running", false)
 	for _, product := range []rewardMap{day, account, topup} {
 		got := h.data(t, http.MethodGet, fmt.Sprintf("%s/products/%v", shopUser, product["id"]), "user", nil)
 		require.Equal(t, product["name"], got["name"])
 	}
-	waitScalar(t, h.ext, int64(2), `SELECT count(*) FROM ext_shop_payment_mirror WHERE order_id IN($1,$2)`, historyID, historicalPending)
-	replay := h.buy(t, account, "shop-history-pending", accountSelection)
-	require.Equal(t, historicalPending, shopID(replay))
-	require.Equal(t, historyCheckout["pay_url"], replay["pay_url"])
-	h.pay(t, historicalPending)
-	waitScalar(t, h.ext, "QUEUED", `SELECT status FROM shop_fulfillments WHERE order_id=$1`, historicalPending)
+
+	accountCheckout := h.buy(t, account, "shop-account-checkout", accountSelection)
+	accountOrderID := shopID(accountCheckout)
+	replay := h.buy(t, account, "shop-account-checkout", accountSelection)
+	require.Equal(t, accountOrderID, shopID(replay))
+	require.Equal(t, accountCheckout["pay_url"], replay["pay_url"])
+	h.pay(t, accountOrderID)
+	waitScalar(t, h.ext, "QUEUED", `SELECT status FROM shop_fulfillments WHERE order_id=$1`, accountOrderID)
 
 	bindSuccessBefore := h.pub.count(shopBind, 200, "")
 	// Core retries a single 503 internally. Keep the fault in place for
@@ -546,7 +479,7 @@ func TestCrossProcessShopCutoverAndRollback(t *testing.T) {
 	rewardError(t, h.checkout(t, topup, "shop-drop-bind", nil), 503, "SHOP_EXT_UNAVAILABLE")
 	require.Eventually(t, func() bool { return h.pub.count(shopBind, 503, "") == 2 }, 2*time.Second, 25*time.Millisecond)
 	droppedID := scalar[int64](t, h.core, `SELECT max(id) FROM payment_orders WHERE order_type='manual_shop'`)
-	require.Greater(t, droppedID, historyID)
+	require.Greater(t, droppedID, accountOrderID)
 	require.Equal(t, "PENDING", scalar[string](t, h.core, `SELECT status FROM payment_orders WHERE id=$1`, droppedID))
 	trade := scalar[string](t, h.core, `SELECT out_trade_no FROM payment_orders WHERE id=$1`, droppedID)
 	require.True(t, scalar[bool](t, h.ext, `SELECT bound_order_id IS NULL FROM ext_shop_checkout_intents WHERE out_trade_no=$1`, trade))
@@ -561,16 +494,16 @@ func TestCrossProcessShopCutoverAndRollback(t *testing.T) {
 	waitScalar(t, h.ext, "WAITING_INPUT", `SELECT status FROM shop_fulfillments WHERE order_id=$1`, droppedID)
 	require.Eventually(t, func() bool { return h.pub.count(shopExt+"/orders/notify", 503, "") == 1 }, 5*time.Second, 25*time.Millisecond)
 	h.pub.dropNotify.Store(false)
-	retainedID := shopID(h.buy(t, topup, "shop-rollback-input", nil))
+	retainedID := shopID(h.buy(t, topup, "shop-retained-input", nil))
 	h.pay(t, retainedID)
 	waitScalar(t, h.ext, "WAITING_INPUT", `SELECT status FROM shop_fulfillments WHERE order_id=$1`, retainedID)
 	h.submit(t, retainedID, retainedSession)
 	h.submit(t, droppedID, completedSession)
-	for _, id := range []int64{historyID, droppedID, retainedID} {
+	for _, id := range []int64{droppedID, retainedID} {
 		require.True(t, scalar[bool](t, h.ext, `SELECT input_ciphertext IS NOT NULL AND input_ciphertext NOT LIKE '%accessToken%' FROM shop_fulfillments WHERE order_id=$1`, id))
 	}
 	for _, suffix := range []string{"/input/reveal", "/action", "/automation"} {
-		path := shopPath(shopAdmin, historyID, suffix)
+		path := shopPath(shopAdmin, retainedID, suffix)
 		rewardError(t, h.call(t, http.MethodPost, path, "admin", rewardMap{}), 403, "STEP_UP_REQUIRED")
 		require.Zero(t, h.pub.count(path, 0, ""), "step-up must reject before the proxy")
 	}
@@ -581,7 +514,7 @@ func TestCrossProcessShopCutoverAndRollback(t *testing.T) {
 		require.Equal(t, session, result["content"])
 		require.True(t, scalar[bool](t, h.core, `SELECT EXISTS (SELECT 1 FROM payment_audit_logs WHERE order_id=$1::text AND action LIKE 'SHOP_INPUT_REVEALED_%')`, fmt.Sprint(id)))
 	}
-	reveal(historyID, historySession)
+	reveal(retainedID, retainedSession)
 	reveal(droppedID, completedSession)
 	fixtureOrder := func(id int64, operation string) rewardMap {
 		return h.data(t, http.MethodGet, shopPath("/fixture-shop", id, "/"+operation), "admin", nil)
@@ -601,13 +534,13 @@ func TestCrossProcessShopCutoverAndRollback(t *testing.T) {
 	require.True(t, scalar[bool](t, h.ext, `SELECT input_ciphertext IS NULL FROM shop_fulfillments WHERE order_id=$1`, droppedID))
 	require.NotEqual(t, true, fixtureOrder(droppedID, "presentation")["can_open_shop_fulfillment"])
 	accountDelivery := "fixture-account@example.invalid | fixture delivery password"
-	complete(historicalPending, accountDelivery)
-	require.Contains(t, h.order(t, historicalPending, "user")["delivery_content"], accountDelivery)
+	complete(accountOrderID, accountDelivery)
+	require.Contains(t, h.order(t, accountOrderID, "user")["delivery_content"], accountDelivery)
 	waitScalar(t, h.ext, "SENT", `SELECT status FROM shop_notifications WHERE order_id=$1 AND event='complete' AND channel='email'`, droppedID)
 	waitScalar(t, h.ext, "SENT", `SELECT status FROM shop_notifications WHERE order_id=$1 AND event='input_received' AND channel='feishu'`, droppedID)
 	require.True(t, h.captured.match("/email", "to", mail))
 	require.True(t, h.captured.match("/feishu", "text", trade))
-	t.Log("extension: historical checkout replay, failed bind recovery, sync fallback, Step-Up, encrypted input, and manual completion")
+	t.Log("extension: checkout replay, failed bind recovery, sync fallback, Step-Up, encrypted input, and manual completion")
 
 	autoID := shopID(h.buy(t, day, "shop-daypass-delivery", daySelection))
 	h.pay(t, autoID)
@@ -631,39 +564,28 @@ func TestCrossProcessShopCutoverAndRollback(t *testing.T) {
 	require.True(t, revoked)
 	require.True(t, scalar[bool](t, h.core, `SELECT EXISTS (SELECT 1 FROM payment_audit_logs WHERE order_id=$1::text AND action='SHOP_ACTION_REVOKED')`, fmt.Sprint(fencedID)))
 	require.Equal(t, "SHOP_REFUND_MANUAL_ONLY", fixtureOrder(fencedID, "refund-review")["reason_code"])
-	// Observe the design's Feishu alert separately from unrelated payment/input notifications.
-	// The current successful revocation path only writes the Core audit.
 	t.Logf("Daypass successful revocation: action_review Feishu rows=%d", scalar[int64](t, h.ext,
 		`SELECT count(*) FROM shop_notifications WHERE order_id=$1 AND event='action_review' AND channel='feishu'`, fencedID))
 	t.Log("Daypass: success and real receiver revoke after Core 409 financial fence")
 
+	// When extension is down, Core refund review fails closed and presentation degrades safely.
 	stopExt()
 	require.Equal(t, "SHOP_REFUND_REVOKE_REQUIRED", fixtureOrder(autoID, "refund-review")["reason_code"])
 	require.NotEqual(t, true, fixtureOrder(retainedID, "presentation")["can_open_shop_fulfillment"])
+
+	// Frozen state blocks all writes with MAINTENANCE_WINDOW and returns MODULE_MOVED_TO_EXT on reads.
 	stopCore()
-	stopCore = h.startCore(t, "rollback-frozen")
-	frozen(h.checkout(t, account, "shop-frozen-rollback", accountSelection))
-	writeSQL(t, h.ext, `UPDATE ext_shop_payment_mirror SET pending_completion='{}' WHERE order_id=$1`, retainedID)
-	h.migrate(t, "ext-to-core", "pending_completion", "--truncate-target")
-	writeSQL(t, h.ext, `UPDATE ext_shop_payment_mirror SET pending_completion=NULL WHERE order_id=$1`, retainedID)
-	beforePayment := scalar[string](t, h.core, `SELECT md5(jsonb_agg(to_jsonb(p) ORDER BY id)::text) FROM payment_orders p`)
-	h.migrate(t, "ext-to-core", "", "--truncate-target")
-	require.Equal(t, beforePayment, scalar[string](t, h.core, `SELECT md5(jsonb_agg(to_jsonb(p) ORDER BY id)::text) FROM payment_orders p`))
-	assertShopSequences(t, h.core)
-	maxProduct := scalar[int64](t, h.core, `SELECT max(id) FROM shop_products`)
-	maxFulfillment := scalar[int64](t, h.core, `SELECT max(id) FROM shop_fulfillments`)
-	maxPayment := scalar[int64](t, h.core, `SELECT max(id) FROM payment_orders`)
+	stopCore = h.startCore(t, "frozen")
+	frozen := func(r response) {
+		rewardError(t, r, 503, "MAINTENANCE_WINDOW")
+		require.Equal(t, "30", r.header.Get("Retry-After"))
+	}
+	frozen(h.checkout(t, account, "shop-frozen-new", accountSelection))
+	frozen(h.call(t, http.MethodPost, shopPath(shopUser, retainedID, "/input"), "user", rewardMap{}))
+	frozen(h.call(t, http.MethodPut, fmt.Sprintf("%s/products/%v", shopAdmin, account["id"]), "admin", accountBody))
+	for _, suffix := range []string{"/input/reveal", "/action", "/automation", "/notifications/retry"} {
+		frozen(h.call(t, http.MethodPost, shopPath(shopAdmin, retainedID, suffix), "admin", rewardMap{}))
+	}
+	rewardError(t, h.call(t, http.MethodGet, shopPath(shopAdmin, retainedID, ""), "admin", nil), 503, "MODULE_MOVED_TO_EXT")
 	stopCore()
-	h.startCore(t, "restored-core")
-	require.Contains(t, h.order(t, autoID, "user")["delivery_content"], fixtureDaypassKey(autoID))
-	require.Contains(t, h.order(t, historicalPending, "user")["delivery_content"], accountDelivery)
-	h.stepUp(t)
-	reveal(retainedID, retainedSession)
-	accountBody["name"] = "Fixture after rollback"
-	newProduct := postProduct(accountBody)
-	require.Greater(t, int64(newProduct["id"].(float64)), maxProduct)
-	newID := shopID(h.buy(t, newProduct, "shop-after-rollback", accountSelection))
-	require.Greater(t, newID, maxPayment)
-	require.Greater(t, scalar[int64](t, h.core, `SELECT id FROM shop_fulfillments WHERE order_id=$1`, newID), maxFulfillment)
-	t.Log("rollback: unsafe checkpoint rejected; four tables and ciphertext restored; native IDs advance")
 }

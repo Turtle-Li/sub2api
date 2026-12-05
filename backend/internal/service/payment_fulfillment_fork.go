@@ -8,7 +8,6 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/shopfulfillment"
 	"github.com/Wei-Shaw/sub2api/internal/forkext"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -28,23 +27,6 @@ type forkPaymentFulfillmentRegistry struct {
 var defaultForkPaymentFulfillers = map[string]func(*PaymentService) paymentOrderFulfiller{
 	payment.OrderTypeManualShop: func(s *PaymentService) paymentOrderFulfiller {
 		return paymentOrderFulfiller{
-			OnPaidTx: func(ctx context.Context, client *dbent.Client, order *dbent.PaymentOrder) error {
-				switch s.shopService.ModuleState() {
-				case "ext":
-					return nil
-				case "frozen":
-					exists, err := client.ShopFulfillment.Query().Where(shopfulfillment.OrderIDEQ(order.ID)).Exist(ctx)
-					if err != nil || !exists {
-						return err
-					}
-				}
-				fresh, err := client.PaymentOrder.Get(ctx, order.ID)
-				if err != nil {
-					return err
-				}
-				return markShopPaidTx(ctx, client, fresh)
-			},
-			// Payment confirmation already queued manual fulfillment atomically.
 			Fulfill: func(ctx context.Context, order *dbent.PaymentOrder, _ paymentFulfillmentLeaseAcquirer) error {
 				if s.shopService.ModuleState() == "ext" {
 					go func(id int64) {

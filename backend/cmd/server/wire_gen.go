@@ -270,7 +270,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 		return nil, err
 	}
 	unifiedWebhookInboxStore := repository.NewUnifiedPaymentWebhookInboxStore(db)
-	shopService := service.NewShopService(client, secretEncryptor, configConfig, settingService, emailService)
+	shopService := service.NewShopService(client, configConfig, settingService, emailService)
 	paymentService, err := service.ProvidePaymentService(client, registry, defaultLoadBalancer, redeemService, subscriptionService, paymentConfigService, userRepository, groupRepository, affiliateService, notificationEmailService, apiKeyAuthCacheInvalidator, billingCacheService, concurrencyService, gateway, unifiedWebhookInboxStore, shopService)
 	if err != nil {
 		return nil, err
@@ -424,12 +424,11 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	paymentMonthlyResetCardDeliveryService := service.ProvidePaymentMonthlyResetCardDeliveryService(client, leaderLockCache, db)
 	invoiceNotificationService := service.ProvideInvoiceNotificationService(paymentService, leaderLockCache, db)
 	teamBudgetAlertWorker := repository.ProvideTeamBudgetAlertWorker(db, emailService)
-	shopNotificationService := service.ProvideShopNotificationService(shopService, leaderLockCache, db)
 	feishuPaymentIncidentStore := repository.NewFeishuPaymentIncidentStore(db)
 	feishuPaymentIncidentService := service.ProvideFeishuPaymentIncidentService(feishuPaymentIncidentStore, configConfig, leaderLockCache, db)
 	paidFallbackOpsService := service.ProvidePaidFallbackOpsService(paidFallbackOpsStore, settingService, opsService, notificationEmailService, feishuPaymentTextSender)
 	channelMonitorV3GroupProber := service.ProvideChannelMonitorV3GroupProber(channelMonitorV3Repository, groupRepository, settingService, gatewayService, openAIGatewayService, concurrencyService, db, opsService, notificationEmailService, extMonitorV3)
-	workerRegistry := provideForkWorkers(subscriptionCacheInvalidationWorker, modelTraceService, operationalAlerts, mediaCloudService, rewardsService, paymentRefundReconciliationService, proxyTimezoneBackfillService, paymentMonthlyResetCardDeliveryService, invoiceNotificationService, teamBudgetAlertWorker, shopNotificationService, feishuPaymentIncidentService, paidFallbackOpsService, channelMonitorV3GroupProber)
+	workerRegistry := provideForkWorkers(subscriptionCacheInvalidationWorker, modelTraceService, operationalAlerts, mediaCloudService, rewardsService, paymentRefundReconciliationService, proxyTimezoneBackfillService, paymentMonthlyResetCardDeliveryService, invoiceNotificationService, teamBudgetAlertWorker, feishuPaymentIncidentService, paidFallbackOpsService, channelMonitorV3GroupProber)
 	subscriptionExpiryService := service.ProvideSubscriptionExpiryService(userSubscriptionRepository, settingRepository, notificationEmailService, leaderLockCache, db)
 	batchImageWorkerRuntime := service.ProvideBatchImageWorkerRuntime(batchImageRepository, accountRepository, batchImageQueue, usageBillingRepository, usageLogRepository, batchImageModelPricingResolver, apiKeyAuthCacheInvalidator, batchImageDeliveryObjectStore, openAIGatewayService, configConfig, operationalAlerts, rewardsService, mediaCloudService)
 	scheduledTestRunnerService := service.ProvideScheduledTestRunnerService(scheduledTestPlanRepository, scheduledTestService, accountTestService, rateLimitService, configConfig, leaderLockCache, db, concurrencyService)

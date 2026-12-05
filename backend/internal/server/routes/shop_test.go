@@ -122,7 +122,7 @@ func TestShopRoutesThreeStatesAndStepUp(t *testing.T) {
 	}
 	mount := func(state string) *gin.Engine {
 		cfg := config.Config{ExtBridge: config.ExtBridgeConfig{Enabled: true, TargetBaseURL: target.URL, BridgeServiceName: "core-bridge", BridgeSecret: strings.Repeat("b", 32), WebhookServiceName: "core-webhook", WebhookSecret: strings.Repeat("w", 32), TimeoutSec: 2, CircuitFailureThreshold: 2, CircuitOpenSec: 1, Modules: map[string]config.ExtBridgeModuleConfig{"shop": {State: state}}}}
-		shop := service.NewShopService(nil, nil, &cfg, settings, nil)
+		shop := service.NewShopService(nil, &cfg, settings, nil)
 		h := handler.NewShopHandler(shop, nil, totp, users, settings)
 		p := middleware.NewExtBridgeProxy(cfg.ExtBridge, shopRouteUsers{}, shopRouteMembership{}, shopRouteRates{})
 		r := gin.New()
@@ -145,14 +145,37 @@ func TestShopRoutesThreeStatesAndStepUp(t *testing.T) {
 	core, frozen, ext := mount("core"), mount("frozen"), mount("ext")
 	require.Equal(t, 400, invoke(core, "POST", checkout, "", "").Code)
 	require.Equal(t, 400, invoke(ext, "POST", checkout, "", "").Code)
+	for _, tc := range []struct{ method, path string }{
+		{"GET", "/api/v1/shop/products"},
+		{"GET", "/api/v1/shop/products/7"},
+		{"GET", "/api/v1/shop/products/7/daypass-cards"},
+		{"GET", "/api/v1/shop/orders/7"},
+		{"POST", "/api/v1/shop/orders/7/input"},
+		{"POST", "/api/v1/shop/orders/7/input/check"},
+		{"GET", "/api/v1/admin/shop/products"},
+		{"GET", "/api/v1/admin/shop/action-integrations"},
+		{"POST", "/api/v1/admin/shop/products"},
+		{"PUT", "/api/v1/admin/shop/products/7"},
+		{"GET", "/api/v1/admin/shop/orders"},
+		{"GET", "/api/v1/admin/shop/orders/7"},
+		{"POST", "/api/v1/admin/shop/orders/7/input/reveal"},
+		{"POST", "/api/v1/admin/shop/orders/7/action"},
+		{"POST", "/api/v1/admin/shop/orders/7/automation"},
+		{"POST", "/api/v1/admin/shop/orders/7/notifications/retry"},
+	} {
+		w := invoke(core, tc.method, tc.path, "", "")
+		require.Equal(t, 503, w.Code, "%s %s: %s", tc.method, tc.path, w.Body.String())
+		require.Contains(t, w.Body.String(), "MODULE_MOVED_TO_EXT")
+	}
 	for _, path := range append([]string{checkout, "/api/v1/shop/orders/7/input", "/api/v1/admin/shop/orders/7/notifications/retry"}, protected...) {
 		w := invoke(frozen, "POST", path, "", "")
 		require.Equal(t, 503, w.Code, w.Body.String())
 		require.Equal(t, "30", w.Header().Get("Retry-After"))
 		require.JSONEq(t, `{"code":503,"reason":"MAINTENANCE_WINDOW","message":"服务正在维护切换中，请稍后重试"}`, w.Body.String())
 	}
-	allowedRead := invoke(frozen, "GET", "/api/v1/admin/shop/action-integrations", "", "")
-	require.Equal(t, 200, allowedRead.Code, allowedRead.Body.String())
+	frozenRead := invoke(frozen, "GET", "/api/v1/admin/shop/action-integrations", "", "")
+	require.Equal(t, 503, frozenRead.Code, frozenRead.Body.String())
+	require.Contains(t, frozenRead.Body.String(), "MODULE_MOVED_TO_EXT")
 	for _, path := range protected {
 		denied := invoke(ext, "POST", path, "", "")
 		require.Equal(t, 403, denied.Code, denied.Body.String())

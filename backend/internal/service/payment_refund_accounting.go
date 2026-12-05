@@ -520,10 +520,7 @@ func (s *PaymentService) reviewRefundWithClient(ctx context.Context, client *dbe
 		return nil, err
 	}
 	if order.OrderType == payment.OrderTypeManualShop {
-		if s.shopService.ModuleState() == "ext" {
-			return s.shopService.extShopManualRefundReview(ctx, order, now), nil
-		}
-		return shopManualRefundReview(ctx, client, order, now)
+		return s.shopService.extShopManualRefundReview(ctx, order, now), nil
 	}
 	if order.OrderType == payment.OrderTypeCollection {
 		return manualRefundReview(order, now, "COLLECTION_REFUND_MANUAL_ONLY", "collection payments do not support automatic wallet refunds; reconcile with the payment channel"), nil

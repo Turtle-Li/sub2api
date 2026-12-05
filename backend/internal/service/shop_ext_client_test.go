@@ -95,7 +95,6 @@ func TestShopExtClientSignsAndPreservesTypedResponses(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 12.34, p.Price)
 	require.Equal(t, 2, p.Concurrency)
-	require.Empty(t, p.PaymentActions)
 	for _, tc := range []struct {
 		id     int64
 		status int
@@ -131,7 +130,7 @@ func TestShopExtRefundReviewFailsClosed(t *testing.T) {
 				_, _ = io.WriteString(w, tc.body)
 			}))
 			t.Cleanup(srv.Close)
-			s := NewShopService(nil, nil, shopExtTestConfig(srv.URL, "ext"), nil, nil)
+			s := NewShopService(nil, shopExtTestConfig(srv.URL, "ext"), nil, nil)
 			order := &dbent.PaymentOrder{ID: 7, OrderType: payment.OrderTypeManualShop}
 			got := s.extShopManualRefundReview(context.Background(), order, time.Now())
 			require.Equal(t, tc.reason, got.ReasonCode)
@@ -143,15 +142,13 @@ func TestShopExtRefundReviewFailsClosed(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestShopExtWorkerStopsBeforeAccessingRuntimeDependencies(t *testing.T) {
-	for _, state := range []string{"ext", "frozen"} {
-		t.Run(state, func(t *testing.T) {
-			// No context, leader lock, or database: touching the job body would panic.
-			s := &ShopNotificationService{shop: NewShopService(nil, nil, shopExtTestConfig("http://127.0.0.1:1", state), nil, nil)}
-			s.run()
-			s.runActions()
+	for _, state := range []string{"core", "frozen"} {
+		t.Run("retired_"+state+"_fails_closed", func(t *testing.T) {
+			s := NewShopService(nil, shopExtTestConfig("http://127.0.0.1:1", state), nil, nil)
+			order := &dbent.PaymentOrder{ID: 7, OrderType: payment.OrderTypeManualShop}
+			got := s.extShopManualRefundReview(context.Background(), order, time.Now())
+			require.Equal(t, "SHOP_REFUND_REVOKE_REQUIRED", got.ReasonCode)
+			require.Contains(t, got.Reason, "暂时无法确认")
 		})
 	}
 }

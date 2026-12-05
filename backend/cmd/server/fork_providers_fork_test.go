@@ -17,13 +17,13 @@ import (
 )
 
 func TestProvideForkWorkersPhases(t *testing.T) {
-	empty := provideForkWorkers(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	empty := provideForkWorkers(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	require.Empty(t, empty.Steps(forkext.StageParallel))
 	require.Empty(t, empty.Steps(forkext.StagePreInfra))
 	registry := provideForkWorkers(&service.SubscriptionCacheInvalidationWorker{}, &service.ModelTraceService{},
 		&service.OperationalAlerts{}, &service.MediaCloudService{}, &service.RewardsService{},
 		&service.PaymentRefundReconciliationService{}, &service.ProxyTimezoneBackfillService{}, &service.PaymentMonthlyResetCardDeliveryService{},
-		&service.InvoiceNotificationService{}, &repository.TeamBudgetAlertWorker{}, &service.ShopNotificationService{}, &service.FeishuPaymentIncidentService{},
+		&service.InvoiceNotificationService{}, &repository.TeamBudgetAlertWorker{}, &service.FeishuPaymentIncidentService{},
 		&service.PaidFallbackOpsService{}, &service.ChannelMonitorV3GroupProber{})
 	names := func(stage forkext.StopStage) []string {
 		var result []string
@@ -35,7 +35,7 @@ func TestProvideForkWorkersPhases(t *testing.T) {
 	}
 	require.Equal(t, []string{"SubscriptionCacheInvalidationWorker", "ProxyTimezoneBackfillService", "MediaCloudService",
 		"ModelTraceService", "PaymentMonthlyResetCardDeliveryService", "PaymentRefundReconciliationService", "InvoiceNotificationService",
-		"TeamBudgetAlertWorker", "ShopNotificationService", "OperationalAlerts", "FeishuPaymentIncidentService", "PaidFallbackOpsService",
+		"TeamBudgetAlertWorker", "OperationalAlerts", "FeishuPaymentIncidentService", "PaidFallbackOpsService",
 		"ChannelMonitorV3GroupProber", "RewardsService"}, names(forkext.StageParallel))
 	require.Empty(t, names(forkext.StagePreInfra))
 }

@@ -130,7 +130,7 @@ func TestShopInternalRoutesPostgres18Redis84(t *testing.T) {
 	require.NoError(t, settingRepo.Set(ctx, service.SettingKeyFrontendURL, "https://shop.example.test"))
 	settings := service.NewSettingService(settingRepo, cfg)
 	senders := &shopInternalSenderFixture{}
-	shop := service.NewShopServiceWithNotificationSenders(client, nil, cfg, settings, senders, senders)
+	shop := service.NewShopServiceWithNotificationSenders(client, cfg, settings, senders, senders)
 	hmac := middleware.NewInternalHMAC(cfg.InternalAPI, cfg.InternalAPI, shopPGRedisNonces{redisClient, dbName + ":"})
 	r := gin.New()
 	registerInternalShopRoutes(RootScope{Engine: r, Handlers: &handler.Handlers{Shop: handler.NewShopHandler(shop, nil, nil, nil, settings)}, Cfg: cfg, InternalDeps: &ForkInternalServerDeps{HMAC: hmac}})

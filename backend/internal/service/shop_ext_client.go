@@ -6,15 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
 	"time"
 
+	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/internalrequest"
-	"github.com/Wei-Shaw/sub2api/internal/shopaction"
 	"github.com/shopspring/decimal"
 )
 
@@ -48,12 +49,12 @@ type shopExtSKU struct {
 }
 
 type shopExtCheckoutSelection struct {
-	OutTradeNo      string                           `json:"out_trade_no"`
-	UserID          int64                            `json:"user_id"`
-	ProductID       int64                            `json:"product_id"`
-	ProductRevision int                              `json:"product_revision"`
-	SKU             shopExtSKU                       `json:"sku"`
-	Daypass         *shopaction.DaypassCardSelection `json:"daypass,omitempty"`
+	OutTradeNo      string                    `json:"out_trade_no"`
+	UserID          int64                     `json:"user_id"`
+	ProductID       int64                     `json:"product_id"`
+	ProductRevision int                       `json:"product_revision"`
+	SKU             shopExtSKU                `json:"sku"`
+	Daypass         *ShopDaypassCardSelection `json:"daypass,omitempty"`
 }
 
 type shopExtPrepareRequest struct {
@@ -206,10 +207,30 @@ func (c *shopExtClient) call(ctx context.Context, method, path string, payload, 
 func shopCheckoutSelection(req CreateOrderRequest) shopExtCheckoutSelection {
 	sel := shopExtCheckoutSelection{OutTradeNo: shopOrderOutTradeNo(req.UserID, req.IdempotencyKeyHash), UserID: req.UserID,
 		ProductID: req.shopProduct.ID, ProductRevision: req.shopProduct.Revision, SKU: shopExtSKU(req.ShopSKU)}
-	if req.ShopDaypass != (shopaction.DaypassCardSelection{}) {
+	if req.ShopDaypass != (ShopDaypassCardSelection{}) {
 		sel.Daypass = &req.ShopDaypass
 	}
 	return sel
+}
+
+const shopRefundRevokeReason = "此订单的自动授权尚未确认撤销。请先打开商城订单撤销授权，确认显示“授权已撤销”后再人工核对退款。撤销不会自动退款。"
+
+func (s *ShopService) extShopManualRefundReview(ctx context.Context, order *dbent.PaymentOrder, now time.Time) *RefundReview {
+	if s == nil || s.ext == nil {
+		return manualRefundReview(order, now, "SHOP_REFUND_REVOKE_REQUIRED", "暂时无法确认此订单是否存在未撤销的自动授权，请先打开商城订单确认后再人工核对退款")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	revoke, err := s.ext.RefundReview(ctx, order.ID)
+	switch {
+	case err != nil:
+		slog.Warn("shop extension refund review unavailable", "order_id", order.ID)
+		return manualRefundReview(order, now, "SHOP_REFUND_REVOKE_REQUIRED", "暂时无法确认此订单是否存在未撤销的自动授权，请先打开商城订单确认后再人工核对退款")
+	case revoke:
+		return manualRefundReview(order, now, "SHOP_REFUND_REVOKE_REQUIRED", shopRefundRevokeReason)
+	default:
+		return manualRefundReview(order, now, "SHOP_REFUND_MANUAL_ONLY", "商城订单需要人工售后核对交付，不能使用余额或订阅退款")
+	}
 }
 
 func (s *PaymentService) bindExtShopCheckout(ctx context.Context, orderID int64, req CreateOrderRequest) (*ShopProduct, error) {

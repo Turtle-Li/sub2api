@@ -31,7 +31,6 @@ func provideForkWorkers(
 	paymentMonthlyResetCardDelivery *service.PaymentMonthlyResetCardDeliveryService,
 	invoiceNotifications *service.InvoiceNotificationService,
 	teamBudgetAlerts *repository.TeamBudgetAlertWorker,
-	shopNotifications *service.ShopNotificationService,
 	feishuPaymentIncidents *service.FeishuPaymentIncidentService,
 	paidFallbackOps *service.PaidFallbackOpsService,
 	channelMonitorV3GroupProber *service.ChannelMonitorV3GroupProber,
@@ -45,7 +44,6 @@ func provideForkWorkers(
 	forkext.RegisterStopper(r, "PaymentRefundReconciliationService", forkext.StageParallel, paymentRefundReconciliation)
 	forkext.RegisterStopper(r, "InvoiceNotificationService", forkext.StageParallel, invoiceNotifications)
 	forkext.RegisterStopper(r, "TeamBudgetAlertWorker", forkext.StageParallel, teamBudgetAlerts)
-	forkext.RegisterStopper(r, "ShopNotificationService", forkext.StageParallel, shopNotifications)
 	forkext.RegisterStopper(r, "OperationalAlerts", forkext.StageParallel, operationalAlerts)
 	forkext.RegisterStopper(r, "FeishuPaymentIncidentService", forkext.StageParallel, feishuPaymentIncidents)
 	forkext.RegisterStopper(r, "PaidFallbackOpsService", forkext.StageParallel, paidFallbackOps)

@@ -8,11 +8,8 @@ import (
 	"strconv"
 	"time"
 
-	"entgo.io/ent/dialect"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
-	"github.com/Wei-Shaw/sub2api/ent/shopfulfillment"
-	"github.com/Wei-Shaw/sub2api/ent/shopproduct"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
@@ -29,11 +26,8 @@ func (s *PaymentService) CreateShopOrder(ctx context.Context, productID int64, p
 	if state == "frozen" {
 		return nil, infraerrors.ServiceUnavailable("MAINTENANCE_WINDOW", "服务正在维护切换中，请稍后重试")
 	}
-	req.shopExtCheckout = state == "ext"
-	if !req.shopExtCheckout {
-		if err := s.shopService.ready(); err != nil {
-			return nil, err
-		}
+	if state != "ext" {
+		return nil, infraerrors.ServiceUnavailable("MODULE_MOVED_TO_EXT", "Shop is served by the extension service")
 	}
 	if req.PaymentType != payment.TypeAlipay && req.PaymentType != payment.TypeWxpay {
 		return nil, infraerrors.BadRequest("SHOP_PAYMENT_METHOD_INVALID", "请选择支付宝或微信支付")
@@ -61,37 +55,11 @@ func (s *PaymentService) CreateShopOrder(ctx context.Context, productID int64, p
 	if !dbent.IsNotFound(err) {
 		return nil, fmt.Errorf("lookup shop checkout: %w", err)
 	}
-	if req.shopExtCheckout {
-		req.shopProduct, err = s.shopService.ext.PrepareCheckout(ctx, shopExtPrepareRequest{shopCheckoutSelection(req), req.PaymentType})
-		if err != nil {
-			return nil, err
-		}
-		req.Amount = req.shopProduct.Price
-		return s.createValidatedShopCheckout(ctx, req)
-	}
-	p, err := s.shopService.checkoutProduct(ctx, productID)
+	req.shopProduct, err = s.shopService.ext.PrepareCheckout(ctx, shopExtPrepareRequest{shopCheckoutSelection(req), req.PaymentType})
 	if err != nil {
 		return nil, err
 	}
-	if p.Revision != productRevision {
-		return nil, shopConflict()
-	}
-	selected, err := s.shopService.resolveShopSKU(*p, req.ShopSKU)
-	if err != nil {
-		return nil, err
-	}
-	p = &selected
-	if !nativeShopProduct(*p) {
-		if err := s.shopService.requireActionsCheckout(ctx, *p); err != nil {
-			return nil, err
-		}
-	}
-	req.shopCard, err = s.shopService.resolveDaypassCheckout(ctx, *p, req)
-	if err != nil {
-		return nil, err
-	}
-	req.shopProduct = p
-	req.Amount = p.Price
+	req.Amount = req.shopProduct.Price
 	return s.createValidatedShopCheckout(ctx, req)
 }
 
@@ -106,32 +74,6 @@ func (s *PaymentService) createValidatedShopCheckout(ctx context.Context, req Cr
 	return s.createOrderWithConfig(ctx, req, cfg, nil)
 }
 
-func revalidateShopProductTx(ctx context.Context, client *dbent.Client, p *ShopProduct) error {
-	if p == nil {
-		return infraerrors.BadRequest("SHOP_PRODUCT_INVALID", "missing product")
-	}
-	q := client.ShopProduct.Query().Where(shopproduct.IDEQ(p.ID))
-	if client.Driver().Dialect() == dialect.Postgres {
-		q.ForUpdate()
-	}
-	row, err := q.Only(ctx)
-	if dbent.IsNotFound(err) {
-		return shopConflict()
-	}
-	if err != nil {
-		return fmt.Errorf("lock shop product: %w", err)
-	}
-	if !row.Enabled || row.Revision != p.Revision {
-		return shopConflict()
-	}
-	resolved, err := selectShopSKU(shopProductDTO(row), purchasedShopSelection(*p))
-	if err != nil || resolved.SKUID != p.SKUID || resolved.Price != p.Price || resolved.DurationValue != p.DurationValue || resolved.DurationUnit != p.DurationUnit || resolved.Concurrency != p.Concurrency {
-		return shopConflict()
-	}
-	*p = resolved
-	return nil
-}
-
 func (s *PaymentService) replayShopOrder(ctx context.Context, req CreateOrderRequest) (*CreateOrderResponse, error) {
 	o, err := s.entClient.PaymentOrder.Query().Where(paymentorder.OutTradeNoEQ(shopOrderOutTradeNo(req.UserID, req.IdempotencyKeyHash))).Only(ctx)
 	if err != nil {
@@ -144,48 +86,14 @@ func (s *PaymentService) replayShopOrderRecord(ctx context.Context, o *dbent.Pay
 	if o.UserID != req.UserID || o.OrderType != payment.OrderTypeManualShop || o.PaymentType != req.PaymentType || req.shopProduct == nil {
 		return nil, ErrIdempotencyKeyConflict
 	}
-	if req.shopExtCheckout {
-		p, err := s.bindExtShopCheckout(ctx, o.ID, req)
-		if err != nil {
-			return nil, err
-		}
-		if p.Price != o.PayAmount {
-			return nil, ErrIdempotencyKeyConflict
-		}
-		return s.resumeShopCheckout(ctx, o, req, *p)
-	}
-	f, err := s.entClient.ShopFulfillment.Query().Where(shopfulfillment.OrderIDEQ(o.ID)).Only(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("load shop checkout snapshot: %w", err)
-	}
-	p, err := shopSnapshot(f)
+	p, err := s.bindExtShopCheckout(ctx, o.ID, req)
 	if err != nil {
 		return nil, err
 	}
-	if p.ID != req.shopProduct.ID || p.Revision != req.shopProduct.Revision {
+	if p.Price != o.PayAmount {
 		return nil, ErrIdempotencyKeyConflict
 	}
-	purchased := purchasedShopSelection(p)
-	selected := req.ShopSKU
-	if purchased.ID != "" {
-		if selected.Concurrency != 0 && selected.Concurrency != p.Concurrency || selected.DurationDays != 0 && (p.DurationUnit != "day" || selected.DurationDays != p.DurationValue) {
-			return nil, ErrIdempotencyKeyConflict
-		}
-		selected.Concurrency, selected.DurationDays = 0, 0
-	} else if purchased != (ShopSKUSelection{}) {
-		selected = selected.withNativeDefaults()
-	}
-	if selected != purchased {
-		return nil, ErrIdempotencyKeyConflict
-	}
-	card, err := snapshotDaypassCheckout(f)
-	if err != nil {
-		return nil, err
-	}
-	if (card == nil && req.ShopDaypass.Valid()) || (card != nil && req.ShopDaypass != card.DaypassCardSelection) {
-		return nil, ErrIdempotencyKeyConflict
-	}
-	return s.resumeShopCheckout(ctx, o, req, p)
+	return s.resumeShopCheckout(ctx, o, req, *p)
 }
 
 func (s *PaymentService) resumeShopCheckout(ctx context.Context, o *dbent.PaymentOrder, req CreateOrderRequest, p ShopProduct) (*CreateOrderResponse, error) {

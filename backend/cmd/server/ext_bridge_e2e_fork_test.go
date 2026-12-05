@@ -33,7 +33,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/server/routes"
 	"github.com/Wei-Shaw/sub2api/internal/service"
-	"github.com/Wei-Shaw/sub2api/internal/shopaction"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/pquerna/otp/totp"
@@ -113,11 +112,6 @@ func TestExtBridgeCoreFixtureProcess(t *testing.T) {
 		require.NoError(t, err)
 		cfg.Totp.EncryptionKey = strings.TrimSpace(string(key))
 		cfg.Totp.EncryptionKeyConfigured = true
-		cfg.ShopDaypass = config.ShopDaypassConfig{Enabled: true, ProductID: 1, MaxConcurrency: 2}
-		cfg.ShopActions = shopaction.Config{Enabled: true, Integrations: []shopaction.Integration{{
-			ID: "fixture-daypass", Version: 1, Adapter: shopaction.Native,
-			Endpoint: os.Getenv("PHASE2B_SHOP_DAYPASS_URL"), Enabled: true,
-		}}}
 		require.NoError(t, settingsRepo.SetMultiple(ctx, map[string]string{
 			service.SettingPaymentEnabled: "true", service.SettingShopEntryEnabled: "true",
 			service.SettingEnabledPaymentTypes: "alipay", service.SettingKeyTotpEnabled: "true",
@@ -243,8 +237,7 @@ func TestExtBridgeCoreFixtureProcess(t *testing.T) {
 		registerMonitorV3Fixture(t, ctx, r, v1, db, client, rdb, cfg, settings, repo, rates, auth, userSvc, handlers, deps, jwtAuth, adminAuth, audit, limiter, tokens)
 	}
 	if shopState != "" {
-		stop := registerShopFixture(t, ctx, r, v1, db, client, rdb, cfg, settingsRepo, settings, repo, userSvc, handlers, jwtAuth, adminAuth, tokens)
-		defer stop()
+		registerShopFixture(t, ctx, r, v1, db, client, rdb, cfg, settingsRepo, settings, repo, userSvc, handlers, jwtAuth, adminAuth, tokens)
 	}
 	routes.RegisterForkRootRoutes(routes.RootScope{Engine: r, V1: v1, Handlers: handlers,
 		JWTAuth: jwtAuth, AdminAuth: adminAuth, AuditLog: audit, PanelRateLimiter: limiter, SettingService: settings, Cfg: cfg, InternalDeps: deps})
@@ -384,7 +377,7 @@ func (s fixtureShopNotifications) SendText(ctx context.Context, text string) err
 func registerShopFixture(t *testing.T, ctx context.Context, r *gin.Engine, v1 *gin.RouterGroup,
 	db *sql.DB, client *dbent.Client, rdb *redis.Client, cfg *config.Config, settingsRepo service.SettingRepository,
 	settings *service.SettingService, repo service.UserRepository, users *service.UserService, h *handler.Handlers,
-	jwt middleware.JWTAuthMiddleware, admin middleware.AdminAuthMiddleware, tokens gin.H) func() {
+	jwt middleware.JWTAuthMiddleware, admin middleware.AdminAuthMiddleware, tokens gin.H) {
 	t.Helper()
 	adminID, ok := tokens["admin_id"].(int64)
 	require.True(t, ok)
@@ -457,7 +450,7 @@ func registerShopFixture(t *testing.T, ctx context.Context, r *gin.Engine, v1 *g
 	})
 	require.NoError(t, err)
 	notify := fixtureShopNotifications{os.Getenv("PHASE2B_SHOP_NOTIFY_URL")}
-	shop := service.NewShopServiceWithNotificationSenders(client, enc, cfg, settings, notify, notify)
+	shop := service.NewShopServiceWithNotificationSenders(client, cfg, settings, notify, notify)
 	reg := payment.NewRegistry()
 	payCfg := service.NewPaymentConfigService(client, settingsRepo, bytes.Repeat([]byte{42}, 32))
 	concurrency := service.NewConcurrencyService(repository.NewConcurrencyCache(rdb, 1, 60))
@@ -546,7 +539,4 @@ func registerShopFixture(t *testing.T, ctx context.Context, r *gin.Engine, v1 *g
 			c.AbortWithStatus(404)
 		}
 	})
-	worker := service.NewShopNotificationService(shop, repository.NewLeaderLockCache(rdb), db)
-	worker.Start()
-	return worker.Stop
 }

@@ -37,20 +37,19 @@ func RegisterShopRoutes(v1 *gin.RouterGroup, h *handler.ShopHandler, jwt middlew
 	if bridge != nil {
 		state = bridge.ModuleState("shop")
 	}
-	endpoint := func(local gin.HandlerFunc) gin.HandlerFunc { return local }
+	endpoint := shopMovedToExt
 	if state == "ext" {
-		endpoint = func(gin.HandlerFunc) gin.HandlerFunc {
-			if bridge != nil {
-				return bridge.Middleware("shop", true)
-			}
-			return shopBridgeUnavailable
+		if bridge != nil {
+			endpoint = bridge.Middleware("shop", true)
+		} else {
+			endpoint = shopBridgeUnavailable
 		}
 	}
-	write := func(local gin.HandlerFunc, max int64, stepUp bool) []gin.HandlerFunc {
+	write := func(max int64, stepUp bool) []gin.HandlerFunc {
 		if state != "ext" {
-			return []gin.HandlerFunc{local}
+			return []gin.HandlerFunc{shopMovedToExt}
 		}
-		forwarded := []gin.HandlerFunc{middleware.RequestBodyLimit(max), endpoint(local)}
+		forwarded := []gin.HandlerFunc{middleware.RequestBodyLimit(max), endpoint}
 		if stepUp {
 			return append([]gin.HandlerFunc{h.ExtStepUp}, forwarded...)
 		}
@@ -64,26 +63,26 @@ func RegisterShopRoutes(v1 *gin.RouterGroup, h *handler.ShopHandler, jwt middlew
 	user := v1.Group("/shop")
 	user.Use(shopNoStore, gin.HandlerFunc(jwt), middleware.BackendModeUserGuard(settings), limits.Global())
 	freeze(user)
-	user.GET("/products", endpoint(h.Products))
-	user.GET("/products/:id", endpoint(h.Product))
-	user.GET("/products/:id/daypass-cards", endpoint(h.BuyerDaypassCards))
+	user.GET("/products", endpoint)
+	user.GET("/products/:id", endpoint)
+	user.GET("/products/:id/daypass-cards", endpoint)
 	user.POST("/orders", h.CreateOrder)
-	user.GET("/orders/:id", endpoint(h.Order))
-	user.POST("/orders/:id/input", write(h.SubmitInput, handler.ShopInputBodyLimit, false)...)
-	user.POST("/orders/:id/input/check", write(h.CheckInput, handler.ShopInputBodyLimit, false)...)
+	user.GET("/orders/:id", endpoint)
+	user.POST("/orders/:id/input", write(handler.ShopInputBodyLimit, false)...)
+	user.POST("/orders/:id/input/check", write(handler.ShopInputBodyLimit, false)...)
 	ops := v1.Group("/admin/shop")
 	ops.Use(shopNoStore, shopAdminJWT, gin.HandlerFunc(admin), limits.Global(), gin.HandlerFunc(audit), middleware.AdminComplianceGuard(settings))
 	freeze(ops)
-	ops.GET("/products", endpoint(h.AdminProducts))
-	ops.GET("/action-integrations", endpoint(h.ActionIntegrations))
-	ops.POST("/products", write(h.SaveProduct, handler.ShopLargeBodyLimit, false)...)
-	ops.PUT("/products/:id", write(h.SaveProduct, handler.ShopLargeBodyLimit, false)...)
-	ops.GET("/orders", endpoint(h.Orders))
-	ops.GET("/orders/:id", endpoint(h.AdminOrder))
-	ops.POST("/orders/:id/input/reveal", write(h.RevealInput, handler.ShopSmallBodyLimit, true)...)
-	ops.POST("/orders/:id/action", write(h.Action, handler.ShopLargeBodyLimit, true)...)
-	ops.POST("/orders/:id/automation", write(h.ManageAutomation, handler.ShopSmallBodyLimit, true)...)
-	ops.POST("/orders/:id/notifications/retry", write(h.RetryNotifications, handler.ShopSmallBodyLimit, false)...)
+	ops.GET("/products", endpoint)
+	ops.GET("/action-integrations", endpoint)
+	ops.POST("/products", write(handler.ShopLargeBodyLimit, false)...)
+	ops.PUT("/products/:id", write(handler.ShopLargeBodyLimit, false)...)
+	ops.GET("/orders", endpoint)
+	ops.GET("/orders/:id", endpoint)
+	ops.POST("/orders/:id/input/reveal", write(handler.ShopSmallBodyLimit, true)...)
+	ops.POST("/orders/:id/action", write(handler.ShopLargeBodyLimit, true)...)
+	ops.POST("/orders/:id/automation", write(handler.ShopSmallBodyLimit, true)...)
+	ops.POST("/orders/:id/notifications/retry", write(handler.ShopSmallBodyLimit, false)...)
 }
 
 func shopFrozenWrites(c *gin.Context) {
@@ -95,6 +94,10 @@ func shopFrozenWrites(c *gin.Context) {
 		response.ErrorWithDetails(c, http.StatusServiceUnavailable, "服务正在维护切换中，请稍后重试", "MAINTENANCE_WINDOW", nil)
 		c.Abort()
 	}
+}
+
+func shopMovedToExt(c *gin.Context) {
+	middleware.AbortWithError(c, http.StatusServiceUnavailable, "MODULE_MOVED_TO_EXT", "Shop is served by the extension service")
 }
 
 func shopBridgeUnavailable(c *gin.Context) {

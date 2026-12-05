@@ -37,11 +37,19 @@ func TestShopExtAdminOrderPresentationsScopeAndFallback(t *testing.T) {
 		order := &dbent.PaymentOrder{ID: 7, OrderType: payment.OrderTypeManualShop, Status: OrderStatusPaid, PaidAt: &now}
 		completed := &dbent.PaymentOrder{ID: 8, OrderType: payment.OrderTypeManualShop, Status: OrderStatusPaid, PaidAt: &now, CompletedAt: &now}
 		balance := &dbent.PaymentOrder{ID: 9, OrderType: payment.OrderTypeBalance, Status: OrderStatusPaid, PaidAt: &now}
-		s := &PaymentService{entClient: client, shopService: NewShopService(nil, nil, shopExtTestConfig(srv.URL, "ext"), nil, nil)}
+		s := &PaymentService{entClient: client, shopService: NewShopService(nil, shopExtTestConfig(srv.URL, "ext"), nil, nil)}
 		results, err := s.AdminOrderPresentations(ctx, []*dbent.PaymentOrder{order, completed, balance})
 		require.NoError(t, err)
 		require.Equal(t, ok, results[7].CanOpenShopFulfillment)
 		require.False(t, results[8].CanOpenShopFulfillment)
 		require.False(t, results[9].CanOpenShopFulfillment)
+	}
+	for _, state := range []string{"core", "frozen"} {
+		now := time.Now()
+		order := &dbent.PaymentOrder{ID: 7, OrderType: payment.OrderTypeManualShop, Status: OrderStatusPaid, PaidAt: &now}
+		s := &PaymentService{entClient: client, shopService: NewShopService(nil, shopExtTestConfig("http://127.0.0.1:1", state), nil, nil)}
+		results, err := s.AdminOrderPresentations(ctx, []*dbent.PaymentOrder{order})
+		require.NoError(t, err)
+		require.False(t, results[7].CanOpenShopFulfillment)
 	}
 }

@@ -48,7 +48,7 @@ func TestForkDefaultFulfillmentRegistry(t *testing.T) {
 	svc := &PaymentService{}
 	manual, ok := svc.forkFulfillers().Lookup(payment.OrderTypeManualShop)
 	require.True(t, ok)
-	require.NotNil(t, manual.OnPaidTx)
+	require.Nil(t, manual.OnPaidTx)
 	require.NotNil(t, manual.BeforeRetry)
 	require.NoError(t, manual.Fulfill(t.Context(), nil, nil))
 	reset, ok := svc.forkFulfillers().Lookup(payment.OrderTypeResetCard)

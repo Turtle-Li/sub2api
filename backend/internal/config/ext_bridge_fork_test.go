@@ -112,3 +112,28 @@ func TestExtBridgeShopRequiresIndependentWebhookIdentity(t *testing.T) {
 	c.Enabled = false
 	require.Equal(t, "core", c.ModuleState("shop"))
 }
+
+func TestConfigSafelyIgnoresRetiredShopYAMLKeys(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	legacyYAML := `
+shop_daypass:
+  enabled: true
+  product_id: 1
+  max_concurrency: 2
+  weekly_enabled: true
+shop_actions:
+  enabled: true
+  integrations:
+    - id: newapi-domestic
+      version: 1
+      adapter: newapi.daypass.v1
+      endpoint: http://100.64.0.1:17867
+      enabled: true
+`
+	configFile := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(configFile, []byte(legacyYAML), 0o600))
+	t.Setenv("CONFIG_FILE", configFile)
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.NotNil(t, cfg)
+}

@@ -18,7 +18,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/payment/provider"
 	"github.com/Wei-Shaw/sub2api/internal/payment/unifiedpay"
-	"github.com/Wei-Shaw/sub2api/internal/shopaction"
 )
 
 // --- Order Status Constants ---
@@ -74,11 +73,9 @@ func generateRandomString(n int) string {
 }
 
 type CreateOrderRequest struct {
-	ShopSKU         ShopSKUSelection                `json:"-"`
-	ShopDaypass     shopaction.DaypassCardSelection `json:"-"`
+	ShopSKU         ShopSKUSelection         `json:"-"`
+	ShopDaypass     ShopDaypassCardSelection `json:"-"`
 	shopProduct     *ShopProduct
-	shopCard        *ShopDaypassCheckout
-	shopExtCheckout bool
 	CouponCode      string
 	CouponRevision  string
 	couponQuote     *PaymentDiscountQuote

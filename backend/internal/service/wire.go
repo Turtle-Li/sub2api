@@ -1177,7 +1177,6 @@ var ProviderSet = wire.NewSet(
 	ProvidePaymentMonthlyResetCardDeliveryService,
 	ProvideInvoiceNotificationService,
 	NewShopService,
-	ProvideShopNotificationService,
 	ProvideFeishuPaymentIncidentService,
 	ProvideOperationalAlerts,
 	ProvidePaidFallbackOpsService,
@@ -1277,12 +1276,6 @@ func ProvidePaymentMonthlyResetCardDeliveryService(entClient *dbent.Client, lock
 // recovery loop. It intentionally does not share the financial expiry worker.
 func ProvideInvoiceNotificationService(paymentSvc *PaymentService, lockCache LeaderLockCache, db *sql.DB) *InvoiceNotificationService {
 	svc := NewInvoiceNotificationService(paymentSvc, lockCache, db)
-	svc.Start()
-	return svc
-}
-
-func ProvideShopNotificationService(shop *ShopService, locks LeaderLockCache, db *sql.DB) *ShopNotificationService {
-	svc := NewShopNotificationService(shop, locks, db)
 	svc.Start()
 	return svc
 }

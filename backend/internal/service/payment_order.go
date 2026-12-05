@@ -325,7 +325,7 @@ func (s *PaymentService) createOrderWithConfig(ctx context.Context, req CreateOr
 		}
 		return resp, invokeErr
 	}
-	if req.OrderType == payment.OrderTypeManualShop && req.shopExtCheckout {
+	if req.OrderType == payment.OrderTypeManualShop {
 		p, bindErr := s.bindExtShopCheckout(ctx, order.ID, req)
 		if bindErr != nil {
 			return nil, bindErr
@@ -1379,12 +1379,7 @@ func (s *PaymentService) createOrderInTxWithOptions(ctx context.Context, req Cre
 		if !dbent.IsNotFound(lookupErr) {
 			return nil, false, lookupErr
 		}
-		if !req.shopExtCheckout {
-			if err := revalidateShopProductTx(ctx, tx.Client(), req.shopProduct); err != nil {
-				return nil, false, err
-			}
-		}
-		if req.shopProduct.Price != payAmount {
+		if req.shopProduct == nil || req.shopProduct.Price != payAmount {
 			return nil, false, shopConflict()
 		}
 	}
@@ -1630,12 +1625,8 @@ func (s *PaymentService) createOrderInTxWithOptions(ctx context.Context, req Cre
 			return nil, false, infraerrors.BadRequest("SHOP_PRODUCT_INVALID", "missing shop product")
 		}
 		snapshot := map[string]any{"schema_version": 1, "kind": payment.OrderTypeManualShop, "name": req.shopProduct.Name, "description": req.shopProduct.Summary, "product_id": req.shopProduct.ID, "price": req.shopProduct.Price, "pay_amount": payAmount, "currency": "CNY", "credited_amount": 0, "duration_value": req.shopProduct.DurationValue, "duration_unit": req.shopProduct.DurationUnit, "fulfillment_mode": req.shopProduct.FulfillmentMode}
-		concurrency := shopProductConcurrency(*req.shopProduct)
-		if req.shopExtCheckout {
-			concurrency = req.shopProduct.Concurrency
-		}
-		if concurrency != 0 {
-			snapshot["concurrency"] = concurrency
+		if req.shopProduct.Concurrency != 0 {
+			snapshot["concurrency"] = req.shopProduct.Concurrency
 			snapshot["base_price"] = 6
 		}
 		b.SetProductSnapshot(snapshot)
@@ -1674,11 +1665,6 @@ func (s *PaymentService) createOrderInTxWithOptions(ctx context.Context, req Cre
 	order, err = tx.PaymentOrder.UpdateOneID(order.ID).SetRechargeCode(code).Save(ctx)
 	if err != nil {
 		return nil, false, fmt.Errorf("set recharge code: %w", err)
-	}
-	if req.OrderType == payment.OrderTypeManualShop && !req.shopExtCheckout {
-		if err := createShopFulfillmentSnapshotTx(txCtx, tx.Client(), order, *req.shopProduct, req.shopCard); err != nil {
-			return nil, false, fmt.Errorf("create shop fulfillment: %w", err)
-		}
 	}
 	if teamOrder {
 		if _, err := tx.Client().ExecContext(txCtx, `INSERT INTO team_payment_orders (order_id,team_id,initiated_by_user_id) VALUES ($1,$2,$3)`, order.ID, opts.team.teamID, opts.team.actorID); err != nil {

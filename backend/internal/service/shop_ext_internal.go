@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -375,4 +376,19 @@ func (s *ShopService) SendExtShopFeishu(ctx context.Context, caller string, req 
 
 func extShopNotifyError(cause error) error {
 	return infraerrors.ServiceUnavailable("SHOP_NOTIFICATION_UNAVAILABLE", "Shop notification could not be sent").WithCause(cause)
+}
+
+func shopPaidActionAllowed(o *dbent.PaymentOrder) bool {
+	return o.OrderType == payment.OrderTypeManualShop && o.PaidAt != nil && o.Status == OrderStatusPaid
+}
+
+func ensureShopFinancialFence(ctx context.Context, client *dbent.Client, orderID int64) error {
+	held, err := unifiedRefundOrderNeedsReview(ctx, client, orderID)
+	if err != nil {
+		return fmt.Errorf("read shop financial review fence: %w", err)
+	}
+	if held {
+		return infraerrors.Conflict("SHOP_FINANCIAL_REVIEW", "订单存在支付或退款复核，请先核对资金状态")
+	}
+	return nil
 }
