@@ -85,3 +85,26 @@ mount (or explicitly mount a private Unix socket). Do not copy secret values int
 - `SUB2_EXT_MAINTENANCE_PAUSED=true` halts Shop workers and rejects Shop writes. Drain Ext before
   removing its Core permissions or moving ownership. Phase 2b-1 does not copy historical Shop tables
   or authorize changing either bridge state.
+
+## Public-network mTLS sidecar topology (recommended when avoiding VPN/Tailnet maintenance)
+
+If cross-site traffic runs directly over public IPv4 without Tailscale/WireGuard, use the paired
+HAProxy 3.0 TLS 1.3 mTLS sidecar manifests instead of exposing plain HTTP:
+
+- Generate a private 10-year ECDSA CA and paired client/server certs via `./gen-mtls-certs.sh <dir> <tokyo_ip> <sv_ip>`.
+  Keep `ca.key` offline; install only `ca.crt` + `tokyo.pem` on Tokyo and `ca.crt` + `sv.pem` on Silicon Valley,
+  owned by `65534:65534` (`chmod 0400` on `.pem`, `0444` on `ca.crt`).
+- **Cloud firewall allowlist (mandatory)**:
+  - AWS Tokyo SG: allow TCP `18079` **only** from `<sv_ip>/32`.
+  - Tencent Cloud Silicon Valley SG: allow TCP `18090` **only** from `<tokyo_ip>/32`.
+- **Tokyo** (`docker-compose.tokyo-bridge.public-mtls.yml` + `tokyo-mtls-bridge.cfg`):
+  - Attaches to `sub2api-candidate-network-v6` at static IP `172.20.0.250`.
+  - Inbound `:18079` terminates TLS 1.3 mTLS (requires client CN `sub2-ext-sv`) and health-checks
+    `sub2api-blue:8080` / `sub2api-green:8080` (`/health`), keeping `/opt/sub2api/Caddyfile` untouched.
+    Set Core `internal_api.allowed_cidrs: ["172.20.0.250/32"]` so public Caddy traffic cannot reach `/internal/v1/*`.
+  - Internal `:18090` (not published on host) forwards Core `ext_bridge.base_url: "http://172.20.0.250:18090"`
+    over TLS 1.3 mTLS (`verifyhost sub2-ext-sv`) to `<sv_ip>:18090`.
+- **Silicon Valley** (`docker-compose.siliconvalley.public-mtls.yml` + `sv-mtls-edge.cfg`):
+  - `sub2-ext` and `sub2-ext-pg` publish **no host ports** (`/metrics` and PG stay container-private).
+  - `sv-mtls-edge` publishes `:18090` (TLS 1.3 mTLS, requires client CN `sub2-core-tokyo`) -> `sub2-ext:8090`,
+    and forwards internal `http://sv-mtls-edge:18079` -> `<tokyo_ip>:18079` (`verifyhost sub2-core-tokyo`).

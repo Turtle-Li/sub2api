@@ -60,9 +60,9 @@ sub2api-src/
 
 | 节点 | 主机/别名 | 规格与现状 | 职责与绝对红线 |
 | --- | --- | --- | --- |
-| **东京应用主节点** | AWS Tokyo (`54.248.123.174`) | 蓝绿双槽 + 宿主机 Caddy | 运行 Core 网关/计费/支付/鉴权、`ext_bridge` 应用层代理、独立 `sub2-int-bridge` (`:18079 -> caddy:8079`)；**严禁修改 `deploy/aws-candidate/Caddyfile` 与 `compose.proxy.yml`** |
-| **东京独立数据库** | `srv-jp-sub2api-db` (`sub2api-db`) | 2 vCPU / 1.9 GiB RAM（avail ~987 MiB）/ 50G 盘剩 15G（69%） | 保持纯 Core 数据节点；**绝不对硅谷开放 5432 / 6379** |
-| **硅谷扩展节点** | `srv-tencent-siliconvalley-2c4g` (`ykkk-sv`, `43.153.113.100`) | 2C4G（avail ~2.9 GiB / 剩 48G 盘，续费至 2027-11-30，与 `ykkk-auto` 共存，到东京 RTT ~103.5 ms） | 运行 `sub2-ext`（256m / 0.75c / `GOMEMLIMIT=200MiB`）+ `sub2-ext-pg`（512m / 0.75c），合计 <800 MiB；仅监听私网加密隧道（Tailnet / WireGuard）端口 `8090` |
+| **东京应用主节点** | AWS Tokyo (`54.248.123.174`) | 蓝绿双槽 + 宿主机 Caddy | 运行 Core 网关/计费/支付/鉴权、`ext_bridge` 应用层代理、独立 `sub2-int-bridge`（`172.20.0.250`，公网 `:18079` TLS 1.3 mTLS 仅放行硅谷 `/32` 并健康检查直连 `blue/green:8080`）；**严禁修改 `deploy/aws-candidate/Caddyfile` 与 `compose.proxy.yml`** |
+| **东京独立数据库** | `srv-jp-sub2api-db` (`sub2api-db`) | 2 vCPU / 1.9 GiB RAM（avail ~937 MiB）/ 50G 盘剩 15G（70%） | 保持纯 Core 数据节点；**绝不对硅谷开放 5432 / 6379** |
+| **硅谷扩展节点** | `srv-tencent-siliconvalley-2c4g` (`ykkk-sv`, `43.153.113.100`) | 2C4G（avail ~3.0 GiB / 剩 48G 盘，续费至 2027-11-30，与 `ykkk-auto` 共存，到东京 RTT ~103.5 ms） | 运行 `sub2-ext`（256m / 0.75c / `GOMEMLIMIT=200MiB`）+ `sub2-ext-pg`（512m / 0.75c）+ `sv-mtls-edge`（48m HAProxy TLS 1.3 mTLS 边车），合计 <850 MiB；仅通过公网 `:18090`（云安全组仅放行东京 `54.248.123.174/32` + 双向私有 CA 客户端证书强校验）通信 |
 | **上海分发节点** | `deploy/shanghai-image-delivery` | 4C8G 独立节点 | 承载 Image Studio 独立分发与旧站/Daypass，保留现有边界 |
 
 ---
@@ -103,6 +103,9 @@ sub2api-src/
 | **Phase 2a** | `3e8ba6a5ed` | `feat(forkext): add Phase 2a shop Core three-state bridge and narrow internal APIs` | Core 17 条商城路由三态、Step-Up 前置、6+5 双向窄接口、支付/退款兼容、真实 PG 18/Redis 8.4 集成测试全绿 ✅ |
 | **Phase 2b-1** | `d9a377b89d` | `feat(sub2-ext): implement standalone shop service, 004_shop schema, and workers` | 硅谷独立 `shop`/`shopaction`、4 表 + 3 私有表、AES-GCM 跨端互通密文、3 Worker 与真实 PG 18 测试全绿 ✅ |
 | **Phase 2b-2** | `51def3019d` | `feat(sub2-ext): add Phase 2b-2 shop 4-table migration script and two-process E2E` | 4 表正反向迁移脚本（17/17 迁移测试）+ Echo/Rewards/Monitor V3/Shop 四套双进程 `-race` E2E 零跳过零竞争全绿 ✅ |
+| **Docs** | `c8ed70d264` | `docs(ops): update architecture ledger with Phase 2 shop decoupling` | 刷新架构总控活文档 ✅ |
+| **Merge Main** | `5e7202794b` | `merge(main): integrate latest main (d685072a55) into decoupling branch and align fork hooks` | 合入最新 `main`（Team Workspace / Playground / Canvas / Paid-Fallback），修补 `RemoteCardDropSink` 跳过 `TeamPrincipal`、`fork/` locale 隔离与 390 迁移基线 ✅ |
+| **Frontend Fix** | `f1fd49b1fe` | `fix(frontend): update teamWorkspace test import to relocated fork locale path` | 修复 `teamWorkspace.spec.ts` 路径，前端 539/539 文件（4,898 用例）+ 四套双进程 `-race` E2E 全绿 ✅ |
 
 *(最新变更后若新增提交，请直接追加到本表末尾并刷新 HEAD。)*
 

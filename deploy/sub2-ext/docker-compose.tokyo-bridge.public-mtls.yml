@@ -1,0 +1,25 @@
+name: sub2-ext-tokyo-bridge
+services:
+  sub2-int-bridge:
+    image: ${SUB2_INT_BRIDGE_IMAGE:-haproxy:3.0-alpine}
+    user: "65534:65534"
+    mem_limit: 48m
+    cpus: 0.25
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    environment:
+      SV_PUBLIC_IP: ${SV_PUBLIC_IP:?Set Silicon Valley public IP}
+    ports:
+      - "0.0.0.0:18079:18079"
+    volumes:
+      - ./tokyo-mtls-bridge.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+      - ${TOKYO_MTLS_DIR:?Set directory containing ca.crt and tokyo.pem}:/run/mtls:ro
+    networks:
+      candidate:
+        ipv4_address: ${BRIDGE_STATIC_IP:-172.20.0.250}
+networks:
+  candidate:
+    name: ${TOKYO_CORE_NETWORK:-sub2api-candidate-network-v6}
+    external: true
