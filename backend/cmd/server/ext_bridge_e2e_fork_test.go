@@ -1,10 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
 	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"strconv"
@@ -19,12 +25,18 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
+	"github.com/Wei-Shaw/sub2api/internal/payment"
+	"github.com/Wei-Shaw/sub2api/internal/payment/unifiedpay"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/server/routes"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/shopaction"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"github.com/pquerna/otp/totp"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 )
@@ -86,6 +98,30 @@ func TestExtBridgeCoreFixtureProcess(t *testing.T) {
 		require.NoError(t, settingsRepo.SetMultiple(ctx, map[string]string{
 			service.SettingKeyTurnstileEnabled: "true", service.SettingKeyTurnstileSecretKey: "fixture-turnstile-secret",
 			service.SettingKeyTurnstileSiteKey: "fixture-turnstile-site",
+		}))
+	}
+	shopState := os.Getenv("PHASE2B_SHOP_STATE")
+	if shopState != "" {
+		require.Contains(t, []string{"core", "frozen", "ext"}, shopState)
+		cfg.ExtBridge.Modules["shop"] = config.ExtBridgeModuleConfig{State: shopState}
+		cfg.ExtBridge.WebhookServiceName = "core-webhook"
+		cfg.ExtBridge.WebhookSecret = strings.Repeat("core-webhook-", 3)
+		credential := cfg.InternalAPI.Services["sub2-ext"]
+		credential.Scopes = append(credential.Scopes, "shop:operate")
+		cfg.InternalAPI.Services["sub2-ext"] = credential
+		key, err := os.ReadFile(os.Getenv("PHASE2B_SHOP_KEY_FILE"))
+		require.NoError(t, err)
+		cfg.Totp.EncryptionKey = strings.TrimSpace(string(key))
+		cfg.Totp.EncryptionKeyConfigured = true
+		cfg.ShopDaypass = config.ShopDaypassConfig{Enabled: true, ProductID: 1, MaxConcurrency: 2}
+		cfg.ShopActions = shopaction.Config{Enabled: true, Integrations: []shopaction.Integration{{
+			ID: "fixture-daypass", Version: 1, Adapter: shopaction.Native,
+			Endpoint: os.Getenv("PHASE2B_SHOP_DAYPASS_URL"), Enabled: true,
+		}}}
+		require.NoError(t, settingsRepo.SetMultiple(ctx, map[string]string{
+			service.SettingPaymentEnabled: "true", service.SettingShopEntryEnabled: "true",
+			service.SettingEnabledPaymentTypes: "alipay", service.SettingKeyTotpEnabled: "true",
+			service.SettingKeyStepUpEnabled: "true", service.SettingKeyFrontendURL: "https://shop.example.invalid",
 		}))
 	}
 	require.NoError(t, cfg.ExtBridge.Validate())
@@ -204,6 +240,10 @@ func TestExtBridgeCoreFixtureProcess(t *testing.T) {
 	if monitorState != "" {
 		registerMonitorV3Fixture(t, ctx, r, v1, db, client, rdb, cfg, settings, repo, rates, auth, userSvc, handlers, deps, jwtAuth, adminAuth, audit, limiter, tokens)
 	}
+	if shopState != "" {
+		stop := registerShopFixture(t, ctx, r, v1, db, client, rdb, cfg, settingsRepo, settings, repo, userSvc, handlers, jwtAuth, adminAuth, tokens)
+		defer stop()
+	}
 	routes.RegisterForkRootRoutes(routes.RootScope{Engine: r, V1: v1, Handlers: handlers,
 		JWTAuth: jwtAuth, AdminAuth: adminAuth, AuditLog: audit, PanelRateLimiter: limiter, SettingService: settings, Cfg: cfg, InternalDeps: deps})
 	sock := os.Getenv("PHASE1A_CORE_FIXTURE_LISTEN")
@@ -297,4 +337,210 @@ func registerMonitorV3Fixture(t *testing.T, ctx context.Context, r *gin.Engine, 
 		c.Status(http.StatusNoContent)
 	})
 	r.GET("/fixture-monitor-metrics", func(c *gin.Context) { c.JSON(http.StatusOK, ext.MetricsSnapshot()) })
+}
+
+const (
+	fixtureShopOrg        = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	fixtureShopProduct    = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	fixtureShopApp        = "app.shop.fixture"
+	fixtureShopWebhookKey = "webhook.shop.fixture"
+	fixtureShopOTPSecret  = "JBSWY3DPEHPK3PXP"
+)
+
+type fixtureShopNotifications struct{ endpoint string }
+
+func (s fixtureShopNotifications) send(ctx context.Context, channel string, values gin.H) error {
+	body, err := json.Marshal(values)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.endpoint+"/"+channel, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	res, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("notification capture returned %d", res.StatusCode)
+	}
+	return nil
+}
+
+func (s fixtureShopNotifications) SendEmail(ctx context.Context, to, subject, html string) error {
+	return s.send(ctx, "email", gin.H{"to": to, "subject": subject, "html": html})
+}
+
+func (s fixtureShopNotifications) SendText(ctx context.Context, text string) error {
+	return s.send(ctx, "feishu", gin.H{"text": text})
+}
+
+func registerShopFixture(t *testing.T, ctx context.Context, r *gin.Engine, v1 *gin.RouterGroup,
+	db *sql.DB, client *dbent.Client, rdb *redis.Client, cfg *config.Config, settingsRepo service.SettingRepository,
+	settings *service.SettingService, repo service.UserRepository, users *service.UserService, h *handler.Handlers,
+	jwt middleware.JWTAuthMiddleware, admin middleware.AdminAuthMiddleware, tokens gin.H) func() {
+	t.Helper()
+	adminID := tokens["admin_id"].(int64)
+	_, err := settings.AcceptAdminCompliance(ctx, service.AdminComplianceAcceptInput{
+		AdminUserID: adminID, Language: "en", Phrase: service.AdminComplianceAckPhraseEN,
+		IPAddress: "127.0.0.1", UserAgent: "disposable shop fixture",
+	})
+	require.NoError(t, err)
+	enc, err := repository.NewAESEncryptor(cfg)
+	require.NoError(t, err)
+	otpEncrypted, err := enc.Encrypt(fixtureShopOTPSecret)
+	require.NoError(t, err)
+	require.NoError(t, client.User.UpdateOneID(adminID).SetTotpEnabled(true).SetTotpSecretEncrypted(otpEncrypted).Exec(ctx))
+	totpSvc := service.NewTotpService(repo, enc, repository.NewTotpCache(rdb), settings, nil, nil)
+	v1.POST("/user/totp/step-up", gin.HandlerFunc(jwt), handler.NewTotpHandler(totpSvc).StepUp)
+	r.GET("/fixture-shop/totp", gin.HandlerFunc(admin), func(c *gin.Context) {
+		code, err := totp.GenerateCode(fixtureShopOTPSecret, time.Now())
+		if err != nil {
+			c.AbortWithStatus(500)
+			return
+		}
+		c.JSON(200, gin.H{"code": code})
+	})
+
+	// The sandbox transport runs locally; production gateway signs create and
+	// validates the provider response, and the production callback verifies its
+	// signature, writes the durable inbox and enters the real payment flow.
+	private := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x5c}, ed25519.SeedSize))
+	mockPay := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var in struct {
+			ProductOrderNo string `json:"product_order_no"`
+			OrderType      string `json:"order_type"`
+			AmountFen      int64  `json:"amount_fen"`
+		}
+		if req.URL.Path != "/v1/payment-orders" || req.Method != http.MethodPost ||
+			json.NewDecoder(req.Body).Decode(&in) != nil || in.OrderType != "manual_shop" || in.AmountFen <= 0 ||
+			req.Header.Get("Idempotency-Key") != "sub2:create:"+in.ProductOrderNo {
+			http.Error(w, "unexpected unified-payment request", http.StatusBadRequest)
+			return
+		}
+		providerID := uuid.NewSHA1(uuid.NameSpaceOID, []byte(in.ProductOrderNo)).String()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(gin.H{
+			"environment": "sandbox", "organization_id": fixtureShopOrg, "product_id": fixtureShopProduct, "app_id": fixtureShopApp,
+			"payment_order_id": providerID, "product_order_no": in.ProductOrderNo, "order_type": in.OrderType,
+			"amount_fen": in.AmountFen, "currency": "CNY", "payment_method": "alipay", "status": "PENDING_PAYMENT",
+			"checkout_url": "http://" + req.Host + "/checkout/" + providerID,
+			"created_at":   time.Now().UTC(), "expires_at": time.Now().UTC().Add(time.Hour),
+		})
+	}))
+	payAddress := os.Getenv("PHASE2B_SHOP_PAY_LISTEN")
+	if payAddress != "" {
+		host, _, err := net.SplitHostPort(payAddress)
+		require.NoError(t, err)
+		require.Equal(t, "127.0.0.1", host)
+		require.NoError(t, mockPay.Listener.Close())
+		mockPay.Listener, err = net.Listen("tcp", payAddress)
+		require.NoError(t, err)
+	}
+	mockPay.Start()
+	t.Cleanup(mockPay.Close)
+	gateway, err := unifiedpay.New(unifiedpay.Config{
+		Enabled: true, BaseURL: mockPay.URL, Environment: unifiedpay.EnvironmentSandbox,
+		OrganizationID: fixtureShopOrg, ProductID: fixtureShopProduct, AppID: fixtureShopApp,
+		RequestKeyID: "request.shop.fixture", RequestPrivateKey: private,
+		WebhookPublicKeys: map[string]ed25519.PublicKey{fixtureShopWebhookKey: private.Public().(ed25519.PublicKey)},
+		ReturnURL:         "http://" + os.Getenv("PHASE1A_CORE_FIXTURE_LISTEN") + "/payment/result",
+	})
+	require.NoError(t, err)
+	notify := fixtureShopNotifications{os.Getenv("PHASE2B_SHOP_NOTIFY_URL")}
+	shop := service.NewShopServiceWithNotificationSenders(client, enc, cfg, settings, notify, notify)
+	reg := payment.NewRegistry()
+	payCfg := service.NewPaymentConfigService(client, settingsRepo, bytes.Repeat([]byte{42}, 32))
+	concurrency := service.NewConcurrencyService(repository.NewConcurrencyCache(rdb, 1, 60))
+	pay, err := service.ProvidePaymentService(client, reg, nil, nil, nil, payCfg, repo,
+		repository.NewGroupRepository(client, db), nil, nil, nil, nil, concurrency,
+		gateway, repository.NewUnifiedPaymentWebhookInboxStore(db), shop)
+	require.NoError(t, err)
+	h.Shop = handler.NewShopHandler(shop, pay, totpSvc, users, settings)
+	webhook := handler.NewPaymentWebhookHandler(pay, reg)
+	v1.POST("/payment/webhook/unified", webhook.UnifiedPaymentWebhook)
+	r.POST("/fixture-shop/orders/:id/paid", gin.HandlerFunc(admin), func(c *gin.Context) {
+		id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+		if err != nil {
+			c.AbortWithStatus(400)
+			return
+		}
+		order, err := client.PaymentOrder.Get(c.Request.Context(), id)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		eventID, now := uuid.NewString(), time.Now().UTC()
+		transactionID := fmt.Sprintf("shop-fixture-transaction-%d", id)
+		amountFen := int64(order.PayAmount*100 + 0.5)
+		event := unifiedpay.WebhookEvent{
+			SchemaVersion: "payment-webhook.v1", EventID: eventID, OccurredAt: now, EventType: unifiedpay.EventPaymentPaid,
+			Environment: unifiedpay.EnvironmentSandbox, OrganizationID: fixtureShopOrg, ProductID: fixtureShopProduct,
+			ProductCode: "shop_fixture", AppID: fixtureShopApp, Sequence: 1, OriginRequestID: "req.shop.fixture." + eventID,
+			Resource: unifiedpay.PaymentOrderResource{PaymentOrderID: uuid.NewSHA1(uuid.NameSpaceOID, []byte(order.OutTradeNo)).String(),
+				ProductOrderNo: order.OutTradeNo, OrderType: order.OrderType, AmountFen: amountFen, PaidAmountFen: amountFen,
+				RefundableAmountFen: amountFen, Currency: "CNY", PaymentMethod: "alipay", Status: unifiedpay.StatusPaid,
+				ChannelOutTradeNo: "channel-" + strconv.FormatInt(id, 10), ChannelTransactionID: &transactionID, PaidAt: &now},
+		}
+		raw, err := json.Marshal(event)
+		if err != nil {
+			c.AbortWithStatus(500)
+			return
+		}
+		request, err := http.NewRequestWithContext(c.Request.Context(), http.MethodPost,
+			"http://"+os.Getenv("PHASE1A_CORE_FIXTURE_LISTEN")+"/api/v1/payment/webhook/unified", bytes.NewReader(raw))
+		if err != nil {
+			c.AbortWithStatus(500)
+			return
+		}
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set(unifiedpay.HeaderWebhookKeyID, fixtureShopWebhookKey)
+		request.Header.Set(unifiedpay.HeaderWebhookTimestamp, strconv.FormatInt(now.Unix(), 10))
+		request.Header.Set(unifiedpay.HeaderWebhookEventID, eventID)
+		request.Header.Set(unifiedpay.HeaderWebhookSignature, base64.StdEncoding.EncodeToString(ed25519.Sign(private,
+			[]byte(unifiedpay.WebhookSignaturePayload(fixtureShopWebhookKey, now.Unix(), eventID, raw)))))
+		res, err := (&http.Client{Timeout: 5 * time.Second}).Do(request)
+		if err != nil {
+			c.AbortWithStatus(502)
+			return
+		}
+		defer res.Body.Close()
+		c.JSON(res.StatusCode, gin.H{"event_id": eventID})
+	})
+	r.GET("/fixture-shop/orders/:id/:operation", gin.HandlerFunc(admin), func(c *gin.Context) {
+		id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+		if err != nil {
+			c.AbortWithStatus(400)
+			return
+		}
+		switch c.Param("operation") {
+		case "presentation":
+			order, err := client.PaymentOrder.Get(c.Request.Context(), id)
+			if err != nil {
+				response.ErrorFrom(c, err)
+				return
+			}
+			page, err := pay.AdminOrderPresentations(c.Request.Context(), []*dbent.PaymentOrder{order})
+			if err != nil {
+				response.ErrorFrom(c, err)
+				return
+			}
+			response.Success(c, gin.H{"can_open_shop_fulfillment": page[id].CanOpenShopFulfillment})
+		case "refund-review":
+			review, err := pay.ReviewRefund(c.Request.Context(), id)
+			if err != nil {
+				response.ErrorFrom(c, err)
+				return
+			}
+			response.Success(c, review)
+		default:
+			c.AbortWithStatus(404)
+		}
+	})
+	worker := service.NewShopNotificationService(shop, repository.NewLeaderLockCache(rdb), db)
+	worker.Start()
+	return worker.Stop
 }

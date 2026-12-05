@@ -65,6 +65,6 @@ if grep -q -- "--- SKIP:" "$logs/ext-race.log"; then
     exit 1
 fi
 
-for test in TestCrossProcessEchoRoundTrip TestCrossProcessRewardsCutoverAndRollback TestCrossProcessMonitorV3CutoverAndRollback; do
+for test in TestCrossProcessEchoRoundTrip TestCrossProcessRewardsCutoverAndRollback TestCrossProcessMonitorV3CutoverAndRollback TestCrossProcessShopCutoverAndRollback; do
     grep -Fq -- "--- PASS: $test (" "$logs/ext-race.log" || { echo "Missing passing test: $test" >&2; exit 1; }
 done
