@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
-import zhTeam from '@/i18n/locales/zh/team'
+import zhTeam from '@/i18n/locales/zh/fork/team'
 import {
   buildInviteShareUrl,
   computeBudgetState,
