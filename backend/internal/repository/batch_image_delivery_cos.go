@@ -57,10 +57,11 @@ func (batchImageCOSForbidOverwriteMiddleware) HandleBuild(
 }
 
 type batchImageCOSDeliveryStore struct {
-	client  *s3.Client
-	presign *s3.PresignClient
-	bucket  string
-	initErr error
+	client    *s3.Client
+	presign   *s3.PresignClient
+	cdnSigner *batchImageCDNSigner
+	bucket    string
+	initErr   error
 }
 
 var _ service.BatchImageDeliveryObjectStore = (*batchImageCOSDeliveryStore)(nil)
@@ -105,6 +106,18 @@ func provideBatchImageDeliveryObjectStore(cfg *config.Config, vaultClient *http.
 	}
 	if client != nil {
 		store.presign = s3.NewPresignClient(client)
+	}
+	if strings.TrimSpace(cfg.BatchImage.DeliveryCDNBaseURL) != "" || strings.TrimSpace(cfg.BatchImage.DeliveryCDNAuthKey) != "" {
+		signer, signerErr := newBatchImageCDNSigner(
+			cfg.BatchImage.DeliveryCDNBaseURL,
+			cfg.BatchImage.DeliveryCDNAuthKey,
+			cfg.BatchImage.DeliveryCDNExpireOffsetSeconds,
+			cfg.BatchImage.DeliveryCOSPrefix,
+		)
+		if signerErr != nil {
+			return nil, errors.New("initialize CDN delivery signer failed")
+		}
+		store.cdnSigner = signer
 	}
 	probeCtx, cancelProbe := context.WithTimeout(context.Background(), batchImageCOSStartupProbeTimeout)
 	probeErr := store.requireNeverVersionedBucket(probeCtx)
@@ -472,6 +485,13 @@ func (s *batchImageCOSDeliveryStore) PresignHead(ctx context.Context, key string
 func (s *batchImageCOSDeliveryStore) PresignGet(ctx context.Context, key, filename string, expires time.Duration) (string, error) {
 	if err := s.ready(); err != nil {
 		return "", err
+	}
+	if s.cdnSigner != nil {
+		signed, err := s.cdnSigner.SignGet(key, expires)
+		if err != nil {
+			return "", errors.New("presign CDN download failed")
+		}
+		return signed, nil
 	}
 	disposition := service.BatchImageContentDispositionAttachment(filename)
 	result, err := s.presign.PresignGetObject(ctx, &s3.GetObjectInput{

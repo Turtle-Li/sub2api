@@ -1,6 +1,11 @@
 import { assertSessionOwner } from '@/api/client'
 
 export const DIRECT_IMAGE_COS_ORIGIN = 'https://image-1309919944.cos.ap-shanghai.myqcloud.com'
+export const DIRECT_IMAGE_CDN_ORIGIN = 'https://img.totools.cn'
+export const ALLOWED_DIRECT_IMAGE_ORIGINS = new Set([
+  DIRECT_IMAGE_COS_ORIGIN,
+  DIRECT_IMAGE_CDN_ORIGIN,
+])
 export const DEFAULT_DIRECT_IMAGE_TIMEOUT_MS = 30_000
 
 const ALLOWED_DIRECT_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp'])
@@ -62,7 +67,7 @@ export function assertSafeDirectImageURL(rawUrl: unknown): URL {
     throw new DirectImageFetchError('DIRECT_IMAGE_URL_INVALID', '图片直连地址格式无效。')
   }
   if (
-    parsed.origin !== DIRECT_IMAGE_COS_ORIGIN ||
+    !ALLOWED_DIRECT_IMAGE_ORIGINS.has(parsed.origin) ||
     parsed.username !== '' ||
     parsed.password !== '' ||
     parsed.hash !== '' ||

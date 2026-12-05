@@ -380,9 +380,15 @@ type BatchImageConfig struct {
 	DeliveryCOSVaultAgentSocket        string `mapstructure:"delivery_cos_vault_agent_socket"`
 	DeliveryCOSPrefix                  string `mapstructure:"delivery_cos_prefix"`
 	DeliveryCOSForcePathStyle          bool   `mapstructure:"delivery_cos_force_path_style"`
-	ShanghaiDeliveryURL                string `mapstructure:"shanghai_delivery_url"`
-	ShanghaiDeliveryCanaryUserID       int64  `mapstructure:"shanghai_delivery_canary_user_id"`
-	ShanghaiDeliveryAllUsers           bool   `mapstructure:"shanghai_delivery_all_users"`
+	// DeliveryCDNBaseURL optionally routes end-user download URLs (/direct and
+	// /result-files) through a Tencent CDN domain backed by private COS origin
+	// access with Type-A SHA-256 timestamp authentication.
+	DeliveryCDNBaseURL             string `mapstructure:"delivery_cdn_base_url"`
+	DeliveryCDNAuthKey             string `mapstructure:"delivery_cdn_auth_key"`
+	DeliveryCDNExpireOffsetSeconds int    `mapstructure:"delivery_cdn_expire_offset_seconds"`
+	ShanghaiDeliveryURL            string `mapstructure:"shanghai_delivery_url"`
+	ShanghaiDeliveryCanaryUserID   int64  `mapstructure:"shanghai_delivery_canary_user_id"`
+	ShanghaiDeliveryAllUsers       bool   `mapstructure:"shanghai_delivery_all_users"`
 	// DirectCheckpointDelivery routes OpenAI-provider-backed batch jobs through
 	// DB source checkpoints and per-item COS delivery (with Shanghai jumpbox
 	// acceleration when enabled) instead of combined results.jsonl round-trips.
@@ -2725,6 +2731,9 @@ func setDefaults() {
 	viper.SetDefault("batch_image.shanghai_delivery_all_users", false)
 	viper.SetDefault("batch_image.direct_checkpoint_delivery", true)
 	viper.SetDefault("batch_image.delivery_cos_force_path_style", false)
+	viper.SetDefault("batch_image.delivery_cdn_base_url", "")
+	viper.SetDefault("batch_image.delivery_cdn_auth_key", "")
+	viper.SetDefault("batch_image.delivery_cdn_expire_offset_seconds", 0)
 	viper.SetDefault("image_upscale.enabled", false)
 	viper.SetDefault("image_upscale.aliyun_enabled", false)
 	viper.SetDefault("image_upscale.aliyun_agent_socket", "")
@@ -3830,6 +3839,9 @@ func (c *Config) Validate() error {
 	}
 	if strings.TrimSpace(c.BatchImage.DeliveryCOSAccessKeyID) != "" || strings.TrimSpace(c.BatchImage.DeliveryCOSSecretAccessKey) != "" {
 		return fmt.Errorf("batch_image raw COS credentials are not accepted; configure exact Vault references")
+	}
+	if err := validateBatchImageDeliveryCDNConfig(c.BatchImage); err != nil {
+		return err
 	}
 	if c.BatchImage.ShanghaiDeliveryAllUsers && (c.BatchImage.ShanghaiDeliveryURL == "" || c.BatchImage.ShanghaiDeliveryCanaryUserID != 0) {
 		return fmt.Errorf("batch_image.shanghai_delivery_all_users requires the private controller URL and no canary user ID")
@@ -4954,4 +4966,39 @@ func warnIfInsecureURL(field, raw string) {
 	if strings.EqualFold(u.Scheme, "http") {
 		slog.Warn("url uses http scheme; use https in production to avoid token leakage", "field", field)
 	}
+}
+
+func validateBatchImageDeliveryCDNConfig(cfg BatchImageConfig) error {
+	cdnBase := strings.TrimSpace(cfg.DeliveryCDNBaseURL)
+	cdnKey := cfg.DeliveryCDNAuthKey
+	cdnOffset := cfg.DeliveryCDNExpireOffsetSeconds
+	if cdnBase == "" && strings.TrimSpace(cdnKey) == "" && cdnOffset == 0 {
+		return nil
+	}
+	if cdnBase == "" || strings.TrimSpace(cdnKey) == "" {
+		return fmt.Errorf("batch_image.delivery_cdn_base_url and batch_image.delivery_cdn_auth_key must both be set when CDN delivery is enabled")
+	}
+	parsed, err := url.Parse(strings.TrimRight(cdnBase, "/"))
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil ||
+		parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return fmt.Errorf("batch_image.delivery_cdn_base_url must be a bare HTTPS origin")
+	}
+	if len(cdnKey) < 6 || len(cdnKey) > 32 {
+		return fmt.Errorf("batch_image.delivery_cdn_auth_key must be 6-32 ASCII alphanumeric characters")
+	}
+	for i := 0; i < len(cdnKey); i++ {
+		c := cdnKey[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+			continue
+		}
+		return fmt.Errorf("batch_image.delivery_cdn_auth_key must be 6-32 ASCII alphanumeric characters")
+	}
+	if cdnOffset < 0 || cdnOffset > 3600 {
+		return fmt.Errorf("batch_image.delivery_cdn_expire_offset_seconds must be between 0 and 3600")
+	}
+	cosPrefix := strings.Trim(strings.TrimSpace(cfg.DeliveryCOSPrefix), "/")
+	if cosPrefix == "" || strings.Contains(cosPrefix, "..") {
+		return fmt.Errorf("batch_image.delivery_cos_prefix must be valid when CDN delivery is enabled")
+	}
+	return nil
 }

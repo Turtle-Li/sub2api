@@ -38,6 +38,7 @@ const (
 	batchImageArchiveMetaCacheMaxEntries    = 512
 	batchImageDirectContentMaxTTL           = 2 * time.Minute
 	batchImageBrowserDirectCOSHost          = "image-1309919944.cos.ap-shanghai.myqcloud.com"
+	batchImageBrowserDirectCDNHost          = "img.totools.cn"
 	batchImagePresignRateLimitWindow        = time.Minute
 	batchImagePresignRateLimitMaxPerUser    = 60
 	batchImagePresignRateLimiterMaxUsers    = 4096
@@ -60,11 +61,10 @@ func isBrowserDirectImageURLAllowed(rawURL string) bool {
 	if err != nil {
 		return false
 	}
-	return parsed.Scheme == "https" &&
-		parsed.Host == batchImageBrowserDirectCOSHost &&
-		parsed.User == nil &&
-		parsed.Fragment == "" &&
-		parsed.RawQuery != ""
+	if parsed.Scheme != "https" || parsed.User != nil || parsed.Fragment != "" || parsed.RawQuery == "" {
+		return false
+	}
+	return parsed.Host == batchImageBrowserDirectCOSHost || parsed.Host == batchImageBrowserDirectCDNHost
 }
 
 func isBrowserDirectCOSConfigIncompatible(cfg *config.Config) bool {

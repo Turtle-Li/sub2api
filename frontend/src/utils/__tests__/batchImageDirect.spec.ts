@@ -2,6 +2,7 @@ import axios from 'axios'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   assertSafeDirectImageURL,
+  DIRECT_IMAGE_CDN_ORIGIN,
   DIRECT_IMAGE_COS_ORIGIN,
   DirectImageFetchError,
   fetchDirectImageBlob,
@@ -33,10 +34,21 @@ describe('assertSafeDirectImageURL', () => {
     expect(parsed.search).toContain('X-Amz-Signature=sig1')
   })
 
+  it('accepts exact Tencent CDN origin with signature query', () => {
+    const cdnUrl = `${DIRECT_IMAGE_CDN_ORIGIN}/sub2-batch-image/prod/imgbatch_1/hero.png?sign=1796500120-abcd-0-deadbeef`
+    const parsed = assertSafeDirectImageURL(cdnUrl)
+    expect(parsed.origin).toBe(DIRECT_IMAGE_CDN_ORIGIN)
+    expect(parsed.search).toContain('sign=1796500120-abcd-0-deadbeef')
+  })
+
   it.each([
     '',
     'not-a-url',
     'http://image-1309919944.cos.ap-shanghai.myqcloud.com/a.png?sig=1',
+    'http://img.totools.cn/a.png?sign=1',
+    'https://img.totools.cn/a.png',
+    'https://img.totools.cn:8443/a.png?sign=1',
+    'https://img.lumiai.totools.cn/a.png?sign=1',
     'https://other-bucket.cos.ap-shanghai.myqcloud.com/a.png?sig=1',
     'https://image-1309919944.cos.ap-shanghai.myqcloud.com:8443/a.png?sig=1',
     'https://image-1309919944.cos.ap-shanghai.myqcloud.com/a.png',
