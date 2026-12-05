@@ -124,7 +124,7 @@ export function studioAPI(route: number, signal: AbortSignal) {
       if (index !== 0) {
         return fetchProxied()
       }
-      const requestCapability = async (requestSignal: AbortSignal = config.signal) => (await apiClient.get<BatchImageContentURLCapability>(`${itemBase}/download-url`, {
+      const requestCapability = async (requestSignal: AbortSignal = config.signal) => (await apiClient.get<BatchImageContentURLCapability>(`${itemBase}/direct`, {
         ...config, signal: requestSignal, params: { image_index: index },
         ...(limit && { sessionUserId: limit.userId }),
       })).data

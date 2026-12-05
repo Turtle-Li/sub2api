@@ -171,7 +171,7 @@ describe('Image Studio session adapter', () => {
     expect(params.getAll('custom_id')).toEqual(['one'])
   })
 
-  it('fetches index 0 directly from COS when download-url returns direct capability', async () => {
+  it('fetches index 0 directly from COS when /direct returns direct capability', async () => {
     const task = { job: { id: 'a' }, item: { custom_id: 'one' } } as StudioTask
     const directUrl = 'https://image-1309919944.cos.ap-shanghai.myqcloud.com/a/one.png?X-Amz-Signature=sig'
     const pngBytes = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
@@ -185,7 +185,7 @@ describe('Image Studio session adapter', () => {
       expect(blob.size).toBe(pngBytes.byteLength)
       expect(apiClient.get).toHaveBeenCalledOnce()
       expect(apiClient.get).toHaveBeenCalledWith(
-        '/image-studio/batches/a/items/one/download-url',
+        '/image-studio/batches/a/items/one/direct',
         expect.objectContaining({ params: { image_index: 0 }, headers: { 'X-API-Key-ID': '42' } }),
       )
       expect(fetchSpy).toHaveBeenCalledWith(directUrl, expect.objectContaining({ credentials: 'omit', redirect: 'error' }))
@@ -203,7 +203,7 @@ describe('Image Studio session adapter', () => {
       .mockResolvedValueOnce({ data: { direct: false } })
       .mockResolvedValueOnce({ data: fallbackBlob })
     expect(await api.image(task, 0)).toBe(fallbackBlob)
-    expect(apiClient.get).toHaveBeenNthCalledWith(1, '/image-studio/wallet/batches/a/items/one/download-url', expect.anything())
+    expect(apiClient.get).toHaveBeenNthCalledWith(1, '/image-studio/wallet/batches/a/items/one/direct', expect.anything())
     expect(apiClient.get).toHaveBeenNthCalledWith(2, '/image-studio/wallet/batches/a/items/one/content', expect.objectContaining({ responseType: 'blob' }))
 
     vi.clearAllMocks()
