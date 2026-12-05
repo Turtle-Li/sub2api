@@ -2,8 +2,9 @@
 
 ## Project architecture, branches, and decoupling ledger
 
-- Before starting work on architecture, module decoupling (`services/sub2-ext`), `ext_bridge`, branch/worktree coordination, or Core slimming, read `docs/operations/PROJECT_ARCHITECTURE_AND_BRANCHES.md` for the authoritative repository map, host topology, active branches/commits, and per-module migration status.
-- **Mandatory update rule**: After completing every milestone, branch/commit batch, migration verification, or production cutover, update `docs/operations/PROJECT_ARCHITECTURE_AND_BRANCHES.md` (§3 commits/branches, §4 module status table, and §1/§5 if scope changed) so future conversations immediately see accurate live state.
+- **LIVE PRODUCTION SPLIT (read first before changing `shop`, `rewards`, `channel_monitor_v3`, or deploying)**: `echo`, `rewards` (checkin / farm / lottery / minigames / 75-card collection), `channel_monitor_v3`, and `shop` (products / SKUs / fulfillments / notifications / Daypass actions) are **LIVE in production on the standalone Silicon Valley microservice `services/sub2-ext/`** (`ykkk-sv`), fronted by Tokyo Core's `ext_bridge` over public-IP allowlisted TLS 1.3 mTLS. Legacy Core implementations under `backend/internal/service/` are retained only as pre-Phase-3 rollback code and do **not** serve live traffic for those modules (`ext` state). Editing only `backend/` without updating `services/sub2-ext/` (or deploying only Tokyo without rolling `ykkk-sv`) will have **no effect** on live `shop`/`rewards`/`monitor-v3` backend behavior.
+- Before starting work on `shop`, `rewards`, `channel_monitor_v3`, `services/sub2-ext`, `ext_bridge`, architecture, branches, or any production deployment, read `docs/operations/PROJECT_ARCHITECTURE_AND_BRANCHES.md` — especially **§4 Module Ledger** and **§6 Developer Change Routing & Dual-Host Release SOP** (exact directory ownership, `git archive` build for `ykkk-sv`, and GitHub Actions blue-green deploy for Tokyo).
+- **Mandatory update rule**: After completing every milestone, branch/commit batch, migration verification, or production cutover, update `docs/operations/PROJECT_ARCHITECTURE_AND_BRANCHES.md` (§3 commits/branches, §4 module status table, and §1/§5/§6 if scope changed) so future conversations immediately see accurate live state.
 - **Slimming gate**: Never remove legacy Core module code before the standalone `sub2-ext` module has passed full verification and production effect validation (Phase 3 post-cutover slimming).
 
 ## Membership titles
@@ -13,6 +14,7 @@
 
 ## Shop product catalog and SKU
 
+- **Live microservice ownership**: Production `shop` business logic (product/SKU CRUD, fulfillments, encryption, notifications, automatic actions, Daypass receiver client, and the 4 `shop_*` tables) now runs in **`services/sub2-ext/internal/shop/` + `services/sub2-ext/internal/shopaction/`** on Silicon Valley (`ykkk-sv`). Tokyo Core (`backend/` + `frontend/`) owns the SPA UI, `payment_orders` / payment gateways / refunds, auth/Step-Up middleware, `ext_bridge` proxying, and `/internal/v1/shop/*` narrow APIs. Before editing or releasing any shop change, check `docs/operations/PROJECT_ARCHITECTURE_AND_BRANCHES.md` §6 (keep Core legacy code in sync if rollback parity is needed before Phase 3, and deploy `sub2-ext` on `ykkk-sv` + Tokyo Core as required).
 - Read `docs/features/SHOP_UNIFIED_SKU_20261108.md` before changing shop product
   configuration, SKU selection/pricing or automatic delivery. It records pinned
   references, migration 274 and the paired DeepSeek receiver protocol. Preserve
@@ -28,6 +30,7 @@
 
 ## Model availability status
 
+- **Live microservice ownership**: Production `channel_monitor_v3` status/incident APIs, 3 config/category/component tables, and snapshot aggregation run in **`services/sub2-ext/internal/monitorv3/`** on Silicon Valley (`ykkk-sv`); Tokyo Core retains `group_probes` execution, `/mode`, Redis snapshot serving, and `/internal/v1/monitor/v3/*` sync endpoints. See `docs/operations/PROJECT_ARCHITECTURE_AND_BRANCHES.md` §6 before changing or deploying.
 - Before changing public/model availability, component history, incidents or
   monitor mode V3, read `docs/features/MODEL_AVAILABILITY_STATUS.md` for pinned
   source/test references and local privacy, authorization and statistics rules.

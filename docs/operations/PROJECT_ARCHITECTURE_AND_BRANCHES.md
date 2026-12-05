@@ -71,15 +71,15 @@ sub2api-src/
 
 ### 3.1 Remotes
 - `origin`：`https://github.com/Wei-Shaw/sub2api.git`（上游主线，当前基线 `v0.2.27` @ `4f41f253f4`）
-- `fork`：`Turtle-Li/sub2api`（个人主 fork，`fork/main` @ `ff5fcff2b7` 起，全 6/6 GitHub CI 绿灯且已蓝绿上线）
+- `fork`：`Turtle-Li/sub2api`（个人主 fork，生产发布唯一主干；东京 Core 与硅谷 `sub2-ext` 已对齐上线至 `4f4bf864a0`；最新含前端提交 `4bcb0fc15c`）
 - `ranxi`：`ranxi2001/Sub2API`（参考源）
 
 ### 3.2 当前活跃本地 Worktrees 与分支
 
 | 分支 | 位置 | 当前 HEAD | 用途与状态 |
 | --- | --- | --- | --- |
-| `main` | `/Users/lijiayu/auto_work/sub2 api/sub2api-src` | `ff5fcff2b7`（随后同步） | 主工作区主分支（已对齐 `fork/main` 并上线） |
-| **`t3/plugin-decoupling-phase-zero`**（当前解耦主分支） | `/Users/lijiayu/.t3/worktrees/sub2 api/t3-7cd55a14-a69d82984e0d0a78/sub2api-src` | `f8ed7ac67a` (+ 边车/台账提交) | **插件化与微服务解耦主分支**（Phase 0 + 1 + 2 已合入 `fork/main`、完成硅谷部署与全 4 模块线上切流实测验收，待观察稳定后进 Phase 3 精简） |
+| `main` | `/Users/lijiayu/auto_work/sub2 api/sub2api-src` | 与 `fork/main` 实时同步 | 主工作区主分支（线上正式发布主干） |
+| **`t3/plugin-decoupling-phase-zero`**（当前解耦主分支） | `/Users/lijiayu/.t3/worktrees/sub2 api/t3-7cd55a14-a69d82984e0d0a78/sub2api-src` | 与 `fork/main` 实时同步 | **插件化与微服务解耦主分支**（Phase 0 + 1 + 2 已合入 `fork/main`、完成硅谷部署与全 4 模块线上切流实测验收，待观察稳定后进 Phase 3 精简） |
 | `t3/team-workspace-budgets` | `/Users/lijiayu/.t3/worktrees/sub2 api/t3-7719f43d-26e54c66c80a0d49/sub2api-src` | `191261e49a` | 独立功能工作树（与 `fork/main` 对齐） |
 | `t3/llm-playground-design` | `/Users/lijiayu/.t3/worktrees/sub2 api/t3-a4c32193-316f28b6a70e9ed9/sub2api-src` | `33063fb31c` | Playground 设计分支 |
 | `t3/canvas-ai-storyboard-director` | `/Users/lijiayu/.t3/worktrees/sub2 api/t3-canvas-ai-storyboard-cd58627762f97fa9/sub2api-src` | `33063fb31c` | 无限画布 / 分镜优化分支（**按约定解耦期不触碰 `creative_canvas`**） |
@@ -111,8 +111,9 @@ sub2api-src/
 | **CI Clean** | `784ac11386` | `chore(ci): clear golangci-lint, eslint warnings, and fork migration count guard` | 一次性清零 17 处 `golangci-lint`、14 处前端 ESLint 错误 + 4 警告与迁移上限（81→83） ✅ |
 | **CI Shop IT** | `0f187f62ac` | `test(shop): auto-start disposable PG 18 and Redis 8.4 testcontainers when env DSN unset` | 无外置 DSN 时自动拉起一次性 PG 18 + Redis 8.4 testcontainers，消除 CI 跳过/失败 ✅ |
 | **Build Fix** | `ff5fcff2b7` | `fix(build): restore wire tool go.sum entries dropped during dubias upgrade` | 恢复 `wire` `go.sum`，GitHub CI run `47494956265` **6/6 全绿**，构建验签镜像 `sub2api:auto-20261205-000337-ff5fcff2` 上线东京 ✅ |
-| **Bridge Tuning** | `f8ed7ac67a` | `perf(deploy): pin IPv4 upstream, probe internal API health, and bound HAProxy threads/maxconn` | HAProxy `nbthread 1` / `maxconn 256` / `mem_limit 96m` + IPv4 固定上游 ✅ |
-| **Prod Cutover** | *本提交* | `docs(ops): record 4-module production cutover and sync mTLS bridge route.map templates` | 同步 `option http-server-close` + `route.map` 热重载模板，登记 `echo`/`channel_monitor_v3`/`rewards`/`shop` 全 4 模块线上切流实测验收 ✅ |
+| **Bridge Tuning** | `07a69c3442` | `perf(deploy): pin IPv4 upstream, probe internal API health, and bound HAProxy threads/maxconn` | HAProxy `nbthread 1` / `maxconn 256` / `mem_limit 96m` + IPv4 固定上游 ✅ |
+| **Prod Cutover** | `4f4bf864a0` | `docs(ops): record 4-module production cutover and sync mTLS bridge route.map templates` | 同步 `option http-server-close` + `route.map` 热重载模板，登记全 4 模块线上切流验收；双端（东京 `sub2api:auto-20261205-024808-4f4bf864` + 硅谷 `sub2-ext:4f4bf864a0-amd64` 含 `005_card_drop_seen.sql`）均已上线 ✅ |
+| **Release Playbook** | *本提交* | `docs(ops): add microservice ownership routing and dual-host release SOP to AGENTS.md and architecture guide` | 在 `AGENTS.md` 与本文档 §6 补齐新对话防踩坑路由表（`shop`/`rewards`/`monitor-v3` 归属硅谷 `sub2-ext`）与东京/硅谷双端发布 SOP ✅ |
 
 *(最新变更后若新增提交，请直接追加到本表末尾并刷新 HEAD。)*
 
@@ -153,7 +154,87 @@ sub2api-src/
 
 ---
 
-## 六、每次任务的文档更新规范（Update Protocol）
+## 六、新对话速查：改动位置路由表与双端发布 SOP
+
+> **给其他对话 / 新协作者的首要提醒**：线上 `echo`、`rewards`、`channel_monitor_v3`、`shop` 均已处于 `ext` 态，真实后端流量由硅谷独立微服务 **`services/sub2-ext/`** 承接；东京 `backend/` 内保留的同模块旧业务代码仅作 Phase 3 精简前的回滚兜底，**不会响应当前线上流量**。
+
+### 6.1 按业务模块定位代码与运行节点（先查表再动手）
+
+| 你要改的内容 | 线上实际运行位置 | 必须修改的代码目录 | 发布目标 |
+| --- | --- | --- | --- |
+| **自营商城（`shop`）后端业务**：商品/SKU/价格、履约单状态机、买家信息加解密、自动发卡/Daypass 客户端、邮件/飞书通知编排、4 张 `shop_*` 表 | 硅谷 `sub2-ext`（`ykkk-sv`） | `services/sub2-ext/internal/shop/`、`services/sub2-ext/internal/shopaction/`、`services/sub2-ext/internal/migrations/`（Phase 3 前若需保持 `core` 回滚兼容，按需同步 `backend/internal/service/shop*`） | **必须发布硅谷 `sub2-ext`**（若同步改了 `backend/` 或内部契约，再发东京 Core） |
+| **自营商城（`shop`）前端 / 支付 / 退款 / 鉴权 / 内部窄接口**：商城页面 UI、支付宝/微信/统一支付下单与回调、退款、`payment_orders`、Step-Up 合规守卫、`/api/v1/shop` 代理路由、`/internal/v1/shop/*` | 东京 Core（`sub2api-aws-candidate`） | `frontend/`、`backend/internal/server/routes/shop.go`、`backend/internal/handler/shop*`、`backend/internal/service/payment*` | **必须发布东京 Core** |
+| **互动奖励（`rewards`）后端业务**：签到、农场、转盘、小游戏、75 卡藏卡、开包、掉落已读状态、12 张奖励/藏卡表 | 硅谷 `sub2-ext`（`ykkk-sv`） | `services/sub2-ext/internal/rewards/`、`services/sub2-ext/internal/migrations/`（Phase 3 前按需同步 `backend/internal/service/rewards*`） | **必须发布硅谷 `sub2-ext`** |
+| **互动奖励（`rewards`）前端 / 主余额发放 / CSP / 掉卡投递**：游戏中心与图鉴前端、`bonus_credit` 主账本入账、CSP 策略、`RemoteCardDropSink`、`/internal/v1/rewards/*` | 东京 Core（`sub2api-aws-candidate`） | `frontend/`、`backend/internal/service/rewards_ext_*`、`backend/internal/server/middleware/security_headers.go` | **必须发布东京 Core**（若涉及 CSP 等默认值，同时核查线上 `config.yaml` 是否显式覆盖） |
+| **渠道监控 V3（`channel_monitor_v3`）后端**：配置/分类/组件 3 表、状态页与故障聚合、快照生成 | 硅谷 `sub2-ext`（`ykkk-sv`） | `services/sub2-ext/internal/monitorv3/`、`services/sub2-ext/internal/migrations/` | **必须发布硅谷 `sub2-ext`** |
+| **渠道监控 V3 前端 / 探针执行 / 模式切换**：状态页前端、`group_probes` 探测、`/mode`、Redis 快照读取、`/internal/v1/monitor/v3/*` | 东京 Core（`sub2api-aws-candidate`） | `frontend/`、`backend/internal/server/routes/channel_monitor_v3.go`、`backend/internal/service/channel_monitor_v3*` | **必须发布东京 Core** |
+| **Core 核心业务与其他未迁出模块**：API 代理网关、计费/订阅、用户/Team Workspace、Playground、`creative_canvas`、`model_trace`、`image_studio` / `video_studio` | 东京 Core（`sub2api-aws-candidate`；生图分发含上海节点） | `backend/`、`frontend/` | **仅需发布东京 Core** |
+
+### 6.2 分支与多对话并行协作规范
+- **统一发布主干**：`fork/main`（`Turtle-Li/sub2api` 的 `main`）是唯一的生产构建与发布分支。
+- **开始与推送前必做**：由于常有多个并行对话同时开发，每次开始改动及 `git push fork HEAD:main` 前，务必先执行 `git fetch fork main`，以快进或干净 rebase 合并最新 `fork/main`，**严禁强推（force push）或丢弃其他对话已推送的提交**。
+- **独立模块边界约束**：`services/sub2-ext/go.mod` 严禁引入 `github.com/Wei-Shaw/sub2api`；两地通过 `/internal/v1/*` 与 `/ext-internal/v1/*`（HMAC 签名 + TLS 1.3 mTLS）通信。
+
+### 6.3 硅谷 `sub2-ext` 发布 SOP（`ykkk-sv`）
+当改动涉及 `services/sub2-ext/` 时，按以下标准流程验证与滚动上线：
+1. **本地测试**：
+   ```bash
+   (cd services/sub2-ext && go test ./...)
+   ```
+   （若涉及双端联调契约变更，加跑 `services/sub2-ext/integration_test/run-local.sh`。）
+2. **使用 `git archive` 纯净打包上传并原生 `amd64` 构建上线**（**严禁在 macOS 上直接用 `tar -czf` 打包**，否则 AppleDouble 隐藏文件 `._*.sql` 会被 `//go:embed *.sql` 嵌进二进制导致 PostgreSQL 启动报 `invalid message format`！）：
+   ```bash
+   SHA=$(git rev-parse --short=10 HEAD)
+   git archive --format=tar "HEAD:services/sub2-ext" | gzip | \
+     ssh -o BatchMode=yes ykkk-sv "sudo rm -rf /tmp/sub2-ext-build-${SHA} && sudo mkdir -p /tmp/sub2-ext-build-${SHA} && sudo tar -xzf - -C /tmp/sub2-ext-build-${SHA}"
+
+   ssh -o BatchMode=yes ykkk-sv "sudo bash -s '${SHA}'" <<'EOF'
+   set -euo pipefail
+   SHA="$1"
+   TMPDIR="/tmp/sub2-ext-build-${SHA}"
+   trap 'rm -rf "${TMPDIR}"' EXIT
+   docker build -t "sub2-ext:${SHA}-amd64" "${TMPDIR}"
+   sed -i "s|^SUB2_EXT_IMAGE=.*|SUB2_EXT_IMAGE=sub2-ext:${SHA}-amd64|" /opt/sub2-ext/.env
+   cd /opt/sub2-ext
+   docker compose -f docker-compose.siliconvalley.public-mtls.yml up -d sub2-ext
+   sleep 3
+   docker logs --tail 15 sub2-ext-siliconvalley-sub2-ext-1
+   EOF
+   ```
+3. **上线后必验**：
+   - 从东京确认跨海 mTLS 探活返回 `200`：`ssh sub2api-aws-candidate 'curl -sS -w " HTTP=%{http_code}\n" http://172.20.0.250:18090/readyz'`；
+   - 若新增了 `services/sub2-ext/internal/migrations/00X_*.sql`，检查硅谷 `ext_schema_migrations` 确认已自动应用且 `sub2-ext` 日志零 WARN / 零 ERROR。
+
+### 6.4 东京 Core（前端 + 后端）发布 SOP（`sub2api-aws-candidate`）
+当改动涉及 `frontend/` 或 `backend/` 时，按以下官方流程发布（生产服务器严禁现场编译）：
+1. **推送并等待 CI 全绿**：推送至 `fork/main`，等待 GitHub Actions `CI` workflow（6/6 jobs）全部 `success`：
+   ```bash
+   FULL_SHA=$(git rev-parse HEAD)
+   gh -R Turtle-Li/sub2api run list --commit "${FULL_SHA}" --workflow CI
+   ```
+2. **触发官方构建与蓝绿发布**：
+   ```bash
+   gh -R Turtle-Li/sub2api workflow run sub2api-production-deploy.yml \
+     --ref main \
+     -f expected_commit="${FULL_SHA}" \
+     -f deployment_target=aws-candidate
+   ```
+3. **已知瞬时门禁补切处理**：若日志显示 `Archive digest and image identity verified` 已加载验签镜像 `sub2api:auto-...`，但随后 2 秒内因 `docker load` 解压引发瞬时 `memory_psi` 被 `before-start memory gate` 拒止，无需重跑构建——等数十秒 `psi` 归 0 后，直接在东京以该验签镜像调用官方切槽脚本即可：
+   ```bash
+   ssh sub2api-aws-candidate 'sudo bash -lc "set -a; . /etc/sub2api-autodeploy.env; set +a; /opt/sub2api/scripts/sub2api-server-release.sh --prebuilt <VERIFIED_IMAGE_TAG> <FULL_SHA> 0.2.27 \"\${SUB2API_PUBLIC_HEALTH_URL:-https://www.turtleligpt.com/health}\" retry-\$(date +%Y%m%d-%H%M%S)"'
+   ```
+4. **上线后必验**：
+   - 东京 `sub2-int-bridge-route-sync.path` 会毫秒级自动同步 `/etc/sub2api-release-router/route.map` 到 `/opt/sub2api/sub2-int-bridge/route/route.map` 并热重载 HAProxy，核对两文件一致；
+   - 验证 `/health`、`/api/v1/ext-echo/public` 及对应业务接口返回正常。
+
+### 6.5 跨端联动发布顺序与配置覆盖检查
+- **顺序原则（向后兼容）**：若一个需求同时改了 `services/sub2-ext/`（如新增列/扩展 API 字段）与 `frontend/` / `backend/`，**先发布硅谷 `sub2-ext`（确保新字段向后兼容旧前端），再推送并蓝绿发布东京 Core**。
+- **线上配置覆盖检查**：若改动修改了 `backend/internal/config/config.go` 的默认值（例如 CSP `DefaultCSPPolicy`、`ext_bridge` 等），务必检查东京生产 `/var/lib/docker/volumes/sub2api-candidate-data/_data/config.yaml` 是否显式写死了旧值，避免默认值更新被线上配置覆盖。
+- **绝对红线**：严禁修改生产 `/opt/sub2api/Caddyfile`、`deploy/aws-candidate/Caddyfile`、`compose.proxy.yml` 或东京 DB `sshd_config` / 5432 防火墙；严禁对硅谷开放东京 DB `5432`/`6379`。
+
+---
+
+## 七、每次任务的文档更新规范（Update Protocol）
 
 任何 Agent 或开发者在完成一个功能里程碑、分支操作、迁移验证或线上切流后，必须同步更新本文档：
 1. 在 **§3.3 分层提交索引** 追加新提交的 SHA、摘要与验证状态，并刷新 **§3.2 活跃分支表** 中的最新状态/推送状态；
