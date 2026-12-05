@@ -5,7 +5,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -13,7 +12,6 @@ import (
 	"time"
 
 	"github.com/Turtle-Li/sub2-ext/internal/coreclient"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 )
 
@@ -40,6 +38,7 @@ func (h monitorE2E) startCore(t *testing.T, tag, state string) func() {
 	require.NoError(t, json.Unmarshal(res.body, &h.tokens))
 	return stop
 }
+
 func (h monitorE2E) startExt(t *testing.T, tag string, paused bool) func() {
 	t.Helper()
 	stop := runProcess(t, h.ctx, filepath.Join(h.logs, "monitor-ext-"+tag+".log"), h.extBin, nil, map[string]string{
@@ -51,53 +50,12 @@ func (h monitorE2E) startExt(t *testing.T, tag string, paused bool) func() {
 	waitHTTP(t, h.client, "http://"+h.extAddr+"/readyz")
 	return stop
 }
-func (h monitorE2E) migrate(t *testing.T, tag, direction string, verify bool) {
-	t.Helper()
-	src, dst := os.Getenv("SUB2_EXT_E2E_MIGRATE_CORE_DSN"), os.Getenv("SUB2_EXT_E2E_MIGRATE_EXT_DSN")
-	require.NotEmpty(t, src)
-	require.NotEmpty(t, dst)
-	if direction == "ext-to-core" {
-		src, dst = dst, src
-	}
-	path := filepath.Join(h.logs, "monitor-migration-"+tag+".json")
-	flag := "--truncate-target"
-	if verify {
-		flag = "--verify-only"
-	}
-	cmd := exec.CommandContext(h.ctx, "python3", "../../../scripts/fork/migrate_sub2ext_monitor_v3.py", "--direction", direction, "--json-report", path, flag)
-	cmd.Env = append(os.Environ(), "PYTHONDONTWRITEBYTECODE=1", "SUB2_MIGRATE_SOURCE_DSN="+src, "SUB2_MIGRATE_TARGET_DSN="+dst)
-	result, err := cmd.CombinedOutput()
-	require.NoError(t, os.WriteFile(filepath.Join(h.logs, "monitor-migration-"+tag+".log"), result, 0600))
-	require.NoError(t, err, string(result))
-	raw, err := os.ReadFile(path)
-	require.NoError(t, err)
-	var report struct {
-		Verified     bool   `json:"verified"`
-		TargetCommit string `json:"target_commit"`
-		Tables       map[string]struct {
-			Source, Target json.RawMessage
-			PreCommit      json.RawMessage `json:"target_before_commit"`
-		} `json:"tables"`
-	}
-	require.NoError(t, json.Unmarshal(raw, &report))
-	require.True(t, report.Verified)
-	require.Len(t, report.Tables, 3)
-	for _, name := range []string{"channel_monitor_v3_config", "channel_monitor_v3_categories", "channel_monitor_v3_components"} {
-		entry, ok := report.Tables[name]
-		require.True(t, ok)
-		require.JSONEq(t, string(entry.Source), string(entry.Target), name)
-		if !verify {
-			require.JSONEq(t, string(entry.Source), string(entry.PreCommit), name)
-		}
-	}
-	if !verify {
-		require.Equal(t, "confirmed", report.TargetCommit)
-	}
-}
+
 func (h monitorE2E) adminCall(t *testing.T, method, path string, body any) rewardMap {
 	t.Helper()
 	return rewardObject(t, rewardData(t, h.call(t, method, monitorAdmin+path, "admin", body)))
 }
+
 func (h monitorE2E) modelStatus(t *testing.T, who, language string) response {
 	t.Helper()
 	req, err := http.NewRequestWithContext(h.ctx, "GET", "http://"+h.coreAddr+"/api/v1/model-status", nil)
@@ -115,22 +73,19 @@ func (h monitorE2E) modelStatus(t *testing.T, who, language string) response {
 	require.NoError(t, err)
 	return response{res.StatusCode, res.Header, raw}
 }
-func assertMonitorSequences(t *testing.T, db *pgxpool.Pool) {
-	t.Helper()
-	for _, table := range []string{"channel_monitor_v3_categories", "channel_monitor_v3_components"} {
-		next := scalar[int64](t, db, `SELECT last_value FROM `+table+`_id_seq`)
-		require.Equal(t, scalar[int64](t, db, `SELECT COALESCE(max(id),0)+1 FROM `+table), next)
-		require.False(t, scalar[bool](t, db, `SELECT is_called FROM `+table+`_id_seq`))
-	}
-}
 
 func TestCrossProcessMonitorV3CutoverAndRollback(t *testing.T) {
 	h := monitorE2E{newRewardsE2E(t)}
 	require.NoError(t, os.WriteFile(filepath.Join(h.keys, "bridge.json"), []byte(`{"secret":"`+strings.Repeat("core-bridge-", 3)+`","scopes":["monitor:proxy"]}`), 0600))
-	stopCore := h.startCore(t, "native", "core")
+
+	// Core in retired "core" state still handles /mode locally while failing closed
+	// with 503 MODULE_MOVED_TO_EXT on removed local routes and skipping probes.
+	stopCore := h.startCore(t, "retired-core", "core")
 	require.Equal(t, "v3", h.adminCall(t, "PUT", "/mode", rewardMap{"mode": "v3"})["mode"])
-	stopInit := h.startExt(t, "init", true)
-	stopInit()
+	rewardError(t, h.call(t, "GET", monitorPublic+"/status", "", nil), 503, "MODULE_MOVED_TO_EXT")
+	rewardError(t, h.call(t, "GET", monitorUser+"/status", "user", nil), 503, "MODULE_MOVED_TO_EXT")
+	rewardError(t, h.call(t, "GET", monitorAdmin+"/settings", "admin", nil), 503, "MODULE_MOVED_TO_EXT")
+	rewardError(t, h.call(t, "POST", monitorAdmin+"/categories", "admin", rewardMap{"name": "retired"}), 503, "MODULE_MOVED_TO_EXT")
 	user := h.uid(t, "user")
 	group := func(name string, exclusive bool, i18n string) int64 {
 		return scalar[int64](t, h.core, `INSERT INTO groups(name,platform,is_exclusive,rate_multiplier,i18n) VALUES ($1,'anthropic',$2,1.2,$3::jsonb) RETURNING id`, name, exclusive, i18n)
@@ -160,38 +115,22 @@ func TestCrossProcessMonitorV3CutoverAndRollback(t *testing.T) {
  VALUES ($1,'anthropic',$2,'claude-haiku-fixture',0,'ttft',2000,80),($1,'anthropic',$2,'claude-haiku-fixture',$3,'ttft',60000,1)`, good, publicID, user)
 	probe := scalar[int64](t, h.core, `INSERT INTO channel_monitor_v3_group_probes (group_id,model,slot_start,finished_at,outcome,account_id,latency_ms,first_token_ms,cache_input_tokens,cache_read_tokens,input_tokens,output_tokens,attempt_count)
  VALUES ($1,'claude-haiku-fixture',$2,$3,'success',$4,45,20,200,100,200,10,1) RETURNING id`, publicID, time.Now().UTC().Truncate(10*time.Minute).Add(-10*time.Minute), through.Add(-7*time.Minute), account)
-	cat := int64(h.adminCall(t, "POST", "/categories", rewardMap{"name": "Core seeded category"})["id"].(float64))
-	comp := func(id int64, name, visibility string) rewardMap {
-		return rewardMap{"category_id": cat, "group_id": id, "name": name, "visibility": visibility, "enabled": true, "show_multiplier": true}
-	}
-	shown := h.adminCall(t, "POST", "/components", comp(publicID, "Core public row", "public"))["id"]
-	h.adminCall(t, "POST", "/components", comp(viewerID, "Viewer assigned row", "group"))
-	h.adminCall(t, "POST", "/components", comp(hiddenID, "Private row not granted", "group"))
-	cfg := h.adminCall(t, "GET", "/settings", nil)["config"].(map[string]any)
-	cfg["group_probe"] = rewardMap{"enabled": true, "groups": []rewardMap{
-		{"group_id": publicID, "model": "claude-haiku-fixture", "enabled": true, "listed": true, "display_name": "Fixture display override"},
-		{"group_id": viewerID, "model": "claude-follower-fixture", "enabled": false, "listed": true, "source_group_id": publicID},
-		{"group_id": hiddenID, "model": "", "enabled": false, "listed": true},
-	}}
-	cfg["featured_component_id"], cfg["public_enabled"], cfg["footer_note"] = shown, true, "Core config before cutover"
-	cfg = h.adminCall(t, "PUT", "/config", cfg)
-	require.Contains(t, string(rewardData(t, h.call(t, "GET", monitorPublic+"/status", "", nil))), "Core public row")
-	t.Log("native Core: real groups, catalog, config, V2 facts, cache usage and probe fixture saved")
-
 	probeFingerprint := func() string {
 		return scalar[string](t, h.core, `SELECT COALESCE(jsonb_agg(to_jsonb(p) ORDER BY id)::text,'[]') FROM channel_monitor_v3_group_probes p WHERE group_id=$1`, publicID)
 	}
 	before := probeFingerprint()
-	stopCore()
-	stopCore = h.startCore(t, "freeze-forward", "frozen")
-	rewardError(t, h.call(t, "POST", monitorAdmin+"/categories", "admin", rewardMap{"name": "refused"}), 503, "MAINTENANCE_WINDOW")
-	rewardError(t, h.call(t, "PUT", monitorAdmin+"/mode", "admin", rewardMap{"mode": "v2"}), 503, "MAINTENANCE_WINDOW")
 	require.Equal(t, 204, h.call(t, "POST", "/fixture-run-probe-due", "", nil).status)
 	require.Equal(t, before, probeFingerprint())
-	h.migrate(t, "forward", "core-to-ext", false)
-	assertMonitorSequences(t, h.ext)
+	t.Log("retired core state: /mode works locally, removed routes return 503 MODULE_MOVED_TO_EXT, prober fails closed")
+
+	stopCore()
+	stopCore = h.startCore(t, "frozen", "frozen")
+	rewardError(t, h.call(t, "POST", monitorAdmin+"/categories", "admin", rewardMap{"name": "refused"}), 503, "MAINTENANCE_WINDOW")
+	rewardError(t, h.call(t, "PUT", monitorAdmin+"/mode", "admin", rewardMap{"mode": "v2"}), 503, "MAINTENANCE_WINDOW")
+	rewardError(t, h.call(t, "GET", monitorAdmin+"/settings", "admin", nil), 503, "MODULE_MOVED_TO_EXT")
+	require.Equal(t, 204, h.call(t, "POST", "/fixture-run-probe-due", "", nil).status)
 	require.Equal(t, before, probeFingerprint())
-	t.Log("frozen forward copy: three pre/post SHA-256 checks and sequence alignment; Core probe table unchanged")
+	t.Log("frozen state: writes and /mode blocked with MAINTENANCE_WINDOW; Core probe table unchanged")
 
 	stopCore()
 	stopCore = h.startCore(t, "remote", "ext")
@@ -223,14 +162,30 @@ func TestCrossProcessMonitorV3CutoverAndRollback(t *testing.T) {
 	waitScalar(t, h.ext, int64(1), `SELECT count(*) FROM ext_monitor_v3_v2_metrics WHERE group_id=$1 AND model='open-minute'`, publicID)
 	t.Log("extension sync: durable watermark, no open minute, next poll advances, cache, quota, lag, no Core account IDs")
 
+	cat := int64(h.adminCall(t, "POST", "/categories", rewardMap{"name": "Ext seeded category"})["id"].(float64))
+	comp := func(id int64, name, visibility string) rewardMap {
+		return rewardMap{"category_id": cat, "group_id": id, "name": name, "visibility": visibility, "enabled": true, "show_multiplier": true}
+	}
+	shown := h.adminCall(t, "POST", "/components", comp(publicID, "Ext public row", "public"))["id"]
+	h.adminCall(t, "POST", "/components", comp(viewerID, "Viewer assigned row", "group"))
+	h.adminCall(t, "POST", "/components", comp(hiddenID, "Private row not granted", "group"))
+	cfg := h.adminCall(t, "GET", "/settings", nil)["config"].(map[string]any)
+	cfg["group_probe"] = rewardMap{"enabled": true, "groups": []rewardMap{
+		{"group_id": publicID, "model": "claude-haiku-fixture", "enabled": true, "listed": true, "display_name": "Fixture display override"},
+		{"group_id": viewerID, "model": "claude-follower-fixture", "enabled": false, "listed": true, "source_group_id": publicID},
+		{"group_id": hiddenID, "model": "", "enabled": false, "listed": true},
+	}}
+	cfg["featured_component_id"], cfg["public_enabled"], cfg["footer_note"] = shown, true, "Ext config live"
+	cfg = h.adminCall(t, "PUT", "/config", cfg)
+
 	pub := h.call(t, "GET", monitorPublic+"/status", "", nil)
 	require.Contains(t, pub.header.Get("Cache-Control"), "no-store")
 	pubJSON := string(rewardData(t, pub))
-	require.Contains(t, pubJSON, "Core public row")
+	require.Contains(t, pubJSON, "Ext public row")
 	require.NotContains(t, pubJSON, "Viewer assigned row")
 	inc := h.call(t, "GET", monitorPublic+"/incidents", "", nil)
 	require.Contains(t, inc.header.Get("Cache-Control"), "no-store")
-	require.Contains(t, string(rewardData(t, inc)), "Core public row")
+	require.Contains(t, string(rewardData(t, inc)), "Ext public row")
 	entitled := string(rewardData(t, h.call(t, "GET", monitorUser+"/status", "user", nil)))
 	require.Contains(t, entitled, "Viewer assigned row")
 	require.Contains(t, entitled, `"multiplier":0.55`)
@@ -244,7 +199,7 @@ func TestCrossProcessMonitorV3CutoverAndRollback(t *testing.T) {
 	t.Log("Core bridge: anonymous status/incidents, asserted group scope/personal rate, restricted-admin denial, local /mode")
 
 	cfg = h.adminCall(t, "GET", "/settings", nil)["config"].(map[string]any)
-	cfg["footer_note"] = "Ext config survives rollback"
+	cfg["footer_note"] = "Ext config synced to Core"
 	cfg = h.adminCall(t, "PUT", "/config", cfg)
 	rev := int64(cfg["version"].(float64))
 	waitScalar(t, h.core, rev, `SELECT COALESCE((SELECT (value::jsonb->>'revision')::bigint FROM settings WHERE key=$1),0)`, probeSnapshotKey)
@@ -287,32 +242,14 @@ func TestCrossProcessMonitorV3CutoverAndRollback(t *testing.T) {
 	newComp := comp(viewerID, "Extension-only component", "group")
 	newComp["category_id"] = extCat
 	h.adminCall(t, "POST", "/components", newComp)
-	maxCat := scalar[int64](t, h.ext, `SELECT max(id) FROM channel_monitor_v3_categories`)
-	maxComp := scalar[int64](t, h.ext, `SELECT max(id) FROM channel_monitor_v3_components`)
 	t.Log("Redis snapshot: real localized Model Status, override, quota, and anonymous opt-out with authenticated access")
 
 	stopExt()
 	stopExt = h.startExt(t, "paused", true)
 	rewardError(t, h.call(t, "POST", monitorAdmin+"/categories", "admin", rewardMap{"name": "blocked in paused Ext"}), 503, "MAINTENANCE_WINDOW")
-	stopCore()
-	stopCore = h.startCore(t, "freeze-back", "frozen")
-	before = probeFingerprint()
-	h.migrate(t, "rollback", "ext-to-core", false)
-	assertMonitorSequences(t, h.core)
-	h.migrate(t, "verify-rollback", "ext-to-core", true)
-	require.Equal(t, before, probeFingerprint())
-	stopCore()
-	stopCore = h.startCore(t, "native-rollback", "core")
-	saved := string(rewardData(t, h.call(t, "GET", monitorAdmin+"/settings", "admin", nil)))
-	for _, name := range []string{"Extension-only category", "Extension-only component", "Ext config survives rollback"} {
-		require.Contains(t, saved, name)
-	}
-	require.EqualValues(t, maxCat+1, h.adminCall(t, "POST", "/categories", rewardMap{"name": "Core resumed category"})["id"])
-	require.EqualValues(t, maxComp+1, h.adminCall(t, "POST", "/components", comp(publicID, "Core resumed component", "public"))["id"])
-	require.Equal(t, before, probeFingerprint())
 	stopExt()
 	stopCore()
-	t.Log("frozen rollback: three verified tables, preserved Core probe history, next native IDs above migrated maxima")
+	t.Log("paused ext maintenance gate verified cleanly")
 }
 
 // Keep this assertion at the wire level: JSON tags and optional fields are the

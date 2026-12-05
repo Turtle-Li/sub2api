@@ -74,7 +74,7 @@ func newExtMonitorFixture(t *testing.T) *extMonitorFixture {
 	email := service.NewNotificationEmailService(settings, service.NewEmailService(settings, nil))
 	ext := service.ProvideExtMonitorV3(cfg, integrationDB, rdb, ops, email)
 	s := service.ProvideChannelMonitorV3Service(repo, groups, ext)
-	h := handler.NewChannelMonitorV3Handler(s, nil, settingsSvc)
+	h := handler.NewChannelMonitorV3Handler(s, settingsSvc)
 	engine := gin.New()
 	routes.RegisterForkRootRoutes(routes.RootScope{Engine: engine, V1: engine.Group("/api/v1"), Cfg: cfg,
 		Handlers: &handler.Handlers{ChannelMonitorV3: h}, InternalDeps: &routes.ForkInternalServerDeps{HMAC: middleware.NewInternalHMAC(cfg.InternalAPI, cfg.InternalAPI, pgRewardsNonce{rdb})}})

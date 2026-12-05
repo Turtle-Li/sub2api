@@ -64,7 +64,7 @@ func TestChannelMonitorV3ExtRoutingByState(t *testing.T) {
 			bridge := middleware.NewExtBridgeProxy(cfg, identity, identity, identity)
 			settings := &monitorV3RouteSettings{channelMonitorRouteSettingRepoStub{values: map[string]string{service.SettingKeyChannelMonitorMode: "v3", service.SettingKeyChannelMonitorEnabled: "true"}}}
 			settingSvc := service.NewSettingService(settings, &config.Config{})
-			h := &handler.Handlers{ChannelMonitorV3: handler.NewChannelMonitorV3Handler(service.NewChannelMonitorV3Service(monitorV3RouteRepo{}, nil), nil, settingSvc)}
+			h := &handler.Handlers{ChannelMonitorV3: handler.NewChannelMonitorV3Handler(service.NewChannelMonitorV3Service(nil, nil), settingSvc)}
 			r := gin.New()
 			v1 := r.Group("/api/v1")
 			registerForkPublicV1Routes(PublicV1Scope{V1: v1, Handlers: h, SettingService: settingSvc, ExtBridge: bridge})
@@ -119,14 +119,20 @@ func TestChannelMonitorV3ExtRoutingByState(t *testing.T) {
 				require.Equal(t, "/api/v1"+path, w.Header().Get("X-Test-Extension"))
 				require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
 			}
+			assertMovedToExt := func(w *httptest.ResponseRecorder) {
+				t.Helper()
+				require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+				require.Contains(t, w.Body.String(), "MODULE_MOVED_TO_EXT")
+				require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+			}
 			for _, suffix := range []string{"/status", "/incidents"} {
 				pub, userPath := "/public/channel-monitor-v3"+suffix, "/channel-monitor-v3"+suffix
 				if scenario == "ext" {
 					assertForwarded(call("GET", pub, "jwt", ""), pub)
 					assertForwarded(call("GET", userPath, "jwt", ""), userPath)
 				} else {
-					require.Equal(t, 404, call("GET", pub, "", "").Code)
-					require.Equal(t, 404, call("GET", userPath, "admin-user", "").Code)
+					assertMovedToExt(call("GET", pub, "", ""))
+					assertMovedToExt(call("GET", userPath, "admin-user", ""))
 				}
 				require.Equal(t, 401, call("GET", userPath, "", "").Code)
 			}
@@ -135,29 +141,31 @@ func TestChannelMonitorV3ExtRoutingByState(t *testing.T) {
 				if scenario == "ext" {
 					assertForwarded(w, adminPrefix+path)
 				} else {
-					require.Equal(t, 404, w.Code, w.Body.String())
+					assertMovedToExt(w)
 				}
 			}
-			if scenario == "frozen" || scenario == "ext" {
-				for _, write := range []struct{ method, path string }{
-					{"PUT", "/config"}, {"POST", "/categories"}, {"PUT", "/categories/1"}, {"DELETE", "/categories/1"},
-					{"POST", "/components"}, {"PUT", "/components/1"}, {"DELETE", "/components/1"}, {"POST", "/reorder"},
-				} {
-					w := call(write.method, adminPrefix+write.path, "jwt", `{}`)
-					if scenario == "frozen" {
-						require.Equal(t, 503, w.Code)
-						require.Contains(t, w.Body.String(), "MAINTENANCE_WINDOW")
-					} else {
-						assertForwarded(w, adminPrefix+write.path)
-						for _, auth := range []string{"key", "restricted"} {
-							require.Equal(t, 403, call(write.method, adminPrefix+write.path, auth, `{}`).Code)
-						}
+			for _, write := range []struct{ method, path string }{
+				{"PUT", "/config"}, {"POST", "/categories"}, {"PUT", "/categories/1"}, {"DELETE", "/categories/1"},
+				{"POST", "/components"}, {"PUT", "/components/1"}, {"DELETE", "/components/1"}, {"POST", "/reorder"},
+			} {
+				w := call(write.method, adminPrefix+write.path, "jwt", `{}`)
+				switch scenario {
+				case "ext":
+					assertForwarded(w, adminPrefix+write.path)
+					for _, auth := range []string{"key", "restricted"} {
+						require.Equal(t, 403, call(write.method, adminPrefix+write.path, auth, `{}`).Code)
 					}
+				case "frozen":
+					require.Equal(t, 503, w.Code)
+					require.Contains(t, w.Body.String(), "MAINTENANCE_WINDOW")
+				default:
+					assertMovedToExt(w)
 				}
 			}
 			mode := call("PUT", adminPrefix+"/mode", "jwt", `{"mode":"v2"}`)
 			if scenario == "frozen" {
 				require.Equal(t, 503, mode.Code)
+				require.Contains(t, mode.Body.String(), "MAINTENANCE_WINDOW")
 				return
 			}
 			require.Equal(t, 200, mode.Code, mode.Body.String())
@@ -187,14 +195,6 @@ func (r *monitorV3RouteSettings) GetAll(context.Context) (map[string]string, err
 	return r.values, nil
 }
 
-type monitorV3RouteRepo struct {
-	service.ChannelMonitorV3Repository
-}
-
-func (monitorV3RouteRepo) GetConfig(context.Context) (*service.ChannelMonitorV3Config, error) {
-	return nil, service.ErrChannelMonitorV3NotFound
-}
-
 func TestChannelMonitorV3PublicRouteGuards(t *testing.T) {
 	for _, tc := range []struct {
 		name, mode       string
@@ -202,13 +202,13 @@ func TestChannelMonitorV3PublicRouteGuards(t *testing.T) {
 		want             int
 	}{
 		{"disabled", "v3", false, false, 403}, {"v2", "v2", true, false, 403},
-		{"backend", "v3", true, true, 403}, {"active reaches opt-in", "v3", true, false, 404},
+		{"backend", "v3", true, true, 403}, {"active reaches moved-to-ext", "v3", true, false, 503},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := &monitorV3RouteSettings{channelMonitorRouteSettingRepoStub{values: map[string]string{}}}
 			settings := service.NewSettingService(repo, &config.Config{})
 			require.NoError(t, settings.UpdateSettings(context.Background(), &service.SystemSettings{ChannelMonitorEnabled: tc.enabled, ChannelMonitorMode: tc.mode, BackendModeEnabled: tc.backend}))
-			h := &handler.Handlers{ChannelMonitorV3: handler.NewChannelMonitorV3Handler(service.NewChannelMonitorV3Service(monitorV3RouteRepo{}, nil), nil, settings)}
+			h := &handler.Handlers{ChannelMonitorV3: handler.NewChannelMonitorV3Handler(service.NewChannelMonitorV3Service(nil, nil), settings)}
 			r := gin.New()
 			registerChannelMonitorV3PublicRoutes(r.Group("/api/v1"), h, settings, nil)
 			for _, path := range []string{"/status", "/incidents"} {
@@ -228,14 +228,10 @@ func TestChannelMonitorV3PublicRouteRateLimit(t *testing.T) {
 	redisServer := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: redisServer.Addr()})
 	t.Cleanup(func() { require.NoError(t, client.Close()) })
-	h := &handler.Handlers{ChannelMonitorV3: handler.NewChannelMonitorV3Handler(service.NewChannelMonitorV3Service(monitorV3RouteRepo{}, nil), nil, settings)}
+	h := &handler.Handlers{ChannelMonitorV3: handler.NewChannelMonitorV3Handler(service.NewChannelMonitorV3Service(nil, nil), settings)}
 	r := gin.New()
 	registerChannelMonitorV3PublicRoutes(r.Group("/api/v1"), h, settings, middleware.NewPanelRateLimiter(client, settings))
-	registerChannelMonitorV3UserRoutes(r.Group("/api/v1"), h, settings, nil)
-	unauthorized := httptest.NewRecorder()
-	r.ServeHTTP(unauthorized, httptest.NewRequest("GET", "/api/v1/channel-monitor-v3/status", nil))
-	require.Equal(t, 401, unauthorized.Code)
-	for _, want := range []int{404, 429} {
+	for _, want := range []int{503, 429} {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest("GET", "/api/v1/public/channel-monitor-v3/status", nil)
 		req.RemoteAddr = "8.8.8.8:1234"

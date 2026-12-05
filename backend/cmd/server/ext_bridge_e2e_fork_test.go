@@ -292,7 +292,7 @@ func registerMonitorV3Fixture(t *testing.T, ctx context.Context, r *gin.Engine, 
 	ext := service.ProvideExtMonitorV3(cfg, db, rdb, nil, nil)
 	monitor := service.ProvideChannelMonitorV3Service(monitorRepo, groups, ext)
 	access := service.NewAPIKeyService(repository.NewAPIKeyRepository(client, db), users, groups, repository.NewUserSubscriptionRepository(client), rates, nil, cfg)
-	handlers.ChannelMonitorV3 = handler.NewChannelMonitorV3Handler(monitor, access, settings)
+	handlers.ChannelMonitorV3 = handler.NewChannelMonitorV3Handler(monitor, settings)
 	handlers.ModelPlaza = handler.NewModelPlazaHandler(nil, access, settings, monitor)
 	handlers.OpenAIGateway = &handler.OpenAIGatewayHandler{}
 	handlers.Admin = &handler.AdminHandlers{Account: &admin.AccountHandler{}}

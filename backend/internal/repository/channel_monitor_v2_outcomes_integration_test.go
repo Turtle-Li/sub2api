@@ -102,11 +102,15 @@ func TestChannelMonitorV2AggregatesHTTPFinalOutcomeOnce(t *testing.T) {
 	require.Len(t, facts.Latency, 1)
 	require.EqualValues(t, 3, facts.Latency[0].Count)
 
-	ranged, err := v3.RangeFacts(ctx, []int64{group.ID}, start, start.Add(time.Hour))
+	var rollupSuccess, rollupErrors int64
+	err = integrationDB.QueryRowContext(ctx, `
+		SELECT SUM(success_requests), SUM(error_requests)
+		FROM channel_monitor_v2_metrics_rollup
+		WHERE bucket_seconds = 3600 AND group_id = $1 AND bucket_start >= $2 AND bucket_start < $3
+	`, group.ID, start, start.Add(time.Hour)).Scan(&rollupSuccess, &rollupErrors)
 	require.NoError(t, err)
-	require.Len(t, ranged.Metrics, 1)
-	require.EqualValues(t, 3, ranged.Metrics[0].Success)
-	require.EqualValues(t, 2, ranged.Metrics[0].Errors)
+	require.EqualValues(t, 3, rollupSuccess)
+	require.EqualValues(t, 2, rollupErrors)
 
 	var userSuccess, userErrors, outputTokens, userTTFT, userDuration int64
 	err = integrationDB.QueryRowContext(ctx, `

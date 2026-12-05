@@ -31,7 +31,6 @@ type channelMonitorV3ProbeExecutor interface {
 }
 
 type ChannelMonitorV3GroupProber struct {
-	repo          ChannelMonitorV3Repository
 	ext           *ExtMonitorV3
 	probes        ChannelMonitorV3GroupProbeRepository
 	groups        channelMonitorV3Groups
@@ -55,7 +54,7 @@ func NewChannelMonitorV3GroupProber(repo ChannelMonitorV3Repository, groups Grou
 	gateway *GatewayService, openai *OpenAIGatewayService, concurrency *ConcurrencyService, db *sql.DB, ops *OpsService, email *NotificationEmailService, extension ...*ExtMonitorV3) *ChannelMonitorV3GroupProber {
 	ctx, cancel := context.WithCancel(context.Background())
 	probes, _ := repo.(ChannelMonitorV3GroupProbeRepository)
-	p := &ChannelMonitorV3GroupProber{repo: repo, probes: probes, groups: groups, settings: settings,
+	p := &ChannelMonitorV3GroupProber{probes: probes, groups: groups, settings: settings,
 		executor: &channelMonitorV3GatewayProbe{gateway: gateway, openai: openai, concurrency: concurrency},
 		lock:     newSingletonJobLock(nil, db, "channel-monitor-v3-group-probes", 2*time.Minute), ops: ops, email: email,
 		emailLimiter: newSlidingWindowLimiter(0, time.Hour), ctx: ctx, cancel: cancel,
@@ -96,14 +95,10 @@ func (p *ChannelMonitorV3GroupProber) Start() {
 }
 
 func (p *ChannelMonitorV3GroupProber) probeConfig(ctx context.Context) (*ChannelMonitorV3Config, error) {
-	switch p.ext.ModuleState() {
-	case "ext":
+	if p.ext.ModuleState() == "ext" {
 		return p.ext.activeProbeConfig(ctx)
-	case "frozen":
-		return nil, errExtMonitorProbeUnavailable
-	default:
-		return p.repo.GetConfig(ctx)
 	}
+	return nil, errExtMonitorProbeUnavailable
 }
 
 func (p *ChannelMonitorV3GroupProber) Stop() {
@@ -287,11 +282,9 @@ func (p *ChannelMonitorV3GroupProber) notify(ctx context.Context, result Channel
 	if p.ops == nil || p.email == nil || result.Outcome == "cancelled" {
 		return
 	}
-	if p.ext.ModuleState() != "core" {
-		current, err := p.probeConfig(ctx)
-		if err != nil || !p.allowed(ctx, current) || !channelMonitorV3ProbeTargetEnabled(current, result.GroupID, result.Model) {
-			return
-		}
+	current, err := p.probeConfig(ctx)
+	if err != nil || !p.allowed(ctx, current) || !channelMonitorV3ProbeTargetEnabled(current, result.GroupID, result.Model) {
+		return
 	}
 	previous, err := p.probes.GroupProbes(ctx, []int64{result.GroupID}, result.Slot.Add(-24*time.Hour), result.Slot)
 	if err != nil {

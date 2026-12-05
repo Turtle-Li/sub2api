@@ -1,6 +1,8 @@
 package routes
 
 import (
+	"net/http"
+
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -19,62 +21,60 @@ func channelMonitorModeV3Guard(settings *service.SettingService) gin.HandlerFunc
 	}
 }
 
-func registerChannelMonitorV3PublicRoutes(v1 *gin.RouterGroup, h *handler.Handlers, settings *service.SettingService, limiter *middleware.PanelRateLimiter, bridges ...*middleware.ExtBridgeProxy) {
-	monitor := v1.Group("/public/channel-monitor-v3")
-	monitor.Use(limiter.PublicIP(), middleware.BackendModeUserGuard(settings), channelMonitorModeV3Guard(settings))
-	if bridge := firstExtBridge(bridges); bridge != nil && bridge.ModuleState(service.ExtMonitorV3Module) == "ext" {
-		forward := bridge.Middleware(service.ExtMonitorV3Module, false)
-		monitor.GET("/status", forward)
-		monitor.GET("/incidents", forward)
-		return
-	}
-	monitor.GET("/status", h.ChannelMonitorV3.PublicStatus)
-	monitor.GET("/incidents", h.ChannelMonitorV3.PublicIncidents)
+func channelMonitorV3MovedToExt(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	middleware.AbortWithError(c, http.StatusServiceUnavailable, "MODULE_MOVED_TO_EXT", "Channel monitor v3 is served by the extension service")
 }
 
-func registerChannelMonitorV3UserRoutes(auth *gin.RouterGroup, h *handler.Handlers, settings *service.SettingService, limiter *middleware.PanelRateLimiter, bridges ...*middleware.ExtBridgeProxy) {
+func registerChannelMonitorV3PublicRoutes(v1 *gin.RouterGroup, _ *handler.Handlers, settings *service.SettingService, limiter *middleware.PanelRateLimiter, bridges ...*middleware.ExtBridgeProxy) {
+	monitor := v1.Group("/public/channel-monitor-v3")
+	monitor.Use(limiter.PublicIP(), middleware.BackendModeUserGuard(settings), channelMonitorModeV3Guard(settings))
+	target := channelMonitorV3MovedToExt
+	if bridge := firstExtBridge(bridges); bridge != nil && bridge.ModuleState(service.ExtMonitorV3Module) == "ext" {
+		target = bridge.Middleware(service.ExtMonitorV3Module, false)
+	}
+	monitor.GET("/status", target)
+	monitor.GET("/incidents", target)
+}
+
+func registerChannelMonitorV3UserRoutes(auth *gin.RouterGroup, _ *handler.Handlers, settings *service.SettingService, limiter *middleware.PanelRateLimiter, bridges ...*middleware.ExtBridgeProxy) {
 	monitor := auth.Group("/channel-monitor-v3")
 	monitor.Use(limiter.Heavy(), channelMonitorModeV3Guard(settings))
+	target := channelMonitorV3MovedToExt
 	if bridge := firstExtBridge(bridges); bridge != nil && bridge.ModuleState(service.ExtMonitorV3Module) == "ext" {
-		forward := bridge.Middleware(service.ExtMonitorV3Module, true)
-		monitor.GET("/status", forward)
-		monitor.GET("/incidents", forward)
-		return
+		target = bridge.Middleware(service.ExtMonitorV3Module, true)
 	}
-	monitor.GET("/status", h.ChannelMonitorV3.Status)
-	monitor.GET("/incidents", h.ChannelMonitorV3.Incidents)
+	monitor.GET("/status", target)
+	monitor.GET("/incidents", target)
 }
 
 func registerChannelMonitorV3AdminRoutes(admin *gin.RouterGroup, h *handler.Handlers, bridges ...*middleware.ExtBridgeProxy) {
 	monitor := admin.Group("/channel-monitor-v3")
-	read := func(local gin.HandlerFunc) []gin.HandlerFunc { return []gin.HandlerFunc{local} }
-	write, mode := read, read(h.ChannelMonitorV3.SetMode)
+	read := []gin.HandlerFunc{channelMonitorV3MovedToExt}
+	write := []gin.HandlerFunc{channelMonitorV3MovedToExt}
+	mode := []gin.HandlerFunc{h.ChannelMonitorV3.SetMode}
 	if bridge := firstExtBridge(bridges); bridge != nil {
 		switch bridge.ModuleState(service.ExtMonitorV3Module) {
 		case "ext":
-			read = func(gin.HandlerFunc) []gin.HandlerFunc {
-				return []gin.HandlerFunc{middleware.RequireFullExtAdminJWT, bridge.Middleware(service.ExtMonitorV3Module, true)}
-			}
+			read = []gin.HandlerFunc{middleware.RequireFullExtAdminJWT, bridge.Middleware(service.ExtMonitorV3Module, true)}
 			write = read
 		case "frozen":
-			write = func(gin.HandlerFunc) []gin.HandlerFunc {
-				return []gin.HandlerFunc{bridge.Middleware(service.ExtMonitorV3Module, true)}
-			}
-			mode = write(nil)
+			write = []gin.HandlerFunc{bridge.Middleware(service.ExtMonitorV3Module, true)}
+			mode = write
 		}
 	}
 	monitor.PUT("/mode", mode...)
-	monitor.GET("/settings", read(h.ChannelMonitorV3.GetSettings)...)
-	monitor.PUT("/config", write(h.ChannelMonitorV3.UpdateConfig)...)
-	monitor.POST("/categories", write(h.ChannelMonitorV3.CreateCategory)...)
-	monitor.PUT("/categories/:id", write(h.ChannelMonitorV3.UpdateCategory)...)
-	monitor.DELETE("/categories/:id", write(h.ChannelMonitorV3.DeleteCategory)...)
-	monitor.POST("/components", write(h.ChannelMonitorV3.CreateComponent)...)
-	monitor.PUT("/components/:id", write(h.ChannelMonitorV3.UpdateComponent)...)
-	monitor.DELETE("/components/:id", write(h.ChannelMonitorV3.DeleteComponent)...)
-	monitor.POST("/reorder", write(h.ChannelMonitorV3.Reorder)...)
-	monitor.GET("/status", read(h.ChannelMonitorV3.Status)...)
-	monitor.GET("/incidents", read(h.ChannelMonitorV3.Incidents)...)
+	monitor.GET("/settings", read...)
+	monitor.PUT("/config", write...)
+	monitor.POST("/categories", write...)
+	monitor.PUT("/categories/:id", write...)
+	monitor.DELETE("/categories/:id", write...)
+	monitor.POST("/components", write...)
+	monitor.PUT("/components/:id", write...)
+	monitor.DELETE("/components/:id", write...)
+	monitor.POST("/reorder", write...)
+	monitor.GET("/status", read...)
+	monitor.GET("/incidents", read...)
 }
 
 func registerInternalMonitorV3Routes(s RootScope) {

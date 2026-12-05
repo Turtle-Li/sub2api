@@ -69,12 +69,6 @@ type ChannelMonitorV3GroupProbeRepository interface {
 	PruneGroupProbes(context.Context, time.Time) error
 }
 
-func (s *ChannelMonitorV3Service) validateGroupProbes(ctx context.Context, cfg *ChannelMonitorV3GroupProbeConfig) error {
-	return s.validateGroupProbesWithPrevious(ctx, cfg, func(ctx context.Context) (*ChannelMonitorV3Config, error) {
-		return s.repo.GetConfig(ctx)
-	})
-}
-
 func (s *ChannelMonitorV3Service) validateGroupProbesWithPrevious(ctx context.Context, cfg *ChannelMonitorV3GroupProbeConfig, previous channelMonitorV3ConfigReader) error {
 	if err := normalizeChannelMonitorV3ProbeTargets(cfg, func(target ChannelMonitorV3GroupProbeTarget) error {
 		if !cfg.Enabled || !target.Enabled {

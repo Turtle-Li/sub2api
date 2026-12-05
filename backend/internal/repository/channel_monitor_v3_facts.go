@@ -83,53 +83,6 @@ func (r *channelMonitorV3Repository) SlotFacts(ctx context.Context, groupIDs []i
 	return facts, nil
 }
 
-// RangeFacts reads V2's hourly rollups, which cover 30 days.
-func (r *channelMonitorV3Repository) RangeFacts(ctx context.Context, groupIDs []int64, from, to time.Time) (*service.ChannelMonitorV3Facts, error) {
-	facts := &service.ChannelMonitorV3Facts{}
-	if len(groupIDs) == 0 {
-		return facts, nil
-	}
-	args := []any{pq.Array(groupIDs), from, to}
-	rows, err := r.db.QueryContext(ctx, `
-		SELECT m.group_id, m.model, SUM(m.success_requests), SUM(m.error_requests), SUM(m.input_tokens), SUM(m.cache_creation_tokens), SUM(m.cache_read_tokens)
-		FROM channel_monitor_v2_metrics_rollup m
-		WHERE m.bucket_seconds = 3600 AND m.group_id = ANY($1) AND m.bucket_start >= $2 AND m.bucket_start < $3
-		GROUP BY 1, 2`, args...)
-	if err != nil {
-		return nil, fmt.Errorf("load channel monitor v3 totals: %w", err)
-	}
-	if err := scanChannelMonitorV3Rows(rows, func(rows *sql.Rows) error {
-		var f service.ChannelMonitorV3Fact
-		if err := rows.Scan(&f.GroupID, &f.Model, &f.Success, &f.Errors, &f.InputTokens, &f.CacheCreationTokens, &f.CacheReadTokens); err != nil {
-			return err
-		}
-		facts.Metrics = append(facts.Metrics, f)
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-	rows, err = r.db.QueryContext(ctx, `
-		SELECT e.group_id, e.model, e.error_category, SUM(e.error_requests)
-		FROM channel_monitor_v2_error_metrics_rollup e
-		WHERE e.bucket_seconds = 3600 AND e.group_id = ANY($1) AND e.bucket_start >= $2 AND e.bucket_start < $3
-		  AND e.taxonomy_version = $4
-		GROUP BY 1, 2, 3`, append(args, service.ChannelMonitorV2TaxonomyVersion)...)
-	if err != nil {
-		return nil, fmt.Errorf("load channel monitor v3 error totals: %w", err)
-	}
-	if err := scanChannelMonitorV3Rows(rows, func(rows *sql.Rows) error {
-		var f service.ChannelMonitorV3ErrorFact
-		if err := rows.Scan(&f.GroupID, &f.Model, &f.Category, &f.Errors); err != nil {
-			return err
-		}
-		facts.Errors = append(facts.Errors, f)
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-	return facts, nil
-}
-
 func (r *channelMonitorV3Repository) DataThrough(ctx context.Context) (*time.Time, error) {
 	var through sql.NullTime
 	err := r.db.QueryRowContext(ctx, `SELECT data_through FROM channel_monitor_v2_watermarks WHERE id = 1`).Scan(&through)

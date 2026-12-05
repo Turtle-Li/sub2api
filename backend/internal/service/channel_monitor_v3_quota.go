@@ -59,26 +59,3 @@ func channelMonitorV3ApplyQuota(item *ChannelMonitorV3GroupStatus, accounts []Ac
 	at := now.UTC()
 	item.PoolQuotaObservedAt, item.PoolQuotaResetsAt = &at, earliest
 }
-
-func channelMonitorV3FactsSince(facts *ChannelMonitorV3Facts, first time.Time) *ChannelMonitorV3Facts {
-	out := &ChannelMonitorV3Facts{}
-	if facts == nil {
-		return out
-	}
-	for _, fact := range facts.Metrics {
-		if !fact.Slot.Before(first) {
-			out.Metrics = append(out.Metrics, fact)
-		}
-	}
-	for _, fact := range facts.Errors {
-		if !fact.Slot.Before(first) {
-			out.Errors = append(out.Errors, fact)
-		}
-	}
-	for _, fact := range facts.Latency {
-		if !fact.Slot.Before(first) {
-			out.Latency = append(out.Latency, fact)
-		}
-	}
-	return out
-}

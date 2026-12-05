@@ -145,13 +145,14 @@ func (m *ExtMonitorV3) readStatus(ctx context.Context) (*ExtMonitorStatusSnapsho
 // ModelStatus uses one publication revision for both the group names and their
 // availability, even if a new Redis write lands while reading the live catalog.
 func (s *ChannelMonitorV3Service) ModelStatus(ctx context.Context, anonymous bool) ([]Group, map[int64]*ChannelMonitorV3GroupStatus, error) {
-	if s.ext.ModuleState() == "ext" {
-		snap, err := s.ext.readStatus(ctx)
-		if err != nil {
-			return nil, nil, err
-		}
-		ctx = context.WithValue(ctx, extMonitorStatusContextKey{}, extMonitorStatusRead{snap})
+	if s == nil || s.ext == nil || s.ext.ModuleState() != "ext" {
+		return []Group{}, map[int64]*ChannelMonitorV3GroupStatus{}, nil
 	}
+	snap, err := s.ext.readStatus(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	ctx = context.WithValue(ctx, extMonitorStatusContextKey{}, extMonitorStatusRead{snap})
 	groups, err := s.PublicStatusGroups(ctx, anonymous)
 	if err != nil {
 		return nil, nil, err

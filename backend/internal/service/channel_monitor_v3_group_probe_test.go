@@ -13,23 +13,29 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func probeTimingPtr(value int64) *int64 { return &value }
+
+type monitorV3GroupsFake map[int64]Group
+
+func (g monitorV3GroupsFake) GetByID(_ context.Context, id int64) (*Group, error) {
+	group, ok := g[id]
+	if !ok {
+		return nil, ErrGroupNotFound
+	}
+	copyGroup := group
+	return &copyGroup, nil
+}
+
 type groupProbeRepoFake struct {
-	*monitorV3RepoFake
+	ChannelMonitorV3Repository
 	mu           sync.Mutex
 	claims       map[time.Time]map[int64]bool
 	results      []ChannelMonitorV3GroupProbeResult
-	failConfig   bool
 	queried      []int64
 	progress     []ChannelMonitorV3GroupProbeResult
 	failProgress bool
 }
 
-func (r *groupProbeRepoFake) GetConfig(ctx context.Context) (*ChannelMonitorV3Config, error) {
-	if r.failConfig {
-		return nil, errors.New("unavailable")
-	}
-	return r.monitorV3RepoFake.GetConfig(ctx)
-}
 func (r *groupProbeRepoFake) ClaimGroupProbe(_ context.Context, target ChannelMonitorV3GroupProbeTarget, slot time.Time) (int64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -45,12 +51,14 @@ func (r *groupProbeRepoFake) ClaimGroupProbe(_ context.Context, target ChannelMo
 	r.claims[slot][target.GroupID] = true
 	return int64(len(r.results) + 1), nil
 }
+
 func (r *groupProbeRepoFake) FinishGroupProbe(_ context.Context, p ChannelMonitorV3GroupProbeResult) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.results = append(r.results, p)
 	return nil
 }
+
 func (r *groupProbeRepoFake) RecordGroupProbeAttempt(_ context.Context, p ChannelMonitorV3GroupProbeResult) error {
 	if r.failProgress {
 		return errors.New("progress unavailable")
@@ -58,6 +66,7 @@ func (r *groupProbeRepoFake) RecordGroupProbeAttempt(_ context.Context, p Channe
 	r.progress = append(r.progress, p)
 	return nil
 }
+
 func (r *groupProbeRepoFake) GroupProbes(_ context.Context, ids []int64, from, to time.Time) ([]ChannelMonitorV3GroupProbeResult, error) {
 	r.queried = append([]int64(nil), ids...)
 	out := []ChannelMonitorV3GroupProbeResult{}
@@ -71,6 +80,7 @@ func (r *groupProbeRepoFake) GroupProbes(_ context.Context, ids []int64, from, t
 	}
 	return out, nil
 }
+
 func (*groupProbeRepoFake) PruneGroupProbes(context.Context, time.Time) error { return nil }
 
 type groupProbeRuntime struct{ enabled bool }
@@ -100,9 +110,41 @@ func (e *groupProbeExec) Check(_ context.Context, _ *Group, _ string) ChannelMon
 	return ChannelMonitorV3GroupProbeResult{Outcome: "success"}
 }
 
+func storeTestExtProbeConfig(ext *ExtMonitorV3, cfg *ChannelMonitorV3Config) {
+	if cfg == nil {
+		ext.probeConfig.Store(nil)
+		return
+	}
+	cloned := *cfg
+	cloned.GroupProbe.Groups = append([]ChannelMonitorV3GroupProbeTarget(nil), cfg.GroupProbe.Groups...)
+	ext.probeConfig.Store(&extMonitorProbeSnapshot{revision: 1, receivedAt: time.Now(), config: cloned})
+}
+
+func groupProbeFixture() (*groupProbeRepoFake, *ChannelMonitorV3GroupProber, *groupProbeExec, *ChannelMonitorV3Config) {
+	cfg := &ChannelMonitorV3Config{
+		PublicEnabled: true,
+		GroupProbe: ChannelMonitorV3GroupProbeConfig{
+			Enabled: true,
+			Groups:  []ChannelMonitorV3GroupProbeTarget{{GroupID: 4, Model: "gpt-mini", Enabled: true}},
+		},
+	}
+	repo := &groupProbeRepoFake{}
+	exec := &groupProbeExec{}
+	ext := &ExtMonitorV3{state: "ext", now: time.Now}
+	storeTestExtProbeConfig(ext, cfg)
+	p := &ChannelMonitorV3GroupProber{
+		ext:      ext,
+		probes:   repo,
+		groups:   monitorV3GroupsFake{4: {ID: 4, Platform: PlatformOpenAI, Status: StatusActive}},
+		settings: groupProbeRuntime{true},
+		executor: exec,
+	}
+	return repo, p, exec, cfg
+}
+
 func TestChannelMonitorV3GroupProbeRecoversWithinThreeAttempts(t *testing.T) {
 	// Given a transient failure followed by a successful provider receipt.
-	repo, p, exec := groupProbeFixture()
+	repo, p, exec, _ := groupProbeFixture()
 	failedTTFT, successfulTTFT := int64(100), int64(1200)
 	exec.steps = []ChannelMonitorV3GroupProbeResult{
 		{Outcome: "failure", Category: "upstream_error", FirstTokenMs: &failedTTFT, LatencyMs: 500, InputTokens: 20, OutputTokens: 2, CacheInputTokens: probeTimingPtr(20), CacheReadTokens: probeTimingPtr(19)},
@@ -128,7 +170,7 @@ func TestChannelMonitorV3GroupProbeRecoversWithinThreeAttempts(t *testing.T) {
 
 func TestChannelMonitorV3GroupProbeRecoveryDoesNotReuseFailedTiming(t *testing.T) {
 	// Given a failed receipt with timing followed by success without native TTFT.
-	repo, p, exec := groupProbeFixture()
+	repo, p, exec, _ := groupProbeFixture()
 	failedTTFT := int64(100)
 	exec.steps = []ChannelMonitorV3GroupProbeResult{
 		{Outcome: "failure", FirstTokenMs: &failedTTFT, CacheInputTokens: probeTimingPtr(20), CacheReadTokens: probeTimingPtr(19)}, {Outcome: "success", LatencyMs: 4500},
@@ -144,7 +186,7 @@ func TestChannelMonitorV3GroupProbeRecoveryDoesNotReuseFailedTiming(t *testing.T
 
 func TestChannelMonitorV3GroupProbeFailsOnlyAfterThreeAttempts(t *testing.T) {
 	// Given a provider that fails every attempt.
-	repo, p, exec := groupProbeFixture()
+	repo, p, exec, _ := groupProbeFixture()
 	exec.steps = []ChannelMonitorV3GroupProbeResult{
 		{Outcome: "failure", InputTokens: 10}, {Outcome: "failure", InputTokens: 20}, {Outcome: "failure", InputTokens: 30},
 	}
@@ -162,7 +204,7 @@ func TestChannelMonitorV3GroupProbeFailsOnlyAfterThreeAttempts(t *testing.T) {
 
 func TestChannelMonitorV3GroupProbeRetryDelayWaitsOutSchedulerCooldown(t *testing.T) {
 	// Given the production retry policy.
-	_, p, _ := groupProbeFixture()
+	_, p, _, _ := groupProbeFixture()
 	// Then a scheduler cooldown waits past the default 429 fallback cooldown,
 	// while any other failure keeps the tight retry.
 	require.Equal(t, channelMonitorV3ProbeCooldownRetryWait, p.retryDelay("no_available_account"))
@@ -173,7 +215,7 @@ func TestChannelMonitorV3GroupProbeRetryDelayWaitsOutSchedulerCooldown(t *testin
 func TestChannelMonitorV3GroupProbeRecoversAfterSchedulerCooldown(t *testing.T) {
 	// Given a group whose only account cools down after an upstream 429, so the
 	// next attempt cannot select any account.
-	repo, p, exec := groupProbeFixture()
+	repo, p, exec, _ := groupProbeFixture()
 	p.retryBase, p.retryCooldown = time.Millisecond, 2*time.Millisecond
 	exec.steps = []ChannelMonitorV3GroupProbeResult{
 		{Outcome: "failure", Category: "no_available_account", LatencyMs: 160},
@@ -191,7 +233,7 @@ func TestChannelMonitorV3GroupProbeRecoversAfterSchedulerCooldown(t *testing.T) 
 
 func TestChannelMonitorV3GroupProbeStopsWhenProgressCannotBeSaved(t *testing.T) {
 	// Given a failed attempt whose consumption receipt cannot be saved.
-	repo, p, exec := groupProbeFixture()
+	repo, p, exec, _ := groupProbeFixture()
 	repo.failProgress = true
 	exec.steps = []ChannelMonitorV3GroupProbeResult{{Outcome: "failure", InputTokens: 17}}
 	// When the scheduled slot is checked.
@@ -205,7 +247,7 @@ func TestChannelMonitorV3GroupProbeStopsWhenProgressCannotBeSaved(t *testing.T) 
 
 func TestChannelMonitorV3GroupProbeRetainsMissingUsageAcrossRecovery(t *testing.T) {
 	// Given a failed attempt without a receipt and two subsequent attempts.
-	repo, p, exec := groupProbeFixture()
+	repo, p, exec, _ := groupProbeFixture()
 	exec.steps = []ChannelMonitorV3GroupProbeResult{
 		{Outcome: "failure"}, {Outcome: "failure", InputTokens: 10}, {Outcome: "success", InputTokens: 20},
 	}
@@ -221,9 +263,12 @@ func TestChannelMonitorV3GroupProbeRetainsMissingUsageAcrossRecovery(t *testing.
 
 func TestChannelMonitorV3GroupProbeWithdrawalStopsRetries(t *testing.T) {
 	// Given an operator disabling checks during a failed attempt.
-	repo, p, exec := groupProbeFixture()
+	repo, p, exec, cfg := groupProbeFixture()
 	exec.steps = []ChannelMonitorV3GroupProbeResult{{Outcome: "failure", InputTokens: 17}}
-	exec.after = func() { repo.config.GroupProbe.Enabled = false }
+	exec.after = func() {
+		cfg.GroupProbe.Enabled = false
+		storeTestExtProbeConfig(p.ext, cfg)
+	}
 	// When the slot is checked.
 	p.RunDue(context.Background(), time.Now())
 	// Then no retry is sent, consumption remains recorded and status is unknown.
@@ -233,17 +278,8 @@ func TestChannelMonitorV3GroupProbeWithdrawalStopsRetries(t *testing.T) {
 	require.EqualValues(t, 17, repo.results[0].InputTokens)
 }
 
-func groupProbeFixture() (*groupProbeRepoFake, *ChannelMonitorV3GroupProber, *groupProbeExec) {
-	base := &monitorV3RepoFake{config: monitorV3Config()}
-	base.config.GroupProbe = ChannelMonitorV3GroupProbeConfig{Enabled: true, Groups: []ChannelMonitorV3GroupProbeTarget{{GroupID: 4, Model: "gpt-mini", Enabled: true}}}
-	repo := &groupProbeRepoFake{monitorV3RepoFake: base}
-	exec := &groupProbeExec{}
-	p := &ChannelMonitorV3GroupProber{repo: repo, probes: repo, groups: monitorV3GroupsFake{4: {ID: 4, Platform: PlatformOpenAI, Status: StatusActive}}, settings: groupProbeRuntime{true}, executor: exec}
-	return repo, p, exec
-}
-
 func TestChannelMonitorV3GroupProbeClaimsAtMostOneAttempt(t *testing.T) {
-	repo, p, exec := groupProbeFixture()
+	repo, p, exec, cfg := groupProbeFixture()
 	now := time.Date(2026, 11, 7, 2, 12, 0, 0, time.UTC)
 	p.RunDue(context.Background(), now)
 	p.RunDue(context.Background(), now.Add(time.Minute))
@@ -251,17 +287,18 @@ func TestChannelMonitorV3GroupProbeClaimsAtMostOneAttempt(t *testing.T) {
 	require.Len(t, repo.results, 1)
 	p.RunDue(context.Background(), now.Add(10*time.Minute))
 	require.Equal(t, 2, exec.calls)
-	repo.config.GroupProbe.Enabled = false
+	cfg.GroupProbe.Enabled = false
+	storeTestExtProbeConfig(p.ext, cfg)
 	p.RunDue(context.Background(), now.Add(20*time.Minute))
 	require.Equal(t, 2, exec.calls)
-	repo.config.GroupProbe.Enabled = true
-	repo.failConfig = true
+	cfg.GroupProbe.Enabled = true
+	storeTestExtProbeConfig(p.ext, nil)
 	p.RunDue(context.Background(), now.Add(30*time.Minute))
 	require.Equal(t, 2, exec.calls)
 }
 
 func TestChannelMonitorV3GroupProbeShutdownIsUnknown(t *testing.T) {
-	repo, p, exec := groupProbeFixture()
+	repo, p, exec, _ := groupProbeFixture()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	exec.cancel = cancel
@@ -292,141 +329,29 @@ func TestChannelMonitorV3GroupProbeMinimalPayloadAndResponseValidation(t *testin
 	}
 }
 
-func TestChannelMonitorV3PlazaSuppressesSmallSamplePercentages(t *testing.T) {
-	repo, _, _ := groupProbeFixture()
-	now := time.Date(2026, 11, 7, 2, 12, 0, 0, time.UTC)
-	finished := now.Add(-time.Minute)
-	repo.through = &finished
-	facts := ChannelMonitorV3Facts{Metrics: []ChannelMonitorV3Fact{{GroupID: 4, Slot: now.Truncate(5 * time.Minute), Success: 2, Errors: 1, OpenAIFaults: 1}}}
-	repo.slotFacts, repo.totals = facts, facts
-	repo.results = []ChannelMonitorV3GroupProbeResult{{GroupID: 4, Model: "gpt-mini", Slot: now.Truncate(10 * time.Minute), FinishedAt: &finished, Outcome: "success"}}
-	svc := NewChannelMonitorV3Service(repo, nil)
-	svc.now = func() time.Time { return now }
-	out, err := svc.PlazaStatuses(context.Background(), []Group{{ID: 4, Platform: PlatformOpenAI}}, false)
-	require.NoError(t, err)
-	require.Nil(t, out[4].RequestSuccessRate, "two successes and one failure are not a reliable percentage")
-	require.Nil(t, out[4].ProbeSuccessRate, "one representative check must not imply 100% availability")
-}
-
-func TestChannelMonitorV3PlazaSeparatesProbeAndRequestRates(t *testing.T) {
-	repo, _, _ := groupProbeFixture()
-	now := time.Date(2026, 11, 7, 2, 12, 0, 0, time.UTC)
-	finished := now.Add(-time.Minute)
-	repo.through = &finished
-	repo.slotFacts = ChannelMonitorV3Facts{Metrics: []ChannelMonitorV3Fact{{GroupID: 4, Slot: now.Truncate(5 * time.Minute).Add(-30 * time.Minute), Success: 15, Errors: 5, OpenAIFaults: 5}}}
-	for i := range 6 {
-		outcome := "failure"
-		if i%2 == 0 {
-			outcome = "success"
-		}
-		repo.results = append(repo.results, ChannelMonitorV3GroupProbeResult{GroupID: 4, Model: "gpt-mini", Slot: now.Truncate(10 * time.Minute).Add(-time.Duration(i) * 10 * time.Minute), FinishedAt: &finished, Outcome: outcome})
-	}
-	repo.results = append(repo.results, ChannelMonitorV3GroupProbeResult{GroupID: 9, Model: "private", Slot: now, FinishedAt: &finished, Outcome: "failure"})
-	svc := NewChannelMonitorV3Service(repo, nil)
-	svc.now = func() time.Time { return now }
-	out, err := svc.PlazaStatuses(context.Background(), []Group{{ID: 4, Platform: PlatformOpenAI}}, false)
-	require.NoError(t, err)
-	require.Len(t, out, 1)
-	require.Equal(t, 75.0, *out[4].RequestSuccessRate)
-	require.Equal(t, 50.0, *out[4].ProbeSuccessRate)
-	require.Equal(t, "probe", out[4].Source)
-	require.Equal(t, "operational", out[4].Status)
-	require.Equal(t, []int64{4}, repo.queried)
-	repo.config.GroupProbe.Enabled = false
-	out, err = svc.PlazaStatuses(context.Background(), []Group{{ID: 4, Platform: PlatformOpenAI}}, false)
-	require.NoError(t, err)
-	require.Equal(t, "unknown", out[4].Status)
-	repo.config.PublicEnabled = false
-	out, err = svc.PlazaStatuses(context.Background(), []Group{{ID: 4, Platform: PlatformOpenAI}}, true)
-	require.NoError(t, err)
-	require.Empty(t, out)
-}
-
-func TestChannelMonitorV3PlazaMetricsUseValidRequestsAndNeverEmptySlots(t *testing.T) {
-	repo, _, _ := groupProbeFixture()
-	now := time.Date(2026, 11, 7, 2, 12, 0, 0, time.UTC)
-	through := now.Add(-time.Minute)
-	repo.through = &through
-	first := now.Truncate(5 * time.Minute).Add(-5 * time.Minute)
-	repo.config.IgnoredErrorCategories = []string{"client_cancelled"}
-	repo.slotFacts = ChannelMonitorV3Facts{
-		Metrics: []ChannelMonitorV3Fact{
-			{GroupID: 4, Slot: first, Success: 29, InputTokens: 10, CacheCreationTokens: 10, CacheReadTokens: 80},
-			{GroupID: 4, Slot: first.Add(5 * time.Minute), Errors: 2},
-		},
-		Errors:  []ChannelMonitorV3ErrorFact{{GroupID: 4, Slot: first.Add(5 * time.Minute), Category: "client_cancelled", Errors: 1}},
-		Latency: []ChannelMonitorV3LatencyFact{{GroupID: 4, Slot: first, UpperBound: 3000, Count: 20}, {GroupID: 4, Slot: first, UpperBound: 5000, Count: 9}},
-	}
-	svc := NewChannelMonitorV3Service(repo, nil)
-	svc.now = func() time.Time { return now }
-	out, err := svc.PlazaStatuses(context.Background(), []Group{{ID: 4, Platform: PlatformAnthropic}}, false)
-	require.NoError(t, err)
-	got := out[4]
-	require.Equal(t, "ready", got.RequestSampleState)
-	require.InDelta(t, 100.0*29/30, *got.RequestSuccessRate, 0.00001)
-	require.Nil(t, got.CacheReadRate, "group/probe facts cannot substitute for real account-pool cache usage")
-	require.EqualValues(t, 3000, *got.TTFTP50Ms)
-	require.Len(t, got.Cells, 72)
-	require.Equal(t, "none", got.Cells[0].Source)
-	require.Equal(t, "unknown", got.Cells[0].Status)
-	require.Equal(t, 10*time.Minute, repo.slotCalls[0].interval)
-	require.True(t, repo.slotCalls[0].withLatency)
-	repo.config.MinRequests = 50
-	out, err = svc.PlazaStatuses(context.Background(), []Group{{ID: 4, Platform: PlatformAnthropic}}, false)
-	require.NoError(t, err)
-	require.Nil(t, out[4].RequestSuccessRate)
-	require.Nil(t, out[4].CacheReadRate)
-	require.Nil(t, out[4].TTFTP50Ms)
-	repo.config.MinRequests = 1
-	stale := now.Add(-11 * time.Minute)
-	repo.through = &stale
-	out, err = svc.PlazaStatuses(context.Background(), []Group{{ID: 4, Platform: PlatformAnthropic}}, false)
-	require.NoError(t, err)
-	require.Equal(t, "stale", out[4].RequestSampleState)
-	require.Nil(t, out[4].RequestSuccessRate)
-}
-
 func TestChannelMonitorV3GroupProbeConfigurationBoundaries(t *testing.T) {
-	_, p, _ := groupProbeFixture()
+	_, p, _, _ := groupProbeFixture()
 	svc := NewChannelMonitorV3Service(nil, p.groups)
+	noPrev := func(context.Context) (*ChannelMonitorV3Config, error) { return nil, nil }
 	valid := ChannelMonitorV3GroupProbeConfig{Enabled: true, Groups: []ChannelMonitorV3GroupProbeTarget{{GroupID: 4, Model: "gpt-mini", Enabled: true}}}
-	require.NoError(t, svc.validateGroupProbes(context.Background(), &valid))
+	require.NoError(t, svc.validateGroupProbesWithPrevious(context.Background(), &valid, noPrev))
 	valid.Groups[0].Model = "gpt-image-2"
-	require.Error(t, svc.validateGroupProbes(context.Background(), &valid))
+	require.Error(t, svc.validateGroupProbesWithPrevious(context.Background(), &valid, noPrev))
 	valid.Groups[0].Model = "gpt-mini"
 	valid.Groups = append(valid.Groups, valid.Groups[0])
-	require.Error(t, svc.validateGroupProbes(context.Background(), &valid))
+	require.Error(t, svc.validateGroupProbesWithPrevious(context.Background(), &valid, noPrev))
 	valid.Groups = valid.Groups[:1]
 	valid.Enabled = false
 	valid.Groups[0].GroupID = 999
-	require.NoError(t, svc.validateGroupProbes(context.Background(), &valid), "turning the global switch off must remain possible after group removal")
-}
-
-func TestChannelMonitorV3PlazaFreshProbeSurvivesStaleCollector(t *testing.T) {
-	repo, _, _ := groupProbeFixture()
-	now := time.Date(2026, 11, 7, 2, 17, 0, 0, time.UTC)
-	stale, finished := now.Add(-time.Hour), now.Add(-time.Minute)
-	repo.through = &stale
-	repo.slotFacts = ChannelMonitorV3Facts{Metrics: []ChannelMonitorV3Fact{{GroupID: 4, Slot: now.Truncate(10 * time.Minute), Success: 3}}}
-	repo.results = []ChannelMonitorV3GroupProbeResult{{GroupID: 4, Model: "gpt-mini", Slot: now.Truncate(10 * time.Minute), FinishedAt: &finished, Outcome: "success"}}
-	svc := NewChannelMonitorV3Service(repo, nil)
-	svc.now = func() time.Time { return now }
-	out, err := svc.PlazaStatuses(context.Background(), []Group{{ID: 4, Platform: PlatformOpenAI}}, false)
-	require.NoError(t, err)
-	require.Equal(t, "probe", out[4].Source)
-	require.Equal(t, "operational", out[4].Status)
-	repo.config.GroupProbe.Groups[0].Enabled = false
-	out, err = svc.PlazaStatuses(context.Background(), []Group{{ID: 4, Platform: PlatformOpenAI}}, false)
-	require.NoError(t, err)
-	require.Equal(t, "unknown", out[4].Status)
+	require.NoError(t, svc.validateGroupProbesWithPrevious(context.Background(), &valid, noPrev), "turning the global switch off must remain possible after group removal")
 }
 
 func TestChannelMonitorV3ProbeNotificationTargetFence(t *testing.T) {
-	repo, _, _ := groupProbeFixture()
-	require.True(t, channelMonitorV3ProbeTargetEnabled(&repo.config, 4, "gpt-mini"))
-	require.False(t, channelMonitorV3ProbeTargetEnabled(&repo.config, 4, "other-model"))
-	repo.config.GroupProbe.Groups[0].Enabled = false
-	require.False(t, channelMonitorV3ProbeTargetEnabled(&repo.config, 4, "gpt-mini"))
+	_, _, _, cfg := groupProbeFixture()
+	require.True(t, channelMonitorV3ProbeTargetEnabled(cfg, 4, "gpt-mini"))
+	require.False(t, channelMonitorV3ProbeTargetEnabled(cfg, 4, "other-model"))
+	cfg.GroupProbe.Groups[0].Enabled = false
+	require.False(t, channelMonitorV3ProbeTargetEnabled(cfg, 4, "gpt-mini"))
 }
 
 func TestChannelMonitorV3ProbeFailureAndRecoveryEmail(t *testing.T) {
@@ -442,7 +367,7 @@ func TestChannelMonitorV3ProbeFailureAndRecoveryEmail(t *testing.T) {
 	raw, err := json.Marshal(cfg)
 	require.NoError(t, err)
 	require.NoError(t, settings.Set(ctx, SettingKeyOpsEmailNotificationConfig, string(raw)))
-	repo, p, _ := groupProbeFixture()
+	repo, p, _, _ := groupProbeFixture()
 	p.ops = &OpsService{settingRepo: settings}
 	p.email = NewNotificationEmailService(settings, NewEmailService(settings, nil))
 	p.emailLimiter = newSlidingWindowLimiter(0, time.Hour)
