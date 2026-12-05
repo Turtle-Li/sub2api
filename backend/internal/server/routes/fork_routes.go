@@ -171,6 +171,7 @@ func registerForkStudioAgentRoutes(s UserScope) {
 	}
 	if s.SettingService != nil {
 		s.Handlers.APIKey.SetImageStudioWalletSettings(s.SettingService)
+		s.Handlers.APIKey.SetStudioAgentGuideSettings(s.SettingService)
 	}
 	a := s.Authenticated.Group("/studio-agent/:kind", middleware.RequestBodyLimit(4096))
 	a.GET("/settings", s.Handlers.APIKey.StudioAgentManage)

@@ -44,6 +44,8 @@ func TestImageAdminRoutesRejectAnonymousAndAllScopedPermissions(t *testing.T) {
 		{"PATCH", "/api/v1/admin/accounts/2/workbuddy-image-policy", `{"native_retry_accepted":true}`},
 		{"GET", "/api/v1/admin/media-studio/model-policy", ""},
 		{"PUT", "/api/v1/admin/media-studio/model-policy", `{}`},
+		{"GET", "/api/v1/admin/media-studio/agent-guide?kind=image", ""},
+		{"PUT", "/api/v1/admin/media-studio/agent-guide", `{}`},
 	} {
 		for _, credential := range []string{"", key} {
 			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))

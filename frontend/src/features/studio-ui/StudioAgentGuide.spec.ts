@@ -270,4 +270,29 @@ describe.each(['image', 'video'] as const)('%s studio guide dialog', kind => {
     expect(actual).toBe(expected)
     expect(fetch).not.toHaveBeenCalled()
   })
+
+  it('uses server-provided custom guide_markdown with resolved {{GATEWAY_V1}} when configured', async () => {
+    const saved = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    vi.stubGlobal('isSecureContext', true)
+
+    mockApiGet.mockResolvedValue({
+      data: {
+        channels: [],
+        target_channel: null,
+        plain_key: null,
+        guide_markdown: '# Live Custom Skill\nBase: {{GATEWAY_V1}}',
+      },
+    })
+    try {
+      await open(kind)
+      dialogButton('复制 Skill 指南').click()
+      await flushPromises()
+      expect(writeText).toHaveBeenCalledWith(`# Live Custom Skill\nBase: ${base}`)
+    } finally {
+      if (saved) Object.defineProperty(navigator, 'clipboard', saved)
+      else Reflect.deleteProperty(navigator, 'clipboard')
+    }
+  })
 })

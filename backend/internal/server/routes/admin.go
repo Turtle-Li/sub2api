@@ -52,6 +52,9 @@ func RegisterAdminRoutes(
 			mediaPolicy := h.OpenAIGateway.AdminMediaStudioPolicy(settingService)
 			admin.GET("/media-studio/model-policy", mediaPolicy)
 			admin.PUT("/media-studio/model-policy", mediaPolicy)
+			agentGuide := h.OpenAIGateway.AdminMediaStudioAgentGuide(settingService)
+			admin.GET("/media-studio/agent-guide", agentGuide)
+			admin.PUT("/media-studio/agent-guide", agentGuide)
 		}
 
 		// 账号管理

@@ -1,6 +1,7 @@
 import { apiClient } from '../client'
 
 const modelPolicyRoute = '/admin/media-studio/model-policy'
+const agentGuideRoute = '/admin/media-studio/agent-guide'
 
 export type MediaStudioModelKind = 'image' | 'video'
 
@@ -87,5 +88,36 @@ export async function updateMediaStudioModelPolicy(
   change: UpdateMediaStudioModelPolicyRequest,
 ): Promise<MediaStudioModelPolicySnapshot> {
   const { data } = await apiClient.put<MediaStudioModelPolicySnapshot>(modelPolicyRoute, change)
+  return data
+}
+
+export interface MediaStudioAgentGuideSnapshot {
+  kind: MediaStudioModelKind
+  markdown: string
+  customized: boolean
+  revision: string
+}
+
+export interface UpdateMediaStudioAgentGuideRequest {
+  kind: MediaStudioModelKind
+  markdown: string
+  expected_revision: string
+}
+
+export async function getMediaStudioAgentGuide(
+  kind: MediaStudioModelKind,
+  signal?: AbortSignal,
+): Promise<MediaStudioAgentGuideSnapshot> {
+  const { data } = await apiClient.get<MediaStudioAgentGuideSnapshot>(agentGuideRoute, {
+    params: { kind },
+    signal,
+  })
+  return data
+}
+
+export async function updateMediaStudioAgentGuide(
+  payload: UpdateMediaStudioAgentGuideRequest,
+): Promise<MediaStudioAgentGuideSnapshot> {
+  const { data } = await apiClient.put<MediaStudioAgentGuideSnapshot>(agentGuideRoute, payload)
   return data
 }

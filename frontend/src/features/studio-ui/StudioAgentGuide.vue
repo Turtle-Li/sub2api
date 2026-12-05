@@ -173,6 +173,7 @@ interface StudioAgentSettingsResponse {
   channels?: StudioAgentChannel[]
   target_channel?: StudioAgentChannel | null
   plain_key?: ApiKey | null
+  guide_markdown?: string
 }
 
 interface StudioAgentEnsurePlainKeyResponse {
@@ -200,12 +201,15 @@ const justCreated = ref(false)
 const revealKey = ref(false)
 const copiedKey = ref(false)
 const keyCopyFallback = ref(false)
+const customGuideTemplate = ref('')
 
 let copiedKeyTimer: number | undefined
 let loadSeq = 0
 
 const label = computed(() => (props.kind === 'image' ? '生图' : '生视频'))
-const markdown = computed(() => studioGuide(props.kind, app.apiBaseUrl || '', window.location.origin))
+const markdown = computed(() =>
+  studioGuide(props.kind, app.apiBaseUrl || '', window.location.origin, customGuideTemplate.value),
+)
 
 function maskKey(key: string): string {
   if (!key) return ''
@@ -249,10 +253,12 @@ async function loadSettings() {
     targetChannel.value = resolvedTarget
     const existing = data?.plain_key && data.plain_key.key?.trim() ? data.plain_key : null
     activeKey.value = resolvedTarget ? existing : null
+    customGuideTemplate.value = typeof data?.guide_markdown === 'string' ? data.guide_markdown : ''
   } catch (err: unknown) {
     if (seq !== loadSeq) return
     targetChannel.value = null
     activeKey.value = null
+    customGuideTemplate.value = ''
     loadError.value = extractErrorMessage(err, '加载失败，请稍后重试')
   } finally {
     if (seq === loadSeq) {

@@ -7,10 +7,12 @@ import (
 	"strconv"
 
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 )
 
 // Media credentials expose only posted usage for their current channel, not
@@ -86,11 +88,20 @@ func (h *APIKeyHandler) StudioAgentManage(c *gin.Context) {
 				plainKeyDTO = dto.APIKeyFromService(plainKey).Localized(c.GetHeader("Accept-Language"))
 			}
 		}
+		var guideMarkdown string
+		if h.guideSettings != nil {
+			if snapshot, guideErr := h.guideSettings.StudioAgentGuide(ctx, kind); guideErr == nil {
+				guideMarkdown = snapshot.Markdown
+			} else {
+				logger.FromContext(ctx).Warn("studio_agent.guide_load_failed", zap.String("kind", kind), zap.Error(guideErr))
+			}
+		}
 		response.Success(c, gin.H{
 			"channels":       channels,
 			"key":            k,
 			"target_channel": targetChannel,
 			"plain_key":      plainKeyDTO,
+			"guide_markdown": guideMarkdown,
 		})
 	case http.MethodPost:
 		var body struct {

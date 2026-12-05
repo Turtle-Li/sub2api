@@ -20,6 +20,18 @@ function publicGateway(setting: string, origin: string): string {
   } catch { return invalid }
 }
 
-export function studioGuide(kind: StudioGuideKind, setting: string, origin: string): string {
-  return guides[kind].replace(/\{\{GATEWAY_V1\}\}/g, publicGateway(setting, origin))
+export function defaultStudioGuideTemplate(kind: StudioGuideKind): string {
+  return guides[kind]
+}
+
+export function studioGuide(
+  kind: StudioGuideKind,
+  setting: string,
+  origin: string,
+  customTemplate?: string,
+): string {
+  const template = typeof customTemplate === 'string' && customTemplate.trim()
+    ? customTemplate
+    : guides[kind]
+  return template.replace(/\{\{GATEWAY_V1\}\}/g, publicGateway(setting, origin))
 }

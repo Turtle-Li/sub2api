@@ -2,7 +2,7 @@
 
 用户入口是生图/生视频工作台列表顶栏中的紧凑按钮「接入 AI」，不单独占用顶部整行高度。打开弹窗后采用紧凑两步卡片（不展示冗长 Markdown 原文，不要求用户操作命令行或 `.env`）：
 1. **准备 API Key（独立复制，绝不写入 Skill 指南）**：弹窗使用工作台同源玻璃下拉组件 `LiquidSelect` 自动识别当前用户可用的「生图 / 生视频」聚合分组并默认选中，支持一键调用标准 `POST /api/v1/keys` 创建普通 API Key（`sk-...`，与 `/keys` 页面完全互通管理）或直接复用该分组已有活跃 Key，提供单一清爽的「复制 Key」与显隐按钮，用户可按需发给 AI 或填入客户端；
-2. **发送 Skill 给 AI**：提供「复制 Skill 指南」主按钮与「下载 .md」（`turtle-image-skill.md` / `turtle-video-skill.md`）按钮，内容为纯标准协议 Turtle Skill Markdown，不含任何明文密钥与内部项目名。文件源：[生图](../../frontend/src/features/studio-ui/guides/image.md)、[生视频](../../frontend/src/features/studio-ui/guides/video.md)。
+2. **发送 Skill 给 AI**：提供「复制 Skill 指南」主按钮与「下载 .md」（`turtle-image-skill.md` / `turtle-video-skill.md`）按钮，内容为纯标准协议 Turtle Skill Markdown，不含任何明文密钥与内部项目名。内置默认文件源：[生图](../../frontend/src/features/studio-ui/guides/image.md)、[生视频](../../frontend/src/features/studio-ui/guides/video.md)。全权管理员可在后台「生图与视频管理」页点击 **「编辑 AI 指南」** 直接在线修改或恢复默认（`GET/PUT /api/v1/admin/media-studio/agent-guide`，存 `settings` 表 `studio_agent_guide_{image|video}`，带 `expected_revision` 乐观锁），无需重新发版；弹窗打开时通过现有 `GET /api/v1/studio-agent/:kind/settings` 随 `guide_markdown` 字段按需下发并替换 `{{GATEWAY_V1}}`，未配置或读取失败时回退内置默认模板。
 
 ## 接口收敛与云盘隔离策略
 

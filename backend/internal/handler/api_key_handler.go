@@ -22,6 +22,7 @@ import (
 type APIKeyHandler struct {
 	apiKeyService  *service.APIKeyService
 	walletSettings imageStudioWalletSettings
+	guideSettings  studioAgentGuideReader
 }
 
 // NewAPIKeyHandler creates a new APIKeyHandler
@@ -36,6 +37,14 @@ func NewAPIKeyHandler(apiKeyService *service.APIKeyService) *APIKeyHandler {
 func (h *APIKeyHandler) SetImageStudioWalletSettings(settings imageStudioWalletSettings) {
 	if h != nil {
 		h.walletSettings = settings
+	}
+}
+
+// SetStudioAgentGuideSettings injects optional editable AI guide settings so
+// the Studio Agent dialog can load customized Markdown without redeploying.
+func (h *APIKeyHandler) SetStudioAgentGuideSettings(settings studioAgentGuideReader) {
+	if h != nil {
+		h.guideSettings = settings
 	}
 }
 

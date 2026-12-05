@@ -36,6 +36,8 @@
 | **Muse / 混元** | `muse-image`、`cn:hunyuan-image-alpha` |
 
 > 提交前请先向用户确认模型、规格、张数与计价；不要根据展示名猜模型 ID，2K/4K 不可用时不要静默降级为 1K。
+>
+> **协议入口提醒**：绑定 `生图` 聚合分组的 API Key，调用表内全部模型（包括 Gemini 系列）时，**统一使用 `/v1/images/generations`、`/v1/images/edits` 或 `/v1/images/batches`**，由网关按 `model` 自动路由；**切勿**拿 `生图` 分组 Key 调用 Gemini 原生路径 `/v1beta/models/{model}:generateContent`（否则会报 `400 API key group platform is not gemini`）。
 
 ---
 
@@ -106,14 +108,53 @@ curl --fail-with-body -sS "$TURTLE_API_BASE/images/batches/$JOB_ID" \
 curl --fail-with-body -sS "$TURTLE_API_BASE/images/batches/$JOB_ID/items" \
   -H "Authorization: Bearer $TURTLE_IMAGE_API_KEY"
 
-# 3) 逐张下载高清成图到本地
+# 3) 逐张下载高清成图到本地（当 /items 中条目 status 为 "success" 时使用）
 curl --fail -sS "$TURTLE_API_BASE/images/batches/$JOB_ID/items/shot-01/content" \
   -H "Authorization: Bearer $TURTLE_IMAGE_API_KEY" \
   -o shot-01.png
 
-# 4) 如需打包归档链接（返回的签名下载链接请直接 GET，不要带 Authorization 头）
+# 4) 获取归档结果文件链接（当 /items 中条目 status 为 "result_available"，或 /content、/download 返回 409 BATCH_IMAGE_ARCHIVE_CLIENT_REQUIRED 时必须使用）
 curl --fail-with-body -sS "$TURTLE_API_BASE/images/batches/$JOB_ID/result-files" \
   -H "Authorization: Bearer $TURTLE_IMAGE_API_KEY"
+```
+
+#### 结果下载的两种模式（务必按条目 `status` 区分）
+
+先查看 `GET /images/batches/$JOB_ID/items` 返回的条目 `status`：
+
+1. **`status == "success"`**（如 GPT Image、万相、即梦、混元等任务）：直接调用 `GET /images/batches/$JOB_ID/items/{custom_id}/content` 下载单张原图二进制文件。
+2. **`status == "result_available"`**（常见于 Gemini 批量任务），或请求 `/items/{custom_id}/content`、`/download` 返回 **`409 BATCH_IMAGE_ARCHIVE_CLIENT_REQUIRED`** 时：
+   - 说明该批量任务的结果以 **JSONL 归档文件** 托管在对象存储中，网关不代解单图或打包 ZIP，**不要重跑任务**，按以下三步直接取图：
+     1. 调用 `GET /images/batches/$JOB_ID/result-files`（带 `Authorization: Bearer ...`），取 `data[].url`（短时效签名链接，过期可重新请求该接口刷新；勿将签名链接打印到公开日志）。
+     2. **不要携带 `Authorization` 请求头**，直接 `GET` 下载 `data[].url` 得到 `.jsonl` 文件。
+     3. 逐行解析 JSONL，按 `key`（或 `custom_id`）匹配对应条目，从 `response.candidates[].content.parts[]`（或顶层 `candidates`）提取非思考草图（跳过 `"thought": true`）的 `inlineData`（或 `inline_data`），将 `data` 做 Base64 解码并按 `mimeType` 保存为图片：
+
+```python
+import base64, json, pathlib, urllib.request
+
+# 1. 下载签名 URL（切勿带 Authorization 头）
+with urllib.request.urlopen(signed_url) as resp:
+    raw_lines = resp.read().decode("utf-8").splitlines()
+
+ext_map = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif"}
+for line in raw_lines:
+    if not line.strip():
+        continue
+    row = json.loads(line)
+    cid = row.get("key") or row.get("custom_id") or "output"
+    candidates = (row.get("response") or {}).get("candidates") or row.get("candidates") or []
+    idx = 0
+    for cand in candidates:
+        for part in (cand.get("content") or {}).get("parts") or []:
+            if part.get("thought") is True:
+                continue
+            inline = part.get("inlineData") or part.get("inline_data")
+            if not isinstance(inline, dict) or not inline.get("data"):
+                continue
+            mime = (inline.get("mimeType") or inline.get("mime_type") or "image/png").split(";")[0].lower()
+            ext = ext_map.get(mime, "png")
+            idx += 1
+            pathlib.Path(f"{cid}_{idx}.{ext}").write_bytes(base64.b64decode(inline["data"]))
 ```
 
 > 批量 API 产物默认短期保留（24 小时）供下载，请任务完成后及时拉取到本地。单据中的 `estimated_cost` 为估算、`hold_amount` 为预留、`actual_cost` 为最终实扣。
@@ -141,13 +182,20 @@ curl --fail-with-body -sS "$TURTLE_API_BASE/images/generations" \
 
 ### 2. 图生图 / 改图：`POST /v1/images/edits`
 
+支持单张或**多张参考图（按传入顺序生效）**，并支持通过 `image_size`（`"1K"` / `"2K"` / `"4K"`）和 `aspect_ratio`（如 `"1:1"`、`"3:4"`、`"16:9"`）显式指定输出规格。Gemini 生图模型（如 `gemini-3-pro-image`）调用此接口会**实时同步返回 `b64_json`**（无需等待批量队列与解包 JSONL）：
+
 ```sh
 curl --fail-with-body -sS "$TURTLE_API_BASE/images/edits" \
   -H "Authorization: Bearer $TURTLE_IMAGE_API_KEY" \
-  -F "model=gpt-image-2.6-sunburst" \
-  -F "prompt=将背景改为雪山日落，保留主体人物不变" \
-  -F "image=@./input.png"
+  -F "model=gemini-3-pro-image" \
+  -F "prompt=结合图 1 主体与图 2 风格进行精修，保持主体细节不变" \
+  -F "image=@./ref1.png" \
+  -F "image=@./ref2.png" \
+  -F "image_size=2K" \
+  -F "aspect_ratio=3:4"
 ```
+
+> 如偏好 JSON 请求体，也可传 `images: [{"image_url": "data:image/png;base64,..."}, ...]` 按顺序携带多张参考图。
 
 ### 3. Python（OpenAI 官方 SDK 示例）
 
@@ -182,6 +230,7 @@ with open("output.png", "wb") as f:
 | --- | --- |
 | `401 Unauthorized` | 检查 `Authorization: Bearer sk-...` 格式是否正确、Key 是否被禁用或过期。 |
 | `403 Forbidden` | 检查该 Key 绑定的分组是否为 `生图`（或对应生图分组），以及账号余额 / Key 配额是否充足。 |
-| `400 Bad Request` | 检查 `model` 名称是否与 `/v1/images/batches/models` 返回一致，以及 `image_size` / `aspect_ratio` 是否在该模型支持范围内。 |
+| `400 Bad Request` | 检查 `model` 名称是否与 `/v1/images/batches/models` 返回一致，以及 `image_size` / `aspect_ratio` 是否在该模型支持范围内。若报 `API key group platform is not gemini`，说明拿 `生图` 聚合分组 Key 调了 `/v1beta/models/...:generateContent`，改用 `/v1/images/edits`、`/v1/images/generations` 或 `/v1/images/batches` 即可。 |
+| `409 BATCH_IMAGE_ARCHIVE_CLIENT_REQUIRED` | 任务已完成且结果以 JSONL 归档在对象存储（条目 `status` 为 `result_available`），**无需重跑**；改调 `GET /v1/images/batches/{id}/result-files` 获取签名链接，无 `Authorization` 头下载 `.jsonl` 后按上文示例 Base64 解码即可。 |
 | 批量单超时或网络中断 | **不要换 `Idempotency-Key` 重新下单**，先调用 `GET /v1/images/batches/{id}` 查询原任务进度即可。 |
 | 面板查账单 | 登录 Turtle 面板「用量」页，可按创建的 API Key 名称查看每笔明细扣费。 |

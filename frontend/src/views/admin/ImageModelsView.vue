@@ -9,12 +9,16 @@ import ImageGroupAccounts from './imageModels/ImageGroupAccounts.vue'
 import ImageModelDirectory from './imageModels/ImageModelDirectory.vue'
 import ImageStudioWalletGroup from './imageModels/ImageStudioWalletGroup.vue'
 import MediaModelDirectory from './imageModels/MediaModelDirectory.vue'
+import MediaStudioGuideDialog from './imageModels/MediaStudioGuideDialog.vue'
 import { useImageGroup } from './imageModels/useImageGroup'
 const { t } = useI18n()
 const { groups, imageGroups, group, draft, catalogue, selectedId, loading, saving, error, saved, dirty,
   select, save, loadGroups, refreshCatalogue } = useImageGroup({ autoSelect: false })
 const activeTab = ref<'image' | 'video'>('image')
 const videoVisited = ref(false)
+const guideDialogOpen = ref(false)
+const guideDialogKind = ref<'image' | 'video'>('image')
+const guideDialogRef = ref<InstanceType<typeof MediaStudioGuideDialog> | null>(null)
 const selectedModel = ref('')
 const revision = ref(0)
 const imageRefreshToken = ref(0)
@@ -26,6 +30,10 @@ const videoDirectoryRef = ref<InstanceType<typeof MediaModelDirectory> | null>(n
 function selectTab(tab: 'image' | 'video') {
   activeTab.value = tab
   if (tab === 'video') videoVisited.value = true
+}
+function openGuideDialog(kind: 'image' | 'video') {
+  guideDialogKind.value = kind
+  guideDialogOpen.value = true
 }
 function toggleAdvanced(event: Event) {
   if (event.target === event.currentTarget && event.currentTarget instanceof HTMLDetailsElement) {
@@ -78,10 +86,15 @@ onBeforeRouteLeave(
   () =>
     canLeave() &&
     canLeaveDirectory(imageDirectoryRef.value) &&
-    canLeaveDirectory(videoDirectoryRef.value),
+    canLeaveDirectory(videoDirectoryRef.value) &&
+    (!guideDialogRef.value?.hasDraft() || window.confirm(t('admin.imageModels.discard'))),
 )
 function protectMediaDraft(event: BeforeUnloadEvent) {
-  if (imageDirectoryRef.value?.hasDraft() || videoDirectoryRef.value?.hasDraft()) {
+  if (
+    imageDirectoryRef.value?.hasDraft() ||
+    videoDirectoryRef.value?.hasDraft() ||
+    guideDialogRef.value?.hasDraft()
+  ) {
     event.preventDefault()
     event.returnValue = ''
   }
@@ -117,10 +130,12 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', protectMediaDra
         </div>
         <div v-show="activeTab === 'image'" :hidden="activeTab !== 'image'" class="flex w-full flex-wrap gap-3 sm:w-auto">
           <button type="button" class="btn btn-secondary" :disabled="loading || saving" @click="reload">{{ t('common.refresh') }}</button>
+          <button type="button" class="btn btn-secondary" @click="openGuideDialog('image')">编辑 AI 指南</button>
           <RouterLink to="/admin/groups" class="btn btn-secondary">{{ t('admin.imageModels.manageGroups') }}</RouterLink>
           <RouterLink to="/image-studio" class="btn btn-secondary">{{ t('admin.imageModels.openStudio') }}</RouterLink>
         </div>
         <div v-show="activeTab === 'video'" :hidden="activeTab !== 'video'" class="flex w-full flex-wrap gap-3 sm:w-auto">
+          <button type="button" class="btn btn-secondary" @click="openGuideDialog('video')">编辑 AI 指南</button>
           <RouterLink to="/admin/groups" class="btn btn-secondary">{{ t('admin.imageModels.manageGroups') }}</RouterLink>
           <RouterLink to="/video-studio" class="btn btn-secondary">打开视频工作台</RouterLink>
         </div>
@@ -179,6 +194,13 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', protectMediaDra
         kind="video"
         :hidden="activeTab !== 'video'"
         @policy-snapshot="imageDirectoryRef?.applyPolicySnapshot($event)"
+      />
+      <MediaStudioGuideDialog
+        v-if="guideDialogOpen"
+        ref="guideDialogRef"
+        :show="guideDialogOpen"
+        :initial-kind="guideDialogKind"
+        @close="guideDialogOpen = false"
       />
     </div>
   </AppLayout>

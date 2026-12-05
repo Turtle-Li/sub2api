@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { studioGuide } from './index'
+import { defaultStudioGuideTemplate, studioGuide } from './index'
 
 describe.each(['image', 'video'] as const)('%s agent handout', kind => {
   const origin = 'https://panel.example'
@@ -38,6 +38,10 @@ describe.each(['image', 'video'] as const)('%s agent handout', kind => {
       expect(doc).toContain('doubao-seedream-5-0-pro-260628')
       expect(doc).toContain('cn:hunyuan-image-alpha')
       expect(doc).toContain('超分')
+      expect(doc).toContain('API key group platform is not gemini')
+      expect(doc).toContain('BATCH_IMAGE_ARCHIVE_CLIENT_REQUIRED')
+      expect(doc).toContain('result_available')
+      expect(doc).toContain('inlineData')
     } else {
       expect(doc).toContain('"$TURTLE_API_BASE/models"')
       expect(doc).toContain('"$TURTLE_API_BASE/videos"')
@@ -65,5 +69,14 @@ describe.each(['image', 'video'] as const)('%s agent handout', kind => {
     '/not-an-absolute-url',
   ])('does not emit unsafe shell or credential destinations: %s', value => {
     expect(studioGuide(kind, value, origin)).toContain("TURTLE_API_BASE='https://replace-with-your-gateway.invalid/v1'")
+  })
+
+  it('prefers custom markdown override while still resolving {{GATEWAY_V1}} and falling back on blank override', () => {
+    const custom = '# Custom\nURL={{GATEWAY_V1}}'
+    expect(studioGuide(kind, 'https://api.example/v1', origin, custom)).toBe('# Custom\nURL=https://api.example/v1')
+    expect(studioGuide(kind, 'https://api.example/v1', origin, '   \n\t  ')).toBe(
+      studioGuide(kind, 'https://api.example/v1', origin),
+    )
+    expect(defaultStudioGuideTemplate(kind)).toContain('{{GATEWAY_V1}}')
   })
 })
