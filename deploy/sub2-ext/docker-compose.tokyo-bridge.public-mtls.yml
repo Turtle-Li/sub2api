@@ -2,6 +2,7 @@ name: sub2-ext-tokyo-bridge
 services:
   sub2-int-bridge:
     image: ${SUB2_INT_BRIDGE_IMAGE:-haproxy:3.0-alpine}
+    command: ["haproxy", "-W", "-db", "-f", "/usr/local/etc/haproxy/haproxy.cfg"]
     user: "65534:65534"
     mem_limit: 96m
     cpus: 0.25
@@ -15,6 +16,7 @@ services:
       - "0.0.0.0:18079:18079"
     volumes:
       - ./tokyo-mtls-bridge.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+      - ./route:/run/router:ro
       - ${TOKYO_MTLS_DIR:?Set directory containing ca.crt and tokyo.pem}:/run/mtls:ro
     networks:
       candidate:
