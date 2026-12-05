@@ -12,6 +12,7 @@ services:
       - "${SV_TUNNEL_IP:?Set private tunnel address}:8090:8090"
     environment:
       GOMEMLIMIT: 200MiB
+      SUB2_EXT_SHOP_CONFIG_FILE: ${SUB2_EXT_SHOP_CONFIG_FILE:-}
       SUB2_EXT_LISTEN_ADDRESS: 0.0.0.0:8090
       SUB2_EXT_PG_DSN: ${SUB2_EXT_PG_DSN:?Inject the privately scoped PG DSN}
       SUB2_EXT_PG_MAX_CONNS: "10"

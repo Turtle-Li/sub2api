@@ -1,6 +1,7 @@
 package hmacauth
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"net/http"
@@ -112,6 +113,38 @@ func TestVerifierSequence(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestVerifierRequestBodyBoundary(t *testing.T) {
+	const path = "/ext-internal/v1/fixture"
+	now := time.Unix(1800000000, 0)
+	store := &claimCounter{}
+	v := Verifier{Credentials: func() (map[string]config.Credential, error) {
+		return map[string]config.Credential{config.WebhookService: {Keys: config.Keys{Secret: extGoldenKey}, Scopes: []string{"fixture:write"}}}, nil
+	}, Nonces: store, Window: time.Minute, TTL: 2 * time.Minute, Now: func() time.Time { return now }}
+	r := gin.New()
+	r.POST(path, v.Authenticate(Policy{Service: config.WebhookService, Scope: "fixture:write", ForbidActor: true}), func(c *gin.Context) {
+		body, err := c.GetRawData()
+		require.NoError(t, err)
+		require.Len(t, body, (1<<20)-1)
+		c.Status(204)
+	})
+	for _, tc := range []struct{ size, status int }{{(1 << 20) - 1, 204}, {1 << 20, 413}} {
+		body := bytes.Repeat([]byte("a"), tc.size)
+		req := httptest.NewRequest("POST", path, bytes.NewReader(body))
+		if tc.status == http.StatusRequestEntityTooLarge {
+			require.Error(t, Sign(req, body, config.WebhookService, "", "", extGoldenKey, now))
+			require.NoError(t, Sign(req, nil, config.WebhookService, "", "", extGoldenKey, now))
+			wire := Canonical(req.Method, path, req.Header.Get(TimestampHeader), req.Header.Get(NonceHeader), config.WebhookService, "", body)
+			req.Header.Set(SignatureHeader, Signature(wire, extGoldenKey))
+		} else {
+			require.NoError(t, Sign(req, body, config.WebhookService, "", "", extGoldenKey, now))
+		}
+		res := httptest.NewRecorder()
+		r.ServeHTTP(res, req)
+		require.Equal(t, tc.status, res.Code)
+	}
+	require.Equal(t, 1, store.attempts)
 }
 
 func TestMemNonceStore(t *testing.T) {

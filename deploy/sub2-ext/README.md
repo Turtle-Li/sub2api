@@ -65,3 +65,23 @@ via the Core public bridge. No delivery or compensation handler for rewards or
 channel monitoring is registered in Phase 1a; unknown job kinds do not execute
 or invent compensation. Future senders must preserve the job's operation key for
 remote idempotency and honor their bounded request context.
+
+## Phase 2b-1 shop (disabled by default)
+
+`SUB2_EXT_SHOP_CONFIG_FILE` is an optional absolute path **inside the Ext container**. Use
+`shop.example.json` as the schema; with the variable unset or `enabled:false`, no Shop routes or
+workers start. The local compose mounts the disabled example at `/run/fixtures/shop.example.json`.
+For a separately authorized cutover, mount a private copy read-only in the existing credential
+mount (or explicitly mount a private Unix socket). Do not copy secret values into the JSON.
+
+- `encryption_key_file`: stable 64-digit hexadecimal AES key; the key must match Core to read
+  migrated ciphertext. Use a read-only mount and a file accessible only to the service.
+- A Daypass bearer file, if configured, takes precedence over the explicitly configured Vault socket.
+  `secret_files` similarly wins per signing alias. File failures do not fall back silently. Bearer and
+  signing files must have mode `0600`. The configured socket provides only the paired, narrow Vault fields.
+- Extend the Ext inbound `core-bridge` scope list with `shop:proxy`, the separate `core-webhook`
+  list with `shop:operate`, and Core's inbound `sub2-ext` list with `shop:operate`; keep all existing
+  scopes and distinct signing keys. Core still owns checkout creation, Step-Up, payments and refunds.
+- `SUB2_EXT_MAINTENANCE_PAUSED=true` halts Shop workers and rejects Shop writes. Drain Ext before
+  removing its Core permissions or moving ownership. Phase 2b-1 does not copy historical Shop tables
+  or authorize changing either bridge state.

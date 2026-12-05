@@ -17,7 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const MaxRequestBody = (512 << 10) - 1
+const MaxRequestBody = (1 << 20) - 1
 const OutboundService = "sub2-ext"
 const BridgeService = "core-bridge"
 const WebhookService = "core-webhook"
@@ -33,6 +33,7 @@ type Credential struct {
 }
 
 type Config struct {
+	Shop               ShopConfig
 	ListenAddress      string
 	PGDSN              string
 	MaxConns           int32
@@ -49,7 +50,7 @@ type Config struct {
 }
 
 func Defaults() Config {
-	return Config{ListenAddress: "127.0.0.1:8090", MaxConns: 10, TimeWindow: 60 * time.Second, NonceTTL: 120 * time.Second}
+	return Config{Shop: shopDefaults(), ListenAddress: "127.0.0.1:8090", MaxConns: 10, TimeWindow: 60 * time.Second, NonceTTL: 120 * time.Second}
 }
 
 func FromEnv() (Config, error) {
@@ -87,6 +88,16 @@ func FromEnv() (Config, error) {
 			return Config{}, errors.New("SUB2_EXT_INBOUND_JSON must be an object")
 		}
 	}
+	if path := os.Getenv("SUB2_EXT_SHOP_CONFIG_FILE"); path != "" {
+		f, err := os.Open(path)
+		if err != nil {
+			return Config{}, errors.New("shop configuration file unavailable")
+		}
+		defer f.Close()
+		if err := decodeDocument(io.LimitReader(f, MaxRequestBody+1), &c.Shop); err != nil {
+			return Config{}, fmt.Errorf("shop configuration: %w", err)
+		}
+	}
 	return c, c.Validate()
 }
 
@@ -99,6 +110,9 @@ func Origin(value string) (*url.URL, error) {
 }
 
 func (c Config) Validate() error {
+	if err := c.Shop.validate(); err != nil {
+		return err
+	}
 	_, p, err := net.SplitHostPort(c.ListenAddress)
 	port, pErr := strconv.ParseUint(p, 10, 16)
 	if err != nil || pErr != nil || port == 0 {

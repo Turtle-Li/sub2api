@@ -1,0 +1,21 @@
+{
+  "enabled": false,
+  "encryption_key_file": "/run/sub2-ext/shop-encryption-key",
+  "sync_interval_sec": 10,
+  "notification_interval_sec": 20,
+  "action_interval_sec": 20,
+  "daypass": {
+    "enabled": false,
+    "product_id": 0,
+    "vault_socket": "",
+    "bearer_file": "",
+    "max_concurrency": 3,
+    "weekly_enabled": false
+  },
+  "actions": {
+    "enabled": false,
+    "integrations": [],
+    "vault_socket": "",
+    "secret_files": {}
+  }
+}

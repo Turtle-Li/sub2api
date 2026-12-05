@@ -27,6 +27,7 @@ services:
       EXT_BRIDGE_TARGET_BASE_URL: http://sub2-ext:8090
       EXT_BRIDGE_BRIDGE_SECRET: local_smoke_only_core_bridge_fixture
       EXT_BRIDGE_MODULES_ECHO_STATE: ext
+      EXT_BRIDGE_WEBHOOK_SECRET: local_smoke_only_core_webhook_fixture
     volumes:
       - ./local-fixtures:/run/fixtures:ro
     depends_on:
@@ -52,11 +53,14 @@ services:
     ports:
       - "127.0.0.1:${LOCAL_EXT_PORT:-18090}:8090"
     environment:
+      SUB2_EXT_SHOP_CONFIG_FILE: ${SUB2_EXT_SHOP_CONFIG_FILE:-}
       SUB2_EXT_LISTEN_ADDRESS: 0.0.0.0:8090
       SUB2_EXT_PG_DSN: postgres://sub2ext:local_ext_db_only@ext-pg:5432/sub2ext?sslmode=disable
       SUB2_EXT_CORE_BASE_URL: http://core:8080
       SUB2_EXT_OUTBOUND_SECRET: local_smoke_only_sub2_ext_outbound_fixture
-      SUB2_EXT_INBOUND_JSON: '{"core-bridge":{"secret":"local_smoke_only_core_bridge_fixture","scopes":["echo:proxy","rewards:proxy","monitor:proxy"]},"core-webhook":{"secret":"local_smoke_only_core_webhook_fixture","scopes":["events:deliver"]}}'
+      SUB2_EXT_INBOUND_JSON: '{"core-bridge":{"secret":"local_smoke_only_core_bridge_fixture","scopes":["echo:proxy","rewards:proxy","monitor:proxy","shop:proxy"]},"core-webhook":{"secret":"local_smoke_only_core_webhook_fixture","scopes":["events:deliver","shop:operate"]}}'
+    volumes:
+      - ./shop.example.json:/run/fixtures/shop.example.json:ro
     depends_on:
       ext-pg:
         condition: service_healthy

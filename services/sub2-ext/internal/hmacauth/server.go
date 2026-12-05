@@ -34,6 +34,9 @@ type Policy struct {
 	Service          string
 	Scope            string
 	RequireAssertion bool
+	ForbidActor      bool
+	ErrorMessage     bool
+	PublicError      bool
 }
 
 func (v Verifier) Authenticate(policy Policy) gin.HandlerFunc {
@@ -48,7 +51,15 @@ func (v Verifier) Authenticate(policy Policy) gin.HandlerFunc {
 			}
 			c.Header("Cache-Control", "private, no-store")
 			c.Header(RejectedHeader, reason)
-			c.AbortWithStatusJSON(status, gin.H{"error": gin.H{"code": code}})
+			if policy.PublicError {
+				c.AbortWithStatusJSON(status, gin.H{"code": status, "reason": code, "message": http.StatusText(status)})
+				return
+			}
+			failure := gin.H{"code": code}
+			if policy.ErrorMessage {
+				failure["message"] = http.StatusText(status)
+			}
+			c.AbortWithStatusJSON(status, gin.H{"error": failure})
 		}
 		unauthorized := func(reason string) { reject(401, "INTERNAL_AUTH_INVALID", reason) }
 		f, ok := readFields(c.Request.Header)
@@ -103,6 +114,10 @@ func (v Verifier) Authenticate(policy Policy) gin.HandlerFunc {
 			return
 		}
 		var a assertion.ExtAssertion
+		if policy.ForbidActor && (f.hasAssertion || f.actor != "") {
+			unauthorized("unexpected_actor")
+			return
+		}
 		if f.hasAssertion || policy.RequireAssertion || strings.HasPrefix(f.actor, "a1:") {
 			if !f.hasAssertion || !hmac.Equal([]byte(f.actor), []byte(assertion.Binding(f.assertion))) {
 				unauthorized("assertion_binding")

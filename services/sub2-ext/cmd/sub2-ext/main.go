@@ -23,6 +23,7 @@ import (
 	"github.com/Turtle-Li/sub2-ext/internal/monitorv3"
 	"github.com/Turtle-Li/sub2-ext/internal/outbox"
 	"github.com/Turtle-Li/sub2-ext/internal/rewards"
+	"github.com/Turtle-Li/sub2-ext/internal/shop"
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -126,6 +127,19 @@ func run(ctx context.Context, args []string) error {
 	rewardsSvc.Register(r, verify)
 	monitor.Register(r, verify)
 	jobs.RegisterAdmin(r, verify)
+	var shopService *shop.ShopService
+	if cfg.Shop.Enabled {
+		shopLocks, err := pgxpool.NewWithConfig(ctx, lockCfg)
+		if err != nil {
+			return errors.New("cannot create shop advisory-lock pool")
+		}
+		defer shopLocks.Close()
+		shopService, err = shop.New(pool, shopLocks, core, cfg.Shop, cfg.MaintenancePaused, m, slog.Default())
+		if err != nil {
+			return err
+		}
+		shopService.Register(r, verify)
+	}
 	listener, err := net.Listen("tcp", cfg.ListenAddress)
 	if err != nil {
 		return err
@@ -139,6 +153,9 @@ func run(ctx context.Context, args []string) error {
 	workers.Go(func() { jobs.Run(work, time.Second) })
 	workers.Go(func() { rewardsSvc.Run(work) })
 	workers.Go(func() { monitor.Run(work, monitorSync, monitorProbe, monitorSnapshot) })
+	if shopService != nil {
+		workers.Go(func() { shopService.Run(work) })
+	}
 	defer func() { stopWork(); workers.Wait() }()
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(listener) }()
