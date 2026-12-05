@@ -191,7 +191,7 @@
                       v-if="!plot.unlocked"
                       class="rounded-full bg-gray-200/90 px-2 py-0.5 text-[10px] font-medium text-gray-600 dark:bg-dark-700 dark:text-dark-400"
                     >
-                      Locked
+                      {{ t('rewards.games.farm.plotLockedTag') }}
                     </span>
                     <span
                       v-else-if="plotIsReady(plot)"
@@ -255,7 +255,7 @@
                         <path d="M82 46 L46 58 L46 62 L82 50 Z" fill="#451a03" />
 
                         <!-- Stage 1: Seed / Early Sprout (< 25%) -->
-                        <g v-if="plotProgress(plot) < 0.25 && !plotIsReady(plot)">
+                        <g v-if="plotProgress(plot) < 0.25 && !plotIsTimeMature(plot)">
                           <ellipse cx="46" cy="44" rx="10" ry="4" fill="#78350f" />
                           <path d="M46 43 Q46 34 42 30" stroke="#4ade80" stroke-width="3" fill="none" stroke-linecap="round" />
                           <ellipse cx="40" cy="30" rx="5.5" ry="3" transform="rotate(-28 40 30)" fill="#86efac" />
@@ -263,7 +263,7 @@
                         </g>
 
                         <!-- Stage 2: Young Foliage (25% ~ 65%) -->
-                        <g v-else-if="plotProgress(plot) < 0.65 && !plotIsReady(plot)">
+                        <g v-else-if="plotProgress(plot) < 0.65 && !plotIsTimeMature(plot)">
                           <path d="M46 45 L46 24" stroke="#16a34a" stroke-width="3.5" stroke-linecap="round" />
                           <ellipse cx="35" cy="33" rx="10" ry="5" transform="rotate(-24 35 33)" fill="#4ade80" />
                           <ellipse cx="57" cy="31" rx="10" ry="5" transform="rotate(24 57 31)" fill="#22c55e" />
@@ -271,7 +271,7 @@
                         </g>
 
                         <!-- Stage 3: Budding / Flowering (65% ~ 99%) -->
-                        <g v-else-if="!plotIsReady(plot)">
+                        <g v-else-if="!plotIsTimeMature(plot)">
                           <path d="M46 46 L46 18" stroke="#15803d" stroke-width="3.8" stroke-linecap="round" />
                           <ellipse cx="33" cy="35" rx="11" ry="5.5" transform="rotate(-25 33 35)" fill="#22c55e" />
                           <ellipse cx="59" cy="33" rx="11" ry="5.5" transform="rotate(25 59 33)" fill="#16a34a" />
@@ -318,7 +318,7 @@
                         </g>
 
                         <!-- Water Splash Ring when watered -->
-                        <ellipse v-if="plot.watered && !plotIsReady(plot)" cx="46" cy="46" rx="22" ry="6" fill="none" stroke="#38bdf8" stroke-width="1.4" stroke-dasharray="4 4" opacity="0.7" />
+                        <ellipse v-if="plot.watered && !plotIsTimeMature(plot)" cx="46" cy="46" rx="22" ry="6" fill="none" stroke="#38bdf8" stroke-width="1.4" stroke-dasharray="4 4" opacity="0.7" />
                       </svg>
                       <span class="text-xs font-semibold text-gray-900 dark:text-white">{{ cropName(plot.crop_key) }}</span>
                     </template>
@@ -326,7 +326,7 @@
 
                   <!-- Bottom Row: Timer + Quick Water / Pest Buttons -->
                   <div v-if="plot.unlocked && plot.crop_key" class="space-y-1.5">
-                    <div v-if="!plotIsReady(plot)" class="space-y-1">
+                    <div v-if="!plotIsTimeMature(plot)" class="space-y-1">
                       <div class="h-1.5 overflow-hidden rounded-full bg-black/10 dark:bg-white/10">
                         <div
                           class="h-full rounded-full bg-gradient-to-r from-emerald-500 to-lime-400 transition-all"
@@ -338,11 +338,19 @@
                         <span>{{ Math.round(plotProgress(plot) * 100) }}%</span>
                       </div>
                     </div>
+                    <div
+                      v-else-if="plot.pest_active"
+                      data-test="farm-plot-mature-pest-hint"
+                      class="rounded-lg bg-rose-500/12 px-2 py-1 text-center text-[10px] font-semibold text-rose-700 dark:bg-rose-500/20 dark:text-rose-200"
+                    >
+                      {{ t('rewards.games.farm.plotMatureNeedsPestClear') }}
+                    </div>
 
                     <div class="flex flex-wrap gap-1">
                       <button
-                        v-if="!plotIsReady(plot) && !plot.watered"
+                        v-if="!plotIsTimeMature(plot) && !plot.watered"
                         type="button"
+                        data-test="farm-plot-water-btn"
                         class="w-full rounded-lg bg-sky-600 px-2 py-1 text-[10px] font-semibold text-white shadow-sm transition-colors hover:bg-sky-700 disabled:opacity-45"
                         :disabled="busy"
                         @click.stop="handleWater(plot.plot_index)"
@@ -352,11 +360,17 @@
                       <button
                         v-if="plot.pest_active"
                         type="button"
+                        data-test="farm-plot-pest-btn"
                         class="w-full rounded-lg bg-rose-600 px-2 py-1 text-[10px] font-semibold text-white shadow-sm transition-colors hover:bg-rose-700 disabled:opacity-45"
                         :disabled="busy"
                         @click.stop="handleClearPest(plot.plot_index)"
                       >
-                        🐞 {{ t('rewards.games.farm.plotPestBtn', { coins: farm.pest_clear_coins }) }}
+                        🐞
+                        {{
+                          farm.daily_pest_clears_used < farm.daily_pest_clear_limit
+                            ? t('rewards.games.farm.plotPestBtn', { coins: farm.pest_clear_coins })
+                            : t('rewards.games.farm.plotPestBtnNoReward')
+                        }}
                       </button>
                     </div>
                   </div>
@@ -366,6 +380,28 @@
 
             <!-- 3. Bottom Game HUD Dock (Seeds + One-Tap Batch Actions) -->
             <div class="border-t border-black/10 bg-white/95 p-4 backdrop-blur-md dark:border-dark-700 dark:bg-dark-900/95">
+              <div
+                v-if="farmNotice"
+                data-test="farm-inline-notice"
+                role="status"
+                class="mb-3 flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-medium"
+                :class="
+                  farmNotice.tone === 'error'
+                    ? 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-800/70 dark:bg-rose-950/40 dark:text-rose-200'
+                    : farmNotice.tone === 'warning'
+                      ? 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200'
+                      : 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/40 dark:text-emerald-200'
+                "
+              >
+                <span>{{ farmNotice.message }}</span>
+                <button
+                  type="button"
+                  class="shrink-0 rounded-md px-1.5 py-0.5 text-[11px] opacity-70 transition-opacity hover:opacity-100"
+                  @click="clearFarmNotice"
+                >
+                  ✕
+                </button>
+              </div>
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <span class="text-xs font-semibold text-gray-700 dark:text-dark-200">
                   🌱 {{ t('rewards.games.farm.seedBarTitle') }}
@@ -381,11 +417,20 @@
                   </button>
                   <button
                     type="button"
+                    data-test="farm-plant-all-btn"
                     class="rounded-xl border border-primary-300 bg-primary-50 px-3.5 py-1.5 text-xs font-semibold text-primary-700 transition-colors hover:bg-primary-100 disabled:cursor-not-allowed disabled:opacity-45 dark:border-primary-700 dark:bg-primary-950/30 dark:text-primary-300"
                     :disabled="emptyUnlockedPlotIndexes.length === 0 || !selectedCropKey || busy"
-                    @click="handlePlant(emptyUnlockedPlotIndexes)"
+                    @click="handlePlantAllEmpty"
                   >
-                    🌾 {{ t('rewards.games.farm.plantAllEmpty', { count: emptyUnlockedPlotIndexes.length }) }}
+                    🌾
+                    {{
+                      plantableEmptyPlotIndexes.length > 0 && plantableEmptyPlotIndexes.length < emptyUnlockedPlotIndexes.length
+                        ? t('rewards.games.farm.plantPartialEmpty', {
+                            available: plantableEmptyPlotIndexes.length,
+                            total: emptyUnlockedPlotIndexes.length,
+                          })
+                        : t('rewards.games.farm.plantAllEmpty', { count: emptyUnlockedPlotIndexes.length })
+                    }}
                   </button>
                 </div>
               </div>
@@ -522,10 +567,72 @@ const exchangeCaptchaOpen = ref(false)
 const pendingExchangeItemId = ref('')
 
 type SkyKey = 'morning' | 'day' | 'dusk' | 'night'
+type FarmNoticeTone = 'success' | 'warning' | 'error'
 const manualSky = ref<SkyKey | null>(null)
 const plotFeedback = ref<Record<number, { text: string; badgeClass: string }>>({})
+const farmNotice = ref<{ tone: FarmNoticeTone; message: string } | null>(null)
 
 let tickTimer: number | null = null
+let noticeTimer: number | null = null
+
+function clearFarmNotice() {
+  if (noticeTimer !== null) {
+    window.clearTimeout(noticeTimer)
+    noticeTimer = null
+  }
+  farmNotice.value = null
+}
+
+function showFarmNotice(tone: FarmNoticeTone, message: string, durationMs = 4500) {
+  if (noticeTimer !== null) {
+    window.clearTimeout(noticeTimer)
+    noticeTimer = null
+  }
+  farmNotice.value = { tone, message }
+  if (durationMs > 0) {
+    noticeTimer = window.setTimeout(() => {
+      farmNotice.value = null
+      noticeTimer = null
+    }, durationMs)
+  }
+}
+
+function formatFarmError(err: any): string {
+  const code = String(err?.code || err?.reason || err?.response?.data?.reason || err?.response?.data?.code || '').toUpperCase()
+  const rawMessage = String(err?.message || err?.response?.data?.message || '')
+  const lowerMessage = rawMessage.toLowerCase()
+  if (code === 'INSUFFICIENT_COINS' || lowerMessage.includes('not enough farm coins')) {
+    return t('rewards.games.farm.insufficientCoins')
+  }
+  if (code === 'INSUFFICIENT_SEEDS' || lowerMessage.includes('not enough rare seeds')) {
+    return t('rewards.games.farm.insufficientRareSeeds')
+  }
+  if (code === 'INSUFFICIENT_WATER_DROPS' || lowerMessage.includes('no acceleration water drops')) {
+    return t('rewards.games.farm.insufficientDrops')
+  }
+  if (code === 'CANNOT_WATER_PLOT' || lowerMessage.includes('unwatered growing crop')) {
+    return t('rewards.games.farm.cannotWaterPlot')
+  }
+  if (code === 'PLOT_OCCUPIED' || lowerMessage.includes('already contains a crop')) {
+    return t('rewards.games.farm.plotOccupied')
+  }
+  if (code === 'PLOT_NOT_READY' || lowerMessage.includes('not ready or has an active pest')) {
+    return t('rewards.games.farm.plotNotReady')
+  }
+  if (code === 'NO_ACTIVE_PEST' || lowerMessage.includes('no active pest')) {
+    return t('rewards.games.farm.noActivePest')
+  }
+  if (code === 'FARM_PEST_DAILY_LIMIT' || lowerMessage.includes('daily pest clear limit')) {
+    return t('rewards.games.farm.pestDailyLimit')
+  }
+  if (code === 'FARM_WEEKLY_LIMIT' || lowerMessage.includes('weekly exchange limit')) {
+    return t('rewards.games.farm.weeklyExchangeLimit')
+  }
+  if (code === 'REWARD_INELIGIBLE') {
+    return t('rewards.center.eligibilityBlockedTitle')
+  }
+  return rawMessage || t('common.unknownError')
+}
 
 const isZh = computed(() => String(locale.value || '').toLowerCase().startsWith('zh'))
 
@@ -673,11 +780,16 @@ const enabledExchangeItems = computed(() => (farm.value?.exchange_items || []).f
 
 const effectiveNow = computed(() => nowMs.value + serverOffsetMs.value)
 
-function plotIsReady(plot: FarmPlot): boolean {
-  if (!plot.crop_key || plot.pest_active) return false
+function plotIsTimeMature(plot: FarmPlot): boolean {
+  if (!plot.crop_key) return false
   if (plot.ready) return true
   if (!plot.mature_at) return false
   return new Date(plot.mature_at).getTime() <= effectiveNow.value
+}
+
+function plotIsReady(plot: FarmPlot): boolean {
+  if (!plot.crop_key || plot.pest_active) return false
+  return plotIsTimeMature(plot)
 }
 
 function plotProgress(plot: FarmPlot): number {
@@ -694,6 +806,25 @@ const readyPlotIndexes = computed(() =>
 
 const emptyUnlockedPlotIndexes = computed(() =>
   (farm.value?.plots || []).filter((p) => p.unlocked && !p.crop_key).map((p) => p.plot_index),
+)
+
+const selectedCrop = computed(() =>
+  farm.value?.crops.find((c) => c.key === selectedCropKey.value) || null,
+)
+
+const maxAffordablePlots = computed(() => {
+  if (!farm.value || !selectedCrop.value) return 0
+  if (selectedCrop.value.rare_only) {
+    return Math.max(0, farm.value.wallet.seed_inventory[selectedCrop.value.key] || 0)
+  }
+  if (selectedCrop.value.seed_cost <= 0) {
+    return emptyUnlockedPlotIndexes.value.length
+  }
+  return Math.floor(farm.value.wallet.farm_coins / selectedCrop.value.seed_cost)
+})
+
+const plantableEmptyPlotIndexes = computed(() =>
+  emptyUnlockedPlotIndexes.value.slice(0, maxAffordablePlots.value),
 )
 
 function cropName(key: string): string {
@@ -775,28 +906,62 @@ function handlePlotPrimaryClick(plot: FarmPlot) {
   }
 }
 
-async function handlePlant(indexes: number[]) {
+async function handlePlantAllEmpty() {
+  if (!farm.value || emptyUnlockedPlotIndexes.value.length === 0 || !selectedCropKey.value) return
+  const crop = selectedCrop.value
+  if (!crop) return
+  const totalEmpty = emptyUnlockedPlotIndexes.value.length
+  const targets = plantableEmptyPlotIndexes.value
+  if (targets.length === 0) {
+    showFarmNotice(
+      'warning',
+      crop.rare_only ? t('rewards.games.farm.insufficientRareSeeds') : t('rewards.games.farm.insufficientCoins'),
+    )
+    return
+  }
+  await handlePlant(targets, { requestedTotal: totalEmpty })
+}
+
+async function handlePlant(indexes: number[], options?: { requestedTotal?: number }) {
   if (!farm.value || indexes.length === 0 || !selectedCropKey.value) return
   const crop = farm.value.crops.find((c) => c.key === selectedCropKey.value)
   if (!crop) return
-  if (crop.rare_only && (farm.value.wallet.seed_inventory[crop.key] || 0) <= 0) {
-    appStore.showError(t('rewards.games.farm.insufficientRareSeeds'))
-    return
-  }
-  if (!crop.rare_only && farm.value.wallet.farm_coins < crop.seed_cost) {
-    appStore.showError(t('rewards.games.farm.insufficientCoins'))
+  const affordable = crop.rare_only
+    ? Math.max(0, farm.value.wallet.seed_inventory[crop.key] || 0)
+    : crop.seed_cost > 0
+      ? Math.floor(farm.value.wallet.farm_coins / crop.seed_cost)
+      : indexes.length
+  const targetIndexes = indexes.slice(0, affordable)
+  if (targetIndexes.length === 0) {
+    showFarmNotice(
+      'warning',
+      crop.rare_only ? t('rewards.games.farm.insufficientRareSeeds') : t('rewards.games.farm.insufficientCoins'),
+    )
     return
   }
 
+  const requestedTotal = options?.requestedTotal ?? indexes.length
   busy.value = true
   try {
-    const res = await rewardsAPI.plantFarm(indexes, selectedCropKey.value)
+    const res = await rewardsAPI.plantFarm(targetIndexes, selectedCropKey.value)
     farm.value.plots = res.plots
     farm.value.wallet = res.wallet
-    triggerPlotFeedback(indexes, '🌱 +1', 'bg-emerald-500 text-white')
-    appStore.showSuccess(t('rewards.games.farm.plantSuccess', { count: res.planted_count }))
+    triggerPlotFeedback(targetIndexes, '🌱 +1', 'bg-emerald-500 text-white')
+    if (res.planted_count < requestedTotal) {
+      showFarmNotice(
+        'warning',
+        t(
+          crop.rare_only
+            ? 'rewards.games.farm.plantPartialSeedsSuccess'
+            : 'rewards.games.farm.plantPartialCoinsSuccess',
+          { planted: res.planted_count, total: requestedTotal },
+        ),
+      )
+    } else {
+      showFarmNotice('success', t('rewards.games.farm.plantSuccess', { count: res.planted_count }))
+    }
   } catch (err: any) {
-    appStore.showError(err?.message || t('common.unknownError'))
+    showFarmNotice('error', formatFarmError(err))
   } finally {
     busy.value = false
   }
@@ -805,7 +970,7 @@ async function handlePlant(indexes: number[]) {
 async function handleWater(plotIndex: number) {
   if (!farm.value) return
   if (farm.value.wallet.water_drops <= 0) {
-    appStore.showError(t('rewards.games.farm.insufficientDrops'))
+    showFarmNotice('warning', t('rewards.games.farm.insufficientDrops'))
     return
   }
   busy.value = true
@@ -814,9 +979,9 @@ async function handleWater(plotIndex: number) {
     farm.value.plots = farm.value.plots.map((p) => (p.plot_index === plotIndex ? res.plot : p))
     farm.value.wallet = res.wallet
     triggerPlotFeedback([plotIndex], `💧 -${farm.value.water_speedup_percent}%`, 'bg-sky-500 text-white')
-    appStore.showSuccess(t('rewards.games.farm.waterSuccess'))
+    showFarmNotice('success', t('rewards.games.farm.waterSuccess'))
   } catch (err: any) {
-    appStore.showError(err?.message || t('common.unknownError'))
+    showFarmNotice('error', formatFarmError(err))
   } finally {
     busy.value = false
   }
@@ -838,7 +1003,8 @@ async function handleHarvest(indexes?: number[]) {
       appStore.showSuccess(t('rewards.cards.droppedHint', { count: res.card_drops.length }))
     }
     if (res.tickets_gained > 0) {
-      appStore.showSuccess(
+      showFarmNotice(
+        'success',
         t('rewards.games.farm.harvestSuccessWithTickets', {
           count: res.harvested_count,
           coins: res.coins_gained,
@@ -846,7 +1012,8 @@ async function handleHarvest(indexes?: number[]) {
         }),
       )
     } else {
-      appStore.showSuccess(
+      showFarmNotice(
+        'success',
         t('rewards.games.farm.harvestSuccess', {
           count: res.harvested_count,
           coins: res.coins_gained,
@@ -854,7 +1021,7 @@ async function handleHarvest(indexes?: number[]) {
       )
     }
   } catch (err: any) {
-    appStore.showError(err?.message || t('common.unknownError'))
+    showFarmNotice('error', formatFarmError(err))
   } finally {
     busy.value = false
   }
@@ -868,10 +1035,15 @@ async function handleClearPest(plotIndex: number) {
     farm.value.plots = farm.value.plots.map((p) => (p.plot_index === plotIndex ? res.plot : p))
     farm.value.wallet = res.wallet
     farm.value.daily_pest_clears_used = res.daily_pest_clears_used
-    triggerPlotFeedback([plotIndex], `+${res.coins_gained} 🍊`, 'bg-rose-500 text-white')
-    appStore.showSuccess(t('rewards.games.farm.pestSuccess', { coins: res.coins_gained }))
+    if (res.coins_gained > 0) {
+      triggerPlotFeedback([plotIndex], `+${res.coins_gained} 🍊`, 'bg-rose-500 text-white')
+      showFarmNotice('success', t('rewards.games.farm.pestSuccess', { coins: res.coins_gained }))
+    } else {
+      triggerPlotFeedback([plotIndex], '✓', 'bg-emerald-500 text-white')
+      showFarmNotice('success', t('rewards.games.farm.pestSuccessNoReward'))
+    }
   } catch (err: any) {
-    appStore.showError(err?.message || t('common.unknownError'))
+    showFarmNotice('error', formatFarmError(err))
   } finally {
     busy.value = false
   }
@@ -892,7 +1064,7 @@ async function startExchange(itemId: string, targetType: FarmExchangeTargetType)
       }
       await confirmExchangeWithProof({ challenge_id: ch.challenge_id })
     } catch (err: any) {
-      appStore.showError(err?.message || t('common.unknownError'))
+      appStore.showError(formatFarmError(err))
       busy.value = false
     }
     return
@@ -918,7 +1090,7 @@ async function confirmExchangeWithProof(proof: CaptchaSubmission) {
       appStore.showSuccess(t('rewards.games.farm.exchangeSuccess'))
     }
   } catch (err: any) {
-    appStore.showError(err?.message || t('common.unknownError'))
+    appStore.showError(formatFarmError(err))
   } finally {
     busy.value = false
   }
@@ -932,6 +1104,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  clearFarmNotice()
   if (tickTimer !== null) {
     window.clearInterval(tickTimer)
   }

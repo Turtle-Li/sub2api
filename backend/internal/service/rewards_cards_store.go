@@ -464,7 +464,7 @@ func scanOwnedCardRows(rows *sql.Rows) (map[string]OwnedCard, error) {
 
 func countUnreadCards(ctx context.Context, tx *sql.Tx, uid, seen int64) (int, error) {
 	var count int
-	err := tx.QueryRowContext(ctx, `SELECT count(*) FROM user_card_drop_events WHERE user_id=$1 AND id>$2 AND source NOT IN ('pack_all','pack_series','pack_premium','pack_gift')`, uid, seen).Scan(&count)
+	err := tx.QueryRowContext(ctx, `SELECT count(*) FROM user_card_drop_events WHERE user_id=$1 AND id>$2 AND seen_at IS NULL AND source NOT IN ('pack_all','pack_series','pack_premium','pack_gift')`, uid, seen).Scan(&count)
 	return count, err
 }
 
@@ -491,7 +491,7 @@ func (s *CardCollectionService) readCards(ctx context.Context, uid int64, snap *
 	if v.Owned, err = readOwnedCards(ctx, tx, uid); err != nil {
 		return v, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id,card_id,source,source_detail,is_new,is_holo,is_new_holo,is_duplicate,shards_awarded,created_at
+	rows, err := tx.QueryContext(ctx, `SELECT id,card_id,source,source_detail,is_new,is_holo,is_new_holo,is_duplicate,shards_awarded,created_at,seen_at
 FROM user_card_drop_events WHERE user_id=$1 ORDER BY id DESC LIMIT $2`, uid, limit)
 	if err != nil {
 		return v, err
@@ -499,10 +499,11 @@ FROM user_card_drop_events WHERE user_id=$1 ORDER BY id DESC LIMIT $2`, uid, lim
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var d RecentCardDrop
-		if err = rows.Scan(&d.EventID, &d.CardID, &d.Source, &d.SourceDetail, &d.IsNew, &d.IsHolo, &d.IsNewHolo, &d.IsDuplicate, &d.ShardsAwarded, &d.CreatedAt); err != nil {
+		var seenAt sql.NullTime
+		if err = rows.Scan(&d.EventID, &d.CardID, &d.Source, &d.SourceDetail, &d.IsNew, &d.IsHolo, &d.IsNewHolo, &d.IsDuplicate, &d.ShardsAwarded, &d.CreatedAt, &seenAt); err != nil {
 			return v, err
 		}
-		d.IsUnread = d.EventID > v.Wallet.Seen && !strings.HasPrefix(string(d.Source), "pack_")
+		d.IsUnread = d.EventID > v.Wallet.Seen && !seenAt.Valid && !strings.HasPrefix(string(d.Source), "pack_")
 		v.Recent = append(v.Recent, d)
 	}
 	if err = rows.Err(); err != nil {

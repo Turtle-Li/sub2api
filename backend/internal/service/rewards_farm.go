@@ -348,26 +348,32 @@ func (s *RewardsService) ClearPest(ctx context.Context, uid int64, index int) (R
 			return nil, err
 		}
 		limit := t.config.Farm.DailyPestClearLimit
-		if count >= limit {
-			return nil, rewardLimited("FARM_PEST_DAILY_LIMIT", "Daily pest clear limit reached")
-		}
 		now := t.date.now
 		p.Pest = false
 		p.Cleared = &now
 		p.Ready = p.Mature != nil && !p.Mature.After(now)
-		gain := t.config.Farm.PestClearCoins
+		gain := 0
+		usedAfter := count
+		if count < limit {
+			gain = t.config.Farm.PestClearCoins
+			usedAfter = count + 1
+		}
 		w := o.wallet
-		w.Coins += int64(gain)
+		if gain > 0 {
+			w.Coins += int64(gain)
+		}
 		if err = t.savePlot(ctx, p); err != nil {
 			return nil, err
 		}
-		if err = w.save(ctx, t.Tx, uid); err != nil {
-			return nil, err
+		if gain > 0 {
+			if err = w.save(ctx, t.Tx, uid); err != nil {
+				return nil, err
+			}
+			if _, err = t.activity(ctx, "farm_pest", "", RewardData{"plot_index": index, "coins_gained": gain}); err != nil {
+				return nil, err
+			}
 		}
-		if _, err = t.activity(ctx, "farm_pest", "", RewardData{"plot_index": index, "coins_gained": gain}); err != nil {
-			return nil, err
-		}
-		return RewardData{"coins_gained": gain, "daily_pest_clears_used": count + 1, "daily_pest_clear_limit": limit, "plot": p, "wallet": w.view()}, nil
+		return RewardData{"coins_gained": gain, "daily_pest_clears_used": usedAfter, "daily_pest_clear_limit": limit, "plot": p, "wallet": w.view()}, nil
 	})
 }
 

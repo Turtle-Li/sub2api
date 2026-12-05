@@ -19,7 +19,8 @@ func init() {
 
 func TestStudioPrivateMediaPolicy(t *testing.T) {
 	for _, tc := range []struct{ name, policy, expected string }{
-		{"default_allows_private_object_urls", "", "media-src 'self' blob:"},
+		{"default_allows_private_object_urls_and_https_cdn_media", "", "media-src 'self' blob: https:"},
+		{"legacy_policy_without_media_src_gets_media_defaults", "default-src 'self'; img-src 'self' https:", "media-src 'self' blob: https:"},
 		{"explicit_restriction_is_preserved", "default-src 'self'; media-src 'none'", "media-src 'none'"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -351,13 +351,11 @@ func (h *RewardsHandler) userCards(c *gin.Context, uid int64, action string) {
 		}
 		data, err = svc.GetCardsView(ctx, uid, v == "1")
 	case "cards/mark-seen":
-		var req struct {
-			UpToEventID *int64 `json:"up_to_event_id"`
-		}
+		var req CardMarkSeenRequest
 		if !bindReward(c, &req, true) {
 			return
 		}
-		data, err = svc.MarkSeen(ctx, uid, req.UpToEventID)
+		data, err = svc.MarkSeenItems(ctx, uid, req)
 	case "cards/packs/open":
 		var req CardOpenRequest
 		if !bindReward(c, &req, false) {

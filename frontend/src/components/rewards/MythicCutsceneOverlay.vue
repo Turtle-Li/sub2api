@@ -69,15 +69,17 @@
               playsinline
               webkit-playsinline="true"
               preload="auto"
+              referrerpolicy="no-referrer"
               class="mco-alpha-video h-full w-full object-contain"
               @loadeddata="handleLoadedData"
               @canplay="handleCanPlay"
+              @playing="handlePlaying"
               @ended="handleEnded"
               @error="handleVideoError"
             >
               <source :src="videoSources.mov" type='video/quicktime; codecs="hvc1"' />
               <source :src="videoSources.webm" type="video/webm" />
-              <source :src="videoSources.mp4" type="video/mp4" />
+              <source :src="videoSources.mp4" type="video/mp4" @error="handleVideoError" />
             </video>
           </div>
         </div>
@@ -492,19 +494,34 @@ function toggleSfxMute() {
 
 async function startPlayback() {
   const el = videoRef.value
-  if (!el) return
-  el.currentTime = 0
+  if (!el || finished) return
+  if (el.readyState >= 2) {
+    videoReady.value = true
+  }
   el.muted = true
   try {
+    if (el.currentTime > 0.05) {
+      el.currentTime = 0
+    }
     await el.play()
+    videoReady.value = true
     startSyncedSfx(el.currentTime || 0)
     startProgressLoop()
-  } catch {
+  } catch (err: any) {
+    // Switching between <source> candidates can transiently abort an early play() call;
+    // let loadeddata/canplay retry instead of killing the cutscene prematurely.
+    if (err?.name === 'AbortError' && !finished) {
+      return
+    }
     handleVideoError()
   }
 }
 
 function handleLoadedData() {
+  videoReady.value = true
+}
+
+function handlePlaying() {
   videoReady.value = true
 }
 

@@ -233,10 +233,18 @@ export const rewardsAPI = {
     return data
   },
 
-  async markCardsSeen(upToEventId?: number): Promise<CardMarkSeenResponse> {
-    const { data } = await apiClient.post<CardMarkSeenResponse>('/rewards/cards/mark-seen', {
-      up_to_event_id: upToEventId,
-    })
+  async markCardsSeen(
+    payload?: number | { upToEventId?: number; eventIds?: number[]; cardId?: string },
+  ): Promise<CardMarkSeenResponse> {
+    const body =
+      typeof payload === 'number' || payload === undefined
+        ? { up_to_event_id: payload }
+        : {
+            up_to_event_id: payload.upToEventId,
+            event_ids: payload.eventIds,
+            card_id: payload.cardId,
+          }
+    const { data } = await apiClient.post<CardMarkSeenResponse>('/rewards/cards/mark-seen', body)
     return data
   },
 

@@ -420,6 +420,7 @@ func TestCardsIntegration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	const card = "proto_200_slime"
+	const card2 = "proto_204_droplet"
 	grant := func(uid int64, id string, shards int64, packs int, holo bool) RewardData {
 		out, err := s.AdminGrantCards(ctx, 1, CardGrantRequest{RequestID: uuid.NewString(), UserID: uid, CardID: id, IsHolo: holo, Shards: shards, Packs: packs, Reason: "integration fixture"})
 		require.NoError(t, err)
@@ -483,6 +484,34 @@ func TestCardsIntegration(t *testing.T) {
 		markAgain, err := s.MarkSeen(ctx, uid, &older)
 		require.NoError(t, err)
 		require.Equal(t, mark, markAgain)
+		grant(uid, card, 0, 0, false)
+		grant(uid, card2, 0, 0, false)
+		view, err = s.GetCardsView(ctx, uid, false)
+		require.NoError(t, err)
+		require.Equal(t, 2, view["unread_count"])
+		drops := view["recent_drops"].([]RecentCardDrop)
+		var firstUnreadID int64
+		for _, d := range drops {
+			if d.IsUnread && d.CardID == card2 {
+				firstUnreadID = d.EventID
+				break
+			}
+		}
+		require.Greater(t, firstUnreadID, int64(0))
+		partial, err := s.MarkSeenItems(ctx, uid, CardMarkSeenRequest{EventIDs: []int64{firstUnreadID}})
+		require.NoError(t, err)
+		require.Equal(t, 1, partial["unread_count"])
+		afterPartial, err := s.GetCardsView(ctx, uid, false)
+		require.NoError(t, err)
+		require.Equal(t, 1, afterPartial["unread_count"])
+		for _, d := range afterPartial["recent_drops"].([]RecentCardDrop) {
+			if d.EventID == firstUnreadID {
+				require.False(t, d.IsUnread)
+			}
+		}
+		byCard, err := s.MarkSeenItems(ctx, uid, CardMarkSeenRequest{CardID: card})
+		require.NoError(t, err)
+		require.Equal(t, 0, byCard["unread_count"])
 		grant(uid, card, 0, 0, false)
 		view, err = s.GetCardsView(ctx, uid, false)
 		require.NoError(t, err)

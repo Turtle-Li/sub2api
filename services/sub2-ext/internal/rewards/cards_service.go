@@ -10,9 +10,11 @@ import (
 	"math/rand/v2"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 )
 
 func cardCacheKeys(uid int64) (data, fill string) {
@@ -243,9 +245,36 @@ func (s *CardCollectionService) cardWriteSnapshot() (*cardSnapshot, error) {
 	return snap, nil
 }
 
-func (s *CardCollectionService) MarkSeen(ctx context.Context, uid int64, upTo *int64) (out RewardData, err error) {
-	if upTo != nil && *upTo < 0 {
+type CardMarkSeenRequest struct {
+	UpToEventID *int64  `json:"up_to_event_id"`
+	EventIDs    []int64 `json:"event_ids"`
+	CardID      string  `json:"card_id"`
+}
+
+func (s *CardCollectionService) MarkSeen(ctx context.Context, uid int64, upTo *int64) (RewardData, error) {
+	return s.MarkSeenItems(ctx, uid, CardMarkSeenRequest{UpToEventID: upTo})
+}
+
+func (s *CardCollectionService) MarkSeenItems(ctx context.Context, uid int64, req CardMarkSeenRequest) (out RewardData, err error) {
+	if req.UpToEventID != nil && *req.UpToEventID < 0 {
 		return nil, rewardInvalid("up_to_event_id must be nonnegative")
+	}
+	if len(req.EventIDs) > 100 {
+		return nil, rewardInvalid("event_ids cannot exceed 100 items")
+	}
+	var cleanEventIDs []int64
+	if len(req.EventIDs) > 0 {
+		cleanEventIDs = make([]int64, 0, len(req.EventIDs))
+		for _, id := range req.EventIDs {
+			if id <= 0 {
+				return nil, rewardInvalid("event_ids must contain positive integers")
+			}
+			cleanEventIDs = append(cleanEventIDs, id)
+		}
+	}
+	cardID := strings.TrimSpace(req.CardID)
+	if len(cardID) > 48 {
+		return nil, rewardInvalid("card_id is too long")
 	}
 	snap, err := s.cardWriteSnapshot()
 	if err != nil {
@@ -261,13 +290,56 @@ func (s *CardCollectionService) MarkSeen(ctx context.Context, uid int64, upTo *i
 	if !exists {
 		return RewardData{"last_seen_drop_id": int64(0), "unread_count": 0}, nil
 	}
+	targeted := req.UpToEventID == nil && (len(cleanEventIDs) > 0 || cardID != "")
 	err = s.cardMutation(ctx, uid, snap, func(ctx context.Context, t *cardTx) error {
 		var largest int64
 		if err := t.QueryRowContext(ctx, `SELECT COALESCE(max(id),0) FROM user_card_drop_events WHERE user_id=$1`, uid).Scan(&largest); err != nil {
 			return err
 		}
-		if upTo != nil {
-			largest = min(largest, *upTo)
+		if targeted {
+			if len(cleanEventIDs) > 0 {
+				res, err := t.ExecContext(ctx, `UPDATE user_card_drop_events SET seen_at=NOW()
+WHERE user_id=$1 AND id>$2 AND seen_at IS NULL AND id=ANY($3)
+AND source NOT IN ('pack_all','pack_series','pack_premium','pack_gift')`, uid, t.w.Seen, pq.Array(cleanEventIDs))
+				if err != nil {
+					return err
+				}
+				n, err := res.RowsAffected()
+				if err != nil {
+					return err
+				}
+				if n > 0 {
+					t.changed = true
+				}
+			}
+			if cardID != "" {
+				res, err := t.ExecContext(ctx, `UPDATE user_card_drop_events SET seen_at=NOW()
+WHERE user_id=$1 AND id>$2 AND seen_at IS NULL AND card_id=$3
+AND source NOT IN ('pack_all','pack_series','pack_premium','pack_gift')`, uid, t.w.Seen, cardID)
+				if err != nil {
+					return err
+				}
+				n, err := res.RowsAffected()
+				if err != nil {
+					return err
+				}
+				if n > 0 {
+					t.changed = true
+				}
+			}
+			unread, err := countUnreadCards(ctx, t.Tx, uid, t.w.Seen)
+			if err != nil {
+				return err
+			}
+			if unread == 0 && largest > t.w.Seen {
+				t.w.Seen = largest
+				t.changed = true
+			}
+			out = RewardData{"last_seen_drop_id": t.w.Seen, "unread_count": unread}
+			return nil
+		}
+		if req.UpToEventID != nil {
+			largest = min(largest, *req.UpToEventID)
 		}
 		if largest > t.w.Seen {
 			t.w.Seen = largest

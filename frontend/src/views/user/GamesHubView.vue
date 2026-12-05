@@ -18,9 +18,16 @@
           />
           <router-link
             to="/rewards"
-            class="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3.5 py-2 text-xs font-medium text-gray-700 shadow-sm transition-colors hover:bg-gray-50 dark:border-dark-700 dark:bg-dark-800 dark:text-dark-100 dark:hover:bg-dark-700"
+            data-test="games-hub-checkin-link"
+            class="inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-medium shadow-sm transition-colors"
+            :class="
+              checkedInToday
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800/70 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-950/60'
+                : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50 dark:border-dark-700 dark:bg-dark-800 dark:text-dark-100 dark:hover:bg-dark-700'
+            "
           >
-            {{ t('rewards.common.goToRewards') }}
+            <span v-if="checkedInToday" aria-hidden="true">✓</span>
+            <span>{{ checkedInToday ? t('rewards.common.checkedInToday') : t('rewards.common.goToRewards') }}</span>
           </router-link>
         </div>
       </div>
@@ -172,17 +179,20 @@ import AppLayout from '@/components/layout/AppLayout.vue'
 import GameCardArtwork from '@/components/games/GameCardArtwork.vue'
 import CardAlbumBookEntry from '@/components/rewards/CardAlbumBookEntry.vue'
 import { useCardAlbumModal } from '@/composables/useCardAlbumModal'
-import { rewardsAPI } from '@/api/rewards'
+import { onRewardsChanged, rewardsAPI } from '@/api/rewards'
 import type { FarmOverview, MinigameKey, MinigamesOverview, RewardsOverview } from '@/types/rewards'
 
 const { t } = useI18n()
 const { openCardAlbum, prefetchCardAlbum } = useCardAlbumModal()
 let albumPrefetchTimer: number | null = null
+let stopRewardsListener: (() => void) | null = null
 
 const loading = ref(false)
 const overview = ref<RewardsOverview | null>(null)
 const farm = ref<FarmOverview | null>(null)
 const minigames = ref<MinigamesOverview | null>(null)
+
+const checkedInToday = computed(() => Boolean(overview.value?.checkin?.checked_in_today))
 
 function getRecord(key: MinigameKey) {
   return minigames.value?.records.find((r) => r.game_key === key)
@@ -303,12 +313,20 @@ async function loadHub() {
 
 onMounted(() => {
   void loadHub()
+  const listener = onRewardsChanged(() => {
+    void loadHub()
+  })
+  stopRewardsListener = listener.off
   albumPrefetchTimer = window.setTimeout(() => {
     prefetchCardAlbum()
   }, 450)
 })
 
 onBeforeUnmount(() => {
+  if (stopRewardsListener) {
+    stopRewardsListener()
+    stopRewardsListener = null
+  }
   if (albumPrefetchTimer !== null) {
     window.clearTimeout(albumPrefetchTimer)
     albumPrefetchTimer = null

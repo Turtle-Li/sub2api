@@ -198,6 +198,13 @@ func enhanceCSPPolicy(policy string) string {
 		}
 	}
 
+	// Preserve explicit media-src restrictions (such as media-src 'none'),
+	// while ensuring legacy configs that omitted media-src allow studio blob URLs
+	// and HTTPS card cutscene assets from the configured CDN.
+	if _, hasMediaSrc := cspDirectiveEnd(policy, "media-src"); !hasMediaSrc {
+		policy = addToDirective(policy, "media-src", "blob: https:")
+	}
+
 	return policy
 }
 

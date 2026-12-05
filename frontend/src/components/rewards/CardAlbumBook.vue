@@ -572,7 +572,7 @@
                         <button
                           type="button"
                           class="rounded-xl bg-stone-900 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-stone-800 dark:bg-amber-500 dark:text-slate-950 dark:hover:bg-amber-400"
-                          @click="inspectCardId = activeShowcaseItem.card.card_id"
+                          @click="openCardInspect(activeShowcaseItem.card.card_id)"
                         >
                           ✦ {{ t('rewards.cards.showcaseInspect3dBtn') }}
                         </button>
@@ -669,13 +669,15 @@
                   v-for="drop in overview.recent_drops"
                   :key="drop.event_id"
                   type="button"
+                  data-test="cards-drop-item"
+                  :data-event-id="drop.event_id"
                   class="flex items-center justify-between gap-3 rounded-xl border p-3 text-left text-xs transition-all hover:-translate-y-0.5"
                   :class="
                     drop.is_unread
                       ? 'border-indigo-400/70 bg-indigo-50/70 shadow-sm dark:border-indigo-700 dark:bg-indigo-950/35'
                       : 'border-stone-200/80 bg-white/80 dark:border-slate-800 dark:bg-slate-900/60'
                   "
-                  @click="locateAndInspect(drop.card_id)"
+                  @click="inspectDrop(drop)"
                 >
                   <div class="flex min-w-0 items-center gap-2.5">
                     <span class="h-2.5 w-2.5 shrink-0 rounded-full" :class="rarityDotClass(catalogById[drop.card_id]?.rarity)" />
@@ -684,7 +686,7 @@
                         <span class="truncate font-semibold text-stone-900 dark:text-white">
                           {{ catalogById[drop.card_id]?.name || drop.card_id }}
                         </span>
-                        <span v-if="drop.is_new" class="rounded bg-emerald-500/15 px-1 text-[9.5px] font-bold text-emerald-700 dark:text-emerald-300">NEW</span>
+                        <span v-if="drop.is_new && drop.is_unread" data-test="cards-drop-new-badge" class="rounded bg-emerald-500/15 px-1 text-[9.5px] font-bold text-emerald-700 dark:text-emerald-300">NEW</span>
                         <span v-if="drop.is_holo" class="rounded bg-amber-500/15 px-1 text-[9.5px] font-bold text-amber-700 dark:text-amber-300">✦</span>
                       </div>
                       <div class="mt-0.5 text-[10.5px] text-stone-500 dark:text-slate-400">
@@ -1542,9 +1544,73 @@ async function loadAlbum(allowCachedCatalog = true, force = !allowCachedCatalog)
   }
 }
 
+let markSeenSeq = 0
+
+async function markDropEventsSeen(opts: { eventIds?: number[]; cardId?: string }) {
+  if (!overview.value) return
+  const eventIdSet = opts.eventIds && opts.eventIds.length > 0 ? new Set(opts.eventIds) : null
+  const cardId = opts.cardId || ''
+  if (!eventIdSet && !cardId) return
+
+  let changed = 0
+  updateCachedCardOverview((cur) => {
+    cur.recent_drops = cur.recent_drops.map((d) => {
+      if (!d.is_unread) return d
+      const matchEvent = eventIdSet ? eventIdSet.has(d.event_id) : false
+      const matchCard = cardId ? d.card_id === cardId : false
+      if (matchEvent || matchCard) {
+        changed += 1
+        return { ...d, is_unread: false }
+      }
+      return d
+    })
+    if (changed > 0) {
+      cur.unread_count = Math.max(0, cur.unread_count - changed)
+    }
+  })
+
+  if (changed === 0) return
+
+  const seq = ++markSeenSeq
+  try {
+    const res = await rewardsAPI.markCardsSeen(opts)
+    if (seq !== markSeenSeq) return
+    updateCachedCardOverview((cur) => {
+      cur.last_seen_drop_id = res.last_seen_drop_id
+      cur.unread_count = res.unread_count
+      if (res.unread_count <= 0) {
+        cur.recent_drops = cur.recent_drops.map((d) => ({ ...d, is_unread: false }))
+      } else if (res.last_seen_drop_id > 0) {
+        cur.recent_drops = cur.recent_drops.map((d) =>
+          d.event_id <= res.last_seen_drop_id ? { ...d, is_unread: false } : d,
+        )
+      }
+    })
+  } catch {
+    // Non-blocking sync; next album refresh will reconcile server state
+  }
+}
+
+function openCardInspect(cardId: string) {
+  if (!overview.value?.owned[cardId]) return
+  inspectCardId.value = cardId
+  if (unreadCardIdSet.value.has(cardId)) {
+    void markDropEventsSeen({ cardId })
+  }
+}
+
+function inspectDrop(drop: RecentCardDrop) {
+  if (drop.is_unread) {
+    void markDropEventsSeen({ eventIds: [drop.event_id] })
+  }
+  if (overview.value?.owned[drop.card_id]) {
+    inspectCardId.value = drop.card_id
+  }
+}
+
 function onSelectBinderCard(card: CardCatalogItem) {
   if (overview.value?.owned[card.card_id]) {
-    inspectCardId.value = card.card_id
+    openCardInspect(card.card_id)
   } else {
     appStore.showSuccess(`${card.code} · ${t('rewards.cards.unownedLabel')}`)
   }
@@ -1564,9 +1630,7 @@ function locateAndInspect(cardId: string) {
       el.scrollIntoView({ behavior: 'smooth', block: 'center' })
     }
   })
-  if (overview.value?.owned[cardId]) {
-    inspectCardId.value = cardId
-  }
+  openCardInspect(cardId)
   window.setTimeout(() => {
     if (highlightedCardId.value === cardId) highlightedCardId.value = ''
   }, 3000)
@@ -1595,10 +1659,12 @@ function inspectFromReveal(cardId: string) {
 
 async function handleMarkSeen() {
   if (!overview.value || overview.value.unread_count <= 0) return
+  const seq = ++markSeenSeq
   busy.value = true
   try {
     const maxId = overview.value.recent_drops[0]?.event_id
     const res = await rewardsAPI.markCardsSeen(maxId)
+    if (seq !== markSeenSeq) return
     updateCachedCardOverview((cur) => {
       cur.last_seen_drop_id = res.last_seen_drop_id
       cur.unread_count = res.unread_count

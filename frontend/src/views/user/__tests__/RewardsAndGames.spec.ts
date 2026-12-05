@@ -11,6 +11,7 @@ import { resetCardAlbumCache } from '@/composables/useCardAlbumCache'
 import RewardsView from '../RewardsView.vue'
 import GamesHubView from '../GamesHubView.vue'
 import CardCollectionView from '../CardCollectionView.vue'
+import ComputeFarmGame from '@/components/games/ComputeFarmGame.vue'
 import RewardsAdminView from '../../admin/RewardsAdminView.vue'
 import type {
   AdminRewardsConfigResponse,
@@ -256,6 +257,10 @@ const { authState, appState, routeState, rewardsApiMock } = vi.hoisted(() => ({
     createChallenge: vi.fn(),
     checkin: vi.fn(),
     getFarm: vi.fn(),
+    plantFarm: vi.fn(),
+    waterFarm: vi.fn(),
+    harvestFarm: vi.fn(),
+    clearFarmPest: vi.fn(),
     getMinigames: vi.fn(),
     getCards: vi.fn(),
     markCardsSeen: vi.fn(),
@@ -873,5 +878,318 @@ describe('Rewards, Weekly Bonus Balance & Mini Games UI', () => {
       'unowned_mythic',
       'unowned_common',
     ])
+  })
+
+  it('shows 已签到 vs 去签到 in GamesHubView top-right action based on today check-in status', async () => {
+    rewardsApiMock.getFarm.mockResolvedValue(mockFarm)
+    rewardsApiMock.getMinigames.mockResolvedValue(mockMinigames)
+
+    // Not checked in yet -> 去签到
+    rewardsApiMock.getOverview.mockResolvedValue({
+      ...mockOverview,
+      checkin: { ...mockOverview.checkin, checked_in_today: false },
+    })
+    const uncheckedWrapper = mount(GamesHubView, {
+      global: {
+        plugins: [createPinia(), makeI18n()],
+        stubs: { AppLayout: { template: '<div><slot /></div>' }, RouterLink: RouterLinkStub },
+      },
+    })
+    await flushPromises()
+    expect(uncheckedWrapper.get('[data-test="games-hub-checkin-link"]').text()).toContain('去签到')
+
+    // Checked in today -> 已签到
+    rewardsApiMock.getOverview.mockResolvedValue({
+      ...mockOverview,
+      checkin: { ...mockOverview.checkin, checked_in_today: true },
+    })
+    const checkedWrapper = mount(GamesHubView, {
+      global: {
+        plugins: [createPinia(), makeI18n()],
+        stubs: { AppLayout: { template: '<div><slot /></div>' }, RouterLink: RouterLinkStub },
+      },
+    })
+    await flushPromises()
+    expect(checkedWrapper.get('[data-test="games-hub-checkin-link"]').text()).toContain('已签到')
+    expect(checkedWrapper.get('[data-test="games-hub-checkin-link"]').text()).not.toContain('去签到')
+  })
+
+  it('keeps Recent Drops tab open, clears NEW badge and decrements unread badge when inspecting dropped cards one by one', async () => {
+    resetCardAlbumCache()
+    const twoDropsOverview: CardsOverview = {
+      enabled: true,
+      catalog_revision: 6,
+      card_assets_base_url: '',
+      server_time: '2026-12-05T08:00:00Z',
+      progress: {
+        owned: 2,
+        total: 2,
+        percent: 100,
+        holo_owned: 0,
+        holo_percent: 0,
+        by_rarity: { common: { owned: 1, total: 1 }, mythic: { owned: 1, total: 1 } },
+      },
+      series: [
+        {
+          series_key: 'arcade_relics',
+          name: '摸鱼街机与龟壳圣物',
+          sort_order: 50,
+          enabled: true,
+          owned: 2,
+          total: 2,
+          holo_owned: 0,
+          percent: 100,
+        },
+      ],
+      wallet: { shards: 0, unopened_packs: 0, salvageable_copies: 0, salvage_value: 0, salvage_by_rarity: {} },
+      owned: {
+        arcade_astral_turtle: {
+          count: 1,
+          total_obtained: 1,
+          is_holo: false,
+          first_obtained_at: '2026-12-05T07:00:00Z',
+          first_source: 'api_usage',
+          last_obtained_at: '2026-12-05T07:00:00Z',
+        },
+        arcade_turtle_runner: {
+          count: 1,
+          total_obtained: 1,
+          is_holo: false,
+          first_obtained_at: '2026-12-05T07:05:00Z',
+          first_source: 'checkin',
+          last_obtained_at: '2026-12-05T07:05:00Z',
+        },
+      },
+      recent_drops: [
+        {
+          event_id: 1002,
+          card_id: 'arcade_turtle_runner',
+          source: 'checkin',
+          source_detail: '',
+          is_new: true,
+          is_holo: false,
+          is_new_holo: false,
+          is_duplicate: false,
+          shards_awarded: 0,
+          is_unread: true,
+          created_at: '2026-12-05T07:05:00Z',
+        },
+        {
+          event_id: 1001,
+          card_id: 'arcade_astral_turtle',
+          source: 'api_usage',
+          source_detail: '',
+          is_new: true,
+          is_holo: false,
+          is_new_holo: false,
+          is_duplicate: false,
+          shards_awarded: 0,
+          is_unread: true,
+          created_at: '2026-12-05T07:00:00Z',
+        },
+      ],
+      unread_count: 2,
+      last_seen_drop_id: 0,
+      showcase_card_ids: [],
+      pricing: {
+        packs: { all: { enabled: true, cost_shards: 120 }, series: { enabled: true, cost_shards: 180 }, premium: { enabled: true, cost_shards: 600 } },
+        max_open_quantity: 10,
+        holo_upgrade_shards: { common: 100, rare: 250, epic: 600, legendary: 1500, mythic: 4000 },
+        salvage_shards: { common: 10, rare: 25, epic: 60, legendary: 180, mythic: 500 },
+      },
+      odds: { holo_chance: 0.03, rarity: {}, premium_rarity: {}, sources: [] },
+      catalog: [
+        {
+          card_id: 'arcade_turtle_runner',
+          series_key: 'arcade_relics',
+          code: 'A-01',
+          name: '像素小乌龟跑酷手',
+          rarity: 'common',
+          lore: '只要起跳时机刚刚好。',
+          sources: ['checkin'],
+          image_key: 'arcade_turtle_runner',
+          image_version: 1,
+          popout_mode: 'none',
+          has_popout: false,
+          sort_order: 501,
+          enabled: true,
+        },
+        {
+          card_id: 'arcade_astral_turtle',
+          series_key: 'arcade_relics',
+          code: 'A-15',
+          name: '量子星穹玄武',
+          rarity: 'mythic',
+          lore: '12ms 内辟出唯一绿色星轨。',
+          sources: ['api_usage'],
+          image_key: 'arcade_astral_turtle',
+          image_version: 1,
+          popout_mode: 'right',
+          has_popout: true,
+          sort_order: 515,
+          enabled: true,
+        },
+      ],
+    }
+
+    rewardsApiMock.getCards.mockResolvedValue(twoDropsOverview)
+    rewardsApiMock.markCardsSeen
+      .mockResolvedValueOnce({ last_seen_drop_id: 0, unread_count: 1 })
+      .mockResolvedValueOnce({ last_seen_drop_id: 1002, unread_count: 0 })
+
+    const wrapper = mount(CardCollectionView, {
+      global: {
+        plugins: [createPinia(), makeI18n()],
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          RouterLink: RouterLinkStub,
+          Teleport: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-test="album-tab-drops"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="cards-recent-drops-strip"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-test="cards-drop-new-badge"]').length).toBe(2)
+
+    // Click first drop -> stays on drops tab, opens modal, removes its NEW badge, marks event 1002 seen
+    const dropItems = wrapper.findAll('[data-test="cards-drop-item"]')
+    await dropItems[0].trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="cards-recent-drops-strip"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="card-inspect-modal"]').exists()).toBe(true)
+    expect(rewardsApiMock.markCardsSeen).toHaveBeenCalledWith({ eventIds: [1002] })
+    expect(wrapper.findAll('[data-test="cards-drop-new-badge"]').length).toBe(1)
+
+    // Close modal and inspect the second drop -> unread count drops to 0 and mark-all-seen disappears
+    await wrapper.get('[data-test="card-inspect-close-btn"]').trigger('click')
+    await dropItems[1].trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="cards-recent-drops-strip"]').exists()).toBe(true)
+    expect(rewardsApiMock.markCardsSeen).toHaveBeenCalledWith({ eventIds: [1001] })
+    expect(wrapper.findAll('[data-test="cards-drop-new-badge"]').length).toBe(0)
+    expect(wrapper.find('[data-test="cards-mark-seen-btn"]').exists()).toBe(false)
+  })
+
+  it('ComputeFarmGame plants as many plots as coins afford and displays inline Chinese feedback without English toast', async () => {
+    const emptyPlots = Array.from({ length: 11 }, (_, idx) => ({
+      plot_index: idx,
+      unlocked: true,
+      crop_key: '',
+      watered: false,
+      pest_active: false,
+      ready: false,
+    }))
+    const farmState: FarmOverview = {
+      ...mockFarm,
+      unlocked_plots: 11,
+      server_time: '2026-12-05T08:00:00Z',
+      wallet: {
+        lottery_tickets: 0,
+        farm_coins: 150, // sonnet_berry costs 25 -> affords exactly 6 of 11 empty plots
+        water_drops: 2,
+        seed_inventory: {},
+      },
+      crops: [
+        { key: 'sonnet_berry', name: 'Sonnet 浆果', seed_cost: 25, grow_minutes: 480, harvest_coins: 81, bonus_lottery_tickets: 0, rare_only: false, enabled: true },
+      ],
+      plots: emptyPlots,
+    }
+    rewardsApiMock.getFarm.mockResolvedValue(farmState)
+    rewardsApiMock.getOverview.mockResolvedValue(mockOverview)
+    rewardsApiMock.plantFarm.mockResolvedValue({
+      plots: emptyPlots.map((p, idx) =>
+        idx < 6
+          ? { ...p, crop_key: 'sonnet_berry', planted_at: '2026-12-05T08:00:00Z', mature_at: '2026-12-05T16:00:00Z' }
+          : p,
+      ),
+      wallet: { ...farmState.wallet, farm_coins: 0 },
+      planted_count: 6,
+      cost_coins: 150,
+    })
+
+    const wrapper = mount(ComputeFarmGame, {
+      global: {
+        plugins: [createPinia(), makeI18n()],
+        stubs: { AppLayout: { template: '<div><slot /></div>' }, RouterLink: RouterLinkStub },
+      },
+    })
+    await flushPromises()
+
+    const plantBtn = wrapper.get('[data-test="farm-plant-all-btn"]')
+    expect(plantBtn.text()).toContain('6/11')
+
+    await plantBtn.trigger('click')
+    await flushPromises()
+
+    expect(rewardsApiMock.plantFarm).toHaveBeenCalledWith([0, 1, 2, 3, 4, 5], 'sonnet_berry')
+    expect(wrapper.get('[data-test="farm-inline-notice"]').text()).toContain('算力果仅够播种 6 块')
+    expect(appState.showError).not.toHaveBeenCalled()
+
+    // Clicking again with 0 coins shows inline Chinese message instead of calling backend or global error toast
+    rewardsApiMock.plantFarm.mockClear()
+    await plantBtn.trigger('click')
+    await flushPromises()
+    expect(rewardsApiMock.plantFarm).not.toHaveBeenCalled()
+    expect(wrapper.get('[data-test="farm-inline-notice"]').text()).toContain('算力果不足')
+    expect(appState.showError).not.toHaveBeenCalled()
+  })
+
+  it('ComputeFarmGame hides water button and shows clear-pest-to-harvest hint when a crop is time-mature but blocked by a pest', async () => {
+    const farmWithMaturePest: FarmOverview = {
+      ...mockFarm,
+      unlocked_plots: 2,
+      server_time: '2026-12-05T08:00:00Z',
+      crops: [
+        { key: 'sonnet_berry', name: 'Sonnet 浆果', seed_cost: 25, grow_minutes: 480, harvest_coins: 81, bonus_lottery_tickets: 0, rare_only: false, enabled: true },
+      ],
+      plots: [
+        {
+          plot_index: 0,
+          unlocked: true,
+          crop_key: 'sonnet_berry',
+          planted_at: '2026-12-04T22:00:00Z',
+          mature_at: '2026-12-05T06:00:00Z', // 2h past maturity, blocked only by pest
+          watered: false,
+          pest_active: true,
+          ready: false,
+        },
+        {
+          plot_index: 1,
+          unlocked: true,
+          crop_key: 'sonnet_berry',
+          planted_at: '2026-12-05T06:00:00Z',
+          mature_at: '2026-12-05T14:00:00Z', // still growing
+          watered: false,
+          pest_active: false,
+          ready: false,
+        },
+      ],
+    }
+    rewardsApiMock.getFarm.mockResolvedValue(farmWithMaturePest)
+    rewardsApiMock.getOverview.mockResolvedValue(mockOverview)
+
+    const wrapper = mount(ComputeFarmGame, {
+      global: {
+        plugins: [createPinia(), makeI18n()],
+        stubs: { AppLayout: { template: '<div><slot /></div>' }, RouterLink: RouterLinkStub },
+      },
+    })
+    await flushPromises()
+
+    const plots = wrapper.findAll('.farm-plot')
+    // Plot 0: mature + pest -> NO water button, HAS mature-pest hint and pest clear button
+    expect(plots[0].find('[data-test="farm-plot-water-btn"]').exists()).toBe(false)
+    expect(plots[0].find('[data-test="farm-plot-mature-pest-hint"]').text()).toContain('已成熟 · 需先除虫收获')
+    expect(plots[0].find('[data-test="farm-plot-pest-btn"]').exists()).toBe(true)
+
+    // Plot 1: still growing -> HAS water button, NO mature-pest hint
+    expect(plots[1].find('[data-test="farm-plot-water-btn"]').exists()).toBe(true)
+    expect(plots[1].find('[data-test="farm-plot-mature-pest-hint"]').exists()).toBe(false)
   })
 })

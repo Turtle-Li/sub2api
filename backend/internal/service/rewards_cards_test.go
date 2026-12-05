@@ -317,3 +317,25 @@ func TestCardsUsageBillingOfferOnlyAppliedBalanceAndNeverVideo(t *testing.T) {
 		require.Equal(t, .25, sink[0].Amount)
 	}
 }
+
+func TestCardMarkSeenItemsValidation(t *testing.T) {
+	svc, _, _ := cardOfferFixture(t)
+	ctx := context.Background()
+
+	neg := int64(-1)
+	_, err := svc.MarkSeenItems(ctx, 1, CardMarkSeenRequest{UpToEventID: &neg})
+	require.Error(t, err)
+
+	_, err = svc.MarkSeenItems(ctx, 1, CardMarkSeenRequest{EventIDs: []int64{0}})
+	require.Error(t, err)
+
+	tooMany := make([]int64, 101)
+	for i := range tooMany {
+		tooMany[i] = int64(i + 1)
+	}
+	_, err = svc.MarkSeenItems(ctx, 1, CardMarkSeenRequest{EventIDs: tooMany})
+	require.Error(t, err)
+
+	_, err = svc.MarkSeenItems(ctx, 1, CardMarkSeenRequest{CardID: "1234567890123456789012345678901234567890123456789"})
+	require.Error(t, err)
+}
