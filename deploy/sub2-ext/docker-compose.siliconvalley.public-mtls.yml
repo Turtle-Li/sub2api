@@ -3,7 +3,7 @@ services:
   sv-mtls-edge:
     image: ${SV_MTLS_EDGE_IMAGE:-haproxy:3.0-alpine}
     user: "65534:65534"
-    mem_limit: 48m
+    mem_limit: 96m
     cpus: 0.25
     read_only: true
     cap_drop: [ALL]
