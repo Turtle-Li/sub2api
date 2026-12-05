@@ -279,9 +279,9 @@ import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import { teamAPI } from '@/api/team'
 import { useAppStore } from '@/stores/app'
-import type { Group } from '@/types'
 import type {
   Team,
+  TeamAvailableGroup,
   TeamMember,
   TeamProject,
   TeamReportBreakdownItem,
@@ -304,7 +304,7 @@ const props = defineProps<{
   team: Team
   members: TeamMember[]
   projects: TeamProject[]
-  availableGroups: Group[]
+  availableGroups: TeamAvailableGroup[]
   writesEnabled: boolean
 }>()
 

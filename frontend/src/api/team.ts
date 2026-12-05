@@ -5,6 +5,7 @@ import type {
   TeamAdminAllowedGroupInput,
   TeamAdminWalletAdjustRequest,
   TeamAuditEntry,
+  TeamAvailableGroup,
   TeamCreateRequest,
   TeamInvitation,
   TeamInvitationCreateRequest,
@@ -124,6 +125,16 @@ export const teamAPI = {
   async archiveTeam(teamId: number): Promise<TeamOkResponse> {
     const { data } = await apiClient.post<TeamOkResponse>(`/teams/${teamId}/archive`)
     return data
+  },
+
+  async deleteTeam(teamId: number): Promise<TeamOkResponse> {
+    const { data } = await apiClient.delete<TeamOkResponse>(`/teams/${teamId}`)
+    return data
+  },
+
+  async listAvailableGroups(teamId: number): Promise<TeamAvailableGroup[]> {
+    const { data } = await apiClient.get<TeamItemsResponse<TeamAvailableGroup>>(`/teams/${teamId}/groups`)
+    return data.items || []
   },
 
   // ===== Invitations =====
@@ -337,6 +348,11 @@ export const adminTeamAPI = {
 
   async updateStatus(teamId: number, status: TeamStatus): Promise<TeamOkResponse> {
     const { data } = await apiClient.patch<TeamOkResponse>(`/admin/teams/${teamId}/status`, { status })
+    return data
+  },
+
+  async deleteTeam(teamId: number): Promise<TeamOkResponse> {
+    const { data } = await apiClient.delete<TeamOkResponse>(`/admin/teams/${teamId}`)
     return data
   },
 

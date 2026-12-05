@@ -192,6 +192,25 @@ func (h *TeamWorkspaceHandler) Status(siteAdmin bool) gin.HandlerFunc {
 	}
 }
 
+func (h *TeamWorkspaceHandler) Delete(siteAdmin bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		team, actor, ok := teamRefs(c)
+		if !ok {
+			return
+		}
+		teamMutationResult(c, h.repo.Delete(c.Request.Context(), team, actor, siteAdmin))
+	}
+}
+
+func (h *TeamWorkspaceHandler) AvailableGroups(c *gin.Context) {
+	team, actor, ok := teamRefs(c)
+	if !ok {
+		return
+	}
+	rows, err := h.repo.AvailableGroups(c.Request.Context(), team, actor)
+	teamListResult(c, rows, err)
+}
+
 func (h *TeamWorkspaceHandler) TransferOwner(c *gin.Context) {
 	team, actor, ok := teamRefs(c)
 	if !ok {

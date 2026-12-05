@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/csv"
 	"encoding/json"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -574,4 +575,177 @@ func TestTeamWorkspaceSettlementLockOrderAcrossWriters(t *testing.T) {
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FILTER (WHERE prior_after<>balance_before OR balance_before+amount<>balance_after),COUNT(*) FROM (SELECT *,LAG(balance_after,1,0) OVER (ORDER BY id) AS prior_after FROM team_wallet_ledger WHERE team_id=$1) ordered`, team).Scan(&broken, &total))
 	require.Zero(t, broken)
 	require.Equal(t, 4, total)
+}
+
+func TestTeamWorkspacePublicGroupsArchivedListAndEmptyDelete(t *testing.T) {
+	ctx := t.Context()
+	db := integrationDB
+	owner, _ := teamFixtureUser(t, db, "user", 100)
+	admin, _ := teamFixtureUser(t, db, "admin", 0)
+	r := NewTeamWorkspaceRepository(db, nil, nil)
+
+	pubA := mustCreateGroup(t, integrationEntClient, &service.Group{
+		Name: "team-pub-a-" + uuid.NewString(), Platform: service.PlatformOpenAI, Status: service.StatusActive,
+		SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 1.0, IsExclusive: false,
+	})
+	pubB := mustCreateGroup(t, integrationEntClient, &service.Group{
+		Name: "team-pub-b-" + uuid.NewString(), Platform: service.PlatformAnthropic, Status: service.StatusActive,
+		SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 1.5, IsExclusive: false,
+	})
+	excl := mustCreateGroup(t, integrationEntClient, &service.Group{
+		Name: "team-excl-" + uuid.NewString(), Platform: service.PlatformOpenAI, Status: service.StatusActive,
+		SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 2.0, IsExclusive: true,
+	})
+	t.Cleanup(func() {
+		bg := context.Background()
+		for _, gid := range []int64{pubA.ID, pubB.ID, excl.ID} {
+			_, _ = db.ExecContext(bg, `DELETE FROM api_keys WHERE group_id=$1`, gid)
+			_, _ = db.ExecContext(bg, `DELETE FROM user_allowed_groups WHERE group_id=$1`, gid)
+			_, _ = db.ExecContext(bg, `DELETE FROM user_group_rate_multipliers WHERE group_id=$1`, gid)
+			_, _ = db.ExecContext(bg, `DELETE FROM groups WHERE id=$1`, gid)
+		}
+	})
+
+	// 1. Newly created team opens all public standard groups by default with unlimited budgets and can_delete=true.
+	slug := "empty-" + uuid.NewString()[:8]
+	createdDoc, err := r.Create(ctx, owner, service.TeamCreate{Slug: slug, Name: "Empty Team"})
+	require.NoError(t, err)
+	created := teamFixtureDocument(t, createdDoc)
+	teamID := int64(created["id"].(float64))
+	require.Equal(t, true, created["can_delete"])
+	require.EqualValues(t, 0, created["daily_budget_cap"])
+	require.EqualValues(t, 0, created["monthly_budget_cap"])
+
+	var principalID int64
+	var restrictPublic bool
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT t.principal_user_id, u.restrict_public_groups FROM teams t JOIN users u ON u.id=t.principal_user_id WHERE t.id=$1`, teamID).Scan(&principalID, &restrictPublic))
+	require.False(t, restrictPublic)
+
+	// AvailableGroups exposes public groups but not ungranted exclusive groups.
+	groupDocs, err := r.AvailableGroups(ctx, teamID, owner)
+	require.NoError(t, err)
+	groupIDs := make(map[int64]map[string]any, len(groupDocs))
+	for _, raw := range groupDocs {
+		doc := teamFixtureDocument(t, raw)
+		groupIDs[int64(doc["id"].(float64))] = doc
+	}
+	require.Contains(t, groupIDs, pubA.ID)
+	require.Contains(t, groupIDs, pubB.ID)
+	require.NotContains(t, groupIDs, excl.ID)
+
+	// Owner can immediately issue a key on pubB without any admin group setup, and auth allows binding it.
+	keyName := "pub-key"
+	issued, err := r.WriteKey(ctx, teamID, owner, 0, service.TeamKeyCreate, service.TeamKeyInput{Name: &keyName, GroupID: &pubB.ID})
+	require.NoError(t, err)
+	keyRepo := NewAPIKeyRepository(integrationEntClient, db)
+	authKey, err := keyRepo.GetByKeyForAuth(ctx, issued.Key)
+	require.NoError(t, err)
+	require.True(t, authKey.User.CanBindGroup(pubB.ID, false))
+	require.False(t, authKey.User.CanBindGroup(excl.ID, true))
+
+	// Active key makes team non-empty for deletion.
+	require.ErrorIs(t, r.Delete(ctx, teamID, owner, false), service.ErrTeamDeleteNotEmpty)
+
+	// 2. Admin sets a custom multiplier on pubA and grants excl: pubB MUST remain accessible!
+	customRate := 0.5
+	require.NoError(t, r.SetGroups(ctx, teamID, admin, []service.TeamGroupGrant{
+		{GroupID: pubA.ID, RateMultiplier: &customRate},
+		{GroupID: excl.ID},
+	}))
+	detailDoc, err := r.Get(ctx, teamID, admin, true)
+	require.NoError(t, err)
+	detail := teamFixtureDocument(t, detailDoc)
+	require.Empty(t, detail["allowed_group_ids"])
+	require.Equal(t, []any{float64(excl.ID)}, detail["exclusive_group_ids"])
+	rates := detail["group_rate_multipliers"].(map[string]any)
+	require.EqualValues(t, 0.5, rates[fmt.Sprintf("%d", pubA.ID)])
+
+	groupDocs, err = r.AvailableGroups(ctx, teamID, owner)
+	require.NoError(t, err)
+	groupIDs = make(map[int64]map[string]any, len(groupDocs))
+	for _, raw := range groupDocs {
+		doc := teamFixtureDocument(t, raw)
+		groupIDs[int64(doc["id"].(float64))] = doc
+	}
+	require.Contains(t, groupIDs, pubA.ID)
+	require.EqualValues(t, 0.5, groupIDs[pubA.ID]["effective_rate_multiplier"])
+	require.Contains(t, groupIDs, pubB.ID)
+	require.Contains(t, groupIDs, excl.ID)
+
+	// Revoking the unused key restores empty-team eligibility.
+	keyID := int64(teamFixtureDocument(t, issued.APIKey)["id"].(float64))
+	_, err = r.WriteKey(ctx, teamID, owner, keyID, service.TeamKeyRevoke, service.TeamKeyInput{})
+	require.NoError(t, err)
+
+	// 3. Archiving hides the team from user workspace List while keeping it visible in admin List.
+	require.NoError(t, r.SetStatus(ctx, teamID, owner, false, "archived"))
+	userRows, err := r.List(ctx, owner, false, 0, 50)
+	require.NoError(t, err)
+	for _, raw := range userRows {
+		require.NotEqual(t, teamID, int64(teamFixtureDocument(t, raw)["id"].(float64)))
+	}
+	adminRows, err := r.List(ctx, admin, true, 0, 100)
+	require.NoError(t, err)
+	foundInAdmin := false
+	for _, raw := range adminRows {
+		doc := teamFixtureDocument(t, raw)
+		if int64(doc["id"].(float64)) == teamID {
+			foundInAdmin = true
+			require.Equal(t, true, doc["can_delete"])
+		}
+	}
+	require.True(t, foundInAdmin)
+
+	// 4. Archived empty team can be deleted cleanly, freeing its slug and deleting its principal user.
+	require.NoError(t, r.Delete(ctx, teamID, admin, true))
+	var teamCount, principalCount int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM teams WHERE id=$1`, teamID).Scan(&teamCount))
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE id=$1`, principalID).Scan(&principalCount))
+	require.Zero(t, teamCount)
+	require.Zero(t, principalCount)
+
+	// Slug is immediately reusable; and a non-empty team with balance cannot be deleted.
+	recreatedDoc, err := r.Create(ctx, owner, service.TeamCreate{Slug: slug, Name: "Recreated Team"})
+	require.NoError(t, err)
+	recreatedID := int64(teamFixtureDocument(t, recreatedDoc)["id"].(float64))
+	var recreatedPrincipal int64
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT principal_user_id FROM teams WHERE id=$1`, recreatedID).Scan(&recreatedPrincipal))
+	t.Cleanup(func() {
+		bg := context.Background()
+		tx, err := db.BeginTx(bg, nil)
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback() }()
+		_, err = tx.ExecContext(bg, `SELECT set_config('sub2api.team_workspace_mutation','team_delete',true)`)
+		require.NoError(t, err)
+		for _, q := range []string{
+			`DELETE FROM team_principals WHERE team_id=$1`,
+			`DELETE FROM team_usage_attributions WHERE team_id=$1`,
+			`DELETE FROM team_budget_counters WHERE team_id=$1`,
+			`DELETE FROM team_budget_alert_outbox WHERE team_id=$1`,
+			`DELETE FROM team_wallet_ledger WHERE team_id=$1`,
+			`DELETE FROM team_audit_logs WHERE team_id=$1`,
+			`DELETE FROM team_payment_orders WHERE team_id=$1`,
+			`DELETE FROM team_api_key_bindings WHERE team_id=$1`,
+			`DELETE FROM team_invitations WHERE team_id=$1`,
+			`DELETE FROM team_projects WHERE team_id=$1`,
+			`DELETE FROM team_members WHERE team_id=$1`,
+			`DELETE FROM teams WHERE id=$1`,
+		} {
+			_, err = tx.ExecContext(bg, q, recreatedID)
+			require.NoError(t, err, q)
+		}
+		for _, q := range []string{
+			`DELETE FROM wallet_principal_events WHERE user_id=$1`,
+			`DELETE FROM api_keys WHERE user_id=$1`,
+			`DELETE FROM users WHERE id=$1`,
+		} {
+			_, err = tx.ExecContext(bg, q, recreatedPrincipal)
+			require.NoError(t, err, q)
+		}
+		require.NoError(t, tx.Commit())
+	})
+	_, err = r.MutateWallet(ctx, recreatedID, owner, false, service.TeamWalletMutation{Amount: 5, IdempotencyKey: "non-empty-fund", AcknowledgeNonRefundable: true})
+	require.NoError(t, err)
+	require.ErrorIs(t, r.Delete(ctx, recreatedID, owner, false), service.ErrTeamDeleteNotEmpty)
+	require.ErrorIs(t, r.Delete(ctx, recreatedID, admin, true), service.ErrTeamDeleteNotEmpty)
 }

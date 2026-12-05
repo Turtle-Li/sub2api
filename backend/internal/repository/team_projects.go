@@ -87,6 +87,37 @@ func (r *TeamWorkspaceRepository) TeamAudit(ctx context.Context, teamID, actor, 
 	return teamJSONRows(ctx, r.db, `SELECT to_jsonb(l) FROM team_audit_logs l WHERE team_id=$1 AND id>$2 ORDER BY id LIMIT $3`, teamID, after, limit)
 }
 
+func (r *TeamWorkspaceRepository) AvailableGroups(ctx context.Context, teamID, actor int64) ([]json.RawMessage, error) {
+	a, err := readTeamAccess(ctx, r.db, teamID, actor, false, false)
+	if err != nil {
+		return nil, err
+	}
+	return teamJSONRows(ctx, r.db, `SELECT jsonb_build_object(
+			'id', g.id,
+			'name', g.name,
+			'description', g.description,
+			'platform', g.platform,
+			'rate_multiplier', g.rate_multiplier,
+			'team_rate_multiplier', r.rate_multiplier,
+			'effective_rate_multiplier', COALESCE(r.rate_multiplier, g.rate_multiplier),
+			'is_exclusive', g.is_exclusive,
+			'subscription_type', g.subscription_type,
+			'status', g.status,
+			'allow_image_generation', g.allow_image_generation
+		)
+		FROM groups g
+		JOIN teams t ON t.id=$1
+		JOIN users u ON u.id=t.principal_user_id
+		LEFT JOIN team_members m ON m.team_id=t.id AND m.user_id=$2 AND m.status='active'
+		LEFT JOIN user_group_rate_multipliers r ON r.user_id=t.principal_user_id AND r.group_id=g.id
+		WHERE g.status='active' AND g.subscription_type='standard' AND g.deleted_at IS NULL
+		  AND (jsonb_array_length(t.allowed_group_ids)=0 OR t.allowed_group_ids @> jsonb_build_array(g.id))
+		  AND ((NOT g.is_exclusive AND NOT u.restrict_public_groups)
+		    OR EXISTS (SELECT 1 FROM user_allowed_groups uag WHERE uag.user_id=t.principal_user_id AND uag.group_id=g.id))
+		  AND ($3::boolean OR m.allowed_group_ids IS NULL OR jsonb_array_length(m.allowed_group_ids)=0 OR m.allowed_group_ids @> jsonb_build_array(g.id))
+		ORDER BY g.is_exclusive ASC, g.id ASC`, teamID, actor, a.manager())
+}
+
 func (r *TeamWorkspaceRepository) SetGroups(ctx context.Context, teamID, actor int64, grants []service.TeamGroupGrant) error {
 	if grants == nil || len(grants) > 500 {
 		return service.ErrTeamInvalid
@@ -103,22 +134,34 @@ func (r *TeamWorkspaceRepository) SetGroups(ctx context.Context, teamID, actor i
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	return r.write(ctx, func(tx *sql.Tx) error {
 		// Groups precede the team/workspace wallet in the global lock order.
-		rows, err := tx.QueryContext(ctx, `SELECT id FROM groups WHERE id=ANY($1) AND status='active' AND subscription_type='standard'
-			AND deleted_at IS NULL ORDER BY id FOR SHARE`, pq.Array(ids))
-		if err != nil {
-			return err
-		}
-		found := 0
-		for rows.Next() {
-			found++
-		}
-		err = rows.Err()
-		_ = rows.Close()
-		if err != nil {
-			return err
-		}
-		if found != len(ids) {
-			return service.ErrTeamInvalid
+		exclusiveIDs := make([]int64, 0)
+		if len(ids) > 0 {
+			rows, err := tx.QueryContext(ctx, `SELECT id, is_exclusive FROM groups WHERE id=ANY($1) AND status='active' AND subscription_type='standard'
+				AND deleted_at IS NULL ORDER BY id FOR SHARE`, pq.Array(ids))
+			if err != nil {
+				return err
+			}
+			found := 0
+			for rows.Next() {
+				var gid int64
+				var exclusive bool
+				if scanErr := rows.Scan(&gid, &exclusive); scanErr != nil {
+					_ = rows.Close()
+					return scanErr
+				}
+				found++
+				if exclusive {
+					exclusiveIDs = append(exclusiveIDs, gid)
+				}
+			}
+			err = rows.Err()
+			_ = rows.Close()
+			if err != nil {
+				return err
+			}
+			if found != len(ids) {
+				return service.ErrTeamInvalid
+			}
 		}
 		a, err := readTeamAccess(ctx, tx, teamID, actor, true, true)
 		if err != nil {
@@ -131,11 +174,11 @@ func (r *TeamWorkspaceRepository) SetGroups(ctx context.Context, teamID, actor i
 		if err = tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE`, a.principalID).Scan(&user); err != nil {
 			return err
 		}
-		data, err := json.Marshal(ids)
-		if err != nil {
+		// Public standard groups stay open by default (allowed_group_ids = [] and restrict_public_groups = false).
+		if _, err = tx.ExecContext(ctx, `UPDATE teams SET allowed_group_ids='[]'::jsonb,updated_at=NOW() WHERE id=$1`, teamID); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE teams SET allowed_group_ids=$2::jsonb,updated_at=NOW() WHERE id=$1`, teamID, string(data)); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE users SET restrict_public_groups=FALSE,updated_at=NOW() WHERE id=$1 AND restrict_public_groups=TRUE`, user); err != nil {
 			return err
 		}
 		for _, table := range []string{"user_allowed_groups", "user_group_rate_multipliers"} {
@@ -143,8 +186,10 @@ func (r *TeamWorkspaceRepository) SetGroups(ctx context.Context, teamID, actor i
 				return err
 			}
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO user_allowed_groups(user_id,group_id) SELECT $1,unnest($2::bigint[])`, user, pq.Array(ids)); err != nil {
-			return err
+		if len(exclusiveIDs) > 0 {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO user_allowed_groups(user_id,group_id) SELECT $1,unnest($2::bigint[])`, user, pq.Array(exclusiveIDs)); err != nil {
+				return err
+			}
 		}
 		for _, g := range grants {
 			if g.RateMultiplier != nil {
@@ -152,6 +197,9 @@ func (r *TeamWorkspaceRepository) SetGroups(ctx context.Context, teamID, actor i
 					return err
 				}
 			}
+		}
+		if _, err = tx.ExecContext(ctx, `SELECT enqueue_auth_cache_invalidation(key) FROM api_keys WHERE user_id=$1 AND deleted_at IS NULL`, user); err != nil {
+			return err
 		}
 		return teamAudit(ctx, tx, teamID, actor, "team.allowed_groups", "team", teamID)
 	})

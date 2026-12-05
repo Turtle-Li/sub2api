@@ -18,6 +18,7 @@ type TeamWorkspaceStore interface {
 	Get(context.Context, int64, int64, bool) (json.RawMessage, error)
 	Update(context.Context, int64, int64, TeamUpdate) (json.RawMessage, error)
 	SetStatus(context.Context, int64, int64, bool, string) error
+	Delete(context.Context, int64, int64, bool) error
 	TransferOwner(context.Context, int64, int64, int64) error
 	Members(context.Context, int64, int64, int64, int) ([]json.RawMessage, error)
 	UpdateMember(context.Context, int64, int64, int64, TeamMemberUpdate) error
@@ -36,6 +37,7 @@ type TeamWorkspaceStore interface {
 	Key(context.Context, int64, int64, int64) (json.RawMessage, error)
 	WriteKey(context.Context, int64, int64, int64, TeamKeyAction, TeamKeyInput) (TeamKeyWriteResult, error)
 	TeamAudit(context.Context, int64, int64, int64, int) ([]json.RawMessage, error)
+	AvailableGroups(context.Context, int64, int64) ([]json.RawMessage, error)
 	SetGroups(context.Context, int64, int64, []TeamGroupGrant) error
 	Report(context.Context, int64, int64, TeamReportFilter) (json.RawMessage, error)
 	ExportReport(context.Context, int64, int64, TeamReportFilter, func() io.Writer) error
@@ -68,6 +70,7 @@ var (
 	ErrTeamInviteInvalid       = infraerrors.NotFound("TEAM_INVITATION_INVALID", "Invitation is invalid or unavailable")
 	ErrTeamWalletInsufficient  = infraerrors.Conflict("INSUFFICIENT_BALANCE", "There is not enough permanent balance")
 	ErrTeamIdempotencyConflict = infraerrors.Conflict("TEAM_IDEMPOTENCY_CONFLICT", "This idempotency key was used with different input")
+	ErrTeamDeleteNotEmpty      = infraerrors.Conflict("TEAM_DELETE_NOT_EMPTY", "Only empty teams with no other members, zero balance, and no billing or usage history can be deleted")
 )
 
 var teamCodePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)

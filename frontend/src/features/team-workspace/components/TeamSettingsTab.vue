@@ -35,22 +35,25 @@
           <textarea v-model.trim="form.description" :disabled="!canEdit" rows="2" class="input mt-1 w-full" />
         </div>
 
-        <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <div>
-            <label class="input-label">{{ t('team.common.dailyCap') }}</label>
-            <input v-model.number="form.daily_budget_cap" :disabled="!canEdit" type="number" step="0.01" min="0" class="input mt-1 w-full" />
-          </div>
-          <div>
-            <label class="input-label">{{ t('team.common.monthlyCap') }}</label>
-            <input v-model.number="form.monthly_budget_cap" :disabled="!canEdit" type="number" step="0.01" min="0" class="input mt-1 w-full" />
-          </div>
-          <div>
-            <label class="input-label">{{ t('team.members.alertThreshold') }}</label>
-            <input v-model.number="form.alert_threshold_pct" :disabled="!canEdit" type="number" min="0" max="100" class="input mt-1 w-full" />
-          </div>
-          <div>
-            <label class="input-label">低余额邮件提醒阈值</label>
-            <input v-model.number="form.low_balance_alert_threshold" :disabled="!canEdit" type="number" step="0.01" min="0" class="input mt-1 w-full" />
+        <div class="space-y-3">
+          <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('team.settings.budgetOptionalHint') }}</p>
+          <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <label class="input-label">{{ t('team.common.dailyCap') }}</label>
+              <input v-model.number="form.daily_budget_cap" :disabled="!canEdit" type="number" step="0.01" min="0" class="input mt-1 w-full" placeholder="0 = 不限" />
+            </div>
+            <div>
+              <label class="input-label">{{ t('team.common.monthlyCap') }}</label>
+              <input v-model.number="form.monthly_budget_cap" :disabled="!canEdit" type="number" step="0.01" min="0" class="input mt-1 w-full" placeholder="0 = 不限" />
+            </div>
+            <div>
+              <label class="input-label">{{ t('team.members.alertThreshold') }}</label>
+              <input v-model.number="form.alert_threshold_pct" :disabled="!canEdit" type="number" min="0" max="100" class="input mt-1 w-full" />
+            </div>
+            <div>
+              <label class="input-label">低余额邮件提醒阈值</label>
+              <input v-model.number="form.low_balance_alert_threshold" :disabled="!canEdit" type="number" step="0.01" min="0" class="input mt-1 w-full" placeholder="0 = 不提醒" />
+            </div>
           </div>
         </div>
 
@@ -121,11 +124,11 @@
       class="rounded-xl border border-red-200 bg-white p-5 dark:border-red-900/50 dark:bg-dark-800"
     >
       <h3 class="text-sm font-semibold text-red-700 dark:text-red-400">{{ t('team.settings.dangerTitle') }}</h3>
-      <div class="mt-4 grid gap-4 lg:grid-cols-2">
+      <div class="mt-4 grid gap-4 lg:grid-cols-3">
         <div class="rounded-lg border border-gray-200 p-4 dark:border-dark-600">
           <p class="text-sm font-medium text-gray-900 dark:text-white">{{ t('team.settings.transferOwnerTitle') }}</p>
           <div class="mt-3 flex flex-wrap gap-2">
-            <select v-model.number="transferTargetUserId" class="input !py-1.5 text-xs flex-1 min-w-[180px]">
+            <select v-model.number="transferTargetUserId" class="input !py-1.5 text-xs flex-1 min-w-[160px]">
               <option :value="0">选择活跃成员</option>
               <option v-for="m in transferableMembers" :key="m.user_id" :value="m.user_id">
                 {{ m.username || m.email || `#${m.user_id}` }} ({{ t(`team.roles.${m.role}`) }})
@@ -142,16 +145,31 @@
           </div>
         </div>
 
-        <div class="rounded-lg border border-red-200 bg-red-50/40 p-4 dark:border-red-900/40 dark:bg-red-950/20">
-          <p class="text-sm font-medium text-red-700 dark:text-red-300">{{ t('team.settings.archiveTeamTitle') }}</p>
-          <p class="mt-1 text-xs text-red-600/90 dark:text-red-300/80">{{ t('team.settings.archiveTeamDesc') }}</p>
+        <div class="rounded-lg border border-amber-200 bg-amber-50/40 p-4 dark:border-amber-900/40 dark:bg-amber-950/20">
+          <p class="text-sm font-medium text-amber-800 dark:text-amber-300">{{ t('team.settings.archiveTeamTitle') }}</p>
+          <p class="mt-1 text-xs text-amber-700/90 dark:text-amber-300/80">{{ t('team.settings.archiveTeamDesc') }}</p>
           <button
             type="button"
-            class="btn btn-sm mt-3 bg-red-600 text-white hover:bg-red-700"
+            class="btn btn-sm mt-3 border border-amber-300 bg-amber-600 text-white hover:bg-amber-700 dark:border-amber-800"
             :disabled="!writesEnabled"
             @click="showArchiveConfirm = true"
           >
             {{ t('team.settings.archiveTeamBtn') }}
+          </button>
+        </div>
+
+        <div class="rounded-lg border border-red-200 bg-red-50/40 p-4 dark:border-red-900/40 dark:bg-red-950/20">
+          <p class="text-sm font-medium text-red-700 dark:text-red-300">{{ t('team.settings.deleteTeamTitle') }}</p>
+          <p class="mt-1 text-xs text-red-600/90 dark:text-red-300/80">
+            {{ team.can_delete ? t('team.settings.deleteTeamDesc') : t('team.settings.deleteTeamDisabledHint') }}
+          </p>
+          <button
+            type="button"
+            class="btn btn-sm mt-3 bg-red-600 text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="!writesEnabled || !team.can_delete"
+            @click="showDeleteConfirm = true"
+          >
+            {{ t('team.settings.deleteTeamBtn') }}
           </button>
         </div>
       </div>
@@ -215,7 +233,22 @@
       <template #footer>
         <div class="flex justify-end gap-2">
           <button type="button" class="btn btn-secondary" @click="showArchiveConfirm = false">{{ t('team.common.cancel') }}</button>
-          <button type="button" class="btn bg-red-600 text-white hover:bg-red-700" :disabled="processingDanger" @click="executeArchive">
+          <button type="button" class="btn bg-amber-600 text-white hover:bg-amber-700" :disabled="processingDanger" @click="executeArchive">
+            {{ t('team.common.confirm') }}
+          </button>
+        </div>
+      </template>
+    </BaseDialog>
+
+    <!-- Confirm Delete Empty Team Dialog -->
+    <BaseDialog :show="showDeleteConfirm" :title="t('team.settings.deleteTeamTitle')" width="normal" @close="showDeleteConfirm = false">
+      <p class="text-sm text-gray-700 dark:text-gray-200">
+        {{ t('team.settings.deleteTeamConfirm', { name: team.name }) }}
+      </p>
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <button type="button" class="btn btn-secondary" @click="showDeleteConfirm = false">{{ t('team.common.cancel') }}</button>
+          <button type="button" class="btn bg-red-600 text-white hover:bg-red-700" :disabled="processingDanger" @click="executeDelete">
             {{ t('team.common.confirm') }}
           </button>
         </div>
@@ -253,6 +286,7 @@ const auditLogs = ref<TeamAuditEntry[]>([])
 const transferTargetUserId = ref(0)
 const showTransferOwnerConfirm = ref(false)
 const showArchiveConfirm = ref(false)
+const showDeleteConfirm = ref(false)
 const processingDanger = ref(false)
 
 const form = reactive({
@@ -361,6 +395,20 @@ async function executeArchive() {
     await teamAPI.archiveTeam(props.team.id)
     appStore.showSuccess(t('team.status.archived'))
     showArchiveConfirm.value = false
+    emit('updated')
+  } catch (err) {
+    appStore.showError(extractTeamErrorMessage(err))
+  } finally {
+    processingDanger.value = false
+  }
+}
+
+async function executeDelete() {
+  processingDanger.value = true
+  try {
+    await teamAPI.deleteTeam(props.team.id)
+    appStore.showSuccess(t('team.settings.deletedSuccess'))
+    showDeleteConfirm.value = false
     emit('updated')
   } catch (err) {
     appStore.showError(extractTeamErrorMessage(err))

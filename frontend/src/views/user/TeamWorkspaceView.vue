@@ -5,19 +5,16 @@
       <div class="flex flex-wrap items-center justify-between gap-4">
         <div class="flex flex-wrap items-center gap-3">
           <h1 class="text-xl font-semibold text-gray-900 dark:text-white">{{ t('team.nav.workspace') }}</h1>
-          <select
+          <TeamSwitcherDropdown
             v-if="teams.length > 0"
-            v-model.number="selectedTeamId"
-            class="input !py-1.5 text-sm min-w-[210px]"
-            aria-label="选择团队"
-          >
-            <option v-for="item in teams" :key="item.id" :value="item.id">
-              {{ item.name }} ({{ t(`team.roles.${item.role}`) }})
-            </option>
-          </select>
+            v-model="selectedTeamId"
+            :teams="teams"
+            :writes-enabled="writesEnabled"
+            @create="openCreateModal"
+          />
         </div>
 
-        <div class="flex flex-wrap items-center gap-2">
+        <div v-if="teams.length > 0" class="flex flex-wrap items-center gap-2">
           <RouterLink to="/teams/join" class="btn btn-secondary btn-sm">
             {{ t('team.empty.joinBtn') }}
           </RouterLink>
@@ -49,20 +46,87 @@
         {{ t('common.loading') }}
       </div>
 
-      <!-- Empty State -->
+      <!-- Friendly Onboarding Empty State -->
       <div
         v-else-if="teams.length === 0"
-        class="rounded-2xl border border-dashed border-gray-300 bg-white p-12 text-center dark:border-dark-600 dark:bg-dark-800"
+        class="relative overflow-hidden rounded-2xl border border-gray-200/90 bg-white p-8 shadow-sm sm:p-12 dark:border-dark-700 dark:bg-dark-800"
       >
-        <h2 class="text-base font-semibold text-gray-900 dark:text-white">{{ t('team.empty.title') }}</h2>
-        <p class="mx-auto mt-2 max-w-xl text-sm text-gray-500 dark:text-gray-400">{{ t('team.empty.desc') }}</p>
-        <div class="mt-6 flex flex-wrap justify-center gap-3">
-          <button type="button" class="btn btn-primary" :disabled="!writesEnabled" @click="openCreateModal">
-            {{ t('team.empty.createBtn') }}
-          </button>
-          <RouterLink to="/teams/join" class="btn btn-secondary">
-            {{ t('team.empty.joinBtn') }}
-          </RouterLink>
+        <div class="pointer-events-none absolute -right-24 -top-24 h-64 w-64 rounded-full bg-primary-500/10 blur-3xl dark:bg-primary-500/15" />
+        <div class="pointer-events-none absolute -bottom-24 -left-24 h-64 w-64 rounded-full bg-indigo-500/10 blur-3xl dark:bg-indigo-500/15" />
+
+        <div class="relative mx-auto max-w-3xl text-center">
+          <div class="mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-primary-500 to-indigo-600 text-white shadow-lg shadow-primary-500/20">
+            <svg class="h-8 w-8" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
+            </svg>
+          </div>
+
+          <span class="inline-flex items-center rounded-full bg-primary-50 px-3 py-1 text-xs font-medium text-primary-700 dark:bg-primary-950/50 dark:text-primary-300">
+            {{ t('team.empty.badge') }}
+          </span>
+          <h2 class="mt-4 text-2xl font-semibold tracking-tight text-gray-900 dark:text-white">
+            {{ t('team.empty.title') }}
+          </h2>
+          <p class="mx-auto mt-3 max-w-2xl text-sm leading-6 text-gray-500 dark:text-gray-400">
+            {{ t('team.empty.desc') }}
+          </p>
+
+          <div class="mt-7 flex flex-wrap justify-center gap-3">
+            <button type="button" class="btn btn-primary px-5 py-2.5" :disabled="!writesEnabled" @click="openCreateModal">
+              {{ t('team.empty.createBtn') }}
+            </button>
+            <RouterLink to="/teams/join" class="btn btn-secondary px-5 py-2.5">
+              {{ t('team.empty.joinBtn') }}
+            </RouterLink>
+          </div>
+
+          <div class="mt-10 grid gap-4 text-left sm:grid-cols-3">
+            <div class="rounded-xl border border-gray-100 bg-gray-50/70 p-4 dark:border-dark-700 dark:bg-dark-900/50">
+              <div class="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-100 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400">
+                <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" />
+                </svg>
+              </div>
+              <h3 class="mt-3 text-sm font-semibold text-gray-900 dark:text-white">
+                {{ t('team.empty.features.walletTitle') }}
+              </h3>
+              <p class="mt-1 text-xs leading-5 text-gray-500 dark:text-gray-400">
+                {{ t('team.empty.features.walletDesc') }}
+              </p>
+            </div>
+
+            <div class="rounded-xl border border-gray-100 bg-gray-50/70 p-4 dark:border-dark-700 dark:bg-dark-900/50">
+              <div class="flex h-9 w-9 items-center justify-center rounded-lg bg-primary-100 text-primary-600 dark:bg-primary-950/60 dark:text-primary-400">
+                <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
+                </svg>
+              </div>
+              <h3 class="mt-3 text-sm font-semibold text-gray-900 dark:text-white">
+                {{ t('team.empty.features.groupsTitle') }}
+              </h3>
+              <p class="mt-1 text-xs leading-5 text-gray-500 dark:text-gray-400">
+                {{ t('team.empty.features.groupsDesc') }}
+              </p>
+            </div>
+
+            <div class="rounded-xl border border-gray-100 bg-gray-50/70 p-4 dark:border-dark-700 dark:bg-dark-900/50">
+              <div class="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-100 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400">
+                <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+                </svg>
+              </div>
+              <h3 class="mt-3 text-sm font-semibold text-gray-900 dark:text-white">
+                {{ t('team.empty.features.reportsTitle') }}
+              </h3>
+              <p class="mt-1 text-xs leading-5 text-gray-500 dark:text-gray-400">
+                {{ t('team.empty.features.reportsDesc') }}
+              </p>
+            </div>
+          </div>
+
+          <p class="mt-6 text-xs text-gray-400 dark:text-gray-500">
+            {{ t('team.empty.helperTip') }}
+          </p>
         </div>
       </div>
 
@@ -90,6 +154,7 @@
           :team="activeTeam"
           :wallet="wallet"
           :members="members"
+          :available-groups="availableGroups"
           :writes-enabled="writesEnabled"
           @navigate-billing="handleNavigateBilling"
         />
@@ -193,10 +258,9 @@ import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import { teamAPI } from '@/api/team'
-import { userGroupsAPI } from '@/api/groups'
 import { useAppStore } from '@/stores/app'
-import type { Group } from '@/types'
-import type { Team, TeamMember, TeamProject, TeamWallet } from '@/types/team'
+import type { Team, TeamAvailableGroup, TeamMember, TeamProject, TeamWallet } from '@/types/team'
+import TeamSwitcherDropdown from '@/features/team-workspace/components/TeamSwitcherDropdown.vue'
 import TeamOverviewTab from '@/features/team-workspace/components/TeamOverviewTab.vue'
 import TeamMembersTab from '@/features/team-workspace/components/TeamMembersTab.vue'
 import TeamKeysTab from '@/features/team-workspace/components/TeamKeysTab.vue'
@@ -219,7 +283,7 @@ const activeTeam = ref<Team | null>(null)
 const wallet = ref<TeamWallet | null>(null)
 const members = ref<TeamMember[]>([])
 const projects = ref<TeamProject[]>([])
-const availableGroups = ref<Group[]>([])
+const availableGroups = ref<TeamAvailableGroup[]>([])
 const activeTab = ref<TabId>('overview')
 const billingInitialAction = ref<'recharge' | 'transfer' | null>(null)
 
@@ -294,6 +358,7 @@ async function refreshActiveTeam() {
     wallet.value = null
     members.value = []
     projects.value = []
+    availableGroups.value = []
     return
   }
   try {
@@ -303,13 +368,15 @@ async function refreshActiveTeam() {
     if (!manager && (activeTab.value === 'billing' || activeTab.value === 'settings')) {
       activeTab.value = 'overview'
     }
-    const [mList, pList, wData] = await Promise.all([
+    const [mList, pList, gList, wData] = await Promise.all([
       teamAPI.listMembers(detail.id, { limit: 100 }),
       teamAPI.listProjects(detail.id, { limit: 100 }),
+      teamAPI.listAvailableGroups(detail.id).catch(() => []),
       manager ? teamAPI.getWallet(detail.id).catch(() => null) : Promise.resolve(null),
     ])
     members.value = mList
     projects.value = pList
+    availableGroups.value = gList
     wallet.value = wData
   } catch (err) {
     appStore.showError(extractTeamErrorMessage(err))
@@ -353,14 +420,6 @@ onMounted(async () => {
   if (!appStore.publicSettingsLoaded) {
     await appStore.fetchPublicSettings().catch(() => {})
   }
-  userGroupsAPI
-    .getAvailable()
-    .then((groups) => {
-      availableGroups.value = groups || []
-    })
-    .catch(() => {
-      availableGroups.value = []
-    })
   await loadTeams()
 })
 </script>

@@ -24,4 +24,10 @@ func TestTeamWorkspaceMigrationContracts(t *testing.T) {
 	require.Contains(t, string(triggers), "CREATE TRIGGER trg_teams_guard_identity")
 	require.Contains(t, string(triggers), "CREATE TRIGGER trg_team_key_bindings_guard_identity")
 	require.Contains(t, string(triggers), "CREATE TRIGGER trg_guard_team_principal_user")
+
+	refinements, err := FS.ReadFile("fork_202612052000_team_workspace_refinements.sql")
+	require.NoError(t, err)
+	require.Contains(t, string(refinements), "restrict_public_groups = FALSE")
+	require.Contains(t, string(refinements), "'team_delete'")
+	require.Contains(t, string(refinements), "RETURN OLD;")
 }

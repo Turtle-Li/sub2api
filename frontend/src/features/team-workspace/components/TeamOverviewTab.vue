@@ -173,7 +173,7 @@
           <div v-if="isManager" class="flex items-center justify-between">
             <dt class="text-gray-500 dark:text-gray-400">{{ t('team.overview.allowedGroups') }}</dt>
             <dd class="font-medium tabular-nums text-gray-900 dark:text-white">
-              {{ team.allowed_group_ids?.length ?? 0 }}
+              {{ availableGroups.length > 0 ? `${availableGroups.length}` : t('team.overview.publicGroupsDefault') }}
             </dd>
           </div>
           <div v-if="!isManager && selfMember" class="flex items-center justify-between">
@@ -247,6 +247,7 @@ import { useI18n } from 'vue-i18n'
 import { teamAPI } from '@/api/team'
 import type {
   Team,
+  TeamAvailableGroup,
   TeamMember,
   TeamReportBreakdownItem,
   TeamReportMetrics,
@@ -267,6 +268,7 @@ const props = defineProps<{
   team: Team
   wallet: TeamWallet | null
   members: TeamMember[]
+  availableGroups: TeamAvailableGroup[]
   writesEnabled: boolean
 }>()
 

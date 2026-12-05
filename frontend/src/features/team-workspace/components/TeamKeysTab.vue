@@ -1,7 +1,7 @@
 <template>
   <div class="space-y-4">
     <div
-      v-if="isManager && authorizedGroupIds.length === 0"
+      v-if="selectableGroups.length === 0"
       class="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200"
     >
       {{ t('team.keys.noAuthorizedGroups') }}
@@ -37,7 +37,7 @@
             v-if="canCreateKey && writesEnabled && team.status === 'active'"
             type="button"
             class="btn btn-primary btn-sm"
-            :disabled="isManager && authorizedGroupIds.length === 0"
+            :disabled="selectableGroups.length === 0"
             @click="openCreateModal"
           >
             {{ t('team.keys.createBtn') }}
@@ -162,8 +162,8 @@
             <label class="input-label">{{ t('team.keys.group') }}</label>
             <select v-model.number="keyForm.group_id" required class="input mt-1 w-full">
               <option :value="0" disabled>请选择标准分组</option>
-              <option v-for="gid in selectableGroupIds" :key="gid" :value="gid">
-                {{ groupName(gid) }}
+              <option v-for="g in selectableGroups" :key="g.id" :value="g.id">
+                {{ g.name }} ({{ g.platform }} · {{ g.effective_rate_multiplier }}x)
               </option>
             </select>
           </div>
@@ -320,9 +320,9 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import { teamAPI } from '@/api/team'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
-import type { Group } from '@/types'
 import type {
   Team,
+  TeamAvailableGroup,
   TeamKey,
   TeamKeyCreateRequest,
   TeamKeyPatchRequest,
@@ -337,7 +337,7 @@ const props = defineProps<{
   team: Team
   members: TeamMember[]
   projects: TeamProject[]
-  availableGroups: Group[]
+  availableGroups: TeamAvailableGroup[]
   writesEnabled: boolean
 }>()
 
@@ -350,13 +350,10 @@ const canCreateKey = computed(() => isManager.value || Boolean(props.team.allow_
 const activeMembers = computed(() => props.members.filter((m) => m.status === 'active'))
 const activeProjects = computed(() => props.projects.filter((p) => p.status === 'active'))
 
-const authorizedGroupIds = computed(() => props.team.allowed_group_ids || [])
-const selectableGroupIds = computed(() => {
-  if (authorizedGroupIds.value.length > 0) return authorizedGroupIds.value
-  return props.availableGroups
-    .filter((g) => g.subscription_type !== 'subscription' && g.status === 'active')
-    .map((g) => g.id)
-})
+const selectableGroups = computed(() =>
+  props.availableGroups.filter((g) => g.subscription_type !== 'subscription' && g.status === 'active')
+)
+const selectableGroupIds = computed(() => selectableGroups.value.map((g) => g.id))
 
 const keys = ref<TeamKey[]>([])
 const filterMemberId = ref('')

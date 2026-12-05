@@ -225,16 +225,16 @@
             <input v-model.number="policyForm.max_api_keys" type="number" min="0" class="input mt-1 w-full" />
           </div>
         </div>
-        <div v-if="(team.allowed_group_ids?.length ?? 0) > 0">
+        <div v-if="availableGroups.length > 0">
           <label class="input-label">{{ t('team.members.allowedGroupsHint') }}</label>
           <div class="mt-2 flex flex-wrap gap-2">
             <label
-              v-for="gid in team.allowed_group_ids"
-              :key="gid"
+              v-for="g in availableGroups"
+              :key="g.id"
               class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-gray-200 px-2.5 py-1 text-xs dark:border-dark-600"
             >
-              <input v-model="policyForm.allowed_group_ids" type="checkbox" :value="gid" />
-              <span>{{ groupName(gid) }}</span>
+              <input v-model="policyForm.allowed_group_ids" type="checkbox" :value="g.id" />
+              <span>{{ g.name }}</span>
             </label>
           </div>
         </div>
@@ -358,8 +358,7 @@ import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import { teamAPI } from '@/api/team'
 import { useAppStore } from '@/stores/app'
-import type { Group } from '@/types'
-import type { Team, TeamInvitation, TeamMember, TeamMemberPatchRequest } from '@/types/team'
+import type { Team, TeamAvailableGroup, TeamInvitation, TeamMember, TeamMemberPatchRequest } from '@/types/team'
 import BudgetProgressBar from './BudgetProgressBar.vue'
 import {
   buildInviteShareUrl,
@@ -373,7 +372,7 @@ import {
 const props = defineProps<{
   team: Team
   members: TeamMember[]
-  availableGroups: Group[]
+  availableGroups: TeamAvailableGroup[]
   writesEnabled: boolean
 }>()
 
@@ -417,11 +416,6 @@ const inviteForm = reactive({
 })
 
 const createdInviteUrl = computed(() => (createdInviteToken.value ? buildInviteShareUrl(createdInviteToken.value) : ''))
-
-function groupName(gid: number): string {
-  const g = props.availableGroups.find((item) => item.id === gid)
-  return g ? `${g.name} (#${gid})` : `分组 #${gid}`
-}
 
 function canManageMember(m: TeamMember): boolean {
   if (m.role === 'owner') return false

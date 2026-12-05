@@ -30,6 +30,9 @@ func (s *teamHandlerSettings) GetValue(_ context.Context, key string) (string, e
 type teamHandlerStore struct {
 	service.TeamWorkspaceStore
 	creates int
+	deletes int
+	delErr  error
+	groups  []json.RawMessage
 }
 
 func (s *teamHandlerStore) Create(_ context.Context, actor int64, input service.TeamCreate) (json.RawMessage, error) {
@@ -38,6 +41,24 @@ func (s *teamHandlerStore) Create(_ context.Context, actor int64, input service.
 	}
 	s.creates++
 	return json.RawMessage(`{"id":1,"slug":"my-team"}`), nil
+}
+
+func (s *teamHandlerStore) Delete(_ context.Context, teamID, actor int64, _ bool) error {
+	if teamID != 7 || actor != 42 {
+		return service.ErrTeamNotFound
+	}
+	if s.delErr != nil {
+		return s.delErr
+	}
+	s.deletes++
+	return nil
+}
+
+func (s *teamHandlerStore) AvailableGroups(_ context.Context, teamID, actor int64) ([]json.RawMessage, error) {
+	if teamID != 7 || actor != 42 {
+		return nil, service.ErrTeamNotFound
+	}
+	return s.groups, nil
 }
 
 func TestTeamWorkspaceHTTPGuardReadsSettingOnEveryWrite(t *testing.T) {
@@ -71,4 +92,33 @@ func TestTeamWorkspaceHTTPGuardReadsSettingOnEveryWrite(t *testing.T) {
 	setting.value = "false"
 	require.Equal(t, http.StatusForbidden, call(http.MethodPost, "/teams", body).Code)
 	require.Equal(t, 1, repo.creates)
+}
+
+func TestTeamWorkspaceDeleteAndAvailableGroupsHandlers(t *testing.T) {
+	repo := &teamHandlerStore{
+		groups: []json.RawMessage{json.RawMessage(`{"id":6,"name":"按量","effective_rate_multiplier":0.3}`)},
+	}
+	setting := &teamHandlerSettings{value: "true"}
+	h := NewTeamWorkspaceHandler(repo, service.NewSettingService(setting, &config.Config{}), nil, nil)
+	r := gin.New()
+	r.Use(func(c *gin.Context) { c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 42}) })
+	r.GET("/teams/:team_id/groups", h.Guard, h.AvailableGroups)
+	r.DELETE("/teams/:team_id", h.Guard, h.Delete(false))
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/teams/7/groups", nil))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"effective_rate_multiplier":0.3`)
+
+	repo.delErr = service.ErrTeamDeleteNotEmpty
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/teams/7", nil))
+	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"reason":"TEAM_DELETE_NOT_EMPTY"`)
+
+	repo.delErr = nil
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/teams/7", nil))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, 1, repo.deletes)
 }

@@ -88,6 +88,18 @@ func teamAudit(ctx context.Context, tx *sql.Tx, teamID, actor int64, action, tar
 	return err
 }
 
+const teamEmptyPredicate = `(
+	u.balance = 0 AND u.frozen_balance = 0 AND u.wallet_available_paid = 0 AND u.wallet_frozen_paid = 0
+	AND NOT EXISTS (SELECT 1 FROM team_members tm WHERE tm.team_id = t.id AND tm.user_id <> t.owner_user_id)
+	AND NOT EXISTS (SELECT 1 FROM team_api_key_bindings tb WHERE tb.team_id = t.id AND tb.status <> 'revoked')
+	AND NOT EXISTS (SELECT 1 FROM team_wallet_ledger tl WHERE tl.team_id = t.id)
+	AND NOT EXISTS (SELECT 1 FROM team_payment_orders tpo WHERE tpo.team_id = t.id)
+	AND NOT EXISTS (SELECT 1 FROM payment_orders po WHERE po.user_id = t.principal_user_id)
+	AND NOT EXISTS (SELECT 1 FROM wallet_principal_events wpe WHERE wpe.user_id = t.principal_user_id)
+	AND NOT EXISTS (SELECT 1 FROM team_usage_attributions tua WHERE tua.team_id = t.id)
+	AND NOT EXISTS (SELECT 1 FROM usage_logs ul WHERE ul.user_id = t.principal_user_id)
+)`
+
 var teamView = `jsonb_build_object('id',t.id,'slug',t.slug,'name',t.name,'description',t.description,
 	'owner_user_id',t.owner_user_id,'status',t.status,'role',$2::text,'created_at',t.created_at,'updated_at',t.updated_at)
 	|| CASE WHEN $2::text IN ('owner','admin','site_admin') THEN jsonb_build_object(
@@ -95,7 +107,12 @@ var teamView = `jsonb_build_object('id',t.id,'slug',t.slug,'name',t.name,'descri
 	'daily_budget_cap',t.daily_budget_cap,'monthly_budget_cap',t.monthly_budget_cap,'alert_threshold_pct',t.alert_threshold_pct,
 	'low_balance_alert_threshold',t.low_balance_alert_threshold,'allow_member_create_key',t.allow_member_create_key,
 	'max_members',t.max_members,'max_api_keys',t.max_api_keys,'concurrency',u.concurrency,'rpm_limit',u.rpm_limit,
-	'allowed_group_ids',t.allowed_group_ids,'allowed_models',t.allowed_models,'invoice_profile',t.invoice_profile) || ` + teamBudgetProjection("team", "t.id") + ` ELSE '{}'::jsonb END`
+	'balance',u.balance,'frozen_balance',u.frozen_balance,
+	'allowed_group_ids',t.allowed_group_ids,
+	'exclusive_group_ids',COALESCE((SELECT jsonb_agg(g.id ORDER BY g.id) FROM user_allowed_groups uag JOIN groups g ON g.id=uag.group_id WHERE uag.user_id=t.principal_user_id AND g.is_exclusive=TRUE AND g.status='active' AND g.deleted_at IS NULL),'[]'::jsonb),
+	'group_rate_multipliers',COALESCE((SELECT jsonb_object_agg(r.group_id::text,r.rate_multiplier) FROM user_group_rate_multipliers r WHERE r.user_id=t.principal_user_id),'{}'::jsonb),
+	'can_delete',` + teamEmptyPredicate + `,
+	'allowed_models',t.allowed_models,'invoice_profile',t.invoice_profile) || ` + teamBudgetProjection("team", "t.id") + ` ELSE '{}'::jsonb END`
 
 func teamDocument(ctx context.Context, q teamQueryer, teamID int64, role string) (json.RawMessage, error) {
 	var doc json.RawMessage
@@ -119,7 +136,7 @@ func (r *TeamWorkspaceRepository) Create(ctx context.Context, actor int64, input
 		}
 		email := fmt.Sprintf("team-principal-%d%s", teamID, service.TeamPrincipalEmailDomain)
 		if err := tx.QueryRowContext(ctx, `INSERT INTO users(email,password_hash,role,status,balance,bonus_balance,concurrency,rpm_limit,balance_notify_enabled,restrict_public_groups)
-			VALUES($1,'!TEAM_PRINCIPAL_NO_LOGIN!','user','active',0,0,5,0,FALSE,TRUE) RETURNING id`, email).Scan(&principal); err != nil {
+			VALUES($1,'!TEAM_PRINCIPAL_NO_LOGIN!','user','active',0,0,5,0,FALSE,FALSE) RETURNING id`, email).Scan(&principal); err != nil {
 			return err
 		}
 		for _, statement := range []struct {
@@ -166,7 +183,8 @@ func (r *TeamWorkspaceRepository) List(ctx context.Context, actor int64, siteAdm
 	return teamJSONRows(ctx, r.db, `SELECT `+strings.ReplaceAll(teamView, "$2::text", "("+roleView+")")+` FROM teams t
 		JOIN users u ON u.id=t.principal_user_id JOIN users actor ON actor.id=$1 AND actor.status='active' AND actor.deleted_at IS NULL
 		LEFT JOIN team_members m ON m.team_id=t.id AND m.user_id=actor.id AND m.status='active'
-		WHERE t.id>$3 AND (($2::boolean AND actor.role='admin') OR (NOT $2::boolean AND m.role IS NOT NULL)) ORDER BY t.id LIMIT $4`, actor, siteAdmin, after, limit)
+		WHERE t.id>$3 AND (($2::boolean AND actor.role='admin') OR (NOT $2::boolean AND m.role IS NOT NULL AND t.status<>'archived' AND t.deleted_at IS NULL))
+		ORDER BY t.id LIMIT $4`, actor, siteAdmin, after, limit)
 }
 
 func (r *TeamWorkspaceRepository) Get(ctx context.Context, teamID, actor int64, siteAdmin bool) (json.RawMessage, error) {
@@ -297,6 +315,61 @@ func (r *TeamWorkspaceRepository) SetStatus(ctx context.Context, teamID, actor i
 		}
 		return teamAudit(ctx, tx, teamID, actor, "team."+status, "team", teamID)
 	})
+}
+
+func (r *TeamWorkspaceRepository) Delete(ctx context.Context, teamID, actor int64, siteAdmin bool) error {
+	var principalID int64
+	err := r.write(ctx, func(tx *sql.Tx) error {
+		a, err := readTeamAccess(ctx, tx, teamID, actor, siteAdmin, true)
+		if err != nil {
+			return err
+		}
+		if a.role != "owner" && a.role != "site_admin" {
+			return service.ErrTeamForbidden
+		}
+		principalID = a.principalID
+		var locked int64
+		if err = tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE`, a.principalID).Scan(&locked); err != nil {
+			return err
+		}
+		var canDelete bool
+		if err = tx.QueryRowContext(ctx, `SELECT `+teamEmptyPredicate+` FROM teams t JOIN users u ON u.id=t.principal_user_id WHERE t.id=$1`, teamID).Scan(&canDelete); err != nil {
+			return err
+		}
+		if !canDelete {
+			return service.ErrTeamDeleteNotEmpty
+		}
+		if _, err = tx.ExecContext(ctx, `SELECT set_config('sub2api.team_workspace_mutation','team_delete',true)`); err != nil {
+			return err
+		}
+		for _, stmt := range []struct {
+			query string
+			arg   int64
+		}{
+			{`DELETE FROM team_budget_alert_outbox WHERE team_id=$1`, teamID},
+			{`DELETE FROM team_budget_counters WHERE team_id=$1`, teamID},
+			{`DELETE FROM team_audit_logs WHERE team_id=$1`, teamID},
+			{`DELETE FROM team_invitations WHERE team_id=$1`, teamID},
+			{`DELETE FROM team_api_key_bindings WHERE team_id=$1`, teamID},
+			{`DELETE FROM api_keys WHERE user_id=$1`, a.principalID},
+			{`DELETE FROM team_projects WHERE team_id=$1`, teamID},
+			{`DELETE FROM team_members WHERE team_id=$1`, teamID},
+			{`DELETE FROM team_principals WHERE team_id=$1`, teamID},
+			{`DELETE FROM user_allowed_groups WHERE user_id=$1`, a.principalID},
+			{`DELETE FROM user_group_rate_multipliers WHERE user_id=$1`, a.principalID},
+			{`DELETE FROM teams WHERE id=$1`, teamID},
+			{`DELETE FROM users WHERE id=$1`, a.principalID},
+		} {
+			if _, err = tx.ExecContext(ctx, stmt.query, stmt.arg); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err == nil && principalID > 0 {
+		r.invalidateWallet(ctx, principalID)
+	}
+	return err
 }
 
 func (r *TeamWorkspaceRepository) TransferOwner(ctx context.Context, teamID, actor, target int64) error {

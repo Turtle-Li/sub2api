@@ -43,9 +43,28 @@ export interface Team {
   max_api_keys?: number
   concurrency?: number
   rpm_limit?: number
+  balance?: number
+  frozen_balance?: number
   allowed_group_ids?: number[]
+  exclusive_group_ids?: number[]
+  group_rate_multipliers?: Record<string, number>
+  can_delete?: boolean
   allowed_models?: string[]
   invoice_profile?: TeamInvoiceProfile
+}
+
+export interface TeamAvailableGroup {
+  id: number
+  name: string
+  description?: string
+  platform: string
+  rate_multiplier: number
+  team_rate_multiplier?: number | null
+  effective_rate_multiplier: number
+  is_exclusive: boolean
+  subscription_type: string
+  status: string
+  allow_image_generation?: boolean
 }
 
 export interface TeamCreateRequest {

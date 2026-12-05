@@ -66,7 +66,8 @@ export function extractTeamErrorMessage(err: unknown, fallback = '操作失败')
     if (reason === 'TEAM_EXPORT_BUSY') return '当前团队正在导出报表，请稍后重试。'
     if (reason === 'TEAM_EXPORT_TOO_LARGE') return '导出数据超过 50,000 行上限，请缩小时间范围后重试。'
     if (reason === 'TEAM_WORKSPACE_DISABLED') return '团队工作区尚未开启，请联系站长在后台启用。'
-    if (reason === 'TEAM_IDEMPOTENCY_CONFLICT') return '重复提交的幂等键参数不一致，请刷新后重试。'
+    if (reason === 'TEAM_IDEMPOTENCY_CONFLICT') return '请勿重复提交，刷新后重试。'
+    if (reason === 'TEAM_DELETE_NOT_EMPTY') return '仅支持删除无其他成员、零余额且无账务/使用记录的空团队，非空团队请使用归档。'
     if (msg) return msg
   }
   return fallback

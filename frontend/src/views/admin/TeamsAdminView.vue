@@ -20,8 +20,8 @@
                 <th class="px-5 py-3">团队</th>
                 <th class="px-4 py-3">Owner UID</th>
                 <th class="px-4 py-3">{{ t('team.common.status') }}</th>
-                <th class="px-4 py-3 min-w-[210px]">{{ t('team.members.budgetCol') }}</th>
-                <th class="px-4 py-3">分组 / 并发 / RPM</th>
+                <th class="px-4 py-3">钱包余额</th>
+                <th class="px-4 py-3">分组与倍率</th>
                 <th class="px-5 py-3 text-right">{{ t('team.common.actions') }}</th>
               </tr>
             </thead>
@@ -50,32 +50,52 @@
                     {{ t(`team.status.${team.status}`) }}
                   </span>
                 </td>
-                <td class="px-4 py-3.5 space-y-2">
-                  <BudgetProgressBar
-                    :label="t('team.common.daily')"
-                    :spent="team.daily_spent"
-                    :cap="team.daily_budget_cap"
-                    :alert-threshold-pct="team.alert_threshold_pct"
-                  />
-                  <BudgetProgressBar
-                    :label="t('team.common.monthly')"
-                    :spent="team.monthly_spent"
-                    :cap="team.monthly_budget_cap"
-                    :alert-threshold-pct="team.alert_threshold_pct"
-                  />
+                <td class="px-4 py-3.5 text-xs tabular-nums">
+                  <div class="font-semibold text-gray-900 dark:text-white">
+                    ${{ formatCredit(team.balance) }}
+                  </div>
+                  <div v-if="(team.frozen_balance ?? 0) > 0" class="mt-0.5 text-gray-400">
+                    冻结: ${{ formatCredit(team.frozen_balance) }}
+                  </div>
                 </td>
-                <td class="px-4 py-3.5 text-xs text-gray-600 tabular-nums dark:text-gray-300">
-                  <div>分组: {{ team.allowed_group_ids?.length ?? 0 }}</div>
-                  <div class="mt-0.5 text-gray-400">
-                    {{ team.concurrency || '—' }} / {{ team.rpm_limit || t('team.common.unlimited') }}
+                <td class="px-4 py-3.5 text-xs">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="inline-flex rounded-md bg-emerald-50 px-2 py-0.5 font-medium text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
+                      {{ t('team.admin.publicGroupsOpenTag') }}
+                    </span>
+                    <span
+                      v-if="customRateCount(team) > 0"
+                      class="inline-flex rounded-md bg-primary-50 px-2 py-0.5 font-medium text-primary-700 dark:bg-primary-950/40 dark:text-primary-300"
+                    >
+                      {{ t('team.admin.customRateCount', { count: customRateCount(team) }) }}
+                    </span>
+                    <span
+                      v-if="(team.exclusive_group_ids?.length ?? 0) > 0"
+                      class="inline-flex rounded-md bg-purple-50 px-2 py-0.5 font-medium text-purple-700 dark:bg-purple-950/40 dark:text-purple-300"
+                    >
+                      {{ t('team.admin.exclusiveGroupCount', { count: team.exclusive_group_ids?.length ?? 0 }) }}
+                    </span>
+                  </div>
+                  <div class="mt-1 text-[11px] tabular-nums text-gray-400">
+                    并发 {{ team.concurrency || '—' }} · RPM {{ team.rpm_limit || t('team.common.unlimited') }}
                   </div>
                 </td>
                 <td class="px-5 py-3.5 text-right">
                   <div class="inline-flex flex-wrap justify-end gap-1.5">
-                    <button type="button" class="btn btn-primary btn-xs" @click="openAdjustModal(team)">
+                    <button
+                      v-if="team.status !== 'archived'"
+                      type="button"
+                      class="btn btn-primary btn-xs"
+                      @click="openAdjustModal(team)"
+                    >
                       {{ t('team.admin.adjustWalletBtn') }}
                     </button>
-                    <button type="button" class="btn btn-secondary btn-xs" @click="openGroupsModal(team)">
+                    <button
+                      v-if="team.status !== 'archived'"
+                      type="button"
+                      class="btn btn-secondary btn-xs"
+                      @click="openGroupsModal(team)"
+                    >
                       {{ t('team.admin.allowedGroupsBtn') }}
                     </button>
                     <button type="button" class="btn btn-secondary btn-xs" @click="openWalletDrawer(team)">
@@ -89,6 +109,14 @@
                     >
                       {{ t('team.admin.statusBtn') }}
                     </button>
+                    <button
+                      v-if="team.can_delete"
+                      type="button"
+                      class="btn btn-xs border border-red-300 bg-red-50 text-red-700 hover:bg-red-100 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
+                      @click="deleteTeamTarget = team"
+                    >
+                      {{ t('team.admin.deleteBtn') }}
+                    </button>
                   </div>
                 </td>
               </tr>
@@ -97,49 +125,88 @@
         </div>
       </div>
 
-      <!-- Fast Wallet Top-Up / Adjust Modal (Tailored for Offline Direct Transfers) -->
+      <!-- Team Balance Deposit / Deduct Modal (Aligned with UserBalanceModal) -->
       <BaseDialog :show="!!adjustTeam" :title="t('team.admin.adjustTitle')" width="normal" @close="adjustTeam = null">
         <form v-if="adjustTeam" id="admin-team-adjust-form" class="space-y-4" @submit.prevent="submitAdjust">
-          <div class="rounded-lg bg-gray-50 p-3 text-xs dark:bg-dark-900/60">
-            <p class="font-medium text-gray-900 dark:text-white">{{ adjustTeam.name }} (#{{ adjustTeam.id }})</p>
-            <p v-if="adjustWalletSnapshot" class="mt-1 tabular-nums text-gray-500 dark:text-gray-400">
-              当前余额: {{ formatCredit(adjustWalletSnapshot.balance) }} · 冻结: {{ formatCredit(adjustWalletSnapshot.frozen_balance) }}
-            </p>
+          <div class="flex items-center gap-3 rounded-xl bg-gray-50 p-4 dark:bg-dark-900/60">
+            <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary-100 text-base font-semibold text-primary-700 dark:bg-primary-950/60 dark:text-primary-300">
+              {{ Array.from(adjustTeam.name)[0]?.toUpperCase() || 'T' }}
+            </div>
+            <div class="min-w-0 flex-1">
+              <p class="truncate font-medium text-gray-900 dark:text-white">{{ adjustTeam.name }}</p>
+              <p class="mt-0.5 text-xs tabular-nums text-gray-500 dark:text-gray-400">
+                当前余额: ${{ formatCredit(currentAdjustBalance) }}
+                <span v-if="(adjustWalletSnapshot?.frozen_balance ?? adjustTeam.frozen_balance ?? 0) > 0">
+                  · 冻结: ${{ formatCredit(adjustWalletSnapshot?.frozen_balance ?? adjustTeam.frozen_balance) }}
+                </span>
+              </p>
+            </div>
           </div>
 
-          <!-- Quick Presets -->
-          <div class="flex flex-wrap gap-1.5">
+          <!-- Deposit / Deduct Switch -->
+          <div class="inline-flex rounded-lg border border-gray-200 bg-gray-50 p-0.5 text-xs dark:border-dark-600 dark:bg-dark-900/60">
+            <button
+              type="button"
+              class="rounded-md px-3.5 py-1.5 font-medium transition"
+              :class="adjustForm.mode === 'deposit'
+                ? 'bg-emerald-600 text-white shadow-sm'
+                : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white'"
+              @click="setAdjustMode('deposit')"
+            >
+              {{ t('team.admin.modeDeposit') }}
+            </button>
+            <button
+              type="button"
+              class="rounded-md px-3.5 py-1.5 font-medium transition"
+              :class="adjustForm.mode === 'deduct'
+                ? 'bg-red-600 text-white shadow-sm'
+                : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white'"
+              @click="setAdjustMode('deduct')"
+            >
+              {{ t('team.admin.modeDeduct') }}
+            </button>
+          </div>
+
+          <!-- Quick Presets (Deposit only) -->
+          <div v-if="adjustForm.mode === 'deposit'" class="flex flex-wrap gap-1.5">
             <button
               v-for="preset in [500, 1000, 2000, 5000]"
               :key="preset"
               type="button"
-              class="rounded-lg border border-gray-200 px-2.5 py-1 text-xs font-medium tabular-nums hover:border-primary-500 hover:text-primary-600 dark:border-dark-600"
+              class="rounded-lg border border-gray-200 px-2.5 py-1 text-xs font-medium tabular-nums transition hover:border-primary-500 hover:text-primary-600 dark:border-dark-600"
               @click="applyAdjustPreset(preset)"
             >
-              +{{ preset }}
+              +${{ preset }}
             </button>
           </div>
 
           <div>
-            <label class="input-label">{{ t('team.admin.adjustAmount') }}</label>
-            <input
-              v-model.number="adjustForm.amount"
-              type="number"
-              step="0.01"
-              required
-              class="input mt-1 w-full"
-              @input="regenerateAdjustIdem"
-            />
+            <label class="input-label">
+              {{ adjustForm.mode === 'deposit' ? t('team.admin.adjustAmount') : t('team.admin.deductAmount') }}
+            </label>
+            <div class="relative mt-1">
+              <div class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-medium text-gray-500">$</div>
+              <input
+                v-model.number="adjustForm.amount"
+                type="number"
+                step="0.01"
+                min="0.01"
+                required
+                class="input w-full pl-8"
+                @input="regenerateAdjustIdem"
+              />
+            </div>
           </div>
 
-          <div class="grid gap-4 sm:grid-cols-2">
-            <div>
-              <label class="input-label">{{ t('team.admin.adjustPaidNote') }}</label>
-              <input v-model.number="adjustForm.paid_amount" type="number" step="0.01" min="0" class="input mt-1 w-full" />
-            </div>
-            <div>
-              <label class="input-label">{{ t('team.admin.adjustBonusNote') }}</label>
-              <input v-model.number="adjustForm.bonus_amount" type="number" step="0.01" min="0" class="input mt-1 w-full" />
+          <div
+            v-if="adjustForm.amount > 0"
+            class="rounded-xl border border-blue-200 bg-blue-50/80 px-4 py-3 dark:border-blue-800/70 dark:bg-blue-950/40"
+          >
+            <div class="flex items-center justify-between text-sm">
+              <span class="text-gray-700 dark:text-gray-300">{{ t('team.admin.newBalancePreview') }}:</span>
+              <span class="font-bold tabular-nums text-gray-900 dark:text-white">
+                ${{ formatCredit(estimatedNewBalance) }}
+              </span>
             </div>
           </div>
 
@@ -154,10 +221,21 @@
             />
           </div>
 
-          <div>
-            <label class="input-label">{{ t('team.admin.adjustIdempotency') }}</label>
-            <input v-model.trim="adjustForm.idempotency_key" required class="input mt-1 w-full font-mono text-xs" />
-          </div>
+          <details v-if="adjustForm.mode === 'deposit'" class="rounded-lg border border-gray-200/80 px-3 py-2 text-xs dark:border-dark-600">
+            <summary class="cursor-pointer font-medium text-gray-500 dark:text-gray-400">
+              {{ t('team.admin.adjustOptionalAccounting') }}
+            </summary>
+            <div class="mt-3 grid gap-3 sm:grid-cols-2">
+              <div>
+                <label class="input-label">{{ t('team.admin.adjustPaidNote') }}</label>
+                <input v-model.number="adjustForm.paid_amount" type="number" step="0.01" min="0" class="input mt-1 w-full" />
+              </div>
+              <div>
+                <label class="input-label">{{ t('team.admin.adjustBonusNote') }}</label>
+                <input v-model.number="adjustForm.bonus_amount" type="number" step="0.01" min="0" class="input mt-1 w-full" />
+              </div>
+            </div>
+          </details>
         </form>
         <template #footer>
           <div class="flex justify-end gap-2">
@@ -165,8 +243,9 @@
             <button
               type="submit"
               form="admin-team-adjust-form"
-              class="btn btn-primary"
-              :disabled="submittingAdjust || adjustForm.amount === 0 || !adjustForm.reason"
+              class="btn"
+              :class="adjustForm.mode === 'deposit' ? 'bg-emerald-600 text-white hover:bg-emerald-700' : 'bg-red-600 text-white hover:bg-red-700'"
+              :disabled="submittingAdjust || !(adjustForm.amount > 0) || !adjustForm.reason"
             >
               {{ submittingAdjust ? t('team.common.saving') : t('team.common.confirm') }}
             </button>
@@ -174,35 +253,114 @@
         </template>
       </BaseDialog>
 
-      <!-- Allowed Standard Groups & Team Multiplier Modal -->
+      <!-- Group Rate Multipliers & Optional Exclusive Grants Modal (Aligned with UserAllowedGroupsModal) -->
       <BaseDialog :show="!!groupsTeam" :title="t('team.admin.allowedGroupsTitle')" width="wide" @close="groupsTeam = null">
-        <div v-if="groupsTeam" class="space-y-4">
-          <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t('team.admin.allowedGroupsHint') }}</p>
-          <div class="max-h-96 space-y-2 overflow-y-auto pr-1">
-            <div
-              v-for="g in standardAdminGroups"
-              :key="g.id"
-              class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-gray-200 px-3 py-2.5 dark:border-dark-600"
-            >
-              <label class="flex cursor-pointer items-center gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  :checked="selectedGroupRates[g.id] !== undefined"
-                  @change="toggleGroupSelection(g.id)"
-                />
-                <span class="font-medium text-gray-900 dark:text-white">{{ g.name }}</span>
-                <span class="text-xs text-gray-400">(#{{ g.id }} · {{ g.platform }} · 默认 {{ g.rate_multiplier }}x)</span>
-              </label>
-              <div v-if="selectedGroupRates[g.id] !== undefined" class="flex items-center gap-1.5 text-xs">
-                <span class="text-gray-500">专属倍率:</span>
-                <input
-                  v-model="selectedGroupRates[g.id]"
-                  type="number"
-                  step="0.01"
-                  min="0.01"
-                  class="input !py-1 !text-xs w-24"
-                  placeholder="默认"
-                />
+        <div v-if="groupsTeam" class="space-y-5">
+          <div class="flex items-center gap-3 rounded-xl bg-gradient-to-r from-primary-50 to-indigo-50 p-4 dark:from-primary-950/30 dark:to-indigo-950/20">
+            <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white text-base font-semibold text-primary-600 shadow-sm dark:bg-dark-700 dark:text-primary-400">
+              {{ Array.from(groupsTeam.name)[0]?.toUpperCase() || 'T' }}
+            </div>
+            <div class="min-w-0 flex-1">
+              <p class="truncate font-semibold text-gray-900 dark:text-white">{{ groupsTeam.name }} (#{{ groupsTeam.id }})</p>
+              <p class="mt-0.5 text-xs text-gray-600 dark:text-gray-400">{{ t('team.admin.allowedGroupsHint') }}</p>
+            </div>
+          </div>
+
+          <div class="max-h-[420px] space-y-5 overflow-y-auto pr-1">
+            <!-- Public Standard Groups (Always Open) -->
+            <div v-if="publicStandardGroups.length > 0" class="space-y-2.5">
+              <div class="flex items-center gap-2">
+                <span class="h-2 w-2 rounded-full bg-emerald-500" />
+                <h4 class="text-xs font-semibold text-gray-700 dark:text-gray-300">
+                  {{ t('team.admin.publicGroupsSection') }}
+                </h4>
+                <span class="text-xs text-gray-400">({{ publicStandardGroups.length }})</span>
+              </div>
+
+              <div
+                v-for="g in publicStandardGroups"
+                :key="g.id"
+                class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200/80 bg-emerald-50/40 px-4 py-3 dark:border-emerald-900/50 dark:bg-emerald-950/15"
+              >
+                <div class="flex min-w-0 items-center gap-3">
+                  <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-emerald-500 text-white">
+                    <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="3">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+                    </svg>
+                  </span>
+                  <div class="min-w-0">
+                    <p class="truncate text-sm font-medium text-gray-900 dark:text-white">{{ g.name }}</p>
+                    <p class="text-xs text-gray-500 dark:text-gray-400">
+                      {{ g.platform }} · {{ t('team.admin.defaultRateLabel') }}: <span class="font-medium text-gray-700 dark:text-gray-300">{{ g.rate_multiplier }}x</span>
+                    </p>
+                  </div>
+                </div>
+
+                <div class="flex items-center gap-2 text-xs">
+                  <label class="text-gray-500 dark:text-gray-400">{{ t('team.admin.customRateLabel') }}</label>
+                  <input
+                    v-model="groupRateInputs[g.id]"
+                    type="number"
+                    step="0.001"
+                    min="0.001"
+                    class="input !py-1.5 !text-xs w-24 tabular-nums"
+                    :placeholder="String(g.rate_multiplier)"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <!-- Exclusive Standard Groups (Optional Grants) -->
+            <div v-if="exclusiveStandardGroups.length > 0" class="space-y-2.5">
+              <div class="flex items-center gap-2">
+                <span class="h-2 w-2 rounded-full bg-purple-500" />
+                <h4 class="text-xs font-semibold text-gray-700 dark:text-gray-300">
+                  {{ t('team.admin.exclusiveGroupsSection') }}
+                </h4>
+                <span class="text-xs text-gray-400">
+                  ({{ selectedExclusiveIds.length }}/{{ exclusiveStandardGroups.length }})
+                </span>
+              </div>
+
+              <div
+                v-for="g in exclusiveStandardGroups"
+                :key="g.id"
+                class="flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 transition"
+                :class="selectedExclusiveIds.includes(g.id)
+                  ? 'border-primary-400 bg-primary-50/40 dark:border-primary-600 dark:bg-primary-950/20'
+                  : 'border-gray-200 bg-white dark:border-dark-600 dark:bg-dark-800'"
+              >
+                <label class="flex min-w-0 cursor-pointer items-center gap-3">
+                  <input
+                    v-model="selectedExclusiveIds"
+                    type="checkbox"
+                    :value="g.id"
+                    class="h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+                  />
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-1.5">
+                      <span class="truncate text-sm font-medium text-gray-900 dark:text-white">{{ g.name }}</span>
+                      <span class="rounded-full bg-purple-100 px-2 py-0.5 text-[10px] font-medium text-purple-700 dark:bg-purple-900/40 dark:text-purple-300">
+                        专属
+                      </span>
+                    </div>
+                    <p class="text-xs text-gray-500 dark:text-gray-400">
+                      {{ g.platform }} · {{ t('team.admin.defaultRateLabel') }}: <span class="font-medium text-gray-700 dark:text-gray-300">{{ g.rate_multiplier }}x</span>
+                    </p>
+                  </div>
+                </label>
+
+                <div v-if="selectedExclusiveIds.includes(g.id)" class="flex items-center gap-2 text-xs">
+                  <label class="text-gray-500 dark:text-gray-400">{{ t('team.admin.customRateLabel') }}</label>
+                  <input
+                    v-model="groupRateInputs[g.id]"
+                    type="number"
+                    step="0.001"
+                    min="0.001"
+                    class="input !py-1.5 !text-xs w-24 tabular-nums"
+                    :placeholder="String(g.rate_multiplier)"
+                  />
+                </div>
               </div>
             </div>
           </div>
@@ -237,13 +395,33 @@
         </template>
       </BaseDialog>
 
+      <!-- Confirm Delete Empty Team Modal -->
+      <BaseDialog :show="!!deleteTeamTarget" :title="t('team.admin.deleteTitle')" width="normal" @close="deleteTeamTarget = null">
+        <p v-if="deleteTeamTarget" class="text-sm text-gray-700 dark:text-gray-200">
+          {{ t('team.admin.deleteConfirm', { name: deleteTeamTarget.name }) }}
+        </p>
+        <template #footer>
+          <div class="flex justify-end gap-2">
+            <button type="button" class="btn btn-secondary" @click="deleteTeamTarget = null">{{ t('team.common.cancel') }}</button>
+            <button
+              type="button"
+              class="btn bg-red-600 text-white hover:bg-red-700"
+              :disabled="deletingTeam"
+              @click="submitDeleteTeam"
+            >
+              {{ deletingTeam ? t('team.common.saving') : t('team.common.confirm') }}
+            </button>
+          </div>
+        </template>
+      </BaseDialog>
+
       <!-- Wallet & Ledger Inspection Modal -->
       <BaseDialog :show="!!ledgerTeam" :title="ledgerTeam ? `${ledgerTeam.name} · 钱包与流水` : ''" width="wide" @close="ledgerTeam = null">
         <div v-if="ledgerTeam" class="space-y-4">
           <div v-if="ledgerWallet" class="grid gap-3 rounded-lg bg-gray-50 p-3 text-xs sm:grid-cols-3 dark:bg-dark-900/60">
-            <div>余额: <strong class="tabular-nums">{{ formatCredit(ledgerWallet.balance) }}</strong></div>
-            <div>冻结: <strong class="tabular-nums">{{ formatCredit(ledgerWallet.frozen_balance) }}</strong></div>
-            <div>可退实付: <strong class="tabular-nums">{{ formatCredit(ledgerWallet.wallet_available_paid) }}</strong></div>
+            <div>余额: <strong class="tabular-nums">${{ formatCredit(ledgerWallet.balance) }}</strong></div>
+            <div>冻结: <strong class="tabular-nums">${{ formatCredit(ledgerWallet.frozen_balance) }}</strong></div>
+            <div>可退实付: <strong class="tabular-nums">${{ formatCredit(ledgerWallet.wallet_available_paid) }}</strong></div>
           </div>
           <div class="max-h-96 overflow-y-auto">
             <table class="min-w-full divide-y divide-gray-100 text-xs dark:divide-dark-700">
@@ -295,7 +473,6 @@ import { useAppStore } from '@/stores/app'
 import { useStepUp } from '@/composables/useStepUp'
 import type { AdminGroup } from '@/types'
 import type { Team, TeamAdminAllowedGroupInput, TeamLedgerEntry, TeamStatus, TeamWallet } from '@/types/team'
-import BudgetProgressBar from '@/features/team-workspace/components/BudgetProgressBar.vue'
 import { extractTeamErrorMessage, formatCredit, formatDateTime, generateIdempotencyKey } from '@/features/team-workspace/utils'
 
 const { t } = useI18n()
@@ -309,21 +486,26 @@ const adminGroups = ref<AdminGroup[]>([])
 const adjustTeam = ref<Team | null>(null)
 const adjustWalletSnapshot = ref<TeamWallet | null>(null)
 const submittingAdjust = ref(false)
+const adjustIdempotencyKey = ref('')
 const adjustForm = reactive({
+  mode: 'deposit' as 'deposit' | 'deduct',
   amount: 0,
   paid_amount: undefined as number | undefined,
   bonus_amount: undefined as number | undefined,
   reason: '',
-  idempotency_key: generateIdempotencyKey('admin-adjust'),
 })
 
 const groupsTeam = ref<Team | null>(null)
-const selectedGroupRates = reactive<Record<number, string>>({})
+const groupRateInputs = reactive<Record<number, string>>({})
+const selectedExclusiveIds = ref<number[]>([])
 const submittingGroups = ref(false)
 
 const statusTeam = ref<Team | null>(null)
 const nextStatus = ref<TeamStatus>('active')
 const submittingStatus = ref(false)
+
+const deleteTeamTarget = ref<Team | null>(null)
+const deletingTeam = ref(false)
 
 const ledgerTeam = ref<Team | null>(null)
 const ledgerWallet = ref<TeamWallet | null>(null)
@@ -332,6 +514,19 @@ const ledgerEntries = ref<TeamLedgerEntry[]>([])
 const standardAdminGroups = computed(() =>
   adminGroups.value.filter((g) => g.subscription_type !== 'subscription' && g.status === 'active')
 )
+const publicStandardGroups = computed(() => standardAdminGroups.value.filter((g) => !g.is_exclusive))
+const exclusiveStandardGroups = computed(() => standardAdminGroups.value.filter((g) => g.is_exclusive))
+
+const currentAdjustBalance = computed(() => adjustWalletSnapshot.value?.balance ?? adjustTeam.value?.balance ?? 0)
+const estimatedNewBalance = computed(() => {
+  const delta = adjustForm.mode === 'deposit' ? Math.abs(Number(adjustForm.amount) || 0) : -Math.abs(Number(adjustForm.amount) || 0)
+  const next = currentAdjustBalance.value + delta
+  return Math.abs(next) < 1e-10 ? 0 : next
+})
+
+function customRateCount(team: Team): number {
+  return Object.keys(team.group_rate_multipliers || {}).length
+}
 
 async function loadTeams() {
   loading.value = true
@@ -345,16 +540,23 @@ async function loadTeams() {
 }
 
 function regenerateAdjustIdem() {
-  adjustForm.idempotency_key = generateIdempotencyKey('admin-adjust')
+  adjustIdempotencyKey.value = generateIdempotencyKey('admin-deposit')
+}
+
+function setAdjustMode(mode: 'deposit' | 'deduct') {
+  adjustForm.mode = mode
+  regenerateAdjustIdem()
 }
 
 function applyAdjustPreset(val: number) {
+  adjustForm.mode = 'deposit'
   adjustForm.amount = val
   regenerateAdjustIdem()
 }
 
 async function openAdjustModal(team: Team) {
   adjustTeam.value = team
+  adjustForm.mode = 'deposit'
   adjustForm.amount = 0
   adjustForm.paid_amount = undefined
   adjustForm.bonus_amount = undefined
@@ -364,18 +566,19 @@ async function openAdjustModal(team: Team) {
 }
 
 async function submitAdjust() {
-  if (!adjustTeam.value || adjustForm.amount === 0) return
+  if (!adjustTeam.value || !(adjustForm.amount > 0)) return
   submittingAdjust.value = true
   try {
+    const signedAmount = adjustForm.mode === 'deposit' ? Math.abs(Number(adjustForm.amount)) : -Math.abs(Number(adjustForm.amount))
     await stepUp.run(() =>
       adminTeamAPI.adjustWallet(adjustTeam.value!.id, {
-        amount: Number(adjustForm.amount),
+        amount: signedAmount,
         reason: adjustForm.reason,
-        idempotency_key: adjustForm.idempotency_key,
-        ...(adjustForm.paid_amount !== undefined && adjustForm.paid_amount !== null && String(adjustForm.paid_amount) !== ''
+        idempotency_key: adjustIdempotencyKey.value || generateIdempotencyKey('admin-deposit'),
+        ...(adjustForm.mode === 'deposit' && adjustForm.paid_amount !== undefined && adjustForm.paid_amount !== null && String(adjustForm.paid_amount) !== ''
           ? { paid_amount: Number(adjustForm.paid_amount) }
           : {}),
-        ...(adjustForm.bonus_amount !== undefined && adjustForm.bonus_amount !== null && String(adjustForm.bonus_amount) !== ''
+        ...(adjustForm.mode === 'deposit' && adjustForm.bonus_amount !== undefined && adjustForm.bonus_amount !== null && String(adjustForm.bonus_amount) !== ''
           ? { bonus_amount: Number(adjustForm.bonus_amount) }
           : {}),
       })
@@ -394,37 +597,42 @@ async function submitAdjust() {
 
 async function openGroupsModal(team: Team) {
   groupsTeam.value = team
-  for (const k of Object.keys(selectedGroupRates)) {
-    delete selectedGroupRates[Number(k)]
-  }
-  for (const gid of team.allowed_group_ids || []) {
-    selectedGroupRates[gid] = ''
-  }
   if (adminGroups.value.length === 0) {
     adminGroups.value = await getAllAdminGroups().catch(() => [])
   }
-}
-
-function toggleGroupSelection(groupId: number) {
-  if (selectedGroupRates[groupId] !== undefined) {
-    delete selectedGroupRates[groupId]
-  } else {
-    selectedGroupRates[groupId] = ''
+  for (const k of Object.keys(groupRateInputs)) {
+    delete groupRateInputs[Number(k)]
   }
+  const existingRates = team.group_rate_multipliers || {}
+  for (const g of standardAdminGroups.value) {
+    const val = existingRates[String(g.id)]
+    groupRateInputs[g.id] = val !== undefined && val !== null ? String(val) : ''
+  }
+  selectedExclusiveIds.value = [...(team.exclusive_group_ids || [])]
 }
 
 async function submitAllowedGroups() {
   if (!groupsTeam.value) return
   submittingGroups.value = true
   try {
-    const groups: TeamAdminAllowedGroupInput[] = Object.entries(selectedGroupRates).map(([gid, rawMult]) => {
-      const parsed = rawMult.trim() ? Number(rawMult) : undefined
-      return {
-        group_id: Number(gid),
-        ...(parsed && Number.isFinite(parsed) && parsed > 0 ? { rate_multiplier: parsed } : {}),
+    const grants: TeamAdminAllowedGroupInput[] = []
+    for (const g of publicStandardGroups.value) {
+      const raw = (groupRateInputs[g.id] || '').trim()
+      if (!raw) continue
+      const parsed = Number(raw)
+      if (Number.isFinite(parsed) && parsed > 0) {
+        grants.push({ group_id: g.id, rate_multiplier: parsed })
       }
-    })
-    await stepUp.run(() => adminTeamAPI.updateAllowedGroups(groupsTeam.value!.id, groups))
+    }
+    for (const gid of selectedExclusiveIds.value) {
+      const raw = (groupRateInputs[gid] || '').trim()
+      const parsed = raw ? Number(raw) : undefined
+      grants.push({
+        group_id: gid,
+        ...(parsed && Number.isFinite(parsed) && parsed > 0 ? { rate_multiplier: parsed } : {}),
+      })
+    }
+    await stepUp.run(() => adminTeamAPI.updateAllowedGroups(groupsTeam.value!.id, grants))
     appStore.showSuccess(t('team.admin.allowedGroupsSaved'))
     groupsTeam.value = null
     await loadTeams()
@@ -456,6 +664,23 @@ async function submitStatus() {
     }
   } finally {
     submittingStatus.value = false
+  }
+}
+
+async function submitDeleteTeam() {
+  if (!deleteTeamTarget.value) return
+  deletingTeam.value = true
+  try {
+    await stepUp.run(() => adminTeamAPI.deleteTeam(deleteTeamTarget.value!.id))
+    appStore.showSuccess(t('team.admin.deleteSuccess'))
+    deleteTeamTarget.value = null
+    await loadTeams()
+  } catch (err) {
+    if ((err as { code?: string })?.code !== 'STEP_UP_CANCELLED') {
+      appStore.showError(extractTeamErrorMessage(err))
+    }
+  } finally {
+    deletingTeam.value = false
   }
 }
 
