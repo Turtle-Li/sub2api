@@ -30,4 +30,8 @@ func TestTeamWorkspaceMigrationContracts(t *testing.T) {
 	require.Contains(t, string(refinements), "restrict_public_groups = FALSE")
 	require.Contains(t, string(refinements), "'team_delete'")
 	require.Contains(t, string(refinements), "RETURN OLD;")
+
+	createPerm, err := FS.ReadFile("fork_202612052350_user_can_create_team.sql")
+	require.NoError(t, err)
+	require.Contains(t, string(createPerm), "ADD COLUMN IF NOT EXISTS can_create_team BOOLEAN NOT NULL DEFAULT FALSE")
 }

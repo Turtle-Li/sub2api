@@ -146,6 +146,7 @@ func (s *adminServiceImpl) CreateUser(ctx context.Context, input *CreateUserInpu
 		AllowedGroups: input.AllowedGroups,
 
 		RestrictPublicGroups: input.RestrictPublicGroups,
+		CanCreateTeam:        input.CanCreateTeam,
 	}
 	if err := user.SetPassword(input.Password); err != nil {
 		return nil, err
@@ -306,6 +307,11 @@ func (s *adminServiceImpl) UpdateUser(ctx context.Context, id int64, input *Upda
 	if input.RestrictPublicGroups != nil {
 		user.RestrictPublicGroups = *input.RestrictPublicGroups
 		fields.RestrictPublicGroups = true
+	}
+
+	if input.CanCreateTeam != nil {
+		user.CanCreateTeam = *input.CanCreateTeam
+		fields.CanCreateTeam = true
 	}
 
 	if err := s.userRepo.Update(ctx, user, fields); err != nil {

@@ -66,6 +66,8 @@ export function extractTeamErrorMessage(err: unknown, fallback = '操作失败')
     if (reason === 'TEAM_EXPORT_BUSY') return '当前团队正在导出报表，请稍后重试。'
     if (reason === 'TEAM_EXPORT_TOO_LARGE') return '导出数据超过 50,000 行上限，请缩小时间范围后重试。'
     if (reason === 'TEAM_WORKSPACE_DISABLED') return '团队工作区尚未开启，请联系站长在后台启用。'
+    if (reason === 'TEAM_CREATE_PERMISSION_REQUIRED') return '暂无创建团队权限，请联系管理员分配。'
+    if (reason === 'TEAM_INVITATION_INVALID') return '邀请链接无效、已过期、名额已满，或当前登录邮箱与受邀邮箱不匹配。'
     if (reason === 'TEAM_IDEMPOTENCY_CONFLICT') return '请勿重复提交，刷新后重试。'
     if (reason === 'TEAM_DELETE_NOT_EMPTY') return '仅支持删除无其他成员、零余额且无账务/使用记录的空团队，非空团队请使用归档。'
     if (msg) return msg
@@ -99,10 +101,120 @@ export function generateIdempotencyKey(prefix = 'team'): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
 }
 
+const PENDING_TEAM_INVITE_KEY = 'sub2_pending_team_invite'
+const PENDING_TEAM_INVITE_TTL_MS = 30 * 60 * 1000
+
+export function extractInviteTokenFromInput(raw: string): string {
+  const trimmed = (raw || '').trim()
+  if (!trimmed) return ''
+  const hashMatch = trimmed.match(/[#&?]token=([^&#\s]+)/i)
+  if (hashMatch?.[1]) {
+    try {
+      return decodeURIComponent(hashMatch[1]).trim()
+    } catch {
+      return hashMatch[1].trim()
+    }
+  }
+  return trimmed
+}
+
+export function savePendingTeamInviteToken(token: string): void {
+  if (typeof window === 'undefined' || !window.sessionStorage) return
+  const normalized = extractInviteTokenFromInput(token)
+  if (!normalized) return
+  try {
+    window.sessionStorage.setItem(
+      PENDING_TEAM_INVITE_KEY,
+      JSON.stringify({ token: normalized, savedAt: Date.now() })
+    )
+  } catch {
+    // Ignore storage quota or private-mode failures.
+  }
+}
+
+export function loadPendingTeamInviteToken(): string {
+  if (typeof window === 'undefined' || !window.sessionStorage) return ''
+  try {
+    const raw = window.sessionStorage.getItem(PENDING_TEAM_INVITE_KEY)
+    if (!raw) return ''
+    const parsed = JSON.parse(raw) as { token?: unknown; savedAt?: unknown } | null
+    const token = typeof parsed?.token === 'string' ? parsed.token.trim() : ''
+    const savedAt = typeof parsed?.savedAt === 'number' ? parsed.savedAt : 0
+    if (!token || !savedAt || Date.now() - savedAt > PENDING_TEAM_INVITE_TTL_MS) {
+      window.sessionStorage.removeItem(PENDING_TEAM_INVITE_KEY)
+      return ''
+    }
+    return token
+  } catch {
+    try {
+      window.sessionStorage.removeItem(PENDING_TEAM_INVITE_KEY)
+    } catch {
+      // Ignore cleanup errors.
+    }
+    return ''
+  }
+}
+
+export function clearPendingTeamInviteToken(): void {
+  if (typeof window === 'undefined' || !window.sessionStorage) return
+  try {
+    window.sessionStorage.removeItem(PENDING_TEAM_INVITE_KEY)
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+export function sanitizeInternalRedirectPath(path: unknown): string {
+  if (typeof path !== 'string') return ''
+  const trimmed = path.trim()
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.startsWith('/\\')) {
+    return ''
+  }
+  return trimmed
+}
+
 export function buildInviteShareUrl(token: string): string {
   const origin = typeof window !== 'undefined' ? window.location.origin : ''
   // Put token in URL hash fragment so it is never sent in HTTP request path/query logs.
   return `${origin}/teams/join#token=${encodeURIComponent(token)}`
+}
+
+export function buildInviteShareMessage(params: {
+  teamName: string
+  url: string
+  expiresAt?: string
+  maxUses?: number
+  targetEmail?: string
+  locale?: string
+}): string {
+  const isEn = (params.locale || '').toLowerCase().startsWith('en')
+  const exp = params.expiresAt ? formatDateTime(params.expiresAt) : ''
+  if (isEn) {
+    const lines = [`You are invited to join team "${params.teamName}":`, params.url]
+    if (params.targetEmail) {
+      lines.push(`Restricted to email: ${params.targetEmail} (single-use)`)
+    } else if ((params.maxUses ?? 1) === 1) {
+      lines.push('Single-use invitation link')
+    } else if (params.maxUses) {
+      lines.push(`Up to ${params.maxUses} members can join with this link`)
+    }
+    if (exp && exp !== '—') {
+      lines.push(`Valid until: ${exp}`)
+    }
+    return lines.join('\n')
+  }
+  const lines = [`邀请你加入团队「${params.teamName}」，点击链接登录或注册后即可加入：`, params.url]
+  if (params.targetEmail) {
+    lines.push(`仅限邮箱 ${params.targetEmail} 本人使用（单次有效）`)
+  } else if ((params.maxUses ?? 1) === 1) {
+    lines.push('单次有效，使用后自动失效')
+  } else if (params.maxUses) {
+    lines.push(`最多可供 ${params.maxUses} 位成员加入，满员后自动失效`)
+  }
+  if (exp && exp !== '—') {
+    lines.push(`有效期至：${exp}`)
+  }
+  return lines.join('\n')
 }
 
 export function parseCsvTokens(raw: string): string[] {

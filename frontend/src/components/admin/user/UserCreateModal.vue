@@ -54,6 +54,26 @@
         />
         <p class="input-hint">{{ t('admin.users.form.rpmLimitHint') }}</p>
       </div>
+      <div class="rounded-xl border border-gray-200 bg-gray-50/70 p-3.5 dark:border-dark-600 dark:bg-dark-900/40">
+        <label class="flex items-start gap-3" :class="form.role === 'admin' ? 'cursor-default' : 'cursor-pointer'">
+          <input
+            type="checkbox"
+            :checked="form.role === 'admin' || form.can_create_team"
+            :disabled="form.role === 'admin'"
+            data-test="create-can-create-team-checkbox"
+            class="mt-0.5 h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500 disabled:cursor-not-allowed disabled:opacity-60 dark:border-dark-500"
+            @change="form.can_create_team = ($event.target as HTMLInputElement).checked"
+          />
+          <span class="min-w-0 flex-1">
+            <span class="block text-sm font-medium text-gray-900 dark:text-white">
+              {{ t('team.admin.userCreateTeamLabel') }}
+            </span>
+            <span class="mt-0.5 block text-xs leading-5 text-gray-500 dark:text-gray-400">
+              {{ form.role === 'admin' ? t('team.admin.userCreateTeamAdminHint') : t('team.admin.userCreateTeamHint') }}
+            </span>
+          </span>
+        </label>
+      </div>
     </form>
     <template #footer>
       <div class="flex justify-end gap-3">
@@ -82,7 +102,7 @@ const props = defineProps<{ show: boolean }>()
 const emit = defineEmits(['close', 'success']); const { t } = useI18n()
 const appStore = useAppStore()
 
-const form = reactive({ email: '', password: '', username: '', notes: '', role: 'user' as 'user' | 'admin', balance: '', concurrency: 1, rpm_limit: 0 })
+const form = reactive({ email: '', password: '', username: '', notes: '', role: 'user' as 'user' | 'admin', balance: '', concurrency: 1, rpm_limit: 0, can_create_team: false })
 
 const stepUp = useStepUp()
 const loading = ref(false)
@@ -116,7 +136,7 @@ const submit = async () => {
   } finally { loading.value = false }
 }
 
-watch(() => props.show, (v) => { if(v) Object.assign(form, { email: '', password: '', username: '', notes: '', role: 'user', balance: '', concurrency: 1, rpm_limit: 0 }) })
+watch(() => props.show, (v) => { if(v) Object.assign(form, { email: '', password: '', username: '', notes: '', role: 'user', balance: '', concurrency: 1, rpm_limit: 0, can_create_team: false }) })
 
 const generateRandomPassword = () => {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789!@#$%^&*'

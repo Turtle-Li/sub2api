@@ -91,6 +91,7 @@ export interface User {
   bonus_balance_buckets?: import('./rewards').BonusBalanceBucket[] // Active weekly bonus buckets sorted by expires_at ASC
   concurrency: number // Allowed concurrent requests
   rpm_limit?: number // User-level RPM cap (0 = unlimited); effective as fallback when group has no rpm_limit
+  can_create_team?: boolean // Enterprise permission to create team workspaces (admins always allowed)
   status: 'active' | 'disabled' // Account status
   allowed_groups: number[] | null // Allowed group IDs (null = all non-exclusive groups)
   balance_notify_enabled: boolean
@@ -2248,6 +2249,7 @@ export interface UpdateUserRequest {
   status?: 'active' | 'disabled'
   allowed_groups?: number[] | null
   restrict_public_groups?: boolean
+  can_create_team?: boolean
   // 用户专属分组倍率配置 (group_id -> rate_multiplier | null)
   // null 表示删除该分组的专属倍率
   group_rates?: Record<number, number | null>

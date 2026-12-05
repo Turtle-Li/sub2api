@@ -55,9 +55,9 @@
       <div
         v-if="open"
         role="listbox"
-        class="absolute left-0 z-40 mt-2 w-80 origin-top-left overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-xl ring-1 ring-black/5 dark:border-dark-600 dark:bg-dark-800 dark:ring-white/5"
+        class="absolute left-0 z-40 mt-2 w-80 origin-top-left rounded-2xl border border-gray-200 bg-white shadow-xl ring-1 ring-black/5 dark:border-dark-600 dark:bg-dark-800 dark:ring-white/5"
       >
-        <div class="border-b border-gray-100 px-3.5 py-2.5 text-[11px] font-medium text-gray-400 dark:border-dark-700 dark:text-gray-500">
+        <div class="rounded-t-2xl border-b border-gray-100 px-3.5 py-2.5 text-[11px] font-medium text-gray-400 dark:border-dark-700 dark:text-gray-500">
           {{ t('team.switcher.activeTeams', { count: teams.length }) }}
         </div>
 
@@ -115,18 +115,38 @@
           </button>
         </div>
 
-        <div class="border-t border-gray-100 bg-gray-50/70 p-1.5 dark:border-dark-700 dark:bg-dark-900/50">
-          <button
+        <div class="rounded-b-2xl border-t border-gray-100 bg-gray-50/70 p-1.5 dark:border-dark-700 dark:bg-dark-900/50">
+          <div
             v-if="writesEnabled"
-            type="button"
-            class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-primary-600 transition hover:bg-primary-50 dark:text-primary-400 dark:hover:bg-primary-950/40"
-            @click="handleCreate"
+            class="group/create relative"
+            :class="{ 'cursor-not-allowed': !canCreateTeam }"
+            :tabindex="!canCreateTeam ? 0 : undefined"
           >
-            <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4" />
-            </svg>
-            <span>{{ t('team.switcher.createNew') }}</span>
-          </button>
+            <button
+              type="button"
+              :disabled="!canCreateTeam"
+              data-test="switcher-create-team-btn"
+              class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium transition"
+              :class="canCreateTeam
+                ? 'text-primary-600 hover:bg-primary-50 dark:text-primary-400 dark:hover:bg-primary-950/40'
+                : 'pointer-events-none text-gray-400 dark:text-gray-500'"
+              @click="handleCreate"
+            >
+              <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4" />
+              </svg>
+              <span>{{ t('team.switcher.createNew') }}</span>
+            </button>
+            <div
+              v-if="!canCreateTeam"
+              role="tooltip"
+              data-test="switcher-create-team-tooltip"
+              class="pointer-events-none absolute bottom-full left-1/2 z-50 mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-lg bg-gray-900 px-2.5 py-1.5 text-xs font-medium text-white opacity-0 shadow-lg transition-opacity duration-150 group-hover/create:opacity-100 group-focus-within/create:opacity-100 dark:bg-dark-600"
+            >
+              {{ t('team.empty.createPermissionTooltip') }}
+              <div class="absolute left-1/2 top-full -translate-x-1/2 border-4 border-transparent border-t-gray-900 dark:border-t-dark-600" />
+            </div>
+          </div>
           <RouterLink
             to="/teams/join"
             class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-gray-600 transition hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-dark-700"
@@ -148,11 +168,14 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Team, TeamRole } from '@/types/team'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   teams: Team[]
   modelValue: number
   writesEnabled: boolean
-}>()
+  canCreateTeam?: boolean
+}>(), {
+  canCreateTeam: false,
+})
 
 const emit = defineEmits<{
   (event: 'update:modelValue', id: number): void
@@ -187,6 +210,7 @@ function selectTeam(id: number) {
 }
 
 function handleCreate() {
+  if (!props.canCreateTeam) return
   open.value = false
   emit('create')
 }

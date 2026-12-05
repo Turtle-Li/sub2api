@@ -126,12 +126,20 @@ func (r *TeamWorkspaceRepository) Create(ctx context.Context, actor int64, input
 	}
 	var doc json.RawMessage
 	err := r.write(ctx, func(tx *sql.Tx) error {
-		var teamID, principal int64
-		if err := tx.QueryRowContext(ctx, `SELECT nextval(pg_get_serial_sequence('teams','id')) FROM users u WHERE u.id=$1
-			AND u.status='active' AND u.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM team_principals WHERE user_id=u.id)`, actor).Scan(&teamID); err != nil {
+		var role string
+		var canCreateTeam bool
+		if err := tx.QueryRowContext(ctx, `SELECT u.role, u.can_create_team FROM users u WHERE u.id=$1
+			AND u.status='active' AND u.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM team_principals WHERE user_id=u.id)`, actor).Scan(&role, &canCreateTeam); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return service.ErrTeamForbidden
 			}
+			return err
+		}
+		if role != service.RoleAdmin && !canCreateTeam {
+			return service.ErrTeamCreatePermissionRequired
+		}
+		var teamID, principal int64
+		if err := tx.QueryRowContext(ctx, `SELECT nextval(pg_get_serial_sequence('teams','id'))`).Scan(&teamID); err != nil {
 			return err
 		}
 		email := fmt.Sprintf("team-principal-%d%s", teamID, service.TeamPrincipalEmailDomain)

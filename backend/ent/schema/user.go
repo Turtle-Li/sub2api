@@ -118,6 +118,10 @@ func (User) Fields() []ent.Field {
 		field.Bool("restrict_public_groups").
 			Default(false),
 
+		// 创建团队工作区的企业权限：普通用户默认关闭，需管理员在用户管理中显式开启。
+		field.Bool("can_create_team").
+			Default(false),
+
 		// 余额不足通知
 		field.Bool("balance_notify_enabled").
 			Default(true),

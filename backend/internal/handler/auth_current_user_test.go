@@ -24,10 +24,11 @@ func TestAuthHandlerGetCurrentUserReturnsProfileCompatibilityFields(t *testing.T
 			ID:           31,
 			Email:        "me@example.com",
 			Username:     "linuxdo-handle",
-			Role:         service.RoleUser,
-			Status:       service.StatusActive,
-			AvatarURL:    "https://cdn.example.com/linuxdo.png",
-			AvatarSource: "remote_url",
+			Role:          service.RoleUser,
+			Status:        service.StatusActive,
+			CanCreateTeam: true,
+			AvatarURL:     "https://cdn.example.com/linuxdo.png",
+			AvatarSource:  "remote_url",
 		},
 		identities: []service.UserAuthIdentityRecord{
 			{
@@ -64,6 +65,7 @@ func TestAuthHandlerGetCurrentUserReturnsProfileCompatibilityFields(t *testing.T
 	require.Equal(t, 0, resp.Code)
 	require.Equal(t, true, resp.Data["email_bound"])
 	require.Equal(t, true, resp.Data["linuxdo_bound"])
+	require.Equal(t, true, resp.Data["can_create_team"])
 	require.Equal(t, "https://cdn.example.com/linuxdo.png", resp.Data["avatar_url"])
 
 	authBindings, ok := resp.Data["auth_bindings"].(map[string]any)

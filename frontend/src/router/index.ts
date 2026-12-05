@@ -14,6 +14,7 @@ import { getSetupStatus } from '@/api/setup'
 import { resolveCompletedSetupRedirectPath } from './setupRedirect'
 import { resolveRouteDocumentTitle } from './title'
 import { resolveShopGuideRedirect } from './shopGuideRedirect'
+import { loadPendingTeamInviteToken } from '@/features/team-workspace/utils'
 
 /**
  * Route definitions with lazy loading
@@ -365,7 +366,7 @@ const routes: RouteRecordRaw[] = [
     path: '/teams/join',
     name: 'TeamInviteJoin',
     component: () => import('@/views/user/TeamInviteJoinView.vue'),
-    meta: { requiresAuth: true, requiresAdmin: false, title: 'Join Team Workspace', titleKey: 'team.nav.joinTitle' }
+    meta: { requiresAuth: false, requiresAdmin: false, title: 'Join Team Workspace', titleKey: 'team.nav.joinTitle' }
   },
   {
     path: '/rewards',
@@ -1096,6 +1097,11 @@ router.beforeEach(async (to, _from, next) => {
         next()
         return
       }
+      // If user has a pending team invitation token, resume joining immediately
+      if (loadPendingTeamInviteToken()) {
+        next('/teams/join')
+        return
+      }
       // Admin users go to admin dashboard, regular users go to user dashboard
       next(authStore.isAdmin ? '/admin/dashboard' : '/dashboard')
       return
@@ -1150,6 +1156,12 @@ router.beforeEach(async (to, _from, next) => {
       path: '/login',
       query: { redirect: to.fullPath } // Save intended destination
     })
+    return
+  }
+
+  // Resume pending team invitation seamlessly after any login / register / OAuth callback landing on /dashboard
+  if (to.path === '/dashboard' && loadPendingTeamInviteToken()) {
+    next('/teams/join')
     return
   }
 

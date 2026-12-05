@@ -164,9 +164,13 @@ export interface TeamInvitePreview {
   team_id: number
   team_slug: string
   team_name: string
+  team_description?: string
   role: 'admin' | 'member'
   invite_type: TeamInviteType
   expires_at: string
+  max_uses?: number
+  remaining_uses?: number
+  already_member?: boolean
 }
 
 export interface TeamProjectSummary {

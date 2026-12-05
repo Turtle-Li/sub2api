@@ -66,6 +66,26 @@
         />
         <p class="input-hint">{{ t('admin.users.form.rpmLimitHint') }}</p>
       </div>
+      <div class="rounded-xl border border-gray-200 bg-gray-50/70 p-3.5 dark:border-dark-600 dark:bg-dark-900/40">
+        <label class="flex items-start gap-3" :class="form.role === 'admin' ? 'cursor-default' : 'cursor-pointer'">
+          <input
+            type="checkbox"
+            :checked="form.role === 'admin' || form.can_create_team"
+            :disabled="form.role === 'admin'"
+            data-test="can-create-team-checkbox"
+            class="mt-0.5 h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500 disabled:cursor-not-allowed disabled:opacity-60 dark:border-dark-500"
+            @change="form.can_create_team = ($event.target as HTMLInputElement).checked"
+          />
+          <span class="min-w-0 flex-1">
+            <span class="block text-sm font-medium text-gray-900 dark:text-white">
+              {{ t('team.admin.userCreateTeamLabel') }}
+            </span>
+            <span class="mt-0.5 block text-xs leading-5 text-gray-500 dark:text-gray-400">
+              {{ form.role === 'admin' ? t('team.admin.userCreateTeamAdminHint') : t('team.admin.userCreateTeamHint') }}
+            </span>
+          </span>
+        </label>
+      </div>
       <UserAttributeForm v-model="form.customAttributes" :user-id="user?.id" />
     </form>
     <template #footer>
@@ -113,12 +133,23 @@ const form = reactive({
   role: 'user' as AdminUser['role'],
   concurrency: 1,
   rpm_limit: 0,
+  can_create_team: false,
   customAttributes: {} as UserAttributeValuesMap
 })
 
 watch(() => props.user, (u) => {
   if (u) {
-    Object.assign(form, { email: u.email, password: '', username: u.username || '', notes: u.notes || '', role: u.role || 'user', concurrency: u.concurrency, rpm_limit: u.rpm_limit ?? 0, customAttributes: {} })
+    Object.assign(form, {
+      email: u.email,
+      password: '',
+      username: u.username || '',
+      notes: u.notes || '',
+      role: u.role || 'user',
+      concurrency: u.concurrency,
+      rpm_limit: u.rpm_limit ?? 0,
+      can_create_team: u.can_create_team === true,
+      customAttributes: {}
+    })
     passwordCopied.value = false
   }
 }, { immediate: true })
@@ -149,7 +180,15 @@ const handleUpdateUser = async () => {
   const userId = props.user.id
   submitting.value = true
   try {
-    const data: any = { email: form.email, username: form.username, notes: form.notes, role: form.role, concurrency: form.concurrency, rpm_limit: form.rpm_limit }
+    const data: any = {
+      email: form.email,
+      username: form.username,
+      notes: form.notes,
+      role: form.role,
+      concurrency: form.concurrency,
+      rpm_limit: form.rpm_limit,
+      can_create_team: form.can_create_team
+    }
     if (form.password.trim()) data.password = form.password.trim()
     // 提升为管理员属敏感操作：后端返回 STEP_UP_REQUIRED 时弹 TOTP 验证并重试
     await stepUp.run(() => adminAPI.users.update(userId, data))

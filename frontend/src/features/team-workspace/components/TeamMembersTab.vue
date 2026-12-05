@@ -13,14 +13,31 @@
           <button type="button" class="btn btn-secondary btn-sm" @click="emit('refresh')">
             {{ t('team.common.refresh') }}
           </button>
-          <button
-            v-if="isManager && writesEnabled && team.status === 'active'"
-            type="button"
-            class="btn btn-primary btn-sm"
-            @click="openInviteModal"
+          <div
+            v-if="isManager"
+            class="group/invite relative inline-flex"
+            :class="{ 'cursor-not-allowed': !canCreateInvite }"
           >
-            {{ t('team.members.inviteBtn') }}
-          </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              :class="canCreateInvite
+                ? 'btn-primary'
+                : 'pointer-events-none bg-gray-200 text-gray-500 shadow-none disabled:opacity-100 dark:bg-dark-700 dark:text-gray-400'"
+              :disabled="!canCreateInvite"
+              data-test="members-invite-btn"
+              @click="openInviteModal"
+            >
+              {{ t('team.members.inviteBtn') }}
+            </button>
+            <div
+              v-if="writesEnabled && team.status !== 'active'"
+              role="tooltip"
+              class="pointer-events-none absolute bottom-full right-0 z-50 mb-2 whitespace-nowrap rounded-lg bg-gray-900 px-2.5 py-1.5 text-xs font-medium text-white opacity-0 shadow-lg transition-opacity duration-150 group-hover/invite:opacity-100 dark:bg-dark-600"
+            >
+              {{ t('team.members.inviteInactiveTooltip') }}
+            </div>
+          </div>
         </div>
       </div>
 
@@ -256,16 +273,37 @@
     <!-- Create Invitation Modal -->
     <BaseDialog :show="showInviteModal" :title="t('team.members.createInviteTitle')" width="normal" @close="showInviteModal = false">
       <form id="team-invite-form" class="space-y-4" @submit.prevent="submitInvitation">
-        <div>
-          <label class="input-label">邀请方式</label>
-          <select v-model="inviteForm.invite_type" class="input mt-1 w-full">
-            <option value="link">{{ t('team.members.inviteTypeLink') }}</option>
-            <option value="email">{{ t('team.members.inviteTypeEmail') }}</option>
-          </select>
+        <!-- Invitation Mode Cards -->
+        <div class="grid gap-2.5 sm:grid-cols-2">
+          <button
+            type="button"
+            data-test="invite-mode-link"
+            class="rounded-xl border p-3 text-left transition"
+            :class="inviteForm.invite_type === 'link'
+              ? 'border-primary-500 bg-primary-50/70 ring-1 ring-primary-500/30 dark:border-primary-400 dark:bg-primary-950/30'
+              : 'border-gray-200 hover:border-gray-300 dark:border-dark-600 dark:hover:border-dark-500'"
+            @click="inviteForm.invite_type = 'link'"
+          >
+            <p class="text-xs font-semibold text-gray-900 dark:text-white">{{ t('team.members.inviteModeLinkTitle') }}</p>
+            <p class="mt-1 text-[11px] leading-4 text-gray-500 dark:text-gray-400">{{ t('team.members.inviteModeLinkDesc') }}</p>
+          </button>
+          <button
+            type="button"
+            data-test="invite-mode-email"
+            class="rounded-xl border p-3 text-left transition"
+            :class="inviteForm.invite_type === 'email'
+              ? 'border-primary-500 bg-primary-50/70 ring-1 ring-primary-500/30 dark:border-primary-400 dark:bg-primary-950/30'
+              : 'border-gray-200 hover:border-gray-300 dark:border-dark-600 dark:hover:border-dark-500'"
+            @click="inviteForm.invite_type = 'email'"
+          >
+            <p class="text-xs font-semibold text-gray-900 dark:text-white">{{ t('team.members.inviteModeEmailTitle') }}</p>
+            <p class="mt-1 text-[11px] leading-4 text-gray-500 dark:text-gray-400">{{ t('team.members.inviteModeEmailDesc') }}</p>
+          </button>
         </div>
+
         <div v-if="inviteForm.invite_type === 'email'">
           <label class="input-label">{{ t('team.members.targetEmail') }}</label>
-          <input v-model.trim="inviteForm.target_email" type="email" required class="input mt-1 w-full" />
+          <input v-model.trim="inviteForm.target_email" type="email" required class="input mt-1 w-full" placeholder="member@company.com" />
         </div>
         <div v-if="inviteForm.invite_type === 'email' && isOwner">
           <label class="input-label">{{ t('team.common.role') }}</label>
@@ -274,16 +312,88 @@
             <option value="admin">{{ t('team.roles.admin') }}</option>
           </select>
         </div>
-        <div class="grid gap-4 sm:grid-cols-2">
-          <div v-if="inviteForm.invite_type === 'link'">
-            <label class="input-label">{{ t('team.members.maxUses') }}</label>
-            <input v-model.number="inviteForm.max_uses" type="number" min="1" max="100" class="input mt-1 w-full" />
+
+        <!-- Seat Limit Presets (Link Mode: default single-use = 1, optional group seats) -->
+        <div v-if="inviteForm.invite_type === 'link'">
+          <label class="input-label">{{ t('team.members.maxUsesLabel') }}</label>
+          <div class="mt-1.5 flex flex-wrap gap-1.5">
+            <button
+              v-for="preset in MAX_USES_PRESETS"
+              :key="preset"
+              type="button"
+              :data-test="`invite-uses-preset-${preset}`"
+              class="rounded-lg border px-2.5 py-1.5 text-xs font-medium transition"
+              :class="!customMaxUses && inviteForm.max_uses === preset
+                ? 'border-primary-500 bg-primary-50 text-primary-700 dark:border-primary-400 dark:bg-primary-950/50 dark:text-primary-300'
+                : 'border-gray-200 text-gray-600 hover:bg-gray-50 dark:border-dark-600 dark:text-gray-300 dark:hover:bg-dark-700'"
+              @click="selectMaxUsesPreset(preset)"
+            >
+              {{ preset === 1 ? t('team.members.maxUsesSingle') : t('team.members.maxUsesN', { count: preset }) }}
+            </button>
+            <button
+              type="button"
+              class="rounded-lg border px-2.5 py-1.5 text-xs font-medium transition"
+              :class="customMaxUses
+                ? 'border-primary-500 bg-primary-50 text-primary-700 dark:border-primary-400 dark:bg-primary-950/50 dark:text-primary-300'
+                : 'border-gray-200 text-gray-600 hover:bg-gray-50 dark:border-dark-600 dark:text-gray-300 dark:hover:bg-dark-700'"
+              @click="customMaxUses = true"
+            >
+              {{ t('team.members.maxUsesCustom') }}
+            </button>
           </div>
-          <div>
-            <label class="input-label">{{ t('team.members.expiresInHours') }}</label>
-            <input v-model.number="inviteForm.expires_in_hours" type="number" min="1" max="720" class="input mt-1 w-full" />
-          </div>
+          <input
+            v-if="customMaxUses"
+            v-model.number="inviteForm.max_uses"
+            type="number"
+            min="1"
+            max="100"
+            class="input mt-2 w-full"
+            :placeholder="t('team.members.maxUses')"
+          />
+          <p class="mt-1 text-[11px] leading-4 text-gray-400 dark:text-gray-500">
+            {{ t('team.members.maxUsesHint') }}
+          </p>
         </div>
+
+        <!-- Expiration Presets -->
+        <div>
+          <label class="input-label">{{ t('team.members.expiresPresetLabel') }}</label>
+          <div class="mt-1.5 flex flex-wrap gap-1.5">
+            <button
+              v-for="preset in EXPIRES_PRESETS"
+              :key="preset.hours"
+              type="button"
+              :data-test="`invite-expires-preset-${preset.hours}`"
+              class="rounded-lg border px-2.5 py-1.5 text-xs font-medium transition"
+              :class="!customExpires && inviteForm.expires_in_hours === preset.hours
+                ? 'border-primary-500 bg-primary-50 text-primary-700 dark:border-primary-400 dark:bg-primary-950/50 dark:text-primary-300'
+                : 'border-gray-200 text-gray-600 hover:bg-gray-50 dark:border-dark-600 dark:text-gray-300 dark:hover:bg-dark-700'"
+              @click="selectExpiresPreset(preset.hours)"
+            >
+              {{ t(preset.labelKey) }}
+            </button>
+            <button
+              type="button"
+              class="rounded-lg border px-2.5 py-1.5 text-xs font-medium transition"
+              :class="customExpires
+                ? 'border-primary-500 bg-primary-50 text-primary-700 dark:border-primary-400 dark:bg-primary-950/50 dark:text-primary-300'
+                : 'border-gray-200 text-gray-600 hover:bg-gray-50 dark:border-dark-600 dark:text-gray-300 dark:hover:bg-dark-700'"
+              @click="customExpires = true"
+            >
+              {{ t('team.members.maxUsesCustom') }}
+            </button>
+          </div>
+          <input
+            v-if="customExpires"
+            v-model.number="inviteForm.expires_in_hours"
+            type="number"
+            min="1"
+            max="720"
+            class="input mt-2 w-full"
+            :placeholder="t('team.members.expiresInHours')"
+          />
+        </div>
+
         <div class="grid gap-4 sm:grid-cols-2">
           <div>
             <label class="input-label">{{ t('team.members.defaultDailyCap') }}</label>
@@ -294,6 +404,10 @@
             <input v-model.number="inviteForm.default_monthly_cap" type="number" min="0" step="0.01" class="input mt-1 w-full" />
           </div>
         </div>
+
+        <p class="rounded-lg bg-gray-50 px-3 py-2 text-[11px] leading-4 text-gray-500 dark:bg-dark-900/60 dark:text-gray-400">
+          {{ t('team.members.noEmailSentNote') }}
+        </p>
       </form>
       <template #footer>
         <div class="flex justify-end gap-2">
@@ -306,23 +420,37 @@
     </BaseDialog>
 
     <!-- One-time Created Invite Secret Modal -->
-    <BaseDialog :show="!!createdInviteToken" :title="t('team.members.inviteCreatedTitle')" width="normal" @close="createdInviteToken = ''">
-      <div class="space-y-4">
+    <BaseDialog :show="!!createdInvite" :title="t('team.members.inviteCreatedTitle')" width="normal" @close="createdInvite = null">
+      <div v-if="createdInvite" class="space-y-4">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="inline-flex rounded-full bg-primary-50 px-2.5 py-0.5 text-xs font-medium text-primary-700 dark:bg-primary-950/50 dark:text-primary-300">
+            {{ createdInviteSummary }}
+          </span>
+          <span
+            v-if="createdInvite.target_email"
+            class="inline-flex rounded-full bg-gray-100 px-2.5 py-0.5 text-xs text-gray-600 dark:bg-dark-700 dark:text-gray-300"
+          >
+            {{ createdInvite.target_email }}
+          </span>
+        </div>
         <p class="text-xs leading-5 text-amber-700 dark:text-amber-300">{{ t('team.members.inviteCreatedHint') }}</p>
         <div class="rounded-lg border border-gray-200 bg-gray-50 p-3 font-mono text-xs break-all dark:border-dark-600 dark:bg-dark-900">
           {{ createdInviteUrl }}
         </div>
         <div class="flex flex-wrap gap-2">
-          <button type="button" class="btn btn-primary btn-sm" @click="copyText(createdInviteUrl)">
+          <button type="button" class="btn btn-primary btn-sm" @click="copyText(createdInviteMessage)">
+            {{ t('team.members.copyInviteMessage') }}
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" @click="copyText(createdInviteUrl)">
             {{ t('team.members.copyInviteLink') }}
           </button>
-          <button type="button" class="btn btn-secondary btn-sm" @click="copyText(createdInviteToken)">
+          <button type="button" class="btn btn-secondary btn-sm" @click="copyText(createdInvite.token)">
             {{ t('team.members.copyTokenOnly') }}
           </button>
         </div>
       </div>
       <template #footer>
-        <button type="button" class="btn btn-secondary" @click="createdInviteToken = ''">{{ t('team.common.close') }}</button>
+        <button type="button" class="btn btn-secondary" @click="createdInvite = null">{{ t('team.common.close') }}</button>
       </template>
     </BaseDialog>
 
@@ -358,9 +486,17 @@ import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import { teamAPI } from '@/api/team'
 import { useAppStore } from '@/stores/app'
-import type { Team, TeamAvailableGroup, TeamInvitation, TeamMember, TeamMemberPatchRequest } from '@/types/team'
+import type {
+  Team,
+  TeamAvailableGroup,
+  TeamInvitation,
+  TeamInvitationCreated,
+  TeamMember,
+  TeamMemberPatchRequest,
+} from '@/types/team'
 import BudgetProgressBar from './BudgetProgressBar.vue'
 import {
+  buildInviteShareMessage,
   buildInviteShareUrl,
   extractTeamErrorMessage,
   formatDateTime,
@@ -369,27 +505,39 @@ import {
   parseCsvTokens,
 } from '../utils'
 
+const MAX_USES_PRESETS = [1, 5, 10, 20] as const
+const EXPIRES_PRESETS = [
+  { hours: 24, labelKey: 'team.members.expires24h' },
+  { hours: 72, labelKey: 'team.members.expires72h' },
+  { hours: 168, labelKey: 'team.members.expires7d' },
+  { hours: 720, labelKey: 'team.members.expires30d' },
+] as const
+
 const props = defineProps<{
   team: Team
   members: TeamMember[]
   availableGroups: TeamAvailableGroup[]
   writesEnabled: boolean
+  openInviteNonce?: number
 }>()
 
 const emit = defineEmits<{ (event: 'refresh'): void }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const appStore = useAppStore()
 
 const isManager = computed(() => isTeamManagerRole(props.team.role))
 const isOwner = computed(() => isTeamOwnerRole(props.team.role))
+const canCreateInvite = computed(() => isManager.value && props.writesEnabled && props.team.status === 'active')
 
 const invitations = ref<TeamInvitation[]>([])
 const editingMember = ref<TeamMember | null>(null)
 const submittingPolicy = ref(false)
 const showInviteModal = ref(false)
 const submittingInvite = ref(false)
-const createdInviteToken = ref('')
+const createdInvite = ref<TeamInvitationCreated | null>(null)
+const customMaxUses = ref(false)
+const customExpires = ref(false)
 const confirmAction = ref<{ type: 'freeze' | 'remove'; member: TeamMember } | null>(null)
 const processingAction = ref(false)
 
@@ -409,13 +557,45 @@ const inviteForm = reactive({
   invite_type: 'link' as 'email' | 'link',
   target_email: '',
   role: 'member' as 'admin' | 'member',
-  max_uses: 10,
-  expires_in_hours: 72,
+  max_uses: 1,
+  expires_in_hours: 24,
   default_daily_cap: 0,
   default_monthly_cap: 0,
 })
 
-const createdInviteUrl = computed(() => (createdInviteToken.value ? buildInviteShareUrl(createdInviteToken.value) : ''))
+const createdInviteUrl = computed(() => (createdInvite.value?.token ? buildInviteShareUrl(createdInvite.value.token) : ''))
+const createdInviteSummary = computed(() => {
+  if (!createdInvite.value) return ''
+  const usesText =
+    createdInvite.value.invite_type === 'email' || createdInvite.value.max_uses <= 1
+      ? t('team.members.inviteSingleUseTag')
+      : t('team.members.inviteMultiUseTag', { count: createdInvite.value.max_uses })
+  return t('team.members.inviteSummaryMeta', {
+    uses: usesText,
+    time: formatDateTime(createdInvite.value.expires_at),
+  })
+})
+const createdInviteMessage = computed(() => {
+  if (!createdInvite.value) return ''
+  return buildInviteShareMessage({
+    teamName: props.team.name,
+    url: createdInviteUrl.value,
+    expiresAt: createdInvite.value.expires_at,
+    maxUses: createdInvite.value.max_uses,
+    targetEmail: createdInvite.value.target_email || undefined,
+    locale: locale.value,
+  })
+})
+
+function selectMaxUsesPreset(preset: number) {
+  customMaxUses.value = false
+  inviteForm.max_uses = preset
+}
+
+function selectExpiresPreset(hours: number) {
+  customExpires.value = false
+  inviteForm.expires_in_hours = hours
+}
 
 function canManageMember(m: TeamMember): boolean {
   if (m.role === 'owner') return false
@@ -517,13 +697,16 @@ async function executeConfirmAction() {
 }
 
 function openInviteModal() {
+  if (!canCreateInvite.value) return
   inviteForm.invite_type = 'link'
   inviteForm.target_email = ''
   inviteForm.role = 'member'
-  inviteForm.max_uses = 10
-  inviteForm.expires_in_hours = 72
+  inviteForm.max_uses = 1
+  inviteForm.expires_in_hours = 24
   inviteForm.default_daily_cap = 0
   inviteForm.default_monthly_cap = 0
+  customMaxUses.value = false
+  customExpires.value = false
   showInviteModal.value = true
 }
 
@@ -535,13 +718,13 @@ async function submitInvitation() {
       invite_type: inviteForm.invite_type,
       target_email: isLink ? undefined : inviteForm.target_email,
       role: isLink ? 'member' : isOwner.value ? inviteForm.role : 'member',
-      max_uses: isLink ? Number(inviteForm.max_uses) || 1 : 1,
-      expires_in_hours: Number(inviteForm.expires_in_hours) || 72,
+      max_uses: isLink ? Math.max(1, Math.min(100, Number(inviteForm.max_uses) || 1)) : 1,
+      expires_in_hours: Math.max(1, Math.min(720, Number(inviteForm.expires_in_hours) || 24)),
       default_daily_cap: Number(inviteForm.default_daily_cap) || 0,
       default_monthly_cap: Number(inviteForm.default_monthly_cap) || 0,
     })
     showInviteModal.value = false
-    createdInviteToken.value = created.token
+    createdInvite.value = created
     await loadInvitations()
   } catch (err) {
     appStore.showError(extractTeamErrorMessage(err))
@@ -573,6 +756,16 @@ watch(
   () => [props.team.id, props.team.role],
   () => {
     void loadInvitations()
+  },
+  { immediate: true }
+)
+
+watch(
+  () => props.openInviteNonce,
+  (next) => {
+    if (next && next > 0) {
+      openInviteModal()
+    }
   },
   { immediate: true }
 )

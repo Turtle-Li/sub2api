@@ -87,4 +87,16 @@ describe('UserEditModal concurrency', () => {
     expect(showError).toHaveBeenCalledWith('admin.users.concurrencyNonNegative')
     expect(update).not.toHaveBeenCalled()
   })
+
+  it('submits updated can_create_team permission when toggled by admin', async () => {
+    const wrapper = mountModal(3)
+
+    const checkbox = wrapper.get('[data-test="can-create-team-checkbox"]')
+    expect((checkbox.element as HTMLInputElement).checked).toBe(false)
+    await checkbox.setValue(true)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(update).toHaveBeenCalledWith(7, expect.objectContaining({ can_create_team: true }))
+  })
 })

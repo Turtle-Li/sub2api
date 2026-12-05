@@ -1,31 +1,45 @@
 <template>
   <AppLayout>
     <div class="mx-auto max-w-7xl space-y-6">
-      <!-- Top Workspace Header & Team Switcher -->
-      <div class="flex flex-wrap items-center justify-between gap-4">
-        <div class="flex flex-wrap items-center gap-3">
-          <h1 class="text-xl font-semibold text-gray-900 dark:text-white">{{ t('team.nav.workspace') }}</h1>
-          <TeamSwitcherDropdown
-            v-if="teams.length > 0"
-            v-model="selectedTeamId"
-            :teams="teams"
-            :writes-enabled="writesEnabled"
-            @create="openCreateModal"
-          />
-        </div>
+      <!-- Top Team Switcher & Actions -->
+      <div v-if="teams.length > 0" class="flex flex-wrap items-center justify-between gap-4">
+        <TeamSwitcherDropdown
+          v-model="selectedTeamId"
+          :teams="teams"
+          :writes-enabled="writesEnabled"
+          :can-create-team="canCreateTeam"
+          @create="openCreateModal"
+        />
 
-        <div v-if="teams.length > 0" class="flex flex-wrap items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
           <RouterLink to="/teams/join" class="btn btn-secondary btn-sm">
             {{ t('team.empty.joinBtn') }}
           </RouterLink>
-          <button
-            type="button"
-            class="btn btn-primary btn-sm"
-            :disabled="!writesEnabled"
-            @click="openCreateModal"
+          <div
+            class="group/create relative inline-flex"
+            :class="{ 'cursor-not-allowed': createTeamDisabled }"
+            :tabindex="showCreatePermissionTooltip ? 0 : undefined"
           >
-            {{ t('team.empty.createBtn') }}
-          </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              :class="createTeamButtonClass"
+              :disabled="createTeamDisabled"
+              data-test="header-create-team-btn"
+              @click="openCreateModal"
+            >
+              {{ t('team.empty.createBtn') }}
+            </button>
+            <div
+              v-if="showCreatePermissionTooltip"
+              role="tooltip"
+              data-test="header-create-team-tooltip"
+              class="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 -translate-x-1/2 whitespace-nowrap rounded-lg bg-gray-900 px-2.5 py-1.5 text-xs font-medium text-white opacity-0 shadow-lg transition-opacity duration-150 group-hover/create:opacity-100 group-focus-within/create:opacity-100 dark:bg-dark-600"
+            >
+              {{ t('team.empty.createPermissionTooltip') }}
+              <div class="absolute left-1/2 top-full -translate-x-1/2 border-4 border-transparent border-t-gray-900 dark:border-t-dark-600" />
+            </div>
+          </div>
         </div>
       </div>
 
@@ -64,17 +78,42 @@
           <span class="inline-flex items-center rounded-full bg-primary-50 px-3 py-1 text-xs font-medium text-primary-700 dark:bg-primary-950/50 dark:text-primary-300">
             {{ t('team.empty.badge') }}
           </span>
-          <h2 class="mt-4 text-2xl font-semibold tracking-tight text-gray-900 dark:text-white">
+          <h2 class="mt-4 text-balance text-2xl font-semibold tracking-tight text-gray-900 dark:text-white">
             {{ t('team.empty.title') }}
           </h2>
-          <p class="mx-auto mt-3 max-w-2xl text-sm leading-6 text-gray-500 dark:text-gray-400">
+          <p
+            data-test="empty-workspace-desc"
+            class="mx-auto mt-3 max-w-xl text-balance text-sm leading-6 text-gray-500 dark:text-gray-400"
+          >
             {{ t('team.empty.desc') }}
           </p>
 
           <div class="mt-7 flex flex-wrap justify-center gap-3">
-            <button type="button" class="btn btn-primary px-5 py-2.5" :disabled="!writesEnabled" @click="openCreateModal">
-              {{ t('team.empty.createBtn') }}
-            </button>
+            <div
+              class="group/create relative inline-flex"
+              :class="{ 'cursor-not-allowed': createTeamDisabled }"
+              :tabindex="showCreatePermissionTooltip ? 0 : undefined"
+            >
+              <button
+                type="button"
+                class="btn px-5 py-2.5"
+                :class="createTeamButtonClass"
+                :disabled="createTeamDisabled"
+                data-test="empty-create-team-btn"
+                @click="openCreateModal"
+              >
+                {{ t('team.empty.createBtn') }}
+              </button>
+              <div
+                v-if="showCreatePermissionTooltip"
+                role="tooltip"
+                data-test="empty-create-team-tooltip"
+                class="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 -translate-x-1/2 whitespace-nowrap rounded-lg bg-gray-900 px-2.5 py-1.5 text-xs font-medium text-white opacity-0 shadow-lg transition-opacity duration-150 group-hover/create:opacity-100 group-focus-within/create:opacity-100 dark:bg-dark-600"
+              >
+                {{ t('team.empty.createPermissionTooltip') }}
+                <div class="absolute left-1/2 top-full -translate-x-1/2 border-4 border-transparent border-t-gray-900 dark:border-t-dark-600" />
+              </div>
+            </div>
             <RouterLink to="/teams/join" class="btn btn-secondary px-5 py-2.5">
               {{ t('team.empty.joinBtn') }}
             </RouterLink>
@@ -124,7 +163,7 @@
             </div>
           </div>
 
-          <p class="mt-6 text-xs text-gray-400 dark:text-gray-500">
+          <p class="mx-auto mt-6 max-w-xl text-balance text-xs text-gray-400 dark:text-gray-500">
             {{ t('team.empty.helperTip') }}
           </p>
         </div>
@@ -157,6 +196,7 @@
           :available-groups="availableGroups"
           :writes-enabled="writesEnabled"
           @navigate-billing="handleNavigateBilling"
+          @navigate-invite="handleNavigateInvite"
         />
 
         <TeamMembersTab
@@ -165,6 +205,7 @@
           :members="members"
           :available-groups="availableGroups"
           :writes-enabled="writesEnabled"
+          :open-invite-nonce="openInviteNonce"
           @refresh="refreshActiveTeam"
         />
 
@@ -254,11 +295,13 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import { teamAPI } from '@/api/team'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import type { Team, TeamAvailableGroup, TeamMember, TeamProject, TeamWallet } from '@/types/team'
 import TeamSwitcherDropdown from '@/features/team-workspace/components/TeamSwitcherDropdown.vue'
 import TeamOverviewTab from '@/features/team-workspace/components/TeamOverviewTab.vue'
@@ -272,9 +315,20 @@ import { extractTeamErrorMessage, isTeamManagerRole } from '@/features/team-work
 type TabId = 'overview' | 'members' | 'keys' | 'reports' | 'billing' | 'settings'
 
 const { t } = useI18n()
+const route = useRoute()
+const router = useRouter()
 const appStore = useAppStore()
+const authStore = useAuthStore()
 
 const writesEnabled = computed(() => appStore.cachedPublicSettings?.team_workspace_enabled === true)
+const canCreateTeam = computed(() => authStore.user?.role === 'admin' || authStore.user?.can_create_team === true)
+const createTeamDisabled = computed(() => !writesEnabled.value || !canCreateTeam.value)
+const showCreatePermissionTooltip = computed(() => writesEnabled.value && !canCreateTeam.value)
+const createTeamButtonClass = computed(() =>
+  createTeamDisabled.value
+    ? 'pointer-events-none bg-gray-200 text-gray-500 shadow-none disabled:opacity-100 dark:bg-dark-700 dark:text-gray-400'
+    : 'btn-primary'
+)
 
 const loadingTeams = ref(false)
 const teams = ref<Team[]>([])
@@ -286,6 +340,7 @@ const projects = ref<TeamProject[]>([])
 const availableGroups = ref<TeamAvailableGroup[]>([])
 const activeTab = ref<TabId>('overview')
 const billingInitialAction = ref<'recharge' | 'transfer' | null>(null)
+const openInviteNonce = ref(0)
 
 const showCreateModal = ref(false)
 const creatingTeam = ref(false)
@@ -318,7 +373,13 @@ function handleNavigateBilling(action: 'recharge' | 'transfer') {
   activeTab.value = 'billing'
 }
 
+function handleNavigateInvite() {
+  openInviteNonce.value += 1
+  activeTab.value = 'members'
+}
+
 function openCreateModal() {
+  if (createTeamDisabled.value) return
   createForm.name = ''
   createForm.slug = ''
   createForm.description = ''
@@ -417,9 +478,17 @@ watch(selectedTeamId, (next, prev) => {
 })
 
 onMounted(async () => {
-  if (!appStore.publicSettingsLoaded) {
-    await appStore.fetchPublicSettings().catch(() => {})
+  const rawTeamQuery = Number(route?.query?.team)
+  const preferTeamId = Number.isInteger(rawTeamQuery) && rawTeamQuery > 0 ? rawTeamQuery : undefined
+  await Promise.all([
+    !appStore.publicSettingsLoaded ? appStore.fetchPublicSettings().catch(() => {}) : Promise.resolve(),
+    authStore.refreshUser().catch(() => {}),
+    loadTeams(preferTeamId),
+  ])
+  if (preferTeamId && route?.query?.team && router?.replace) {
+    const nextQuery = { ...route.query }
+    delete nextQuery.team
+    await router.replace({ query: nextQuery }).catch(() => {})
   }
-  await loadTeams()
 })
 </script>

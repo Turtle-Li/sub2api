@@ -117,6 +117,8 @@ type UserUpdateFields struct {
 	AllowedGroups bool
 	// RestrictPublicGroups 覆盖 restrict_public_groups 列。
 	RestrictPublicGroups bool
+	// CanCreateTeam 覆盖 can_create_team 列。
+	CanCreateTeam bool
 }
 
 // BalanceChange 记录一次余额变更前后的值。

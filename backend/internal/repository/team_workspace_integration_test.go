@@ -70,6 +70,8 @@ func teamFixtureGroup(t *testing.T, db *sql.DB, group *service.Group) *service.G
 
 func createTeamWorkspaceFixture(t *testing.T, db *sql.DB, owner int64) (*TeamWorkspaceRepository, int64, int64) {
 	t.Helper()
+	_, err := db.ExecContext(t.Context(), `UPDATE users SET can_create_team=TRUE WHERE id=$1`, owner)
+	require.NoError(t, err)
 	r := NewTeamWorkspaceRepository(db, nil, nil)
 	raw, err := r.Create(t.Context(), owner, service.TeamCreate{Slug: uuid.NewString(), Name: "Integration"})
 	require.NoError(t, err)
@@ -606,8 +608,14 @@ func TestTeamWorkspacePublicGroupsArchivedListAndEmptyDelete(t *testing.T) {
 		}
 	})
 
-	// 1. Newly created team opens all public standard groups by default with unlimited budgets and can_delete=true.
+	// 0. Regular users cannot create teams until explicitly granted can_create_team.
 	slug := "empty-" + uuid.NewString()[:8]
+	_, err := r.Create(ctx, owner, service.TeamCreate{Slug: slug, Name: "Blocked Team"})
+	require.ErrorIs(t, err, service.ErrTeamCreatePermissionRequired)
+	_, err = db.ExecContext(ctx, `UPDATE users SET can_create_team=TRUE WHERE id=$1`, owner)
+	require.NoError(t, err)
+
+	// 1. Newly created team opens all public standard groups by default with unlimited budgets and can_delete=true.
 	createdDoc, err := r.Create(ctx, owner, service.TeamCreate{Slug: slug, Name: "Empty Team"})
 	require.NoError(t, err)
 	created := teamFixtureDocument(t, createdDoc)

@@ -282,7 +282,11 @@ func (r *TeamWorkspaceRepository) PreviewInvite(ctx context.Context, actor int64
 		return nil, service.ErrTeamInviteInvalid
 	}
 	var doc json.RawMessage
-	err := r.db.QueryRowContext(ctx, `SELECT jsonb_build_object('team_id',t.id,'team_slug',t.slug,'team_name',t.name,'role',i.role,'invite_type',i.invite_type,'expires_at',i.expires_at)
+	err := r.db.QueryRowContext(ctx, `SELECT jsonb_build_object(
+		'team_id',t.id,'team_slug',t.slug,'team_name',t.name,'team_description',t.description,
+		'role',i.role,'invite_type',i.invite_type,'expires_at',i.expires_at,
+		'max_uses',i.max_uses,'remaining_uses',GREATEST(i.max_uses-i.used_count,0),
+		'already_member',EXISTS(SELECT 1 FROM team_members m WHERE m.team_id=t.id AND m.user_id=u.id AND m.status='active'))
 		FROM team_invitations i JOIN teams t ON t.id=i.team_id AND t.status='active'
 		JOIN users u ON u.id=$2 AND u.status='active' AND u.deleted_at IS NULL
 		WHERE i.token_hash=$1 AND i.status='active' AND i.expires_at>NOW() AND i.used_count<i.max_uses

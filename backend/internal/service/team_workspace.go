@@ -61,8 +61,9 @@ type TeamGroupGrant struct {
 }
 
 var (
-	ErrTeamDisabled            = infraerrors.Forbidden("TEAM_WORKSPACE_DISABLED", "Team workspace is disabled")
-	ErrTeamNotFound            = infraerrors.NotFound("TEAM_NOT_FOUND", "Team workspace not found")
+	ErrTeamDisabled                 = infraerrors.Forbidden("TEAM_WORKSPACE_DISABLED", "Team workspace is disabled")
+	ErrTeamCreatePermissionRequired = infraerrors.Forbidden("TEAM_CREATE_PERMISSION_REQUIRED", "Team creation permission is required. Please contact an administrator.")
+	ErrTeamNotFound                 = infraerrors.NotFound("TEAM_NOT_FOUND", "Team workspace not found")
 	ErrTeamForbidden           = infraerrors.Forbidden("TEAM_FORBIDDEN", "Your role cannot perform this team operation")
 	ErrTeamInactive            = infraerrors.Conflict("TEAM_INACTIVE", "The team is not active")
 	ErrTeamInvalid             = infraerrors.BadRequest("TEAM_INVALID_INPUT", "Invalid team workspace input")

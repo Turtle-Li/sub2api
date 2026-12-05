@@ -170,6 +170,11 @@ func RestrictPublicGroups(v bool) predicate.User {
 	return predicate.User(sql.FieldEQ(FieldRestrictPublicGroups, v))
 }
 
+// CanCreateTeam applies equality check predicate on the "can_create_team" field. It's identical to CanCreateTeamEQ.
+func CanCreateTeam(v bool) predicate.User {
+	return predicate.User(sql.FieldEQ(FieldCanCreateTeam, v))
+}
+
 // BalanceNotifyEnabled applies equality check predicate on the "balance_notify_enabled" field. It's identical to BalanceNotifyEnabledEQ.
 func BalanceNotifyEnabled(v bool) predicate.User {
 	return predicate.User(sql.FieldEQ(FieldBalanceNotifyEnabled, v))
@@ -1308,6 +1313,16 @@ func RestrictPublicGroupsEQ(v bool) predicate.User {
 // RestrictPublicGroupsNEQ applies the NEQ predicate on the "restrict_public_groups" field.
 func RestrictPublicGroupsNEQ(v bool) predicate.User {
 	return predicate.User(sql.FieldNEQ(FieldRestrictPublicGroups, v))
+}
+
+// CanCreateTeamEQ applies the EQ predicate on the "can_create_team" field.
+func CanCreateTeamEQ(v bool) predicate.User {
+	return predicate.User(sql.FieldEQ(FieldCanCreateTeam, v))
+}
+
+// CanCreateTeamNEQ applies the NEQ predicate on the "can_create_team" field.
+func CanCreateTeamNEQ(v bool) predicate.User {
+	return predicate.User(sql.FieldNEQ(FieldCanCreateTeam, v))
 }
 
 // BalanceNotifyEnabledEQ applies the EQ predicate on the "balance_notify_enabled" field.

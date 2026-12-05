@@ -183,6 +183,19 @@
             </dd>
           </div>
         </dl>
+        <div
+          v-if="isManager && writesEnabled && team.status === 'active'"
+          class="mt-4 border-t border-gray-100 pt-4 dark:border-dark-700"
+        >
+          <button
+            type="button"
+            class="btn btn-primary btn-sm w-full"
+            data-test="overview-quick-invite-btn"
+            @click="emit('navigate-invite')"
+          >
+            {{ t('team.overview.quickInvite') }}
+          </button>
+        </div>
       </div>
     </div>
 
@@ -274,6 +287,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (event: 'navigate-billing', action: 'recharge' | 'transfer'): void
+  (event: 'navigate-invite'): void
 }>()
 
 const { t } = useI18n()

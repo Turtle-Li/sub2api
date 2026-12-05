@@ -340,10 +340,18 @@
             </div>
           </template>
 
-          <template #cell-role="{ value }">
-            <span :class="['badge', value === 'admin' ? 'badge-purple' : 'badge-gray']">
-              {{ t('admin.users.roles.' + value) }}
-            </span>
+          <template #cell-role="{ value, row }">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span :class="['badge', value === 'admin' ? 'badge-purple' : 'badge-gray']">
+                {{ t('admin.users.roles.' + value) }}
+              </span>
+              <span
+                v-if="value !== 'admin' && row.can_create_team"
+                class="inline-flex items-center rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300"
+              >
+                {{ t('team.admin.userCreateTeamBadge') }}
+              </span>
+            </div>
           </template>
 
           <template #cell-membership_level="{ row }">

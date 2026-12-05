@@ -340,6 +340,20 @@ func (_c *UserCreate) SetNillableRestrictPublicGroups(v *bool) *UserCreate {
 	return _c
 }
 
+// SetCanCreateTeam sets the "can_create_team" field.
+func (_c *UserCreate) SetCanCreateTeam(v bool) *UserCreate {
+	_c.mutation.SetCanCreateTeam(v)
+	return _c
+}
+
+// SetNillableCanCreateTeam sets the "can_create_team" field if the given value is not nil.
+func (_c *UserCreate) SetNillableCanCreateTeam(v *bool) *UserCreate {
+	if v != nil {
+		_c.SetCanCreateTeam(*v)
+	}
+	return _c
+}
+
 // SetBalanceNotifyEnabled sets the "balance_notify_enabled" field.
 func (_c *UserCreate) SetBalanceNotifyEnabled(v bool) *UserCreate {
 	_c.mutation.SetBalanceNotifyEnabled(v)
@@ -726,6 +740,10 @@ func (_c *UserCreate) defaults() error {
 		v := user.DefaultRestrictPublicGroups
 		_c.mutation.SetRestrictPublicGroups(v)
 	}
+	if _, ok := _c.mutation.CanCreateTeam(); !ok {
+		v := user.DefaultCanCreateTeam
+		_c.mutation.SetCanCreateTeam(v)
+	}
 	if _, ok := _c.mutation.BalanceNotifyEnabled(); !ok {
 		v := user.DefaultBalanceNotifyEnabled
 		_c.mutation.SetBalanceNotifyEnabled(v)
@@ -834,6 +852,9 @@ func (_c *UserCreate) check() error {
 	}
 	if _, ok := _c.mutation.RestrictPublicGroups(); !ok {
 		return &ValidationError{Name: "restrict_public_groups", err: errors.New(`ent: missing required field "User.restrict_public_groups"`)}
+	}
+	if _, ok := _c.mutation.CanCreateTeam(); !ok {
+		return &ValidationError{Name: "can_create_team", err: errors.New(`ent: missing required field "User.can_create_team"`)}
 	}
 	if _, ok := _c.mutation.BalanceNotifyEnabled(); !ok {
 		return &ValidationError{Name: "balance_notify_enabled", err: errors.New(`ent: missing required field "User.balance_notify_enabled"`)}
@@ -968,6 +989,10 @@ func (_c *UserCreate) createSpec() (*User, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.RestrictPublicGroups(); ok {
 		_spec.SetField(user.FieldRestrictPublicGroups, field.TypeBool, value)
 		_node.RestrictPublicGroups = value
+	}
+	if value, ok := _c.mutation.CanCreateTeam(); ok {
+		_spec.SetField(user.FieldCanCreateTeam, field.TypeBool, value)
+		_node.CanCreateTeam = value
 	}
 	if value, ok := _c.mutation.BalanceNotifyEnabled(); ok {
 		_spec.SetField(user.FieldBalanceNotifyEnabled, field.TypeBool, value)
@@ -1575,6 +1600,18 @@ func (u *UserUpsert) UpdateRestrictPublicGroups() *UserUpsert {
 	return u
 }
 
+// SetCanCreateTeam sets the "can_create_team" field.
+func (u *UserUpsert) SetCanCreateTeam(v bool) *UserUpsert {
+	u.Set(user.FieldCanCreateTeam, v)
+	return u
+}
+
+// UpdateCanCreateTeam sets the "can_create_team" field to the value that was provided on create.
+func (u *UserUpsert) UpdateCanCreateTeam() *UserUpsert {
+	u.SetExcluded(user.FieldCanCreateTeam)
+	return u
+}
+
 // SetBalanceNotifyEnabled sets the "balance_notify_enabled" field.
 func (u *UserUpsert) SetBalanceNotifyEnabled(v bool) *UserUpsert {
 	u.Set(user.FieldBalanceNotifyEnabled, v)
@@ -2087,6 +2124,20 @@ func (u *UserUpsertOne) SetRestrictPublicGroups(v bool) *UserUpsertOne {
 func (u *UserUpsertOne) UpdateRestrictPublicGroups() *UserUpsertOne {
 	return u.Update(func(s *UserUpsert) {
 		s.UpdateRestrictPublicGroups()
+	})
+}
+
+// SetCanCreateTeam sets the "can_create_team" field.
+func (u *UserUpsertOne) SetCanCreateTeam(v bool) *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.SetCanCreateTeam(v)
+	})
+}
+
+// UpdateCanCreateTeam sets the "can_create_team" field to the value that was provided on create.
+func (u *UserUpsertOne) UpdateCanCreateTeam() *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.UpdateCanCreateTeam()
 	})
 }
 
@@ -2784,6 +2835,20 @@ func (u *UserUpsertBulk) SetRestrictPublicGroups(v bool) *UserUpsertBulk {
 func (u *UserUpsertBulk) UpdateRestrictPublicGroups() *UserUpsertBulk {
 	return u.Update(func(s *UserUpsert) {
 		s.UpdateRestrictPublicGroups()
+	})
+}
+
+// SetCanCreateTeam sets the "can_create_team" field.
+func (u *UserUpsertBulk) SetCanCreateTeam(v bool) *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.SetCanCreateTeam(v)
+	})
+}
+
+// UpdateCanCreateTeam sets the "can_create_team" field to the value that was provided on create.
+func (u *UserUpsertBulk) UpdateCanCreateTeam() *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.UpdateCanCreateTeam()
 	})
 }
 

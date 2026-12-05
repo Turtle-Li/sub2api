@@ -1,17 +1,25 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import zhTeam from '@/i18n/locales/zh/fork/team'
 import {
+  buildInviteShareMessage,
   buildInviteShareUrl,
+  clearPendingTeamInviteToken,
   computeBudgetState,
   extractTeamErrorMessage,
   formatCacheHitRate,
+  loadPendingTeamInviteToken,
+  sanitizeInternalRedirectPath,
+  savePendingTeamInviteToken,
 } from '../utils'
 import BudgetProgressBar from '../components/BudgetProgressBar.vue'
 import TeamSwitcherDropdown from '../components/TeamSwitcherDropdown.vue'
+import TeamMembersTab from '../components/TeamMembersTab.vue'
+import TeamWorkspaceView from '@/views/user/TeamWorkspaceView.vue'
+import TeamInviteJoinView from '@/views/user/TeamInviteJoinView.vue'
 
-const { apiClientMock } = vi.hoisted(() => ({
+const { apiClientMock, appStoreMock, authStoreMock, routerPushMock, routerReplaceMock, routeMock } = vi.hoisted(() => ({
   apiClientMock: {
     get: vi.fn(),
     post: vi.fn(),
@@ -19,10 +27,40 @@ const { apiClientMock } = vi.hoisted(() => ({
     put: vi.fn(),
     delete: vi.fn(),
   },
+  appStoreMock: {
+    publicSettingsLoaded: true,
+    cachedPublicSettings: { team_workspace_enabled: true, registration_enabled: true },
+    fetchPublicSettings: vi.fn().mockResolvedValue(undefined),
+    showError: vi.fn(),
+    showSuccess: vi.fn(),
+  },
+  authStoreMock: {
+    isAuthenticated: true,
+    user: { id: 10, role: 'user', can_create_team: false } as { id: number; role: 'admin' | 'user'; can_create_team?: boolean },
+    refreshUser: vi.fn().mockResolvedValue(undefined),
+  },
+  routerPushMock: vi.fn().mockResolvedValue(undefined),
+  routerReplaceMock: vi.fn().mockResolvedValue(undefined),
+  routeMock: {
+    query: {} as Record<string, string>,
+  },
+}))
+
+vi.mock('vue-router', () => ({
+  useRouter: () => ({ push: routerPushMock, replace: routerReplaceMock }),
+  useRoute: () => routeMock,
 }))
 
 vi.mock('@/api/client', () => ({
   apiClient: apiClientMock,
+}))
+
+vi.mock('@/stores/app', () => ({
+  useAppStore: () => appStoreMock,
+}))
+
+vi.mock('@/stores/auth', () => ({
+  useAuthStore: () => authStoreMock,
 }))
 
 import { adminTeamAPI, teamAPI } from '@/api/team'
@@ -47,10 +85,41 @@ describe('team-workspace utils', () => {
     expect(shareUrl).not.toContain('?token=')
   })
 
+  it('persists, reloads, and clears pending invite tokens safely and validates internal redirects', () => {
+    clearPendingTeamInviteToken()
+    expect(loadPendingTeamInviteToken()).toBe('')
+    savePendingTeamInviteToken('https://example.com/teams/join#token=tok-abc-123')
+    expect(loadPendingTeamInviteToken()).toBe('tok-abc-123')
+    clearPendingTeamInviteToken()
+    expect(loadPendingTeamInviteToken()).toBe('')
+
+    expect(sanitizeInternalRedirectPath('/teams/join')).toBe('/teams/join')
+    expect(sanitizeInternalRedirectPath('//evil.example/steal')).toBe('')
+    expect(sanitizeInternalRedirectPath('https://evil.example/steal')).toBe('')
+
+    const singleMsg = buildInviteShareMessage({
+      teamName: '星海研发',
+      url: 'https://example.com/teams/join#token=abc',
+      maxUses: 1,
+      locale: 'zh',
+    })
+    expect(singleMsg).toContain('星海研发')
+    expect(singleMsg).toContain('单次有效')
+
+    const multiMsg = buildInviteShareMessage({
+      teamName: '星海研发',
+      url: 'https://example.com/teams/join#token=abc',
+      maxUses: 10,
+      locale: 'zh',
+    })
+    expect(multiMsg).toContain('最多可供 10 位成员加入')
+  })
+
   it('maps team-specific export and feature error reasons to readable Chinese messages', () => {
     expect(extractTeamErrorMessage({ reason: 'TEAM_EXPORT_BUSY' })).toContain('正在导出')
     expect(extractTeamErrorMessage({ reason: 'TEAM_EXPORT_TOO_LARGE' })).toContain('50,000')
     expect(extractTeamErrorMessage({ reason: 'TEAM_WORKSPACE_DISABLED' })).toContain('尚未开启')
+    expect(extractTeamErrorMessage({ reason: 'TEAM_CREATE_PERMISSION_REQUIRED' })).toContain('联系管理员分配')
     expect(extractTeamErrorMessage({ reason: 'TEAM_DELETE_NOT_EMPTY' })).toContain('空团队')
   })
 })
@@ -179,7 +248,7 @@ describe('TeamSwitcherDropdown component', () => {
       },
     ]
     const wrapper = mount(TeamSwitcherDropdown, {
-      props: { teams, modelValue: 1, writesEnabled: true },
+      props: { teams, modelValue: 1, writesEnabled: true, canCreateTeam: true },
       global: {
         plugins: [i18n],
         stubs: { RouterLink: { template: '<a><slot /></a>' } },
@@ -191,5 +260,249 @@ describe('TeamSwitcherDropdown component', () => {
     expect(options).toHaveLength(2)
     await options[1].trigger('click')
     expect(wrapper.emitted('update:modelValue')?.[0]).toEqual([2])
+  })
+
+  it('disables create action and renders permission tooltip when user lacks canCreateTeam', async () => {
+    const i18n = createI18n({ legacy: false, locale: 'zh', messages: { zh: { team: zhTeam } } })
+    const teams = [
+      {
+        id: 1,
+        slug: 'alpha',
+        name: 'Alpha Studio',
+        description: '',
+        owner_user_id: 10,
+        status: 'active' as const,
+        role: 'member' as const,
+        created_at: '',
+        updated_at: '',
+      },
+    ]
+    const wrapper = mount(TeamSwitcherDropdown, {
+      props: { teams, modelValue: 1, writesEnabled: true, canCreateTeam: false },
+      global: {
+        plugins: [i18n],
+        stubs: { RouterLink: { template: '<a><slot /></a>' } },
+      },
+    })
+    await wrapper.find('button[aria-haspopup="listbox"]').trigger('click')
+    const createBtn = wrapper.get('[data-test="switcher-create-team-btn"]')
+    expect(createBtn.attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-test="switcher-create-team-tooltip"]').text()).toBe('联系管理员分配')
+    await createBtn.trigger('click')
+    expect(wrapper.emitted('create')).toBeUndefined()
+  })
+})
+
+describe('TeamWorkspaceView header, description balance, and creation permission', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    appStoreMock.publicSettingsLoaded = true
+    appStoreMock.cachedPublicSettings = { team_workspace_enabled: true }
+    authStoreMock.user = { id: 10, role: 'user', can_create_team: false }
+    apiClientMock.get.mockResolvedValue({ data: { items: [] } })
+  })
+
+  function mountView() {
+    const i18n = createI18n({
+      legacy: false,
+      locale: 'zh',
+      messages: { zh: { team: zhTeam, common: { loading: '加载中...' } } },
+    })
+    return mount(TeamWorkspaceView, {
+      global: {
+        plugins: [i18n],
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          BaseDialog: {
+            props: ['show', 'title'],
+            template: '<div v-if="show" data-test="create-dialog"><slot /><slot name="footer" /></div>',
+          },
+          RouterLink: { template: '<a><slot /></a>' },
+          TeamOverviewTab: true,
+          TeamMembersTab: true,
+          TeamKeysTab: true,
+          TeamProjectsReportsTab: true,
+          TeamBillingTab: true,
+          TeamSettingsTab: true,
+        },
+      },
+    })
+  }
+
+  it('omits duplicate workspace h1, balances empty description, and disables create button with tooltip when unauthorized', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.find('h1').exists()).toBe(false)
+    const desc = wrapper.get('[data-test="empty-workspace-desc"]')
+    expect(desc.classes()).toContain('text-balance')
+    expect(desc.classes()).toContain('max-w-xl')
+
+    const createBtn = wrapper.get('[data-test="empty-create-team-btn"]')
+    expect(createBtn.attributes('disabled')).toBeDefined()
+    expect(createBtn.classes()).toContain('bg-gray-200')
+    expect(wrapper.get('[data-test="empty-create-team-tooltip"]').text()).toBe('联系管理员分配')
+  })
+
+  it('enables create button and opens dialog when user has can_create_team permission', async () => {
+    authStoreMock.user = { id: 10, role: 'user', can_create_team: true }
+    const wrapper = mountView()
+    await flushPromises()
+
+    const createBtn = wrapper.get('[data-test="empty-create-team-btn"]')
+    expect(createBtn.attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('[data-test="empty-create-team-tooltip"]').exists()).toBe(false)
+
+    await createBtn.trigger('click')
+    expect(wrapper.find('[data-test="create-dialog"]').exists()).toBe(true)
+  })
+})
+
+describe('TeamInviteJoinView seamless auth handoff and confirmation card', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    clearPendingTeamInviteToken()
+    window.history.replaceState(null, '', '/teams/join')
+    appStoreMock.publicSettingsLoaded = true
+    appStoreMock.cachedPublicSettings = { team_workspace_enabled: true, registration_enabled: true }
+    authStoreMock.isAuthenticated = true
+  })
+
+  function mountJoinView() {
+    const i18n = createI18n({
+      legacy: false,
+      locale: 'zh',
+      messages: { zh: { team: zhTeam, common: { loading: '加载中...' } } },
+    })
+    return mount(TeamInviteJoinView, {
+      global: {
+        plugins: [i18n],
+        stubs: {
+          AppLayout: { template: '<div data-test="app-layout"><slot /></div>' },
+          AuthLayout: { template: '<div data-test="auth-layout"><slot /></div>' },
+          RouterLink: {
+            props: ['to'],
+            template: '<a :data-to="JSON.stringify(to)"><slot /></a>',
+          },
+        },
+      },
+    })
+  }
+
+  it('saves hash token for unauthenticated guests and offers register/login links back to /teams/join', async () => {
+    authStoreMock.isAuthenticated = false
+    window.history.replaceState(null, '', '/teams/join#token=guest-token-64')
+
+    const wrapper = mountJoinView()
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="auth-layout"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="guest-token-saved-banner"]').exists()).toBe(true)
+    expect(loadPendingTeamInviteToken()).toBe('guest-token-64')
+    expect(window.location.hash).toBe('')
+    expect(wrapper.get('[data-test="guest-register-link"]').attributes('data-to')).toContain('/register')
+    expect(wrapper.get('[data-test="guest-register-link"]').attributes('data-to')).toContain('/teams/join')
+    expect(wrapper.get('[data-test="guest-login-link"]').attributes('data-to')).toContain('/login')
+  })
+
+  it('auto-resumes saved invite token after login, renders team details, and redirects to the joined team', async () => {
+    savePendingTeamInviteToken('resume-token-64')
+    apiClientMock.post
+      .mockResolvedValueOnce({
+        data: {
+          team_id: 99,
+          team_slug: 'star-lab',
+          team_name: '星海实验室',
+          team_description: '核心研发团队公账空间',
+          role: 'member',
+          invite_type: 'link',
+          expires_at: '2026-12-08T12:00:00Z',
+          max_uses: 10,
+          remaining_uses: 7,
+          already_member: false,
+        },
+      })
+      .mockResolvedValueOnce({ data: { id: 99, slug: 'star-lab' } })
+
+    const wrapper = mountJoinView()
+    await flushPromises()
+
+    expect(apiClientMock.post).toHaveBeenCalledWith('/teams/invitations/preview', { token: 'resume-token-64' })
+    const card = wrapper.get('[data-test="invite-preview-card"]')
+    expect(card.text()).toContain('星海实验室')
+    expect(card.text()).toContain('核心研发团队公账空间')
+    expect(card.text()).toContain('7 / 10')
+
+    await wrapper.get('[data-test="confirm-join-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(apiClientMock.post).toHaveBeenCalledWith('/teams/invitations/accept', { token: 'resume-token-64' })
+    expect(loadPendingTeamInviteToken()).toBe('')
+    expect(routerPushMock).toHaveBeenCalledWith({ path: '/teams', query: { team: '99' } })
+  })
+})
+
+describe('TeamMembersTab invitation defaults and presets', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    apiClientMock.get.mockResolvedValue({ data: { items: [] } })
+  })
+
+  it('defaults to single-use 24h invite link and supports preset seat/expiry selection', async () => {
+    apiClientMock.post.mockResolvedValueOnce({
+      data: {
+        id: 5,
+        team_id: 1,
+        invite_type: 'link',
+        target_email: '',
+        role: 'member',
+        max_uses: 10,
+        used_count: 0,
+        status: 'active',
+        expires_at: '2026-12-13T00:00:00Z',
+        token: 'created-tok-123',
+      },
+    })
+    const i18n = createI18n({ legacy: false, locale: 'zh', messages: { zh: { team: zhTeam } } })
+    const wrapper = mount(TeamMembersTab, {
+      props: {
+        team: {
+          id: 1,
+          slug: 'alpha',
+          name: 'Alpha Studio',
+          description: '',
+          owner_user_id: 10,
+          status: 'active',
+          role: 'owner',
+          created_at: '',
+          updated_at: '',
+        },
+        members: [],
+        availableGroups: [],
+        writesEnabled: true,
+      },
+      global: {
+        plugins: [i18n],
+        stubs: {
+          BaseDialog: {
+            props: ['show', 'title'],
+            template: '<div v-if="show"><slot /><slot name="footer" /></div>',
+          },
+        },
+      },
+    })
+
+    await wrapper.get('[data-test="members-invite-btn"]').trigger('click')
+    await wrapper.get('[data-test="invite-uses-preset-10"]').trigger('click')
+    await wrapper.get('[data-test="invite-expires-preset-168"]').trigger('click')
+    await wrapper.get('#team-invite-form').trigger('submit')
+    await flushPromises()
+
+    expect(apiClientMock.post).toHaveBeenCalledWith('/teams/1/invitations', expect.objectContaining({
+      invite_type: 'link',
+      role: 'member',
+      max_uses: 10,
+      expires_in_hours: 168,
+    }))
   })
 })

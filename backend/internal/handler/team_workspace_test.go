@@ -29,13 +29,17 @@ func (s *teamHandlerSettings) GetValue(_ context.Context, key string) (string, e
 
 type teamHandlerStore struct {
 	service.TeamWorkspaceStore
-	creates int
-	deletes int
-	delErr  error
-	groups  []json.RawMessage
+	creates   int
+	createErr error
+	deletes   int
+	delErr    error
+	groups    []json.RawMessage
 }
 
 func (s *teamHandlerStore) Create(_ context.Context, actor int64, input service.TeamCreate) (json.RawMessage, error) {
+	if s.createErr != nil {
+		return nil, s.createErr
+	}
 	if actor != 42 || input.Slug != "my-team" {
 		return nil, service.ErrTeamForbidden
 	}
@@ -86,6 +90,12 @@ func TestTeamWorkspaceHTTPGuardReadsSettingOnEveryWrite(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, call(http.MethodPost, "/admin/session/teams", "").Code)
 	setting.value = "true"
 	require.Equal(t, http.StatusBadRequest, call(http.MethodPost, "/teams", `{"slug":"my-team","custom_key":"x"}`).Code)
+	repo.createErr = service.ErrTeamCreatePermissionRequired
+	w = call(http.MethodPost, "/teams", body)
+	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"reason":"TEAM_CREATE_PERMISSION_REQUIRED"`)
+	require.Zero(t, repo.creates)
+	repo.createErr = nil
 	w = call(http.MethodPost, "/teams", body)
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	require.Equal(t, 1, repo.creates)
