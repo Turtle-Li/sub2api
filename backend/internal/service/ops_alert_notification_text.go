@@ -97,6 +97,10 @@ func buildOpsAlertFeishuText(rule *OpsAlertRule, event *OpsAlertEvent) string {
 	}
 	if status := opsAlertDimensionInt(event.Dimensions["latest_upstream_status_code"]); status >= 400 && status <= 599 {
 		text = append(text, fmt.Sprintf("上游状态：%d", status))
+	} else if rule.MetricType == OpsAlertMetricAccountUpstreamError {
+		if _, hasStatus := event.Dimensions["latest_upstream_status_code"]; hasStatus {
+			text = append(text, "上游状态：传输/连接错误（无 HTTP 状态码）")
+		}
 	}
 	if code, ok := event.Dimensions["latest_provider_code"].(string); ok && IsValidProviderErrorCode(code) {
 		// The grammar is necessary for provider codes; scrub credential-shaped

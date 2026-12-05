@@ -1297,8 +1297,8 @@ func ProvideFeishuPaymentIncidentService(store FeishuPaymentIncidentStore, cfg *
 	return svc
 }
 
-func ProvidePaidFallbackOpsService(store PaidFallbackOpsStore, settings *SettingService, ops *OpsService, email *NotificationEmailService) *PaidFallbackOpsService {
-	svc := NewPaidFallbackOpsService(store, settings, ops, email)
+func ProvidePaidFallbackOpsService(store PaidFallbackOpsStore, settings *SettingService, ops *OpsService, email *NotificationEmailService, feishuSender FeishuPaymentTextSender) *PaidFallbackOpsService {
+	svc := NewPaidFallbackOpsService(store, settings, ops, email, feishuSender)
 	svc.Start()
 	return svc
 }

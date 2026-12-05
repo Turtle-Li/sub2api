@@ -424,7 +424,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	shopNotificationService := service.ProvideShopNotificationService(shopService, leaderLockCache, db)
 	feishuPaymentIncidentStore := repository.NewFeishuPaymentIncidentStore(db)
 	feishuPaymentIncidentService := service.ProvideFeishuPaymentIncidentService(feishuPaymentIncidentStore, configConfig, leaderLockCache, db)
-	paidFallbackOpsService := service.ProvidePaidFallbackOpsService(paidFallbackOpsStore, settingService, opsService, notificationEmailService)
+	paidFallbackOpsService := service.ProvidePaidFallbackOpsService(paidFallbackOpsStore, settingService, opsService, notificationEmailService, feishuPaymentTextSender)
 	channelMonitorQuotaFetcher := service.NewChannelMonitorQuotaFetcher(accountUsageService, cnProviderQuotaService, cnProviderBalanceService, accountRepository, configConfig)
 	channelMonitorRunner := service.ProvideChannelMonitorRunner(channelMonitorService, settingService, channelMonitorQuotaFetcher, leaderLockCache, db)
 	channelMonitorV2Aggregator := service.ProvideChannelMonitorV2Aggregator(channelMonitorV2Repository, db, settingService)

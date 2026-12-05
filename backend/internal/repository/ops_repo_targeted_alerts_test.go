@@ -75,3 +75,33 @@ func TestOpsTargetedUpstreamQueryScansOneResultAndEscapesPattern(t *testing.T) {
 	require.Equal(t, []int64{248, 258}, match.MatchedAccountIDs)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestOpsTargetedUpstreamQueryIncludesTransportRequestErrorsWhenStatusUnfiltered(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	end := time.Now().UTC().Truncate(time.Minute)
+	start := end.Add(-5 * time.Minute)
+	groupID := int64(10)
+	repo := &opsRepository{db: db}
+	f := service.OpsAccountUpstreamErrorFilter{
+		Start:         start,
+		End:           end,
+		Platform:      service.PlatformAnthropic,
+		GroupID:       &groupID,
+		AccountIDs:    []int64{248},
+		ErrorKeywords: []string{"x509: certificate has expired"},
+	}
+	mock.ExpectQuery(`(?s)WITH matched AS MATERIALIZED .*item->>'kind' AS kind.*hop\.status_code IS NULL AND hop\.kind IN \('request_error', 'signature_retry_request_error'\).*SELECT summary\.match_count`).
+		WithArgs(start, end, groupID, service.PlatformAnthropic, pq.Array(f.AccountIDs), pq.Array(f.UpstreamStatusCodes), pq.Array(f.ProviderCodes), pq.Array([]string{"%x509: certificate has expired%"})).
+		WillReturnRows(sqlmock.NewRows([]string{"match_count", "account_id", "status_code", "provider_code", "platform", "matched_account_ids"}).
+			AddRow(5, 248, 0, "", "anthropic", "{248}"))
+	match, err := repo.CountAccountUpstreamErrors(context.Background(), f)
+	require.NoError(t, err)
+	require.Equal(t, int64(5), match.Count)
+	require.Equal(t, int64(248), match.LatestAccountID)
+	require.Zero(t, match.LatestUpstreamStatusCode)
+	require.Equal(t, service.PlatformAnthropic, match.LatestPlatform)
+	require.Equal(t, []int64{248}, match.MatchedAccountIDs)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

@@ -201,6 +201,7 @@ WITH matched AS MATERIALIZED (
           THEN (item->>'account_id')::bigint END END AS account_id,
       CASE WHEN item->>'upstream_status_code' ~ '^[45][0-9]{2}$'
         THEN (item->>'upstream_status_code')::int END AS status_code,
+      item->>'kind' AS kind,
       item->>'provider_code' AS provider_code,
       item->>'platform' AS platform,
       item->>'message' AS message,
@@ -212,14 +213,25 @@ WITH matched AS MATERIALIZED (
       THEN e.upstream_errors ELSE '[]'::jsonb END) WITH ORDINALITY AS a(item, ord)
     WHERE jsonb_typeof(item) = 'object'
     UNION ALL
-    SELECT e.account_id, e.upstream_status_code, e.provider_error_code, e.platform,
+    SELECT e.account_id, e.upstream_status_code,
+      CASE
+        WHEN e.error_phase = 'upstream'
+          AND e.upstream_status_code IS NULL
+          AND COALESCE(NULLIF(BTRIM(e.upstream_error_message), ''), NULLIF(BTRIM(e.upstream_error_detail), '')) IS NOT NULL
+        THEN 'request_error'
+        ELSE ''
+      END AS kind,
+      e.provider_error_code, e.platform,
       e.upstream_error_message, e.upstream_error_detail, (EXTRACT(EPOCH FROM e.created_at) * 1000)::bigint, 0
     WHERE jsonb_typeof(e.upstream_errors) IS DISTINCT FROM 'array'
   ) hop
   WHERE e.created_at >= $1 AND e.created_at < $2
     AND ($3::bigint IS NULL OR e.group_id = $3)
     AND ($4::text = '' OR hop.platform = $4)
-    AND hop.status_code BETWEEN 400 AND 599
+    AND (
+      hop.status_code BETWEEN 400 AND 599
+      OR (hop.status_code IS NULL AND hop.kind IN ('request_error', 'signature_retry_request_error'))
+    )
     AND (COALESCE(cardinality($5::bigint[]), 0) = 0 OR hop.account_id = ANY($5))
     AND (COALESCE(cardinality($6::int[]), 0) = 0 OR hop.status_code = ANY($6))
     AND (COALESCE(cardinality($7::text[]), 0) = 0 OR hop.provider_code = ANY($7))

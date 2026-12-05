@@ -1565,6 +1565,7 @@ export interface PaidFallbackSettings {
 
 export interface PaidFallbackNotificationSettings {
   enabled: boolean
+  notify_feishu: boolean
   reminder_minutes: number
   recovery_quiet_seconds: number
   daily_cost_usd: number | null
