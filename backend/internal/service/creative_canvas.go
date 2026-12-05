@@ -26,6 +26,8 @@ const (
 	CanvasMaxPreviewNodes  = 24
 	CanvasMaxPreviewEdges  = 48
 	CanvasNodeKindGroup    = "group"
+	canvasMaxCoordinate    = 1e7
+	canvasMaxNodeDimension = 4000
 )
 
 var (
@@ -229,9 +231,9 @@ func (d CanvasDocument) Duplicate() CanvasDocument {
 	return d
 }
 
-func canvasCoord(f float64) bool { return !math.IsNaN(f) && math.Abs(f) <= 1e7 }
+func canvasCoord(f float64) bool { return !math.IsNaN(f) && math.Abs(f) <= canvasMaxCoordinate }
 func canvasDimension(f float64, minimum float64) bool {
-	return f == 0 || (f >= minimum && f <= 4000)
+	return f == 0 || (f >= minimum && f <= canvasMaxNodeDimension)
 }
 
 func (n CanvasNode) validStyle() bool {

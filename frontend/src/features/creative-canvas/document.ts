@@ -126,9 +126,15 @@ export function stripCanvasControlChars(value: string): string {
   return value.replace(SERVER_REJECTED_CONTROL_RE, '')
 }
 
+export function sliceUnicodeCodePoints(value: string, maxLength: number): string {
+  if (value.length <= maxLength) return value
+  const chars = Array.from(value)
+  return chars.length <= maxLength ? value : chars.slice(0, maxLength).join('')
+}
+
 function sanitizeOptionalText(value: unknown, maxLength: number): string | undefined {
   if (typeof value !== 'string') return undefined
-  const trimmed = stripCanvasControlChars(value).slice(0, maxLength)
+  const trimmed = sliceUnicodeCodePoints(stripCanvasControlChars(value), maxLength)
   return trimmed.length > 0 ? trimmed : undefined
 }
 

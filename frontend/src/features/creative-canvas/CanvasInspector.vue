@@ -127,9 +127,42 @@
         </div>
       </div>
 
-      <label class="cc-kv" style="display: grid; gap: 4px">
-        <b>运镜与画面描述</b>
+      <div class="cc-kv" style="display: grid; gap: 4px">
+        <div class="cc-kv-label-row">
+          <label :for="draftPromptId"><b>运镜与画面描述</b></label>
+          <button
+            type="button"
+            class="cc-ai-inline-btn"
+            :class="{ 'is-open': polishMenuOpen }"
+            :disabled="directorBusy"
+            :title="directorBusy ? 'AI 正在生成中，请先等待完成或停止' : '使用 AI 润色运镜与画面描述'"
+            @click="polishMenuOpen = !polishMenuOpen"
+          >
+            ✦ AI 润色
+          </button>
+        </div>
+        <div v-if="polishMenuOpen" class="cc-ai-inline-chips" role="group" aria-label="AI 快捷润色">
+          <button
+            v-for="act in QUICK_POLISH_ACTIONS"
+            :key="act.id"
+            type="button"
+            class="cc-dir-quick-chip"
+            :disabled="directorBusy"
+            @click="triggerPolish(act.id)"
+          >
+            {{ act.label }}
+          </button>
+          <button
+            type="button"
+            class="cc-dir-quick-chip"
+            :disabled="directorBusy"
+            @click="triggerPolish('custom')"
+          >
+            自定义…
+          </button>
+        </div>
         <textarea
+          :id="draftPromptId"
           class="cc-textarea"
           rows="4"
           maxlength="4000"
@@ -138,7 +171,7 @@
           @input="emit('updatePrompt', node.id, ($event.target as HTMLTextAreaElement).value)"
           @blur="emit('commitEdit')"
         />
-      </label>
+      </div>
 
       <div v-if="takes.length" style="display: grid; gap: 6px">
         <div class="cc-kv"><b>本分支提交记录（{{ takes.length }}）</b></div>
@@ -254,9 +287,42 @@
         </div>
       </div>
 
-      <label class="cc-kv" style="display: grid; gap: 4px">
-        <b>便签内容</b>
+      <div class="cc-kv" style="display: grid; gap: 4px">
+        <div class="cc-kv-label-row">
+          <label :for="notePromptId"><b>便签内容</b></label>
+          <button
+            type="button"
+            class="cc-ai-inline-btn"
+            :class="{ 'is-open': polishMenuOpen }"
+            :disabled="directorBusy"
+            :title="directorBusy ? 'AI 正在生成中，请先等待完成或停止' : '使用 AI 润色便签设定'"
+            @click="polishMenuOpen = !polishMenuOpen"
+          >
+            ✦ AI 润色
+          </button>
+        </div>
+        <div v-if="polishMenuOpen" class="cc-ai-inline-chips" role="group" aria-label="AI 快捷润色">
+          <button
+            v-for="act in QUICK_POLISH_ACTIONS"
+            :key="act.id"
+            type="button"
+            class="cc-dir-quick-chip"
+            :disabled="directorBusy"
+            @click="triggerPolish(act.id)"
+          >
+            {{ act.label }}
+          </button>
+          <button
+            type="button"
+            class="cc-dir-quick-chip"
+            :disabled="directorBusy"
+            @click="triggerPolish('custom')"
+          >
+            自定义…
+          </button>
+        </div>
         <textarea
+          :id="notePromptId"
           class="cc-textarea"
           rows="4"
           maxlength="4000"
@@ -264,7 +330,7 @@
           @input="emit('updatePrompt', node.id, ($event.target as HTMLTextAreaElement).value)"
           @blur="emit('commitEdit')"
         />
-      </label>
+      </div>
     </template>
 
     <template v-else-if="node.kind === 'group'">
@@ -317,9 +383,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import type { VideoJob } from '@/features/video-studio/api'
 import { formatVideoDuration, measuredDurationMs, type WorkspaceDurationStore } from '@/features/video-studio/mediaDuration'
+import { QUICK_POLISH_ACTIONS, type PolishActionId } from './directorProtocol'
 import type { IncomingMediaEdge } from './document'
 import { isUsableTake } from './upstreamAdapter'
 import type {
@@ -354,11 +421,13 @@ const props = withDefaults(defineProps<{
   branchCount: number
   takes: readonly CanvasTake[]
   durations: WorkspaceDurationStore
+  directorBusy?: boolean
 }>(), {
   incomingMediaEdges: () => [],
   upstreamChain: () => [],
   provenanceDetail: '无（纯文字草稿）',
   compareParentId: null,
+  directorBusy: false,
 })
 
 const emit = defineEmits<{
@@ -377,7 +446,21 @@ const emit = defineEmits<{
   duplicateNode: [nodeId: string]
   removeEdge: [sourceId: string, targetId: string]
   removeNode: [nodeId: string]
+  aiPolish: [nodeId: string, action: PolishActionId]
 }>()
+
+const draftPromptId = useId()
+const notePromptId = useId()
+const polishMenuOpen = ref(false)
+watch(() => props.node?.id, () => {
+  polishMenuOpen.value = false
+})
+
+function triggerPolish(action: PolishActionId): void {
+  if (!props.node || props.directorBusy) return
+  polishMenuOpen.value = false
+  emit('aiPolish', props.node.id, action)
+}
 
 const isBound = computed(() => props.takes.length > 0)
 const hasUnsupportedMultiRole = computed(() =>

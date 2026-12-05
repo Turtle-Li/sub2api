@@ -1,0 +1,1272 @@
+<template>
+  <section
+    v-if="open"
+    class="cc-director-dock"
+    :class="{ 'is-running': director.isRunning.value }"
+    role="dialog"
+    aria-modal="false"
+    aria-label="画布 AI 分镜导演与助手"
+    @keydown.esc.stop.prevent="emit('close')"
+  >
+    <header class="cc-dir-head">
+      <div class="cc-dir-brand">
+        <span class="cc-dir-spark" aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor">
+            <path d="M8 1.2 9.7 6.3 14.8 8 9.7 9.7 8 14.8 6.3 9.7 1.2 8 6.3 6.3Z" />
+          </svg>
+        </span>
+        <strong>AI 导演</strong>
+      </div>
+
+      <div class="cc-dir-head-right">
+        <select
+          v-if="director.modelOptions.value.length"
+          class="cc-dir-model-select"
+          aria-label="选择文本模型"
+          :value="director.selectedModelId.value"
+          :disabled="director.isRunning.value"
+          @change="director.selectModel(($event.target as HTMLSelectElement).value)"
+        >
+          <option
+            v-for="opt in director.modelOptions.value"
+            :key="opt.id"
+            :value="opt.id"
+          >
+            {{ opt.modelName }} · {{ opt.groupName }}
+          </option>
+        </select>
+        <span v-else-if="director.loadingCatalog.value" class="cc-dir-chip is-muted">加载模型…</span>
+
+        <button
+          type="button"
+          class="cc-dir-icon-btn"
+          aria-label="收起 AI 导演"
+          title="收起 (Esc)"
+          @click="emit('close')"
+        >
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <div
+      class="cc-dir-tabs"
+      :class="{ 'is-three': hasBoardNodes }"
+      role="tablist"
+      aria-label="AI 模式切换"
+    >
+      <button
+        type="button"
+        role="tab"
+        class="cc-dir-tab"
+        :class="{ 'is-active': director.mode.value === 'storyboard' }"
+        :aria-selected="director.mode.value === 'storyboard'"
+        :disabled="director.isRunning.value"
+        @click="switchMode('storyboard')"
+      >
+        {{ hasBoardNodes ? '新建分镜' : '一句话分镜' }}
+      </button>
+      <button
+        v-if="hasBoardNodes"
+        type="button"
+        role="tab"
+        class="cc-dir-tab"
+        :class="{ 'is-active': director.mode.value === 'optimize' }"
+        :aria-selected="director.mode.value === 'optimize'"
+        :disabled="director.isRunning.value"
+        @click="switchMode('optimize')"
+      >
+        续写与调优
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class="cc-dir-tab"
+        :class="{ 'is-active': director.mode.value === 'assistant' }"
+        :aria-selected="director.mode.value === 'assistant'"
+        :disabled="director.isRunning.value"
+        @click="switchMode('assistant')"
+      >
+        {{ hasBoardNodes ? '单卡润色' : '润色与问答' }}
+      </button>
+    </div>
+
+    <div v-if="director.mode.value === 'optimize' && hasBoardNodes" class="cc-dir-context-bar">
+      <span class="cc-dir-context-tag">
+        <span class="cc-dir-context-dot" />
+        <template v-if="activeOptimizeSelectionIds.length > 0">
+          已聚焦所选 <b>{{ activeOptimizeSelectionIds.length }} 个节点</b>及上下游
+        </template>
+        <template v-else>
+          已读取当前画布（<b>{{ boardNodes.length }} 个节点</b>）
+        </template>
+      </span>
+      <button
+        v-if="activeOptimizeSelectionIds.length > 0"
+        type="button"
+        class="cc-dir-context-clear"
+        aria-label="改为分析整个画布"
+        title="改为分析全画布"
+        @click="optimizeScopeDetached = true"
+      >
+        ×
+      </button>
+    </div>
+
+    <div v-else-if="activeContextNode" class="cc-dir-context-bar">
+      <span class="cc-dir-context-tag">
+        <span class="cc-dir-context-dot" />
+        {{ contextPrefix }}：<b>{{ activeContextNode.title || fallbackKindLabel(activeContextNode.kind) }}</b>
+      </span>
+      <button
+        type="button"
+        class="cc-dir-context-clear"
+        aria-label="取消关联当前节点"
+        title="取消关联"
+        @click="contextDetached = true"
+      >
+        ×
+      </button>
+    </div>
+
+    <div class="cc-dir-body">
+      <div v-if="director.catalogError.value" class="cc-dir-alert is-warn" role="alert">
+        <span>{{ director.catalogError.value }}</span>
+        <button
+          type="button"
+          class="cc-btn is-sm"
+          :disabled="director.loadingCatalog.value"
+          @click="director.ensureReady(true)"
+        >
+          重试
+        </button>
+      </div>
+
+      <!-- 1. 一句话分镜 / 新建分镜 -->
+      <template v-else-if="director.mode.value === 'storyboard'">
+        <div v-if="director.lastCreated.value" class="cc-dir-success-card" role="status">
+          <div class="cc-dir-success-head">
+            <span class="cc-dir-success-title">
+              已创建 1 组 · {{ director.lastCreated.value.shot_node_ids.length }} 个分镜
+            </span>
+            <span class="cc-dir-muted-mini">未触发扣费</span>
+          </div>
+          <div class="cc-dir-action-row">
+            <button
+              type="button"
+              class="cc-btn is-sm"
+              @click="emit('focusGroup', director.lastCreated.value.group_id)"
+            >
+              定位分镜组
+            </button>
+            <button
+              type="button"
+              class="cc-btn is-sm is-primary"
+              @click="emit('openBatchQueue', [...director.lastCreated.value.shot_node_ids])"
+            >
+              批量送往生成
+            </button>
+            <button
+              v-if="director.blueprint.value"
+              type="button"
+              class="cc-dir-adv-toggle"
+              @click="showBlueprintAfterApply = !showBlueprintAfterApply"
+            >
+              {{ showBlueprintAfterApply ? '收起蓝图' : '查看蓝图' }}
+            </button>
+          </div>
+        </div>
+
+        <div
+          v-if="director.blueprint.value && (!director.lastCreated.value || showBlueprintAfterApply)"
+          class="cc-dir-blueprint"
+        >
+          <div class="cc-dir-bp-head">
+            <input
+              class="cc-dir-bp-title-input"
+              type="text"
+              maxlength="120"
+              aria-label="分镜组标题"
+              :value="director.blueprint.value.title"
+              :disabled="director.isRunning.value || director.applying.value"
+              @input="director.updateBlueprintTitle(($event.target as HTMLInputElement).value)"
+            />
+            <span v-if="isPartialBlueprint" class="cc-dir-chip is-warn">
+              未完整 · {{ director.blueprint.value.shots.length }} 镜
+            </span>
+            <span v-else class="cc-dir-chip">
+              {{ director.blueprint.value.shots.length }} 镜
+            </span>
+          </div>
+
+          <div
+            v-if="director.boundStoryboardSource.value"
+            class="cc-dir-bound-hint"
+            :class="{ 'is-missing': boundSourceMissing }"
+          >
+            <span v-if="boundSourceMissing">
+              原绑定素材「{{ director.boundStoryboardSource.value.title }}」已移除
+            </span>
+            <span v-else>
+              绑定素材：{{ director.boundStoryboardSource.value.title }}（{{
+                director.boundStoryboardSource.value.edgeRole === 'reference' ? '参考图模式' : '首帧连贯'
+              }}）
+            </span>
+            <button
+              v-if="boundSourceMissing"
+              type="button"
+              class="cc-dir-adv-toggle"
+              @click="director.detachBoundStoryboardSource()"
+            >
+              解绑素材
+            </button>
+          </div>
+
+          <div v-if="director.blueprint.value.anchors.length" class="cc-dir-anchor-row">
+            <span
+              v-for="anchor in director.blueprint.value.anchors"
+              :key="anchor.key"
+              class="cc-dir-anchor-pill"
+              :title="anchor.content"
+            >
+              {{ anchor.title }}
+            </span>
+          </div>
+
+          <ol class="cc-dir-shot-list">
+            <li
+              v-for="(shot, idx) in director.blueprint.value.shots"
+              :key="`${idx}-${shot.title}`"
+              class="cc-dir-shot-item"
+              :class="{ 'is-expanded': expandedShotIndex === idx }"
+            >
+              <button
+                type="button"
+                class="cc-dir-shot-toggle"
+                @click="expandedShotIndex = expandedShotIndex === idx ? null : idx"
+              >
+                <span class="cc-dir-shot-num">{{ idx + 1 }}</span>
+                <span class="cc-dir-shot-main">
+                  <strong>{{ shot.title }}</strong>
+                  <span v-if="expandedShotIndex !== idx" class="cc-dir-shot-snippet">{{ shot.prompt }}</span>
+                </span>
+                <span class="cc-dir-shot-link-badge">
+                  {{ shotLinkBadge(shot.continuity, idx) }}
+                </span>
+              </button>
+              <textarea
+                v-if="expandedShotIndex === idx"
+                class="cc-dir-shot-edit"
+                rows="3"
+                maxlength="4000"
+                :aria-label="`编辑第 ${idx + 1} 镜提示词`"
+                :value="shot.prompt"
+                :disabled="director.isRunning.value || director.applying.value"
+                @input="director.updateBlueprintShotPrompt(idx, ($event.target as HTMLTextAreaElement).value)"
+              />
+            </li>
+          </ol>
+
+          <div v-if="director.runError.value && !director.isRunning.value" class="cc-dir-alert is-warn" role="alert">
+            <span>{{ director.runError.value }}</span>
+          </div>
+
+          <div v-if="director.applyError.value" class="cc-dir-alert is-error" role="alert">
+            <span>{{ director.applyError.value }}</span>
+            <button
+              v-if="director.applyNeedsReload.value"
+              type="button"
+              class="cc-btn is-sm"
+              @click="emit('reloadBoard')"
+            >
+              重新加载画布
+            </button>
+          </div>
+        </div>
+
+        <div v-else-if="director.isRunning.value" class="cc-dir-streaming-placeholder" role="status">
+          <span class="cc-dir-pulse-dot" />
+          <span>{{ statusLabel }}</span>
+        </div>
+
+        <div v-else-if="director.runError.value" class="cc-dir-alert is-error" role="alert">
+          {{ director.runError.value }}
+        </div>
+
+        <div v-else-if="!director.lastCreated.value" class="cc-dir-examples">
+          <button
+            v-for="sample in STORYBOARD_EXAMPLE_IDEAS"
+            :key="sample"
+            type="button"
+            class="cc-dir-example-chip"
+            @click="useExample(sample)"
+          >
+            {{ sample }}
+          </button>
+        </div>
+      </template>
+
+      <!-- 2. 半途续写与全盘分析调优 -->
+      <template v-else-if="director.mode.value === 'optimize'">
+        <div v-if="director.lastPatchApplied.value" class="cc-dir-success-card" role="status">
+          <div class="cc-dir-success-head">
+            <span class="cc-dir-success-title">{{ patchAppliedHeadline }}</span>
+            <span class="cc-dir-muted-mini">⌘Z 可撤销</span>
+          </div>
+          <div class="cc-dir-action-row">
+            <button
+              v-if="director.lastPatchApplied.value.created_shot_ids.length"
+              type="button"
+              class="cc-btn is-sm"
+              @click="emit('focusGroup', director.lastPatchApplied.value.created_shot_ids[0])"
+            >
+              定位续写分镜
+            </button>
+            <button
+              v-if="director.lastPatchApplied.value.created_shot_ids.length"
+              type="button"
+              class="cc-btn is-sm is-primary"
+              @click="emit('openBatchQueue', [...director.lastPatchApplied.value.created_shot_ids])"
+            >
+              批量送往生成
+            </button>
+            <button
+              v-if="director.patchPlan.value"
+              type="button"
+              class="cc-dir-adv-toggle"
+              @click="showPatchAfterApply = !showPatchAfterApply"
+            >
+              {{ showPatchAfterApply ? '收起清单' : '查看清单' }}
+            </button>
+          </div>
+        </div>
+
+        <div
+          v-if="director.patchPlan.value && (!director.lastPatchApplied.value || showPatchAfterApply)"
+          class="cc-dir-patch-plan"
+        >
+          <div class="cc-dir-patch-summary-card">
+            <div class="cc-dir-patch-summary-head">
+              <span class="cc-dir-patch-summary-label">导演诊断</span>
+              <span v-if="isPartialPatch" class="cc-dir-chip is-warn">
+                未完整 · {{ totalPatchItemCount }} 项
+              </span>
+              <span v-else class="cc-dir-chip">
+                {{ totalPatchItemCount }} 项建议
+              </span>
+            </div>
+            <p class="cc-dir-patch-summary-text">
+              {{ director.patchPlan.value.summary || '已完成当前画布分析，请勾选需要落盘的调整项。' }}
+            </p>
+          </div>
+
+          <div v-if="totalPatchItemCount > 0" class="cc-dir-patch-toolbar">
+            <span class="cc-dir-muted-mini">
+              已勾选 {{ selectedPatchItemIds.size }} / {{ totalPatchItemCount }} 项
+            </span>
+            <button
+              type="button"
+              class="cc-dir-adv-toggle"
+              :disabled="director.isRunning.value || director.applying.value"
+              @click="toggleAllPatchItems"
+            >
+              {{ selectedPatchItemIds.size === totalPatchItemCount ? '取消全选' : '全选' }}
+            </button>
+          </div>
+
+          <ul v-if="totalPatchItemCount > 0" class="cc-dir-patch-list">
+            <!-- Updates -->
+            <li
+              v-for="item in director.patchPlan.value.updates"
+              :key="item.itemId"
+              class="cc-dir-patch-item"
+              :class="{
+                'is-checked': isPatchItemChecked(item.itemId),
+                'is-expanded': expandedPatchItemId === item.itemId,
+              }"
+            >
+              <div class="cc-dir-patch-row">
+                <input
+                  type="checkbox"
+                  class="cc-dir-patch-check"
+                  :aria-label="`勾选修改 ${item.originalTitle || item.ref}`"
+                  :checked="isPatchItemChecked(item.itemId)"
+                  :disabled="director.isRunning.value || director.applying.value"
+                  @change="togglePatchItem(item.itemId)"
+                />
+                <button
+                  type="button"
+                  class="cc-dir-patch-toggle"
+                  @click="expandedPatchItemId = expandedPatchItemId === item.itemId ? null : item.itemId"
+                >
+                  <span class="cc-dir-patch-badge is-update">修改</span>
+                  <span class="cc-dir-patch-main">
+                    <strong>
+                      {{ item.originalTitle || item.ref }}
+                      <template v-if="item.nextTitle && item.nextTitle !== item.originalTitle">
+                        → {{ item.nextTitle }}
+                      </template>
+                    </strong>
+                    <span class="cc-dir-patch-sub">
+                      {{ item.reason || (item.nextPrompt ? '优化分镜提示词细节' : '更新节点标题或配色') }}
+                    </span>
+                  </span>
+                </button>
+              </div>
+              <div v-if="expandedPatchItemId === item.itemId" class="cc-dir-patch-diff">
+                <div v-if="item.nextPrompt !== undefined" class="cc-dir-diff-block is-before">
+                  <span class="cc-dir-diff-label">修改前</span>
+                  <p>{{ item.originalPrompt || '（原提示词为空）' }}</p>
+                </div>
+                <div v-if="item.nextPrompt !== undefined" class="cc-dir-diff-block is-after">
+                  <span class="cc-dir-diff-label">修改后</span>
+                  <p>{{ item.nextPrompt }}</p>
+                </div>
+                <div v-else-if="item.nextTitle" class="cc-dir-diff-block is-after">
+                  <span class="cc-dir-diff-label">新标题</span>
+                  <p>{{ item.nextTitle }}</p>
+                </div>
+              </div>
+            </li>
+
+            <!-- Add Anchors -->
+            <li
+              v-for="item in director.patchPlan.value.addAnchors"
+              :key="item.itemId"
+              class="cc-dir-patch-item"
+              :class="{
+                'is-checked': isPatchItemChecked(item.itemId),
+                'is-expanded': expandedPatchItemId === item.itemId,
+              }"
+            >
+              <div class="cc-dir-patch-row">
+                <input
+                  type="checkbox"
+                  class="cc-dir-patch-check"
+                  :aria-label="`勾选新增设定 ${item.title}`"
+                  :checked="isPatchItemChecked(item.itemId)"
+                  :disabled="director.isRunning.value || director.applying.value"
+                  @change="togglePatchItem(item.itemId)"
+                />
+                <button
+                  type="button"
+                  class="cc-dir-patch-toggle"
+                  @click="expandedPatchItemId = expandedPatchItemId === item.itemId ? null : item.itemId"
+                >
+                  <span class="cc-dir-patch-badge is-anchor">设定</span>
+                  <span class="cc-dir-patch-main">
+                    <strong>{{ item.title }}</strong>
+                    <span class="cc-dir-patch-sub">
+                      {{
+                        item.attachToLabels.length
+                          ? `关联：${item.attachToLabels.slice(0, 3).join('、')}`
+                          : item.content
+                      }}
+                    </span>
+                  </span>
+                </button>
+              </div>
+              <div v-if="expandedPatchItemId === item.itemId" class="cc-dir-patch-diff">
+                <div class="cc-dir-diff-block is-after">
+                  <span class="cc-dir-diff-label">设定内容</span>
+                  <p>{{ item.content }}</p>
+                </div>
+              </div>
+            </li>
+
+            <!-- Append Shots -->
+            <li
+              v-for="item in director.patchPlan.value.appendShots"
+              :key="item.itemId"
+              class="cc-dir-patch-item"
+              :class="{
+                'is-checked': isPatchItemChecked(item.itemId),
+                'is-expanded': expandedPatchItemId === item.itemId,
+              }"
+            >
+              <div class="cc-dir-patch-row">
+                <input
+                  type="checkbox"
+                  class="cc-dir-patch-check"
+                  :aria-label="`勾选续写分镜 ${item.title}`"
+                  :checked="isPatchItemChecked(item.itemId)"
+                  :disabled="director.isRunning.value || director.applying.value"
+                  @change="togglePatchItem(item.itemId)"
+                />
+                <button
+                  type="button"
+                  class="cc-dir-patch-toggle"
+                  @click="expandedPatchItemId = expandedPatchItemId === item.itemId ? null : item.itemId"
+                >
+                  <span class="cc-dir-patch-badge is-append">续写</span>
+                  <span class="cc-dir-patch-main">
+                    <strong>{{ item.title }}</strong>
+                    <span class="cc-dir-patch-sub">
+                      {{
+                        item.afterLabel
+                          ? `接在「${shortTitle(item.afterLabel)}」右侧 · ${item.prompt}`
+                          : item.prompt
+                      }}
+                    </span>
+                  </span>
+                </button>
+              </div>
+              <div v-if="expandedPatchItemId === item.itemId" class="cc-dir-patch-diff">
+                <div class="cc-dir-diff-block is-after">
+                  <span class="cc-dir-diff-label">
+                    {{ item.afterLabel ? `接在「${item.afterLabel}」右侧续写` : '新增分镜提示词' }}
+                  </span>
+                  <p>{{ item.prompt }}</p>
+                </div>
+              </div>
+            </li>
+          </ul>
+
+          <div v-if="patchSelectionIssue && !director.isRunning.value" class="cc-dir-alert is-warn" role="alert">
+            <span>{{ patchSelectionIssue }}</span>
+          </div>
+
+          <div v-if="director.runError.value && !director.isRunning.value" class="cc-dir-alert is-warn" role="alert">
+            <span>{{ director.runError.value }}</span>
+          </div>
+
+          <div v-if="director.applyError.value" class="cc-dir-alert is-error" role="alert">
+            <span>{{ director.applyError.value }}</span>
+            <button
+              v-if="director.applyNeedsReload.value"
+              type="button"
+              class="cc-btn is-sm"
+              @click="emit('reloadBoard')"
+            >
+              重新加载画布
+            </button>
+          </div>
+        </div>
+
+        <div v-else-if="director.isRunning.value" class="cc-dir-streaming-placeholder" role="status">
+          <span class="cc-dir-pulse-dot" />
+          <span>{{ statusLabel }}</span>
+        </div>
+
+        <div v-else-if="director.runError.value" class="cc-dir-alert is-error" role="alert">
+          {{ director.runError.value }}
+        </div>
+
+        <div v-else-if="!director.lastPatchApplied.value" class="cc-dir-quick-row">
+          <button
+            v-for="act in CANVAS_ANALYZE_QUICK_ACTIONS"
+            :key="act.id"
+            type="button"
+            class="cc-dir-quick-chip"
+            :disabled="director.isRunning.value || director.applying.value || !director.directorEnabled.value"
+            @click="handleQuickOptimize(act.instruction)"
+          >
+            {{ act.label }}
+          </button>
+        </div>
+      </template>
+
+      <!-- 3. 单卡润色与问答 -->
+      <template v-else>
+        <div v-if="canPolishContextNode" class="cc-dir-quick-row">
+          <button
+            v-for="act in QUICK_POLISH_ACTIONS"
+            :key="act.id"
+            type="button"
+            class="cc-dir-quick-chip"
+            :disabled="director.isRunning.value || !director.directorEnabled.value"
+            @click="handleQuickPolish(act.id)"
+          >
+            {{ act.label }}
+          </button>
+        </div>
+
+        <div v-if="director.assistantText.value || director.isRunning.value" class="cc-dir-answer-card">
+          <div v-if="director.boundAssistantTarget.value" class="cc-dir-bound-hint">
+            原润色目标：{{ director.boundAssistantTarget.value.title }}
+          </div>
+          <div v-if="director.isRunning.value && !director.assistantText.value" class="cc-dir-streaming-placeholder" role="status">
+            <span class="cc-dir-pulse-dot" />
+            <span>{{ statusLabel }}</span>
+          </div>
+          <pre v-else class="cc-dir-answer-text">{{ director.assistantText.value }}</pre>
+
+          <div v-if="!director.isRunning.value && director.assistantText.value" class="cc-dir-action-row">
+            <template v-if="director.boundAssistantTarget.value">
+              <button
+                type="button"
+                class="cc-btn is-sm is-primary"
+                @click="emit('applyNodePrompt', director.boundAssistantTarget.value.id, director.assistantText.value, 'replace')"
+              >
+                替换「{{ shortTitle(director.boundAssistantTarget.value.title) }}」
+              </button>
+              <button
+                type="button"
+                class="cc-btn is-sm"
+                @click="emit('applyNodePrompt', director.boundAssistantTarget.value.id, director.assistantText.value, 'append')"
+              >
+                追加
+              </button>
+            </template>
+            <template v-else>
+              <button
+                type="button"
+                class="cc-btn is-sm is-primary"
+                @click="emit('createDraftFromText', director.assistantText.value)"
+              >
+                建文字分镜
+              </button>
+              <button
+                type="button"
+                class="cc-btn is-sm"
+                @click="emit('createNoteFromText', director.assistantText.value)"
+              >
+                存为便签
+              </button>
+            </template>
+            <button type="button" class="cc-btn is-sm" @click="copyAssistantText">
+              {{ copied ? '已复制' : '复制' }}
+            </button>
+          </div>
+        </div>
+
+        <div v-else-if="director.runError.value" class="cc-dir-alert is-error" role="alert">
+          {{ director.runError.value }}
+        </div>
+      </template>
+
+      <div v-if="director.usage.value && !director.isRunning.value" class="cc-dir-usage-line">
+        <span>{{ formatTokenCount(director.usage.value.inputTokens + director.usage.value.outputTokens) }} tokens</span>
+        <span v-if="director.usage.value.costLabel">· {{ director.usage.value.costLabel }}</span>
+        <span v-if="director.usage.value.durationMs">· {{ (director.usage.value.durationMs / 1000).toFixed(1) }}s</span>
+      </div>
+    </div>
+
+    <!-- 固定底部操作栏：新建分镜 -->
+    <div
+      v-if="
+        director.mode.value === 'storyboard' &&
+        director.blueprint.value &&
+        !director.isRunning.value &&
+        !director.lastCreated.value
+      "
+      class="cc-dir-bp-sticky-bar"
+    >
+      <button
+        type="button"
+        class="cc-btn is-sm is-primary"
+        :disabled="director.applying.value || director.applySubmissionLocked.value || !director.blueprint.value.shots.length"
+        @click="handleApply"
+      >
+        {{
+          director.applying.value
+            ? '排版写入中…'
+            : isPartialBlueprint
+              ? `应用已解析的 ${director.blueprint.value.shots.length} 镜`
+              : '放到画布'
+        }}
+      </button>
+      <button
+        type="button"
+        class="cc-btn is-sm"
+        :disabled="director.applying.value || !director.lastIdea.value"
+        @click="handleRegenerate"
+      >
+        重生成
+      </button>
+      <button
+        type="button"
+        class="cc-btn is-sm"
+        :disabled="director.applying.value"
+        @click="director.clearResult()"
+      >
+        清空
+      </button>
+    </div>
+
+    <!-- 固定底部操作栏：续写与调优 -->
+    <div
+      v-else-if="
+        director.mode.value === 'optimize' &&
+        director.patchPlan.value &&
+        !director.isRunning.value &&
+        !director.lastPatchApplied.value
+      "
+      class="cc-dir-bp-sticky-bar"
+    >
+      <button
+        v-if="totalPatchItemCount > 0"
+        type="button"
+        class="cc-btn is-sm is-primary"
+        :disabled="
+          director.applying.value ||
+          director.applySubmissionLocked.value ||
+          selectedPatchItemIds.size === 0 ||
+          Boolean(patchSelectionIssue)
+        "
+        @click="handleApplyPatch"
+      >
+        {{
+          director.applying.value
+            ? '写入画布中…'
+            : `应用已选（${selectedPatchItemIds.size} 项）`
+        }}
+      </button>
+      <button
+        type="button"
+        class="cc-btn is-sm"
+        :disabled="director.applying.value || !director.lastOptimizeInstruction.value"
+        @click="handleRegenerateOptimize"
+      >
+        重生成
+      </button>
+      <button
+        type="button"
+        class="cc-btn is-sm"
+        :disabled="director.applying.value"
+        @click="director.clearResult()"
+      >
+        清空
+      </button>
+    </div>
+
+    <div v-if="advancedOpen && hasAdvancedOptions" class="cc-dir-advanced">
+      <div v-if="director.mode.value === 'storyboard'" class="cc-dir-adv-row">
+        <span class="cc-dir-adv-label">镜头数</span>
+        <div class="cc-dir-seg-group">
+          <button
+            v-for="count in SHOT_COUNT_CHOICES"
+            :key="count"
+            type="button"
+            class="cc-dir-seg"
+            :class="{ 'is-active': director.shotCount.value === count }"
+            @click="director.shotCount.value = count"
+          >
+            {{ count }} 镜
+          </button>
+        </div>
+      </div>
+
+      <div v-if="director.mode.value === 'storyboard'" class="cc-dir-adv-row">
+        <span class="cc-dir-adv-label">风格</span>
+        <div class="cc-dir-seg-group">
+          <button
+            v-for="preset in director.presets.value"
+            :key="preset.id"
+            type="button"
+            class="cc-dir-seg"
+            :class="{ 'is-active': director.presetId.value === preset.id }"
+            @click="selectPreset(preset.id, preset.defaultShots)"
+          >
+            {{ preset.label }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="director.mode.value === 'storyboard' && canAttachMediaSource" class="cc-dir-adv-row">
+        <span class="cc-dir-adv-label">连线</span>
+        <div class="cc-dir-seg-group">
+          <button
+            type="button"
+            class="cc-dir-seg"
+            :class="{ 'is-active': director.sourceEdgeRole.value === 'first_frame' }"
+            @click="director.sourceEdgeRole.value = 'first_frame'"
+          >
+            首帧连贯
+          </button>
+          <button
+            type="button"
+            class="cc-dir-seg"
+            :class="{ 'is-active': director.sourceEdgeRole.value === 'reference' }"
+            @click="director.sourceEdgeRole.value = 'reference'"
+          >
+            参考图
+          </button>
+        </div>
+      </div>
+
+      <label
+        v-if="director.selectedModel.value?.model.capabilities.supports_thinking"
+        class="cc-dir-adv-check"
+      >
+        <input v-model="director.thinkingEnabled.value" type="checkbox" />
+        <span>深度思考</span>
+      </label>
+    </div>
+
+    <form class="cc-dir-composer" @submit.prevent="handleSubmit">
+      <textarea
+        ref="inputRef"
+        v-model="promptInput"
+        class="cc-dir-input"
+        rows="2"
+        maxlength="2000"
+        :placeholder="inputPlaceholder"
+        :disabled="director.isRunning.value || !director.directorEnabled.value"
+        @keydown="onInputKeydown"
+      />
+      <div class="cc-dir-composer-foot">
+        <button
+          v-if="hasAdvancedOptions"
+          type="button"
+          class="cc-dir-adv-toggle"
+          :class="{ 'is-open': advancedOpen }"
+          :aria-expanded="advancedOpen"
+          @click="advancedOpen = !advancedOpen"
+        >
+          高级 {{ advancedOpen ? '▴' : '▾' }}
+        </button>
+        <span v-else class="cc-dir-muted-mini">⌘Enter 发送</span>
+
+        <div class="cc-dir-composer-actions">
+          <button
+            v-if="director.isRunning.value"
+            type="button"
+            class="cc-btn is-sm is-danger"
+            @click="director.abortRun()"
+          >
+            停止
+          </button>
+          <button
+            v-else
+            type="submit"
+            class="cc-btn is-sm is-primary"
+            :disabled="!canSubmit"
+          >
+            {{ submitLabel }}
+          </button>
+        </div>
+      </div>
+    </form>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, ref, watch } from 'vue'
+import type { CanvasStoryboardContinuity } from './api'
+import {
+  CANVAS_ANALYZE_QUICK_ACTIONS,
+  validateAndBuildDirectorPatchRequest,
+} from './canvasGraphContext'
+import {
+  QUICK_POLISH_ACTIONS,
+  STORYBOARD_EXAMPLE_IDEAS,
+  type DirectorMode,
+  type PolishActionId,
+} from './directorProtocol'
+import type { CanvasEdgeDoc, CanvasNodeDoc, CanvasNodeKind } from './types'
+import type { useCanvasDirector } from './useCanvasDirector'
+
+const SHOT_COUNT_CHOICES = [3, 4, 6, 8] as const
+
+const props = withDefaults(defineProps<{
+  open: boolean
+  director: ReturnType<typeof useCanvasDirector>
+  selectedNode: CanvasNodeDoc | null
+  selectedNodeIds?: readonly string[]
+  boardNodes?: readonly CanvasNodeDoc[]
+  boardEdges?: readonly CanvasEdgeDoc[]
+}>(), {
+  selectedNodeIds: () => [],
+  boardNodes: () => [],
+  boardEdges: undefined,
+})
+
+const emit = defineEmits<{
+  close: []
+  focusGroup: [groupId: string]
+  openBatchQueue: [shotIds: string[]]
+  applyNodePrompt: [nodeId: string, text: string, mode: 'replace' | 'append']
+  createNoteFromText: [text: string]
+  createDraftFromText: [text: string]
+  reloadBoard: []
+}>()
+
+const inputRef = ref<HTMLTextAreaElement | null>(null)
+const promptInput = ref('')
+const advancedOpen = ref(false)
+const contextDetached = ref(false)
+const optimizeScopeDetached = ref(false)
+const expandedShotIndex = ref<number | null>(null)
+const expandedPatchItemId = ref<string | null>(null)
+const showBlueprintAfterApply = ref(false)
+const showPatchAfterApply = ref(false)
+const uncheckedPatchItemIds = ref<Set<string>>(new Set())
+const copied = ref(false)
+
+const hasBoardNodes = computed(() => props.boardNodes.length > 0)
+
+watch(hasBoardNodes, has => {
+  if (!has && props.director.mode.value === 'optimize') {
+    props.director.mode.value = 'storyboard'
+  }
+})
+
+watch(
+  () => props.director.lastCreated.value,
+  created => {
+    if (created) {
+      showBlueprintAfterApply.value = false
+      promptInput.value = ''
+    }
+  },
+)
+
+watch(
+  () => props.director.lastPatchApplied.value,
+  applied => {
+    if (applied) {
+      showPatchAfterApply.value = false
+      promptInput.value = ''
+    }
+  },
+)
+
+watch(
+  () => props.director.patchPlan.value,
+  (next, prev) => {
+    if (!next || !prev) {
+      uncheckedPatchItemIds.value = new Set()
+      expandedPatchItemId.value = null
+    }
+  },
+)
+
+watch(
+  () => props.director.isRunning.value,
+  running => {
+    if (running && props.director.mode.value === 'optimize') {
+      uncheckedPatchItemIds.value = new Set()
+      expandedPatchItemId.value = null
+    }
+  },
+)
+
+watch(
+  () => props.selectedNode?.id,
+  () => {
+    contextDetached.value = false
+  },
+)
+
+watch(
+  () => props.selectedNodeIds.join(','),
+  () => {
+    optimizeScopeDetached.value = false
+  },
+)
+
+watch(
+  () => props.open,
+  async isOpen => {
+    if (!isOpen) return
+    void props.director.ensureReady()
+    await nextTick()
+    inputRef.value?.focus()
+  },
+)
+
+const activeOptimizeSelectionIds = computed<string[]>(() => {
+  if (optimizeScopeDetached.value) return []
+  const existingIds = new Set(props.boardNodes.map(n => n.id))
+  const raw = props.selectedNodeIds.length
+    ? props.selectedNodeIds
+    : props.selectedNode
+      ? [props.selectedNode.id]
+      : []
+  return raw.filter(id => existingIds.has(id))
+})
+
+const activeContextNode = computed<CanvasNodeDoc | null>(() => {
+  if (contextDetached.value || !props.selectedNode) return null
+  if (props.selectedNode.kind === 'group') return null
+  return props.selectedNode
+})
+
+const canAttachMediaSource = computed(() => {
+  const n = activeContextNode.value
+  return Boolean(n && (n.kind === 'image' || n.kind === 'video' || n.kind === 'video-draft'))
+})
+
+const canPolishContextNode = computed(() => {
+  const n = activeContextNode.value
+  return Boolean(n && (n.kind === 'note' || n.kind === 'video-draft'))
+})
+
+const hasAdvancedOptions = computed(() => {
+  if (props.director.mode.value === 'storyboard') return true
+  return Boolean(props.director.selectedModel.value?.model.capabilities.supports_thinking)
+})
+
+const isPartialBlueprint = computed(() =>
+  Boolean(
+    props.director.blueprint.value &&
+      !props.director.isRunning.value &&
+      (props.director.blueprintIncomplete.value ||
+        !props.director.blueprint.value.complete ||
+        props.director.status.value === 'aborted'),
+  ),
+)
+
+const isPartialPatch = computed(() =>
+  Boolean(
+    props.director.patchPlan.value &&
+      !props.director.isRunning.value &&
+      (props.director.patchIncomplete.value ||
+        !props.director.patchPlan.value.complete ||
+        props.director.status.value === 'aborted'),
+  ),
+)
+
+const allPatchItemIds = computed<string[]>(() => {
+  const plan = props.director.patchPlan.value
+  if (!plan) return []
+  return [
+    ...plan.updates.map(item => item.itemId),
+    ...plan.addAnchors.map(item => item.itemId),
+    ...plan.appendShots.map(item => item.itemId),
+  ]
+})
+
+const totalPatchItemCount = computed(() => allPatchItemIds.value.length)
+
+const selectedPatchItemIds = computed<Set<string>>(() => {
+  const unchecked = uncheckedPatchItemIds.value
+  return new Set(allPatchItemIds.value.filter(id => !unchecked.has(id)))
+})
+
+const patchSelectionIssue = computed<string>(() => {
+  const plan = props.director.patchPlan.value
+  if (!plan || props.director.isRunning.value || props.director.lastPatchApplied.value) return ''
+  if (selectedPatchItemIds.value.size === 0) return ''
+  const liveDoc = {
+    viewport: { x: 0, y: 0, zoom: 1 },
+    nodes: [...props.boardNodes],
+    edges: props.boardEdges ? [...props.boardEdges] : [],
+  }
+  const checked = validateAndBuildDirectorPatchRequest(
+    plan,
+    selectedPatchItemIds.value,
+    { revision: 1 },
+    liveDoc,
+    props.boardEdges ? props.director.getLastPatchGraphContext() : null,
+  )
+  return checked.ok ? '' : checked.error
+})
+
+const patchAppliedHeadline = computed(() => {
+  const applied = props.director.lastPatchApplied.value
+  if (!applied) return ''
+  const parts: string[] = []
+  if (applied.updated_node_ids.length) parts.push(`优化 ${applied.updated_node_ids.length} 项`)
+  if (applied.created_anchor_ids.length) parts.push(`新增 ${applied.created_anchor_ids.length} 设定`)
+  if (applied.created_shot_ids.length) parts.push(`续写 ${applied.created_shot_ids.length} 镜`)
+  return parts.length ? `已应用：${parts.join(' · ')}` : '已应用到画布'
+})
+
+const contextPrefix = computed(() => {
+  if (props.director.mode.value === 'assistant') return '润色目标'
+  return canAttachMediaSource.value ? '首帧/参考' : '上下文'
+})
+
+const inputPlaceholder = computed(() => {
+  if (props.director.mode.value === 'storyboard') {
+    return '一句话描述画面或故事，生成整组分镜… (⌘Enter)'
+  }
+  if (props.director.mode.value === 'optimize') {
+    return '告诉导演怎么改，如：节奏再紧凑些、接在第 4 镜后续写 2 镜… (⌘Enter)'
+  }
+  if (canPolishContextNode.value) {
+    return '输入改写指令，如：改成手持跟拍、加强雨夜霓虹反光…'
+  }
+  return '询问运镜建议、提示词扩写或分镜思路…'
+})
+
+const submitLabel = computed(() => {
+  if (props.director.mode.value === 'storyboard') return '生成分镜'
+  if (props.director.mode.value === 'optimize') return '分析并建议'
+  return '发送'
+})
+
+const statusLabel = computed(() => {
+  if (props.director.status.value === 'thinking') return '深度思考中…'
+  if (props.director.status.value === 'streaming') {
+    if (props.director.mode.value === 'storyboard') return '正在规划分镜…'
+    if (props.director.mode.value === 'optimize') return '正在分析画布并生成调优建议…'
+    return '正在生成…'
+  }
+  return '连接模型中…'
+})
+
+const canSubmit = computed(() => {
+  return (
+    Boolean(promptInput.value.trim()) &&
+    !props.director.isRunning.value &&
+    !props.director.applying.value &&
+    props.director.directorEnabled.value &&
+    props.director.modelOptions.value.length > 0
+  )
+})
+
+const boundSourceMissing = computed(() => {
+  const src = props.director.boundStoryboardSource.value
+  if (!src) return false
+  return !props.boardNodes.some(
+    n => n.id === src.id && (n.kind === 'image' || n.kind === 'video' || n.kind === 'video-draft'),
+  )
+})
+
+function isPatchItemChecked(itemId: string): boolean {
+  return !uncheckedPatchItemIds.value.has(itemId)
+}
+
+function togglePatchItem(itemId: string): void {
+  const next = new Set(uncheckedPatchItemIds.value)
+  if (next.has(itemId)) {
+    next.delete(itemId)
+  } else {
+    next.add(itemId)
+  }
+  uncheckedPatchItemIds.value = next
+}
+
+function toggleAllPatchItems(): void {
+  if (selectedPatchItemIds.value.size === totalPatchItemCount.value) {
+    uncheckedPatchItemIds.value = new Set(allPatchItemIds.value)
+  } else {
+    uncheckedPatchItemIds.value = new Set()
+  }
+}
+
+function fallbackKindLabel(kind: CanvasNodeKind): string {
+  switch (kind) {
+    case 'image':
+      return '生图原图'
+    case 'video':
+      return '视频成片'
+    case 'video-draft':
+      return '视频分镜'
+    case 'note':
+      return '设定便签'
+    default:
+      return '节点'
+  }
+}
+
+function shortTitle(title: string): string {
+  const t = title.trim()
+  return t.length > 10 ? `${t.slice(0, 10)}…` : t || '原节点'
+}
+
+function shotLinkBadge(continuity: CanvasStoryboardContinuity, idx: number): string {
+  const src = props.director.boundStoryboardSource.value
+  if (src && !boundSourceMissing.value && src.edgeRole === 'reference') {
+    return '参考图'
+  }
+  return continuity === 'continue_prev' && idx > 0 ? '沿用输入' : '起镜'
+}
+
+function formatTokenCount(total: number): string {
+  if (total >= 1000) return `${(total / 1000).toFixed(1)}k`
+  return String(total)
+}
+
+function switchMode(next: DirectorMode): void {
+  props.director.mode.value = next
+  expandedShotIndex.value = null
+  expandedPatchItemId.value = null
+}
+
+function selectPreset(id: string, defaultShots: number): void {
+  props.director.presetId.value = id
+  if (SHOT_COUNT_CHOICES.includes(defaultShots as (typeof SHOT_COUNT_CHOICES)[number])) {
+    props.director.shotCount.value = defaultShots
+  }
+}
+
+function useExample(sample: string): void {
+  promptInput.value = sample
+  void nextTick(() => inputRef.value?.focus())
+}
+
+async function handleSubmit(): Promise<void> {
+  const text = promptInput.value.trim()
+  if (!text || !canSubmit.value) return
+  expandedShotIndex.value = null
+  expandedPatchItemId.value = null
+  if (props.director.mode.value === 'storyboard') {
+    const source = canAttachMediaSource.value ? activeContextNode.value : null
+    await props.director.generateStoryboard(text, source)
+  } else if (props.director.mode.value === 'optimize') {
+    await props.director.analyzeAndPlanPatch(text, activeOptimizeSelectionIds.value)
+  } else {
+    const target = canPolishContextNode.value ? activeContextNode.value : null
+    await props.director.askAssistant(text, target, 'custom')
+  }
+}
+
+async function handleRegenerate(): Promise<void> {
+  const idea = props.director.lastIdea.value || promptInput.value.trim()
+  if (!idea) return
+  expandedShotIndex.value = null
+  const source = canAttachMediaSource.value ? activeContextNode.value : null
+  await props.director.generateStoryboard(idea, source)
+}
+
+async function handleQuickOptimize(instruction: string): Promise<void> {
+  if (props.director.isRunning.value || props.director.applying.value) return
+  expandedPatchItemId.value = null
+  await props.director.analyzeAndPlanPatch(instruction, activeOptimizeSelectionIds.value)
+}
+
+async function handleRegenerateOptimize(): Promise<void> {
+  const instruction = props.director.lastOptimizeInstruction.value || promptInput.value.trim()
+  if (!instruction) return
+  expandedPatchItemId.value = null
+  await props.director.analyzeAndPlanPatch(instruction, activeOptimizeSelectionIds.value)
+}
+
+async function handleQuickPolish(action: Exclude<PolishActionId, 'custom'>): Promise<void> {
+  const target = activeContextNode.value
+  if (!target || !canPolishContextNode.value) return
+  await props.director.quickPolishNode(target, action)
+}
+
+async function handleApply(): Promise<void> {
+  await props.director.applyBlueprintToCanvas()
+}
+
+async function handleApplyPatch(): Promise<void> {
+  if (selectedPatchItemIds.value.size === 0) return
+  await props.director.applyPatchPlanToCanvas(selectedPatchItemIds.value)
+}
+
+async function copyAssistantText(): Promise<void> {
+  const text = props.director.assistantText.value.trim()
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+    copied.value = true
+    setTimeout(() => {
+      copied.value = false
+    }, 1500)
+  } catch {
+    // Ignore clipboard unavailability
+  }
+}
+
+function onInputKeydown(event: KeyboardEvent): void {
+  if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+    event.preventDefault()
+    void handleSubmit()
+  }
+}
+
+function focusInput(): void {
+  void nextTick(() => inputRef.value?.focus())
+}
+
+defineExpose({ focusInput })
+</script>

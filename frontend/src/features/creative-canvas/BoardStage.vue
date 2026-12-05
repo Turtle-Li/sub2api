@@ -52,6 +52,9 @@
           :target-y="slotProps.targetY"
           :source-position="slotProps.sourcePosition"
           :target-position="slotProps.targetPosition"
+          :source-height="nodeHeightOf(slotProps.source)"
+          :target-height="nodeHeightOf(slotProps.target)"
+          :obstacles="edgeObstaclesOf(slotProps.source, slotProps.target)"
           :selected="slotProps.selected"
           :label="slotProps.label"
           :data="edgeDataOf(slotProps.data)"
@@ -158,6 +161,15 @@
         <button type="button" class="cc-btn is-sm" title="纵向等距分布" @click="onAlign('distribute-y')">纵向等距</button>
       </template>
       <span class="cc-multi-bar-sep" aria-hidden="true" />
+      <button
+        v-if="selectedDraftIds.length >= 2"
+        type="button"
+        class="cc-btn is-sm is-primary"
+        title="按序送往视频工作台确认生成（不自动扣费）"
+        @click="emit('openBatchQueue', [...selectedDraftIds])"
+      >
+        批量生成 ({{ selectedDraftIds.length }})
+      </button>
       <button type="button" class="cc-btn is-sm" title="复制所选节点" @click="emit('duplicateNodes', [...selectedNodeIds])">复制</button>
       <button type="button" class="cc-btn is-sm is-danger" title="删除所选节点" @click="emit('removeNodes', [...selectedNodeIds])">删除</button>
     </div>
@@ -327,6 +339,7 @@ import {
   isValidCanvasConnection,
 } from './document'
 import type { CanvasImageThumbCache } from './imageThumbCache'
+import type { CanvasEdgeObstacle } from './edgePath'
 import CanvasEdge from './CanvasEdge.vue'
 import CanvasMiniMap from './CanvasMiniMap.vue'
 import GroupCanvasNode from './nodes/GroupCanvasNode.vue'
@@ -413,6 +426,7 @@ const emit = defineEmits<{
   duplicateNodes: [ids: string[]]
   alignNodes: [ids: string[], mode: 'left' | 'center-x' | 'top' | 'center-y' | 'distribute-x' | 'distribute-y']
   removeNodes: [ids: string[]]
+  openBatchQueue: [shotIds: string[]]
   commitEdit: []
   changeViewport: [viewport: CanvasViewport]
 }>()
@@ -456,6 +470,12 @@ const gridStyle = computed(() => {
   }
 })
 const selectedNodeIds = computed(() => flowNodes.value.filter(n => n.selected).map(n => n.id))
+const selectedDraftIds = computed(() => {
+  const selected = new Set(selectedNodeIds.value)
+  return props.doc.nodes
+    .filter(node => node.kind === 'video-draft' && selected.has(node.id))
+    .map(node => node.id)
+})
 const multiSelectedCount = computed(() => selectedNodeIds.value.length)
 
 const contextMenuNode = computed<CanvasNodeDoc | null>(() => {
@@ -548,6 +568,38 @@ function edgeDataOf(data: unknown): FlowEdgeData | undefined {
 
 function edgeStyleOf(style: unknown): CSSProperties | undefined {
   return style && typeof style === 'object' ? (style as CSSProperties) : undefined
+}
+
+const cardObstacleEntries = computed(() =>
+  props.doc.nodes
+    .filter(node => node.kind !== 'group')
+    .map(node => {
+      const w = node.width ?? DEFAULT_NODE_WIDTH
+      const h = node.height ?? DEFAULT_NODE_HEIGHT[node.kind]
+      return {
+        id: node.id,
+        height: h,
+        rect: { left: node.x, top: node.y, right: node.x + w, bottom: node.y + h } as CanvasEdgeObstacle,
+      }
+    }),
+)
+
+const nodeHeightMap = computed(() => {
+  const map = new Map<string, number>()
+  for (const entry of cardObstacleEntries.value) {
+    map.set(entry.id, entry.height)
+  }
+  return map
+})
+
+function nodeHeightOf(nodeId: string): number | undefined {
+  return nodeHeightMap.value.get(nodeId)
+}
+
+function edgeObstaclesOf(sourceId: string, targetId: string): readonly CanvasEdgeObstacle[] {
+  return cardObstacleEntries.value
+    .filter(entry => entry.id !== sourceId && entry.id !== targetId)
+    .map(entry => entry.rect)
 }
 
 function branchCountOf(sourceNodeId: string): number {

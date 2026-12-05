@@ -15,6 +15,7 @@
         :last-saved-at="editor.lastSavedAt.value"
         :has-saved-in-session="editor.hasSavedInSession.value"
         :focus-mode="focusMode"
+        :director-open="directorOpen"
         :can-undo="editor.canUndo.value"
         :can-redo="editor.canRedo.value"
         :can-create-draft="Boolean(activeBranchSourceId)"
@@ -31,6 +32,7 @@
         @add-group="handleAddGroup"
         @auto-layout="handleAutoLayout"
         @open-reel="handleOpenReel"
+        @toggle-director="toggleDirectorDock"
         @create-draft="handleCreateDraftFromTopbar"
         @add-root-draft="handleAddRootDraft"
         @compare="handleCompareFromTopbar"
@@ -71,9 +73,51 @@
 
       <div v-else-if="noticeMessage" class="cc-banner" role="status" aria-live="polite">
         <span>{{ noticeMessage }}</span>
-        <button type="button" class="cc-btn is-sm" @click="clearNotice">
-          知道了
-        </button>
+        <div class="cc-banner-actions">
+          <button
+            v-for="act in noticeActions"
+            :key="act.label"
+            type="button"
+            class="cc-btn is-sm"
+            :class="{ 'is-primary': act.primary }"
+            @click="runNoticeAction(act)"
+          >
+            {{ act.label }}
+          </button>
+          <button type="button" class="cc-btn is-sm" @click="clearNotice">
+            知道了
+          </button>
+        </div>
+      </div>
+
+      <div v-else-if="pendingBatchQueueIds.length > 0" class="cc-banner cc-batch-queue-banner" role="status" aria-live="polite">
+        <span v-if="pendingBatchQueueHeadNode">
+          待确认分镜队列（剩 {{ pendingBatchQueueIds.length }} 镜）：下一镜「{{ pendingBatchQueueHeadNode.title || '视频分镜' }}」
+        </span>
+        <span v-else>
+          待确认分镜队列（剩 {{ pendingBatchQueueIds.length }} 镜）：队首分镜已从画布移除
+        </span>
+        <div class="cc-banner-actions">
+          <button
+            v-if="pendingBatchQueueHeadNode"
+            type="button"
+            class="cc-btn is-sm is-primary"
+            @click="advancePendingBatchQueue"
+          >
+            去工作台确认下一镜
+          </button>
+          <button
+            v-else
+            type="button"
+            class="cc-btn is-sm is-primary"
+            @click="skipMissingBatchQueueHead"
+          >
+            跳过已移除队首
+          </button>
+          <button type="button" class="cc-btn is-sm" @click="clearPendingBatchQueue">
+            清空队列
+          </button>
+        </div>
       </div>
 
       <BoardEmptyState
@@ -128,6 +172,7 @@
         @duplicate-nodes="handleDuplicateNodes"
         @align-nodes="handleAlignNodes"
         @remove-nodes="handleRemoveNodes"
+        @open-batch-queue="openBatchQueue"
         @commit-edit="editor.commit()"
         @change-viewport="editor.changeViewport"
       >
@@ -139,7 +184,15 @@
             aria-label="空白画布快捷入口"
           >
             <div class="cc-empty-stage-card">
-              <div class="cc-empty-stage-grid">
+              <div class="cc-empty-stage-grid is-four">
+                <button type="button" class="cc-start-tile is-director" @click="openDirectorForStoryboard">
+                  <span class="cc-start-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="currentColor">
+                      <path d="M12 2.5 14.4 9.6 21.5 12 14.4 14.4 12 21.5 9.6 14.4 2.5 12 9.6 9.6Z" />
+                    </svg>
+                  </span>
+                  <span class="cc-start-title">AI 一句话分镜</span>
+                </button>
                 <button type="button" class="cc-start-tile is-draft" @click="handleAddRootDraft">
                   <span class="cc-start-icon" aria-hidden="true">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -210,6 +263,7 @@
             :branch-count="selectedBranchCount"
             :takes="selectedTakes"
             :durations="durations"
+            :director-busy="director.isRunning.value"
             @close="closeInspector"
             @locate-node="handleLocateNode"
             @update-title="handleUpdateTitle"
@@ -225,6 +279,7 @@
             @duplicate-node="id => handleDuplicateNodes([id])"
             @remove-edge="handleRemoveEdge"
             @remove-node="handleRemoveNode"
+            @ai-polish="handleInspectorAiPolish"
           />
           <button
             v-else-if="selectedNode"
@@ -235,6 +290,23 @@
           >
             属性 · {{ selectedNode.title || '已选节点' }}
           </button>
+
+          <CanvasDirectorDock
+            ref="directorDockRef"
+            :open="directorOpen"
+            :director="director"
+            :selected-node="selectedNode"
+            :selected-node-ids="directorSelectedNodeIds"
+            :board-nodes="editor.doc.value.nodes"
+            :board-edges="editor.doc.value.edges"
+            @close="directorOpen = false"
+            @focus-group="handleLocateNode"
+            @open-batch-queue="openBatchQueue"
+            @apply-node-prompt="handleApplyDirectorPrompt"
+            @create-note-from-text="handleCreateNoteFromText"
+            @create-draft-from-text="handleCreateDraftFromText"
+            @reload-board="handleReloadBoard"
+          />
         </template>
       </BoardStage>
     </section>
@@ -291,6 +363,15 @@
       @locate-node="id => { reelOpen = false; handleLocateNode(id) }"
     />
 
+    <BatchRenderQueueModal
+      :open="batchQueueOpen"
+      :shots="batchQueueShots"
+      :completed-map="completedDraftMap"
+      :blocked-reasons="batchQueueBlockedReasons"
+      @close="batchQueueOpen = false"
+      @start-queue="handleStartBatchQueue"
+    />
+
     <CanvasAssetImportModal
       :open="importModalOpen"
       :initial-tab="importModalTab"
@@ -340,12 +421,16 @@ import BoardEmptyState from '@/features/creative-canvas/BoardEmptyState.vue'
 import BoardStage from '@/features/creative-canvas/BoardStage.vue'
 import BoardSwitcherModal from '@/features/creative-canvas/BoardSwitcherModal.vue'
 import BoardTopbar, { type SearchableNodeEntry } from '@/features/creative-canvas/BoardTopbar.vue'
+import BatchRenderQueueModal from '@/features/creative-canvas/BatchRenderQueueModal.vue'
 import BranchCompareModal from '@/features/creative-canvas/BranchCompareModal.vue'
 import CanvasAssetImportModal from '@/features/creative-canvas/CanvasAssetImportModal.vue'
 import CanvasConfirmModal from '@/features/creative-canvas/CanvasConfirmModal.vue'
+import CanvasDirectorDock from '@/features/creative-canvas/CanvasDirectorDock.vue'
 import CanvasInspector from '@/features/creative-canvas/CanvasInspector.vue'
+import type { PolishActionId } from '@/features/creative-canvas/directorProtocol'
 import ImageLightboxModal from '@/features/creative-canvas/ImageLightboxModal.vue'
 import StoryboardReelModal from '@/features/creative-canvas/StoryboardReelModal.vue'
+import { useCanvasDirector } from '@/features/creative-canvas/useCanvasDirector'
 import type { StudioOriginal } from '@/features/image-studio/workspaceAPI'
 import {
   canRemoveNodes,
@@ -358,8 +443,13 @@ import {
   findUpstreamChain,
   getNodeDimensions,
   isCanvasUuid,
+  resolveDraftLineage,
   sanitizeDocument,
 } from '@/features/creative-canvas/document'
+import {
+  readCanvasBatchQueue,
+  writeCanvasBatchQueue,
+} from '@/features/creative-canvas/handoff'
 import { createCanvasImageThumbCache } from '@/features/creative-canvas/imageThumbCache'
 import {
   buildBranchLabelMap,
@@ -392,10 +482,15 @@ const posterRevision = ref(0)
 const topbarRef = ref<InstanceType<typeof BoardTopbar>>()
 const stageRef = ref<InstanceType<typeof BoardStage>>()
 const deliveryRef = ref<InstanceType<typeof VideoDelivery>>()
+const directorDockRef = ref<InstanceType<typeof CanvasDirectorDock>>()
 const selectedNodeId = ref<string | null>(null)
 const selectedEdgeId = ref<string | null>(null)
 const multiSelectedIds = ref<string[]>([])
 const inspectorOpen = ref(false)
+const directorOpen = ref(false)
+const batchQueueOpen = ref(false)
+const batchQueueShotIds = ref<string[]>([])
+const pendingBatchQueueIds = ref<string[]>([])
 const focusMode = ref(false)
 const compareParentId = ref<string | null>(null)
 const lightboxNodeId = ref<string | null>(null)
@@ -404,7 +499,14 @@ const createModalOpen = ref(false)
 const switcherModalOpen = ref(false)
 const importModalOpen = ref(false)
 const importModalTab = ref<'image' | 'video'>('image')
+interface BannerNoticeAction {
+  readonly label: string
+  readonly primary?: boolean
+  readonly run: () => void
+}
+
 const noticeMessage = ref('')
+const noticeActions = ref<readonly BannerNoticeAction[]>([])
 let noticeTimer: ReturnType<typeof setTimeout> | null = null
 let pendingFitBoardId: string | null = null
 
@@ -414,20 +516,38 @@ function clearNotice() {
     noticeTimer = null
   }
   noticeMessage.value = ''
+  noticeActions.value = []
 }
 
-function showNotice(message: string) {
+function showNotice(message: string, actions: readonly BannerNoticeAction[] = []) {
   clearNotice()
   noticeMessage.value = message
+  noticeActions.value = actions
   noticeTimer = setTimeout(() => {
     noticeTimer = null
     noticeMessage.value = ''
-  }, 4500)
+    noticeActions.value = []
+  }, actions.length ? 9000 : 4500)
+}
+
+function runNoticeAction(action: BannerNoticeAction) {
+  clearNotice()
+  action.run()
 }
 
 function fitStageAll() {
   const stage = stageRef.value as (InstanceType<typeof BoardStage> & { fitAll?: () => void }) | undefined
   stage?.fitAll?.()
+}
+
+function scheduleStageViewport(fn: () => void) {
+  void nextTick(() => {
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => fn())
+    } else {
+      fn()
+    }
+  })
 }
 const confirmState = ref<{
   open: boolean
@@ -603,9 +723,301 @@ const hasAnyModalOpen = computed(() =>
       importModalOpen.value ||
       confirmState.value.open ||
       lightboxNodeId.value ||
-      reelOpen.value,
+      reelOpen.value ||
+      batchQueueOpen.value,
   ),
 )
+
+const directorSelectedNodeIds = computed<string[]>(() => {
+  if (multiSelectedIds.value.length > 0) return [...multiSelectedIds.value]
+  if (selectedNodeId.value) return [selectedNodeId.value]
+  return []
+})
+
+const director = useCanvasDirector({
+  getBoard: () => editor.board.value,
+  getDoc: () => editor.doc.value,
+  getNotes: () => editor.doc.value.nodes.filter(n => n.kind === 'note'),
+  applyStoryboard: buildPayload => editor.applyStoryboard(buildPayload),
+  applyDirectorPatch: buildPayload => editor.applyDirectorPatch(buildPayload),
+  onApplied: created => {
+    directorOpen.value = false
+    const shotIds = [...created.shot_node_ids]
+    const actions: BannerNoticeAction[] = []
+    if (shotIds.length) {
+      actions.push({
+        label: '批量送往生成',
+        primary: true,
+        run: () => openBatchQueue(shotIds),
+      })
+    }
+    if (editor.canUndo.value) {
+      actions.push({
+        label: '撤销',
+        run: () => editor.undo(),
+      })
+    }
+    actions.push({
+      label: '继续调优',
+      run: () => {
+        director.mode.value = 'optimize'
+        directorOpen.value = true
+        void nextTick(() => directorDockRef.value?.focusInput())
+      },
+    })
+    showNotice(`已落盘 1 组 ${shotIds.length} 个分镜（未触发扣费）。`, actions)
+    const createdTotal = shotIds.length + created.anchor_node_ids.length + (created.group_id ? 1 : 0)
+    const isSoleGroup = editor.doc.value.nodes.length <= createdTotal + 1
+    scheduleStageViewport(() => {
+      if (isSoleGroup || !created.group_id) {
+        fitStageAll()
+      } else {
+        handleLocateNode(created.group_id)
+      }
+    })
+  },
+  onPatchApplied: applied => {
+    directorOpen.value = false
+    const parts: string[] = []
+    if (applied.updated_node_ids.length) parts.push(`优化 ${applied.updated_node_ids.length} 项`)
+    if (applied.created_anchor_ids.length) parts.push(`新增 ${applied.created_anchor_ids.length} 设定`)
+    if (applied.created_shot_ids.length) parts.push(`续写 ${applied.created_shot_ids.length} 镜`)
+    const summary = parts.length ? `已应用：${parts.join(' · ')}（⌘Z 可撤销）。` : '已应用导演调优方案（⌘Z 可撤销）。'
+    const appendedIds = [...applied.created_shot_ids]
+    const actions: BannerNoticeAction[] = []
+    if (appendedIds.length) {
+      actions.push({
+        label: '批量送往生成',
+        primary: true,
+        run: () => openBatchQueue(appendedIds),
+      })
+    }
+    if (editor.canUndo.value) {
+      actions.push({
+        label: '撤销',
+        run: () => editor.undo(),
+      })
+    }
+    actions.push({
+      label: '打开 AI 导演',
+      run: () => {
+        director.mode.value = 'optimize'
+        directorOpen.value = true
+        void nextTick(() => directorDockRef.value?.focusInput())
+      },
+    })
+    showNotice(summary, actions)
+    scheduleStageViewport(() => {
+      if (editor.doc.value.nodes.length <= 16) {
+        fitStageAll()
+      } else if (applied.created_shot_ids[0]) {
+        handleLocateNode(applied.created_shot_ids[0])
+      } else if (applied.updated_node_ids[0]) {
+        handleLocateNode(applied.updated_node_ids[0])
+      }
+    })
+  },
+})
+
+const completedDraftMap = computed<Record<string, boolean>>(() => {
+  const map: Record<string, boolean> = {}
+  const attempts = editor.board.value?.attempts ?? []
+  for (const node of editor.doc.value.nodes) {
+    if (node.kind !== 'video-draft') continue
+    const takes = buildTakesForDraft(node, attempts)
+    map[node.id] = takes.some(t => !t.unavailable && t.job?.status === 'completed')
+  }
+  return map
+})
+
+const batchQueueBlockedReasons = computed<Record<string, string>>(() => {
+  const map: Record<string, string> = {}
+  const currentBoard = editor.board.value
+  const currentDoc = editor.doc.value
+  for (const node of currentDoc.nodes) {
+    if (node.kind !== 'video-draft') continue
+    const incoming = findIncomingMediaEdges(currentDoc, node.id)
+    const serverInput = currentBoard?.inputs?.[node.id]
+    if (
+      incoming.some(item => item.role === 'reference') ||
+      Boolean(serverInput?.references?.length)
+    ) {
+      map[node.id] = '含参考图连线，视频工作台暂不支持自动带入，请断开参考图或复制提示词手动带图'
+      continue
+    }
+    if (
+      incoming.some(item => item.role === 'last_frame') ||
+      Boolean(serverInput?.last_frame)
+    ) {
+      map[node.id] = '含尾帧多输入连线，请断开尾帧连线或在视频工作台手动上传尾帧'
+      continue
+    }
+    if (serverInput && serverInput.available === false) {
+      map[node.id] = '上游关联素材已失效或失去访问权限'
+      continue
+    }
+    const lineage = resolveDraftLineage(currentDoc, node.id)
+    if (lineage.mode === 'direct-image' && lineage.parentNode) {
+      if (currentBoard?.assets[lineage.parentNode.id]?.available !== true) {
+        map[node.id] = '关联原图已过期或失去访问权限'
+        continue
+      }
+    } else if (lineage.originNode?.kind === 'video') {
+      const asset = currentBoard?.assets[lineage.originNode.id]
+      if (asset?.available !== true || asset.job?.status !== 'completed') {
+        map[node.id] = '关联视频作品不可用或尚未完成'
+      }
+    }
+  }
+  return map
+})
+
+const batchQueueShots = computed<CanvasNodeDoc[]>(() => {
+  const byId = new Map(editor.doc.value.nodes.map(n => [n.id, n]))
+  if (batchQueueShotIds.value.length > 0) {
+    return batchQueueShotIds.value
+      .map(id => byId.get(id))
+      .filter((n): n is CanvasNodeDoc => Boolean(n && n.kind === 'video-draft'))
+  }
+  return editor.doc.value.nodes.filter(n => n.kind === 'video-draft')
+})
+
+const pendingBatchQueueHeadNode = computed<CanvasNodeDoc | null>(() => {
+  const headId = pendingBatchQueueIds.value[0]
+  if (!headId) return null
+  return editor.doc.value.nodes.find(n => n.id === headId && n.kind === 'video-draft') ?? null
+})
+
+function persistPendingBatchQueue(ids: string[], boardIdOverride?: string, userIdOverride?: number): void {
+  const uid = userIdOverride ?? authStore.user?.id
+  const bid = boardIdOverride ?? editor.board.value?.id
+  if (!uid || !bid) return
+  writeCanvasBatchQueue(uid, bid, ids)
+  if (authStore.user?.id === uid && editor.board.value?.id === bid) {
+    pendingBatchQueueIds.value = ids
+  }
+}
+
+function restorePendingBatchQueue(): void {
+  const uid = authStore.user?.id
+  const bid = editor.board.value?.id
+  if (!uid || !bid) {
+    pendingBatchQueueIds.value = []
+    return
+  }
+  pendingBatchQueueIds.value = readCanvasBatchQueue(uid, bid)
+}
+
+function clearPendingBatchQueue(): void {
+  persistPendingBatchQueue([])
+}
+
+function toggleDirectorDock(): void {
+  const nextOpen = !directorOpen.value
+  if (nextOpen && !director.isRunning.value) {
+    const hasNodes = editor.doc.value.nodes.length > 0
+    const hasPendingDraft = Boolean(
+      (director.blueprint.value && !director.lastCreated.value) ||
+        (director.patchPlan.value && !director.lastPatchApplied.value) ||
+        director.assistantText.value,
+    )
+    if (!hasPendingDraft) {
+      director.mode.value = hasNodes ? 'optimize' : 'storyboard'
+    }
+  }
+  directorOpen.value = nextOpen
+  if (directorOpen.value) {
+    void nextTick(() => directorDockRef.value?.focusInput())
+  }
+}
+
+function openDirectorForStoryboard(): void {
+  director.mode.value = 'storyboard'
+  directorOpen.value = true
+  void nextTick(() => directorDockRef.value?.focusInput())
+}
+
+function handleInspectorAiPolish(nodeId: string, action: PolishActionId): void {
+  const node = editor.doc.value.nodes.find(n => n.id === nodeId)
+  if (!node || (node.kind !== 'note' && node.kind !== 'video-draft')) return
+  selectedNodeId.value = node.id
+  director.mode.value = 'assistant'
+  directorOpen.value = true
+  if (action === 'custom') {
+    void nextTick(() => directorDockRef.value?.focusInput())
+    return
+  }
+  void director.quickPolishNode(node, action)
+}
+
+function handleApplyDirectorPrompt(nodeId: string, text: string, mode: 'replace' | 'append'): void {
+  const node = editor.doc.value.nodes.find(n => n.id === nodeId)
+  if (!node) return
+  const clean = text.trim()
+  if (!clean) return
+  const nextPrompt =
+    mode === 'append' && node.prompt?.trim()
+      ? `${node.prompt.trim()}\n${clean}`
+      : clean
+  editor.changeNode(nodeId, { prompt: nextPrompt })
+  editor.commit()
+  showNotice(mode === 'replace' ? '已替换节点提示词（⌘Z 可撤销）。' : '已追加到节点提示词（⌘Z 可撤销）。')
+}
+
+function handleCreateNoteFromText(text: string): void {
+  const clean = text.trim()
+  if (!clean) return
+  const pos = stageRef.value?.getSuggestedPosition()
+  const id = editor.addNote(pos)
+  if (!id) return
+  editor.changeNode(id, { title: 'AI 设定便签', prompt: clean })
+  editor.commit()
+  selectedNodeId.value = id
+  void nextTick(() => handleLocateNode(id))
+}
+
+function handleCreateDraftFromText(text: string): void {
+  const clean = text.trim()
+  if (!clean) return
+  const pos = stageRef.value?.getSuggestedPosition()
+  const id = editor.addRootDraft(pos)
+  if (!id) return
+  editor.changeNode(id, { title: 'AI 分镜草稿', prompt: clean })
+  editor.commit()
+  selectedNodeId.value = id
+  void nextTick(() => handleLocateNode(id))
+}
+
+function openBatchQueue(shotIds?: string[]): void {
+  batchQueueShotIds.value = Array.isArray(shotIds) && shotIds.length ? [...shotIds] : []
+  batchQueueOpen.value = true
+}
+
+async function handleStartBatchQueue(orderedIds: string[]): Promise<void> {
+  batchQueueOpen.value = false
+  const ownerId = authStore.user?.id
+  const targetBoardId = editor.board.value?.id
+  if (!orderedIds.length || !ownerId || !targetBoardId) return
+  // Keep head shot in queue until Video Studio confirms draft status === 'ready'.
+  persistPendingBatchQueue(orderedIds, targetBoardId, ownerId)
+  await handleOpenInVideoStudio(orderedIds[0])
+}
+
+async function advancePendingBatchQueue(): Promise<void> {
+  const ownerId = authStore.user?.id
+  const targetBoardId = editor.board.value?.id
+  const headNode = pendingBatchQueueHeadNode.value
+  if (!ownerId || !targetBoardId || !headNode) return
+  persistPendingBatchQueue([...pendingBatchQueueIds.value], targetBoardId, ownerId)
+  await handleOpenInVideoStudio(headNode.id)
+}
+
+function skipMissingBatchQueueHead(): void {
+  const ownerId = authStore.user?.id
+  const targetBoardId = editor.board.value?.id
+  if (!ownerId || !targetBoardId || !pendingBatchQueueIds.value.length) return
+  persistPendingBatchQueue(pendingBatchQueueIds.value.slice(1), targetBoardId, ownerId)
+}
 
 const hasInFlightVideoJobs = computed(() => hasInFlightBoardVideoJobs(editor.board.value))
 
@@ -678,6 +1090,10 @@ watch(
       posterCache.value = createVideoPosterCache()
       thumbCache.value = createCanvasImageThumbCache(userId)
       durations.clear()
+      director.resetForOwnerChange()
+      directorOpen.value = false
+      batchQueueOpen.value = false
+      pendingBatchQueueIds.value = []
     }
     if (!userId) return
     if (previous && previous[0] === userId && previous[1] === boardId && editor.board.value?.id === boardId) {
@@ -693,10 +1109,28 @@ watch(
     compareParentId.value = null
     lightboxNodeId.value = null
     reelOpen.value = false
+    batchQueueOpen.value = false
     clearNotice()
     void openAndRestoreSelection(boardId, targetNode)
   },
   { immediate: true },
+)
+
+watch(
+  () => editor.board.value?.id,
+  nextBoardId => {
+    restorePendingBatchQueue()
+    director.onBoardChanged(nextBoardId ?? null)
+  },
+)
+
+watch(
+  () => editor.boardSessionEpoch.value,
+  (nextEpoch, prevEpoch) => {
+    if (prevEpoch !== undefined && nextEpoch !== prevEpoch) {
+      director.onBoardReloaded()
+    }
+  },
 )
 
 watch(
@@ -1294,9 +1728,9 @@ async function handleRemoveNodes(ids: string[]) {
   multiSelectedIds.value = multiSelectedIds.value.filter(id => !idSet.has(id))
 }
 
-async function handleOpenInVideoStudio(draftNodeId: string) {
+async function handleOpenInVideoStudio(draftNodeId: string): Promise<boolean> {
   compareParentId.value = null
-  await editor.toStudio(draftNodeId)
+  return await editor.toStudio(draftNodeId)
 }
 
 function handlePreviewJob(job: VideoJob, trigger: HTMLElement, nodeId?: string) {
@@ -1363,6 +1797,16 @@ function onKeydown(event: KeyboardEvent) {
       reelOpen.value = false
       return
     }
+    if (batchQueueOpen.value) {
+      event.preventDefault()
+      batchQueueOpen.value = false
+      return
+    }
+    if (directorOpen.value) {
+      event.preventDefault()
+      directorOpen.value = false
+      return
+    }
     if (compareParentId.value) {
       event.preventDefault()
       compareParentId.value = null
@@ -1387,7 +1831,8 @@ function onKeydown(event: KeyboardEvent) {
     importModalOpen.value ||
     confirmState.value.open ||
     lightboxNodeId.value ||
-    reelOpen.value
+    reelOpen.value ||
+    batchQueueOpen.value
   ) {
     return
   }

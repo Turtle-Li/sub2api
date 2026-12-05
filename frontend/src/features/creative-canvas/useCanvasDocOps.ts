@@ -28,6 +28,7 @@ import {
   sanitizeDocument,
   sanitizeImageLocator,
   sanitizeViewport,
+  sliceUnicodeCodePoints,
 } from './document'
 import type {
   CanvasDocument,
@@ -553,8 +554,8 @@ export function useCanvasDocOps(
     let changed = false
     const nodes = current.nodes.map(node => {
       if (node.id !== id) return node
-      const nextTitle = patch.title !== undefined ? patch.title.slice(0, MAX_NODE_TITLE_LENGTH) : node.title
-      const nextPrompt = patch.prompt !== undefined ? patch.prompt.slice(0, MAX_PROMPT_LENGTH) : node.prompt
+      const nextTitle = patch.title !== undefined ? sliceUnicodeCodePoints(patch.title, MAX_NODE_TITLE_LENGTH) : node.title
+      const nextPrompt = patch.prompt !== undefined ? sliceUnicodeCodePoints(patch.prompt, MAX_PROMPT_LENGTH) : node.prompt
       if (nextTitle === node.title && nextPrompt === node.prompt) return node
       changed = true
       return { ...node, title: nextTitle, prompt: nextPrompt }

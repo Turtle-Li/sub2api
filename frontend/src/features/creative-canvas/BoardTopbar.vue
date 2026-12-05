@@ -247,6 +247,21 @@
 
       <template v-else>
         <button
+          type="button"
+          class="cc-btn cc-director-trigger"
+          :class="{ 'is-active': directorOpen }"
+          :aria-pressed="directorOpen"
+          :disabled="busy"
+          title="一句话生成分镜或润色提示词"
+          @click="emit('toggleDirector')"
+        >
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true">
+            <path d="M8 1.4 9.6 6.4 14.6 8 9.6 9.6 8 14.6 6.4 9.6 1.4 8 6.4 6.4Z" />
+          </svg>
+          <span>AI 导演</span>
+        </button>
+
+        <button
           v-if="canCreateDraft"
           type="button"
           class="cc-btn is-primary"
@@ -371,6 +386,9 @@
             <button type="button" role="menuitem" class="cc-more-item cc-mobile-only" :disabled="!canSave" @click="moreOpen = false; emit('save')">
               {{ saving ? '正在保存…' : '立即保存画布' }}
             </button>
+            <button type="button" role="menuitem" class="cc-more-item" :disabled="busy" @click="moreOpen = false; emit('toggleDirector')">
+              {{ directorOpen ? '收起 AI 分镜导演' : '打开 AI 分镜导演' }}
+            </button>
             <button type="button" role="menuitem" class="cc-more-item cc-more-note-compact" :disabled="busy" @click="moreOpen = false; emit('addNote')">
               + 添加灵感便签
             </button>
@@ -457,6 +475,7 @@ const props = withDefaults(defineProps<{
   lastSavedAt?: string
   hasSavedInSession?: boolean
   focusMode?: boolean
+  directorOpen?: boolean
   canUndo: boolean
   canRedo: boolean
   canCreateDraft: boolean
@@ -471,6 +490,7 @@ const props = withDefaults(defineProps<{
   lastSavedAt: '',
   hasSavedInSession: false,
   focusMode: false,
+  directorOpen: false,
   createDraftLabel: '+ 续接下一镜',
   completedShotCount: 0,
   searchableNodes: () => [],
@@ -486,6 +506,7 @@ const emit = defineEmits<{
   addGroup: []
   autoLayout: []
   openReel: []
+  toggleDirector: []
   createDraft: []
   addRootDraft: []
   compare: []

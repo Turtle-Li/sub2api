@@ -10,8 +10,60 @@ interface StagedHandoff {
 }
 
 const STORAGE_KEY_PREFIX = 'sub2:creative-canvas:handoff:'
+const BATCH_QUEUE_KEY_PREFIX = 'sub2:creative-canvas:batch-queue:'
 
 let staged: StagedHandoff | null = null
+
+function batchQueueStorageKey(userId: number, canvasId: string): string {
+  return `${BATCH_QUEUE_KEY_PREFIX}${userId}:${canvasId}`
+}
+
+export function readCanvasBatchQueue(userId: number, canvasId: string): string[] {
+  if (!signedInAs(userId) || !isCanvasUuid(canvasId)) return []
+  try {
+    const raw = sessionStorage.getItem(batchQueueStorageKey(userId, canvasId))
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed)
+      ? parsed.filter((id): id is string => typeof id === 'string' && isCanvasUuid(id))
+      : []
+  } catch {
+    return []
+  }
+}
+
+export function writeCanvasBatchQueue(
+  userId: number,
+  canvasId: string,
+  nodeIds: readonly string[],
+): void {
+  if (!signedInAs(userId) || !isCanvasUuid(canvasId)) return
+  const clean = nodeIds.filter(id => isCanvasUuid(id))
+  try {
+    if (clean.length) {
+      sessionStorage.setItem(batchQueueStorageKey(userId, canvasId), JSON.stringify(clean))
+    } else {
+      sessionStorage.removeItem(batchQueueStorageKey(userId, canvasId))
+    }
+  } catch {
+    /* ignore storage errors */
+  }
+}
+
+/**
+ * Dequeues the head shot ONLY after Video Studio has verified and accepted it as ready.
+ */
+export function acknowledgeCanvasBatchQueueEntry(
+  userId: number,
+  canvasId: string,
+  nodeId: string,
+): boolean {
+  if (!signedInAs(userId) || !isCanvasUuid(canvasId) || !isCanvasUuid(nodeId)) return false
+  const current = readCanvasBatchQueue(userId, canvasId)
+  if (!current.length || current[0] !== nodeId) return false
+  writeCanvasBatchQueue(userId, canvasId, current.slice(1))
+  return true
+}
 
 function signedInAs(userId: number): boolean {
   const auth = useAuthStore()

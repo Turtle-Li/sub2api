@@ -608,9 +608,15 @@ export class PlaygroundSSEParser {
           })
         }
       }
+      const incompleteDetails = asObj(resp?.incomplete_details)
+      const incompleteReason =
+        typeof incompleteDetails?.reason === 'string' && incompleteDetails.reason.trim()
+          ? incompleteDetails.reason.trim()
+          : undefined
       out.push({
         type: 'done',
-        finishReason: type === 'response.incomplete' ? 'length' : 'stop',
+        finishReason:
+          type === 'response.incomplete' ? incompleteReason || 'incomplete' : 'stop',
       })
     }
   }
@@ -720,6 +726,15 @@ export class PlaygroundSSEParser {
         cacheReadTokens: num(meta.cachedContentTokenCount),
         inputIncludesCache: true,
       })
+    }
+
+    const promptFeedback = asObj(data.promptFeedback)
+    if (typeof promptFeedback?.blockReason === 'string') {
+      const blockReason = promptFeedback.blockReason.trim()
+      if (blockReason && blockReason.toUpperCase() !== 'BLOCK_REASON_UNSPECIFIED') {
+        out.push({ type: 'done', finishReason: `content_filter:${blockReason}` })
+        return
+      }
     }
 
     if (typeof first?.finishReason === 'string' && first.finishReason) {
