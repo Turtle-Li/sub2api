@@ -13,6 +13,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/Turtle-Li/sub2-ext/internal/config"
 	"github.com/Turtle-Li/sub2-ext/internal/coreclient"
