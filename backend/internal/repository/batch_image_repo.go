@@ -794,6 +794,26 @@ func (r *batchImageRepository) ListBatchImageItemsForDownload(ctx context.Contex
 	return r.ListBatchImageItems(ctx, batchID, service.BatchImageItemFilter{Status: status, Limit: limit})
 }
 
+func (r *batchImageRepository) SummarizeBatchImageSingleFileArchive(ctx context.Context, batchID, marker string) (*service.BatchImageArchiveSingleFileSummary, error) {
+	var summary service.BatchImageArchiveSingleFileSummary
+	err := r.sql.QueryRowContext(ctx, `
+SELECT COUNT(*),
+       COUNT(*) FILTER (WHERE status = $3 AND provider_source_object = $2),
+       COUNT(*) FILTER (WHERE status = $3 AND provider_source_object = $2 AND source_byte_length > 0),
+       COALESCE(SUM(CASE WHEN status = $3 AND provider_source_object = $2 AND source_byte_length > 0 THEN source_byte_length ELSE 0 END), 0)::bigint
+FROM batch_image_items
+WHERE job_id = $1`, batchID, marker, service.BatchImageItemStatusResultAvailable).Scan(
+		&summary.TotalItems,
+		&summary.MatchingMarker,
+		&summary.PositiveByteItems,
+		&summary.TotalBytes,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &summary, nil
+}
+
 func (r *batchImageRepository) ListBatchImageJobsDueForInputCleanup(ctx context.Context, cutoff time.Time, limit int) ([]*service.BatchImageJob, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 100

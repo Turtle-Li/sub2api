@@ -25,7 +25,7 @@ declare module 'axios' {
   }
 }
 
-function assertSessionOwner(config?: { sessionUserId?: number }) {
+export function assertSessionOwner(config?: { sessionUserId?: number }) {
   if (config?.sessionUserId !== undefined &&
       (!localStorage.getItem('auth_token') || getStoredUserID() !== config.sessionUserId)) {
     throw new axios.CanceledError('登录账号已变更，请重新打开工作台。')

@@ -16,7 +16,10 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -487,9 +490,24 @@ func TestResultFilesArchiveFailuresNeverReturnLegacyFallback(t *testing.T) {
 		want  error
 	}{
 		{
-			name:  "head error",
-			store: &fakeBatchImageDeliveryStore{headErr: errors.New("head failed")},
+			name:  "head not found",
+			store: &fakeBatchImageDeliveryStore{headErr: ErrBatchImageDeliveryObjectMissing},
 			want:  ErrBatchImageResultMissing,
+		},
+		{
+			name:  "head transient timeout or 5xx",
+			store: &fakeBatchImageDeliveryStore{headErr: ErrBatchImageDeliveryTransient},
+			want:  ErrBatchImageDeliveryFailed,
+		},
+		{
+			name:  "head generic error treated as transient",
+			store: &fakeBatchImageDeliveryStore{headErr: errors.New("network reset")},
+			want:  ErrBatchImageDeliveryFailed,
+		},
+		{
+			name:  "head canceled",
+			store: &fakeBatchImageDeliveryStore{headErr: context.Canceled},
+			want:  context.Canceled,
 		},
 		{
 			name:  "empty object",
@@ -538,4 +556,709 @@ func TestResultFilesArchiveFailuresNeverReturnLegacyFallback(t *testing.T) {
 			require.False(t, errors.Is(err, ErrBatchImageResultArchiveUnavailable))
 		})
 	}
+}
+
+type fakeSummaryBatchImageRepo struct {
+	*fakeBatchImageRepository
+	summary    *BatchImageArchiveSingleFileSummary
+	summaryErr error
+	calls      int
+}
+
+func (r *fakeSummaryBatchImageRepo) SummarizeBatchImageSingleFileArchive(_ context.Context, _, _ string) (*BatchImageArchiveSingleFileSummary, error) {
+	r.calls++
+	if r.summaryErr != nil {
+		return nil, r.summaryErr
+	}
+	return r.summary, nil
+}
+
+func TestResultFilesSingleShardUsesPublishedDBSummaryWithoutHead(t *testing.T) {
+	const batchID = "imgbatch_4123456789abcdef0123456789abcdef"
+	apiKeyID := int64(2)
+	marker := batchImageCOSArchiveMarker(1)
+	repo := &fakeSummaryBatchImageRepo{
+		fakeBatchImageRepository: newFakeBatchImageRepository(),
+		summary: &BatchImageArchiveSingleFileSummary{
+			TotalItems:        3,
+			MatchingMarker:    3,
+			PositiveByteItems: 3,
+			TotalBytes:        18140481,
+		},
+	}
+	repo.jobs[batchID] = &BatchImageJob{
+		BatchID:      batchID,
+		UserID:       1,
+		APIKeyID:     &apiKeyID,
+		Provider:     BatchImageProviderVertex,
+		Status:       BatchImageJobStatusCompleted,
+		SuccessCount: 3,
+		ItemCount:    3,
+	}
+	repo.items[batchID] = []CreateBatchImageItemParams{{
+		JobID:                batchID,
+		CustomID:             "item-1",
+		Status:               BatchImageItemStatusResultAvailable,
+		ProviderSourceObject: &marker,
+		ImageCount:           1,
+	}}
+	store := &fakeBatchImageDeliveryStore{
+		headErr:      errors.New("must not call Head when DB summary is complete"),
+		presignedGet: "https://image-1309919944.cos.ap-shanghai.myqcloud.com/archive?q-signature=fast",
+	}
+	cfg := &config.Config{BatchImage: config.BatchImageConfig{
+		DeliveryEnabled:            true,
+		DeliveryDownloadTTLSeconds: 300,
+		DeliveryCOSPrefix:          "sub2-batch-image/prod/",
+	}}
+	svc := &BatchImageDownloadService{Repo: repo, DeliveryStore: store, Config: cfg}
+
+	files, err := svc.ResultFiles(t.Context(), BatchImageOwner{UserID: 1, APIKeyID: apiKeyID}, batchID)
+	require.NoError(t, err)
+	require.Equal(t, 1, repo.calls)
+	require.Empty(t, store.headKeys)
+	require.Len(t, files.Data, 1)
+	require.Equal(t, int64(18140481), files.Data[0].Size)
+	require.Equal(t, batchImageCOSArchiveContentType, files.Data[0].ContentType)
+}
+
+func TestResultFilesSingleShardFallsBackToHeadAndCachesPositiveMetadata(t *testing.T) {
+	const batchID = "imgbatch_5123456789abcdef0123456789abcdef"
+	apiKeyID := int64(2)
+	marker := batchImageCOSArchiveMarker(1)
+	owner := BatchImageOwner{UserID: 1, APIKeyID: apiKeyID}
+
+	for _, tc := range []struct {
+		name    string
+		summary *BatchImageArchiveSingleFileSummary
+	}{
+		{
+			name:    "legacy zero byte rows",
+			summary: &BatchImageArchiveSingleFileSummary{TotalItems: 2, MatchingMarker: 2, PositiveByteItems: 0, TotalBytes: 0},
+		},
+		{
+			name:    "mixed markers",
+			summary: &BatchImageArchiveSingleFileSummary{TotalItems: 2, MatchingMarker: 1, PositiveByteItems: 2, TotalBytes: 1024},
+		},
+		{
+			name:    "row count mismatch",
+			summary: &BatchImageArchiveSingleFileSummary{TotalItems: 1, MatchingMarker: 1, PositiveByteItems: 1, TotalBytes: 1024},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &fakeSummaryBatchImageRepo{
+				fakeBatchImageRepository: newFakeBatchImageRepository(),
+				summary:                  tc.summary,
+			}
+			repo.jobs[batchID] = &BatchImageJob{
+				BatchID:      batchID,
+				UserID:       1,
+				APIKeyID:     &apiKeyID,
+				Provider:     BatchImageProviderVertex,
+				Status:       BatchImageJobStatusCompleted,
+				SuccessCount: 2,
+				ItemCount:    2,
+			}
+			repo.items[batchID] = []CreateBatchImageItemParams{{
+				JobID:                batchID,
+				CustomID:             "item-1",
+				Status:               BatchImageItemStatusResultAvailable,
+				ProviderSourceObject: &marker,
+				ImageCount:           1,
+			}}
+			store := &fakeBatchImageDeliveryStore{
+				headSize:     4096,
+				headType:     batchImageCOSArchiveContentType,
+				presignedGet: "https://image-1309919944.cos.ap-shanghai.myqcloud.com/archive?q-signature=cached",
+			}
+			cfg := &config.Config{BatchImage: config.BatchImageConfig{
+				DeliveryEnabled:            true,
+				DeliveryDownloadTTLSeconds: 300,
+				DeliveryCOSEndpoint:        "https://cos.ap-shanghai.myqcloud.com",
+				DeliveryCOSBucket:          "bucket-a",
+				DeliveryCOSPrefix:          "sub2-batch-image/prod/",
+			}}
+			svc := &BatchImageDownloadService{Repo: repo, DeliveryStore: store, Config: cfg}
+
+			first, err := svc.ResultFiles(t.Context(), owner, batchID)
+			require.NoError(t, err)
+			require.Equal(t, int64(4096), first.Data[0].Size)
+			require.Len(t, store.headKeys, 1)
+
+			second, err := svc.ResultFiles(t.Context(), owner, batchID)
+			require.NoError(t, err)
+			require.Equal(t, int64(4096), second.Data[0].Size)
+			require.Len(t, store.headKeys, 1, "second call must reuse positive short-TTL cache")
+
+			// Switching bucket namespace must isolate cache entries.
+			cfg.BatchImage.DeliveryCOSBucket = "bucket-b"
+			_, err = svc.ResultFiles(t.Context(), owner, batchID)
+			require.NoError(t, err)
+			require.Len(t, store.headKeys, 2)
+		})
+	}
+}
+
+func TestResultFilesMultiShardUsesHeadAndDoesNotCacheErrors(t *testing.T) {
+	const batchID = "imgbatch_6123456789abcdef0123456789abcdef"
+	apiKeyID := int64(2)
+	marker := batchImageCOSArchiveMarker(2)
+	owner := BatchImageOwner{UserID: 1, APIKeyID: apiKeyID}
+
+	repo := &fakeSummaryBatchImageRepo{
+		fakeBatchImageRepository: newFakeBatchImageRepository(),
+		summary:                  &BatchImageArchiveSingleFileSummary{TotalItems: 2, MatchingMarker: 2, PositiveByteItems: 2, TotalBytes: 2048},
+	}
+	repo.jobs[batchID] = &BatchImageJob{
+		BatchID:      batchID,
+		UserID:       1,
+		APIKeyID:     &apiKeyID,
+		Provider:     BatchImageProviderVertex,
+		Status:       BatchImageJobStatusCompleted,
+		SuccessCount: 2,
+		ItemCount:    2,
+	}
+	repo.items[batchID] = []CreateBatchImageItemParams{{
+		JobID:                batchID,
+		CustomID:             "item-1",
+		Status:               BatchImageItemStatusResultAvailable,
+		ProviderSourceObject: &marker,
+		ImageCount:           1,
+	}}
+	store := &fakeBatchImageDeliveryStore{
+		headErr:      ErrBatchImageDeliveryTransient,
+		presignedGet: "https://image-1309919944.cos.ap-shanghai.myqcloud.com/archive?q-signature=multi",
+	}
+	cfg := &config.Config{BatchImage: config.BatchImageConfig{
+		DeliveryEnabled:            true,
+		DeliveryDownloadTTLSeconds: 300,
+		DeliveryCOSPrefix:          "sub2-batch-image/prod/",
+	}}
+	svc := &BatchImageDownloadService{Repo: repo, DeliveryStore: store, Config: cfg}
+
+	_, err := svc.ResultFiles(t.Context(), owner, batchID)
+	require.ErrorIs(t, err, ErrBatchImageDeliveryFailed)
+	require.Zero(t, repo.calls, "multi-shard archive must skip single-file summary")
+	require.Len(t, store.headKeys, 1)
+
+	store.headErr = nil
+	store.headSize = 1024
+	store.headType = batchImageCOSArchiveContentType
+	files, err := svc.ResultFiles(t.Context(), owner, batchID)
+	require.NoError(t, err)
+	require.Len(t, files.Data, 2)
+	require.Len(t, store.headKeys, 3, "transient error must not be cached")
+}
+
+func TestPresignItemContentCoversDirectPolicyTTLAndRateLimit(t *testing.T) {
+	const batchID = "imgbatch_7123456789abcdef0123456789abcdef"
+	apiKeyID := int64(2)
+	upscaleMarker := batchImageUpscaleMarker
+	archiveMarker := batchImageCOSArchiveMarker(1)
+	mimePNG := "image/png"
+	extPNG := "png"
+	owner := BatchImageOwner{UserID: 77, APIKeyID: apiKeyID}
+	cfg := &config.Config{BatchImage: config.BatchImageConfig{
+		DeliveryEnabled:            true,
+		DeliveryDownloadTTLSeconds: 600,
+		DeliveryCOSPrefix:          "sub2-batch-image/prod/",
+	}}
+
+	newSvc := func(job *BatchImageJob, items []CreateBatchImageItemParams, store BatchImageDeliveryObjectStore) (*BatchImageDownloadService, *fakeBatchImageRepository) {
+		repo := newFakeBatchImageRepository()
+		repo.jobs[batchID] = job
+		repo.items[batchID] = items
+		return &BatchImageDownloadService{Repo: repo, DeliveryStore: store, Config: cfg}, repo
+	}
+
+	t.Run("single COS image presigns offline with clamped TTL", func(t *testing.T) {
+		outputExp := time.Now().Add(45 * time.Second)
+		credExp := time.Now().Add(20 * time.Second)
+		store := &fakeBatchImageDeliveryStore{
+			headErr:      errors.New("must not call Head during direct presign"),
+			presignedGet: "https://image-1309919944.cos.ap-shanghai.myqcloud.com/upscaled.png?X-Amz-Signature=sig",
+		}
+		svc, _ := newSvc(&BatchImageJob{
+			BatchID: batchID, UserID: 77, APIKeyID: &apiKeyID, Status: BatchImageJobStatusCompleted,
+			SuccessCount: 1, ItemCount: 1, OutputExpiresAt: &outputExp,
+		}, []CreateBatchImageItemParams{{
+			JobID: batchID, CustomID: "hero", Status: BatchImageItemStatusSuccess,
+			ProviderSourceObject: &upscaleMarker, MimeType: &mimePNG, FileExtension: &extPNG, ImageCount: 1,
+		}}, store)
+
+		res, err := svc.PresignItemContent(t.Context(), owner, batchID, "hero", 0, &credExp)
+		require.NoError(t, err)
+		require.True(t, res.Direct)
+		require.Equal(t, store.presignedGet, res.URL)
+		require.Equal(t, "image/png", res.ContentType)
+		require.Equal(t, "hero.png", res.Filename)
+		require.Empty(t, store.headKeys)
+		require.Len(t, store.getTTLs, 1)
+		require.LessOrEqual(t, store.getTTLs[0], 20*time.Second)
+		require.GreaterOrEqual(t, store.getTTLs[0], 15*time.Second)
+	})
+
+	t.Run("max TTL capped at 2 minutes", func(t *testing.T) {
+		outputExp := time.Now().Add(24 * time.Hour)
+		store := &fakeBatchImageDeliveryStore{
+			presignedGet: "https://image-1309919944.cos.ap-shanghai.myqcloud.com/upscaled.png?X-Amz-Signature=sig",
+		}
+		svc, _ := newSvc(&BatchImageJob{
+			BatchID: batchID, UserID: 77, APIKeyID: &apiKeyID, Status: BatchImageJobStatusCompleted,
+			SuccessCount: 1, ItemCount: 1, OutputExpiresAt: &outputExp,
+		}, []CreateBatchImageItemParams{{
+			JobID: batchID, CustomID: "hero", Status: BatchImageItemStatusSuccess,
+			ProviderSourceObject: &upscaleMarker, MimeType: &mimePNG, FileExtension: &extPNG, ImageCount: 1,
+		}}, store)
+
+		res, err := svc.PresignItemContent(t.Context(), owner, batchID, "hero", 0, nil)
+		require.NoError(t, err)
+		require.True(t, res.Direct)
+		require.Len(t, store.getTTLs, 1)
+		require.LessOrEqual(t, store.getTTLs[0], batchImageDirectContentMaxTTL)
+	})
+
+	t.Run("rejects sub-second credential or output windows", func(t *testing.T) {
+		store := &fakeBatchImageDeliveryStore{presignedGet: "https://example.invalid/x?s=1"}
+		shortCred := time.Now().Add(200 * time.Millisecond)
+		longOutput := time.Now().Add(time.Hour)
+		svc, _ := newSvc(&BatchImageJob{
+			BatchID: batchID, UserID: 77, APIKeyID: &apiKeyID, Status: BatchImageJobStatusCompleted,
+			SuccessCount: 1, ItemCount: 1, OutputExpiresAt: &longOutput,
+		}, []CreateBatchImageItemParams{{
+			JobID: batchID, CustomID: "hero", Status: BatchImageItemStatusSuccess,
+			ProviderSourceObject: &upscaleMarker, MimeType: &mimePNG, FileExtension: &extPNG, ImageCount: 1,
+		}}, store)
+
+		_, err := svc.PresignItemContent(t.Context(), owner, batchID, "hero", 0, &shortCred)
+		require.ErrorIs(t, err, ErrBatchImageDownloadFailed)
+		require.Empty(t, store.getKeys)
+
+		shortOutput := time.Now().Add(200 * time.Millisecond)
+		svc2, _ := newSvc(&BatchImageJob{
+			BatchID: batchID, UserID: 77, APIKeyID: &apiKeyID, Status: BatchImageJobStatusCompleted,
+			SuccessCount: 1, ItemCount: 1, OutputExpiresAt: &shortOutput,
+		}, []CreateBatchImageItemParams{{
+			JobID: batchID, CustomID: "hero", Status: BatchImageItemStatusSuccess,
+			ProviderSourceObject: &upscaleMarker, MimeType: &mimePNG, FileExtension: &extPNG, ImageCount: 1,
+		}}, store)
+		_, err = svc2.PresignItemContent(t.Context(), owner, batchID, "hero", 0, nil)
+		require.ErrorIs(t, err, ErrBatchImageOutputDeleted)
+		require.Empty(t, store.getKeys)
+	})
+
+	t.Run("non-COS and multi-image index > 0 return Direct=false", func(t *testing.T) {
+		store := &fakeBatchImageDeliveryStore{presignedGet: "https://example.invalid/x?s=1"}
+		svc, _ := newSvc(&BatchImageJob{
+			BatchID: batchID, UserID: 77, APIKeyID: &apiKeyID, Status: BatchImageJobStatusCompleted,
+			SuccessCount: 2, ItemCount: 2,
+		}, []CreateBatchImageItemParams{
+			{
+				JobID: batchID, CustomID: "legacy", Status: BatchImageItemStatusSuccess,
+				MimeType: &mimePNG, FileExtension: &extPNG, ImageCount: 1,
+			},
+			{
+				JobID: batchID, CustomID: "multi", Status: BatchImageItemStatusSuccess,
+				ProviderSourceObject: &upscaleMarker, MimeType: &mimePNG, FileExtension: &extPNG, ImageCount: 2,
+			},
+		}, store)
+
+		resLegacy, err := svc.PresignItemContent(t.Context(), owner, batchID, "legacy", 0, nil)
+		require.NoError(t, err)
+		require.False(t, resLegacy.Direct)
+		require.Empty(t, resLegacy.URL)
+
+		resIndex1, err := svc.PresignItemContent(t.Context(), owner, batchID, "multi", 1, nil)
+		require.NoError(t, err)
+		require.False(t, resIndex1.Direct)
+		require.Empty(t, store.getKeys)
+	})
+
+	t.Run("archive item, missing store, wrong owner fail closed", func(t *testing.T) {
+		svcArchive, _ := newSvc(&BatchImageJob{
+			BatchID: batchID, UserID: 77, APIKeyID: &apiKeyID, Status: BatchImageJobStatusCompleted,
+			SuccessCount: 1, ItemCount: 1,
+		}, []CreateBatchImageItemParams{{
+			JobID: batchID, CustomID: "arch", Status: BatchImageItemStatusResultAvailable,
+			ProviderSourceObject: &archiveMarker, ImageCount: 1,
+		}}, &fakeBatchImageDeliveryStore{})
+		_, err := svcArchive.PresignItemContent(t.Context(), owner, batchID, "arch", 0, nil)
+		require.ErrorIs(t, err, ErrBatchImageArchiveClientRequired)
+
+		svcNoStore, _ := newSvc(&BatchImageJob{
+			BatchID: batchID, UserID: 77, APIKeyID: &apiKeyID, Status: BatchImageJobStatusCompleted,
+			SuccessCount: 1, ItemCount: 1,
+		}, []CreateBatchImageItemParams{{
+			JobID: batchID, CustomID: "hero", Status: BatchImageItemStatusSuccess,
+			ProviderSourceObject: &upscaleMarker, MimeType: &mimePNG, FileExtension: &extPNG, ImageCount: 1,
+		}}, nil)
+		_, err = svcNoStore.PresignItemContent(t.Context(), owner, batchID, "hero", 0, nil)
+		require.ErrorIs(t, err, ErrBatchImageDeliveryNotConfigured)
+
+		_, err = svcNoStore.PresignItemContent(t.Context(), BatchImageOwner{UserID: 999, APIKeyID: apiKeyID}, batchID, "hero", 0, nil)
+		require.ErrorIs(t, err, ErrBatchImageJobNotFound)
+	})
+
+	t.Run("per-user rate limiter caps presign bursts", func(t *testing.T) {
+		store := &fakeBatchImageDeliveryStore{
+			presignedGet: "https://image-1309919944.cos.ap-shanghai.myqcloud.com/upscaled.png?X-Amz-Signature=sig",
+		}
+		svc, _ := newSvc(&BatchImageJob{
+			BatchID: batchID, UserID: 77, APIKeyID: &apiKeyID, Status: BatchImageJobStatusCompleted,
+			SuccessCount: 1, ItemCount: 1,
+		}, []CreateBatchImageItemParams{{
+			JobID: batchID, CustomID: "hero", Status: BatchImageItemStatusSuccess,
+			ProviderSourceObject: &upscaleMarker, MimeType: &mimePNG, FileExtension: &extPNG, ImageCount: 1,
+		}}, store)
+
+		for i := 0; i < batchImagePresignRateLimitMaxPerUser; i++ {
+			res, err := svc.PresignItemContent(t.Context(), owner, batchID, "hero", 0, nil)
+			require.NoError(t, err)
+			require.True(t, res.Direct)
+		}
+		_, err := svc.PresignItemContent(t.Context(), owner, batchID, "hero", 0, nil)
+		require.ErrorIs(t, err, ErrBatchImageDownloadLimited)
+	})
+
+	t.Run("unsupported COS origin or incompatible config degrades cleanly to Direct=false", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			cfg    *config.Config
+			signed string
+		}{
+			{
+				name:   "other bucket origin",
+				cfg:    cfg,
+				signed: "https://other-bucket.cos.ap-shanghai.myqcloud.com/hero.png?X-Amz-Signature=sig",
+			},
+			{
+				name:   "non-https origin",
+				cfg:    cfg,
+				signed: "http://image-1309919944.cos.ap-shanghai.myqcloud.com/hero.png?X-Amz-Signature=sig",
+			},
+			{
+				name:   "non-default port",
+				cfg:    cfg,
+				signed: "https://image-1309919944.cos.ap-shanghai.myqcloud.com:8443/hero.png?X-Amz-Signature=sig",
+			},
+			{
+				name: "force path style config",
+				cfg: &config.Config{BatchImage: config.BatchImageConfig{
+					DeliveryEnabled:           true,
+					DeliveryCOSForcePathStyle: true,
+					DeliveryCOSPrefix:         "sub2-batch-image/prod/",
+				}},
+				signed: "https://image-1309919944.cos.ap-shanghai.myqcloud.com/hero.png?X-Amz-Signature=sig",
+			},
+			{
+				name: "different configured bucket",
+				cfg: &config.Config{BatchImage: config.BatchImageConfig{
+					DeliveryEnabled:     true,
+					DeliveryCOSEndpoint: "https://cos.ap-beijing.myqcloud.com",
+					DeliveryCOSBucket:   "other-bucket",
+					DeliveryCOSPrefix:   "sub2-batch-image/prod/",
+				}},
+				signed: "https://image-1309919944.cos.ap-shanghai.myqcloud.com/hero.png?X-Amz-Signature=sig",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				store := &fakeBatchImageDeliveryStore{presignedGet: tc.signed}
+				repo := newFakeBatchImageRepository()
+				repo.jobs[batchID] = &BatchImageJob{
+					BatchID: batchID, UserID: 77, APIKeyID: &apiKeyID, Status: BatchImageJobStatusCompleted,
+					SuccessCount: 1, ItemCount: 1,
+				}
+				repo.items[batchID] = []CreateBatchImageItemParams{{
+					JobID: batchID, CustomID: "hero", Status: BatchImageItemStatusSuccess,
+					ProviderSourceObject: &upscaleMarker, MimeType: &mimePNG, FileExtension: &extPNG, ImageCount: 1,
+				}}
+				svc := &BatchImageDownloadService{Repo: repo, DeliveryStore: store, Config: tc.cfg}
+
+				res, err := svc.PresignItemContent(t.Context(), owner, batchID, "hero", 0, nil)
+				require.NoError(t, err)
+				require.False(t, res.Direct)
+				require.Empty(t, res.URL)
+			})
+		}
+	})
+
+	t.Run("prefers shared presign rate limiter when injected", func(t *testing.T) {
+		store := &fakeBatchImageDeliveryStore{
+			presignedGet: "https://image-1309919944.cos.ap-shanghai.myqcloud.com/upscaled.png?X-Amz-Signature=sig",
+		}
+		svc, _ := newSvc(&BatchImageJob{
+			BatchID: batchID, UserID: 77, APIKeyID: &apiKeyID, Status: BatchImageJobStatusCompleted,
+			SuccessCount: 1, ItemCount: 1,
+		}, []CreateBatchImageItemParams{{
+			JobID: batchID, CustomID: "hero", Status: BatchImageItemStatusSuccess,
+			ProviderSourceObject: &upscaleMarker, MimeType: &mimePNG, FileExtension: &extPNG, ImageCount: 1,
+		}}, store)
+		shared := &fakeSharedPresignLimiter{allow: false}
+		svc.Limiter = shared
+
+		_, err := svc.PresignItemContent(t.Context(), owner, batchID, "hero", 0, nil)
+		require.ErrorIs(t, err, ErrBatchImageDownloadLimited)
+		require.Equal(t, 1, shared.calls)
+		require.Empty(t, store.getKeys)
+
+		shared.allow = true
+		res, err := svc.PresignItemContent(t.Context(), owner, batchID, "hero", 0, nil)
+		require.NoError(t, err)
+		require.True(t, res.Direct)
+		require.Equal(t, 2, shared.calls)
+	})
+}
+
+func TestPresignItemContentRechecksDeadlineAfterSharedLimiter(t *testing.T) {
+	const batchID = "imgbatch_7123456789abcdef0123456789abcdef"
+	apiKeyID := int64(2)
+	upscaleMarker := batchImageUpscaleMarker
+	mimePNG, extPNG := "image/png", "png"
+	owner := BatchImageOwner{UserID: 77, APIKeyID: apiKeyID}
+	for _, tc := range []struct {
+		name          string
+		outputTTL     time.Duration
+		credentialTTL time.Duration
+		delay         time.Duration
+		cancel        bool
+		wantErr       error
+	}{
+		{
+			name: "output has less than one second remaining", outputTTL: 1200 * time.Millisecond,
+			credentialTTL: time.Minute, delay: 400 * time.Millisecond, wantErr: ErrBatchImageOutputDeleted,
+		},
+		{
+			name: "credential expires while waiting", outputTTL: time.Minute,
+			credentialTTL: 1200 * time.Millisecond, delay: 1300 * time.Millisecond, wantErr: ErrBatchImageDownloadFailed,
+		},
+		{
+			name: "signature uses remaining output lifetime", outputTTL: 10 * time.Second,
+			credentialTTL: time.Minute, delay: 400 * time.Millisecond,
+		},
+		{
+			name: "signature uses remaining credential lifetime", outputTTL: time.Minute,
+			credentialTTL: 10 * time.Second, delay: 400 * time.Millisecond,
+		},
+		{
+			name: "request canceled while waiting", outputTTL: time.Minute,
+			credentialTTL: time.Minute, delay: 400 * time.Millisecond, cancel: true, wantErr: context.Canceled,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				outputExpiry, credentialExpiry := start.Add(tc.outputTTL), start.Add(tc.credentialTTL)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				repo := newFakeBatchImageRepository()
+				repo.jobs[batchID] = &BatchImageJob{
+					BatchID: batchID, UserID: owner.UserID, APIKeyID: &apiKeyID, Status: BatchImageJobStatusCompleted,
+					SuccessCount: 1, ItemCount: 1, OutputExpiresAt: &outputExpiry,
+				}
+				repo.items[batchID] = []CreateBatchImageItemParams{{
+					JobID: batchID, CustomID: "hero", Status: BatchImageItemStatusSuccess,
+					ProviderSourceObject: &upscaleMarker, MimeType: &mimePNG, FileExtension: &extPNG, ImageCount: 1,
+				}}
+				store := &fakeBatchImageDeliveryStore{
+					presignedGet: "https://image-1309919944.cos.ap-shanghai.myqcloud.com/upscaled.png?X-Amz-Signature=sig",
+				}
+				limiter := &fakeSharedPresignLimiter{allow: true, beforeReturn: func() {
+					time.Sleep(tc.delay)
+					if tc.cancel {
+						cancel()
+					}
+				}}
+				svc := &BatchImageDownloadService{Repo: repo, DeliveryStore: store, Limiter: limiter,
+					Config: &config.Config{BatchImage: config.BatchImageConfig{
+						DeliveryEnabled: true, DeliveryCOSPrefix: "sub2-batch-image/prod/",
+					}},
+				}
+
+				res, err := svc.PresignItemContent(ctx, owner, batchID, "hero", 0, &credentialExpiry)
+				require.Equal(t, 1, limiter.calls)
+				if tc.wantErr != nil {
+					require.ErrorIs(t, err, tc.wantErr)
+					require.Nil(t, res)
+					require.Empty(t, store.getKeys)
+					return
+				}
+				require.NoError(t, err)
+				require.True(t, res.Direct)
+				require.Len(t, store.getTTLs, 1)
+				require.Equal(t, start.Add(min(tc.outputTTL, tc.credentialTTL)).Unix(), res.ExpiresAt)
+				require.Equal(t, min(tc.outputTTL, tc.credentialTTL)-tc.delay, store.getTTLs[0])
+			})
+		})
+	}
+}
+
+func TestBatchImagePresignRateLimiterPreservesActiveUsersAtCapacity(t *testing.T) {
+	var limiter batchImagePresignRateLimiter
+	start := time.Now()
+	const existingUser int64 = 1
+	const newUser int64 = batchImagePresignRateLimiterMaxUsers + 1
+	for range batchImagePresignRateLimitMaxPerUser {
+		require.True(t, limiter.allow(existingUser, start))
+	}
+	for userID := existingUser + 1; userID < newUser; userID++ {
+		require.True(t, limiter.allow(userID, start), "user %d", userID)
+	}
+
+	lastActive := start.Add(batchImagePresignRateLimitWindow - time.Nanosecond)
+	require.False(t, limiter.allow(newUser, lastActive))
+	require.False(t, limiter.allow(existingUser, lastActive))
+
+	expired := start.Add(batchImagePresignRateLimitWindow)
+	require.True(t, limiter.allow(newUser, expired))
+	for range batchImagePresignRateLimitMaxPerUser {
+		require.True(t, limiter.allow(existingUser, expired))
+	}
+	require.False(t, limiter.allow(existingUser, expired))
+}
+
+type fakeSharedPresignLimiter struct {
+	allow        bool
+	err          error
+	calls        int
+	beforeReturn func()
+}
+
+func (l *fakeSharedPresignLimiter) Acquire(context.Context, string, string) (BatchImageDownloadPermit, error) {
+	return nil, nil
+}
+
+func (l *fakeSharedPresignLimiter) AllowPresign(context.Context, string, int, time.Duration) (bool, error) {
+	l.calls++
+	if l.beforeReturn != nil {
+		l.beforeReturn()
+	}
+	return l.allow, l.err
+}
+
+type blockingHeadDeliveryStore struct {
+	fakeBatchImageDeliveryStore
+	started      chan struct{}
+	release      chan struct{}
+	headCalls    atomic.Int32
+	lastDeadline atomic.Int64
+}
+
+func (s *blockingHeadDeliveryStore) Head(ctx context.Context, key string) (int64, string, error) {
+	s.headCalls.Add(1)
+	if dl, ok := ctx.Deadline(); ok {
+		s.lastDeadline.Store(dl.UnixNano())
+	}
+	if s.started != nil {
+		select {
+		case s.started <- struct{}{}:
+		default:
+		}
+	}
+	if s.release != nil {
+		select {
+		case <-s.release:
+		case <-ctx.Done():
+			return 0, "", ctx.Err()
+		}
+	}
+	return s.headSize, s.headType, s.headErr
+}
+
+func TestResultFilesHeadRespectsRemainingBudgetAndWaiterCancel(t *testing.T) {
+	const batchID = "imgbatch_8123456789abcdef0123456789abcdef"
+	apiKeyID := int64(2)
+	marker := batchImageCOSArchiveMarker(1)
+	owner := BatchImageOwner{UserID: 1, APIKeyID: apiKeyID}
+	cfg := &config.Config{BatchImage: config.BatchImageConfig{
+		DeliveryEnabled:            true,
+		DeliveryDownloadTTLSeconds: 300,
+		DeliveryCOSPrefix:          "sub2-batch-image/prod/",
+	}}
+
+	t.Run("canceled context never starts Head", func(t *testing.T) {
+		store := &blockingHeadDeliveryStore{
+			fakeBatchImageDeliveryStore: fakeBatchImageDeliveryStore{
+				headSize: 2048, headType: batchImageCOSArchiveContentType,
+			},
+		}
+		svc := &BatchImageDownloadService{DeliveryStore: store, Config: cfg}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		_, err := svc.resolveArchiveFileSizeViaHead(ctx, batchID, 0, "k-canceled")
+		require.ErrorIs(t, err, context.Canceled)
+		require.Zero(t, store.headCalls.Load())
+	})
+
+	t.Run("attempt timeout is clamped to remaining budget", func(t *testing.T) {
+		store := &blockingHeadDeliveryStore{
+			fakeBatchImageDeliveryStore: fakeBatchImageDeliveryStore{
+				headSize: 2048, headType: batchImageCOSArchiveContentType,
+			},
+		}
+		svc := &BatchImageDownloadService{DeliveryStore: store, Config: cfg}
+		budgetCtx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+		expectedMaxDeadline, _ := budgetCtx.Deadline()
+
+		size, err := svc.resolveArchiveFileSizeViaHead(budgetCtx, batchID, 0, "k-clamped")
+		require.NoError(t, err)
+		require.Equal(t, int64(2048), size)
+		gotDeadline := time.Unix(0, store.lastDeadline.Load())
+		require.False(t, gotDeadline.After(expectedMaxDeadline.Add(50*time.Millisecond)),
+			"Head attempt deadline must not exceed caller remaining budget")
+	})
+
+	t.Run("canceling one waiter does not abort peer and caches inside flight", func(t *testing.T) {
+		store := &blockingHeadDeliveryStore{
+			fakeBatchImageDeliveryStore: fakeBatchImageDeliveryStore{
+				headSize:     4096,
+				headType:     batchImageCOSArchiveContentType,
+				presignedGet: "https://image-1309919944.cos.ap-shanghai.myqcloud.com/archive?X-Amz-Signature=sig",
+			},
+			started: make(chan struct{}, 1),
+			release: make(chan struct{}),
+		}
+		repo := newFakeBatchImageRepository()
+		repo.jobs[batchID] = &BatchImageJob{
+			BatchID: batchID, UserID: 1, APIKeyID: &apiKeyID, Provider: BatchImageProviderVertex,
+			Status: BatchImageJobStatusCompleted, SuccessCount: 2, ItemCount: 2,
+		}
+		repo.items[batchID] = []CreateBatchImageItemParams{{
+			JobID: batchID, CustomID: "item-1", Status: BatchImageItemStatusResultAvailable,
+			ProviderSourceObject: &marker, ImageCount: 1,
+		}}
+		svc := &BatchImageDownloadService{Repo: repo, DeliveryStore: store, Config: cfg}
+
+		ctxA, cancelA := context.WithCancel(t.Context())
+		defer cancelA()
+		var wg sync.WaitGroup
+		wg.Add(2)
+		var errA, errB error
+		var filesB *BatchImageResultFiles
+		go func() {
+			defer wg.Done()
+			_, errA = svc.ResultFiles(ctxA, owner, batchID)
+		}()
+		<-store.started
+		go func() {
+			defer wg.Done()
+			filesB, errB = svc.ResultFiles(t.Context(), owner, batchID)
+		}()
+		time.Sleep(20 * time.Millisecond)
+		cancelA()
+		close(store.release)
+		wg.Wait()
+
+		require.ErrorIs(t, errA, context.Canceled)
+		require.NoError(t, errB)
+		require.Equal(t, int64(4096), filesB.Data[0].Size)
+		require.Equal(t, int32(1), store.headCalls.Load())
+
+		// Immediate follow-up request must hit the cache populated inside flight.
+		filesC, errC := svc.ResultFiles(t.Context(), owner, batchID)
+		require.NoError(t, errC)
+		require.Equal(t, int64(4096), filesC.Data[0].Size)
+		require.Equal(t, int32(1), store.headCalls.Load())
+	})
 }

@@ -2,7 +2,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import apiClient from '@/api/client'
 import { listKeys, studioAPI, studioWalletRoute, taskDisplay, taskRoot, type StudioTask } from '../api'
 
-vi.mock('@/api/client', () => ({ default: { get: vi.fn(), post: vi.fn() } }))
+vi.mock('@/api/client', () => ({
+  default: { get: vi.fn(), post: vi.fn() },
+  boundedBlobConfig: (maxBytes: number) => ({
+    adapter: 'fetch',
+    responseType: 'blob',
+    maxContentLength: maxBytes,
+    fetchOptions: { redirect: 'error', cache: 'no-store' },
+  }),
+  assertSessionOwner: vi.fn(),
+}))
 describe('Image Studio session adapter', () => {
   beforeEach(() => vi.clearAllMocks())
   it('uses the wallet route and no API key header for a keyless user', async () => {
@@ -160,6 +169,86 @@ describe('Image Studio session adapter', () => {
     const params = vi.mocked(apiClient.get).mock.calls[1]?.[1]?.params
     expect(params).toBeInstanceOf(URLSearchParams)
     expect(params.getAll('custom_id')).toEqual(['one'])
+  })
+
+  it('fetches index 0 directly from COS when content-url returns direct capability', async () => {
+    const task = { job: { id: 'a' }, item: { custom_id: 'one' } } as StudioTask
+    const directUrl = 'https://image-1309919944.cos.ap-shanghai.myqcloud.com/a/one.png?X-Amz-Signature=sig'
+    const pngBytes = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
+    vi.mocked(apiClient.get).mockResolvedValueOnce({ data: { direct: true, url: directUrl, content_type: 'image/png' } })
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(pngBytes, { status: 200, headers: { 'Content-Type': 'image/png' } }),
+    )
+    try {
+      const blob = await studioAPI(42, new AbortController().signal).image(task, 0)
+      expect(blob.type).toBe('image/png')
+      expect(blob.size).toBe(pngBytes.byteLength)
+      expect(apiClient.get).toHaveBeenCalledOnce()
+      expect(apiClient.get).toHaveBeenCalledWith(
+        '/image-studio/batches/a/items/one/content-url',
+        expect.objectContaining({ params: { image_index: 0 }, headers: { 'X-API-Key-ID': '42' } }),
+      )
+      expect(fetchSpy).toHaveBeenCalledWith(directUrl, expect.objectContaining({ credentials: 'omit', redirect: 'error' }))
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it('falls back to proxied /content only for direct:false or legacy route 404', async () => {
+    const task = { job: { id: 'a' }, item: { custom_id: 'one' } } as StudioTask
+    const fallbackBlob = new Blob(['proxy'], { type: 'image/png' })
+    const api = studioAPI(studioWalletRoute, new AbortController().signal)
+
+    vi.mocked(apiClient.get)
+      .mockResolvedValueOnce({ data: { direct: false } })
+      .mockResolvedValueOnce({ data: fallbackBlob })
+    expect(await api.image(task, 0)).toBe(fallbackBlob)
+    expect(apiClient.get).toHaveBeenNthCalledWith(1, '/image-studio/wallet/batches/a/items/one/content-url', expect.anything())
+    expect(apiClient.get).toHaveBeenNthCalledWith(2, '/image-studio/wallet/batches/a/items/one/content', expect.objectContaining({ responseType: 'blob' }))
+
+    vi.clearAllMocks()
+    vi.mocked(apiClient.get)
+      .mockRejectedValueOnce({ status: 404, message: 'Request failed with status code 404' })
+      .mockResolvedValueOnce({ data: fallbackBlob })
+    expect(await api.image(task, 0)).toBe(fallbackBlob)
+    expect(apiClient.get).toHaveBeenCalledTimes(2)
+  })
+
+  it('never falls back to /content on business 404/409/410 or COS 404', async () => {
+    const task = { job: { id: 'a' }, item: { custom_id: 'one' } } as StudioTask
+    const api = studioAPI(42, new AbortController().signal)
+
+    for (const businessErr of [
+      { status: 404, error: { code: 'BATCH_IMAGE_NOT_FOUND', message: 'not found' } },
+      { status: 409, error: { code: 'BATCH_IMAGE_ARCHIVE_CLIENT_REQUIRED' } },
+      { status: 410, error: { code: 'BATCH_IMAGE_OUTPUT_DELETED' } },
+    ]) {
+      vi.clearAllMocks()
+      vi.mocked(apiClient.get).mockRejectedValueOnce(businessErr)
+      await expect(api.image(task, 0)).rejects.toEqual(businessErr)
+      expect(apiClient.get).toHaveBeenCalledOnce()
+    }
+
+    vi.clearAllMocks()
+    const directUrl = 'https://image-1309919944.cos.ap-shanghai.myqcloud.com/a/missing.png?X-Amz-Signature=sig'
+    vi.mocked(apiClient.get).mockResolvedValueOnce({ data: { direct: true, url: directUrl } })
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response('not found', { status: 404 }))
+    try {
+      await expect(api.image(task, 0)).rejects.toMatchObject({ status: 404, code: 'DIRECT_IMAGE_HTTP_ERROR' })
+      expect(apiClient.get).toHaveBeenCalledOnce()
+    } finally {
+      fetchSpy.mockRestore()
+    }
+
+    for (const malformed of [{}, '<html>not-json</html>', null, { direct: 'false' }]) {
+      vi.clearAllMocks()
+      vi.mocked(apiClient.get).mockResolvedValueOnce({ data: malformed })
+      await expect(api.image(task, 0)).rejects.toMatchObject({
+        name: 'DirectImageFetchError',
+        code: 'DIRECT_IMAGE_PROTOCOL_ERROR',
+      })
+      expect(apiClient.get).toHaveBeenCalledOnce()
+    }
   })
 
 })

@@ -12,9 +12,23 @@ import (
 
 const (
 	defaultBatchImageDownloadActivePrefix = "batch_image:download:active:"
+	defaultBatchImagePresignRatePrefix    = "batch_image:presign:rate:"
 	defaultBatchImageDownloadActiveTTL    = 10 * time.Minute
 	defaultBatchImageDownloadConcurrency  = 2
 )
+
+var batchImagePresignRateLimitScript = redis.NewScript(`
+local current = tonumber(redis.call("GET", KEYS[1]) or "0")
+local max = tonumber(ARGV[1])
+if current >= max then
+  return 0
+end
+local next = redis.call("INCR", KEYS[1])
+if next == 1 or redis.call("PTTL", KEYS[1]) <= 0 then
+  redis.call("PEXPIRE", KEYS[1], ARGV[2])
+end
+return 1
+`)
 
 var batchImageDownloadAcquireScript = redis.NewScript(`
 local current = tonumber(redis.call("GET", KEYS[1]) or "0")
@@ -81,6 +95,25 @@ func (l *batchImageDownloadLimiter) activeKey(userID string) string {
 	return l.activePrefix + userID
 }
 
+func (l *batchImageDownloadLimiter) presignRateKey(userID string) string {
+	return defaultBatchImagePresignRatePrefix + userID
+}
+
+func (l *batchImageDownloadLimiter) AllowPresign(ctx context.Context, userID string, maxPerWindow int, window time.Duration) (bool, error) {
+	if l == nil || l.rdb == nil || maxPerWindow <= 0 || window <= 0 {
+		return false, service.ErrBatchImageDownloadLimited
+	}
+	windowMS := window.Milliseconds()
+	if windowMS < 1000 {
+		windowMS = 1000
+	}
+	allowed, err := batchImagePresignRateLimitScript.Run(ctx, l.rdb, []string{l.presignRateKey(userID)}, maxPerWindow, windowMS).Int()
+	if err != nil {
+		return false, err
+	}
+	return allowed == 1, nil
+}
+
 type batchImageDownloadPermit struct {
 	rdb  *redis.Client
 	key  string
@@ -99,4 +132,5 @@ func (p *batchImageDownloadPermit) Release(ctx context.Context) error {
 }
 
 var _ service.BatchImageDownloadLimiter = (*batchImageDownloadLimiter)(nil)
+var _ service.BatchImagePresignRateLimiter = (*batchImageDownloadLimiter)(nil)
 var _ service.BatchImageDownloadPermit = (*batchImageDownloadPermit)(nil)

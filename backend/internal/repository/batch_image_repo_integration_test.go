@@ -582,6 +582,63 @@ func TestBatchImageRepository_AppendEvent(t *testing.T) {
 	require.Contains(t, payload, batchID)
 }
 
+func TestBatchImageRepository_SummarizeBatchImageSingleFileArchive(t *testing.T) {
+	ctx := context.Background()
+	tx := testTx(t)
+	repo := newBatchImageRepositoryWithSQL(tx)
+	batchID := batchImageTestID(t, "archive-sum")
+	const marker = "cos-jsonl:v1:1"
+	const otherMarker = "cos-jsonl:v1:2"
+
+	_, err := repo.CreateBatchImageJob(ctx, service.CreateBatchImageJobParams{
+		BatchID:   batchID,
+		UserID:    101,
+		Provider:  service.BatchImageProviderVertex,
+		Model:     "gemini-2.5-flash-image",
+		ImageSize: "1K",
+		ItemCount: 3,
+	})
+	require.NoError(t, err)
+
+	b1, b2, b3 := int64(1_500_000_000), int64(1_500_000_000), int64(500_000_001)
+	require.NoError(t, repo.BulkCreateBatchImageItems(ctx, []service.CreateBatchImageItemParams{
+		{JobID: batchID, CustomID: "a", Status: service.BatchImageItemStatusResultAvailable, ProviderSourceObject: batchImageTestStringPtr(marker), SourceByteLength: &b1},
+		{JobID: batchID, CustomID: "b", Status: service.BatchImageItemStatusResultAvailable, ProviderSourceObject: batchImageTestStringPtr(marker), SourceByteLength: &b2},
+		{JobID: batchID, CustomID: "c", Status: service.BatchImageItemStatusResultAvailable, ProviderSourceObject: batchImageTestStringPtr(marker), SourceByteLength: &b3},
+	}))
+
+	summary, err := repo.SummarizeBatchImageSingleFileArchive(ctx, batchID, marker)
+	require.NoError(t, err)
+	require.Equal(t, 3, summary.TotalItems)
+	require.Equal(t, 3, summary.MatchingMarker)
+	require.Equal(t, 3, summary.PositiveByteItems)
+	require.Equal(t, b1+b2+b3, summary.TotalBytes)
+
+	// Mixed marker / non-result_available row must be reflected in counts.
+	batchMixed := batchImageTestID(t, "archive-mixed")
+	_, err = repo.CreateBatchImageJob(ctx, service.CreateBatchImageJobParams{
+		BatchID:   batchMixed,
+		UserID:    101,
+		Provider:  service.BatchImageProviderVertex,
+		Model:     "gemini-2.5-flash-image",
+		ImageSize: "1K",
+		ItemCount: 3,
+	})
+	require.NoError(t, err)
+	small := int64(128)
+	require.NoError(t, repo.BulkCreateBatchImageItems(ctx, []service.CreateBatchImageItemParams{
+		{JobID: batchMixed, CustomID: "ok", Status: service.BatchImageItemStatusResultAvailable, ProviderSourceObject: batchImageTestStringPtr(marker), SourceByteLength: &small},
+		{JobID: batchMixed, CustomID: "m2", Status: service.BatchImageItemStatusResultAvailable, ProviderSourceObject: batchImageTestStringPtr(otherMarker), SourceByteLength: &small},
+		{JobID: batchMixed, CustomID: "done", Status: service.BatchImageItemStatusSuccess, ProviderSourceObject: batchImageTestStringPtr(marker), SourceByteLength: &small},
+	}))
+	mixedSummary, err := repo.SummarizeBatchImageSingleFileArchive(ctx, batchMixed, marker)
+	require.NoError(t, err)
+	require.Equal(t, 3, mixedSummary.TotalItems)
+	require.Equal(t, 1, mixedSummary.MatchingMarker)
+	require.Equal(t, 1, mixedSummary.PositiveByteItems)
+	require.Equal(t, int64(128), mixedSummary.TotalBytes)
+}
+
 func batchImageTestID(t *testing.T, prefix string) string {
 	t.Helper()
 	safePrefix := batchImageSafeTestIDSegment(prefix, 20)

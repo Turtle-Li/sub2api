@@ -494,7 +494,13 @@ func (s *batchImageCOSDeliveryStore) Head(ctx context.Context, key string) (int6
 		Key:    &key,
 	})
 	if err != nil {
-		return 0, "", errors.New("head COS delivery object failed")
+		if errors.Is(err, context.Canceled) {
+			return 0, "", context.Canceled
+		}
+		if isS3ObjectNotFound(err) {
+			return 0, "", service.ErrBatchImageDeliveryObjectMissing
+		}
+		return 0, "", fmt.Errorf("%w: %s", service.ErrBatchImageDeliveryTransient, batchImageCOSOperationError("head COS delivery object", err).Error())
 	}
 	size := int64(0)
 	if result.ContentLength != nil {

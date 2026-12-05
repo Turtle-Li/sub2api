@@ -41,3 +41,37 @@ func TestBatchImageDownloadLimiter_AcquireDenyReleaseAndTTL(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, permit)
 }
+
+func TestBatchImageDownloadLimiter_AllowPresignSharedWindowAndExpiry(t *testing.T) {
+	ctx := context.Background()
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	instanceA := &batchImageDownloadLimiter{rdb: rdb}
+	instanceB := &batchImageDownloadLimiter{rdb: rdb}
+
+	allowed, err := instanceA.AllowPresign(ctx, "42", 2, time.Minute)
+	require.NoError(t, err)
+	require.True(t, allowed)
+
+	allowed, err = instanceB.AllowPresign(ctx, "42", 2, time.Minute)
+	require.NoError(t, err)
+	require.True(t, allowed)
+
+	// Shared Redis enforces the cap across instances without extending the window.
+	allowed, err = instanceA.AllowPresign(ctx, "42", 2, time.Minute)
+	require.NoError(t, err)
+	require.False(t, allowed)
+
+	allowed, err = instanceB.AllowPresign(ctx, "42", 2, time.Minute)
+	require.NoError(t, err)
+	require.False(t, allowed)
+
+	require.True(t, mr.TTL(instanceA.presignRateKey("42")) > 0)
+	mr.FastForward(time.Minute + time.Second)
+
+	allowed, err = instanceB.AllowPresign(ctx, "42", 2, time.Minute)
+	require.NoError(t, err)
+	require.True(t, allowed)
+}

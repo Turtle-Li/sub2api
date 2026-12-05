@@ -157,6 +157,68 @@ describe('owner-bound, one-use image handoff', () => {
     finish({ data: png }) // even a transport which ignores abort must not hand these bytes back
     await expect(read).rejects.toThrow(); expect(pendingImage(owner)).toBe(replacement)
   })
+
+  it('streams index-0 COS direct image with 8 MiB bound, session fence, and legacy 404 fallback only', async () => {
+    const directUrl = 'https://image-1309919944.cos.ap-shanghai.myqcloud.com/imgbatch_child/item.png?X-Amz-Signature=sig'
+    const index0Locator = { ...locator, index: 0 }
+
+    // 1. Direct COS success path
+    const get = vi.spyOn(apiClient, 'get').mockResolvedValueOnce({ data: { direct: true, url: directUrl } })
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a), {
+        status: 200,
+        headers: { 'Content-Type': 'image/png' },
+      }),
+    )
+    const directSource = prepareImage(owner, index0Locator)
+    await expect(readImage(directSource, new AbortController().signal)).resolves.toBe('data:image/png;base64,iVBORw0KGgo=')
+    expect(get).toHaveBeenCalledOnce()
+    expect(get).toHaveBeenCalledWith('/image-studio/batches/imgbatch_child/items/item_000002/content-url', expect.objectContaining({
+      headers: { 'X-API-Key-ID': '43' },
+      params: { image_index: 0 },
+      sessionUserId: owner,
+    }))
+    expect(fetchSpy).toHaveBeenCalledWith(directUrl, expect.objectContaining({ credentials: 'omit', redirect: 'error' }))
+
+    // 2. Oversized COS stream (> 8 MiB without Content-Length) aborts without proxy fallback
+    get.mockReset().mockResolvedValueOnce({ data: { direct: true, url: directUrl } })
+    let streamCancelled = false
+    const hugeStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(2 * 1024 * 1024))
+      },
+      cancel() {
+        streamCancelled = true
+      },
+    })
+    fetchSpy.mockReset().mockResolvedValueOnce(new Response(hugeStream, { status: 200, headers: { 'Content-Type': 'image/png' } }))
+    const oversizedSource = prepareImage(owner, index0Locator)
+    await expect(readImage(oversizedSource, new AbortController().signal)).rejects.toMatchObject({ status: 413, code: 'MEDIA_TOO_LARGE' })
+    expect(streamCancelled).toBe(true)
+    expect(get).toHaveBeenCalledOnce()
+
+    // 3. Legacy backend route 404 falls back to bounded /content
+    get.mockReset()
+      .mockRejectedValueOnce({ status: 404, message: 'Request failed with status code 404' })
+      .mockResolvedValueOnce({ data: png })
+    const legacySource = prepareImage(owner, index0Locator)
+    await expect(readImage(legacySource, new AbortController().signal)).resolves.toBe('data:image/png;base64,iVBORw0KGgo=')
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(get).toHaveBeenLastCalledWith('/image-studio/batches/imgbatch_child/items/item_000002/content', expect.objectContaining({
+      sessionUserId: owner,
+      responseType: 'blob',
+      maxContentLength: VIDEO_IMAGE_MAX_BYTES,
+    }))
+
+    // 4. Business 404 does NOT fall back to /content
+    get.mockReset().mockRejectedValueOnce({ status: 404, error: { code: 'BATCH_IMAGE_NOT_FOUND' } })
+    const missingSource = prepareImage(owner, index0Locator)
+    await expect(readImage(missingSource, new AbortController().signal)).rejects.toMatchObject({
+      status: 404,
+      error: { code: 'BATCH_IMAGE_NOT_FOUND' },
+    })
+    expect(get).toHaveBeenCalledOnce()
+  })
 })
 
 describe('owner-bound, one-use video tail-frame PNG handoff', () => {

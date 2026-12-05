@@ -38,6 +38,7 @@ func registerImageStudioBatchHistory(group *gin.RouterGroup, batch *handler.Batc
 	group.GET("/batches/:id", batch.Get)
 	group.GET("/batches/:id/items", batch.Items)
 	group.GET("/batches/:id/items/:custom_id/content", batch.ItemContent)
+	group.GET("/batches/:id/items/:custom_id/content-url", batch.ItemContentURL)
 	group.GET("/batches/:id/items/:custom_id/thumbnail", batch.ItemThumbnail)
 	group.GET("/batches/:id/result-files", batch.ResultFiles)
 	group.GET("/batches/:id/download", batch.Download)

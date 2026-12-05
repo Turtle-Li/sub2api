@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -19,21 +20,78 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"go.uber.org/zap"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
-	defaultBatchImageZipMaxItems          = 200
-	defaultBatchImageZipMaxBytes          = 512 * 1024 * 1024
-	defaultBatchImageDownloadDuration     = 10 * time.Minute
-	defaultBatchImageDownloadConcurrency  = 1
-	batchImageDownloadScannerMaxLineBytes = batchImageOpenAIResultMaxBytes
-	batchImageUpscaleObjectReadTimeout    = 10 * time.Minute
+	defaultBatchImageZipMaxItems            = 200
+	defaultBatchImageZipMaxBytes            = 512 * 1024 * 1024
+	defaultBatchImageDownloadDuration       = 10 * time.Minute
+	defaultBatchImageDownloadConcurrency    = 1
+	batchImageDownloadScannerMaxLineBytes   = batchImageOpenAIResultMaxBytes
+	batchImageUpscaleObjectReadTimeout      = 10 * time.Minute
+	batchImageResultFilesHeadTotalTimeout   = 20 * time.Second
+	batchImageResultFilesHeadAttemptTimeout = 12 * time.Second
+	batchImageArchiveMetaCacheTTL           = 5 * time.Minute
+	batchImageArchiveMetaCacheMaxEntries    = 512
+	batchImageDirectContentMaxTTL           = 2 * time.Minute
+	batchImageBrowserDirectCOSHost          = "image-1309919944.cos.ap-shanghai.myqcloud.com"
+	batchImagePresignRateLimitWindow        = time.Minute
+	batchImagePresignRateLimitMaxPerUser    = 60
+	batchImagePresignRateLimiterMaxUsers    = 4096
 )
 
 var errBatchImageDownloadSizeExceeded = errors.New("batch image download size limit exceeded")
 
 type BatchImageDownloadLimiter interface {
 	Acquire(ctx context.Context, userID string, kind string) (BatchImageDownloadPermit, error)
+}
+
+// BatchImagePresignRateLimiter enforces a cross-instance per-user rate limit for
+// offline direct-URL presigning (backed by shared Redis when available).
+type BatchImagePresignRateLimiter interface {
+	AllowPresign(ctx context.Context, userID string, maxPerWindow int, window time.Duration) (bool, error)
+}
+
+func isBrowserDirectImageURLAllowed(rawURL string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	return parsed.Scheme == "https" &&
+		parsed.Host == batchImageBrowserDirectCOSHost &&
+		parsed.User == nil &&
+		parsed.Fragment == "" &&
+		parsed.RawQuery != ""
+}
+
+func isBrowserDirectCOSConfigIncompatible(cfg *config.Config) bool {
+	if cfg == nil {
+		return true
+	}
+	if cfg.BatchImage.DeliveryCOSForcePathStyle {
+		return true
+	}
+	bucket := strings.TrimSpace(cfg.BatchImage.DeliveryCOSBucket)
+	endpoint := strings.TrimSpace(cfg.BatchImage.DeliveryCOSEndpoint)
+	if bucket == "" && endpoint == "" {
+		return false
+	}
+	if bucket != "" && bucket != "image-1309919944" {
+		return true
+	}
+	if endpoint != "" {
+		parsed, err := url.Parse(endpoint)
+		if err != nil || parsed.Scheme != "https" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+			return true
+		}
+		if parsed.Host != "cos.ap-shanghai.myqcloud.com" && parsed.Host != batchImageBrowserDirectCOSHost {
+			return true
+		}
+	}
+	return false
 }
 
 type BatchImageDownloadPermit interface {
@@ -74,6 +132,118 @@ type BatchImageResultFiles struct {
 	Data      []BatchImageResultFile `json:"data"`
 }
 
+type BatchImageContentURL struct {
+	Direct      bool   `json:"direct"`
+	URL         string `json:"url,omitempty"`
+	ExpiresAt   int64  `json:"expires_at,omitempty"`
+	ContentType string `json:"content_type,omitempty"`
+	Filename    string `json:"filename,omitempty"`
+}
+
+type batchImageArchiveMetaEntry struct {
+	size        int64
+	contentType string
+	expiresAt   time.Time
+}
+
+type batchImageArchiveMetaCache struct {
+	mu      sync.Mutex
+	entries map[string]batchImageArchiveMetaEntry
+	flight  singleflight.Group
+}
+
+func (c *batchImageArchiveMetaCache) get(key string, now time.Time) (int64, string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		return 0, "", false
+	}
+	entry, ok := c.entries[key]
+	if !ok {
+		return 0, "", false
+	}
+	if !now.Before(entry.expiresAt) {
+		delete(c.entries, key)
+		return 0, "", false
+	}
+	return entry.size, entry.contentType, true
+}
+
+func (c *batchImageArchiveMetaCache) put(key string, size int64, contentType string, now time.Time) {
+	if size <= 0 || strings.TrimSpace(contentType) == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[string]batchImageArchiveMetaEntry)
+	}
+	if len(c.entries) >= batchImageArchiveMetaCacheMaxEntries {
+		for k, v := range c.entries {
+			if !now.Before(v.expiresAt) {
+				delete(c.entries, k)
+			}
+		}
+		if len(c.entries) >= batchImageArchiveMetaCacheMaxEntries {
+			for k := range c.entries {
+				delete(c.entries, k)
+				break
+			}
+		}
+	}
+	c.entries[key] = batchImageArchiveMetaEntry{
+		size:        size,
+		contentType: contentType,
+		expiresAt:   now.Add(batchImageArchiveMetaCacheTTL),
+	}
+}
+
+// batchImagePresignRateLimiter is a single-instance fallback limiter used only
+// when no shared Redis BatchImagePresignRateLimiter is configured or reachable.
+type batchImagePresignRateLimiter struct {
+	mu      sync.Mutex
+	buckets map[int64][]time.Time
+}
+
+func (l *batchImagePresignRateLimiter) allow(userID int64, now time.Time) bool {
+	if userID <= 0 {
+		return true
+	}
+	cutoff := now.Add(-batchImagePresignRateLimitWindow)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.buckets == nil {
+		l.buckets = make(map[int64][]time.Time)
+	}
+	if len(l.buckets) >= batchImagePresignRateLimiterMaxUsers {
+		for uid, stamps := range l.buckets {
+			if len(stamps) == 0 || !stamps[len(stamps)-1].After(cutoff) {
+				delete(l.buckets, uid)
+			}
+		}
+		if _, exists := l.buckets[userID]; !exists && len(l.buckets) >= batchImagePresignRateLimiterMaxUsers {
+			// Fail closed for untracked users while the active table is full,
+			// never evicting active in-window rate-limit state.
+			return false
+		}
+	}
+	stamps := l.buckets[userID]
+	keep := 0
+	for _, ts := range stamps {
+		if ts.After(cutoff) {
+			stamps[keep] = ts
+			keep++
+		}
+	}
+	stamps = stamps[:keep]
+	if len(stamps) >= batchImagePresignRateLimitMaxPerUser {
+		l.buckets[userID] = stamps
+		return false
+	}
+	l.buckets[userID] = append(stamps, now)
+	return true
+}
+
 type BatchImageLineImages struct {
 	CustomID     string
 	Images       []BatchImageInlineImage
@@ -90,6 +260,8 @@ type BatchImageInlineImage struct {
 type BatchImageDownloadService struct {
 	thumbnails       batchImageThumbnailCache
 	thumbnailLock    *singletonJobLock
+	archiveMeta      batchImageArchiveMetaCache
+	presignLimiter   batchImagePresignRateLimiter
 	Repo             BatchImageRepository
 	ProviderRegistry *BatchImageProviderRegistry
 	AccountResolver  BatchImageAccountResolver
@@ -127,26 +299,125 @@ func NewBatchImageDownloadService(repo BatchImageRepository, accountRepo Account
 	}
 }
 
-func (s *BatchImageDownloadService) OpenItemContent(ctx context.Context, owner BatchImageOwner, batchID string, customID string, imageIndex int) (*BatchImageContentStream, error) {
+func (s *BatchImageDownloadService) resolveDownloadableItem(ctx context.Context, owner BatchImageOwner, batchID string, customID string, imageIndex int) (*BatchImageJob, *BatchImageItem, error) {
 	if imageIndex < 0 {
-		return nil, ErrBatchImageItemImageIndexOutOfRange
+		return nil, nil, ErrBatchImageItemImageIndexOutOfRange
 	}
 	job, err := s.getCompletedJob(ctx, owner, batchID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	item, err := s.Repo.GetBatchImageItemForDownload(ctx, job.BatchID, customID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if IsArchivedBatchImageItem(item) {
-		return nil, ErrBatchImageArchiveClientRequired
+		return nil, nil, ErrBatchImageArchiveClientRequired
 	}
 	if item.Status != BatchImageItemStatusSuccess {
-		return nil, ErrBatchImageItemFailed
+		return nil, nil, ErrBatchImageItemFailed
 	}
 	if imageIndex >= item.ImageCount {
-		return nil, ErrBatchImageItemImageIndexOutOfRange
+		return nil, nil, ErrBatchImageItemImageIndexOutOfRange
+	}
+	return job, item, nil
+}
+
+// PresignItemContent returns a short-lived direct COS download capability for
+// single-object COS items (index 0) after full ownership and lifecycle checks.
+// Legacy/multi-image items return Direct=false so callers stay on the proxied
+// /content endpoint without falling through to an unbounded binary response.
+func (s *BatchImageDownloadService) PresignItemContent(
+	ctx context.Context,
+	owner BatchImageOwner,
+	batchID string,
+	customID string,
+	imageIndex int,
+	credentialExpiresAt *time.Time,
+) (*BatchImageContentURL, error) {
+	job, item, err := s.resolveDownloadableItem(ctx, owner, batchID, customID, imageIndex)
+	if err != nil {
+		return nil, err
+	}
+	if imageIndex != 0 || !isBatchImageUpscaledItem(item) {
+		return &BatchImageContentURL{Direct: false}, nil
+	}
+	if s.DeliveryStore == nil || s.Config == nil {
+		return nil, ErrBatchImageDeliveryNotConfigured
+	}
+	if isBrowserDirectCOSConfigIncompatible(s.Config) {
+		return &BatchImageContentURL{Direct: false}, nil
+	}
+	allowed := s.allowPresign(ctx, owner.UserID)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !allowed {
+		return nil, ErrBatchImageDownloadLimited
+	}
+	extension := batchImageDerefString(item.FileExtension)
+	contentType := normalizeUpscaleMime(batchImageDerefString(item.MimeType))
+	if contentType == "" {
+		return nil, ErrBatchImageResultMissing
+	}
+	key, keyErr := batchImageUpscaleObjectKey(s.Config, job.BatchID, item.CustomID, imageIndex, extension)
+	if keyErr != nil {
+		return nil, ErrBatchImageResultMissing.WithCause(keyErr)
+	}
+	filename := BatchImageSafeDownloadFilename(item.CustomID, extension)
+	signNow := time.Now()
+	maxTTL := min(s.deliveryDownloadTTL(), batchImageDirectContentMaxTTL)
+	expiresAt := signNow.Add(maxTTL)
+	if job.OutputExpiresAt != nil && job.OutputExpiresAt.Before(expiresAt) {
+		expiresAt = *job.OutputExpiresAt
+	}
+	if credentialExpiresAt != nil && credentialExpiresAt.Before(expiresAt) {
+		expiresAt = *credentialExpiresAt
+	}
+	ttl := expiresAt.Sub(signNow)
+	if ttl < time.Second {
+		if job.OutputExpiresAt != nil && job.OutputExpiresAt.Sub(signNow) < time.Second {
+			return nil, ErrBatchImageOutputDeleted
+		}
+		return nil, ErrBatchImageDownloadFailed
+	}
+	signed, signErr := s.DeliveryStore.PresignGet(ctx, key, filename, ttl)
+	if signErr != nil || strings.TrimSpace(signed) == "" {
+		return nil, ErrBatchImageDownloadFailed
+	}
+	if !isBrowserDirectImageURLAllowed(signed) {
+		return &BatchImageContentURL{Direct: false}, nil
+	}
+	return &BatchImageContentURL{
+		Direct:      true,
+		URL:         signed,
+		ExpiresAt:   expiresAt.Unix(),
+		ContentType: contentType,
+		Filename:    filename,
+	}, nil
+}
+
+func (s *BatchImageDownloadService) allowPresign(ctx context.Context, userID int64) bool {
+	if userID <= 0 {
+		return true
+	}
+	if shared, ok := s.Limiter.(BatchImagePresignRateLimiter); ok && shared != nil {
+		allowed, err := shared.AllowPresign(ctx, fmt.Sprintf("%d", userID), batchImagePresignRateLimitMaxPerUser, batchImagePresignRateLimitWindow)
+		if err == nil {
+			return allowed
+		}
+		logger.L().Warn("batch_image.presign_rate_limiter_fallback",
+			zap.Int64("user_id", userID),
+			zap.Error(err),
+		)
+	}
+	return s.presignLimiter.allow(userID, time.Now())
+}
+
+func (s *BatchImageDownloadService) OpenItemContent(ctx context.Context, owner BatchImageOwner, batchID string, customID string, imageIndex int) (*BatchImageContentStream, error) {
+	job, item, err := s.resolveDownloadableItem(ctx, owner, batchID, customID, imageIndex)
+	if err != nil {
+		return nil, err
 	}
 	permit, err := s.acquirePermit(ctx, owner.UserID, "item")
 	if err != nil {
@@ -352,7 +623,7 @@ func (s *BatchImageDownloadService) ResultFiles(ctx context.Context, owner Batch
 	if err != nil {
 		return nil, err
 	}
-	items, err := s.Repo.ListBatchImageItemsForDownload(ctx, job.BatchID, BatchImageItemStatusResultAvailable, 1)
+	items, err := s.Repo.ListBatchImageItemsForDownload(ctx, job.BatchID, BatchImageItemStatusResultAvailable, 2)
 	if err != nil {
 		return nil, err
 	}
@@ -366,10 +637,39 @@ func (s *BatchImageDownloadService) ResultFiles(ctx context.Context, owner Batch
 	if s.DeliveryStore == nil || s.Config == nil || !s.Config.BatchImage.DeliveryEnabled {
 		return nil, ErrBatchImageDeliveryNotConfigured
 	}
-	expiresAt := time.Now().Add(s.deliveryDownloadTTL())
+	now := time.Now()
+	expiresAt := now.Add(s.deliveryDownloadTTL())
+	clampedToOutputExpiry := false
 	if job.OutputExpiresAt != nil && job.OutputExpiresAt.Before(expiresAt) {
 		expiresAt = *job.OutputExpiresAt
+		clampedToOutputExpiry = true
 	}
+	if expiresAt.Sub(now) < time.Second {
+		if clampedToOutputExpiry {
+			return nil, ErrBatchImageOutputDeleted
+		}
+		return nil, ErrBatchImageDownloadFailed
+	}
+
+	singleShardPublishedBytes, hasPublishedSingleShardBytes, summaryErr := s.resolvePublishedSingleFileArchiveBytes(ctx, job, fileCount, items)
+	if summaryErr != nil {
+		return nil, summaryErr
+	}
+
+	var headBudgetCtx context.Context
+	var cancelHeadBudget context.CancelFunc
+	ensureHeadBudget := func() context.Context {
+		if headBudgetCtx == nil {
+			headBudgetCtx, cancelHeadBudget = context.WithTimeout(ctx, batchImageResultFilesHeadTotalTimeout)
+		}
+		return headBudgetCtx
+	}
+	defer func() {
+		if cancelHeadBudget != nil {
+			cancelHeadBudget()
+		}
+	}()
+
 	result := &BatchImageResultFiles{
 		Object:    "list",
 		BatchID:   job.BatchID,
@@ -381,15 +681,23 @@ func (s *BatchImageDownloadService) ResultFiles(ctx context.Context, owner Batch
 		if keyErr != nil {
 			return nil, ErrBatchImageDownloadFailed
 		}
-		size, contentType, headErr := s.DeliveryStore.Head(ctx, key)
-		if headErr != nil || size <= 0 ||
-			normalizeBatchImageArchiveContentType(contentType) != batchImageCOSArchiveContentType {
-			return nil, ErrBatchImageResultMissing
+		var size int64
+		if fileCount == 1 && hasPublishedSingleShardBytes {
+			size = singleShardPublishedBytes
+		} else {
+			resolvedSize, headErr := s.resolveArchiveFileSizeViaHead(ensureHeadBudget(), job.BatchID, fileIndex, key)
+			if headErr != nil {
+				return nil, headErr
+			}
+			size = resolvedSize
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		name := fmt.Sprintf("%s-result-%04d.jsonl", job.BatchID, fileIndex+1)
 		ttl := time.Until(expiresAt)
 		if ttl < time.Second {
-			if job.OutputExpiresAt != nil && expiresAt.Equal(*job.OutputExpiresAt) {
+			if clampedToOutputExpiry {
 				return nil, ErrBatchImageOutputDeleted
 			}
 			return nil, ErrBatchImageDownloadFailed
@@ -407,6 +715,142 @@ func (s *BatchImageDownloadService) ResultFiles(ctx context.Context, owner Batch
 		})
 	}
 	return result, nil
+}
+
+func (s *BatchImageDownloadService) resolvePublishedSingleFileArchiveBytes(
+	ctx context.Context,
+	job *BatchImageJob,
+	fileCount int,
+	sampleItems []*BatchImageItem,
+) (int64, bool, error) {
+	if fileCount != 1 || job == nil || job.ItemCount <= 0 {
+		return 0, false, nil
+	}
+	marker := batchImageCOSArchiveMarker(1)
+	if summaryRepo, ok := s.Repo.(BatchImageArchiveSummaryRepository); ok {
+		summary, err := summaryRepo.SummarizeBatchImageSingleFileArchive(ctx, job.BatchID, marker)
+		if err != nil {
+			return 0, false, err
+		}
+		if summary != nil &&
+			summary.TotalItems == job.ItemCount &&
+			summary.MatchingMarker == summary.TotalItems &&
+			summary.PositiveByteItems == summary.TotalItems &&
+			summary.TotalBytes > 0 {
+			return summary.TotalBytes, true, nil
+		}
+		return 0, false, nil
+	}
+	// Narrow fallback for repositories without the SQL aggregate helper (e.g. unit fakes):
+	// safe only when ItemCount==1 and the 2-row probe proves exactly one row exists.
+	if job.ItemCount == 1 && len(sampleItems) == 1 &&
+		batchImageDerefString(sampleItems[0].ProviderSourceObject) == marker &&
+		sampleItems[0].SourceByteLength != nil && *sampleItems[0].SourceByteLength > 0 {
+		return *sampleItems[0].SourceByteLength, true, nil
+	}
+	return 0, false, nil
+}
+
+func (s *BatchImageDownloadService) archiveMetaCacheKey(key string) string {
+	endpoint := ""
+	bucket := ""
+	if s != nil && s.Config != nil {
+		endpoint = strings.TrimSpace(s.Config.BatchImage.DeliveryCOSEndpoint)
+		bucket = strings.TrimSpace(s.Config.BatchImage.DeliveryCOSBucket)
+	}
+	return endpoint + "|" + bucket + "|" + key
+}
+
+func (s *BatchImageDownloadService) resolveArchiveFileSizeViaHead(
+	budgetCtx context.Context,
+	batchID string,
+	fileIndex int,
+	key string,
+) (int64, error) {
+	cacheKey := s.archiveMetaCacheKey(key)
+	now := time.Now()
+	if cachedSize, cachedType, hit := s.archiveMeta.get(cacheKey, now); hit {
+		if cachedSize > 0 && normalizeBatchImageArchiveContentType(cachedType) == batchImageCOSArchiveContentType {
+			return cachedSize, nil
+		}
+	}
+	if err := budgetCtx.Err(); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return 0, context.Canceled
+		}
+		logger.L().Warn("batch_image.result_files_head_timeout",
+			zap.String("batch_id", batchID),
+			zap.Int("file_index", fileIndex),
+			zap.Error(err),
+		)
+		return 0, ErrBatchImageDeliveryFailed
+	}
+	attemptTimeout := batchImageResultFilesHeadAttemptTimeout
+	if deadline, ok := budgetCtx.Deadline(); ok {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			logger.L().Warn("batch_image.result_files_head_timeout",
+				zap.String("batch_id", batchID),
+				zap.Int("file_index", fileIndex),
+				zap.Error(context.DeadlineExceeded),
+			)
+			return 0, ErrBatchImageDeliveryFailed
+		}
+		if remaining < attemptTimeout {
+			attemptTimeout = remaining
+		}
+	}
+	ch := s.archiveMeta.flight.DoChan(cacheKey, func() (any, error) {
+		if cachedSize, cachedType, hit := s.archiveMeta.get(cacheKey, time.Now()); hit {
+			if cachedSize > 0 && normalizeBatchImageArchiveContentType(cachedType) == batchImageCOSArchiveContentType {
+				return cachedSize, nil
+			}
+		}
+		attemptCtx, cancel := context.WithTimeout(context.WithoutCancel(budgetCtx), attemptTimeout)
+		defer cancel()
+		size, contentType, err := s.DeliveryStore.Head(attemptCtx, key)
+		if err != nil {
+			return nil, err
+		}
+		if size <= 0 || normalizeBatchImageArchiveContentType(contentType) != batchImageCOSArchiveContentType {
+			return nil, ErrBatchImageResultMissing
+		}
+		s.archiveMeta.put(cacheKey, size, contentType, time.Now())
+		return size, nil
+	})
+	var res singleflight.Result
+	select {
+	case <-budgetCtx.Done():
+		if errors.Is(budgetCtx.Err(), context.Canceled) {
+			return 0, context.Canceled
+		}
+		logger.L().Warn("batch_image.result_files_head_timeout",
+			zap.String("batch_id", batchID),
+			zap.Int("file_index", fileIndex),
+			zap.Error(budgetCtx.Err()),
+		)
+		return 0, ErrBatchImageDeliveryFailed
+	case res = <-ch:
+	}
+	if res.Err != nil {
+		if errors.Is(res.Err, context.Canceled) {
+			return 0, context.Canceled
+		}
+		if errors.Is(res.Err, ErrBatchImageResultMissing) || errors.Is(res.Err, ErrBatchImageDeliveryObjectMissing) {
+			return 0, ErrBatchImageResultMissing
+		}
+		logger.L().Warn("batch_image.result_files_head_failed",
+			zap.String("batch_id", batchID),
+			zap.Int("file_index", fileIndex),
+			zap.Error(res.Err),
+		)
+		return 0, ErrBatchImageDeliveryFailed
+	}
+	size, ok := res.Val.(int64)
+	if !ok || size <= 0 {
+		return 0, ErrBatchImageResultMissing
+	}
+	return size, nil
 }
 
 func (s *BatchImageDownloadService) writeZipImages(ctx context.Context, zipWriter *zip.Writer, resultReader io.Reader, successItems []*BatchImageItem) (*BatchImageZipResult, []batchImageZipManifestFile, []batchImageZipError, error) {

@@ -388,3 +388,74 @@ func TestBatchImageCOSVaultCredentialsRejectIncompletePayload(t *testing.T) {
 	require.Error(t, err)
 	require.Nil(t, store)
 }
+
+func TestBatchImageCOSHeadClassifiesNotFoundTransientAndCanceled(t *testing.T) {
+	t.Run("404 maps to object missing", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			require.Equal(t, http.MethodHead, r.Method)
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		t.Cleanup(server.Close)
+
+		_, _, err := testBatchImageCOSStore(t, server.URL).Head(t.Context(), "archives/missing.jsonl")
+		require.ErrorIs(t, err, service.ErrBatchImageDeliveryObjectMissing)
+		require.NotErrorIs(t, err, service.ErrBatchImageDeliveryTransient)
+	})
+
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{
+		{name: "403 forbidden maps to transient", status: http.StatusForbidden},
+		{name: "503 unavailable maps to transient", status: http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				require.Equal(t, http.MethodHead, r.Method)
+				w.Header().Set("x-amz-request-id", "head-req-789")
+				w.WriteHeader(tc.status)
+			}))
+			t.Cleanup(server.Close)
+
+			_, _, err := testBatchImageCOSStore(t, server.URL).Head(t.Context(), "archives/object.jsonl")
+			require.ErrorIs(t, err, service.ErrBatchImageDeliveryTransient)
+			require.NotErrorIs(t, err, service.ErrBatchImageDeliveryObjectMissing)
+			require.NotContains(t, err.Error(), "test-secret")
+		})
+	}
+
+	t.Run("timeout maps to transient", func(t *testing.T) {
+		unblock := make(chan struct{})
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-unblock:
+			case <-r.Context().Done():
+			}
+		}))
+		t.Cleanup(func() {
+			close(unblock)
+			server.Close()
+		})
+
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+		_, _, err := testBatchImageCOSStore(t, server.URL).Head(ctx, "archives/slow.jsonl")
+		require.ErrorIs(t, err, service.ErrBatchImageDeliveryTransient)
+		require.NotErrorIs(t, err, service.ErrBatchImageDeliveryObjectMissing)
+		require.NotErrorIs(t, err, context.Canceled)
+	})
+
+	t.Run("caller cancel propagates context.Canceled", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		t.Cleanup(server.Close)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, _, err := testBatchImageCOSStore(t, server.URL).Head(ctx, "archives/canceled.jsonl")
+		require.ErrorIs(t, err, context.Canceled)
+		require.NotErrorIs(t, err, service.ErrBatchImageDeliveryTransient)
+		require.NotErrorIs(t, err, service.ErrBatchImageDeliveryObjectMissing)
+	})
+}

@@ -115,6 +115,8 @@ var (
 	ErrBatchImageZipCOSUnavailable        = infraerrors.New(http.StatusBadRequest, "BATCH_IMAGE_ZIP_COS_UNAVAILABLE", "ZIP download is unavailable for COS-delivered jobs; download items individually")
 	ErrBatchImageDeliveryFailed           = infraerrors.New(http.StatusBadGateway, "BATCH_IMAGE_DELIVERY_FAILED", "batch image result delivery failed")
 	ErrBatchImageDeliveryNotConfigured    = infraerrors.New(http.StatusInternalServerError, "BATCH_IMAGE_DELIVERY_NOT_CONFIGURED", "batch image result delivery is not configured")
+	ErrBatchImageDeliveryObjectMissing    = errors.New("batch image delivery object missing")
+	ErrBatchImageDeliveryTransient        = errors.New("batch image delivery transient failure")
 	ErrBatchImageArchiveClientRequired    = infraerrors.New(http.StatusConflict, "BATCH_IMAGE_ARCHIVE_CLIENT_REQUIRED", "this result archive must be decoded by the client")
 	ErrBatchImageResultArchiveUnavailable = infraerrors.New(http.StatusConflict, "BATCH_IMAGE_RESULT_ARCHIVE_UNAVAILABLE", "client-side result archive is unavailable for this job")
 	ErrBatchImageOutputDeleteNotReady     = infraerrors.New(http.StatusConflict, "BATCH_IMAGE_OUTPUT_DELETE_NOT_READY", "batch image output can only be deleted after completion")
@@ -392,6 +394,21 @@ type BatchImageQueueRecoveryRepository interface {
 	ListProviderSubmittedBatchImageJobsForQueueRecovery(ctx context.Context, afterID, throughID int64, limit int) ([]*BatchImageJob, error)
 	IsProviderSubmittedBatchImageJobQueueRecoveryEligible(ctx context.Context, batchID string) (bool, error)
 	AppendBatchImageEvent(ctx context.Context, batchID, eventType string, payload any) error
+}
+
+// BatchImageArchiveSingleFileSummary aggregates persisted result_available rows
+// for a single-shard COS archive without hitting list pagination caps.
+type BatchImageArchiveSingleFileSummary struct {
+	TotalItems        int
+	MatchingMarker    int
+	PositiveByteItems int
+	TotalBytes        int64
+}
+
+// BatchImageArchiveSummaryRepository is an optional narrow repository boundary
+// allowing ResultFiles to read exact published byte totals in one SQL query.
+type BatchImageArchiveSummaryRepository interface {
+	SummarizeBatchImageSingleFileArchive(ctx context.Context, batchID, marker string) (*BatchImageArchiveSingleFileSummary, error)
 }
 
 // BatchImageDeliveryObjectStore exposes only exact-object capabilities required

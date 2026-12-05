@@ -1,6 +1,17 @@
 import apiClient, { boundedBlobConfig } from '@/api/client'
 import type { BatchImageJob, BatchImageItem, BatchImageModel, BatchImageResultFilesResponse, BatchImageSubmitRequest } from '@/api/batchImage'
 import { loadBatchImageArchivePreview } from '@/utils/batchImageArchive'
+import { DirectImageFetchError, fetchDirectImageBlob, type BatchImageContentURLCapability } from '@/utils/batchImageDirect'
+
+function isLegacyContentURLUnsupported(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false
+  const record = error as Record<string, unknown>
+  if (record.status !== 404) return false
+  const hasCode = record.code !== undefined && record.code !== null && String(record.code).trim() !== ''
+  const hasReason = record.reason !== undefined && record.reason !== null && String(record.reason).trim() !== ''
+  const hasError = record.error !== undefined && record.error !== null
+  return !hasCode && !hasReason && !hasError
+}
 
 export interface StudioKey { readonly id: number; readonly name: string; readonly group_id?: number | null; readonly group_name: string; readonly status: string; readonly expired: boolean; readonly quota_exhausted: boolean; readonly can_generate?: boolean; readonly has_history?: boolean }
 export type StudioWalletMode = 'on' | 'off' | 'legacy'
@@ -105,10 +116,38 @@ export function studioAPI(route: number, signal: AbortSignal) {
       return (await apiClient.post<BatchImageJob>(`${base}/batches`, body, { ...config, timeout: 120000, headers: { ...config.headers, 'Idempotency-Key': idempotencyKey } })).data
     },
     async image(task: { job: Pick<BatchImageJob, 'id'>; item: Pick<BatchImageItem, 'custom_id'> }, index = 0, limit?: { maxBytes: number; userId: number }) {
-      return (await apiClient.get<Blob>(`${base}/batches/${encodeURIComponent(task.job.id)}/items/${encodeURIComponent(task.item.custom_id)}/content`, {
+      const itemBase = `${base}/batches/${encodeURIComponent(task.job.id)}/items/${encodeURIComponent(task.item.custom_id)}`
+      const fetchProxied = async () => (await apiClient.get<Blob>(`${itemBase}/content`, {
         ...config, responseType: 'blob', params: { image_index: index },
         ...(limit && { ...boundedBlobConfig(limit.maxBytes), sessionUserId: limit.userId }),
       })).data
+      if (index !== 0) {
+        return fetchProxied()
+      }
+      const requestCapability = async (requestSignal: AbortSignal = config.signal) => (await apiClient.get<BatchImageContentURLCapability>(`${itemBase}/content-url`, {
+        ...config, signal: requestSignal, params: { image_index: index },
+        ...(limit && { sessionUserId: limit.userId }),
+      })).data
+      let capability: BatchImageContentURLCapability
+      try {
+        capability = await requestCapability()
+      } catch (error) {
+        if (isLegacyContentURLUnsupported(error)) {
+          return fetchProxied()
+        }
+        throw error
+      }
+      if (typeof capability !== 'object' || capability === null || typeof capability.direct !== 'boolean') {
+        throw new DirectImageFetchError('DIRECT_IMAGE_PROTOCOL_ERROR', '图片直连能力响应格式无效。')
+      }
+      if (capability.direct === false) {
+        return fetchProxied()
+      }
+      return fetchDirectImageBlob(capability, requestCapability, {
+        signal: config.signal,
+        maxBytes: limit?.maxBytes,
+        sessionUserId: limit?.userId,
+      })
     },
     archivePreview(task: StudioTask, requestSignal: AbortSignal) {
       return withImageReadSignal(signal, requestSignal, readSignal => loadBatchImageArchivePreview(async () => {

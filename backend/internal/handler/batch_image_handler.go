@@ -354,6 +354,49 @@ func (h *BatchImageHandler) ItemContent(c *gin.Context) {
 	h.markDownloadedBestEffort(c, owner)
 }
 
+func (h *BatchImageHandler) ItemContentURL(c *gin.Context) {
+	owner, ok := batchImageOwnerFromContext(c)
+	if !ok {
+		batchImageError(c, infraerrors.New(http.StatusUnauthorized, "API_KEY_REQUIRED", "API key is required"))
+		return
+	}
+	imageIndex := 0
+	if raw := c.Query("image_index"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil {
+			batchImageError(c, service.ErrBatchImageItemImageIndexOutOfRange)
+			return
+		}
+		imageIndex = parsed
+	}
+	var credentialExpiresAt *time.Time
+	if !owner.StudioWallet {
+		if apiKey, exists := middleware.GetAPIKeyFromContext(c); exists && apiKey != nil && apiKey.ExpiresAt != nil {
+			exp := *apiKey.ExpiresAt
+			credentialExpiresAt = &exp
+		}
+		if sub, exists := middleware.GetSubscriptionFromContext(c); exists && sub != nil && !sub.ExpiresAt.IsZero() {
+			if credentialExpiresAt == nil || sub.ExpiresAt.Before(*credentialExpiresAt) {
+				exp := sub.ExpiresAt
+				credentialExpiresAt = &exp
+			}
+		}
+	}
+	result, err := h.download.PresignItemContent(c.Request.Context(), owner, c.Param("id"), c.Param("custom_id"), imageIndex, credentialExpiresAt)
+	if err != nil {
+		if errors.Is(err, context.Canceled) && c.Request.Context().Err() != nil {
+			c.AbortWithStatus(499)
+			return
+		}
+		batchImageError(c, err)
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("Referrer-Policy", "no-referrer")
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.JSON(http.StatusOK, result)
+}
+
 func (h *BatchImageHandler) ResultFiles(c *gin.Context) {
 	owner, ok := batchImageOwnerFromContext(c)
 	if !ok {
@@ -362,6 +405,10 @@ func (h *BatchImageHandler) ResultFiles(c *gin.Context) {
 	}
 	result, err := h.download.ResultFiles(c.Request.Context(), owner, c.Param("id"))
 	if err != nil {
+		if errors.Is(err, context.Canceled) && c.Request.Context().Err() != nil {
+			c.AbortWithStatus(499)
+			return
+		}
 		batchImageError(c, err)
 		return
 	}
