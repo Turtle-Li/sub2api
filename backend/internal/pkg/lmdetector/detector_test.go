@@ -1,0 +1,45 @@
+package lmdetector
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	lmfpd "github.com/Ikaleio/dubias/sdk/go"
+)
+
+func TestLoadBundledDetector(t *testing.T) {
+	detector, err := Load()
+	if err != nil {
+		t.Fatalf("Load() failed: %v", err)
+	}
+	if detector == nil {
+		t.Fatal("Load() returned nil detector")
+	}
+
+	challenges, err := lmfpd.GenerateChallenges(3)
+	if err != nil {
+		t.Fatalf("GenerateChallenges() failed: %v", err)
+	}
+	if len(challenges) != 3 {
+		t.Fatalf("expected 3 challenges, got %d", len(challenges))
+	}
+
+	sample := strings.Repeat("17 42 89 133 211 305 ", 60)
+	outputs := make([]lmfpd.Output, len(challenges))
+	for i, ch := range challenges {
+		outputs[i] = lmfpd.Output{Text: sample, ExpectedCount: ch.ExpectedCount}
+	}
+	analysis, err := detector.Analyze(outputs, false)
+	if err != nil {
+		t.Fatalf("Analyze() failed: %v", err)
+	}
+	if len(analysis.Results) != 81 {
+		t.Fatalf("expected 81 ranked models in bundled v0.2.2 bank, got %d", len(analysis.Results))
+	}
+	for _, want := range []string{"gpt-6.2-sol", "gpt-6.2-astra", "gemini-4-neon", "minimax-m4"} {
+		if !slices.ContainsFunc(analysis.Results, func(r lmfpd.AnalysisResult) bool { return r.Model == want }) {
+			t.Errorf("expected bundled bank to contain model %q", want)
+		}
+	}
+}

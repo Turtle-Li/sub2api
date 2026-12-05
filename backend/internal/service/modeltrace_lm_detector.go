@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	lmfpd "github.com/Ikaleio/lm-detector/sdk/go"
+	lmfpd "github.com/Ikaleio/dubias/sdk/go"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/lmdetector"
 )
 

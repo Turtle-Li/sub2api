@@ -38,9 +38,10 @@ Task: MODELTRACE-20261013 (feature). Source baseline: Turtle-Li/sub2api
   Verify fingerprint implementation, embedded bank and license before edits.
   Adopt the challenge generation, integer parsing, robust statistical classifier
   and fixed fingerprint bank; do not replace them with invented quality scores.
-- Manual and scheduled probes: `Ikaleio/lm-detector` at
-  `33fb43f26670be0ed7817ab13e5c4c4731ccb76a`; use the unmodified upstream Go SDK
-  and the frozen reference data from the same revision. See `MODELTRACE_UPSTREAM.md`
+- Manual and scheduled probes: `Ikaleio/dubias` (formerly `Ikaleio/lm-detector`)
+  at tag `sdk/go/v0.2.2` (`f5eab0c409da9a8253b311f84d742cb5b993cd48`); use the
+  unmodified upstream Go SDK (`github.com/Ikaleio/dubias/sdk/go v0.2.2`) and the
+  frozen reference data from the same revision. See `MODELTRACE_UPSTREAM.md`
   for source/test paths, asset hashes, and license. The legacy detector is
   retained for rollback, not run as a fallback in either entry point.
 
