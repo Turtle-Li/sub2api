@@ -113,11 +113,10 @@ RUN --mount=type=cache,id=sub2api-go-mod,target=/go/pkg/mod,sharing=locked \
     --mount=type=cache,id=sub2api-go-build,target=/root/.cache/go-build,sharing=locked \
     CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} GOMAXPROCS="${BUILD_GOMAXPROCS}" GOMEMLIMIT="${BUILD_GO_MEMORY_LIMIT}" nice -n 10 go build \
     -p "${BUILD_GO_PARALLELISM}" \
+    -ldflags="-s -w" \
     -trimpath \
     -o /app/sub2api-vault-agent \
-    ./cmd/sub2api-vault-agent && \
-    CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} GOMAXPROCS="${BUILD_GOMAXPROCS}" GOMEMLIMIT="${BUILD_GO_MEMORY_LIMIT}" nice -n 10 go build \
-    -p "${BUILD_GO_PARALLELISM}" -trimpath -o /app/sub2api-feishu-notify ./cmd/sub2api-feishu-notify
+    ./cmd/sub2api-vault-agent
 
 # -----------------------------------------------------------------------------
 # Stage 3: PostgreSQL Client (version-matched with docker-compose)
@@ -133,6 +132,7 @@ WORKDIR /opt/sub2-image-bridge
 COPY image-provider-bridge/pyproject.toml image-provider-bridge/uv.lock image-provider-bridge/README.md image-provider-bridge/SOURCE_MANIFEST.json ./
 COPY image-provider-bridge/sub2_image_bridge ./sub2_image_bridge
 RUN UV_PYTHON_DOWNLOADS=never uv sync --locked --no-dev --no-editable --python /usr/bin/python3 \
+    && find /opt/sub2-image-bridge/.venv -type d -name '__pycache__' -exec rm -rf {} + \
     && rm -rf /root/.cache/uv
 
 # -----------------------------------------------------------------------------
@@ -208,11 +208,11 @@ FROM image-bridge-runtime
 # Copy binary/resources with ownership to avoid extra full-layer chown copy
 COPY --from=backend-builder --chown=sub2api:sub2api /app/sub2api /app/sub2api
 COPY --from=backend-builder --chown=sub2api:sub2api /app/sub2api-vault-agent /app/sub2api-vault-agent
-COPY --from=backend-builder --chown=sub2api:sub2api /app/sub2api-feishu-notify /app/sub2api-feishu-notify
 COPY --from=backend-builder --chown=sub2api:sub2api /app/backend/resources /app/resources
 
-# Create data directory
-RUN mkdir -p /app/data && chown sub2api:sub2api /app/data
+# Create data directory and multicall symlink for sub2api-feishu-notify
+RUN mkdir -p /app/data && chown sub2api:sub2api /app/data \
+    && ln -s /app/sub2api /app/sub2api-feishu-notify
 
 # Copy entrypoint script (fixes volume permissions then drops to sub2api).
 # Set its mode while copying so strict disposable build worktrees never need

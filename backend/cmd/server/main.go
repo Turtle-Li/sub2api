@@ -55,6 +55,10 @@ func init() {
 // initLogger configures the default slog handler based on gin.Mode().
 // In non-release mode, Debug level logs are enabled.
 func main() {
+	if isFeishuNotifyInvocation(os.Args[0]) {
+		os.Exit(runFeishuNotifyCLI(os.Args[1:], os.Stderr))
+	}
+
 	logger.InitBootstrap()
 	defer logger.Sync()
 
