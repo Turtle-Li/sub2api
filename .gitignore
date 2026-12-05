@@ -141,6 +141,7 @@ docs/*
 !docs/operations/
 docs/operations/*
 !docs/operations/FORK_MERGE_GOVERNANCE.md
+!docs/operations/PROJECT_ARCHITECTURE_AND_BRANCHES.md
 !docs/ADMIN_CUSTOM_COLLECTION.md
 !docs/INVOICING.md
 !docs/SHOP_PAYMENT_ACTIONS.md

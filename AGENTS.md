@@ -1,5 +1,11 @@
 # Sub2API project operations
 
+## Project architecture, branches, and decoupling ledger
+
+- Before starting work on architecture, module decoupling (`services/sub2-ext`), `ext_bridge`, branch/worktree coordination, or Core slimming, read `docs/operations/PROJECT_ARCHITECTURE_AND_BRANCHES.md` for the authoritative repository map, host topology, active branches/commits, and per-module migration status.
+- **Mandatory update rule**: After completing every milestone, branch/commit batch, migration verification, or production cutover, update `docs/operations/PROJECT_ARCHITECTURE_AND_BRANCHES.md` (§3 commits/branches, §4 module status table, and §1/§5 if scope changed) so future conversations immediately see accurate live state.
+- **Slimming gate**: Never remove legacy Core module code before the standalone `sub2-ext` module has passed full verification and production effect validation (Phase 3 post-cutover slimming).
+
 ## Membership titles
 
 - See `docs/features/MEMBERSHIP_LEVELS.md` for the versioned admin tier catalog, approved initial thresholds, historical recharge basis and manual precedence. The self endpoint and member UI reveal only the current tier and next open goal; keep the full catalog admin-only. Reference concurrency is descriptive: never copy it into account limits.
