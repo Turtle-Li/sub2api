@@ -59,7 +59,7 @@ func TestInternalExtRewardsGrantPostgres(t *testing.T) {
 		return key == "test-captcha-private" && token == "from-browser" && ip == "203.0.113.20"
 	}))
 	authService := service.NewAuthService(client, nil, nil, nil, &config.Config{}, settings, nil, turnstile, nil, nil, nil, nil, nil)
-	s, err := service.ProvideRewardsService(integrationDB, rdb, nil, authService, settings, balances, nil, nil, service.NewIdempotencyCoordinator(repo, idem), nil, nil)
+	s, err := service.ProvideRewardsService(integrationDB, authService, settings, balances, nil, service.NewIdempotencyCoordinator(repo, idem), nil, nil)
 	require.NoError(t, err)
 	t.Cleanup(s.Stop)
 	enabled := true
@@ -257,7 +257,7 @@ func TestInternalExtRewardsGrantPostgres(t *testing.T) {
 		require.NoError(t, err)
 		serviceForState := func(state string) *service.RewardsService {
 			cfg := &config.Config{ExtBridge: config.ExtBridgeConfig{Enabled: true, Modules: map[string]config.ExtBridgeModuleConfig{"rewards": {State: state}}, TargetBaseURL: "http://127.0.0.1:1"}}
-			svc, err := service.ProvideRewardsService(integrationDB, rdb, nil, nil, nil, nil, nil, cfg, nil, nil, nil)
+			svc, err := service.ProvideRewardsService(integrationDB, nil, nil, nil, cfg, nil, nil, nil)
 			require.NoError(t, err)
 			t.Cleanup(svc.Stop)
 			return svc

@@ -16,9 +16,13 @@ import (
 
 func extTestPolicy(t *testing.T, s *RewardsService, revision int64, received time.Time) *extRewardsPolicySnapshot {
 	t.Helper()
-	cards := defaultCardConfig()
-	cards.Enabled, cards.Sources.API.Enabled = true, true
-	cards.Sources.API.MaxChance, cards.Sources.API.AfterCapMultiplier = 1, 0
+	var cards CardConfig
+	cards.Enabled = true
+	cards.Sources.API.Enabled = true
+	cards.Sources.API.DailySoftCap = 10
+	cards.Sources.API.MaxChance = 1
+	cards.Sources.API.ImageMultiplier = 1
+	cards.Sources.API.AfterCapMultiplier = 0
 	cards.Sources.API.Curve = []CardCurvePoint{{Amount: 1, Chance: 1}, {Amount: 2, Chance: 1}}
 	p, err := (ExtRewardsPolicy{Revision: revision, UpdatedAt: received, LedgerRetentionDays: 30, Timezone: "America/Los_Angeles", Cards: &cards}).snapshot(received)
 	require.NoError(t, err)
@@ -56,7 +60,7 @@ func TestExtRemoteCardDropSinkBatchesSigningCapAndShutdown(t *testing.T) {
 	cfg := config.ExtBridgeConfig{Enabled: true, TargetBaseURL: remote.URL, TimeoutSec: 3, BridgeSecret: strings.Repeat("b", 32), WebhookSecret: secret,
 		WebhookServiceName: "core-webhook", Modules: map[string]config.ExtBridgeModuleConfig{"rewards": {State: "ext"}}}
 	now := time.Date(2026, 11, 1, 17, 0, 0, 0, time.UTC) // DST transition day
-	s := newRewardsService(nil, nil, nil, nil, nil, nil)
+	s := newRewardsService(nil, nil, nil, nil)
 	s.extCfg, s.now = cfg, func() time.Time { return now }
 	r, err := newRemoteCardDropSink(s, cfg)
 	require.NoError(t, err)
@@ -99,7 +103,7 @@ func TestExtRemoteCardDropSinkBatchesSigningCapAndShutdown(t *testing.T) {
 }
 
 func TestExtCardDropSinkQueueFullAndFrozen(t *testing.T) {
-	s := newRewardsService(nil, nil, nil, nil, nil, nil)
+	s := newRewardsService(nil, nil, nil, nil)
 	s.extCfg = config.ExtBridgeConfig{Enabled: true, Modules: map[string]config.ExtBridgeModuleConfig{"rewards": {State: "ext"}}}
 	extTestPolicy(t, s, 1, time.Now())
 	s.remoteCards = &RemoteCardDropSink{owner: s, queue: make(chan remoteCardEvent, remoteCardCapacity), cache: new(cardCappedCache)}

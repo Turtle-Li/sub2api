@@ -202,10 +202,8 @@ func TestExtBridgeCoreFixtureProcess(t *testing.T) {
 			repository.NewUserSubscriptionRepository(client), repository.NewAPIKeyRepository(client, db),
 			repository.NewUserRPMCache(rdb), rates, cfg, nil)
 		defer billing.Stop()
-		cards := service.ProvideCardCollectionService(db, rdb, nil, nil)
-		defer cards.Stop()
 		idem := service.ProvideIdempotencyCoordinator(repository.NewIdempotencyRepository(client, db), cfg)
-		rewards, err := service.ProvideRewardsService(db, rdb, members, auth, settings, billing, cards, cfg, idem, nil, nil)
+		rewards, err := service.ProvideRewardsService(db, auth, settings, billing, cfg, idem, nil, nil)
 		require.NoError(t, err)
 		defer rewards.Stop()
 		handlers.Rewards = handler.NewRewardsHandler(rewards)

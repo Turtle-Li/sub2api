@@ -27,15 +27,7 @@ func (p RewardPage) result(items any, total int64) RewardData {
 	return RewardData{"items": items, "total": total, "page": p.Page, "page_size": p.Size}
 }
 
-func (s *RewardsService) Credits(ctx context.Context, uid int64, page RewardPage, event string) (RewardData, error) {
-	return s.rewardCredits(ctx, uid, page, event, false)
-}
-
 func (s *RewardsService) ExtCredits(ctx context.Context, uid int64, page RewardPage, event string) (RewardData, error) {
-	return s.rewardCredits(ctx, uid, page, event, true)
-}
-
-func (s *RewardsService) rewardCredits(ctx context.Context, uid int64, page RewardPage, event string, internal bool) (RewardData, error) {
 	if !page.valid() || (event != "" && event != "grant" && event != "expired" && event != "revoked") {
 		return nil, rewardInvalid("Invalid credit ledger filters")
 	}
@@ -57,75 +49,50 @@ func (s *RewardsService) rewardCredits(ctx context.Context, uid int64, page Rewa
 	items := make([]RewardData, 0)
 	for rows.Next() {
 		var id, bucket int64
-		var key, event, source, ref, notes string
+		var key, ev, source, ref, notes string
 		var amount float64
 		var expiry, at time.Time
-		if err = rows.Scan(&id, &bucket, &key, &event, &source, &ref, &amount, &expiry, &notes, &at); err != nil {
+		if err = rows.Scan(&id, &bucket, &key, &ev, &source, &ref, &amount, &expiry, &notes, &at); err != nil {
 			return nil, err
 		}
-		items = append(items, RewardData{"id": id, "bucket_id": bucket, "bucket_key": key, "event_type": event, "source_type": source, "source_ref": ref, "amount": amount, "expires_at": expiry, "notes": extGrantPublicNotes(notes), "created_at": at})
+		items = append(items, RewardData{"id": id, "bucket_id": bucket, "bucket_key": key, "event_type": ev, "source_type": source, "source_ref": ref, "amount": amount, "expires_at": expiry, "notes": extGrantPublicNotes(notes), "created_at": at})
 	}
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
-	retentionDays := 30
-	if snap := s.extPolicy.Load(); internal && snap != nil && s.RewardsModuleState() == "ext" {
+	retentionDays := defaultRewardLedgerRetentionDays
+	if snap := s.extPolicy.Load(); snap != nil {
 		retentionDays = snap.policy.LedgerRetentionDays
-	} else if cfgView, cfgErr := loadRewardConfig(ctx, tx, false); cfgErr == nil {
-		retentionDays = cfgView.Config.effectiveLedgerRetentionDays()
 	}
-	res := page.result(items, total)
-	if internal {
-		buckets, err := bonusbalance.Active(ctx, tx, uid)
-		if err != nil {
-			return nil, err
-		}
-		var reserved float64
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(reserved_amount),0) FROM bonus_balance_buckets WHERE user_id=$1 AND status='active' AND expires_at>NOW()`, uid).Scan(&reserved); err != nil {
-			return nil, err
-		}
-		active := make([]RewardData, 0, len(buckets))
-		for _, b := range buckets {
-			active = append(active, RewardData{"id": b.ID, "bucket_key": b.Key, "granted_amount": rewardAmount(b.Granted), "consumed_amount": rewardAmount(b.Consumed), "remaining_amount": rewardAmount(b.Remaining), "expires_at": b.Expires, "status": "active"})
-		}
-		res = RewardData{"active_buckets": active, "total_remaining": rewardAmount(bonusbalance.Sum(buckets)), "reserved_total": reserved, "ledger_items": items, "ledger_total": total, "page": page.Page, "page_size": page.Size}
+	buckets, err := bonusbalance.Active(ctx, tx, uid)
+	if err != nil {
+		return nil, err
+	}
+	var reserved float64
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(reserved_amount),0) FROM bonus_balance_buckets WHERE user_id=$1 AND status='active' AND expires_at>NOW()`, uid).Scan(&reserved); err != nil {
+		return nil, err
+	}
+	active := make([]RewardData, 0, len(buckets))
+	for _, b := range buckets {
+		active = append(active, RewardData{"id": b.ID, "bucket_key": b.Key, "granted_amount": rewardAmount(b.Granted), "consumed_amount": rewardAmount(b.Consumed), "remaining_amount": rewardAmount(b.Remaining), "expires_at": b.Expires, "status": "active"})
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
-	res["retention_days"] = retentionDays
-	return res, nil
-}
-
-func (s *RewardsService) Stats(ctx context.Context) (RewardData, error) {
-	v, err := loadRewardConfig(ctx, s.db, false)
-	if err != nil {
-		return nil, err
-	}
-	date := rewardDates(s.now(), v.Config)
-	var issued, pool, expired float64
-	var users, checkins, draws, exchanges, claims int64
-	err = s.db.QueryRowContext(ctx, `SELECT
- (SELECT COALESCE(SUM(amount),0) FROM bonus_credit_ledger WHERE event_type='grant' AND created_at >=$1 AND created_at <$2),
- b.total,b.users,
- (SELECT COALESCE(SUM(-amount),0) FROM bonus_credit_ledger WHERE event_type='expired' AND created_at>=NOW()-INTERVAL '7 days'),
- (SELECT count(*) FROM user_checkin_records WHERE checkin_date=$3::date),a.draws,a.exchanges,a.claims
- FROM (SELECT COALESCE(SUM(remaining_amount),0) total,COUNT(DISTINCT user_id) users FROM bonus_balance_buckets b JOIN users u ON u.id=b.user_id WHERE b.status='active' AND b.remaining_amount>0 AND b.expires_at>NOW() AND u.deleted_at IS NULL) b,
- (SELECT COUNT(*) FILTER(WHERE activity_type='lottery_draw') draws,COUNT(*) FILTER(WHERE activity_type='farm_exchange') exchanges,COUNT(*) FILTER(WHERE activity_type='minigame_claim') claims FROM reward_activity_logs WHERE activity_date=$3::date) a`, date.day, date.day.AddDate(0, 0, 1), date.date).Scan(&issued, &pool, &users, &expired, &checkins, &draws, &exchanges, &claims)
-	if err != nil {
-		return nil, err
-	}
-	return RewardData{"today_date": date.date, "today_issued_credit": issued, "daily_global_credit_budget": v.Config.AntiAbuse.DailyGlobalCreditBudget, "active_bonus_pool_total": pool, "active_bonus_user_count": users, "expired_last_7d_credit": expired, "today_checkin_count": checkins, "today_lottery_draws": draws, "today_farm_exchanges": exchanges, "today_minigame_claims": claims}, nil
+	return RewardData{
+		"active_buckets":  active,
+		"total_remaining": rewardAmount(bonusbalance.Sum(buckets)),
+		"reserved_total":  reserved,
+		"ledger_items":    items,
+		"ledger_total":    total,
+		"page":            page.Page,
+		"page_size":       page.Size,
+		"retention_days":  retentionDays,
+	}, nil
 }
 
 func (s *RewardsService) ExtCoreStats(ctx context.Context) (RewardData, error) {
-	// The old config is only a display fallback for the retained stats page.
-	// Never let a retired legacy rewards table stop Core wallet stats.
-	v, _ := loadRewardConfig(ctx, s.db, false)
-	if p := s.extPolicy.Load(); p != nil {
-		v.Config.Timezone = p.policy.Timezone
-	}
-	date := rewardDates(s.now(), v.Config)
+	date := rewardDates(s.now(), s.rewardLocation(), defaultRewardExpireWeeks)
 	var issued, pool, expired float64
 	var users int64
 	err := s.db.QueryRowContext(ctx, `SELECT
@@ -136,9 +103,18 @@ func (s *RewardsService) ExtCoreStats(ctx context.Context) (RewardData, error) {
 	if err != nil {
 		return nil, err
 	}
-	return RewardData{"today_date": date.date, "today_issued_credit": issued, "daily_global_credit_budget": v.Config.AntiAbuse.DailyGlobalCreditBudget,
-		"active_bonus_pool_total": pool, "active_bonus_user_count": users, "expired_last_7d_credit": expired,
-		"today_checkin_count": 0, "today_lottery_draws": 0, "today_farm_exchanges": 0, "today_minigame_claims": 0}, nil
+	return RewardData{
+		"today_date":                 date.date,
+		"today_issued_credit":        issued,
+		"daily_global_credit_budget": float64(0),
+		"active_bonus_pool_total":    pool,
+		"active_bonus_user_count":    users,
+		"expired_last_7d_credit":     expired,
+		"today_checkin_count":        int64(0),
+		"today_lottery_draws":        int64(0),
+		"today_farm_exchanges":       int64(0),
+		"today_minigame_claims":      int64(0),
+	}, nil
 }
 
 const selectRewardBucket = `SELECT b.id,b.user_id,u.email,u.username,b.bucket_key,b.granted_amount,b.consumed_amount,b.expired_amount,b.revoked_amount,b.remaining_amount,b.expires_at,b.status,b.created_at,b.updated_at`
@@ -217,7 +193,7 @@ func (s *RewardsService) AdminGrant(ctx context.Context, actor, uid int64, amoun
 	if ref == "" {
 		ref = uuid.NewString()
 	}
-	return s.userMutation(ctx, uid, func(t *rewardTx) (RewardData, error) {
+	return s.ledgerMutation(ctx, uid, func(t *rewardTx) (RewardData, error) {
 		var bucketID int64
 		var same bool
 		err := t.QueryRowContext(ctx, `SELECT bucket_id, amount=$3::numeric AND notes=$4 FROM bonus_credit_ledger
@@ -231,7 +207,7 @@ WHERE user_id=$1 AND source_ref=$2 AND source_type='admin_grant' AND event_type=
 		if !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
-		_, b, _, err := t.grant(ctx, rewardDecimal(amount), "admin_grant", ref, notes, actor, true)
+		b, err := t.grantManual(ctx, rewardDecimal(amount), "admin_grant", ref, notes, actor)
 		if err != nil {
 			return nil, err
 		}
@@ -254,7 +230,7 @@ func (s *RewardsService) RevokeBucket(ctx context.Context, actor, id int64, reas
 	if err != nil {
 		return nil, err
 	}
-	return s.userMutation(ctx, uid, func(t *rewardTx) (RewardData, error) {
+	return s.ledgerMutation(ctx, uid, func(t *rewardTx) (RewardData, error) {
 		live, _, err := bonusbalance.ExpireLocked(ctx, t.Tx, t.uid, t.date.now)
 		if err != nil {
 			return nil, err

@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -431,59 +430,10 @@ func (h *rewardsE2E) ledger(t *testing.T, uid int64) int64 {
 	return scalar[int64](t, h.core, `SELECT count(*) FROM bonus_credit_ledger WHERE user_id=$1`, uid)
 }
 
-func (h *rewardsE2E) migrate(t *testing.T, tag, direction string, ok bool, flags ...string) {
-	t.Helper()
-	src, dst := os.Getenv("SUB2_EXT_E2E_MIGRATE_CORE_DSN"), os.Getenv("SUB2_EXT_E2E_MIGRATE_EXT_DSN")
-	require.NotEmpty(t, src)
-	require.NotEmpty(t, dst)
-	if direction == "ext-to-core" {
-		src, dst = dst, src
-	}
-	path := filepath.Join(h.logs, "migration-"+tag+".json")
-	cmd := exec.CommandContext(h.ctx, "python3", append([]string{"../../../scripts/fork/migrate_sub2ext_rewards.py", "--direction", direction, "--json-report", path}, flags...)...)
-	cmd.Env = append(os.Environ(), "PYTHONDONTWRITEBYTECODE=1", "SUB2_MIGRATE_SOURCE_DSN="+src, "SUB2_MIGRATE_TARGET_DSN="+dst)
-	output, err := cmd.CombinedOutput()
-	require.NoError(t, os.WriteFile(filepath.Join(h.logs, "migration-"+tag+".log"), output, 0600))
-	if !ok {
-		require.Error(t, err)
-		require.Contains(t, string(output), "rollback blocked by pending rewards")
-		return
-	}
-	require.NoError(t, err, string(output))
-	raw, err := os.ReadFile(path)
-	require.NoError(t, err)
-	r := rewardObject(t, raw)
-	require.Equal(t, true, r["verified"])
-	tables := r["tables"].(map[string]any)
-	require.Len(t, tables, 12)
-	for name, entry := range tables {
-		m := entry.(map[string]any)
-		require.Equal(t, m["source"], m["target"], name)
-	}
-}
-
-func assertSequences(t *testing.T, db *pgxpool.Pool) {
-	t.Helper()
-	for _, name := range []string{"user_checkin_records", "reward_activity_logs", "user_card_drop_events"} {
-		seq := scalar[string](t, db, `SELECT pg_get_serial_sequence($1,'id')`, name)
-		require.Equal(t, "public."+name+"_id_seq", seq)
-		max := scalar[int64](t, db, `SELECT COALESCE(max(id),0) FROM `+name)
-		last := scalar[int64](t, db, `SELECT last_value FROM `+seq)
-		used := scalar[bool](t, db, `SELECT is_called FROM `+seq)
-		require.Equal(t, max > 0, used, name)
-		if max == 0 {
-			require.EqualValues(t, 1, last, name)
-		} else {
-			require.Equal(t, max, last, name)
-		}
-	}
-}
-
 func TestCrossProcessRewardsCutoverAndRollback(t *testing.T) {
 	h := newRewardsE2E(t)
 	var stopCore, stopExt func()
 	var day string
-	var rejectedLotteryID int64
 	grant := func(t *testing.T, who string, amount float64, key string) rewardMap {
 		return h.admin(t, "POST", "grants", rewardMap{"user_id": h.uid(t, who), "amount": amount, "notes": "fixture " + key, "idempotency_key": key})
 	}
@@ -500,11 +450,29 @@ func TestCrossProcessRewardsCutoverAndRollback(t *testing.T) {
 		return matches
 	}
 
-	if !t.Run("native_rewards_frozen_forward_copy", func(t *testing.T) {
-		stopCore = h.startCore(t, "native", "core")
-		stopExt = h.startExt(t, "bootstrap-paused", true, os.Interrupt)
-		stopExt()
+	if !t.Run("retired_core_fail_closed_and_ext_bootstrap", func(t *testing.T) {
+		// Core in retired "core" state fails closed on removed local rewards routes
+		// while keeping retained bonus ledger admin routes operational.
+		stopCore = h.startCore(t, "retired-core", "core")
+		rewardError(t, h.call(t, "GET", userRewards+"overview", "native", nil), 503, "MODULE_MOVED_TO_EXT")
+		rewardError(t, h.call(t, "POST", userRewards+"checkin", "native", nil), 503, "MODULE_MOVED_TO_EXT")
+		rewardError(t, h.call(t, "GET", adminRewards+"config", "admin", nil), 503, "MODULE_MOVED_TO_EXT")
+		rewardError(t, h.call(t, "PUT", adminRewards+"config", "admin", rewardMap{}), 503, "MODULE_MOVED_TO_EXT")
+		rewardError(t, h.call(t, "GET", adminRewards+"cards/catalog", "admin", nil), 503, "MODULE_MOVED_TO_EXT")
+		coreBuckets := h.admin(t, "GET", "buckets", nil)
+		require.Equal(t, float64(0), coreBuckets["total"])
+		coreStats := h.admin(t, "GET", "stats", nil)
+		require.Equal(t, true, coreStats["ext_degraded"])
+		h.offer(t, "native", "retired-core-ignored")
+		require.Zero(t, h.fromCore.count(), "retired core state must not forward to Ext")
+		require.Zero(t, scalar[int64](t, h.core, `SELECT count(*) FROM user_card_drop_events WHERE idempotency_key='retired-core-ignored'`))
+		stopCore()
+
+		stopCore = h.startCore(t, "extension", "ext")
+		stopExt = h.startExt(t, "before-kill", false, os.Kill)
+		const policy = `SELECT value::jsonb->>'revision' FROM settings WHERE key='ext_rewards_policy_snapshot'`
 		cfg := h.publish(t, 8)
+		waitScalar(t, h.core, strconv.FormatInt(cfg.Revision, 10), policy)
 		uid := h.uid(t, "native")
 		checked := h.user(t, "POST", "checkin", "native", h.proof(t, "native", "checkin"))
 		day = checked["checkin_date"].(string)
@@ -518,35 +486,26 @@ func TestCrossProcessRewardsCutoverAndRollback(t *testing.T) {
 			}
 		}
 		require.NotEmpty(t, crop)
-		writeSQL(t, h.core, `UPDATE user_reward_wallets SET seed_inventory=jsonb_build_object($2::text,5) WHERE user_id=$1`, uid, crop)
+		writeSQL(t, h.ext, `UPDATE user_reward_wallets SET seed_inventory=jsonb_build_object($2::text,5) WHERE user_id=$1`, uid, crop)
 		h.user(t, "POST", "farm/plant", "native", rewardMap{"crop_key": crop, "plot_indexes": []int{0}})
 		h.user(t, "POST", "minigames/score", "native", rewardMap{"game_key": "2048", "score": 90000, "meta": rewardMap{"level": 2}})
 		proof := h.proof(t, "native", "minigame_claim")
 		proof["game_key"], proof["score"] = "2048", 90000
 		h.user(t, "POST", "minigames/claim", "native", proof)
-		h.offer(t, "native", "native-usage")
-		waitScalar(t, h.core, int64(1), `SELECT count(*) FROM user_card_drop_events WHERE user_id=$1 AND source='api_usage'`, uid)
-		require.Zero(t, h.fromCore.count(), "native traffic must not cross to Ext")
-		// The production gameplay routes populated every table in the migration.
-		for _, name := range []string{"reward_system_configs", "reward_daily_budgets", "reward_checkin_networks", "user_reward_wallets",
-			"user_checkin_records", "user_farm_plots", "user_minigame_records", "reward_activity_logs", "reward_card_catalog", "user_card_wallets", "user_cards", "user_card_drop_events"} {
-			require.Positive(t, scalar[int64](t, h.core, `SELECT count(*) FROM `+name), name)
-		}
-		stopCore()
-		stopCore = h.startCore(t, "freeze-forward", "frozen")
-		h.migrate(t, "forward", "core-to-ext", true, "--truncate-target")
-		assertSequences(t, h.ext)
-		h.migrate(t, "forward-verify", "core-to-ext", true, "--verify-only")
 		require.Equal(t, int64(1), scalar[int64](t, h.ext, `SELECT count(*) FROM user_checkin_records WHERE user_id=$1 AND status='committed'`, uid))
-		stopCore()
-		stopCore = h.startCore(t, "extension", "ext")
-		stopExt = h.startExt(t, "before-kill", false, os.Kill)
+		require.Zero(t, scalar[int64](t, h.core, `SELECT count(*) FROM user_checkin_records WHERE user_id=$1`, uid))
+		require.Zero(t, scalar[int64](t, h.core, `SELECT count(*) FROM reward_activity_logs WHERE user_id=$1`, uid))
+		require.Equal(t, int64(3), h.ledger(t, uid))
 	}) {
 		return
 	}
 
 	if !t.Run("ordered_checkin_cap_captcha_and_public_credits", func(t *testing.T) {
 		const policy = `SELECT value::jsonb->>'revision' FROM settings WHERE key='ext_rewards_policy_snapshot'`
+		captchaBefore := 0
+		if existing, ok := rewardObject(t, h.call(t, "GET", "/fixture-captcha", "", nil).body)["verified_client_ips"].([]any); ok {
+			captchaBefore = len(existing)
+		}
 		view := h.publish(t, 1)
 		waitScalar(t, h.core, strconv.FormatInt(view.Revision, 10), policy)
 		bridge := h.fromCore.tracesFor(adminRewards + "config")
@@ -609,7 +568,9 @@ func TestCrossProcessRewardsCutoverAndRollback(t *testing.T) {
 		}
 		require.Equal(t, int64(1), h.ledger(t, h.uid(t, "untouched")))
 		captcha := rewardObject(t, h.call(t, "GET", "/fixture-captcha", "", nil).body)
-		require.Equal(t, []any{rewardTestIP, rewardTestIP}, captcha["verified_client_ips"])
+		verifiedIPs := captcha["verified_client_ips"].([]any)
+		require.Len(t, verifiedIPs, captchaBefore+2)
+		require.Equal(t, []any{rewardTestIP, rewardTestIP}, verifiedIPs[captchaBefore:])
 		t.Logf("Core ordered grants: daily %.2f, streak %.2f; zero grant retained expiry and CAPTCHA verified %s", result.Items[0].Granted, result.Items[1].Granted, rewardTestIP)
 	}) {
 		return
@@ -715,7 +676,6 @@ func TestCrossProcessRewardsCutoverAndRollback(t *testing.T) {
 			require.Equal(t, baseline, h.ledger(t, uid))
 			t.Logf("%s: compensated after real Core 409; preserved intervening wallet and budget credits", tc.name)
 		}
-		rejectedLotteryID = scalar[int64](t, h.ext, `SELECT id FROM reward_activity_logs WHERE user_id=$1 AND activity_type='lottery_draw' AND status='compensated'`, uid)
 	}) {
 		return
 	}
@@ -792,7 +752,7 @@ func TestCrossProcessRewardsCutoverAndRollback(t *testing.T) {
 		return
 	}
 
-	t.Run("frozen_pending_refusal_drained_rollback_and_native_resume", func(t *testing.T) {
+	t.Run("frozen_maintenance_and_pending_drain", func(t *testing.T) {
 		uid := h.uid(t, "drain")
 		h.fromExt.drop(true)
 		rewardError(t, h.call(t, "POST", userRewards+"checkin", "drain", h.proof(t, "drain", "checkin")), 503, "REWARD_PENDING")
@@ -801,40 +761,25 @@ func TestCrossProcessRewardsCutoverAndRollback(t *testing.T) {
 		before := h.fromCore.count()
 		rewardError(t, h.call(t, "POST", userRewards+"checkin", "fresh", nil), 503, "MAINTENANCE_WINDOW")
 		rewardError(t, h.call(t, "PUT", adminRewards+"config", "admin", nil), 503, "MAINTENANCE_WINDOW")
+		rewardError(t, h.call(t, "POST", adminRewards+"grants", "admin", nil), 503, "MAINTENANCE_WINDOW")
+		rewardError(t, h.call(t, "GET", userRewards+"overview", "fresh", nil), 503, "MODULE_MOVED_TO_EXT")
+		rewardError(t, h.call(t, "GET", adminRewards+"config", "admin", nil), 503, "MODULE_MOVED_TO_EXT")
+		frozenStats := h.admin(t, "GET", "stats", nil)
+		require.Equal(t, true, frozenStats["ext_degraded"])
 		h.offer(t, "fresh", "frozen-no-drop")
 		metrics := rewardObject(t, h.call(t, "GET", "/fixture-rewards-metrics", "", nil).body)
 		require.Equal(t, float64(1), metrics["ext_card_drop_events_dropped_total"].(map[string]any)["frozen"])
 		require.Equal(t, before, h.fromCore.count())
 		require.Zero(t, scalar[int64](t, h.ext, `SELECT count(*) FROM user_card_drop_events WHERE idempotency_key='frozen-no-drop'`))
 		require.Zero(t, scalar[int64](t, h.core, `SELECT count(*) FROM user_card_drop_events WHERE idempotency_key='frozen-no-drop'`))
-		h.migrate(t, "rollback-blocked", "ext-to-core", false, "--truncate-target")
 		h.fromExt.drop(false)
 		waitScalar(t, h.ext, "committed", `SELECT status FROM ext_outbox_jobs WHERE user_id=$1 AND kind='reward_grant'`, uid)
 		stopExt()
-		stopExt = h.startExt(t, "paused-for-rollback", true, os.Interrupt)
-		ledgerBefore := scalar[int64](t, h.core, `SELECT count(*) FROM bonus_credit_ledger`)
-		h.migrate(t, "rollback", "ext-to-core", true, "--truncate-target")
-		assertSequences(t, h.core)
-		h.migrate(t, "rollback-verify", "ext-to-core", true, "--verify-only")
-		require.Equal(t, ledgerBefore, scalar[int64](t, h.core, `SELECT count(*) FROM bonus_credit_ledger`))
-		require.Zero(t, scalar[int64](t, h.core, `SELECT count(*) FROM reward_activity_logs WHERE id=$1`, rejectedLotteryID))
-		oldCheckin := scalar[int64](t, h.core, `SELECT max(id) FROM user_checkin_records`)
-		oldActivity := scalar[int64](t, h.core, `SELECT max(id) FROM reward_activity_logs`)
-		oldDrop := scalar[int64](t, h.core, `SELECT max(id) FROM user_card_drop_events`)
+		stopExt = h.startExt(t, "paused-maintenance", true, os.Interrupt)
 		stopCore()
-		stopCore = h.startCore(t, "native-restored", "core")
+		stopCore = h.startCore(t, "extension-paused-ext", "ext")
+		rewardError(t, h.call(t, "POST", userRewards+"checkin", "fresh", nil), 503, "MAINTENANCE_WINDOW")
 		stopExt()
-		const path = "lottery"
-		require.Equal(t, float64(1), h.user(t, "GET", path, "native", nil)["daily_draws_used"])
-		require.Equal(t, float64(0), h.user(t, "GET", path, "untouched", nil)["daily_draws_used"])
-		rewardError(t, h.call(t, "POST", userRewards+"checkin", "drain", h.proof(t, "drain", "checkin")), 409, "ALREADY_CHECKED_IN")
-		h.user(t, "POST", "checkin", "fresh", h.proof(t, "fresh", "checkin"))
-		h.user(t, "POST", "lottery/draw", "fresh", nil)
-		require.Equal(t, float64(1), h.user(t, "GET", path, "fresh", nil)["daily_draws_used"])
-		h.offer(t, "fresh", "native-resumed-usage")
-		fresh := h.uid(t, "fresh")
-		waitScalar(t, h.core, int64(1), `SELECT count(*) FROM user_card_drop_events WHERE user_id=$1 AND source='api_usage' AND id>$2`, fresh, oldDrop)
-		require.Greater(t, scalar[int64](t, h.core, `SELECT id FROM user_checkin_records WHERE user_id=$1`, fresh), oldCheckin)
-		require.Greater(t, scalar[int64](t, h.core, `SELECT id FROM reward_activity_logs WHERE user_id=$1 AND activity_type='lottery_draw'`, fresh), oldActivity)
+		stopCore()
 	})
 }

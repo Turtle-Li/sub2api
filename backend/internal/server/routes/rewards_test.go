@@ -98,9 +98,13 @@ func TestExtRewardsRoutingWhitelistAndMaintenance(t *testing.T) {
 	adminPUT := []string{"config", "cards/catalog/example"}
 	adminPOST := []string{"cards/catalog", "cards/grants"}
 	retainedPOST := []string{"grants", "buckets/4/revoke"}
-	for _, state := range []string{"frozen", "ext"} {
-		t.Run(state, func(t *testing.T) {
-			cfg := config.ExtBridgeConfig{Enabled: true, TargetBaseURL: remote.URL, BridgeServiceName: "core-bridge", BridgeSecret: strings.Repeat("b", 32), TimeoutSec: 2,
+	for _, scenario := range []string{"disabled", "core", "frozen", "ext"} {
+		t.Run(scenario, func(t *testing.T) {
+			state := scenario
+			if scenario == "disabled" {
+				state = "ext"
+			}
+			cfg := config.ExtBridgeConfig{Enabled: scenario != "disabled", TargetBaseURL: remote.URL, BridgeServiceName: "core-bridge", BridgeSecret: strings.Repeat("b", 32), TimeoutSec: 2,
 				CircuitFailureThreshold: 5, CircuitOpenSec: 15, Modules: map[string]config.ExtBridgeModuleConfig{"rewards": {State: state}}}
 			facts := rewardsRouteFacts{}
 			bridge := middleware.NewExtBridgeProxy(cfg, facts, facts, facts)
@@ -108,10 +112,12 @@ func TestExtRewardsRoutingWhitelistAndMaintenance(t *testing.T) {
 			h := handler.NewRewardsHandler(nil)
 			v1 := r.Group("/api/v1")
 			registerRewardsUserRoutes(v1.Group("", func(c *gin.Context) {
-				if c.GetHeader("Authorization") != "" {
-					c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 9})
-					c.Set(string(middleware.ContextKeyUserRole), service.RoleUser)
+				if c.GetHeader("Authorization") == "" {
+					c.AbortWithStatus(http.StatusUnauthorized)
+					return
 				}
+				c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 9})
+				c.Set(string(middleware.ContextKeyUserRole), service.RoleUser)
 				c.Next()
 			}), h, bridge)
 			registerRewardsAdminRoutes(v1.Group("/admin", func(c *gin.Context) {
@@ -145,7 +151,15 @@ func TestExtRewardsRoutingWhitelistAndMaintenance(t *testing.T) {
 				r.ServeHTTP(w, req)
 				return w
 			}
-			if state == "frozen" {
+			assertMovedToExt := func(w *httptest.ResponseRecorder, label string) {
+				t.Helper()
+				require.Equal(t, http.StatusServiceUnavailable, w.Code, label+": "+w.Body.String())
+				require.Contains(t, w.Body.String(), "MODULE_MOVED_TO_EXT", label)
+				require.Equal(t, "no-store", w.Header().Get("Cache-Control"), label)
+				require.Empty(t, w.Header().Get("X-Test-Extension"), label)
+			}
+			switch scenario {
+			case "frozen":
 				for _, tc := range []struct {
 					method, prefix string
 					paths          []string
@@ -158,8 +172,37 @@ func TestExtRewardsRoutingWhitelistAndMaintenance(t *testing.T) {
 						require.Contains(t, w.Body.String(), "MAINTENANCE_WINDOW")
 					}
 				}
-				require.Equal(t, 401, call("GET", "/rewards/overview", "", "").Code) // Core handler, not the remote
+				for _, path := range userGET {
+					assertMovedToExt(call("GET", "/rewards/"+path, "jwt", ""), path)
+				}
+				for _, path := range adminGET {
+					assertMovedToExt(call("GET", "/admin/rewards/"+path, "jwt", ""), path)
+				}
+				require.Equal(t, 401, call("GET", "/rewards/overview", "", "").Code)
 				require.Equal(t, 403, call("GET", "/admin/rewards/config", "", "").Code)
+				require.Equal(t, 400, call("GET", "/admin/rewards/buckets?user_id=bad", "key", "").Code)
+				return
+			case "disabled", "core":
+				for _, tc := range []struct {
+					method, prefix string
+					paths          []string
+				}{
+					{"GET", "/rewards/", userGET}, {"POST", "/rewards/", userPOST}, {"GET", "/admin/rewards/", adminGET}, {"POST", "/admin/rewards/", adminPOST}, {"PUT", "/admin/rewards/", adminPUT},
+				} {
+					for _, path := range tc.paths {
+						url := tc.prefix + path
+						assertMovedToExt(call(tc.method, url, "jwt", `{}`), url)
+						if tc.prefix == "/admin/rewards/" {
+							require.Equal(t, 403, call(tc.method, url, "restricted", `{}`).Code, url)
+							require.Equal(t, 403, call(tc.method, url, "", `{}`).Code, url)
+						}
+					}
+				}
+				for _, path := range retainedPOST {
+					require.Equal(t, 400, call("POST", "/admin/rewards/"+path, "key", `{`).Code, path)
+				}
+				require.Equal(t, 400, call("GET", "/admin/rewards/buckets?user_id=bad", "key", "").Code)
+				require.Equal(t, 403, call("GET", "/admin/rewards/stats", "restricted", "").Code)
 				return
 			}
 			for _, tc := range []struct {

@@ -25,7 +25,6 @@ func provideForkWorkers(
 	modelTrace *service.ModelTraceService,
 	operationalAlerts *service.OperationalAlerts,
 	mediaCloud *service.MediaCloudService,
-	cards *service.CardCollectionService,
 	rewards *service.RewardsService,
 	paymentRefundReconciliation *service.PaymentRefundReconciliationService,
 	proxyTimezoneBackfill *service.ProxyTimezoneBackfillService,
@@ -52,7 +51,6 @@ func provideForkWorkers(
 	forkext.RegisterStopper(r, "PaidFallbackOpsService", forkext.StageParallel, paidFallbackOps)
 	forkext.RegisterStopper(r, "ChannelMonitorV3GroupProber", forkext.StageParallel, channelMonitorV3GroupProber)
 	forkext.RegisterStopper(r, "RewardsService", forkext.StageParallel, rewards)
-	forkext.RegisterStopper(r, "CardCollectionService", forkext.StagePreInfra, cards)
 	return r
 }
 

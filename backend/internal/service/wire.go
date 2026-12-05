@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"os"
 	"time"
 
@@ -1059,7 +1058,6 @@ var ProviderSet = wire.NewSet(
 	ProvideCurrencyAwareBillingService,
 	ProvideBillingCacheService,
 	ProvideRewardsService,
-	ProvideLocalRewardsCards,
 	NewAnnouncementService,
 	NewAdminService,
 	NewGatewayService,
@@ -1380,122 +1378,12 @@ func ProvideClaudeResetCreditService(accounts AccountRepository, tokens *ClaudeT
 	return s
 }
 
-var cardCacheCAS = redis.NewScript(`
-if redis.call('GET',KEYS[1]) ~= ARGV[1] then return 0 end
-redis.call('SET',KEYS[2],ARGV[2],'PX',ARGV[3])
-redis.call('DEL',KEYS[1])
-return 1`)
-
-var consumeRewardChallenge = redis.NewScript(`if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) end return 0`)
-
-type redisCardCollectionCache struct {
-	client *redis.Client
+func NewRewardsService(db *sql.DB, auth *AuthService, settings *SettingService, balances *BillingCacheService) *RewardsService {
+	return newRewardsService(db, auth, settings, balances)
 }
 
-func newRedisCardCollectionCache(rdb *redis.Client) cardCollectionCache {
-	if rdb == nil {
-		return nil
-	}
-	return &redisCardCollectionCache{client: rdb}
-}
-
-func (c *redisCardCollectionCache) GetBytes(ctx context.Context, key string) ([]byte, error) {
-	return c.client.Get(ctx, key).Bytes()
-}
-
-func (c *redisCardCollectionCache) SetNX(ctx context.Context, key, token string, ttl time.Duration) (bool, error) {
-	return c.client.SetNX(ctx, key, token, ttl).Result()
-}
-
-func (c *redisCardCollectionCache) CompareAndSet(ctx context.Context, fillKey, dataKey, token string, payload []byte, ttlMs int) (int, error) {
-	return cardCacheCAS.Run(ctx, c.client, []string{fillKey, dataKey}, token, payload, ttlMs).Int()
-}
-
-func (c *redisCardCollectionCache) Del(ctx context.Context, keys ...string) error {
-	return c.client.Del(ctx, keys...).Err()
-}
-
-func (c *redisCardCollectionCache) DelPairs(ctx context.Context, pairs [][2]string) error {
-	_, err := c.client.Pipelined(ctx, func(pipe redis.Pipeliner) error {
-		for _, pair := range pairs {
-			pipe.Del(ctx, pair[0], pair[1])
-		}
-		return nil
-	})
-	return err
-}
-
-func newCardCollectionService(db *sql.DB, rdb *redis.Client, capacity int) *CardCollectionService {
-	return newCardCollectionServiceWithCache(db, newRedisCardCollectionCache(rdb), capacity)
-}
-
-func ProvideLocalRewardsCards(db *sql.DB, rdb *redis.Client, cfg *config.Config) *CardCollectionService {
-	if rdb != nil {
-		// The shared client may use seconds-long socket timeouts even when a
-		// command context is short. Share its pool, not its socket deadline.
-		rdb = rdb.WithTimeout(100 * time.Millisecond)
-	}
-	s := newCardCollectionService(db, rdb, cardQueueCapacity)
-	if cfg == nil || cfg.ExtBridge.ModuleState("rewards") == "core" {
-		s.start()
-	} else if cfg.ExtBridge.ModuleState("rewards") == "frozen" {
-		// Keep the immutable catalogue snapshot fresh for frozen reads only.
-		s.startMode(false)
-	}
-	return s
-}
-
-func ProvideCardCollectionService(db *sql.DB, rdb *redis.Client, gateway *GatewayService, openai *OpenAIGatewayService) *CardCollectionService {
-	s := ProvideLocalRewardsCards(db, rdb, nil)
-	if gateway != nil {
-		gateway.SetCardDropSink(s)
-	}
-	if openai != nil {
-		openai.SetCardDropSink(s)
-	}
-	return s
-}
-
-type redisRewardChallengeCache struct {
-	client *redis.Client
-}
-
-func newRedisRewardChallengeCache(rdb *redis.Client) rewardChallengeCache {
-	if rdb == nil {
-		return nil
-	}
-	return &redisRewardChallengeCache{client: rdb}
-}
-
-func (c *redisRewardChallengeCache) Set(ctx context.Context, key string, val []byte, ttl time.Duration) error {
-	return c.client.Set(ctx, key, val, ttl).Err()
-}
-
-func (c *redisRewardChallengeCache) Get(ctx context.Context, key string) (string, bool, error) {
-	raw, err := c.client.Get(ctx, key).Result()
-	if errors.Is(err, redis.Nil) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, err
-	}
-	return raw, true, nil
-}
-
-func (c *redisRewardChallengeCache) ConsumeIfEquals(ctx context.Context, key, val string) (bool, error) {
-	n, err := consumeRewardChallenge.Run(ctx, c.client, []string{key}, val).Int()
-	if err != nil {
-		return false, err
-	}
-	return n == 1, nil
-}
-
-func NewRewardsService(db *sql.DB, rdb *redis.Client, members MembershipStore, auth *AuthService, settings *SettingService, balances *BillingCacheService, cards ...*CardCollectionService) *RewardsService {
-	return newRewardsService(db, newRedisRewardChallengeCache(rdb), members, auth, settings, balances, cards...)
-}
-
-func ProvideRewardsService(db *sql.DB, rdb *redis.Client, members MembershipStore, auth *AuthService, settings *SettingService, balances *BillingCacheService, cards *CardCollectionService, cfg *config.Config, coordinator *IdempotencyCoordinator, gateway *GatewayService, openai *OpenAIGatewayService) (*RewardsService, error) {
-	s := NewRewardsService(db, rdb, members, auth, settings, balances, cards)
+func ProvideRewardsService(db *sql.DB, auth *AuthService, settings *SettingService, balances *BillingCacheService, cfg *config.Config, coordinator *IdempotencyCoordinator, gateway *GatewayService, openai *OpenAIGatewayService) (*RewardsService, error) {
+	s := NewRewardsService(db, auth, settings, balances)
 	s.idempotency = coordinator
 	if cfg != nil {
 		s.extCfg = cfg.ExtBridge

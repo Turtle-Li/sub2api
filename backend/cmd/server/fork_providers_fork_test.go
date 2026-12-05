@@ -17,11 +17,11 @@ import (
 )
 
 func TestProvideForkWorkersPhases(t *testing.T) {
-	empty := provideForkWorkers(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	empty := provideForkWorkers(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	require.Empty(t, empty.Steps(forkext.StageParallel))
 	require.Empty(t, empty.Steps(forkext.StagePreInfra))
 	registry := provideForkWorkers(&service.SubscriptionCacheInvalidationWorker{}, &service.ModelTraceService{},
-		&service.OperationalAlerts{}, &service.MediaCloudService{}, &service.CardCollectionService{}, &service.RewardsService{},
+		&service.OperationalAlerts{}, &service.MediaCloudService{}, &service.RewardsService{},
 		&service.PaymentRefundReconciliationService{}, &service.ProxyTimezoneBackfillService{}, &service.PaymentMonthlyResetCardDeliveryService{},
 		&service.InvoiceNotificationService{}, &repository.TeamBudgetAlertWorker{}, &service.ShopNotificationService{}, &service.FeishuPaymentIncidentService{},
 		&service.PaidFallbackOpsService{}, &service.ChannelMonitorV3GroupProber{})
@@ -37,7 +37,7 @@ func TestProvideForkWorkersPhases(t *testing.T) {
 		"ModelTraceService", "PaymentMonthlyResetCardDeliveryService", "PaymentRefundReconciliationService", "InvoiceNotificationService",
 		"TeamBudgetAlertWorker", "ShopNotificationService", "OperationalAlerts", "FeishuPaymentIncidentService", "PaidFallbackOpsService",
 		"ChannelMonitorV3GroupProber", "RewardsService"}, names(forkext.StageParallel))
-	require.Equal(t, []string{"CardCollectionService"}, names(forkext.StagePreInfra))
+	require.Empty(t, names(forkext.StagePreInfra))
 }
 
 func TestRedisInternalNonceStoreClaimIsScopedAndExpires(t *testing.T) {

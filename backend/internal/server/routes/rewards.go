@@ -23,6 +23,11 @@ func rewardsBridge(h *handler.RewardsHandler, bridges []*middleware.ExtBridgePro
 	return h.RewardsModuleState(), nil
 }
 
+func rewardsMovedToExt(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	middleware.AbortWithError(c, http.StatusServiceUnavailable, "MODULE_MOVED_TO_EXT", "Rewards are served by the extension service")
+}
+
 func rewardsGroup(group *gin.RouterGroup, state string, limit int64) *gin.RouterGroup {
 	if state == "frozen" {
 		group = group.Group("/rewards", func(c *gin.Context) {
@@ -54,16 +59,16 @@ func registerRewardsUserRoutes(authenticated *gin.RouterGroup, h *handler.Reward
 	}
 	state, bridge := rewardsBridge(h, bridges)
 	r := rewardsGroup(authenticated, state, 16<<10)
-	endpoint := h.User
+	endpoint := rewardsMovedToExt
 	if state == "ext" {
-		endpoint = func(string) gin.HandlerFunc { return rewardsForward(bridge) }
+		endpoint = rewardsForward(bridge)
 	}
 	for _, path := range []string{"overview", "credits", "lottery", "farm", "minigames", "cards"} {
-		r.GET("/"+path, endpoint(path))
+		r.GET("/"+path, endpoint)
 	}
 	for _, path := range []string{"challenge", "checkin", "lottery/draw", "farm/plant", "farm/water", "farm/harvest", "farm/clear-pest", "farm/exchange", "minigames/score", "minigames/claim",
 		"cards/mark-seen", "cards/packs/open", "cards/salvage", "cards/holo", "cards/showcase"} {
-		r.POST("/"+path, endpoint(path))
+		r.POST("/"+path, endpoint)
 	}
 }
 
@@ -73,26 +78,24 @@ func registerRewardsAdminRoutes(admin *gin.RouterGroup, h *handler.RewardsHandle
 	}
 	state, bridge := rewardsBridge(h, bridges)
 	r := rewardsGroup(admin, state, 256<<10)
-	moved := func(action string) []gin.HandlerFunc { return []gin.HandlerFunc{h.Admin(action)} }
-	stats := h.Admin("stats")
+	moved := []gin.HandlerFunc{h.RequireFullAdmin, rewardsMovedToExt}
+	stats := h.ExtAdminStats(nil)
 	if state == "ext" {
-		moved = func(string) []gin.HandlerFunc {
-			return []gin.HandlerFunc{middleware.RequireExtRewardsAdminJWT, rewardsForward(bridge)}
-		}
+		moved = []gin.HandlerFunc{middleware.RequireExtRewardsAdminJWT, rewardsForward(bridge)}
 		stats = h.ExtAdminStats(bridge)
 	}
-	r.GET("/config", moved("config/get")...)
-	r.PUT("/config", moved("config/put")...)
+	r.GET("/config", moved...)
+	r.PUT("/config", moved...)
 	r.GET("/stats", stats)
 	r.GET("/buckets", h.Admin("buckets"))
 	r.POST("/buckets/:id/revoke", h.Admin("buckets/revoke"))
 	r.POST("/grants", h.Admin("grants"))
-	r.GET("/cards/catalog", moved("cards/catalog")...)
-	r.POST("/cards/catalog", moved("cards/catalog/create")...)
-	r.PUT("/cards/catalog/:card_id", moved("cards/catalog/update")...)
-	r.GET("/cards/stats", moved("cards/stats")...)
-	r.GET("/cards/users/:user_id", moved("cards/users")...)
-	r.POST("/cards/grants", moved("cards/grants")...)
+	r.GET("/cards/catalog", moved...)
+	r.POST("/cards/catalog", moved...)
+	r.PUT("/cards/catalog/:card_id", moved...)
+	r.GET("/cards/stats", moved...)
+	r.GET("/cards/users/:user_id", moved...)
+	r.POST("/cards/grants", moved...)
 }
 
 func registerInternalRewardsRoutes(s RootScope) {

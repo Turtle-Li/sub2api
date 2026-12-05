@@ -3,18 +3,92 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/internalrequest"
 )
+
+type CardSource string
+
+const (
+	cardAPI   CardSource = "api_usage"
+	cardImage CardSource = "image_usage"
+)
+
+type CardUsageEvent struct {
+	UserID          int64
+	Amount          float64
+	Image           bool
+	IdemKey, Detail string
+	At              time.Time
+	TeamPrincipal   bool
+}
+
+type CardDropSink interface{ OfferUsage(CardUsageEvent) }
+
+type cardSinkPointer struct{ p atomic.Pointer[CardDropSink] }
+
+func (p *cardSinkPointer) set(s CardDropSink) {
+	if s == nil {
+		p.p.Store(nil)
+		return
+	}
+	p.p.Store(&s)
+}
+
+func (p *cardSinkPointer) get() CardDropSink {
+	if p := p.p.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
+type cardCappedEntry struct{ uid, revision, start, end int64 }
+
+// Direct-mapped, bounded, advisory cache. Collisions only cause an extra remote
+// cap check; revision and local-day boundaries prevent false hits after a config/day change.
+type cardCappedCache [1 << 17]atomic.Pointer[cardCappedEntry]
+
+func (c *cardCappedCache) slot(uid int64) *atomic.Pointer[cardCappedEntry] {
+	return &c[(uint64(uid)*11400714819323198485)>>(64-17)]
+}
+
+func (c *cardCappedCache) has(uid int64, snap *cardSnapshot, now int64) bool {
+	e := c.slot(uid).Load()
+	return e != nil && e.uid == uid && e.revision == snap.revision && now >= e.start && now < e.end
+}
+
+func normalizeCardKey(key string) string {
+	if utf8.RuneCountInString(key) <= 128 && utf8.ValidString(key) && !strings.ContainsRune(key, 0) {
+		return key
+	}
+	return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(key)))
+}
+
+func cardDetail(s string) string {
+	s = strings.ReplaceAll(strings.ToValidUTF8(s, "\uFFFD"), "\x00", "")
+	n := 0
+	for i := range s {
+		if n == 64 {
+			return s[:i]
+		}
+		n++
+	}
+	return s
+}
 
 const remoteCardCapacity = 8192
 const remoteCardBatchSize = 64
@@ -68,13 +142,9 @@ func newRemoteCardDropSink(s *RewardsService, cfg config.ExtBridgeConfig) (*Remo
 
 func (s *RewardsService) RewardsModuleState() string { return s.extCfg.ModuleState("rewards") }
 
-// OfferUsage dispatches each settlement through exactly one implementation.
+// OfferUsage dispatches usage events to the extension card drop sink when active.
 func (s *RewardsService) OfferUsage(ev CardUsageEvent) {
 	switch s.RewardsModuleState() {
-	case "core":
-		if s.cards != nil {
-			s.cards.OfferUsage(ev)
-		}
 	case "frozen":
 		s.extMetrics.drop("frozen", 1)
 	case "ext":

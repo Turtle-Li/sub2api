@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"math"
+	"regexp"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -14,6 +15,131 @@ import (
 
 const extRewardsPolicyKey = "ext_rewards_policy_snapshot"
 const extPolicyStaleAfter = 15 * time.Minute
+
+var cardSeriesKey = regexp.MustCompile(`^[a-z0-9_]{2,32}$`)
+
+type CardConfig struct {
+	Enabled            bool               `json:"enabled"`
+	CardAssetsBaseURL  string             `json:"card_assets_base_url"`
+	HoloChance         float64            `json:"holo_chance"`
+	MaxCopiesPerCard   int                `json:"max_copies_per_card"`
+	RecentDropsLimit   int                `json:"recent_drops_limit"`
+	DropEventRetention int                `json:"drop_event_retention"`
+	RarityWeights      map[string]float64 `json:"rarity_weights"`
+	SalvageShards      map[string]int64   `json:"salvage_shards"`
+	HoloUpgradeShards  map[string]int64   `json:"holo_upgrade_shards"`
+	Packs              CardPacksConfig    `json:"packs"`
+	Series             []CardSeriesConfig `json:"series"`
+	Sources            struct {
+		API      CardUsageConfig         `json:"api_usage"`
+		Farm     CardFarmSourceConfig    `json:"farm_harvest"`
+		Checkin  CardCheckinSourceConfig `json:"checkin"`
+		Lottery  CardChanceSourceConfig  `json:"lottery"`
+		Minigame CardChanceSourceConfig  `json:"minigame"`
+	} `json:"sources"`
+}
+
+type CardPacksConfig struct {
+	MaxOpenQuantity int               `json:"max_open_quantity"`
+	All             CardPackConfig    `json:"all"`
+	Series          CardPackConfig    `json:"series"`
+	Premium         CardPremiumConfig `json:"premium"`
+}
+
+type CardPackConfig struct {
+	Enabled    bool  `json:"enabled"`
+	CostShards int64 `json:"cost_shards"`
+}
+
+type CardPremiumConfig struct {
+	CardPackConfig
+	RarityWeights map[string]float64 `json:"rarity_weights"`
+}
+
+type CardSeriesConfig struct {
+	Key        string `json:"key"`
+	Name       string `json:"name"`
+	CodePrefix string `json:"code_prefix"`
+	SortOrder  int    `json:"sort_order"`
+	Enabled    bool   `json:"enabled"`
+}
+
+type CardSourceConfig struct {
+	Enabled       bool               `json:"enabled"`
+	SeriesWeights map[string]float64 `json:"series_weights"`
+}
+
+type CardCappedSourceConfig struct {
+	CardSourceConfig
+	DailySoftCap       int     `json:"daily_soft_cap"`
+	AfterCapMultiplier float64 `json:"after_cap_multiplier"`
+}
+
+type CardCurvePoint struct {
+	Amount float64 `json:"amount"`
+	Chance float64 `json:"chance"`
+}
+
+type CardUsageConfig struct {
+	CardCappedSourceConfig
+	Curve           []CardCurvePoint `json:"curve"`
+	MaxChance       float64          `json:"max_chance"`
+	ImageMultiplier float64          `json:"image_multiplier"`
+}
+
+type CardFarmSourceConfig struct {
+	CardCappedSourceConfig
+	CropChances   map[string]float64 `json:"crop_chances"`
+	DefaultChance float64            `json:"default_chance"`
+}
+
+type CardCheckinSourceConfig struct {
+	CardSourceConfig
+	DailyChance      float64 `json:"daily_chance"`
+	StreakNodeChance float64 `json:"streak_node_chance"`
+}
+
+type CardChanceSourceConfig struct {
+	CardSourceConfig
+	Chance float64 `json:"chance"`
+}
+
+type cardSnapshot struct {
+	revision     int64
+	cfg          CardConfig
+	loc          *time.Location
+	usageEnabled bool
+	curveLog     []float64
+}
+
+func (s *cardSnapshot) usageChance(amount float64, image bool) float64 {
+	if !(amount > 0) || math.IsInf(amount, 0) {
+		return 0
+	}
+	c := s.cfg.Sources.API
+	points := c.Curve
+	p := points[len(points)-1].Chance
+	if amount <= points[0].Amount {
+		p = points[0].Chance * (amount / points[0].Amount)
+	} else {
+		for i := 1; i < len(points); i++ {
+			if amount <= points[i].Amount {
+				a, b := points[i-1], points[i]
+				width := s.curveLog[i] - s.curveLog[i-1]
+				if width == 0 {
+					p = b.Chance
+				} else {
+					p = a.Chance + (b.Chance-a.Chance)*(math.Log10(amount)-s.curveLog[i-1])/width
+				}
+				break
+			}
+		}
+	}
+	if image {
+		p *= c.ImageMultiplier
+	}
+	return min(p, c.MaxChance)
+}
 
 type ExtRewardsPolicy struct {
 	Revision            int64       `json:"revision"`

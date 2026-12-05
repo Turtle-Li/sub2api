@@ -3,12 +3,7 @@
 package repository
 
 import (
-	"context"
 	"database/sql"
-	"encoding/json"
-	"fmt"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,6 +36,7 @@ func rewardBalanceFixture(t *testing.T, uid int64, buckets ...struct {
 	_, err := integrationDB.ExecContext(t.Context(), `UPDATE users SET bonus_balance=$2 WHERE id=$1`, uid, sum)
 	require.NoError(t, err)
 }
+
 func requireRewardBalance(t *testing.T, uid int64, main, bonus float64) {
 	t.Helper()
 	var a, b float64
@@ -208,7 +204,7 @@ func TestRewardsExpiredSweepAndFencedCache(t *testing.T) {
 	cache := NewBillingCache(rdb)
 	balances := service.NewBillingCacheService(cache, NewUserRepository(client, integrationDB), nil, nil, nil, nil, &config.Config{}, nil)
 	defer balances.Stop()
-	s := service.NewRewardsService(integrationDB, rdb, nil, nil, nil, balances)
+	s := service.NewRewardsService(integrationDB, nil, nil, balances)
 	cached := cache.(*billingCache)
 	require.NoError(t, cached.SetUserBalance(ctx, u.ID, 2.8))
 	fence, err := cached.CaptureBalanceCacheFence(ctx, u.ID)
@@ -237,259 +233,44 @@ func TestRewardsExpiredSweepAndFencedCache(t *testing.T) {
 	require.LessOrEqual(t, ttl, 2*time.Second)
 }
 
-func TestRewardsServiceFlowsWithPostgresAndRedis(t *testing.T) {
+func TestRewardsAdminLedgerFlowsWithPostgresAndRedis(t *testing.T) {
 	ctx := t.Context()
 	client := testEntClient(t)
 	rdb := testRedis(t)
 	users := NewUserRepository(client, integrationDB)
-	members := NewMembershipRepository(integrationDB)
 	cfg := &config.Config{}
-	settings := service.NewSettingService(NewSettingRepository(client), cfg)
-	auth := service.NewAuthService(client, users, nil, nil, cfg, settings, nil, nil, nil, nil, nil, nil, nil)
 	balances := service.NewBillingCacheService(NewBillingCache(rdb), users, nil, nil, nil, nil, cfg, nil)
 	defer balances.Stop()
-	cards := service.ProvideCardCollectionService(integrationDB, rdb, nil, nil)
-	defer cards.Stop()
-	svc := service.NewRewardsService(integrationDB, rdb, members, auth, settings, balances, cards)
-	assertCardDrop := func(v service.RewardData, source service.CardSource) {
-		t.Helper()
-		drops, ok := v["card_drops"].([]service.CardDropResult)
-		require.True(t, ok)
-		require.Len(t, drops, 1)
-		require.Equal(t, source, drops[0].Source)
-		require.Positive(t, drops[0].EventID)
-	}
+	svc := service.NewRewardsService(integrationDB, nil, nil, balances)
 	user := func() *service.User {
 		return mustCreateUser(t, client, &service.User{Email: uuid.NewString() + "@example.test", PasswordHash: "hash", Balance: 1})
 	}
-	u, admin, unqualified := user(), user(), user()
-	m := 1
-	_, err := members.SetOverride(ctx, u.ID, admin.ID, &m, "test title")
-	require.NoError(t, err)
-	original, err := svc.Config(ctx)
-	require.NoError(t, err)
-	originalRaw, err := json.Marshal(original.Config)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		_, _ = integrationDB.Exec(`UPDATE reward_system_configs SET config_json=$1,revision=$2,updated_by=NULL WHERE id=1`, string(originalRaw), original.Revision)
-	})
-	initial := original.Config
-	initial.AntiAbuse.RequireCaptcha = true
-	initial.AntiAbuse.MinChallengeDelayMS = 0
-	initial.Checkin.RewardMode = "fixed"
-	initial.Checkin.FixedCredit = 0.1
-	initial.Checkin.DailyBonusMode = ""
-	initial.Checkin.DailyBonusItems = nil
-	initial.AntiAbuse.MaxCheckinsPerIPDaily = 1
-	initial.Cards.Sources.Checkin.DailyChance = 1
-	initial.Cards.Sources.Checkin.StreakNodeChance = 1
-	initial.Cards.Sources.Lottery.Chance = 1
-	initial.Cards.Sources.Farm.CropChances["flash_sprout"] = 1
-	initial.Cards.Sources.Minigame.Chance = 1
-	published, err := svc.PublishConfig(ctx, admin.ID, original.Revision, initial)
-	require.NoError(t, err)
-	require.Equal(t, original.Revision+1, published.Revision)
-	_, err = svc.PublishConfig(ctx, admin.ID, original.Revision, initial)
-	requireRewardStatus(t, err, 409, "REVISION_CONFLICT")
-	browser := service.RewardClient{IP: "192.0.2.25", UserAgent: "rewards integration"}
-	challenge := func(id int64, action string) service.RewardProof {
-		r, e := svc.Challenge(ctx, id, browser, action)
-		require.NoError(t, e)
-		return service.RewardProof{ChallengeID: r["challenge_id"].(string)}
-	}
-	_, err = svc.Checkin(ctx, unqualified.ID, browser, service.RewardProof{})
-	requireRewardStatus(t, err, 403, "RECHARGE_OR_LEVEL_REQUIRED")
-	_, err = svc.DrawLottery(ctx, unqualified.ID, browser, service.RewardProof{})
-	requireRewardStatus(t, err, 403, "RECHARGE_OR_LEVEL_REQUIRED")
-	_, err = svc.ClaimMinigame(ctx, unqualified.ID, browser, "2048", 800, service.RewardProof{})
-	requireRewardStatus(t, err, 403, "RECHARGE_OR_LEVEL_REQUIRED")
-	for _, item := range []string{"ex_credit_020", "ex_lottery_ticket", "ex_water_drop"} {
-		_, err = svc.ExchangeFarm(ctx, unqualified.ID, browser, item, service.RewardProof{})
-		requireRewardStatus(t, err, 403, "RECHARGE_OR_LEVEL_REQUIRED")
-	}
-	initialFarm, err := svc.Farm(ctx, unqualified.ID)
-	require.NoError(t, err)
-	require.Equal(t, int64(0), initialFarm["wallet"].(service.RewardData)["farm_coins"])
-	_, err = svc.Checkin(ctx, u.ID, browser, challenge(u.ID, "checkin"))
-	requireRewardStatus(t, err, 503, "CAPTCHA_NOT_CONFIGURED")
-	initial.AntiAbuse.RequireCaptcha = false
-	published, err = svc.PublishConfig(ctx, admin.ID, published.Revision, initial)
-	require.NoError(t, err)
-	browser.IP = "2001:db8:1234:5678::1"
-	checkin, err := svc.Checkin(ctx, u.ID, browser, challenge(u.ID, "checkin"))
-	require.NoError(t, err)
-	assertCardDrop(checkin, "checkin")
-	require.Equal(t, 10500, checkin["multiplier_bps"])
-	require.Equal(t, .105, checkin["final_credit"])
-	requireRewardBalance(t, u.ID, 1, .105)
-	_, err = svc.Checkin(ctx, u.ID, browser, service.RewardProof{})
-	requireRewardStatus(t, err, 409, "ALREADY_CHECKED_IN")
-	_, err = members.SetOverride(ctx, unqualified.ID, admin.ID, &m, "second test title")
-	require.NoError(t, err)
-	browser.IP = "2001:db8:1234:5678::ffff"
-	_, err = svc.Checkin(ctx, unqualified.ID, browser, challenge(unqualified.ID, "checkin"))
-	requireRewardStatus(t, err, 429, "IP_DAILY_LIMIT")
-	initial.AntiAbuse.DailyGlobalCreditBudget = .105
-	published, err = svc.PublishConfig(ctx, admin.ID, published.Revision, initial)
-	require.NoError(t, err)
-	browser.IP = "192.0.2.26"
-	_, err = svc.Checkin(ctx, unqualified.ID, browser, challenge(unqualified.ID, "checkin"))
-	requireRewardStatus(t, err, 429, "DAILY_BUDGET_EXHAUSTED")
+	u, admin := user(), user()
+
+	var bucket service.RewardData
+	var err error
 	for range 2 {
-		_, err = svc.AdminGrant(ctx, admin.ID, admin.ID, 2, "manual compensation", "compensation-1")
+		bucket, err = svc.AdminGrant(ctx, admin.ID, u.ID, 2, "manual compensation", "compensation-1")
 		require.NoError(t, err)
 	}
-	requireRewardBalance(t, admin.ID, 1, 2)
-	var issued float64
-	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT issued_credit FROM reward_daily_budgets WHERE budget_date=$1`, checkin["checkin_date"]).Scan(&issued))
-	require.Equal(t, .105, issued)
-	initial.AntiAbuse.DailyGlobalCreditBudget = 200
-	published, err = svc.PublishConfig(ctx, admin.ID, published.Revision, initial)
+	requireRewardBalance(t, u.ID, 1, 2)
+	_, err = svc.AdminGrant(ctx, admin.ID, u.ID, 3, "manual compensation", "compensation-1")
+	requireRewardStatus(t, err, 409, "IDEMPOTENCY_KEY_CONFLICT")
+
+	credits, err := svc.ExtCredits(ctx, u.ID, service.RewardPage{Page: 1, Size: 20}, "grant")
 	require.NoError(t, err)
-	overview, err := svc.Overview(ctx, u.ID)
-	require.NoError(t, err)
-	require.NotContains(t, overview, "cards")
-	require.NotContains(t, overview, "card_drops")
-	require.True(t, overview["checkin"].(service.RewardData)["checked_in_today"].(bool))
-	credits, err := svc.Credits(ctx, u.ID, service.RewardPage{Page: 1, Size: 20}, "grant")
-	require.NoError(t, err)
-	require.Equal(t, int64(1), credits["total"])
-	lock, err := integrationDB.BeginTx(ctx, nil)
-	require.NoError(t, err)
-	defer lock.Rollback()
-	_, err = lock.ExecContext(ctx, `SELECT id FROM users WHERE id=$1 FOR UPDATE`, u.ID)
-	require.NoError(t, err)
-	// Read-only Farm does not wait on even an exclusive users row lock.
-	readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	farm, err := svc.Farm(readCtx, u.ID)
-	require.NoError(t, err)
-	require.NoError(t, lock.Rollback())
-	require.Equal(t, int64(50), farm["wallet"].(service.RewardData)["farm_coins"])
-	require.Equal(t, 5, farm["unlocked_plots"])
-	farm, err = svc.Farm(ctx, u.ID)
-	require.NoError(t, err)
-	require.Equal(t, int64(50), farm["wallet"].(service.RewardData)["farm_coins"])
-	var persisted bool
-	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM user_farm_plots WHERE user_id=$1)`, u.ID).Scan(&persisted))
-	require.False(t, persisted)
-	_, err = svc.Plant(ctx, u.ID, []int{0, 0}, "flash_sprout")
-	require.Error(t, err)
-	planted, err := svc.Plant(ctx, u.ID, []int{0}, "flash_sprout")
-	require.NoError(t, err)
-	require.Equal(t, int64(10), planted["cost_coins"])
-	_, err = svc.Water(ctx, u.ID, 0)
-	require.NoError(t, err)
-	_, err = svc.Water(ctx, u.ID, 0)
-	require.Error(t, err)
-	_, err = integrationDB.ExecContext(ctx, `UPDATE user_farm_plots SET pest_active=true,planted_at=NOW()-INTERVAL '3 hours',mature_at=NOW()-INTERVAL '1 hour' WHERE user_id=$1 AND plot_index=0`, u.ID)
-	require.NoError(t, err)
-	_, err = svc.Harvest(ctx, u.ID, []int{0})
-	requireRewardStatus(t, err, 409, "PLOT_NOT_READY")
-	clear, err := svc.ClearPest(ctx, u.ID, 0)
-	require.NoError(t, err)
-	require.Equal(t, 5, clear["coins_gained"])
-	harvest, err := svc.Harvest(ctx, u.ID, nil)
-	require.NoError(t, err)
-	assertCardDrop(harvest, "farm_harvest")
-	var harvestDetail string
-	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT source_detail FROM user_card_drop_events WHERE id=$1`, harvest["card_drops"].([]service.CardDropResult)[0].EventID).Scan(&harvestDetail))
-	require.Equal(t, "flash_sprout", harvestDetail)
-	emptyHarvest, err := svc.Harvest(ctx, u.ID, nil)
-	require.NoError(t, err)
-	require.Equal(t, []service.CardDropResult{}, emptyHarvest["card_drops"])
-	require.Equal(t, int64(22), harvest["coins_gained"])
-	exchange, err := svc.ExchangeFarm(ctx, u.ID, browser, "ex_water_drop", service.RewardProof{})
-	require.NoError(t, err)
-	require.Equal(t, 1, exchange["used_this_week"])
-	_, err = integrationDB.ExecContext(ctx, `UPDATE user_reward_wallets SET lottery_tickets=2,farm_coins=1000 WHERE user_id=$1`, u.ID)
-	require.NoError(t, err)
-	for i := range initial.Lottery.Prizes {
-		initial.Lottery.Prizes[i].Enabled = initial.Lottery.Prizes[i].Type == "farm_coins"
-	}
-	initial.AntiAbuse.MaxActiveBonusBalance = .25
-	initial.Farm.ExchangeItems[0].WeeklyLimit = 1
-	published, err = svc.PublishConfig(ctx, admin.ID, published.Revision, initial)
-	require.NoError(t, err)
-	draw, err := svc.DrawLottery(ctx, u.ID, browser, service.RewardProof{})
-	require.NoError(t, err)
-	assertCardDrop(draw, "lottery")
-	require.Equal(t, int64(1), draw["remaining_tickets"])
-	lottery, err := svc.Lottery(ctx, u.ID)
-	require.NoError(t, err)
-	require.Equal(t, 1, lottery["daily_draws_used"])
-	_, err = svc.ExchangeFarm(ctx, u.ID, browser, "ex_lottery_ticket", service.RewardProof{})
-	requireRewardStatus(t, err, 400, "INVALID_CHALLENGE")
-	_, err = svc.ExchangeFarm(ctx, u.ID, browser, "ex_credit_020", challenge(u.ID, "farm_exchange"))
-	requireRewardStatus(t, err, 409, "BONUS_BALANCE_CAP_REACHED")
-	for i := range initial.Lottery.Prizes {
-		initial.Lottery.Prizes[i].Enabled = initial.Lottery.Prizes[i].Type == "bonus_credit"
-		if initial.Lottery.Prizes[i].Enabled {
-			initial.Lottery.Prizes[i].Amount = .20
-		}
-	}
-	published, err = svc.PublishConfig(ctx, admin.ID, published.Revision, initial)
-	require.NoError(t, err)
-	_, err = svc.DrawLottery(ctx, u.ID, browser, service.RewardProof{})
-	requireRewardStatus(t, err, 409, "BONUS_BALANCE_CAP_REACHED")
-	lottery, err = svc.Lottery(ctx, u.ID)
-	require.NoError(t, err)
-	require.Equal(t, 1, lottery["daily_draws_used"])
-	require.Equal(t, int64(1), lottery["tickets"])
-	var coins int64
-	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT farm_coins FROM user_reward_wallets WHERE user_id=$1`, u.ID).Scan(&coins))
-	require.GreaterOrEqual(t, coins, int64(1000))
-	initial.AntiAbuse.MaxActiveBonusBalance = .305
-	published, err = svc.PublishConfig(ctx, admin.ID, published.Revision, initial)
-	require.NoError(t, err)
-	exchange, err = svc.ExchangeFarm(ctx, u.ID, browser, "ex_credit_020", challenge(u.ID, "farm_exchange"))
-	require.NoError(t, err)
-	require.Equal(t, .20, exchange["reward_amount"])
-	require.Equal(t, 1, exchange["used_this_week"])
-	requireRewardBalance(t, u.ID, 1, .305)
-	_, err = svc.ExchangeFarm(ctx, u.ID, browser, "ex_credit_020", challenge(u.ID, "farm_exchange"))
-	requireRewardStatus(t, err, 429, "FARM_WEEKLY_LIMIT")
-	score, err := svc.SaveMinigameScore(ctx, u.ID, "2048", 800, nil)
-	require.NoError(t, err)
-	require.Equal(t, 1, score["play_count"])
-	scoreLock, err := integrationDB.BeginTx(ctx, nil)
-	require.NoError(t, err)
-	defer scoreLock.Rollback()
-	_, err = scoreLock.ExecContext(ctx, `SELECT id FROM users WHERE id=$1 FOR UPDATE`, u.ID)
-	require.NoError(t, err)
-	scoreCtx, scoreCancel := context.WithTimeout(ctx, 2*time.Second)
-	defer scoreCancel()
-	score, err = svc.SaveMinigameScore(scoreCtx, u.ID, "2048", 400, nil)
-	require.NoError(t, err)
-	require.NoError(t, scoreLock.Rollback())
-	require.Equal(t, 800, score["best_score"])
-	require.Equal(t, false, score["is_new_record"])
-	minigame, err := svc.Minigames(ctx, u.ID)
-	require.NoError(t, err)
-	require.Len(t, minigame["records"], 1)
-	proof := challenge(u.ID, "minigame_claim")
-	var accepted atomic.Int32
-	minigameResult := make(chan service.RewardData, 8)
-	var wg sync.WaitGroup
-	for range 8 {
-		wg.Go(func() {
-			if v, err := svc.ClaimMinigame(ctx, u.ID, browser, "2048", 800, proof); err == nil {
-				accepted.Add(1)
-				minigameResult <- v
-			}
-		})
-	}
-	wg.Wait()
-	require.Equal(t, int32(1), accepted.Load())
-	assertCardDrop(<-minigameResult, "minigame")
-	_, err = svc.ClaimMinigame(ctx, u.ID, browser, "turtle_run", 400, challenge(u.ID, "minigame_claim"))
-	requireRewardStatus(t, err, 409, "MINIGAME_ALREADY_CLAIMED")
-	bucket, err := svc.AdminGrant(ctx, admin.ID, u.ID, .1, "test grant", "")
-	require.NoError(t, err)
-	requireRewardBalance(t, u.ID, 1, .405)
+	require.Equal(t, int64(1), credits["ledger_total"])
+	require.Equal(t, float64(2), credits["total_remaining"])
+
 	page, err := svc.Buckets(ctx, service.RewardPage{Page: 1, Size: 20}, service.RewardBucketFilter{UserID: u.ID, Email: u.Email, Status: "active"})
 	require.NoError(t, err)
 	require.Equal(t, int64(1), page["total"])
+
+	stats, err := svc.ExtCoreStats(ctx)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, stats["active_bonus_pool_total"].(float64), float64(2))
+	require.GreaterOrEqual(t, stats["active_bonus_user_count"].(int64), int64(1))
+
 	revoked, err := svc.RevokeBucket(ctx, admin.ID, bucket["id"].(int64), "test revoke")
 	require.NoError(t, err)
 	require.Equal(t, "revoked", revoked["status"])
@@ -497,52 +278,8 @@ func TestRewardsServiceFlowsWithPostgresAndRedis(t *testing.T) {
 	var actor sql.NullInt64
 	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT operator_id FROM bonus_credit_ledger WHERE user_id=$1 AND event_type='revoked'`, u.ID).Scan(&actor))
 	require.Equal(t, admin.ID, actor.Int64)
-	stats, err := svc.Stats(ctx)
-	require.NoError(t, err)
-	require.GreaterOrEqual(t, stats["today_minigame_claims"].(int64), int64(1))
-	t.Run("concurrent users cannot overspend the shared budget", func(t *testing.T) {
-		var spent float64
-		require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT issued_credit FROM reward_daily_budgets WHERE budget_date=$1`, checkin["checkin_date"]).Scan(&spent))
-		initial.AntiAbuse.DailyGlobalCreditBudget = spent + .105
-		limit, err := svc.PublishConfig(ctx, admin.ID, published.Revision, initial)
-		require.NoError(t, err)
-		published = limit
-		type attempt struct {
-			uid     int64
-			browser service.RewardClient
-			proof   service.RewardProof
-		}
-		const n = 8
-		attempts := make([]attempt, 0, n)
-		for i := range n {
-			candidate := user()
-			_, err := members.SetOverride(ctx, candidate.ID, admin.ID, &m, "concurrency test")
-			require.NoError(t, err)
-			browser := service.RewardClient{IP: fmt.Sprintf("198.51.100.%d", i+1), UserAgent: "budget concurrency"}
-			reply, err := svc.Challenge(ctx, candidate.ID, browser, "checkin")
-			require.NoError(t, err)
-			attempts = append(attempts, attempt{candidate.ID, browser, service.RewardProof{ChallengeID: reply["challenge_id"].(string)}})
-		}
-		errs := make(chan error, len(attempts))
-		for _, a := range attempts {
-			go func() {
-				_, err := svc.Checkin(ctx, a.uid, a.browser, a.proof)
-				errs <- err
-			}()
-		}
-		accepted := 0
-		for range attempts {
-			if err := <-errs; err == nil {
-				accepted++
-			} else {
-				requireRewardStatus(t, err, 429, "DAILY_BUDGET_EXHAUSTED")
-			}
-		}
-		require.Equal(t, 1, accepted)
-		var total float64
-		require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT issued_credit FROM reward_daily_budgets WHERE budget_date=$1`, checkin["checkin_date"]).Scan(&total))
-		require.InDelta(t, spent+.105, total, 1e-9)
-	})
+	_, err = svc.RevokeBucket(ctx, admin.ID, bucket["id"].(int64), "duplicate revoke")
+	requireRewardStatus(t, err, 409, "BUCKET_NOT_ACTIVE")
 }
 
 func requireRewardStatus(t *testing.T, err error, code int, reason string) {
