@@ -18,15 +18,15 @@ import (
 )
 
 func TestValidatePaidFallbackExtra(t *testing.T) {
-	for _, platform := range []string{"openai", "deepseek", "cline"} {
+	for _, platform := range []string{"openai", "deepseek", "cline", "anthropic"} {
 		require.NoError(t, validatePaidFallbackExtra(platform, map[string]any{PaidFallbackExtraKey: true}, nil))
 	}
-	require.Error(t, validatePaidFallbackExtra("anthropic", map[string]any{PaidFallbackExtraKey: true}, nil))
-	require.NoError(t, validatePaidFallbackExtra("anthropic", map[string]any{PaidFallbackExtraKey: false}, nil))
-	require.NoError(t, validatePaidFallbackExtra("anthropic", map[string]any{"other": true}, map[string]any{PaidFallbackExtraKey: nil}))
+	require.Error(t, validatePaidFallbackExtra("gemini", map[string]any{PaidFallbackExtraKey: true}, nil))
+	require.NoError(t, validatePaidFallbackExtra("gemini", map[string]any{PaidFallbackExtraKey: false}, nil))
+	require.NoError(t, validatePaidFallbackExtra("gemini", map[string]any{"other": true}, map[string]any{PaidFallbackExtraKey: nil}))
 	for _, value := range []any{nil, "false", float64(0), []any{}, map[string]any{}} {
 		require.Error(t, validatePaidFallbackExtra("openai", map[string]any{PaidFallbackExtraKey: value}, nil))
-		require.NoError(t, validatePaidFallbackExtra("anthropic", map[string]any{PaidFallbackExtraKey: value}, map[string]any{PaidFallbackExtraKey: value}))
+		require.NoError(t, validatePaidFallbackExtra("gemini", map[string]any{PaidFallbackExtraKey: value}, map[string]any{PaidFallbackExtraKey: value}))
 	}
 }
 
@@ -47,7 +47,7 @@ func TestPaidFallbackBulkAccountIntent(t *testing.T) {
 				extra[PaidFallbackExtraKey] = "false"
 			}
 			if intent == "invalid_platform" {
-				repo.accounts[2].Platform = PlatformAnthropic
+				repo.accounts[2].Platform = PlatformGemini
 			}
 			if intent == "missing_target" {
 				delete(repo.accounts, 2)
@@ -305,13 +305,17 @@ func TestPaidFallbackPassthroughEveryModelFrame(t *testing.T) {
 type paidOpsWorkerTestStore struct {
 	PaidFallbackOpsStore
 	delivery                                         *PaidFallbackDelivery
+	deliveries                                       []*PaidFallbackDelivery
+	advanceRecipients                                []string
+	claimLimits                                      []int
 	afterAdvance                                     func()
 	canSend                                          func() bool
 	advances, claims, completes, retries, suppressed int
 }
 
-func (s *paidOpsWorkerTestStore) Advance(_ context.Context, _ PaidFallbackNotificationSettings, _ []string) error {
+func (s *paidOpsWorkerTestStore) Advance(_ context.Context, _ PaidFallbackNotificationSettings, recipients []string) error {
 	s.advances++
+	s.advanceRecipients = append([]string(nil), recipients...)
 	if s.afterAdvance != nil {
 		s.afterAdvance()
 	}
@@ -319,6 +323,12 @@ func (s *paidOpsWorkerTestStore) Advance(_ context.Context, _ PaidFallbackNotifi
 }
 func (s *paidOpsWorkerTestStore) Claim(_ context.Context, limit int) (*PaidFallbackDelivery, error) {
 	s.claims++
+	s.claimLimits = append(s.claimLimits, limit)
+	if len(s.deliveries) > 0 {
+		next := s.deliveries[0]
+		s.deliveries = s.deliveries[1:]
+		return next, nil
+	}
 	return s.delivery, nil
 }
 func (s *paidOpsWorkerTestStore) CanSend(context.Context, string, string) (bool, error) {
@@ -369,7 +379,7 @@ func TestPaidFallbackNotificationWorkerSMTPFences(t *testing.T) {
 			require.NoError(t, settings.UpdatePaidFallbackNotifications(ctx, notifications))
 			ops := &OpsService{settingRepo: repo}
 			config := defaultOpsEmailNotificationConfig()
-			config.Alert.Recipients = []string{"operator@test.invalid"}
+			config.Alert.Recipients = []string{"operator@example.test"}
 			config.Alert.RateLimitPerHour = 10
 			if scenario == "limit_zero" {
 				config.Alert.RateLimitPerHour = 0
@@ -380,7 +390,7 @@ func TestPaidFallbackNotificationWorkerSMTPFences(t *testing.T) {
 				require.NoError(t, repo.Set(ctx, SettingKeyOpsEmailNotificationConfig, string(raw)))
 			}
 			setOps()
-			store := &paidOpsWorkerTestStore{delivery: &PaidFallbackDelivery{ID: "delivery-id", ClaimToken: "claim-token", Recipient: "operator@test.invalid", Kind: "open", Summary: "No prompts or keys"}}
+			store := &paidOpsWorkerTestStore{delivery: &PaidFallbackDelivery{ID: "delivery-id", ClaimToken: "claim-token", Recipient: "operator@example.test", Kind: "open", Summary: "No prompts or keys"}}
 			switch scenario {
 			case "resolved_suppressed":
 				store.delivery.Kind = "recovered"
@@ -398,10 +408,10 @@ func TestPaidFallbackNotificationWorkerSMTPFences(t *testing.T) {
 			case "smtp_failure":
 				smtp.close()
 			case "sent_bookkeeping_failure":
-				repo.failKey = notificationEmailDeliveryKey(NotificationEmailEventOpsAlert, "paid_fallback_incident", "delivery-id", "operator@test.invalid", "")
+				repo.failKey = notificationEmailDeliveryKey(NotificationEmailEventOpsAlert, "paid_fallback_incident", "delivery-id", "operator@example.test", "")
 			}
 			email := NewNotificationEmailService(repo, NewEmailService(repo, nil))
-			worker := NewPaidFallbackOpsService(store, settings, ops, email)
+			worker := NewPaidFallbackOpsService(store, settings, ops, email, nil)
 			err := worker.tick(ctx)
 			require.Equal(t, 1, store.advances)
 			switch scenario {
@@ -424,6 +434,168 @@ func TestPaidFallbackNotificationWorkerSMTPFences(t *testing.T) {
 				require.Zero(t, smtp.messageCount())
 				require.Equal(t, 1, store.retries)
 				require.Zero(t, store.completes)
+			}
+		})
+	}
+}
+
+func TestPaidFallbackNotificationWorkerFeishuChannel(t *testing.T) {
+	for _, scenario := range []string{
+		"feishu_only_without_email",
+		"feishu_when_email_config_fails",
+		"email_and_feishu_same_tick",
+		"feishu_recovered",
+		"feishu_daily_cost",
+		"feishu_off_at_fence",
+		"feishu_handoff_at_fence",
+		"feishu_lease_lost",
+		"feishu_send_error",
+		"feishu_sender_nil",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := context.Background()
+			runtimegate.SetProcessActive(true)
+			t.Cleanup(func() { runtimegate.SetProcessActive(true) })
+
+			repo := &paidOpsEmailSettingRepo{notificationEmailMemorySettingRepo: newNotificationEmailMemorySettingRepo()}
+			settings := NewSettingService(repo, nil)
+			notifications := PaidFallbackNotificationSettings{
+				Enabled:              true,
+				NotifyFeishu:         true,
+				ReminderMinutes:      30,
+				RecoveryQuietSeconds: 60,
+			}
+			require.NoError(t, settings.UpdatePaidFallbackNotifications(ctx, notifications))
+
+			var (
+				smtp   *notificationEmailTestSMTPServer
+				email  *NotificationEmailService
+				ops    *OpsService
+				sender FeishuPaymentTextSender
+			)
+			mockSender := &targetedAlertTestSender{}
+			sender = mockSender
+
+			switch scenario {
+			case "feishu_only_without_email":
+				ops = &OpsService{settingRepo: repo}
+				cfg := defaultOpsEmailNotificationConfig()
+				cfg.Alert.Enabled = false
+				raw, err := json.Marshal(cfg)
+				require.NoError(t, err)
+				require.NoError(t, repo.Set(ctx, SettingKeyOpsEmailNotificationConfig, string(raw)))
+			case "feishu_when_email_config_fails":
+				ops = &OpsService{settingRepo: targetedAlertPlanningSettingRepo{failKey: SettingKeyOpsEmailNotificationConfig}}
+			case "email_and_feishu_same_tick":
+				smtp = startNotificationEmailTestSMTPServer(t)
+				require.NoError(t, repo.SetMultiple(ctx, smtp.settings()))
+				email = NewNotificationEmailService(repo, NewEmailService(repo, nil))
+				ops = &OpsService{settingRepo: repo}
+				cfg := defaultOpsEmailNotificationConfig()
+				cfg.Alert.Enabled = true
+				cfg.Alert.Recipients = []string{"operator@example.test"}
+				cfg.Alert.RateLimitPerHour = 10
+				raw, err := json.Marshal(cfg)
+				require.NoError(t, err)
+				require.NoError(t, repo.Set(ctx, SettingKeyOpsEmailNotificationConfig, string(raw)))
+			case "feishu_sender_nil":
+				ops = &OpsService{settingRepo: repo}
+				sender = nil
+			default:
+				ops = &OpsService{settingRepo: repo}
+				cfg := defaultOpsEmailNotificationConfig()
+				cfg.Alert.Enabled = false
+				cfg.Alert.IncludeResolvedAlerts = false
+				raw, err := json.Marshal(cfg)
+				require.NoError(t, err)
+				require.NoError(t, repo.Set(ctx, SettingKeyOpsEmailNotificationConfig, string(raw)))
+			}
+
+			store := &paidOpsWorkerTestStore{
+				delivery: &PaidFallbackDelivery{
+					ID:         "feishu-delivery-id",
+					ClaimToken: "feishu-claim-token",
+					Recipient:  OpsAlertFeishuTarget,
+					Kind:       "open",
+					Summary:    "Group 10; model claude-opus-5-5; attempts 3; https://secret.invalid API Key: sk-secret-123456",
+				},
+			}
+			switch scenario {
+			case "email_and_feishu_same_tick":
+				store.delivery = nil
+				store.deliveries = []*PaidFallbackDelivery{
+					{ID: "email-delivery-id", ClaimToken: "email-claim", Recipient: "operator@example.test", Kind: "open", Summary: "Group 10; model claude-opus-5-5"},
+					{ID: "feishu-delivery-id", ClaimToken: "feishu-claim", Recipient: OpsAlertFeishuTarget, Kind: "open", Summary: "Group 10; model claude-opus-5-5"},
+				}
+			case "feishu_recovered":
+				store.delivery.Kind = "recovered"
+			case "feishu_daily_cost":
+				store.delivery.Kind = "daily_cost"
+			case "feishu_off_at_fence":
+				store.afterAdvance = func() {
+					notifications.NotifyFeishu = false
+					require.NoError(t, settings.UpdatePaidFallbackNotifications(ctx, notifications))
+				}
+			case "feishu_handoff_at_fence":
+				store.canSend = func() bool { runtimegate.SetProcessActive(false); return true }
+			case "feishu_lease_lost":
+				store.canSend = func() bool { return false }
+			case "feishu_send_error":
+				mockSender.err = errors.New("feishu vault unreachable")
+			}
+
+			worker := NewPaidFallbackOpsService(store, settings, ops, email, sender)
+			err := worker.tick(ctx)
+			require.Equal(t, 1, store.advances)
+
+			switch scenario {
+			case "feishu_only_without_email", "feishu_when_email_config_fails":
+				require.NoError(t, err)
+				require.Equal(t, []string{OpsAlertFeishuTarget}, store.advanceRecipients)
+				require.Equal(t, []int{opsAlertFeishuRateLimit, opsAlertFeishuRateLimit}, store.claimLimits)
+				require.Len(t, mockSender.texts, 1)
+				require.Contains(t, mockSender.texts[0], "[付费兜底告警] 已触发付费兜底")
+				require.Contains(t, mockSender.texts[0], "Group 10; model claude-opus-5-5")
+				require.NotContains(t, mockSender.texts[0], "secret.invalid")
+				require.NotContains(t, mockSender.texts[0], "sk-secret-123456")
+				require.Equal(t, 1, store.completes)
+				require.Zero(t, store.retries)
+			case "email_and_feishu_same_tick":
+				require.NoError(t, err)
+				require.Equal(t, []string{"operator@example.test", OpsAlertFeishuTarget}, store.advanceRecipients)
+				require.Equal(t, int64(1), smtp.messageCount())
+				require.Len(t, mockSender.texts, 1)
+				require.Equal(t, 2, store.completes)
+				require.Zero(t, store.retries)
+			case "feishu_recovered":
+				require.NoError(t, err)
+				require.Len(t, mockSender.texts, 1)
+				require.Contains(t, mockSender.texts[0], "[付费兜底恢复] 普通账号已恢复")
+				require.Equal(t, 1, store.completes)
+			case "feishu_daily_cost":
+				require.NoError(t, err)
+				require.Len(t, mockSender.texts, 1)
+				require.Contains(t, mockSender.texts[0], "[付费兜底成本预警] 当日估算成本已达阈值")
+				require.Equal(t, 1, store.completes)
+			case "feishu_off_at_fence":
+				require.NoError(t, err)
+				require.Empty(t, mockSender.texts)
+				require.Equal(t, 1, store.suppressed)
+				require.Zero(t, store.retries)
+			case "feishu_handoff_at_fence", "feishu_lease_lost":
+				require.Error(t, err)
+				require.Empty(t, mockSender.texts)
+				require.Equal(t, 1, store.retries)
+				require.Zero(t, store.completes)
+			case "feishu_send_error":
+				require.Error(t, err)
+				require.Len(t, mockSender.texts, 1)
+				require.Equal(t, 1, store.retries)
+				require.Zero(t, store.completes)
+			case "feishu_sender_nil":
+				require.NoError(t, err)
+				require.Empty(t, store.advanceRecipients)
+				require.Zero(t, store.claims)
 			}
 		})
 	}

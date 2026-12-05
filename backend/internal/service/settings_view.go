@@ -12,6 +12,7 @@ func firstNonEmpty(values ...string) string {
 }
 
 type SystemSettings struct {
+	TeamWorkspaceEnabled                bool
 	RegistrationEnabled                 bool
 	EmailVerifyEnabled                  bool
 	RegistrationEmailSuffixWhitelist    []string
@@ -328,8 +329,10 @@ type DefaultSubscriptionSetting struct {
 }
 
 type PublicSettings struct {
+	TeamWorkspaceEnabled                bool
 	VideoStudioEnabled                  bool `json:"video_studio_enabled"`
 	CreativeCanvasEnabled               bool `json:"creative_canvas_enabled"`
+	PlaygroundEnabled                   bool `json:"playground_enabled"`
 	RegistrationEnabled                 bool
 	EmailVerifyEnabled                  bool
 	ForceEmailOnThirdPartySignup        bool

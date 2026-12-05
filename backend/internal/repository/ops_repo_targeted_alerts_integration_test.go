@@ -123,6 +123,39 @@ func TestOpsTargetedUpstreamQueryMatchesOnlyOneHop(t *testing.T) {
 	match, err = repo.CountAccountUpstreamErrors(ctx, filter)
 	require.NoError(t, err)
 	require.Zero(t, match.Count, "do not borrow a code from the 429 hop")
+
+	// Transport-level request_error (e.g. expired TLS cert with no HTTP status code)
+	// must be matched when upstream_status_codes is omitted, and excluded when 402 is required.
+	tlsHop := &service.OpsUpstreamErrorEvent{
+		Kind:      "request_error",
+		AccountID: account248,
+		Platform:  service.PlatformAnthropic,
+		Message:   `Post "https://aiapi.codes/v1/messages": tls: failed to verify certificate: x509: certificate has expired`,
+		AtUnixMs:  end.Add(-5 * time.Second).UnixMilli(),
+	}
+	tlsHopsRaw, err := json.Marshal([]*service.OpsUpstreamErrorEvent{tlsHop})
+	require.NoError(t, err)
+	tlsHopsJSON := string(tlsHopsRaw)
+	_, err = repo.InsertErrorLog(ctx, &service.OpsInsertErrorLogInput{
+		StatusCode: 200, AccountID: &account248, GroupID: &group, Platform: service.PlatformAnthropic,
+		ErrorPhase: "upstream", ErrorType: "upstream_error", Severity: "P1", CreatedAt: end.Add(-4 * time.Second),
+		UpstreamErrors: []*service.OpsUpstreamErrorEvent{tlsHop}, UpstreamErrorsJSON: &tlsHopsJSON,
+	})
+	require.NoError(t, err)
+
+	tlsFilter := service.OpsAccountUpstreamErrorFilter{
+		Start: start, End: end, Platform: service.PlatformAnthropic, GroupID: &group, AccountIDs: []int64{account248},
+	}
+	match, err = repo.CountAccountUpstreamErrors(ctx, tlsFilter)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), match.Count)
+	require.Equal(t, account248, match.LatestAccountID)
+	require.Zero(t, match.LatestUpstreamStatusCode)
+
+	tlsFilter.UpstreamStatusCodes = []int{402}
+	match, err = repo.CountAccountUpstreamErrors(ctx, tlsFilter)
+	require.NoError(t, err)
+	require.Zero(t, match.Count, "status-filtered rule must not match status-less transport errors")
 }
 
 func TestOpsAlertOutboxTransactionAndClaimFence(t *testing.T) {

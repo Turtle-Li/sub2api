@@ -9,6 +9,7 @@ export default {
     bonusExpiresAt: "{time} 过期",
   },
   nav: {
+    playground: "模型调试台",
     creativeCanvas: "创作画布",
     modelTrace: "模型指纹监控",
     dispatchMonitor: "调度监控",

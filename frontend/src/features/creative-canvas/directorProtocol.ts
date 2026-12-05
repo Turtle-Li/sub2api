@@ -1,0 +1,736 @@
+import {
+  isCanvasNodeColor,
+  MAX_NODE_TITLE_LENGTH,
+  MAX_PROMPT_LENGTH,
+  stripCanvasControlChars,
+} from './document'
+import type {
+  CanvasStoryboardAnchorInput,
+  CanvasStoryboardApplyRequest,
+  CanvasStoryboardContinuity,
+  CanvasStoryboardShotInput,
+} from './api'
+import type {
+  CanvasAttempt,
+  CanvasDocument,
+  CanvasEdgeDoc,
+  CanvasEdgeRole,
+  CanvasNodeColor,
+  CanvasNodeDoc,
+} from './types'
+
+export type DirectorMode = 'storyboard' | 'optimize' | 'assistant'
+
+export type PolishActionId = 'expand' | 'camera' | 'style' | 'custom'
+
+export interface StoryboardBlueprintAnchor {
+  readonly key: string
+  readonly title: string
+  readonly content: string
+  readonly color: CanvasNodeColor
+}
+
+export interface StoryboardBlueprintShot {
+  readonly title: string
+  readonly prompt: string
+  readonly continuity: CanvasStoryboardContinuity
+  readonly anchor_keys: readonly string[]
+}
+
+export interface StoryboardBlueprint {
+  readonly title: string
+  readonly group_color: CanvasNodeColor
+  readonly anchors: readonly StoryboardBlueprintAnchor[]
+  readonly shots: readonly StoryboardBlueprintShot[]
+  readonly complete: boolean
+}
+
+export interface DirectorStyleOption {
+  readonly id: string
+  readonly label: string
+  readonly defaultShots: number
+  readonly hint: string
+}
+
+export const DEFAULT_DIRECTOR_PRESETS: readonly DirectorStyleOption[] = [
+  {
+    id: 'cinematic',
+    label: '电影叙事',
+    defaultShots: 4,
+    hint: '电影宽银幕质感、明确景别切换、流畅运镜与光影氛围',
+  },
+  {
+    id: 'commercial',
+    label: '产品短片',
+    defaultShots: 4,
+    hint: '节奏明快、特写与场景交替、高质感商业棚拍布光',
+  },
+  {
+    id: 'anime',
+    label: '动画分镜',
+    defaultShots: 6,
+    hint: '二次元/动画电影构图、表现力强、角色服装与发色严格统一',
+  },
+  {
+    id: 'vlog',
+    label: '情绪短片',
+    defaultShots: 3,
+    hint: '自然手持氛围、温柔自然光、细腻生活细节与情绪留白',
+  },
+]
+
+export const QUICK_POLISH_ACTIONS: readonly {
+  readonly id: Exclude<PolishActionId, 'custom'>
+  readonly label: string
+  readonly instruction: string
+}[] = [
+  {
+    id: 'expand',
+    label: '扩写画面',
+    instruction: '在保留原意基础上扩写主体外观、环境细节、光影色彩与画面层次，让提示词可直接用于高质量生图或生视频。',
+  },
+  {
+    id: 'camera',
+    label: '强化运镜',
+    instruction: '补强专业电影景别、机位角度、镜头运动（推/拉/摇/移/跟拍/环绕）与动态节奏变化，保持画面连贯。',
+  },
+  {
+    id: 'style',
+    label: '统一画风',
+    instruction: '结合当前画布已有的角色或画风设定，统一色调、布光、人物外貌特征与镜头质感，消除违和感。',
+  },
+]
+
+export const STORYBOARD_EXAMPLE_IDEAS: readonly string[] = [
+  '暴雨霓虹夜巷，黑风衣侦探发现发光怀表后被神秘无人机追逐',
+  '极简陶瓷咖啡杯广告：清晨柔光下浓缩咖啡缓缓倾入拉花',
+  '少女推开旧书店木门，书架深处飘起金色萤火虫化作星海',
+]
+
+export interface StoryboardPromptOptions {
+  readonly shotCount: number
+  readonly presetId: string
+  readonly presetLabel?: string
+  readonly sourceNode?: CanvasNodeDoc | null
+  readonly sourceEdgeRole?: Extract<CanvasEdgeRole, 'first_frame' | 'reference'>
+  readonly existingNotes?: readonly CanvasNodeDoc[]
+  readonly knownSecrets?: ReadonlySet<string>
+}
+
+const URL_PATTERN = /\b(?:https?|wss?|s3|ftp):\/\/[^\s"'<>）)】\]}]+/gi
+const DATA_URL_PATTERN = /\bdata:[a-zA-Z0-9.+/-]+;base64,[A-Za-z0-9+/=]+/gi
+const BEARER_PATTERN = /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi
+const SECRET_TOKEN_PATTERN =
+  /\b(?:sk-[A-Za-z0-9_-]{12,}|pk_(?:live|test)_[A-Za-z0-9]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})\b/g
+const JWT_PATTERN = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g
+const SENSITIVE_KEY_NAME_RE =
+  /^(?:api[_-]?key|access[_-]?token|auth[_-]?token|secret(?:[_-]?key)?|password|passwd|x-amz-signature|x-amz-credential|x-amz-security-token|signature|sig|token)$/i
+const JSON_QUOTED_KV_PATTERN =
+  /"((?:[^"\\]|\\.)*)"\s*:\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')/g
+const SENSITIVE_KV_PATTERN =
+  /(?:["']?)\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|secret(?:[_-]?key)?|password|passwd|x-amz-signature|x-amz-credential|x-amz-security-token|signature|sig|token)\b(?:["']?)\s*[:=]\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s"'&,;；，）)】\]}]+)/gi
+
+const UNICODE_ESCAPE_PATTERN = /\\u([0-9a-fA-F]{4})/g
+
+function decodeUnicodeEscapes(value: string, skipQuoteAndEscape: boolean): string {
+  return value.replace(UNICODE_ESCAPE_PATTERN, (match, hex: string) => {
+    const code = Number.parseInt(hex, 16)
+    if (!Number.isFinite(code)) return match
+    if (skipQuoteAndEscape && (code === 0x22 || code === 0x27 || code === 0x5c)) {
+      return match
+    }
+    return String.fromCharCode(code)
+  })
+}
+
+function decodeJsonKeyName(rawKey: string): string {
+  try {
+    const parsed = JSON.parse(`"${rawKey}"`)
+    if (typeof parsed === 'string') return parsed.trim()
+  } catch {
+    // Fall back to direct unicode escape decoding
+  }
+  return decodeUnicodeEscapes(rawKey, false).trim()
+}
+
+export function collectCanvasSecretTokens(
+  source: CanvasDocument | readonly CanvasNodeDoc[],
+  edges?: readonly CanvasEdgeDoc[],
+  attempts?: readonly CanvasAttempt[],
+): ReadonlySet<string> {
+  const tokens = new Set<string>()
+  const add = (val: unknown) => {
+    if (typeof val !== 'string') return
+    const trimmed = val.trim()
+    if (trimmed.length > 0) tokens.add(trimmed)
+  }
+  const nodeList = Array.isArray(source) ? source : (source as CanvasDocument).nodes
+  const edgeList = edges ?? (Array.isArray(source) ? [] : (source as CanvasDocument).edges)
+
+  for (const node of nodeList) {
+    if (node.image) {
+      add(node.image.batchId)
+      add(node.image.itemId)
+    }
+    add(node.video_id)
+    add(node.pinned_id)
+  }
+  for (const edge of edgeList) {
+    add(edge.take_id)
+  }
+  if (attempts) {
+    for (const attempt of attempts) {
+      add(attempt.request_id)
+      add(attempt.job?.id)
+    }
+  }
+  return tokens
+}
+
+const COMBINING_DIACRITIC_CHAR_RE = /^[\u0300-\u036F\u1AB0-\u1AFF\u1DC0-\u1DFF]$/
+const CASED_LETTER_CHAR_RE = /^[\p{Lu}\p{Ll}\p{Lt}]$/u
+const LATIN_SCRIPT_CHAR_RE = /^\p{Script=Latin}$/u
+
+// Whitelist strictly cased Latin letters: ASCII short IDs can only form a genuine word with Latin letters,
+// so CJK, Japanese prolonged sound mark (ー), math symbols (϶), emoji modifiers, etc. never block redaction.
+function isLatinWordLetter(ch: string | undefined): boolean {
+  if (!ch) return false
+  return CASED_LETTER_CHAR_RE.test(ch) && LATIN_SCRIPT_CHAR_RE.test(ch)
+}
+
+function isShortIdWordChar(ch: string | undefined): boolean {
+  if (!ch) return false
+  return isLatinWordLetter(ch) || /^[0-9_]$/.test(ch)
+}
+
+function replaceShortSecretWithBoundary(text: string, secret: string): string {
+  const chars = Array.from(text)
+  const secretChars = Array.from(secret)
+  const sLen = secretChars.length
+  if (sLen === 0 || chars.length < sLen) return text
+
+  const firstSecretChar = secretChars[0]
+  const lastSecretChar = secretChars[sLen - 1]
+  const out: string[] = []
+  let i = 0
+
+  while (i <= chars.length - sLen) {
+    let matched = true
+    for (let j = 0; j < sLen; j++) {
+      if (chars[i + j] !== secretChars[j]) {
+        matched = false
+        break
+      }
+    }
+    if (!matched) {
+      out.push(chars[i]!)
+      i += 1
+      continue
+    }
+
+    // Check left boundary: combining marks only bind when attached to a real non-CJK letter.
+    let leftIdx = i - 1
+    let skippedLeftMarks = 0
+    while (leftIdx >= 0 && COMBINING_DIACRITIC_CHAR_RE.test(chars[leftIdx]!)) {
+      skippedLeftMarks += 1
+      leftIdx -= 1
+    }
+    const leftChar = leftIdx >= 0 ? chars[leftIdx] : undefined
+    const boundLeft =
+      skippedLeftMarks > 0
+        ? isLatinWordLetter(leftChar) && isLatinWordLetter(firstSecretChar)
+        : isShortIdWordChar(leftChar)
+
+    // Check right boundary: combining marks only bind when attached to a Latin letter at the end of secret.
+    const rightChar = i + sLen < chars.length ? chars[i + sLen] : undefined
+    const boundRight =
+      isShortIdWordChar(rightChar) ||
+      (Boolean(rightChar && COMBINING_DIACRITIC_CHAR_RE.test(rightChar)) &&
+        isLatinWordLetter(lastSecretChar))
+
+    if (!boundLeft && !boundRight) {
+      out.push('[已脱敏标识]')
+      i += sLen
+    } else {
+      out.push(chars[i]!)
+      i += 1
+    }
+  }
+
+  while (i < chars.length) {
+    out.push(chars[i]!)
+    i += 1
+  }
+  return out.join('')
+}
+
+export function sanitizeCanvasTextForLlm(
+  value: unknown,
+  maxLen: number,
+  knownSecrets?: ReadonlySet<string>,
+): string {
+  if (typeof value !== 'string') return ''
+  // Pass 1: Redact JSON-quoted key/value pairs BEFORE decoding escapes so values containing \u0022
+  // cannot break out of quotes and leak trailing credential bytes.
+  let text = value.replace(JSON_QUOTED_KV_PATTERN, (fullMatch, rawKey: string) => {
+    const decodedKey = decodeJsonKeyName(rawKey)
+    return SENSITIVE_KEY_NAME_RE.test(decodedKey) ? '[已脱敏凭据]' : fullMatch
+  })
+  // Pass 2: Decode non-quote \uXXXX escapes so unquoted/single-quoted obfuscated keys are also caught.
+  text = decodeUnicodeEscapes(text, true)
+  text = stripCanvasControlChars(text).trim()
+  if (!text) return ''
+
+  text = text.replace(DATA_URL_PATTERN, '[已脱敏数据链接]')
+  text = text.replace(URL_PATTERN, '[已脱敏链接]')
+  text = text.replace(BEARER_PATTERN, 'Bearer [已脱敏凭据]')
+  text = text.replace(JWT_PATTERN, '[已脱敏令牌]')
+  text = text.replace(SECRET_TOKEN_PATTERN, '[已脱敏凭据]')
+  text = text.replace(SENSITIVE_KV_PATTERN, '[已脱敏凭据]')
+
+  if (knownSecrets && knownSecrets.size > 0) {
+    const sortedSecrets = Array.from(knownSecrets)
+      .filter(s => s.length > 0)
+      .sort((a, b) => b.length - a.length)
+    for (const secret of sortedSecrets) {
+      if (!text.includes(secret)) continue
+      const isShortAlnum = secret.length < 8 && /^[A-Za-z0-9_]+$/.test(secret)
+      if (!isShortAlnum) {
+        text = text.split(secret).join('[已脱敏标识]')
+      } else {
+        text = replaceShortSecretWithBoundary(text, secret)
+      }
+    }
+  }
+  return sliceCodePoints(text, maxLen)
+}
+
+function sliceCodePoints(value: string, maxLen: number): string {
+  if (value.length <= maxLen) return value
+  const chars = Array.from(value)
+  return chars.length <= maxLen ? value : chars.slice(0, maxLen).join('')
+}
+
+function cleanLine(value: unknown, maxLen: number): string {
+  if (typeof value !== 'string') return ''
+  return sliceCodePoints(stripCanvasControlChars(value).trim(), maxLen)
+}
+
+function normalizeRawAnchorKey(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  return stripCanvasControlChars(value)
+    .replace(/[\t\r\n]+/g, '_')
+    .trim()
+}
+
+function normalizeColor(value: unknown, fallback: CanvasNodeColor): CanvasNodeColor {
+  return isCanvasNodeColor(value) ? value : fallback
+}
+
+function normalizeContinuity(value: unknown, index: number): CanvasStoryboardContinuity {
+  if (value === 'root') return 'root'
+  if (value === 'continue_prev') return index === 0 ? 'root' : 'continue_prev'
+  return index === 0 ? 'root' : 'continue_prev'
+}
+
+export function buildStoryboardDirectorSystemPrompt(options: StoryboardPromptOptions): string {
+  const shotCount = Math.max(1, Math.min(8, Math.round(options.shotCount || 4)))
+  const preset = DEFAULT_DIRECTOR_PRESETS.find(item => item.id === options.presetId)
+  const styleDesc = preset
+    ? `${preset.label}（${preset.hint}）`
+    : options.presetLabel || '电影叙事（清晰景别、运镜流畅、主体一致）'
+
+  const contextLines: string[] = []
+  if (options.sourceNode) {
+    const label = sanitizeCanvasTextForLlm(options.sourceNode.title, 80, options.knownSecrets) || options.sourceNode.kind
+    const roleHint =
+      options.sourceEdgeRole === 'reference'
+        ? '已选画布素材作为全局视觉参考图（所有分镜保持该视觉外观一致）'
+        : '已选画布素材作为第 1 镜首帧视觉起点'
+    contextLines.push(`- 关联素材节点：「${label}」（${roleHint}）`)
+    const safePrompt = sanitizeCanvasTextForLlm(options.sourceNode.prompt, 320, options.knownSecrets)
+    if (safePrompt) {
+      contextLines.push(`  素材说明：${safePrompt}`)
+    }
+  }
+  if (options.existingNotes && options.existingNotes.length > 0) {
+    const snippets = options.existingNotes
+      .slice(0, 3)
+      .map(n => {
+        const title = sanitizeCanvasTextForLlm(n.title, 60, options.knownSecrets) || '便签'
+        const body = sanitizeCanvasTextForLlm(n.prompt, 140, options.knownSecrets)
+        return body ? `「${title}」${body}` : ''
+      })
+      .filter(Boolean)
+    if (snippets.length) {
+      contextLines.push(`- 已关联设定便签参考：${snippets.join('；')}`)
+    }
+  }
+
+  return [
+    '你是专业 AI 影视分镜导演。你的任务是将用户的一句话创意，规划为结构化、可直接落到无限画布的分镜蓝图 JSON。',
+    '',
+    '【硬性输出格式】',
+    '只输出一个合法 JSON 对象（不要输出多余解释；若使用代码块也仅包含该 JSON），字段严格如下：',
+    '{',
+    '  "title": "短片/分镜组标题（4~16字）",',
+    '  "group_color": "teal | blue | violet | amber | rose | slate",',
+    '  "anchors": [',
+    '    {',
+    '      "key": "char_1",',
+    '      "title": "角色或画风锚点标题（如：主角 · 林默 / 视觉基调）",',
+    '      "content": "简明稳定的外貌、服饰、色调、光影、时代质感设定（用于全片一致性）",',
+    '      "color": "amber | blue | violet | teal | rose | slate"',
+    '    }',
+    '  ],',
+    '  "shots": [',
+    '    {',
+    '      "title": "镜 1 · 简短镜名",',
+    '      "prompt": "可直接用于 AI 视频生成的画面与运镜提示词：景别、主体外观与动作、环境与光影、镜头运动与节奏（80~180字，自然融入锚点特征）",',
+    '      "continuity": "root 或 continue_prev",',
+    '      "anchor_keys": ["char_1"]',
+    '    }',
+    '  ]',
+    '}',
+    '',
+    '【创作规范】',
+    `1. 精确输出 ${shotCount} 个分镜（shots 数组长度严格为 ${shotCount}），anchors 输出 1~2 条精炼一致性锚点（角色/画风）。`,
+    `2. 视觉风格倾向：${styleDesc}。`,
+    options.sourceNode && options.sourceEdgeRole === 'reference'
+      ? '3. continuity 规则：当前为参考图模式，画布会把所有分镜直接关联到所选参考素材（不建立镜头间串联边），每个分镜 continuity 填 "root" 即可。'
+      : '3. continuity 规则：第 1 镜必须为 "root"；后续镜若在叙事与视觉上承接上一镜填 "continue_prev"（落盘为连续分镜链，初始沿用上游输入规划，前镜出片后可按成片尾帧续拍），若切换到独立新场景填 "root"。',
+    '4. 语言默认与用户输入保持一致（中文输入则输出中文提示词，精炼有画面感，避免空泛形容词）。',
+    ...(contextLines.length ? ['', '【当前画布上下文】', ...contextLines] : []),
+  ].join('\n')
+}
+
+export interface AssistantPromptContext {
+  readonly targetNode?: CanvasNodeDoc | null
+  readonly relatedNotes?: readonly CanvasNodeDoc[]
+  readonly action?: PolishActionId
+  readonly knownSecrets?: ReadonlySet<string>
+}
+
+export function buildAssistantSystemPrompt(ctx: AssistantPromptContext): string {
+  const lines: string[] = [
+    '你是嵌入在 AI 视频分镜无限画布中的轻量提示词助手。回复务必直接、精炼、可执行，不寒暄、不解释废话。',
+  ]
+
+  if (ctx.targetNode) {
+    const kindName =
+      ctx.targetNode.kind === 'note'
+        ? '设定便签'
+        : ctx.targetNode.kind === 'video-draft'
+          ? '视频分镜草稿'
+          : '画布节点'
+    const safeTitle = sanitizeCanvasTextForLlm(ctx.targetNode.title, 120, ctx.knownSecrets) || '未命名'
+    const safeBody = sanitizeCanvasTextForLlm(ctx.targetNode.prompt, 2000, ctx.knownSecrets) || '（空白）'
+    lines.push('')
+    lines.push(`【当前选中${kindName}】`)
+    lines.push(`标题：${safeTitle}`)
+    lines.push(`当前内容：${safeBody}`)
+    lines.push(
+      '当用户要求润色、扩写或修改运镜时，请**只输出修改后的最终提示词正文**，不要加“好的”“修改如下：”等前缀或 Markdown 标题，方便用户一键替换回节点。',
+    )
+  } else {
+    lines.push('当用户询问分镜思路、运镜技巧或提示词建议时，用简洁要点作答，可直接复制到画布节点使用。')
+  }
+
+  if (ctx.relatedNotes && ctx.relatedNotes.length > 0) {
+    const noteLines: string[] = []
+    for (const note of ctx.relatedNotes.slice(0, 4)) {
+      const content = sanitizeCanvasTextForLlm(note.prompt, 220, ctx.knownSecrets)
+      if (content) {
+        const title = sanitizeCanvasTextForLlm(note.title, 60, ctx.knownSecrets) || '设定'
+        noteLines.push(`- ${title}：${content}`)
+      }
+    }
+    if (noteLines.length) {
+      lines.push('')
+      lines.push('【已关联设定便签参考（保持角色与画风统一）】')
+      lines.push(...noteLines)
+    }
+  }
+
+  return lines.join('\n')
+}
+
+function stripCodeFences(raw: string): string {
+  const trimmed = raw.trim()
+  const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)
+  if (fenceMatch && fenceMatch[1]) {
+    return fenceMatch[1].trim()
+  }
+  const openFence = trimmed.match(/```(?:json)?\s*([\s\S]*)$/i)
+  if (openFence && openFence[1]) {
+    return openFence[1].trim()
+  }
+  return trimmed
+}
+
+function extractBalancedJsonObject(text: string): string | null {
+  const start = text.indexOf('{')
+  if (start < 0) return null
+  let depth = 0
+  let inString = false
+  let escaped = false
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i]
+    if (inString) {
+      if (escaped) {
+        escaped = false
+      } else if (ch === '\\') {
+        escaped = true
+      } else if (ch === '"') {
+        inString = false
+      }
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+    } else if (ch === '{') {
+      depth += 1
+    } else if (ch === '}') {
+      depth -= 1
+      if (depth === 0) {
+        return text.slice(start, i + 1)
+      }
+    }
+  }
+  return null
+}
+
+function extractCompletedObjectsInArray(text: string, arrayKey: string): Record<string, unknown>[] {
+  const keyPattern = new RegExp(`"${arrayKey}"\\s*:\\s*\\[`)
+  const match = keyPattern.exec(text)
+  if (!match) return []
+  const items: Record<string, unknown>[] = []
+  let i = match.index + match[0].length
+  let inString = false
+  let escaped = false
+  let depth = 0
+  let objStart = -1
+
+  for (; i < text.length; i++) {
+    const ch = text[i]
+    if (inString) {
+      if (escaped) {
+        escaped = false
+      } else if (ch === '\\') {
+        escaped = true
+      } else if (ch === '"') {
+        inString = false
+      }
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+      continue
+    }
+    if (ch === ']' && depth === 0) {
+      break
+    }
+    if (ch === '{') {
+      if (depth === 0) objStart = i
+      depth += 1
+    } else if (ch === '}') {
+      depth -= 1
+      if (depth === 0 && objStart >= 0) {
+        const snippet = text.slice(objStart, i + 1)
+        try {
+          const parsed = JSON.parse(snippet)
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            items.push(parsed as Record<string, unknown>)
+          }
+        } catch {
+          // Ignore malformed partial object during streaming
+        }
+        objStart = -1
+      }
+    }
+  }
+  return items
+}
+
+function extractTopStringField(text: string, field: string): string {
+  const re = new RegExp(`"${field}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`)
+  const m = text.match(re)
+  if (!m) return ''
+  try {
+    return JSON.parse(`"${m[1]}"`)
+  } catch {
+    return m[1]
+  }
+}
+
+function normalizeBlueprintObject(
+  raw: Record<string, unknown>,
+  complete: boolean,
+): StoryboardBlueprint | null {
+  const title = cleanLine(raw.title, MAX_NODE_TITLE_LENGTH) || 'AI 分镜方案'
+  const groupColor = normalizeColor(raw.group_color, 'teal')
+
+  const rawAnchors = Array.isArray(raw.anchors) ? raw.anchors : []
+  const anchors: StoryboardBlueprintAnchor[] = []
+  const seenKeys = new Set<string>()
+  const rawKeyToUnique = new Map<string, string>()
+
+  function allocateUniqueAnchorKey(baseKey: string): string {
+    const base = sliceCodePoints(baseKey || 'anchor', 64)
+    if (!seenKeys.has(base)) {
+      seenKeys.add(base)
+      return base
+    }
+    let suffix = 2
+    let candidate = `${sliceCodePoints(base, 56)}_${suffix}`
+    while (seenKeys.has(candidate)) {
+      suffix += 1
+      candidate = `${sliceCodePoints(base, 56)}_${suffix}`
+    }
+    seenKeys.add(candidate)
+    return candidate
+  }
+
+  for (let idx = 0; idx < rawAnchors.length && anchors.length < 6; idx++) {
+    const item = rawAnchors[idx]
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Record<string, unknown>
+    const aTitle = cleanLine(rec.title, MAX_NODE_TITLE_LENGTH)
+    const aContent = cleanLine(rec.content ?? rec.prompt ?? rec.description, MAX_PROMPT_LENGTH)
+    if (!aTitle && !aContent) continue
+    const rawFullKey = normalizeRawAnchorKey(rec.key)
+    const uniqueKey = allocateUniqueAnchorKey(rawFullKey || `anchor_${idx + 1}`)
+    if (rawFullKey && !rawKeyToUnique.has(rawFullKey)) {
+      rawKeyToUnique.set(rawFullKey, uniqueKey)
+    }
+    anchors.push({
+      key: uniqueKey,
+      title: aTitle || `设定 ${idx + 1}`,
+      content: aContent,
+      color: normalizeColor(rec.color, idx === 0 ? 'amber' : 'blue'),
+    })
+  }
+
+  const rawShots = Array.isArray(raw.shots) ? raw.shots : []
+  const shots: StoryboardBlueprintShot[] = []
+  for (let idx = 0; idx < rawShots.length && shots.length < 8; idx++) {
+    const item = rawShots[idx]
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Record<string, unknown>
+    const sTitle = cleanLine(rec.title, MAX_NODE_TITLE_LENGTH)
+    const sPrompt = cleanLine(rec.prompt ?? rec.description, MAX_PROMPT_LENGTH)
+    if (!sTitle && !sPrompt) continue
+    const rawKeys = Array.isArray(rec.anchor_keys) ? rec.anchor_keys : []
+    const anchorKeys: string[] = []
+    for (const k of rawKeys) {
+      const fullKey = normalizeRawAnchorKey(k)
+      const resolvedKey = rawKeyToUnique.get(fullKey) ?? ''
+      if (resolvedKey && !anchorKeys.includes(resolvedKey)) {
+        anchorKeys.push(resolvedKey)
+      }
+    }
+    shots.push({
+      title: sTitle || `镜 ${idx + 1}`,
+      prompt: sPrompt,
+      continuity: normalizeContinuity(rec.continuity, idx),
+      anchor_keys: anchorKeys,
+    })
+  }
+
+  if (!shots.length && !anchors.length && !raw.title) {
+    return null
+  }
+  return {
+    title,
+    group_color: groupColor,
+    anchors,
+    shots,
+    complete: complete && shots.length > 0,
+  }
+}
+
+/**
+ * Tolerant storyboard JSON parser supporting both full responses and in-flight streaming chunks.
+ */
+export function parseStoryboardBlueprint(rawText: string): StoryboardBlueprint | null {
+  if (!rawText || !rawText.trim()) return null
+  const stripped = stripCodeFences(rawText)
+  const fullJson = extractBalancedJsonObject(stripped)
+  if (fullJson) {
+    try {
+      const parsed = JSON.parse(fullJson)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return normalizeBlueprintObject(parsed as Record<string, unknown>, true)
+      }
+    } catch {
+      // Fall through to streaming partial extraction
+    }
+  }
+
+  // Streaming partial extraction so users see cards appear live while tokens arrive.
+  const partialTitle = extractTopStringField(stripped, 'title')
+  const partialColor = extractTopStringField(stripped, 'group_color')
+  const partialAnchors = extractCompletedObjectsInArray(stripped, 'anchors')
+  const partialShots = extractCompletedObjectsInArray(stripped, 'shots')
+  if (!partialTitle && !partialAnchors.length && !partialShots.length) {
+    return null
+  }
+  return normalizeBlueprintObject(
+    {
+      title: partialTitle || '规划分镜中…',
+      group_color: partialColor,
+      anchors: partialAnchors,
+      shots: partialShots,
+    },
+    false,
+  )
+}
+
+export function toStoryboardApplyRequest(
+  blueprint: StoryboardBlueprint,
+  options: {
+    readonly revision: number
+    readonly sourceNodeId?: string
+    readonly sourceEdgeRole?: Extract<CanvasEdgeRole, 'first_frame' | 'reference'>
+  },
+): CanvasStoryboardApplyRequest {
+  const anchors: CanvasStoryboardAnchorInput[] = blueprint.anchors.slice(0, 6).map(a => ({
+    key: a.key,
+    title: cleanLine(a.title, MAX_NODE_TITLE_LENGTH) || '视觉设定',
+    content: cleanLine(a.content, MAX_PROMPT_LENGTH),
+    color: a.color,
+  }))
+  const validKeys = new Set(anchors.map(a => a.key).filter((k): k is string => Boolean(k)))
+
+  const shots: CanvasStoryboardShotInput[] = blueprint.shots.slice(0, 8).map((s, idx) => ({
+    title: cleanLine(s.title, MAX_NODE_TITLE_LENGTH) || `镜 ${idx + 1}`,
+    prompt: cleanLine(s.prompt, MAX_PROMPT_LENGTH),
+    continuity: idx === 0 ? 'root' : s.continuity,
+    anchor_keys: s.anchor_keys.filter(k => validKeys.has(k)),
+  }))
+
+  return {
+    revision: options.revision,
+    graph_version: 3,
+    title: cleanLine(blueprint.title, MAX_NODE_TITLE_LENGTH) || 'AI 分镜方案',
+    group_color: blueprint.group_color,
+    ...(options.sourceNodeId
+      ? {
+          source_node_id: options.sourceNodeId,
+          source_edge_role: options.sourceEdgeRole ?? 'first_frame',
+        }
+      : {}),
+    ...(anchors.length ? { anchors } : {}),
+    shots,
+  }
+}
+
+export function formatStoryboardPromptsForCopy(nodes: readonly CanvasNodeDoc[]): string {
+  return nodes
+    .map((node, index) => {
+      const heading = node.title?.trim() || `镜 ${index + 1}`
+      const prompt = node.prompt?.trim() || '（暂无描述）'
+      return `${index + 1}. 【${heading}】\n${prompt}`
+    })
+    .join('\n\n')
+}

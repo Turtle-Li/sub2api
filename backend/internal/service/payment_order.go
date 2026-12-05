@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/group"
@@ -124,10 +125,11 @@ func (s *PaymentService) createOrderWithConfig(ctx context.Context, req CreateOr
 		plan *dbent.SubscriptionPlan
 		err  error
 	)
+	teamOrder := opts != nil && opts.team != nil
 	if opts != nil && opts.ownerTest != nil {
 		plan, err = validateOwnerTestOrderInput(req, cfg, opts.ownerTest)
 	} else {
-		plan, err = s.validateOrderInput(ctx, req, cfg)
+		plan, err = s.validateOrderInputWithTeam(ctx, req, cfg, teamOrder)
 	}
 	if err != nil {
 		return nil, err
@@ -147,7 +149,7 @@ func (s *PaymentService) createOrderWithConfig(ctx context.Context, req CreateOr
 	if opts != nil && opts.ownerTest != nil && !user.IsAdmin() {
 		return nil, infraerrors.Forbidden("OWNER_TEST_ADMIN_REQUIRED", "an active administrator is required for an owner test order")
 	}
-	if (opts == nil || opts.ownerTest == nil) && s.notificationEmailService != nil {
+	if !teamOrder && (opts == nil || opts.ownerTest == nil) && s.notificationEmailService != nil {
 		s.notificationEmailService.RememberRecipientLocale(ctx, req.UserID, user.Email, req.Locale)
 	}
 	orderAmount := req.Amount
@@ -267,6 +269,9 @@ func (s *PaymentService) createOrderWithConfig(ctx context.Context, req CreateOr
 			return nil, oauthErr
 		}
 		if oauthResp != nil {
+			if teamOrder {
+				return nil, infraerrors.BadRequest("TEAM_RECHARGE_METHOD_UNSUPPORTED", "select a checkout method that does not require personal WeChat OAuth")
+			}
 			return oauthResp, nil
 		}
 	}
@@ -356,6 +361,10 @@ func (s *PaymentService) createOrderWithConfig(ctx context.Context, req CreateOr
 }
 
 func (s *PaymentService) validateOrderInput(ctx context.Context, req CreateOrderRequest, cfg *PaymentConfig) (*dbent.SubscriptionPlan, error) {
+	return s.validateOrderInputWithTeam(ctx, req, cfg, false)
+}
+
+func (s *PaymentService) validateOrderInputWithTeam(ctx context.Context, req CreateOrderRequest, cfg *PaymentConfig, team bool) (*dbent.SubscriptionPlan, error) {
 	useUnified, err := s.usesUnifiedPayment(ctx, req.PaymentType)
 	if err != nil {
 		return nil, err
@@ -399,6 +408,9 @@ func (s *PaymentService) validateOrderInput(ctx context.Context, req CreateOrder
 	// that carry no entitlements.
 	if cfg.RechargeOptionsInvalid {
 		return nil, infraerrors.BadRequest("RECHARGE_OPTIONS_UNAVAILABLE", "recharge tiers are misconfigured; balance top-up is temporarily unavailable")
+	}
+	if team {
+		return nil, validateTeamRechargeOption(cfg, req.Amount)
 	}
 	if len(EnabledRechargeOptionsForCheckout(cfg.RechargeOptions)) > 0 {
 		option, ok := rechargeOptionForAmount(cfg.RechargeOptions, req.Amount)
@@ -1111,7 +1123,7 @@ func paymentOrderSnapshotGroup(current *dbent.Group) *Group {
 // before this transaction began. Compare modes first so that change cannot
 // fall through as an unrestricted custom top-up; fixed tiers then revalidate
 // their current product and purchase rules under the same lock.
-func (s *PaymentService) revalidateRechargeOrderInTx(ctx context.Context, tx *dbent.Tx, req CreateOrderRequest, cfg *PaymentConfig) error {
+func (s *PaymentService) revalidateRechargeOrderInTx(ctx context.Context, tx *dbent.Tx, req CreateOrderRequest, cfg *PaymentConfig, team bool) error {
 	if tx == nil || cfg == nil {
 		return ErrPurchaseRulesUnavailable
 	}
@@ -1150,6 +1162,9 @@ func (s *PaymentService) revalidateRechargeOrderInTx(ctx context.Context, tx *db
 		return infraerrors.Conflict("RECHARGE_OPTION_CHANGED", "recharge option changed; request current checkout information")
 	}
 	if currentMode != RechargeModeFixed {
+		if team {
+			return validateTeamRechargeOption(&PaymentConfig{RechargeOptions: currentOptions}, req.Amount)
+		}
 		return nil
 	}
 
@@ -1163,6 +1178,9 @@ func (s *PaymentService) revalidateRechargeOrderInTx(ctx context.Context, tx *db
 	}
 	if !rechargeOptionProductEqual(expected, current) {
 		return infraerrors.Conflict("RECHARGE_OPTION_CHANGED", "recharge option changed; request current checkout information")
+	}
+	if team {
+		return validateTeamRechargeAudience(current.PurchaseRules)
 	}
 	return validatePurchaseRulesForUser(ctx, tx.Client(), req.UserID, current.PurchaseRules)
 }
@@ -1191,6 +1209,7 @@ type createOrderDatabaseOptions struct {
 	lockOwnerTestUser   bool
 	resetCardIdempotent bool
 	shopIdempotent      bool
+	team                *teamRechargeOrder
 }
 
 var errResetCardOrderInsertConflict = errors.New("reset card order insert conflict")
@@ -1328,6 +1347,10 @@ func paymentProviderSelectionUnavailableError(req CreateOrderRequest) error {
 // deterministic owner-test key is checked while holding the actor row lock so
 // replays bypass ordinary pending-order checks.
 func (s *PaymentService) createOrderInTxWithOptions(ctx context.Context, req CreateOrderRequest, userRecord *User, plan *dbent.SubscriptionPlan, cfg *PaymentConfig, orderAmount, limitAmount, feeRate, payAmount float64, sel *payment.InstanceSelection, opts *createOrderDatabaseOptions) (*dbent.PaymentOrder, bool, error) {
+	teamOrder := opts != nil && opts.team != nil
+	if teamOrder && (req.OrderType != payment.OrderTypeBalance || req.CouponCode != "" || plan != nil) {
+		return nil, false, infraerrors.BadRequest("INVALID_TEAM_RECHARGE", "team orders support balance recharge only")
+	}
 	if req.OrderType == payment.OrderTypeResetCard && strings.TrimSpace(req.CouponCode) != "" {
 		return nil, false, ErrPaymentDiscountInvalid
 	}
@@ -1435,7 +1458,7 @@ func (s *PaymentService) createOrderInTxWithOptions(ctx context.Context, req Cre
 			plan = lockedSource.plan
 			resetCardSource = lockedSource
 		} else if plan == nil && req.OrderType == payment.OrderTypeBalance {
-			if lockErr := s.revalidateRechargeOrderInTx(ctx, tx, req, cfg); lockErr != nil {
+			if lockErr := s.revalidateRechargeOrderInTx(ctx, tx, req, cfg, teamOrder); lockErr != nil {
 				return nil, false, lockErr
 			}
 		}
@@ -1459,6 +1482,15 @@ func (s *PaymentService) createOrderInTxWithOptions(ctx context.Context, req Cre
 		}
 		sel = lockedSelection
 	}
+	if teamOrder {
+		principal, accessErr := opts.team.authorize(txCtx, tx.Client(), true)
+		if accessErr != nil {
+			return nil, false, accessErr
+		}
+		if principal != req.UserID {
+			return nil, false, ErrTeamForbidden
+		}
+	}
 	if opts == nil || !opts.lockOwnerTestUser {
 		if opts != nil && opts.resetCardIdempotent && opts.fixedOutTradeNo != "" {
 			// The first lookup happens before the user-row lock so uncontended
@@ -1474,8 +1506,14 @@ func (s *PaymentService) createOrderInTxWithOptions(ctx context.Context, req Cre
 				return nil, false, fmt.Errorf("recheck reset card payment replay: %w", lookupErr)
 			}
 		}
-		if err := s.checkSinglePendingOrder(ctx, tx, req.UserID); err != nil {
-			return nil, false, err
+		var pendingErr error
+		if teamOrder {
+			pendingErr = s.checkSinglePendingOrderWithLock(ctx, tx, req.UserID, true)
+		} else {
+			pendingErr = s.checkSinglePendingOrder(ctx, tx, req.UserID)
+		}
+		if pendingErr != nil {
+			return nil, false, pendingErr
 		}
 	} else if err := s.checkPendingLimit(ctx, tx, req.UserID, cfg.MaxPendingOrders); err != nil {
 		return nil, false, err
@@ -1580,7 +1618,11 @@ func (s *PaymentService) createOrderInTxWithOptions(ctx context.Context, req Cre
 		// Resolve balance entitlements only from the server-side configured
 		// preset. The client-provided amount can select a preset, but can never
 		// provide the concurrency target itself.
-		b.SetProductSnapshot(buildPaymentBalanceProductSnapshot(req.Amount, orderAmount, payAmount, cfg.RechargeOptions))
+		snapshot := buildPaymentBalanceProductSnapshot(req.Amount, orderAmount, payAmount, cfg.RechargeOptions)
+		if teamOrder {
+			stripTeamRechargePersonalEntitlements(snapshot)
+		}
+		b.SetProductSnapshot(snapshot)
 	} else if req.OrderType == payment.OrderTypeCollection {
 		b.SetProductSnapshot(map[string]any{"name": "自定义收款", "type": payment.OrderTypeCollection, "credited_amount": 0, "pay_amount": payAmount})
 	} else if req.OrderType == payment.OrderTypeManualShop {
@@ -1636,6 +1678,11 @@ func (s *PaymentService) createOrderInTxWithOptions(ctx context.Context, req Cre
 	if req.OrderType == payment.OrderTypeManualShop && !req.shopExtCheckout {
 		if err := createShopFulfillmentSnapshotTx(txCtx, tx.Client(), order, *req.shopProduct, req.shopCard); err != nil {
 			return nil, false, fmt.Errorf("create shop fulfillment: %w", err)
+		}
+	}
+	if teamOrder {
+		if _, err := tx.Client().ExecContext(txCtx, `INSERT INTO team_payment_orders (order_id,team_id,initiated_by_user_id) VALUES ($1,$2,$3)`, order.ID, opts.team.teamID, opts.team.actorID); err != nil {
+			return nil, false, fmt.Errorf("record team payment order: %w", err)
 		}
 	}
 	if req.CouponCode != "" {
@@ -1859,9 +1906,17 @@ func (s *PaymentService) checkPendingLimit(ctx context.Context, tx *dbent.Tx, us
 // The lock is held by the surrounding transaction through the pending-order
 // check and insert, so concurrent requests cannot both observe an empty queue.
 func (s *PaymentService) checkSinglePendingOrder(ctx context.Context, tx *dbent.Tx, userID int64) error {
+	return s.checkSinglePendingOrderWithLock(ctx, tx, userID, false)
+}
+
+func (s *PaymentService) checkSinglePendingOrderWithLock(ctx context.Context, tx *dbent.Tx, userID int64, noKeyUpdate bool) error {
 	lockedUserQuery := tx.User.Query().Where(user.IDEQ(userID))
 	if tx.Client().Driver().Dialect() == dialect.Postgres {
-		lockedUserQuery.ForUpdate()
+		lockedUserQuery.ForUpdate(func(options *entsql.LockOptions) {
+			if noKeyUpdate {
+				options.Strength = entsql.LockNoKeyUpdate
+			}
+		})
 	}
 	if _, err := lockedUserQuery.Only(ctx); err != nil {
 		return fmt.Errorf("lock payment order user: %w", err)
@@ -2615,7 +2670,11 @@ func (s *PaymentService) GetOrder(ctx context.Context, orderID, userID int64) (*
 	if err != nil {
 		return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
 	}
-	if o.UserID != userID {
+	allowed, _, err := canAccessPaymentOrder(ctx, s.entClient, o, userID)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
 		return nil, infraerrors.Forbidden("FORBIDDEN", "no permission for this order")
 	}
 	return o, nil

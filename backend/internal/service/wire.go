@@ -443,6 +443,12 @@ func ProvideGrokTokenProvider(
 }
 
 // ProvideDashboardAggregationService 创建并启动仪表盘聚合服务
+func ProvideDashboardService(usageRepo UsageLogRepository, aggRepo DashboardAggregationRepository, cache DashboardStatsCache, cfg *config.Config, users UserRepository) *DashboardService {
+	s := NewDashboardService(usageRepo, aggRepo, cache, cfg)
+	s.teamPrincipals, _ = users.(dashboardTeamPrincipalCounter)
+	return s
+}
+
 func ProvideDashboardAggregationService(repo DashboardAggregationRepository, timingWheel *TimingWheelService, lockCache LeaderLockCache, db *sql.DB, cfg *config.Config, settingRepo SettingRepository) *DashboardAggregationService {
 	svc := NewDashboardAggregationService(repo, timingWheel, cfg)
 	svc.settingRepo = settingRepo
@@ -874,6 +880,8 @@ func ProvideOpsService(
 	authCacheInvalidationWorker *AuthCacheInvalidationWorker,
 	subscriptionCacheInvalidationWorker *SubscriptionCacheInvalidationWorker,
 	apiKeyService *APIKeyService,
+	financeLedger FinanceLedgerRepository,
+	timingWheel *TimingWheelService,
 ) *OpsService {
 	svc := NewOpsService(
 		opsRepo,
@@ -899,6 +907,8 @@ func ProvideOpsService(
 	svc.apiKeyService = apiKeyService
 	svc.StartRuntimeSettingsRefresh(context.Background())
 	svc.StartNetworkBandwidthSampler()
+	svc.financeLedger = financeLedger
+	scheduleFinanceLedger(financeLedger, timingWheel)
 	return svc
 }
 
@@ -949,6 +959,45 @@ func ProvideSettingService(scopedKeys ScopedAdminKeyRepository, settingRepo Sett
 	return svc
 }
 
+// ProvideModelPricingLookupService wires live public-catalog + AI pricing lookup
+// and synchronizes persisted custom default model prices into PricingService.
+func ProvideModelPricingLookupService(
+	cfg *config.Config,
+	settingService *SettingService,
+	pricingService *PricingService,
+	billingService *BillingService,
+	accountRepo AccountRepository,
+	proxyRepo ProxyRepository,
+	openAITokenProvider *OpenAITokenProvider,
+	claudeTokenProvider *ClaudeTokenProvider,
+	geminiTokenProvider *GeminiTokenProvider,
+) *ModelPricingLookupService {
+	lookup := NewModelPricingLookupService(
+		cfg,
+		settingService,
+		pricingService,
+		billingService,
+		accountRepo,
+		proxyRepo,
+		openAITokenProvider,
+		claudeTokenProvider,
+		geminiTokenProvider,
+	)
+	if pricingService != nil {
+		pricingService.SetModelPricingLookupService(lookup)
+	}
+	if settingService != nil {
+		settingService.SetModelPricingLookupService(lookup)
+		if pricingService != nil {
+			settingService.SetCustomModelPricingChangeHook(pricingService.SetDynamicPricingOverrides)
+			if err := settingService.SyncCustomModelPricingToPricingService(context.Background()); err != nil {
+				logger.LegacyPrintf("service.pricing", "[Pricing] Warning: failed to sync custom model pricing defaults: %v", err)
+			}
+		}
+	}
+	return lookup
+}
+
 // ProvideBillingCacheService wires BillingCacheService with its RPM dependencies.
 func ProvideBillingCacheService(
 	cache BillingCache,
@@ -975,12 +1024,14 @@ func ProvideAPIKeyService(
 	currencyCutoverCacheBypass *runtimegate.CurrencyCutoverCacheBypass,
 	billingCacheService *BillingCacheService,
 	concurrencyService *ConcurrencyService,
+	settingService *SettingService,
 ) *APIKeyService {
 	svc := NewAPIKeyService(apiKeyRepo, userRepo, groupRepo, userSubRepo, userGroupRateRepo, cache, cfg)
 	svc.setCurrencyCutoverCacheBypass(currencyCutoverCacheBypass)
 	svc.SetRateLimitCacheInvalidator(billingCacheService)
 	svc.meteredBalanceCache = billingCacheService
 	svc.SetConcurrencyService(concurrencyService)
+	svc.teamSettings = settingService
 	return svc
 }
 
@@ -1002,8 +1053,9 @@ var ProviderSet = wire.NewSet(
 	NewRedeemService,
 	NewPromoService,
 	NewUsageService,
-	NewDashboardService,
+	ProvideDashboardService,
 	ProvidePricingService,
+	ProvideModelPricingLookupService,
 	ProvideCurrencyAwareBillingService,
 	ProvideBillingCacheService,
 	ProvideRewardsService,
@@ -1246,8 +1298,8 @@ func ProvideFeishuPaymentIncidentService(store FeishuPaymentIncidentStore, cfg *
 	return svc
 }
 
-func ProvidePaidFallbackOpsService(store PaidFallbackOpsStore, settings *SettingService, ops *OpsService, email *NotificationEmailService) *PaidFallbackOpsService {
-	svc := NewPaidFallbackOpsService(store, settings, ops, email)
+func ProvidePaidFallbackOpsService(store PaidFallbackOpsStore, settings *SettingService, ops *OpsService, email *NotificationEmailService, feishuSender FeishuPaymentTextSender) *PaidFallbackOpsService {
+	svc := NewPaidFallbackOpsService(store, settings, ops, email, feishuSender)
 	svc.Start()
 	return svc
 }

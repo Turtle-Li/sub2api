@@ -8,9 +8,20 @@
       <button type="button" class="btn btn-secondary mt-2" @click="load">{{ t('admin.paidFallback.retry') }}</button>
     </div>
     <fieldset v-if="loaded" :disabled="saving || loading" class="mt-5 space-y-4">
-      <div class="flex items-center gap-3">
-        <Toggle v-model="form.enabled" :disabled="saving || loading" :aria-label="t('admin.paidFallback.notifyEnabled')" />
-        <span class="text-sm font-medium">{{ t('admin.paidFallback.notifyEnabled') }}</span>
+      <div class="flex flex-wrap items-center gap-6">
+        <div class="flex items-center gap-3">
+          <Toggle v-model="form.enabled" :disabled="saving || loading" :aria-label="t('admin.paidFallback.notifyEnabled')" />
+          <span class="text-sm font-medium">{{ t('admin.paidFallback.notifyEnabled') }}</span>
+        </div>
+        <div class="flex items-center gap-3">
+          <Toggle
+            v-model="form.notify_feishu"
+            data-testid="paid-notifications-feishu"
+            :disabled="saving || loading || !form.enabled"
+            :aria-label="t('admin.paidFallback.notifyFeishu')"
+          />
+          <span class="text-sm font-medium">{{ t('admin.paidFallback.notifyFeishu') }}</span>
+        </div>
       </div>
       <div class="grid gap-4 md:grid-cols-3">
         <div>
@@ -80,7 +91,7 @@ import { formatDateTime } from '@/utils/format'
 
 const { t } = useI18n()
 const app = useAppStore()
-const form = reactive<PaidFallbackNotificationSettings>({ enabled: false, reminder_minutes: 30, recovery_quiet_seconds: 60, daily_cost_usd: null })
+const form = reactive<PaidFallbackNotificationSettings>({ enabled: false, notify_feishu: false, reminder_minutes: 30, recovery_quiet_seconds: 60, daily_cost_usd: null })
 const threshold = ref('')
 const loaded = ref(false)
 const loading = ref(false)
@@ -94,7 +105,7 @@ const payload = computed(() => ({ ...form, daily_cost_usd: String(threshold.valu
 const valid = computed(() => Number.isInteger(form.reminder_minutes) && form.reminder_minutes >= 5 && form.reminder_minutes <= 1440 && Number.isInteger(form.recovery_quiet_seconds) && form.recovery_quiet_seconds >= 30 && form.recovery_quiet_seconds <= 3600 && (payload.value.daily_cost_usd === null || Number.isFinite(payload.value.daily_cost_usd) && payload.value.daily_cost_usd > 0 && payload.value.daily_cost_usd <= 1e9))
 const dirty = computed(() => JSON.stringify(payload.value) !== saved.value)
 function apply(value: PaidFallbackNotificationSettings) {
-  Object.assign(form, value)
+  Object.assign(form, { ...value, notify_feishu: Boolean(value.notify_feishu) })
   threshold.value = value.daily_cost_usd == null ? '' : String(value.daily_cost_usd)
   saved.value = JSON.stringify(payload.value)
   loaded.value = true

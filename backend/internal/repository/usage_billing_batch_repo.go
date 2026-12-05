@@ -72,6 +72,9 @@ func (r *usageBillingRepository) ApplyBatch(ctx context.Context, cmds []*service
 	if err != nil {
 		return nil, err
 	}
+	if err := validateTeamBillingOwnershipTx(ctx, tx, cmds, applied); err != nil {
+		return nil, err
+	}
 	for i := range cmds {
 		if applied[i] {
 			outcomes[i].Result = &service.UsageBillingApplyResult{Applied: true}
@@ -85,7 +88,15 @@ func (r *usageBillingRepository) ApplyBatch(ctx context.Context, cmds []*service
 	if err := applyUsageBillingBatchSubscriptions(ctx, tx, cmds, applied); err != nil {
 		return nil, err
 	}
+	for i, cmd := range cmds {
+		if applied[i] && cmd.TeamBilling != nil {
+			cmd.DisallowBonusBalance = true
+		}
+	}
 	if err := applyUsageBillingBatchBalance(ctx, tx, userID, cmds, applied, outcomes); err != nil {
+		return nil, err
+	}
+	if err := applyTeamBillingPostDeductTx(ctx, tx, cmds, applied); err != nil {
 		return nil, err
 	}
 	if err := applyUsageBillingBatchAPIKeys(ctx, tx, cmds, applied, outcomes); err != nil {

@@ -438,7 +438,7 @@ func TestChannelMonitorV3ProbeFailureAndRecoveryEmail(t *testing.T) {
 	require.NoError(t, settings.SetMultiple(ctx, smtp.settings()))
 	cfg := defaultOpsEmailNotificationConfig()
 	cfg.Alert.Enabled, cfg.Alert.IncludeResolvedAlerts, cfg.Alert.MinSeverity = true, true, "warning"
-	cfg.Alert.Recipients = []string{"operator@test.invalid"}
+	cfg.Alert.Recipients = []string{"operator@example.test"}
 	raw, err := json.Marshal(cfg)
 	require.NoError(t, err)
 	require.NoError(t, settings.Set(ctx, SettingKeyOpsEmailNotificationConfig, string(raw)))

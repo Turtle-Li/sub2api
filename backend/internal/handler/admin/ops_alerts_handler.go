@@ -19,6 +19,7 @@ import (
 )
 
 var validOpsAlertMetricTypes = []string{
+	service.OpsAlertMetricGroupDailyGrossProfit,
 	"success_rate",
 	"error_rate",
 	"upstream_error_rate",
@@ -163,8 +164,11 @@ func validateOpsAlertRulePayload(raw map[string]json.RawMessage) (*opsAlertRuleV
 		if threshold < 0 || threshold > 100 {
 			return nil, fmt.Errorf("threshold must be between 0 and 100 for metric_type %s", metricType)
 		}
-	} else if threshold < 0 {
+	} else if metricType != service.OpsAlertMetricGroupDailyGrossProfit && threshold < 0 {
 		return nil, fmt.Errorf("threshold must be >= 0")
+	}
+	if metricType == service.OpsAlertMetricGroupDailyGrossProfit && operator != "<" && operator != "<=" {
+		return nil, fmt.Errorf("group_daily_gross_profit supports only < and <=")
 	}
 
 	validated := &opsAlertRuleValidatedInput{

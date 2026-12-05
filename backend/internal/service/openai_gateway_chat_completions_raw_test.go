@@ -1407,3 +1407,31 @@ func TestStreamRawChatCompletions_FlushesBeforeWaitingForUpstream(t *testing.T) 
 	require.Contains(t, w.Body.String(), `"content":"second"`)
 	require.Contains(t, w.Body.String(), "data: [DONE]")
 }
+
+func TestTeamGatewayLegacyCompletionsUsesNativeProtocol(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		content := `{"object":"text_completion","model":"gpt-5.4","choices":[{"text":"ok","finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":4}}`
+		contentType := "application/json"
+		body := []byte(`{"model":"gpt-5.4","prompt":"hello"}`)
+		if stream {
+			content = "data: " + content + "\n\ndata: [DONE]\n\n"
+			contentType = "text/event-stream"
+			body = []byte(`{"model":"gpt-5.4","prompt":"hello","stream":true}`)
+		}
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/completions", bytes.NewReader(body))
+		upstream := &httpUpstreamRecorder{resp: &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{contentType}}, Body: io.NopCloser(strings.NewReader(content))}}
+		svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+		account := rawChatCompletionsTestAccount()
+		result, err := svc.ForwardAsCompletions(t.Context(), c, account, body)
+		require.NoError(t, err)
+		require.Equal(t, "/v1/completions", upstream.lastReq.URL.Path)
+		require.JSONEq(t, `"hello"`, gjson.GetBytes(upstream.lastBody, "prompt").Raw)
+		require.False(t, gjson.GetBytes(upstream.lastBody, "messages").Exists())
+		require.Contains(t, w.Body.String(), `"text":"ok"`)
+		require.Equal(t, "/v1/completions", result.UpstreamEndpoint)
+		require.Equal(t, 9, result.Usage.InputTokens)
+		require.Equal(t, 4, result.Usage.OutputTokens)
+	}
+}

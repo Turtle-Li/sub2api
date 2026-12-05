@@ -5,6 +5,7 @@
 
 import { apiClient } from '../client'
 import type { BillingMode, ChannelStatus, BillingModelSource } from '@/constants/channel'
+import type { ModelPricingLookupResult } from './settings'
 
 export type { BillingMode } from '@/constants/channel'
 
@@ -225,6 +226,26 @@ export interface DisplayPreviewRequest {
 export interface DisplayPreviewResponse {
   models_by_group: DisplayModelsByGroup
   previous_models_by_group?: DisplayModelsByGroup
+  unpriced_models?: string[]
+}
+
+export interface LookupChannelModelPricingRequest {
+  models: string[]
+  platform?: string
+  currency?: 'USD' | 'CNY'
+  skip_local?: boolean
+}
+
+export async function lookupModelPricing(
+  req: LookupChannelModelPricingRequest,
+  signal?: AbortSignal
+): Promise<{ results: ModelPricingLookupResult[] }> {
+  const { data } = await apiClient.post<{ results: ModelPricingLookupResult[] }>(
+    '/admin/channels/model-pricing/lookup',
+    req,
+    { signal }
+  )
+  return data
 }
 
 export async function previewGPTDisplayModels(
@@ -254,5 +275,5 @@ export async function previewPlatformDisplayModels(
   return data
 }
 
-const channelsAPI = { list, getById, create, update, remove, getModelDefaultPricing, syncPricingModels, previewGPTDisplayModels, previewClaudeDisplayModels, previewPlatformDisplayModels }
+const channelsAPI = { list, getById, create, update, remove, getModelDefaultPricing, lookupModelPricing, syncPricingModels, previewGPTDisplayModels, previewClaudeDisplayModels, previewPlatformDisplayModels }
 export default channelsAPI

@@ -1,11 +1,14 @@
 import { forkAllowedOverrides, forkRemovedKeys } from '../../forkManifest'
 import membership from './membership'
 import rewards from './rewards'
+import team from './team'
+import playground from './playground'
 import channelMonitorV3 from './channelMonitorV3'
 import dispatchMonitor from './admin/dispatchMonitor'
 import imageModels from './admin/imageModels'
 import modelTrace from './admin/modelTrace'
 import paidFallback from './admin/paidFallback'
+import pricingLookup from './admin/pricingLookup'
 import overrideCommon from './overrides/common'
 import overrideDashboard from './overrides/dashboard'
 import overrideBatchImage from './overrides/batchImage'
@@ -20,6 +23,8 @@ import overrideAdminSettings from './overrides/admin/settings'
 export const forkPureRootModules = {
   membership: { membership },
   rewards: { rewards },
+  team: { team },
+  playground: { playground },
   channelMonitorV3,
 } as const
 
@@ -33,6 +38,7 @@ export const forkOverrideRootModules = {
 export const forkPureAdminModules = {
   modelTrace,
   paidFallback,
+  pricingLookup,
   imageModels,
   dispatchMonitor,
 } as const
@@ -49,6 +55,8 @@ export const forkOverrideAdminModules = {
 export const forkAdditive = {
   membership,
   rewards,
+  team,
+  playground,
   ...channelMonitorV3,
   ...overrideCommon,
   ...overrideDashboard,
@@ -57,6 +65,7 @@ export const forkAdditive = {
   admin: {
     ...modelTrace,
     ...paidFallback,
+    ...pricingLookup,
     ...imageModels,
     ...dispatchMonitor,
     ...overrideAdminOverview,

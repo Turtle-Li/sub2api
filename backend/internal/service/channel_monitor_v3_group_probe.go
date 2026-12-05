@@ -47,6 +47,7 @@ type ChannelMonitorV3GroupProbeResult struct {
 	FinishedAt           *time.Time
 	Outcome              string
 	Category             string
+	WouldApply           []string `json:"would_apply,omitempty"`
 	LatencyMs            int64
 	FirstTokenMs         *int64
 	CacheInputTokens     *int64

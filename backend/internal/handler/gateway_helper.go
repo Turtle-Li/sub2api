@@ -234,12 +234,27 @@ func (h *ConcurrencyHelper) TryAcquireUserSlot(ctx context.Context, userID int64
 	return result.ReleaseFunc, true, nil
 }
 
-func (h *ConcurrencyHelper) TryAcquireUserSlotForAPIKey(ctx context.Context, userID int64, maxConcurrency int, apiKeyID int64) (func(), bool, error) {
+func (h *ConcurrencyHelper) TryAcquireUserSlotForAPIKey(ctx context.Context, userID int64, maxConcurrency int, apiKeyID int64, teamKey ...*service.APIKey) (func(), bool, error) {
 	releaseFunc, acquired, err := h.TryAcquireUserSlot(ctx, userID, maxConcurrency)
 	if err != nil || !acquired {
 		return releaseFunc, acquired, err
 	}
-	return h.withAPIKeySlot(ctx, apiKeyID, releaseFunc), true, nil
+	if len(teamKey) == 0 || teamKey[0] == nil || teamKey[0].Team == nil {
+		return h.withAPIKeySlot(ctx, apiKeyID, releaseFunc), true, nil
+	}
+	teamDone, err := h.concurrencyService.AcquireTeamRequestSlots(ctx, teamKey[0])
+	if err != nil {
+		if releaseFunc != nil {
+			releaseFunc()
+		}
+		return nil, false, err
+	}
+	return h.withAPIKeySlot(ctx, apiKeyID, func() {
+		teamDone()
+		if releaseFunc != nil {
+			releaseFunc()
+		}
+	}), true, nil
 }
 
 // AcquireOpenAIWSIngressLease bounds the whole client WebSocket lifecycle,
@@ -268,7 +283,28 @@ func (h *ConcurrencyHelper) TryAcquireAccountSlot(ctx context.Context, accountID
 // For streaming requests, sends ping events during the wait.
 // streamStarted is updated if streaming response has begun.
 func (h *ConcurrencyHelper) AcquireUserSlotWithWait(c *gin.Context, userID int64, maxConcurrency int, isStream bool, streamStarted *bool) (func(), error) {
-	return h.acquireUserSlotWithWaitTimeout(c, userID, maxConcurrency, maxConcurrencyWait, isStream, streamStarted)
+	waitStream := isStream
+	key, _ := middleware2.GetAPIKeyFromContext(c)
+	if key != nil && key.Team != nil {
+		waitStream = false
+	} // keep the billing status/headers writable before team admission.
+	release, err := h.acquireUserSlotWithWaitTimeout(c, userID, maxConcurrency, maxConcurrencyWait, waitStream, streamStarted)
+	if err != nil || key == nil || key.Team == nil {
+		return release, err
+	}
+	teamDone, err := h.concurrencyService.AcquireTeamRequestSlots(c.Request.Context(), key)
+	if err != nil {
+		if release != nil {
+			release()
+		}
+		return nil, err
+	}
+	return func() {
+		teamDone()
+		if release != nil {
+			release()
+		}
+	}, nil
 }
 
 func (h *ConcurrencyHelper) acquireUserSlotWithWaitTimeout(c *gin.Context, userID int64, maxConcurrency int, timeout time.Duration, isStream bool, streamStarted *bool) (func(), error) {

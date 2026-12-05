@@ -23,10 +23,15 @@ for (const [fullPath, resolvedUrl] of Object.entries(bundledCardAssets)) {
 
 export type CardAssetVariant = '384' | '768' | 'fg-768'
 
-// Registry of Mythic cards that have a dedicated cinematic reveal cutscene (`{image_key}-intro.mp4`).
+// Registry of Mythic cards that have a dedicated cinematic reveal cutscene
+// (`{image_key}-intro.{webm,mov,mp4,mp3}`).
 // Keeping an explicit allowlist prevents spurious 404 requests for cards without video assets yet.
 export const CARD_INTRO_VIDEO_KEYS = new Set<string>([
+  'proto_genesis_router',
   'neural_singularity_deity',
+  'dev_architect_cosmos',
+  'farm_world_tree_lotus',
+  'arcade_astral_turtle',
 ])
 
 export function hasCardIntroVideo(imageKey?: string | null): boolean {

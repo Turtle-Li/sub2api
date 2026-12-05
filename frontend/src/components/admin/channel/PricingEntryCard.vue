@@ -85,14 +85,87 @@
               :placeholder="t('admin.channels.form.modelsPlaceholder')"
               class="mt-1"
             />
-            <div v-if="entry.billing_mode === 'token' && entry.models.length === 1" class="mt-2 flex flex-wrap items-center gap-2 text-xs">
-              <button type="button" class="text-primary-600 hover:underline disabled:opacity-50 dark:text-primary-400"
-                :disabled="defaultPricingState === 'admin.channels.form.defaultPricingLoading'" @click="fillDefaultPrices()">
-                {{ t('admin.channels.form.fillDefaultPricing') }}
-              </button>
-              <span v-if="defaultPricingState" role="status" class="text-gray-500 dark:text-gray-400" :title="defaultPricingFailure">
-                {{ t(defaultPricingState) }}
-              </span>
+            <div v-if="entry.billing_mode === 'token' && entry.models.length === 1" class="mt-2 space-y-2 text-xs">
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" class="text-primary-600 hover:underline disabled:opacity-50 dark:text-primary-400"
+                  :disabled="defaultPricingState === 'admin.channels.form.defaultPricingLoading'" @click="fillDefaultPrices()">
+                  {{ t('admin.channels.form.fillDefaultPricing') }}
+                </button>
+                <span class="text-gray-300 dark:text-dark-600">|</span>
+                <button
+                  type="button"
+                  data-testid="pricing-entry-lookup-online"
+                  class="text-indigo-600 hover:underline disabled:opacity-50 dark:text-indigo-400"
+                  :disabled="onlineLoading"
+                  @click="lookupOnlinePrices()"
+                >
+                  {{ t(onlineLoading ? 'admin.pricingLookup.lookingUpOnline' : 'admin.pricingLookup.lookupOnline') }}
+                </button>
+                <span v-if="defaultPricingState" role="status" class="text-gray-500 dark:text-gray-400" :title="defaultPricingFailure">
+                  {{ t(defaultPricingState) }}
+                </span>
+              </div>
+
+              <div
+                v-if="onlineResult || onlineError"
+                class="rounded-md border p-2.5"
+                :class="onlineResult?.found
+                  ? 'border-indigo-200 bg-indigo-50/70 dark:border-indigo-800/70 dark:bg-indigo-950/30'
+                  : 'border-amber-200 bg-amber-50/70 dark:border-amber-800/70 dark:bg-amber-950/30'"
+              >
+                <div v-if="onlineResult?.found" class="space-y-1.5">
+                  <div class="flex flex-wrap items-center justify-between gap-2 font-medium text-gray-900 dark:text-white">
+                    <span>
+                      {{ t('admin.pricingLookup.onlinePreviewTitle') }}
+                      <span v-if="onlineResult.source" class="ml-1 rounded bg-white/80 px-1.5 py-0.5 text-[11px] text-indigo-700 dark:bg-dark-800 dark:text-indigo-300">
+                        {{ onlineSourceLabel(onlineResult.source) }}
+                      </span>
+                    </span>
+                    <a
+                      v-if="onlineResult.source_url"
+                      :href="onlineResult.source_url"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="text-[11px] font-normal text-primary-600 hover:underline dark:text-primary-400"
+                    >
+                      {{ t('admin.pricingLookup.sourceLink') }}
+                    </a>
+                  </div>
+                  <div class="flex flex-wrap gap-x-3 gap-y-1 text-gray-700 dark:text-gray-200">
+                    <span>{{ t('admin.pricingLookup.colInput') }}: <strong>{{ formatPerTokenMTok(onlineResult.input_price) }} {{ onlineResult.currency || pricingCurrency }}</strong></span>
+                    <span>{{ t('admin.pricingLookup.colOutput') }}: <strong>{{ formatPerTokenMTok(onlineResult.output_price) }} {{ onlineResult.currency || pricingCurrency }}</strong></span>
+                    <span v-if="onlineResult.cache_write_price">{{ t('admin.pricingLookup.colCacheWrite') }}: <strong>{{ formatPerTokenMTok(onlineResult.cache_write_price) }}</strong></span>
+                    <span v-if="onlineResult.cache_read_price">{{ t('admin.pricingLookup.colCacheRead') }}: <strong>{{ formatPerTokenMTok(onlineResult.cache_read_price) }}</strong></span>
+                  </div>
+                  <p v-if="onlineResult.notes" class="text-[11px] text-gray-600 dark:text-gray-400">{{ onlineResult.notes }}</p>
+                  <label class="inline-flex items-center gap-1.5 text-[11px] text-gray-700 dark:text-gray-300">
+                    <input v-model="saveOnlineToGlobal" type="checkbox" class="rounded border-gray-300 text-primary-600" />
+                    {{ t('admin.pricingLookup.saveToGlobalDefault') }}
+                  </label>
+                  <div class="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      class="btn btn-primary px-2.5 py-1 text-xs"
+                      :disabled="applyingOnline"
+                      @click="applyOnlineResult()"
+                    >
+                      {{ t('admin.pricingLookup.applyOnlinePrice') }}
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-secondary px-2.5 py-1 text-xs"
+                      :disabled="applyingOnline"
+                      @click="clearOnlineResult()"
+                    >
+                      {{ t('admin.pricingLookup.cancel') }}
+                    </button>
+                  </div>
+                </div>
+                <div v-else class="flex items-center justify-between gap-2 text-amber-800 dark:text-amber-200">
+                  <span>{{ onlineError || onlineResult?.notes || t('admin.pricingLookup.testNotFound') }}</span>
+                  <button type="button" class="underline" @click="clearOnlineResult()">{{ t('admin.pricingLookup.cancel') }}</button>
+                </div>
+              </div>
             </div>
           </div>
           <div class="w-40">
@@ -464,8 +537,32 @@ function removeInterval(idx: number) {
   emit('update', { ...props.entry, intervals })
 }
 
-const { state: defaultPricingState, failure: defaultPricingFailure, fillDefaultPrices, onModelsUpdate } =
-  useModelDefaultPricing(() => props.entry, entry => emit('update', entry))
+const {
+  state: defaultPricingState,
+  failure: defaultPricingFailure,
+  fillDefaultPrices,
+  onModelsUpdate,
+  onlineLoading,
+  onlineError,
+  onlineResult,
+  saveOnlineToGlobal,
+  applyingOnline,
+  lookupOnlinePrices,
+  applyOnlineResult,
+  clearOnlineResult,
+} = useModelDefaultPricing(() => props.entry, entry => emit('update', entry), () => props.platform)
+
+function formatPerTokenMTok(value?: number | null): string {
+  if (value == null || !Number.isFinite(value) || value <= 0) return '-'
+  return Number((value * 1e6).toPrecision(6)).toString()
+}
+
+function onlineSourceLabel(source?: string): string {
+  if (!source) return ''
+  const key = `admin.pricingLookup.sourceLabels.${source}`
+  const translated = t(key)
+  return translated === key ? source : translated
+}
 </script>
 
 <style scoped>

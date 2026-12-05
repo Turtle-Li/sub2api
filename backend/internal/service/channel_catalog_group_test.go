@@ -218,9 +218,10 @@ func TestPlatformDisplayRequiresNativeMuseAndImageAdmissionForManualAliases(t *t
 	}}}
 	g := &Group{ID: 4, Platform: PlatformOpenAI}
 	catalog := NewChannelModelCatalog(nil, nil)
-	require.Equal(t, []string{MuseImageModel}, catalog.previewPlatformGroup(ch, g, PlatformOpenAI, []Account{muse, relay}, ch.SupportedModels()))
+	models, _ := catalog.previewPlatformGroupWithUnpriced(ch, g, PlatformOpenAI, []Account{muse, relay}, ch.SupportedModels())
+	require.Equal(t, []string{MuseImageModel}, models)
 	g.AllowImageGeneration = true
-	models := catalog.previewPlatformGroup(ch, g, PlatformOpenAI, []Account{muse, relay}, ch.SupportedModels())
+	models, _ = catalog.previewPlatformGroupWithUnpriced(ch, g, PlatformOpenAI, []Account{muse, relay}, ch.SupportedModels())
 	require.Equal(t, []string{MuseImageModel, "paint"}, models)
 	g.AllowImageGeneration = false
 	projected := catalog.projectGroupDisplay(ch, g, ch.SupportedModels(), platformDisplaySnapshots{PlatformOpenAI: {4: models}})

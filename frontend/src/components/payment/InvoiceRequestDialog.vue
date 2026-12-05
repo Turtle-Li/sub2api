@@ -93,7 +93,12 @@ import InvoiceEmailDeliveryBadge from '@/components/payment/InvoiceEmailDelivery
 import InvoiceStatusBadge from '@/components/payment/InvoiceStatusBadge.vue'
 import type { CreateInvoiceRequest, PaymentOrder } from '@/types/payment'
 
-const props = defineProps<{ show: boolean; order: PaymentOrder | null; submitting?: boolean }>()
+const props = defineProps<{
+  show: boolean
+  order: PaymentOrder | null
+  submitting?: boolean
+  defaultProfile?: Partial<CreateInvoiceRequest> | null
+}>()
 const emit = defineEmits<{ (event: 'close'): void; (event: 'submit', payload: CreateInvoiceRequest): void }>()
 const { t, locale } = useI18n()
 
@@ -127,12 +132,13 @@ const formValid = computed(() => Boolean(
 
 function resetForm() {
   const current = props.order?.invoice
-  form.title_type = current?.title_type || 'personal'
-  form.title = current?.title || ''
-  form.tax_identifier = current?.tax_identifier || ''
-  form.recipient_email = current?.recipient_email || ''
-  form.recipient_phone = current?.recipient_phone || ''
-  form.remark = current?.remark || ''
+  const fallback = props.defaultProfile
+  form.title_type = current?.title_type || fallback?.title_type || 'personal'
+  form.title = current?.title || fallback?.title || ''
+  form.tax_identifier = current?.tax_identifier || fallback?.tax_identifier || ''
+  form.recipient_email = current?.recipient_email || fallback?.recipient_email || ''
+  form.recipient_phone = current?.recipient_phone || fallback?.recipient_phone || ''
+  form.remark = current?.remark || fallback?.remark || ''
 }
 
 function submit() {

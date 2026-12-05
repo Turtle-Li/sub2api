@@ -3292,8 +3292,8 @@
         :type="form.type"
       />
 
-      <div class="grid gap-4" :class="{ 'sm:grid-cols-2': !(paidFallback && platformUsesGateway(form.platform, 'openai')) }">
-        <div v-if="!(paidFallback && platformUsesGateway(form.platform, 'openai'))">
+      <div class="grid gap-4" :class="{ 'sm:grid-cols-2': !(paidFallback && supportsPaidFallbackPlatform(form.platform)) }">
+        <div v-if="!(paidFallback && supportsPaidFallbackPlatform(form.platform))">
           <label class="input-label">{{ t('admin.accounts.priority') }}</label>
           <input
             v-model.number="form.priority"
@@ -3304,7 +3304,7 @@
           />
           <p class="input-hint">{{ t('admin.accounts.priorityHint') }}</p>
         </div>
-        <PaidFallbackAccountField v-if="platformUsesGateway(form.platform, 'openai')" v-model="paidFallback" :can-enable="platformUsesGateway(form.platform, 'openai')" />
+        <PaidFallbackAccountField v-if="supportsPaidFallbackPlatform(form.platform)" v-model="paidFallback" :can-enable="supportsPaidFallbackPlatform(form.platform)" />
       </div>
 
       <div class="grid grid-cols-2 gap-4 lg:grid-cols-3">
@@ -4289,7 +4289,8 @@ import {
   type OpenCodeAccountMode,
   type OpenCodeGoProtocolRule
 } from '@/components/account/credentialsBuilder'
-import { listPlatforms, platformUsesGateway } from '@/constants/platformCatalog'
+import { listPlatforms } from '@/constants/platformCatalog'
+import { supportsPaidFallbackPlatform } from '@/utils/paidFallback'
 import PaidFallbackAccountField from '@/components/account/PaidFallbackAccountField.vue'
 
 const paidFallback = ref(false)
@@ -5656,7 +5657,7 @@ const withTargetPool = <T extends { pool_id?: number | null }>(payload: T): T =>
   targetPoolId.value != null ? { ...payload, pool_id: targetPoolId.value } : payload
 
 const createAccountInTargetPool = (payload: CreateAccountRequest) =>
-  adminAPI.accounts.create(withTargetPool(paidFallback.value && platformUsesGateway(payload.platform, 'openai')
+  adminAPI.accounts.create(withTargetPool(paidFallback.value && supportsPaidFallbackPlatform(payload.platform)
     ? { ...payload, extra: { ...payload.extra, paid_fallback: true } } : payload))
 
 const withAntigravityConfirmFlag = (payload: CreateAccountRequest): CreateAccountRequest => {

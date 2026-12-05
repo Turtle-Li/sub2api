@@ -66,6 +66,9 @@ func (s *RateLimitService) ObserveOpenAIAPIKeyHealthFailure(ctx context.Context,
 	if settings == nil || !settings.Enabled {
 		return false
 	}
+	if suppressSyntheticAccountWrite(ctx, "apikey_health_observation") {
+		return false
+	}
 
 	count, tripped, err := s.openAIAPIKeyHealth.RecordOpenAIAPIKeyHealthFailure(ctx, account.ID, settings.WindowMinutes, settings.FailureThreshold)
 	if err != nil {

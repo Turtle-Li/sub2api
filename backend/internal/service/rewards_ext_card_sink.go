@@ -89,7 +89,7 @@ func (r *RemoteCardDropSink) OfferUsage(ev CardUsageEvent) {
 		return
 	}
 	snapshot := r.owner.extPolicy.Load()
-	if snapshot == nil || !snapshot.cards.usageEnabled || ev.UserID <= 0 || ev.IdemKey == "" {
+	if snapshot == nil || !snapshot.cards.usageEnabled || ev.TeamPrincipal || ev.UserID <= 0 || ev.IdemKey == "" {
 		return
 	}
 	snap := snapshot.cards

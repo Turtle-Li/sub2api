@@ -1,0 +1,368 @@
+import { apiClient } from './client'
+import type { CreateOrderResult, PaymentOrder } from '@/types/payment'
+import type {
+  Team,
+  TeamAdminAllowedGroupInput,
+  TeamAdminWalletAdjustRequest,
+  TeamAuditEntry,
+  TeamCreateRequest,
+  TeamInvitation,
+  TeamInvitationCreateRequest,
+  TeamInvitationCreated,
+  TeamInvitePreview,
+  TeamItemsResponse,
+  TeamKey,
+  TeamKeyCreateRequest,
+  TeamKeyPatchRequest,
+  TeamKeySecretResult,
+  TeamLedgerEntry,
+  TeamMember,
+  TeamMemberPatchRequest,
+  TeamOkResponse,
+  TeamPatchRequest,
+  TeamProject,
+  TeamProjectPatchRequest,
+  TeamRechargeCreateRequest,
+  TeamReportBreakdownItem,
+  TeamReportDimension,
+  TeamReportMetrics,
+  TeamReportTrendItem,
+  TeamStatus,
+  TeamTransferInRequest,
+  TeamWallet,
+} from '@/types/team'
+
+export interface CursorPageParams {
+  after?: number
+  limit?: number
+}
+
+export interface OffsetPageParams {
+  offset?: number
+  limit?: number
+}
+
+export interface TeamReportRangeParams {
+  start_at: string
+  end_at: string
+}
+
+function cleanParams(params?: object): Record<string, unknown> | undefined {
+  if (!params) return undefined
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(params as Record<string, unknown>)) {
+    if (v !== undefined && v !== null && v !== '') {
+      out[k] = v
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+function readBlobText(blob: Blob): Promise<string> {
+  if (typeof blob.text === 'function') {
+    return blob.text()
+  }
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '')
+    reader.onerror = () => reject(reader.error || new Error('Failed to read blob'))
+    reader.readAsText(blob)
+  })
+}
+
+async function parseBlobError(err: unknown): Promise<never> {
+  if (err && typeof err === 'object') {
+    const anyErr = err as { response?: { data?: unknown; status?: number }; data?: unknown; message?: string }
+    const blobCandidate = anyErr.response?.data ?? anyErr.data
+    if (typeof Blob !== 'undefined' && blobCandidate instanceof Blob) {
+      try {
+        const text = await readBlobText(blobCandidate)
+        const parsed = JSON.parse(text) as { message?: string; reason?: string; code?: number }
+        throw {
+          status: anyErr.response?.status,
+          code: parsed.code,
+          reason: parsed.reason,
+          message: parsed.message || anyErr.message || 'Export failed',
+        }
+      } catch (inner) {
+        if (inner && typeof inner === 'object' && ('reason' in inner || 'message' in inner) && !(inner instanceof SyntaxError)) {
+          throw inner
+        }
+      }
+    }
+  }
+  throw err
+}
+
+export const teamAPI = {
+  // ===== Workspaces =====
+  async listTeams(params?: CursorPageParams): Promise<Team[]> {
+    const { data } = await apiClient.get<TeamItemsResponse<Team>>('/teams', { params: cleanParams(params) })
+    return data.items || []
+  },
+
+  async createTeam(payload: TeamCreateRequest): Promise<Team> {
+    const { data } = await apiClient.post<Team>('/teams', payload)
+    return data
+  },
+
+  async getTeam(teamId: number): Promise<Team> {
+    const { data } = await apiClient.get<Team>(`/teams/${teamId}`)
+    return data
+  },
+
+  async updateTeam(teamId: number, payload: TeamPatchRequest): Promise<Team> {
+    const { data } = await apiClient.patch<Team>(`/teams/${teamId}`, payload)
+    return data
+  },
+
+  async transferOwner(teamId: number, userId: number): Promise<TeamOkResponse> {
+    const { data } = await apiClient.post<TeamOkResponse>(`/teams/${teamId}/transfer-owner`, { user_id: userId })
+    return data
+  },
+
+  async archiveTeam(teamId: number): Promise<TeamOkResponse> {
+    const { data } = await apiClient.post<TeamOkResponse>(`/teams/${teamId}/archive`)
+    return data
+  },
+
+  // ===== Invitations =====
+  async previewInvitation(token: string): Promise<TeamInvitePreview> {
+    const { data } = await apiClient.post<TeamInvitePreview>('/teams/invitations/preview', { token })
+    return data
+  },
+
+  async acceptInvitation(token: string): Promise<Team> {
+    const { data } = await apiClient.post<Team>('/teams/invitations/accept', { token })
+    return data
+  },
+
+  async listInvitations(teamId: number, params?: CursorPageParams): Promise<TeamInvitation[]> {
+    const { data } = await apiClient.get<TeamItemsResponse<TeamInvitation>>(`/teams/${teamId}/invitations`, {
+      params: cleanParams(params),
+    })
+    return data.items || []
+  },
+
+  async createInvitation(teamId: number, payload: TeamInvitationCreateRequest): Promise<TeamInvitationCreated> {
+    const { data } = await apiClient.post<TeamInvitationCreated>(`/teams/${teamId}/invitations`, payload)
+    return data
+  },
+
+  async revokeInvitation(teamId: number, invitationId: number): Promise<TeamOkResponse> {
+    const { data } = await apiClient.delete<TeamOkResponse>(`/teams/${teamId}/invitations/${invitationId}`)
+    return data
+  },
+
+  // ===== Members =====
+  async listMembers(teamId: number, params?: CursorPageParams): Promise<TeamMember[]> {
+    const { data } = await apiClient.get<TeamItemsResponse<TeamMember>>(`/teams/${teamId}/members`, {
+      params: cleanParams(params),
+    })
+    return data.items || []
+  },
+
+  async updateMember(teamId: number, userId: number, payload: TeamMemberPatchRequest): Promise<TeamOkResponse> {
+    const { data } = await apiClient.patch<TeamOkResponse>(`/teams/${teamId}/members/${userId}`, payload)
+    return data
+  },
+
+  async freezeMember(teamId: number, userId: number): Promise<TeamOkResponse> {
+    const { data } = await apiClient.post<TeamOkResponse>(`/teams/${teamId}/members/${userId}/freeze`)
+    return data
+  },
+
+  async unfreezeMember(teamId: number, userId: number): Promise<TeamOkResponse> {
+    const { data } = await apiClient.post<TeamOkResponse>(`/teams/${teamId}/members/${userId}/unfreeze`)
+    return data
+  },
+
+  async removeMember(teamId: number, userId: number): Promise<TeamOkResponse> {
+    const { data } = await apiClient.delete<TeamOkResponse>(`/teams/${teamId}/members/${userId}`)
+    return data
+  },
+
+  // ===== Wallet & Billing =====
+  async getWallet(teamId: number): Promise<TeamWallet> {
+    const { data } = await apiClient.get<TeamWallet>(`/teams/${teamId}/wallet`)
+    return data
+  },
+
+  async listWalletLedger(teamId: number, params?: OffsetPageParams): Promise<TeamLedgerEntry[]> {
+    const { data } = await apiClient.get<TeamItemsResponse<TeamLedgerEntry>>(`/teams/${teamId}/wallet/ledger`, {
+      params: cleanParams(params),
+    })
+    return data.items || []
+  },
+
+  async transferIn(teamId: number, payload: TeamTransferInRequest, idempotencyKey: string): Promise<TeamLedgerEntry> {
+    const { data } = await apiClient.post<TeamLedgerEntry>(`/teams/${teamId}/wallet/transfer-in`, payload, {
+      headers: { 'Idempotency-Key': idempotencyKey },
+      skipAuthReplay: true,
+    })
+    return data
+  },
+
+  async createRechargeOrder(teamId: number, payload: TeamRechargeCreateRequest): Promise<CreateOrderResult> {
+    const { data } = await apiClient.post<CreateOrderResult>(`/teams/${teamId}/wallet/recharge-orders`, payload, {
+      skipAuthReplay: true,
+    })
+    return data
+  },
+
+  async listRechargeOrders(teamId: number, params?: CursorPageParams): Promise<PaymentOrder[]> {
+    const { data } = await apiClient.get<TeamItemsResponse<PaymentOrder>>(`/teams/${teamId}/wallet/recharge-orders`, {
+      params: cleanParams(params),
+    })
+    return data.items || []
+  },
+
+  // ===== Team API Keys =====
+  async listKeys(teamId: number, params?: CursorPageParams): Promise<TeamKey[]> {
+    const { data } = await apiClient.get<TeamItemsResponse<TeamKey>>(`/teams/${teamId}/api-keys`, {
+      params: cleanParams(params),
+    })
+    return data.items || []
+  },
+
+  async getKey(teamId: number, keyId: number): Promise<TeamKey> {
+    const { data } = await apiClient.get<TeamKey>(`/teams/${teamId}/api-keys/${keyId}`)
+    return data
+  },
+
+  async createKey(teamId: number, payload: TeamKeyCreateRequest): Promise<TeamKeySecretResult> {
+    const { data } = await apiClient.post<TeamKeySecretResult>(`/teams/${teamId}/api-keys`, payload, {
+      skipAuthReplay: true,
+    })
+    return data
+  },
+
+  async updateKey(teamId: number, keyId: number, payload: TeamKeyPatchRequest): Promise<TeamKey> {
+    const { data } = await apiClient.patch<{ api_key: TeamKey }>(`/teams/${teamId}/api-keys/${keyId}`, payload)
+    return data.api_key
+  },
+
+  async rotateKey(teamId: number, keyId: number): Promise<TeamKeySecretResult> {
+    const { data } = await apiClient.post<TeamKeySecretResult>(`/teams/${teamId}/api-keys/${keyId}/rotate`, undefined, {
+      skipAuthReplay: true,
+    })
+    return data
+  },
+
+  async revokeKey(teamId: number, keyId: number): Promise<TeamKey> {
+    const { data } = await apiClient.delete<{ api_key: TeamKey }>(`/teams/${teamId}/api-keys/${keyId}`)
+    return data.api_key
+  },
+
+  // ===== Projects =====
+  async listProjects(teamId: number, params?: CursorPageParams): Promise<TeamProject[]> {
+    const { data } = await apiClient.get<TeamItemsResponse<TeamProject>>(`/teams/${teamId}/projects`, {
+      params: cleanParams(params),
+    })
+    return data.items || []
+  },
+
+  async createProject(teamId: number, payload: TeamProjectPatchRequest & { code: string; name: string }): Promise<TeamProject> {
+    const { data } = await apiClient.post<TeamProject>(`/teams/${teamId}/projects`, payload)
+    return data
+  },
+
+  async updateProject(teamId: number, projectId: number, payload: TeamProjectPatchRequest): Promise<TeamProject> {
+    const { data } = await apiClient.patch<TeamProject>(`/teams/${teamId}/projects/${projectId}`, payload)
+    return data
+  },
+
+  async archiveProject(teamId: number, projectId: number): Promise<TeamProject> {
+    const { data } = await apiClient.delete<TeamProject>(`/teams/${teamId}/projects/${projectId}`)
+    return data
+  },
+
+  // ===== Audit & Reports =====
+  async listAuditLogs(teamId: number, params?: CursorPageParams): Promise<TeamAuditEntry[]> {
+    const { data } = await apiClient.get<TeamItemsResponse<TeamAuditEntry>>(`/teams/${teamId}/audit-logs`, {
+      params: cleanParams(params),
+    })
+    return data.items || []
+  },
+
+  async getReportOverview(teamId: number, range: TeamReportRangeParams): Promise<TeamReportMetrics> {
+    const { data } = await apiClient.get<TeamReportMetrics>(`/teams/${teamId}/reports/overview`, { params: range })
+    return data
+  },
+
+  async getReportBreakdown(
+    teamId: number,
+    range: TeamReportRangeParams & { dimension: TeamReportDimension }
+  ): Promise<TeamReportBreakdownItem[]> {
+    const { data } = await apiClient.get<TeamItemsResponse<TeamReportBreakdownItem>>(`/teams/${teamId}/reports/breakdown`, {
+      params: range,
+    })
+    return data.items || []
+  },
+
+  async getReportTrend(teamId: number, range: TeamReportRangeParams): Promise<TeamReportTrendItem[]> {
+    const { data } = await apiClient.get<TeamItemsResponse<TeamReportTrendItem>>(`/teams/${teamId}/reports/trend`, {
+      params: range,
+    })
+    return data.items || []
+  },
+
+  async exportReportCsv(teamId: number, range: TeamReportRangeParams): Promise<{ blob: Blob; filename: string }> {
+    try {
+      const response = await apiClient.get<Blob>(`/teams/${teamId}/reports/export`, {
+        params: range,
+        responseType: 'blob',
+        timeout: 60000,
+      })
+      const disposition = String(response.headers?.['content-disposition'] || '')
+      const match = disposition.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i)
+      const filename = match?.[1] ? decodeURIComponent(match[1]) : `team-${teamId}-usage.csv`
+      return { blob: response.data, filename }
+    } catch (err) {
+      return parseBlobError(err)
+    }
+  },
+}
+
+export const adminTeamAPI = {
+  async listTeams(params?: CursorPageParams): Promise<Team[]> {
+    const { data } = await apiClient.get<TeamItemsResponse<Team>>('/admin/teams', { params: cleanParams(params) })
+    return data.items || []
+  },
+
+  async getTeam(teamId: number): Promise<Team> {
+    const { data } = await apiClient.get<Team>(`/admin/teams/${teamId}`)
+    return data
+  },
+
+  async updateStatus(teamId: number, status: TeamStatus): Promise<TeamOkResponse> {
+    const { data } = await apiClient.patch<TeamOkResponse>(`/admin/teams/${teamId}/status`, { status })
+    return data
+  },
+
+  async getWallet(teamId: number): Promise<TeamWallet> {
+    const { data } = await apiClient.get<TeamWallet>(`/admin/teams/${teamId}/wallet`)
+    return data
+  },
+
+  async listWalletLedger(teamId: number, params?: OffsetPageParams): Promise<TeamLedgerEntry[]> {
+    const { data } = await apiClient.get<TeamItemsResponse<TeamLedgerEntry>>(`/admin/teams/${teamId}/wallet/ledger`, {
+      params: cleanParams(params),
+    })
+    return data.items || []
+  },
+
+  async adjustWallet(teamId: number, payload: TeamAdminWalletAdjustRequest): Promise<TeamLedgerEntry> {
+    const { data } = await apiClient.post<TeamLedgerEntry>(`/admin/teams/${teamId}/wallet/adjust`, payload, {
+      skipAuthReplay: true,
+    })
+    return data
+  },
+
+  async updateAllowedGroups(teamId: number, groups: TeamAdminAllowedGroupInput[]): Promise<TeamOkResponse> {
+    const { data } = await apiClient.put<TeamOkResponse>(`/admin/teams/${teamId}/allowed-groups`, { groups })
+    return data
+  },
+}
+
+export default teamAPI

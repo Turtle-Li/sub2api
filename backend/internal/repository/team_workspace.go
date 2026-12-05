@@ -1,0 +1,348 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
+)
+
+type TeamWorkspaceRepository struct {
+	db          *sql.DB
+	concurrency *service.ConcurrencyService
+	balance     *service.BillingCacheService
+}
+
+func NewTeamWorkspaceRepository(db *sql.DB, concurrency *service.ConcurrencyService, balance *service.BillingCacheService) *TeamWorkspaceRepository {
+	return &TeamWorkspaceRepository{db: db, concurrency: concurrency, balance: balance}
+}
+
+type teamAccess struct {
+	principalID, ownerID int64
+	status, role         string
+}
+
+func (a teamAccess) manager() bool {
+	return a.role == "owner" || a.role == "admin" || a.role == "site_admin"
+}
+
+type teamQueryer interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func readTeamAccess(ctx context.Context, q teamQueryer, teamID, actor int64, siteAdmin, lock bool) (a teamAccess, err error) {
+	query := `SELECT t.principal_user_id,t.owner_user_id,t.status,
+		CASE WHEN $3::boolean THEN 'site_admin' ELSE m.role END
+		FROM teams t
+		JOIN users u ON u.id=$2 AND u.status='active' AND u.deleted_at IS NULL
+		LEFT JOIN team_members m ON m.team_id=t.id AND m.user_id=u.id AND m.status='active'
+		WHERE t.id=$1 AND (($3::boolean AND u.role='admin') OR (NOT $3::boolean AND m.role IS NOT NULL))`
+	if lock {
+		query += ` FOR NO KEY UPDATE OF t`
+	}
+	err = q.QueryRowContext(ctx, query, teamID, actor, siteAdmin).Scan(&a.principalID, &a.ownerID, &a.status, &a.role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return a, service.ErrTeamNotFound
+	}
+	if err != nil || !lock {
+		return a, err
+	}
+	// A waited row lock may retain a joined membership from its statement
+	// snapshot. Recheck in a new statement after obtaining the team lock.
+	return readTeamAccess(ctx, q, teamID, actor, siteAdmin, false)
+}
+
+func translateTeamError(err error) error {
+	var pg *pq.Error
+	if errors.As(err, &pg) && pg.Code == "23505" {
+		return service.ErrTeamConflict
+	}
+	if errors.As(err, &pg) && pg.Constraint == "team_principal_protected" {
+		return service.ErrTeamPrincipalProtected
+	}
+	return err
+}
+
+func (r *TeamWorkspaceRepository) write(ctx context.Context, fn func(*sql.Tx) error) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err = fn(tx); err != nil {
+		return translateTeamError(err)
+	}
+	return translateTeamError(tx.Commit())
+}
+
+func teamAudit(ctx context.Context, tx *sql.Tx, teamID, actor int64, action, targetType string, targetID int64) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO team_audit_logs(team_id,actor_user_id,action,target_type,target_id) VALUES($1,$2,$3,$4,$5::bigint::text)`, teamID, actor, action, targetType, targetID)
+	return err
+}
+
+var teamView = `jsonb_build_object('id',t.id,'slug',t.slug,'name',t.name,'description',t.description,
+	'owner_user_id',t.owner_user_id,'status',t.status,'role',$2::text,'created_at',t.created_at,'updated_at',t.updated_at)
+	|| CASE WHEN $2::text IN ('owner','admin','site_admin') THEN jsonb_build_object(
+	'billing_timezone',t.billing_timezone,'pending_billing_timezone',t.pending_billing_timezone,'timezone_effective_at',t.timezone_effective_at,
+	'daily_budget_cap',t.daily_budget_cap,'monthly_budget_cap',t.monthly_budget_cap,'alert_threshold_pct',t.alert_threshold_pct,
+	'low_balance_alert_threshold',t.low_balance_alert_threshold,'allow_member_create_key',t.allow_member_create_key,
+	'max_members',t.max_members,'max_api_keys',t.max_api_keys,'concurrency',u.concurrency,'rpm_limit',u.rpm_limit,
+	'allowed_group_ids',t.allowed_group_ids,'allowed_models',t.allowed_models,'invoice_profile',t.invoice_profile) || ` + teamBudgetProjection("team", "t.id") + ` ELSE '{}'::jsonb END`
+
+func teamDocument(ctx context.Context, q teamQueryer, teamID int64, role string) (json.RawMessage, error) {
+	var doc json.RawMessage
+	err := q.QueryRowContext(ctx, `SELECT `+teamView+` FROM teams t JOIN users u ON u.id=t.principal_user_id WHERE t.id=$1`, teamID, role).Scan(&doc)
+	return doc, err
+}
+
+func (r *TeamWorkspaceRepository) Create(ctx context.Context, actor int64, input service.TeamCreate) (json.RawMessage, error) {
+	if err := input.Validate(); err != nil {
+		return nil, err
+	}
+	var doc json.RawMessage
+	err := r.write(ctx, func(tx *sql.Tx) error {
+		var teamID, principal int64
+		if err := tx.QueryRowContext(ctx, `SELECT nextval(pg_get_serial_sequence('teams','id')) FROM users u WHERE u.id=$1
+			AND u.status='active' AND u.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM team_principals WHERE user_id=u.id)`, actor).Scan(&teamID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return service.ErrTeamForbidden
+			}
+			return err
+		}
+		email := fmt.Sprintf("team-principal-%d%s", teamID, service.TeamPrincipalEmailDomain)
+		if err := tx.QueryRowContext(ctx, `INSERT INTO users(email,password_hash,role,status,balance,bonus_balance,concurrency,rpm_limit,balance_notify_enabled,restrict_public_groups)
+			VALUES($1,'!TEAM_PRINCIPAL_NO_LOGIN!','user','active',0,0,5,0,FALSE,TRUE) RETURNING id`, email).Scan(&principal); err != nil {
+			return err
+		}
+		for _, statement := range []struct {
+			query string
+			args  []any
+		}{
+			{`INSERT INTO teams(id,slug,name,description,owner_user_id,principal_user_id) VALUES($1,$2,$3,$4,$5,$6)`, []any{teamID, input.Slug, input.Name, input.Description, actor, principal}},
+			{`INSERT INTO team_principals(user_id,team_id) VALUES($1,$2)`, []any{principal, teamID}},
+			{`INSERT INTO team_members(team_id,user_id,role) VALUES($1,$2,'owner')`, []any{teamID, actor}},
+		} {
+			if _, err := tx.ExecContext(ctx, statement.query, statement.args...); err != nil {
+				return err
+			}
+		}
+		if err := teamAudit(ctx, tx, teamID, actor, "team.create", "team", teamID); err != nil {
+			return err
+		}
+		var err error
+		doc, err = teamDocument(ctx, tx, teamID, "owner")
+		return err
+	})
+	return doc, err
+}
+
+func teamJSONRows(ctx context.Context, q teamQueryer, query string, args ...any) ([]json.RawMessage, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	result := []json.RawMessage{}
+	for rows.Next() {
+		var row json.RawMessage
+		if err = rows.Scan(&row); err != nil {
+			return nil, err
+		}
+		result = append(result, row)
+	}
+	return result, rows.Err()
+}
+
+func (r *TeamWorkspaceRepository) List(ctx context.Context, actor int64, siteAdmin bool, after int64, limit int) ([]json.RawMessage, error) {
+	const roleView = `CASE WHEN $2::boolean THEN 'site_admin' ELSE m.role END`
+	return teamJSONRows(ctx, r.db, `SELECT `+strings.ReplaceAll(teamView, "$2::text", "("+roleView+")")+` FROM teams t
+		JOIN users u ON u.id=t.principal_user_id JOIN users actor ON actor.id=$1 AND actor.status='active' AND actor.deleted_at IS NULL
+		LEFT JOIN team_members m ON m.team_id=t.id AND m.user_id=actor.id AND m.status='active'
+		WHERE t.id>$3 AND (($2::boolean AND actor.role='admin') OR (NOT $2::boolean AND m.role IS NOT NULL)) ORDER BY t.id LIMIT $4`, actor, siteAdmin, after, limit)
+}
+
+func (r *TeamWorkspaceRepository) Get(ctx context.Context, teamID, actor int64, siteAdmin bool) (json.RawMessage, error) {
+	a, err := readTeamAccess(ctx, r.db, teamID, actor, siteAdmin, false)
+	if err != nil {
+		return nil, err
+	}
+	return teamDocument(ctx, r.db, teamID, a.role)
+}
+
+func (r *TeamWorkspaceRepository) Update(ctx context.Context, teamID, actor int64, input service.TeamUpdate) (json.RawMessage, error) {
+	if err := input.Validate(); err != nil {
+		return nil, err
+	}
+	var doc json.RawMessage
+	var fence *service.UserConcurrencyAuthorizationFenceMutation
+	err := r.write(ctx, func(tx *sql.Tx) error {
+		a, err := readTeamAccess(ctx, tx, teamID, actor, false, true)
+		if err != nil {
+			return err
+		}
+		if a.role != "owner" {
+			return service.ErrTeamForbidden
+		}
+		if a.status != "active" {
+			return service.ErrTeamInactive
+		}
+		var models []byte
+		var profile []byte
+		if input.InvoiceProfile != nil {
+			profile, err = json.Marshal(input.InvoiceProfile)
+			if err != nil {
+				return err
+			}
+		}
+		if input.AllowedModels != nil {
+			models, err = json.Marshal(input.AllowedModels)
+			if err != nil {
+				return err
+			}
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE teams SET
+			name=COALESCE($2,name),description=COALESCE($3,description),daily_budget_cap=COALESCE($4,daily_budget_cap),
+			monthly_budget_cap=COALESCE($5,monthly_budget_cap),alert_threshold_pct=COALESCE($6,alert_threshold_pct),
+			low_balance_alert_threshold=COALESCE($7,low_balance_alert_threshold),allow_member_create_key=COALESCE($8,allow_member_create_key),
+			max_members=COALESCE($9,max_members),max_api_keys=COALESCE($10,max_api_keys),allowed_models=COALESCE($11::jsonb,allowed_models),
+			invoice_profile=COALESCE($12::jsonb,invoice_profile),updated_at=NOW() WHERE id=$1`, teamID, input.Name, input.Description, input.DailyBudgetCap, input.MonthlyBudgetCap, input.AlertThresholdPct, input.LowBalanceAlertThreshold, input.AllowMemberCreateKey,
+			input.MaxMembers, input.MaxAPIKeys, nullableTeamJSON(models), nullableTeamJSON(profile)); err != nil {
+			return err
+		}
+		if input.BillingTimezone != nil {
+			if _, err = tx.ExecContext(ctx, `UPDATE teams SET billing_timezone=CASE WHEN timezone_effective_at<=NOW() THEN pending_billing_timezone ELSE billing_timezone END,
+				pending_billing_timezone=$2, timezone_effective_at=((date_trunc('month',NOW() AT TIME ZONE CASE WHEN timezone_effective_at<=NOW() THEN pending_billing_timezone ELSE billing_timezone END)+interval '1 month') AT TIME ZONE CASE WHEN timezone_effective_at<=NOW() THEN pending_billing_timezone ELSE billing_timezone END)
+				WHERE id=$1`, teamID, *input.BillingTimezone); err != nil {
+				return err
+			}
+		}
+		if input.Concurrency != nil || input.RPMLimit != nil {
+			var locked int64
+			if err = tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE`, a.principalID).Scan(&locked); err != nil {
+				return err
+			}
+			if input.Concurrency != nil {
+				fence, err = r.concurrency.BeginUserConcurrencyAuthorizationFenceMutation(ctx, locked)
+				if err != nil {
+					return err
+				}
+			}
+			if _, err = tx.ExecContext(ctx, `SELECT set_config('sub2api.team_workspace_mutation','team_settings',true)`); err != nil {
+				return err
+			}
+			if input.Concurrency != nil {
+				if _, err = tx.ExecContext(ctx, `SELECT set_config('sub2api.concurrency_event_kind','SET',true),set_config('sub2api.concurrency_event_target',$1::int::text,true)`, *input.Concurrency); err != nil {
+					return err
+				}
+			}
+			if _, err = tx.ExecContext(ctx, `UPDATE users SET concurrency=COALESCE($2,concurrency),rpm_limit=COALESCE($3,rpm_limit),updated_at=NOW() WHERE id=$1`, locked, input.Concurrency, input.RPMLimit); err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(ctx, `SELECT enqueue_auth_cache_invalidation(key) FROM api_keys WHERE user_id=$1 AND deleted_at IS NULL`, locked); err != nil {
+				return err
+			}
+		}
+		if err = teamAudit(ctx, tx, teamID, actor, "team.update", "team", teamID); err != nil {
+			return err
+		}
+		doc, err = teamDocument(ctx, tx, teamID, a.role)
+		return err
+	})
+	if fence != nil {
+		finish := fence.Committed
+		if err != nil {
+			finish = fence.RolledBack
+		}
+		if fenceErr := finish(ctx); fenceErr != nil {
+			slog.Error("team concurrency authorization fence synchronization failed", "team_id", teamID, "error", fenceErr)
+		}
+	}
+	return doc, err
+}
+
+func (r *TeamWorkspaceRepository) SetStatus(ctx context.Context, teamID, actor int64, siteAdmin bool, status string) error {
+	if status != "archived" && (!siteAdmin || (status != "active" && status != "suspended")) {
+		return service.ErrTeamInvalid
+	}
+	return r.write(ctx, func(tx *sql.Tx) error {
+		a, err := readTeamAccess(ctx, tx, teamID, actor, siteAdmin, true)
+		if err != nil {
+			return err
+		}
+		if a.role != "owner" && a.role != "site_admin" {
+			return service.ErrTeamForbidden
+		}
+		if a.status == status {
+			return nil
+		}
+		if a.status == "archived" {
+			return service.ErrTeamInactive
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE teams SET status=$2::text,deleted_at=CASE WHEN $2::text='archived' THEN NOW() ELSE NULL END,updated_at=NOW() WHERE id=$1`, teamID, status); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `SELECT set_config('sub2api.team_workspace_mutation','team_settings',true)`); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE users SET status=CASE WHEN $2='active' THEN 'active' ELSE 'disabled' END,updated_at=NOW() WHERE id=$1`, a.principalID, status); err != nil {
+			return err
+		}
+		return teamAudit(ctx, tx, teamID, actor, "team."+status, "team", teamID)
+	})
+}
+
+func (r *TeamWorkspaceRepository) TransferOwner(ctx context.Context, teamID, actor, target int64) error {
+	if target <= 0 || actor == target {
+		return service.ErrTeamInvalid
+	}
+	return r.write(ctx, func(tx *sql.Tx) error {
+		a, err := readTeamAccess(ctx, tx, teamID, actor, false, true)
+		if err != nil {
+			return err
+		}
+		if a.role != "owner" || a.ownerID != actor {
+			return service.ErrTeamForbidden
+		}
+		if a.status != "active" {
+			return service.ErrTeamInactive
+		}
+		var eligible bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM team_members m JOIN users u ON u.id=m.user_id WHERE m.team_id=$1 AND m.user_id=$2 AND m.status='active' AND u.status='active' AND u.deleted_at IS NULL)`, teamID, target).Scan(&eligible); err != nil {
+			return err
+		}
+		if !eligible {
+			return service.ErrTeamNotFound
+		}
+		for _, query := range []string{
+			`UPDATE team_members SET role='admin',updated_at=NOW() WHERE team_id=$1 AND user_id=$3 AND $2>0`,
+			`UPDATE team_members SET role='owner',updated_at=NOW() WHERE team_id=$1 AND user_id=$2 AND $3>0`,
+			`UPDATE teams SET owner_user_id=$2,updated_at=NOW() WHERE id=$1 AND owner_user_id=$3`,
+		} {
+			if _, err = tx.ExecContext(ctx, query, teamID, target, actor); err != nil {
+				return err
+			}
+		}
+		return teamAudit(ctx, tx, teamID, actor, "team.transfer_owner", "user", target)
+	})
+}
+
+func (r *TeamWorkspaceRepository) invalidateWallet(ctx context.Context, ids ...int64) {
+	if r.balance == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	for _, id := range ids {
+		if err := r.balance.InvalidateUserBalanceWithFence(ctx, id); err != nil {
+			slog.Error("team wallet cache invalidation failed", "user_id", id, "error", err)
+		}
+	}
+}

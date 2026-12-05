@@ -64,7 +64,7 @@ func (s *OpenAIGatewayService) FindWorkBuddyVideoJob(ctx context.Context, key *A
 // Require the separate Kling price: neither an unrelated flat group price nor
 // a channel/default fallback enables its catalogue or paid submission.
 func (s *OpenAIGatewayService) hasKlingVideoPrice(ctx context.Context, key *APIKey) bool {
-	if key == nil || (!IsKlingVideoGroup(key.Group) && !(isVideoStudioModelOnly(key.Group) && key.Group.ModelAllowlist.Allows(KlingVideoModel))) {
+	if key == nil || (!IsKlingVideoGroup(key.Group) && (!isVideoStudioModelOnly(key.Group) || !key.Group.ModelAllowlist.Allows(KlingVideoModel))) {
 		return false
 	}
 	return s.hasExplicitVideoPrice(ctx, key, KlingVideoModel)

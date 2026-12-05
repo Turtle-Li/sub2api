@@ -1,0 +1,206 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"math"
+	"regexp"
+	"strings"
+	"time"
+
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+)
+
+type TeamWorkspaceStore interface {
+	Create(context.Context, int64, TeamCreate) (json.RawMessage, error)
+	List(context.Context, int64, bool, int64, int) ([]json.RawMessage, error)
+	Get(context.Context, int64, int64, bool) (json.RawMessage, error)
+	Update(context.Context, int64, int64, TeamUpdate) (json.RawMessage, error)
+	SetStatus(context.Context, int64, int64, bool, string) error
+	TransferOwner(context.Context, int64, int64, int64) error
+	Members(context.Context, int64, int64, int64, int) ([]json.RawMessage, error)
+	UpdateMember(context.Context, int64, int64, int64, TeamMemberUpdate) error
+	SetMemberStatus(context.Context, int64, int64, int64, string) error
+	Invitations(context.Context, int64, int64, int64, int) ([]json.RawMessage, error)
+	CreateInvite(context.Context, int64, int64, TeamInviteInput) (json.RawMessage, error)
+	RevokeInvite(context.Context, int64, int64, int64) error
+	PreviewInvite(context.Context, int64, string) (json.RawMessage, error)
+	AcceptInvite(context.Context, int64, string) (json.RawMessage, error)
+	Wallet(context.Context, int64, int64, bool) (json.RawMessage, error)
+	WalletLedger(context.Context, int64, int64, bool, int, int) ([]json.RawMessage, error)
+	MutateWallet(context.Context, int64, int64, bool, TeamWalletMutation) (json.RawMessage, error)
+	Projects(context.Context, int64, int64, int64, int) ([]json.RawMessage, error)
+	WriteProject(context.Context, int64, int64, int64, TeamProjectInput, bool) (json.RawMessage, error)
+	Keys(context.Context, int64, int64, int64, int) ([]json.RawMessage, error)
+	Key(context.Context, int64, int64, int64) (json.RawMessage, error)
+	WriteKey(context.Context, int64, int64, int64, TeamKeyAction, TeamKeyInput) (TeamKeyWriteResult, error)
+	TeamAudit(context.Context, int64, int64, int64, int) ([]json.RawMessage, error)
+	SetGroups(context.Context, int64, int64, []TeamGroupGrant) error
+	Report(context.Context, int64, int64, TeamReportFilter) (json.RawMessage, error)
+	ExportReport(context.Context, int64, int64, TeamReportFilter, func() io.Writer) error
+}
+
+type TeamReportFilter struct {
+	Start, End      time.Time
+	View, Dimension string
+}
+
+func (f TeamReportFilter) Validate() error {
+	if f.Start.IsZero() || f.End.IsZero() || !f.Start.Before(f.End) || f.End.Sub(f.Start) > 93*24*time.Hour {
+		return ErrTeamInvalid
+	}
+	return nil
+}
+
+type TeamGroupGrant struct {
+	GroupID        int64    `json:"group_id"`
+	RateMultiplier *float64 `json:"rate_multiplier"`
+}
+
+var (
+	ErrTeamDisabled            = infraerrors.Forbidden("TEAM_WORKSPACE_DISABLED", "Team workspace is disabled")
+	ErrTeamNotFound            = infraerrors.NotFound("TEAM_NOT_FOUND", "Team workspace not found")
+	ErrTeamForbidden           = infraerrors.Forbidden("TEAM_FORBIDDEN", "Your role cannot perform this team operation")
+	ErrTeamInactive            = infraerrors.Conflict("TEAM_INACTIVE", "The team is not active")
+	ErrTeamInvalid             = infraerrors.BadRequest("TEAM_INVALID_INPUT", "Invalid team workspace input")
+	ErrTeamConflict            = infraerrors.Conflict("TEAM_CONFLICT", "The requested team workspace change conflicts with existing data")
+	ErrTeamInviteInvalid       = infraerrors.NotFound("TEAM_INVITATION_INVALID", "Invitation is invalid or unavailable")
+	ErrTeamWalletInsufficient  = infraerrors.Conflict("INSUFFICIENT_BALANCE", "There is not enough permanent balance")
+	ErrTeamIdempotencyConflict = infraerrors.Conflict("TEAM_IDEMPOTENCY_CONFLICT", "This idempotency key was used with different input")
+)
+
+var teamCodePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+
+func ValidTeamCode(value string) bool { return teamCodePattern.MatchString(value) }
+
+func ValidTeamAmount(value float64) bool {
+	return !math.IsNaN(value) && !math.IsInf(value, 0) && math.Abs(value) < 1e12
+}
+
+type TeamCreate struct {
+	Slug        string `json:"slug"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
+func (in *TeamCreate) Validate() error {
+	in.Slug, in.Name = strings.ToLower(strings.TrimSpace(in.Slug)), strings.TrimSpace(in.Name)
+	if !ValidTeamCode(in.Slug) || !ValidTeamLabel(in.Name, 120) || len(in.Description) > 4000 {
+		return ErrTeamInvalid
+	}
+	return nil
+}
+
+func ValidTeamLabel(value string, cap int) bool {
+	return strings.TrimSpace(value) != "" && len([]rune(value)) <= cap && !strings.ContainsRune(value, '\x00')
+}
+
+type TeamUpdate struct {
+	InvoiceProfile           *TeamInvoiceProfile `json:"invoice_profile"`
+	Name                     *string             `json:"name"`
+	Description              *string             `json:"description"`
+	BillingTimezone          *string             `json:"billing_timezone"`
+	DailyBudgetCap           *float64            `json:"daily_budget_cap"`
+	MonthlyBudgetCap         *float64            `json:"monthly_budget_cap"`
+	AlertThresholdPct        *int                `json:"alert_threshold_pct"`
+	LowBalanceAlertThreshold *float64            `json:"low_balance_alert_threshold"`
+	AllowMemberCreateKey     *bool               `json:"allow_member_create_key"`
+	MaxMembers               *int                `json:"max_members"`
+	MaxAPIKeys               *int                `json:"max_api_keys"`
+	AllowedModels            []string            `json:"allowed_models"`
+	Concurrency              *int                `json:"concurrency"`
+	RPMLimit                 *int                `json:"rpm_limit"`
+}
+
+type TeamInvoiceProfile struct {
+	TitleType      string `json:"title_type,omitempty"`
+	Title          string `json:"title,omitempty"`
+	TaxIdentifier  string `json:"tax_identifier,omitempty"`
+	RecipientEmail string `json:"recipient_email,omitempty"`
+	RecipientPhone string `json:"recipient_phone,omitempty"`
+	Remark         string `json:"remark,omitempty"`
+}
+
+func (in TeamUpdate) Validate() error {
+	if profile := in.InvoiceProfile; profile != nil {
+		for _, field := range []struct {
+			value string
+			max   int
+		}{
+			{profile.TitleType, 32}, {profile.Title, 240}, {profile.TaxIdentifier, 64}, {profile.RecipientEmail, 320}, {profile.RecipientPhone, 64}, {profile.Remark, 1000},
+		} {
+			if len([]rune(field.value)) > field.max || strings.ContainsRune(field.value, '\x00') {
+				return ErrTeamInvalid
+			}
+		}
+	}
+	if (in.Name != nil && !ValidTeamLabel(*in.Name, 120)) || (in.Description != nil && len(*in.Description) > 4000) {
+		return ErrTeamInvalid
+	}
+	if (in.MaxMembers != nil && (*in.MaxMembers < 1 || *in.MaxMembers > 1000)) ||
+		(in.MaxAPIKeys != nil && (*in.MaxAPIKeys < 1 || *in.MaxAPIKeys > 5000)) || len(in.AllowedModels) > 500 {
+		return ErrTeamInvalid
+	}
+	for _, model := range in.AllowedModels {
+		if !ValidTeamLabel(model, 128) || strings.TrimSpace(model) != model {
+			return ErrTeamInvalid
+		}
+	}
+	if in.BillingTimezone != nil {
+		if _, err := time.LoadLocation(*in.BillingTimezone); err != nil || len(*in.BillingTimezone) > 64 || *in.BillingTimezone == "" || *in.BillingTimezone == "Local" {
+			return ErrTeamInvalid
+		}
+	}
+	for _, amount := range []*float64{in.DailyBudgetCap, in.MonthlyBudgetCap, in.LowBalanceAlertThreshold} {
+		if amount != nil && (!ValidTeamAmount(*amount) || *amount < 0) {
+			return ErrTeamInvalid
+		}
+	}
+	if (in.AlertThresholdPct != nil && (*in.AlertThresholdPct < 0 || *in.AlertThresholdPct > 100)) ||
+		(in.Concurrency != nil && (*in.Concurrency < 1 || *in.Concurrency > 10000)) || (in.RPMLimit != nil && (*in.RPMLimit < 0 || *in.RPMLimit > 1000000)) {
+		return ErrTeamInvalid
+	}
+	return nil
+}
+
+type TeamMemberUpdate struct {
+	Role              *string   `json:"role"`
+	DailyBudgetCap    *float64  `json:"daily_budget_cap"`
+	MonthlyBudgetCap  *float64  `json:"monthly_budget_cap"`
+	AlertThresholdPct *int      `json:"alert_threshold_pct"`
+	ConcurrencyLimit  *int      `json:"concurrency_limit"`
+	RPMLimit          *int      `json:"rpm_limit"`
+	AllowedGroupIDs   *[]int64  `json:"allowed_group_ids"`
+	AllowedModels     *[]string `json:"allowed_models"`
+	MaxAPIKeys        *int      `json:"max_api_keys"`
+}
+
+type TeamProjectInput struct {
+	Code              *string  `json:"code"`
+	Name              *string  `json:"name"`
+	CostCenter        *string  `json:"cost_center"`
+	Description       *string  `json:"description"`
+	DailyBudgetCap    *float64 `json:"daily_budget_cap"`
+	MonthlyBudgetCap  *float64 `json:"monthly_budget_cap"`
+	AlertThresholdPct *int     `json:"alert_threshold_pct"`
+}
+
+type TeamInviteInput struct {
+	InviteType        string  `json:"invite_type"`
+	TargetEmail       string  `json:"target_email"`
+	Role              string  `json:"role"`
+	DefaultDailyCap   float64 `json:"default_daily_cap"`
+	DefaultMonthlyCap float64 `json:"default_monthly_cap"`
+	MaxUses           int     `json:"max_uses"`
+	ExpiresInHours    int     `json:"expires_in_hours"`
+}
+
+type TeamWalletMutation struct {
+	Amount                   float64  `json:"amount"`
+	PaidAmount               *float64 `json:"paid_amount"`
+	BonusAmount              *float64 `json:"bonus_amount"`
+	Reason                   string   `json:"reason"`
+	IdempotencyKey           string   `json:"idempotency_key"`
+	AcknowledgeNonRefundable bool     `json:"acknowledge_non_refundable"`
+}

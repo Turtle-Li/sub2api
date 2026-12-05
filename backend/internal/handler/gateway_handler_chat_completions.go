@@ -154,7 +154,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 	// 2. Re-check billing
 	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
 		reqLog.Info("gateway.cc.billing_check_failed", zap.Error(err))
-		status, code, message, retryAfter := billingErrorDetails(err)
+		status, code, message, retryAfter := billingErrorDetails(err, c)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
@@ -199,6 +199,8 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 	if groupPlatform == service.PlatformGemini {
 		fs = NewFailoverState(h.maxAccountSwitchesGemini, false)
 	}
+	paidFallbackRestartRetried := false
+	c.Request = c.Request.WithContext(service.WithPaidFallbackClaudeEligible(c.Request.Context()))
 
 	for {
 		if failoverClientGone(c) {
@@ -268,7 +270,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			}
 		}
 		// 终检与准入后绑定使用选号结果携带的门（见 responses 同名注释）。
-		admissionCtx := service.ContextWithSelectionProfitGate(c.Request.Context(), selection)
+		admissionCtx := service.WithPaidFallbackPublicModel(service.ContextWithSelectionProfitGate(c.Request.Context(), selection), reqModel)
 		latest, vetoed, reason := h.gatewayService.GatewayProfitControlVetoLatest(admissionCtx, account)
 		if vetoed {
 			if accountReleaseFunc != nil {
@@ -331,7 +333,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			compatibleResult, err = h.openAIGatewayService.ForwardAsChatCompletions(admissionCtx, c, account, forwardBody, "", "")
 			result = wrapOpenAIForwardResult(compatibleResult)
 		} else {
-			result, err = h.gatewayService.ForwardAsChatCompletions(c.Request.Context(), c, account, forwardBody, parsedReq)
+			result, err = h.gatewayService.ForwardAsChatCompletions(admissionCtx, c, account, forwardBody, parsedReq)
 		}
 
 		if accountReleaseFunc != nil {
@@ -378,17 +380,27 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		}
 
 		if err != nil {
+			if errors.Is(err, service.ErrPaidFallbackRestartRequired) && !paidFallbackRestartRetried && c.Writer.Size() == writerSizeBeforeForward {
+				paidFallbackRestartRetried = true
+				c.Request = c.Request.WithContext(service.ClearPaidFallbackOnly(c.Request.Context()))
+				continue
+			}
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
 				if c.Writer.Size() != writerSizeBeforeForward {
 					h.handleCCFailoverExhausted(c, failoverErr, true)
 					return
 				}
+				c.Request = c.Request.WithContext(service.WithPaidFallbackFailure(c.Request.Context(), account, failoverErr.StatusCode))
 				action := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
 				switch action {
 				case FailoverContinue:
 					continue
 				case FailoverExhausted:
+					if !service.IsPaidFallbackOnly(c.Request.Context()) && h.gatewayService.PaidFallbackRetryAllowed(c.Request.Context(), apiKey.GroupID, account) {
+						c.Request = c.Request.WithContext(service.WithPaidFallbackOnly(c.Request.Context()))
+						continue
+					}
 					h.handleCCFailoverExhausted(c, fs.LastFailoverErr, streamStarted)
 					return
 				case FailoverCanceled:

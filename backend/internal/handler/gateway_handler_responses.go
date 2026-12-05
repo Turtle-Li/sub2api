@@ -167,6 +167,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			h.subscriptionService,
 			subscription,
 			err,
+			c,
 		)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
@@ -205,6 +206,8 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 
 	// 3. Account selection + failover loop
 	fs := NewFailoverState(h.maxAccountSwitches, false)
+	paidFallbackRestartRetried := false
+	requestCtx = service.WithPaidFallbackClaudeEligible(requestCtx)
 
 	for {
 		if failoverClientGone(c) {
@@ -276,7 +279,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		// 终检与准入后绑定必须使用选号结果携带的门：门安装在调度栈的局部
 		// ctx 上（composite/fallback 还可能解析出与入口分组不同的门），直接用
 		// requestCtx 会退化为空操作。
-		admissionCtx := service.ContextWithSelectionProfitGate(requestCtx, selection)
+		admissionCtx := service.WithPaidFallbackPublicModel(service.ContextWithSelectionProfitGate(requestCtx, selection), reqModel)
 		latest, vetoed, reason := h.gatewayService.GatewayProfitControlVetoLatest(admissionCtx, account)
 		if vetoed {
 			if accountReleaseFunc != nil {
@@ -322,7 +325,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			compatibleResult, err = h.openAIGatewayService.Forward(admissionCtx, c, account, forwardBody)
 			result = wrapOpenAIForwardResult(compatibleResult)
 		} else {
-			result, err = h.gatewayService.ForwardAsResponses(requestCtx, c, account, forwardBody, parsedReq)
+			result, err = h.gatewayService.ForwardAsResponses(admissionCtx, c, account, forwardBody, parsedReq)
 		}
 
 		if accountReleaseFunc != nil {
@@ -369,6 +372,11 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		}
 
 		if err != nil {
+			if errors.Is(err, service.ErrPaidFallbackRestartRequired) && !paidFallbackRestartRetried && c.Writer.Size() == writerSizeBeforeForward {
+				paidFallbackRestartRetried = true
+				requestCtx = service.ClearPaidFallbackOnly(requestCtx)
+				continue
+			}
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
 				// Can't failover if streaming content already sent
@@ -376,11 +384,16 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 					h.handleResponsesFailoverExhausted(c, failoverErr, true)
 					return
 				}
+				requestCtx = service.WithPaidFallbackFailure(requestCtx, account, failoverErr.StatusCode)
 				action := fs.HandleFailoverError(requestCtx, h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
 				switch action {
 				case FailoverContinue:
 					continue
 				case FailoverExhausted:
+					if !service.IsPaidFallbackOnly(requestCtx) && h.gatewayService.PaidFallbackRetryAllowed(requestCtx, apiKey.GroupID, account) {
+						requestCtx = service.WithPaidFallbackOnly(requestCtx)
+						continue
+					}
 					h.handleResponsesFailoverExhausted(c, fs.LastFailoverErr, streamStarted)
 					return
 				case FailoverCanceled:

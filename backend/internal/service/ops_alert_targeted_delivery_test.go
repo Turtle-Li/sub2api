@@ -301,3 +301,24 @@ func TestOpsAlertEvaluator_PersistsFeishuPlanWhenEmailUnavailable(t *testing.T) 
 		})
 	}
 }
+
+func TestBuildOpsAlertFeishuTextTransportErrorWithoutHTTPStatus(t *testing.T) {
+	value := 3.0
+	rule := &OpsAlertRule{ID: 12, Name: "AIAPI 异常告警", MetricType: OpsAlertMetricAccountUpstreamError}
+	event := &OpsAlertEvent{
+		ID:          99,
+		RuleID:      12,
+		Severity:    "P1",
+		FiredAt:     time.Date(2026, 12, 5, 3, 21, 0, 0, time.UTC),
+		MetricValue: &value,
+		Dimensions: map[string]any{
+			"platform":                    PlatformAnthropic,
+			"latest_account_id":           int64(248),
+			"latest_account_name":         "AIAPI",
+			"latest_upstream_status_code": 0,
+		},
+	}
+	text := buildOpsAlertFeishuText(rule, event)
+	require.Contains(t, text, "AIAPI (#248)")
+	require.Contains(t, text, "上游状态：传输/连接错误（无 HTTP 状态码）")
+}

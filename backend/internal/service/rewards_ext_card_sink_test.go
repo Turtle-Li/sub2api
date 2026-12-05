@@ -103,6 +103,8 @@ func TestExtCardDropSinkQueueFullAndFrozen(t *testing.T) {
 	s.extCfg = config.ExtBridgeConfig{Enabled: true, Modules: map[string]config.ExtBridgeModuleConfig{"rewards": {State: "ext"}}}
 	extTestPolicy(t, s, 1, time.Now())
 	s.remoteCards = &RemoteCardDropSink{owner: s, queue: make(chan remoteCardEvent, remoteCardCapacity), cache: new(cardCappedCache)}
+	s.OfferUsage(CardUsageEvent{UserID: 1, IdemKey: "team-hit", Amount: 5, TeamPrincipal: true})
+	require.Empty(t, s.remoteCards.queue)
 	event := CardUsageEvent{UserID: 1, IdemKey: "hit", Amount: 5}
 	for i := 0; i < remoteCardCapacity+1; i++ {
 		s.OfferUsage(event)

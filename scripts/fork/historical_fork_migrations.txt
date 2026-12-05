@@ -79,3 +79,5 @@
 305_rewards_economy_rebalance.sql
 306_media_cloud_storage_and_video_archive.sql
 307_goodput_wan_video_models.sql
+308_team_workspace_core.sql
+309_team_workspace_triggers.sql

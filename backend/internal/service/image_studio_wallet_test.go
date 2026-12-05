@@ -44,7 +44,7 @@ func TestImageStudioWalletCatalogueUsesOneExplicitGroupAndExactTierPrices(t *tes
 	require.Equal(t, []string{"1K"}, list.Data[0].Capabilities.ImageSizes)
 	require.Equal(t, "gpt-image-2.6-sunburst", list.Data[1].ID)
 	require.Equal(t, .2, list.Data[1].Prices["1K"].Max)
-	_, _, err = svc.selectProviderAndAccount(t.Context(), owner, BatchImageProviderOpenAI, "gpt-image-2.6-flare")
+	_, _, err = svc.selectProviderAndAccountForRequest(t.Context(), owner, BatchImageProviderOpenAI, "gpt-image-2.6-flare", false)
 	require.ErrorIs(t, err, ErrBatchImageNoAccountAvailable, "an unrelated account cannot be used even with a tariff")
 	require.ErrorIs(t, svc.ValidateImageStudioWalletConfig(t.Context(), ImageStudioWalletConfig{GroupID: group.ID, AccountIDs: []int64{reserve.ID}}), ErrImageStudioWalletAccounts)
 	require.NoError(t, svc.ValidateImageStudioWalletConfig(t.Context(), ImageStudioWalletConfig{GroupID: group.ID, AccountIDs: owner.StudioAccountIDs}))
@@ -263,7 +263,7 @@ func TestImageStudioWalletMergesDirectGroupAccountsAndGPTImage2Fallback(t *testi
 	require.ElementsMatch(t, []string{"gpt-image-2", "gpt-image-2.6-sunburst", "gemini-2.5-flash-image"}, ids)
 
 	// gpt-image-2 must resolve to the direct group-bound account #251 with 1K=0.20 fallback tariff.
-	_, acc, err := svc.selectProviderAndAccount(t.Context(), owner, "", "gpt-image-2")
+	_, acc, err := svc.selectProviderAndAccountForRequest(t.Context(), owner, "", "gpt-image-2", false)
 	require.NoError(t, err)
 	require.Equal(t, int64(251), acc.ID)
 	snap, err := svc.resolvePricingSnapshot(t.Context(), owner, BatchImageSubmitRequest{Model: "gpt-image-2", ImageSize: "1K"}, BatchImageProviderOpenAI, acc)
@@ -271,7 +271,7 @@ func TestImageStudioWalletMergesDirectGroupAccountsAndGPTImage2Fallback(t *testi
 	require.InDelta(t, 0.2, snap.BillableUnitPrice, 1e-9)
 
 	// Outsider account outside group 45 remains strictly excluded.
-	_, _, err = svc.selectProviderAndAccount(t.Context(), owner, "", "gpt-image-2.6-flare")
+	_, _, err = svc.selectProviderAndAccountForRequest(t.Context(), owner, "", "gpt-image-2.6-flare", false)
 	require.ErrorIs(t, err, ErrBatchImageNoAccountAvailable)
 
 	// Removing gpt-image-2 from the group allowlist removes it from the catalog immediately.

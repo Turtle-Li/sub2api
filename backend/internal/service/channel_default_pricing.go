@@ -37,6 +37,11 @@ func kimiOfficialCNYPricing(model string) *ModelPricing {
 // models are converted with the same active FX policy used by channel billing.
 func (s *BillingService) GetModelPricingForAuthoring(model, currency string) (*ModelPricing, error) {
 	if currency == PricingCurrencyCNY {
+		if s.pricingService != nil {
+			if customCNY := s.pricingService.GetCustomCNYPricing(model); customCNY != nil {
+				return customCNY, nil
+			}
+		}
 		if native := kimiOfficialCNYPricing(model); native != nil {
 			return native, nil
 		}

@@ -85,16 +85,16 @@ type OpsDispatchUpscaleSection struct {
 }
 
 type OpsDispatchBatchImageQueue struct {
-	Queued               int64 `json:"queued"`
-	Running              int64 `json:"running"`
-	Indexing             int64 `json:"indexing"`
-	Settling             int64 `json:"settling"`
-	CompletedInRange     int64 `json:"completed_in_range"`
-	FailedInRange        int64 `json:"failed_in_range"`
-	CancelledInRange     int64 `json:"cancelled_in_range"`
-	UnsettledHoldCount   int64 `json:"unsettled_hold_count"`
+	Queued                int64 `json:"queued"`
+	Running               int64 `json:"running"`
+	Indexing              int64 `json:"indexing"`
+	Settling              int64 `json:"settling"`
+	CompletedInRange      int64 `json:"completed_in_range"`
+	FailedInRange         int64 `json:"failed_in_range"`
+	CancelledInRange      int64 `json:"cancelled_in_range"`
+	UnsettledHoldCount    int64 `json:"unsettled_hold_count"`
 	ItemsSucceededInRange int64 `json:"items_succeeded_in_range"`
-	ItemsFailedInRange   int64 `json:"items_failed_in_range"`
+	ItemsFailedInRange    int64 `json:"items_failed_in_range"`
 }
 
 type OpsDispatchBatchProviderStat struct {
@@ -129,19 +129,19 @@ type OpsDispatchBatchImageSummary struct {
 }
 
 type OpsDispatchDependencyItem struct {
-	Key        string `json:"key"`
-	Label      string `json:"label"`
-	Status     string `json:"status"` // ok, degraded, error, disabled
-	Detail     string `json:"detail,omitempty"`
-	LatencyMs  int64  `json:"latency_ms,omitempty"`
+	Key       string `json:"key"`
+	Label     string `json:"label"`
+	Status    string `json:"status"` // ok, degraded, error, disabled
+	Detail    string `json:"detail,omitempty"`
+	LatencyMs int64  `json:"latency_ms,omitempty"`
 }
 
 type OpsDispatchOverview struct {
-	GeneratedAt  time.Time                     `json:"generated_at"`
-	Range        string                        `json:"range"`
-	Upscale      OpsDispatchUpscaleSection     `json:"upscale"`
-	BatchImage   OpsDispatchBatchImageSummary  `json:"batch_image"`
-	Dependencies []OpsDispatchDependencyItem   `json:"dependencies"`
+	GeneratedAt  time.Time                    `json:"generated_at"`
+	Range        string                       `json:"range"`
+	Upscale      OpsDispatchUpscaleSection    `json:"upscale"`
+	BatchImage   OpsDispatchBatchImageSummary `json:"batch_image"`
+	Dependencies []OpsDispatchDependencyItem  `json:"dependencies"`
 }
 
 type OpsDispatchEventsFilter struct {
@@ -262,7 +262,11 @@ func (s *OpsService) GetDispatchOverview(ctx context.Context, rangeRaw string) (
 	if err != nil {
 		return nil, err
 	}
-	return val.(*OpsDispatchOverview), nil
+	overview, ok := val.(*OpsDispatchOverview)
+	if !ok {
+		return nil, fmt.Errorf("unexpected dispatch overview result %T", val)
+	}
+	return overview, nil
 }
 
 func (s *OpsService) collectDispatchOverview(

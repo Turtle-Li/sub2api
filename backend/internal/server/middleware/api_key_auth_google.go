@@ -79,6 +79,10 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 			return
 		}
 
+		apiKey, admitted := teamGate.AdmitAPIKey(c, apiKey, apiKeyService)
+		if !admitted {
+			return
+		}
 		// 同 api_key_auth.go：早退中断前也写入 Ops 回退 key，便于错误日志展示
 		// user/group/platform。
 		SetOpsFallbackAPIKey(c, apiKey)
@@ -231,6 +235,11 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 				return
 			}
 			if apiKeyBalanceBelowAuthThreshold(balance, cfg) {
+				if apiKey.Team != nil {
+					c.Header(service.TeamBillingReasonHeader, "TEAM_INSUFFICIENT_BALANCE")
+					abortWithGoogleError(c, 403, "团队钱包余额不足，请联系团队管理员充值。")
+					return
+				}
 				abortWithGoogleError(c, 403, "Insufficient account balance")
 				return
 			}

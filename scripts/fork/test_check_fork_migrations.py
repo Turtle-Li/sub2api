@@ -5,7 +5,7 @@ from subprocess import check_output
 from scripts.fork.check_fork_migrations import MAX_HISTORICAL_FORK_MIGRATIONS, validate_ci
 from scripts.fork.test_merge_conflict_kpi import GitFixture, SCRIPTS
 
-FROZEN_HISTORICAL_SHA256 = "8e35d056447f0af7707f19cb88d84ad119b1fc38693681c4beb7c20333bdeadd"
+FROZEN_HISTORICAL_SHA256 = "6cd967f88e8be8228ca38f185a763ac3c5fd15690dd398d77fe217228d699489"
 
 
 class CheckForkMigrations(GitFixture):
@@ -40,12 +40,12 @@ class CheckForkMigrations(GitFixture):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_rejects_new_numeric_bad_dates_duplicates_and_changed_upstream(self):
-        for name in ("308_new.sql", "260b_bypass.sql", "fork_202602291200_bad.sql", "fork_202612041500_one.sql",
+        for name in ("310_new.sql", "260b_bypass.sql", "fork_202602291200_bad.sql", "fork_202612041500_one.sql",
                      "fork_202612041500_two.sql", "001_init.sql", "235_group_model_allowlist.sql"):
             self.write(self.path + name, "SELECT 3;\n")
         result = self.check()
         self.assertEqual(result.returncode, 1)
-        for message in ("308_new.sql", "260b_bypass.sql", "invalid fork migration timestamp", "duplicate fork migration timestamp",
+        for message in ("310_new.sql", "260b_bypass.sql", "invalid fork migration timestamp", "duplicate fork migration timestamp",
                         "unapproved upstream migration difference: 001_init.sql", "frozen SHA256 changed: 235_group_model_allowlist.sql"):
             self.assertIn(message, result.stderr)
 
@@ -60,10 +60,10 @@ class CheckForkMigrations(GitFixture):
         files = {p.name: p for p in mig_dir.glob("*.sql")}
         self.assertEqual(validate_ci(files, upstream_manifest, historical, diverged), [])
 
-        self.write(self.path + "308_new.sql", "SELECT 1;\n")
+        self.write(self.path + "310_new.sql", "SELECT 1;\n")
         self.write(self.path + "260b_bypass.sql", "SELECT 1;\n")
         self.write(self.path + "235_group_model_allowlist.sql", "SELECT 999;\n")
         files = {p.name: p for p in mig_dir.glob("*.sql")}
         errors = "\n".join(validate_ci(files, upstream_manifest, historical, diverged))
-        for expected in ("308_new.sql", "260b_bypass.sql", "frozen SHA256 changed: 235_group_model_allowlist.sql"):
+        for expected in ("310_new.sql", "260b_bypass.sql", "frozen SHA256 changed: 235_group_model_allowlist.sql"):
             self.assertIn(expected, errors)

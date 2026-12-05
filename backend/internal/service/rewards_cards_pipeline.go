@@ -36,6 +36,7 @@ type CardUsageEvent struct {
 	Image           bool
 	IdemKey, Detail string
 	At              time.Time
+	TeamPrincipal   bool
 }
 
 type CardDropSink interface{ OfferUsage(CardUsageEvent) }
@@ -151,7 +152,7 @@ func (s *CardCollectionService) startMode(writeDrops bool) {
 func (s *CardCollectionService) OfferUsage(ev CardUsageEvent) {
 	s.metrics.offered.Add(1)
 	snap := s.snap.Load()
-	if snap == nil || !snap.usageEnabled || ev.UserID <= 0 || ev.IdemKey == "" {
+	if snap == nil || !snap.usageEnabled || ev.TeamPrincipal || ev.UserID <= 0 || ev.IdemKey == "" {
 		return
 	}
 	if p := snap.usageChance(ev.Amount, ev.Image); p <= 0 || rand.Float64() >= p {

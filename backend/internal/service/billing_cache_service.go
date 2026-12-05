@@ -147,6 +147,7 @@ type balanceCacheFenceStore interface {
 // BillingCacheService 计费缓存服务
 // 负责余额和订阅数据的缓存管理，提供高性能的计费资格检查
 type BillingCacheService struct {
+	teamBudgetReads       teamBudgetProtection
 	cache                 BillingCache
 	userRepo              UserRepository
 	subRepo               UserSubscriptionRepository
@@ -1034,6 +1035,9 @@ func (s *BillingCacheService) CheckFundingEligibility(
 // platform 为请求的目标平台（如 "anthropic"），传空串 "" 时跳过 user × platform quota 检查。
 func (s *BillingCacheService) CheckBillingEligibility(ctx context.Context, user *User, apiKey *APIKey, group *Group, subscription *UserSubscription, platform string) error {
 	if err := s.CheckFundingEligibility(ctx, user, group, subscription); err != nil {
+		if apiKey != nil && apiKey.Team != nil && errors.Is(err, ErrInsufficientBalance) {
+			return ErrTeamInsufficientBalance
+		}
 		return err
 	}
 	return s.CheckRequestLimitsAfterFunding(ctx, user, apiKey, group, subscription, platform)
@@ -1051,6 +1055,25 @@ func (s *BillingCacheService) CheckRequestLimitsAfterFunding(
 	subscription *UserSubscription,
 	platform string,
 ) error {
+	return s.checkRequestLimitsAfterFunding(ctx, user, apiKey, group, subscription, platform, true)
+}
+
+// CheckTeamFallbackBilling rechecks funding and the target group without
+// charging the same logical request again against member and Key RPM.
+func (s *BillingCacheService) CheckTeamFallbackBilling(ctx context.Context, key *APIKey, platform string) error {
+	if err := s.CheckFundingEligibility(ctx, key.User, key.Group, nil); err != nil {
+		if errors.Is(err, ErrInsufficientBalance) {
+			return ErrTeamInsufficientBalance
+		}
+		return err
+	}
+	return s.checkRequestLimitsAfterFunding(ctx, key.User, key, key.Group, nil, platform, false)
+}
+
+func (s *BillingCacheService) checkRequestLimitsAfterFunding(ctx context.Context, user *User, apiKey *APIKey, group *Group, subscription *UserSubscription, platform string, consumeTeamRPM bool) error {
+	if err := s.CheckTeamBudget(ctx, apiKey); err != nil {
+		return err
+	}
 	// 简易模式默认跳过所有计费检查. An explicit key-window opt-in keeps
 	// balance/subscription/platform checks bypassed while enforcing the three
 	// API-key monetary windows from the database source of truth.
@@ -1083,6 +1106,9 @@ func (s *BillingCacheService) CheckRequestLimitsAfterFunding(
 		return err
 	}
 
+	if consumeTeamRPM {
+		return s.checkTeamRPM(ctx, apiKey)
+	}
 	return nil
 }
 
@@ -1107,10 +1133,13 @@ func (s *BillingCacheService) ReserveFixedCharge(ctx context.Context, user *User
 			return nil, ErrBillingServiceUnavailable.WithCause(err)
 		}
 		if balance < amount {
+			if apiKey != nil && apiKey.Team != nil {
+				return nil, ErrTeamInsufficientBalance
+			}
 			return nil, ErrInsufficientBalance
 		}
 	}
-	res, err := s.reserveInflight(ctx, user, group, subscription, amount, false, false)
+	res, err := s.reserveInflight(ctx, user, group, subscription, amount, false, apiKey != nil && apiKey.Team != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1131,7 +1160,7 @@ func (s *BillingCacheService) ReserveFixedCharge(ctx context.Context, user *User
 		res.Release()
 		return nil, err
 	}
-	return res, nil
+	return s.ReserveTeamInflight(ctx, apiKey, res, amount)
 }
 
 // checkFixedChargeSubscription 按库中订阅用量校验日 / 周 / 月剩余额度覆盖 pending。

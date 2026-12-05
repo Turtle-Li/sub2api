@@ -1025,6 +1025,7 @@ func TestAPIContracts(t *testing.T) {
 					"cyber_session_block_enabled": false,
 					"cyber_session_block_ttl_seconds": 3600,
 					"affiliate_enabled": false,
+					"team_workspace_enabled": false,
 					"wechat_connect_enabled": false,
 					"wechat_connect_app_id": "",
 					"wechat_connect_app_secret_configured": false,
@@ -1353,6 +1354,7 @@ func TestAPIContracts(t *testing.T) {
 					"cyber_session_block_enabled": false,
 					"cyber_session_block_ttl_seconds": 3600,
 					"affiliate_enabled": false,
+					"team_workspace_enabled": false,
 					"wechat_connect_enabled": true,
 					"wechat_connect_app_id": "wx-open-config",
 					"wechat_connect_app_secret_configured": true,
@@ -2598,6 +2600,10 @@ func (r *stubApiKeyRepo) GetRateLimitData(ctx context.Context, id int64) (*servi
 
 type stubUsageLogRepo struct {
 	userLogs map[int64][]service.UsageLog
+}
+
+func (*stubUsageLogRepo) GetUserUsageByRequestIDs(context.Context, int64, []string) (*service.UsageLog, error) {
+	return nil, service.ErrUsageLogNotFound
 }
 
 func newStubUsageLogRepo() *stubUsageLogRepo {

@@ -67,8 +67,14 @@ func (s *PaymentService) cancelOrderLocally(ctx context.Context, orderID, userID
 		}
 		return "", err
 	}
-	if requireOwner && order.UserID != userID {
-		return "", infraerrors.Forbidden("FORBIDDEN", "no permission for this order")
+	if requireOwner {
+		allowed, _, err := checkLockedPaymentOrderAccess(txCtx, client, order, userID)
+		if err != nil {
+			return "", err
+		}
+		if !allowed {
+			return "", infraerrors.Forbidden("FORBIDDEN", "no permission for this order")
+		}
 	}
 	// Cancellation is the immutable product decision. A later trusted payment is
 	// deliberately recorded as a separate refund fact while the row remains

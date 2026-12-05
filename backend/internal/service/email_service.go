@@ -191,6 +191,9 @@ func (s *EmailService) SendEmail(ctx context.Context, to, subject, body string) 
 // SendEmailWithAttachments uses multipart MIME only when needed, preserving
 // the existing wire format for normal notification emails.
 func (s *EmailService) SendEmailWithAttachments(ctx context.Context, to, subject, body string, attachments []EmailAttachment) error {
+	if IsInvalidMailDomain(to) {
+		return nil
+	}
 	config, err := s.GetSMTPConfig(ctx)
 	if err != nil {
 		return err
@@ -207,6 +210,9 @@ func (s *EmailService) SendEmailWithConfig(config *SMTPConfig, to, subject, body
 }
 
 func (s *EmailService) SendEmailWithConfigAndAttachments(config *SMTPConfig, to, subject, body string, attachments []EmailAttachment) error {
+	if IsInvalidMailDomain(to) {
+		return nil
+	}
 	var message smtpMessage
 	var err error
 	if len(attachments) == 0 {

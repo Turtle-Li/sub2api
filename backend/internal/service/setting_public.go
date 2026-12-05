@@ -158,6 +158,7 @@ func (s *SettingService) GetFrontendURL(ctx context.Context) string {
 func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings, error) {
 	keys := []string{
 		SettingKeyRegistrationEnabled,
+		SettingKeyTeamWorkspaceEnabled,
 		SettingKeyEmailVerifyEnabled,
 		SettingKeyForceEmailOnThirdPartySignup,
 		SettingKeyRegistrationEmailSuffixWhitelist,
@@ -317,6 +318,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 
 	return &PublicSettings{
 		RegistrationEnabled:                 settings[SettingKeyRegistrationEnabled] == "true",
+		TeamWorkspaceEnabled:                settings[SettingKeyTeamWorkspaceEnabled] == "true",
 		EmailVerifyEnabled:                  emailVerifyEnabled,
 		ForceEmailOnThirdPartySignup:        settings[SettingKeyForceEmailOnThirdPartySignup] == "true",
 		RegistrationEmailSuffixWhitelist:    registrationEmailSuffixWhitelist,
@@ -387,6 +389,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 
 		VideoStudioEnabled:       s.cfg != nil && s.cfg.Gateway.VideoStudioEnabled,
 		CreativeCanvasEnabled:    s.cfg != nil && s.cfg.Gateway.CreativeCanvasEnabled,
+		PlaygroundEnabled:        s.cfg != nil && s.cfg.Gateway.PlaygroundEnabled,
 		AvailableChannelsEnabled: settings[SettingKeyAvailableChannelsEnabled] == "true",
 
 		SubscriptionEnabled: !isFalseSettingValue(settings[SettingKeySubscriptionEnabled]),
@@ -585,7 +588,9 @@ func (s *SettingService) IsUserErrorViewAllowed(ctx context.Context) bool {
 type PublicSettingsInjectionPayload struct {
 	VideoStudioEnabled                  bool                     `json:"video_studio_enabled"`
 	CreativeCanvasEnabled               bool                     `json:"creative_canvas_enabled"`
+	PlaygroundEnabled                   bool                     `json:"playground_enabled"`
 	RegistrationEnabled                 bool                     `json:"registration_enabled"`
+	TeamWorkspaceEnabled                bool                     `json:"team_workspace_enabled"`
 	EmailVerifyEnabled                  bool                     `json:"email_verify_enabled"`
 	RegistrationEmailSuffixWhitelist    []string                 `json:"registration_email_suffix_whitelist"`
 	RegistrationEmailDomainQuotaEnabled bool                     `json:"registration_email_domain_quota_enabled"`
@@ -685,6 +690,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 
 	return &PublicSettingsInjectionPayload{
 		RegistrationEnabled:                 settings.RegistrationEnabled,
+		TeamWorkspaceEnabled:                settings.TeamWorkspaceEnabled,
 		EmailVerifyEnabled:                  settings.EmailVerifyEnabled,
 		RegistrationEmailSuffixWhitelist:    settings.RegistrationEmailSuffixWhitelist,
 		RegistrationEmailDomainQuotaEnabled: settings.RegistrationEmailDomainQuotaEnabled,
@@ -756,6 +762,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		ChannelMonitorHideUserRanking:        settings.ChannelMonitorHideUserRanking,
 		VideoStudioEnabled:                   settings.VideoStudioEnabled,
 		CreativeCanvasEnabled:                settings.CreativeCanvasEnabled,
+		PlaygroundEnabled:                    settings.PlaygroundEnabled,
 		AvailableChannelsEnabled:             settings.AvailableChannelsEnabled,
 		SubscriptionEnabled:                  settings.SubscriptionEnabled,
 		ModelPlazaEnabled:                    settings.ModelPlazaEnabled,

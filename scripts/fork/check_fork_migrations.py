@@ -18,7 +18,7 @@ except ModuleNotFoundError:
 MIGRATIONS = "backend/migrations/"
 MANIFESTS = Path(__file__).resolve().parent
 FORK_NAME = re.compile(r"fork_([0-9]{12})_[a-z0-9_]+(?:_notx)?\.sql")
-MAX_HISTORICAL_FORK_MIGRATIONS = 81
+MAX_HISTORICAL_FORK_MIGRATIONS = 83
 
 
 def blobs(ref):

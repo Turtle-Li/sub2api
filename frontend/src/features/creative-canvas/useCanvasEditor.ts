@@ -7,12 +7,18 @@ import {
   getApiErrorMessage,
   getApiErrorStatus,
   isCanvasConflictError,
+  type CanvasDirectorPatchAppliedSummary,
+  type CanvasDirectorPatchRequest,
+  type CanvasStoryboardApplyRequest,
+  type CanvasStoryboardCreatedSummary,
 } from './api'
 import {
   cloneCanvasDocument,
   emptyCanvasDocument,
   isCanvasUuid,
   MAX_BOARD_TITLE_LENGTH,
+  MAX_CANVAS_EDGES,
+  MAX_CANVAS_NODES,
   sanitizeDocument,
 } from './document'
 import { clearCanvasDraftHandoff } from './handoff'
@@ -105,6 +111,7 @@ export function useCanvasEditor() {
   const lastSavedAt = ref('')
   const hasSavedInSession = ref(false)
   const error = ref('')
+  const boardSessionEpoch = ref(0)
 
   let debounceTimer: ReturnType<typeof setTimeout> | null = null
   let maxWaitTimer: ReturnType<typeof setTimeout> | null = null
@@ -174,6 +181,7 @@ export function useCanvasEditor() {
     lastSavedAt.value = ''
     hasSavedInSession.value = false
     resetHistoryBaseline(emptyCanvasDocument())
+    boardSessionEpoch.value += 1
     syncingBaseline = false
   }
 
@@ -216,6 +224,7 @@ export function useCanvasEditor() {
     hasSavedInSession.value = false
     resetHistoryBaseline(cloneCanvasDocument(loaded.document))
     upsertSummary(loaded)
+    boardSessionEpoch.value += 1
     syncingBaseline = false
   }
 
@@ -682,6 +691,409 @@ export function useCanvasEditor() {
     title.value = nextTitle.slice(0, MAX_BOARD_TITLE_LENGTH)
   }
 
+  /**
+   * Applies an AI storyboard blueprint under the editor's single-flight save lock.
+   * - Flushes pending local edits first so the storyboard appends cleanly on the latest revision.
+   * - Guards against board switches, account changes, and concurrent reloads via boardLoadToken.
+   * - Preserves any local edits (title or nodes) made while the POST is in flight.
+   * - Routes 409 conflict and ambiguous network errors into the editor's recovery states.
+   */
+  async function applyStoryboard(
+    buildPayload: (currentBoard: CreativeCanvas) => CanvasStoryboardApplyRequest | null,
+  ): Promise<
+    | { readonly ok: true; readonly created: CanvasStoryboardCreatedSummary }
+    | { readonly ok: false; readonly error: string; readonly conflict?: boolean; readonly unconfirmed?: boolean }
+  > {
+    const ownerId = session.currentUserId()
+    if (ownerId === null || !board.value) {
+      return { ok: false, error: '请先打开一个画布。' }
+    }
+    if (conflict.value) {
+      return { ok: false, error: '画布存在版本冲突，请先重新加载最新画布后再应用分镜。', conflict: true }
+    }
+    if (saveUnconfirmed.value) {
+      return { ok: false, error: '上一次画布保存尚未确认，请先重试保存或重新加载后再应用分镜。', unconfirmed: true }
+    }
+
+    const startToken = boardLoadToken
+    const startBoardId = board.value.id
+
+    while (inFlightSave || needsSync.value) {
+      const saved = await save()
+      if (
+        startToken !== boardLoadToken ||
+        session.currentUserId() !== ownerId ||
+        board.value?.id !== startBoardId
+      ) {
+        return { ok: false, error: '画布已切换，已取消本次分镜写入。' }
+      }
+      if (!saved || conflict.value || saveUnconfirmed.value) {
+        return {
+          ok: false,
+          error: error.value || '请先保存当前画布修改后再应用分镜。',
+          conflict: conflict.value,
+          unconfirmed: saveUnconfirmed.value,
+        }
+      }
+    }
+
+    const baselineBoard = board.value
+    if (
+      !baselineBoard ||
+      baselineBoard.id !== startBoardId ||
+      startToken !== boardLoadToken ||
+      session.currentUserId() !== ownerId
+    ) {
+      return { ok: false, error: '画布已切换，已取消本次分镜写入。' }
+    }
+
+    const payload = buildPayload(baselineBoard)
+    if (!payload) {
+      return { ok: false, error: '分镜蓝图无效，无法写入画布。' }
+    }
+
+    clearAutosaveTimers()
+    const beforeSignature = contentSignature.value
+    const beforeNodeIds = new Set(baselineBoard.document.nodes.map(n => n.id))
+    const beforeEdgeKeys = new Set(
+      baselineBoard.document.edges.map(e => `${e.source}->${e.target}`),
+    )
+
+    let result:
+      | { readonly ok: true; readonly created: CanvasStoryboardCreatedSummary }
+      | { readonly ok: false; readonly error: string; readonly conflict?: boolean; readonly unconfirmed?: boolean } = {
+      ok: false,
+      error: '写入画布失败，请稍后重试。',
+    }
+
+    let flightPromise: Promise<boolean> | null = null
+    flightPromise = (async () => {
+      saving.value = true
+      saveGeneration += 1
+      let singleOk = false
+      try {
+        const res = await creativeCanvasApi.applyStoryboard(baselineBoard.id, payload)
+        if (
+          startToken !== boardLoadToken ||
+          session.currentUserId() !== ownerId ||
+          board.value?.id !== startBoardId
+        ) {
+          result = { ok: false, error: '画布已切换，服务端分镜已写入原画布。' }
+          return false
+        }
+
+        const expectedRevision = baselineBoard.revision + 1
+        if (res.canvas.revision !== expectedRevision) {
+          conflict.value = true
+          saveUnconfirmed.value = false
+          saveErrorKind.value = 'conflict'
+          const msg = '画布在分镜写入期间已被另一标签页更新，请重新加载最新画布后再保存。'
+          error.value = msg
+          result = { ok: false, error: msg, conflict: true }
+          return false
+        }
+
+        const editedInFlight = contentSignature.value !== beforeSignature
+        if (editedInFlight) {
+          const currentLocal = sanitizeDocument(doc.value)
+          const currentLocalNodeIds = new Set(currentLocal.nodes.map(n => n.id))
+          const addedNodes = res.canvas.document.nodes.filter(
+            n => !beforeNodeIds.has(n.id) && !currentLocalNodeIds.has(n.id),
+          )
+          const currentLocalEdgeKeys = new Set(
+            currentLocal.edges.map(e => `${e.source}->${e.target}`),
+          )
+          const addedEdges = res.canvas.document.edges.filter(e => {
+            const key = `${e.source}->${e.target}`
+            return !beforeEdgeKeys.has(key) && !currentLocalEdgeKeys.has(key)
+          })
+          if (
+            currentLocal.nodes.length + addedNodes.length > MAX_CANVAS_NODES ||
+            currentLocal.edges.length + addedEdges.length > MAX_CANVAS_EDGES
+          ) {
+            // Never silently truncate newly committed shots or auto-save a reduced board over the server.
+            conflict.value = true
+            saveUnconfirmed.value = false
+            saveErrorKind.value = 'conflict'
+            const msg = '服务端已写入新分镜，但与请求期间新增的本地内容合计超过画布上限（160 节点 / 320 连线），请重新加载画布核对后再操作。'
+            error.value = msg
+            result = { ok: false, error: msg, conflict: true }
+            return false
+          }
+
+          const merged = sanitizeDocument({
+            viewport: currentLocal.viewport,
+            nodes: [...currentLocal.nodes, ...addedNodes],
+            edges: [...currentLocal.edges, ...addedEdges],
+          })
+          const mergedNodeIds = new Set(merged.nodes.map(n => n.id))
+          const mergedEdgeByKey = new Map(
+            merged.edges.map(e => [`${e.source}->${e.target}`, e]),
+          )
+          const preservedAllAddedNodes = addedNodes.every(n => mergedNodeIds.has(n.id))
+          const preservedAllAddedEdges = addedEdges.every(e => {
+            const kept = mergedEdgeByKey.get(`${e.source}->${e.target}`)
+            return Boolean(
+              kept &&
+                (kept.role ?? '') === (e.role ?? '') &&
+                (kept.take_id ?? '') === (e.take_id ?? ''),
+            )
+          })
+          if (!preservedAllAddedNodes || !preservedAllAddedEdges) {
+            // Never silently drop committed storyboard edges (e.g. when a bound source node was deleted mid-flight).
+            conflict.value = true
+            saveUnconfirmed.value = false
+            saveErrorKind.value = 'conflict'
+            const msg = '服务端已写入新分镜及其素材连线，但与请求期间的本地删除/改线存在冲突，请重新加载画布核对后再保存。'
+            error.value = msg
+            result = { ok: false, error: msg, conflict: true }
+            return false
+          }
+
+          syncingBaseline = true
+          board.value = res.canvas
+          conflict.value = false
+          saveUnconfirmed.value = false
+          saveErrorKind.value = null
+          error.value = ''
+          lastSavedAt.value = res.canvas.updated_at || ''
+          hasSavedInSession.value = true
+          doc.value = merged
+          commit()
+          followUpAfterInFlight = true
+          upsertSummary(res.canvas)
+          syncingBaseline = false
+          singleOk = true
+          result = { ok: true, created: res.created }
+          return true
+        }
+
+        syncingBaseline = true
+        board.value = res.canvas
+        conflict.value = false
+        saveUnconfirmed.value = false
+        saveErrorKind.value = null
+        error.value = ''
+        lastSavedAt.value = res.canvas.updated_at || ''
+        hasSavedInSession.value = true
+        title.value = res.canvas.title
+        doc.value = cloneCanvasDocument(res.canvas.document)
+        commit()
+        upsertSummary(res.canvas)
+        syncingBaseline = false
+        singleOk = true
+        result = { ok: true, created: res.created }
+        return true
+      } catch (err) {
+        if (
+          startToken !== boardLoadToken ||
+          session.currentUserId() !== ownerId ||
+          board.value?.id !== startBoardId
+        ) {
+          result = { ok: false, error: '画布已切换，已取消本次分镜写入。' }
+          return false
+        }
+        if (isCanvasConflictError(err)) {
+          conflict.value = true
+          saveUnconfirmed.value = false
+          saveErrorKind.value = 'conflict'
+          const msg = getApiErrorMessage(err, '画布已在其他标签页更新，请重新加载后再应用分镜。')
+          error.value = msg
+          result = { ok: false, error: msg, conflict: true }
+          return false
+        }
+        const ambiguous = isAmbiguousSaveError(err)
+        if (ambiguous) {
+          saveUnconfirmed.value = true
+          saveErrorKind.value = isLikelyOfflineSaveError(err) ? 'offline' : 'error'
+          const msg = '分镜写入结果尚未确认，请先重新加载核对画布，避免重复追加。'
+          error.value = msg
+          result = { ok: false, error: msg, unconfirmed: true }
+          return false
+        }
+        const msg = getApiErrorMessage(err, '写入画布失败，请稍后重试。')
+        error.value = msg
+        result = { ok: false, error: msg }
+        return false
+      } finally {
+        if (inFlightSave === flightPromise) inFlightSave = null
+        if (startToken === boardLoadToken) saving.value = false
+        reconcileAfterSave(startToken, startBoardId, singleOk)
+      }
+    })()
+
+    inFlightSave = flightPromise
+    await flightPromise
+    return result
+  }
+
+  /**
+   * Applies a structured AI Director patch (node updates, new anchors, appended continuation shots)
+   * under the same single-flight save lock and revision/conflict invariants as applyStoryboard.
+   */
+  async function applyDirectorPatch(
+    buildPayload: (currentBoard: CreativeCanvas) => CanvasDirectorPatchRequest | null,
+  ): Promise<
+    | { readonly ok: true; readonly applied: CanvasDirectorPatchAppliedSummary }
+    | { readonly ok: false; readonly error: string; readonly conflict?: boolean; readonly unconfirmed?: boolean }
+  > {
+    const ownerId = session.currentUserId()
+    if (ownerId === null || !board.value) {
+      return { ok: false, error: '请先打开一个画布。' }
+    }
+    if (conflict.value) {
+      return { ok: false, error: '画布存在版本冲突，请先重新加载最新画布后再应用调整。', conflict: true }
+    }
+    if (saveUnconfirmed.value) {
+      return { ok: false, error: '上一次画布保存尚未确认，请先重试保存或重新加载后再应用调整。', unconfirmed: true }
+    }
+
+    const startToken = boardLoadToken
+    const startBoardId = board.value.id
+
+    while (inFlightSave || needsSync.value) {
+      const saved = await save()
+      if (
+        startToken !== boardLoadToken ||
+        session.currentUserId() !== ownerId ||
+        board.value?.id !== startBoardId
+      ) {
+        return { ok: false, error: '画布已切换，已取消本次调优写入。' }
+      }
+      if (!saved || conflict.value || saveUnconfirmed.value) {
+        return {
+          ok: false,
+          error: error.value || '请先保存当前画布修改后再应用调整。',
+          conflict: conflict.value,
+          unconfirmed: saveUnconfirmed.value,
+        }
+      }
+    }
+
+    const baselineBoard = board.value
+    if (
+      !baselineBoard ||
+      baselineBoard.id !== startBoardId ||
+      startToken !== boardLoadToken ||
+      session.currentUserId() !== ownerId
+    ) {
+      return { ok: false, error: '画布已切换，已取消本次调优写入。' }
+    }
+
+    const payload = buildPayload(baselineBoard)
+    if (!payload) {
+      return { ok: false, error: '未选中有效的调优或续写项。' }
+    }
+
+    clearAutosaveTimers()
+    const beforeSignature = contentSignature.value
+
+    let result:
+      | { readonly ok: true; readonly applied: CanvasDirectorPatchAppliedSummary }
+      | { readonly ok: false; readonly error: string; readonly conflict?: boolean; readonly unconfirmed?: boolean } = {
+      ok: false,
+      error: '应用画布调整失败，请稍后重试。',
+    }
+
+    let flightPromise: Promise<boolean> | null = null
+    flightPromise = (async () => {
+      saving.value = true
+      saveGeneration += 1
+      let singleOk = false
+      try {
+        const res = await creativeCanvasApi.applyDirectorPatch(baselineBoard.id, payload)
+        if (
+          startToken !== boardLoadToken ||
+          session.currentUserId() !== ownerId ||
+          board.value?.id !== startBoardId
+        ) {
+          result = { ok: false, error: '画布已切换，服务端调整已写入原画布。' }
+          return false
+        }
+
+        const expectedRevision = baselineBoard.revision + 1
+        if (res.canvas.revision !== expectedRevision) {
+          conflict.value = true
+          saveUnconfirmed.value = false
+          saveErrorKind.value = 'conflict'
+          const msg = '画布在调优写入期间已被另一标签页更新，请重新加载最新画布。'
+          error.value = msg
+          result = { ok: false, error: msg, conflict: true }
+          return false
+        }
+
+        const editedInFlight = contentSignature.value !== beforeSignature
+        if (editedInFlight) {
+          // Patch mutates existing nodes and group geometry; fail closed into conflict rather than
+          // risking silent overwrite of concurrent local edits.
+          conflict.value = true
+          saveUnconfirmed.value = false
+          saveErrorKind.value = 'conflict'
+          const msg = '服务端已应用 AI 调优，但写入期间画布有新的本地修改，请重新加载画布核对后再继续。'
+          error.value = msg
+          result = { ok: false, error: msg, conflict: true }
+          return false
+        }
+
+        syncingBaseline = true
+        board.value = res.canvas
+        conflict.value = false
+        saveUnconfirmed.value = false
+        saveErrorKind.value = null
+        error.value = ''
+        lastSavedAt.value = res.canvas.updated_at || ''
+        hasSavedInSession.value = true
+        title.value = res.canvas.title
+        doc.value = cloneCanvasDocument(res.canvas.document)
+        commit()
+        upsertSummary(res.canvas)
+        syncingBaseline = false
+        singleOk = true
+        result = { ok: true, applied: res.applied }
+        return true
+      } catch (err) {
+        if (
+          startToken !== boardLoadToken ||
+          session.currentUserId() !== ownerId ||
+          board.value?.id !== startBoardId
+        ) {
+          result = { ok: false, error: '画布已切换，已取消本次调优写入。' }
+          return false
+        }
+        if (isCanvasConflictError(err)) {
+          conflict.value = true
+          saveUnconfirmed.value = false
+          saveErrorKind.value = 'conflict'
+          const msg = getApiErrorMessage(err, '画布已在其他标签页更新，请重新加载后再应用调整。')
+          error.value = msg
+          result = { ok: false, error: msg, conflict: true }
+          return false
+        }
+        const ambiguous = isAmbiguousSaveError(err)
+        if (ambiguous) {
+          saveUnconfirmed.value = true
+          saveErrorKind.value = isLikelyOfflineSaveError(err) ? 'offline' : 'error'
+          const msg = '调优写入结果尚未确认，请先重新加载核对画布，避免重复追加。'
+          error.value = msg
+          result = { ok: false, error: msg, unconfirmed: true }
+          return false
+        }
+        const msg = getApiErrorMessage(err, '应用画布调整失败，请稍后重试。')
+        error.value = msg
+        result = { ok: false, error: msg }
+        return false
+      } finally {
+        if (inFlightSave === flightPromise) inFlightSave = null
+        if (startToken === boardLoadToken) saving.value = false
+        reconcileAfterSave(startToken, startBoardId, singleOk)
+      }
+    })()
+
+    inFlightSave = flightPromise
+    await flightPromise
+    return result
+  }
+
   const { toStudio } = useCanvasHandoff({
     board,
     doc,
@@ -710,6 +1122,7 @@ export function useCanvasEditor() {
     lastSavedAt,
     hasSavedInSession,
     error,
+    boardSessionEpoch,
     canUndo,
     canRedo,
     open,
@@ -719,6 +1132,8 @@ export function useCanvasEditor() {
     save,
     removeBoard,
     rename,
+    applyStoryboard,
+    applyDirectorPatch,
     commit,
     undo,
     redo,

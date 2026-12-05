@@ -741,3 +741,22 @@ export interface AdminBonusBucketsPage {
   page: number
   page_size: number
 }
+
+export interface AdminRewardGrantItem {
+  date: string
+  source_type: string
+  granted_credits: string
+}
+
+export interface AdminBonusCostCurrencySummary {
+  currency: string
+  bonus_usage_credits: string
+  bonus_upstream_cost: string
+  bonus_upstream_cost_by_source: Record<string, string>
+}
+
+export interface AdminBonusCostLedgerResponse {
+  global_reward_grants: AdminRewardGrantItem[]
+  bonus_cost_summary: AdminBonusCostCurrencySummary[]
+  completed_dates: string[]
+}

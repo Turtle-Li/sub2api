@@ -384,6 +384,13 @@
                   </li>
                 </ul>
               </details>
+              <UnpricedModelsLookupPanel
+                v-if="displayPreview.ready && displayPreview.unpricedModels.length"
+                :models="displayPreview.unpricedModels"
+                :platform="section.platform"
+                :disabled="submitting"
+                @apply="applyUnpricedLookupEntries(section.platform, $event)"
+              />
             </div>
 
             <!-- Web Search Emulation (platform whitelist, hidden when global disabled) -->
@@ -715,6 +722,7 @@ import Icon from '@/components/icons/Icon.vue'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import PricingEntryCard from '@/components/admin/channel/PricingEntryCard.vue'
+import UnpricedModelsLookupPanel from '@/components/admin/channel/UnpricedModelsLookupPanel.vue'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useKeyedDebouncedSearch } from '@/composables/useKeyedDebouncedSearch'
 
@@ -849,7 +857,7 @@ function platformDisplayFeature(platform: string) {
 }
 
 function createDisplayPreview(platform: string) {
-  const preview = shallowRef<{ signature: string; models: DisplayModelsByGroup; previous: DisplayModelsByGroup } | null>(null)
+  const preview = shallowRef<{ signature: string; models: DisplayModelsByGroup; previous: DisplayModelsByGroup; unpriced: string[] } | null>(null)
   const inFlight = shallowRef<AbortController | null>(null)
   const loading = computed(() => inFlight.value !== null)
   const error = ref('')
@@ -906,7 +914,8 @@ function createDisplayPreview(platform: string) {
         preview.value = {
           signature: requestedSignature,
           models: result.models_by_group,
-          previous: result.previous_models_by_group
+          previous: result.previous_models_by_group ?? {},
+          unpriced: result.unpriced_models ?? []
         }
       }
     } catch (cause: unknown) {
@@ -916,8 +925,18 @@ function createDisplayPreview(platform: string) {
     }
   }
 
+  const unpricedModels = computed(() => {
+    if (!preview.value || stale.value || !preview.value.unpriced.length) return []
+    const section = form.platforms.find(item => item.enabled && item.platform === platform)
+    const configured = new Set<string>()
+    for (const entry of section?.model_pricing ?? []) {
+      for (const m of entry.models) configured.add(m.trim().toLowerCase())
+    }
+    return preview.value.unpriced.filter(m => !configured.has(m.trim().toLowerCase()))
+  })
+
   const models = computed(() => ready.value && preview.value && Object.keys(preview.value.models).length ? preview.value.models : undefined)
-  return reactive({ loading, ready, stale, error, changes, totals, models, load, clear })
+  return reactive({ loading, ready, stale, error, changes, totals, models, unpricedModels, load, clear })
 }
 
 const displayPreviews = shallowReactive<Record<string, ReturnType<typeof createDisplayPreview>>>({})
@@ -1109,6 +1128,20 @@ function updatePricingEntry(sectionIdx: number, idx: number, updated: PricingFor
 
 function removePricingEntry(sectionIdx: number, idx: number) {
   form.platforms[sectionIdx].model_pricing.splice(idx, 1)
+}
+
+function applyUnpricedLookupEntries(platform: string, payload: { entries: PricingFormEntry[]; savedToGlobal: boolean }) {
+  const section = form.platforms.find(item => item.platform === platform)
+  if (!section || !payload.entries.length) return
+  for (const entry of payload.entries) {
+    section.model_pricing.push(entry)
+  }
+  appStore.showSuccess(
+    t(payload.savedToGlobal ? 'admin.pricingLookup.appliedAndSavedGlobal' : 'admin.pricingLookup.appliedToChannel', {
+      count: payload.entries.length
+    })
+  )
+  void displayPreviews[section.platform]?.load()
 }
 
 // ── Model Mapping helpers ──

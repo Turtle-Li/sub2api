@@ -45,6 +45,8 @@ type APIKey struct {
 	UpdatedAt           time.Time
 	User                *User
 	Group               *Group
+	Team                *APIKeyTeamSnapshot      `json:"-"`
+	TeamAttribution     *ResolvedTeamAttribution `json:"-"`
 	CurrentConcurrency  int
 
 	// Quota fields

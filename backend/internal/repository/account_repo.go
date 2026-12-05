@@ -2623,12 +2623,26 @@ func (r *accountRepository) schedulerCacheMutationDeferred(ctx context.Context) 
 }
 
 func (r *accountRepository) ClearError(ctx context.Context, id int64) error {
+	return r.clearError(ctx, id, nil)
+}
+
+var errScheduledRecoveryAccountChanged = errors.New("account changed during scheduled test recovery")
+
+func (r *accountRepository) ClearErrorForScheduledTest(ctx context.Context, account *service.Account) (bool, error) {
+	err := r.clearError(ctx, account.ID, account)
+	if errors.Is(err, errScheduledRecoveryAccountChanged) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (r *accountRepository) clearError(ctx context.Context, id int64, observed *service.Account) error {
 	if r == nil || r.client == nil || id <= 0 {
 		return service.ErrAccountNotFound
 	}
 
 	if scoped := r.accountTransactionScope(ctx); scoped != r {
-		return scoped.ClearError(ctx, id)
+		return scoped.clearError(ctx, id, observed)
 	}
 
 	baseCtx := ctx
@@ -2694,12 +2708,16 @@ func (r *accountRepository) ClearError(ctx context.Context, id int64) error {
 	if err := enforcePersistedOpenAIFixedEgressRelation(ctx, client, account); err != nil {
 		return err
 	}
-	if _, err := client.Account.Update().
-		Where(dbaccount.IDEQ(id)).
-		SetStatus(service.StatusActive).
-		SetErrorMessage("").
-		Save(ctx); err != nil {
+	builder := client.Account.Update().Where(dbaccount.IDEQ(id)).SetStatus(service.StatusActive).SetErrorMessage("")
+	if observed != nil {
+		builder.Where(dbaccount.StatusEQ(service.StatusError), dbaccount.UpdatedAtEQ(observed.UpdatedAt))
+	}
+	updated, err := builder.Save(ctx)
+	if err != nil {
 		return translatePersistenceError(err, service.ErrAccountNotFound, nil)
+	}
+	if observed != nil && updated == 0 {
+		return errScheduledRecoveryAccountChanged
 	}
 	if err := enqueueSchedulerOutbox(ctx, client, service.SchedulerOutboxEventAccountChanged, &id, nil, nil); err != nil {
 		return err
@@ -3449,6 +3467,39 @@ func (r *accountRepository) ClearRateLimit(ctx context.Context, id int64) error 
 	}
 	r.syncSchedulerAccountSnapshot(ctx, id)
 	return nil
+}
+
+// ClearRateLimitsForScheduledTest only releases the limits observed after a
+// successful probe; overload and independent temporary blocks stay intact.
+func (r *accountRepository) ClearRateLimitsForScheduledTest(ctx context.Context, account *service.Account, global, model bool) (bool, error) {
+	if !global && !model {
+		return false, nil
+	}
+	scopes, err := json.Marshal(account.Extra["model_rate_limits"])
+	if err != nil {
+		return false, err
+	}
+	result, err := clientFromContext(ctx, r.client).ExecContext(ctx, `
+  UPDATE accounts SET
+   rate_limited_at = CASE WHEN $2 AND rate_limit_reset_at = $3 AND rate_limit_reset_at > NOW() THEN NULL ELSE rate_limited_at END,
+   rate_limit_reset_at = CASE WHEN $2 AND rate_limit_reset_at = $3 AND rate_limit_reset_at > NOW() THEN NULL ELSE rate_limit_reset_at END,
+   extra = CASE WHEN $4 AND extra->'model_rate_limits' = $5::jsonb THEN extra - 'model_rate_limits' ELSE extra END,
+   updated_at = NOW()
+  WHERE id = $1 AND deleted_at IS NULL AND status IN ($6,$7)
+    AND (($2 AND rate_limit_reset_at = $3 AND rate_limit_reset_at > NOW()) OR ($4 AND extra->'model_rate_limits' = $5::jsonb))`,
+		account.ID, global, account.RateLimitResetAt, model, string(scopes), service.StatusActive, service.StatusError)
+	if err != nil {
+		return false, err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil || changed == 0 {
+		return false, err
+	}
+	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &account.ID, nil, nil); err != nil {
+		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue scheduled rate limit recovery failed: account=%d err=%v", account.ID, err)
+	}
+	r.syncSchedulerAccountSnapshot(ctx, account.ID)
+	return true, nil
 }
 
 func (r *accountRepository) ClearAntigravityQuotaScopes(ctx context.Context, id int64) error {

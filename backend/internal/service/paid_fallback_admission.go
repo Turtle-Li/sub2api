@@ -11,7 +11,13 @@ func paidFallbackInvalidRate(account *Account) bool {
 
 func refreshPaidFallbackAdmission(ctx context.Context, selected *Account) (*Account, bool) {
 	permit, _ := ctx.Value(paidFallbackPermitKey{}).(*paidFallbackPermit)
-	if permit == nil || permit.gateway == nil || selected == nil || !selected.IsPaidFallback() {
+	if permit == nil || selected == nil || !selected.IsPaidFallback() {
+		return selected, true
+	}
+	if permit.claudeGateway != nil {
+		return permit.claudeGateway.refreshClaudePaidFallbackAdmission(ctx, permit, selected)
+	}
+	if permit.gateway == nil {
 		return selected, true
 	}
 	s := permit.gateway

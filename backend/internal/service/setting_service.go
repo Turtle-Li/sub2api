@@ -164,6 +164,9 @@ type SettingService struct {
 	pricingCurrencySettingsCache atomic.Value // *cachedPricingCurrencySettings
 	pricingCurrencySettingsSF    singleflight.Group
 
+	modelPricingLookup         *ModelPricingLookupService
+	onCustomModelPricingChange func(entries map[string]CustomModelPricingEntry, usdToCNYRate float64)
+
 	// openAIModelBillingSettingsCache keeps per-model hidden consumption
 	// multipliers out of the billing hot path's database calls. Updates store a
 	// fresh entry immediately; other processes refresh within the short TTL.

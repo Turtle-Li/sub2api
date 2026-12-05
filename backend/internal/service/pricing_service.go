@@ -339,12 +339,16 @@ type LiteLLMRawEntry struct {
 
 // PricingService 动态价格服务
 type PricingService struct {
-	cfg          *config.Config
-	remoteClient PricingRemoteClient
-	mu           sync.RWMutex
-	pricingData  map[string]*LiteLLMModelPricing
-	lastUpdated  time.Time
-	localHash    string
+	cfg                 *config.Config
+	remoteClient        PricingRemoteClient
+	mu                  sync.RWMutex
+	pricingData         map[string]*LiteLLMModelPricing
+	basePricingData     map[string]*LiteLLMModelPricing
+	dynamicOverrides    map[string]*LiteLLMModelPricing
+	dynamicCNYOverrides map[string]*ModelPricing
+	lookupService       *ModelPricingLookupService
+	lastUpdated         time.Time
+	localHash           string
 	// fallback/override 文件在最近一次成功重建时的内容指纹，定时器据此判断是否
 	// 需要从本地目录缓存重建叠加层。
 	customFilesHash string
@@ -352,6 +356,102 @@ type PricingService struct {
 	// 停止信号
 	stopCh chan struct{}
 	wg     sync.WaitGroup
+}
+
+// SetModelPricingLookupService attaches the automatic model pricing lookup service.
+func (s *PricingService) SetModelPricingLookupService(lookup *ModelPricingLookupService) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.lookupService = lookup
+	s.mu.Unlock()
+}
+
+// ModelPricingLookupService returns the attached lookup service, if configured.
+func (s *PricingService) ModelPricingLookupService() *ModelPricingLookupService {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.lookupService
+}
+
+// SetDynamicPricingOverrides replaces the runtime DB-backed custom default
+// model pricing layer and immediately rebuilds the effective pricing map.
+func (s *PricingService) SetDynamicPricingOverrides(entries map[string]CustomModelPricingEntry, usdToCNYRate float64) {
+	if s == nil {
+		return
+	}
+	nextDynamic := make(map[string]*LiteLLMModelPricing, len(entries))
+	nextCNY := make(map[string]*ModelPricing)
+	for key, entry := range entries {
+		normKey := strings.ToLower(strings.TrimSpace(entry.Model))
+		if normKey == "" {
+			normKey = strings.ToLower(strings.TrimSpace(key))
+		}
+		if normKey == "" {
+			continue
+		}
+		nextDynamic[normKey] = entry.toLiteLLMPricing(usdToCNYRate)
+		if cny := entry.toNativeCNYModelPricing(); cny != nil {
+			nextCNY[normKey] = cny
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.basePricingData == nil {
+		s.basePricingData = make(map[string]*LiteLLMModelPricing, len(s.pricingData))
+		maps.Copy(s.basePricingData, s.pricingData)
+	}
+	s.dynamicOverrides = nextDynamic
+	s.dynamicCNYOverrides = nextCNY
+	merged := make(map[string]*LiteLLMModelPricing, len(s.basePricingData)+len(s.dynamicOverrides))
+	maps.Copy(merged, s.basePricingData)
+	maps.Copy(merged, s.dynamicOverrides)
+	s.pricingData = merged
+}
+
+// GetCustomCNYPricing returns a native CNY pricing card saved in the runtime
+// custom default pricing overlay, preserving exact authored CNY numbers.
+func (s *PricingService) GetCustomCNYPricing(modelName string) *ModelPricing {
+	if s == nil {
+		return nil
+	}
+	key := strings.ToLower(strings.TrimSpace(modelName))
+	if key == "" {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.dynamicCNYOverrides) == 0 {
+		return nil
+	}
+	if card, ok := s.dynamicCNYOverrides[key]; ok && card != nil {
+		cp := *card
+		return &cp
+	}
+	for _, candidate := range s.buildModelLookupCandidates(key) {
+		if card, ok := s.dynamicCNYOverrides[candidate]; ok && card != nil {
+			cp := *card
+			return &cp
+		}
+	}
+	return nil
+}
+
+func (s *PricingService) applyDynamicOverridesLocked(base map[string]*LiteLLMModelPricing) map[string]*LiteLLMModelPricing {
+	s.basePricingData = make(map[string]*LiteLLMModelPricing, len(base))
+	maps.Copy(s.basePricingData, base)
+	if len(s.dynamicOverrides) == 0 {
+		return base
+	}
+	merged := make(map[string]*LiteLLMModelPricing, len(base)+len(s.dynamicOverrides))
+	maps.Copy(merged, base)
+	maps.Copy(merged, s.dynamicOverrides)
+	return merged
 }
 
 // NewPricingService 创建价格服务
@@ -650,8 +750,9 @@ func (s *PricingService) reloadCustomPricingLayers() error {
 	}
 
 	s.mu.Lock()
-	warnDroppedLongContextLadders(s.pricingData, data)
-	s.pricingData = data
+	effectiveData := s.applyDynamicOverridesLocked(data)
+	warnDroppedLongContextLadders(s.pricingData, effectiveData)
+	s.pricingData = effectiveData
 	s.customFilesHash = fingerprint
 	s.mu.Unlock()
 
@@ -717,8 +818,9 @@ func (s *PricingService) downloadPricingData() error {
 
 	// 更新内存数据
 	s.mu.Lock()
-	warnDroppedLongContextLadders(s.pricingData, data)
-	s.pricingData = data
+	effectiveData := s.applyDynamicOverridesLocked(data)
+	warnDroppedLongContextLadders(s.pricingData, effectiveData)
+	s.pricingData = effectiveData
 	s.lastUpdated = time.Now()
 	s.localHash = syncHash
 	s.customFilesHash = customFilesHash
@@ -1164,8 +1266,9 @@ func (s *PricingService) loadPricingData(filePath string) error {
 	hashStr := hex.EncodeToString(hash[:])
 
 	s.mu.Lock()
-	warnDroppedLongContextLadders(s.pricingData, pricingData)
-	s.pricingData = pricingData
+	effectiveData := s.applyDynamicOverridesLocked(pricingData)
+	warnDroppedLongContextLadders(s.pricingData, effectiveData)
+	s.pricingData = effectiveData
 	s.localHash = hashStr
 	s.customFilesHash = customFilesHash
 

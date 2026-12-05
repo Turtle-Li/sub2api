@@ -577,6 +577,12 @@ func (r *userRepository) ListWithFilters(ctx context.Context, params pagination.
 	}
 
 	q := r.client.User.Query()
+	if r.client.Driver().Dialect() == dialect.Postgres {
+		q.Where(func(s *entsql.Selector) {
+			p := entsql.Table("team_principals")
+			s.Where(entsql.NotExists(entsql.Select(p.C("user_id")).From(p).Where(entsql.ColumnsEQ(p.C("user_id"), s.C(dbuser.FieldID)))))
+		})
+	}
 
 	if filters.Status != "" {
 		q = q.Where(dbuser.StatusEQ(filters.Status))
@@ -889,6 +895,7 @@ func (r *userRepository) UpdateBalance(ctx context.Context, id int64, amount flo
 	client := clientFromContext(ctx, r.client)
 	update := client.User.Update().Where(dbuser.IDEQ(id)).AddBalance(amount)
 	funding, hasFunding := service.PaymentWalletFundingFromContext(ctx)
+	var balanceBefore float64
 	if hasFunding {
 		if funding.UserID != id || amount <= 0 || math.Abs(amount-(funding.PaidCredit+funding.GiftCredit)) > 0.00000001 {
 			return errors.New("payment wallet funding does not match balance credit")
@@ -913,6 +920,7 @@ func (r *userRepository) UpdateBalance(ctx context.Context, id int64, amount flo
 		if err != nil {
 			return translatePersistenceError(err, service.ErrUserNotFound, nil)
 		}
+		balanceBefore = current.Balance
 
 		// Historical accounts may carry a negative balance. New credit first
 		// repays that debt from paid principal; only the surviving paid part is
@@ -939,6 +947,11 @@ func (r *userRepository) UpdateBalance(ctx context.Context, id int64, amount flo
 	if hasFunding {
 		if err := service.RecordPaymentWalletFunding(ctx, client, funding); err != nil {
 			return fmt.Errorf("record payment wallet funding: %w", err)
+		}
+		if client.Driver().Dialect() == dialect.Postgres {
+			if err := recordTeamRechargeFunding(ctx, client, funding, amount, balanceBefore); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -1190,6 +1203,9 @@ func (r *userRepository) BatchSetConcurrency(ctx context.Context, userIDs []int6
 	if len(userIDs) == 0 {
 		return 0, nil
 	}
+	if err := r.rejectTeamPrincipalIDs(ctx, userIDs); err != nil {
+		return 0, err
+	}
 	if value < 0 {
 		value = 0
 	}
@@ -1220,6 +1236,9 @@ func (r *userRepository) BatchAddConcurrency(ctx context.Context, userIDs []int6
 	if len(userIDs) == 0 {
 		return 0, nil
 	}
+	if err := r.rejectTeamPrincipalIDs(ctx, userIDs); err != nil {
+		return 0, err
+	}
 	client := clientFromContext(ctx, r.client)
 	if client.Driver().Dialect() == dialect.Postgres {
 		var affected int
@@ -1246,6 +1265,9 @@ func (r *userRepository) BatchAddConcurrency(ctx context.Context, userIDs []int6
 func (r *userRepository) BatchUpdateLimits(ctx context.Context, userIDs []int64, concurrency, rpmLimit *int) (int, error) {
 	if len(userIDs) == 0 || (concurrency == nil && rpmLimit == nil) {
 		return 0, nil
+	}
+	if err := r.rejectTeamPrincipalIDs(ctx, userIDs); err != nil {
+		return 0, err
 	}
 
 	if concurrency != nil && clientFromContext(ctx, r.client).Driver().Dialect() == dialect.Postgres {

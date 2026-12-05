@@ -129,44 +129,44 @@ export function useCanvasHandoff(deps: CanvasHandoffDeps) {
     return { draft, lineage, expectsSourceImage, expectsTailFrame }
   }
 
-  async function toStudio(draftId: string): Promise<void> {
+  async function toStudio(draftId: string): Promise<boolean> {
     const userId = deps.currentUserId()
     if (userId === null) {
       deps.error.value = '请先登录创作画布。'
-      return
+      return false
     }
     if (!deps.board.value) {
       deps.error.value = '请先打开一个画布。'
-      return
+      return false
     }
     if (deps.conflict.value) {
       deps.error.value = '画布存在版本冲突，请先解决冲突再进入视频工作台。'
-      return
+      return false
     }
     const hasPendingSync = () =>
       Boolean(deps.dirty.value || deps.saving?.value || deps.saveUnconfirmed?.value)
-    if (!validateDraft(deps.board.value, deps.doc.value, draftId, !hasPendingSync())) return
+    if (!validateDraft(deps.board.value, deps.doc.value, draftId, !hasPendingSync())) return false
 
     while (hasPendingSync()) {
       const ok = await deps.save()
-      if (!ok) return
-      if (deps.conflict.value) return
+      if (!ok) return false
+      if (deps.conflict.value) return false
     }
 
     if (deps.currentUserId() !== userId) {
       deps.error.value = '登录账号已变更，无法交接画布草稿。'
-      return
+      return false
     }
     const savedBoard = deps.board.value
-    if (!savedBoard || deps.conflict.value) return
+    if (!savedBoard || deps.conflict.value) return false
     if (deps.dirty.value || deps.saveUnconfirmed?.value) {
       deps.error.value = deps.saveUnconfirmed?.value
         ? '画布保存结果尚未确认，请先重试核验后再进入视频工作台。'
         : '保存期间画布有新修改，请再次保存后再进入视频工作台。'
-      return
+      return false
     }
     const verified = validateDraft(savedBoard, deps.doc.value, draftId, true)
-    if (!verified) return
+    if (!verified) return false
 
     try {
       stageCanvasDraftHandoff(userId, {
@@ -180,12 +180,16 @@ export function useCanvasHandoff(deps: CanvasHandoffDeps) {
         expectsTailFrame: verified.expectsTailFrame,
         continuationMode: verified.lineage.mode,
       })
-      await deps.router.push({
+      const navFailure = await deps.router.push({
         path: '/video-studio',
         query: { canvas: savedBoard.id, node: verified.draft.id },
       })
+      if (navFailure) return false
+      const currentPath = deps.router.currentRoute?.value?.path
+      return currentPath ? currentPath === '/video-studio' : true
     } catch (err) {
       deps.error.value = getApiErrorMessage(err, '进入视频工作台失败，请稍后重试。')
+      return false
     }
   }
 

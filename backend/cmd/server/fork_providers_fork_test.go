@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/forkext"
+	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
@@ -16,13 +17,13 @@ import (
 )
 
 func TestProvideForkWorkersPhases(t *testing.T) {
-	empty := provideForkWorkers(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	empty := provideForkWorkers(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	require.Empty(t, empty.Steps(forkext.StageParallel))
 	require.Empty(t, empty.Steps(forkext.StagePreInfra))
 	registry := provideForkWorkers(&service.SubscriptionCacheInvalidationWorker{}, &service.ModelTraceService{},
 		&service.OperationalAlerts{}, &service.MediaCloudService{}, &service.CardCollectionService{}, &service.RewardsService{},
 		&service.PaymentRefundReconciliationService{}, &service.ProxyTimezoneBackfillService{}, &service.PaymentMonthlyResetCardDeliveryService{},
-		&service.InvoiceNotificationService{}, &service.ShopNotificationService{}, &service.FeishuPaymentIncidentService{},
+		&service.InvoiceNotificationService{}, &repository.TeamBudgetAlertWorker{}, &service.ShopNotificationService{}, &service.FeishuPaymentIncidentService{},
 		&service.PaidFallbackOpsService{}, &service.ChannelMonitorV3GroupProber{})
 	names := func(stage forkext.StopStage) []string {
 		var result []string
@@ -34,7 +35,7 @@ func TestProvideForkWorkersPhases(t *testing.T) {
 	}
 	require.Equal(t, []string{"SubscriptionCacheInvalidationWorker", "ProxyTimezoneBackfillService", "MediaCloudService",
 		"ModelTraceService", "PaymentMonthlyResetCardDeliveryService", "PaymentRefundReconciliationService", "InvoiceNotificationService",
-		"ShopNotificationService", "OperationalAlerts", "FeishuPaymentIncidentService", "PaidFallbackOpsService",
+		"TeamBudgetAlertWorker", "ShopNotificationService", "OperationalAlerts", "FeishuPaymentIncidentService", "PaidFallbackOpsService",
 		"ChannelMonitorV3GroupProber", "RewardsService"}, names(forkext.StageParallel))
 	require.Equal(t, []string{"CardCollectionService"}, names(forkext.StagePreInfra))
 }

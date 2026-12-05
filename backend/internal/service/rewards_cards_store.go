@@ -156,6 +156,13 @@ func (s *CardCollectionService) runCardMutation(ctx context.Context, uid int64, 
 	if _, err = tx.ExecContext(ctx, `SET LOCAL lock_timeout = '1s'; SET LOCAL statement_timeout = '3s'`); err != nil {
 		return err
 	}
+	var team bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM team_principals WHERE user_id=$1)`, uid).Scan(&team); err != nil {
+		return err
+	}
+	if team {
+		return ErrTeamPrincipalProtected
+	}
 	var policyRevision int64
 	if lockPolicy {
 		// Check-in takes the config lock before crediting the card wallet. Keep that

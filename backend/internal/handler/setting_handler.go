@@ -48,6 +48,7 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 
 	response.Success(c, dto.PublicSettings{
 		RegistrationEnabled:                 settings.RegistrationEnabled,
+		TeamWorkspaceEnabled:                settings.TeamWorkspaceEnabled,
 		EmailVerifyEnabled:                  settings.EmailVerifyEnabled,
 		ForceEmailOnThirdPartySignup:        settings.ForceEmailOnThirdPartySignup,
 		RegistrationEmailSuffixWhitelist:    settings.RegistrationEmailSuffixWhitelist,
@@ -121,6 +122,7 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 
 		VideoStudioEnabled:       settings.VideoStudioEnabled,
 		CreativeCanvasEnabled:    settings.CreativeCanvasEnabled,
+		PlaygroundEnabled:        settings.PlaygroundEnabled,
 		AvailableChannelsEnabled: settings.AvailableChannelsEnabled,
 		SubscriptionEnabled:      settings.SubscriptionEnabled,
 

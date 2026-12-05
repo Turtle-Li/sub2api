@@ -94,6 +94,7 @@ type OpenAIEndpointCapability string
 const openAILongContextBillingEnabledKey = "openai_long_context_billing_enabled"
 
 const (
+	OpenAIEndpointCapabilityCompletions     OpenAIEndpointCapability = "completions"
 	OpenAIEndpointCapabilityChatCompletions OpenAIEndpointCapability = "chat_completions"
 	OpenAIEndpointCapabilityEmbeddings      OpenAIEndpointCapability = "embeddings"
 	OpenAIEndpointCapabilityAlphaSearch     OpenAIEndpointCapability = "alpha_search"
@@ -2018,6 +2019,9 @@ func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapa
 	}
 	if a.IsMuseMediaOnly() {
 		return false
+	}
+	if capability == OpenAIEndpointCapabilityCompletions {
+		return a.Platform == PlatformOpenAI && a.Type == AccountTypeAPIKey && !a.IsPaidFallback()
 	}
 	if capability == OpenAIEndpointCapabilityGoodPutVideo {
 		return a.supportsGoodPutVideo()

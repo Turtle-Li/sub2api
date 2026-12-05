@@ -177,7 +177,7 @@ func (s *PasskeyService) BeginRegistration(
 	if err != nil {
 		return nil, "", err
 	}
-	if !user.IsActive() {
+	if !user.IsActive() || IsTeamPrincipalEmail(user.Email) {
 		return nil, "", ErrUserNotActive
 	}
 	if err = verifyPasskeyPassword(user, password); err != nil {
@@ -306,7 +306,7 @@ func (s *PasskeyService) FinishLogin(
 			return nil, ErrPasskeyVerify
 		}
 		account, lookupErr := s.userRepo.GetByID(ctx, record.UserID)
-		if lookupErr != nil || account == nil || !account.IsActive() {
+		if lookupErr != nil || account == nil || !account.IsActive() || IsTeamPrincipalEmail(account.Email) {
 			return nil, ErrPasskeyVerify
 		}
 		return s.loadWebAuthnUser(ctx, account, record.UserHandle)
@@ -367,6 +367,9 @@ func (s *PasskeyService) loadWebAuthnUser(
 	user *User,
 	handle []byte,
 ) (*passkeyUser, error) {
+	if user == nil || IsTeamPrincipalEmail(user.Email) {
+		return nil, ErrPasskeyVerify
+	}
 	records, err := s.repo.ListByUserID(ctx, user.ID)
 	if err != nil {
 		return nil, err

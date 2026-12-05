@@ -3,7 +3,6 @@ import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { initI18n } from '@/i18n'
 import { apiClient } from '@/api/client'
-import { keysAPI } from '@/api/keys'
 import StudioAgentGuide from './StudioAgentGuide.vue'
 import { useAppStore } from '@/stores/app'
 import type { ApiKey } from '@/types'
@@ -12,19 +11,12 @@ import { studioGuide, type StudioGuideKind } from './guides'
 vi.mock('@/api/client', () => ({
   apiClient: {
     get: vi.fn(),
-  },
-}))
-
-vi.mock('@/api/keys', () => ({
-  keysAPI: {
-    list: vi.fn(),
-    create: vi.fn(),
+    post: vi.fn(),
   },
 }))
 
 const mockApiGet = vi.mocked(apiClient.get)
-const mockKeysList = vi.mocked(keysAPI.list)
-const mockKeysCreate = vi.mocked(keysAPI.create)
+const mockApiPost = vi.mocked(apiClient.post)
 
 const base = 'https://gateway.example/v1'
 let wrapper: VueWrapper | undefined
@@ -57,14 +49,17 @@ function dialogButton(label: string) {
   return node!
 }
 
+function findDialogButton(label: string) {
+  return [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+    .find(button => button.textContent?.trim() === label)
+}
+
 beforeAll(() => initI18n())
 beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(() => { throw new Error('guide must be local') }))
   mockApiGet.mockReset()
-  mockKeysList.mockReset()
-  mockKeysCreate.mockReset()
-  mockApiGet.mockResolvedValue({ data: { channels: [] } })
-  mockKeysList.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 10, pages: 0 })
+  mockApiPost.mockReset()
+  mockApiGet.mockResolvedValue({ data: { channels: [], target_channel: null, plain_key: null } })
 })
 afterEach(() => {
   wrapper?.unmount()
@@ -76,11 +71,26 @@ afterEach(() => {
 describe.each(['image', 'video'] as const)('%s studio guide dialog', kind => {
   const label = kind === 'image' ? '生图' : '生视频'
 
-  it('renders clean compact two-step UI without raw skill textarea, .env CLI instructions, or sub2 text', async () => {
+  it('never renders a group selector, raw skill textarea, .env CLI instructions, or sub2 text', async () => {
+    const unifiedGroupId = kind === 'image' ? 45 : 50
+    mockApiGet.mockResolvedValue({
+      data: {
+        channels: [
+          { id: unifiedGroupId, name: label, recommended: true },
+          { id: unifiedGroupId + 1, name: `${label}其他分组` },
+        ],
+        target_channel: { id: unifiedGroupId, name: label, recommended: true },
+        plain_key: null,
+      },
+    })
+
     await open(kind)
     expect(wrapper!.text()).toContain('接入 AI')
     const dialog = document.querySelector('[role="dialog"]')!
     expect(dialog.querySelector('textarea')).toBeNull()
+    expect(dialog.querySelector('select')).toBeNull()
+    expect(dialog.querySelector('button.lg-select-trigger')).toBeNull()
+    expect(dialog.textContent).not.toContain(`${label}其他分组`)
     expect(dialog.querySelector('a[href="/keys"]')).not.toBeNull()
     expect(dialog.textContent).toContain('准备 API Key')
     expect(dialog.textContent).toContain('发送 Skill 给 AI')
@@ -88,50 +98,62 @@ describe.each(['image', 'video'] as const)('%s studio guide dialog', kind => {
     expect(dialog.textContent).not.toMatch(/\.env|SUB2_|sub2|切勿直接粘贴到 AI 聊天框|复制 \.env 行/i)
   })
 
-  it('uses LiquidSelect for groups, quick-creates a key, copies key separately, and copies skill without leaking key', async () => {
+  it('auto-creates and copies the dedicated group key with one click when none exists, then copies without recreating', async () => {
     const saved = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
     vi.stubGlobal('isSecureContext', true)
 
-    const unifiedGroupId = kind === 'image' ? 101 : 202
+    const unifiedGroupId = kind === 'image' ? 45 : 50
     const createdSecret = kind === 'image' ? 'sk-img-unified-secret-987654' : 'sk-vid-unified-secret-654321'
     mockApiGet.mockResolvedValue({
       data: {
-        channels: [
-          { id: unifiedGroupId, name: label, recommended: true },
-          { id: unifiedGroupId + 1, name: `${label}备用分组` },
-        ],
+        channels: [{ id: unifiedGroupId, name: label, recommended: true }],
+        target_channel: { id: unifiedGroupId, name: label, recommended: true },
+        plain_key: null,
       },
     })
-    mockKeysCreate.mockResolvedValue({
-      id: 88,
-      user_id: 1,
-      key: createdSecret,
-      name: `${label}聚合-AI接入`,
-      group_id: unifiedGroupId,
-      status: 'active',
-      ip_whitelist: [],
-      ip_blacklist: [],
-      created_at: '2026-12-03T10:00:00Z',
-      updated_at: '2026-12-03T10:00:00Z',
-    } as ApiKey)
+    mockApiPost.mockResolvedValue({
+      data: {
+        created: true,
+        channel: { id: unifiedGroupId, name: label, recommended: true },
+        key: {
+          id: 88,
+          user_id: 1,
+          key: createdSecret,
+          name: `${label}-AI接入`,
+          group_id: unifiedGroupId,
+          status: 'active',
+          ip_whitelist: [],
+          ip_blacklist: [],
+          created_at: '2026-12-04T10:00:00Z',
+          updated_at: '2026-12-04T10:00:00Z',
+        } as ApiKey,
+      },
+    })
 
     try {
       await open(kind)
-      const selectTrigger = document.querySelector<HTMLButtonElement>('[role="dialog"] button.lg-select-trigger')
-      expect(selectTrigger).not.toBeNull()
-      expect(selectTrigger?.textContent).toContain(label)
+      const dialog = document.querySelector('[role="dialog"]')!
+      expect(dialog.querySelector('button.lg-select-trigger')).toBeNull()
 
-      dialogButton('一键创建 Key').click()
+      // Single button creates and copies key in one click
+      dialogButton('创建并复制 Key').click()
       await flushPromises()
 
-      expect(mockKeysCreate).toHaveBeenCalledWith(`${label}聚合-AI接入`, unifiedGroupId)
-
-      // Copy raw key cleanly
-      dialogButton('复制 Key').click()
-      await flushPromises()
+      expect(mockApiPost).toHaveBeenCalledTimes(1)
+      expect(mockApiPost).toHaveBeenCalledWith(`/studio-agent/${kind}/plain-key`, {})
       expect(writeText).toHaveBeenCalledWith(createdSecret)
+      expect(dialog.textContent).toContain('已自动创建')
+      expect(dialog.textContent).not.toContain(createdSecret)
+      expect(findDialogButton('再建一把')).toBeUndefined()
+      expect(findDialogButton('创建并复制 Key')).toBeUndefined()
+
+      // Clicking copy again reuses the created key without calling POST again
+      dialogButton('已复制').click()
+      await flushPromises()
+      expect(mockApiPost).toHaveBeenCalledTimes(1)
+      expect(writeText).toHaveBeenCalledTimes(2)
 
       // Copy Skill guide separately; must NEVER contain plaintext key or sub2 branding
       const expectedGuide = studioGuide(kind, base, window.location.origin)
@@ -146,17 +168,22 @@ describe.each(['image', 'video'] as const)('%s studio guide dialog', kind => {
     }
   })
 
-  it('reuses an existing active key on the recommended group and masks it by default', async () => {
-    const unifiedGroupId = kind === 'image' ? 301 : 402
+  it('shows only a Copy Key action when a dedicated group key already exists and never creates another', async () => {
+    const saved = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    vi.stubGlobal('isSecureContext', true)
+
+    const unifiedGroupId = kind === 'image' ? 45 : 50
     const existingSecret = 'sk-existing-active-11223344'
     mockApiGet.mockResolvedValue({
       data: {
-        channels: [{ id: unifiedGroupId, name: label, recommended: true }],
-      },
-    })
-    mockKeysList.mockResolvedValue({
-      items: [
-        {
+        channels: [
+          { id: unifiedGroupId, name: label, recommended: true },
+          { id: unifiedGroupId + 9, name: '无关分组' },
+        ],
+        target_channel: { id: unifiedGroupId, name: label, recommended: true },
+        plain_key: {
           id: 77,
           user_id: 1,
           key: existingSecret,
@@ -168,20 +195,29 @@ describe.each(['image', 'video'] as const)('%s studio guide dialog', kind => {
           created_at: '2026-12-01T00:00:00Z',
           updated_at: '2026-12-01T00:00:00Z',
         } as ApiKey,
-      ],
-      total: 1,
-      page: 1,
-      page_size: 10,
-      pages: 1,
+      },
     })
 
-    await open(kind)
-    const dialog = document.querySelector('[role="dialog"]')!
-    expect(dialog.textContent).toContain('当前分组已有 Key')
-    expect(dialog.textContent).toContain('已有聚合Key')
-    expect(dialog.textContent).not.toContain(existingSecret)
-    expect(dialogButton('再建一把')).toBeDefined()
-    expect(dialogButton('复制 Key')).toBeDefined()
+    try {
+      await open(kind)
+      const dialog = document.querySelector('[role="dialog"]')!
+      expect(dialog.querySelector('button.lg-select-trigger')).toBeNull()
+      expect(dialog.textContent).not.toContain('无关分组')
+      expect(dialog.textContent).toContain('已就绪')
+      expect(dialog.textContent).toContain('已有聚合Key')
+      expect(dialog.textContent).not.toContain(existingSecret)
+      expect(findDialogButton('再建一把')).toBeUndefined()
+      expect(findDialogButton('一键创建 Key')).toBeUndefined()
+      expect(findDialogButton('创建并复制 Key')).toBeUndefined()
+
+      dialogButton('复制 Key').click()
+      await flushPromises()
+      expect(writeText).toHaveBeenCalledWith(existingSecret)
+      expect(mockApiPost).not.toHaveBeenCalled()
+    } finally {
+      if (saved) Object.defineProperty(navigator, 'clipboard', saved)
+      else Reflect.deleteProperty(navigator, 'clipboard')
+    }
   })
 
   it('supports hideTrigger mode controlled via exposed openDialog', async () => {

@@ -736,6 +736,8 @@ const flagOpsMonitoring = () => adminSettingsStore.opsMonitoringEnabled
 const flagBatchImageAccess = () => canUseBatchImage.value
 const flagVideoStudio = makeSidebarFlag(FeatureFlags.videoStudio)
 const flagCreativeCanvas = makeSidebarFlag(FeatureFlags.creativeCanvas)
+const flagTeamWorkspace = makeSidebarFlag(FeatureFlags.teamWorkspace)
+const flagPlayground = makeSidebarFlag(FeatureFlags.playground)
 const MembershipIcon = { render: () => h(Icon, { name: 'badge' }) }
 const RewardsCheckinIcon = {
   render: () =>
@@ -784,6 +786,22 @@ const CreativeCanvasIcon = {
     )
 }
 
+const PlaygroundIcon = {
+  render: () =>
+    h(
+      'svg',
+      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.75' },
+      [
+        h('rect', { x: '3', y: '4', width: '18', height: '16', rx: '2.5' }),
+        h('path', {
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round',
+          d: 'M8 9l3 3-3 3m5 0h3'
+        })
+      ]
+    )
+}
+
 // 用户侧栏与管理员的「我的账户」共享个人导航；模型状态统一从顶部进入。
 function buildSelfNavItems(withDashboard: boolean): NavItem[] {
   const items: NavItem[] = []
@@ -792,6 +810,8 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
   }
   items.push(
     { path: '/keys', label: t('nav.apiKeys'), icon: KeyIcon },
+    { path: '/teams', label: t('team.nav.workspace'), icon: UsersIcon, hideInSimpleMode: true, featureFlag: flagTeamWorkspace },
+    { path: '/playground', label: t('nav.playground'), icon: PlaygroundIcon, featureFlag: flagPlayground },
     { path: '/image-studio', label: '生图工作台', icon: BatchImageIcon, hideInSimpleMode: true, featureFlag: flagBatchImageAccess },
     { path: '/video-studio', label: '视频工作台', icon: VideoStudioIcon, hideInSimpleMode: true, featureFlag: flagVideoStudio },
     { path: '/creative-canvas', label: t('nav.creativeCanvas'), icon: CreativeCanvasIcon, hideInSimpleMode: true, featureFlag: flagCreativeCanvas },
@@ -853,6 +873,7 @@ const adminNavItems = computed((): NavItem[] => {
     { path: '/admin/ops', label: t('nav.ops'), icon: ChartIcon, featureFlag: flagOpsMonitoring },
     { path: '/admin/dispatch-monitor', label: t('nav.dispatchMonitor'), icon: ServerIcon },
     { path: '/admin/users', label: t('nav.users'), icon: UsersIcon, hideInSimpleMode: true },
+    { path: '/admin/teams', label: t('team.nav.adminTeams'), icon: UsersIcon, hideInSimpleMode: true },
     { path: '/admin/membership', label: t('membership.adminTitle'), icon: MembershipIcon },
     { path: '/admin/rewards', label: t('rewards.nav.adminRewards'), icon: RewardsCheckinIcon },
     { path: '/admin/groups', label: t('nav.groups'), icon: FolderIcon },

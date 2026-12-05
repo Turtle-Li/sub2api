@@ -248,6 +248,11 @@ func (r walletRouteMultiAccounts) GetByIDs(_ context.Context, ids []int64) ([]*s
 	return out, nil
 }
 
+// This fixture supplies accounts from wallet configuration, not group bindings.
+func (walletRouteMultiAccounts) ListSchedulableByGroupIDAndPlatform(context.Context, int64, string) ([]service.Account, error) {
+	return nil, nil
+}
+
 type walletRouteVertexProvider struct{ service.BatchImageProvider }
 
 func (walletRouteVertexProvider) Name() string                          { return service.BatchImageProviderVertex }

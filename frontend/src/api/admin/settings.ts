@@ -786,6 +786,9 @@ export interface SystemSettings {
   // Affiliate (邀请返利) feature switch
   affiliate_enabled: boolean;
 
+  // Team Workspace feature switch
+  team_workspace_enabled: boolean;
+
   // OpenAI fast/flex policy
   openai_fast_policy_settings?: OpenAIFastPolicySettings;
 
@@ -1103,6 +1106,9 @@ export interface UpdateSettingsRequest {
 
   // Affiliate (邀请返利) feature switch
   affiliate_enabled?: boolean;
+
+  // Team Workspace feature switch
+  team_workspace_enabled?: boolean;
 
   // OpenAI fast/flex policy
   openai_fast_policy_settings?: OpenAIFastPolicySettings;
@@ -1559,6 +1565,7 @@ export interface PaidFallbackSettings {
 
 export interface PaidFallbackNotificationSettings {
   enabled: boolean
+  notify_feishu: boolean
   reminder_minutes: number
   recovery_quiet_seconds: number
   daily_cost_usd: number | null
@@ -1838,6 +1845,120 @@ export async function resetWebSearchUsage(payload: {
   );
 }
 
+// --- Model Pricing Auto-Lookup & Custom Global Defaults ---
+
+export type ModelPricingLookupAIMode = 'disabled' | 'internal' | 'custom_api'
+
+export interface ModelPricingLookupSettings {
+  enabled: boolean
+  enable_public_catalog: boolean
+  ai_mode: ModelPricingLookupAIMode
+  internal_account_id?: number
+  internal_model?: string
+  use_web_search: boolean
+  custom_base_url?: string
+  custom_api_key?: string
+  custom_api_key_configured?: boolean
+  custom_model?: string
+  proxy_id?: number | null
+  timeout_seconds: number
+}
+
+export interface ModelPricingLookupAccountOption {
+  id: number
+  name: string
+  platform: string
+  type: string
+}
+
+export interface ModelPricingLookupSettingsResponse {
+  settings: ModelPricingLookupSettings
+  internal_accounts: ModelPricingLookupAccountOption[]
+  web_search_enabled: boolean
+}
+
+export interface ModelPricingLookupResult {
+  model: string
+  platform?: string
+  found: boolean
+  source?: string
+  currency?: 'USD' | 'CNY'
+  original_currency?: 'USD' | 'CNY'
+  input_price?: number
+  output_price?: number
+  cache_write_price?: number
+  cache_write_1h_price?: number
+  cache_read_price?: number
+  image_input_price?: number
+  image_output_price?: number
+  source_url?: string
+  source_title?: string
+  confidence?: 'high' | 'medium' | 'low'
+  notes?: string
+  evidence_urls?: string[]
+  latency_ms?: number
+  error?: string
+}
+
+export interface CustomModelPricingEntry {
+  model: string
+  platform?: string
+  currency: 'USD' | 'CNY'
+  input_price: number
+  output_price: number
+  cache_write_price?: number
+  cache_write_1h_price?: number
+  cache_read_price?: number
+  image_input_price?: number
+  image_output_price?: number
+  source?: string
+  source_url?: string
+  notes?: string
+  updated_at?: string
+}
+
+export async function getModelPricingLookupSettings(): Promise<ModelPricingLookupSettingsResponse> {
+  const { data } = await apiClient.get<ModelPricingLookupSettingsResponse>('/admin/settings/model-pricing-lookup')
+  return data
+}
+
+export async function updateModelPricingLookupSettings(
+  payload: ModelPricingLookupSettings
+): Promise<ModelPricingLookupSettings> {
+  const { data } = await apiClient.put<ModelPricingLookupSettings>('/admin/settings/model-pricing-lookup', payload)
+  return data
+}
+
+export async function testModelPricingLookup(payload: {
+  model: string
+  platform?: string
+  currency?: 'USD' | 'CNY'
+  skip_local?: boolean
+}): Promise<ModelPricingLookupResult> {
+  const { data } = await apiClient.post<ModelPricingLookupResult>('/admin/settings/model-pricing-lookup/test', payload)
+  return data
+}
+
+export async function listCustomModelPricingDefaults(): Promise<{ items: CustomModelPricingEntry[] }> {
+  const { data } = await apiClient.get<{ items: CustomModelPricingEntry[] }>('/admin/settings/custom-model-pricing')
+  return data
+}
+
+export async function upsertCustomModelPricingDefaults(
+  items: CustomModelPricingEntry[]
+): Promise<{ items: CustomModelPricingEntry[] }> {
+  const { data } = await apiClient.put<{ items: CustomModelPricingEntry[] }>('/admin/settings/custom-model-pricing', { items })
+  return data
+}
+
+export async function deleteCustomModelPricingDefault(
+  model: string
+): Promise<{ items: CustomModelPricingEntry[] }> {
+  const encoded = model.split('/').map(encodeURIComponent).join('/')
+  const { data } = await apiClient.delete<{ items: CustomModelPricingEntry[] }>(`/admin/settings/custom-model-pricing/${encoded}`)
+  return data
+}
+
 export const settingsAPI = {
   getPurchaseEntries,
   updatePurchaseEntries,
@@ -1885,6 +2006,12 @@ export const settingsAPI = {
   updateWebSearchEmulationConfig,
   testWebSearchEmulation,
   resetWebSearchUsage,
+  getModelPricingLookupSettings,
+  updateModelPricingLookupSettings,
+  testModelPricingLookup,
+  listCustomModelPricingDefaults,
+  upsertCustomModelPricingDefaults,
+  deleteCustomModelPricingDefault,
 };
 
 export default settingsAPI;

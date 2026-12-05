@@ -194,6 +194,9 @@ func (s *RateLimitService) ApplyAccountSchedulingThreshold(ctx context.Context, 
 	if !account.IsSchedulable() {
 		return false
 	}
+	if suppressSyntheticAccountWrite(ctx, "temporary_unschedulable") {
+		return true
+	}
 
 	account.TempUnschedulableUntil = cloneTimePtr(decision.Until)
 	account.TempUnschedulableReason = reason
@@ -234,6 +237,9 @@ func (s *RateLimitService) applyAnthropicFableSchedulingThreshold(ctx context.Co
 		return
 	}
 	if account.isRateLimitActiveForKey(anthropicFableRateLimitKey) {
+		return
+	}
+	if suppressSyntheticAccountWrite(ctx, "model_rate_limit") {
 		return
 	}
 
@@ -331,6 +337,10 @@ func (s *RateLimitService) CheckErrorPolicy(ctx context.Context, account *Accoun
 // HandleUpstreamError 处理上游错误响应，标记账号状态
 // 返回是否应该停止该账号的调度
 func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Account, statusCode int, headers http.Header, responseBody []byte, requestedModel ...string) (shouldDisable bool) {
+	if IsSyntheticProbe(ctx) {
+		observeSyntheticUpstreamError(ctx, account, statusCode, headers, responseBody, firstRequestedModel(requestedModel))
+		return false
+	}
 	ctx = withTempUnschedulableModel(ctx, requestedModel)
 	// Team 联动熔断必须先于池模式/自定义错误码/临时不可调度的各类早退；
 	// 同请求内与 fastpath 调用点的重复触发由方法内去重吸收。
@@ -1012,6 +1022,9 @@ func (s *RateLimitService) GeminiCooldown(ctx context.Context, account *Account)
 
 // handleAuthError 处理认证类错误(401/403)，停止账号调度
 func (s *RateLimitService) handleAuthError(ctx context.Context, account *Account, errorMsg string) {
+	if suppressSyntheticAccountWrite(ctx, "account_error") {
+		return
+	}
 	s.notifyAccountSchedulingBlocked(account, time.Time{}, "auth_error")
 	if err := s.accountRepo.SetError(ctx, account.ID, errorMsg); err != nil {
 		slog.Warn("account_set_error_failed", "account_id", account.ID, "error", err)
@@ -1509,6 +1522,9 @@ func isCPRPoolQuotaExhaustedBody(responseBody []byte) bool {
 }
 
 func (s *RateLimitService) apply429FallbackRateLimit(ctx context.Context, account *Account, reason string) {
+	if suppressSyntheticAccountWrite(ctx, "rate_limit") {
+		return
+	}
 	cooldown, enabled := s.get429FallbackCooldown(ctx, account)
 	if !enabled {
 		slog.Info("rate_limit_429_fallback_ignored", "account_id", account.ID, "platform", account.Platform, "reason", reason)
@@ -2305,6 +2321,9 @@ func (s *RateLimitService) applyOverloadCooldown(ctx context.Context, account *A
 		cooldownMinutes = 10
 	}
 
+	if suppressSyntheticAccountWrite(ctx, "overload_cooldown") {
+		return
+	}
 	until := time.Now().Add(time.Duration(cooldownMinutes) * time.Minute)
 	s.notifyAccountSchedulingBlocked(account, until, signal)
 	if s.accountRepo == nil {
@@ -2321,6 +2340,9 @@ func (s *RateLimitService) applyOverloadCooldown(ctx context.Context, account *A
 
 // UpdateSessionWindow 从成功响应更新5h窗口状态并采样可用的额度窗口。
 func (s *RateLimitService) UpdateSessionWindow(ctx context.Context, account *Account, headers http.Header) {
+	if IsSyntheticProbe(ctx) {
+		return
+	}
 	status := headers.Get("anthropic-ratelimit-unified-5h-status")
 	if status == "" {
 		// Ultra 等账号可能仅返回周窗口；不能因缺少 5h 状态而丢弃真实的 7d 用量。
@@ -2423,6 +2445,9 @@ func rolloverPassiveUsageClears(extra map[string]any, now time.Time) map[string]
 // samplePassiveUsageFromHeaders 从 Anthropic 响应头收集 5h/7d/7d_oi 的
 // utilization 与 reset 被动采样数据，合并为一次 Extra 写入。无数据时不写。
 func (s *RateLimitService) samplePassiveUsageFromHeaders(ctx context.Context, account *Account, headers http.Header) {
+	if IsSyntheticProbe(ctx) {
+		return
+	}
 	extraUpdates := make(map[string]any, 6)
 	// 5h utilization（0-1 小数），供 estimateSetupTokenUsage 使用
 	if utilStr := headers.Get("anthropic-ratelimit-unified-5h-utilization"); utilStr != "" {
@@ -2479,6 +2504,9 @@ func (s *RateLimitService) samplePassiveUsageFromHeaders(ctx context.Context, ac
 
 // ClearRateLimit 清除账号的限流状态
 func (s *RateLimitService) ClearRateLimit(ctx context.Context, accountID int64) error {
+	if suppressSyntheticAccountWrite(ctx, "clear_rate_limit") {
+		return nil
+	}
 	if err := s.accountRepo.ClearRateLimit(ctx, accountID); err != nil {
 		return err
 	}
@@ -2503,6 +2531,9 @@ func (s *RateLimitService) ClearRateLimit(ctx context.Context, accountID int64) 
 }
 
 func (s *RateLimitService) ResetOpenAI403Counter(ctx context.Context, accountID int64) {
+	if IsSyntheticProbe(ctx) {
+		return
+	}
 	if s == nil || s.openAI403CounterCache == nil || accountID <= 0 {
 		return
 	}
@@ -2513,11 +2544,67 @@ func (s *RateLimitService) ResetOpenAI403Counter(ctx context.Context, accountID 
 
 // RecoverAccountState 按需恢复账号的可恢复运行时状态。
 func (s *RateLimitService) RecoverAccountState(ctx context.Context, accountID int64, options AccountRecoveryOptions) (*SuccessfulTestRecoveryResult, error) {
+	if suppressSyntheticAccountWrite(ctx, "recover_account") {
+		return &SuccessfulTestRecoveryResult{}, nil
+	}
 	account, err := s.accountRepo.GetByID(ctx, accountID)
 	if err != nil {
 		return nil, err
 	}
 
+	return s.recoverAccountState(ctx, account, options)
+}
+
+type scheduledAccountRecoveryRepository interface {
+	ClearErrorForScheduledTest(context.Context, *Account) (bool, error)
+	ClearRateLimitsForScheduledTest(context.Context, *Account, bool, bool) (bool, error)
+}
+
+func (s *RateLimitService) recoverAccountAfterSuccessfulScheduledTest(ctx context.Context, accountID int64) (*SuccessfulTestRecoveryResult, error) {
+	result := &SuccessfulTestRecoveryResult{}
+	if IsSyntheticProbe(ctx) {
+		return result, nil
+	}
+	repo, ok := s.accountRepo.(scheduledAccountRecoveryRepository)
+	if !ok {
+		return result, nil
+	}
+	account, err := s.accountRepo.GetByID(ctx, accountID)
+	if err != nil {
+		return nil, err
+	}
+	if account.Status != StatusError && account.Status != StatusActive {
+		return result, nil
+	}
+	globalLimited, modelLimited := account.IsRateLimited(), false
+	if scopes, ok := account.Extra["model_rate_limits"].(map[string]any); ok {
+		for key := range scopes {
+			if account.isRateLimitActiveForKey(key) {
+				modelLimited = true
+				break
+			}
+		}
+	}
+	if account.Status == StatusError {
+		result.ClearedError, err = repo.ClearErrorForScheduledTest(ctx, account)
+		if err != nil || !result.ClearedError {
+			return result, err
+		}
+	}
+	if globalLimited || modelLimited {
+		result.ClearedRateLimit, err = repo.ClearRateLimitsForScheduledTest(ctx, account, globalLimited, modelLimited)
+	}
+	if err == nil && (result.ClearedError || result.ClearedRateLimit) {
+		s.ResetOpenAI403Counter(ctx, accountID)
+		if result.ClearedError {
+			s.notifyAccountSchedulingBlockCleared(accountID)
+		}
+	}
+	return result, err
+}
+
+func (s *RateLimitService) recoverAccountState(ctx context.Context, account *Account, options AccountRecoveryOptions) (*SuccessfulTestRecoveryResult, error) {
+	accountID := account.ID
 	result := &SuccessfulTestRecoveryResult{}
 	if account.Status == StatusError {
 		if err := s.accountRepo.ClearError(ctx, accountID); err != nil {
@@ -2554,6 +2641,9 @@ func (s *RateLimitService) RecoverAccountAfterSuccessfulTest(ctx context.Context
 }
 
 func (s *RateLimitService) ClearTempUnschedulable(ctx context.Context, accountID int64) error {
+	if suppressSyntheticAccountWrite(ctx, "clear_temporary_unschedulable") {
+		return nil
+	}
 	if err := s.accountRepo.ClearTempUnschedulable(ctx, accountID); err != nil {
 		return err
 	}
@@ -2640,7 +2730,7 @@ func (s *RateLimitService) GetTempUnschedStatus(ctx context.Context, accountID i
 		}
 	}
 
-	if s.tempUnschedCache != nil {
+	if s.tempUnschedCache != nil && !IsSyntheticProbe(ctx) {
 		if err := s.tempUnschedCache.SetTempUnsched(ctx, accountID, state); err != nil {
 			slog.Warn("temp_unsched_cache_set_failed", "account_id", accountID, "error", err)
 		}
@@ -2679,6 +2769,9 @@ func (s *RateLimitService) HandleOpenAIImageRateLimit(ctx context.Context, accou
 	}
 
 	resetAt := openAIImageRateLimitResetAt(headers, responseBody)
+	if suppressSyntheticAccountWrite(ctx, "model_rate_limit") {
+		return true
+	}
 	if err := s.accountRepo.SetModelRateLimit(ctx, account.ID, openAIImageGenerationRateLimitKey, resetAt, openAIImageRateLimitReason); err != nil {
 		slog.Warn("openai_image_rate_limit_set_model_rate_limit_failed", "account_id", account.ID, "scope", openAIImageGenerationRateLimitKey, "error", err)
 		return true
@@ -2717,6 +2810,9 @@ func (s *RateLimitService) HandleOpenAICodexSparkRateLimit(ctx context.Context, 
 		reset := now.Add(cooldown)
 		resetAt = &reset
 	}
+	if suppressSyntheticAccountWrite(ctx, "model_rate_limit") {
+		return true
+	}
 	if err := s.accountRepo.SetModelRateLimit(ctx, account.ID, modelKey, *resetAt, openAICodexSparkRateLimitReason); err != nil {
 		slog.Warn("openai_codex_spark_model_rate_limit_set_failed", "account_id", account.ID, "model", modelKey, "error", err)
 	}
@@ -2740,6 +2836,9 @@ func (s *RateLimitService) HandleOpenAIImageCapabilityLoss(ctx context.Context, 
 	}
 
 	resetAt := time.Now().Add(openAIImageCapabilityLossCooldown)
+	if suppressSyntheticAccountWrite(ctx, "model_rate_limit") {
+		return true
+	}
 	if err := s.accountRepo.SetModelRateLimit(ctx, account.ID, openAIImageGenerationRateLimitKey, resetAt, openAIImageCapabilityLossReason); err != nil {
 		slog.Warn("openai_image_capability_loss_set_model_rate_limit_failed", "account_id", account.ID, "scope", openAIImageGenerationRateLimitKey, "error", err)
 		return true
@@ -2881,6 +2980,9 @@ func (s *RateLimitService) HandleUpstreamModelNotFound(ctx context.Context, acco
 		return false
 	}
 	if shouldSkipCodexPlanGatedImageModelCooldown(ctx, reason, requestedModel, modelKey) {
+		return true
+	}
+	if suppressSyntheticAccountWrite(ctx, "model_rate_limit") {
 		return true
 	}
 	resetAt := time.Now().Add(cooldown)
@@ -3162,6 +3264,9 @@ func (s *RateLimitService) triggerTempUnschedulable(ctx context.Context, account
 	// Persist model-scoped hits under the model key so the scheduler excludes
 	// only this (account, model) pair; every other hit pauses the whole account below.
 	if modelScoped {
+		if suppressSyntheticAccountWrite(ctx, "model_rate_limit") {
+			return true
+		}
 		if err := s.accountRepo.SetModelRateLimit(ctx, account.ID, modelKey, until, reason); err != nil {
 			slog.Warn("temp_unsched_model_rate_limit_set_failed", "account_id", account.ID, "model", modelKey, "error", err)
 			// The rule matched, so fail over the current request even if persistence
@@ -3172,6 +3277,9 @@ func (s *RateLimitService) triggerTempUnschedulable(ctx context.Context, account
 		return true
 	}
 
+	if suppressSyntheticAccountWrite(ctx, "temporary_unschedulable") {
+		return true
+	}
 	s.notifyAccountSchedulingBlocked(account, until, "temp_unschedulable")
 	if err := s.accountRepo.SetTempUnschedulable(ctx, account.ID, until, reason); err != nil {
 		slog.Warn("temp_unsched_set_failed", "account_id", account.ID, "error", err)
@@ -3226,6 +3334,9 @@ func (s *RateLimitService) HandleStreamTimeout(ctx context.Context, account *Acc
 		return false
 	}
 
+	if suppressSyntheticAccountWrite(ctx, "stream_timeout_observation") {
+		return false
+	}
 	// 增加超时计数
 	var count int64 = 1
 	if s.timeoutCounterCache != nil {

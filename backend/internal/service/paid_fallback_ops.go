@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,12 +16,16 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/runtimegate"
 )
 
-const settingKeyPaidFallbackNotifications = "paid_fallback_notifications"
+const (
+	settingKeyPaidFallbackNotifications = "paid_fallback_notifications"
+	paidFallbackMaxDeliveriesPerTick    = 4
+)
 
 var errPaidFallbackNotificationSuppressed = errors.New("paid fallback notification no longer eligible")
 
 type PaidFallbackNotificationSettings struct {
 	Enabled                bool     `json:"enabled"`
+	NotifyFeishu           bool     `json:"notify_feishu"`
 	ReminderMinutes        int      `json:"reminder_minutes"`
 	RecoveryQuietSeconds   int      `json:"recovery_quiet_seconds"`
 	DailyCostUSD           *float64 `json:"daily_cost_usd"`
@@ -135,12 +140,13 @@ type PaidFallbackOpsService struct {
 	settings *SettingService
 	ops      *OpsService
 	email    *NotificationEmailService
+	feishu   FeishuPaymentTextSender
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
 }
 
-func NewPaidFallbackOpsService(store PaidFallbackOpsStore, settings *SettingService, ops *OpsService, email *NotificationEmailService) *PaidFallbackOpsService {
-	return &PaidFallbackOpsService{store: store, settings: settings, ops: ops, email: email}
+func NewPaidFallbackOpsService(store PaidFallbackOpsStore, settings *SettingService, ops *OpsService, email *NotificationEmailService, feishu FeishuPaymentTextSender) *PaidFallbackOpsService {
+	return &PaidFallbackOpsService{store: store, settings: settings, ops: ops, email: email, feishu: feishu}
 }
 
 func (s *PaidFallbackOpsService) Start() {
@@ -182,17 +188,32 @@ func (s *PaidFallbackOpsService) tick(ctx context.Context) error {
 		return err
 	}
 	settings.UnfinishedAfterSeconds = paidFallbackUnfinishedAfterSeconds(s.settings.cfg)
-	config, err := s.ops.GetEmailNotificationConfig(ctx)
-	if err != nil {
-		return err
+	feishuEnabled := settings.Enabled && settings.NotifyFeishu && s.feishu != nil
+	var config *OpsEmailNotificationConfig
+	if s.ops != nil {
+		config, err = s.ops.GetEmailNotificationConfig(ctx)
+		if err != nil {
+			if !feishuEnabled {
+				return err
+			}
+			slog.WarnContext(ctx, "paid_fallback_email_config_unavailable", "error", err)
+			config = nil
+		}
 	}
-	recipients := []string{}
+	recipients := make([]string, 0, 2)
 	if settings.Enabled && config != nil && config.Alert.Enabled && shouldSendOpsAlertEmailByMinSeverity(config.Alert.MinSeverity, "warning") {
+		seen := make(map[string]struct{}, len(config.Alert.Recipients))
 		for _, recipient := range config.Alert.Recipients {
-			if value := strings.TrimSpace(recipient); value != "" {
-				recipients = append(recipients, value)
+			if value := strings.TrimSpace(recipient); value != "" && value != OpsAlertFeishuTarget {
+				if _, dup := seen[value]; !dup {
+					seen[value] = struct{}{}
+					recipients = append(recipients, value)
+				}
 			}
 		}
+	}
+	if feishuEnabled {
+		recipients = append(recipients, OpsAlertFeishuTarget)
 	}
 	if err := s.store.Advance(ctx, *settings, recipients); err != nil {
 		return err
@@ -200,18 +221,99 @@ func (s *PaidFallbackOpsService) tick(ctx context.Context) error {
 	if len(recipients) == 0 || !runtimegate.SharedWorkAllowed() {
 		return nil
 	}
-	delivery, err := s.store.Claim(ctx, config.Alert.RateLimitPerHour)
-	if err != nil || delivery == nil {
-		return err
+	claimLimit := opsAlertFeishuRateLimit
+	if config != nil && config.Alert.Enabled {
+		claimLimit = config.Alert.RateLimitPerHour
 	}
-	allowedRecipient := false
-	for _, recipient := range recipients {
-		if recipient == delivery.Recipient {
-			allowedRecipient = true
-			break
+	for range paidFallbackMaxDeliveriesPerTick {
+		if !runtimegate.SharedWorkAllowed() {
+			return nil
+		}
+		delivery, err := s.store.Claim(ctx, claimLimit)
+		if err != nil || delivery == nil {
+			return err
+		}
+		if delivery.Recipient == OpsAlertFeishuTarget {
+			if err := s.dispatchFeishuDelivery(ctx, delivery, recipients); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := s.dispatchEmailDelivery(ctx, delivery, config, recipients); err != nil {
+			return err
 		}
 	}
-	if !allowedRecipient || delivery.Kind == "recovered" && !config.Alert.IncludeResolvedAlerts {
+	return nil
+}
+
+func (s *PaidFallbackOpsService) dispatchFeishuDelivery(ctx context.Context, delivery *PaidFallbackDelivery, recipients []string) error {
+	if s.feishu == nil || !slices.Contains(recipients, OpsAlertFeishuTarget) {
+		return s.store.Suppress(ctx, delivery.ID, delivery.ClaimToken)
+	}
+	reschedule := func(sendErr error) error {
+		resultCtx, resultCancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer resultCancel()
+		if retryErr := s.store.Retry(resultCtx, delivery.ID, delivery.ClaimToken); retryErr != nil {
+			return fmt.Errorf("reschedule paid fallback feishu notification: %w", retryErr)
+		}
+		return sendErr
+	}
+	if !runtimegate.SharedWorkAllowed() {
+		return reschedule(context.Canceled)
+	}
+	current, err := s.settings.GetPaidFallbackNotifications(ctx)
+	if err != nil {
+		return reschedule(err)
+	}
+	if !current.Enabled || !current.NotifyFeishu {
+		return s.store.Suppress(ctx, delivery.ID, delivery.ClaimToken)
+	}
+	allowed, err := s.store.CanSend(ctx, delivery.ID, delivery.ClaimToken)
+	if err != nil {
+		return reschedule(err)
+	}
+	if !allowed {
+		return reschedule(errors.New("paid fallback delivery lease lost"))
+	}
+	if !runtimegate.SharedWorkAllowed() {
+		return reschedule(context.Canceled)
+	}
+	sendCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-sendCtx.Done():
+				return
+			case <-ticker.C:
+				if !runtimegate.SharedWorkAllowed() {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	feishuCtx := context.WithValue(sendCtx, opsAlertSharedSendKey{}, true)
+	err = s.feishu.SendText(feishuCtx, buildPaidFallbackFeishuText(delivery, time.Now()))
+	resultCtx, resultCancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer resultCancel()
+	if err == nil {
+		return s.store.Complete(resultCtx, delivery.ID, delivery.ClaimToken)
+	}
+	if retryErr := s.store.Retry(resultCtx, delivery.ID, delivery.ClaimToken); retryErr != nil {
+		return fmt.Errorf("reschedule paid fallback feishu notification: %w", retryErr)
+	}
+	return err
+}
+
+func (s *PaidFallbackOpsService) dispatchEmailDelivery(ctx context.Context, delivery *PaidFallbackDelivery, config *OpsEmailNotificationConfig, recipients []string) error {
+	if s.email == nil || config == nil || !slices.Contains(recipients, delivery.Recipient) || (delivery.Kind == "recovered" && !config.Alert.IncludeResolvedAlerts) {
 		return s.store.Suppress(ctx, delivery.ID, delivery.ClaimToken)
 	}
 	sendCtx, cancel := context.WithCancel(ctx)
@@ -235,7 +337,7 @@ func (s *PaidFallbackOpsService) tick(ctx context.Context) error {
 			}
 		}
 	}()
-	err = s.email.Send(sendCtx, NotificationEmailSendInput{
+	err := s.email.Send(sendCtx, NotificationEmailSendInput{
 		Event: NotificationEmailEventOpsAlert, SourceType: "paid_fallback_incident", SourceID: delivery.ID,
 		RecipientEmail: delivery.Recipient,
 		Variables:      map[string]string{"rule_name": "Paid fallback: " + delivery.Kind, "severity": "warning", "alert_status": delivery.Kind, "metric_type": "paid_fallback", "alert_description": delivery.Summary, "triggered_at": time.Now().UTC().Format(time.RFC3339)},
@@ -292,6 +394,28 @@ func (s *PaidFallbackOpsService) tick(ctx context.Context) error {
 		return fmt.Errorf("reschedule paid fallback notification: %w", retryErr)
 	}
 	return err
+}
+
+func buildPaidFallbackFeishuText(delivery *PaidFallbackDelivery, now time.Time) string {
+	title := "[付费兜底通知]"
+	switch delivery.Kind {
+	case "open":
+		title = "[付费兜底告警] 已触发付费兜底"
+	case "reminder":
+		title = "[付费兜底提醒] 付费兜底持续进行中"
+	case "daily_cost":
+		title = "[付费兜底成本预警] 当日估算成本已达阈值"
+	case "recovered":
+		title = "[付费兜底恢复] 普通账号已恢复"
+	}
+	lines := []string{
+		title,
+		"北京时间：" + now.In(opsAlertBeijing).Format("2006-01-02 15:04:05"),
+	}
+	if summary := OpsAlertSafeNotificationText(delivery.Summary, 400); summary != "" {
+		lines = append(lines, "详情："+summary)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func paidFallbackUnfinishedAfterSeconds(cfg *config.Config) int {

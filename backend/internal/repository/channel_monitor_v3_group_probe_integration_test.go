@@ -106,6 +106,7 @@ func TestChannelMonitorV3GroupProbeClaimsAndSeparateFacts(t *testing.T) {
 	require.NoError(t, repo.RecordGroupProbeAttempt(ctx, progress), "progress writes are idempotent")
 	progress.AttemptCount, progress.InputTokens = 2, 20
 	progress.MissingUsageAttempts = 1
+	progress.WouldApply = []string{"rate_limit"}
 	require.NoError(t, repo.RecordGroupProbeAttempt(ctx, progress))
 	var attempts, input int64
 	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT attempt_count,input_tokens FROM channel_monitor_v3_group_probes WHERE id=$1 AND outcome='pending'`, claimed).Scan(&attempts, &input))
@@ -129,6 +130,7 @@ func TestChannelMonitorV3GroupProbeClaimsAndSeparateFacts(t *testing.T) {
 	require.Equal(t, int64(1), rows[0].OutputTokens)
 	require.Equal(t, 2, rows[0].AttemptCount)
 	require.Equal(t, 1, rows[0].MissingUsageAttempts)
+	require.Equal(t, progress.WouldApply, rows[0].WouldApply)
 	require.Error(t, repo.RecordGroupProbeAttempt(ctx, progress), "a finished claim cannot fund more attempts")
 	_, err = integrationDB.ExecContext(ctx, `UPDATE channel_monitor_v3_group_probes SET status_hidden=TRUE WHERE id=$1`, claimed)
 	require.NoError(t, err)

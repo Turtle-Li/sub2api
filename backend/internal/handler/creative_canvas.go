@@ -82,24 +82,24 @@ func canvasDecode(c *gin.Context, v any) bool {
 func canvasDecodeBody(c *gin.Context, v any, optional bool) bool {
 	d := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, service.CanvasBodyLimit))
 	d.DisallowUnknownFields()
-	if err := d.Decode(v); err != nil {
-		if optional && errors.Is(err, io.EOF) {
+	err := d.Decode(v)
+	if optional && errors.Is(err, io.EOF) {
+		return true
+	}
+	if err == nil {
+		var extra any
+		err = d.Decode(&extra)
+		if errors.Is(err, io.EOF) {
 			return true
 		}
-		var large *http.MaxBytesError
-		if errors.As(err, &large) {
-			response.Error(c, 413, "画布过大")
-		} else {
-			canvasErr(c, service.ErrCanvasInvalid)
-		}
-		return false
 	}
-	var extra any
-	if d.Decode(&extra) != io.EOF {
+	var large *http.MaxBytesError
+	if errors.As(err, &large) {
+		response.Error(c, http.StatusRequestEntityTooLarge, "画布过大")
+	} else {
 		canvasErr(c, service.ErrCanvasInvalid)
-		return false
 	}
-	return true
+	return false
 }
 func (h *CreativeCanvasHandler) List(c *gin.Context) {
 	u := h.user(c)

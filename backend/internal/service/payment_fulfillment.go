@@ -1047,10 +1047,14 @@ func validatePaymentRedeemCode(o *dbent.PaymentOrder, code *RedeemCode) error {
 }
 
 func (s *PaymentService) doBalance(ctx context.Context, o *dbent.PaymentOrder, lease *paymentFulfillmentLease) error {
+	team, err := paymentOrderUsesTeamPrincipal(ctx, s.entClient, o.UserID)
+	if err != nil {
+		return fmt.Errorf("classify balance fulfillment: %w", err)
+	}
 	redeemCtx := ctx
 	funding, err := PaymentWalletFundingForOrder(o)
 	if err != nil {
-		if paymentWalletFundingRequired(o) {
+		if team || paymentWalletFundingRequired(o) {
 			return fmt.Errorf("prepare payment wallet funding: %w", err)
 		}
 		// Historical orders without an immutable product snapshot must still
@@ -1062,6 +1066,20 @@ func (s *PaymentService) doBalance(ctx context.Context, o *dbent.PaymentOrder, l
 		// Later fulfillment work can credit an affiliate or another user and must
 		// never inherit this order's paid-principal classification.
 		redeemCtx = ContextWithPaymentWalletFunding(ctx, funding)
+	}
+	finish := func() error {
+		if !team {
+			if err := s.grantPaymentOrderConcurrency(ctx, o); err != nil {
+				return err
+			}
+		}
+		s.invalidatePaymentAuthCache(ctx, o.UserID)
+		if !team {
+			if err := s.applyAffiliateRebateForOrder(ctx, o); err != nil {
+				return err
+			}
+		}
+		return s.markCompleted(ctx, o, lease, "RECHARGE_SUCCESS")
 	}
 	// Idempotency: check if redeem code already exists (from a previous partial run)
 	existing, lookupErr := s.redeemService.GetByCode(ctx, o.RechargeCode)
@@ -1077,15 +1095,7 @@ func (s *PaymentService) doBalance(ctx context.Context, o *dbent.PaymentOrder, l
 
 	switch action {
 	case redeemActionSkipCompleted:
-		if err := s.grantPaymentOrderConcurrency(ctx, o); err != nil {
-			return err
-		}
-		s.invalidatePaymentAuthCache(ctx, o.UserID)
-		if err := s.applyAffiliateRebateForOrder(ctx, o); err != nil {
-			return err
-		}
-		// Code already created and redeemed — just mark completed
-		return s.markCompleted(ctx, o, lease, "RECHARGE_SUCCESS")
+		return finish()
 	case redeemActionCreate:
 		rc := &RedeemCode{Code: o.RechargeCode, Type: RedeemTypeBalance, Value: o.Amount, Status: StatusUnused}
 		if err := s.redeemService.CreateCode(ctx, rc); err != nil {
@@ -1097,14 +1107,7 @@ func (s *PaymentService) doBalance(ctx context.Context, o *dbent.PaymentOrder, l
 	if _, err := s.redeemService.redeemForPaymentFulfillment(redeemCtx, o.UserID, o.RechargeCode); err != nil {
 		return fmt.Errorf("redeem balance: %w", err)
 	}
-	if err := s.grantPaymentOrderConcurrency(ctx, o); err != nil {
-		return err
-	}
-	s.invalidatePaymentAuthCache(ctx, o.UserID)
-	if err := s.applyAffiliateRebateForOrder(ctx, o); err != nil {
-		return err
-	}
-	return s.markCompleted(ctx, o, lease, "RECHARGE_SUCCESS")
+	return finish()
 }
 
 func (s *PaymentService) markCompleted(ctx context.Context, o *dbent.PaymentOrder, lease *paymentFulfillmentLease, auditAction string) error {

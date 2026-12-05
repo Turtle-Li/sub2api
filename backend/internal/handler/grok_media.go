@@ -294,6 +294,16 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "model is required")
 		return
 	}
+	if apiKey.IsTeamCredential() && (endpoint == service.GrokMediaEndpointImagesGenerations || endpoint == service.GrokMediaEndpointImagesEdits) {
+		if requestInfo.N > 1 {
+			h.errorResponse(c, http.StatusForbidden, "TEAM_ENDPOINT_NOT_SUPPORTED", "团队 API Key 仅支持单张同步生图。")
+			return
+		}
+		if !apiKey.AllowsTeamModel(clientRequestedModel(c, requestModel)) {
+			h.errorResponse(c, http.StatusNotFound, "model_not_found", "Model is not available for this group")
+			return
+		}
+	}
 	if endpoint.IsTaskLookupRequest() && strings.TrimSpace(requestID) == "" {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "request_id is required")
 		return
@@ -375,7 +385,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 	if !usesBoundBilling || endpoint.IsGenerationRequest() {
 		if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
 			reqLog.Info("grok_media.billing_eligibility_check_failed", zap.Error(err))
-			status, code, message, retryAfter := billingErrorDetails(err)
+			status, code, message, retryAfter := billingErrorDetails(err, c)
 			if retryAfter > 0 {
 				c.Header("Retry-After", strconv.Itoa(retryAfter))
 			}

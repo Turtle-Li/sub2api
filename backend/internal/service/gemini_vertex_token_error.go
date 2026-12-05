@@ -30,13 +30,15 @@ func (s *GeminiMessagesCompatService) handleVertexServiceAccountNotFound(ctx con
 	}
 
 	msg := "Service account token rejected (400): " + tokenErr.Description
-	stateCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), openAIAccountStateUpdateTimeout)
-	defer cancel()
-	if s.rateLimitService != nil {
-		s.rateLimitService.handleAuthError(stateCtx, account, msg)
-	} else if s.accountRepo != nil {
-		if setErr := s.accountRepo.SetError(stateCtx, account.ID, msg); setErr != nil {
-			slog.Warn("account_set_error_failed", "account_id", account.ID, "error", setErr)
+	if !suppressSyntheticAccountWrite(ctx, "account_error") {
+		stateCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), openAIAccountStateUpdateTimeout)
+		defer cancel()
+		if s.rateLimitService != nil {
+			s.rateLimitService.handleAuthError(stateCtx, account, msg)
+		} else if s.accountRepo != nil {
+			if setErr := s.accountRepo.SetError(stateCtx, account.ID, msg); setErr != nil {
+				slog.Warn("account_set_error_failed", "account_id", account.ID, "error", setErr)
+			}
 		}
 	}
 

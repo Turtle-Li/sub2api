@@ -50,9 +50,10 @@ type UserScope struct {
 }
 
 type AdminScope struct {
-	Admin     *gin.RouterGroup
-	Handlers  *handler.Handlers
-	ExtBridge *middleware.ExtBridgeProxy
+	Admin      *gin.RouterGroup
+	Handlers   *handler.Handlers
+	StepUpAuth middleware.StepUpAuthMiddleware
+	ExtBridge  *middleware.ExtBridgeProxy
 }
 
 func (d *ForkInternalServerDeps) Bridge() *middleware.ExtBridgeProxy {
@@ -134,6 +135,7 @@ var forkPublicV1Routes = httproutes.Registry[PublicV1Scope]{
 }
 
 var forkUserRoutes = httproutes.Registry[UserScope]{
+	{Name: "team_user", Register: func(s UserScope) { registerTeamUserRoutes(s.Authenticated, s.Handlers.TeamWorkspace) }},
 	{Name: "rewards_user", Register: func(s UserScope) { registerRewardsUserRoutes(s.Authenticated, s.Handlers.Rewards, s.ExtBridge) }},
 	{Name: "image_studio", Register: func(s UserScope) {
 		registerImageStudioRoutes(s.Authenticated, s.Handlers, s.APIKeyService, s.SubscriptionService, s.Cfg, s.SettingService)
@@ -154,6 +156,7 @@ var forkUserRoutes = httproutes.Registry[UserScope]{
 
 var forkAdminRoutes = httproutes.Registry[AdminScope]{
 	{Name: "rewards_admin", Register: func(s AdminScope) { registerRewardsAdminRoutes(s.Admin, s.Handlers.Rewards, s.ExtBridge) }},
+	{Name: "team_admin", Register: func(s AdminScope) { registerTeamAdminRoutes(s.Admin, s.Handlers.TeamWorkspace, s.StepUpAuth) }},
 	{Name: "channel_monitor_v3_admin", Register: func(s AdminScope) { registerChannelMonitorV3AdminRoutes(s.Admin, s.Handlers, s.ExtBridge) }},
 }
 
@@ -171,6 +174,7 @@ func registerForkStudioAgentRoutes(s UserScope) {
 	}
 	a := s.Authenticated.Group("/studio-agent/:kind", middleware.RequestBodyLimit(4096))
 	a.GET("/settings", s.Handlers.APIKey.StudioAgentManage)
+	a.POST("/plain-key", s.Handlers.APIKey.StudioAgentEnsurePlainKey)
 	a.POST("/keys", s.Handlers.APIKey.StudioAgentManage)
 	a.DELETE("/keys/:id", s.Handlers.APIKey.StudioAgentManage)
 }

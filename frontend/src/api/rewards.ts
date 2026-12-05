@@ -3,6 +3,7 @@ import { apiClient } from './client'
 import type {
   AdminBonusBucketItem,
   AdminBonusBucketsPage,
+  AdminBonusCostLedgerResponse,
   AdminCardCatalogResponse,
   AdminCardStatsResponse,
   AdminRewardsConfigResponse,
@@ -319,6 +320,16 @@ export const rewardsAPI = {
     const { data } = await apiClient.post<Record<string, unknown>>('/admin/rewards/cards/grants', {
       ...payload,
       request_id: payload.request_id || generateRequestId(),
+    })
+    return data
+  },
+
+  async getAdminBonusCostLedger(params?: {
+    from?: string
+    to?: string
+  }): Promise<AdminBonusCostLedgerResponse> {
+    const { data } = await apiClient.get<AdminBonusCostLedgerResponse>('/admin/finance/ledger', {
+      params: { ...params, limit: 1 },
     })
     return data
   },

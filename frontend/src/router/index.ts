@@ -232,6 +232,19 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/playground',
+    name: 'Playground',
+    component: () => import('@/views/user/PlaygroundView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'Model Playground',
+      titleKey: 'playground.title',
+      descriptionKey: 'playground.subtitle',
+      requiresPlayground: true
+    }
+  },
+  {
     path: '/image-studio',
     name: 'ImageStudio',
     component: () => import('@/views/user/ImageStudioView.vue'),
@@ -341,6 +354,18 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/membership', name: 'Membership', component: () => import('@/views/user/MembershipView.vue'),
     meta: { requiresAuth: true, requiresAdmin: false, title: 'Membership', titleKey: 'membership.center' }
+  },
+  {
+    path: '/teams',
+    name: 'TeamWorkspace',
+    component: () => import('@/views/user/TeamWorkspaceView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Team Workspace', titleKey: 'team.nav.workspace' }
+  },
+  {
+    path: '/teams/join',
+    name: 'TeamInviteJoin',
+    component: () => import('@/views/user/TeamInviteJoinView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Join Team Workspace', titleKey: 'team.nav.joinTitle' }
   },
   {
     path: '/rewards',
@@ -609,6 +634,12 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/admin/membership', name: 'AdminMembership', component: () => import('@/views/admin/MembershipView.vue'),
     meta: { requiresAuth: true, requiresAdmin: true, title: 'Membership management', titleKey: 'membership.adminTitle' }
+  },
+  {
+    path: '/admin/teams',
+    name: 'AdminTeams',
+    component: () => import('@/views/admin/TeamsAdminView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'Team Workspaces', titleKey: 'team.nav.adminTeams' }
   },
   {
     path: '/admin/rewards', name: 'AdminRewards', component: () => import('@/views/admin/RewardsAdminView.vue'),
@@ -1147,7 +1178,7 @@ router.beforeEach(async (to, _from, next) => {
   // 公共设置可能尚未加载（App.vue 的 onMounted 异步拉取晚于首次导航，且纯静态部署
   // 无 __APP_CONFIG__ 注入）。此时 cachedPublicSettings 为空会把 payment/risk_control
   // 误判为“未启用”而错误拦截，故这里先确保设置加载完成。
-  if ((to.meta.requiresPayment || to.meta.requiresRiskControl || to.meta.requiresSubscription || to.meta.requiresCreativeCanvas) && !appStore.publicSettingsLoaded) {
+  if ((to.meta.requiresPayment || to.meta.requiresRiskControl || to.meta.requiresSubscription || to.meta.requiresCreativeCanvas || to.meta.requiresPlayground) && !appStore.publicSettingsLoaded) {
     try {
       await appStore.fetchPublicSettings()
     } catch (error) {
@@ -1159,6 +1190,15 @@ router.beforeEach(async (to, _from, next) => {
   if (
     to.meta.requiresCreativeCanvas &&
     appStore.cachedPublicSettings?.creative_canvas_enabled !== true
+  ) {
+    next(authStore.isAdmin ? '/admin/dashboard' : '/dashboard')
+    return
+  }
+
+  // LLM Playground is opt-in (default off): only reachable when explicitly enabled.
+  if (
+    to.meta.requiresPlayground &&
+    appStore.cachedPublicSettings?.playground_enabled !== true
   ) {
     next(authStore.isAdmin ? '/admin/dashboard' : '/dashboard')
     return

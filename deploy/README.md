@@ -34,8 +34,8 @@ This directory contains files for deploying Sub2API on Linux servers and Apple-s
 For single-host memory telemetry, the optional release headroom gate and its
 separate host installation, see [Memory Pressure Safeguards](MEMORY_PRESSURE_RUNBOOK.md).
 
-Ordinary pushes and tags do not start GitHub Actions. CI, security scans,
-artifact releases, and production deployment are all manually dispatched.
+Backend CI runs on pushes to `main` and on pull requests, and can also be
+dispatched manually. Production deployment remains explicitly dispatched.
 The production workflow checks out the exact fork `main` commit on a
 GitHub-hosted runner, builds one `linux/amd64` Docker image, and streams a
 zstd-compressed Docker archive through the restricted deploy SSH key.
@@ -75,12 +75,13 @@ journalctl -u sub2api-autodeploy.service -n 100 --no-pager
 systemctl status sub2api-runtime-guard.timer --no-pager
 ```
 
-Run the manual `CI` workflow first when GitHub-hosted verification is desired,
-then explicitly dispatch `.github/workflows/sub2api-production-deploy.yml` from
+Wait for the latest `CI` (`backend-ci.yml`) run on the reviewed `main` SHA
+to complete successfully, then explicitly dispatch `.github/workflows/sub2api-production-deploy.yml` from
 `main`. The workflow builds the dispatch commit, rather than the branch tip
 when the runner starts. Pass `expected_commit` with the reviewed full SHA to
 fail before building if the dispatch captured a different commit. The workflow
-refuses other refs and aborts if `main` advances while the image is building.
+refuses other refs, requires successful CI for that same SHA, and aborts if
+`main` advances while the image is building.
 It requires the repository secrets
 `SUB2API_DEPLOY_SSH_KEY`, `SUB2API_DEPLOY_HOST`,
 `SUB2API_DEPLOY_PORT`, `SUB2API_DEPLOY_USER`, and

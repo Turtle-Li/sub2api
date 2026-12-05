@@ -31,7 +31,7 @@ import (
 func GroupModelAllowlist() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		apiKey, ok := GetAPIKeyFromContext(c)
-		if !ok || apiKey == nil || apiKey.Group == nil || !apiKey.Group.ModelAllowlistEnabled() {
+		if !ok || apiKey == nil || apiKey.Group == nil || (!apiKey.Group.ModelAllowlistEnabled() && !apiKey.HasTeamModelPolicy()) {
 			c.Next()
 			return
 		}
@@ -72,7 +72,7 @@ func GroupModelAllowlist() gin.HandlerFunc {
 
 		blocked := ""
 		for _, candidate := range models {
-			if !allowlist.Allows(candidate) || (museMediaOnly && !service.IsMuseMediaModel(candidate)) {
+			if !allowlist.Allows(candidate) || !apiKey.AllowsTeamModel(candidate) || (museMediaOnly && !service.IsMuseMediaModel(candidate)) {
 				blocked = candidate
 				break
 			}
@@ -97,7 +97,7 @@ func isResponsesWebSocketRoute(c *gin.Context) bool {
 		return false
 	}
 	switch c.FullPath() {
-	case "/v1/responses", "/responses", "/backend-api/codex/responses":
+	case "/v1/responses", "/responses", "/backend-api/codex/responses", "/openai/v1/responses":
 		return true
 	}
 	return false

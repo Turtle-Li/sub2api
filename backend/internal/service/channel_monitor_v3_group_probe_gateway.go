@@ -35,11 +35,13 @@ func channelMonitorV3ProbeTargetsGroup(ctx context.Context, groupID int64) bool 
 // Check uses the normal scheduler and provider forwarder, without creating a
 // customer usage record. It deliberately makes only one selected-account attempt.
 func (p *channelMonitorV3GatewayProbe) Check(ctx context.Context, group *Group, model string) (out ChannelMonitorV3GroupProbeResult) {
+	ctx = WithSyntheticProbe(ctx)
 	started := time.Now()
 	out.Outcome = "failure"
 	out.Category = "upstream_error"
 	defer func() {
 		out.LatencyMs = time.Since(started).Milliseconds()
+		out.WouldApply = syntheticProbeActions(ctx)
 		if recover() != nil {
 			out.Outcome = "failure"
 			out.Category = "probe_internal"
@@ -80,6 +82,8 @@ func (p *channelMonitorV3GatewayProbe) Check(ctx context.Context, group *Group, 
 }
 
 func (p *channelMonitorV3GatewayProbe) checkAccount(ctx context.Context, group *Group, model string, account *Account) (out ChannelMonitorV3GroupProbeResult) {
+	ctx = WithSyntheticProbe(ctx)
+	defer func() { out.WouldApply = syntheticProbeActions(ctx) }()
 	out = ChannelMonitorV3GroupProbeResult{Outcome: "failure", Category: "upstream_error", AccountID: account.ID}
 	if channelMonitorV3ProbeMediaModel(account.GetMappedModel(model)) {
 		out.Category = "unsupported_model"

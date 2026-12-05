@@ -1,0 +1,360 @@
+package repository
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/mail"
+	"strings"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
+)
+
+func (r *TeamWorkspaceRepository) Members(ctx context.Context, teamID, actor, after int64, limit int) ([]json.RawMessage, error) {
+	a, err := readTeamAccess(ctx, r.db, teamID, actor, false, false)
+	if err != nil {
+		return nil, err
+	}
+	return teamJSONRows(ctx, r.db, `SELECT (to_jsonb(m)-'invited_by_user_id') || jsonb_build_object(
+		'email',COALESCE(u.email,''),'username',COALESCE(u.username,'')) || `+teamBudgetProjection("member", "m.user_id")+` FROM team_members m
+		JOIN teams t ON t.id=m.team_id LEFT JOIN users u ON u.id=m.user_id AND u.deleted_at IS NULL
+		JOIN team_members caller ON caller.team_id=m.team_id AND caller.user_id=$2 AND caller.status='active'
+		WHERE m.team_id=$1 AND ($3 AND caller.role IN ('owner','admin') OR m.user_id=$2) AND m.user_id>$4
+		ORDER BY m.user_id LIMIT $5`, teamID, actor, a.manager(), after, limit)
+}
+
+func (r *TeamWorkspaceRepository) UpdateMember(ctx context.Context, teamID, actor, target int64, input service.TeamMemberUpdate) error {
+	if input.Role != nil && *input.Role != "admin" && *input.Role != "member" {
+		return service.ErrTeamInvalid
+	}
+	for _, cap := range []*float64{input.DailyBudgetCap, input.MonthlyBudgetCap} {
+		if cap != nil && (!service.ValidTeamAmount(*cap) || *cap < 0) {
+			return service.ErrTeamInvalid
+		}
+	}
+	for _, v := range []struct {
+		n   *int
+		max int
+	}{{input.AlertThresholdPct, 100}, {input.ConcurrencyLimit, 10000}, {input.RPMLimit, 1000000}, {input.MaxAPIKeys, 5000}} {
+		if v.n != nil && (*v.n < 0 || *v.n > v.max) {
+			return service.ErrTeamInvalid
+		}
+	}
+	var groups, models []byte
+	if input.AllowedGroupIDs != nil {
+		if len(*input.AllowedGroupIDs) > 500 {
+			return service.ErrTeamInvalid
+		}
+		for _, id := range *input.AllowedGroupIDs {
+			if id <= 0 {
+				return service.ErrTeamInvalid
+			}
+		}
+		groups, _ = json.Marshal(*input.AllowedGroupIDs)
+	}
+	if input.AllowedModels != nil {
+		if len(*input.AllowedModels) > 500 {
+			return service.ErrTeamInvalid
+		}
+		for _, model := range *input.AllowedModels {
+			if !service.ValidTeamLabel(model, 120) {
+				return service.ErrTeamInvalid
+			}
+		}
+		models, _ = json.Marshal(*input.AllowedModels)
+	}
+	return r.write(ctx, func(tx *sql.Tx) error {
+		_, role, _, err := teamMemberWriteAccess(ctx, tx, teamID, actor, target)
+		if err != nil {
+			return err
+		}
+		if role != "owner" && input.Role != nil {
+			return service.ErrTeamForbidden
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE team_members SET role=COALESCE($3,role),daily_budget_cap=COALESCE($4,daily_budget_cap),
+			monthly_budget_cap=COALESCE($5,monthly_budget_cap),alert_threshold_pct=COALESCE($6,alert_threshold_pct),
+			concurrency_limit=COALESCE($7,concurrency_limit),rpm_limit=COALESCE($8,rpm_limit),allowed_group_ids=COALESCE($9::jsonb,allowed_group_ids),
+			allowed_models=COALESCE($10::jsonb,allowed_models),max_api_keys=COALESCE($11,max_api_keys),updated_at=NOW()
+			WHERE team_id=$1 AND user_id=$2`, teamID, target, input.Role, input.DailyBudgetCap, input.MonthlyBudgetCap, input.AlertThresholdPct,
+			input.ConcurrencyLimit, input.RPMLimit, nullableTeamJSON(groups), nullableTeamJSON(models), input.MaxAPIKeys); err != nil {
+			return err
+		}
+		return teamAudit(ctx, tx, teamID, actor, "member.update", "user", target)
+	})
+}
+
+func nullableTeamJSON(v []byte) any {
+	if v == nil {
+		return nil
+	}
+	return string(v)
+}
+
+func teamMemberWriteAccess(ctx context.Context, tx *sql.Tx, teamID, actor, target int64) (status, role string, a teamAccess, err error) {
+	a, err = readTeamAccess(ctx, tx, teamID, actor, false, true)
+	if err != nil {
+		return
+	}
+	role = a.role
+	if !a.manager() || target == actor {
+		err = service.ErrTeamForbidden
+		return
+	}
+	if a.status != "active" {
+		err = service.ErrTeamInactive
+		return
+	}
+	var targetRole string
+	err = tx.QueryRowContext(ctx, `SELECT role,status FROM team_members WHERE team_id=$1 AND user_id=$2`, teamID, target).Scan(&targetRole, &status)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && status == "removed") {
+		err = service.ErrTeamNotFound
+	}
+	if err == nil && (targetRole == "owner" || (a.role == "admin" && targetRole != "member")) {
+		err = service.ErrTeamForbidden
+	}
+	return
+}
+
+func (r *TeamWorkspaceRepository) SetMemberStatus(ctx context.Context, teamID, actor, target int64, status string) error {
+	if status != "active" && status != "suspended" && status != "removed" {
+		return service.ErrTeamInvalid
+	}
+	return r.write(ctx, func(tx *sql.Tx) error {
+		before, _, _, err := teamMemberWriteAccess(ctx, tx, teamID, actor, target)
+		if err != nil {
+			return err
+		}
+		if before == status {
+			return nil
+		}
+		if status == "active" {
+			var active bool
+			if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE id=$1 AND status='active' AND deleted_at IS NULL)`, target).Scan(&active); err != nil {
+				return err
+			}
+			if !active {
+				return service.ErrTeamForbidden
+			}
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE team_members SET status=$3::text,updated_at=NOW(),suspended_at=CASE WHEN $3::text='suspended' THEN NOW() ELSE NULL END,
+			removed_at=CASE WHEN $3::text='removed' THEN NOW() ELSE NULL END WHERE team_id=$1 AND user_id=$2`, teamID, target, status); err != nil {
+			return err
+		}
+		// Locks are acquired by API key ID before updating either table. Only
+		// suspensions introduced by member freeze are eligible for thaw.
+		if _, err = tx.ExecContext(ctx, `WITH locked AS MATERIALIZED (
+			SELECT k.id FROM api_keys k JOIN team_api_key_bindings b ON b.api_key_id=k.id
+			WHERE b.team_id=$1 AND b.member_user_id=$2 AND b.key_scope='member' AND b.status<>'revoked'
+			ORDER BY k.id FOR NO KEY UPDATE OF k), updated AS (
+			UPDATE team_api_key_bindings b SET status=CASE WHEN $3::text='removed' THEN 'revoked' ELSE $3::text END,
+			suspension_reason=CASE WHEN $3='suspended' THEN 'member_suspended' ELSE '' END,
+			revoked_by_user_id=CASE WHEN $3='removed' THEN $4::bigint END,revoked_at=CASE WHEN $3='removed' THEN NOW() END,updated_at=NOW()
+			FROM locked WHERE b.api_key_id=locked.id AND ($3='removed' OR ($3='suspended' AND b.status='active') OR ($3='active' AND b.suspension_reason='member_suspended'))
+			RETURNING b.api_key_id)
+			UPDATE api_keys k SET status=CASE WHEN $3<>'active' THEN 'disabled' WHEN expires_at<=NOW() THEN 'expired'
+			WHEN quota>0 AND quota_used>=quota THEN 'quota_exhausted' ELSE 'active' END,updated_at=NOW()
+			FROM updated WHERE k.id=updated.api_key_id AND k.deleted_at IS NULL`, teamID, target, status, actor); err != nil {
+			return err
+		}
+		return teamAudit(ctx, tx, teamID, actor, "member."+status, "user", target)
+	})
+}
+
+func (r *TeamWorkspaceRepository) Invitations(ctx context.Context, teamID, actor, after int64, limit int) ([]json.RawMessage, error) {
+	a, err := readTeamAccess(ctx, r.db, teamID, actor, false, false)
+	if err != nil {
+		return nil, err
+	}
+	if !a.manager() {
+		return nil, service.ErrTeamForbidden
+	}
+	return teamJSONRows(ctx, r.db, `SELECT (to_jsonb(i)-'token_hash')||CASE WHEN i.status='active' AND expires_at<=NOW()
+		THEN '{"status":"expired"}'::jsonb ELSE '{}'::jsonb END FROM team_invitations i
+		WHERE i.team_id=$1 AND i.id>$2 ORDER BY i.id LIMIT $3`, teamID, after, limit)
+}
+
+func newTeamToken() (string, string, error) {
+	var buf [32]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", "", err
+	}
+	token := hex.EncodeToString(buf[:])
+	return token, teamTokenHash(token), nil
+}
+
+func teamTokenHash(token string) string {
+	hash := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(hash[:])
+}
+
+func cleanTeamInvite(input *service.TeamInviteInput) error {
+	if input.Role == "" {
+		input.Role = "member"
+	}
+	if input.MaxUses == 0 {
+		input.MaxUses = 1
+	}
+	if input.ExpiresInHours == 0 {
+		input.ExpiresInHours = 72
+	}
+	input.TargetEmail = strings.ToLower(strings.TrimSpace(input.TargetEmail))
+	if (input.Role != "member" && input.Role != "admin") || input.MaxUses < 1 || input.MaxUses > 100 || input.ExpiresInHours < 1 || input.ExpiresInHours > 720 ||
+		!service.ValidTeamAmount(input.DefaultDailyCap) || input.DefaultDailyCap < 0 || !service.ValidTeamAmount(input.DefaultMonthlyCap) || input.DefaultMonthlyCap < 0 {
+		return service.ErrTeamInvalid
+	}
+	switch input.InviteType {
+	case "link":
+		if input.Role != "member" || input.TargetEmail != "" {
+			return service.ErrTeamInvalid
+		}
+	case "email":
+		address, err := mail.ParseAddress(input.TargetEmail)
+		if err != nil || address.Address != input.TargetEmail || len(input.TargetEmail) > 255 || input.MaxUses != 1 || service.IsInvalidMailDomain(input.TargetEmail) {
+			return service.ErrTeamInvalid
+		}
+	default:
+		return service.ErrTeamInvalid
+	}
+	return nil
+}
+
+func (r *TeamWorkspaceRepository) CreateInvite(ctx context.Context, teamID, actor int64, input service.TeamInviteInput) (json.RawMessage, error) {
+	if err := cleanTeamInvite(&input); err != nil {
+		return nil, err
+	}
+	token, hash, err := newTeamToken()
+	if err != nil {
+		return nil, err
+	}
+	var doc json.RawMessage
+	err = r.write(ctx, func(tx *sql.Tx) error {
+		a, err := readTeamAccess(ctx, tx, teamID, actor, false, true)
+		if err != nil {
+			return err
+		}
+		if !a.manager() || (input.Role == "admin" && a.role != "owner") {
+			return service.ErrTeamForbidden
+		}
+		if a.status != "active" {
+			return service.ErrTeamInactive
+		}
+		var id int64
+		if err = tx.QueryRowContext(ctx, `INSERT INTO team_invitations AS i(team_id,token_hash,invite_type,target_email,role,
+			default_daily_cap,default_monthly_cap,max_uses,expires_at,created_by_user_id)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW()+$9*interval '1 hour',$10)
+			RETURNING id,(to_jsonb(i)-'token_hash')||jsonb_build_object('token',$11::text)`, teamID, hash, input.InviteType, input.TargetEmail, input.Role,
+			input.DefaultDailyCap, input.DefaultMonthlyCap, input.MaxUses, input.ExpiresInHours, actor, token).Scan(&id, &doc); err != nil {
+			return err
+		}
+		return teamAudit(ctx, tx, teamID, actor, "invitation.create", "invitation", id)
+	})
+	return doc, err
+}
+
+func (r *TeamWorkspaceRepository) RevokeInvite(ctx context.Context, teamID, actor, id int64) error {
+	return r.write(ctx, func(tx *sql.Tx) error {
+		a, err := readTeamAccess(ctx, tx, teamID, actor, false, true)
+		if err != nil {
+			return err
+		}
+		if !a.manager() {
+			return service.ErrTeamForbidden
+		}
+		var found int64
+		err = tx.QueryRowContext(ctx, `UPDATE team_invitations SET status='revoked',revoked_at=NOW(),revoked_by_user_id=$3,updated_at=NOW()
+			WHERE team_id=$1 AND id=$2 AND status='active' AND ($4::boolean OR role='member') RETURNING id`, teamID, id, actor, a.role == "owner").Scan(&found)
+		if errors.Is(err, sql.ErrNoRows) {
+			return service.ErrTeamInviteInvalid
+		}
+		if err != nil {
+			return err
+		}
+		return teamAudit(ctx, tx, teamID, actor, "invitation.revoke", "invitation", id)
+	})
+}
+
+func (r *TeamWorkspaceRepository) PreviewInvite(ctx context.Context, actor int64, token string) (json.RawMessage, error) {
+	if len(token) != 64 {
+		return nil, service.ErrTeamInviteInvalid
+	}
+	var doc json.RawMessage
+	err := r.db.QueryRowContext(ctx, `SELECT jsonb_build_object('team_id',t.id,'team_slug',t.slug,'team_name',t.name,'role',i.role,'invite_type',i.invite_type,'expires_at',i.expires_at)
+		FROM team_invitations i JOIN teams t ON t.id=i.team_id AND t.status='active'
+		JOIN users u ON u.id=$2 AND u.status='active' AND u.deleted_at IS NULL
+		WHERE i.token_hash=$1 AND i.status='active' AND i.expires_at>NOW() AND i.used_count<i.max_uses
+		AND (i.invite_type='link' OR i.target_email=LOWER(u.email))`, teamTokenHash(token), actor).Scan(&doc)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = service.ErrTeamInviteInvalid
+	}
+	return doc, err
+}
+
+func (r *TeamWorkspaceRepository) AcceptInvite(ctx context.Context, actor int64, token string) (json.RawMessage, error) {
+	if len(token) != 64 {
+		return nil, service.ErrTeamInviteInvalid
+	}
+	var doc json.RawMessage
+	err := r.write(ctx, func(tx *sql.Tx) error {
+		var teamID, inviteID int64
+		if err := tx.QueryRowContext(ctx, `SELECT team_id,id FROM team_invitations WHERE token_hash=$1`, teamTokenHash(token)).Scan(&teamID, &inviteID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return service.ErrTeamInviteInvalid
+			}
+			return err
+		}
+		var maxMembers int
+		if err := tx.QueryRowContext(ctx, `SELECT max_members FROM teams WHERE id=$1 AND status='active' FOR NO KEY UPDATE`, teamID).Scan(&maxMembers); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return service.ErrTeamInviteInvalid
+			}
+			return err
+		}
+		var role, status string
+		err := tx.QueryRowContext(ctx, `SELECT role,status FROM team_members WHERE team_id=$1 AND user_id=$2`, teamID, actor).Scan(&role, &status)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if status == "active" {
+			doc, err = teamDocument(ctx, tx, teamID, role)
+			return err
+		}
+		if status == "suspended" {
+			return service.ErrTeamInviteInvalid
+		}
+		var members int
+		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM team_members WHERE team_id=$1 AND status<>'removed'`, teamID).Scan(&members); err != nil {
+			return err
+		}
+		if members >= maxMembers {
+			return service.ErrTeamConflict
+		}
+		var daily, monthly float64
+		err = tx.QueryRowContext(ctx, `UPDATE team_invitations i SET used_count=used_count+1,updated_at=NOW(),
+			status=CASE WHEN i.used_count+1>=i.max_uses THEN 'exhausted' ELSE i.status END FROM users u
+			WHERE i.id=$1 AND u.id=$2 AND u.status='active' AND u.deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM team_principals p WHERE p.user_id=u.id)
+			AND i.status='active' AND i.expires_at>NOW() AND i.used_count<i.max_uses AND (i.invite_type='link' OR i.target_email=LOWER(u.email))
+			RETURNING i.role,i.default_daily_cap,i.default_monthly_cap`, inviteID, actor).Scan(&role, &daily, &monthly)
+		if errors.Is(err, sql.ErrNoRows) {
+			return service.ErrTeamInviteInvalid
+		}
+		if err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO team_members(team_id,user_id,role,daily_budget_cap,monthly_budget_cap)
+			VALUES($1,$2,$3,$4,$5) ON CONFLICT(team_id,user_id) DO UPDATE SET role=EXCLUDED.role,status='active',
+			daily_budget_cap=EXCLUDED.daily_budget_cap,monthly_budget_cap=EXCLUDED.monthly_budget_cap,joined_at=NOW(),
+			removed_at=NULL,suspended_at=NULL,updated_at=NOW() WHERE team_members.status='removed'`, teamID, actor, role, daily, monthly); err != nil {
+			return err
+		}
+		if err = teamAudit(ctx, tx, teamID, actor, "invitation.accept", "invitation", inviteID); err != nil {
+			return err
+		}
+		doc, err = teamDocument(ctx, tx, teamID, role)
+		return err
+	})
+	return doc, err
+}

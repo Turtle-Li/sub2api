@@ -53,6 +53,7 @@ const (
 
 	ContentModerationProtocolAnthropicMessages = "anthropic_messages"
 	ContentModerationProtocolOpenAIResponses   = "openai_responses"
+	ContentModerationProtocolOpenAICompletion  = "openai_completions"
 	ContentModerationProtocolOpenAIChat        = "openai_chat_completions"
 	ContentModerationProtocolGemini            = "gemini"
 	ContentModerationProtocolOpenAIImages      = "openai_images"
@@ -2319,6 +2320,9 @@ func (s *ContentModerationService) applyFlaggedAccountSideEffects(ctx context.Co
 	if s == nil || cfg == nil || log == nil || !log.Flagged || log.UserID == nil || *log.UserID <= 0 {
 		return false
 	}
+	if IsTeamPrincipalEmail(log.UserEmail) {
+		return s.applyTeamKeyModeration(ctx, cfg, log)
+	}
 	count := 1
 	if s.repo != nil && cfg.ViolationWindowHours > 0 {
 		since := time.Now().Add(-time.Duration(cfg.ViolationWindowHours) * time.Hour)
@@ -2333,6 +2337,9 @@ func (s *ContentModerationService) applyFlaggedAccountSideEffects(ctx context.Co
 		if err != nil {
 			slog.Warn("content_moderation.ban_get_user_failed", "user_id", *log.UserID, "error", err)
 			return false
+		}
+		if IsTeamPrincipalEmail(user.Email) {
+			return s.applyTeamKeyModeration(ctx, cfg, log)
 		}
 		if user.IsAdmin() {
 			slog.Warn("content_moderation.autoban_skipped_admin", "user_id", *log.UserID, "role", user.Role, "count", count, "threshold", cfg.BanThreshold)
@@ -2359,7 +2366,7 @@ func (s *ContentModerationService) sendFlaggedNotificationSideEffects(ctx contex
 	if s == nil || cfg == nil || log == nil || !log.Flagged {
 		return
 	}
-	if s.emailService == nil || strings.TrimSpace(log.UserEmail) == "" {
+	if s.emailService == nil || strings.TrimSpace(log.UserEmail) == "" || IsInvalidMailDomain(log.UserEmail) {
 		return
 	}
 	emailSent := false

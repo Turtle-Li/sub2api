@@ -1284,7 +1284,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				markOpenAICyberPolicyEvent(c, upstreamMessage, http.StatusOK, &usage)
 			}
 			cprFailureID := ""
-			if eventType == "error" {
+			switch eventType {
+			case "error":
 				s.handleOpenAIWSErrorEventTransientFailure(ctx, account, mappedModel, lease.HandshakeHeaders(), upstreamMessage)
 				errCodeRaw, errTypeRaw, errMsgRaw := parseOpenAIWSErrorEventFields(upstreamMessage)
 				cyberHit, _, _ := detectOpenAICyberPolicy(upstreamMessage)
@@ -1405,7 +1406,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					lease.MarkBroken()
 					semanticHeaders := openAIWSSemantic429HeadersWithBody(account, mappedModel, lease.HandshakeHeaders(), upstreamMessage)
 					failoverErr := s.newOpenAIWSRateLimitFailoverError(account, semanticHeaders, upstreamMessage, errMsgRaw)
-					if turn == 1 && !(firstClientCanFailoverInPlace && openAIWSIngressTurnCanFailoverInPlace(turn, turnPreviousResponseID, payload)) {
+					if turn == 1 && (!firstClientCanFailoverInPlace || !openAIWSIngressTurnCanFailoverInPlace(turn, turnPreviousResponseID, payload)) {
 						return nil, newOpenAIWSCurrentTurnFailoverError(failoverErr, nil)
 					}
 					return nil, failoverErr
@@ -1416,7 +1417,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					wroteDownstream = true
 					cprFailureID = openAIWSCPRUnavailableRequestID(account, upstreamMessage)
 				}
-			} else if eventType == "response.failed" {
+			case "response.failed":
 				cyberHit, _, _ := detectOpenAICyberPolicy(upstreamMessage)
 				errCodeRaw, errTypeRaw, errMsgRaw := parseOpenAIWSFailureEventFields(eventType, upstreamMessage)
 				canReplayWithoutOutput := !wroteDownstream && !openAIUsageHasTokens(&usage) && imageCounter.Count() == 0
@@ -1425,7 +1426,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					lease.MarkBroken()
 					semanticHeaders := openAIWSSemantic429HeadersWithBody(account, mappedModel, lease.HandshakeHeaders(), upstreamMessage)
 					failoverErr := s.newOpenAIWSRateLimitFailoverError(account, semanticHeaders, upstreamMessage, errMsgRaw)
-					if turn == 1 && !(firstClientCanFailoverInPlace && openAIWSIngressTurnCanFailoverInPlace(turn, turnPreviousResponseID, payload)) {
+					if turn == 1 && (!firstClientCanFailoverInPlace || !openAIWSIngressTurnCanFailoverInPlace(turn, turnPreviousResponseID, payload)) {
 						return nil, newOpenAIWSCurrentTurnFailoverError(failoverErr, nil)
 					}
 					return nil, failoverErr

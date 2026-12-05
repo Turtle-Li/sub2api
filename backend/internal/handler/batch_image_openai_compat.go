@@ -164,6 +164,10 @@ func (h *BatchImageHandler) serveAggregatedOpenAIImages(
 		return
 	}
 	isRealtimeGemini := service.IsGeminiImageModel(parsed.Model) && h.geminiRealtimeImages != nil
+	if apiKey.IsTeamCredential() && (!isRealtimeGemini || parsed.N > 1) {
+		writeOpenAIImagesCompatError(c, http.StatusForbidden, "TEAM_ENDPOINT_NOT_SUPPORTED", "团队 API Key 不支持批量或异步生图。")
+		return
+	}
 	if parsed.ResponseFormat != "" && parsed.ResponseFormat != "b64_json" && (!isRealtimeGemini || parsed.ResponseFormat != "url") {
 		msg := "response_format must be b64_json for this image model"
 		if isRealtimeGemini {

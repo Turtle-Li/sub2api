@@ -254,6 +254,9 @@ func ensureAgentIdentityTaskForAccount(ctx context.Context, repo AccountReposito
 	if currentTaskID != "" && (expectedTaskID == "" || currentTaskID != expectedTaskID) {
 		return nil
 	}
+	if suppressSyntheticAccountWrite(ctx, "credential_recovery") {
+		return errors.New("agent identity task is unavailable for a read-only probe")
+	}
 	if taskMu == nil {
 		return errors.New("agent identity task lock is unavailable")
 	}

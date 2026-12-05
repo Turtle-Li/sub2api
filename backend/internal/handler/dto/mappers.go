@@ -84,7 +84,8 @@ func APIKeyFromService(k *service.APIKey) *APIKey {
 		return nil
 	}
 	credential := k.Key
-	if service.IsStudioAgentLedgerKey(credential) {
+	if service.IsStudioAgentLedgerKey(credential) || service.IsTeamKeyCredential(credential) || k.Team != nil ||
+		(k.User != nil && service.IsTeamPrincipalEmail(k.User.Email)) {
 		credential = ""
 	}
 	out := &APIKey{

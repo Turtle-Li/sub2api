@@ -33,7 +33,7 @@ func RegisterAdminRoutes(
 	admin.Use(middleware.AdminComplianceGuard(settingService))
 	// 受限密钥的账户操作走独立资源校验，普通管理员保持原处理器。
 	admin.Use(h.Admin.Account.ScopedAdminKeyAccounts)
-	registerForkAdminRoutes(AdminScope{Admin: admin, Handlers: h, ExtBridge: firstExtBridge(bridges)})
+	registerForkAdminRoutes(AdminScope{Admin: admin, Handlers: h, StepUpAuth: stepUpAuth, ExtBridge: firstExtBridge(bridges)})
 	{
 		// 部署与运营合规确认
 		registerAdminComplianceRoutes(admin, h)
@@ -99,6 +99,9 @@ func RegisterAdminRoutes(
 
 		// 运维监控（Ops）
 		registerOpsRoutes(admin, h, stepUpAuth)
+		if h.Admin.Ops != nil {
+			admin.GET("/finance/ledger", h.Admin.Ops.ListFinanceLedger)
+		}
 
 		// 系统管理
 		registerSystemRoutes(admin, h)
@@ -735,6 +738,13 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpA
 		adminSettings.PUT("/web-search-emulation", h.Admin.Setting.UpdateWebSearchEmulationConfig)
 		adminSettings.POST("/web-search-emulation/test", h.Admin.Setting.TestWebSearchEmulation)
 		adminSettings.POST("/web-search-emulation/reset-usage", h.Admin.Setting.ResetWebSearchUsage)
+		// 新模型自动查价与全局自定义默认价
+		adminSettings.GET("/model-pricing-lookup", h.Admin.Setting.GetModelPricingLookupSettings)
+		adminSettings.PUT("/model-pricing-lookup", h.Admin.Setting.UpdateModelPricingLookupSettings)
+		adminSettings.POST("/model-pricing-lookup/test", h.Admin.Setting.TestModelPricingLookup)
+		adminSettings.GET("/custom-model-pricing", h.Admin.Setting.ListCustomModelPricingDefaults)
+		adminSettings.PUT("/custom-model-pricing", h.Admin.Setting.UpsertCustomModelPricingDefaults)
+		adminSettings.DELETE("/custom-model-pricing/*model", h.Admin.Setting.DeleteCustomModelPricingDefault)
 	}
 }
 
@@ -937,6 +947,7 @@ func registerChannelRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	{
 		channels.GET("", h.Admin.Channel.List)
 		channels.GET("/model-pricing", h.Admin.Channel.GetModelDefaultPricing)
+		channels.POST("/model-pricing/lookup", h.Admin.Channel.LookupModelPricing)
 		channels.GET("/pricing/sync-models", h.Admin.Channel.SyncPricingModels)
 		channels.POST("/gpt-display-models/preview", h.Admin.Channel.PreviewGPTDisplayModels)
 		channels.POST("/display-models/preview", h.Admin.Channel.PreviewPlatformDisplayModels)

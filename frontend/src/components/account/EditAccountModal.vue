@@ -1972,7 +1972,7 @@
           />
           <p class="input-hint">{{ t('admin.accounts.priorityHint') }}</p>
         </div>
-        <PaidFallbackAccountField v-if="platformUsesGateway(account.platform, 'openai') || isPaidFallback(account.extra)" v-model="paidFallback" :can-enable="platformUsesGateway(account.platform, 'openai')" />
+        <PaidFallbackAccountField v-if="supportsPaidFallbackPlatform(account.platform) || isPaidFallback(account.extra)" v-model="paidFallback" :can-enable="supportsPaidFallbackPlatform(account.platform)" />
       </div>
 
       <div class="grid grid-cols-2 gap-4 lg:grid-cols-3">
@@ -3482,8 +3482,7 @@ import {
   type OpenAIImageSizeTier
 } from '@/components/account/openaiImageSizeTiers'
 import Toggle from '@/components/common/Toggle.vue'
-import { platformUsesGateway } from '@/constants/platformCatalog'
-import { isPaidFallback } from '@/utils/paidFallback'
+import { isPaidFallback, supportsPaidFallbackPlatform } from '@/utils/paidFallback'
 import PaidFallbackAccountField from '@/components/account/PaidFallbackAccountField.vue'
 
 const paidFallback = ref(false)

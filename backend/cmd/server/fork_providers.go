@@ -8,6 +8,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/forkext"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
+	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/server/routes"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -30,6 +31,7 @@ func provideForkWorkers(
 	proxyTimezoneBackfill *service.ProxyTimezoneBackfillService,
 	paymentMonthlyResetCardDelivery *service.PaymentMonthlyResetCardDeliveryService,
 	invoiceNotifications *service.InvoiceNotificationService,
+	teamBudgetAlerts *repository.TeamBudgetAlertWorker,
 	shopNotifications *service.ShopNotificationService,
 	feishuPaymentIncidents *service.FeishuPaymentIncidentService,
 	paidFallbackOps *service.PaidFallbackOpsService,
@@ -43,6 +45,7 @@ func provideForkWorkers(
 	forkext.RegisterStopper(r, "PaymentMonthlyResetCardDeliveryService", forkext.StageParallel, paymentMonthlyResetCardDelivery)
 	forkext.RegisterStopper(r, "PaymentRefundReconciliationService", forkext.StageParallel, paymentRefundReconciliation)
 	forkext.RegisterStopper(r, "InvoiceNotificationService", forkext.StageParallel, invoiceNotifications)
+	forkext.RegisterStopper(r, "TeamBudgetAlertWorker", forkext.StageParallel, teamBudgetAlerts)
 	forkext.RegisterStopper(r, "ShopNotificationService", forkext.StageParallel, shopNotifications)
 	forkext.RegisterStopper(r, "OperationalAlerts", forkext.StageParallel, operationalAlerts)
 	forkext.RegisterStopper(r, "FeishuPaymentIncidentService", forkext.StageParallel, feishuPaymentIncidents)

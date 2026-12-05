@@ -40,6 +40,9 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 	}
 
 	cmd.Normalize()
+	if cmd.TeamBilling != nil {
+		cmd.DisallowBonusBalance = true
+	}
 	if cmd.RequestID == "" {
 		return nil, service.ErrUsageBillingRequestIDRequired
 	}
@@ -66,6 +69,9 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 			}
 		}
 		return result, nil
+	}
+	if err := validateTeamBillingOwnershipTx(ctx, tx, []*service.UsageBillingCommand{cmd}, []bool{true}); err != nil {
+		return nil, err
 	}
 
 	result := &service.UsageBillingApplyResult{Applied: true}
@@ -221,6 +227,12 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 		}
 	}
 
+	if cmd.TeamBilling != nil {
+		if err := applyTeamBillingPostDeductTx(ctx, tx, []*service.UsageBillingCommand{cmd}, []bool{true}); err != nil {
+			return err
+		}
+	}
+
 	// Key 已不存在时跳过其自身的额度/限速计数，其余结算项不受影响。
 	if cmd.APIKeyQuotaCost > 0 {
 		exhausted, err := incrementUsageBillingAPIKeyQuota(ctx, tx, cmd.APIKeyID, cmd.APIKeyQuotaCost)
@@ -298,6 +310,9 @@ func readUsageBonusReceipt(ctx context.Context, tx *sql.Tx, cmd *service.UsageBi
 }
 
 func reserveUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *service.BatchImageBalanceHoldCommand) (*service.BatchImageBalanceHoldResult, error) {
+	if err := rejectTeamPrincipalTx(ctx, tx, cmd.UserID); err != nil {
+		return nil, err
+	}
 	if cmd.HoldAmount <= 0 {
 		return &service.BatchImageBalanceHoldResult{}, nil
 	}

@@ -30,9 +30,11 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
+	"github.com/gin-gonic/gin/binding"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -1308,9 +1310,10 @@ func (h *AccountHandler) Delete(c *gin.Context) {
 
 // TestAccountRequest represents the request body for testing an account
 type TestAccountRequest struct {
-	ModelID string `json:"model_id"`
-	Prompt  string `json:"prompt"`
-	Mode    string `json:"mode"`
+	ModelID     string `json:"model_id"`
+	Prompt      string `json:"prompt"`
+	Mode        string `json:"mode"`
+	ApplyResult bool   `json:"apply_result"`
 	// Optional media for Grok (and future) real generation tests.
 	// ImageDataURL / AudioDataURL are data:<mime>;base64,... payloads.
 	ImageDataURL string `json:"image_data_url"`
@@ -1342,7 +1345,21 @@ func (h *AccountHandler) Test(c *gin.Context) {
 
 	var req TestAccountRequest
 	// Allow empty body, model_id is optional
-	_ = c.ShouldBindJSON(&req)
+	if err := c.ShouldBindBodyWith(&req, binding.JSON); err != nil {
+		// A partially decoded or malformed body must never grant write access.
+		req.ApplyResult = false
+	} else if req.ApplyResult {
+		raw, ok := c.Get(gin.BodyBytesKey)
+		body, isJSON := raw.([]byte)
+		req.ApplyResult = ok && isJSON && json.Valid(body)
+	}
+	baseCtx := c.Request.Context()
+	if req.ApplyResult {
+		middleware.SetAuditAction(c, "admin.accounts.test.apply_result")
+		middleware.SetAuditExtra(c, map[string]any{"account_id": accountID, "apply_result": true})
+	} else {
+		c.Request = c.Request.WithContext(service.WithSyntheticProbe(baseCtx))
+	}
 
 	opts := service.AccountTestOptions{
 		ImageDataURL: req.ImageDataURL,
@@ -1355,9 +1372,17 @@ func (h *AccountHandler) Test(c *gin.Context) {
 		return
 	}
 
+	// 测试失败时默认只读不关号；管理员手动测试一旦成功，可直接恢复异常账号状态（正常账号为 no-op）。
 	if h.rateLimitService != nil {
-		if _, err := h.rateLimitService.RecoverAccountAfterSuccessfulTest(c.Request.Context(), accountID); err != nil {
+		if recovery, err := h.rateLimitService.RecoverAccountAfterSuccessfulTest(baseCtx, accountID); err != nil {
 			_ = c.Error(err)
+		} else if recovery != nil && (recovery.ClearedError || recovery.ClearedRateLimit) && !req.ApplyResult {
+			middleware.SetAuditAction(c, "admin.accounts.test.auto_recover")
+			middleware.SetAuditExtra(c, map[string]any{
+				"account_id":         accountID,
+				"cleared_error":      recovery.ClearedError,
+				"cleared_rate_limit": recovery.ClearedRateLimit,
+			})
 		}
 	}
 }

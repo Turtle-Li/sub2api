@@ -146,7 +146,10 @@ func (p *postUsageBillingParams) shouldUpdateAccountQuota() bool {
 // postUsageBilling is the legacy fallback billing path used when the unified
 // billing repo is unavailable (nil). Production uses applyUsageBilling → repo.Apply
 // for atomic billing. This path only runs in tests or degraded mode.
-func postUsageBilling(ctx context.Context, p *postUsageBillingParams, deps *billingDeps) (bonusDeducted float64) {
+func postUsageBilling(ctx context.Context, p *postUsageBillingParams, deps *billingDeps) (bonusDeducted float64, err error) {
+	if teamUsageCommand(p) {
+		return 0, ErrTeamSettlementUnavailable
+	}
 	billingCtx, cancel := detachedBillingContext(ctx)
 	defer cancel()
 
@@ -223,7 +226,12 @@ func postUsageBilling(ctx context.Context, p *postUsageBillingParams, deps *bill
 	// cache updates. The legacy path does DB writes directly; the finalize path
 	// does cache queue + notifications. Notifications are dispatched separately
 	// by the caller after recording the usage log.
-	return bonusDeducted
+	return bonusDeducted, nil
+}
+
+func teamUsageCommand(p *postUsageBillingParams) bool {
+	return p != nil && ((p.APIKey != nil && (p.APIKey.Team != nil || IsTeamKeyCredential(p.APIKey.Key))) ||
+		(p.User != nil && IsTeamPrincipalEmail(p.User.Email)))
 }
 
 func resolveUsageBillingRequestID(ctx context.Context, upstreamRequestID string) string {
@@ -332,6 +340,15 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 			cmd.SubscriptionID = usageLog.SubscriptionID
 		}
 	}
+	if p.APIKey.Team.IsActive() && p.APIKey.TeamAttribution != nil {
+		at := p.APIKey.TeamAttribution.at
+		cmd.DisallowBonusBalance = true
+		cmd.TeamBilling = &TeamUsageBilling{Policy: *p.APIKey.Team, Project: p.APIKey.TeamAttribution.project, At: at, GroupID: p.APIKey.GroupID,
+			Platform: PlatformFromAPIKey(p.APIKey), BillingMode: "token", TotalCost: p.Cost.TotalCost, ActualCost: p.Cost.ActualCost}
+		if usageLog != nil && usageLog.BillingMode != nil {
+			cmd.TeamBilling.BillingMode = *usageLog.BillingMode
+		}
+	}
 
 	if p.SimpleModeKeyRateLimitOnly {
 		if p.Cost.ActualCost > 0 && p.APIKey.HasRateLimits() {
@@ -389,6 +406,9 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	}
 
 	cmd := buildUsageBillingCommand(requestID, usageLog, p)
+	if teamUsageCommand(p) && (cmd == nil || cmd.TeamBilling == nil || cmd.RequestID == "" || repo == nil || p.SimpleModeKeyRateLimitOnly || p.IsSubscriptionBill) {
+		return false, ErrTeamSettlementUnavailable
+	}
 	if cmd == nil || cmd.RequestID == "" || repo == nil {
 		if p.SimpleModeKeyRateLimitOnly {
 			return false, ErrSimpleModeKeyRateLimitBillingUnavailable
@@ -397,7 +417,10 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 		// must retain request-id deduplication and never bill other balances.
 		funding := *p
 		funding.DisallowBonusBalance = p.DisallowBonusBalance || (usageLog != nil && usageLog.VideoCount > 0)
-		bonus := postUsageBilling(ctx, &funding, deps)
+		bonus, err := postUsageBilling(ctx, &funding, deps)
+		if err != nil {
+			return false, err
+		}
 		if usageLog != nil {
 			usageLog.BonusCost = bonus
 		}
@@ -430,7 +453,7 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	}
 
 	finalizePostUsageBilling(billingCtx, p, deps, result)
-	if deps.cardDrops != nil && !p.IsSubscriptionBill && !p.SimpleModeKeyRateLimitOnly && cmd.BalanceCost > 0 && cmd.VideoCount == 0 {
+	if deps.cardDrops != nil && !teamUsageCommand(p) && !p.IsSubscriptionBill && !p.SimpleModeKeyRateLimitOnly && cmd.BalanceCost > 0 && cmd.VideoCount == 0 {
 		// ActualCost is already finalized in wallet credits (including any bonus
 		// portion). Settlement currency is compatibility metadata, not another FX.
 		deps.cardDrops.OfferUsage(CardUsageEvent{UserID: cmd.UserID, Amount: cmd.BalanceCost, Image: cmd.ImageCount > 0,

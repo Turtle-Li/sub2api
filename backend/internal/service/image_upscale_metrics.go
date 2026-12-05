@@ -9,8 +9,8 @@ import (
 )
 
 const (
-	upscaleMetricsRingCapacity    = 200
-	upscaleLatencySampleCapacity  = 128
+	upscaleMetricsRingCapacity   = 200
+	upscaleLatencySampleCapacity = 128
 )
 
 // UpscaleDispatchEvent captures one sanitized upscale routing trace for the admin dispatch monitor.
@@ -34,47 +34,47 @@ type UpscaleDispatchEvent struct {
 
 // UpscaleLatencySummary reports rolling P50/P95 latencies in milliseconds.
 type UpscaleLatencySummary struct {
-	MiniP50Ms      int64 `json:"mini_p50_ms"`
-	MiniP95Ms      int64 `json:"mini_p95_ms"`
-	ColabP50Ms     int64 `json:"colab_p50_ms"`
-	ColabP95Ms     int64 `json:"colab_p95_ms"`
-	AliyunP50Ms    int64 `json:"aliyun_p50_ms"`
-	AliyunP95Ms    int64 `json:"aliyun_p95_ms"`
+	MiniP50Ms   int64 `json:"mini_p50_ms"`
+	MiniP95Ms   int64 `json:"mini_p95_ms"`
+	ColabP50Ms  int64 `json:"colab_p50_ms"`
+	ColabP95Ms  int64 `json:"colab_p95_ms"`
+	AliyunP50Ms int64 `json:"aliyun_p50_ms"`
+	AliyunP95Ms int64 `json:"aliyun_p95_ms"`
 }
 
 // UpscaleMetricsStats summarizes in-process upscale routing counters.
 type UpscaleMetricsStats struct {
-	TotalRequests      int64                 `json:"total_requests"`
-	Succeeded          int64                 `json:"succeeded"`
-	ClientRejected4xx  int64                 `json:"client_rejected_4xx"`
-	Failed5xx          int64                 `json:"failed_5xx"`
-	ByLayer            map[string]int64      `json:"by_layer"`
-	ByScale            map[string]int64      `json:"by_scale"`
-	Routes             map[string]int64      `json:"routes"`
-	ColabCircuitTrips  int64                 `json:"colab_circuit_trips"`
-	Latency            UpscaleLatencySummary `json:"latency"`
+	TotalRequests     int64                 `json:"total_requests"`
+	Succeeded         int64                 `json:"succeeded"`
+	ClientRejected4xx int64                 `json:"client_rejected_4xx"`
+	Failed5xx         int64                 `json:"failed_5xx"`
+	ByLayer           map[string]int64      `json:"by_layer"`
+	ByScale           map[string]int64      `json:"by_scale"`
+	Routes            map[string]int64      `json:"routes"`
+	ColabCircuitTrips int64                 `json:"colab_circuit_trips"`
+	Latency           UpscaleLatencySummary `json:"latency"`
 }
 
 // UpscaleLocalSlotState captures live in-process concurrency and circuit-breaker state.
 type UpscaleLocalSlotState struct {
-	MiniEnabled               bool    `json:"mini_enabled"`
-	MiniInFlight              int     `json:"mini_in_flight"`
-	MiniMaxConcurrent         int     `json:"mini_max_concurrent"`
-	MiniQueueInteractive      int     `json:"mini_queue_interactive"`
-	MiniQueueBatch            int     `json:"mini_queue_batch"`
-	MiniMaxQueue              int     `json:"mini_max_queue"`
-	ColabEnabled              bool    `json:"colab_enabled"`
-	ColabInFlight             int     `json:"colab_in_flight"`
-	ColabMaxConcurrent        int     `json:"colab_max_concurrent"`
-	ColabWaiting              int64   `json:"colab_waiting"`
-	ColabMaxQueue             int     `json:"colab_max_queue"`
-	ColabCircuitOpen          bool    `json:"colab_circuit_open"`
-	ColabCircuitRemainingSec  float64 `json:"colab_circuit_remaining_sec"`
-	ColabConsecutiveErrors    int32   `json:"colab_consecutive_errors"`
-	ColabPreferForBatch       bool    `json:"colab_prefer_for_batch"`
-	AliyunEnabled             bool    `json:"aliyun_enabled"`
-	AliyunInFlight            int     `json:"aliyun_in_flight"`
-	AliyunWaiting             int64   `json:"aliyun_waiting"`
+	MiniEnabled              bool    `json:"mini_enabled"`
+	MiniInFlight             int     `json:"mini_in_flight"`
+	MiniMaxConcurrent        int     `json:"mini_max_concurrent"`
+	MiniQueueInteractive     int     `json:"mini_queue_interactive"`
+	MiniQueueBatch           int     `json:"mini_queue_batch"`
+	MiniMaxQueue             int     `json:"mini_max_queue"`
+	ColabEnabled             bool    `json:"colab_enabled"`
+	ColabInFlight            int     `json:"colab_in_flight"`
+	ColabMaxConcurrent       int     `json:"colab_max_concurrent"`
+	ColabWaiting             int64   `json:"colab_waiting"`
+	ColabMaxQueue            int     `json:"colab_max_queue"`
+	ColabCircuitOpen         bool    `json:"colab_circuit_open"`
+	ColabCircuitRemainingSec float64 `json:"colab_circuit_remaining_sec"`
+	ColabConsecutiveErrors   int32   `json:"colab_consecutive_errors"`
+	ColabPreferForBatch      bool    `json:"colab_prefer_for_batch"`
+	AliyunEnabled            bool    `json:"aliyun_enabled"`
+	AliyunInFlight           int     `json:"aliyun_in_flight"`
+	AliyunWaiting            int64   `json:"aliyun_waiting"`
 }
 
 type rollingLatencyRing struct {

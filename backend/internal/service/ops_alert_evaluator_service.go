@@ -553,6 +553,13 @@ func (s *OpsAlertEvaluatorService) computeOtherRuleMetric(
 		return 0, false, nil
 	}
 	switch strings.TrimSpace(rule.MetricType) {
+	case OpsAlertMetricGroupDailyGrossProfit:
+		currency, _ := rule.Filters["currency"].(string)
+		if s.opsService == nil || s.opsService.financeLedger == nil || groupID == nil || !FinanceLedgerCurrency(currency) {
+			return 0, false, nil
+		}
+		day := FinanceLedgerLatestCompletedDay(end).Format(FinanceLedgerDateLayout)
+		return s.opsService.financeLedger.GroupDailyGrossProfit(ctx, day, *groupID, platform, currency)
 	case "cpu_usage_percent":
 		if systemMetrics != nil && systemMetrics.CPUUsagePercent != nil {
 			return *systemMetrics.CPUUsagePercent, true, nil

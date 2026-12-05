@@ -71,7 +71,11 @@ import { useRoute, useRouter } from 'vue-router'
 import { useMediaQuery } from '@vueuse/core'
 import AddToCanvasDialog from '@/features/creative-canvas/AddToCanvasDialog.vue'
 import { isCanvasUuid } from '@/features/creative-canvas/document'
-import { clearCanvasDraftHandoff, readStagedCanvasDraftHandoff } from '@/features/creative-canvas/handoff'
+import {
+  acknowledgeCanvasBatchQueueEntry,
+  clearCanvasDraftHandoff,
+  readStagedCanvasDraftHandoff,
+} from '@/features/creative-canvas/handoff'
 import type { AddToCanvasPayload } from '@/features/creative-canvas/types'
 import { clearImage, pendingImage } from '@/features/video-studio/source'
 import { videoModelDisplayName, type VideoJob, type VideoModel } from '@/features/video-studio/api'
@@ -298,6 +302,7 @@ async function syncCanvasDraft() {
     source.value = result.source
     if (result.state.status === 'ready') {
       lastValidCanvas.value = { canvasId: result.state.canvasId, nodeId: result.state.nodeId }
+      acknowledgeCanvasBatchQueueEntry(props.userId, result.state.canvasId, result.state.nodeId)
       if (mobile.value && !heldId.value) composer.value?.open(launcher.value)
       else if (railCollapsed.value) setRailCollapsed(false)
     } else if (!heldId.value) {

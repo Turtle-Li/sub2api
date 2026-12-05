@@ -135,13 +135,14 @@ func (s *accountQuotaIncrementRepoStub) IncrementQuotaUsed(_ context.Context, _ 
 
 func TestPostUsageBillingLegacyAccumulatesServiceAccountQuota(t *testing.T) {
 	repo := &accountQuotaIncrementRepoStub{}
-	postUsageBilling(context.Background(), &postUsageBillingParams{
+	_, err := postUsageBilling(context.Background(), &postUsageBillingParams{
 		Cost:                  &CostBreakdown{TotalCost: 2},
 		User:                  &User{ID: 7},
 		APIKey:                &APIKey{ID: 13},
 		Account:               &Account{ID: 9, Platform: PlatformGemini, Type: AccountTypeServiceAccount, Extra: map[string]any{"quota_limit": 100.0}},
 		AccountRateMultiplier: 1.25,
 	}, &billingDeps{accountRepo: repo})
+	require.NoError(t, err)
 
 	require.Len(t, repo.calls, 1)
 	require.InDelta(t, 2.5, repo.calls[0], 1e-9)

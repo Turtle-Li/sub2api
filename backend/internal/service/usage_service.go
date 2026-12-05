@@ -62,6 +62,11 @@ type UsageService struct {
 	authCacheInvalidator APIKeyAuthCacheInvalidator
 }
 
+// GetUserUsageByRequestIDs retrieves only a row owned by the requesting user.
+func (s *UsageService) GetUserUsageByRequestIDs(ctx context.Context, userID int64, requestIDs []string) (*UsageLog, error) {
+	return s.usageRepo.GetUserUsageByRequestIDs(ctx, userID, requestIDs)
+}
+
 // NewUsageService 创建使用统计服务实例
 func NewUsageService(usageRepo UsageLogRepository, userRepo UserRepository, entClient *dbent.Client, authCacheInvalidator APIKeyAuthCacheInvalidator) *UsageService {
 	return &UsageService{

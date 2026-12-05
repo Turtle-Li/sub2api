@@ -156,6 +156,10 @@ func (h *AsyncImageHandler) AutoSubmitBatch(next gin.HandlerFunc) gin.HandlerFun
 			next(c)
 			return
 		}
+		if key, _ := middleware2.GetAPIKeyFromContext(c); key.IsTeamCredential() {
+			imageTaskJSONError(c, http.StatusForbidden, "TEAM_ENDPOINT_NOT_SUPPORTED", "团队 API Key 不支持批量或异步生图。")
+			return
+		}
 		h.Submit(c)
 	}
 }

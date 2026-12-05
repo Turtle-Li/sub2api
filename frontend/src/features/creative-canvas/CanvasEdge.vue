@@ -1,5 +1,5 @@
 <template>
-  <BaseEdge :id="id" :path="edgePath[0]" :style="style" :interaction-width="22" />
+  <BaseEdge :id="id" :path="edgeGeometry.path" :style="style" :interaction-width="22" />
   <EdgeLabelRenderer>
     <div
       class="cc-edge-label-wrap nodrag nopan"
@@ -11,7 +11,7 @@
         'is-role-ref': role === 'reference',
       }"
       :style="{
-        transform: `translate(-50%, -50%) translate(${labelPos.x}px, ${labelPos.y}px)`,
+        transform: `translate(-50%, -50%) translate(${edgeGeometry.labelX}px, ${edgeGeometry.labelY}px)`,
       }"
       @click.stop="emit('selectEdge', id)"
     >
@@ -46,7 +46,8 @@
 
 <script setup lang="ts">
 import { computed, type CSSProperties } from 'vue'
-import { BaseEdge, EdgeLabelRenderer, getBezierPath, type Position } from '@xyflow/vue'
+import { BaseEdge, EdgeLabelRenderer, type Position } from '@xyflow/vue'
+import { buildCanvasEdgeGeometry, type CanvasEdgeObstacle } from './edgePath'
 import type { FlowEdgeData } from './screenModel'
 
 const props = defineProps<{
@@ -59,6 +60,9 @@ const props = defineProps<{
   targetY: number
   sourcePosition: Position
   targetPosition: Position
+  sourceHeight?: number
+  targetHeight?: number
+  obstacles?: readonly CanvasEdgeObstacle[]
   selected?: boolean
   label?: unknown
   data?: FlowEdgeData
@@ -70,28 +74,19 @@ const emit = defineEmits<{
   selectEdge: [edgeId: string]
 }>()
 
-const edgePath = computed(() =>
-  getBezierPath({
+const edgeGeometry = computed(() =>
+  buildCanvasEdgeGeometry({
     sourceX: props.sourceX,
     sourceY: props.sourceY,
     sourcePosition: props.sourcePosition,
     targetX: props.targetX,
     targetY: props.targetY,
     targetPosition: props.targetPosition,
+    sourceHeight: props.sourceHeight,
+    targetHeight: props.targetHeight,
+    obstacles: props.obstacles,
   }),
 )
-
-const labelPos = computed(() => {
-  const dx = props.targetX - props.sourceX
-  const dy = props.targetY - props.sourceY
-  const dist = Math.hypot(dx, dy)
-  // Lift edge pill slightly above tight horizontal connections so it clears ports and the '+' quick-branch button
-  const liftY = dist < 180 ? -18 : -10
-  return {
-    x: edgePath.value[1],
-    y: edgePath.value[2] + liftY,
-  }
-})
 
 const sourceId = computed(() => props.data?.source ?? props.source)
 const targetId = computed(() => props.data?.target ?? props.target)

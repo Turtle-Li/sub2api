@@ -119,6 +119,16 @@ export const FeatureFlags = {
     mode: 'opt-in',
     label: 'Creative Canvas',
   }),
+  teamWorkspace: defineFlag({
+    key: 'team_workspace_enabled',
+    mode: 'opt-in',
+    label: 'Team Workspace',
+  }),
+  playground: defineFlag({
+    key: 'playground_enabled',
+    mode: 'opt-in',
+    label: 'Playground',
+  }),
   modelPlaza: defineFlag({
     key: 'model_plaza_enabled',
     mode: 'opt-in',

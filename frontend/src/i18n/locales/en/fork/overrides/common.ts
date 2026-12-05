@@ -9,6 +9,7 @@ export default {
     bonusExpiresAt: "Expires {time}",
   },
   nav: {
+    playground: "Playground",
     creativeCanvas: "Creative Canvas",
     modelTrace: "Model Fingerprint",
     dispatchMonitor: "Dispatch Monitor",

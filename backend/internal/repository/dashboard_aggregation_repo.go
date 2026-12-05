@@ -375,8 +375,9 @@ func (r *dashboardAggregationRepository) upsertHourlyAggregates(ctx context.Cont
 		),
 		user_counts AS (
 			SELECT bucket_start, COUNT(*) AS active_users
-			FROM usage_dashboard_hourly_users
+			FROM usage_dashboard_hourly_users h
 			WHERE bucket_start >= $1 AND bucket_start < $2
+			  AND NOT EXISTS (SELECT 1 FROM team_principals p WHERE p.user_id=h.user_id)
 			GROUP BY bucket_start
 		)
 		INSERT INTO usage_dashboard_hourly (
@@ -447,8 +448,9 @@ func (r *dashboardAggregationRepository) upsertDailyAggregates(ctx context.Conte
 		),
 		user_counts AS (
 			SELECT bucket_date, COUNT(*) AS active_users
-			FROM usage_dashboard_daily_users
+			FROM usage_dashboard_daily_users d
 			WHERE bucket_date >= $3::date AND bucket_date < $4::date
+			  AND NOT EXISTS (SELECT 1 FROM team_principals p WHERE p.user_id=d.user_id)
 			GROUP BY bucket_date
 		)
 		INSERT INTO usage_dashboard_daily (

@@ -68,6 +68,7 @@
           </p>
         </div>
         <PlazaModelPricingTable
+          :group-id="group.id"
           :models="section.models"
           :unit="section.unit"
           :platform="group.platform"

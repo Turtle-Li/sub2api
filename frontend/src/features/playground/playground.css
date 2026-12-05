@@ -1,0 +1,255 @@
+/* ==========================================================================
+ * LLM Playground Workspace — Liquid Glass Dual-Mode Styling
+ * Harmonizes with styles/liquid-glass.css and host Tailwind dark/light theme
+ * ========================================================================== */
+
+.pg-shell {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 5.25rem);
+  min-height: 600px;
+  border-radius: var(--lg-radius-xl, 18px);
+  border: 1px solid var(--lg-border);
+  background: var(--lg-surface);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  box-shadow: var(--lg-shadow-md);
+  overflow: hidden;
+  color: var(--lg-ink);
+}
+
+.pg-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.pg-glass-panel {
+  background: var(--lg-surface-strong);
+  border: 1px solid var(--lg-border);
+  box-shadow: var(--lg-specular);
+}
+
+.pg-cta-btn {
+  background: var(--lg-cta-bg);
+  color: var(--lg-on-accent);
+  box-shadow: var(--lg-cta-shadow);
+  transition: transform 0.16s var(--lg-ease), filter 0.16s ease, box-shadow 0.16s ease;
+}
+
+.pg-cta-btn:hover:not(:disabled) {
+  background: var(--lg-cta-hover);
+  transform: translateY(-1px);
+}
+
+.pg-cta-btn:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.pg-cta-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+/* Safe Markdown Rendering inside Assistant Bubbles & Thinking Blocks */
+.pg-markdown {
+  font-size: 0.915rem;
+  line-height: 1.68;
+  color: var(--lg-ink);
+  word-break: break-word;
+}
+
+.pg-markdown > *:first-child {
+  margin-top: 0;
+}
+
+.pg-markdown > *:last-child {
+  margin-bottom: 0;
+}
+
+.pg-markdown p {
+  margin: 0.55em 0;
+}
+
+.pg-markdown h1,
+.pg-markdown h2,
+.pg-markdown h3,
+.pg-markdown h4 {
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  color: var(--lg-ink);
+  margin: 1em 0 0.45em;
+}
+
+.pg-markdown h1 { font-size: 1.25rem; }
+.pg-markdown h2 { font-size: 1.1rem; }
+.pg-markdown h3 { font-size: 1rem; }
+
+.pg-markdown ul,
+.pg-markdown ol {
+  margin: 0.5em 0;
+  padding-left: 1.35rem;
+}
+
+.pg-markdown ul { list-style-type: disc; }
+.pg-markdown ol { list-style-type: decimal; }
+
+.pg-markdown li {
+  margin: 0.25em 0;
+}
+
+.pg-markdown blockquote {
+  margin: 0.65em 0;
+  padding: 0.35rem 0.85rem;
+  border-left: 3px solid var(--lg-accent);
+  background: var(--lg-accent-soft);
+  border-radius: 0 8px 8px 0;
+  color: var(--lg-ink-2);
+}
+
+.pg-markdown a {
+  color: var(--lg-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.pg-markdown :not(pre) > code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.83em;
+  padding: 0.14rem 0.4rem;
+  border-radius: 6px;
+  background: var(--lg-field);
+  border: 1px solid var(--lg-border);
+  color: var(--lg-ink);
+}
+
+.pg-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.75em 0;
+  font-size: 0.85rem;
+}
+
+.pg-markdown th,
+.pg-markdown td {
+  border: 1px solid var(--lg-border);
+  padding: 0.45rem 0.65rem;
+  text-align: left;
+}
+
+.pg-markdown th {
+  background: var(--lg-field);
+  font-weight: 600;
+}
+
+.pg-code-block {
+  margin: 0.75em 0;
+  border-radius: 12px;
+  border: 1px solid var(--lg-border);
+  background: rgba(15, 23, 42, 0.94);
+  color: #e2e8f0;
+  overflow: hidden;
+}
+
+.pg-code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.42rem 0.75rem;
+  background: rgba(30, 41, 59, 0.86);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+  font-size: 0.72rem;
+}
+
+.pg-code-lang {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  text-transform: lowercase;
+  color: #94a3b8;
+  letter-spacing: 0.02em;
+}
+
+.pg-code-copy {
+  cursor: pointer;
+  color: #cbd5e1;
+  padding: 0.12rem 0.5rem;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  transition: background-color 0.15s ease, color 0.15s ease;
+  user-select: none;
+}
+
+.pg-code-copy:hover {
+  background: rgba(45, 212, 191, 0.18);
+  color: #5eead4;
+}
+
+.pg-code-block pre {
+  margin: 0;
+  padding: 0.85rem 0.95rem;
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.81rem;
+  line-height: 1.58;
+}
+
+/* Blocked External Image Placeholder (Anti-Exfiltration) */
+.pg-blocked-img {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0.35rem 0;
+  padding: 0.35rem 0.65rem;
+  border-radius: 9px;
+  border: 1px dashed var(--lg-warn-border);
+  background: var(--lg-warn-soft);
+  color: var(--lg-warn);
+  font-size: 0.78rem;
+  cursor: pointer;
+  transition: filter 0.15s ease;
+}
+
+.pg-blocked-img:hover {
+  filter: brightness(1.06);
+}
+
+.pg-blocked-img-badge {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 0.08rem 0.35rem;
+  border-radius: 4px;
+  background: rgba(180, 83, 9, 0.16);
+}
+
+.pg-blocked-img-action {
+  text-decoration: underline;
+  font-weight: 600;
+}
+
+/* Streaming Cursor Pulse */
+.pg-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  vertical-align: -0.15em;
+  margin-left: 2px;
+  background: var(--lg-accent);
+  animation: pg-blink 1s steps(2, start) infinite;
+}
+
+@keyframes pg-blink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+
+.pg-thinking-text {
+  font-size: 0.82rem;
+  line-height: 1.62;
+  color: var(--lg-muted);
+}
+
+@media (max-width: 1024px) {
+  .pg-shell {
+    height: calc(100vh - 4.75rem);
+    min-height: 540px;
+  }
+}

@@ -7,7 +7,113 @@ import {
   sanitizeDocument,
   stripCanvasControlChars,
 } from './document'
-import type { CanvasDocument, CanvasSummary, CreativeCanvas } from './types'
+import type {
+  CanvasDocument,
+  CanvasEdgeRole,
+  CanvasNodeColor,
+  CanvasSummary,
+  CreativeCanvas,
+} from './types'
+
+export interface CanvasDirectorPreset {
+  readonly id: string
+  readonly label: string
+  readonly default_shots: number
+}
+
+export interface CanvasDirectorCapabilities {
+  readonly enabled: boolean
+  readonly playground_enabled: boolean
+  readonly max_shots: number
+  readonly min_shots: number
+  readonly max_anchors: number
+  readonly max_nodes_per_board: number
+  readonly max_edges_per_board: number
+  readonly presets: readonly CanvasDirectorPreset[]
+}
+
+export interface CanvasStoryboardAnchorInput {
+  readonly key?: string
+  readonly title: string
+  readonly content: string
+  readonly color?: CanvasNodeColor
+}
+
+export type CanvasStoryboardContinuity = 'root' | 'continue_prev'
+
+export interface CanvasStoryboardShotInput {
+  readonly title: string
+  readonly prompt: string
+  readonly continuity?: CanvasStoryboardContinuity
+  readonly anchor_keys?: readonly string[]
+}
+
+export interface CanvasStoryboardApplyRequest {
+  readonly revision: number
+  readonly graph_version?: number
+  readonly title: string
+  readonly group_color?: CanvasNodeColor
+  readonly source_node_id?: string
+  readonly source_edge_role?: Extract<CanvasEdgeRole, 'first_frame' | 'reference'>
+  readonly anchors?: readonly CanvasStoryboardAnchorInput[]
+  readonly shots: readonly CanvasStoryboardShotInput[]
+}
+
+export interface CanvasStoryboardCreatedSummary {
+  readonly group_id: string
+  readonly anchor_node_ids: readonly string[]
+  readonly shot_node_ids: readonly string[]
+  readonly edge_count: number
+}
+
+export interface CanvasStoryboardApplyResponse {
+  readonly canvas: CreativeCanvas
+  readonly created: CanvasStoryboardCreatedSummary
+}
+
+export interface CanvasDirectorNodeUpdateInput {
+  readonly node_id: string
+  readonly title?: string
+  readonly prompt?: string
+  readonly color?: CanvasNodeColor
+}
+
+export interface CanvasDirectorAddAnchorInput {
+  readonly key?: string
+  readonly title: string
+  readonly content: string
+  readonly color?: CanvasNodeColor
+  readonly attach_to_node_ids?: readonly string[]
+}
+
+export interface CanvasDirectorAppendShotInput {
+  readonly after_node_id?: string
+  readonly edge_role?: Extract<CanvasEdgeRole, 'first_frame' | 'reference'>
+  readonly title: string
+  readonly prompt: string
+  readonly continuity?: CanvasStoryboardContinuity
+  readonly anchor_keys?: readonly string[]
+}
+
+export interface CanvasDirectorPatchRequest {
+  readonly revision: number
+  readonly graph_version?: number
+  readonly updates?: readonly CanvasDirectorNodeUpdateInput[]
+  readonly add_anchors?: readonly CanvasDirectorAddAnchorInput[]
+  readonly append_shots?: readonly CanvasDirectorAppendShotInput[]
+}
+
+export interface CanvasDirectorPatchAppliedSummary {
+  readonly updated_node_ids: readonly string[]
+  readonly created_anchor_ids: readonly string[]
+  readonly created_shot_ids: readonly string[]
+  readonly edge_count: number
+}
+
+export interface CanvasDirectorPatchResponse {
+  readonly canvas: CreativeCanvas
+  readonly applied: CanvasDirectorPatchAppliedSummary
+}
 
 const base = '/creative-canvases'
 
@@ -191,5 +297,73 @@ export const creativeCanvasApi = {
         skipAuthReplay: true,
       },
     )
+  },
+
+  async getDirectorCapabilities(signal?: AbortSignal): Promise<CanvasDirectorCapabilities> {
+    const { data } = await apiClient.get<CanvasDirectorCapabilities>(
+      `${base}/director/capabilities`,
+      sessionConfig(signal),
+    )
+    return data
+  },
+
+  async applyStoryboard(
+    id: string,
+    payload: CanvasStoryboardApplyRequest,
+    signal?: AbortSignal,
+  ): Promise<CanvasStoryboardApplyResponse> {
+    const body: CanvasStoryboardApplyRequest = {
+      ...payload,
+      graph_version: payload.graph_version ?? CANVAS_GRAPH_VERSION,
+    }
+    const path = `${canvasPath(id)}/storyboard`
+    assertCanvasBodyFits(body)
+    const { data } = await apiClient.post<CanvasStoryboardApplyResponse>(
+      path,
+      body,
+      {
+        ...sessionConfig(signal),
+        skipAuthReplay: true,
+      },
+    )
+    return {
+      canvas: normalizeCanvas(data.canvas),
+      created: {
+        group_id: data.created?.group_id || '',
+        anchor_node_ids: Array.isArray(data.created?.anchor_node_ids) ? data.created.anchor_node_ids : [],
+        shot_node_ids: Array.isArray(data.created?.shot_node_ids) ? data.created.shot_node_ids : [],
+        edge_count: Number.isFinite(data.created?.edge_count) ? data.created.edge_count : 0,
+      },
+    }
+  },
+
+  async applyDirectorPatch(
+    id: string,
+    payload: CanvasDirectorPatchRequest,
+    signal?: AbortSignal,
+  ): Promise<CanvasDirectorPatchResponse> {
+    const body: CanvasDirectorPatchRequest = {
+      ...payload,
+      graph_version: payload.graph_version ?? CANVAS_GRAPH_VERSION,
+    }
+    const path = `${canvasPath(id)}/director/patch`
+    assertCanvasBodyFits(body)
+    const { data } = await apiClient.post<CanvasDirectorPatchResponse>(
+      path,
+      body,
+      {
+        ...sessionConfig(signal),
+        skipAuthReplay: true,
+      },
+    )
+    return {
+      canvas: normalizeCanvas(data.canvas),
+      applied: {
+        updated_node_ids: Array.isArray(data.applied?.updated_node_ids) ? data.applied.updated_node_ids : [],
+        created_anchor_ids: Array.isArray(data.applied?.created_anchor_ids) ? data.applied.created_anchor_ids : [],
+        created_shot_ids: Array.isArray(data.applied?.created_shot_ids) ? data.applied.created_shot_ids : [],
+        edge_count: Number.isFinite(data.applied?.edge_count) ? data.applied.edge_count : 0,
+      },
+    }
   },
 }
