@@ -113,7 +113,11 @@ sub2api-src/
 | **Build Fix** | `ff5fcff2b7` | `fix(build): restore wire tool go.sum entries dropped during dubias upgrade` | 恢复 `wire` `go.sum`，GitHub CI run `47494956265` **6/6 全绿**，构建验签镜像 `sub2api:auto-20261205-000337-ff5fcff2` 上线东京 ✅ |
 | **Bridge Tuning** | `07a69c3442` | `perf(deploy): pin IPv4 upstream, probe internal API health, and bound HAProxy threads/maxconn` | HAProxy `nbthread 1` / `maxconn 256` / `mem_limit 96m` + IPv4 固定上游 ✅ |
 | **Prod Cutover** | `4f4bf864a0` | `docs(ops): record 4-module production cutover and sync mTLS bridge route.map templates` | 同步 `option http-server-close` + `route.map` 热重载模板，登记全 4 模块线上切流验收；双端（东京 `sub2api:auto-20261205-024808-4f4bf864` + 硅谷 `sub2-ext:4f4bf864a0-amd64` 含 `005_card_drop_seen.sql`）均已上线 ✅ |
-| **Release Playbook** | *本提交* | `docs(ops): add microservice ownership routing and dual-host release SOP to AGENTS.md and architecture guide` | 在 `AGENTS.md` 与本文档 §6 补齐新对话防踩坑路由表（`shop`/`rewards`/`monitor-v3` 归属硅谷 `sub2-ext`）与东京/硅谷双端发布 SOP ✅ |
+| **Release Playbook** | `887be14149` | `docs(ops): add microservice ownership routing and dual-host release SOP to AGENTS.md and architecture guide` | 在 `AGENTS.md` 与本文档 §6 补齐新对话防踩坑路由表（`shop`/`rewards`/`monitor-v3` 归属硅谷 `sub2-ext`）与东京/硅谷双端发布 SOP ✅ |
+| **Phase 3 WP3-1** | `2a46c70a9a` | `refactor(monitor-v3): remove retired Core local monitor-v3 implementation (Phase 3 WP3-1)` | 移除 Core 旧本地 3 表 CRUD / 状态页 / 故障页 / 广场实时计算代码（净减 3,941 行），保留探针执行器、4 个同步接口与 Redis 快照消费 ✅ |
+| **Phase 3 WP3-2** | `a4248a1f15` | `refactor(rewards): remove retired Core local rewards and card-collection implementation (Phase 3 WP3-2)` | 移除 Core 旧本地签到/农场/转盘/小游戏与 `CardCollectionService`（含 `StagePreInfra` Worker，净减 6,646 行），保留 Core 账本 3 路由、6 内部接口、`RemoteCardDropSink` 与 `ExtRewardsPolicy` ✅ |
+| **Phase 3 WP3-3** | `9dbcf595fd` | `refactor(shop): remove retired Core local shop implementation, notification worker, and 4 ent schemas (Phase 3 WP3-3)` | 移除 4 个 `shop_*` Ent Schema、`ShopNotificationService` 后台 Worker、`internal/shopaction/` 及旧本地商城实现（净减 30,916 行），保留 6 内部接口、5 回调、17 代理路由、Step-Up 与 Core 支付下单桥接 ✅ |
+| **Phase 3 Docs** | *本提交* | `docs(ops): record Phase 3 Core slimming completion (-41.5k lines) in ledger and AGENTS.md` | 刷新架构总控活文档与 `AGENTS.md`；Phase 3 累计净精简 41,503 行，4 套双进程 `-race` E2E + `make regen-check` + `golangci-lint` + 迁移守卫全绿 ✅ |
 
 *(最新变更后若新增提交，请直接追加到本表末尾并刷新 HEAD。)*
 
@@ -124,9 +128,9 @@ sub2api-src/
 | 模块 | 归属阶段 | 数据表（迁出 / 留 Core） | 独立服务状态 | 迁移与 E2E 验证 | 生产切流状态 | Core 原代码精简状态 |
 | --- | --- | --- | --- | --- | --- | --- |
 | **`ext_bridge` + `sub2-ext` 底座（含 `echo`）** | Phase 1a | `ext_internal_nonces`, `ext_outbox_jobs`（硅谷独占） | ✅ 已完成 | ✅ 双 PG/Redis 双进程 `-race` 零跳过 | ✅ **已切流 `ext`**（公网 `/api/v1/ext-echo/public` 200 OK） | 不适用（底座长期留存） |
-| **`rewards`（含 75 卡藏卡）** | Phase 1b | 迁出 12 表（165 行）+ 挑战码表 / 留 Core 5 张钱包账本表 | ✅ 已完成 | ✅ 12 表正反向迁移 + 丢 200 重放 + 409 撤销 E2E 全绿 | ✅ **已切流 `ext`**（12 表 165 行双次 SHA-256 校验通过；`policy-sync` & `users/lookup` 200 OK，0 WARN/ERROR） | ⏸️ **保留原实现**（待线上观察稳定并经用户确认后进 Phase 3 精简） |
-| **`channel_monitor_v3`** | Phase 1c | 迁出 3 表（5 行） / 留 Core `group_probes` + 执行器 + `/mode` | ✅ 已完成 | ✅ 3 表正反向迁移 + N3-B1 + M3-2 双进程 E2E 全绿 | ✅ **已切流 `ext`**（3 表 5 行双次 SHA-256 校验通过；公网 `/status` & `/incidents` 200 OK；每 30s `sync` + `status-snapshot` + `probe-config-sync` 200 OK） | ⏸️ **保留原实现**（待线上观察稳定并经用户确认后进 Phase 3 精简） |
-| **`shop`（自营商城）** | **Phase 2** | 迁出 4 表（90 行：`shop_products` 4 / `shop_fulfillments` 30 / `shop_notifications` 40 / `shop_order_actions` 16）；`payment_orders` / `users` / 审计 / 幂等留 Core | ✅ 已完成 | ✅ 4 表双向迁移 + 丢 bind 补绑 + 同步兜底 + Step-Up + Daypass 409 撤销 + 密文双向互通 E2E 全绿（零跳过） | ✅ **已切流 `ext`**（4 表 90 行双次 SHA-256 校验通过；17/17 历史交付密文 AES-GCM 校验可解；`orders/sync` 30 条支付镜像齐平；Daypass `/ready` 经受限 mTLS 转发 200 OK） | ⏸️ **保留原实现**（待线上观察稳定并经用户确认后进 Phase 3 精简） |
+| **`rewards`（含 75 卡藏卡）** | Phase 1b / Phase 3 | 迁出 12 表（165 行）+ 挑战码表 / 留 Core 5 张钱包账本表 | ✅ 已完成 | ✅ 12 表正反向迁移 + 丢 200 重放 + 409 撤销 E2E 全绿 | ✅ **已切流 `ext`**（12 表 165 行双次 SHA-256 校验通过；`policy-sync` & `users/lookup` 200 OK） | ✅ **Phase 3 WP3-2 已完成**（净减 6,646 行，移除 `CardCollectionService` Worker；仅留账本 3 管理路由 + 6 内部接口 + `RemoteCardDropSink`） |
+| **`channel_monitor_v3`** | Phase 1c / Phase 3 | 迁出 3 表（5 行） / 留 Core `group_probes` + 执行器 + `/mode` | ✅ 已完成 | ✅ 3 表正反向迁移 + N3-B1 + M3-2 双进程 E2E 全绿 | ✅ **已切流 `ext`**（3 表 5 行双次 SHA-256 校验通过；公网 `/status` & `/incidents` 200 OK） | ✅ **Phase 3 WP3-1 已完成**（净减 3,941 行；仅留探针执行器 + 4 同步接口 + Redis 快照消费 + `/mode`） |
+| **`shop`（自营商城）** | Phase 2 / Phase 3 | 迁出 4 表（90 行）；`payment_orders` / `users` / 审计 / 幂等留 Core | ✅ 已完成 | ✅ 4 表双向迁移 + 丢 bind 补绑 + 同步兜底 + Step-Up + Daypass 409 撤销 + 密文双向互通 E2E 全绿 | ✅ **已切流 `ext`**（4 表 90 行双次 SHA-256 校验通过；17/17 历史密文可解；Daypass 经受限 mTLS 200 OK） | ✅ **Phase 3 WP3-3 已完成**（净减 30,916 行，移除 4 个 Ent Schema、`ShopNotificationService` Worker 与 `internal/shopaction/`；仅留 6 内部接口 + 5 回调 + 下单/Step-Up/代理） |
 | **`creative_canvas`（无限画布）** | 暂缓 | — | ⏸️ **明确不动**（正在另一分支持续优化） | — | — | 保留在 Core |
 | **`model_trace`** | 留 Core | — | 🔒 留在 Core（题库仅 931 KB、全耦 Core，迁出零减负） | — | — | 保留在 Core |
 | **`affiliate`（推广返佣）** | 上游原生 | — | 🔒 经核实为上游原生模块，保留在 Core | — | — | 保留在 Core |
@@ -148,24 +152,24 @@ sub2api-src/
      1. 东京 `sub2-int-bridge` 必须使用 `option http-server-close`、`retries 0`、拆分 `app_blue`/`app_green` 后端并通过 systemd `sub2-int-bridge-route-sync.path` 实时同步 `/etc/sub2api-release-router/route.map` 触发 `USR2` 热重载，否则空闲 keep-alive 连接会阻断蓝绿发布旧槽 drain；
      2. 多模块分批切流时，若硅谷在 `rewards` 数据迁入前已解除维护暂停，默认种子配置可能以较新时间戳提前写入东京 `settings` 的 `ext_rewards_policy_snapshot` 触发后续 `409 POLICY_REVISION_CONFLICT`，迁入生产配置后清除该旧种子行即可恢复 `200 OK`；
      3. 商品 #3（`DeepSeek API 不限量订阅卡`）的 `newapi.daypass.v1` 适配器在快照与校验中强绑定 Tailnet 监听地址，通过既有 TLS 1.3 mTLS 边车增加仅限 `CN=sub2-ext-sv` 且仅路径前缀 `/api/daypass/automation/` 的受限转发（加硅谷单目标持久化 NAT `sub2-ext-daypass-nat.service`）即可零改代码/数据、零开公网端口打通。
-3. **Phase 3（主项目代码精简 — Post-Cutover Slimming，⏳ 待线上观察稳定并经用户确认后启动）**
-   - **前置门槛**：4 个模块已在硅谷稳定运行并通过用户真实使用验收、确认不再需要回滚至 Core 原路径；
-   - 按模块逐一剥离 Core 中冗余的本地业务实现与常驻 Worker（保留窄内部接口、三态网关配置与共享核心模型），显著降低主仓与上游 `origin/main` 合并冲突面与进程常驻开销。
+3. **Phase 3（主项目代码精简 — Post-Cutover Slimming，✅ 已于 2026-12-05 完成并全量通过门禁）**
+   - 分三波（WP3-1 `channel_monitor_v3` -3,941 行 → WP3-2 `rewards` -6,646 行 → WP3-3 `shop` -30,916 行）累计净精简 **41,503 行**冗余业务与 Ent ORM 生成代码，移除 2 个冗余后台常驻 Worker（`CardCollectionService`、`ShopNotificationService`）与 4 个 `shop_*` Ent Schema；
+   - 严格保留全部窄内部接口、权威账本/支付/探针层、历史 SQL 迁移（392 文件零漂移）与 `ext_bridge` 网关代理（非 `ext` 态统一返回 `503 MODULE_MOVED_TO_EXT`），显著缩小与上游 `origin/main` 的合并冲突面。
 
 ---
 
 ## 六、新对话速查：改动位置路由表与双端发布 SOP
 
-> **给其他对话 / 新协作者的首要提醒**：线上 `echo`、`rewards`、`channel_monitor_v3`、`shop` 均已处于 `ext` 态，真实后端流量由硅谷独立微服务 **`services/sub2-ext/`** 承接；东京 `backend/` 内保留的同模块旧业务代码仅作 Phase 3 精简前的回滚兜底，**不会响应当前线上流量**。
+> **给其他对话 / 新协作者的首要提醒**：线上 `echo`、`rewards`、`channel_monitor_v3`、`shop` 均已处于 `ext` 态，真实后端流量由硅谷独立微服务 **`services/sub2-ext/`** 承接；**Phase 3 已彻底移除 `backend/` 中这 3 个模块的旧本地业务实现**（不再存在旧代码双写问题，非 `ext` 态统一返回 `503 MODULE_MOVED_TO_EXT`）。
 
 ### 6.1 按业务模块定位代码与运行节点（先查表再动手）
 
 | 你要改的内容 | 线上实际运行位置 | 必须修改的代码目录 | 发布目标 |
 | --- | --- | --- | --- |
-| **自营商城（`shop`）后端业务**：商品/SKU/价格、履约单状态机、买家信息加解密、自动发卡/Daypass 客户端、邮件/飞书通知编排、4 张 `shop_*` 表 | 硅谷 `sub2-ext`（`ykkk-sv`） | `services/sub2-ext/internal/shop/`、`services/sub2-ext/internal/shopaction/`、`services/sub2-ext/internal/migrations/`（Phase 3 前若需保持 `core` 回滚兼容，按需同步 `backend/internal/service/shop*`） | **必须发布硅谷 `sub2-ext`**（若同步改了 `backend/` 或内部契约，再发东京 Core） |
-| **自营商城（`shop`）前端 / 支付 / 退款 / 鉴权 / 内部窄接口**：商城页面 UI、支付宝/微信/统一支付下单与回调、退款、`payment_orders`、Step-Up 合规守卫、`/api/v1/shop` 代理路由、`/internal/v1/shop/*` | 东京 Core（`sub2api-aws-candidate`） | `frontend/`、`backend/internal/server/routes/shop.go`、`backend/internal/handler/shop*`、`backend/internal/service/payment*` | **必须发布东京 Core** |
-| **互动奖励（`rewards`）后端业务**：签到、农场、转盘、小游戏、75 卡藏卡、开包、掉落已读状态、12 张奖励/藏卡表 | 硅谷 `sub2-ext`（`ykkk-sv`） | `services/sub2-ext/internal/rewards/`、`services/sub2-ext/internal/migrations/`（Phase 3 前按需同步 `backend/internal/service/rewards*`） | **必须发布硅谷 `sub2-ext`** |
-| **互动奖励（`rewards`）前端 / 主余额发放 / CSP / 掉卡投递**：游戏中心与图鉴前端、`bonus_credit` 主账本入账、CSP 策略、`RemoteCardDropSink`、`/internal/v1/rewards/*` | 东京 Core（`sub2api-aws-candidate`） | `frontend/`、`backend/internal/service/rewards_ext_*`、`backend/internal/server/middleware/security_headers.go` | **必须发布东京 Core**（若涉及 CSP 等默认值，同时核查线上 `config.yaml` 是否显式覆盖） |
+| **自营商城（`shop`）后端业务**：商品/SKU/价格、履约单状态机、买家信息加解密、自动发卡/Daypass 客户端、邮件/飞书通知编排、4 张 `shop_*` 表 | 硅谷 `sub2-ext`（`ykkk-sv`） | `services/sub2-ext/internal/shop/`、`services/sub2-ext/internal/shopaction/`、`services/sub2-ext/internal/migrations/` | **必须发布硅谷 `sub2-ext`**（若同步改了内部契约，再发东京 Core） |
+| **自营商城（`shop`）前端 / 支付 / 退款 / 鉴权 / 内部窄接口**：商城页面 UI、支付宝/微信/统一支付下单与回调、退款、`payment_orders`、Step-Up 合规守卫、`POST /api/v1/shop/orders`、`/internal/v1/shop/*` | 东京 Core（`sub2api-aws-candidate`） | `frontend/`、`backend/internal/server/routes/shop.go`、`backend/internal/handler/internal_shop_handler.go`、`backend/internal/service/payment_shop.go`、`shop_ext_*.go` | **必须发布东京 Core** |
+| **互动奖励（`rewards`）后端业务**：签到、农场、转盘、小游戏、75 卡藏卡、开包、掉落已读状态、12 张奖励/藏卡表 | 硅谷 `sub2-ext`（`ykkk-sv`） | `services/sub2-ext/internal/rewards/`、`services/sub2-ext/internal/migrations/` | **必须发布硅谷 `sub2-ext`** |
+| **互动奖励（`rewards`）前端 / 主余额发放 / CSP / 掉卡投递**：游戏中心与图鉴前端、`bonus_credit` 主账本与 3 条账本管理路由、CSP 策略、`RemoteCardDropSink`、`/internal/v1/rewards/*` | 东京 Core（`sub2api-aws-candidate`） | `frontend/`、`backend/internal/service/rewards_ext_*`、`backend/internal/handler/rewards_internal.go`、`backend/internal/server/middleware/security_headers.go` | **必须发布东京 Core**（若涉及 CSP 等默认值，同时核查线上 `config.yaml` 是否显式覆盖） |
 | **渠道监控 V3（`channel_monitor_v3`）后端**：配置/分类/组件 3 表、状态页与故障聚合、快照生成 | 硅谷 `sub2-ext`（`ykkk-sv`） | `services/sub2-ext/internal/monitorv3/`、`services/sub2-ext/internal/migrations/` | **必须发布硅谷 `sub2-ext`** |
 | **渠道监控 V3 前端 / 探针执行 / 模式切换**：状态页前端、`group_probes` 探测、`/mode`、Redis 快照读取、`/internal/v1/monitor/v3/*` | 东京 Core（`sub2api-aws-candidate`） | `frontend/`、`backend/internal/server/routes/channel_monitor_v3.go`、`backend/internal/service/channel_monitor_v3*` | **必须发布东京 Core** |
 | **Core 核心业务与其他未迁出模块**：API 代理网关、计费/订阅、用户/Team Workspace、Playground、`creative_canvas`、`model_trace`、`image_studio` / `video_studio` | 东京 Core（`sub2api-aws-candidate`；生图分发含上海节点） | `backend/`、`frontend/` | **仅需发布东京 Core** |
