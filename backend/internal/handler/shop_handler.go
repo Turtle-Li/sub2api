@@ -13,6 +13,12 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const (
+	ShopSmallBodyLimit = 4 << 10
+	ShopLargeBodyLimit = 256 << 10
+	ShopInputBodyLimit = 800 << 10
+)
+
 type ShopHandler struct {
 	shop     *service.ShopService
 	payment  *service.PaymentService
@@ -23,6 +29,14 @@ type ShopHandler struct {
 
 func NewShopHandler(shop *service.ShopService, payment *service.PaymentService, totp *service.TotpService, users *service.UserService, settings *service.SettingService) *ShopHandler {
 	return &ShopHandler{shop: shop, payment: payment, totp: totp, users: users, settings: settings}
+}
+
+func (h *ShopHandler) ShopModuleState() string { return h.shop.ModuleState() }
+
+func (h *ShopHandler) ExtStepUp(c *gin.Context) {
+	if middleware.EnforceStepUp(c, h.totp, h.users, h.settings) {
+		c.Next()
+	}
 }
 
 func decodeShopRequest(c *gin.Context, value any, limit int64) bool {
@@ -69,7 +83,7 @@ func (h *ShopHandler) ManageAutomation(c *gin.Context) {
 		return
 	}
 	var input service.ShopAutomationInput
-	if !decodeShopRequest(c, &input, 4096) {
+	if !decodeShopRequest(c, &input, ShopSmallBodyLimit) {
 		return
 	}
 	out, err := h.shop.ManageAutomation(c.Request.Context(), id, subject.UserID, input)
@@ -111,7 +125,7 @@ func (h *ShopHandler) SaveProduct(c *gin.Context) {
 		id = value
 	}
 	var p service.ShopProduct
-	if !decodeShopRequest(c, &p, 256*1024) {
+	if !decodeShopRequest(c, &p, ShopLargeBodyLimit) {
 		return
 	}
 	result, err := h.shop.SaveProduct(c.Request.Context(), id, p)
@@ -153,7 +167,7 @@ func (h *ShopHandler) CreateOrder(c *gin.Context) {
 		SKUID           string                           `json:"sku_id"`
 		Daypass         *shopaction.DaypassCardSelection `json:"daypass"`
 	}
-	if !decodeShopRequest(c, &in, 4096) {
+	if !decodeShopRequest(c, &in, ShopSmallBodyLimit) {
 		return
 	}
 	var card shopaction.DaypassCardSelection
@@ -234,7 +248,7 @@ func (h *ShopHandler) input(c *gin.Context, checkOnly bool) {
 		Content  string `json:"content"`
 		Revision int    `json:"revision"`
 	}
-	if !decodeShopRequest(c, &in, 800*1024) {
+	if !decodeShopRequest(c, &in, ShopInputBodyLimit) {
 		return
 	}
 	if checkOnly {
@@ -269,7 +283,7 @@ func (h *ShopHandler) RevealInput(c *gin.Context) {
 	var in struct {
 		Revision int `json:"revision"`
 	}
-	if !decodeShopRequest(c, &in, 4096) {
+	if !decodeShopRequest(c, &in, ShopSmallBodyLimit) {
 		return
 	}
 	content, revision, err := h.shop.RevealInput(c.Request.Context(), id, subject.UserID, in.Revision)
@@ -293,7 +307,7 @@ func (h *ShopHandler) Action(c *gin.Context) {
 		return
 	}
 	var in service.ShopActionInput
-	if !decodeShopRequest(c, &in, 256*1024) {
+	if !decodeShopRequest(c, &in, ShopLargeBodyLimit) {
 		return
 	}
 	out, err := h.shop.Action(c.Request.Context(), id, subject.UserID, in)
@@ -312,7 +326,7 @@ func (h *ShopHandler) RetryNotifications(c *gin.Context) {
 	var in struct {
 		Channel string `json:"channel"`
 	}
-	if !decodeShopRequest(c, &in, 4096) {
+	if !decodeShopRequest(c, &in, ShopSmallBodyLimit) {
 		return
 	}
 	out, err := h.shop.RetryNotification(c.Request.Context(), id, in.Channel)

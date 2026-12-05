@@ -520,6 +520,9 @@ func (s *PaymentService) reviewRefundWithClient(ctx context.Context, client *dbe
 		return nil, err
 	}
 	if order.OrderType == payment.OrderTypeManualShop {
+		if s.shopService.ModuleState() == "ext" {
+			return s.shopService.extShopManualRefundReview(ctx, order, now), nil
+		}
 		return shopManualRefundReview(ctx, client, order, now)
 	}
 	if order.OrderType == payment.OrderTypeCollection {

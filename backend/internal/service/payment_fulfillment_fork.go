@@ -5,8 +5,10 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/ent/shopfulfillment"
 	"github.com/Wei-Shaw/sub2api/internal/forkext"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -24,9 +26,18 @@ type forkPaymentFulfillmentRegistry struct {
 }
 
 var defaultForkPaymentFulfillers = map[string]func(*PaymentService) paymentOrderFulfiller{
-	payment.OrderTypeManualShop: func(*PaymentService) paymentOrderFulfiller {
+	payment.OrderTypeManualShop: func(s *PaymentService) paymentOrderFulfiller {
 		return paymentOrderFulfiller{
 			OnPaidTx: func(ctx context.Context, client *dbent.Client, order *dbent.PaymentOrder) error {
+				switch s.shopService.ModuleState() {
+				case "ext":
+					return nil
+				case "frozen":
+					exists, err := client.ShopFulfillment.Query().Where(shopfulfillment.OrderIDEQ(order.ID)).Exist(ctx)
+					if err != nil || !exists {
+						return err
+					}
+				}
 				fresh, err := client.PaymentOrder.Get(ctx, order.ID)
 				if err != nil {
 					return err
@@ -34,7 +45,18 @@ var defaultForkPaymentFulfillers = map[string]func(*PaymentService) paymentOrder
 				return markShopPaidTx(ctx, client, fresh)
 			},
 			// Payment confirmation already queued manual fulfillment atomically.
-			Fulfill: func(context.Context, *dbent.PaymentOrder, paymentFulfillmentLeaseAcquirer) error { return nil },
+			Fulfill: func(ctx context.Context, order *dbent.PaymentOrder, _ paymentFulfillmentLeaseAcquirer) error {
+				if s.shopService.ModuleState() == "ext" {
+					go func(id int64) {
+						notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+						defer cancel()
+						if err := s.shopService.ext.NotifyOrderChanged(notifyCtx, id); err != nil {
+							slog.Warn("shop extension payment notification deferred to sync", "order_id", id, "reason", infraerrors.Reason(err))
+						}
+					}(order.ID)
+				}
+				return nil
+			},
 			BeforeRetry: func(context.Context, *dbent.PaymentOrder) error {
 				return infraerrors.BadRequest("SHOP_MANUAL_ACTION_REQUIRED", "请在商城订单中手动处理")
 			},

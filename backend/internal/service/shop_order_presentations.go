@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"time"
 
 	"entgo.io/ent/dialect/sql"
 	"entgo.io/ent/dialect/sql/sqljson"
@@ -22,6 +24,21 @@ func (s *PaymentService) AdminOrderPresentations(ctx context.Context, orders []*
 		}
 	}
 	if len(ids) == 0 {
+		return page, nil
+	}
+	if s.shopService.ModuleState() == "ext" {
+		queryCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		defer cancel()
+		available, err := s.shopService.ext.FulfillmentAvailability(queryCtx, ids)
+		if err != nil {
+			slog.Warn("shop extension fulfillment availability unavailable", "order_count", len(ids))
+			return page, nil
+		}
+		for _, id := range ids {
+			item := page[id]
+			item.CanOpenShopFulfillment = available[id]
+			page[id] = item
+		}
 		return page, nil
 	}
 	// Check for submitted input inside the database; neither ciphertext nor plaintext is returned.

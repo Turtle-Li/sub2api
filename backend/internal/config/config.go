@@ -3197,6 +3197,7 @@ func setEnvReachableDefaults() {
 	viper.SetDefault("ext_bridge.modules.echo.state", "core")
 	viper.SetDefault("ext_bridge.modules.rewards.state", "core")
 	viper.SetDefault("ext_bridge.modules.channel_monitor_v3.state", "core")
+	viper.SetDefault("ext_bridge.modules.shop.state", "core")
 	viper.SetDefault("internal_api.enabled", false)
 	viper.SetDefault("internal_api.services_file", "")
 	viper.SetDefault("internal_api.max_timestamp_skew_sec", 60)

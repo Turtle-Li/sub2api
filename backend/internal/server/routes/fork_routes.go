@@ -66,8 +66,9 @@ var forkRootRoutes = httproutes.Registry[RootScope]{
 	{Name: "ext_echo", Register: registerExtEchoRoutes},
 	{Name: "internal_rewards", Register: registerInternalRewardsRoutes},
 	{Name: "internal_monitor_v3", Register: registerInternalMonitorV3Routes},
+	{Name: "internal_shop", Register: registerInternalShopRoutes},
 	{Name: "shop", Register: func(s RootScope) {
-		RegisterShopRoutes(s.V1, s.Handlers.Shop, s.JWTAuth, s.AdminAuth, s.AuditLog, s.SettingService, s.PanelRateLimiter)
+		RegisterShopRoutes(s.V1, s.Handlers.Shop, s.JWTAuth, s.AdminAuth, s.AuditLog, s.SettingService, s.PanelRateLimiter, s.InternalDeps.Bridge())
 	}},
 	{Name: "internal_v1", Register: func(s RootScope) {
 		if s.Cfg == nil || !s.Cfg.InternalAPI.Enabled || s.InternalDeps == nil {

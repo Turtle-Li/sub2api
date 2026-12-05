@@ -41,6 +41,7 @@ const internalCallerKey = "sub2.internal_caller"
 const (
 	InternalRewardsScope = "rewards:operate"
 	InternalMonitorScope = "monitor:operate"
+	InternalShopScope    = "shop:operate"
 )
 
 func AbortInternalRewardsError(c *gin.Context, status int, code, message string) {
@@ -129,10 +130,10 @@ func (a *InternalHMAC) InternalHMACAuth(requiredScope string) gin.HandlerFunc {
 	abort := AbortWithError
 	limit := int64(1 << 20)
 	limitMessage := "Request body exceeds 1 MiB"
-	if requiredScope == InternalRewardsScope || requiredScope == InternalMonitorScope {
+	if requiredScope == InternalRewardsScope || requiredScope == InternalMonitorScope || requiredScope == InternalShopScope {
 		abort = AbortInternalOperationError
 		limit = extBridgeBodyLimit - 1
-		limitMessage = "Request body must be smaller than 512 KiB"
+		limitMessage = "Request body must be smaller than 1 MiB"
 	}
 	return func(c *gin.Context) {
 		unavailable := func() {

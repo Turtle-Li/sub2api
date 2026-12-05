@@ -254,6 +254,9 @@ func (s *ShopNotificationService) Start() {
 }
 
 func (s *ShopNotificationService) runActions() {
+	if s.shop.ModuleState() != "core" {
+		return
+	}
 	if !runtimegate.SharedWorkAllowed() || (s.lockCache == nil && s.db == nil) {
 		return
 	}
@@ -277,6 +280,9 @@ func (s *ShopNotificationService) Stop() {
 }
 
 func (s *ShopNotificationService) run() {
+	if s.shop.ModuleState() != "core" {
+		return
+	}
 	if !runtimegate.SharedWorkAllowed() {
 		return
 	}

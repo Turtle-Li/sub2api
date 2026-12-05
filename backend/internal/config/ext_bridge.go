@@ -45,7 +45,7 @@ func (c ExtBridgeConfig) ModuleState(name string) string {
 func (c ExtBridgeConfig) Validate() error {
 	for name, module := range c.Modules {
 		switch name {
-		case "echo", "rewards", "channel_monitor_v3":
+		case "echo", "rewards", "channel_monitor_v3", "shop":
 		default:
 			return fmt.Errorf("ext_bridge.modules: unknown module %q", name)
 		}
@@ -82,7 +82,7 @@ func (c ExtBridgeConfig) Validate() error {
 	if _, err := c.ReadBridgeKeys(); err != nil {
 		return err
 	}
-	if c.ModuleState("rewards") == "ext" || c.WebhookSecret != "" || c.WebhookSecretFile != "" {
+	if c.ModuleState("rewards") == "ext" || c.ModuleState("shop") == "ext" || c.WebhookSecret != "" || c.WebhookSecretFile != "" {
 		if !ValidInternalServiceName(c.WebhookServiceName) || c.WebhookServiceName == c.BridgeServiceName {
 			return errors.New("ext_bridge: invalid or shared webhook_service_name")
 		}

@@ -320,6 +320,15 @@ func (s *PaymentService) createOrderWithConfig(ctx context.Context, req CreateOr
 		}
 		return resp, invokeErr
 	}
+	if req.OrderType == payment.OrderTypeManualShop && req.shopExtCheckout {
+		p, bindErr := s.bindExtShopCheckout(ctx, order.ID, req)
+		if bindErr != nil {
+			return nil, bindErr
+		}
+		if p.Price != order.PayAmount {
+			return nil, ErrIdempotencyKeyConflict
+		}
+	}
 	resp, err := s.invokeProvider(ctx, order, req, cfg, limitAmount, payAmountStr, payAmount, plan, sel)
 	if err != nil {
 		if errors.Is(err, unifiedpay.ErrCreateStateUnconfirmed) {
@@ -1347,8 +1356,10 @@ func (s *PaymentService) createOrderInTxWithOptions(ctx context.Context, req Cre
 		if !dbent.IsNotFound(lookupErr) {
 			return nil, false, lookupErr
 		}
-		if err := revalidateShopProductTx(ctx, tx.Client(), req.shopProduct); err != nil {
-			return nil, false, err
+		if !req.shopExtCheckout {
+			if err := revalidateShopProductTx(ctx, tx.Client(), req.shopProduct); err != nil {
+				return nil, false, err
+			}
 		}
 		if req.shopProduct.Price != payAmount {
 			return nil, false, shopConflict()
@@ -1577,7 +1588,11 @@ func (s *PaymentService) createOrderInTxWithOptions(ctx context.Context, req Cre
 			return nil, false, infraerrors.BadRequest("SHOP_PRODUCT_INVALID", "missing shop product")
 		}
 		snapshot := map[string]any{"schema_version": 1, "kind": payment.OrderTypeManualShop, "name": req.shopProduct.Name, "description": req.shopProduct.Summary, "product_id": req.shopProduct.ID, "price": req.shopProduct.Price, "pay_amount": payAmount, "currency": "CNY", "credited_amount": 0, "duration_value": req.shopProduct.DurationValue, "duration_unit": req.shopProduct.DurationUnit, "fulfillment_mode": req.shopProduct.FulfillmentMode}
-		if concurrency := shopProductConcurrency(*req.shopProduct); concurrency != 0 {
+		concurrency := shopProductConcurrency(*req.shopProduct)
+		if req.shopExtCheckout {
+			concurrency = req.shopProduct.Concurrency
+		}
+		if concurrency != 0 {
 			snapshot["concurrency"] = concurrency
 			snapshot["base_price"] = 6
 		}
@@ -1618,7 +1633,7 @@ func (s *PaymentService) createOrderInTxWithOptions(ctx context.Context, req Cre
 	if err != nil {
 		return nil, false, fmt.Errorf("set recharge code: %w", err)
 	}
-	if req.OrderType == payment.OrderTypeManualShop {
+	if req.OrderType == payment.OrderTypeManualShop && !req.shopExtCheckout {
 		if err := createShopFulfillmentSnapshotTx(txCtx, tx.Client(), order, *req.shopProduct, req.shopCard); err != nil {
 			return nil, false, fmt.Errorf("create shop fulfillment: %w", err)
 		}

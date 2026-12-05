@@ -94,3 +94,21 @@ func TestExtBridgeConfigValidationAndRotation(t *testing.T) {
 	require.NoError(t, os.Remove(path))
 	require.Error(t, c.Validate())
 }
+
+func TestExtBridgeShopRequiresIndependentWebhookIdentity(t *testing.T) {
+	c := ExtBridgeConfig{Enabled: true, TargetBaseURL: "http://127.0.0.1:8090", BridgeServiceName: "core-bridge", BridgeSecret: extFixtureKey,
+		WebhookServiceName: "core-webhook", TimeoutSec: 2, CircuitFailureThreshold: 2, CircuitOpenSec: 1,
+		Modules: map[string]ExtBridgeModuleConfig{"shop": {State: "frozen"}}}
+	require.NoError(t, c.Validate())
+	c.Modules["shop"] = ExtBridgeModuleConfig{State: "ext"}
+	require.Error(t, c.Validate())
+	c.WebhookSecret = extFixtureKey
+	require.ErrorContains(t, c.Validate(), "independent")
+	c.WebhookSecret = strings.Repeat("w", 32)
+	c.WebhookServiceName = c.BridgeServiceName
+	require.ErrorContains(t, c.Validate(), "shared webhook_service_name")
+	c.WebhookServiceName = "core-webhook"
+	require.NoError(t, c.Validate())
+	c.Enabled = false
+	require.Equal(t, "core", c.ModuleState("shop"))
+}

@@ -105,11 +105,13 @@ func loadUnifiedRefundAttempt(ctx context.Context, client *dbent.Client, orderID
 	return a, err
 }
 
+// Shared by the one-order finance fence and the batched shop projection.
+const unifiedRefundOrderReviewCount = `(SELECT COUNT(*) FROM unified_payment_refund_attempts WHERE order_id = requested.order_id AND needs_manual_review = TRUE)
+ + (SELECT COUNT(*) FROM unified_payment_refund_events WHERE order_id = requested.order_id
+    AND action IN ('UNIFIED_REFUND_UNCORRELATED', 'UNIFIED_PAYMENT_EVENT_REJECTED'))`
+
 func unifiedRefundOrderNeedsReview(ctx context.Context, client *dbent.Client, orderID int64) (bool, error) {
-	rows, err := client.QueryContext(ctx, `SELECT
-	 (SELECT COUNT(*) FROM unified_payment_refund_attempts WHERE order_id = $1 AND needs_manual_review = TRUE)
-	 + (SELECT COUNT(*) FROM unified_payment_refund_events WHERE order_id = $1
-	    AND action IN ('UNIFIED_REFUND_UNCORRELATED', 'UNIFIED_PAYMENT_EVENT_REJECTED'))`, orderID)
+	rows, err := client.QueryContext(ctx, `SELECT `+unifiedRefundOrderReviewCount+` FROM (SELECT CAST($1 AS BIGINT) AS order_id) AS requested`, orderID)
 	if err != nil {
 		return false, err
 	}

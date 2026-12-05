@@ -39,9 +39,16 @@ func bindInternalRewards(c *gin.Context, dst any, max int64) bool {
 }
 
 func bindInternalOperation(c *gin.Context, dst any, max int64, tooLarge string) bool {
+	return bindInternalOperationJSON(c, dst, max, tooLarge, false)
+}
+
+func bindInternalOperationJSON(c *gin.Context, dst any, max int64, tooLarge string, preserveNumbers bool) bool {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, max)
 	dec := json.NewDecoder(c.Request.Body)
 	dec.DisallowUnknownFields()
+	if preserveNumbers {
+		dec.UseNumber()
+	}
 	err := dec.Decode(dst)
 	if err == nil {
 		err = dec.Decode(new(any))

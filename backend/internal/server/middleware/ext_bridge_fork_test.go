@@ -194,3 +194,26 @@ func TestExtBridgePreservesRechargePrecision(t *testing.T) {
 	require.Equal(t, "1.20", formatExtRecharge(1.2))
 	require.Equal(t, "0.000005", formatExtRecharge(0.000005))
 }
+
+func TestExtBridgeShopForwards800KiB(t *testing.T) {
+	const path = "/api/v1/shop/orders/17/input/check"
+	body := strings.Repeat("x", 800<<10)
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		fields, ok := readInternalAuthHeaders(r.Header)
+		if err != nil || string(raw) != body || r.URL.Path != path || !ok || fields.signature != signExtBridgeRequest(r.Method, r.RequestURI, fields, raw, extGoldenKey) {
+			w.WriteHeader(400)
+			return
+		}
+		w.WriteHeader(204)
+	}))
+	t.Cleanup(remote.Close)
+	cfg := extBridgeTestConfig(remote.URL, "ext")
+	cfg.Modules["shop"] = config.ExtBridgeModuleConfig{State: "ext"}
+	p := NewExtBridgeProxy(cfg, nil, nil, nil)
+	r := gin.New()
+	r.POST(path, p.Middleware("shop", false), func(c *gin.Context) { c.Status(500) })
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)))
+	require.Equal(t, 204, rec.Code, rec.Body.String())
+}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/internalrequest"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -187,4 +188,35 @@ func TestInternalHMACCredentialFileIsReloadedAndFailsClosed(t *testing.T) {
 		require.Equal(t, tc.want, out.Code, out.Body.String())
 	}
 	require.Equal(t, 2, nonceClaims)
+}
+
+func TestExtBridgeShopHMACAccepts800KiBButRejectsBoundary(t *testing.T) {
+	enabled := true
+	creds := internalCredentialsFunc(func() (map[string]config.InternalServiceCredential, error) {
+		return map[string]config.InternalServiceCredential{"sub2-ext": {Enabled: &enabled, Secret: internalFixtureKey, Scopes: []string{InternalShopScope}}}, nil
+	})
+	auth := NewInternalHMAC(config.InternalAPIConfig{MaxTimestampSkewSec: 60, NonceTTLSec: 180}, creds, internalNonceFunc(func(context.Context, string, string, time.Duration) (bool, error) { return true, nil }))
+	r := gin.New()
+	const path = "/internal/v1/shop/notifications/email"
+	r.POST(path, auth.InternalHMACAuth(InternalShopScope), func(c *gin.Context) {
+		body, err := io.ReadAll(c.Request.Body)
+		if err != nil || len(body) < 800<<10 {
+			c.Status(500)
+			return
+		}
+		c.Status(204)
+	})
+	for _, n := range []int{800 << 10, (1 << 20) - 1, 1 << 20} {
+		payload := strings.Repeat("x", n)
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(payload))
+		require.NoError(t, internalrequest.Sign(req, []byte(payload), "sub2-ext", internalFixtureKey, "", time.Now()))
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if n == 1<<20 {
+			require.Equal(t, 413, rec.Code)
+			require.Contains(t, rec.Body.String(), "1 MiB")
+		} else {
+			require.Equal(t, 204, rec.Code, rec.Body.String())
+		}
+	}
 }

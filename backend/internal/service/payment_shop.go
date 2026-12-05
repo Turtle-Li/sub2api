@@ -25,8 +25,15 @@ func shopOrderOutTradeNo(userID int64, keyHash string) string {
 // CreateShopOrder deliberately exposes no amount or entitlement fields. The
 // existing public CreateOrder entry continues to reject this private type.
 func (s *PaymentService) CreateShopOrder(ctx context.Context, productID int64, productRevision int, req CreateOrderRequest) (*CreateOrderResponse, error) {
-	if err := s.shopService.ready(); err != nil {
-		return nil, err
+	state := s.shopService.ModuleState()
+	if state == "frozen" {
+		return nil, infraerrors.ServiceUnavailable("MAINTENANCE_WINDOW", "服务正在维护切换中，请稍后重试")
+	}
+	req.shopExtCheckout = state == "ext"
+	if !req.shopExtCheckout {
+		if err := s.shopService.ready(); err != nil {
+			return nil, err
+		}
 	}
 	if req.PaymentType != payment.TypeAlipay && req.PaymentType != payment.TypeWxpay {
 		return nil, infraerrors.BadRequest("SHOP_PAYMENT_METHOD_INVALID", "请选择支付宝或微信支付")
@@ -54,6 +61,14 @@ func (s *PaymentService) CreateShopOrder(ctx context.Context, productID int64, p
 	if !dbent.IsNotFound(err) {
 		return nil, fmt.Errorf("lookup shop checkout: %w", err)
 	}
+	if req.shopExtCheckout {
+		req.shopProduct, err = s.shopService.ext.PrepareCheckout(ctx, shopExtPrepareRequest{shopCheckoutSelection(req), req.PaymentType})
+		if err != nil {
+			return nil, err
+		}
+		req.Amount = req.shopProduct.Price
+		return s.createValidatedShopCheckout(ctx, req)
+	}
 	p, err := s.shopService.checkoutProduct(ctx, productID)
 	if err != nil {
 		return nil, err
@@ -77,6 +92,10 @@ func (s *PaymentService) CreateShopOrder(ctx context.Context, productID int64, p
 	}
 	req.shopProduct = p
 	req.Amount = p.Price
+	return s.createValidatedShopCheckout(ctx, req)
+}
+
+func (s *PaymentService) createValidatedShopCheckout(ctx context.Context, req CreateOrderRequest) (*CreateOrderResponse, error) {
 	cfg, err := s.configService.GetPaymentConfig(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("get shop payment config: %w", err)
@@ -125,6 +144,16 @@ func (s *PaymentService) replayShopOrderRecord(ctx context.Context, o *dbent.Pay
 	if o.UserID != req.UserID || o.OrderType != payment.OrderTypeManualShop || o.PaymentType != req.PaymentType || req.shopProduct == nil {
 		return nil, ErrIdempotencyKeyConflict
 	}
+	if req.shopExtCheckout {
+		p, err := s.bindExtShopCheckout(ctx, o.ID, req)
+		if err != nil {
+			return nil, err
+		}
+		if p.Price != o.PayAmount {
+			return nil, ErrIdempotencyKeyConflict
+		}
+		return s.resumeShopCheckout(ctx, o, req, *p)
+	}
 	f, err := s.entClient.ShopFulfillment.Query().Where(shopfulfillment.OrderIDEQ(o.ID)).Only(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("load shop checkout snapshot: %w", err)
@@ -156,6 +185,10 @@ func (s *PaymentService) replayShopOrderRecord(ctx context.Context, o *dbent.Pay
 	if (card == nil && req.ShopDaypass.Valid()) || (card != nil && req.ShopDaypass != card.DaypassCardSelection) {
 		return nil, ErrIdempotencyKeyConflict
 	}
+	return s.resumeShopCheckout(ctx, o, req, p)
+}
+
+func (s *PaymentService) resumeShopCheckout(ctx context.Context, o *dbent.PaymentOrder, req CreateOrderRequest, p ShopProduct) (*CreateOrderResponse, error) {
 	if o.Status != OrderStatusPending || o.PaidAt != nil || !o.ExpiresAt.After(time.Now()) || psStringValue(o.PayURL) != "" || psStringValue(o.QrCode) != "" {
 		resp := buildResetCardOrderResponse(o)
 		s.hydrateCheckoutFrameURL(ctx, o, resp)

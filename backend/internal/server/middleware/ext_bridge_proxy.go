@@ -23,7 +23,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const extBridgeBodyLimit = 512 << 10
+const extBridgeBodyLimit = 1 << 20
 
 type ExtBridgeUserReader interface {
 	GetByID(context.Context, int64) (*service.User, error)
@@ -121,7 +121,7 @@ func NewExtBridgeProxy(cfg config.ExtBridgeConfig, users ExtBridgeUserReader, me
 	p := &ExtBridgeProxy{cfg: cfg, origin: origin, users: users, members: members, rates: rates, now: time.Now,
 		client:   &http.Client{Timeout: time.Duration(cfg.TimeoutSec) * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		circuits: make(map[string]*extBridgeCircuit, 3)}
-	for _, name := range []string{"echo", "rewards", "channel_monitor_v3"} {
+	for _, name := range []string{"echo", "rewards", "channel_monitor_v3", "shop"} {
 		p.circuits[name] = &extBridgeCircuit{requests: make(map[int]uint64)}
 	}
 	return p
@@ -163,7 +163,7 @@ func (p *ExtBridgeProxy) Middleware(module string, authenticated bool) gin.Handl
 				AbortWithError(c, http.StatusServiceUnavailable, "MAINTENANCE_WINDOW", "Module is read-only during maintenance")
 			}
 		case "ext":
-			p.forward(c, p.circuits[module], authenticated, module == service.ExtMonitorV3Module)
+			p.forward(c, p.circuits[module], authenticated, module == service.ExtMonitorV3Module, module == "shop")
 		default:
 			extBridgeUnavailable(c)
 		}
@@ -295,7 +295,7 @@ func (p *ExtBridgeProxy) signedBridgeRequest(c *gin.Context, ctx context.Context
 	return outgoing, nil
 }
 
-func (p *ExtBridgeProxy) forward(c *gin.Context, s *extBridgeCircuit, authenticated, noStore bool) {
+func (p *ExtBridgeProxy) forward(c *gin.Context, s *extBridgeCircuit, authenticated, noStore, shopHeaders bool) {
 	if noStore {
 		c.Header("Cache-Control", "no-store")
 	}
@@ -355,6 +355,12 @@ func (p *ExtBridgeProxy) forward(c *gin.Context, s *extBridgeCircuit, authentica
 	rejected = (resp.StatusCode == 401 || resp.StatusCode == 403) && resp.Header.Get("X-Sub2-HMAC-Rejected") != ""
 	stripExtBridgeHeaders(resp.Header, false)
 	for name, values := range resp.Header {
+		if shopHeaders {
+			switch http.CanonicalHeaderKey(name) {
+			case "Cache-Control", "Pragma", "X-Content-Type-Options":
+				continue // The Core shop route's fixed security headers take precedence.
+			}
+		}
 		c.Writer.Header()[name] = slices.Clone(values)
 	}
 	if noStore {

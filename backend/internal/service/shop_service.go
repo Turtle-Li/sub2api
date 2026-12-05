@@ -108,26 +108,42 @@ type ShopService struct {
 	encryptor  SecretEncryptor
 	stableKey  bool
 	settings   *SettingService
-	email      shopEmailSender
+	email      ShopEmailSender
 	feishu     FeishuPaymentTextSender
 	daypassCfg config.ShopDaypassConfig
 	daypass    shopDaypassGateway
 	actionsCfg shopaction.Config
+	extCfg     config.ExtBridgeConfig
+	ext        *shopExtClient
 	webhook    func(shopaction.Integration) shopaction.Adapter
 }
 
-type shopEmailSender interface {
+type ShopEmailSender interface {
 	SendEmail(context.Context, string, string, string) error
 }
 
 func NewShopService(client *dbent.Client, encryptor SecretEncryptor, cfg *config.Config, settings *SettingService, email *EmailService) *ShopService {
-	s := &ShopService{client: client, encryptor: encryptor, stableKey: cfg != nil && cfg.Totp.EncryptionKeyConfigured, settings: settings, email: email, feishu: NewFeishuPaymentTextSender()}
+	var mail ShopEmailSender
+	if email != nil {
+		mail = email
+	}
+	return NewShopServiceWithNotificationSenders(client, encryptor, cfg, settings, mail, NewFeishuPaymentTextSender())
+}
+
+// NewShopServiceWithNotificationSenders accepts transport implementations for
+// isolated Core instances while keeping order ownership and idempotency local.
+func NewShopServiceWithNotificationSenders(client *dbent.Client, encryptor SecretEncryptor, cfg *config.Config, settings *SettingService, email ShopEmailSender, feishu FeishuPaymentTextSender) *ShopService {
+	s := &ShopService{client: client, encryptor: encryptor, stableKey: cfg != nil && cfg.Totp.EncryptionKeyConfigured, settings: settings, email: email, feishu: feishu}
 	s.webhook = func(i shopaction.Integration) shopaction.Adapter {
 		return shopaction.NewWebhook(i, loadShopActionSigningSecret)
 	}
 	if cfg != nil {
 		s.daypassCfg = cfg.ShopDaypass
 		s.actionsCfg = cfg.ShopActions
+		s.extCfg = cfg.ExtBridge
+		if s.ModuleState() == "ext" {
+			s.ext = newShopExtClient(s.extCfg)
+		}
 	}
 	if s.daypassCfg.ProductID > 0 {
 		for _, integration := range s.actionsCfg.Integrations {
@@ -138,6 +154,13 @@ func NewShopService(client *dbent.Client, encryptor SecretEncryptor, cfg *config
 		}
 	}
 	return s
+}
+
+func (s *ShopService) ModuleState() string {
+	if s == nil {
+		return "core"
+	}
+	return s.extCfg.ModuleState("shop")
 }
 
 func (s *ShopService) ready() error {

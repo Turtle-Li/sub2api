@@ -78,6 +78,7 @@ type CreateOrderRequest struct {
 	ShopDaypass     shopaction.DaypassCardSelection `json:"-"`
 	shopProduct     *ShopProduct
 	shopCard        *ShopDaypassCheckout
+	shopExtCheckout bool
 	CouponCode      string
 	CouponRevision  string
 	couponQuote     *PaymentDiscountQuote
