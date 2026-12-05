@@ -254,3 +254,64 @@ func TestResponsesWSCtxPool_LateFailureUsageSettlesAndReleasesBothSlots(t *testi
 	require.EqualValues(t, 1, submissions.Load())
 	require.Empty(t, h.usageLogs)
 }
+
+func TestResponsesWSCtxPool_BareErrorReleasesSlotsAndClosesConnWithoutWaitingFullReadTimeout(t *testing.T) {
+	const bareCapacityErr = `{"type":"error","error":{"type":"server_error","code":"account_capacity_unavailable","message":"The gateway account pool is busy."}}`
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	var submissions atomic.Int32
+	discarded := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := coderws.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.CloseNow() }()
+		if _, _, err := conn.Read(ctx); err != nil {
+			return
+		}
+		submissions.Add(1)
+		defer close(discarded)
+		if err := conn.Write(ctx, coderws.MessageText, []byte(bareCapacityErr)); err != nil {
+			return
+		}
+		// Keep the pooled upstream socket open and silent (CPR behavior after bare error).
+		for {
+			if _, _, err := conn.Read(ctx); err != nil {
+				return
+			}
+			submissions.Add(1)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+
+	slots := newWSSlotCounter()
+	h := newOpenAIWSModeHandlerHarness(t, upstream.URL, service.OpenAIWSIngressModeCtxPool, 900, slots)
+	require.NoError(t, h.clientConn.Write(ctx, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5.1","input":"hello"}`)))
+	_, msg, err := h.clientConn.Read(ctx)
+	require.NoError(t, err)
+	require.JSONEq(t, bareCapacityErr, string(msg))
+
+	// Simulate real client closing immediately after receiving the bare error.
+	_ = h.clientConn.Close(coderws.StatusNormalClosure, "")
+
+	select {
+	case <-discarded:
+	case <-time.After(8 * time.Second):
+		t.Fatal("upstream socket was not discarded after bare error settle window")
+	}
+	select {
+	case <-h.handlerDone:
+	case <-time.After(8 * time.Second):
+		t.Fatal("handler did not exit after bare error settle window")
+	}
+
+	u, err := slots.GetUserConcurrency(ctx, h.apiKey.UserID)
+	require.NoError(t, err)
+	require.Zero(t, u, "user slot should be released")
+	a, err := slots.GetAccountConcurrency(ctx, 9951)
+	require.NoError(t, err)
+	require.Zero(t, a, "account slot should be released")
+	require.EqualValues(t, 1, submissions.Load(), "must not replay after forwarding bare error")
+	require.Empty(t, h.usageLogs)
+}

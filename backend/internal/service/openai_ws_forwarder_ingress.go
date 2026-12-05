@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
@@ -20,10 +21,28 @@ import (
 )
 
 const (
-	openAIWSSameAccountRetryDelay = 500 * time.Millisecond
-	openAIWSPreambleMaxFrames     = 8
-	openAIWSPreambleMaxBytes      = 64 << 10
+	openAIWSSameAccountRetryDelay                = 500 * time.Millisecond
+	openAIWSPreambleMaxFrames                    = 8
+	openAIWSPreambleMaxBytes                     = 64 << 10
+	openAIWSIngressBareErrorSettleTimeoutDefault = 5 * time.Second
 )
+
+// openAIWSIngressBareErrorSettleTimeoutNanos bounds how long sendAndRelay waits
+// for an authoritative terminal event (e.g. delayed response.failed with usage)
+// after receiving a non-terminal bare type="error" frame. Without a short
+// absolute deadline, pooled relays such as CPR that emit bare errors (e.g.
+// account_capacity_unavailable or non-recoverable previous_response_not_found)
+// while keeping the upstream socket alive would pin concurrency slots and
+// CLOSE-WAIT client sockets for the full 15-minute openAIWSReadTimeout().
+var openAIWSIngressBareErrorSettleTimeoutNanos atomic.Int64
+
+func init() {
+	openAIWSIngressBareErrorSettleTimeoutNanos.Store(int64(openAIWSIngressBareErrorSettleTimeoutDefault))
+}
+
+func getOpenAIWSIngressBareErrorSettleTimeout() time.Duration {
+	return time.Duration(openAIWSIngressBareErrorSettleTimeoutNanos.Load())
+}
 
 func isOpenAIWSIngressPreambleMetadata(eventType string) bool {
 	switch eventType {
@@ -1169,6 +1188,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		turnStart := time.Now()
 		wroteDownstream := false
 		var pendingBareErrorPayload []byte
+		var bareErrorDeadline time.Time
 		defer func() {
 			if len(pendingBareErrorPayload) > 0 {
 				markOpenAIWSClientVisibleFailure(c, "error", pendingBareErrorPayload)
@@ -1250,9 +1270,43 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 		}
 		for {
-			upstreamMessage, readErr := lease.ReadMessageWithContextTimeout(ctx, s.openAIWSReadTimeout())
+			readTimeout := s.openAIWSReadTimeout()
+			bareErrorSettleTimedOut := false
+			if !bareErrorDeadline.IsZero() {
+				remaining := time.Until(bareErrorDeadline)
+				if remaining <= 0 {
+					bareErrorSettleTimedOut = true
+				} else if readTimeout <= 0 || remaining < readTimeout {
+					readTimeout = remaining
+				}
+			}
+			var upstreamMessage []byte
+			var readErr error
+			if bareErrorSettleTimedOut {
+				readErr = context.DeadlineExceeded
+			} else {
+				upstreamMessage, readErr = lease.ReadMessageWithContextTimeout(ctx, readTimeout)
+				if readErr != nil && !bareErrorDeadline.IsZero() && errors.Is(readErr, context.DeadlineExceeded) && ctx.Err() == nil {
+					bareErrorSettleTimedOut = true
+				}
+			}
 			if readErr != nil {
 				lease.MarkBroken()
+				if bareErrorSettleTimedOut {
+					logOpenAIWSModeInfo(
+						"ingress_ws_bare_error_settle_timeout account_id=%d turn=%d conn_id=%s events=%d client_disconnected=%v",
+						account.ID,
+						turn,
+						truncateOpenAIWSLogValue(lease.ConnID(), openAIWSIDValueMaxLen),
+						eventCount,
+						clientDisconnected,
+					)
+					return nil, wrapOpenAIWSIngressTurnError(
+						"bare_error_settle_timeout",
+						fmt.Errorf("read upstream websocket event after bare error: %w", readErr),
+						true,
+					)
+				}
 				// An ambiguous read failure is not an explicit rejection. Do not
 				// introduce a transport replay just because metadata was staged.
 				return nil, wrapOpenAIWSIngressTurnError(
@@ -1533,6 +1587,15 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 						wroteDownstream = true
 						pendingBareErrorPayload = bytes.Clone(upstreamMessage)
 					}
+				}
+			}
+			if eventType == "error" && !isTerminalEvent && bareErrorDeadline.IsZero() {
+				settleTimeout := getOpenAIWSIngressBareErrorSettleTimeout()
+				if fullTimeout := s.openAIWSReadTimeout(); fullTimeout > 0 && fullTimeout < settleTimeout {
+					settleTimeout = fullTimeout
+				}
+				if settleTimeout > 0 {
+					bareErrorDeadline = time.Now().Add(settleTimeout)
 				}
 			}
 			if isTerminalEvent {
