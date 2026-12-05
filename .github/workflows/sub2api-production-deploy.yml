@@ -165,6 +165,9 @@ jobs:
             --label "org.opencontainers.image.created=${BUILD_DATE}" \
             --build-arg "GOPROXY=https://proxy.golang.org,direct" \
             --build-arg "GOSUMDB=sum.golang.org" \
+            --build-arg "BUILD_GOMAXPROCS=4" \
+            --build-arg "BUILD_GO_PARALLELISM=4" \
+            --build-arg "BUILD_GO_MEMORY_LIMIT=6GiB" \
             --build-arg "COMMIT=${SOURCE_COMMIT}" \
             --build-arg "VERSION=${VERSION}" \
             --build-arg "DATE=${BUILD_DATE}" \
