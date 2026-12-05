@@ -103,6 +103,7 @@ import TurtleRunGame from '@/components/games/TurtleRunGame.vue'
 import Game2048 from '@/components/games/Game2048.vue'
 import MinesweeperGame from '@/components/games/MinesweeperGame.vue'
 import RewardCaptchaModal from '@/components/rewards/RewardCaptchaModal.vue'
+import { useGamesHubCache } from '@/composables/useGamesHubCache'
 import { useAppStore } from '@/stores'
 import { rewardsAPI } from '@/api/rewards'
 import type { CaptchaSubmission, MinigameKey, MinigamesOverview } from '@/types/rewards'
@@ -110,9 +111,16 @@ import type { CaptchaSubmission, MinigameKey, MinigamesOverview } from '@/types/
 const route = useRoute()
 const { t } = useI18n()
 const appStore = useAppStore()
+const {
+  minigames: cachedMinigames,
+  captchaRequired: cachedCaptchaRequired,
+  ensureMinigamesData,
+  ensureRewardsCaptchaRequired,
+  setCachedMinigamesData,
+} = useGamesHubCache()
 
-const minigames = ref<MinigamesOverview | null>(null)
-const captchaRequired = ref(true)
+const minigames = ref<MinigamesOverview | null>(cachedMinigames.value)
+const captchaRequired = ref(cachedCaptchaRequired.value ?? true)
 const currentScore = ref(0)
 const maxSessionScore = ref(0)
 const isNewRecord = ref(false)
@@ -144,9 +152,11 @@ const canClaimDaily = computed(() => {
 })
 
 async function loadState() {
-  const [mg, ov] = await Promise.allSettled([rewardsAPI.getMinigames(), rewardsAPI.getOverview()])
-  if (mg.status === 'fulfilled') minigames.value = mg.value
-  if (ov.status === 'fulfilled') captchaRequired.value = ov.value.captcha.required
+  const mg = await ensureMinigamesData({ force: !minigames.value, silent: true })
+  if (mg) minigames.value = mg
+  void ensureRewardsCaptchaRequired().then((req) => {
+    if (req !== null) captchaRequired.value = req
+  })
 }
 
 function handleScoreUpdate(score: number) {
@@ -177,6 +187,7 @@ async function handleGameOver(score: number, meta?: Record<string, unknown>) {
           last_played_at: new Date().toISOString(),
         })
       }
+      setCachedMinigamesData(minigames.value)
     }
   } catch {
     // Non-blocking personal best sync
@@ -190,6 +201,7 @@ async function handleClaimDaily(proof: CaptchaSubmission) {
     const res = await rewardsAPI.claimMinigameDaily(gameKey.value, maxSessionScore.value, proof)
     if (minigames.value) {
       minigames.value.daily_claimed_today = res.daily_claimed_today
+      setCachedMinigamesData(minigames.value)
     }
     if (res.card_drops && res.card_drops.length > 0) {
       appStore.showSuccess(t('rewards.cards.droppedHint', { count: res.card_drops.length }))

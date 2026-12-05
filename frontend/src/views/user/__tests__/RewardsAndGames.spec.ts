@@ -8,6 +8,7 @@ import zhMembership from '@/i18n/locales/zh/fork/membership'
 import enMembership from '@/i18n/locales/en/fork/membership'
 import AppHeader from '@/components/layout/AppHeader.vue'
 import { resetCardAlbumCache } from '@/composables/useCardAlbumCache'
+import { resetGamesHubCache } from '@/composables/useGamesHubCache'
 import RewardsView from '../RewardsView.vue'
 import GamesHubView from '../GamesHubView.vue'
 import CardCollectionView from '../CardCollectionView.vue'
@@ -343,6 +344,7 @@ const makeI18n = () =>
 describe('Rewards, Weekly Bonus Balance & Mini Games UI', () => {
   beforeEach(() => {
     resetCardAlbumCache()
+    resetGamesHubCache()
     window.sessionStorage.clear()
     vi.clearAllMocks()
   })
@@ -880,38 +882,38 @@ describe('Rewards, Weekly Bonus Balance & Mini Games UI', () => {
     ])
   })
 
-  it('shows 已签到 vs 去签到 in GamesHubView top-right action based on today check-in status', async () => {
+  it('omits the top-right check-in button in GamesHubView, renders cards immediately without waiting for overview, and warms cache for ComputeFarmGame', async () => {
     rewardsApiMock.getFarm.mockResolvedValue(mockFarm)
     rewardsApiMock.getMinigames.mockResolvedValue(mockMinigames)
+    rewardsApiMock.getOverview.mockResolvedValue(mockOverview)
 
-    // Not checked in yet -> 去签到
-    rewardsApiMock.getOverview.mockResolvedValue({
-      ...mockOverview,
-      checkin: { ...mockOverview.checkin, checked_in_today: false },
-    })
-    const uncheckedWrapper = mount(GamesHubView, {
+    const hubWrapper = mount(GamesHubView, {
       global: {
         plugins: [createPinia(), makeI18n()],
         stubs: { AppLayout: { template: '<div><slot /></div>' }, RouterLink: RouterLinkStub },
       },
     })
-    await flushPromises()
-    expect(uncheckedWrapper.get('[data-test="games-hub-checkin-link"]').text()).toContain('去签到')
 
-    // Checked in today -> 已签到
-    rewardsApiMock.getOverview.mockResolvedValue({
-      ...mockOverview,
-      checkin: { ...mockOverview.checkin, checked_in_today: true },
-    })
-    const checkedWrapper = mount(GamesHubView, {
+    // Cards render immediately on initial paint without blocking skeleton
+    expect(hubWrapper.find('[data-test="games-hub-checkin-link"]').exists()).toBe(false)
+    expect(hubWrapper.find('[data-test="game-card-farm"]').exists()).toBe(true)
+    expect(hubWrapper.find('[data-test="game-card-turtle_run"]').exists()).toBe(true)
+
+    await flushPromises()
+    expect(rewardsApiMock.getOverview).not.toHaveBeenCalled()
+    expect(rewardsApiMock.getFarm).toHaveBeenCalledTimes(1)
+    expect(rewardsApiMock.getMinigames).toHaveBeenCalledTimes(1)
+
+    // Navigating into ComputeFarmGame reuses the warm cache immediately with zero loading skeleton flash
+    const farmWrapper = mount(ComputeFarmGame, {
       global: {
         plugins: [createPinia(), makeI18n()],
         stubs: { AppLayout: { template: '<div><slot /></div>' }, RouterLink: RouterLinkStub },
       },
     })
+    expect(farmWrapper.findAll('.farm-plot').length).toBeGreaterThan(0)
     await flushPromises()
-    expect(checkedWrapper.get('[data-test="games-hub-checkin-link"]').text()).toContain('已签到')
-    expect(checkedWrapper.get('[data-test="games-hub-checkin-link"]').text()).not.toContain('去签到')
+    expect(rewardsApiMock.getFarm).toHaveBeenCalledTimes(1)
   })
 
   it('keeps Recent Drops tab open, clears NEW badge and decrements unread badge when inspecting dropped cards one by one', async () => {

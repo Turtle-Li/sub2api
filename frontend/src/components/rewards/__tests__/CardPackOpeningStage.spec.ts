@@ -239,4 +239,104 @@ describe('CardPackOpeningStage', () => {
     await wrapper.get('[data-test="pack-open-all-gifts-btn"]').trigger('click')
     expect(wrapper.emitted('open-all-gifts')).toHaveLength(1)
   })
+
+  it('reveals multi-pack cards in original draw order left-to-right and keeps gold slam class stable without double-slamming', async () => {
+    const originalMatchMedia = window.matchMedia
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }))
+
+    try {
+      const mixedCatalog: Record<string, CardCatalogItem> = {
+        ...catalogById,
+        card_r: {
+          ...catalogById.card_n,
+          card_id: 'card_r',
+          code: 'SUB2-010',
+          name: '蓝卡',
+          rarity: 'rare',
+        },
+        card_sr: {
+          ...catalogById.card_n,
+          card_id: 'card_sr',
+          code: 'SUB2-020',
+          name: '紫卡',
+          rarity: 'epic',
+        },
+      }
+      // Natural draw order: rare card lands in the middle (slot 1), gold card lands at slot 2
+      const drawnItems: PackRevealItem[] = [
+        { event_id: 201, card_id: 'card_n', is_new: false, is_holo: false, is_new_holo: false, shards_awarded: 0 },
+        { event_id: 202, card_id: 'card_sr', is_new: false, is_holo: false, is_new_holo: false, shards_awarded: 0 },
+        { event_id: 203, card_id: 'card_ssr', is_new: false, is_holo: false, is_new_holo: false, shards_awarded: 0 },
+        { event_id: 204, card_id: 'card_r', is_new: false, is_holo: false, is_new_holo: false, shards_awarded: 0 },
+      ]
+
+      const wrapper = mount(CardPackOpeningStage, {
+        props: {
+          open: true,
+          mode: 'pack',
+          packType: 'all',
+          quantity: 4,
+          items: drawnItems,
+          catalogById: mixedCatalog,
+        },
+        global: {
+          plugins: [i18n],
+          stubs: {
+            Teleport: { template: '<div><slot /></div>' },
+            CollectibleCard: {
+              props: ['card'],
+              template: '<div class="stub-card">{{ card.name }}</div>',
+            },
+          },
+        },
+      })
+
+      await wrapper.get('[data-test="pack-quick-slam-btn"]').trigger('click')
+      await wrapper.vm.$nextTick()
+
+      // Original draw order is preserved (gold stays naturally at slot 2 instead of being forced to the end)
+      const slotNames = wrapper.findAll('.stub-card').map((el) => el.text())
+      expect(slotNames).toEqual(['初号星龟', '紫卡', '星轨巨龟', '蓝卡'])
+
+      // Cascade marches strictly 0 -> 1 -> 2 -> 3
+      vi.advanceTimersByTime(90)
+      await wrapper.vm.$nextTick()
+      expect(wrapper.get('[data-test="pack-reveal-card-0"]').classes()).toContain('is-flipped')
+      expect(wrapper.get('[data-test="pack-reveal-card-1"]').classes()).not.toContain('is-flipped')
+
+      vi.advanceTimersByTime(210)
+      await wrapper.vm.$nextTick()
+      expect(wrapper.get('[data-test="pack-reveal-card-1"]').classes()).toContain('is-flipped')
+      expect(wrapper.get('[data-test="pack-reveal-card-2"]').classes()).not.toContain('is-flipped')
+
+      // Gold slot 2 lands WITH is-drop-tier-legendary on the exact same frame
+      vi.advanceTimersByTime(210)
+      await wrapper.vm.$nextTick()
+      const goldSlot = wrapper.findAll('.cpos-card-slot')[2]
+      expect(goldSlot.classes()).toContain('is-drop-slammed')
+      expect(goldSlot.classes()).toContain('is-drop-tier-legendary')
+      expect(wrapper.get('[data-test="pack-reveal-card-3"]').classes()).not.toContain('is-flipped')
+
+      // Slot 3 lands next, and after burst FX clears (>1600ms later), is-drop-tier-legendary stays stable
+      vi.advanceTimersByTime(210)
+      await wrapper.vm.$nextTick()
+      expect(wrapper.get('[data-test="pack-reveal-card-3"]').classes()).toContain('is-flipped')
+
+      vi.advanceTimersByTime(2000)
+      await wrapper.vm.$nextTick()
+      expect(goldSlot.classes()).toContain('is-drop-slammed')
+      expect(goldSlot.classes()).toContain('is-drop-tier-legendary')
+    } finally {
+      window.matchMedia = originalMatchMedia
+    }
+  })
 })

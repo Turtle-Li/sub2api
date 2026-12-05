@@ -548,20 +548,30 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import RewardCaptchaModal from '@/components/rewards/RewardCaptchaModal.vue'
+import { useGamesHubCache } from '@/composables/useGamesHubCache'
 import { useAppStore } from '@/stores'
 import { rewardsAPI } from '@/api/rewards'
 import type { CaptchaSubmission, FarmExchangeTargetType, FarmOverview, FarmPlot } from '@/types/rewards'
 
 const { t, locale } = useI18n()
 const appStore = useAppStore()
+const {
+  farm: cachedFarm,
+  captchaRequired: cachedCaptchaRequired,
+  ensureFarmData,
+  ensureRewardsCaptchaRequired,
+  setCachedFarmData,
+} = useGamesHubCache()
 
 const loading = ref(false)
 const busy = ref(false)
-const farm = ref<FarmOverview | null>(null)
-const captchaRequired = ref(true)
+const farm = ref<FarmOverview | null>(cachedFarm.value)
+const captchaRequired = ref(cachedCaptchaRequired.value ?? true)
 const selectedCropKey = ref('')
 const nowMs = ref(Date.now())
-const serverOffsetMs = ref(0)
+const serverOffsetMs = ref(
+  cachedFarm.value?.server_time ? new Date(cachedFarm.value.server_time).getTime() - Date.now() : 0,
+)
 
 const exchangeCaptchaOpen = ref(false)
 const pendingExchangeItemId = ref('')
@@ -874,24 +884,38 @@ function plotCardClass(plot: FarmPlot): string {
     : 'border-emerald-300/80 bg-white/90 shadow-[0_5px_0_0_rgba(16,185,129,0.2)] dark:border-emerald-800/60 dark:bg-dark-800/90'
 }
 
+function applyFarmSnapshot(fm: FarmOverview) {
+  farm.value = fm
+  if (fm.server_time) {
+    serverOffsetMs.value = new Date(fm.server_time).getTime() - Date.now()
+  }
+  if (!selectedCropKey.value && enabledCrops.value.length > 0) {
+    const regular = enabledCrops.value.find((c) => !c.rare_only) || enabledCrops.value[0]
+    selectedCropKey.value = regular.key
+  }
+}
+
+if (farm.value) {
+  applyFarmSnapshot(farm.value)
+}
+
 async function loadFarm() {
-  loading.value = true
+  const hadWarmCache = Boolean(farm.value)
+  if (!hadWarmCache) {
+    loading.value = true
+  }
+  void ensureRewardsCaptchaRequired().then((req) => {
+    if (req !== null) captchaRequired.value = req
+  })
   try {
-    const [fm, ov] = await Promise.all([
-      rewardsAPI.getFarm(),
-      rewardsAPI.getOverview().catch(() => null),
-    ])
-    farm.value = fm
-    if (ov) captchaRequired.value = ov.captcha.required
-    if (fm.server_time) {
-      serverOffsetMs.value = new Date(fm.server_time).getTime() - Date.now()
-    }
-    if (!selectedCropKey.value && enabledCrops.value.length > 0) {
-      const regular = enabledCrops.value.find((c) => !c.rare_only) || enabledCrops.value[0]
-      selectedCropKey.value = regular.key
+    const fm = await ensureFarmData({ force: !hadWarmCache, silent: hadWarmCache })
+    if (fm) {
+      applyFarmSnapshot(fm)
     }
   } catch (err: any) {
-    appStore.showError(err?.message || t('common.unknownError'))
+    if (!hadWarmCache) {
+      appStore.showError(formatFarmError(err))
+    }
   } finally {
     loading.value = false
   }
@@ -946,6 +970,7 @@ async function handlePlant(indexes: number[], options?: { requestedTotal?: numbe
     const res = await rewardsAPI.plantFarm(targetIndexes, selectedCropKey.value)
     farm.value.plots = res.plots
     farm.value.wallet = res.wallet
+    setCachedFarmData(farm.value)
     triggerPlotFeedback(targetIndexes, '🌱 +1', 'bg-emerald-500 text-white')
     if (res.planted_count < requestedTotal) {
       showFarmNotice(
@@ -978,6 +1003,7 @@ async function handleWater(plotIndex: number) {
     const res = await rewardsAPI.waterFarm(plotIndex)
     farm.value.plots = farm.value.plots.map((p) => (p.plot_index === plotIndex ? res.plot : p))
     farm.value.wallet = res.wallet
+    setCachedFarmData(farm.value)
     triggerPlotFeedback([plotIndex], `💧 -${farm.value.water_speedup_percent}%`, 'bg-sky-500 text-white')
     showFarmNotice('success', t('rewards.games.farm.waterSuccess'))
   } catch (err: any) {
@@ -995,6 +1021,7 @@ async function handleHarvest(indexes?: number[]) {
     const res = await rewardsAPI.harvestFarm(indexes)
     farm.value.plots = res.plots
     farm.value.wallet = res.wallet
+    setCachedFarmData(farm.value)
     if (res.coins_gained > 0 && targetIndexes.length > 0) {
       const perPlot = Math.max(1, Math.round(res.coins_gained / targetIndexes.length))
       triggerPlotFeedback(targetIndexes, `+${perPlot} 🍊`, 'bg-amber-400 text-amber-950')
@@ -1035,6 +1062,7 @@ async function handleClearPest(plotIndex: number) {
     farm.value.plots = farm.value.plots.map((p) => (p.plot_index === plotIndex ? res.plot : p))
     farm.value.wallet = res.wallet
     farm.value.daily_pest_clears_used = res.daily_pest_clears_used
+    setCachedFarmData(farm.value)
     if (res.coins_gained > 0) {
       triggerPlotFeedback([plotIndex], `+${res.coins_gained} 🍊`, 'bg-rose-500 text-white')
       showFarmNotice('success', t('rewards.games.farm.pestSuccess', { coins: res.coins_gained }))
@@ -1084,6 +1112,7 @@ async function confirmExchangeWithProof(proof: CaptchaSubmission) {
         ? { ...it, used_this_week: res.used_this_week, remaining_this_week: res.remaining_this_week }
         : it,
     )
+    setCachedFarmData(farm.value)
     if (res.balance_capped && res.reward_amount <= 0) {
       appStore.showError(t('rewards.center.checkinCappedNote'))
     } else {

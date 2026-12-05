@@ -354,7 +354,7 @@
               :class="[
                 revealStyle === 'slam' && !slammedIndices.includes(idx) && 'is-slot-awaiting',
                 revealStyle === 'slam' && slammedIndices.includes(idx) && 'is-drop-slammed',
-                revealStyle === 'slam' && justBurstIndices.includes(idx) && `is-drop-tier-${rarityOf(drop.card_id)}`,
+                revealStyle === 'slam' && slammedIndices.includes(idx) && `is-drop-tier-${rarityOf(drop.card_id)}`,
                 revealStyle === 'burst-direct' && 'is-burst-emerge',
                 revealStyle === 'burst-direct' && `is-burst-emerge-${rarityOf(drop.card_id)}`,
                 revealStyle === 'flip' && justBurstIndices.includes(idx) && `is-burst-${rarityOf(drop.card_id)}`,
@@ -1356,30 +1356,27 @@ function startCardSlamCascade() {
   slammedIndices.value = []
   justBurstIndices.value = []
 
-  if (props.items.length === 0) return
+  const list = props.items
+  if (list.length === 0) return
 
   if (prefersReducedMotion()) {
-    revealedIndices.value = props.items.map((_, i) => i)
-    slammedIndices.value = props.items.map((_, i) => i)
+    revealedIndices.value = list.map((_, i) => i)
+    slammedIndices.value = list.map((_, i) => i)
     slamCascadeActive.value = false
     return
   }
 
   slamCascadeActive.value = true
-  // Order low -> high rarity so SSR Gold / MYTHIC lands last as a thunderous finale!
-  const ordered = props.items
-    .map((_, idx) => idx)
-    .sort((a, b) => RARITY_RANK[rarityOf(props.items[a].card_id)] - RARITY_RANK[rarityOf(props.items[b].card_id)])
-
+  // Reveal strictly in original draw order (left-to-right, top-to-bottom: 0 -> 1 -> ... -> n-1)
+  // so rare/gold cards appear naturally wherever they rolled.
   let delayAcc = 90
-  ordered.forEach((cardIdx, order) => {
-    const item = props.items[cardIdx]
+  list.forEach((item, cardIdx) => {
     const r = rarityOf(item.card_id)
-    if (order > 0) {
-      const isClimax = (r === 'legendary' || r === 'mythic') && order === ordered.length - 1 && ordered.length >= 2
-      delayAcc += isClimax ? 360 : 210
+    if (cardIdx > 0) {
+      delayAcc += 210
     }
     const dropAt = delayAcc
+    const impactDelay = r === 'mythic' ? 140 : r === 'legendary' ? 125 : 95
     trackTimer(window.setTimeout(() => {
       if (!slammedIndices.value.includes(cardIdx)) {
         slammedIndices.value = [...slammedIndices.value, cardIdx]
@@ -1389,7 +1386,7 @@ function startCardSlamCascade() {
       }
       playCardRevealSfx(r, sfxMuted.value)
 
-      // Impact hit frame (~85ms after card drops from above)
+      // Impact hit frame aligned with the single drop-slam touchdown
       trackTimer(window.setTimeout(() => {
         justBurstIndices.value = [...justBurstIndices.value.filter((x) => x !== cardIdx), cardIdx]
         triggerStageImpact(r, false)
@@ -1403,9 +1400,9 @@ function startCardSlamCascade() {
         trackTimer(window.setTimeout(() => {
           justBurstIndices.value = justBurstIndices.value.filter((x) => x !== cardIdx)
         }, r === 'mythic' ? 1650 : r === 'legendary' ? 1400 : 880))
-      }, 85))
+      }, impactDelay))
 
-      if (order === ordered.length - 1) {
+      if (cardIdx === list.length - 1) {
         trackTimer(window.setTimeout(() => {
           slamCascadeActive.value = false
         }, 380))
@@ -1444,17 +1441,10 @@ function revealAllCards() {
     unflipped.forEach((idx) => revealSingleCard(idx))
     return
   }
-  const ordered = [...unflipped].sort((a, b) => {
-    const ra = RARITY_RANK[rarityOf(props.items[a].card_id)]
-    const rb = RARITY_RANK[rarityOf(props.items[b].card_id)]
-    return ra - rb
-  })
   let delayAcc = 0
-  ordered.forEach((cardIdx, order) => {
+  unflipped.forEach((cardIdx, order) => {
     if (order > 0) {
-      const r = rarityOf(props.items[cardIdx].card_id)
-      const isClimaxLast = ordered.length >= 3 && order === ordered.length - 1 && (r === 'legendary' || r === 'mythic')
-      delayAcc += isClimaxLast ? 310 : 135
+      delayAcc += 135
     }
     const id = window.setTimeout(() => {
       revealSingleCard(cardIdx)

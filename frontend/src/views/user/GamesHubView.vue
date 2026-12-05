@@ -16,30 +16,12 @@
             data-test="game-card-collection"
             @open="openCardAlbum('gallery')"
           />
-          <router-link
-            to="/rewards"
-            data-test="games-hub-checkin-link"
-            class="inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-medium shadow-sm transition-colors"
-            :class="
-              checkedInToday
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800/70 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-950/60'
-                : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50 dark:border-dark-700 dark:bg-dark-800 dark:text-dark-100 dark:hover:bg-dark-700'
-            "
-          >
-            <span v-if="checkedInToday" aria-hidden="true">✓</span>
-            <span>{{ checkedInToday ? t('rewards.common.checkedInToday') : t('rewards.common.goToRewards') }}</span>
-          </router-link>
         </div>
-      </div>
-
-      <!-- Loading -->
-      <div v-if="loading && !overview" class="grid gap-5 md:grid-cols-2">
-        <div v-for="n in 4" :key="n" class="h-72 animate-pulse rounded-2xl border border-gray-200 bg-gray-100/70 dark:border-dark-700 dark:bg-dark-800/70" />
       </div>
 
       <!-- Disabled -->
       <div
-        v-else-if="overview && !overview.enabled"
+        v-if="allModulesDisabled"
         class="rounded-2xl border border-gray-200 bg-white p-10 text-center dark:border-dark-700 dark:bg-dark-800"
       >
         <p class="text-base font-medium text-gray-900 dark:text-white">{{ t('rewards.common.disabledTitle') }}</p>
@@ -92,15 +74,15 @@
 
           <div class="grid grid-cols-3 gap-2.5 rounded-2xl border border-gray-200/80 bg-white p-4 shadow-sm lg:col-span-5 dark:border-dark-700 dark:bg-dark-800/90">
             <div class="flex flex-col justify-center rounded-xl bg-gray-50 p-3 text-center dark:bg-dark-900/60">
-              <span class="text-lg font-bold text-amber-600 dark:text-amber-400">{{ overview?.wallet.farm_coins ?? 0 }}</span>
+              <span class="text-lg font-bold text-amber-600 dark:text-amber-400">{{ farm?.wallet.farm_coins ?? 0 }}</span>
               <span class="mt-0.5 text-[11px] text-gray-500 dark:text-dark-400">{{ t('rewards.common.coinsUnit') }}</span>
             </div>
             <div class="flex flex-col justify-center rounded-xl bg-gray-50 p-3 text-center dark:bg-dark-900/60">
-              <span class="text-lg font-bold text-sky-600 dark:text-sky-400">{{ overview?.wallet.water_drops ?? 0 }}</span>
+              <span class="text-lg font-bold text-sky-600 dark:text-sky-400">{{ farm?.wallet.water_drops ?? 0 }}</span>
               <span class="mt-0.5 text-[11px] text-gray-500 dark:text-dark-400">{{ t('rewards.common.dropsUnit') }}</span>
             </div>
             <div class="flex flex-col justify-center rounded-xl bg-gray-50 p-3 text-center dark:bg-dark-900/60">
-              <span class="text-lg font-bold text-emerald-600 dark:text-emerald-400">{{ overview?.wallet.lottery_tickets ?? 0 }}</span>
+              <span class="text-lg font-bold text-emerald-600 dark:text-emerald-400">{{ farm?.wallet.lottery_tickets ?? 0 }}</span>
               <span class="mt-0.5 text-[11px] text-gray-500 dark:text-dark-400">{{ t('rewards.common.ticketsUnit') }}</span>
             </div>
           </div>
@@ -113,6 +95,8 @@
             :key="card.id"
             class="group flex flex-col overflow-hidden rounded-2xl border border-gray-200/90 bg-white shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-primary-300 hover:shadow-lg dark:border-dark-700 dark:bg-dark-800/90 dark:hover:border-primary-700"
             :data-test="`game-card-${card.id}`"
+            @pointerenter="handlePrefetchGame(card.id)"
+            @focusin="handlePrefetchGame(card.id)"
           >
             <!-- Preview Artwork -->
             <router-link :to="card.route" class="block">
@@ -173,26 +157,30 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import GameCardArtwork from '@/components/games/GameCardArtwork.vue'
 import CardAlbumBookEntry from '@/components/rewards/CardAlbumBookEntry.vue'
 import { useCardAlbumModal } from '@/composables/useCardAlbumModal'
-import { onRewardsChanged, rewardsAPI } from '@/api/rewards'
-import type { FarmOverview, MinigameKey, MinigamesOverview, RewardsOverview } from '@/types/rewards'
+import { useGamesHubCache } from '@/composables/useGamesHubCache'
+import { onRewardsChanged } from '@/api/rewards'
+import type { MinigameKey } from '@/types/rewards'
 
 const { t } = useI18n()
 const { openCardAlbum, prefetchCardAlbum } = useCardAlbumModal()
+const { farm, minigames, ensureFarmData, ensureMinigamesData, preloadGameChunk } = useGamesHubCache()
 let albumPrefetchTimer: number | null = null
+let gamesPrefetchTimer: number | null = null
 let stopRewardsListener: (() => void) | null = null
 
-const loading = ref(false)
-const overview = ref<RewardsOverview | null>(null)
-const farm = ref<FarmOverview | null>(null)
-const minigames = ref<MinigamesOverview | null>(null)
+const allModulesDisabled = computed(
+  () => farm.value !== null && minigames.value !== null && !farm.value.enabled && !minigames.value.enabled,
+)
 
-const checkedInToday = computed(() => Boolean(overview.value?.checkin?.checked_in_today))
+function handlePrefetchGame(cardId: string) {
+  void preloadGameChunk(cardId === 'farm' ? 'farm' : 'play')
+}
 
 function getRecord(key: MinigameKey) {
   return minigames.value?.records.find((r) => r.game_key === key)
@@ -217,8 +205,8 @@ const gameCards = computed(() => {
     ctaLabel: string
   }> = []
 
-  if (!overview.value || overview.value.farm_enabled) {
-    const unlocked = farm.value?.unlocked_plots ?? overview.value?.membership.unlocked_plots ?? 4
+  if (!farm.value || farm.value.enabled) {
+    const unlocked = farm.value?.unlocked_plots ?? 4
     const ready = farmReadyCount.value
     const growing = farmGrowingCount.value
     cards.push({
@@ -239,7 +227,7 @@ const gameCards = computed(() => {
     })
   }
 
-  if (!overview.value || overview.value.minigames_enabled) {
+  if (!minigames.value || minigames.value.enabled) {
     const turtleRec = getRecord('turtle_run')
     cards.push({
       id: 'turtle_run',
@@ -295,28 +283,23 @@ const gameCards = computed(() => {
   return cards
 })
 
-async function loadHub() {
-  loading.value = true
-  try {
-    const [ov, fm, mg] = await Promise.allSettled([
-      rewardsAPI.getOverview(),
-      rewardsAPI.getFarm(),
-      rewardsAPI.getMinigames(),
-    ])
-    if (ov.status === 'fulfilled') overview.value = ov.value
-    if (fm.status === 'fulfilled') farm.value = fm.value
-    if (mg.status === 'fulfilled') minigames.value = mg.value
-  } finally {
-    loading.value = false
-  }
+async function loadHub(force = false) {
+  await Promise.allSettled([
+    ensureFarmData({ force, silent: true }),
+    ensureMinigamesData({ force, silent: true }),
+  ])
 }
 
 onMounted(() => {
-  void loadHub()
+  void loadHub(false)
   const listener = onRewardsChanged(() => {
-    void loadHub()
+    void loadHub(true)
   })
   stopRewardsListener = listener.off
+  gamesPrefetchTimer = window.setTimeout(() => {
+    void preloadGameChunk('farm')
+    void preloadGameChunk('play')
+  }, 260)
   albumPrefetchTimer = window.setTimeout(() => {
     prefetchCardAlbum()
   }, 450)
@@ -326,6 +309,10 @@ onBeforeUnmount(() => {
   if (stopRewardsListener) {
     stopRewardsListener()
     stopRewardsListener = null
+  }
+  if (gamesPrefetchTimer !== null) {
+    window.clearTimeout(gamesPrefetchTimer)
+    gamesPrefetchTimer = null
   }
   if (albumPrefetchTimer !== null) {
     window.clearTimeout(albumPrefetchTimer)
