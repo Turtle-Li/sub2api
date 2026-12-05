@@ -106,6 +106,8 @@ sub2api-src/
 | **Docs** | `c8ed70d264` | `docs(ops): update architecture ledger with Phase 2 shop decoupling` | 刷新架构总控活文档 ✅ |
 | **Merge Main** | `5e7202794b` | `merge(main): integrate latest main (d685072a55) into decoupling branch and align fork hooks` | 合入最新 `main`（Team Workspace / Playground / Canvas / Paid-Fallback），修补 `RemoteCardDropSink` 跳过 `TeamPrincipal`、`fork/` locale 隔离与 390 迁移基线 ✅ |
 | **Frontend Fix** | `f1fd49b1fe` | `fix(frontend): update teamWorkspace test import to relocated fork locale path` | 修复 `teamWorkspace.spec.ts` 路径，前端 539/539 文件（4,898 用例）+ 四套双进程 `-race` E2E 全绿 ✅ |
+| **Deploy mTLS** | `4bbbdf9e0a` | `feat(deploy): add public-IP TLS 1.3 mTLS HAProxy sidecar manifests for Tokyo <-> Silicon Valley` | 双端公网 TLS 1.3 mTLS HAProxy 边车模板与私有 CA 证书生成脚本 ✅ |
+| **Ext tzdata** | `572462b249` | `fix(sub2-ext): embed tzdata in binary and Alpine runtime image for Asia/Shanghai snapshots` | `sub2-ext` 内嵌 `time/tzdata` + Alpine `tzdata`，硅谷实机部署 `/readyz` 200 OK ✅ |
 
 *(最新变更后若新增提交，请直接追加到本表末尾并刷新 HEAD。)*
 
