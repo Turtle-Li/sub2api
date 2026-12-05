@@ -57,6 +57,7 @@ func TestAPIContracts(t *testing.T) {
 						"frozen_balance": 0,
 						"bonus_balance": 0,
 						"bonus_balance_buckets": [],
+						"can_create_team": false,
 						"concurrency": 5,
 					"rpm_limit": 0,
 					"status": "active",

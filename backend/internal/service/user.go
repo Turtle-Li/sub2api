@@ -32,7 +32,7 @@ type User struct {
 	// CanCreateTeam controls whether a regular user is allowed to create new
 	// team workspaces. Site admins are always allowed.
 	CanCreateTeam bool
-	TokenVersion         int64 // Incremented on password change to invalidate existing tokens
+	TokenVersion  int64 // Incremented on password change to invalidate existing tokens
 	// TokenVersionResolved indicates TokenVersion already contains the fingerprint-derived
 	// value expected in JWT claims and refresh-token state.
 	TokenVersionResolved bool
