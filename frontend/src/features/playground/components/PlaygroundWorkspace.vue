@@ -1,4 +1,5 @@
 <template>
+  <!-- eslint-disable vue/no-deprecated-slot-attribute -->
   <div class="pg-shell">
     <!-- Clean Single-Row Top Bar -->
     <header class="flex min-h-[52px] shrink-0 items-center justify-between gap-2.5 border-b border-slate-200/75 bg-white/75 px-3.5 py-2 dark:border-white/10 dark:bg-slate-900/60">

@@ -30,7 +30,10 @@ type shopExtClient struct {
 
 func newShopExtClient(cfg config.ExtBridgeConfig) *shopExtClient {
 	origin, _ := cfg.TargetOrigin()
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport := &http.Transport{}
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport = base.Clone()
+	}
 	transport.Proxy = nil
 	return &shopExtClient{cfg: cfg, origin: origin, http: &http.Client{
 		Transport: transport, Timeout: time.Duration(cfg.TimeoutSec) * time.Second,
@@ -189,7 +192,7 @@ func (c *shopExtClient) call(ctx context.Context, method, path string, payload, 
 		}
 		return errShopExtUnavailable
 	}
-	if resp.StatusCode != http.StatusOK && !(out == nil && resp.StatusCode == http.StatusAccepted) {
+	if resp.StatusCode != http.StatusOK && (out != nil || resp.StatusCode != http.StatusAccepted) {
 		return errShopExtUnavailable
 	}
 	if out != nil {

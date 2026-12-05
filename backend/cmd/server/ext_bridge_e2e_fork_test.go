@@ -177,13 +177,17 @@ func TestExtBridgeCoreFixtureProcess(t *testing.T) {
 		// end-user IP to differ from the immediate Core ↔ extension hop.
 		require.NoError(t, r.SetTrustedProxies([]string{"127.0.0.1/32"}))
 		level := 1
+		adminID, ok := tokens["admin_id"].(int64)
+		require.True(t, ok)
 		for _, identity := range identities {
-			m, err := members.SetOverride(ctx, tokens[identity+"_id"].(int64), tokens["admin_id"].(int64), &level, "rewards fixture eligibility")
+			identityID, ok := tokens[identity+"_id"].(int64)
+			require.True(t, ok)
+			m, err := members.SetOverride(ctx, identityID, adminID, &level, "rewards fixture eligibility")
 			require.NoError(t, err)
 			require.Equal(t, level, m.Level)
 		}
 		_, err := settings.AcceptAdminCompliance(ctx, service.AdminComplianceAcceptInput{
-			AdminUserID: tokens["admin_id"].(int64), Language: "en", Phrase: service.AdminComplianceAckPhraseEN,
+			AdminUserID: adminID, Language: "en", Phrase: service.AdminComplianceAckPhraseEN,
 			IPAddress: "127.0.0.1", UserAgent: "disposable fixture",
 		})
 		require.NoError(t, err)
@@ -191,7 +195,7 @@ func TestExtBridgeCoreFixtureProcess(t *testing.T) {
 		key, _, err := settings.CreateScopedAdminKey(ctx, service.ScopedAdminKeyInput{
 			Name: "rewards fixture (accounts only)", Enabled: true,
 			Policy: adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: []string{"accounts.read"}, AllGroups: true}}},
-		}, tokens["admin_id"].(int64))
+		}, adminID)
 		require.NoError(t, err)
 		tokens["restricted_admin_key"] = key
 		billing := service.ProvideBillingCacheService(repository.NewBillingCache(rdb), repo,
@@ -293,7 +297,8 @@ func registerMonitorV3Fixture(t *testing.T, ctx context.Context, r *gin.Engine, 
 	handlers.OpenAIGateway = &handler.OpenAIGatewayHandler{}
 	handlers.Admin = &handler.AdminHandlers{Account: &admin.AccountHandler{}}
 	require.NoError(t, r.SetTrustedProxies([]string{"127.0.0.1/32"}))
-	adminID := tokens["admin_id"].(int64)
+	adminID, ok := tokens["admin_id"].(int64)
+	require.True(t, ok)
 	_, err := settings.AcceptAdminCompliance(ctx, service.AdminComplianceAcceptInput{
 		AdminUserID: adminID, Language: "en", Phrase: service.AdminComplianceAckPhraseEN, IPAddress: "127.0.0.1", UserAgent: "disposable monitor fixture",
 	})
@@ -363,7 +368,7 @@ func (s fixtureShopNotifications) send(ctx context.Context, channel string, valu
 	if err != nil {
 		return err
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode != http.StatusNoContent {
 		return fmt.Errorf("notification capture returned %d", res.StatusCode)
 	}
@@ -383,7 +388,8 @@ func registerShopFixture(t *testing.T, ctx context.Context, r *gin.Engine, v1 *g
 	settings *service.SettingService, repo service.UserRepository, users *service.UserService, h *handler.Handlers,
 	jwt middleware.JWTAuthMiddleware, admin middleware.AdminAuthMiddleware, tokens gin.H) func() {
 	t.Helper()
-	adminID := tokens["admin_id"].(int64)
+	adminID, ok := tokens["admin_id"].(int64)
+	require.True(t, ok)
 	_, err := settings.AcceptAdminCompliance(ctx, service.AdminComplianceAcceptInput{
 		AdminUserID: adminID, Language: "en", Phrase: service.AdminComplianceAckPhraseEN,
 		IPAddress: "127.0.0.1", UserAgent: "disposable shop fixture",
@@ -442,11 +448,13 @@ func registerShopFixture(t *testing.T, ctx context.Context, r *gin.Engine, v1 *g
 	}
 	mockPay.Start()
 	t.Cleanup(mockPay.Close)
+	webhookPub, ok := private.Public().(ed25519.PublicKey)
+	require.True(t, ok)
 	gateway, err := unifiedpay.New(unifiedpay.Config{
 		Enabled: true, BaseURL: mockPay.URL, Environment: unifiedpay.EnvironmentSandbox,
 		OrganizationID: fixtureShopOrg, ProductID: fixtureShopProduct, AppID: fixtureShopApp,
 		RequestKeyID: "request.shop.fixture", RequestPrivateKey: private,
-		WebhookPublicKeys: map[string]ed25519.PublicKey{fixtureShopWebhookKey: private.Public().(ed25519.PublicKey)},
+		WebhookPublicKeys: map[string]ed25519.PublicKey{fixtureShopWebhookKey: webhookPub},
 		ReturnURL:         "http://" + os.Getenv("PHASE1A_CORE_FIXTURE_LISTEN") + "/payment/result",
 	})
 	require.NoError(t, err)
@@ -507,7 +515,7 @@ func registerShopFixture(t *testing.T, ctx context.Context, r *gin.Engine, v1 *g
 			c.AbortWithStatus(502)
 			return
 		}
-		defer res.Body.Close()
+		defer func() { _ = res.Body.Close() }()
 		c.JSON(res.StatusCode, gin.H{"event_id": eventID})
 	})
 	r.GET("/fixture-shop/orders/:id/:operation", gin.HandlerFunc(admin), func(c *gin.Context) {

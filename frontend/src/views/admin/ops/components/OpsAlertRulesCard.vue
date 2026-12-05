@@ -443,7 +443,13 @@ const parsedFilterText = computed(() => ({
 }))
 
 function buildRuleRequest(rule: AlertRule): CreateOpsAlertRuleRequest {
-  const { id, last_triggered_at, created_at, updated_at, ...fields } = rule
+  const {
+    id: _id,
+    last_triggered_at: _lastTriggeredAt,
+    created_at: _createdAt,
+    updated_at: _updatedAt,
+    ...fields
+  } = rule
   const filters: OpsAlertRuleFilters = { ...rule.filters }
   if (accountMetricTypes.has(rule.metric_type) && draftAccountIds.value.length) {
     filters.account_ids = [...new Set(draftAccountIds.value)].sort((a, b) => a - b)

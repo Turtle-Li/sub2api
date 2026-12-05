@@ -53,7 +53,10 @@ func newRemoteCardDropSink(s *RewardsService, cfg config.ExtBridgeConfig) (*Remo
 		return nil, err
 	}
 	u.Path = "/ext-internal/v1/cards/usage-events"
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport := &http.Transport{}
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport = base.Clone()
+	}
 	transport.Proxy = nil
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &RemoteCardDropSink{owner: s, cfg: cfg, url: u, queue: make(chan remoteCardEvent, remoteCardCapacity), cache: new(cardCappedCache),

@@ -115,7 +115,10 @@ type ExtBridgeProxy struct {
 
 func NewExtBridgeProxy(cfg config.ExtBridgeConfig, users ExtBridgeUserReader, members ExtBridgeMembershipReader, rates ExtBridgeRatesReader) *ExtBridgeProxy {
 	origin, _ := cfg.TargetOrigin()
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport := &http.Transport{}
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport = base.Clone()
+	}
 	transport.Proxy = nil
 	transport.DisableCompression = true
 	p := &ExtBridgeProxy{cfg: cfg, origin: origin, users: users, members: members, rates: rates, now: time.Now,

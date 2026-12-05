@@ -742,7 +742,7 @@
             type="button"
             class="cc-dir-seg"
             :class="{ 'is-active': director.shotCount.value === count }"
-            @click="director.shotCount.value = count"
+            @click="setShotCount(count)"
           >
             {{ count }} 镜
           </button>
@@ -772,7 +772,7 @@
             type="button"
             class="cc-dir-seg"
             :class="{ 'is-active': director.sourceEdgeRole.value === 'first_frame' }"
-            @click="director.sourceEdgeRole.value = 'first_frame'"
+            @click="setSourceEdgeRole('first_frame')"
           >
             首帧连贯
           </button>
@@ -780,7 +780,7 @@
             type="button"
             class="cc-dir-seg"
             :class="{ 'is-active': director.sourceEdgeRole.value === 'reference' }"
-            @click="director.sourceEdgeRole.value = 'reference'"
+            @click="setSourceEdgeRole('reference')"
           >
             参考图
           </button>
@@ -791,7 +791,7 @@
         v-if="director.selectedModel.value?.model.capabilities.supports_thinking"
         class="cc-dir-adv-check"
       >
-        <input v-model="director.thinkingEnabled.value" type="checkbox" />
+        <input v-model="thinkingEnabledModel" type="checkbox" />
         <span>深度思考</span>
       </label>
     </div>
@@ -896,11 +896,28 @@ const showPatchAfterApply = ref(false)
 const uncheckedPatchItemIds = ref<Set<string>>(new Set())
 const copied = ref(false)
 
+const directorState = props.director
+
+const thinkingEnabledModel = computed({
+  get: () => directorState.thinkingEnabled.value,
+  set: (val: boolean) => {
+    directorState.thinkingEnabled.value = val
+  }
+})
+
+function setShotCount(count: number): void {
+  directorState.shotCount.value = count
+}
+
+function setSourceEdgeRole(role: 'first_frame' | 'reference'): void {
+  directorState.sourceEdgeRole.value = role
+}
+
 const hasBoardNodes = computed(() => props.boardNodes.length > 0)
 
 watch(hasBoardNodes, has => {
-  if (!has && props.director.mode.value === 'optimize') {
-    props.director.mode.value = 'storyboard'
+  if (!has && directorState.mode.value === 'optimize') {
+    directorState.mode.value = 'storyboard'
   }
 })
 
@@ -1174,15 +1191,15 @@ function formatTokenCount(total: number): string {
 }
 
 function switchMode(next: DirectorMode): void {
-  props.director.mode.value = next
+  directorState.mode.value = next
   expandedShotIndex.value = null
   expandedPatchItemId.value = null
 }
 
 function selectPreset(id: string, defaultShots: number): void {
-  props.director.presetId.value = id
+  directorState.presetId.value = id
   if (SHOT_COUNT_CHOICES.includes(defaultShots as (typeof SHOT_COUNT_CHOICES)[number])) {
-    props.director.shotCount.value = defaultShots
+    directorState.shotCount.value = defaultShots
   }
 }
 

@@ -130,7 +130,7 @@ func (m *ExtMonitorV3) authorizeAlertEmail(ctx context.Context, alert ExtMonitor
 		return nil
 	}
 	if m.redis == nil {
-		return errors.New("Core alert rate limiter is unavailable")
+		return errors.New("core alert rate limiter is unavailable")
 	}
 	allowed, err := opsAlertDeliveryRateScript.Run(ctx, m.redis, []string{"ops:alert:delivery-rate:" + OpsAlertDeliveryEmail}, m.now().UnixMilli(), cfg.Alert.RateLimitPerHour, uuid.NewString()).Int()
 	if err != nil {

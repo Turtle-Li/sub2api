@@ -187,6 +187,7 @@ export function collectCanvasSecretTokens(
   return tokens
 }
 
+// eslint-disable-next-line no-misleading-character-class
 const COMBINING_DIACRITIC_CHAR_RE = /^[\u0300-\u036F\u1AB0-\u1AFF\u1DC0-\u1DFF]$/
 const CASED_LETTER_CHAR_RE = /^[\p{Lu}\p{Ll}\p{Lt}]$/u
 const LATIN_SCRIPT_CHAR_RE = /^\p{Script=Latin}$/u
