@@ -88,6 +88,77 @@ describe('automatic day-pass surfaces', () => {
     expect(pay().attributes('disabled')).toBeDefined()
     expect(wrapper.text()).toContain('这张卡已无法续费')
   })
+  it('keeps the daypass card selector and order summary structure stable across loading, loaded, and mode switches', async () => {
+    multicardProduct()
+    let releaseCards!: (result: { data: { server_time: number; cards: ShopDaypassCard[] } }) => void
+    api.daypassCards.mockImplementationOnce(() => new Promise(resolve => { releaseCards = resolve }))
+    const wrapper = mount(ShopProductView, { global })
+    await flushPromises()
+
+    const selectorEl = wrapper.get('[data-testid="daypass-card-selector"]').element
+    const slotEl = wrapper.get('[data-testid="daypass-card-slot"]').element
+    const estimateEl = wrapper.get('[data-testid="daypass-order-estimate"]').element
+    expect(slotEl.getAttribute('aria-busy')).toBe('true')
+    expect(wrapper.findAll('.card-choice--skeleton')).toHaveLength(2)
+    expect(wrapper.get('[role="status"]').text()).toContain('正在读取你的卡')
+    expect(estimateEl.textContent).toContain('预计生效')
+    expect(estimateEl.textContent).toContain('预计到期')
+    const modeInputs = wrapper.findAll('input[name="daypass-mode"]').map(input => input.element as HTMLInputElement)
+    expect(modeInputs).toHaveLength(2)
+    expect(modeInputs.every(input => input.disabled && !input.checked)).toBe(true)
+
+    releaseCards({ data: { server_time: now, cards: expiredCards } })
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="daypass-card-selector"]').element).toBe(selectorEl)
+    expect(wrapper.get('[data-testid="daypass-card-slot"]').element).toBe(slotEl)
+    expect(wrapper.get('[data-testid="daypass-order-estimate"]').element).toBe(estimateEl)
+    expect(slotEl.getAttribute('aria-busy')).toBeNull()
+    expect(wrapper.findAll('input[name="daypass-card"]')).toHaveLength(2)
+    expect((wrapper.get('input[name="daypass-mode"][value="renew"]').element as HTMLInputElement).checked).toBe(true)
+    expect(estimateEl.textContent).toContain('预计生效')
+    expect(estimateEl.textContent).toContain('预计到期')
+
+    await wrapper.get('input[name="daypass-mode"][value="new"]').setValue()
+    expect(wrapper.get('[data-testid="daypass-card-slot"]').element).toBe(slotEl)
+    expect(wrapper.find('input[name="daypass-card"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('本次将发放独立新 Key')
+
+    await wrapper.get('input[name="daypass-mode"][value="renew"]').setValue()
+    expect(wrapper.get('[data-testid="daypass-card-slot"]').element).toBe(slotEl)
+    expect(wrapper.findAll('input[name="daypass-card"]')).toHaveLength(2)
+  })
+  it('keeps the same card slot structure for empty inventory, single card, and error retry', async () => {
+    multicardProduct()
+    api.daypassCards.mockResolvedValueOnce({ data: { server_time: now, cards: [] } })
+    const wrapper = mount(ShopProductView, { global })
+    await flushPromises()
+
+    const slotEl = wrapper.get('[data-testid="daypass-card-slot"]').element
+    expect((wrapper.get('input[name="daypass-mode"][value="renew"]').element as HTMLInputElement).disabled).toBe(true)
+    expect((wrapper.get('input[name="daypass-mode"][value="new"]').element as HTMLInputElement).checked).toBe(true)
+    expect(wrapper.text()).toContain('没有可续费的卡。另购会发放新 Key。')
+
+    api.daypassCards.mockResolvedValueOnce({ data: { server_time: now, cards: [expiredCards[0]] } })
+    route.params.id = '43'
+    await flushPromises()
+    expect(wrapper.find('[data-testid="daypass-card-slot"]').exists()).toBe(true)
+    expect((wrapper.get('input[name="daypass-card"][value="19"]').element as HTMLInputElement).checked).toBe(true)
+    expect(wrapper.text()).toContain('另购一张卡')
+
+    api.daypassCards.mockRejectedValueOnce(new Error('network')).mockResolvedValueOnce({ data: { server_time: now, cards: expiredCards } })
+    route.params.id = '44'
+    await flushPromises()
+    const retrySlotEl = wrapper.get('[data-testid="daypass-card-slot"]').element
+    const retryBtn = wrapper.findAll('button').find(button => button.text() === '重新读取')!
+    expect((retryBtn.element as HTMLButtonElement).disabled).toBe(false)
+    expect(retryBtn.element.closest('fieldset')?.disabled).toBe(false)
+    await retryBtn.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="daypass-card-slot"]').element).toBe(retrySlotEl)
+    expect(wrapper.findAll('input[name="daypass-card"]')).toHaveLength(2)
+    expect(slotEl).not.toBeNull()
+  })
   it('prices configured attributes and submits the SKU identity without client amounts', async () => {
     const skus = [
       { id: 'day-2', attributes: { 周期: '日卡', 并发: '2 路' }, price: 9.9, duration_value: 1, duration_unit: 'day' as const, concurrency: 2, enabled: true },

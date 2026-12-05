@@ -261,14 +261,16 @@ watch(methods, available => { if (!available.includes(method.value)) method.valu
           aria-label="购买商品"
         >
           <div :class="product.daypass_cards ? 'grid min-w-0 gap-4' : 'contents'">
-            <template v-if="product.daypass_cards">
-              <p v-if="cardLoading" class="flex min-h-11 items-center text-sm text-gray-600 dark:text-gray-400" role="status">正在读取你的卡…</p>
-              <div v-else-if="cardError" class="flex min-w-0 flex-wrap items-center justify-between gap-x-3 rounded-lg bg-gray-50 px-3 text-sm text-gray-700 dark:bg-gray-800 dark:text-gray-300">
-                <p role="alert">暂时无法读取你的卡。</p>
-                <button type="button" class="min-h-11 rounded-sm font-medium text-primary-700 focus-visible:outline-primary-500 dark:text-primary-300" @click="retryCards">重新读取</button>
-              </div>
-              <ShopDaypassCardSelector v-else-if="cardInventory" v-model:mode="cardMode" v-model:card-id="selectedCardId" :inventory="cardInventory" :disabled="busy || !!checkout" />
-            </template>
+            <ShopDaypassCardSelector
+              v-if="product.daypass_cards"
+              v-model:mode="cardMode"
+              v-model:card-id="selectedCardId"
+              :inventory="cardInventory"
+              :loading="cardLoading"
+              :error="cardError"
+              :disabled="busy || !!checkout"
+              @retry="retryCards"
+            />
 
           <ShopSKUSelector v-if="configuredSKUs.length" v-model="selectedId" :skus="configuredSKUs" :disabled="busy || !!checkout" />
           <fieldset v-if="!configuredSKUs.length && hasWeekly" class="min-w-0" :disabled="busy || !!checkout">
@@ -327,16 +329,45 @@ watch(methods, available => { if (!available.includes(method.value)) method.valu
                 <dd class="text-sm font-medium text-gray-800 dark:text-gray-200 sm:mt-1">{{ selectedDuration }}<template v-if="product.daypass_cards"> · {{ selectedSKU?.concurrency || concurrency }} 并发</template></dd>
               </div>
             </dl>
-            <div v-if="product.daypass_cards" aria-live="polite">
+            <div v-if="product.daypass_cards" class="min-h-[5.5rem]" aria-live="polite" data-testid="daypass-order-estimate">
               <template v-if="estimate">
-                <p class="text-sm font-semibold text-gray-900 dark:text-gray-100">{{ estimate.target }}</p>
-                <p class="mt-0.5 text-xs text-gray-600 dark:text-gray-400">{{ estimate.effect }}</p>
-                <dl class="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs tabular-nums text-gray-700 dark:text-gray-300">
-                  <dt class="text-gray-600 dark:text-gray-400">预计生效</dt><dd>{{ estimate.start }}</dd>
-                  <dt class="text-gray-600 dark:text-gray-400">预计到期</dt><dd>{{ estimate.end }}</dd>
+                <p class="truncate text-sm font-semibold leading-5 text-gray-900 dark:text-gray-100">{{ estimate.target }}</p>
+                <p class="mt-0.5 truncate text-xs leading-4 text-gray-600 dark:text-gray-400">{{ estimate.effect }}</p>
+                <dl class="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs leading-4 tabular-nums text-gray-700 dark:text-gray-300">
+                  <dt class="text-gray-600 dark:text-gray-400">预计生效</dt><dd class="truncate">{{ estimate.start }}</dd>
+                  <dt class="text-gray-600 dark:text-gray-400">预计到期</dt><dd class="truncate">{{ estimate.end }}</dd>
                 </dl>
               </template>
-              <p v-else-if="cardInventory && !cardError && !cardLoading" class="text-sm text-gray-600 dark:text-gray-400">{{ cardInventory.cards.length ? '请选择一张要续费的卡。' : '可选择另购一张新卡。' }}</p>
+              <template v-else-if="cardLoading || (!cardInventory && !cardError)">
+                <div class="flex h-5 items-center" aria-hidden="true">
+                  <span class="h-3.5 w-32 animate-pulse rounded bg-gray-200 dark:bg-gray-700 motion-reduce:animate-none"></span>
+                </div>
+                <div class="mt-0.5 flex h-4 items-center" aria-hidden="true">
+                  <span class="h-3 w-40 animate-pulse rounded bg-gray-200/80 dark:bg-gray-700/80 motion-reduce:animate-none"></span>
+                </div>
+                <dl class="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs leading-4 text-gray-700 dark:text-gray-300" aria-hidden="true">
+                  <dt class="text-gray-600 dark:text-gray-400">预计生效</dt>
+                  <dd class="flex h-4 items-center"><span class="h-3 w-24 animate-pulse rounded bg-gray-200/80 dark:bg-gray-700/80 motion-reduce:animate-none"></span></dd>
+                  <dt class="text-gray-600 dark:text-gray-400">预计到期</dt>
+                  <dd class="flex h-4 items-center"><span class="h-3 w-24 animate-pulse rounded bg-gray-200/80 dark:bg-gray-700/80 motion-reduce:animate-none"></span></dd>
+                </dl>
+              </template>
+              <template v-else-if="cardError">
+                <p class="truncate text-sm font-semibold leading-5 text-gray-700 dark:text-gray-300">暂未读取到卡信息</p>
+                <p class="mt-0.5 truncate text-xs leading-4 text-gray-500 dark:text-gray-400">请先在左侧点击重新读取</p>
+                <dl class="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs leading-4 tabular-nums text-gray-500 dark:text-gray-400">
+                  <dt class="text-gray-600 dark:text-gray-400">预计生效</dt><dd>—</dd>
+                  <dt class="text-gray-600 dark:text-gray-400">预计到期</dt><dd>—</dd>
+                </dl>
+              </template>
+              <template v-else>
+                <p class="truncate text-sm font-semibold leading-5 text-gray-700 dark:text-gray-300">{{ cardInventory?.cards.length ? '请选择一张要续费的卡。' : '可选择另购一张新卡。' }}</p>
+                <p class="mt-0.5 truncate text-xs leading-4 text-gray-500 dark:text-gray-400">选定后显示预计生效与到期时间</p>
+                <dl class="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs leading-4 tabular-nums text-gray-500 dark:text-gray-400">
+                  <dt class="text-gray-600 dark:text-gray-400">预计生效</dt><dd>—</dd>
+                  <dt class="text-gray-600 dark:text-gray-400">预计到期</dt><dd>—</dd>
+                </dl>
+              </template>
             </div>
             <button type="button" class="inline-flex min-h-11 w-full items-center justify-center rounded-md bg-primary-700 px-5 text-sm font-semibold text-white hover:bg-primary-800 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-primary-400 dark:text-gray-950 dark:hover:bg-primary-300 dark:focus:ring-offset-gray-900" :disabled="!canBuy" :aria-busy="busy" @click="buy">
               {{ product.daypass_cards ? '确认并付款' : '购买' }}
