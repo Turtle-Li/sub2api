@@ -102,7 +102,7 @@ func TestProcessModeSubprocessMatrix(t *testing.T) {
 		// Point DB at an unroutable closed port so worker proceeds past config load into init and exits quickly.
 		closedLn, err := net.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
-		closedPort := closedLn.Addr().(*net.TCPAddr).Port
+		closedPort := strings.TrimSpace(strings.Split(closedLn.Addr().String(), ":")[1])
 		_ = closedLn.Close()
 
 		yamlBody := strings.Join([]string{
@@ -114,17 +114,16 @@ func TestProcessModeSubprocessMatrix(t *testing.T) {
 			"  secret: test-jwt-secret-must-be-at-least-32-bytes-long",
 			"database:",
 			"  host: 127.0.0.1",
-			"  port: " + strings.TrimSpace(strings.Split(closedLn.Addr().String(), ":")[1]),
+			"  port: " + closedPort,
 			"  user: postgres",
 			"  password: secret",
 			"  dbname: sub2api",
 			"  sslmode: disable",
 			"redis:",
 			"  host: 127.0.0.1",
-			"  port: " + strings.TrimSpace(strings.Split(closedLn.Addr().String(), ":")[1]),
+			"  port: " + closedPort,
 			"",
 		}, "\n")
-		_ = closedPort
 		require.NoError(t, os.WriteFile(cfgPath, []byte(yamlBody), 0o600))
 
 		out, runErr := runSub2APISubprocess(t, bin, dir, map[string]string{

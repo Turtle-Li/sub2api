@@ -697,7 +697,8 @@ func TestPhase4_DeferredService_StopWaitsForInFlightFlushAndSerializesFinalDrain
 	svc.ScheduleLastUsedUpdate(42)
 	newestVal, ok := svc.lastUsedUpdates.Load(int64(42))
 	require.True(t, ok)
-	newestTS := newestVal.(time.Time)
+	newestTS, ok := newestVal.(time.Time)
+	require.True(t, ok)
 
 	stopDone := make(chan struct{})
 	go func() {

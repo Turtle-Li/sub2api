@@ -230,24 +230,6 @@ func (c *userMsgQueueCache) ReconcileExpiredLockCandidates(ctx context.Context, 
 	return cleaned, nil
 }
 
-// removeStaleUMQLockIndexScript 仅移除 ZSCORE <= cutoffMs 的锁索引成员，避免误删并发新上锁写入的索引。
-var removeStaleUMQLockIndexScript = redis.NewScript(`
-	local key = KEYS[1]
-	local member = ARGV[1]
-	local cutoff = tonumber(ARGV[2])
-	local score = tonumber(redis.call('ZSCORE', key, member))
-	if score ~= nil and score <= cutoff then
-		return redis.call('ZREM', key, member)
-	end
-	return 0
-`)
-
-func (c *userMsgQueueCache) removeLockIndexMemberIfStale(ctx context.Context, member string, cutoffMs int64) {
-	if err := removeStaleUMQLockIndexScript.Run(ctx, c.rdb, []string{umqLockIndexKey}, member, cutoffMs).Err(); err != nil && !errors.Is(err, redis.Nil) {
-		logger.LegacyPrintf("repository.umq", "Warning: conditional remove lock index member %s failed: %v", member, err)
-	}
-}
-
 // removeLockIndexMember 移除无效格式的锁索引残留；索引维护是 best-effort，失败只记日志。
 func (c *userMsgQueueCache) removeLockIndexMember(ctx context.Context, member string) {
 	if err := c.rdb.ZRem(ctx, umqLockIndexKey, member).Err(); err != nil {

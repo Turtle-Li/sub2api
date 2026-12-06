@@ -99,6 +99,40 @@ func TestLiveSidebandDrainDoesNotWaitOnPreflight(t *testing.T) {
 	require.Zero(t, cache.claims.Load(), "rejected upgrade must not claim the Live controller")
 }
 
+func TestWSNetConnCaptureWriter_ForwardsGinWriteHeaderNowFor101Handshake(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.GET("/ws", func(c *gin.Context) {
+		rawCapture := newWSNetConnCaptureWriter(c.Writer)
+		conn, err := coderws.Accept(rawCapture, c.Request, &coderws.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.CloseNow() }()
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+		defer cancel()
+		mt, payload, err := conn.Read(ctx)
+		if err != nil {
+			return
+		}
+		_ = conn.Write(ctx, mt, payload)
+	})
+	srv := httptest.NewServer(router)
+	defer srv.Close()
+
+	dialCtx, cancelDial := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelDial()
+	client, _, err := coderws.Dial(dialCtx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/ws", nil)
+	require.NoError(t, err, "wsNetConnCaptureWriter must forward Gin WriteHeaderNow so HTTP 101 flushes before Hijack")
+	defer func() { _ = client.CloseNow() }()
+
+	require.NoError(t, client.Write(dialCtx, coderws.MessageText, []byte("ping")))
+	mt, got, err := client.Read(dialCtx)
+	require.NoError(t, err)
+	require.Equal(t, coderws.MessageText, mt)
+	require.Equal(t, []byte("ping"), got)
+}
+
 // dialRawSilentWebSocketPeer performs a real RFC 6455 HTTP Upgrade over TCP and
 // then intentionally goes silent (never reads and NEVER echoes a Close frame),
 // reproducing the coder/websocket v1.8.14 Close() 5s-lock hazard (H-1).

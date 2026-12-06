@@ -84,7 +84,7 @@ sub2api-src/
 | 分支 | 位置 | 当前 HEAD | 用途与状态 |
 | --- | --- | --- | --- |
 | `main` | `/Users/lijiayu/auto_work/sub2 api/sub2api-src` | 与 `fork/main` 实时同步 | 主工作区主分支（线上正式发布主干） |
-| `t3/sub2api-phase4-modular-split` | 独立 T3 工作树（`sub2api-src/`） | WP4-1A/B 本地提交（基线 `4c9d71c9f3`） | WP4-1A/B 已完成 Codex/Antigravity 双向互审与本地提交，待用户授权推送与发布门禁；未上线 |
+| `t3/sub2api-phase4-modular-split` | 独立 T3 工作树（`sub2api-src/`） | 已同步 `fork/main` | WP4-1A/B 进程拆分与蓝绿发布适配已完成双向互审、全仓后端单测 + 真 Docker 集成 + `golangci-lint v2.14.0`（0 issues）+ 6 套蓝绿测试并推送至 `fork/main`；尚未线上切流 |
 | **`t3/plugin-decoupling-phase-zero`**（当前解耦主分支） | `/Users/lijiayu/.t3/worktrees/sub2 api/t3-7cd55a14-a69d82984e0d0a78/sub2api-src` | 与 `fork/main` 实时同步 | **插件化与微服务解耦主分支**（Phase 0 + 1 + 2 已合入 `fork/main`、完成硅谷部署与全 4 模块线上切流实测验收，待观察稳定后进 Phase 3 精简） |
 | `t3/team-workspace-budgets` | `/Users/lijiayu/.t3/worktrees/sub2 api/t3-7719f43d-26e54c66c80a0d49/sub2api-src` | `191261e49a` | 独立功能工作树（与 `fork/main` 对齐） |
 | `t3/llm-playground-design` | `/Users/lijiayu/.t3/worktrees/sub2 api/t3-a4c32193-316f28b6a70e9ed9/sub2api-src` | `33063fb31c` | Playground 设计分支 |
@@ -123,7 +123,10 @@ sub2api-src/
 | **Phase 3 WP3-1** | `2a46c70a9a` | `refactor(monitor-v3): remove retired Core local monitor-v3 implementation (Phase 3 WP3-1)` | 移除 Core 旧本地 3 表 CRUD / 状态页 / 故障页 / 广场实时计算代码（净减 3,941 行），保留探针执行器、4 个同步接口与 Redis 快照消费 ✅ |
 | **Phase 3 WP3-2** | `a4248a1f15` | `refactor(rewards): remove retired Core local rewards and card-collection implementation (Phase 3 WP3-2)` | 移除 Core 旧本地签到/农场/转盘/小游戏与 `CardCollectionService`（含 `StagePreInfra` Worker，净减 6,646 行），保留 Core 账本 3 路由、6 内部接口、`RemoteCardDropSink` 与 `ExtRewardsPolicy` ✅ |
 | **Phase 3 WP3-3** | `9dbcf595fd` | `refactor(shop): remove retired Core local shop implementation, notification worker, and 4 ent schemas (Phase 3 WP3-3)` | 移除 4 个 `shop_*` Ent Schema、`ShopNotificationService` 后台 Worker、`internal/shopaction/` 及旧本地商城实现（净减 30,916 行），保留 6 内部接口、5 回调、17 代理路由、Step-Up 与 Core 支付下单桥接 ✅ |
-| **Phase 3 Docs** | *本提交* | `docs(ops): record Phase 3 Core slimming completion (-41.5k lines) in ledger and AGENTS.md` | 刷新架构总控活文档与 `AGENTS.md`；Phase 3 累计净精简 41,503 行，4 套双进程 `-race` E2E + `make regen-check` + `golangci-lint` + 迁移守卫全绿 ✅ |
+| **Phase 3 Docs** | `02c02167cd` | `docs(ops): record Phase 3 Core slimming completion (-41.5k lines) in ledger and AGENTS.md` | 刷新架构总控活文档与 `AGENTS.md`；Phase 3 累计净精简 41,503 行，4 套双进程 `-race` E2E + `make regen-check` + `golangci-lint` + 迁移守卫全绿 ✅ |
+| **Phase 4 WP4-1 Core** | `59772b2002` | `feat(phase4): split process modes (all/gateway/worker) with safe multi-process cleanup and graceful WS drain (WP4-1)` | 三进程模式（`all`/`gateway`/`worker`）、窄 Worker 装配与回环探针、多进程安全 Redis 并发槽/UMQ Lua 清理、WS/Live 优雅排空与计费闭环 ✅ |
+| **Phase 4 WP4-1 Deploy** | `4f1d8bf8cc` | `feat(deploy): adapt blue-green release, runtime-guard, and standalone worker sync for Phase 4 WP4-1` | 蓝绿发布 `SUB2API_RELEASE_PROCESS_MODE` 受控切槽与健康 Worker 前置门禁、单副本 `sub2api-worker-release.sh`（自动回滚）、Router/Direct 切流后联动与 `runtime-guard` 同角色降级保护 ✅ |
+| **Phase 4 WP4-1 Fix** | *本提交* | `fix(phase4): forward Gin WriteHeaderNow in WS capture writer and clear golangci-lint v2.14.0 issues` | 修复 `wsNetConnCaptureWriter` 转发 Gin `WriteHeaderNow()`/`Flush()`（全仓 `internal/handler` + `internal/service` 单测 100% PASS），清零 6 处 `golangci-lint v2.14.0` 静态检查告警（0 issues）并同步台账 ✅ |
 
 *(最新变更后若新增提交，请直接追加到本表末尾并刷新 HEAD。)*
 

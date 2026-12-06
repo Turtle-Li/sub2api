@@ -98,10 +98,6 @@ func (s *ProxyExpiryService) Stop() {
 	s.wg.Wait()
 }
 
-func (s *ProxyExpiryService) runOnce() {
-	s.runOnceWithContext(context.Background())
-}
-
 func (s *ProxyExpiryService) runOnceWithContext(parent context.Context) {
 	if parent == nil {
 		parent = context.Background()

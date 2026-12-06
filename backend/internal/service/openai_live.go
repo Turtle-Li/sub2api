@@ -1002,14 +1002,6 @@ func trySpawnLiveObserver(ctx context.Context, spawn func()) bool {
 	return true
 }
 
-func (s *OpenAIGatewayService) finalizeLiveCallAfterAmbiguousRelease(record *LiveCallRecord, owner string, releaseErr error) error {
-	store, storeErr := s.liveStore()
-	if storeErr != nil {
-		return errors.Join(releaseErr, storeErr)
-	}
-	return s.finalizeLiveCallOnShutdown(store, record, owner, LiveControllerProxy, owner, releaseErr)
-}
-
 // ErrLiveServerShuttingDown signals that the gateway process is shutting down
 // and an active Live sideband session must finalize synchronously (write usage
 // log and release Redis live leases) instead of spawning a background observer (M-2).

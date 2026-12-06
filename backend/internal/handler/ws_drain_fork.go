@@ -40,6 +40,20 @@ func (w *wsNetConnCaptureWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
 }
 
+// WriteHeaderNow forwards Gin's ResponseWriter.WriteHeaderNow so coder/websocket's
+// Accept() flushes HTTP 101 Switching Protocols before hijacking the socket.
+func (w *wsNetConnCaptureWriter) WriteHeaderNow() {
+	if gw, ok := w.ResponseWriter.(interface{ WriteHeaderNow() }); ok {
+		gw.WriteHeaderNow()
+	}
+}
+
+func (w *wsNetConnCaptureWriter) Flush() {
+	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
 func (w *wsNetConnCaptureWriter) forceCloseRawConn() {
 	if w == nil {
 		return
