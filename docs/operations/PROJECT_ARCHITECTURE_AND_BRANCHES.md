@@ -46,6 +46,10 @@ sub2api-src/
 │   ├── aws-candidate/                # 东京 AWS 生产 Caddy/Compose（严格受保护：Caddyfile / compose.proxy.yml 零改动）
 │   ├── sub2-ext/                     # 硅谷编排（256m+512m）、东京 HAProxy 桥（:18079）、备份脚本、本地联调模板
 │   ├── sub2-worker/                  # Phase 4 WP4-1B：同区单副本 Core Worker Compose 示例与升级/回滚手册
+│   ├── sub2api-worker-release.sh     # 单副本 Worker 安全滚更、就绪检查、回滚、停机和状态
+│   ├── sub2api-external-runtime-contract.sh # Gateway/Worker 共用的外部 PG/Redis 与 CA 校验
+│   ├── sub2api-{server,blue-green}-release.sh # 蓝绿角色选择、Worker 前置门禁和切流后同步
+│   ├── tests/phase4-blue-green-worker-test.sh # fake Docker 上的 Phase 4 发布与回退回归
 │   └── shanghai-image-delivery/      # 上海独立图片分发节点
 ├── scripts/fork/                     # 合并 KPI、迁移守卫、12 表 rewards / 3 表 monitor_v3 / 4 表 shop 正反向迁移脚本与测试
 ├── docs/
@@ -161,7 +165,8 @@ sub2api-src/
 4. **Phase 4 WP4-1（进程角色拆分，本地实施；尚未切流）**
    - 同一 Core 二进制支持 `all`（默认、兼容原单进程）、`gateway`（保留数据面、核心计费和其余任务，不启首批 7 项）、`worker`（窄 Wire 根，仅运行首批 7 项；不启动业务路由、setup、迁移、密钥初始化或 seed）。优先级为 `--mode` > `SUB2API_PROCESS_MODE` > `process_mode` > `all`；角色门、后台槽位栅栏和 Gateway 流量闸门相互独立。
    - [独立 Worker 部署模板与 Runbook](../../deploy/sub2-worker/README.md) 使用与 Gateway 相同的不可变镜像及匹配配置，和 PG/Redis 同区，不暴露端口、不挂载 Gateway 流量闸门文件。容器用 `127.0.0.1:18089/internal/readyz` 覆盖默认健康检查；`/internal/livez` 只查存活，`/internal/readyz` 查任务状态及 PG/Redis，`/internal/worker-status` 用于确认各任务实际推进。
-   - **先 WP4-1A，后 WP4-1B**：存量 Redis 先按统一槽位 TTL 预置永久契约键；全部旧 `all` 滚动升级至包含 C1 的修复版，确认没有旧写入者或旧无锁清理进程。再启动并验证单副本 Worker，随后逐台把 `all` 切为 `gateway`。回滚只用包含 C1 的 `all`，不得在仍有同伴时启回旧版。
+   - **先 WP4-1A，后 WP4-1B**：存量 Redis 先按统一槽位 TTL 预置永久契约键；全部旧 `all` 按 `preserve` 滚动升级至包含 C1 的修复版，默认不开启 Worker 同步，确认没有旧写入者或旧无锁清理进程。再用 `sub2api-worker-release.sh --sync` 启动并验证单副本 Worker，随后显式 `gateway` 切槽；每次 `gateway` 前进发布默认要求健康 Worker。
+   - **切流和 Worker 事务分开**：Router Mode 清除 intent 或 Direct Caddy 提交节点状态并启动持久 drain 后才同步 Worker。Worker 同步失败会报错并尝试恢复旧 Worker，不反切 Gateway。`runtime-guard` 的历史 fallback 仅限同角色；WP4-1B → WP4-1A 不是自动 fallback，必须先禁用联动并安全停 Worker，再蓝绿发布含 C1 的固定版 `all`，不得启回无 C1 的旧版本。
    - **冻结边界**：不改历史迁移、Ent、`deploy/aws-candidate/Caddyfile`、`deploy/aws-candidate/compose.proxy.yml`、防火墙、前端、`.github` 或 `creative_canvas`。资金恢复与核心一致性任务和 WP4-1C 后续任务不迁出。
 
 ---
@@ -238,6 +243,11 @@ sub2api-src/
 4. **上线后必验**：
    - 东京 `sub2-int-bridge-route-sync.path` 会毫秒级自动同步 `/etc/sub2api-release-router/route.map` 到 `/opt/sub2api/sub2-int-bridge/route/route.map` 并热重载 HAProxy，核对两文件一致；
    - 验证 `/health`、`/api/v1/ext-echo/public` 及对应业务接口返回正常。
+
+**Phase 4 角色门禁（操作详见 [Worker Runbook](../../deploy/sub2-worker/README.md)）**：
+- **WP4-1A**：使用已审查的 release bundle 安装新版蓝绿/Worker helpers，不改变冻结代理文件；保留 `SUB2API_RELEASE_PROCESS_MODE=preserve`、`SUB2API_RELEASE_REQUIRE_HEALTHY_WORKER=true`、`SUB2API_RELEASE_WORKER_SYNC_ENABLED=false`。按上述流程滚更固定版 `all`，确认旧写入者和旧清理进程全部退出。
+- **首次 WP4-1B**：在同区以已验证活动槽镜像执行 `sub2api-worker-release.sh --sync IMAGE ACTIVE_SLOT`，用 `--status` 验证 Docker healthy、loopback readyz 和 7 项任务。再把生产配置设为 `gateway`、开启 `SUB2API_RELEASE_WORKER_SYNC_ENABLED=true`，保持健康 Worker 门禁。默认名称 `sub2api-worker`，容器内健康地址 `127.0.0.1:18089`，不发布 Worker 端口或继承 Gateway 流量文件。日常仍用原 Router/Direct 发布入口，原有连接排空和回退门禁不变。
+- **区分失败阶段**：若错误来自切流收口后的 `worker-sync.log`，Gateway 仍在验证成功的目标槽。先确认实际活动槽和 Worker 状态，再单独重跑 Worker sync；不要依据单个非零退出码回滚 Gateway 或重复切色。若要回到 WP4-1A，先禁用联动、`--stop` 并确认 Worker 已停，**再**以 `all` 发布固定 C1 镜像；runtime-guard 不会替操作者完成跨角色回退。
 
 ### 6.5 跨端联动发布顺序与配置覆盖检查
 - **顺序原则（向后兼容）**：若一个需求同时改了 `services/sub2-ext/`（如新增列/扩展 API 字段）与 `frontend/` / `backend/`，**先发布硅谷 `sub2-ext`（确保新字段向后兼容旧前端），再推送并蓝绿发布东京 Core**。

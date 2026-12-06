@@ -116,7 +116,7 @@ if [ "${VALIDATE_EXTERNAL_RUNTIME_ONLY:-false}" = true ]; then
   exit 0
 fi
 if [ -n "${FAKE_BLUE_GREEN_ENV_LOG:-}" ]; then
-  printf 'mode=%s old=%s new=%s backup=%s isolated_old=%s route_contract_warn_only=%s fixed_egress_compatibility=%s preserve_source=%s request_body_contract=%s wrapper_owns_caddy_recovery=%s caddy_recovery_action=%s\n' \
+  printf 'mode=%s old=%s new=%s backup=%s isolated_old=%s route_contract_warn_only=%s fixed_egress_compatibility=%s preserve_source=%s request_body_contract=%s wrapper_owns_caddy_recovery=%s caddy_recovery_action=%s ' \
     "${SUB2API_RUNTIME_GUARD_DEPENDENCY_MODE:-}" \
     "${OLD_CONTAINER:-}" \
     "${NEW_CONTAINER:-}" \
@@ -128,6 +128,10 @@ if [ -n "${FAKE_BLUE_GREEN_ENV_LOG:-}" ]; then
     "${SUB2API_RELEASE_REQUEST_BODY_CONTRACT_ENFORCED:-}" \
     "${SUB2API_SERVER_WRAPPER_OWNS_CADDY_RECOVERY:-false}" \
     "${SUB2API_CADDY_SWITCH_RECOVERY_ACTION:-normal}" >>"$FAKE_BLUE_GREEN_ENV_LOG"
+  printf 'process=%s preserve_process_source=%s require_worker=%s worker=%s old=%s new=%s\n' \
+    "${SUB2API_RELEASE_PROCESS_MODE:-}" "${SUB2API_RELEASE_PROCESS_MODE_PRESERVE_SOURCE_CONTAINER:-}" \
+    "${SUB2API_RELEASE_REQUIRE_HEALTHY_WORKER:-}" "${SUB2API_WORKER_CONTAINER:-}" \
+    "$OLD_CONTAINER" "$NEW_CONTAINER" >>"$FAKE_BLUE_GREEN_ENV_LOG"
 fi
 if [ -n "${FAKE_EVENT_LOG:-}" ]; then
   printf 'helper old=%s new=%s action=%s\n' "${OLD_CONTAINER:-}" "${NEW_CONTAINER:-}" \
@@ -254,6 +258,7 @@ case "$command_name" in
         esac
         ;;
       *State.Health*) printf 'healthy\n' ;;
+      '{{.Image}}') printf 'sha256:%064d\n' 1 ;;
       *Config.Image*) printf 'sub2api:auto-old\n' ;;
     esac
     ;;
@@ -405,6 +410,7 @@ chmod +x "${FAKE_BIN}/timeout"
 
 cat >"${FAKE_BIN}/systemd-run" <<'EOF'
 #!/usr/bin/env bash
+[ -z "${FAKE_EVENT_LOG:-}" ] || printf 'drain launched\n' >>"$FAKE_EVENT_LOG"
 exit 0
 EOF
 chmod +x "${FAKE_BIN}/systemd-run"
@@ -583,6 +589,62 @@ reset_release_case() {
   : >"$EVENT_LOG"
   : >"$ROUTE_VERIFIER_CALLS"
 }
+
+if [ "${1:-}" = --phase4-worker ]; then
+  export SUB2API_RELEASE_WORKER_SYNC_ENABLED=true SUB2API_RELEASE_PROCESS_MODE=gateway
+  export SUB2API_WORKER_CONTAINER=phase4-worker SUB2API_WORKER_HEALTH_ADDR='[::1]:18089'
+  export SUB2API_INTERNAL_HEALTH_TOKEN_FILE="$TEST_ROOT/health-token"
+  reset_release_case
+  if run_external_github_prebuilt_release >"$TEST_ROOT/worker-missing.log" 2>&1; then
+    fail 'release accepted missing enabled Worker helper'
+  fi
+  assert_contains "$TEST_ROOT/worker-missing.log" 'Worker release script is missing'
+  [ ! -s "$DOCKER_CALLS" ] || fail 'missing Worker script reached Docker'
+
+  cat >"$APP_DIR/scripts/sub2api-worker-release.sh" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+[ "$*" = "--sync $(printf 'sha256:%064d' 1) sub2api-blue" ]
+[ "$SUB2API_WORKER_RELEASE_HOLD_LOCK" = false ]
+[ "$SUB2API_WORKER_CONTAINER" = phase4-worker ]
+[ "$SUB2API_WORKER_HEALTH_ADDR" = '[::1]:18089' ]
+[ "$SUB2API_RUNTIME_GUARD_DEPENDENCY_MODE" = external ]
+[ -f "$SUB2API_EXTERNAL_RUNTIME_ENV_FILE" ] && [ -f "$SUB2API_EXTERNAL_CA_FILE" ]
+[ "${SUB2API_INTERNAL_HEALTH_TOKEN_FILE##*/}" = health-token ]
+grep -Fq 'commit-local' "$FAKE_NODE_STATE_CALLS"
+grep -Fxq 'drain launched' "$FAKE_EVENT_LOG"
+grep -Fq 'sub2api-blue:8080' "$FAKE_APP_CADDY"
+[ ! -e "$FAKE_LOCAL_TRANSACTION" ]
+printf 'worker mock reached\n'
+exit "${FAKE_WORKER_SYNC_RESULT:-0}"
+EOF
+  chmod 750 "$APP_DIR/scripts/sub2api-worker-release.sh"
+  for result in 0 1; do
+    reset_release_case
+    if ALLOW_DRAINING=true FAKE_CURL_SUCCESS=1 FAKE_UPDATE_CADDY=1 FAKE_WORKER_SYNC_RESULT="$result" \
+      run_external_github_prebuilt_release >"$TEST_ROOT/worker-sync.log" 2>&1; then
+      [ "$result" = 0 ] || fail 'failed Worker sync was reported as successful'
+    else
+      [ "$result" = 1 ] || { cat "$TEST_ROOT/worker-sync.log" >&2; fail 'Worker sync failed unexpectedly'; }
+      assert_contains "$TEST_ROOT/worker-sync.log" 'Gateway sub2api-blue remains active; Worker sync failed'
+    fi
+    assert_contains "$TEST_ROOT/logs/external-runtime-test/worker-sync.log" 'worker mock reached'
+    assert_contains "$BLUE_GREEN_ENV_LOG" 'process=gateway preserve_process_source= require_worker=true worker=phase4-worker old=sub2api-green new=sub2api-blue'
+    assert_not_contains "$NODE_STATE_CALLS" 'abort-local'
+    assert_contains "$APP_DIR/Caddyfile" 'sub2api-blue:8080'
+    [ ! -e "$LOCAL_TRANSACTION" ] || fail 'Worker sync retained local release transaction'
+  done
+
+  reset_release_case
+  if ALLOW_DRAINING=true FAKE_BLUE_GREEN_FAIL_AFTER_CADDY=1 \
+    run_external_github_prebuilt_release >"$TEST_ROOT/gateway-rollback.log" 2>&1; then
+    fail 'failed gateway cutover returned success'
+  fi
+  assert_contains "$BLUE_GREEN_ENV_LOG" 'process=preserve preserve_process_source=sub2api-green require_worker=false worker=phase4-worker old=sub2api-blue new=sub2api-green'
+  assert_contains "$APP_DIR/Caddyfile" 'sub2api-green:8080'
+  printf 'Phase4 direct Caddy Worker sync, failure isolation and rollback overrides passed.\n'
+  exit 0
+fi
 
 maintenance_output="${TEST_ROOT}/maintenance-lock.log"
 flock_count_file="${TEST_ROOT}/flock-count"

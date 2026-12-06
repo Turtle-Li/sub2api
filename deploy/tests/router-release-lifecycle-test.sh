@@ -195,6 +195,30 @@ run_case() {
   fi
 }
 
+if [ "${1:-}" = --phase4-worker ]; then
+  sync_worker_after_release() {
+    [ "$1" = sub2api-green ] && [ "$2" = "$PLACEHOLDER_IMAGE" ] \
+      && [ "$(route_slot)" = sub2api-green ] && [ "$(cat "$ROOT/owner")" = sub2api-green ] \
+      && [ ! -e "$ROOT/intent" ] && [ ! -e "$LOCAL_RELEASE_STATE_FILE_HOST" ] \
+      && grep -Fxq 'monitor sub2api-blue' "$events" || die 'Worker sync ran before router finalization'
+    note 'worker-sync'
+    [ "$FAILURE" != worker ]
+  }
+  RELEASE_WORKER_SYNC_ENABLED=true
+  for result in 0 1; do
+    reset
+    if [ "$result" = 1 ]; then FAILURE=worker; fi
+    run_case "$result" run_router_release
+    expect_route 100
+    has 'clear-intent'
+    has 'worker-sync'
+    lacks 'route 100->0|restore ownership|stop old'
+    [ ! -e "$ROOT/intent" ] || die 'Worker sync left a router intent'
+  done
+  printf 'Phase4 router Worker sync is outside the completed transaction.\n'
+  exit 0
+fi
+
 reset
 run_case 0 run_router_release
 expect_route 100

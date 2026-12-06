@@ -107,6 +107,7 @@ FALLBACK_IMAGE=""
 # config).  An absent setting is the normal/fenced mode and is represented as
 # `false`.
 ACTIVE_FIXED_EGRESS_MODE=""
+ACTIVE_PROCESS_MODE=""
 # A successful fallback readiness gate leaves shared admission drained until
 # the historical generation has passed every post-switch verification. Keep
 # the prior value in memory so only that verified handoff can re-admit it.
@@ -615,6 +616,23 @@ fixed_egress_mode_matches_active() {
     return 1
   fi
   return 0
+}
+
+process_mode_for_container() {
+  local inspect_env mode
+  inspect_env="$(docker inspect "$1" --format '{{range .Config.Env}}{{println .}}{{end}}')" || return 1
+  mode="$(grep '^SUB2API_PROCESS_MODE=' <<<"$inspect_env" || [ "$?" -eq 1 ])" || return 1
+  case "$mode" in
+    ''|SUB2API_PROCESS_MODE=all) printf 'all\n' ;;
+    SUB2API_PROCESS_MODE=gateway) printf 'gateway\n' ;;
+    *) return 1 ;;
+  esac
+}
+
+process_mode_matches_active() {
+  local candidate="$1" mode
+  mode="$(process_mode_for_container "$candidate")" || return 1
+  [ -n "$ACTIVE_PROCESS_MODE" ] && [ "$mode" = "$ACTIVE_PROCESS_MODE" ]
 }
 
 application_runtime_matches() {
@@ -1163,6 +1181,7 @@ gate_active_refund_rollback_before_fallback() {
     log "active candidate is not running for refund rollback readiness: ${ACTIVE_CONTAINER}" >&2
     return 1
   fi
+  [ -n "$ACTIVE_PROCESS_MODE" ] || return 1
   if ! running_container_runtime_state_matches "$ACTIVE_CONTAINER"; then
     log "active candidate runtime-state bind is stale; refusing historical fallback: ${ACTIVE_CONTAINER}" >&2
     return 1
@@ -1512,6 +1531,10 @@ select_known_good_fallback() {
       log "rejecting historical fallback with an incompatible fixed-egress mode: ${candidate}"
       continue
     fi
+    if ! process_mode_matches_active "$candidate"; then
+      log "rejecting historical fallback with an incompatible process mode: ${candidate}"
+      continue
+    fi
     FALLBACK_CONTAINER="$candidate"
     FALLBACK_IMAGE="$image"
     log "selected last known good fallback: container=${FALLBACK_CONTAINER} image=${FALLBACK_IMAGE}"
@@ -1522,6 +1545,7 @@ select_known_good_fallback() {
 
 start_fallback() {
   fixed_egress_mode_matches_active "$FALLBACK_CONTAINER" || return 1
+  process_mode_matches_active "$FALLBACK_CONTAINER" || return 1
   verify_application_runtime_before_lifecycle "$FALLBACK_CONTAINER" || return 1
   log "starting historical fallback ${FALLBACK_CONTAINER}"
   docker start "$FALLBACK_CONTAINER" >/dev/null || return 1
@@ -1567,6 +1591,9 @@ switch_caddy_to_fallback() {
     ALLOW_ISOLATED_OLD_CONTAINER=true \
     SUB2API_RELEASE_FIXED_EGRESS_COMPATIBILITY_MODE=preserve \
     SUB2API_RELEASE_FIXED_EGRESS_PRESERVE_SOURCE_CONTAINER="$FALLBACK_CONTAINER" \
+    SUB2API_RELEASE_PROCESS_MODE=preserve \
+    SUB2API_RELEASE_PROCESS_MODE_PRESERVE_SOURCE_CONTAINER="$FALLBACK_CONTAINER" \
+    SUB2API_RELEASE_REQUIRE_HEALTHY_WORKER=false \
     SUB2API_OPS_FEISHU_ALERTS_ENABLED=preserve \
     HEALTH_ATTEMPTS="$RETRY_ATTEMPTS" \
     HEALTH_INTERVAL_SECONDS="$RETRY_INTERVAL_SECONDS" \
@@ -1605,6 +1632,7 @@ verify_fallback_switch() {
   local fallback_upstream="${FALLBACK_CONTAINER}:${APP_PORT}"
 
   fixed_egress_mode_matches_active "$FALLBACK_CONTAINER" || return 1
+  process_mode_matches_active "$FALLBACK_CONTAINER" || return 1
   if container_running "$ACTIVE_CONTAINER"; then
     log "failed active container unexpectedly restarted during fallback: ${ACTIVE_CONTAINER}" >&2
     return 1
@@ -1733,6 +1761,8 @@ esac
 if container_exists "$ACTIVE_CONTAINER"; then
   ACTIVE_FIXED_EGRESS_MODE="$(fixed_egress_mode_for_container "$ACTIVE_CONTAINER")" \
     || die "active container has an invalid fixed-egress compatibility mode"
+  ACTIVE_PROCESS_MODE="$(process_mode_for_container "$ACTIVE_CONTAINER")" \
+    || die "active container has an invalid or duplicate process mode"
   verify_application_runtime_before_lifecycle "$ACTIVE_CONTAINER" \
     || die "active application runtime does not match the configured runtime contract"
 else
@@ -1813,6 +1843,12 @@ if [ "$ACTIVE_UPSTREAM" = 'sub2api-release-proxy:8080' ]; then
   die "selected router slot did not recover in place; historical fallback requires explicit guarded recovery"
 fi
 
+if [ -z "$ACTIVE_PROCESS_MODE" ]; then
+  gate_active_refund_rollback_before_fallback \
+    || die "historical fallback is blocked by active refund readiness; retaining the active Caddy direction for reconciliation"
+  die "historical fallback cannot establish the prior active slot's process role"
+fi
+
 # A previous release may still have its old color draining.  Only after the
 # selected active slot has exhausted same-slot recovery do we promote that one
 # already-healthy old color.  More than one running inactive app is ambiguous
@@ -1830,6 +1866,8 @@ if [ "$running_inactive_count" -gt 0 ]; then
     || die "running inactive fallback does not match the configured runtime contract: ${FALLBACK_CONTAINER}"
   fixed_egress_mode_matches_active "$FALLBACK_CONTAINER" \
     || die "running inactive fallback has an incompatible fixed-egress mode: ${FALLBACK_CONTAINER}"
+  process_mode_matches_active "$FALLBACK_CONTAINER" \
+    || die "running inactive fallback has an incompatible process mode: ${FALLBACK_CONTAINER}"
   if ! container_is_healthy "$FALLBACK_CONTAINER" \
     || ! app_internal_health "$FALLBACK_CONTAINER"; then
     die "running inactive fallback is not healthy: ${FALLBACK_CONTAINER}"

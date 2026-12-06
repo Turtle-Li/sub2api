@@ -153,6 +153,9 @@ router_finalize_target() {
   fi
   sub2api_router clear-intent || die "release routed successfully but its intent could not be cleared"
   log "router release verified: source=${OLD_CONTAINER} target=${NEW_CONTAINER} revision=${ROUTER_REVISION} incident=${CUTOVER_INCIDENT}"
+  if [ "${RELEASE_WORKER_SYNC_ENABLED:-false}" = true ]; then
+    sync_worker_after_release "$NEW_CONTAINER" "$ROUTER_IMAGE_ID" || exit 1
+  fi
 }
 
 router_promote() {

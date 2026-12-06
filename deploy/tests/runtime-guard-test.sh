@@ -508,6 +508,11 @@ if [ "${FAKE_REQUIRE_PRESERVE_SOURCE:-false}" = true ]; then
   [ "${SUB2API_RELEASE_FIXED_EGRESS_COMPATIBILITY_MODE:-}" = preserve ] || exit 91
   [ "${SUB2API_RELEASE_FIXED_EGRESS_PRESERVE_SOURCE_CONTAINER:-}" = "${NEW_CONTAINER:-}" ] || exit 92
 fi
+if [ "${FAKE_EXPECT_PROCESS_FALLBACK:-false}" = true ]; then
+  [ "${SUB2API_RELEASE_PROCESS_MODE:-}" = preserve ] || exit 93
+  [ "${SUB2API_RELEASE_PROCESS_MODE_PRESERVE_SOURCE_CONTAINER:-}" = "${NEW_CONTAINER:-}" ] || exit 94
+  [ "${SUB2API_RELEASE_REQUIRE_HEALTHY_WORKER:-}" = false ] || exit 95
+fi
 printf 'old=%s\nnew=%s\nimage=%s\nfrom=%s\nto=%s\nbackup=%s\npull=%s\nremove=%s\nisolated_old=%s\n' \
   "$OLD_CONTAINER" "$NEW_CONTAINER" "$NEW_IMAGE" "$CADDY_UPSTREAM_FROM" "$CADDY_UPSTREAM_TO" \
   "$RUN_BACKUP" "$PULL_IMAGE" "$REMOVE_EXISTING_NEW_CONTAINER" \
@@ -621,6 +626,44 @@ run_external_guard() {
   SUB2API_INTERNAL_HEALTH_TOKEN_FILE="${CASE_ROOT}/app/secrets/internal-health-token" \
     run_guard
 }
+
+if [ "${1:-}" = --phase4-worker ]; then
+  for role_case in legacy gateway all-to-gateway gateway-to-all running-mismatch worker duplicate invalid-active; do
+    new_case "phase4-$role_case"
+    write_standard_dependencies
+    write_external_runtime_files
+    active=gateway fallback=gateway running=false
+    case "$role_case" in
+      legacy) active='' fallback=all ;;
+      all-to-gateway) active=all ;;
+      gateway-to-all) fallback=all ;;
+      running-mismatch) fallback=all running=true ;;
+      worker) fallback=worker ;;
+      duplicate) fallback=$'gateway\nSUB2API_PROCESS_MODE=gateway' ;;
+      invalid-active) active=worker ;;
+    esac
+    active_env="$(dual_environment)"
+    [ -z "$active" ] || active_env+=$'\n'"SUB2API_PROCESS_MODE=$active"
+    write_container sub2api-green true unhealthy false 1 sub2api:broken healthy unhealthy
+    write_runtime_metadata sub2api-green unless-stopped candidate-network "$(external_mounts sub2api-green)" "$active_env"
+    write_container sub2api-blue "$running" exited false 0 sub2api:prior healthy healthy
+    write_runtime_metadata sub2api-blue unless-stopped candidate-network "$(external_mounts sub2api-blue)" "$(dual_environment)"$'\n'"SUB2API_PROCESS_MODE=$fallback"
+    if FAKE_EXPECT_PROCESS_FALLBACK=true run_external_guard >"${CASE_ROOT}/output.log" 2>&1; then
+      case "$role_case" in legacy|gateway) ;; *) fail "unexpected fallback: $role_case" ;; esac
+      assert_contains "${CASE_ROOT}/release-calls.log" 'to=sub2api-blue:8080'
+    else
+      case "$role_case" in
+        legacy|gateway) cat "${CASE_ROOT}/output.log" >&2; fail "compatible fallback rejected: $role_case" ;;
+        invalid-active) assert_contains "${CASE_ROOT}/output.log" 'invalid or duplicate process mode' ;;
+        *) assert_contains "${CASE_ROOT}/output.log" 'incompatible process mode' ;;
+      esac
+      assert_not_contains "${CASE_ROOT}/docker-calls.log" 'start sub2api-blue'
+      [ ! -s "${CASE_ROOT}/release-calls.log" ] || fail 'runtime-guard tried cross-role switching'
+    fi
+  done
+  printf 'Phase4 runtime-guard role identity and fallback environment passed.\n'
+  exit 0
+fi
 
 # Lock contention must be a successful no-op: no Docker inspection or state
 # rewrite is allowed while another maintenance operation owns the global lock.

@@ -83,8 +83,10 @@ FIXED_EGRESS_COMPATIBILITY_MODE="${SUB2API_RELEASE_FIXED_EGRESS_COMPATIBILITY_MO
 # currently failed source.  This internal, narrowly validated selector keeps
 # the exact absent-versus-explicit compatibility setting intact.
 FIXED_EGRESS_PRESERVE_SOURCE_CONTAINER="${SUB2API_RELEASE_FIXED_EGRESS_PRESERVE_SOURCE_CONTAINER:-}"
-CONTAINER_PG_CA_PATH="/etc/sub2api-db-ca/ca.crt"
-CONTAINER_REDIS_CA_PATH="/etc/ssl/certs/sub2api-db-ca.pem"
+PROCESS_MODE_OVERRIDE="${SUB2API_RELEASE_PROCESS_MODE:-preserve}"
+PROCESS_MODE_PRESERVE_SOURCE_CONTAINER="${SUB2API_RELEASE_PROCESS_MODE_PRESERVE_SOURCE_CONTAINER:-}"
+REQUIRE_HEALTHY_WORKER_FOR_GATEWAY="${SUB2API_RELEASE_REQUIRE_HEALTHY_WORKER:-true}"
+WORKER_CONTAINER="${SUB2API_WORKER_CONTAINER:-sub2api-worker}"
 TRAFFIC_STATE_FILE="${SUB2API_TRAFFIC_STATE_FILE_HOST:-${SUB2API_TRAFFIC_STATE_FILE:-/var/lib/sub2api/runtime/traffic-state}}"
 BACKGROUND_STATE_DIR="${SUB2API_BACKGROUND_STATE_DIR_HOST:-/var/lib/sub2api/runtime/background}"
 if [ -n "${SUB2API_BACKGROUND_STATE_DIR_HOST:-}" ]; then
@@ -180,11 +182,6 @@ FIXED_EGRESS_EXPECTED_PRESENT=""
 FIXED_EGRESS_EXPECTED_VALUE=""
 CADDY_RW_PID=""
 CADDY_SWITCH_OWNED=false
-EXTERNAL_ENV_KEYS=(
-  DATABASE_HOST DATABASE_PORT DATABASE_USER DATABASE_PASSWORD DATABASE_DBNAME DATABASE_SSLMODE
-  REDIS_HOST REDIS_PORT REDIS_USERNAME REDIS_PASSWORD REDIS_DB REDIS_ENABLE_TLS
-)
-EXTERNAL_OVERRIDE_KEYS=("${EXTERNAL_ENV_KEYS[@]}" PGSSLROOTCERT)
 RUNTIME_OVERRIDE_KEYS=(
   SUB2API_TRAFFIC_STATE_FILE SUB2API_BACKGROUND_STATE_FILE SUB2API_INTERNAL_HEALTH_TOKEN_FILE
 )
@@ -689,86 +686,6 @@ validate_canonical_file_path() {
     || die "$label must not traverse a symlink or contain a non-canonical path"
 }
 
-load_external_runtime_env() {
-  local line key value
-
-  validate_canonical_file_path SUB2API_EXTERNAL_RUNTIME_ENV_FILE "$EXTERNAL_RUNTIME_ENV_FILE"
-  [ -f "$EXTERNAL_RUNTIME_ENV_FILE" ] && [ ! -L "$EXTERNAL_RUNTIME_ENV_FILE" ] \
-    || die "SUB2API_EXTERNAL_RUNTIME_ENV_FILE must be a regular non-symlink file"
-  [ "$(stat -c '%u' "$EXTERNAL_RUNTIME_ENV_FILE")" = "0" ] \
-    || die "SUB2API_EXTERNAL_RUNTIME_ENV_FILE must be owned by root"
-  [ "$(stat -c '%a' "$EXTERNAL_RUNTIME_ENV_FILE")" = "600" ] \
-    || die "SUB2API_EXTERNAL_RUNTIME_ENV_FILE must have mode 0600"
-
-  new_temp_file
-  EXTERNAL_VALUES_FILE="$TEMP_FILE"
-  while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in
-      ''|\#*) continue ;;
-      *$'\r'*) die "SUB2API_EXTERNAL_RUNTIME_ENV_FILE contains a carriage return" ;;
-      *=*) ;;
-      *) die "SUB2API_EXTERNAL_RUNTIME_ENV_FILE has an invalid entry" ;;
-    esac
-    key="${line%%=*}"
-    value="${line#*=}"
-    case "$key" in
-      DATABASE_HOST|DATABASE_PORT|DATABASE_USER|DATABASE_PASSWORD|DATABASE_DBNAME|DATABASE_SSLMODE|REDIS_HOST|REDIS_PORT|REDIS_USERNAME|REDIS_PASSWORD|REDIS_DB|REDIS_ENABLE_TLS) ;;
-      PGSSLROOTCERT) die "PGSSLROOTCERT is managed from SUB2API_EXTERNAL_CA_FILE" ;;
-      *) die "SUB2API_EXTERNAL_RUNTIME_ENV_FILE contains an unsupported key" ;;
-    esac
-    if grep -q "^$key=" "$EXTERNAL_VALUES_FILE"; then
-      die "SUB2API_EXTERNAL_RUNTIME_ENV_FILE contains a duplicate key"
-    fi
-    [ -n "$value" ] \
-      || die "SUB2API_EXTERNAL_RUNTIME_ENV_FILE contains an empty required setting"
-    printf '%s=%s\n' "$key" "$value" >>"$EXTERNAL_VALUES_FILE"
-  done <"$EXTERNAL_RUNTIME_ENV_FILE"
-
-  for key in "${EXTERNAL_ENV_KEYS[@]}"; do
-    [ -n "$(external_value "$key")" ] \
-      || die "SUB2API_EXTERNAL_RUNTIME_ENV_FILE is missing a required setting"
-  done
-  [ "$(external_value DATABASE_SSLMODE)" = verify-full ] \
-    || die "DATABASE_SSLMODE must be verify-full in external dependency mode"
-  [ "$(external_value REDIS_ENABLE_TLS)" = true ] \
-    || die "REDIS_ENABLE_TLS must be true in external dependency mode"
-  case "$(external_value DATABASE_PORT)" in
-    ''|*[!0-9]*) die "DATABASE_PORT must be numeric" ;;
-  esac
-  case "$(external_value REDIS_PORT)" in
-    ''|*[!0-9]*) die "REDIS_PORT must be numeric" ;;
-  esac
-  case "$(external_value REDIS_DB)" in
-    ''|*[!0-9]*) die "REDIS_DB must be numeric" ;;
-  esac
-}
-
-external_value() {
-  local key="$1"
-  sed -n "/^$key=/ { s/^$key=//; p; q; }" "$EXTERNAL_VALUES_FILE"
-}
-
-validate_external_ca_file() {
-  local mode group_permissions other_permissions
-
-  validate_canonical_file_path SUB2API_EXTERNAL_CA_FILE "$EXTERNAL_CA_FILE"
-  [ -f "$EXTERNAL_CA_FILE" ] && [ ! -L "$EXTERNAL_CA_FILE" ] \
-    || die "SUB2API_EXTERNAL_CA_FILE must be a regular non-symlink file"
-  [ "$(stat -c '%u' "$EXTERNAL_CA_FILE")" = "0" ] \
-    || die "SUB2API_EXTERNAL_CA_FILE must be owned by root"
-  mode="$(stat -c '%a' "$EXTERNAL_CA_FILE")"
-  case "$mode" in
-    ''|*[!0-9]*) die "could not read SUB2API_EXTERNAL_CA_FILE mode" ;;
-  esac
-  other_permissions=$((10#$mode % 10))
-  group_permissions=$((10#$mode / 10 % 10))
-  [ $((group_permissions & 2)) -eq 0 ] \
-    || die "SUB2API_EXTERNAL_CA_FILE must not be group-writable"
-  [ $((other_permissions & 2)) -eq 0 ] \
-    || die "SUB2API_EXTERNAL_CA_FILE must not be other-writable"
-  [ $((other_permissions & 4)) -ne 0 ] \
-    || die "SUB2API_EXTERNAL_CA_FILE must be readable by container UID 1000"
-}
 
 validate_runtime_file() {
   local label="$1" path="$2" expected_uid="$3" expected_gid="$4" expected_mode="$5"
@@ -785,15 +702,6 @@ validate_runtime_files() {
   validate_runtime_file SUB2API_INTERNAL_HEALTH_TOKEN_FILE "$HEALTH_TOKEN_FILE" 1000 1000 600
 }
 
-write_external_overrides() {
-  local output_file="$1"
-  local key value
-  for key in "${EXTERNAL_ENV_KEYS[@]}"; do
-    value="$(external_value "$key")"
-    printf '%s=%s\n' "$key" "$value" >>"$output_file"
-  done
-  printf '%s=%s\n' PGSSLROOTCERT "$CONTAINER_PG_CA_PATH" >>"$output_file"
-}
 
 write_unified_payment_overrides() {
   local output_file="$1"
@@ -994,6 +902,56 @@ container_matches_fixed_egress_compatibility_env() {
   [ "$actual_value" = "$FIXED_EGRESS_EXPECTED_VALUE" ]
 }
 
+container_matches_process_mode_env() {
+  local actual
+  actual="$(grep '^SUB2API_PROCESS_MODE=' "$1" || [ "$?" -eq 1 ])" || return 1
+  [ "$actual" = "$PROCESS_MODE_EXPECTED_ENV" ]
+}
+
+resolve_process_mode_expectation() {
+  local source_container inspect_env
+  if [ "$PROCESS_MODE_OVERRIDE" != preserve ]; then
+    PROCESS_MODE_EXPECTED_ENV="SUB2API_PROCESS_MODE=$PROCESS_MODE_OVERRIDE"
+    return
+  fi
+  # The legacy rollback selector already identifies the preserved generation
+  # in callers that have not supplied the dedicated process-mode selector.
+  source_container="${PROCESS_MODE_PRESERVE_SOURCE_CONTAINER:-$FIXED_EGRESS_PRESERVE_SOURCE_CONTAINER}"
+  if [ -z "$source_container" ]; then
+    source_container="$OLD_CONTAINER"
+    if [ "$ALLOW_ISOLATED_OLD_CONTAINER" = true ] && ! container_exists "$OLD_CONTAINER"; then
+      source_container="$NEW_CONTAINER"
+    fi
+  fi
+  new_temp_file
+  inspect_env="$TEMP_FILE"
+  docker inspect "$source_container" --format '{{range .Config.Env}}{{println .}}{{end}}' >"$inspect_env" \
+    || die "could not inspect process mode from source container $source_container"
+  PROCESS_MODE_EXPECTED_ENV="$(grep '^SUB2API_PROCESS_MODE=' "$inspect_env" || [ "$?" -eq 1 ])" \
+    || die "could not read process mode from source container $source_container"
+  case "$PROCESS_MODE_EXPECTED_ENV" in
+    ''|SUB2API_PROCESS_MODE=all|SUB2API_PROCESS_MODE=gateway) ;;
+    *) die "source container must have zero or one SUB2API_PROCESS_MODE entry, with role all or gateway" ;;
+  esac
+}
+
+require_gateway_worker() {
+  local inspect_env
+  if [ "$PROCESS_MODE_EXPECTED_ENV" != 'SUB2API_PROCESS_MODE=gateway' ] \
+    || [ "$PRECREATE_ONLY" = true ] || [ "$ALLOW_ISOLATED_OLD_CONTAINER" = true ] \
+    || [ "$ROUTE_CONTRACT_WARN_ONLY" = true ] || [ "$REQUIRE_HEALTHY_WORKER_FOR_GATEWAY" = false ]; then
+    return 0
+  fi
+  new_temp_file
+  inspect_env="$TEMP_FILE"
+  if [ "$WORKER_CONTAINER" = "$OLD_CONTAINER" ] || [ "$WORKER_CONTAINER" = "$NEW_CONTAINER" ] \
+    || [ "$(docker inspect "$WORKER_CONTAINER" --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' 2>/dev/null)" != 'running healthy' ] \
+    || ! docker inspect "$WORKER_CONTAINER" --format '{{range .Config.Env}}{{println .}}{{end}}' >"$inspect_env" \
+    || [ "$(grep '^SUB2API_PROCESS_MODE=' "$inspect_env")" != 'SUB2API_PROCESS_MODE=worker' ]; then
+    die "gateway release requires a healthy single-replica Worker ($WORKER_CONTAINER); start or repair it first with sub2api-worker-release.sh"
+  fi
+}
+
 resolve_fixed_egress_compatibility_expectation() {
   local old_env_file old_count source_container
 
@@ -1049,6 +1007,7 @@ container_matches_local_compatibility_container() {
   inspect_env="$TEMP_FILE"
   docker inspect "$container" --format '{{range .Config.Env}}{{println .}}{{end}}' >"$inspect_env"
   container_matches_fixed_egress_compatibility_env "$inspect_env" || return 1
+  container_matches_process_mode_env "$inspect_env" || return 1
   container_matches_feishu_env "$inspect_env" || return 1
   container_matches_url_allowlist_env "$inspect_env" || return 1
   if [ "$REQUEST_BODY_CONTRACT_ENFORCED" = true ]; then
@@ -1315,12 +1274,18 @@ make_runtime_env_file() {
 	  SUB2API_FIXED_EGRESS_COMPATIBILITY_MODE)
 		[ "$FIXED_EGRESS_COMPATIBILITY_MODE" = preserve ] || continue
 		;;
+      SUB2API_PROCESS_MODE)
+        continue
+        ;;
 	  DATABASE_HOST|DATABASE_PORT|DATABASE_USER|DATABASE_PASSWORD|DATABASE_DBNAME|DATABASE_SSLMODE|REDIS_HOST|REDIS_PORT|REDIS_USERNAME|REDIS_PASSWORD|REDIS_DB|REDIS_ENABLE_TLS|PGSSLROOTCERT)
 		[ "$DEPENDENCY_MODE" = external ] && continue
 		;;
 	esac
 	printf '%s\n' "$line" >>"$output_file"
   done <"$old_env_file"
+  if [ -n "$PROCESS_MODE_EXPECTED_ENV" ]; then
+    printf '%s\n' "$PROCESS_MODE_EXPECTED_ENV" >>"$output_file"
+  fi
   if [ "$DEPENDENCY_MODE" = external ]; then
 	write_external_overrides "$output_file"
   fi
@@ -1423,6 +1388,7 @@ container_matches_external_runtime() {
   container_matches_batch_image_delivery_cos_env "$inspect_env" || return 1
   container_matches_feishu_env "$inspect_env" || return 1
   container_matches_fixed_egress_compatibility_env "$inspect_env" || return 1
+  container_matches_process_mode_env "$inspect_env" || return 1
   container_matches_url_allowlist_env "$inspect_env" || return 1
   if [ "$REQUEST_BODY_CONTRACT_ENFORCED" = true ]; then
 	container_matches_request_body_env "$inspect_env" || return 1
@@ -1513,6 +1479,7 @@ container_matches_local_runtime() {
   container_matches_batch_image_delivery_cos_env "$inspect_env" || return 1
   container_matches_feishu_env "$inspect_env" || return 1
   container_matches_fixed_egress_compatibility_env "$inspect_env" || return 1
+  container_matches_process_mode_env "$inspect_env" || return 1
   container_matches_url_allowlist_env "$inspect_env" || return 1
   if [ "$REQUEST_BODY_CONTRACT_ENFORCED" = true ]; then
 	container_matches_request_body_env "$inspect_env" || return 1
@@ -2013,6 +1980,16 @@ require_bool SUB2API_RELEASE_REAL_REQUEST_PROBE_ENABLED "$REAL_REQUEST_PROBE_ENA
 require_bool SUB2API_RELEASE_REQUEST_BODY_CONTRACT_ENFORCED "$REQUEST_BODY_CONTRACT_ENFORCED"
 require_bool VALIDATE_EXTERNAL_RUNTIME_ONLY "$VALIDATE_EXTERNAL_RUNTIME_ONLY"
 require_bool SUB2API_SERVER_WRAPPER_OWNS_CADDY_RECOVERY "$SERVER_WRAPPER_OWNS_CADDY_RECOVERY"
+require_bool SUB2API_RELEASE_REQUIRE_HEALTHY_WORKER "$REQUIRE_HEALTHY_WORKER_FOR_GATEWAY"
+require_docker_name SUB2API_WORKER_CONTAINER "$WORKER_CONTAINER"
+case "$PROCESS_MODE_OVERRIDE" in
+  preserve|all|gateway) ;;
+  *) die "SUB2API_RELEASE_PROCESS_MODE must be preserve, all, or gateway; worker cannot serve a traffic slot" ;;
+esac
+case "$PROCESS_MODE_PRESERVE_SOURCE_CONTAINER" in
+  ''|"$OLD_CONTAINER"|"$NEW_CONTAINER") ;;
+  *) die "process-mode preserve source must be the old or new release container" ;;
+esac
 case "$CADDY_SWITCH_RECOVERY_ACTION" in
   normal|restore-after-refund-gate) ;;
   *) die "SUB2API_CADDY_SWITCH_RECOVERY_ACTION must be normal or restore-after-refund-gate" ;;
@@ -2113,6 +2090,12 @@ validate_image_upscale_runtime
 validate_shanghai_delivery_runtime
 validate_daypass_runtime
 if [ "$DEPENDENCY_MODE" = external ]; then
+  external_contract="$(dirname -- "${BASH_SOURCE[0]}")/sub2api-external-runtime-contract.sh"
+  [ -r "$external_contract" ] && [ ! -L "$external_contract" ] \
+    || die "external runtime contract helper is missing or unsafe: $external_contract"
+  # shellcheck source=sub2api-external-runtime-contract.sh
+  . "$external_contract"
+  EXTERNAL_OVERRIDE_KEYS=("${EXTERNAL_ENV_KEYS[@]}" PGSSLROOTCERT)
   load_external_runtime_env
   validate_external_ca_file
 fi
@@ -2198,6 +2181,8 @@ else
   container_running "$OLD_CONTAINER" || die "old container $OLD_CONTAINER is not running; refusing to release"
 fi
 resolve_fixed_egress_compatibility_expectation
+resolve_process_mode_expectation
+require_gateway_worker
 resolve_feishu_expectation
 if [ "$FEISHU_ENABLED" = true ]; then
   docker volume inspect "$FEISHU_VAULT_VOLUME" >/dev/null 2>&1 || die "Feishu socket volume is missing"

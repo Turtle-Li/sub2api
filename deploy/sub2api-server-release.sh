@@ -142,6 +142,12 @@ EXTERNAL_CA_FILE="${SUB2API_EXTERNAL_CA_FILE:-}"
 # preserve its existing standby fence across the entire blue-green transaction.
 RELEASE_BACKGROUND_MODE="${SUB2API_RELEASE_BACKGROUND_MODE:-activate}"
 FIXED_EGRESS_COMPATIBILITY_MODE="${SUB2API_RELEASE_FIXED_EGRESS_COMPATIBILITY_MODE:-preserve}"
+RELEASE_PROCESS_MODE="${SUB2API_RELEASE_PROCESS_MODE:-preserve}"
+RELEASE_REQUIRE_HEALTHY_WORKER="${SUB2API_RELEASE_REQUIRE_HEALTHY_WORKER:-true}"
+RELEASE_WORKER_SYNC_ENABLED="${SUB2API_RELEASE_WORKER_SYNC_ENABLED:-false}"
+WORKER_CONTAINER="${SUB2API_WORKER_CONTAINER:-sub2api-worker}"
+WORKER_HEALTH_ADDR="${SUB2API_WORKER_HEALTH_ADDR:-127.0.0.1:18089}"
+WORKER_RELEASE_SCRIPT="${SUB2API_WORKER_RELEASE_SCRIPT:-${APP_DIR}/scripts/sub2api-worker-release.sh}"
 
 timestamp() {
   date '+%Y-%m-%d %H:%M:%S'
@@ -252,12 +258,43 @@ run_blue_green() {
     ALLOW_ISOLATED_OLD_CONTAINER=false \
     SUB2API_RELEASE_ROUTE_CONTRACT_WARN_ONLY=false \
     SUB2API_RELEASE_FIXED_EGRESS_COMPATIBILITY_MODE="$FIXED_EGRESS_COMPATIBILITY_MODE" \
+    SUB2API_RELEASE_PROCESS_MODE="$RELEASE_PROCESS_MODE" \
+    SUB2API_RELEASE_PROCESS_MODE_PRESERVE_SOURCE_CONTAINER= \
+    SUB2API_RELEASE_REQUIRE_HEALTHY_WORKER="$RELEASE_REQUIRE_HEALTHY_WORKER" \
+    SUB2API_WORKER_CONTAINER="$WORKER_CONTAINER" \
     SUB2API_RELEASE_REQUEST_BODY_CONTRACT_ENFORCED=true \
     SUB2API_RELEASE_REAL_REQUEST_PROBE_ENABLED="$REAL_REQUEST_PROBE_ENABLED" \
     SUB2API_RELEASE_REAL_REQUEST_PROBE_SCRIPT="$REAL_REQUEST_PROBE_SCRIPT" \
     SUB2API_RELEASE_REAL_REQUEST_PROBE_KEY_FILE="$REAL_REQUEST_PROBE_KEY_FILE" \
     SUB2API_RELEASE_REAL_REQUEST_PROBE_MODEL="$REAL_REQUEST_PROBE_MODEL" \
     "$@"
+}
+
+sync_worker_after_release() {
+  local source_container="$1" image="$2" active_image_id
+  [ "$RELEASE_WORKER_SYNC_ENABLED" = true ] || return 0
+  # Read the committed slot's content ID, not a possibly retagged reference.
+  if ! active_image_id="$(docker inspect "$source_container" --format '{{.Image}}' 2>"${LOG_DIR}/worker-sync.log")" \
+    || [[ ! "$active_image_id" =~ ^sha256:[0-9a-f]{64}$ ]] \
+    || { [[ "$image" == sha256:* ]] && [ "$active_image_id" != "$image" ]; }; then
+    log "ERROR: Gateway $source_container remains active; Worker sync refused because the active image identity could not be verified." | tee -a "${LOG_DIR}/worker-sync.log" >&2
+    log "Verify the active slot image ID, then rerun $WORKER_RELEASE_SCRIPT --sync IMAGE_ID $source_container from the protected release environment." >&2
+    return 1
+  fi
+  log "Synchronizing single-replica Worker $WORKER_CONTAINER from active slot $source_container"
+  if ! SUB2API_APP_DIR="$APP_DIR" \
+    SUB2API_WORKER_RELEASE_HOLD_LOCK=false \
+    SUB2API_RUNTIME_GUARD_DEPENDENCY_MODE="$DEPENDENCY_MODE" \
+    SUB2API_EXTERNAL_RUNTIME_ENV_FILE="$EXTERNAL_RUNTIME_ENV_FILE" \
+    SUB2API_EXTERNAL_CA_FILE="$EXTERNAL_CA_FILE" \
+    SUB2API_WORKER_CONTAINER="$WORKER_CONTAINER" \
+    SUB2API_WORKER_HEALTH_ADDR="$WORKER_HEALTH_ADDR" \
+    SUB2API_INTERNAL_HEALTH_TOKEN_FILE="${SUB2API_INTERNAL_HEALTH_TOKEN_FILE:-}" \
+    "$WORKER_RELEASE_SCRIPT" --sync "$active_image_id" "$source_container" >"${LOG_DIR}/worker-sync.log" 2>&1; then
+    log "ERROR: Gateway $source_container remains active; Worker sync failed. See ${LOG_DIR}/worker-sync.log." >&2
+    log "Retry only the Worker from the protected release environment: $(printf '%q ' "$WORKER_RELEASE_SCRIPT" --sync "$active_image_id" "$source_container")" >&2
+    return 1
+  fi
 }
 
 image_route_verifier_is_safe() {
@@ -352,6 +389,25 @@ case "$FIXED_EGRESS_COMPATIBILITY_MODE" in
   preserve|true|false) ;;
   *) die "SUB2API_RELEASE_FIXED_EGRESS_COMPATIBILITY_MODE must be preserve, true, or false" ;;
 esac
+case "$RELEASE_PROCESS_MODE" in
+  preserve|all|gateway) ;;
+  *) die "SUB2API_RELEASE_PROCESS_MODE must be preserve, all, or gateway" ;;
+esac
+require_bool SUB2API_RELEASE_REQUIRE_HEALTHY_WORKER "$RELEASE_REQUIRE_HEALTHY_WORKER"
+require_bool SUB2API_RELEASE_WORKER_SYNC_ENABLED "$RELEASE_WORKER_SYNC_ENABLED"
+[[ "$WORKER_CONTAINER" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] \
+  || die "SUB2API_WORKER_CONTAINER must be a Docker name"
+case "$WORKER_CONTAINER" in
+  sub2api|sub2api-blue|sub2api-green) die "a traffic slot name cannot be used for the Worker" ;;
+esac
+if [[ ! "$WORKER_HEALTH_ADDR" =~ ^(127\.0\.0\.1|localhost|\[::1\]):([0-9]{1,5})$ ]] \
+  || [ "$((10#${BASH_REMATCH[2]}))" -lt 1 ] || [ "$((10#${BASH_REMATCH[2]}))" -gt 65535 ]; then
+  die "SUB2API_WORKER_HEALTH_ADDR must be 127.0.0.1, [::1] or localhost with a valid port"
+fi
+if [ "$RELEASE_WORKER_SYNC_ENABLED" = true ] && [ "$RECOVER_RETAINED_CADDY_EXPOSURE" != true ]; then
+  [ -f "$WORKER_RELEASE_SCRIPT" ] && [ ! -L "$WORKER_RELEASE_SCRIPT" ] && [ -x "$WORKER_RELEASE_SCRIPT" ] \
+    || die "Worker release script is missing, unsafe, or not executable: $WORKER_RELEASE_SCRIPT"
+fi
 [ "$RELEASE_BACKGROUND_MODE" != preserve-standby ] || [ "$DUAL_NODE_RUNTIME_ENABLED" = true ] \
   || die "SUB2API_RELEASE_BACKGROUND_MODE=preserve-standby requires SUB2API_DUAL_NODE_RUNTIME_ENABLED=true"
 if [ "$REAL_REQUEST_PROBE_ENABLED" = true ]; then
@@ -1197,6 +1253,9 @@ rollback() {
     SUB2API_RELEASE_ROUTE_CONTRACT_WARN_ONLY=true \
     SUB2API_RELEASE_FIXED_EGRESS_COMPATIBILITY_MODE=preserve \
     SUB2API_RELEASE_FIXED_EGRESS_PRESERVE_SOURCE_CONTAINER="$OLD_CONTAINER" \
+    SUB2API_RELEASE_PROCESS_MODE=preserve \
+    SUB2API_RELEASE_PROCESS_MODE_PRESERVE_SOURCE_CONTAINER="$OLD_CONTAINER" \
+    SUB2API_RELEASE_REQUIRE_HEALTHY_WORKER=false \
     SUB2API_OPS_FEISHU_ALERTS_ENABLED=preserve \
     SUB2API_RELEASE_REQUEST_BODY_CONTRACT_ENFORCED=false \
     SUB2API_RELEASE_REAL_REQUEST_PROBE_ENABLED=false \
@@ -1360,6 +1419,7 @@ if ! systemd-run \
   die "could not start persistent drain monitor; ${NEW_CONTAINER} remains active and ${OLD_CONTAINER} was retained for safety"
 fi
 printf '%s\n' "$drain_unit" >"${LOG_DIR}/drain-unit.name"
+sync_worker_after_release "$NEW_CONTAINER" "$IMAGE" || exit 1
 
 app_5xx="$(docker logs --since "$build_started" "$NEW_CONTAINER" 2>&1 | grep -Ec '"status_code":[[:space:]]*5[0-9]{2}' || true)"
 app_fatal="$(docker logs --since "$build_started" "$NEW_CONTAINER" 2>&1 | grep -Eic 'panic|fatal|redis.*(error|fail|timeout)|database.*(error|fail)' || true)"

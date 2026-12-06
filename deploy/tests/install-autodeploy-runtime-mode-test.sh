@@ -335,11 +335,20 @@ assert_contains "$CONFIG_FILE" 'SUB2API_EXTERNAL_RUNTIME_ENV_FILE=/etc/sub2api-e
 assert_contains "$CONFIG_FILE" 'SUB2API_EXTERNAL_CA_FILE=/opt/sub2api/db-host-ca/ca.crt'
 assert_contains "$CONFIG_FILE" 'SUB2API_DUAL_NODE_RUNTIME_ENABLED=true'
 assert_contains "$CONFIG_FILE" 'SUB2API_RELEASE_BACKGROUND_MODE=preserve-standby'
+assert_contains "$CONFIG_FILE" 'SUB2API_RELEASE_PROCESS_MODE=preserve'
+assert_contains "$CONFIG_FILE" 'SUB2API_RELEASE_REQUIRE_HEALTHY_WORKER=true'
+assert_contains "$CONFIG_FILE" 'SUB2API_RELEASE_WORKER_SYNC_ENABLED=false'
+assert_contains "$CONFIG_FILE" 'SUB2API_WORKER_CONTAINER=sub2api-worker'
+assert_contains "$CONFIG_FILE" 'SUB2API_WORKER_HEALTH_ADDR=127.0.0.1:18089'
 assert_contains "$CONFIG_FILE" 'SUB2API_RELEASE_REAL_REQUEST_PROBE_ENABLED=true'
 assert_contains "$CONFIG_FILE" 'SUB2API_RELEASE_REAL_REQUEST_PROBE_TIMEOUT_SECONDS=180'
 assert_contains "$CONFIG_FILE" "SUB2API_MAINTENANCE_LOCK_FILE=${MAINTENANCE_LOCK_FILE}"
 [ -x "${APP_DIR}/scripts/sub2api-maintenance-lock.sh" ] \
   || fail 'script-directory maintenance lock helper was not installed'
+[ -x "${APP_DIR}/scripts/sub2api-worker-release.sh" ] \
+  || fail 'Worker release helper was not installed'
+[ -r "${APP_DIR}/scripts/sub2api-external-runtime-contract.sh" ] \
+  || fail 'shared external runtime contract was not installed'
 [ -x "${APP_DIR}/scripts/sub2api-url-allowlist-config.sh" ] \
   || fail 'URL allowlist config helper was not installed'
 [ -x "${APP_DIR}/scripts/sub2api-image-upscale-config.sh" ] \

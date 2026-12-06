@@ -220,6 +220,7 @@ case "$command_name" in
       *Config.Env*) cat "$(path_for "$name")/env" ;;
       *Config.Image*) meta "$name" image ;;
       *HostConfig.RestartPolicy.Name*) meta "$name" restart ;;
+      *State.Status*State.Health*) printf '%s %s\n' "$(meta "$name" status)" "$(meta "$name" health)" ;;
       *State.Running*) meta "$name" running ;;
       *State.Pid*) printf '4242\n' ;;
       *State.Health*)
@@ -489,6 +490,92 @@ run_helper() {
     HEALTH_INTERVAL_SECONDS=1 \
     /bin/bash "$SCRIPT"
 }
+
+if [ "${1:-}" = --phase4-worker ]; then
+  source_env="$(state_path sub2api)/env"
+  target_env="$(state_path sub2api-green)/env"
+  PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1
+  assert_not_contains "$target_env" 'SUB2API_PROCESS_MODE='
+  printf 'SUB2API_PROCESS_MODE=gateway\n' >>"$source_env"
+  if PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1; then fail 'external reuse accepted different process mode'; fi
+  rm -rf "$(state_path sub2api-green)"
+  PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1
+  assert_contains "$target_env" 'SUB2API_PROCESS_MODE=gateway'
+  [ "$(grep -c '^SUB2API_PROCESS_MODE=' "$target_env")" = 1 ] || fail 'process mode was duplicated'
+
+  printf 'SUB2API_PROCESS_MODE=gateway\n' >>"$source_env"
+  for mode in preserve worker invalid; do
+    : >"$CALLS"
+    if SUB2API_RELEASE_PROCESS_MODE="$mode" PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1; then
+      fail "blue-green accepted $mode with a duplicate source role"
+    fi
+    assert_not_contains "$CALLS" 'create '
+    assert_not_contains "$CALLS" 'start '
+  done
+  rm -rf "$(state_path sub2api-green)"
+  SUB2API_RELEASE_PROCESS_MODE=all PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1
+  [ "$(grep '^SUB2API_PROCESS_MODE=' "$target_env")" = 'SUB2API_PROCESS_MODE=all' ] \
+    || fail 'all did not replace the duplicate source entries'
+
+  for role in worker invalid; do
+    cp "$old_env" "$source_env"
+    printf 'SUB2API_PROCESS_MODE=%s\n' "$role" >>"$source_env"
+    : >"$CALLS"
+    if PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1; then fail "preserve accepted $role"; fi
+    assert_not_contains "$CALLS" 'create '
+  done
+  cp "$old_env" "$source_env"
+
+  : >"$CALLS"
+  SUB2API_RELEASE_PROCESS_MODE=gateway VALIDATE_EXTERNAL_RUNTIME_ONLY=true run_helper >"$OUTPUT" 2>&1
+  [ ! -s "$CALLS" ] || fail 'validation-only touched Docker'
+  rm -rf "$(state_path sub2api-green)"
+  SUB2API_RELEASE_PROCESS_MODE=gateway PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1
+  assert_contains "$target_env" 'SUB2API_PROCESS_MODE=gateway'
+
+  printf 'SUB2API_PROCESS_MODE=gateway\n' >>"$source_env"
+  for issue in missing unhealthy paused wrong-role duplicate; do
+    rm -rf "$(state_path sub2api-worker)"
+    if [ "$issue" != missing ]; then
+      make_state sub2api-worker sub2api:worker true unless-stopped "$old_env" "$old_mounts"
+      worker_dir="$(state_path sub2api-worker)"
+      case "$issue" in
+        unhealthy) printf 'status=running\nhealth=unhealthy\n' >>"$worker_dir/meta" ;;
+        paused) printf 'status=paused\nhealth=healthy\n' >>"$worker_dir/meta" ;;
+        *) printf 'status=running\nhealth=healthy\n' >>"$worker_dir/meta" ;;
+      esac
+      case "$issue" in
+        wrong-role) printf 'SUB2API_PROCESS_MODE=gateway\n' >>"$worker_dir/env" ;;
+        duplicate) printf 'SUB2API_PROCESS_MODE=worker\nSUB2API_PROCESS_MODE=worker\n' >>"$worker_dir/env" ;;
+        *) printf 'SUB2API_PROCESS_MODE=worker\n' >>"$worker_dir/env" ;;
+      esac
+    fi
+    : >"$CALLS"
+    if run_helper >"$OUTPUT" 2>&1; then fail "gateway accepted Worker $issue"; fi
+    assert_contains "$OUTPUT" 'gateway release requires a healthy single-replica Worker'
+    assert_not_contains "$CALLS" 'start '
+    assert_not_contains "$CALLS" 'create '
+  done
+  cp "$old_env" "$worker_dir/env"
+  printf 'SUB2API_PROCESS_MODE=worker\n' >>"$worker_dir/env"
+  printf 'reverse_proxy sub2api:8080\n' | tee "$APP_DIR/Caddyfile" "$CADDY_STARTUP_FILE" >"$CADDY_ACTIVE_FILE"
+  FAKE_DOCKER_CADDY_FLOW=true SUB2API_RELEASE_PROCESS_MODE=gateway run_helper >"$OUTPUT" 2>&1
+  assert_contains "$APP_DIR/Caddyfile" 'reverse_proxy sub2api-green:8080'
+  assert_contains "$target_env" 'SUB2API_PROCESS_MODE=gateway'
+  for dual in true false; do
+    rm -rf "$(state_path sub2api-green)"
+    MODE=local DUAL_NODE_RUNTIME_ENABLED="$dual" SUB2API_RELEASE_PROCESS_MODE=all PRECREATE_ONLY=true run_helper >"$OUTPUT" 2>&1
+    printf 'running=true\nrestart=unless-stopped\n' >>"$(state_path sub2api-green)/meta"
+    : >"$CALLS"
+    if MODE=local DUAL_NODE_RUNTIME_ENABLED="$dual" SUB2API_RELEASE_PROCESS_MODE=gateway run_helper >"$OUTPUT" 2>&1; then
+      fail "local reuse accepted an all container for a gateway release (dual=$dual)"
+    fi
+    assert_contains "$OUTPUT" 'running local target does not match'
+    assert_not_contains "$CALLS" 'exec sub2api-green'
+  done
+  printf 'Phase4 blue-green process mode and healthy Worker gate passed.\n'
+  exit 0
+fi
 
 # A reviewed release may replace the inherited URL policy only when all four
 # settings are supplied together. The exact host list is verified on the

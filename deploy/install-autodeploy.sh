@@ -804,6 +804,8 @@ for file in \
   deploy/sub2api-caddy-config-release.sh \
   deploy/sub2api-origin-connection-probe.py \
   deploy/sub2api-server-release.sh \
+  deploy/sub2api-worker-release.sh \
+  deploy/sub2api-external-runtime-contract.sh \
   deploy/sub2api-release-router.sh \
   deploy/sub2api-release-router.py \
   deploy/sub2api-router-release-lifecycle.sh \
@@ -837,6 +839,8 @@ bash -n "${SOURCE_ROOT}/deploy/sub2api-autodeploy.sh"
 bash -n "${SOURCE_ROOT}/deploy/sub2api-github-image-release.sh"
 bash -n "${SOURCE_ROOT}/deploy/sub2api-caddy-config-release.sh"
 bash -n "${SOURCE_ROOT}/deploy/sub2api-server-release.sh"
+bash -n "${SOURCE_ROOT}/deploy/sub2api-worker-release.sh"
+bash -n "${SOURCE_ROOT}/deploy/sub2api-external-runtime-contract.sh"
 bash -n "${SOURCE_ROOT}/deploy/sub2api-release-router.sh"
 bash -n "${SOURCE_ROOT}/deploy/sub2api-router-release-lifecycle.sh"
 bash -n "${SOURCE_ROOT}/deploy/sub2api-reviewed-refunds-rollout.sh"
@@ -982,6 +986,11 @@ else
     printf 'SUB2API_RELEASE_ALLOW_PREEXISTING_DRAINING_CONTAINER=%s\n' 'false'
     printf 'SUB2API_RELEASE_BACKGROUND_MODE=%s\n' "$RELEASE_BACKGROUND_MODE"
     printf 'SUB2API_RELEASE_FIXED_EGRESS_COMPATIBILITY_MODE=%s\n' 'preserve'
+    printf 'SUB2API_RELEASE_PROCESS_MODE=%s\n' 'preserve'
+    printf 'SUB2API_RELEASE_REQUIRE_HEALTHY_WORKER=%s\n' 'true'
+    printf 'SUB2API_RELEASE_WORKER_SYNC_ENABLED=%s\n' 'false'
+    printf 'SUB2API_WORKER_CONTAINER=%s\n' 'sub2api-worker'
+    printf 'SUB2API_WORKER_HEALTH_ADDR=%s\n' '127.0.0.1:18089'
     printf 'SUB2API_RELEASE_REAL_REQUEST_PROBE_ENABLED=%s\n' "$REAL_REQUEST_PROBE_ENABLED"
     printf 'SUB2API_RELEASE_REAL_REQUEST_PROBE_SCRIPT=%s\n' "$APP_DIR/scripts/sub2api-real-request-probe.sh"
     printf 'SUB2API_RELEASE_REAL_REQUEST_PROBE_KEY_FILE=%s\n' "$APP_DIR/secrets/release-probe-api-key"
@@ -1004,6 +1013,10 @@ install -D -m 750 "${SOURCE_ROOT}/deploy/sub2api-origin-connection-probe.py" \
   "${SCRIPT_DIR}/sub2api-origin-connection-probe.py"
 install -D -m 750 "${SOURCE_ROOT}/deploy/sub2api-server-release.sh" \
   "${SCRIPT_DIR}/sub2api-server-release.sh"
+install -D -m 750 "${SOURCE_ROOT}/deploy/sub2api-worker-release.sh" \
+  "${SCRIPT_DIR}/sub2api-worker-release.sh"
+install -D -m 750 "${SOURCE_ROOT}/deploy/sub2api-external-runtime-contract.sh" \
+  "${SCRIPT_DIR}/sub2api-external-runtime-contract.sh"
 install -D -m 750 "${SOURCE_ROOT}/deploy/sub2api-reviewed-refunds-rollout.sh" \
   "${SCRIPT_DIR}/sub2api-reviewed-refunds-rollout.sh"
 install -D -m 750 "${SOURCE_ROOT}/deploy/sub2api-real-request-probe.sh" \
