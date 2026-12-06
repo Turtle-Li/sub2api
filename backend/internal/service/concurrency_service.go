@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -267,6 +268,28 @@ func generateRequestID() string {
 	return requestIDPrefix + "-" + strconv.FormatUint(seq, 36)
 }
 
+// ClusterSlotTTLVerifier is an optional ConcurrencyCache capability enforcing
+// that every process sharing a Redis concurrency namespace uses the same slot TTL (C-1).
+type ClusterSlotTTLVerifier interface {
+	VerifyClusterSlotTTL(ctx context.Context) error
+}
+
+// WorkerTickObserver receives detailed per-cycle outcomes (success, error,
+// skipped_standby, skipped_peer_lock, skipped_unconfigured_lock, lock_error) (M-3).
+type WorkerTickObserver func(outcome string, err error)
+
+// VerifyClusterSlotTTL checks the shared Redis slot TTL contract when supported by the cache.
+func (s *ConcurrencyService) VerifyClusterSlotTTL(ctx context.Context) error {
+	if s == nil || s.cache == nil {
+		return nil
+	}
+	verifier, ok := s.cache.(ClusterSlotTTLVerifier)
+	if !ok {
+		return nil
+	}
+	return verifier.VerifyClusterSlotTTL(ctx)
+}
+
 func (s *ConcurrencyService) CleanupStaleProcessSlots(ctx context.Context) error {
 	if s == nil || s.cache == nil {
 		return nil
@@ -300,6 +323,15 @@ type ConcurrencyService struct {
 	accountLoadCacheMu  sync.RWMutex
 	accountLoadCache    map[string]cachedAccountLoadBatch
 	accountLoadGroup    singleflight.Group
+
+	slotCleanupLock    *singletonJobLock
+	slotCleanupMu      sync.Mutex
+	slotCleanupStarted bool
+	slotCleanupStopped bool
+	slotCleanupCtx     context.Context
+	slotCleanupCancel  context.CancelFunc
+	slotCleanupWG      sync.WaitGroup
+	slotCleanupOnTick  WorkerTickObserver
 }
 
 type cachedAccountLoadBatch struct {
@@ -1050,31 +1082,110 @@ func (s *ConcurrencyService) CleanupExpiredAccountSlots(ctx context.Context, acc
 	return s.cache.CleanupExpiredAccountSlots(ctx, accountID)
 }
 
-// StartSlotCleanupWorker starts a background cleanup worker for expired account slots.
+// SetSlotCleanupLeaderLock configures strict cross-instance mutual exclusion for the
+// shared Redis slot index cleanup worker (fails closed when no lock backend is wired).
+func (s *ConcurrencyService) SetSlotCleanupLeaderLock(cache LeaderLockCache, db *sql.DB, ttl time.Duration) {
+	if s == nil {
+		return
+	}
+	if ttl < 30*time.Second {
+		ttl = 30 * time.Second
+	}
+	s.slotCleanupLock = newStrictSingletonJobLock(cache, db, "concurrency-slot-cleanup", ttl)
+}
+
+// SetSlotCleanupObserver registers an optional tick observer for worker status reporting.
+func (s *ConcurrencyService) SetSlotCleanupObserver(fn WorkerTickObserver) {
+	if s == nil {
+		return
+	}
+	s.slotCleanupOnTick = fn
+}
+
+// StartSlotCleanupWorker starts a gated, leader-coordinated background cleanup worker
+// for expired account and user slot index candidates with context-propagated shutdown (H-3/M-2).
 func (s *ConcurrencyService) StartSlotCleanupWorker(_ AccountRepository, interval time.Duration) {
 	if s == nil || s.cache == nil || interval <= 0 {
 		return
 	}
 
-	runCleanup := func() {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err := s.cache.CleanupExpiredAccountSlotKeys(cleanupCtx)
-		cancel()
-		if err != nil {
-			logger.LegacyPrintf("service.concurrency", "Warning: cleanup expired account slots failed: %v", err)
-			return
-		}
+	s.slotCleanupMu.Lock()
+	if s.slotCleanupStarted || s.slotCleanupStopped {
+		s.slotCleanupMu.Unlock()
+		return
 	}
+	runCtx, cancel := context.WithCancel(context.Background())
+	s.slotCleanupCtx = runCtx
+	s.slotCleanupCancel = cancel
+	s.slotCleanupStarted = true
+	s.slotCleanupWG.Add(1)
+	s.slotCleanupMu.Unlock()
 
 	go func() {
+		defer s.slotCleanupWG.Done()
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 
-		runCleanup()
-		for range ticker.C {
-			runCleanup()
+		if runCtx.Err() != nil {
+			return
+		}
+		s.runSlotCleanupOnce(runCtx)
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-ticker.C:
+				s.runSlotCleanupOnce(runCtx)
+			}
 		}
 	}()
+}
+
+func (s *ConcurrencyService) runSlotCleanupOnce(parent context.Context) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	if parent.Err() != nil {
+		return
+	}
+	baseCtx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+
+	leaseCtx, release, outcome, lockErr := s.slotCleanupLock.tryWithOutcome(baseCtx)
+	if outcome != lockOutcomeAcquired {
+		if s.slotCleanupOnTick != nil {
+			s.slotCleanupOnTick(string(outcome), lockErr)
+		}
+		return
+	}
+	defer release()
+
+	err := s.cache.CleanupExpiredAccountSlotKeys(leaseCtx)
+	if s.slotCleanupOnTick != nil {
+		if err != nil {
+			s.slotCleanupOnTick("error", err)
+		} else {
+			s.slotCleanupOnTick("success", nil)
+		}
+	}
+	if err != nil {
+		logger.LegacyPrintf("service.concurrency", "Warning: cleanup expired account slots failed: %v", err)
+	}
+}
+
+// StopSlotCleanupWorker cancels in-flight cleanup I/O and waits for the worker to exit.
+func (s *ConcurrencyService) StopSlotCleanupWorker() {
+	if s == nil {
+		return
+	}
+	s.slotCleanupMu.Lock()
+	s.slotCleanupStopped = true
+	cancel := s.slotCleanupCancel
+	s.slotCleanupMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	s.slotCleanupWG.Wait()
 }
 
 // GetAccountConcurrencyBatch gets current concurrency counts for multiple accounts.

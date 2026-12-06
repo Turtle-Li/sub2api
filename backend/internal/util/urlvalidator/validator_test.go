@@ -1,6 +1,12 @@
 package urlvalidator
 
-import "testing"
+import (
+	"context"
+	"errors"
+	"net"
+	"testing"
+	"time"
+)
 
 func TestValidateURLFormat(t *testing.T) {
 	if _, err := ValidateURLFormat("", false); err == nil {
@@ -98,5 +104,33 @@ func TestValidateResolvedIPWithOptionsHonorsPrivateOptIn(t *testing.T) {
 	}
 	if err := ValidateResolvedIPWithOptions("localhost", true); err != nil {
 		t.Fatalf("expected localhost DNS result to be allowed with private opt-in, got %v", err)
+	}
+}
+
+func TestValidateResolvedIPWithOptionsContextHonorsCancellation(t *testing.T) {
+	orig := resolveIPContext
+	defer func() { resolveIPContext = orig }()
+
+	resolveIPContext = func(ctx context.Context, _ string) ([]net.IP, error) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(5 * time.Second):
+			return []net.IP{net.ParseIP("93.184.216.34")}, nil
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	err := ValidateResolvedIPWithOptionsContext(ctx, "slow.example.com", false)
+	elapsed := time.Since(start)
+
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
+	}
+	if elapsed >= 500*time.Millisecond {
+		t.Fatalf("expected canceled DNS lookup to abort promptly, took %v", elapsed)
 	}
 }

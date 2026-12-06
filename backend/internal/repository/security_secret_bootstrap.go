@@ -24,6 +24,25 @@ const (
 
 var readRandomBytes = rand.Read
 
+func loadExistingJWTSecretReadOnly(ctx context.Context, client *ent.Client, cfg *config.Config, label string) error {
+	if client == nil {
+		return fmt.Errorf("nil ent client")
+	}
+	if cfg == nil {
+		return fmt.Errorf("nil config")
+	}
+	value, err := client.SecuritySecret.Query().Where(securitysecret.KeyEQ(securitySecretKeyJWT)).Select(securitysecret.FieldValue).String(ctx)
+	if err != nil {
+		return fmt.Errorf("%s: read existing session signing key: %w", label, err)
+	}
+	value = strings.TrimSpace(value)
+	if len(value) < 32 {
+		return fmt.Errorf("%s: persisted session signing key is invalid", label)
+	}
+	cfg.JWT.Secret = value
+	return nil
+}
+
 func ensureBootstrapSecrets(ctx context.Context, client *ent.Client, cfg *config.Config) error {
 	if client == nil {
 		return fmt.Errorf("nil ent client")
@@ -34,16 +53,7 @@ func ensureBootstrapSecrets(ctx context.Context, client *ent.Client, cfg *config
 	if cfg.Gateway.OpenAIStandby.Enabled {
 		// Only the primary can establish session-signing material. Never mint or
 		// persist a local key if the primary's persisted key is unreadable.
-		value, err := client.SecuritySecret.Query().Where(securitysecret.KeyEQ(securitySecretKeyJWT)).Select(securitysecret.FieldValue).String(ctx)
-		if err != nil {
-			return fmt.Errorf("standby: read existing session signing key: %w", err)
-		}
-		value = strings.TrimSpace(value)
-		if len(value) < 32 {
-			return errors.New("standby: persisted session signing key is invalid")
-		}
-		cfg.JWT.Secret = value
-		return nil
+		return loadExistingJWTSecretReadOnly(ctx, client, cfg, "standby")
 	}
 
 	cfg.JWT.Secret = strings.TrimSpace(cfg.JWT.Secret)

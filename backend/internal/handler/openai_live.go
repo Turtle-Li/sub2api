@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 	"go.uber.org/zap"
+	"golang.org/x/net/http/httpguts"
 )
 
 func (h *OpenAIGatewayHandler) Live(c *gin.Context) {
@@ -238,15 +240,57 @@ func (h *OpenAIGatewayHandler) LiveSideband(c *gin.Context) {
 		h.errorResponse(c, http.StatusNotFound, "not_found_error", "Live call not found")
 		return
 	}
-	downstream, err := coderws.Accept(c.Writer, c.Request, &coderws.AcceptOptions{
+	if h.wsDrain.isDraining() {
+		h.errorResponse(c, http.StatusServiceUnavailable, "service_unavailable", "Gateway is shutting down")
+		return
+	}
+	if !httpguts.HeaderValuesContainsToken(c.Request.Header.Values("Connection"), "Upgrade") ||
+		!httpguts.HeaderValuesContainsToken(c.Request.Header.Values("Upgrade"), "websocket") {
+		c.Header("Upgrade", "websocket")
+		h.errorResponse(c, http.StatusUpgradeRequired, "invalid_request_error", "WebSocket upgrade required (Upgrade: websocket)")
+		return
+	}
+	dial := h.gatewayService.PrepareLiveSidebandDial(c.Request.Context(), record)
+	attachWSClose, setWSFinalizeErr, finishWSSession, wsAdmitted := h.wsDrain.beginSessionWithFinalizeError()
+	if !wsAdmitted {
+		h.errorResponse(c, http.StatusServiceUnavailable, "service_unavailable", "Gateway is shutting down")
+		return
+	}
+	defer finishWSSession()
+	rawCapture := newWSNetConnCaptureWriter(c.Writer)
+	downstream, err := coderws.Accept(rawCapture, c.Request, &coderws.AcceptOptions{
 		InsecureSkipVerify: true,
 	})
 	if err != nil {
 		return
 	}
+	wsSessionCtx, cancelWSSession := context.WithCancelCause(c.Request.Context())
+	defer cancelWSSession(nil)
+	wsSessionCtx = service.WithLiveObserverGate(wsSessionCtx, h.wsDrain.admitLiveObserver)
+	wsSessionCtx = service.WithLiveShutdownSignal(wsSessionCtx, h.wsDrain.shutdownSignal())
+
+	// H-1 / M-2: cancel wsSessionCtx with ErrLiveServerShuttingDown FIRST so ProxyLiveSideband
+	// always observes shutdown even if socket close wins errCh, then force-close the hijacked
+	// raw net.Conn + async downstream.CloseNow() so no Close() handshake can block shutdown.
+	attachWSClose(func() {
+		cancelWSSession(service.ErrLiveServerShuttingDown)
+		rawCapture.forceCloseRawConn()
+		go func() { _ = downstream.CloseNow() }()
+	})
 	defer func() { _ = downstream.CloseNow() }()
-	if err := h.gatewayService.ProxyLiveSideband(c.Request.Context(), record, downstream); err != nil {
+	if err := h.gatewayService.ProxyLiveSideband(wsSessionCtx, record, downstream, dial); err != nil {
+		if errors.Is(err, service.ErrLiveFinalizeFailed) {
+			// R11-M2: attach finalize error to this session so finishWSSession() atomically
+			// records it into drainErrs under wsDrain.mu iff draining began before untrack.
+			setWSFinalizeErr(err)
+		}
+		if errors.Is(err, service.ErrLiveServerShuttingDown) || h.wsDrain.isDraining() {
+			return
+		}
 		_ = downstream.Close(coderws.StatusInternalError, "live sideband closed")
+		return
+	}
+	if h.wsDrain.isDraining() {
 		return
 	}
 	_ = downstream.Close(coderws.StatusNormalClosure, "")

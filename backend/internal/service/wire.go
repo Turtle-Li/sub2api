@@ -543,6 +543,8 @@ func ProvideDeferredService(accountRepo AccountRepository, timingWheel *TimingWh
 }
 
 // ProvideConcurrencyService creates ConcurrencyService and starts slot cleanup worker.
+// Startup prefix-based slot sweeping is intentionally omitted: deleting slots owned by
+// other prefixes destroys live peer processes' concurrency state in multi-process topologies.
 func ProvideConcurrencyService(cache ConcurrencyCache, accountRepo AccountRepository, cfg *config.Config) *ConcurrencyService {
 	svc := NewConcurrencyService(cache)
 	if cfg != nil && cfg.Gateway.OpenAIStandby.Enabled {
@@ -550,12 +552,11 @@ func ProvideConcurrencyService(cache ConcurrencyCache, accountRepo AccountReposi
 		svc.SetAccountLoadBatchCacheTTL(time.Duration(cfg.Gateway.Scheduling.LoadBatchCacheTTLMS) * time.Millisecond)
 		return svc // never sweep another node's active slots or rebuild its shared fence
 	}
-	if err := svc.CleanupStaleProcessSlots(context.Background()); err != nil {
-		logger.LegacyPrintf("service.concurrency", "Warning: startup cleanup stale process slots failed: %v", err)
-	}
 	if cfg != nil {
 		svc.SetAccountLoadBatchCacheTTL(time.Duration(cfg.Gateway.Scheduling.LoadBatchCacheTTLMS) * time.Millisecond)
-		svc.StartSlotCleanupWorker(accountRepo, cfg.Gateway.Scheduling.SlotCleanupInterval)
+		if cfg.RunsMigratedSharedWorkers() {
+			svc.StartSlotCleanupWorker(accountRepo, cfg.Gateway.Scheduling.SlotCleanupInterval)
+		}
 	}
 	return svc
 }
@@ -1057,7 +1058,7 @@ var ProviderSet = wire.NewSet(
 	ProvideModelPricingLookupService,
 	ProvideCurrencyAwareBillingService,
 	ProvideBillingCacheService,
-	ProvideRewardsService,
+	ProvidePhase4RewardsService,
 	NewAnnouncementService,
 	NewAdminService,
 	NewGatewayService,
@@ -1110,7 +1111,7 @@ var ProviderSet = wire.NewSet(
 	ProvideOpsSystemLogSink,
 	ProvideOpsService,
 	ProvideOpsIngressRejectAggregator,
-	ProvideAuditLogService,
+	ProvidePhase4AuditLogService,
 	ProvideOpsMetricsCollector,
 	ProvideOpsAggregationService,
 	ProvideOpsAlertFeishuSender,
@@ -1125,8 +1126,8 @@ var ProviderSet = wire.NewSet(
 	NewAliyunCaptchaService,
 	ProvideSubscriptionService,
 	wire.Bind(new(DefaultSubscriptionAssigner), new(*SubscriptionService)),
-	ProvideConcurrencyService,
-	ProvideUserMessageQueueService,
+	ProvidePhase4ConcurrencyService,
+	ProvidePhase4UserMessageQueueService,
 	NewUsageRecordWorkerPool,
 	ProvideSchedulerSnapshotService,
 	NewIdentityService,
@@ -1134,10 +1135,10 @@ var ProviderSet = wire.NewSet(
 	ProvideUpdateService,
 	ProvideTokenRefreshService,
 	wire.Bind(new(GrokOAuthReconciler), new(*TokenRefreshService)),
-	ProvideAccountExpiryService,
-	ProvideOpenAICodexVersionSyncService,
-	ProvideClaudeCodeVersionSyncService,
-	ProvideProxyExpiryService,
+	ProvidePhase4AccountExpiryService,
+	ProvidePhase4OpenAICodexVersionSyncService,
+	ProvidePhase4ClaudeCodeVersionSyncService,
+	ProvidePhase4ProxyExpiryService,
 	ProvideProxyTimezoneBackfillService,
 	ProvideSubscriptionExpiryService,
 	ProvideTimingWheelService,
@@ -1157,7 +1158,7 @@ var ProviderSet = wire.NewSet(
 	NewDigestSessionStore,
 	ProvideIdempotencyCoordinator,
 	ProvideSystemOperationLockService,
-	ProvideIdempotencyCleanupService,
+	ProvidePhase4IdempotencyCleanupService,
 	ProvideScheduledTestService,
 	ProvideScheduledTestRunnerService,
 	ProvideModelTraceService,
@@ -1375,7 +1376,7 @@ func NewRewardsService(db *sql.DB, auth *AuthService, settings *SettingService, 
 	return newRewardsService(db, auth, settings, balances)
 }
 
-func ProvideRewardsService(db *sql.DB, auth *AuthService, settings *SettingService, balances *BillingCacheService, cfg *config.Config, coordinator *IdempotencyCoordinator, gateway *GatewayService, openai *OpenAIGatewayService) (*RewardsService, error) {
+func newConfiguredRewardsService(db *sql.DB, auth *AuthService, settings *SettingService, balances *BillingCacheService, cfg *config.Config, coordinator *IdempotencyCoordinator, gateway *GatewayService, openai *OpenAIGatewayService) (*RewardsService, error) {
 	s := NewRewardsService(db, auth, settings, balances)
 	s.idempotency = coordinator
 	if cfg != nil {
@@ -1393,6 +1394,14 @@ func ProvideRewardsService(db *sql.DB, auth *AuthService, settings *SettingServi
 	}
 	if openai != nil {
 		openai.SetCardDropSink(s)
+	}
+	return s, nil
+}
+
+func ProvideRewardsService(db *sql.DB, auth *AuthService, settings *SettingService, balances *BillingCacheService, cfg *config.Config, coordinator *IdempotencyCoordinator, gateway *GatewayService, openai *OpenAIGatewayService) (*RewardsService, error) {
+	s, err := newConfiguredRewardsService(db, auth, settings, balances, cfg, coordinator, gateway, openai)
+	if err != nil {
+		return nil, err
 	}
 	s.startExpiryLoop()
 	return s, nil

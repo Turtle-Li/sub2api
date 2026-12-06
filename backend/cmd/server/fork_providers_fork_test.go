@@ -36,8 +36,8 @@ func TestProvideForkWorkersPhases(t *testing.T) {
 	require.Equal(t, []string{"SubscriptionCacheInvalidationWorker", "ProxyTimezoneBackfillService", "MediaCloudService",
 		"ModelTraceService", "PaymentMonthlyResetCardDeliveryService", "PaymentRefundReconciliationService", "InvoiceNotificationService",
 		"TeamBudgetAlertWorker", "OperationalAlerts", "FeishuPaymentIncidentService", "PaidFallbackOpsService",
-		"ChannelMonitorV3GroupProber", "RewardsService"}, names(forkext.StageParallel))
-	require.Empty(t, names(forkext.StagePreInfra))
+		"ChannelMonitorV3GroupProber", "RewardsServiceLoops"}, names(forkext.StageParallel))
+	require.Equal(t, []string{"RewardsCardDropSink"}, names(forkext.StagePreInfra))
 }
 
 func TestRedisInternalNonceStoreClaimIsScopedAndExpires(t *testing.T) {

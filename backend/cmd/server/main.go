@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -65,28 +66,56 @@ func main() {
 	// Parse command line flags
 	setupMode := flag.Bool("setup", false, "Run setup wizard in CLI mode")
 	showVersion := flag.Bool("version", false, "Show version information")
+	processModeFlag := flag.String("mode", "", "Process runtime mode: all (default), gateway, or worker")
 	requireStandby := flag.Bool("require-openai-standby", false, "Require explicit restricted OpenAI configuration; never start setup or claim global background work")
 	checkStandby := flag.Bool("check-openai-standby", false, "Validate the effective restricted configuration and report the build and account set, without starting services")
 	flag.Parse()
+
+	modeFlagSet := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "mode" {
+			modeFlagSet = true
+		}
+	})
+	modeEnvVal, modeEnvSet := os.LookupEnv(config.ProcessModeEnv)
+
+	if *showVersion && !*checkStandby && !*requireStandby {
+		log.Printf("Sub2API %s (commit: %s, built: %s)\n", Version, Commit, Date)
+		return
+	}
+
+	// Authoritative single-pass mode resolution BEFORE setup wizard, auto-setup,
+	// standby guards, or bootstrap secret generation (H-1).
+	mode, foundConfig, err := config.ResolveProcessModeEarly(config.ProcessModeOverride{
+		FlagSet: modeFlagSet,
+		FlagVal: *processModeFlag,
+		EnvSet:  modeEnvSet,
+		EnvVal:  modeEnvVal,
+	})
+	if err != nil {
+		log.Fatalf("Invalid process mode: %v", err)
+	}
+	if err := config.ValidateProcessModeOptions(mode, nil, *setupMode, *requireStandby, *checkStandby); err != nil {
+		log.Fatalf("Invalid process mode combination: %v", err)
+	}
 
 	if *checkStandby || *requireStandby {
 		if *setupMode || *showVersion || flag.NArg() != 0 {
 			log.Fatal("standby guard cannot run in setup/version mode or with positional arguments")
 		}
-		cfg, err := loadRequiredOpenAIStandby()
+		cfg, err := loadRequiredOpenAIStandby(mode)
 		if err != nil {
 			log.Fatal(err)
 		}
+		if err := config.ValidateProcessModeOptions(mode, cfg, *setupMode, *requireStandby, *checkStandby); err != nil {
+			log.Fatalf("Invalid process mode combination: %v", err)
+		}
+		cfg.ProcessMode = string(mode)
 		if *checkStandby {
 			fmt.Printf("openai-standby-v1 %s %s\n", Commit, cfg.Gateway.OpenAIStandby.CanonicalIDs())
 			return
 		}
 		runConfiguredServer(cfg)
-		return
-	}
-
-	if *showVersion {
-		log.Printf("Sub2API %s (commit: %s, built: %s)\n", Version, Commit, Date)
 		return
 	}
 
@@ -98,8 +127,14 @@ func main() {
 		return
 	}
 
-	// Check if setup is needed
-	if setup.NeedsSetup() {
+	// Worker mode never enters the interactive setup wizard or auto-setup flow.
+	if mode == config.ProcessModeWorker {
+		runMainServer(mode)
+		return
+	}
+
+	// Check if setup is needed (skip when an explicit CONFIG_FILE or discovered config already exists).
+	if !foundConfig && strings.TrimSpace(os.Getenv("CONFIG_FILE")) == "" && setup.NeedsSetup() {
 		// Check if auto-setup is enabled (for Docker deployment)
 		if setup.AutoSetupEnabled() {
 			log.Println("Auto setup mode enabled...")
@@ -114,8 +149,8 @@ func main() {
 		}
 	}
 
-	// Normal server mode
-	runMainServer()
+	// Normal server mode (all or gateway)
+	runMainServer(mode)
 }
 
 func runSetupServer() {
@@ -155,12 +190,134 @@ func runSetupServer() {
 	}
 }
 
-func runMainServer() {
-	cfg, err := config.LoadForBootstrap()
+func runMainServer(mode config.ProcessMode) {
+	cfg, err := config.LoadForBootstrapWithMode(mode)
 	if err != nil {
 		log.Fatalf("Failed to load config: %v", err)
 	}
+	if err := config.ValidateProcessModeOptions(mode, cfg, false, false, false); err != nil {
+		log.Fatalf("Invalid process mode configuration: %v", err)
+	}
+	cfg.ProcessMode = string(mode)
+	if mode == config.ProcessModeWorker {
+		runWorkerServer(cfg)
+		return
+	}
 	runConfiguredServer(cfg)
+}
+
+func runWorkerServer(cfg *config.Config) {
+	if err := logger.Init(logger.OptionsFromConfig(cfg.Log)); err != nil {
+		log.Fatalf("Failed to initialize logger: %v", err)
+	}
+
+	buildInfo := handler.BuildInfo{
+		Version:   Version,
+		BuildType: BuildType,
+	}
+
+	app, err := initializeWorkerApplication(cfg, buildInfo)
+	if err != nil {
+		log.Fatalf("Failed to initialize worker application: %v", err)
+	}
+
+	// Bind the loopback health listener synchronously BEFORE starting any shared
+	// background workers so port conflicts fail fast before claiming leases (H-2).
+	healthAddr := app.HealthServer.Addr
+	ln, err := net.Listen("tcp", healthAddr)
+	if err != nil {
+		log.Printf("Failed to bind worker health server on %s: %v", healthAddr, err)
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), workerShutdownGraceTimeout)
+		_ = app.Runtime.StopAll(stopCtx)
+		stopCancel()
+		os.Exit(1)
+	}
+	// Verify the actually bound socket IP is loopback so a non-loopback /etc/hosts
+	// mapping for "localhost" cannot expose internal probes off-host (H-2).
+	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); !ok || tcpAddr.IP == nil || !tcpAddr.IP.IsLoopback() {
+		bound := ln.Addr().String()
+		_ = ln.Close()
+		log.Printf("Refusing non-loopback worker health listener %s (resolved from %s)", bound, healthAddr)
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), workerShutdownGraceTimeout)
+		_ = app.Runtime.StopAll(stopCtx)
+		stopCancel()
+		os.Exit(1)
+	}
+
+	healthBaseCtx, cancelHealthBase := context.WithCancel(context.Background())
+	defer cancelHealthBase()
+	app.HealthServer.BaseContext = func(net.Listener) context.Context {
+		return healthBaseCtx
+	}
+
+	healthErrCh := make(chan error, 1)
+	go func() {
+		healthErrCh <- app.HealthServer.Serve(ln)
+	}()
+
+	if err := app.Runtime.StartAll(context.Background()); err != nil {
+		log.Printf("Failed to start worker runtime: %v", err)
+		if app.Health != nil {
+			app.Health.SetAccepting(false)
+		}
+		cancelHealthBase()
+		healthCtx, healthCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = app.HealthServer.Shutdown(healthCtx)
+		healthCancel()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), workerShutdownGraceTimeout)
+		_ = app.Runtime.StopAll(shutdownCtx)
+		cancel()
+		os.Exit(1)
+	}
+
+	if app.Health != nil {
+		app.Health.SetStarted(true)
+	}
+
+	log.Printf("Worker started (mode=%s, health=%s, jobs=%d)", cfg.EffectiveProcessMode(), ln.Addr().String(), len(app.Runtime.Snapshots()))
+
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+
+	exitCode := 0
+	select {
+	case <-quit:
+		log.Println("Shutting down worker...")
+	case serveErr := <-healthErrCh:
+		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			log.Printf("Worker health server stopped unexpectedly: %v", serveErr)
+			exitCode = 1
+		}
+	}
+
+	runtimegate.SetProcessActive(false)
+	if app.Health != nil {
+		app.Health.SetAccepting(false)
+	}
+	cancelHealthBase()
+
+	healthCtx, healthCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := app.HealthServer.Shutdown(healthCtx); err != nil {
+		log.Printf("Worker health server forced to shutdown: %v", err)
+		_ = app.HealthServer.Close()
+		exitCode = 1
+	}
+	healthCancel()
+
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), workerShutdownGraceTimeout)
+	defer stopCancel()
+	if failures := app.Runtime.StopAll(stopCtx); len(failures) > 0 {
+		for _, f := range failures {
+			log.Printf("[WorkerCleanup] FAILED: %s", f.Error())
+		}
+		log.Printf("Worker exited with %d cleanup failure(s)", len(failures))
+		exitCode = 1
+	}
+
+	if exitCode != 0 {
+		os.Exit(exitCode)
+	}
+	log.Println("Worker exited cleanly")
 }
 
 func runConfiguredServer(cfg *config.Config) {
@@ -181,11 +338,16 @@ func runConfiguredServer(cfg *config.Config) {
 		BuildType: BuildType,
 	}
 
-	app, err := initializeApplication(buildInfo)
+	app, err := initializeApplication(cfg, buildInfo)
 	if err != nil {
 		log.Fatalf("Failed to initialize application: %v", err)
 	}
-	defer app.Cleanup()
+	cleaned := false
+	defer func() {
+		if !cleaned {
+			_ = app.Cleanup(false)
+		}
+	}()
 	if app.PluginManager != nil {
 		if err := app.PluginManager.Start(context.Background()); err != nil {
 			log.Printf("Plugin manager started in degraded state: %v", err)
@@ -208,7 +370,7 @@ func runConfiguredServer(cfg *config.Config) {
 		}
 	}()
 
-	log.Printf("Server started on %s", app.Server.Addr)
+	log.Printf("Server started on %s (mode=%s)", app.Server.Addr, cfg.EffectiveProcessMode())
 
 	// 等待中断信号
 	quit := make(chan os.Signal, 1)
@@ -221,12 +383,46 @@ func runConfiguredServer(cfg *config.Config) {
 		app.Health.SetAccepting(false)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	// Phase 0a: drain BOTH ordinary HTTP requests and all 3 billing/business gateway WebSocket
+	// endpoints (ResponsesWebSocket, OpenAILive, GrokRealtime) before stopping settlement consumers/infra (H-1 / H-2 / H-3 / H-4).
+	// Phase 0b: once both HTTP and WS producers have completely exited, wait for any final inline
+	// synchronous usage-settlement fallbacks to reach zero (mutex-guarded counter, panic-free under concurrent transitions).
+	// Note: admin/ops_ws_handler.go is a read-only QPS monitoring stream with no usage settlement.
+	ingressCtx, ingressCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	httpDone := make(chan error, 1)
+	wsDone := make(chan error, 1)
+	go func() {
+		httpDone <- app.Server.Shutdown(ingressCtx)
+	}()
+	go func() {
+		if app.OpenAIHandler != nil {
+			wsDone <- app.OpenAIHandler.DrainWebSockets(ingressCtx)
+			return
+		}
+		wsDone <- nil
+	}()
+	httpErr := <-httpDone
+	wsErr := <-wsDone
+	var fallbackErr error
+	if httpErr == nil && wsErr == nil && app.OpenAIHandler != nil {
+		fallbackErr = app.OpenAIHandler.WaitSyncUsageFallbacks(ingressCtx)
+	}
+	ingressCancel()
 
-	if err := app.Server.Shutdown(ctx); err != nil {
-		log.Printf("Server forced to shutdown: %v", err)
+	var wsFinalizeErr error
+	if app.OpenAIHandler != nil {
+		wsFinalizeErr = app.OpenAIHandler.DrainErrors()
+	}
+	ingressDrained, exitCode := evaluateIngressDrainOutcome(httpErr, wsErr, fallbackErr, wsFinalizeErr)
+
+	cleaned = true
+	if err := app.Cleanup(ingressDrained); err != nil {
+		log.Printf("Server cleanup failed: %v", err)
+		exitCode = 1
 	}
 
+	if exitCode != 0 {
+		os.Exit(exitCode)
+	}
 	log.Println("Server exited")
 }

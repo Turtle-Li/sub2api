@@ -474,11 +474,83 @@ var markLiveCallClosedScript = redis.NewScript(`
 	if redis.call('EXISTS', key) == 0 then
 		return 0
 	end
+	local closeToken = ARGV[2] or ''
 	if redis.call('HGET', key, 'controller') == 'closed' then
+		-- R9-H2 / R10-H2: if a prior token-tracked close has NOT finished settlement (settled=='0'),
+		-- allow takeover WITHOUT prematurely setting settled='1' before lease release + usage log succeed.
+		if (redis.call('HGET', key, 'settled') or '') == '0' and (redis.call('HGET', key, 'close_token') or '') ~= '' then
+			if closeToken ~= '' then
+				redis.call('HSET', key, 'close_token', closeToken)
+			end
+			redis.call('EXPIRE', key, ARGV[1])
+			return 1
+		end
 		return 0
 	end
-	redis.call('HSET', key, 'controller', 'closed', 'controller_owner', '')
+	local initialSettled = '1'
+	if closeToken ~= '' then
+		initialSettled = '0'
+	end
+	redis.call('HSET', key, 'controller', 'closed', 'controller_owner', '', 'close_token', closeToken, 'settled', initialSettled)
 	redis.call('EXPIRE', key, ARGV[1])
+	return 1
+`)
+
+// closeLiveCallAsOwnerScript atomically transitions controller from the expected
+// (controller, controller_owner) pair directly to 'closed' without passing through
+// 'pending', eliminating any cross-instance takeover window during finalization (M-2).
+// When ARGV[4] (closeToken) is non-empty, first close records settled='0'. Any retry
+// by the same caller OR any subsequent recovery caller with a new closeToken that
+// observes (controller=='closed' && settled=='0' && close_token~=”) re-enters and
+// returns 1 so idempotent lease release + usage log persistence can NEVER be skipped
+// permanently after a lost Redis reply or timeout; once MarkLiveCallSettled sets
+// settled='1', all future calls return 0 (R8-H2 / R9-H2).
+var closeLiveCallAsOwnerScript = redis.NewScript(`
+	local key = KEYS[1]
+	if redis.call('EXISTS', key) == 0 then
+		return 0
+	end
+	local curController = redis.call('HGET', key, 'controller')
+	local closeToken = ARGV[4] or ''
+	if curController == 'closed' then
+		local curToken = redis.call('HGET', key, 'close_token') or ''
+		local curSettled = redis.call('HGET', key, 'settled') or ''
+		if closeToken ~= '' and curToken ~= '' and curSettled == '0' then
+			redis.call('HSET', key, 'close_token', closeToken)
+			redis.call('EXPIRE', key, ARGV[3])
+			return 1
+		end
+		return 0
+	end
+	if curController ~= ARGV[1] then
+		return 0
+	end
+	local curOwner = redis.call('HGET', key, 'controller_owner') or ''
+	if curOwner ~= ARGV[2] then
+		return 0
+	end
+	local initialSettled = '1'
+	if closeToken ~= '' then
+		initialSettled = '0'
+	end
+	redis.call('HSET', key, 'controller', 'closed', 'controller_owner', '', 'close_token', closeToken, 'settled', initialSettled)
+	redis.call('EXPIRE', key, ARGV[3])
+	return 1
+`)
+
+var markLiveCallSettledScript = redis.NewScript(`
+	local key = KEYS[1]
+	local closeToken = ARGV[1] or ''
+	if redis.call('EXISTS', key) == 0 then
+		return 0
+	end
+	if redis.call('HGET', key, 'controller') ~= 'closed' then
+		return 0
+	end
+	if closeToken ~= '' and (redis.call('HGET', key, 'close_token') or '') ~= closeToken then
+		return 0
+	end
+	redis.call('HSET', key, 'settled', '1')
 	return 1
 `)
 
@@ -559,6 +631,8 @@ func (c *gatewayCache) GetLiveCall(ctx context.Context, callHash string) (*servi
 		ExpiresAt:             expiresAt,
 		Controller:            values["controller"],
 		ControllerOwner:       values["controller_owner"],
+		CloseToken:            values["close_token"],
+		Settled:               values["settled"] == "1",
 		UserAgent:             values["user_agent"],
 		IPAddress:             values["ip_address"],
 		InboundEndpoint:       values["inbound_endpoint"],
@@ -585,6 +659,25 @@ func (c *gatewayCache) ReleaseLiveController(ctx context.Context, callHash, owne
 }
 
 func (c *gatewayCache) MarkLiveCallClosed(ctx context.Context, callHash string, ttl time.Duration) (bool, error) {
-	result, err := markLiveCallClosedScript.Run(ctx, c.rdb, []string{liveCallKey(callHash)}, int64(ttl.Seconds())).Int()
+	result, err := markLiveCallClosedScript.Run(ctx, c.rdb, []string{liveCallKey(callHash)}, int64(ttl.Seconds()), "").Int()
 	return result == 1, err
+}
+
+func (c *gatewayCache) MarkLiveCallClosedWithToken(ctx context.Context, callHash, closeToken string, ttl time.Duration) (bool, error) {
+	result, err := markLiveCallClosedScript.Run(ctx, c.rdb, []string{liveCallKey(callHash)}, int64(ttl.Seconds()), closeToken).Int()
+	return result == 1, err
+}
+
+func (c *gatewayCache) CloseLiveCallAsOwner(ctx context.Context, callHash, expectedController, owner string, ttl time.Duration) (bool, error) {
+	result, err := closeLiveCallAsOwnerScript.Run(ctx, c.rdb, []string{liveCallKey(callHash)}, expectedController, owner, int64(ttl.Seconds()), "").Int()
+	return result == 1, err
+}
+
+func (c *gatewayCache) CloseLiveCallWithToken(ctx context.Context, callHash, expectedController, owner, closeToken string, ttl time.Duration) (bool, error) {
+	result, err := closeLiveCallAsOwnerScript.Run(ctx, c.rdb, []string{liveCallKey(callHash)}, expectedController, owner, int64(ttl.Seconds()), closeToken).Int()
+	return result == 1, err
+}
+
+func (c *gatewayCache) MarkLiveCallSettled(ctx context.Context, callHash, closeToken string) error {
+	return markLiveCallSettledScript.Run(ctx, c.rdb, []string{liveCallKey(callHash)}, closeToken).Err()
 }

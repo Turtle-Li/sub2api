@@ -26,10 +26,15 @@ const (
 	defaultLiveMaxSessionDuration = time.Hour
 	liveLeaseRefreshInterval      = 20 * time.Second
 	liveRedisOperationTimeout     = 3 * time.Second
-	liveClosedRecordTTL           = 24 * time.Hour
-	liveObserverPollInterval      = 250 * time.Millisecond
-	liveObserverStoreRetryLimit   = 5
-	liveUpstreamBodyLimit         = 2 << 20
+	// R10-H1 / R11-H1: worst-case tracked WS exit across ALL paths (in-flight refreshLiveLease
+	// OR ReleaseLiveController <= 0.7s + session.close <= 0.2s + finalize budget 1.2s +
+	// usageLogCreateCancelWait 2.0s) = 4.1s, strictly under Phase 0's 5.0s budget.
+	liveReleaseOperationTimeout = 700 * time.Millisecond
+	liveShutdownFinalizeBudget  = 1200 * time.Millisecond
+	liveClosedRecordTTL         = 24 * time.Hour
+	liveObserverPollInterval    = 250 * time.Millisecond
+	liveObserverStoreRetryLimit = 5
+	liveUpstreamBodyLimit       = 2 << 20
 )
 
 // liveObserverStoreRetryInterval 是 var 以便测试缩短 store 报错的重试等待。
@@ -443,24 +448,40 @@ func (s *OpenAIGatewayService) liveSidebandHeaders(
 	return headers, nil
 }
 
-func (s *OpenAIGatewayService) dialLiveSideband(ctx context.Context, record *LiveCallRecord) (liveFrameConn, error) {
+// LiveSidebandDial opens the transport using the prepared account and credentials.
+type LiveSidebandDial func(context.Context) (liveFrameConn, error)
+
+// PrepareLiveSidebandDial resolves the account, credentials and egress before
+// WebSocket admission. OAuth may synchronously persist a rotated credential
+// even after cancellation; the admitted socket must only wait on the dial I/O.
+func (s *OpenAIGatewayService) PrepareLiveSidebandDial(ctx context.Context, record *LiveCallRecord) LiveSidebandDial {
+	failed := func(err error) LiveSidebandDial {
+		return func(context.Context) (liveFrameConn, error) { return nil, err }
+	}
 	account, err := s.accountRepo.GetByID(ctx, record.AccountID)
 	if err != nil {
-		return nil, err
+		return failed(err)
 	}
 	if account == nil || !account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityLive) {
-		return nil, ErrLiveUnavailable
+		return failed(ErrLiveUnavailable)
 	}
 	headers, err := s.liveSidebandHeaders(ctx, account, record)
 	if err != nil {
-		return nil, err
+		return failed(err)
 	}
 	target := strings.TrimRight(chatGPTLiveSidebandBaseURL, "/") + "/" + url.PathEscape(record.CallID)
 	proxyURL, err := ResolveAccountProxyURL(account)
 	if err != nil {
-		return nil, err
+		return failed(err)
 	}
-	conn, status, _, err := s.getOpenAIWSPassthroughDialer().Dial(ctx, target, headers, proxyURL)
+	dialer := s.getOpenAIWSPassthroughDialer()
+	return func(ctx context.Context) (liveFrameConn, error) {
+		return dialPreparedLiveSideband(ctx, dialer, target, headers, proxyURL)
+	}
+}
+
+func dialPreparedLiveSideband(ctx context.Context, dialer openAIWSClientDialer, target string, headers http.Header, proxyURL string) (liveFrameConn, error) {
+	conn, status, _, err := dialer.Dial(ctx, target, headers, proxyURL)
 	if err != nil {
 		return nil, fmt.Errorf("dial live sideband (status %d): %w", status, err)
 	}
@@ -502,8 +523,9 @@ func (s *OpenAIGatewayService) ProxyLiveSideband(
 	ctx context.Context,
 	record *LiveCallRecord,
 	downstream *coderws.Conn,
+	dial LiveSidebandDial,
 ) error {
-	if record == nil || downstream == nil {
+	if record == nil || downstream == nil || dial == nil {
 		return ErrLiveCallNotFound
 	}
 	store, err := s.liveStore()
@@ -511,8 +533,25 @@ func (s *OpenAIGatewayService) ProxyLiveSideband(
 		return err
 	}
 	owner := uuid.NewString()
-	claimed, err := store.ClaimLiveController(ctx, record.CallHash, LiveControllerProxy, owner)
+	claimCtx, claimCancel := context.WithTimeout(ctx, liveReleaseOperationTimeout)
+	claimed, err := store.ClaimLiveController(claimCtx, record.CallHash, LiveControllerProxy, owner)
+	claimCancel()
 	if err != nil {
+		// A lost Redis reply can leave proxy(owner) committed. Only compensate
+		// that exact owner: unlike a confirmed claim followed by release, this
+		// path has no right to close pending or a peer's active controller.
+		if _, ok := store.(liveCallTokenCloseStore); !ok {
+			return fmt.Errorf("%w: cannot reconcile live controller claim: %w", ErrLiveFinalizeFailed, err)
+		}
+		budgetCtx, cancel := context.WithTimeout(context.Background(), liveShutdownFinalizeBudget)
+		defer cancel()
+		_, finErr := s.tryFinalizeLiveCallWithinBudget(budgetCtx, record, LiveControllerProxy, owner, "claim:"+owner)
+		if finErr != nil {
+			err = errors.Join(err, ErrLiveFinalizeFailed, finErr)
+		}
+		if isLiveShuttingDown(ctx) {
+			return errors.Join(ErrLiveServerShuttingDown, err)
+		}
 		return err
 	}
 	if !claimed {
@@ -520,14 +559,19 @@ func (s *OpenAIGatewayService) ProxyLiveSideband(
 	}
 
 	// observer 轮询到接管状态后会关闭旧控制连接；同一个 call 可重新加入。
-	time.Sleep(liveObserverPollInterval)
-	upstream, err := s.dialLiveSideband(ctx, record)
-	if err != nil {
-		_, _ = store.ReleaseLiveController(context.Background(), record.CallHash, owner)
-		go s.observeLiveCall(record)
-		return err
+	select {
+	case <-time.After(liveObserverPollInterval):
+	case <-ctx.Done():
+		return s.handoffOrFinalizeLiveSideband(ctx, store, record, owner, context.Cause(ctx), nil)
 	}
-	defer func() { _ = upstream.Close() }()
+	upstream, err := dial(ctx)
+	if err != nil {
+		return s.handoffOrFinalizeLiveSideband(ctx, store, record, owner, err, nil)
+	}
+	// R7-H2: always tear down the upstream WebSocket with CloseNow() (application-level
+	// session.close is already sent explicitly above when needed) so a silent upstream
+	// can NEVER stall defer upstream.Close() in a 5s+5s Close() handshake across Phase 0.
+	defer closeLiveUpstreamNow(upstream)
 	downstream.SetReadLimit(openAIWSMessageReadLimitBytes)
 
 	proxyCtx, cancel := context.WithCancel(ctx)
@@ -568,14 +612,424 @@ func (s *OpenAIGatewayService) ProxyLiveSideband(
 	}()
 
 	runErr := s.runLiveController(proxyCtx, record, upstream, errCh)
+	shuttingDown := errors.Is(runErr, ErrLiveServerShuttingDown) || isLiveShuttingDown(ctx)
+	if shuttingDown {
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		_ = upstream.WriteFrame(closeCtx, coderws.MessageText, []byte(`{"type":"session.close"}`))
+		closeCancel()
+		closeLiveUpstreamNow(upstream)
+	}
 	cancel()
-	_, _ = store.ReleaseLiveController(context.Background(), record.CallHash, owner)
-	if liveSessionEnded(runErr) || !time.Now().Before(record.ExpiresAt) {
-		s.finalizeLiveCall(record)
+
+	// M-2 / R10-H1 / R11-M2: on terminal or shutdown exit, ALWAYS use the bounded
+	// finalizeLiveCallOnShutdown path (1.2s budget + strict bounded DB write) AND
+	// unconditionally wrap any finErr with ErrLiveFinalizeFailed so the handler's
+	// wsDrain.mu-linearized finish() never misses a failure even if drain begins
+	// between this return and wsInFlight--.
+	if shuttingDown || liveSessionEnded(runErr) || !time.Now().Before(record.ExpiresAt) {
+		finErr := s.finalizeLiveCallOnShutdown(store, record, owner, LiveControllerProxy, owner, nil)
+		if shuttingDown || isLiveShuttingDown(ctx) {
+			if finErr != nil {
+				return fmt.Errorf("%w: %w: %w", ErrLiveServerShuttingDown, ErrLiveFinalizeFailed, finErr)
+			}
+			return ErrLiveServerShuttingDown
+		}
+		if finErr != nil {
+			if runErr != nil {
+				return fmt.Errorf("%w: %w: %w", runErr, ErrLiveFinalizeFailed, finErr)
+			}
+			return fmt.Errorf("%w: %w", ErrLiveFinalizeFailed, finErr)
+		}
 		return runErr
 	}
-	go s.observeLiveCall(record)
+
+	return s.handoffOrFinalizeLiveSideband(ctx, store, record, owner, runErr, func() { closeLiveUpstreamNow(upstream) })
+}
+
+// closeLiveUpstreamNow bypasses coder/websocket's blocking 5s+5s Close() handshake
+// during graceful shutdown so a silent upstream can never exhaust Phase 0's budget (R7-H2).
+func closeLiveUpstreamNow(conn liveFrameConn) {
+	if conn == nil {
+		return
+	}
+	if immediate, ok := conn.(interface{ CloseNow() error }); ok {
+		_ = immediate.CloseNow()
+		return
+	}
+	_ = conn.Close()
+}
+
+// handoffOrFinalizeLiveSideband unifies ALL non-terminal ProxyLiveSideband exit paths
+// (poll wait cancel, upstream dial failure, and transient relay errors) so every exit
+// honors the atomic wsDrain observer admission gate, checks ReleaseLiveController's
+// (released, relErr) accurately, disambiguates go-redis retry false-negatives, and
+// guarantees immediate upstream CloseNow() during shutdown (R7-H2 / R7-H3 / R7-H4).
+func (s *OpenAIGatewayService) handoffOrFinalizeLiveSideband(
+	ctx context.Context,
+	store LiveCallStore,
+	record *LiveCallRecord,
+	owner string,
+	runErr error,
+	closeImmediateFn func(),
+) error {
+	closeUpstream := func() {
+		if closeImmediateFn != nil {
+			closeImmediateFn()
+		}
+	}
+	if isLiveShuttingDown(ctx) {
+		closeUpstream()
+		if finErr := s.finalizeLiveCallOnShutdown(store, record, owner, LiveControllerProxy, owner, nil); finErr != nil {
+			return fmt.Errorf("%w: %w: %w", ErrLiveServerShuttingDown, ErrLiveFinalizeFailed, finErr)
+		}
+		return ErrLiveServerShuttingDown
+	}
+
+	// R8-H1 / R9-H1 / R9-M2 / R11-H1: run bounded ReleaseLiveController (with up to 2 short
+	// in-flight retries on transient non-shutdown Redis blips) INSIDE the tracked WS
+	// session goroutine (wsInFlight >= 1) so shutdown NEVER strands an untracked async
+	// retry goroutine with a record stuck in proxy(owner). Every attempt uses a <=0.7s
+	// context that aborts immediately on shutdownCh; combined with session.close (0.2s),
+	// finalize budget (1.2s), and usageLogCreateCancelWait (2.0s), worst-case exit stays
+	// strictly under Phase 0's 5.0s budget (0.7s + 0.2s + 1.2s + 2.0s = 4.1s).
+	var released bool
+	var relErr error
+	const maxReleaseAttempts = 3
+	for attempt := 0; attempt < maxReleaseAttempts; attempt++ {
+		if isLiveShuttingDown(ctx) {
+			closeUpstream()
+			if finErr := s.finalizeLiveCallOnShutdown(store, record, owner, LiveControllerProxy, owner, relErr); finErr != nil {
+				return fmt.Errorf("%w: %w: %w", ErrLiveServerShuttingDown, ErrLiveFinalizeFailed, finErr)
+			}
+			return ErrLiveServerShuttingDown
+		}
+		releaseCtx, releaseCancel := liveReleaseContext(ctx)
+		released, relErr = store.ReleaseLiveController(releaseCtx, record.CallHash, owner)
+		releaseCancel()
+		if relErr == nil {
+			break
+		}
+		if isLiveShuttingDown(ctx) || attempt == maxReleaseAttempts-1 {
+			break
+		}
+		timer := time.NewTimer(50 * time.Millisecond)
+		select {
+		case <-timer.C:
+		case <-liveShutdownChannel(ctx):
+			timer.Stop()
+		}
+	}
+
+	wrapFallbackResult := func(shuttingDownBefore bool, finErr error) error {
+		if shuttingDownBefore || isLiveShuttingDown(ctx) {
+			closeUpstream()
+			if finErr != nil {
+				return fmt.Errorf("%w: %w: %w", ErrLiveServerShuttingDown, ErrLiveFinalizeFailed, finErr)
+			}
+			return ErrLiveServerShuttingDown
+		}
+		if finErr != nil {
+			if runErr != nil {
+				return fmt.Errorf("%w: %w: %w", runErr, ErrLiveFinalizeFailed, finErr)
+			}
+			return fmt.Errorf("%w: %w", ErrLiveFinalizeFailed, finErr)
+		}
+		return runErr
+	}
+
+	if relErr != nil {
+		// ReleaseLiveController failed across bounded retries: record may still be
+		// proxy(owner) OR already pending. Finalize synchronously while still tracked
+		// under wsInFlight >= 1, and unconditionally surface any finalize error with
+		// ErrLiveFinalizeFailed so finishWSSession() records it atomically if draining (R11-M2).
+		shuttingDownBefore := isLiveShuttingDown(ctx) || !trySpawnLiveObserver(ctx, nil)
+		if shuttingDownBefore {
+			closeUpstream()
+		}
+		finErr := s.finalizeLiveCallOnShutdown(store, record, owner, LiveControllerProxy, owner, relErr)
+		return wrapFallbackResult(shuttingDownBefore, finErr)
+	}
+
+	if !released {
+		// R7-H4: ReleaseLiveController returning (false, nil) does NOT prove another peer
+		// took over — a go-redis retry after the first Lua already moved proxy(owner)->pending
+		// also returns (false, nil). Inspect actual Redis state before deciding.
+		checkCtx, cancel := liveReleaseContext(ctx)
+		current, getErr := store.GetLiveCall(checkCtx, record.CallHash)
+		cancel()
+		if getErr != nil {
+			if errors.Is(getErr, ErrLiveCallNotFound) {
+				if isLiveShuttingDown(ctx) {
+					closeUpstream()
+					return ErrLiveServerShuttingDown
+				}
+				return runErr
+			}
+			shuttingDownBefore := isLiveShuttingDown(ctx) || !trySpawnLiveObserver(ctx, nil)
+			if shuttingDownBefore {
+				closeUpstream()
+			}
+			finErr := s.finalizeLiveCallOnShutdown(store, record, owner, LiveControllerProxy, owner, getErr)
+			return wrapFallbackResult(shuttingDownBefore, finErr)
+		}
+		if liveCallOwnedByPeerOrClosed(current, owner) {
+			if isLiveShuttingDown(ctx) {
+				closeUpstream()
+				return ErrLiveServerShuttingDown
+			}
+			return runErr
+		}
+		if current.Controller == LiveControllerProxy && current.ControllerOwner == owner {
+			// Still owned by us despite release=false: finalize synchronously instead of
+			// spawning an observer that cannot claim proxy(owner).
+			shuttingDownBefore := isLiveShuttingDown(ctx) || !trySpawnLiveObserver(ctx, nil)
+			if shuttingDownBefore {
+				closeUpstream()
+			}
+			finErr := s.finalizeLiveCallOnShutdown(store, record, owner, LiveControllerProxy, owner, errors.New("live controller remained owned after release returned false"))
+			return wrapFallbackResult(shuttingDownBefore, finErr)
+		}
+		if current.Controller == LiveControllerClosed && !current.Settled && current.CloseToken != "" {
+			// R9-H2 / R10-M2 / R11-M2: an unsettled closed record must be compensated, never ignored.
+			finErr := s.finalizeLiveCallOnShutdown(store, record, owner, LiveControllerProxy, owner, nil)
+			return wrapFallbackResult(false, finErr)
+		}
+		// current.Controller == LiveControllerPending (e.g. go-redis retry): fall through
+		// to the exact same gated observer/shutdown-finalize path as released == true.
+	}
+
+	// Record is confirmed pending: atomically gate observer spawn under wsDrain.mu.
+	if !trySpawnLiveObserver(ctx, func() { go s.observeLiveCall(record) }) {
+		closeUpstream()
+		if finErr := s.finalizeLiveCallOnShutdown(store, record, owner, LiveControllerPending, "", nil); finErr != nil {
+			return fmt.Errorf("%w: %w: %w", ErrLiveServerShuttingDown, ErrLiveFinalizeFailed, finErr)
+		}
+		return ErrLiveServerShuttingDown
+	}
 	return runErr
+}
+
+func liveCallOwnedByPeerOrClosed(current *LiveCallRecord, owner string) bool {
+	if current == nil {
+		return true
+	}
+	if current.Controller == LiveControllerClosed {
+		// R8-H2 / R9-H2: a closed record with CloseToken != "" and Settled == false
+		// indicates an unfinished settlement (e.g. a prior close CAS committed on Redis
+		// then timed out before releasing the lease / writing usage log). NEVER treat
+		// it as cleanly settled regardless of which caller or closeToken inspects it!
+		if current.CloseToken != "" && !current.Settled {
+			return false
+		}
+		return true
+	}
+	if current.Controller == LiveControllerObserver {
+		return true
+	}
+	return current.Controller == LiveControllerProxy && current.ControllerOwner != "" && current.ControllerOwner != owner
+}
+
+// finalizeLiveCallOnShutdown closes using a caller-scoped idempotent closeToken
+// within a single shared liveShutdownFinalizeBudget (1.2s; 1.2s + 2.0s batcher wait << Phase 0's 5s budget).
+// Both Redis and DB writes strictly inherit budgetCtx (never detached 15s windows).
+// If CloseLiveCallWithToken commits closed+settled='0' on Redis and loses the reply:
+//   - while budgetCtx still has time, an immediate retry re-enters via settled=='0';
+//   - if budgetCtx expires, this call surfaces ErrLiveFinalizeFailed AND leaves
+//     settled=='0' in Redis so any subsequent caller (even with a different token)
+//     can take over idempotent lease release + usage-log persistence until settled=='1' (R8-H2 / R9-H1 / R9-H2).
+func (s *OpenAIGatewayService) finalizeLiveCallOnShutdown(
+	store LiveCallStore,
+	record *LiveCallRecord,
+	owner string,
+	expectedController string,
+	expectedOwner string,
+	priorErr error,
+) error {
+	budgetCtx, budgetCancel := context.WithTimeout(context.Background(), liveShutdownFinalizeBudget)
+	defer budgetCancel()
+
+	closeToken := "shutdown:" + owner + ":" + uuid.NewString()
+	closed, err := s.tryFinalizeLiveCallWithinBudget(budgetCtx, record, expectedController, expectedOwner, closeToken)
+	if err != nil {
+		return err
+	}
+	if closed {
+		return nil
+	}
+	// If expected was pending and CAS missed, check whether record is still proxy(owner)
+	// or vice versa (or closed+settled='0') before declaring a clean peer takeover.
+	altController, altOwner := LiveControllerPending, ""
+	if expectedController == LiveControllerPending {
+		altController, altOwner = LiveControllerProxy, owner
+	}
+	closed, err = s.finalizeLiveCallWithOutcomeContext(budgetCtx, record, altController, altOwner, closeToken, true)
+	if err != nil {
+		return err
+	}
+	if closed {
+		return nil
+	}
+	current, getErr := store.GetLiveCall(budgetCtx, record.CallHash)
+	if getErr != nil {
+		if errors.Is(getErr, ErrLiveCallNotFound) {
+			return nil
+		}
+		if priorErr != nil {
+			return errors.Join(priorErr, getErr)
+		}
+		return getErr
+	}
+	if liveCallOwnedByPeerOrClosed(current, owner) {
+		return nil
+	}
+	if priorErr != nil {
+		return fmt.Errorf("live call remained unclosed or unsettled (controller=%s settled=%v): %w", current.Controller, current.Settled, priorErr)
+	}
+	return fmt.Errorf("live call remained unclosed or unsettled (controller=%s settled=%v)", current.Controller, current.Settled)
+}
+
+func (s *OpenAIGatewayService) tryFinalizeLiveCallWithinBudget(ctx context.Context, record *LiveCallRecord, controller, owner, closeToken string) (bool, error) {
+	closed, err := s.finalizeLiveCallWithOutcomeContext(ctx, record, controller, owner, closeToken, true)
+	if err == nil || ctx.Err() != nil {
+		return closed, err
+	}
+	// Retry once with the same token if a close or settlement reply was lost.
+	retryClosed, retryErr := s.finalizeLiveCallWithOutcomeContext(ctx, record, controller, owner, closeToken, true)
+	if retryErr != nil || retryClosed {
+		return retryClosed, retryErr
+	}
+	return closed, err
+}
+
+type liveObserverGateKey struct{}
+type liveShutdownSignalKey struct{}
+
+// WithLiveObserverGate binds an atomic admission callback (invoked under the
+// gateway wsDrain mutex) that runs spawn ONLY while shutdown draining has not
+// started, returning false once drain begins (M-2).
+func WithLiveObserverGate(ctx context.Context, admit func(spawn func()) bool) context.Context {
+	if ctx == nil || admit == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, liveObserverGateKey{}, admit)
+}
+
+// WithLiveShutdownSignal binds a broadcast channel that closes immediately when
+// gateway shutdown draining begins so in-flight Live handoff Redis calls abort
+// promptly within Phase 0's budget (R8-H1).
+func WithLiveShutdownSignal(ctx context.Context, ch <-chan struct{}) context.Context {
+	if ctx == nil || ch == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, liveShutdownSignalKey{}, ch)
+}
+
+func liveShutdownChannel(ctx context.Context) <-chan struct{} {
+	if ctx == nil {
+		return nil
+	}
+	if ch, ok := ctx.Value(liveShutdownSignalKey{}).(<-chan struct{}); ok {
+		return ch
+	}
+	return nil
+}
+
+func isLiveShuttingDown(ctx context.Context) bool {
+	if errors.Is(context.Cause(ctx), ErrLiveServerShuttingDown) {
+		return true
+	}
+	if ch := liveShutdownChannel(ctx); ch != nil {
+		select {
+		case <-ch:
+			return true
+		default:
+		}
+	}
+	return false
+}
+
+// liveReleaseContext creates a bounded context (liveReleaseOperationTimeout) that
+// is independent of non-shutdown client disconnect cancellation (so normal handoff
+// can still release the controller) yet cancels immediately if shutdown begins (R8-H1).
+func liveReleaseContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	opCtx, cancel := context.WithTimeout(context.Background(), liveReleaseOperationTimeout)
+	if isLiveShuttingDown(ctx) {
+		cancel()
+		return opCtx, cancel
+	}
+	stopAfter := func() bool { return false }
+	if ctx != nil && ctx.Err() == nil {
+		stopAfter = context.AfterFunc(ctx, func() {
+			if errors.Is(context.Cause(ctx), ErrLiveServerShuttingDown) {
+				cancel()
+			}
+		})
+	}
+	shutdownCh := liveShutdownChannel(ctx)
+	var doneWatch chan struct{}
+	if shutdownCh != nil {
+		doneWatch = make(chan struct{})
+		go func() {
+			select {
+			case <-shutdownCh:
+				cancel()
+			case <-doneWatch:
+			}
+		}()
+	}
+	cleanup := func() {
+		stopAfter()
+		if doneWatch != nil {
+			close(doneWatch)
+		}
+		cancel()
+	}
+	return opCtx, cleanup
+}
+
+func trySpawnLiveObserver(ctx context.Context, spawn func()) bool {
+	if isLiveShuttingDown(ctx) {
+		return false
+	}
+	if ctx != nil {
+		if admit, ok := ctx.Value(liveObserverGateKey{}).(func(func()) bool); ok && admit != nil {
+			return admit(spawn)
+		}
+	}
+	if spawn != nil {
+		spawn()
+	}
+	return true
+}
+
+func (s *OpenAIGatewayService) finalizeLiveCallAfterAmbiguousRelease(record *LiveCallRecord, owner string, releaseErr error) error {
+	store, storeErr := s.liveStore()
+	if storeErr != nil {
+		return errors.Join(releaseErr, storeErr)
+	}
+	return s.finalizeLiveCallOnShutdown(store, record, owner, LiveControllerProxy, owner, releaseErr)
+}
+
+// ErrLiveServerShuttingDown signals that the gateway process is shutting down
+// and an active Live sideband session must finalize synchronously (write usage
+// log and release Redis live leases) instead of spawning a background observer (M-2).
+var ErrLiveServerShuttingDown = errors.New("live server shutting down")
+
+// ErrLiveFinalizeFailed marks a terminal Live finalization error (Redis close,
+// lease release, or usage log persistence failure) so shutdown drain can fail closed (M-2).
+var ErrLiveFinalizeFailed = errors.New("live finalize failed")
+
+type liveCallOwnerCloseStore interface {
+	CloseLiveCallAsOwner(ctx context.Context, callHash, expectedController, owner string, ttl time.Duration) (bool, error)
+}
+
+type liveCallTokenCloseStore interface {
+	CloseLiveCallWithToken(ctx context.Context, callHash, expectedController, owner, closeToken string, ttl time.Duration) (bool, error)
+	MarkLiveCallSettled(ctx context.Context, callHash, closeToken string) error
+}
+
+type liveCallMarkClosedTokenStore interface {
+	MarkLiveCallClosedWithToken(ctx context.Context, callHash, closeToken string, ttl time.Duration) (bool, error)
 }
 
 // liveSessionEnded 判断控制连接的退出原因是否意味着会话已终结（应 finalize：写
@@ -587,6 +1041,7 @@ func (s *OpenAIGatewayService) ProxyLiveSideband(
 func liveSessionEnded(err error) bool {
 	return errors.Is(err, ErrLiveCallNotFound) ||
 		errors.Is(err, ErrLiveUnavailable) ||
+		errors.Is(err, ErrLiveServerShuttingDown) ||
 		errors.Is(err, context.DeadlineExceeded)
 }
 
@@ -607,12 +1062,12 @@ func (s *OpenAIGatewayService) runLiveController(
 		case err := <-errCh:
 			return err
 		case <-maxTimer.C:
-			closeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			closeCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
 			_ = upstream.WriteFrame(closeCtx, coderws.MessageText, []byte(`{"type":"session.close"}`))
 			cancel()
 			return context.DeadlineExceeded
 		case <-refreshTicker.C:
-			if !s.refreshLiveLease(record) {
+			if !s.refreshLiveLeaseContext(ctx, record) {
 				return ErrLiveUnavailable
 			}
 		}
@@ -666,7 +1121,8 @@ func (s *OpenAIGatewayService) observeLiveCall(record *LiveCallRecord) {
 			s.finalizeLiveCall(record)
 			return
 		}
-		upstream, dialErr := s.dialLiveSideband(context.Background(), record)
+		ctx := context.Background()
+		upstream, dialErr := s.PrepareLiveSidebandDial(ctx, record)(ctx)
 		if dialErr != nil {
 			if !s.waitForLiveObserverRetry(record) {
 				return
@@ -783,43 +1239,111 @@ func (s *OpenAIGatewayService) finalizeLiveCallAfterExpiry(record *LiveCallRecor
 }
 
 func (s *OpenAIGatewayService) refreshLiveLease(record *LiveCallRecord) bool {
+	return s.refreshLiveLeaseContext(context.Background(), record)
+}
+
+// refreshLiveLeaseContext bounds each in-flight lease refresh by
+// liveReleaseOperationTimeout (0.7s) AND inherits proxyCtx cancellation so a
+// slow Redis refresh during SIGTERM can never push tracked WS exit past Phase 0's
+// 5s shutdown budget (R11-H1).
+func (s *OpenAIGatewayService) refreshLiveLeaseContext(parent context.Context, record *LiveCallRecord) bool {
 	cache, err := s.liveConcurrencyCache()
 	if err != nil {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), liveRedisOperationTimeout)
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, liveReleaseOperationTimeout)
 	defer cancel()
 	refreshed, err := cache.RefreshLiveLease(ctx, record.AccountID, record.UserID, record.APIKeyID, record.LeaseID)
 	return err == nil && refreshed
 }
 
 func (s *OpenAIGatewayService) releaseLiveLease(accountID, userID, apiKeyID int64, leaseID string) {
-	cache, err := s.liveConcurrencyCache()
-	if err != nil {
-		return
-	}
+	_ = s.releaseLiveLeaseWithErr(accountID, userID, apiKeyID, leaseID)
+}
+
+func (s *OpenAIGatewayService) releaseLiveLeaseWithErr(accountID, userID, apiKeyID int64, leaseID string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), liveRedisOperationTimeout)
 	defer cancel()
-	_ = cache.ReleaseLiveLease(ctx, accountID, userID, apiKeyID, leaseID)
+	return s.releaseLiveLeaseWithErrContext(ctx, accountID, userID, apiKeyID, leaseID)
+}
+
+func (s *OpenAIGatewayService) releaseLiveLeaseWithErrContext(ctx context.Context, accountID, userID, apiKeyID int64, leaseID string) error {
+	cache, err := s.liveConcurrencyCache()
+	if err != nil {
+		return nil
+	}
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), liveRedisOperationTimeout)
+		defer cancel()
+	}
+	return cache.ReleaseLiveLease(ctx, accountID, userID, apiKeyID, leaseID)
 }
 
 func (s *OpenAIGatewayService) finalizeLiveCall(record *LiveCallRecord) {
+	_ = s.finalizeLiveCallWithError(record, "", "")
+}
+
+func (s *OpenAIGatewayService) finalizeLiveCallWithError(record *LiveCallRecord, expectedController, expectedOwner string) error {
+	_, err := s.finalizeLiveCallWithOutcome(record, expectedController, expectedOwner)
+	return err
+}
+
+func (s *OpenAIGatewayService) finalizeLiveCallWithOutcome(record *LiveCallRecord, expectedController, expectedOwner string) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), liveRedisOperationTimeout)
+	defer cancel()
+	closeToken := "close:" + uuid.NewString()
+	return s.finalizeLiveCallWithOutcomeContext(ctx, record, expectedController, expectedOwner, closeToken, false)
+}
+
+func (s *OpenAIGatewayService) finalizeLiveCallWithOutcomeContext(opCtx context.Context, record *LiveCallRecord, expectedController, expectedOwner, closeToken string, strictBudget bool) (bool, error) {
 	if record == nil {
-		return
+		return false, nil
 	}
 	store, err := s.liveStore()
 	if err != nil {
-		return
+		return false, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), liveRedisOperationTimeout)
-	first, err := store.MarkLiveCallClosed(ctx, record.CallHash, liveClosedRecordTTL)
-	cancel()
-	if err != nil || !first {
-		return
+	if opCtx == nil {
+		var cancel context.CancelFunc
+		opCtx, cancel = context.WithTimeout(context.Background(), liveRedisOperationTimeout)
+		defer cancel()
 	}
-	s.releaseLiveLease(record.AccountID, record.UserID, record.APIKeyID, record.LeaseID)
+	var first bool
+	tokenStore, hasTokenStore := store.(liveCallTokenCloseStore)
+	if expectedController != "" {
+		if hasTokenStore && closeToken != "" {
+			first, err = tokenStore.CloseLiveCallWithToken(opCtx, record.CallHash, expectedController, expectedOwner, closeToken, liveClosedRecordTTL)
+		} else if ownerStore, ok := store.(liveCallOwnerCloseStore); ok {
+			first, err = ownerStore.CloseLiveCallAsOwner(opCtx, record.CallHash, expectedController, expectedOwner, liveClosedRecordTTL)
+		} else {
+			first, err = store.MarkLiveCallClosed(opCtx, record.CallHash, liveClosedRecordTTL)
+		}
+	} else {
+		if markTokenStore, ok := store.(liveCallMarkClosedTokenStore); ok && closeToken != "" {
+			first, err = markTokenStore.MarkLiveCallClosedWithToken(opCtx, record.CallHash, closeToken, liveClosedRecordTTL)
+		} else {
+			first, err = store.MarkLiveCallClosed(opCtx, record.CallHash, liveClosedRecordTTL)
+		}
+	}
+	if err != nil {
+		return false, fmt.Errorf("mark live call closed: %w", err)
+	}
+	if !first {
+		return false, nil
+	}
+	var errs []error
+	if leaseErr := s.releaseLiveLeaseWithErrContext(opCtx, record.AccountID, record.UserID, record.APIKeyID, record.LeaseID); leaseErr != nil {
+		errs = append(errs, fmt.Errorf("release live lease: %w", leaseErr))
+	}
 	if s.usageLogRepo == nil {
-		return
+		if len(errs) == 0 && hasTokenStore && closeToken != "" {
+			_ = tokenStore.MarkLiveCallSettled(opCtx, record.CallHash, closeToken)
+		}
+		return true, errors.Join(errs...)
 	}
 	duration := int(time.Since(record.CreatedAt).Milliseconds())
 	if duration < 0 {
@@ -833,15 +1357,7 @@ func (s *OpenAIGatewayService) finalizeLiveCall(record *LiveCallRecord) {
 	if record.SubscriptionID > 0 {
 		billingType = BillingTypeSubscription
 	}
-	// TODO(billing): Live 会话目前不计费：TotalCost/ActualCost 恒为 0，完全绕过
-	// recordUsageCore/applyUsageBilling，余额模式下极低余额也能反复开启最长
-	// liveMaxSessionDuration 的会话。若确认按时长计费，应在此接入计费管道；
-	// 若确认有意免费，删除本注释即可（零值行为由
-	// TestFinalizeLiveCallIsIdempotentAndWritesZeroUsage 锁定）。
-	//
-	// 这是该会话唯一一次落库机会（MarkLiveCallClosed 已标记 first），失败即永久
-	// 丢失，因此走带日志与同步兜底的 writeUsageLogBestEffort（issue #3656）。
-	writeUsageLogBestEffort(context.Background(), s.usageLogRepo, &UsageLog{
+	usageLogEntry := &UsageLog{
 		UserID:           record.UserID,
 		APIKeyID:         record.APIKeyID,
 		AccountID:        record.AccountID,
@@ -859,5 +1375,27 @@ func (s *OpenAIGatewayService) finalizeLiveCall(record *LiveCallRecord) {
 		InboundEndpoint:  &inboundEndpoint,
 		UpstreamEndpoint: &upstreamEndpoint,
 		CreatedAt:        record.CreatedAt,
-	}, "service.openai_live")
+	}
+	// TODO(billing): Live 会话目前不计费：TotalCost/ActualCost 恒为 0，完全绕过
+	// recordUsageCore/applyUsageBilling，余额模式下极低余额也能反复开启最长
+	// liveMaxSessionDuration 的会话。若确认按时长计费，应在此接入计费管道；
+	// 若确认有意免费，删除本注释即可（零值行为由
+	// TestFinalizeLiveCallIsIdempotentAndWritesZeroUsage 锁定）。
+	//
+	// 这是该会话唯一一次落库机会（MarkLiveCallClosed/CloseLiveCallWithToken 已标记 first），失败即永久
+	// 丢失，因此走带日志与同步兜底的写入；停机路径严格使用 writeUsageLogWithBoundedContext
+	// 遵守 2.5s budgetCtx，绝不剥离 deadline 扩大到 15s 拖垮 Phase 0 的 5s 预算（R9-H1）。
+	var logErr error
+	if strictBudget {
+		logErr = writeUsageLogWithBoundedContext(opCtx, s.usageLogRepo, usageLogEntry, "service.openai_live")
+	} else {
+		logErr = writeUsageLogBestEffortWithErr(opCtx, s.usageLogRepo, usageLogEntry, "service.openai_live")
+	}
+	if logErr != nil {
+		errs = append(errs, fmt.Errorf("persist live usage log: %w", logErr))
+	}
+	if len(errs) == 0 && hasTokenStore && closeToken != "" {
+		_ = tokenStore.MarkLiveCallSettled(opCtx, record.CallHash, closeToken)
+	}
+	return true, errors.Join(errs...)
 }

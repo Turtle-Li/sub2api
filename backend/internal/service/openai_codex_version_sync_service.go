@@ -2,10 +2,14 @@ package service
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/runtimegate"
 )
 
 const (
@@ -37,9 +41,13 @@ type OpenAICodexVersionSyncService struct {
 	githubClient   GitHubReleaseClient
 	interval       time.Duration
 	leaderLock     *singletonJobLock
-	stopCh         chan struct{}
-	stopOnce       sync.Once
-	wg             sync.WaitGroup
+
+	mu      sync.Mutex
+	onTick  WorkerTickObserver
+	started bool
+	stopped bool
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
 }
 
 func NewOpenAICodexVersionSyncService(
@@ -53,7 +61,31 @@ func NewOpenAICodexVersionSyncService(
 		settingService: settingService,
 		githubClient:   githubClient,
 		interval:       interval,
-		stopCh:         make(chan struct{}),
+	}
+}
+
+func (s *OpenAICodexVersionSyncService) SetLeaderLock(cache LeaderLockCache, db *sql.DB) {
+	if s == nil {
+		return
+	}
+	s.leaderLock = newStrictSingletonJobLock(cache, db, "openai-codex-version-sync", 2*time.Minute)
+}
+
+func (s *OpenAICodexVersionSyncService) SetObserver(fn WorkerTickObserver) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.onTick = fn
+	s.mu.Unlock()
+}
+
+func (s *OpenAICodexVersionSyncService) notifyTick(outcome string, err error) {
+	s.mu.Lock()
+	fn := s.onTick
+	s.mu.Unlock()
+	if fn != nil {
+		fn(outcome, err)
 	}
 }
 
@@ -61,18 +93,30 @@ func (s *OpenAICodexVersionSyncService) Start() {
 	if s == nil || s.settingRepo == nil || s.githubClient == nil || s.interval <= 0 {
 		return
 	}
+	s.mu.Lock()
+	if s.started || s.stopped {
+		s.mu.Unlock()
+		return
+	}
+	runCtx, cancel := context.WithCancel(context.Background())
+	s.cancel = cancel
+	s.started = true
 	s.wg.Add(1)
+	s.mu.Unlock()
+
 	go func() {
 		defer s.wg.Done()
 		ticker := time.NewTicker(s.interval)
 		defer ticker.Stop()
 
-		s.runInitial()
+		if runCtx.Err() == nil {
+			s.runInitialWithContext(runCtx)
+		}
 		for {
 			select {
 			case <-ticker.C:
-				s.runOnce()
-			case <-s.stopCh:
+				s.runOnceWithContext(runCtx)
+			case <-runCtx.Done():
 				return
 			}
 		}
@@ -83,9 +127,13 @@ func (s *OpenAICodexVersionSyncService) Stop() {
 	if s == nil {
 		return
 	}
-	s.stopOnce.Do(func() {
-		close(s.stopCh)
-	})
+	s.mu.Lock()
+	s.stopped = true
+	cancel := s.cancel
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	s.wg.Wait()
 }
 
@@ -93,20 +141,38 @@ func (s *OpenAICodexVersionSyncService) Stop() {
 // 频繁重启、滚动发布或崩溃重启会让「启动即同步」放大成对 GitHub 的连续请求，
 // 而版本号是天级变化的，重启后没有立刻重新拉取的必要。
 func (s *OpenAICodexVersionSyncService) runInitial() {
-	if s.syncedWithinInterval() {
+	s.runInitialWithContext(context.Background())
+}
+
+func (s *OpenAICodexVersionSyncService) runInitialWithContext(parent context.Context) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	if parent.Err() != nil {
 		return
 	}
-	s.runOnce()
+	if !runtimegate.SharedWorkAllowed() {
+		s.notifyTick(string(lockOutcomeStandby), nil)
+		return
+	}
+	if s.syncedWithinInterval(parent) {
+		s.notifyTick("skipped_recent", nil)
+		return
+	}
+	s.runOnceWithContext(parent)
 }
 
 // syncedWithinInterval 判断已同步值是否仍在一个同步周期内。
 // 借设置行自身的 UpdatedAt 判断，无需额外记录时间戳的设置项。
 // 读取失败或尚无有效同步值时返回 false，让启动同步照常执行。
-func (s *OpenAICodexVersionSyncService) syncedWithinInterval() bool {
+func (s *OpenAICodexVersionSyncService) syncedWithinInterval(parent context.Context) bool {
 	if s.interval <= 0 {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), openAICodexVersionSyncTimeout)
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, openAICodexVersionSyncTimeout)
 	defer cancel()
 
 	setting, err := s.settingRepo.Get(ctx, SettingKeyOpenAICodexClientVersionSynced)
@@ -120,39 +186,61 @@ func (s *OpenAICodexVersionSyncService) syncedWithinInterval() bool {
 }
 
 func (s *OpenAICodexVersionSyncService) runOnce() {
-	ctx, cancel := context.WithTimeout(context.Background(), openAICodexVersionSyncTimeout)
+	s.runOnceWithContext(context.Background())
+}
+
+func (s *OpenAICodexVersionSyncService) runOnceWithContext(parent context.Context) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	if parent.Err() != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(parent, openAICodexVersionSyncTimeout)
 	defer cancel()
-	leaseCtx, release, acquired := s.leaderLock.try(ctx)
-	if !acquired {
+	leaseCtx, release, outcome, lockErr := s.leaderLock.tryWithOutcome(ctx)
+	if outcome != lockOutcomeAcquired {
+		s.notifyTick(string(outcome), lockErr)
 		return
 	}
 	defer release()
 	ctx = leaseCtx
 
 	if !s.autoSyncEnabled(ctx) {
+		s.notifyTick("skipped_disabled", nil)
 		return
 	}
 
-	latest := s.fetchLatestStableVersion(ctx)
+	latest, fetchErr := s.fetchLatestStableVersion(ctx)
+	if fetchErr != nil {
+		s.notifyTick("error", fetchErr)
+		return
+	}
 	if latest == "" {
+		s.notifyTick("error", fmt.Errorf("no stable release found for %s", openAICodexVersionSyncRepo))
 		return
 	}
 
 	current := NormalizeCodexClientVersion(s.currentSyncedVersion(ctx))
 	// 只向前推进：上游偶发返回旧数据或重新发布历史 tag 时不把已同步的版本号降级。
 	if current != "" && CompareVersions(latest, current) <= 0 {
+		s.notifyTick("success", nil)
 		return
 	}
 	if err := s.settingRepo.Set(ctx, SettingKeyOpenAICodexClientVersionSynced, latest); err != nil {
 		slog.Warn("openai_codex_version_sync_persist_failed", "version", latest, "error", err)
+		s.notifyTick("error", err)
 		return
 	}
-	s.settingService.InvalidateOpenAICodexClientVersionCache()
+	if s.settingService != nil {
+		s.settingService.InvalidateOpenAICodexClientVersionCache()
+	}
+	s.notifyTick("success", nil)
 	slog.Info("openai_codex_version_synced", "previous", current, "version", latest)
 }
 
-// fetchLatestStableVersion 取官方最新稳定版客户端版本号；取不到时返回空串，
-// 由调用方保持既有值（不清空、不降级），各失败分支自行落日志。
+// fetchLatestStableVersion 取官方最新稳定版客户端版本号；取不到或上游抓取失败时返回错误，
+// 由调用方保持既有值（不清空、不降级）并如实上报失败状态，各失败分支自行落日志。
 //
 // 主路径 /releases/latest：该端点本身就排除 draft 与 prerelease，直接给出最新正式发布，
 // 因此不受该仓库预发布密度的影响，也不需要为了「窗口里得有一条稳定版」而多拉数据——
@@ -162,25 +250,26 @@ func (s *OpenAICodexVersionSyncService) runOnce() {
 // （如 rusty-v8-*）某天发了正式 release 而成为 latest，主路径会被 rust-v 前缀过滤挡掉；
 // 此时必须扫一页 release 才能继续跟随官方版本，否则版本号会静默停更。
 // 两条路径共用同一套过滤（前缀 / draft / prerelease / 版本号形态），语义不会分叉。
-func (s *OpenAICodexVersionSyncService) fetchLatestStableVersion(ctx context.Context) string {
+func (s *OpenAICodexVersionSyncService) fetchLatestStableVersion(ctx context.Context) (string, error) {
 	release, err := s.githubClient.FetchLatestRelease(ctx, openAICodexVersionSyncRepo)
 	if err != nil {
 		slog.Warn("openai_codex_version_sync_latest_fetch_failed", "error", err)
 	} else if version := latestCodexStableReleaseVersion([]*GitHubRelease{release}); version != "" {
-		return version
+		return version, nil
 	}
 
 	// 主路径没拿到可用版本（抓取失败，或 latest 不是客户端 tag 家族的稳定版）。
-	releases, err := s.githubClient.FetchRecentReleases(ctx, openAICodexVersionSyncRepo, openAICodexVersionSyncPerPage)
-	if err != nil {
-		slog.Warn("openai_codex_version_sync_fetch_failed", "error", err)
-		return ""
+	releases, fallbackErr := s.githubClient.FetchRecentReleases(ctx, openAICodexVersionSyncRepo, openAICodexVersionSyncPerPage)
+	if fallbackErr != nil {
+		slog.Warn("openai_codex_version_sync_fetch_failed", "error", fallbackErr)
+		return "", fallbackErr
 	}
 	version := latestCodexStableReleaseVersion(releases)
 	if version == "" {
 		slog.Warn("openai_codex_version_sync_no_stable_release", "repo", openAICodexVersionSyncRepo)
+		return "", fmt.Errorf("no stable release found for %s", openAICodexVersionSyncRepo)
 	}
-	return version
+	return version, nil
 }
 
 // autoSyncEnabled 读取面板开关。缺失或空值视为开启，与设置默认值一致；

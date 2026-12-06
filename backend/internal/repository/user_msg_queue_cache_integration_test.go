@@ -4,6 +4,8 @@ package repository
 
 import (
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -174,4 +176,164 @@ func (s *UserMsgQueueCacheSuite) TestAcquireLockBusyPathMakesNoTTLLockReconcilab
 	require.EqualValues(s.T(), 0, exists, "queue is unblocked after reconcile")
 	_, err = s.rdb.ZScore(s.ctx, umqLockIndexKey, "706").Result()
 	require.ErrorIs(s.T(), err, redis.Nil)
+}
+
+func (s *UserMsgQueueCacheSuite) TestRemoveLockIndexMemberIfStalePreservesNewerReacquiredLock() {
+	nowMs, err := s.cache.GetCurrentTimeMs(s.ctx)
+	require.NoError(s.T(), err)
+
+	// Simulate another gateway re-acquiring the lock with a newer future score while
+	// an older sweep pass tries to remove the stale candidate observed at nowMs.
+	futureScore := float64(nowMs + 30_000)
+	require.NoError(s.T(), s.rdb.ZAdd(s.ctx, umqLockIndexKey, redis.Z{
+		Score:  futureScore,
+		Member: "707",
+	}).Err())
+
+	s.cache.removeLockIndexMemberIfStale(s.ctx, "707", nowMs)
+
+	score, err := s.rdb.ZScore(s.ctx, umqLockIndexKey, "707").Result()
+	require.NoError(s.T(), err, "newer re-acquired lock index entry must not be removed by stale sweep")
+	require.Equal(s.T(), futureScore, score)
+
+	// Once cutoff advances past futureScore, stale removal succeeds.
+	s.cache.removeLockIndexMemberIfStale(s.ctx, "707", nowMs+60_000)
+	_, err = s.rdb.ZScore(s.ctx, umqLockIndexKey, "707").Result()
+	require.ErrorIs(s.T(), err, redis.Nil)
+}
+
+func (s *UserMsgQueueCacheSuite) TestCrossGenerationLongShortTTLReleasePreservesShorterNewLockIndex() {
+	accountID := int64(710)
+	member := "710"
+
+	// Generation 1: lock A acquired with long 60s TTL.
+	ok, err := s.cache.AcquireLock(s.ctx, accountID, "gen1-long-60s", 60_000)
+	require.NoError(s.T(), err)
+	require.True(s.T(), ok)
+
+	// Generation 1 releases atomically (DEL lock + ZREM index in single Lua).
+	released, err := s.cache.ReleaseLock(s.ctx, accountID, "gen1-long-60s")
+	require.NoError(s.T(), err)
+	require.True(s.T(), released)
+
+	// Generation 2: lock B immediately re-acquires with much shorter 5s TTL.
+	nowMs, err := s.cache.GetCurrentTimeMs(s.ctx)
+	require.NoError(s.T(), err)
+	ok, err = s.cache.AcquireLock(s.ctx, accountID, "gen2-short-5s", 5_000)
+	require.NoError(s.T(), err)
+	require.True(s.T(), ok)
+
+	// Index score MUST reflect Generation 2's 5s deadline (not stale Generation 1's 60s score).
+	score, err := s.rdb.ZScore(s.ctx, umqLockIndexKey, member).Result()
+	require.NoError(s.T(), err, "M-1: Generation 2 lock must stay indexed")
+	require.GreaterOrEqual(s.T(), int64(score), nowMs+2_000)
+	require.LessOrEqual(s.T(), int64(score), nowMs+8_000, "M-1: Generation 2 index must not retain stale 60s score from Generation 1")
+
+	// Late/duplicate release from Generation 1 must be a no-op and must NOT delete Generation 2's lock or index.
+	released, err = s.cache.ReleaseLock(s.ctx, accountID, "gen1-long-60s")
+	require.NoError(s.T(), err)
+	require.False(s.T(), released)
+
+	holder, err := s.rdb.Get(s.ctx, umqLockKey(accountID)).Result()
+	require.NoError(s.T(), err)
+	require.Equal(s.T(), "gen2-short-5s", holder)
+
+	_, err = s.rdb.ZScore(s.ctx, umqLockIndexKey, member).Result()
+	require.NoError(s.T(), err, "M-1: stale Generation 1 release must never remove Generation 2's index")
+
+	// Background reconcile must also preserve Generation 2's live lock and index.
+	cleaned, err := s.cache.ReconcileExpiredLockCandidates(s.ctx, 100)
+	require.NoError(s.T(), err)
+	require.Zero(s.T(), cleaned)
+	_, err = s.rdb.ZScore(s.ctx, umqLockIndexKey, member).Result()
+	require.NoError(s.T(), err)
+
+	released, err = s.cache.ReleaseLock(s.ctx, accountID, "gen2-short-5s")
+	require.NoError(s.T(), err)
+	require.True(s.T(), released)
+	_, err = s.rdb.ZScore(s.ctx, umqLockIndexKey, member).Result()
+	require.ErrorIs(s.T(), err, redis.Nil)
+}
+
+func (s *UserMsgQueueCacheSuite) TestAcquireReleaseAndReconcile_ConcurrentInterleaving() {
+	accountID := int64(708)
+	pinnedAccountID := int64(709)
+
+	// Hold a pinned live lock BEFORE concurrency storm begins, without re-acquiring at the end,
+	// to prove concurrent reconcile/contention never strips its tracking index.
+	ok, err := s.cache.AcquireLock(s.ctx, pinnedAccountID, "pinned-live-holder", 15_000)
+	require.NoError(s.T(), err)
+	require.True(s.T(), ok)
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, 64)
+
+	for g := range 4 {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := range 25 {
+				// Contend on pinnedAccountID (must fail to acquire, must not drop index).
+				if got, err := s.cache.AcquireLock(s.ctx, pinnedAccountID, fmt.Sprintf("contender-%d-%d", worker, i), 2000); err != nil {
+					errCh <- err
+					return
+				} else if got {
+					errCh <- fmt.Errorf("contender unexpectedly stole pinned lock")
+					return
+				}
+
+				// Churn long/short TTL locks on accountID.
+				ttlMs := 60_000
+				if i%2 == 1 {
+					ttlMs = 3_000
+				}
+				reqID := fmt.Sprintf("umq-%d-%d", worker, i)
+				acquired, err := s.cache.AcquireLock(s.ctx, accountID, reqID, ttlMs)
+				if err != nil {
+					errCh <- err
+					return
+				}
+				if acquired {
+					if _, err := s.cache.ReleaseLock(s.ctx, accountID, reqID); err != nil {
+						errCh <- err
+						return
+					}
+				}
+			}
+		}(g)
+	}
+
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 20 {
+				if _, err := s.cache.ReconcileExpiredLockCandidates(s.ctx, 100); err != nil {
+					errCh <- err
+					return
+				}
+			}
+		}()
+	}
+
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		require.NoError(s.T(), err)
+	}
+
+	// Verify pinned live lock and its tracking index survived the storm WITHOUT re-acquiring.
+	holder, err := s.rdb.Get(s.ctx, umqLockKey(pinnedAccountID)).Result()
+	require.NoError(s.T(), err)
+	require.Equal(s.T(), "pinned-live-holder", holder)
+	_, err = s.rdb.ZScore(s.ctx, umqLockIndexKey, "709").Result()
+	require.NoError(s.T(), err, "M-1: pre-existing live UMQ lock must remain indexed without re-acquisition")
+
+	// Churned accountID has released all locks and must leave zero stale index residue.
+	_, err = s.rdb.ZScore(s.ctx, umqLockIndexKey, "708").Result()
+	require.ErrorIs(s.T(), err, redis.Nil, "M-1: fully released account must not leave stale index entry")
+
+	released, err := s.cache.ReleaseLock(s.ctx, pinnedAccountID, "pinned-live-holder")
+	require.NoError(s.T(), err)
+	require.True(s.T(), released)
 }

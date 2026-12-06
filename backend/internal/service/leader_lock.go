@@ -26,29 +26,58 @@ type renewableLeaderLockCache interface {
 	RenewLeaderLock(ctx context.Context, key, owner string, ttl time.Duration) (bool, error)
 }
 
+type lockAttemptOutcome string
+
+const (
+	lockOutcomeAcquired     lockAttemptOutcome = "acquired"
+	lockOutcomeStandby      lockAttemptOutcome = "skipped_standby"
+	lockOutcomeHeldByPeer   lockAttemptOutcome = "skipped_peer_lock"
+	lockOutcomeError        lockAttemptOutcome = "lock_error"
+	lockOutcomeUnconfigured lockAttemptOutcome = "skipped_unconfigured_lock"
+)
+
 type singletonJobLock struct {
-	cache LeaderLockCache
-	db    *sql.DB
-	key   string
-	owner string
-	ttl   time.Duration
+	cache  LeaderLockCache
+	db     *sql.DB
+	key    string
+	owner  string
+	ttl    time.Duration
+	strict bool
 }
 
 func newSingletonJobLock(cache LeaderLockCache, db *sql.DB, key string, ttl time.Duration) *singletonJobLock {
 	return &singletonJobLock{cache: cache, db: db, key: key, owner: uuid.NewString(), ttl: ttl}
 }
 
+// newStrictSingletonJobLock creates a singleton lock that fails closed
+// (returns lockOutcomeUnconfigured) whenever neither Redis nor DB lock backend
+// is configured, preventing lockless execution of migrated shared workers (M-3).
+func newStrictSingletonJobLock(cache LeaderLockCache, db *sql.DB, key string, ttl time.Duration) *singletonJobLock {
+	return &singletonJobLock{cache: cache, db: db, key: key, owner: uuid.NewString(), ttl: ttl, strict: true}
+}
+
+// isStrictConfigured reports whether this lock is non-nil, strict, and wired to
+// at least one authoritative lock backend (Redis or PostgreSQL) (M-3).
+func (lock *singletonJobLock) isStrictConfigured() bool {
+	return lock != nil && lock.strict && (lock.cache != nil || lock.db != nil)
+}
+
 func (lock *singletonJobLock) try(ctx context.Context) (context.Context, func(), bool) {
+	leaseCtx, release, outcome, _ := lock.tryWithOutcome(ctx)
+	return leaseCtx, release, outcome == lockOutcomeAcquired
+}
+
+func (lock *singletonJobLock) tryWithOutcome(ctx context.Context) (context.Context, func(), lockAttemptOutcome, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if lock == nil {
 		if !runtimegate.SharedWorkAllowed() {
-			return ctx, nil, false
+			return ctx, nil, lockOutcomeStandby, nil
 		}
-		return ctx, func() {}, true
+		return ctx, func() {}, lockOutcomeAcquired, nil
 	}
-	return lock.tryKey(ctx, lock.key)
+	return lock.tryKeyWithOutcome(ctx, lock.key)
 }
 
 func (lock *singletonJobLock) trySuffix(ctx context.Context, suffix string) (context.Context, func(), bool) {
@@ -61,7 +90,8 @@ func (lock *singletonJobLock) trySuffix(ctx context.Context, suffix string) (con
 		}
 		return ctx, func() {}, true
 	}
-	return lock.tryKey(ctx, lock.key+":"+suffix)
+	leaseCtx, release, outcome, _ := lock.tryKeyWithOutcome(ctx, lock.key+":"+suffix)
+	return leaseCtx, release, outcome == lockOutcomeAcquired
 }
 
 func (lock *singletonJobLock) acquisitionOwner() string {
@@ -71,11 +101,14 @@ func (lock *singletonJobLock) acquisitionOwner() string {
 	return lock.owner + ":" + uuid.NewString()
 }
 
-func (lock *singletonJobLock) tryKey(ctx context.Context, key string) (context.Context, func(), bool) {
+func (lock *singletonJobLock) tryKeyWithOutcome(ctx context.Context, key string) (context.Context, func(), lockAttemptOutcome, error) {
 	if !runtimegate.SharedWorkAllowed() {
-		return ctx, nil, false
+		return ctx, nil, lockOutcomeStandby, nil
 	}
-	return acquireSingletonLease(ctx, lock.cache, lock.db, key, lock.acquisitionOwner(), lock.ttl)
+	if lock.strict && lock.cache == nil && lock.db == nil {
+		return ctx, nil, lockOutcomeUnconfigured, nil
+	}
+	return acquireSingletonLeaseWithOutcome(ctx, lock.cache, lock.db, key, lock.acquisitionOwner(), lock.ttl)
 }
 
 func acquireSingletonLease(
@@ -86,6 +119,18 @@ func acquireSingletonLease(
 	owner string,
 	ttl time.Duration,
 ) (context.Context, func(), bool) {
+	leaseCtx, release, outcome, _ := acquireSingletonLeaseWithOutcome(ctx, cache, db, key, owner, ttl)
+	return leaseCtx, release, outcome == lockOutcomeAcquired
+}
+
+func acquireSingletonLeaseWithOutcome(
+	ctx context.Context,
+	cache LeaderLockCache,
+	db *sql.DB,
+	key string,
+	owner string,
+	ttl time.Duration,
+) (context.Context, func(), lockAttemptOutcome, error) {
 	if cache != nil {
 		acquired, err := cache.TryAcquireLeaderLock(ctx, key, owner, ttl)
 		// Redis is the authoritative fence whenever it is configured. Falling
@@ -93,32 +138,38 @@ func acquireSingletonLease(
 		// partial partition, so fail closed instead. We also deliberately avoid
 		// taking a second session advisory lock here: doing so pins one SQL pool
 		// connection per concurrent background job for the full job duration.
-		if err != nil || !acquired {
-			return ctx, nil, false
+		if err != nil {
+			return ctx, nil, lockOutcomeError, err
+		}
+		if !acquired {
+			return ctx, nil, lockOutcomeHeldByPeer, nil
 		}
 		leaseCtx, releaseCache := startRenewableCacheLease(ctx, cache, key, owner, ttl)
 		if !runtimegate.SharedWorkAllowed() {
 			releaseCache()
-			return ctx, nil, false
+			return ctx, nil, lockOutcomeStandby, nil
 		}
-		return leaseCtx, releaseCache, true
+		return leaseCtx, releaseCache, lockOutcomeAcquired, nil
 	}
 
 	if db != nil {
 		release, acquired, err := tryAcquireDBAdvisoryLockWithError(ctx, db, hashAdvisoryLockID(key))
 		if err != nil {
-			return ctx, nil, false
+			return ctx, nil, lockOutcomeError, err
 		}
-		if acquired && !runtimegate.SharedWorkAllowed() {
+		if !acquired {
+			return ctx, nil, lockOutcomeHeldByPeer, nil
+		}
+		if !runtimegate.SharedWorkAllowed() {
 			release()
-			return ctx, nil, false
+			return ctx, nil, lockOutcomeStandby, nil
 		}
-		return ctx, release, acquired
+		return ctx, release, lockOutcomeAcquired, nil
 	}
 	if !runtimegate.SharedWorkAllowed() {
-		return ctx, nil, false
+		return ctx, nil, lockOutcomeStandby, nil
 	}
-	return ctx, func() {}, true
+	return ctx, func() {}, lockOutcomeAcquired, nil
 }
 
 func startRenewableCacheLease(

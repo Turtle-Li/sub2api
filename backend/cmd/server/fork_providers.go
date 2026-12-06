@@ -48,7 +48,19 @@ func provideForkWorkers(
 	forkext.RegisterStopper(r, "FeishuPaymentIncidentService", forkext.StageParallel, feishuPaymentIncidents)
 	forkext.RegisterStopper(r, "PaidFallbackOpsService", forkext.StageParallel, paidFallbackOps)
 	forkext.RegisterStopper(r, "ChannelMonitorV3GroupProber", forkext.StageParallel, channelMonitorV3GroupProber)
-	forkext.RegisterStopper(r, "RewardsService", forkext.StageParallel, rewards)
+	if rewards != nil {
+		// Phase 1: stop reward background polling/expiry loops alongside other producers.
+		r.Register("RewardsServiceLoops", forkext.StageParallel, func(context.Context) error {
+			rewards.StopBackgroundLoops()
+			return nil
+		})
+		// Phase 3 (StagePreInfra): close RemoteCardDropSink only after Phase 2 UsageRecordWorkerPool
+		// has drained settled usage notifications, and before Redis/Ent close (H-4).
+		r.Register("RewardsCardDropSink", forkext.StagePreInfra, func(context.Context) error {
+			rewards.StopCardDropSink()
+			return nil
+		})
+	}
 	return r
 }
 

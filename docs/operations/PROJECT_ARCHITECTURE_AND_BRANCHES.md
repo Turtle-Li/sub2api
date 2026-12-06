@@ -45,6 +45,7 @@ sub2api-src/
 ├── deploy/
 │   ├── aws-candidate/                # 东京 AWS 生产 Caddy/Compose（严格受保护：Caddyfile / compose.proxy.yml 零改动）
 │   ├── sub2-ext/                     # 硅谷编排（256m+512m）、东京 HAProxy 桥（:18079）、备份脚本、本地联调模板
+│   ├── sub2-worker/                  # Phase 4 WP4-1B：同区单副本 Core Worker Compose 示例与升级/回滚手册
 │   └── shanghai-image-delivery/      # 上海独立图片分发节点
 ├── scripts/fork/                     # 合并 KPI、迁移守卫、12 表 rewards / 3 表 monitor_v3 / 4 表 shop 正反向迁移脚本与测试
 ├── docs/
@@ -79,6 +80,7 @@ sub2api-src/
 | 分支 | 位置 | 当前 HEAD | 用途与状态 |
 | --- | --- | --- | --- |
 | `main` | `/Users/lijiayu/auto_work/sub2 api/sub2api-src` | 与 `fork/main` 实时同步 | 主工作区主分支（线上正式发布主干） |
+| `t3/sub2api-phase4-modular-split` | 独立 T3 工作树（`sub2api-src/`） | WP4-1A/B 本地提交（基线 `4c9d71c9f3`） | WP4-1A/B 已完成 Codex/Antigravity 双向互审与本地提交，待用户授权推送与发布门禁；未上线 |
 | **`t3/plugin-decoupling-phase-zero`**（当前解耦主分支） | `/Users/lijiayu/.t3/worktrees/sub2 api/t3-7cd55a14-a69d82984e0d0a78/sub2api-src` | 与 `fork/main` 实时同步 | **插件化与微服务解耦主分支**（Phase 0 + 1 + 2 已合入 `fork/main`、完成硅谷部署与全 4 模块线上切流实测验收，待观察稳定后进 Phase 3 精简） |
 | `t3/team-workspace-budgets` | `/Users/lijiayu/.t3/worktrees/sub2 api/t3-7719f43d-26e54c66c80a0d49/sub2api-src` | `191261e49a` | 独立功能工作树（与 `fork/main` 对齐） |
 | `t3/llm-playground-design` | `/Users/lijiayu/.t3/worktrees/sub2 api/t3-a4c32193-316f28b6a70e9ed9/sub2api-src` | `33063fb31c` | Playground 设计分支 |
@@ -135,6 +137,7 @@ sub2api-src/
 | **`model_trace`** | 留 Core | — | 🔒 留在 Core（题库仅 931 KB、全耦 Core，迁出零减负） | — | — | 保留在 Core |
 | **`affiliate`（推广返佣）** | 上游原生 | — | 🔒 经核实为上游原生模块，保留在 Core | — | — | 保留在 Core |
 | **`image_studio` / `video_studio`** | 待后续评估 | — | ⏸️ 强耦计费与媒体结算（已有上海独立分发节点） | — | — | 保留在 Core |
+| **Core 共享定时任务（首批 7 项）** | Phase 4 WP4-1A/B | 仍用 Core 同区 PG/Redis；无表迁出 | 同一 Core 二进制新增单副本 `worker` 角色，不属于 `sub2-ext` | 本地真 PG 18 / Redis 8.4 验证 `all → gateway + worker → 已修复 all` | 未切流 | 未删实现；`all` 仍可运行，`gateway` 不启动首批 7 项 |
 
 ---
 
@@ -155,6 +158,11 @@ sub2api-src/
 3. **Phase 3（主项目代码精简 — Post-Cutover Slimming，✅ 已于 2026-12-05 完成并全量通过门禁）**
    - 分三波（WP3-1 `channel_monitor_v3` -3,941 行 → WP3-2 `rewards` -6,646 行 → WP3-3 `shop` -30,916 行）累计净精简 **41,503 行**冗余业务与 Ent ORM 生成代码，移除 2 个冗余后台常驻 Worker（`CardCollectionService`、`ShopNotificationService`）与 4 个 `shop_*` Ent Schema；
    - 严格保留全部窄内部接口、权威账本/支付/探针层、历史 SQL 迁移（392 文件零漂移）与 `ext_bridge` 网关代理（非 `ext` 态统一返回 `503 MODULE_MOVED_TO_EXT`），显著缩小与上游 `origin/main` 的合并冲突面。
+4. **Phase 4 WP4-1（进程角色拆分，本地实施；尚未切流）**
+   - 同一 Core 二进制支持 `all`（默认、兼容原单进程）、`gateway`（保留数据面、核心计费和其余任务，不启首批 7 项）、`worker`（窄 Wire 根，仅运行首批 7 项；不启动业务路由、setup、迁移、密钥初始化或 seed）。优先级为 `--mode` > `SUB2API_PROCESS_MODE` > `process_mode` > `all`；角色门、后台槽位栅栏和 Gateway 流量闸门相互独立。
+   - [独立 Worker 部署模板与 Runbook](../../deploy/sub2-worker/README.md) 使用与 Gateway 相同的不可变镜像及匹配配置，和 PG/Redis 同区，不暴露端口、不挂载 Gateway 流量闸门文件。容器用 `127.0.0.1:18089/internal/readyz` 覆盖默认健康检查；`/internal/livez` 只查存活，`/internal/readyz` 查任务状态及 PG/Redis，`/internal/worker-status` 用于确认各任务实际推进。
+   - **先 WP4-1A，后 WP4-1B**：存量 Redis 先按统一槽位 TTL 预置永久契约键；全部旧 `all` 滚动升级至包含 C1 的修复版，确认没有旧写入者或旧无锁清理进程。再启动并验证单副本 Worker，随后逐台把 `all` 切为 `gateway`。回滚只用包含 C1 的 `all`，不得在仍有同伴时启回旧版。
+   - **冻结边界**：不改历史迁移、Ent、`deploy/aws-candidate/Caddyfile`、`deploy/aws-candidate/compose.proxy.yml`、防火墙、前端、`.github` 或 `creative_canvas`。资金恢复与核心一致性任务和 WP4-1C 后续任务不迁出。
 
 ---
 

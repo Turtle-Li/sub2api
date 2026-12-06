@@ -138,6 +138,12 @@ func withGrokHTTPUpstreamPolicy(ctx context.Context, targetURL string, cfg *conf
 // and HTTPS base URLs before a WebSocket dial, whose transport does not pass
 // through HTTPUpstream.
 func validateGrokHTTPUpstreamDNS(raw string, cfg *config.Config) error {
+	return validateGrokHTTPUpstreamDNSContext(context.Background(), raw, cfg)
+}
+
+// validateGrokHTTPUpstreamDNSContext honors ctx cancellation (e.g. graceful
+// shutdown) so DNS validation never stalls for 5s after shutdown begins (H-1).
+func validateGrokHTTPUpstreamDNSContext(ctx context.Context, raw string, cfg *config.Config) error {
 	if cfg == nil {
 		return nil
 	}
@@ -152,7 +158,7 @@ func validateGrokHTTPUpstreamDNS(raw string, cfg *config.Config) error {
 	if host == "" {
 		return errors.New("request host is empty")
 	}
-	return urlvalidator.ValidateResolvedIPWithOptions(host, cfg.Security.URLAllowlist.AllowPrivateHosts)
+	return urlvalidator.ValidateResolvedIPWithOptionsContext(ctx, host, cfg.Security.URLAllowlist.AllowPrivateHosts)
 }
 
 func isGrokHTTPTransportScheme(scheme string) bool {

@@ -82,7 +82,8 @@ func (c *liveTestFrameConn) Close() error {
 }
 
 type liveTestDialer struct {
-	conn    *liveTestFrameConn
+	conn    openAIWSClientConn
+	err     error
 	url     string
 	headers http.Header
 }
@@ -95,6 +96,9 @@ func (d *liveTestDialer) Dial(
 ) (openAIWSClientConn, int, http.Header, error) {
 	d.url = wsURL
 	d.headers = headers.Clone()
+	if d.err != nil {
+		return nil, http.StatusBadGateway, nil, d.err
+	}
 	return d.conn, http.StatusSwitchingProtocols, nil, nil
 }
 
@@ -112,9 +116,20 @@ type liveTestStore struct {
 	mu     sync.Mutex
 	record *LiveCallRecord
 	// 注入 store 故障（模拟 Redis 抖动），区别于 ErrLiveCallNotFound。
-	claimErr         error
-	getCallErr       error
-	getControllerErr error
+	claimErr               error
+	getCallErr             error
+	getControllerErr       error
+	releaseErr             error
+	releaseErrOnce         bool
+	releaseBlockCh         chan struct{}
+	releaseEnteredCh       chan struct{}
+	simulateRetryPending   bool
+	simulateCloseLostReply bool
+	commitCloseThenTimeout bool
+	closeAttempts          int
+	onRelease              func()
+	onCloseStart           func()
+	ownerCloseCalls        int
 }
 
 func (s *liveTestStore) SaveLiveCall(_ context.Context, record *LiveCallRecord, _ time.Duration) error {
@@ -158,14 +173,70 @@ func (s *liveTestStore) ClaimLiveController(_ context.Context, callHash, control
 	return true, nil
 }
 
-func (s *liveTestStore) ReleaseLiveController(_ context.Context, callHash, owner string) (bool, error) {
+type liveTestLostClaimReplyStore struct {
+	*liveTestStore
+	commit  bool
+	entered chan struct{}
+}
+
+func (s *liveTestLostClaimReplyStore) ClaimLiveController(ctx context.Context, callHash, controller, owner string) (bool, error) {
+	if s.commit {
+		if claimed, err := s.liveTestStore.ClaimLiveController(ctx, callHash, controller, owner); !claimed || err != nil {
+			return claimed, err
+		}
+	}
+	close(s.entered)
+	<-ctx.Done()
+	return false, ctx.Err()
+}
+
+func (s *liveTestStore) ReleaseLiveController(ctx context.Context, callHash, owner string) (bool, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	hook := s.onRelease
+	relErr := s.releaseErr
+	if relErr != nil && s.releaseErrOnce {
+		s.releaseErr = nil
+		s.releaseErrOnce = false
+	}
+	blockCh := s.releaseBlockCh
+	enteredCh := s.releaseEnteredCh
+	s.releaseEnteredCh = nil
+	retryPending := s.simulateRetryPending
+	s.mu.Unlock()
+
+	if enteredCh != nil {
+		close(enteredCh)
+	}
+	if blockCh != nil {
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-blockCh:
+		}
+	}
+	if relErr != nil {
+		if hook != nil {
+			hook()
+		}
+		return false, relErr
+	}
+
+	s.mu.Lock()
 	if s.record == nil || s.record.CallHash != callHash || s.record.ControllerOwner != owner {
+		s.mu.Unlock()
 		return false, nil
 	}
 	s.record.Controller = LiveControllerPending
 	s.record.ControllerOwner = ""
+	s.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	if retryPending {
+		// R7-H4: simulate go-redis retry where first Lua already moved proxy->pending
+		// and second retry returns (false, nil).
+		return false, nil
+	}
 	return true, nil
 }
 
@@ -192,10 +263,88 @@ func (s *liveTestStore) MarkLiveCallClosed(_ context.Context, callHash string, _
 	return true, nil
 }
 
+func (s *liveTestStore) CloseLiveCallAsOwner(_ context.Context, callHash, expectedController, owner string, _ time.Duration) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ownerCloseCalls++
+	if s.record == nil || s.record.CallHash != callHash {
+		return false, nil
+	}
+	if s.record.Controller != expectedController || s.record.ControllerOwner != owner {
+		return false, nil
+	}
+	s.record.Controller = LiveControllerClosed
+	s.record.ControllerOwner = ""
+	return true, nil
+}
+
+func (s *liveTestStore) CloseLiveCallWithToken(_ context.Context, callHash, expectedController, owner, closeToken string, _ time.Duration) (bool, error) {
+	s.mu.Lock()
+	onCloseStart := s.onCloseStart
+	s.onCloseStart = nil
+	s.mu.Unlock()
+	if onCloseStart != nil {
+		onCloseStart()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ownerCloseCalls++
+	s.closeAttempts++
+	if s.record == nil || s.record.CallHash != callHash {
+		return false, nil
+	}
+	if s.record.Controller == LiveControllerClosed {
+		if closeToken != "" && s.record.CloseToken != "" && !s.record.Settled {
+			if s.commitCloseThenTimeout {
+				return false, context.DeadlineExceeded
+			}
+			s.record.CloseToken = closeToken
+			return true, nil
+		}
+		return false, nil
+	}
+	if s.record.Controller != expectedController || s.record.ControllerOwner != owner {
+		return false, nil
+	}
+	s.record.Controller = LiveControllerClosed
+	s.record.ControllerOwner = ""
+	s.record.CloseToken = closeToken
+	s.record.Settled = false
+	if s.commitCloseThenTimeout {
+		// R9-H2: simulate CAS committed closed+settled=0 on Redis, then reply lost until timeout.
+		return false, context.DeadlineExceeded
+	}
+	if s.simulateCloseLostReply {
+		// R8-H2: simulate go-redis retry where the first Lua already committed closed+closeToken
+		// on Redis, lost the reply, and immediately re-ran the same idempotent Lua script.
+		s.simulateCloseLostReply = false
+		if closeToken != "" && s.record.CloseToken == closeToken && !s.record.Settled {
+			return true, nil
+		}
+		return false, nil
+	}
+	return true, nil
+}
+
+func (s *liveTestStore) MarkLiveCallSettled(_ context.Context, callHash, closeToken string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.record == nil || s.record.CallHash != callHash || s.record.Controller != LiveControllerClosed {
+		return nil
+	}
+	if closeToken != "" && s.record.CloseToken != closeToken {
+		return nil
+	}
+	s.record.Settled = true
+	return nil
+}
+
 type liveTestConcurrencyCache struct {
 	ConcurrencyCache
-	mu       sync.Mutex
-	releases int
+	mu               sync.Mutex
+	releases         int
+	refreshBlockCh   chan struct{}
+	refreshEnteredCh chan struct{}
 }
 
 func (c *liveTestConcurrencyCache) AcquireLiveLease(
@@ -212,12 +361,27 @@ func (c *liveTestConcurrencyCache) AcquireLiveLease(
 }
 
 func (c *liveTestConcurrencyCache) RefreshLiveLease(
-	context.Context,
-	int64,
-	int64,
-	int64,
-	string,
+	ctx context.Context,
+	_ int64,
+	_ int64,
+	_ int64,
+	_ string,
 ) (bool, error) {
+	c.mu.Lock()
+	enteredCh := c.refreshEnteredCh
+	c.refreshEnteredCh = nil
+	blockCh := c.refreshBlockCh
+	c.mu.Unlock()
+	if enteredCh != nil {
+		close(enteredCh)
+	}
+	if blockCh != nil {
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-blockCh:
+		}
+	}
 	return true, nil
 }
 
@@ -236,13 +400,17 @@ func (c *liveTestConcurrencyCache) ReleaseLiveLease(
 
 type liveTestUsageRepo struct {
 	UsageLogRepository
-	mu   sync.Mutex
-	logs []*UsageLog
+	mu        sync.Mutex
+	logs      []*UsageLog
+	createErr error
 }
 
 func (r *liveTestUsageRepo) Create(_ context.Context, log *UsageLog) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.createErr != nil {
+		return false, r.createErr
+	}
 	copy := *log
 	r.logs = append(r.logs, &copy)
 	return true, nil
@@ -386,7 +554,7 @@ func TestProxyLiveSidebandForwardsTextAndBinary(t *testing.T) {
 			return
 		}
 		defer func() { _ = downstream.CloseNow() }()
-		proxyResult <- service.ProxyLiveSideband(request.Context(), record, downstream)
+		proxyResult <- service.ProxyLiveSideband(request.Context(), record, downstream, service.PrepareLiveSidebandDial(request.Context(), record))
 	}))
 	defer server.Close()
 
@@ -430,6 +598,935 @@ func TestProxyLiveSidebandForwardsTextAndBinary(t *testing.T) {
 	require.ErrorIs(t, <-proxyResult, ErrLiveCallNotFound)
 }
 
+func TestProxyLiveSidebandShutdownFinalizesSynchronously(t *testing.T) {
+	account := &Account{
+		ID:          11,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeOAuth,
+		Concurrency: 2,
+		Credentials: map[string]any{
+			"access_token":       "test-access-token",
+			"chatgpt_account_id": "acct_test",
+		},
+	}
+	record := &LiveCallRecord{
+		CallID:     "call_shutdown_finalize",
+		CallHash:   hashLiveCallID("call_shutdown_finalize"),
+		AccountID:  account.ID,
+		APIKeyID:   22,
+		UserID:     33,
+		LeaseID:    "lease-shutdown-1",
+		Model:      "gpt-live-test",
+		CreatedAt:  time.Now().Add(-5 * time.Second),
+		ExpiresAt:  time.Now().Add(time.Hour),
+		Controller: LiveControllerPending,
+	}
+	attestationCipher := newLiveAttestationCipher(&config.Config{
+		JWT: config.JWTConfig{Secret: "live-sideband-shutdown-test-secret"},
+	})
+	var err error
+	record.AttestationCiphertext, err = attestationCipher.Encrypt(`{"v":1,"s":0,"t":"v1.sideband"}`)
+	require.NoError(t, err)
+
+	store := &liveTestStore{}
+	require.NoError(t, store.SaveLiveCall(context.Background(), record, time.Hour))
+	concurrencyCache := &liveTestConcurrencyCache{}
+	usageRepo := &liveTestUsageRepo{}
+	upstream := newLiveTestFrameConn()
+	dialer := &liveTestDialer{conn: upstream}
+	svc := &OpenAIGatewayService{
+		accountRepo:               &liveTestAccountRepo{account: account},
+		cache:                     store,
+		concurrencyService:        NewConcurrencyService(concurrencyCache),
+		usageLogRepo:              usageRepo,
+		openaiWSPassthroughDialer: dialer,
+		liveAttestationCipher:     attestationCipher,
+	}
+
+	proxyResult := make(chan error, 1)
+	shutdownReady := make(chan func(), 1)
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		downstream, err := coderws.Accept(writer, request, &coderws.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			proxyResult <- err
+			return
+		}
+		defer func() { _ = downstream.CloseNow() }()
+		wsCtx, cancelWS := context.WithCancelCause(request.Context())
+		defer cancelWS(nil)
+		shutdownReady <- func() {
+			cancelWS(ErrLiveServerShuttingDown)
+			_ = downstream.CloseNow()
+		}
+		proxyResult <- svc.ProxyLiveSideband(wsCtx, record, downstream, svc.PrepareLiveSidebandDial(wsCtx, record))
+	}))
+	defer server.Close()
+
+	client, _, err := coderws.Dial(context.Background(), "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	require.NoError(t, err)
+	defer func() { _ = client.CloseNow() }()
+
+	triggerShutdown := <-shutdownReady
+	// Wait until ProxyLiveSideband has dialed upstream and is actively forwarding.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(`{"type":"ping"}`)))
+	<-upstream.writes
+
+	// Trigger shutdown (cancel cause + CloseNow): ProxyLiveSideband must synchronously
+	// send session.close, release Redis live lease, and persist UsageLog BEFORE returning.
+	triggerShutdown()
+	require.ErrorIs(t, <-proxyResult, ErrLiveServerShuttingDown)
+
+	concurrencyCache.mu.Lock()
+	require.Equal(t, 1, concurrencyCache.releases, "M-2: shutdown must synchronously release live lease")
+	concurrencyCache.mu.Unlock()
+	usageRepo.mu.Lock()
+	require.Len(t, usageRepo.logs, 1, "M-2: shutdown must synchronously persist Live usage log instead of spawning an untracked observer")
+	require.Equal(t, RequestTypeLive, usageRepo.logs[0].RequestType)
+	usageRepo.mu.Unlock()
+	store.mu.Lock()
+	require.GreaterOrEqual(t, store.ownerCloseCalls, 1, "M-2: shutdown must atomically close as controller owner without passing through pending")
+	store.mu.Unlock()
+}
+
+func TestProxyLiveSidebandShutdownMidReleaseAndFinalizeError(t *testing.T) {
+	newEnv := func(callID string) (*Account, *LiveCallRecord, *liveTestStore, *liveTestConcurrencyCache, *liveTestUsageRepo, *liveTestFrameConn, *OpenAIGatewayService) {
+		account := &Account{
+			ID:          11,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeOAuth,
+			Concurrency: 2,
+			Credentials: map[string]any{
+				"access_token":       "test-access-token",
+				"chatgpt_account_id": "acct_test",
+			},
+		}
+		record := &LiveCallRecord{
+			CallID:     callID,
+			CallHash:   hashLiveCallID(callID),
+			AccountID:  account.ID,
+			APIKeyID:   22,
+			UserID:     33,
+			LeaseID:    "lease-" + callID,
+			Model:      "gpt-live-test",
+			CreatedAt:  time.Now().Add(-5 * time.Second),
+			ExpiresAt:  time.Now().Add(time.Hour),
+			Controller: LiveControllerPending,
+		}
+		cipher := newLiveAttestationCipher(&config.Config{JWT: config.JWTConfig{Secret: "live-m2-test-secret"}})
+		var err error
+		record.AttestationCiphertext, err = cipher.Encrypt(`{"v":1,"s":0,"t":"v1.sideband"}`)
+		require.NoError(t, err)
+		store := &liveTestStore{}
+		require.NoError(t, store.SaveLiveCall(context.Background(), record, time.Hour))
+		conc := &liveTestConcurrencyCache{}
+		usage := &liveTestUsageRepo{}
+		upstream := newLiveTestFrameConn()
+		svc := &OpenAIGatewayService{
+			accountRepo:               &liveTestAccountRepo{account: account},
+			cache:                     store,
+			concurrencyService:        NewConcurrencyService(conc),
+			usageLogRepo:              usage,
+			openaiWSPassthroughDialer: &liveTestDialer{conn: upstream},
+			liveAttestationCipher:     cipher,
+		}
+		return account, record, store, conc, usage, upstream, svc
+	}
+
+	t.Run("shutdown during upstream dial cancels I/O and settles the claimed call", func(t *testing.T) {
+		_, record, store, conc, usage, _, svc := newEnv("call_dial_shutdown")
+		ctx, stop := context.WithCancelCause(context.Background())
+		defer stop(nil)
+		dialEntered := make(chan struct{})
+		dial := func(ctx context.Context) (liveFrameConn, error) {
+			close(dialEntered)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		result := make(chan error, 1)
+		go func() { result <- svc.ProxyLiveSideband(ctx, record, new(coderws.Conn), dial) }()
+		select {
+		case <-dialEntered:
+		case <-time.After(time.Second):
+			t.Fatal("upstream dial did not start")
+		}
+		stop(ErrLiveServerShuttingDown)
+		select {
+		case err := <-result:
+			require.ErrorIs(t, err, ErrLiveServerShuttingDown)
+			require.NotErrorIs(t, err, ErrLiveFinalizeFailed)
+		case <-time.After(time.Second):
+			t.Fatal("proxy did not exit after dial cancellation")
+		}
+		current, err := store.GetLiveCall(context.Background(), record.CallHash)
+		require.NoError(t, err)
+		require.True(t, current.Settled)
+		require.Equal(t, 1, conc.releases)
+		require.Len(t, usage.logs, 1)
+	})
+
+	t.Run("shutdown during proxy claim settles only the claimed owner", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			commit      bool
+			persistFail bool
+			want        string
+		}{
+			{name: "claim committed before reply lost", commit: true, want: LiveControllerClosed},
+			{name: "claim committed but settlement failed", commit: true, persistFail: true, want: LiveControllerClosed},
+			{name: "claim did not commit", want: LiveControllerPending},
+			{name: "another proxy still owns the call", want: LiveControllerProxy},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				_, record, store, conc, usage, _, svc := newEnv("call_claim_shutdown")
+				if tc.want == LiveControllerProxy {
+					claimed, err := store.ClaimLiveController(context.Background(), record.CallHash, LiveControllerProxy, "peer")
+					require.NoError(t, err)
+					require.True(t, claimed)
+				}
+				persistErr := errors.New("usage repository unavailable")
+				if tc.persistFail {
+					usage.createErr = persistErr
+				}
+				claimEntered := make(chan struct{})
+				svc.cache = &liveTestLostClaimReplyStore{liveTestStore: store, commit: tc.commit, entered: claimEntered}
+				ctx, stop := context.WithCancelCause(context.Background())
+				defer stop(nil)
+				result := make(chan error, 1)
+				go func() {
+					dial := func(context.Context) (liveFrameConn, error) { panic("unexpected dial after a failed claim") }
+					result <- svc.ProxyLiveSideband(ctx, record, new(coderws.Conn), dial)
+				}()
+				select {
+				case <-claimEntered:
+				case <-time.After(time.Second):
+					t.Fatal("proxy claim did not start")
+				}
+				stop(ErrLiveServerShuttingDown)
+				select {
+				case err := <-result:
+					require.ErrorIs(t, err, ErrLiveServerShuttingDown)
+					if tc.persistFail {
+						require.ErrorIs(t, err, ErrLiveFinalizeFailed)
+						require.ErrorIs(t, err, persistErr)
+					} else {
+						require.NotErrorIs(t, err, ErrLiveFinalizeFailed)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("proxy did not exit after claim cancellation")
+				}
+				current, err := store.GetLiveCall(context.Background(), record.CallHash)
+				require.NoError(t, err)
+				require.Equal(t, tc.want, current.Controller)
+				if tc.want == LiveControllerProxy {
+					require.Equal(t, "peer", current.ControllerOwner)
+				}
+				require.Equal(t, tc.commit && !tc.persistFail, current.Settled)
+				if current.Settled {
+					require.Equal(t, 1, conc.releases)
+					require.Len(t, usage.logs, 1)
+				} else {
+					require.Empty(t, usage.logs)
+					if !tc.commit {
+						require.Zero(t, conc.releases)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("SIGTERM arriving during ReleaseLiveController after transient relay error finalizes synchronously without spawning observer", func(t *testing.T) {
+		_, record, store, conc, usage, upstream, svc := newEnv("call_mid_release_shutdown")
+		proxyResult := make(chan error, 1)
+		wsCancelCh := make(chan context.CancelCauseFunc, 1)
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			downstream, err := coderws.Accept(w, r, &coderws.AcceptOptions{InsecureSkipVerify: true})
+			if err != nil {
+				proxyResult <- err
+				return
+			}
+			defer func() { _ = downstream.CloseNow() }()
+			wsCtx, cancelWS := context.WithCancelCause(r.Context())
+			defer cancelWS(nil)
+			wsCancelCh <- cancelWS
+			proxyResult <- svc.ProxyLiveSideband(wsCtx, record, downstream, svc.PrepareLiveSidebandDial(wsCtx, record))
+		}))
+		defer server.Close()
+
+		client, _, err := coderws.Dial(context.Background(), "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+		require.NoError(t, err)
+		defer func() { _ = client.CloseNow() }()
+
+		cancelWS := <-wsCancelCh
+		// Inject SIGTERM precisely inside ReleaseLiveController after a transient relay error.
+		store.mu.Lock()
+		store.onRelease = func() {
+			cancelWS(ErrLiveServerShuttingDown)
+		}
+		store.mu.Unlock()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(`{"type":"ping"}`)))
+		<-upstream.writes
+
+		// Transient error exits relay -> enters ReleaseLiveController -> SIGTERM arrives mid-release.
+		upstream.reads <- liveTestFrame{err: errors.New("transient upstream EOF")}
+		require.ErrorIs(t, <-proxyResult, ErrLiveServerShuttingDown)
+
+		conc.mu.Lock()
+		require.Equal(t, 1, conc.releases, "M-2: mid-release SIGTERM must synchronously release live lease")
+		conc.mu.Unlock()
+		usage.mu.Lock()
+		require.Len(t, usage.logs, 1, "M-2: mid-release SIGTERM must synchronously persist usage log without spawning observer")
+		usage.mu.Unlock()
+	})
+
+	t.Run("usage log persistence failure during shutdown finalize surfaces ErrLiveFinalizeFailed", func(t *testing.T) {
+		_, record, _, _, usage, upstream, svc := newEnv("call_finalize_db_err")
+		usage.createErr = errors.New("postgres down")
+		proxyResult := make(chan error, 1)
+		shutdownReady := make(chan func(), 1)
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			downstream, err := coderws.Accept(w, r, &coderws.AcceptOptions{InsecureSkipVerify: true})
+			if err != nil {
+				proxyResult <- err
+				return
+			}
+			defer func() { _ = downstream.CloseNow() }()
+			wsCtx, cancelWS := context.WithCancelCause(r.Context())
+			defer cancelWS(nil)
+			shutdownReady <- func() {
+				cancelWS(ErrLiveServerShuttingDown)
+				_ = downstream.CloseNow()
+			}
+			proxyResult <- svc.ProxyLiveSideband(wsCtx, record, downstream, svc.PrepareLiveSidebandDial(wsCtx, record))
+		}))
+		defer server.Close()
+
+		client, _, err := coderws.Dial(context.Background(), "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+		require.NoError(t, err)
+		defer func() { _ = client.CloseNow() }()
+
+		triggerShutdown := <-shutdownReady
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(`{"type":"ping"}`)))
+		<-upstream.writes
+
+		triggerShutdown()
+		err = <-proxyResult
+		require.ErrorIs(t, err, ErrLiveServerShuttingDown)
+		require.ErrorIs(t, err, ErrLiveFinalizeFailed, "M-2: persistence failure must propagate to drain error")
+	})
+
+	t.Run("ReleaseLiveController error during shutdown closes proxy(owner) and never silently skips lease or usage log", func(t *testing.T) {
+		_, record, store, conc, usage, upstream, svc := newEnv("call_release_err_shutdown")
+		proxyResult := make(chan error, 1)
+		wsCancelCh := make(chan context.CancelCauseFunc, 1)
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			downstream, err := coderws.Accept(w, r, &coderws.AcceptOptions{InsecureSkipVerify: true})
+			if err != nil {
+				proxyResult <- err
+				return
+			}
+			defer func() { _ = downstream.CloseNow() }()
+			wsCtx, cancelWS := context.WithCancelCause(r.Context())
+			defer cancelWS(nil)
+			wsCancelCh <- cancelWS
+			proxyResult <- svc.ProxyLiveSideband(wsCtx, record, downstream, svc.PrepareLiveSidebandDial(wsCtx, record))
+		}))
+		defer server.Close()
+
+		client, _, err := coderws.Dial(context.Background(), "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+		require.NoError(t, err)
+		defer func() { _ = client.CloseNow() }()
+
+		cancelWS := <-wsCancelCh
+		// Inject a Redis error on ReleaseLiveController (so record stays proxy(owner)) while SIGTERM arrives.
+		store.mu.Lock()
+		store.releaseErr = errors.New("transient redis timeout on release")
+		store.onRelease = func() {
+			cancelWS(ErrLiveServerShuttingDown)
+		}
+		store.mu.Unlock()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(`{"type":"ping"}`)))
+		<-upstream.writes
+
+		upstream.reads <- liveTestFrame{err: errors.New("transient upstream EOF")}
+		err = <-proxyResult
+		require.ErrorIs(t, err, ErrLiveServerShuttingDown)
+		require.NotErrorIs(t, err, ErrLiveFinalizeFailed)
+
+		conc.mu.Lock()
+		require.Equal(t, 1, conc.releases, "M-2: ambiguous release fallback must close proxy(owner) and release lease")
+		conc.mu.Unlock()
+		usage.mu.Lock()
+		require.Len(t, usage.logs, 1, "M-2: ambiguous release fallback must persist usage log")
+		usage.mu.Unlock()
+	})
+
+	t.Run("observer admission gate closed by drain synchronously finalizes without spawning observer", func(t *testing.T) {
+		_, record, _, conc, usage, upstream, svc := newEnv("call_observer_gate_closed")
+		proxyResult := make(chan error, 1)
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			downstream, err := coderws.Accept(w, r, &coderws.AcceptOptions{InsecureSkipVerify: true})
+			if err != nil {
+				proxyResult <- err
+				return
+			}
+			defer func() { _ = downstream.CloseNow() }()
+			// Simulate wsDrain.mu draining=true rejecting observer spawn before ctx cause is observed.
+			wsCtx := WithLiveObserverGate(r.Context(), func(func()) bool { return false })
+			proxyResult <- svc.ProxyLiveSideband(wsCtx, record, downstream, svc.PrepareLiveSidebandDial(wsCtx, record))
+		}))
+		defer server.Close()
+
+		client, _, err := coderws.Dial(context.Background(), "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+		require.NoError(t, err)
+		defer func() { _ = client.CloseNow() }()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(`{"type":"ping"}`)))
+		<-upstream.writes
+
+		upstream.reads <- liveTestFrame{err: errors.New("transient upstream EOF")}
+		require.ErrorIs(t, <-proxyResult, ErrLiveServerShuttingDown)
+
+		conc.mu.Lock()
+		require.Equal(t, 1, conc.releases, "M-2: rejected observer gate must synchronously release lease")
+		conc.mu.Unlock()
+		usage.mu.Lock()
+		require.Len(t, usage.logs, 1, "M-2: rejected observer gate must synchronously persist usage log")
+		usage.mu.Unlock()
+	})
+
+	t.Run("R7-H2 silent upstream WebSocket disconnects via CloseNow on shutdown without 5s Close handshake", func(t *testing.T) {
+		_, record, _, conc, usage, _, svc := newEnv("call_silent_upstream_closenow")
+		silentHold := make(chan struct{})
+		defer close(silentHold)
+		silentUpstreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			c, err := coderws.Accept(w, r, &coderws.AcceptOptions{InsecureSkipVerify: true})
+			if err != nil {
+				return
+			}
+			defer func() { _ = c.CloseNow() }()
+			// Intentionally NEVER read from c so coder/websocket never echoes Close frames.
+			<-silentHold
+		}))
+		defer silentUpstreamSrv.Close()
+
+		rawUpConn, _, err := coderws.Dial(context.Background(), "ws"+strings.TrimPrefix(silentUpstreamSrv.URL, "http"), nil)
+		require.NoError(t, err)
+		svc.openaiWSPassthroughDialer = &liveTestDialer{conn: &coderOpenAIWSClientConn{conn: rawUpConn}}
+
+		proxyResult := make(chan error, 1)
+		shutdownReady := make(chan func(), 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			downstream, err := coderws.Accept(w, r, &coderws.AcceptOptions{InsecureSkipVerify: true})
+			if err != nil {
+				proxyResult <- err
+				return
+			}
+			defer func() { _ = downstream.CloseNow() }()
+			wsCtx, cancelWS := context.WithCancelCause(r.Context())
+			defer cancelWS(nil)
+			shutdownReady <- func() {
+				cancelWS(ErrLiveServerShuttingDown)
+				_ = downstream.CloseNow()
+			}
+			proxyResult <- svc.ProxyLiveSideband(wsCtx, record, downstream, svc.PrepareLiveSidebandDial(wsCtx, record))
+		}))
+		defer server.Close()
+
+		client, _, err := coderws.Dial(context.Background(), "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+		require.NoError(t, err)
+		defer func() { _ = client.CloseNow() }()
+
+		triggerShutdown := <-shutdownReady
+		// Wait past liveObserverPollInterval so upstream is dialed and active.
+		time.Sleep(liveObserverPollInterval + 50*time.Millisecond)
+
+		start := time.Now()
+		triggerShutdown()
+		err = <-proxyResult
+		elapsed := time.Since(start)
+		require.ErrorIs(t, err, ErrLiveServerShuttingDown)
+		require.Less(t, elapsed, 800*time.Millisecond, "R7-H2: silent upstream CloseNow must never stall in 5s+5s Close() handshake")
+
+		conc.mu.Lock()
+		require.Equal(t, 1, conc.releases)
+		conc.mu.Unlock()
+		usage.mu.Lock()
+		require.Len(t, usage.logs, 1)
+		usage.mu.Unlock()
+	})
+
+	t.Run("R7-H3 dial failure early exit honors observer gate and ambiguous release finalize", func(t *testing.T) {
+		_, record, store, conc, usage, _, svc := newEnv("call_dial_fail_gate")
+		svc.openaiWSPassthroughDialer = &liveTestDialer{err: errors.New("upstream dial refused")}
+		store.mu.Lock()
+		store.releaseErr = errors.New("redis release timeout on dial fail")
+		store.mu.Unlock()
+
+		proxyResult := make(chan error, 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			downstream, err := coderws.Accept(w, r, &coderws.AcceptOptions{InsecureSkipVerify: true})
+			if err != nil {
+				proxyResult <- err
+				return
+			}
+			defer func() { _ = downstream.CloseNow() }()
+			wsCtx := WithLiveObserverGate(r.Context(), func(func()) bool { return false })
+			proxyResult <- svc.ProxyLiveSideband(wsCtx, record, downstream, svc.PrepareLiveSidebandDial(wsCtx, record))
+		}))
+		defer server.Close()
+
+		client, _, err := coderws.Dial(context.Background(), "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+		require.NoError(t, err)
+		defer func() { _ = client.CloseNow() }()
+
+		err = <-proxyResult
+		require.ErrorIs(t, err, ErrLiveServerShuttingDown)
+		require.NotErrorIs(t, err, ErrLiveFinalizeFailed)
+		conc.mu.Lock()
+		require.Equal(t, 1, conc.releases, "R7-H3: dial-failure early exit must finalize proxy(owner) and release lease")
+		conc.mu.Unlock()
+		usage.mu.Lock()
+		require.Len(t, usage.logs, 1, "R7-H3: dial-failure early exit must persist usage log")
+		usage.mu.Unlock()
+	})
+
+	t.Run("R7-H4 ReleaseLiveController returning (false, nil) after retry still finalizes pending record on shutdown", func(t *testing.T) {
+		_, record, store, conc, usage, upstream, svc := newEnv("call_release_retry_false")
+		proxyResult := make(chan error, 1)
+		wsCancelCh := make(chan context.CancelCauseFunc, 1)
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			downstream, err := coderws.Accept(w, r, &coderws.AcceptOptions{InsecureSkipVerify: true})
+			if err != nil {
+				proxyResult <- err
+				return
+			}
+			defer func() { _ = downstream.CloseNow() }()
+			wsCtx, cancelWS := context.WithCancelCause(r.Context())
+			defer cancelWS(nil)
+			wsCancelCh <- cancelWS
+			proxyResult <- svc.ProxyLiveSideband(wsCtx, record, downstream, svc.PrepareLiveSidebandDial(wsCtx, record))
+		}))
+		defer server.Close()
+
+		client, _, err := coderws.Dial(context.Background(), "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+		require.NoError(t, err)
+		defer func() { _ = client.CloseNow() }()
+
+		cancelWS := <-wsCancelCh
+		store.mu.Lock()
+		store.simulateRetryPending = true
+		store.onRelease = func() {
+			cancelWS(ErrLiveServerShuttingDown)
+		}
+		store.mu.Unlock()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(`{"type":"ping"}`)))
+		<-upstream.writes
+
+		upstream.reads <- liveTestFrame{err: errors.New("transient upstream EOF")}
+		err = <-proxyResult
+		require.ErrorIs(t, err, ErrLiveServerShuttingDown)
+		require.NotErrorIs(t, err, ErrLiveFinalizeFailed)
+
+		conc.mu.Lock()
+		require.Equal(t, 1, conc.releases, "R7-H4: go-redis retry false-negative must still inspect pending state and release lease")
+		conc.mu.Unlock()
+		usage.mu.Lock()
+		require.Len(t, usage.logs, 1, "R7-H4: go-redis retry false-negative must still persist usage log")
+		usage.mu.Unlock()
+	})
+
+	t.Run("R8-H1 in-flight ReleaseLiveController aborts promptly on shutdown signal within Phase 0 budget", func(t *testing.T) {
+		_, record, store, conc, usage, upstream, svc := newEnv("call_release_blocked_shutdown")
+		releaseEntered := make(chan struct{})
+		releaseBlock := make(chan struct{})
+		defer close(releaseBlock)
+		store.mu.Lock()
+		store.releaseEnteredCh = releaseEntered
+		store.releaseBlockCh = releaseBlock
+		store.mu.Unlock()
+
+		shutdownCh := make(chan struct{})
+		proxyResult := make(chan error, 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			downstream, err := coderws.Accept(w, r, &coderws.AcceptOptions{InsecureSkipVerify: true})
+			if err != nil {
+				proxyResult <- err
+				return
+			}
+			defer func() { _ = downstream.CloseNow() }()
+			wsCtx := WithLiveShutdownSignal(r.Context(), shutdownCh)
+			wsCtx = WithLiveObserverGate(wsCtx, func(fn func()) bool {
+				select {
+				case <-shutdownCh:
+					return false
+				default:
+					if fn != nil {
+						fn()
+					}
+					return true
+				}
+			})
+			proxyResult <- svc.ProxyLiveSideband(wsCtx, record, downstream, svc.PrepareLiveSidebandDial(wsCtx, record))
+		}))
+		defer server.Close()
+
+		client, _, err := coderws.Dial(context.Background(), "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+		require.NoError(t, err)
+		defer func() { _ = client.CloseNow() }()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(`{"type":"ping"}`)))
+		<-upstream.writes
+
+		// Transient relay error starts ReleaseLiveController, which blocks simulating a hung Redis retry.
+		upstream.reads <- liveTestFrame{err: errors.New("transient upstream EOF")}
+		<-releaseEntered
+
+		start := time.Now()
+		close(shutdownCh)
+		err = <-proxyResult
+		elapsed := time.Since(start)
+		require.ErrorIs(t, err, ErrLiveServerShuttingDown)
+		require.Less(t, elapsed, 400*time.Millisecond, "R8-H1: shutdown signal must immediately cancel in-flight ReleaseLiveController")
+
+		conc.mu.Lock()
+		require.Equal(t, 1, conc.releases, "R8-H1: aborted release must fall back to proxy(owner) finalize and release lease")
+		conc.mu.Unlock()
+		usage.mu.Lock()
+		require.Len(t, usage.logs, 1, "R8-H1: aborted release must persist usage log")
+		usage.mu.Unlock()
+	})
+
+	t.Run("R8-H2 CloseLiveCallWithToken lost-reply retry still executes lease release, usage log, and marks settled", func(t *testing.T) {
+		_, record, store, conc, usage, upstream, svc := newEnv("call_close_cas_lost_reply")
+		store.mu.Lock()
+		store.simulateCloseLostReply = true
+		store.mu.Unlock()
+
+		proxyResult := make(chan error, 1)
+		shutdownReady := make(chan func(), 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			downstream, err := coderws.Accept(w, r, &coderws.AcceptOptions{InsecureSkipVerify: true})
+			if err != nil {
+				proxyResult <- err
+				return
+			}
+			defer func() { _ = downstream.CloseNow() }()
+			wsCtx, cancelWS := context.WithCancelCause(r.Context())
+			defer cancelWS(nil)
+			shutdownReady <- func() {
+				cancelWS(ErrLiveServerShuttingDown)
+				_ = downstream.CloseNow()
+			}
+			proxyResult <- svc.ProxyLiveSideband(wsCtx, record, downstream, svc.PrepareLiveSidebandDial(wsCtx, record))
+		}))
+		defer server.Close()
+
+		client, _, err := coderws.Dial(context.Background(), "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+		require.NoError(t, err)
+		defer func() { _ = client.CloseNow() }()
+
+		triggerShutdown := <-shutdownReady
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(`{"type":"ping"}`)))
+		<-upstream.writes
+
+		triggerShutdown()
+		err = <-proxyResult
+		require.ErrorIs(t, err, ErrLiveServerShuttingDown)
+		require.NotErrorIs(t, err, ErrLiveFinalizeFailed)
+
+		conc.mu.Lock()
+		require.Equal(t, 1, conc.releases, "R8-H2: lost-reply CAS retry must still release lease")
+		conc.mu.Unlock()
+		usage.mu.Lock()
+		require.Len(t, usage.logs, 1, "R8-H2: lost-reply CAS retry must still persist usage log")
+		usage.mu.Unlock()
+		loaded, getErr := store.GetLiveCall(context.Background(), record.CallHash)
+		require.NoError(t, getErr)
+		require.True(t, loaded.Settled, "R8-H2: record must be marked settled after lease + usage log succeed")
+	})
+
+	t.Run("R8-M2 non-shutdown transient ReleaseLiveController error retries release so observer claims pending record", func(t *testing.T) {
+		_, record, store, _, _, upstream, svc := newEnv("call_non_shutdown_release_retry")
+		store.mu.Lock()
+		store.releaseErr = errors.New("temporary redis blip on first release")
+		store.releaseErrOnce = true
+		store.mu.Unlock()
+
+		proxyResult := make(chan error, 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			downstream, err := coderws.Accept(w, r, &coderws.AcceptOptions{InsecureSkipVerify: true})
+			if err != nil {
+				proxyResult <- err
+				return
+			}
+			defer func() { _ = downstream.CloseNow() }()
+			proxyResult <- svc.ProxyLiveSideband(r.Context(), record, downstream, svc.PrepareLiveSidebandDial(r.Context(), record))
+		}))
+		defer server.Close()
+
+		client, _, err := coderws.Dial(context.Background(), "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+		require.NoError(t, err)
+		defer func() { _ = client.CloseNow() }()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(`{"type":"ping"}`)))
+		<-upstream.writes
+
+		upstream.reads <- liveTestFrame{err: errors.New("transient upstream EOF")}
+		require.Error(t, <-proxyResult)
+
+		// Async retryReleaseAndObserveLiveCall must release proxy(owner)->pending so observer takes over.
+		require.Eventually(t, func() bool {
+			ctrl, err := store.GetLiveController(context.Background(), record.CallHash)
+			return err == nil && (ctrl == LiveControllerObserver || ctrl == LiveControllerClosed)
+		}, 2*time.Second, 20*time.Millisecond, "R8-M2: observer must claim call after async release retry")
+		// Cleanly close observer loop by marking closed.
+		_, _ = store.MarkLiveCallClosed(context.Background(), record.CallHash, time.Hour)
+	})
+
+	t.Run("R9-H1 slow DB write strictly obeys bounded shutdown context instead of opening 15s detached window", func(t *testing.T) {
+		slowRepo := &liveSlowBlockingUsageRepo{blockDuration: 10 * time.Second}
+		boundedCtx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+		defer cancel()
+
+		start := time.Now()
+		err := writeUsageLogWithBoundedContext(boundedCtx, slowRepo, &UsageLog{RequestID: "slow-live-log"}, "service.openai_live")
+		elapsed := time.Since(start)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Less(t, elapsed, 400*time.Millisecond, "R9-H1: bounded usage log write must honor caller deadline instead of detached 15s window")
+	})
+
+	t.Run("R9-H2 closed+settled=0 left after CAS timeout is never treated as settled and can be recovered by a new caller token", func(t *testing.T) {
+		_, record, store, conc, usage, _, svc := newEnv("call_cas_timeout_then_recover")
+		// Step 1: claim proxy(owner) and simulate CloseLiveCallWithToken committing closed+settled=0
+		// on Redis then timing out on the reply.
+		claimed, err := store.ClaimLiveController(context.Background(), record.CallHash, LiveControllerProxy, "owner-A")
+		require.NoError(t, err)
+		require.True(t, claimed)
+		store.mu.Lock()
+		store.commitCloseThenTimeout = true
+		store.mu.Unlock()
+
+		firstErr := svc.finalizeLiveCallOnShutdown(store, record, "owner-A", LiveControllerProxy, "owner-A", nil)
+		require.ErrorIs(t, firstErr, context.DeadlineExceeded, "R9-H2: CAS timeout must surface error, never fake success")
+
+		loaded, getErr := store.GetLiveCall(context.Background(), record.CallHash)
+		require.NoError(t, getErr)
+		require.Equal(t, LiveControllerClosed, loaded.Controller)
+		require.False(t, loaded.Settled)
+		require.False(t, liveCallOwnedByPeerOrClosed(loaded, "owner-B"), "R9-H2: closed+settled=0 must NEVER be treated as cleanly settled")
+
+		conc.mu.Lock()
+		require.Equal(t, 0, conc.releases)
+		conc.mu.Unlock()
+		usage.mu.Lock()
+		require.Empty(t, usage.logs)
+		usage.mu.Unlock()
+
+		// Step 2: network recovers; a subsequent caller with a DIFFERENT owner/closeToken runs
+		// finalizeLiveCallOnShutdown and takes over the unsettled closed record.
+		store.mu.Lock()
+		store.commitCloseThenTimeout = false
+		store.mu.Unlock()
+		require.NoError(t, svc.finalizeLiveCallOnShutdown(store, record, "owner-B", LiveControllerPending, "", nil))
+
+		conc.mu.Lock()
+		require.Equal(t, 1, conc.releases, "R9-H2: recovery caller must release lease")
+		conc.mu.Unlock()
+		usage.mu.Lock()
+		require.Len(t, usage.logs, 1, "R9-H2: recovery caller must persist usage log")
+		usage.mu.Unlock()
+		loaded, getErr = store.GetLiveCall(context.Background(), record.CallHash)
+		require.NoError(t, getErr)
+		require.True(t, loaded.Settled)
+		require.True(t, liveCallOwnedByPeerOrClosed(loaded, "owner-C"), "settled closed record is now idempotently complete")
+
+		// Step 3: third call after settled=true is a strict no-op (no duplicate lease release or log).
+		require.NoError(t, svc.finalizeLiveCallOnShutdown(store, record, "owner-C", LiveControllerPending, "", nil))
+		conc.mu.Lock()
+		require.Equal(t, 1, conc.releases)
+		conc.mu.Unlock()
+		usage.mu.Lock()
+		require.Len(t, usage.logs, 1)
+		usage.mu.Unlock()
+	})
+
+	t.Run("R10-M2/R11-M2 shutdown arriving deterministically inside fallback finalize propagates ErrLiveFinalizeFailed", func(t *testing.T) {
+		_, record, store, _, _, upstream, svc := newEnv("call_fallback_shutdown_err")
+		shutdownCh := make(chan struct{})
+		closeStarted := make(chan struct{})
+		store.mu.Lock()
+		// Exhaust all 3 ReleaseLiveController retries, then trigger shutdown deterministically
+		// the instant synchronous finalizeLiveCallOnShutdown enters CloseLiveCallWithToken.
+		store.releaseErr = errors.New("redis release unavailable")
+		store.commitCloseThenTimeout = true
+		store.onCloseStart = func() {
+			close(closeStarted)
+			close(shutdownCh)
+		}
+		store.mu.Unlock()
+
+		proxyResult := make(chan error, 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			downstream, err := coderws.Accept(w, r, &coderws.AcceptOptions{InsecureSkipVerify: true})
+			if err != nil {
+				proxyResult <- err
+				return
+			}
+			defer func() { _ = downstream.CloseNow() }()
+			wsCtx := WithLiveShutdownSignal(r.Context(), shutdownCh)
+			proxyResult <- svc.ProxyLiveSideband(wsCtx, record, downstream, svc.PrepareLiveSidebandDial(wsCtx, record))
+		}))
+		defer server.Close()
+
+		client, _, err := coderws.Dial(context.Background(), "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+		require.NoError(t, err)
+		defer func() { _ = client.CloseNow() }()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(`{"type":"ping"}`)))
+		<-upstream.writes
+
+		upstream.reads <- liveTestFrame{err: errors.New("transient upstream EOF")}
+		select {
+		case <-closeStarted:
+		case <-time.After(3 * time.Second):
+			t.Fatal("expected synchronous fallback finalize to enter CloseLiveCallWithToken")
+		}
+		err = <-proxyResult
+		require.ErrorIs(t, err, ErrLiveServerShuttingDown)
+		require.ErrorIs(t, err, ErrLiveFinalizeFailed, "R11-M2: finalize failure when shutdown starts during fallback must never be discarded")
+	})
+
+	t.Run("R11-M2 non-shutdown fallback finalize failure unconditionally wraps ErrLiveFinalizeFailed for handler linearization", func(t *testing.T) {
+		_, record, store, _, _, upstream, svc := newEnv("call_fallback_non_shutdown_err")
+		store.mu.Lock()
+		store.releaseErr = errors.New("redis release unavailable")
+		store.commitCloseThenTimeout = true
+		store.mu.Unlock()
+
+		proxyResult := make(chan error, 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			downstream, err := coderws.Accept(w, r, &coderws.AcceptOptions{InsecureSkipVerify: true})
+			if err != nil {
+				proxyResult <- err
+				return
+			}
+			defer func() { _ = downstream.CloseNow() }()
+			// No shutdown signal at all; ProxyLiveSideband must STILL wrap finErr with
+			// ErrLiveFinalizeFailed so handler's setWSFinalizeErr+finish() can linearize it
+			// atomically if DrainWebSockets starts right before finishWSSession().
+			proxyResult <- svc.ProxyLiveSideband(r.Context(), record, downstream, svc.PrepareLiveSidebandDial(r.Context(), record))
+		}))
+		defer server.Close()
+
+		client, _, err := coderws.Dial(context.Background(), "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+		require.NoError(t, err)
+		defer func() { _ = client.CloseNow() }()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(`{"type":"ping"}`)))
+		<-upstream.writes
+
+		upstream.reads <- liveTestFrame{err: errors.New("transient upstream EOF")}
+		err = <-proxyResult
+		require.NotErrorIs(t, err, ErrLiveServerShuttingDown)
+		require.ErrorIs(t, err, ErrLiveFinalizeFailed, "R11-M2: fallback finalize failure must always wrap ErrLiveFinalizeFailed")
+	})
+
+	t.Run("R11-H1 refreshLiveLeaseContext aborts promptly on proxyCtx cancel and enforces sub-second cap", func(t *testing.T) {
+		_, record, _, conc, _, _, svc := newEnv("call_refresh_bounded")
+
+		// Case A: canceling parent proxyCtx aborts a blocking Redis refresh in <150ms (never 3s).
+		enteredA := make(chan struct{})
+		blockA := make(chan struct{})
+		defer close(blockA)
+		conc.mu.Lock()
+		conc.refreshEnteredCh = enteredA
+		conc.refreshBlockCh = blockA
+		conc.mu.Unlock()
+
+		proxyCtx, cancelProxy := context.WithCancel(context.Background())
+		doneA := make(chan bool, 1)
+		go func() {
+			doneA <- svc.refreshLiveLeaseContext(proxyCtx, record)
+		}()
+		<-enteredA
+		startCancel := time.Now()
+		cancelProxy()
+		require.False(t, <-doneA)
+		require.Less(t, time.Since(startCancel), 150*time.Millisecond, "R11-H1: canceling proxyCtx must immediately abort in-flight lease refresh")
+
+		// Case B: even without parent cancellation, a hung Redis refresh is capped at
+		// liveReleaseOperationTimeout (0.7s), never liveRedisOperationTimeout (3s).
+		enteredB := make(chan struct{})
+		blockB := make(chan struct{})
+		defer close(blockB)
+		conc.mu.Lock()
+		conc.refreshEnteredCh = enteredB
+		conc.refreshBlockCh = blockB
+		conc.mu.Unlock()
+
+		startCap := time.Now()
+		ok := svc.refreshLiveLeaseContext(context.Background(), record)
+		elapsedCap := time.Since(startCap)
+		<-enteredB
+		require.False(t, ok)
+		require.GreaterOrEqual(t, elapsedCap, liveReleaseOperationTimeout-50*time.Millisecond)
+		require.Less(t, elapsedCap, liveReleaseOperationTimeout+400*time.Millisecond, "R11-H1: refresh timeout must be capped at 0.7s, never 3s")
+	})
+}
+
+type liveSlowBlockingUsageRepo struct {
+	UsageLogRepository
+	blockDuration time.Duration
+}
+
+func (r *liveSlowBlockingUsageRepo) CreateBestEffort(ctx context.Context, _ *UsageLog) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(r.blockDuration):
+		return nil
+	}
+}
+
+func (r *liveSlowBlockingUsageRepo) Create(ctx context.Context, _ *UsageLog) (bool, error) {
+	select {
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case <-time.After(r.blockDuration):
+		return true, nil
+	}
+}
+
 // TestLiveSessionEndedTreatsLeaseLossAsTerminal 锁定：租约续租失败（ErrLiveUnavailable）
 // 必须判为会话终结。RefreshLiveLease 的 Lua 在 leaseID 被 GC 后不会重新写入，若把它
 // 当临时错误交给 observer 重连，会话会空转到 ExpiresAt 且不计入任何并发限制。
@@ -442,6 +1539,7 @@ func TestLiveSessionEndedTreatsLeaseLossAsTerminal(t *testing.T) {
 		{"租约丢失", ErrLiveUnavailable, true},
 		{"租约丢失（被包装）", fmt.Errorf("refresh live lease: %w", ErrLiveUnavailable), true},
 		{"上游报告会话已关闭", ErrLiveCallNotFound, true},
+		{"网关停机主动终止", ErrLiveServerShuttingDown, true},
 		{"到达会话时长上限", context.DeadlineExceeded, true},
 		{"控制权被他人接管", ErrLiveControllerChanged, false},
 		{"临时读错误", errors.New("unexpected EOF"), false},

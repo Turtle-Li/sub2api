@@ -1,0 +1,42 @@
+# Phase 4 WP4-1B standalone Worker compose template (example only — do NOT modify frozen deploy/aws-candidate/*).
+#
+# Key invariants:
+# - Uses the exact same sub2api image as Gateway, invoked with --mode=worker.
+# - Overrides Dockerfile's default /health (8080) HEALTHCHECK with worker loopback /internal/readyz (18089).
+# - Does NOT expose any public ports and does NOT mount Gateway's SUB2API_TRAFFIC_STATE_FILE.
+# - Must be co-located in the same AWS region/VPC as PostgreSQL & Redis, and share the exact same
+#   gateway.concurrency_slot_ttl_minutes / config.yaml as Gateway.
+
+services:
+  sub2api-worker:
+    # Compose enforces non-empty SUB2API_IMAGE injection; pinning an immutable non-:latest tag
+    # built from WP4-1+ (containing C1/C-1 fixes) is an operator / CI deployment gate requirement.
+    image: ${SUB2API_IMAGE:?SUB2API_IMAGE must be set to an immutable WP4-1+ tag containing C1 fixes}
+    container_name: sub2api-worker
+    restart: unless-stopped
+    command: ["/app/sub2api", "--mode=worker"]
+    stop_grace_period: 25s
+    environment:
+      TZ: ${TZ:-UTC}
+      CONFIG_FILE: /app/config/config.yaml
+      SUB2API_PROCESS_MODE: worker
+      SUB2API_WORKER_HEALTH_ADDR: 127.0.0.1:18089
+      # Optional: deployment slot active/standby fence file (never use SUB2API_TRAFFIC_STATE_FILE here).
+      # SUB2API_BACKGROUND_STATE_FILE: /run/sub2api/background-state
+      # Optional: 0600 token file for /internal/worker-status inspection.
+      # SUB2API_INTERNAL_HEALTH_TOKEN_FILE: /run/sub2api/worker-health-token
+    volumes:
+      - ${SUB2API_CONFIG_PATH:-./config.yaml}:/app/config/config.yaml:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "5", "-O", "/dev/null", "http://127.0.0.1:18089/internal/readyz"]
+      interval: 15s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+    networks:
+      - sub2api-internal
+
+networks:
+  sub2api-internal:
+    external: true
+    name: ${SUB2API_DOCKER_NETWORK:-sub2api_default}

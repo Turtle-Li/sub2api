@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync/atomic"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -69,10 +70,116 @@ const (
 	activeIndexCleanupBatchSize  = 1000
 	activeIndexPipelineChunkSize = 500
 
-	// 一次性迁移 marker：活跃索引机制上线前遗留的等待计数键无法被索引发现，
-	// 且有流量时 TTL 会被不断刷新，必须清扫一次。marker 存在即代表已完成。
-	legacyWaitSweepMarkerKey = "concurrency:startup:legacy_wait_sweep:v1"
+	// 共享 Redis 命名空间的永久槽位 TTL 契约键：强制同一集群内 Gateway、Worker、Standby 使用
+	// 完全一致的 slotTTLSeconds，配合 per-slot 写入期到期哈希（:exp）与永久哨兵键（epoch）
+	// 防止异 TTL 进程或契约键丢失后误删长 TTL 活槽（C-1）。均不设过期时间，彻底消除契约自然过期窗口。
+	clusterSlotTTLContractKey = "concurrency:cluster:slot_ttl_seconds:v1"
+	clusterSlotTTLEpochKey    = "concurrency:cluster:slot_ttl_epoch:v1"
 )
+
+// luaPruneSlotsHelper 是所有普通槽位裁剪路径共享的原子 Lua 守卫（C-1）：
+//  1. 若全局契约键存在且与本地 ttl 不一致，零删槽直接报错 ERR_CLUSTER_SLOT_TTL_MISMATCH；
+//  2. 若槽位在 :exp 哈希中记录了写入者的 TTL（秒），严格按 score + writerTTL <= now 判定过期
+//     （所有 WP4-1+ 写入的槽位均带有 :exp，完全不受本地短 TTL 影响，即使契约键丢失也绝不误删长 TTL 活槽）；
+//  3. 对于缺失 :exp 记录的遗留成员（仅可能来自未升级的 pre-WP4-1 旧写入者或无 TTL 遗留键）：
+//     - 若槽位键当前带有正向 Redis EXPIRE（TTL > 0），严禁用本地 ttl 提前裁剪（让 Redis 原生 EXPIRE
+//     按旧写入者自己的真实 TTL 自然过期，即使空库自动登记短契约后仍有漏网旧 60m 进程继续写入也绝不误删活槽）；
+//     - 仅当全局契约键存在且匹配本机 ttl 且槽位键无过期时间（TTL < 0）时，才按 score <= now - ttl 裁剪；
+//  4. expireMonotonic 确保任何写路径只能延长而不能缩短现有槽位键的 EXPIRE。
+const luaPruneSlotsHelper = `
+	local function verifyAndPruneSlots(slotKey, expKey, contractKey, epochKey, now, ttl)
+		local rawContract = redis.call('GET', contractKey)
+		if rawContract ~= false and tonumber(rawContract) ~= ttl then
+			return nil, false, 'ERR_CLUSTER_SLOT_TTL_MISMATCH: redis namespace expects ' .. rawContract .. 's, local process configured ' .. tostring(ttl) .. 's'
+		end
+		local contractMatched = (rawContract ~= false and tonumber(rawContract) == ttl)
+		local hasExpHash = (redis.call('EXISTS', expKey) == 1)
+		local slotRemPTTL = tonumber(redis.call('PTTL', slotKey))
+		local members = redis.call('ZRANGE', slotKey, 0, -1, 'WITHSCORES')
+		local removed = 0
+		local hasUnversioned = false
+		for i = 1, #members, 2 do
+			local member = members[i]
+			local score = tonumber(members[i + 1])
+			local rawWriterTTL = false
+			if hasExpHash then
+				rawWriterTTL = redis.call('HGET', expKey, member)
+			end
+			local expired = false
+			if rawWriterTTL ~= false then
+				local writerTTL = tonumber(rawWriterTTL)
+				if writerTTL ~= nil and score ~= nil and (score + writerTTL) <= now then
+					expired = true
+				end
+			elseif contractMatched and (slotRemPTTL == nil or slotRemPTTL < 0) then
+				if score ~= nil and score <= (now - ttl) then
+					expired = true
+				end
+			end
+			if expired then
+				redis.call('ZREM', slotKey, member)
+				if hasExpHash then
+					redis.call('HDEL', expKey, member)
+				end
+				removed = removed + 1
+			elseif rawWriterTTL == false then
+				hasUnversioned = true
+			end
+		end
+		if redis.call('ZCARD', slotKey) == 0 then
+			redis.call('DEL', expKey)
+			hasUnversioned = false
+		end
+		return removed, hasUnversioned, nil
+	end
+	local function expireMonotonic(key, ttl)
+		local cur = tonumber(redis.call('TTL', key))
+		if cur == nil or cur < ttl then
+			redis.call('EXPIRE', key, ttl)
+		end
+	end
+	-- R7-M1 / R8-M1 / R9-M1 / R10-M1: before extending slotKey's Redis EXPIRE, anchor any
+	-- surviving unversioned (no-:exp) legacy members using millisecond PTTL PLUS the fractional
+	-- millisecond part of Redis TIME (e.g. at 100.800s with 450ms PTTL -> true expiry 101.250s
+	-- -> ceil((800 + 450) / 1000) = 2 -> anchored to integer second 102, NEVER prematurely
+	-- pruning across the second boundary at 101.000s). Normal WP4-1+ keys skip in O(1).
+	local function extendSlotTTL(slotKey, expKey, now, ttl, hasUnversioned)
+		local curPTTL = tonumber(redis.call('PTTL', slotKey))
+		local remSecs = 0
+		local anchorNow = now
+		if curPTTL ~= nil and curPTTL > 0 then
+			local nowTime = redis.call('TIME')
+			anchorNow = tonumber(nowTime[1]) or now
+			local nowUsec = tonumber(nowTime[2]) or 0
+			local nowFracMs = math.ceil(nowUsec / 1000)
+			remSecs = math.ceil((nowFracMs + curPTTL) / 1000)
+		end
+		if hasUnversioned and remSecs > 0 then
+			local members = redis.call('ZRANGE', slotKey, 0, -1, 'WITHSCORES')
+			for i = 1, #members, 2 do
+				local member = members[i]
+				if redis.call('HEXISTS', expKey, member) == 0 then
+					local score = tonumber(members[i + 1])
+					if score ~= nil then
+						local anchoredTTL = (anchorNow - score) + remSecs
+						if anchoredTTL < 1 then
+							anchoredTTL = 1
+						end
+						redis.call('HSET', expKey, member, anchoredTTL)
+					end
+				end
+			end
+		end
+		expireMonotonic(slotKey, ttl)
+		if redis.call('EXISTS', expKey) == 1 then
+			local expTTL = ttl
+			if remSecs > expTTL then
+				expTTL = remSecs
+			end
+			expireMonotonic(expKey, expTTL)
+		end
+	end
+`
 
 var (
 	// acquireScript 使用有序集合计数并在未达上限时添加槽位
@@ -80,36 +187,61 @@ var (
 	// KEYS[1] = 普通槽位键，KEYS[2] = 对应 Live 槽位键
 	// KEYS[3] = revisioned user refund-ceiling hash, KEYS[4] = strict-fence ready marker,
 	// KEYS[5] = per-user in-flight durable mutation marker
+	// KEYS[6] = per-slot 写入期到期哈希键 (slotKey:exp)
+	// KEYS[7] = 集群 slot TTL 契约键
+	// KEYS[8] = 集群版本化槽位永久哨兵键 (epoch)
+	// KEYS[9] = 对应活跃索引键 (accountActiveIndexKey / userActiveIndexKey)
 	// ARGV[1] = maxConcurrency
 	// ARGV[2] = TTL（秒）
 	// ARGV[3] = requestID
 	// ARGV[4] = strict fence enabled for this process
-	// 返回 {是否成功, Redis 当前秒}，Go 侧复用同一时间源写活跃索引，省去额外 TIME 往返。
-	acquireScript = redis.NewScript(`
+	// ARGV[5] = 活跃索引成员 ID（accountID / userID），与槽位写入原子更新活跃索引，消除非原子窗口
+	// 返回 {是否成功, Redis 当前秒}。
+	acquireScript = redis.NewScript(luaPruneSlotsHelper + `
 		-- Redis 3.2-4.x compat: opt into effects replication so redis.call('TIME')
 		-- replicates correctly. No-op on Redis 5.0+ (effects replication is default).
 		redis.replicate_commands()
 		local key = KEYS[1]
 		local liveKey = KEYS[2]
+		local expKey = KEYS[6]
+		local contractKey = KEYS[7]
+		local epochKey = KEYS[8]
+		local indexKey = KEYS[9]
 		local maxConcurrency = tonumber(ARGV[1])
 		local ttl = tonumber(ARGV[2])
 		local requestID = ARGV[3]
 		local strictFence = tonumber(ARGV[4]) or 0
+		local indexMember = ARGV[5] or ''
+
+		-- M-1: 在修改槽位键之前先校验活跃索引键类型，防止末尾 ZADD 因 WRONGTYPE 失败而留下无主槽。
+		if indexKey ~= nil and indexKey ~= '' and indexMember ~= '' then
+			local idxType = redis.call('TYPE', indexKey)['ok']
+			if idxType ~= 'none' and idxType ~= 'zset' then
+				return redis.error_reply('WRONGTYPE active index key ' .. indexKey .. ' has type ' .. tostring(idxType))
+			end
+		end
 
 		-- 使用 Redis 服务器时间，确保多实例时钟一致
 		local timeResult = redis.call('TIME')
 		local now = tonumber(timeResult[1])
-		local expireBefore = now - ttl
 
-		-- 清理过期槽位
-		redis.call('ZREMRANGEBYSCORE', key, '-inf', expireBefore)
+		-- 先原子校验契约并按写入期到期时间清理过期槽位，异 TTL 错配直接报错且零删槽
+		local _, hasUnversioned, pruneErr = verifyAndPruneSlots(key, expKey, contractKey, epochKey, now, ttl)
+		if pruneErr ~= nil then
+			return redis.error_reply(pruneErr)
+		end
 		redis.call('ZREMRANGEBYSCORE', liveKey, '-inf', now - 60)
 
 		-- 检查是否已存在（支持重试场景刷新时间戳）
 		local exists = redis.call('ZSCORE', key, requestID)
 		if exists ~= false then
 			redis.call('ZADD', key, now, requestID)
-			redis.call('EXPIRE', key, ttl)
+			redis.call('HSET', expKey, requestID, ttl)
+			redis.call('SET', epochKey, '1')
+			extendSlotTTL(key, expKey, now, ttl, hasUnversioned)
+			if indexKey ~= nil and indexKey ~= '' and indexMember ~= '' then
+				redis.call('ZADD', indexKey, 'GT', now + ttl, indexMember)
+			end
 			return {1, now}
 		end
 
@@ -150,11 +282,29 @@ var (
 		local count = redis.call('ZCARD', key) + redis.call('ZCARD', liveKey)
 		if count < effectiveMax then
 			redis.call('ZADD', key, now, requestID)
-			redis.call('EXPIRE', key, ttl)
+			redis.call('HSET', expKey, requestID, ttl)
+			redis.call('SET', epochKey, '1')
+			extendSlotTTL(key, expKey, now, ttl, hasUnversioned)
+			if indexKey ~= nil and indexKey ~= '' and indexMember ~= '' then
+				redis.call('ZADD', indexKey, 'GT', now + ttl, indexMember)
+			end
 			return {1, now}
 		end
 
 		return {0, now}
+	`)
+
+	// releaseSlotScript 原子释放普通槽位并同步清理 :exp 哈希。
+	releaseSlotScript = redis.NewScript(`
+		local key = KEYS[1]
+		local expKey = KEYS[2]
+		local requestID = ARGV[1]
+		redis.call('ZREM', key, requestID)
+		redis.call('HDEL', expKey, requestID)
+		if redis.call('ZCARD', key) == 0 then
+			redis.call('DEL', expKey)
+		end
+		return 1
 	`)
 
 	// setUserAuthorizationCeilingScript stores a durable projection only when
@@ -251,24 +401,31 @@ var (
 		return 1
 	`)
 
-	// getCountScript 统计有序集合中的槽位数量并清理过期条目
+	// getCountScript 统计有序集合中的槽位数量并按契约/写入期到期时间清理过期条目
 	// 使用 Redis TIME 命令获取服务器时间
 	// KEYS[1] = 普通槽位键，KEYS[2] = 对应 Live 槽位键
+	// KEYS[3] = per-slot 写入期到期哈希键 (slotKey:exp)，KEYS[4] = 集群 slot TTL 契约键
+	// KEYS[5] = 集群版本化槽位永久哨兵键 (epoch)
 	// ARGV[1] = TTL（秒）
-	getCountScript = redis.NewScript(`
+	getCountScript = redis.NewScript(luaPruneSlotsHelper + `
 		-- Redis 3.2-4.x compat: opt into effects replication so redis.call('TIME')
 		-- replicates correctly. No-op on Redis 5.0+ (effects replication is default).
 		redis.replicate_commands()
 		local key = KEYS[1]
 		local liveKey = KEYS[2]
+		local expKey = KEYS[3]
+		local contractKey = KEYS[4]
+		local epochKey = KEYS[5]
 		local ttl = tonumber(ARGV[1])
 
 		-- 使用 Redis 服务器时间
 		local timeResult = redis.call('TIME')
 		local now = tonumber(timeResult[1])
-		local expireBefore = now - ttl
 
-		redis.call('ZREMRANGEBYSCORE', key, '-inf', expireBefore)
+		local _, _, pruneErr = verifyAndPruneSlots(key, expKey, contractKey, epochKey, now, ttl)
+		if pruneErr ~= nil then
+			return redis.error_reply(pruneErr)
+		end
 		redis.call('ZREMRANGEBYSCORE', liveKey, '-inf', now - 60)
 		return redis.call('ZCARD', key) + redis.call('ZCARD', liveKey)
 	`)
@@ -340,24 +497,32 @@ var (
 	`)
 
 	// trackSlotScript 记录 stats-only 槽位，不做并发上限判断。
-	// KEYS[1] = 有序集合键
+	// KEYS[1] = 有序集合键, KEYS[2] = per-slot 到期哈希键, KEYS[3] = 集群 slot TTL 契约键,
+	// KEYS[4] = 集群版本化槽位永久哨兵键 (epoch)
 	// ARGV[1] = TTL（秒）
 	// ARGV[2] = requestID
-	trackSlotScript = redis.NewScript(`
+	trackSlotScript = redis.NewScript(luaPruneSlotsHelper + `
 		-- Redis 3.2-4.x compat: opt into effects replication so redis.call('TIME')
 		-- replicates correctly. No-op on Redis 5.0+ (effects replication is default).
 		redis.replicate_commands()
 		local key = KEYS[1]
+		local expKey = KEYS[2]
+		local contractKey = KEYS[3]
+		local epochKey = KEYS[4]
 		local ttl = tonumber(ARGV[1])
 		local requestID = ARGV[2]
 
 		local timeResult = redis.call('TIME')
 		local now = tonumber(timeResult[1])
-		local expireBefore = now - ttl
 
-		redis.call('ZREMRANGEBYSCORE', key, '-inf', expireBefore)
+		local _, hasUnversioned, pruneErr = verifyAndPruneSlots(key, expKey, contractKey, epochKey, now, ttl)
+		if pruneErr ~= nil then
+			return redis.error_reply(pruneErr)
+		end
 		redis.call('ZADD', key, now, requestID)
-		redis.call('EXPIRE', key, ttl)
+		redis.call('HSET', expKey, requestID, ttl)
+		redis.call('SET', epochKey, '1')
+		extendSlotTTL(key, expKey, now, ttl, hasUnversioned)
 		return 1
 	`)
 
@@ -468,48 +633,234 @@ var (
 			return 1
 		`)
 
-	// cleanupExpiredSlotsScript 清理单个账号/用户有序集合中过期槽位
-	// KEYS[1] = 有序集合键
+	// cleanupExpiredSlotsScript 清理单个账号/用户有序集合中过期槽位（C-1 全守卫）
+	// KEYS[1] = 有序集合键, KEYS[2] = per-slot 到期哈希键, KEYS[3] = 集群 slot TTL 契约键,
+	// KEYS[4] = 集群版本化槽位永久哨兵键 (epoch)
 	// ARGV[1] = TTL（秒）
-	cleanupExpiredSlotsScript = redis.NewScript(`
+	cleanupExpiredSlotsScript = redis.NewScript(luaPruneSlotsHelper + `
 		-- Redis 3.2-4.x compat: opt into effects replication so redis.call('TIME')
 		-- replicates correctly. No-op on Redis 5.0+ (effects replication is default).
 		redis.replicate_commands()
 		local key = KEYS[1]
+		local expKey = KEYS[2]
+		local contractKey = KEYS[3]
+		local epochKey = KEYS[4]
 		local ttl = tonumber(ARGV[1])
 		local timeResult = redis.call('TIME')
 		local now = tonumber(timeResult[1])
-		local expireBefore = now - ttl
-		redis.call('ZREMRANGEBYSCORE', key, '-inf', expireBefore)
+		local _, hasUnversioned, pruneErr = verifyAndPruneSlots(key, expKey, contractKey, epochKey, now, ttl)
+		if pruneErr ~= nil then
+			return redis.error_reply(pruneErr)
+		end
 		if redis.call('ZCARD', key) == 0 then
-			redis.call('DEL', key)
+			redis.call('DEL', key, expKey)
 		else
-			redis.call('EXPIRE', key, ttl)
+			extendSlotTTL(key, expKey, now, ttl, hasUnversioned)
 		end
 		return 1
 	`)
 
-	// startupCleanupSlotScript 清理单个槽位 key 中非当前进程前缀的成员，避免 Redis Cluster CROSSSLOT。
-	// KEYS[1] 是有序集合键，ARGV[1] 是当前进程前缀，ARGV[2] 是槽位 TTL。
-	// 返回 {清除数量, 剩余成员数}，Go 侧据剩余数决定索引 member 去留，无需再回读槽位。
-	startupCleanupSlotScript = redis.NewScript(`
+	// pruneAndCountSlotScript 供所有批量负载/并发读取 pipeline 复用，杜绝绕过契约与 :exp 哈希的裸 ZREMRANGEBYSCORE（C-1）。
+	// KEYS[1] = 普通槽位键, KEYS[2] = per-slot 到期哈希键, KEYS[3] = 集群 slot TTL 契约键,
+	// KEYS[4] = 集群版本化槽位永久哨兵键 (epoch)
+	// ARGV[1] = TTL（秒）
+	pruneAndCountSlotScript = redis.NewScript(luaPruneSlotsHelper + `
+		redis.replicate_commands()
 		local key = KEYS[1]
-		local activePrefix = ARGV[1]
-		local slotTTL = tonumber(ARGV[2])
+		local expKey = KEYS[2]
+		local contractKey = KEYS[3]
+		local epochKey = KEYS[4]
+		local ttl = tonumber(ARGV[1])
+		local now = tonumber(redis.call('TIME')[1])
+		local _, _, pruneErr = verifyAndPruneSlots(key, expKey, contractKey, epochKey, now, ttl)
+		if pruneErr ~= nil then
+			return redis.error_reply(pruneErr)
+		end
+		return redis.call('ZCARD', key)
+	`)
+
+	// removeStaleIndexMembersScript 仅移除 ZSCORE <= cutoff 的索引成员，
+	// 防止并发进程在扫描与写回之间新写入的活跃槽位/等待计数索引被误删。
+	// KEYS[1] = 活跃索引键，ARGV[1] = cutoff（秒），ARGV[2..] = 待检查成员。
+	removeStaleIndexMembersScript = redis.NewScript(`
+		local key = KEYS[1]
+		local cutoff = tonumber(ARGV[1])
 		local removed = 0
-		local members = redis.call('ZRANGE', key, 0, -1)
-		for _, member in ipairs(members) do
-			if string.sub(member, 1, string.len(activePrefix)) ~= activePrefix then
-				removed = removed + redis.call('ZREM', key, member)
+		for i = 2, #ARGV do
+			local score = tonumber(redis.call('ZSCORE', key, ARGV[i]))
+			if score ~= nil and score <= cutoff then
+				removed = removed + redis.call('ZREM', key, ARGV[i])
 			end
 		end
-		local remaining = redis.call('ZCARD', key)
-		if remaining == 0 then
-			redis.call('DEL', key)
-		else
-			redis.call('EXPIRE', key, slotTTL)
+		return removed
+	`)
+
+	// verifyClusterSlotTTLScript 在单条 Redis Lua 原子事务内校验并初始化共享槽位 TTL 契约（C-1）：
+	//  - 热路径（O(1)）：契约键存在且匹配 → 原地 PERSIST 升级（消除旧 24h TTL）+ 写入永久 epoch 哨兵 → 返回 {1, cur}；
+	//    契约键存在但不匹配 → 返回 {0, cur}。
+	//  - 契约键缺失时：
+	//    1) 若永久 epoch 哨兵存在 → O(1) 返回 {-1, 0}（契约键异常丢失，严禁重建）；
+	//    2) 若账号/用户活跃索引存在，或单条 Lua 内有界原子 SCAN（最多 200 步）在 account/user/api_key
+	//       槽位命名空间中发现任意键：
+	//       - 命中任意 :exp 键 → 返回 {-1, 0}（版本化契约丢失，含旧 24h 契约过期后残留 API-Key :exp）；
+	//       - 命中任意遗留无 :exp 槽键 → 返回 {-2, 0}（遗留非空命名空间，绝不靠整键 TTL 启发式猜测，
+	//         必须由运维按现网一致配置显式预置 concurrency:cluster:slot_ttl_seconds:v1）；
+	//       - 超过 200 步 SCAN 仍未证空 → 返回 {-3, 0}（防止阻塞大 Redis，fail-closed 要求显式预置契约键）；
+	//    3) 仅在单条原子 Lua 内 100% 证明三个槽位命名空间全空时，才原子写入契约键与永久 epoch 哨兵，
+	//       彻底消除“扫描完成到提交前旧进程并发写入”的竞态窗口。
+	// KEYS[1] = 契约键, KEYS[2] = epoch 键, KEYS[3] = 账号活跃索引键, KEYS[4] = 用户活跃索引键
+	// ARGV[1] = want (slotTTLSeconds), ARGV[2] = accountSlotKeyPrefix, ARGV[3] = userSlotKeyPrefix,
+	// ARGV[4] = apiKeySlotKeyPrefix, ARGV[5] = raw accountActiveIndexKey, ARGV[6] = raw userActiveIndexKey
+	verifyClusterSlotTTLScript = redis.NewScript(`
+		redis.replicate_commands()
+		local key = KEYS[1]
+		local epochKey = KEYS[2]
+		local accIdxKey = KEYS[3]
+		local userIdxKey = KEYS[4]
+		local want = tonumber(ARGV[1])
+		local accPrefix = ARGV[2]
+		local userPrefix = ARGV[3]
+		local apiKeyPrefix = ARGV[4]
+		local rawAccIdxKey = ARGV[5]
+		local rawUserIdxKey = ARGV[6]
+
+		local current = redis.call('GET', key)
+		if current ~= false then
+			local cur = tonumber(current)
+			if cur == want then
+				redis.call('PERSIST', key)
+				redis.call('SET', epochKey, '1')
+				return {1, cur}
+			end
+			return {0, cur or -1}
 		end
-		return {removed, remaining}
+
+		if redis.call('EXISTS', epochKey) == 1 then
+			return {-1, 0}
+		end
+
+		local nsPrefix = ''
+		if #accIdxKey > #rawAccIdxKey then
+			nsPrefix = string.sub(accIdxKey, 1, #accIdxKey - #rawAccIdxKey)
+		end
+
+		local function endsWithExp(k)
+			return #k >= 4 and string.sub(k, -4) == ':exp'
+		end
+
+		-- 快速检查两个活跃索引（严格有界 O(1) 上限：ZCARD 判空，非空时最多采样前 200 个成员辨识 :exp，
+		-- 彻底消除无界 ZRANGE 0 -1 在大集群冷启动时阻塞 Redis 的隐患；只要 ZCARD > 0 必 fail-closed）。
+		local maxIndexProbes = 200
+		local function checkIndexNotEmpty(idxKey, prefix)
+			if redis.call('EXISTS', idxKey) == 0 then
+				return 0
+			end
+			if redis.call('TYPE', idxKey)['ok'] ~= 'zset' then
+				return -2
+			end
+			if redis.call('ZCARD', idxKey) == 0 then
+				return 0
+			end
+			local sample = redis.call('ZRANGE', idxKey, 0, maxIndexProbes - 1)
+			for _, m in ipairs(sample) do
+				if redis.call('EXISTS', nsPrefix .. prefix .. m .. ':exp') == 1 then
+					return -1
+				end
+			end
+			return -2
+		end
+
+		local idxStatus = checkIndexNotEmpty(accIdxKey, accPrefix)
+		if idxStatus ~= 0 then
+			return {idxStatus, 0}
+		end
+		idxStatus = checkIndexNotEmpty(userIdxKey, userPrefix)
+		if idxStatus ~= 0 then
+			return {idxStatus, 0}
+		end
+
+		-- 单条原子 Lua 内对 account/user/api_key 槽位前缀做有界 SCAN（总步数上限 200），
+		-- 既彻底消除扫描与提交之间的旧进程并发写窗口，又避免在大 Redis 上长时间阻塞。
+		local fullAccIdxKey = nsPrefix .. rawAccIdxKey
+		local fullUserIdxKey = nsPrefix .. rawUserIdxKey
+		local prefixes = {accPrefix, userPrefix, apiKeyPrefix}
+		local maxScanSteps = 200
+		local steps = 0
+
+		for _, prefix in ipairs(prefixes) do
+			local cursor = '0'
+			local pattern = nsPrefix .. prefix .. '*'
+			repeat
+				steps = steps + 1
+				if steps > maxScanSteps then
+					return {-3, 0}
+				end
+				local res = redis.call('SCAN', cursor, 'MATCH', pattern, 'COUNT', 500)
+				cursor = res[1]
+				local keys = res[2]
+				for _, k in ipairs(keys) do
+					if k ~= fullAccIdxKey and k ~= fullUserIdxKey then
+						if endsWithExp(k) then
+							return {-1, 0}
+						end
+						return {-2, 0}
+					end
+				end
+			until cursor == '0'
+		end
+
+		-- 已在单条原子事务内 100% 证实空库，安全登记永久契约键与永久 epoch 哨兵。
+		redis.call('SET', key, tostring(want))
+		redis.call('SET', epochKey, '1')
+		return {1, want}
+	`)
+
+	// refreshActiveIndexScript 原子检查单个槽位键与等待计数并同步活跃索引（C-1 / M-1）：
+	// 在单条 Lua 中完成契约/到期时间校验、计数判定与 ZREM / ZADD GT，避免并发 Acquire/IncrementWait
+	// 夹在“观测归零”和“删除索引”之间被误删，同时确保负载归零后立即清理索引成员。
+	// KEYS[1] = 活跃索引键, KEYS[2] = 槽位 ZSET 键, KEYS[3] = 等待计数键,
+	// KEYS[4] = per-slot 到期哈希键, KEYS[5] = 集群 slot TTL 契约键, KEYS[6] = 集群版本化槽位永久哨兵键 (epoch)
+	// ARGV[1] = 成员 ID, ARGV[2] = slotTTLSeconds, ARGV[3] = waitQueueTTLSeconds
+	refreshActiveIndexScript = redis.NewScript(luaPruneSlotsHelper + `
+		redis.replicate_commands()
+		local indexKey = KEYS[1]
+		local slotKey = KEYS[2]
+		local waitKey = KEYS[3]
+		local expKey = KEYS[4]
+		local contractKey = KEYS[5]
+		local epochKey = KEYS[6]
+		local member = ARGV[1]
+		local slotTTL = tonumber(ARGV[2]) or 0
+		local waitTTL = tonumber(ARGV[3]) or 0
+
+		local now = tonumber(redis.call('TIME')[1])
+		local _, _, pruneErr = verifyAndPruneSlots(slotKey, expKey, contractKey, epochKey, now, slotTTL)
+		if pruneErr ~= nil then
+			return redis.error_reply(pruneErr)
+		end
+		local slotCount = tonumber(redis.call('ZCARD', slotKey)) or 0
+		local rawWait = redis.call('GET', waitKey)
+		local waitCount = 0
+		if rawWait ~= false then
+			waitCount = tonumber(rawWait) or 0
+		end
+
+		if slotCount <= 0 and waitCount <= 0 then
+			redis.call('ZREM', indexKey, member)
+			return 0
+		end
+
+		local ttl = 0
+		if slotCount > 0 then
+			ttl = slotTTL
+		end
+		if waitCount > 0 and waitTTL > ttl then
+			ttl = waitTTL
+		end
+		if ttl > 0 then
+			redis.call('ZADD', indexKey, 'GT', now + ttl, member)
+		end
+		return 1
 	`)
 )
 
@@ -518,6 +869,24 @@ type concurrencyCache struct {
 	slotTTLSeconds                int // 槽位过期时间（秒）
 	waitQueueTTLSeconds           int // 等待队列过期时间（秒）
 	userAuthorizationFenceEnabled atomic.Bool
+}
+
+func slotExpiryKey(slotKey string) string {
+	return slotKey + ":exp"
+}
+
+// execPrunePipeline runs a pipeline containing pruneAndCountSlotScript commands.
+// go-redis Script.Run on a Pipeliner queues EVALSHA without automatic EVAL fallback,
+// so on cold Redis or after SCRIPT FLUSH we Load the script once and retry once.
+func (c *concurrencyCache) execPrunePipeline(ctx context.Context, run func() error) error {
+	err := run()
+	if err != nil && strings.Contains(err.Error(), "NOSCRIPT") {
+		if loadErr := pruneAndCountSlotScript.Load(ctx, c.rdb).Err(); loadErr != nil {
+			return fmt.Errorf("load prune slot script: %w", loadErr)
+		}
+		err = run()
+	}
+	return err
 }
 
 // NewConcurrencyCache 创建并发控制缓存
@@ -808,16 +1177,65 @@ var (
 	userSlotIndex    = slotIndexSpec{indexKey: userActiveIndexKey, slotKey: userSlotKey, waitKey: waitQueueKey}
 )
 
-// touchActiveIndexAt 是写路径上的轻量标记：主操作已成功时，尽力把 ID 放入活跃索引，
-// score 为给定的绝对过期时间（Redis Unix 秒）。索引失败不影响并发槽位/等待队列本身，
-// 后续释放或清理会再次校正，因此只记日志不上抛。
+// VerifyClusterSlotTTL enforces that every process sharing this Redis namespace
+// agrees on the exact same slotTTLSeconds before starting or sweeping slots (C-1).
+//
+// All checks and cold-start registration happen inside a SINGLE atomic Redis Lua
+// script (verifyClusterSlotTTLScript) so legacy processes can never race between
+// scanning and committing the contract:
+//   - Existing contract matches -> PERSIST contract + SET permanent epoch (O(1)).
+//   - Existing contract mismatches -> fail closed immediately (O(1)).
+//   - Missing contract while epoch or any :exp key exists -> fail closed (contract key missing).
+//   - Missing contract while any legacy non-empty slot/index exists -> fail closed without
+//     guessing legacy writer TTL from key TTL; operator must explicitly initialize
+//     `SET concurrency:cluster:slot_ttl_seconds:v1 <exact_seconds> NX` after verifying
+//     cluster-wide gateway.concurrency_slot_ttl_minutes alignment.
+//   - Verified empty namespace -> atomically registers contract + epoch.
+func (c *concurrencyCache) VerifyClusterSlotTTL(ctx context.Context) error {
+	if c == nil || c.rdb == nil {
+		return nil
+	}
+	status, existing, err := runScriptInt64Pair(
+		ctx,
+		c.rdb,
+		verifyClusterSlotTTLScript,
+		[]string{clusterSlotTTLContractKey, clusterSlotTTLEpochKey, accountActiveIndexKey, userActiveIndexKey},
+		c.slotTTLSeconds,
+		accountSlotKeyPrefix,
+		userSlotKeyPrefix,
+		apiKeySlotKeyPrefix,
+		accountActiveIndexKey,
+		userActiveIndexKey,
+	)
+	if err != nil {
+		return fmt.Errorf("verify cluster slot ttl contract: %w", err)
+	}
+	switch status {
+	case 1:
+		return nil
+	case -1:
+		return fmt.Errorf("cluster slot TTL contract key missing while active versioned slots exist (refusing silent recreation with %ds)", c.slotTTLSeconds)
+	case -2:
+		return fmt.Errorf("legacy non-empty slot namespace detected without cluster TTL contract (refusing auto-registration with %ds; verify cluster config and explicitly run SET %s <seconds> NX)", c.slotTTLSeconds, clusterSlotTTLContractKey)
+	case -3:
+		return fmt.Errorf("redis keyspace too large to atomically verify empty for auto-registering %ds slot TTL contract (explicitly run SET %s <seconds> NX)", c.slotTTLSeconds, clusterSlotTTLContractKey)
+	default:
+		return fmt.Errorf("cluster slot TTL mismatch: redis namespace expects %ds, local process configured %ds (refusing cross-TTL slot mutation)", existing, c.slotTTLSeconds)
+	}
+}
+
+// touchActiveIndexAt 是写路径上的单调标记：主操作已成功时，使用 GT 仅在更大时更新
+// 活跃索引的过期时间，防止较短的等待计数 TTL 把更长的槽位到期时间覆盖变小（C-1 / M-1）。
 func (c *concurrencyCache) touchActiveIndexAt(ctx context.Context, indexKey string, id int64, expireAt int64) {
 	if c == nil || c.rdb == nil || id <= 0 || expireAt <= 0 {
 		return
 	}
-	if err := c.rdb.ZAdd(ctx, indexKey, redis.Z{
-		Score:  float64(expireAt),
-		Member: strconv.FormatInt(id, 10),
+	if err := c.rdb.ZAddArgs(ctx, indexKey, redis.ZAddArgs{
+		GT: true,
+		Members: []redis.Z{{
+			Score:  float64(expireAt),
+			Member: strconv.FormatInt(id, 10),
+		}},
 	}).Err(); err != nil {
 		logger.LegacyPrintf("repository.concurrency", "Warning: touch active index %s for %d failed: %v", indexKey, id, err)
 	}
@@ -831,37 +1249,25 @@ func (c *concurrencyCache) refreshUserActiveIndex(ctx context.Context, userID in
 	c.refreshActiveIndex(ctx, userActiveIndexKey, userID, userSlotKey(userID), waitQueueKey(userID))
 }
 
-// refreshActiveIndex 以 Redis 中的真实槽位/等待数为准重建索引状态。
+// refreshActiveIndex 以 Redis 中的真实槽位/等待数为准原子重建索引状态。
 // 释放槽位、等待计数减少、清理过期成员后都会调用它，防止索引残留。
-// 索引维护是 best-effort：失败只记日志，不影响主流程。
+// 检查负载归零与 ZREM/ZADD GT 在单条 Lua 脚本中原子执行，既确保归零后即时清理，
+// 又避免并发 Acquire/IncrementWait 夹在读零与 ZREM 之间被误删（M-1）。
 func (c *concurrencyCache) refreshActiveIndex(ctx context.Context, indexKey string, id int64, slotKey, waitKey string) {
 	if c == nil || c.rdb == nil || id <= 0 {
 		return
 	}
-	now, err := c.redisUnixSeconds(ctx)
-	if err != nil {
-		logger.LegacyPrintf("repository.concurrency", "Warning: refresh active index %s for %d failed: %v", indexKey, id, err)
-		return
-	}
-
-	load, err := c.readActiveLoadForKey(ctx, id, slotKey, waitKey, now)
-	if err != nil {
-		logger.LegacyPrintf("repository.concurrency", "Warning: refresh active index %s for %d failed: %v", indexKey, id, err)
-		return
-	}
 	member := strconv.FormatInt(id, 10)
-	if load.slotCount == 0 && load.waitCount <= 0 {
-		if err := c.rdb.ZRem(ctx, indexKey, member).Err(); err != nil {
-			logger.LegacyPrintf("repository.concurrency", "Warning: remove active index member %s from %s failed: %v", member, indexKey, err)
-		}
-		return
+	if err := refreshActiveIndexScript.Run(
+		ctx,
+		c.rdb,
+		[]string{indexKey, slotKey, waitKey, slotExpiryKey(slotKey), clusterSlotTTLContractKey, clusterSlotTTLEpochKey},
+		member,
+		c.slotTTLSeconds,
+		c.waitQueueTTLSeconds,
+	).Err(); err != nil {
+		logger.LegacyPrintf("repository.concurrency", "Warning: refresh active index %s for %d failed: %v", indexKey, id, err)
 	}
-
-	ttlSeconds := c.activeIndexTTL(load.slotCount, load.waitCount)
-	if ttlSeconds <= 0 {
-		return
-	}
-	c.touchActiveIndexAt(ctx, indexKey, id, now+int64(ttlSeconds))
 }
 
 type activeIndexLoad struct {
@@ -884,29 +1290,6 @@ func (c *concurrencyCache) activeIndexTTL(slotCount int, waitCount int) int {
 	return ttlSeconds
 }
 
-// readActiveLoadForKey 读取单个 ID 的当前负载，并顺手清理该槽位集合中的过期成员。
-func (c *concurrencyCache) readActiveLoadForKey(ctx context.Context, id int64, slotKey, waitKey string, now int64) (activeIndexLoad, error) {
-	cutoffTime := now - int64(c.slotTTLSeconds)
-	pipe := c.rdb.Pipeline()
-	pipe.ZRemRangeByScore(ctx, slotKey, "-inf", strconv.FormatInt(cutoffTime, 10))
-	zcardCmd := pipe.ZCard(ctx, slotKey)
-	getCmd := pipe.Get(ctx, waitKey)
-	if _, err := pipe.Exec(ctx); err != nil && !errors.Is(err, redis.Nil) {
-		return activeIndexLoad{}, fmt.Errorf("pipeline exec: %w", err)
-	}
-
-	waitCount := 0
-	if v, err := getCmd.Int(); err == nil && v > 0 {
-		waitCount = v
-	}
-	return activeIndexLoad{
-		id:        id,
-		member:    strconv.FormatInt(id, 10),
-		slotCount: int(zcardCmd.Val()),
-		waitCount: waitCount,
-	}, nil
-}
-
 // readIndexLoads 批量读取索引候选的真实负载（账号/用户通用）。
 // 分块 Pipeline 可以减少 Redis 往返，同时避免一次 Pipeline 塞入过多命令。
 func (c *concurrencyCache) readIndexLoads(ctx context.Context, spec slotIndexSpec, members []string, now int64) ([]activeIndexLoad, []string, error) {
@@ -922,7 +1305,6 @@ func (c *concurrencyCache) readIndexLoads(ctx context.Context, spec slotIndexSpe
 		candidates = append(candidates, activeIndexLoad{id: id, member: member})
 	}
 
-	cutoffTime := now - int64(c.slotTTLSeconds)
 	for start := 0; start < len(candidates); start += activeIndexPipelineChunkSize {
 		end := start + activeIndexPipelineChunkSize
 		if end > len(candidates) {
@@ -930,27 +1312,42 @@ func (c *concurrencyCache) readIndexLoads(ctx context.Context, spec slotIndexSpe
 		}
 		chunk := candidates[start:end]
 
-		pipe := c.rdb.Pipeline()
 		type loadCmd struct {
 			activeIndexLoad
-			zcardCmd *redis.IntCmd
+			countCmd *redis.Cmd
 			getCmd   *redis.StringCmd
 		}
-		cmds := make([]loadCmd, 0, len(chunk))
-		for _, candidate := range chunk {
-			slotKey := spec.slotKey(candidate.id)
-			waitKey := spec.waitKey(candidate.id)
-			pipe.ZRemRangeByScore(ctx, slotKey, "-inf", strconv.FormatInt(cutoffTime, 10))
-			cmds = append(cmds, loadCmd{
-				activeIndexLoad: candidate,
-				zcardCmd:        pipe.ZCard(ctx, slotKey),
-				getCmd:          pipe.Get(ctx, waitKey),
-			})
-		}
-		if _, err := pipe.Exec(ctx); err != nil && !errors.Is(err, redis.Nil) {
+		var cmds []loadCmd
+		if err := c.execPrunePipeline(ctx, func() error {
+			pipe := c.rdb.Pipeline()
+			cmds = make([]loadCmd, 0, len(chunk))
+			for _, candidate := range chunk {
+				slotKey := spec.slotKey(candidate.id)
+				waitKey := spec.waitKey(candidate.id)
+				cmds = append(cmds, loadCmd{
+					activeIndexLoad: candidate,
+					countCmd:        pruneAndCountSlotScript.Run(ctx, pipe, []string{slotKey, slotExpiryKey(slotKey), clusterSlotTTLContractKey, clusterSlotTTLEpochKey}, c.slotTTLSeconds),
+					getCmd:          pipe.Get(ctx, waitKey),
+				})
+			}
+			_, execErr := pipe.Exec(ctx)
+			for _, cmd := range cmds {
+				if err := cmd.countCmd.Err(); err != nil {
+					return err
+				}
+				if err := cmd.getCmd.Err(); err != nil && !errors.Is(err, redis.Nil) {
+					return err
+				}
+			}
+			if execErr != nil && !errors.Is(execErr, redis.Nil) {
+				return execErr
+			}
+			return nil
+		}); err != nil {
 			return nil, nil, fmt.Errorf("pipeline exec: %w", err)
 		}
 		for _, cmd := range cmds {
+			slotCount, _ := cmd.countCmd.Int()
 			waitCount := 0
 			if v, err := cmd.getCmd.Int(); err == nil && v > 0 {
 				waitCount = v
@@ -958,7 +1355,7 @@ func (c *concurrencyCache) readIndexLoads(ctx context.Context, spec slotIndexSpe
 			loads = append(loads, activeIndexLoad{
 				id:        cmd.id,
 				member:    cmd.member,
-				slotCount: int(cmd.zcardCmd.Val()),
+				slotCount: slotCount,
 				waitCount: waitCount,
 			})
 		}
@@ -967,17 +1364,27 @@ func (c *concurrencyCache) readIndexLoads(ctx context.Context, spec slotIndexSpe
 	return loads, staleMembers, nil
 }
 
-// removeActiveIndexMembers 清理无效 member；这是辅助索引的维护动作，调用方无需因为失败中断主流程。
-func (c *concurrencyCache) removeActiveIndexMembers(ctx context.Context, indexKey string, members []string) {
+// removeActiveIndexMembersIfStale 仅移除当前 ZSCORE <= cutoff 的陈旧成员，
+// 避免并发新入队/获取槽位写入的新索引被旧扫尾误删。
+func (c *concurrencyCache) removeActiveIndexMembersIfStale(ctx context.Context, indexKey string, members []string, cutoff int64) {
 	if len(members) == 0 {
 		return
 	}
-	args := make([]any, 0, len(members))
-	for _, member := range members {
-		args = append(args, member)
-	}
-	if err := c.rdb.ZRem(ctx, indexKey, args...).Err(); err != nil {
-		logger.LegacyPrintf("repository.concurrency", "Warning: remove %d active index members from %s failed: %v", len(members), indexKey, err)
+	const chunkSize = 100
+	for start := 0; start < len(members); start += chunkSize {
+		end := start + chunkSize
+		if end > len(members) {
+			end = len(members)
+		}
+		chunk := members[start:end]
+		args := make([]any, 0, len(chunk)+1)
+		args = append(args, cutoff)
+		for _, member := range chunk {
+			args = append(args, member)
+		}
+		if err := removeStaleIndexMembersScript.Run(ctx, c.rdb, []string{indexKey}, args...).Err(); err != nil && !errors.Is(err, redis.Nil) {
+			logger.LegacyPrintf("repository.concurrency", "Warning: conditional remove %d active index members from %s failed: %v", len(chunk), indexKey, err)
+		}
 	}
 }
 
@@ -1023,21 +1430,28 @@ func redisScriptStringAt(result any, index int) (string, error) {
 
 func (c *concurrencyCache) AcquireAccountSlot(ctx context.Context, accountID int64, maxConcurrency int, requestID string) (bool, error) {
 	key := accountSlotKey(accountID)
-	// 时间戳在 Lua 脚本内使用 Redis TIME 命令获取，确保多实例时钟一致
-	result, now, err := runScriptInt64Pair(ctx, c.rdb, acquireScript, []string{key, liveAccountSlotKey(accountID)}, maxConcurrency, c.slotTTLSeconds, requestID, 0)
+	// 时间戳在 Lua 脚本内使用 Redis TIME 命令获取，确保多实例时钟一致；
+	// 契约校验、按写入期到期时间裁剪、写入永久哨兵与更新活跃索引在 acquireScript 内原子完成（C-1）。
+	result, _, err := runScriptInt64Pair(
+		ctx,
+		c.rdb,
+		acquireScript,
+		[]string{key, liveAccountSlotKey(accountID), "", "", "", slotExpiryKey(key), clusterSlotTTLContractKey, clusterSlotTTLEpochKey, accountActiveIndexKey},
+		maxConcurrency,
+		c.slotTTLSeconds,
+		requestID,
+		0,
+		strconv.FormatInt(accountID, 10),
+	)
 	if err != nil {
 		return false, err
-	}
-	if result == 1 {
-		// 成功占槽后标记活跃账号，后台清理即可从索引定位候选账号。
-		c.touchActiveIndexAt(ctx, accountActiveIndexKey, accountID, now+int64(c.slotTTLSeconds))
 	}
 	return result == 1, nil
 }
 
 func (c *concurrencyCache) ReleaseAccountSlot(ctx context.Context, accountID int64, requestID string) error {
 	key := accountSlotKey(accountID)
-	if err := c.rdb.ZRem(ctx, key, requestID).Err(); err != nil {
+	if err := releaseSlotScript.Run(ctx, c.rdb, []string{key, slotExpiryKey(key)}, requestID).Err(); err != nil {
 		return err
 	}
 	// 释放后用真实负载刷新索引；若没有槽位和等待计数，会移除索引 member。
@@ -1048,7 +1462,7 @@ func (c *concurrencyCache) ReleaseAccountSlot(ctx context.Context, accountID int
 func (c *concurrencyCache) GetAccountConcurrency(ctx context.Context, accountID int64) (int, error) {
 	key := accountSlotKey(accountID)
 	// 时间戳在 Lua 脚本内使用 Redis TIME 命令获取
-	result, err := getCountScript.Run(ctx, c.rdb, []string{key, liveAccountSlotKey(accountID)}, c.slotTTLSeconds).Int()
+	result, err := getCountScript.Run(ctx, c.rdb, []string{key, liveAccountSlotKey(accountID), slotExpiryKey(key), clusterSlotTTLContractKey, clusterSlotTTLEpochKey}, c.slotTTLSeconds).Int()
 	if err != nil {
 		return 0, err
 	}
@@ -1064,34 +1478,52 @@ func (c *concurrencyCache) GetAccountConcurrencyBatch(ctx context.Context, accou
 	if err != nil {
 		return nil, fmt.Errorf("redis TIME: %w", err)
 	}
-	cutoffTime := now.Unix() - int64(c.slotTTLSeconds)
 
-	pipe := c.rdb.Pipeline()
 	type accountCmd struct {
 		accountID int64
-		zcardCmd  *redis.IntCmd
+		remCmd    *redis.IntCmd
+		countCmd  *redis.Cmd
 		liveCmd   *redis.IntCmd
 	}
-	cmds := make([]accountCmd, 0, len(accountIDs))
-	for _, accountID := range accountIDs {
-		slotKey := accountSlotKeyPrefix + strconv.FormatInt(accountID, 10)
-		liveKey := liveAccountSlotKeyPrefix + strconv.FormatInt(accountID, 10)
-		pipe.ZRemRangeByScore(ctx, slotKey, "-inf", strconv.FormatInt(cutoffTime, 10))
-		pipe.ZRemRangeByScore(ctx, liveKey, "-inf", strconv.FormatInt(now.Unix()-liveLeaseTTLSeconds, 10))
-		cmds = append(cmds, accountCmd{
-			accountID: accountID,
-			zcardCmd:  pipe.ZCard(ctx, slotKey),
-			liveCmd:   pipe.ZCard(ctx, liveKey),
-		})
-	}
-
-	if _, err := pipe.Exec(ctx); err != nil && !errors.Is(err, redis.Nil) {
+	var cmds []accountCmd
+	if err := c.execPrunePipeline(ctx, func() error {
+		pipe := c.rdb.Pipeline()
+		cmds = make([]accountCmd, 0, len(accountIDs))
+		for _, accountID := range accountIDs {
+			slotKey := accountSlotKeyPrefix + strconv.FormatInt(accountID, 10)
+			liveKey := liveAccountSlotKeyPrefix + strconv.FormatInt(accountID, 10)
+			remCmd := pipe.ZRemRangeByScore(ctx, liveKey, "-inf", strconv.FormatInt(now.Unix()-liveLeaseTTLSeconds, 10))
+			cmds = append(cmds, accountCmd{
+				accountID: accountID,
+				remCmd:    remCmd,
+				countCmd:  pruneAndCountSlotScript.Run(ctx, pipe, []string{slotKey, slotExpiryKey(slotKey), clusterSlotTTLContractKey, clusterSlotTTLEpochKey}, c.slotTTLSeconds),
+				liveCmd:   pipe.ZCard(ctx, liveKey),
+			})
+		}
+		_, execErr := pipe.Exec(ctx)
+		for _, cmd := range cmds {
+			if err := cmd.remCmd.Err(); err != nil {
+				return err
+			}
+			if err := cmd.countCmd.Err(); err != nil {
+				return err
+			}
+			if err := cmd.liveCmd.Err(); err != nil {
+				return err
+			}
+		}
+		if execErr != nil && !errors.Is(execErr, redis.Nil) {
+			return execErr
+		}
+		return nil
+	}); err != nil {
 		return nil, fmt.Errorf("pipeline exec: %w", err)
 	}
 
 	result := make(map[int64]int, len(accountIDs))
 	for _, cmd := range cmds {
-		result[cmd.accountID] = int(cmd.zcardCmd.Val() + cmd.liveCmd.Val())
+		slotCount, _ := cmd.countCmd.Int64()
+		result[cmd.accountID] = int(slotCount + cmd.liveCmd.Val())
 	}
 	return result, nil
 }
@@ -1100,14 +1532,25 @@ func (c *concurrencyCache) GetAccountConcurrencyBatch(ctx context.Context, accou
 
 func (c *concurrencyCache) AcquireUserSlot(ctx context.Context, userID int64, maxConcurrency int, requestID string) (bool, error) {
 	key := userSlotKey(userID)
-	// 时间戳在 Lua 脚本内使用 Redis TIME 命令获取，确保多实例时钟一致
+	// 时间戳在 Lua 脚本内使用 Redis TIME 命令获取，确保多实例时钟一致；
+	// 槽位写入与用户活跃索引更新在 acquireScript 内原子完成（C-1）。
 	strictFence := 0
 	if c.userAuthorizationFenceEnabled.Load() {
 		strictFence = 1
 	}
-	result, now, err := runScriptInt64Pair(ctx, c.rdb, acquireScript,
-		[]string{key, liveUserSlotKey(userID), userAuthorizationCeilingKey(userID), userAuthorizationFenceReadyKey, userAuthorizationFenceMutationKey(userID)},
-		maxConcurrency, c.slotTTLSeconds, requestID, strictFence)
+	result, _, err := runScriptInt64Pair(ctx, c.rdb, acquireScript,
+		[]string{
+			key,
+			liveUserSlotKey(userID),
+			userAuthorizationCeilingKey(userID),
+			userAuthorizationFenceReadyKey,
+			userAuthorizationFenceMutationKey(userID),
+			slotExpiryKey(key),
+			clusterSlotTTLContractKey,
+			clusterSlotTTLEpochKey,
+			userActiveIndexKey,
+		},
+		maxConcurrency, c.slotTTLSeconds, requestID, strictFence, strconv.FormatInt(userID, 10))
 	if err != nil {
 		return false, err
 	}
@@ -1117,16 +1560,12 @@ func (c *concurrencyCache) AcquireUserSlot(ctx context.Context, userID int64, ma
 	if result == -2 {
 		return false, service.ErrUserConcurrencyAuthorizationFenceMutationInFlight
 	}
-	if result == 1 {
-		// 成功占槽后标记活跃用户，避免启动清理依赖全量 SCAN。
-		c.touchActiveIndexAt(ctx, userActiveIndexKey, userID, now+int64(c.slotTTLSeconds))
-	}
 	return result == 1 || result == 2, nil
 }
 
 func (c *concurrencyCache) ReleaseUserSlot(ctx context.Context, userID int64, requestID string) error {
 	key := userSlotKey(userID)
-	if err := c.rdb.ZRem(ctx, key, requestID).Err(); err != nil {
+	if err := releaseSlotScript.Run(ctx, c.rdb, []string{key, slotExpiryKey(key)}, requestID).Err(); err != nil {
 		return err
 	}
 	// 释放后按 Redis 中剩余负载修正索引状态。
@@ -1137,7 +1576,7 @@ func (c *concurrencyCache) ReleaseUserSlot(ctx context.Context, userID int64, re
 func (c *concurrencyCache) GetUserConcurrency(ctx context.Context, userID int64) (int, error) {
 	key := userSlotKey(userID)
 	// 时间戳在 Lua 脚本内使用 Redis TIME 命令获取
-	result, err := getCountScript.Run(ctx, c.rdb, []string{key, liveUserSlotKey(userID)}, c.slotTTLSeconds).Int()
+	result, err := getCountScript.Run(ctx, c.rdb, []string{key, liveUserSlotKey(userID), slotExpiryKey(key), clusterSlotTTLContractKey, clusterSlotTTLEpochKey}, c.slotTTLSeconds).Int()
 	if err != nil {
 		return 0, err
 	}
@@ -1146,13 +1585,13 @@ func (c *concurrencyCache) GetUserConcurrency(ctx context.Context, userID int64)
 
 func (c *concurrencyCache) TrackAPIKeySlot(ctx context.Context, apiKeyID int64, requestID string) error {
 	key := apiKeySlotKey(apiKeyID)
-	_, err := trackSlotScript.Run(ctx, c.rdb, []string{key}, c.slotTTLSeconds, requestID).Result()
+	_, err := trackSlotScript.Run(ctx, c.rdb, []string{key, slotExpiryKey(key), clusterSlotTTLContractKey, clusterSlotTTLEpochKey}, c.slotTTLSeconds, requestID).Result()
 	return err
 }
 
 func (c *concurrencyCache) ReleaseAPIKeySlot(ctx context.Context, apiKeyID int64, requestID string) error {
 	key := apiKeySlotKey(apiKeyID)
-	return c.rdb.ZRem(ctx, key, requestID).Err()
+	return releaseSlotScript.Run(ctx, c.rdb, []string{key, slotExpiryKey(key)}, requestID).Err()
 }
 
 func (c *concurrencyCache) AcquireOpenAIWSIngressLease(ctx context.Context, apiKeyID int64, maxConnections int, leaseID string) (bool, error) {
@@ -1269,34 +1708,52 @@ func (c *concurrencyCache) GetAPIKeyConcurrencyBatch(ctx context.Context, apiKey
 	if err != nil {
 		return nil, fmt.Errorf("redis TIME: %w", err)
 	}
-	cutoffTime := now.Unix() - int64(c.slotTTLSeconds)
 
-	pipe := c.rdb.Pipeline()
 	type apiKeyCmd struct {
 		apiKeyID int64
-		zcardCmd *redis.IntCmd
+		remCmd   *redis.IntCmd
+		countCmd *redis.Cmd
 		liveCmd  *redis.IntCmd
 	}
-	cmds := make([]apiKeyCmd, 0, len(apiKeyIDs))
-	for _, apiKeyID := range apiKeyIDs {
-		slotKey := apiKeySlotKeyPrefix + strconv.FormatInt(apiKeyID, 10)
-		liveKey := liveAPIKeySlotKeyPrefix + strconv.FormatInt(apiKeyID, 10)
-		pipe.ZRemRangeByScore(ctx, slotKey, "-inf", strconv.FormatInt(cutoffTime, 10))
-		pipe.ZRemRangeByScore(ctx, liveKey, "-inf", strconv.FormatInt(now.Unix()-liveLeaseTTLSeconds, 10))
-		cmds = append(cmds, apiKeyCmd{
-			apiKeyID: apiKeyID,
-			zcardCmd: pipe.ZCard(ctx, slotKey),
-			liveCmd:  pipe.ZCard(ctx, liveKey),
-		})
-	}
-
-	if _, err := pipe.Exec(ctx); err != nil && !errors.Is(err, redis.Nil) {
+	var cmds []apiKeyCmd
+	if err := c.execPrunePipeline(ctx, func() error {
+		pipe := c.rdb.Pipeline()
+		cmds = make([]apiKeyCmd, 0, len(apiKeyIDs))
+		for _, apiKeyID := range apiKeyIDs {
+			slotKey := apiKeySlotKeyPrefix + strconv.FormatInt(apiKeyID, 10)
+			liveKey := liveAPIKeySlotKeyPrefix + strconv.FormatInt(apiKeyID, 10)
+			remCmd := pipe.ZRemRangeByScore(ctx, liveKey, "-inf", strconv.FormatInt(now.Unix()-liveLeaseTTLSeconds, 10))
+			cmds = append(cmds, apiKeyCmd{
+				apiKeyID: apiKeyID,
+				remCmd:   remCmd,
+				countCmd: pruneAndCountSlotScript.Run(ctx, pipe, []string{slotKey, slotExpiryKey(slotKey), clusterSlotTTLContractKey, clusterSlotTTLEpochKey}, c.slotTTLSeconds),
+				liveCmd:  pipe.ZCard(ctx, liveKey),
+			})
+		}
+		_, execErr := pipe.Exec(ctx)
+		for _, cmd := range cmds {
+			if err := cmd.remCmd.Err(); err != nil {
+				return err
+			}
+			if err := cmd.countCmd.Err(); err != nil {
+				return err
+			}
+			if err := cmd.liveCmd.Err(); err != nil {
+				return err
+			}
+		}
+		if execErr != nil && !errors.Is(execErr, redis.Nil) {
+			return execErr
+		}
+		return nil
+	}); err != nil {
 		return nil, fmt.Errorf("pipeline exec: %w", err)
 	}
 
 	result := make(map[int64]int, len(apiKeyIDs))
 	for _, cmd := range cmds {
-		result[cmd.apiKeyID] = int(cmd.zcardCmd.Val() + cmd.liveCmd.Val())
+		slotCount, _ := cmd.countCmd.Int64()
+		result[cmd.apiKeyID] = int(slotCount + cmd.liveCmd.Val())
 	}
 	return result, nil
 }
@@ -1368,47 +1825,65 @@ func (c *concurrencyCache) GetAccountsLoadBatch(ctx context.Context, accounts []
 		return map[int64]*service.AccountLoadInfo{}, nil
 	}
 
-	// 使用 Pipeline 替代 Lua 脚本，兼容 Redis Cluster（Lua 内动态拼 key 会 CROSSSLOT）。
-	// 每个账号执行 3 个命令：ZREMRANGEBYSCORE（清理过期）、ZCARD（并发数）、GET（等待数）。
 	now, err := c.rdb.Time(ctx).Result()
 	if err != nil {
 		return nil, fmt.Errorf("redis TIME: %w", err)
 	}
-	cutoffTime := now.Unix() - int64(c.slotTTLSeconds)
-
-	pipe := c.rdb.Pipeline()
 
 	type accountCmds struct {
 		id             int64
 		maxConcurrency int
-		zcardCmd       *redis.IntCmd
+		remCmd         *redis.IntCmd
+		countCmd       *redis.Cmd
 		liveCmd        *redis.IntCmd
 		getCmd         *redis.StringCmd
 	}
-	cmds := make([]accountCmds, 0, len(accounts))
-	for _, acc := range accounts {
-		slotKey := accountSlotKeyPrefix + strconv.FormatInt(acc.ID, 10)
-		liveKey := liveAccountSlotKeyPrefix + strconv.FormatInt(acc.ID, 10)
-		waitKey := accountWaitKeyPrefix + strconv.FormatInt(acc.ID, 10)
-		pipe.ZRemRangeByScore(ctx, slotKey, "-inf", strconv.FormatInt(cutoffTime, 10))
-		pipe.ZRemRangeByScore(ctx, liveKey, "-inf", strconv.FormatInt(now.Unix()-liveLeaseTTLSeconds, 10))
-		ac := accountCmds{
-			id:             acc.ID,
-			maxConcurrency: acc.MaxConcurrency,
-			zcardCmd:       pipe.ZCard(ctx, slotKey),
-			liveCmd:        pipe.ZCard(ctx, liveKey),
-			getCmd:         pipe.Get(ctx, waitKey),
+	var cmds []accountCmds
+	if err := c.execPrunePipeline(ctx, func() error {
+		pipe := c.rdb.Pipeline()
+		cmds = make([]accountCmds, 0, len(accounts))
+		for _, acc := range accounts {
+			slotKey := accountSlotKeyPrefix + strconv.FormatInt(acc.ID, 10)
+			liveKey := liveAccountSlotKeyPrefix + strconv.FormatInt(acc.ID, 10)
+			waitKey := accountWaitKeyPrefix + strconv.FormatInt(acc.ID, 10)
+			remCmd := pipe.ZRemRangeByScore(ctx, liveKey, "-inf", strconv.FormatInt(now.Unix()-liveLeaseTTLSeconds, 10))
+			ac := accountCmds{
+				id:             acc.ID,
+				maxConcurrency: acc.MaxConcurrency,
+				remCmd:         remCmd,
+				countCmd:       pruneAndCountSlotScript.Run(ctx, pipe, []string{slotKey, slotExpiryKey(slotKey), clusterSlotTTLContractKey, clusterSlotTTLEpochKey}, c.slotTTLSeconds),
+				liveCmd:        pipe.ZCard(ctx, liveKey),
+				getCmd:         pipe.Get(ctx, waitKey),
+			}
+			cmds = append(cmds, ac)
 		}
-		cmds = append(cmds, ac)
-	}
-
-	if _, err := pipe.Exec(ctx); err != nil && !errors.Is(err, redis.Nil) {
+		_, execErr := pipe.Exec(ctx)
+		for _, ac := range cmds {
+			if err := ac.remCmd.Err(); err != nil {
+				return err
+			}
+			if err := ac.countCmd.Err(); err != nil {
+				return err
+			}
+			if err := ac.liveCmd.Err(); err != nil {
+				return err
+			}
+			if err := ac.getCmd.Err(); err != nil && !errors.Is(err, redis.Nil) {
+				return err
+			}
+		}
+		if execErr != nil && !errors.Is(execErr, redis.Nil) {
+			return execErr
+		}
+		return nil
+	}); err != nil {
 		return nil, fmt.Errorf("pipeline exec: %w", err)
 	}
 
 	loadMap := make(map[int64]*service.AccountLoadInfo, len(accounts))
 	for _, ac := range cmds {
-		currentConcurrency := int(ac.zcardCmd.Val() + ac.liveCmd.Val())
+		slotCount, _ := ac.countCmd.Int64()
+		currentConcurrency := int(slotCount + ac.liveCmd.Val())
 		waitingCount := 0
 		if v, err := ac.getCmd.Int(); err == nil {
 			waitingCount = v
@@ -1433,46 +1908,65 @@ func (c *concurrencyCache) GetUsersLoadBatch(ctx context.Context, users []servic
 		return map[int64]*service.UserLoadInfo{}, nil
 	}
 
-	// 使用 Pipeline 替代 Lua 脚本，兼容 Redis Cluster。
 	now, err := c.rdb.Time(ctx).Result()
 	if err != nil {
 		return nil, fmt.Errorf("redis TIME: %w", err)
 	}
-	cutoffTime := now.Unix() - int64(c.slotTTLSeconds)
-
-	pipe := c.rdb.Pipeline()
 
 	type userCmds struct {
 		id             int64
 		maxConcurrency int
-		zcardCmd       *redis.IntCmd
+		remCmd         *redis.IntCmd
+		countCmd       *redis.Cmd
 		liveCmd        *redis.IntCmd
 		getCmd         *redis.StringCmd
 	}
-	cmds := make([]userCmds, 0, len(users))
-	for _, u := range users {
-		slotKey := userSlotKeyPrefix + strconv.FormatInt(u.ID, 10)
-		liveKey := liveUserSlotKeyPrefix + strconv.FormatInt(u.ID, 10)
-		waitKey := waitQueueKeyPrefix + strconv.FormatInt(u.ID, 10)
-		pipe.ZRemRangeByScore(ctx, slotKey, "-inf", strconv.FormatInt(cutoffTime, 10))
-		pipe.ZRemRangeByScore(ctx, liveKey, "-inf", strconv.FormatInt(now.Unix()-liveLeaseTTLSeconds, 10))
-		uc := userCmds{
-			id:             u.ID,
-			maxConcurrency: u.MaxConcurrency,
-			zcardCmd:       pipe.ZCard(ctx, slotKey),
-			liveCmd:        pipe.ZCard(ctx, liveKey),
-			getCmd:         pipe.Get(ctx, waitKey),
+	var cmds []userCmds
+	if err := c.execPrunePipeline(ctx, func() error {
+		pipe := c.rdb.Pipeline()
+		cmds = make([]userCmds, 0, len(users))
+		for _, u := range users {
+			slotKey := userSlotKeyPrefix + strconv.FormatInt(u.ID, 10)
+			liveKey := liveUserSlotKeyPrefix + strconv.FormatInt(u.ID, 10)
+			waitKey := waitQueueKeyPrefix + strconv.FormatInt(u.ID, 10)
+			remCmd := pipe.ZRemRangeByScore(ctx, liveKey, "-inf", strconv.FormatInt(now.Unix()-liveLeaseTTLSeconds, 10))
+			uc := userCmds{
+				id:             u.ID,
+				maxConcurrency: u.MaxConcurrency,
+				remCmd:         remCmd,
+				countCmd:       pruneAndCountSlotScript.Run(ctx, pipe, []string{slotKey, slotExpiryKey(slotKey), clusterSlotTTLContractKey, clusterSlotTTLEpochKey}, c.slotTTLSeconds),
+				liveCmd:        pipe.ZCard(ctx, liveKey),
+				getCmd:         pipe.Get(ctx, waitKey),
+			}
+			cmds = append(cmds, uc)
 		}
-		cmds = append(cmds, uc)
-	}
-
-	if _, err := pipe.Exec(ctx); err != nil && !errors.Is(err, redis.Nil) {
+		_, execErr := pipe.Exec(ctx)
+		for _, uc := range cmds {
+			if err := uc.remCmd.Err(); err != nil {
+				return err
+			}
+			if err := uc.countCmd.Err(); err != nil {
+				return err
+			}
+			if err := uc.liveCmd.Err(); err != nil {
+				return err
+			}
+			if err := uc.getCmd.Err(); err != nil && !errors.Is(err, redis.Nil) {
+				return err
+			}
+		}
+		if execErr != nil && !errors.Is(execErr, redis.Nil) {
+			return execErr
+		}
+		return nil
+	}); err != nil {
 		return nil, fmt.Errorf("pipeline exec: %w", err)
 	}
 
 	loadMap := make(map[int64]*service.UserLoadInfo, len(users))
 	for _, uc := range cmds {
-		currentConcurrency := int(uc.zcardCmd.Val() + uc.liveCmd.Val())
+		slotCount, _ := uc.countCmd.Int64()
+		currentConcurrency := int(slotCount + uc.liveCmd.Val())
 		waitingCount := 0
 		if v, err := uc.getCmd.Int(); err == nil {
 			waitingCount = v
@@ -1494,7 +1988,7 @@ func (c *concurrencyCache) GetUsersLoadBatch(ctx context.Context, users []servic
 
 func (c *concurrencyCache) CleanupExpiredAccountSlots(ctx context.Context, accountID int64) error {
 	key := accountSlotKey(accountID)
-	_, err := cleanupExpiredSlotsScript.Run(ctx, c.rdb, []string{key}, c.slotTTLSeconds).Result()
+	_, err := cleanupExpiredSlotsScript.Run(ctx, c.rdb, []string{key, slotExpiryKey(key), clusterSlotTTLContractKey, clusterSlotTTLEpochKey}, c.slotTTLSeconds).Result()
 	if err == nil {
 		// 单账号清理后同步索引，保持后台批量清理的候选集准确。
 		c.refreshAccountActiveIndex(ctx, accountID)
@@ -1506,6 +2000,9 @@ func (c *concurrencyCache) CleanupExpiredAccountSlots(ctx context.Context, accou
 // （方法名中的 Account 是历史遗留，保留以避免接口变更；实际同时回收两个索引，
 // 否则 user 索引的过期成员没有任何清理路径，会无界累积。）
 func (c *concurrencyCache) CleanupExpiredAccountSlotKeys(ctx context.Context) error {
+	if err := c.VerifyClusterSlotTTL(ctx); err != nil {
+		return err
+	}
 	if err := c.reconcileExpiredIndexCandidates(ctx, accountSlotIndex); err != nil {
 		return err
 	}
@@ -1547,24 +2044,23 @@ func (c *concurrencyCache) reconcileExpiredIndexCandidates(ctx context.Context, 
 		})
 	}
 	if len(refreshed) > 0 {
-		if err := c.rdb.ZAdd(ctx, spec.indexKey, refreshed...).Err(); err != nil {
+		if err := c.rdb.ZAddArgs(ctx, spec.indexKey, redis.ZAddArgs{
+			XX:      true,
+			GT:      true,
+			Members: refreshed,
+		}).Err(); err != nil {
 			logger.LegacyPrintf("repository.concurrency", "Warning: refresh %d active index members in %s failed: %v", len(refreshed), spec.indexKey, err)
 		}
 	}
-	c.removeActiveIndexMembers(ctx, spec.indexKey, staleMembers)
+	c.removeActiveIndexMembersIfStale(ctx, spec.indexKey, staleMembers, now)
 	return nil
 }
 
-// CleanupStaleProcessSlots 启动时清理非当前进程前缀的槽位。
-// 清理范围来自活跃索引（含 score 已过期的成员——它们往往正是崩溃进程留下的残留），
-// 避免在 Redis 上 SCAN 全部 concurrency:* 键；另有一次性迁移清扫兜底索引机制上线前的遗留等待计数。
-// API Key 槽位（concurrency:api_key:*）是 stats-only 数据：每次 Track/读取都会按分数
-// 裁剪过期成员，key 自带 TTL，可在一个 slot TTL 内自愈，因此不参与启动清理。
-func (c *concurrencyCache) CleanupStaleProcessSlots(ctx context.Context, activeRequestPrefix string) error {
-	if activeRequestPrefix == "" {
-		return nil
-	}
-	if err := c.sweepLegacyWaitKeysOnce(ctx); err != nil {
+// CleanupStaleProcessSlots 执行多进程安全的到期槽位清扫。
+// 该方法严禁按进程前缀删除其他活跃同伴持有的未过期槽位或活跃等待计数，
+// 仅在通过集群槽位 TTL 契约校验后，依据槽位过期时间戳（now - slotTTLSeconds）回收已过期成员并整理已到期索引。
+func (c *concurrencyCache) CleanupStaleProcessSlots(ctx context.Context, _ string) error {
+	if err := c.VerifyClusterSlotTTL(ctx); err != nil {
 		return err
 	}
 	now, err := c.redisUnixSeconds(ctx)
@@ -1572,108 +2068,100 @@ func (c *concurrencyCache) CleanupStaleProcessSlots(ctx context.Context, activeR
 		return err
 	}
 
-	accountMembers, err := c.allIndexMembers(ctx, accountActiveIndexKey)
+	accountMembers, err := c.allIndexMembersWithScores(ctx, accountActiveIndexKey)
 	if err != nil {
 		return err
 	}
-	if err := c.cleanupStaleProcessSlotsForIndex(ctx, accountSlotIndex, accountMembers, activeRequestPrefix, now); err != nil {
+	if err := c.cleanupExpiredSlotsForIndex(ctx, accountSlotIndex, accountMembers, now); err != nil {
 		return err
 	}
 
-	userMembers, err := c.allIndexMembers(ctx, userActiveIndexKey)
+	userMembers, err := c.allIndexMembersWithScores(ctx, userActiveIndexKey)
 	if err != nil {
 		return err
 	}
-	return c.cleanupStaleProcessSlotsForIndex(ctx, userSlotIndex, userMembers, activeRequestPrefix, now)
+	return c.cleanupExpiredSlotsForIndex(ctx, userSlotIndex, userMembers, now)
 }
 
-// sweepLegacyWaitKeysOnce 一次性清扫活跃索引机制上线前遗留的等待计数键。
-// 等待计数在有流量时会不断刷新 TTL、无法自然过期，而索引不认识旧键，
-// 因此这里例外地做一次 SCAN，用 marker 键保证整个 Redis 数据生命周期内只执行一次。
-// 先清扫后写 marker：清扫失败时下次启动会重试；并发实例重复清扫是幂等的。
-func (c *concurrencyCache) sweepLegacyWaitKeysOnce(ctx context.Context) error {
-	exists, err := c.rdb.Exists(ctx, legacyWaitSweepMarkerKey).Result()
-	if err != nil {
-		return fmt.Errorf("check legacy wait sweep marker: %w", err)
-	}
-	if exists > 0 {
-		return nil
-	}
-	for _, pattern := range []string{accountWaitKeyPrefix + "*", waitQueueKeyPrefix + "*"} {
-		var cursor uint64
-		for {
-			keys, next, err := c.rdb.Scan(ctx, cursor, pattern, 200).Result()
-			if err != nil {
-				return fmt.Errorf("scan legacy wait keys %s: %w", pattern, err)
-			}
-			if len(keys) > 0 {
-				if err := c.rdb.Del(ctx, keys...).Err(); err != nil {
-					return fmt.Errorf("delete legacy wait keys: %w", err)
-				}
-			}
-			cursor = next
-			if cursor == 0 {
-				break
-			}
-		}
-	}
-	if err := c.rdb.Set(ctx, legacyWaitSweepMarkerKey, "1", 0).Err(); err != nil {
-		return fmt.Errorf("set legacy wait sweep marker: %w", err)
-	}
-	return nil
-}
-
-// allIndexMembers 返回索引中全部 member（含 score 已过期的）。
-// 启动清理必须覆盖过期成员：长时间停机后 score 过期的候选恰恰最可能持有死进程残留。
-func (c *concurrencyCache) allIndexMembers(ctx context.Context, indexKey string) ([]string, error) {
-	members, err := c.rdb.ZRange(ctx, indexKey, 0, -1).Result()
+// allIndexMembersWithScores 返回索引中全部 member 及其当前 score（含已到期成员）。
+func (c *concurrencyCache) allIndexMembersWithScores(ctx context.Context, indexKey string) ([]redis.Z, error) {
+	members, err := c.rdb.ZRangeWithScores(ctx, indexKey, 0, -1).Result()
 	if err != nil {
 		return nil, fmt.Errorf("read active index %s: %w", indexKey, err)
 	}
 	return members, nil
 }
 
-// cleanupStaleProcessSlotsForIndex 逐个处理索引中的账号/用户。
-// Lua 脚本一次只碰一个槽位 key，兼容 Redis Cluster，随后删除重启后已失效的等待计数；
-// 索引 member 的去留由脚本返回的剩余槽位数决定，最后批量写回。
-func (c *concurrencyCache) cleanupStaleProcessSlotsForIndex(
+// cleanupExpiredSlotsForIndex 仅按槽位 TTL 回收已过期槽位成员，绝不删除活进程槽位或活跃等待计数。
+func (c *concurrencyCache) cleanupExpiredSlotsForIndex(
 	ctx context.Context,
 	spec slotIndexSpec,
-	members []string,
-	activeRequestPrefix string,
+	entries []redis.Z,
 	now int64,
 ) error {
-	staleMembers := make([]string, 0)
+	invalidMembers := make([]any, 0)
+	staleExpiredMembers := make([]string, 0)
 	refreshed := make([]redis.Z, 0)
-	for _, member := range members {
+
+	for _, entry := range entries {
+		member, ok := entry.Member.(string)
+		if !ok {
+			member = fmt.Sprint(entry.Member)
+		}
 		id, err := strconv.ParseInt(member, 10, 64)
 		if err != nil || id <= 0 {
-			staleMembers = append(staleMembers, member)
+			invalidMembers = append(invalidMembers, member)
 			continue
 		}
 
-		_, remaining, err := runScriptInt64Pair(ctx, c.rdb, startupCleanupSlotScript, []string{spec.slotKey(id)}, activeRequestPrefix, c.slotTTLSeconds)
-		if err != nil {
-			return fmt.Errorf("cleanup stale process slots %s: %w", spec.slotKey(id), err)
+		slotKey := spec.slotKey(id)
+		if _, err := cleanupExpiredSlotsScript.Run(ctx, c.rdb, []string{slotKey, slotExpiryKey(slotKey), clusterSlotTTLContractKey, clusterSlotTTLEpochKey}, c.slotTTLSeconds).Result(); err != nil {
+			return fmt.Errorf("cleanup expired slots %s: %w", slotKey, err)
 		}
-		// 等待计数属于已死进程，直接删除；剩余槽位（当前进程前缀）决定索引 member 去留。
-		if err := c.rdb.Del(ctx, spec.waitKey(id)).Err(); err != nil {
-			return fmt.Errorf("delete stale wait key %s: %w", spec.waitKey(id), err)
+
+		pipe := c.rdb.Pipeline()
+		zcardCmd := pipe.ZCard(ctx, slotKey)
+		waitCmd := pipe.Get(ctx, spec.waitKey(id))
+		_, execErr := pipe.Exec(ctx)
+		if err := zcardCmd.Err(); err != nil {
+			return fmt.Errorf("read post-cleanup zcard %s: %w", slotKey, err)
 		}
-		if remaining > 0 {
+		if err := waitCmd.Err(); err != nil && !errors.Is(err, redis.Nil) {
+			return fmt.Errorf("read post-cleanup wait %s: %w", slotKey, err)
+		}
+		if execErr != nil && !errors.Is(execErr, redis.Nil) {
+			return fmt.Errorf("read post-cleanup load %s: %w", slotKey, execErr)
+		}
+		slotCount := int(zcardCmd.Val())
+		waitCount := 0
+		if v, err := waitCmd.Int(); err == nil && v > 0 {
+			waitCount = v
+		}
+
+		if slotCount > 0 || waitCount > 0 {
 			refreshed = append(refreshed, redis.Z{
-				Score:  float64(now + int64(c.slotTTLSeconds)),
+				Score:  float64(now + int64(c.activeIndexTTL(slotCount, waitCount))),
 				Member: member,
 			})
-		} else {
-			staleMembers = append(staleMembers, member)
+		} else if int64(entry.Score) <= now {
+			staleExpiredMembers = append(staleExpiredMembers, member)
+		}
+	}
+
+	if len(invalidMembers) > 0 {
+		if err := c.rdb.ZRem(ctx, spec.indexKey, invalidMembers...).Err(); err != nil {
+			logger.LegacyPrintf("repository.concurrency", "Warning: remove %d invalid index members in %s failed: %v", len(invalidMembers), spec.indexKey, err)
 		}
 	}
 	if len(refreshed) > 0 {
-		if err := c.rdb.ZAdd(ctx, spec.indexKey, refreshed...).Err(); err != nil {
+		if err := c.rdb.ZAddArgs(ctx, spec.indexKey, redis.ZAddArgs{
+			XX:      true,
+			GT:      true,
+			Members: refreshed,
+		}).Err(); err != nil {
 			logger.LegacyPrintf("repository.concurrency", "Warning: refresh %d active index members in %s failed: %v", len(refreshed), spec.indexKey, err)
 		}
 	}
-	c.removeActiveIndexMembers(ctx, spec.indexKey, staleMembers)
+	c.removeActiveIndexMembersIfStale(ctx, spec.indexKey, staleExpiredMembers, now)
 	return nil
 }

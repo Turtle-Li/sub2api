@@ -8,11 +8,11 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 )
 
-func loadRequiredOpenAIStandby() (*config.Config, error) {
+func loadRequiredOpenAIStandby(mode config.ProcessMode) (*config.Config, error) {
 	if !filepath.IsAbs(os.Getenv("CONFIG_FILE")) {
 		return nil, errors.New("standby requires an explicit absolute CONFIG_FILE")
 	}
-	cfg, err := config.LoadForBootstrap()
+	cfg, err := config.LoadForBootstrapWithMode(mode)
 	if err != nil || cfg == nil {
 		// Full config parser diagnostics can include operational values.
 		return nil, errors.New("invalid standby configuration")

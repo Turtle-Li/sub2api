@@ -709,6 +709,10 @@ func (s *GatewayService) billingDeps() *billingDeps {
 func (s *GatewayService) SetCardDropSink(sink CardDropSink) { s.cardDrops.set(sink) }
 
 func writeUsageLogBestEffort(ctx context.Context, repo UsageLogRepository, usageLog *UsageLog, logKey string) {
+	_ = writeUsageLogBestEffortWithErr(ctx, repo, usageLog, logKey)
+}
+
+func writeUsageLogBestEffortWithErr(ctx context.Context, repo UsageLogRepository, usageLog *UsageLog, logKey string) error {
 	if usageLog != nil && usageLog.PaidFallback {
 		basis := usageLog.TotalCost
 		if usageLog.AccountStatsCost != nil {
@@ -721,7 +725,7 @@ func writeUsageLogBestEffort(ctx context.Context, repo UsageLogRepository, usage
 		logger.LegacyPrintf(logKey, "[PAID FALLBACK USAGE] request=%s account=%d estimated_upstream_usd=%g", usageLog.RequestID, usageLog.AccountID, basis*accountRate)
 	}
 	if repo == nil || usageLog == nil {
-		return
+		return nil
 	}
 	usageCtx, cancel := detachedBillingContext(ctx)
 	defer cancel()
@@ -741,14 +745,50 @@ func writeUsageLogBestEffort(ctx context.Context, repo UsageLogRepository, usage
 			}
 			if _, syncErr := repo.Create(fallbackCtx, usageLog); syncErr != nil {
 				logger.LegacyPrintf(logKey, "Create usage log sync fallback failed: %v", syncErr)
+				return syncErr
 			}
 		}
-		return
+		return nil
 	}
 
 	if _, err := repo.Create(usageCtx, usageLog); err != nil {
 		logger.LegacyPrintf(logKey, "Create usage log failed: %v", err)
+		return err
 	}
+	return nil
+}
+
+// writeUsageLogWithBoundedContext persists a usage log while STRICTLY honoring
+// the caller's deadline/cancellation (never stripping deadlines via
+// detachedBillingContext to open a 15s window). Used by shutdown-budgeted paths
+// such as Live finalization so slow DB writes cannot exceed Phase 0's 5s budget (R9-H1).
+func writeUsageLogWithBoundedContext(ctx context.Context, repo UsageLogRepository, usageLog *UsageLog, logKey string) error {
+	if repo == nil || usageLog == nil {
+		return nil
+	}
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), liveShutdownFinalizeBudget)
+		defer cancel()
+	}
+	if writer, ok := repo.(usageLogBestEffortWriter); ok {
+		if err := writer.CreateBestEffort(ctx, usageLog); err != nil {
+			logger.LegacyPrintf(logKey, "Create usage log failed (bounded): %v", err)
+			if ctx.Err() != nil {
+				return err
+			}
+			if _, syncErr := repo.Create(ctx, usageLog); syncErr != nil {
+				logger.LegacyPrintf(logKey, "Create usage log sync fallback failed (bounded): %v", syncErr)
+				return syncErr
+			}
+		}
+		return nil
+	}
+	if _, err := repo.Create(ctx, usageLog); err != nil {
+		logger.LegacyPrintf(logKey, "Create usage log failed (bounded): %v", err)
+		return err
+	}
+	return nil
 }
 
 // RecordUsage 记录使用量并扣费（或更新订阅用量）

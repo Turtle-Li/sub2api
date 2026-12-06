@@ -63,6 +63,8 @@ type LiveCallRecord struct {
 	ExpiresAt       time.Time
 	Controller      string
 	ControllerOwner string
+	CloseToken      string
+	Settled         bool
 	UserAgent       string
 	IPAddress       string
 	InboundEndpoint string

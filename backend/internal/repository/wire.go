@@ -231,6 +231,13 @@ func ProvideEnt(cfg *config.Config) (*ent.Client, error) {
 	return client, err
 }
 
+// ProvideEntForWorker provides an Ent client for --mode=worker with strict
+// read-only schema verification and zero migration/secret-generation/seed writes.
+func ProvideEntForWorker(cfg *config.Config) (*ent.Client, error) {
+	client, _, err := InitEntForWorker(cfg)
+	return client, err
+}
+
 // ProvideImageStorageFactory 提供按需构造对象存储客户端的工厂。
 //
 // 这里返回工厂而不是实例：异步生图的开关与凭证可以在后台随时改动，客户端必须能在

@@ -93,6 +93,14 @@ func readOpenAIWSClientMessageWithTimeoutStart(
 		<-readDone
 		return 0, nil, NewOpenAIWSClientCloseError(status, reason, cause)
 	}
+	closeNowAndJoin := func(status coderws.StatusCode, reason string, cause error) (coderws.MessageType, []byte, error) {
+		// H-1: On graceful server shutdown, NEVER call coder/websocket.Conn.Close() first,
+		// because in v1.8.14 Close() acquires the close lock for up to 5s+5s waiting on the
+		// peer to echo a Close frame and blocks CloseNow() until that handshake times out.
+		_ = conn.CloseNow()
+		<-readDone
+		return 0, nil, NewOpenAIWSClientCloseError(status, reason, cause)
+	}
 
 	for {
 		select {
@@ -101,9 +109,15 @@ func readOpenAIWSClientMessageWithTimeoutStart(
 		case <-timeoutStart:
 			startTimeout()
 		case <-timeoutCh:
+			if cause := context.Cause(controlCtx); errors.Is(cause, ErrOpenAIWSServerShuttingDown) {
+				return closeNowAndJoin(coderws.StatusGoingAway, "server shutting down", cause)
+			}
 			return closeAndJoin(timeoutStatus, timeoutReason, context.DeadlineExceeded)
 		case <-controlCtx.Done():
 			cause := context.Cause(controlCtx)
+			if errors.Is(cause, ErrOpenAIWSServerShuttingDown) {
+				return closeNowAndJoin(coderws.StatusGoingAway, "server shutting down", cause)
+			}
 			if errors.Is(cause, ErrOpenAIWSIngressLeaseLost) {
 				return closeAndJoin(
 					coderws.StatusTryAgainLater,
@@ -115,3 +129,8 @@ func readOpenAIWSClientMessageWithTimeoutStart(
 		}
 	}
 }
+
+// ErrOpenAIWSServerShuttingDown is set as the cancel cause on active gateway
+// WebSocket session contexts during graceful shutdown so read helpers immediately
+// invoke CloseNow() without entering coder/websocket's blocking Close() handshake (H-1).
+var ErrOpenAIWSServerShuttingDown = errors.New("gateway server shutting down")

@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -162,6 +166,18 @@ func (u *GrokRealtimeUpstream) Close() error {
 	return u.conn.Close()
 }
 
+// CloseNow immediately closes the underlying upstream WebSocket transport without
+// waiting on a peer Close frame handshake (H-1).
+func (u *GrokRealtimeUpstream) CloseNow() error {
+	if u == nil || u.conn == nil {
+		return nil
+	}
+	if immediate, ok := u.conn.(interface{ CloseNow() error }); ok {
+		return immediate.CloseNow()
+	}
+	return u.conn.Close()
+}
+
 func (s *OpenAIGatewayService) OpenGrokRealtime(ctx context.Context, account *Account, token, model string) (*GrokRealtimeUpstream, error) {
 	if s == nil || account == nil || account.Platform != PlatformGrok {
 		return nil, fmt.Errorf("grok realtime account is required")
@@ -170,7 +186,7 @@ func (s *OpenAIGatewayService) OpenGrokRealtime(ctx context.Context, account *Ac
 	if err != nil {
 		return nil, err
 	}
-	if err := validateGrokHTTPUpstreamDNS(base, s.cfg); err != nil {
+	if err := validateGrokHTTPUpstreamDNSContext(ctx, base, s.cfg); err != nil {
 		return nil, fmt.Errorf("grok realtime upstream host validation failed: %w", err)
 	}
 	u, err := url.Parse(base)
@@ -207,40 +223,62 @@ func (s *OpenAIGatewayService) HandleGrokRealtimeUpstreamError(ctx context.Conte
 }
 
 func (s *OpenAIGatewayService) ProxyGrokRealtimeConn(ctx context.Context, c *gin.Context, client *coderws.Conn, upstream *GrokRealtimeUpstream) (bool, error) {
+	audioObserved, _, err := s.ProxyGrokRealtimeConnWithDuration(ctx, c, client, upstream)
+	return audioObserved, err
+}
+
+// ProxyGrokRealtimeConnWithDuration relays Grok Realtime frames bidirectionally,
+// locking the billable serviceDuration at the instant the first relay stops (before
+// teardown/CloseNow/wg.Wait so close latency is never billed — R5-M1), while still
+// waiting for both relay goroutines to finish before sampling audioObserved (H-3).
+func (s *OpenAIGatewayService) ProxyGrokRealtimeConnWithDuration(ctx context.Context, c *gin.Context, client *coderws.Conn, upstream *GrokRealtimeUpstream) (bool, time.Duration, error) {
 	if s == nil || client == nil || upstream == nil || upstream.conn == nil {
-		return false, fmt.Errorf("realtime connection is required")
+		return false, 0, fmt.Errorf("realtime connection is required")
 	}
 	conn := upstream.conn
+	started := time.Now()
 
-	ctx, cancel := context.WithCancel(ctx)
+	parentCtx := ctx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	relayCtx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
-	errCh := make(chan error, 2)
+	errCh := make(chan grokRelayExit, 2)
 	var audioObserved atomic.Bool
+	var wg sync.WaitGroup
+	wg.Add(2)
 
 	// Upstream → client
 	go func() {
+		defer wg.Done()
 		for {
-			msg, readErr := conn.ReadMessage(ctx)
+			msg, readErr := conn.ReadMessage(relayCtx)
 			if readErr != nil {
-				errCh <- readErr
+				errCh <- grokRelayExit{fromUpstream: true, err: readErr}
 				return
 			}
 			if grokRealtimeEventHasAudio(msg) {
 				audioObserved.Store(true)
 			}
-			if writeErr := client.Write(ctx, coderws.MessageText, msg); writeErr != nil {
-				errCh <- writeErr
+			if writeErr := client.Write(relayCtx, coderws.MessageText, msg); writeErr != nil {
+				errCh <- grokRelayExit{fromUpstream: false, err: writeErr}
 				return
 			}
 		}
 	}()
 
-	// Client → upstream (JSON events only)
+	// Client → upstream (JSON events only).
+	// Read with context.Background() so canceling relayCtx on an unexpected non-shutdown
+	// upstream failure does not preemptively close the client socket before we can send
+	// the 1011 StatusInternalError close frame; shutdown and normal teardown always abort
+	// client.Read via client.CloseNow() (and hijacked raw net.Conn close).
 	go func() {
+		defer wg.Done()
 		for {
-			kind, msg, readErr := client.Read(ctx)
+			kind, msg, readErr := client.Read(context.Background())
 			if readErr != nil {
-				errCh <- readErr
+				errCh <- grokRelayExit{fromUpstream: false, err: readErr}
 				return
 			}
 			if kind != coderws.MessageText && kind != coderws.MessageBinary {
@@ -251,17 +289,37 @@ func (s *OpenAIGatewayService) ProxyGrokRealtimeConn(ctx context.Context, c *gin
 			}
 			var raw json.RawMessage
 			if unmarshalErr := json.Unmarshal(msg, &raw); unmarshalErr != nil {
-				errCh <- fmt.Errorf("invalid realtime event: %w", unmarshalErr)
+				errCh <- grokRelayExit{fromUpstream: false, err: fmt.Errorf("invalid realtime event: %w", unmarshalErr)}
 				return
 			}
-			if writeErr := conn.WriteJSON(ctx, raw); writeErr != nil {
-				errCh <- writeErr
+			if writeErr := conn.WriteJSON(relayCtx, raw); writeErr != nil {
+				errCh <- grokRelayExit{fromUpstream: true, err: writeErr}
 				return
 			}
 		}
 	}()
 
-	return awaitGrokRealtimeAudioObserved(errCh, &audioObserved)
+	// R5-M1 + H-3 + H-1 + R7-L1: freeze billable end time on first relay stop, then tear down
+	// both transports, wait for both relay goroutines to exit, and sample audioObserved.
+	// On shutdown (or expected/closed client error), CloseNow immediately with zero Close() wait;
+	// on unexpected non-shutdown upstream errors (including upstream 1011 CloseError) or invalid
+	// client JSON while client socket is open, preserve the 1011 StatusInternalError close frame.
+	var endedAt time.Time
+	observed, err := awaitGrokRealtimeAudioObservedExit(errCh, &audioObserved, func(first grokRelayExit) {
+		endedAt = time.Now()
+		_ = upstream.CloseNow()
+		cancel()
+		shuttingDown := errors.Is(context.Cause(parentCtx), ErrOpenAIWSServerShuttingDown) || parentCtx.Err() != nil
+		if !shuttingDown && shouldSendGrokInternalErrorClose(first.fromUpstream, first.err) {
+			_ = client.Close(coderws.StatusInternalError, "upstream realtime websocket failed")
+		}
+		_ = client.CloseNow()
+	}, wg.Wait)
+	serviceDuration := endedAt.Sub(started)
+	if serviceDuration < 0 {
+		serviceDuration = 0
+	}
+	return observed, serviceDuration, err
 }
 
 // ProbeGrokRealtime performs the upstream WebSocket handshake without sending
@@ -278,7 +336,7 @@ func (s *OpenAIGatewayService) ProbeGrokRealtime(ctx context.Context, account *A
 	if err != nil {
 		return err
 	}
-	if err := validateGrokHTTPUpstreamDNS(base, s.cfg); err != nil {
+	if err := validateGrokHTTPUpstreamDNSContext(ctx, base, s.cfg); err != nil {
 		return fmt.Errorf("grok realtime upstream host validation failed: %w", err)
 	}
 	u, err := url.Parse(base)
@@ -306,12 +364,65 @@ func (s *OpenAIGatewayService) ProbeGrokRealtime(ctx context.Context, account *A
 	return conn.Close()
 }
 
-func awaitGrokRealtimeAudioObserved(errCh <-chan error, audioObserved *atomic.Bool) (bool, error) {
+func awaitGrokRealtimeAudioObserved(errCh <-chan error, audioObserved *atomic.Bool, stopPeers ...func()) (bool, error) {
 	err := <-errCh
+	for _, fn := range stopPeers {
+		if fn != nil {
+			fn()
+		}
+	}
 	if audioObserved == nil {
 		return false, err
 	}
 	return audioObserved.Load(), err
+}
+
+type grokRelayExit struct {
+	fromUpstream bool
+	err          error
+}
+
+func awaitGrokRealtimeAudioObservedExit(errCh <-chan grokRelayExit, audioObserved *atomic.Bool, onFirst func(grokRelayExit), afterStop ...func()) (bool, error) {
+	first := <-errCh
+	if onFirst != nil {
+		onFirst(first)
+	}
+	for _, fn := range afterStop {
+		if fn != nil {
+			fn()
+		}
+	}
+	if audioObserved == nil {
+		return false, first.err
+	}
+	return audioObserved.Load(), first.err
+}
+
+func isExpectedGrokCloseStatus(err error) bool {
+	switch coderws.CloseStatus(err) {
+	case coderws.StatusNormalClosure, coderws.StatusGoingAway,
+		coderws.StatusNoStatusRcvd, coderws.StatusAbnormalClosure:
+		return true
+	default:
+		return false
+	}
+}
+
+func shouldSendGrokInternalErrorClose(fromUpstream bool, err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if fromUpstream {
+		// Forward unexpected upstream failures — including explicit upstream 1011 CloseError —
+		// as a 1011 StatusInternalError close frame to the still-open client socket.
+		return !isExpectedGrokCloseStatus(err)
+	}
+	// On client-side errors, only send 1011 when the client has not already sent a Close frame
+	// (e.g. client sent malformed JSON while the socket is still open).
+	return coderws.CloseStatus(err) == -1
 }
 
 func grokRealtimeEventHasAudio(msg []byte) bool {

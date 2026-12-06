@@ -40,10 +40,18 @@ type RewardsService struct {
 	extMetrics  extRewardsMetrics
 	remoteCards *RemoteCardDropSink
 	policyDone  chan struct{}
+	expiryLock  *singletonJobLock
 }
 
 func newRewardsService(db *sql.DB, auth *AuthService, settings *SettingService, balances *BillingCacheService) *RewardsService {
 	return &RewardsService{db: db, auth: auth, settings: settings, balances: balances, now: time.Now}
+}
+
+func (s *RewardsService) SetExpiryLeaderLock(cache LeaderLockCache, db *sql.DB) {
+	if s == nil {
+		return
+	}
+	s.expiryLock = newStrictSingletonJobLock(cache, db, "rewards-expiry", 2*time.Minute)
 }
 
 func (s *RewardsService) startExpiryLoop() {
@@ -60,17 +68,29 @@ func (s *RewardsService) startExpiryLoop() {
 	go s.expiryLoop(ctx)
 }
 
-func (s *RewardsService) Stop() {
+// StopBackgroundLoops stops only the periodic expiry sweep and ext policy poll,
+// leaving RemoteCardDropSink open until usage producers finish draining (H-4).
+func (s *RewardsService) StopBackgroundLoops() {
 	if s != nil && s.cancel != nil {
 		s.cancel()
 		<-s.done
 		if s.policyDone != nil {
 			<-s.policyDone
 		}
-		if s.remoteCards != nil {
-			s.remoteCards.Stop()
-		}
 	}
+}
+
+// StopCardDropSink drains and closes the remote card-drop sink after usage
+// workers have completed all in-flight settlements (H-4).
+func (s *RewardsService) StopCardDropSink() {
+	if s != nil && s.remoteCards != nil {
+		s.remoteCards.Stop()
+	}
+}
+
+func (s *RewardsService) Stop() {
+	s.StopBackgroundLoops()
+	s.StopCardDropSink()
 }
 
 func (s *RewardsService) invalidate(uid int64) {
@@ -90,27 +110,40 @@ func (s *RewardsService) expiryLoop(ctx context.Context) {
 	defer ticker.Stop()
 	var lastHistoryPrune string
 	for {
-		if err := s.SweepExpired(ctx); err != nil && ctx.Err() == nil {
-			slog.Error("expire rewards balances", "error", err)
-		}
-		loc := time.UTC
-		if p := s.extPolicy.Load(); p != nil && s.RewardsModuleState() == "ext" {
-			loc = p.cards.loc
-		}
-		day := s.now().In(loc).Format(time.DateOnly)
-		if day != lastHistoryPrune {
-			if _, err := s.PruneExpiredHistory(ctx); err != nil {
-				if ctx.Err() == nil {
-					slog.Error("prune expired rewards history", "error", err)
-				}
-			} else {
-				lastHistoryPrune = day
-			}
-		}
+		s.runExpiryCycle(ctx, &lastHistoryPrune)
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		}
+	}
+}
+
+func (s *RewardsService) runExpiryCycle(ctx context.Context, lastHistoryPrune *string) {
+	leaseCtx, release, outcome, lockErr := s.expiryLock.tryWithOutcome(ctx)
+	if outcome != lockOutcomeAcquired {
+		if outcome == lockOutcomeError || outcome == lockOutcomeUnconfigured {
+			slog.Warn("rewards expiry cycle skipped due to leader lock fault", "outcome", string(outcome), "error", lockErr)
+		}
+		return
+	}
+	defer release()
+
+	if err := s.SweepExpired(leaseCtx); err != nil && leaseCtx.Err() == nil {
+		slog.Error("expire rewards balances", "error", err)
+	}
+	loc := time.UTC
+	if p := s.extPolicy.Load(); p != nil && s.RewardsModuleState() == "ext" {
+		loc = p.cards.loc
+	}
+	day := s.now().In(loc).Format(time.DateOnly)
+	if day != *lastHistoryPrune {
+		if _, err := s.PruneExpiredHistory(leaseCtx); err != nil {
+			if leaseCtx.Err() == nil {
+				slog.Error("prune expired rewards history", "error", err)
+			}
+		} else {
+			*lastHistoryPrune = day
 		}
 	}
 }

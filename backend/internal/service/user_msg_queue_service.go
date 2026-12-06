@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	cryptorand "crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"fmt"
 	"math"
@@ -38,11 +39,16 @@ type QueueLockResult struct {
 // UserMessageQueueService 用户消息串行队列服务
 // 对真实用户消息实施账号级串行化 + RPM 自适应延迟
 type UserMessageQueueService struct {
-	cache    UserMsgQueueCache
-	rpmCache RPMCache
-	cfg      *config.UserMessageQueueConfig
-	stopCh   chan struct{} // graceful shutdown
-	stopOnce sync.Once     // 确保 Stop() 并发安全
+	cache          UserMsgQueueCache
+	rpmCache       RPMCache
+	cfg            *config.UserMessageQueueConfig
+	cleanupLock    *singletonJobLock
+	cleanupOnTick  WorkerTickObserver
+	cleanupMu      sync.Mutex
+	cleanupStarted bool
+	cleanupStopped bool
+	cleanupCancel  context.CancelFunc
+	cleanupWG      sync.WaitGroup
 }
 
 // NewUserMessageQueueService 创建用户消息串行队列服务
@@ -51,7 +57,6 @@ func NewUserMessageQueueService(cache UserMsgQueueCache, rpmCache RPMCache, cfg 
 		cache:    cache,
 		rpmCache: rpmCache,
 		cfg:      cfg,
-		stopCh:   make(chan struct{}),
 	}
 }
 
@@ -244,50 +249,109 @@ func (s *UserMessageQueueService) CalculateRPMAwareDelay(ctx context.Context, ac
 	return applyJitter(baseDelay, 0.15)
 }
 
-// StartCleanupWorker 启动孤儿锁清理 worker。
-// worker 只处理锁索引中的到期候选，真正删除前由 cache 层再次校验锁 PTTL。
+// SetCleanupLeaderLock configures strict cross-instance mutual exclusion for the
+// shared Redis UMQ expired-lock index cleanup worker.
+func (s *UserMessageQueueService) SetCleanupLeaderLock(cache LeaderLockCache, db *sql.DB, ttl time.Duration) {
+	if s == nil {
+		return
+	}
+	if ttl < 30*time.Second {
+		ttl = 30 * time.Second
+	}
+	s.cleanupLock = newStrictSingletonJobLock(cache, db, "user-msg-queue-cleanup", ttl)
+}
+
+// SetCleanupObserver registers an optional tick observer for worker status reporting.
+func (s *UserMessageQueueService) SetCleanupObserver(fn WorkerTickObserver) {
+	if s == nil {
+		return
+	}
+	s.cleanupOnTick = fn
+}
+
+// StartCleanupWorker 启动孤儿锁清理 worker（带单状态机守卫与停机 context 取消传播）。
 func (s *UserMessageQueueService) StartCleanupWorker(interval time.Duration) {
 	if s == nil || s.cache == nil || interval <= 0 {
 		return
 	}
 
-	runCleanup := func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-
-		// 每轮限制处理数量，避免清理任务在大量过期候选时长时间占用 Redis。
-		cleaned, err := s.cache.ReconcileExpiredLockCandidates(ctx, 1000)
-		if err != nil {
-			logger.LegacyPrintf("service.umq", "Cleanup reconcile failed: %v", err)
-			return
-		}
-
-		if cleaned > 0 {
-			logger.LegacyPrintf("service.umq", "Cleanup completed: released %d orphaned locks", cleaned)
-		}
+	s.cleanupMu.Lock()
+	if s.cleanupStarted || s.cleanupStopped {
+		s.cleanupMu.Unlock()
+		return
 	}
+	runCtx, cancel := context.WithCancel(context.Background())
+	s.cleanupCancel = cancel
+	s.cleanupStarted = true
+	s.cleanupWG.Add(1)
+	s.cleanupMu.Unlock()
 
 	go func() {
+		defer s.cleanupWG.Done()
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			select {
-			case <-s.stopCh:
+			case <-runCtx.Done():
 				return
 			case <-ticker.C:
-				runCleanup()
+				s.runCleanupOnce(runCtx)
 			}
 		}
 	}()
 }
 
-// Stop 停止后台 cleanup worker
-func (s *UserMessageQueueService) Stop() {
-	if s != nil && s.stopCh != nil {
-		s.stopOnce.Do(func() {
-			close(s.stopCh)
-		})
+func (s *UserMessageQueueService) runCleanupOnce(parent context.Context) {
+	if parent == nil {
+		parent = context.Background()
 	}
+	if parent.Err() != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
+
+	leaseCtx, release, outcome, lockErr := s.cleanupLock.tryWithOutcome(ctx)
+	if outcome != lockOutcomeAcquired {
+		if s.cleanupOnTick != nil {
+			s.cleanupOnTick(string(outcome), lockErr)
+		}
+		return
+	}
+	defer release()
+
+	// 每轮限制处理数量，避免清理任务在大量过期候选时长时间占用 Redis。
+	cleaned, err := s.cache.ReconcileExpiredLockCandidates(leaseCtx, 1000)
+	if s.cleanupOnTick != nil {
+		if err != nil {
+			s.cleanupOnTick("error", err)
+		} else {
+			s.cleanupOnTick("success", nil)
+		}
+	}
+	if err != nil {
+		logger.LegacyPrintf("service.umq", "Cleanup reconcile failed: %v", err)
+		return
+	}
+
+	if cleaned > 0 {
+		logger.LegacyPrintf("service.umq", "Cleanup completed: released %d orphaned locks", cleaned)
+	}
+}
+
+// Stop 取消在途清理并等待后台 cleanup worker 安全退出。
+func (s *UserMessageQueueService) Stop() {
+	if s == nil {
+		return
+	}
+	s.cleanupMu.Lock()
+	s.cleanupStopped = true
+	cancel := s.cleanupCancel
+	s.cleanupMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	s.cleanupWG.Wait()
 }
 
 // applyJitter 对延迟值施加 ±jitterPct 的随机抖动

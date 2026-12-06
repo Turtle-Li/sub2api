@@ -167,6 +167,48 @@ func InitEnt(cfg *config.Config) (*ent.Client, *sql.DB, error) {
 	return client, drv.DB(), nil
 }
 
+// InitEntForWorker initializes a PostgreSQL-backed Ent client for worker mode
+// with zero bootstrap side effects: it verifies exact schema compatibility
+// read-only (never applies migrations), reads an existing JWT secret if needed
+// (never generates or persists secrets), and never runs simple-mode seeding.
+func InitEntForWorker(cfg *config.Config) (*ent.Client, *sql.DB, error) {
+	if cfg == nil {
+		return nil, nil, errors.New("worker: nil config")
+	}
+	if err := timezone.Init(cfg.Timezone); err != nil {
+		return nil, nil, err
+	}
+
+	dsn := cfg.Database.DSNWithTimezone(cfg.Timezone)
+	drv, err := entsql.Open(dialect.Postgres, dsn)
+	if err != nil {
+		return nil, nil, err
+	}
+	applyDBPoolSettings(drv.DB(), cfg)
+
+	verifyCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := initializeDatabaseWithRetry(verifyCtx, func(ctx context.Context) error {
+		return prepareRuntimeSchema(ctx, drv.DB(), migrations.FS, true)
+	}); err != nil {
+		_ = drv.Close()
+		return nil, nil, err
+	}
+
+	client := ent.NewClient(ent.Driver(drv))
+	if strings.TrimSpace(cfg.JWT.Secret) == "" {
+		if err := loadExistingJWTSecretReadOnly(verifyCtx, client, cfg, "worker"); err != nil {
+			_ = client.Close()
+			return nil, nil, err
+		}
+	}
+	if err := cfg.Validate(); err != nil {
+		_ = client.Close()
+		return nil, nil, fmt.Errorf("worker: validate config: %w", err)
+	}
+	return client, drv.DB(), nil
+}
+
 // ensureSimpleModeStartup keeps admin concurrency setup independent of group seeding.
 func ensureSimpleModeStartup(ctx context.Context, client *ent.Client, cfg *config.Config) error {
 	if cfg.RunMode != config.RunModeSimple {

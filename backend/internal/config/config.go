@@ -108,6 +108,7 @@ type Config struct {
 	TokenRefresh            TokenRefreshConfig            `mapstructure:"token_refresh"`
 	SimpleMode              SimpleModeConfig              `mapstructure:"simple_mode" yaml:"simple_mode"`
 	RunMode                 string                        `mapstructure:"run_mode" yaml:"run_mode"`
+	ProcessMode             string                        `mapstructure:"process_mode" yaml:"process_mode"`
 	Timezone                string                        `mapstructure:"timezone"` // e.g. "Asia/Shanghai", "UTC"
 	Gemini                  GeminiConfig                  `mapstructure:"gemini"`
 	Update                  UpdateConfig                  `mapstructure:"update"`
@@ -897,6 +898,7 @@ type PricingConfig struct {
 type ServerConfig struct {
 	Host                     string    `mapstructure:"host"`
 	Port                     int       `mapstructure:"port"`
+	WorkerHealthAddr         string    `mapstructure:"worker_health_addr"`
 	Mode                     string    `mapstructure:"mode"`                      // debug/release
 	EnableServerTiming       bool      `mapstructure:"enable_server_timing"`      // Admin UI Server-Timing response header
 	FrontendURL              string    `mapstructure:"frontend_url"`              // 前端基础 URL，用于生成邮件中的外部链接
@@ -2169,17 +2171,24 @@ func NormalizeRunMode(value string) string {
 
 // Load 读取并校验完整配置（要求 jwt.secret 已显式提供）。
 func Load() (*Config, error) {
-	return load(false)
+	return loadWithOptions(false, "")
 }
 
 // LoadForBootstrap 读取启动阶段配置。
 //
 // 启动阶段允许 jwt.secret 先留空，后续由数据库初始化流程补齐并再次完整校验。
 func LoadForBootstrap() (*Config, error) {
-	return load(true)
+	return loadWithOptions(true, "")
 }
 
-func load(allowMissingJWTSecret bool) (*Config, error) {
+// LoadForBootstrapWithMode loads startup config applying a pre-resolved
+// authoritative ProcessMode (CLI > SUB2API_PROCESS_MODE > YAML > all) BEFORE
+// validation, and skips unused bootstrap secret generation in worker mode (H-1).
+func LoadForBootstrapWithMode(forcedMode ProcessMode) (*Config, error) {
+	return loadWithOptions(true, forcedMode)
+}
+
+func loadWithOptions(allowMissingJWTSecret bool, forcedMode ProcessMode) (*Config, error) {
 	viper.SetConfigName("config")
 	viper.SetConfigType("yaml")
 	configureConfigSource(viper.SetConfigFile, viper.AddConfigPath)
@@ -2199,6 +2208,12 @@ func load(allowMissingJWTSecret bool) (*Config, error) {
 	}
 	if err := viper.BindEnv("ops.feishu_alerts_enabled", "SUB2API_OPS_FEISHU_ALERTS_ENABLED"); err != nil {
 		return nil, fmt.Errorf("bind SUB2API_OPS_FEISHU_ALERTS_ENABLED: %w", err)
+	}
+	if err := viper.BindEnv("process_mode", ProcessModeEnv); err != nil {
+		return nil, fmt.Errorf("bind %s: %w", ProcessModeEnv, err)
+	}
+	if err := viper.BindEnv("server.worker_health_addr", WorkerHealthAddrEnv, "SERVER_WORKER_HEALTH_ADDR"); err != nil {
+		return nil, fmt.Errorf("bind %s: %w", WorkerHealthAddrEnv, err)
 	}
 
 	// 默认值
@@ -2337,16 +2352,37 @@ func load(allowMissingJWTSecret bool) (*Config, error) {
 		cfg.Gateway.UserMessageQueue.Mode = ""
 	}
 
-	// Auto-generate TOTP encryption key if not set (32 bytes = 64 hex chars for AES-256)
+	if forcedMode != "" {
+		cfg.ProcessMode = string(forcedMode)
+	} else if envVal, envSet := os.LookupEnv(ProcessModeEnv); envSet {
+		if strings.TrimSpace(envVal) == "" {
+			return nil, fmt.Errorf("invalid %s: value cannot be empty; expected one of all, gateway, worker", ProcessModeEnv)
+		}
+		cfg.ProcessMode = strings.TrimSpace(envVal)
+	} else {
+		// Explicitly avoid viper.AutomaticEnv() falling back to undocumented PROCESS_MODE.
+		if yamlMode, found, peekErr := PeekConfiguredProcessMode(); peekErr == nil && found && yamlMode != "" {
+			cfg.ProcessMode = yamlMode
+		} else {
+			cfg.ProcessMode = string(ProcessModeAll)
+		}
+	}
+
+	// Auto-generate TOTP encryption key if not set (32 bytes = 64 hex chars for AES-256).
+	// Worker mode does not use TOTP and never generates secrets (H-1).
 	cfg.Totp.EncryptionKey = strings.TrimSpace(cfg.Totp.EncryptionKey)
 	if cfg.Totp.EncryptionKey == "" {
-		key, err := generateJWTSecret(32) // Reuse the same random generation function
-		if err != nil {
-			return nil, fmt.Errorf("generate totp encryption key error: %w", err)
+		if cfg.EffectiveProcessMode() == ProcessModeWorker {
+			cfg.Totp.EncryptionKeyConfigured = false
+		} else {
+			key, err := generateJWTSecret(32) // Reuse the same random generation function
+			if err != nil {
+				return nil, fmt.Errorf("generate totp encryption key error: %w", err)
+			}
+			cfg.Totp.EncryptionKey = key
+			cfg.Totp.EncryptionKeyConfigured = false
+			slog.Warn("TOTP encryption key auto-generated. Consider setting a fixed key for production.")
 		}
-		cfg.Totp.EncryptionKey = key
-		cfg.Totp.EncryptionKeyConfigured = false
-		slog.Warn("TOTP encryption key auto-generated. Consider setting a fixed key for production.")
 	} else {
 		cfg.Totp.EncryptionKeyConfigured = true
 	}
@@ -2433,6 +2469,8 @@ func configureConfigSource(setConfigFile, addConfigPath func(string)) {
 
 func setDefaults() {
 	viper.SetDefault("run_mode", RunModeStandard)
+	viper.SetDefault("process_mode", string(ProcessModeAll))
+	viper.SetDefault("server.worker_health_addr", DefaultWorkerHealthAddr)
 	viper.SetDefault("gateway.openai_standby.enabled", false)
 	viper.SetDefault("gateway.openai_standby.account_ids", []int64{})
 	viper.SetDefault("gateway.video_studio_enabled", false)
@@ -3285,6 +3323,9 @@ func (c *Config) Validate() error {
 		return err
 	}
 	if err := c.ExtBridge.Validate(); err != nil {
+		return err
+	}
+	if err := c.ValidateProcessModeConfig(); err != nil {
 		return err
 	}
 	if err := c.Gateway.OpenAIStandby.validate(c.RunMode); err != nil {

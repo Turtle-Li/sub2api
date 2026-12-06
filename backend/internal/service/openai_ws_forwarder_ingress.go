@@ -16,6 +16,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -1180,7 +1181,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	}
 
 	var rejectedFieldRetryState *openAIResponsesRejectedFieldRetryState
-	sendAndRelay := func(turn int, lease *openAIWSConnLease, payload []byte, payloadBytes int, originalModel string, imageBillingModel string, imageSizeTier string, imageInputSize string, requestedReasoningEffort *string, failoverHistory *openAIWSIngressFailoverHistory, cacheTurnForFailover bool) (*OpenAIForwardResult, error) {
+	sendAndRelay := func(turn int, fallbackRequestID string, lease *openAIWSConnLease, payload []byte, payloadBytes int, originalModel string, imageBillingModel string, imageSizeTier string, imageInputSize string, requestedReasoningEffort *string, failoverHistory *openAIWSIngressFailoverHistory, cacheTurnForFailover bool) (*OpenAIForwardResult, error) {
 		responseModelObserver := &upstreamResponseModelObserver{}
 		if lease == nil {
 			return nil, errors.New("upstream websocket lease is nil")
@@ -1233,6 +1234,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		responseID := ""
 		usage := OpenAIUsage{}
 		imageCounter := newOpenAIImageOutputCounter()
+		deliveredImageCounter := newOpenAIImageOutputCounter()
 		var firstTokenMs *int
 		reqStream := openAIWSPayloadBoolFromRaw(payload, "stream", true)
 		turnPreviousResponseID := openAIWSPayloadStringFromRaw(payload, "previous_response_id")
@@ -1269,6 +1271,46 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				mappedModelBytes = []byte(mappedModel)
 			}
 		}
+		// R5-H1: preserve confirmed, idempotently billable image outputs ONLY AFTER they
+		// were successfully written to the downstream client (never billing undelivered
+		// or post-disconnect images), using a per-logical-turn globally unique UUID fallback
+		// RequestID when upstream never emitted a responseID (zero cross-process collision).
+		buildPartialImageResult := func(terminalEvent string) *OpenAIForwardResult {
+			imageCount := deliveredImageCounter.Count()
+			if imageCount <= 0 {
+				return nil
+			}
+			reqID := strings.TrimSpace(responseID)
+			if reqID == "" {
+				reqID = strings.TrimSpace(fallbackRequestID)
+			}
+			if reqID == "" {
+				reqID = "ws-img-" + uuid.NewString()
+			}
+			return &OpenAIForwardResult{
+				RequestID:                     reqID,
+				Usage:                         usage,
+				Model:                         originalModel,
+				UpstreamModel:                 mappedModel,
+				UpstreamResponseModel:         responseModelObserver.Model(),
+				UpstreamResponseModelConflict: responseModelObserver.Conflict(),
+				UpstreamResponseServiceTier:   responseModelObserver.ServiceTier(),
+				ServiceTier:                   resolvedOpenAIUpstreamServiceTierFromObserver(responseModelObserver, extractOpenAIServiceTierFromBody(payload)),
+				ReasoningEffort:               ApplyThinkingEnabledFallback(extractOpenAIReasoningEffortFromBody(payload, mappedModel, originalModel), payload, mappedModel),
+				RequestedReasoningEffort:      requestedReasoningEffort,
+				Stream:                        reqStream,
+				OpenAIWSMode:                  true,
+				UpstreamTerminalEvent:         terminalEvent,
+				ResponseHeaders:               lease.HandshakeHeaders(),
+				Duration:                      time.Since(turnStart),
+				FirstTokenMs:                  firstTokenMs,
+				ImageCount:                    imageCount,
+				ImageSize:                     imageSizeTier,
+				ImageInputSize:                imageInputSize,
+				ImageOutputSizes:              deliveredImageCounter.Sizes(),
+				BillingModel:                  imageBillingModel,
+			}
+		}
 		for {
 			readTimeout := s.openAIWSReadTimeout()
 			bareErrorSettleTimedOut := false
@@ -1301,7 +1343,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 						eventCount,
 						clientDisconnected,
 					)
-					return nil, wrapOpenAIWSIngressTurnError(
+					return buildPartialImageResult("bare_error_settle_timeout"), wrapOpenAIWSIngressTurnError(
 						"bare_error_settle_timeout",
 						fmt.Errorf("read upstream websocket event after bare error: %w", readErr),
 						true,
@@ -1309,7 +1351,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				}
 				// An ambiguous read failure is not an explicit rejection. Do not
 				// introduce a transport replay just because metadata was staged.
-				return nil, wrapOpenAIWSIngressTurnError(
+				return buildPartialImageResult("read_upstream_interrupted"), wrapOpenAIWSIngressTurnError(
 					"read_upstream",
 					fmt.Errorf("read upstream websocket event: %w", readErr),
 					wroteDownstream || len(pendingPreamble) > 0 || openAIUsageHasTokens(&usage) || imageCounter.Count() > 0,
@@ -1557,7 +1599,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				for i, message := range messages {
 					if err := writeClientMessage(message); err != nil {
 						if cprFailureID == "" && !isOpenAIWSClientDisconnectError(err) {
-							return nil, wrapOpenAIWSIngressTurnError(
+							return buildPartialImageResult("write_client_interrupted"), wrapOpenAIWSIngressTurnError(
 								"write_client",
 								fmt.Errorf("write client websocket event: %w", err),
 								wroteDownstream,
@@ -1577,15 +1619,19 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					}
 					if i < len(messages)-1 {
 						wroteDownstream = true // Visible account metadata closes the replay gate.
-					} else if commitsOutput {
-						wroteDownstream = true
-						markOpenAIWSClientVisibleFailure(c, eventType, upstreamMessage)
-						if eventType == "response.failed" {
-							pendingBareErrorPayload = nil
+					} else {
+						// R5-H1: record delivered image outputs ONLY after downstream write succeeded.
+						deliveredImageCounter.AddSSEData(message)
+						if commitsOutput {
+							wroteDownstream = true
+							markOpenAIWSClientVisibleFailure(c, eventType, upstreamMessage)
+							if eventType == "response.failed" {
+								pendingBareErrorPayload = nil
+							}
+						} else if eventType == "error" {
+							wroteDownstream = true
+							pendingBareErrorPayload = bytes.Clone(upstreamMessage)
 						}
-					} else if eventType == "error" {
-						wroteDownstream = true
-						pendingBareErrorPayload = bytes.Clone(upstreamMessage)
 					}
 				}
 			}
@@ -1609,11 +1655,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				terminalEvent := eventType
 				var terminalErr error
 				if cprFailureID != "" {
-					if !openAIUsageHasTokens(&usage) && imageCounter.Count() == 0 {
+					if !openAIUsageHasTokens(&usage) && deliveredImageCounter.Count() == 0 {
 						return nil, ErrOpenAIWSCPRUnavailable
-					}
-					if responseID == "" {
-						responseID = cprFailureID
 					}
 					terminalErr = ErrOpenAIWSCPRUnavailable
 				} else {
@@ -1644,9 +1687,26 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 						clientDisconnected,
 					)
 				}
-				imageCount := imageCounter.Count()
+				// R5-H1 / R7-H1 / R8-L1: terminal settlement MUST bill only images confirmed
+				// written to the downstream client (deliveredImageCounter), assign cprFailureID
+				// or the per-logical-turn UUID fallbackRequestID to billing RequestID when
+				// upstream omitted responseID, and keep ResponseID strictly equal to the real
+				// upstream responseID (never mixing gateway-generated IDs into ResponseID).
+				imageCount := deliveredImageCounter.Count()
+				upstreamResponseID := strings.TrimSpace(responseID)
+				billingRequestID := upstreamResponseID
+				if billingRequestID == "" && cprFailureID != "" {
+					billingRequestID = strings.TrimSpace(cprFailureID)
+				}
+				if billingRequestID == "" {
+					billingRequestID = strings.TrimSpace(fallbackRequestID)
+				}
+				if billingRequestID == "" {
+					billingRequestID = "ws-img-" + uuid.NewString()
+				}
 				result := &OpenAIForwardResult{
-					RequestID:                     responseID,
+					RequestID:                     billingRequestID,
+					ResponseID:                    upstreamResponseID,
 					Usage:                         usage,
 					Model:                         originalModel,
 					UpstreamModel:                 mappedModel,
@@ -1685,7 +1745,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					result.ImageCount = imageCount
 					result.ImageSize = imageSizeTier
 					result.ImageInputSize = imageInputSize
-					result.ImageOutputSizes = imageCounter.Sizes()
+					result.ImageOutputSizes = deliveredImageCounter.Sizes()
 					result.BillingModel = imageBillingModel
 				}
 				return result, terminalErr
@@ -2070,7 +2130,11 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		skipBeforeTurn = true
 		return true
 	}
+	turnFallbackRequestID := ""
 	for {
+		if !skipBeforeTurn || turnFallbackRequestID == "" {
+			turnFallbackRequestID = "ws-img-" + uuid.NewString()
+		}
 		if turn > 1 && !skipBeforeTurn && hooks != nil && hooks.BeforeRequest != nil {
 			if err := hooks.BeforeRequest(turn, currentClientPayload, currentOriginalModel); err != nil {
 				return err
@@ -2575,7 +2639,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			)
 		}
 
-		result, relayErr := sendAndRelay(turn, sessionLease, currentPayload, currentPayloadBytes, currentOriginalModel, currentImageBillingModel, currentImageSizeTier, currentImageInputSize, currentRequestedReasoningEffort, ingressFailoverHistory, turnAccountFailoverInputComplete)
+		result, relayErr := sendAndRelay(turn, turnFallbackRequestID, sessionLease, currentPayload, currentPayloadBytes, currentOriginalModel, currentImageBillingModel, currentImageSizeTier, currentImageInputSize, currentRequestedReasoningEffort, ingressFailoverHistory, turnAccountFailoverInputComplete)
 		if relayErr != nil {
 			if turnAccountFailoverInputComplete {
 				ingressFailoverHistory.resize(ResponsesWSBridgeReplayItemsBytes(turnAccountFailoverInput))
@@ -2606,9 +2670,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				}
 			}
 			if isOpenAIWSSessionPreempted(ctx) {
-				// A verified CPR terminal can arrive as preemption closes the client.
+				// A verified CPR terminal or confirmed delivered image can arrive as preemption closes the client.
 				// Keep its observed usage without changing who owns the close frame.
-				if result != nil && errors.Is(relayErr, ErrOpenAIWSCPRUnavailable) && hooks != nil && hooks.AfterTurn != nil {
+				if result != nil && (errors.Is(relayErr, ErrOpenAIWSCPRUnavailable) || result.ImageCount > 0) && hooks != nil && hooks.AfterTurn != nil {
 					hooks.AfterTurn(turn, result, relayErr)
 				}
 				sessionLease.MarkBroken()
@@ -2692,7 +2756,12 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		if result == nil {
 			return errors.New("websocket turn result is nil")
 		}
-		responseID := strings.TrimSpace(result.RequestID)
+		// Keep synthetic ws-img-* billing fallback IDs out of lastTurnResponseID so they
+		// are never sent upstream as previous_response_id on subsequent turns.
+		responseID := strings.TrimSpace(result.ResponseID)
+		if responseID == "" && !strings.HasPrefix(strings.TrimSpace(result.RequestID), "ws-img-") {
+			responseID = strings.TrimSpace(result.RequestID)
+		}
 		lastTurnResponseID = responseID
 		if contextWindowBoundary.WindowID != "" {
 			lastTurnWindowID = contextWindowBoundary.WindowID

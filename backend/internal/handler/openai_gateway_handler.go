@@ -58,6 +58,7 @@ type OpenAIGatewayHandler struct {
 	retryProtectionCache          openAIAbnormalRetryRuntimeCache
 	maxAccountSwitches            int
 	cfg                           *config.Config
+	wsDrain                       wsDrainTracker
 }
 
 type responsesAttachmentOptimizer interface {
@@ -2685,6 +2686,15 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			return
 		}
 	}
+	attachWSClose, finishWSSession, wsAdmitted := h.wsDrain.beginSession()
+	if !wsAdmitted {
+		h.errorResponse(c, http.StatusServiceUnavailable, "service_unavailable", "Gateway is shutting down")
+		return
+	}
+	// Register finishWSSession BEFORE acquiring ingressLease so LIFO defer order
+	// guarantees ingressLease.Release() completes before DrainWebSockets returns.
+	defer finishWSSession()
+
 	reqLog.Info("openai.websocket_ingress_started")
 	clientIP := ip.GetClientIP(c)
 	userAgent := strings.TrimSpace(c.GetHeader("User-Agent"))
@@ -2711,11 +2721,17 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		ctx = ingressLease.Context()
 		c.Request = c.Request.WithContext(ctx)
 	}
+	wsSessionCtx, cancelWSSession := context.WithCancelCause(ctx)
+	defer cancelWSSession(nil)
+	ctx = wsSessionCtx
+	c.Request = c.Request.WithContext(ctx)
+
 	if codexBillingCompat && h.rejectCodexWebSocketFundingError(c, reqLog, apiKey, subscription) {
 		return
 	}
 
-	wsConn, err := coderws.Accept(c.Writer, c.Request, &coderws.AcceptOptions{
+	rawCapture := newWSNetConnCaptureWriter(c.Writer)
+	wsConn, err := coderws.Accept(rawCapture, c.Request, &coderws.AcceptOptions{
 		CompressionMode: coderws.CompressionContextTakeover,
 	})
 	if err != nil {
@@ -2730,6 +2746,15 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		)
 		return
 	}
+	// H-1: cancel wsSessionCtx with ErrOpenAIWSServerShuttingDown FIRST, then force-close
+	// the hijacked underlying net.Conn so even an already in-progress coder/websocket Conn.Close()
+	// (e.g. timeoutCh firing 1ms before SIGTERM against a silent peer) unblocks in <1ms,
+	// and asynchronously call wsConn.CloseNow().
+	attachWSClose(func() {
+		cancelWSSession(errWSServerShuttingDown)
+		rawCapture.forceCloseRawConn()
+		go func() { _ = wsConn.CloseNow() }()
+	})
 	defer func() {
 		_ = wsConn.CloseNow()
 	}()
@@ -2744,6 +2769,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		"missing first response.create message",
 	)
 	if err != nil {
+		if errors.Is(context.Cause(ctx), errWSServerShuttingDown) || h.wsDrain.isDraining() {
+			reqLog.Info("openai.websocket_closed_for_shutdown_before_first_message")
+			return
+		}
 		if errors.Is(context.Cause(ctx), service.ErrOpenAIWSIngressLeaseLost) {
 			reqLog.Warn("openai.websocket_ingress_lease_lost_before_first_message", zap.Error(err))
 			closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "websocket ingress capacity lease lost; please reconnect")
@@ -4152,7 +4181,10 @@ func (h *OpenAIGatewayHandler) submitUsageRecordTask(parent context.Context, tas
 			zap.String("component", "handler.openai_gateway.responses"),
 		).Warn("openai.usage_record_task_stopped_sync_fallback")
 	}
-	// 回退路径：worker 池未注入或已停止时同步执行，避免退回到无界 goroutine 模式。
+	// 回退路径：worker 池未注入或已停止时同步执行，避免退回到无界 goroutine 模式；
+	// 同时纳入 wsDrain 跟踪，确保关停门控能观测同步结算完成（H-3 / H-4）。
+	finishFallback := h.wsDrain.beginSyncFallback()
+	defer finishFallback()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	defer func() {
@@ -4189,6 +4221,8 @@ func (h *OpenAIGatewayHandler) submitMandatoryUsageRecordTask(parent context.Con
 			zap.String("component", "handler.openai_gateway.usage"),
 		).Warn("openai.usage_record_task_mandatory_sync_fallback")
 	}
+	finishFallback := h.wsDrain.beginSyncFallback()
+	defer finishFallback()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	defer func() {

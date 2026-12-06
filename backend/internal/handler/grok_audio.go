@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
@@ -49,6 +50,26 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 	if strings.TrimSpace(model) == "" {
 		model = "grok-voice-latest"
 	}
+	attachWSClose, finishWSSession, wsAdmitted := h.wsDrain.beginSession()
+	if !wsAdmitted {
+		h.errorResponse(c, http.StatusServiceUnavailable, "service_unavailable", "Gateway is shutting down")
+		return
+	}
+	// Register finishWSSession BEFORE reserving inflight balance and acquiring account slots so
+	// LIFO defer order guarantees Redis slot & reservation releases complete before DrainWebSockets returns.
+	defer finishWSSession()
+
+	// H-1: wire shutdown cancellation immediately after admission so pre-accept account
+	// selection, concurrency wait queue, and up to 4x12s OpenGrokRealtime probes abort promptly on SIGTERM.
+	wsSessionCtx, cancelWSSession := context.WithCancelCause(c.Request.Context())
+	defer cancelWSSession(nil)
+	c.Request = c.Request.WithContext(wsSessionCtx)
+	var shutdownClosed atomic.Bool
+	attachWSClose(func() {
+		shutdownClosed.Store(true)
+		cancelWSSession(errWSServerShuttingDown)
+	})
+
 	// 余额模式在途预留（与计费同口径估算；计费任务扣减余额缓存后才释放）。
 	inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, service.InflightEstimateRequest{Model: model, Kind: service.InflightEstimateAudio, AudioMode: "realtime", AudioUnits: 1})
 	if inflightErr != nil {
@@ -71,13 +92,16 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 	var upstream *service.GrokRealtimeUpstream
 	var candidateSeen bool
 	for attempts := 0; attempts < 4; attempts++ {
+		if wsSessionCtx.Err() != nil {
+			break
+		}
 		// Realtime's voice model is not a text-model capability. Passing a
 		// concrete text model here would reject accounts mapped only to an
 		// older/default text model before the upstream handshake can decide.
 		// An empty requested model keeps account selection capability-based;
 		// the actual voice model remains in the upstream WS query below.
 		candidate, _, selectErr := h.gatewayService.SelectAccountWithSchedulerForCapability(
-			c.Request.Context(), apiKey.GroupID, "", "", "", failed,
+			wsSessionCtx, apiKey.GroupID, "", "", "", failed,
 			service.OpenAIUpstreamTransportHTTPSSE,
 			service.OpenAIEndpointCapabilityChatCompletions,
 			false, false, false, service.PlatformGrok,
@@ -98,17 +122,25 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 			continue
 		}
 		var credErr error
-		token, _, credErr = h.gatewayService.GetRequestCredential(c.Request.Context(), c, account)
+		token, _, credErr = h.gatewayService.GetRequestCredential(wsSessionCtx, c, account)
 		if credErr != nil {
 			release()
 			release = nil
+			if wsSessionCtx.Err() != nil {
+				break
+			}
 			failed[account.ID] = struct{}{}
 			continue
 		}
-		probeCtx, cancelProbe := context.WithTimeout(c.Request.Context(), service.DefaultGrokRealtimeDialTimeout)
+		probeCtx, cancelProbe := context.WithTimeout(wsSessionCtx, service.DefaultGrokRealtimeDialTimeout)
 		candidateUpstream, openErr := h.gatewayService.OpenGrokRealtime(probeCtx, account, token, model)
 		cancelProbe()
 		if openErr != nil {
+			release()
+			release = nil
+			if wsSessionCtx.Err() != nil {
+				break
+			}
 			reqLog.Warn("grok_realtime.pre_accept_failed", zap.Int64("account_id", account.ID), zap.Error(openErr))
 			statusCode := http.StatusBadGateway
 			var dialErr *service.GrokRealtimeDialError
@@ -116,8 +148,6 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 				statusCode = dialErr.StatusCode
 			}
 			h.gatewayService.HandleGrokRealtimeUpstreamError(c.Request.Context(), account, statusCode, []byte(openErr.Error()))
-			release()
-			release = nil
 			failed[account.ID] = struct{}{}
 			continue
 		}
@@ -125,6 +155,10 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 		break
 	}
 	if selection == nil || selection.Account == nil || release == nil || upstream == nil {
+		if shutdownClosed.Load() || h.wsDrain.isDraining() || errors.Is(context.Cause(wsSessionCtx), errWSServerShuttingDown) {
+			h.errorResponse(c, http.StatusServiceUnavailable, "service_unavailable", "Gateway is shutting down")
+			return
+		}
 		if !candidateSeen {
 			h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "No available Grok accounts")
 		} else {
@@ -133,25 +167,35 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 		return
 	}
 	defer release()
-	defer func() { _ = upstream.Close() }()
+	defer func() { _ = upstream.CloseNow() }()
 
-	conn, err := coderws.Accept(c.Writer, c.Request, &coderws.AcceptOptions{CompressionMode: coderws.CompressionContextTakeover})
+	rawCapture := newWSNetConnCaptureWriter(c.Writer)
+	conn, err := coderws.Accept(rawCapture, c.Request, &coderws.AcceptOptions{CompressionMode: coderws.CompressionContextTakeover})
 	if err != nil {
 		return
 	}
+	// H-1: mark shutdownClosed and cancel wsSessionCtx BEFORE closing transports so
+	// ProxyGrokRealtimeConnWithDuration immediately observes ErrOpenAIWSServerShuttingDown,
+	// then force-close the hijacked raw net.Conn + upstream.CloseNow() + async conn.CloseNow()
+	// so even an in-progress Close() handshake breaks in <1ms.
+	attachWSClose(func() {
+		shutdownClosed.Store(true)
+		cancelWSSession(errWSServerShuttingDown)
+		rawCapture.forceCloseRawConn()
+		_ = upstream.CloseNow()
+		go func() { _ = conn.CloseNow() }()
+	})
 	defer func() { _ = conn.CloseNow() }()
 
-	started := time.Now()
-	audioObserved, proxyErr := h.gatewayService.ProxyGrokRealtimeConn(c.Request.Context(), c, conn, upstream)
-	elapsed := time.Since(started)
+	audioObserved, serviceDuration, proxyErr := h.gatewayService.ProxyGrokRealtimeConnWithDuration(wsSessionCtx, c, conn, upstream)
 	if proxyErr != nil {
 		reqLog.Info("grok_realtime.proxy_failed", zap.Error(proxyErr))
-		if !isExpectedGrokRealtimeClose(proxyErr) {
+		if !isExpectedGrokRealtimeCloseForDrain(proxyErr, shutdownClosed.Load() || h.wsDrain.isDraining()) {
 			_ = conn.Close(coderws.StatusInternalError, "upstream realtime websocket failed")
 			return
 		}
 	}
-	if result := grokRealtimeBillingResult(model, elapsed, audioObserved); result != nil {
+	if result := grokRealtimeBillingResult(model, serviceDuration, audioObserved); result != nil {
 		h.recordGrokVoiceUsage(c, apiKey, selection.Account, subscription, "realtime", nil, result)
 	}
 }
@@ -179,6 +223,16 @@ func isExpectedGrokRealtimeClose(err error) bool {
 	default:
 		return false
 	}
+}
+
+// isExpectedGrokRealtimeCloseForDrain treats shutdown-initiated local closes
+// (which surface net.ErrClosed / context.Canceled on conn.Read) as expected so
+// already-observed audio still goes through recordGrokVoiceUsage before exit.
+func isExpectedGrokRealtimeCloseForDrain(err error, shutdownDraining bool) bool {
+	if shutdownDraining {
+		return true
+	}
+	return isExpectedGrokRealtimeClose(err)
 }
 
 // GrokVoice handles xAI Voice HTTP endpoints. endpoint is "tts", "stt", or "custom-voices".

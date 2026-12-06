@@ -2,11 +2,14 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/runtimegate"
 )
 
 const (
@@ -25,12 +28,17 @@ const (
 type AuditLogService struct {
 	repo           AuditLogRepository
 	settingService *SettingService
+	retentionLock  *singletonJobLock
 
 	queue chan *AuditLog
 
-	ctx    context.Context
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	ctx              context.Context
+	cancel           context.CancelFunc
+	lifecycleMu      sync.Mutex
+	writerStarted    bool
+	retentionStarted bool
+	stopped          bool
+	wg               sync.WaitGroup
 
 	droppedCount uint64
 	writeFailed  uint64
@@ -48,14 +56,51 @@ func NewAuditLogService(repo AuditLogRepository, settingService *SettingService)
 	}
 }
 
-// Start 启动异步写入与保留期清理协程。
-func (s *AuditLogService) Start() {
+// SetRetentionLeaderLock configures strict cross-instance mutual exclusion for the
+// shared audit-log retention sweep.
+func (s *AuditLogService) SetRetentionLeaderLock(cache LeaderLockCache, db *sql.DB) {
+	if s == nil {
+		return
+	}
+	s.retentionLock = newStrictSingletonJobLock(cache, db, "audit-log-retention", 2*time.Minute)
+}
+
+// StartWriter starts only the process-local async audit writer goroutine.
+func (s *AuditLogService) StartWriter() {
 	if s == nil || s.repo == nil {
 		return
 	}
-	s.wg.Add(2)
+	s.lifecycleMu.Lock()
+	if s.stopped || s.writerStarted {
+		s.lifecycleMu.Unlock()
+		return
+	}
+	s.writerStarted = true
+	s.wg.Add(1)
+	s.lifecycleMu.Unlock()
 	go s.runWriter()
+}
+
+// StartRetention starts only the cluster-shared retention cleanup loop.
+func (s *AuditLogService) StartRetention() {
+	if s == nil || s.repo == nil {
+		return
+	}
+	s.lifecycleMu.Lock()
+	if s.stopped || s.retentionStarted {
+		s.lifecycleMu.Unlock()
+		return
+	}
+	s.retentionStarted = true
+	s.wg.Add(1)
+	s.lifecycleMu.Unlock()
 	go s.runRetentionLoop()
+}
+
+// Start 启动异步写入与保留期清理协程。
+func (s *AuditLogService) Start() {
+	s.StartWriter()
+	s.StartRetention()
 }
 
 // Stop 停止服务并尽量落盘队列中剩余记录。
@@ -63,7 +108,13 @@ func (s *AuditLogService) Stop() {
 	if s == nil {
 		return
 	}
-	s.cancel()
+	s.lifecycleMu.Lock()
+	s.stopped = true
+	cancel := s.cancel
+	s.lifecycleMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	s.wg.Wait()
 }
 
@@ -215,16 +266,29 @@ func (s *AuditLogService) runRetentionOnce() {
 	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Minute)
 	defer cancel()
 
+	leaseCtx, release, outcome, lockErr := s.retentionLock.tryWithOutcome(ctx)
+	if outcome != lockOutcomeAcquired {
+		if outcome == lockOutcomeError || outcome == lockOutcomeUnconfigured {
+			_, _ = fmt.Fprintf(os.Stderr, "time=%s level=WARN msg=\"audit log retention skipped due to leader lock fault\" outcome=%s err=%v\n",
+				time.Now().Format(time.RFC3339Nano), outcome, lockErr)
+		}
+		return
+	}
+	defer release()
+
 	days := 0
 	if s.settingService != nil {
-		days = s.settingService.GetAuditLogRetentionDays(ctx)
+		days = s.settingService.GetAuditLogRetentionDays(leaseCtx)
 	}
 	if days <= 0 {
 		return // 0 或负值表示永久保留，仅支持手动清空
 	}
 	cutoff := time.Now().UTC().AddDate(0, 0, -days)
 	for {
-		deleted, err := s.repo.DeleteBefore(ctx, cutoff, auditRetentionBatchSize)
+		if leaseCtx.Err() != nil || !runtimegate.SharedWorkAllowed() {
+			return
+		}
+		deleted, err := s.repo.DeleteBefore(leaseCtx, cutoff, auditRetentionBatchSize)
 		if err != nil {
 			_, _ = fmt.Fprintf(os.Stderr, "time=%s level=WARN msg=\"audit log retention cleanup failed\" err=%v\n",
 				time.Now().Format(time.RFC3339Nano), err)

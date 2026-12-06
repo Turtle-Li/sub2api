@@ -105,19 +105,34 @@ func ValidateHTTPSURL(raw string, opts ValidationOptions) (string, error) {
 	return ValidateHTTPURL(raw, false, opts)
 }
 
+// resolveIPContext is the DNS lookup hook used by ValidateResolvedIPWithOptionsContext.
+// Tests override it to deterministically verify context cancellation without live DNS.
+var resolveIPContext = func(ctx context.Context, host string) ([]net.IP, error) {
+	return net.DefaultResolver.LookupIP(ctx, "ip", host)
+}
+
 // ValidateResolvedIP 验证 DNS 解析后的 IP 地址是否安全
 // 用于防止 DNS Rebinding 攻击：在实际 HTTP 请求时调用此函数验证解析后的 IP
 func ValidateResolvedIP(host string) error {
-	return ValidateResolvedIPWithOptions(host, false)
+	return ValidateResolvedIPWithOptionsContext(context.Background(), host, false)
 }
 
 // ValidateResolvedIPWithOptions validates DNS results and optionally permits
 // private destinations when the caller has explicitly opted into them.
 func ValidateResolvedIPWithOptions(host string, allowPrivate bool) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	return ValidateResolvedIPWithOptionsContext(context.Background(), host, allowPrivate)
+}
+
+// ValidateResolvedIPWithOptionsContext validates DNS results while honoring the
+// caller context (e.g. graceful shutdown cancellation) bounded by a 5s timeout (H-1).
+func ValidateResolvedIPWithOptionsContext(ctx context.Context, host string, allowPrivate bool) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	ips, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
+	ips, err := resolveIPContext(lookupCtx, host)
 	if err != nil {
 		return fmt.Errorf("dns resolution failed: %w", err)
 	}
