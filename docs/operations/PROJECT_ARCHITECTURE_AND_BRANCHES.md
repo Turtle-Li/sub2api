@@ -65,7 +65,7 @@ sub2api-src/
 
 | 节点 | 主机/别名 | 规格与现状 | 职责与绝对红线 |
 | --- | --- | --- | --- |
-| **东京应用主节点** | AWS Tokyo (`54.248.123.174`) | 蓝绿双槽 + 宿主机 Caddy（实测 `sub2api-green` ~41.4 MiB，`sub2-int-bridge` ~17.5 MiB，宿主机 avail ~1,036~1,111 MiB） | 运行 Core 网关/计费/支付/鉴权、`ext_bridge` 应用层代理、独立 `sub2-int-bridge`（`172.20.0.250` / `96m`，公网 `:18079` TLS 1.3 mTLS 仅放行硅谷 `/32`，`option http-server-close` + systemd `sub2-int-bridge-route-sync.path` 毫秒级跟随 `/etc/sub2api-release-router/route.map` 做 `USR2` 热重载，并受限转发 `/api/daypass/automation/` 至 Daypass 上游）；**严禁修改 `deploy/aws-candidate/Caddyfile` 与 `compose.proxy.yml`** |
+| **东京应用主节点** | AWS Tokyo (`54.248.123.174`) | 蓝绿双槽（WP4-1B `gateway` 模式）+ 单副本 `sub2api-worker` + 宿主机 Caddy（实测 `sub2api-green` `gateway` ~89~116 MiB、`sub2api-worker` ~18 MiB、`sub2-int-bridge` ~17.5 MiB，宿主机 avail ~1,055~1,111 MiB） | 运行 Core 网关/计费/支付/鉴权（`gateway`）、同区单副本 `sub2api-worker`（仅 loopback `:18089`，零宿主机端口）、`ext_bridge` 应用层代理、独立 `sub2-int-bridge`（`172.20.0.250` / `96m`，公网 `:18079` TLS 1.3 mTLS 仅放行硅谷 `/32`，`option http-server-close` + systemd `sub2-int-bridge-route-sync.path` 毫秒级跟随 `/etc/sub2api-release-router/route.map` 做 `USR2` 热重载，并受限转发 `/api/daypass/automation/` 至 Daypass 上游）；**严禁修改 `deploy/aws-candidate/Caddyfile` 与 `compose.proxy.yml`** |
 | **东京独立数据库** | `srv-jp-sub2api-db` (`sub2api-db`) | 2 vCPU / 1.9 GiB RAM（avail ~1,055 MiB）/ 50G 盘剩 15G（70%） | 保持纯 Core 数据节点（已保留 19 表切流前全量 `pg_dump -Fc` 备份于 `/root/sub2ext-cutover-backups/`）；**绝不对硅谷开放 5432 / 6379** |
 | **硅谷扩展节点** | `srv-tencent-siliconvalley-2c4g` (`ykkk-sv`, `43.153.113.100`) | 2C4G（实测全栈 3 容器合计 **115.7 MiB**：`sub2-ext` 13.4 MiB + `sv-mtls-edge` 13.1 MiB + `sub2-ext-pg` 89.2 MiB，宿主机 avail **2,814 MiB**，到东京 RTT ~103.5 ms） | 运行 `sub2-ext`（256m / 0.75c / `GOMEMLIMIT=200MiB`）+ `sub2-ext-pg`（512m / 0.75c）+ `sv-mtls-edge`（96m HAProxy TLS 1.3 mTLS 边车 + 受限 Daypass 单目标持久化 NAT `sub2-ext-daypass-nat.service`）；公网仅放行 `:18090` 来源东京 `54.248.123.174/32` + 双向私有 CA 客户端证书强校验 |
 | **上海分发节点** | `deploy/shanghai-image-delivery` | 4C8G 独立节点 | 承载 Image Studio 独立分发与旧站/Daypass，保留现有边界 |
@@ -76,7 +76,7 @@ sub2api-src/
 
 ### 3.1 Remotes
 - `origin`：`https://github.com/Wei-Shaw/sub2api.git`（上游主线，当前基线 `v0.2.27` @ `4f41f253f4`）
-- `fork`：`Turtle-Li/sub2api`（个人主 fork，生产发布唯一主干；东京 Core 与硅谷 `sub2-ext` 已对齐上线至 `4f4bf864a0`；最新含前端提交 `4bcb0fc15c`）
+- `fork`：`Turtle-Li/sub2api`（个人主 fork，生产发布唯一主干；东京 Core 已上线至 `3de4c59910` 并完成 Phase 4 WP4-1B `gateway + sub2api-worker` 切换，硅谷 `sub2-ext` 运行 `4f4bf864a0`）
 - `ranxi`：`ranxi2001/Sub2API`（参考源）
 
 ### 3.2 当前活跃本地 Worktrees 与分支
@@ -84,8 +84,8 @@ sub2api-src/
 | 分支 | 位置 | 当前 HEAD | 用途与状态 |
 | --- | --- | --- | --- |
 | `main` | `/Users/lijiayu/auto_work/sub2 api/sub2api-src` | 与 `fork/main` 实时同步 | 主工作区主分支（线上正式发布主干） |
-| `t3/sub2api-phase4-modular-split` | 独立 T3 工作树（`sub2api-src/`） | 已同步 `fork/main` | WP4-1A/B 进程拆分与蓝绿发布适配已完成双向互审、全仓后端单测 + 真 Docker 集成 + `golangci-lint v2.14.0`（0 issues）+ 6 套蓝绿测试并推送至 `fork/main`；尚未线上切流 |
-| `t3/ws-ingress-slot-leak-wave1` | 独立 T3 工作树（`sub2api-src/`） | 已同步 `fork/main` | Responses WebSocket 入站生命周期 Wave 1；已完成独立逐行复核与全套 `-race` 验收并合入推送至 `fork/main`；尚未线上部署 |
+| `t3/sub2api-phase4-modular-split` | 独立 T3 工作树（`sub2api-src/`） | 已同步 `fork/main` | WP4-1A/B 进程拆分与蓝绿发布适配代码（`3de4c59910`）已推送 `fork/main`、CI `#47805726520` 6/6 全绿，并已完成东京生产 **WP4-1A (`all`) → WP4-1B (`gateway + sub2api-worker`)** 切流与长稳验收 |
+| `t3/ws-ingress-slot-leak-wave1` | 独立 T3 工作树（`sub2api-src/`） | 已同步 `fork/main` | Responses WebSocket 入站生命周期 Wave 1（`abc16e2d2a`）；已完成独立逐行复核与全套 `-race` 验收并合入推送至 `fork/main`；尚未线上部署 |
 | **`t3/plugin-decoupling-phase-zero`**（当前解耦主分支） | `/Users/lijiayu/.t3/worktrees/sub2 api/t3-7cd55a14-a69d82984e0d0a78/sub2api-src` | 与 `fork/main` 实时同步 | **插件化与微服务解耦主分支**（Phase 0 + 1 + 2 已合入 `fork/main`、完成硅谷部署与全 4 模块线上切流实测验收，待观察稳定后进 Phase 3 精简） |
 | `t3/team-workspace-budgets` | `/Users/lijiayu/.t3/worktrees/sub2 api/t3-7719f43d-26e54c66c80a0d49/sub2api-src` | `191261e49a` | 独立功能工作树（与 `fork/main` 对齐） |
 | `t3/llm-playground-design` | `/Users/lijiayu/.t3/worktrees/sub2 api/t3-a4c32193-316f28b6a70e9ed9/sub2api-src` | `33063fb31c` | Playground 设计分支 |
@@ -127,8 +127,11 @@ sub2api-src/
 | **Phase 3 Docs** | `02c02167cd` | `docs(ops): record Phase 3 Core slimming completion (-41.5k lines) in ledger and AGENTS.md` | 刷新架构总控活文档与 `AGENTS.md`；Phase 3 累计净精简 41,503 行，4 套双进程 `-race` E2E + `make regen-check` + `golangci-lint` + 迁移守卫全绿 ✅ |
 | **Phase 4 WP4-1 Core** | `59772b2002` | `feat(phase4): split process modes (all/gateway/worker) with safe multi-process cleanup and graceful WS drain (WP4-1)` | 三进程模式（`all`/`gateway`/`worker`）、窄 Worker 装配与回环探针、多进程安全 Redis 并发槽/UMQ Lua 清理、WS/Live 优雅排空与计费闭环 ✅ |
 | **Phase 4 WP4-1 Deploy** | `4f1d8bf8cc` | `feat(deploy): adapt blue-green release, runtime-guard, and standalone worker sync for Phase 4 WP4-1` | 蓝绿发布 `SUB2API_RELEASE_PROCESS_MODE` 受控切槽与健康 Worker 前置门禁、单副本 `sub2api-worker-release.sh`（自动回滚）、Router/Direct 切流后联动与 `runtime-guard` 同角色降级保护 ✅ |
-| **Phase 4 WP4-1 Fix** | `02efc30667` | `fix(phase4): forward Gin WriteHeaderNow in WS capture writer and clear golangci-lint v2.14.0 issues` | 修复 `wsNetConnCaptureWriter` 转发 Gin `WriteHeaderNow()`/`Flush()`（全仓 `internal/handler` + `internal/service` 单测 100% PASS），清零 6 处 `golangci-lint v2.14.0` 静态检查告警（0 issues）并同步台账 ✅ |
-| **WS Ingress Wave 1** | *本提交* | `fix(openai-ws): eliminate ingress 15m slot leaks and CLOSE-WAIT hangs (Wave 1)` | 连接级唯一常驻 Reader + 硬关/join、上游 Pool 三原语拆分、`ctx_pool` 轮级有界截止（0ms/750ms/3s/5s）与唯一 `AfterTurn` 结算、守卫修补与 14 项新增 `-race` 回归；全量三包 `-race` + 10x 竞态 + 迁移门禁全绿，合入 `fork/main`（尚未线上部署） ✅ |
+| **Phase 4 WP4-1 Fix** | `02efc30667` | `fix(phase4): forward Gin WriteHeaderNow in WS capture writer and clear golangci-lint v2.14.0 issues` | 修复 `wsNetConnCaptureWriter` 转发 Gin `WriteHeaderNow()`/`Flush()`（全仓 `internal/handler` + `internal/service` 单测 100% PASS），清零 6 处 `golangci-lint v2.14.0` 静态检查告警（0 issues） ✅ |
+| **Phase 4 WP4-1 IT** | `3de4c59910` | `test(umq): migrate stale-index integration test to atomic reconcileLockScript` | 迁移 UMQ 集成测试至 `reconcileLockScript`；GitHub CI run `#47805726520` **6/6 全绿**；构建验签镜像 `sub2api:auto-20261207-032526-3de4c599`（Deploy run `#47809096931`），于 2026-12-07 完成东京生产 **WP4-1A (`all`) → WP4-1B (`gateway` + `sub2api-worker`)** 全链路切流 ✅ |
+| **Phase 4 WP4-1 Docs** | `e6f79bb25c` | `docs(ops): record Phase 4 WP4-1A/1B Tokyo production cutover and 1.5h soak verification` | 登记 WP4-1A/1B 生产上线台账、Redis 永久 TTL 契约预置、宿主机脚本升级与 1.5h 稳态巡检证据，已随本批整合合入 `fork/main` ✅ |
+| **WS Ingress Wave 1** | `abc16e2d2a` | `fix(openai-ws): eliminate ingress 15m slot leaks and CLOSE-WAIT hangs (Wave 1)` | 连接级唯一常驻 Reader + 硬关/join、上游 Pool 三原语拆分、`ctx_pool` 轮级有界截止（0ms/750ms/3s/5s）与唯一 `AfterTurn` 结算、守卫修补与 14 项新增 `-race` 回归；全量三包 `-race` + 10x 竞态 + 迁移门禁全绿，已合入 `fork/main`（尚未线上部署） ✅ |
+| **Team Seat Subs** | `0513f7009a` | `feat(team): add enterprise per-seat subscriptions, TM- redeem codes, creation billing plans, and global group rate factor` | 企业按席位包月团队订阅、`TM-` 兑换码、建团计费策略与团队全局分组倍率（独立迁移 `fork_202612070200_team_seat_subscriptions.sql`，零 Ent 改动，`team_seat_subscription_enabled` 门控）；与 Wave 1 融合后并入 `fork/main`（尚未线上部署） ✅ |
 
 *(最新变更后若新增提交，请直接追加到本表末尾并刷新 HEAD。)*
 
@@ -146,10 +149,10 @@ sub2api-src/
 | **`model_trace`** | 留 Core | — | 🔒 留在 Core（题库仅 931 KB、全耦 Core，迁出零减负） | — | — | 保留在 Core |
 | **`affiliate`（推广返佣）** | 上游原生 | — | 🔒 经核实为上游原生模块，保留在 Core | — | — | 保留在 Core |
 | **`image_studio` / `video_studio`** | 待后续评估 | — | ⏸️ 强耦计费与媒体结算（已有上海独立分发节点） | — | — | 保留在 Core |
-| **Core 共享定时任务（首批 7 项）** | Phase 4 WP4-1A/B | 仍用 Core 同区 PG/Redis；无表迁出 | 同一 Core 二进制新增单副本 `worker` 角色，不属于 `sub2-ext` | 本地真 PG 18 / Redis 8.4 验证 `all → gateway + worker → 已修复 all` | 未切流 | 未删实现；`all` 仍可运行，`gateway` 不启动首批 7 项 |
+| **Core 共享定时任务（首批 7 项）** | Phase 4 WP4-1A/B | 仍用 Core 同区 PG/Redis（已预置永久契约 `concurrency:cluster:slot_ttl_seconds:v1=1800`）；无表迁出 | ✅ **已上线**（同镜像单副本 `sub2api-worker`，不属于 `sub2-ext`） | ✅ 本地真 PG 18 / Redis 8.4 + CI `#47805726520` 6/6 全绿 + 6 套蓝绿测试 | ✅ **已完成 WP4-1A → WP4-1B 东京生产切流（2026-12-07）**（`sub2api-green` `gateway` + `sub2api-worker` ~18 MiB；7/7 任务真实 tick `success`；1.5h 3,205 请求含 7 次 WS `101`，双进程 0 `ERROR`） | 未删实现；`all` 仍保留用于安全回退，`gateway` 不启动首批 7 项 |
 | **OpenAI Responses WebSocket ingress** | 留 Core（Wave 1） | 无迁移、无配置或依赖变更 | `backend/internal/handler` 与 `backend/internal/service` | 本地 WS Close / TCP FIN、写背压、控制退出、真实用量与三个槽位回归；见下 | 未部署 | 不涉及模块迁出或精简 |
 
-### Responses WebSocket 入站生命周期 Wave 1（2026-12-07，本地）
+### Responses WebSocket 入站生命周期 Wave 1（2026-12-07，已合入 `fork/main`）
 
 - 入站在 `Accept` 后只启动一个 reader，首帧、轮间和换号换模式共用有界 FIFO；独立断连信号优先于排队帧。保留 hijack 的硬关句柄；只消费 hijack 时已缓冲的 HTTP 字节，再读原始传输，避免 TCP FIN 被 `net/http` 误作 HTTP 控制取消。固定依赖 `github.com/coder/websocket v1.8.14` 的 `accept.go`、`read.go`、`close.go` 用于核对缓冲与 Close ACK/`CloseNow` 的既有行为，不修改或复制其源码。
 - `ctx_pool` 的普通断连预算：未开始发送立即取消；已发送无承认/输出为 `750ms`，有承认或输出为同一断连起点的 `3s`。未知裸错从首次观察起算 `5s`（包含下行写）；断连取较早截止，保活及重复错误不续期。异常上游不可再借并硬关/join 后才释放轮次槽位，保留实际观测 token 和已交付的完成图片。lease loss 和已具备资格的 OAuth 会话抢占不走普通 drain；HTTP bridge 的下行背压也不再绕开控制取消。
@@ -174,10 +177,10 @@ sub2api-src/
 3. **Phase 3（主项目代码精简 — Post-Cutover Slimming，✅ 已于 2026-12-05 完成并全量通过门禁）**
    - 分三波（WP3-1 `channel_monitor_v3` -3,941 行 → WP3-2 `rewards` -6,646 行 → WP3-3 `shop` -30,916 行）累计净精简 **41,503 行**冗余业务与 Ent ORM 生成代码，移除 2 个冗余后台常驻 Worker（`CardCollectionService`、`ShopNotificationService`）与 4 个 `shop_*` Ent Schema；
    - 严格保留全部窄内部接口、权威账本/支付/探针层、历史 SQL 迁移（392 文件零漂移）与 `ext_bridge` 网关代理（非 `ext` 态统一返回 `503 MODULE_MOVED_TO_EXT`），显著缩小与上游 `origin/main` 的合并冲突面。
-4. **Phase 4 WP4-1（进程角色拆分，本地实施；尚未切流）**
+4. **Phase 4 WP4-1（✅ 已于 2026-12-07 完成 WP4-1A → WP4-1B 东京生产切流与稳态验收）**
    - 同一 Core 二进制支持 `all`（默认、兼容原单进程）、`gateway`（保留数据面、核心计费和其余任务，不启首批 7 项）、`worker`（窄 Wire 根，仅运行首批 7 项；不启动业务路由、setup、迁移、密钥初始化或 seed）。优先级为 `--mode` > `SUB2API_PROCESS_MODE` > `process_mode` > `all`；角色门、后台槽位栅栏和 Gateway 流量闸门相互独立。
    - [独立 Worker 部署模板与 Runbook](../../deploy/sub2-worker/README.md) 使用与 Gateway 相同的不可变镜像及匹配配置，和 PG/Redis 同区，不暴露端口、不挂载 Gateway 流量闸门文件。容器用 `127.0.0.1:18089/internal/readyz` 覆盖默认健康检查；`/internal/livez` 只查存活，`/internal/readyz` 查任务状态及 PG/Redis，`/internal/worker-status` 用于确认各任务实际推进。
-   - **先 WP4-1A，后 WP4-1B**：存量 Redis 先按统一槽位 TTL 预置永久契约键；全部旧 `all` 按 `preserve` 滚动升级至包含 C1 的修复版，默认不开启 Worker 同步，确认没有旧写入者或旧无锁清理进程。再用 `sub2api-worker-release.sh --sync` 启动并验证单副本 Worker，随后显式 `gateway` 切槽；每次 `gateway` 前进发布默认要求健康 Worker。
+   - **生产落地实证（2026-12-07，`3de4c59910`）**：先在东京外置 TLS Redis 预置永久契约 `SET concurrency:cluster:slot_ttl_seconds:v1 1800 NX`（`TTL=-1`），以 `all` 模式蓝绿切流完成 WP4-1A 并确认旧槽优雅排空零残留；随后经 `install-autodeploy.sh --install-blue-green-helper` 更新宿主机脚本、启动单副本 `sub2api-worker` 并开启 `SUB2API_RELEASE_PROCESS_MODE=gateway` + `SUB2API_RELEASE_WORKER_SYNC_ENABLED=true`，完成 `sub2api-green`（`gateway`）灰度切流与切流后自动 `worker-sync`。1.5 小时实测 `sub2api-worker` 仅占 ~18 MiB / 0.00% CPU、7/7 共享任务全部真实 tick `success`，`sub2api-green` 处理 3,205 请求（含 7 次 WS `101`）双进程 0 `ERROR`，`runtime-guard` 兼容巡检正常，宿主机可用内存 ~1,055 MiB。
    - **切流和 Worker 事务分开**：Router Mode 清除 intent 或 Direct Caddy 提交节点状态并启动持久 drain 后才同步 Worker。Worker 同步失败会报错并尝试恢复旧 Worker，不反切 Gateway。`runtime-guard` 的历史 fallback 仅限同角色；WP4-1B → WP4-1A 不是自动 fallback，必须先禁用联动并安全停 Worker，再蓝绿发布含 C1 的固定版 `all`，不得启回无 C1 的旧版本。
    - **冻结边界**：不改历史迁移、Ent、`deploy/aws-candidate/Caddyfile`、`deploy/aws-candidate/compose.proxy.yml`、防火墙、前端、`.github` 或 `creative_canvas`。资金恢复与核心一致性任务和 WP4-1C 后续任务不迁出。
 
