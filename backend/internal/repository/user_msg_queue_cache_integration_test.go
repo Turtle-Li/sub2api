@@ -178,27 +178,38 @@ func (s *UserMsgQueueCacheSuite) TestAcquireLockBusyPathMakesNoTTLLockReconcilab
 	require.ErrorIs(s.T(), err, redis.Nil)
 }
 
-func (s *UserMsgQueueCacheSuite) TestRemoveLockIndexMemberIfStalePreservesNewerReacquiredLock() {
+func (s *UserMsgQueueCacheSuite) TestReconcileLockScriptPreservesNewerReacquiredLockAndCleansOrphan() {
+	accountID := int64(707)
+	member := "707"
+
+	// Simulate another gateway re-acquiring the lock with a fresh 30s TTL after
+	// an older sweep pass already observed member "707" as a stale candidate.
+	ok, err := s.cache.AcquireLock(s.ctx, accountID, "req-reacquired", 30_000)
+	require.NoError(s.T(), err)
+	require.True(s.T(), ok)
+
 	nowMs, err := s.cache.GetCurrentTimeMs(s.ctx)
 	require.NoError(s.T(), err)
 
-	// Simulate another gateway re-acquiring the lock with a newer future score while
-	// an older sweep pass tries to remove the stale candidate observed at nowMs.
-	futureScore := float64(nowMs + 30_000)
-	require.NoError(s.T(), s.rdb.ZAdd(s.ctx, umqLockIndexKey, redis.Z{
-		Score:  futureScore,
-		Member: "707",
-	}).Err())
+	res, err := reconcileLockScript.Run(s.ctx, s.rdb, []string{umqLockKey(accountID), umqLockIndexKey}, member).Result()
+	require.NoError(s.T(), err)
+	status, err := redisScriptInt64At(res, 0)
+	require.NoError(s.T(), err)
+	require.EqualValues(s.T(), 1, status, "reconcileLockScript must preserve live re-acquired lock")
 
-	s.cache.removeLockIndexMemberIfStale(s.ctx, "707", nowMs)
-
-	score, err := s.rdb.ZScore(s.ctx, umqLockIndexKey, "707").Result()
+	score, err := s.rdb.ZScore(s.ctx, umqLockIndexKey, member).Result()
 	require.NoError(s.T(), err, "newer re-acquired lock index entry must not be removed by stale sweep")
-	require.Equal(s.T(), futureScore, score)
+	require.Greater(s.T(), int64(score), nowMs+15_000)
 
-	// Once cutoff advances past futureScore, stale removal succeeds.
-	s.cache.removeLockIndexMemberIfStale(s.ctx, "707", nowMs+60_000)
-	_, err = s.rdb.ZScore(s.ctx, umqLockIndexKey, "707").Result()
+	// Once the lock key is gone, atomic reconcile removes the orphan index entry.
+	require.NoError(s.T(), s.rdb.Del(s.ctx, umqLockKey(accountID)).Err())
+	res, err = reconcileLockScript.Run(s.ctx, s.rdb, []string{umqLockKey(accountID), umqLockIndexKey}, member).Result()
+	require.NoError(s.T(), err)
+	status, err = redisScriptInt64At(res, 0)
+	require.NoError(s.T(), err)
+	require.EqualValues(s.T(), -2, status)
+
+	_, err = s.rdb.ZScore(s.ctx, umqLockIndexKey, member).Result()
 	require.ErrorIs(s.T(), err, redis.Nil)
 }
 
