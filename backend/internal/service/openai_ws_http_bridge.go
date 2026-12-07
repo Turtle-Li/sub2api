@@ -681,9 +681,27 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		}
 		return nil, fmt.Errorf("upstream http bridge error: status=%d message=%s", resp.StatusCode, upstreamMsg)
 	}
-	defer func() { _ = resp.Body.Close() }()
-	stopCancelBody := context.AfterFunc(ctx, func() { _ = resp.Body.Close() })
-	defer stopCancelBody()
+	maxLineSize := defaultMaxLineSize
+	if s.cfg != nil && s.cfg.Gateway.MaxLineSize > 0 {
+		maxLineSize = s.cfg.Gateway.MaxLineSize
+	}
+	stream := resp.Body
+	if hasResponsesClientToolMapping(clientToolMapping) {
+		stream = newResponsesClientToolStreamBody(stream, clientToolMapping, maxLineSize, s.cfg)
+	}
+	bodyClosed := make(chan struct{})
+	closeBody := func() {
+		defer close(bodyClosed)
+		_ = stream.Close()
+	}
+	stopCancelBody := context.AfterFunc(ctx, closeBody)
+	defer func() {
+		if stopCancelBody() {
+			closeBody()
+		} else {
+			<-bodyClosed
+		}
+	}()
 	if account.Platform == PlatformGrok {
 		s.updateGrokUsageFromResponse(withGrokTeamRateLimitModel(ctx, resolveGrokWSUpstreamModel(account, body, originalModel)), account, resp.Header, resp.StatusCode)
 	}
@@ -691,6 +709,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	responseID := ""
 	usage := OpenAIUsage{}
 	imageCounter := newOpenAIImageOutputCounter()
+	deliveredImages := newOpenAIImageOutputCounter()
 	var firstTokenMs *int
 	reqStream := openAIWSPayloadBoolFromRaw(body, "stream", true)
 	eventCount := 0
@@ -725,7 +744,11 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	}
 
 	resultWithUsage := func() *OpenAIForwardResult {
-		imageCount := imageCounter.Count()
+		images := imageCounter
+		if ctx.Err() != nil {
+			images = deliveredImages
+		}
+		imageCount := images.Count()
 		result := &OpenAIForwardResult{
 			RequestID:                     responseID,
 			Usage:                         usage,
@@ -752,20 +775,13 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			result.ImageCount = imageCount
 			result.ImageSize = imageSizeTier
 			result.ImageInputSize = imageInputSize
-			result.ImageOutputSizes = imageCounter.Sizes()
+			result.ImageOutputSizes = images.Sizes()
 			result.BillingModel = imageBillingModel
 		}
 		return result
 	}
 
-	maxLineSize := defaultMaxLineSize
-	if s.cfg != nil && s.cfg.Gateway.MaxLineSize > 0 {
-		maxLineSize = s.cfg.Gateway.MaxLineSize
-	}
-	if hasResponsesClientToolMapping(clientToolMapping) {
-		resp.Body = newResponsesClientToolStreamBody(resp.Body, clientToolMapping, maxLineSize, s.cfg)
-	}
-	scanner := bufio.NewScanner(resp.Body)
+	scanner := bufio.NewScanner(stream)
 	scanBuf := getSSEScannerBuf64K()
 	scanner.Buffer(scanBuf[:0], maxLineSize)
 	scanner.Split(newBoundedSSESplit(s.cfg, maxLineSize, nil))
@@ -799,11 +815,15 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 				return fmt.Errorf("write synthesized websocket response.failed: %w", err)
 			}
 			wroteDownstream = true
+			deliveredImages.AddSSEData(message)
 		}
 		markOpenAIWSClientVisibleFailure(c, "response.failed", clientMessage)
 		return nil
 	}
 	for scanner.Scan() {
+		if cause := context.Cause(ctx); cause != nil {
+			return resultWithUsage(), cause
+		}
 		line := scanner.Text()
 		if eventType, ok := extractOpenAISSEEventLine(line); ok {
 			pendingSSEEventType = eventType
@@ -987,6 +1007,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 				messages = append(messages, clientMessage)
 				for _, message := range messages {
 					if err := writeClientMessage(message); err != nil {
+						if cause := context.Cause(ctx); cause != nil {
+							return resultWithUsage(), cause
+						}
 						if isOpenAIWSClientDisconnectError(err) {
 							clientDisconnected = true
 							closeStatus, closeReason := summarizeOpenAIWSReadCloseError(err)
@@ -1007,6 +1030,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 					}
 					if !isKeepalive {
 						wroteDownstream = true
+						deliveredImages.AddSSEData(message)
 					}
 				}
 			}
@@ -1046,6 +1070,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			)
 			return resultWithUsage(), nil
 		}
+	}
+	if cause := context.Cause(ctx); cause != nil {
+		return resultWithUsage(), cause
 	}
 	if bareErrorPending {
 		if finalizeErr := finalizeBareError(); finalizeErr != nil {

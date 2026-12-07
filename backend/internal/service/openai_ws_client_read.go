@@ -11,11 +11,10 @@ import (
 type openAIWSClientReadResult struct {
 	messageType coderws.MessageType
 	payload     []byte
-	err         error
 }
 
-// ReadOpenAIWSClientMessage keeps one reader alive while control events send
-// their close frame, then closes the transport and joins that reader.
+// ReadOpenAIWSClientMessage is the direct-caller compatibility entry point.
+// Production ingress creates and owns the session immediately after Accept.
 func ReadOpenAIWSClientMessage(
 	controlCtx context.Context,
 	conn *coderws.Conn,
@@ -23,63 +22,55 @@ func ReadOpenAIWSClientMessage(
 	timeoutStatus coderws.StatusCode,
 	timeoutReason string,
 ) (coderws.MessageType, []byte, error) {
-	return readOpenAIWSClientMessageWithTimeoutStart(
-		controlCtx,
-		conn,
-		timeout,
-		timeoutStatus,
-		timeoutReason,
-		nil,
-		nil,
-	)
+	if conn == nil {
+		return 0, nil, errors.New("openai websocket client connection is nil")
+	}
+	return NewOpenAIWSClientSession(conn, nil, 0).ReadMessage(controlCtx, timeout, timeoutStatus, timeoutReason)
 }
 
-// readOpenAIWSClientMessageWithTimeoutStart supports readers whose timeout
-// starts after a state transition, such as a completed passthrough turn. When
-// timeoutActive is nil, a positive timeout starts immediately.
-func readOpenAIWSClientMessageWithTimeoutStart(
+func (s *OpenAIWSClientSession) ReadMessage(ctx context.Context, timeout time.Duration, status coderws.StatusCode, reason string) (coderws.MessageType, []byte, error) {
+	return s.readMessage(ctx, timeout, status, reason, nil, nil)
+}
+
+// readMessage's idle timeout can be armed by completion of a passthrough turn
+// without interrupting the resident reader or losing its queued frames.
+func (s *OpenAIWSClientSession) readMessage(
 	controlCtx context.Context,
-	conn *coderws.Conn,
 	timeout time.Duration,
 	timeoutStatus coderws.StatusCode,
 	timeoutReason string,
 	timeoutStart <-chan struct{},
 	timeoutActive func() bool,
 ) (coderws.MessageType, []byte, error) {
-	if conn == nil {
-		return 0, nil, errors.New("openai websocket client connection is nil")
-	}
 	if controlCtx == nil {
 		controlCtx = context.Background()
 	}
+	mt, payload, err := s.nextWithTimeout(controlCtx, timeout, timeoutStart, timeoutActive)
+	if err == nil {
+		return mt, payload, nil
+	}
+	if cause := context.Cause(controlCtx); cause != nil {
+		return 0, nil, s.CloseForControl(cause)
+	}
+	if errors.Is(err, context.DeadlineExceeded) && s.PeerErr() == nil {
+		_ = s.Close(timeoutStatus, timeoutReason)
+		return 0, nil, NewOpenAIWSClientCloseError(timeoutStatus, timeoutReason, err)
+	}
+	return 0, nil, err
+}
 
-	readDone := make(chan openAIWSClientReadResult, 1)
-	go func() {
-		messageType, payload, err := conn.Read(context.Background())
-		readDone <- openAIWSClientReadResult{messageType: messageType, payload: payload, err: err}
-	}()
-
+func (s *OpenAIWSClientSession) nextWithTimeout(ctx context.Context, timeout time.Duration, timeoutStart <-chan struct{}, timeoutActive func() bool) (coderws.MessageType, []byte, error) {
 	var timer *time.Timer
-	var timeoutCh <-chan time.Time
-	startTimeout := func() {
+	startTimeout := func() <-chan time.Time {
 		if timeout <= 0 || (timeoutActive != nil && !timeoutActive()) {
-			return
+			return nil
 		}
 		if timer == nil {
 			timer = time.NewTimer(timeout)
 		} else {
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
 			timer.Reset(timeout)
 		}
-		timeoutCh = timer.C
-	}
-	if timeoutActive == nil || timeoutActive() {
-		startTimeout()
+		return timer.C
 	}
 	defer func() {
 		if timer != nil {
@@ -87,50 +78,25 @@ func readOpenAIWSClientMessageWithTimeoutStart(
 		}
 	}()
 
-	closeAndJoin := func(status coderws.StatusCode, reason string, cause error) (coderws.MessageType, []byte, error) {
-		_ = conn.Close(status, reason)
-		_ = conn.CloseNow()
-		<-readDone
-		return 0, nil, NewOpenAIWSClientCloseError(status, reason, cause)
-	}
-	closeNowAndJoin := func(status coderws.StatusCode, reason string, cause error) (coderws.MessageType, []byte, error) {
-		// H-1: On graceful server shutdown, NEVER call coder/websocket.Conn.Close() first,
-		// because in v1.8.14 Close() acquires the close lock for up to 5s+5s waiting on the
-		// peer to echo a Close frame and blocks CloseNow() until that handshake times out.
-		_ = conn.CloseNow()
-		<-readDone
-		return 0, nil, NewOpenAIWSClientCloseError(status, reason, cause)
-	}
-
-	for {
-		select {
-		case result := <-readDone:
-			return result.messageType, result.payload, result.err
-		case <-timeoutStart:
-			startTimeout()
-		case <-timeoutCh:
-			if cause := context.Cause(controlCtx); errors.Is(cause, ErrOpenAIWSServerShuttingDown) {
-				return closeNowAndJoin(coderws.StatusGoingAway, "server shutting down", cause)
-			}
-			return closeAndJoin(timeoutStatus, timeoutReason, context.DeadlineExceeded)
-		case <-controlCtx.Done():
-			cause := context.Cause(controlCtx)
-			if errors.Is(cause, ErrOpenAIWSServerShuttingDown) {
-				return closeNowAndJoin(coderws.StatusGoingAway, "server shutting down", cause)
-			}
-			if errors.Is(cause, ErrOpenAIWSIngressLeaseLost) {
-				return closeAndJoin(
-					coderws.StatusTryAgainLater,
-					"websocket ingress capacity lease lost; please reconnect",
-					cause,
-				)
-			}
-			return closeAndJoin(coderws.StatusGoingAway, "websocket request canceled", cause)
-		}
-	}
+	return s.next(ctx, startTimeout(), timeoutStart, startTimeout)
 }
 
-// ErrOpenAIWSServerShuttingDown is set as the cancel cause on active gateway
-// WebSocket session contexts during graceful shutdown so read helpers immediately
-// invoke CloseNow() without entering coder/websocket's blocking Close() handshake (H-1).
+// CloseForControl chooses the single bounded close for lease loss, session
+// replacement, or shutdown after the forwarding owner has stopped upstream.
+func (s *OpenAIWSClientSession) CloseForControl(cause error) error {
+	status, reason := coderws.StatusGoingAway, "websocket request canceled"
+	switch {
+	case errors.Is(cause, ErrOpenAIWSServerShuttingDown):
+		s.CloseAndJoin()
+		return NewOpenAIWSClientCloseError(status, "server shutting down", cause)
+	case errors.Is(cause, ErrOpenAIWSIngressLeaseLost):
+		status, reason = coderws.StatusTryAgainLater, "websocket ingress capacity lease lost; please reconnect"
+	case IsOpenAIWSSessionPreemptedError(cause):
+		status, reason = coderws.StatusTryAgainLater, openAIWSSessionPreemptedCloseReason
+	}
+	_ = s.Close(status, reason)
+	return NewOpenAIWSClientCloseError(status, reason, cause)
+}
+
+// ErrOpenAIWSServerShuttingDown bypasses the WebSocket close handshake.
 var ErrOpenAIWSServerShuttingDown = errors.New("gateway server shutting down")

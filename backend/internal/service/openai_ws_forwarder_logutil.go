@@ -677,7 +677,8 @@ func isOpenAIWSClientDisconnectError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) || errors.Is(err, context.Canceled) {
+	if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) || errors.Is(err, context.Canceled) ||
+		errors.Is(err, ErrOpenAIWSClientGone) || errors.Is(err, ErrOpenAIWSClientGoneDrainExpired) {
 		return true
 	}
 	switch coderws.CloseStatus(err) {

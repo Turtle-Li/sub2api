@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -23,7 +24,7 @@ import (
 
 type openAIWSClientFrameConn struct {
 	conn                 *coderws.Conn
-	controlCtx           context.Context
+	session              *OpenAIWSClientSession
 	interTurnIdleTimeout time.Duration
 	interTurnStarted     chan struct{}
 	waitingForNextTurn   atomic.Bool
@@ -616,19 +617,18 @@ func (c *openAIWSClientFrameConn) ReadFrame(ctx context.Context) (coderws.Messag
 	if c == nil || c.conn == nil {
 		return coderws.MessageText, nil, errOpenAIWSConnClosed
 	}
-	controlCtx := ctx
-	if c.controlCtx != nil {
-		controlCtx = c.controlCtx
-	}
-	msgType, payload, err := readOpenAIWSClientMessageWithTimeoutStart(
-		controlCtx,
-		c.conn,
+	msgType, payload, err := c.session.nextWithTimeout(
+		ctx,
 		c.interTurnIdleTimeout,
-		coderws.StatusNormalClosure,
-		"websocket idle timeout",
 		c.interTurnStarted,
 		func() bool { return c.waitingForNextTurn.Load() },
 	)
+	if c.session.PeerErr() != nil && ctx.Err() == nil && isOpenAIWSClientDisconnectError(err) {
+		return 0, nil, io.EOF
+	}
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && c.session.PeerErr() == nil {
+		err = NewOpenAIWSClientCloseError(coderws.StatusNormalClosure, "websocket idle timeout", err)
+	}
 	return msgType, payload, err
 }
 
@@ -680,9 +680,7 @@ func (c *openAIWSClientFrameConn) Close() error {
 	if c == nil || c.conn == nil {
 		return nil
 	}
-	_ = c.conn.Close(coderws.StatusNormalClosure, "")
-	_ = c.conn.CloseNow()
-	return nil
+	return c.session.Close(coderws.StatusNormalClosure, "")
 }
 
 func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
@@ -706,6 +704,12 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	}
 	if account == nil {
 		return errors.New("account is nil")
+	}
+	clientSession := hooks.ClientSession
+	admitCtx, stopAdmission := clientSession.AdmissionContext(ctx)
+	defer stopAdmission()
+	if admitCtx.Err() != nil {
+		return context.Cause(admitCtx)
 	}
 	if err := validateOpenAIWSBearerToken(account, token); err != nil {
 		return err
@@ -902,15 +906,18 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	statusCode := 0
 	var handshakeHeaders http.Header
 	for {
-		headers, err = s.refreshOpenAIAgentIdentityHeaders(ctx, account, headers)
+		headers, err = s.refreshOpenAIAgentIdentityHeaders(admitCtx, account, headers)
 		if err != nil {
 			return fmt.Errorf("refresh ws authentication headers: %w", err)
 		}
-		dialCtx, cancelDial := context.WithTimeout(ctx, s.openAIWSDialTimeout())
+		dialCtx, cancelDial := context.WithTimeout(admitCtx, s.openAIWSDialTimeout())
 		upstreamConn, statusCode, handshakeHeaders, err = dialer.Dial(dialCtx, wsURL, headers, proxyURL)
 		cancelDial()
 		if err == nil {
 			break
+		}
+		if admitCtx.Err() != nil {
+			return context.Cause(admitCtx)
 		}
 		var handshakeErr *openAIWSHandshakeError
 		responseBody := []byte(nil)
@@ -920,7 +927,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		dialErr := &openAIWSDialError{StatusCode: statusCode, ResponseHeaders: cloneHeader(handshakeHeaders), ResponseBody: responseBody, Err: err}
 		if s.isAgentIdentityAccount(ctx, account) && isAgentIdentityTaskInvalidWSDialError(dialErr) && !agentTaskRecoveryTried {
 			agentTaskRecoveryTried = true
-			if recoveryErr := s.recoverAgentIdentityTask(ctx, account, account.GetCredential("task_id")); recoveryErr != nil {
+			if recoveryErr := s.recoverAgentIdentityTask(admitCtx, account, account.GetCredential("task_id")); recoveryErr != nil {
 				return fmt.Errorf("agent identity task recovery failed: %w", recoveryErr)
 			}
 			continue
@@ -1001,7 +1008,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	var acceptedTurnStartedAt atomic.Pointer[time.Time]
 	clientFrameConn := &openAIWSClientFrameConn{
 		conn:                 clientConn,
-		controlCtx:           ctx,
+		session:              clientSession,
 		interTurnIdleTimeout: s.openAIWSIngressInterTurnIdleTimeout(),
 		interTurnStarted:     make(chan struct{}, 1),
 		restoreResponseModel: func(payload []byte) []byte {
@@ -1229,10 +1236,19 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		},
 	}
 	upstreamFirstMessageSent := false
-	firstWriteCtx, cancelFirstWrite := context.WithTimeout(ctx, s.openAIWSWriteTimeout())
+	if admitCtx.Err() != nil || clientSession.PeerErr() != nil {
+		if cause := context.Cause(ctx); cause != nil {
+			return cause
+		}
+		return ErrOpenAIWSClientGone
+	}
+	firstWriteCtx, cancelFirstWrite := context.WithTimeout(admitCtx, s.openAIWSWriteTimeout())
 	firstWriteErr := relayUpstreamFrameConn.WriteFrame(firstWriteCtx, coderws.MessageText, firstClientMessage)
 	cancelFirstWrite()
 	if firstWriteErr != nil {
+		if admitCtx.Err() != nil {
+			return context.Cause(admitCtx)
+		}
 		return wrapOpenAIWSIngressTurnError(
 			"write_upstream",
 			fmt.Errorf("write first upstream websocket request: %w", firstWriteErr),
@@ -1284,6 +1300,8 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			FirstMessageType:                coderws.MessageText,
 			FirstMessageSent:                upstreamFirstMessageSent,
 			StartClientAfterFirstDownstream: true,
+			ClientPeerDone:                  clientSession.PeerDone(),
+			ClientSilentDrainTimeout:        openAIWSIngressSilentDrain,
 			ReadClientFrame:                 readNextClientFrame,
 			OnUsageParseFailure: func(eventType string, usageRaw string) {
 				logOpenAIWSV2Passthrough(
@@ -1363,12 +1381,8 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				if !ok {
 					return
 				}
-				// Match the handler close path and stay within the WebSocket control
-				// frame limit; an oversized reason makes coder/websocket skip the
-				// close frame, leaving the client with EOF instead of the status code.
-				reason = truncateString(reason, 120)
-				_ = clientConn.Close(status, reason)
-				_ = clientConn.CloseNow()
+				// The session owns close-reason normalization and truncation.
+				_ = clientSession.Close(status, reason)
 			},
 			BeforeWriteClient: func(msgType coderws.MessageType, payload []byte, wroteDownstream bool) error {
 				if msgType != coderws.MessageText {
@@ -1453,8 +1467,6 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			status = coderws.StatusTryAgainLater
 			reason = "websocket ingress capacity lease lost; please reconnect"
 		}
-		_ = clientConn.Close(status, reason)
-		_ = clientConn.CloseNow()
 		return NewOpenAIWSClientCloseError(status, reason, cause)
 	}
 

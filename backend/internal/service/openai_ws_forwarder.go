@@ -270,6 +270,8 @@ func (e *OpenAIWSClientCloseError) Reason() string {
 
 // OpenAIWSIngressHooks 定义入站 WS 每个 turn 的生命周期回调。
 type OpenAIWSIngressHooks struct {
+	ClientSession          *OpenAIWSClientSession
+	ingressDrainWindows    openAIWSIngressDrainWindows
 	BridgeHistory          *ResponsesWSBridgeHistory
 	ingressFailoverHistory *openAIWSIngressFailoverHistory
 	// ClientLifecycleContext is the request context before an ingress lease

@@ -2,14 +2,17 @@ package handler
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/testutil"
@@ -17,11 +20,16 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 type openAIWSPassthroughHandlerHarness struct {
 	handler        *OpenAIGatewayHandler
 	clientConn     *coderws.Conn
+	clientTCP      *net.TCPConn
+	cancelControl  context.CancelCauseFunc
+	requestLogs    *observer.ObservedLogs
 	handlerDone    <-chan struct{}
 	moderationRepo *contentModerationHandlerTestRepo
 	gatewayCache   service.GatewayCache
@@ -143,8 +151,15 @@ func newOpenAIWSModeHandlerWithDependenciesHarness(t *testing.T, accounts []serv
 	handlerDone := make(chan struct{})
 	finalOpsTurn := &atomic.Int64{}
 	finalAuditTurn := &atomic.Int64{}
+	logCore, requestLogs := observer.New(zap.InfoLevel)
+	controlReady := make(chan context.CancelCauseFunc, 1)
 	router := gin.New()
 	router.Use(func(c *gin.Context) {
+		requestCtx := logger.IntoContext(c.Request.Context(), zap.New(logCore))
+		requestCtx, cancelControl := context.WithCancelCause(requestCtx)
+		defer cancelControl(nil)
+		controlReady <- cancelControl
+		c.Request = c.Request.WithContext(requestCtx)
 		c.Set(string(middleware.ContextKeyAPIKey), apiKey)
 		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: apiKey.User.ID, Concurrency: 1})
 		c.Next()
@@ -165,6 +180,10 @@ func newOpenAIWSModeHandlerWithDependenciesHarness(t *testing.T, accounts []serv
 	t.Cleanup(handlerServer.Close)
 
 	dialCtx, cancelDial := context.WithTimeout(context.Background(), 3*time.Second)
+	var clientTCP *net.TCPConn
+	dialCtx = httptrace.WithClientTrace(dialCtx, &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+		clientTCP, _ = info.Conn.(*net.TCPConn)
+	}})
 	clientConn, _, err := coderws.Dial(dialCtx, "ws"+strings.TrimPrefix(handlerServer.URL, "http")+"/openai/v1/responses", nil)
 	cancelDial()
 	require.NoError(t, err)
@@ -173,6 +192,9 @@ func newOpenAIWSModeHandlerWithDependenciesHarness(t *testing.T, accounts []serv
 	return &openAIWSPassthroughHandlerHarness{
 		handler:        h,
 		clientConn:     clientConn,
+		clientTCP:      clientTCP,
+		cancelControl:  <-controlReady,
+		requestLogs:    requestLogs,
 		handlerDone:    handlerDone,
 		moderationRepo: moderationRepo,
 		gatewayCache:   gatewayCache,

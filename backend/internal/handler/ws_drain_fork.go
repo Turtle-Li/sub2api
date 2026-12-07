@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"sync"
@@ -18,8 +19,9 @@ import (
 // (5s write + 5s peer close handshake) in <1ms (H-1).
 type wsNetConnCaptureWriter struct {
 	http.ResponseWriter
-	mu      sync.Mutex
-	rawConn net.Conn
+	mu        sync.Mutex
+	rawConn   net.Conn
+	transport *service.OpenAIWSClientTransport
 }
 
 func newWSNetConnCaptureWriter(w http.ResponseWriter) *wsNetConnCaptureWriter {
@@ -29,9 +31,18 @@ func newWSNetConnCaptureWriter(w http.ResponseWriter) *wsNetConnCaptureWriter {
 func (w *wsNetConnCaptureWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
 	if err == nil && conn != nil {
+		// An emptied HTTP reader falls through to net/http's connReader, whose
+		// EOF handler cancels the HTTP request. After hijack only the WS session
+		// should observe a peer FIN; it must not look like control cancellation.
+		buffered := io.LimitReader(rw.Reader, int64(rw.Reader.Buffered()))
+		transport := service.NewOpenAIWSClientTransport(conn, io.MultiReader(buffered, conn))
 		w.mu.Lock()
 		w.rawConn = conn
+		w.transport = transport
 		w.mu.Unlock()
+		// Keep any bytes buffered by net/http behind the transport tap so a
+		// Close coalesced with the upgrade is observed as well.
+		return transport, bufio.NewReadWriter(bufio.NewReader(transport), rw.Writer), nil
 	}
 	return conn, rw, err
 }

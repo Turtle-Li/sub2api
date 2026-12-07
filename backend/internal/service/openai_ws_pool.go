@@ -98,15 +98,16 @@ type openAIWSHandshakeCompatibilityKey struct {
 }
 
 type openAIWSConnLease struct {
-	pool       *openAIWSConnPool
-	accountID  int64
-	conn       *openAIWSConn
-	queueWait  time.Duration
-	connPick   time.Duration
-	idleBefore time.Duration
-	ageBefore  time.Duration
-	reused     bool
-	released   atomic.Bool
+	pool        *openAIWSConnPool
+	accountID   int64
+	conn        *openAIWSConn
+	queueWait   time.Duration
+	connPick    time.Duration
+	idleBefore  time.Duration
+	ageBefore   time.Duration
+	reused      bool
+	released    atomic.Bool
+	quarantined atomic.Bool
 }
 
 func (l *openAIWSConnLease) activeConn() (*openAIWSConn, error) {
@@ -246,12 +247,53 @@ func (l *openAIWSConnLease) ReadMessageWithContextTimeout(ctx context.Context, t
 	return conn.readMessageWithContextTimeout(ctx, timeout)
 }
 
+// WaitFrame changes only the current wait. The resident reader retains socket
+// and frame ownership across a switch from online relay to bounded drain.
+func (l *openAIWSConnLease) WaitFrame(ctx context.Context) ([]byte, error) {
+	conn, err := l.activeConn()
+	if err != nil {
+		return nil, err
+	}
+	return conn.waitFrame(ctx)
+}
+
+// Quarantine makes the transport unlendable without interrupting the current
+// owner's reads. The caller invalidates bindings scoped to this connection ID.
+func (l *openAIWSConnLease) Quarantine() bool {
+	if l == nil || l.conn == nil || l.released.Load() || !l.quarantined.CompareAndSwap(false, true) {
+		return false
+	}
+	if l.pool != nil {
+		l.pool.detachConn(l.accountID, l.conn.id)
+	}
+	// detachConn marks the connection under the pool lock. If the reader
+	// already detached it, this also covers leases without a pool entry.
+	l.conn.unusable.Store(true)
+	return true
+}
+
+// AbortAndJoin is called by the lease owner, never by the reader itself.
+func (l *openAIWSConnLease) AbortAndJoin() {
+	if l == nil || l.conn == nil || l.released.Load() {
+		return
+	}
+	l.Quarantine()
+	l.conn.abort()
+	if l.conn.readerLoopDone != nil {
+		<-l.conn.readerLoopDone
+	}
+}
+
 func (l *openAIWSConnLease) PingWithTimeout(timeout time.Duration) error {
+	return l.PingWithContextTimeout(context.Background(), timeout)
+}
+
+func (l *openAIWSConnLease) PingWithContextTimeout(ctx context.Context, timeout time.Duration) error {
 	conn, err := l.activeConn()
 	if err != nil {
 		return err
 	}
-	return conn.pingWithTimeout(timeout)
+	return conn.pingWithContextTimeout(ctx, timeout)
 }
 
 func (l *openAIWSConnLease) SupportsIdlePingWithoutReader() bool {
@@ -303,6 +345,8 @@ type openAIWSConn struct {
 	// readerLoopResults 非 nil 表示池为该连接常驻了读循环：coder/websocket 只在
 	// 阻塞读期间应答上游 ping，空闲连接没有读循环会被上游按保活超时关闭。
 	readerLoopResults    chan []byte
+	readerLoopDone       chan struct{}
+	readerLoopCancel     context.CancelFunc
 	readerLoopErrMu      sync.Mutex
 	readerLoopErr        error
 	readerLoopPeerClosed atomic.Bool
@@ -330,16 +374,20 @@ func newOpenAIWSConn(id string, _ int64, ws openAIWSClientConn, handshakeHeaders
 	conn.createdAtNano.Store(now.UnixNano())
 	conn.lastUsedNano.Store(now.UnixNano())
 	if capable, ok := ws.(openAIWSReaderLoopCapable); ok && capable.RequiresReaderLoop() {
+		ctx, cancel := context.WithCancel(context.Background())
 		conn.readerLoopResults = make(chan []byte, 1)
-		go conn.runReaderLoop()
+		conn.readerLoopDone = make(chan struct{})
+		conn.readerLoopCancel = cancel
+		go conn.runReaderLoop(ctx)
 	}
 	return conn
 }
 
-func (c *openAIWSConn) runReaderLoop() {
+func (c *openAIWSConn) runReaderLoop(ctx context.Context) {
+	defer close(c.readerLoopDone)
 	defer close(c.readerLoopResults)
 	for {
-		payload, err := c.ws.ReadMessage(context.Background())
+		payload, err := c.ws.ReadMessage(ctx)
 		if err != nil {
 			c.readerLoopErrMu.Lock()
 			c.readerLoopErr = err
@@ -367,7 +415,7 @@ func (c *openAIWSConn) runReaderLoop() {
 					truncateOpenAIWSLogValue(err.Error(), openAIWSLogValueMaxLen),
 				)
 			}
-			c.close()
+			c.abort()
 			if evict := c.onPeerClosed.Load(); peerClosed && evict != nil {
 				(*evict)()
 			}
@@ -417,6 +465,10 @@ func (c *openAIWSConn) readerLoopError() error {
 // leaseTokenUsable 在拿到租约令牌后确认连接仍可借出：已关闭的连接退回令牌；
 // 空闲期收到过数据消息的连接状态已不可信，直接关闭而不交给借用者。
 func (c *openAIWSConn) leaseTokenUsable() bool {
+	if c.isUnusable() {
+		c.release()
+		return false
+	}
 	select {
 	case <-c.closedCh:
 		c.release()
@@ -543,7 +595,9 @@ func (c *openAIWSConn) release() {
 }
 
 func (c *openAIWSConn) close() {
-	c.closeWith(false)
+	// The resident reader may be acknowledging a Close itself. A pooled
+	// transport being retired must not enter another close handshake.
+	c.closeWith(c.hasReaderLoop())
 }
 
 // abort 不做关闭握手直接切断。读循环常驻持有读锁，礼貌关闭要等对端回 close 帧，
@@ -558,6 +612,9 @@ func (c *openAIWSConn) closeWith(force bool) {
 	}
 	c.closeOnce.Do(func() {
 		close(c.closedCh)
+		if c.readerLoopCancel != nil {
+			c.readerLoopCancel()
+		}
 		if c.ws != nil {
 			if forceCloser, ok := c.ws.(openAIWSForceCloser); ok && force {
 				_ = forceCloser.CloseNow()
@@ -643,6 +700,14 @@ func (c *openAIWSConn) readMessageWithContextTimeout(parent context.Context, tim
 }
 
 func (c *openAIWSConn) readMessage(readCtx context.Context) ([]byte, error) {
+	payload, err := c.waitFrame(readCtx)
+	if err != nil && c.hasReaderLoop() && readCtx != nil && readCtx.Err() != nil {
+		c.abort() // historical destructive read contract for non-ingress consumers
+	}
+	return payload, err
+}
+
+func (c *openAIWSConn) waitFrame(readCtx context.Context) ([]byte, error) {
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
 	if c.ws == nil {
@@ -667,14 +732,15 @@ func (c *openAIWSConn) readMessage(readCtx context.Context) ([]byte, error) {
 		c.touch()
 		return payload, nil
 	case <-readCtx.Done():
-		// 与库在 ctx 取消时切断连接的语义一致：读超时后消息边界已不可信，且对端多半
-		// 已不响应，直接切断而不做关闭握手。
-		c.abort()
-		return nil, readCtx.Err()
+		return nil, context.Cause(readCtx)
 	}
 }
 
 func (c *openAIWSConn) pingWithTimeout(timeout time.Duration) error {
+	return c.pingWithContextTimeout(context.Background(), timeout)
+}
+
+func (c *openAIWSConn) pingWithContextTimeout(ctx context.Context, timeout time.Duration) error {
 	if c == nil {
 		return errOpenAIWSConnClosed
 	}
@@ -692,7 +758,7 @@ func (c *openAIWSConn) pingWithTimeout(timeout time.Duration) error {
 	if timeout <= 0 {
 		timeout = openAIWSConnHealthCheckTO
 	}
-	pingCtx, cancel := context.WithTimeout(context.Background(), timeout)
+	pingCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if err := c.ws.Ping(pingCtx); err != nil {
 		return err
@@ -2059,8 +2125,14 @@ func (p *openAIWSConnPool) dropDeadConnLocked(ap *openAIWSAccountPool, conn *ope
 }
 
 func (p *openAIWSConnPool) evictConn(accountID int64, connID string) {
+	if conn := p.detachConn(accountID, connID); conn != nil {
+		conn.close()
+	}
+}
+
+func (p *openAIWSConnPool) detachConn(accountID int64, connID string) *openAIWSConn {
 	if p == nil || accountID <= 0 || stringsTrim(connID) == "" {
-		return
+		return nil
 	}
 	var conn *openAIWSConn
 	ap, ok := p.getAccountPool(accountID)
@@ -2069,6 +2141,7 @@ func (p *openAIWSConnPool) evictConn(accountID int64, connID string) {
 		if c, exists := ap.conns[connID]; exists {
 			conn = c
 			delete(ap.conns, connID)
+			c.unusable.Store(true)
 			if len(ap.pinnedConns) > 0 {
 				delete(ap.pinnedConns, connID)
 			}
@@ -2076,9 +2149,7 @@ func (p *openAIWSConnPool) evictConn(accountID int64, connID string) {
 		}
 		ap.mu.Unlock()
 	}
-	if conn != nil {
-		conn.close()
-	}
+	return conn
 }
 
 // HasConn reports whether a connection binding still resolves to a live pool
@@ -2197,7 +2268,7 @@ func (p *openAIWSConnPool) dialConn(ctx context.Context, req openAIWSAcquireRequ
 	id := p.nextConnID(req.Account.ID)
 	pooledConn := newOpenAIWSConn(id, req.Account.ID, conn, handshakeHeaders)
 	accountID := req.Account.ID
-	evict := func() { p.evictConn(accountID, id) }
+	evict := func() { p.detachConn(accountID, id) }
 	pooledConn.onPeerClosed.Store(&evict)
 	pooledConn.handshakeCompatibility = normalizeOpenAIWSRequestCompatibility(req)
 	pooledConn.routingAffinity = normalizeOpenAIWSRoutingAffinity(req.Headers)

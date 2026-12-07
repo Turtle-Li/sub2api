@@ -102,7 +102,11 @@ func isOpenAIExplicitQuotaExhaustedBody(responseBody []byte) bool {
 func openAIAccountStateContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	base := context.Background()
 	if ctx != nil {
-		base = context.WithoutCancel(ctx)
+		if bounded, _ := ctx.Value(openAIWSBoundAccountStateKey{}).(bool); bounded {
+			base = ctx
+		} else {
+			base = context.WithoutCancel(ctx)
+		}
 	}
 	return context.WithTimeout(base, openAIAccountStateUpdateTimeout)
 }

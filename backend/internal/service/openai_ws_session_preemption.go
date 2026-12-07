@@ -70,9 +70,9 @@ func (s *OpenAIGatewayService) BeginOpenAIWSIngressSessionPreemption(
 	return s.BeginOpenAIWSIngressSessionPreemptionWithClient(ctx, c, account, firstClientMessage, nil)
 }
 
-// BeginOpenAIWSIngressSessionPreemptionWithClient 与 BeginOpenAIWSIngressSessionPreemption 相同，
-// 另外登记客户端连接：本连接被更新的连接取代时，先给它发带原因的关闭帧，再取消上下文，
-// 客户端因此能立即重试，而不是在裸断开后静默等到空闲超时。
+// BeginOpenAIWSIngressSessionPreemptionWithClient lets the managed session's
+// owner settle upstream before sending the bounded 1013. Legacy callers with
+// a bare closer still own their existing close notification.
 func (s *OpenAIGatewayService) BeginOpenAIWSIngressSessionPreemptionWithClient(
 	ctx context.Context,
 	c *gin.Context,
@@ -87,7 +87,10 @@ func (s *OpenAIGatewayService) BeginOpenAIWSIngressSessionPreemptionWithClient(
 		return ctx, func() {}, true
 	}
 	var notifyPreempted func()
-	if clientConn != nil {
+	if _, owned := clientConn.(*OpenAIWSClientSession); clientConn != nil && !owned {
+		// Legacy direct callers without a session own their close notification.
+		// For managed sessions cancel immediately: the turn owner first aborts
+		// and settles upstream, then issues the single bounded retry close.
 		notifyPreempted = func() {
 			_ = clientConn.Close(coderws.StatusTryAgainLater, openAIWSSessionPreemptedCloseReason)
 		}
@@ -314,19 +317,18 @@ func (s *OpenAIGatewayService) watchOpenAIWSSessionPreemptOwner(ctx context.Cont
 	if cache == nil || onLost == nil || strings.TrimSpace(ownerToken) == "" {
 		return func() {}
 	}
-	stopCh := make(chan struct{})
-	var once sync.Once
+	watchCtx, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		ticker := time.NewTicker(openAIWSSessionPreemptWatchInterval)
 		defer ticker.Stop()
 		for {
 			select {
-			case <-stopCh:
-				return
-			case <-ctx.Done():
+			case <-watchCtx.Done():
 				return
 			case <-ticker.C:
-				cacheCtx, cancel := context.WithTimeout(context.Background(), openAIWSStateStoreRedisTimeout)
+				cacheCtx, cancel := context.WithTimeout(watchCtx, openAIWSStateStoreRedisTimeout)
 				owned, err := cache.CompareAndRefreshOpenAIResponsesSessionWindow(
 					cacheCtx,
 					key.groupID,
@@ -342,7 +344,7 @@ func (s *OpenAIGatewayService) watchOpenAIWSSessionPreemptOwner(ctx context.Cont
 			}
 		}
 	}()
-	return func() { once.Do(func() { close(stopCh) }) }
+	return func() { stop(); <-done }
 }
 
 func isOpenAIWSSessionPreempted(ctx context.Context) bool {

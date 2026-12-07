@@ -126,6 +126,7 @@ func TestOpenAIWSCPRUnavailableRequestIDRequiresGatewayEvidence(t *testing.T) {
 		"wrong status":               strings.Replace(frame, "502", "200", 1),
 		"string status":              strings.Replace(frame, "502", `"502"`, 1),
 		"different error type":       strings.Replace(frame, "server_error", "other", 1),
+		"different error code":       strings.Replace(frame, "upstream_unavailable", "account_capacity_unavailable", 1),
 		"usage extension":            strings.Replace(frame, `"status":`, `"usage":{"input_tokens":9},"status":`, 1),
 		"nested extension":           strings.Replace(frame, `"code":`, `"usage":{"input_tokens":9},"code":`, 1),
 		"response extension":         strings.Replace(frame, `"status":`, `"response":{"id":"resp_A"},"status":`, 1),

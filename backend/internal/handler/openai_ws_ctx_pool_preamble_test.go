@@ -162,7 +162,7 @@ func TestResponsesWSCtxPool_PreambleFailoverAndReplayBoundaries(t *testing.T) {
 					require.Equal(t, accounts[0].ID, usage.AccountID)
 					require.EqualValues(t, 13, usage.InputTokens)
 					require.EqualValues(t, 2, usage.OutputTokens)
-				default:
+				case <-ctx.Done():
 					t.Fatal("usage from the terminal event was not recorded")
 				}
 			}

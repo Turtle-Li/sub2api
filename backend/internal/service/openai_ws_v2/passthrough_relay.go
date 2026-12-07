@@ -79,14 +79,18 @@ type RelayOptions struct {
 	FirstMessageType                coderws.MessageType
 	FirstMessageSent                bool
 	StartClientAfterFirstDownstream bool
-	OnUsageParseFailure             func(eventType string, usageRaw string)
-	OnTurnComplete                  func(turn RelayTurnResult)
-	BeforeWriteClient               func(msgType coderws.MessageType, payload []byte, wroteDownstream bool) error
-	BeforeClientWrite               func(msgType coderws.MessageType, payload []byte)
-	AfterClientWrite                func(msgType coderws.MessageType, payload []byte, writeErr error)
-	BeforeRelayCancel               func(exit RelayExit)
-	ReadClientFrame                 func(ctx context.Context, clientConn FrameConn) (coderws.MessageType, []byte, error)
-	OnTrace                         func(event RelayTraceEvent)
+	// Peer loss can precede the first downstream frame even if client-frame
+	// consumption is intentionally delayed until after that frame.
+	ClientPeerDone           <-chan struct{}
+	ClientSilentDrainTimeout time.Duration
+	OnUsageParseFailure      func(eventType string, usageRaw string)
+	OnTurnComplete           func(turn RelayTurnResult)
+	BeforeWriteClient        func(msgType coderws.MessageType, payload []byte, wroteDownstream bool) error
+	BeforeClientWrite        func(msgType coderws.MessageType, payload []byte)
+	AfterClientWrite         func(msgType coderws.MessageType, payload []byte, writeErr error)
+	BeforeRelayCancel        func(exit RelayExit)
+	ReadClientFrame          func(ctx context.Context, clientConn FrameConn) (coderws.MessageType, []byte, error)
+	OnTrace                  func(event RelayTraceEvent)
 	// IsFirstTokenEvent decides which upstream event marks the first token.
 	// Nil keeps the built-in delta-based rule.
 	IsFirstTokenEvent func(eventType string, message []byte) bool
@@ -287,11 +291,17 @@ func Relay(
 	exitCh := make(chan relayExitSignal, 3)
 	dropDownstreamWrites := atomic.Bool{}
 	clientReaderStarted := atomic.Bool{}
+	clientStarted := make(chan struct{})
+	clientDone := make(chan struct{})
 	startClientReader := func() {
 		if !clientReaderStarted.CompareAndSwap(false, true) {
 			return
 		}
-		go runClientToUpstream(relayCtx, clientConn, options.ReadClientFrame, writeClientFrameUpstream, markActivity, clientToUpstreamFrames, onTrace, exitCh)
+		close(clientStarted)
+		go func() {
+			defer close(clientDone)
+			runClientToUpstream(relayCtx, clientConn, options.ReadClientFrame, writeClientFrameUpstream, markActivity, clientToUpstreamFrames, onTrace, exitCh)
+		}()
 	}
 	if !options.StartClientAfterFirstDownstream {
 		startClientReader()
@@ -324,9 +334,23 @@ func Relay(
 			exitCh,
 		)
 	}()
-	go runIdleWatchdog(relayCtx, nowFn, options.IdleTimeout, &lastActivity, onTrace, exitCh)
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		runIdleWatchdog(relayCtx, nowFn, options.IdleTimeout, &lastActivity, onTrace, exitCh)
+	}()
 
-	firstExit := <-exitCh
+	var firstExit relayExitSignal
+	peerBeforeClientRead := false
+	select {
+	case firstExit = <-exitCh:
+	case <-clientStarted:
+		// The active client consumer observes peer loss itself from here on.
+		firstExit = <-exitCh
+	case <-options.ClientPeerDone:
+		firstExit = relayExitSignal{stage: "read_client", err: io.EOF, graceful: true}
+		peerBeforeClientRead = true
+	}
 	// An outer ingress cancellation is a control-plane close, not a graceful
 	// upstream disconnect. Leave the client connection open here so the
 	// adapter can emit the precise lease/request close code. Internal
@@ -356,7 +380,25 @@ func Relay(
 	// 客户端断开后尽力继续读取上游短窗口，捕获延迟 usage/terminal 事件用于计费。
 	if firstExit.stage == "read_client" && firstExit.graceful {
 		dropDownstreamWrites.Store(true)
-		secondExit, hasSecondExit = waitRelayExit(exitCh, drainTimeout)
+		if peerBeforeClientRead && options.ClientSilentDrainTimeout > 0 {
+			drainTimeout = options.ClientSilentDrainTimeout
+		}
+		// Ignore the duplicate read_client signal if the staged client
+		// consumer started concurrently with the independent peer signal.
+		timer := time.NewTimer(drainTimeout)
+		draining := true
+		for draining {
+			select {
+			case secondExit = <-exitCh:
+				hasSecondExit = secondExit.stage != "read_client" || !peerBeforeClientRead
+				draining = !hasSecondExit
+			case <-ctx.Done():
+				draining = false
+			case <-timer.C:
+				draining = false
+			}
+		}
+		timer.Stop()
 	} else {
 		relayCancel()
 		_ = upstreamConn.Close()
@@ -381,6 +423,10 @@ func Relay(
 	// fallback. Join the reader before touching relayState or firing the final
 	// turn callback; otherwise a late read can race Relay's result settlement.
 	<-upstreamDone
+	<-watchDone
+	if clientReaderStarted.Load() {
+		<-clientDone
+	}
 
 	emitTurnComplete(options.OnTurnComplete, state, finalizePendingBareError(state, nowFn()))
 	enrichResult(&result, state, nowFn().Sub(startAt))

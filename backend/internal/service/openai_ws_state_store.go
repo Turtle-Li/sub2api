@@ -76,6 +76,7 @@ type OpenAIWSStateStore interface {
 	GetResponseConn(responseID string) (string, bool)
 	DeleteResponseConn(responseID string)
 	DeleteResponseConnIfMatch(responseID, connID string) bool
+	DeleteConnBindings(connID string)
 
 	BindSessionTurnState(groupID int64, sessionHash, turnState string, ttl time.Duration)
 	GetSessionTurnState(groupID int64, sessionHash string) (string, bool)
@@ -459,6 +460,28 @@ func (s *defaultOpenAIWSStateStore) DeleteSessionConnIfMatch(groupID int64, sess
 	}
 	delete(s.sessionToConn, key)
 	return true
+}
+
+// DeleteConnBindings removes only transport affinity. The account route for
+// an earlier completed response is still valid after its socket is discarded.
+func (s *defaultOpenAIWSStateStore) DeleteConnBindings(connID string) {
+	if connID == "" {
+		return
+	}
+	s.responseToConnMu.Lock()
+	for id, binding := range s.responseToConn {
+		if binding.connID == connID {
+			delete(s.responseToConn, id)
+		}
+	}
+	s.responseToConnMu.Unlock()
+	s.sessionToConnMu.Lock()
+	for id, binding := range s.sessionToConn {
+		if binding.connID == connID {
+			delete(s.sessionToConn, id)
+		}
+	}
+	s.sessionToConnMu.Unlock()
 }
 
 func (s *defaultOpenAIWSStateStore) MarkSessionInvalidEncryptedContent(groupID int64, sessionHash string, digests []string, ttl time.Duration) {

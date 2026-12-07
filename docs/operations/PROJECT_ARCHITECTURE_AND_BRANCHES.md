@@ -85,6 +85,7 @@ sub2api-src/
 | --- | --- | --- | --- |
 | `main` | `/Users/lijiayu/auto_work/sub2 api/sub2api-src` | 与 `fork/main` 实时同步 | 主工作区主分支（线上正式发布主干） |
 | `t3/sub2api-phase4-modular-split` | 独立 T3 工作树（`sub2api-src/`） | 已同步 `fork/main` | WP4-1A/B 进程拆分与蓝绿发布适配已完成双向互审、全仓后端单测 + 真 Docker 集成 + `golangci-lint v2.14.0`（0 issues）+ 6 套蓝绿测试并推送至 `fork/main`；尚未线上切流 |
+| `t3/ws-ingress-slot-leak-wave1` | 独立 T3 工作树（`sub2api-src/`） | 已同步 `fork/main` | Responses WebSocket 入站生命周期 Wave 1；已完成独立逐行复核与全套 `-race` 验收并合入推送至 `fork/main`；尚未线上部署 |
 | **`t3/plugin-decoupling-phase-zero`**（当前解耦主分支） | `/Users/lijiayu/.t3/worktrees/sub2 api/t3-7cd55a14-a69d82984e0d0a78/sub2api-src` | 与 `fork/main` 实时同步 | **插件化与微服务解耦主分支**（Phase 0 + 1 + 2 已合入 `fork/main`、完成硅谷部署与全 4 模块线上切流实测验收，待观察稳定后进 Phase 3 精简） |
 | `t3/team-workspace-budgets` | `/Users/lijiayu/.t3/worktrees/sub2 api/t3-7719f43d-26e54c66c80a0d49/sub2api-src` | `191261e49a` | 独立功能工作树（与 `fork/main` 对齐） |
 | `t3/llm-playground-design` | `/Users/lijiayu/.t3/worktrees/sub2 api/t3-a4c32193-316f28b6a70e9ed9/sub2api-src` | `33063fb31c` | Playground 设计分支 |
@@ -126,7 +127,8 @@ sub2api-src/
 | **Phase 3 Docs** | `02c02167cd` | `docs(ops): record Phase 3 Core slimming completion (-41.5k lines) in ledger and AGENTS.md` | 刷新架构总控活文档与 `AGENTS.md`；Phase 3 累计净精简 41,503 行，4 套双进程 `-race` E2E + `make regen-check` + `golangci-lint` + 迁移守卫全绿 ✅ |
 | **Phase 4 WP4-1 Core** | `59772b2002` | `feat(phase4): split process modes (all/gateway/worker) with safe multi-process cleanup and graceful WS drain (WP4-1)` | 三进程模式（`all`/`gateway`/`worker`）、窄 Worker 装配与回环探针、多进程安全 Redis 并发槽/UMQ Lua 清理、WS/Live 优雅排空与计费闭环 ✅ |
 | **Phase 4 WP4-1 Deploy** | `4f1d8bf8cc` | `feat(deploy): adapt blue-green release, runtime-guard, and standalone worker sync for Phase 4 WP4-1` | 蓝绿发布 `SUB2API_RELEASE_PROCESS_MODE` 受控切槽与健康 Worker 前置门禁、单副本 `sub2api-worker-release.sh`（自动回滚）、Router/Direct 切流后联动与 `runtime-guard` 同角色降级保护 ✅ |
-| **Phase 4 WP4-1 Fix** | *本提交* | `fix(phase4): forward Gin WriteHeaderNow in WS capture writer and clear golangci-lint v2.14.0 issues` | 修复 `wsNetConnCaptureWriter` 转发 Gin `WriteHeaderNow()`/`Flush()`（全仓 `internal/handler` + `internal/service` 单测 100% PASS），清零 6 处 `golangci-lint v2.14.0` 静态检查告警（0 issues）并同步台账 ✅ |
+| **Phase 4 WP4-1 Fix** | `02efc30667` | `fix(phase4): forward Gin WriteHeaderNow in WS capture writer and clear golangci-lint v2.14.0 issues` | 修复 `wsNetConnCaptureWriter` 转发 Gin `WriteHeaderNow()`/`Flush()`（全仓 `internal/handler` + `internal/service` 单测 100% PASS），清零 6 处 `golangci-lint v2.14.0` 静态检查告警（0 issues）并同步台账 ✅ |
+| **WS Ingress Wave 1** | *本提交* | `fix(openai-ws): eliminate ingress 15m slot leaks and CLOSE-WAIT hangs (Wave 1)` | 连接级唯一常驻 Reader + 硬关/join、上游 Pool 三原语拆分、`ctx_pool` 轮级有界截止（0ms/750ms/3s/5s）与唯一 `AfterTurn` 结算、守卫修补与 14 项新增 `-race` 回归；全量三包 `-race` + 10x 竞态 + 迁移门禁全绿，合入 `fork/main`（尚未线上部署） ✅ |
 
 *(最新变更后若新增提交，请直接追加到本表末尾并刷新 HEAD。)*
 
@@ -145,6 +147,13 @@ sub2api-src/
 | **`affiliate`（推广返佣）** | 上游原生 | — | 🔒 经核实为上游原生模块，保留在 Core | — | — | 保留在 Core |
 | **`image_studio` / `video_studio`** | 待后续评估 | — | ⏸️ 强耦计费与媒体结算（已有上海独立分发节点） | — | — | 保留在 Core |
 | **Core 共享定时任务（首批 7 项）** | Phase 4 WP4-1A/B | 仍用 Core 同区 PG/Redis；无表迁出 | 同一 Core 二进制新增单副本 `worker` 角色，不属于 `sub2-ext` | 本地真 PG 18 / Redis 8.4 验证 `all → gateway + worker → 已修复 all` | 未切流 | 未删实现；`all` 仍可运行，`gateway` 不启动首批 7 项 |
+| **OpenAI Responses WebSocket ingress** | 留 Core（Wave 1） | 无迁移、无配置或依赖变更 | `backend/internal/handler` 与 `backend/internal/service` | 本地 WS Close / TCP FIN、写背压、控制退出、真实用量与三个槽位回归；见下 | 未部署 | 不涉及模块迁出或精简 |
+
+### Responses WebSocket 入站生命周期 Wave 1（2026-12-07，本地）
+
+- 入站在 `Accept` 后只启动一个 reader，首帧、轮间和换号换模式共用有界 FIFO；独立断连信号优先于排队帧。保留 hijack 的硬关句柄；只消费 hijack 时已缓冲的 HTTP 字节，再读原始传输，避免 TCP FIN 被 `net/http` 误作 HTTP 控制取消。固定依赖 `github.com/coder/websocket v1.8.14` 的 `accept.go`、`read.go`、`close.go` 用于核对缓冲与 Close ACK/`CloseNow` 的既有行为，不修改或复制其源码。
+- `ctx_pool` 的普通断连预算：未开始发送立即取消；已发送无承认/输出为 `750ms`，有承认或输出为同一断连起点的 `3s`。未知裸错从首次观察起算 `5s`（包含下行写）；断连取较早截止，保活及重复错误不续期。异常上游不可再借并硬关/join 后才释放轮次槽位，保留实际观测 token 和已交付的完成图片。lease loss 和已具备资格的 OAuth 会话抢占不走普通 drain；HTTP bridge 的下行背压也不再绕开控制取消。
+- 保留 [v0.2.24 固定参考和 CPR 协议边界](UPSTREAM_V0224_20261120.md#后续兼容responses-ws-ctx_pool-的-upstream_unavailable)：只有符合完整形状和来源的 `upstream_unavailable` 是 CPR 本轮终态，终态不是重放凭证。模糊容量错误不增设自动换号；原样 `previous_response_id` 不跨号。测试入口为 Handler / Service 各自的 `openai_ws_wave1_lifecycle_test.go` 及既有 upstream-unavailable 回归。
 
 ---
 

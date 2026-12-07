@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -146,6 +148,12 @@ func (d *coderOpenAIWSClientDialer) Dial(
 		opts.HTTPClient = &proxyClientCopy
 	}
 
+	// GotConn is the connection that actually serves the HTTP/1 upgrade,
+	// including a TLS connection through an HTTP CONNECT/SOCKS proxy.
+	var raw atomic.Pointer[net.Conn]
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+		raw.Store(&info.Conn)
+	}})
 	conn, resp, err := coderws.Dial(ctx, targetURL, opts)
 	if err != nil {
 		status := 0
@@ -169,6 +177,9 @@ func (d *coderOpenAIWSClientDialer) Dial(
 		respHeaders = cloneHeader(resp.Header)
 	}
 	wrapped.conn = conn
+	if transport := raw.Load(); transport != nil {
+		wrapped.transport = *transport
+	}
 	return wrapped, 0, respHeaders, nil
 }
 
@@ -295,6 +306,8 @@ func (d *coderOpenAIWSClientDialer) SnapshotTransportMetrics() OpenAIWSTransport
 
 type coderOpenAIWSClientConn struct {
 	conn          *coderws.Conn
+	transport     net.Conn
+	abortOnce     sync.Once
 	upstreamPings atomic.Int64
 }
 
@@ -385,19 +398,16 @@ func (*coderOpenAIWSClientConn) RequiresReaderLoop() bool {
 }
 
 func (c *coderOpenAIWSClientConn) Close() error {
-	if c == nil || c.conn == nil {
-		return nil
-	}
-	// Close 为幂等，忽略重复关闭错误。
-	_ = c.conn.Close(coderws.StatusNormalClosure, "")
-	_ = c.conn.CloseNow()
-	return nil
+	return c.CloseNow()
 }
 
 func (c *coderOpenAIWSClientConn) CloseNow() error {
 	if c == nil || c.conn == nil {
 		return nil
 	}
-	_ = c.conn.CloseNow()
+	c.abortOnce.Do(func() {
+		hardCloseOpenAIWSNetConn(c.transport)
+		_ = c.conn.CloseNow()
+	})
 	return nil
 }

@@ -216,7 +216,8 @@ func openAIWSCPRUnavailableRequestID(account *Account, message []byte) string {
 	frame := gjson.ParseBytes(message)
 	status := frame.Get("status").Raw
 	eventError := frame.Get("error")
-	if (status != "502" && status != "503") || eventError.Get("type").Str != "server_error" || eventError.Get("message").Type != gjson.String {
+	if frame.Get("type").Str != "error" || (status != "502" && status != "503") ||
+		eventError.Get("code").Str != "upstream_unavailable" || eventError.Get("type").Str != "server_error" || eventError.Get("message").Type != gjson.String {
 		return ""
 	}
 	id, headers := frame.Get("request_id").Str, frame.Get("headers")
@@ -379,13 +380,13 @@ func (s *OpenAIGatewayService) handleOpenAIWSFailureAccountSideEffects(ctx conte
 	status := openAIStreamFailureStatus(payload, message)
 	switch status {
 	case http.StatusUnauthorized, http.StatusTooManyRequests, 529:
-		s.handleOpenAIStreamTerminalAccountSideEffects(nil, account, payload, message, headers, canonicalModel)
+		s.handleOpenAIStreamTerminalAccountSideEffectsWithContext(ctx, account, payload, message, headers, canonicalModel)
 		return true
 	case http.StatusForbidden:
 		if !openAIStream403AccountFailure(payload, message) {
 			return false
 		}
-		s.handleOpenAIStreamTerminalAccountSideEffects(nil, account, payload, message, headers, canonicalModel)
+		s.handleOpenAIStreamTerminalAccountSideEffectsWithContext(ctx, account, payload, message, headers, canonicalModel)
 		return true
 	}
 
@@ -427,6 +428,24 @@ func isOpenAIWSTokenEvent(eventType string) bool {
 	// 不能把它们当作 token event，否则当上游没有可识别的 delta 时，
 	// firstTokenMs 会被填到终止时刻，等于把"总耗时"误报为"首 token 延迟"。
 	return false
+}
+
+func openAIWSIngressAcknowledgesTurn(eventType string) bool {
+	return eventType == "response.created" || eventType == "response.in_progress"
+}
+
+func openAIWSIngressProducesOutput(eventType string) bool {
+	return isOpenAIWSTokenEvent(eventType) || eventType == "response.output_item.added" ||
+		eventType == "response.output_item.done" || strings.HasPrefix(eventType, "response.content_part.")
+}
+
+func openAIWSIngressErrorCodeAllowsReplay(code string) bool {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "account_capacity_unavailable", "upstream_unavailable":
+		return false
+	default:
+		return true
+	}
 }
 
 // openAIWSIngressEventStartsUnsafeOutput distinguishes harmless Responses
