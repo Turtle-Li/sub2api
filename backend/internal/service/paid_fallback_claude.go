@@ -54,7 +54,10 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(
 	if groupErr != nil || resolvedGroupID == nil || *resolvedGroupID <= 0 {
 		return selection, err
 	}
-	platform, hasForcePlatform, platformErr := s.resolvePlatform(ctx, resolvedGroupID, group, requestedModel)
+	if derefGroupID(resolvedGroupID) != derefGroupID(groupID) {
+		ctx = WithoutCompositeRouteContext(ctx)
+	}
+	ctx, platform, hasForcePlatform, platformErr := s.resolvePlatform(ctx, resolvedGroupID, group, requestedModel)
 	if platformErr != nil || hasForcePlatform || platform != PlatformAnthropic {
 		return selection, err
 	}

@@ -124,9 +124,19 @@ type Config struct {
 	SimpleModeKeyRateLimitEnabled bool `mapstructure:"simple_mode_key_rate_limit_enabled" yaml:"simple_mode_key_rate_limit_enabled"`
 }
 
-// SimpleModeConfig controls startup behavior in simple mode.
+// SimpleModeConfig controls optional behavior in simple mode.
 type SimpleModeConfig struct {
 	AutoCreateDefaultGroups bool `mapstructure:"auto_create_default_groups" yaml:"auto_create_default_groups"`
+	GroupIsolation          bool `mapstructure:"group_isolation" yaml:"group_isolation"`
+}
+
+// UsesSharedSimpleModePool reports whether scheduling may ignore account group bindings.
+func (c *Config) UsesSharedSimpleModePool() bool {
+	return c != nil && c.RunMode == RunModeSimple && !c.SimpleMode.GroupIsolation
+}
+
+func (c *Config) SimpleModeGroupIsolationEnabled() bool {
+	return c != nil && c.RunMode == RunModeSimple && c.SimpleMode.GroupIsolation
 }
 
 // UnifiedPaymentConfig connects Sub2 to the separately deployed unified
@@ -1273,6 +1283,9 @@ const (
 
 // GatewayConfig API网关相关配置
 type GatewayConfig struct {
+	// CompositeAccountPoolGroupIDs opts specific composite groups into implicit cross-platform pools.
+	CompositeAccountPoolGroupIDs []int64 `mapstructure:"composite_account_pool_group_ids"`
+
 	OpenAIStandby OpenAIStandbyConfig `mapstructure:"openai_standby"`
 
 	VideoStudioUnifiedGroupID        int64  `mapstructure:"video_studio_unified_group_id"`
@@ -1468,6 +1481,10 @@ type GatewayConfig struct {
 	// ModelsListCacheTTLSeconds: /v1/models 模型列表短缓存 TTL（秒）
 	ModelsListCacheTTLSeconds int `mapstructure:"models_list_cache_ttl_seconds"`
 
+	// UpstreamGzipRequestHosts: 需要 gzip 压缩上游请求体的主机名白名单（默认空=关闭）。
+	// 仅对可重放的 application/json 请求体生效；用于只接受 gzip 编码的上游（如 opencode.ai）。
+	UpstreamGzipRequestHosts []string `mapstructure:"upstream_gzip_request_hosts"`
+
 	// UserMessageQueue: 用户消息串行队列配置
 	// 对 role:"user" 的真实用户消息实施账号级串行化 + RPM 自适应延迟
 	UserMessageQueue UserMessageQueueConfig `mapstructure:"user_message_queue"`
@@ -1543,16 +1560,18 @@ type GatewayOpenAIHTTP2Config struct {
 }
 
 // GatewayOpenAIProxyStreamCircuitConfig controls the bounded, in-process
-// proxy-ID circuit used for incomplete OpenAI Responses streams and repeated
+// account+proxy circuit used for incomplete OpenAI Responses streams and repeated
 // structured capacity failures.
+// Entries are scoped to the account that owned the stream, so one account
+// cannot quarantine other accounts that share the same egress proxy.
 type GatewayOpenAIProxyStreamCircuitConfig struct {
-	// Disabled: 完全关闭代理流故障熔断（默认开启）。
+	// Disabled: 完全关闭账号+代理断流熔断（默认开启）。
 	Disabled bool `mapstructure:"disabled"`
-	// FailureThreshold: 统计窗口内多少次流故障或明确容量失败后隔离代理。
+	// FailureThreshold: 统计窗口内多少次断流或明确容量失败后隔离该账号在该代理上的熔断项。
 	FailureThreshold int `mapstructure:"failure_threshold"`
 	// WindowSeconds: 流故障与明确容量失败的统计窗口（秒）。
 	WindowSeconds int `mapstructure:"window_seconds"`
-	// TTLSeconds: 代理隔离持续时间（秒）。
+	// TTLSeconds: 熔断项隔离持续时间（秒）。
 	TTLSeconds int `mapstructure:"ttl_seconds"`
 }
 
@@ -1650,8 +1669,11 @@ type GatewayOpenAIWSConfig struct {
 	ClientReadLimitBytes int64 `mapstructure:"client_read_limit_bytes"`
 	// HTTPBridgeEnabled: 首包过大时，保持客户端 WS，改用 HTTP Responses 上游。
 	HTTPBridgeEnabled bool `mapstructure:"http_bridge_enabled"`
-	// HTTPBridgeThresholdBytes: 触发 HTTP bridge 的入站 WS payload 阈值。
-	HTTPBridgeThresholdBytes int64 `mapstructure:"http_bridge_threshold_bytes"`
+	// HTTPBridgeThresholdBytes caps the first-message size from which a WebSocket session is
+	// bridged to HTTP. The default is fixed at 15 MiB; explicit zero follows the limit announced by the upstream handshake
+	// (x-codex-websocket-max-message-bytes) and falls back to 15 MiB until one is known.
+	HTTPBridgeThresholdBytes   int64 `mapstructure:"http_bridge_threshold_bytes"`
+	IngressUserSlotWaitEnabled bool  `mapstructure:"ingress_user_slot_wait_enabled"`
 
 	// Feature 开关：v2 优先于 v1
 	ResponsesWebsockets   bool `mapstructure:"responses_websockets"`
@@ -2216,6 +2238,17 @@ func loadWithOptions(allowMissingJWTSecret bool, forcedMode ProcessMode) (*Confi
 		return nil, fmt.Errorf("bind %s: %w", WorkerHealthAddrEnv, err)
 	}
 
+	// []string 无法被 mapstructure 从环境变量字符串直接反序列化，这里显式解析逗号分隔的主机白名单。
+	if raw, ok := os.LookupEnv("GATEWAY_UPSTREAM_GZIP_REQUEST_HOSTS"); ok {
+		hosts := make([]string, 0, 4)
+		for _, host := range strings.Split(raw, ",") {
+			if host = strings.TrimSpace(host); host != "" {
+				hosts = append(hosts, host)
+			}
+		}
+		viper.Set("gateway.upstream_gzip_request_hosts", hosts)
+	}
+
 	// 默认值
 	setDefaults()
 
@@ -2489,6 +2522,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.goodput_video_wan_enabled", false)
 	viper.SetDefault("gateway.min_output_tokens", 128)
 	viper.SetDefault("simple_mode.auto_create_default_groups", true)
+	viper.SetDefault("simple_mode.group_isolation", false)
 	viper.SetDefault("simple_mode_key_rate_limit_enabled", false)
 
 	// Server
@@ -2554,6 +2588,8 @@ func setDefaults() {
 		"api.minimaxi.com", // MiniMax CN quota + inference
 		"api.minimax.io",   // MiniMax intl; frozen allowlists must add this host to use the intl site
 		"opencode.ai",
+		"ollama.com",
+		"www.ollama.com",
 		"generativelanguage.googleapis.com",
 		"cloudcode-pa.googleapis.com",
 		"*.openai.azure.com",
@@ -2933,6 +2969,7 @@ func setDefaults() {
 	viper.SetDefault("idempotency.cleanup_batch_size", 500)
 
 	// Gateway
+	viper.SetDefault("gateway.upstream_gzip_request_hosts", []string{})
 	viper.SetDefault("gateway.response_header_timeout", 600) // 600秒(10分钟)等待上游响应头，LLM高负载时可能排队较久
 	viper.SetDefault("gateway.openai_response_header_timeout", 0)
 	viper.SetDefault("gateway.disable_openai_transport_error_cooldown", false)
@@ -2971,7 +3008,9 @@ func setDefaults() {
 	viper.SetDefault("gateway.openai_ws.prewarm_generate_enabled", false)
 	viper.SetDefault("gateway.openai_ws.client_read_limit_bytes", DefaultOpenAIWSClientReadLimitBytes)
 	viper.SetDefault("gateway.openai_ws.http_bridge_enabled", true)
+	viper.SetDefault("gateway.composite_account_pool_group_ids", []int64{})
 	viper.SetDefault("gateway.openai_ws.http_bridge_threshold_bytes", 15*1024*1024)
+	viper.SetDefault("gateway.openai_ws.ingress_user_slot_wait_enabled", false)
 	viper.SetDefault("gateway.openai_ws.responses_websockets", false)
 	viper.SetDefault("gateway.openai_ws.responses_websockets_v2", true)
 	viper.SetDefault("gateway.openai_ws.max_conns_per_account", 128)
@@ -4167,6 +4206,11 @@ func (c *Config) Validate() error {
 	if c.Idempotency.CleanupBatchSize <= 0 {
 		return fmt.Errorf("idempotency.cleanup_batch_size must be positive")
 	}
+	for _, id := range c.Gateway.CompositeAccountPoolGroupIDs {
+		if id <= 0 {
+			return fmt.Errorf("gateway.composite_account_pool_group_ids must contain only positive group IDs")
+		}
+	}
 	if c.Gateway.MaxBodySize <= 0 {
 		return fmt.Errorf("gateway.max_body_size must be positive")
 	}
@@ -4491,9 +4535,6 @@ func (c *Config) Validate() error {
 	}
 	if c.Gateway.OpenAIWS.HTTPBridgeThresholdBytes < 0 {
 		return fmt.Errorf("gateway.openai_ws.http_bridge_threshold_bytes must be non-negative")
-	}
-	if c.Gateway.OpenAIWS.HTTPBridgeEnabled && c.Gateway.OpenAIWS.HTTPBridgeThresholdBytes == 0 {
-		return fmt.Errorf("gateway.openai_ws.http_bridge_threshold_bytes must be positive when http_bridge_enabled is true")
 	}
 	if c.Gateway.OpenAIWS.FallbackCooldownSeconds < 0 {
 		return fmt.Errorf("gateway.openai_ws.fallback_cooldown_seconds must be non-negative")

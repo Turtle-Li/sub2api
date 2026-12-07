@@ -47,6 +47,7 @@ type BatchImageAccountSelectionRepository interface {
 	GetByID(ctx context.Context, id int64) (*Account, error)
 	GetByIDs(ctx context.Context, ids []int64) ([]*Account, error)
 	ListSchedulableByPlatform(ctx context.Context, platform string) ([]Account, error)
+	ListSchedulableUngroupedByPlatform(ctx context.Context, platform string) ([]Account, error)
 	ListSchedulableByGroupIDAndPlatform(ctx context.Context, groupID int64, platform string) ([]Account, error)
 }
 
@@ -1855,6 +1856,9 @@ func (s *BatchImagePublicService) listCandidateAccounts(ctx context.Context, gro
 	}
 	if groupID != nil && *groupID > 0 {
 		return s.AccountRepo.ListSchedulableByGroupIDAndPlatform(ctx, *groupID, platform)
+	}
+	if s.Config.SimpleModeGroupIsolationEnabled() {
+		return s.AccountRepo.ListSchedulableUngroupedByPlatform(ctx, platform)
 	}
 	return s.AccountRepo.ListSchedulableByPlatform(ctx, platform)
 }

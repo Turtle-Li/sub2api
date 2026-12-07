@@ -127,6 +127,9 @@ func TestMultiModelMessagesUsesNormalizedForwardModel(t *testing.T) {
 					AccountGroups: []service.AccountGroup{{AccountID: 221, GroupID: gid}},
 					Credentials: map[string]any{"api_key": "test-only-key", "api_protocol": service.APIProtocolChatCompletions,
 						"model_mapping": map[string]any{"gpt-5.4-high": rawTarget, "gpt-5.4": normalizedTarget}}}
+				if provider == service.PlatformWorkbuddy {
+					account.Credentials["base_url"] = "https://workbuddy.example/v1"
+				}
 				h, cleanup := newTestGatewayHandler(t, group, []*service.Account{account})
 				t.Cleanup(cleanup)
 				cfg := &config.Config{RunMode: config.RunModeSimple}

@@ -1,9 +1,10 @@
 import type { GroupPlatform } from '@/types'
+import { buildCodexApiKeyAuthConfig } from '@/utils/codexAuthConfig'
 
 export const OPENAI_CC_SWITCH_CODEX_MODEL = 'gpt-6.2-sol'
 export const GROK_CC_SWITCH_MODEL = 'grok-4.5'
 
-export type CcSwitchClientType = 'claude' | 'gemini'
+export type CcSwitchClientType = 'claude' | 'gemini' | 'codex-http' | 'codex-websocket'
 
 export interface CcSwitchImportConfig {
   app: string
@@ -166,13 +167,26 @@ export function buildCcSwitchImportDeeplink(input: CcSwitchImportDeeplinkInput):
   }
 
   if (config.app === 'codex' && model) {
-    const codexSettings = buildCodexWebSocketSettings(
-      input.providerName,
-      withV1Endpoint(config.endpoint),
-      input.apiKey,
-      model
-    )
-    entries.push(['config', encodeBase64Utf8(JSON.stringify(codexSettings))])
+    const endpoint = withV1Endpoint(config.endpoint)
+    const legacy = buildCodexWebSocketSettings(input.providerName, endpoint, input.apiKey, model)
+    if (input.clientType === 'codex-http' || input.clientType === 'codex-websocket') {
+      // The explicit choice sets this provider's transport only, not global feature flags.
+      const settings = {
+        config: `model_provider = "custom"
+model = ${JSON.stringify(model)}
+web_search = "live"
+
+[model_providers.custom]
+name = ${JSON.stringify(input.providerName)}
+base_url = ${JSON.stringify(endpoint)}
+wire_api = "responses"
+supports_websockets = ${input.clientType === 'codex-websocket'}
+${buildCodexApiKeyAuthConfig(input.apiKey)}`
+      }
+      entries.push(['config', encodeBase64Utf8(JSON.stringify(settings))])
+    } else {
+      entries.push(['config', encodeBase64Utf8(JSON.stringify(legacy))])
+    }
   }
 
   return `ccswitch://v1/import?${new URLSearchParams(entries).toString()}`

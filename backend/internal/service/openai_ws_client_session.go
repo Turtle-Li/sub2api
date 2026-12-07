@@ -216,6 +216,11 @@ func (s *OpenAIWSClientSession) next(ctx context.Context, deadline <-chan time.T
 	}
 }
 
+// WriteMessage sends frames using the connection owned by this session.
+func (s *OpenAIWSClientSession) WriteMessage(ctx context.Context, typ coderws.MessageType, payload []byte) error {
+	return s.conn.Write(ctx, typ, payload)
+}
+
 // Abort interrupts I/O even if coder/websocket is already inside Close.
 func (s *OpenAIWSClientSession) Abort() {
 	if s.transport != nil {

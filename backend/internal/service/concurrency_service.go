@@ -780,6 +780,16 @@ func (s *ConcurrencyService) AcquireUserSlot(ctx context.Context, userID int64, 
 // applying key-level concurrency limits. It is fail-open: Redis errors are
 // logged and return a no-op release function.
 func (s *ConcurrencyService) TrackAPIKeySlot(ctx context.Context, apiKeyID int64) func() {
+	baseCtx := context.Background()
+	if ctx != nil {
+		baseCtx = context.WithoutCancel(ctx)
+	}
+	return s.TrackAPIKeySlotForAdmission(baseCtx, apiKeyID)
+}
+
+// TrackAPIKeySlotForAdmission performs the same accounting without allowing
+// tracking to outlive pre-send admission. The returned release is still detached.
+func (s *ConcurrencyService) TrackAPIKeySlotForAdmission(ctx context.Context, apiKeyID int64) func() {
 	if s == nil || s.cache == nil || apiKeyID <= 0 {
 		return func() {}
 	}
@@ -789,11 +799,7 @@ func (s *ConcurrencyService) TrackAPIKeySlot(ctx context.Context, apiKeyID int64
 	}
 
 	requestID := generateRequestID()
-	baseCtx := context.Background()
-	if ctx != nil {
-		baseCtx = context.WithoutCancel(ctx)
-	}
-	trackCtx, cancel := context.WithTimeout(baseCtx, apiKeySlotTrackTimeout)
+	trackCtx, cancel := context.WithTimeout(ctx, apiKeySlotTrackTimeout)
 	err := cache.TrackAPIKeySlot(trackCtx, apiKeyID, requestID)
 	cancel()
 	if err != nil {

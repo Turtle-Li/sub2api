@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -257,8 +258,9 @@ func TestAccountUsageServiceAntigravityStaleWhileRevalidate(t *testing.T) {
 	}
 	// Seed expired cache entry (older than apiCacheTTL).
 	cache.antigravityCache.Store(int64(202), &antigravityUsageCache{
-		usageInfo: staleUsage,
-		timestamp: time.Now().Add(-10 * time.Minute),
+		accessTokenHash: sha256.Sum256([]byte(accounts[202].GetCredential("access_token"))),
+		usageInfo:       staleUsage,
+		timestamp:       time.Now().Add(-10 * time.Minute),
 	})
 
 	svc := NewAccountUsageService(accountRepo, nil, nil, nil, &AntigravityQuotaFetcher{}, nil, nil, nil, cache, nil, nil)

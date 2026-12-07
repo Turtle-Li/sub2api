@@ -24,7 +24,7 @@ func (r paidFallbackAccountRepo) ListByGroup(ctx context.Context, groupID int64)
 func (r paidFallbackAccountRepo) ListAllWithFilters(_ context.Context, _, _, status, _ string, groupID int64, _ string) ([]Account, error) {
 	var accounts []Account
 	for _, account := range r.accounts {
-		if (status == "" || account.Status == status) && openAIStickyAccountMatchesGroup(&account, &groupID) {
+		if (status == "" || account.Status == status) && account.matchesSchedulingGroup(&groupID) {
 			accounts = append(accounts, account)
 		}
 	}

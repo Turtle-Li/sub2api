@@ -300,6 +300,12 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		requestedReasoningEffort *string
 	}
 	ingressSessionOriginalModel := ""
+	activeTurnMetadata := ""
+	activeWindowID := ""
+	if c != nil {
+		activeTurnMetadata = strings.TrimSpace(c.GetHeader(openAIWSTurnMetadataHeader))
+		activeWindowID = strings.TrimSpace(c.GetHeader("x-codex-window-id"))
+	}
 
 	applyPayloadMutation := func(current []byte, path string, value any) ([]byte, error) {
 		next, err := sjson.SetBytes(current, path, value)
@@ -317,6 +323,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			payload[path] = value
 		case "client_metadata." + openAIWSTurnMetadataHeader:
 			setOpenAIWSTurnMetadata(payload, fmt.Sprintf("%v", value))
+		case "client_metadata.x-codex-window-id":
+			setOpenAIWSWindowIDMetadata(payload, fmt.Sprintf("%v", value))
 		default:
 			return nil, err
 		}
@@ -416,8 +424,26 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				nil,
 			)
 		}
-		if turnMetadata := strings.TrimSpace(c.GetHeader(openAIWSTurnMetadataHeader)); turnMetadata != "" {
-			next, setErr := applyPayloadMutation(normalized, "client_metadata."+openAIWSTurnMetadataHeader, turnMetadata)
+		frameTurnMetadata := strings.TrimSpace(gjson.GetBytes(normalized, "client_metadata."+openAIWSTurnMetadataHeader).String())
+		frameWindowID := strings.TrimSpace(gjson.GetBytes(normalized, "client_metadata.x-codex-window-id").String())
+		if frameTurnMetadata != "" {
+			activeTurnMetadata = frameTurnMetadata
+			if w := strings.TrimSpace(gjson.Get(frameTurnMetadata, "window_id").String()); w != "" {
+				activeWindowID = w
+			}
+		} else if frameWindowID != "" {
+			activeWindowID = frameWindowID
+			if activeTurnMetadata != "" && strings.TrimSpace(gjson.Get(activeTurnMetadata, "window_id").String()) != frameWindowID {
+				activeTurnMetadata = ""
+			}
+		} else if activeTurnMetadata != "" {
+			next, setErr := applyPayloadMutation(normalized, "client_metadata."+openAIWSTurnMetadataHeader, activeTurnMetadata)
+			if setErr != nil {
+				return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket request payload", setErr)
+			}
+			normalized = next
+		} else if activeWindowID != "" {
+			next, setErr := applyPayloadMutation(normalized, "client_metadata.x-codex-window-id", activeWindowID)
 			if setErr != nil {
 				return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket request payload", setErr)
 			}
@@ -605,7 +631,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	writeClientEvent := func(writeCtx context.Context, message []byte) error {
 		message = restoreCodexToolNamesFromContext(c, message)
 		message = rewriteCodexResponseMetadataModelsETag(getOpenAIGroupIDFromContext(c), message)
-		return clientConn.Write(writeCtx, coderws.MessageText, message)
+		return clientSession.WriteMessage(writeCtx, coderws.MessageText, message)
 	}
 	writeClientMessage := func(message []byte) error {
 		writeCtx, cancel := context.WithTimeout(initialAdmission, s.openAIWSWriteTimeout())
@@ -689,12 +715,14 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	refreshIngressRouteState(firstPayload)
 
 	if useHTTPBridge {
+		bridgeThreshold, bridgeThresholdSource := s.openAIWSHTTPBridgeThreshold(account)
 		logOpenAIWSModeInfo(
-			"ingress_ws_http_bridge_start account_id=%d account_type=%s payload_bytes=%d threshold_bytes=%d has_session_hash=%v store_disabled=%v",
+			"ingress_ws_http_bridge_start account_id=%d account_type=%s payload_bytes=%d threshold_bytes=%d threshold_source=%s has_session_hash=%v store_disabled=%v",
 			account.ID,
 			account.Type,
 			firstPayload.payloadBytes,
-			s.openAIWSHTTPBridgeThresholdBytes(),
+			bridgeThreshold,
+			bridgeThresholdSource,
 			sessionHash != "",
 			storeDisabled,
 		)
@@ -709,8 +737,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		}
 		defer history.close()
 		historyLost := false
+		lastBridgeWindowID := ""
 		var bridgeReplayInput []json.RawMessage
 		bridgeReplayInputExists := false
+		bridgeLastResponseID := ""
 		var bridgeAccountFailoverInput []json.RawMessage
 		bridgeAccountFailoverInputExists := false
 		for turn := 1; ; turn++ {
@@ -729,10 +759,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					return err
 				}
 			}
-			if hooks != nil && hooks.BeforeTurn != nil {
-				if err := hooks.BeforeTurn(turn); err != nil {
-					return err
-				}
+			if err := hooks.beforeTurn(clientSession, ctx, turn, func() {}); err != nil {
+				return err
 			}
 			if turn > 1 && hooks != nil && hooks.TransformRequest != nil {
 				transformed := []byte(nil)
@@ -765,6 +793,40 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 			if c != nil && sessionHash != "" {
 				c.Set(openAIWSIngressSessionHashContextKey, sessionHash)
+			}
+			boundaryPayload, contextWindowBoundary, boundaryErr := normalizeOpenAIWSContextWindowBoundary(
+				currentBridgePayload.payloadRaw,
+				lastBridgeWindowID,
+			)
+			if boundaryErr != nil {
+				return fmt.Errorf("normalize Codex websocket http bridge context-window boundary: %w", boundaryErr)
+			}
+			if contextWindowBoundary.Changed {
+				if contextWindowBoundary.PreviousResponseIDRemoved {
+					responsesLite := isOpenAIResponsesLiteWebSocketPayload(boundaryPayload)
+					if compatBody, compatChanged, compatErr := normalizeOpenAIResponsesWebSocketCompatibilityBodyWithConfig(s.cfg, boundaryPayload, account, responsesLite); compatErr != nil {
+						return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket request payload", compatErr)
+					} else if compatChanged {
+						boundaryPayload = compatBody
+					}
+				}
+				currentBridgePayload.payloadRaw = boundaryPayload
+				currentBridgePayload.payloadBytes = len(boundaryPayload)
+				currentBridgePayload.previousResponseID = ""
+				historyLost = false
+				bridgeReplayInput = nil
+				bridgeReplayInputExists = false
+				bridgeAccountFailoverInput = nil
+				bridgeAccountFailoverInputExists = false
+				history.resize(0)
+				logOpenAIWSModeInfo(
+					"ingress_ws_http_bridge_context_window_changed account_id=%d turn=%d action=reset_bridge_replay_state previous_window_id=%s current_window_id=%s previous_response_id_removed=%v",
+					account.ID,
+					turn,
+					truncateOpenAIWSLogValue(lastBridgeWindowID, openAIWSIDValueMaxLen),
+					truncateOpenAIWSLogValue(contextWindowBoundary.WindowID, openAIWSIDValueMaxLen),
+					contextWindowBoundary.PreviousResponseIDRemoved,
+				)
 			}
 			// 剥离本会话已知失效的加密项，阻断同一失效密文随历史反复触发上游拒绝。
 			// 历史序列须同步剥离，否则与已剥离的当前 input 项错位，prefix 复用失配。
@@ -801,6 +863,16 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				(toolOutputCoverage.HasFunctionCallOutput && !toolOutputCoverage.ContextCoversAllCallIDs)
 			if needsBridgeReplay && historyLost {
 				return NewResponsesWSBridgeHistoryCloseError()
+			}
+			// A sticky account binding is not proof of replay history. The HTTP
+			// bridge must rebuild the parent on this connection or reject before POST.
+			if parent := currentBridgePayload.previousResponseID; parent != "" &&
+				(parent != bridgeLastResponseID || !bridgeReplayInputExists || len(bridgeReplayInput) == 0) {
+				return NewOpenAIWSClientCloseError(
+					coderws.StatusPolicyViolation,
+					"previous_response_id cannot be resolved on this connection; resend full input without previous_response_id",
+					nil,
+				)
 			}
 			if !needsBridgeReplay {
 				// A self-contained request replaces the previous replay chain.
@@ -878,6 +950,13 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				)
 				if setInputErr != nil {
 					return fmt.Errorf("set websocket http bridge replay input: %w", setInputErr)
+				}
+				// Only the proven full replay may replace a client-supplied parent.
+				if currentBridgePayload.previousResponseID != "" {
+					updatedPayload, setInputErr = sjson.DeleteBytes(updatedPayload, "previous_response_id")
+					if setInputErr != nil {
+						return fmt.Errorf("remove reconstructed websocket HTTP bridge parent: %w", setInputErr)
+					}
 				}
 				bridgePayloadRaw = updatedPayload
 				bridgePayloadBytes = len(updatedPayload)
@@ -1001,7 +1080,14 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				// publishing it by session hash would leak it to independent bridges.
 				turnState = bridgeTurnState
 			}
+			if contextWindowBoundary.WindowID != "" {
+				lastBridgeWindowID = contextWindowBoundary.WindowID
+			}
 			responseID := strings.TrimSpace(result.RequestID)
+			bridgeLastResponseID = ""
+			if result.UpstreamTerminalEvent == "response.completed" || result.UpstreamTerminalEvent == "response.done" {
+				bridgeLastResponseID = responseID
+			}
 			if responseID != "" && stateStore != nil {
 				ttl := s.openAIWSResponseStickyTTL()
 				logOpenAIWSBindResponseAccountWarn(groupID, account.ID, responseID, stateStore.BindResponseAccount(ctx, groupID, responseID, account.ID, ttl))
@@ -1469,6 +1555,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				openAIWSIngressProducesOutput(eventType) || (usage != usageBefore && openAIUsageHasTokens(&usage)) || imageCounter.Count() > previousImageCount)
 			canReplayWithoutOutput := ctx.Err() == nil && !clientDisconnected && cprFailureID == "" &&
 				!wroteDownstream && len(pendingBareErrorPayload) == 0 && !openAIUsageHasTokens(&usage) && imageCounter.Count() == 0
+			parentNotFound := false
 			switch eventType {
 			case "error":
 				s.handleOpenAIWSErrorEventTransientFailure(accountStateCtx, account, mappedModel, lease.HandshakeHeaders(), upstreamMessage)
@@ -1569,6 +1656,13 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				if len(recoveryBody) != 0 {
 					return nil, &openAIWSPreviousResponseRecovery{body: recoveryBody}
 				}
+				parentNotFound = fallbackReason == openAIWSIngressStagePreviousResponseNotFound && !cyberHit
+				// A parent lookup rejection is the end of this turn even when
+				// the provider keeps the connection open after a bare error.
+				isTerminalEvent = isTerminalEvent || parentNotFound
+				if parentNotFound {
+					pendingPreamble = nil
+				}
 				if capacityShed && canReplayWithoutOutput {
 					failover := &UpstreamFailoverError{
 						StatusCode:             http.StatusServiceUnavailable,
@@ -1633,7 +1727,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					pendingPreambleBytes += len(upstreamMessage)
 					continue
 				}
-				commitsOutput := cprFailureID != "" || openAIWSIngressEventStartsUnsafeOutput(eventType, upstreamMessage) ||
+				commitsOutput := parentNotFound || cprFailureID != "" || openAIWSIngressEventStartsUnsafeOutput(eventType, upstreamMessage) ||
 					(stagePreamble && eventType == "") || openAIUsageHasTokens(&usage) || imageCounter.Count() > 0
 				stagePreamble = false
 
@@ -1746,6 +1840,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				}
 				terminalEvent := eventType
 				var terminalErr error
+				if parentNotFound {
+					return buildPartialResult("error"), wrapOpenAIWSIngressTurnError(openAIWSIngressStagePreviousResponseNotFound,
+						errors.New("upstream could not resolve previous_response_id"), true)
+				}
 				if cprFailureID != "" {
 					if !openAIUsageHasTokens(&usage) && deliveredImageCounter.Count() == 0 {
 						return nil, ErrOpenAIWSCPRUnavailable
@@ -1812,14 +1910,19 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					Duration:                      time.Since(turnStart),
 					FirstTokenMs:                  firstTokenMs,
 				}
-				replayInput := replayCollector.Items()
-				if account.IsOpenAIOAuthLike() && lease.initializedWithoutWebSearch() {
-					// Keep complete output while search activation can require a new socket.
-					replayInput = replayCollector.AllItems()
-				}
-				if len(replayInput) > 0 {
-					result.wsReplayInput = replayInput
-					result.wsReplayInputExists = true
+				if isTerminalEvent {
+					replayInput := replayCollector.Items()
+					if account.IsOpenAIOAuthLike() && lease.initializedWithoutWebSearch() {
+						// Keep complete output while search activation can require a new socket.
+						replayInput = replayCollector.AllItems()
+					}
+					result.wsReplayOutputsComplete = !replayCollector.overflow &&
+						(eventType == "response.completed" || eventType == "response.done") &&
+						len(replayCollector.all.items) == len(replayInput)
+					if len(replayInput) > 0 {
+						result.wsReplayInput = replayInput
+						result.wsReplayInputExists = true
+					}
 				}
 				if failoverOutput.overflow {
 					result.wsAccountFailoverReplayOverflow = true
@@ -1992,6 +2095,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	lastTurnReplayInputComplete := false
 	currentTurnReplayInput := []json.RawMessage(nil)
 	currentTurnReplayInputExists := false
+	currentTurnReplayInputComplete := false
 	skipBeforeTurn := false
 	forceNewConnNextAcquire := false
 	// A strict recovery changes transport only for a failed turn. Keep its
@@ -2077,7 +2181,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				currentTurnReplayInputExists &&
 				openAIWSRawItemsHaveToolCallContextForOutputs(currentTurnReplayInput)
 			previousResponseID := strings.TrimSpace(openAIWSPayloadStringFromRaw(currentPayload, "previous_response_id"))
-			if previousResponseID != "" && (!hasFunctionCallOutput || hasReplayToolContext) {
+			if previousResponseID != "" && currentTurnReplayInputComplete && currentTurnReplayInputExists && (!hasFunctionCallOutput || hasReplayToolContext) {
 				updatedPayload, removed, dropErr := dropPreviousResponseIDFromRawPayload(currentPayload)
 				if dropErr == nil && removed {
 					updatedWithInput, setInputErr := setOpenAIWSPayloadInputSequence(
@@ -2168,9 +2272,18 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				return err
 			}
 		}
-		if !skipBeforeTurn && hooks != nil && hooks.BeforeTurn != nil {
-			if err := hooks.BeforeTurn(turn); err != nil {
+		waitedForAdmission := false
+		if !skipBeforeTurn {
+			if err := hooks.beforeTurn(clientSession, activeTurn.admission, turn, func() {
+				waitedForAdmission = true
+				// Another checkout could change socket-scoped state. Retire the
+				// old lease before queuing; never carry it through the wait.
+				resetSessionLease(true)
+			}); err != nil {
 				return err
+			}
+			if waitedForAdmission {
+				activeTurn.startPreflight(acquireTimeout)
 			}
 		}
 		if turn > 1 && !skipBeforeTurn && hooks != nil && hooks.TransformRequest != nil {
@@ -2207,6 +2320,40 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			currentPayloadBytes = len(transformed)
 		}
 		skipBeforeTurn = false
+		boundaryPayload, contextWindowBoundary, boundaryErr := normalizeOpenAIWSContextWindowBoundary(
+			currentPayload,
+			lastTurnWindowID,
+		)
+		if boundaryErr != nil {
+			return fmt.Errorf("normalize Codex websocket context-window boundary: %w", boundaryErr)
+		}
+		if contextWindowBoundary.Changed {
+			if contextWindowBoundary.PreviousResponseIDRemoved {
+				responsesLite := isOpenAIResponsesLiteWebSocketPayload(boundaryPayload)
+				if compatBody, compatChanged, compatErr := normalizeOpenAIResponsesWebSocketCompatibilityBodyWithConfig(s.cfg, boundaryPayload, account, responsesLite); compatErr != nil {
+					return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket request payload", compatErr)
+				} else if compatChanged {
+					boundaryPayload = compatBody
+				}
+			}
+			currentPayload = boundaryPayload
+			currentPayloadBytes = len(boundaryPayload)
+			lastTurnResponseID = ""
+			lastTurnPayload = nil
+			lastTurnStrictState = nil
+			lastTurnReplayInput = nil
+			lastTurnReplayInputExists = false
+			lastTurnReplayInputComplete = false
+			logOpenAIWSModeInfo(
+				"ingress_ws_context_window_changed account_id=%d turn=%d conn_id=%s action=break_previous_response_chain previous_window_id=%s current_window_id=%s previous_response_id_removed=%v",
+				account.ID,
+				turn,
+				truncateOpenAIWSLogValue(sessionConnID, openAIWSIDValueMaxLen),
+				truncateOpenAIWSLogValue(lastTurnWindowID, openAIWSIDValueMaxLen),
+				truncateOpenAIWSLogValue(contextWindowBoundary.WindowID, openAIWSIDValueMaxLen),
+				contextWindowBoundary.PreviousResponseIDRemoved,
+			)
+		}
 		// 剥离本会话已知失效的加密项，阻断同一失效密文随历史反复触发上游拒绝。
 		// 历史序列须同步剥离，否则与已剥离的当前 input 项错位，prefix 复用失配。
 		if invalidDigests := s.sessionInvalidEncryptedContentDigests(groupID, sessionHash); len(invalidDigests) > 0 {
@@ -2221,33 +2368,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				lastTurnReplayInput, _ = stripOpenAIInvalidEncryptedContentFromReplayItems(lastTurnReplayInput, invalidDigests)
 			}
 		}
-		boundaryPayload, contextWindowBoundary, boundaryErr := normalizeOpenAIWSContextWindowBoundary(
-			currentPayload,
-			lastTurnWindowID,
-		)
-		if boundaryErr != nil {
-			return fmt.Errorf("normalize Codex websocket context-window boundary: %w", boundaryErr)
-		}
-		if contextWindowBoundary.Changed {
-			currentPayload = boundaryPayload
-			currentPayloadBytes = len(boundaryPayload)
-			logOpenAIWSModeInfo(
-				"ingress_ws_context_window_changed account_id=%d turn=%d conn_id=%s action=break_previous_response_chain previous_window_id=%s current_window_id=%s previous_response_id_removed=%v",
-				account.ID,
-				turn,
-				truncateOpenAIWSLogValue(sessionConnID, openAIWSIDValueMaxLen),
-				truncateOpenAIWSLogValue(lastTurnWindowID, openAIWSIDValueMaxLen),
-				truncateOpenAIWSLogValue(contextWindowBoundary.WindowID, openAIWSIDValueMaxLen),
-				contextWindowBoundary.PreviousResponseIDRemoved,
-			)
-		}
 		currentPreviousResponseID := openAIWSPayloadStringFromRaw(currentPayload, "previous_response_id")
 		expectedPrev := strings.TrimSpace(lastTurnResponseID)
-		if contextWindowBoundary.Changed {
-			// A context-window rollover is a new Responses root. Do not infer a
-			// continuation anchor from the response produced in the old window.
-			expectedPrev = ""
-		}
 		toolSignals := ToolContinuationSignals{
 			HasFunctionCallOutput: openAIWSRawPayloadHasToolCallOutput(currentPayload),
 		}
@@ -2296,8 +2418,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			currentPayload,
 			currentPreviousResponseID != "",
 		)
-		currentTurnReplayInputComplete := replayInputErr == nil && (currentPreviousResponseID == "" ||
-			(lastTurnReplayInputComplete && currentPreviousResponseID == lastTurnResponseID))
+		currentTurnReplayInputComplete = replayInputErr == nil && (currentPreviousResponseID == "" ||
+			(lastTurnReplayInputComplete && lastTurnReplayInputExists && currentPreviousResponseID == lastTurnResponseID))
 		if replayInputErr != nil {
 			logOpenAIWSModeInfo(
 				"ingress_ws_replay_input_skip account_id=%d turn=%d conn_id=%s reason=build_error cause=%s",
@@ -2434,6 +2556,17 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					truncateOpenAIWSLogValue(expectedPrev, openAIWSIDValueMaxLen),
 					hasFunctionCallOutput,
 				)
+			} else if !shouldKeepPreviousResponseID && !currentTurnReplayInputComplete {
+				logOpenAIWSModeInfo(
+					"ingress_ws_prev_response_strict_eval account_id=%d turn=%d conn_id=%s action=keep_previous_response_id reason=%s drop_reason=incomplete_replay_history previous_response_id=%s expected_previous_response_id=%s has_function_call_output=%v",
+					account.ID,
+					turn,
+					truncateOpenAIWSLogValue(sessionConnID, openAIWSIDValueMaxLen),
+					normalizeOpenAIWSLogValue(strictReason),
+					truncateOpenAIWSLogValue(currentPreviousResponseID, openAIWSIDValueMaxLen),
+					truncateOpenAIWSLogValue(expectedPrev, openAIWSIDValueMaxLen),
+					hasFunctionCallOutput,
+				)
 			} else if !shouldKeepPreviousResponseID {
 				updatedPayload, removed, dropErr := dropPreviousResponseIDFromRawPayload(currentPayload)
 				if dropErr != nil || !removed {
@@ -2489,6 +2622,19 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 		}
 		forcePreferredConn := isStrictAffinityTurn(currentPayload)
+		if waitedForAdmission && forcePreferredConn {
+			// A replacement may replay only a fully proven local chain.
+			if !currentTurnReplayInputComplete {
+				return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "previous_response_id cannot be resumed after waiting; reconnect with full input", nil)
+			}
+			rebuilt, safe, err := buildOpenAIWSCurrentTurnRetryPayload(currentPayload, currentTurnReplayInput, currentTurnReplayInputExists, "")
+			if err != nil || !safe {
+				return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "previous_response_id cannot be resumed after waiting; reconnect with full input", err)
+			}
+			currentPayload, currentPayloadBytes = rebuilt, len(rebuilt)
+			forcePreferredConn = false
+			forceNewConnNextAcquire = true
+		}
 		if sessionLease == nil {
 			acquiredLease, acquireErr := acquireTurnLease(activeTurn.preflight, turn, preferredConnID, forcePreferredConn, forceNewConnNextAcquire || turnRetry > 0)
 			if acquireErr != nil {
@@ -2561,7 +2707,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					hasReplayToolContext := hasFCOutput &&
 						currentTurnReplayInputExists &&
 						openAIWSRawItemsHaveToolCallContextForOutputs(currentTurnReplayInput)
-					if !turnPrevRecoveryTried && currentPreviousResponseID != "" && (!hasFCOutput || hasReplayToolContext) {
+					if !turnPrevRecoveryTried && currentPreviousResponseID != "" && currentTurnReplayInputComplete && (!hasFCOutput || hasReplayToolContext) {
 						updatedPayload, removed, dropErr := dropPreviousResponseIDFromRawPayload(currentPayload)
 						if dropErr != nil || !removed {
 							reason := "not_removed"
@@ -2671,11 +2817,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		}
 
 		preparePrevRecovery := func() []byte {
-			// An explicit missing anchor permits the existing same-account reset
-			// from the input we have, not cross-account replay of the original
-			// chain. Unlike transport recovery, prior history isn't required.
+			// A missing parent is evidence of rejection, not evidence that the
+			// delta can stand alone. Retry only with the proven complete chain.
 			if turnPrevRecoveryTried || activeTurn.preflight.Err() != nil || clientSession.PeerErr() != nil ||
-				!s.openAIWSIngressPreviousResponseRecoveryEnabled() || replayInputErr != nil ||
+				!s.openAIWSIngressPreviousResponseRecoveryEnabled() || !currentTurnReplayInputComplete || !currentTurnReplayInputExists ||
 				hasCurrentOrReplayFunctionCallOutput(currentPayload) {
 				return nil
 			}
@@ -2703,7 +2848,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			finishTurn(result, relayErr, true)
 			return relayErr
 		}
-		if relayErr != nil {
+		var parentFailure *openAIWSIngressTurnError
+		parentRejected := errors.As(relayErr, &parentFailure) && parentFailure.stage == openAIWSIngressStagePreviousResponseNotFound
+		if relayErr != nil && !parentRejected {
 			if turnAccountFailoverInputComplete {
 				ingressFailoverHistory.resize(ResponsesWSBridgeReplayItemsBytes(turnAccountFailoverInput))
 			} else {
@@ -2811,13 +2958,26 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		sameAccountRetryCount = 0
 		turnPrevRecoveryTried = false
 		lastTurnFinishedAt = time.Now()
-		lastTurnClean = true
+		lastTurnClean = !parentRejected
 		var turnFailoverReplayInput []json.RawMessage
 		if result != nil {
 			turnFailoverReplayInput = result.wsAccountFailoverReplayInput
 			result.wsAccountFailoverReplayInput = nil
 		}
-		finishTurn(result, nil, false)
+		if parentRejected {
+			if result != nil {
+				relayErr = errors.Join(ErrOpenAIWSRelayInterruptedWithUsage, relayErr)
+			}
+			finishTurn(result, relayErr, true)
+			// Keep the downstream session open for an explicit full-input retry
+			// without recording a response/parent binding for the rejected turn.
+			result = &OpenAIForwardResult{UpstreamTerminalEvent: "error"}
+			currentTurnReplayInput = nil
+			currentTurnReplayInputExists = false
+			currentTurnReplayInputComplete = false
+		} else {
+			finishTurn(result, nil, false)
+		}
 		if result == nil {
 			return errors.New("websocket turn result is nil")
 		}
@@ -2835,7 +2995,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		// collector 增量经 combine 合并（新头数组）。
 		lastTurnReplayInput = currentTurnReplayInput
 		lastTurnReplayInputExists = currentTurnReplayInputExists
-		lastTurnReplayInputComplete = currentTurnReplayInputComplete
+		lastTurnReplayInputComplete = currentTurnReplayInputComplete && result.wsReplayOutputsComplete
 		if result.wsReplayInputExists {
 			lastTurnReplayInput = combineOpenAIWSReplayItems(lastTurnReplayInput, result.wsReplayInput)
 			lastTurnReplayInputExists = true

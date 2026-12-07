@@ -319,6 +319,12 @@ describe('isOpenCodeGoBaseUrl', () => {
     expect(isOpenCodeGoBaseUrl('https://opencode.ai/zen/go/v1?raw=1')).toBe(false)
     expect(isOpenCodeGoBaseUrl('https://opencode.ai/zen/go/v1//')).toBe(false)
   })
+
+  it('leaves ordinary upstream URLs usable after a negative match', () => {
+    const url = ' https://api.deepseek.com '
+    const upstream = isOpenCodeGoBaseUrl(url) ? 'OpenCode Go' : url.trim()
+    expect(upstream).toBe('https://api.deepseek.com')
+  })
 })
 
 describe('isOpenCodeGoUsageUrl', () => {

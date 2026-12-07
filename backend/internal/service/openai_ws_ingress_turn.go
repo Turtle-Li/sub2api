@@ -44,31 +44,40 @@ const (
 // Only the forwarding goroutine changes this state. The reader publishes a
 // timestamp, not a competing settlement callback.
 type openAIWSIngressTurn struct {
-	phase        openAIWSIngressTurnPhase
-	admission    context.Context
-	preflight    context.Context
-	stop         func()
-	windows      openAIWSIngressDrainWindows
-	peerAt       time.Time
-	bareUntil    time.Time
-	firstOutput  time.Time
-	lastAdvance  time.Time
-	acknowledged bool
+	phase         openAIWSIngressTurnPhase
+	admission     context.Context
+	preflight     context.Context
+	stopPreflight context.CancelFunc
+	stop          func()
+	windows       openAIWSIngressDrainWindows
+	peerAt        time.Time
+	bareUntil     time.Time
+	firstOutput   time.Time
+	lastAdvance   time.Time
+	acknowledged  bool
 }
 
 func newOpenAIWSIngressTurn(control context.Context, session *OpenAIWSClientSession, budget time.Duration, windows openAIWSIngressDrainWindows) *openAIWSIngressTurn {
 	admission, stopAdmission := session.AdmissionContext(control)
-	preflight, stopPreflight := context.WithTimeout(admission, budget)
 	if windows.silent <= 0 {
 		windows.silent = openAIWSIngressSilentDrain
 	}
 	if windows.active <= 0 {
 		windows.active = openAIWSIngressActiveDrain
 	}
-	return &openAIWSIngressTurn{
-		admission: admission, preflight: preflight, windows: windows,
-		stop: func() { stopPreflight(); stopAdmission() },
+	turn := &openAIWSIngressTurn{admission: admission, windows: windows}
+	turn.startPreflight(budget)
+	turn.stop = func() { turn.stopPreflight(); stopAdmission() }
+	return turn
+}
+
+// A queued admission has a separate budget; start upstream preflight once the
+// queue returns. Relay deadlines and same-turn retry deadlines never roll.
+func (t *openAIWSIngressTurn) startPreflight(budget time.Duration) {
+	if t.stopPreflight != nil {
+		t.stopPreflight()
 	}
+	t.preflight, t.stopPreflight = context.WithTimeout(t.admission, budget)
 }
 
 // The send starts only after the last admission step, ordered with the

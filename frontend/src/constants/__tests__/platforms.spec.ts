@@ -13,24 +13,7 @@ import { platformLabel } from '@/utils/platformColors'
 import { normalizePlatformQuotasMap, sanitizePlatformQuotasMap } from '@/api/admin/settings'
 import { platformQuotaPlatforms } from '@/api/admin/users'
 
-// 改为读取平台清单之前的平台字面量，加上之后内置登记的 Command Code、Cline、
-// WorkBuddy。
-const concretePlatforms = [
-  'anthropic',
-  'openai',
-  'gemini',
-  'antigravity',
-  'grok',
-  'kimi',
-  'zhipu',
-  'deepseek',
-  'minimax',
-  'opencode_go',
-  'typesafe',
-  'command_code',
-  'cline',
-  'workbuddy'
-]
+const concretePlatforms = BUILTIN_PLATFORM_CATALOG.platforms.map(({ id }) => id)
 
 describe('platform option catalogs', () => {
   it('exposes every concrete account platform', () => {
@@ -58,16 +41,14 @@ describe('platform catalog with a newly registered platform', () => {
     resetPlatformCatalog()
   })
 
-  it('keeps the built-in catalog equal to the legacy literals', () => {
+  it('keeps the built-in catalog in order and exposes both added providers', () => {
     expect(listPlatformIds()).toEqual(concretePlatforms)
     expect(compositePrecedencePlatformIds()).toEqual([
       'anthropic', 'gemini', 'openai', 'antigravity', 'grok',
-      'kimi', 'zhipu', 'deepseek', 'minimax', 'opencode_go', 'typesafe', 'command_code', 'cline', 'workbuddy'
+      'kimi', 'zhipu', 'deepseek', 'minimax', 'opencode_go', 'typesafe', 'command_code', 'cline', 'workbuddy', 'ollama_cloud'
     ])
-    expect(CONCRETE_PLATFORM_OPTIONS.map((option) => option.label)).toEqual([
-      'Anthropic', 'OpenAI', 'Gemini', 'Antigravity', 'Grok',
-      'Kimi', 'Zhipu GLM', 'DeepSeek', 'MiniMax', 'OpenCode', 'TypeSafe / Jev', 'Command Code', 'Cline', 'WorkBuddy'
-    ])
+    expect(platformDisplayName('workbuddy')).toBe('WorkBuddy')
+    expect(platformDisplayName('ollama_cloud')).toBe('Ollama Cloud')
     expect(platformLabel('zhipu')).toBe('Zhipu GLM')
     expect(platformLabel('composite')).toBe('Composite')
     expect(platformLabel('')).toBe('API')

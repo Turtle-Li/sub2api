@@ -165,6 +165,11 @@
 
 ## Upstream release integration
 
+- Read `docs/operations/UPSTREAM_V0228_20261208.md` for the v0.2.28 integration.
+  Preserve Wave 1 settlement and strict WS replay, Team-aware admission and
+  funding, opt-in Composite pools and compression, and the fork's local-first
+  payment cancellation. Keep all three `243_*` migration files unchanged.
+
 - Preserve the opt-in OpenAI secondary account restriction, forwarding guards,
   isolated affinity, and restricted startup flags during upstream merges. See
   `deploy/standby/README.md`; never install an unrestricted upstream image on

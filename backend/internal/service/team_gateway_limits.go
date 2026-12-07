@@ -376,6 +376,12 @@ type teamConcurrencyCache interface {
 }
 
 func (s *ConcurrencyService) AcquireTeamRequestSlots(ctx context.Context, key *APIKey) (func(), error) {
+	return s.AcquireTeamRequestSlotsForOwner(ctx, ctx, key)
+}
+
+// AcquireTeamRequestSlotsForOwner separates the cancellable cache request from
+// the lifetime of an admitted turn, which can outlive a downstream disconnect.
+func (s *ConcurrencyService) AcquireTeamRequestSlotsForOwner(ctx, ownerCtx context.Context, key *APIKey) (func(), error) {
 	scopes := key.teamRequestScopes(false)
 	if len(scopes) == 0 {
 		return noopRelease, nil
@@ -404,7 +410,7 @@ func (s *ConcurrencyService) AcquireTeamRequestSlots(ctx context.Context, key *A
 			_ = cache.ReleaseTeamSlots(ctx, key.Team.TeamID, scopes, token)
 		})
 	}
-	stop := context.AfterFunc(ctx, release)
+	stop := context.AfterFunc(ownerCtx, release)
 	return func() { stop(); release() }, nil
 }
 

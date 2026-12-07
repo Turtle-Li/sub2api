@@ -1074,6 +1074,18 @@ func (s *BillingCacheService) CheckTeamFallbackBilling(ctx context.Context, key 
 	return s.checkRequestLimitsAfterFunding(ctx, key.User, key, key.Group, nil, platform, false)
 }
 
+// CheckUserPlatformQuotaEligibilityForRequest checks only the selected platform.
+// The logical request already passed funding and consumed its limit counters.
+func (s *BillingCacheService) CheckUserPlatformQuotaEligibilityForRequest(ctx context.Context, key *APIKey, subscription *UserSubscription, platform string) error {
+	if s == nil || key == nil || key.User == nil || (s.cfg != nil && s.cfg.RunMode == config.RunModeSimple) {
+		return nil
+	}
+	if key.Team == nil && key.Group != nil && key.Group.IsSubscriptionType() && subscription != nil {
+		return nil
+	}
+	return s.checkUserPlatformQuotaEligibility(ctx, key.User.ID, platform)
+}
+
 func (s *BillingCacheService) checkRequestLimitsAfterFunding(ctx context.Context, user *User, apiKey *APIKey, group *Group, subscription *UserSubscription, platform string, consumeTeamRPM bool) error {
 	if err := s.CheckTeamBudget(ctx, apiKey); err != nil {
 		return err

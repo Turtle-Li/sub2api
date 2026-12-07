@@ -30,6 +30,7 @@ type paymentOrderLifecycleQueryProvider struct {
 	responses         []*payment.QueryOrderResponse
 	cancelErrors      []error
 	resp              *payment.QueryOrderResponse
+	queryErr          error
 }
 
 type paymentOrderLifecycleRedeemRepo struct {
@@ -66,6 +67,9 @@ func (p *paymentOrderLifecycleQueryProvider) QueryOrder(_ context.Context, trade
 		err := p.queryErrors[0]
 		p.queryErrors = p.queryErrors[1:]
 		return nil, err
+	}
+	if p.queryErr != nil {
+		return nil, p.queryErr
 	}
 	if len(p.responses) > 0 {
 		resp := p.responses[0]
@@ -1027,4 +1031,61 @@ func newPaymentOrderLifecycleTestClient(t *testing.T) *dbent.Client {
 		)`)
 	require.NoError(t, err)
 	return client
+}
+
+// Reproduces a production incident: the upstream status query failed with
+// "connection reset by peer" right at expiry, and the order was expired
+// without knowing whether it had been paid.
+func TestExpireTimedOutOrdersKeepsOrderPendingWhenUpstreamQueryFails(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentOrderLifecycleTestClient(t)
+
+	user, err := client.User.Create().
+		SetEmail("expire-query-failed@example.com").
+		SetPasswordHash("hash").
+		SetUsername("expire-query-failed-user").
+		Save(ctx)
+	require.NoError(t, err)
+
+	createOrder := func(outTradeNo string, expiresAt time.Time) *dbent.PaymentOrder {
+		order, err := client.PaymentOrder.Create().
+			SetUserID(user.ID).
+			SetUserEmail(user.Email).
+			SetUserName(user.Username).
+			SetAmount(100).
+			SetPayAmount(100).
+			SetFeeRate(0).
+			SetRechargeCode("RC-" + outTradeNo).
+			SetOutTradeNo(outTradeNo).
+			SetPaymentType(payment.TypeAlipay).
+			SetPaymentTradeNo("").
+			SetOrderType(payment.OrderTypeBalance).
+			SetStatus(OrderStatusPending).
+			SetExpiresAt(expiresAt).
+			SetClientIP("127.0.0.1").
+			SetSrcHost("api.example.com").
+			Save(ctx)
+		require.NoError(t, err)
+		return order
+	}
+	justTimedOut := createOrder("sub2_expire_query_failed_recent", time.Now().Add(-time.Minute))
+	longTimedOut := createOrder("sub2_expire_query_failed_old", time.Now().Add(-24*time.Hour))
+
+	registry := payment.NewRegistry()
+	provider := &paymentOrderLifecycleQueryProvider{queryErr: errors.New("read: connection reset by peer")}
+	registry.Register(provider)
+	svc := &PaymentService{entClient: client, registry: registry, providersLoaded: true}
+
+	expired, err := svc.ExpireTimedOutOrders(ctx)
+	require.NoError(t, err)
+	require.Zero(t, expired)
+	require.Zero(t, provider.cancelCalls, "an order whose upstream status is unknown must not be closed upstream")
+
+	reloaded, err := client.PaymentOrder.Get(ctx, justTimedOut.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusPending, reloaded.Status, "a failed upstream query must not expire the order")
+
+	reloaded, err = client.PaymentOrder.Get(ctx, longTimedOut.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusPending, reloaded.Status, "elapsed time is not evidence that an order went unpaid")
 }

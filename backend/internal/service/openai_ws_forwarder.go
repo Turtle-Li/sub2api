@@ -316,7 +316,10 @@ type OpenAIWSIngressHooks struct {
 	ReasoningEffortMappings []ReasoningEffortMapping
 	TurnStarted             func(turn int, startedAt time.Time)
 	BeforeTurn              func(turn int) error
-	BeforeRequest           func(turn int, payload []byte, originalModel string) error
+	// BeforeTurnAdmission supersedes BeforeTurn when set. A pooled transport
+	// supplies yieldLease; callers must invoke it before waiting for user slots.
+	BeforeTurnAdmission func(ctx context.Context, turn int, yieldLease func()) error
+	BeforeRequest       func(turn int, payload []byte, originalModel string) error
 	// ValidateControlFrame checks original session updates before passthrough.
 	ValidateControlFrame func(payload []byte) error
 	// TransformRequest runs after security/policy checks and before the payload
@@ -336,6 +339,21 @@ type OpenAIWSIngressHooks struct {
 	// that must be written into the upstream response.create frame.
 	MapRequestModel func(turn int, originalModel string) (string, error)
 	AfterTurn       func(turn int, result *OpenAIForwardResult, turnErr error)
+}
+
+func (h *OpenAIWSIngressHooks) beforeTurn(session *OpenAIWSClientSession, control context.Context, turn int, yieldLease func()) error {
+	if h == nil {
+		return nil
+	}
+	if h.BeforeTurnAdmission != nil {
+		admission, stop := session.AdmissionContext(control)
+		defer stop()
+		return h.BeforeTurnAdmission(admission, turn, yieldLease)
+	}
+	if h.BeforeTurn != nil {
+		return h.BeforeTurn(turn)
+	}
+	return nil
 }
 
 func (s *OpenAIGatewayService) getOpenAIWSConnPool() *openAIWSConnPool {

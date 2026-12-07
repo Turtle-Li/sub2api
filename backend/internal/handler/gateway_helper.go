@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
@@ -234,27 +235,103 @@ func (h *ConcurrencyHelper) TryAcquireUserSlot(ctx context.Context, userID int64
 	return result.ReleaseFunc, true, nil
 }
 
-func (h *ConcurrencyHelper) TryAcquireUserSlotForAPIKey(ctx context.Context, userID int64, maxConcurrency int, apiKeyID int64, teamKey ...*service.APIKey) (func(), bool, error) {
-	releaseFunc, acquired, err := h.TryAcquireUserSlot(ctx, userID, maxConcurrency)
-	if err != nil || !acquired {
-		return releaseFunc, acquired, err
-	}
-	if len(teamKey) == 0 || teamKey[0] == nil || teamKey[0].Team == nil {
-		return h.withAPIKeySlot(ctx, apiKeyID, releaseFunc), true, nil
-	}
-	teamDone, err := h.concurrencyService.AcquireTeamRequestSlots(ctx, teamKey[0])
-	if err != nil {
-		if releaseFunc != nil {
-			releaseFunc()
-		}
+// tryAcquireUserSlotForAPIKey admits the user and Team together. Admission is
+// peer/control cancellable; successful leases belong to the turn owner until settlement.
+func (h *ConcurrencyHelper) tryAcquireUserSlotForAPIKey(ctx, ownerCtx context.Context, userID int64, maxConcurrency int, keyID int64, key *service.APIKey) (func(), bool, error) {
+	if err := context.Cause(ctx); err != nil {
 		return nil, false, err
 	}
-	return h.withAPIKeySlot(ctx, apiKeyID, func() {
-		teamDone()
-		if releaseFunc != nil {
-			releaseFunc()
+	userDone, acquired, err := h.TryAcquireUserSlot(ctx, userID, maxConcurrency)
+	if err != nil || !acquired {
+		return nil, false, err
+	}
+	var teamDone func()
+	if key != nil && key.Team != nil {
+		teamDone, err = h.concurrencyService.AcquireTeamRequestSlotsForOwner(ctx, ownerCtx, key)
+		if err != nil {
+			userDone()
+			return nil, false, err
 		}
-	}), true, nil
+	}
+	apiKeyDone := h.concurrencyService.TrackAPIKeySlotForAdmission(ctx, keyID)
+	release := func() {
+		if teamDone != nil {
+			teamDone()
+		}
+		userDone()
+		apiKeyDone()
+	}
+	if err := context.Cause(ctx); err != nil {
+		release()
+		return nil, false, err
+	}
+	return release, true, nil
+}
+
+// acquireUserSlotForAPIKeyWithWait reuses the same Team-aware admission on each
+// attempt, without holding a partial slot or writing SSE pings while queued.
+// The owning transport must yield its upstream lease before joining the queue.
+func (h *ConcurrencyHelper) acquireUserSlotForAPIKeyWithWait(ctx, ownerCtx context.Context, userID int64, maxConcurrency int, keyID int64, key *service.APIKey, timeout time.Duration, beforeWait func()) (func(), error) {
+	acquire := func(ctx context.Context) (func(), bool, error) {
+		release, acquired, err := h.tryAcquireUserSlotForAPIKey(ctx, ownerCtx, userID, maxConcurrency, keyID, key)
+		if timeout > 0 && errors.Is(err, service.ErrTeamConcurrencyExceeded) {
+			return nil, false, nil
+		}
+		return release, acquired, err
+	}
+	release, acquired, err := acquire(ctx)
+	if err != nil || acquired {
+		return release, err
+	}
+	if timeout <= 0 {
+		return nil, &ConcurrencyError{SlotType: "user"}
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if beforeWait != nil {
+		beforeWait()
+	}
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
+	}
+	queueLimit := max(1, service.CalculateMaxWait(maxConcurrency)-maxConcurrency)
+	canWait, err := h.IncrementWaitCount(waitCtx, userID, queueLimit)
+	if err != nil {
+		return nil, err
+	}
+	if !canWait {
+		return nil, &WaitQueueFullError{SlotType: "user"}
+	}
+	defer h.DecrementWaitCount(waitCtx, userID)
+
+	backoff := initialBackoff
+	timer := time.NewTimer(backoff)
+	defer timer.Stop()
+	for {
+		select {
+		case <-waitCtx.Done():
+			if cause := context.Cause(ctx); cause != nil {
+				return nil, cause
+			}
+			return nil, &ConcurrencyError{SlotType: "user", IsTimeout: true}
+		case <-timer.C:
+			release, acquired, err = acquire(waitCtx)
+			if err != nil {
+				if cause := context.Cause(ctx); cause != nil {
+					return nil, cause
+				}
+				if waitCtx.Err() != nil {
+					return nil, &ConcurrencyError{SlotType: "user", IsTimeout: true}
+				}
+				return nil, err
+			}
+			if acquired {
+				return release, nil
+			}
+			backoff = nextBackoff(backoff)
+			timer.Reset(backoff)
+		}
+	}
 }
 
 // AcquireOpenAIWSIngressLease bounds the whole client WebSocket lifecycle,

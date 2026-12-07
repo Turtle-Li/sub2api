@@ -79,6 +79,15 @@ func supportsGroupPlatformModelWithContext(ctx context.Context, account *Account
 	return account.SupportsGroupPlatformUpstreamModel(platform, upstreamModel)
 }
 
+func withOpenAIAccountGroupModelConstraint(ctx context.Context, platform, model string, requireCompact bool) context.Context {
+	if openAICompositePoolActive(ctx) {
+		// The scheduler's default OpenAI platform is not a group restriction in an active pool.
+		// Membership is checked by the selector; the forward path uses the selected attempt's platform.
+		platform = PlatformComposite
+	}
+	return withAccountGroupModelConstraint(ctx, platform, model, requireCompact)
+}
+
 func withAccountGroupModelConstraint(ctx context.Context, platform, model string, requireCompact ...bool) context.Context {
 	protocol, _ := ctx.Value(multiModelGroupProtocolKey{}).(*multiModelGroupProtocol)
 	constraint := accountGroupModelConstraint{platform: platform, model: multiModelGroupInputModel(ctx, model), nativeGemini: nativeGeminiAccountSelection(ctx), protocol: protocol}

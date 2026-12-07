@@ -97,6 +97,23 @@ describe('ccswitchImport utils', () => {
     const importedSettings = JSON.parse(decodeBase64Utf8(params.get('config') || ''))
     expect(importedSettings.config).toContain('name = "乌龟李 Sub2"')
   })
+
+  it.each([['codex-http', false], ['codex-websocket', true]] as const)(
+    'only sets provider transport for %s', (clientType, supportsWebSockets) => {
+      const params = paramsFromDeeplink(buildCcSwitchImportDeeplink({
+        ...baseInput, platform: 'openai', clientType, codexModel: 'gpt-6.1-sol'
+      }))
+      const payload = JSON.parse(decodeBase64Utf8(params.get('config') || ''))
+      expect(payload.config).toContain(`base_url = "${baseInput.baseUrl}/v1"`)
+      expect(payload.config).toContain('model = "gpt-6.1-sol"')
+      expect(payload.config).toContain('web_search = "live"')
+      expect(payload.config).toContain('requires_openai_auth = false')
+      expect(payload.config).toContain('experimental_bearer_token = "sk-test"')
+      expect(payload.config).toContain('"x-openai-actor-authorization" = "local-image-extension"')
+      expect(payload.config).toContain(`supports_websockets = ${supportsWebSockets}`)
+      expect(payload.config).not.toContain('[features]')
+    }
+  )
   it.each([
     ['https://api.example.com', 'https://api.example.com'],
     ['https://api.example.com/', 'https://api.example.com'],

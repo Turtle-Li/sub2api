@@ -423,7 +423,7 @@ func buildOpenAIImagesResponsesRequest(parsed *OpenAIImagesRequest, toolModel st
 	req, _ = sjson.SetRawBytes(req, "input", input)
 
 	action := "generate"
-	if parsed.IsEdits() {
+	if parsed.IsEdits() || len(inputImages) > 0 {
 		action = "edit"
 	}
 	tool := []byte(`{"type":"image_generation","action":"","model":""}`)
@@ -2435,7 +2435,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuthDirect(
 	upstreamCtx context.Context,
 	token string,
 ) (*OpenAIForwardResult, error) {
-	body, targetURL, err := buildOpenAIImagesOAuthPayload(parsed, upstreamModel)
+	body, targetURL, err := buildOpenAIImagesOAuthPayloadForContext(ctx, parsed, upstreamModel)
 	if err != nil {
 		return nil, err
 	}
@@ -2484,11 +2484,12 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuthDirect(
 		respBody := s.readUpstreamErrorBody(resp)
 		_ = resp.Body.Close()
 		respBody = s.redactAgentIdentitySensitiveBody(upstreamCtx, account, respBody)
-		// A native endpoint may not be deployed for an otherwise capable account.
-		// Retry only those endpoint-availability statuses through the fixed
-		// Responses entry; all other failures retain their normal account state
-		// and client-error semantics.
-		if !requiresCodexDirectImages(upstreamModel) && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed) {
+		endpointUnavailable := resp.StatusCode == http.StatusMethodNotAllowed ||
+			(resp.StatusCode == http.StatusNotFound && !isOpenAICompatibleModelNotFoundBody(respBody))
+		if parsed.IsEdits() && !isOpenAIImagesForceUnifiedGenerations(ctx) && endpointUnavailable {
+			return s.forwardOpenAIImagesOAuth(withOpenAIImagesForceUnifiedGenerations(ctx), c, account, parsed, channelMappedModel)
+		}
+		if !requiresCodexDirectImages(upstreamModel) && endpointUnavailable && !isOpenAIImagesForceUnifiedGenerations(ctx) {
 			return s.forwardOpenAIImagesOAuth(withOpenAIImagesForceResponses(ctx), c, account, parsed, channelMappedModel)
 		}
 		if !agentIdentityTaskRecoveryWasTried(ctx) && s.isAgentIdentityAccount(ctx, account) && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, respBody) {

@@ -75,7 +75,7 @@ sub2api-src/
 ## 三、Git 远程、活跃工作树与分支拓扑
 
 ### 3.1 Remotes
-- `origin`：`https://github.com/Wei-Shaw/sub2api.git`（上游主线，当前基线 `v0.2.27` @ `4f41f253f4`）
+- `origin`：`https://github.com/Wei-Shaw/sub2api.git`（已合入上游 `v0.2.28` @ `aa5d53fe81`，见 [合并契约](UPSTREAM_V0228_20261208.md)）
 - `fork`：`Turtle-Li/sub2api`（个人主 fork，生产发布唯一主干；东京 Core 已上线至 `3de4c59910` 并完成 Phase 4 WP4-1B `gateway + sub2api-worker` 切换，硅谷 `sub2-ext` 运行 `4f4bf864a0`）
 - `ranxi`：`ranxi2001/Sub2API`（参考源）
 
@@ -84,6 +84,7 @@ sub2api-src/
 | 分支 | 位置 | 当前 HEAD | 用途与状态 |
 | --- | --- | --- | --- |
 | `main` | `/Users/lijiayu/auto_work/sub2 api/sub2api-src` | 与 `fork/main` 实时同步 | 主工作区主分支（线上正式发布主干） |
+| `t3/merge-upstream-v0.2.28` | 独立 T3 工作树（`sub2api-src/`） | 已同步 `fork/main` | 上游 `v0.2.28`（`aa5d53fe81`）双父合并；已完成前后端全套门禁（后端全包 `-race`、`make regen-check`、迁移守卫 395 文件、前端 `typecheck`/`lint`/782 关键测试/288 冲突测试/生产构建）并合入推送至 `fork/main`；尚未线上部署 |
 | `t3/sub2api-phase4-modular-split` | 独立 T3 工作树（`sub2api-src/`） | 已同步 `fork/main` | WP4-1A/B 进程拆分与蓝绿发布适配代码（`3de4c59910`）已推送 `fork/main`、CI `#47805726520` 6/6 全绿，并已完成东京生产 **WP4-1A (`all`) → WP4-1B (`gateway + sub2api-worker`)** 切流与长稳验收 |
 | `t3/ws-ingress-slot-leak-wave1` | 独立 T3 工作树（`sub2api-src/`） | 已同步 `fork/main` | Responses WebSocket 入站生命周期 Wave 1（`abc16e2d2a`）；已完成独立逐行复核与全套 `-race` 验收并合入推送至 `fork/main`；尚未线上部署 |
 | **`t3/plugin-decoupling-phase-zero`**（当前解耦主分支） | `/Users/lijiayu/.t3/worktrees/sub2 api/t3-7cd55a14-a69d82984e0d0a78/sub2api-src` | 与 `fork/main` 实时同步 | **插件化与微服务解耦主分支**（Phase 0 + 1 + 2 已合入 `fork/main`、完成硅谷部署与全 4 模块线上切流实测验收，待观察稳定后进 Phase 3 精简） |
@@ -132,6 +133,7 @@ sub2api-src/
 | **Phase 4 WP4-1 Docs** | `e6f79bb25c` | `docs(ops): record Phase 4 WP4-1A/1B Tokyo production cutover and 1.5h soak verification` | 登记 WP4-1A/1B 生产上线台账、Redis 永久 TTL 契约预置、宿主机脚本升级与 1.5h 稳态巡检证据，已随本批整合合入 `fork/main` ✅ |
 | **WS Ingress Wave 1** | `abc16e2d2a` | `fix(openai-ws): eliminate ingress 15m slot leaks and CLOSE-WAIT hangs (Wave 1)` | 连接级唯一常驻 Reader + 硬关/join、上游 Pool 三原语拆分、`ctx_pool` 轮级有界截止（0ms/750ms/3s/5s）与唯一 `AfterTurn` 结算、守卫修补与 14 项新增 `-race` 回归；全量三包 `-race` + 10x 竞态 + 迁移门禁全绿，已合入 `fork/main`（尚未线上部署） ✅ |
 | **Team Seat Subs** | `0513f7009a` | `feat(team): add enterprise per-seat subscriptions, TM- redeem codes, creation billing plans, and global group rate factor` | 企业按席位包月团队订阅、`TM-` 兑换码、建团计费策略与团队全局分组倍率（独立迁移 `fork_202612070200_team_seat_subscriptions.sql`，零 Ent 改动，`team_seat_subscription_enabled` 门控）；与 Wave 1 融合后并入 `fork/main`（尚未线上部署） ✅ |
+| **Upstream v0.2.28** | *本合并提交* | `merge(upstream): integrate v0.2.28 (aa5d53fe81) preserving Wave 1, Team seats, payment fences and opt-in defaults` | 双审裁决解决 80 冲突与 Top 10 雷区；完整接入 Ollama Cloud、Composite 候选池（opt-in）、零拷贝/流式 hash、SSE panic、Antigravity 429、`(accountID, proxyID)` 熔断键、MiniMax M4、API Key 防枚举、动态 WS 阈值与 Team-aware 排队（opt-in）及 gzip/zstd（opt-in）；剔除 `#9256` Bridge 丢父链 Bug，严守 Wave 1 I1–I7、本地取消支付红线与固定出口；前后端全套门禁 + `make regen-check` + 迁移守卫全绿，合入 `fork/main`（尚未线上部署） ✅ |
 
 *(最新变更后若新增提交，请直接追加到本表末尾并刷新 HEAD。)*
 

@@ -153,7 +153,7 @@ func TestCtxPoolBareErrorWithoutTerminalSettlesWithinBoundedWindow(t *testing.T)
 		},
 		{
 			name:      "keepalive_flood_after_bare_error",
-			errFrame:  `{"type":"error","error":{"type":"invalid_request_error","code":"previous_response_not_found","message":"Previous response was not found."}}`,
+			errFrame:  `{"type":"error","error":{"type":"invalid_request_error","code":"invalid_value","message":"Invalid upstream request."}}`,
 			keepalive: true,
 		},
 	} {

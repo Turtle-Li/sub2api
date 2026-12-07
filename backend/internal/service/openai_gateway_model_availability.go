@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 )
 
@@ -36,55 +35,92 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 		return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}
 	}
 
-	platform = NormalizeOpenAICompatiblePlatform(platform)
+	poolActive := openAICompositePoolActive(ctx)
+	var platforms []string
+	cachePlatform := NormalizeOpenAICompatiblePlatform(platform)
+	if poolActive {
+		platforms = activeCompositePoolPlatformsForDiagnosis(ctx)
+		if len(platforms) == 0 {
+			return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}
+		}
+		cachePlatform = "pool:" + strings.Join(platforms, ",")
+	} else {
+		platforms = domain.GroupAccountPlatforms(cachePlatform)
+	}
+
 	queryGroupID := groupID
 	includeGrouped := false
-	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
+	if s.cfg.UsesSharedSimpleModePool() {
 		queryGroupID = nil
 		includeGrouped = true
 	}
-	accounts, err := s.accountRepo.ListModelAvailabilityCandidates(
-		ctx,
-		queryGroupID,
-		domain.GroupAccountPlatforms(platform),
-		includeGrouped,
-	)
-	if err != nil {
-		// Conservative fallback so the caller keeps returning 503; we do not
-		// want a transient lookup failure to flip into 404 model_not_found.
-		return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}
+	key := modelAvailabilityDiagnosisCacheKey{
+		platform:   cachePlatform,
+		model:      requestedModel,
+		noGroup:    queryGroupID == nil,
+		grouped:    includeGrouped,
+		contextKey: modelAvailabilityDiagnosisContextKey(ctx),
 	}
-	accounts = s.appendOpenAIImageWalletAccounts(ctx, queryGroupID, platform, accounts, false)
-
-	diag := ModelAvailabilityDiagnosis{}
-	var earliestRecovery time.Duration
-	// A supporting account with no persisted cooldown is waiting on a runtime
-	// filter (quota, RPM, window cost, ...) whose recovery time is unknown, so
-	// the pool-level hint must be omitted rather than inflated by a cooling peer.
-	hasUncooledCandidate := false
-	for i := range accounts {
-		diag.HasAccountsInPool = true
-		if isRetiredOpenAISubscriptionModel(&accounts[i], resolveOpenAIAccountUpstreamModelForRequest(&accounts[i], requestedModel, false)) {
-			diag.HasRetiredSubscriptionModel = true
+	if queryGroupID != nil {
+		key.groupID = *queryGroupID
+	}
+	load := func() (ModelAvailabilityDiagnosis, bool) {
+		accounts, err := s.accountRepo.ListModelAvailabilityCandidates(
+			ctx,
+			queryGroupID,
+			platforms,
+			includeGrouped,
+		)
+		if err != nil {
+			// Conservative fallback so the caller keeps returning 503; we do
+			// not want a transient lookup failure to flip into 404
+			// model_not_found. Do not cache the failure: the next request
+			// retries.
+			return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}, false
 		}
-		// Mirrors the per-candidate filter used during account selection
-		// (openai_account_scheduler.isAccountRequestCompatible): empty
-		// model_mapping accepts everything; otherwise the explicit / wildcard
-		// mapping must match.
-		if accounts[i].SupportsGroupPlatformModel(platform, requestedModel) && accounts[i].IsModelSupported(requestedModel) {
-			diag.HasModelSupport = true
-			if remaining := accountCooldownRemaining(ctx, &accounts[i], requestedModel); remaining > 0 {
-				if earliestRecovery == 0 || remaining < earliestRecovery {
-					earliestRecovery = remaining
-				}
+		if !poolActive {
+			accounts = s.appendOpenAIImageWalletAccounts(ctx, queryGroupID, cachePlatform, accounts, false)
+		}
+
+		diag := ModelAvailabilityDiagnosis{}
+		var earliestRecovery time.Duration
+		// A supporting account with no persisted cooldown is waiting on a runtime
+		// filter (quota, RPM, window cost, ...) whose recovery time is unknown, so
+		// the pool-level hint must be omitted rather than inflated by a cooling peer.
+		hasUncooledCandidate := false
+		for i := range accounts {
+			diag.HasAccountsInPool = true
+			if isRetiredOpenAISubscriptionModel(&accounts[i], resolveOpenAIAccountUpstreamModelForRequest(&accounts[i], requestedModel, false)) {
+				diag.HasRetiredSubscriptionModel = true
+			}
+			supported := false
+			if poolActive {
+				supported = openAISchedulingModelSupported(ctx, &accounts[i], requestedModel, false)
 			} else {
-				hasUncooledCandidate = true
+				supported = accounts[i].SupportsGroupPlatformModel(cachePlatform, requestedModel) && accounts[i].IsModelSupported(requestedModel)
+			}
+			if supported {
+				diag.HasModelSupport = true
+				if remaining := accountCooldownRemaining(ctx, &accounts[i], requestedModel); remaining > 0 {
+					if earliestRecovery == 0 || remaining < earliestRecovery {
+						earliestRecovery = remaining
+					}
+				} else {
+					hasUncooledCandidate = true
+				}
 			}
 		}
+		if hasUncooledCandidate {
+			earliestRecovery = 0
+		}
+		diag.RetryAfterSeconds = ceilRetryAfterSeconds(earliestRecovery, DownstreamRetryAfterMaxSeconds(s.cfg))
+		return diag, true
 	}
-	if hasUncooledCandidate {
-		earliestRecovery = 0
+	// Wallet accounts are granted per request. Do not share their diagnosis
+	// with requests for the same group that lack the wallet scope.
+	if !poolActive && cachePlatform == PlatformOpenAI && len(openAIImageWalletAccountsFromContext(ctx, queryGroupID)) > 0 {
+		diag, _ := load()
+		return diag
 	}
-	diag.RetryAfterSeconds = ceilRetryAfterSeconds(earliestRecovery, DownstreamRetryAfterMaxSeconds(s.cfg))
-	return diag
+	return s.modelAvailabilityDiagCache.getOrLoad(key, load)
 }
