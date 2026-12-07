@@ -8,6 +8,109 @@
       {{ t('team.overview.memberNotice') }}
     </div>
 
+    <!-- Seat Subscription Summary Card (visible when team uses seat_subscription mode) -->
+    <div
+      v-if="isSeatMode"
+      data-test="overview-subscription-card"
+      class="rounded-xl border border-indigo-200/80 bg-gradient-to-r from-indigo-50/70 via-white to-white p-5 dark:border-indigo-900/50 dark:from-indigo-950/30 dark:via-dark-800 dark:to-dark-800"
+    >
+      <div class="flex flex-wrap items-start justify-between gap-4">
+        <div class="space-y-1">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="inline-flex rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-medium text-indigo-700 dark:bg-indigo-900/60 dark:text-indigo-300">
+              {{ t('team.subscription.badgeSeatMode') }}
+            </span>
+            <span v-if="activeCycle" class="text-sm font-semibold text-gray-900 dark:text-white">
+              {{ t('team.subscription.activeCycleTitle', { no: activeCycle.cycle_no }) }}
+            </span>
+            <span v-else class="text-sm font-semibold text-amber-700 dark:text-amber-300">
+              {{ t('team.subscription.noActiveCycleTitle') }}
+            </span>
+          </div>
+          <p v-if="activeCycle" class="text-xs text-gray-500 tabular-nums dark:text-gray-400">
+            {{ t('team.subscription.expiresAt') }}：{{ formatDateTime(activeCycle.expires_at) }}（{{ t('team.subscription.remainingPrefix') }} {{ formatRemainingCountdown(activeCycle.expires_at, locale) }}）·
+            {{ t('team.subscription.expiryNoRolloverHint', { days: activeCycle.cycle_days }) }}
+          </p>
+        </div>
+
+        <div v-if="isManager && subscriptionWritesEnabled && team.status === 'active'" class="flex flex-wrap gap-2">
+          <button
+            type="button"
+            class="btn btn-primary btn-xs"
+            data-test="overview-redeem-btn"
+            @click="emit('navigate-billing', 'redeem')"
+          >
+            {{ t('team.subscription.redeemBtn') }}
+          </button>
+        </div>
+      </div>
+
+      <!-- Manager overview metrics -->
+      <div v-if="isManager && activeCycle" class="mt-4 grid gap-3 sm:grid-cols-3">
+        <div class="rounded-lg border border-gray-100 bg-white/90 p-3 dark:border-dark-700 dark:bg-dark-800/80">
+          <p class="text-[11px] text-gray-500 dark:text-gray-400">{{ t('team.subscription.seatsProgress') }}</p>
+          <p class="mt-1 text-base font-semibold tabular-nums text-gray-900 dark:text-white">
+            {{ activeCycle.assigned_seat_count ?? 0 }} / {{ activeCycle.seat_count ?? 0 }}
+          </p>
+        </div>
+        <div class="rounded-lg border border-gray-100 bg-white/90 p-3 dark:border-dark-700 dark:bg-dark-800/80">
+          <p class="text-[11px] text-gray-500 dark:text-gray-400">{{ t('team.subscription.perSeatQuota') }}</p>
+          <p class="mt-1 text-base font-semibold tabular-nums text-gray-900 dark:text-white">
+            {{ formatDecimalCredit(activeCycle.default_seat_quota, subCurrency) }}
+          </p>
+        </div>
+        <div class="rounded-lg border border-gray-100 bg-white/90 p-3 dark:border-dark-700 dark:bg-dark-800/80">
+          <p class="text-[11px] text-gray-500 dark:text-gray-400">{{ t('team.subscription.overagePoolTitle') }}</p>
+          <p class="mt-1 text-base font-semibold tabular-nums text-gray-900 dark:text-white">
+            {{ formatDecimalCredit(activeCycle.pool?.remaining ?? '0', subCurrency) }}
+            <span class="text-xs font-normal text-gray-400">
+              / {{ formatDecimalCredit(activeCycle.pool?.quota ?? '0', subCurrency) }}
+            </span>
+          </p>
+        </div>
+      </div>
+
+      <!-- Member personal seat progress -->
+      <div v-if="mySeat" class="mt-4 rounded-lg border border-indigo-100 bg-white/90 p-3.5 dark:border-indigo-900/40 dark:bg-dark-800/80">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span class="font-semibold text-gray-900 dark:text-white">
+            {{ t('team.subscription.mySeatTitle', { no: mySeat.seat_no }) }}
+          </span>
+          <span class="tabular-nums text-gray-600 dark:text-gray-300">
+            {{ t('team.subscription.seatRemaining') }}
+            <strong class="text-gray-900 dark:text-white">{{ formatDecimalCredit(mySeat.remaining_amount, subCurrency) }}</strong>
+            / {{ formatDecimalCredit(mySeat.quota_limit, subCurrency) }}
+          </span>
+        </div>
+        <div class="mt-2 flex h-2 w-full overflow-hidden rounded-full bg-gray-100 dark:bg-dark-700">
+          <div
+            class="h-full bg-indigo-500 transition-all"
+            :style="{ width: `${computeQuotaProgress(mySeat.used_amount, mySeat.reserved_amount, mySeat.quota_limit).usedPct}%` }"
+          />
+          <div
+            v-if="Number(mySeat.reserved_amount) > 0"
+            class="h-full bg-amber-400 transition-all"
+            :style="{ width: `${computeQuotaProgress(mySeat.used_amount, mySeat.reserved_amount, mySeat.quota_limit).reservedPct}%` }"
+          />
+        </div>
+        <div class="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-gray-500 tabular-nums dark:text-gray-400">
+          <span>
+            {{ t('team.subscription.seatUsed') }} {{ formatDecimalCredit(mySeat.used_amount, subCurrency) }}
+            <template v-if="Number(mySeat.reserved_amount) > 0">
+              · {{ t('team.subscription.seatReserved') }} {{ formatDecimalCredit(mySeat.reserved_amount, subCurrency) }}
+            </template>
+          </span>
+          <span>{{ t('team.subscription.expiresAt') }}：{{ formatDateTime(mySeat.expires_at) }}</span>
+        </div>
+      </div>
+      <div
+        v-else-if="!isManager && activeCycle"
+        class="mt-3 rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200"
+      >
+        {{ t('team.subscription.mySeatUnassigned') }}
+      </div>
+    </div>
+
     <!-- Top KPI cards -->
     <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
       <div
@@ -265,13 +368,18 @@ import type {
   TeamReportBreakdownItem,
   TeamReportMetrics,
   TeamReportTrendItem,
+  TeamSubscriptionView,
   TeamWallet,
 } from '@/types/team'
 import BudgetProgressBar from './BudgetProgressBar.vue'
 import {
   buildReportRange,
+  computeQuotaProgress,
   formatCacheHitRate,
   formatCredit,
+  formatDateTime,
+  formatDecimalCredit,
+  formatRemainingCountdown,
   formatTokens,
   isTeamManagerRole,
   isTeamOwnerRole,
@@ -282,15 +390,17 @@ const props = defineProps<{
   wallet: TeamWallet | null
   members: TeamMember[]
   availableGroups: TeamAvailableGroup[]
+  subscription?: TeamSubscriptionView | null
   writesEnabled: boolean
+  subscriptionWritesEnabled?: boolean
 }>()
 
 const emit = defineEmits<{
-  (event: 'navigate-billing', action: 'recharge' | 'transfer'): void
+  (event: 'navigate-billing', action: 'recharge' | 'transfer' | 'redeem'): void
   (event: 'navigate-invite'): void
 }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const trendDays = ref<7 | 30>(7)
 const loadingTrend = ref(false)
@@ -302,6 +412,14 @@ const topProjects = ref<TeamReportBreakdownItem[]>([])
 const isManager = computed(() => isTeamManagerRole(props.team.role))
 const isOwner = computed(() => isTeamOwnerRole(props.team.role))
 const selfMember = computed(() => props.members[0] || null)
+const isSeatMode = computed(
+  () => (props.subscription?.billing_mode || props.team.billing_mode) === 'seat_subscription'
+)
+const activeCycle = computed(() => props.subscription?.active_cycle || null)
+const mySeat = computed(() => props.subscription?.my_seat || selfMember.value?.seat || null)
+const subCurrency = computed(
+  () => props.subscription?.currency || props.team.subscription_summary?.currency || 'USD'
+)
 
 const memberMap = computed(() => {
   const m = new Map<string, TeamMember>()

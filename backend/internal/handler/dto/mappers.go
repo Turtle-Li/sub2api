@@ -35,6 +35,7 @@ func UserFromServiceShallow(u *service.User) *User {
 		TotalRecharged:             u.TotalRecharged,
 		RPMLimit:                   u.RPMLimit,
 		CanCreateTeam:              u.CanCreateTeam,
+		TeamCreationBillingMode:    u.EffectiveTeamCreationBillingMode(),
 		DeletedAt:                  u.DeletedAt,
 	}
 }

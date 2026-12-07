@@ -78,6 +78,36 @@
         </div>
       </div>
 
+      <!-- Enterprise Team Code (TM-) Redirect Notice -->
+      <transition name="fade">
+        <div
+          v-if="showEnterpriseCodeRedirect"
+          data-test="enterprise-team-code-redirect"
+          class="card border-indigo-200 bg-indigo-50 dark:border-indigo-800/50 dark:bg-indigo-950/30"
+        >
+          <div class="p-6">
+            <div class="flex flex-wrap items-start justify-between gap-4">
+              <div class="flex-1">
+                <h3 class="text-sm font-semibold text-indigo-900 dark:text-indigo-200">
+                  {{ t('team.subscription.personalRedeemRedirectTitle') }}
+                </h3>
+                <p class="mt-1.5 text-sm text-indigo-700 dark:text-indigo-300">
+                  {{ t('team.subscription.personalRedeemRedirectDesc') }}
+                </p>
+              </div>
+              <button
+                type="button"
+                class="btn btn-primary btn-sm shrink-0"
+                data-test="enterprise-team-code-redirect-btn"
+                @click="goToTeamWorkspaceRedeem"
+              >
+                {{ t('team.subscription.personalRedeemRedirectBtn') }}
+              </button>
+            </div>
+          </div>
+        </div>
+      </transition>
+
       <!-- Success Message -->
       <transition name="fade">
         <div
@@ -367,6 +397,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
+import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
 import { notifyMembershipChanged } from '@/api/membership'
@@ -376,7 +407,11 @@ import { redeemAPI, authAPI, type RedeemHistoryItem } from '@/api'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { formatDateTime } from '@/utils/format'
+import { isEnterpriseTeamRedeemCode } from '@/features/team-workspace/utils'
 
+const PENDING_TEAM_REDEEM_STORAGE_KEY = 'sub2_pending_team_redeem_code'
+
+const router = useRouter()
 const { t } = useI18n()
 const authStore = useAuthStore()
 const appStore = useAppStore()
@@ -386,6 +421,22 @@ const user = computed(() => authStore.user)
 
 const redeemCode = ref('')
 const submitting = ref(false)
+const enterpriseCodeHintTriggered = ref(false)
+const showEnterpriseCodeRedirect = computed(
+  () => enterpriseCodeHintTriggered.value || isEnterpriseTeamRedeemCode(redeemCode.value)
+)
+
+const goToTeamWorkspaceRedeem = () => {
+  const code = redeemCode.value.trim()
+  if (code && typeof window !== 'undefined' && window.sessionStorage) {
+    try {
+      window.sessionStorage.setItem(PENDING_TEAM_REDEEM_STORAGE_KEY, code)
+    } catch {
+      // Ignore storage access failures.
+    }
+  }
+  void router.push('/teams')
+}
 const redeemResult = ref<{
   message: string
   type: string
@@ -473,18 +524,27 @@ const fetchHistory = async (page = 1) => {
 }
 
 const handleRedeem = async () => {
-  if (!redeemCode.value.trim()) {
+  const normalizedCode = redeemCode.value.trim()
+  if (!normalizedCode) {
     appStore.showError(t('redeem.pleaseEnterCode'))
+    return
+  }
+
+  if (isEnterpriseTeamRedeemCode(normalizedCode)) {
+    enterpriseCodeHintTriggered.value = true
+    errorMessage.value = ''
+    redeemResult.value = null
     return
   }
 
   submitting.value = true
   errorMessage.value = ''
+  enterpriseCodeHintTriggered.value = false
   redeemResult.value = null
 
   const accountId = authStore.user?.id
   try {
-    const result = await redeemAPI.redeem(redeemCode.value.trim())
+    const result = await redeemAPI.redeem(normalizedCode)
 
     redeemResult.value = result
     if (result.type === 'balance' && result.value > 0 && accountId != null) notifyMembershipChanged(accountId)
@@ -516,7 +576,13 @@ const handleRedeem = async () => {
     // Show success toast
     appStore.showSuccess(t('redeem.codeRedeemSuccess'))
   } catch (error: any) {
-    errorMessage.value = error.response?.data?.detail || t('redeem.failedToRedeem')
+    const reason = error?.reason || error?.response?.data?.reason
+    if (reason === 'TEAM_REDEEM_CODE_USE_WORKSPACE') {
+      enterpriseCodeHintTriggered.value = true
+      errorMessage.value = ''
+      return
+    }
+    errorMessage.value = error.response?.data?.detail || error.response?.data?.message || t('redeem.failedToRedeem')
 
     appStore.showError(t('redeem.redeemFailed'))
   } finally {

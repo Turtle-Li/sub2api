@@ -161,7 +161,7 @@ func registerRoutes(
 	// 注册各模块路由
 	bridge := internalDeps.Bridge()
 	routes.RegisterAuthRoutes(v1, h, jwtAuth, auditLog, redisClient, settingService, panelRateLimiter, bridge)
-	routes.RegisterUserRoutes(v1, h, jwtAuth, auditLog, settingService, panelRateLimiter, apiKeyService, subscriptionService, cfg, bridge)
+	routes.RegisterUserRoutesWithTeamStepUp(v1, h, jwtAuth, auditLog, settingService, panelRateLimiter, apiKeyService, subscriptionService, cfg, stepUpAuth, bridge)
 	routes.RegisterPlaygroundRoutes(r.Group("/api/v1"), h, jwtAuth, auditLog, panelRateLimiter, apiKeyService, subscriptionService, opsService, settingService, compositeResolver, cfg, redisClient)
 	routes.RegisterModelPlazaRoutes(v1, h, optionalJWTAuth, settingService, panelRateLimiter)
 	routes.RegisterAdminRoutes(v1, h, adminAuth, auditLog, stepUpAuth, settingService, panelRateLimiter, bridge)

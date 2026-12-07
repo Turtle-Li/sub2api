@@ -18,6 +18,7 @@ type TeamWorkspaceStore interface {
 	Get(context.Context, int64, int64, bool) (json.RawMessage, error)
 	Update(context.Context, int64, int64, TeamUpdate) (json.RawMessage, error)
 	SetStatus(context.Context, int64, int64, bool, string) error
+	SetBillingMode(context.Context, int64, int64, TeamBillingModeUpdate) (json.RawMessage, error)
 	Delete(context.Context, int64, int64, bool) error
 	TransferOwner(context.Context, int64, int64, int64) error
 	Members(context.Context, int64, int64, int64, int) ([]json.RawMessage, error)
@@ -38,7 +39,7 @@ type TeamWorkspaceStore interface {
 	WriteKey(context.Context, int64, int64, int64, TeamKeyAction, TeamKeyInput) (TeamKeyWriteResult, error)
 	TeamAudit(context.Context, int64, int64, int64, int) ([]json.RawMessage, error)
 	AvailableGroups(context.Context, int64, int64) ([]json.RawMessage, error)
-	SetGroups(context.Context, int64, int64, []TeamGroupGrant) error
+	SetGroupPolicy(context.Context, int64, int64, TeamGroupPolicyUpdate) error
 	Report(context.Context, int64, int64, TeamReportFilter) (json.RawMessage, error)
 	ExportReport(context.Context, int64, int64, TeamReportFilter, func() io.Writer) error
 }
@@ -58,6 +59,17 @@ func (f TeamReportFilter) Validate() error {
 type TeamGroupGrant struct {
 	GroupID        int64    `json:"group_id"`
 	RateMultiplier *float64 `json:"rate_multiplier"`
+}
+
+type TeamGroupPolicyUpdate struct {
+	Groups               []TeamGroupGrant `json:"groups"`
+	GroupRateFactor      *float64         `json:"group_rate_factor"`
+	ClearGroupRateFactor bool             `json:"clear_group_rate_factor"`
+}
+
+type TeamBillingModeUpdate struct {
+	BillingMode string `json:"billing_mode"`
+	Reason      string `json:"reason,omitempty"`
 }
 
 var (

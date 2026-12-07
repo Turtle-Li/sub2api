@@ -347,9 +347,16 @@
               </span>
               <span
                 v-if="value !== 'admin' && row.can_create_team"
-                class="inline-flex items-center rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300"
+                class="inline-flex items-center whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium"
+                :class="row.team_creation_billing_mode === 'seat_subscription'
+                  ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                  : 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300'"
               >
-                {{ t('team.admin.userCreateTeamBadge') }}
+                {{
+                  row.team_creation_billing_mode === 'seat_subscription'
+                    ? t('team.admin.userCreateTeamSeatBadge')
+                    : t('team.admin.userCreateTeamBadge')
+                }}
               </span>
             </div>
           </template>

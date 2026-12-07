@@ -7,13 +7,15 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func registerTeamUserRoutes(v1 *gin.RouterGroup, h *handler.TeamWorkspaceHandler) {
+func registerTeamUserRoutes(v1 *gin.RouterGroup, h *handler.TeamWorkspaceHandler, stepUp middleware.StepUpAuthMiddleware) {
 	if h == nil {
 		return
 	}
 	teams := v1.Group("/teams", h.Guard)
 	teams.GET("", h.List(false))
 	teams.POST("", h.Create)
+	v1.POST("/teams/redeem/preview", handler.TeamRedeemNoStore, h.Guard, h.TeamRedeemGuard, h.TeamRedeemPreview)
+	v1.POST("/teams/redeem/create-team", handler.TeamRedeemNoStore, h.Guard, h.TeamRedeemGuard, h.TeamRedeemCreateTeam)
 	teams.POST("/invitations/preview", h.InviteToken(false))
 	teams.POST("/invitations/accept", h.InviteToken(true))
 	t := teams.Group("/:team_id")
@@ -22,6 +24,11 @@ func registerTeamUserRoutes(v1 *gin.RouterGroup, h *handler.TeamWorkspaceHandler
 	t.DELETE("", h.Delete(false))
 	t.POST("/transfer-owner", h.TransferOwner)
 	t.POST("/archive", h.Status(false))
+	t.GET("/subscription", h.TeamSubscriptionView(false))
+	t.GET("/subscription/ledger", h.TeamSubscriptionLedger)
+	v1.POST("/teams/:team_id/subscription/redeem", handler.TeamRedeemNoStore, h.Guard, h.TeamRedeemGuard, h.TeamRedeemExisting)
+	t.PATCH("/subscription/policy", handler.TeamSubscriptionInteractiveSession, h.TeamSubscriptionPolicy(stepUp))
+	t.POST("/subscription/seats/:seat_id/assign", handler.TeamSubscriptionInteractiveSession, h.TeamSubscriptionAssignSeat)
 	t.GET("/groups", h.AvailableGroups)
 	t.GET("/members", h.ListMembers)
 	t.PATCH("/members/:user_id", h.UpdateMember)
@@ -57,11 +64,20 @@ func registerTeamAdminRoutes(admin *gin.RouterGroup, h *handler.TeamWorkspaceHan
 	if h == nil {
 		return
 	}
+	codes := admin.Group("/team-redeem-codes", handler.TeamSiteAdminSession)
+	codes.GET("", h.TeamRedeemCodeList)
+	codes.POST("", handler.TeamRedeemNoStore, gin.HandlerFunc(stepUp), h.TeamRedeemCodeCreate)
+	codes.PATCH(":id", gin.HandlerFunc(stepUp), h.TeamRedeemCodePatch)
+	codes.DELETE(":id", gin.HandlerFunc(stepUp), h.TeamRedeemCodeDelete)
 	t := admin.Group("/teams", handler.TeamSiteAdminSession)
+	t.GET("/:team_id/subscription", h.TeamSubscriptionView(true))
+	t.POST("/:team_id/subscription/grant", gin.HandlerFunc(stepUp), h.TeamSubscriptionAdminGrant)
+	t.POST("/:team_id/subscription/cycles/:cycle_id/revoke", gin.HandlerFunc(stepUp), h.TeamSubscriptionAdminRevoke)
 	t.GET("", h.List(true))
 	t.GET("/:team_id", h.Get(true))
 	t.DELETE("/:team_id", gin.HandlerFunc(stepUp), h.Delete(true))
 	t.PATCH("/:team_id/status", gin.HandlerFunc(stepUp), h.Status(true))
+	t.PATCH("/:team_id/billing-mode", gin.HandlerFunc(stepUp), h.SetBillingMode)
 	t.GET("/:team_id/wallet", h.Wallet(true))
 	t.GET("/:team_id/wallet/ledger", h.WalletLedger(true))
 	t.POST("/:team_id/wallet/adjust", gin.HandlerFunc(stepUp), h.MutateWallet(true))

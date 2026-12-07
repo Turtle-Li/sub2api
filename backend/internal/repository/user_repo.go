@@ -178,6 +178,11 @@ func (r *userRepository) create(ctx context.Context, userIn *service.User, guard
 	if err := ensureEmailAuthIdentityWithClient(txCtx, txClient, created.ID, created.Email, "user_repo_create"); err != nil {
 		return err
 	}
+	if userIn.TeamCreationBillingMode != "" {
+		if err := saveUserTeamCreationPolicy(txCtx, txClient, created.ID, userIn.TeamCreationBillingMode); err != nil {
+			return err
+		}
+	}
 
 	if ownedTx != nil {
 		if err := ownedTx.Commit(); err != nil {
@@ -186,6 +191,7 @@ func (r *userRepository) create(ctx context.Context, userIn *service.User, guard
 	}
 
 	applyUserEntityToService(userIn, created)
+	userIn.TeamCreationBillingMode = userIn.EffectiveTeamCreationBillingMode()
 	return nil
 }
 
@@ -203,6 +209,9 @@ func (r *userRepository) GetByID(ctx context.Context, id int64) (*service.User, 
 	if v, ok := groups[id]; ok {
 		out.AllowedGroups = v
 	}
+	if err := r.loadTeamCreationPolicies(ctx, []int64{id}, map[int64]*service.User{id: out}); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -219,6 +228,9 @@ func (r *userRepository) GetByIDIncludeDeleted(ctx context.Context, id int64) (*
 	}
 	if v, ok := groups[id]; ok {
 		out.AllowedGroups = v
+	}
+	if err := r.loadTeamCreationPolicies(ctx, []int64{id}, map[int64]*service.User{id: out}); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -386,6 +398,11 @@ func (r *userRepository) Update(ctx context.Context, userIn *service.User, field
 
 	if fields.AllowedGroups {
 		if err := r.syncUserAllowedGroupsWithClient(txCtx, txClient, updated.ID, userIn.AllowedGroups); err != nil {
+			return err
+		}
+	}
+	if fields.TeamCreationBillingMode {
+		if err := saveUserTeamCreationPolicy(txCtx, txClient, updated.ID, userIn.TeamCreationBillingMode); err != nil {
 			return err
 		}
 	}
@@ -673,6 +690,9 @@ func (r *userRepository) ListWithFilters(ctx context.Context, params pagination.
 		u := userEntityToService(users[i])
 		outUsers = append(outUsers, *u)
 		userMap[u.ID] = &outUsers[len(outUsers)-1]
+	}
+	if err := r.loadTeamCreationPolicies(ctx, userIDs, userMap); err != nil {
+		return nil, nil, err
 	}
 
 	shouldLoadSubscriptions := filters.IncludeSubscriptions == nil || *filters.IncludeSubscriptions

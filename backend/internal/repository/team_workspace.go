@@ -15,13 +15,20 @@ import (
 )
 
 type TeamWorkspaceRepository struct {
-	db          *sql.DB
-	concurrency *service.ConcurrencyService
-	balance     *service.BillingCacheService
+	db             *sql.DB
+	concurrency    *service.ConcurrencyService
+	balance        *service.BillingCacheService
+	groupRateCache interface{ InvalidateUserGroupRates(int64) }
 }
 
 func NewTeamWorkspaceRepository(db *sql.DB, concurrency *service.ConcurrencyService, balance *service.BillingCacheService) *TeamWorkspaceRepository {
 	return &TeamWorkspaceRepository{db: db, concurrency: concurrency, balance: balance}
+}
+
+func ProvideTeamWorkspaceRepository(db *sql.DB, concurrency *service.ConcurrencyService, balance *service.BillingCacheService, groupRates service.UserGroupRateRepository) *TeamWorkspaceRepository {
+	repo := NewTeamWorkspaceRepository(db, concurrency, balance)
+	repo.groupRateCache, _ = groupRates.(interface{ InvalidateUserGroupRates(int64) })
+	return repo
 }
 
 type teamAccess struct {
@@ -97,11 +104,14 @@ const teamEmptyPredicate = `(
 	AND NOT EXISTS (SELECT 1 FROM payment_orders po WHERE po.user_id = t.principal_user_id)
 	AND NOT EXISTS (SELECT 1 FROM wallet_principal_events wpe WHERE wpe.user_id = t.principal_user_id)
 	AND NOT EXISTS (SELECT 1 FROM team_usage_attributions tua WHERE tua.team_id = t.id)
-	AND NOT EXISTS (SELECT 1 FROM usage_logs ul WHERE ul.user_id = t.principal_user_id)
+	AND NOT EXISTS (SELECT 1 FROM team_subscription_cycles c WHERE c.team_id=t.id)
+ AND NOT EXISTS (SELECT 1 FROM team_redeem_codes c WHERE c.used_by_team_id=t.id OR c.bind_team_id=t.id)
+ AND NOT EXISTS (SELECT 1 FROM usage_logs ul WHERE ul.user_id = t.principal_user_id)
 )`
 
 var teamView = `jsonb_build_object('id',t.id,'slug',t.slug,'name',t.name,'description',t.description,
 	'owner_user_id',t.owner_user_id,'status',t.status,'role',$2::text,'created_at',t.created_at,'updated_at',t.updated_at)
+	|| ` + teamSubscriptionSummary("$2::text") + `
 	|| CASE WHEN $2::text IN ('owner','admin','site_admin') THEN jsonb_build_object(
 	'billing_timezone',t.billing_timezone,'pending_billing_timezone',t.pending_billing_timezone,'timezone_effective_at',t.timezone_effective_at,
 	'daily_budget_cap',t.daily_budget_cap,'monthly_budget_cap',t.monthly_budget_cap,'alert_threshold_pct',t.alert_threshold_pct,
@@ -109,6 +119,7 @@ var teamView = `jsonb_build_object('id',t.id,'slug',t.slug,'name',t.name,'descri
 	'max_members',t.max_members,'max_api_keys',t.max_api_keys,'concurrency',u.concurrency,'rpm_limit',u.rpm_limit,
 	'balance',u.balance,'frozen_balance',u.frozen_balance,
 	'allowed_group_ids',t.allowed_group_ids,
+	'group_rate_factor',t.group_rate_factor,
 	'exclusive_group_ids',COALESCE((SELECT jsonb_agg(g.id ORDER BY g.id) FROM user_allowed_groups uag JOIN groups g ON g.id=uag.group_id WHERE uag.user_id=t.principal_user_id AND g.is_exclusive=TRUE AND g.status='active' AND g.deleted_at IS NULL),'[]'::jsonb),
 	'group_rate_multipliers',COALESCE((SELECT jsonb_object_agg(r.group_id::text,r.rate_multiplier) FROM user_group_rate_multipliers r WHERE r.user_id=t.principal_user_id),'{}'::jsonb),
 	'can_delete',` + teamEmptyPredicate + `,
@@ -126,10 +137,11 @@ func (r *TeamWorkspaceRepository) Create(ctx context.Context, actor int64, input
 	}
 	var doc json.RawMessage
 	err := r.write(ctx, func(tx *sql.Tx) error {
-		var role string
+		var role, mode string
 		var canCreateTeam bool
-		if err := tx.QueryRowContext(ctx, `SELECT u.role, u.can_create_team FROM users u WHERE u.id=$1
-			AND u.status='active' AND u.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM team_principals WHERE user_id=u.id)`, actor).Scan(&role, &canCreateTeam); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT u.role,u.can_create_team,COALESCE(p.billing_mode,'balance') FROM users u
+			LEFT JOIN user_team_creation_policies p ON p.user_id=u.id WHERE u.id=$1
+			AND u.status='active' AND u.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM team_principals WHERE user_id=u.id)`, actor).Scan(&role, &canCreateTeam, &mode); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return service.ErrTeamForbidden
 			}
@@ -138,35 +150,47 @@ func (r *TeamWorkspaceRepository) Create(ctx context.Context, actor int64, input
 		if role != service.RoleAdmin && !canCreateTeam {
 			return service.ErrTeamCreatePermissionRequired
 		}
-		var teamID, principal int64
-		if err := tx.QueryRowContext(ctx, `SELECT nextval(pg_get_serial_sequence('teams','id'))`).Scan(&teamID); err != nil {
-			return err
-		}
-		email := fmt.Sprintf("team-principal-%d%s", teamID, service.TeamPrincipalEmailDomain)
-		if err := tx.QueryRowContext(ctx, `INSERT INTO users(email,password_hash,role,status,balance,bonus_balance,concurrency,rpm_limit,balance_notify_enabled,restrict_public_groups)
-			VALUES($1,'!TEAM_PRINCIPAL_NO_LOGIN!','user','active',0,0,5,0,FALSE,FALSE) RETURNING id`, email).Scan(&principal); err != nil {
-			return err
-		}
-		for _, statement := range []struct {
-			query string
-			args  []any
-		}{
-			{`INSERT INTO teams(id,slug,name,description,owner_user_id,principal_user_id) VALUES($1,$2,$3,$4,$5,$6)`, []any{teamID, input.Slug, input.Name, input.Description, actor, principal}},
-			{`INSERT INTO team_principals(user_id,team_id) VALUES($1,$2)`, []any{principal, teamID}},
-			{`INSERT INTO team_members(team_id,user_id,role) VALUES($1,$2,'owner')`, []any{teamID, actor}},
-		} {
-			if _, err := tx.ExecContext(ctx, statement.query, statement.args...); err != nil {
+		if mode == service.TeamBillingSeat {
+			if err := requireTeamSubscriptionWrites(ctx, tx, false); err != nil {
 				return err
 			}
 		}
-		if err := teamAudit(ctx, tx, teamID, actor, "team.create", "team", teamID); err != nil {
+		teamID, err := createTeamWorkspaceTx(ctx, tx, actor, input, "UTC", mode)
+		if err != nil {
 			return err
 		}
-		var err error
 		doc, err = teamDocument(ctx, tx, teamID, "owner")
 		return err
 	})
 	return doc, err
+}
+
+func createTeamWorkspaceTx(ctx context.Context, tx *sql.Tx, actor int64, input service.TeamCreate, timezone, mode string) (int64, error) {
+	var teamID, principal int64
+	if err := tx.QueryRowContext(ctx, `SELECT nextval(pg_get_serial_sequence('teams','id'))`).Scan(&teamID); err != nil {
+		return 0, err
+	}
+	email := fmt.Sprintf("team-principal-%d%s", teamID, service.TeamPrincipalEmailDomain)
+	if err := tx.QueryRowContext(ctx, `INSERT INTO users(email,password_hash,role,status,balance,bonus_balance,concurrency,rpm_limit,balance_notify_enabled,restrict_public_groups)
+		VALUES($1,'!TEAM_PRINCIPAL_NO_LOGIN!','user','active',0,0,5,0,FALSE,FALSE) RETURNING id`, email).Scan(&principal); err != nil {
+		return 0, err
+	}
+	for _, statement := range []struct {
+		query string
+		args  []any
+	}{
+		{`INSERT INTO teams(id,slug,name,description,owner_user_id,principal_user_id,billing_timezone,billing_mode,overage_policy) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'block')`, []any{teamID, input.Slug, input.Name, input.Description, actor, principal, timezone, mode}},
+		{`INSERT INTO team_principals(user_id,team_id) VALUES($1,$2)`, []any{principal, teamID}},
+		{`INSERT INTO team_members(team_id,user_id,role) VALUES($1,$2,'owner')`, []any{teamID, actor}},
+	} {
+		if _, err := tx.ExecContext(ctx, statement.query, statement.args...); err != nil {
+			return 0, err
+		}
+	}
+	if err := teamAudit(ctx, tx, teamID, actor, "team.create", "team", teamID); err != nil {
+		return 0, err
+	}
+	return teamID, nil
 }
 
 func teamJSONRows(ctx context.Context, q teamQueryer, query string, args ...any) ([]json.RawMessage, error) {
@@ -219,6 +243,24 @@ func (r *TeamWorkspaceRepository) Update(ctx context.Context, teamID, actor int6
 		}
 		if a.status != "active" {
 			return service.ErrTeamInactive
+		}
+		if input.MaxMembers != nil {
+			now, err := teamSubscriptionNow(ctx, tx)
+			if err != nil {
+				return err
+			}
+			active, err := AdvanceTeamSubscriptionCyclesTx(ctx, tx, teamID, now)
+			if err != nil {
+				return err
+			}
+			var minimum int
+			if err = tx.QueryRowContext(ctx, `SELECT GREATEST(COALESCE((SELECT seat_count FROM team_subscription_cycles WHERE id=$2),0),
+    (SELECT COUNT(*) FROM team_members WHERE team_id=$1 AND status<>'removed'))`, teamID, active).Scan(&minimum); err != nil {
+				return err
+			}
+			if *input.MaxMembers < minimum {
+				return service.ErrTeamSeatLimit
+			}
 		}
 		var models []byte
 		var profile []byte

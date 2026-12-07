@@ -290,6 +290,7 @@ func usageRecordContext(parent context.Context, base context.Context) context.Co
 	if parent == nil {
 		return base
 	}
+	base = service.WithInflightReservation(base, service.InflightReservationFromContext(parent))
 	if service.RequiresPermanentMeteredBalance(parent) {
 		base = service.WithPermanentMediaFunding(base)
 	}
@@ -3103,6 +3104,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	}
 	attemptedTurn := 0
 	var completedLogicalTurns atomic.Int64
+	var partialTeamUsageTurn atomic.Int64
 	var attemptBaseTurn atomic.Int64
 	logicalTurn := func(turn int) int {
 		return int(attemptBaseTurn.Load()) + turn
@@ -3748,7 +3750,15 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					turnErr,
 				)
 				if turnErr != nil {
-					if result == nil || (!openAIWSCanBillObservedUsage(turnErr) && result.ImageCount <= 0) {
+					reservation := service.InflightReservationFromContext(turnCtx)
+					teamUsageObserved := reservation.TeamFundingToken() != "" && result != nil && (result.Usage != (service.OpenAIUsage{}) || result.ImageCount > 0 || result.WebSearchCalls > 0)
+					if teamUsageObserved {
+						partialTeamUsageTurn.Store(int64(lt))
+					}
+					if result == nil || (!openAIWSCanBillObservedUsage(turnErr) && !teamUsageObserved && result.ImageCount <= 0) {
+						if !cyberMarked && !service.OpenAIWSTurnRejectedWithoutUsage(turnErr) {
+							reservation.RetainTeamFundingUntilExpiry()
+						}
 						return
 					}
 					// cyber 命中时该 turn 的用量已由 recordCyberPolicyIfMarked(forwardErrored=true)
@@ -3893,6 +3903,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				_, releasePrior := turnInflight.Take(firstLogicalTurn, ctx)
 				releasePrior()
+				if err := h.billingCacheService.CheckTeamFallbackBilling(ctx, latest, service.QuotaPlatform(ctx, latest)); err != nil {
+					_, _, message, _ := billingErrorDetails(err)
+					closeClientWS(coderws.StatusPolicyViolation, message)
+					return
+				}
 				attemptKey = latest
 				attemptModel = models.candidates[0]
 				turnBillingAPIKeys.set(firstLogicalTurn, latest)
@@ -3913,6 +3928,15 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				reqLog.Info("openai.websocket_ingress_closed", zap.Int64("account_id", account.ID))
 				return
 			}
+			// Some exits happen before AfterTurn is invoked. Keep any ambiguous
+			// upstream attempt leased rather than making its funds reusable early.
+			if apiKey.IsSeatSubscriptionKey() {
+				pendingCtx, done := turnInflight.Take(int(completedLogicalTurns.Load())+1, ctx)
+				if !service.OpenAIWSTurnRejectedWithoutUsage(err) {
+					service.InflightReservationFromContext(pendingCtx).RetainTeamFundingUntilExpiry()
+				}
+				done()
+			}
 			if service.IsOpenAIWSSessionPreemptedError(err) {
 				// The upstream owner settles before the session sends its retry close.
 				reqLog.Info("openai.websocket_ingress_preempted", zap.Int64("account_id", account.ID))
@@ -3920,6 +3944,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			}
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
+				if partialTeamUsageTurn.Load() == completedLogicalTurns.Load()+1 {
+					closeOpenAIWSFailoverExhausted(c, wsConn, failoverErr)
+					return
+				}
 				retryPayload, retryCurrentTurn := service.OpenAIWSCurrentTurnRetryPayload(err)
 				nextAttemptMessage, retrySafe := openAIWSNextAttemptMessage(wsAttemptMessage, retryPayload, retryCurrentTurn)
 				if !retrySafe {
@@ -4216,6 +4244,10 @@ func getContextInt64(c *gin.Context, key string) (int64, bool) {
 }
 
 func (h *OpenAIGatewayHandler) submitUsageRecordTask(parent context.Context, task service.UsageRecordTask) {
+	if service.MandatoryTeamUsage(parent) {
+		h.submitMandatoryUsageRecordTask(parent, task)
+		return
+	}
 	if task == nil {
 		return
 	}
@@ -4806,7 +4838,7 @@ func (h *OpenAIGatewayHandler) rejectCodexWebSocketFundingError(
 	if c == nil || c.Request == nil || apiKey == nil || apiKey.User == nil {
 		return false
 	}
-	err := h.billingCacheService.CheckFundingEligibility(c.Request.Context(), apiKey.User, apiKey.Group, subscription)
+	err := h.billingCacheService.CheckFundingEligibility(c.Request.Context(), apiKey.User, apiKey.Group, subscription, apiKey)
 	if err == nil {
 		return false
 	}

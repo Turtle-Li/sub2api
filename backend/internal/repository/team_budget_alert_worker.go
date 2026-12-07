@@ -37,10 +37,17 @@ func (w *TeamBudgetAlertWorker) run(ctx context.Context) {
 	defer close(w.done)
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
+	maintenance := time.NewTicker(time.Minute)
+	defer maintenance.Stop()
+	subscriptions := NewTeamWorkspaceRepository(w.db, nil, nil)
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-maintenance.C:
+			if err := subscriptions.maintainTeamSubscriptions(ctx); err != nil && ctx.Err() == nil {
+				slog.Warn("team subscription maintenance failed", "error", err)
+			}
 		case <-ticker.C:
 			if !runtimegate.SharedWorkAllowed() {
 				continue

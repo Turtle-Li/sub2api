@@ -31,8 +31,9 @@ type User struct {
 	RestrictPublicGroups bool
 	// CanCreateTeam controls whether a regular user is allowed to create new
 	// team workspaces. Site admins are always allowed.
-	CanCreateTeam bool
-	TokenVersion  int64 // Incremented on password change to invalidate existing tokens
+	CanCreateTeam           bool
+	TeamCreationBillingMode string
+	TokenVersion            int64 // Incremented on password change to invalidate existing tokens
 	// TokenVersionResolved indicates TokenVersion already contains the fingerprint-derived
 	// value expected in JWT claims and refresh-token state.
 	TokenVersionResolved bool
@@ -76,6 +77,13 @@ type User struct {
 	Subscriptions []UserSubscription
 
 	MembershipLevel int `json:"-"` // admin list projection only, never part of an auth snapshot
+}
+
+func (u *User) EffectiveTeamCreationBillingMode() string {
+	if u.TeamCreationBillingMode == TeamBillingSeat {
+		return TeamBillingSeat
+	}
+	return TeamBillingBalance
 }
 
 func (u *User) IsAdmin() bool {

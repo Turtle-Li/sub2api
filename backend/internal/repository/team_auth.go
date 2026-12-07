@@ -43,7 +43,14 @@ func (r *apiKeyRepository) attachTeamSnapshot(ctx context.Context, key *service.
 	}
 	rows, err := r.sql.QueryContext(ctx, `SELECT p.team_id, b.team_id,
 		CASE WHEN t.id IS NULL OR b.api_key_id IS NULL THEN NULL ELSE jsonb_build_object(
-		 'team_id',t.id,'team_status',CASE WHEN t.deleted_at IS NULL THEN t.status ELSE 'archived' END,
+		 'billing_mode',t.billing_mode,'overage_policy',t.overage_policy,'policy_version',t.subscription_policy_version,
+   'subscription_currency',CASE WHEN t.billing_mode='seat_subscription' THEN `+teamSubscriptionCurrency+` END,
+   'active_cycle',CASE WHEN c.id IS NOT NULL THEN jsonb_build_object('id',c.id,'expires_at',c.expires_at) END,
+   'active_seat',CASE WHEN s.id IS NOT NULL THEN jsonb_build_object('id',s.id,'seat_no',s.seat_no,'assignment_version',s.assignment_version,
+      'quota_limit',s.quota_limit::text,'used_amount',s.used_amount::text,'reserved_amount',s.reserved_amount::text,
+      'remaining_amount',GREATEST(0,s.quota_limit-s.used_amount-s.reserved_amount)::numeric(20,8)::text) END,
+   'had_expired_seat',CASE WHEN t.billing_mode='seat_subscription' AND c.id IS NULL THEN `+teamHadExpiredSeatSQL+` ELSE FALSE END,
+   'team_id',t.id,'team_status',CASE WHEN t.deleted_at IS NULL THEN t.status ELSE 'archived' END,
 		 'billing_timezone',t.billing_timezone,'pending_billing_timezone',t.pending_billing_timezone,
 		 'timezone_effective_at',t.timezone_effective_at,'low_balance_alert_threshold',t.low_balance_alert_threshold,
 		 'member_user_id',b.member_user_id,'member_user_status',u.status,'member_status',m.status,'member_role',m.role,
@@ -58,7 +65,9 @@ func (r *apiKeyRepository) attachTeamSnapshot(ctx context.Context, key *service.
 		LEFT JOIN team_api_key_bindings b ON b.api_key_id=q.api_key_id
 		LEFT JOIN teams t ON t.id=p.team_id AND t.id=b.team_id AND t.principal_user_id=q.user_id
 		LEFT JOIN team_members m ON m.team_id=t.id AND m.user_id=b.member_user_id
-		LEFT JOIN users u ON u.id=b.member_user_id AND u.deleted_at IS NULL`, key.UserID, key.ID)
+		LEFT JOIN team_subscription_cycles c ON c.team_id=t.id AND `+teamSubscriptionCurrent+`
+  LEFT JOIN team_subscription_seats s ON s.cycle_id=c.id AND s.assigned_user_id=b.member_user_id AND b.key_scope='member'
+  LEFT JOIN users u ON u.id=b.member_user_id AND u.deleted_at IS NULL`, key.UserID, key.ID)
 	if err != nil {
 		return fmt.Errorf("classify API key ownership: %w", err)
 	}

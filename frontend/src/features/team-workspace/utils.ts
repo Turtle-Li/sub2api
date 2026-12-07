@@ -70,6 +70,15 @@ export function extractTeamErrorMessage(err: unknown, fallback = '操作失败')
     if (reason === 'TEAM_INVITATION_INVALID') return '邀请链接无效、已过期、名额已满，或当前登录邮箱与受邀邮箱不匹配。'
     if (reason === 'TEAM_IDEMPOTENCY_CONFLICT') return '请勿重复提交，刷新后重试。'
     if (reason === 'TEAM_DELETE_NOT_EMPTY') return '仅支持删除无其他成员、零余额且无账务/使用记录的空团队，非空团队请使用归档。'
+    if (reason === 'TEAM_REDEEM_CODE_USE_WORKSPACE') return '这是企业团队兑换码（TM-），请前往「团队工作区」核销。'
+    if (reason === 'TEAM_REDEEM_CODE_UNAVAILABLE') return '兑换码不存在、已失效或当前无权使用。'
+    if (reason === 'TEAM_REDEEM_CODE_USED') return '该兑换码已被使用。'
+    if (reason === 'TEAM_REDEEM_RATE_LIMITED') return '兑换尝试过于频繁，请稍后再试。'
+    if (reason === 'TEAM_SUBSCRIPTION_NO_ACTIVE_CYCLE') return '当前团队暂无生效中的订阅周期，请先开通或续期席位订阅。'
+    if (reason === 'TEAM_SUBSCRIPTION_CYCLE_CHANGED') return '团队当前订阅周期刚刚发生变化，请重新校验预览后再确认提交。'
+    if (reason === 'TEAM_SEAT_ALREADY_ASSIGNED') return '该成员在当前周期已绑定其他席位，同一成员单期仅可持有 1 个席位。'
+    if (reason === 'TEAM_SEAT_LIMIT_EXCEEDED') return '增购后总席位数超过上限（1000）。'
+    if (reason === 'TEAM_SEAT_SUBSCRIPTION_DISABLED') return '站点尚未开启企业席位订阅写入开关，请联系站长开启。'
     if (msg) return msg
   }
   return fallback
@@ -241,3 +250,80 @@ export function formatDateTime(value?: string | null): string {
   if (Number.isNaN(d.getTime())) return value
   return d.toLocaleString()
 }
+
+export function isEnterpriseTeamRedeemCode(raw?: string | null): boolean {
+  return (raw || '').trim().toUpperCase().startsWith('TM-')
+}
+
+export function currencySymbol(currency?: string | null): string {
+  const code = (currency || 'USD').trim().toUpperCase()
+  if (code === 'CNY' || code === 'RMB') return '¥'
+  if (code === 'EUR') return '€'
+  return '$'
+}
+
+export function formatDecimalCredit(
+  value?: string | number | null,
+  currency?: string | null,
+  digits = 2
+): string {
+  const num = Number(value ?? 0)
+  const prefix = currency ? currencySymbol(currency) : ''
+  if (!Number.isFinite(num)) return `${prefix}0.00`
+  const abs = Math.abs(num)
+  const resolvedDigits = abs > 0 && abs < 0.01 ? 4 : digits
+  const formatted = num.toLocaleString(undefined, {
+    minimumFractionDigits: resolvedDigits,
+    maximumFractionDigits: Math.max(resolvedDigits, 4),
+  })
+  return `${prefix}${formatted}`
+}
+
+export function formatRemainingCountdown(expiresAt?: string | null, locale?: string): string {
+  if (!expiresAt) return '—'
+  const target = new Date(expiresAt).getTime()
+  if (Number.isNaN(target)) return '—'
+  const isEn = (locale || '').toLowerCase().startsWith('en')
+  const diffMs = target - Date.now()
+  if (diffMs <= 0) return isEn ? 'Expired' : '已到期'
+  const totalMinutes = Math.floor(diffMs / 60_000)
+  const days = Math.floor(totalMinutes / (24 * 60))
+  const hours = Math.floor((totalMinutes % (24 * 60)) / 60)
+  const minutes = totalMinutes % 60
+  if (days > 0) return isEn ? `${days}d ${hours}h` : `${days}天 ${hours}小时`
+  if (hours > 0) return isEn ? `${hours}h ${minutes}m` : `${hours}小时 ${minutes}分钟`
+  return isEn ? `${Math.max(1, minutes)}m` : `${Math.max(1, minutes)}分钟`
+}
+
+export function roundRateMultiplier(value: number): number {
+  return Math.round(value * 1_000_000) / 1_000_000
+}
+
+export function computeQuotaProgress(
+  used?: string | number | null,
+  reserved?: string | number | null,
+  limit?: string | number | null
+) {
+  const safeLimit = Number(limit ?? 0)
+  const safeUsed = Math.max(0, Number(used ?? 0))
+  const safeReserved = Math.max(0, Number(reserved ?? 0))
+  if (!Number.isFinite(safeLimit) || safeLimit <= 0) {
+    return { usedPct: 0, reservedPct: 0, totalPct: 0, tone: 'neutral' as const }
+  }
+  const usedPct = Math.min(100, (safeUsed / safeLimit) * 100)
+  const reservedPct = Math.min(100 - usedPct, (safeReserved / safeLimit) * 100)
+  const totalPct = Math.min(100, ((safeUsed + safeReserved) / safeLimit) * 100)
+  const tone = totalPct >= 100 ? ('danger' as const) : totalPct >= 80 ? ('warning' as const) : ('normal' as const)
+  return { usedPct, reservedPct, totalPct, tone }
+}
+
+export const COMMON_BILLING_TIMEZONES = [
+  'Asia/Shanghai',
+  'UTC',
+  'Asia/Hong_Kong',
+  'Asia/Singapore',
+  'Asia/Tokyo',
+  'America/Los_Angeles',
+  'America/New_York',
+  'Europe/London',
+] as const

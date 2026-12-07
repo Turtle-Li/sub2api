@@ -47,6 +47,13 @@ func (r *userGroupRateResolver) Resolve(ctx context.Context, userID, groupID int
 	}
 
 	key := fmt.Sprintf("%d:%d", userID, groupID)
+	if versioned, ok := r.repo.(interface{ UserGroupRateRevision(int64) uint64 }); ok {
+		if revision := versioned.UserGroupRateRevision(userID); revision != 0 {
+			// A pre-invalidation lookup may finish later; its result only fills
+			// the old cache key and cannot be shared with new requests.
+			key = fmt.Sprintf("%s:%d", key, revision)
+		}
+	}
 	if r.cache != nil {
 		if cached, ok := r.cache.Get(key); ok {
 			if multiplier, castOK := cached.(float64); castOK {

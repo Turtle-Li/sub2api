@@ -380,6 +380,7 @@ export const useAppStore = defineStore('app', () => {
         service_quota_enabled: false,
         affiliate_enabled: false,
         team_workspace_enabled: false,
+        team_seat_subscription_enabled: false,
         allow_user_view_error_requests: false,
         pricing_currency: {
           settlement_currency: 'USD',

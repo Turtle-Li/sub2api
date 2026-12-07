@@ -160,7 +160,7 @@ func reserveInflightBalanceCtx(
 	if !priced && billing.InflightReservationFailClosedOnUnpriced() {
 		return ctx, inflightNoop, service.ErrInsufficientBalance
 	}
-	if estimate <= 0 {
+	if estimate <= 0 && apiKey.Team == nil {
 		return ctx, inflightNoop, nil
 	}
 	res, err := billing.ReserveGatewayInflight(ctx, apiKey, subscription, estimate)
@@ -170,7 +170,15 @@ func reserveInflightBalanceCtx(
 	if res == nil {
 		return ctx, inflightNoop, nil
 	}
-	return service.WithInflightReservation(ctx, res), res.HandlerDone, nil
+	if apiKey.Team != nil {
+		ctx = service.WithMandatoryTeamUsage(ctx)
+	}
+	return service.WithInflightReservation(ctx, res), func() {
+		if ctx.Err() != nil {
+			res.RetainTeamFundingUntilExpiry()
+		}
+		res.HandlerDone()
+	}, nil
 }
 
 // grokMediaInflightEstimate 媒体生成请求的估算输入；状态/内容查询返回空模型（不预留：

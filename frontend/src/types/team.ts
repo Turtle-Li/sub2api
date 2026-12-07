@@ -9,6 +9,12 @@ export type TeamKeyBindingStatus = 'active' | 'suspended' | 'revoked'
 export type TeamProjectStatus = 'active' | 'archived'
 export type TeamReportDimension = 'member' | 'api_key' | 'project' | 'cost_center' | 'model' | 'group'
 
+export type TeamBillingMode = 'balance' | 'seat_subscription'
+export type TeamOveragePolicy = 'block' | 'overage_pool' | 'fallback_balance'
+export type TeamRedeemCodeAction = 'seat_subscription' | 'add_seats' | 'topup_pool'
+export type TeamRedeemCodeStatus = 'unused' | 'used' | 'disabled' | 'expired'
+export type TeamSubscriptionCycleStatus = 'scheduled' | 'active' | 'expired' | 'revoked'
+
 export interface TeamInvoiceProfile {
   title_type?: 'personal' | 'enterprise' | string
   title?: string
@@ -48,9 +54,13 @@ export interface Team {
   allowed_group_ids?: number[]
   exclusive_group_ids?: number[]
   group_rate_multipliers?: Record<string, number>
+  group_rate_factor?: number | null
   can_delete?: boolean
   allowed_models?: string[]
   invoice_profile?: TeamInvoiceProfile
+  billing_mode?: TeamBillingMode
+  overage_policy?: TeamOveragePolicy | null
+  subscription_summary?: TeamSubscriptionSummary | null
 }
 
 export interface TeamAvailableGroup {
@@ -60,6 +70,7 @@ export interface TeamAvailableGroup {
   platform: string
   rate_multiplier: number
   team_rate_multiplier?: number | null
+  team_group_rate_factor?: number | null
   effective_rate_multiplier: number
   is_exclusive: boolean
   subscription_type: string
@@ -113,6 +124,7 @@ export interface TeamMember {
   removed_at: string | null
   created_at: string
   updated_at: string
+  seat?: TeamSubscriptionSeat | null
 }
 
 export interface TeamMemberPatchRequest {
@@ -359,4 +371,249 @@ export interface TeamItemsResponse<T> {
 
 export interface TeamOkResponse {
   ok: boolean
+}
+
+// ===== Seat Subscriptions & Enterprise Redeem Codes (v2.0 Contract) =====
+
+export interface TeamSubscriptionPool {
+  quota: string
+  used: string
+  reserved: string
+  remaining: string
+}
+
+export interface TeamSubscriptionCycle {
+  id: number
+  cycle_no: number
+  status: TeamSubscriptionCycleStatus
+  starts_at: string
+  expires_at: string
+  cycle_days: number
+  seat_count: number | null
+  assigned_seat_count: number | null
+  default_seat_quota: string | null
+  pool: TeamSubscriptionPool | null
+  settled_at: string | null
+}
+
+export interface TeamSubscriptionSeat {
+  id: number
+  cycle_id: number
+  seat_no: number
+  assigned_user_id: number | null
+  assigned_email?: string | null
+  assigned_username?: string | null
+  assignment_version: number
+  quota_limit: string
+  used_amount: string
+  reserved_amount: string
+  remaining_amount: string
+  expires_at: string
+}
+
+export interface TeamSubscriptionView {
+  team_id: number
+  currency: string
+  billing_mode: TeamBillingMode
+  overage_policy: TeamOveragePolicy | null
+  policy_version: number | null
+  active_cycle: TeamSubscriptionCycle | null
+  scheduled_cycles: TeamSubscriptionCycle[]
+  recent_cycles: TeamSubscriptionCycle[]
+  seats: TeamSubscriptionSeat[]
+  my_seat: TeamSubscriptionSeat | null
+}
+
+export interface TeamSubscriptionSummary {
+  currency: string
+  active_cycle_id: number | null
+  expires_at: string | null
+  seat_count: number
+  assigned_seat_count: number
+  default_seat_quota: string | null
+  overage_pool_quota: string | null
+  overage_pool_used: string | null
+  overage_pool_remaining: string | null
+  scheduled_cycle_count: number
+}
+
+export interface TeamSubscriptionLedgerEntry {
+  id: number
+  cycle_id: number | null
+  seat_id: number | null
+  entry_type:
+    | 'cycle_activated'
+    | 'cycle_scheduled'
+    | 'cycle_expired'
+    | 'cycle_revoked'
+    | 'seats_added'
+    | 'seat_assigned'
+    | 'seat_unassigned'
+    | 'pool_topup'
+    | 'policy_updated'
+    | string
+  amount: string
+  actor_user_id: number | null
+  ref_type: string
+  ref_id: string
+  created_at: string
+  metadata: Record<string, unknown>
+}
+
+export interface TeamSubscriptionLedgerResponse {
+  items: TeamSubscriptionLedgerEntry[]
+  next_after: number | null
+}
+
+export interface TeamRedeemCodePreview {
+  code_action: TeamRedeemCodeAction
+  seat_count: number | null
+  per_seat_quota: string | null
+  cycle_days: number | null
+  cycle_count: number | null
+  pool_quota: string | null
+  currency: string
+  expires_at: string | null
+  allow_create_team: boolean
+  can_redeem: boolean
+  reason: string | null
+  expected_cycle_id: number | null
+}
+
+export interface TeamSubscriptionReceipt {
+  code_action: TeamRedeemCodeAction
+  affected_cycle_ids: number[]
+}
+
+export interface TeamRedeemCreateTeamRequest {
+  code: string
+  slug: string
+  name: string
+  description: string
+  billing_timezone: string
+}
+
+export interface TeamRedeemCreateTeamResponse {
+  team: Team
+  subscription: TeamSubscriptionView
+  receipt: TeamSubscriptionReceipt
+}
+
+export interface TeamSubscriptionRedeemRequest {
+  code: string
+  expected_cycle_id?: number
+}
+
+export interface TeamSubscriptionRedeemResponse {
+  subscription: TeamSubscriptionView
+  receipt: TeamSubscriptionReceipt
+}
+
+export interface TeamSubscriptionPolicyPatchRequest {
+  overage_policy: TeamOveragePolicy
+  expected_policy_version: number
+}
+
+export interface TeamSubscriptionPolicyPatchResponse {
+  billing_mode: TeamBillingMode
+  overage_policy: TeamOveragePolicy
+  policy_version: number
+}
+
+export interface TeamSeatAssignRequest {
+  user_id: number | null
+  expected_assignment_version: number
+}
+
+export interface TeamRedeemCode {
+  id: number
+  code?: string
+  code_hint: string
+  code_action: TeamRedeemCodeAction
+  status: TeamRedeemCodeStatus
+  seat_count: number | null
+  per_seat_quota: string | null
+  cycle_days: number | null
+  cycle_count: number | null
+  pool_quota: string | null
+  currency: string
+  allow_create_team: boolean
+  bind_team_id: number | null
+  expires_at: string | null
+  used_by_team_id: number | null
+  used_by_user_id: number | null
+  used_at: string | null
+  notes: string
+  created_by_user_id: number
+  created_at: string
+  updated_at: string
+}
+
+export interface TeamRedeemCodeListParams {
+  status?: TeamRedeemCodeStatus | ''
+  code_action?: TeamRedeemCodeAction | ''
+  search?: string
+  page?: number
+  page_size?: number
+}
+
+export interface TeamRedeemCodeListResponse {
+  items: TeamRedeemCode[]
+  total: number
+  page: number
+  page_size: number
+  pages: number
+}
+
+export interface TeamRedeemCodeCreateRequest {
+  count: number
+  code_action: TeamRedeemCodeAction
+  seat_count?: number
+  per_seat_quota?: string
+  cycle_days?: number
+  cycle_count?: number
+  pool_quota?: string
+  allow_create_team?: boolean
+  bind_team_id?: number
+  expires_at?: string
+  notes?: string
+  idempotency_key: string
+}
+
+export interface TeamRedeemCodePatchRequest {
+  status?: 'unused' | 'disabled'
+  expires_at?: string | null
+  notes?: string
+}
+
+export interface TeamAdminSubscriptionGrantRequest {
+  action: TeamRedeemCodeAction
+  seat_count?: number
+  per_seat_quota?: string
+  cycle_days?: number
+  cycle_count?: number
+  pool_quota?: string
+  expected_cycle_id?: number
+  reason: string
+  idempotency_key: string
+}
+
+export interface TeamAdminSubscriptionRevokeRequest {
+  reason: string
+  idempotency_key: string
+}
+
+export interface TeamAdminSubscriptionRevokeResponse {
+  cycle: TeamSubscriptionCycle
+  subscription: TeamSubscriptionView
+}
+
+export interface TeamAdminAllowedGroupsOptions {
+  group_rate_factor?: number
+  clear_group_rate_factor?: boolean
+}
+
+export interface TeamAdminBillingModeRequest {
+  billing_mode: TeamBillingMode
+  reason?: string
 }

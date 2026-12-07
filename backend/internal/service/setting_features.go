@@ -34,6 +34,14 @@ func (s *SettingService) IsTeamWorkspaceEnabled(ctx context.Context) bool {
 	return err == nil && value == "true"
 }
 
+func (s *SettingService) IsTeamSeatSubscriptionEnabled(ctx context.Context) bool {
+	if s == nil || s.settingRepo == nil {
+		return false
+	}
+	value, err := s.settingRepo.GetValue(ctx, SettingKeyTeamSeatSubscriptionEnabled)
+	return err == nil && value == "true"
+}
+
 // IsEmailVerifyEnabled 检查是否开启邮件验证
 func (s *SettingService) IsEmailVerifyEnabled(ctx context.Context) bool {
 	value, err := s.settingRepo.GetValue(ctx, SettingKeyEmailVerifyEnabled)

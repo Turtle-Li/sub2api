@@ -15,6 +15,15 @@
           <RouterLink to="/teams/join" class="btn btn-secondary btn-sm">
             {{ t('team.empty.joinBtn') }}
           </RouterLink>
+          <button
+            v-if="subscriptionWritesEnabled"
+            type="button"
+            class="btn btn-secondary btn-sm"
+            data-test="header-redeem-create-team-btn"
+            @click="openRedeemCreateModal()"
+          >
+            {{ t('team.subscription.redeemCreateBtn') }}
+          </button>
           <div
             class="group/create relative inline-flex"
             :class="{ 'cursor-not-allowed': createTeamDisabled }"
@@ -114,6 +123,15 @@
                 <div class="absolute left-1/2 top-full -translate-x-1/2 border-4 border-transparent border-t-gray-900 dark:border-t-dark-600" />
               </div>
             </div>
+            <button
+              v-if="subscriptionWritesEnabled"
+              type="button"
+              class="btn btn-primary px-5 py-2.5"
+              data-test="empty-redeem-create-team-btn"
+              @click="openRedeemCreateModal()"
+            >
+              {{ t('team.subscription.redeemCreateBtn') }}
+            </button>
             <RouterLink to="/teams/join" class="btn btn-secondary px-5 py-2.5">
               {{ t('team.empty.joinBtn') }}
             </RouterLink>
@@ -194,7 +212,9 @@
           :wallet="wallet"
           :members="members"
           :available-groups="availableGroups"
+          :subscription="subscription"
           :writes-enabled="writesEnabled"
+          :subscription-writes-enabled="subscriptionWritesEnabled"
           @navigate-billing="handleNavigateBilling"
           @navigate-invite="handleNavigateInvite"
         />
@@ -204,9 +224,11 @@
           :team="activeTeam"
           :members="members"
           :available-groups="availableGroups"
+          :subscription="subscription"
           :writes-enabled="writesEnabled"
           :open-invite-nonce="openInviteNonce"
           @refresh="refreshActiveTeam"
+          @manage-seats="activeTab = 'billing'"
         />
 
         <TeamKeysTab
@@ -232,10 +254,15 @@
           v-else-if="activeTab === 'billing' && isManager"
           :team="activeTeam"
           :wallet="wallet"
+          :members="members"
+          :subscription="subscription"
           :writes-enabled="writesEnabled"
+          :subscription-writes-enabled="subscriptionWritesEnabled"
           :initial-action="billingInitialAction"
+          :initial-redeem-code="pendingTeamRedeemCode"
           @refresh-wallet="refreshActiveTeam"
           @clear-initial-action="billingInitialAction = null"
+          @clear-redeem-code="pendingTeamRedeemCode = ''"
         />
 
         <TeamSettingsTab
@@ -250,6 +277,13 @@
       <!-- Create Team Workspace Modal -->
       <BaseDialog :show="showCreateModal" :title="t('team.createModal.title')" width="normal" @close="showCreateModal = false">
         <form id="create-team-form" class="space-y-4" @submit.prevent="submitCreateTeam">
+          <div
+            v-if="assignedCreationBillingMode === 'seat_subscription'"
+            data-test="assigned-seat-plan-banner"
+            class="rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 text-xs leading-5 text-indigo-800 dark:border-indigo-900/60 dark:bg-indigo-950/30 dark:text-indigo-200"
+          >
+            {{ t('team.createModal.assignedSeatPlanHint') }}
+          </div>
           <div>
             <label class="input-label">{{ t('team.createModal.name') }}</label>
             <input
@@ -289,6 +323,15 @@
           </div>
         </template>
       </BaseDialog>
+
+      <!-- Redeem Enterprise Code to Create & Activate Team -->
+      <TeamRedeemCodeDialog
+        :show="showRedeemCreateModal"
+        mode="create-team"
+        :initial-code="pendingCreateRedeemCode"
+        @close="handleCloseRedeemCreateModal"
+        @created="handleRedeemCreatedTeam"
+      />
     </div>
   </AppLayout>
 </template>
@@ -302,7 +345,15 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import { teamAPI } from '@/api/team'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
-import type { Team, TeamAvailableGroup, TeamMember, TeamProject, TeamWallet } from '@/types/team'
+import type {
+  Team,
+  TeamAvailableGroup,
+  TeamMember,
+  TeamProject,
+  TeamRedeemCreateTeamResponse,
+  TeamSubscriptionView,
+  TeamWallet,
+} from '@/types/team'
 import TeamSwitcherDropdown from '@/features/team-workspace/components/TeamSwitcherDropdown.vue'
 import TeamOverviewTab from '@/features/team-workspace/components/TeamOverviewTab.vue'
 import TeamMembersTab from '@/features/team-workspace/components/TeamMembersTab.vue'
@@ -310,7 +361,10 @@ import TeamKeysTab from '@/features/team-workspace/components/TeamKeysTab.vue'
 import TeamProjectsReportsTab from '@/features/team-workspace/components/TeamProjectsReportsTab.vue'
 import TeamBillingTab from '@/features/team-workspace/components/TeamBillingTab.vue'
 import TeamSettingsTab from '@/features/team-workspace/components/TeamSettingsTab.vue'
+import TeamRedeemCodeDialog from '@/features/team-workspace/components/TeamRedeemCodeDialog.vue'
 import { extractTeamErrorMessage, isTeamManagerRole } from '@/features/team-workspace/utils'
+
+const PENDING_TEAM_REDEEM_STORAGE_KEY = 'sub2_pending_team_redeem_code'
 
 type TabId = 'overview' | 'members' | 'keys' | 'reports' | 'billing' | 'settings'
 
@@ -321,6 +375,12 @@ const appStore = useAppStore()
 const authStore = useAuthStore()
 
 const writesEnabled = computed(() => appStore.cachedPublicSettings?.team_workspace_enabled === true)
+const subscriptionWritesEnabled = computed(
+  () => writesEnabled.value && appStore.cachedPublicSettings?.team_seat_subscription_enabled === true
+)
+const assignedCreationBillingMode = computed<'balance' | 'seat_subscription'>(() =>
+  authStore.user?.team_creation_billing_mode === 'seat_subscription' ? 'seat_subscription' : 'balance'
+)
 const canCreateTeam = computed(() => authStore.user?.role === 'admin' || authStore.user?.can_create_team === true)
 const createTeamDisabled = computed(() => !writesEnabled.value || !canCreateTeam.value)
 const showCreatePermissionTooltip = computed(() => writesEnabled.value && !canCreateTeam.value)
@@ -335,11 +395,12 @@ const teams = ref<Team[]>([])
 const selectedTeamId = ref<number>(0)
 const activeTeam = ref<Team | null>(null)
 const wallet = ref<TeamWallet | null>(null)
+const subscription = ref<TeamSubscriptionView | null>(null)
 const members = ref<TeamMember[]>([])
 const projects = ref<TeamProject[]>([])
 const availableGroups = ref<TeamAvailableGroup[]>([])
 const activeTab = ref<TabId>('overview')
-const billingInitialAction = ref<'recharge' | 'transfer' | null>(null)
+const billingInitialAction = ref<'recharge' | 'transfer' | 'redeem' | null>(null)
 const openInviteNonce = ref(0)
 
 const showCreateModal = ref(false)
@@ -349,6 +410,10 @@ const createForm = reactive({
   slug: '',
   description: '',
 })
+
+const showRedeemCreateModal = ref(false)
+const pendingCreateRedeemCode = ref('')
+const pendingTeamRedeemCode = ref('')
 
 const isManager = computed(() => isTeamManagerRole(activeTeam.value?.role))
 
@@ -368,7 +433,7 @@ const visibleTabs = computed(() => {
   return base
 })
 
-function handleNavigateBilling(action: 'recharge' | 'transfer') {
+function handleNavigateBilling(action: 'recharge' | 'transfer' | 'redeem') {
   billingInitialAction.value = action
   activeTab.value = 'billing'
 }
@@ -384,6 +449,24 @@ function openCreateModal() {
   createForm.slug = ''
   createForm.description = ''
   showCreateModal.value = true
+}
+
+function openRedeemCreateModal(initialCode = '') {
+  if (!subscriptionWritesEnabled.value) return
+  pendingCreateRedeemCode.value = initialCode
+  showRedeemCreateModal.value = true
+}
+
+function handleCloseRedeemCreateModal() {
+  showRedeemCreateModal.value = false
+  pendingCreateRedeemCode.value = ''
+}
+
+async function handleRedeemCreatedTeam(result: TeamRedeemCreateTeamResponse) {
+  showRedeemCreateModal.value = false
+  pendingCreateRedeemCode.value = ''
+  await loadTeams(result.team.id)
+  activeTab.value = 'billing'
 }
 
 async function submitCreateTeam() {
@@ -417,6 +500,7 @@ async function refreshActiveTeam() {
   if (!selectedTeamId.value) {
     activeTeam.value = null
     wallet.value = null
+    subscription.value = null
     members.value = []
     projects.value = []
     availableGroups.value = []
@@ -429,16 +513,18 @@ async function refreshActiveTeam() {
     if (!manager && (activeTab.value === 'billing' || activeTab.value === 'settings')) {
       activeTab.value = 'overview'
     }
-    const [mList, pList, gList, wData] = await Promise.all([
+    const [mList, pList, gList, wData, subData] = await Promise.all([
       teamAPI.listMembers(detail.id, { limit: 100 }),
       teamAPI.listProjects(detail.id, { limit: 100 }),
       teamAPI.listAvailableGroups(detail.id).catch(() => []),
       manager ? teamAPI.getWallet(detail.id).catch(() => null) : Promise.resolve(null),
+      teamAPI.getSubscription(detail.id).catch(() => null),
     ])
     members.value = mList
     projects.value = pList
     availableGroups.value = gList
     wallet.value = wData
+    subscription.value = subData
   } catch (err) {
     appStore.showError(extractTeamErrorMessage(err))
   }
@@ -489,6 +575,23 @@ onMounted(async () => {
     const nextQuery = { ...route.query }
     delete nextQuery.team
     await router.replace({ query: nextQuery }).catch(() => {})
+  }
+  if (typeof window !== 'undefined' && window.sessionStorage && subscriptionWritesEnabled.value) {
+    try {
+      const pending = (window.sessionStorage.getItem(PENDING_TEAM_REDEEM_STORAGE_KEY) || '').trim()
+      if (pending) {
+        window.sessionStorage.removeItem(PENDING_TEAM_REDEEM_STORAGE_KEY)
+        if (activeTeam.value && isManager.value && activeTeam.value.status === 'active') {
+          pendingTeamRedeemCode.value = pending
+          activeTab.value = 'billing'
+          billingInitialAction.value = 'redeem'
+        } else {
+          openRedeemCreateModal(pending)
+        }
+      }
+    } catch {
+      // Ignore storage access errors.
+    }
   }
 })
 </script>

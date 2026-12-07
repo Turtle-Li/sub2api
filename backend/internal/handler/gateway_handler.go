@@ -1880,8 +1880,16 @@ func (h *GatewayHandler) Usage(c *gin.Context) {
 			h.errorResponse(c, http.StatusServiceUnavailable, "BILLING_SERVICE_UNAVAILABLE", "团队预算暂不可用。")
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"mode": "team_budget", "planName": "团队工作区", "remaining": remaining,
-			"usage": usageData, "daily_usage": dailyUsage, "model_stats": modelStats})
+		payload := gin.H{"mode": "team_budget", "planName": "团队工作区", "remaining": remaining, "usage": usageData, "daily_usage": dailyUsage, "model_stats": modelStats}
+		if apiKey.IsSeatSubscriptionKey() {
+			sub, err := h.billingCacheService.ReadTeamSubscriptionUsage(ctx, apiKey)
+			if err != nil {
+				h.errorResponse(c, http.StatusServiceUnavailable, "BILLING_SERVICE_UNAVAILABLE", "团队订阅暂不可用。")
+				return
+			}
+			payload["subscription"] = sub
+		}
+		c.JSON(http.StatusOK, payload)
 		return
 	}
 
@@ -2822,7 +2830,7 @@ func billingErrorDetails(err error, contexts ...*gin.Context) (status int, code,
 		if errors.Is(err, service.ErrTeamInsufficientBalance) {
 			return http.StatusForbidden, "INSUFFICIENT_BALANCE", pkgerrors.Message(err), 0
 		}
-		return http.StatusTooManyRequests, "USAGE_LIMIT_EXCEEDED", pkgerrors.Message(err), 0
+		return pkgerrors.Code(err), "USAGE_LIMIT_EXCEEDED", pkgerrors.Message(err), 0
 	}
 	if errors.Is(err, service.ErrTeamBillingUnavailable) {
 		return http.StatusServiceUnavailable, "BILLING_SERVICE_UNAVAILABLE", pkgerrors.Message(err), 0
@@ -2940,6 +2948,10 @@ func (h *GatewayHandler) maybeLogCompatibilityFallbackMetrics(reqLog *zap.Logger
 }
 
 func (h *GatewayHandler) submitUsageRecordTask(parent context.Context, task service.UsageRecordTask) {
+	if service.MandatoryTeamUsage(parent) {
+		h.submitMandatoryUsageRecordTask(parent, task)
+		return
+	}
 	if task == nil {
 		return
 	}

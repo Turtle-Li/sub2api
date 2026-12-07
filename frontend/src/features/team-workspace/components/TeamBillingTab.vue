@@ -1,5 +1,17 @@
 <template>
   <div class="space-y-6">
+    <!-- Enterprise Seat Subscription Section -->
+    <TeamSubscriptionSection
+      :team="team"
+      :members="members || []"
+      :subscription="subscription ?? null"
+      :subscription-writes-enabled="Boolean(subscriptionWritesEnabled)"
+      :initial-redeem-code="initialRedeemCode"
+      :open-redeem-nonce="openRedeemNonce"
+      @refresh="emit('refresh-wallet')"
+      @clear-redeem-code="emit('clear-redeem-code')"
+    />
+
     <!-- Wallet Header Summary -->
     <div class="rounded-xl border border-gray-200 bg-white p-5 dark:border-dark-700 dark:bg-dark-800">
       <div class="flex flex-wrap items-center justify-between gap-4">
@@ -313,6 +325,7 @@ import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import InvoiceRequestDialog from '@/components/payment/InvoiceRequestDialog.vue'
 import InvoiceStatusBadge from '@/components/payment/InvoiceStatusBadge.vue'
+import TeamSubscriptionSection from './TeamSubscriptionSection.vue'
 import { paymentAPI } from '@/api/payment'
 import { teamAPI } from '@/api/team'
 import { useAppStore } from '@/stores/app'
@@ -322,7 +335,7 @@ import type {
   CreateOrderResult,
   PaymentOrder,
 } from '@/types/payment'
-import type { Team, TeamLedgerEntry, TeamWallet } from '@/types/team'
+import type { Team, TeamLedgerEntry, TeamMember, TeamSubscriptionView, TeamWallet } from '@/types/team'
 import {
   extractTeamErrorMessage,
   formatCredit,
@@ -334,14 +347,21 @@ import {
 const props = defineProps<{
   team: Team
   wallet: TeamWallet | null
+  members?: TeamMember[]
+  subscription?: TeamSubscriptionView | null
   writesEnabled: boolean
-  initialAction?: 'recharge' | 'transfer' | null
+  subscriptionWritesEnabled?: boolean
+  initialAction?: 'recharge' | 'transfer' | 'redeem' | null
+  initialRedeemCode?: string
 }>()
 
 const emit = defineEmits<{
   (event: 'refresh-wallet'): void
   (event: 'clear-initial-action'): void
+  (event: 'clear-redeem-code'): void
 }>()
+
+const openRedeemNonce = ref(0)
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -554,6 +574,7 @@ watch(
     if (!action) return
     if (action === 'recharge') void openRechargeModal()
     if (action === 'transfer' && isOwner.value) openTransferModal()
+    if (action === 'redeem') openRedeemNonce.value += 1
     emit('clear-initial-action')
   },
   { immediate: true }

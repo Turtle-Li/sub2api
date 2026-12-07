@@ -406,6 +406,12 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	}
 
 	cmd := buildUsageBillingCommand(requestID, usageLog, p)
+	if cmd != nil && cmd.TeamBilling != nil {
+		if reservation := InflightReservationFromContext(ctx); reservation != nil {
+			cmd.TeamBilling.HoldToken = reservation.TeamFundingToken()
+			cmd.TeamBilling.BalanceAdmittedAt = reservation.teamBalanceAt
+		}
+	}
 	if teamUsageCommand(p) && (cmd == nil || cmd.TeamBilling == nil || cmd.RequestID == "" || repo == nil || p.SimpleModeKeyRateLimitOnly || p.IsSubscriptionBill) {
 		return false, ErrTeamSettlementUnavailable
 	}
@@ -539,6 +545,13 @@ func syncBalanceCacheAfterDeduction(ctx context.Context, p *postUsageBillingPara
 	if p == nil || p.Cost == nil || p.User == nil || deps == nil || deps.billingCacheService == nil {
 		return
 	}
+	walletDebit := p.Cost.ActualCost
+	if result != nil && result.TeamSettlement != nil {
+		walletDebit = result.TeamSettlement.WalletDebited
+		if walletDebit <= 0 {
+			return
+		}
+	}
 	if result != nil && result.NewBalance != nil && (result.BonusBalanceChanged || deps.billingCacheService.balanceBelowEligibilityThreshold(*result.NewBalance)) {
 		if err := deps.billingCacheService.InvalidateUserBalanceWithFence(ctx, p.User.ID); err != nil {
 			slog.Warn("invalidate balance cache after deduction failed",
@@ -554,13 +567,13 @@ func syncBalanceCacheAfterDeduction(ctx context.Context, p *postUsageBillingPara
 		// 在途预留开启时同步扣减余额缓存：计费任务结束后才会释放预留，
 		// 必须保证此时准入读取的缓存余额已反映本次扣费，否则释放与扣减之间
 		// 仍存在「在途=0 且余额未扣」的窗口。本函数运行在计费 worker 中，不在请求热路径。
-		err := deps.billingCacheService.DeductBalanceCache(ctx, p.User.ID, p.Cost.ActualCost)
+		err := deps.billingCacheService.DeductBalanceCache(ctx, p.User.ID, walletDebit)
 		if err == nil {
 			return
 		}
 		logger.LegacyPrintf("service.gateway", "Warning: sync deduct balance cache failed for user %d, falling back to queue: %v", p.User.ID, err)
 	}
-	deps.billingCacheService.QueueDeductBalance(p.User.ID, p.Cost.ActualCost)
+	deps.billingCacheService.QueueDeductBalance(p.User.ID, walletDebit)
 }
 
 // notifyBalanceLow sends balance low notification after deduction.

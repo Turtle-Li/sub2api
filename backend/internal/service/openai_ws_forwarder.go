@@ -132,6 +132,29 @@ func OpenAIWSCurrentTurnRetryPayload(err error) ([]byte, bool) {
 	return append([]byte(nil), retryErr.retryPayload...), true
 }
 
+// OpenAIWSTurnRejectedWithoutUsage distinguishes definite rejections from
+// transport failures. No client output or a retryable status alone is not
+// proof that a provider did not accept the turn.
+func OpenAIWSTurnRejectedWithoutUsage(err error) bool {
+	var turnErr *openAIWSIngressTurnError
+	if errors.As(err, &turnErr) && (turnErr.stage == "normalize_input" || turnErr.stage == openAIWSIngressStagePreviousResponseNotFound) {
+		return true
+	}
+	var failover *UpstreamFailoverError
+	if !errors.As(err, &failover) || failover.ConnectionResetBeforeOutput {
+		return false
+	}
+	if failover.Stage == GatewayFailureStageAccountAuth || failover.Stage == GatewayFailureStageRequestCompatibility {
+		return true
+	}
+	switch failover.StatusCode {
+	case 400, 401, 402, 403, 404, 422, 429:
+		return len(failover.ResponseBody) > 0
+	default:
+		return false
+	}
+}
+
 func (e *openAIWSIngressTurnError) Error() string {
 	if e == nil {
 		return ""

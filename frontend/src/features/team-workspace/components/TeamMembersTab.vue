@@ -10,6 +10,15 @@
           </p>
         </div>
         <div class="flex items-center gap-2">
+          <button
+            v-if="isSeatMode && isManager"
+            type="button"
+            class="btn btn-secondary btn-sm"
+            data-test="members-manage-seats-btn"
+            @click="emit('manage-seats')"
+          >
+            {{ t('team.subscription.assignSeatBtn') }}
+          </button>
           <button type="button" class="btn btn-secondary btn-sm" @click="emit('refresh')">
             {{ t('team.common.refresh') }}
           </button>
@@ -48,6 +57,7 @@
               <th class="px-5 py-3">{{ t('team.members.memberCol') }}</th>
               <th class="px-4 py-3">{{ t('team.common.role') }}</th>
               <th class="px-4 py-3">{{ t('team.common.status') }}</th>
+              <th v-if="isSeatMode" class="px-4 py-3 min-w-[180px]">{{ t('team.subscription.seatNoCol') }} / 额度</th>
               <th class="px-4 py-3 min-w-[220px]">{{ t('team.members.budgetCol') }}</th>
               <th class="px-4 py-3">{{ t('team.members.limitsCol') }}</th>
               <th v-if="isManager" class="px-5 py-3 text-right">{{ t('team.common.actions') }}</th>
@@ -55,7 +65,7 @@
           </thead>
           <tbody class="divide-y divide-gray-100 dark:divide-dark-700">
             <tr v-if="members.length === 0">
-              <td :colspan="isManager ? 6 : 5" class="px-5 py-8 text-center text-xs text-gray-400">
+              <td :colspan="(isManager ? 6 : 5) + (isSeatMode ? 1 : 0)" class="px-5 py-8 text-center text-xs text-gray-400">
                 {{ t('team.common.noData') }}
               </td>
             </tr>
@@ -72,6 +82,27 @@
               <td class="px-4 py-3.5">
                 <span class="inline-flex rounded-full px-2 py-0.5 text-xs font-medium" :class="statusBadgeClass(m.status)">
                   {{ t(`team.status.${m.status}`) }}
+                </span>
+              </td>
+              <td v-if="isSeatMode" class="px-4 py-3.5 text-xs tabular-nums">
+                <template v-if="memberSeat(m)">
+                  <div class="flex items-center gap-1.5">
+                    <span class="inline-flex rounded-md bg-indigo-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300">
+                      #{{ memberSeat(m)!.seat_no }}
+                    </span>
+                    <span class="font-medium text-gray-900 dark:text-white">
+                      {{ formatDecimalCredit(memberSeat(m)!.remaining_amount, subCurrency) }}
+                    </span>
+                    <span class="text-gray-400">
+                      / {{ formatDecimalCredit(memberSeat(m)!.quota_limit, subCurrency) }}
+                    </span>
+                  </div>
+                  <p class="mt-1 text-[11px] text-gray-400">
+                    到期 {{ formatDateTime(memberSeat(m)!.expires_at) }}
+                  </p>
+                </template>
+                <span v-else class="inline-flex rounded-full bg-gray-100 px-2 py-0.5 text-[11px] text-gray-500 dark:bg-dark-700 dark:text-gray-400">
+                  {{ t('team.subscription.seatUnassignedLabel') }}
                 </span>
               </td>
               <td class="px-4 py-3.5 space-y-2">
@@ -493,6 +524,8 @@ import type {
   TeamInvitationCreated,
   TeamMember,
   TeamMemberPatchRequest,
+  TeamSubscriptionSeat,
+  TeamSubscriptionView,
 } from '@/types/team'
 import BudgetProgressBar from './BudgetProgressBar.vue'
 import {
@@ -500,6 +533,7 @@ import {
   buildInviteShareUrl,
   extractTeamErrorMessage,
   formatDateTime,
+  formatDecimalCredit,
   isTeamManagerRole,
   isTeamOwnerRole,
   parseCsvTokens,
@@ -517,11 +551,15 @@ const props = defineProps<{
   team: Team
   members: TeamMember[]
   availableGroups: TeamAvailableGroup[]
+  subscription?: TeamSubscriptionView | null
   writesEnabled: boolean
   openInviteNonce?: number
 }>()
 
-const emit = defineEmits<{ (event: 'refresh'): void }>()
+const emit = defineEmits<{
+  (event: 'refresh'): void
+  (event: 'manage-seats'): void
+}>()
 
 const { t, locale } = useI18n()
 const appStore = useAppStore()
@@ -529,6 +567,25 @@ const appStore = useAppStore()
 const isManager = computed(() => isTeamManagerRole(props.team.role))
 const isOwner = computed(() => isTeamOwnerRole(props.team.role))
 const canCreateInvite = computed(() => isManager.value && props.writesEnabled && props.team.status === 'active')
+const isSeatMode = computed(
+  () => (props.subscription?.billing_mode || props.team.billing_mode) === 'seat_subscription'
+)
+const subCurrency = computed(
+  () => props.subscription?.currency || props.team.subscription_summary?.currency || 'USD'
+)
+const seatByUserId = computed(() => {
+  const map = new Map<number, TeamSubscriptionSeat>()
+  for (const s of props.subscription?.seats || []) {
+    if (s.assigned_user_id != null) {
+      map.set(s.assigned_user_id, s)
+    }
+  }
+  return map
+})
+
+function memberSeat(m: TeamMember): TeamSubscriptionSeat | null {
+  return m.seat || seatByUserId.value.get(m.user_id) || null
+}
 
 const invitations = ref<TeamInvitation[]>([])
 const editingMember = ref<TeamMember | null>(null)

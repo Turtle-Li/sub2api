@@ -159,6 +159,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 	keys := []string{
 		SettingKeyRegistrationEnabled,
 		SettingKeyTeamWorkspaceEnabled,
+		SettingKeyTeamSeatSubscriptionEnabled,
 		SettingKeyEmailVerifyEnabled,
 		SettingKeyForceEmailOnThirdPartySignup,
 		SettingKeyRegistrationEmailSuffixWhitelist,
@@ -319,6 +320,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 	return &PublicSettings{
 		RegistrationEnabled:                 settings[SettingKeyRegistrationEnabled] == "true",
 		TeamWorkspaceEnabled:                settings[SettingKeyTeamWorkspaceEnabled] == "true",
+		TeamSeatSubscriptionEnabled:         settings[SettingKeyTeamSeatSubscriptionEnabled] == "true",
 		EmailVerifyEnabled:                  emailVerifyEnabled,
 		ForceEmailOnThirdPartySignup:        settings[SettingKeyForceEmailOnThirdPartySignup] == "true",
 		RegistrationEmailSuffixWhitelist:    registrationEmailSuffixWhitelist,
@@ -591,6 +593,7 @@ type PublicSettingsInjectionPayload struct {
 	PlaygroundEnabled                   bool                     `json:"playground_enabled"`
 	RegistrationEnabled                 bool                     `json:"registration_enabled"`
 	TeamWorkspaceEnabled                bool                     `json:"team_workspace_enabled"`
+	TeamSeatSubscriptionEnabled         bool                     `json:"team_seat_subscription_enabled"`
 	EmailVerifyEnabled                  bool                     `json:"email_verify_enabled"`
 	RegistrationEmailSuffixWhitelist    []string                 `json:"registration_email_suffix_whitelist"`
 	RegistrationEmailDomainQuotaEnabled bool                     `json:"registration_email_domain_quota_enabled"`
@@ -691,6 +694,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 	return &PublicSettingsInjectionPayload{
 		RegistrationEnabled:                 settings.RegistrationEnabled,
 		TeamWorkspaceEnabled:                settings.TeamWorkspaceEnabled,
+		TeamSeatSubscriptionEnabled:         settings.TeamSeatSubscriptionEnabled,
 		EmailVerifyEnabled:                  settings.EmailVerifyEnabled,
 		RegistrationEmailSuffixWhitelist:    settings.RegistrationEmailSuffixWhitelist,
 		RegistrationEmailDomainQuotaEnabled: settings.RegistrationEmailDomainQuotaEnabled,

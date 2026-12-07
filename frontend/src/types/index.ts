@@ -92,6 +92,7 @@ export interface User {
   concurrency: number // Allowed concurrent requests
   rpm_limit?: number // User-level RPM cap (0 = unlimited); effective as fallback when group has no rpm_limit
   can_create_team?: boolean // Enterprise permission to create team workspaces (admins always allowed)
+  team_creation_billing_mode?: 'balance' | 'seat_subscription' // Default billing mode assigned when this user creates a team
   status: 'active' | 'disabled' // Account status
   allowed_groups: number[] | null // Allowed group IDs (null = all non-exclusive groups)
   balance_notify_enabled: boolean
@@ -299,6 +300,8 @@ export interface PublicSettings {
   creative_canvas_enabled?: boolean
   /** Opt-in Team Workspace (shared team wallet, member/key/project budgets & attribution). */
   team_workspace_enabled?: boolean
+  /** Opt-in write gate for Team Seat Subscriptions & enterprise redeem codes. */
+  team_seat_subscription_enabled?: boolean
   /** Opt-in online text/coding LLM Playground workspace. */
   playground_enabled?: boolean
   model_plaza_enabled: boolean
@@ -2250,6 +2253,7 @@ export interface UpdateUserRequest {
   allowed_groups?: number[] | null
   restrict_public_groups?: boolean
   can_create_team?: boolean
+  team_creation_billing_mode?: 'balance' | 'seat_subscription'
   // 用户专属分组倍率配置 (group_id -> rate_multiplier | null)
   // null 表示删除该分组的专属倍率
   group_rates?: Record<number, number | null>
