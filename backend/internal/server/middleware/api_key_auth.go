@@ -10,6 +10,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -305,6 +306,12 @@ func admitLoadedAPIKey(c *gin.Context, apiKey *service.APIKey, apiKeyService api
 						validateErr,
 					)
 				}
+				abortWithClientBillingError(c, status, code, message)
+				return
+			}
+		} else if apiKey.IsSeatSubscriptionKey() {
+			if err := checkAPIKeyTeamSubscriptionFunding(c.Request.Context(), apiKey, apiKeyService); err != nil {
+				status, code, message := teamSubscriptionAdmissionError(c, err)
 				abortWithClientBillingError(c, status, code, message)
 				return
 			}
@@ -653,4 +660,34 @@ func permanentOnlyAPIKeyRoute(c *gin.Context) bool {
 	}
 	path := c.FullPath()
 	return strings.Contains(path, "/videos/") || strings.HasSuffix(path, "/videos") || strings.Contains(path, "/video-studio/")
+}
+
+func teamSubscriptionAdmissionError(c *gin.Context, err error) (int, string, string) {
+	reason := service.TeamBillingReason(err)
+	if reason == "" {
+		return http.StatusServiceUnavailable, "BILLING_SERVICE_UNAVAILABLE", "Team billing is temporarily unavailable"
+	}
+	c.Header(service.TeamBillingReasonHeader, reason)
+	code := "USAGE_LIMIT_EXCEEDED"
+	if reason == "TEAM_INSUFFICIENT_BALANCE" {
+		code = "INSUFFICIENT_BALANCE"
+	}
+	return teamSubscriptionErrorStatus(err), code, infraerrors.Message(err)
+}
+
+func teamSubscriptionErrorStatus(err error) int {
+	if errors.Is(err, service.ErrTeamSeatQuotaExceeded) || errors.Is(err, service.ErrTeamOveragePoolExhausted) {
+		return http.StatusTooManyRequests
+	}
+	return http.StatusForbidden
+}
+
+func checkAPIKeyTeamSubscriptionFunding(ctx context.Context, key *service.APIKey, source any) error {
+	reader, ok := source.(interface {
+		CheckTeamSubscriptionFunding(context.Context, *service.APIKey) error
+	})
+	if !ok {
+		return service.ErrTeamBillingUnavailable
+	}
+	return reader.CheckTeamSubscriptionFunding(ctx, key)
 }

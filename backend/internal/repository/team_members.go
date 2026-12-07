@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net/mail"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
@@ -20,7 +21,8 @@ func (r *TeamWorkspaceRepository) Members(ctx context.Context, teamID, actor, af
 		return nil, err
 	}
 	return teamJSONRows(ctx, r.db, `SELECT (to_jsonb(m)-'invited_by_user_id') || jsonb_build_object(
-		'email',COALESCE(u.email,''),'username',COALESCE(u.username,'')) || `+teamBudgetProjection("member", "m.user_id")+` FROM team_members m
+		'email',COALESCE(u.email,''),'username',COALESCE(u.username,''),'seat',(SELECT `+teamSubscriptionSeatView+` FROM team_subscription_seats s JOIN team_subscription_cycles c ON c.id=s.cycle_id
+   LEFT JOIN users u ON u.id=s.assigned_user_id WHERE s.team_id=m.team_id AND s.assigned_user_id=m.user_id AND `+teamSubscriptionCurrent+`)) || `+teamBudgetProjection("member", "m.user_id")+` FROM team_members m
 		JOIN teams t ON t.id=m.team_id LEFT JOIN users u ON u.id=m.user_id AND u.deleted_at IS NULL
 		JOIN team_members caller ON caller.team_id=m.team_id AND caller.user_id=$2 AND caller.status='active'
 		WHERE m.team_id=$1 AND ($3 AND caller.role IN ('owner','admin') OR m.user_id=$2) AND m.user_id>$4
@@ -140,9 +142,26 @@ func (r *TeamWorkspaceRepository) SetMemberStatus(ctx context.Context, teamID, a
 				return service.ErrTeamForbidden
 			}
 		}
+		var active int64
+		var now time.Time
+		if status == "removed" {
+			now, err = teamSubscriptionNow(ctx, tx)
+			if err != nil {
+				return err
+			}
+			active, err = AdvanceTeamSubscriptionCyclesTx(ctx, tx, teamID, now)
+			if err != nil {
+				return err
+			}
+		}
 		if _, err = tx.ExecContext(ctx, `UPDATE team_members SET status=$3::text,updated_at=NOW(),suspended_at=CASE WHEN $3::text='suspended' THEN NOW() ELSE NULL END,
 			removed_at=CASE WHEN $3::text='removed' THEN NOW() ELSE NULL END WHERE team_id=$1 AND user_id=$2`, teamID, target, status); err != nil {
 			return err
+		}
+		if active != 0 {
+			if err = teamSubscriptionMemberSeat(ctx, tx, teamID, active, actor, target, now, false); err != nil {
+				return err
+			}
 		}
 		// Locks are acquired by API key ID before updating either table. Only
 		// suspensions introduced by member freeze are eligible for thaw.
@@ -329,13 +348,6 @@ func (r *TeamWorkspaceRepository) AcceptInvite(ctx context.Context, actor int64,
 		if status == "suspended" {
 			return service.ErrTeamInviteInvalid
 		}
-		var members int
-		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM team_members WHERE team_id=$1 AND status<>'removed'`, teamID).Scan(&members); err != nil {
-			return err
-		}
-		if members >= maxMembers {
-			return service.ErrTeamConflict
-		}
 		var daily, monthly float64
 		err = tx.QueryRowContext(ctx, `UPDATE team_invitations i SET used_count=used_count+1,updated_at=NOW(),
 			status=CASE WHEN i.used_count+1>=i.max_uses THEN 'exhausted' ELSE i.status END FROM users u
@@ -348,11 +360,31 @@ func (r *TeamWorkspaceRepository) AcceptInvite(ctx context.Context, actor int64,
 		if err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO team_members(team_id,user_id,role,daily_budget_cap,monthly_budget_cap)
-			VALUES($1,$2,$3,$4,$5) ON CONFLICT(team_id,user_id) DO UPDATE SET role=EXCLUDED.role,status='active',
-			daily_budget_cap=EXCLUDED.daily_budget_cap,monthly_budget_cap=EXCLUDED.monthly_budget_cap,joined_at=NOW(),
-			removed_at=NULL,suspended_at=NULL,updated_at=NOW() WHERE team_members.status='removed'`, teamID, actor, role, daily, monthly); err != nil {
+		now, err := teamSubscriptionNow(ctx, tx)
+		if err != nil {
 			return err
+		}
+		active, err := AdvanceTeamSubscriptionCyclesTx(ctx, tx, teamID, now)
+		if err != nil {
+			return err
+		}
+		var members int
+		if err = tx.QueryRowContext(ctx, `SELECT max_members,(SELECT count(*) FROM team_members WHERE team_id=$1 AND status<>'removed') FROM teams WHERE id=$1`, teamID).Scan(&maxMembers, &members); err != nil {
+			return err
+		}
+		if members >= maxMembers {
+			return service.ErrTeamConflict
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO team_members(team_id,user_id,role,daily_budget_cap,monthly_budget_cap,joined_at)
+			VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(team_id,user_id) DO UPDATE SET role=EXCLUDED.role,status='active',
+			daily_budget_cap=EXCLUDED.daily_budget_cap,monthly_budget_cap=EXCLUDED.monthly_budget_cap,joined_at=EXCLUDED.joined_at,
+			removed_at=NULL,suspended_at=NULL,updated_at=EXCLUDED.joined_at WHERE team_members.status='removed'`, teamID, actor, role, daily, monthly, now); err != nil {
+			return err
+		}
+		if active != 0 {
+			if err = teamSubscriptionMemberSeat(ctx, tx, teamID, active, actor, actor, now, true); err != nil {
+				return err
+			}
 		}
 		if err = teamAudit(ctx, tx, teamID, actor, "invitation.accept", "invitation", inviteID); err != nil {
 			return err

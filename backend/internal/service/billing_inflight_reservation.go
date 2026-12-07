@@ -65,8 +65,11 @@ const (
 // 不再续期，所以最长持有时间受 TTL 约束（计费任务卡死时预留自动过期）。
 // 所有方法对 nil 接收者安全。
 type InflightReservation struct {
-	teamRelease     func(context.Context)
-	stopTeamRenewal func()
+	teamFundingToken string
+	teamRelease      func(context.Context)
+	stopTeamRenewal  func()
+	retainTeamHold   atomic.Bool
+	teamBalanceAt    time.Time
 	// cache 为 nil 表示未登记余额维度的预留。
 	cache     InflightBalanceReservationCache
 	userID    int64
@@ -123,6 +126,15 @@ func (r *InflightReservation) HandlerDone() {
 	})
 }
 
+// RetainTeamFundingUntilExpiry stops the final reference from refunding an
+// ambiguous upstream attempt. The normal handler/worker reference lifecycle
+// still stops renewal, so the durable lease can be reclaimed by maintenance.
+func (r *InflightReservation) RetainTeamFundingUntilExpiry() {
+	if r != nil && r.teamFundingToken != "" {
+		r.retainTeamHold.Store(true)
+	}
+}
+
 // Release 立即释放预留（幂等），不论引用计数。
 func (r *InflightReservation) Release() {
 	if r == nil {
@@ -133,7 +145,7 @@ func (r *InflightReservation) Release() {
 		r.refs.Store(0)
 		relCtx, relCancel := context.WithTimeout(context.Background(), inflightReservationReleaseTimeout)
 		defer relCancel()
-		if r.teamRelease != nil {
+		if r.teamRelease != nil && !r.retainTeamHold.Load() {
 			r.teamRelease(relCtx)
 		}
 		if r.cache != nil {
@@ -268,11 +280,35 @@ func (s *BillingCacheService) ReserveInflight(ctx context.Context, user *User, g
 // ReserveGatewayInflight uses the principal wallet's existing reservation
 // store for teams, independently of the personal-request experiment switch.
 func (s *BillingCacheService) ReserveGatewayInflight(ctx context.Context, key *APIKey, subscription *UserSubscription, estimate float64) (*InflightReservation, error) {
+	if key.IsSeatSubscriptionKey() {
+		return s.reserveTeamSubscription(ctx, key, estimate)
+	}
 	res, err := s.reserveInflight(ctx, key.User, key.Group, subscription, estimate, true, key.Team != nil)
 	if err != nil {
 		return nil, err
 	}
-	return s.ReserveTeamInflight(ctx, key, res, estimate)
+	res, err = s.ReserveTeamInflight(ctx, key, res, estimate)
+	if err != nil || key.Team == nil || key.Team.BillingMode != TeamBillingBalance {
+		return res, err
+	}
+	reader, ok := s.apiKeyRateLimitLoader.(interface {
+		StampTeamBalanceAdmission(context.Context, *APIKey) (time.Time, error)
+	})
+	if !ok {
+		res.Release()
+		return nil, ErrTeamBillingUnavailable
+	}
+	at, err := reader.StampTeamBalanceAdmission(ctx, key)
+	if err != nil {
+		res.Release()
+		return nil, ErrTeamBillingUnavailable.WithCause(err)
+	}
+	if res == nil {
+		res = &InflightReservation{}
+		res.refs.Store(1)
+	}
+	res.teamBalanceAt = at
+	return res, nil
 }
 
 // inflightSubscriptionScope / inflightAPIKeyScope 是订阅 / API Key 维度在途预留的 scope 名。

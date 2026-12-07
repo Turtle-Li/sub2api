@@ -788,6 +788,7 @@ export interface SystemSettings {
 
   // Team Workspace feature switch
   team_workspace_enabled: boolean;
+  team_seat_subscription_enabled: boolean;
 
   // OpenAI fast/flex policy
   openai_fast_policy_settings?: OpenAIFastPolicySettings;
@@ -1109,6 +1110,7 @@ export interface UpdateSettingsRequest {
 
   // Team Workspace feature switch
   team_workspace_enabled?: boolean;
+  team_seat_subscription_enabled?: boolean;
 
   // OpenAI fast/flex policy
   openai_fast_policy_settings?: OpenAIFastPolicySettings;

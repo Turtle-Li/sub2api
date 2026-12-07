@@ -66,7 +66,7 @@
         />
         <p class="input-hint">{{ t('admin.users.form.rpmLimitHint') }}</p>
       </div>
-      <div class="rounded-xl border border-gray-200 bg-gray-50/70 p-3.5 dark:border-dark-600 dark:bg-dark-900/40">
+      <div class="space-y-3 rounded-xl border border-gray-200 bg-gray-50/70 p-3.5 dark:border-dark-600 dark:bg-dark-900/40">
         <label class="flex items-start gap-3" :class="form.role === 'admin' ? 'cursor-default' : 'cursor-pointer'">
           <input
             type="checkbox"
@@ -85,6 +85,46 @@
             </span>
           </span>
         </label>
+
+        <div
+          v-if="showTeamBillingPlanSelector"
+          class="border-t border-gray-200/80 pt-3 dark:border-dark-600"
+        >
+          <p class="text-xs font-medium text-gray-700 dark:text-gray-300">
+            {{ t('team.admin.userCreateTeamPlanLabel') }}
+          </p>
+          <div class="mt-2 grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              data-test="edit-team-plan-balance"
+              class="rounded-lg border px-3 py-2 text-left text-xs font-medium transition"
+              :class="form.team_creation_billing_mode === 'balance'
+                ? 'border-primary-500 bg-primary-50 text-primary-700 dark:border-primary-500 dark:bg-primary-950/30 dark:text-primary-300'
+                : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300 dark:border-dark-600 dark:bg-dark-800 dark:text-gray-300'"
+              @click="form.team_creation_billing_mode = 'balance'"
+            >
+              {{ t('team.admin.userCreateTeamPlanBalance') }}
+            </button>
+            <button
+              type="button"
+              data-test="edit-team-plan-seat"
+              class="rounded-lg border px-3 py-2 text-left text-xs font-medium transition"
+              :class="form.team_creation_billing_mode === 'seat_subscription'
+                ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:border-indigo-500 dark:bg-indigo-950/30 dark:text-indigo-300'
+                : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300 dark:border-dark-600 dark:bg-dark-800 dark:text-gray-300'"
+              @click="form.team_creation_billing_mode = 'seat_subscription'"
+            >
+              {{ t('team.admin.userCreateTeamPlanSeat') }}
+            </button>
+          </div>
+          <p class="mt-1.5 text-[11px] leading-4 text-gray-500 dark:text-gray-400">
+            {{
+              form.team_creation_billing_mode === 'seat_subscription'
+                ? t('team.admin.userCreateTeamPlanSeatHint')
+                : t('team.admin.userCreateTeamPlanBalanceHint')
+            }}
+          </p>
+        </div>
       </div>
       <UserAttributeForm v-model="form.customAttributes" :user-id="user?.id" />
     </form>
@@ -134,8 +174,16 @@ const form = reactive({
   concurrency: 1,
   rpm_limit: 0,
   can_create_team: false,
+  team_creation_billing_mode: 'balance' as 'balance' | 'seat_subscription',
   customAttributes: {} as UserAttributeValuesMap
 })
+
+const seatSubscriptionEnabled = computed(() => appStore.cachedPublicSettings?.team_seat_subscription_enabled === true)
+const showTeamBillingPlanSelector = computed(
+  () =>
+    (seatSubscriptionEnabled.value || form.team_creation_billing_mode === 'seat_subscription') &&
+    (form.role === 'admin' || form.can_create_team)
+)
 
 watch(() => props.user, (u) => {
   if (u) {
@@ -148,6 +196,7 @@ watch(() => props.user, (u) => {
       concurrency: u.concurrency,
       rpm_limit: u.rpm_limit ?? 0,
       can_create_team: u.can_create_team === true,
+      team_creation_billing_mode: u.team_creation_billing_mode === 'seat_subscription' ? 'seat_subscription' : 'balance',
       customAttributes: {}
     })
     passwordCopied.value = false
@@ -188,6 +237,9 @@ const handleUpdateUser = async () => {
       concurrency: form.concurrency,
       rpm_limit: form.rpm_limit,
       can_create_team: form.can_create_team
+    }
+    if (showTeamBillingPlanSelector.value) {
+      data.team_creation_billing_mode = form.team_creation_billing_mode
     }
     if (form.password.trim()) data.password = form.password.trim()
     // 提升为管理员属敏感操作：后端返回 STEP_UP_REQUIRED 时弹 TOTP 验证并重试

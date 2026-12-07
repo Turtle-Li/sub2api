@@ -28,6 +28,20 @@ type ResolvedTeamAttribution struct {
 	at             time.Time
 }
 
+// TeamFundingProject reports the already-resolved project and how it was
+// selected, so durable admission can recheck it against the live binding.
+func (k *APIKey) TeamFundingProject() (project *int64, override, resolved bool) {
+	if k == nil || k.Team == nil || k.TeamAttribution == nil {
+		return nil, false, false
+	}
+	a := k.TeamAttribution
+	if a.project != nil {
+		id := a.project.ID
+		project = &id
+	}
+	return project, k.Team.AllowHeaderProjectOverride && len(a.projectHeaders) > 0, true
+}
+
 type teamGatewayProjectReader interface {
 	ReadTeamGatewayProject(ctx context.Context, teamID int64, code string) (*TeamProjectAttribution, error)
 }
@@ -190,37 +204,63 @@ type TeamProjectAttribution struct {
 	TeamScopeLimits
 }
 
+type TeamGatewaySubscriptionCycle struct {
+	ID        int64     `json:"id"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+type TeamGatewaySubscriptionSeat struct {
+	ID                int64  `json:"id"`
+	SeatNo            int    `json:"seat_no"`
+	AssignmentVersion int64  `json:"assignment_version"`
+	QuotaLimit        string `json:"quota_limit"`
+	UsedAmount        string `json:"used_amount"`
+	ReservedAmount    string `json:"reserved_amount"`
+	RemainingAmount   string `json:"remaining_amount"`
+}
+
 type APIKeyTeamSnapshot struct {
-	TeamID                     int64                    `json:"team_id"`
-	TeamStatus                 string                   `json:"team_status"`
-	BillingTimezone            string                   `json:"billing_timezone"`
-	PendingBillingTimezone     string                   `json:"pending_billing_timezone"`
-	TimezoneEffectiveAt        *time.Time               `json:"timezone_effective_at"`
-	LowBalanceAlertThreshold   float64                  `json:"low_balance_alert_threshold"`
-	MemberUserID               *int64                   `json:"member_user_id"`
-	MemberUserStatus           string                   `json:"member_user_status"`
-	MemberStatus               string                   `json:"member_status"`
-	MemberRole                 string                   `json:"member_role"`
-	KeyScope                   string                   `json:"key_scope"`
-	BindingStatus              string                   `json:"binding_status"`
-	DefaultProjectID           *int64                   `json:"default_project_id"`
-	AllowedProjectIDs          []int64                  `json:"allowed_project_ids"`
-	AllowHeaderProjectOverride bool                     `json:"allow_header_project_override"`
-	Team                       TeamScopeLimits          `json:"team"`
-	Member                     TeamScopeLimits          `json:"member"`
-	Binding                    TeamScopeLimits          `json:"binding"`
-	Projects                   []TeamProjectAttribution `json:"projects"`
+	BillingMode                string                        `json:"billing_mode"`
+	OveragePolicy              string                        `json:"overage_policy"`
+	PolicyVersion              int64                         `json:"policy_version"`
+	ActiveCycle                *TeamGatewaySubscriptionCycle `json:"active_cycle"`
+	ActiveSeat                 *TeamGatewaySubscriptionSeat  `json:"active_seat"`
+	HadExpiredSeat             bool                          `json:"had_expired_seat"`
+	SubscriptionCurrency       string                        `json:"subscription_currency"`
+	TeamID                     int64                         `json:"team_id"`
+	TeamStatus                 string                        `json:"team_status"`
+	BillingTimezone            string                        `json:"billing_timezone"`
+	PendingBillingTimezone     string                        `json:"pending_billing_timezone"`
+	TimezoneEffectiveAt        *time.Time                    `json:"timezone_effective_at"`
+	LowBalanceAlertThreshold   float64                       `json:"low_balance_alert_threshold"`
+	MemberUserID               *int64                        `json:"member_user_id"`
+	MemberUserStatus           string                        `json:"member_user_status"`
+	MemberStatus               string                        `json:"member_status"`
+	MemberRole                 string                        `json:"member_role"`
+	KeyScope                   string                        `json:"key_scope"`
+	BindingStatus              string                        `json:"binding_status"`
+	DefaultProjectID           *int64                        `json:"default_project_id"`
+	AllowedProjectIDs          []int64                       `json:"allowed_project_ids"`
+	AllowHeaderProjectOverride bool                          `json:"allow_header_project_override"`
+	Team                       TeamScopeLimits               `json:"team"`
+	Member                     TeamScopeLimits               `json:"member"`
+	Binding                    TeamScopeLimits               `json:"binding"`
+	Projects                   []TeamProjectAttribution      `json:"projects"`
 }
 
 type TeamUsageBilling struct {
-	Policy      APIKeyTeamSnapshot
-	Project     *TeamProjectAttribution
-	At          time.Time
-	GroupID     *int64
-	Platform    string
-	BillingMode string
-	TotalCost   float64
-	ActualCost  float64
+	HoldToken string
+	// BalanceAdmittedAt is set only by the legacy gateway reservation after a
+	// DB check under the team lock; it is not a client or cache timestamp.
+	BalanceAdmittedAt time.Time
+	Policy            APIKeyTeamSnapshot
+	Project           *TeamProjectAttribution
+	At                time.Time
+	GroupID           *int64
+	Platform          string
+	BillingMode       string
+	TotalCost         float64
+	ActualCost        float64
 }
 
 func (s APIKeyTeamSnapshot) BudgetTime(at time.Time) (time.Time, error) {

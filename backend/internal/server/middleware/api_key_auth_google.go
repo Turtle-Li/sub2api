@@ -228,6 +228,12 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 			}
 
 			c.Set(string(ContextKeySubscription), subscription)
+		} else if apiKey.IsSeatSubscriptionKey() {
+			if err := apiKeyService.CheckTeamSubscriptionFunding(c.Request.Context(), apiKey); err != nil {
+				status, _, message := teamSubscriptionAdmissionError(c, err)
+				abortWithGoogleError(c, status, message)
+				return
+			}
 		} else {
 			balance, balanceErr := apiKeyAdmissionBalance(c, apiKey, apiKeyService)
 			if balanceErr != nil {

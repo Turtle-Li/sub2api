@@ -6,13 +6,50 @@
           <h1 class="text-xl font-semibold text-gray-900 dark:text-white">{{ t('team.admin.title') }}</h1>
           <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ t('team.admin.subtitle') }}</p>
         </div>
-        <button type="button" class="btn btn-secondary btn-sm" :disabled="loading" @click="loadTeams">
+        <button
+          v-if="adminTab === 'teams'"
+          type="button"
+          class="btn btn-secondary btn-sm"
+          :disabled="loading"
+          @click="loadTeams"
+        >
           {{ t('team.common.refresh') }}
         </button>
       </div>
 
+      <!-- Admin Sub-Navigation Tabs -->
+      <div class="border-b border-gray-200 dark:border-dark-700">
+        <nav class="-mb-px flex gap-2" aria-label="Team Admin Tabs">
+          <button
+            type="button"
+            class="border-b-2 px-4 py-2.5 text-sm font-medium transition"
+            :class="adminTab === 'teams'
+              ? 'border-primary-600 text-primary-600 dark:border-primary-400 dark:text-primary-400'
+              : 'border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'"
+            data-test="admin-tab-teams"
+            @click="adminTab = 'teams'"
+          >
+            {{ t('team.admin.tabTeams') }}
+          </button>
+          <button
+            type="button"
+            class="border-b-2 px-4 py-2.5 text-sm font-medium transition"
+            :class="adminTab === 'redeem_codes'
+              ? 'border-primary-600 text-primary-600 dark:border-primary-400 dark:text-primary-400'
+              : 'border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'"
+            data-test="admin-tab-redeem-codes"
+            @click="adminTab = 'redeem_codes'"
+          >
+            {{ t('team.admin.tabRedeemCodes') }}
+          </button>
+        </nav>
+      </div>
+
+      <!-- Enterprise Redeem Codes Panel -->
+      <AdminTeamRedeemCodesPanel v-if="adminTab === 'redeem_codes'" />
+
       <!-- Teams Table -->
-      <div class="rounded-xl border border-gray-200 bg-white dark:border-dark-700 dark:bg-dark-800">
+      <div v-else class="rounded-xl border border-gray-200 bg-white dark:border-dark-700 dark:bg-dark-800">
         <div class="overflow-x-auto">
           <table class="min-w-full divide-y divide-gray-100 text-sm dark:divide-dark-700">
             <thead class="bg-gray-50/70 text-left text-xs font-medium text-gray-500 dark:bg-dark-900/40 dark:text-gray-400">
@@ -20,6 +57,7 @@
                 <th class="px-5 py-3">团队</th>
                 <th class="px-4 py-3">Owner UID</th>
                 <th class="px-4 py-3">{{ t('team.common.status') }}</th>
+                <th class="px-4 py-3">{{ t('team.admin.billingModeCol') }}</th>
                 <th class="px-4 py-3">钱包余额</th>
                 <th class="px-4 py-3">分组与倍率</th>
                 <th class="px-5 py-3 text-right">{{ t('team.common.actions') }}</th>
@@ -27,10 +65,10 @@
             </thead>
             <tbody class="divide-y divide-gray-100 dark:divide-dark-700">
               <tr v-if="loading">
-                <td colspan="6" class="px-5 py-8 text-center text-xs text-gray-400">{{ t('common.loading') }}</td>
+                <td colspan="7" class="px-5 py-8 text-center text-xs text-gray-400">{{ t('common.loading') }}</td>
               </tr>
               <tr v-else-if="teams.length === 0">
-                <td colspan="6" class="px-5 py-8 text-center text-xs text-gray-400">{{ t('team.admin.teamListEmpty') }}</td>
+                <td colspan="7" class="px-5 py-8 text-center text-xs text-gray-400">{{ t('team.admin.teamListEmpty') }}</td>
               </tr>
               <tr v-for="team in teams" :key="team.id" class="hover:bg-gray-50/60 dark:hover:bg-dark-700/30">
                 <td class="px-5 py-3.5">
@@ -40,7 +78,7 @@
                 <td class="px-4 py-3.5 font-mono text-xs text-gray-600 dark:text-gray-300">#{{ team.owner_user_id }}</td>
                 <td class="px-4 py-3.5">
                   <span
-                    class="inline-flex rounded-full px-2 py-0.5 text-xs font-medium"
+                    class="inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium"
                     :class="team.status === 'active'
                       ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
                       : team.status === 'suspended'
@@ -49,6 +87,23 @@
                   >
                     {{ t(`team.status.${team.status}`) }}
                   </span>
+                </td>
+                <td class="px-4 py-3.5 text-xs">
+                  <span
+                    class="inline-flex whitespace-nowrap rounded-md px-2 py-0.5 font-medium"
+                    :class="team.billing_mode === 'seat_subscription'
+                      ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300'
+                      : 'bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-gray-300'"
+                  >
+                    {{ team.billing_mode === 'seat_subscription' ? t('team.subscription.badgeSeatMode') : t('team.subscription.badgeBalanceMode') }}
+                  </span>
+                  <div v-if="team.subscription_summary?.active_cycle_id" class="mt-1 text-[11px] tabular-nums text-gray-500 dark:text-gray-400">
+                    {{ team.subscription_summary.assigned_seat_count }}/{{ team.subscription_summary.seat_count }} 席 ·
+                    {{ t('team.subscription.expiresPrefix') }} {{ formatDateTime(team.subscription_summary.expires_at) }}
+                  </div>
+                  <div v-else-if="team.billing_mode === 'seat_subscription'" class="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
+                    {{ t('team.subscription.pendingActivationTitle') }}
+                  </div>
                 </td>
                 <td class="px-4 py-3.5 text-xs tabular-nums">
                   <div class="font-semibold text-gray-900 dark:text-white">
@@ -60,18 +115,25 @@
                 </td>
                 <td class="px-4 py-3.5 text-xs">
                   <div class="flex flex-wrap items-center gap-1.5">
-                    <span class="inline-flex rounded-md bg-emerald-50 px-2 py-0.5 font-medium text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
+                    <span class="inline-flex whitespace-nowrap rounded-md bg-emerald-50 px-2 py-0.5 font-medium text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
                       {{ t('team.admin.publicGroupsOpenTag') }}
                     </span>
                     <span
+                      v-if="team.group_rate_factor != null"
+                      :data-test="`team-global-factor-badge-${team.id}`"
+                      class="inline-flex whitespace-nowrap rounded-md bg-indigo-50 px-2 py-0.5 font-medium text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300"
+                    >
+                      {{ t('team.admin.globalFactorBadge', { factor: team.group_rate_factor }) }}
+                    </span>
+                    <span
                       v-if="customRateCount(team) > 0"
-                      class="inline-flex rounded-md bg-primary-50 px-2 py-0.5 font-medium text-primary-700 dark:bg-primary-950/40 dark:text-primary-300"
+                      class="inline-flex whitespace-nowrap rounded-md bg-primary-50 px-2 py-0.5 font-medium text-primary-700 dark:bg-primary-950/40 dark:text-primary-300"
                     >
                       {{ t('team.admin.customRateCount', { count: customRateCount(team) }) }}
                     </span>
                     <span
                       v-if="(team.exclusive_group_ids?.length ?? 0) > 0"
-                      class="inline-flex rounded-md bg-purple-50 px-2 py-0.5 font-medium text-purple-700 dark:bg-purple-950/40 dark:text-purple-300"
+                      class="inline-flex whitespace-nowrap rounded-md bg-purple-50 px-2 py-0.5 font-medium text-purple-700 dark:bg-purple-950/40 dark:text-purple-300"
                     >
                       {{ t('team.admin.exclusiveGroupCount', { count: team.exclusive_group_ids?.length ?? 0 }) }}
                     </span>
@@ -82,6 +144,14 @@
                 </td>
                 <td class="px-5 py-3.5 text-right">
                   <div class="inline-flex flex-wrap justify-end gap-1.5">
+                    <button
+                      type="button"
+                      class="btn btn-secondary btn-xs"
+                      :data-test="`admin-team-sub-btn-${team.id}`"
+                      @click="subscriptionTeam = team"
+                    >
+                      {{ t('team.admin.subscriptionBtn') }}
+                    </button>
                     <button
                       v-if="team.status !== 'archived'"
                       type="button"
@@ -266,6 +336,46 @@
             </div>
           </div>
 
+          <!-- Global Group Rate Factor (applies to all non-overridden groups, including future groups) -->
+          <div class="rounded-xl border border-indigo-200/80 bg-indigo-50/40 p-4 dark:border-indigo-900/60 dark:bg-indigo-950/20">
+            <div class="flex flex-wrap items-start justify-between gap-3">
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-2">
+                  <span class="h-2 w-2 rounded-full bg-indigo-500" />
+                  <h4 class="text-xs font-semibold text-indigo-950 dark:text-indigo-200">
+                    {{ t('team.admin.globalRateFactorTitle') }}
+                  </h4>
+                </div>
+                <p class="mt-1 text-[11px] leading-5 text-indigo-800/80 dark:text-indigo-300/80">
+                  {{ t('team.admin.globalRateFactorHint') }}
+                </p>
+              </div>
+              <div class="flex items-center gap-2 text-xs">
+                <label class="whitespace-nowrap font-medium text-indigo-900 dark:text-indigo-200">
+                  {{ t('team.admin.globalRateFactorLabel') }}
+                </label>
+                <input
+                  v-model.trim="globalRateFactorInput"
+                  type="number"
+                  step="0.001"
+                  min="0.0001"
+                  data-test="team-global-rate-factor-input"
+                  class="input !py-1.5 !text-xs w-36 tabular-nums"
+                  :placeholder="t('team.admin.globalRateFactorPlaceholder')"
+                />
+                <button
+                  v-if="globalRateFactorInput !== ''"
+                  type="button"
+                  data-test="team-global-rate-factor-clear"
+                  class="btn btn-secondary btn-xs whitespace-nowrap"
+                  @click="globalRateFactorInput = ''"
+                >
+                  {{ t('team.admin.globalRateFactorClear') }}
+                </button>
+              </div>
+            </div>
+          </div>
+
           <div class="max-h-[420px] space-y-5 overflow-y-auto pr-1">
             <!-- Public Standard Groups (Always Open) -->
             <div v-if="publicStandardGroups.length > 0" class="space-y-2.5">
@@ -291,7 +401,22 @@
                   <div class="min-w-0">
                     <p class="truncate text-sm font-medium text-gray-900 dark:text-white">{{ g.name }}</p>
                     <p class="text-xs text-gray-500 dark:text-gray-400">
-                      {{ g.platform }} · {{ t('team.admin.defaultRateLabel') }}: <span class="font-medium text-gray-700 dark:text-gray-300">{{ g.rate_multiplier }}x</span>
+                      {{ g.platform }} · {{ t('team.admin.defaultRateLabel') }}:
+                      <span class="font-medium text-gray-700 dark:text-gray-300">{{ g.rate_multiplier }}x</span>
+                      · {{ t('team.admin.effectiveRateLabel') }}:
+                      <span
+                        class="font-semibold tabular-nums"
+                        :class="previewEffectiveRate(g).source === 'custom'
+                          ? 'text-primary-700 dark:text-primary-300'
+                          : previewEffectiveRate(g).source === 'global'
+                            ? 'text-indigo-700 dark:text-indigo-300'
+                            : 'text-gray-700 dark:text-gray-300'"
+                      >
+                        {{ previewEffectiveRate(g).rate }}x
+                      </span>
+                      <span class="ml-1 text-[11px] text-gray-400">
+                        ({{ effectiveRateSourceLabel(previewEffectiveRate(g).source) }})
+                      </span>
                     </p>
                   </div>
                 </div>
@@ -304,7 +429,7 @@
                     step="0.001"
                     min="0.001"
                     class="input !py-1.5 !text-xs w-24 tabular-nums"
-                    :placeholder="String(g.rate_multiplier)"
+                    :placeholder="String(previewEffectiveRate(g).globalOrDefaultRate)"
                   />
                 </div>
               </div>
@@ -345,7 +470,24 @@
                       </span>
                     </div>
                     <p class="text-xs text-gray-500 dark:text-gray-400">
-                      {{ g.platform }} · {{ t('team.admin.defaultRateLabel') }}: <span class="font-medium text-gray-700 dark:text-gray-300">{{ g.rate_multiplier }}x</span>
+                      {{ g.platform }} · {{ t('team.admin.defaultRateLabel') }}:
+                      <span class="font-medium text-gray-700 dark:text-gray-300">{{ g.rate_multiplier }}x</span>
+                      <template v-if="selectedExclusiveIds.includes(g.id)">
+                        · {{ t('team.admin.effectiveRateLabel') }}:
+                        <span
+                          class="font-semibold tabular-nums"
+                          :class="previewEffectiveRate(g).source === 'custom'
+                            ? 'text-primary-700 dark:text-primary-300'
+                            : previewEffectiveRate(g).source === 'global'
+                              ? 'text-indigo-700 dark:text-indigo-300'
+                              : 'text-gray-700 dark:text-gray-300'"
+                        >
+                          {{ previewEffectiveRate(g).rate }}x
+                        </span>
+                        <span class="ml-1 text-[11px] text-gray-400">
+                          ({{ effectiveRateSourceLabel(previewEffectiveRate(g).source) }})
+                        </span>
+                      </template>
                     </p>
                   </div>
                 </label>
@@ -358,7 +500,7 @@
                     step="0.001"
                     min="0.001"
                     class="input !py-1.5 !text-xs w-24 tabular-nums"
-                    :placeholder="String(g.rate_multiplier)"
+                    :placeholder="String(previewEffectiveRate(g).globalOrDefaultRate)"
                   />
                 </div>
               </div>
@@ -456,6 +598,12 @@
         </template>
       </BaseDialog>
 
+      <AdminTeamSubscriptionDialog
+        :team="subscriptionTeam"
+        @close="subscriptionTeam = null"
+        @updated="loadTeams"
+      />
+
       <TotpStepUpDialog :controller="stepUp" />
     </div>
   </AppLayout>
@@ -467,17 +615,28 @@ import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
+import AdminTeamRedeemCodesPanel from '@/components/admin/team/AdminTeamRedeemCodesPanel.vue'
+import AdminTeamSubscriptionDialog from '@/components/admin/team/AdminTeamSubscriptionDialog.vue'
 import { adminTeamAPI } from '@/api/team'
 import { getAll as getAllAdminGroups } from '@/api/admin/groups'
 import { useAppStore } from '@/stores/app'
 import { useStepUp } from '@/composables/useStepUp'
 import type { AdminGroup } from '@/types'
 import type { Team, TeamAdminAllowedGroupInput, TeamLedgerEntry, TeamStatus, TeamWallet } from '@/types/team'
-import { extractTeamErrorMessage, formatCredit, formatDateTime, generateIdempotencyKey } from '@/features/team-workspace/utils'
+import {
+  extractTeamErrorMessage,
+  formatCredit,
+  formatDateTime,
+  generateIdempotencyKey,
+  roundRateMultiplier,
+} from '@/features/team-workspace/utils'
 
 const { t } = useI18n()
 const appStore = useAppStore()
 const stepUp = useStepUp()
+
+const adminTab = ref<'teams' | 'redeem_codes'>('teams')
+const subscriptionTeam = ref<Team | null>(null)
 
 const loading = ref(false)
 const teams = ref<Team[]>([])
@@ -496,9 +655,45 @@ const adjustForm = reactive({
 })
 
 const groupsTeam = ref<Team | null>(null)
+const globalRateFactorInput = ref('')
 const groupRateInputs = reactive<Record<number, string>>({})
 const selectedExclusiveIds = ref<number[]>([])
 const submittingGroups = ref(false)
+
+const parsedGlobalRateFactor = computed<number | null>(() => {
+  const raw = globalRateFactorInput.value.trim()
+  if (!raw) return null
+  const num = Number(raw)
+  if (!Number.isFinite(num) || num <= 0) return null
+  return num
+})
+
+function previewEffectiveRate(group: AdminGroup): {
+  rate: number
+  globalOrDefaultRate: number
+  source: 'custom' | 'global' | 'default'
+} {
+  const factor = parsedGlobalRateFactor.value
+  const globalOrDefaultRate =
+    factor !== null ? roundRateMultiplier(group.rate_multiplier * factor) : group.rate_multiplier
+  const customRaw = (groupRateInputs[group.id] || '').trim()
+  if (customRaw) {
+    const customNum = Number(customRaw)
+    if (Number.isFinite(customNum) && customNum > 0) {
+      return { rate: roundRateMultiplier(customNum), globalOrDefaultRate, source: 'custom' }
+    }
+  }
+  if (factor !== null) {
+    return { rate: globalOrDefaultRate, globalOrDefaultRate, source: 'global' }
+  }
+  return { rate: group.rate_multiplier, globalOrDefaultRate, source: 'default' }
+}
+
+function effectiveRateSourceLabel(source: 'custom' | 'global' | 'default'): string {
+  if (source === 'custom') return t('team.admin.effectiveSourceCustom')
+  if (source === 'global') return t('team.admin.effectiveSourceGlobal')
+  return t('team.admin.effectiveSourceDefault')
+}
 
 const statusTeam = ref<Team | null>(null)
 const nextStatus = ref<TeamStatus>('active')
@@ -597,6 +792,8 @@ async function submitAdjust() {
 
 async function openGroupsModal(team: Team) {
   groupsTeam.value = team
+  globalRateFactorInput.value =
+    team.group_rate_factor !== undefined && team.group_rate_factor !== null ? String(team.group_rate_factor) : ''
   if (adminGroups.value.length === 0) {
     adminGroups.value = await getAllAdminGroups().catch(() => [])
   }
@@ -613,6 +810,19 @@ async function openGroupsModal(team: Team) {
 
 async function submitAllowedGroups() {
   if (!groupsTeam.value) return
+  const rawFactor = globalRateFactorInput.value.trim()
+  let factorOptions: { group_rate_factor?: number; clear_group_rate_factor?: boolean }
+  if (rawFactor === '') {
+    factorOptions = { clear_group_rate_factor: true }
+  } else {
+    const parsedFactor = Number(rawFactor)
+    if (!Number.isFinite(parsedFactor) || parsedFactor < 0.0001 || parsedFactor >= 1_000_000) {
+      appStore.showError(t('team.admin.globalRateFactorInvalid'))
+      return
+    }
+    factorOptions = { group_rate_factor: parsedFactor }
+  }
+
   submittingGroups.value = true
   try {
     const grants: TeamAdminAllowedGroupInput[] = []
@@ -632,7 +842,7 @@ async function submitAllowedGroups() {
         ...(parsed && Number.isFinite(parsed) && parsed > 0 ? { rate_multiplier: parsed } : {}),
       })
     }
-    await stepUp.run(() => adminTeamAPI.updateAllowedGroups(groupsTeam.value!.id, grants))
+    await stepUp.run(() => adminTeamAPI.updateAllowedGroups(groupsTeam.value!.id, grants, factorOptions))
     appStore.showSuccess(t('team.admin.allowedGroupsSaved'))
     groupsTeam.value = null
     await loadTeams()

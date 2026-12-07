@@ -220,6 +220,7 @@ const (
 	// 注册设置
 	SettingKeyRegistrationEnabled              = "registration_enabled" // 是否开放注册
 	SettingKeyTeamWorkspaceEnabled             = "team_workspace_enabled"
+	SettingKeyTeamSeatSubscriptionEnabled      = "team_seat_subscription_enabled"
 	SettingKeyEmailVerifyEnabled               = "email_verify_enabled"                // 是否开启邮件验证
 	SettingKeyRegistrationEmailSuffixWhitelist = "registration_email_suffix_whitelist" // 注册邮箱后缀白名单（JSON 数组）
 	// 白名单非空时，是否放行非白名单域名按主域名限量注册（每域名 1 个账户）。

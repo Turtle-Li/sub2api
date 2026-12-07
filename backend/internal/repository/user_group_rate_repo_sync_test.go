@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 
@@ -9,6 +10,36 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
+
+func TestGetByUserAndGroupScansEffectiveRate(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	repo := NewUserGroupRateRepository(db)
+	const query = `SELECT COALESCE\(r\.rate_multiplier, .*ROUND\(.*group_rate_factor.*6\).* WHERE g\.id=\$2`
+	ptrRate := func(rate float64) *float64 { return &rate }
+	for _, tc := range []struct {
+		name string
+		rows *sqlmock.Rows
+		want *float64
+	}{
+		{"numeric result", sqlmock.NewRows([]string{"rate"}).AddRow("0.812345"), ptrRate(0.812345)},
+		{"zero is not null", sqlmock.NewRows([]string{"rate"}).AddRow(0), ptrRate(0)},
+		{"no override or team", sqlmock.NewRows([]string{"rate"}).AddRow(nil), nil},
+		{"no group", sqlmock.NewRows([]string{"rate"}), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock.ExpectQuery(query).WithArgs(int64(101), int64(202)).WillReturnRows(tc.rows)
+			got, err := repo.GetByUserAndGroup(t.Context(), 101, 202)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+	mock.ExpectQuery(query).WithArgs(int64(101), int64(202)).WillReturnError(sql.ErrConnDone)
+	_, err = repo.GetByUserAndGroup(t.Context(), 101, 202)
+	require.ErrorIs(t, err, sql.ErrConnDone)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
 
 func TestSyncGroupRateMultipliersCommitsInOneTransaction(t *testing.T) {
 	db, mock, err := sqlmock.New()

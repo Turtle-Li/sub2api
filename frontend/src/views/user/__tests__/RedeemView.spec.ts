@@ -4,7 +4,7 @@ import RedeemView from '../RedeemView.vue'
 const membershipChanged = vi.hoisted(() => vi.fn())
 vi.mock('@/api/membership', () => ({ notifyMembershipChanged: membershipChanged }))
 
-const { redeem, getHistory, refreshUser, fetchActiveSubscriptions, showError, showWarning, showSuccess } = vi.hoisted(() => ({
+const { redeem, getHistory, refreshUser, fetchActiveSubscriptions, showError, showWarning, showSuccess, routerPush } = vi.hoisted(() => ({
   redeem: vi.fn(),
   getHistory: vi.fn(),
   refreshUser: vi.fn(),
@@ -12,6 +12,11 @@ const { redeem, getHistory, refreshUser, fetchActiveSubscriptions, showError, sh
   showError: vi.fn(),
   showWarning: vi.fn(),
   showSuccess: vi.fn(),
+  routerPush: vi.fn().mockResolvedValue(undefined),
+}))
+
+vi.mock('vue-router', () => ({
+  useRouter: () => ({ push: routerPush }),
 }))
 
 vi.mock('@/api', () => ({
@@ -239,6 +244,24 @@ describe('RedeemView refresh after redemption', () => {
     expect(getHistory).toHaveBeenCalledOnce()
     expect(showSuccess).not.toHaveBeenCalled()
     expect(showWarning).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('intercepts TM- enterprise team redeem codes and guides user to /teams without calling personal redeem API', async () => {
+    window.sessionStorage.removeItem('sub2_pending_team_redeem_code')
+    const wrapper = mount(RedeemView, {
+      global: { stubs: { AppLayout: { template: '<div><slot /></div>' }, Icon: true } },
+    })
+    await flushPromises()
+    await wrapper.get('input#code').setValue(' tm-enterprise-9999 ')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(redeem).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-test="enterprise-team-code-redirect"]').exists()).toBe(true)
+    await wrapper.get('[data-test="enterprise-team-code-redirect-btn"]').trigger('click')
+    expect(window.sessionStorage.getItem('sub2_pending_team_redeem_code')).toBe('tm-enterprise-9999')
+    expect(routerPush).toHaveBeenCalledWith('/teams')
     wrapper.unmount()
   })
 })

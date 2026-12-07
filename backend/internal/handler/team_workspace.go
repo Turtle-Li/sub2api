@@ -500,13 +500,24 @@ func (h *TeamWorkspaceHandler) SetGroups(c *gin.Context) {
 	if !ok {
 		return
 	}
-	in, ok := teamBody[struct {
-		Groups []service.TeamGroupGrant `json:"groups"`
-	}](c)
+	in, ok := teamBody[service.TeamGroupPolicyUpdate](c)
 	if !ok {
 		return
 	}
-	teamMutationResult(c, h.repo.SetGroups(c.Request.Context(), team, actor, in.Groups))
+	teamMutationResult(c, h.repo.SetGroupPolicy(c.Request.Context(), team, actor, in))
+}
+
+func (h *TeamWorkspaceHandler) SetBillingMode(c *gin.Context) {
+	team, actor, ok := teamRefs(c)
+	if !ok {
+		return
+	}
+	in, ok := teamBody[service.TeamBillingModeUpdate](c)
+	if !ok {
+		return
+	}
+	doc, err := h.repo.SetBillingMode(c.Request.Context(), team, actor, in)
+	teamResult(c, doc, err, false)
 }
 
 func (h *TeamWorkspaceHandler) Report(view string) gin.HandlerFunc {

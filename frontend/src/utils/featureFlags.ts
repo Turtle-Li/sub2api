@@ -124,6 +124,11 @@ export const FeatureFlags = {
     mode: 'opt-in',
     label: 'Team Workspace',
   }),
+  teamSeatSubscription: defineFlag({
+    key: 'team_seat_subscription_enabled',
+    mode: 'opt-in',
+    label: 'Team Seat Subscription',
+  }),
   playground: defineFlag({
     key: 'playground_enabled',
     mode: 'opt-in',

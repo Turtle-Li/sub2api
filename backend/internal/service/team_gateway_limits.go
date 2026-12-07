@@ -121,6 +121,20 @@ func (p *teamBudgetProtection) read(ctx context.Context, repo teamBudgetReader, 
 }
 
 func (k *APIKey) teamBudgetDimensions(ownOnly bool) ([]TeamBudgetDimension, error) {
+	dims, err := k.teamBudgetDimensionsForReservation()
+	if err != nil {
+		return nil, err
+	}
+	capped := dims[:0]
+	for _, d := range dims {
+		if d.Cap > 0 && (!ownOnly || d.Scope == "member" || d.Scope == "api_key") {
+			capped = append(capped, d)
+		}
+	}
+	return capped, nil
+}
+
+func (k *APIKey) teamBudgetDimensionsForReservation() ([]TeamBudgetDimension, error) {
 	if k == nil || k.Team == nil {
 		return nil, nil
 	}
@@ -132,13 +146,7 @@ func (k *APIKey) teamBudgetDimensions(ownOnly bool) ([]TeamBudgetDimension, erro
 	if err != nil {
 		return nil, ErrTeamBillingUnavailable.WithCause(err)
 	}
-	capped := dims[:0]
-	for _, d := range dims {
-		if d.Cap > 0 && (!ownOnly || d.Scope == "member" || d.Scope == "api_key") {
-			capped = append(capped, d)
-		}
-	}
-	return capped, nil
+	return dims, nil
 }
 
 func teamBudgetExceeded(d TeamBudgetDimension) error {
@@ -161,6 +169,10 @@ func teamBudgetExceeded(d TeamBudgetDimension) error {
 
 func TeamBillingReason(err error) string {
 	reason := infraerrors.Reason(err)
+	switch reason {
+	case "TEAM_SEAT_QUOTA_EXCEEDED", "TEAM_OVERAGE_POOL_EXHAUSTED", "TEAM_SEAT_NOT_ASSIGNED", "TEAM_SERVICE_KEY_REQUIRES_OVERAGE_FUNDING", "TEAM_SUBSCRIPTION_EXPIRED":
+		return reason
+	}
 	if reason == "TEAM_INSUFFICIENT_BALANCE" || (strings.HasPrefix(reason, "TEAM_") && strings.HasSuffix(reason, "_BUDGET_EXCEEDED")) {
 		return reason
 	}

@@ -22,8 +22,15 @@ func RegisterUserRoutes(
 	cfg *config.Config,
 	bridges ...*middleware.ExtBridgeProxy,
 ) {
+	RegisterUserRoutesWithTeamStepUp(v1, h, jwtAuth, auditLog, settingService, panelRateLimiter, apiKeyService, subscriptionService, cfg, nil, bridges...)
+}
+
+func RegisterUserRoutesWithTeamStepUp(v1 *gin.RouterGroup, h *handler.Handlers, jwtAuth middleware.JWTAuthMiddleware,
+	auditLog middleware.AuditLogMiddleware, settingService *service.SettingService, panelRateLimiter *middleware.PanelRateLimiter,
+	apiKeyService *service.APIKeyService, subscriptionService *service.SubscriptionService, cfg *config.Config,
+	stepUp middleware.StepUpAuthMiddleware, bridges ...*middleware.ExtBridgeProxy) {
 	authenticated := registerUserAuthenticatedRoutes(v1, h, jwtAuth, auditLog, settingService, panelRateLimiter)
-	registerForkUserRoutes(UserScope{Authenticated: authenticated, Handlers: h, SettingService: settingService,
+	registerForkUserRoutes(UserScope{Authenticated: authenticated, StepUp: stepUp, Handlers: h, SettingService: settingService,
 		PanelRateLimiter: panelRateLimiter, APIKeyService: apiKeyService, SubscriptionService: subscriptionService, Cfg: cfg, ExtBridge: firstExtBridge(bridges)})
 }
 

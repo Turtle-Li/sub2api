@@ -142,6 +142,7 @@ export async function create(userData: {
   rpm_limit?: number
   allowed_groups?: number[] | null
   can_create_team?: boolean
+  team_creation_billing_mode?: 'balance' | 'seat_subscription'
 }): Promise<AdminUser> {
   const { data } = await apiClient.post<AdminUser>('/admin/users', userData)
   return data

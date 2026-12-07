@@ -39,6 +39,7 @@ type PublicV1Scope struct {
 }
 
 type UserScope struct {
+	StepUp              middleware.StepUpAuthMiddleware
 	Authenticated       *gin.RouterGroup
 	Handlers            *handler.Handlers
 	SettingService      *service.SettingService
@@ -135,7 +136,7 @@ var forkPublicV1Routes = httproutes.Registry[PublicV1Scope]{
 }
 
 var forkUserRoutes = httproutes.Registry[UserScope]{
-	{Name: "team_user", Register: func(s UserScope) { registerTeamUserRoutes(s.Authenticated, s.Handlers.TeamWorkspace) }},
+	{Name: "team_user", Register: func(s UserScope) { registerTeamUserRoutes(s.Authenticated, s.Handlers.TeamWorkspace, s.StepUp) }},
 	{Name: "rewards_user", Register: func(s UserScope) { registerRewardsUserRoutes(s.Authenticated, s.Handlers.Rewards, s.ExtBridge) }},
 	{Name: "image_studio", Register: func(s UserScope) {
 		registerImageStudioRoutes(s.Authenticated, s.Handlers, s.APIKeyService, s.SubscriptionService, s.Cfg, s.SettingService)

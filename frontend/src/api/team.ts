@@ -3,6 +3,9 @@ import type { CreateOrderResult, PaymentOrder } from '@/types/payment'
 import type {
   Team,
   TeamAdminAllowedGroupInput,
+  TeamAdminSubscriptionGrantRequest,
+  TeamAdminSubscriptionRevokeRequest,
+  TeamAdminSubscriptionRevokeResponse,
   TeamAdminWalletAdjustRequest,
   TeamAuditEntry,
   TeamAvailableGroup,
@@ -24,11 +27,27 @@ import type {
   TeamProject,
   TeamProjectPatchRequest,
   TeamRechargeCreateRequest,
+  TeamRedeemCode,
+  TeamRedeemCodeCreateRequest,
+  TeamRedeemCodeListParams,
+  TeamRedeemCodeListResponse,
+  TeamRedeemCodePatchRequest,
+  TeamRedeemCodePreview,
+  TeamRedeemCreateTeamRequest,
+  TeamRedeemCreateTeamResponse,
   TeamReportBreakdownItem,
   TeamReportDimension,
   TeamReportMetrics,
   TeamReportTrendItem,
+  TeamSeatAssignRequest,
   TeamStatus,
+  TeamSubscriptionLedgerResponse,
+  TeamSubscriptionPolicyPatchRequest,
+  TeamSubscriptionPolicyPatchResponse,
+  TeamSubscriptionRedeemRequest,
+  TeamSubscriptionRedeemResponse,
+  TeamSubscriptionSeat,
+  TeamSubscriptionView,
   TeamTransferInRequest,
   TeamWallet,
 } from '@/types/team'
@@ -333,6 +352,67 @@ export const teamAPI = {
       return parseBlobError(err)
     }
   },
+
+  // ===== Seat Subscriptions & Enterprise Redeem Codes =====
+  async previewRedeemCode(code: string, teamId?: number): Promise<TeamRedeemCodePreview> {
+    const payload: { code: string; team_id?: number } = { code: code.trim() }
+    if (teamId !== undefined && teamId > 0) {
+      payload.team_id = teamId
+    }
+    const { data } = await apiClient.post<TeamRedeemCodePreview>('/teams/redeem/preview', payload, {
+      skipAuthReplay: true,
+    })
+    return data
+  },
+
+  async redeemCreateTeam(payload: TeamRedeemCreateTeamRequest): Promise<TeamRedeemCreateTeamResponse> {
+    const { data } = await apiClient.post<TeamRedeemCreateTeamResponse>('/teams/redeem/create-team', payload, {
+      skipAuthReplay: true,
+    })
+    return data
+  },
+
+  async redeemTeamCode(teamId: number, payload: TeamSubscriptionRedeemRequest): Promise<TeamSubscriptionRedeemResponse> {
+    const { data } = await apiClient.post<TeamSubscriptionRedeemResponse>(
+      `/teams/${teamId}/subscription/redeem`,
+      payload,
+      { skipAuthReplay: true }
+    )
+    return data
+  },
+
+  async getSubscription(teamId: number): Promise<TeamSubscriptionView> {
+    const { data } = await apiClient.get<TeamSubscriptionView>(`/teams/${teamId}/subscription`)
+    return data
+  },
+
+  async updateSubscriptionPolicy(
+    teamId: number,
+    payload: TeamSubscriptionPolicyPatchRequest
+  ): Promise<TeamSubscriptionPolicyPatchResponse> {
+    const { data } = await apiClient.patch<TeamSubscriptionPolicyPatchResponse>(
+      `/teams/${teamId}/subscription/policy`,
+      payload,
+      { skipAuthReplay: true }
+    )
+    return data
+  },
+
+  async assignSeat(teamId: number, seatId: number, payload: TeamSeatAssignRequest): Promise<TeamSubscriptionSeat> {
+    const { data } = await apiClient.post<{ seat: TeamSubscriptionSeat }>(
+      `/teams/${teamId}/subscription/seats/${seatId}/assign`,
+      payload,
+      { skipAuthReplay: true }
+    )
+    return data.seat
+  },
+
+  async listSubscriptionLedger(teamId: number, params?: CursorPageParams): Promise<TeamSubscriptionLedgerResponse> {
+    const { data } = await apiClient.get<TeamSubscriptionLedgerResponse>(`/teams/${teamId}/subscription/ledger`, {
+      params: cleanParams(params),
+    })
+    return { items: data.items || [], next_after: data.next_after ?? null }
+  },
 }
 
 export const adminTeamAPI = {
@@ -375,8 +455,93 @@ export const adminTeamAPI = {
     return data
   },
 
-  async updateAllowedGroups(teamId: number, groups: TeamAdminAllowedGroupInput[]): Promise<TeamOkResponse> {
-    const { data } = await apiClient.put<TeamOkResponse>(`/admin/teams/${teamId}/allowed-groups`, { groups })
+  async updateAllowedGroups(
+    teamId: number,
+    groups: TeamAdminAllowedGroupInput[],
+    options?: { group_rate_factor?: number; clear_group_rate_factor?: boolean }
+  ): Promise<TeamOkResponse> {
+    const body: Record<string, unknown> = { groups }
+    if (options?.clear_group_rate_factor) {
+      body.clear_group_rate_factor = true
+    } else if (typeof options?.group_rate_factor === 'number') {
+      body.group_rate_factor = options.group_rate_factor
+    }
+    const { data } = await apiClient.put<TeamOkResponse>(`/admin/teams/${teamId}/allowed-groups`, body)
+    return data
+  },
+
+  async updateBillingMode(
+    teamId: number,
+    payload: { billing_mode: 'balance' | 'seat_subscription'; reason?: string }
+  ): Promise<Team> {
+    const { data } = await apiClient.patch<Team>(`/admin/teams/${teamId}/billing-mode`, payload, {
+      skipAuthReplay: true,
+    })
+    return data
+  },
+
+  // ===== Admin Seat Subscriptions & Enterprise Redeem Codes =====
+  async listRedeemCodes(params?: TeamRedeemCodeListParams): Promise<TeamRedeemCodeListResponse> {
+    const { data } = await apiClient.get<TeamRedeemCodeListResponse>('/admin/team-redeem-codes', {
+      params: cleanParams(params),
+    })
+    return {
+      items: data.items || [],
+      total: data.total || 0,
+      page: data.page || 1,
+      page_size: data.page_size || 20,
+      pages: data.pages || 0,
+    }
+  },
+
+  async createRedeemCodes(payload: TeamRedeemCodeCreateRequest): Promise<TeamRedeemCode[]> {
+    const { data } = await apiClient.post<TeamItemsResponse<TeamRedeemCode>>('/admin/team-redeem-codes', payload, {
+      skipAuthReplay: true,
+    })
+    return data.items || []
+  },
+
+  async updateRedeemCode(id: number, payload: TeamRedeemCodePatchRequest): Promise<TeamRedeemCode> {
+    const { data } = await apiClient.patch<{ item: TeamRedeemCode }>(`/admin/team-redeem-codes/${id}`, payload, {
+      skipAuthReplay: true,
+    })
+    return data.item
+  },
+
+  async deleteRedeemCode(id: number): Promise<{ deleted: boolean }> {
+    const { data } = await apiClient.delete<{ deleted: boolean }>(`/admin/team-redeem-codes/${id}`, {
+      skipAuthReplay: true,
+    })
+    return data
+  },
+
+  async getTeamSubscription(teamId: number): Promise<TeamSubscriptionView> {
+    const { data } = await apiClient.get<TeamSubscriptionView>(`/admin/teams/${teamId}/subscription`)
+    return data
+  },
+
+  async grantTeamSubscription(
+    teamId: number,
+    payload: TeamAdminSubscriptionGrantRequest
+  ): Promise<TeamSubscriptionRedeemResponse> {
+    const { data } = await apiClient.post<TeamSubscriptionRedeemResponse>(
+      `/admin/teams/${teamId}/subscription/grant`,
+      payload,
+      { skipAuthReplay: true }
+    )
+    return data
+  },
+
+  async revokeTeamSubscriptionCycle(
+    teamId: number,
+    cycleId: number,
+    payload: TeamAdminSubscriptionRevokeRequest
+  ): Promise<TeamAdminSubscriptionRevokeResponse> {
+    const { data } = await apiClient.post<TeamAdminSubscriptionRevokeResponse>(
+      `/admin/teams/${teamId}/subscription/cycles/${cycleId}/revoke`,
+      payload,
+      { skipAuthReplay: true }
+    )
     return data
   },
 }

@@ -53,6 +53,10 @@ func (h *RedeemHandler) Redeem(c *gin.Context) {
 		return
 	}
 
+	if service.IsTeamRedeemCode(req.Code) {
+		response.ErrorFrom(c, service.ErrTeamRedeemUseWorkspace)
+		return
+	}
 	result, err := h.redeemService.Redeem(c.Request.Context(), subject.UserID, req.Code)
 	if err != nil {
 		response.ErrorFrom(c, err)

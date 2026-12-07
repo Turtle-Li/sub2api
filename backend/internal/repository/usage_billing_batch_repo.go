@@ -52,6 +52,14 @@ func (r *usageBillingRepository) ApplyBatch(ctx context.Context, cmds []*service
 		return nil, errors.New("usage billing repository db is nil")
 	}
 
+	local := make([]*service.UsageBillingCommand, len(cmds))
+	for i, cmd := range cmds {
+		if cmd != nil {
+			copy := *cmd
+			local[i] = &copy
+		}
+	}
+	cmds = local
 	userID, err := validateUsageBillingBatch(cmds)
 	if err != nil {
 		return nil, err
@@ -75,29 +83,38 @@ func (r *usageBillingRepository) ApplyBatch(ctx context.Context, cmds []*service
 	if err := validateTeamBillingOwnershipTx(ctx, tx, cmds, applied); err != nil {
 		return nil, err
 	}
-	for i := range cmds {
+	results := make([]*service.UsageBillingApplyResult, len(cmds))
+	teamBill := false
+	for i, cmd := range cmds {
 		if applied[i] {
+			if cmd.TeamBilling != nil {
+				teamBill = true
+				cmd.DisallowBonusBalance = true
+			}
 			outcomes[i].Result = &service.UsageBillingApplyResult{Applied: true}
-		} else if outcomes[i].Result != nil && cmds[i].BalanceCost > 0 && !cmds[i].DisallowBonusBalance {
-			if err := readUsageBonusReceipt(ctx, tx, cmds[i], outcomes[i].Result); err != nil {
+		} else if outcomes[i].Result != nil {
+			if err = readTeamFundingReceipt(ctx, tx, cmd, outcomes[i].Result); err != nil {
 				return nil, err
 			}
+			if cmd.TeamBilling == nil && cmd.BalanceCost > 0 && !cmd.DisallowBonusBalance {
+				if err = readUsageBonusReceipt(ctx, tx, cmd, outcomes[i].Result); err != nil {
+					return nil, err
+				}
+			}
 		}
+		results[i] = outcomes[i].Result
 	}
-
-	if err := applyUsageBillingBatchSubscriptions(ctx, tx, cmds, applied); err != nil {
-		return nil, err
-	}
-	for i, cmd := range cmds {
-		if applied[i] && cmd.TeamBilling != nil {
-			cmd.DisallowBonusBalance = true
+	if teamBill {
+		if err = settleTeamUsageBatch(ctx, tx, cmds, applied, results); err != nil {
+			return nil, err
 		}
-	}
-	if err := applyUsageBillingBatchBalance(ctx, tx, userID, cmds, applied, outcomes); err != nil {
-		return nil, err
-	}
-	if err := applyTeamBillingPostDeductTx(ctx, tx, cmds, applied); err != nil {
-		return nil, err
+	} else {
+		if err = applyUsageBillingBatchSubscriptions(ctx, tx, cmds, applied); err != nil {
+			return nil, err
+		}
+		if err = applyUsageBillingBatchBalance(ctx, tx, userID, cmds, applied, outcomes); err != nil {
+			return nil, err
+		}
 	}
 	if err := applyUsageBillingBatchAPIKeys(ctx, tx, cmds, applied, outcomes); err != nil {
 		return nil, err

@@ -117,9 +117,25 @@ func normalizeUserRole(role, fallback string) (string, error) {
 	return role, nil
 }
 
+func (s *adminServiceImpl) validateTeamCreationBillingMode(ctx context.Context, mode *string) error {
+	if mode == nil {
+		return nil
+	}
+	if !ValidTeamBillingMode(*mode) {
+		return ErrTeamInvalid
+	}
+	if *mode == TeamBillingSeat && !s.settingService.IsTeamSeatSubscriptionEnabled(ctx) {
+		return ErrTeamSubscriptionDisabled
+	}
+	return nil
+}
+
 func (s *adminServiceImpl) CreateUser(ctx context.Context, input *CreateUserInput) (*User, error) {
 	if IsTeamPrincipalEmail(input.Email) {
 		return nil, ErrTeamPrincipalProtected
+	}
+	if err := s.validateTeamCreationBillingMode(ctx, input.TeamCreationBillingMode); err != nil {
+		return nil, err
 	}
 	balance := 0.0
 	if input.Balance != nil {
@@ -147,6 +163,9 @@ func (s *adminServiceImpl) CreateUser(ctx context.Context, input *CreateUserInpu
 
 		RestrictPublicGroups: input.RestrictPublicGroups,
 		CanCreateTeam:        input.CanCreateTeam,
+	}
+	if input.TeamCreationBillingMode != nil {
+		user.TeamCreationBillingMode = *input.TeamCreationBillingMode
 	}
 	if err := user.SetPassword(input.Password); err != nil {
 		return nil, err
@@ -230,6 +249,9 @@ func (s *adminServiceImpl) UpdateUser(ctx context.Context, id int64, input *Upda
 	if IsTeamPrincipalEmail(user.Email) || IsTeamPrincipalEmail(input.Email) {
 		return nil, ErrTeamPrincipalProtected
 	}
+	if err := s.validateTeamCreationBillingMode(ctx, input.TeamCreationBillingMode); err != nil {
+		return nil, err
+	}
 
 	// Protect admin users: cannot disable admin accounts
 	if user.Role == "admin" && input.Status == "disabled" {
@@ -312,6 +334,10 @@ func (s *adminServiceImpl) UpdateUser(ctx context.Context, id int64, input *Upda
 	if input.CanCreateTeam != nil {
 		user.CanCreateTeam = *input.CanCreateTeam
 		fields.CanCreateTeam = true
+	}
+	if input.TeamCreationBillingMode != nil {
+		user.TeamCreationBillingMode = *input.TeamCreationBillingMode
+		fields.TeamCreationBillingMode = true
 	}
 
 	if err := s.userRepo.Update(ctx, user, fields); err != nil {

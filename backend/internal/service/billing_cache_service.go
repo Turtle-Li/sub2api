@@ -1012,7 +1012,11 @@ func (s *BillingCacheService) CheckFundingEligibility(
 	user *User,
 	group *Group,
 	subscription *UserSubscription,
+	keys ...*APIKey,
 ) error {
+	if len(keys) > 0 && keys[0].IsSeatSubscriptionKey() {
+		return s.CheckTeamSubscriptionFunding(ctx, keys[0])
+	}
 	// 简易模式：跳过所有计费检查。API key 额度窗口的显式开关在
 	// CheckRequestLimitsAfterFunding 里执行，那里才拿得到 apiKey。
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
@@ -1034,7 +1038,7 @@ func (s *BillingCacheService) CheckFundingEligibility(
 // 订阅模式：检查缓存用量未超过限额（Group限额从参数传入）
 // platform 为请求的目标平台（如 "anthropic"），传空串 "" 时跳过 user × platform quota 检查。
 func (s *BillingCacheService) CheckBillingEligibility(ctx context.Context, user *User, apiKey *APIKey, group *Group, subscription *UserSubscription, platform string) error {
-	if err := s.CheckFundingEligibility(ctx, user, group, subscription); err != nil {
+	if err := s.CheckFundingEligibility(ctx, user, group, subscription, apiKey); err != nil {
 		if apiKey != nil && apiKey.Team != nil && errors.Is(err, ErrInsufficientBalance) {
 			return ErrTeamInsufficientBalance
 		}
@@ -1061,7 +1065,7 @@ func (s *BillingCacheService) CheckRequestLimitsAfterFunding(
 // CheckTeamFallbackBilling rechecks funding and the target group without
 // charging the same logical request again against member and Key RPM.
 func (s *BillingCacheService) CheckTeamFallbackBilling(ctx context.Context, key *APIKey, platform string) error {
-	if err := s.CheckFundingEligibility(ctx, key.User, key.Group, nil); err != nil {
+	if err := s.CheckFundingEligibility(ctx, key.User, key.Group, nil, key); err != nil {
 		if errors.Is(err, ErrInsufficientBalance) {
 			return ErrTeamInsufficientBalance
 		}
@@ -1120,6 +1124,9 @@ func (s *BillingCacheService) checkRequestLimitsAfterFunding(ctx context.Context
 // 返回的句柄可能为 nil（未登记任何预留）；调用方须在 handler 结束时调用 HandlerDone，预留在计费任务落库后释放。
 // 须在 CheckBillingEligibility 通过后调用；简易模式不校验。
 func (s *BillingCacheService) ReserveFixedCharge(ctx context.Context, user *User, apiKey *APIKey, group *Group, subscription *UserSubscription, amount float64) (*InflightReservation, error) {
+	if apiKey.IsTeamCredential() {
+		return nil, ErrTeamEndpointNotSupported
+	}
 	if user == nil || amount <= 0 || math.IsNaN(amount) || math.IsInf(amount, 0) {
 		return nil, nil
 	}

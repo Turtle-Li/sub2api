@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -11,13 +13,26 @@ import (
 )
 
 type userGroupRateRepository struct {
-	sql sqlExecutor
-	db  *sql.DB
+	sql               sqlExecutor
+	db                *sql.DB
+	userRateRevisions sync.Map // principal user ID -> *atomic.Uint64
 }
 
 // NewUserGroupRateRepository 创建用户专属分组倍率/RPM 仓储
 func NewUserGroupRateRepository(sqlDB *sql.DB) service.UserGroupRateRepository {
 	return &userGroupRateRepository{sql: sqlDB, db: sqlDB}
+}
+
+func (r *userGroupRateRepository) InvalidateUserGroupRates(userID int64) {
+	value, _ := r.userRateRevisions.LoadOrStore(userID, &atomic.Uint64{})
+	value.(*atomic.Uint64).Add(1)
+}
+
+func (r *userGroupRateRepository) UserGroupRateRevision(userID int64) uint64 {
+	if value, ok := r.userRateRevisions.Load(userID); ok {
+		return value.(*atomic.Uint64).Load()
+	}
+	return 0
 }
 
 func (r *userGroupRateRepository) beginTx(ctx context.Context) (*sql.Tx, error) {
@@ -178,9 +193,18 @@ func (r *userGroupRateRepository) GetByGroupID(ctx context.Context, groupID int6
 	return result, nil
 }
 
-// GetByUserAndGroup 获取用户在特定分组的专属 rate_multiplier（NULL 返回 nil）
+const teamScaledGroupRate = `CASE WHEN t.group_rate_factor IS NOT NULL
+	THEN ROUND((g.rate_multiplier * t.group_rate_factor)::numeric, 6) ELSE g.rate_multiplier END`
+
+// GetByUserAndGroup returns the override or the effective team rate. For other
+// users without an override, nil still tells callers to use their group default.
 func (r *userGroupRateRepository) GetByUserAndGroup(ctx context.Context, userID, groupID int64) (*float64, error) {
-	query := `SELECT rate_multiplier FROM user_group_rate_multipliers WHERE user_id = $1 AND group_id = $2`
+	query := `SELECT COALESCE(r.rate_multiplier,
+		CASE WHEN t.id IS NOT NULL AND g.subscription_type='standard' THEN ` + teamScaledGroupRate + ` END)::double precision
+		FROM groups g
+		LEFT JOIN teams t ON t.principal_user_id=$1
+		LEFT JOIN user_group_rate_multipliers r ON r.user_id=$1 AND r.group_id=g.id
+		WHERE g.id=$2`
 	var rate sql.NullFloat64
 	err := scanSingleRow(ctx, r.sql, query, []any{userID, groupID}, &rate)
 	if err == sql.ErrNoRows {

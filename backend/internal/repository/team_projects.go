@@ -99,7 +99,8 @@ func (r *TeamWorkspaceRepository) AvailableGroups(ctx context.Context, teamID, a
 			'platform', g.platform,
 			'rate_multiplier', g.rate_multiplier,
 			'team_rate_multiplier', r.rate_multiplier,
-			'effective_rate_multiplier', COALESCE(r.rate_multiplier, g.rate_multiplier),
+			'team_group_rate_factor', t.group_rate_factor,
+			'effective_rate_multiplier', COALESCE(r.rate_multiplier, `+teamScaledGroupRate+`),
 			'is_exclusive', g.is_exclusive,
 			'subscription_type', g.subscription_type,
 			'status', g.status,
@@ -119,8 +120,20 @@ func (r *TeamWorkspaceRepository) AvailableGroups(ctx context.Context, teamID, a
 }
 
 func (r *TeamWorkspaceRepository) SetGroups(ctx context.Context, teamID, actor int64, grants []service.TeamGroupGrant) error {
+	return r.SetGroupPolicy(ctx, teamID, actor, service.TeamGroupPolicyUpdate{Groups: grants})
+}
+
+func (r *TeamWorkspaceRepository) SetGroupPolicy(ctx context.Context, teamID, actor int64, in service.TeamGroupPolicyUpdate) error {
+	grants := in.Groups
 	if grants == nil || len(grants) > 500 {
 		return service.ErrTeamInvalid
+	}
+	factor := in.GroupRateFactor
+	if !in.ClearGroupRateFactor && factor != nil && (!service.ValidTeamAmount(*factor) || *factor < 0.0001 || *factor >= 1000000) {
+		return service.ErrTeamInvalid
+	}
+	if in.ClearGroupRateFactor {
+		factor = nil
 	}
 	ids := make([]int64, 0, len(grants))
 	seen := make(map[int64]bool, len(grants))
@@ -132,7 +145,8 @@ func (r *TeamWorkspaceRepository) SetGroups(ctx context.Context, teamID, actor i
 		seen[g.GroupID] = true
 	}
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	return r.write(ctx, func(tx *sql.Tx) error {
+	var principalID int64
+	err := r.write(ctx, func(tx *sql.Tx) error {
 		// Groups precede the team/workspace wallet in the global lock order.
 		exclusiveIDs := make([]int64, 0)
 		if len(ids) > 0 {
@@ -174,8 +188,12 @@ func (r *TeamWorkspaceRepository) SetGroups(ctx context.Context, teamID, actor i
 		if err = tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE`, a.principalID).Scan(&user); err != nil {
 			return err
 		}
+		principalID = user
 		// Public standard groups stay open by default (allowed_group_ids = [] and restrict_public_groups = false).
-		if _, err = tx.ExecContext(ctx, `UPDATE teams SET allowed_group_ids='[]'::jsonb,updated_at=NOW() WHERE id=$1`, teamID); err != nil {
+		// The last half-unit below 1e6 would round out of NUMERIC(12,6).
+		if _, err = tx.ExecContext(ctx, `UPDATE teams SET allowed_group_ids='[]'::jsonb,
+			group_rate_factor=CASE WHEN $2 THEN NULL WHEN $3::numeric IS NOT NULL THEN LEAST($3,999999.999999) ELSE group_rate_factor END,
+			updated_at=NOW() WHERE id=$1`, teamID, in.ClearGroupRateFactor, factor); err != nil {
 			return err
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE users SET restrict_public_groups=FALSE,updated_at=NOW() WHERE id=$1 AND restrict_public_groups=TRUE`, user); err != nil {
@@ -201,6 +219,12 @@ func (r *TeamWorkspaceRepository) SetGroups(ctx context.Context, teamID, actor i
 		if _, err = tx.ExecContext(ctx, `SELECT enqueue_auth_cache_invalidation(key) FROM api_keys WHERE user_id=$1 AND deleted_at IS NULL`, user); err != nil {
 			return err
 		}
-		return teamAudit(ctx, tx, teamID, actor, "team.allowed_groups", "team", teamID)
+		_, err = tx.ExecContext(ctx, `INSERT INTO team_audit_logs(team_id,actor_user_id,action,target_type,target_id,detail)
+			SELECT id,$2,'team.allowed_groups','team',id::text,jsonb_build_object('group_rate_factor',group_rate_factor) FROM teams WHERE id=$1`, teamID, actor)
+		return err
 	})
+	if err == nil && r.groupRateCache != nil {
+		r.groupRateCache.InvalidateUserGroupRates(principalID)
+	}
+	return err
 }

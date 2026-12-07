@@ -176,7 +176,13 @@ type AccountQuotaState struct {
 	WeeklyLimit float64
 }
 
+type TeamUsageSettlement struct {
+	CycleID, SeatID                                                         *int64
+	BillableAmount, SeatDebited, PoolDebited, WalletDebited, UnfundedAmount float64
+}
+
 type UsageBillingApplyResult struct {
+	TeamSettlement       *TeamUsageSettlement
 	Applied              bool
 	APIKeyQuotaExhausted bool
 	NewBalance           *float64           // post-deduction balance (nil = no balance deduction)

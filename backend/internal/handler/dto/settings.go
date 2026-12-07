@@ -30,6 +30,7 @@ type CustomEndpoint struct {
 type SystemSettings struct {
 	RegistrationEnabled                 bool                     `json:"registration_enabled"`
 	TeamWorkspaceEnabled                bool                     `json:"team_workspace_enabled"`
+	TeamSeatSubscriptionEnabled         bool                     `json:"team_seat_subscription_enabled"`
 	EmailVerifyEnabled                  bool                     `json:"email_verify_enabled"`
 	RegistrationEmailSuffixWhitelist    []string                 `json:"registration_email_suffix_whitelist"`
 	RegistrationEmailDomainQuotaEnabled bool                     `json:"registration_email_domain_quota_enabled"`
@@ -387,6 +388,7 @@ type PublicSettings struct {
 	PlaygroundEnabled                   bool                            `json:"playground_enabled"`
 	RegistrationEnabled                 bool                            `json:"registration_enabled"`
 	TeamWorkspaceEnabled                bool                            `json:"team_workspace_enabled"`
+	TeamSeatSubscriptionEnabled         bool                            `json:"team_seat_subscription_enabled"`
 	EmailVerifyEnabled                  bool                            `json:"email_verify_enabled"`
 	ForceEmailOnThirdPartySignup        bool                            `json:"force_email_on_third_party_signup"`
 	RegistrationEmailSuffixWhitelist    []string                        `json:"registration_email_suffix_whitelist"`

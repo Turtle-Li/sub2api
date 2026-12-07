@@ -39,6 +39,8 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 		return nil, errors.New("usage billing repository db is nil")
 	}
 
+	local := *cmd
+	cmd = &local
 	cmd.Normalize()
 	if cmd.TeamBilling != nil {
 		cmd.DisallowBonusBalance = true
@@ -63,6 +65,9 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 	}
 	if !applied {
 		result := &service.UsageBillingApplyResult{Applied: false}
+		if err := readTeamFundingReceipt(ctx, tx, cmd, result); err != nil {
+			return nil, err
+		}
 		if cmd.BalanceCost > 0 && !cmd.DisallowBonusBalance {
 			if err := readUsageBonusReceipt(ctx, tx, cmd, result); err != nil {
 				return nil, err
@@ -75,6 +80,11 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 	}
 
 	result := &service.UsageBillingApplyResult{Applied: true}
+	if cmd.TeamBilling != nil {
+		if err = settleTeamUsageBatch(ctx, tx, []*service.UsageBillingCommand{cmd}, []bool{true}, []*service.UsageBillingApplyResult{result}); err != nil {
+			return nil, err
+		}
+	}
 	if err := r.applyUsageBillingEffects(ctx, tx, cmd, result); err != nil {
 		return nil, err
 	}
@@ -209,7 +219,7 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 		}
 	}
 
-	if cmd.BalanceCost > 0 {
+	if cmd.TeamBilling == nil && cmd.BalanceCost > 0 {
 		after, sufficient, bonusChanged, bonusDeducted, err := bonusbalance.Deduct(ctx, tx, cmd.UserID, usageBillingAmount(cmd.BalanceCost), cmd.DisallowBonusBalance)
 		if errors.Is(err, sql.ErrNoRows) {
 			return service.ErrUserNotFound
@@ -223,12 +233,6 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 		result.BonusDeducted = bonusDeducted.InexactFloat64()
 		result.BalanceOverdrafted = !sufficient
 		if err := storeUsageBonusReceipt(ctx, tx, cmd.RequestID, cmd.APIKeyID, bonusDeducted); err != nil {
-			return err
-		}
-	}
-
-	if cmd.TeamBilling != nil {
-		if err := applyTeamBillingPostDeductTx(ctx, tx, []*service.UsageBillingCommand{cmd}, []bool{true}); err != nil {
 			return err
 		}
 	}

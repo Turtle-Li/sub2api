@@ -81,3 +81,28 @@ func TestGatewayServiceGetUserGroupRateMultiplier_FallbacksAndUsesExistingResolv
 	require.Equal(t, rate, got)
 	require.Equal(t, 1, repo.calls)
 }
+
+type versionedUserGroupRateStub struct {
+	userGroupRateResolverRepoStub
+	revisions map[int64]uint64
+}
+
+func (s *versionedUserGroupRateStub) UserGroupRateRevision(id int64) uint64 { return s.revisions[id] }
+
+func TestUserGroupRateResolverRefreshesOnlyInvalidatedPrincipal(t *testing.T) {
+	rate := 1.7
+	repo := &versionedUserGroupRateStub{userGroupRateResolverRepoStub: userGroupRateResolverRepoStub{rate: &rate}, revisions: map[int64]uint64{}}
+	a := newUserGroupRateResolver(repo, nil, time.Minute, nil, "service.test")
+	b := newUserGroupRateResolver(repo, nil, time.Minute, nil, "service.test")
+	for _, resolver := range []*userGroupRateResolver{a, b} {
+		require.Equal(t, 1.7, resolver.Resolve(t.Context(), 101, 202, 1))
+		require.Equal(t, 1.7, resolver.Resolve(t.Context(), 102, 202, 1))
+	}
+	rate = 0.9
+	repo.revisions[101]++
+	for _, resolver := range []*userGroupRateResolver{a, b} {
+		require.Equal(t, 0.9, resolver.Resolve(t.Context(), 101, 202, 1))
+		require.Equal(t, 1.7, resolver.Resolve(t.Context(), 102, 202, 1))
+	}
+	require.Equal(t, 6, repo.calls)
+}

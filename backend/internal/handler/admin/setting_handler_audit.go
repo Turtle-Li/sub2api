@@ -38,6 +38,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.TeamWorkspaceEnabled != after.TeamWorkspaceEnabled {
 		changed = append(changed, "team_workspace_enabled")
 	}
+	if before.TeamSeatSubscriptionEnabled != after.TeamSeatSubscriptionEnabled {
+		changed = append(changed, "team_seat_subscription_enabled")
+	}
 	if before.EmailVerifyEnabled != after.EmailVerifyEnabled {
 		changed = append(changed, "email_verify_enabled")
 	}

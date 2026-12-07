@@ -3,11 +3,16 @@ import { flushPromises, mount } from '@vue/test-utils'
 
 import UserEditModal from '../UserEditModal.vue'
 
-const { update, updateUserAttributeValues, showSuccess, showError } = vi.hoisted(() => ({
+const { update, updateUserAttributeValues, showSuccess, showError, appStoreState } = vi.hoisted(() => ({
   update: vi.fn(),
   updateUserAttributeValues: vi.fn(),
   showSuccess: vi.fn(),
-  showError: vi.fn()
+  showError: vi.fn(),
+  appStoreState: {
+    cachedPublicSettings: {
+      team_seat_subscription_enabled: false
+    }
+  }
 }))
 
 vi.mock('@/api/admin', () => ({
@@ -18,7 +23,13 @@ vi.mock('@/api/admin', () => ({
 }))
 
 vi.mock('@/stores/app', () => ({
-  useAppStore: () => ({ showSuccess, showError })
+  useAppStore: () => ({
+    showSuccess,
+    showError,
+    get cachedPublicSettings() {
+      return appStoreState.cachedPublicSettings
+    }
+  })
 }))
 
 vi.mock('@/composables/useClipboard', () => ({
@@ -59,6 +70,7 @@ describe('UserEditModal concurrency', () => {
     updateUserAttributeValues.mockReset()
     showSuccess.mockReset()
     showError.mockReset()
+    appStoreState.cachedPublicSettings.team_seat_subscription_enabled = false
     update.mockResolvedValue({})
   })
 
@@ -98,5 +110,23 @@ describe('UserEditModal concurrency', () => {
     await flushPromises()
 
     expect(update).toHaveBeenCalledWith(7, expect.objectContaining({ can_create_team: true }))
+  })
+
+  it('allows selecting seat_subscription team creation billing mode when feature flag is enabled', async () => {
+    appStoreState.cachedPublicSettings.team_seat_subscription_enabled = true
+    const wrapper = mountModal(3)
+
+    await wrapper.get('[data-test="can-create-team-checkbox"]').setValue(true)
+    await wrapper.get('[data-test="edit-team-plan-seat"]').trigger('click')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(update).toHaveBeenCalledWith(
+      7,
+      expect.objectContaining({
+        can_create_team: true,
+        team_creation_billing_mode: 'seat_subscription'
+      })
+    )
   })
 })

@@ -388,7 +388,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 		return nil, err
 	}
 	rewardsHandler := handler.NewRewardsHandler(rewardsService)
-	teamWorkspaceRepository := repository.NewTeamWorkspaceRepository(db, concurrencyService, billingCacheService)
+	teamWorkspaceRepository := repository.ProvideTeamWorkspaceRepository(db, concurrencyService, billingCacheService, userGroupRateRepository)
 	rateLimiter := middleware.NewRateLimiter(redisClient)
 	teamWorkspaceHandler := handler.NewTeamWorkspaceHandler(teamWorkspaceRepository, settingService, rateLimiter, paymentService)
 	idempotencyCleanupService := service.ProvideIdempotencyCleanupService(idempotencyRepository, configConfig)

@@ -37,7 +37,8 @@ type User struct {
 	RPMLimit int `json:"rpm_limit"`
 
 	// CanCreateTeam 控制普通用户是否拥有创建团队工作区的企业权限（管理员默认拥有）。
-	CanCreateTeam bool `json:"can_create_team"`
+	CanCreateTeam           bool   `json:"can_create_team"`
+	TeamCreationBillingMode string `json:"team_creation_billing_mode"`
 
 	APIKeys       []APIKey           `json:"api_keys,omitempty"`
 	Subscriptions []UserSubscription `json:"subscriptions,omitempty"`

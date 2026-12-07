@@ -53,7 +53,7 @@ type teamCounterIncrement struct {
 	threshold int
 }
 
-func applyTeamBillingPostDeductTx(ctx context.Context, tx *sql.Tx, cmds []*service.UsageBillingCommand, applied []bool) (err error) {
+func applyTeamBillingPostDeductTx(ctx context.Context, tx *sql.Tx, cmds []*service.UsageBillingCommand, applied []bool, splits map[*service.UsageBillingCommand]teamBillingSplitReceipt) (err error) {
 	var teamID, userID int64
 	var entries []*service.UsageBillingCommand
 	for i, c := range cmds {
@@ -102,8 +102,9 @@ func applyTeamBillingPostDeductTx(ctx context.Context, tx *sql.Tx, cmds []*servi
 		if !exists {
 			return service.ErrTeamSettlementUnavailable
 		}
-		cost := usageBillingAmount(c.BalanceCost)
-		total = total.Add(cost)
+		receipt := splits[c]
+		cost := receipt.billable
+		total = total.Add(receipt.wallet)
 		ids = append(ids, [2]any{c.RequestID, c.APIKeyID})
 		if b.At.After(newest) {
 			newest = b.At
@@ -167,6 +168,7 @@ func applyTeamBillingPostDeductTx(ctx context.Context, tx *sql.Tx, cmds []*servi
 	}
 	for _, c := range entries {
 		b := c.TeamBilling
+		split := splits[c]
 		var projectID *int64
 		var projectCode, center string
 		if b.Project != nil {
@@ -175,11 +177,12 @@ func applyTeamBillingPostDeductTx(ctx context.Context, tx *sql.Tx, cmds []*servi
 		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO team_usage_attributions(team_id,request_id,api_key_id,member_user_id,project_id,
 			project_code,cost_center,group_id,platform,model,billing_mode,input_tokens,output_tokens,cache_creation_tokens,cache_read_tokens,
-			image_count,total_cost,actual_cost,debited_amount,created_at)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+			image_count,total_cost,actual_cost,debited_amount,created_at,subscription_cycle_id,subscription_seat_id,billable_amount,seat_debited,pool_debited,wallet_debited,unfunded_amount)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)
 			ON CONFLICT(request_id,api_key_id) DO NOTHING`, teamID, c.RequestID, c.APIKeyID, b.Policy.MemberUserID, projectID, projectCode, center,
 			b.GroupID, b.Platform, c.Model, b.BillingMode, c.InputTokens, c.OutputTokens, c.CacheCreationTokens, c.CacheReadTokens, c.ImageCount,
-			b.TotalCost, b.ActualCost, usageBillingAmount(c.BalanceCost), b.At); err != nil {
+			b.TotalCost, b.ActualCost, split.seatDebit.Add(split.poolDebit).Add(split.wallet), b.At, split.cycle, split.seat,
+			split.billable, split.seatDebit, split.poolDebit, split.wallet, split.unfunded); err != nil {
 			return err
 		}
 	}
