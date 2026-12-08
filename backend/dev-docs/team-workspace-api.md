@@ -27,7 +27,7 @@
 | Method | 路径 | Query | JSON Body | `data` |
 |---|---|---|---|---|
 | GET | 空 | `page` | — | `{items: Team[]}` |
-| POST | 空 | — | `{slug, name, description?}` | `Team`（201） |
+| POST | 空 | — | `{name, slug?, description?}` | `Team`（201；`slug` 可选，留空存 `""`，非空在活跃团队内不区分大小写唯一） |
 | POST | `/invitations/preview` | — | `{token}` | `InvitePreview` |
 | POST | `/invitations/accept` | — | `{token}` | `Team` |
 | GET | `T` | — | — | `Team` |

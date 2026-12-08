@@ -95,14 +95,14 @@ func ValidTeamAmount(value float64) bool {
 }
 
 type TeamCreate struct {
-	Slug        string `json:"slug"`
+	Slug        string `json:"slug,omitempty"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
 }
 
 func (in *TeamCreate) Validate() error {
 	in.Slug, in.Name = strings.ToLower(strings.TrimSpace(in.Slug)), strings.TrimSpace(in.Name)
-	if !ValidTeamCode(in.Slug) || !ValidTeamLabel(in.Name, 120) || len(in.Description) > 4000 {
+	if (in.Slug != "" && !ValidTeamCode(in.Slug)) || !ValidTeamLabel(in.Name, 120) || len(in.Description) > 4000 {
 		return ErrTeamInvalid
 	}
 	return nil

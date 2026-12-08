@@ -34,4 +34,9 @@ func TestTeamWorkspaceMigrationContracts(t *testing.T) {
 	createPerm, err := FS.ReadFile("fork_202612052350_user_can_create_team.sql")
 	require.NoError(t, err)
 	require.Contains(t, string(createPerm), "ADD COLUMN IF NOT EXISTS can_create_team BOOLEAN NOT NULL DEFAULT FALSE")
+
+	optionalSlug, err := FS.ReadFile("fork_202612081500_team_optional_slug.sql")
+	require.NoError(t, err)
+	require.Contains(t, string(optionalSlug), "ALTER COLUMN slug SET DEFAULT ''")
+	require.Contains(t, string(optionalSlug), "WHERE deleted_at IS NULL AND slug <> ''")
 }

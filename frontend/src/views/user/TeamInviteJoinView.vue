@@ -131,7 +131,7 @@
                 >
                   {{ t(`team.roles.${preview.role}`) }}
                 </span>
-                <span class="truncate font-mono text-xs text-gray-400 dark:text-gray-500">{{ preview.team_slug }}</span>
+                <span v-if="preview.team_slug" class="truncate font-mono text-xs text-gray-400 dark:text-gray-500">{{ preview.team_slug }}</span>
               </div>
             </div>
 

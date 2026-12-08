@@ -30,6 +30,7 @@ func (s *teamHandlerSettings) GetValue(_ context.Context, key string) (string, e
 type teamHandlerStore struct {
 	service.TeamWorkspaceStore
 	creates   int
+	lastInput service.TeamCreate
 	createErr error
 	deletes   int
 	delErr    error
@@ -40,10 +41,14 @@ func (s *teamHandlerStore) Create(_ context.Context, actor int64, input service.
 	if s.createErr != nil {
 		return nil, s.createErr
 	}
-	if actor != 42 || input.Slug != "my-team" {
+	if actor != 42 || (input.Slug != "" && input.Slug != "my-team") {
 		return nil, service.ErrTeamForbidden
 	}
 	s.creates++
+	s.lastInput = input
+	if input.Slug == "" {
+		return json.RawMessage(`{"id":2,"slug":""}`), nil
+	}
 	return json.RawMessage(`{"id":1,"slug":"my-team"}`), nil
 }
 
@@ -99,9 +104,17 @@ func TestTeamWorkspaceHTTPGuardReadsSettingOnEveryWrite(t *testing.T) {
 	w = call(http.MethodPost, "/teams", body)
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	require.Equal(t, 1, repo.creates)
+	require.Equal(t, "my-team", repo.lastInput.Slug)
+
+	w = call(http.MethodPost, "/teams", `{"name":"No Slug Team"}`)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	require.Equal(t, 2, repo.creates)
+	require.Equal(t, "", repo.lastInput.Slug)
+	require.Equal(t, "No Slug Team", repo.lastInput.Name)
+
 	setting.value = "false"
 	require.Equal(t, http.StatusForbidden, call(http.MethodPost, "/teams", body).Code)
-	require.Equal(t, 1, repo.creates)
+	require.Equal(t, 2, repo.creates)
 }
 
 func TestTeamWorkspaceDeleteAndAvailableGroupsHandlers(t *testing.T) {

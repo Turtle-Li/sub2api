@@ -26,7 +26,7 @@
               {{ t(`team.roles.${selectedTeam.role}`) }}
             </span>
           </div>
-          <p v-if="selectedTeam" class="truncate font-mono text-[11px] text-gray-400 dark:text-gray-500">
+          <p v-if="selectedTeam?.slug" class="truncate font-mono text-[11px] text-gray-400 dark:text-gray-500">
             {{ selectedTeam.slug }}
           </p>
         </div>
@@ -98,7 +98,9 @@
                   class="inline-block h-1.5 w-1.5 rounded-full"
                   :class="item.status === 'active' ? 'bg-emerald-500' : 'bg-amber-500'"
                 />
-                <span class="truncate font-mono">{{ item.slug }}</span>
+                <span :class="item.slug ? 'truncate font-mono' : 'truncate'">
+                  {{ item.slug || t(`team.status.${item.status}`) }}
+                </span>
               </div>
             </div>
 
