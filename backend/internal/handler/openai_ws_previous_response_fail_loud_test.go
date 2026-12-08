@@ -272,7 +272,11 @@ func TestOpenAIResponsesWebSocket_FirstFrameStickyHitContinuesWithPreviousRespon
 		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: apiKey.User.ID, Concurrency: 1})
 		c.Next()
 	})
-	router.GET("/openai/v1/responses", h.ResponsesWebSocket)
+	handlerDone := make(chan struct{}, 2)
+	router.GET("/openai/v1/responses", func(c *gin.Context) {
+		defer func() { handlerDone <- struct{}{} }()
+		h.ResponsesWebSocket(c)
+	})
 	handlerServer := httptest.NewServer(router)
 	defer handlerServer.Close()
 
@@ -301,6 +305,11 @@ func TestOpenAIResponsesWebSocket_FirstFrameStickyHitContinuesWithPreviousRespon
 	require.NoError(t, err)
 	require.Equal(t, "resp_ws_sticky_turn_1", gjson.GetBytes(msgA, "response.id").String())
 	require.NoError(t, connA.Close(coderws.StatusNormalClosure, "done"))
+	select {
+	case <-handlerDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for socket A handler to finish binding sticky state")
+	}
 
 	// Socket B: reconnect with valid bound previous_response_id.
 	connB := dial()

@@ -164,7 +164,11 @@ func TestOpenAIResponsesWebSocket_FirstFrameContinuationPinsBoundAccountInSticky
 		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: apiKey.User.ID, Concurrency: 1})
 		c.Next()
 	})
-	router.GET("/openai/v1/responses", h.ResponsesWebSocket)
+	handlerDone := make(chan struct{}, 2)
+	router.GET("/openai/v1/responses", func(c *gin.Context) {
+		defer func() { handlerDone <- struct{}{} }()
+		h.ResponsesWebSocket(c)
+	})
 	handlerServer := httptest.NewServer(router)
 	defer handlerServer.Close()
 
@@ -193,6 +197,11 @@ func TestOpenAIResponsesWebSocket_FirstFrameContinuationPinsBoundAccountInSticky
 	require.NoError(t, err)
 	require.Equal(t, "resp_ws_weighted_turn_1", gjson.GetBytes(msgA, "response.id").String())
 	require.NoError(t, connA.Close(coderws.StatusNormalClosure, "done"))
+	select {
+	case <-handlerDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for socket A handler to finish binding sticky state")
+	}
 
 	// Make higher-priority account 9913 schedulable before reconnecting on Socket B.
 	accountRepo.accounts[0].Schedulable = true
