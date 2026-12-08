@@ -117,9 +117,9 @@ func BuildDashScopePreferredName(userID int64, userLabel string) string {
 	var clean strings.Builder
 	for _, r := range strings.TrimSpace(userLabel) {
 		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' {
-			clean.WriteRune(unicode.ToLower(r))
+			_, _ = clean.WriteRune(unicode.ToLower(r))
 		} else if r == '-' || r == ' ' {
-			clean.WriteByte('_')
+			_ = clean.WriteByte('_')
 		}
 		if clean.Len() >= 12 {
 			break

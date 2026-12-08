@@ -265,7 +265,7 @@ func TestCustomVoiceEndToEndMultiUserIsolationAndAccountBinding(t *testing.T) {
 			if strings.HasSuffix(req.URL.Path, "/api/v1/services/audio/tts/customization") {
 				var body map[string]any
 				_ = json.Unmarshal(raw, &body)
-				in := body["input"].(map[string]any)
+				in, _ := body["input"].(map[string]any)
 				if in["action"] == "create" {
 					resp, _ := json.Marshal(map[string]any{
 						"request_id": "ds-enroll-99",
@@ -277,7 +277,8 @@ func TestCustomVoiceEndToEndMultiUserIsolationAndAccountBinding(t *testing.T) {
 						Body:       io.NopCloser(strings.NewReader(string(resp))),
 					}, nil
 				}
-				deletedVoices = append(deletedVoices, in["voice"].(string))
+				voiceName, _ := in["voice"].(string)
+				deletedVoices = append(deletedVoices, voiceName)
 				return &http.Response{
 					StatusCode: http.StatusOK,
 					Header:     http.Header{"Content-Type": []string{"application/json"}},
@@ -288,8 +289,8 @@ func TestCustomVoiceEndToEndMultiUserIsolationAndAccountBinding(t *testing.T) {
 			ttsAuthHeader = req.Header.Get("Authorization")
 			var body map[string]any
 			_ = json.Unmarshal(raw, &body)
-			in := body["input"].(map[string]any)
-			ttsVoiceSent = in["voice"].(string)
+			in, _ := body["input"].(map[string]any)
+			ttsVoiceSent, _ = in["voice"].(string)
 			resp, _ := json.Marshal(map[string]any{
 				"request_id": "ds-tts-1",
 				"output": map[string]any{

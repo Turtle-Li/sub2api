@@ -725,9 +725,10 @@ func (h *OpenAIGatewayHandler) CustomVoicesDelete(c *gin.Context) {
 	voice, status, errMsg := h.deleteOwnedCustomVoice(c.Request.Context(), authSubject.UserID, c.Param("voice_id"))
 	if status != http.StatusOK {
 		errType := "server_error"
-		if status == http.StatusNotFound {
+		switch status {
+		case http.StatusNotFound:
 			errType = "not_found_error"
-		} else if status == http.StatusBadGateway {
+		case http.StatusBadGateway:
 			errType = "upstream_error"
 		}
 		h.errorResponse(c, status, errType, errMsg)

@@ -207,8 +207,10 @@ func TestDashScopeVoiceEnrollmentAndDelete(t *testing.T) {
 				raw, _ := io.ReadAll(req.Body)
 				var body map[string]any
 				require.NoError(t, json.Unmarshal(raw, &body))
-				input := body["input"].(map[string]any)
-				action := input["action"].(string)
+				input, ok := body["input"].(map[string]any)
+				require.True(t, ok)
+				action, ok := input["action"].(string)
+				require.True(t, ok)
 				seenActions = append(seenActions, action)
 				if action == "create" {
 					capturedCreate = body
@@ -261,14 +263,17 @@ func TestDashScopeVoiceEnrollmentAndDelete(t *testing.T) {
 	require.Equal(t, http.StatusOK, status)
 	require.Equal(t, "qwen-audio-3.1-tts-plus-u101_demo-xyz", res.UpstreamVoiceID)
 	require.Equal(t, "qwen-voice-enrollment", capturedCreate["model"])
-	in := capturedCreate["input"].(map[string]any)
+	in, ok := capturedCreate["input"].(map[string]any)
+	require.True(t, ok)
 	require.Equal(t, "qwen-audio-3.1-tts-plus", in["target_model"])
-	audioObj := in["audio"].(map[string]any)
+	audioObj, ok := in["audio"].(map[string]any)
+	require.True(t, ok)
 	require.Equal(t, wavURI, audioObj["data"])
 
 	require.NoError(t, svc.DeleteDashScopeVoice(context.Background(), acc, res.UpstreamVoiceID))
 	require.Equal(t, []string{"create", "delete"}, seenActions)
-	delIn := capturedDelete["input"].(map[string]any)
+	delIn, ok := capturedDelete["input"].(map[string]any)
+	require.True(t, ok)
 	require.Equal(t, res.UpstreamVoiceID, delIn["voice"])
 }
 

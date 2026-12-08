@@ -57,13 +57,17 @@ func TestDashScopeTTSDetectionAndTranslation(t *testing.T) {
 	var parsed map[string]any
 	require.NoError(t, json.Unmarshal(translated, &parsed))
 	require.Equal(t, "qwen-audio-3.1-tts-plus", parsed["model"])
-	input := parsed["input"].(map[string]any)
+	input, ok := parsed["input"].(map[string]any)
+	require.True(t, ok)
 	require.Equal(t, "欢迎体验", input["text"])
 	require.Equal(t, "qwen-tts-vc-custom-1", input["voice"])
 	require.Equal(t, "温柔自然", input["instructions"])
-	params := parsed["parameters"].(map[string]any)
+	params, ok := parsed["parameters"].(map[string]any)
+	require.True(t, ok)
 	require.Equal(t, "mp3", params["format"])
-	require.InDelta(t, 1.1, params["speech_rate"].(float64), 1e-9)
+	speechRate, ok := params["speech_rate"].(float64)
+	require.True(t, ok)
+	require.InDelta(t, 1.1, speechRate, 1e-9)
 }
 
 type staticAudioUpstream struct {
