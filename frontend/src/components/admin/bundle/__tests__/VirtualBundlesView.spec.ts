@@ -47,7 +47,7 @@ describe('VirtualBundlesView', () => {
     apiMocks.listBundles.mockResolvedValue([
       {
         group_id: 90,
-        name: '视频剪辑全链路套装',
+        name: '视频创作',
         description: 'Codex + Claude + 生图 + 生视频 + TTS',
         is_exclusive: false,
         tier: 'scenario_l2',
@@ -69,7 +69,7 @@ describe('VirtualBundlesView', () => {
       templates: [
         {
           code: 'video_editing_suite',
-          name: '视频剪辑全链路套装',
+          name: '视频创作',
           description: '一站式套装',
           default_tier: 'scenario_l2',
           slots: [],
@@ -129,7 +129,7 @@ describe('VirtualBundlesView', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('当前处于预配置 / 灰度关闭状态')
-    expect(wrapper.text()).toContain('视频剪辑全链路套装')
+    expect(wrapper.text()).toContain('视频创作')
     expect(wrapper.text()).toContain('v2')
 
     const tabButtons = wrapper.findAll('nav button')

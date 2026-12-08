@@ -161,27 +161,46 @@
           <div>
             <label class="input-label">{{ t('team.keys.group') }}</label>
             <select v-model.number="keyForm.group_id" required class="input mt-1 w-full">
-              <option :value="0" disabled>请选择标准分组</option>
-              <option v-for="g in selectableGroups" :key="g.id" :value="g.id">
-                {{
-                  g.is_bundle
-                    ? `${g.name} (${t('admin.bundles.userKey.suiteBadge')})`
-                    : `${g.name} (${g.platform} · ${g.effective_rate_multiplier}x)`
-                }}
-              </option>
+              <option :value="0" disabled>请选择分组</option>
+              <template v-if="bundleSelectableGroups.length > 0">
+                <optgroup :label="t('admin.bundles.userKey.standardGroupsOptgroup')">
+                  <option v-for="g in standardSelectableGroups" :key="g.id" :value="g.id">
+                    {{ g.name }} ({{ g.platform }} · {{ g.effective_rate_multiplier }}x)
+                  </option>
+                </optgroup>
+                <optgroup :label="t('admin.bundles.userKey.bundleGroupsOptgroup')">
+                  <option v-for="g in bundleSelectableGroups" :key="g.id" :value="g.id">
+                    {{ g.name }} ({{ t('admin.bundles.userKey.suiteBadge') }})
+                  </option>
+                </optgroup>
+              </template>
+              <template v-else>
+                <option v-for="g in selectableGroups" :key="g.id" :value="g.id">
+                  {{ g.name }} ({{ g.platform }} · {{ g.effective_rate_multiplier }}x)
+                </option>
+              </template>
             </select>
           </div>
         </div>
 
-        <BundleKeySuitePicker
-          :groups="selectableGroups"
-          :selected-group-id="keyForm.group_id || null"
-          v-model="keyForm.allowed_capabilities"
-          :show-cards="!editingKey"
-          :is-team="true"
-          @select-group="(id) => { keyForm.group_id = id; keyForm.allowed_capabilities = []; teamCapabilitiesDirty = false }"
-          @user-change="teamCapabilitiesDirty = true"
-        />
+        <div
+          v-if="selectedTeamGroup?.is_bundle"
+          class="flex flex-wrap items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400"
+        >
+          <span
+            v-for="cap in selectedTeamGroup.bundle_capabilities || []"
+            :key="cap"
+            :class="[
+              'inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium ring-1 ring-inset',
+              capabilityBadgeClass(cap)
+            ]"
+          >
+            {{ t(`admin.bundles.capabilities.${cap}`) }}
+          </span>
+          <span class="text-[11px] text-amber-700 dark:text-amber-300">
+            {{ t('admin.bundles.userKey.teamSyncHint') }}
+          </span>
+        </div>
 
         <div v-if="!editingKey && isManager" class="grid gap-4 sm:grid-cols-2">
           <div>
@@ -331,7 +350,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
-import BundleKeySuitePicker from '@/components/common/BundleKeySuitePicker.vue'
+import { capabilityBadgeClass } from '@/utils/bundleCapabilities'
 import { teamAPI } from '@/api/team'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
@@ -368,6 +387,8 @@ const activeProjects = computed(() => props.projects.filter((p) => p.status === 
 const selectableGroups = computed(() =>
   props.availableGroups.filter((g) => g.subscription_type !== 'subscription' && g.status === 'active')
 )
+const standardSelectableGroups = computed(() => selectableGroups.value.filter((g) => !g.is_bundle))
+const bundleSelectableGroups = computed(() => selectableGroups.value.filter((g) => Boolean(g.is_bundle)))
 const selectableGroupIds = computed(() => selectableGroups.value.map((g) => g.id))
 
 const keys = ref<TeamKey[]>([])
@@ -396,14 +417,12 @@ const keyForm = reactive({
   concurrency_limit: 0,
   rpm_limit: 0,
   allowed_models_text: '',
-  allowed_capabilities: [] as string[],
   expires_at_local: '',
 })
 
 const selectedTeamGroup = computed(() =>
   selectableGroups.value.find((g) => g.id === keyForm.group_id) ?? null
 )
-const teamCapabilitiesDirty = ref(false)
 
 const filteredKeys = computed(() =>
   keys.value.filter((k) => {
@@ -463,8 +482,6 @@ function openCreateModal() {
   keyForm.concurrency_limit = 0
   keyForm.rpm_limit = 0
   keyForm.allowed_models_text = ''
-  keyForm.allowed_capabilities = []
-  teamCapabilitiesDirty.value = false
   keyForm.expires_at_local = ''
   showKeyModal.value = true
 }
@@ -484,8 +501,6 @@ function openEditModal(k: TeamKey) {
   keyForm.concurrency_limit = k.concurrency_limit
   keyForm.rpm_limit = k.rpm_limit
   keyForm.allowed_models_text = (k.allowed_models || []).join(', ')
-  keyForm.allowed_capabilities = [...(k.allowed_capabilities || [])]
-  teamCapabilitiesDirty.value = false
   keyForm.expires_at_local = ''
   showKeyModal.value = true
 }
@@ -506,10 +521,6 @@ async function submitKeyForm() {
       concurrency_limit: Number(keyForm.concurrency_limit) || 0,
       rpm_limit: Number(keyForm.rpm_limit) || 0,
       allowed_models: parseCsvTokens(keyForm.allowed_models_text),
-      ...(selectedTeamGroup.value?.is_bundle &&
-      (!editingKey.value ? keyForm.allowed_capabilities.length > 0 : teamCapabilitiesDirty.value)
-        ? { allowed_capabilities: [...keyForm.allowed_capabilities] }
-        : {}),
       ...(expiresIso ? { expires_at: expiresIso } : {}),
     }
 

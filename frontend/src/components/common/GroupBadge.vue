@@ -1,28 +1,59 @@
 <template>
-  <span
-    :class="[
-      'inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-medium transition-colors',
-      badgeClass
-    ]"
-  >
-    <!-- Platform logo -->
-    <PlatformIcon v-if="platform" :platform="platform" size="sm" />
-    <!-- Group name -->
-    <span :class="truncate ? 'truncate' : 'min-w-0 whitespace-normal [overflow-wrap:anywhere]'">{{ name }}</span>
-    <!-- Right side label -->
-    <span v-if="showLabel" :class="labelClass">
-      <template v-if="hasCustomRate">
-        <!-- 原倍率删除线 + 专属倍率高亮 -->
-        <span class="line-through opacity-50 mr-0.5">{{ rateMultiplier }}x</span>
-        <span class="font-bold">{{ userRateMultiplier }}x</span>
-      </template>
-      <template v-else>
-        {{ labelText }}
-      </template>
+  <span class="inline-flex max-w-full flex-wrap items-center gap-1.5">
+    <span
+      :class="[
+        'inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-medium transition-colors',
+        badgeClass
+      ]"
+    >
+      <!-- Bundle icon or Platform logo -->
+      <svg
+        v-if="isBundle"
+        class="h-3.5 w-3.5 shrink-0"
+        fill="none"
+        stroke="currentColor"
+        viewBox="0 0 24 24"
+        stroke-width="1.8"
+        aria-hidden="true"
+      >
+        <path stroke-linecap="round" stroke-linejoin="round" d="M12 3L3 7.5 12 12l9-4.5L12 3z" />
+        <path stroke-linecap="round" stroke-linejoin="round" d="M3 12l9 4.5 9-4.5" />
+        <path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5L12 21l9-4.5" />
+      </svg>
+      <PlatformIcon v-else-if="platform" :platform="platform" size="sm" />
+      <!-- Group name -->
+      <span :class="truncate ? 'truncate' : 'min-w-0 whitespace-normal [overflow-wrap:anywhere]'">{{ name }}</span>
+      <!-- Right side label -->
+      <span v-if="showBundleTag" :class="bundleTagClass">
+        {{ t('admin.bundles.userKey.suiteBadge') }}
+      </span>
+      <span v-else-if="showLabel" :class="labelClass">
+        <template v-if="hasCustomRate">
+          <!-- 原倍率删除线 + 专属倍率高亮 -->
+          <span class="line-through opacity-50 mr-0.5">{{ rateMultiplier }}x</span>
+          <span class="font-bold">{{ userRateMultiplier }}x</span>
+        </template>
+        <template v-else>
+          {{ labelText }}
+        </template>
+      </span>
+      <span v-if="hasPeakRate" :class="peakRateClass" :title="peakRateTitle">
+        {{ peakRateText }}
+      </span>
     </span>
-    <span v-if="hasPeakRate" :class="peakRateClass" :title="peakRateTitle">
-      {{ peakRateText }}
-    </span>
+    <!-- Compact capability pills for bundle groups when requested -->
+    <template v-if="isBundle && showCapabilities && bundleCapabilities && bundleCapabilities.length > 0">
+      <span
+        v-for="cap in bundleCapabilities"
+        :key="cap"
+        :class="[
+          'inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium ring-1 ring-inset',
+          capabilityBadgeClass(cap)
+        ]"
+      >
+        {{ t(`admin.bundles.capabilities.${cap}`) }}
+      </span>
+    </template>
   </span>
 </template>
 
@@ -32,11 +63,15 @@ import { useI18n } from 'vue-i18n'
 import type { SubscriptionType, GroupPlatform } from '@/types'
 import { useAppStore } from '@/stores/app'
 import { formatPeakRateWindow, serverTimezoneLabel } from '@/utils/peak-rate'
+import { capabilityBadgeClass } from '@/utils/bundleCapabilities'
 import PlatformIcon from './PlatformIcon.vue'
 
 interface Props {
   name: string
   platform?: GroupPlatform
+  isBundle?: boolean
+  bundleCapabilities?: string[]
+  showCapabilities?: boolean
   subscriptionType?: SubscriptionType
   rateMultiplier?: number
   userRateMultiplier?: number | null // 用户专属倍率
@@ -57,6 +92,8 @@ interface Props {
 }
 
 const props = withDefaults(defineProps<Props>(), {
+  isBundle: false,
+  showCapabilities: false,
   subscriptionType: 'standard',
   showRate: true,
   truncate: true,
@@ -83,8 +120,15 @@ const hasCustomRate = computed(() => {
 const appStore = useAppStore()
 
 const hasPeakRate = computed(() => {
-  return Boolean(props.showRate && props.peakRateEnabled && props.peakStart && props.peakEnd)
+  return Boolean(!props.isBundle && props.showRate && props.peakRateEnabled && props.peakStart && props.peakEnd)
 })
+
+const showBundleTag = computed(() => {
+  if (!props.isBundle || !props.showRate) return false
+  return !(props.showCapabilities && props.bundleCapabilities && props.bundleCapabilities.length > 0)
+})
+
+const bundleTagClass = 'px-1.5 py-0.5 rounded text-[10px] font-semibold bg-primary-200/60 text-primary-800 dark:bg-primary-800/50 dark:text-primary-200'
 
 const peakRateText = computed(() => {
   return formatPeakRateWindow(
@@ -104,7 +148,7 @@ const peakRateTitle = computed(() => {
 
 // 是否显示右侧标签
 const showLabel = computed(() => {
-  if (!props.showRate) return false
+  if (props.isBundle || !props.showRate) return false
   // 订阅类型：显示天数或"订阅"
   if (isSubscription.value) return true
   // 标准类型：显示倍率（包括专属倍率）
@@ -189,6 +233,9 @@ const peakRateClass = computed(() => {
 
 // Badge color based on platform and subscription type
 const badgeClass = computed(() => {
+  if (props.isBundle) {
+    return 'bg-primary-50 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300'
+  }
   if (props.platform === 'anthropic') {
     // Claude: orange theme
     return isSubscription.value

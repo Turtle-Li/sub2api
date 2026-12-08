@@ -56,10 +56,10 @@ func BundleTemplates() []BundleTemplate {
 	stt := slot("stt_transcribe", "语音转写", "stt", "audio_transcriptions", 60, true, false)
 	bgm := slot("bgm_music", "AI 配乐 / BGM", "bgm", "audio_music", 70, true, true)
 	return []BundleTemplate{
-		{"video_editing_suite", "视频剪辑全链路套装", "一站式包含 Codex 编码/导演、Claude 脚本、全能生图、全能生视频、AI 配音及预留 BGM 槽位", "scenario_l2", []BundleTemplateSlot{codex, claude, image, video, tts, bgm}},
-		{"media_creation_suite", "全能多模态创作套装", "生图、生视频、配音及预留配乐", "scenario_l2", []BundleTemplateSlot{image, video, tts, bgm}},
-		{"coding_all_in_one", "全能编码与对话套装", "兼容 Codex Responses 与 Claude Messages", "domain_l1", []BundleTemplateSlot{codex, claude}},
-		{"audio_studio_suite", "音频与配音套装", "语音合成、语音转写及预留配乐", "domain_l1", []BundleTemplateSlot{tts, stt, bgm}},
+		{"video_editing_suite", "视频创作", "对话脚本、生图、生视频与配音一站式聚合（预留 BGM）", "scenario_l2", []BundleTemplateSlot{codex, claude, image, video, tts, bgm}},
+		{"media_creation_suite", "多模态媒体", "生图、生视频与配音聚合（预留 BGM）", "scenario_l2", []BundleTemplateSlot{image, video, tts, bgm}},
+		{"coding_all_in_one", "全能对话", "聚合 Codex Responses 与 Claude Messages 对话编程", "domain_l1", []BundleTemplateSlot{codex, claude}},
+		{"audio_studio_suite", "语音音频", "语音合成与语音转写聚合（预留 BGM）", "domain_l1", []BundleTemplateSlot{tts, stt, bgm}},
 	}
 }
 

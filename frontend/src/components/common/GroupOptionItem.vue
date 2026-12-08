@@ -1,19 +1,36 @@
 <template>
   <div class="flex min-w-0 flex-1 items-start justify-between gap-3">
-    <!-- Left: name + description -->
+    <!-- Left: name + capability badges (for bundles) + description -->
     <div
       class="flex min-w-0 flex-1 flex-col items-start"
       :title="description || undefined"
     >
-      <!-- Row 1: platform badge (name bold) -->
+      <!-- Row 1: platform / bundle badge (name bold) -->
       <GroupBadge
         :name="name"
         :platform="platform"
+        :is-bundle="isBundle"
         :subscription-type="subscriptionType"
         :show-rate="false"
         class="groupOptionItemBadge"
       />
-      <!-- Row 2: description with top spacing -->
+      <!-- Row 2 (bundle only): compact colored capability pills -->
+      <div
+        v-if="isBundle && bundleCapabilities && bundleCapabilities.length > 0"
+        class="mt-1.5 flex flex-wrap gap-1"
+      >
+        <span
+          v-for="cap in bundleCapabilities"
+          :key="cap"
+          :class="[
+            'inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium ring-1 ring-inset',
+            capabilityBadgeClass(cap)
+          ]"
+        >
+          {{ t(`admin.bundles.capabilities.${cap}`) }}
+        </span>
+      </div>
+      <!-- Row 3: description with top spacing -->
       <span
         v-if="description"
         class="mt-1.5 w-full whitespace-pre-line [overflow-wrap:anywhere] text-left text-xs leading-relaxed text-gray-500 dark:text-gray-400 line-clamp-3"
@@ -22,26 +39,34 @@
       </span>
     </div>
 
-    <!-- Right: rate pill + checkmark (vertically centered to first row) -->
+    <!-- Right: bundle tag or rate pill + checkmark (vertically centered to first row) -->
     <div class="flex shrink-0 items-center gap-2 pt-0.5">
       <div class="flex shrink-0 flex-col items-end gap-1">
-        <!-- Rate pill (platform color) -->
-        <span v-if="rateMultiplier !== undefined" :class="['inline-flex items-center whitespace-nowrap rounded-full px-3 py-1 text-xs font-semibold', ratePillClass]">
-          <template v-if="hasCustomRate">
-            <span class="mr-1 line-through opacity-50">{{ rateMultiplier }}x</span>
-            <span class="font-bold">{{ userRateMultiplier }}x</span>
-          </template>
-          <template v-else>
-            {{ rateMultiplier }}x {{ t('admin.groups.rateLabel') }}
-          </template>
-        </span>
         <span
-          v-if="hasPeakRate"
-          class="inline-flex items-center whitespace-nowrap rounded-full bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
-          :title="peakRateTitle"
+          v-if="isBundle"
+          class="inline-flex items-center whitespace-nowrap rounded-full bg-primary-50 px-2.5 py-0.5 text-xs font-semibold text-primary-700 dark:bg-primary-900/30 dark:text-primary-300"
         >
-          {{ peakRateText }}
+          {{ t('admin.bundles.userKey.suiteBadge') }}
         </span>
+        <template v-else>
+          <!-- Rate pill (platform color) -->
+          <span v-if="rateMultiplier !== undefined" :class="['inline-flex items-center whitespace-nowrap rounded-full px-3 py-1 text-xs font-semibold', ratePillClass]">
+            <template v-if="hasCustomRate">
+              <span class="mr-1 line-through opacity-50">{{ rateMultiplier }}x</span>
+              <span class="font-bold">{{ userRateMultiplier }}x</span>
+            </template>
+            <template v-else>
+              {{ rateMultiplier }}x {{ t('admin.groups.rateLabel') }}
+            </template>
+          </span>
+          <span
+            v-if="hasPeakRate"
+            class="inline-flex items-center whitespace-nowrap rounded-full bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
+            :title="peakRateTitle"
+          >
+            {{ peakRateText }}
+          </span>
+        </template>
       </div>
       <!-- Checkmark -->
       <svg
@@ -65,12 +90,15 @@ import GroupBadge from './GroupBadge.vue'
 import type { SubscriptionType, GroupPlatform } from '@/types'
 import { useAppStore } from '@/stores/app'
 import { formatPeakRateWindow, serverTimezoneLabel } from '@/utils/peak-rate'
+import { capabilityBadgeClass } from '@/utils/bundleCapabilities'
 
 const { t } = useI18n()
 
 interface Props {
   name: string
   platform: GroupPlatform
+  isBundle?: boolean
+  bundleCapabilities?: string[]
   subscriptionType?: SubscriptionType
   rateMultiplier?: number
   userRateMultiplier?: number | null
@@ -84,6 +112,7 @@ interface Props {
 }
 
 const props = withDefaults(defineProps<Props>(), {
+  isBundle: false,
   subscriptionType: 'standard',
   selected: false,
   showCheckmark: true,

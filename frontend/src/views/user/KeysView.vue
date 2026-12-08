@@ -175,6 +175,8 @@
                   v-if="row.group"
                   :name="row.group.name"
                   :platform="row.group.platform"
+                  :is-bundle="Boolean(row.group.is_bundle)"
+                  :bundle-capabilities="row.group.bundle_capabilities"
                   :subscription-type="row.group.subscription_type"
                   :rate-multiplier="row.group.rate_multiplier"
                   :user-rate-multiplier="userGroupRates[row.group.id]"
@@ -510,18 +512,12 @@
           />
         </div>
 
-        <BundleKeySuitePicker
-          :groups="groups"
-          :selected-group-id="formData.group_id"
-          v-model="formData.allowed_capabilities"
-          :show-cards="!showEditModal"
-          @select-group="selectBundleSuiteGroup"
-          @user-change="capabilitiesDirty = true"
-        />
-
         <fieldset v-if="!showEditModal" data-tour="key-form-provider">
           <legend class="input-label">{{ t('keys.providerLabel') }}</legend>
-          <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <div
+            class="grid grid-cols-2 gap-2"
+            :class="createProviderOptions.length > 4 ? 'sm:grid-cols-5' : 'sm:grid-cols-4'"
+          >
             <label
               v-for="provider in createProviderOptions"
               :key="provider.value"
@@ -543,13 +539,25 @@
               >
                 <span class="flex h-8 items-center justify-center gap-1.5" aria-hidden="true">
                   <span
-                    v-for="platform in KEY_GROUP_PROVIDER_ICONS[provider.value]"
-                    :key="platform"
-                    class="flex h-8 w-8 items-center justify-center rounded-lg"
-                    :class="platformBadgeLightClass(platform)"
+                    v-if="provider.value === 'bundle'"
+                    class="flex h-8 w-8 items-center justify-center rounded-lg bg-primary-100 text-primary-600 dark:bg-primary-900/40 dark:text-primary-400"
                   >
-                    <PlatformIcon :platform="platform" size="lg" />
+                    <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M12 3L3 7.5 12 12l9-4.5L12 3z" />
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M3 12l9 4.5 9-4.5" />
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5L12 21l9-4.5" />
+                    </svg>
                   </span>
+                  <template v-else>
+                    <span
+                      v-for="platform in KEY_GROUP_PROVIDER_ICONS[provider.value]"
+                      :key="platform"
+                      class="flex h-8 w-8 items-center justify-center rounded-lg"
+                      :class="platformBadgeLightClass(platform)"
+                    >
+                      <PlatformIcon :platform="platform" size="lg" />
+                    </span>
+                  </template>
                 </span>
                 <span class="text-sm font-semibold text-gray-800 dark:text-gray-100">{{ provider.label }}</span>
               </span>
@@ -563,7 +571,13 @@
             </label>
           </div>
           <p class="mt-2 text-xs leading-5 text-gray-500 dark:text-gray-400" aria-live="polite">
-            {{ groups.length === 0 ? t('common.noGroupsAvailable') : t(`keys.providerHints.${createProvider}`) }}
+            {{
+              groups.length === 0
+                ? t('common.noGroupsAvailable')
+                : createProvider === 'bundle'
+                  ? t('admin.bundles.userKey.providerHint')
+                  : t(`keys.providerHints.${createProvider}`)
+            }}
           </p>
         </fieldset>
 
@@ -586,6 +600,9 @@
                 v-if="option"
                 :name="(option as unknown as GroupOption).label"
                 :platform="(option as unknown as GroupOption).platform"
+                :is-bundle="(option as unknown as GroupOption).isBundle"
+                :bundle-capabilities="(option as unknown as GroupOption).bundleCapabilities"
+                :show-capabilities="true"
                 :subscription-type="(option as unknown as GroupOption).subscriptionType"
                 :rate-multiplier="(option as unknown as GroupOption).rate"
                 :user-rate-multiplier="(option as unknown as GroupOption).userRate"
@@ -600,6 +617,8 @@
               <GroupOptionItem
                 :name="(option as unknown as GroupOption).label"
                 :platform="(option as unknown as GroupOption).platform"
+                :is-bundle="(option as unknown as GroupOption).isBundle"
+                :bundle-capabilities="(option as unknown as GroupOption).bundleCapabilities"
                 :subscription-type="(option as unknown as GroupOption).subscriptionType"
                 :rate-multiplier="(option as unknown as GroupOption).rate"
                 :user-rate-multiplier="(option as unknown as GroupOption).userRate"
@@ -1199,6 +1218,8 @@
             <GroupOptionItem
               :name="option.label"
               :platform="option.platform"
+              :is-bundle="option.isBundle"
+              :bundle-capabilities="option.bundleCapabilities"
               :subscription-type="option.subscriptionType"
               :rate-multiplier="option.rate"
               :user-rate-multiplier="option.userRate"
@@ -1254,7 +1275,6 @@ import BulkEditKeysModal from '@/components/keys/BulkEditKeysModal.vue'
 	import EndpointPopover from '@/components/keys/EndpointPopover.vue'
 	import GroupBadge from '@/components/common/GroupBadge.vue'
 	import GroupOptionItem from '@/components/common/GroupOptionItem.vue'
-	import BundleKeySuitePicker from '@/components/common/BundleKeySuitePicker.vue'
 	import type { ApiKey, Group, PublicSettings, SubscriptionType, GroupPlatform, UpdateApiKeyRequest } from '@/types'
 import type { Column } from '@/components/common/types'
 import type { BatchApiKeyUsageStats } from '@/api/usage'
@@ -1262,7 +1282,12 @@ import { formatDateTime } from '@/utils/format'
 import { maskApiKey } from '@/utils/maskApiKey'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import { platformBadgeLightClass } from '@/utils/platformColors'
-import { KEY_GROUP_PROVIDERS, KEY_GROUP_PROVIDER_ICONS, getKeyGroupProvider, type KeyGroupProvider } from '@/utils/keyGroupProviders'
+import {
+  KEY_GROUP_PROVIDERS,
+  KEY_GROUP_PROVIDER_ICONS,
+  getKeyGroupCategory,
+  type KeyGroupCategory
+} from '@/utils/keyGroupProviders'
 import {
   formatSettlementAmount,
   pricingCurrencyFromPublicSettings,
@@ -1294,6 +1319,8 @@ interface GroupOption {
   peakRateMultiplier: number
   subscriptionType: SubscriptionType
   platform: GroupPlatform
+  isBundle: boolean
+  bundleCapabilities: string[]
 }
 
 const appStore = useAppStore()
@@ -1529,10 +1556,8 @@ const formData = ref({
   rate_limit_7d: null as number | null,
   enable_expiration: false,
   expiration_preset: '30' as '7' | '30' | '90' | 'custom',
-  expiration_date: '',
-  allowed_capabilities: [] as string[]
+  expiration_date: ''
 })
-const capabilitiesDirty = ref(false)
 
 const formGroup = computed(() => {
   const selectedGroup = groups.value.find((group) => group.id === formData.value.group_id)
@@ -1618,45 +1643,38 @@ const groupOptions = computed(() =>
     peakEnd: group.peak_end,
     peakRateMultiplier: group.peak_rate_multiplier,
     subscriptionType: group.subscription_type,
-    platform: group.platform
+    platform: group.platform,
+    isBundle: Boolean(group.is_bundle),
+    bundleCapabilities: group.bundle_capabilities ?? []
   }))
 )
 
-const createProvider = ref<KeyGroupProvider>('anthropic')
-const createProviderOptions = computed(() => KEY_GROUP_PROVIDERS.map((value) => ({
-  value,
-  label: t(`keys.providers.${value}`),
-  count: groups.value.filter((group) => getKeyGroupProvider(group.platform) === value).length
-})))
+const createProvider = ref<KeyGroupCategory>('anthropic')
+const createProviderOptions = computed<Array<{ value: KeyGroupCategory; label: string; count: number }>>(() => {
+  const base: Array<{ value: KeyGroupCategory; label: string; count: number }> = KEY_GROUP_PROVIDERS.map((value) => ({
+    value,
+    label: t(`keys.providers.${value}`),
+    count: groups.value.filter((group) => getKeyGroupCategory(group.platform, group.is_bundle) === value).length
+  }))
+  const bundleCount = groups.value.filter((group) => Boolean(group.is_bundle)).length
+  if (bundleCount > 0) {
+    base.push({
+      value: 'bundle',
+      label: t('admin.bundles.userKey.providerLabel'),
+      count: bundleCount
+    })
+  }
+  return base
+})
 
 const formGroupOptions = computed(() => {
   if (showEditModal.value) return groupOptions.value
-  const filtered = groupOptions.value.filter(
-    (group) => getKeyGroupProvider(group.platform) === createProvider.value
+  return groupOptions.value.filter(
+    (group) => getKeyGroupCategory(group.platform, group.isBundle) === createProvider.value
   )
-  const selectedBundle = groups.value.find(
-    (g) => g.id === formData.value.group_id && g.is_bundle === true
-  )
-  if (selectedBundle && !filtered.some((opt) => opt.value === selectedBundle.id)) {
-    const bundleOpt = groupOptions.value.find((opt) => opt.value === selectedBundle.id)
-    if (bundleOpt) {
-      return [bundleOpt, ...filtered]
-    }
-  }
-  return filtered
 })
 
-const selectBundleSuiteGroup = (groupId: number) => {
-  const target = groups.value.find((g) => g.id === groupId)
-  if (target) {
-    createProvider.value = getKeyGroupProvider(target.platform)
-  }
-  formData.value.group_id = groupId
-  formData.value.allowed_capabilities = []
-  capabilitiesDirty.value = false
-}
-
-const selectCreateProvider = (provider: KeyGroupProvider) => {
+const selectCreateProvider = (provider: KeyGroupCategory) => {
   if (createProvider.value === provider) return
   createProvider.value = provider
   formData.value.group_id = null
@@ -1841,10 +1859,8 @@ const editKey = (key: ApiKey) => {
     rate_limit_7d: key.rate_limit_7d || null,
     enable_expiration: hasExpiration,
     expiration_preset: 'custom',
-    expiration_date: key.expires_at ? formatDateTimeLocal(key.expires_at) : '',
-    allowed_capabilities: [...(key.allowed_capabilities || [])]
+    expiration_date: key.expires_at ? formatDateTimeLocal(key.expires_at) : ''
   }
-  capabilitiesDirty.value = false
   showEditModal.value = true
 }
 
@@ -1997,17 +2013,10 @@ const handleSubmit = async () => {
       if (shouldSubmitEditStatus(selectedKey.value, formData.value.status)) {
         updates.status = formData.value.status
       }
-      if (formGroup.value?.is_bundle && capabilitiesDirty.value) {
-        updates.allowed_capabilities = [...formData.value.allowed_capabilities]
-      }
       await keysAPI.update(selectedKey.value.id, updates)
       appStore.showSuccess(t('keys.keyUpdatedSuccess'))
     } else {
       const customKey = formData.value.use_custom_key ? formData.value.custom_key : undefined
-      const bundleCapabilities =
-        formGroup.value?.is_bundle && formData.value.allowed_capabilities.length > 0
-          ? [...formData.value.allowed_capabilities]
-          : undefined
       await keysAPI.create(
         formData.value.name,
         formData.value.group_id,
@@ -2016,8 +2025,7 @@ const handleSubmit = async () => {
         ipBlacklist,
         quota,
         expiresInDays,
-        rateLimitData,
-        bundleCapabilities
+        rateLimitData
       )
       appStore.showSuccess(t('keys.keyCreatedSuccess'))
       // Only advance tour if active, on submit step, and creation succeeded
@@ -2077,10 +2085,8 @@ const closeModals = () => {
     rate_limit_7d: null,
     enable_expiration: false,
     expiration_preset: '30',
-    expiration_date: '',
-    allowed_capabilities: []
+    expiration_date: ''
   }
-  capabilitiesDirty.value = false
 }
 
 // Show reset quota confirmation dialog

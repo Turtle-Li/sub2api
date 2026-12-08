@@ -692,6 +692,31 @@ describe('user KeysView column settings', () => {
       expect(wrapper.findAllComponents({ name: 'Select' })[0].props('options')).toHaveLength(14)
     })
 
+    it('adds a dedicated bundle provider category when bundle groups exist without mixing them into openai', async () => {
+      getAvailableGroups.mockResolvedValue([
+        ...availableGroups,
+        {
+          id: 52,
+          name: '视频创作',
+          description: '对话脚本、生图、生视频与配音一站式聚合',
+          platform: 'openai',
+          rate_multiplier: 1,
+          subscription_type: 'standard',
+          is_bundle: true,
+          bundle_capabilities: ['chat', 'image', 'video', 'tts'],
+        },
+      ])
+      const wrapper = await openCreate()
+      expect(wrapper.findAll('input[name="key-provider"]')).toHaveLength(5)
+      await chooseProvider(wrapper, 'openai')
+      expect(optionIds(wrapper)).toEqual([2])
+      await chooseProvider(wrapper, 'bundle')
+      expect(optionIds(wrapper)).toEqual([52])
+      const bundleOption = groupSelect(wrapper).props('options')[0]
+      expect(bundleOption.isBundle).toBe(true)
+      expect(bundleOption.bundleCapabilities).toEqual(['chat', 'image', 'video', 'tts'])
+    })
+
     it('clears the previous group on provider change and submits only the newly selected group', async () => {
       const wrapper = await openCreate()
       await wrapper.get('[data-tour="key-form-name"]').setValue('My key')

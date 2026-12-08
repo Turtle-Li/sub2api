@@ -1,6 +1,7 @@
 import type { GroupPlatform } from '@/types'
 
 export type KeyGroupProvider = 'anthropic' | 'openai' | 'domestic' | 'other'
+export type KeyGroupCategory = KeyGroupProvider | 'bundle'
 
 export const KEY_GROUP_PROVIDERS = ['anthropic', 'openai', 'domestic', 'other'] as const
 
@@ -26,6 +27,11 @@ const PROVIDER_BY_PLATFORM: Record<GroupPlatform, KeyGroupProvider> = {
 
 export function getKeyGroupProvider(platform: GroupPlatform): KeyGroupProvider {
   return PROVIDER_BY_PLATFORM[platform] ?? 'other'
+}
+
+export function getKeyGroupCategory(platform: GroupPlatform, isBundle?: boolean): KeyGroupCategory {
+  if (isBundle) return 'bundle'
+  return getKeyGroupProvider(platform)
 }
 
 // Collections use representative provider marks rather than an invented brand logo.
