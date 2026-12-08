@@ -26,6 +26,7 @@ var (
 )
 
 type DurableVideoJob struct {
+	EntryGroupID                            *int64
 	StudioRequestID                         string
 	StudioGroupShared                       bool   // Transaction input only, never restored or inherited from a receipt.
 	RelayOrigin                             string // Private WorkBuddy dispatch origin, frozen before the POST.

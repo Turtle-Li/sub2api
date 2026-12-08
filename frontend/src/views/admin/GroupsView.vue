@@ -49,6 +49,12 @@
           <div
             class="flex w-full flex-shrink-0 flex-wrap items-center justify-end gap-3 lg:w-auto"
           >
+            <router-link
+              to="/admin/bundles"
+              class="btn btn-secondary"
+            >
+              {{ t('admin.bundles.openManager') }}
+            </router-link>
             <button
               @click="loadGroups"
               :disabled="loading"

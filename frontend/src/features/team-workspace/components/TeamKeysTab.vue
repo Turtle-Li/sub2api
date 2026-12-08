@@ -163,11 +163,25 @@
             <select v-model.number="keyForm.group_id" required class="input mt-1 w-full">
               <option :value="0" disabled>请选择标准分组</option>
               <option v-for="g in selectableGroups" :key="g.id" :value="g.id">
-                {{ g.name }} ({{ g.platform }} · {{ g.effective_rate_multiplier }}x)
+                {{
+                  g.is_bundle
+                    ? `${g.name} (${t('admin.bundles.userKey.suiteBadge')})`
+                    : `${g.name} (${g.platform} · ${g.effective_rate_multiplier}x)`
+                }}
               </option>
             </select>
           </div>
         </div>
+
+        <BundleKeySuitePicker
+          :groups="selectableGroups"
+          :selected-group-id="keyForm.group_id || null"
+          v-model="keyForm.allowed_capabilities"
+          :show-cards="!editingKey"
+          :is-team="true"
+          @select-group="(id) => { keyForm.group_id = id; keyForm.allowed_capabilities = []; teamCapabilitiesDirty = false }"
+          @user-change="teamCapabilitiesDirty = true"
+        />
 
         <div v-if="!editingKey && isManager" class="grid gap-4 sm:grid-cols-2">
           <div>
@@ -317,6 +331,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import BundleKeySuitePicker from '@/components/common/BundleKeySuitePicker.vue'
 import { teamAPI } from '@/api/team'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
@@ -381,8 +396,14 @@ const keyForm = reactive({
   concurrency_limit: 0,
   rpm_limit: 0,
   allowed_models_text: '',
+  allowed_capabilities: [] as string[],
   expires_at_local: '',
 })
+
+const selectedTeamGroup = computed(() =>
+  selectableGroups.value.find((g) => g.id === keyForm.group_id) ?? null
+)
+const teamCapabilitiesDirty = ref(false)
 
 const filteredKeys = computed(() =>
   keys.value.filter((k) => {
@@ -442,6 +463,8 @@ function openCreateModal() {
   keyForm.concurrency_limit = 0
   keyForm.rpm_limit = 0
   keyForm.allowed_models_text = ''
+  keyForm.allowed_capabilities = []
+  teamCapabilitiesDirty.value = false
   keyForm.expires_at_local = ''
   showKeyModal.value = true
 }
@@ -461,6 +484,8 @@ function openEditModal(k: TeamKey) {
   keyForm.concurrency_limit = k.concurrency_limit
   keyForm.rpm_limit = k.rpm_limit
   keyForm.allowed_models_text = (k.allowed_models || []).join(', ')
+  keyForm.allowed_capabilities = [...(k.allowed_capabilities || [])]
+  teamCapabilitiesDirty.value = false
   keyForm.expires_at_local = ''
   showKeyModal.value = true
 }
@@ -481,6 +506,10 @@ async function submitKeyForm() {
       concurrency_limit: Number(keyForm.concurrency_limit) || 0,
       rpm_limit: Number(keyForm.rpm_limit) || 0,
       allowed_models: parseCsvTokens(keyForm.allowed_models_text),
+      ...(selectedTeamGroup.value?.is_bundle &&
+      (!editingKey.value ? keyForm.allowed_capabilities.length > 0 : teamCapabilitiesDirty.value)
+        ? { allowed_capabilities: [...keyForm.allowed_capabilities] }
+        : {}),
       ...(expiresIso ? { expires_at: expiresIso } : {}),
     }
 

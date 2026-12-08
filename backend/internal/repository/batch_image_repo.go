@@ -114,8 +114,8 @@ func (r *batchImageRepository) GetBatchImageJobByBatchID(ctx context.Context, ba
 
 func (r *batchImageRepository) GetBatchImageJobByIdempotencyKey(ctx context.Context, userID, apiKeyID int64, key string) (*service.BatchImageJob, error) {
 	job, err := scanBatchImageJob(r.sql.QueryRowContext(ctx, batchImageJobSelectSQL+`
- WHERE user_id = $1 AND api_key_id = $2 AND idempotency_key = $3
- ORDER BY id DESC LIMIT 1`, userID, apiKeyID, key))
+ WHERE user_id = $1 AND api_key_id = $2 AND idempotency_key = $3 AND entry_group_id IS NOT DISTINCT FROM $4
+ ORDER BY id DESC LIMIT 1`, userID, apiKeyID, key, service.BundleEntryGroupID(ctx)))
 	if err != nil {
 		return nil, translatePersistenceError(err, service.ErrBatchImageJobNotFound, nil)
 	}
@@ -124,7 +124,7 @@ func (r *batchImageRepository) GetBatchImageJobByIdempotencyKey(ctx context.Cont
 
 func (r *batchImageRepository) GetBatchImageJobByBatchIDForOwner(ctx context.Context, userID, apiKeyID int64, batchID string) (*service.BatchImageJob, error) {
 	job, err := scanBatchImageJob(r.sql.QueryRowContext(ctx, batchImageJobSelectSQL+`
- WHERE batch_id = $1 AND user_id = $2 AND api_key_id = $3 AND user_deleted_at IS NULL`, batchID, userID, apiKeyID))
+ WHERE batch_id = $1 AND user_id = $2 AND api_key_id = $3 AND user_deleted_at IS NULL AND entry_group_id IS NOT DISTINCT FROM $4`, batchID, userID, apiKeyID, service.BundleEntryGroupID(ctx)))
 	if err != nil {
 		return nil, translatePersistenceError(err, service.ErrBatchImageJobNotFound, nil)
 	}
@@ -140,8 +140,21 @@ func (r *batchImageRepository) ListBatchImageJobsForOwner(ctx context.Context, u
 		filter.Offset = 0
 	}
 
-	query := batchImageJobSelectSQL + " WHERE user_id = $1 AND api_key_id = $2"
-	args := []any{userID, apiKeyID}
+	query := batchImageJobSelectSQL + " WHERE user_id = $1 AND api_key_id = $2 AND entry_group_id IS NOT DISTINCT FROM $3"
+	args := []any{userID, apiKeyID, service.BundleEntryGroupID(ctx)}
+	if listing, ok := service.BundleBatchJobListingFromContext(ctx); ok {
+		if len(listing.Routes) == 0 {
+			return []*service.BatchImageJob{}, nil
+		}
+		routes, err := json.Marshal(listing.Routes)
+		if err != nil {
+			return nil, err
+		}
+		args[2] = listing.EntryGroupID
+		query += ` AND EXISTS (SELECT 1 FROM jsonb_to_recordset($4::jsonb) AS r(leaf_group_id bigint, model text)
+			WHERE r.leaf_group_id=batch_image_jobs.execution_group_id AND r.model=batch_image_jobs.model)`
+		args = append(args, string(routes))
+	}
 	if filter.ExcludeDeleted {
 		query += " AND user_deleted_at IS NULL"
 	}
@@ -1007,7 +1020,8 @@ WHERE batch_id = $1
   AND user_id = $2
   AND api_key_id = $3
   AND user_deleted_at IS NULL
-  AND status IN ('completed', 'failed', 'cancelled', 'output_deleted')`, batchID, userID, apiKeyID, deletedAt)
+  AND status IN ('completed', 'failed', 'cancelled', 'output_deleted')
+  AND entry_group_id IS NOT DISTINCT FROM $5`, batchID, userID, apiKeyID, deletedAt, service.BundleEntryGroupID(ctx))
 	if err != nil {
 		return err
 	}
@@ -1066,7 +1080,7 @@ INSERT INTO batch_image_jobs (
     batch_discount_multiplier, hold_multiplier, billable_unit_price, hold_unit_price,
     pricing_snapshot_version,
     currency, hold_id,
-    idempotency_key, request_hash, manifest_hash, retry_count, session_id, output_expires_at, studio_group_id
+    idempotency_key, request_hash, manifest_hash, retry_count, session_id, output_expires_at, studio_group_id, entry_group_id, execution_group_id
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
     $11, $12, $13, $14, $15,
@@ -1076,7 +1090,7 @@ INSERT INTO batch_image_jobs (
     $26, $27, $28, $29,
     $30,
     $31, $32,
-    $33, $34, $35, $36, $37, $38, $39
+    $33, $34, $35, $36, $37, $38, $39, $40, $41
 )
 RETURNING `+batchImageJobColumns,
 		params.BatchID, params.UserID, params.APIKeyID, params.AccountID, params.Provider, params.Model, params.ImageSize, params.TaskName, params.ParentBatchID, params.Status,
@@ -1087,7 +1101,7 @@ RETURNING `+batchImageJobColumns,
 		params.BatchDiscountMultiplier, params.HoldMultiplier, params.BillableUnitPrice, params.HoldUnitPrice,
 		params.PricingSnapshotVersion,
 		params.Currency, params.HoldID,
-		params.IdempotencyKey, params.RequestHash, params.ManifestHash, params.RetryCount, params.SessionID, params.OutputExpiresAt, params.StudioGroupID,
+		params.IdempotencyKey, params.RequestHash, params.ManifestHash, params.RetryCount, params.SessionID, params.OutputExpiresAt, params.StudioGroupID, params.EntryGroupID, params.ExecutionGroupID,
 	))
 }
 
@@ -1148,13 +1162,13 @@ currency, hold_id,
 idempotency_key, request_hash, manifest_hash,
 retry_count, version, session_id, output_expires_at, input_deleted_at, output_deleted_at, downloaded_at, user_deleted_at,
 last_error_code, last_error_message,
-created_at, updated_at, submitted_at, started_at, finished_at, settled_at, studio_group_id`
+created_at, updated_at, submitted_at, started_at, finished_at, settled_at, studio_group_id, entry_group_id, execution_group_id`
 
 const batchImageJobSelectSQL = `SELECT ` + batchImageJobColumns + ` FROM batch_image_jobs`
 
 func scanBatchImageJob(row rowScanner) (*service.BatchImageJob, error) {
 	var job service.BatchImageJob
-	var apiKeyID, accountID, studioGroupID sql.NullInt64
+	var apiKeyID, accountID, studioGroupID, entryGroupID, executionGroupID sql.NullInt64
 	var providerJobName, providerInputRef, providerOutputRef, gcsInputURI, gcsOutputURI sql.NullString
 	var parentBatchID sql.NullString
 	var holdAmount, actualCost sql.NullFloat64
@@ -1176,7 +1190,7 @@ func scanBatchImageJob(row rowScanner) (*service.BatchImageJob, error) {
 		&idempotencyKey, &requestHash, &manifestHash,
 		&job.RetryCount, &job.Version, &sessionID, &outputExpiresAt, &inputDeletedAt, &outputDeletedAt, &downloadedAt, &userDeletedAt,
 		&lastErrorCode, &lastErrorMessage,
-		&job.CreatedAt, &job.UpdatedAt, &submittedAt, &startedAt, &finishedAt, &settledAt, &studioGroupID,
+		&job.CreatedAt, &job.UpdatedAt, &submittedAt, &startedAt, &finishedAt, &settledAt, &studioGroupID, &entryGroupID, &executionGroupID,
 	)
 	if err != nil {
 		return nil, err
@@ -1184,6 +1198,8 @@ func scanBatchImageJob(row rowScanner) (*service.BatchImageJob, error) {
 
 	job.APIKeyID = batchImageNullInt64Ptr(apiKeyID)
 	job.StudioGroupID = batchImageNullInt64Ptr(studioGroupID)
+	job.EntryGroupID = batchImageNullInt64Ptr(entryGroupID)
+	job.ExecutionGroupID = batchImageNullInt64Ptr(executionGroupID)
 	job.AccountID = batchImageNullInt64Ptr(accountID)
 	job.ProviderJobName = batchImageNullStringPtr(providerJobName)
 	job.ProviderInputRef = batchImageNullStringPtr(providerInputRef)

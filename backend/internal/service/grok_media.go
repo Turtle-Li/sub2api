@@ -318,7 +318,7 @@ func (s *OpenAIGatewayService) BindGrokMediaVideoRequestAccount(
 	if s == nil || s.cache == nil {
 		return fmt.Errorf("grok video request binding cache is unavailable")
 	}
-	sessionHash := GrokMediaVideoRequestSessionHash(requestID, userID, apiKeyID)
+	sessionHash := bundleScopedMediaSession(ctx, requestID, userID, apiKeyID)
 	cacheKey := s.openAISessionCacheKey(sessionHash)
 	if cacheKey == "" || accountID <= 0 {
 		return fmt.Errorf("grok video request binding is invalid")
@@ -331,7 +331,18 @@ func (s *OpenAIGatewayService) BindGrokMediaVideoRequestAccount(
 			ttl = sticky
 		}
 	}
-	return s.cache.SetSessionAccountID(ctx, derefGroupID(groupID), cacheKey, accountID, ttl)
+	if err := s.cache.SetSessionAccountID(ctx, derefGroupID(groupID), cacheKey, accountID, ttl); err != nil {
+		return err
+	}
+	if d, ok := BundleDecisionFromContext(ctx); ok {
+		owner := bundleCachedMediaOwner{Leaf: d.LeafGroupID, Model: d.Model}
+		payload, err := json.Marshal(owner)
+		if err != nil {
+			return err
+		}
+		return s.cache.SetGrokVideoPendingBilling(ctx, "bundle-owner:"+sessionHash, payload, ttl)
+	}
+	return nil
 }
 
 func (s *OpenAIGatewayService) ResolveGrokMediaVideoRequestAccount(
@@ -343,7 +354,7 @@ func (s *OpenAIGatewayService) ResolveGrokMediaVideoRequestAccount(
 	if s == nil || s.cache == nil {
 		return 0, fmt.Errorf("grok video request binding cache is unavailable")
 	}
-	cacheKey := s.openAISessionCacheKey(GrokMediaVideoRequestSessionHash(requestID, userID, apiKeyID))
+	cacheKey := s.openAISessionCacheKey(bundleScopedMediaSession(ctx, requestID, userID, apiKeyID))
 	if cacheKey == "" {
 		return 0, fmt.Errorf("grok video request binding is invalid")
 	}

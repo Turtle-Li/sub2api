@@ -13,6 +13,7 @@ var generalSettingKeys = []string{
 	SettingKeySiteName, SettingKeySiteSubtitle, SettingKeySiteLogo, SettingKeyAPIBaseURL,
 	SettingKeyCCSwitchCodexModel, SettingKeyContactInfo, SettingKeyDocURL, SettingKeyHomeContent,
 	SettingKeyCompactHomeEnabled, SettingKeyBackendModeEnabled, SettingKeyHideCcsImportButton,
+	SettingKeyVirtualBundleEnabled, SettingKeyVirtualBundleMaxDepth,
 	SettingKeyTableDefaultPageSize, SettingKeyTablePageSizeOptions, SettingKeyCustomMenuItems, SettingKeyCustomEndpoints,
 }
 

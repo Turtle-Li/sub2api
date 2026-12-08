@@ -278,6 +278,8 @@ func (s *BatchImageSettlementService) recordUsageLog(ctx context.Context, job *B
 		imageSize = defaultBatchImageImageSize
 	}
 	usageLog := &UsageLog{
+		EntryGroupID:          job.EntryGroupID,
+		GroupID:               job.ExecutionGroupID,
 		UserID:                job.UserID,
 		APIKeyID:              *job.APIKeyID,
 		AccountID:             *job.AccountID,

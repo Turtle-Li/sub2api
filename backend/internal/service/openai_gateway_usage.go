@@ -520,6 +520,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	}
 	usageImageSize, usageImageSizeSource := openAIUsageLogImageSize(result)
 	usageLog := &UsageLog{
+		EntryGroupID:             BundleEntryGroupID(ctx),
 		UserID:                   user.ID,
 		APIKeyID:                 apiKey.ID,
 		AccountID:                account.ID,

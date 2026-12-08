@@ -165,6 +165,10 @@ func (h *BatchImageHandler) serveAggregatedOpenAIImages(
 	}
 	isRealtimeGemini := service.IsGeminiImageModel(parsed.Model) && h.geminiRealtimeImages != nil
 	if apiKey.IsTeamCredential() && (!isRealtimeGemini || parsed.N > 1) {
+		if apiKey.BundleDecision != nil {
+			writeOpenAIImagesCompatError(c, http.StatusForbidden, "TEAM_ASYNC_MEDIA_NOT_SUPPORTED", "团队 API Key 不支持批量或异步生图。")
+			return
+		}
 		writeOpenAIImagesCompatError(c, http.StatusForbidden, "TEAM_ENDPOINT_NOT_SUPPORTED", "团队 API Key 不支持批量或异步生图。")
 		return
 	}

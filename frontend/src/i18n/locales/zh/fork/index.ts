@@ -5,6 +5,7 @@ import team from './team'
 import playground from './playground'
 import channelMonitorV3 from './channelMonitorV3'
 import dispatchMonitor from './admin/dispatchMonitor'
+import bundles from './admin/bundles'
 import imageModels from './admin/imageModels'
 import modelTrace from './admin/modelTrace'
 import paidFallback from './admin/paidFallback'
@@ -41,6 +42,7 @@ export const forkPureAdminModules = {
   pricingLookup,
   imageModels,
   dispatchMonitor,
+  bundles,
 } as const
 
 export const forkOverrideAdminModules = {
@@ -68,6 +70,7 @@ export const forkAdditive = {
     ...pricingLookup,
     ...imageModels,
     ...dispatchMonitor,
+    ...bundles,
     ...overrideAdminOverview,
     ...overrideAdminChannels,
     ...overrideAdminAccounts,

@@ -47,6 +47,9 @@ type APIKey struct {
 	Group               *Group
 	Team                *APIKeyTeamSnapshot      `json:"-"`
 	TeamAttribution     *ResolvedTeamAttribution `json:"-"`
+	IsBundleCredential  bool                     `json:"-"`
+	BundleDecision      *ResolvedBundleDecision  `json:"-"`
+	AllowedCapabilities []string
 	CurrentConcurrency  int
 
 	// Quota fields

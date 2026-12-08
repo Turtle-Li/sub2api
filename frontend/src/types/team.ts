@@ -76,6 +76,10 @@ export interface TeamAvailableGroup {
   subscription_type: string
   status: string
   allow_image_generation?: boolean
+  is_bundle?: boolean
+  bundle_tier?: string
+  bundle_template_code?: string
+  bundle_capabilities?: string[]
 }
 
 export interface TeamCreateRequest {
@@ -234,6 +238,7 @@ export interface TeamKey {
   concurrency_limit: number
   rpm_limit: number
   allowed_models: string[]
+  allowed_capabilities?: string[]
   created_by_user_id: number
   revoked_by_user_id: number | null
   revoked_at: string | null
@@ -259,6 +264,7 @@ export interface TeamKeyPatchRequest {
   concurrency_limit?: number
   rpm_limit?: number
   allowed_models?: string[]
+  allowed_capabilities?: string[]
   expires_at?: string
 }
 

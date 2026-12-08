@@ -350,6 +350,12 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.CompactHomeEnabled != after.CompactHomeEnabled {
 		changed = append(changed, "compact_home_enabled")
 	}
+	if before.VirtualBundleGroupsEnabled != after.VirtualBundleGroupsEnabled {
+		changed = append(changed, service.SettingKeyVirtualBundleEnabled)
+	}
+	if before.VirtualBundleMaxDepth != after.VirtualBundleMaxDepth {
+		changed = append(changed, service.SettingKeyVirtualBundleMaxDepth)
+	}
 	if before.HideCcsImportButton != after.HideCcsImportButton {
 		changed = append(changed, "hide_ccs_import_button")
 	}

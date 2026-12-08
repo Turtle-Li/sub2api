@@ -129,6 +129,11 @@ export const FeatureFlags = {
     mode: 'opt-in',
     label: 'Team Seat Subscription',
   }),
+  virtualBundleGroups: defineFlag({
+    key: 'virtual_bundle_groups_enabled',
+    mode: 'opt-in',
+    label: 'Virtual Bundle Groups',
+  }),
   playground: defineFlag({
     key: 'playground_enabled',
     mode: 'opt-in',

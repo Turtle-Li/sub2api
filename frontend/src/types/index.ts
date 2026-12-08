@@ -302,6 +302,10 @@ export interface PublicSettings {
   team_workspace_enabled?: boolean
   /** Opt-in write gate for Team Seat Subscriptions & enterprise redeem codes. */
   team_seat_subscription_enabled?: boolean
+  /** Opt-in Virtual Bundle Groups (hierarchical composite suites & client-adaptive /v1/models). */
+  virtual_bundle_groups_enabled?: boolean
+  /** Maximum nesting depth for virtual bundle groups (2 or 3). */
+  virtual_bundle_max_depth?: number
   /** Opt-in online text/coding LLM Playground workspace. */
   playground_enabled?: boolean
   model_plaza_enabled: boolean
@@ -605,6 +609,10 @@ export type GroupI18n = Record<string, GroupLocaleText>
 
 // 用户侧接口返回的 name / description 已由后端按请求语言（Accept-Language）选好
 export interface Group {
+  is_bundle?: boolean
+  bundle_tier?: 'domain_l1' | 'scenario_l2' | string
+  bundle_template_code?: string
+  bundle_capabilities?: string[]
   id: number
   name: string
   description: string | null
@@ -778,6 +786,7 @@ export interface CompositeRouteDecision {
 }
 
 export interface ApiKey {
+  allowed_capabilities?: string[]
   id: number
   user_id: number
   key: string
@@ -822,6 +831,7 @@ export interface CreateApiKeyRequest {
   rate_limit_5h?: number
   rate_limit_1d?: number
   rate_limit_7d?: number
+  allowed_capabilities?: string[]
 }
 
 export interface UpdateApiKeyRequest {
@@ -837,6 +847,7 @@ export interface UpdateApiKeyRequest {
   rate_limit_1d?: number
   rate_limit_7d?: number
   reset_rate_limit_usage?: boolean
+  allowed_capabilities?: string[]
 }
 
 export interface CreateGroupRequest {

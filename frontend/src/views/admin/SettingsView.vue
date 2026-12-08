@@ -7477,6 +7477,41 @@
               </div>
               <Toggle v-model="form.team_seat_subscription_enabled" />
             </div>
+            <div class="flex items-center justify-between gap-4 border-t border-gray-100 pt-4 dark:border-dark-700">
+              <div>
+                <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                  {{ t('admin.bundles.settings.enabledLabel') }}
+                </label>
+                <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                  {{ t('admin.bundles.settings.enabledDesc') }}
+                </p>
+                <router-link
+                  to="/admin/bundles"
+                  class="mt-1 inline-flex items-center gap-1 text-xs font-medium text-primary-600 hover:underline dark:text-primary-400"
+                >
+                  {{ t('admin.bundles.settings.manageLink') }}
+                  <span aria-hidden="true">→</span>
+                </router-link>
+              </div>
+              <Toggle v-model="form.virtual_bundle_groups_enabled" />
+            </div>
+            <div class="flex items-center justify-between gap-4 border-t border-gray-100 pt-4 dark:border-dark-700">
+              <div>
+                <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                  {{ t('admin.bundles.settings.maxDepthLabel') }}
+                </label>
+                <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                  {{ t('admin.bundles.settings.maxDepthDesc') }}
+                </p>
+              </div>
+              <select
+                v-model.number="form.virtual_bundle_max_depth"
+                class="input w-44 text-sm"
+              >
+                <option :value="2">{{ t('admin.bundles.settings.depth2') }}</option>
+                <option :value="3">{{ t('admin.bundles.settings.depth3') }}</option>
+              </select>
+            </div>
           </div>
         </div>
 
@@ -10235,6 +10270,9 @@ const form = reactive<SettingsForm>({
   // Team Workspace feature switch
   team_workspace_enabled: false,
   team_seat_subscription_enabled: false,
+  // Virtual Bundle Groups feature switch & max depth
+  virtual_bundle_groups_enabled: false,
+  virtual_bundle_max_depth: 2,
   // Allow user view error requests
   allow_user_view_error_requests: false,
 });
@@ -12225,6 +12263,8 @@ async function saveSettings() {
       // Team Workspace feature switch
       team_workspace_enabled: form.team_workspace_enabled,
       team_seat_subscription_enabled: form.team_seat_subscription_enabled,
+      virtual_bundle_groups_enabled: form.virtual_bundle_groups_enabled,
+      virtual_bundle_max_depth: form.virtual_bundle_max_depth === 3 ? 3 : 2,
       allow_user_view_error_requests: form.allow_user_view_error_requests,
     };
 

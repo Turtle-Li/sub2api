@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
@@ -107,6 +108,15 @@ func (r videoJobLedger) ReserveVideoJob(ctx context.Context, job service.Durable
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if decision, ok := service.BundleDecisionFromContext(ctx); ok {
+		if job.GroupID != decision.LeafGroupID || job.Model != decision.Model || job.APIKeyID <= 0 {
+			return service.ErrBundleNoRoute
+		}
+		if err := lockBundleFunding(ctx, tx, job.APIKeyID, decision, false); err != nil {
+			return err
+		}
+		job.EntryGroupID = &decision.EntryGroupID
+	}
 	var exclusive bool
 	// For a newly public Wan/Kling channel, verify the exact live catalogue under
 	// the same transaction as the hold; a stale service snapshot cannot broaden it.
@@ -158,6 +168,11 @@ func (r videoJobLedger) ReserveVideoJob(ctx context.Context, job service.Durable
 		values += ",$18"
 		args = append(args, job.RelayOrigin)
 	}
+	if job.EntryGroupID != nil {
+		insert += ",entry_group_id"
+		values += fmt.Sprintf(",$%d", len(args)+1)
+		args = append(args, job.EntryGroupID)
+	}
 	if _, err := tx.ExecContext(ctx, insert+values+")", args...); err != nil {
 		return err
 	}
@@ -185,7 +200,7 @@ func (r videoJobLedger) checkBearerReservation(ctx context.Context, tx *sql.Tx, 
 			SELECT hold_amount FROM goodput_video_jobs WHERE $5 AND api_key_id=$1 AND state='review' AND review_reason='completed_usage_unverified'
 			UNION ALL SELECT hold_amount FROM workbuddy_video_jobs WHERE $5 AND api_key_id=$1 AND state='review' AND review_reason='completed_usage_unverified') frozen) budget
 		WHERE id=$1 AND user_id=$2 AND group_id=$3 AND deleted_at IS NULL AND status='active'
-		AND (expires_at IS NULL OR expires_at > NOW()) FOR UPDATE OF api_keys`, job.APIKeyID, job.UserID, job.GroupID, job.HoldAmount, meteredVideo).Scan(&allowance)
+		AND (expires_at IS NULL OR expires_at > NOW()) FOR UPDATE OF api_keys`, job.APIKeyID, job.UserID, videoReservationBindingGroup(job), job.HoldAmount, meteredVideo).Scan(&allowance)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && !allowance) {
 		return service.ErrGoodPutVideoFunds
 	}
@@ -207,6 +222,13 @@ func (r videoJobLedger) checkBearerReservation(ctx context.Context, tx *sql.Tx, 
 	return nil
 }
 
+func videoReservationBindingGroup(job service.DurableVideoJob) int64 {
+	if job.EntryGroupID != nil {
+		return *job.EntryGroupID
+	}
+	return job.GroupID
+}
+
 func (r videoJobLedger) AttachVideoReceipt(ctx context.Context, id, publicID, nativeID string) error {
 	var attached string
 	query := `UPDATE ` + string(r.table) + ` SET public_id=$2,native_id=$3,
@@ -224,7 +246,7 @@ func (r videoJobLedger) AttachVideoReceipt(ctx context.Context, id, publicID, na
 
 const durableVideoJobColumns = `id,COALESCE(public_id,''),COALESCE(native_id,''),user_id,api_key_id,group_id,account_id,
 	model,seconds,hold_amount,reference_amount,rate_multiplier,currency,account_rate,account_quota_cost,account_quota_daily,
-	account_quota_weekly,account_request_count,created_at,resolution,state`
+	account_quota_weekly,account_request_count,created_at,resolution,state,entry_group_id`
 
 func (r videoJobLedger) jobColumns() string {
 	if r.table == goodPutVideoTable {
@@ -243,7 +265,7 @@ func scanDurableVideoJob(row *sql.Row) (*service.DurableVideoJob, error) {
 	var job service.DurableVideoJob
 	err := row.Scan(&job.ID, &job.PublicID, &job.NativeID, &job.UserID, &job.APIKeyID, &job.GroupID, &job.AccountID,
 		&job.Model, &job.Seconds, &job.HoldAmount, &job.ReferenceAmount, &job.Multiplier, &job.Currency, &job.AccountRate, &job.AccountQuotaCost,
-		&job.AccountQuotaDaily, &job.AccountQuotaWeekly, &job.AccountRequestCount, &job.CreatedAt, &job.Resolution, &job.State, &job.BilledSeconds, &job.ContentFailed, &job.StudioRequestID, &job.RelayOrigin, &job.ReviewReason)
+		&job.AccountQuotaDaily, &job.AccountQuotaWeekly, &job.AccountRequestCount, &job.CreatedAt, &job.Resolution, &job.State, &job.EntryGroupID, &job.BilledSeconds, &job.ContentFailed, &job.StudioRequestID, &job.RelayOrigin, &job.ReviewReason)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -255,7 +277,7 @@ func scanDurableVideoJob(row *sql.Row) (*service.DurableVideoJob, error) {
 
 func (r videoJobLedger) FindVideoJob(ctx context.Context, publicID string, userID, keyID, groupID int64) (*service.DurableVideoJob, error) {
 	return scanDurableVideoJob(r.db.QueryRowContext(ctx, `SELECT `+r.jobColumns()+` FROM `+string(r.table)+`
-		WHERE public_id=$1 AND user_id=$2 AND api_key_id=$3 AND group_id=$4 AND created_at > NOW() - INTERVAL '24 hours'`, publicID, userID, keyID, groupID))
+		WHERE public_id=$1 AND user_id=$2 AND api_key_id=$3 AND group_id=$4 AND entry_group_id IS NOT DISTINCT FROM $5::bigint AND created_at > NOW() - INTERVAL '24 hours'`, publicID, userID, keyID, groupID, service.BundleEntryGroupID(ctx)))
 }
 
 func (r videoJobLedger) ClaimVideoJob(ctx context.Context) (*service.DurableVideoJob, error) {
@@ -464,7 +486,7 @@ func (r videoJobLedger) recordVideoSettlement(ctx context.Context, tx *sql.Tx, j
 	case workBuddyVideoTable:
 		upstream = "/v1/videos/generations"
 	}
-	log := &service.UsageLog{UserID: job.UserID, APIKeyID: job.APIKeyID, AccountID: job.AccountID, GroupID: &job.GroupID,
+	log := &service.UsageLog{UserID: job.UserID, APIKeyID: job.APIKeyID, AccountID: job.AccountID, GroupID: &job.GroupID, EntryGroupID: job.EntryGroupID,
 		RequestID: service.StableGrokVideoBillingRequestID(job.PublicID), Model: job.Model, RequestedModel: job.Model,
 		UpstreamModel: &job.Model, Currency: job.Currency, TotalCost: job.ReferenceAmount, ActualCost: job.HoldAmount,
 		RateMultiplier: job.Multiplier, AccountRateMultiplier: &job.AccountRate, BillingType: service.BillingTypeBalance, BillingMode: &mode,

@@ -317,6 +317,21 @@ func reserveUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *
 	if err := rejectTeamPrincipalTx(ctx, tx, cmd.UserID); err != nil {
 		return nil, err
 	}
+	if decision, ok := service.BundleDecisionFromContext(ctx); ok {
+		var owned bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM batch_image_jobs
+			WHERE batch_id=$1 AND user_id=$2 AND api_key_id=$3 AND entry_group_id=$4 AND execution_group_id=$5
+			AND model=$6 AND user_deleted_at IS NULL)`, cmd.BatchID, cmd.UserID, cmd.APIKeyID, decision.EntryGroupID, decision.LeafGroupID, decision.Model).Scan(&owned)
+		if err != nil {
+			return nil, err
+		}
+		if !owned {
+			return nil, service.ErrBundleNoRoute
+		}
+		if err := lockBundleFunding(ctx, tx, cmd.APIKeyID, decision, false); err != nil {
+			return nil, err
+		}
+	}
 	if cmd.HoldAmount <= 0 {
 		return &service.BatchImageBalanceHoldResult{}, nil
 	}

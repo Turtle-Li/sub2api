@@ -26,15 +26,20 @@ const DefaultGrokRealtimeDialTimeout = 12 * time.Second
 
 // supportedGrokVoiceHTTPEndpoints are xAI Voice HTTP paths we forward as-is.
 var supportedGrokVoiceHTTPEndpoints = map[string]struct{}{
-	"tts":           {},
-	"stt":           {},
-	"custom-voices": {},
+	"tts":                  {},
+	GrokTranscriptionModel: {},
+	"custom-voices":        {},
 }
 
 // ForwardGrokVoice forwards the official xAI Voice HTTP APIs (/tts, /stt, and
 // the custom-voices CRUD/audio subresources).
 // The response is intentionally passed through because TTS returns audio bytes
 // while STT returns JSON and xAI may add format-specific headers.
+const (
+	GrokTranscriptionModel   = "stt"
+	GrokVoiceSchedulingModel = "grok-4.5"
+)
+
 func (s *OpenAIGatewayService) ForwardGrokVoice(ctx context.Context, c *gin.Context, account *Account, endpoint string, body []byte, contentType string) (*OpenAIForwardResult, error) {
 	if s == nil || account == nil {
 		return nil, fmt.Errorf("grok voice service/account is required")

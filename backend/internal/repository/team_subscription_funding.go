@@ -103,6 +103,16 @@ func teamFundingRead(ctx context.Context, q teamQueryer, key *service.APIKey, no
 		asOf = &now
 	}
 	project, override, resolved := key.TeamFundingProject()
+	groupID := key.GroupID
+	if d := key.BundleDecision; d != nil {
+		if key.GroupID == nil || *key.GroupID != d.LeafGroupID || d.Endpoint.Async {
+			return f, service.ErrTeamBillingUnavailable
+		}
+		if err = lockBundleFunding(ctx, q, key.ID, *d, true); err != nil {
+			return f, err
+		}
+		groupID = &d.EntryGroupID
+	}
 	err = q.QueryRowContext(ctx, `SELECT t.overage_policy,t.subscription_policy_version,b.key_scope,c.id,s.id,b.member_user_id,COALESCE(s.assignment_version,0),`+teamHadExpiredSeatSQL+`,
  COALESCE(s.quota_limit-s.used_amount-s.reserved_amount,0),COALESCE(c.overage_pool_quota-c.overage_pool_used-c.overage_pool_reserved,0),
  GREATEST(0,u.balance-u.frozen_balance-COALESCE((SELECT SUM(h.reserved_wallet) FROM team_subscription_funding_holds h WHERE h.team_id=t.id
@@ -119,6 +129,7 @@ func teamFundingRead(ctx context.Context, q teamQueryer, key *service.APIKey, no
  LEFT JOIN team_subscription_cycles c ON c.team_id=t.id AND c.status='active' AND c.starts_at<=admission.at AND c.expires_at>admission.at
  LEFT JOIN team_subscription_seats s ON s.cycle_id=c.id AND s.assigned_user_id=b.member_user_id AND b.key_scope='member'
  WHERE t.id=$1 AND t.status='active' AND t.deleted_at IS NULL AND t.billing_mode='seat_subscription' AND u.id=$3
+ AND ($6::bigint IS NULL OR k.group_id=$6)
  AND (NOT g.is_exclusive OR EXISTS(SELECT 1 FROM user_allowed_groups a WHERE a.user_id=u.id AND a.group_id=g.id))
  AND (t.allowed_group_ids='[]'::jsonb OR t.allowed_group_ids @> jsonb_build_array(g.id))
  AND b.member_user_id IS NOT DISTINCT FROM $5::bigint AND (b.key_scope='service' OR (b.key_scope='member' AND m.status='active' AND actor.id IS NOT NULL
@@ -126,7 +137,7 @@ func teamFundingRead(ctx context.Context, q teamQueryer, key *service.APIKey, no
  AND (NOT $9::boolean OR (($7::bigint IS NULL OR p.id IS NOT NULL) AND
   (CASE WHEN $8::boolean THEN b.allow_header_project_override AND p.id IS NOT NULL AND (b.allowed_project_ids='[]'::jsonb OR b.allowed_project_ids @> jsonb_build_array(p.id))
   ELSE b.default_project_id IS NOT DISTINCT FROM $7::bigint END)))`,
-		key.Team.TeamID, key.ID, key.UserID, asOf, key.Team.MemberUserID, key.GroupID, project, override, resolved).Scan(&f.policy, &f.version, &f.scope, &f.cycle, &f.seat, &f.member, &f.assignment, &f.previouslySeated, &f.seatAvailable, &f.poolAvailable, &f.walletAvailable)
+		key.Team.TeamID, key.ID, key.UserID, asOf, key.Team.MemberUserID, groupID, project, override, resolved).Scan(&f.policy, &f.version, &f.scope, &f.cycle, &f.seat, &f.member, &f.assignment, &f.previouslySeated, &f.seatAvailable, &f.poolAvailable, &f.walletAvailable)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = service.ErrTeamBillingUnavailable
 	}

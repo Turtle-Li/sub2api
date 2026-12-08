@@ -160,6 +160,8 @@ type SystemSettings struct {
 	DocURL                      string
 	HomeContent                 string
 	CompactHomeEnabled          bool
+	VirtualBundleGroupsEnabled  bool
+	VirtualBundleMaxDepth       int
 	HideCcsImportButton         bool
 	PurchaseSubscriptionEnabled bool
 	PurchaseSubscriptionURL     string
@@ -368,6 +370,8 @@ type PublicSettings struct {
 	DocURL                              string
 	HomeContent                         string
 	CompactHomeEnabled                  bool
+	VirtualBundleGroupsEnabled          bool
+	VirtualBundleMaxDepth               int
 	HideCcsImportButton                 bool
 
 	PurchaseSubscriptionEnabled bool

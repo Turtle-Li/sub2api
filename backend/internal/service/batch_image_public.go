@@ -344,6 +344,10 @@ func (s *BatchImagePublicService) Submit(ctx context.Context, owner BatchImageOw
 	if owner.StudioWallet {
 		studioGroupID = owner.GroupID
 	}
+	var entryGroupID, executionGroupID *int64
+	if decision, ok := BundleDecisionFromContext(ctx); ok {
+		entryGroupID, executionGroupID = &decision.EntryGroupID, &decision.LeafGroupID
+	}
 	accountID := account.ID
 	holdID := BatchImageHoldRequestID(batchID)
 	holdAmount := pricingSnapshot.HoldAmount
@@ -352,6 +356,8 @@ func (s *BatchImagePublicService) Submit(ctx context.Context, owner BatchImageOw
 		UserID:                  owner.UserID,
 		APIKeyID:                &apiKeyID,
 		StudioGroupID:           studioGroupID,
+		EntryGroupID:            entryGroupID,
+		ExecutionGroupID:        executionGroupID,
 		AccountID:               &accountID,
 		Provider:                provider.Name(),
 		Model:                   normalized.Model,

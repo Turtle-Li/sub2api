@@ -104,14 +104,20 @@ func (r *TeamWorkspaceRepository) AvailableGroups(ctx context.Context, teamID, a
 			'is_exclusive', g.is_exclusive,
 			'subscription_type', g.subscription_type,
 			'status', g.status,
-			'allow_image_generation', g.allow_image_generation
+			'allow_image_generation', g.allow_image_generation,
+			'is_bundle',b.group_id IS NOT NULL,
+			'bundle_tier',COALESCE(b.tier,''),
+			'bundle_template_code',COALESCE(b.template_code,''),
+			'bundle_capabilities',CASE WHEN b.group_id IS NOT NULL THEN virtual_bundle_declared_capabilities(g.id,true) ELSE '[]'::jsonb END
 		)
 		FROM groups g
+		LEFT JOIN group_bundles b ON b.group_id=g.id
 		JOIN teams t ON t.id=$1
 		JOIN users u ON u.id=t.principal_user_id
 		LEFT JOIN team_members m ON m.team_id=t.id AND m.user_id=$2 AND m.status='active'
 		LEFT JOIN user_group_rate_multipliers r ON r.user_id=t.principal_user_id AND r.group_id=g.id
 		WHERE g.status='active' AND g.subscription_type='standard' AND g.deleted_at IS NULL
+		  AND (b.group_id IS NULL OR (b.state='published' AND b.allow_team AND (SELECT value='true' FROM settings WHERE key='virtual_bundle_groups_enabled')))
 		  AND (jsonb_array_length(t.allowed_group_ids)=0 OR t.allowed_group_ids @> jsonb_build_array(g.id))
 		  AND ((NOT g.is_exclusive AND NOT u.restrict_public_groups)
 		    OR EXISTS (SELECT 1 FROM user_allowed_groups uag WHERE uag.user_id=t.principal_user_id AND uag.group_id=g.id))

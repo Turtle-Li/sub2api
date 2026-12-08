@@ -127,3 +127,23 @@ func TestImageTaskServiceMapsStoreFailures(t *testing.T) {
 	_, err := svc.Create(context.Background(), ImageTaskOwner{UserID: 1, APIKeyID: 2})
 	require.ErrorIs(t, err, ErrImageTaskUnavailable)
 }
+
+func TestVirtualBundleImageTaskOwnershipIsNotInheritedOnRebind(t *testing.T) {
+	store := &imageTaskMemoryStore{}
+	svc := NewImageTaskServiceWithOptions(store, time.Hour, time.Minute)
+	owner := ImageTaskOwner{UserID: 7, APIKeyID: 9}
+	dec := ResolvedBundleDecision{EntryGroupID: 10, LeafGroupID: 20, Model: "gpt-image-1"}
+	ctx := WithBundleDecision(t.Context(), dec)
+	task, err := svc.Create(ctx, owner)
+	require.NoError(t, err)
+	_, err = svc.Get(t.Context(), owner, task.ID)
+	require.ErrorIs(t, err, ErrImageTaskNotFound)
+	_, err = svc.Get(ctx, owner, task.ID)
+	require.NoError(t, err)
+	leaf, model, err := svc.BundleTaskOwner(t.Context(), owner.UserID, owner.APIKeyID, dec.EntryGroupID, task.ID)
+	require.NoError(t, err)
+	require.Equal(t, dec.LeafGroupID, leaf)
+	require.Equal(t, dec.Model, model)
+	_, _, err = svc.BundleTaskOwner(t.Context(), owner.UserID, owner.APIKeyID, dec.EntryGroupID+1, task.ID)
+	require.ErrorIs(t, err, ErrImageTaskNotFound)
+}

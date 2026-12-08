@@ -165,6 +165,10 @@ func registerRoutes(
 	routes.RegisterPlaygroundRoutes(r.Group("/api/v1"), h, jwtAuth, auditLog, panelRateLimiter, apiKeyService, subscriptionService, opsService, settingService, compositeResolver, cfg, redisClient)
 	routes.RegisterModelPlazaRoutes(v1, h, optionalJWTAuth, settingService, panelRateLimiter)
 	routes.RegisterAdminRoutes(v1, h, adminAuth, auditLog, stepUpAuth, settingService, panelRateLimiter, bridge)
+	if apiKeyService.VirtualBundles() != nil {
+		bundleAdmin := v1.Group("/admin/bundles", gin.HandlerFunc(adminAuth), panelRateLimiter.Global(), gin.HandlerFunc(auditLog), middleware2.AdminComplianceGuard(settingService), h.Admin.Account.ScopedAdminKeyAccounts)
+		handler.VirtualBundleHandler{Keys: apiKeyService, Settings: settingService, Gateway: h.Gateway, Composite: compositeResolver}.RegisterAdmin(bundleAdmin)
+	}
 	routes.RegisterMCPRoutes(v1, h, auditLog, stepUpAuth, settingService, panelRateLimiter, cfg.CORS.AllowedOrigins, redisClient, bridge)
 	routes.RegisterMCPOAuthRoutes(r, v1, h, redisClient)
 	routes.RegisterGatewayRoutes(r, h, apiKeyAuth, apiKeyService, subscriptionService, opsService, settingService, compositeResolver, cfg)

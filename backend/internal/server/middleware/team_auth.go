@@ -31,7 +31,13 @@ func (teamGatewayGate) AdmitAPIKey(c *gin.Context, key *service.APIKey, auth any
 		strip()
 		return key, true
 	}
-	if key.Team == nil || !teamGatewayRouteAllowed(c) {
+	bundleEndpoint, bundleSupported := service.ClassifyBundleEndpoint(c.Request.Method, c.Request.URL.Path)
+	if key.IsBundleCredential && bundleSupported && bundleEndpoint.Async {
+		AbortWithError(c, http.StatusForbidden, "TEAM_ASYNC_MEDIA_NOT_SUPPORTED", "团队 API Key 不支持异步媒体。")
+		return nil, false
+	}
+	bundleTeamAllowed := key.IsBundleCredential && bundleSupported && (bundleEndpoint.Directory || bundleEndpoint.Scope == "audio_speech" || bundleEndpoint.Scope == "audio_transcriptions")
+	if key.Team == nil || (!teamGatewayRouteAllowed(c) && !bundleTeamAllowed) {
 		AbortWithError(c, http.StatusForbidden, "TEAM_ENDPOINT_NOT_SUPPORTED", "此端点不支持团队 API Key。")
 		return nil, false
 	}

@@ -111,6 +111,7 @@ func TestUsageLogRepositoryCreateSyncRequestTypeAndLegacyFields(t *testing.T) {
 			createdAt,
 			log.PaidFallback,
 			log.BonusCost,
+			log.EntryGroupID,
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(99), createdAt))
 
@@ -213,6 +214,7 @@ func TestUsageLogRepositoryCreate_PersistsServiceTier(t *testing.T) {
 			createdAt,
 			log.PaidFallback,
 			log.BonusCost,
+			log.EntryGroupID,
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(100), createdAt))
 
@@ -293,10 +295,10 @@ func TestPrepareUsageLogInsert_PersistsNativeCompactionV2WithoutChangingRequestT
 	prepared := prepareUsageLogInsert(log)
 
 	require.Len(t, prepared.args, len(usageLogInsertArgTypes))
-	require.Equal(t, "boolean", usageLogInsertArgTypes[len(usageLogInsertArgTypes)-7])
-	require.Equal(t, true, prepared.args[len(prepared.args)-7])
-	require.Equal(t, "text", usageLogInsertArgTypes[len(usageLogInsertArgTypes)-6])
-	require.Equal(t, service.PricingCurrencyUSD, prepared.args[len(prepared.args)-6])
+	require.Equal(t, "boolean", usageLogInsertArgTypes[len(usageLogInsertArgTypes)-8])
+	require.Equal(t, true, prepared.args[len(prepared.args)-8])
+	require.Equal(t, "text", usageLogInsertArgTypes[len(usageLogInsertArgTypes)-7])
+	require.Equal(t, service.PricingCurrencyUSD, prepared.args[len(prepared.args)-7])
 	require.Equal(t, int16(service.RequestTypeStream), prepared.args[31])
 	require.Equal(t, service.RequestTypeStream, log.RequestType)
 	require.True(t, log.Stream)
@@ -983,10 +985,13 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			0, // cache_creation_12h_tokens
 			now,
 			false,
-			float64(0), // bonus_cost
+			float64(0),                            // bonus_cost
+			sql.NullInt64{Int64: 99, Valid: true}, // entry_group_id
 		}})
 		require.NoError(t, err)
 		require.Equal(t, service.PricingCurrencyCNY, log.Currency)
+		require.NotNil(t, log.EntryGroupID)
+		require.EqualValues(t, 99, *log.EntryGroupID)
 		require.Equal(t, 2, log.ImageCount)
 		require.NotNil(t, log.ImageSize)
 		require.Equal(t, "4K", *log.ImageSize)
@@ -1070,7 +1075,8 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			0, // cache_creation_12h_tokens
 			now,
 			false,
-			float64(0), // bonus_cost
+			float64(0),      // bonus_cost
+			sql.NullInt64{}, // entry_group_id
 		}})
 		require.NoError(t, err)
 		require.NotNil(t, log.ServiceTier)
@@ -1139,7 +1145,8 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			0, // cache_creation_12h_tokens
 			now,
 			false,
-			float64(0), // bonus_cost
+			float64(0),      // bonus_cost
+			sql.NullInt64{}, // entry_group_id
 		}})
 		require.NoError(t, err)
 		require.NotNil(t, log.ServiceTier)
@@ -1209,7 +1216,8 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			0, // cache_creation_12h_tokens
 			now,
 			false,
-			float64(0), // bonus_cost
+			float64(0),      // bonus_cost
+			sql.NullInt64{}, // entry_group_id
 		}})
 		require.NoError(t, err)
 		require.NotNil(t, log.ServiceTier)

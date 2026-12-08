@@ -813,6 +813,10 @@ export interface SystemSettings {
   team_workspace_enabled: boolean;
   team_seat_subscription_enabled: boolean;
 
+  // Virtual Bundle Groups feature switch & max nesting depth
+  virtual_bundle_groups_enabled: boolean;
+  virtual_bundle_max_depth: number;
+
   // OpenAI fast/flex policy
   openai_fast_policy_settings?: OpenAIFastPolicySettings;
 
@@ -1134,6 +1138,10 @@ export interface UpdateSettingsRequest {
   // Team Workspace feature switch
   team_workspace_enabled?: boolean;
   team_seat_subscription_enabled?: boolean;
+
+  // Virtual Bundle Groups feature switch & max nesting depth
+  virtual_bundle_groups_enabled?: boolean;
+  virtual_bundle_max_depth?: number;
 
   // OpenAI fast/flex policy
   openai_fast_policy_settings?: OpenAIFastPolicySettings;

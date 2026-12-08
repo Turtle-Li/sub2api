@@ -166,6 +166,8 @@ type UpdateSettingsRequest struct {
 	DocURL                      string                `json:"doc_url"`
 	HomeContent                 string                `json:"home_content"`
 	CompactHomeEnabled          bool                  `json:"compact_home_enabled"`
+	VirtualBundleGroupsEnabled  *bool                 `json:"virtual_bundle_groups_enabled"`
+	VirtualBundleMaxDepth       *int                  `json:"virtual_bundle_max_depth" binding:"omitempty,min=2,max=3"`
 	HideCcsImportButton         bool                  `json:"hide_ccs_import_button"`
 	PurchaseSubscriptionEnabled *bool                 `json:"purchase_subscription_enabled"`
 	PurchaseSubscriptionURL     *string               `json:"purchase_subscription_url"`
@@ -1560,6 +1562,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		DocURL:                                 req.DocURL,
 		HomeContent:                            req.HomeContent,
 		CompactHomeEnabled:                     req.CompactHomeEnabled,
+		VirtualBundleGroupsEnabled:             boolValueOrDefault(req.VirtualBundleGroupsEnabled, previousSettings.VirtualBundleGroupsEnabled),
+		VirtualBundleMaxDepth:                  intValueOrDefault(req.VirtualBundleMaxDepth, previousSettings.VirtualBundleMaxDepth),
 		HideCcsImportButton:                    req.HideCcsImportButton,
 		PurchaseSubscriptionEnabled:            purchaseEnabled,
 		PurchaseSubscriptionURL:                purchaseURL,
@@ -2249,6 +2253,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		DocURL:                                                 updatedSettings.DocURL,
 		HomeContent:                                            updatedSettings.HomeContent,
 		CompactHomeEnabled:                                     updatedSettings.CompactHomeEnabled,
+		VirtualBundleGroupsEnabled:                             updatedSettings.VirtualBundleGroupsEnabled,
+		VirtualBundleMaxDepth:                                  updatedSettings.VirtualBundleMaxDepth,
 		HideCcsImportButton:                                    updatedSettings.HideCcsImportButton,
 		PurchaseSubscriptionEnabled:                            updatedSettings.PurchaseSubscriptionEnabled,
 		PurchaseSubscriptionURL:                                updatedSettings.PurchaseSubscriptionURL,

@@ -326,7 +326,7 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 	failed := map[int64]struct{}{}
 	var last *service.UpstreamFailoverError
 	reqLog := requestLogger(c, "handler.openai_gateway.grok_voice", zap.String("endpoint", endpoint))
-	selectionModel := "grok-4.5"
+	selectionModel := service.GrokVoiceSchedulingModel
 
 	for attempts := 0; attempts < 4; attempts++ {
 		var (

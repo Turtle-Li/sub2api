@@ -671,6 +671,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/bundles',
+    name: 'AdminBundles',
+    component: () => import('@/views/admin/VirtualBundlesView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Virtual Bundle Groups',
+      titleKey: 'admin.bundles.title',
+      descriptionKey: 'admin.bundles.description'
+    }
+  },
+  {
     path: '/admin/image-models',
     name: 'AdminImageModels',
     component: () => import('@/views/admin/ImageModelsView.vue'),

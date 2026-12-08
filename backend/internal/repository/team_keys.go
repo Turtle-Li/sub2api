@@ -15,6 +15,7 @@ import (
 
 var teamKeyProjection = `(to_jsonb(b)-'suspension_reason')||jsonb_build_object(
 	'id',k.id,'name',k.name,'group_id',k.group_id,'key_status',k.status,'expires_at',k.expires_at,
+	'allowed_capabilities',COALESCE((SELECT allowed_capabilities FROM api_key_capability_scopes WHERE api_key_id=k.id),'[]'::jsonb),
 	'last_used_at',k.last_used_at,'credential_hint','sk-team-…'||right(k.key,4)) || ` + teamBudgetProjection("api_key", "k.id")
 
 const teamKeyFrom = ` FROM team_api_key_bindings b JOIN api_keys k ON k.id=b.api_key_id
@@ -136,6 +137,7 @@ func (r *TeamWorkspaceRepository) WriteKey(ctx context.Context, teamID, actor, k
 			extra := in
 			if create {
 				extra.GroupID = nil
+				extra.AllowedCapabilities = nil
 			}
 			if !member.Valid || member.Int64 != actor || extra.ChangesPolicy() {
 				return service.ErrTeamForbidden
@@ -181,6 +183,9 @@ func (r *TeamWorkspaceRepository) WriteKey(ctx context.Context, teamID, actor, k
 			err = tx.QueryRowContext(ctx, `INSERT INTO api_keys(user_id,key,name,group_id,expires_at) VALUES($1,$2,$3,$4,$5) RETURNING id`,
 				a.principalID, out.Key, in.Name, in.GroupID, in.ExpiresAt).Scan(&keyID)
 			if err != nil {
+				if mapped := bundleBindingError(err); mapped != nil {
+					return mapped
+				}
 				return err
 			}
 			if _, err = tx.ExecContext(ctx, `INSERT INTO team_api_key_bindings(api_key_id,team_id,member_user_id,key_scope,created_by_user_id) VALUES($1,$2,$3,$4,$5)`, keyID, teamID, member, scope, actor); err != nil {
@@ -193,6 +198,9 @@ func (r *TeamWorkspaceRepository) WriteKey(ctx context.Context, teamID, actor, k
 			_, err = tx.ExecContext(ctx, `UPDATE api_keys SET name=COALESCE($2,name),group_id=COALESCE($3,group_id),expires_at=COALESCE($4,expires_at),
 			 status=CASE WHEN $4::timestamptz IS NOT NULL AND status='expired' THEN 'active' ELSE status END,updated_at=NOW() WHERE id=$1`, keyID, in.Name, in.GroupID, in.ExpiresAt)
 			if err != nil {
+				if mapped := bundleBindingError(err); mapped != nil {
+					return mapped
+				}
 				return err
 			}
 			if err = setTeamKeyPolicy(ctx, tx, keyID, in); err != nil {
@@ -200,6 +208,9 @@ func (r *TeamWorkspaceRepository) WriteKey(ctx context.Context, teamID, actor, k
 			}
 		case service.TeamKeyRotate:
 			if _, err = tx.ExecContext(ctx, `UPDATE api_keys SET key=$2,updated_at=NOW() WHERE id=$1`, keyID, out.Key); err != nil {
+				if mapped := bundleBindingError(err); mapped != nil {
+					return mapped
+				}
 				return err
 			}
 		case service.TeamKeyRevoke:
@@ -210,6 +221,11 @@ func (r *TeamWorkspaceRepository) WriteKey(ctx context.Context, teamID, actor, k
 				if _, err = tx.ExecContext(ctx, `UPDATE team_api_key_bindings SET status='revoked',suspension_reason='',revoked_by_user_id=$2,revoked_at=NOW(),updated_at=NOW() WHERE api_key_id=$1`, keyID, actor); err != nil {
 					return err
 				}
+			}
+		}
+		if (action == service.TeamKeyCreate || action == service.TeamKeyUpdate) && in.AllowedCapabilities != nil {
+			if err = writeBundleKeyScope(ctx, tx, keyID, *in.AllowedCapabilities); err != nil {
+				return err
 			}
 		}
 		out.APIKey, err = teamKeyDocument(ctx, tx, teamID, actor, keyID, a.manager())

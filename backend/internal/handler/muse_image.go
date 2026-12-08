@@ -14,6 +14,13 @@ import (
 	"go.uber.org/zap"
 )
 
+func (h *OpenAIGatewayHandler) BundleCachedMediaOwner(ctx context.Context, user, key, entry int64, scope, id string) (int64, string, error) {
+	if h == nil {
+		return 0, "", service.ErrBundleNoRoute
+	}
+	return h.gatewayService.BundleCachedMediaOwner(ctx, user, key, entry, scope, id)
+}
+
 func (h *OpenAIGatewayHandler) MuseImages(c *gin.Context) {
 	endpoint := service.MuseImageGenerate
 	switch {

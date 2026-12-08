@@ -229,6 +229,7 @@ docs/features/*
 !docs/features/CREATIVE_CANVAS_OPEN_SOURCE_20261121.md
 !docs/features/CREATIVE_CANVAS_INTEGRATION.md
 !docs/features/CREATIVE_CANVAS_CONTINUATIONS.md
+!docs/features/VIRTUAL_BUNDLE_GROUPS_DESIGN.md
 !docs/features/evidence/
 docs/features/evidence/*
 !docs/features/evidence/daily-request-quota/

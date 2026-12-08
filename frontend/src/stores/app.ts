@@ -381,6 +381,8 @@ export const useAppStore = defineStore('app', () => {
         affiliate_enabled: false,
         team_workspace_enabled: false,
         team_seat_subscription_enabled: false,
+        virtual_bundle_groups_enabled: false,
+        virtual_bundle_max_depth: 2,
         allow_user_view_error_requests: false,
         pricing_currency: {
           settlement_currency: 'USD',

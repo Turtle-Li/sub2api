@@ -157,6 +157,10 @@ func (h *AsyncImageHandler) AutoSubmitBatch(next gin.HandlerFunc) gin.HandlerFun
 			return
 		}
 		if key, _ := middleware2.GetAPIKeyFromContext(c); key.IsTeamCredential() {
+			if key.BundleDecision != nil {
+				imageTaskJSONError(c, http.StatusForbidden, "TEAM_ASYNC_MEDIA_NOT_SUPPORTED", "团队 API Key 不支持批量或异步生图。")
+				return
+			}
 			imageTaskJSONError(c, http.StatusForbidden, "TEAM_ENDPOINT_NOT_SUPPORTED", "团队 API Key 不支持批量或异步生图。")
 			return
 		}
@@ -211,6 +215,13 @@ func (h *AsyncImageHandler) checkSecurityAuditBeforeSubmit(c *gin.Context, apiKe
 		return false
 	}
 	return true
+}
+
+func (h *AsyncImageHandler) BundleTaskOwner(ctx context.Context, user, key, entry int64, id string) (int64, string, error) {
+	if h == nil {
+		return 0, "", service.ErrImageTaskNotFound
+	}
+	return h.tasks.BundleTaskOwner(ctx, user, key, entry, id)
 }
 
 func (h *AsyncImageHandler) Get(c *gin.Context) {

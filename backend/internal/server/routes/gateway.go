@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -78,6 +79,13 @@ func RegisterGatewayRoutes(
 	// 对所有分组拒绝重复声明的请求字段，避免计费、策略与转发解析出不同结果。
 	// 保留白名单原有拒绝响应，并在合成路由改写之前校验。
 	rejectConflictingFields := middleware.RejectConflictingRequestFields()
+	bundles := handler.VirtualBundleHandler{Keys: apiKeyService, Settings: settingService, Gateway: h.Gateway, Composite: compositeResolver}
+	bundleRoute := middleware.BundleGateway(apiKeyService, settingService, bundles.Directory, func(ctx context.Context, user, key, entry int64, scope, id string) (int64, string, error) {
+		if scope == "images_realtime" && !service.IsMuseImageTaskID(id) {
+			return h.AsyncImage.BundleTaskOwner(ctx, user, key, entry, id)
+		}
+		return h.OpenAIGateway.BundleCachedMediaOwner(ctx, user, key, entry, scope, id)
+	})
 
 	// 单目标与账号池统一走 dispatcher：池候选全属 OpenAI 兼容族进 OpenAI
 	// CountTokens，其余（跨族池 / 非兼容族单目标）落通用网关。
@@ -134,6 +142,10 @@ func RegisterGatewayRoutes(
 				models := requestmodel.FromBodyCandidates(c.FullPath(), c.GetHeader("Content-Type"), body)
 				if slices.Contains(models, service.MuseImageModel) || (len(models) == 0 && groupExplicitlyAllowsMuse(key.Group, service.MuseImageModel)) {
 					if key.IsTeamCredential() {
+						if key.BundleDecision != nil {
+							middleware.AbortWithError(c, http.StatusForbidden, "TEAM_ASYNC_MEDIA_NOT_SUPPORTED", "团队 API Key 不支持 Muse 异步生图。")
+							return
+						}
 						middleware.AbortWithError(c, http.StatusForbidden, "TEAM_ENDPOINT_NOT_SUPPORTED", "团队 API Key 不支持 Muse 异步生图。")
 						return
 					}
@@ -382,6 +394,7 @@ func RegisterGatewayRoutes(
 	gateway.Use(endpointNorm)
 	gateway.Use(gin.HandlerFunc(apiKeyAuth))
 	gateway.Use(gatewayMediaBodyLimits)
+	gateway.Use(bundleRoute)
 	gateway.GET("/sub2api/billing", h.Gateway.KeyBillingInfo)
 	gateway.Use(groupModelAllowlist)
 	gateway.Use(rejectConflictingFields)
@@ -400,6 +413,9 @@ func RegisterGatewayRoutes(
 		// format=codex (automatic download catalog). Other clients keep the
 		// OpenAI-style list.
 		gateway.GET("/models", modelsHandler)
+		gateway.GET("/capabilities", func(c *gin.Context) {
+			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": gin.H{"code": "BUNDLE_ENDPOINT_NOT_SUPPORTED", "message": "This endpoint requires a virtual bundle key"}})
+		})
 		// Single-model discovery never selects the Codex client_version manifest.
 		gateway.GET("/models/:model", h.Gateway.Models)
 		gateway.GET("/usage", h.Gateway.Usage)
@@ -508,6 +524,7 @@ func RegisterGatewayRoutes(
 	gemini.Use(opsErrorLogger)
 	gemini.Use(endpointNorm)
 	gemini.Use(middleware.APIKeyAuthWithSubscriptionGoogle(apiKeyService, subscriptionService, cfg))
+	gemini.Use(bundleRoute)
 	gemini.Use(groupModelAllowlist)
 	gemini.Use(rejectConflictingFields)
 	gemini.Use(compositeGeminiTarget)
@@ -532,7 +549,7 @@ func RegisterGatewayRoutes(
 	// 根路径别名共用中间件链：白名单准入在 apiKeyAuth 之后、compositeTarget
 	// 之前，避免逐条路由手工维护链导致漏挂。
 	rootRoute := func(method, path string, limit gin.HandlerFunc, handler gin.HandlerFunc) {
-		r.Handle(method, path, limit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), gatewayMediaBodyLimits, groupModelAllowlist, rejectConflictingFields, compositeTarget, requireGroupAnthropic, handler)
+		r.Handle(method, path, limit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), gatewayMediaBodyLimits, bundleRoute, groupModelAllowlist, rejectConflictingFields, compositeTarget, requireGroupAnthropic, handler)
 	}
 	for _, prefix := range []string{"/api/v3", "/v3", "/v1", ""} {
 		rootRoute(http.MethodPost, prefix+"/contents/generations/tasks", bodyLimit, h.OpenAIGateway.SeedanceTasks)
@@ -549,7 +566,7 @@ func RegisterGatewayRoutes(
 	rootRoute(http.MethodGet, "/models/:model", bodyLimit, h.Gateway.Models)
 	rootRoute(http.MethodPost, "/messages/count_tokens", bodyLimit, countTokensHandler)
 	codexDirect := r.Group("/backend-api/codex")
-	codexDirect.Use(groupBodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), groupModelAllowlist, rejectConflictingFields, compositeTarget, requireGroupAnthropic)
+	codexDirect.Use(groupBodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), bundleRoute, groupModelAllowlist, rejectConflictingFields, compositeTarget, requireGroupAnthropic)
 	{
 		codexDirect.POST("/realtime/calls", h.OpenAIGateway.Live)
 		codexDirect.GET("/:call_id", h.OpenAIGateway.LiveSideband)
@@ -652,7 +669,7 @@ func RegisterGatewayRoutes(
 	})
 
 	// Antigravity 模型列表
-	r.GET("/antigravity/models", gin.HandlerFunc(apiKeyAuth), requireGroupAnthropic, h.Gateway.AntigravityModels)
+	r.GET("/antigravity/models", gin.HandlerFunc(apiKeyAuth), bundleRoute, requireGroupAnthropic, h.Gateway.AntigravityModels)
 
 	// Antigravity 专用路由（仅使用 antigravity 账户，不混合调度）
 	antigravityV1 := r.Group("/antigravity/v1")
@@ -662,6 +679,7 @@ func RegisterGatewayRoutes(
 	antigravityV1.Use(endpointNorm)
 	antigravityV1.Use(middleware.ForcePlatform(service.PlatformAntigravity))
 	antigravityV1.Use(gin.HandlerFunc(apiKeyAuth))
+	antigravityV1.Use(bundleRoute)
 	antigravityV1.Use(groupModelAllowlist)
 	antigravityV1.Use(rejectConflictingFields)
 	antigravityV1.Use(requireGroupAnthropic)
@@ -679,6 +697,7 @@ func RegisterGatewayRoutes(
 	antigravityV1Beta.Use(endpointNorm)
 	antigravityV1Beta.Use(middleware.ForcePlatform(service.PlatformAntigravity))
 	antigravityV1Beta.Use(middleware.APIKeyAuthWithSubscriptionGoogle(apiKeyService, subscriptionService, cfg))
+	antigravityV1Beta.Use(bundleRoute)
 	antigravityV1Beta.Use(groupModelAllowlist)
 	antigravityV1Beta.Use(rejectConflictingFields)
 	antigravityV1Beta.Use(requireGroupGoogle)
@@ -937,6 +956,10 @@ func compositeTargetPlatformMiddleware(resolver *service.CompositeRouteResolver)
 				}
 			}
 			c.Request = c.Request.WithContext(service.WithCompositeRouteDecision(c.Request.Context(), decision))
+			if bd, ok := service.BundleDecisionFromContext(c.Request.Context()); ok && decision.TargetPlatform != "" {
+				bd.ResolvedPlatform = decision.TargetPlatform
+				c.Request = c.Request.WithContext(service.WithBundleDecision(c.Request.Context(), bd))
+			}
 			if upstreamModel := strings.TrimSpace(decision.UpstreamModel); upstreamModel != "" && upstreamModel != model && gjson.ValidBytes(body) {
 				if _, modelPath := requestmodel.JSONModelPathForRoute(routePath, body); modelPath != "" {
 					body = service.RewriteCompositeRequestModel(body, modelPath, upstreamModel)
@@ -983,6 +1006,10 @@ func compositeGeminiTargetPlatformMiddleware(resolver *service.CompositeRouteRes
 			}
 			if _, resolved := service.ResolvedTargetPlatformFromContext(c.Request.Context()); !resolved {
 				c.Request = c.Request.WithContext(service.WithResolvedTargetPlatform(c.Request.Context(), service.PlatformGemini))
+			}
+			if bd, ok := service.BundleDecisionFromContext(c.Request.Context()); ok {
+				bd.ResolvedPlatform, _ = service.ResolvedTargetPlatformFromContext(c.Request.Context())
+				c.Request = c.Request.WithContext(service.WithBundleDecision(c.Request.Context(), bd))
 			}
 		}
 		c.Next()

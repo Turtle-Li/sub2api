@@ -510,6 +510,15 @@
           />
         </div>
 
+        <BundleKeySuitePicker
+          :groups="groups"
+          :selected-group-id="formData.group_id"
+          v-model="formData.allowed_capabilities"
+          :show-cards="!showEditModal"
+          @select-group="selectBundleSuiteGroup"
+          @user-change="capabilitiesDirty = true"
+        />
+
         <fieldset v-if="!showEditModal" data-tour="key-form-provider">
           <legend class="input-label">{{ t('keys.providerLabel') }}</legend>
           <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -1245,6 +1254,7 @@ import BulkEditKeysModal from '@/components/keys/BulkEditKeysModal.vue'
 	import EndpointPopover from '@/components/keys/EndpointPopover.vue'
 	import GroupBadge from '@/components/common/GroupBadge.vue'
 	import GroupOptionItem from '@/components/common/GroupOptionItem.vue'
+	import BundleKeySuitePicker from '@/components/common/BundleKeySuitePicker.vue'
 	import type { ApiKey, Group, PublicSettings, SubscriptionType, GroupPlatform, UpdateApiKeyRequest } from '@/types'
 import type { Column } from '@/components/common/types'
 import type { BatchApiKeyUsageStats } from '@/api/usage'
@@ -1519,8 +1529,10 @@ const formData = ref({
   rate_limit_7d: null as number | null,
   enable_expiration: false,
   expiration_preset: '30' as '7' | '30' | '90' | 'custom',
-  expiration_date: ''
+  expiration_date: '',
+  allowed_capabilities: [] as string[]
 })
+const capabilitiesDirty = ref(false)
 
 const formGroup = computed(() => {
   const selectedGroup = groups.value.find((group) => group.id === formData.value.group_id)
@@ -1617,10 +1629,32 @@ const createProviderOptions = computed(() => KEY_GROUP_PROVIDERS.map((value) => 
   count: groups.value.filter((group) => getKeyGroupProvider(group.platform) === value).length
 })))
 
-const formGroupOptions = computed(() => showEditModal.value
-  ? groupOptions.value
-  : groupOptions.value.filter((group) => getKeyGroupProvider(group.platform) === createProvider.value)
-)
+const formGroupOptions = computed(() => {
+  if (showEditModal.value) return groupOptions.value
+  const filtered = groupOptions.value.filter(
+    (group) => getKeyGroupProvider(group.platform) === createProvider.value
+  )
+  const selectedBundle = groups.value.find(
+    (g) => g.id === formData.value.group_id && g.is_bundle === true
+  )
+  if (selectedBundle && !filtered.some((opt) => opt.value === selectedBundle.id)) {
+    const bundleOpt = groupOptions.value.find((opt) => opt.value === selectedBundle.id)
+    if (bundleOpt) {
+      return [bundleOpt, ...filtered]
+    }
+  }
+  return filtered
+})
+
+const selectBundleSuiteGroup = (groupId: number) => {
+  const target = groups.value.find((g) => g.id === groupId)
+  if (target) {
+    createProvider.value = getKeyGroupProvider(target.platform)
+  }
+  formData.value.group_id = groupId
+  formData.value.allowed_capabilities = []
+  capabilitiesDirty.value = false
+}
 
 const selectCreateProvider = (provider: KeyGroupProvider) => {
   if (createProvider.value === provider) return
@@ -1807,8 +1841,10 @@ const editKey = (key: ApiKey) => {
     rate_limit_7d: key.rate_limit_7d || null,
     enable_expiration: hasExpiration,
     expiration_preset: 'custom',
-    expiration_date: key.expires_at ? formatDateTimeLocal(key.expires_at) : ''
+    expiration_date: key.expires_at ? formatDateTimeLocal(key.expires_at) : '',
+    allowed_capabilities: [...(key.allowed_capabilities || [])]
   }
+  capabilitiesDirty.value = false
   showEditModal.value = true
 }
 
@@ -1961,10 +1997,17 @@ const handleSubmit = async () => {
       if (shouldSubmitEditStatus(selectedKey.value, formData.value.status)) {
         updates.status = formData.value.status
       }
+      if (formGroup.value?.is_bundle && capabilitiesDirty.value) {
+        updates.allowed_capabilities = [...formData.value.allowed_capabilities]
+      }
       await keysAPI.update(selectedKey.value.id, updates)
       appStore.showSuccess(t('keys.keyUpdatedSuccess'))
     } else {
       const customKey = formData.value.use_custom_key ? formData.value.custom_key : undefined
+      const bundleCapabilities =
+        formGroup.value?.is_bundle && formData.value.allowed_capabilities.length > 0
+          ? [...formData.value.allowed_capabilities]
+          : undefined
       await keysAPI.create(
         formData.value.name,
         formData.value.group_id,
@@ -1973,7 +2016,8 @@ const handleSubmit = async () => {
         ipBlacklist,
         quota,
         expiresInDays,
-        rateLimitData
+        rateLimitData,
+        bundleCapabilities
       )
       appStore.showSuccess(t('keys.keyCreatedSuccess'))
       // Only advance tour if active, on submit step, and creation succeeded
@@ -2033,8 +2077,10 @@ const closeModals = () => {
     rate_limit_7d: null,
     enable_expiration: false,
     expiration_preset: '30',
-    expiration_date: ''
+    expiration_date: '',
+    allowed_capabilities: []
   }
+  capabilitiesDirty.value = false
 }
 
 // Show reset quota confirmation dialog

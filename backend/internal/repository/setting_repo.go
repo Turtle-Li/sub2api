@@ -10,6 +10,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/setting"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 )
 
 // SetContentModerationConfig holds live group rows until the setting is written.
@@ -310,11 +311,16 @@ func (r *settingRepository) SetMultiple(ctx context.Context, settings map[string
 	for key, value := range settings {
 		builders = append(builders, r.client.Setting.Create().SetKey(key).SetValue(value).SetUpdatedAt(now))
 	}
-	return r.client.Setting.
+	err := r.client.Setting.
 		CreateBulk(builders...).
 		OnConflictColumns(setting.FieldKey).
 		UpdateNewValues().
 		Exec(ctx)
+	var constraint *pq.Error
+	if errors.As(err, &constraint) && constraint.Constraint == "virtual_bundle_max_depth" {
+		return service.ErrBundleDepth
+	}
+	return err
 }
 
 func (r *settingRepository) GetAll(ctx context.Context) (map[string]string, error) {

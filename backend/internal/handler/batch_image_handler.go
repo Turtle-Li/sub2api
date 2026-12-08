@@ -209,6 +209,10 @@ func (h *BatchImageHandler) List(c *gin.Context) {
 }
 
 func (h *BatchImageHandler) Models(c *gin.Context) {
+	if listing, ok := service.BundleBatchModelListingFromContext(c.Request.Context()); ok {
+		h.bundleModels(c, listing)
+		return
+	}
 	owner, ok, err := h.batchImageOwnerForRouting(c)
 	if err != nil {
 		batchImageError(c, err)
@@ -258,6 +262,30 @@ func (h *BatchImageHandler) Models(c *gin.Context) {
 
 // filterBatchImageModelsByAllowlist 按分组模型白名单过滤批量生图模型列表。
 // 白名单未开启时原样返回。
+func (h *BatchImageHandler) bundleModels(c *gin.Context, listing service.BundleBatchModelListing) {
+	owner, ok := batchImageOwnerFromContext(c)
+	if !ok {
+		batchImageError(c, infraerrors.New(http.StatusUnauthorized, "API_KEY_REQUIRED", "API key is required"))
+		return
+	}
+	result := service.BatchImagePublicModelsResponse{Object: "list", Data: []service.BatchImagePublicModel{}}
+	for _, groupID := range listing.LeafGroups {
+		owner.GroupID = &groupID
+		models, err := h.service.ListModels(c.Request.Context(), owner)
+		if err != nil {
+			batchImageError(c, err)
+			return
+		}
+		for _, model := range models.Data {
+			if listing.Allows(groupID, model.ID) {
+				result.Data = append(result.Data, model)
+			}
+		}
+	}
+	c.Header("Cache-Control", "private, no-store")
+	c.JSON(http.StatusOK, result)
+}
+
 func filterBatchImageModelsByAllowlist(models []service.BatchImagePublicModel, allowlist service.GroupModelAllowlist) []service.BatchImagePublicModel {
 	if !allowlist.Enabled {
 		return models

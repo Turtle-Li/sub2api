@@ -1023,6 +1023,23 @@ func buildCodexModelsManifest(
 	metadataModels map[string]string,
 	modelMetadata map[string]codexModelMetadataOverride,
 ) ([]byte, error) {
+	return buildCodexModelsManifestSelection(modelIDs, imageInputModels, searchToolModels, metadataModels, modelMetadata, false)
+}
+
+// BuildBundleCodexModelsManifest only serializes the Bundle catalogue already
+// authorized and filtered by the caller; the format does not select models.
+func BuildBundleCodexModelsManifest(modelIDs []string) ([]byte, error) {
+	return buildCodexModelsManifestSelection(modelIDs, nil, nil, nil, nil, true)
+}
+
+func buildCodexModelsManifestSelection(
+	modelIDs []string,
+	imageInputModels map[string]bool,
+	searchToolModels map[string]bool,
+	metadataModels map[string]string,
+	modelMetadata map[string]codexModelMetadataOverride,
+	includeDedicatedMedia bool,
+) ([]byte, error) {
 	seen := make(map[string]struct{}, len(modelIDs))
 	models := make([]json.RawMessage, 0, len(modelIDs))
 	for _, modelID := range modelIDs {
@@ -1037,7 +1054,7 @@ func buildCodexModelsManifest(
 		if metadataModelID == "" {
 			metadataModelID = modelID
 		}
-		if isCodexDedicatedMediaModel(modelID) || isCodexDedicatedMediaModel(metadataModelID) {
+		if !includeDedicatedMedia && (isCodexDedicatedMediaModel(modelID) || isCodexDedicatedMediaModel(metadataModelID)) {
 			continue
 		}
 		seen[modelID] = struct{}{}

@@ -877,6 +877,7 @@ const adminNavItems = computed((): NavItem[] => {
     { path: '/admin/membership', label: t('membership.adminTitle'), icon: MembershipIcon },
     { path: '/admin/rewards', label: t('rewards.nav.adminRewards'), icon: RewardsCheckinIcon },
     { path: '/admin/groups', label: t('nav.groups'), icon: FolderIcon },
+    { path: '/admin/bundles', label: t('admin.bundles.navTitle'), icon: FolderIcon },
     { path: '/admin/image-models', label: t('admin.imageModels.title'), icon: BatchImageIcon },
     {
       path: '/admin/channels',

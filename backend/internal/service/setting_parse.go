@@ -1360,6 +1360,8 @@ func (s *SettingService) fillGeneralSettings(result *SystemSettings, settings ma
 	result.DocURL = settings[SettingKeyDocURL]
 	result.HomeContent = settings[SettingKeyHomeContent]
 	result.CompactHomeEnabled = settings[SettingKeyCompactHomeEnabled] == "true"
+	result.VirtualBundleGroupsEnabled = settings[SettingKeyVirtualBundleEnabled] == "true"
+	result.VirtualBundleMaxDepth = ParseBundleDepth(settings[SettingKeyVirtualBundleMaxDepth])
 	result.HideCcsImportButton = settings[SettingKeyHideCcsImportButton] == "true"
 	result.CustomMenuItems = settings[SettingKeyCustomMenuItems]
 	result.CustomEndpoints = settings[SettingKeyCustomEndpoints]

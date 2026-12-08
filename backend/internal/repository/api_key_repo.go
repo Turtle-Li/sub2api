@@ -28,6 +28,7 @@ type apiKeyRepository struct {
 	client         *dbent.Client
 	sql            sqlExecutor
 	videoDirectory videoDirectoryCache
+	bundleRoutes   bundleRouteCompileCache
 }
 
 func NewAPIKeyRepository(client *dbent.Client, sqlDB *sql.DB) service.APIKeyRepository {
@@ -75,11 +76,20 @@ func (r *apiKeyRepository) createWithClient(ctx context.Context, client *dbent.C
 	}
 
 	created, err := builder.Save(ctx)
+	if mapped := bundleBindingError(err); mapped != nil {
+		return mapped
+	}
 	if err == nil {
 		key.ID = created.ID
 		key.LastUsedAt = created.LastUsedAt
 		key.CreatedAt = created.CreatedAt
 		key.UpdatedAt = created.UpdatedAt
+		if len(key.AllowedCapabilities) > 0 {
+			if client.Driver().Dialect() != dialect.Postgres {
+				return service.ErrBundleCapabilityDenied
+			}
+			return writeBundleKeyScope(ctx, client, key.ID, key.AllowedCapabilities)
+		}
 	}
 	return translatePersistenceError(err, nil, service.ErrAPIKeyExists)
 }
@@ -161,7 +171,11 @@ func (r *apiKeyRepository) GetByID(ctx context.Context, id int64) (*service.APIK
 		}
 		return nil, err
 	}
-	return apiKeyEntityToService(m), nil
+	keys := []service.APIKey{*apiKeyEntityToService(m)}
+	if err := r.attachBundleKeyScopes(ctx, keys); err != nil {
+		return nil, err
+	}
+	return &keys[0], nil
 }
 
 // GetKeyAndOwnerID 根据 API Key ID 获取其 key 与所有者（用户）ID。
@@ -322,6 +336,11 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 	if err := r.attachTeamSnapshot(ctx, apiKey); err != nil {
 		return nil, err
 	}
+	if db, ok := r.sql.(*sql.DB); ok && db != nil && apiKey.GroupID != nil {
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM group_bundles WHERE group_id=$1)`, *apiKey.GroupID).Scan(&apiKey.IsBundleCredential); err != nil {
+			return nil, err
+		}
+	}
 	return apiKey, nil
 }
 
@@ -331,7 +350,10 @@ func (r *apiKeyRepository) Update(ctx context.Context, key *service.APIKey, fiel
 		return nil
 	}
 
-	if !fields.GroupID || key.GroupID == nil {
+	if fields.Capabilities && key.GroupID == nil && len(key.AllowedCapabilities) > 0 {
+		return service.ErrBundleCapabilityDenied
+	}
+	if (!fields.GroupID && !fields.Capabilities) || key.GroupID == nil {
 		return r.updateWithClient(ctx, clientFromContext(ctx, r.client), key, fields)
 	}
 	return r.withAPIKeyGroupLimitTx(ctx, key.UserID, *key.GroupID, key.ID, func(txCtx context.Context, client *dbent.Client) error {
@@ -428,6 +450,9 @@ func (r *apiKeyRepository) updateWithClient(
 
 	affected, err := builder.Save(ctx)
 	if err != nil {
+		if mapped := bundleBindingError(err); mapped != nil {
+			return mapped
+		}
 		return err
 	}
 	if affected == 0 {
@@ -437,6 +462,9 @@ func (r *apiKeyRepository) updateWithClient(
 
 	// 使用同一时间戳回填，避免并发删除导致二次查询失败。
 	key.UpdatedAt = now
+	if fields.Capabilities && client.Driver().Dialect() == dialect.Postgres {
+		return writeBundleKeyScope(ctx, client, key.ID, key.AllowedCapabilities)
+	}
 	return nil
 }
 
@@ -577,6 +605,9 @@ func (r *apiKeyRepository) ListByUserID(ctx context.Context, userID int64, param
 		outKeys = append(outKeys, *apiKeyEntityToService(keys[i]))
 	}
 	if err := r.attachLastUsedIPs(ctx, outKeys); err != nil {
+		return nil, nil, err
+	}
+	if err := r.attachBundleKeyScopes(ctx, outKeys); err != nil {
 		return nil, nil, err
 	}
 

@@ -34,18 +34,21 @@ var (
 // ImageTaskRecord is the private Redis representation of an asynchronous image
 // request. Ownership fields are intentionally omitted from the public view.
 type ImageTaskRecord struct {
-	ID          string          `json:"id"`
-	UserID      int64           `json:"user_id"`
-	APIKeyID    int64           `json:"api_key_id"`
-	Status      string          `json:"status"`
-	HTTPStatus  int             `json:"http_status,omitempty"`
-	Result      json.RawMessage `json:"result,omitempty"`
-	Error       json.RawMessage `json:"error,omitempty"`
-	Attempt     int             `json:"attempt,omitempty"`
-	MaxAttempts int             `json:"max_attempts,omitempty"`
-	CreatedAt   int64           `json:"created_at"`
-	CompletedAt *int64          `json:"completed_at,omitempty"`
-	ExpiresAt   int64           `json:"expires_at"`
+	EntryGroupID     int64           `json:"entry_group_id,omitempty"`
+	ExecutionGroupID int64           `json:"execution_group_id,omitempty"`
+	Model            string          `json:"model,omitempty"`
+	ID               string          `json:"id"`
+	UserID           int64           `json:"user_id"`
+	APIKeyID         int64           `json:"api_key_id"`
+	Status           string          `json:"status"`
+	HTTPStatus       int             `json:"http_status,omitempty"`
+	Result           json.RawMessage `json:"result,omitempty"`
+	Error            json.RawMessage `json:"error,omitempty"`
+	Attempt          int             `json:"attempt,omitempty"`
+	MaxAttempts      int             `json:"max_attempts,omitempty"`
+	CreatedAt        int64           `json:"created_at"`
+	CompletedAt      *int64          `json:"completed_at,omitempty"`
+	ExpiresAt        int64           `json:"expires_at"`
 }
 
 // ImageTask is the API-safe task representation returned to callers.
@@ -171,6 +174,9 @@ func (s *ImageTaskService) Create(ctx context.Context, owner ImageTaskOwner) (*I
 		CreatedAt:   now.Unix(),
 		ExpiresAt:   now.Add(s.ttl).Unix(),
 	}
+	if d, ok := BundleDecisionFromContext(ctx); ok {
+		task.EntryGroupID, task.ExecutionGroupID, task.Model = d.EntryGroupID, d.LeafGroupID, d.Model
+	}
 	if err := s.store.Save(ctx, task, s.ttl); err != nil {
 		return nil, ErrImageTaskUnavailable.WithCause(err)
 	}
@@ -203,6 +209,35 @@ func (s *ImageTaskService) MarkRetrying(ctx context.Context, id string, attempt 
 }
 
 func (s *ImageTaskService) Get(ctx context.Context, owner ImageTaskOwner, id string) (*ImageTask, error) {
+	var entry, leaf int64
+	if d, ok := BundleDecisionFromContext(ctx); ok {
+		entry, leaf = d.EntryGroupID, d.LeafGroupID
+	}
+	task, err := s.readOwned(ctx, owner, entry, id)
+	if err != nil {
+		return nil, err
+	}
+	if task.ExecutionGroupID != leaf {
+		return nil, ErrImageTaskNotFound
+	}
+	return imageTaskToPublic(task), nil
+}
+
+func (s *ImageTaskService) BundleTaskOwner(ctx context.Context, user, key, entry int64, id string) (int64, string, error) {
+	if entry <= 0 {
+		return 0, "", ErrImageTaskNotFound
+	}
+	task, err := s.readOwned(ctx, ImageTaskOwner{UserID: user, APIKeyID: key}, entry, id)
+	if err != nil {
+		return 0, "", err
+	}
+	if task.ExecutionGroupID <= 0 || task.Model == "" {
+		return 0, "", ErrImageTaskNotFound
+	}
+	return task.ExecutionGroupID, task.Model, nil
+}
+
+func (s *ImageTaskService) readOwned(ctx context.Context, owner ImageTaskOwner, entry int64, id string) (*ImageTaskRecord, error) {
 	if s == nil || s.store == nil {
 		return nil, ErrImageTaskUnavailable
 	}
@@ -213,11 +248,11 @@ func (s *ImageTaskService) Get(ctx context.Context, owner ImageTaskOwner, id str
 		}
 		return nil, ErrImageTaskUnavailable.WithCause(err)
 	}
-	if task.UserID != owner.UserID || task.APIKeyID != owner.APIKeyID {
+	if task.UserID != owner.UserID || task.APIKeyID != owner.APIKeyID || task.EntryGroupID != entry {
 		// Do not reveal whether a random task ID exists for another caller.
 		return nil, ErrImageTaskNotFound
 	}
-	return imageTaskToPublic(task), nil
+	return task, nil
 }
 
 func (s *ImageTaskService) Complete(ctx context.Context, id string, statusCode int, result json.RawMessage) error {

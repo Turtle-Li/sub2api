@@ -25,6 +25,7 @@ const (
 )
 
 type TeamKeyInput struct {
+	AllowedCapabilities        *[]string  `json:"allowed_capabilities"`
 	Name                       *string    `json:"name"`
 	GroupID                    *int64     `json:"group_id"`
 	KeyScope                   string     `json:"key_scope"`
@@ -80,7 +81,7 @@ func (in TeamKeyInput) Validate(create bool) error {
 func (in TeamKeyInput) ChangesPolicy() bool {
 	return in.GroupID != nil || in.DefaultProjectID != nil || in.AllowedProjectIDs != nil || in.AllowHeaderProjectOverride != nil ||
 		in.DailyBudgetCap != nil || in.MonthlyBudgetCap != nil || in.AlertThresholdPct != nil || in.ConcurrencyLimit != nil ||
-		in.RPMLimit != nil || in.AllowedModels != nil || in.ExpiresAt != nil
+		in.RPMLimit != nil || in.AllowedModels != nil || in.AllowedCapabilities != nil || in.ExpiresAt != nil
 }
 
 type TeamKeyWriteResult struct {
