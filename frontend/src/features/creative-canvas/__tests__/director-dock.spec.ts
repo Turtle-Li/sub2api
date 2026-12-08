@@ -921,4 +921,120 @@ describe('CanvasDirectorDock & useCanvasDirector flow', () => {
     expect(director.patchPlan.value).toBeNull()
     expect(director.status.value).toBe('error')
   })
+
+  it('requests director-scoped catalog, hides unavailable groups, renders hierarchical model picker, and remembers browser selection', async () => {
+    localStorage.clear()
+    vi.spyOn(creativeCanvasApi, 'getDirectorCapabilities').mockResolvedValue({
+      enabled: true,
+      playground_enabled: true,
+      max_shots: 8,
+      min_shots: 1,
+      max_anchors: 6,
+      max_nodes_per_board: 160,
+      max_edges_per_board: 320,
+      presets: [{ id: 'cinematic', label: '电影叙事', default_shots: 4 }],
+    })
+
+    const baseCaps = {
+      supports_thinking: false,
+      thinking_mode: 'none' as const,
+      allows_temperature: true,
+      allows_top_p: true,
+      forbid_temp_and_top_p_together: false,
+      forbid_sampling_when_thinking: false,
+      supports_prompt_cache: false,
+      prompt_cache_mode: 'none' as const,
+      min_cache_tokens: 0,
+      is_coding_featured: false,
+    }
+    const catalogSpy = vi.spyOn(playgroundApi, 'getPlaygroundCatalog').mockResolvedValue({
+      groups: [
+        {
+          id: 10, name: 'Claude MAX', description: '', platform: 'anthropic',
+          subscription_type: 'standard', rate_multiplier: 1.5, peak_rate_enabled: false,
+          peak_start: '', peak_end: '', peak_rate_multiplier: 1, is_exclusive: false,
+          long_context_pricing_enabled: false, has_active_subscription: false,
+          claude_code_only: true, has_fallback_group: false,
+          models: [{ name: 'claude-sonnet-4-6', platform: 'anthropic', supported_protocols: ['anthropic_messages'], default_protocol: 'anthropic_messages', capabilities: baseCaps, pricing: null, official_pricing: null }],
+        },
+        {
+          id: 4, name: 'GPT PLUS', description: '', platform: 'openai',
+          subscription_type: 'subscription', rate_multiplier: 1, peak_rate_enabled: false,
+          peak_start: '', peak_end: '', peak_rate_multiplier: 1, is_exclusive: true,
+          long_context_pricing_enabled: false, has_active_subscription: true,
+          models: [{ name: 'gpt-5.6-sol', platform: 'openai', supported_protocols: ['openai_responses'], default_protocol: 'openai_responses', capabilities: baseCaps, pricing: null, official_pricing: null }],
+        },
+        {
+          id: 17, name: 'DeepSeek', description: '', platform: 'deepseek',
+          subscription_type: 'standard', rate_multiplier: 0.2, peak_rate_enabled: false,
+          peak_start: '', peak_end: '', peak_rate_multiplier: 1, is_exclusive: false,
+          long_context_pricing_enabled: false, has_active_subscription: false,
+          models: [
+            { name: 'deepseek-v4-pro', platform: 'deepseek', supported_protocols: ['openai_chat'], default_protocol: 'openai_chat', capabilities: { ...baseCaps, supports_thinking: true, thinking_mode: 'deepseek_reasoner' }, pricing: null, official_pricing: null },
+          ],
+        },
+        {
+          id: 6, name: '按量', description: '', platform: 'openai',
+          subscription_type: 'standard', rate_multiplier: 0.3, peak_rate_enabled: false,
+          peak_start: '', peak_end: '', peak_rate_multiplier: 1, is_exclusive: false,
+          long_context_pricing_enabled: false, has_active_subscription: false,
+          models: [
+            { name: 'gpt-6-astra', platform: 'openai', supported_protocols: ['openai_responses'], default_protocol: 'openai_responses', capabilities: baseCaps, pricing: null, official_pricing: null },
+          ],
+        },
+      ],
+      keys: [],
+      user_summary: { balance: 10, concurrency: 2, is_simple_mode: false, has_any_key: false, active_subscription_group_ids: [] },
+      limits: { max_request_body_bytes: 512000, max_concurrent_runs: 2, rate_limit_per_minute: 30, default_max_tokens: 4096 },
+    })
+
+    const director = useCanvasDirector({
+      getBoard: () => makeBoard(1),
+      getNotes: () => [],
+      applyStoryboard: async () => ({ ok: false, error: 'noop' }),
+    })
+    const wrapper = mount(CanvasDirectorDock, {
+      attachTo: document.body,
+      props: { open: true, director, selectedNode: null },
+    })
+
+    await director.ensureReady()
+    await nextTick()
+
+    expect(catalogSpy).toHaveBeenCalledWith(expect.objectContaining({ scope: 'director' }))
+    // CLI-only and subscription groups must be hidden completely (not shown at all)
+    expect(director.modelGroups.value.map(g => g.groupId)).toEqual([17, 6])
+    expect(director.modelOptions.value.map(o => o.modelName)).toEqual(['deepseek-v4-pro', 'gpt-6-astra'])
+
+    // Open hierarchical model picker and choose deepseek-v4-pro
+    await wrapper.get('button[aria-label="选择文本模型"]').trigger('click')
+    await nextTick()
+    const popover = document.body.querySelector('.cc-dir-model-popover')
+    expect(popover).not.toBeNull()
+    expect(popover!.textContent).toContain('DeepSeek')
+    expect(popover!.textContent).toContain('按量')
+    expect(popover!.textContent).not.toContain('Claude MAX')
+    expect(popover!.textContent).not.toContain('GPT PLUS')
+
+    const dsOption = Array.from(popover!.querySelectorAll<HTMLButtonElement>('button[role="option"]'))
+      .find(b => b.textContent?.includes('deepseek-v4-pro'))
+    expect(dsOption).toBeDefined()
+    dsOption!.click()
+    await nextTick()
+
+    expect(director.selectedModelId.value).toBe('17::deepseek-v4-pro')
+    expect(localStorage.getItem('sub2:canvas-director:model:42')).toBe('17::deepseek-v4-pro')
+
+    // Re-mounting a fresh director instance restores the remembered browser selection
+    const directorReloaded = useCanvasDirector({
+      getBoard: () => makeBoard(1),
+      getNotes: () => [],
+      applyStoryboard: async () => ({ ok: false, error: 'noop' }),
+    })
+    await directorReloaded.ensureReady()
+    expect(directorReloaded.selectedModelId.value).toBe('17::deepseek-v4-pro')
+
+    wrapper.unmount()
+    localStorage.clear()
+  })
 })

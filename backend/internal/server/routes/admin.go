@@ -56,6 +56,11 @@ func RegisterAdminRoutes(
 			admin.GET("/media-studio/agent-guide", agentGuide)
 			admin.PUT("/media-studio/agent-guide", agentGuide)
 		}
+		if settingService != nil && h.ModelPlaza != nil {
+			directorModels := h.ModelPlaza.AdminCanvasDirectorModels(settingService)
+			admin.GET("/media-studio/director-models", directorModels)
+			admin.PUT("/media-studio/director-models", directorModels)
+		}
 
 		// 账号管理
 		registerAccountRoutes(admin, h, stepUpAuth)

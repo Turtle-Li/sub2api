@@ -59,6 +59,14 @@ export interface DirectorModelOption {
   readonly model: PlaygroundCatalogModel
 }
 
+export interface DirectorModelGroupOption {
+  readonly groupId: number
+  readonly groupName: string
+  readonly platform: string
+  readonly rateMultiplier: number
+  readonly options: readonly DirectorModelOption[]
+}
+
 export interface DirectorUsageSummary {
   readonly inputTokens: number
   readonly outputTokens: number
@@ -148,7 +156,17 @@ function pickInitialModelId(
   savedId: string | null,
 ): string {
   if (!options.length) return ''
-  if (savedId && options.some(o => o.id === savedId)) return savedId
+  if (savedId) {
+    if (options.some(o => o.id === savedId)) return savedId
+    const sep = savedId.indexOf('::')
+    if (sep >= 0) {
+      const savedModelName = savedId.slice(sep + 2).trim().toLowerCase()
+      if (savedModelName) {
+        const sameName = options.find(o => o.modelName.toLowerCase() === savedModelName)
+        if (sameName) return sameName.id
+      }
+    }
+  }
   for (const hint of PREFERRED_MODEL_HINTS) {
     const found = options.find(o => o.modelName.toLowerCase().includes(hint))
     if (found) return found.id
@@ -277,24 +295,35 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
   let lastPatchGraphContext: CanvasGraphContext | null = null
   const blockedKeyIds = new Set<number>()
 
-  const modelOptions = computed<DirectorModelOption[]>(() => {
+  const modelGroups = computed<DirectorModelGroupOption[]>(() => {
     const groups = catalog.value?.groups ?? []
-    const list: DirectorModelOption[] = []
+    const out: DirectorModelGroupOption[] = []
     for (const group of groups) {
+      if (group.subscription_type === 'subscription') continue
+      if (group.claude_code_only && !group.has_fallback_group) continue
       if (!Array.isArray(group.models) || group.models.length === 0) continue
-      for (const model of group.models) {
-        list.push({
-          id: `${group.id}::${model.name}`,
-          groupId: group.id,
-          groupName: group.name,
-          modelName: model.name,
-          group,
-          model,
-        })
-      }
+      const options: DirectorModelOption[] = group.models.map(model => ({
+        id: `${group.id}::${model.name}`,
+        groupId: group.id,
+        groupName: group.name,
+        modelName: model.name,
+        group,
+        model,
+      }))
+      out.push({
+        groupId: group.id,
+        groupName: group.name,
+        platform: group.platform,
+        rateMultiplier: group.user_rate_multiplier ?? group.rate_multiplier,
+        options,
+      })
     }
-    return list
+    return out
   })
+
+  const modelOptions = computed<DirectorModelOption[]>(() =>
+    modelGroups.value.flatMap(g => g.options),
+  )
 
   const selectedModel = computed<DirectorModelOption | null>(() => {
     if (!modelOptions.value.length) return null
@@ -465,6 +494,7 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
       const cat = await getPlaygroundCatalog({
         signal: controller.signal,
         sessionUserId: uid,
+        scope: 'director',
       })
       if (disposed || controller.signal.aborted) return false
       catalog.value = cat
@@ -1197,6 +1227,7 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
     catalogLoaded,
     catalogError,
     directorEnabled,
+    modelGroups,
     modelOptions,
     selectedModelId,
     selectedModel,

@@ -9,13 +9,15 @@ import ImageGroupAccounts from './imageModels/ImageGroupAccounts.vue'
 import ImageModelDirectory from './imageModels/ImageModelDirectory.vue'
 import ImageStudioWalletGroup from './imageModels/ImageStudioWalletGroup.vue'
 import MediaModelDirectory from './imageModels/MediaModelDirectory.vue'
+import DirectorModelDirectory from './imageModels/DirectorModelDirectory.vue'
 import MediaStudioGuideDialog from './imageModels/MediaStudioGuideDialog.vue'
 import { useImageGroup } from './imageModels/useImageGroup'
 const { t } = useI18n()
 const { groups, imageGroups, group, draft, catalogue, selectedId, loading, saving, error, saved, dirty,
   select, save, loadGroups, refreshCatalogue } = useImageGroup({ autoSelect: false })
-const activeTab = ref<'image' | 'video'>('image')
+const activeTab = ref<'image' | 'video' | 'director'>('image')
 const videoVisited = ref(false)
+const directorVisited = ref(false)
 const guideDialogOpen = ref(false)
 const guideDialogKind = ref<'image' | 'video'>('image')
 const guideDialogRef = ref<InstanceType<typeof MediaStudioGuideDialog> | null>(null)
@@ -27,9 +29,11 @@ const advancedVisited = ref(false)
 const configuration = ref<HTMLElement | null>(null)
 const imageDirectoryRef = ref<InstanceType<typeof MediaModelDirectory> | null>(null)
 const videoDirectoryRef = ref<InstanceType<typeof MediaModelDirectory> | null>(null)
-function selectTab(tab: 'image' | 'video') {
+const directorDirectoryRef = ref<InstanceType<typeof DirectorModelDirectory> | null>(null)
+function selectTab(tab: 'image' | 'video' | 'director') {
   activeTab.value = tab
   if (tab === 'video') videoVisited.value = true
+  if (tab === 'director') directorVisited.value = true
 }
 function openGuideDialog(kind: 'image' | 'video') {
   guideDialogKind.value = kind
@@ -67,7 +71,7 @@ async function accountChanged() {
 function canLeave() {
   return !saving.value && (!dirty.value || window.confirm(t('admin.imageModels.discard')))
 }
-function canLeaveDirectory(directory: InstanceType<typeof MediaModelDirectory> | null): boolean {
+function canLeaveDirectory(directory: { canLeave?: () => boolean } | null): boolean {
   return directory?.canLeave?.() ?? true
 }
 function changeGroup(event: Event) {
@@ -87,12 +91,14 @@ onBeforeRouteLeave(
     canLeave() &&
     canLeaveDirectory(imageDirectoryRef.value) &&
     canLeaveDirectory(videoDirectoryRef.value) &&
+    canLeaveDirectory(directorDirectoryRef.value) &&
     (!guideDialogRef.value?.hasDraft() || window.confirm(t('admin.imageModels.discard'))),
 )
 function protectMediaDraft(event: BeforeUnloadEvent) {
   if (
     imageDirectoryRef.value?.hasDraft() ||
     videoDirectoryRef.value?.hasDraft() ||
+    directorDirectoryRef.value?.hasDraft() ||
     guideDialogRef.value?.hasDraft()
   ) {
     event.preventDefault()
@@ -108,7 +114,7 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', protectMediaDra
     <div class="mx-auto max-w-6xl space-y-6 text-gray-900 dark:text-gray-100">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="space-y-2">
-          <p class="text-sm text-gray-500 dark:text-gray-400">统一管理各平台的生图与视频模型、价格和账号。</p>
+          <p class="text-sm text-gray-500 dark:text-gray-400">统一管理各平台的生图、视频与 AI 导演模型、价格和账号。</p>
           <div class="flex flex-wrap gap-2" role="group" aria-label="媒体模型类型">
             <button
               type="button"
@@ -126,6 +132,14 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', protectMediaDra
             >
               视频
             </button>
+            <button
+              type="button"
+              :class="activeTab === 'director' ? 'btn btn-primary' : 'btn btn-secondary'"
+              :aria-pressed="activeTab === 'director'"
+              @click="selectTab('director')"
+            >
+              AI 导演
+            </button>
           </div>
         </div>
         <div v-show="activeTab === 'image'" :hidden="activeTab !== 'image'" class="flex w-full flex-wrap gap-3 sm:w-auto">
@@ -138,6 +152,10 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', protectMediaDra
           <button type="button" class="btn btn-secondary" @click="openGuideDialog('video')">编辑 AI 指南</button>
           <RouterLink to="/admin/groups" class="btn btn-secondary">{{ t('admin.imageModels.manageGroups') }}</RouterLink>
           <RouterLink to="/video-studio" class="btn btn-secondary">打开视频工作台</RouterLink>
+        </div>
+        <div v-show="activeTab === 'director'" :hidden="activeTab !== 'director'" class="flex w-full flex-wrap gap-3 sm:w-auto">
+          <RouterLink to="/admin/groups" class="btn btn-secondary">{{ t('admin.imageModels.manageGroups') }}</RouterLink>
+          <RouterLink to="/creative-canvas" class="btn btn-secondary">打开创作画布</RouterLink>
         </div>
       </div>
       <div v-show="activeTab === 'image'" :hidden="activeTab !== 'image'" class="space-y-6">
@@ -194,6 +212,12 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', protectMediaDra
         kind="video"
         :hidden="activeTab !== 'video'"
         @policy-snapshot="imageDirectoryRef?.applyPolicySnapshot($event)"
+      />
+      <DirectorModelDirectory
+        v-if="directorVisited"
+        v-show="activeTab === 'director'"
+        ref="directorDirectoryRef"
+        :hidden="activeTab !== 'director'"
       />
       <MediaStudioGuideDialog
         v-if="guideDialogOpen"

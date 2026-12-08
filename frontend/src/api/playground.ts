@@ -14,8 +14,14 @@ import type {
 export async function getPlaygroundCatalog(options?: {
   signal?: AbortSignal
   sessionUserId?: number
+  scope?: 'director'
 }): Promise<PlaygroundCatalogResponse> {
+  const params: Record<string, string> = {}
+  if (options?.scope) {
+    params.scope = options.scope
+  }
   const { data } = await apiClient.get<PlaygroundCatalogResponse>('/playground/catalog', {
+    params: Object.keys(params).length ? params : undefined,
     signal: options?.signal,
     sessionUserId: options?.sessionUserId,
   })

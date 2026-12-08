@@ -94,6 +94,18 @@ func (h *ModelPlazaHandler) PlaygroundCatalog(subscriptions *service.Subscriptio
 		}
 		showPricing := h.settingService != nil && h.settingService.GetModelPlazaRuntime(ctx).Enabled
 		catalog, keyList, availableGroups := buildPlaygroundCatalog(cfg, groups, keys, allowed, user.RestrictPublicGroups, activeSubs, userRates, showPricing, c.GetHeader("Accept-Language"))
+		if strings.EqualFold(strings.TrimSpace(c.Query("scope")), "director") {
+			var policy service.CanvasDirectorModelPolicy
+			if h.settingService != nil {
+				snap, err := h.settingService.CanvasDirectorModelPolicy(ctx)
+				if err != nil {
+					response.ErrorFrom(c, err)
+					return
+				}
+				policy = snap.Policy
+			}
+			catalog, keyList, availableGroups = filterDirectorPlaygroundCatalog(catalog, keyList, availableGroups, policy)
+		}
 		if h.monitorService != nil && len(availableGroups) > 0 {
 			statuses, err := h.monitorService.PlazaStatuses(ctx, availableGroups, false)
 			if err == nil {
@@ -186,6 +198,87 @@ func buildPlaygroundCatalog(cfg *config.Config, groups []service.PlazaGroup, key
 		availableGroups = append(availableGroups, *g)
 	}
 	return out, keyList, availableGroups
+}
+
+// filterDirectorPlaygroundCatalog narrows a built playground catalog to groups
+// and text models permitted for the Creative Canvas AI Director:
+//   - only pay-as-you-go (non-subscription) groups;
+//   - excludes claude_code_only groups that have no fallback group;
+//   - applies the admin-configured CanvasDirectorModelPolicy when Restricted.
+func filterDirectorPlaygroundCatalog(
+	catalog []playgroundCatalogGroup,
+	keys []playgroundKeySummary,
+	availableGroups []service.Group,
+	policy service.CanvasDirectorModelPolicy,
+) ([]playgroundCatalogGroup, []playgroundKeySummary, []service.Group) {
+	eligibleByID := make(map[int64]playgroundCatalogGroup, len(catalog))
+	eligibleOrder := make([]int64, 0, len(catalog))
+	for _, g := range catalog {
+		if g.SubscriptionType == service.SubscriptionTypeSubscription {
+			continue
+		}
+		if g.ClaudeCodeOnly && !g.HasFallbackGroup {
+			continue
+		}
+		if len(g.Models) == 0 {
+			continue
+		}
+		eligibleByID[g.ID] = g
+		eligibleOrder = append(eligibleOrder, g.ID)
+	}
+
+	filtered := make([]playgroundCatalogGroup, 0, len(eligibleOrder))
+	if !policy.Restricted {
+		for _, id := range eligibleOrder {
+			filtered = append(filtered, eligibleByID[id])
+		}
+	} else {
+		for _, rule := range policy.Groups {
+			g, ok := eligibleByID[rule.GroupID]
+			if !ok {
+				continue
+			}
+			if rule.AllModels {
+				filtered = append(filtered, g)
+				continue
+			}
+			allowedModels := make(map[string]struct{}, len(rule.Models))
+			for _, name := range rule.Models {
+				allowedModels[strings.ToLower(strings.TrimSpace(name))] = struct{}{}
+			}
+			models := make([]playgroundCatalogModel, 0, len(g.Models))
+			for _, m := range g.Models {
+				if _, ok := allowedModels[strings.ToLower(m.Name)]; ok {
+					models = append(models, m)
+				}
+			}
+			if len(models) == 0 {
+				continue
+			}
+			g.Models = models
+			filtered = append(filtered, g)
+		}
+	}
+
+	keptIDs := make(map[int64]struct{}, len(filtered))
+	for _, g := range filtered {
+		keptIDs[g.ID] = struct{}{}
+	}
+	filteredKeys := make([]playgroundKeySummary, 0, len(keys))
+	for _, k := range keys {
+		if k.GroupID != nil {
+			if _, ok := keptIDs[*k.GroupID]; ok {
+				filteredKeys = append(filteredKeys, k)
+			}
+		}
+	}
+	filteredAvailable := make([]service.Group, 0, len(filtered))
+	for _, g := range availableGroups {
+		if _, ok := keptIDs[g.ID]; ok {
+			filteredAvailable = append(filteredAvailable, g)
+		}
+	}
+	return filtered, filteredKeys, filteredAvailable
 }
 
 // PlaygroundInvocationModel uses the same model representation and predicate
