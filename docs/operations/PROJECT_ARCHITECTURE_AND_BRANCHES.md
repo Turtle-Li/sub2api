@@ -15,7 +15,7 @@ sub2api-src/
 ├── backend/                          # 东京 Core 主服务（Go / Gin / Ent / Wire）
 │   ├── cmd/server/                   # Core 入口、Wire 依赖注入、ext_bridge_e2e_fork_test.go 跨进程夹具
 │   ├── ent/                          # Ent schema 与生成代码（严禁手改；变更必须跑 make regen-check）
-│   ├── migrations/                   # Core PG 迁移（395 个受守卫文件；新二开迁移必须 fork_YYYYMMDDHHMM_*.sql）
+│   ├── migrations/                   # Core PG 迁移（396 个受守卫文件；新二开迁移必须 fork_YYYYMMDDHHMM_*.sql）
 │   ├── internal/
 │   │   ├── forkext/                  # Phase 0 抽离的二开注册表（workers / httproutes / paymentfulfillment）
 │   │   ├── config/                   # 含 internal_api 与 ext_bridge（bridge + webhook 双密钥独立校验）
@@ -76,7 +76,7 @@ sub2api-src/
 
 ### 3.1 Remotes
 - `origin`：`https://github.com/Wei-Shaw/sub2api.git`（已合入上游 `v0.2.28` @ `aa5d53fe81`，见 [合并契约](UPSTREAM_V0228_20261208.md)）
-- `fork`：`Turtle-Li/sub2api`（个人主 fork，生产发布唯一主干；东京 Core 已于 2026-12-08 上线至 `5f07a14638` / `v0.2.28`，保持 Phase 4 WP4-1B `sub2api-blue` `gateway` + `sub2api-worker`，硅谷 `sub2-ext` 运行 `4f4bf864a0`）
+- `fork`：`Turtle-Li/sub2api`（个人主 fork，生产发布唯一主干；东京 Core 已于 2026-12-08 上线至 `18123ad9cf` / `v0.2.28`，保持 Phase 4 WP4-1B `sub2api-green` `gateway` + `sub2api-worker`，硅谷 `sub2-ext` 运行 `4f4bf864a0`）
 - `ranxi`：`ranxi2001/Sub2API`（参考源）
 
 ### 3.2 当前活跃本地 Worktrees 与分支
@@ -134,7 +134,8 @@ sub2api-src/
 | **WS Ingress Wave 1** | `abc16e2d2a` | `fix(openai-ws): eliminate ingress 15m slot leaks and CLOSE-WAIT hangs (Wave 1)` | 连接级唯一常驻 Reader + 硬关/join、上游 Pool 三原语拆分、`ctx_pool` 轮级有界截止（0ms/750ms/3s/5s）与唯一 `AfterTurn` 结算、守卫修补与 14 项新增 `-race` 回归；已随 `5f07a14638` 上线东京生产 ✅ |
 | **Team Seat Subs** | `0513f7009a` | `feat(team): add enterprise per-seat subscriptions, TM- redeem codes, creation billing plans, and global group rate factor` | 企业按席位包月团队订阅、`TM-` 兑换码、建团计费策略与团队全局分组倍率（独立迁移 `fork_202612070200_team_seat_subscriptions.sql`，零 Ent 改动，`team_seat_subscription_enabled` 门控）；已随 `5f07a14638` 上线东京生产 ✅ |
 | **Upstream v0.2.28** | `8189e678dc` | `merge(upstream): integrate v0.2.28 (aa5d53fe81) preserving Wave 1, Team seats, payment fences and opt-in defaults` | 双审裁决解决 80 冲突与 Top 10 雷区；完整接入 Ollama Cloud、Composite 候选池（opt-in）、零拷贝/流式 hash、SSE panic、Antigravity 429、`(accountID, proxyID)` 熔断键、MiniMax M4、API Key 防枚举、动态 WS 阈值与 Team-aware 排队（opt-in）及 gzip/zstd（opt-in）；剔除 `#9256` Bridge 丢父链 Bug，严守 Wave 1 I1–I7、本地取消支付红线与固定出口 ✅ |
-| **WS & CI Hardening** | `07ec32a929`..`5f07a14638` | `fix(ws,ci,attachment_gateway): preserve Close ACK handshake, isolate upstream write from peer FIN, check detached deadline, and clear CI lint/integration checks` | 修复 3 处真实生产竞态（下行写出 `writeContext` 保护 Close ACK 握手、上游 `beginSend` 后写入隔离对端 FIN 竞态、`attachment_gateway` 独立计时器壁钟截止兜底）+ 清零 17 项 `golangci-lint` 与集成测试隔离；CI `#48012879832` **6/6 全绿**；Deploy `#48052708318` 验签镜像 `sub2api:auto-20261208-035024-5f07a146`（`d0eb0626d3c2`）按 §6.4.3 完成东京 `sub2api-blue`（`v0.2.28`）+ `sub2api-worker` 上线（`route.map` 同步 `green 0`、`/health` / `/api/v1/ext-echo/public` / 跨海 `/readyz` 全 200、7/7 任务 `running`、0 `ERROR`） ✅ |
+| **WS & CI Hardening** | `07ec32a929`..`5f07a14638` | `fix(ws,ci,attachment_gateway): preserve Close ACK handshake, isolate upstream write from peer FIN, check detached deadline, and clear CI lint/integration checks` | 修复 3 处真实生产竞态（下行写出 `writeContext` 保护 Close ACK 握手、上游 `beginSend` 后写入隔离对端 FIN 竞态、`attachment_gateway` 独立计时器壁钟截止兜底）+ 清零 17 项 `golangci-lint` 与集成测试隔离；CI `#48012879832` **6/6 全绿**；Deploy `#48052708318` 验签镜像 `sub2api:auto-20261208-035024-5f07a146`（`d0eb0626d3c2`）上线东京 `sub2api-blue` ✅ |
+| **Main Rollup + Sticky Fix** | `8b3f12f7f5`..`18123ad9cf` | `merge(main): team optional slug + creative-canvas AI director models + main-only release rule + fast post-turn sticky bind fix` | 整合本地 `main` 全部已提交任务（团队可选 slug 含 `fork_202612081500_team_optional_slug.sql`、创意画布 AI 导演模型管理与分层选择器），固化“禁止开发分支直发线上、仅允许 `main` 发布”铁律，并根治客户端收到终态帧极快关闭时跳过 `BindResponseAccount` 的生产竞态；CI `#48060454824` **6/6 全绿**；Deploy `#48064113062` 验签镜像 `sub2api:auto-20261208-045820-18123ad9`（`63671241c4f9`）完成东京 `sub2api-green`（`v0.2.28`）+ `sub2api-worker` 上线（双 `route.map` 同步 `green 100`、公网与跨海探活全 200、7/7 任务 `running`、0 `ERROR`） ✅ |
 
 *(最新变更后若新增提交，请直接追加到本表末尾并刷新 HEAD。)*
 
@@ -153,7 +154,7 @@ sub2api-src/
 | **`affiliate`（推广返佣）** | 上游原生 | — | 🔒 经核实为上游原生模块，保留在 Core | — | — | 保留在 Core |
 | **`image_studio` / `video_studio`** | 待后续评估 | — | ⏸️ 强耦计费与媒体结算（已有上海独立分发节点） | — | — | 保留在 Core |
 | **Core 共享定时任务（首批 7 项）** | Phase 4 WP4-1A/B | 仍用 Core 同区 PG/Redis（已预置永久契约 `concurrency:cluster:slot_ttl_seconds:v1=1800`）；无表迁出 | ✅ **已上线**（同镜像单副本 `sub2api-worker`，不属于 `sub2-ext`） | ✅ 本地真 PG 18 / Redis 8.4 + CI `#47805726520` 6/6 全绿 + 6 套蓝绿测试 | ✅ **已完成 WP4-1A → WP4-1B 东京生产切流（2026-12-07）**（`sub2api-green` `gateway` + `sub2api-worker` ~18 MiB；7/7 任务真实 tick `success`；1.5h 3,205 请求含 7 次 WS `101`，双进程 0 `ERROR`） | 未删实现；`all` 仍保留用于安全回退，`gateway` 不启动首批 7 项 |
-| **OpenAI Responses WebSocket ingress** | 留 Core（Wave 1） | 无迁移、无配置或依赖变更 | `backend/internal/handler` 与 `backend/internal/service` | 本地 WS Close / TCP FIN、写背压、控制退出、真实用量与三个槽位回归 + CI `#48012879832` 6/6 全绿；见下 | ✅ **已于 2026-12-08 随 `v0.2.28`（`5f07a14638`）完成东京生产蓝绿（`sub2api-blue`）与 Worker 同步上线** | 不涉及模块迁出或精简 |
+| **OpenAI Responses WebSocket ingress** | 留 Core（Wave 1） | 无迁移、无配置或依赖变更 | `backend/internal/handler` 与 `backend/internal/service` | 本地 WS Close / TCP FIN、写背压、控制退出、快速关闭粘性绑定、真实用量与三个槽位回归 + CI `#48060454824` 6/6 全绿；见下 | ✅ **已于 2026-12-08 随 `main`（`18123ad9cf` / `v0.2.28`）完成东京生产蓝绿（`sub2api-green`）与 Worker 同步上线** | 不涉及模块迁出或精简 |
 
 ### Responses WebSocket 入站生命周期 Wave 1（2026-12-07，已合入 `fork/main`）
 
