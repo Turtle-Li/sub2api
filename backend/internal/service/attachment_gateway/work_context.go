@@ -19,3 +19,16 @@ func detachedWorkContext(ctx context.Context) (context.Context, context.CancelFu
 	}
 	return context.WithTimeout(parent, detachedWorkFallbackTimeout)
 }
+
+// workContextErr checks both context cancellation and wall-clock deadline so a
+// detached timer firing slightly after the caller's own deadline cannot allow
+// expired work to persist a cache entry.
+func workContextErr(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
+}

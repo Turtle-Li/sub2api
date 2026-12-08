@@ -672,7 +672,7 @@ func (g *Gateway) optimizeImage(
 		if err != nil {
 			return cacheLookup{}, err
 		}
-		if err := workCtx.Err(); err != nil {
+		if err := workContextErr(workCtx); err != nil {
 			return cacheLookup{}, err
 		}
 		policy := chooseImagePolicy(decoded, g.config)
@@ -697,7 +697,7 @@ func (g *Gateway) optimizeImage(
 				return cacheLookup{}, fmt.Errorf("attachment gateway: validate encoded image: %w", err)
 			}
 		}
-		if err := workCtx.Err(); err != nil {
+		if err := workContextErr(workCtx); err != nil {
 			return cacheLookup{}, err
 		}
 		minimumSavings := int(float64(len(input.Bytes)) * g.config.MinSavingsRatio)
