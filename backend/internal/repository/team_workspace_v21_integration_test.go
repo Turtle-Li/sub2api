@@ -22,7 +22,7 @@ func TestTeamWorkspaceCreationBillingPolicies(t *testing.T) {
 	settings := NewSettingRepository(integrationEntClient)
 	users := NewUserRepository(integrationEntClient, integrationDB)
 	adminService := service.NewAdminService(&config.Config{}, users, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
-		integrationEntClient, service.NewSettingService(settings, &config.Config{}), nil, nil, nil, nil, nil, nil, nil, nil, nil)
+		integrationEntClient, service.NewSettingService(settings, &config.Config{}), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	ownerInput := &service.CreateUserInput{Email: uuid.NewString() + "@example.org", Password: "fixture-password",
 		Concurrency: 1, CanCreateTeam: true, TeamCreationBillingMode: teamSeatTestValue(service.TeamBillingSeat)}
 	require.NoError(t, settings.Set(ctx, service.SettingKeyTeamSeatSubscriptionEnabled, "false"))

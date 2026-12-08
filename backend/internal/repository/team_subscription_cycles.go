@@ -65,16 +65,16 @@ func AdvanceTeamSubscriptionCyclesTx(ctx context.Context, tx *sql.Tx, teamID int
 	for rows.Next() {
 		var c cycle
 		if err = rows.Scan(&c.id, &c.no, &c.state, &c.start, &c.end, &c.seats, &c.quota); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return 0, err
 		}
 		cycles = append(cycles, c)
 	}
 	if err = rows.Err(); err != nil {
-		rows.Close()
+		_ = rows.Close()
 		return 0, err
 	}
-	rows.Close()
+	_ = rows.Close()
 	var active int64
 	var expired []cycle
 	var next *cycle
@@ -169,16 +169,16 @@ func (r *TeamWorkspaceRepository) maintainTeamSubscriptions(ctx context.Context)
 	for rows.Next() {
 		var id int64
 		if err = rows.Scan(&id); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return err
 		}
 		ids = append(ids, id)
 	}
 	if err = rows.Err(); err != nil {
-		rows.Close()
+		_ = rows.Close()
 		return err
 	}
-	rows.Close()
+	_ = rows.Close()
 	var failures error
 	for _, id := range ids {
 		if !runtimegate.SharedWorkAllowed() {

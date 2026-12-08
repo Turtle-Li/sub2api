@@ -25,12 +25,16 @@ func NewUserGroupRateRepository(sqlDB *sql.DB) service.UserGroupRateRepository {
 
 func (r *userGroupRateRepository) InvalidateUserGroupRates(userID int64) {
 	value, _ := r.userRateRevisions.LoadOrStore(userID, &atomic.Uint64{})
-	value.(*atomic.Uint64).Add(1)
+	if rev, ok := value.(*atomic.Uint64); ok {
+		rev.Add(1)
+	}
 }
 
 func (r *userGroupRateRepository) UserGroupRateRevision(userID int64) uint64 {
 	if value, ok := r.userRateRevisions.Load(userID); ok {
-		return value.(*atomic.Uint64).Load()
+		if rev, ok := value.(*atomic.Uint64); ok {
+			return rev.Load()
+		}
 	}
 	return 0
 }

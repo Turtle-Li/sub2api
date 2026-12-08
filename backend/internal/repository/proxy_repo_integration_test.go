@@ -143,12 +143,12 @@ func (s *ProxyRepoSuite) TestListWithFilters_Search() {
 	s.Require().Len(proxiesByHostFold, 1)
 	s.Require().Equal("dev-proxy", proxiesByHostFold[0].Name)
 
-	withCounts, _, err := s.repo.ListWithFiltersAndAccountCount(s.ctx, pagination.PaginationParams{Page: 1, PageSize: 10}, "", "", "10.20.30.40")
+	withCounts, _, err := s.repo.ListWithFiltersAndAccountCount(s.ctx, pagination.PaginationParams{Page: 1, PageSize: 10}, "", "", "10.20.30.40", 0)
 	s.Require().NoError(err)
 	s.Require().Len(withCounts, 1)
 	s.Require().Equal("production-proxy", withCounts[0].Name)
 
-	withCountsByName, _, err := s.repo.ListWithFiltersAndAccountCount(s.ctx, pagination.PaginationParams{Page: 1, PageSize: 10}, "", "", "DEV")
+	withCountsByName, _, err := s.repo.ListWithFiltersAndAccountCount(s.ctx, pagination.PaginationParams{Page: 1, PageSize: 10}, "", "", "DEV", 0)
 	s.Require().NoError(err)
 	s.Require().Len(withCountsByName, 1)
 	s.Require().Equal("dev-proxy", withCountsByName[0].Name)

@@ -279,7 +279,9 @@ func TestOpenAIResponsesWebSocket_QueuedAdmissionCancelsOnPeerFIN(t *testing.T) 
 	transport := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 		conn, err := dialer.DialContext(ctx, network, addr)
 		if err == nil {
-			dialed <- conn.(*net.TCPConn)
+			if tcpConn, ok := conn.(*net.TCPConn); ok {
+				dialed <- tcpConn
+			}
 		}
 		return conn, err
 	}}

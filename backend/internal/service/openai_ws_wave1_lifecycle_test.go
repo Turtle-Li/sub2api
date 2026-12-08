@@ -529,3 +529,53 @@ func TestWave1CtxPool_FirstOutputBudgetIsNotResetByPreamble(t *testing.T) {
 	require.Empty(t, settled)
 	require.Empty(t, upstream.sent)
 }
+
+func TestWave1Session_WriteContextPreservesCloseACKHandshake(t *testing.T) {
+	newStubSession := func() *OpenAIWSClientSession {
+		peer, peerGone := context.WithCancelCause(context.Background())
+		return &OpenAIWSClientSession{peer: peer, peerGone: peerGone}
+	}
+
+	t.Run("peer_close_frame_waits_for_close_grace", func(t *testing.T) {
+		s := newStubSession()
+		writeCtx, stop := s.writeContext(t.Context(), time.Now().Add(2*time.Second))
+		defer stop()
+
+		s.signalPeer(ErrOpenAIWSClientGone, true)
+		select {
+		case <-writeCtx.Done():
+			t.Fatalf("clean peer Close frame must not immediately abort an in-flight write: %v", context.Cause(writeCtx))
+		case <-time.After(30 * time.Millisecond):
+		}
+
+		select {
+		case <-writeCtx.Done():
+			require.ErrorIs(t, context.Cause(writeCtx), ErrOpenAIWSClientGone)
+		case <-time.After(openAIWSClientCloseGrace + 200*time.Millisecond):
+			t.Fatal("stalled write was not bounded by close grace")
+		}
+	})
+
+	t.Run("peer_fin_cancels_immediately", func(t *testing.T) {
+		s := newStubSession()
+		writeCtx, stop := s.writeContext(t.Context(), time.Now().Add(2*time.Second))
+		defer stop()
+
+		s.signalPeer(io.EOF, false)
+		select {
+		case <-writeCtx.Done():
+			require.ErrorIs(t, context.Cause(writeCtx), ErrOpenAIWSClientGone)
+		case <-time.After(100 * time.Millisecond):
+			t.Fatal("peer FIN should cancel an in-flight write immediately")
+		}
+	})
+
+	t.Run("already_closed_before_write", func(t *testing.T) {
+		s := newStubSession()
+		s.signalPeer(ErrOpenAIWSClientGone, true)
+
+		writeCtx, stop := s.writeContext(t.Context(), time.Now().Add(2*time.Second))
+		defer stop()
+		require.ErrorIs(t, context.Cause(writeCtx), ErrOpenAIWSClientGone)
+	})
+}

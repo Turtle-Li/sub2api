@@ -14,7 +14,7 @@ import (
 func TestGetByUserAndGroupScansEffectiveRate(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	repo := NewUserGroupRateRepository(db)
 	const query = `SELECT COALESCE\(r\.rate_multiplier, .*ROUND\(.*group_rate_factor.*6\).* WHERE g\.id=\$2`
 	ptrRate := func(rate float64) *float64 { return &rate }

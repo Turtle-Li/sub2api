@@ -336,7 +336,7 @@ type OpenAIForwardResult struct {
 
 	wsReplayInput                   []json.RawMessage
 	wsReplayInputExists             bool
-	wsReplayOutputsComplete        bool
+	wsReplayOutputsComplete         bool
 	wsAccountFailoverReplayInput    []json.RawMessage
 	wsAccountFailoverReplayOverflow bool
 }

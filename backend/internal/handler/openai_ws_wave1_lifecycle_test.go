@@ -35,7 +35,7 @@ func newWave1HandlerUpstream(t *testing.T) (string, <-chan wave1UpstreamRequest,
 		}
 		done := make(chan struct{})
 		defer close(done)
-		defer conn.CloseNow()
+		defer func() { _ = conn.CloseNow() }()
 		for {
 			_, body, err := conn.Read(t.Context())
 			if err != nil {

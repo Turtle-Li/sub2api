@@ -1781,7 +1781,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 						writeDeadline = earlierOpenAIWSDeadline(writeDeadline, time.Now().Add(openAIWSClientCloseGrace))
 						writeCtx, cancelWrite = newOpenAIWSDownstreamWriteContext(context.WithoutCancel(ctx), hooks, time.Until(writeDeadline))
 					} else {
-						writeCtx, cancelWrite = context.WithDeadline(state.admission, writeDeadline)
+						writeCtx, cancelWrite = clientSession.writeContext(ctx, writeDeadline)
 					}
 					err := context.Cause(writeCtx)
 					if err == nil {

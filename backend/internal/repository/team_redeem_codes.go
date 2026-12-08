@@ -73,7 +73,7 @@ func (r *TeamWorkspaceRepository) CreateTeamRedeemCodes(ctx context.Context, act
 		(in.AllowCreateTeam != nil && (in.Action != service.TeamBillingSeat || (*in.AllowCreateTeam && in.BindTeamID != nil))) || in.BindTeamID != nil && *in.BindTeamID <= 0 {
 		return nil, service.ErrTeamInvalid
 	}
-	if err = in.TeamSubscriptionInput.Validate(in.Action); err != nil {
+	if err = in.Validate(in.Action); err != nil {
 		return nil, err
 	}
 	err = r.write(ctx, func(tx *sql.Tx) error {
@@ -358,7 +358,7 @@ func (r *TeamWorkspaceRepository) RedeemTeamSubscription(ctx context.Context, te
 }
 
 func (r *TeamWorkspaceRepository) CreateTeamViaRedeemCode(ctx context.Context, actor int64, in service.TeamRedeemCreateTeam) (doc json.RawMessage, err error) {
-	if err = in.TeamCreate.Validate(); err != nil || strings.TrimSpace(in.Description) == "" || strings.TrimSpace(in.BillingTimezone) == "" || in.BillingTimezone == "Local" {
+	if err = in.Validate(); err != nil || strings.TrimSpace(in.Description) == "" || strings.TrimSpace(in.BillingTimezone) == "" || in.BillingTimezone == "Local" {
 		return nil, service.ErrTeamInvalid
 	}
 	if _, err = time.LoadLocation(in.BillingTimezone); err != nil {

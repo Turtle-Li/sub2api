@@ -27,7 +27,7 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 	// endpoint. Also enforce this after selection from a fallback group.
 	if account != nil &&
 		(!anthropicMessagesCredentialAllowed(account) ||
-			account.Platform != PlatformAnthropic && !(account.Type == AccountTypeAPIKey && account.IsMultiProtocolAPIKey())) {
+			account.Platform != PlatformAnthropic && (account.Type != AccountTypeAPIKey || !account.IsMultiProtocolAPIKey())) {
 		s.countTokensError(c, http.StatusNotFound, "not_found_error", "count_tokens endpoint is not supported for this platform")
 		return nil
 	}

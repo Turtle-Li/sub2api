@@ -39,7 +39,7 @@ func (r *userRepository) loadTeamCreationPolicies(ctx context.Context, ids []int
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var id int64
 		var mode string

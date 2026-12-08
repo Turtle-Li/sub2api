@@ -221,6 +221,63 @@ func (s *OpenAIWSClientSession) WriteMessage(ctx context.Context, typ coderws.Me
 	return s.conn.Write(ctx, typ, payload)
 }
 
+// writeContext bounds a downstream frame write against control cancellation,
+// deadline expiry, and abrupt peer disconnects, without letting a clean
+// WebSocket Close frame abort coder/websocket before it sends its Close ACK.
+func (s *OpenAIWSClientSession) writeContext(parent context.Context, deadline time.Time) (context.Context, func()) {
+	base, cancelDeadline := context.WithDeadline(parent, deadline)
+	ctx, cancel := context.WithCancelCause(base)
+	if s.PeerErr() != nil {
+		cancel(ErrOpenAIWSClientGone)
+		return ctx, func() {
+			cancel(nil)
+			cancelDeadline()
+		}
+	}
+	var (
+		mu         sync.Mutex
+		stopped    bool
+		graceTimer *time.Timer
+	)
+	done := make(chan struct{})
+	stop := context.AfterFunc(s.peer, func() {
+		defer close(done)
+		s.mu.Lock()
+		allowACK, at := s.peerCloseFrame, s.peerAt
+		s.mu.Unlock()
+		if !allowACK {
+			cancel(ErrOpenAIWSClientGone)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if stopped {
+			return
+		}
+		remaining := time.Until(at.Add(openAIWSClientCloseGrace))
+		if remaining <= 0 {
+			cancel(ErrOpenAIWSClientGone)
+			return
+		}
+		graceTimer = time.AfterFunc(remaining, func() {
+			cancel(ErrOpenAIWSClientGone)
+		})
+	})
+	return ctx, func() {
+		if !stop() {
+			<-done
+		}
+		mu.Lock()
+		stopped = true
+		if graceTimer != nil {
+			graceTimer.Stop()
+		}
+		mu.Unlock()
+		cancel(nil)
+		cancelDeadline()
+	}
+}
+
 // Abort interrupts I/O even if coder/websocket is already inside Close.
 func (s *OpenAIWSClientSession) Abort() {
 	if s.transport != nil {
