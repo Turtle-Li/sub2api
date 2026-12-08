@@ -23,12 +23,14 @@ func (s *UserRepoAPIKeyGroupFilterSuite) SetupTest() {
 	s.ctx = context.Background()
 	s.client = testEntClient(s.T())
 	s.repo = newUserRepositoryWithSQL(s.client, integrationDB)
-	// api_keys 必须先于 users 清理（外键）；groups 也清理避免跨用例串扰。
-	_, _ = integrationDB.ExecContext(s.ctx, "DELETE FROM api_keys")
-	_, _ = integrationDB.ExecContext(s.ctx, "DELETE FROM user_allowed_groups")
-	_, _ = integrationDB.ExecContext(s.ctx, "DELETE FROM user_subscriptions")
-	_, _ = integrationDB.ExecContext(s.ctx, "DELETE FROM users")
+	// 先按完整外键顺序清理用户与子表，再清理 groups 避免跨用例串扰。
+	cleanupIntegrationUsers(s.T(), s.ctx)
 	_, _ = integrationDB.ExecContext(s.ctx, "DELETE FROM groups")
+}
+
+func (s *UserRepoAPIKeyGroupFilterSuite) TearDownSuite() {
+	cleanupIntegrationUsers(s.T(), context.Background())
+	_, _ = integrationDB.ExecContext(context.Background(), "DELETE FROM groups")
 }
 
 func TestUserRepoAPIKeyGroupFilterSuite(t *testing.T) {

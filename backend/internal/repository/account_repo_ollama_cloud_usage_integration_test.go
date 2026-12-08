@@ -325,24 +325,31 @@ func (c *ollamaUsageSnapshotSyncCache) SetAccount(_ context.Context, account *se
 
 func TestUpdateOllamaCloudUsageSnapshotSyncsGroupMembersToSchedulerCache(t *testing.T) {
 	ctx := context.Background()
-	tx := testEntTx(t)
+	// Use a committed repository handle rather than an injected *dbent.Tx:
+	// caller-owned transactions intentionally defer scheduler cache publication
+	// to scheduler_outbox until commit.
+	client := testEntClient(t)
 	cache := &ollamaUsageSnapshotSyncCache{}
-	repo := newAccountRepositoryWithSQL(tx.Client(), tx, cache)
-	first := mustCreateAccount(t, tx.Client(), &service.Account{
-		Name: "ollama-cache-sync-1", Platform: service.PlatformOllamaCloud, Type: service.AccountTypeAPIKey,
-		Credentials: map[string]any{"api_key": "shared-sync-key", "base_url": "https://ollama.com/v1"},
+	repo := newAccountRepositoryWithSQL(client, integrationDB, cache)
+	apiKey := fmt.Sprintf("shared-sync-key-%d", time.Now().UnixNano())
+	first := mustCreateAccount(t, client, &service.Account{
+		Name: "ollama-cache-sync-1-" + apiKey, Platform: service.PlatformOllamaCloud, Type: service.AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": apiKey, "base_url": "https://ollama.com/v1"},
 		Extra: map[string]any{
 			service.OllamaCloudUsageSessionExtraKey:     "cipher:shared",
 			service.OllamaCloudUsageAutoRefreshExtraKey: true,
 		},
 	})
-	second := mustCreateAccount(t, tx.Client(), &service.Account{
-		Name: "ollama-cache-sync-2", Platform: service.PlatformOllamaCloud, Type: service.AccountTypeAPIKey,
-		Credentials: map[string]any{"api_key": "shared-sync-key", "base_url": "https://ollama.com/v1"},
+	second := mustCreateAccount(t, client, &service.Account{
+		Name: "ollama-cache-sync-2-" + apiKey, Platform: service.PlatformOllamaCloud, Type: service.AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": apiKey, "base_url": "https://ollama.com/v1"},
 		Extra: map[string]any{
 			service.OllamaCloudUsageSessionExtraKey:     "cipher:shared",
 			service.OllamaCloudUsageAutoRefreshExtraKey: true,
 		},
+	})
+	t.Cleanup(func() {
+		_, _ = integrationDB.ExecContext(context.Background(), `DELETE FROM accounts WHERE id IN ($1, $2)`, first.ID, second.ID)
 	})
 	firstLoaded, err := repo.GetByID(ctx, first.ID)
 	require.NoError(t, err)

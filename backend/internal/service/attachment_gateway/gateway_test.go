@@ -1026,8 +1026,12 @@ func TestTransformDeadlineFailsOpen(t *testing.T) {
 		t.Fatal("blocking encoder did not exit")
 	}
 	require.Eventually(t, func() bool {
-		return len(mustGlob(t, filepath.Join(config.CacheDir, "*.webp"))) == 0
+		gateway.cache.flightMu.Lock()
+		pending := len(gateway.cache.flights)
+		gateway.cache.flightMu.Unlock()
+		return pending == 0
 	}, time.Second, 10*time.Millisecond)
+	require.Empty(t, mustGlob(t, filepath.Join(config.CacheDir, "*.webp")))
 }
 
 func TestPreCanceledRequestStopsBeforeFirstImageDispatch(t *testing.T) {

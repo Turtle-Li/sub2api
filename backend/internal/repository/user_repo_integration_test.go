@@ -25,17 +25,73 @@ type UserRepoSuite struct {
 	repo   *userRepository
 }
 
+func cleanupIntegrationUsers(t *testing.T, ctx context.Context) {
+	t.Helper()
+	// 按外键依赖顺序清理引用 users 的 RESTRICT / NO ACTION 子表及测试残留表，
+	// 避免 TRUNCATE CASCADE 误清 reward_system_configs / membership_tiers 种子行。
+	for _, table := range []string{
+		"payment_refund_benefit_reset_card_grants",
+		"payment_refund_concurrency_events",
+		"payment_refund_concurrency_baselines",
+		"payment_refund_benefit_sources",
+		"subscription_reset_card_schedules",
+		"subscription_reset_card_purchases",
+		"payment_wallet_fundings",
+		"payment_subscription_grants",
+		"payment_discount_uses",
+		"payment_discount_code_audits",
+		"payment_discount_codes",
+		"payment_discount_rate_limits",
+		"shop_fulfillments",
+		"usage_cleanup_tasks",
+		"scoped_admin_api_keys",
+		"team_subscription_operations",
+		"team_subscription_ledger",
+		"team_subscription_funding_holds",
+		"team_redeem_codes",
+		"team_subscription_seats",
+		"team_subscription_cycles",
+		"team_budget_alert_outbox",
+		"team_usage_attributions",
+		"team_payment_orders",
+		"team_wallet_ledger",
+		"team_budget_counters",
+		"team_api_key_bindings",
+		"team_invitations",
+		"team_audit_logs",
+		"team_members",
+		"team_projects",
+		"team_principals",
+		"teams",
+		"content_moderation_logs",
+		"usage_logs",
+		"wallet_principal_events",
+		"payment_invoice_requests",
+		"payment_orders",
+		"api_keys",
+		"auth_identity_channels",
+		"auth_identities",
+		"user_subscriptions",
+		"user_allowed_groups",
+	} {
+		_, _ = integrationDB.ExecContext(ctx, "DELETE FROM "+table)
+	}
+	if _, err := integrationDB.ExecContext(ctx, "DELETE FROM users"); err != nil {
+		t.Fatalf("cleanup users table: %v", err)
+	}
+}
+
 func (s *UserRepoSuite) SetupTest() {
 	s.ctx = context.Background()
 	s.client = testEntClient(s.T())
 	s.repo = newUserRepositoryWithSQL(s.client, integrationDB)
 
 	// 清理测试数据，确保每个测试从干净状态开始
-	_, _ = integrationDB.ExecContext(s.ctx, "DELETE FROM auth_identity_channels")
-	_, _ = integrationDB.ExecContext(s.ctx, "DELETE FROM auth_identities")
-	_, _ = integrationDB.ExecContext(s.ctx, "DELETE FROM user_subscriptions")
-	_, _ = integrationDB.ExecContext(s.ctx, "DELETE FROM user_allowed_groups")
-	_, _ = integrationDB.ExecContext(s.ctx, "DELETE FROM users")
+	cleanupIntegrationUsers(s.T(), s.ctx)
+}
+
+func (s *UserRepoSuite) TearDownSuite() {
+	cleanupIntegrationUsers(s.T(), context.Background())
 }
 
 func TestUserRepoSuite(t *testing.T) {

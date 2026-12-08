@@ -1363,7 +1363,12 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			finishPaid(0, err)
 			return nil, err
 		}
-		writeErr := lease.WriteJSONWithContextTimeout(state.admission, json.RawMessage(upstreamPayload), s.openAIWSWriteTimeout())
+		// beginSend already fenced pre-send peer disconnect. Once writing to the
+		// upstream socket begins, the frame may already be delivered before
+		// coder/websocket clears its write-timeout watcher; canceling on peer FIN
+		// here would tear down the upstream conn and bypass bounded post-send
+		// settlement. Control cancellation (ctx) and openAIWSWriteTimeout still bound it.
+		writeErr := lease.WriteJSONWithContextTimeout(ctx, json.RawMessage(upstreamPayload), s.openAIWSWriteTimeout())
 		finishPaid(0, writeErr)
 		if err := writeErr; err != nil {
 			return nil, wrapOpenAIWSIngressTurnError(
