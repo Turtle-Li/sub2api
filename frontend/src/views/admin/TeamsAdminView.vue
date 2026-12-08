@@ -73,7 +73,7 @@
               <tr v-for="team in teams" :key="team.id" class="hover:bg-gray-50/60 dark:hover:bg-dark-700/30">
                 <td class="px-5 py-3.5">
                   <p class="font-medium text-gray-900 dark:text-white">{{ team.name }}</p>
-                  <p class="text-xs font-mono text-gray-500 dark:text-gray-400">#{{ team.id }} · {{ team.slug }}</p>
+                  <p class="text-xs font-mono text-gray-500 dark:text-gray-400">#{{ team.id }}<template v-if="team.slug"> · {{ team.slug }}</template></p>
                 </td>
                 <td class="px-4 py-3.5 font-mono text-xs text-gray-600 dark:text-gray-300">#{{ team.owner_user_id }}</td>
                 <td class="px-4 py-3.5">

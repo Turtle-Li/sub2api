@@ -30,6 +30,14 @@ vi.mock('./MediaModelDirectory.vue', () => ({ default: {
   },
   template: '<div :data-test="`media-directory-${kind}`" :data-refresh="refreshToken" />',
 } }))
+vi.mock('./DirectorModelDirectory.vue', () => ({ default: {
+  methods: {
+    canLeave() { return mediaDirectory.canLeave('director') },
+    hasDraft() { return mediaDirectory.hasDraft('director') },
+    reload() { return mediaDirectory.reload() },
+  },
+  template: '<div data-test="director-model-directory" />',
+} }))
 
 beforeEach(() => vi.restoreAllMocks())
 
@@ -107,6 +115,18 @@ describe('image management group selection', () => {
     const unload = new Event('beforeunload', { cancelable: true })
     window.dispatchEvent(unload)
     expect(unload.defaultPrevented).toBe(true)
+
+    const directorTab = wrapper.findAll('button[aria-pressed]').find(button => button.text() === 'AI 导演')
+    if (!directorTab) throw new Error('director tab not found')
+    expect(wrapper.find('[data-test="director-model-directory"]').exists()).toBe(false)
+    await directorTab.trigger('click')
+    expect(directorTab.attributes('aria-pressed')).toBe('true')
+    expect(wrapper.get('[data-test="director-model-directory"]').isVisible()).toBe(true)
+    mediaDirectory.canLeave.mockImplementation(kind => kind !== 'director')
+    expect(Reflect.apply(routeGuard, null, [])).toBe(false)
+    mediaDirectory.canLeave.mockReturnValue(true)
+    expect(Reflect.apply(routeGuard, null, [])).toBe(true)
+
     wrapper.unmount()
     const afterUnmount = new Event('beforeunload', { cancelable: true })
     window.dispatchEvent(afterUnmount)

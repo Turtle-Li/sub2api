@@ -19,22 +19,13 @@
       </div>
 
       <div class="cc-dir-head-right">
-        <select
-          v-if="director.modelOptions.value.length"
-          class="cc-dir-model-select"
-          aria-label="选择文本模型"
-          :value="director.selectedModelId.value"
+        <CanvasDirectorModelPicker
+          v-if="director.modelGroups.value.length"
+          :groups="director.modelGroups.value"
+          :selected="director.selectedModel.value"
           :disabled="director.isRunning.value"
-          @change="director.selectModel(($event.target as HTMLSelectElement).value)"
-        >
-          <option
-            v-for="opt in director.modelOptions.value"
-            :key="opt.id"
-            :value="opt.id"
-          >
-            {{ opt.modelName }} · {{ opt.groupName }}
-          </option>
-        </select>
+          @select="director.selectModel($event)"
+        />
         <span v-else-if="director.loadingCatalog.value" class="cc-dir-chip is-muted">加载模型…</span>
 
         <button
@@ -858,6 +849,7 @@ import {
 } from './directorProtocol'
 import type { CanvasEdgeDoc, CanvasNodeDoc, CanvasNodeKind } from './types'
 import type { useCanvasDirector } from './useCanvasDirector'
+import CanvasDirectorModelPicker from './CanvasDirectorModelPicker.vue'
 
 const SHOT_COUNT_CHOICES = [3, 4, 6, 8] as const
 

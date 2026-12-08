@@ -261,7 +261,7 @@
       <!-- Governance Meta -->
       <div class="rounded-xl border border-gray-200 bg-white p-5 dark:border-dark-700 dark:bg-dark-800">
         <h3 class="text-sm font-semibold text-gray-900 dark:text-white">{{ team.name }}</h3>
-        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ team.description || team.slug }}</p>
+        <p v-if="team.description || team.slug" class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ team.description || team.slug }}</p>
         <dl class="mt-4 space-y-3 border-t border-gray-100 pt-4 text-xs dark:border-dark-700">
           <div class="flex items-center justify-between">
             <dt class="text-gray-500 dark:text-gray-400">{{ t('team.common.role') }}</dt>

@@ -298,7 +298,6 @@
             <label class="input-label">{{ t('team.createModal.slug') }}</label>
             <input
               v-model.trim="createForm.slug"
-              required
               maxlength="64"
               class="input mt-1 w-full font-mono text-xs"
               :placeholder="t('team.createModal.slugPlaceholder')"
@@ -474,7 +473,7 @@ async function submitCreateTeam() {
   try {
     const created = await teamAPI.createTeam({
       name: createForm.name,
-      slug: createForm.slug,
+      ...(createForm.slug ? { slug: createForm.slug } : {}),
       ...(createForm.description ? { description: createForm.description } : {}),
     })
     appStore.showSuccess(t('team.createModal.created'))

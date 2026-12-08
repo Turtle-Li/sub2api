@@ -291,6 +291,36 @@ describe('TeamSwitcherDropdown component', () => {
     await createBtn.trigger('click')
     expect(wrapper.emitted('create')).toBeUndefined()
   })
+
+  it('hides slug subline and falls back to status label when team slug is empty', async () => {
+    const i18n = createI18n({ legacy: false, locale: 'zh', messages: { zh: { team: zhTeam } } })
+    const teams = [
+      {
+        id: 5,
+        slug: '',
+        name: 'No Slug Team',
+        description: '',
+        owner_user_id: 10,
+        status: 'active' as const,
+        role: 'owner' as const,
+        created_at: '',
+        updated_at: '',
+      },
+    ]
+    const wrapper = mount(TeamSwitcherDropdown, {
+      props: { teams, modelValue: 5, writesEnabled: true, canCreateTeam: true },
+      global: {
+        plugins: [i18n],
+        stubs: { RouterLink: { template: '<a><slot /></a>' } },
+      },
+    })
+    const triggerBtn = wrapper.get('button[aria-haspopup="listbox"]')
+    expect(triggerBtn.find('p').exists()).toBe(false)
+    await triggerBtn.trigger('click')
+    const option = wrapper.get('button[role="option"]')
+    expect(option.text()).toContain('No Slug Team')
+    expect(option.text()).toContain(zhTeam.status.active)
+  })
 })
 
 describe('TeamWorkspaceView header, description balance, and creation permission', () => {
@@ -355,6 +385,39 @@ describe('TeamWorkspaceView header, description balance, and creation permission
 
     await createBtn.trigger('click')
     expect(wrapper.find('[data-test="create-dialog"]').exists()).toBe(true)
+  })
+
+  it('allows creating a team workspace without filling in slug', async () => {
+    authStoreMock.user = { id: 10, role: 'user', can_create_team: true }
+    apiClientMock.post.mockResolvedValueOnce({
+      data: {
+        id: 33,
+        slug: '',
+        name: 'No Slug Studio',
+        description: '',
+        owner_user_id: 10,
+        status: 'active',
+        role: 'owner',
+        created_at: '',
+        updated_at: '',
+      },
+    })
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-test="empty-create-team-btn"]').trigger('click')
+    const inputs = wrapper.findAll('#create-team-form input')
+    expect(inputs).toHaveLength(2)
+    expect(inputs[0].attributes('required')).toBeDefined()
+    expect(inputs[1].attributes('required')).toBeUndefined()
+
+    await inputs[0].setValue('No Slug Studio')
+    await wrapper.get('#create-team-form').trigger('submit')
+    await flushPromises()
+
+    expect(apiClientMock.post).toHaveBeenCalledWith('/teams', {
+      name: 'No Slug Studio',
+    })
   })
 })
 

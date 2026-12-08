@@ -79,7 +79,7 @@ export interface TeamAvailableGroup {
 }
 
 export interface TeamCreateRequest {
-  slug: string
+  slug?: string
   name: string
   description?: string
 }
@@ -487,7 +487,7 @@ export interface TeamSubscriptionReceipt {
 
 export interface TeamRedeemCreateTeamRequest {
   code: string
-  slug: string
+  slug?: string
   name: string
   description: string
   billing_timezone: string

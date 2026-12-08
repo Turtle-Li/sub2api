@@ -117,10 +117,9 @@
           />
         </div>
         <div>
-          <label class="input-label">{{ t('team.createModal.slug') }} <span class="text-red-500">*</span></label>
+          <label class="input-label">{{ t('team.createModal.slug') }}</label>
           <input
             v-model.trim="createForm.slug"
-            required
             maxlength="64"
             class="input mt-1 w-full font-mono text-xs"
             :placeholder="t('team.createModal.slugPlaceholder')"
@@ -240,7 +239,6 @@ const canSubmitCreateTeam = computed(() => {
   return Boolean(
     codeInput.value.trim() &&
       createForm.name.trim() &&
-      createForm.slug.trim() &&
       createForm.description.trim() &&
       createForm.billing_timezone.trim()
   )
@@ -288,10 +286,11 @@ async function handleSubmit() {
   submitting.value = true
   try {
     if (props.mode === 'create-team') {
+      const slug = createForm.slug.trim()
       const res = await teamAPI.redeemCreateTeam({
         code,
         name: createForm.name.trim(),
-        slug: createForm.slug.trim(),
+        ...(slug ? { slug } : {}),
         description: createForm.description.trim(),
         billing_timezone: createForm.billing_timezone.trim(),
       })

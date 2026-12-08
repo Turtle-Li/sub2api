@@ -279,6 +279,64 @@ describe('TeamRedeemCodeDialog component', () => {
     expect(wrapper.emitted('created')).toHaveLength(1)
   })
 
+  it('allows creating a team via redeem code without providing a slug', async () => {
+    apiClientMock.post
+      .mockResolvedValueOnce({
+        data: {
+          code_action: 'seat_subscription',
+          seat_count: 5,
+          per_seat_quota: '100.00000000',
+          cycle_days: 30,
+          cycle_count: 1,
+          pool_quota: '0.00000000',
+          currency: 'USD',
+          expires_at: null,
+          allow_create_team: true,
+          can_redeem: true,
+          reason: null,
+          expected_cycle_id: null,
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          team: { id: 23, name: 'Quiet AI', slug: '' },
+          subscription: { team_id: 23, billing_mode: 'seat_subscription' },
+          receipt: { code_action: 'seat_subscription', affected_cycle_ids: [2] },
+        },
+      })
+
+    const wrapper = mount(TeamRedeemCodeDialog, {
+      props: { show: true, mode: 'create-team' },
+      global: { plugins: [makeI18n()], stubs: dialogStubs },
+    })
+
+    await wrapper.get('[data-test="team-redeem-code-input"]').setValue('TM-ENTERPRISE-0002')
+    await wrapper.get('[data-test="team-redeem-preview-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="redeem-create-slug"]').attributes('required')).toBeUndefined()
+
+    await wrapper.get('[data-test="redeem-create-name"]').setValue('Quiet AI')
+    await wrapper.get('[data-test="redeem-create-desc"]').setValue('Research team')
+    await wrapper.get('[data-test="redeem-create-timezone"]').setValue('Asia/Shanghai')
+
+    expect(wrapper.get('[data-test="team-redeem-submit-btn"]').attributes('disabled')).toBeUndefined()
+    await wrapper.get('form#team-redeem-create-form').trigger('submit')
+    await flushPromises()
+
+    expect(apiClientMock.post).toHaveBeenLastCalledWith(
+      '/teams/redeem/create-team',
+      {
+        code: 'TM-ENTERPRISE-0002',
+        name: 'Quiet AI',
+        description: 'Research team',
+        billing_timezone: 'Asia/Shanghai',
+      },
+      { skipAuthReplay: true }
+    )
+    expect(wrapper.emitted('created')).toHaveLength(1)
+  })
+
   it('passes expected_cycle_id when redeeming add_seats code for an existing team', async () => {
     apiClientMock.post
       .mockResolvedValueOnce({
