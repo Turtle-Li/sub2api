@@ -152,11 +152,13 @@ func ProvideOpenAIGatewayHandler(
 	cfg *config.Config,
 	coordinator *securityaudit.Coordinator,
 	compositeResolver *service.CompositeRouteResolver,
+	customVoiceService *service.CustomVoiceService,
 ) *OpenAIGatewayHandler {
 	gatewayService.SetPluginManager(pluginManager)
 	h := NewOpenAIGatewayHandler(gatewayService, concurrencyService, billingCacheService, apiKeyService,
 		usageRecordWorkerPool, errorPassthroughService, contentModerationService, opsService, cfg)
 	h.compositeResolver = compositeResolver
+	h.customVoiceService = customVoiceService
 	h.securityAuditCoordinator = coordinator
 	h.subscriptionService = subscriptionService
 	h.grokMediaEligibilityProber = grokQuotaService

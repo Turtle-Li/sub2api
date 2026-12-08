@@ -51,8 +51,8 @@ func TestEveryGatewayPOSTRouteIsClassifiedForPromptAuditCoverage(t *testing.T) {
 		"/models/*modelAction":      {"gemini_v1beta_handler.go"},
 		"/interactions":             {"gemini_interactions_handler.go"},
 		"/cachedContents":           {"gemini_cached_contents_handler.go"},
-		"/tts":                      {"grok_audio.go"},
-		"/audio/speech":             {"gemini_interactions_handler.go"},
+		"/tts":                      {"grok_audio.go", "openai_audio_speech.go", "gemini_interactions_handler.go"},
+		"/audio/speech":             {"gemini_interactions_handler.go", "openai_audio_speech.go", "grok_audio.go"},
 		"/web_search":               {"gateway_web_search.go"},
 		"/x_search":                 {"gateway_web_search.go"},
 	}

@@ -112,6 +112,7 @@ var ProviderSet = wire.NewSet(
 	NewUsageBillingRepository,
 	NewBatchImageRepository,
 	NewGeminiCachedContentRepository,
+	NewCustomVoiceRepository,
 	NewIdempotencyRepository,
 	NewUnifiedPaymentWebhookInboxStore,
 	NewFeishuPaymentIncidentStore,

@@ -49,6 +49,7 @@ type OpenAIGatewayHandler struct {
 	contentModerationService      *service.ContentModerationService
 	securityAuditCoordinator      *securityaudit.Coordinator
 	grokMediaEligibilityProber    grokMediaEligibilityProber
+	customVoiceService            *service.CustomVoiceService
 	opsService                    *service.OpsService
 	retryProtectionRegistrar      service.OpenAIAbnormalRetryRegistrar
 	concurrencyHelper             *ConcurrencyHelper

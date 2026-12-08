@@ -134,6 +134,9 @@ func (h *GatewayHandler) GeminiOpenAIAudioSpeech(c *gin.Context) {
 		writeOpenAISpeechError(c, http.StatusBadRequest, "invalid_request_error", "Invalid JSON request body")
 		return
 	}
+	if strings.TrimSpace(speechReq.Input) == "" {
+		speechReq.Input = service.ExtractTTSInputText(rawBody)
+	}
 	modelName := strings.TrimSpace(speechReq.Model)
 	if modelName == "" {
 		writeOpenAISpeechError(c, http.StatusBadRequest, "invalid_request_error", "model is required")

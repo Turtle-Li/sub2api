@@ -616,10 +616,19 @@ func validCost(v float64) bool { return v > 0 && !math.IsNaN(v) && !math.IsInf(v
 // most groups use the configured FX rate, while standard OpenAI groups keep the
 // historical "group multiplier is CNY per reference dollar" convention.
 func (d inflightEstimateDeps) walletCostFromUSD(apiKey *APIKey, amount float64) float64 {
+	return d.walletCostFromResolved(apiKey, nil, amount)
+}
+
+func (d inflightEstimateDeps) walletCostFromResolved(apiKey *APIKey, resolved *ResolvedPricing, amount float64) float64 {
 	if !validCost(amount) || d.billing == nil {
 		return amount
 	}
-	cost := &CostBreakdown{TotalCost: amount, ActualCost: amount}
+	authoredInCNY := resolved != nil && resolved.authoredInCNY && (resolved.Mode == BillingModeImage || resolved.Mode == BillingModePerRequest)
+	cost := &CostBreakdown{
+		TotalCost:     amount,
+		ActualCost:    amount,
+		authoredInCNY: authoredInCNY,
+	}
 	d.billing.settleCost(cost)
 	finalizeUsageCurrency(cost, apiKey, false)
 	return cost.ActualCost
@@ -681,7 +690,7 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 	switch req.Kind {
 	case InflightEstimateImage:
 		if perRequestMode {
-			cost = d.walletCostFromUSD(apiKey, maxPerRequestPrice(resolved)*float64(units)*imageRate)
+			cost = d.walletCostFromResolved(apiKey, resolved, maxPerRequestPrice(resolved)*float64(units)*imageRate)
 		}
 		if d.billing != nil {
 			cfgImg := imagePriceConfigFromAPIKey(apiKey)
@@ -696,7 +705,7 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 		}
 	case InflightEstimateVideo:
 		if perRequestMode {
-			cost = d.walletCostFromUSD(apiKey, maxPerRequestPrice(resolved)*float64(units)*math.Max(textRate, imageRate))
+			cost = d.walletCostFromResolved(apiKey, resolved, maxPerRequestPrice(resolved)*float64(units)*math.Max(textRate, imageRate))
 		}
 		if d.billing != nil {
 			if candidate := walletCostFromBreakdown(apiKey, d.billing.CalculateVideoCost(model, req.VideoResolution, units, req.VideoDurationSeconds, videoPriceConfigFromAPIKey(apiKey), math.Max(textRate, imageRate))); candidate > cost {
@@ -709,7 +718,7 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 			if u <= 0 {
 				u = 1
 			}
-			cost = d.walletCostFromUSD(apiKey, maxPerRequestPrice(resolved)*u*textRate)
+			cost = d.walletCostFromResolved(apiKey, resolved, maxPerRequestPrice(resolved)*u*textRate)
 		}
 		if d.billing != nil && req.AudioUnits > 0 {
 			if candidate := walletCostFromBreakdown(apiKey, d.billing.CalculateAudioCost(req.AudioMode, req.AudioUnits, groupAudioPriceConfigFromAPIKey(apiKey), textRate)); candidate > cost {
@@ -722,7 +731,7 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 			if resolved.Mode == BillingModeImage {
 				rate = imageRate
 			}
-			cost = d.walletCostFromUSD(apiKey, maxPerRequestPrice(resolved)*float64(units)*rate)
+			cost = d.walletCostFromResolved(apiKey, resolved, maxPerRequestPrice(resolved)*float64(units)*rate)
 		} else if req.Kind != InflightEstimatePerRequest {
 			cost = tokenCost()
 		}

@@ -238,7 +238,7 @@ func isExpectedGrokRealtimeCloseForDrain(err error, shutdownDraining bool) bool 
 // GrokVoice handles xAI Voice HTTP endpoints. endpoint is "tts", "stt", or "custom-voices".
 func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 	apiKey, ok := middleware2.GetAPIKeyFromContext(c)
-	if !ok || apiKey.Group == nil || apiKey.Group.Platform != service.PlatformGrok {
+	if !ok || apiKey.Group == nil || effectiveAPIKeyPlatform(c, apiKey) != service.PlatformGrok {
 		h.errorResponse(c, http.StatusNotFound, "not_found_error", "Voice API is not supported for this platform")
 		return
 	}
@@ -269,9 +269,28 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 		h.errorResponse(c, status, "invalid_request_error", message)
 		return
 	}
+	var pinnedVoiceAccountID int64
 	if endpoint == "tts" {
 		subject, _ := middleware2.GetAuthSubjectFromContext(c)
 		reqLog := requestLogger(c, "handler.openai_gateway.grok_voice", zap.String("endpoint", endpoint))
+		if h.customVoiceService != nil && subject.UserID > 0 {
+			if reqVoice := service.ExtractTTSVoiceID(body); reqVoice != "" {
+				resolvedVoice, voiceErr := h.customVoiceService.ResolveVoiceForUserTTS(c.Request.Context(), subject.UserID, reqVoice)
+				if voiceErr != nil {
+					reqLog.Error("grok_voice.custom_voice_lookup_failed", zap.Error(voiceErr))
+					h.errorResponse(c, http.StatusInternalServerError, "server_error", "Failed to validate custom voice")
+					return
+				}
+				if resolvedVoice.ForeignOwned {
+					h.errorResponse(c, http.StatusNotFound, "not_found_error", "Custom voice not found")
+					return
+				}
+				if resolvedVoice.Matched && resolvedVoice.Voice != nil {
+					body = service.ReplaceVoiceInTTSBody(body, resolvedVoice.Voice.UpstreamVoiceID)
+					pinnedVoiceAccountID = resolvedVoice.Voice.AccountID
+				}
+			}
+		}
 		// TTS bodies use {"input":"..."} (and variants). Normalize to chat messages so
 		// content moderation extractors see the spoken text.
 		auditBody := body
@@ -310,20 +329,31 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 	selectionModel := "grok-4.5"
 
 	for attempts := 0; attempts < 4; attempts++ {
-		selection, _, selectErr := h.gatewayService.SelectAccountWithSchedulerForCapability(
-			c.Request.Context(),
-			apiKey.GroupID,
-			"",
-			"",
-			selectionModel,
-			failed,
-			service.OpenAIUpstreamTransportHTTPSSE,
-			service.OpenAIEndpointCapabilityChatCompletions,
-			false,
-			false,
-			false,
-			service.PlatformGrok,
+		var (
+			selection *service.AccountSelectionResult
+			selectErr error
 		)
+		if pinnedVoiceAccountID > 0 {
+			if _, alreadyFailed := failed[pinnedVoiceAccountID]; alreadyFailed {
+				break
+			}
+			selection, selectErr = h.gatewayService.SelectPinnedAccountForCustomVoice(c.Request.Context(), apiKey.GroupID, pinnedVoiceAccountID, "")
+		} else {
+			selection, _, selectErr = h.gatewayService.SelectAccountWithSchedulerForCapability(
+				c.Request.Context(),
+				apiKey.GroupID,
+				"",
+				"",
+				selectionModel,
+				failed,
+				service.OpenAIUpstreamTransportHTTPSSE,
+				service.OpenAIEndpointCapabilityChatCompletions,
+				false,
+				false,
+				false,
+				service.PlatformGrok,
+			)
+		}
 		if selectErr != nil || selection == nil || selection.Account == nil {
 			if last != nil {
 				h.handleFailoverExhausted(c, last, false)

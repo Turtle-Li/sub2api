@@ -73,6 +73,15 @@ func registerUserAuthenticatedRoutes(
 			user.POST("/auth-identities/bind/start", h.User.StartIdentityBinding)
 			user.GET("/api-keys/:id/usage/daily", panelRateLimiter.Heavy(), h.Usage.GetMyAPIKeyDailyUsage)
 			user.GET("/platform-quotas", h.User.GetMyPlatformQuotas)
+			if h.OpenAIGateway != nil {
+				customVoices := user.Group("/custom-voices")
+				{
+					customVoices.GET("", h.OpenAIGateway.UserListCustomVoices)
+					customVoices.GET("/:voice_id", h.OpenAIGateway.UserGetCustomVoice)
+					customVoices.PATCH("/:voice_id", h.OpenAIGateway.UserUpdateCustomVoice)
+					customVoices.DELETE("/:voice_id", h.OpenAIGateway.UserDeleteCustomVoice)
+				}
+			}
 
 			// 通知邮箱管理
 			notifyEmail := user.Group("/notify-email")

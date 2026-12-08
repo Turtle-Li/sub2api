@@ -452,6 +452,9 @@ func RegisterGatewayRoutes(
 		gateway.GET("/videos/:request_id/content", videoContentHandler)
 
 		// xAI Voice APIs (Grok platform only): HTTP TTS/STT + Realtime WS.
+		// 统一多平台语音合成入口（/v1/audio/speech、/v1/tts）：
+		// 放开 Gemini、Grok、所有 OpenAI 兼容平台（含千问 DashScope 原生 TTS）以及跨平台 composite 聚合分组。
+		unifiedTTSHandler := unifiedTTSRouteHandler(h)
 		// Not part of the creation-center product surface — gateway relay only.
 		voiceHandler := func(endpoint string) gin.HandlerFunc {
 			return func(c *gin.Context) {
@@ -463,22 +466,14 @@ func RegisterGatewayRoutes(
 				h.OpenAIGateway.GrokVoice(c, endpoint)
 			}
 		}
-		gateway.POST("/tts", voiceHandler("tts"))
+		gateway.POST("/tts", unifiedTTSHandler)
 		gateway.POST("/stt", voiceHandler("stt"))
-		gateway.POST("/custom-voices", voiceHandler("custom-voices"))
-		customVoicePathHandler := func(c *gin.Context) {
-			if getGroupPlatform(c) != service.PlatformGrok {
-				service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
-				c.JSON(http.StatusNotFound, gin.H{"error": gin.H{"type": "not_found_error", "message": "Voice API is not supported for this platform"}})
-				return
-			}
-			h.OpenAIGateway.GrokVoice(c, grokCustomVoiceEndpoint(c))
-		}
-		gateway.GET("/custom-voices", voiceHandler("custom-voices"))
-		gateway.GET("/custom-voices/:voice_id/audio", customVoicePathHandler)
-		gateway.GET("/custom-voices/:voice_id", customVoicePathHandler)
-		gateway.PATCH("/custom-voices/:voice_id", customVoicePathHandler)
-		gateway.DELETE("/custom-voices/:voice_id", customVoicePathHandler)
+		gateway.POST("/custom-voices", unifiedCustomVoicesHandler(h, "create"))
+		gateway.GET("/custom-voices", unifiedCustomVoicesHandler(h, "list"))
+		gateway.GET("/custom-voices/:voice_id/audio", unifiedCustomVoicesHandler(h, "audio"))
+		gateway.GET("/custom-voices/:voice_id", unifiedCustomVoicesHandler(h, "get"))
+		gateway.PATCH("/custom-voices/:voice_id", unifiedCustomVoicesHandler(h, "update"))
+		gateway.DELETE("/custom-voices/:voice_id", unifiedCustomVoicesHandler(h, "delete"))
 		gateway.GET("/realtime", func(c *gin.Context) {
 			if getGroupPlatform(c) != service.PlatformGrok {
 				service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
@@ -503,16 +498,7 @@ func RegisterGatewayRoutes(
 			}
 			h.Gateway.XSearch(c)
 		})
-		// OpenAI 兼容语音合成接口（目前承载 Gemini TTS，后续可扩展其他平台）
-		audioSpeechHandler := func(c *gin.Context) {
-			if getGroupPlatform(c) != service.PlatformGemini {
-				service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
-				c.JSON(http.StatusNotFound, gin.H{"error": gin.H{"type": "not_found_error", "message": "Audio Speech API is not supported for this platform"}})
-				return
-			}
-			h.Gateway.GeminiOpenAIAudioSpeech(c)
-		}
-		gateway.POST("/audio/speech", audioSpeechHandler)
+		gateway.POST("/audio/speech", unifiedTTSHandler)
 	}
 
 	// Gemini 原生 API 兼容层（Gemini SDK/CLI 直连）
@@ -630,30 +616,16 @@ func RegisterGatewayRoutes(
 			h.OpenAIGateway.GrokVoice(c, endpoint)
 		}
 	}
-	rootRoute(http.MethodPost, "/tts", bodyLimit, rootVoiceHandler("tts"))
+	rootTTSHandler := unifiedTTSRouteHandler(h)
+	rootRoute(http.MethodPost, "/tts", bodyLimit, rootTTSHandler)
 	rootRoute(http.MethodPost, "/stt", bodyLimit, rootVoiceHandler("stt"))
-	rootRoute(http.MethodPost, "/audio/speech", bodyLimit, func(c *gin.Context) {
-		if getGroupPlatform(c) != service.PlatformGemini {
-			service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
-			c.JSON(http.StatusNotFound, gin.H{"error": gin.H{"type": "not_found_error", "message": "Audio Speech API is not supported for this platform"}})
-			return
-		}
-		h.Gateway.GeminiOpenAIAudioSpeech(c)
-	})
-	rootRoute(http.MethodPost, "/custom-voices", bodyLimit, rootVoiceHandler("custom-voices"))
-	rootCustomVoicePathHandler := func(c *gin.Context) {
-		if getGroupPlatform(c) != service.PlatformGrok {
-			service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
-			c.JSON(http.StatusNotFound, gin.H{"error": gin.H{"type": "not_found_error", "message": "Voice API is not supported for this platform"}})
-			return
-		}
-		h.OpenAIGateway.GrokVoice(c, grokCustomVoiceEndpoint(c))
-	}
-	rootRoute(http.MethodGet, "/custom-voices", bodyLimit, rootVoiceHandler("custom-voices"))
-	rootRoute(http.MethodGet, "/custom-voices/:voice_id/audio", bodyLimit, rootCustomVoicePathHandler)
-	rootRoute(http.MethodGet, "/custom-voices/:voice_id", bodyLimit, rootCustomVoicePathHandler)
-	rootRoute(http.MethodPatch, "/custom-voices/:voice_id", bodyLimit, rootCustomVoicePathHandler)
-	rootRoute(http.MethodDelete, "/custom-voices/:voice_id", bodyLimit, rootCustomVoicePathHandler)
+	rootRoute(http.MethodPost, "/audio/speech", bodyLimit, rootTTSHandler)
+	rootRoute(http.MethodPost, "/custom-voices", bodyLimit, unifiedCustomVoicesHandler(h, "create"))
+	rootRoute(http.MethodGet, "/custom-voices", bodyLimit, unifiedCustomVoicesHandler(h, "list"))
+	rootRoute(http.MethodGet, "/custom-voices/:voice_id/audio", bodyLimit, unifiedCustomVoicesHandler(h, "audio"))
+	rootRoute(http.MethodGet, "/custom-voices/:voice_id", bodyLimit, unifiedCustomVoicesHandler(h, "get"))
+	rootRoute(http.MethodPatch, "/custom-voices/:voice_id", bodyLimit, unifiedCustomVoicesHandler(h, "update"))
+	rootRoute(http.MethodDelete, "/custom-voices/:voice_id", bodyLimit, unifiedCustomVoicesHandler(h, "delete"))
 	rootRoute(http.MethodGet, "/realtime", bodyLimit, func(c *gin.Context) {
 		if getGroupPlatform(c) != service.PlatformGrok {
 			service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
@@ -1139,12 +1111,70 @@ func openAICompatibleCandidatePlatforms(candidates []string) []string {
 	return out
 }
 
+// unifiedTTSRouteHandler 为 /v1/audio/speech、/audio/speech、/v1/tts、/tts 提供
+// 统一的多平台语音合成路由，放开 Gemini、Grok、所有 OpenAI 兼容平台及跨平台 composite 分组。
+func unifiedTTSRouteHandler(h *handler.Handlers) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		platform := getGroupPlatform(c)
+		switch {
+		case platform == service.PlatformGemini:
+			h.Gateway.GeminiOpenAIAudioSpeech(c)
+		case platform == service.PlatformGrok:
+			h.OpenAIGateway.GrokVoice(c, "tts")
+		case isOpenAICompatibleGatewayFamilyPlatform(platform):
+			h.OpenAIGateway.AudioSpeech(c)
+		case platform == service.PlatformComposite:
+			if candidates, isPool := compositePoolCandidatePlatforms(c); isPool && isCompositeOpenAIFamilyPool(candidates) {
+				h.OpenAIGateway.AudioSpeech(c)
+				return
+			}
+			writeCompositeRouteAdmissionError(c, http.StatusBadRequest, "TTS model cannot be resolved to any supported platform in this composite group")
+		default:
+			service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
+			c.JSON(http.StatusNotFound, gin.H{"error": gin.H{"type": "not_found_error", "message": "Audio Speech API is not supported for this platform"}})
+		}
+	}
+}
+
+// unifiedCustomVoicesHandler 为 /v1/custom-voices* 与 /custom-voices* 提供统一的多用户隔离音色管理路由，
+// 支持 Grok、OpenAI 兼容网关族（含千问 DashScope 声音复刻）及跨平台 composite 分组。
+func unifiedCustomVoicesHandler(h *handler.Handlers, action string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		platform := getGroupPlatform(c)
+		supported := platform == service.PlatformGrok ||
+			isOpenAICompatibleGatewayFamilyPlatform(platform) ||
+			platform == service.PlatformComposite
+		if !supported {
+			service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
+			c.JSON(http.StatusNotFound, gin.H{"error": gin.H{"type": "not_found_error", "message": "Voice API is not supported for this platform"}})
+			return
+		}
+		switch action {
+		case "create":
+			h.OpenAIGateway.CustomVoicesCreate(c)
+		case "list":
+			h.OpenAIGateway.CustomVoicesList(c)
+		case "get":
+			h.OpenAIGateway.CustomVoicesGet(c)
+		case "update":
+			h.OpenAIGateway.CustomVoicesUpdate(c)
+		case "delete":
+			h.OpenAIGateway.CustomVoicesDelete(c)
+		case "audio":
+			h.OpenAIGateway.CustomVoicesAudio(c)
+		default:
+			c.JSON(http.StatusNotFound, gin.H{"error": gin.H{"type": "not_found_error", "message": "Voice API is not supported for this platform"}})
+		}
+	}
+}
+
 // compositeRouteResolutionRequired 报告 composite 未解析的模型是否必须在入口拒绝：
-// 文本端点放行后会被 handler 的 detector 折叠成单平台或落到通用网关错发协议。
+// 文本与音频合成端点放行后会被 handler 的 detector 折叠成单平台或落到通用网关错发协议。
 func compositeRouteResolutionRequired(path string) bool {
 	return strings.Contains(path, "/messages") ||
 		strings.Contains(path, "/responses") ||
-		strings.Contains(path, "/chat/completions")
+		strings.Contains(path, "/chat/completions") ||
+		strings.Contains(path, "/audio/speech")
 }
 
 func compositeRouteEndpointForPath(path string) string {
