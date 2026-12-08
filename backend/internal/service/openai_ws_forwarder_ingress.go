@@ -2850,7 +2850,31 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				!errors.Is(relayErr, ErrOpenAIWSBareErrorSettleExpired) && !errors.Is(relayErr, ErrOpenAIWSCPRUnavailable) {
 				relayErr = ErrOpenAIWSClientGone
 			}
-			finishTurn(result, relayErr, true)
+			// Preserve completed turn sticky bindings (and healthy upstream conn when
+			// peer closed only after receiving the terminal frame) so a fast client
+			// reconnect with previous_response_id resolves to the owning account.
+			cleanPostTurnClose := relayErr == nil && result != nil && activeTurn.peerAt.IsZero()
+			if cleanPostTurnClose {
+				lastTurnClean = true
+			}
+			finishTurn(result, relayErr, !cleanPostTurnClose)
+			if relayErr == nil && result != nil && stateStore != nil {
+				responseID := strings.TrimSpace(result.ResponseID)
+				if responseID == "" && !strings.HasPrefix(strings.TrimSpace(result.RequestID), "ws-img-") {
+					responseID = strings.TrimSpace(result.RequestID)
+				}
+				connStillLive := pool.HasConn(account.ID, connID)
+				if responseID != "" {
+					ttl := s.openAIWSResponseStickyTTL()
+					logOpenAIWSBindResponseAccountWarn(groupID, account.ID, responseID, stateStore.BindResponseAccount(ctx, groupID, responseID, account.ID, ttl))
+					if connStillLive {
+						stateStore.BindResponseConn(responseID, connID, ttl)
+					}
+				}
+				if storeDisabled && sessionHash != "" && connStillLive {
+					stateStore.BindSessionConn(groupID, sessionHash, connID, s.openAIWSSessionStickyTTL())
+				}
+			}
 			return relayErr
 		}
 		var parentFailure *openAIWSIngressTurnError
