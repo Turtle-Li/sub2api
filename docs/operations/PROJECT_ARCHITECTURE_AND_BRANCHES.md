@@ -206,8 +206,8 @@ sub2api-src/
 | **Core 核心业务与其他未迁出模块**：API 代理网关、计费/订阅、用户/Team Workspace、Playground、`creative_canvas`、`model_trace`、`image_studio` / `video_studio` | 东京 Core（`sub2api-aws-candidate`；生图分发含上海节点） | `backend/`、`frontend/` | **仅需发布东京 Core** |
 
 ### 6.2 分支与多对话并行协作规范
-- **统一发布主干**：`fork/main`（`Turtle-Li/sub2api` 的 `main`）是唯一的生产构建与发布分支。
-- **开始与推送前必做**：由于常有多个并行对话同时开发，每次开始改动及 `git push fork HEAD:main` 前，务必先执行 `git fetch fork main`，以快进或干净 rebase 合并最新 `fork/main`，**严禁强推（force push）或丢弃其他对话已推送的提交**。
+- **发布分支铁律（强制）**：**严禁任何开发分支、特性分支或 worktree 分支直接发布到线上；只有 `main`（`fork/main`）分支允许作为线上发布分支。**
+- **发版前全量汇总本地 `main`（强制）**：在推送至 `fork/main` 或触发任何线上发布（东京 Core `sub2api-production-deploy.yml` / 硅谷 `sub2-ext`）前，除 `git fetch fork main` 外，**必须检查本地主工作区 `main`（`/Users/lijiayu/auto_work/sub2 api/sub2api-src`）上是否存在其他已提交但尚未推送的任务**，并将其全部合入 `main` 后统一校验发布；严禁只发布当前开发分支自己的任务而遗漏本地 `main` 已提交的其他任务，亦严禁强推（force push）或丢弃其他对话已推送的提交。
 - **独立模块边界约束**：`services/sub2-ext/go.mod` 严禁引入 `github.com/Wei-Shaw/sub2api`；两地通过 `/internal/v1/*` 与 `/ext-internal/v1/*`（HMAC 签名 + TLS 1.3 mTLS）通信。
 
 ### 6.3 硅谷 `sub2-ext` 发布 SOP（`ykkk-sv`）

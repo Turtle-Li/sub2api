@@ -12,9 +12,9 @@ import (
 )
 
 const (
-	canvasDirectorPolicySetting     = "canvas_director_model_policy"
-	canvasDirectorPolicyMaxGroups   = 128
-	canvasDirectorPolicyMaxModels   = 256
+	canvasDirectorPolicySetting   = "canvas_director_model_policy"
+	canvasDirectorPolicyMaxGroups = 128
+	canvasDirectorPolicyMaxModels = 256
 )
 
 // CanvasDirectorGroupRule configures which pay-as-you-go text models inside one
