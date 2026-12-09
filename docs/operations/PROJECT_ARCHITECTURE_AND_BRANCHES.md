@@ -14,9 +14,11 @@
 sub2api-src/
 ├── backend/                          # 东京 Core 主服务（Go / Gin / Ent / Wire）
 │   ├── cmd/server/                   # Core 入口、Wire 依赖注入、ext_bridge_e2e_fork_test.go 跨进程夹具
+│   ├── cmd/media-render/             # 无状态 FFmpeg 轻合成渲染服务入口（独立构建部署至硅谷 sub2-media-render，零 DB/Redis 依赖）
 │   ├── ent/                          # Ent schema 与生成代码（严禁手改；变更必须跑 make regen-check）
-│   ├── migrations/                   # Core PG 迁移（399 个受守卫文件；新二开迁移必须 fork_YYYYMMDDHHMM_*.sql）
+│   ├── migrations/                   # Core PG 迁移（受守卫文件；新二开迁移必须 fork_YYYYMMDDHHMM_*.sql）
 │   ├── internal/
+│   │   ├── canvasrender/             # 纯标准库 FFmpeg filter_complex/ASS 字幕/Logo 贴片/片尾卡/HMAC 签名引擎（Core 与 media-render 共用）
 │   │   ├── forkext/                  # Phase 0 抽离的二开注册表（workers / httproutes / paymentfulfillment）
 │   │   ├── config/                   # 含 internal_api 与 ext_bridge（bridge + webhook 双密钥独立校验）
 │   │   ├── pkg/internalrequest/      # Phase 0/1 共享字节级 HMAC 签名原语
@@ -44,6 +46,7 @@ sub2api-src/
 │   └── Dockerfile                    # 非 root (10001:10001)、GOMEMLIMIT=200MiB
 ├── deploy/
 │   ├── aws-candidate/                # 东京 AWS 生产 Caddy/Compose（严格受保护：Caddyfile / compose.proxy.yml 零改动）
+│   ├── media-render/                 # 硅谷无状态 FFmpeg 轻合成微服务 Dockerfile 与 Compose 模板（Alpine + FFmpeg + Noto CJK）
 │   ├── sub2-ext/                     # 硅谷编排（256m+512m）、东京 HAProxy 桥（:18079）、备份脚本、本地联调模板
 │   ├── sub2-worker/                  # Phase 4 WP4-1B：同区单副本 Core Worker Compose 示例与升级/回滚手册
 │   ├── sub2api-worker-release.sh     # 单副本 Worker 安全滚更、就绪检查、回滚、停机和状态
@@ -65,9 +68,9 @@ sub2api-src/
 
 | 节点 | 主机/别名 | 规格与现状 | 职责与绝对红线 |
 | --- | --- | --- | --- |
-| **东京应用主节点** | AWS Tokyo (`54.248.123.174`) | 蓝绿双槽（WP4-1B `gateway` 模式）+ 单副本 `sub2api-worker` + 宿主机 Caddy（实测 `sub2api-green` `gateway` ~89~116 MiB、`sub2api-worker` ~18 MiB、`sub2-int-bridge` ~17.5 MiB，宿主机 avail ~1,055~1,111 MiB） | 运行 Core 网关/计费/支付/鉴权（`gateway`）、同区单副本 `sub2api-worker`（仅 loopback `:18089`，零宿主机端口）、`ext_bridge` 应用层代理、独立 `sub2-int-bridge`（`172.20.0.250` / `96m`，公网 `:18079` TLS 1.3 mTLS 仅放行硅谷 `/32`，`option http-server-close` + systemd `sub2-int-bridge-route-sync.path` 毫秒级跟随 `/etc/sub2api-release-router/route.map` 做 `USR2` 热重载，并受限转发 `/api/daypass/automation/` 至 Daypass 上游）；**严禁修改 `deploy/aws-candidate/Caddyfile` 与 `compose.proxy.yml`** |
+| **东京应用主节点** | AWS Tokyo (`54.248.123.174`) | 蓝绿双槽（WP4-1B `gateway` 模式，当前活动槽 `sub2api-blue`）+ 单副本 `sub2api-worker` + 宿主机 Caddy（实测 `gateway` ~89~116 MiB、`sub2api-worker` ~18 MiB、`sub2-int-bridge` ~17.5 MiB，宿主机 avail ~1,055~1,111 MiB） | 运行 Core 网关/计费/支付/鉴权（`gateway`）、同区单副本 `sub2api-worker`（仅 loopback `:18089`，零宿主机端口）、`ext_bridge` 应用层代理、`gateway.canvas_export`（`mode: remote`，指向 `http://172.20.0.250:18092`）、独立 `sub2-int-bridge`（`172.20.0.250` / `96m`，内网 `:18090` 转发硅谷 `sub2-ext`、内网 `:18092` 注入 `X-Sub2-Edge-Target: media-render` 复用 TLS 1.3 mTLS 转发硅谷 `sub2-media-render`，公网 `:18079` TLS 1.3 mTLS 仅放行硅谷 `/32`，`option http-server-close` + systemd `sub2-int-bridge-route-sync.path` 毫秒级跟随 `/etc/sub2api-release-router/route.map` 做 `USR2` 热重载，并受限转发 `/api/daypass/automation/` 至 Daypass 上游）；**严禁修改 `deploy/aws-candidate/Caddyfile` 与 `compose.proxy.yml`** |
 | **东京独立数据库** | `srv-jp-sub2api-db` (`sub2api-db`) | 2 vCPU / 1.9 GiB RAM（avail ~1,055 MiB）/ 50G 盘剩 15G（70%） | 保持纯 Core 数据节点（已保留 19 表切流前全量 `pg_dump -Fc` 备份于 `/root/sub2ext-cutover-backups/`）；**绝不对硅谷开放 5432 / 6379** |
-| **硅谷扩展节点** | `srv-tencent-siliconvalley-2c4g` (`ykkk-sv`, `43.153.113.100`) | 2C4G（实测全栈 3 容器合计 **115.7 MiB**：`sub2-ext` 13.4 MiB + `sv-mtls-edge` 13.1 MiB + `sub2-ext-pg` 89.2 MiB，宿主机 avail **2,814 MiB**，到东京 RTT ~103.5 ms） | 运行 `sub2-ext`（256m / 0.75c / `GOMEMLIMIT=200MiB`）+ `sub2-ext-pg`（512m / 0.75c）+ `sv-mtls-edge`（96m HAProxy TLS 1.3 mTLS 边车 + 受限 Daypass 单目标持久化 NAT `sub2-ext-daypass-nat.service`）；公网仅放行 `:18090` 来源东京 `54.248.123.174/32` + 双向私有 CA 客户端证书强校验 |
+| **硅谷扩展节点** | `srv-tencent-siliconvalley-2c4g` (`ykkk-sv`, `43.153.113.100`) | 2C4G（实测 `sub2-ext` + `sv-mtls-edge` + `sub2-ext-pg` 合计 ~116 MiB；新增无状态 `sub2-media-render` 静息 **2.7 MiB** / 硬限 1.5c & 1280m，宿主机 avail **~2,600 MiB**，到东京 RTT ~103.5 ms） | 运行 `sub2-ext`（256m / 0.75c / `GOMEMLIMIT=200MiB`）+ `sub2-ext-pg`（512m / 0.75c）+ `sub2-media-render`（`/opt/sub2-media-render/`，非 root `10001:10001`、`read_only`、`tmpfs /tmp 768m`、1.5c/1280m、`pids_limit 128`、FFmpeg 6.1.2 + `Noto Sans CJK SC`、1 并发槽 + HMAC-SHA256 防重放、零公网端口、零 DB/Redis 访问）+ `sv-mtls-edge`（96m HAProxy TLS 1.3 mTLS 边车，按 `X-Sub2-Edge-Target` 分流 `sub2-ext` / `media-render` + 受限 Daypass 单目标持久化 NAT `sub2-ext-daypass-nat.service`）；公网仅放行 `:18090` 来源东京 `54.248.123.174/32` + 双向私有 CA 客户端证书强校验 |
 | **上海分发节点** | `deploy/shanghai-image-delivery` | 4C8G 独立节点 | 承载 Image Studio 独立分发与旧站/Daypass，保留现有边界 |
 
 ---
@@ -76,7 +79,7 @@ sub2api-src/
 
 ### 3.1 Remotes
 - `origin`：`https://github.com/Wei-Shaw/sub2api.git`（已合入上游 `v0.2.28` @ `aa5d53fe81`，见 [合并契约](UPSTREAM_V0228_20261208.md)）
-- `fork`：`Turtle-Li/sub2api`（个人主 fork，生产发布唯一主干；东京 Core 已于 2026-12-09 上线至 `b2a94b6905` / `v0.2.28`，保持 Phase 4 WP4-1B `sub2api-green` `gateway` + `sub2api-worker`，硅谷 `sub2-ext` 运行 `4f4bf864a0`）
+- `fork`：`Turtle-Li/sub2api`（个人主 fork，生产发布唯一主干；东京 Core 已于 2026-12-10 上线至 `f9a871bf0e` / `v0.2.28`，保持 Phase 4 WP4-1B `sub2api-blue` `gateway` + `sub2api-worker`，硅谷运行 `sub2-ext:4f4bf864a0` 与 `sub2-media-render:f9a871bf0e-amd64`）
 - `ranxi`：`ranxi2001/Sub2API`（参考源）
 
 ### 3.2 当前活跃本地 Worktrees 与分支
@@ -137,6 +140,7 @@ sub2api-src/
 | **WS & CI Hardening** | `07ec32a929`..`5f07a14638` | `fix(ws,ci,attachment_gateway): preserve Close ACK handshake, isolate upstream write from peer FIN, check detached deadline, and clear CI lint/integration checks` | 修复 3 处真实生产竞态（下行写出 `writeContext` 保护 Close ACK 握手、上游 `beginSend` 后写入隔离对端 FIN 竞态、`attachment_gateway` 独立计时器壁钟截止兜底）+ 清零 17 项 `golangci-lint` 与集成测试隔离；CI `#48012879832` **6/6 全绿**；Deploy `#48052708318` 验签镜像 `sub2api:auto-20261208-035024-5f07a146`（`d0eb0626d3c2`）上线东京 `sub2api-blue` ✅ |
 | **Main Rollup + Sticky Fix** | `8b3f12f7f5`..`18123ad9cf` | `merge(main): team optional slug + creative-canvas AI director models + main-only release rule + fast post-turn sticky bind fix` | 整合本地 `main` 全部已提交任务（团队可选 slug 含 `fork_202612081500_team_optional_slug.sql`、创意画布 AI 导演模型管理与分层选择器），固化“禁止开发分支直发线上、仅允许 `main` 发布”铁律，并根治客户端收到终态帧极快关闭时跳过 `BindResponseAccount` 的生产竞态；CI `#48060454824` **6/6 全绿**；Deploy `#48064113062` 验签镜像 `sub2api:auto-20261208-045820-18123ad9`（`63671241c4f9`）完成东京 `sub2api-green`（`v0.2.28`）+ `sub2api-worker` 上线（双 `route.map` 同步 `green 100`、公网与跨海探活全 200、7/7 任务 `running`、0 `ERROR`） ✅ |
 | **Unified TTS + Virtual Bundles** | `cd56726ad1`..`b2a94b6905` | `feat(tts,bundles): unify multi-platform audio speech / custom voices and add hierarchical virtual bundle groups with compact key picker` | 整合多平台统一 TTS 与多租户自定义音色（`fork_202612082115_user_custom_voices.sql` + `25ec62d120` 收口）以及分层虚拟集合分组（`fork_202612082030` / `2031`、4 套默认模板、可编辑客户端 `/v1/models` 过滤规则、Route Explain、三元解耦热路径，并将聚合分组与彩色能力徽章原生融入个人/团队分组选择器、移除多余卡片与裁剪开关）；CI `#48114343235` **6/6 全绿**；Deploy `#48118504217` 验签镜像 `sub2api:auto-20261208-093209-b2a94b69`（`0ded24922b7a`）完成东京 `sub2api-green`（`gateway`）+ `sub2api-worker` 蓝绿上线（双 `route.map` 同步 `green 100`、公网与跨海探活全 200、7/7 任务 `running`、0 `ERROR`）；线上已开启 `virtual_bundle_groups_enabled=true` 并以管理员专属测试态（`is_exclusive=true`，仅授权 `user_id=1`）发布 3 个简洁命名的聚合分组（`#52 视频创作`、`#53 多模态媒体`、`#54 全能对话`） ✅ |
+| **Creative Canvas V4 + Media Render** | `ba153f780c`..`f9a871bf0e` | `feat(creative-canvas): add latest-2-gen director defaults, M1 batch render, M2 Audio Studio TTS, and M3 decoupled remote FFmpeg assembly export` | 无限画布 V4 全套上线：AI 导演收口为各家族最新两代且 GPT 置顶默认、M1 真·一键全部生成（可暂停/续跑/重试失败）、M2 Audio Studio（零 Key TTS + 旁白绑定 + 6 首内置情绪 BGM + 上传音轨 + `BGMProviderRegistry` AI BGM 扩展槽，迁移 `fork_202612091200_canvas_audio_assets.sql`）、M3 轻合成导出 + 导演整片配方预填 + 顶栏瘦身（迁移 `fork_202612091500_canvas_export.sql`、`canvas_export_jobs` / `canvas_overlay_assets`）及 `cmd/media-render` 独立 FFmpeg 渲染服务；CI `#48375464142` **6/6 全绿**；Deploy `#48382772301` 验签镜像 `sub2api:auto-20261209-111603-f9a871bf`（`bfd2a74dc989`）上线东京 `sub2api-blue`（`gateway`）+ `sub2api-worker`（开启 `gateway.canvas_export.mode=remote`，指向 `http://172.20.0.250:18092`）；硅谷上线 `sub2-media-render:f9a871bf0e-amd64` 复用现有 `:18090` TLS 1.3 mTLS，跨海实测竖屏裁切+旁白+BGM 闪避+`Noto Sans CJK SC` 中文字幕+透明 Logo+1.5s 片尾卡 **3.16s** 出片 `205 KB` MP4、静息内存 `2.7 MiB` ✅ |
 
 *(最新变更后若新增提交，请直接追加到本表末尾并刷新 HEAD。)*
 
@@ -150,7 +154,7 @@ sub2api-src/
 | **`rewards`（含 75 卡藏卡）** | Phase 1b / Phase 3 | 迁出 12 表（165 行）+ 挑战码表 / 留 Core 5 张钱包账本表 | ✅ 已完成 | ✅ 12 表正反向迁移 + 丢 200 重放 + 409 撤销 E2E 全绿 | ✅ **已切流 `ext`**（12 表 165 行双次 SHA-256 校验通过；`policy-sync` & `users/lookup` 200 OK） | ✅ **Phase 3 WP3-2 已完成**（净减 6,646 行，移除 `CardCollectionService` Worker；仅留账本 3 管理路由 + 6 内部接口 + `RemoteCardDropSink`） |
 | **`channel_monitor_v3`** | Phase 1c / Phase 3 | 迁出 3 表（5 行） / 留 Core `group_probes` + 执行器 + `/mode` | ✅ 已完成 | ✅ 3 表正反向迁移 + N3-B1 + M3-2 双进程 E2E 全绿 | ✅ **已切流 `ext`**（3 表 5 行双次 SHA-256 校验通过；公网 `/status` & `/incidents` 200 OK） | ✅ **Phase 3 WP3-1 已完成**（净减 3,941 行；仅留探针执行器 + 4 同步接口 + Redis 快照消费 + `/mode`） |
 | **`shop`（自营商城）** | Phase 2 / Phase 3 | 迁出 4 表（90 行）；`payment_orders` / `users` / 审计 / 幂等留 Core | ✅ 已完成 | ✅ 4 表双向迁移 + 丢 bind 补绑 + 同步兜底 + Step-Up + Daypass 409 撤销 + 密文双向互通 E2E 全绿 | ✅ **已切流 `ext`**（4 表 90 行双次 SHA-256 校验通过；17/17 历史密文可解；Daypass 经受限 mTLS 200 OK） | ✅ **Phase 3 WP3-3 已完成**（净减 30,916 行，移除 4 个 Ent Schema、`ShopNotificationService` Worker 与 `internal/shopaction/`；仅留 6 内部接口 + 5 回调 + 下单/Step-Up/代理） |
-| **`creative_canvas`（无限画布）** | 暂缓 | — | ⏸️ **明确不动**（正在另一分支持续优化） | — | — | 保留在 Core |
+| **`creative_canvas`（无限画布 V4 + 独立 FFmpeg 渲染）** | 核心留 Core + 重渲染解耦至硅谷 | Core 留 `creative_canvases` / `canvas_audio_assets` / `canvas_export_jobs` / `canvas_overlay_assets`（COS 存音频/Logo/成片）；硅谷 `sub2-media-render` 完全无状态无库 | ✅ **已上线**（`sub2-media-render:f9a871bf0e-amd64` 复用现有 mTLS 边车） | ✅ CI `#48375464142` **6/6 全绿** + 硅谷跨海真机 HMAC 合成 3.16s 出片 `ffprobe` 校验通过 | ✅ **已于 2026-12-10 随 `main`（`f9a871bf0e`）完成东京 `sub2api-blue` + 硅谷 `sub2-media-render` 双端上线** | Core 仅做轻量元数据编排与 COS 读写，不安装也不运行 FFmpeg |
 | **`model_trace`** | 留 Core | — | 🔒 留在 Core（题库仅 931 KB、全耦 Core，迁出零减负） | — | — | 保留在 Core |
 | **`affiliate`（推广返佣）** | 上游原生 | — | 🔒 经核实为上游原生模块，保留在 Core | — | — | 保留在 Core |
 | **`image_studio` / `video_studio`** | 待后续评估 | — | ⏸️ 强耦计费与媒体结算（已有上海独立分发节点） | — | — | 保留在 Core |
@@ -206,7 +210,8 @@ sub2api-src/
 | **互动奖励（`rewards`）前端 / 主余额发放 / CSP / 掉卡投递**：游戏中心与图鉴前端、`bonus_credit` 主账本与 3 条账本管理路由、CSP 策略、`RemoteCardDropSink`、`/internal/v1/rewards/*` | 东京 Core（`sub2api-aws-candidate`） | `frontend/`、`backend/internal/service/rewards_ext_*`、`backend/internal/handler/rewards_internal.go`、`backend/internal/server/middleware/security_headers.go` | **必须发布东京 Core**（若涉及 CSP 等默认值，同时核查线上 `config.yaml` 是否显式覆盖） |
 | **渠道监控 V3（`channel_monitor_v3`）后端**：配置/分类/组件 3 表、状态页与故障聚合、快照生成 | 硅谷 `sub2-ext`（`ykkk-sv`） | `services/sub2-ext/internal/monitorv3/`、`services/sub2-ext/internal/migrations/` | **必须发布硅谷 `sub2-ext`** |
 | **渠道监控 V3 前端 / 探针执行 / 模式切换**：状态页前端、`group_probes` 探测、`/mode`、Redis 快照读取、`/internal/v1/monitor/v3/*` | 东京 Core（`sub2api-aws-candidate`） | `frontend/`、`backend/internal/server/routes/channel_monitor_v3.go`、`backend/internal/service/channel_monitor_v3*` | **必须发布东京 Core** |
-| **Core 核心业务与其他未迁出模块**：API 代理网关、计费/订阅、用户/Team Workspace、Playground、`creative_canvas`、`model_trace`、`image_studio` / `video_studio` | 东京 Core（`sub2api-aws-candidate`；生图分发含上海节点） | `backend/`、`frontend/` | **仅需发布东京 Core** |
+| **无限画布 FFmpeg 轻合成渲染器（`sub2-media-render`）**：多镜拼接/裁切、旁白+BGM 闪避混音、ASS 中文字幕烧录、Logo 贴片与片尾卡 | 硅谷 `sub2-media-render`（`ykkk-sv`，`/opt/sub2-media-render/`，经 `:18092` mTLS 边车） | `backend/cmd/media-render/`、`backend/internal/canvasrender/`、`deploy/media-render/` | **需重建硅谷 `sub2-media-render` 镜像**（若同步改了 `RenderPlan` 协议，再发东京 Core） |
+| **Core 核心业务与其他未迁出模块**：API 代理网关、计费/订阅、用户/Team Workspace、Playground、`creative_canvas`（编排/AI 导演/Audio Studio/导出任务元数据）、`model_trace`、`image_studio` / `video_studio` | 东京 Core（`sub2api-aws-candidate`；生图分发含上海节点） | `backend/`、`frontend/` | **仅需发布东京 Core** |
 
 ### 6.2 分支与多对话并行协作规范
 - **发布分支铁律（强制）**：**严禁任何开发分支、特性分支或 worktree 分支直接发布到线上；只有 `main`（`fork/main`）分支允许作为线上发布分支。**
