@@ -641,7 +641,7 @@ func sanitizeAudioTitle(title, kind string) string {
 		if r < 0x20 || r == 0x7f {
 			continue
 		}
-		b.WriteRune(r)
+		_, _ = b.WriteRune(r)
 		count++
 		if count >= AudioStudioMaxTitleRunes {
 			break

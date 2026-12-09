@@ -15,10 +15,6 @@ type CanvasDirectorModelGeneration struct {
 	Minor int
 }
 
-func (g CanvasDirectorModelGeneration) isZero() bool {
-	return g.Major == 0 && g.Minor == 0
-}
-
 func compareCanvasDirectorGenerationDesc(a, b CanvasDirectorModelGeneration) int {
 	if c := cmp.Compare(b.Major, a.Major); c != 0 {
 		return c

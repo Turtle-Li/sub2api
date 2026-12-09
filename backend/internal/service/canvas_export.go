@@ -40,7 +40,7 @@ var (
 	ErrCanvasExportBusy        = errors.New("您已有正在进行的合成导出任务，请等待当前任务完成后再提交")
 	ErrCanvasExportInvalid     = errors.New("导出配置无效，请至少选择一个已完成的视频镜头")
 	ErrCanvasExportAssetDenied = errors.New("所选视频、配音或 Logo 素材不可用或不属于当前账号")
-	ErrCanvasOverlayNotFound   = errors.New("Logo 贴片不存在或不可访问")
+	ErrCanvasOverlayNotFound   = errors.New("贴片 Logo 不存在或不可访问")
 	ErrCanvasOverlayLimit      = errors.New("最多保存 30 个 Logo / 图标素材，请删除旧素材后再上传")
 )
 
@@ -816,11 +816,12 @@ func (s *CanvasExportService) runExportJob(
 			return "", ErrCanvasOverlayNotFound
 		}
 		ext := "png"
-		if ov.MimeType == "image/webp" {
+		switch ov.MimeType {
+		case "image/webp":
 			ext = "webp"
-		} else if ov.MimeType == "image/jpeg" {
+		case "image/jpeg":
 			ext = "jpg"
-		} else if ov.MimeType == "image/svg+xml" {
+		case "image/svg+xml":
 			ext = "svg"
 		}
 		fname := fmt.Sprintf("overlay_%d.%s", len(stagedOverlays), ext)

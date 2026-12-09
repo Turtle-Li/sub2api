@@ -667,7 +667,7 @@ func (h *AudioStudioHandler) AssetContent(c *gin.Context) {
 		audioStudioErr(c, service.ErrAudioStorageUnavailable)
 		return
 	}
-	asset, rc, size, contentType, err := h.audioService.OpenAssetContent(c.Request.Context(), userID, strings.TrimSpace(c.Param("id")))
+	asset, rc, _, contentType, err := h.audioService.OpenAssetContent(c.Request.Context(), userID, strings.TrimSpace(c.Param("id")))
 	if err != nil {
 		audioStudioErr(c, err)
 		return
@@ -691,9 +691,6 @@ func (h *AudioStudioHandler) AssetContent(c *gin.Context) {
 	if int64(len(data)) > service.AudioStudioMaxGeneratedBytes {
 		response.Error(c, http.StatusBadGateway, "音频文件超出读取限制")
 		return
-	}
-	if size == 0 {
-		size = int64(len(data))
 	}
 	http.ServeContent(c.Writer, c.Request, asset.ID, asset.UpdatedAt, bytes.NewReader(data))
 }
@@ -803,9 +800,10 @@ func (h *AudioStudioHandler) discoverUserTTSModels(ctx context.Context, userID i
 			if g.SubscriptionType == service.SubscriptionTypeStandard {
 				prio -= 3
 			}
-			if provider == "qwen" {
+			switch provider {
+			case "qwen":
 				prio -= 2
-			} else if provider == "openai" {
+			case "openai":
 				prio -= 1
 			}
 			dedupeKey := fmt.Sprintf("%d:%s", g.ID, strings.ToLower(pm.Name))
@@ -939,7 +937,10 @@ func (h *AudioStudioHandler) ensureAudioStudioSessionKey(ctx context.Context, us
 
 	lockKey := fmt.Sprintf("audio-studio:key:%d:%d", userID, groupID)
 	muAny, _ := h.keyLocks.LoadOrStore(lockKey, &sync.Mutex{})
-	mu := muAny.(*sync.Mutex)
+	mu, ok := muAny.(*sync.Mutex)
+	if !ok {
+		return nil, errors.New("audio studio lock state invalid")
+	}
 	mu.Lock()
 	defer mu.Unlock()
 

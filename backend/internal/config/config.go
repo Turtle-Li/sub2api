@@ -1303,21 +1303,21 @@ type GatewayConfig struct {
 
 	OpenAIStandby OpenAIStandbyConfig `mapstructure:"openai_standby"`
 
-	VideoStudioUnifiedGroupID        int64  `mapstructure:"video_studio_unified_group_id"`
-	VideoStudioH3GroupID             int64  `mapstructure:"video_studio_h3_group_id"`
-	VideoStudioKlingGroupID          int64  `mapstructure:"video_studio_kling_group_id"`
-	VideoStudioShareConfiguredGroups bool   `mapstructure:"video_studio_share_configured_groups"`
-	VideoStudioMuseGroupID           int64  `mapstructure:"video_studio_muse_group_id"`
-	VideoStudioEnabled               bool   `mapstructure:"video_studio_enabled"`
+	VideoStudioUnifiedGroupID        int64              `mapstructure:"video_studio_unified_group_id"`
+	VideoStudioH3GroupID             int64              `mapstructure:"video_studio_h3_group_id"`
+	VideoStudioKlingGroupID          int64              `mapstructure:"video_studio_kling_group_id"`
+	VideoStudioShareConfiguredGroups bool               `mapstructure:"video_studio_share_configured_groups"`
+	VideoStudioMuseGroupID           int64              `mapstructure:"video_studio_muse_group_id"`
+	VideoStudioEnabled               bool               `mapstructure:"video_studio_enabled"`
 	CreativeCanvasEnabled            bool               `mapstructure:"creative_canvas_enabled"`
 	CanvasExport                     CanvasExportConfig `mapstructure:"canvas_export"`
 	PlaygroundEnabled                bool               `mapstructure:"playground_enabled"`
-	GoodPutVideoPublicGroupID        int64  `mapstructure:"goodput_video_public_group_id"`
-	GoodPutVideoWanGroupID           int64  `mapstructure:"goodput_video_wan_group_id"`
-	GoodPutVideoWanEnabled           bool   `mapstructure:"goodput_video_wan_enabled"`
-	WorkBuddyVideoBaseURL            string `mapstructure:"workbuddy_video_base_url"`
-	WorkBuddyVideoPreferH3           bool   `mapstructure:"workbuddy_video_prefer_h3"`
-	WorkBuddyVideoKlingEnabled       bool   `mapstructure:"workbuddy_video_kling_enabled"`
+	GoodPutVideoPublicGroupID        int64              `mapstructure:"goodput_video_public_group_id"`
+	GoodPutVideoWanGroupID           int64              `mapstructure:"goodput_video_wan_group_id"`
+	GoodPutVideoWanEnabled           bool               `mapstructure:"goodput_video_wan_enabled"`
+	WorkBuddyVideoBaseURL            string             `mapstructure:"workbuddy_video_base_url"`
+	WorkBuddyVideoPreferH3           bool               `mapstructure:"workbuddy_video_prefer_h3"`
+	WorkBuddyVideoKlingEnabled       bool               `mapstructure:"workbuddy_video_kling_enabled"`
 
 	// MinOutputTokens is the minimum max_output_tokens used when
 	// converting Chat Completions or Anthropic requests to Responses.

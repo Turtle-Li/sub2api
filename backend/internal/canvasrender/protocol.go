@@ -144,9 +144,9 @@ func SafeRelFile(name string) (string, error) {
 func SignPayload(secret string, ts time.Time, specBytes []byte) (timestamp string, signature string) {
 	timestamp = strconv.FormatInt(ts.UTC().Unix(), 10)
 	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(timestamp))
-	mac.Write([]byte("."))
-	mac.Write(specBytes)
+	_, _ = mac.Write([]byte(timestamp))
+	_, _ = mac.Write([]byte("."))
+	_, _ = mac.Write(specBytes)
 	return timestamp, hex.EncodeToString(mac.Sum(nil))
 }
 
@@ -346,9 +346,9 @@ func synthesizeAmbientWAV(info PresetBGMInfo) []byte {
 	dataSize := uint32(totalSamples * channels * (bitsPerSample / 8))
 
 	buf := bytes.NewBuffer(make([]byte, 0, 44+int(dataSize)))
-	buf.WriteString("RIFF")
+	_, _ = buf.WriteString("RIFF")
 	_ = binary.Write(buf, binary.LittleEndian, uint32(36+dataSize))
-	buf.WriteString("WAVEfmt ")
+	_, _ = buf.WriteString("WAVEfmt ")
 	_ = binary.Write(buf, binary.LittleEndian, uint32(16))
 	_ = binary.Write(buf, binary.LittleEndian, uint16(1))
 	_ = binary.Write(buf, binary.LittleEndian, uint16(channels))
@@ -356,7 +356,7 @@ func synthesizeAmbientWAV(info PresetBGMInfo) []byte {
 	_ = binary.Write(buf, binary.LittleEndian, uint32(sampleRate*channels*(bitsPerSample/8)))
 	_ = binary.Write(buf, binary.LittleEndian, uint16(channels*(bitsPerSample/8)))
 	_ = binary.Write(buf, binary.LittleEndian, uint16(bitsPerSample))
-	buf.WriteString("data")
+	_, _ = buf.WriteString("data")
 	_ = binary.Write(buf, binary.LittleEndian, dataSize)
 
 	durSec := float64(info.DurationMS) / 1000.0

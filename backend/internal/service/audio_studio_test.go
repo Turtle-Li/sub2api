@@ -20,10 +20,10 @@ func buildTestWAV(durationSec int, sampleRate uint32) []byte {
 	dataSize := byteRate * uint32(durationSec)
 
 	buf := &bytes.Buffer{}
-	buf.WriteString("RIFF")
+	_, _ = buf.WriteString("RIFF")
 	_ = binary.Write(buf, binary.LittleEndian, uint32(36+dataSize))
-	buf.WriteString("WAVE")
-	buf.WriteString("fmt ")
+	_, _ = buf.WriteString("WAVE")
+	_, _ = buf.WriteString("fmt ")
 	_ = binary.Write(buf, binary.LittleEndian, uint32(16))
 	_ = binary.Write(buf, binary.LittleEndian, uint16(1)) // PCM
 	_ = binary.Write(buf, binary.LittleEndian, channels)
@@ -31,9 +31,9 @@ func buildTestWAV(durationSec int, sampleRate uint32) []byte {
 	_ = binary.Write(buf, binary.LittleEndian, byteRate)
 	_ = binary.Write(buf, binary.LittleEndian, blockAlign)
 	_ = binary.Write(buf, binary.LittleEndian, bitsPerSample)
-	buf.WriteString("data")
+	_, _ = buf.WriteString("data")
 	_ = binary.Write(buf, binary.LittleEndian, dataSize)
-	buf.Write(make([]byte, dataSize))
+	_, _ = buf.Write(make([]byte, dataSize))
 	return buf.Bytes()
 }
 

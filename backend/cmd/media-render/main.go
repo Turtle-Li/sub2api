@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -157,7 +156,14 @@ func (s *renderServer) handleRender(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "invalid file name", http.StatusBadRequest)
 				return
 			}
-			dst, createErr := os.OpenFile(filepath.Join(workDir, rel), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+			workRoot, rootErr := os.OpenRoot(workDir)
+			if rootErr != nil {
+				_ = part.Close()
+				http.Error(w, "failed opening temp dir", http.StatusInternalServerError)
+				return
+			}
+			dst, createErr := workRoot.OpenFile(rel, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+			_ = workRoot.Close()
 			if createErr != nil {
 				_ = part.Close()
 				http.Error(w, "failed writing temp asset", http.StatusInternalServerError)

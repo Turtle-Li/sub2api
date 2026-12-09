@@ -143,9 +143,9 @@ func makeMinimalWAV(seconds int) []byte {
 	byteRate := sampleRate * 2
 	dataSize := byteRate * uint32(seconds)
 	buf := &bytes.Buffer{}
-	buf.WriteString("RIFF")
+	_, _ = buf.WriteString("RIFF")
 	_ = binary.Write(buf, binary.LittleEndian, uint32(36+dataSize))
-	buf.WriteString("WAVEfmt ")
+	_, _ = buf.WriteString("WAVEfmt ")
 	_ = binary.Write(buf, binary.LittleEndian, uint32(16))
 	_ = binary.Write(buf, binary.LittleEndian, uint16(1))
 	_ = binary.Write(buf, binary.LittleEndian, uint16(1))
@@ -153,9 +153,9 @@ func makeMinimalWAV(seconds int) []byte {
 	_ = binary.Write(buf, binary.LittleEndian, byteRate)
 	_ = binary.Write(buf, binary.LittleEndian, uint16(2))
 	_ = binary.Write(buf, binary.LittleEndian, uint16(16))
-	buf.WriteString("data")
+	_, _ = buf.WriteString("data")
 	_ = binary.Write(buf, binary.LittleEndian, dataSize)
-	buf.Write(make([]byte, dataSize))
+	_, _ = buf.Write(make([]byte, dataSize))
 	return buf.Bytes()
 }
 
