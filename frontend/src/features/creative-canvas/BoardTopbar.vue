@@ -281,17 +281,38 @@
         </button>
 
         <button
+          v-if="(draftCount ?? 0) > 0"
+          type="button"
+          class="cc-btn cc-desktop-only cc-topbar-batch-btn"
+          :class="{ 'is-active': batchRunning }"
+          :disabled="busy"
+          title="统一选择视频模型与实时报价，一键批量生成多个分镜"
+          @click="emit('openBatchQueue')"
+        >
+          <span>{{ batchRunning ? '批量生成中…' : '批量生成' }}</span>
+          <span v-if="(draftCount ?? 0) > 1" class="cc-boards-count">{{ draftCount }}</span>
+        </button>
+
+        <button
+          v-if="(draftCount ?? 0) > 0"
+          type="button"
+          class="cc-btn cc-desktop-only"
+          :disabled="busy"
+          title="为分镜旁白一键批量生成 TTS 配音（支持系统音色与我的克隆音色）"
+          @click="emit('openBatchVoiceover')"
+        >
+          批量配音
+        </button>
+
+        <button
           v-if="(completedShotCount ?? 0) > 0"
           type="button"
-          class="cc-btn cc-desktop-only cc-topbar-reel-btn cc-reel-trigger"
+          class="cc-btn is-primary cc-desktop-only cc-export-trigger"
           :disabled="busy"
-          title="按续镜链路连续播放已完成成片"
-          @click="emit('openReel')"
+          title="串片调序、BGM 混音、自动字幕、Logo 贴片并异步导出 MP4 成片"
+          @click="emit('openExportDrawer')"
         >
-          <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true">
-            <path d="M4 3.2 12.8 8 4 12.8V3.2Z" />
-          </svg>
-          <span>串片连播</span>
+          <span>合成导出</span>
           <span v-if="(completedShotCount ?? 0) > 1" class="cc-boards-count">{{ completedShotCount }}</span>
         </button>
 
@@ -402,8 +423,17 @@
             <button type="button" role="menuitem" class="cc-more-item" :disabled="busy" @click="moreOpen = false; emit('autoLayout')">
               一键整理布局
             </button>
-            <button v-if="(completedShotCount ?? 0) > 0" type="button" role="menuitem" class="cc-more-item cc-more-reel-compact" :disabled="busy" @click="moreOpen = false; emit('openReel')">
+            <button v-if="(draftCount ?? 0) > 0" type="button" role="menuitem" class="cc-more-item" :disabled="busy" @click="moreOpen = false; emit('openBatchQueue')">
+              {{ batchRunning ? '查看批量生成队列…' : `一键批量生成 (${draftCount} 镜)` }}
+            </button>
+            <button v-if="(draftCount ?? 0) > 0" type="button" role="menuitem" class="cc-more-item" :disabled="busy" @click="moreOpen = false; emit('openBatchVoiceover')">
+              批量生成配音 (TTS)…
+            </button>
+            <button v-if="(completedShotCount ?? 0) > 0" type="button" role="menuitem" class="cc-more-item" :disabled="busy" @click="moreOpen = false; emit('openReel')">
               串片连播 ({{ completedShotCount }} 镜)
+            </button>
+            <button v-if="(completedShotCount ?? 0) > 0" type="button" role="menuitem" class="cc-more-item" :disabled="busy" @click="moreOpen = false; emit('openExportDrawer')">
+              轻合成与导出 MP4…
             </button>
             <button type="button" role="menuitem" class="cc-more-item" :disabled="busy" @click="moreOpen = false; emit('openImport', 'image')">
               导入生图原图…
@@ -482,6 +512,8 @@ const props = withDefaults(defineProps<{
   createDraftLabel?: string
   canCompare: boolean
   completedShotCount?: number
+  draftCount?: number
+  batchRunning?: boolean
   searchableNodes?: readonly SearchableNodeEntry[]
 }>(), {
   saving: false,
@@ -493,6 +525,8 @@ const props = withDefaults(defineProps<{
   directorOpen: false,
   createDraftLabel: '+ 续接下一镜',
   completedShotCount: 0,
+  draftCount: 0,
+  batchRunning: false,
   searchableNodes: () => [],
 })
 
@@ -505,7 +539,10 @@ const emit = defineEmits<{
   addNote: []
   addGroup: []
   autoLayout: []
+  openBatchQueue: []
+  openBatchVoiceover: []
   openReel: []
+  openExportDrawer: []
   toggleDirector: []
   createDraft: []
   addRootDraft: []

@@ -97,7 +97,7 @@ func TestCanvasDirectorPatchRejectsInvalidOperations(t *testing.T) {
 		{"no revision", func(q *CanvasDirectorPatchRequest) { q.Revision = 0 }, ErrCanvasInvalid},
 		{"omitted version", func(q *CanvasDirectorPatchRequest) { q.GraphVersion = 0 }, ErrCanvasConflict},
 		{"old version", func(q *CanvasDirectorPatchRequest) { q.GraphVersion = 2 }, ErrCanvasConflict},
-		{"unknown version", func(q *CanvasDirectorPatchRequest) { q.GraphVersion = 4 }, ErrCanvasInvalid},
+		{"unknown version", func(q *CanvasDirectorPatchRequest) { q.GraphVersion = CanvasAudioVersion + 1 }, ErrCanvasInvalid},
 		{"no operations", func(q *CanvasDirectorPatchRequest) { q.Updates, q.AddAnchors, q.AppendShots = nil, nil, nil }, ErrCanvasInvalid},
 		{"too many updates", func(q *CanvasDirectorPatchRequest) { q.Updates = make([]CanvasDirectorNodeUpdate, 33) }, ErrCanvasInvalid},
 		{"too many anchors", func(q *CanvasDirectorPatchRequest) { q.AddAnchors = make([]CanvasDirectorAddAnchor, 7) }, ErrCanvasInvalid},

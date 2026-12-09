@@ -149,7 +149,7 @@ func TestCanvasGraphVersionProtectsFieldsAndAffectedDrafts(t *testing.T) {
 	require.Equal(t, CanvasExtensionVersion, doc.RequiredGraphVersion())
 	require.ErrorIs(t, CheckCanvasGraphVersion(CanvasContinuationVersion, doc.RequiredGraphVersion()), ErrCanvasConflict)
 	require.NoError(t, CheckCanvasGraphVersion(CanvasExtensionVersion, doc.RequiredGraphVersion()))
-	for _, invalid := range []int{-1, CanvasExtensionVersion + 1} {
+	for _, invalid := range []int{-1, CanvasAudioVersion + 1} {
 		require.ErrorIs(t, CheckCanvasGraphVersion(invalid, doc.RequiredGraphVersion()), ErrCanvasInvalid)
 	}
 	lineage, err := doc.ValidatedLineage()
@@ -167,6 +167,18 @@ func TestCanvasGraphVersionProtectsFieldsAndAffectedDrafts(t *testing.T) {
 		require.NoError(t, styled.Validate())
 		require.Equal(t, CanvasExtensionVersion, styled.RequiredGraphVersion())
 	}
+
+	audioDraft := CanvasNode{ID: uuid.NewString(), Kind: "video-draft", Narration: "雨夜中侦探收起怀表", VoiceoverAudioID: uuid.NewString()}
+	v4Doc := CanvasDocument{Viewport: CanvasViewport{Zoom: 1}, Nodes: []CanvasNode{audioDraft}, Edges: []CanvasEdge{}}
+	require.NoError(t, v4Doc.Validate())
+	require.Equal(t, CanvasAudioVersion, v4Doc.RequiredGraphVersion())
+	require.ErrorIs(t, CheckCanvasGraphVersion(CanvasExtensionVersion, v4Doc.RequiredGraphVersion()), ErrCanvasConflict)
+	require.NoError(t, CheckCanvasGraphVersion(CanvasAudioVersion, v4Doc.RequiredGraphVersion()))
+
+	badNoteNarration := CanvasDocument{Viewport: CanvasViewport{Zoom: 1}, Nodes: []CanvasNode{{ID: uuid.NewString(), Kind: "note", Narration: "不可附带旁白"}}, Edges: []CanvasEdge{}}
+	require.ErrorIs(t, badNoteNarration.Validate(), ErrCanvasInvalid)
+	badAudioID := CanvasDocument{Viewport: CanvasViewport{Zoom: 1}, Nodes: []CanvasNode{{ID: uuid.NewString(), Kind: "video-draft", VoiceoverAudioID: "not-a-uuid"}}, Edges: []CanvasEdge{}}
+	require.ErrorIs(t, badAudioID.Validate(), ErrCanvasInvalid)
 }
 
 func TestCanvasPreviewEdgesUseProjectedIndicesAndRespectCap(t *testing.T) {

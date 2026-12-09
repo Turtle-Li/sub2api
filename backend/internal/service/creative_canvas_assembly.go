@@ -1,0 +1,261 @@
+package service
+
+import (
+	"math"
+	"strings"
+)
+
+const (
+	CanvasAssemblyMaxClips        = 16
+	CanvasAssemblyMaxOverlays     = 3
+	CanvasAssemblyMaxSubtitleCues = 120
+	CanvasAssemblyMaxDurationMS   = 180_000 // 180s hard cap
+)
+
+type CanvasAssemblyClip struct {
+	NodeID           string  `json:"node_id"`
+	TakeID           string  `json:"take_id,omitempty"`
+	VideoID          string  `json:"video_id,omitempty"`
+	Enabled          bool    `json:"enabled"`
+	TrimStartMS      int     `json:"trim_start_ms,omitempty"`
+	TrimEndMS        int     `json:"trim_end_ms,omitempty"`
+	VideoVolume      float64 `json:"video_volume"`
+	Transition       string  `json:"transition,omitempty"` // "none" | "fade"
+	TransitionMS     int     `json:"transition_ms,omitempty"`
+	VoiceoverAudioID string  `json:"voiceover_audio_id,omitempty"`
+	VoiceoverVolume  float64 `json:"voiceover_volume,omitempty"`
+}
+
+type CanvasAssemblyBGM struct {
+	AudioID   string  `json:"audio_id,omitempty"`
+	PresetID  string  `json:"preset_id,omitempty"`
+	Prompt    string  `json:"prompt,omitempty"`
+	Volume    float64 `json:"volume"`
+	FadeInMS  int     `json:"fade_in_ms,omitempty"`
+	FadeOutMS int     `json:"fade_out_ms,omitempty"`
+	Loop      bool    `json:"loop"`
+	Ducking   bool    `json:"ducking"`
+}
+
+type CanvasSubtitleCue struct {
+	StartMS int    `json:"start_ms"`
+	EndMS   int    `json:"end_ms"`
+	Text    string `json:"text"`
+}
+
+type CanvasAssemblySubtitles struct {
+	Enabled bool                `json:"enabled"`
+	Style   string              `json:"style,omitempty"` // "cinematic" | "outline" | "pill" | "bold_short"
+	Cues    []CanvasSubtitleCue `json:"cues,omitempty"`
+}
+
+type CanvasAssemblyOverlay struct {
+	OverlayID  string  `json:"overlay_id"`
+	Position   string  `json:"position"` // "top-left" | "top-right" | "bottom-left" | "bottom-right" | "center"
+	MarginPct  float64 `json:"margin_pct,omitempty"`
+	ScalePct   float64 `json:"scale_pct"`
+	Opacity    float64 `json:"opacity"`
+	Timing     string  `json:"timing"` // "all" | "intro" | "outro" | "custom"
+	StartMS    int     `json:"start_ms,omitempty"`
+	EndMS      int     `json:"end_ms,omitempty"`
+	DurationMS int     `json:"duration_ms,omitempty"`
+}
+
+type CanvasAssemblyOutroCard struct {
+	Enabled    bool   `json:"enabled"`
+	Title      string `json:"title,omitempty"`
+	Subtitle   string `json:"subtitle,omitempty"`
+	OverlayID  string `json:"overlay_id,omitempty"`
+	DurationMS int    `json:"duration_ms,omitempty"`
+	BgColor    string `json:"bg_color,omitempty"`
+}
+
+// CanvasAssemblySpec stores lightweight non-binary assembly preferences inside CanvasDocument.
+type CanvasAssemblySpec struct {
+	AspectRatio string                   `json:"aspect_ratio,omitempty"` // "16:9" | "9:16" | "1:1"
+	Resolution  string                   `json:"resolution,omitempty"`   // "720p" | "1080p"
+	FitMode     string                   `json:"fit_mode,omitempty"`     // "cover" | "contain"
+	Clips       []CanvasAssemblyClip     `json:"clips,omitempty"`
+	BGM         *CanvasAssemblyBGM       `json:"bgm,omitempty"`
+	Subtitles   *CanvasAssemblySubtitles `json:"subtitles,omitempty"`
+	Overlays    []CanvasAssemblyOverlay  `json:"overlays,omitempty"`
+	OutroCard   *CanvasAssemblyOutroCard `json:"outro_card,omitempty"`
+}
+
+func validCanvasUnitFloat(v, minVal, maxVal float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= minVal && v <= maxVal
+}
+
+func (a *CanvasAssemblySpec) Validate() error {
+	if a == nil {
+		return nil
+	}
+	switch a.AspectRatio {
+	case "", "16:9", "9:16", "1:1":
+	default:
+		return ErrCanvasInvalid
+	}
+	switch a.Resolution {
+	case "", "720p", "1080p":
+	default:
+		return ErrCanvasInvalid
+	}
+	switch a.FitMode {
+	case "", "cover", "contain":
+	default:
+		return ErrCanvasInvalid
+	}
+	if len(a.Clips) > CanvasAssemblyMaxClips {
+		return ErrCanvasInvalid
+	}
+	for _, c := range a.Clips {
+		if c.NodeID != "" && !CanvasID(c.NodeID) {
+			return ErrCanvasInvalid
+		}
+		if c.TakeID != "" && !CanvasID(c.TakeID) {
+			return ErrCanvasInvalid
+		}
+		if c.VideoID != "" && !CanvasID(c.VideoID) {
+			return ErrCanvasInvalid
+		}
+		if c.VoiceoverAudioID != "" && !CanvasID(c.VoiceoverAudioID) {
+			return ErrCanvasInvalid
+		}
+		if c.TrimStartMS < 0 || c.TrimEndMS < 0 || (c.TrimEndMS > 0 && c.TrimEndMS <= c.TrimStartMS) {
+			return ErrCanvasInvalid
+		}
+		if !validCanvasUnitFloat(c.VideoVolume, 0, 2) || !validCanvasUnitFloat(c.VoiceoverVolume, 0, 2) {
+			return ErrCanvasInvalid
+		}
+		switch c.Transition {
+		case "", "none", "fade":
+		default:
+			return ErrCanvasInvalid
+		}
+		if c.TransitionMS < 0 || c.TransitionMS > 2000 {
+			return ErrCanvasInvalid
+		}
+	}
+	if a.BGM != nil {
+		if a.BGM.AudioID != "" && !CanvasID(a.BGM.AudioID) {
+			return ErrCanvasInvalid
+		}
+		if a.BGM.PresetID != "" && !canvasSegment.MatchString(a.BGM.PresetID) {
+			return ErrCanvasInvalid
+		}
+		if !canvasText(a.BGM.Prompt, 500) {
+			return ErrCanvasInvalid
+		}
+		if !validCanvasUnitFloat(a.BGM.Volume, 0, 1.5) || a.BGM.FadeInMS < 0 || a.BGM.FadeInMS > 10000 || a.BGM.FadeOutMS < 0 || a.BGM.FadeOutMS > 10000 {
+			return ErrCanvasInvalid
+		}
+	}
+	if a.Subtitles != nil {
+		switch a.Subtitles.Style {
+		case "", "cinematic", "outline", "pill", "bold_short":
+		default:
+			return ErrCanvasInvalid
+		}
+		if len(a.Subtitles.Cues) > CanvasAssemblyMaxSubtitleCues {
+			return ErrCanvasInvalid
+		}
+		for _, cue := range a.Subtitles.Cues {
+			if cue.StartMS < 0 || cue.EndMS <= cue.StartMS || cue.EndMS > CanvasAssemblyMaxDurationMS+10_000 {
+				return ErrCanvasInvalid
+			}
+			if !canvasText(cue.Text, 240) {
+				return ErrCanvasInvalid
+			}
+		}
+	}
+	if len(a.Overlays) > CanvasAssemblyMaxOverlays {
+		return ErrCanvasInvalid
+	}
+	for _, ov := range a.Overlays {
+		if !CanvasID(ov.OverlayID) {
+			return ErrCanvasInvalid
+		}
+		switch ov.Position {
+		case "top-left", "top-right", "bottom-left", "bottom-right", "center":
+		default:
+			return ErrCanvasInvalid
+		}
+		if !validCanvasUnitFloat(ov.MarginPct, 0, 20) || !validCanvasUnitFloat(ov.ScalePct, 4, 50) || !validCanvasUnitFloat(ov.Opacity, 0.05, 1.0) {
+			return ErrCanvasInvalid
+		}
+		switch ov.Timing {
+		case "", "all", "intro", "outro", "custom":
+		default:
+			return ErrCanvasInvalid
+		}
+		if ov.StartMS < 0 || ov.EndMS < 0 || ov.DurationMS < 0 || ov.DurationMS > CanvasAssemblyMaxDurationMS {
+			return ErrCanvasInvalid
+		}
+	}
+	if a.OutroCard != nil {
+		if a.OutroCard.OverlayID != "" && !CanvasID(a.OutroCard.OverlayID) {
+			return ErrCanvasInvalid
+		}
+		if !canvasText(a.OutroCard.Title, 80) || !canvasText(a.OutroCard.Subtitle, 140) {
+			return ErrCanvasInvalid
+		}
+		if a.OutroCard.DurationMS < 0 || a.OutroCard.DurationMS > 5000 {
+			return ErrCanvasInvalid
+		}
+		if bg := strings.TrimSpace(a.OutroCard.BgColor); bg != "" && !validHexColor(bg) {
+			return ErrCanvasInvalid
+		}
+	}
+	return nil
+}
+
+func validHexColor(s string) bool {
+	if len(s) != 7 || s[0] != '#' {
+		return false
+	}
+	for i := 1; i < 7; i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+// mergeCanvasAssembly keeps any user-configured fields in base and fills only missing defaults from incoming.
+func mergeCanvasAssembly(base, incoming *CanvasAssemblySpec) *CanvasAssemblySpec {
+	if incoming == nil {
+		return base
+	}
+	if base == nil {
+		cp := *incoming
+		return &cp
+	}
+	out := *base
+	if out.AspectRatio == "" {
+		out.AspectRatio = incoming.AspectRatio
+	}
+	if out.Resolution == "" {
+		out.Resolution = incoming.Resolution
+	}
+	if out.FitMode == "" {
+		out.FitMode = incoming.FitMode
+	}
+	if out.BGM == nil && incoming.BGM != nil {
+		bgm := *incoming.BGM
+		out.BGM = &bgm
+	} else if out.BGM != nil && incoming.BGM != nil && strings.TrimSpace(out.BGM.Prompt) == "" && strings.TrimSpace(incoming.BGM.Prompt) != "" {
+		bgm := *out.BGM
+		bgm.Prompt = incoming.BGM.Prompt
+		out.BGM = &bgm
+	}
+	if out.Subtitles == nil && incoming.Subtitles != nil {
+		sub := *incoming.Subtitles
+		out.Subtitles = &sub
+	}
+	if out.OutroCard == nil && incoming.OutroCard != nil {
+		card := *incoming.OutroCard
+		out.OutroCard = &card
+	}
+	return &out
+}

@@ -196,11 +196,20 @@ describe('CanvasDirectorDock & useCanvasDirector flow', () => {
 
     expect(applyStoryboardSpy).toHaveBeenCalledTimes(1)
     expect(wrapper.text()).toContain('未触发扣费')
-    expect(wrapper.text()).toContain('批量送往生成')
+    expect(wrapper.text()).toContain('批量生成视频')
+    expect(wrapper.text()).toContain('批量配音')
 
-    const batchBtn = wrapper.findAll('button').find(b => b.text() === '批量送往生成')
+    const batchBtn = wrapper.findAll('button').find(b => b.text() === '批量生成视频')
     await batchBtn!.trigger('click')
     expect(wrapper.emitted('openBatchQueue')?.[0]).toEqual([[SHOT1_ID, SHOT2_ID]])
+
+    const voiceBtn = wrapper.findAll('button').find(b => b.text() === '批量配音')
+    await voiceBtn!.trigger('click')
+    expect(wrapper.emitted('openBatchVoiceover')?.[0]).toEqual([[SHOT1_ID, SHOT2_ID]])
+
+    const exportBtn = wrapper.findAll('button').find(b => b.text() === '合成导出')
+    await exportBtn!.trigger('click')
+    expect(wrapper.emitted('openExportDrawer')).toHaveLength(1)
 
     wrapper.unmount()
   })
@@ -1002,9 +1011,10 @@ describe('CanvasDirectorDock & useCanvasDirector flow', () => {
     await nextTick()
 
     expect(catalogSpy).toHaveBeenCalledWith(expect.objectContaining({ scope: 'director' }))
-    // CLI-only and subscription groups must be hidden completely (not shown at all)
-    expect(director.modelGroups.value.map(g => g.groupId)).toEqual([17, 6])
-    expect(director.modelOptions.value.map(o => o.modelName)).toEqual(['deepseek-v4-pro', 'gpt-6-astra'])
+    // CLI-only and subscription groups must be hidden completely; GPT/OpenAI group sorts first and is selected by default
+    expect(director.modelGroups.value.map(g => g.groupId)).toEqual([6, 17])
+    expect(director.modelOptions.value.map(o => o.modelName)).toEqual(['gpt-6-astra', 'deepseek-v4-pro'])
+    expect(director.selectedModelId.value).toBe('6::gpt-6-astra')
 
     // Open hierarchical model picker and choose deepseek-v4-pro
     await wrapper.get('button[aria-label="选择文本模型"]').trigger('click')
@@ -1015,6 +1025,10 @@ describe('CanvasDirectorDock & useCanvasDirector flow', () => {
     expect(popover!.textContent).toContain('按量')
     expect(popover!.textContent).not.toContain('Claude MAX')
     expect(popover!.textContent).not.toContain('GPT PLUS')
+    const renderedGroups = Array.from(popover!.querySelectorAll<HTMLElement>('.cc-dir-model-group-name')).map(
+      el => el.textContent?.trim(),
+    )
+    expect(renderedGroups).toEqual(['按量', 'DeepSeek'])
 
     const dsOption = Array.from(popover!.querySelectorAll<HTMLButtonElement>('button[role="option"]'))
       .find(b => b.textContent?.includes('deepseek-v4-pro'))
@@ -1035,6 +1049,81 @@ describe('CanvasDirectorDock & useCanvasDirector flow', () => {
     expect(directorReloaded.selectedModelId.value).toBe('17::deepseek-v4-pro')
 
     wrapper.unmount()
+    localStorage.clear()
+  })
+
+  it('places GPT first and defaults to the latest GPT model even when Gemini appears earlier or an outdated model was cached', async () => {
+    localStorage.clear()
+    // Simulate a legacy cached model that was retired by the latest-two-generations filter
+    localStorage.setItem('sub2:canvas-director:model:42', '20::gemini-2.5-flash')
+
+    vi.spyOn(creativeCanvasApi, 'getDirectorCapabilities').mockResolvedValue({
+      enabled: true,
+      playground_enabled: true,
+      max_shots: 8,
+      min_shots: 1,
+      max_anchors: 6,
+      max_nodes_per_board: 160,
+      max_edges_per_board: 320,
+      presets: [{ id: 'cinematic', label: '电影叙事', default_shots: 4 }],
+    })
+
+    const baseCaps = {
+      supports_thinking: false,
+      thinking_mode: 'none' as const,
+      allows_temperature: true,
+      allows_top_p: true,
+      forbid_temp_and_top_p_together: false,
+      forbid_sampling_when_thinking: false,
+      supports_prompt_cache: false,
+      prompt_cache_mode: 'none' as const,
+      min_cache_tokens: 0,
+      is_coding_featured: false,
+    }
+    vi.spyOn(playgroundApi, 'getPlaygroundCatalog').mockResolvedValue({
+      groups: [
+        {
+          id: 20, name: 'Gemini', description: '', platform: 'gemini',
+          subscription_type: 'standard', rate_multiplier: 0.4, peak_rate_enabled: false,
+          peak_start: '', peak_end: '', peak_rate_multiplier: 1, is_exclusive: false,
+          long_context_pricing_enabled: false, has_active_subscription: false,
+          models: [
+            { name: 'gemini-4-neon', platform: 'gemini', supported_protocols: ['gemini_native'], default_protocol: 'gemini_native', capabilities: baseCaps, pricing: null, official_pricing: null },
+            { name: 'gemini-3.8-flash', platform: 'gemini', supported_protocols: ['gemini_native'], default_protocol: 'gemini_native', capabilities: baseCaps, pricing: null, official_pricing: null },
+          ],
+        },
+        {
+          id: 6, name: 'OpenAI 按量', description: '', platform: 'openai',
+          subscription_type: 'standard', rate_multiplier: 0.9, peak_rate_enabled: false,
+          peak_start: '', peak_end: '', peak_rate_multiplier: 1, is_exclusive: false,
+          long_context_pricing_enabled: false, has_active_subscription: false,
+          models: [
+            { name: 'gpt-6.1-sol', platform: 'openai', supported_protocols: ['openai_responses'], default_protocol: 'openai_responses', capabilities: baseCaps, pricing: null, official_pricing: null },
+            { name: 'gpt-6.2-sol', platform: 'openai', supported_protocols: ['openai_responses'], default_protocol: 'openai_responses', capabilities: baseCaps, pricing: null, official_pricing: null },
+            { name: 'gpt-6.2-astra', platform: 'openai', supported_protocols: ['openai_responses'], default_protocol: 'openai_responses', capabilities: baseCaps, pricing: null, official_pricing: null },
+          ],
+        },
+      ],
+      keys: [],
+      user_summary: { balance: 10, concurrency: 2, is_simple_mode: false, has_any_key: false, active_subscription_group_ids: [] },
+      limits: { max_request_body_bytes: 512000, max_concurrent_runs: 2, rate_limit_per_minute: 30, default_max_tokens: 4096 },
+    })
+
+    const director = useCanvasDirector({
+      getBoard: () => makeBoard(1),
+      getNotes: () => [],
+      applyStoryboard: async () => ({ ok: false, error: 'noop' }),
+    })
+    await director.ensureReady()
+
+    expect(director.modelGroups.value.map(g => g.groupId)).toEqual([6, 20])
+    expect(director.modelGroups.value[0].options.map(o => o.modelName)).toEqual([
+      'gpt-6.2-astra',
+      'gpt-6.2-sol',
+      'gpt-6.1-sol',
+    ])
+    expect(director.selectedModelId.value).toBe('6::gpt-6.2-astra')
+
     localStorage.clear()
   })
 })

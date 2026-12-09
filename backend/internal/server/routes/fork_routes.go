@@ -149,6 +149,9 @@ var forkUserRoutes = httproutes.Registry[UserScope]{
 		if s.Handlers.CreativeCanvas != nil {
 			registerCreativeCanvasRoutes(s.Authenticated, s.Handlers.CreativeCanvas)
 		}
+		if s.Handlers.CanvasExport != nil {
+			registerCanvasExportRoutes(s.Authenticated, s.Handlers.CanvasExport)
+		}
 	}},
 	{Name: "channel_monitor_v3_user", Register: func(s UserScope) {
 		registerChannelMonitorV3UserRoutes(s.Authenticated, s.Handlers, s.SettingService, s.PanelRateLimiter, s.ExtBridge)

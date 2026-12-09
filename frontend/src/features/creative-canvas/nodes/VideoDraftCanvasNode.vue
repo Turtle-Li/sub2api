@@ -98,6 +98,13 @@
       <p v-if="node.prompt" class="cc-prompt-preview">{{ node.prompt }}</p>
       <p v-else class="cc-meta">暂未填写运镜描述，点击查看草稿或前往工作台编辑。</p>
 
+      <div v-if="node.narration || node.voiceover_audio_id" class="cc-draft-vo-strip">
+        <span class="cc-pill" :class="node.voiceover_audio_id ? 'is-ready' : 'is-img'">
+          {{ node.voiceover_audio_id ? '已配音' : '含旁白' }}
+        </span>
+        <span v-if="node.narration" class="cc-draft-vo-text">{{ node.narration }}</span>
+      </div>
+
       <div v-if="takes.length > 1" class="cc-takes-strip nodrag nopan" role="group" aria-label="成片版本切换">
         <button
           v-for="take in takes"

@@ -137,6 +137,10 @@ func ProvideBatchImageCleanupService(repo BatchImageRepository, accountRepo Acco
 	return svc
 }
 
+func ProvideAudioStudioService(store CanvasAudioAssetStore, blobs CanvasAudioBlobStore) *AudioStudioService {
+	return NewAudioStudioService(store, blobs, NewBGMProviderRegistry())
+}
+
 func ProvideMediaCloudService(
 	store MediaCloudStore,
 	deliveryStore BatchImageDeliveryObjectStore,
@@ -1071,6 +1075,8 @@ var ProviderSet = wire.NewSet(
 	ProvideBatchImageDownloadService,
 	ProvideBatchImageCleanupService,
 	ProvideMediaCloudService,
+	ProvideAudioStudioService,
+	NewCanvasExportService,
 	ProvideBatchImageWorkerRuntime,
 	wire.Bind(new(AccountRuntimeBlocker), new(*OpenAIGatewayService)),
 	NewOAuthService,

@@ -21,6 +21,7 @@ func TestForkRouteContributorsPreserveScope(t *testing.T) {
 	h := &handler.Handlers{Shop: &handler.ShopHandler{}, Rewards: &handler.RewardsHandler{},
 		APIKey: &handler.APIKeyHandler{}, BatchImage: &handler.BatchImageHandler{},
 		OpenAIGateway: &handler.OpenAIGatewayHandler{}, CreativeCanvas: &handler.CreativeCanvasHandler{},
+		CanvasExport:     &handler.CanvasExportHandler{},
 		ChannelMonitorV3: &handler.ChannelMonitorV3Handler{}}
 	limit := middleware.NewPanelRateLimiter(nil, nil)
 	cfg := &config.Config{}

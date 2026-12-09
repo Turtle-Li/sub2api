@@ -1,9 +1,16 @@
 import {
   isCanvasNodeColor,
+  MAX_NARRATION_LENGTH,
   MAX_NODE_TITLE_LENGTH,
   MAX_PROMPT_LENGTH,
   stripCanvasControlChars,
 } from './document'
+import type {
+  CanvasAssemblySpec,
+  CanvasAspectRatio,
+  CanvasSubtitleStyle,
+} from './exportApi'
+import { BUILTIN_BGM_PRESET_LABELS } from './exportApi'
 import type {
   CanvasStoryboardAnchorInput,
   CanvasStoryboardApplyRequest,
@@ -33,8 +40,18 @@ export interface StoryboardBlueprintAnchor {
 export interface StoryboardBlueprintShot {
   readonly title: string
   readonly prompt: string
+  readonly narration?: string
   readonly continuity: CanvasStoryboardContinuity
   readonly anchor_keys: readonly string[]
+}
+
+export interface StoryboardBlueprintPackaging {
+  readonly aspect_ratio?: CanvasAspectRatio
+  readonly bgm_mood?: string
+  readonly bgm_prompt?: string
+  readonly subtitle_style?: CanvasSubtitleStyle
+  readonly outro_title?: string
+  readonly outro_subtitle?: string
 }
 
 export interface StoryboardBlueprint {
@@ -42,6 +59,7 @@ export interface StoryboardBlueprint {
   readonly group_color: CanvasNodeColor
   readonly anchors: readonly StoryboardBlueprintAnchor[]
   readonly shots: readonly StoryboardBlueprintShot[]
+  readonly packaging?: StoryboardBlueprintPackaging
   readonly complete: boolean
 }
 
@@ -111,6 +129,7 @@ export interface StoryboardPromptOptions {
   readonly shotCount: number
   readonly presetId: string
   readonly presetLabel?: string
+  readonly includeNarration?: boolean
   readonly sourceNode?: CanvasNodeDoc | null
   readonly sourceEdgeRole?: Extract<CanvasEdgeRole, 'first_frame' | 'reference'>
   readonly existingNotes?: readonly CanvasNodeDoc[]
@@ -388,10 +407,21 @@ export function buildStoryboardDirectorSystemPrompt(options: StoryboardPromptOpt
     '    {',
     '      "title": "镜 1 · 简短镜名",',
     '      "prompt": "可直接用于 AI 视频生成的画面与运镜提示词：景别、主体外观与动作、环境与光影、镜头运动与节奏（80~180字，自然融入锚点特征）",',
+    ...(options.includeNarration !== false
+      ? ['      "narration": "与该镜头匹配的自然中文旁白或台词（1~2句，约15~38字，无舞台提示，可直接用于语音合成与字幕）",']
+      : []),
     '      "continuity": "root 或 continue_prev",',
     '      "anchor_keys": ["char_1"]',
     '    }',
-    '  ]',
+    '  ],',
+    '  "packaging": {',
+    '    "aspect_ratio": "16:9 | 9:16 | 1:1（根据题材推荐画幅）",',
+    '    "bgm_mood": "cinematic-horizon | neon-cyber | bright-brand | warm-healing | noir-tension | oriental-mist",',
+    '    "bgm_prompt": "一句英文或中文配乐氛围描述（供后续 AI BGM 生成直接复用）",',
+    '    "subtitle_style": "cinematic | outline | pill | bold_short",',
+    '    "outro_title": "可选片尾主标题（4~16字，通常与短片标题一致）",',
+    '    "outro_subtitle": "可选片尾副标题/标语（8~24字）"',
+    '  }',
     '}',
     '',
     '【创作规范】',
@@ -401,6 +431,9 @@ export function buildStoryboardDirectorSystemPrompt(options: StoryboardPromptOpt
       ? '3. continuity 规则：当前为参考图模式，画布会把所有分镜直接关联到所选参考素材（不建立镜头间串联边），每个分镜 continuity 填 "root" 即可。'
       : '3. continuity 规则：第 1 镜必须为 "root"；后续镜若在叙事与视觉上承接上一镜填 "continue_prev"（落盘为连续分镜链，初始沿用上游输入规划，前镜出片后可按成片尾帧续拍），若切换到独立新场景填 "root"。',
     '4. 语言默认与用户输入保持一致（中文输入则输出中文提示词，精炼有画面感，避免空泛形容词）。',
+    ...(options.includeNarration !== false
+      ? ['5. narration 规则：每个分镜给出一句流畅的配音旁白，前后镜叙事连贯，不要带“旁白：”等前缀。']
+      : []),
     ...(contextLines.length ? ['', '【当前画布上下文】', ...contextLines] : []),
   ].join('\n')
 }
@@ -564,6 +597,44 @@ function extractTopStringField(text: string, field: string): string {
   }
 }
 
+const VALID_PACKAGING_RATIOS = new Set<CanvasAspectRatio>(['16:9', '9:16', '1:1'])
+const VALID_PACKAGING_SUBTITLE_STYLES = new Set<CanvasSubtitleStyle>(['cinematic', 'outline', 'pill', 'bold_short'])
+
+function normalizePackagingObject(raw: unknown): StoryboardBlueprintPackaging | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const rec = raw as Record<string, unknown>
+  const out: {
+    aspect_ratio?: CanvasAspectRatio
+    bgm_mood?: string
+    bgm_prompt?: string
+    subtitle_style?: CanvasSubtitleStyle
+    outro_title?: string
+    outro_subtitle?: string
+  } = {}
+  if (typeof rec.aspect_ratio === 'string' && VALID_PACKAGING_RATIOS.has(rec.aspect_ratio.trim() as CanvasAspectRatio)) {
+    out.aspect_ratio = rec.aspect_ratio.trim() as CanvasAspectRatio
+  }
+  if (typeof rec.bgm_mood === 'string') {
+    const mood = rec.bgm_mood.trim()
+    if (mood in BUILTIN_BGM_PRESET_LABELS) {
+      out.bgm_mood = mood
+    }
+  }
+  const bgmPrompt = cleanLine(rec.bgm_prompt, 400)
+  if (bgmPrompt) out.bgm_prompt = bgmPrompt
+  if (
+    typeof rec.subtitle_style === 'string' &&
+    VALID_PACKAGING_SUBTITLE_STYLES.has(rec.subtitle_style.trim() as CanvasSubtitleStyle)
+  ) {
+    out.subtitle_style = rec.subtitle_style.trim() as CanvasSubtitleStyle
+  }
+  const outroTitle = cleanLine(rec.outro_title, 80)
+  if (outroTitle) out.outro_title = outroTitle
+  const outroSubtitle = cleanLine(rec.outro_subtitle, 140)
+  if (outroSubtitle) out.outro_subtitle = outroSubtitle
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
 function normalizeBlueprintObject(
   raw: Record<string, unknown>,
   complete: boolean,
@@ -620,6 +691,7 @@ function normalizeBlueprintObject(
     const rec = item as Record<string, unknown>
     const sTitle = cleanLine(rec.title, MAX_NODE_TITLE_LENGTH)
     const sPrompt = cleanLine(rec.prompt ?? rec.description, MAX_PROMPT_LENGTH)
+    const sNarration = cleanLine(rec.narration ?? rec.voiceover ?? rec.dialogue, MAX_NARRATION_LENGTH)
     if (!sTitle && !sPrompt) continue
     const rawKeys = Array.isArray(rec.anchor_keys) ? rec.anchor_keys : []
     const anchorKeys: string[] = []
@@ -633,6 +705,7 @@ function normalizeBlueprintObject(
     shots.push({
       title: sTitle || `镜 ${idx + 1}`,
       prompt: sPrompt,
+      ...(sNarration ? { narration: sNarration } : {}),
       continuity: normalizeContinuity(rec.continuity, idx),
       anchor_keys: anchorKeys,
     })
@@ -641,11 +714,13 @@ function normalizeBlueprintObject(
   if (!shots.length && !anchors.length && !raw.title) {
     return null
   }
+  const packaging = normalizePackagingObject(raw.packaging)
   return {
     title,
     group_color: groupColor,
     anchors,
     shots,
+    ...(packaging ? { packaging } : {}),
     complete: complete && shots.length > 0,
   }
 }
@@ -703,16 +778,23 @@ export function toStoryboardApplyRequest(
   }))
   const validKeys = new Set(anchors.map(a => a.key).filter((k): k is string => Boolean(k)))
 
-  const shots: CanvasStoryboardShotInput[] = blueprint.shots.slice(0, 8).map((s, idx) => ({
-    title: cleanLine(s.title, MAX_NODE_TITLE_LENGTH) || `镜 ${idx + 1}`,
-    prompt: cleanLine(s.prompt, MAX_PROMPT_LENGTH),
-    continuity: idx === 0 ? 'root' : s.continuity,
-    anchor_keys: s.anchor_keys.filter(k => validKeys.has(k)),
-  }))
+  const shots: CanvasStoryboardShotInput[] = blueprint.shots.slice(0, 8).map((s, idx) => {
+    const narration = cleanLine(s.narration, MAX_NARRATION_LENGTH)
+    return {
+      title: cleanLine(s.title, MAX_NODE_TITLE_LENGTH) || `镜 ${idx + 1}`,
+      prompt: cleanLine(s.prompt, MAX_PROMPT_LENGTH),
+      ...(narration ? { narration } : {}),
+      continuity: idx === 0 ? 'root' : s.continuity,
+      anchor_keys: s.anchor_keys.filter(k => validKeys.has(k)),
+    }
+  })
+
+  const assembly = packagingToAssemblySpec(blueprint.packaging)
+  const hasV4Features = shots.some(s => Boolean(s.narration)) || Boolean(assembly)
 
   return {
     revision: options.revision,
-    graph_version: 3,
+    graph_version: hasV4Features ? 4 : 3,
     title: cleanLine(blueprint.title, MAX_NODE_TITLE_LENGTH) || 'AI 分镜方案',
     group_color: blueprint.group_color,
     ...(options.sourceNodeId
@@ -723,7 +805,45 @@ export function toStoryboardApplyRequest(
       : {}),
     ...(anchors.length ? { anchors } : {}),
     shots,
+    ...(assembly ? { assembly } : {}),
   }
+}
+
+export function packagingToAssemblySpec(
+  packaging: StoryboardBlueprintPackaging | undefined,
+): CanvasAssemblySpec | undefined {
+  if (!packaging) return undefined
+  const spec: CanvasAssemblySpec = {}
+  if (packaging.aspect_ratio) {
+    spec.aspect_ratio = packaging.aspect_ratio
+  }
+  if (packaging.bgm_mood || packaging.bgm_prompt) {
+    spec.bgm = {
+      ...(packaging.bgm_mood ? { preset_id: packaging.bgm_mood } : {}),
+      ...(packaging.bgm_prompt ? { prompt: packaging.bgm_prompt } : {}),
+      volume: 0.25,
+      fade_in_ms: 800,
+      fade_out_ms: 1500,
+      loop: true,
+      ducking: true,
+    }
+  }
+  if (packaging.subtitle_style) {
+    spec.subtitles = {
+      enabled: true,
+      style: packaging.subtitle_style,
+    }
+  }
+  if (packaging.outro_title || packaging.outro_subtitle) {
+    spec.outro_card = {
+      enabled: true,
+      ...(packaging.outro_title ? { title: packaging.outro_title } : {}),
+      ...(packaging.outro_subtitle ? { subtitle: packaging.outro_subtitle } : {}),
+      duration_ms: 2500,
+      bg_color: '#0F172A',
+    }
+  }
+  return Object.keys(spec).length > 0 ? spec : undefined
 }
 
 export function formatStoryboardPromptsForCopy(nodes: readonly CanvasNodeDoc[]): string {

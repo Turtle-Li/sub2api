@@ -18,6 +18,7 @@ import {
   MAX_CANVAS_EDGES,
   MAX_CANVAS_NODES,
   MAX_NODE_HEIGHT,
+  MAX_NARRATION_LENGTH,
   MAX_NODE_TITLE_LENGTH,
   MAX_NODE_WIDTH,
   MAX_PROMPT_LENGTH,
@@ -399,6 +400,34 @@ export function useCanvasDocOps(
     return true
   }
 
+  function pinEdgeTakeId(sourceId: string, targetId: string, takeId: string): boolean {
+    if (!board.value || !isCanvasUuid(takeId)) return false
+    const current = doc.value
+    const idx = current.edges.findIndex(e => e.source === sourceId && e.target === targetId)
+    if (idx < 0) return false
+    const existing = current.edges[idx]!
+    if (existing.take_id === takeId) return true
+    if (existing.take_id) return false
+    const src = current.nodes.find(n => n.id === sourceId && n.kind === 'video-draft')
+    const dst = current.nodes.find(n => n.id === targetId && n.kind === 'video-draft')
+    if (!src || !dst) return false
+    if (board.value.attempts.some(attempt => attempt.node_id === targetId)) return false
+    const updatedEdge: CanvasEdgeDoc = {
+      source: existing.source,
+      target: existing.target,
+      take_id: takeId,
+      ...(existing.role ? { role: existing.role } : {}),
+    }
+    const nextEdges = current.edges.map((e, i) => (i === idx ? updatedEdge : e))
+    doc.value = sanitizeDocument({
+      viewport: current.viewport,
+      nodes: current.nodes,
+      edges: nextEdges,
+    })
+    commit()
+    return true
+  }
+
   function removeEdge(sourceId: string, targetId: string): { readonly ok: boolean; readonly reason?: string } {
     if (!board.value) return { ok: false, reason: '请先打开一个画布。' }
     const current = doc.value
@@ -548,7 +577,10 @@ export function useCanvasDocOps(
     return true
   }
 
-  function changeNode(id: string, patch: { title?: string; prompt?: string }): void {
+  function changeNode(
+    id: string,
+    patch: { title?: string; prompt?: string; narration?: string; voiceover_audio_id?: string | null },
+  ): void {
     if (!board.value) return
     const current = doc.value
     let changed = false
@@ -556,12 +588,50 @@ export function useCanvasDocOps(
       if (node.id !== id) return node
       const nextTitle = patch.title !== undefined ? sliceUnicodeCodePoints(patch.title, MAX_NODE_TITLE_LENGTH) : node.title
       const nextPrompt = patch.prompt !== undefined ? sliceUnicodeCodePoints(patch.prompt, MAX_PROMPT_LENGTH) : node.prompt
-      if (nextTitle === node.title && nextPrompt === node.prompt) return node
+      const nextNarration =
+        patch.narration !== undefined && (node.kind === 'video-draft' || node.kind === 'video')
+          ? sliceUnicodeCodePoints(patch.narration, MAX_NARRATION_LENGTH)
+          : node.narration
+      const nextVoiceoverId =
+        patch.voiceover_audio_id !== undefined && (node.kind === 'video-draft' || node.kind === 'video')
+          ? patch.voiceover_audio_id && isCanvasUuid(patch.voiceover_audio_id)
+            ? patch.voiceover_audio_id
+            : undefined
+          : node.voiceover_audio_id
+      if (
+        nextTitle === node.title &&
+        nextPrompt === node.prompt &&
+        nextNarration === node.narration &&
+        nextVoiceoverId === node.voiceover_audio_id
+      ) {
+        return node
+      }
       changed = true
-      return { ...node, title: nextTitle, prompt: nextPrompt }
+      return {
+        ...node,
+        title: nextTitle,
+        prompt: nextPrompt,
+        narration: nextNarration,
+        voiceover_audio_id: nextVoiceoverId,
+      }
     })
     if (!changed) return
     doc.value = sanitizeDocument({ viewport: current.viewport, nodes, edges: current.edges })
+  }
+
+  function setVoiceoverAudio(id: string, audioId: string | null): boolean {
+    if (!board.value) return false
+    const current = doc.value
+    const target = current.nodes.find(n => n.id === id && (n.kind === 'video-draft' || n.kind === 'video'))
+    if (!target) return false
+    const nextAudioId = audioId && isCanvasUuid(audioId) ? audioId : undefined
+    if (target.voiceover_audio_id === nextAudioId) return false
+    const nodes = current.nodes.map(n =>
+      n.id === id ? { ...n, voiceover_audio_id: nextAudioId } : n,
+    )
+    doc.value = sanitizeDocument({ viewport: current.viewport, nodes, edges: current.edges })
+    commit()
+    return true
   }
 
   function moveNodes(points: { id: string; x: number; y: number }[]): void {
@@ -614,6 +684,7 @@ export function useCanvasDocOps(
     addVideoNode,
     connect,
     setEdgeRole,
+    pinEdgeTakeId,
     removeEdge,
     removeNode,
     removeNodes,
@@ -621,6 +692,7 @@ export function useCanvasDocOps(
     alignNodes,
     autoLayout,
     changeNode,
+    setVoiceoverAudio,
     updateNodeStyle,
     moveNodes,
     changeViewport,

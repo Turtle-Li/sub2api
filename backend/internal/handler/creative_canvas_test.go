@@ -117,7 +117,7 @@ func TestCanvasReadBindAndSaveVerifyAllMediaSlots(t *testing.T) {
 	require.Equal(t, http.StatusConflict, bind(a, 4, 2))
 	require.Equal(t, http.StatusConflict, bind(a, 5, 0))
 	require.Equal(t, http.StatusConflict, bind(a, 5, service.CanvasContinuationVersion))
-	require.Equal(t, http.StatusBadRequest, bind(a, 5, service.CanvasExtensionVersion+1))
+	require.Equal(t, http.StatusBadRequest, bind(a, 5, service.CanvasAudioVersion+1))
 	require.Equal(t, http.StatusNotFound, bind(group, 5, 2))
 	for _, test := range []struct {
 		node string
@@ -208,7 +208,7 @@ func TestCanvasCreateStarterAndDuplicateDoNotFailAfterCommit(t *testing.T) {
 	}{
 		{"title only", "", service.CanvasCreate{Title: "Starter"}, 7, 0, 200, 0},
 		{"invalid document rejected", "", service.CanvasCreate{Title: "Starter", Document: &service.CanvasDocument{}, GraphVersion: 3}, 7, 0, 400, 0},
-		{"future protocol rejected", "", service.CanvasCreate{Title: "Starter", Document: &doc, GraphVersion: 4}, 7, 0, 400, 0},
+		{"future protocol rejected", "", service.CanvasCreate{Title: "Starter", Document: &doc, GraphVersion: service.CanvasAudioVersion + 1}, 7, 0, 400, 0},
 		{"old protocol rejected", "", service.CanvasCreate{Title: "Starter", Document: &doc, GraphVersion: 2}, 7, 0, 409, 0},
 		{"foreign media rejected", "", service.CanvasCreate{Title: "Starter", Document: &doc, GraphVersion: 3}, 8, 0, 422, 1},
 		{"transient preflight failure", "", service.CanvasCreate{Title: "Starter", Document: &doc, GraphVersion: 3}, 7, 1, 503, 1},

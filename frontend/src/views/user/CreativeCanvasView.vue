@@ -22,6 +22,8 @@
         :create-draft-label="topbarCreateLabel"
         :can-compare="Boolean(compareTargetNodeId)"
         :completed-shot-count="storyboardShots.length"
+        :draft-count="totalVideoDraftCount"
+        :batch-running="batchRender.running.value"
         :searchable-nodes="searchableNodes"
         @select-board="handleSelectBoard"
         @open-switcher="switcherModalOpen = true"
@@ -31,7 +33,10 @@
         @add-note="handleAddNote"
         @add-group="handleAddGroup"
         @auto-layout="handleAutoLayout"
+        @open-batch-queue="openBatchQueue()"
+        @open-batch-voiceover="openBatchVoiceover()"
         @open-reel="handleOpenReel"
+        @open-export-drawer="exportDrawerOpen = true"
         @toggle-director="toggleDirectorDock"
         @create-draft="handleCreateDraftFromTopbar"
         @add-root-draft="handleAddRootDraft"
@@ -88,6 +93,89 @@
             知道了
           </button>
         </div>
+      </div>
+
+      <div v-else-if="batchRender.active.value" class="cc-banner cc-batch-run-banner" role="status" aria-live="polite">
+        <div class="cc-batch-run-head">
+          <span class="cc-batch-run-summary">
+            <strong>批量生成（{{ batchRender.modelLabel.value }}）</strong>：
+            已完成 {{ batchRender.summary.value.completed }} / {{ batchRender.summary.value.total }}
+            <template v-if="batchRender.summary.value.inProgress > 0">
+              · 生成中 {{ batchRender.summary.value.inProgress }}
+            </template>
+            <template v-if="batchRender.summary.value.waiting > 0">
+              · 等待 {{ batchRender.summary.value.waiting }}
+            </template>
+            <template v-if="batchRender.summary.value.failed > 0">
+              · 失败 {{ batchRender.summary.value.failed }}
+            </template>
+            <template v-if="batchRender.summary.value.uncertain > 0">
+              · 待核对 {{ batchRender.summary.value.uncertain }}
+            </template>
+            <template v-if="batchRender.paused.value"> · 已暂停</template>
+          </span>
+          <div class="cc-banner-actions">
+            <button
+              type="button"
+              class="cc-btn is-sm"
+              @click="batchRender.expanded.value = !batchRender.expanded.value"
+            >
+              {{ batchRender.expanded.value ? '收起进度' : '查看详情' }}
+            </button>
+            <button
+              v-if="batchRender.running.value && !batchRender.paused.value && batchRender.summary.value.waiting > 0"
+              type="button"
+              class="cc-btn is-sm"
+              @click="batchRender.pause()"
+            >
+              暂停
+            </button>
+            <button
+              v-if="batchRender.paused.value"
+              type="button"
+              class="cc-btn is-sm is-primary"
+              @click="batchRender.resume()"
+            >
+              继续
+            </button>
+            <button
+              v-if="batchRender.running.value && batchRender.summary.value.waiting > 0"
+              type="button"
+              class="cc-btn is-sm"
+              @click="batchRender.stopPending()"
+            >
+              停止剩余
+            </button>
+            <button
+              v-if="batchRender.summary.value.done"
+              type="button"
+              class="cc-btn is-sm"
+              @click="batchRender.dismiss()"
+            >
+              关闭
+            </button>
+          </div>
+        </div>
+        <p v-if="batchRender.runError.value" class="cc-batch-run-err">{{ batchRender.runError.value }}</p>
+        <ul v-if="batchRender.expanded.value" class="cc-batch-run-list">
+          <li v-for="item in batchRender.items.value" :key="item.nodeId" class="cc-batch-run-item">
+            <button type="button" class="cc-batch-run-locate" @click="handleLocateNode(item.nodeId)">
+              {{ item.title }}
+            </button>
+            <span class="cc-pill" :class="batchItemToneClass(item.status)">
+              {{ batchItemStatusLabel(item.status, item.upstreamTitle) }}
+            </span>
+            <small v-if="item.error" class="cc-batch-run-item-err" :title="item.error">{{ item.error }}</small>
+            <button
+              v-if="item.retryable && item.status !== 'uncertain'"
+              type="button"
+              class="cc-btn is-sm"
+              @click="batchRender.retryItem(item.nodeId)"
+            >
+              重试
+            </button>
+          </li>
+        </ul>
       </div>
 
       <div v-else-if="pendingBatchQueueIds.length > 0" class="cc-banner cc-batch-queue-banner" role="status" aria-live="polite">
@@ -252,6 +340,7 @@
 
           <CanvasInspector
             v-if="inspectorOpen && selectedNode"
+            :board-id="editor.board.value.id"
             :node="selectedNode"
             :asset="editor.board.value.assets[selectedNode.id]"
             :resolved-input="editor.board.value.inputs?.[selectedNode.id]"
@@ -268,6 +357,9 @@
             @locate-node="handleLocateNode"
             @update-title="handleUpdateTitle"
             @update-prompt="handleUpdatePrompt"
+            @update-narration="handleUpdateNarration"
+            @set-voiceover-audio="handleSetVoiceoverAudio"
+            @open-batch-voiceover="openBatchVoiceover"
             @update-style="handleUpdateStyle"
             @commit-edit="editor.commit()"
             @create-draft="handleCreateDraft"
@@ -302,6 +394,8 @@
             @close="directorOpen = false"
             @focus-group="handleLocateNode"
             @open-batch-queue="openBatchQueue"
+            @open-batch-voiceover="openBatchVoiceover"
+            @open-export-drawer="exportDrawerOpen = true"
             @apply-node-prompt="handleApplyDirectorPrompt"
             @create-note-from-text="handleCreateNoteFromText"
             @create-draft-from-text="handleCreateDraftFromText"
@@ -365,11 +459,40 @@
 
     <BatchRenderQueueModal
       :open="batchQueueOpen"
+      :doc="editor.doc.value"
+      :board="editor.board.value"
       :shots="batchQueueShots"
       :completed-map="completedDraftMap"
       :blocked-reasons="batchQueueBlockedReasons"
-      @close="batchQueueOpen = false"
+      :starting="batchRenderStarting"
+      :start-error="batchRenderStartError"
+      :batch-running="batchRender.running.value"
+      @close="closeBatchQueue"
       @start-queue="handleStartBatchQueue"
+      @start-batch-render="handleStartBatchRender"
+    />
+
+    <BatchVoiceoverModal
+      v-if="editor.board.value"
+      :open="batchVoiceoverOpen"
+      :board-id="editor.board.value.id"
+      :nodes="editor.doc.value.nodes"
+      :focus-ids="batchVoiceoverShotIds"
+      @close="closeBatchVoiceover"
+      @update-narration="handleUpdateNarration"
+      @generated="handleBatchVoiceoverGenerated"
+      @commit-edit="editor.commit()"
+    />
+
+    <AssemblyExportDrawer
+      v-if="editor.board.value"
+      :open="exportDrawerOpen"
+      :board-id="editor.board.value.id"
+      :board-title="editor.title.value"
+      :shots="assemblySourceShots"
+      :initial-assembly="editor.doc.value.assembly"
+      @close="exportDrawerOpen = false"
+      @open-reel="exportDrawerOpen = false; reelOpen = true"
     />
 
     <CanvasAssetImportModal
@@ -413,7 +536,7 @@ import AppLayout from '@/components/layout/AppLayout.vue'
 import { useAuthStore } from '@/stores/auth'
 import type { VideoJob } from '@/features/video-studio/api'
 import VideoDelivery, { type DeliveryCanvasContext } from '@/features/video-studio/VideoDelivery.vue'
-import { createWorkspaceDurationStore } from '@/features/video-studio/mediaDuration'
+import { createWorkspaceDurationStore, measuredDurationMs } from '@/features/video-studio/mediaDuration'
 import { createVideoPosterCache } from '@/features/video-studio/posterCache'
 import '@/features/creative-canvas/canvas.css'
 import BoardCreateModal, { type CanvasTemplateId } from '@/features/creative-canvas/BoardCreateModal.vue'
@@ -421,7 +544,10 @@ import BoardEmptyState from '@/features/creative-canvas/BoardEmptyState.vue'
 import BoardStage from '@/features/creative-canvas/BoardStage.vue'
 import BoardSwitcherModal from '@/features/creative-canvas/BoardSwitcherModal.vue'
 import BoardTopbar, { type SearchableNodeEntry } from '@/features/creative-canvas/BoardTopbar.vue'
+import AssemblyExportDrawer, { type AssemblySourceShot } from '@/features/creative-canvas/AssemblyExportDrawer.vue'
 import BatchRenderQueueModal from '@/features/creative-canvas/BatchRenderQueueModal.vue'
+import BatchVoiceoverModal from '@/features/creative-canvas/BatchVoiceoverModal.vue'
+import type { CanvasAudioAsset } from '@/features/creative-canvas/audioApi'
 import BranchCompareModal from '@/features/creative-canvas/BranchCompareModal.vue'
 import CanvasAssetImportModal from '@/features/creative-canvas/CanvasAssetImportModal.vue'
 import CanvasConfirmModal from '@/features/creative-canvas/CanvasConfirmModal.vue'
@@ -467,6 +593,11 @@ import type {
   CanvasNodeDoc,
 } from '@/features/creative-canvas/types'
 import { resolveContinuationTake } from '@/features/creative-canvas/upstreamAdapter'
+import {
+  useCanvasBatchRender,
+  type BatchRenderItemStatus,
+  type BatchRenderStartInput,
+} from '@/features/creative-canvas/useCanvasBatchRender'
 import { useCanvasEditor } from '@/features/creative-canvas/useCanvasEditor'
 
 const route = useRoute()
@@ -490,7 +621,28 @@ const inspectorOpen = ref(false)
 const directorOpen = ref(false)
 const batchQueueOpen = ref(false)
 const batchQueueShotIds = ref<string[]>([])
+const batchVoiceoverOpen = ref(false)
+const batchVoiceoverShotIds = ref<string[]>([])
+const exportDrawerOpen = ref(false)
 const pendingBatchQueueIds = ref<string[]>([])
+const batchRenderStarting = ref(false)
+const batchRenderStartError = ref('')
+
+const batchRender = useCanvasBatchRender({
+  getBoard: () => editor.board.value,
+  getDoc: () => editor.doc.value,
+  getUserId: () => authStore.user?.id ?? null,
+  hasConflict: () => editor.conflict.value,
+  hasPendingSave: () => Boolean(editor.dirty.value || editor.saving.value || editor.saveUnconfirmed.value),
+  saveBoard: () => editor.save(),
+  refreshBoardSilently: () => editor.refreshBoardSilently(),
+  pinEdgeTakeId: (sourceId, targetId, takeId) => editor.pinEdgeTakeId(sourceId, targetId, takeId),
+  onNotice: msg => showNotice(msg),
+})
+
+const totalVideoDraftCount = computed(
+  () => editor.doc.value.nodes.filter(n => n.kind === 'video-draft').length,
+)
 const focusMode = ref(false)
 const compareParentId = ref<string | null>(null)
 const lightboxNodeId = ref<string | null>(null)
@@ -715,6 +867,23 @@ const storyboardShots = computed(() =>
     : [],
 )
 
+const assemblySourceShots = computed<readonly AssemblySourceShot[]>(() => {
+  const nodeMap = new Map(editor.doc.value.nodes.map(n => [n.id, n]))
+  return storyboardShots.value.map(shot => {
+    const node = nodeMap.get(shot.nodeId)
+    const measured = measuredDurationMs(shot.job, durations.get(shot.job.id))
+    const fallbackMs = Math.max(1000, Math.round((Number(shot.job.seconds) || 5) * 1000))
+    return {
+      nodeId: shot.nodeId,
+      videoId: shot.job.id,
+      title: shot.nodeTitle || `镜 ${shot.shotNumber}`,
+      durationMs: measured && measured > 0 ? measured : fallbackMs,
+      narration: node?.narration,
+      voiceoverAudioId: node?.voiceover_audio_id,
+    }
+  })
+})
+
 const hasAnyModalOpen = computed(() =>
   Boolean(
     compareParentId.value ||
@@ -724,7 +893,9 @@ const hasAnyModalOpen = computed(() =>
       confirmState.value.open ||
       lightboxNodeId.value ||
       reelOpen.value ||
-      batchQueueOpen.value,
+      batchQueueOpen.value ||
+      batchVoiceoverOpen.value ||
+      exportDrawerOpen.value,
   ),
 )
 
@@ -989,8 +1160,77 @@ function handleCreateDraftFromText(text: string): void {
 }
 
 function openBatchQueue(shotIds?: string[]): void {
+  batchRenderStartError.value = ''
   batchQueueShotIds.value = Array.isArray(shotIds) && shotIds.length ? [...shotIds] : []
   batchQueueOpen.value = true
+}
+
+function closeBatchQueue(): void {
+  batchQueueOpen.value = false
+  batchRenderStartError.value = ''
+}
+
+function openBatchVoiceover(shotIds?: string[]): void {
+  batchVoiceoverShotIds.value = Array.isArray(shotIds) && shotIds.length ? [...shotIds] : []
+  batchVoiceoverOpen.value = true
+}
+
+function closeBatchVoiceover(): void {
+  batchVoiceoverOpen.value = false
+}
+
+function handleBatchVoiceoverGenerated(nodeId: string, asset: CanvasAudioAsset): void {
+  editor.setVoiceoverAudio(nodeId, asset.id)
+  void editor.save()
+}
+
+async function handleStartBatchRender(payload: BatchRenderStartInput): Promise<void> {
+  if (batchRenderStarting.value) return
+  batchRenderStarting.value = true
+  batchRenderStartError.value = ''
+  try {
+    const res = await batchRender.start(payload)
+    if (!res.ok) {
+      batchRenderStartError.value = res.message
+      return
+    }
+    batchQueueOpen.value = false
+    clearPendingBatchQueue()
+    showNotice(`已启动一键批量生成（共 ${res.startedCount} 镜），可在顶部查看实时进度。`)
+  } finally {
+    batchRenderStarting.value = false
+  }
+}
+
+function batchItemStatusLabel(status: BatchRenderItemStatus, upstreamTitle?: string): string {
+  switch (status) {
+    case 'queued':
+      return '排队中'
+    case 'waiting_upstream':
+      return `等待「${upstreamTitle || '上镜'}」`
+    case 'preparing':
+      return '准备素材'
+    case 'binding':
+      return '绑定草稿'
+    case 'submitting':
+      return '提交中'
+    case 'running':
+      return '生成中'
+    case 'completed':
+      return '已成片'
+    case 'failed':
+      return '失败'
+    case 'uncertain':
+      return '待核对'
+    case 'skipped':
+      return '已跳过'
+  }
+}
+
+function batchItemToneClass(status: BatchRenderItemStatus): string {
+  if (status === 'completed') return 'is-ok'
+  if (status === 'failed' || status === 'uncertain' || status === 'skipped') return 'is-warn'
+  return 'is-draft'
 }
 
 async function handleStartBatchQueue(orderedIds: string[]): Promise<void> {
@@ -1091,6 +1331,7 @@ watch(
       thumbCache.value = createCanvasImageThumbCache(userId)
       durations.clear()
       director.resetForOwnerChange()
+      batchRender.resetForBoardOrOwnerChange()
       directorOpen.value = false
       batchQueueOpen.value = false
       pendingBatchQueueIds.value = []
@@ -1121,6 +1362,7 @@ watch(
   nextBoardId => {
     restorePendingBatchQueue()
     director.onBoardChanged(nextBoardId ?? null)
+    batchRender.resetForBoardOrOwnerChange()
   },
 )
 
@@ -1579,6 +1821,16 @@ function handleUpdateTitle(nodeId: string, title: string) {
 
 function handleUpdatePrompt(nodeId: string, prompt: string) {
   editor.changeNode(nodeId, { prompt })
+}
+
+function handleUpdateNarration(nodeId: string, narration: string) {
+  editor.changeNode(nodeId, { narration })
+}
+
+function handleSetVoiceoverAudio(nodeId: string, audioId: string | null) {
+  if (editor.setVoiceoverAudio(nodeId, audioId)) {
+    void editor.save()
+  }
 }
 
 function handleUpdateStyle(

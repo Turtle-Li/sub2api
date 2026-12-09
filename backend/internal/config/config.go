@@ -1281,6 +1281,21 @@ const (
 	ImageConcurrencyOverflowModeWait   = "wait"
 )
 
+// CanvasExportConfig configures Creative Canvas light-assembly MP4 rendering.
+// In production, prefer Mode="remote" pointing at a dedicated media-render host
+// (such as Silicon Valley 2C4G) so FFmpeg CPU/RAM never competes with the Core API gateway.
+type CanvasExportConfig struct {
+	Enabled        bool   `mapstructure:"enabled"`
+	Mode           string `mapstructure:"mode"`            // "auto" (remote if RemoteURL set else local) | "remote" | "local"
+	RemoteURL      string `mapstructure:"remote_url"`      // e.g. http://127.0.0.1:18091
+	RemoteSecret   string `mapstructure:"remote_secret"`   // HMAC-SHA256 shared secret with sub2-media-render
+	MaxConcurrency int    `mapstructure:"max_concurrency"` // default 1
+	TimeoutSeconds int    `mapstructure:"timeout_seconds"` // default 180
+	RetentionDays  int    `mapstructure:"retention_days"`  // default 7
+	FontPath       string `mapstructure:"font_path"`       // optional override CJK TTF/OTF path
+	PresetBGMDir   string `mapstructure:"preset_bgm_dir"`  // optional directory containing royalty-free BGM tracks
+}
+
 // GatewayConfig API网关相关配置
 type GatewayConfig struct {
 	// CompositeAccountPoolGroupIDs opts specific composite groups into implicit cross-platform pools.
@@ -1294,8 +1309,9 @@ type GatewayConfig struct {
 	VideoStudioShareConfiguredGroups bool   `mapstructure:"video_studio_share_configured_groups"`
 	VideoStudioMuseGroupID           int64  `mapstructure:"video_studio_muse_group_id"`
 	VideoStudioEnabled               bool   `mapstructure:"video_studio_enabled"`
-	CreativeCanvasEnabled            bool   `mapstructure:"creative_canvas_enabled"`
-	PlaygroundEnabled                bool   `mapstructure:"playground_enabled"`
+	CreativeCanvasEnabled            bool               `mapstructure:"creative_canvas_enabled"`
+	CanvasExport                     CanvasExportConfig `mapstructure:"canvas_export"`
+	PlaygroundEnabled                bool               `mapstructure:"playground_enabled"`
 	GoodPutVideoPublicGroupID        int64  `mapstructure:"goodput_video_public_group_id"`
 	GoodPutVideoWanGroupID           int64  `mapstructure:"goodput_video_wan_group_id"`
 	GoodPutVideoWanEnabled           bool   `mapstructure:"goodput_video_wan_enabled"`

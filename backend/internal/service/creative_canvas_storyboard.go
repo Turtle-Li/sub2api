@@ -24,6 +24,7 @@ type CanvasStoryboardAnchor struct {
 type CanvasStoryboardShot struct {
 	Title      string   `json:"title"`
 	Prompt     string   `json:"prompt"`
+	Narration  string   `json:"narration,omitempty"`
 	Continuity string   `json:"continuity,omitempty"`
 	AnchorKeys []string `json:"anchor_keys,omitempty"`
 }
@@ -37,6 +38,7 @@ type CanvasStoryboardApplyRequest struct {
 	SourceEdgeRole string                   `json:"source_edge_role,omitempty"`
 	Anchors        []CanvasStoryboardAnchor `json:"anchors,omitempty"`
 	Shots          []CanvasStoryboardShot   `json:"shots"`
+	Assembly       *CanvasAssemblySpec      `json:"assembly,omitempty"`
 }
 
 type CanvasStoryboardCreated struct {
@@ -70,12 +72,20 @@ func (q CanvasStoryboardApplyRequest) validate() error {
 		}
 	}
 	for _, shot := range q.Shots {
-		if !validCanvasDirectorShot(shot.Title, shot.Prompt, shot.Continuity) {
+		if !validCanvasDirectorShot(shot.Title, shot.Prompt, shot.Continuity) || !canvasText(shot.Narration, CanvasMaxNarrationRunes) {
 			return ErrCanvasInvalid
 		}
 	}
 	if !validCanvasDirectorSource(q.SourceNodeID, q.SourceEdgeRole) {
 		return ErrCanvasInvalid
+	}
+	if q.Assembly != nil {
+		if err := CheckCanvasGraphVersion(q.GraphVersion, CanvasAudioVersion); err != nil {
+			return err
+		}
+		if err := q.Assembly.Validate(); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -126,8 +136,14 @@ func canvasDirectorMediaSource(n CanvasNode) bool {
 	return n.Kind == "image" || n.Kind == "video" || n.Kind == "video-draft"
 }
 
-func newCanvasDirectorShot(title, prompt string) CanvasNode {
-	return CanvasNode{ID: uuid.NewString(), Kind: "video-draft", Title: strings.TrimSpace(title), Prompt: prompt}
+func newCanvasDirectorShot(title, prompt, narration string) CanvasNode {
+	return CanvasNode{
+		ID:        uuid.NewString(),
+		Kind:      "video-draft",
+		Title:     strings.TrimSpace(title),
+		Prompt:    prompt,
+		Narration: strings.TrimSpace(narration),
+	}
 }
 
 type canvasDirectorAnchorLinks struct {
@@ -157,6 +173,7 @@ func canvasDirectorAppendDocument(old CanvasDocument, nodeCount int) CanvasDocum
 		Viewport: old.Viewport,
 		Nodes:    append(make([]CanvasNode, 0, nodeCount), old.Nodes...),
 		Edges:    append(make([]CanvasEdge, 0, len(old.Edges)), old.Edges...),
+		Assembly: old.Assembly,
 	}
 }
 
@@ -204,7 +221,7 @@ func (q CanvasStoryboardApplyRequest) Compile(old CanvasDocument) (CanvasStorybo
 		created.AnchorNodeIDs = append(created.AnchorNodeIDs, n.ID)
 	}
 	for i, shot := range q.Shots {
-		n := newCanvasDirectorShot(shot.Title, shot.Prompt)
+		n := newCanvasDirectorShot(shot.Title, shot.Prompt, shot.Narration)
 		n.X, n.Y = layout.shotPosition(i)
 		doc.Nodes = append(doc.Nodes, n)
 		// An omitted continuity has always meant a continuation for storyboard requests.
@@ -222,6 +239,9 @@ func (q CanvasStoryboardApplyRequest) Compile(old CanvasDocument) (CanvasStorybo
 	}
 	if len(doc.Edges) > CanvasMaxEdges {
 		return CanvasStoryboardCompilation{}, ErrCanvasLimit
+	}
+	if q.Assembly != nil {
+		doc.Assembly = mergeCanvasAssembly(doc.Assembly, q.Assembly)
 	}
 	lineage, err := doc.ValidatedLineage()
 	if err != nil {

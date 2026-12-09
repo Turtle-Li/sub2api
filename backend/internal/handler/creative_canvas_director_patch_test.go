@@ -51,7 +51,7 @@ func TestCanvasDirectorPatchRejectsInvalidOrStaleRequests(t *testing.T) {
 		{"stale revision", strings.Replace(canvasDirectorPatchBody, `"revision":5`, `"revision":4`, 1), 409, service.ErrCanvasConflict.Error()},
 		{"no graph version", strings.Replace(canvasDirectorPatchBody, `"graph_version":3,`, "", 1), 409, service.ErrCanvasConflict.Error()},
 		{"old graph version", strings.Replace(canvasDirectorPatchBody, `"graph_version":3`, `"graph_version":2`, 1), 409, service.ErrCanvasConflict.Error()},
-		{"unknown graph version", strings.Replace(canvasDirectorPatchBody, `"graph_version":3`, `"graph_version":4`, 1), 400, service.ErrCanvasInvalid.Error()},
+		{"unknown graph version", strings.Replace(canvasDirectorPatchBody, `"graph_version":3`, `"graph_version":5`, 1), 400, service.ErrCanvasInvalid.Error()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newCanvasStoryboardStore()

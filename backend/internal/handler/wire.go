@@ -247,6 +247,8 @@ func ProvideHandlers(
 	asyncImageHandler *AsyncImageHandler,
 	batchImageHandler *BatchImageHandler,
 	creativeCanvas *CreativeCanvasHandler,
+	audioStudio *AudioStudioHandler,
+	canvasExport *CanvasExportHandler,
 	membership *MembershipHandler,
 	rewards *RewardsHandler,
 	teamWorkspace *TeamWorkspaceHandler,
@@ -283,6 +285,8 @@ func ProvideHandlers(
 		AsyncImage:       asyncImageHandler,
 		BatchImage:       batchImageHandler,
 		CreativeCanvas:   creativeCanvas,
+		AudioStudio:      audioStudio,
+		CanvasExport:     canvasExport,
 	}
 }
 
@@ -290,6 +294,8 @@ func ProvideHandlers(
 var ProviderSet = wire.NewSet(
 	NewTeamWorkspaceHandler,
 	NewCreativeCanvasHandler,
+	NewAudioStudioHandler,
+	NewCanvasExportHandler,
 	ProvideMembershipHandler,
 	NewRewardsHandler,
 	// Top-level handlers

@@ -60,3 +60,13 @@ func BindVideoStudioWallet(c *gin.Context, key *service.APIKey) {
 	c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.UserID, key.UserID))
 	setGroupContext(c, key.Group)
 }
+
+// AdmitOwnedSessionKey runs the standard API-key admission and billing checks for
+// an already-verified session-owned API key (used by Audio Studio's zero-key TTS pipeline).
+func AdmitOwnedSessionKey(c *gin.Context, key *service.APIKey, keys studioAPIKeyReader, subscriptions *service.SubscriptionService, cfg *config.Config) {
+	if key == nil {
+		AbortWithError(c, http.StatusUnauthorized, "UNAUTHORIZED", "Session key unavailable")
+		return
+	}
+	admitLoadedAPIKey(c, key, keys, subscriptions, cfg)
+}

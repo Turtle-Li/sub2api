@@ -157,7 +157,21 @@
               class="cc-btn is-sm is-primary"
               @click="emit('openBatchQueue', [...director.lastCreated.value.shot_node_ids])"
             >
-              批量送往生成
+              批量生成视频
+            </button>
+            <button
+              type="button"
+              class="cc-btn is-sm"
+              @click="emit('openBatchVoiceover', [...director.lastCreated.value.shot_node_ids])"
+            >
+              批量配音
+            </button>
+            <button
+              type="button"
+              class="cc-btn is-sm"
+              @click="emit('openExportDrawer')"
+            >
+              合成导出
             </button>
             <button
               v-if="director.blueprint.value"
@@ -226,6 +240,11 @@
             </span>
           </div>
 
+          <div v-if="packagingBadges.length" class="cc-dir-packaging-row" aria-label="AI 导演整片包装建议">
+            <span class="cc-dir-packaging-label">成片包装：</span>
+            <span v-for="badge in packagingBadges" :key="badge" class="cc-dir-chip">{{ badge }}</span>
+          </div>
+
           <ol class="cc-dir-shot-list">
             <li
               v-for="(shot, idx) in director.blueprint.value.shots"
@@ -242,21 +261,35 @@
                 <span class="cc-dir-shot-main">
                   <strong>{{ shot.title }}</strong>
                   <span v-if="expandedShotIndex !== idx" class="cc-dir-shot-snippet">{{ shot.prompt }}</span>
+                  <span v-if="expandedShotIndex !== idx && shot.narration" class="cc-dir-shot-narration">
+                    旁白：{{ shot.narration }}
+                  </span>
                 </span>
                 <span class="cc-dir-shot-link-badge">
                   {{ shotLinkBadge(shot.continuity, idx) }}
                 </span>
               </button>
-              <textarea
-                v-if="expandedShotIndex === idx"
-                class="cc-dir-shot-edit"
-                rows="3"
-                maxlength="4000"
-                :aria-label="`编辑第 ${idx + 1} 镜提示词`"
-                :value="shot.prompt"
-                :disabled="director.isRunning.value || director.applying.value"
-                @input="director.updateBlueprintShotPrompt(idx, ($event.target as HTMLTextAreaElement).value)"
-              />
+              <template v-if="expandedShotIndex === idx">
+                <textarea
+                  class="cc-dir-shot-edit"
+                  rows="3"
+                  maxlength="4000"
+                  :aria-label="`编辑第 ${idx + 1} 镜提示词`"
+                  :value="shot.prompt"
+                  :disabled="director.isRunning.value || director.applying.value"
+                  @input="director.updateBlueprintShotPrompt(idx, ($event.target as HTMLTextAreaElement).value)"
+                />
+                <input
+                  type="text"
+                  class="cc-dir-shot-narration-input"
+                  maxlength="600"
+                  placeholder="可选旁白/台词（用于 TTS 配音与自动字幕）"
+                  :aria-label="`编辑第 ${idx + 1} 镜旁白`"
+                  :value="shot.narration || ''"
+                  :disabled="director.isRunning.value || director.applying.value"
+                  @input="director.updateBlueprintShotNarration(idx, ($event.target as HTMLInputElement).value)"
+                />
+              </template>
             </li>
           </ol>
 
@@ -779,6 +812,14 @@
       </div>
 
       <label
+        v-if="director.mode.value === 'storyboard'"
+        class="cc-dir-adv-check"
+      >
+        <input v-model="includeNarrationModel" type="checkbox" />
+        <span>同时生成旁白脚本（可用于 TTS 配音与字幕）</span>
+      </label>
+
+      <label
         v-if="director.selectedModel.value?.model.capabilities.supports_thinking"
         class="cc-dir-adv-check"
       >
@@ -847,6 +888,7 @@ import {
   type DirectorMode,
   type PolishActionId,
 } from './directorProtocol'
+import { BUILTIN_BGM_PRESET_LABELS, SUBTITLE_STYLE_PRESETS } from './exportApi'
 import type { CanvasEdgeDoc, CanvasNodeDoc, CanvasNodeKind } from './types'
 import type { useCanvasDirector } from './useCanvasDirector'
 import CanvasDirectorModelPicker from './CanvasDirectorModelPicker.vue'
@@ -870,11 +912,31 @@ const emit = defineEmits<{
   close: []
   focusGroup: [groupId: string]
   openBatchQueue: [shotIds: string[]]
+  openBatchVoiceover: [shotIds: string[]]
+  openExportDrawer: []
   applyNodePrompt: [nodeId: string, text: string, mode: 'replace' | 'append']
   createNoteFromText: [text: string]
   createDraftFromText: [text: string]
   reloadBoard: []
 }>()
+
+const packagingBadges = computed(() => {
+  const pkg = props.director.blueprint.value?.packaging
+  if (!pkg) return [] as string[]
+  const badges: string[] = []
+  if (pkg.aspect_ratio) badges.push(pkg.aspect_ratio)
+  if (pkg.bgm_mood && BUILTIN_BGM_PRESET_LABELS[pkg.bgm_mood]) {
+    badges.push(`${BUILTIN_BGM_PRESET_LABELS[pkg.bgm_mood]} BGM`)
+  }
+  if (pkg.subtitle_style) {
+    const label = SUBTITLE_STYLE_PRESETS.find(s => s.id === pkg.subtitle_style)?.label
+    if (label) badges.push(label)
+  }
+  if (pkg.outro_title || pkg.outro_subtitle) {
+    badges.push('含片尾卡')
+  }
+  return badges
+})
 
 const inputRef = ref<HTMLTextAreaElement | null>(null)
 const promptInput = ref('')
@@ -895,6 +957,13 @@ const thinkingEnabledModel = computed({
   set: (val: boolean) => {
     directorState.thinkingEnabled.value = val
   }
+})
+
+const includeNarrationModel = computed({
+  get: () => directorState.includeNarration.value,
+  set: (val: boolean) => {
+    directorState.includeNarration.value = val
+  },
 })
 
 function setShotCount(count: number): void {

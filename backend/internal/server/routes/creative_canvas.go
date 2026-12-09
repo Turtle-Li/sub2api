@@ -18,3 +18,19 @@ func registerCreativeCanvasRoutes(auth *gin.RouterGroup, h *handler.CreativeCanv
 	g.DELETE("/:id", h.Delete)
 	g.POST("/:id/nodes/:node/attempts", h.Bind)
 }
+
+func registerCanvasExportRoutes(auth *gin.RouterGroup, h *handler.CanvasExportHandler) {
+	if h == nil {
+		return
+	}
+	g := auth.Group("/creative-canvases")
+	g.GET("/export-capabilities", h.Capabilities)
+	g.GET("/overlays", h.ListOverlays)
+	g.POST("/overlays", h.UploadOverlay)
+	g.GET("/overlays/:overlay_id/content", h.OverlayContent)
+	g.DELETE("/overlays/:overlay_id", h.DeleteOverlay)
+	g.POST("/:id/exports", h.CreateExport)
+	g.GET("/:id/exports", h.ListExports)
+	g.GET("/:id/exports/:export_id", h.GetExport)
+	g.GET("/:id/exports/:export_id/content", h.ExportContent)
+}

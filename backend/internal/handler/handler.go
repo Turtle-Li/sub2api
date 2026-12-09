@@ -55,6 +55,8 @@ type Handlers struct {
 	Membership       *MembershipHandler
 	Rewards          *RewardsHandler
 	CreativeCanvas   *CreativeCanvasHandler
+	AudioStudio      *AudioStudioHandler
+	CanvasExport     *CanvasExportHandler
 	Auth             *AuthHandler
 	User             *UserHandler
 	MCPOAuth         *MCPOAuthHandler

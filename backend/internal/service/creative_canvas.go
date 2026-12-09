@@ -16,18 +16,19 @@ import (
 )
 
 const (
-	CanvasMaxNodes         = 160
-	CanvasMaxEdges         = 320
-	CanvasMaxBoards        = 32
-	CanvasMaxAttempts      = 256
-	CanvasMaxDraftAttempts = 48
-	CanvasBodyLimit        = 512 << 10
-	CanvasMaxTitleRunes    = 100
-	CanvasMaxPreviewNodes  = 24
-	CanvasMaxPreviewEdges  = 48
-	CanvasNodeKindGroup    = "group"
-	canvasMaxCoordinate    = 1e7
-	canvasMaxNodeDimension = 4000
+	CanvasMaxNodes          = 160
+	CanvasMaxEdges          = 320
+	CanvasMaxBoards         = 32
+	CanvasMaxAttempts       = 256
+	CanvasMaxDraftAttempts  = 48
+	CanvasBodyLimit         = 512 << 10
+	CanvasMaxTitleRunes     = 100
+	CanvasMaxNarrationRunes = 600
+	CanvasMaxPreviewNodes   = 24
+	CanvasMaxPreviewEdges   = 48
+	CanvasNodeKindGroup     = "group"
+	canvasMaxCoordinate     = 1e7
+	canvasMaxNodeDimension  = 4000
 )
 
 var (
@@ -55,18 +56,20 @@ type CanvasImage struct {
 	Index int    `json:"index"`
 }
 type CanvasNode struct {
-	ID       string       `json:"id"`
-	Kind     string       `json:"kind"`
-	X        float64      `json:"x"`
-	Y        float64      `json:"y"`
-	Title    string       `json:"title,omitempty"`
-	Prompt   string       `json:"prompt,omitempty"`
-	Image    *CanvasImage `json:"image,omitempty"`
-	VideoID  string       `json:"video_id,omitempty"`
-	PinnedID string       `json:"pinned_id,omitempty"`
-	Width    float64      `json:"width,omitempty"`
-	Height   float64      `json:"height,omitempty"`
-	Color    string       `json:"color,omitempty"`
+	ID               string       `json:"id"`
+	Kind             string       `json:"kind"`
+	X                float64      `json:"x"`
+	Y                float64      `json:"y"`
+	Title            string       `json:"title,omitempty"`
+	Prompt           string       `json:"prompt,omitempty"`
+	Image            *CanvasImage `json:"image,omitempty"`
+	VideoID          string       `json:"video_id,omitempty"`
+	PinnedID         string       `json:"pinned_id,omitempty"`
+	Width            float64      `json:"width,omitempty"`
+	Height           float64      `json:"height,omitempty"`
+	Color            string       `json:"color,omitempty"`
+	Narration        string       `json:"narration,omitempty"`
+	VoiceoverAudioID string       `json:"voiceover_audio_id,omitempty"`
 }
 type CanvasEdge struct {
 	Source string `json:"source"`
@@ -75,9 +78,10 @@ type CanvasEdge struct {
 	Role   string `json:"role,omitempty"`
 }
 type CanvasDocument struct {
-	Viewport CanvasViewport `json:"viewport"`
-	Nodes    []CanvasNode   `json:"nodes"`
-	Edges    []CanvasEdge   `json:"edges"`
+	Viewport CanvasViewport      `json:"viewport"`
+	Nodes    []CanvasNode        `json:"nodes"`
+	Edges    []CanvasEdge        `json:"edges"`
+	Assembly *CanvasAssemblySpec `json:"assembly,omitempty"`
 }
 type CanvasSummary struct {
 	ID           string              `json:"id"`
@@ -261,7 +265,13 @@ func (d CanvasDocument) ValidatedLineage() (CanvasLineage, error) {
 	}
 	kinds := make(map[string]string, len(d.Nodes))
 	for _, n := range d.Nodes {
-		if !CanvasID(n.ID) || kinds[n.ID] != "" || !canvasCoord(n.X) || !canvasCoord(n.Y) || !canvasText(n.Title, 120) || !canvasText(n.Prompt, 4000) || !n.validStyle() {
+		if !CanvasID(n.ID) || kinds[n.ID] != "" || !canvasCoord(n.X) || !canvasCoord(n.Y) || !canvasText(n.Title, 120) || !canvasText(n.Prompt, 4000) || !canvasText(n.Narration, CanvasMaxNarrationRunes) || !n.validStyle() {
+			return CanvasLineage{}, ErrCanvasInvalid
+		}
+		if (n.Narration != "" || n.VoiceoverAudioID != "") && n.Kind != "video-draft" && n.Kind != "video" {
+			return CanvasLineage{}, ErrCanvasInvalid
+		}
+		if n.VoiceoverAudioID != "" && !CanvasID(n.VoiceoverAudioID) {
 			return CanvasLineage{}, ErrCanvasInvalid
 		}
 		kinds[n.ID] = n.Kind
@@ -285,6 +295,11 @@ func (d CanvasDocument) ValidatedLineage() (CanvasLineage, error) {
 			}
 		default:
 			return CanvasLineage{}, ErrCanvasInvalid
+		}
+	}
+	if d.Assembly != nil {
+		if err := d.Assembly.Validate(); err != nil {
+			return CanvasLineage{}, err
 		}
 	}
 	return d.Lineage()

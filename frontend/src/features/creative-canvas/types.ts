@@ -1,5 +1,6 @@
 import type { VideoJob } from '@/features/video-studio/api'
 import type { StudioOriginal } from '@/features/image-studio/workspaceAPI'
+import type { CanvasAssemblySpec } from './exportApi'
 
 export interface CanvasViewport {
   readonly x: number
@@ -33,6 +34,8 @@ export interface CanvasNodeDoc {
   readonly width?: number
   readonly height?: number
   readonly color?: CanvasNodeColor
+  readonly narration?: string
+  readonly voiceover_audio_id?: string
 }
 
 export interface CanvasEdgeDoc {
@@ -46,6 +49,7 @@ export interface CanvasDocument {
   readonly viewport: CanvasViewport
   readonly nodes: readonly CanvasNodeDoc[]
   readonly edges: readonly CanvasEdgeDoc[]
+  readonly assembly?: CanvasAssemblySpec
 }
 
 export interface CanvasPreviewNode {

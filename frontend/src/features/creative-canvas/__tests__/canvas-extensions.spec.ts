@@ -570,9 +570,9 @@ describe('creative-canvas extensions: useCanvasHandoff multi-input validation', 
   })
 })
 
-describe('creative-canvas extensions: v3 protocol & GroupCanvasNode resize commitEdit', () => {
-  it('uses graph_version 3 and commits resize on pointerup for Undo history', async () => {
-    expect(CANVAS_GRAPH_VERSION).toBe(3)
+describe('creative-canvas extensions: v4 protocol & GroupCanvasNode resize commitEdit', () => {
+  it('uses graph_version 4 and commits resize on pointerup for Undo history', async () => {
+    expect(CANVAS_GRAPH_VERSION).toBe(4)
     const node: CanvasNodeDoc = { id: uid(701), kind: 'group', x: 0, y: 0, width: 420, height: 300, title: '区域标注' }
     const w = mount(GroupCanvasNode, {
       props: { node, selected: true, zoom: 1 },
@@ -619,21 +619,21 @@ describe('creative-canvas extensions: BoardTopbar new actions & completedShotCou
     })
   }
 
-  it('hides reel button when completedShotCount is 0, shows count badge when > 1, and emits addGroup, autoLayout, and openReel', async () => {
+  it('hides export button when completedShotCount is 0, shows count badge when > 1, and emits openExportDrawer, addGroup, autoLayout, and openReel', async () => {
     const w0 = mountTopbar(0)
-    expect(w0.find('button.cc-reel-trigger').exists()).toBe(false)
+    expect(w0.find('button.cc-export-trigger').exists()).toBe(false)
     w0.unmount()
 
     const w1 = mountTopbar(1)
-    const reel1 = w1.get('button.cc-reel-trigger')
-    expect(reel1.find('.cc-boards-count').exists()).toBe(false)
+    const exp1 = w1.get('button.cc-export-trigger')
+    expect(exp1.find('.cc-boards-count').exists()).toBe(false)
     w1.unmount()
 
     const w3 = mountTopbar(3)
-    const reel3 = w3.get('button.cc-reel-trigger')
-    expect(reel3.get('.cc-boards-count').text()).toBe('3')
-    await reel3.trigger('click')
-    expect(w3.emitted('openReel')).toHaveLength(1)
+    const exp3 = w3.get('button.cc-export-trigger')
+    expect(exp3.get('.cc-boards-count').text()).toBe('3')
+    await exp3.trigger('click')
+    expect(w3.emitted('openExportDrawer')).toHaveLength(1)
 
     await w3.get('button[aria-label="更多画布操作"]').trigger('click')
     const menu = w3.get('[role="menu"][aria-label="更多画布操作菜单"]')
@@ -650,7 +650,7 @@ describe('creative-canvas extensions: BoardTopbar new actions & completedShotCou
     await w3.get('button[aria-label="更多画布操作"]').trigger('click')
     const menu3 = w3.get('[role="menu"][aria-label="更多画布操作菜单"]')
     await menu3.findAll('button[role="menuitem"]').find(b => b.text().includes('串片连播 (3 镜)'))!.trigger('click')
-    expect(w3.emitted('openReel')).toHaveLength(2)
+    expect(w3.emitted('openReel')).toHaveLength(1)
 
     w3.unmount()
   })

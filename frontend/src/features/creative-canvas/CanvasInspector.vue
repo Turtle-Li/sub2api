@@ -173,6 +173,19 @@
         />
       </div>
 
+      <NodeVoiceoverSection
+        v-if="boardId"
+        :board-id="boardId"
+        :node-id="node.id"
+        :node-title="node.title"
+        :narration="node.narration"
+        :voiceover-audio-id="node.voiceover_audio_id"
+        @update-narration="(id, text) => emit('updateNarration', id, text)"
+        @set-voiceover-audio="(id, audioId) => emit('setVoiceoverAudio', id, audioId)"
+        @commit-edit="emit('commitEdit')"
+        @open-batch-voiceover="ids => emit('openBatchVoiceover', ids)"
+      />
+
       <div v-if="takes.length" style="display: grid; gap: 6px">
         <div class="cc-kv"><b>本分支提交记录（{{ takes.length }}）</b></div>
         <div class="cc-takes-strip">
@@ -243,6 +256,18 @@
       </div>
       <div v-if="videoDuration" class="cc-kv"><b>实际时长：</b>{{ videoDuration }}</div>
       <div class="cc-kv"><b>已派生续镜：</b>{{ branchCount }} 条子分镜</div>
+      <NodeVoiceoverSection
+        v-if="boardId"
+        :board-id="boardId"
+        :node-id="node.id"
+        :node-title="node.title"
+        :narration="node.narration"
+        :voiceover-audio-id="node.voiceover_audio_id"
+        @update-narration="(id, text) => emit('updateNarration', id, text)"
+        @set-voiceover-audio="(id, audioId) => emit('setVoiceoverAudio', id, audioId)"
+        @commit-edit="emit('commitEdit')"
+        @open-batch-voiceover="ids => emit('openBatchVoiceover', ids)"
+      />
       <div v-if="videoAvailable && asset?.job" class="cc-node-foot">
         <button
           type="button"
@@ -388,6 +413,7 @@ import type { VideoJob } from '@/features/video-studio/api'
 import { formatVideoDuration, measuredDurationMs, type WorkspaceDurationStore } from '@/features/video-studio/mediaDuration'
 import { QUICK_POLISH_ACTIONS, type PolishActionId } from './directorProtocol'
 import type { IncomingMediaEdge } from './document'
+import NodeVoiceoverSection from './NodeVoiceoverSection.vue'
 import { isUsableTake } from './upstreamAdapter'
 import type {
   CanvasAssetStatus,
@@ -410,6 +436,7 @@ const SWATCH_LABELS: Readonly<Record<CanvasNodeColor, string>> = {
 }
 
 const props = withDefaults(defineProps<{
+  boardId?: string
   node: CanvasNodeDoc | null
   asset?: CanvasAssetStatus
   resolvedInput?: CanvasResolvedInput
@@ -423,6 +450,7 @@ const props = withDefaults(defineProps<{
   durations: WorkspaceDurationStore
   directorBusy?: boolean
 }>(), {
+  boardId: '',
   incomingMediaEdges: () => [],
   upstreamChain: () => [],
   provenanceDetail: '无（纯文字草稿）',
@@ -435,6 +463,9 @@ const emit = defineEmits<{
   locateNode: [nodeId: string]
   updateTitle: [nodeId: string, title: string]
   updatePrompt: [nodeId: string, prompt: string]
+  updateNarration: [nodeId: string, narration: string]
+  setVoiceoverAudio: [nodeId: string, audioId: string | null]
+  openBatchVoiceover: [shotIds: string[]]
   updateStyle: [nodeId: string, patch: { color?: CanvasNodeColor | ''; width?: number; height?: number }, shouldCommit: boolean]
   commitEdit: []
   createDraft: [sourceNodeId: string]

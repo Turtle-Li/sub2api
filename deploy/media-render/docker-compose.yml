@@ -1,0 +1,29 @@
+# Standalone FFmpeg render worker compose template.
+# Target host: Silicon Valley 2C4G (ykkk-sv) or any dedicated 4C8G render box.
+# Zero PG/Redis/object-store credentials required; authenticated exclusively via HMAC-SHA256.
+
+services:
+  sub2-media-render:
+    image: ${SUB2_MEDIA_RENDER_IMAGE:-sub2-media-render:latest}
+    container_name: sub2-media-render
+    restart: unless-stopped
+    read_only: true
+    cpus: 1.50
+    mem_limit: 1280m
+    pids_limit: 128
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=768m
+    ports:
+      - "127.0.0.1:18092:18092"
+    environment:
+      TZ: Asia/Shanghai
+      MEDIA_RENDER_ADDR: "0.0.0.0:18092"
+      MEDIA_RENDER_SECRET: ${MEDIA_RENDER_SECRET:?MEDIA_RENDER_SECRET is required}
+      MEDIA_RENDER_CONCURRENCY: "${MEDIA_RENDER_CONCURRENCY:-1}"
+      MEDIA_RENDER_THREADS: "${MEDIA_RENDER_THREADS:-2}"
+      MEDIA_RENDER_TIMEOUT_SEC: "${MEDIA_RENDER_TIMEOUT_SEC:-180}"
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"

@@ -7,6 +7,7 @@ import {
   sanitizeDocument,
   stripCanvasControlChars,
 } from './document'
+import type { CanvasAssemblySpec } from './exportApi'
 import type {
   CanvasDocument,
   CanvasEdgeRole,
@@ -44,6 +45,7 @@ export type CanvasStoryboardContinuity = 'root' | 'continue_prev'
 export interface CanvasStoryboardShotInput {
   readonly title: string
   readonly prompt: string
+  readonly narration?: string
   readonly continuity?: CanvasStoryboardContinuity
   readonly anchor_keys?: readonly string[]
 }
@@ -57,6 +59,7 @@ export interface CanvasStoryboardApplyRequest {
   readonly source_edge_role?: Extract<CanvasEdgeRole, 'first_frame' | 'reference'>
   readonly anchors?: readonly CanvasStoryboardAnchorInput[]
   readonly shots: readonly CanvasStoryboardShotInput[]
+  readonly assembly?: CanvasAssemblySpec
 }
 
 export interface CanvasStoryboardCreatedSummary {
@@ -75,6 +78,7 @@ export interface CanvasDirectorNodeUpdateInput {
   readonly node_id: string
   readonly title?: string
   readonly prompt?: string
+  readonly narration?: string
   readonly color?: CanvasNodeColor
 }
 
@@ -91,6 +95,7 @@ export interface CanvasDirectorAppendShotInput {
   readonly edge_role?: Extract<CanvasEdgeRole, 'first_frame' | 'reference'>
   readonly title: string
   readonly prompt: string
+  readonly narration?: string
   readonly continuity?: CanvasStoryboardContinuity
   readonly anchor_keys?: readonly string[]
 }
@@ -133,7 +138,7 @@ function canvasPath(id: string): string {
   return `${base}/${encodeURIComponent(id)}`
 }
 
-export const CANVAS_GRAPH_VERSION = 3
+export const CANVAS_GRAPH_VERSION = 4
 
 /** Board titles follow the server rule: no rejected control characters, trimmed, at most 100. */
 export function cleanCanvasTitle(title: string): string {

@@ -91,26 +91,34 @@ func (g CanvasLineage) DraftInput(id string) CanvasDraftInput {
 const (
 	CanvasContinuationVersion = 2
 	CanvasExtensionVersion    = 3
+	CanvasAudioVersion        = 4
 )
 
 // RequiredGraphVersion protects newer fields that older editors would drop on save.
 func (d CanvasDocument) RequiredGraphVersion() int {
+	if d.Assembly != nil {
+		return CanvasAudioVersion
+	}
 	continuationSources := make(map[string]bool)
+	required := 1
 	for _, n := range d.Nodes {
+		if n.Narration != "" || n.VoiceoverAudioID != "" {
+			return CanvasAudioVersion
+		}
 		if n.Kind == CanvasNodeKindGroup || n.Width != 0 || n.Height != 0 || n.Color != "" {
-			return CanvasExtensionVersion
+			required = max(required, CanvasExtensionVersion)
 		}
 		if n.Kind == "video" || n.Kind == "video-draft" {
 			continuationSources[n.ID] = true
 		}
 	}
-	required := 1
 	for _, e := range d.Edges {
 		if e.Role != "" {
-			return CanvasExtensionVersion
+			required = max(required, CanvasExtensionVersion)
+			continue
 		}
 		if continuationSources[e.Source] {
-			required = CanvasContinuationVersion
+			required = max(required, CanvasContinuationVersion)
 		}
 	}
 	return required
@@ -127,7 +135,7 @@ func (g CanvasLineage) RequiredGraphVersionForDraft(id string) int {
 }
 
 func CheckCanvasGraphVersion(version, required int) error {
-	if version < 0 || version > CanvasExtensionVersion {
+	if version < 0 || version > CanvasAudioVersion {
 		return ErrCanvasInvalid
 	}
 	if required >= CanvasContinuationVersion && version < required {

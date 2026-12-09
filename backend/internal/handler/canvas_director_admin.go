@@ -108,6 +108,30 @@ func buildCanvasDirectorAdminCatalog(cfg *config.Config, groups []service.PlazaG
 			Models:         models,
 		})
 	}
+	if len(out.Groups) > 0 {
+		refs := make([]service.CanvasDirectorCatalogGroupRef, len(out.Groups))
+		for i, g := range out.Groups {
+			refs[i] = service.CanvasDirectorCatalogGroupRef{
+				GroupID:        g.ID,
+				Name:           g.Name,
+				Platform:       g.Platform,
+				RateMultiplier: g.RateMultiplier,
+				Models:         g.Models,
+			}
+		}
+		selected := service.SelectCanvasDirectorLatestModels(refs)
+		curated := make([]canvasDirectorAdminGroupDTO, 0, len(selected))
+		for _, sel := range selected {
+			g := out.Groups[sel.GroupIndex]
+			kept := make([]string, len(sel.ModelIndices))
+			for i, mi := range sel.ModelIndices {
+				kept[i] = g.Models[mi]
+			}
+			g.Models = kept
+			curated = append(curated, g)
+		}
+		out.Groups = curated
+	}
 	return out
 }
 

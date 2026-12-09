@@ -96,7 +96,8 @@ func (h *CreativeCanvasHandler) saveCanvasDirectorEdit(c *gin.Context, u int64, 
 		canvasErr(c, err)
 		return service.CreativeCanvas{}, false
 	}
-	update := service.CanvasUpdate{GraphVersion: service.CanvasExtensionVersion, Title: old.Title, Revision: old.Revision, Document: doc}
+	saveVersion := max(service.CanvasExtensionVersion, doc.RequiredGraphVersion())
+	update := service.CanvasUpdate{GraphVersion: saveVersion, Title: old.Title, Revision: old.Revision, Document: doc}
 	// Size the next ordinary PUT, whose revision can gain a digit after Save.
 	next := update
 	next.Revision++

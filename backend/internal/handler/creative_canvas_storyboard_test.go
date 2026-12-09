@@ -104,7 +104,7 @@ func TestCanvasStoryboardRequestAndSaveErrors(t *testing.T) {
 		{name: "stale revision", body: strings.Replace(canvasStoryboardBody, `"revision":5`, `"revision":4`, 1), want: 409, message: service.ErrCanvasConflict},
 		{name: "omitted graph version", body: strings.Replace(canvasStoryboardBody, `"graph_version":3,`, "", 1), want: 409, message: service.ErrCanvasConflict},
 		{name: "old graph version", body: strings.Replace(canvasStoryboardBody, `"graph_version":3`, `"graph_version":2`, 1), want: 409, message: service.ErrCanvasConflict},
-		{name: "unsupported graph version", body: strings.Replace(canvasStoryboardBody, `"graph_version":3`, `"graph_version":4`, 1), want: 400, message: service.ErrCanvasInvalid},
+		{name: "unsupported graph version", body: strings.Replace(canvasStoryboardBody, `"graph_version":3`, `"graph_version":5`, 1), want: 400, message: service.ErrCanvasInvalid},
 		{name: "board limit", body: canvasStoryboardBody, prepare: func(s *canvasStoryboardStore) {
 			for range service.CanvasMaxNodes {
 				s.board.Document.Nodes = append(s.board.Document.Nodes, service.CanvasNode{ID: uuid.NewString(), Kind: "note"})

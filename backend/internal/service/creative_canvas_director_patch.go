@@ -5,10 +5,11 @@ import "strings"
 const canvasDirectorPatchMaxUpdates = 32
 
 type CanvasDirectorNodeUpdate struct {
-	NodeID string  `json:"node_id"`
-	Title  *string `json:"title,omitempty"`
-	Prompt *string `json:"prompt,omitempty"`
-	Color  *string `json:"color,omitempty"`
+	NodeID    string  `json:"node_id"`
+	Title     *string `json:"title,omitempty"`
+	Prompt    *string `json:"prompt,omitempty"`
+	Narration *string `json:"narration,omitempty"`
+	Color     *string `json:"color,omitempty"`
 }
 
 type CanvasDirectorAddAnchor struct {
@@ -24,6 +25,7 @@ type CanvasDirectorAppendShot struct {
 	EdgeRole    string   `json:"edge_role,omitempty"`
 	Title       string   `json:"title"`
 	Prompt      string   `json:"prompt"`
+	Narration   string   `json:"narration,omitempty"`
 	Continuity  string   `json:"continuity,omitempty"`
 	AnchorKeys  []string `json:"anchor_keys,omitempty"`
 }
@@ -50,7 +52,7 @@ type CanvasDirectorPatchCompilation struct {
 }
 
 func (u CanvasDirectorNodeUpdate) apply(n *CanvasNode) error {
-	if u.Title == nil && u.Prompt == nil && u.Color == nil {
+	if u.Title == nil && u.Prompt == nil && u.Narration == nil && u.Color == nil {
 		return ErrCanvasInvalid
 	}
 	if u.Title != nil {
@@ -64,6 +66,12 @@ func (u CanvasDirectorNodeUpdate) apply(n *CanvasNode) error {
 			return ErrCanvasInvalid
 		}
 		n.Prompt = *u.Prompt
+	}
+	if u.Narration != nil {
+		if (n.Kind != "video-draft" && n.Kind != "video") || !canvasText(*u.Narration, CanvasMaxNarrationRunes) {
+			return ErrCanvasInvalid
+		}
+		n.Narration = strings.TrimSpace(*u.Narration)
 	}
 	if u.Color != nil {
 		if n.Kind != "note" && n.Kind != CanvasNodeKindGroup {
@@ -156,7 +164,7 @@ func (q CanvasDirectorPatchRequest) Compile(old CanvasDocument) (CanvasDirectorP
 		}
 	}
 	for i, shot := range q.AppendShots {
-		if !validCanvasDirectorShot(shot.Title, shot.Prompt, shot.Continuity) || !validCanvasDirectorSource(shot.AfterNodeID, shot.EdgeRole) {
+		if !validCanvasDirectorShot(shot.Title, shot.Prompt, shot.Continuity) || !canvasText(shot.Narration, CanvasMaxNarrationRunes) || !validCanvasDirectorSource(shot.AfterNodeID, shot.EdgeRole) {
 			return result, ErrCanvasInvalid
 		}
 		if shot.AfterNodeID != "" {
@@ -165,7 +173,7 @@ func (q CanvasDirectorPatchRequest) Compile(old CanvasDocument) (CanvasDirectorP
 				return result, ErrCanvasInvalid
 			}
 		}
-		n := newCanvasDirectorShot(shot.Title, shot.Prompt)
+		n := newCanvasDirectorShot(shot.Title, shot.Prompt, shot.Narration)
 		doc.Nodes = append(doc.Nodes, n)
 		applied.CreatedShotIDs[i] = n.ID
 		continues := shot.continuesPrevious(i)

@@ -1,0 +1,1091 @@
+<template>
+  <Teleport to="body">
+    <div
+      v-if="open"
+      class="cc-modal-backdrop cc-export-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="轻合成与成片导出"
+      @click.self="closeDrawer"
+    >
+      <aside class="cc-export-drawer">
+        <header class="cc-export-head">
+          <div>
+            <h3>轻合成与导出 MP4</h3>
+            <p class="cc-vo-modal-sub">
+              串片、配乐、自动字幕、Logo 角标一站合成；成片渲染由独立 FFmpeg 节点异步完成，不消耗 AI 生成额度。
+            </p>
+          </div>
+          <div class="cc-export-head-right">
+            <button
+              v-if="clips.length > 0"
+              type="button"
+              class="cc-btn is-sm"
+              title="按续镜顺序连续预览原片"
+              @click="emit('openReel')"
+            >
+              原片连播
+            </button>
+            <span class="cc-pill" :class="capabilities?.enabled ? 'is-ready' : 'is-warn'">
+              {{
+                capabilities?.enabled
+                  ? capabilities.renderer_mode === 'remote'
+                    ? '独立渲染节点就绪'
+                    : '本地沙箱就绪'
+                  : '待开启导出开关'
+              }}
+            </span>
+            <button type="button" class="cc-btn is-sm" @click="closeDrawer">关闭</button>
+          </div>
+        </header>
+
+        <nav class="cc-export-tabs" role="tablist" aria-label="轻合成配置分组">
+          <button
+            v-for="tab in TABS"
+            :key="tab.id"
+            type="button"
+            role="tab"
+            class="cc-export-tab"
+            :class="{ 'is-active': activeTab === tab.id }"
+            :aria-selected="activeTab === tab.id"
+            @click="activeTab = tab.id"
+          >
+            {{ tab.label }}
+            <span v-if="tab.badge" class="cc-boards-count">{{ tab.badge }}</span>
+          </button>
+        </nav>
+
+        <div class="cc-export-body">
+          <div v-if="loadError" class="cc-hint-box is-warn" role="alert">{{ loadError }}</div>
+          <div v-if="directorRecipeApplied" class="cc-hint-box cc-export-director-banner" role="status">
+            <span>已自动承接 <b>AI 导演整片配方</b>（画幅 / 配乐 / 字幕风格 / 片尾卡），可随时按需微调。</span>
+          </div>
+
+          <!-- TAB 1: Clips & Canvas Format -->
+          <section v-if="activeTab === 'clips'" class="cc-export-pane">
+            <div class="cc-export-format-grid">
+              <label class="cc-vo-field">
+                <span>输出画幅</span>
+                <select v-model="aspectRatio" class="cc-vo-select">
+                  <option value="16:9">16:9 横屏电影</option>
+                  <option value="9:16">9:16 竖屏短视频</option>
+                  <option value="1:1">1:1 方形社媒</option>
+                </select>
+              </label>
+              <label class="cc-vo-field">
+                <span>分辨率</span>
+                <select v-model="resolution" class="cc-vo-select">
+                  <option value="720p">720p 高清（推荐 · 速度快）</option>
+                  <option value="1080p">1080p 全高清</option>
+                </select>
+              </label>
+              <label class="cc-vo-field">
+                <span>画面适配</span>
+                <select v-model="fitMode" class="cc-vo-select">
+                  <option value="cover">自动居中填满裁切</option>
+                  <option value="contain">保留完整画面（黑边）</option>
+                </select>
+              </label>
+            </div>
+
+            <div v-if="clips.length === 0" class="cc-hint-box">
+              当前画布还没有已完成的视频成片镜头。请先在画布中「一键批量生成」或单镜生成视频后再来合成导出。
+            </div>
+
+            <ul v-else class="cc-export-list">
+              <li v-for="(clip, idx) in clips" :key="clip.key" class="cc-export-card">
+                <div class="cc-export-card-top">
+                  <label class="cc-vo-shot-check">
+                    <input v-model="clip.enabled" type="checkbox" />
+                    <strong>{{ idx + 1 }}. {{ clip.title }}</strong>
+                  </label>
+                  <div class="cc-export-card-actions">
+                    <span class="cc-vo-meta">{{ formatAudioDuration(clip.durationMs) || '约 5s' }}</span>
+                    <span v-if="clip.voiceoverAudioId" class="cc-pill is-ready">已挂载 TTS</span>
+                    <button type="button" class="cc-btn is-sm" :disabled="idx === 0" @click="moveClip(idx, -1)">上移</button>
+                    <button type="button" class="cc-btn is-sm" :disabled="idx === clips.length - 1" @click="moveClip(idx, 1)">下移</button>
+                  </div>
+                </div>
+
+                <div class="cc-export-clip-controls">
+                  <label class="cc-vo-field">
+                    <span>原声音量 {{ Math.round(clip.videoVolume * 100) }}%</span>
+                    <input v-model.number="clip.videoVolume" type="range" min="0" max="1" step="0.05" />
+                  </label>
+                  <label class="cc-vo-field">
+                    <span>起始裁切 (秒)</span>
+                    <input v-model.number="clip.trimStartSec" type="number" min="0" step="0.1" class="cc-vo-select" />
+                  </label>
+                  <label class="cc-vo-field">
+                    <span>结束裁切 (0=不裁)</span>
+                    <input v-model.number="clip.trimEndSec" type="number" min="0" step="0.1" class="cc-vo-select" />
+                  </label>
+                  <label v-if="idx > 0" class="cc-vo-field">
+                    <span>衔接转场</span>
+                    <select v-model="clip.transition" class="cc-vo-select">
+                      <option value="none">硬切</option>
+                      <option value="fade">0.4s 叠化</option>
+                    </select>
+                  </label>
+                </div>
+              </li>
+            </ul>
+          </section>
+
+          <!-- TAB 2: BGM (Preset Library / Local Upload / Reserved AI BGM) -->
+          <section v-else-if="activeTab === 'bgm'" class="cc-export-pane">
+            <div class="cc-export-subtabs" role="tablist">
+              <button
+                type="button"
+                class="cc-dir-seg"
+                :class="{ 'is-active': bgmSourceTab === 'preset' }"
+                @click="bgmSourceTab = 'preset'"
+              >
+                情绪曲库
+              </button>
+              <button
+                type="button"
+                class="cc-dir-seg"
+                :class="{ 'is-active': bgmSourceTab === 'upload' }"
+                @click="bgmSourceTab = 'upload'"
+              >
+                本地上传
+              </button>
+              <button
+                type="button"
+                class="cc-dir-seg"
+                :class="{ 'is-active': bgmSourceTab === 'ai' }"
+                @click="bgmSourceTab = 'ai'"
+              >
+                AI 生成 BGM {{ aiBgmEnabled ? '' : '(预留)' }}
+              </button>
+              <button
+                v-if="bgmPresetId || bgmAudioId"
+                type="button"
+                class="cc-btn is-sm"
+                style="margin-left: auto"
+                @click="clearBgm"
+              >
+                不使用 BGM
+              </button>
+            </div>
+
+            <div v-if="bgmSourceTab === 'preset'" class="cc-export-list">
+              <div
+                v-for="track in presetTracks"
+                :key="track.id"
+                class="cc-export-track-row"
+                :class="{ 'is-selected': bgmPresetId === track.id && !bgmAudioId }"
+              >
+                <div>
+                  <strong>{{ track.title }}</strong>
+                  <span class="cc-vo-meta" style="margin-left: 8px">{{ track.mood }} · {{ formatAudioDuration(track.duration_ms) }}</span>
+                </div>
+                <div class="cc-export-card-actions">
+                  <button type="button" class="cc-btn is-sm" @click="previewPresetTrack(track.id)">
+                    {{ playingBgmKey === `preset:${track.id}` ? '停止' : '试听' }}
+                  </button>
+                  <button
+                    type="button"
+                    class="cc-btn is-sm"
+                    :class="{ 'is-primary': bgmPresetId === track.id && !bgmAudioId }"
+                    @click="selectPresetBgm(track.id)"
+                  >
+                    {{ bgmPresetId === track.id && !bgmAudioId ? '已选用' : '选用' }}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div v-else-if="bgmSourceTab === 'upload'" class="cc-export-pane">
+              <div class="cc-export-upload-bar">
+                <input
+                  ref="bgmFileInputRef"
+                  type="file"
+                  accept="audio/mpeg,audio/wav,audio/mp4,audio/ogg,audio/flac,.mp3,.wav,.m4a,.ogg"
+                  class="sr-only"
+                  @change="onUploadBgmFile"
+                />
+                <button
+                  type="button"
+                  class="cc-btn is-primary is-sm"
+                  :disabled="uploadingBgm"
+                  @click="bgmFileInputRef?.click()"
+                >
+                  {{ uploadingBgm ? '上传中…' : '+ 上传本地 BGM（MP3 / WAV / M4A，≤ 20MB）' }}
+                </button>
+                <span v-if="bgmUploadError" class="cc-vo-err">{{ bgmUploadError }}</span>
+              </div>
+
+              <div v-if="uploadedBgms.length === 0" class="cc-hint-box">
+                尚未上传个人 BGM，上传后可跨画布复选并随时试听。
+              </div>
+              <div v-else class="cc-export-list">
+                <div
+                  v-for="asset in uploadedBgms"
+                  :key="asset.id"
+                  class="cc-export-track-row"
+                  :class="{ 'is-selected': bgmAudioId === asset.id }"
+                >
+                  <div>
+                    <strong>{{ asset.title }}</strong>
+                    <span class="cc-vo-meta" style="margin-left: 8px">{{ formatAudioDuration(asset.duration_ms) }} · {{ formatByteSize(asset.byte_size) }}</span>
+                  </div>
+                  <div class="cc-export-card-actions">
+                    <button type="button" class="cc-btn is-sm" @click="previewUploadedBgm(asset.id)">
+                      {{ playingBgmKey === `asset:${asset.id}` ? '停止' : '试听' }}
+                    </button>
+                    <button
+                      type="button"
+                      class="cc-btn is-sm"
+                      :class="{ 'is-primary': bgmAudioId === asset.id }"
+                      @click="selectUploadedBgm(asset.id)"
+                    >
+                      {{ bgmAudioId === asset.id ? '已选用' : '选用' }}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div v-else class="cc-hint-box">
+              <template v-if="!aiBgmEnabled">
+                <b>AI 生成 BGM 插件槽位已就绪（M4 即插即用）：</b>
+                后端已在 <code>Audio Studio</code> 预留标准 <code>BGMProvider</code> 契约与 <code>POST /api/v1/audio-studio/bgm</code> 接口。后续接入 Suno / MiniMax Music 等音乐模型渠道后，此处将自动亮起“一键生成贴合画风的 AI 配乐”表单，无需改动画布或合成链路。
+              </template>
+              <template v-else>
+                <b>AI BGM 渠道已激活：</b>已发现 {{ aiBgmModelCount }} 个可用音乐生成模型，请通过音频工作台生成后在此选用。
+              </template>
+              <p v-if="bgmPromptHint" class="cc-vo-meta" style="margin-top: 8px">
+                <b>AI 导演推荐配乐提示词：</b>{{ bgmPromptHint }}
+              </p>
+            </div>
+
+            <div v-if="bgmPresetId || bgmAudioId" class="cc-export-bgm-mixer">
+              <label class="cc-vo-field">
+                <span>BGM 音量（{{ Math.round(bgmVolume * 100) }}%）</span>
+                <input v-model.number="bgmVolume" type="range" min="0.05" max="1" step="0.05" />
+              </label>
+              <label class="cc-vo-field">
+                <span>淡入 (ms)</span>
+                <input v-model.number="bgmFadeInMs" type="number" min="0" max="5000" step="100" class="cc-vo-select" />
+              </label>
+              <label class="cc-vo-field">
+                <span>淡出 (ms)</span>
+                <input v-model.number="bgmFadeOutMs" type="number" min="0" max="5000" step="100" class="cc-vo-select" />
+              </label>
+              <label class="cc-dir-adv-check">
+                <input v-model="bgmLoop" type="checkbox" />
+                <span>曲长不足时自动循环</span>
+              </label>
+              <label class="cc-dir-adv-check">
+                <input v-model="bgmDucking" type="checkbox" />
+                <span>人声闪避（检测到 TTS 旁白时自动压低 BGM）</span>
+              </label>
+            </div>
+            <audio ref="bgmPreviewAudioRef" class="sr-only" @ended="playingBgmKey = ''" />
+          </section>
+
+          <!-- TAB 3: Subtitles -->
+          <section v-else-if="activeTab === 'subtitles'" class="cc-export-pane">
+            <div class="cc-export-card-top">
+              <label class="cc-dir-adv-check">
+                <input v-model="subtitlesEnabled" type="checkbox" />
+                <span><b>在成片中烧录字幕（内置中文字体）</b></span>
+              </label>
+              <div class="cc-export-card-actions">
+                <button type="button" class="cc-btn is-sm is-primary" @click="regenerateSubtitles">
+                  从分镜旁白一键生成
+                </button>
+                <button type="button" class="cc-btn is-sm" @click="addManualCue">+ 添加一条</button>
+              </div>
+            </div>
+
+            <div class="cc-export-style-grid">
+              <button
+                v-for="preset in SUBTITLE_STYLE_PRESETS"
+                :key="preset.id"
+                type="button"
+                class="cc-export-style-card"
+                :class="{ 'is-active': subtitleStyle === preset.id }"
+                @click="subtitleStyle = preset.id"
+              >
+                <strong>{{ preset.label }}</strong>
+                <span>{{ preset.desc }}</span>
+              </button>
+            </div>
+
+            <div v-if="subtitleCues.length === 0" class="cc-hint-box">
+              暂无字幕条。可点击上方「从分镜旁白一键生成」自动按分镜时长对齐，或点击「+ 添加一条」手动填写。
+            </div>
+            <ul v-else class="cc-export-list">
+              <li v-for="(cue, idx) in subtitleCues" :key="idx" class="cc-export-cue-row">
+                <div class="cc-export-cue-times">
+                  <input
+                    type="number"
+                    min="0"
+                    step="100"
+                    class="cc-vo-select"
+                    aria-label="起始毫秒"
+                    :value="cue.start_ms"
+                    @input="cue.start_ms = Number(($event.target as HTMLInputElement).value) || 0"
+                  />
+                  <span>→</span>
+                  <input
+                    type="number"
+                    min="100"
+                    step="100"
+                    class="cc-vo-select"
+                    aria-label="结束毫秒"
+                    :value="cue.end_ms"
+                    @input="cue.end_ms = Number(($event.target as HTMLInputElement).value) || 0"
+                  />
+                  <span class="cc-vo-meta">{{ formatTimelineMs(cue.start_ms) }} - {{ formatTimelineMs(cue.end_ms) }}</span>
+                  <button type="button" class="cc-vo-clear-btn" @click="subtitleCues.splice(idx, 1)">删除</button>
+                </div>
+                <input
+                  v-model="cue.text"
+                  type="text"
+                  maxlength="240"
+                  class="cc-note-input"
+                  placeholder="输入字幕内容…"
+                />
+              </li>
+            </ul>
+          </section>
+
+          <!-- TAB 4: Brand Logo Overlays & Outro Card -->
+          <section v-else class="cc-export-pane">
+            <div class="cc-export-upload-bar">
+              <input
+                ref="overlayFileInputRef"
+                type="file"
+                accept="image/png,image/webp,image/jpeg,image/svg+xml,.png,.webp,.jpg,.svg"
+                class="sr-only"
+                @change="onUploadOverlayFile"
+              />
+              <button
+                type="button"
+                class="cc-btn is-primary is-sm"
+                :disabled="uploadingOverlay"
+                @click="overlayFileInputRef?.click()"
+              >
+                {{ uploadingOverlay ? '上传中…' : '+ 上传透明 Logo / 图标（PNG / WebP / SVG，≤ 5MB）' }}
+              </button>
+              <span v-if="overlayUploadError" class="cc-vo-err">{{ overlayUploadError }}</span>
+            </div>
+
+            <div v-if="overlayLibrary.length" class="cc-export-overlay-lib">
+              <div v-for="ov in overlayLibrary" :key="ov.id" class="cc-export-overlay-chip">
+                <img v-if="overlayThumbUrls[ov.id]" :src="overlayThumbUrls[ov.id]" :alt="ov.title" class="cc-export-overlay-img" />
+                <span class="cc-export-overlay-name" :title="ov.title">{{ ov.title }}</span>
+                <button
+                  type="button"
+                  class="cc-btn is-sm"
+                  :disabled="placedOverlays.length >= 3"
+                  @click="addPlacedOverlay(ov.id)"
+                >
+                  + 叠加
+                </button>
+                <button type="button" class="cc-vo-clear-btn" @click="deleteOverlayAsset(ov.id)">删</button>
+              </div>
+            </div>
+
+            <div v-if="placedOverlays.length" class="cc-export-list">
+              <div v-for="(ov, idx) in placedOverlays" :key="`${ov.overlay_id}-${idx}`" class="cc-export-card">
+                <div class="cc-export-card-top">
+                  <strong>贴片 {{ idx + 1 }}：{{ overlayTitleById(ov.overlay_id) }}</strong>
+                  <button type="button" class="cc-vo-clear-btn" @click="placedOverlays.splice(idx, 1)">移除</button>
+                </div>
+                <div class="cc-export-clip-controls">
+                  <label class="cc-vo-field">
+                    <span>位置</span>
+                    <select v-model="ov.position" class="cc-vo-select">
+                      <option value="top-right">右上角</option>
+                      <option value="top-left">左上角</option>
+                      <option value="bottom-right">右下角</option>
+                      <option value="bottom-left">左下角</option>
+                      <option value="center">居中</option>
+                    </select>
+                  </label>
+                  <label class="cc-vo-field">
+                    <span>大小 {{ ov.scale_pct }}%</span>
+                    <input v-model.number="ov.scale_pct" type="range" min="5" max="40" step="1" />
+                  </label>
+                  <label class="cc-vo-field">
+                    <span>透明度 {{ Math.round(ov.opacity * 100) }}%</span>
+                    <input v-model.number="ov.opacity" type="range" min="0.1" max="1" step="0.05" />
+                  </label>
+                  <label class="cc-vo-field">
+                    <span>显示时段</span>
+                    <select v-model="ov.timing" class="cc-vo-select">
+                      <option value="all">全程角标</option>
+                      <option value="intro">片头 3 秒</option>
+                      <option value="outro">片尾 3 秒</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <div class="cc-export-card">
+              <label class="cc-dir-adv-check">
+                <input v-model="outroEnabled" type="checkbox" />
+                <span><b>附加简易片尾卡（标题 / 副标题 / Logo，2.5 秒）</b></span>
+              </label>
+              <div v-if="outroEnabled" class="cc-export-format-grid" style="margin-top: 8px">
+                <label class="cc-vo-field">
+                  <span>片尾主标题</span>
+                  <input v-model="outroTitle" type="text" maxlength="80" class="cc-note-input" placeholder="例如：Sub2API Studio" />
+                </label>
+                <label class="cc-vo-field">
+                  <span>副标题 / 标语</span>
+                  <input v-model="outroSubtitle" type="text" maxlength="140" class="cc-note-input" placeholder="例如：AI 创作无限可能" />
+                </label>
+                <label class="cc-vo-field">
+                  <span>片尾居中 Logo</span>
+                  <select v-model="outroOverlayId" class="cc-vo-select">
+                    <option value="">无 Logo</option>
+                    <option v-for="ov in overlayLibrary" :key="ov.id" :value="ov.id">{{ ov.title }}</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+          </section>
+
+          <!-- Export Jobs History & Active Progress -->
+          <section v-if="exportJobs.length || previewVideoUrl" class="cc-export-history">
+            <div class="cc-export-card-top">
+              <strong>导出成片记录（保留 7 天）</strong>
+              <button type="button" class="cc-btn is-sm" @click="refreshExports">刷新状态</button>
+            </div>
+
+            <div v-if="previewVideoUrl" class="cc-export-video-preview">
+              <video class="cc-export-video-el" controls :src="previewVideoUrl" />
+            </div>
+
+            <ul class="cc-export-list">
+              <li v-for="job in exportJobs.slice(0, 6)" :key="job.id" class="cc-export-track-row">
+                <div>
+                  <strong>{{ job.title || '成片导出' }}</strong>
+                  <span class="cc-vo-meta" style="margin-left: 8px">
+                    {{ job.aspect_ratio }} · {{ job.resolution }}
+                    <template v-if="job.duration_ms"> · {{ formatAudioDuration(job.duration_ms) }}</template>
+                    <template v-if="job.byte_size"> · {{ formatByteSize(job.byte_size) }}</template>
+                  </span>
+                  <p v-if="job.error_message" class="cc-vo-err">{{ job.error_message }}</p>
+                </div>
+                <div class="cc-export-card-actions">
+                  <span v-if="job.status === 'queued' || job.status === 'running'" class="cc-pill is-live-pulse">
+                    合成中 {{ job.progress_pct }}%
+                  </span>
+                  <span v-else-if="job.status === 'completed'" class="cc-pill is-ready">已完成</span>
+                  <span v-else class="cc-pill is-warn">失败</span>
+                  <template v-if="job.status === 'completed'">
+                    <button type="button" class="cc-btn is-sm" @click="previewExport(job.id)">播放</button>
+                    <button type="button" class="cc-btn is-sm is-primary" @click="downloadExport(job)">下载 MP4</button>
+                  </template>
+                </div>
+              </li>
+            </ul>
+          </section>
+        </div>
+
+        <footer class="cc-export-foot">
+          <div class="cc-vo-meta">
+            已选 <b>{{ enabledClipCount }}</b> 镜 · 预计成片约 <b>{{ estimatedTotalSec }}s</b>
+            <span v-if="submitError" class="cc-vo-err" style="margin-left: 10px">{{ submitError }}</span>
+          </div>
+          <button
+            type="button"
+            class="cc-btn is-primary"
+            :disabled="submitting || enabledClipCount === 0 || hasActiveJob || capabilities?.enabled === false"
+            @click="submitExport"
+          >
+            {{
+              submitting
+                ? '正在提交导出…'
+                : hasActiveJob
+                  ? '导出合成进行中…'
+                  : capabilities?.enabled === false
+                    ? '导出开关未开启'
+                    : '开始异步合成导出 MP4'
+            }}
+          </button>
+        </footer>
+      </aside>
+    </div>
+  </Teleport>
+</template>
+
+<script setup lang="ts">
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { audioStudioApi, formatAudioDuration, type AudioStudioPresetTrack, type CanvasAudioAsset } from './audioApi'
+import {
+  buildAutoSubtitleCues,
+  canvasExportApi,
+  formatByteSize,
+  formatTimelineMs,
+  SUBTITLE_STYLE_PRESETS,
+  type CanvasAspectRatio,
+  type CanvasAssemblyClip,
+  type CanvasAssemblyOverlay,
+  type CanvasAssemblySpec,
+  type CanvasExportCapabilities,
+  type CanvasExportJob,
+  type CanvasExportResolution,
+  type CanvasFitMode,
+  type CanvasOverlayAsset,
+  type CanvasSubtitleCue,
+  type CanvasSubtitleStyle,
+} from './exportApi'
+import { getApiErrorMessage } from './api'
+
+export interface AssemblySourceShot {
+  readonly nodeId: string
+  readonly videoId: string
+  readonly title: string
+  readonly durationMs: number
+  readonly narration?: string
+  readonly voiceoverAudioId?: string
+}
+
+interface EditableClip {
+  key: string
+  nodeId: string
+  videoId: string
+  title: string
+  durationMs: number
+  narration: string
+  voiceoverAudioId: string
+  enabled: boolean
+  videoVolume: number
+  trimStartSec: number
+  trimEndSec: number
+  transition: 'none' | 'fade'
+}
+
+const props = defineProps<{
+  open: boolean
+  boardId: string
+  boardTitle: string
+  shots: readonly AssemblySourceShot[]
+  initialAssembly?: CanvasAssemblySpec
+}>()
+
+const emit = defineEmits<{
+  close: []
+  openReel: []
+}>()
+
+const activeTab = ref<'clips' | 'bgm' | 'subtitles' | 'overlays'>('clips')
+const bgmSourceTab = ref<'preset' | 'upload' | 'ai'>('preset')
+
+const capabilities = ref<CanvasExportCapabilities | null>(null)
+const presetTracks = ref<readonly AudioStudioPresetTrack[]>([])
+const uploadedBgms = ref<readonly CanvasAudioAsset[]>([])
+const aiBgmEnabled = ref(false)
+const aiBgmModelCount = ref(0)
+const overlayLibrary = ref<readonly CanvasOverlayAsset[]>([])
+const overlayThumbUrls = reactive<Record<string, string>>({})
+const exportJobs = ref<readonly CanvasExportJob[]>([])
+const loadError = ref('')
+
+// Assembly state
+const aspectRatio = ref<CanvasAspectRatio>('16:9')
+const resolution = ref<CanvasExportResolution>('720p')
+const fitMode = ref<CanvasFitMode>('cover')
+const clips = ref<EditableClip[]>([])
+
+const bgmPresetId = ref('')
+const bgmAudioId = ref('')
+const bgmPromptHint = ref('')
+const bgmVolume = ref(0.25)
+const bgmFadeInMs = ref(800)
+const bgmFadeOutMs = ref(1500)
+const bgmLoop = ref(true)
+const bgmDucking = ref(true)
+const directorRecipeApplied = ref(false)
+let lastHydratedSignature = ''
+
+const subtitlesEnabled = ref(true)
+const subtitleStyle = ref<CanvasSubtitleStyle>('outline')
+const subtitleCues = ref<CanvasSubtitleCue[]>([])
+
+const placedOverlays = ref<CanvasAssemblyOverlay[]>([])
+const outroEnabled = ref(false)
+const outroTitle = ref('')
+const outroSubtitle = ref('')
+const outroOverlayId = ref('')
+
+const uploadingBgm = ref(false)
+const bgmUploadError = ref('')
+const bgmFileInputRef = ref<HTMLInputElement | null>(null)
+const bgmPreviewAudioRef = ref<HTMLAudioElement | null>(null)
+const playingBgmKey = ref('')
+const bgmBlobCache = new Map<string, string>()
+
+const uploadingOverlay = ref(false)
+const overlayUploadError = ref('')
+const overlayFileInputRef = ref<HTMLInputElement | null>(null)
+
+const submitting = ref(false)
+const submitError = ref('')
+const previewVideoUrl = ref('')
+let pollTimer: ReturnType<typeof setInterval> | null = null
+
+const enabledClipCount = computed(() => clips.value.filter(c => c.enabled).length)
+const hasActiveJob = computed(() => exportJobs.value.some(j => j.status === 'queued' || j.status === 'running'))
+
+const estimatedTotalSec = computed(() => {
+  let ms = 0
+  for (const c of clips.value) {
+    if (!c.enabled) continue
+    const raw = Math.max(1000, c.durationMs || 5000)
+    const start = Math.max(0, Math.round((c.trimStartSec || 0) * 1000))
+    const end = c.trimEndSec > 0 ? Math.min(raw, Math.round(c.trimEndSec * 1000)) : raw
+    ms += Math.max(500, end - start)
+  }
+  if (outroEnabled.value && ms > 0) ms += 2500
+  return Math.round(ms / 100) / 10
+})
+
+const TABS = computed(() => [
+  { id: 'clips' as const, label: '1. 镜头串片', badge: enabledClipCount.value || '' },
+  { id: 'bgm' as const, label: '2. 配乐 BGM', badge: bgmPresetId.value || bgmAudioId.value ? '1' : '' },
+  { id: 'subtitles' as const, label: '3. 自动字幕', badge: subtitlesEnabled.value && subtitleCues.value.length ? subtitleCues.value.length : '' },
+  { id: 'overlays' as const, label: '4. Logo 与片尾', badge: placedOverlays.value.length || '' },
+])
+
+function syncClipsFromShots(): void {
+  const existingMap = new Map(clips.value.map(c => [c.videoId, c]))
+  clips.value = props.shots.map((shot, idx) => {
+    const prev = existingMap.get(shot.videoId)
+    if (prev) {
+      return {
+        ...prev,
+        title: shot.title,
+        narration: shot.narration || '',
+        voiceoverAudioId: shot.voiceoverAudioId || '',
+        durationMs: shot.durationMs || prev.durationMs,
+      }
+    }
+    return {
+      key: `${shot.nodeId}:${shot.videoId}`,
+      nodeId: shot.nodeId,
+      videoId: shot.videoId,
+      title: shot.title,
+      durationMs: shot.durationMs || 5000,
+      narration: shot.narration || '',
+      voiceoverAudioId: shot.voiceoverAudioId || '',
+      enabled: true,
+      videoVolume: shot.voiceoverAudioId ? 0.3 : 1.0,
+      trimStartSec: 0,
+      trimEndSec: 0,
+      transition: idx > 0 ? 'fade' : 'none',
+    }
+  })
+  if (subtitleCues.value.length === 0 && clips.value.some(c => c.narration.trim())) {
+    regenerateSubtitles()
+  }
+}
+
+function moveClip(index: number, delta: -1 | 1): void {
+  const target = index + delta
+  if (target < 0 || target >= clips.value.length) return
+  const arr = [...clips.value]
+  const [moved] = arr.splice(index, 1)
+  arr.splice(target, 0, moved!)
+  clips.value = arr
+}
+
+function regenerateSubtitles(): void {
+  const maxChars = aspectRatio.value === '9:16' ? 13 : 18
+  subtitleCues.value = buildAutoSubtitleCues(
+    clips.value.map(c => ({
+      enabled: c.enabled,
+      durationMs: c.durationMs,
+      trimStartMs: Math.round((c.trimStartSec || 0) * 1000),
+      trimEndMs: Math.round((c.trimEndSec || 0) * 1000),
+      transition: c.transition,
+      transitionMs: 400,
+      narration: c.narration,
+    })),
+    maxChars,
+  )
+}
+
+function addManualCue(): void {
+  const lastEnd = subtitleCues.value.length ? subtitleCues.value[subtitleCues.value.length - 1]!.end_ms : 0
+  subtitleCues.value.push({ start_ms: lastEnd, end_ms: lastEnd + 2500, text: '' })
+}
+
+function clearBgm(): void {
+  bgmPresetId.value = ''
+  bgmAudioId.value = ''
+}
+
+function selectPresetBgm(id: string): void {
+  bgmPresetId.value = id
+  bgmAudioId.value = ''
+}
+
+function selectUploadedBgm(id: string): void {
+  bgmAudioId.value = id
+  bgmPresetId.value = ''
+}
+
+async function previewPresetTrack(id: string): Promise<void> {
+  const key = `preset:${id}`
+  await playBgmKey(key, () => canvasExportApi.fetchPresetBGMBobUrl(id))
+}
+
+async function previewUploadedBgm(id: string): Promise<void> {
+  const key = `asset:${id}`
+  await playBgmKey(key, () => audioStudioApi.fetchAssetBlobUrl(id))
+}
+
+async function playBgmKey(key: string, loader: () => Promise<string>): Promise<void> {
+  const el = bgmPreviewAudioRef.value
+  if (!el) return
+  if (playingBgmKey.value === key) {
+    el.pause()
+    playingBgmKey.value = ''
+    return
+  }
+  try {
+    let url = bgmBlobCache.get(key)
+    if (!url) {
+      url = await loader()
+      bgmBlobCache.set(key, url)
+    }
+    el.src = url
+    playingBgmKey.value = key
+    await el.play()
+  } catch {
+    playingBgmKey.value = ''
+  }
+}
+
+async function onUploadBgmFile(ev: Event): Promise<void> {
+  const input = ev.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  uploadingBgm.value = true
+  bgmUploadError.value = ''
+  try {
+    const asset = await audioStudioApi.uploadAudio(file, { kind: 'bgm', board_id: props.boardId })
+    uploadedBgms.value = [asset, ...uploadedBgms.value]
+    selectUploadedBgm(asset.id)
+  } catch (err) {
+    bgmUploadError.value = getApiErrorMessage(err, '上传 BGM 失败')
+  } finally {
+    uploadingBgm.value = false
+  }
+}
+
+async function loadOverlayThumb(id: string): Promise<void> {
+  if (overlayThumbUrls[id]) return
+  try {
+    overlayThumbUrls[id] = await canvasExportApi.fetchOverlayBlobUrl(id)
+  } catch {
+    // ignore thumbnail fetch error
+  }
+}
+
+async function onUploadOverlayFile(ev: Event): Promise<void> {
+  const input = ev.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  uploadingOverlay.value = true
+  overlayUploadError.value = ''
+  try {
+    const asset = await canvasExportApi.uploadOverlay(file)
+    overlayLibrary.value = [asset, ...overlayLibrary.value]
+    void loadOverlayThumb(asset.id)
+    if (placedOverlays.value.length < 3) {
+      addPlacedOverlay(asset.id)
+    }
+  } catch (err) {
+    overlayUploadError.value = getApiErrorMessage(err, '上传 Logo 贴片失败')
+  } finally {
+    uploadingOverlay.value = false
+  }
+}
+
+function addPlacedOverlay(overlayId: string): void {
+  if (placedOverlays.value.length >= 3) return
+  placedOverlays.value.push({
+    overlay_id: overlayId,
+    position: placedOverlays.value.length === 0 ? 'top-right' : 'bottom-left',
+    margin_pct: 4,
+    scale_pct: 12,
+    opacity: 0.9,
+    timing: 'all',
+  })
+}
+
+async function deleteOverlayAsset(overlayId: string): Promise<void> {
+  try {
+    await canvasExportApi.deleteOverlay(overlayId)
+    overlayLibrary.value = overlayLibrary.value.filter(o => o.id !== overlayId)
+    placedOverlays.value = placedOverlays.value.filter(o => o.overlay_id !== overlayId)
+    if (outroOverlayId.value === overlayId) outroOverlayId.value = ''
+  } catch {
+    // ignore
+  }
+}
+
+function overlayTitleById(id: string): string {
+  return overlayLibrary.value.find(o => o.id === id)?.title || 'Logo 贴片'
+}
+
+async function loadDrawerData(): Promise<void> {
+  loadError.value = ''
+  try {
+    const [caps, audioCat, bgmAssets, overlays, exportsRes] = await Promise.all([
+      canvasExportApi.capabilities(),
+      audioStudioApi.catalog().catch(() => null),
+      audioStudioApi.listAssets({ kind: 'bgm', limit: 30 }).catch(() => []),
+      canvasExportApi.listOverlays().catch(() => []),
+      canvasExportApi.listExports(props.boardId).catch(() => ({ items: [], enabled: false, renderer_mode: 'local' })),
+    ])
+    capabilities.value = caps
+    presetTracks.value = caps.preset_bgm_tracks.length ? caps.preset_bgm_tracks : audioCat?.preset_bgm_tracks ?? []
+    aiBgmEnabled.value = Boolean(audioCat?.bgm_enabled)
+    aiBgmModelCount.value = audioCat?.bgm_models.length ?? 0
+    uploadedBgms.value = bgmAssets
+    overlayLibrary.value = overlays
+    exportJobs.value = exportsRes.items
+    for (const ov of overlays) {
+      void loadOverlayThumb(ov.id)
+    }
+    syncPolling()
+  } catch (err) {
+    loadError.value = getApiErrorMessage(err, '加载合成导出配置失败')
+  }
+}
+
+async function refreshExports(): Promise<void> {
+  try {
+    const res = await canvasExportApi.listExports(props.boardId)
+    exportJobs.value = res.items
+    syncPolling()
+  } catch {
+    // ignore transient poll error
+  }
+}
+
+function syncPolling(): void {
+  if (hasActiveJob.value && props.open) {
+    if (!pollTimer) {
+      pollTimer = setInterval(() => {
+        void refreshExports()
+      }, 2500)
+    }
+  } else if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
+
+function buildAssemblySpec(): CanvasAssemblySpec {
+  const assemblyClips: CanvasAssemblyClip[] = clips.value
+    .filter(c => c.enabled)
+    .map((c, idx) => ({
+      node_id: c.nodeId,
+      video_id: c.videoId,
+      enabled: true,
+      trim_start_ms: Math.max(0, Math.round((c.trimStartSec || 0) * 1000)),
+      trim_end_ms: Math.max(0, Math.round((c.trimEndSec || 0) * 1000)),
+      video_volume: c.videoVolume,
+      transition: idx === 0 ? 'none' : c.transition,
+      transition_ms: idx === 0 || c.transition === 'none' ? 0 : 400,
+      ...(c.voiceoverAudioId ? { voiceover_audio_id: c.voiceoverAudioId, voiceover_volume: 1.0 } : {}),
+    }))
+
+  const validCues = subtitleCues.value
+    .filter(c => c.text.trim() && c.end_ms > c.start_ms)
+    .map(c => ({ start_ms: Math.round(c.start_ms), end_ms: Math.round(c.end_ms), text: c.text.trim() }))
+
+  return {
+    aspect_ratio: aspectRatio.value,
+    resolution: resolution.value,
+    fit_mode: fitMode.value,
+    clips: assemblyClips,
+    ...(bgmAudioId.value || bgmPresetId.value
+      ? {
+          bgm: {
+            ...(bgmAudioId.value ? { audio_id: bgmAudioId.value } : { preset_id: bgmPresetId.value }),
+            volume: bgmVolume.value,
+            fade_in_ms: bgmFadeInMs.value,
+            fade_out_ms: bgmFadeOutMs.value,
+            loop: bgmLoop.value,
+            ducking: bgmDucking.value,
+          },
+        }
+      : {}),
+    subtitles: {
+      enabled: subtitlesEnabled.value && validCues.length > 0,
+      style: subtitleStyle.value,
+      cues: validCues,
+    },
+    ...(placedOverlays.value.length ? { overlays: placedOverlays.value.map(o => ({ ...o })) } : {}),
+    ...(outroEnabled.value
+      ? {
+          outro_card: {
+            enabled: true,
+            title: outroTitle.value.trim(),
+            subtitle: outroSubtitle.value.trim(),
+            ...(outroOverlayId.value ? { overlay_id: outroOverlayId.value } : {}),
+            duration_ms: 2500,
+            bg_color: '#0F172A',
+          },
+        }
+      : {}),
+  }
+}
+
+async function submitExport(): Promise<void> {
+  if (submitting.value || enabledClipCount.value === 0) return
+  submitting.value = true
+  submitError.value = ''
+  try {
+    const job = await canvasExportApi.createExport(props.boardId, {
+      title: `${props.boardTitle || '创作画布'} · 成片`,
+      assembly: buildAssemblySpec(),
+    })
+    exportJobs.value = [job, ...exportJobs.value]
+    syncPolling()
+  } catch (err) {
+    submitError.value = getApiErrorMessage(err, '提交合成导出失败')
+  } finally {
+    submitting.value = false
+  }
+}
+
+async function previewExport(exportId: string): Promise<void> {
+  try {
+    if (previewVideoUrl.value) {
+      URL.revokeObjectURL(previewVideoUrl.value)
+      previewVideoUrl.value = ''
+    }
+    previewVideoUrl.value = await canvasExportApi.fetchExportVideoBlobUrl(props.boardId, exportId)
+  } catch (err) {
+    submitError.value = getApiErrorMessage(err, '加载成片视频失败')
+  }
+}
+
+async function downloadExport(job: CanvasExportJob): Promise<void> {
+  try {
+    const url = await canvasExportApi.fetchExportVideoBlobUrl(props.boardId, job.id)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${(job.title || 'canvas-export').replace(/[^\w\u4e00-\u9fa5-]+/g, '_')}.mp4`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 5000)
+  } catch (err) {
+    submitError.value = getApiErrorMessage(err, '下载成片失败')
+  }
+}
+
+function closeDrawer(): void {
+  bgmPreviewAudioRef.value?.pause()
+  playingBgmKey.value = ''
+  emit('close')
+}
+
+function hydrateFromInitialAssembly(): void {
+  const spec = props.initialAssembly
+  const signature = `${props.boardId}:${JSON.stringify(spec ?? null)}`
+  if (signature === lastHydratedSignature) return
+  lastHydratedSignature = signature
+  if (!spec) {
+    directorRecipeApplied.value = false
+    bgmPromptHint.value = ''
+    return
+  }
+  let applied = false
+  if (spec.aspect_ratio) {
+    aspectRatio.value = spec.aspect_ratio
+    applied = true
+  }
+  if (spec.resolution) {
+    resolution.value = spec.resolution
+    applied = true
+  }
+  if (spec.fit_mode) {
+    fitMode.value = spec.fit_mode
+    applied = true
+  }
+  if (spec.bgm) {
+    if (spec.bgm.audio_id) {
+      bgmAudioId.value = spec.bgm.audio_id
+      bgmPresetId.value = ''
+      applied = true
+    } else if (spec.bgm.preset_id) {
+      bgmPresetId.value = spec.bgm.preset_id
+      bgmAudioId.value = ''
+      applied = true
+    }
+    if (spec.bgm.prompt) {
+      bgmPromptHint.value = spec.bgm.prompt
+      applied = true
+    }
+    if (typeof spec.bgm.volume === 'number' && spec.bgm.volume > 0) bgmVolume.value = spec.bgm.volume
+    if (typeof spec.bgm.fade_in_ms === 'number') bgmFadeInMs.value = spec.bgm.fade_in_ms
+    if (typeof spec.bgm.fade_out_ms === 'number') bgmFadeOutMs.value = spec.bgm.fade_out_ms
+    bgmLoop.value = spec.bgm.loop !== false
+    bgmDucking.value = spec.bgm.ducking !== false
+  }
+  if (spec.subtitles) {
+    subtitlesEnabled.value = spec.subtitles.enabled
+    if (spec.subtitles.style) {
+      subtitleStyle.value = spec.subtitles.style
+      applied = true
+    }
+    if (spec.subtitles.cues?.length) {
+      subtitleCues.value = spec.subtitles.cues.map(c => ({ ...c }))
+      applied = true
+    }
+  }
+  if (spec.outro_card) {
+    outroEnabled.value = Boolean(spec.outro_card.enabled)
+    outroTitle.value = spec.outro_card.title || ''
+    outroSubtitle.value = spec.outro_card.subtitle || ''
+    outroOverlayId.value = spec.outro_card.overlay_id || ''
+    if (spec.outro_card.enabled || spec.outro_card.title || spec.outro_card.subtitle) {
+      applied = true
+    }
+  }
+  directorRecipeApplied.value = applied
+}
+
+watch(
+  () => props.open,
+  isOpen => {
+    if (isOpen) {
+      hydrateFromInitialAssembly()
+      syncClipsFromShots()
+      void loadDrawerData()
+    } else {
+      bgmPreviewAudioRef.value?.pause()
+      playingBgmKey.value = ''
+      syncPolling()
+    }
+  },
+  { immediate: true },
+)
+
+onBeforeUnmount(() => {
+  if (pollTimer) clearInterval(pollTimer)
+  bgmPreviewAudioRef.value?.pause()
+  for (const url of bgmBlobCache.values()) URL.revokeObjectURL(url)
+  for (const url of Object.values(overlayThumbUrls)) URL.revokeObjectURL(url)
+  if (previewVideoUrl.value) URL.revokeObjectURL(previewVideoUrl.value)
+})
+</script>

@@ -32,7 +32,7 @@ func TestCanvasStoryboardRejectsInvalidRequest(t *testing.T) {
 		{"graph version 1", func(q *CanvasStoryboardApplyRequest) { q.GraphVersion = 1 }, ErrCanvasConflict},
 		{"graph version 2", func(q *CanvasStoryboardApplyRequest) { q.GraphVersion = 2 }, ErrCanvasConflict},
 		{"graph version negative", func(q *CanvasStoryboardApplyRequest) { q.GraphVersion = -1 }, ErrCanvasInvalid},
-		{"graph version future", func(q *CanvasStoryboardApplyRequest) { q.GraphVersion = 4 }, ErrCanvasInvalid},
+		{"graph version future", func(q *CanvasStoryboardApplyRequest) { q.GraphVersion = CanvasAudioVersion + 1 }, ErrCanvasInvalid},
 		{"blank title", func(q *CanvasStoryboardApplyRequest) { q.Title = " \t\n　" }, ErrCanvasInvalid},
 		{"long title", func(q *CanvasStoryboardApplyRequest) { q.Title = strings.Repeat("镜", 121) }, ErrCanvasInvalid},
 		{"title control", func(q *CanvasStoryboardApplyRequest) { q.Title = "分\x00镜" }, ErrCanvasInvalid},
@@ -199,4 +199,59 @@ func TestCanvasStoryboardDeduplicatesAnchorsAcrossWholeContinuationChain(t *test
 	require.NoError(t, err)
 	a, s := compiled.Created.AnchorNodeIDs, compiled.Created.ShotNodeIDs
 	require.Equal(t, []CanvasEdge{{Source: a[0], Target: s[0]}, {Source: s[0], Target: s[1]}, {Source: s[1], Target: s[2]}}, compiled.Document.Edges)
+}
+
+func TestCanvasStoryboardAssemblyPackagingMerge(t *testing.T) {
+	q := storyboardTestRequest()
+	q.GraphVersion = CanvasAudioVersion
+	q.Assembly = &CanvasAssemblySpec{
+		AspectRatio: "9:16",
+		BGM: &CanvasAssemblyBGM{
+			PresetID: "neon-cyber",
+			Prompt:   "Cyberpunk synthwave pulse with light rain ambience",
+			Volume:   0.25,
+			Loop:     true,
+			Ducking:  true,
+		},
+		Subtitles: &CanvasAssemblySubtitles{Enabled: true, Style: "bold_short"},
+		OutroCard: &CanvasAssemblyOutroCard{Enabled: true, Title: "霓虹雨夜", Subtitle: "AI 创作出品", DurationMS: 2500},
+	}
+
+	compiled, err := q.Compile(storyboardTestDocument())
+	require.NoError(t, err)
+	require.NotNil(t, compiled.Document.Assembly)
+	require.Equal(t, "9:16", compiled.Document.Assembly.AspectRatio)
+	require.Equal(t, "neon-cyber", compiled.Document.Assembly.BGM.PresetID)
+	require.Equal(t, "Cyberpunk synthwave pulse with light rain ambience", compiled.Document.Assembly.BGM.Prompt)
+	require.Equal(t, "bold_short", compiled.Document.Assembly.Subtitles.Style)
+	require.Equal(t, "霓虹雨夜", compiled.Document.Assembly.OutroCard.Title)
+
+	// Appending a second storyboard keeps user-configured fields intact and fills only blanks.
+	existing := compiled.Document
+	existing.Assembly.AspectRatio = "16:9"
+	existing.Assembly.BGM = &CanvasAssemblyBGM{PresetID: "cinematic-horizon", Volume: 0.3, Loop: true, Ducking: true}
+	q2 := storyboardTestRequest()
+	q2.GraphVersion = CanvasAudioVersion
+	q2.Assembly = &CanvasAssemblySpec{
+		AspectRatio: "1:1",
+		BGM: &CanvasAssemblyBGM{
+			PresetID: "bright-brand",
+			Prompt:   "Upbeat clean commercial piano",
+			Volume:   0.2,
+			Loop:     true,
+			Ducking:  true,
+		},
+	}
+	compiled2, err := q2.Compile(existing)
+	require.NoError(t, err)
+	require.Equal(t, "16:9", compiled2.Document.Assembly.AspectRatio)
+	require.Equal(t, "cinematic-horizon", compiled2.Document.Assembly.BGM.PresetID)
+	require.Equal(t, "Upbeat clean commercial piano", compiled2.Document.Assembly.BGM.Prompt)
+
+	// Supplying Assembly with an older graph_version=3 must return conflict.
+	qOld := storyboardTestRequest()
+	qOld.GraphVersion = CanvasExtensionVersion
+	qOld.Assembly = &CanvasAssemblySpec{AspectRatio: "16:9"}
+	_, err = qOld.Compile(storyboardTestDocument())
+	require.ErrorIs(t, err, ErrCanvasConflict)
 }

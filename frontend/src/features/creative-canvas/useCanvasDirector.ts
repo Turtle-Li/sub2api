@@ -108,19 +108,76 @@ export interface UseCanvasDirectorDeps {
 }
 
 const MODEL_PREF_PREFIX = 'sub2:canvas-director:model:'
-const PREFERRED_MODEL_HINTS = [
-  'gemini-2.5-flash',
-  'gemini-3',
-  'gemini',
-  'gpt-5',
-  'gpt-4.1',
-  'gpt-4o',
-  'claude-sonnet',
-  'claude',
-  'deepseek-chat',
-  'deepseek',
-  'qwen',
-]
+
+function normalizeDirectorModelName(raw: string): string {
+  let name = raw.trim().toLowerCase()
+  if (name.startsWith('models/')) name = name.slice('models/'.length)
+  const slash = name.lastIndexOf('/')
+  if (slash >= 0) name = name.slice(slash + 1).trim()
+  return name
+}
+
+function isGptDirectorModel(raw: string): boolean {
+  const name = normalizeDirectorModelName(raw)
+  return name.startsWith('gpt-') && !name.startsWith('gpt-oss')
+}
+
+function parseGptGeneration(raw: string): readonly [number, number] {
+  const name = normalizeDirectorModelName(raw)
+  const match = /^gpt-(\d{1,2})(?:[.-](\d{1,2})(?=$|[-_.:]))?/.exec(name)
+  if (!match) return [0, 0]
+  return [Number(match[1]) || 0, Number(match[2]) || 0]
+}
+
+function gptVariantRank(raw: string): number {
+  const name = normalizeDirectorModelName(raw)
+  if (name.includes('-astra')) return 10
+  if (name.includes('-sol')) return 15
+  if (name.includes('-pro')) return 20
+  if (name.includes('-terra')) return 25
+  if (name.includes('-luna')) return 30
+  if (name.includes('-mini')) return 45
+  if (name.includes('-nano')) return 55
+  if (name.includes('codex')) return 60
+  return 12
+}
+
+function directorGroupSortPriority(platform: string, hasGpt: boolean): number {
+  const p = platform.trim().toLowerCase()
+  if (p === 'openai' && hasGpt) return 0
+  if (hasGpt) return 1
+  if (p === 'openai') return 2
+  switch (p) {
+    case 'anthropic':
+      return 10
+    case 'gemini':
+      return 20
+    case 'antigravity':
+      return 25
+    case 'grok':
+      return 30
+    case 'deepseek':
+      return 40
+    case 'zhipu':
+      return 50
+    case 'kimi':
+      return 60
+    case 'minimax':
+      return 70
+    default:
+      return 80
+  }
+}
+
+function compareGptOptions(a: DirectorModelOption, b: DirectorModelOption): number {
+  const [aMaj, aMin] = parseGptGeneration(a.modelName)
+  const [bMaj, bMin] = parseGptGeneration(b.modelName)
+  if (aMaj !== bMaj) return bMaj - aMaj
+  if (aMin !== bMin) return bMin - aMin
+  const rankDiff = gptVariantRank(a.modelName) - gptVariantRank(b.modelName)
+  if (rankDiff !== 0) return rankDiff
+  return normalizeDirectorModelName(a.modelName).localeCompare(normalizeDirectorModelName(b.modelName))
+}
 
 function isUsableKey(key: PlaygroundKeySummary): boolean {
   if (key.status !== 'active') return false
@@ -167,10 +224,8 @@ function pickInitialModelId(
       }
     }
   }
-  for (const hint of PREFERRED_MODEL_HINTS) {
-    const found = options.find(o => o.modelName.toLowerCase().includes(hint))
-    if (found) return found.id
-  }
+  const preferredGpt = options.find(o => isGptDirectorModel(o.modelName))
+  if (preferredGpt) return preferredGpt.id
   return options[0].id
 }
 
@@ -240,6 +295,7 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
   const selectedModelId = ref('')
   const shotCount = ref(4)
   const presetId = ref('cinematic')
+  const includeNarration = ref(true)
   const sourceEdgeRole = ref<Extract<CanvasEdgeRole, 'first_frame' | 'reference'>>('first_frame')
   const thinkingEnabled = ref(false)
 
@@ -297,12 +353,17 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
 
   const modelGroups = computed<DirectorModelGroupOption[]>(() => {
     const groups = catalog.value?.groups ?? []
-    const out: DirectorModelGroupOption[] = []
-    for (const group of groups) {
+    const entries: Array<{
+      group: DirectorModelGroupOption
+      priority: number
+      order: number
+    }> = []
+    for (let idx = 0; idx < groups.length; idx++) {
+      const group = groups[idx]
       if (group.subscription_type === 'subscription') continue
       if (group.claude_code_only && !group.has_fallback_group) continue
       if (!Array.isArray(group.models) || group.models.length === 0) continue
-      const options: DirectorModelOption[] = group.models.map(model => ({
+      const mapped: DirectorModelOption[] = group.models.map(model => ({
         id: `${group.id}::${model.name}`,
         groupId: group.id,
         groupName: group.name,
@@ -310,15 +371,23 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
         group,
         model,
       }))
-      out.push({
-        groupId: group.id,
-        groupName: group.name,
-        platform: group.platform,
-        rateMultiplier: group.user_rate_multiplier ?? group.rate_multiplier,
-        options,
+      const gptOptions = mapped.filter(o => isGptDirectorModel(o.modelName)).sort(compareGptOptions)
+      const otherOptions = mapped.filter(o => !isGptDirectorModel(o.modelName))
+      const options = [...gptOptions, ...otherOptions]
+      entries.push({
+        group: {
+          groupId: group.id,
+          groupName: group.name,
+          platform: group.platform,
+          rateMultiplier: group.user_rate_multiplier ?? group.rate_multiplier,
+          options,
+        },
+        priority: directorGroupSortPriority(group.platform, gptOptions.length > 0),
+        order: idx,
       })
     }
-    return out
+    entries.sort((a, b) => a.priority - b.priority || a.order - b.order)
+    return entries.map(e => e.group)
   })
 
   const modelOptions = computed<DirectorModelOption[]>(() =>
@@ -944,6 +1013,7 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
       shotCount: shotCount.value,
       presetId: presetId.value,
       presetLabel: preset?.label,
+      includeNarration: includeNarration.value,
       sourceNode: validSource,
       sourceEdgeRole: snapshotSource?.edgeRole,
       existingNotes: linkedNotes,
@@ -1044,6 +1114,15 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
     if (!current || index < 0 || index >= current.shots.length) return
     const shots = current.shots.map((s, idx) =>
       idx === index ? { ...s, prompt: nextPrompt } : s,
+    )
+    blueprint.value = { ...current, shots }
+  }
+
+  function updateBlueprintShotNarration(index: number, nextNarration: string): void {
+    const current = blueprint.value
+    if (!current || index < 0 || index >= current.shots.length) return
+    const shots = current.shots.map((s, idx) =>
+      idx === index ? { ...s, narration: nextNarration } : s,
     )
     blueprint.value = { ...current, shots }
   }
@@ -1235,6 +1314,7 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
     mode,
     shotCount,
     presetId,
+    includeNarration,
     sourceEdgeRole,
     thinkingEnabled,
     status,
@@ -1273,6 +1353,7 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
     askAssistant,
     quickPolishNode,
     updateBlueprintShotPrompt,
+    updateBlueprintShotNarration,
     updateBlueprintTitle,
     applyBlueprintToCanvas,
     applyPatchPlanToCanvas,

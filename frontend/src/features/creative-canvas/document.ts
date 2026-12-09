@@ -1,5 +1,15 @@
 import { isSafeStudioOriginal } from '@/features/image-studio/workspaceAPI'
 import type {
+  CanvasAssemblyBGM,
+  CanvasAssemblyOutroCard,
+  CanvasAssemblySpec,
+  CanvasAssemblySubtitles,
+  CanvasAspectRatio,
+  CanvasExportResolution,
+  CanvasFitMode,
+  CanvasSubtitleStyle,
+} from './exportApi'
+import type {
   CanvasAttempt,
   CanvasDocument,
   CanvasDraftContinuationMode,
@@ -21,6 +31,7 @@ const VALID_EDGE_ROLES = new Set<CanvasEdgeRole>(['first_frame', 'last_frame', '
 export const MAX_BOARD_TITLE_LENGTH = 100
 export const MAX_NODE_TITLE_LENGTH = 120
 export const MAX_PROMPT_LENGTH = 4000
+export const MAX_NARRATION_LENGTH = 600
 export const MAX_CANVAS_NODES = 160
 export const MAX_CANVAS_EDGES = 320
 export const MAX_REFERENCE_EDGES = 10
@@ -176,6 +187,8 @@ export function sanitizeNode(raw: unknown): CanvasNodeDoc | null {
     width?: number
     height?: number
     color?: CanvasNodeColor
+    narration?: string
+    voiceover_audio_id?: string
   } = {
     id: input.id,
     kind,
@@ -202,6 +215,14 @@ export function sanitizeNode(raw: unknown): CanvasNodeDoc | null {
 
   if (kind === 'video-draft' && isCanvasUuid(input.pinned_id)) {
     node.pinned_id = input.pinned_id
+  }
+
+  if (kind === 'video-draft' || kind === 'video') {
+    const narration = sanitizeOptionalText(input.narration, MAX_NARRATION_LENGTH)
+    if (narration !== undefined) node.narration = narration
+    if (isCanvasUuid(input.voiceover_audio_id)) {
+      node.voiceover_audio_id = input.voiceover_audio_id
+    }
   }
 
   if (kind === 'group' || kind === 'note') {
@@ -324,7 +345,100 @@ export function sanitizeDocument(raw: Partial<CanvasDocument> | null | undefined
     }
   }
 
-  return { viewport, nodes, edges }
+  const assembly = sanitizeAssemblySpec(raw?.assembly)
+  return assembly ? { viewport, nodes, edges, assembly } : { viewport, nodes, edges }
+}
+
+const VALID_ASPECT_RATIOS = new Set<CanvasAspectRatio>(['16:9', '9:16', '1:1'])
+const VALID_RESOLUTIONS = new Set<CanvasExportResolution>(['720p', '1080p'])
+const VALID_FIT_MODES = new Set<CanvasFitMode>(['cover', 'contain'])
+const VALID_SUBTITLE_STYLES = new Set<CanvasSubtitleStyle>(['cinematic', 'outline', 'pill', 'bold_short'])
+const PRESET_SEGMENT_RE = /^[A-Za-z0-9._-]{1,128}$/
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/
+
+function sanitizeAssemblySpec(raw: unknown): CanvasAssemblySpec | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const src = raw as Partial<CanvasAssemblySpec>
+  const out: CanvasAssemblySpec = {}
+  if (typeof src.aspect_ratio === 'string' && VALID_ASPECT_RATIOS.has(src.aspect_ratio as CanvasAspectRatio)) {
+    out.aspect_ratio = src.aspect_ratio as CanvasAspectRatio
+  }
+  if (typeof src.resolution === 'string' && VALID_RESOLUTIONS.has(src.resolution as CanvasExportResolution)) {
+    out.resolution = src.resolution as CanvasExportResolution
+  }
+  if (typeof src.fit_mode === 'string' && VALID_FIT_MODES.has(src.fit_mode as CanvasFitMode)) {
+    out.fit_mode = src.fit_mode as CanvasFitMode
+  }
+  if (src.bgm && typeof src.bgm === 'object') {
+    const b = src.bgm as Partial<CanvasAssemblyBGM>
+    const bgm: CanvasAssemblyBGM = {
+      volume: typeof b.volume === 'number' && Number.isFinite(b.volume) ? Math.max(0, Math.min(1.5, b.volume)) : 0.25,
+      loop: b.loop !== false,
+      ducking: b.ducking !== false,
+    }
+    if (isCanvasUuid(b.audio_id)) bgm.audio_id = b.audio_id
+    if (typeof b.preset_id === 'string' && PRESET_SEGMENT_RE.test(b.preset_id)) bgm.preset_id = b.preset_id
+    const prompt = sanitizeOptionalText(b.prompt, 500)
+    if (prompt) bgm.prompt = prompt
+    if (typeof b.fade_in_ms === 'number' && Number.isFinite(b.fade_in_ms) && b.fade_in_ms >= 0 && b.fade_in_ms <= 10000) {
+      bgm.fade_in_ms = Math.round(b.fade_in_ms)
+    }
+    if (typeof b.fade_out_ms === 'number' && Number.isFinite(b.fade_out_ms) && b.fade_out_ms >= 0 && b.fade_out_ms <= 10000) {
+      bgm.fade_out_ms = Math.round(b.fade_out_ms)
+    }
+    if (bgm.audio_id || bgm.preset_id || bgm.prompt) {
+      out.bgm = bgm
+    }
+  }
+  if (src.subtitles && typeof src.subtitles === 'object') {
+    const s = src.subtitles as Partial<CanvasAssemblySubtitles>
+    const subs: CanvasAssemblySubtitles = {
+      enabled: Boolean(s.enabled),
+    }
+    if (typeof s.style === 'string' && VALID_SUBTITLE_STYLES.has(s.style as CanvasSubtitleStyle)) {
+      subs.style = s.style as CanvasSubtitleStyle
+    }
+    if (Array.isArray(s.cues) && s.cues.length) {
+      const cues = s.cues
+        .slice(0, 120)
+        .filter(
+          c =>
+            c &&
+            typeof c.start_ms === 'number' &&
+            typeof c.end_ms === 'number' &&
+            c.start_ms >= 0 &&
+            c.end_ms > c.start_ms &&
+            typeof c.text === 'string',
+        )
+        .map(c => ({
+          start_ms: Math.round(c.start_ms),
+          end_ms: Math.round(c.end_ms),
+          text: sliceUnicodeCodePoints(stripCanvasControlChars(c.text), 240),
+        }))
+        .filter(c => c.text.length > 0)
+      if (cues.length) subs.cues = cues
+    }
+    out.subtitles = subs
+  }
+  if (src.outro_card && typeof src.outro_card === 'object') {
+    const o = src.outro_card as Partial<CanvasAssemblyOutroCard>
+    const card: CanvasAssemblyOutroCard = { enabled: Boolean(o.enabled) }
+    const title = sanitizeOptionalText(o.title, 80)
+    const subtitle = sanitizeOptionalText(o.subtitle, 140)
+    if (title) card.title = title
+    if (subtitle) card.subtitle = subtitle
+    if (isCanvasUuid(o.overlay_id)) card.overlay_id = o.overlay_id
+    if (typeof o.duration_ms === 'number' && Number.isFinite(o.duration_ms) && o.duration_ms >= 0 && o.duration_ms <= 5000) {
+      card.duration_ms = Math.round(o.duration_ms)
+    }
+    if (typeof o.bg_color === 'string' && HEX_COLOR_RE.test(o.bg_color.trim())) {
+      card.bg_color = o.bg_color.trim()
+    }
+    if (card.enabled || card.title || card.subtitle || card.overlay_id) {
+      out.outro_card = card
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined
 }
 
 export function emptyCanvasDocument(): CanvasDocument {

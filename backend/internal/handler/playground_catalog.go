@@ -204,7 +204,8 @@ func buildPlaygroundCatalog(cfg *config.Config, groups []service.PlazaGroup, key
 // and text models permitted for the Creative Canvas AI Director:
 //   - only pay-as-you-go (non-subscription) groups;
 //   - excludes claude_code_only groups that have no fallback group;
-//   - applies the admin-configured CanvasDirectorModelPolicy when Restricted.
+//   - applies the admin-configured CanvasDirectorModelPolicy when Restricted;
+//   - keeps only the latest two generations per model family and sorts GPT/OpenAI first.
 func filterDirectorPlaygroundCatalog(
 	catalog []playgroundCatalogGroup,
 	keys []playgroundKeySummary,
@@ -260,6 +261,8 @@ func filterDirectorPlaygroundCatalog(
 		}
 	}
 
+	filtered = curateDirectorPlaygroundCatalogGroups(filtered)
+
 	keptIDs := make(map[int64]struct{}, len(filtered))
 	for _, g := range filtered {
 		keptIDs[g.ID] = struct{}{}
@@ -279,6 +282,42 @@ func filterDirectorPlaygroundCatalog(
 		}
 	}
 	return filtered, filteredKeys, filteredAvailable
+}
+
+func curateDirectorPlaygroundCatalogGroups(groups []playgroundCatalogGroup) []playgroundCatalogGroup {
+	if len(groups) == 0 {
+		return groups
+	}
+	refs := make([]service.CanvasDirectorCatalogGroupRef, len(groups))
+	for i, g := range groups {
+		names := make([]string, len(g.Models))
+		for j, m := range g.Models {
+			names[j] = m.Name
+		}
+		rate := g.RateMultiplier
+		if g.UserRateMultiplier != nil {
+			rate = *g.UserRateMultiplier
+		}
+		refs[i] = service.CanvasDirectorCatalogGroupRef{
+			GroupID:        g.ID,
+			Name:           g.Name,
+			Platform:       g.Platform,
+			RateMultiplier: rate,
+			Models:         names,
+		}
+	}
+	selected := service.SelectCanvasDirectorLatestModels(refs)
+	out := make([]playgroundCatalogGroup, 0, len(selected))
+	for _, sel := range selected {
+		g := groups[sel.GroupIndex]
+		models := make([]playgroundCatalogModel, len(sel.ModelIndices))
+		for i, mi := range sel.ModelIndices {
+			models[i] = g.Models[mi]
+		}
+		g.Models = models
+		out = append(out, g)
+	}
+	return out
 }
 
 // PlaygroundInvocationModel uses the same model representation and predicate

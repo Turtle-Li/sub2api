@@ -312,7 +312,7 @@ func TestCanvasRepositoryChecksLockedGraphVersion(t *testing.T) {
 		{name: "save can't introduce extensions", newV3: true, version: 2, want: service.ErrCanvasConflict},
 		{name: "bind can't ignore role edge", bind: true, oldV3: true, version: 2, want: service.ErrCanvasConflict},
 		{name: "bind can't ignore continuation edge", bind: true, version: 1, want: service.ErrCanvasConflict},
-		{name: "bind rejects future version", bind: true, oldV3: true, version: 4, want: service.ErrCanvasInvalid},
+		{name: "bind rejects future version", bind: true, oldV3: true, version: service.CanvasAudioVersion + 1, want: service.ErrCanvasInvalid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store, mock := newCanvasSQLMock(t)
