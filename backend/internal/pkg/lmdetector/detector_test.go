@@ -41,5 +41,14 @@ func TestLoadBundledDetector(t *testing.T) {
 		if !slices.ContainsFunc(analysis.Results, func(r lmfpd.AnalysisResult) bool { return r.Model == want }) {
 			t.Errorf("expected bundled bank to contain model %q", want)
 		}
+		if !HasModel(want) {
+			t.Errorf("expected HasModel(%q) to be true", want)
+		}
+	}
+	if !HasModel("  GPT-6.2-SOL ") {
+		t.Errorf("expected HasModel to trim and normalize case")
+	}
+	if HasModel("unknown-fingerprint") || HasModel("") {
+		t.Errorf("expected HasModel to reject unknown or empty IDs")
 	}
 }

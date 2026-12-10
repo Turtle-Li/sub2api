@@ -196,4 +196,194 @@ func TestModelTracePolicyConfigRoundTripAndBounds(t *testing.T) {
 	cfg.NotificationCooldownMinutes = 60
 	cfg.AllowedDetections = map[string][]string{"gpt-6.1-sol": {"unknown-fingerprint"}}
 	require.Error(t, svc.UpdateGlobalConfig(context.Background(), cfg))
+
+	// LM Detector 81-model bank entries (such as gpt-6.2-astra) must be accepted.
+	cfg.AllowedDetections = map[string][]string{"gpt-6.2-sol": {"gpt-6.2-astra"}}
+	require.NoError(t, svc.UpdateGlobalConfig(context.Background(), cfg))
+	require.Equal(t, map[string][]string{"gpt-6.2-sol": {"gpt-6.2-astra"}}, svc.GetGlobalConfig(context.Background()).AllowedDetections)
+}
+
+func TestModelTraceLMDetectorAttributionAndActions(t *testing.T) {
+	cfg := ModelTraceGlobalConfig{
+		NotifyOnMismatch:            true,
+		PauseOnMismatch:             true,
+		NotificationCooldownMinutes: 60,
+		AllowedDetections:           defaultModelTraceAllowedDetections(),
+	}
+	f := newModelTracePolicyFixture(t, cfg)
+	f.repo.account.Credentials["model_mapping"] = map[string]any{"public-gpt": "gpt-6.2-sol"}
+	at := time.Date(2026, 12, 10, 16, 0, 0, 0, time.UTC)
+
+	// Uncalibrated partial LM Detector output stays inconclusive (never triggers mismatch pause).
+	partial, err := f.svc.saveProbeResult(context.Background(), 55, "public-gpt", &ModelTraceRecord{
+		Detector:          modelTraceLMDetector,
+		ExpectedModel:     "gpt-6.2-sol",
+		DetectedModel:     "gpt-5.6-luna",
+		Probability:       0,
+		ProbabilityStatus: modelTraceProbabilityUnavailable,
+		TestedAt:          at,
+		Requests: []ModelTraceRequestRecord{
+			{ID: "r1", Error: "ModelTrace account request failed (server_is_overloaded)", ValidSample: false},
+			{ID: "r2", ValidSample: true},
+			{ID: "r3", Error: "ModelTrace account request failed (server_is_overloaded)", ValidSample: false},
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "inconclusive", partial.MatchStatus)
+	require.Empty(t, partial.NotificationStatus)
+	require.Empty(t, f.sender.messages)
+	require.True(t, f.repo.account.Schedulable)
+
+	// Calibrated 3/3 LM Detector mismatch triggers Feishu alert and optional pause.
+	mismatch, err := f.svc.saveProbeResult(context.Background(), 55, "public-gpt", &ModelTraceRecord{
+		Detector:          modelTraceLMDetector,
+		ExpectedModel:     "gpt-6.2-sol",
+		DetectedModel:     "gpt-5.6-luna",
+		Probability:       0.94,
+		ProbabilityStatus: "reference_calibrated",
+		TestedAt:          at.Add(30 * time.Minute),
+	})
+	require.NoError(t, err)
+	require.Equal(t, "mismatch", mismatch.MatchStatus)
+	require.Equal(t, "sent", mismatch.NotificationStatus)
+	require.True(t, mismatch.AccountPaused)
+	require.False(t, f.repo.account.Schedulable)
+	require.Len(t, f.sender.messages, 1)
+	require.Contains(t, f.sender.messages[0], "gpt-6.2-sol")
+	require.Contains(t, f.sender.messages[0], "gpt-5.6-luna")
+	require.NotContains(t, f.sender.messages[0], "private-account-name")
+	require.NotContains(t, f.sender.messages[0], "private-token")
+
+	// Allowed detection rule also applies to LM Detector.
+	f.repo.account.Credentials["model_mapping"] = map[string]any{"public-gpt": "gpt-6.1-sol"}
+	allowed, err := f.svc.saveProbeResult(context.Background(), 55, "public-gpt", &ModelTraceRecord{
+		Detector:          modelTraceLMDetector,
+		ExpectedModel:     "gpt-6.1-sol",
+		DetectedModel:     "gpt-6-astra",
+		Probability:       0.97,
+		ProbabilityStatus: "reference_calibrated",
+		TestedAt:          at.Add(60 * time.Minute),
+	})
+	require.NoError(t, err)
+	require.Equal(t, "match", allowed.MatchStatus)
+	require.Nil(t, DecodeModelTraceConfig(f.repo.account.Extra).Models["public-gpt"].Alert)
+}
+
+func TestModelTraceConsecutiveUnhealthyAlertsAndEscalation(t *testing.T) {
+	f := newModelTracePolicyFixture(t, ModelTraceGlobalConfig{
+		NotifyOnMismatch:            true,
+		PauseOnMismatch:             true,
+		NotificationCooldownMinutes: 60,
+	})
+	f.repo.account.Credentials["model_mapping"] = map[string]any{"public-gpt": "gpt-6.2-sol"}
+	at := time.Date(2026, 12, 10, 13, 30, 0, 0, time.UTC)
+
+	saveLM := func(rec *ModelTraceRecord) *ModelTraceRecord {
+		t.Helper()
+		rec.Detector = modelTraceLMDetector
+		rec.ExpectedModel = "gpt-6.2-sol"
+		saved, err := f.svc.saveProbeResult(context.Background(), 55, "public-gpt", rec)
+		require.NoError(t, err)
+		return saved
+	}
+
+	// Round 1: single 0/3 overload failure -> no alert yet (avoid transient noise).
+	r1 := saveLM(&ModelTraceRecord{
+		DetectedModel: "Unknown", ProbabilityStatus: modelTraceProbabilityUnavailable,
+		Error: "ModelTrace account request failed (server_is_overloaded)", TestedAt: at,
+		Requests: []ModelTraceRequestRecord{
+			{ID: "1", Error: "ModelTrace account request failed (server_is_overloaded)"},
+			{ID: "2", Error: "ModelTrace account request failed (server_is_overloaded)"},
+			{ID: "3", Error: "ModelTrace account request failed (server_is_overloaded)"},
+		},
+	})
+	require.Equal(t, "inconclusive", r1.MatchStatus)
+	require.Empty(t, r1.NotificationStatus)
+	require.Empty(t, f.sender.messages)
+
+	// Round 2: 2nd consecutive failure -> sends probe_error alert, never pauses account.
+	r2 := saveLM(&ModelTraceRecord{
+		DetectedModel: "Unknown", ProbabilityStatus: modelTraceProbabilityUnavailable,
+		Error: "ModelTrace account request failed (server_is_overloaded)", TestedAt: at.Add(30 * time.Minute),
+		Requests: []ModelTraceRequestRecord{
+			{ID: "4", Error: "ModelTrace account request failed (server_is_overloaded)"},
+			{ID: "5", Error: "ModelTrace account request failed (server_is_overloaded)"},
+			{ID: "6", Error: "ModelTrace account request failed (server_is_overloaded)"},
+		},
+	})
+	require.Equal(t, "sent", r2.NotificationStatus)
+	require.False(t, r2.AccountPaused)
+	require.True(t, f.repo.account.Schedulable)
+	require.Zero(t, f.repo.pauseCalls)
+	require.Len(t, f.sender.messages, 1)
+	require.Contains(t, f.sender.messages[0], "探测连续失败")
+	require.Contains(t, f.sender.messages[0], "server_is_overloaded")
+	require.Contains(t, f.sender.messages[0], "0/3")
+	require.NotContains(t, f.sender.messages[0], "private-account-name")
+
+	// Round 3: same probe_error within 60m cooldown -> suppressed as cooldown.
+	r3 := saveLM(&ModelTraceRecord{
+		DetectedModel: "Unknown", ProbabilityStatus: modelTraceProbabilityUnavailable,
+		Error: "ModelTrace account request failed (server_is_overloaded)", TestedAt: at.Add(45 * time.Minute),
+	})
+	require.Equal(t, "cooldown", r3.NotificationStatus)
+	require.Len(t, f.sender.messages, 1)
+
+	// Round 4: escalates to 1/3 partial suspected degradation (gpt-5.6-luna) inside cooldown -> alerts immediately without pausing.
+	r4 := saveLM(&ModelTraceRecord{
+		DetectedModel: "gpt-5.6-luna", ProbabilityStatus: modelTraceProbabilityUnavailable,
+		TestedAt: at.Add(55 * time.Minute),
+		Requests: []ModelTraceRequestRecord{
+			{ID: "7", Error: "ModelTrace account request failed (server_is_overloaded)"},
+			{ID: "8", ValidSample: true},
+			{ID: "9", Error: "ModelTrace account request failed (server_is_overloaded)"},
+		},
+	})
+	require.Equal(t, "inconclusive", r4.MatchStatus)
+	require.Equal(t, "sent", r4.NotificationStatus)
+	require.False(t, r4.AccountPaused)
+	require.True(t, f.repo.account.Schedulable)
+	require.Len(t, f.sender.messages, 2)
+	require.Contains(t, f.sender.messages[1], "疑似降质")
+	require.Contains(t, f.sender.messages[1], "gpt-5.6-luna")
+	require.Contains(t, f.sender.messages[1], "1/3")
+	require.Contains(t, f.sender.messages[1], "server_is_overloaded")
+
+	// Round 5: escalates to calibrated 3/3 mismatch within cooldown -> notifies immediately and pauses.
+	r5 := saveLM(&ModelTraceRecord{
+		DetectedModel: "gpt-5.6-luna", Probability: 0.96, ProbabilityStatus: "reference_calibrated",
+		TestedAt: at.Add(60 * time.Minute),
+	})
+	require.Equal(t, "mismatch", r5.MatchStatus)
+	require.Equal(t, "sent", r5.NotificationStatus)
+	require.True(t, r5.AccountPaused)
+	require.False(t, f.repo.account.Schedulable)
+	require.Len(t, f.sender.messages, 3)
+
+	// Round 6: recovers with match -> clears alert cooldown state.
+	r6 := saveLM(&ModelTraceRecord{
+		DetectedModel: "gpt-6.2-sol", Probability: 0.98, ProbabilityStatus: "reference_calibrated",
+		TestedAt: at.Add(90 * time.Minute),
+	})
+	require.Equal(t, "match", r6.MatchStatus)
+	require.Nil(t, DecodeModelTraceConfig(f.repo.account.Extra).Models["public-gpt"].Alert)
+}
+
+func TestModelTraceCanceledProbeDoesNotTriggerUnhealthyAlert(t *testing.T) {
+	f := newModelTracePolicyFixture(t, ModelTraceGlobalConfig{NotifyOnMismatch: true})
+	f.repo.account.Credentials["model_mapping"] = map[string]any{"public-gpt": "gpt-6.2-sol"}
+	at := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
+	for i := range 2 {
+		rec, err := f.svc.saveProbeResult(context.Background(), 55, "public-gpt", &ModelTraceRecord{
+			Detector:          modelTraceLMDetector,
+			ExpectedModel:     "gpt-6.2-sol",
+			DetectedModel:     "Unknown",
+			ProbabilityStatus: modelTraceProbabilityUnavailable,
+			Error:             context.Canceled.Error(),
+			TestedAt:          at.Add(time.Duration(i*30) * time.Minute),
+		})
+		require.NoError(t, err)
+		require.Empty(t, rec.NotificationStatus)
+	}
+	require.Empty(t, f.sender.messages)
 }

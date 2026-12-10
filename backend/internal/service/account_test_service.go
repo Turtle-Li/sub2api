@@ -3234,18 +3234,14 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 			errorMsg := "OpenAI response failed"
 			if responseData, ok := data["response"].(map[string]any); ok {
 				if errData, ok := responseData["error"].(map[string]any); ok {
-					if msg, ok := errData["message"].(string); ok && msg != "" {
-						errorMsg = msg
-					}
+					errorMsg = formatOpenAIStreamError(errData, errorMsg)
 				}
 			}
 			return s.sendErrorAndEnd(c, errorMsg)
 		case "error":
 			errorMsg := "Unknown error"
 			if errData, ok := data["error"].(map[string]any); ok {
-				if msg, ok := errData["message"].(string); ok {
-					errorMsg = msg
-				}
+				errorMsg = formatOpenAIStreamError(errData, errorMsg)
 			}
 			return s.sendErrorAndEnd(c, errorMsg)
 		}
@@ -3528,19 +3524,82 @@ func (s *AccountTestService) sendEvent(c *gin.Context, event TestEvent) {
 	c.Writer.Flush()
 }
 
+func formatOpenAIStreamError(errData map[string]any, fallback string) string {
+	msg, _ := errData["message"].(string)
+	code, _ := errData["code"].(string)
+	errType, _ := errData["type"].(string)
+	msg = strings.TrimSpace(msg)
+	code = strings.TrimSpace(code)
+	errType = strings.TrimSpace(errType)
+	if msg == "" {
+		msg = fallback
+	}
+	tag := code
+	if tag == "" {
+		tag = errType
+	}
+	if tag != "" && !strings.Contains(strings.ToLower(msg), strings.ToLower(tag)) {
+		return fmt.Sprintf("%s: %s", tag, msg)
+	}
+	return msg
+}
+
+func sanitizeModelTraceProbeError(ctx context.Context, rawMsg string) string {
+	// Provider bodies and transport URLs can contain credentials. Preserve
+	// only an HTTP status, cancellation class, or allowlisted error code.
+	if err := ctx.Err(); err != nil {
+		return err.Error()
+	}
+	if status := modelTraceHTTPStatus.FindStringSubmatch(rawMsg); len(status) > 1 {
+		return "ModelTrace account request failed (HTTP " + status[1] + ")"
+	}
+	if reason := classifyModelTraceProbeError(rawMsg); reason != "" {
+		return "ModelTrace account request failed (" + reason + ")"
+	}
+	return "ModelTrace account request failed"
+}
+
+func classifyModelTraceProbeError(rawMsg string) string {
+	lower := strings.ToLower(rawMsg)
+	switch {
+	case strings.Contains(lower, "server_is_overloaded"),
+		strings.Contains(lower, "service_unavailable_error"),
+		strings.Contains(lower, "servers are currently overloaded"):
+		return "server_is_overloaded"
+	case strings.Contains(lower, "rate_limit_exceeded"):
+		return "rate_limit_exceeded"
+	case strings.Contains(lower, "insufficient_quota"):
+		return "insufficient_quota"
+	case strings.Contains(lower, "model_not_found"):
+		return "model_not_found"
+	case strings.Contains(lower, "token_revoked"):
+		return "token_revoked"
+	case strings.Contains(lower, "token_expired"):
+		return "token_expired"
+	case strings.Contains(lower, "invalid_api_key"):
+		return "invalid_api_key"
+	case strings.Contains(lower, "stream ended before response.completed"):
+		return "stream_incomplete"
+	case strings.Contains(lower, "i/o timeout"),
+		strings.Contains(lower, "context deadline exceeded"),
+		strings.Contains(lower, "client.timeout"):
+		return "upstream_timeout"
+	case strings.Contains(lower, "unexpected eof"),
+		strings.Contains(lower, "stream read error: eof"),
+		strings.HasSuffix(strings.TrimSpace(lower), ": eof"):
+		return "upstream_eof"
+	case strings.Contains(lower, "connection refused"),
+		strings.Contains(lower, "connection reset"):
+		return "upstream_connection_error"
+	default:
+		return ""
+	}
+}
+
 // sendErrorAndEnd sends an error event and ends the stream
 func (s *AccountTestService) sendErrorAndEnd(c *gin.Context, errorMsg string) error {
 	if HTTPUpstreamProbeFromContext(c.Request.Context()) {
-		// Provider bodies and transport URLs can contain credentials. Preserve
-		// only an HTTP status or cancellation class in monitoring logs/history.
-		status := modelTraceHTTPStatus.FindStringSubmatch(errorMsg)
-		errorMsg = "ModelTrace account request failed"
-		if len(status) > 1 {
-			errorMsg += " (HTTP " + status[1] + ")"
-		}
-		if err := c.Request.Context().Err(); err != nil {
-			errorMsg = err.Error()
-		}
+		errorMsg = sanitizeModelTraceProbeError(c.Request.Context(), errorMsg)
 	}
 	logAccountTestError(c, errorMsg)
 	s.sendEvent(c, TestEvent{Type: "error", Error: errorMsg, WouldApply: syntheticProbeActions(c.Request.Context())})
