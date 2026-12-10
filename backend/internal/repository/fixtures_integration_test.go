@@ -15,7 +15,7 @@ import (
 
 // Tests that exercise real commits must remove their fixtures from the shared
 // integration database. Transaction-scoped fixtures already roll back.
-func cleanupCommittedFixture(t *testing.T, deleteSQL string, id int64) {
+func cleanupCommittedFixture(t *testing.T, deleteSQL string, id any) {
 	t.Helper()
 	t.Cleanup(func() {
 		_, err := integrationDB.ExecContext(context.Background(), deleteSQL, id)

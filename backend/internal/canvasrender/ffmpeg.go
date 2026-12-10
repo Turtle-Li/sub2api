@@ -277,16 +277,40 @@ func Execute(ctx context.Context, workDir string, plan RenderPlan, opts ExecuteO
 
 	// Register BGM input (if present).
 	bgmInputIdx := -1
+	bgmOffsetMS := 0
+	bgmLoopPeriod := 0.0
 	if plan.BGM != nil && strings.TrimSpace(plan.BGM.AudioFile) != "" {
 		rel, err := SafeRelFile(plan.BGM.AudioFile)
 		if err != nil {
 			return RenderResult{}, err
 		}
+		bgmOffsetMS = plan.BGM.StartOffsetMS
+		bgmPath := filepath.Join(workDir, rel)
+		if plan.BGM.Alignment != nil {
+			a := plan.BGM.Alignment
+			if a.ClimaxShotIndex < 0 || a.ClimaxShotIndex >= len(resolvedClips) || a.AudioClimaxMS < 0 {
+				return RenderResult{}, fmt.Errorf("%w: BGM alignment is invalid", ErrInvalidPlan)
+			}
+			info, e := ProbeMediaFile(runCtx, ffprobeBin, bgmPath)
+			if e != nil || !info.HasAudio || a.AudioClimaxMS >= info.DurationMS {
+				return RenderResult{}, fmt.Errorf("%w: BGM duration or climax is unavailable", ErrInvalidPlan)
+			}
+			bgmOffsetMS = ComputeBGMClimaxStartOffsetMS(info.DurationMS, a.AudioClimaxMS, int(math.Round(fullDurationSec*1000)), int(math.Round(resolvedClips[a.ClimaxShotIndex].timelineStart*1000)))
+		}
+		if bgmOffsetMS < 0 || bgmOffsetMS > 600000 {
+			return RenderResult{}, fmt.Errorf("invalid BGM start offset")
+		}
 		var extra []string
 		if plan.BGM.Loop {
 			extra = []string{"-stream_loop", "-1"}
+			if bgmOffsetMS > 0 {
+				if info, e := ProbeMediaFile(runCtx, ffprobeBin, bgmPath); e == nil && info.DurationMS > 0 {
+					bgmOffsetMS %= info.DurationMS
+					bgmLoopPeriod = float64(info.DurationMS) / 1000
+				}
+			}
 		}
-		bgmInputIdx = addInput(filepath.Join(workDir, rel), extra...)
+		bgmInputIdx = addInput(bgmPath, extra...)
 	}
 
 	// Register Logo / Icon overlay inputs.
@@ -513,10 +537,10 @@ func Execute(ctx context.Context, workDir string, plan RenderPlan, opts ExecuteO
 		}
 		fadeInSec := float64(max(0, plan.BGM.FadeInMS)) / 1000.0
 		fadeOutSec := float64(max(0, plan.BGM.FadeOutMS)) / 1000.0
-		bgmChain := fmt.Sprintf(
-			"[%d:a]aresample=48000,aformat=channel_layouts=stereo,atrim=0:%.3f,asetpts=PTS-STARTPTS,volume=%.3f",
-			bgmInputIdx, fullDurationSec, bgmVol,
-		)
+		bgmChain := buildBGMInputFilter(bgmInputIdx, bgmOffsetMS, fullDurationSec, bgmVol)
+		if bgmLoopPeriod > 0 && float64(bgmOffsetMS)/1000+fullDurationSec > bgmLoopPeriod {
+			bgmChain += bgmSeamEnvelope(bgmOffsetMS, bgmLoopPeriod)
+		}
 		if fadeInSec > 0.05 {
 			bgmChain += fmt.Sprintf(",afade=t=in:st=0:d=%.3f", math.Min(fadeInSec, fullDurationSec*0.4))
 		}
@@ -651,4 +675,17 @@ func escapeFFmpegFilterPath(p string) string {
 	p = strings.ReplaceAll(p, `:`, `\:`)
 	p = strings.ReplaceAll(p, `'`, `\'`)
 	return p
+}
+
+// Trim after demuxer looping so subsequent iterations start at file zero, not at the selected entry point.
+func buildBGMInputFilter(idx, offsetMS int, duration, volume float64) string {
+	return fmt.Sprintf("[%d:a]aresample=48000,aformat=channel_layouts=stereo,atrim=start_sample=%d:end_sample=%d,asetpts=N/SR/TB,volume=%.3f", idx, offsetMS*48, offsetMS*48+int(math.Round(duration*48000)), volume)
+}
+
+// A short sample-level dip on either side of each loop seam suppresses clicks
+// without changing the timeline or the selected source in-point.
+func bgmSeamEnvelope(offsetMS int, period float64) string {
+	phase := fmt.Sprintf("mod(t+%.3f,%.3f)", float64(offsetMS)/1000, period)
+	gain := fmt.Sprintf("min(1,min(%s,%.3f-%s)/%.3f)", phase, period, phase, math.Min(0.025, period/4))
+	return fmt.Sprintf(",aeval=exprs='val(0)*%s|val(1)*%s':channel_layout=stereo", gain, gain)
 }

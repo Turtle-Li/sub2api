@@ -77,8 +77,19 @@ func scanCanvasAudioAsset(row interface{ Scan(dest ...any) error }) (*service.Ca
 	return &asset, nil
 }
 
+type canvasAudioExecer interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
 func (r *canvasAudioAssetRepository) Create(ctx context.Context, asset *service.CanvasAudioAsset) error {
-	if r == nil || r.db == nil || asset == nil {
+	if r == nil || r.db == nil {
+		return service.ErrAudioStorageUnavailable
+	}
+	return createCanvasAudioAsset(ctx, r.db, asset)
+}
+
+func createCanvasAudioAsset(ctx context.Context, q canvasAudioExecer, asset *service.CanvasAudioAsset) error {
+	if asset == nil {
 		return service.ErrAudioStorageUnavailable
 	}
 	metaRaw, err := service.MarshalCanvasAudioMetadata(asset.Metadata)
@@ -93,7 +104,7 @@ func (r *canvasAudioAssetRepository) Create(ctx context.Context, asset *service.
 	if asset.BillingRequestID != nil && strings.TrimSpace(*asset.BillingRequestID) != "" {
 		billingReq = *asset.BillingRequestID
 	}
-	_, err = r.db.ExecContext(ctx, `
+	_, err = q.ExecContext(ctx, `
 		INSERT INTO canvas_audio_assets (
 			id, user_id, board_id, kind, source, title, mime_type,
 			duration_ms, byte_size, storage_key, status, model, voice_id,
@@ -201,11 +212,15 @@ func (r *canvasAudioAssetRepository) UpdateStatusAndContent(ctx context.Context,
 	if r == nil || r.db == nil || asset == nil {
 		return service.ErrAudioStorageUnavailable
 	}
+	return updateCanvasAudioAsset(ctx, r.db, asset)
+}
+
+func updateCanvasAudioAsset(ctx context.Context, q canvasAudioExecer, asset *service.CanvasAudioAsset) error {
 	metaRaw, err := service.MarshalCanvasAudioMetadata(asset.Metadata)
 	if err != nil {
 		return err
 	}
-	_, err = r.db.ExecContext(ctx, `
+	res, err := q.ExecContext(ctx, `
 		UPDATE canvas_audio_assets
 		SET status = $3,
 		    mime_type = $4,
@@ -228,6 +243,13 @@ func (r *canvasAudioAssetRepository) UpdateStatusAndContent(ctx context.Context,
 		asset.ErrorMessage,
 		asset.UpdatedAt,
 	)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n != 1 {
+		return service.ErrAudioAssetNotFound
+	}
 	return err
 }
 
@@ -238,6 +260,7 @@ func (r *canvasAudioAssetRepository) DeleteForUser(ctx context.Context, userID i
 	row := r.db.QueryRowContext(ctx, `
 		DELETE FROM canvas_audio_assets
 		WHERE user_id = $1 AND id = $2
+ AND NOT (status = 'processing' AND source = 'ai_bgm_generated' AND COALESCE(metadata_json->>'provider_id','')='kie_suno')
 		RETURNING `+canvasAudioSelectCols,
 		userID, assetID,
 	)

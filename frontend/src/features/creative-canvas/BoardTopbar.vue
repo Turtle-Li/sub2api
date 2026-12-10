@@ -435,6 +435,9 @@
             <button v-if="(completedShotCount ?? 0) > 0" type="button" role="menuitem" class="cc-more-item" :disabled="busy" @click="moreOpen = false; emit('openExportDrawer')">
               轻合成与导出 MP4…
             </button>
+            <button type="button" role="menuitem" class="cc-more-item" :disabled="busy" @click="moreOpen = false; emit('openBgmStudio')">
+              AI 配乐 (BGM) 工作台…
+            </button>
             <button type="button" role="menuitem" class="cc-more-item" :disabled="busy" @click="moreOpen = false; emit('openImport', 'image')">
               导入生图原图…
             </button>
@@ -543,6 +546,7 @@ const emit = defineEmits<{
   openBatchVoiceover: []
   openReel: []
   openExportDrawer: []
+  openBgmStudio: []
   toggleDirector: []
   createDraft: []
   addRootDraft: []

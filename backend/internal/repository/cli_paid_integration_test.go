@@ -157,7 +157,7 @@ func TestCLIPaidMediaAndCanvasHTTP(t *testing.T) {
 	oauth := service.NewCLIOAuthService(NewCLIOAuthRepository(db), users)
 	h := &handler.Handlers{CLIOAuth: handler.NewCLIOAuthHandler(oauth, nil, settings, cfg), OpenAIGateway: handler.NewOpenAIGatewayHandler(gw, con, bc, keys, nil, nil, nil, nil, cfg), BatchImage: handler.NewBatchImageHandler(bs, nil, nil), CreativeCanvas: handler.NewCreativeCanvasHandler(NewCreativeCanvasRepository(db), keys, gw, nil, cfg)}
 	r := gin.New()
-	routes.RegisterCLIRoutes(r.Group("/api/v1"), h, func(c *gin.Context) { c.Next() }, settings, middleware.NewPanelRateLimiter(integrationRedis, settings), keys, nil, cfg, integrationRedis)
+	routes.RegisterCLIRoutes(r, r.Group("/api/v1"), h, func(c *gin.Context) { c.Next() }, settings, middleware.NewPanelRateLimiter(integrationRedis, settings), keys, nil, cfg, integrationRedis)
 	token := issueM2Token(t, oauth, u.ID, "canvas:write", "media:image:create", "media:video:create")
 	const root = "/api/v1/cli/v1/"
 	call := func(path, key, body string, status int) *httptest.ResponseRecorder {

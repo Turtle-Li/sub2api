@@ -1,0 +1,149 @@
+package commands
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/cli/internal/client"
+)
+
+const bgmAssetsPath = "/canvases/audio/assets/"
+
+type bgmAssetResult struct {
+	ID           string `json:"id"`
+	Status       string `json:"status"`
+	Kind         string `json:"kind"`
+	ErrorMessage string `json:"error_message"`
+	DurationMS   int    `json:"duration_ms"`
+	Metadata     struct {
+		EnergyCurve []float64 `json:"energy_curve"`
+	} `json:"metadata"`
+}
+
+func (a *App) cmdBGM(ctx context.Context, profile string, args []string) (any, error) {
+	if len(args) == 0 {
+		return nil, errors.New("usage: sub2 bgm <catalog|quote|generate|get|download>")
+	}
+	api := a.api(profile)
+	switch args[0] {
+	case "catalog":
+		if len(args) != 1 {
+			return nil, errors.New("usage: sub2 bgm catalog")
+		}
+		return api.doJSONGet(ctx, "/canvases/audio/catalog", nil)
+	case "quote", "generate":
+		return a.cmdBGMSubmit(ctx, api, args[0], args[1:])
+	case "get":
+		if len(args) != 2 || strings.TrimSpace(args[1]) == "" {
+			return nil, errors.New("usage: sub2 bgm get <asset_id>")
+		}
+		return api.doJSONGet(ctx, bgmAssetsPath+url.PathEscape(args[1]), nil)
+	case "download":
+		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
+			return nil, errors.New("usage: sub2 bgm download <asset_id> --out <file>")
+		}
+		return a.canvasDownload(ctx, api, "bgm download", bgmAssetsPath+url.PathEscape(args[1])+"/content", args[2:])
+	default:
+		return nil, fmt.Errorf("unknown bgm subcommand %q", args[0])
+	}
+}
+
+func (a *App) cmdBGMSubmit(ctx context.Context, api *apiHelper, sub string, args []string) (any, error) {
+	f := flag.NewFlagSet("bgm "+sub, flag.ContinueOnError)
+	f.SetOutput(a.Stderr)
+	model := f.String("model", "suno-v6", "BGM model from the catalog")
+	tag := f.String("preset-tag", "", "Curated scene preset")
+	prompt := f.String("prompt", "", "Custom music direction")
+	mode := f.String("mode", "auto", "auto, preset_pool, or custom_dual")
+	mood := f.String("mood", "", "Mood hint")
+	duration := f.Int("duration-sec", 0, "Requested music duration in seconds")
+	instrumental := f.Bool("instrumental", true, "Instrumental music (use --instrumental=false for vocals)")
+	lyrics := f.String("lyrics", "", "Optional lyrics when requesting vocals")
+	board := f.String("board-id", "", "Associate an owned canvas")
+	title := f.String("title", "", "Asset title")
+	dry := f.Bool("dry-run", false, "Get a quote without submitting")
+	wait := f.Bool("wait", false, "Wait for a completed asset")
+	interval := f.Duration("poll-interval", 5*time.Second, "Status poll interval")
+	out := f.String("out", "", "Download the completed first take to this path (implies --wait)")
+	keyFlag := f.String("idempotency-key", "", "Reuse the same key for retries of the same request")
+	if err := f.Parse(args); err != nil {
+		return nil, err
+	}
+	if f.NArg() != 0 || (strings.TrimSpace(*tag) == "" && strings.TrimSpace(*prompt) == "") {
+		return nil, errors.New("provide --preset-tag or --prompt")
+	}
+	switch *mode {
+	case "auto", "preset_pool", "custom_dual":
+	default:
+		return nil, errors.New("invalid --mode")
+	}
+	if *interval <= 0 || *duration < 0 || *duration > 360 {
+		return nil, errors.New("invalid poll interval or requested duration")
+	}
+	body, _ := json.Marshal(map[string]any{"model": *model, "preset_tag": *tag, "prompt": *prompt, "mode": *mode, "mood": *mood, "duration_sec": *duration, "instrumental": *instrumental, "lyrics": *lyrics, "board_id": *board, "title": *title})
+	opts := client.RequestOptions{Method: http.MethodPost, Path: "/audio/bgm", Body: body}
+	if sub == "quote" || *dry {
+		opts.Path += "/quote"
+		raw, _, err := api.doJSON(ctx, opts)
+		return raw, err
+	}
+	key, err := ensureIdempotencyKey(*keyFlag)
+	if err != nil {
+		return nil, err
+	}
+	opts.IdempotencyKey = key
+	raw, _, err := api.doJSON(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	var asset bgmAssetResult
+	if json.Unmarshal(raw, &asset) != nil || asset.ID == "" {
+		return nil, errors.New("BGM submission returned no asset id")
+	}
+	result := map[string]any{"asset": raw, "asset_id": asset.ID, "idempotency_key": key}
+	if !*wait && *out == "" {
+		return result, nil
+	}
+	assetPath := bgmAssetsPath + url.PathEscape(asset.ID)
+	waitCtx, cancel := context.WithTimeout(ctx, 22*time.Minute)
+	defer cancel()
+	for asset.Status != "completed" && asset.Status != "failed" {
+		timer := time.NewTimer(*interval)
+		select {
+		case <-waitCtx.Done():
+			timer.Stop()
+			return nil, fmt.Errorf("waiting for BGM asset %s (use bgm get): %w", asset.ID, waitCtx.Err())
+		case <-timer.C:
+		}
+		raw, err = api.doJSONGet(waitCtx, assetPath, nil)
+		if err != nil {
+			return nil, fmt.Errorf("poll BGM asset %s: %w", asset.ID, err)
+		}
+		var next bgmAssetResult
+		if json.Unmarshal(raw, &next) != nil || next.ID != asset.ID {
+			return nil, fmt.Errorf("invalid response for BGM asset %s", asset.ID)
+		}
+		asset = next
+	}
+	if asset.Status == "failed" {
+		return nil, fmt.Errorf("BGM asset %s failed: %s", asset.ID, asset.ErrorMessage)
+	}
+	result["asset"] = raw
+	if *out != "" {
+		n, mime, err := api.c.DownloadAuthenticated(ctx, assetPath+"/content", nil, *out)
+		if err != nil {
+			return nil, fmt.Errorf("download completed BGM asset %s: %w", asset.ID, err)
+		}
+		result["path"] = *out
+		result["bytes"] = n
+		result["content_type"] = mime
+	}
+	return result, nil
+}

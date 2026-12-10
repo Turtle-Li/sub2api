@@ -47,7 +47,7 @@ func TestCLIOAuthIntegrationHTTP(t *testing.T) {
 		c.Next()
 	}
 	routes.RegisterUserRoutes(api, h, browser, next, settings, limiter, nil, nil, cfg)
-	routes.RegisterCLIRoutes(api, h, next, settings, limiter, nil, nil, cfg, integrationRedis)
+	routes.RegisterCLIRoutes(router, api, h, next, settings, limiter, nil, nil, cfg, integrationRedis)
 	call := func(method, path, body, media, token string, expect int) map[string]any {
 		t.Helper()
 		q := httptest.NewRequest(method, "/api/v1/"+path, strings.NewReader(body))

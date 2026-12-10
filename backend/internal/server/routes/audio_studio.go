@@ -51,6 +51,7 @@ func RegisterAudioStudioRoutes(
 	group.GET("/assets", h.AudioStudio.ListAssets)
 	group.GET("/assets/:id", h.AudioStudio.GetAsset)
 	group.GET("/assets/:id/content", h.AudioStudio.AssetContent)
+	group.POST("/bgm/quote", h.AudioStudio.QuoteBGM)
 
 	if auditLog != nil {
 		group.POST("/tts", gin.HandlerFunc(auditLog), h.AudioStudio.GenerateTTS)

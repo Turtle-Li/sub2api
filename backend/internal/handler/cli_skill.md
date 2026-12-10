@@ -74,3 +74,23 @@ sub2 tts quote --model "$tts_model" --voice "$voice_id" --text "$text" --json
 sub2 tts generate --model "$tts_model" --voice "$voice_id" --text "$text" --out ./narration.mp3 --json
 sub2 voice delete "$voice_id" --json
 ```
+
+## AI 配乐与高潮点对齐
+
+- 目录、资产读取/下载需要 `canvas:read`；报价与生成需要显式授权 `media:audio:bgm`；创建导出需要 `canvas:write`。
+- 只用永久余额。报价不是备胎池预约：`spare_pool_hit` 是查询时的库存；同时展示 `pool_miss_cost`，让用户确认最高可能费用。标准预设的独享库存命中才半价；池空则按一单全价生成。自定义一单包含两版（上游确实返回两首时），可由 `metadata.sibling_asset_id` 取得 B 版。
+- `--climax-shot` 是 `assembly.clips` 的 **0 基索引**，必须指向启用镜头。渲染端按实测视频裁切、转场重叠与片尾时长计算入点。手动入点用 `--bgm-start-offset-ms`，不能与 `--align-climax` 同用。
+
+```sh
+sub2 bgm catalog --json
+sub2 bgm quote --preset-tag guofeng-cultural --json
+sub2 bgm generate --preset-tag guofeng-cultural --idempotency-key "$approved_key" --wait --out ./music.mp3 --json
+sub2 bgm get "$asset_id" --json
+sub2 bgm download "$sibling_asset_id" --out ./music-b.mp3 --json
+sub2 canvas export "$canvas_id" --file ./export.json --bgm-asset-id "$asset_id" --climax-shot 2 --align-climax --json
+sub2 canvas exports "$canvas_id" --json
+sub2 canvas export-get "$canvas_id" "$export_id" --json
+sub2 canvas export-download "$canvas_id" "$export_id" --out ./finished.mp4 --json
+```
+
+生成结果不明只查原配乐资产，切勿换幂等键重试。

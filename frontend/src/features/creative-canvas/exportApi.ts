@@ -28,7 +28,9 @@ export interface CanvasAssemblyClip {
 export interface CanvasAssemblyBGM {
   audio_id?: string
   preset_id?: string
+  preset_tag?: string
   prompt?: string
+  start_offset_ms?: number
   volume: number
   fade_in_ms?: number
   fade_out_ms?: number
@@ -82,6 +84,8 @@ export interface CanvasAssemblySpec {
   aspect_ratio?: CanvasAspectRatio
   resolution?: CanvasExportResolution
   fit_mode?: CanvasFitMode
+  align_climax?: boolean
+  climax_shot_index?: number
   clips?: CanvasAssemblyClip[]
   bgm?: CanvasAssemblyBGM
   subtitles?: CanvasAssemblySubtitles
@@ -192,6 +196,59 @@ function splitNarrationIntoLines(text: string, maxChars: number): string[] {
   }
   if (current) lines.push(current)
   return lines
+}
+
+export interface ClipTimelineRange {
+  readonly index: number
+  readonly enabledIndex: number
+  readonly startMs: number
+  readonly endMs: number
+  readonly durationMs: number
+  readonly centerMs: number
+}
+
+/**
+ * Computes each enabled clip's exact timeline start/end range (accounting for trim and fade overlap)
+ * along with the total video duration (including optional outro card).
+ */
+export function computeClipTimelineRanges(
+  clips: readonly AutoSubtitleSourceClip[],
+  outroDurationMs = 0,
+): { readonly ranges: readonly ClipTimelineRange[]; readonly totalMs: number } {
+  const ranges: ClipTimelineRange[] = []
+  let cursorMs = 0
+  let prevDurMs = 0
+  let enabledIndex = 0
+
+  clips.forEach((clip, idx) => {
+    if (!clip.enabled) return
+    const rawDur = Math.max(1000, Math.round(clip.durationMs || 5000))
+    const trimStart = Math.max(0, clip.trimStartMs ?? 0)
+    const trimEnd = clip.trimEndMs && clip.trimEndMs > trimStart ? Math.min(clip.trimEndMs, rawDur) : rawDur
+    const effDur = Math.max(500, trimEnd - trimStart)
+
+    let overlapMs = 0
+    if (prevDurMs > 0 && clip.transition === 'fade') {
+      const req = clip.transitionMs && clip.transitionMs > 0 ? clip.transitionMs : 400
+      overlapMs = Math.min(req, Math.floor(Math.min(effDur, prevDurMs) * 0.4))
+    }
+    const startMs = Math.max(0, cursorMs - overlapMs)
+    const endMs = startMs + effDur
+    ranges.push({
+      index: idx,
+      enabledIndex,
+      startMs,
+      endMs,
+      durationMs: effDur,
+      centerMs: Math.round(startMs + effDur * 0.35),
+    })
+    cursorMs = endMs
+    prevDurMs = effDur
+    enabledIndex += 1
+  })
+
+  const totalMs = ranges.length > 0 ? cursorMs + Math.max(0, Math.round(outroDurationMs || 0)) : 0
+  return { ranges, totalMs }
 }
 
 /**

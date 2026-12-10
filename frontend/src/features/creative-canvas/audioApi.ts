@@ -6,6 +6,8 @@ export type CanvasAudioKind = 'tts' | 'bgm' | 'sfx' | 'upload'
 export type CanvasAudioSource = 'tts_generated' | 'preset_library' | 'user_upload' | 'ai_bgm_generated'
 export type CanvasAudioStatus = 'pending' | 'processing' | 'completed' | 'failed'
 
+export type CanvasBGMMode = 'preset_pool' | 'custom_dual'
+
 export interface CanvasAudioMetadata {
   readonly model?: string
   readonly voice_id?: string
@@ -17,6 +19,86 @@ export interface CanvasAudioMetadata {
   readonly instrumental?: boolean
   readonly node_id?: string
   readonly billable_chars?: number
+  readonly preset_tag?: string
+  readonly bgm_mode?: CanvasBGMMode
+  readonly batch_id?: string
+  readonly take_label?: 'A' | 'B' | string
+  readonly sibling_asset_id?: string
+  readonly from_spare_pool?: boolean
+  readonly energy_curve?: readonly number[]
+  readonly intro_ms?: number
+  readonly build_ms?: number
+  readonly climax_ms?: number
+}
+
+export interface AudioStudioBGMPresetTag {
+  readonly id: string
+  readonly label: string
+  readonly category: 'commercial' | 'corporate' | 'cultural' | 'tech' | 'lifestyle' | 'narrative' | string
+  readonly description: string
+  readonly mood: string
+  readonly style_hint?: string
+  readonly default_prompt?: string
+  readonly anti_japanese_guard?: boolean
+  readonly spare_pool_available?: boolean
+}
+
+export const BGM_PRESET_TAG_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  'ecommerce-promo': '电商宣传',
+  'ecommerce-luxury': '高定轻奢',
+  'gov-grand': '政企大气',
+  'gov-documentary': '人文纪实',
+  'guofeng-cultural': '文旅国风',
+  'guofeng-epic': '国潮史诗',
+  'tech-launch': '科技发布',
+  'tech-cyber': '赛博霓虹',
+  'warm-healing': '温暖治愈',
+  'vlog-sunny': '轻快日常',
+  'suspense-twist': '悬疑反转',
+  'epic-trailer': '电影预告',
+  'youth-energy': '燃情活力',
+  'ambient-zen': '禅意留白',
+})
+
+export const BGM_CATEGORY_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  all: '全部场景',
+  commercial: '电商商业',
+  corporate: '政企纪实',
+  cultural: '文旅国风',
+  tech: '科技数码',
+  lifestyle: '治愈生活',
+  narrative: '影视叙事',
+})
+
+export interface AudioStudioBGMPayload {
+  readonly model?: string
+  readonly preset_tag?: string
+  readonly prompt?: string
+  readonly mode?: 'auto' | CanvasBGMMode
+  readonly mood?: string
+  readonly duration_sec?: number
+  readonly instrumental?: boolean
+  readonly lyrics?: string
+  readonly board_id?: string
+  readonly title?: string
+  readonly request_id?: string
+}
+
+export interface AudioStudioBGMQuote {
+  readonly model: string
+  readonly provider?: string
+  readonly mode: CanvasBGMMode
+  readonly preset_tag?: string
+  readonly spare_pool_hit: boolean
+  readonly takes_count: number
+  readonly estimated_cost: number
+  readonly pool_miss_cost?: number
+  readonly currency: string
+  readonly user_balance?: number
+  readonly can_fund?: boolean
+  readonly funding_source?: string
+  readonly bonus_balance_allowed?: boolean
+  readonly dry_run?: boolean
 }
 
 export interface CanvasAudioAsset {
@@ -52,6 +134,7 @@ export interface AudioStudioModel {
   readonly supports_speed: boolean
   readonly supports_custom_voice: boolean
   readonly char_weight_mode?: 'qwen_han2' | 'unicode_rune'
+  readonly spare_pool_discount_ratio?: number
 }
 
 export interface AudioStudioVoiceOption {
@@ -82,6 +165,7 @@ export interface AudioStudioCatalog {
   readonly custom_voices: readonly AudioStudioVoiceOption[]
   readonly preset_bgm_tracks: readonly AudioStudioPresetTrack[]
   readonly bgm_models: readonly AudioStudioModel[]
+  readonly bgm_preset_tags?: readonly AudioStudioBGMPresetTag[]
   readonly user_balance: number
   readonly max_text_runes: number
   readonly max_upload_bytes: number
@@ -167,9 +251,100 @@ export function formatAudioCost(amount: number | null | undefined, currency = 'C
   return `${symbol}${amount.toFixed(3)}`
 }
 
+export interface GroupedBgmAssetEntry {
+  readonly key: string
+  readonly primary: CanvasAudioAsset
+  readonly takeA: CanvasAudioAsset
+  readonly takeB?: CanvasAudioAsset
+  readonly isDualTake: boolean
+}
+
+/**
+ * Aligns a BGM track's climax timestamp with the video's climax offset:
+ * start_offset_ms = clamp(bgm.climax_ms - video_climax_offset_ms, 0, max(0, bgm.duration_ms - video_total_ms))
+ */
+export function computeBgmClimaxStartOffsetMs(
+  bgmDurationMs: number,
+  bgmClimaxMs: number,
+  videoTotalMs: number,
+  videoClimaxOffsetMs: number,
+): number {
+  const safeDur = Math.max(0, Math.round(bgmDurationMs || 0))
+  const safeVideoTotal = Math.max(0, Math.round(videoTotalMs || 0))
+  const maxOffset = Math.max(0, safeDur - safeVideoTotal)
+  const raw = Math.round((bgmClimaxMs || 0) - (videoClimaxOffsetMs || 0))
+  return Math.max(0, Math.min(maxOffset, raw))
+}
+
+/**
+ * Groups custom dual-take AI BGM assets (Take A + Take B sharing batch_id) into unified cards.
+ */
+export function groupBgmAssetsByBatch(assets: readonly CanvasAudioAsset[]): GroupedBgmAssetEntry[] {
+  const byBatch = new Map<string, CanvasAudioAsset[]>()
+  const order: Array<{ type: 'single'; asset: CanvasAudioAsset } | { type: 'batch'; batchId: string }> = []
+
+  for (const asset of assets) {
+    const batchId = asset.metadata?.batch_id?.trim()
+    if (batchId && asset.source === 'ai_bgm_generated') {
+      const existing = byBatch.get(batchId)
+      if (existing) {
+        existing.push(asset)
+      } else {
+        byBatch.set(batchId, [asset])
+        order.push({ type: 'batch', batchId })
+      }
+    } else {
+      order.push({ type: 'single', asset })
+    }
+  }
+
+  const result: GroupedBgmAssetEntry[] = []
+  for (const entry of order) {
+    if (entry.type === 'single') {
+      result.push({
+        key: entry.asset.id,
+        primary: entry.asset,
+        takeA: entry.asset,
+        isDualTake: false,
+      })
+      continue
+    }
+    const list = byBatch.get(entry.batchId) ?? []
+    if (list.length === 0) continue
+    const explicitA = list.find(a => a.metadata?.take_label?.toUpperCase() === 'A')
+    const explicitB = list.find(a => a.metadata?.take_label?.toUpperCase() === 'B')
+    const takeA = explicitA ?? list[0]!
+    const takeB = explicitB ?? list.find(a => a.id !== takeA.id)
+    result.push({
+      key: `batch:${entry.batchId}`,
+      primary: takeA,
+      takeA,
+      ...(takeB ? { takeB } : {}),
+      isDualTake: Boolean(takeB),
+    })
+  }
+  return result
+}
+
 export const audioStudioApi = {
   async catalog(signal?: AbortSignal): Promise<AudioStudioCatalog> {
     const { data } = await apiClient.get<AudioStudioCatalog>(`${base}/catalog`, sessionConfig(signal))
+    return data
+  },
+
+  async quoteBGM(payload: AudioStudioBGMPayload, signal?: AbortSignal): Promise<AudioStudioBGMQuote> {
+    const { data } = await apiClient.post<AudioStudioBGMQuote>(`${base}/bgm/quote`, payload, {
+      ...sessionConfig(signal),
+      timeout: 30_000,
+    })
+    return data
+  },
+
+  async submitBGM(payload: AudioStudioBGMPayload, signal?: AbortSignal): Promise<CanvasAudioAsset> {
+    const { data } = await apiClient.post<CanvasAudioAsset>(`${base}/bgm`, payload, {
+      ...sessionConfig(signal),
+      timeout: 120_000,
+    })
     return data
   },
 

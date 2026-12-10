@@ -27,14 +27,16 @@ type CanvasAssemblyClip struct {
 }
 
 type CanvasAssemblyBGM struct {
-	AudioID   string  `json:"audio_id,omitempty"`
-	PresetID  string  `json:"preset_id,omitempty"`
-	Prompt    string  `json:"prompt,omitempty"`
-	Volume    float64 `json:"volume"`
-	FadeInMS  int     `json:"fade_in_ms,omitempty"`
-	FadeOutMS int     `json:"fade_out_ms,omitempty"`
-	Loop      bool    `json:"loop"`
-	Ducking   bool    `json:"ducking"`
+	StartOffsetMS int     `json:"start_offset_ms,omitempty"`
+	PresetTag     string  `json:"preset_tag,omitempty"`
+	AudioID       string  `json:"audio_id,omitempty"`
+	PresetID      string  `json:"preset_id,omitempty"`
+	Prompt        string  `json:"prompt,omitempty"`
+	Volume        float64 `json:"volume"`
+	FadeInMS      int     `json:"fade_in_ms,omitempty"`
+	FadeOutMS     int     `json:"fade_out_ms,omitempty"`
+	Loop          bool    `json:"loop"`
+	Ducking       bool    `json:"ducking"`
 }
 
 type CanvasSubtitleCue struct {
@@ -72,14 +74,16 @@ type CanvasAssemblyOutroCard struct {
 
 // CanvasAssemblySpec stores lightweight non-binary assembly preferences inside CanvasDocument.
 type CanvasAssemblySpec struct {
-	AspectRatio string                   `json:"aspect_ratio,omitempty"` // "16:9" | "9:16" | "1:1"
-	Resolution  string                   `json:"resolution,omitempty"`   // "720p" | "1080p"
-	FitMode     string                   `json:"fit_mode,omitempty"`     // "cover" | "contain"
-	Clips       []CanvasAssemblyClip     `json:"clips,omitempty"`
-	BGM         *CanvasAssemblyBGM       `json:"bgm,omitempty"`
-	Subtitles   *CanvasAssemblySubtitles `json:"subtitles,omitempty"`
-	Overlays    []CanvasAssemblyOverlay  `json:"overlays,omitempty"`
-	OutroCard   *CanvasAssemblyOutroCard `json:"outro_card,omitempty"`
+	AlignClimax     bool                     `json:"align_climax,omitempty"`
+	ClimaxShotIndex *int                     `json:"climax_shot_index,omitempty"`
+	AspectRatio     string                   `json:"aspect_ratio,omitempty"` // "16:9" | "9:16" | "1:1"
+	Resolution      string                   `json:"resolution,omitempty"`   // "720p" | "1080p"
+	FitMode         string                   `json:"fit_mode,omitempty"`     // "cover" | "contain"
+	Clips           []CanvasAssemblyClip     `json:"clips,omitempty"`
+	BGM             *CanvasAssemblyBGM       `json:"bgm,omitempty"`
+	Subtitles       *CanvasAssemblySubtitles `json:"subtitles,omitempty"`
+	Overlays        []CanvasAssemblyOverlay  `json:"overlays,omitempty"`
+	OutroCard       *CanvasAssemblyOutroCard `json:"outro_card,omitempty"`
 }
 
 func validCanvasUnitFloat(v, minVal, maxVal float64) bool {
@@ -136,7 +140,13 @@ func (a *CanvasAssemblySpec) Validate() error {
 			return ErrCanvasInvalid
 		}
 	}
+	if a.ClimaxShotIndex != nil && (*a.ClimaxShotIndex < 0 || *a.ClimaxShotIndex >= CanvasAssemblyMaxClips) {
+		return ErrCanvasInvalid
+	}
 	if a.BGM != nil {
+		if a.BGM.StartOffsetMS < 0 || a.BGM.StartOffsetMS > 600000 || (a.BGM.PresetTag != "" && !canvasSegment.MatchString(a.BGM.PresetTag)) {
+			return ErrCanvasInvalid
+		}
 		if a.BGM.AudioID != "" && !CanvasID(a.BGM.AudioID) {
 			return ErrCanvasInvalid
 		}
@@ -241,12 +251,21 @@ func mergeCanvasAssembly(base, incoming *CanvasAssemblySpec) *CanvasAssemblySpec
 	if out.FitMode == "" {
 		out.FitMode = incoming.FitMode
 	}
+	if out.ClimaxShotIndex == nil && incoming.ClimaxShotIndex != nil {
+		index := *incoming.ClimaxShotIndex
+		out.ClimaxShotIndex = &index
+	}
 	if out.BGM == nil && incoming.BGM != nil {
 		bgm := *incoming.BGM
 		out.BGM = &bgm
-	} else if out.BGM != nil && incoming.BGM != nil && strings.TrimSpace(out.BGM.Prompt) == "" && strings.TrimSpace(incoming.BGM.Prompt) != "" {
+	} else if out.BGM != nil && incoming.BGM != nil {
 		bgm := *out.BGM
-		bgm.Prompt = incoming.BGM.Prompt
+		if strings.TrimSpace(bgm.Prompt) == "" {
+			bgm.Prompt = incoming.BGM.Prompt
+		}
+		if bgm.PresetTag == "" {
+			bgm.PresetTag = incoming.BGM.PresetTag
+		}
 		out.BGM = &bgm
 	}
 	if out.Subtitles == nil && incoming.Subtitles != nil {

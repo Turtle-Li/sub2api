@@ -2864,6 +2864,16 @@ func (r *accountRepository) BindGroups(ctx context.Context, accountID int64, gro
 	return nil
 }
 
+func (r *accountRepository) ListSchedulableKieBGM(ctx context.Context) ([]service.Account, error) {
+	accounts, err := r.schedulableAccountsQuery(time.Now()).Where(func(s *entsql.Selector) {
+		s.Where(sqljson.ValueEQ(dbaccount.FieldExtra, "kie_suno", sqljson.Path("bgm_provider")))
+	}).All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return r.accountsToService(ctx, accounts)
+}
+
 func (r *accountRepository) ListSchedulable(ctx context.Context) ([]service.Account, error) {
 	accounts, err := r.schedulableAccountsQuery(time.Now()).All(ctx)
 	if err != nil {

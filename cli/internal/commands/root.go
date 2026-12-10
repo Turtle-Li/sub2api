@@ -72,6 +72,8 @@ func (a *App) Execute(ctx context.Context, args []string) int {
 		data, err = a.cmdImage(ctx, profile, rest[1:])
 	case "video":
 		data, err = a.cmdVideo(ctx, profile, rest[1:])
+	case "bgm":
+		data, err = a.cmdBGM(ctx, profile, rest[1:])
 	case "tts":
 		data, err = a.cmdTTS(ctx, profile, rest[1:])
 	case "voice":
@@ -182,6 +184,8 @@ func (a *App) cmdCanvas(ctx context.Context, profile string, args []string) (any
 		return api.doJSONGet(ctx, "/canvases/"+url.PathEscape(args[1]), nil)
 	case "director":
 		return api.doJSONGet(ctx, "/canvases/director/capabilities", nil)
+	case "export", "exports", "export-get", "export-download":
+		return a.cmdCanvasExport(ctx, api, args[0], args[1:])
 	default:
 		return a.cmdCanvasWrite(ctx, api, args[0], args[1:])
 	}
@@ -369,6 +373,8 @@ Read & write commands:
   sub2 canvas <list|get <id>|director|create|update <id>|duplicate <id>|storyboard <id>|patch <id>|bind <id>|delete <id>>
   sub2 image <jobs|get <id>|items <id>|result-files <id>|download <id>|quote|generate|cancel <id>>
   sub2 video <jobs|get <id>|poster <id>|download <id>|quote|generate>
+  sub2 bgm <catalog|quote|generate|get <asset_id>|download <asset_id>>
+  sub2 canvas <export|exports|export-get|export-download> <canvas_id>
   sub2 tts <quote|generate>
   sub2 voice <list|get <voice_id>|quote|clone|update <voice_id>|delete <voice_id>>
   sub2 version

@@ -62,3 +62,21 @@ Use the local `sub2` binary to operate the user's Sub2 creative workspace from n
    sub2 canvas bind <canvas_id> --node <node_id> --request-id <req_id> --revision <rev> --json
    ```
    On HTTP 409 `CANVAS_REVISION_CONFLICT`, re-fetch `sub2 canvas get <canvas_id> --json` and retry with the updated `revision`.
+
+## AI BGM and climax-aligned canvas export
+
+Use `canvas:read` for the BGM catalog/assets/download and export status/download, `media:audio:bgm` for the paid quote/generate pair, and `canvas:write` to create an export. BGM uses permanent balance only. Always show both the current quote and `pool_miss_cost` before submitting a preset order: the quote does not reserve a spare, and another request may claim it first. Custom prompts use `custom_dual`; when two takes are delivered, use `metadata.sibling_asset_id` on take A to get take B. Never resubmit uncertain results with a fresh key.
+
+```bash
+sub2 bgm catalog --json
+sub2 bgm quote --preset-tag tech-launch --json
+sub2 bgm generate --preset-tag tech-launch --board-id "$canvas_id" --idempotency-key "$approved_key" --wait --out ./bgm.mp3 --json
+sub2 bgm get "$asset_id" --json
+sub2 bgm download "$asset_id" --out ./bgm.mp3 --json
+sub2 canvas export "$canvas_id" --file ./export.json --bgm-asset-id "$asset_id" --climax-shot 2 --align-climax --json
+sub2 canvas exports "$canvas_id" --json
+sub2 canvas export-get "$canvas_id" "$export_id" --json
+sub2 canvas export-download "$canvas_id" "$export_id" --out ./finished.mp4 --json
+```
+
+`--climax-shot` indexes the zero-based `assembly.clips` array; the chosen clip must be enabled. The renderer uses probed source lengths, trims, transition overlap and the outro when deriving the offset. For a manual edit, omit `--align-climax` and use `--bgm-start-offset-ms`.

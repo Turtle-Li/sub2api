@@ -56,18 +56,28 @@ var (
 )
 
 type CanvasAudioMetadata struct {
-	Model        string  `json:"model,omitempty"`
-	VoiceID      string  `json:"voice_id,omitempty"`
-	VoiceName    string  `json:"voice_name,omitempty"`
-	Speed        float64 `json:"speed,omitempty"`
-	Text         string  `json:"text,omitempty"`
-	Prompt       string  `json:"prompt,omitempty"`
-	Mood         string  `json:"mood,omitempty"`
-	Instrumental *bool   `json:"instrumental,omitempty"`
-	ProviderID   string  `json:"provider_id,omitempty"`
-	UpstreamTask string  `json:"upstream_task_id,omitempty"`
-	NodeID       string  `json:"node_id,omitempty"`
-	BillableChar int     `json:"billable_chars,omitempty"`
+	PresetTag      string    `json:"preset_tag,omitempty"`
+	BGMMode        string    `json:"bgm_mode,omitempty"`
+	BatchID        string    `json:"batch_id,omitempty"`
+	TakeLabel      string    `json:"take_label,omitempty"`
+	SiblingAssetID string    `json:"sibling_asset_id,omitempty"`
+	FromSparePool  bool      `json:"from_spare_pool,omitempty"`
+	EnergyCurve    []float64 `json:"energy_curve,omitempty"`
+	IntroMS        int       `json:"intro_ms,omitempty"`
+	BuildMS        int       `json:"build_ms,omitempty"`
+	ClimaxMS       int       `json:"climax_ms,omitempty"`
+	Model          string    `json:"model,omitempty"`
+	VoiceID        string    `json:"voice_id,omitempty"`
+	VoiceName      string    `json:"voice_name,omitempty"`
+	Speed          float64   `json:"speed,omitempty"`
+	Text           string    `json:"text,omitempty"`
+	Prompt         string    `json:"prompt,omitempty"`
+	Mood           string    `json:"mood,omitempty"`
+	Instrumental   *bool     `json:"instrumental,omitempty"`
+	ProviderID     string    `json:"provider_id,omitempty"`
+	UpstreamTask   string    `json:"upstream_task_id,omitempty"`
+	NodeID         string    `json:"node_id,omitempty"`
+	BillableChar   int       `json:"billable_chars,omitempty"`
 }
 
 type CanvasAudioAsset struct {
@@ -118,18 +128,19 @@ type CanvasAudioBlobStore interface {
 
 // AudioStudioModel describes a TTS or future AI BGM model exposed to the canvas UI.
 type AudioStudioModel struct {
-	ID                string  `json:"id"`
-	Name              string  `json:"name"`
-	Provider          string  `json:"provider"` // qwen | openai | gemini | grok | bgm_provider
-	GroupID           int64   `json:"group_id,omitempty"`
-	GroupName         string  `json:"group_name,omitempty"`
-	Platform          string  `json:"platform,omitempty"`
-	PricePer1MChars   float64 `json:"price_per_1m_chars,omitempty"`
-	PricePerRequest   float64 `json:"price_per_request,omitempty"`
-	Currency          string  `json:"currency,omitempty"`
-	SupportsSpeed     bool    `json:"supports_speed"`
-	SupportsCustomVce bool    `json:"supports_custom_voice"`
-	CharWeightMode    string  `json:"char_weight_mode,omitempty"` // "qwen_han2" | "unicode_rune"
+	SparePoolDiscountRatio float64 `json:"spare_pool_discount_ratio,omitempty"`
+	ID                     string  `json:"id"`
+	Name                   string  `json:"name"`
+	Provider               string  `json:"provider"` // qwen | openai | gemini | grok | bgm_provider
+	GroupID                int64   `json:"group_id,omitempty"`
+	GroupName              string  `json:"group_name,omitempty"`
+	Platform               string  `json:"platform,omitempty"`
+	PricePer1MChars        float64 `json:"price_per_1m_chars,omitempty"`
+	PricePerRequest        float64 `json:"price_per_request,omitempty"`
+	Currency               string  `json:"currency,omitempty"`
+	SupportsSpeed          bool    `json:"supports_speed"`
+	SupportsCustomVce      bool    `json:"supports_custom_voice"`
+	CharWeightMode         string  `json:"char_weight_mode,omitempty"` // "qwen_han2" | "unicode_rune"
 }
 
 type AudioStudioVoiceOption struct {
@@ -154,20 +165,26 @@ type AudioStudioPresetTrack struct {
 }
 
 type AudioStudioCatalog struct {
-	TTSEnabled      bool                     `json:"tts_enabled"`
-	BGMEnabled      bool                     `json:"bgm_enabled"`
-	Models          []AudioStudioModel       `json:"models"`
-	SystemVoices    []AudioStudioVoiceOption `json:"system_voices"`
-	CustomVoices    []AudioStudioVoiceOption `json:"custom_voices"`
-	PresetBGMTracks []AudioStudioPresetTrack `json:"preset_bgm_tracks"`
-	BGMModels       []AudioStudioModel       `json:"bgm_models"`
-	UserBalance     float64                  `json:"user_balance"`
-	MaxTextRunes    int                      `json:"max_text_runes"`
-	MaxUploadBytes  int64                    `json:"max_upload_bytes"`
+	BGMPresetTags   []AudioStudioBGMPresetTag `json:"bgm_preset_tags"`
+	TTSEnabled      bool                      `json:"tts_enabled"`
+	BGMEnabled      bool                      `json:"bgm_enabled"`
+	Models          []AudioStudioModel        `json:"models"`
+	SystemVoices    []AudioStudioVoiceOption  `json:"system_voices"`
+	CustomVoices    []AudioStudioVoiceOption  `json:"custom_voices"`
+	PresetBGMTracks []AudioStudioPresetTrack  `json:"preset_bgm_tracks"`
+	BGMModels       []AudioStudioModel        `json:"bgm_models"`
+	UserBalance     float64                   `json:"user_balance"`
+	MaxTextRunes    int                       `json:"max_text_runes"`
+	MaxUploadBytes  int64                     `json:"max_upload_bytes"`
 }
 
 // BGMGenerationRequest is the standardized request contract for future AI BGM providers (M4).
 type BGMGenerationRequest struct {
+	PresetTag    string
+	Mode         string
+	Title        string
+	assetID      string
+	accounts     []int64
 	Model        string
 	Prompt       string
 	DurationSec  int
@@ -179,6 +196,7 @@ type BGMGenerationRequest struct {
 }
 
 type BGMTaskStatus struct {
+	Takes        []BGMTake
 	Status       string // pending | processing | completed | failed
 	AudioBytes   []byte
 	MimeType     string
@@ -232,9 +250,9 @@ func (r *BGMProviderRegistry) Enabled() bool {
 	if r == nil {
 		return false
 	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return len(r.providers) > 0
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	return len(r.CatalogModels(ctx)) > 0
 }
 
 func (r *BGMProviderRegistry) CatalogModels(ctx context.Context) []AudioStudioModel {
@@ -297,9 +315,15 @@ func (r *BGMProviderRegistry) GetByID(id string) (BGMProvider, bool) {
 
 // AudioStudioService manages unified canvas audio assets and reserved BGM provider dispatch.
 type AudioStudioService struct {
-	store       CanvasAudioAssetStore
-	blobs       CanvasAudioBlobStore
-	bgmRegistry *BGMProviderRegistry
+	store             CanvasAudioAssetStore
+	blobs             CanvasAudioBlobStore
+	bgmRegistry       *BGMProviderRegistry
+	analyzer          AudioEnergyAnalyzer
+	bgmStore          CanvasBGMStore
+	bgmPricing        *bgmPricingService
+	invalidateBalance func(context.Context, int64) error
+	stopBGM           func()
+	bgmDone           chan struct{}
 }
 
 func NewAudioStudioService(store CanvasAudioAssetStore, blobs CanvasAudioBlobStore, bgmRegistry *BGMProviderRegistry) *AudioStudioService {
@@ -373,7 +397,16 @@ func (s *AudioStudioService) SaveCompletedAudio(
 		return nil, fmt.Errorf("store audio blob: %w", err)
 	}
 
-	durationMS := ProbeAudioDurationMS(ctx, audioBytes, mimeType)
+	var durationMS int
+	if kind == CanvasAudioKindBGM {
+		if meta == nil {
+			meta = &CanvasAudioMetadata{}
+		}
+		durationMS = s.analyzeBGM(ctx, meta, audioBytes, ext, 0)
+	}
+	if durationMS == 0 {
+		durationMS = ProbeAudioDurationMS(ctx, audioBytes, mimeType)
+	}
 	now := time.Now().UTC()
 	expiresAt := now.Add(AudioStudioDefaultRetention)
 	asset := &CanvasAudioAsset{
@@ -412,6 +445,9 @@ func (s *AudioStudioService) SaveCompletedAudio(
 func (s *AudioStudioService) SubmitBGM(ctx context.Context, userID int64, boardID *string, title string, req BGMGenerationRequest) (*CanvasAudioAsset, error) {
 	if s == nil || s.store == nil || s.blobs == nil {
 		return nil, ErrAudioStorageUnavailable
+	}
+	if s.bgmStore != nil && s.bgmPricing != nil {
+		return s.submitManagedBGM(ctx, userID, boardID, title, req)
 	}
 	if s.bgmRegistry == nil || !s.bgmRegistry.Enabled() {
 		return nil, ErrBGMProviderNotConfigured
@@ -483,6 +519,9 @@ func (s *AudioStudioService) GetAssetForUser(ctx context.Context, userID int64, 
 	}
 	if asset == nil {
 		return nil, ErrAudioAssetNotFound
+	}
+	if s.bgmStore != nil && asset.Source == CanvasAudioSourceAIBGMGenerated && asset.Status == CanvasAudioStatusProcessing && asset.Metadata != nil && asset.Metadata.ProviderID == kieBGMProviderID {
+		return s.pollManagedBGM(ctx, asset)
 	}
 	// If this is an in-flight async AI BGM task, poll its registered provider opportunistically.
 	if asset.Source == CanvasAudioSourceAIBGMGenerated &&
@@ -581,6 +620,15 @@ func (s *AudioStudioService) DeleteAssetForUser(ctx context.Context, userID int6
 	}
 	if userID <= 0 || !CanvasID(assetID) {
 		return ErrAudioAssetNotFound
+	}
+	if s.bgmStore != nil {
+		a, e := s.store.GetByIDForUser(ctx, userID, assetID)
+		if e != nil {
+			return e
+		}
+		if a != nil && a.Status == CanvasAudioStatusProcessing && a.Metadata != nil && a.Metadata.ProviderID == kieBGMProviderID {
+			return ErrBGMPending
+		}
 	}
 	deleted, err := s.store.DeleteForUser(ctx, userID, assetID)
 	if err != nil {

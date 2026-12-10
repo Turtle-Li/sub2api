@@ -36,7 +36,8 @@
         @open-batch-queue="openBatchQueue()"
         @open-batch-voiceover="openBatchVoiceover()"
         @open-reel="handleOpenReel"
-        @open-export-drawer="exportDrawerOpen = true"
+        @open-export-drawer="openExportDrawer('clips')"
+        @open-bgm-studio="openExportDrawer('bgm')"
         @toggle-director="toggleDirectorDock"
         @create-draft="handleCreateDraftFromTopbar"
         @add-root-draft="handleAddRootDraft"
@@ -395,7 +396,7 @@
             @focus-group="handleLocateNode"
             @open-batch-queue="openBatchQueue"
             @open-batch-voiceover="openBatchVoiceover"
-            @open-export-drawer="exportDrawerOpen = true"
+            @open-export-drawer="openExportDrawer('clips')"
             @apply-node-prompt="handleApplyDirectorPrompt"
             @create-note-from-text="handleCreateNoteFromText"
             @create-draft-from-text="handleCreateDraftFromText"
@@ -491,6 +492,7 @@
       :board-title="editor.title.value"
       :shots="assemblySourceShots"
       :initial-assembly="editor.doc.value.assembly"
+      :initial-tab="exportDrawerInitialTab"
       @close="exportDrawerOpen = false"
       @open-reel="exportDrawerOpen = false; reelOpen = true"
     />
@@ -624,6 +626,12 @@ const batchQueueShotIds = ref<string[]>([])
 const batchVoiceoverOpen = ref(false)
 const batchVoiceoverShotIds = ref<string[]>([])
 const exportDrawerOpen = ref(false)
+const exportDrawerInitialTab = ref<'clips' | 'bgm' | 'subtitles' | 'overlays'>('clips')
+
+function openExportDrawer(tab: 'clips' | 'bgm' | 'subtitles' | 'overlays' = 'clips'): void {
+  exportDrawerInitialTab.value = tab
+  exportDrawerOpen.value = true
+}
 const pendingBatchQueueIds = ref<string[]>([])
 const batchRenderStarting = ref(false)
 const batchRenderStartError = ref('')

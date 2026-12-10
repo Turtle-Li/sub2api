@@ -889,6 +889,7 @@ import {
   type PolishActionId,
 } from './directorProtocol'
 import { BUILTIN_BGM_PRESET_LABELS, SUBTITLE_STYLE_PRESETS } from './exportApi'
+import { BGM_PRESET_TAG_LABELS } from './audioApi'
 import type { CanvasEdgeDoc, CanvasNodeDoc, CanvasNodeKind } from './types'
 import type { useCanvasDirector } from './useCanvasDirector'
 import CanvasDirectorModelPicker from './CanvasDirectorModelPicker.vue'
@@ -925,8 +926,13 @@ const packagingBadges = computed(() => {
   if (!pkg) return [] as string[]
   const badges: string[] = []
   if (pkg.aspect_ratio) badges.push(pkg.aspect_ratio)
-  if (pkg.bgm_mood && BUILTIN_BGM_PRESET_LABELS[pkg.bgm_mood]) {
+  if (pkg.bgm_preset_tag && BGM_PRESET_TAG_LABELS[pkg.bgm_preset_tag]) {
+    badges.push(`${BGM_PRESET_TAG_LABELS[pkg.bgm_preset_tag]} AI BGM`)
+  } else if (pkg.bgm_mood && BUILTIN_BGM_PRESET_LABELS[pkg.bgm_mood]) {
     badges.push(`${BUILTIN_BGM_PRESET_LABELS[pkg.bgm_mood]} BGM`)
+  }
+  if (typeof pkg.climax_shot_index === 'number' && pkg.climax_shot_index >= 0) {
+    badges.push(`高潮镜 · 第 ${pkg.climax_shot_index + 1} 镜`)
   }
   if (pkg.subtitle_style) {
     const label = SUBTITLE_STYLE_PRESETS.find(s => s.id === pkg.subtitle_style)?.label

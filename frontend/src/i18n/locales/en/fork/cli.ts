@@ -1,7 +1,7 @@
 export default {
   title: 'AI CLI',
   headerNavLabel: 'AI CLI',
-  description: 'Copy one prompt to your AI to create canvases, images, videos, voiceovers, and custom voices',
+  description: 'Copy one prompt to your AI to create canvases, images, videos, voiceovers, AI BGM, and custom voices',
   consentTitle: 'Authorize Creative CLI',
   consentDescription: 'A local command-line client is requesting access to your creative workspace. Review the device and scopes before approving.',
   consentLoading: 'Validating CLI authorization request...',
@@ -27,7 +27,7 @@ export default {
   approve: 'Approve',
   deny: 'Deny',
   handoffTitle: 'Hand off to your AI',
-  handoffDescription: 'Copy this one-liner to Claude Code, Codex, OpenClaw, or Cursor. Your AI reads the skill doc, walks you through browser sign-in, and starts creating canvases, images, videos, voiceovers, and custom voices.',
+  handoffDescription: 'Copy this one-liner to Claude Code, Codex, OpenClaw, or Cursor. Your AI reads the skill doc, walks you through browser sign-in, and starts creating canvases, images, videos, voiceovers, AI BGM, and custom voices.',
   copyForAI: 'Copy for AI',
   copiedForAI: 'Copied — paste to your AI',
   copyFallback: 'Clipboard access is unavailable here. Select the prompt above and copy it manually.',

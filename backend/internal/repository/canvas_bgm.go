@@ -1,0 +1,317 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
+)
+
+var _ service.CanvasBGMStore = (*canvasAudioAssetRepository)(nil)
+
+func (r *canvasAudioAssetRepository) BGMSpareTags(ctx context.Context, model string) (map[string]bool, error) {
+	rs, err := r.db.QueryContext(ctx, `SELECT DISTINCT preset_tag FROM canvas_bgm_spare_pool WHERE status='available' AND ($1='' OR model=$1)`, model)
+	if err != nil {
+		return nil, err
+	}
+	defer rs.Close()
+	result := make(map[string]bool)
+	for rs.Next() {
+		var tag string
+		if err = rs.Scan(&tag); err != nil {
+			return nil, err
+		}
+		result[tag] = true
+	}
+	return result, rs.Err()
+}
+
+type bgmQueryer interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func findBGMRequest(ctx context.Context, q bgmQueryer, user int64, id, hash string) (*service.CanvasAudioAsset, error) {
+	var assetID, prior string
+	err := q.QueryRowContext(ctx, `SELECT asset_id::text, request_hash FROM canvas_bgm_jobs WHERE user_id=$1 AND request_id=$2`, user, id).Scan(&assetID, &prior)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if hash != prior {
+		return nil, service.ErrBGMIdempotencyConflict
+	}
+	a, err := scanCanvasAudioAsset(q.QueryRowContext(ctx, `SELECT `+canvasAudioSelectCols+` FROM canvas_audio_assets WHERE user_id=$1 AND id=$2`, user, assetID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrAudioAssetNotFound
+	}
+	return a, err
+}
+func (r *canvasAudioAssetRepository) FindBGMRequest(ctx context.Context, user int64, id, hash string) (*service.CanvasAudioAsset, error) {
+	return findBGMRequest(ctx, r.db, user, id, hash)
+}
+
+func (r *canvasAudioAssetRepository) ReserveBGM(ctx context.Context, a *service.CanvasAudioAsset, p service.BGMReservation) (*service.CanvasAudioAsset, bool, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback()
+	if err = rejectTeamPrincipalTx(ctx, tx, a.UserID); err != nil {
+		return nil, false, err
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO canvas_bgm_jobs(asset_id,user_id,request_id,request_hash,group_id,hold_amount,currency,state,deadline_at)
+ VALUES ($1,$2,$3,$4,$5,$6,$7,'submitting',NOW()+INTERVAL '2 minutes') ON CONFLICT(user_id,request_id) DO NOTHING`, a.ID, a.UserID, *a.BillingRequestID, p.RequestHash, p.GroupID, p.FullCost, p.Currency)
+	if err != nil {
+		return nil, false, err
+	}
+	inserted, err := res.RowsAffected()
+	if err != nil {
+		return nil, false, err
+	}
+	if inserted == 0 {
+		existing, e := findBGMRequest(ctx, tx, a.UserID, *a.BillingRequestID, p.RequestHash)
+		return existing, false, e
+	}
+	cost := p.FullCost
+	if a.Metadata.BGMMode == service.BGMModePresetPool {
+		claim, err := claimBGMSpare(ctx, tx, a)
+		if err != nil {
+			return nil, false, err
+		}
+		if claim {
+			cost = p.PoolCost
+		}
+	}
+	if a.Metadata.FromSparePool {
+		// The claimed key is transferred, never copied or made public. The pool
+		// record is spent permanently; only this owner may read/delete the blob.
+		if _, err = tx.ExecContext(ctx, `UPDATE canvas_bgm_jobs SET hold_amount=$2,actual_amount=$2,state='completed' WHERE asset_id=$1`, a.ID, cost); err != nil {
+			return nil, false, err
+		}
+	}
+	freeze := cost
+	if a.Metadata.FromSparePool {
+		freeze = 0
+	}
+	updated, err := tx.ExecContext(ctx, `UPDATE users SET balance=balance-$2,frozen_balance=COALESCE(frozen_balance,0)+$3,updated_at=NOW()
+ WHERE id=$1 AND deleted_at IS NULL AND balance >= $2::numeric`, a.UserID, cost, freeze)
+	if err != nil {
+		return nil, false, err
+	}
+	n, err := updated.RowsAffected()
+	if err != nil {
+		return nil, false, err
+	}
+	if n != 1 {
+		return nil, false, service.ErrInsufficientBalance
+	}
+	if err = createCanvasAudioAsset(ctx, tx, a); err != nil {
+		return nil, false, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, false, err
+	}
+	return a, !a.Metadata.FromSparePool, nil
+}
+
+func claimBGMSpare(ctx context.Context, tx *sql.Tx, a *service.CanvasAudioAsset) (bool, error) {
+	var id string
+	var curve []byte
+	err := tx.QueryRowContext(ctx, `SELECT id::text,storage_key,mime_type,byte_size,duration_ms,intro_ms,build_ms,climax_ms,energy_curve_json
+ FROM canvas_bgm_spare_pool WHERE preset_tag=$1 AND status='available' AND model=$2 AND provider_id=$3
+ ORDER BY created_at ASC,id ASC FOR UPDATE SKIP LOCKED LIMIT 1`, a.Metadata.PresetTag, a.Model, a.Metadata.ProviderID).
+		Scan(&id, &a.StorageKey, &a.MimeType, &a.ByteSize, &a.DurationMS, &a.Metadata.IntroMS, &a.Metadata.BuildMS, &a.Metadata.ClimaxMS, &curve)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err = json.Unmarshal(curve, &a.Metadata.EnergyCurve); err != nil {
+		return false, err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE canvas_bgm_spare_pool SET status='claimed',claimed_by_user_id=$2,claimed_at=NOW() WHERE id=$1`, id, a.UserID); err != nil {
+		return false, err
+	}
+	a.Metadata.FromSparePool = true
+	a.Status = service.CanvasAudioStatusCompleted
+	return true, nil
+}
+
+func (r *canvasAudioAssetRepository) TryBGMAccount(ctx context.Context, asset string, account int64, maxConcurrency int) (bool, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	// Serialize reservations for this account on every Core instance.
+	var limit int
+	err = tx.QueryRowContext(ctx, `SELECT concurrency FROM accounts WHERE id=$1 AND deleted_at IS NULL AND status='active' AND schedulable AND extra->>'bgm_provider'='kie_suno' FOR UPDATE`, account).Scan(&limit)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var used int
+	err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM canvas_bgm_jobs WHERE account_id=$1 AND state IN ('submitting','processing','unknown') AND deadline_at>NOW() AND asset_id<>$2`, account, asset).Scan(&used)
+	if err != nil {
+		return false, err
+	}
+	if used >= min(limit, maxConcurrency) {
+		return false, nil
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE canvas_bgm_jobs SET account_id=$2,updated_at=NOW() WHERE asset_id=$1 AND state='submitting' AND deadline_at>NOW()`, asset, account)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	if err != nil || n != 1 {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
+func (r *canvasAudioAssetRepository) SetBGMSubmitted(ctx context.Context, a *service.CanvasAudioAsset, task string, unknown bool) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	state := "processing"
+	if unknown {
+		state = "unknown"
+	}
+	if !unknown && (task == "" || a.Metadata.UpstreamTask != task) {
+		return service.ErrAudioAssetInvalid
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE canvas_bgm_jobs SET state=$2,updated_at=NOW(),deadline_at=NOW()+INTERVAL '20 minutes',poll_after=NOW()
+ WHERE asset_id=$1 AND state='submitting' AND account_id IS NOT NULL AND user_id=$3`, a.ID, state, a.UserID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return errors.New("BGM submission no longer owns its ledger entry")
+	}
+	if err = updateCanvasAudioAsset(ctx, tx, a); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (r *canvasAudioAssetRepository) AcquireBGMPoll(ctx context.Context, asset, token string) (*service.BGMJob, error) {
+	var j service.BGMJob
+	err := r.db.QueryRowContext(ctx, `UPDATE canvas_bgm_jobs SET poll_after=NOW()+INTERVAL '2 minutes',poll_token=$2
+ WHERE asset_id=$1 AND poll_after<=NOW() AND (state='processing' OR (state IN ('unknown','submitting') AND deadline_at<=NOW()))
+ RETURNING asset_id::text,user_id,COALESCE(account_id,0),state,deadline_at`, asset, token).Scan(&j.AssetID, &j.UserID, &j.AccountID, &j.State, &j.Deadline)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &j, nil
+}
+
+func (r *canvasAudioAssetRepository) DeferBGMPoll(ctx context.Context, asset, token string) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE canvas_bgm_jobs SET poll_after=NOW()+INTERVAL '4 seconds',poll_token=NULL
+ WHERE asset_id=$1 AND poll_token=$2 AND state IN ('processing','unknown','submitting')`, asset, token)
+	return err
+}
+
+func (r *canvasAudioAssetRepository) PendingBGMJobs(ctx context.Context, limit int) ([]service.BGMJob, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT asset_id::text,user_id FROM canvas_bgm_jobs WHERE poll_after<=NOW()
+ AND (state='processing' OR (state IN ('submitting','unknown') AND deadline_at<=NOW())) ORDER BY poll_after,asset_id LIMIT $1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var jobs []service.BGMJob
+	for rows.Next() {
+		var j service.BGMJob
+		if err = rows.Scan(&j.AssetID, &j.UserID); err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, j)
+	}
+	return jobs, rows.Err()
+}
+
+func (r *canvasAudioAssetRepository) FinishBGM(ctx context.Context, a, b *service.CanvasAudioAsset, spare *service.BGMSpare, token string) (bool, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var held float64
+	// Only the current poll lease may publish/settle. A synchronous unaccepted
+	// submission can release its own hold but cannot publish audio.
+	if a.Status != service.CanvasAudioStatusCompleted && a.Status != service.CanvasAudioStatusFailed {
+		return false, service.ErrAudioAssetInvalid
+	}
+	if token == "" && a.Status != service.CanvasAudioStatusFailed {
+		return false, service.ErrAudioAssetInvalid
+	}
+	err = tx.QueryRowContext(ctx, `UPDATE canvas_bgm_jobs SET state=$3,actual_amount=CASE WHEN $3='completed' THEN hold_amount ELSE 0 END,
+ poll_token=NULL,updated_at=NOW() WHERE asset_id=$1 AND user_id=$2 AND
+ (($4='' AND state='submitting' AND poll_token IS NULL) OR ($4<>'' AND poll_token::text=$4 AND state IN ('submitting','processing','unknown')))
+ RETURNING hold_amount`, a.ID, a.UserID, a.Status, token).Scan(&held)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	refund := held
+	if a.Status == service.CanvasAudioStatusCompleted {
+		refund = 0
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE users SET balance=balance+$3,frozen_balance=COALESCE(frozen_balance,0)-$2,updated_at=NOW()
+ WHERE id=$1 AND COALESCE(frozen_balance,0)>=$2::numeric`, a.UserID, held, refund)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n != 1 {
+		return false, fmt.Errorf("BGM wallet hold is unavailable")
+	}
+	if b != nil {
+		if err = createCanvasAudioAsset(ctx, tx, b); err != nil {
+			return false, err
+		}
+	}
+	if spare != nil {
+		curve, err := json.Marshal(spare.EnergyCurve)
+		if err != nil {
+			return false, err
+		}
+		if string(curve) == "null" {
+			curve = []byte("[]")
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO canvas_bgm_spare_pool(id,preset_tag,model,provider_id,title,prompt,storage_key,mime_type,byte_size,duration_ms,intro_ms,build_ms,climax_ms,energy_curve_json,upstream_task_id)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15)`, spare.ID, spare.PresetTag, spare.Model, spare.ProviderID, spare.Title, spare.Prompt, spare.StorageKey, spare.MimeType, spare.ByteSize, spare.DurationMS, spare.IntroMS, spare.BuildMS, spare.ClimaxMS, string(curve), spare.UpstreamTask); err != nil {
+			return false, err
+		}
+	}
+	a.UpdatedAt = time.Now().UTC()
+	if err = updateCanvasAudioAsset(ctx, tx, a); err != nil {
+		return false, err
+	}
+	if err = tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}

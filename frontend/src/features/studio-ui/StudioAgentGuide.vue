@@ -48,7 +48,7 @@
       <!-- Tab 1：极简 AI CLI（一句话交给 AI） -->
       <div v-if="activeTab === 'cli'" class="studio-guide-panel" role="tabpanel">
         <p class="studio-guide-lead">
-          复制下面这句话发给 Claude Code、Codex、OpenClaw 或 Cursor，AI 会自己阅读说明并引导你完成浏览器授权，一次打通画布、生图、生视频、AI 配音与声纹克隆，无需手动安装或复制密钥。
+          复制下面这句话发给 Claude Code、Codex、OpenClaw 或 Cursor，AI 会自己阅读说明并引导你完成浏览器授权，一次打通画布、生图、生视频、AI 配音、AI 配乐（BGM）与声纹克隆，无需手动安装或复制密钥。
         </p>
 
         <div class="studio-guide-prompt-box">

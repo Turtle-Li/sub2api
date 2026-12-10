@@ -34,10 +34,11 @@ type CreativeCapabilityService struct {
 	keys       *APIKeyService
 	cfg        *config.Config
 	membership MembershipStore
+	bgm        *AudioStudioService
 }
 
 func NewCreativeCapabilityService(settings *SettingService, images *BatchImagePublicService, video *OpenAIGatewayService, keys *APIKeyService, cfg *config.Config, membership MembershipStore) *CreativeCapabilityService {
-	return &CreativeCapabilityService{settings, images, video, keys, cfg, membership}
+	return &CreativeCapabilityService{settings: settings, images: images, video: video, keys: keys, cfg: cfg, membership: membership}
 }
 func (s *CreativeCapabilityService) ForUser(ctx context.Context, u *User) (map[string]any, error) {
 	policy, err := s.settings.MediaCatalogueDisplay(ctx)
@@ -57,15 +58,17 @@ func (s *CreativeCapabilityService) ForUser(ctx context.Context, u *User) (map[s
 	if err != nil {
 		return nil, err
 	}
+	bgm := s.bgm.BGMModelsForUser(ctx, u.ID)
 	return map[string]any{
 		"version": "v1", "generated_at": time.Now().UTC(),
 		"funding_policy": map[string][]string{
 			"bonus_balance_allowed":  {"llm", "image"},
-			"permanent_balance_only": {"video", "audio_tts", "voice_enroll"},
+			"permanent_balance_only": {"video", "audio_tts", "audio_bgm", "voice_enroll"},
 		},
 		"modules": map[string]any{
 			"image": image, "video": video,
 			"audio_tts":   audio,
+			"bgm":         map[string]any{"enabled": g.CreativeCanvasEnabled && len(bgm) > 0, "delegable": g.CreativeCanvasEnabled && len(bgm) > 0, "read_only_in_cli": false, "models": bgm, "operations": []string{"catalog", "quote", "generate", "get", "download"}},
 			"voice_clone": voice,
 			"canvas": map[string]any{
 				"enabled":          g.CreativeCanvasEnabled,

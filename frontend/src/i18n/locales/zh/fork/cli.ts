@@ -1,7 +1,7 @@
 export default {
   title: 'AI CLI',
   headerNavLabel: 'AI CLI',
-  description: '复制一句话交给你的 AI，即可直接创作画布、图片、视频、配音与自定义声纹',
+  description: '复制一句话交给你的 AI，即可直接创作画布、图片、视频、配音、AI 配乐与自定义声纹',
   consentTitle: '授权 Creative CLI',
   consentDescription: '本地命令行客户端正在请求访问你的创作工作区。请核对设备与权限后再确认授权。',
   consentLoading: '正在校验 CLI 授权请求...',
@@ -27,7 +27,7 @@ export default {
   approve: '同意授权',
   deny: '拒绝',
   handoffTitle: '交给你的 AI 开始创作',
-  handoffDescription: '复制下面这句话发给 Claude Code、Codex、OpenClaw 或 Cursor，AI 会自己阅读文档并引导你完成授权，随后即可用自然语言直接创作画布、生图、生视频、AI 配音和声纹克隆。',
+  handoffDescription: '复制下面这句话发给 Claude Code、Codex、OpenClaw 或 Cursor，AI 会自己阅读文档并引导你完成授权，随后即可用自然语言直接创作画布、生图、生视频、AI 配音、AI 配乐（BGM）和声纹克隆。',
   copyForAI: '复制给 AI',
   copiedForAI: '已复制，去发给 AI 吧',
   copyFallback: '当前环境无法自动写入剪贴板，请直接选中上方指令手动复制。',

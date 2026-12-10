@@ -101,6 +101,16 @@
                   </label>
                   <div class="cc-export-card-actions">
                     <span class="cc-vo-meta">{{ formatAudioDuration(clip.durationMs) || '约 5s' }}</span>
+                    <button
+                      v-if="clip.enabled"
+                      type="button"
+                      class="cc-btn is-sm cc-bgm-climax-shot-btn"
+                      :class="{ 'is-active': effectiveClimaxShotIndex === idx }"
+                      :title="effectiveClimaxShotIndex === idx ? '当前为高潮对齐目标镜头' : '设为 BGM 高潮点对齐镜头'"
+                      @click="climaxShotIndex = idx"
+                    >
+                      🔥 {{ effectiveClimaxShotIndex === idx ? '高潮镜' : '设高潮' }}
+                    </button>
                     <span v-if="clip.voiceoverAudioId" class="cc-pill is-ready">已挂载 TTS</span>
                     <button type="button" class="cc-btn is-sm" :disabled="idx === 0" @click="moveClip(idx, -1)">上移</button>
                     <button type="button" class="cc-btn is-sm" :disabled="idx === clips.length - 1" @click="moveClip(idx, 1)">下移</button>
@@ -157,7 +167,9 @@
                 :class="{ 'is-active': bgmSourceTab === 'ai' }"
                 @click="bgmSourceTab = 'ai'"
               >
-                AI 生成 BGM {{ aiBgmEnabled ? '' : '(预留)' }}
+                AI 生成 BGM
+                <span v-if="aiBgmEnabled" class="cc-bgm-tab-dot">Suno</span>
+                <span v-else>(预留)</span>
               </button>
               <button
                 v-if="bgmPresetId || bgmAudioId"
@@ -218,7 +230,7 @@
               </div>
 
               <div v-if="uploadedBgms.length === 0" class="cc-hint-box">
-                尚未上传个人 BGM，上传后可跨画布复选并随时试听。
+                尚未上传个人 BGM，上传后可跨画布复选并自动分析能量波形。
               </div>
               <div v-else class="cc-export-list">
                 <div
@@ -229,7 +241,12 @@
                 >
                   <div>
                     <strong>{{ asset.title }}</strong>
-                    <span class="cc-vo-meta" style="margin-left: 8px">{{ formatAudioDuration(asset.duration_ms) }} · {{ formatByteSize(asset.byte_size) }}</span>
+                    <span class="cc-vo-meta" style="margin-left: 8px">
+                      {{ formatAudioDuration(asset.duration_ms) }} · {{ formatByteSize(asset.byte_size) }}
+                      <template v-if="asset.metadata?.climax_ms">
+                        · 🔥 高潮 {{ formatTimelineMs(asset.metadata.climax_ms) }}
+                      </template>
+                    </span>
                   </div>
                   <div class="cc-export-card-actions">
                     <button type="button" class="cc-btn is-sm" @click="previewUploadedBgm(asset.id)">
@@ -248,18 +265,46 @@
               </div>
             </div>
 
-            <div v-else class="cc-hint-box">
-              <template v-if="!aiBgmEnabled">
-                <b>AI 生成 BGM 插件槽位已就绪（M4 即插即用）：</b>
-                后端已在 <code>Audio Studio</code> 预留标准 <code>BGMProvider</code> 契约与 <code>POST /api/v1/audio-studio/bgm</code> 接口。后续接入 Suno / MiniMax Music 等音乐模型渠道后，此处将自动亮起“一键生成贴合画风的 AI 配乐”表单，无需改动画布或合成链路。
-              </template>
-              <template v-else>
-                <b>AI BGM 渠道已激活：</b>已发现 {{ aiBgmModelCount }} 个可用音乐生成模型，请通过音频工作台生成后在此选用。
-              </template>
-              <p v-if="bgmPromptHint" class="cc-vo-meta" style="margin-top: 8px">
-                <b>AI 导演推荐配乐提示词：</b>{{ bgmPromptHint }}
-              </p>
-            </div>
+            <AIBgmComposerPanel
+              v-else
+              :enabled="aiBgmEnabled"
+              :board-id="boardId"
+              :models="aiBgmModels"
+              :preset-tags="aiBgmPresetTags"
+              :assets="allBgmAssets"
+              :selected-audio-id="bgmAudioId"
+              :playing-bgm-key="playingBgmKey"
+              :director-preset-tag="bgmPresetTagHint"
+              :director-prompt-hint="bgmPromptHint"
+              @select-asset="handleSelectAiBgmAsset"
+              @preview-asset="previewUploadedBgm"
+              @delete-asset="handleDeleteBgmAsset"
+              @assets-changed="refreshBgmLibrary"
+              @asset-completed="handleAiBgmCompleted"
+            />
+
+            <!-- Energy Waveform & Climax Alignment Editor -->
+            <BgmWaveformAligner
+              v-if="selectedBgmMeta"
+              :track-title="selectedBgmMeta.title"
+              :source-badge="selectedBgmMeta.badge"
+              :source-badge-tone="selectedBgmMeta.badgeTone"
+              :bgm-duration-ms="selectedBgmMeta.durationMs"
+              :energy-curve="selectedBgmMeta.energyCurve"
+              :intro-ms="selectedBgmMeta.introMs"
+              :build-ms="selectedBgmMeta.buildMs"
+              :climax-ms="selectedBgmMeta.climaxMs"
+              :video-total-ms="estimatedTotalMs"
+              :start-offset-ms="bgmStartOffsetMs"
+              :climax-shot-index="effectiveClimaxShotIndex"
+              :shot-options="alignerShotOptions"
+              :is-playing-preview="playingBgmKey === selectedBgmPreviewKey"
+              :preview-current-ms="previewCurrentMs"
+              @update:start-offset-ms="bgmStartOffsetMs = $event"
+              @update:climax-shot-index="climaxShotIndex = $event"
+              @toggle-preview="toggleSelectedBgmWindowPreview"
+              @seek-preview="seekSelectedBgmPreview"
+            />
 
             <div v-if="bgmPresetId || bgmAudioId" class="cc-export-bgm-mixer">
               <label class="cc-vo-field">
@@ -283,7 +328,12 @@
                 <span>人声闪避（检测到 TTS 旁白时自动压低 BGM）</span>
               </label>
             </div>
-            <audio ref="bgmPreviewAudioRef" class="sr-only" @ended="playingBgmKey = ''" />
+            <audio
+              ref="bgmPreviewAudioRef"
+              class="sr-only"
+              @timeupdate="onPreviewTimeUpdate"
+              @ended="onPreviewEnded"
+            />
           </section>
 
           <!-- TAB 3: Subtitles -->
@@ -520,10 +570,21 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { audioStudioApi, formatAudioDuration, type AudioStudioPresetTrack, type CanvasAudioAsset } from './audioApi'
+import AIBgmComposerPanel from './AIBgmComposerPanel.vue'
+import BgmWaveformAligner, { type AlignerShotOption } from './BgmWaveformAligner.vue'
+import {
+  audioStudioApi,
+  computeBgmClimaxStartOffsetMs,
+  formatAudioDuration,
+  type AudioStudioBGMPresetTag,
+  type AudioStudioModel,
+  type AudioStudioPresetTrack,
+  type CanvasAudioAsset,
+} from './audioApi'
 import {
   buildAutoSubtitleCues,
   canvasExportApi,
+  computeClipTimelineRanges,
   formatByteSize,
   formatTimelineMs,
   SUBTITLE_STYLE_PRESETS,
@@ -571,6 +632,7 @@ const props = defineProps<{
   boardTitle: string
   shots: readonly AssemblySourceShot[]
   initialAssembly?: CanvasAssemblySpec
+  initialTab?: 'clips' | 'bgm' | 'subtitles' | 'overlays'
 }>()
 
 const emit = defineEmits<{
@@ -583,23 +645,29 @@ const bgmSourceTab = ref<'preset' | 'upload' | 'ai'>('preset')
 
 const capabilities = ref<CanvasExportCapabilities | null>(null)
 const presetTracks = ref<readonly AudioStudioPresetTrack[]>([])
-const uploadedBgms = ref<readonly CanvasAudioAsset[]>([])
+const allBgmAssets = ref<readonly CanvasAudioAsset[]>([])
 const aiBgmEnabled = ref(false)
-const aiBgmModelCount = ref(0)
+const aiBgmModels = ref<readonly AudioStudioModel[]>([])
+const aiBgmPresetTags = ref<readonly AudioStudioBGMPresetTag[]>([])
 const overlayLibrary = ref<readonly CanvasOverlayAsset[]>([])
 const overlayThumbUrls = reactive<Record<string, string>>({})
 const exportJobs = ref<readonly CanvasExportJob[]>([])
 const loadError = ref('')
+
+const uploadedBgms = computed(() => allBgmAssets.value.filter(a => a.source !== 'ai_bgm_generated'))
 
 // Assembly state
 const aspectRatio = ref<CanvasAspectRatio>('16:9')
 const resolution = ref<CanvasExportResolution>('720p')
 const fitMode = ref<CanvasFitMode>('cover')
 const clips = ref<EditableClip[]>([])
+const climaxShotIndex = ref<number | undefined>(undefined)
 
 const bgmPresetId = ref('')
 const bgmAudioId = ref('')
+const bgmPresetTagHint = ref('')
 const bgmPromptHint = ref('')
+const bgmStartOffsetMs = ref(0)
 const bgmVolume = ref(0.25)
 const bgmFadeInMs = ref(800)
 const bgmFadeOutMs = ref(1500)
@@ -623,6 +691,8 @@ const bgmUploadError = ref('')
 const bgmFileInputRef = ref<HTMLInputElement | null>(null)
 const bgmPreviewAudioRef = ref<HTMLAudioElement | null>(null)
 const playingBgmKey = ref('')
+const previewCurrentMs = ref<number | null>(null)
+const previewWindowEndMs = ref<number | null>(null)
 const bgmBlobCache = new Map<string, string>()
 
 const uploadingOverlay = ref(false)
@@ -637,17 +707,99 @@ let pollTimer: ReturnType<typeof setInterval> | null = null
 const enabledClipCount = computed(() => clips.value.filter(c => c.enabled).length)
 const hasActiveJob = computed(() => exportJobs.value.some(j => j.status === 'queued' || j.status === 'running'))
 
-const estimatedTotalSec = computed(() => {
-  let ms = 0
-  for (const c of clips.value) {
-    if (!c.enabled) continue
-    const raw = Math.max(1000, c.durationMs || 5000)
-    const start = Math.max(0, Math.round((c.trimStartSec || 0) * 1000))
-    const end = c.trimEndSec > 0 ? Math.min(raw, Math.round(c.trimEndSec * 1000)) : raw
-    ms += Math.max(500, end - start)
+const clipTimelineInfo = computed(() =>
+  computeClipTimelineRanges(
+    clips.value.map(c => ({
+      enabled: c.enabled,
+      durationMs: c.durationMs,
+      trimStartMs: Math.round((c.trimStartSec || 0) * 1000),
+      trimEndMs: Math.round((c.trimEndSec || 0) * 1000),
+      transition: c.transition,
+      transitionMs: 400,
+    })),
+    outroEnabled.value ? 2500 : 0,
+  ),
+)
+
+const estimatedTotalMs = computed(() => clipTimelineInfo.value.totalMs)
+
+const estimatedTotalSec = computed(() => Math.round(estimatedTotalMs.value / 100) / 10)
+
+const alignerShotOptions = computed<AlignerShotOption[]>(() =>
+  clipTimelineInfo.value.ranges.map(r => {
+    const clip = clips.value[r.index]
+    return {
+      index: r.index,
+      title: clip?.title || `镜 ${r.index + 1}`,
+      startMs: r.startMs,
+      endMs: r.endMs,
+      climaxOffsetMs: r.centerMs,
+    }
+  }),
+)
+
+const effectiveClimaxShotIndex = computed(() => {
+  if (
+    typeof climaxShotIndex.value === 'number' &&
+    alignerShotOptions.value.some(opt => opt.index === climaxShotIndex.value)
+  ) {
+    return climaxShotIndex.value
   }
-  if (outroEnabled.value && ms > 0) ms += 2500
-  return Math.round(ms / 100) / 10
+  if (alignerShotOptions.value.length === 0) return 0
+  const fallbackPos =
+    alignerShotOptions.value.length >= 3 ? alignerShotOptions.value.length - 2 : alignerShotOptions.value.length - 1
+  return alignerShotOptions.value[fallbackPos]!.index
+})
+
+const selectedBgmPreviewKey = computed(() => {
+  if (bgmAudioId.value) return `asset:${bgmAudioId.value}`
+  if (bgmPresetId.value) return `preset:${bgmPresetId.value}`
+  return ''
+})
+
+const selectedBgmMeta = computed(() => {
+  if (bgmAudioId.value) {
+    const asset = allBgmAssets.value.find(a => a.id === bgmAudioId.value)
+    if (!asset) return null
+    const isAi = asset.source === 'ai_bgm_generated'
+    const badge = asset.metadata?.from_spare_pool
+      ? '⚡ 秒出独享'
+      : isAi
+        ? asset.metadata?.take_label
+          ? `AI 原创 · 版本 ${asset.metadata.take_label}`
+          : 'AI 原创配乐'
+        : '本地上传'
+    const badgeTone: 'accent' | 'amber' | 'neutral' = asset.metadata?.from_spare_pool
+      ? 'amber'
+      : isAi
+        ? 'accent'
+        : 'neutral'
+    return {
+      title: asset.title,
+      badge,
+      badgeTone,
+      durationMs: asset.duration_ms || 180_000,
+      energyCurve: asset.metadata?.energy_curve ?? [],
+      introMs: asset.metadata?.intro_ms ?? 0,
+      buildMs: asset.metadata?.build_ms ?? 0,
+      climaxMs: asset.metadata?.climax_ms ?? 0,
+    }
+  }
+  if (bgmPresetId.value) {
+    const track = presetTracks.value.find(t => t.id === bgmPresetId.value)
+    if (!track) return null
+    return {
+      title: track.title,
+      badge: `情绪曲库 · ${track.mood}`,
+      badgeTone: 'neutral' as const,
+      durationMs: track.duration_ms || 20_000,
+      energyCurve: [] as readonly number[],
+      introMs: 0,
+      buildMs: 0,
+      climaxMs: 0,
+    }
+  }
+  return null
 })
 
 const TABS = computed(() => [
@@ -720,19 +872,100 @@ function addManualCue(): void {
   subtitleCues.value.push({ start_ms: lastEnd, end_ms: lastEnd + 2500, text: '' })
 }
 
+function stopBgmPreview(): void {
+  bgmPreviewAudioRef.value?.pause()
+  playingBgmKey.value = ''
+  previewCurrentMs.value = null
+  previewWindowEndMs.value = null
+}
+
+function autoAlignAssetOffset(asset: CanvasAudioAsset): void {
+  const climaxMs = asset.metadata?.climax_ms ?? 0
+  const durMs = asset.duration_ms || 0
+  if (climaxMs > 0 && durMs > 0 && alignerShotOptions.value.length > 0) {
+    const target =
+      alignerShotOptions.value.find(s => s.index === effectiveClimaxShotIndex.value) ??
+      alignerShotOptions.value[alignerShotOptions.value.length - 1]
+    if (target) {
+      bgmStartOffsetMs.value = computeBgmClimaxStartOffsetMs(durMs, climaxMs, estimatedTotalMs.value, target.climaxOffsetMs)
+      return
+    }
+  }
+  const maxOffset = Math.max(0, durMs - estimatedTotalMs.value)
+  bgmStartOffsetMs.value = Math.max(0, Math.min(maxOffset, bgmStartOffsetMs.value))
+}
+
 function clearBgm(): void {
+  stopBgmPreview()
   bgmPresetId.value = ''
   bgmAudioId.value = ''
+  bgmStartOffsetMs.value = 0
 }
 
 function selectPresetBgm(id: string): void {
+  stopBgmPreview()
   bgmPresetId.value = id
   bgmAudioId.value = ''
+  bgmStartOffsetMs.value = 0
 }
 
 function selectUploadedBgm(id: string): void {
+  stopBgmPreview()
   bgmAudioId.value = id
   bgmPresetId.value = ''
+  const asset = allBgmAssets.value.find(a => a.id === id)
+  if (asset) {
+    autoAlignAssetOffset(asset)
+  } else {
+    bgmStartOffsetMs.value = 0
+  }
+}
+
+function handleSelectAiBgmAsset(asset: CanvasAudioAsset): void {
+  const prevId = bgmAudioId.value
+  bgmAudioId.value = asset.id
+  bgmPresetId.value = ''
+  if (asset.metadata?.preset_tag) {
+    bgmPresetTagHint.value = asset.metadata.preset_tag
+  }
+  if (prevId !== asset.id) {
+    stopBgmPreview()
+    autoAlignAssetOffset(asset)
+  }
+}
+
+async function handleAiBgmCompleted(asset: CanvasAudioAsset): Promise<void> {
+  await refreshBgmLibrary()
+  handleSelectAiBgmAsset(asset)
+}
+
+async function handleDeleteBgmAsset(assetId: string): Promise<void> {
+  try {
+    await audioStudioApi.deleteAsset(assetId)
+    allBgmAssets.value = allBgmAssets.value.filter(a => a.id !== assetId)
+    if (bgmAudioId.value === assetId) {
+      clearBgm()
+    }
+  } catch {
+    // ignore delete failure
+  }
+}
+
+async function refreshBgmLibrary(): Promise<void> {
+  try {
+    const [bgmAssets, audioCat] = await Promise.all([
+      audioStudioApi.listAssets({ kind: 'bgm', limit: 60 }).catch(() => allBgmAssets.value),
+      audioStudioApi.catalog().catch(() => null),
+    ])
+    allBgmAssets.value = bgmAssets
+    if (audioCat) {
+      aiBgmEnabled.value = Boolean(audioCat.bgm_enabled)
+      aiBgmModels.value = audioCat.bgm_models ?? []
+      aiBgmPresetTags.value = audioCat.bgm_preset_tags ?? []
+    }
+  } catch {
+    // ignore transient refresh failure
+  }
 }
 
 async function previewPresetTrack(id: string): Promise<void> {
@@ -745,12 +978,51 @@ async function previewUploadedBgm(id: string): Promise<void> {
   await playBgmKey(key, () => audioStudioApi.fetchAssetBlobUrl(id))
 }
 
-async function playBgmKey(key: string, loader: () => Promise<string>): Promise<void> {
+async function toggleSelectedBgmWindowPreview(startMs: number, endMs: number): Promise<void> {
+  const key = selectedBgmPreviewKey.value
+  if (!key) return
+  if (playingBgmKey.value === key) {
+    stopBgmPreview()
+    return
+  }
+  const loader = bgmAudioId.value
+    ? () => audioStudioApi.fetchAssetBlobUrl(bgmAudioId.value)
+    : () => canvasExportApi.fetchPresetBGMBobUrl(bgmPresetId.value)
+  await playBgmKey(key, loader, startMs, endMs)
+}
+
+function seekSelectedBgmPreview(ms: number): void {
+  const el = bgmPreviewAudioRef.value
+  if (!el || playingBgmKey.value !== selectedBgmPreviewKey.value) return
+  el.currentTime = Math.max(0, ms / 1000)
+  previewCurrentMs.value = ms
+  previewWindowEndMs.value = ms + estimatedTotalMs.value
+}
+
+function onPreviewTimeUpdate(): void {
+  const el = bgmPreviewAudioRef.value
+  if (!el || !playingBgmKey.value) return
+  const curMs = Math.round(el.currentTime * 1000)
+  previewCurrentMs.value = curMs
+  if (previewWindowEndMs.value !== null && curMs >= previewWindowEndMs.value) {
+    stopBgmPreview()
+  }
+}
+
+function onPreviewEnded(): void {
+  stopBgmPreview()
+}
+
+async function playBgmKey(
+  key: string,
+  loader: () => Promise<string>,
+  startMs = 0,
+  endMs: number | null = null,
+): Promise<void> {
   const el = bgmPreviewAudioRef.value
   if (!el) return
-  if (playingBgmKey.value === key) {
-    el.pause()
-    playingBgmKey.value = ''
+  if (playingBgmKey.value === key && startMs === 0 && endMs === null) {
+    stopBgmPreview()
     return
   }
   try {
@@ -759,11 +1031,16 @@ async function playBgmKey(key: string, loader: () => Promise<string>): Promise<v
       url = await loader()
       bgmBlobCache.set(key, url)
     }
-    el.src = url
+    if (el.src !== url) {
+      el.src = url
+    }
+    el.currentTime = Math.max(0, startMs / 1000)
     playingBgmKey.value = key
+    previewCurrentMs.value = startMs
+    previewWindowEndMs.value = endMs
     await el.play()
   } catch {
-    playingBgmKey.value = ''
+    stopBgmPreview()
   }
 }
 
@@ -776,7 +1053,7 @@ async function onUploadBgmFile(ev: Event): Promise<void> {
   bgmUploadError.value = ''
   try {
     const asset = await audioStudioApi.uploadAudio(file, { kind: 'bgm', board_id: props.boardId })
-    uploadedBgms.value = [asset, ...uploadedBgms.value]
+    allBgmAssets.value = [asset, ...allBgmAssets.value]
     selectUploadedBgm(asset.id)
   } catch (err) {
     bgmUploadError.value = getApiErrorMessage(err, '上传 BGM 失败')
@@ -848,17 +1125,23 @@ async function loadDrawerData(): Promise<void> {
     const [caps, audioCat, bgmAssets, overlays, exportsRes] = await Promise.all([
       canvasExportApi.capabilities(),
       audioStudioApi.catalog().catch(() => null),
-      audioStudioApi.listAssets({ kind: 'bgm', limit: 30 }).catch(() => []),
+      audioStudioApi.listAssets({ kind: 'bgm', limit: 60 }).catch(() => []),
       canvasExportApi.listOverlays().catch(() => []),
       canvasExportApi.listExports(props.boardId).catch(() => ({ items: [], enabled: false, renderer_mode: 'local' })),
     ])
     capabilities.value = caps
     presetTracks.value = caps.preset_bgm_tracks.length ? caps.preset_bgm_tracks : audioCat?.preset_bgm_tracks ?? []
     aiBgmEnabled.value = Boolean(audioCat?.bgm_enabled)
-    aiBgmModelCount.value = audioCat?.bgm_models.length ?? 0
-    uploadedBgms.value = bgmAssets
+    aiBgmModels.value = audioCat?.bgm_models ?? []
+    aiBgmPresetTags.value = audioCat?.bgm_preset_tags ?? []
+    allBgmAssets.value = bgmAssets
     overlayLibrary.value = overlays
     exportJobs.value = exportsRes.items
+    // Focus AI BGM sub-tab when activated and the selected asset is AI-generated (or director recommended a preset tag without choosing a builtin track)
+    const selectedAsset = bgmAudioId.value ? bgmAssets.find(a => a.id === bgmAudioId.value) : null
+    if (aiBgmEnabled.value && (selectedAsset?.source === 'ai_bgm_generated' || (!bgmPresetId.value && !bgmAudioId.value))) {
+      bgmSourceTab.value = 'ai'
+    }
     for (const ov of overlays) {
       void loadOverlayThumb(ov.id)
     }
@@ -914,11 +1197,16 @@ function buildAssemblySpec(): CanvasAssemblySpec {
     aspect_ratio: aspectRatio.value,
     resolution: resolution.value,
     fit_mode: fitMode.value,
+    ...(typeof climaxShotIndex.value === 'number' && climaxShotIndex.value >= 0
+      ? { climax_shot_index: climaxShotIndex.value }
+      : {}),
     clips: assemblyClips,
     ...(bgmAudioId.value || bgmPresetId.value
       ? {
           bgm: {
             ...(bgmAudioId.value ? { audio_id: bgmAudioId.value } : { preset_id: bgmPresetId.value }),
+            ...(bgmPresetTagHint.value ? { preset_tag: bgmPresetTagHint.value } : {}),
+            ...(bgmStartOffsetMs.value > 0 ? { start_offset_ms: Math.round(bgmStartOffsetMs.value) } : {}),
             volume: bgmVolume.value,
             fade_in_ms: bgmFadeInMs.value,
             fade_out_ms: bgmFadeOutMs.value,
@@ -994,8 +1282,7 @@ async function downloadExport(job: CanvasExportJob): Promise<void> {
 }
 
 function closeDrawer(): void {
-  bgmPreviewAudioRef.value?.pause()
-  playingBgmKey.value = ''
+  stopBgmPreview()
   emit('close')
 }
 
@@ -1006,7 +1293,10 @@ function hydrateFromInitialAssembly(): void {
   lastHydratedSignature = signature
   if (!spec) {
     directorRecipeApplied.value = false
+    bgmPresetTagHint.value = ''
     bgmPromptHint.value = ''
+    bgmStartOffsetMs.value = 0
+    climaxShotIndex.value = undefined
     return
   }
   let applied = false
@@ -1022,6 +1312,10 @@ function hydrateFromInitialAssembly(): void {
     fitMode.value = spec.fit_mode
     applied = true
   }
+  if (typeof spec.climax_shot_index === 'number' && spec.climax_shot_index >= 0) {
+    climaxShotIndex.value = Math.round(spec.climax_shot_index)
+    applied = true
+  }
   if (spec.bgm) {
     if (spec.bgm.audio_id) {
       bgmAudioId.value = spec.bgm.audio_id
@@ -1032,9 +1326,16 @@ function hydrateFromInitialAssembly(): void {
       bgmAudioId.value = ''
       applied = true
     }
+    if (spec.bgm.preset_tag) {
+      bgmPresetTagHint.value = spec.bgm.preset_tag
+      applied = true
+    }
     if (spec.bgm.prompt) {
       bgmPromptHint.value = spec.bgm.prompt
       applied = true
+    }
+    if (typeof spec.bgm.start_offset_ms === 'number' && spec.bgm.start_offset_ms >= 0) {
+      bgmStartOffsetMs.value = Math.round(spec.bgm.start_offset_ms)
     }
     if (typeof spec.bgm.volume === 'number' && spec.bgm.volume > 0) bgmVolume.value = spec.bgm.volume
     if (typeof spec.bgm.fade_in_ms === 'number') bgmFadeInMs.value = spec.bgm.fade_in_ms
@@ -1069,12 +1370,14 @@ watch(
   () => props.open,
   isOpen => {
     if (isOpen) {
+      if (props.initialTab) {
+        activeTab.value = props.initialTab
+      }
       hydrateFromInitialAssembly()
       syncClipsFromShots()
       void loadDrawerData()
     } else {
-      bgmPreviewAudioRef.value?.pause()
-      playingBgmKey.value = ''
+      stopBgmPreview()
       syncPolling()
     }
   },

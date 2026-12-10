@@ -106,6 +106,10 @@ func (h *AudioStudioHandler) requireUser(c *gin.Context) int64 {
 
 func audioStudioErr(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, service.ErrInsufficientBalance):
+		response.ErrorWithDetails(c, http.StatusPaymentRequired, "永久余额不足", "INSUFFICIENT_BALANCE", nil)
+	case errors.Is(err, service.ErrBGMIdempotencyConflict), errors.Is(err, service.ErrBGMPending):
+		response.ErrorFrom(c, err)
 	case errors.Is(err, service.ErrAudioAssetNotFound):
 		response.NotFound(c, err.Error())
 	case errors.Is(err, service.ErrAudioAssetInvalid), errors.Is(err, service.ErrAudioAssetUnsupportedMedia):
@@ -162,14 +166,8 @@ func (h *AudioStudioHandler) Catalog(c *gin.Context) {
 		}
 	}
 
-	bgmEnabled := false
-	bgmModels := make([]service.AudioStudioModel, 0)
-	if h.audioService != nil && h.audioService.BGMRegistry() != nil {
-		bgmEnabled = h.audioService.BGMRegistry().Enabled()
-		if listed := h.audioService.BGMRegistry().CatalogModels(ctx); len(listed) > 0 {
-			bgmModels = listed
-		}
-	}
+	bgmModels := h.audioService.BGMModelsForUser(ctx, userID)
+	bgmEnabled := len(bgmModels) > 0
 
 	presetTracks := make([]service.AudioStudioPresetTrack, 0, len(canvasrender.BuiltinPresetBGMs))
 	for _, p := range canvasrender.BuiltinPresetBGMs {
@@ -190,6 +188,7 @@ func (h *AudioStudioHandler) Catalog(c *gin.Context) {
 		CustomVoices:    customVoiceOpts,
 		PresetBGMTracks: presetTracks,
 		BGMModels:       bgmModels,
+		BGMPresetTags:   h.audioService.BGMPresetTags(ctx),
 		UserBalance:     balance,
 		MaxTextRunes:    service.AudioStudioMaxTTSTextRunes,
 		MaxUploadBytes:  service.AudioStudioMaxUploadBytes,
@@ -546,7 +545,9 @@ func (h *AudioStudioHandler) Upload(c *gin.Context) {
 
 type audioStudioBGMRequest struct {
 	Model        string `json:"model,omitempty"`
-	Prompt       string `json:"prompt"`
+	PresetTag    string `json:"preset_tag,omitempty"`
+	Prompt       string `json:"prompt,omitempty"`
+	Mode         string `json:"mode,omitempty"`
 	DurationSec  int    `json:"duration_sec,omitempty"`
 	Instrumental *bool  `json:"instrumental,omitempty"`
 	Lyrics       string `json:"lyrics,omitempty"`
@@ -556,62 +557,74 @@ type audioStudioBGMRequest struct {
 	RequestID    string `json:"request_id,omitempty"`
 }
 
-// SubmitBGM handles POST /api/v1/audio-studio/bgm (reserved plugin slot for future AI BGM providers).
+func (h *AudioStudioHandler) parseBGMRequest(c *gin.Context, userID int64) (audioStudioBGMRequest, *string, bool) {
+	var req audioStudioBGMRequest
+	if h.audioService == nil {
+		audioStudioErr(c, service.ErrAudioStorageUnavailable)
+		return req, nil, false
+	}
+	d := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, audioStudioJSONBodyLimit))
+	d.DisallowUnknownFields()
+	if d.Decode(&req) != nil || d.Decode(new(any)) != io.EOF {
+		response.BadRequest(c, "BGM 生成参数无效")
+		return req, nil, false
+	}
+	board := strings.TrimSpace(req.BoardID)
+	if board == "" {
+		return req, nil, true
+	}
+	if !service.CanvasID(board) {
+		response.BadRequest(c, "无效的画布 ID")
+		return req, nil, false
+	}
+	if h.canvasStore == nil {
+		response.Error(c, http.StatusServiceUnavailable, "无法验证画布归属")
+		return req, nil, false
+	}
+	if _, err := h.canvasStore.Get(c.Request.Context(), userID, board); err != nil {
+		canvasErr(c, err)
+		return req, nil, false
+	}
+	return req, &board, true
+}
+
+func (r audioStudioBGMRequest) generationRequest() service.BGMGenerationRequest {
+	inst := r.Instrumental == nil || *r.Instrumental
+	return service.BGMGenerationRequest{Model: r.Model, PresetTag: r.PresetTag, Prompt: r.Prompt, Mode: r.Mode, DurationSec: r.DurationSec, Instrumental: inst, Lyrics: r.Lyrics, Mood: r.Mood, RequestID: r.RequestID}
+}
+
+func (h *AudioStudioHandler) QuoteBGM(c *gin.Context) {
+	userID := h.requireUser(c)
+	if userID == 0 {
+		return
+	}
+	req, _, ok := h.parseBGMRequest(c, userID)
+	if !ok {
+		return
+	}
+	q, err := h.audioService.QuoteBGM(c.Request.Context(), userID, req.generationRequest())
+	if err != nil {
+		audioStudioErr(c, err)
+		return
+	}
+	response.Success(c, q)
+}
+
 func (h *AudioStudioHandler) SubmitBGM(c *gin.Context) {
 	userID := h.requireUser(c)
 	if userID == 0 {
 		return
 	}
-	if h.audioService == nil {
-		audioStudioErr(c, service.ErrAudioStorageUnavailable)
+	req, board, ok := h.parseBGMRequest(c, userID)
+	if !ok {
 		return
 	}
-	var req audioStudioBGMRequest
-	dec := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, audioStudioJSONBodyLimit))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
-		response.BadRequest(c, "BGM 生成参数无效")
-		return
-	}
-	var boardPtr *string
-	if b := strings.TrimSpace(req.BoardID); b != "" {
-		if !service.CanvasID(b) {
-			response.BadRequest(c, "无效的画布 ID")
-			return
-		}
-		if h.canvasStore != nil {
-			if _, err := h.canvasStore.Get(c.Request.Context(), userID, b); err != nil {
-				canvasErr(c, err)
-				return
-			}
-		}
-		boardPtr = &b
-	}
-	instrumental := true
-	if req.Instrumental != nil {
-		instrumental = *req.Instrumental
-	}
-	duration := req.DurationSec
-	if duration <= 0 {
-		duration = 30
-	}
-	if duration > 180 {
-		duration = 180
-	}
-	asset, err := h.audioService.SubmitBGM(c.Request.Context(), userID, boardPtr, req.Title, service.BGMGenerationRequest{
-		Model:        strings.TrimSpace(req.Model),
-		Prompt:       strings.TrimSpace(req.Prompt),
-		DurationSec:  duration,
-		Instrumental: instrumental,
-		Lyrics:       strings.TrimSpace(req.Lyrics),
-		Mood:         strings.TrimSpace(req.Mood),
-		RequestID:    strings.TrimSpace(req.RequestID),
-	})
+	a, err := h.audioService.SubmitBGM(c.Request.Context(), userID, board, req.Title, req.generationRequest())
 	if err != nil {
 		audioStudioErr(c, err)
 		return
 	}
-	response.Success(c, asset)
+	response.Success(c, a)
 }
 
 // ListAssets handles GET /api/v1/audio-studio/assets.

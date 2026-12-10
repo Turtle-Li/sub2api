@@ -11,6 +11,7 @@ import type {
   CanvasSubtitleStyle,
 } from './exportApi'
 import { BUILTIN_BGM_PRESET_LABELS } from './exportApi'
+import { BGM_PRESET_TAG_LABELS } from './audioApi'
 import type {
   CanvasStoryboardAnchorInput,
   CanvasStoryboardApplyRequest,
@@ -48,7 +49,9 @@ export interface StoryboardBlueprintShot {
 export interface StoryboardBlueprintPackaging {
   readonly aspect_ratio?: CanvasAspectRatio
   readonly bgm_mood?: string
+  readonly bgm_preset_tag?: string
   readonly bgm_prompt?: string
+  readonly climax_shot_index?: number
   readonly subtitle_style?: CanvasSubtitleStyle
   readonly outro_title?: string
   readonly outro_subtitle?: string
@@ -417,7 +420,9 @@ export function buildStoryboardDirectorSystemPrompt(options: StoryboardPromptOpt
     '  "packaging": {',
     '    "aspect_ratio": "16:9 | 9:16 | 1:1（根据题材推荐画幅）",',
     '    "bgm_mood": "cinematic-horizon | neon-cyber | bright-brand | warm-healing | noir-tension | oriental-mist",',
+    '    "bgm_preset_tag": "ecommerce-promo | ecommerce-luxury | gov-grand | gov-documentary | guofeng-cultural | guofeng-epic | tech-launch | tech-cyber | warm-healing | vlog-sunny | suspense-twist | epic-trailer | youth-energy | ambient-zen",',
     '    "bgm_prompt": "一句英文或中文配乐氛围描述（供后续 AI BGM 生成直接复用）",',
+    '    "climax_shot_index": 2,',
     '    "subtitle_style": "cinematic | outline | pill | bold_short",',
     '    "outro_title": "可选片尾主标题（4~16字，通常与短片标题一致）",',
     '    "outro_subtitle": "可选片尾副标题/标语（8~24字）"',
@@ -600,13 +605,15 @@ function extractTopStringField(text: string, field: string): string {
 const VALID_PACKAGING_RATIOS = new Set<CanvasAspectRatio>(['16:9', '9:16', '1:1'])
 const VALID_PACKAGING_SUBTITLE_STYLES = new Set<CanvasSubtitleStyle>(['cinematic', 'outline', 'pill', 'bold_short'])
 
-function normalizePackagingObject(raw: unknown): StoryboardBlueprintPackaging | undefined {
+function normalizePackagingObject(raw: unknown, shotCount = 0): StoryboardBlueprintPackaging | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   const rec = raw as Record<string, unknown>
   const out: {
     aspect_ratio?: CanvasAspectRatio
     bgm_mood?: string
+    bgm_preset_tag?: string
     bgm_prompt?: string
+    climax_shot_index?: number
     subtitle_style?: CanvasSubtitleStyle
     outro_title?: string
     outro_subtitle?: string
@@ -620,8 +627,21 @@ function normalizePackagingObject(raw: unknown): StoryboardBlueprintPackaging | 
       out.bgm_mood = mood
     }
   }
+  if (typeof rec.bgm_preset_tag === 'string') {
+    const tag = rec.bgm_preset_tag.trim()
+    if (tag in BGM_PRESET_TAG_LABELS) {
+      out.bgm_preset_tag = tag
+    }
+  }
   const bgmPrompt = cleanLine(rec.bgm_prompt, 400)
   if (bgmPrompt) out.bgm_prompt = bgmPrompt
+  if (typeof rec.climax_shot_index === 'number' && Number.isFinite(rec.climax_shot_index)) {
+    const idx = Math.round(rec.climax_shot_index)
+    const maxIdx = shotCount > 0 ? shotCount - 1 : 15
+    if (idx >= 0 && idx <= maxIdx) {
+      out.climax_shot_index = idx
+    }
+  }
   if (
     typeof rec.subtitle_style === 'string' &&
     VALID_PACKAGING_SUBTITLE_STYLES.has(rec.subtitle_style.trim() as CanvasSubtitleStyle)
@@ -714,7 +734,7 @@ function normalizeBlueprintObject(
   if (!shots.length && !anchors.length && !raw.title) {
     return null
   }
-  const packaging = normalizePackagingObject(raw.packaging)
+  const packaging = normalizePackagingObject(raw.packaging, shots.length)
   return {
     title,
     group_color: groupColor,
@@ -817,9 +837,13 @@ export function packagingToAssemblySpec(
   if (packaging.aspect_ratio) {
     spec.aspect_ratio = packaging.aspect_ratio
   }
-  if (packaging.bgm_mood || packaging.bgm_prompt) {
+  if (typeof packaging.climax_shot_index === 'number' && Number.isFinite(packaging.climax_shot_index) && packaging.climax_shot_index >= 0) {
+    spec.climax_shot_index = Math.round(packaging.climax_shot_index)
+  }
+  if (packaging.bgm_mood || packaging.bgm_preset_tag || packaging.bgm_prompt) {
     spec.bgm = {
       ...(packaging.bgm_mood ? { preset_id: packaging.bgm_mood } : {}),
+      ...(packaging.bgm_preset_tag ? { preset_tag: packaging.bgm_preset_tag } : {}),
       ...(packaging.bgm_prompt ? { prompt: packaging.bgm_prompt } : {}),
       volume: 0.25,
       fade_in_ms: 800,

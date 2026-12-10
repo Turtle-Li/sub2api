@@ -18,6 +18,7 @@ const (
 	ImageCreate  = "media:image:create"
 	VideoCreate  = "media:video:create"
 	AudioTTS     = "media:audio:tts"
+	AudioBGM     = "media:audio:bgm"
 	VoiceEnroll  = "voice:enroll"
 	VoiceDelete  = "voice:delete"
 )
@@ -42,6 +43,7 @@ var catalogue = []Scope{
 	{ImageCreate, "生成图片", "Generate images", "提交付费生图任务", "Submit paid image jobs", false},
 	{VideoCreate, "生成视频", "Generate video", "提交付费视频任务", "Submit paid video jobs", false},
 	{AudioTTS, "语音合成", "Synthesize speech", "生成语音音频", "Generate speech audio", false},
+	{AudioBGM, "生成配乐", "Generate BGM", "提交付费背景音乐生成任务", "Submit paid background music jobs", false},
 	{VoiceEnroll, "注册声纹", "Enroll voices", "创建自定义声纹", "Create a custom voice", false},
 	{VoiceDelete, "删除声纹", "Delete voices", "移除自定义声纹", "Remove a custom voice", false},
 }
@@ -55,7 +57,7 @@ func Metadata(id string) (Scope, bool) {
 	return Scope{}, false
 }
 func SupportedScopes() []string {
-	return append(Milestone1SupportedScopes(), CanvasWrite, CanvasDelete, ImageCreate, VideoCreate, AudioTTS, VoiceEnroll, VoiceDelete)
+	return append(Milestone1SupportedScopes(), CanvasWrite, CanvasDelete, ImageCreate, VideoCreate, AudioTTS, AudioBGM, VoiceEnroll, VoiceDelete)
 }
 func Milestone1SupportedScopes() []string {
 	return []string{AccountRead, CanvasRead, ImageRead, VideoRead, VoiceRead}

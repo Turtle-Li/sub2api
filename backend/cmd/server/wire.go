@@ -140,6 +140,7 @@ func provideCleanup(
 	userMsgQueue *service.UserMessageQueueService,
 	deferredSvc *service.DeferredService,
 	timingWheel *service.TimingWheelService,
+	audioStudio *service.AudioStudioService,
 ) func(ingressDrained bool) error {
 	return func(ingressDrained bool) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -147,6 +148,7 @@ func provideCleanup(
 
 		// Phase 1: stop producers, shared background workers, and network/pubsub loops first.
 		producerSteps := []cleanupStep{
+			{"CanvasBGM", func() error { return audioStudio.StopBGMWorker(ctx) }},
 			{"ConcurrencySlotCleanup", func() error {
 				if concurrencySvc != nil {
 					concurrencySvc.StopSlotCleanupWorker()

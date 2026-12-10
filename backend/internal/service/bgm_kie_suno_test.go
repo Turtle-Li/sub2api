@@ -1,0 +1,141 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+type bgmMockAccounts []Account
+
+func (a bgmMockAccounts) ListSchedulable(context.Context) ([]Account, error) { return a, nil }
+func (a bgmMockAccounts) GetByID(_ context.Context, id int64) (*Account, error) {
+	for _, item := range a {
+		if item.ID == id {
+			return &item, nil
+		}
+	}
+	return nil, ErrAccountNotFound
+}
+
+type bgmRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f bgmRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+func bgmMockResponse(r *http.Request, status int, body string) *http.Response {
+	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header), Request: r}
+}
+func mockKieBGMAccount(id int64, priority int) Account {
+	return Account{ID: id, Priority: priority, Status: StatusActive, Schedulable: true, Concurrency: 1, Credentials: map[string]any{"api_key": fmt.Sprint("fixture-", id), "model_mapping": map[string]any{"suno-v6": "V6"}}, Extra: map[string]any{"bgm_provider": kieBGMProviderID}}
+}
+
+func TestKieSunoBGMSchedulingAffinityAndTakes(t *testing.T) {
+	as := bgmMockAccounts{mockKieBGMAccount(22, 2), mockKieBGMAccount(11, 1), mockKieBGMAccount(33, 0)}
+	as[2].Status = "disabled"
+	seen := []string{}
+	p := &KieSunoBGMProvider{accounts: as}
+	p.api = &http.Client{Transport: bgmRoundTrip(func(r *http.Request) (*http.Response, error) {
+		auth := r.Header.Get("Authorization")
+		seen = append(seen, r.Method+" "+r.URL.Path+" "+auth)
+		switch r.URL.Path {
+		case "/api/v1/chat/credit":
+			if strings.HasSuffix(auth, "11") {
+				return bgmMockResponse(r, 200, `{"code":200,"data":7}`), nil
+			}
+			return bgmMockResponse(r, 200, `{"code":200,"data":80}`), nil
+		case "/api/v1/generate":
+			var v map[string]any
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&v))
+			require.Equal(t, true, v["customMode"])
+			require.Equal(t, true, v["instrumental"])
+			require.Equal(t, "V6", v["model"])
+			require.Contains(t, v["style"], "guzheng")
+			require.Equal(t, "vocals, singing, Japanese koto, shamisen, shakuhachi", v["negativeTags"])
+			return bgmMockResponse(r, 200, `{"code":200,"data":{"taskId":"test-a"}}`), nil
+		case "/api/v1/generate/record-info":
+			require.Equal(t, "test-a", r.URL.Query().Get("taskId"))
+			return bgmMockResponse(r, 200, `{"code":200,"data":{"status":"SUCCESS","response":{"sunoData":[{"audioUrl":"https://media.example.com/a","title":"A","duration":1.01,"modelName":"V6"},{"audioUrl":"https://media.example.com/b","title":"B","duration":1.2},{"audioUrl":"https://media.example.com/c"}]}}}`), nil
+		default:
+			t.Fatalf("unexpected URL %s", r.URL)
+			return nil, errors.New("unexpected route")
+		}
+	})}
+	media := make([]byte, 417*2)
+	copy(media, []byte{255, 251, 144, 0})
+	copy(media[417:], []byte{255, 251, 144, 0})
+	p.audio = &http.Client{Transport: bgmRoundTrip(func(r *http.Request) (*http.Response, error) {
+		require.Empty(t, r.Header.Get("Authorization"))
+		require.NotEqual(t, "/c", r.URL.Path)
+		return bgmMockResponse(r, 200, string(media)), nil
+	})}
+	r, e := normalizeBGMRequest(BGMGenerationRequest{PresetTag: "guofeng-cultural", Instrumental: true})
+	require.NoError(t, e)
+	ref, e := p.Submit(t.Context(), r)
+	require.NoError(t, e)
+	require.Equal(t, "22:test-a", ref)
+	status, e := p.Poll(t.Context(), ref)
+	require.NoError(t, e)
+	require.Equal(t, CanvasAudioStatusCompleted, status.Status)
+	require.Len(t, status.Takes, 2)
+	require.Equal(t, 1010, status.Takes[0].DurationMS)
+	require.Equal(t, []string{"GET /api/v1/chat/credit Bearer fixture-11", "GET /api/v1/chat/credit Bearer fixture-22", "POST /api/v1/generate Bearer fixture-22", "GET /api/v1/generate/record-info Bearer fixture-22"}, seen)
+}
+
+func TestKieSunoBGMAmbiguousSubmissionDoesNotFallThrough(t *testing.T) {
+	posts := 0
+	p := &KieSunoBGMProvider{accounts: bgmMockAccounts{mockKieBGMAccount(1, 1), mockKieBGMAccount(2, 2)}, api: &http.Client{Transport: bgmRoundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.Method == "GET" {
+			return bgmMockResponse(r, 200, `{"code":200,"data":80}`), nil
+		}
+		posts++
+		return nil, errors.New("connection closed after write")
+	})}}
+	_, e := p.Submit(t.Context(), BGMGenerationRequest{Model: "suno-v6", Prompt: "fixture"})
+	require.ErrorIs(t, e, errKieBGMUnknown)
+	require.Equal(t, 1, posts)
+}
+
+func TestKieSunoBGMAudioRejectsBlockedURLsAndNonMP3(t *testing.T) {
+	hits := 0
+	c := &http.Client{Transport: bgmRoundTrip(func(r *http.Request) (*http.Response, error) {
+		hits++
+		return bgmMockResponse(r, 200, "ID3 is not enough"), nil
+	})}
+	for _, u := range []string{"file:///tmp/local", "http://127.0.0.1/b", "http://[::1]/a", "http://169.254.169.254/a", "http://user:pass@public.example/a"} {
+		_, e := downloadKieTake(t.Context(), c, u)
+		require.Error(t, e)
+	}
+	require.Zero(t, hits)
+	_, e := downloadKieTake(t.Context(), c, "https://public.example/a")
+	require.ErrorIs(t, e, ErrAudioAssetUnsupportedMedia)
+	require.Equal(t, 1, hits)
+}
+
+func TestBGMScenePresetsAndModeIsolation(t *testing.T) {
+	var s *AudioStudioService
+	tags := s.BGMPresetTags(t.Context())
+	require.Len(t, tags, 14)
+	for _, p := range tags {
+		got, e := normalizeBGMRequest(BGMGenerationRequest{PresetTag: p.ID, Prompt: p.DefaultPrompt, Instrumental: true})
+		require.NoError(t, e)
+		require.Equal(t, BGMModePresetPool, got.Mode)
+		got, e = normalizeBGMRequest(BGMGenerationRequest{PresetTag: p.ID, Prompt: "a different requested composition", Instrumental: true})
+		require.NoError(t, e)
+		require.Equal(t, BGMModeCustomDual, got.Mode)
+		style, negative := bgmPromptStyle(got)
+		if p.AntiJapaneseGuard {
+			require.Contains(t, style, "Chinese pentatonic scale")
+			require.Contains(t, negative, "Japanese koto")
+		} else {
+			require.Equal(t, "vocals, singing", negative)
+		}
+	}
+	_, e := normalizeBGMRequest(BGMGenerationRequest{PresetTag: tags[0].ID, Prompt: "custom", Mode: BGMModePresetPool, Instrumental: true})
+	require.ErrorIs(t, e, ErrAudioAssetInvalid)
+}

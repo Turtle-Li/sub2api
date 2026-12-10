@@ -28,3 +28,9 @@ gateway:
     timeout_seconds: 180
     retention_days: 7
 ```
+
+## V4 音频分析与 BGM 入点
+
+- `POST /analyze-audio` 与 `/render` 共用渲染密钥和时间窗，HMAC 按 `canvasrender.SignPayload` 计算；签名内容是 **原始音频字节**，不是 multipart 包装。签名通过 `X-Sub2-Render-Timestamp` 和 `X-Sub2-Render-Signature` 传递。仅内网/现有 mTLS 隧道开放。
+- 接收原始音频或首个 multipart `file` 部分，上限 32 MiB；和渲染共用并发槽。返回 `duration_ms`、96 点 `energy_curve`、`intro_ms`、`build_ms`、`climax_ms`。旧渲染器不支持分析时 Core 会回退到本地；旧渲染器不能兑现 BGM 入点/高潮对齐，因此上线验收必须同步重建渲染端。
+- 排查时只执行本地、隔离的 HMAC 故障/成功和 FFmpeg 合成测试，不将签名密钥或实际用户音频写入日志。

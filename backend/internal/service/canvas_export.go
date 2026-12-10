@@ -555,7 +555,8 @@ func (s *CanvasExportService) SubmitExport(ctx context.Context, userID int64, bo
 	// Collect enabled clips and verify every referenced video/audio/overlay belongs to userID.
 	enabledClips := make([]CanvasAssemblyClip, 0, len(req.Assembly.Clips))
 	videoIDs := make([]string, 0, len(req.Assembly.Clips))
-	for _, clip := range req.Assembly.Clips {
+	var climaxShot *int
+	for i, clip := range req.Assembly.Clips {
 		if !clip.Enabled {
 			continue
 		}
@@ -567,6 +568,10 @@ func (s *CanvasExportService) SubmitExport(ctx context.Context, userID int64, bo
 			return nil, ErrCanvasExportInvalid
 		}
 		clip.VideoID = vid
+		if req.Assembly.ClimaxShotIndex != nil && i == *req.Assembly.ClimaxShotIndex {
+			index := len(enabledClips)
+			climaxShot = &index
+		}
 		enabledClips = append(enabledClips, clip)
 		videoIDs = append(videoIDs, vid)
 	}
@@ -574,6 +579,9 @@ func (s *CanvasExportService) SubmitExport(ctx context.Context, userID int64, bo
 		return nil, ErrCanvasExportInvalid
 	}
 
+	if req.Assembly.AlignClimax && (climaxShot == nil || req.Assembly.BGM == nil || req.Assembly.BGM.AudioID == "" || req.Assembly.BGM.PresetID != "" || req.Assembly.BGM.StartOffsetMS != 0) {
+		return nil, ErrCanvasExportInvalid
+	}
 	ownedJobs, err := s.canvasStore.ReadJobs(ctx, userID, videoIDs)
 	if err != nil {
 		return nil, err
@@ -612,6 +620,9 @@ func (s *CanvasExportService) SubmitExport(ctx context.Context, userID int64, bo
 			a, aErr := s.audioService.GetAssetForUser(ctx, userID, req.Assembly.BGM.AudioID)
 			if aErr != nil || a == nil || a.Status != CanvasAudioStatusCompleted {
 				return nil, ErrCanvasExportAssetDenied
+			}
+			if req.Assembly.AlignClimax && !hasBGMEnergy(a.Metadata) {
+				return nil, ErrCanvasExportInvalid
 			}
 		} else if req.Assembly.BGM.PresetID != "" {
 			if _, ok := canvasrender.FindPresetBGM(req.Assembly.BGM.PresetID); !ok {
@@ -652,6 +663,7 @@ func (s *CanvasExportService) SubmitExport(ctx context.Context, userID int64, bo
 
 	specSnap := req.Assembly
 	specSnap.Clips = enabledClips
+	specSnap.ClimaxShotIndex = climaxShot
 	if specSnap.AspectRatio == "" {
 		specSnap.AspectRatio = "16:9"
 	}
@@ -765,7 +777,16 @@ func (s *CanvasExportService) runExportJob(
 	// 2. Stage BGM (user audio_id or built-in preset_id).
 	if spec.BGM != nil && (spec.BGM.AudioID != "" || spec.BGM.PresetID != "") {
 		bgmName := "bgm.audio"
+		var alignment *canvasrender.RenderBGMAlignment
 		if spec.BGM.AudioID != "" {
+			if spec.AlignClimax && spec.ClimaxShotIndex != nil {
+				a, err := s.audioService.GetAssetForUser(ctx, job.UserID, spec.BGM.AudioID)
+				if err != nil || a == nil || !hasBGMEnergy(a.Metadata) {
+					fail("BGM 高潮点不可用")
+					return
+				}
+				alignment = &canvasrender.RenderBGMAlignment{ClimaxShotIndex: *spec.ClimaxShotIndex, AudioClimaxMS: a.Metadata.ClimaxMS}
+			}
 			if err := s.stageAudioAsset(ctx, job.UserID, spec.BGM.AudioID, filepath.Join(workDir, bgmName)); err != nil {
 				fail("BGM 音频读取失败：" + err.Error())
 				return
@@ -783,12 +804,14 @@ func (s *CanvasExportService) runExportJob(
 			}
 		}
 		plan.BGM = &canvasrender.RenderBGM{
-			AudioFile: bgmName,
-			Volume:    spec.BGM.Volume,
-			FadeInMS:  spec.BGM.FadeInMS,
-			FadeOutMS: spec.BGM.FadeOutMS,
-			Loop:      spec.BGM.Loop,
-			Ducking:   spec.BGM.Ducking,
+			StartOffsetMS: spec.BGM.StartOffsetMS,
+			Alignment:     alignment,
+			AudioFile:     bgmName,
+			Volume:        spec.BGM.Volume,
+			FadeInMS:      spec.BGM.FadeInMS,
+			FadeOutMS:     spec.BGM.FadeOutMS,
+			Loop:          spec.BGM.Loop,
+			Ducking:       spec.BGM.Ducking,
 		}
 	}
 

@@ -122,7 +122,7 @@ func newM3(t *testing.T) *m3Fixture {
 	caps := service.NewCreativeCapabilityService(settings, nil, gw, keys, cfg, NewMembershipRepository(db))
 	h := &handler.Handlers{Gateway: gem, CLIOAuth: handler.NewCLIOAuthHandler(oa, caps, settings, cfg), OpenAIGateway: og}
 	r := gin.New()
-	routes.RegisterCLIRoutes(r.Group("/api/v1"), h, func(c *gin.Context) { c.Next() }, settings, middleware.NewPanelRateLimiter(integrationRedis, settings), keys, nil, cfg, integrationRedis)
+	routes.RegisterCLIRoutes(r, r.Group("/api/v1"), h, func(c *gin.Context) { c.Next() }, settings, middleware.NewPanelRateLimiter(integrationRedis, settings), keys, nil, cfg, integrationRedis)
 	r.Any("/admin-wallet-test", h.CLIOAuth.AdminAudioWallet(og))
 	token := issueM2Token(t, oa, u.ID, "account:read", "media:audio:tts", "voice:enroll", "voice:delete")
 	return &m3Fixture{r, u.ID, g.ID, a.ID, token, up, settings, og, w, keys, repo}

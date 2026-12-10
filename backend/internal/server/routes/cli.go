@@ -72,6 +72,9 @@ func registerCLIWriteRoutes(g *gin.RouterGroup, h *handler.Handlers, settings *s
 		g.DELETE("/canvases/overlays/:overlay_id", middleware.RequireCLIScope(useraccess.CanvasDelete), h.CanvasExport.DeleteOverlay)
 	}
 	if h.AudioStudio != nil {
+		bgm := g.Group("/audio/bgm", middleware.RequireCLIScope(useraccess.AudioBGM), limiter.CLIPaid(), middleware.RequestBodyLimit(64<<10, budget))
+		bgm.POST("/quote", h.CLIOAuth.CLIBGM(h.AudioStudio, true))
+		bgm.POST("", h.CLIOAuth.CLIBGM(h.AudioStudio, false))
 		c.POST("/audio/assets", middleware.RequestBodyLimit(21<<20, budget), h.AudioStudio.Upload)
 		g.DELETE("/canvases/audio/assets/:id", middleware.RequireCLIScope(useraccess.CanvasDelete), h.AudioStudio.DeleteAsset)
 	}
@@ -112,6 +115,7 @@ func registerCLIReadRoutes(g *gin.RouterGroup, h *handler.Handlers, settings *se
 		c.GET("/:id/exports/:export_id/content", h.CanvasExport.ExportContent)
 	}
 	if h.AudioStudio != nil {
+		c.GET("/audio/catalog", h.AudioStudio.Catalog)
 		c.GET("/audio/assets", h.AudioStudio.ListAssets)
 		c.GET("/audio/assets/:id", h.AudioStudio.GetAsset)
 		c.GET("/audio/assets/:id/content", h.AudioStudio.AssetContent)

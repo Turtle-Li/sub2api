@@ -447,6 +447,7 @@ func TestCLICanvasV4ScopeMatrixAndNoRouteConflict(t *testing.T) {
 		{"GET", "/cli/v1/canvases/" + boardID + "/exports", useraccess.CanvasRead},
 		{"GET", "/cli/v1/canvases/" + boardID + "/exports/" + uuid.NewString(), useraccess.CanvasRead},
 		{"GET", "/cli/v1/canvases/" + boardID + "/exports/" + uuid.NewString() + "/content", useraccess.CanvasRead},
+		{"GET", "/cli/v1/canvases/audio/catalog", useraccess.CanvasRead},
 		{"GET", "/cli/v1/canvases/audio/assets", useraccess.CanvasRead},
 		{"GET", "/cli/v1/canvases/audio/assets/" + uuid.NewString(), useraccess.CanvasRead},
 		{"GET", "/cli/v1/canvases/audio/assets/" + uuid.NewString() + "/content", useraccess.CanvasRead},
@@ -454,6 +455,8 @@ func TestCLICanvasV4ScopeMatrixAndNoRouteConflict(t *testing.T) {
 		{"POST", "/cli/v1/canvases/overlays", useraccess.CanvasWrite},
 		{"POST", "/cli/v1/canvases/" + boardID + "/exports", useraccess.CanvasWrite},
 		{"POST", "/cli/v1/canvases/audio/assets", useraccess.CanvasWrite},
+		{"POST", "/cli/v1/audio/bgm/quote", useraccess.AudioBGM},
+		{"POST", "/cli/v1/audio/bgm", useraccess.AudioBGM},
 		{"DELETE", "/cli/v1/canvases/overlays/" + uuid.NewString(), useraccess.CanvasDelete},
 		{"DELETE", "/cli/v1/canvases/audio/assets/" + uuid.NewString(), useraccess.CanvasDelete},
 	}

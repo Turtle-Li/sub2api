@@ -137,8 +137,25 @@ func ProvideBatchImageCleanupService(repo BatchImageRepository, accountRepo Acco
 	return svc
 }
 
-func ProvideAudioStudioService(store CanvasAudioAssetStore, blobs CanvasAudioBlobStore) *AudioStudioService {
-	return NewAudioStudioService(store, blobs, NewBGMProviderRegistry())
+func ProvideAudioStudioService(store CanvasAudioAssetStore, blobs CanvasAudioBlobStore, accounts AccountRepository, users UserRepository, groups GroupRepository, rates UserGroupRateRepository, channels *ChannelService, billing *BillingService, balance *BillingCacheService, cfg *config.Config) *AudioStudioService {
+	bgmStore, _ := store.(CanvasBGMStore)
+	kie := NewKieSunoBGMProvider(accounts, bgmStore)
+	s := NewAudioStudioService(store, blobs, NewBGMProviderRegistry(kie, GoogleLyriaBGMProvider{}))
+	s.bgmStore = bgmStore
+	s.bgmPricing = &bgmPricingService{kie: kie, users: users, groups: groups, rates: rates, channels: channels, billing: billing}
+	s.analyzer = newAudioEnergyAnalyzer(cfg)
+	s.invalidateBalance = balance.InvalidateUserBalanceWithFence
+	ctx, cancel := context.WithCancel(context.Background())
+	s.stopBGM = cancel
+	s.bgmDone = make(chan struct{})
+	go func() { defer close(s.bgmDone); s.RunBGMWorker(ctx) }()
+	return s
+}
+
+func ProvideCreativeCapabilityService(settings *SettingService, images *BatchImagePublicService, video *OpenAIGatewayService, keys *APIKeyService, cfg *config.Config, membership MembershipStore, audio *AudioStudioService) *CreativeCapabilityService {
+	s := NewCreativeCapabilityService(settings, images, video, keys, cfg, membership)
+	s.bgm = audio
+	return s
 }
 
 func ProvideMediaCloudService(
@@ -1047,7 +1064,7 @@ var ProviderSet = wire.NewSet(
 	NewUserService,
 	NewMCPOAuthService,
 	NewCLIOAuthService,
-	NewCreativeCapabilityService,
+	ProvideCreativeCapabilityService,
 	ProvideAPIKeyService,
 	ProvideAPIKeyAuthCacheInvalidator,
 	ProvideAuthCacheInvalidationWorker,

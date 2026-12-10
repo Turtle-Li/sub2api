@@ -51,13 +51,20 @@ type RenderClip struct {
 	VoiceoverVolume float64 `json:"voiceover_volume,omitempty"`
 }
 
+type RenderBGMAlignment struct {
+	ClimaxShotIndex int `json:"climax_shot_index"`
+	AudioClimaxMS   int `json:"audio_climax_ms"`
+}
+
 type RenderBGM struct {
-	AudioFile string  `json:"audio_file"`
-	Volume    float64 `json:"volume"`
-	FadeInMS  int     `json:"fade_in_ms,omitempty"`
-	FadeOutMS int     `json:"fade_out_ms,omitempty"`
-	Loop      bool    `json:"loop"`
-	Ducking   bool    `json:"ducking"`
+	Alignment     *RenderBGMAlignment `json:"alignment,omitempty"`
+	StartOffsetMS int                 `json:"start_offset_ms,omitempty"`
+	AudioFile     string              `json:"audio_file"`
+	Volume        float64             `json:"volume"`
+	FadeInMS      int                 `json:"fade_in_ms,omitempty"`
+	FadeOutMS     int                 `json:"fade_out_ms,omitempty"`
+	Loop          bool                `json:"loop"`
+	Ducking       bool                `json:"ducking"`
 }
 
 type RenderSubtitleCue struct {

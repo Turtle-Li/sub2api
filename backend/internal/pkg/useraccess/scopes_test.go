@@ -27,3 +27,13 @@ func TestMilestone1Scopes(t *testing.T) {
 		require.Error(t, err)
 	}
 }
+
+func TestBGMRequiresExplicitPaidScope(t *testing.T) {
+	require.NotContains(t, Milestone1SupportedScopes(), AudioBGM)
+	require.Contains(t, SupportedScopes(), "media:audio:bgm")
+	scope, ok := Metadata(AudioBGM)
+	require.True(t, ok)
+	require.False(t, scope.ReadOnly)
+	require.Equal(t, "生成配乐", scope.LabelZH)
+	require.Equal(t, "Generate BGM", scope.LabelEN)
+}

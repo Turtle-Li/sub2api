@@ -27,6 +27,9 @@ func (r *cliOAuthRepository) ClaimCLI(ctx context.Context, k service.CLIPaidKey,
 	if err == nil && k.Operation == "image:create" && v.RequestHash == k.RequestHash && v.Resource == "" && (v.State == "in_progress" || v.State == "pending_reconcile") {
 		err = r.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT batch_id FROM batch_image_jobs WHERE user_id=$1 AND api_key_id=$2 AND entry_group_id IS NULL AND idempotency_key=$3 LIMIT 1),'')`, k.UserID, service.ImageStudioWalletOwnerSlot, k.OperationID()).Scan(&v.Resource)
 	}
+	if err == nil && k.Operation == "bgm:generate" && v.RequestHash == k.RequestHash && v.Resource == "" && (v.State == "in_progress" || v.State == "pending_reconcile") {
+		err = r.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT asset_id::text FROM canvas_bgm_jobs WHERE user_id=$1 AND request_id=$2),'')`, k.UserID, "cli-bgm:"+k.OperationID()).Scan(&v.Resource)
+	}
 	return v, false, err
 }
 func (r *cliOAuthRepository) FinishCLI(ctx context.Context, k service.CLIPaidKey, v service.CLIPaidReceipt) error {

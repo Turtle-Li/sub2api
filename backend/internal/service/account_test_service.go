@@ -448,6 +448,10 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 		return nil
 	}
 
+	if isKieSunoAccount(account) {
+		return s.testKieSunoBGM(c, account)
+	}
+
 	// Route to platform-specific test method
 	// Ollama Cloud 有专属测试路径（默认测试模型取账号可出站模型、原生 Responses 探针），
 	// 须先于下面按入站协议分流的通用分支。

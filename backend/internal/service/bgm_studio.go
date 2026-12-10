@@ -1,0 +1,502 @@
+package service
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"strings"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/canvasrender"
+	infra "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/google/uuid"
+)
+
+var (
+	ErrBGMIdempotencyConflict = infra.Conflict("BGM_IDEMPOTENCY_CONFLICT", "同一请求标识已用于另一份配乐参数")
+	ErrBGMPending             = infra.Conflict("BGM_PENDING", "配乐正在生成，完成前不能删除")
+)
+
+// CanvasBGMStore keeps the wallet hold, asset, and one-use pool claim atomic.
+// A durable poll token keeps slow storage/FFmpeg work outside transactions.
+type CanvasBGMStore interface {
+	BGMSpareTags(context.Context, string) (map[string]bool, error)
+	FindBGMRequest(context.Context, int64, string, string) (*CanvasAudioAsset, error)
+	ReserveBGM(context.Context, *CanvasAudioAsset, BGMReservation) (*CanvasAudioAsset, bool, error)
+	TryBGMAccount(context.Context, string, int64, int) (bool, error)
+	SetBGMSubmitted(context.Context, *CanvasAudioAsset, string, bool) error
+	AcquireBGMPoll(context.Context, string, string) (*BGMJob, error)
+	FinishBGM(context.Context, *CanvasAudioAsset, *CanvasAudioAsset, *BGMSpare, string) (bool, error)
+	DeferBGMPoll(context.Context, string, string) error
+	PendingBGMJobs(context.Context, int) ([]BGMJob, error)
+}
+
+type BGMReservation struct {
+	RequestHash string
+	GroupID     int64
+	FullCost    float64
+	PoolCost    float64
+	Currency    string
+}
+
+type BGMJob struct {
+	AssetID   string
+	UserID    int64
+	AccountID int64
+	State     string
+	Deadline  time.Time
+}
+
+type BGMSpare struct {
+	ID, PresetTag, Model, ProviderID, Title, Prompt, StorageKey, MimeType, UpstreamTask string
+	ByteSize                                                                            int64
+	DurationMS, IntroMS, BuildMS, ClimaxMS                                              int
+	EnergyCurve                                                                         []float64
+}
+
+type BGMStudioQuote struct {
+	Model               string  `json:"model"`
+	Provider            string  `json:"provider"`
+	Mode                string  `json:"mode"`
+	PresetTag           string  `json:"preset_tag,omitempty"`
+	SparePoolHit        bool    `json:"spare_pool_hit"`
+	TakesCount          int     `json:"takes_count"`
+	EstimatedCost       float64 `json:"estimated_cost"`
+	PoolMissCost        float64 `json:"pool_miss_cost"`
+	Currency            string  `json:"currency"`
+	UserBalance         float64 `json:"user_balance"`
+	CanFund             bool    `json:"can_fund"`
+	FundingSource       string  `json:"funding_source"`
+	BonusBalanceAllowed bool    `json:"bonus_balance_allowed"`
+	DryRun              bool    `json:"dry_run"`
+}
+
+type bgmPricingService struct {
+	kie      *KieSunoBGMProvider
+	users    UserRepository
+	groups   GroupRepository
+	rates    UserGroupRateRepository
+	channels *ChannelService
+	billing  *BillingService
+}
+
+func (p *bgmPricingService) price(ctx context.Context, userID int64, model string) (*User, BGMReservation, []int64, error) {
+	var out BGMReservation
+	user, err := p.users.GetByID(ctx, userID)
+	if err != nil {
+		return nil, out, nil, err
+	}
+	if user == nil || !user.IsActive() {
+		return nil, out, nil, ErrUserNotFound
+	}
+	accounts, err := p.kie.eligible(ctx)
+	if err != nil {
+		return nil, out, nil, err
+	}
+	var group *Group
+	ids := make([]int64, 0, len(accounts))
+	for i := range accounts {
+		a := &accounts[i]
+		if kieModelMap(a)[model] == "" {
+			continue
+		}
+		gids := append([]int64(nil), a.GroupIDs...)
+		if len(gids) == 0 {
+			for _, ag := range a.AccountGroups {
+				gids = append(gids, ag.GroupID)
+			}
+		}
+		for _, gid := range gids {
+			if group == nil {
+				g, e := p.groups.GetByID(ctx, gid)
+				if errors.Is(e, ErrGroupNotFound) {
+					continue
+				}
+				if e != nil {
+					return nil, out, nil, e
+				}
+				if g == nil || !g.IsActive() || !g.IsExclusive || !user.CanBindGroup(g.ID, g.IsExclusive) {
+					continue
+				}
+				group = g
+			}
+			if gid == group.ID {
+				ids = append(ids, a.ID)
+				break
+			}
+		}
+	}
+	if group == nil {
+		return user, out, nil, ErrBGMProviderNotConfigured
+	}
+	rate := group.RateMultiplier
+	if p.rates != nil {
+		v, e := p.rates.GetByUserAndGroup(ctx, userID, group.ID)
+		if e != nil {
+			return nil, out, nil, e
+		}
+		if v != nil {
+			rate = *v
+		}
+	}
+	amount, currency := .06, "USD"
+	if p.channels != nil {
+		if card := p.channels.GetChannelModelPricing(ctx, group.ID, model); card != nil && card.PerRequestPrice != nil {
+			amount = *card.PerRequestPrice
+			currency = string(card.Currency)
+		}
+	}
+	policy := p.billing.currentCurrencyPolicy()
+	if currency == "CNY" && policy.SettlementCurrency == "USD" {
+		amount /= policy.USDToCNYRate
+	}
+	if currency != "CNY" && policy.SettlementCurrency == "CNY" {
+		amount *= policy.USDToCNYRate
+	}
+	actual := roundBGM(amount * rate)
+	if math.IsNaN(actual) || math.IsInf(actual, 0) || actual < 0 || actual > 1e6 {
+		return nil, out, nil, ErrAudioStorageUnavailable
+	}
+	out = BGMReservation{GroupID: group.ID, FullCost: actual, PoolCost: roundBGM(actual * BGMSpareDiscount), Currency: policy.SettlementCurrency}
+	return user, out, ids, nil
+}
+
+func roundBGM(n float64) float64 { return math.Round(n*1e8) / 1e8 }
+
+func (s *AudioStudioService) BGMPresetTags(ctx context.Context) []AudioStudioBGMPresetTag {
+	out := append([]AudioStudioBGMPresetTag(nil), audioBGMPresets...)
+	if s == nil || s.bgmStore == nil {
+		return out
+	}
+	tags, _ := s.bgmStore.BGMSpareTags(ctx, "")
+	for i := range out {
+		out[i].SparePoolAvailable = tags[out[i].ID]
+	}
+	return out
+}
+
+func (s *AudioStudioService) QuoteBGM(ctx context.Context, userID int64, r BGMGenerationRequest) (BGMStudioQuote, error) {
+	var q BGMStudioQuote
+	if s == nil || s.bgmStore == nil || s.bgmPricing == nil {
+		return q, ErrBGMProviderNotConfigured
+	}
+	normalized, err := normalizeBGMRequest(r)
+	if err != nil {
+		return q, err
+	}
+	r = normalized
+	user, res, _, err := s.bgmPricing.price(ctx, userID, r.Model)
+	if err != nil {
+		return q, err
+	}
+	q = BGMStudioQuote{Model: r.Model, Provider: kieBGMProviderID, Mode: r.Mode, PresetTag: r.PresetTag, TakesCount: 2, EstimatedCost: res.FullCost, PoolMissCost: res.FullCost, Currency: res.Currency, UserBalance: user.Balance, FundingSource: "permanent_balance_only", DryRun: true}
+	if r.Mode == BGMModePresetPool {
+		tags, err := s.bgmStore.BGMSpareTags(ctx, r.Model)
+		if err != nil {
+			return q, err
+		}
+		q.TakesCount = 1
+		q.SparePoolHit = tags[r.PresetTag]
+		if q.SparePoolHit {
+			q.EstimatedCost = res.PoolCost
+		}
+	}
+	q.CanFund = user.Balance >= q.EstimatedCost
+	return q, nil
+}
+
+func (s *AudioStudioService) submitManagedBGM(ctx context.Context, userID int64, boardID *string, title string, r BGMGenerationRequest) (*CanvasAudioAsset, error) {
+	if userID <= 0 || (boardID != nil && !CanvasID(*boardID)) {
+		return nil, ErrAudioAssetInvalid
+	}
+	r.Title = title
+	r, err := normalizeBGMRequest(r)
+	if err != nil {
+		return nil, err
+	}
+	reqID := strings.TrimSpace(r.RequestID)
+	if reqID == "" {
+		reqID = uuid.NewString()
+	}
+	if len(reqID) > 160 {
+		return nil, ErrAudioAssetInvalid
+	}
+	encoded, _ := json.Marshal(struct {
+		Request BGMGenerationRequest
+		Board   *string
+	}{r, boardID})
+	digest := sha256.Sum256(encoded)
+	hash := hex.EncodeToString(digest[:])
+	// Replay before looking at mutable provider configuration or wallet balance.
+	if existing, err := s.bgmStore.FindBGMRequest(ctx, userID, reqID, hash); err != nil || existing != nil {
+		return existing, err
+	}
+	_, res, ids, err := s.bgmPricing.price(ctx, userID, r.Model)
+	if err != nil {
+		return nil, err
+	}
+	res.RequestHash = hash
+	now := time.Now().UTC()
+	expiry := now.Add(AudioStudioDefaultRetention)
+	inst := r.Instrumental
+	a := &CanvasAudioAsset{ID: uuid.NewString(), UserID: userID, BoardID: boardID, Kind: CanvasAudioKindBGM, Source: CanvasAudioSourceAIBGMGenerated, Title: r.Title, MimeType: "audio/mpeg", Model: r.Model, Status: CanvasAudioStatusProcessing, BillingRequestID: &reqID, CreatedAt: now, UpdatedAt: now, ExpiresAt: &expiry,
+		Metadata: &CanvasAudioMetadata{Model: r.Model, Prompt: r.Prompt, Mood: r.Mood, Instrumental: &inst, ProviderID: kieBGMProviderID, PresetTag: r.PresetTag, BGMMode: r.Mode}}
+	if r.Mode == BGMModeCustomDual {
+		a.Metadata.BatchID = uuid.NewString()
+		a.Metadata.TakeLabel = "A"
+	}
+	a, dispatch, err := s.bgmStore.ReserveBGM(ctx, a, res)
+	if err != nil || !dispatch {
+		if err == nil {
+			s.bgmInvalidate(ctx, userID)
+		}
+		return a, err
+	}
+	s.bgmInvalidate(ctx, userID)
+	r.UserID = userID
+	r.assetID = a.ID
+	r.accounts = ids
+	// Once a durable hold exists we continue dispatch through a bounded client
+	// disconnect. A retry of this request ID never sends another paid POST.
+	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 35*time.Second)
+	defer cancel()
+	ref, err := s.bgmPricing.kie.Submit(sendCtx, r)
+	saveCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer stop()
+	if errors.Is(err, errKieBGMUnknown) || errors.Is(err, context.DeadlineExceeded) {
+		a.ErrorMessage = errKieBGMUnknown.Error()
+		if e := s.bgmStore.SetBGMSubmitted(saveCtx, a, "", true); e != nil {
+			return nil, e
+		}
+		return a, nil
+	}
+	if err != nil {
+		a.Status = CanvasAudioStatusFailed
+		a.ErrorMessage = "未能提交 BGM；已退回冻结余额"
+		if errors.Is(err, errKieBGMBusy) {
+			a.ErrorMessage = "Kie.ai BGM 暂无可用账号或余额不足；已退回冻结余额"
+		}
+		if _, e := s.bgmStore.FinishBGM(saveCtx, a, nil, nil, ""); e != nil {
+			return nil, e
+		}
+		s.bgmInvalidate(saveCtx, userID)
+		return a, nil
+	}
+	_, task, _ := strings.Cut(ref, ":")
+	a.Metadata.UpstreamTask = task
+	if err := s.bgmStore.SetBGMSubmitted(saveCtx, a, task, false); err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+func (s *AudioStudioService) bgmInvalidate(ctx context.Context, userID int64) {
+	if s.invalidateBalance != nil {
+		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		_ = s.invalidateBalance(c, userID)
+	}
+}
+
+func (s *AudioStudioService) pollManagedBGM(ctx context.Context, a *CanvasAudioAsset) (*CanvasAudioAsset, error) {
+	ctx, cancel := context.WithTimeout(ctx, 100*time.Second)
+	defer cancel()
+	token := uuid.NewString()
+	j, err := s.bgmStore.AcquireBGMPoll(ctx, a.ID, token)
+	if err != nil || j == nil {
+		return a, err
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		_ = s.bgmStore.DeferBGMPoll(ctx, a.ID, token)
+	}()
+	var b *CanvasAudioAsset
+	var spare *BGMSpare
+	if time.Now().After(j.Deadline) {
+		a.Status = CanvasAudioStatusFailed
+		a.ErrorMessage = "BGM 任务超时或未确认；已退回冻结余额，未自动重新生成"
+	} else {
+		// The persisted task belongs to the original provider account even after
+		// priority changes; never fall back to a different account while polling.
+		a, err = s.store.GetByIDForUser(ctx, j.UserID, j.AssetID)
+		if err != nil || a == nil {
+			return a, err
+		}
+		if a.Metadata == nil || a.Metadata.UpstreamTask == "" || j.AccountID <= 0 {
+			return a, nil
+		}
+		result, e := s.bgmPricing.kie.Poll(ctx, fmt.Sprintf("%d:%s", j.AccountID, a.Metadata.UpstreamTask))
+		if e != nil || result.Status == CanvasAudioStatusProcessing {
+			return a, nil
+		}
+		if result.Status == CanvasAudioStatusFailed {
+			a.Status = CanvasAudioStatusFailed
+			a.ErrorMessage = result.ErrorMessage
+		} else if result.Status == CanvasAudioStatusCompleted && len(result.Takes) > 0 {
+			keys := make([]string, 0, 2)
+			cleanup := true
+			defer func() {
+				if cleanup {
+					c, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+					defer stop()
+					for _, k := range keys {
+						_ = s.blobs.Delete(c, k)
+					}
+				}
+			}()
+			if err = s.stageBGMTake(ctx, a, result.Takes[0]); err != nil {
+				return nil, err
+			}
+			keys = append(keys, a.StorageKey)
+			if len(result.Takes) > 1 {
+				other := *a
+				other.ID = uuid.NewString()
+				other.BillingRequestID = nil
+				m := *a.Metadata
+				other.Metadata = &m
+				if a.Metadata.BGMMode == BGMModeCustomDual {
+					other.Title = firstBGMRuneString(a.Title, AudioStudioMaxTitleRunes-7) + " · 版本 B"
+					other.Metadata.TakeLabel = "B"
+					other.Metadata.SiblingAssetID = a.ID
+					a.Metadata.SiblingAssetID = other.ID
+				}
+				if err = s.stageBGMTake(ctx, &other, result.Takes[1]); err != nil {
+					return nil, err
+				}
+				keys = append(keys, other.StorageKey)
+				if a.Metadata.BGMMode == BGMModeCustomDual {
+					b = &other
+				} else {
+					spare = &BGMSpare{ID: other.ID, PresetTag: m.PresetTag, Model: other.Model, ProviderID: m.ProviderID, Title: other.Title, Prompt: m.Prompt, StorageKey: other.StorageKey, MimeType: other.MimeType, UpstreamTask: m.UpstreamTask, ByteSize: other.ByteSize, DurationMS: other.DurationMS, IntroMS: m.IntroMS, BuildMS: m.BuildMS, ClimaxMS: m.ClimaxMS, EnergyCurve: m.EnergyCurve}
+				}
+			}
+			// A connection error around COMMIT cannot distinguish success from rollback.
+			// Leave objects on uncertain commit rather than deleting a published asset.
+			cleanup = false
+			applied, e := s.bgmStore.FinishBGM(ctx, a, b, spare, token)
+			if e != nil {
+				return nil, e
+			}
+			if !applied {
+				cleanup = true
+				return s.store.GetByIDForUser(ctx, j.UserID, j.AssetID)
+			}
+			s.bgmInvalidate(ctx, a.UserID)
+			return a, nil
+		} else {
+			return a, nil
+		}
+	}
+	applied, err := s.bgmStore.FinishBGM(ctx, a, nil, nil, token)
+	if err != nil {
+		return nil, err
+	}
+	if !applied {
+		return s.store.GetByIDForUser(ctx, j.UserID, j.AssetID)
+	}
+	s.bgmInvalidate(ctx, a.UserID)
+	return a, nil
+}
+
+func (s *AudioStudioService) stageBGMTake(ctx context.Context, a *CanvasAudioAsset, t BGMTake) error {
+	if len(t.AudioBytes) > AudioStudioMaxGeneratedBytes {
+		return ErrAudioAssetTooLarge
+	}
+	mime, ext, ok := SniffAudioMIME(t.AudioBytes, "")
+	if !ok {
+		return ErrAudioAssetUnsupportedMedia
+	}
+	key := buildCanvasAudioStorageKey(a.UserID, uuid.NewString(), ext)
+	if a.Metadata.BGMMode == BGMModePresetPool && a.BillingRequestID == nil {
+		key = "canvas-bgm-spare/" + a.Metadata.PresetTag + "/" + uuid.NewString() + "." + ext
+	}
+	a.DurationMS = s.analyzeBGM(ctx, a.Metadata, t.AudioBytes, ext, t.DurationMS)
+	if err := s.blobs.Put(ctx, key, mime, t.AudioBytes); err != nil {
+		return err
+	}
+	a.StorageKey = key
+	a.ByteSize = int64(len(t.AudioBytes))
+	a.MimeType = mime
+	a.Status = CanvasAudioStatusCompleted
+	a.ErrorMessage = ""
+	a.UpdatedAt = time.Now().UTC()
+	return nil
+}
+
+func (s *AudioStudioService) RunBGMWorker(ctx context.Context) {
+	if s.bgmStore == nil {
+		return
+	}
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		jobs, err := s.bgmStore.PendingBGMJobs(ctx, 6)
+		if err != nil {
+			continue
+		}
+		for _, j := range jobs {
+			if ctx.Err() != nil {
+				return
+			}
+			_, _ = s.GetAssetForUser(ctx, j.UserID, j.AssetID)
+		}
+	}
+}
+
+func (s *AudioStudioService) StopBGMWorker(ctx context.Context) error {
+	if s == nil || s.stopBGM == nil {
+		return nil
+	}
+	s.stopBGM()
+	select {
+	case <-s.bgmDone:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *AudioStudioService) BGMModelsForUser(ctx context.Context, userID int64) []AudioStudioModel {
+	out := []AudioStudioModel{}
+	if s == nil || s.bgmRegistry == nil {
+		return out
+	}
+	for _, m := range s.bgmRegistry.CatalogModels(ctx) {
+		if s.bgmPricing != nil && m.Provider == kieBGMProviderID {
+			_, price, _, err := s.bgmPricing.price(ctx, userID, m.ID)
+			if err != nil {
+				continue
+			}
+			m.PricePerRequest = price.FullCost
+			m.Currency = price.Currency
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func hasBGMEnergy(m *CanvasAudioMetadata) bool {
+	if m == nil || len(m.EnergyCurve) != 96 {
+		return false
+	}
+	for _, v := range m.EnergyCurve {
+		if v > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func ComputeBGMClimaxStartOffsetMS(bgmDurationMS, bgmClimaxMS, videoTotalMS, videoClimaxOffsetMS int) int {
+	return canvasrender.ComputeBGMClimaxStartOffsetMS(bgmDurationMS, bgmClimaxMS, videoTotalMS, videoClimaxOffsetMS)
+}

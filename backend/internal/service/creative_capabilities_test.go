@@ -42,12 +42,16 @@ func TestCreativeCapabilitiesReadOnlyProjection(t *testing.T) {
 	require.Contains(t, canvasMod["operations"], "overlays_upload")
 	require.Contains(t, canvasMod["operations"], "audio_assets_upload")
 	require.Contains(t, canvasMod["preset_bgm_ids"], "neon-cyber")
+	bgmMod := mods["bgm"].(map[string]any)
+	require.Equal(t, false, bgmMod["enabled"])
+	require.Empty(t, bgmMod["models"])
+	require.Contains(t, bgmMod["operations"], "quote")
 	raw, e := json.Marshal(caps)
 	require.NoError(t, e)
 	for _, secret := range []string{"account_id", "group_id", "key_id", "api_key", "quote_id", "render.secret.internal", "never-leak-secret"} {
 		require.NotContains(t, string(raw), secret)
 	}
-	require.Contains(t, string(raw), `"permanent_balance_only":["video","audio_tts","voice_enroll"]`)
+	require.Contains(t, string(raw), `"permanent_balance_only":["video","audio_tts","audio_bgm","voice_enroll"]`)
 }
 
 type cliDirectoryStore struct {
