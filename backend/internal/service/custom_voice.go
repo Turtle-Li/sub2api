@@ -43,24 +43,25 @@ var (
 // user account (user_id) and the specific upstream account (account_id) where
 // the upstream provider enrolled the voice.
 type UserCustomVoice struct {
-	ID              int64          `json:"-"`
-	PublicID        string         `json:"id"`
-	VoiceID         string         `json:"voice_id"`
-	UserID          int64          `json:"user_id"`
-	APIKeyID        *int64         `json:"api_key_id,omitempty"`
-	GroupID         *int64         `json:"group_id,omitempty"`
-	AccountID       int64          `json:"-"`
-	Provider        string         `json:"provider"`
-	Platform        string         `json:"platform"`
-	TargetModel     string         `json:"target_model,omitempty"`
-	PreferredName   string         `json:"name"`
-	Description     string         `json:"description,omitempty"`
-	Language        string         `json:"language,omitempty"`
-	UpstreamVoiceID string         `json:"-"`
-	Status          string         `json:"status"`
-	Metadata        map[string]any `json:"metadata,omitempty"`
-	CreatedAt       time.Time      `json:"created_at"`
-	UpdatedAt       time.Time      `json:"updated_at"`
+	WalletEnrollment bool           `json:"-"`
+	ID               int64          `json:"-"`
+	PublicID         string         `json:"id"`
+	VoiceID          string         `json:"voice_id"`
+	UserID           int64          `json:"user_id"`
+	APIKeyID         *int64         `json:"api_key_id,omitempty"`
+	GroupID          *int64         `json:"group_id,omitempty"`
+	AccountID        int64          `json:"-"`
+	Provider         string         `json:"provider"`
+	Platform         string         `json:"platform"`
+	TargetModel      string         `json:"target_model,omitempty"`
+	PreferredName    string         `json:"name"`
+	Description      string         `json:"description,omitempty"`
+	Language         string         `json:"language,omitempty"`
+	UpstreamVoiceID  string         `json:"-"`
+	Status           string         `json:"status"`
+	Metadata         map[string]any `json:"metadata,omitempty"`
+	CreatedAt        time.Time      `json:"created_at"`
+	UpdatedAt        time.Time      `json:"updated_at"`
 }
 
 // CustomVoiceListFilter scopes user custom-voice queries.
@@ -360,6 +361,9 @@ func (s *CustomVoiceService) ResolveVoiceForUserTTS(ctx context.Context, userID 
 	if userID > 0 {
 		owned, err := s.repo.GetForUser(ctx, userID, trimmed)
 		if err == nil && owned != nil {
+			if owned.Status != "ready" {
+				return ResolvedCustomVoice{}, ErrVoiceAccountUnavailable
+			}
 			owned.VoiceID = owned.PublicID
 			return ResolvedCustomVoice{Matched: true, Voice: owned}, nil
 		}
@@ -373,11 +377,11 @@ func (s *CustomVoiceService) ResolveVoiceForUserTTS(ctx context.Context, userID 
 		return ResolvedCustomVoice{ForeignOwned: true}, nil
 	}
 
-	ownerID, found, err := s.repo.FindActiveOwnerByVoiceID(ctx, trimmed)
+	_, found, err := s.repo.FindActiveOwnerByVoiceID(ctx, trimmed)
 	if err != nil {
 		return ResolvedCustomVoice{}, err
 	}
-	if found && ownerID != userID {
+	if found {
 		return ResolvedCustomVoice{ForeignOwned: true}, nil
 	}
 	return ResolvedCustomVoice{}, nil
@@ -845,4 +849,14 @@ func defaultAccountMaxWaiting(concurrency int) int {
 		return max
 	}
 	return 10
+}
+
+func (s *CustomVoiceService) DisableWalletVoice(ctx context.Context, user int64, public string, erased bool) error {
+	r, ok := s.repo.(interface {
+		DisableVoice(context.Context, int64, string, bool) error
+	})
+	if !ok {
+		return ErrVoiceAccountUnavailable
+	}
+	return r.DisableVoice(ctx, user, public, erased)
 }

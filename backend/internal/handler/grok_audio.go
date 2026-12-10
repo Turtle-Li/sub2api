@@ -23,6 +23,7 @@ import (
 // GrokRealtime exposes xAI's native Voice Realtime WebSocket.
 // Only Grok-platform API keys may use this endpoint.
 func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
+	c.Request = c.Request.WithContext(service.WithPermanentMediaFunding(c.Request.Context()))
 	if c == nil || c.Request == nil || !isOpenAIWSUpgradeRequest(c.Request) {
 		h.errorResponse(c, http.StatusUpgradeRequired, "invalid_request_error", "WebSocket upgrade required (Upgrade: websocket)")
 		return
@@ -237,6 +238,7 @@ func isExpectedGrokRealtimeCloseForDrain(err error, shutdownDraining bool) bool 
 
 // GrokVoice handles xAI Voice HTTP endpoints. endpoint is "tts", "stt", or "custom-voices".
 func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
+	c.Request = c.Request.WithContext(service.WithPermanentMediaFunding(c.Request.Context()))
 	apiKey, ok := middleware2.GetAPIKeyFromContext(c)
 	if !ok || apiKey.Group == nil || effectiveAPIKeyPlatform(c, apiKey) != service.PlatformGrok {
 		h.errorResponse(c, http.StatusNotFound, "not_found_error", "Voice API is not supported for this platform")
@@ -276,6 +278,13 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 		if h.customVoiceService != nil && subject.UserID > 0 {
 			if reqVoice := service.ExtractTTSVoiceID(body); reqVoice != "" {
 				resolvedVoice, voiceErr := h.customVoiceService.ResolveVoiceForUserTTS(c.Request.Context(), subject.UserID, reqVoice)
+				if voiceErr == nil && resolvedVoice.Matched {
+					voiceErr = h.gatewayService.CheckWalletVoiceBinding(c.Request.Context(), h.apiKeyService, resolvedVoice.Voice)
+				}
+				if errors.Is(voiceErr, service.ErrVoiceAccountUnavailable) {
+					h.errorResponse(c, 503, "CUSTOM_VOICE_ACCOUNT_UNAVAILABLE", "Bound voice account unavailable")
+					return
+				}
 				if voiceErr != nil {
 					reqLog.Error("grok_voice.custom_voice_lookup_failed", zap.Error(voiceErr))
 					h.errorResponse(c, http.StatusInternalServerError, "server_error", "Failed to validate custom voice")
@@ -333,7 +342,9 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 			selection *service.AccountSelectionResult
 			selectErr error
 		)
-		if pinnedVoiceAccountID > 0 {
+		if wallet := cliSpeech(c); wallet != nil {
+			selection, selectErr = wallet.pick(c, failed, pinnedVoiceAccountID, "")
+		} else if pinnedVoiceAccountID > 0 {
 			if _, alreadyFailed := failed[pinnedVoiceAccountID]; alreadyFailed {
 				break
 			}
@@ -353,6 +364,10 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 				false,
 				service.PlatformGrok,
 			)
+		}
+		if pinnedVoiceAccountID > 0 && (selection == nil || selection.Account == nil) {
+			h.errorResponse(c, 503, "CUSTOM_VOICE_ACCOUNT_UNAVAILABLE", "Bound voice account unavailable")
+			return
 		}
 		if selectErr != nil || selection == nil || selection.Account == nil {
 			if last != nil {
@@ -386,6 +401,10 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 			return h.gatewayService.ForwardGrokVoice(c.Request.Context(), c, account, endpoint, body, contentType)
 		}()
 		if forwardErr == nil {
+			if wallet := cliSpeech(c); wallet != nil {
+				wallet.settle(c, account, result.UpstreamModel, result.AudioUsage)
+				return
+			}
 			h.recordGrokVoiceUsage(c, apiKey, account, subscription, endpoint, body, result)
 			return
 		}

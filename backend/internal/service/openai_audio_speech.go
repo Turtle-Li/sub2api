@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -401,9 +402,12 @@ func (s *OpenAIGatewayService) ForwardOpenAIAudioSpeech(
 		}
 		if reportedChars > 0 {
 			billableChars = reportedChars
+			c.Header("X-Sub2-Char-Source", "upstream")
 		} else {
 			billableChars = CountQwenTTSBillableChars(inputText)
+			c.Header("X-Sub2-Char-Source", "local")
 		}
+		c.Header("X-Sub2-Billed-Chars", strconv.Itoa(billableChars))
 		writeAudioSpeechBinaryResponse(c, resp.Header, audioContentType, audioBytes, s.responseHeaderFilter)
 	} else {
 		ct := resp.Header.Get("Content-Type")
@@ -411,6 +415,8 @@ func (s *OpenAIGatewayService) ForwardOpenAIAudioSpeech(
 			ct = audioContentTypeForFormat(requestedFormat)
 		}
 		billableChars = CountGenericTTSBillableChars(inputText)
+		c.Header("X-Sub2-Char-Source", "local")
+		c.Header("X-Sub2-Billed-Chars", strconv.Itoa(billableChars))
 		writeAudioSpeechBinaryResponse(c, resp.Header, ct, respBody, s.responseHeaderFilter)
 	}
 

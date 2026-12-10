@@ -49,6 +49,9 @@ func UserFromService(u *service.User) *User {
 		out.APIKeys = make([]APIKey, 0, len(u.APIKeys))
 		for i := range u.APIKeys {
 			k := u.APIKeys[i]
+			if service.IsAudioLedgerKey(k.Key) {
+				continue
+			}
 			out.APIKeys = append(out.APIKeys, *APIKeyFromService(&k))
 		}
 	}
@@ -86,7 +89,7 @@ func APIKeyFromService(k *service.APIKey) *APIKey {
 		return nil
 	}
 	credential := k.Key
-	if service.IsStudioAgentLedgerKey(credential) || service.IsTeamKeyCredential(credential) || k.Team != nil ||
+	if service.IsAudioLedgerKey(credential) || service.IsStudioAgentLedgerKey(credential) || service.IsTeamKeyCredential(credential) || k.Team != nil ||
 		(k.User != nil && service.IsTeamPrincipalEmail(k.User.Email)) {
 		credential = ""
 	}

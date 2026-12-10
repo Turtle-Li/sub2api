@@ -51,6 +51,10 @@ func (h *OpenAIGatewayHandler) studioModels(c *gin.Context, store service.VideoS
 		return nil, err
 	}
 	var agent *service.APIKey
+	if p := middleware.GetCLIPrincipal(c); p != nil && c.Request.Method == http.MethodPost {
+		models, err := h.gatewayService.CLIVideoDirectory(ctx, store, p.User)
+		return policy.VideoCatalogue(models), err
+	}
 	if c.GetString(middleware.StudioAgentKindKey) == "video" {
 		key, ok := middleware.GetAPIKeyFromContext(c)
 		if !ok || key == nil || key.UserID != user || key.ID <= 0 || key.GroupID == nil {
@@ -263,14 +267,24 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 		studioStop(c, 429, "参考图处理繁忙，本次未提交")
 		return
 	}
-	q, err := decodeStudioSubmission(raw)
+	quoteOnly := c.GetBool(cliQuoteOnly)
+	q, err := decodeStudioSubmissionMode(raw, quoteOnly)
 	if err != nil {
 		studioStop(c, 400, err.Error())
 		return
 	}
 	fingerprint := q.fingerprint()
-	existing, err := findStudioJob(c, store, ctx, user, q.ID)
+	var existing service.VideoStudioJob
+	err = service.ErrVideoStudioNotFound
+	if !quoteOnly {
+		existing, err = findStudioJob(c, store, ctx, user, q.ID)
+	}
 	if err == nil {
+		if middleware.GetCLIPrincipal(c) != nil {
+			c.Set(cliPollOnly, true)
+			middleware.AbortWithError(c, 409, "VIDEO_REQUEST_ID_EXISTS", "Query the original request_id; do not resubmit")
+			return
+		}
 		if !studioAgentOwnsJob(c, existing) {
 			studioStop(c, 404, "视频任务不存在")
 			return
@@ -284,12 +298,30 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 		return
 	}
 	if !errors.Is(err, service.ErrVideoStudioNotFound) {
+		if middleware.GetCLIPrincipal(c) != nil {
+			c.Set(cliPollOnly, true)
+		}
 		studioStop(c, 503, "暂时无法核对本次提交，请勿重复生成")
 		return
 	}
 	if h.cfg == nil || !h.cfg.Gateway.VideoStudioEnabled {
+		if middleware.GetCLIPrincipal(c) != nil {
+			middleware.AbortWithError(c, 403, "VIDEO_STUDIO_DISABLED", "Video studio is paused")
+			return
+		}
 		studioStop(c, 403, "视频工作台已暂停新建任务")
 		return
+	}
+	if middleware.GetCLIPrincipal(c) != nil {
+		policy, e := loadVideoStudioPolicy(c)
+		if e != nil {
+			middleware.AbortWithError(c, 503, "MEDIA_STUDIO_POLICY_UNAVAILABLE", "Cannot read video policy")
+			return
+		}
+		if policy.Model(service.MediaStudioVideo, q.Model).Disabled {
+			middleware.AbortWithError(c, 403, "MEDIA_STUDIO_MODEL_DISABLED", "Video model is paused")
+			return
+		}
 	}
 	models, err := h.studioModels(c, store, user)
 	if err != nil {
@@ -300,7 +332,11 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 		if m.ID != q.Model {
 			continue
 		}
-		if q.Quote != m.QuoteID {
+		if !quoteOnly && q.Quote != m.QuoteID {
+			if middleware.GetCLIPrincipal(c) != nil {
+				middleware.AbortWithError(c, 409, "VIDEO_QUOTE_CHANGED", "Refresh the quote and confirm again")
+				return
+			}
 			studioStop(c, 409, "视频报价或授权已变化，请刷新并重新确认")
 			return
 		}
@@ -318,8 +354,29 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 			studioStop(c, 400, "此模型不支持所选时长或画幅")
 			return
 		}
+		if middleware.GetCLIPrincipal(c) != nil {
+			if !cliFunding(c, user, price, false) {
+				return
+			}
+			if quoteOnly {
+				resolution := q.Resolution
+				if resolution == "" {
+					resolution = q.Size
+				}
+				if resolution == "" {
+					resolution = "default"
+				}
+				response.Success(c, gin.H{"model": m.ID, "resolution": resolution, "duration_seconds": q.Seconds, "estimated_max_cost": price, "currency": m.Currency, "pricing_revision": m.QuoteID, "funding_source": "permanent_balance_only", "bonus_balance_allowed": false, "dry_run": true})
+				c.Abort()
+				return
+			}
+		}
 		j := service.VideoStudioJob{ID: q.ID, UserID: user, KeyID: m.KeyID, GroupID: m.GroupID, Model: q.Model, Seconds: q.Seconds, Size: q.Size, Fingerprint: fingerprint, Parameters: q.parameters()}
 		c.Set(studioPreparedKey, studioDispatch{job: j, body: body, price: price, currency: m.Currency})
+		return
+	}
+	if middleware.GetCLIPrincipal(c) != nil {
+		middleware.AbortWithError(c, 403, "CLI_GROUP_NOT_DELEGABLE", "No eligible delegated video route")
 		return
 	}
 	studioStop(c, 403, "当前没有此视频模型的可用授权")
@@ -373,6 +430,10 @@ func (h *OpenAIGatewayHandler) VideoStudioBind(legacy gin.HandlerFunc) gin.Handl
 		}
 		if len(grants) != 1 || !h.gatewayService.StudioModelGroup(grants[0].Group, p.job.Model) {
 			studioStop(c, 404, "视频任务或原授权不可用")
+			return
+		}
+		if principal := middleware.GetCLIPrincipal(c); principal != nil && c.Request.Method == http.MethodPost && !service.CanDelegateStudioGroup(h.cfg, "video", grants[0].User, grants[0].Group) {
+			middleware.AbortWithError(c, 403, "CLI_GROUP_NOT_DELEGABLE", "Video group is not delegable")
 			return
 		}
 		middleware.BindVideoStudioWallet(c, grants[0])
@@ -488,6 +549,9 @@ func (h *OpenAIGatewayHandler) VideoStudioSubmit(c *gin.Context) {
 		return
 	}
 	if state == "failed" && r.status >= 400 {
+		if middleware.GetCLIPrincipal(c) != nil && !review {
+			c.Set(cliRejected, true)
+		}
 		studioStop(c, r.status, studioFailureMessage(r.status, r.errorKind()))
 		return
 	}

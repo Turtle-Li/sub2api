@@ -335,6 +335,9 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 		cmd.CacheReadTokens = usageLog.CacheReadTokens
 		cmd.ImageCount = usageLog.ImageCount
 		cmd.VideoCount = usageLog.VideoCount
+		if usageLog.MediaType != nil && permanentMediaType(*usageLog.MediaType) {
+			cmd.DisallowBonusBalance = true
+		}
 		if usageLog.ServiceTier != nil {
 			cmd.ServiceTier = *usageLog.ServiceTier
 		}
@@ -411,6 +414,9 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	}
 
 	cmd := buildUsageBillingCommand(requestID, usageLog, p)
+	if cmd != nil && RequiresPermanentMeteredBalance(ctx) {
+		cmd.DisallowBonusBalance = true
+	}
 	if cmd != nil && cmd.TeamBilling != nil {
 		if reservation := InflightReservationFromContext(ctx); reservation != nil {
 			cmd.TeamBilling.HoldToken = reservation.TeamFundingToken()
@@ -427,7 +433,7 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 		// The legacy path is only a fallback for standard billing. Simple mode
 		// must retain request-id deduplication and never bill other balances.
 		funding := *p
-		funding.DisallowBonusBalance = p.DisallowBonusBalance || (usageLog != nil && usageLog.VideoCount > 0)
+		funding.DisallowBonusBalance = p.DisallowBonusBalance || RequiresPermanentMeteredBalance(ctx) || (usageLog != nil && (usageLog.VideoCount > 0 || usageLog.MediaType != nil && permanentMediaType(*usageLog.MediaType)))
 		bonus, err := postUsageBilling(ctx, &funding, deps)
 		if err != nil {
 			return false, err
@@ -1069,7 +1075,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 
 	requestID := usageLog.RequestID
 	_, billingErr := applyUsageBilling(ctx, requestID, usageLog, &postUsageBillingParams{
-		DisallowBonusBalance:       RequiresPermanentMeteredBalance(ctx),
+		DisallowBonusBalance:       RequiresPermanentMeteredBalance(ctx) || result.AudioUsage != nil,
 		Cost:                       cost,
 		User:                       user,
 		APIKey:                     apiKey,

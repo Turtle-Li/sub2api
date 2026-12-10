@@ -1,0 +1,580 @@
+package commands
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/cli/internal/client"
+)
+
+type stringListFlag []string
+
+func (s *stringListFlag) String() string { return strings.Join(*s, ",") }
+func (s *stringListFlag) Set(v string) error {
+	if trimmed := strings.TrimSpace(v); trimmed != "" {
+		*s = append(*s, trimmed)
+	}
+	return nil
+}
+
+func (h *apiHelper) doJSON(ctx context.Context, opts client.RequestOptions) (json.RawMessage, http.Header, error) {
+	return h.c.DoJSON(ctx, opts)
+}
+
+func generateUUIDv4() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
+}
+
+func ensureIdempotencyKey(provided string) (string, error) {
+	if k := strings.TrimSpace(provided); k != "" {
+		return k, nil
+	}
+	id, err := generateUUIDv4()
+	if err != nil {
+		return "", fmt.Errorf("generate idempotency key: %w", err)
+	}
+	return "sub2-" + id, nil
+}
+
+func readJSONFile(path string) ([]byte, error) {
+	raw, err := os.ReadFile(strings.TrimSpace(path))
+	if err != nil {
+		return nil, fmt.Errorf("read JSON file %q: %w", path, err)
+	}
+	if !json.Valid(raw) {
+		return nil, fmt.Errorf("file %q does not contain valid JSON", path)
+	}
+	return raw, nil
+}
+
+// --- Canvas write subcommands ---
+
+func (a *App) cmdCanvasWrite(ctx context.Context, api *apiHelper, subcmd string, args []string) (any, error) {
+	switch subcmd {
+	case "create":
+		fs := flag.NewFlagSet("canvas create", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		title := fs.String("title", "", "Canvas title")
+		filePath := fs.String("file", "", "Optional JSON file containing CanvasCreate payload")
+		if err := fs.Parse(args); err != nil {
+			return nil, err
+		}
+		var body []byte
+		var err error
+		if strings.TrimSpace(*filePath) != "" {
+			body, err = readJSONFile(*filePath)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			if strings.TrimSpace(*title) == "" {
+				return nil, errors.New("usage: sub2 canvas create --title <title> [--file <json>]")
+			}
+			body, _ = json.Marshal(map[string]any{"title": strings.TrimSpace(*title)})
+		}
+		raw, _, err := api.doJSON(ctx, client.RequestOptions{
+			Method: http.MethodPost,
+			Path:   "/canvases",
+			Body:   body,
+		})
+		return raw, err
+
+	case "update":
+		if len(args) < 1 || strings.TrimSpace(args[0]) == "" {
+			return nil, errors.New("usage: sub2 canvas update <canvas_id> --file <update.json>")
+		}
+		canvasID := args[0]
+		fs := flag.NewFlagSet("canvas update", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		filePath := fs.String("file", "", "JSON file containing CanvasUpdate payload")
+		if err := fs.Parse(args[1:]); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(*filePath) == "" {
+			return nil, errors.New("--file <update.json> is required")
+		}
+		body, err := readJSONFile(*filePath)
+		if err != nil {
+			return nil, err
+		}
+		raw, _, err := api.doJSON(ctx, client.RequestOptions{
+			Method: http.MethodPut,
+			Path:   "/canvases/" + url.PathEscape(canvasID),
+			Body:   body,
+		})
+		return raw, err
+
+	case "duplicate":
+		if len(args) < 1 || strings.TrimSpace(args[0]) == "" {
+			return nil, errors.New("usage: sub2 canvas duplicate <canvas_id> [--title <title>]")
+		}
+		canvasID := args[0]
+		fs := flag.NewFlagSet("canvas duplicate", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		title := fs.String("title", "", "Optional title for duplicated canvas")
+		if err := fs.Parse(args[1:]); err != nil {
+			return nil, err
+		}
+		var body []byte
+		if strings.TrimSpace(*title) != "" {
+			body, _ = json.Marshal(map[string]any{"title": strings.TrimSpace(*title)})
+		}
+		raw, _, err := api.doJSON(ctx, client.RequestOptions{
+			Method: http.MethodPost,
+			Path:   "/canvases/" + url.PathEscape(canvasID) + "/duplicate",
+			Body:   body,
+		})
+		return raw, err
+
+	case "storyboard", "patch":
+		if len(args) < 1 || strings.TrimSpace(args[0]) == "" {
+			return nil, fmt.Errorf("usage: sub2 canvas %s <canvas_id> --file <payload.json>", subcmd)
+		}
+		canvasID := args[0]
+		fs := flag.NewFlagSet("canvas "+subcmd, flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		filePath := fs.String("file", "", "JSON payload file")
+		if err := fs.Parse(args[1:]); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(*filePath) == "" {
+			return nil, errors.New("--file <payload.json> is required")
+		}
+		body, err := readJSONFile(*filePath)
+		if err != nil {
+			return nil, err
+		}
+		suffix := "/storyboard"
+		if subcmd == "patch" {
+			suffix = "/director/patch"
+		}
+		raw, _, err := api.doJSON(ctx, client.RequestOptions{
+			Method: http.MethodPost,
+			Path:   "/canvases/" + url.PathEscape(canvasID) + suffix,
+			Body:   body,
+		})
+		return raw, err
+
+	case "bind":
+		if len(args) < 1 || strings.TrimSpace(args[0]) == "" {
+			return nil, errors.New("usage: sub2 canvas bind <canvas_id> --node <node_id> --request-id <req_id> --revision <N> [--graph-version <V>]")
+		}
+		canvasID := args[0]
+		fs := flag.NewFlagSet("canvas bind", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		nodeID := fs.String("node", "", "Target canvas node ID")
+		reqID := fs.String("request-id", "", "Attempt request ID to bind")
+		revision := fs.Int64("revision", 0, "Expected canvas revision")
+		graphVersion := fs.Int("graph-version", 0, "Optional graph version")
+		if err := fs.Parse(args[1:]); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(*nodeID) == "" || strings.TrimSpace(*reqID) == "" || *revision <= 0 {
+			return nil, errors.New("--node, --request-id, and positive --revision are required")
+		}
+		payload := map[string]any{
+			"request_id": strings.TrimSpace(*reqID),
+			"revision":   *revision,
+		}
+		if *graphVersion > 0 {
+			payload["graph_version"] = *graphVersion
+		}
+		body, _ := json.Marshal(payload)
+		raw, _, err := api.doJSON(ctx, client.RequestOptions{
+			Method: http.MethodPost,
+			Path:   "/canvases/" + url.PathEscape(canvasID) + "/nodes/" + url.PathEscape(*nodeID) + "/attempts",
+			Body:   body,
+		})
+		return raw, err
+
+	case "delete":
+		if len(args) < 1 || strings.TrimSpace(args[0]) == "" {
+			return nil, errors.New("usage: sub2 canvas delete <canvas_id> --revision <N>")
+		}
+		canvasID := args[0]
+		fs := flag.NewFlagSet("canvas delete", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		revision := fs.Int64("revision", 0, "Expected canvas revision")
+		if err := fs.Parse(args[1:]); err != nil {
+			return nil, err
+		}
+		if *revision <= 0 {
+			return nil, errors.New("positive --revision is required")
+		}
+		raw, _, err := api.doJSON(ctx, client.RequestOptions{
+			Method: http.MethodDelete,
+			Path:   "/canvases/" + url.PathEscape(canvasID),
+			Query:  url.Values{"revision": {fmt.Sprintf("%d", *revision)}},
+		})
+		return raw, err
+
+	default:
+		return nil, fmt.Errorf("unknown canvas subcommand %q", subcmd)
+	}
+}
+
+// --- Image quote / generate / cancel ---
+
+func (a *App) cmdImageWrite(ctx context.Context, api *apiHelper, subcmd string, args []string) (any, error) {
+	switch subcmd {
+	case "quote":
+		return a.cmdImageSubmit(ctx, api, args, true)
+	case "generate":
+		return a.cmdImageSubmit(ctx, api, args, false)
+	case "cancel":
+		if len(args) < 1 || strings.TrimSpace(args[0]) == "" {
+			return nil, errors.New("usage: sub2 image cancel <job_id>")
+		}
+		raw, _, err := api.doJSON(ctx, client.RequestOptions{
+			Method: http.MethodPost,
+			Path:   "/image/jobs/" + url.PathEscape(args[0]) + "/cancel",
+		})
+		return raw, err
+	default:
+		return nil, fmt.Errorf("unknown image subcommand %q", subcmd)
+	}
+}
+
+func (a *App) cmdImageSubmit(ctx context.Context, api *apiHelper, args []string, forceDryRun bool) (any, error) {
+	fs := flag.NewFlagSet("image generate", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	filePath := fs.String("file", "", "Raw BatchImageSubmitRequest JSON file")
+	model := fs.String("model", "", "Image model ID")
+	prompt := fs.String("prompt", "", "Single-item image prompt")
+	taskName := fs.String("task-name", "", "Optional descriptive task name")
+	imageSize := fs.String("size", "1K", "Image size tier (1K, 2K, 4K)")
+	aspectRatio := fs.String("aspect-ratio", "", "Optional aspect ratio (e.g. 16:9)")
+	outputCount := fs.Int("count", 1, "Output count for single prompt (1-4)")
+	var refs stringListFlag
+	fs.Var(&refs, "ref", "Local reference image path (repeatable)")
+	dryRun := fs.Bool("dry-run", false, "Quote only without creating a job or debiting balance")
+	idempKey := fs.String("idempotency-key", "", "Explicit Idempotency-Key (auto-generated if omitted)")
+	wait := fs.Bool("wait", false, "Poll until job completes")
+	pollInterval := fs.Duration("poll-interval", 15*time.Second, "Polling interval when --wait is enabled")
+	if err := fs.Parse(args); err != nil {
+		return nil, err
+	}
+
+	isDryRun := forceDryRun || *dryRun
+	var body []byte
+	var err error
+	if strings.TrimSpace(*filePath) != "" {
+		body, err = readJSONFile(*filePath)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		if strings.TrimSpace(*model) == "" || strings.TrimSpace(*prompt) == "" {
+			return nil, errors.New("either --file <json> or both --model and --prompt are required")
+		}
+		item := map[string]any{
+			"custom_id":    "img_001",
+			"prompt":       strings.TrimSpace(*prompt),
+			"output_count": *outputCount,
+		}
+		if len(refs) > 0 {
+			encodedRefs := make([]map[string]any, 0, len(refs))
+			for idx, refPath := range refs {
+				mimeType, b64, refErr := encodeLocalImageReference(refPath)
+				if refErr != nil {
+					return nil, refErr
+				}
+				encodedRefs = append(encodedRefs, map[string]any{
+					"id":        fmt.Sprintf("ref_%d", idx+1),
+					"type":      "reference",
+					"mime_type": mimeType,
+					"data":      b64,
+				})
+			}
+			item["reference_images"] = encodedRefs
+		}
+		payload := map[string]any{
+			"model":      strings.TrimSpace(*model),
+			"image_size": strings.TrimSpace(*imageSize),
+			"items":      []map[string]any{item},
+		}
+		if strings.TrimSpace(*taskName) != "" {
+			payload["task_name"] = strings.TrimSpace(*taskName)
+		}
+		if strings.TrimSpace(*aspectRatio) != "" {
+			payload["aspect_ratio"] = strings.TrimSpace(*aspectRatio)
+		}
+		body, _ = json.Marshal(payload)
+	}
+
+	if isDryRun {
+		raw, _, err := api.doJSON(ctx, client.RequestOptions{
+			Method: http.MethodPost,
+			Path:   "/image/jobs/quote",
+			Body:   body,
+		})
+		return raw, err
+	}
+
+	key, err := ensureIdempotencyKey(*idempKey)
+	if err != nil {
+		return nil, err
+	}
+	raw, _, err := api.doJSON(ctx, client.RequestOptions{
+		Method:         http.MethodPost,
+		Path:           "/image/jobs",
+		Body:           body,
+		IdempotencyKey: key,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !*wait {
+		return raw, nil
+	}
+	var receipt struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &receipt); err != nil || receipt.ID == "" {
+		return raw, nil
+	}
+	return a.pollJobUntilTerminal(ctx, api, "/image/jobs/"+url.PathEscape(receipt.ID), *pollInterval)
+}
+
+func encodeLocalImageReference(path string) (string, string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", "", fmt.Errorf("read reference image %q: %w", path, err)
+	}
+	if len(raw) == 0 {
+		return "", "", fmt.Errorf("reference image %q is empty", path)
+	}
+	if len(raw) > 10<<20 {
+		return "", "", fmt.Errorf("reference image %q exceeds 10MB limit", path)
+	}
+	ct := http.DetectContentType(raw)
+	if ct == "application/octet-stream" {
+		if extMime := mime.TypeByExtension(strings.ToLower(filepath.Ext(path))); extMime != "" {
+			ct = extMime
+		}
+	}
+	switch ct {
+	case "image/png", "image/jpeg", "image/webp":
+	default:
+		return "", "", fmt.Errorf("unsupported reference image MIME %q for %q (allowed: PNG, JPEG, WebP)", ct, path)
+	}
+	return ct, base64.StdEncoding.EncodeToString(raw), nil
+}
+
+// --- Video quote / generate ---
+
+func (a *App) cmdVideoWrite(ctx context.Context, api *apiHelper, subcmd string, args []string) (any, error) {
+	switch subcmd {
+	case "quote":
+		return a.cmdVideoSubmit(ctx, api, args, true)
+	case "generate":
+		return a.cmdVideoSubmit(ctx, api, args, false)
+	default:
+		return nil, fmt.Errorf("unknown video subcommand %q", subcmd)
+	}
+}
+
+func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, args []string, forceDryRun bool) (any, error) {
+	fs := flag.NewFlagSet("video generate", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	filePath := fs.String("file", "", "VideoStudio JSON payload file")
+	model := fs.String("model", "", "Video model ID")
+	prompt := fs.String("prompt", "", "Video prompt")
+	seconds := fs.Int("seconds", 0, "Optional target duration in seconds")
+	size := fs.String("size", "", "Optional output size / resolution")
+	requestID := fs.String("request-id", "", "Explicit lowercase UUID request_id (auto-generated if omitted)")
+	quoteID := fs.String("quote-id", "", "Explicit quote_id from prior quote (auto-fetched if omitted)")
+	idempKey := fs.String("idempotency-key", "", "Explicit Idempotency-Key (auto-generated if omitted)")
+	dryRun := fs.Bool("dry-run", false, "Quote only without creating a job or debiting balance")
+	wait := fs.Bool("wait", false, "Poll until video job completes")
+	outPath := fs.String("out", "", "When --wait succeeds, download video to this path")
+	pollInterval := fs.Duration("poll-interval", 15*time.Second, "Polling interval when --wait is enabled")
+	if err := fs.Parse(args); err != nil {
+		return nil, err
+	}
+
+	isDryRun := forceDryRun || *dryRun
+	payload := map[string]any{}
+	if strings.TrimSpace(*filePath) != "" {
+		rawFile, err := readJSONFile(*filePath)
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(rawFile, &payload); err != nil {
+			return nil, fmt.Errorf("decode video payload file: %w", err)
+		}
+	} else {
+		if strings.TrimSpace(*model) == "" || strings.TrimSpace(*prompt) == "" {
+			return nil, errors.New("either --file <json> or both --model and --prompt are required")
+		}
+		payload["model"] = strings.TrimSpace(*model)
+		payload["prompt"] = strings.TrimSpace(*prompt)
+		if *seconds > 0 {
+			payload["seconds"] = *seconds
+		}
+		if strings.TrimSpace(*size) != "" {
+			payload["size"] = strings.TrimSpace(*size)
+		}
+	}
+
+	if isDryRun {
+		delete(payload, "request_id")
+		delete(payload, "quote_id")
+		quoteBody, _ := json.Marshal(payload)
+		raw, _, err := api.doJSON(ctx, client.RequestOptions{
+			Method: http.MethodPost,
+			Path:   "/video/jobs/quote",
+			Body:   quoteBody,
+		})
+		return raw, err
+	}
+
+	// Obtain quote_id automatically if not explicitly provided.
+	resolvedQuoteID := strings.TrimSpace(*quoteID)
+	if existing, ok := payload["quote_id"].(string); resolvedQuoteID == "" && ok {
+		resolvedQuoteID = strings.TrimSpace(existing)
+	}
+	if resolvedQuoteID == "" {
+		quotePayload := make(map[string]any, len(payload))
+		for k, v := range payload {
+			if k == "request_id" || k == "quote_id" {
+				continue
+			}
+			quotePayload[k] = v
+		}
+		quoteBody, _ := json.Marshal(quotePayload)
+		quoteRaw, _, err := api.doJSON(ctx, client.RequestOptions{
+			Method: http.MethodPost,
+			Path:   "/video/jobs/quote",
+			Body:   quoteBody,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("fetch video quote before submit: %w", err)
+		}
+		var qResp struct {
+			PricingRevision string `json:"pricing_revision"`
+		}
+		if err := json.Unmarshal(quoteRaw, &qResp); err != nil || strings.TrimSpace(qResp.PricingRevision) == "" {
+			return nil, errors.New("video quote did not return a valid pricing_revision")
+		}
+		resolvedQuoteID = qResp.PricingRevision
+	}
+	payload["quote_id"] = resolvedQuoteID
+
+	resolvedReqID := strings.TrimSpace(*requestID)
+	if existing, ok := payload["request_id"].(string); resolvedReqID == "" && ok {
+		resolvedReqID = strings.TrimSpace(existing)
+	}
+	if resolvedReqID == "" {
+		u, err := generateUUIDv4()
+		if err != nil {
+			return nil, err
+		}
+		resolvedReqID = u
+	}
+	payload["request_id"] = resolvedReqID
+
+	key, err := ensureIdempotencyKey(*idempKey)
+	if err != nil {
+		return nil, err
+	}
+	submitBody, _ := json.Marshal(payload)
+	raw, _, err := api.doJSON(ctx, client.RequestOptions{
+		Method:         http.MethodPost,
+		Path:           "/video/jobs",
+		Body:           submitBody,
+		IdempotencyKey: key,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !*wait {
+		return raw, nil
+	}
+	var receipt struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &receipt); err != nil || receipt.ID == "" {
+		return raw, nil
+	}
+	finalRaw, err := a.pollJobUntilTerminal(ctx, api, "/video/jobs/"+url.PathEscape(receipt.ID), *pollInterval)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(*outPath) != "" {
+		var statusCheck struct {
+			Status string `json:"status"`
+			State  string `json:"state"`
+		}
+		_ = json.Unmarshal(finalRaw, &statusCheck)
+		st := strings.ToLower(firstNonEmpty(statusCheck.Status, statusCheck.State))
+		if st == "completed" || st == "succeeded" {
+			n, ct, dlErr := api.c.DownloadAuthenticated(ctx, "/video/jobs/"+url.PathEscape(receipt.ID)+"/content", nil, *outPath)
+			if dlErr != nil {
+				return nil, dlErr
+			}
+			return map[string]any{
+				"job":          finalRaw,
+				"download":     map[string]any{"path": *outPath, "bytes": n, "content_type": ct},
+				"request_id":   resolvedReqID,
+				"pricing_quote": resolvedQuoteID,
+			}, nil
+		}
+	}
+	return finalRaw, nil
+}
+
+func (a *App) pollJobUntilTerminal(ctx context.Context, api *apiHelper, path string, interval time.Duration) (json.RawMessage, error) {
+	if interval <= 0 {
+		interval = 10 * time.Second
+	}
+	for {
+		raw, err := api.doJSONGet(ctx, path, nil)
+		if err != nil {
+			return nil, err
+		}
+		var state struct {
+			Status string `json:"status"`
+			State  string `json:"state"`
+		}
+		_ = json.Unmarshal(raw, &state)
+		st := strings.ToLower(firstNonEmpty(state.Status, state.State))
+		switch st {
+		case "completed", "succeeded", "failed", "cancelled", "canceled", "expired", "review":
+			return raw, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(interval):
+		}
+	}
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}

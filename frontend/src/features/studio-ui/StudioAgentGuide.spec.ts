@@ -54,6 +54,13 @@ function findDialogButton(label: string) {
     .find(button => button.textContent?.trim() === label)
 }
 
+async function switchToApiKeyTab() {
+  const tab = document.querySelector<HTMLButtonElement>('[role="dialog"] [data-testid="studio-guide-tab-apikey"]')
+  expect(tab).not.toBeNull()
+  tab!.click()
+  await flushPromises()
+}
+
 beforeAll(() => initI18n())
 beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(() => { throw new Error('guide must be local') }))
@@ -71,7 +78,36 @@ afterEach(() => {
 describe.each(['image', 'video'] as const)('%s studio guide dialog', kind => {
   const label = kind === 'image' ? '生图' : '生视频'
 
-  it('never renders a group selector, raw skill textarea, .env CLI instructions, or sub2 text', async () => {
+  it('defaults to the one-click AI CLI tab pointing to /cli/skill.md without calling API key settings', async () => {
+    const saved = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    vi.stubGlobal('isSecureContext', true)
+
+    try {
+      await open(kind)
+      expect(wrapper!.text()).toContain('接入 AI')
+      const dialog = document.querySelector('[role="dialog"]')!
+      const expectedSkillUrl = `${window.location.origin}/cli/skill.md`
+
+      expect(mockApiGet).not.toHaveBeenCalled()
+      expect(dialog.querySelector('[data-testid="studio-guide-tab-cli"]')?.getAttribute('aria-selected')).toBe('true')
+      expect(dialog.querySelector('[data-testid="studio-guide-cli-prompt"]')?.textContent).toContain(expectedSkillUrl)
+      expect(dialog.querySelector('[data-testid="studio-guide-preview-cli-skill"]')?.getAttribute('href')).toBe(expectedSkillUrl)
+      expect(dialog.querySelector('a[href="/settings/cli"]')).not.toBeNull()
+      expect(dialog.textContent).not.toMatch(/\.env|SUB2_|sub2|切勿直接粘贴到 AI 聊天框|复制 \.env 行/i)
+
+      dialog.querySelector<HTMLButtonElement>('[data-testid="studio-guide-copy-cli"]')!.click()
+      await flushPromises()
+      expect(writeText).toHaveBeenCalledTimes(1)
+      expect(writeText.mock.calls[0]?.[0]).toContain(expectedSkillUrl)
+    } finally {
+      if (saved) Object.defineProperty(navigator, 'clipboard', saved)
+      else Reflect.deleteProperty(navigator, 'clipboard')
+    }
+  })
+
+  it('never renders a group selector, raw skill textarea, .env CLI instructions, or sub2 text on the API Key tab', async () => {
     const unifiedGroupId = kind === 'image' ? 45 : 50
     mockApiGet.mockResolvedValue({
       data: {
@@ -85,6 +121,7 @@ describe.each(['image', 'video'] as const)('%s studio guide dialog', kind => {
     })
 
     await open(kind)
+    await switchToApiKeyTab()
     expect(wrapper!.text()).toContain('接入 AI')
     const dialog = document.querySelector('[role="dialog"]')!
     expect(dialog.querySelector('textarea')).toBeNull()
@@ -134,6 +171,7 @@ describe.each(['image', 'video'] as const)('%s studio guide dialog', kind => {
 
     try {
       await open(kind)
+      await switchToApiKeyTab()
       const dialog = document.querySelector('[role="dialog"]')!
       expect(dialog.querySelector('button.lg-select-trigger')).toBeNull()
 
@@ -200,6 +238,7 @@ describe.each(['image', 'video'] as const)('%s studio guide dialog', kind => {
 
     try {
       await open(kind)
+      await switchToApiKeyTab()
       const dialog = document.querySelector('[role="dialog"]')!
       expect(dialog.querySelector('button.lg-select-trigger')).toBeNull()
       expect(dialog.textContent).not.toContain('无关分组')
@@ -223,6 +262,8 @@ describe.each(['image', 'video'] as const)('%s studio guide dialog', kind => {
   it('supports hideTrigger mode controlled via exposed openDialog', async () => {
     await open(kind, true)
     expect(wrapper!.find('button[aria-haspopup="dialog"]').exists()).toBe(false)
+    expect(dialogButton('复制给 AI')).toBeDefined()
+    await switchToApiKeyTab()
     expect(dialogButton('复制 Skill 指南')).toBeDefined()
   })
 
@@ -233,6 +274,7 @@ describe.each(['image', 'video'] as const)('%s studio guide dialog', kind => {
     vi.stubGlobal('isSecureContext', true)
     try {
       await open(kind)
+      await switchToApiKeyTab()
       const expected = studioGuide(kind, base, window.location.origin)
       dialogButton('复制 Skill 指南').click()
       await flushPromises()
@@ -257,6 +299,7 @@ describe.each(['image', 'video'] as const)('%s studio guide dialog', kind => {
     const files: string[] = []
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { files.push(this.download) })
     await open(kind)
+    await switchToApiKeyTab()
     const expected = studioGuide(kind, base, window.location.origin)
     dialogButton('下载 .md').click()
     expect(files).toEqual([`turtle-${kind}-skill.md`])
@@ -287,6 +330,7 @@ describe.each(['image', 'video'] as const)('%s studio guide dialog', kind => {
     })
     try {
       await open(kind)
+      await switchToApiKeyTab()
       dialogButton('复制 Skill 指南').click()
       await flushPromises()
       expect(writeText).toHaveBeenCalledWith(`# Live Custom Skill\nBase: ${base}`)

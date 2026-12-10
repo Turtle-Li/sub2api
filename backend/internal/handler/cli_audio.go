@@ -1,0 +1,324 @@
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"math"
+	"net/http"
+	"net/url"
+	"slices"
+	"time"
+
+	infra "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+)
+
+type audioOperation struct {
+	store  service.CLIPaidStore
+	voices service.VoiceEnrollmentStore
+	key    service.CLIPaidKey
+	quote  bool
+	user   *service.User
+}
+
+func (h *CLIOAuthHandler) audioOperation(c *gin.Context, kind string, quote bool) (audioOperation, bool) {
+	var op audioOperation
+	p := middleware.GetCLIPrincipal(c)
+	q, e := url.ParseQuery(c.Request.URL.RawQuery)
+	if e != nil || !validCLIPaidQuery(q) || c.GetHeader("Content-Encoding") != "" {
+		response.BadRequest(c, "Invalid query or encoding")
+		return op, false
+	}
+	if p == nil || p.User == nil || p.Grant == nil {
+		response.Forbidden(c, "CLI grant required")
+		return op, false
+	}
+	op.user = p.User
+	op.quote = quote || q.Get("dry_run") == "true"
+	vals := c.Request.Header.Values("Idempotency-Key")
+	if !op.quote && (len(vals) != 1 || !validCLIKey(vals[0])) {
+		middleware.AbortWithError(c, 400, "IDEMPOTENCY_KEY_REQUIRED", "Supply one 8–128 character visible ASCII key")
+		return op, false
+	}
+	op.store = h.oauth.PaidStore()
+	var ok bool
+	op.voices, ok = op.store.(service.VoiceEnrollmentStore)
+	if !ok || h.settings == nil {
+		middleware.AbortWithError(c, 503, "CLI_IDEMPOTENCY_UNAVAILABLE", "No request admitted")
+		return op, false
+	}
+	op.key = service.CLIPaidKey{UserID: p.User.ID, GrantID: p.Grant.ID, Operation: kind, KeyHash: cliHash([]byte(c.GetHeader("Idempotency-Key")))}
+	c.Request = c.Request.WithContext(service.WithPermanentMediaFunding(c.Request.Context()))
+	return op, true
+}
+func (o *audioOperation) claim(c *gin.Context, hash, public string) bool {
+	if o.quote {
+		return true
+	}
+	o.key.RequestHash = hash
+	id := o.key.OperationID()
+	c.Header("X-Sub2-Operation-Id", id)
+	r, owned, e := o.store.ClaimCLI(c.Request.Context(), o.key, public)
+	if e != nil {
+		cliPending(c, 503, "CLI_IDEMPOTENCY_UNAVAILABLE", id, "")
+		return false
+	}
+	if owned {
+		return true
+	}
+	if r.RequestHash != hash {
+		middleware.AbortWithError(c, 409, "IDEMPOTENCY_CONFLICT", "Request differs")
+		return false
+	}
+	if r.Code >= 200 && r.Code < 600 && json.Valid(r.Body) {
+		c.Header("X-Idempotency-Replayed", "true")
+		c.Data(r.Code, "application/json", r.Body)
+	} else {
+		cliPending(c, 409, "IDEMPOTENCY_IN_PROGRESS", id, r.Resource)
+	}
+	return false
+}
+func (o audioOperation) finish(c *gin.Context, state string, status int, data any, resource string, emit bool) {
+	b, _ := json.Marshal(data)
+	if !o.quote {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
+		defer cancel()
+		if err := o.store.FinishCLI(ctx, o.key, service.CLIPaidReceipt{State: state, Resource: resource, Code: status, Body: b}); err != nil {
+			if !c.Writer.Written() {
+				cliPending(c, 503, "CLI_IDEMPOTENCY_UNAVAILABLE", o.key.OperationID(), resource)
+			}
+			return
+		}
+	}
+	if emit {
+		c.Data(status, "application/json", b)
+	}
+}
+func (o audioOperation) reject(c *gin.Context, err error) {
+	if errors.Is(err, service.ErrInsufficientBalance) {
+		err = infra.New(402, "INSUFFICIENT_BALANCE", "Insufficient permanent balance")
+	}
+	e := infra.FromError(err)
+	o.finish(c, "failed", int(e.Code), response.Response{Code: int(e.Code), Reason: e.Reason, Message: e.Message}, "", true)
+}
+func (o audioOperation) pendingVoice(c *gin.Context, public string) {
+	o.finish(c, "pending_reconcile", 503, gin.H{"code": "VOICE_ENROLL_PENDING_RECONCILE", "operation_id": o.key.OperationID(), "voice_public_id": public, "retry_policy": "poll_only"}, public, true)
+}
+func (o audioOperation) wallet(c *gin.Context, h *CLIOAuthHandler, gw *OpenAIGatewayHandler, w service.AudioStudioWalletConfig, model string, kind service.MediaStudioKind) (*service.Group, []*service.Account, string, error) {
+	ctx := c.Request.Context()
+	g, as, err := gw.gatewayService.AudioWalletPool(ctx, gw.apiKeyService, w)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if !o.user.CanBindGroup(g.ID, g.IsExclusive) {
+		return nil, nil, "", service.ErrGroupNotAllowed
+	}
+	snap, err := h.settings.CurrentMediaCatalogueDisplay(ctx)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if snap.Models.Model(kind, model).Disabled {
+		return nil, nil, "", service.ErrMediaStudioModelDisabled
+	}
+	pool := gw.gatewayService.AudioModelPool(ctx, g, as, model, kind)
+	return g, pool, snap.Revision, nil
+}
+func (o audioOperation) fund(ctx context.Context, amount float64) error {
+	if amount < 0 || math.IsNaN(amount) || math.IsInf(amount, 0) {
+		return service.ErrAudioWalletUnavailable
+	}
+	ok, err := o.store.CanFundCLI(ctx, o.user.ID, math.Max(amount, 1e-8), false)
+	if err == nil && !ok {
+		return service.ErrInsufficientBalance
+	}
+	return err
+}
+
+func (h *CLIOAuthHandler) CLIEnroll(gw *OpenAIGatewayHandler, quote bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		o, ok := h.audioOperation(c, "voice:enroll", quote)
+		if !ok {
+			return
+		}
+		v, hash, err := parseCLIVoice(c, o.quote)
+		if err != nil {
+			var size *http.MaxBytesError
+			if errors.As(err, &size) {
+				middleware.AbortWithError(c, 413, "VOICE_REQUEST_TOO_LARGE", "Enrollment request exceeds 16 MiB")
+				return
+			}
+			if errors.Is(err, httputil.ErrRequestBodyMemoryBudget) {
+				middleware.AbortWithError(c, 503, "VOICE_UPLOAD_BUSY", "Upload memory budget exhausted")
+				return
+			}
+			middleware.AbortWithError(c, 400, "INVALID_VOICE_SAMPLE", "Supply a supported target_model and a local audio file")
+			return
+		}
+		public := ""
+		if !o.quote {
+			public = service.GenerateCustomVoicePublicID()
+		}
+		if !o.claim(c, hash, public) {
+			return
+		}
+		ctx := c.Request.Context()
+		w, err := h.settings.AudioStudioWalletConfig(ctx)
+		if err != nil {
+			o.reject(c, err)
+			return
+		}
+		limit, err := h.caps.MaxCustomVoices(ctx, o.user.ID, w)
+		if err != nil {
+			o.reject(c, err)
+			return
+		}
+		showQuote := func(used int) {
+			response.Success(c, gin.H{"target_model": v.Model, "enrollment_price": w.VoiceEnrollmentPrice, "currency": w.VoiceEnrollmentCurrency, "used_voices": used, "max_voices": limit, "funding_source": "permanent_balance_only", "bonus_balance_allowed": false, "dry_run": true})
+		}
+		if limit == 0 {
+			if !o.quote {
+				o.reject(c, service.ErrVoiceQuota)
+				return
+			}
+			used, _, err := o.voices.VoiceCounts(ctx, o.user.ID, nil)
+			if err != nil {
+				o.reject(c, err)
+				return
+			}
+			showQuote(used)
+			return
+		}
+		g, pool, _, err := o.wallet(c, h, gw, w, v.Model, service.MediaStudioVoiceClone)
+		if err != nil {
+			o.reject(c, err)
+			return
+		}
+		amt, currency, err := gw.gatewayService.EnrollmentSettlement(w)
+		if err == nil {
+			err = o.fund(ctx, amt)
+		}
+		if err != nil {
+			o.reject(c, err)
+			return
+		}
+		var ids []int64
+		for _, a := range pool {
+			ids = append(ids, a.ID)
+		}
+		used, counts, err := o.voices.VoiceCounts(ctx, o.user.ID, ids)
+		if err != nil {
+			o.reject(c, err)
+			return
+		}
+		if used >= limit {
+			o.reject(c, service.ErrVoiceQuota)
+			return
+		}
+		if !slices.ContainsFunc(ids, func(id int64) bool { return counts[id] < w.AccountVoiceSoftLimit }) {
+			o.reject(c, service.ErrVoiceCapacity)
+			return
+		}
+		if o.quote {
+			showQuote(used)
+			return
+		}
+		key, err := gw.apiKeyService.AudioWalletIdentity(ctx, o.user, g)
+		if err != nil {
+			o.reject(c, err)
+			return
+		}
+		op := o.key.OperationID()
+		aid, err := o.voices.ReserveVoice(ctx, service.VoiceSlot{UserID: o.user.ID, LedgerID: key.ID, Wallet: w, MaxCustomVoices: limit, Operation: op, PublicID: public, Model: v.Model, Name: v.Name, Language: v.Language, EligibleIDs: ids, SettlementCost: amt})
+		if err != nil {
+			o.reject(c, err)
+			return
+		}
+		idx := slices.IndexFunc(pool, func(a *service.Account) bool { return a.ID == aid })
+		if idx < 0 {
+			o.pendingVoice(c, public)
+			return
+		}
+		a := pool[idx]
+		result, status, _, err := gw.gatewayService.EnrollDashScopeVoice(ctx, a, service.DashScopeVoiceEnrollRequest{TargetModel: v.Model, PreferredName: service.BuildDashScopePreferredName(o.user.ID, v.Name), AudioDataURI: v.Sample, Language: v.Language, Text: v.Text})
+		finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+		defer cancel()
+		if err != nil && status >= 400 && status < 500 && status != 408 {
+			if e := o.voices.TransitionVoice(finish, o.user.ID, op, "pending", "failed", ""); e == nil {
+				o.reject(c, infra.New(422, "VOICE_ENROLL_REJECTED", "Provider rejected enrollment"))
+				return
+			}
+		}
+		upstream := ""
+		if err == nil && result != nil {
+			upstream = result.UpstreamVoiceID
+		}
+		if e := o.voices.TransitionVoice(finish, o.user.ID, op, "pending", "pending_reconcile", upstream); e != nil || upstream == "" {
+			o.pendingVoice(c, public)
+			return
+		}
+		if gw.gatewayService.BillVoiceEnrollment(finish, key, a, op, amt, currency) != nil || o.voices.TransitionVoice(finish, o.user.ID, op, "pending_reconcile", "ready", upstream) != nil {
+			o.pendingVoice(c, public)
+			return
+		}
+		o.finish(c, "completed", 201, response.Response{Message: "success", Data: gin.H{"voice_id": public, "public_id": public, "name": v.Name, "target_model": v.Model, "status": "ready", "operation_id": op, "enrollment_cost": w.VoiceEnrollmentPrice, "enrollment_currency": w.VoiceEnrollmentCurrency}}, public, true)
+	}
+}
+
+func (h *CLIOAuthHandler) CLIDeleteVoice(gw *OpenAIGatewayHandler) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		p := middleware.GetCLIPrincipal(c)
+		store, ok := h.oauth.PaidStore().(service.VoiceEnrollmentStore)
+		if !ok || p == nil || gw.customVoiceService == nil {
+			response.ErrorFrom(c, service.ErrAudioWalletUnavailable)
+			return
+		}
+		ctx := c.Request.Context()
+		v, e := gw.customVoiceService.GetForUser(ctx, p.User.ID, c.Param("voice_id"))
+		if errors.Is(e, service.ErrCustomVoiceNotFound) {
+			response.NotFound(c, "Voice not found")
+			return
+		}
+		if response.ErrorFrom(c, e) {
+			return
+		}
+		if v.Status != "ready" {
+			middleware.AbortWithError(c, 409, "VOICE_ENROLL_PENDING_RECONCILE", "Cannot delete an unsettled voice")
+			return
+		}
+		erased, e := gw.eraseBoundVoice(ctx, v)
+		if response.ErrorFrom(c, e) {
+			return
+		}
+		if response.ErrorFrom(c, store.DisableVoice(ctx, p.User.ID, v.PublicID, erased)) {
+			return
+		}
+		status := "disabled_locally"
+		if erased {
+			status = "deleted"
+		}
+		response.Success(c, gin.H{"deleted": true, "upstream_erased": erased, "status": status})
+	}
+}
+
+// A false result never claims erasure: the provider might still hold the voice.
+func (gw *OpenAIGatewayHandler) eraseBoundVoice(ctx context.Context, v *service.UserCustomVoice) (bool, error) {
+	a, e := gw.gatewayService.GetAccountByID(ctx, v.AccountID)
+	if e != nil && !errors.Is(e, service.ErrAccountNotFound) {
+		return false, e
+	}
+	erased := false
+	if a != nil && a.IsSchedulable() {
+		switch v.Provider {
+		case service.CustomVoiceProviderDashScope:
+			erased = gw.gatewayService.DeleteDashScopeVoice(ctx, a, v.UpstreamVoiceID) == nil
+		case service.CustomVoiceProviderGrok:
+			erased = gw.gatewayService.DeleteGrokCustomVoice(ctx, a, v.UpstreamVoiceID) == nil
+		}
+	}
+	return erased, nil
+}

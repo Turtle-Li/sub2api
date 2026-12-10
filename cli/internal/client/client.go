@@ -1,0 +1,358 @@
+package client
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/cli/internal/auth"
+)
+
+// APIError captures structured errors returned by Sub2 CLI endpoints.
+type APIError struct {
+	StatusCode  int    `json:"status_code"`
+	Code        string `json:"code,omitempty"`
+	Message     string `json:"message"`
+	RetryAfter  int    `json:"retry_after,omitempty"`
+	RetryPolicy string `json:"retry_policy,omitempty"`
+	OperationID string `json:"operation_id,omitempty"`
+	ResourceID  string `json:"resource_id,omitempty"`
+}
+
+func (e *APIError) Error() string {
+	if e.Code != "" {
+		return fmt.Sprintf("HTTP %d [%s]: %s", e.StatusCode, e.Code, e.Message)
+	}
+	return fmt.Sprintf("HTTP %d: %s", e.StatusCode, e.Message)
+}
+
+// Client calls /api/v1/cli/v1/* endpoints using rotating CLI OAuth credentials.
+type Client struct {
+	Auth       *auth.Authenticator
+	Profile    string
+	HTTPClient *http.Client
+}
+
+// New creates a CLI API client for the given profile.
+func New(authenticator *auth.Authenticator, profile string) *Client {
+	return &Client{
+		Auth:    authenticator,
+		Profile: profile,
+		HTTPClient: &http.Client{
+			Timeout: 60 * time.Second,
+			// Never auto-follow redirects with our Bearer header attached.
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+	}
+}
+
+func (c *Client) httpClient() *http.Client {
+	if c.HTTPClient != nil {
+		return c.HTTPClient
+	}
+	return &http.Client{
+		Timeout: 60 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+// RequestOptions configures an authenticated CLI API call.
+type RequestOptions struct {
+	Method         string
+	Path           string
+	Query          url.Values
+	Body           []byte
+	ContentType    string
+	IdempotencyKey string
+}
+
+// DoJSON sends an authenticated JSON request to /api/v1/cli/v1<path> and returns
+// the raw response JSON (unwrapping `{"code":0,"data":...}` when present).
+func (c *Client) DoJSON(ctx context.Context, opts RequestOptions) (json.RawMessage, http.Header, error) {
+	resp, body, err := c.doAuthenticated(ctx, opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, resp.Header, parseAPIError(resp.StatusCode, resp.Header, body)
+	}
+	return unwrapEnvelope(body), resp.Header, nil
+}
+
+// DoRaw sends an authenticated request and returns raw response bytes + headers
+// (for binary endpoints such as TTS synthesis).
+func (c *Client) DoRaw(ctx context.Context, opts RequestOptions) ([]byte, http.Header, error) {
+	resp, body, err := c.doAuthenticated(ctx, opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, resp.Header, parseAPIError(resp.StatusCode, resp.Header, body)
+	}
+	return body, resp.Header, nil
+}
+
+// DownloadAuthenticated downloads a binary artifact from an authenticated CLI API path
+// into outPath. If the server responds with a 302/307 redirect (e.g., short-lived signed COS URL),
+// it fetches the redirect target WITHOUT forwarding any Authorization header and refuses further redirects.
+func (c *Client) DownloadAuthenticated(ctx context.Context, path string, query url.Values, outPath string) (int64, string, error) {
+	resp, body, err := c.doAuthenticated(ctx, RequestOptions{
+		Method: http.MethodGet,
+		Path:   path,
+		Query:  query,
+	})
+	if err != nil {
+		return 0, "", err
+	}
+	if resp.StatusCode == http.StatusFound || resp.StatusCode == http.StatusTemporaryRedirect || resp.StatusCode == http.StatusSeeOther {
+		loc := strings.TrimSpace(resp.Header.Get("Location"))
+		if loc == "" {
+			return 0, "", errors.New("redirect response missing Location header")
+		}
+		return c.DownloadExternalSignedURL(ctx, loc, outPath)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return 0, "", parseAPIError(resp.StatusCode, resp.Header, body)
+	}
+	n, err := writeFileAtomic(outPath, bytes.NewReader(body))
+	if err != nil {
+		return 0, "", err
+	}
+	return n, resp.Header.Get("Content-Type"), nil
+}
+
+// DownloadExternalSignedURL downloads a signed object URL (such as private COS)
+// without sending any Sub2 Authorization header and rejecting HTTP redirects.
+func (c *Client) DownloadExternalSignedURL(ctx context.Context, targetURL string, outPath string) (int64, string, error) {
+	parsed, err := url.Parse(strings.TrimSpace(targetURL))
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
+		return 0, "", errors.New("invalid signed download URL")
+	}
+	extClient := &http.Client{
+		Timeout: 5 * time.Minute,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return errors.New("redirects are forbidden for signed external downloads")
+		},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return 0, "", err
+	}
+	resp, err := extClient.Do(req)
+	if err != nil {
+		return 0, "", fmt.Errorf("download external object: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return 0, "", &APIError{
+			StatusCode: resp.StatusCode,
+			Code:       "EXTERNAL_DOWNLOAD_FAILED",
+			Message:    strings.TrimSpace(string(snippet)),
+		}
+	}
+	n, err := writeFileAtomic(outPath, resp.Body)
+	if err != nil {
+		return 0, "", err
+	}
+	return n, resp.Header.Get("Content-Type"), nil
+}
+
+func (c *Client) doAuthenticated(ctx context.Context, opts RequestOptions) (*http.Response, []byte, error) {
+	creds, err := c.Auth.EnsureAccessToken(ctx, c.Profile, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	resp, body, err := c.execOnce(ctx, creds, opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		// One serialized force-refresh attempt if the access token expired mid-flight.
+		refreshed, refreshErr := c.Auth.EnsureAccessToken(ctx, c.Profile, true)
+		if refreshErr != nil {
+			return resp, body, nil
+		}
+		return c.execOnce(ctx, refreshed, opts)
+	}
+	return resp, body, nil
+}
+
+func (c *Client) execOnce(ctx context.Context, creds auth.ProfileCredentials, opts RequestOptions) (*http.Response, []byte, error) {
+	method := opts.Method
+	if method == "" {
+		method = http.MethodGet
+	}
+	fullURL := auth.NormalizeBaseURL(creds.BaseURL) + "/api/v1/cli/v1" + opts.Path
+	if len(opts.Query) > 0 {
+		fullURL += "?" + opts.Query.Encode()
+	}
+	var bodyReader io.Reader
+	if len(opts.Body) > 0 {
+		bodyReader = bytes.NewReader(opts.Body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, fullURL, bodyReader)
+	if err != nil {
+		return nil, nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+creds.AccessToken)
+	req.Header.Set("Accept", "application/json")
+	if opts.ContentType != "" {
+		req.Header.Set("Content-Type", opts.ContentType)
+	} else if len(opts.Body) > 0 {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if strings.TrimSpace(opts.IdempotencyKey) != "" {
+		req.Header.Set("Idempotency-Key", strings.TrimSpace(opts.IdempotencyKey))
+	}
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	// Cap in-memory reads for JSON / direct artifacts at 256 MiB.
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 256<<20))
+	if err != nil {
+		return nil, nil, err
+	}
+	return resp, raw, nil
+}
+
+func unwrapEnvelope(raw []byte) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return json.RawMessage(`{}`)
+	}
+	var env struct {
+		Code *int            `json:"code"`
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(trimmed, &env); err == nil && env.Code != nil && *env.Code == 0 && len(env.Data) > 0 {
+		return env.Data
+	}
+	return json.RawMessage(trimmed)
+}
+
+func parseAPIError(status int, header http.Header, body []byte) *APIError {
+	apiErr := &APIError{
+		StatusCode: status,
+		Message:    http.StatusText(status),
+	}
+	if ra := strings.TrimSpace(header.Get("Retry-After")); ra != "" {
+		if secs, err := strconv.Atoi(ra); err == nil && secs > 0 {
+			apiErr.RetryAfter = secs
+		}
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(body, &parsed); err == nil {
+		if code, ok := parsed["reason"].(string); ok && code != "" {
+			apiErr.Code = code
+		} else if code, ok := parsed["code"].(string); ok && code != "" {
+			apiErr.Code = code
+		} else if errObj, ok := parsed["error"].(map[string]any); ok {
+			if t, ok := errObj["type"].(string); ok && t != "" {
+				apiErr.Code = t
+			}
+			if c, ok := errObj["code"].(string); ok && c != "" {
+				apiErr.Code = c
+			}
+			if m, ok := errObj["message"].(string); ok && m != "" {
+				apiErr.Message = m
+			}
+		} else if errStr, ok := parsed["error"].(string); ok && errStr != "" {
+			apiErr.Code = errStr
+		}
+		if msg, ok := parsed["message"].(string); ok && msg != "" {
+			apiErr.Message = msg
+		}
+		if desc, ok := parsed["error_description"].(string); ok && desc != "" {
+			apiErr.Message = desc
+		}
+		if rp, ok := parsed["retry_policy"].(string); ok && rp != "" {
+			apiErr.RetryPolicy = rp
+		}
+		if opID, ok := parsed["operation_id"].(string); ok && opID != "" {
+			apiErr.OperationID = opID
+		}
+		if resID, ok := parsed["resource_id"].(string); ok && resID != "" {
+			apiErr.ResourceID = resID
+		}
+		if meta, ok := parsed["metadata"].(map[string]any); ok {
+			if apiErr.RetryPolicy == "" {
+				if rp, ok := meta["retry_policy"].(string); ok && rp != "" {
+					apiErr.RetryPolicy = rp
+				}
+			}
+			if apiErr.OperationID == "" {
+				if opID, ok := meta["operation_id"].(string); ok && opID != "" {
+					apiErr.OperationID = opID
+				}
+			}
+			if apiErr.ResourceID == "" {
+				if resID, ok := meta["resource_id"].(string); ok && resID != "" {
+					apiErr.ResourceID = resID
+				}
+			}
+		}
+	} else if s := strings.TrimSpace(string(body)); s != "" {
+		apiErr.Message = s
+	}
+	if apiErr.RetryPolicy == "" {
+		switch {
+		case status == http.StatusTooManyRequests:
+			apiErr.RetryPolicy = "retry_after_delay"
+		case status == http.StatusConflict:
+			apiErr.RetryPolicy = "do_not_retry"
+		case status >= 500:
+			apiErr.RetryPolicy = "poll_only"
+		default:
+			apiErr.RetryPolicy = "do_not_retry"
+		}
+	}
+	return apiErr
+}
+
+func writeFileAtomic(outPath string, r io.Reader) (int64, error) {
+	dir := filepath.Dir(outPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return 0, fmt.Errorf("create output directory: %w", err)
+	}
+	tmp, err := os.CreateTemp(dir, ".sub2-dl-*.tmp")
+	if err != nil {
+		return 0, fmt.Errorf("create temp download file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	n, err := io.Copy(tmp, r)
+	if err != nil {
+		_ = tmp.Close()
+		return 0, fmt.Errorf("write download file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return 0, err
+	}
+	if err := os.Rename(tmpPath, outPath); err != nil {
+		return 0, err
+	}
+	cleanup = false
+	return n, nil
+}

@@ -8,6 +8,7 @@ export interface MembershipTierInfo {
   benefit_note: string
   media_storage_quota_mb?: number | null
   media_retention_days?: number | null
+  max_custom_voices?: number | null
 }
 
 export interface MembershipTier extends MembershipTierInfo { required_recharge: number | null }

@@ -62,13 +62,23 @@ func (c *UsageBillingCommand) Normalize() {
 		return
 	}
 	c.RequestID = strings.TrimSpace(c.RequestID)
-	c.DisallowBonusBalance = c.DisallowBonusBalance || c.VideoCount > 0
+	c.DisallowBonusBalance = c.DisallowBonusBalance || c.VideoCount > 0 || permanentMediaType(c.MediaType)
 	if strings.TrimSpace(c.RequestFingerprint) == "" {
 		c.RequestFingerprint = buildUsageBillingFingerprint(c)
 	}
 	// 量化必须在指纹计算之后：指纹是请求幂等键，保持由原始金额派生可以避免
 	// 升级前后同一 request_id 的重试算出不同指纹而被判为 fingerprint conflict。
 	c.quantizeMonetaryFields()
+}
+
+func permanentMediaType(media string) bool {
+	// Unclassified legacy token rows have an empty media type. An explicit
+	// new media kind must opt into bonus funding, never inherit it by default.
+	switch strings.ToLower(strings.TrimSpace(media)) {
+	case "", "text", "token", "llm", "image":
+		return false
+	}
+	return true
 }
 
 // UsageBillingMonetaryScale 是所有计费金额的规范小数位数，

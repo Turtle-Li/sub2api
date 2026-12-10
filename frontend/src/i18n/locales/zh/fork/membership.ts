@@ -34,11 +34,12 @@ export default {
   editorTitle: '等级规则', editorIntro: '用户只能看到自己的当前等级和紧接着的下一级。完整的等级、门槛和说明只在这里显示。',
   assignUser: '给用户指定等级', testMine: '测试我的等级',
   tiers: '会员等级', level: '等级', displayName: '名称', threshold: '累计充值门槛', benefitNote: '用户可见说明',
-  mediaStorageQuota: '云盘上限 (MB)', mediaRetentionDays: '保留天数',
+  mediaStorageQuota: '云盘上限 (MB)', mediaRetentionDays: '保留天数', maxCustomVoices: '声纹上限',
   registration: '注册即得', notOpen: '不开放', notSet: '未设置',
   ruleThreshold: '门槛按累计充值计算，须逐级递增；留空表示该等级不开放自动升级。修改后已有用户会按新门槛重新定级，可能升也可能降。',
   ruleConcurrency: '参考并发只用于展示，不会修改任何账户的实际并发。',
   ruleCloud: '云盘上限与保留天数作用于生图与生视频作品。超过保留天数或超出云盘上限后，系统将从最早的作品开始自动清理，不阻断新作品生成。',
+  ruleCustomVoices: '声纹上限控制单用户可同时持有的自定义声纹数量（0–20，留空按默认梯度：Lv.0–1 为 1 个，Lv.2–3 为 2 个，Lv.4 为 3 个，Lv.5 为 4 个，Lv.6 为 5 个）。',
   ruleNote: '说明只写已经提供的内容，填写文字不会自动开通任何权限。',
   unsaved: '已修改', draftCount: '{n} 个等级有未发布的修改', noChanges: '没有未发布的修改', published: '会员规则已发布。',
   review: '检查并发布', publish: '确认发布', discardDraft: '撤销修改',
@@ -50,6 +51,7 @@ export default {
   concurrencyError: 'Lv.{level}：参考并发须为 1 至 10000 的整数，或留空。',
   storageQuotaError: 'Lv.{level}：云盘上限须为 50 至 1048576 的整数（MB），或留空使用默认值。',
   retentionDaysError: 'Lv.{level}：保留天数须为 1 至 3650 的整数，或留空使用默认值。',
+  customVoicesError: 'Lv.{level}：声纹上限须为 0 至 20 的整数，或留空使用默认值。',
   nameError: 'Lv.{level}：名称最多 32 个字符。', noteError: 'Lv.{level}：说明最多 160 个字符。',
 
   // User shell (header): own tier only

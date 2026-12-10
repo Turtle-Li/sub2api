@@ -414,6 +414,11 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		modelName = channelMapping.MappedModel
 	}
 
+	audioFunding := action != "countTokens" && geminiAudioOutput(body, urlModel, reqModel, modelName)
+	if audioFunding {
+		c.Request = c.Request.WithContext(service.WithPermanentMediaFunding(c.Request.Context()))
+	}
+
 	// 引用显式缓存的请求只能发往持有该缓存的账号，且不参与会话粘性与换号。
 	cachedContentBinding, body, ok := h.resolveGeminiCachedContentBinding(c, reqLog, apiKey, modelName, body)
 	if !ok {
@@ -838,6 +843,9 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		// 长上下文阶梯由目录数据驱动，统一在计费路径内生效，入口无需声明。
 		channelUsageFields := clientRequestedUsageFields(c, channelMapping, reqModel, result.UpstreamModel)
 		h.submitUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
+			if audioFunding {
+				ctx = service.WithPermanentMediaFunding(ctx)
+			}
 			if err := h.gatewayService.RecordUsage(ctx, &service.RecordUsageInput{
 				Result:             result,
 				QuotaPlatform:      quotaPlatform,

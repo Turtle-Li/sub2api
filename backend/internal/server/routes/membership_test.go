@@ -190,4 +190,11 @@ func TestMembershipHTTPBoundaries(t *testing.T) {
 	}
 	require.Contains(t, request("PUT", catalogPath, body, 200), `"revision":2`)
 	request("PUT", catalogPath, body, 409)
+	// Legacy editors omit the new field; explicit JSON null restores the default.
+	current := func() string { b, e := json.Marshal(store.catalog); require.NoError(t, e); return string(b) }
+	request("PUT", catalogPath, strings.Replace(current(), `"max_custom_voices":null`, `"max_custom_voices":0`, 1), 200)
+	request("PUT", catalogPath, strings.Replace(current(), `,"max_custom_voices":0`, "", 1), 200)
+	require.Equal(t, &zero, store.catalog.Tiers[0].MaxCustomVoices)
+	request("PUT", catalogPath, strings.Replace(current(), `"max_custom_voices":0`, `"max_custom_voices":null`, 1), 200)
+	require.Nil(t, store.catalog.Tiers[0].MaxCustomVoices)
 }

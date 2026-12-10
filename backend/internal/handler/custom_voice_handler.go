@@ -235,6 +235,7 @@ func (h *OpenAIGatewayHandler) resolveCustomVoiceTargetPlatform(c *gin.Context, 
 // persists ownership bound to both user_id (user account) and account_id
 // (upstream provider account) for strict multi-tenant isolation.
 func (h *OpenAIGatewayHandler) CustomVoicesCreate(c *gin.Context) {
+	c.Request = c.Request.WithContext(service.WithPermanentMediaFunding(c.Request.Context()))
 	apiKey, ok := middleware2.GetAPIKeyFromContext(c)
 	if !ok || apiKey == nil || apiKey.Group == nil {
 		h.errorResponse(c, http.StatusUnauthorized, "authentication_error", "Invalid API key")
@@ -390,10 +391,7 @@ func (h *OpenAIGatewayHandler) createDashScopeIsolatedCustomVoice(
 		lastStatus = status
 		lastBody = respBody
 		lastErr = err
-		if status >= 500 || status == http.StatusTooManyRequests {
-			failed[account.ID] = struct{}{}
-			continue
-		}
+		// Creation may have succeeded despite a lost response. Never submit it again.
 		break
 	}
 
@@ -506,10 +504,7 @@ func (h *OpenAIGatewayHandler) createGrokIsolatedCustomVoice(
 			selectedAccount = account
 			break
 		}
-		if err != nil || status >= 500 || status == http.StatusTooManyRequests {
-			failed[account.ID] = struct{}{}
-			continue
-		}
+		// No replay after a potentially committed upstream creation.
 		break
 	}
 
@@ -792,6 +787,23 @@ func (h *OpenAIGatewayHandler) deleteOwnedCustomVoice(ctx context.Context, userI
 		return nil, http.StatusInternalServerError, "Failed to load custom voice"
 	}
 
+	if voice.Status != "ready" {
+		return nil, http.StatusConflict, "Voice enrollment has not settled"
+	}
+	if voice.WalletEnrollment {
+		erased, e := h.eraseBoundVoice(ctx, voice)
+		if e != nil {
+			return nil, 503, "Bound account lookup unavailable"
+		}
+		if e = h.customVoiceService.DisableWalletVoice(ctx, userID, voice.PublicID, erased); e != nil {
+			return nil, 503, "Failed to save voice deletion"
+		}
+		voice.Status = "disabled_locally"
+		if erased {
+			voice.Status = "deleted"
+		}
+		return voice, 200, ""
+	}
 	if h.gatewayService != nil && voice.AccountID > 0 {
 		if account, accErr := h.gatewayService.GetAccountByID(ctx, voice.AccountID); accErr == nil && account != nil {
 			var upstreamErr error

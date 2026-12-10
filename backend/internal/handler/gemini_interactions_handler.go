@@ -193,6 +193,14 @@ func (h *GatewayHandler) executeGeminiInteraction(
 	}
 
 	subscription, _ := middleware.GetSubscriptionFromContext(c)
+	audioFunding := !nativePassthrough || strings.Contains(strings.ToLower(modelName), "tts") || strings.Contains(strings.ToLower(reqModel), "tts")
+	audioFunding = audioFunding || strings.EqualFold(gjson.GetBytes(interactionBody, "response_format.type").String(), "audio")
+	for _, modality := range gjson.GetBytes(interactionBody, "response_modalities").Array() {
+		audioFunding = audioFunding || strings.EqualFold(modality.String(), "audio")
+	}
+	if audioFunding {
+		c.Request = c.Request.WithContext(service.WithPermanentMediaFunding(c.Request.Context()))
+	}
 	geminiConcurrency := NewConcurrencyHelper(h.concurrencyHelper.concurrencyService, SSEPingFormatNone, 0)
 	streamStarted := false
 	if h.errorPassthroughService != nil {
@@ -243,7 +251,12 @@ func (h *GatewayHandler) executeGeminiInteraction(
 	fs := NewFailoverState(h.maxAccountSwitchesGemini, false)
 	for {
 		selectionCtx := service.WithNativeGeminiAccountSelection(c.Request.Context())
-		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(selectionCtx, apiKey.GroupID, "", modelName, fs.FailedAccountIDs, "", int64(0))
+		var selection *service.AccountSelectionResult
+		if wallet := cliSpeech(c); wallet != nil {
+			selection, err = wallet.pick(c, fs.FailedAccountIDs, 0, modelName)
+		} else {
+			selection, err = h.gatewayService.SelectAccountWithLoadAwareness(selectionCtx, apiKey.GroupID, "", modelName, fs.FailedAccountIDs, "", int64(0))
+		}
 		if err != nil {
 			if failoverClientGone(c) {
 				return
@@ -329,6 +342,10 @@ func (h *GatewayHandler) executeGeminiInteraction(
 		if err != nil {
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
+				if cliSpeech(c) != nil {
+					writeOpenAISpeechFailoverError(c, failoverErr)
+					return
+				}
 				switch fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr) {
 				case FailoverContinue:
 					continue
@@ -379,6 +396,10 @@ func (h *GatewayHandler) executeGeminiInteraction(
 			}
 		}
 
+		if wallet := cliSpeech(c); wallet != nil {
+			wallet.settle(c, account, wallet.priceModel, nil)
+			return
+		}
 		userAgent := c.GetHeader("User-Agent")
 		clientIP := ip.GetClientIP(c)
 		requestPayloadHash := service.HashUsageRequestPayload(interactionBody)
@@ -391,6 +412,9 @@ func (h *GatewayHandler) executeGeminiInteraction(
 
 		channelUsageFields := clientRequestedUsageFields(c, channelMapping, reqModel, forwardResult.UpstreamModel)
 		h.submitUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
+			if audioFunding || res.AudioInfo != nil {
+				ctx = service.WithPermanentMediaFunding(ctx)
+			}
 			if err := h.gatewayService.RecordUsage(ctx, &service.RecordUsageInput{
 				Result:             forwardResult,
 				QuotaPlatform:      quotaPlatform,
@@ -471,4 +495,30 @@ func extractGeminiTTSUpstreamErrorMessage(body []byte) string {
 		return trimmed[:512]
 	}
 	return trimmed
+}
+
+// Native generateContent accepts both proto-JSON spellings and ordinal 3
+// (AUDIO). Inspect output configuration only, not audio supplied as input.
+func geminiAudioOutput(body []byte, models ...string) bool {
+	for _, model := range models {
+		if service.IsAudioWalletTTSModel(model) {
+			return true
+		}
+	}
+	found := false
+	gjson.ParseBytes(body).ForEach(func(k, cfg gjson.Result) bool {
+		if k.Str == "generationConfig" || k.Str == "generation_config" {
+			cfg.ForEach(func(k, v gjson.Result) bool {
+				if k.Str == "responseModalities" || k.Str == "response_modalities" {
+					v.ForEach(func(_, m gjson.Result) bool {
+						found = strings.EqualFold(strings.TrimSpace(m.String()), "audio") || m.Type == gjson.Number && m.Num == 3
+						return !found
+					})
+				}
+				return !found
+			})
+		}
+		return !found
+	})
+	return found
 }

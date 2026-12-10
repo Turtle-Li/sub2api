@@ -353,6 +353,29 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/settings/cli',
+    name: 'CLIConnections',
+    component: () => import('@/views/user/CLIConnectionsView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'CLI Devices',
+      titleKey: 'cli.title',
+      descriptionKey: 'cli.description'
+    }
+  },
+  {
+    path: '/oauth/cli/authorize',
+    name: 'CLIOAuthAuthorize',
+    component: () => import('@/views/auth/CLIOAuthAuthorizeView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'Authorize Sub2 Creative CLI',
+      titleKey: 'cli.consentTitle'
+    }
+  },
+  {
     path: '/membership', name: 'Membership', component: () => import('@/views/user/MembershipView.vue'),
     meta: { requiresAuth: true, requiresAdmin: false, title: 'Membership', titleKey: 'membership.center' }
   },

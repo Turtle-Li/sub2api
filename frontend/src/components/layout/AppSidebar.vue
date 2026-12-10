@@ -485,6 +485,10 @@ const MCPIcon = {
   render: () => h(Icon, { name: 'mcp' })
 }
 
+const CLITerminalIcon = {
+  render: () => h(Icon, { name: 'terminal' })
+}
+
 const BellIcon = {
   render: () =>
     h(
@@ -827,6 +831,7 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
     { path: '/rewards', label: t('rewards.nav.rewardsCenter'), icon: RewardsCheckinIcon, hideInSimpleMode: true },
     { path: '/games', label: t('rewards.nav.gamesHub'), icon: MiniGamesIcon, hideInSimpleMode: true },
     { path: '/profile', label: t('nav.profile'), icon: UserIcon },
+    { path: '/settings/cli', label: t('cli.title'), icon: CLITerminalIcon },
     { path: '/settings/mcp', label: t('mcp.title'), icon: MCPIcon, featureFlag: flagMCP },
     ...customMenuItemsForUser.value.map((item): NavItem => ({
       path: `/custom/${item.id}`,

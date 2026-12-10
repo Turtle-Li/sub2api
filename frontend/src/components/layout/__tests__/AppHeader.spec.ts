@@ -2,6 +2,8 @@ import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/te
 import { createPinia } from 'pinia'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createI18n } from 'vue-i18n'
+import enCli from '@/i18n/locales/en/fork/cli'
+import zhCli from '@/i18n/locales/zh/fork/cli'
 import enMembership from '@/i18n/locales/en/fork/membership'
 import zhMembership from '@/i18n/locales/zh/fork/membership'
 import enRewards from '@/i18n/locales/en/fork/rewards'
@@ -112,6 +114,7 @@ const makeI18n = (locale: 'zh' | 'en' = 'zh') =>
     locale,
     messages: {
       zh: {
+        cli: zhCli,
         membership: zhMembership,
         rewards: zhRewards,
         common: {
@@ -136,6 +139,7 @@ const makeI18n = (locale: 'zh' | 'en' = 'zh') =>
         onboarding: { restartTour: '重新引导' },
       },
       en: {
+        cli: enCli,
         membership: enMembership,
         rewards: enRewards,
         common: {
@@ -338,8 +342,9 @@ describe('AppHeader responsive width constraints and keyboard accessibility', ()
     // Top-bar secondary links stay hidden below sm so 320px keeps menu + bell + locale + subscription + avatar within viewport.
     const topStatus = wrapper.get('[data-test="header-channel-status"]')
     const topPlaza = wrapper.get('[data-test="header-model-plaza"]')
+    const topCli = wrapper.get('[data-test="header-ai-cli"]')
     const topDocs = wrapper.get('a[href="https://docs.example.test/guide"]')
-    for (const el of [topStatus, topPlaza, topDocs]) {
+    for (const el of [topStatus, topPlaza, topCli, topDocs]) {
       expect(el.classes()).toContain('hidden')
       expect(el.classes()).toContain('sm:flex')
       expect(el.classes()).toContain('whitespace-nowrap')
@@ -364,12 +369,15 @@ describe('AppHeader responsive width constraints and keyboard accessibility', ()
       const to = l.props('to') as { path?: string }
       return to?.path === '/model-plaza'
     })
+    const cliLink = mobileShortcuts.findAllComponents(RouterLinkStub).find((l) => l.props('to') === '/settings/cli')
     const docsLink = mobileShortcuts.get('[data-test="dropdown-docs-link"]')
 
     expect(statusLink?.exists()).toBe(true)
     expect(statusLink?.classes()).toContain('min-h-[40px]')
     expect(plazaLink?.exists()).toBe(true)
     expect(plazaLink?.classes()).toContain('min-h-[40px]')
+    expect(cliLink?.exists()).toBe(true)
+    expect(cliLink?.classes()).toContain('min-h-[40px]')
     expect(docsLink.attributes('href')).toBe('https://docs.example.test/guide')
     expect(docsLink.classes()).toContain('min-h-[40px]')
   })
@@ -406,6 +414,7 @@ describe('AppHeader responsive width constraints and keyboard accessibility', ()
     for (const selector of [
       '[data-test="header-channel-status"]',
       '[data-test="header-model-plaza"]',
+      '[data-test="header-ai-cli"]',
       'a[href="https://docs.example.test/guide"]',
     ]) {
       const el = wrapper.get(selector)

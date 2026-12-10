@@ -50,6 +50,10 @@ func canvasErr(c *gin.Context, err error) {
 		status = 404
 	case errors.Is(err, service.ErrCanvasConflict):
 		status = 409
+		if middleware.GetCLIPrincipal(c) != nil {
+			response.ErrorWithDetails(c, status, err.Error(), "CANVAS_REVISION_CONFLICT", nil)
+			return
+		}
 	case errors.Is(err, service.ErrCanvasLimit):
 		status = 422
 	case errors.Is(err, service.ErrCanvasAsset):

@@ -1,0 +1,96 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+type VoiceSlot struct {
+	MaxCustomVoices                            int // effective user entitlement at admission, not the wallet fallback
+	UserID, LedgerID                           int64
+	Wallet                                     AudioStudioWalletConfig
+	Operation, PublicID, Model, Name, Language string
+	EligibleIDs                                []int64
+	SettlementCost                             float64
+}
+
+func (s *CreativeCapabilityService) MaxCustomVoices(ctx context.Context, userID int64, w AudioStudioWalletConfig) (int, error) {
+	if s == nil || s.membership == nil {
+		return w.MaxVoicesPerUser, nil
+	}
+	m, err := s.membership.Get(ctx, userID)
+	if err != nil {
+		return 0, err
+	}
+	if m != nil {
+		for _, tier := range m.Tiers {
+			if tier.Level == m.Level {
+				if tier.MaxCustomVoices != nil {
+					return *tier.MaxCustomVoices, nil
+				}
+				return DefaultMaxCustomVoices(m.Level), nil
+			}
+		}
+	}
+	return 0, errors.New("current membership tier unavailable")
+}
+
+type VoiceEnrollmentStore interface {
+	VoiceCounts(context.Context, int64, []int64) (int, map[int64]int, error)
+	ReserveVoice(context.Context, VoiceSlot) (int64, error)
+	TransitionVoice(context.Context, int64, string, string, string, string) error
+	DisableVoice(context.Context, int64, string, bool) error
+}
+
+func (s *APIKeyService) AudioWalletIdentity(ctx context.Context, u *User, g *Group) (*APIKey, error) {
+	if s == nil || u == nil || u.ID <= 0 || g == nil || !g.IsActive() || g.SubscriptionType != SubscriptionTypeStandard || !u.CanBindGroup(g.ID, g.IsExclusive) {
+		return nil, ErrGroupNotAllowed
+	}
+	r, ok := s.apiKeyRepo.(interface {
+		EnsureAudioLedgerID(context.Context, int64, int64) (int64, error)
+	})
+	if !ok {
+		return nil, ErrAudioWalletUnavailable
+	}
+	id, err := r.EnsureAudioLedgerID(ctx, u.ID, g.ID)
+	if err != nil {
+		return nil, err
+	}
+	if id <= 0 {
+		return nil, ErrAudioWalletUnavailable
+	}
+	return &APIKey{ID: id, UserID: u.ID, User: u, GroupID: &g.ID, Group: g, Status: StatusActive}, nil
+}
+func (s *OpenAIGatewayService) EnrollmentSettlement(w AudioStudioWalletConfig) (float64, string, error) {
+	if s == nil || s.billingService == nil {
+		return 0, "", ErrAudioWalletUnavailable
+	}
+	p := s.billingService.currentCurrencyPolicy()
+	amount := w.VoiceEnrollmentPrice
+	if p.SettlementCurrency != w.VoiceEnrollmentCurrency {
+		if p.USDToCNYRate <= 0 {
+			return 0, "", ErrAudioWalletUnavailable
+		}
+		if p.SettlementCurrency == "CNY" {
+			amount *= p.USDToCNYRate
+		} else {
+			amount /= p.USDToCNYRate
+		}
+	}
+	return amount, p.SettlementCurrency, nil
+}
+func (s *OpenAIGatewayService) BillVoiceEnrollment(ctx context.Context, key *APIKey, a *Account, op string, amount float64, currency string) error {
+	if key == nil || key.ID <= 0 || key.User == nil || key.GroupID == nil || a == nil || a.ID <= 0 || op == "" || s.usageBillingRepo == nil || s.usageLogRepo == nil {
+		return errors.New("enrollment settlement unavailable")
+	}
+	mode := "voice_enrollment"
+	log := &UsageLog{UserID: key.UserID, GroupID: key.GroupID, APIKeyID: key.ID, AccountID: a.ID, RequestID: op, Model: mode, MediaType: &mode, BillingMode: &mode, Currency: currency, ActualCost: amount, TotalCost: amount, RateMultiplier: 1, CreatedAt: time.Now()}
+	cost := &CostBreakdown{ActualCost: amount, TotalCost: amount, BillingMode: mode, settlementCurrency: currency}
+	_, err := applyUsageBilling(WithPermanentMediaFunding(ctx), op, log, &postUsageBillingParams{APIKey: key, User: key.User, Account: a, Cost: cost, AccountRateMultiplier: a.BillingRateMultiplier(), Platform: a.Platform, DisallowBonusBalance: true}, s.billingDeps(), s.usageBillingRepo)
+	if err != nil {
+		return err
+	}
+	_, err = s.usageLogRepo.Create(ctx, log)
+	return err
+}

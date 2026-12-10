@@ -34,11 +34,12 @@ export default {
   editorTitle: 'Level rules', editorIntro: 'Users only see their current level and the one right after it. The full list of levels, thresholds and notes is shown only here.',
   assignUser: 'Assign a user’s level', testMine: 'Test my level',
   tiers: 'Membership levels', level: 'Level', displayName: 'Name', threshold: 'Recharge threshold', benefitNote: 'Note shown to users',
-  mediaStorageQuota: 'Cloud storage (MB)', mediaRetentionDays: 'Retention (days)',
+  mediaStorageQuota: 'Cloud storage (MB)', mediaRetentionDays: 'Retention (days)', maxCustomVoices: 'Voice limit',
   registration: 'On sign-up', notOpen: 'Closed', notSet: 'Not set',
   ruleThreshold: 'Thresholds use total recharged and must increase level by level. Leave blank to keep a level closed. Existing users are re-levelled under new thresholds and may move up or down.',
   ruleConcurrency: 'Reference concurrency is display-only and never changes any account’s actual concurrency.',
   ruleCloud: 'Cloud storage quota and retention apply across Image Studio and Video Studio. Items past retention or over quota are cleaned up oldest-first without blocking new creations.',
+  ruleCustomVoices: 'Voice limit caps how many active custom voices each user can hold (0–20; blank uses defaults: Lv.0–1 = 1, Lv.2–3 = 2, Lv.4 = 3, Lv.5 = 4, Lv.6 = 5).',
   ruleNote: 'Describe only what you already provide. The note does not grant any access.',
   unsaved: 'Edited', draftCount: '{n} level(s) with unpublished changes', noChanges: 'No unpublished changes', published: 'Membership rules published.',
   review: 'Review and publish', publish: 'Publish rules', discardDraft: 'Undo changes',
@@ -50,6 +51,7 @@ export default {
   concurrencyError: 'Lv.{level}: use a whole number from 1 to 10000, or leave blank.',
   storageQuotaError: 'Lv.{level}: use a whole number from 50 to 1048576 MB, or leave blank for default.',
   retentionDaysError: 'Lv.{level}: use a whole number from 1 to 3650 days, or leave blank for default.',
+  customVoicesError: 'Lv.{level}: use a whole number from 0 to 20, or leave blank for default.',
   nameError: 'Lv.{level}: use at most 32 characters for the name.', noteError: 'Lv.{level}: use at most 160 characters for the note.',
 
   // User shell (header): own tier only

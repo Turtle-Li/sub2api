@@ -1020,6 +1020,16 @@ func (s *BillingCacheService) CheckFundingEligibility(
 	// 简易模式：跳过所有计费检查。API key 额度窗口的显式开关在
 	// CheckRequestLimitsAfterFunding 里执行，那里才拿得到 apiKey。
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
+		// Simple deployments do not meter ordinary gateway calls. A bonus-only
+		// account still cannot use its promotional credit to qualify for media.
+		if RequiresPermanentMeteredBalance(ctx) && user != nil {
+			if s.userRepo != nil {
+				return s.checkBalanceEligibility(ctx, user.ID)
+			}
+			if user.BonusBalance > 0 && user.Balance <= 0 {
+				return ErrInsufficientBalance
+			}
+		}
 		return nil
 	}
 	if s.circuitBreaker != nil && !s.circuitBreaker.Allow() {
@@ -1863,7 +1873,7 @@ func (s *BillingCacheService) HasUserPlatformQuotaLimit(ctx context.Context, use
 	return entry.DailyLimitUSD != nil || entry.WeeklyLimitUSD != nil || entry.MonthlyLimitUSD != nil
 }
 
-// RequiresPermanentMeteredBalance reports an explicitly video-scoped request.
+// RequiresPermanentMeteredBalance reports an explicitly permanent-credit-only media request.
 func RequiresPermanentMeteredBalance(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(permanentMediaFundingKey{}) == true
 }
@@ -1878,6 +1888,9 @@ func WithPermanentMediaFunding(ctx context.Context) context.Context {
 func (s *BillingCacheService) fundingBalance(ctx context.Context, uid int64) (float64, error) {
 	if !RequiresPermanentMeteredBalance(ctx) {
 		return s.GetUserBalance(ctx, uid)
+	}
+	if s.userRepo == nil {
+		return 0, ErrBillingServiceUnavailable
 	}
 	if repo, ok := s.userRepo.(interface {
 		GetPermanentBalance(context.Context, int64) (float64, error)

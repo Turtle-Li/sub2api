@@ -1,0 +1,139 @@
+package routes
+
+import (
+	"context"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/handler"
+	ratelimit "github.com/Wei-Shaw/sub2api/internal/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/useraccess"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
+)
+
+func RegisterCLIRoutes(r *gin.Engine, v1 *gin.RouterGroup, h *handler.Handlers, audit middleware.AuditLogMiddleware, settings *service.SettingService, limiter *middleware.PanelRateLimiter, keys *service.APIKeyService, subs *service.SubscriptionService, cfg *config.Config, rdb *redis.Client) {
+	if h.CLIOAuth == nil {
+		return
+	}
+	publicLimit := func(c *gin.Context) { c.AbortWithStatusJSON(503, gin.H{"error": "temporarily_unavailable"}) }
+	if rdb != nil {
+		publicLimit = ratelimit.NewRateLimiter(rdb).LimitWithOptions("cli-oauth", 60, time.Minute, ratelimit.RateLimitOptions{FailureMode: ratelimit.RateLimitFailClose, IPv6PrefixBits: 64})
+	}
+	r.GET("/cli/skill.md", publicLimit, h.CLIOAuth.Skill)
+	v1.GET("/cli/skill.md", publicLimit, h.CLIOAuth.Skill)
+	oauth := v1.Group("/cli/oauth", publicLimit)
+	oauth.GET("/metadata", h.CLIOAuth.Metadata)
+	oauth.POST("/token", h.CLIOAuth.Token)
+	oauth.POST("/revoke", h.CLIOAuth.RevokeToken)
+	var blocked func(context.Context) (bool, error)
+	if settings != nil {
+		blocked = settings.MachineBackendModeEnabled
+	}
+	if rdb == nil {
+		limiter = nil
+	}
+	g := v1.Group("/cli/v1", middleware.CLIOAuthAuth(h.CLIOAuth.Service()), middleware.CLIBackendMode(blocked), limiter.CLI(), gin.HandlerFunc(audit))
+	registerCLIReadRoutes(g, h, settings, keys, subs, cfg)
+	registerCLIWriteRoutes(g, h, settings, limiter, cfg)
+}
+
+func registerCLIWriteRoutes(g *gin.RouterGroup, h *handler.Handlers, settings *service.SettingService, limiter *middleware.PanelRateLimiter, cfg *config.Config) {
+	board := h.CreativeCanvas
+	c := g.Group("/canvases", middleware.RequireCLIScope(useraccess.CanvasWrite))
+	c.POST("", board.Create)
+	c.PUT("/:id", board.Put)
+	c.POST("/:id/duplicate", board.Duplicate)
+	c.POST("/:id/storyboard", board.ApplyStoryboard)
+	c.POST("/:id/director/patch", board.ApplyDirectorPatch)
+	c.POST("/:id/nodes/:node/attempts", board.Bind)
+	g.DELETE("/canvases/:id", middleware.RequireCLIScope(useraccess.CanvasDelete), board.Delete)
+	image := h.BatchImage
+	video := h.OpenAIGateway
+	policy := handler.MediaStudioPolicyRoutes(settings)
+	store := h.CLIOAuth.Service().PaidStore()
+	limit := int64(512 << 20)
+	imageLimit := int64(24 << 20)
+	if cfg != nil {
+		if cfg.Gateway.RequestBodyMemoryBudgetBytes > 0 {
+			limit = min(limit, cfg.Gateway.RequestBodyMemoryBudgetBytes)
+		}
+		if cfg.Gateway.MaxBodySize > 0 {
+			imageLimit = cfg.Gateway.MaxBodySize
+		}
+	}
+	budget := httputil.NewBodyMemoryBudget(limit)
+	if h.CanvasExport != nil {
+		c.POST("/overlays", middleware.RequestBodyLimit(6<<20, budget), h.CanvasExport.UploadOverlay)
+		c.POST("/:id/exports", middleware.RequestBodyLimit(256<<10, budget), h.CanvasExport.CreateExport)
+		g.DELETE("/canvases/overlays/:overlay_id", middleware.RequireCLIScope(useraccess.CanvasDelete), h.CanvasExport.DeleteOverlay)
+	}
+	if h.AudioStudio != nil {
+		c.POST("/audio/assets", middleware.RequestBodyLimit(21<<20, budget), h.AudioStudio.Upload)
+		g.DELETE("/canvases/audio/assets/:id", middleware.RequireCLIScope(useraccess.CanvasDelete), h.AudioStudio.DeleteAsset)
+	}
+	audio := g.Group("/audio/tts", middleware.RequireCLIScope(useraccess.AudioTTS), limiter.CLIPaid(), middleware.RequestBodyLimit(1<<20, budget))
+	audio.POST("/quote", h.CLIOAuth.CLITTS(video, h.Gateway, true))
+	audio.POST("", h.CLIOAuth.CLITTS(video, h.Gateway, false))
+	voices := g.Group("/voices", middleware.RequireCLIScope(useraccess.VoiceEnroll), limiter.CLIPaid(), middleware.RequestBodyLimit(16<<20, budget))
+	voices.POST("/enroll/quote", h.CLIOAuth.CLIEnroll(video, true))
+	voices.POST("", h.CLIOAuth.CLIEnroll(video, false))
+	voices.PATCH("/:voice_id", video.UserUpdateCustomVoice)
+	g.DELETE("/voices/:voice_id", middleware.RequireCLIScope(useraccess.VoiceDelete), limiter.CLIPaid(), h.CLIOAuth.CLIDeleteVoice(video))
+	i := g.Group("/image/jobs", middleware.RequireCLIScope(useraccess.ImageCreate))
+	v := g.Group("/video/jobs", middleware.RequireCLIScope(useraccess.VideoCreate))
+	i.POST("/:id/cancel", image.ImageStudioWalletSession(settings, false), image.Cancel)
+	for _, path := range []string{"/quote", ""} {
+		// No legacy API key fallback on CLI paid writes, even on a future dispatch regression.
+		bind := video.VideoStudioBind(func(c *gin.Context) {
+			middleware.AbortWithError(c, 403, "CLI_GROUP_NOT_DELEGABLE", "Wallet binding required")
+		})
+		i.POST(path, limiter.CLIPaid(), middleware.RequestBodyLimit(imageLimit, budget), handler.CLIPaidGate(store, "image:create", path != ""), image.ImageStudioWalletSession(settings, true), policy, image.CLIImagePreflight, handler.CLIDispatch(image.Submit))
+		v.POST(path, limiter.CLIPaid(), middleware.RequestBodyLimit(handler.VideoStudioBodyLimit, budget), handler.CLIPaidGate(store, "video:create", path != ""), policy, video.PrepareVideoStudioSubmit, bind, middleware.RequireGroupAssignment(settings, middleware.OpenAIErrorWriter), handler.CLIDispatch(video.VideoStudioSubmit))
+	}
+}
+func registerCLIReadRoutes(g *gin.RouterGroup, h *handler.Handlers, settings *service.SettingService, keys *service.APIKeyService, subs *service.SubscriptionService, cfg *config.Config) {
+	account := g.Group("", middleware.RequireCLIScope(useraccess.AccountRead))
+	account.GET("/me", h.CLIOAuth.Me)
+	account.GET("/capabilities", h.CLIOAuth.Capabilities)
+	c := g.Group("/canvases", middleware.RequireCLIScope(useraccess.CanvasRead))
+	c.GET("", h.CreativeCanvas.List)
+	c.GET("/:id", h.CreativeCanvas.Get)
+	c.GET("/director/capabilities", h.CreativeCanvas.DirectorCapabilities)
+	if h.CanvasExport != nil {
+		c.GET("/export-capabilities", h.CanvasExport.Capabilities)
+		c.GET("/overlays", h.CanvasExport.ListOverlays)
+		c.GET("/overlays/:overlay_id/content", h.CanvasExport.OverlayContent)
+		c.GET("/:id/exports", h.CanvasExport.ListExports)
+		c.GET("/:id/exports/:export_id", h.CanvasExport.GetExport)
+		c.GET("/:id/exports/:export_id/content", h.CanvasExport.ExportContent)
+	}
+	if h.AudioStudio != nil {
+		c.GET("/audio/assets", h.AudioStudio.ListAssets)
+		c.GET("/audio/assets/:id", h.AudioStudio.GetAsset)
+		c.GET("/audio/assets/:id/content", h.AudioStudio.AssetContent)
+		c.GET("/audio/presets/:preset_id/content", h.AudioStudio.PresetBGMContent)
+	}
+	b := h.BatchImage
+	i := g.Group("/image/jobs", middleware.RequireCLIScope(useraccess.ImageRead), b.ImageStudioWalletSession(settings, false))
+	i.GET("", b.List)
+	i.GET("/:id", b.Get)
+	i.GET("/:id/items", b.Items)
+	i.GET("/:id/result-files", b.ResultFiles)
+	i.GET("/:id/items/:custom_id/content", b.ItemContent)
+	i.GET("/:id/items/:custom_id/thumbnail", b.ItemThumbnail)
+	i.GET("/:id/download", b.Download)
+	gateway := h.OpenAIGateway
+	video := g.Group("/video/jobs", middleware.RequireCLIScope(useraccess.VideoRead))
+	video.GET("", gateway.VideoStudioList)
+	job := video.Group("/:id", gateway.PrepareVideoStudioRead, gateway.VideoStudioBind(middleware.OwnedSessionKeyAuth(keys, subs, cfg, handler.VideoStudioKeyID)), middleware.RequireGroupAssignment(settings, middleware.OpenAIErrorWriter))
+	job.GET("", gateway.VideoStudioGet)
+	job.GET("/poster", gateway.VideoStudioPoster)
+	job.GET("/content", gateway.VideoStudioContent)
+	voices := g.Group("/voices", middleware.RequireCLIScope(useraccess.VoiceRead))
+	voices.GET("", gateway.UserListCustomVoices)
+	voices.GET("/:voice_id", gateway.UserGetCustomVoice)
+}

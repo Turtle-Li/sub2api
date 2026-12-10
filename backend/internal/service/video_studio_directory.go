@@ -61,6 +61,12 @@ func (s *OpenAIGatewayService) freshStudioVideoRate(ctx context.Context, k *APIK
 
 // Read-only: a projected key here carries no credentials and never goes to dispatch.
 func (s *OpenAIGatewayService) VideoStudioDirectory(ctx context.Context, store VideoStudioStore, userID int64, agent *APIKey) ([]VideoStudioModel, error) {
+	return s.videoStudioDirectory(ctx, store, userID, agent, nil)
+}
+
+// A delegated directory excludes web-only groups before choosing the best quote
+// for each model; filtering the winning web quotes could hide a bindable route.
+func (s *OpenAIGatewayService) videoStudioDirectory(ctx context.Context, store VideoStudioStore, userID int64, agent *APIKey, delegate *User) ([]VideoStudioModel, error) {
 	var keyID, bound int64
 	if agent != nil {
 		if agent.ID <= 0 || agent.GroupID == nil || *agent.GroupID <= 0 || agent.Group == nil || agent.Group.ID != *agent.GroupID || agent.UserID != userID || agent.User == nil || agent.User.ID != userID || !agent.User.IsActive() || !agent.IsActive() || agent.IsExpired() || agent.IsQuotaExhausted() {
@@ -69,7 +75,7 @@ func (s *OpenAIGatewayService) VideoStudioDirectory(ctx context.Context, store V
 		keyID, bound = agent.ID, *agent.GroupID
 	}
 	var shared []int64
-	if agent == nil && s.cfg != nil && s.cfg.Gateway.VideoStudioShareConfiguredGroups {
+	if agent == nil && delegate == nil && s.cfg != nil && s.cfg.Gateway.VideoStudioShareConfiguredGroups {
 		g := s.cfg.Gateway
 		shared = []int64{g.VideoStudioUnifiedGroupID, g.VideoStudioMuseGroupID, g.VideoStudioH3GroupID, g.VideoStudioKlingGroupID}
 	}
@@ -80,6 +86,9 @@ func (s *OpenAIGatewayService) VideoStudioDirectory(ctx context.Context, store V
 	var wallets []videoCatalogueWallet
 	for _, row := range rows {
 		g := row.Group
+		if delegate != nil && !CanDelegateStudioGroup(s.cfg, "video", delegate, g) {
+			continue
+		}
 		if g == nil || !g.IsActive() || g.SubscriptionType != SubscriptionTypeStandard || !GroupAllowsImageGeneration(g) || (bound != 0 && g.ID != bound) {
 			continue
 		}

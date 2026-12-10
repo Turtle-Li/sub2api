@@ -18,137 +18,210 @@
     @close="closeDialog"
   >
     <div class="studio-guide">
-      <p class="studio-guide-lead">
-        把 Skill 指南发给你的 AI（Claude、ChatGPT、Cursor 等），AI 阅读后会自动引导你提供 API Key 并完成{{ label }}调用。
-      </p>
+      <!-- 模式切换：默认 AI CLI（推荐），兼容 API Key -->
+      <div class="studio-guide-tabs" role="tablist" aria-label="AI 接入方式">
+        <button
+          type="button"
+          role="tab"
+          data-testid="studio-guide-tab-cli"
+          class="studio-guide-tab"
+          :class="{ 'is-active': activeTab === 'cli' }"
+          :aria-selected="activeTab === 'cli'"
+          @click="selectTab('cli')"
+        >
+          <span>AI CLI</span>
+          <span class="studio-guide-tab-badge">推荐</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          data-testid="studio-guide-tab-apikey"
+          class="studio-guide-tab"
+          :class="{ 'is-active': activeTab === 'apikey' }"
+          :aria-selected="activeTab === 'apikey'"
+          @click="selectTab('apikey')"
+        >
+          <span>API Key</span>
+        </button>
+      </div>
 
-      <!-- 第 1 步：准备 API Key -->
-      <section class="studio-guide-section">
-        <div class="studio-guide-head">
-          <div class="studio-guide-head-title">
-            <span class="studio-guide-step" aria-hidden="true">1</span>
-            <h4>准备 API Key</h4>
-          </div>
-          <router-link to="/keys" class="studio-guide-link" @click="closeDialog">
-            <span>密钥管理</span>
-            <Icon name="externalLink" size="xs" aria-hidden="true" />
-          </router-link>
-        </div>
+      <!-- Tab 1：极简 AI CLI（一句话交给 AI） -->
+      <div v-if="activeTab === 'cli'" class="studio-guide-panel" role="tabpanel">
+        <p class="studio-guide-lead">
+          复制下面这句话发给 Claude Code、Codex、OpenClaw 或 Cursor，AI 会自己阅读说明并引导你完成浏览器授权，一次打通画布、生图、生视频、AI 配音与声纹克隆，无需手动安装或复制密钥。
+        </p>
 
-        <div v-if="loadingSettings" class="studio-guide-skeleton" aria-busy="true" aria-label="正在检查 API Key 状态" />
-
-        <div v-else-if="loadError" class="studio-guide-body">
-          <p role="alert" class="studio-guide-error">{{ loadError }}</p>
-          <button type="button" class="studio-guide-retry" @click="loadSettings">
-            重新加载
-          </button>
-        </div>
-
-        <div v-else-if="targetChannel" class="studio-guide-body">
-          <!-- 已有可用 Key（或刚刚自动创建）：直接展示并提供单一「复制 Key」按钮 -->
-          <div v-if="activeKey" class="studio-guide-keycard">
-            <div class="studio-guide-keycard-meta">
-              <div class="studio-guide-keycard-id">
-                <span
-                  class="studio-guide-status"
-                  :class="justCreated ? 'is-new' : 'is-existing'"
-                >
-                  {{ justCreated ? '已自动创建' : '已就绪' }}
-                </span>
-                <span class="studio-guide-keycard-name">{{ activeKey.name }}</span>
-              </div>
-              <button
-                type="button"
-                class="studio-guide-icon-btn"
-                :title="revealKey ? '隐藏密钥' : '显示密钥'"
-                :aria-label="revealKey ? '隐藏密钥' : '显示密钥'"
-                @click="revealKey = !revealKey"
-              >
-                <Icon :name="revealKey ? 'eyeOff' : 'eye'" size="xs" aria-hidden="true" />
-              </button>
-            </div>
-
-            <div class="studio-guide-keycard-row">
-              <code class="studio-guide-keyvalue">{{ revealKey ? activeKey.key : maskKey(activeKey.key) }}</code>
-              <button
-                type="button"
-                class="studio-guide-copy-key"
-                :class="{ 'is-copied': copiedKey }"
-                @click="handleKeyAction"
-              >
-                <Icon :name="copiedKey ? 'check' : 'clipboard'" size="xs" aria-hidden="true" />
-                <span>{{ copiedKey ? '已复制' : '复制 Key' }}</span>
-              </button>
-            </div>
-
-            <p v-if="keyCopyFallback" role="status" class="studio-guide-warn">
-              {{ justCreated ? 'Key 已自动创建，请点击「复制 Key」复制（或点眼睛图标展开后手动复制）。' : '无法自动写入剪贴板，请点右上角眼睛图标展开后手动复制。' }}
-            </p>
-          </div>
-
-          <!-- 尚未创建 Key：单一「创建并复制 Key」按钮，点击自动创建绑定专属分组并复制 -->
-          <template v-else>
-            <p class="studio-guide-desc">
-              尚未创建{{ label }} API Key，点击下方按钮将自动创建并复制（一把 Key 即可调用全部{{ label }}模型）。
-            </p>
-            <button
-              type="button"
-              class="studio-guide-key-cta"
-              :disabled="ensuringKey"
-              @click="handleKeyAction"
-            >
-              <Icon
-                :name="ensuringKey ? 'refresh' : 'key'"
-                size="sm"
-                :class="{ 'studio-guide-spin': ensuringKey }"
-                aria-hidden="true"
-              />
-              <span>{{ ensuringKey ? '创建并复制中…' : '创建并复制 Key' }}</span>
-            </button>
-          </template>
-
-          <p v-if="actionError" role="alert" class="studio-guide-error">
-            {{ actionError }}
+        <div class="studio-guide-prompt-box">
+          <p data-testid="studio-guide-cli-prompt" class="studio-guide-prompt-text">
+            {{ cliPrompt }}
           </p>
         </div>
 
-        <p v-else class="studio-guide-fallback">
-          当前账号暂未开通「<strong>{{ label }}</strong>」分组权限，请前往<router-link to="/keys" class="studio-guide-inline-link" @click="closeDialog">API 密钥</router-link>页面查看或联系管理员。
-        </p>
-      </section>
-
-      <!-- 第 2 步：发送 Skill 给 AI -->
-      <section class="studio-guide-section">
-        <div class="studio-guide-head">
-          <div class="studio-guide-head-title">
-            <span class="studio-guide-step" aria-hidden="true">2</span>
-            <h4>发送 Skill 给 AI</h4>
-          </div>
-        </div>
-
-        <p class="studio-guide-desc">
-          内含完整接口说明与全部可用模型（不含你的密钥）。复制后直接发给 AI，再按提示提供上方 Key 即可开始使用。
-        </p>
-
         <div class="studio-guide-actions">
-          <button type="button" class="studio-guide-cta" @click="copySkill">
-            <Icon :name="copied ? 'check' : 'clipboard'" size="sm" aria-hidden="true" />
-            <span>{{ copied ? '已复制 Skill，去发给 AI 吧' : '复制 Skill 指南' }}</span>
+          <button
+            type="button"
+            data-testid="studio-guide-copy-cli"
+            class="studio-guide-cta"
+            @click="copyCliPrompt"
+          >
+            <Icon :name="copiedCli ? 'check' : 'clipboard'" size="sm" aria-hidden="true" />
+            <span>{{ copiedCli ? '已复制，去发给 AI 吧' : '复制给 AI' }}</span>
           </button>
-          <button type="button" class="studio-guide-download" @click="downloadSkill">
-            <Icon name="download" size="sm" aria-hidden="true" />
-            <span>下载 .md</span>
-          </button>
+          <a
+            data-testid="studio-guide-preview-cli-skill"
+            :href="cliSkillUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="studio-guide-download studio-guide-doc-link"
+          >
+            <span>查看文档</span>
+            <Icon name="externalLink" size="xs" aria-hidden="true" />
+          </a>
         </div>
 
-        <p v-if="manual" role="status" class="studio-guide-warn">
-          当前环境无法自动写入剪贴板，请点击右侧「下载 .md」发给你的 AI。
+        <p v-if="cliCopyFallback" role="status" class="studio-guide-warn">
+          当前环境无法自动写入剪贴板，请直接选中上方指令手动复制。
         </p>
-      </section>
 
-      <p class="studio-guide-footnote">
-        通过 API 生成的作品独立交付，默认不进入网页工作台列表，也不占用个人云盘空间。
-      </p>
+        <p class="studio-guide-footnote">
+          通过 CLI 生成的画布与媒体会直接同步到当前账号工作区，可随时前往<router-link to="/settings/cli" class="studio-guide-inline-link" @click="closeDialog">AI CLI</router-link>管理或撤销已授权设备。
+        </p>
+      </div>
+
+      <!-- Tab 2：API Key 接入（兼容网页 AI / 工作流平台） -->
+      <div v-else class="studio-guide-panel" role="tabpanel">
+        <p class="studio-guide-lead">
+          适用于网页版 ChatGPT、Coze、Dify 等无本地终端场景。把 Skill 指南发给你的 AI，再按提示提供下方 API Key 即可完成{{ label }}调用。
+        </p>
+
+        <!-- 第 1 步：准备 API Key -->
+        <section class="studio-guide-section">
+          <div class="studio-guide-head">
+            <div class="studio-guide-head-title">
+              <span class="studio-guide-step" aria-hidden="true">1</span>
+              <h4>准备 API Key</h4>
+            </div>
+            <router-link to="/keys" class="studio-guide-link" @click="closeDialog">
+              <span>密钥管理</span>
+              <Icon name="externalLink" size="xs" aria-hidden="true" />
+            </router-link>
+          </div>
+
+          <div v-if="loadingSettings" class="studio-guide-skeleton" aria-busy="true" aria-label="正在检查 API Key 状态" />
+
+          <div v-else-if="loadError" class="studio-guide-body">
+            <p role="alert" class="studio-guide-error">{{ loadError }}</p>
+            <button type="button" class="studio-guide-retry" @click="loadSettings">
+              重新加载
+            </button>
+          </div>
+
+          <div v-else-if="targetChannel" class="studio-guide-body">
+            <!-- 已有可用 Key（或刚刚自动创建）：直接展示并提供单一「复制 Key」按钮 -->
+            <div v-if="activeKey" class="studio-guide-keycard">
+              <div class="studio-guide-keycard-meta">
+                <div class="studio-guide-keycard-id">
+                  <span
+                    class="studio-guide-status"
+                    :class="justCreated ? 'is-new' : 'is-existing'"
+                  >
+                    {{ justCreated ? '已自动创建' : '已就绪' }}
+                  </span>
+                  <span class="studio-guide-keycard-name">{{ activeKey.name }}</span>
+                </div>
+                <button
+                  type="button"
+                  class="studio-guide-icon-btn"
+                  :title="revealKey ? '隐藏密钥' : '显示密钥'"
+                  :aria-label="revealKey ? '隐藏密钥' : '显示密钥'"
+                  @click="revealKey = !revealKey"
+                >
+                  <Icon :name="revealKey ? 'eyeOff' : 'eye'" size="xs" aria-hidden="true" />
+                </button>
+              </div>
+
+              <div class="studio-guide-keycard-row">
+                <code class="studio-guide-keyvalue">{{ revealKey ? activeKey.key : maskKey(activeKey.key) }}</code>
+                <button
+                  type="button"
+                  class="studio-guide-copy-key"
+                  :class="{ 'is-copied': copiedKey }"
+                  @click="handleKeyAction"
+                >
+                  <Icon :name="copiedKey ? 'check' : 'clipboard'" size="xs" aria-hidden="true" />
+                  <span>{{ copiedKey ? '已复制' : '复制 Key' }}</span>
+                </button>
+              </div>
+
+              <p v-if="keyCopyFallback" role="status" class="studio-guide-warn">
+                {{ justCreated ? 'Key 已自动创建，请点击「复制 Key」复制（或点眼睛图标展开后手动复制）。' : '无法自动写入剪贴板，请点右上角眼睛图标展开后手动复制。' }}
+              </p>
+            </div>
+
+            <!-- 尚未创建 Key：单一「创建并复制 Key」按钮，点击自动创建绑定专属分组并复制 -->
+            <template v-else>
+              <p class="studio-guide-desc">
+                尚未创建{{ label }} API Key，点击下方按钮将自动创建并复制（一把 Key 即可调用全部{{ label }}模型）。
+              </p>
+              <button
+                type="button"
+                class="studio-guide-key-cta"
+                :disabled="ensuringKey"
+                @click="handleKeyAction"
+              >
+                <Icon
+                  :name="ensuringKey ? 'refresh' : 'key'"
+                  size="sm"
+                  :class="{ 'studio-guide-spin': ensuringKey }"
+                  aria-hidden="true"
+                />
+                <span>{{ ensuringKey ? '创建并复制中…' : '创建并复制 Key' }}</span>
+              </button>
+            </template>
+
+            <p v-if="actionError" role="alert" class="studio-guide-error">
+              {{ actionError }}
+            </p>
+          </div>
+
+          <p v-else class="studio-guide-fallback">
+            当前账号暂未开通「<strong>{{ label }}</strong>」分组权限，请前往<router-link to="/keys" class="studio-guide-inline-link" @click="closeDialog">API 密钥</router-link>页面查看或联系管理员。
+          </p>
+        </section>
+
+        <!-- 第 2 步：发送 Skill 给 AI -->
+        <section class="studio-guide-section">
+          <div class="studio-guide-head">
+            <div class="studio-guide-head-title">
+              <span class="studio-guide-step" aria-hidden="true">2</span>
+              <h4>发送 Skill 给 AI</h4>
+            </div>
+          </div>
+
+          <p class="studio-guide-desc">
+            内含完整接口说明与全部可用模型（不含你的密钥）。复制后直接发给 AI，再按提示提供上方 Key 即可开始使用。
+          </p>
+
+          <div class="studio-guide-actions">
+            <button type="button" class="studio-guide-cta" @click="copySkill">
+              <Icon :name="copied ? 'check' : 'clipboard'" size="sm" aria-hidden="true" />
+              <span>{{ copied ? '已复制 Skill，去发给 AI 吧' : '复制 Skill 指南' }}</span>
+            </button>
+            <button type="button" class="studio-guide-download" @click="downloadSkill">
+              <Icon name="download" size="sm" aria-hidden="true" />
+              <span>下载 .md</span>
+            </button>
+          </div>
+
+          <p v-if="manual" role="status" class="studio-guide-warn">
+            当前环境无法自动写入剪贴板，请点击右侧「下载 .md」发给你的 AI。
+          </p>
+        </section>
+
+        <p class="studio-guide-footnote">
+          通过 API 生成的作品独立交付，默认不进入网页工作台列表，也不占用个人云盘空间。
+        </p>
+      </div>
     </div>
   </BaseDialog>
 </template>
@@ -161,7 +234,10 @@ import { apiClient } from '@/api/client'
 import { useClipboard } from '@/composables/useClipboard'
 import { useAppStore } from '@/stores/app'
 import type { ApiKey } from '@/types'
+import { buildCLIAgentPrompt, getCLISkillUrl } from '@/utils/cliBootstrap'
 import { studioGuide, type StudioGuideKind } from './guides'
+
+type GuideTab = 'cli' | 'apikey'
 
 interface StudioAgentChannel {
   id: number
@@ -186,12 +262,16 @@ const props = withDefaults(defineProps<{ kind: StudioGuideKind; hideTrigger?: bo
   hideTrigger: false,
 })
 const app = useAppStore()
+const { copyToClipboard: copyCliToClipboard, copied: copiedCli } = useClipboard()
 const { copyToClipboard: copyGuideToClipboard, copied } = useClipboard()
 const { copyToClipboard: copyKeyToClipboard } = useClipboard()
 const open = ref(false)
+const activeTab = ref<GuideTab>('cli')
 const manual = ref(false)
+const cliCopyFallback = ref(false)
 
 const loadingSettings = ref(false)
+const settingsLoaded = ref(false)
 const loadError = ref('')
 const targetChannel = ref<StudioAgentChannel | null>(null)
 const activeKey = ref<ApiKey | null>(null)
@@ -207,6 +287,8 @@ let copiedKeyTimer: number | undefined
 let loadSeq = 0
 
 const label = computed(() => (props.kind === 'image' ? '生图' : '生视频'))
+const cliSkillUrl = computed(() => getCLISkillUrl())
+const cliPrompt = computed(() => buildCLIAgentPrompt(cliSkillUrl.value, { focus: props.kind }))
 const markdown = computed(() =>
   studioGuide(props.kind, app.apiBaseUrl || '', window.location.origin, customGuideTemplate.value),
 )
@@ -254,11 +336,13 @@ async function loadSettings() {
     const existing = data?.plain_key && data.plain_key.key?.trim() ? data.plain_key : null
     activeKey.value = resolvedTarget ? existing : null
     customGuideTemplate.value = typeof data?.guide_markdown === 'string' ? data.guide_markdown : ''
+    settingsLoaded.value = true
   } catch (err: unknown) {
     if (seq !== loadSeq) return
     targetChannel.value = null
     activeKey.value = null
     customGuideTemplate.value = ''
+    settingsLoaded.value = false
     loadError.value = extractErrorMessage(err, '加载失败，请稍后重试')
   } finally {
     if (seq === loadSeq) {
@@ -303,6 +387,13 @@ async function handleKeyAction() {
   }
 }
 
+function selectTab(tab: GuideTab) {
+  activeTab.value = tab
+  if (tab === 'apikey' && open.value && !settingsLoaded.value && !loadingSettings.value) {
+    void loadSettings()
+  }
+}
+
 function openDialog() {
   open.value = true
 }
@@ -313,18 +404,24 @@ function closeDialog() {
 
 watch(open, isOpen => {
   manual.value = false
+  cliCopyFallback.value = false
   actionError.value = ''
   loadError.value = ''
   keyCopyFallback.value = false
   if (isOpen) {
+    activeTab.value = 'cli'
+    settingsLoaded.value = false
     justCreated.value = false
-    void loadSettings()
   } else {
     revealKey.value = false
     copiedKey.value = false
     justCreated.value = false
   }
 })
+
+async function copyCliPrompt() {
+  cliCopyFallback.value = !(await copyCliToClipboard(cliPrompt.value, '已复制，直接发给你的 AI 即可'))
+}
 
 async function copySkill() {
   manual.value = !(await copyGuideToClipboard(markdown.value, '已复制 Skill 指南，直接发给你的 AI 即可'))
@@ -354,7 +451,86 @@ defineExpose({ openDialog, closeDialog })
 .studio-guide {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 16px;
+}
+
+.studio-guide-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding: 4px;
+  border-radius: 12px;
+  border: 1px solid var(--lg-border);
+  background: var(--lg-field);
+}
+
+.studio-guide-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--lg-muted);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.studio-guide-tab:hover:not(.is-active) {
+  color: var(--lg-ink);
+}
+
+.studio-guide-tab.is-active {
+  background: var(--lg-surface-strong);
+  color: var(--lg-ink);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+.studio-guide-tab:focus-visible {
+  outline: 2px solid var(--lg-accent);
+  outline-offset: 2px;
+}
+
+.studio-guide-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--lg-accent-soft);
+  color: var(--lg-accent);
+  font-size: 10.5px;
+  font-weight: 650;
+}
+
+.studio-guide-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.studio-guide-prompt-box {
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--lg-border);
+  background: var(--lg-field);
+}
+
+.studio-guide-prompt-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--lg-ink);
+  word-break: break-word;
+  user-select: all;
+}
+
+.studio-guide-doc-link {
+  text-decoration: none;
 }
 
 .studio-guide-lead {

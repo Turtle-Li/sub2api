@@ -55,6 +55,7 @@ var auditExtraAllowedKeys = map[string]struct{}{
 	"membership_level": {}, "membership_revision": {},
 	"admin_key_id": {}, "full_access": {}, "full_access_before": {},
 	"mcp_grant_id": {}, "mcp_tool": {},
+	"grant_id": {}, "scopes": {},
 	"result": {}, "error_code": {}, "enabled": {}, "blocking_enabled": {},
 	"config_version": {}, "endpoint_count": {}, "scanner_count": {},
 	"all_groups": {}, "group_count": {}, "guard_endpoint_id": {},
@@ -157,6 +158,7 @@ var auditActionOverrides = map[string]string{
 // auditBodyOmittedRoutes 请求体几乎整体由凭证构成的路由（如整块粘贴 auth JSON 的导入接口）。
 // 这类 body 的凭证内嵌在普通字符串值里，键级脱敏无法覆盖，整体不入库。
 var auditBodyOmittedRoutes = map[string]struct{}{
+	"POST /api/v1/user/cli/authorize":                 {},
 	"POST /api/v1/redeem":                             {},
 	"POST /api/v1/teams/redeem/preview":               {},
 	"POST /api/v1/teams/redeem/create-team":           {},
@@ -201,6 +203,10 @@ var auditBodyOmittedRoutes = map[string]struct{}{
 }
 
 func shouldOmitAuditRequestBody(routeKey string) bool {
+	// Keep grant attribution, not delegated prompts, inline media or board documents.
+	if _, path, ok := strings.Cut(routeKey, " "); ok && strings.HasPrefix(path, "/api/v1/cli/v1/") {
+		return true
+	}
 	_, omit := auditBodyOmittedRoutes[routeKey]
 	return omit
 }
@@ -231,7 +237,7 @@ func NewAuditLogMiddleware(auditService *service.AuditLogService) AuditLogMiddle
 			if v, ok := auditSensitiveReads[routeKey]; ok {
 				record = true
 				action = v
-			} else if c.GetString("auth_method") == service.AuditAuthMethodMCPOAuth {
+			} else if c.GetString("auth_method") == service.AuditAuthMethodMCPOAuth || c.GetString("auth_method") == service.AuditAuthMethodCLIOAuth {
 				// Machine credentials can read user data in bulk; every MCP tool
 				// call is attributable to its grant via audit extra fields.
 				record = true
@@ -366,6 +372,11 @@ func (b *restoredBody) Close() error { return b.closer.Close() }
 
 // MaskedRequestCredential 提取请求头中的凭证并做首尾掩码。
 func MaskedRequestCredential(c *gin.Context) string {
+	// A grant ID is sufficient attribution. Keep even partial CLI bearer
+	// digests and token material out of audit records.
+	if c.GetString("auth_method") == service.AuditAuthMethodCLIOAuth {
+		return ""
+	}
 	if apiKey := strings.TrimSpace(c.GetHeader("x-api-key")); apiKey != "" {
 		return "x-api-key " + service.MaskAuditCredential(apiKey)
 	}

@@ -35,12 +35,19 @@ func RegisterUserRoutesWithTeamStepUp(v1 *gin.RouterGroup, h *handler.Handlers, 
 }
 
 func registerUserAuthenticatedRoutes(
+	v1 *gin.RouterGroup, h *handler.Handlers, jwtAuth middleware.JWTAuthMiddleware, auditLog middleware.AuditLogMiddleware, settingService *service.SettingService, panelRateLimiter *middleware.PanelRateLimiter,
+) *gin.RouterGroup {
+	return registerUserPrincipalRoutes(v1, h, jwtAuth, auditLog, settingService, panelRateLimiter, true)
+}
+
+func registerUserPrincipalRoutes(
 	v1 *gin.RouterGroup,
 	h *handler.Handlers,
 	jwtAuth middleware.JWTAuthMiddleware,
 	auditLog middleware.AuditLogMiddleware,
 	settingService *service.SettingService,
 	panelRateLimiter *middleware.PanelRateLimiter,
+	browserConsent bool,
 ) *gin.RouterGroup {
 	authenticated := v1.Group("")
 	authenticated.Use(gin.HandlerFunc(jwtAuth))
@@ -52,6 +59,15 @@ func registerUserAuthenticatedRoutes(
 	{
 		// 用户接口
 		user := authenticated.Group("/user")
+		// The private MCP dispatcher also builds this router. Never let a machine
+		// credential delegate itself or manage another authorization domain.
+		if browserConsent && h.CLIOAuth != nil {
+			cli := user.Group("/cli")
+			cli.GET("/authorize", h.CLIOAuth.Preview)
+			cli.POST("/authorize", h.CLIOAuth.Decide)
+			cli.GET("/grants", h.CLIOAuth.ListGrants)
+			cli.DELETE("/grants/:id", h.CLIOAuth.RevokeGrant)
+		}
 		{
 			user.GET("/profile", h.User.GetProfile)
 			user.GET("/membership", h.Membership.Mine)

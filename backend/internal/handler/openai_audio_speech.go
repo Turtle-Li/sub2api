@@ -24,6 +24,7 @@ import (
 // /audio/speech, /v1/tts, /tts) for OpenAI-gateway-family platforms and composite
 // TTS groups targeting OpenAI-compatible or Alibaba Cloud DashScope/Qwen TTS accounts.
 func (h *OpenAIGatewayHandler) AudioSpeech(c *gin.Context) {
+	c.Request = c.Request.WithContext(service.WithPermanentMediaFunding(c.Request.Context()))
 	streamStarted := false
 	requestStart := time.Now()
 
@@ -113,6 +114,13 @@ func (h *OpenAIGatewayHandler) AudioSpeech(c *gin.Context) {
 	if h.customVoiceService != nil {
 		if reqVoice := service.ExtractTTSVoiceID(body); reqVoice != "" {
 			resolvedVoice, voiceErr := h.customVoiceService.ResolveVoiceForUserTTS(c.Request.Context(), subject.UserID, reqVoice)
+			if voiceErr == nil && resolvedVoice.Matched {
+				voiceErr = h.gatewayService.CheckWalletVoiceBinding(c.Request.Context(), h.apiKeyService, resolvedVoice.Voice)
+			}
+			if errors.Is(voiceErr, service.ErrVoiceAccountUnavailable) {
+				h.errorResponse(c, 503, "CUSTOM_VOICE_ACCOUNT_UNAVAILABLE", "Bound voice account unavailable")
+				return
+			}
 			if voiceErr != nil {
 				reqLog.Error("openai_audio_speech.custom_voice_lookup_failed", zap.Error(voiceErr))
 				h.errorResponse(c, http.StatusInternalServerError, "server_error", "Failed to validate custom voice")
@@ -199,7 +207,9 @@ func (h *OpenAIGatewayHandler) AudioSpeech(c *gin.Context) {
 			selection *service.AccountSelectionResult
 			err       error
 		)
-		if pinnedVoiceAccountID > 0 {
+		if wallet := cliSpeech(c); wallet != nil {
+			selection, err = wallet.pick(c, failedAccountIDs, pinnedVoiceAccountID, forwardModel)
+		} else if pinnedVoiceAccountID > 0 {
 			if _, alreadyFailed := failedAccountIDs[pinnedVoiceAccountID]; alreadyFailed {
 				if lastFailoverErr != nil {
 					h.handleFailoverExhausted(c, lastFailoverErr, false)
@@ -224,6 +234,10 @@ func (h *OpenAIGatewayHandler) AudioSpeech(c *gin.Context) {
 				false,
 				targetPlatformArgs...,
 			)
+		}
+		if pinnedVoiceAccountID > 0 && (selection == nil || selection.Account == nil) {
+			h.errorResponse(c, 503, "CUSTOM_VOICE_ACCOUNT_UNAVAILABLE", "Bound voice account unavailable")
+			return
 		}
 		if err != nil {
 			if failoverClientGone(c) {
@@ -333,6 +347,10 @@ func (h *OpenAIGatewayHandler) AudioSpeech(c *gin.Context) {
 		}
 
 		h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, reqModel, false, result), true, nil)
+		if wallet := cliSpeech(c); wallet != nil {
+			wallet.settle(c, account, result.UpstreamModel, result.AudioUsage)
+			return
+		}
 		userAgent := c.GetHeader("User-Agent")
 		clientIP := ip.GetClientIP(c)
 		requestPayloadHash := service.HashUsageRequestPayload(body)

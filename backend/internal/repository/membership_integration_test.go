@@ -14,6 +14,31 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestMembershipCustomVoicesMigration(t *testing.T) {
+	tx := testTx(t)
+	_, err := tx.Exec(`CREATE TEMP TABLE membership_tiers (level int PRIMARY KEY); INSERT INTO membership_tiers VALUES (0)`)
+	require.NoError(t, err)
+	ddl, err := migrations.FS.ReadFile("fork_202612100230_membership_custom_voices.sql")
+	require.NoError(t, err)
+	_, err = tx.Exec(string(ddl))
+	require.NoError(t, err)
+	var limit *int
+	require.NoError(t, tx.QueryRow(`SELECT max_custom_voices FROM membership_tiers`).Scan(&limit))
+	require.Nil(t, limit)
+	for _, n := range []int{0, 20, -1, 21} {
+		_, err = tx.Exec(`SAVEPOINT test_limit`)
+		require.NoError(t, err)
+		_, err = tx.Exec(`UPDATE membership_tiers SET max_custom_voices=$1`, n)
+		if n < 0 || n > 20 {
+			require.ErrorContains(t, err, "check constraint")
+		} else {
+			require.NoError(t, err)
+		}
+		_, err = tx.Exec(`ROLLBACK TO test_limit`)
+		require.NoError(t, err)
+	}
+}
+
 func TestMembershipHistoricalCreditsAndAdminAssignments(t *testing.T) {
 	ctx := t.Context()
 	prefix := uuid.NewString()
@@ -298,6 +323,8 @@ func TestMembershipCatalogPublishAndConcurrentEditors(t *testing.T) {
 	threshold, limit := 48.25, 12
 	draft.Tiers[1].RequiredRecharge = nil
 	draft.Tiers[2] = service.MembershipTier{Level: 2, DisplayName: "测试金卡", RequiredRecharge: &threshold, ReferenceConcurrency: &limit, BenefitNote: "Fixture note"}
+	voices := 0
+	draft.Tiers[2].MaxCustomVoices = &voices
 	// Two operators both opened the same revision. Exactly one whole draft wins.
 	gate, results := make(chan struct{}), make(chan error, 2)
 	for range 2 {

@@ -1,0 +1,105 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { ref } from 'vue'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import CLIConnectionsView from '../CLIConnectionsView.vue'
+import type { CLIGrant } from '@/api/cli'
+
+const { listGrants, revokeGrant, showSuccess, copyToClipboard, copiedRef } = vi.hoisted(() => ({
+  listGrants: vi.fn(),
+  revokeGrant: vi.fn(),
+  showSuccess: vi.fn(),
+  copyToClipboard: vi.fn(),
+  copiedRef: { value: false }
+}))
+
+vi.mock('@/api/cli', () => ({ cliAPI: { listGrants, revokeGrant } }))
+vi.mock('@/components/layout/AppLayout.vue', () => ({ default: { template: '<div><slot /></div>' } }))
+vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showSuccess }) }))
+vi.mock('@/composables/useClipboard', () => ({
+  useClipboard: () => ({ copyToClipboard, copied: ref(copiedRef.value) })
+}))
+vi.mock('vue-i18n', () => ({
+  useI18n: () => ({ t: (key: string) => key, locale: ref('zh') })
+}))
+vi.mock('@/utils/format', () => ({ formatDate: (value: string) => value }))
+
+const activeGrant: CLIGrant = {
+  id: 'grant-1',
+  client_id: 'sub2_cli',
+  client_name: 'Sub2 Creative CLI',
+  device_name: 'Studio MacBook',
+  scopes: ['account:read', 'canvas:read'],
+  created_at: '2026-12-09T10:00:00Z',
+  expires_at: '2027-01-08T10:00:00Z',
+  last_used_at: '2026-12-09T12:00:00Z',
+  revoked_at: null,
+  invalidated: false
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  copiedRef.value = false
+  listGrants.mockResolvedValue([activeGrant])
+  revokeGrant.mockResolvedValue({ revoked: true })
+  copyToClipboard.mockResolvedValue(true)
+})
+
+describe('CLIConnectionsView', () => {
+  it('renders a single copy-for-AI prompt linking to /cli/skill.md without manual login steps', async () => {
+    const wrapper = mount(CLIConnectionsView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          Icon: true,
+          BaseDialog: {
+            props: ['show'],
+            template: '<div v-if="show"><slot /><slot name="footer" /></div>'
+          }
+        }
+      }
+    })
+    await flushPromises()
+
+    const expectedSkillUrl = `${window.location.origin}/cli/skill.md`
+    const promptEl = wrapper.get('[data-testid="cli-handoff-prompt"]')
+    expect(promptEl.text()).toContain(expectedSkillUrl)
+    expect(wrapper.find('input#cli-login-command').exists()).toBe(false)
+    expect(wrapper.find('ol').exists()).toBe(false)
+
+    const previewLink = wrapper.get('[data-testid="preview-cli-skill"]')
+    expect(previewLink.attributes('href')).toBe(expectedSkillUrl)
+
+    await wrapper.get('[data-testid="copy-cli-handoff"]').trigger('click')
+    await flushPromises()
+    expect(copyToClipboard).toHaveBeenCalledWith(promptEl.text(), 'cli.copiedForAI')
+  })
+
+  it('lists authorized CLI grants with scopes and revokes after confirmation', async () => {
+    const wrapper = mount(CLIConnectionsView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          Icon: true,
+          BaseDialog: {
+            props: ['show'],
+            template: '<div v-if="show"><slot /><slot name="footer" /></div>'
+          }
+        }
+      }
+    })
+    await flushPromises()
+
+    expect(listGrants).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('Studio MacBook')
+    expect(wrapper.text()).toContain('account:read')
+    expect(wrapper.text()).toContain('canvas:read')
+
+    await wrapper.get('[data-grant-id="grant-1"] button').trigger('click')
+    await wrapper.get('[data-testid="confirm-revoke"]').trigger('click')
+    await flushPromises()
+
+    expect(revokeGrant).toHaveBeenCalledWith('grant-1')
+    expect(showSuccess).toHaveBeenCalledWith('cli.revokeSuccess')
+    expect(listGrants).toHaveBeenCalledTimes(2)
+  })
+})

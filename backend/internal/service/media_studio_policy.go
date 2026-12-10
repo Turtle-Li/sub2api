@@ -23,8 +23,10 @@ const mediaStudioH3OfficialTier = "768p"
 type MediaStudioKind string
 
 const (
-	MediaStudioImage MediaStudioKind = "image"
-	MediaStudioVideo MediaStudioKind = "video"
+	MediaStudioImage      MediaStudioKind = "image"
+	MediaStudioVideo      MediaStudioKind = "video"
+	MediaStudioAudio      MediaStudioKind = "audio"
+	MediaStudioVoiceClone MediaStudioKind = "voice_clone"
 )
 
 type MediaStudioPriceUnit string
@@ -51,8 +53,10 @@ type MediaStudioModelPolicy struct {
 }
 
 type MediaStudioPolicy struct {
-	Image map[string]MediaStudioModelPolicy `json:"image"`
-	Video map[string]MediaStudioModelPolicy `json:"video"`
+	Image      map[string]MediaStudioModelPolicy `json:"image"`
+	Video      map[string]MediaStudioModelPolicy `json:"video"`
+	Audio      map[string]MediaStudioModelPolicy `json:"audio,omitempty"`
+	VoiceClone map[string]MediaStudioModelPolicy `json:"voice_clone,omitempty"`
 }
 
 type MediaStudioPolicySnapshot struct {
@@ -81,6 +85,10 @@ func (p MediaStudioPolicy) Model(kind MediaStudioKind, model string) MediaStudio
 		return p.Image[model]
 	case MediaStudioVideo:
 		return p.Video[model]
+	case MediaStudioAudio:
+		return p.Audio[model]
+	case MediaStudioVoiceClone:
+		return p.VoiceClone[model]
 	default:
 		return MediaStudioModelPolicy{}
 	}
@@ -127,6 +135,14 @@ func (p MediaStudioPolicy) applyDefaults() {
 
 func mediaStudioPriceUnit(kind MediaStudioKind, model, tier string) MediaStudioPriceUnit {
 	switch kind {
+	case MediaStudioAudio:
+		if tier == "default" {
+			return "million_chars"
+		}
+	case MediaStudioVoiceClone:
+		if tier == "default" {
+			return "enrollment"
+		}
 	case MediaStudioImage:
 		if _, ok := batchImageModelPlatform(model); ok && (tier == "1K" || tier == "2K" || tier == "4K") {
 			return MediaStudioPerImage
@@ -173,6 +189,10 @@ func (c MediaStudioPolicyChange) valid() bool {
 	}
 	if c.Kind == MediaStudioImage {
 		if _, ok := batchImageModelPlatform(c.Model); !ok {
+			return false
+		}
+	} else if c.Kind == MediaStudioAudio || c.Kind == MediaStudioVoiceClone {
+		if !IsAudioWalletTTSModel(c.Model) {
 			return false
 		}
 	} else if c.Kind != MediaStudioVideo || !isVideoStudioCatalogueModel(c.Model) {
@@ -246,6 +266,18 @@ func (s *SettingService) UpdateMediaStudioPolicy(ctx context.Context, change Med
 		return MediaStudioPolicySnapshot{}, ErrMediaStudioPolicyChanged
 	}
 	models := snapshot.Models.Video
+	if change.Kind == MediaStudioAudio {
+		if snapshot.Models.Audio == nil {
+			snapshot.Models.Audio = map[string]MediaStudioModelPolicy{}
+		}
+		models = snapshot.Models.Audio
+	}
+	if change.Kind == MediaStudioVoiceClone {
+		if snapshot.Models.VoiceClone == nil {
+			snapshot.Models.VoiceClone = map[string]MediaStudioModelPolicy{}
+		}
+		models = snapshot.Models.VoiceClone
+	}
 	if change.Kind == MediaStudioImage {
 		models = snapshot.Models.Image
 	}

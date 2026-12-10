@@ -1,0 +1,297 @@
+package handler
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"math"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+)
+
+const (
+	cliQuoteOnly  = "cli_quote_only"
+	cliWallet     = "cli_paid_store"
+	cliDispatched = "cli_paid_dispatched"
+	cliRejected   = "cli_paid_rejected"
+	cliPollOnly   = "cli_paid_poll_only"
+)
+
+func cliHash(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
+func validCLIKey(s string) bool {
+	if len(s) < 8 || len(s) > 128 {
+		return false
+	}
+	for i := range len(s) {
+		if s[i] < 33 || s[i] > 126 {
+			return false
+		}
+	}
+	return true
+}
+
+func cliFunding(c *gin.Context, user int64, amount float64, bonus bool) bool {
+	v, _ := c.Get(cliWallet)
+	store, _ := v.(service.CLIPaidStore)
+	if store == nil || amount <= 0 || math.IsInf(amount, 0) || math.IsNaN(amount) {
+		middleware.AbortWithError(c, 503, "CLI_QUOTE_UNAVAILABLE", "Cannot confirm quote")
+		return false
+	}
+	ok, err := store.CanFundCLI(c.Request.Context(), user, amount, bonus)
+	if err != nil {
+		middleware.AbortWithError(c, 503, "CLI_FUNDING_UNAVAILABLE", "Cannot confirm available balance")
+		return false
+	}
+	if !ok {
+		middleware.AbortWithError(c, 402, "INSUFFICIENT_BALANCE", "Insufficient eligible funds")
+		return false
+	}
+	return true
+}
+
+// This gate precedes all wallet/policy/dispatch middleware, so an already
+// completed receipt does not depend on today's wallet, prices or balance.
+func CLIPaidGate(store service.CLIPaidStore, operation string, quoteRoute bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		params, err := url.ParseQuery(c.Request.URL.RawQuery)
+		if err != nil || !validCLIPaidQuery(params) {
+			middleware.AbortWithError(c, 400, "INVALID_QUERY", "Only dry_run=true or false is supported")
+			return
+		}
+		p := middleware.GetCLIPrincipal(c)
+		if p == nil || p.User == nil || p.Grant == nil {
+			middleware.AbortWithError(c, 403, "CLI_SCOPE_REQUIRED", "CLI grant required")
+			return
+		}
+		if store != nil {
+			c.Set(cliWallet, store)
+		}
+		if operation == "video:create" {
+			c.Request = c.Request.WithContext(service.WithPermanentMediaFunding(c.Request.Context()))
+		}
+		quote := quoteRoute || params.Get("dry_run") == "true"
+		c.Set(cliQuoteOnly, quote)
+		values := c.Request.Header.Values("Idempotency-Key")
+		if !quote && (len(values) != 1 || !validCLIKey(values[0])) {
+			middleware.AbortWithError(c, 400, "IDEMPOTENCY_KEY_REQUIRED", "Supply one 8–128 character visible ASCII Idempotency-Key")
+			return
+		}
+		if !quote && store == nil {
+			middleware.AbortWithError(c, 503, "CLI_IDEMPOTENCY_UNAVAILABLE", "No payable request admitted")
+			return
+		}
+		if c.ContentType() != "application/json" || c.GetHeader("Content-Encoding") != "" {
+			middleware.AbortWithError(c, 415, "INVALID_CONTENT_TYPE", "Expected application/json")
+			return
+		}
+		raw, err := httputil.ReadRequestBodyWithPrealloc(c.Request)
+		if errors.Is(err, httputil.ErrRequestBodyMemoryBudget) {
+			middleware.AbortWithError(c, 429, "CLI_MEMORY_BUDGET", "Request memory budget exhausted")
+			return
+		}
+		if err != nil {
+			middleware.AbortWithError(c, 413, "CLI_BODY_LIMIT", "Cannot read request body")
+			return
+		}
+		if httputil.ReserveRequestBodyMemory(c.Request.Context(), int64(len(raw))*4) != nil {
+			middleware.AbortWithError(c, 429, "CLI_MEMORY_BUDGET", "Request memory budget exhausted")
+			return
+		}
+		requestmodel.ResetRequestBody(c.Request, raw)
+		var hash, resource string
+		switch operation {
+		case "video:create":
+			q, e := decodeStudioSubmissionMode(raw, quote)
+			if e != nil {
+				middleware.AbortWithError(c, 400, "INVALID_VIDEO_REQUEST", e.Error())
+				return
+			}
+			hash, resource = q.fingerprint(), q.ID
+		case "image:create":
+			var q service.BatchImageSubmitRequest
+			if json.Unmarshal(raw, &q) != nil {
+				middleware.AbortWithError(c, 400, "INVALID_IMAGE_REQUEST", "Invalid image request")
+				return
+			}
+			c.Set("cli_image_request", q)
+			hash = service.HashBatchImageSubmitRequest(q)
+		default:
+			middleware.AbortWithError(c, 503, "CLI_OPERATION_UNAVAILABLE", "Unsupported payable operation")
+			return
+		}
+		if quote {
+			return
+		}
+		k := service.CLIPaidKey{UserID: p.User.ID, GrantID: p.Grant.ID, Operation: operation, KeyHash: cliHash([]byte(values[0])), RequestHash: hash}
+		runClaimedCLI(c, store, k, resource)
+	}
+}
+
+func runClaimedCLI(c *gin.Context, store service.CLIPaidStore, k service.CLIPaidKey, resource string) {
+	opID := k.OperationID()
+	rec, owned, err := store.ClaimCLI(c.Request.Context(), k, resource)
+	if err != nil {
+		middleware.AbortWithError(c, 503, "CLI_IDEMPOTENCY_UNAVAILABLE", "Claim unavailable; do not change key")
+		return
+	}
+	if !owned {
+		if rec.RequestHash != k.RequestHash {
+			middleware.AbortWithError(c, 409, "IDEMPOTENCY_CONFLICT", "Key already used with different parameters")
+			return
+		}
+		switch rec.State {
+		case "completed", "failed":
+			if rec.Code >= 200 && rec.Code < 600 && json.Valid(rec.Body) {
+				c.Header("X-Idempotency-Replayed", "true")
+				c.Data(rec.Code, "application/json", rec.Body)
+				c.Abort()
+				return
+			}
+		case "in_progress", "pending_reconcile":
+			cliPending(c, 409, "IDEMPOTENCY_IN_PROGRESS", opID, rec.Resource)
+			return
+		}
+		middleware.AbortWithError(c, 503, "CLI_IDEMPOTENCY_UNAVAILABLE", "Unusable stored receipt")
+		return
+	}
+	if k.Operation == "image:create" {
+		c.Request.Header.Set("Idempotency-Key", opID)
+	}
+	old := c.Writer
+	w := &studioBuffer{ResponseWriter: old, header: old.Header().Clone(), status: 200}
+	func() {
+		c.Writer = w
+		defer func() { c.Writer = old }()
+		c.Next()
+	}()
+	rec = cliDispatchReceipt(c, w, k, resource)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
+	defer cancel()
+	if err = store.FinishCLI(ctx, k, rec); err != nil {
+		cliPending(c, 503, "CLI_IDEMPOTENCY_UNAVAILABLE", opID, rec.Resource)
+		return
+	}
+	c.Data(rec.Code, "application/json", rec.Body)
+	c.Abort()
+}
+
+func cliDispatchReceipt(c *gin.Context, w *studioBuffer, k service.CLIPaidKey, resource string) service.CLIPaidReceipt {
+	opID := k.OperationID()
+	var body map[string]json.RawMessage
+	decodeErr := json.Unmarshal(w.buf.Bytes(), &body)
+	rec := service.CLIPaidReceipt{State: "pending_reconcile", Resource: resource, Code: w.status}
+	if !w.overflow && decodeErr == nil && body != nil {
+		if w.status >= 200 && w.status < 300 {
+			var job struct {
+				ID, Status string
+				Review     bool `json:"billing_review"`
+			}
+			src := w.buf.Bytes()
+			if k.Operation == "video:create" {
+				src = body["data"]
+			}
+			if json.Unmarshal(src, &job) == nil && job.ID != "" {
+				rec.Resource = job.ID
+				if !job.Review {
+					switch job.Status {
+					case "queued", "running", "completed", "processing_results", "settling", "failed", "cancelled", "expired", "output_deleted":
+						rec.State = "completed"
+					}
+				}
+			}
+		} else if !c.GetBool(cliPollOnly) && (!c.GetBool(cliDispatched) || c.GetBool(cliRejected)) {
+			rec.State = "failed"
+		}
+	}
+	if rec.State == "pending_reconcile" {
+		if rec.Resource == "" {
+			rec.Resource = c.GetString("cli_batch_id")
+		}
+		rec.Code = 409
+		body = cliPendingBody("IDEMPOTENCY_IN_PROGRESS", opID, rec.Resource)
+	} else {
+		policy := "poll_resource"
+		if rec.State == "failed" {
+			policy = "fix_then_new_key"
+		}
+		body["retry_policy"], _ = json.Marshal(policy)
+		body["operation_id"], _ = json.Marshal(opID)
+	}
+	rec.Body, _ = json.Marshal(body)
+	return rec
+}
+func validCLIPaidQuery(params url.Values) bool {
+	if len(params) == 0 {
+		return true
+	}
+	values := params["dry_run"]
+	return len(params) == 1 && len(values) == 1 && (values[0] == "true" || values[0] == "false")
+}
+func cliPendingBody(code, op, id string) map[string]json.RawMessage {
+	m := map[string]json.RawMessage{}
+	for k, v := range map[string]string{"code": code, "operation_id": op, "resource_id": id, "retry_policy": "poll_only"} {
+		m[k], _ = json.Marshal(v)
+	}
+	return m
+}
+func cliPending(c *gin.Context, status int, code, op, id string) {
+	c.AbortWithStatusJSON(status, cliPendingBody(code, op, id))
+}
+
+func CLIDispatch(next gin.HandlerFunc) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c.GetBool(cliQuoteOnly) {
+			middleware.AbortWithError(c, 503, "CLI_QUOTE_UNAVAILABLE", "Dry run cannot dispatch")
+			return
+		}
+		c.Set(cliDispatched, true)
+		next(c)
+	}
+}
+
+func (h *BatchImageHandler) CLIImagePreflight(c *gin.Context) {
+	wallet, ok := batchImageStudioWalletContext(c)
+	p := middleware.GetCLIPrincipal(c)
+	if !ok || p == nil || !service.CanDelegateStudioGroup(h.service.Config, "image", p.User, wallet.group) {
+		middleware.AbortWithError(c, 403, "CLI_GROUP_NOT_DELEGABLE", "Image wallet group is not delegable")
+		return
+	}
+	v, _ := c.Get("cli_image_request")
+	q := v.(service.BatchImageSubmitRequest)
+	model := strings.TrimSpace(q.Model)
+	policy, err := loadMediaStudioPolicy(c)
+	if err != nil {
+		middleware.AbortWithError(c, 503, "MEDIA_STUDIO_POLICY_UNAVAILABLE", "Cannot read image policy")
+		return
+	}
+	if policy.Model(service.MediaStudioImage, model).Disabled {
+		batchImageError(c, service.ErrMediaStudioModelDisabled)
+		c.Abort()
+		return
+	}
+	price, n, err := h.service.CLIImageQuote(c.Request.Context(), wallet.owner, q)
+	if err != nil {
+		batchImageError(c, err)
+		c.Abort()
+		return
+	}
+	cost := max(price.EstimatedCost, price.HoldAmount)
+	if !cliFunding(c, p.User.ID, cost, true) {
+		return
+	}
+	if c.GetBool(cliQuoteOnly) {
+		revision, _ := json.Marshal(price)
+		response.Success(c, gin.H{"model": model, "expected_output_count": n, "estimated_max_cost": cost, "currency": price.Currency, "pricing_revision": cliHash(revision), "funding_source": "balance_or_bonus", "bonus_balance_allowed": true, "dry_run": true})
+		c.Abort()
+	}
+}

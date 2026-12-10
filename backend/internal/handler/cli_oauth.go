@@ -1,0 +1,255 @@
+package handler
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/useraccess"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+)
+
+type CLIOAuthHandler struct {
+	oauth    *service.CLIOAuthService
+	caps     *service.CreativeCapabilityService
+	settings *service.SettingService
+	cfg      *config.Config
+}
+
+func NewCLIOAuthHandler(o *service.CLIOAuthService, caps *service.CreativeCapabilityService, settings *service.SettingService, cfg *config.Config) *CLIOAuthHandler {
+	return &CLIOAuthHandler{o, caps, settings, cfg}
+}
+func (h *CLIOAuthHandler) Service() *service.CLIOAuthService { return h.oauth }
+func cliBase(raw string) (*url.URL, bool) {
+	u, e := url.Parse(raw)
+	if e != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(raw, "#") {
+		return nil, false
+	}
+	local := cliLocalHost(u.Hostname())
+	return u, u.Scheme == "https" || (u.Scheme == "http" && local)
+}
+func cliLocalHost(host string) bool { return host == "localhost" || net.ParseIP(host).IsLoopback() }
+func (h *CLIOAuthHandler) configuredURLs(ctx context.Context) (front, api string, err error) {
+	if h.cfg != nil {
+		front = h.cfg.Server.FrontendURL
+	}
+	if h.settings != nil {
+		if f := h.settings.GetFrontendURL(ctx); f != "" {
+			front = f
+		}
+		values, err := h.settings.GetSettingsValues(ctx, []string{service.SettingKeyAPIBaseURL})
+		if err != nil {
+			return "", "", err
+		}
+		api = values[service.SettingKeyAPIBaseURL]
+	}
+	return front, api, nil
+}
+
+func (h *CLIOAuthHandler) Metadata(c *gin.Context) {
+	mcpOAuthNoStore(c)
+	front, api, err := h.configuredURLs(c.Request.Context())
+	if err != nil {
+		mcpOAuthErrorResponse(c, 503, "server_error", "Cannot resolve the configured API origin")
+		return
+	}
+	// Never reflect an arbitrary Host, Origin or forwarded header into token destinations.
+	if front == "" {
+		scheme := "http"
+		if c.Request.TLS != nil {
+			scheme = "https"
+		}
+		raw := scheme + "://" + c.Request.Host
+		if u, ok := cliBase(raw); ok && u.Path == "" && (cliLocalHost(u.Hostname()) || (h.cfg != nil && u.Hostname() == h.cfg.Server.Host)) {
+			front = raw
+		} else if api != "" {
+			if u, ok := cliBase(api); ok {
+				front = u.Scheme + "://" + u.Host
+			}
+		}
+	}
+	f, ok := cliBase(front)
+	if !ok {
+		mcpOAuthErrorResponse(c, 503, "server_error", "Configure a trusted frontend URL")
+		return
+	}
+	if api == "" {
+		api = front
+	}
+	a, ok := cliBase(api)
+	if !ok {
+		mcpOAuthErrorResponse(c, 503, "server_error", "Configure a trusted API origin")
+		return
+	}
+	origin := a.Scheme + "://" + a.Host
+	f.Path = strings.TrimRight(f.Path, "/") + "/oauth/cli/authorize"
+	f.RawPath = ""
+	c.JSON(200, gin.H{
+		"resource": service.CLIResource, "client_id": service.CLIClientID,
+		"authorization_endpoint": f.String(), "token_endpoint": origin + "/api/v1/cli/oauth/token",
+		"revocation_endpoint":      origin + "/api/v1/cli/oauth/revoke",
+		"response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"},
+		"code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none"},
+		"scopes_supported": useraccess.SupportedScopes(),
+	})
+}
+func cliPublicForm(c *gin.Context) (url.Values, bool) {
+	mcpOAuthNoStore(c)
+	if c.Request.URL.RawQuery != "" {
+		mcpOAuthErrorResponse(c, 400, "invalid_request", "Send OAuth parameters in the form body only")
+		return nil, false
+	}
+	form, ok := mcpOAuthReadForm(c)
+	if !ok {
+		return nil, false
+	}
+	if len(c.Request.Header.Values("Authorization")) != 0 || form.Has("client_secret") {
+		mcpOAuthErrorResponse(c, http.StatusBadRequest, "invalid_client", "Only public clients using token_endpoint_auth_method=none are supported")
+		return nil, false
+	}
+	return form, true
+}
+func (h *CLIOAuthHandler) Token(c *gin.Context) {
+	form, ok := cliPublicForm(c)
+	if !ok {
+		return
+	}
+	input := service.CLIOAuthTokenInput{
+		GrantType: form.Get("grant_type"), ClientID: form.Get("client_id"), Code: form.Get("code"),
+		RedirectURI: form.Get("redirect_uri"), CodeVerifier: form.Get("code_verifier"),
+		RefreshToken: form.Get("refresh_token"), Resource: form.Get("resource"), Scope: form.Get("scope"),
+	}
+	result, err := h.oauth.Token(c.Request.Context(), input)
+	if cliOAuthHandleError(c, err, true) {
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
+func (h *CLIOAuthHandler) RevokeToken(c *gin.Context) {
+	form, ok := cliPublicForm(c)
+	if !ok {
+		return
+	}
+	if cliOAuthHandleError(c, h.oauth.RevokeToken(c.Request.Context(), form.Get("client_id"), form.Get("token")), true) {
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{})
+}
+
+func (h *CLIOAuthHandler) Preview(c *gin.Context) {
+	mcpOAuthNoStore(c)
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	query, err := url.ParseQuery(c.Request.URL.RawQuery)
+	if err != nil {
+		response.BadRequest(c, "Malformed OAuth query")
+		return
+	}
+	for _, values := range query {
+		if len(values) != 1 {
+			response.BadRequest(c, "Repeated OAuth parameters are not supported")
+			return
+		}
+	}
+	input := service.CLIOAuthAuthorizeInput{
+		ResponseType: query.Get("response_type"), ClientID: query.Get("client_id"), RedirectURI: query.Get("redirect_uri"),
+		Scope: query.Get("scope"), State: query.Get("state"), CodeChallenge: query.Get("code_challenge"),
+		CodeChallengeMethod: query.Get("code_challenge_method"), Resource: query.Get("resource"), DeviceName: query.Get("device_name"),
+	}
+	consent, err := h.oauth.Preview(c.Request.Context(), subject.UserID, input)
+	if cliOAuthHandleError(c, err, false) {
+		return
+	}
+	response.Success(c, consent)
+}
+
+func (h *CLIOAuthHandler) Decide(c *gin.Context) {
+	mcpOAuthNoStore(c)
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	var input service.CLIOAuthConsentInput
+	if !mcpOAuthReadJSON(c, &input, true) {
+		return
+	}
+	redirect, err := h.oauth.Decide(c.Request.Context(), subject.UserID, input)
+	if cliOAuthHandleError(c, err, false) {
+		return
+	}
+	middleware.SetAuditAction(c, "user.cli.authorize")
+	response.Success(c, gin.H{"redirect_url": redirect})
+}
+
+func (h *CLIOAuthHandler) ListGrants(c *gin.Context) {
+	mcpOAuthNoStore(c)
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	grants, err := h.oauth.ListGrants(c.Request.Context(), subject.UserID)
+	if response.ErrorFrom(c, err) {
+		return
+	}
+	response.Success(c, grants)
+}
+
+func (h *CLIOAuthHandler) RevokeGrant(c *gin.Context) {
+	mcpOAuthNoStore(c)
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	if response.ErrorFrom(c, h.oauth.RevokeGrant(c.Request.Context(), subject.UserID, c.Param("id"))) {
+		return
+	}
+	middleware.SetAuditAction(c, "user.cli.revoke")
+	response.Success(c, gin.H{"revoked": true})
+}
+
+func cliOAuthHandleError(c *gin.Context, err error, protocol bool) bool {
+	if err == nil {
+		return false
+	}
+	var oauthErr *service.CLIOAuthError
+	if errors.As(err, &oauthErr) {
+		if protocol {
+			mcpOAuthErrorResponse(c, http.StatusBadRequest, oauthErr.Code, oauthErr.Description)
+		} else {
+			response.ErrorWithDetails(c, 400, oauthErr.Description, oauthErr.Code, nil)
+		}
+	} else if protocol {
+		mcpOAuthErrorResponse(c, http.StatusInternalServerError, "server_error", "OAuth request could not be completed")
+	} else {
+		response.ErrorFrom(c, err)
+	}
+	return true
+}
+
+func (h *CLIOAuthHandler) Me(c *gin.Context) {
+	p := middleware.GetCLIPrincipal(c)
+	u, g := p.User, p.Grant
+	response.Success(c, gin.H{"user_id": u.ID, "email_masked": service.MaskEmail(u.Email), "username": u.Username, "balance": u.Balance, "bonus_balance": u.BonusBalance, "grant_id": g.ID, "device_name": g.DeviceName, "scopes": g.Scopes, "expires_at": g.ExpiresAt})
+}
+func (h *CLIOAuthHandler) Capabilities(c *gin.Context) {
+	caps, err := h.caps.ForUser(c.Request.Context(), middleware.GetCLIPrincipal(c).User)
+	if err != nil {
+		response.ErrorWithDetails(c, 503, "Creative capabilities are temporarily unavailable", "CLI_CAPABILITIES_UNAVAILABLE", nil)
+		return
+	}
+	response.Success(c, caps)
+}

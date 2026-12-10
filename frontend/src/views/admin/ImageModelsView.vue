@@ -10,14 +10,16 @@ import ImageModelDirectory from './imageModels/ImageModelDirectory.vue'
 import ImageStudioWalletGroup from './imageModels/ImageStudioWalletGroup.vue'
 import MediaModelDirectory from './imageModels/MediaModelDirectory.vue'
 import DirectorModelDirectory from './imageModels/DirectorModelDirectory.vue'
+import AudioVoiceSlotPanel from './imageModels/AudioVoiceSlotPanel.vue'
 import MediaStudioGuideDialog from './imageModels/MediaStudioGuideDialog.vue'
 import { useImageGroup } from './imageModels/useImageGroup'
 const { t } = useI18n()
 const { groups, imageGroups, group, draft, catalogue, selectedId, loading, saving, error, saved, dirty,
   select, save, loadGroups, refreshCatalogue } = useImageGroup({ autoSelect: false })
-const activeTab = ref<'image' | 'video' | 'director'>('image')
+const activeTab = ref<'image' | 'video' | 'director' | 'audio'>('image')
 const videoVisited = ref(false)
 const directorVisited = ref(false)
+const audioVisited = ref(false)
 const guideDialogOpen = ref(false)
 const guideDialogKind = ref<'image' | 'video'>('image')
 const guideDialogRef = ref<InstanceType<typeof MediaStudioGuideDialog> | null>(null)
@@ -30,10 +32,12 @@ const configuration = ref<HTMLElement | null>(null)
 const imageDirectoryRef = ref<InstanceType<typeof MediaModelDirectory> | null>(null)
 const videoDirectoryRef = ref<InstanceType<typeof MediaModelDirectory> | null>(null)
 const directorDirectoryRef = ref<InstanceType<typeof DirectorModelDirectory> | null>(null)
-function selectTab(tab: 'image' | 'video' | 'director') {
+const audioSlotPanelRef = ref<InstanceType<typeof AudioVoiceSlotPanel> | null>(null)
+function selectTab(tab: 'image' | 'video' | 'director' | 'audio') {
   activeTab.value = tab
   if (tab === 'video') videoVisited.value = true
   if (tab === 'director') directorVisited.value = true
+  if (tab === 'audio') audioVisited.value = true
 }
 function openGuideDialog(kind: 'image' | 'video') {
   guideDialogKind.value = kind
@@ -114,7 +118,7 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', protectMediaDra
     <div class="mx-auto max-w-6xl space-y-6 text-gray-900 dark:text-gray-100">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="space-y-2">
-          <p class="text-sm text-gray-500 dark:text-gray-400">统一管理各平台的生图、视频与 AI 导演模型、价格和账号。</p>
+          <p class="text-sm text-gray-500 dark:text-gray-400">统一管理各平台的生图、视频、AI 导演与语音声纹槽位。</p>
           <div class="flex flex-wrap gap-2" role="group" aria-label="媒体模型类型">
             <button
               type="button"
@@ -140,6 +144,15 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', protectMediaDra
             >
               AI 导演
             </button>
+            <button
+              type="button"
+              data-testid="tab-audio-voice"
+              :class="activeTab === 'audio' ? 'btn btn-primary' : 'btn btn-secondary'"
+              :aria-pressed="activeTab === 'audio'"
+              @click="selectTab('audio')"
+            >
+              语音 / 声纹
+            </button>
           </div>
         </div>
         <div v-show="activeTab === 'image'" :hidden="activeTab !== 'image'" class="flex w-full flex-wrap gap-3 sm:w-auto">
@@ -156,6 +169,11 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', protectMediaDra
         <div v-show="activeTab === 'director'" :hidden="activeTab !== 'director'" class="flex w-full flex-wrap gap-3 sm:w-auto">
           <RouterLink to="/admin/groups" class="btn btn-secondary">{{ t('admin.imageModels.manageGroups') }}</RouterLink>
           <RouterLink to="/creative-canvas" class="btn btn-secondary">打开创作画布</RouterLink>
+        </div>
+        <div v-show="activeTab === 'audio'" :hidden="activeTab !== 'audio'" class="flex w-full flex-wrap gap-3 sm:w-auto">
+          <button type="button" class="btn btn-secondary" @click="audioSlotPanelRef?.reload()">{{ t('common.refresh') }}</button>
+          <RouterLink to="/admin/membership" class="btn btn-secondary">会员声纹上限</RouterLink>
+          <RouterLink to="/admin/accounts" class="btn btn-secondary">管理上游账号</RouterLink>
         </div>
       </div>
       <div v-show="activeTab === 'image'" :hidden="activeTab !== 'image'" class="space-y-6">
@@ -218,6 +236,12 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', protectMediaDra
         v-show="activeTab === 'director'"
         ref="directorDirectoryRef"
         :hidden="activeTab !== 'director'"
+      />
+      <AudioVoiceSlotPanel
+        v-if="audioVisited"
+        v-show="activeTab === 'audio'"
+        ref="audioSlotPanelRef"
+        :hidden="activeTab !== 'audio'"
       />
       <MediaStudioGuideDialog
         v-if="guideDialogOpen"

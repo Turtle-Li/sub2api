@@ -47,6 +47,10 @@ func RegisterAdminRoutes(
 		// 分组管理
 		registerGroupRoutes(admin, h)
 		admin.GET("/image-studio/wallet-group", h.BatchImage.AdminImageStudioWalletGroup(settingService))
+		if h.CLIOAuth != nil {
+			admin.GET("/audio-studio/wallet", h.CLIOAuth.AdminAudioWallet(h.OpenAIGateway))
+			admin.PUT("/audio-studio/wallet", h.CLIOAuth.AdminAudioWallet(h.OpenAIGateway))
+		}
 		admin.PUT("/image-studio/wallet-group", h.BatchImage.AdminImageStudioWalletGroup(settingService))
 		if settingService != nil && h.OpenAIGateway != nil {
 			mediaPolicy := h.OpenAIGateway.AdminMediaStudioPolicy(settingService)

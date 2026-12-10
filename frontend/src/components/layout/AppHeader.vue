@@ -71,6 +71,19 @@
           <span class="hidden min-[1400px]:inline">{{ t('nav.modelPlaza') }}</span>
         </router-link>
 
+        <!-- AI CLI Entry (in user menu below sm, icon-only until 1400px) -->
+        <router-link
+          v-if="user"
+          to="/settings/cli"
+          :title="t('cli.headerNavLabel')"
+          :aria-label="t('cli.headerNavLabel')"
+          data-test="header-ai-cli"
+          class="hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1.5 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:text-dark-400 dark:hover:bg-dark-800 dark:hover:text-white sm:flex min-[1400px]:px-2.5"
+        >
+          <Icon name="terminal" size="sm" />
+          <span class="hidden min-[1400px]:inline">{{ t('cli.headerNavLabel') }}</span>
+        </router-link>
+
         <!-- Language Switcher -->
         <LocaleSwitcher class="shrink-0" />
 
@@ -360,7 +373,6 @@
 
               <!-- Mobile Header Shortcuts (hidden on sm+ where they appear in the top bar) -->
               <div
-                v-if="channelStatusEnabled || modelPlazaEnabled || docUrl"
                 class="border-b border-gray-100 py-1 dark:border-dark-700 sm:hidden"
                 data-test="dropdown-mobile-shortcuts"
               >
@@ -383,6 +395,15 @@
                 >
                   <Icon name="grid" size="sm" />
                   {{ t('nav.modelPlaza') }}
+                </router-link>
+                <router-link
+                  to="/settings/cli"
+                  @click="closeDropdown"
+                  class="dropdown-item min-h-[40px]"
+                  data-test="dropdown-ai-cli-link"
+                >
+                  <Icon name="terminal" size="sm" />
+                  {{ t('cli.headerNavLabel') }}
                 </router-link>
                 <a
                   v-if="docUrl"

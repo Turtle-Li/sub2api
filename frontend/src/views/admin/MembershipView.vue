@@ -21,7 +21,7 @@
 
         <form id="membership-rules" class="card overflow-hidden" novalidate @submit.prevent="review">
           <div class="rule-head" aria-hidden="true">
-            <span>{{ t('membership.level') }}</span><span>{{ t('membership.displayName') }}</span><span>{{ t('membership.threshold') }}</span><span>{{ t('membership.referenceConcurrency') }}</span><span>{{ t('membership.mediaStorageQuota') }}</span><span>{{ t('membership.mediaRetentionDays') }}</span><span>{{ t('membership.benefitNote') }}</span>
+            <span>{{ t('membership.level') }}</span><span>{{ t('membership.displayName') }}</span><span>{{ t('membership.threshold') }}</span><span>{{ t('membership.referenceConcurrency') }}</span><span>{{ t('membership.mediaStorageQuota') }}</span><span>{{ t('membership.mediaRetentionDays') }}</span><span>{{ t('membership.maxCustomVoices') }}</span><span>{{ t('membership.benefitNote') }}</span>
           </div>
           <fieldset :disabled="busy" class="divide-y divide-gray-100 dark:divide-dark-700">
             <legend class="sr-only">{{ t('membership.tiers') }}</legend>
@@ -53,6 +53,10 @@
                 <input v-model="tier.media_retention_days" class="input tabular-nums" :data-field="`media_retention_days-${tier.level}`" inputmode="numeric" :placeholder="t('membership.notSet')" :aria-invalid="invalid(tier.level, 'media_retention_days')" />
               </label>
               <label class="rule-field">
+                <span class="rule-label">{{ t('membership.maxCustomVoices') }}</span>
+                <input v-model="tier.max_custom_voices" class="input tabular-nums" :data-field="`max_custom_voices-${tier.level}`" inputmode="numeric" :placeholder="String(defaultCustomVoices(tier.level))" :aria-invalid="invalid(tier.level, 'max_custom_voices')" />
+              </label>
+              <label class="rule-field">
                 <span class="rule-label">{{ t('membership.benefitNote') }}</span>
                 <textarea v-model="tier.benefit_note" class="input min-h-[42px] resize-y" :data-field="`benefit_note-${tier.level}`" rows="1" maxlength="160" :aria-invalid="invalid(tier.level, 'benefit_note')" />
               </label>
@@ -64,6 +68,7 @@
           <li>{{ t('membership.ruleThreshold') }}</li>
           <li>{{ t('membership.ruleConcurrency') }}</li>
           <li>{{ t('membership.ruleCloud') }}</li>
+          <li>{{ t('membership.ruleCustomVoices') }}</li>
           <li>{{ t('membership.ruleNote') }}</li>
         </ul>
 
@@ -111,8 +116,10 @@ const fields = {
   reference_concurrency: 'referenceConcurrency',
   media_storage_quota_mb: 'mediaStorageQuota',
   media_retention_days: 'mediaRetentionDays',
+  max_custom_voices: 'maxCustomVoices',
   benefit_note: 'benefitNote',
 } as const
+const defaultCustomVoices = (level: MembershipLevel) => [1, 1, 2, 2, 3, 4, 5][level] ?? 1
 const name = (tier: TierDraft) => tier.display_name.trim() || t(`membership.levels.${tier.level}`)
 const threshold = (tier: TierDraft) => tier.level === 0 ? t('membership.registration') : tier.required_recharge.trim() ? t('membership.credits', { amount: tier.required_recharge.trim() }) : t('membership.notOpen')
 function changes(tier: TierDraft) {
@@ -166,7 +173,7 @@ onMounted(load)
 #membership-rules { container: membership-rules / inline-size; }
 .rule-head { display: none; }
 .rule-row { display: grid; gap: .75rem; padding: 1rem; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-.rule-row > :nth-child(1), .rule-row > :nth-child(2), .rule-row > :nth-child(7) { grid-column: 1 / -1; }
+.rule-row > :nth-child(1), .rule-row > :nth-child(2), .rule-row > :nth-child(8) { grid-column: 1 / -1; }
 .rule-row.is-dirty { @apply bg-amber-50/60 dark:bg-amber-900/10; box-shadow: inset 3px 0 0 theme('colors.amber.400'); }
 .rule-field { display: flex; flex-direction: column; gap: .3rem; min-width: 0; }
 .rule-label { @apply text-xs font-medium text-gray-600 dark:text-dark-300; }
@@ -176,7 +183,7 @@ onMounted(load)
   .rule-row > :nth-child(2) { grid-column: auto; }
 }
 @container membership-rules (min-width: 60rem) {
-  .rule-head, .rule-row { display: grid; grid-template-columns: 4.25rem minmax(7.5rem, .95fr) 7.75rem 6rem 7.25rem 5.5rem minmax(10rem, 1.6fr); gap: .625rem; align-items: center; }
+  .rule-head, .rule-row { display: grid; grid-template-columns: 4.25rem minmax(7rem, .9fr) 7.25rem 5.5rem 6.75rem 5.25rem 5.25rem minmax(9rem, 1.4fr); gap: .625rem; align-items: center; }
   .rule-head { @apply border-b border-gray-100 bg-gray-50 px-4 py-2.5 text-xs font-medium text-gray-500 dark:border-dark-700 dark:bg-dark-800 dark:text-dark-300; }
   .rule-row { padding: .75rem 1rem; }
   .rule-row > :nth-child(n) { grid-column: auto; }

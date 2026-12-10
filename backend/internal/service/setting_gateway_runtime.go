@@ -810,8 +810,17 @@ func ValidateEngineFingerprintSignalsJSON(raw string) error {
 	return openai.ValidateEngineFingerprintSignalsJSON(raw)
 }
 
-// IsBackendModeEnabled checks if backend mode is enabled
-// Uses in-process atomic.Value cache with 60s TTL, zero-lock hot path
+// MachineBackendModeEnabled uses the authoritative setting. A failed read must
+// not inherit the browser guard's fail-open cache or an administrator exemption.
+func (s *SettingService) MachineBackendModeEnabled(ctx context.Context) (bool, error) {
+	value, err := s.settingRepo.GetValue(ctx, SettingKeyBackendModeEnabled)
+	if errors.Is(err, ErrSettingNotFound) {
+		return false, nil
+	}
+	return value == "true", err
+}
+
+// IsBackendModeEnabled checks if backend mode is enabled using the browser's 60s cache.
 func (s *SettingService) IsBackendModeEnabled(ctx context.Context) bool {
 	if cached, ok := backendModeCache.Load().(*cachedBackendMode); ok && cached != nil {
 		if time.Now().UnixNano() < cached.expiresAt {

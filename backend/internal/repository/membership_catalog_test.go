@@ -14,8 +14,8 @@ func TestMembershipCatalogPreservesScanAndCloseErrors(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	closeErr := errors.New("closing membership rows failed")
-	rows := sqlmock.NewRows([]string{"revision", "level", "display_name", "required_recharge", "reference_concurrency", "benefit_note", "media_storage_quota_mb", "media_retention_days"}).
-		AddRow(1, "not-a-level", "", nil, nil, "", nil, nil).CloseError(closeErr)
+	rows := sqlmock.NewRows([]string{"revision", "level", "display_name", "required_recharge", "reference_concurrency", "benefit_note", "media_storage_quota_mb", "media_retention_days", "max_custom_voices"}).
+		AddRow(1, "not-a-level", "", nil, nil, "", nil, nil, nil).CloseError(closeErr)
 	mock.ExpectQuery("FROM membership_catalog_state").WillReturnRows(rows).RowsWillBeClosed()
 	mock.ExpectClose()
 	t.Cleanup(func() {

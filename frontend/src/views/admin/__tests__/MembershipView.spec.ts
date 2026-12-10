@@ -8,7 +8,7 @@ import MembershipView from '../MembershipView.vue'
 const api = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn() }))
 vi.mock('@/api/client', () => ({ apiClient: api }))
 vi.mock('vue-router', () => ({ onBeforeRouteLeave: vi.fn() }))
-const initial = (): MembershipCatalog => ({ revision: 4, tiers: membershipLevels.map(level => ({ level, display_name: '', benefit_note: '', required_recharge: null, reference_concurrency: null, media_storage_quota_mb: null, media_retention_days: null })) })
+const initial = (): MembershipCatalog => ({ revision: 4, tiers: membershipLevels.map(level => ({ level, display_name: '', benefit_note: '', required_recharge: null, reference_concurrency: null, media_storage_quota_mb: null, media_retention_days: null, max_custom_voices: null })) })
 const mountPage = () => mount(MembershipView, { attachTo: document.body, global: {
   plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { membership: zh } } })],
   stubs: { AppLayout: { template: '<div><slot /></div>' }, RouterLink: { template: '<a><slot /></a>' }, ConfirmDialog: { props: ['show', 'message'], emits: ['confirm', 'cancel'], template: '<aside v-if="show">{{ message }}<slot/><button data-confirm @click="$emit(\'confirm\')">OK</button></aside>' } },
@@ -47,6 +47,8 @@ describe('membership rules editor', () => {
     expect(document.activeElement).toBe(page.get(field('required_recharge', 3)).element)
     await page.get(field('required_recharge', 3)).setValue(''); await page.get(field('reference_concurrency', 3)).setValue('1.5'); await page.get('form').trigger('submit')
     expect(page.get('[role="alert"]').text()).toContain('整数'); expect((page.get(field('reference_concurrency', 3)).element as HTMLInputElement).value).toBe('1.5'); expect(api.put).not.toHaveBeenCalled()
+    await page.get(field('reference_concurrency', 3)).setValue(''); await page.get(field('max_custom_voices', 6)).setValue('21'); await page.get('form').trigger('submit')
+    expect(page.get('[role="alert"]').text()).toContain('0 至 20'); expect(api.put).not.toHaveBeenCalled()
     page.unmount()
   })
 

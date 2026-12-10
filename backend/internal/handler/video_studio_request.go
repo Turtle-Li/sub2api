@@ -112,6 +112,9 @@ func validStudioID(id string) bool {
 	return err == nil && u != uuid.Nil && u.String() == id
 }
 func decodeStudioSubmission(raw []byte) (studioSubmission, error) {
+	return decodeStudioSubmissionMode(raw, false)
+}
+func decodeStudioSubmissionMode(raw []byte, quoteOnly bool) (studioSubmission, error) {
 	var q studioSubmission
 	bad := errors.New("视频请求字段无效或重复")
 	if _, yes := requestmodel.ConflictingField("application/json", raw); yes {
@@ -141,7 +144,7 @@ func decodeStudioSubmission(raw []byte) (studioSubmission, error) {
 		return q, errors.New("时长字段无效：Muse 由渠道决定，其他模型须提交正整数秒数")
 	}
 	q.Prompt = strings.TrimSpace(q.Prompt)
-	if !validStudioID(q.ID) || q.Prompt == "" || !utf8.ValidString(q.Prompt) || len(q.Prompt) > 8192 || len(q.Quote) != 64 || (!service.IsStudioFrameVideoModel(q.Model) && q.Model != service.MuseVideoModel) {
+	if ((!quoteOnly || q.ID != "") && !validStudioID(q.ID)) || q.Prompt == "" || !utf8.ValidString(q.Prompt) || len(q.Prompt) > 8192 || ((!quoteOnly || q.Quote != "") && len(q.Quote) != 64) || (!service.IsStudioFrameVideoModel(q.Model) && q.Model != service.MuseVideoModel) {
 		return q, errors.New("请检查模型、提示词或任务标识并刷新报价")
 	}
 	return q, nil

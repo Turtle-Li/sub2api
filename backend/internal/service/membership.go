@@ -16,9 +16,22 @@ const (
 	MaxMediaStorageQuotaMB = 1048576 // 1 TB
 	MinMediaRetentionDays  = 1
 	MaxMediaRetentionDays  = 3650
+	MinMaxCustomVoices     = 0
+	MaxMaxCustomVoices     = 20
 )
 
 func ValidMembershipLevel(level int) bool { return level >= 0 && level <= HighestMembershipLevel }
+
+func DefaultMaxCustomVoices(level int) int {
+	switch level {
+	case 2, 3:
+		return 2
+	case 4, 5, 6:
+		return level - 1
+	default:
+		return 1
+	}
+}
 
 func DefaultMediaStorageQuotaMB(level int) int {
 	switch level {
@@ -62,6 +75,7 @@ type MembershipTier struct {
 	BenefitNote          string   `json:"benefit_note"`
 	MediaStorageQuotaMB  *int     `json:"media_storage_quota_mb"`
 	MediaRetentionDays   *int     `json:"media_retention_days"`
+	MaxCustomVoices      *int     `json:"max_custom_voices"`
 }
 
 type MembershipCatalog struct {
@@ -100,6 +114,9 @@ func (c *MembershipCatalog) Validate() error {
 		if v := tier.MediaRetentionDays; v != nil && (*v < MinMediaRetentionDays || *v > MaxMediaRetentionDays) {
 			return invalid(fmt.Sprintf("Media retention days at level %d must be %d–%d", i, MinMediaRetentionDays, MaxMediaRetentionDays))
 		}
+		if v := tier.MaxCustomVoices; v != nil && (*v < MinMaxCustomVoices || *v > MaxMaxCustomVoices) {
+			return invalid(fmt.Sprintf("Custom voice limit at level %d must be %d–%d", i, MinMaxCustomVoices, MaxMaxCustomVoices))
+		}
 		if p := tier.RequiredRecharge; p != nil {
 			v := *p
 			if i == 0 || math.IsNaN(v) || math.IsInf(v, 0) || v <= previous || v > 1e9 || math.Round(v*100)/100 != v {
@@ -111,8 +128,8 @@ func (c *MembershipCatalog) Validate() error {
 	return nil
 }
 
-// Membership is display-only. ManualLevel distinguishes a manual Standard (0)
-// from following recharge history (nil). Do not use it to authorize requests.
+// ManualLevel distinguishes a manual Standard (0) from following recharge history
+// (nil). Enforce only explicit tier entitlements, never titles or reference concurrency.
 type Membership struct {
 	Level              int                `json:"level"`
 	AutomaticLevel     int                `json:"automatic_level"`

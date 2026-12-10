@@ -103,6 +103,9 @@ func (h *BatchImageHandler) Submit(c *gin.Context) {
 		return
 	}
 	if !h.checkSecurityAuditBeforeSubmit(c, &req) {
+		if middleware.GetCLIPrincipal(c) != nil {
+			c.Set(cliRejected, true)
+		}
 		return
 	}
 	if sessionID := service.ExtractClientSessionID(c); sessionID != "" {
@@ -110,6 +113,14 @@ func (h *BatchImageHandler) Submit(c *gin.Context) {
 	}
 	got, err := h.service.Submit(c.Request.Context(), owner, req, c.GetHeader("Idempotency-Key"))
 	if err != nil {
+		if middleware.GetCLIPrincipal(c) != nil {
+			if errors.Is(err, service.ErrBatchImageInsufficientBalance) {
+				c.Set(cliRejected, true)
+			}
+			if job, e := h.service.Repo.GetBatchImageJobByIdempotencyKey(c.Request.Context(), owner.UserID, owner.APIKeyID, c.GetHeader("Idempotency-Key")); e == nil && job != nil {
+				c.Set("cli_batch_id", job.BatchID)
+			}
+		}
 		var modBlocked *accountModerationBlockedError
 		if errors.As(err, &modBlocked) && h.openAI != nil {
 			h.openAI.openAISecurityAuditError(c, modBlocked.decision)

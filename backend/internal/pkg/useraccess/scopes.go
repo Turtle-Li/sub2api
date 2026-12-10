@@ -1,0 +1,80 @@
+// Package useraccess describes permissions a user may delegate to the CLI.
+package useraccess
+
+import (
+	"errors"
+	"slices"
+	"strings"
+)
+
+const (
+	AccountRead  = "account:read"
+	CanvasRead   = "canvas:read"
+	ImageRead    = "media:image:read"
+	VideoRead    = "media:video:read"
+	VoiceRead    = "voice:read"
+	CanvasWrite  = "canvas:write"
+	CanvasDelete = "canvas:delete"
+	ImageCreate  = "media:image:create"
+	VideoCreate  = "media:video:create"
+	AudioTTS     = "media:audio:tts"
+	VoiceEnroll  = "voice:enroll"
+	VoiceDelete  = "voice:delete"
+)
+
+type Scope struct {
+	ID            string `json:"id"`
+	LabelZH       string `json:"label_zh"`
+	LabelEN       string `json:"label_en"`
+	DescriptionZH string `json:"description_zh"`
+	DescriptionEN string `json:"description_en"`
+	ReadOnly      bool   `json:"read_only"`
+}
+
+var catalogue = []Scope{
+	{AccountRead, "账号摘要", "Account summary", "查看余额与可用能力", "View balances and available capabilities", true},
+	{CanvasRead, "查看画布", "Read canvases", "查看创意画布列表与详情", "List and inspect creative canvases", true},
+	{ImageRead, "查看图片任务", "Read image jobs", "查看生图任务与下载产物", "View image jobs and download results", true},
+	{VideoRead, "查看视频任务", "Read video jobs", "查看视频任务与下载产物", "View video jobs and download results", true},
+	{VoiceRead, "查看声纹", "Read voices", "查看自定义声纹列表与详情", "List and inspect custom voices", true},
+	{CanvasWrite, "编辑画布", "Edit canvases", "创建和更新画布", "Create and update canvases", false},
+	{CanvasDelete, "删除画布", "Delete canvases", "删除自己的画布", "Delete owned canvases", false},
+	{ImageCreate, "生成图片", "Generate images", "提交付费生图任务", "Submit paid image jobs", false},
+	{VideoCreate, "生成视频", "Generate video", "提交付费视频任务", "Submit paid video jobs", false},
+	{AudioTTS, "语音合成", "Synthesize speech", "生成语音音频", "Generate speech audio", false},
+	{VoiceEnroll, "注册声纹", "Enroll voices", "创建自定义声纹", "Create a custom voice", false},
+	{VoiceDelete, "删除声纹", "Delete voices", "移除自定义声纹", "Remove a custom voice", false},
+}
+
+func Metadata(id string) (Scope, bool) {
+	for _, s := range catalogue {
+		if s.ID == id {
+			return s, true
+		}
+	}
+	return Scope{}, false
+}
+func SupportedScopes() []string {
+	return append(Milestone1SupportedScopes(), CanvasWrite, CanvasDelete, ImageCreate, VideoCreate, AudioTTS, VoiceEnroll, VoiceDelete)
+}
+func Milestone1SupportedScopes() []string {
+	return []string{AccountRead, CanvasRead, ImageRead, VideoRead, VoiceRead}
+}
+func Validate(ids []string) bool {
+	if len(ids) == 0 || len(ids) > len(SupportedScopes()) {
+		return false
+	}
+	for i, id := range ids {
+		if !slices.Contains(SupportedScopes(), id) || slices.Contains(ids[:i], id) {
+			return false
+		}
+	}
+	return true
+}
+func Parse(raw string) ([]string, error) {
+	ids := strings.Split(raw, " ")
+	if !Validate(ids) {
+		return nil, errors.New("invalid CLI scopes")
+	}
+	return ids, nil
+}

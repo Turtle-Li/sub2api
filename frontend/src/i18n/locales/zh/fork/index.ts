@@ -3,6 +3,7 @@ import membership from './membership'
 import rewards from './rewards'
 import team from './team'
 import playground from './playground'
+import cli from './cli'
 import channelMonitorV3 from './channelMonitorV3'
 import dispatchMonitor from './admin/dispatchMonitor'
 import bundles from './admin/bundles'
@@ -26,6 +27,7 @@ export const forkPureRootModules = {
   rewards: { rewards },
   team: { team },
   playground: { playground },
+  cli: { cli },
   channelMonitorV3,
 } as const
 
@@ -59,6 +61,7 @@ export const forkAdditive = {
   rewards,
   team,
   playground,
+  cli,
   ...channelMonitorV3,
   ...overrideCommon,
   ...overrideDashboard,

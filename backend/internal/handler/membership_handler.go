@@ -39,6 +39,7 @@ type selfMembershipTier struct {
 	BenefitNote          string `json:"benefit_note"`
 	MediaStorageQuotaMB  *int   `json:"media_storage_quota_mb"`
 	MediaRetentionDays   *int   `json:"media_retention_days"`
+	MaxCustomVoices      *int   `json:"max_custom_voices"`
 }
 
 type selfMembership struct {
@@ -60,7 +61,7 @@ func membershipForSelf(m *service.Membership) selfMembership {
 		if tier.Level == m.Level || (view.NextUpgrade != nil && tier.Level == view.NextUpgrade.Level) {
 			view.Tiers = append(view.Tiers, selfMembershipTier{Level: tier.Level, DisplayName: tier.DisplayName,
 				ReferenceConcurrency: tier.ReferenceConcurrency, BenefitNote: tier.BenefitNote,
-				MediaStorageQuotaMB: tier.MediaStorageQuotaMB, MediaRetentionDays: tier.MediaRetentionDays})
+				MediaStorageQuotaMB: tier.MediaStorageQuotaMB, MediaRetentionDays: tier.MediaRetentionDays, MaxCustomVoices: tier.MaxCustomVoices})
 		}
 	}
 	return view
@@ -154,6 +155,7 @@ func (h *MembershipHandler) PublishCatalog(c *gin.Context) {
 			ReferenceConcurrency json.RawMessage `json:"reference_concurrency" binding:"required"`
 			MediaStorageQuotaMB  json.RawMessage `json:"media_storage_quota_mb"`
 			MediaRetentionDays   json.RawMessage `json:"media_retention_days"`
+			MaxCustomVoices      json.RawMessage `json:"max_custom_voices"`
 		} `json:"tiers" binding:"len=7,dive"`
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32768)
@@ -163,8 +165,12 @@ func (h *MembershipHandler) PublishCatalog(c *gin.Context) {
 	}
 	var existingByLevel map[int]service.MembershipTier
 	for _, row := range req.Tiers {
-		if len(row.MediaStorageQuotaMB) == 0 || len(row.MediaRetentionDays) == 0 {
-			if existing, err := h.store.Catalog(c.Request.Context()); err == nil && existing != nil {
+		if len(row.MediaStorageQuotaMB) == 0 || len(row.MediaRetentionDays) == 0 || len(row.MaxCustomVoices) == 0 {
+			existing, err := h.store.Catalog(c.Request.Context())
+			if response.ErrorFrom(c, err) {
+				return
+			}
+			if existing != nil {
 				existingByLevel = make(map[int]service.MembershipTier, len(existing.Tiers))
 				for _, et := range existing.Tiers {
 					existingByLevel[et.Level] = et
@@ -195,6 +201,14 @@ func (h *MembershipHandler) PublishCatalog(c *gin.Context) {
 			}
 		} else if existing, ok := existingByLevel[t.Level]; ok {
 			t.MediaRetentionDays = existing.MediaRetentionDays
+		}
+		if len(row.MaxCustomVoices) > 0 {
+			if json.Unmarshal(row.MaxCustomVoices, &t.MaxCustomVoices) != nil {
+				response.BadRequest(c, "Custom voice limit must be an integer or null")
+				return
+			}
+		} else if existing, ok := existingByLevel[t.Level]; ok {
+			t.MaxCustomVoices = existing.MaxCustomVoices
 		}
 		catalog.Tiers = append(catalog.Tiers, t)
 	}

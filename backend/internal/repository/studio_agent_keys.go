@@ -39,7 +39,7 @@ func (r *apiKeyRepository) CreateStudioAgentKey(ctx context.Context, user int64,
 	}
 	if maxKeys > 0 {
 		var count int
-		if err := scanSingleRow(ctx, tc, `SELECT count(*) FROM api_keys WHERE user_id=$1 AND deleted_at IS NULL AND status<>$2`, []any{user, service.StudioAgentRetired}, &count); err != nil {
+		if err := scanSingleRow(ctx, tc, `SELECT count(*) FROM api_keys WHERE user_id=$1 AND deleted_at IS NULL AND status<>$2 AND key NOT LIKE 'audio-ledger:%'`, []any{user, service.StudioAgentRetired}, &count); err != nil {
 			return 0, err
 		}
 		if count+len(channels) > maxKeys {

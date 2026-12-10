@@ -27,7 +27,7 @@ func NewCustomVoiceRepository(db *sql.DB) service.UserCustomVoiceRepository {
 }
 
 const userCustomVoiceColumns = `id, public_id, user_id, api_key_id, group_id, account_id, provider, platform,
- target_model, preferred_name, description, language, upstream_voice_id, status, metadata, created_at, updated_at`
+ target_model, preferred_name, description, language, upstream_voice_id, status, metadata, created_at, updated_at, enrollment_operation_id IS NOT NULL`
 
 func (r *customVoiceRepository) Create(ctx context.Context, voice *service.UserCustomVoice) error {
 	metaBytes := []byte("{}")
@@ -90,7 +90,7 @@ func (r *customVoiceRepository) FindActiveOwnerByVoiceID(ctx context.Context, vo
 	err := r.sql.QueryRowContext(ctx, `
 SELECT user_id
 FROM user_custom_voices
-WHERE deleted_at IS NULL AND (public_id = $1 OR upstream_voice_id = $1)
+WHERE (deleted_at IS NULL OR status='disabled_locally') AND (public_id = $1 OR upstream_voice_id = $1)
 ORDER BY id DESC
 LIMIT 1`, voiceID).Scan(&ownerID)
 	if err == sql.ErrNoRows {
@@ -211,10 +211,11 @@ func scanUserCustomVoice(scanner customVoiceRowScanner) (*service.UserCustomVoic
 		&metaRaw,
 		&rec.CreatedAt,
 		&rec.UpdatedAt,
+		&rec.WalletEnrollment,
 	); err != nil {
 		return nil, err
 	}
-	if apiKeyID.Valid {
+	if apiKeyID.Valid && !rec.WalletEnrollment {
 		v := apiKeyID.Int64
 		rec.APIKeyID = &v
 	}
