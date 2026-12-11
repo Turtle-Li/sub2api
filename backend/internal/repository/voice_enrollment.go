@@ -40,7 +40,7 @@ func (r *cliOAuthRepository) VoiceCounts(ctx context.Context, uid int64, ids []i
 	if err != nil {
 		return 0, nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var id int64
 		var n int
@@ -62,7 +62,7 @@ func (r *cliOAuthRepository) ReserveVoice(ctx context.Context, v service.VoiceSl
 	if err != nil {
 		return 0, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	var sufficient bool
 	err = tx.QueryRowContext(ctx, `SELECT balance>0 AND balance>=$2 FROM users WHERE id=$1 AND status='active' AND deleted_at IS NULL FOR UPDATE`, v.UserID, v.SettlementCost).Scan(&sufficient)
 	if err != nil {
@@ -95,13 +95,13 @@ func (r *cliOAuthRepository) ReserveVoice(ctx context.Context, v service.VoiceSl
 	for rows.Next() {
 		var id int64
 		if err = rows.Scan(&id); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return 0, err
 		}
 		locked = append(locked, id)
 	}
 	err = rows.Err()
-	rows.Close()
+	_ = rows.Close()
 	if err != nil {
 		return 0, err
 	}

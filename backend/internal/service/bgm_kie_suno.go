@@ -22,8 +22,8 @@ import (
 const kieBGMProviderID = "kie_suno"
 const kieMinimumCredits = 12.0
 
-var errKieBGMBusy = errors.New("Kie.ai BGM 暂无可用账号或余额不足")
-var errKieBGMUnknown = errors.New("Kie.ai BGM 提交结果待确认，未自动重试")
+var errKieBGMBusy = errors.New("kie.ai BGM 暂无可用账号或余额不足")
+var errKieBGMUnknown = errors.New("kie.ai BGM 提交结果待确认，未自动重试")
 
 type BGMTake struct {
 	AudioBytes []byte
@@ -141,7 +141,7 @@ func kieBaseURL(a *Account) (string, error) {
 	}
 	parsed, err := url.Parse(u)
 	if err != nil || parsed == nil || parsed.Scheme != "https" || parsed.RawQuery != "" || parsed.Fragment != "" || validateMuseReferenceURL(parsed) != nil {
-		return "", errors.New("Kie.ai 账号的 HTTPS 地址无效")
+		return "", errors.New("kie.ai 账号的 HTTPS 地址无效")
 	}
 	return u, nil
 }
@@ -166,11 +166,11 @@ func kieRequest(ctx context.Context, client *http.Client, a *Account, method, en
 	}
 	req, err := http.NewRequestWithContext(ctx, method, base+endpoint, input)
 	if err != nil {
-		return 0, result, errors.New("Kie.ai request invalid")
+		return 0, result, errors.New("kie.ai request invalid")
 	}
 	key := strings.TrimSpace(a.GetCredential("api_key"))
 	if key == "" {
-		return 0, result, errors.New("Kie.ai 账号未配置密钥")
+		return 0, result, errors.New("kie.ai 账号未配置密钥")
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
 	if body != nil {
@@ -178,11 +178,11 @@ func kieRequest(ctx context.Context, client *http.Client, a *Account, method, en
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, result, errors.New("Kie.ai transport unavailable")
+		return 0, result, errors.New("kie.ai transport unavailable")
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
-		return resp.StatusCode, result, errors.New("Kie.ai returned malformed response")
+		return resp.StatusCode, result, errors.New("kie.ai returned malformed response")
 	}
 	return resp.StatusCode, result, nil
 }
@@ -190,11 +190,11 @@ func kieRequest(ctx context.Context, client *http.Client, a *Account, method, en
 func kieCredits(ctx context.Context, client *http.Client, a *Account) (float64, error) {
 	code, env, err := kieRequest(ctx, client, a, http.MethodGet, "/api/v1/chat/credit", nil)
 	if err != nil || code != 200 || env.Code != 200 {
-		return 0, errors.New("Kie.ai 余额查询失败")
+		return 0, errors.New("kie.ai 余额查询失败")
 	}
 	var credits *float64
 	if json.Unmarshal(env.Data, &credits) != nil || credits == nil || *credits < 0 || math.IsNaN(*credits) || math.IsInf(*credits, 0) {
-		return 0, errors.New("Kie.ai 返回了无效余额")
+		return 0, errors.New("kie.ai 返回了无效余额")
 	}
 	return *credits, nil
 }
@@ -289,11 +289,11 @@ func (p *KieSunoBGMProvider) pollTakes(ctx context.Context, ref string, takeLimi
 	}
 	a, err := p.accounts.GetByID(ctx, id)
 	if err != nil || !isKieSunoAccount(a) {
-		return BGMTaskStatus{}, errors.New("Suno task account unavailable")
+		return BGMTaskStatus{}, errors.New("suno task account unavailable")
 	}
 	code, env, err := kieRequest(ctx, p.api, a, http.MethodGet, "/api/v1/generate/record-info?taskId="+url.QueryEscape(task), nil)
 	if err != nil || code != 200 || env.Code != 200 {
-		return BGMTaskStatus{}, errors.New("Kie.ai task status temporarily unavailable")
+		return BGMTaskStatus{}, errors.New("kie.ai task status temporarily unavailable")
 	}
 	var d struct {
 		Status   string `json:"status"`
@@ -357,7 +357,7 @@ func (p *KieSunoBGMProvider) pollTakes(ctx context.Context, ref string, takeLimi
 	}
 }
 
-var errKieTakeUnavailable = errors.New("Kie.ai audio temporarily unavailable")
+var errKieTakeUnavailable = errors.New("kie.ai audio temporarily unavailable")
 
 func downloadKieTake(ctx context.Context, client *http.Client, raw string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
@@ -368,7 +368,7 @@ func downloadKieTake(ctx context.Context, client *http.Client, raw string) ([]by
 	if err != nil {
 		return nil, errKieTakeUnavailable
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != 200 {
 		return nil, errKieTakeUnavailable
 	}

@@ -354,10 +354,10 @@ func buildTestWAVBytes() []byte {
 	samples := 800
 	dataLen := samples * 2
 	buf := bytes.NewBuffer(make([]byte, 0, 44+dataLen))
-	buf.WriteString("RIFF")
+	_, _ = buf.WriteString("RIFF")
 	_ = binary.Write(buf, binary.LittleEndian, uint32(36+dataLen))
-	buf.WriteString("WAVE")
-	buf.WriteString("fmt ")
+	_, _ = buf.WriteString("WAVE")
+	_, _ = buf.WriteString("fmt ")
 	_ = binary.Write(buf, binary.LittleEndian, uint32(16))
 	_ = binary.Write(buf, binary.LittleEndian, uint16(1))
 	_ = binary.Write(buf, binary.LittleEndian, uint16(1))
@@ -365,9 +365,9 @@ func buildTestWAVBytes() []byte {
 	_ = binary.Write(buf, binary.LittleEndian, uint32(16000))
 	_ = binary.Write(buf, binary.LittleEndian, uint16(2))
 	_ = binary.Write(buf, binary.LittleEndian, uint16(16))
-	buf.WriteString("data")
+	_, _ = buf.WriteString("data")
 	_ = binary.Write(buf, binary.LittleEndian, uint32(dataLen))
-	buf.Write(make([]byte, dataLen))
+	_, _ = buf.Write(make([]byte, dataLen))
 	return buf.Bytes()
 }
 

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -267,7 +268,11 @@ func (h *BatchImageHandler) CLIImagePreflight(c *gin.Context) {
 		return
 	}
 	v, _ := c.Get("cli_image_request")
-	q := v.(service.BatchImageSubmitRequest)
+	q, ok := v.(service.BatchImageSubmitRequest)
+	if !ok {
+		middleware.AbortWithError(c, http.StatusBadRequest, "INVALID_REQUEST", "Invalid image request payload")
+		return
+	}
 	model := strings.TrimSpace(q.Model)
 	policy, err := loadMediaStudioPolicy(c)
 	if err != nil {

@@ -19,7 +19,7 @@ func (r *canvasAudioAssetRepository) BGMSpareTags(ctx context.Context, model str
 	if err != nil {
 		return nil, err
 	}
-	defer rs.Close()
+	defer func() { _ = rs.Close() }()
 	result := make(map[string]bool)
 	for rs.Next() {
 		var tag string
@@ -51,7 +51,7 @@ func (r *canvasAudioAssetRepository) scanBGMSpareBlobDeletes(ctx context.Context
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var spares []service.BGMSpare
 	for rows.Next() {
 		var spare service.BGMSpare
@@ -99,7 +99,7 @@ func (r *canvasAudioAssetRepository) ReserveBGM(ctx context.Context, a *service.
 	if err != nil {
 		return nil, false, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if err = rejectTeamPrincipalTx(ctx, tx, a.UserID); err != nil {
 		return nil, false, err
 	}
@@ -184,7 +184,7 @@ func (r *canvasAudioAssetRepository) TryBGMAccount(ctx context.Context, asset st
 	if err != nil {
 		return false, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	// Serialize reservations for this account on every Core instance.
 	var limit int
 	err = tx.QueryRowContext(ctx, `SELECT concurrency FROM accounts WHERE id=$1 AND deleted_at IS NULL AND status='active' AND schedulable AND extra->>'bgm_provider'='kie_suno' FOR UPDATE`, account).Scan(&limit)
@@ -218,7 +218,7 @@ func (r *canvasAudioAssetRepository) SetBGMSubmitted(ctx context.Context, a *ser
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	state := "processing"
 	if unknown {
 		state = "unknown"
@@ -270,7 +270,7 @@ func (r *canvasAudioAssetRepository) PendingBGMJobs(ctx context.Context, limit i
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var jobs []service.BGMJob
 	for rows.Next() {
 		var j service.BGMJob
@@ -287,7 +287,7 @@ func (r *canvasAudioAssetRepository) FinishBGM(ctx context.Context, a, b *servic
 	if err != nil {
 		return false, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	var held float64
 	// Only the current poll lease may publish/settle. A synchronous unaccepted
 	// submission can release its own hold but cannot publish audio.

@@ -14,10 +14,10 @@ import (
 func energyFixtureWAV() []byte {
 	const n = analysisHz * 4
 	var b bytes.Buffer
-	b.WriteString("RIFF")
+	_, _ = b.WriteString("RIFF")
 	write := func(v any) { _ = binary.Write(&b, binary.LittleEndian, v) }
 	write(uint32(36 + n*2))
-	b.WriteString("WAVEfmt ")
+	_, _ = b.WriteString("WAVEfmt ")
 	write(uint32(16))
 	write(uint16(1))
 	write(uint16(1))
@@ -25,7 +25,7 @@ func energyFixtureWAV() []byte {
 	write(uint32(analysisHz * 2))
 	write(uint16(2))
 	write(uint16(16))
-	b.WriteString("data")
+	_, _ = b.WriteString("data")
 	write(uint32(n * 2))
 	for i := range n {
 		gain := 1000.0

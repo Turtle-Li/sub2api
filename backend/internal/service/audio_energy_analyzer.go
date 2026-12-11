@@ -51,7 +51,7 @@ func (a AudioEnergyAnalyzer) analyzeRemote(ctx context.Context, data []byte) (ou
 	if err != nil {
 		return out, false
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 8<<10)).Decode(&out) != nil {
 		return out, false
 	}

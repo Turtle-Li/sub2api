@@ -29,7 +29,7 @@ func (r *cliOAuthRepository) AudioVoiceSlots(ctx context.Context, poolIDs, legac
 	if err != nil {
 		return nil, nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	slots := []service.AudioAccountVoiceSlot{}
 	for rows.Next() {
 		var slot service.AudioAccountVoiceSlot

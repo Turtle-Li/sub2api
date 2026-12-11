@@ -36,7 +36,7 @@ func TestCLIOAuthRepositoryConsumptionCommitsReplayRevocation(t *testing.T) {
 		t.Run(map[bool]string{false: "code", true: "refresh"}[rotating], func(t *testing.T) {
 			db, mock, err := sqlmock.New()
 			require.NoError(t, err)
-			defer db.Close()
+			defer func() { _ = db.Close() }()
 			repo := NewCLIOAuthRepository(db)
 			now := time.Now().UTC()
 			used := now.Add(-time.Minute)
@@ -74,7 +74,7 @@ func TestCLIOAuthRepositoryConsumptionAndIssuanceAreOneTransaction(t *testing.T)
 			t.Run(map[bool]string{false: "code", true: "refresh"}[rotating]+map[bool]string{false: "/commit", true: "/rollback"}[failInsert], func(t *testing.T) {
 				db, mock, err := sqlmock.New()
 				require.NoError(t, err)
-				defer db.Close()
+				defer func() { _ = db.Close() }()
 				repo := NewCLIOAuthRepository(db)
 				now := time.Now().UTC()
 				access := &service.CLIOAuthCredential{Hash: "access-digest", GrantID: "grant", Kind: "access", ExpiresAt: now.Add(10 * time.Minute)}
@@ -142,7 +142,7 @@ func TestCLIOAuthRepositoryAuthorizationSerializesLimit(t *testing.T) {
 		t.Run(map[bool]string{false: "create", true: "at limit"}[atLimit], func(t *testing.T) {
 			db, mock, err := sqlmock.New()
 			require.NoError(t, err)
-			defer db.Close()
+			defer func() { _ = db.Close() }()
 			repo := NewCLIOAuthRepository(db)
 			now := time.Now().UTC()
 			grant := &service.CLIOAuthGrant{ID: "grant", ClientID: "client", ClientName: "Client", UserID: 7, TokenVersion: 42, Resource: service.CLIResource, Scopes: []string{"account:read"}, DeviceName: "Laptop", CreatedAt: now, ExpiresAt: now.Add(time.Hour)}

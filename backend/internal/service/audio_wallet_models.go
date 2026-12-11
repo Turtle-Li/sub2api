@@ -136,7 +136,8 @@ func (s *CreativeCapabilityService) audioCapabilities(ctx context.Context, u *Us
 			}
 			module["enabled"] = true
 			module["delegable"] = bound
-			module["models"] = append(module["models"].([]CreativeCapabilityModel), CreativeCapabilityModel{ID: strings.TrimSpace(m), OfficialPrices: p.OfficialPrices, Delegable: bound})
+			existing, _ := module["models"].([]CreativeCapabilityModel)
+			module["models"] = append(existing, CreativeCapabilityModel{ID: strings.TrimSpace(m), OfficialPrices: p.OfficialPrices, Delegable: bound})
 		}
 	}
 	return audio, voice, nil
