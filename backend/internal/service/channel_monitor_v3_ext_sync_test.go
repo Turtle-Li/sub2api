@@ -141,3 +141,24 @@ func TestExtMonitorProbeConfigStrictlyBeyondStaleBoundary(t *testing.T) {
 	require.ErrorIs(t, err, errExtMonitorProbeUnavailable)
 	require.Equal(t, uint64(1), m.MetricsSnapshot().ProbeConfigStaleTotal)
 }
+
+func TestValidExtMonitorGroupStatusAcceptsObservedAndIdleOperational(t *testing.T) {
+	base := time.Date(2026, 12, 11, 14, 0, 0, 0, time.UTC)
+	rate := 99.5
+	status := &ChannelMonitorV3GroupStatus{
+		Status:             ChannelMonitorV3StatusOperational,
+		Source:             "none",
+		WindowMinutes:      1440,
+		RequestSampleState: "ready",
+		RequestSuccessRate: &rate,
+		Cells: []ChannelMonitorV3GroupCell{
+			{Start: base, Status: ChannelMonitorV3StatusOperational, Source: "none"},
+			{Start: base.Add(10 * time.Minute), Status: "observed", Source: "requests"},
+			{Start: base.Add(20 * time.Minute), Status: ChannelMonitorV3StatusDegraded, Source: "requests"},
+			{Start: base.Add(30 * time.Minute), Status: ChannelMonitorV3StatusDown, Source: "probe"},
+		},
+	}
+	require.True(t, validExtMonitorGroupStatus(status))
+	status.Cells[0].Status = "invalid_state"
+	require.False(t, validExtMonitorGroupStatus(status))
+}

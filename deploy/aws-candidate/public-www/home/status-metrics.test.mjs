@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { statusMetrics, statusMetricDetails, cacheCapability, quotaNotice, orderStatusGroups } from '../help/turtleroute-status-20261116-v12/group-availability.mjs';
+import fs from 'node:fs';
+import { statusMetrics, statusMetricDetails, statusWindowLabel, statusDetailText, cacheCapability, quotaNotice, orderStatusGroups } from '../help/turtleroute-status-20261211-v13/group-availability.mjs';
 
 test('homepage promotes the major platforms without changing or merging published groups', () => {
   const groups = [
@@ -136,4 +137,22 @@ test('qualified best-hour ratios retain actual zero and low values without a flo
   for (const cache_peak_hour_rate of [0, 52, 89.99, 100]) {
     assert.equal(statusMetrics(cacheStatus({ cache_peak_hour_rate }))[0], `${cache_peak_hour_rate.toFixed(1)}%`);
   }
+});
+test('window label adapts to 24h fallback and detail text avoids exposing low traffic', () => {
+  assert.equal(statusWindowLabel({ window_minutes: 180 }), '近 180 分钟 · 分组表现');
+  assert.equal(statusWindowLabel({ window_minutes: 1440 }), '近 24 小时 · 分组表现');
+  assert.equal(statusWindowLabel(null), '近 180 分钟 · 分组表现');
+  for (const state of ['none', 'insufficient']) {
+    const text = statusDetailText({ request_sample_state: state, min_requests: 20 }, []);
+    assert.equal(text, '服务运行平稳，持续监测中');
+    assert.doesNotMatch(text, /样本不足|暂无真实请求|暂无近期数据/);
+  }
+  assert.equal(statusDetailText({ request_sample_state: 'stale' }, []), '状态统计暂不可用');
+  assert.equal(statusDetailText({ request_sample_state: 'ready' }, []), '仅统计有效服务端请求；客户端参数错误不计入异常');
+});
+test('homepage links navigate in the same tab and reference v13 status assets', () => {
+  const html = fs.readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(html, /target\s*=\s*["']_blank["']/i);
+  assert.match(html, /\/helpcenter\/turtleroute-status-20261211-v13\/group-availability\.css/);
+  assert.match(html, /\/helpcenter\/turtleroute-status-20261211-v13\/group-availability\.mjs/);
 });

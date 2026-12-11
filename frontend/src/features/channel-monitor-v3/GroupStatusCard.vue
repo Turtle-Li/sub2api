@@ -13,7 +13,7 @@
       <p class="mt-1 text-[11px] leading-5"><template v-if="quota.remaining !== null && quota.remaining > 0">{{ t('channelMonitorV3.cards.quota.recovery') }} <span class="font-mono tabular-nums" data-testid="quota-countdown">{{ quota.clock }}</span></template><template v-else>{{ t(`channelMonitorV3.cards.quota.${quota.remaining === 0 ? 'rechecking' : 'unknownReset'}`) }}</template></p>
     </div>
 
-    <p class="mt-6 text-xs text-gray-500 dark:text-dark-300">{{ t('channelMonitorV3.cards.requestWindow', { minutes: status?.window_minutes ?? 180 }) }}</p>
+    <p class="mt-6 text-xs text-gray-500 dark:text-dark-300">{{ windowLabel }}</p>
     <dl class="mt-4 grid gap-3" :class="cacheVisible ? 'grid-cols-3' : 'grid-cols-2'">
       <div v-for="metric in metrics" :key="metric.key" class="min-w-0">
         <dt class="text-[11px] leading-5 text-gray-500 dark:text-dark-300">{{ t(`channelMonitorV3.cards.${metric.label}`) }}<span class="block text-[10px]">{{ t(`channelMonitorV3.cards.${metric.scope}`) }}</span></dt>
@@ -54,6 +54,12 @@ let clock: ReturnType<typeof setInterval> | undefined
 onMounted(() => { focused.value = cells.value.length - 1; clock = setInterval(() => { now.value = Date.now() }, 1000) })
 onUnmounted(() => { if (clock) clearInterval(clock) })
 const status = computed(() => props.group.availability)
+const windowLabel = computed(() => {
+  const minutes = status.value?.window_minutes ?? 180
+  return minutes >= 1440 && minutes % 60 === 0
+    ? t('channelMonitorV3.cards.requestWindowHours', { hours: minutes / 60 })
+    : t('channelMonitorV3.cards.requestWindow', { minutes })
+})
 const validPercent = (value: number | null | undefined): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100
 const validTime = (value: number | null | undefined): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0
 const percent = (value: number | null | undefined) => validPercent(value) ? `${value.toFixed(1)}%` : '—'
