@@ -3,6 +3,7 @@ import { mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import zhRewards from '@/i18n/locales/zh/fork/rewards'
 import CardPackOpeningStage, { type PackRevealItem } from '../CardPackOpeningStage.vue'
+import { resetCardIntroVideoSupportCacheForTest } from '@/utils/cardAssets'
 import type { CardCatalogItem } from '@/types/rewards'
 
 const i18n = createI18n({
@@ -337,6 +338,59 @@ describe('CardPackOpeningStage', () => {
       expect(goldSlot.classes()).toContain('is-drop-tier-legendary')
     } finally {
       window.matchMedia = originalMatchMedia
+    }
+  })
+
+  it('prefetches intro video in the background as soon as a pack containing a new mythic intro card opens', async () => {
+    resetCardIntroVideoSupportCacheForTest()
+    const originalFetch = window.fetch
+    const originalMatchMedia = window.matchMedia
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      blob: async () => new Blob([new Uint8Array([1, 2, 3])], { type: 'video/webm' }),
+    })
+    window.fetch = fetchMock as unknown as typeof window.fetch
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }))
+
+    try {
+      mount(CardPackOpeningStage, {
+        props: {
+          open: true,
+          mode: 'pack',
+          packType: 'premium',
+          quantity: 2,
+          items: sampleItems,
+          catalogById,
+          assetsBaseUrl: 'https://static.totools.cn/cards',
+        },
+        global: {
+          plugins: [i18n],
+          stubs: {
+            Teleport: { template: '<div><slot /></div>' },
+            CollectibleCard: {
+              props: ['card'],
+              template: '<div class="stub-card">{{ card.name }}</div>',
+            },
+          },
+        },
+      })
+
+      await Promise.resolve()
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(fetchMock.mock.calls[0][0]).toContain('arcade_astral_turtle-intro.')
+    } finally {
+      window.fetch = originalFetch
+      window.matchMedia = originalMatchMedia
+      resetCardIntroVideoSupportCacheForTest()
     }
   })
 })

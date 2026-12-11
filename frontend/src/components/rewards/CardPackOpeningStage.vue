@@ -571,7 +571,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import CollectibleCard from '@/components/rewards/CollectibleCard.vue'
 import MythicCutsceneOverlay from '@/components/rewards/MythicCutsceneOverlay.vue'
-import { hasCardIntroVideo } from '@/utils/cardAssets'
+import { hasCardIntroVideo, prefetchCardIntroVideo } from '@/utils/cardAssets'
 import { createPackFxEngine, playCardRevealSfx, playPackTearSfx, type PackFxEngine } from '@/utils/packFx'
 import type { CardCatalogItem, CardDropResult, CardPackType, CardRarity } from '@/types/rewards'
 
@@ -820,9 +820,24 @@ function triggerPackDropSlam() {
   }, 640))
 }
 
+function prefetchNewMythicCutscenes() {
+  if (prefersReducedMotion()) return
+  for (const item of props.items) {
+    if (!item.is_new) continue
+    const card = props.catalogById[item.card_id]
+    if (!card || !hasCardIntroVideo(card.image_key)) continue
+    prefetchCardIntroVideo(card.image_key, {
+      baseUrl: props.assetsBaseUrl,
+      imageVersion: card.image_version,
+      priority: 'high',
+    })
+  }
+}
+
 function resetForOpen() {
   clearAllTimers()
   fxEngine?.clear()
+  prefetchNewMythicCutscenes()
   tiltX.value = 0
   tiltY.value = 0
   tearProgress.value = 0

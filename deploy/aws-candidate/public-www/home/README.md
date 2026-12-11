@@ -15,7 +15,7 @@ developer section. The plaza reads the same-origin public
 group.
 
 The `#status` cards use `/api/v1/model-status` through
-`../help/turtleroute-status-20261116-v12/`. GPT, Claude and DeepSeek appear
+`../help/turtleroute-status-20261211-v13/`. GPT, Claude and DeepSeek appear
 first; the existing order within each platform is preserved. Pricing and
 availability are separate. See `docs/features/MODEL_AVAILABILITY_GROUPS.md` for
 visibility, separate request/check statistics and scheduled-check controls.

@@ -3,18 +3,73 @@ package monitorv3
 
 import (
 	"context"
-	"github.com/Turtle-Li/sub2-ext/internal/coreclient"
+	"slices"
 	"time"
+
+	"github.com/Turtle-Li/sub2-ext/internal/coreclient"
 )
 
 const (
-	ChannelMonitorV3GroupWindowMinutes = 180
-	ChannelMonitorV3GroupMinRequests   = 20
-	ChannelMonitorV3GroupMinProbes     = 6
-	channelMonitorV3GroupCells         = 72
-	channelMonitorV3GroupInterval      = ChannelMonitorV3ProbeInterval
-	channelMonitorV3CacheLookbackHours = 24
+	ChannelMonitorV3GroupWindowMinutes         = 180
+	ChannelMonitorV3GroupFallbackWindowMinutes = 24 * 60
+	ChannelMonitorV3GroupMinRequests           = 20
+	ChannelMonitorV3GroupMinProbes             = 6
+	channelMonitorV3GroupCells                 = 72
+	channelMonitorV3GroupInterval              = ChannelMonitorV3ProbeInterval
+	channelMonitorV3CacheLookbackHours         = 24
+
+	// Public group status cards require both a meaningful failure ratio and a
+	// minimum number of attributable failures so isolated transient errors do
+	// not paint otherwise healthy traffic amber or red.
+	channelMonitorV3PublicDegradedErrorRate = 0.50
+	channelMonitorV3PublicDownErrorRate     = 0.95
+	channelMonitorV3PublicMinErrors         = 3
 )
+
+func publicGroupScoreConfig(cfg ChannelMonitorV3Config) ChannelMonitorV3Config {
+	out := cfg
+	ignored := make([]string, 0, len(cfg.IgnoredErrorCategories)+1)
+	ignored = append(ignored, cfg.IgnoredErrorCategories...)
+	if !slices.Contains(ignored, "invalid_request") {
+		ignored = append(ignored, "invalid_request")
+	}
+	out.IgnoredErrorCategories = ignored
+	return out
+}
+
+func publicGroupCellStatus(acc channelMonitorV3Acc) string {
+	counted := acc.counted()
+	if counted <= 0 {
+		return ChannelMonitorV3StatusUnknown
+	}
+	errorRate := float64(acc.errors) / float64(counted)
+	switch {
+	case acc.errors >= channelMonitorV3PublicMinErrors && errorRate >= channelMonitorV3PublicDownErrorRate:
+		return ChannelMonitorV3StatusDown
+	case acc.errors >= channelMonitorV3PublicMinErrors && errorRate >= channelMonitorV3PublicDegradedErrorRate:
+		return ChannelMonitorV3StatusDegraded
+	default:
+		return ChannelMonitorV3StatusOperational
+	}
+}
+
+func applyGroupRequestMetrics(item *ChannelMonitorV3GroupStatus, total channelMonitorV3Acc, windowMinutes int) bool {
+	if total.incomplete || total.counted() < int64(item.MinRequests) {
+		return false
+	}
+	item.WindowMinutes = windowMinutes
+	item.RequestSampleState = "ready"
+	rate := 100 * float64(total.success) / float64(total.counted())
+	item.RequestSuccessRate = &rate
+	var latencySamples int64
+	for _, n := range total.ttft {
+		latencySamples += n
+	}
+	if latencySamples >= int64(item.MinRequests) {
+		item.TTFTP50Ms = channelMonitorV3P50(total.ttft)
+	}
+	return true
+}
 
 // Token buckets match the dashboard's usage_logs contract and are never public.
 type ChannelMonitorV3RequestCache struct {
@@ -39,11 +94,14 @@ func (s *ChannelMonitorV3Service) plazaStatuses(ctx context.Context, groups []Gr
 	last := now.Truncate(interval)
 	first := last.Add(-time.Duration(channelMonitorV3GroupCells-1) * interval)
 	metricsFirst := last.Add(-time.Duration(ChannelMonitorV3GroupWindowMinutes/int(interval/time.Minute)-1) * interval)
-	facts, err := s.repo.SlotFacts(ctx, groupIDs, first, last.Add(interval), interval, true)
+	fallbackFirst := last.Add(-time.Duration(ChannelMonitorV3GroupFallbackWindowMinutes/int(interval/time.Minute)-1) * interval)
+	facts24h, err := s.repo.SlotFacts(ctx, groupIDs, fallbackFirst, last.Add(interval), interval, true)
 	if err != nil {
 		return nil, err
 	}
-	metricFacts := channelMonitorV3FactsSince(facts, metricsFirst)
+	facts := channelMonitorV3FactsSince(facts24h, first)
+	metricFacts := channelMonitorV3FactsSince(facts24h, metricsFirst)
+	publicCfg := publicGroupScoreConfig(*cfg)
 	through, err := s.repo.DataThrough(ctx)
 	if err != nil {
 		return nil, err
@@ -120,42 +178,29 @@ func (s *ChannelMonitorV3Service) plazaStatuses(ctx context.Context, groups []Gr
 			}
 		}
 		component := ChannelMonitorV3Component{GroupID: id}
-		total := policy.accumulate(*cfg, component, metricFacts, time.Time{}, 0)[0]
-		if total.counted() > 0 || total.incomplete {
-			item.RequestSampleState = "insufficient"
-		}
+		total := policy.accumulate(publicCfg, component, metricFacts, time.Time{}, 0)[0]
 		if !passiveFresh {
 			item.RequestSampleState = "stale"
-		} else if !total.incomplete && total.counted() >= int64(item.MinRequests) {
-			item.RequestSampleState = "ready"
-			rate := 100 * float64(total.success) / float64(total.counted())
-			item.RequestSuccessRate = &rate
-			var latencySamples int64
-			for _, n := range total.ttft {
-				latencySamples += n
-			}
-			if latencySamples >= int64(item.MinRequests) {
-				item.TTFTP50Ms = channelMonitorV3P50(total.ttft)
+		} else if !applyGroupRequestMetrics(item, total, ChannelMonitorV3GroupWindowMinutes) {
+			total24h := policy.accumulate(publicCfg, component, facts24h, time.Time{}, 0)[0]
+			if !applyGroupRequestMetrics(item, total24h, ChannelMonitorV3GroupFallbackWindowMinutes) {
+				if total.counted() > 0 || total.incomplete || total24h.counted() > 0 || total24h.incomplete {
+					item.RequestSampleState = "insufficient"
+				}
 			}
 		}
-		observations := policy.accumulate(*cfg, component, facts, first, channelMonitorV3GroupCells, interval)
-		cells := policy.cells(*cfg, component, observations, first, interval, false)
-		for i := range item.Cells {
-			item.Cells[i] = ChannelMonitorV3GroupCell{Start: first.Add(time.Duration(i) * interval), Status: ChannelMonitorV3StatusUnknown, Source: "none"}
-			if observations[i].incomplete {
-				// A successful probe cannot certify a missing real outcome. Preserve any known faults.
-				item.Cells[i].Source = "requests"
-				if observations[i].errors > 0 {
-					item.Cells[i].Status = "errors_observed"
+		observations := policy.accumulate(publicCfg, component, facts, first, channelMonitorV3GroupCells, interval)
+		for idx := range item.Cells {
+			item.Cells[idx] = ChannelMonitorV3GroupCell{Start: first.Add(time.Duration(idx) * interval), Status: ChannelMonitorV3StatusUnknown, Source: "none"}
+			if observations[idx].incomplete {
+				// A successful probe cannot certify a missing real outcome. Preserve significant known faults.
+				item.Cells[idx].Source = "requests"
+				if observations[idx].errors >= channelMonitorV3PublicMinErrors {
+					item.Cells[idx].Status = ChannelMonitorV3StatusDegraded
 				}
-			} else if cells[i] != nil {
-				item.Cells[i].Status, item.Cells[i].Source = cells[i].Status, "requests"
-				if cells[i].Status == ChannelMonitorV3StatusInsufficient {
-					item.Cells[i].Status = "observed"
-					if observations[i].errors > 0 {
-						item.Cells[i].Status = "errors_observed"
-					}
-				}
+			} else if observations[idx].counted() > 0 {
+				item.Cells[idx].Status = publicGroupCellStatus(observations[idx])
+				item.Cells[idx].Source = "requests"
 			}
 		}
 		var successes, count, latencySamples, ttftSamples, cacheSamples int
@@ -230,8 +275,8 @@ func (s *ChannelMonitorV3Service) plazaStatuses(ctx context.Context, groups []Gr
 			rate := 100 * probeCacheRead / probeCacheInput
 			item.ProbeCacheReadRate, item.ProbeCacheState = &rate, "ready"
 		}
-		for i := len(item.Cells) - 1; i >= 0; i-- {
-			cell := item.Cells[i]
+		for idx := len(item.Cells) - 1; idx >= 0; idx-- {
+			cell := item.Cells[idx]
 			if cell.Source == "none" || cell.Status == ChannelMonitorV3StatusInsufficient {
 				continue
 			}
@@ -269,8 +314,19 @@ func (s *ChannelMonitorV3Service) plazaStatuses(ctx context.Context, groups []Gr
 				}
 			}
 		}
-		if item.Cells[len(item.Cells)-1].Source == "none" {
-			item.Cells[len(item.Cells)-1].Status = "collecting"
+		// When passive collection is healthy and no fault was observed in an idle
+		// slot, render operational without fabricating request or probe sources.
+		if item.Source == "none" && passiveFresh {
+			item.Status = ChannelMonitorV3StatusOperational
+			at := *through
+			item.CheckedAt = &at
+		}
+		if passiveFresh {
+			for idx := range item.Cells {
+				if item.Cells[idx].Source == "none" {
+					item.Cells[idx].Status = ChannelMonitorV3StatusOperational
+				}
+			}
 		}
 		channelMonitorV3PreferOwnSharedErrors(item, now, passiveFresh)
 		out[id] = item

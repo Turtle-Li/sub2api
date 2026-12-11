@@ -698,6 +698,15 @@ describe('Rewards, Weekly Bonus Balance & Mini Games UI', () => {
     expect(secondMount.get('[data-test="cards-wallet-shards"]').text()).toContain('360')
     await flushPromises()
     expect(rewardsApiMock.getCards.mock.calls.length).toBe(callsBeforeRemount)
+
+    // Showcase tab: clicking the already-spotlighted showcase pedestal opens 3D inspect modal
+    await secondMount.get('[data-test="album-tab-showcase"]').trigger('click')
+    await flushPromises()
+    const pedestalBtn = secondMount.find('.showcase-pedestal.is-selected button')
+    expect(pedestalBtn.exists()).toBe(true)
+    await pedestalBtn.trigger('click')
+    await flushPromises()
+    expect(secondMount.findComponent({ name: 'CardInspectModal' }).exists()).toBe(true)
   })
 
   it('shows chapter ribbon and archival mystery ? slots while card album cold-loads without grey empty screen', async () => {

@@ -93,7 +93,7 @@ func validExtMonitorGroupStatus(status *ChannelMonitorV3GroupStatus) bool {
 	validState := func(value string) bool {
 		switch value {
 		case ChannelMonitorV3StatusOperational, ChannelMonitorV3StatusDegraded, ChannelMonitorV3StatusDown,
-			ChannelMonitorV3StatusInsufficient, ChannelMonitorV3StatusUnknown, "errors_observed", "collecting":
+			ChannelMonitorV3StatusInsufficient, ChannelMonitorV3StatusUnknown, "observed", "errors_observed", "collecting":
 			return true
 		}
 		return false
