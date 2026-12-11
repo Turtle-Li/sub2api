@@ -88,6 +88,9 @@ func newM3(t *testing.T) *m3Fixture {
 	u := mustCreateUser(t, c, &service.User{Balance: 5})
 	g := mustCreateGroup(t, c, &service.Group{Name: uuid.NewString(), Platform: service.PlatformOpenAI, RateMultiplier: 1})
 	a := mustCreateAccount(t, c, &service.Account{Name: uuid.NewString(), Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Credentials: map[string]any{"api_key": "fixture", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "model_mapping": map[string]any{m3model: m3model}}})
+	cleanupCommittedGroup(t, g.ID)
+	cleanupCommittedAccount(t, a.ID)
+	cleanupCommittedUser(t, u.ID)
 	cfg := &config.Config{RunMode: config.RunModeStandard}
 	users := NewUserRepository(c, db)
 	groups := NewGroupRepository(c, db)
@@ -293,6 +296,7 @@ func TestCLIM3ConcurrentReservations(t *testing.T) {
 			other := v
 			if boundary == "account" {
 				user := mustCreateUser(t, testEntClient(t), &service.User{Balance: 5})
+				cleanupCommittedUser(t, user.ID)
 				other.UserID = user.ID
 				other.LedgerID, e = ledgers.EnsureAudioLedgerID(ctx, user.ID, f.gid)
 				require.NoError(t, e)
@@ -320,6 +324,7 @@ func TestCLIM3ConcurrentReservations(t *testing.T) {
 				require.ErrorIs(t, a, service.ErrVoiceQuota)
 			}
 			second := mustCreateAccount(t, testEntClient(t), &service.Account{Name: uuid.NewString(), Platform: service.PlatformOpenAI})
+			cleanupCommittedAccount(t, second.ID)
 			v.MaxCustomVoices = 5
 			v.Wallet.AccountVoiceSoftLimit = 2
 			v.EligibleIDs = append(v.EligibleIDs, second.ID)
@@ -375,6 +380,8 @@ func TestCLIM3CompositeDispatch(t *testing.T) {
 			c := testEntClient(t)
 			g := mustCreateGroup(t, c, &service.Group{Name: uuid.NewString(), Platform: service.PlatformComposite, RateMultiplier: 1})
 			a := mustCreateAccount(t, c, &service.Account{Name: uuid.NewString(), Platform: tc.platform, Type: service.AccountTypeAPIKey, Credentials: map[string]any{"api_key": "fixture", "base_url": "https://" + tc.host, "model_mapping": map[string]any{tc.model: tc.model}}})
+			cleanupCommittedGroup(t, g.ID)
+			cleanupCommittedAccount(t, a.ID)
 			w := f.w
 			w.GroupID = g.ID
 			w.AccountIDs = []int64{a.ID}
@@ -432,7 +439,7 @@ func TestCLIM3WalletAdminHandler(t *testing.T) {
 func TestCLIM3UpgradeExistingVoices(t *testing.T) {
 	tx, err := integrationDB.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	schema := "m3_upgrade_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	exec := func(q string) { t.Helper(); _, err := tx.ExecContext(t.Context(), q); require.NoError(t, err) }
 	exec("CREATE SCHEMA " + schema)

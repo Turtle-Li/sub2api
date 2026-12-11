@@ -86,6 +86,7 @@ func TestCLIM3WalletSlotInventory(t *testing.T) {
 		status string
 	}{{800, "warning"}, {950, "critical"}, {1000, "full"}} {
 		a := mustCreateAccount(t, testEntClient(t), &service.Account{Name: uuid.NewString(), Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1"}})
+		cleanupCommittedAccount(t, a.ID)
 		seedOccupiedVoices(t, f.uid, a.ID, tc.n)
 		states[a.ID] = tc.status
 		if tc.n == 1000 {
@@ -94,6 +95,7 @@ func TestCLIM3WalletSlotInventory(t *testing.T) {
 		}
 	}
 	outside := mustCreateAccount(t, testEntClient(t), &service.Account{Name: uuid.NewString(), Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey})
+	cleanupCommittedAccount(t, outside.ID)
 	check := func(s snapshot, pool bool) {
 		t.Helper()
 		var prev int64

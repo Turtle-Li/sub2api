@@ -51,8 +51,67 @@ func m2Call(r *gin.Engine, method, path, token, key, body string) *httptest.Resp
 	return w
 }
 
+func cleanupCommittedUser(t *testing.T, id int64) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx := context.Background()
+		for _, q := range []string{
+			`DELETE FROM usage_logs WHERE user_id=$1`,
+			`DELETE FROM user_custom_voices WHERE user_id=$1`,
+			`DELETE FROM cli_idempotency_keys WHERE user_id=$1`,
+			`DELETE FROM cli_oauth_grants WHERE user_id=$1`,
+			`DELETE FROM bonus_balance_buckets WHERE user_id=$1`,
+			`DELETE FROM user_membership_overrides WHERE user_id=$1`,
+			`DELETE FROM user_allowed_groups WHERE user_id=$1`,
+			`DELETE FROM creative_canvases WHERE user_id=$1`,
+			`DELETE FROM video_studio_jobs WHERE user_id=$1`,
+			`DELETE FROM batch_image_jobs WHERE user_id=$1`,
+			`DELETE FROM api_keys WHERE user_id=$1`,
+			`DELETE FROM users WHERE id=$1`,
+		} {
+			_, err := integrationDB.ExecContext(ctx, q, id)
+			require.NoError(t, err, q)
+		}
+	})
+}
+
+func cleanupCommittedAccount(t *testing.T, id int64) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx := context.Background()
+		for _, q := range []string{
+			`DELETE FROM usage_logs WHERE account_id=$1`,
+			`DELETE FROM user_custom_voices WHERE account_id=$1`,
+			`DELETE FROM account_groups WHERE account_id=$1`,
+			`DELETE FROM accounts WHERE id=$1`,
+		} {
+			_, err := integrationDB.ExecContext(ctx, q, id)
+			require.NoError(t, err, q)
+		}
+	})
+}
+
+func cleanupCommittedGroup(t *testing.T, id int64) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx := context.Background()
+		for _, q := range []string{
+			`DELETE FROM usage_logs WHERE group_id=$1`,
+			`DELETE FROM user_custom_voices WHERE group_id=$1`,
+			`DELETE FROM account_groups WHERE group_id=$1`,
+			`DELETE FROM user_allowed_groups WHERE group_id=$1`,
+			`DELETE FROM api_keys WHERE group_id=$1`,
+			`DELETE FROM groups WHERE id=$1`,
+		} {
+			_, err := integrationDB.ExecContext(ctx, q, id)
+			require.NoError(t, err, q)
+		}
+	})
+}
+
 func TestCLIPaidConcurrentPostgresGate(t *testing.T) {
 	u := mustCreateUser(t, testEntClient(t), &service.User{})
+	cleanupCommittedUser(t, u.ID)
 	s := service.NewCLIOAuthService(NewCLIOAuthRepository(integrationDB), NewUserRepository(integrationEntClient, integrationDB))
 	token := issueM2Token(t, s, u.ID, "media:image:create")
 	r := gin.New()
@@ -126,11 +185,14 @@ func TestCLIPaidMediaAndCanvasHTTP(t *testing.T) {
 		g := mustCreateGroup(t, c, &service.Group{Name: uuid.NewString(), Platform: service.PlatformOpenAI, IsExclusive: exclusive, RateMultiplier: 1, ModelAllowlist: service.GroupModelAllowlist{Enabled: true, Models: []string{model}}})
 		a := mustCreateAccount(t, c, &service.Account{Name: uuid.NewString(), Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Credentials: map[string]any{"api_key": "fixture", "base_url": host, "model_mapping": map[string]any{model: model}}, Concurrency: 5})
 		mustBindAccountToGroup(t, c, a.ID, g.ID, 1)
+		cleanupCommittedGroup(t, g.ID)
+		cleanupCommittedAccount(t, a.ID)
 		sqlExec(`UPDATE groups SET allow_image_generation=true,allow_batch_image_generation=true,image_price_1k=.2,batch_image_hold_multiplier=1,video_price_720p=.15 WHERE id=$1`, g.ID)
 		return g.ID, a.ID
 	}
 	ig, ia := group(imageModel, "https://openai.example/v1", false)
 	vg, va := group(service.MuseVideoModel, "https://studio-muse.invalid/v1", true)
+	cleanupCommittedUser(t, u.ID)
 	cfg.Gateway.VideoStudioMuseGroupID = vg
 	old, e := settings.ImageStudioWalletConfig(ctx)
 	require.NoError(t, e)
@@ -213,6 +275,7 @@ func TestCLIPaidMediaAndCanvasHTTP(t *testing.T) {
 	require.Contains(t, call("video/jobs", "other-key", body(), 429).Body.String(), "RATE")
 	// A different owner has an independent write budget and its own price revision.
 	other := mustCreateUser(t, c, &service.User{Balance: 4})
+	cleanupCommittedUser(t, other.ID)
 	token = issueM2Token(t, oauth, other.ID, "media:image:create", "media:video:create")
 	sqlExec(`INSERT INTO user_allowed_groups(user_id,group_id) VALUES($1,$2)`, other.ID, vg)
 	up.ambiguous.Store(false)
