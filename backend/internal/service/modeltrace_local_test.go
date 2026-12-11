@@ -145,6 +145,48 @@ func TestModelTraceErrorsDoNotExposeProviderSecrets(t *testing.T) {
 	require.Zero(t, repo.setErrorID)
 }
 
+func TestModelTraceSSEErrorsPreserveAllowlistedCodeWithoutSecrets(t *testing.T) {
+	cases := []struct {
+		name      string
+		sseBody   string
+		wantError string
+	}{
+		{
+			name:      "sse error server_is_overloaded",
+			sseBody:   "data: {\"type\":\"error\",\"sequence_number\":3,\"error\":{\"message\":\"Our servers are currently overloaded (private-test-token).\",\"type\":\"service_unavailable_error\",\"code\":\"server_is_overloaded\"}}\n\n",
+			wantError: "ModelTrace account request failed (server_is_overloaded)",
+		},
+		{
+			name:      "sse response.failed rate_limit_exceeded",
+			sseBody:   "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"sk-secret-key hit limit\",\"code\":\"rate_limit_exceeded\"}}}\n\n",
+			wantError: "ModelTrace account request failed (rate_limit_exceeded)",
+		},
+		{
+			name:      "sse incomplete stream",
+			sseBody:   "data: {\"type\":\"response.output_text.delta\",\"delta\":\"123\"}\n\n",
+			wantError: "ModelTrace account request failed (stream_incomplete)",
+		},
+		{
+			name:      "unknown sse error stays generic",
+			sseBody:   "data: {\"type\":\"error\",\"error\":{\"message\":\"private-test-token https://user:password@host\",\"code\":\"custom_secret_code\"}}\n\n",
+			wantError: "ModelTrace account request failed",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			account := &Account{ID: 89, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"access_token": "private-test-token"}}
+			repo := &openAIAccountTestRepo{accountsByID: map[int64]*Account{89: account}}
+			upstream := &queuedHTTPUpstream{responses: []*http.Response{newJSONResponse(http.StatusOK, tc.sseBody)}}
+			tester := &AccountTestService{accountRepo: repo, httpUpstream: upstream}
+			_, err := tester.RunModelTraceProbe(context.Background(), 89, "gpt-6.2-sol", "challenge", "low")
+			require.EqualError(t, err, tc.wantError)
+			require.NotContains(t, err.Error(), "private-test-token")
+			require.NotContains(t, err.Error(), "sk-secret-key")
+			require.NotContains(t, err.Error(), "password")
+		})
+	}
+}
+
 func TestModelTraceGlobalConcurrencyLimitAndCancellation(t *testing.T) {
 	svc := NewModelTraceService(nil, nil, nil, nil)
 	defer svc.Stop()

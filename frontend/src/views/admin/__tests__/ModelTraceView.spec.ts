@@ -321,6 +321,39 @@ describe('ModelTrace explicit monitoring setup', () => {
     wrapper.unmount()
   })
 
+  it('shows notification status alongside probe errors in history dialog', async () => {
+    mocks.listMonitors.mockResolvedValue([{
+      account_id: 241,
+      account_name: 'Overloaded account',
+      platform: 'openai',
+      type: 'apikey',
+      models: {
+        'gpt-6.2-sol': {
+          latest: {
+            detected_model: 'Unknown',
+            detector: 'lm-detector',
+            probability: 0,
+            probability_status: 'unavailable',
+            latency_ms: 9166,
+            tested_at: '2026-12-10T22:00:09Z',
+            error: 'ModelTrace account request failed (server_is_overloaded)',
+            match_status: 'inconclusive',
+            notification_status: 'sent',
+          },
+        },
+      },
+    }])
+    const wrapper = mountView()
+    await flushPromises()
+    const historyButton = wrapper.findAll('button').find((button) => button.text().includes('admin.modelTrace.history'))
+    expect(historyButton).toBeDefined()
+    await historyButton!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('ModelTrace account request failed (server_is_overloaded)')
+    expect(wrapper.text()).toContain('admin.modelTrace.notification.sent')
+    wrapper.unmount()
+  })
+
   it('rolls back the periodic switch when saving the setting fails', async () => {
     mocks.updateGlobalConfig.mockRejectedValueOnce(new Error('network unavailable'))
     const wrapper = mountView()

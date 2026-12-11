@@ -668,9 +668,13 @@
                 >
                   {{ rec.error }}
                 </span>
-                <ModelTraceResultStatus v-else-if="rec.match_status" :record="rec" />
+                <ModelTraceResultStatus
+                  v-if="rec.match_status || rec.notification_status || rec.account_paused || rec.action_error"
+                  :record="rec"
+                  :class="rec.error ? 'mt-1' : ''"
+                />
                 <span
-                  v-else
+                  v-else-if="!rec.error"
                   class="inline-flex items-center rounded bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-600/20 dark:bg-emerald-900/30 dark:text-emerald-300"
                 >
                   {{ t('admin.modelTrace.success') }}

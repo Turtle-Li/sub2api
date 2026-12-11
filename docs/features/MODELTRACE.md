@@ -12,8 +12,10 @@ Task: MODELTRACE-20261013 (feature). Source baseline: Turtle-Li/sub2api
   mapping, proxy, outbound identity and TLS profile. No scheduler fallback to
   another account and no credentials sent to a ModelTrace website.
 - MT-3: Errors and insufficient samples are reported separately from model
-  attribution. Neither LM Detector entry point triggers the legacy mismatch
-  actions in `MODELTRACE_ALERTS_20261021.md`. Probes do not repair turn states,
+  attribution. LM Detector entry points evaluate calibrated 3/3 mismatches
+  against the mismatch policy (Feishu notification / optional pause), and send
+  notify-only Feishu alerts when probes fail or produce uncalibrated unexpected
+  fingerprints for two consecutive rounds. Probes do not repair turn states,
   change provider availability, or debit customer balances.
 - MT-4: Periodic checks are opt-in (disabled by default). Manual tasks survive
   the submitting browser request and have bounded concurrency and execution time.
@@ -111,10 +113,14 @@ Admin navigation → ModelTrace → add an account → configure GPT model names
 run a check. Both “立即检测” and scheduled checks send the configured number
 of challenges, up to three, without extra retries. They use the selected
 account and reasoning effort, and consume that account's upstream quota. Three
-valid samples are required for a calibrated ranking. Partial or different
-candidates are not a mismatch verdict; an expected model absent from the
-ranked bank is reported as “缺少参考关系”. An exact calibrated candidate is a
-fingerprint match, not verified identity.
+valid samples are required for a calibrated ranking (`reference_calibrated`).
+An exact calibrated candidate (or an explicit `allowed_detections` rule) is a
+fingerprint match (`match`); a calibrated candidate outside the expected model
+and `allowed_detections` is a `mismatch`; an expected model absent from both
+the ranked bank and `allowed_detections` is reported as “缺少参考关系”
+(`uncovered`). Partial or failed rounds stay `inconclusive` (never auto-paused),
+but two consecutive failed or uncalibrated unexpected-model rounds trigger a
+notify-only Feishu alert when `notify_on_mismatch` is enabled.
 
 The periodic switch, cron, cooldown skips, account locking and per-model
 deadlines are unchanged. The latest result plus five previous checks per
@@ -122,12 +128,13 @@ configured model are retained; LM Detector results are marked in history.
 Use the same model and reasoning effort when comparing accounts. Scores from
 different detectors are not directly comparable.
 
-Neither entry point sends Feishu notifications, pauses business scheduling or
-changes legacy notification cooldown state. The old implementation, settings,
-and allowed `gpt-6.1-sol` → `gpt-6-astra` relation are retained for rollback;
-the relation is not an LM Detector reference for `gpt-6.1-sol`. Switching
+When `notify_on_mismatch` / `pause_on_mismatch` are enabled in global settings,
+LM Detector probes evaluate the shared mismatch policy (using the 81-model
+bundled bank plus `allowed_detections`) for calibrated `mismatch` verdicts, and
+send Feishu alerts (without auto-pausing) after 2 consecutive probe failures or
+suspected uncalibrated degradation (`partial` unexpected model). Switching
 detectors does not resume accounts already paused. See
-`MODELTRACE_ALERTS_20261021.md` for the historical policy.
+`MODELTRACE_ALERTS_20261021.md` for the policy and cooldown details.
 
 Submission and deployment are separate from implementation. No live account
 probe or production deployment is part of local validation.

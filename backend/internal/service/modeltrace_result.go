@@ -35,17 +35,12 @@ func (s *ModelTraceService) saveProbeResult(ctx context.Context, accountID int64
 		model = &ModelTraceModelConfig{}
 		cfg.Models[modelID] = model
 	}
-	legacy := record.Detector == ""
-	var policy ModelTraceGlobalConfig
-	if legacy {
-		policy = s.GetGlobalConfig(saveCtx)
-		record.MatchStatus = modelTraceMatchStatus(record, policy)
-	}
-	if !modelTraceAccountSupported(account) || !strings.EqualFold(strings.TrimSpace(account.GetMappedModel(modelID)), record.ExpectedModel) {
+	policy := s.GetGlobalConfig(saveCtx)
+	record.MatchStatus = modelTraceMatchStatus(record, policy)
+	mappingChanged := !modelTraceAccountSupported(account) || !strings.EqualFold(strings.TrimSpace(account.GetMappedModel(modelID)), record.ExpectedModel)
+	if mappingChanged {
 		record.MatchStatus = "inconclusive"
-		if legacy {
-			record.ActionError = "Model mapping changed during probe; repeat the probe"
-		}
+		record.ActionError = "Model mapping changed during probe; repeat the probe"
 	}
 	if model.Latest != nil {
 		model.History = append([]ModelTraceRecord{*model.Latest}, model.History...)
@@ -54,7 +49,7 @@ func (s *ModelTraceService) saveProbeResult(ctx context.Context, accountID int64
 		}
 	}
 	model.Latest = record
-	if legacy && record.MatchStatus == "match" {
+	if record.MatchStatus == "match" {
 		model.Alert = nil
 	}
 	now := time.Now()
@@ -62,14 +57,30 @@ func (s *ModelTraceService) saveProbeResult(ctx context.Context, accountID int64
 	if err := s.accountRepo.UpdateExtra(saveCtx, accountID, map[string]any{ModelTraceExtraKey: cfg}); err != nil {
 		return nil, fmt.Errorf("save modeltrace result: %w", err)
 	}
-	if legacy && cfg.IsEnabled() && record.MatchStatus == "mismatch" && (policy.NotifyOnMismatch || policy.PauseOnMismatch) {
-		actionCtx, actionCancel := context.WithTimeout(ctx, 15*time.Second)
-		defer actionCancel()
-		s.applyMismatchPolicy(actionCtx, account, model, policy)
-		outcomeCtx, outcomeCancel := context.WithTimeout(ctx, 5*time.Second)
-		defer outcomeCancel()
-		if err := s.accountRepo.UpdateExtra(outcomeCtx, accountID, map[string]any{ModelTraceExtraKey: cfg}); err != nil {
-			return nil, fmt.Errorf("save modeltrace action outcome: %w", err)
+	if !mappingChanged && cfg.IsEnabled() {
+		actionExecuted := false
+		switch {
+		case record.MatchStatus == "mismatch" && (policy.NotifyOnMismatch || policy.PauseOnMismatch):
+			actionCtx, actionCancel := context.WithTimeout(ctx, 15*time.Second)
+			s.applyMismatchPolicy(actionCtx, account, model, policy)
+			actionCancel()
+			actionExecuted = true
+		case policy.NotifyOnMismatch:
+			if kind := modelTraceUnhealthyKind(record, policy); kind != "" {
+				if streak := modelTraceUnhealthyStreak(record, model.History, policy); streak >= modelTraceConsecutiveFailureThreshold {
+					actionCtx, actionCancel := context.WithTimeout(ctx, 15*time.Second)
+					s.applyUnhealthyPolicy(actionCtx, account, model, policy, kind, streak)
+					actionCancel()
+					actionExecuted = true
+				}
+			}
+		}
+		if actionExecuted {
+			outcomeCtx, outcomeCancel := context.WithTimeout(ctx, 5*time.Second)
+			defer outcomeCancel()
+			if err := s.accountRepo.UpdateExtra(outcomeCtx, accountID, map[string]any{ModelTraceExtraKey: cfg}); err != nil {
+				return nil, fmt.Errorf("save modeltrace action outcome: %w", err)
+			}
 		}
 	}
 	logger.FromContext(ctx).Info("modeltrace.result_saved", zap.Bool("success", record.Error == ""),

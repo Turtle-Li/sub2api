@@ -5,10 +5,12 @@ Implemented and validated locally on 2026-10-21; production release was
 authorized and verified on 2026-10-22 (Asia/Shanghai), as recorded below.
 Live fingerprint classification and Feishu delivery are outside validation.
 
-Since the LM Detector switch documented in `MODELTRACE_UPSTREAM.md`, both manual
-and scheduled checks are evidence-only. The settings, history and action code
-below remain for rollback; LM Detector results neither run these actions nor
-change their cooldown state. Accounts already paused stay paused.
+Since 2026-12-11, LM Detector checks also evaluate the policy below:
+calibrated 3/3 mismatches can send Feishu alerts and optionally pause
+scheduling (using the 81-model bundled bank plus `allowed_detections`), and
+two consecutive probe failures or uncalibrated partial unexpected-model rounds
+send notify-only Feishu alerts (without pausing scheduling) when
+`notify_on_mismatch` is enabled. Accounts already paused stay paused.
 
 ## Legacy Behavior
 

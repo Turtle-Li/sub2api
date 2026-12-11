@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -101,11 +100,7 @@ func (s *ModelTraceService) executeLMDetectorProbe(ctx context.Context, account 
 		record.Probability = *analysis.Probability
 		record.ProbabilityStatus = analysis.ProbabilityStatus
 	}
-	expected := strings.ToLower(strings.TrimSpace(account.GetMappedModel(modelID)))
-	if !slices.ContainsFunc(analysis.Results, func(candidate lmfpd.AnalysisResult) bool { return candidate.Model == expected }) {
-		record.MatchStatus = "uncovered"
-	} else if record.ProbabilityStatus == "reference_calibrated" && record.DetectedModel == expected {
-		record.MatchStatus = "match"
-	}
+	record.ExpectedModel = strings.ToLower(strings.TrimSpace(account.GetMappedModel(modelID)))
+	record.MatchStatus = modelTraceMatchStatus(record, cfg)
 	return record
 }
