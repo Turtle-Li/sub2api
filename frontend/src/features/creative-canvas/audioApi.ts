@@ -6,7 +6,7 @@ export type CanvasAudioKind = 'tts' | 'bgm' | 'sfx' | 'upload'
 export type CanvasAudioSource = 'tts_generated' | 'preset_library' | 'user_upload' | 'ai_bgm_generated'
 export type CanvasAudioStatus = 'pending' | 'processing' | 'completed' | 'failed'
 
-export type CanvasBGMMode = 'preset_pool' | 'custom_dual'
+export type CanvasBGMMode = 'auto' | 'preset_pool' | 'custom_single' | 'custom_dual'
 
 export interface CanvasAudioMetadata {
   readonly model?: string
@@ -74,7 +74,7 @@ export interface AudioStudioBGMPayload {
   readonly model?: string
   readonly preset_tag?: string
   readonly prompt?: string
-  readonly mode?: 'auto' | CanvasBGMMode
+  readonly mode?: CanvasBGMMode
   readonly mood?: string
   readonly duration_sec?: number
   readonly instrumental?: boolean
@@ -274,6 +274,41 @@ export function computeBgmClimaxStartOffsetMs(
   const maxOffset = Math.max(0, safeDur - safeVideoTotal)
   const raw = Math.round((bgmClimaxMs || 0) - (videoClimaxOffsetMs || 0))
   return Math.max(0, Math.min(maxOffset, raw))
+}
+
+/**
+ * Snaps a target manual BGM in-point to the nearest local energy valley (musical breath / phrase boundary)
+ * within [target - searchBeforeMs, target + searchAfterMs] to avoid cutting mid-beat or mid-phrase.
+ */
+export function snapBgmStartToBreathDipMs(
+  energyCurve: readonly number[] | undefined,
+  bgmDurationMs: number,
+  targetStartMs: number,
+  maxStartOffsetMs: number,
+  searchBeforeMs = 5000,
+  searchAfterMs = 5000,
+): number {
+  const safeMax = Math.max(0, Math.round(maxStartOffsetMs || 0))
+  const clampedTarget = Math.max(0, Math.min(safeMax, Math.round(targetStartMs || 0)))
+  if (!energyCurve || energyCurve.length < 8 || bgmDurationMs <= 0 || safeMax <= 0) {
+    return clampedTarget
+  }
+  const len = energyCurve.length
+  const loMs = Math.max(0, clampedTarget - Math.max(0, searchBeforeMs))
+  const hiMs = Math.min(safeMax, clampedTarget + Math.max(0, searchAfterMs))
+  const loIdx = Math.max(0, Math.min(len - 1, Math.floor((loMs / bgmDurationMs) * len)))
+  const hiIdx = Math.max(loIdx, Math.min(len - 1, Math.ceil((hiMs / bgmDurationMs) * len)))
+  let bestIdx = loIdx
+  let bestVal = Number.POSITIVE_INFINITY
+  for (let i = loIdx; i <= hiIdx; i++) {
+    const val = Number.isFinite(energyCurve[i]) ? energyCurve[i]! : 1
+    if (val < bestVal) {
+      bestVal = val
+      bestIdx = i
+    }
+  }
+  const snapped = Math.round(((bestIdx + 0.5) / len) * bgmDurationMs)
+  return Math.max(0, Math.min(safeMax, snapped))
 }
 
 /**

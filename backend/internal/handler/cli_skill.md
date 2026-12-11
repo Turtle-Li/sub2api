@@ -78,15 +78,22 @@ sub2 voice delete "$voice_id" --json
 ## AI 配乐与高潮点对齐
 
 - 目录、资产读取/下载需要 `canvas:read`；报价与生成需要显式授权 `media:audio:bgm`；创建导出需要 `canvas:write`。
-- 只用永久余额。报价不是备胎池预约：`spare_pool_hit` 是查询时的库存；同时展示 `pool_miss_cost`，让用户确认最高可能费用。标准预设的独享库存命中才半价；池空则按一单全价生成。自定义一单包含两版（上游确实返回两首时），可由 `metadata.sibling_asset_id` 取得 B 版。
+- 只用永久余额。用户确认报价后再下单。`estimated_cost` 与 `pool_miss_cost` 相同：库存只影响到货速度，不改变售价。默认只交付一首独享音乐；能识别主题的纯音乐自动归类，无法归类或有歌词的请求不进公共备胎池。只有显式 `--mode custom_dual` 才请求两版，可在第二首确实生成时通过 `metadata.sibling_asset_id` 取得 B 版。
 - `--climax-shot` 是 `assembly.clips` 的 **0 基索引**，必须指向启用镜头。渲染端按实测视频裁切、转场重叠与片尾时长计算入点。手动入点用 `--bgm-start-offset-ms`，不能与 `--align-climax` 同用。
+
+### Seedance / 即梦 + TTS + BGM 成片规范
+
+1. 每个镜头的 Prompt 都显式写「仅自然环境声与台词，不要背景音乐（no background music）」。渠道支持 `audio` 开关时，无对白宣传片默认传 `audio: false`。
+2. 独立画外音按镜头逐镜生成 TTS，并绑定到对应镜头，不要拿一条长旁白硬贴全片。
+3. 全片只挂一首纯音乐 BGM，默认从原曲 `0:00` 自然起播，不自动裁头；结尾渐弱 `2.0s`。手动指定正数入点时默认淡入 `1.2s`，可用 `--fade-in-ms` / `--fade-out-ms` 覆盖。挂载 BGM 默认静音镜头原声，避免 Seedance 自带音乐与成片配乐叠撞；不会静音独立 TTS。可用 `--video-volume 0.25` 保留轻微环境声，或用 `--keep-video-audio` 保留原声。
+4. `canvas export` 不传 `--file` 时读取画布；有已保存剪辑列表则按该顺序导出，否则自动选择完成的镜头。提交后可等待并下载 MP4 到指定路径。
 
 ```sh
 sub2 bgm catalog --json
 sub2 bgm quote --preset-tag guofeng-cultural --json
 sub2 bgm generate --preset-tag guofeng-cultural --idempotency-key "$approved_key" --wait --out ./music.mp3 --json
 sub2 bgm get "$asset_id" --json
-sub2 bgm download "$sibling_asset_id" --out ./music-b.mp3 --json
+sub2 canvas export "$canvas_id" --bgm-asset-id "$asset_id" --wait --out final.mp4 --json
 sub2 canvas export "$canvas_id" --file ./export.json --bgm-asset-id "$asset_id" --climax-shot 2 --align-climax --json
 sub2 canvas exports "$canvas_id" --json
 sub2 canvas export-get "$canvas_id" "$export_id" --json

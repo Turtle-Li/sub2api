@@ -14,7 +14,8 @@ import (
 var _ service.CanvasBGMStore = (*canvasAudioAssetRepository)(nil)
 
 func (r *canvasAudioAssetRepository) BGMSpareTags(ctx context.Context, model string) (map[string]bool, error) {
-	rs, err := r.db.QueryContext(ctx, `SELECT DISTINCT preset_tag FROM canvas_bgm_spare_pool WHERE status='available' AND ($1='' OR model=$1)`, model)
+	rs, err := r.db.QueryContext(ctx, `SELECT DISTINCT preset_tag FROM canvas_bgm_spare_pool
+ WHERE status='available' AND created_at >= NOW() - INTERVAL '30 days' AND ($1='' OR model=$1)`, model)
 	if err != nil {
 		return nil, err
 	}
@@ -28,6 +29,43 @@ func (r *canvasAudioAssetRepository) BGMSpareTags(ctx context.Context, model str
 		result[tag] = true
 	}
 	return result, rs.Err()
+}
+
+func (r *canvasAudioAssetRepository) PurgeExpiredBGMSpares(ctx context.Context, cutoff time.Time, limit int) ([]service.BGMSpare, error) {
+	return r.scanBGMSpareBlobDeletes(ctx, `WITH expired AS (
+ DELETE FROM canvas_bgm_spare_pool WHERE id IN (
+  SELECT id FROM canvas_bgm_spare_pool WHERE status='available' AND created_at < $1
+  ORDER BY created_at ASC, id ASC LIMIT $2 FOR UPDATE SKIP LOCKED
+ ) RETURNING id, storage_key
+) INSERT INTO canvas_bgm_spare_blob_deletes(id, storage_key)
+ SELECT id, storage_key FROM expired RETURNING id::text, storage_key`, cutoff, limit)
+}
+
+func (r *canvasAudioAssetRepository) PendingBGMSpareBlobDeletes(ctx context.Context, limit int) ([]service.BGMSpare, error) {
+	return r.scanBGMSpareBlobDeletes(ctx, `SELECT id::text, storage_key FROM canvas_bgm_spare_blob_deletes
+ ORDER BY queued_at, id LIMIT $1`, limit)
+}
+
+func (r *canvasAudioAssetRepository) scanBGMSpareBlobDeletes(ctx context.Context, query string, args ...any) ([]service.BGMSpare, error) {
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var spares []service.BGMSpare
+	for rows.Next() {
+		var spare service.BGMSpare
+		if err := rows.Scan(&spare.ID, &spare.StorageKey); err != nil {
+			return nil, err
+		}
+		spares = append(spares, spare)
+	}
+	return spares, rows.Err()
+}
+
+func (r *canvasAudioAssetRepository) CompleteBGMSpareBlobDelete(ctx context.Context, id string) error {
+	_, err := r.db.ExecContext(ctx, `DELETE FROM canvas_bgm_spare_blob_deletes WHERE id=$1`, id)
+	return err
 }
 
 type bgmQueryer interface {
@@ -80,12 +118,8 @@ func (r *canvasAudioAssetRepository) ReserveBGM(ctx context.Context, a *service.
 	}
 	cost := p.FullCost
 	if a.Metadata.BGMMode == service.BGMModePresetPool {
-		claim, err := claimBGMSpare(ctx, tx, a)
-		if err != nil {
+		if err := claimBGMSpare(ctx, tx, a); err != nil {
 			return nil, false, err
-		}
-		if claim {
-			cost = p.PoolCost
 		}
 	}
 	if a.Metadata.FromSparePool {
@@ -120,28 +154,29 @@ func (r *canvasAudioAssetRepository) ReserveBGM(ctx context.Context, a *service.
 	return a, !a.Metadata.FromSparePool, nil
 }
 
-func claimBGMSpare(ctx context.Context, tx *sql.Tx, a *service.CanvasAudioAsset) (bool, error) {
+func claimBGMSpare(ctx context.Context, tx *sql.Tx, a *service.CanvasAudioAsset) error {
 	var id string
 	var curve []byte
 	err := tx.QueryRowContext(ctx, `SELECT id::text,storage_key,mime_type,byte_size,duration_ms,intro_ms,build_ms,climax_ms,energy_curve_json
  FROM canvas_bgm_spare_pool WHERE preset_tag=$1 AND status='available' AND model=$2 AND provider_id=$3
+ AND created_at >= NOW() - INTERVAL '30 days'
  ORDER BY created_at ASC,id ASC FOR UPDATE SKIP LOCKED LIMIT 1`, a.Metadata.PresetTag, a.Model, a.Metadata.ProviderID).
 		Scan(&id, &a.StorageKey, &a.MimeType, &a.ByteSize, &a.DurationMS, &a.Metadata.IntroMS, &a.Metadata.BuildMS, &a.Metadata.ClimaxMS, &curve)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return nil
 	}
 	if err != nil {
-		return false, err
+		return err
 	}
 	if err = json.Unmarshal(curve, &a.Metadata.EnergyCurve); err != nil {
-		return false, err
+		return err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE canvas_bgm_spare_pool SET status='claimed',claimed_by_user_id=$2,claimed_at=NOW() WHERE id=$1`, id, a.UserID); err != nil {
-		return false, err
+		return err
 	}
 	a.Metadata.FromSparePool = true
 	a.Status = service.CanvasAudioStatusCompleted
-	return true, nil
+	return nil
 }
 
 func (r *canvasAudioAssetRepository) TryBGMAccount(ctx context.Context, asset string, account int64, maxConcurrency int) (bool, error) {

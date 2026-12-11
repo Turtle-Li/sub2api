@@ -52,8 +52,9 @@ type RenderClip struct {
 }
 
 type RenderBGMAlignment struct {
-	ClimaxShotIndex int `json:"climax_shot_index"`
-	AudioClimaxMS   int `json:"audio_climax_ms"`
+	ClimaxShotIndex int       `json:"climax_shot_index"`
+	AudioClimaxMS   int       `json:"audio_climax_ms"`
+	EnergyCurve     []float64 `json:"energy_curve,omitempty"`
 }
 
 type RenderBGM struct {

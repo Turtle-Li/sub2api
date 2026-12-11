@@ -338,6 +338,7 @@ describe('BatchRenderQueueModal', () => {
       modelId: 'kling-video-v3',
       size: '1280x720',
       seconds: 5,
+      audio: false,
       expectedUnitAmount: 2.5,
       expectedCurrency: 'CNY',
     })

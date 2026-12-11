@@ -295,7 +295,11 @@ func Execute(ctx context.Context, workDir string, plan RenderPlan, opts ExecuteO
 			if e != nil || !info.HasAudio || a.AudioClimaxMS >= info.DurationMS {
 				return RenderResult{}, fmt.Errorf("%w: BGM duration or climax is unavailable", ErrInvalidPlan)
 			}
-			bgmOffsetMS = ComputeBGMClimaxStartOffsetMS(info.DurationMS, a.AudioClimaxMS, int(math.Round(fullDurationSec*1000)), int(math.Round(resolvedClips[a.ClimaxShotIndex].timelineStart*1000)))
+			totalMS := int(math.Round(fullDurationSec * 1000))
+			bgmOffsetMS = ComputeBGMClimaxStartOffsetMS(info.DurationMS, a.AudioClimaxMS, totalMS, int(math.Round(resolvedClips[a.ClimaxShotIndex].timelineStart*1000)))
+			const breathSearchMS = 650
+			bgmOffsetMS = SnapBGMStartToBreathDipMS(a.EnergyCurve, info.DurationMS, bgmOffsetMS, breathSearchMS,
+				min(breathSearchMS, max(0, info.DurationMS-totalMS-bgmOffsetMS)))
 		}
 		if bgmOffsetMS < 0 || bgmOffsetMS > 600000 {
 			return RenderResult{}, fmt.Errorf("invalid BGM start offset")
@@ -541,12 +545,12 @@ func Execute(ctx context.Context, workDir string, plan RenderPlan, opts ExecuteO
 		if bgmLoopPeriod > 0 && float64(bgmOffsetMS)/1000+fullDurationSec > bgmLoopPeriod {
 			bgmChain += bgmSeamEnvelope(bgmOffsetMS, bgmLoopPeriod)
 		}
-		if fadeInSec > 0.05 {
-			bgmChain += fmt.Sprintf(",afade=t=in:st=0:d=%.3f", math.Min(fadeInSec, fullDurationSec*0.4))
+		if fadeInSec > 0 {
+			bgmChain += fmt.Sprintf(",afade=t=in:st=0:d=%.3f:curve=qsin", math.Min(fadeInSec, fullDurationSec*0.4))
 		}
-		if fadeOutSec > 0.05 {
+		if fadeOutSec > 0 {
 			fadeStart := math.Max(0, fullDurationSec-math.Min(fadeOutSec, fullDurationSec*0.5))
-			bgmChain += fmt.Sprintf(",afade=t=out:st=%.3f:d=%.3f", fadeStart, math.Min(fadeOutSec, fullDurationSec*0.5))
+			bgmChain += fmt.Sprintf(",afade=t=out:st=%.3f:d=%.3f:curve=qsin", fadeStart, math.Min(fadeOutSec, fullDurationSec*0.5))
 		}
 		if hasVO && plan.BGM.Ducking {
 			fg = append(fg, bgmChain+"[a_bgm_pre]")

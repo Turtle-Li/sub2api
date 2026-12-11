@@ -125,7 +125,7 @@ func (p *KieSunoBGMProvider) CatalogModels(ctx context.Context) []AudioStudioMod
 	for _, a := range as {
 		for id, model := range kieModelMap(&a) {
 			if !seen[id] {
-				out = append(out, AudioStudioModel{ID: id, Name: "Suno " + model, Provider: p.ID(), PricePerRequest: .06, Currency: "USD", SparePoolDiscountRatio: BGMSpareDiscount})
+				out = append(out, AudioStudioModel{ID: id, Name: "Suno " + model, Provider: p.ID(), PricePerRequest: .06, Currency: "USD"})
 				seen[id] = true
 			}
 		}
@@ -278,6 +278,10 @@ func containsAccountID(ids []int64, id int64) bool {
 }
 
 func (p *KieSunoBGMProvider) Poll(ctx context.Context, ref string) (BGMTaskStatus, error) {
+	return p.pollTakes(ctx, ref, 2)
+}
+
+func (p *KieSunoBGMProvider) pollTakes(ctx context.Context, ref string, takeLimit int) (BGMTaskStatus, error) {
 	aID, task, ok := strings.Cut(ref, ":")
 	id, err := strconv.ParseInt(aID, 10, 64)
 	if !ok || err != nil || id <= 0 || task == "" {
@@ -312,7 +316,13 @@ func (p *KieSunoBGMProvider) Poll(ctx context.Context, ref string) (BGMTaskStatu
 		out := BGMTaskStatus{Status: CanvasAudioStatusCompleted}
 		seen := map[string]bool{}
 		var unavailable bool
-		for _, t := range d.Response.SunoData {
+		takes := d.Response.SunoData
+		if takeLimit == 1 && len(takes) > 1 {
+			// Private single orders must not fetch or promote B even if A
+			// is unavailable; B is outside this delivery contract.
+			takes = takes[:1]
+		}
+		for _, t := range takes {
 			if t.AudioURL == "" || seen[t.AudioURL] {
 				continue
 			}
@@ -329,11 +339,11 @@ func (p *KieSunoBGMProvider) Poll(ctx context.Context, ref string) (BGMTaskStatu
 				duration = int(math.Round(t.Duration * 1000))
 			}
 			out.Takes = append(out.Takes, BGMTake{AudioBytes: data, MimeType: "audio/mpeg", DurationMS: duration, Model: t.Model, Title: t.Title})
-			if len(out.Takes) == 2 {
+			if len(out.Takes) == takeLimit {
 				break
 			}
 		}
-		if unavailable && len(out.Takes) < 2 {
+		if unavailable && len(out.Takes) < takeLimit {
 			return BGMTaskStatus{}, errKieTakeUnavailable
 		}
 		if len(out.Takes) == 0 {

@@ -150,3 +150,33 @@ func measureEnergy(a AudioEnergyAnalysis, rms []float64, windowMS int) AudioEner
 func ComputeBGMClimaxStartOffsetMS(bgmDurationMS, bgmClimaxMS, videoTotalMS, videoClimaxOffsetMS int) int {
 	return min(max(0, bgmClimaxMS-videoClimaxOffsetMS), max(0, bgmDurationMS-videoTotalMS))
 }
+
+// SnapBGMStartToBreathDipMS uses the centers of equal-width envelope bins.
+// It approximates musical breaths; a flat or monotonic envelope does not move
+// the cut. Keep the natural start when alignment already yields zero.
+func SnapBGMStartToBreathDipMS(curve []float64, durationMS, targetStartMS, searchBeforeMS, searchAfterMS int) int {
+	target := min(max(0, targetStartMS), max(0, durationMS))
+	if target == 0 || len(curve) < 3 {
+		return target
+	}
+	before, after := min(max(0, searchBeforeMS), target), min(max(0, searchAfterMS), durationMS-target)
+	best, bestDistance, bestScore := target, math.Inf(1), math.Inf(1)
+	for i := 1; i < len(curve)-1; i++ {
+		center := int(math.Round((float64(i) + .5) * float64(durationMS) / float64(len(curve))))
+		if center < target-before || center > target+after {
+			continue
+		}
+		left, energy, right := curve[i-1], curve[i], curve[i+1]
+		if !validBGMEnergy(left) || !validBGMEnergy(energy) || !validBGMEnergy(right) || energy > min(left, right) || max(left, right)-energy < .08 {
+			continue
+		}
+		distance := math.Abs(float64(center - target))
+		score := energy + .1*distance/float64(max(1, before, after))
+		if score < bestScore || (score == bestScore && distance < bestDistance) {
+			best, bestDistance, bestScore = center, distance, score
+		}
+	}
+	return best
+}
+
+func validBGMEnergy(v float64) bool { return v >= 0 && v <= 1 }

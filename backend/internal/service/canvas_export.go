@@ -785,7 +785,7 @@ func (s *CanvasExportService) runExportJob(
 					fail("BGM 高潮点不可用")
 					return
 				}
-				alignment = &canvasrender.RenderBGMAlignment{ClimaxShotIndex: *spec.ClimaxShotIndex, AudioClimaxMS: a.Metadata.ClimaxMS}
+				alignment = &canvasrender.RenderBGMAlignment{ClimaxShotIndex: *spec.ClimaxShotIndex, AudioClimaxMS: a.Metadata.ClimaxMS, EnergyCurve: a.Metadata.EnergyCurve}
 			}
 			if err := s.stageAudioAsset(ctx, job.UserID, spec.BGM.AudioID, filepath.Join(workDir, bgmName)); err != nil {
 				fail("BGM 音频读取失败：" + err.Error())

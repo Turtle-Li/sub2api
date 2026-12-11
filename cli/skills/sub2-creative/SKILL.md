@@ -65,7 +65,14 @@ Use the local `sub2` binary to operate the user's Sub2 creative workspace from n
 
 ## AI BGM and climax-aligned canvas export
 
-Use `canvas:read` for the BGM catalog/assets/download and export status/download, `media:audio:bgm` for the paid quote/generate pair, and `canvas:write` to create an export. BGM uses permanent balance only. Always show both the current quote and `pool_miss_cost` before submitting a preset order: the quote does not reserve a spare, and another request may claim it first. Custom prompts use `custom_dual`; when two takes are delivered, use `metadata.sibling_asset_id` on take A to get take B. Never resubmit uncertain results with a fresh key.
+Use `canvas:read` for canvas discovery, the BGM catalog/assets/download, and export status/download; `media:audio:bgm` for the paid quote/generate pair; and `canvas:write` to create an export. BGM uses permanent balance only. Show the quote before submitting. `estimated_cost` equals `pool_miss_cost`; pool stock affects delivery speed, not price. The default delivers one exclusive track. Recognized instrumental prompts can reuse a matching spare, while unclassified prompts and vocals stay private. Only explicit `--mode custom_dual` requests two takes; when available, B is linked from `metadata.sibling_asset_id` on A. Never resubmit uncertain results with a fresh key.
+
+### Seedance / 即梦 + TTS + BGM production recipe
+
+1. In every shot prompt, request **natural ambience and dialogue only, no background music**. For a promo without dialogue, set `audio: false` on channels that support the switch.
+2. Generate independent TTS narration one shot at a time and bind it to the matching shot instead of forcing one long narration track across the whole cut.
+3. Mount one instrumental track for the whole cut. Start at the original `0:00` by default, without auto-trimming the opening, and fade out over `2.0s`. A positive manual start defaults to a `1.2s` fade-in; `--fade-in-ms` / `--fade-out-ms` override the defaults. Mounting BGM mutes source video audio by default to avoid clashing with baked-in music, but leaves the independent narration intact. Use `--video-volume 0.25` for a little ambience or `--keep-video-audio` for full source audio.
+4. Export directly from the canvas without a JSON file. Saved clip lists keep their authored selection and order; otherwise the CLI uses completed shots. `--wait --out final.mp4` renders and downloads the final audio/video MP4.
 
 ```bash
 sub2 bgm catalog --json
@@ -73,6 +80,7 @@ sub2 bgm quote --preset-tag tech-launch --json
 sub2 bgm generate --preset-tag tech-launch --board-id "$canvas_id" --idempotency-key "$approved_key" --wait --out ./bgm.mp3 --json
 sub2 bgm get "$asset_id" --json
 sub2 bgm download "$asset_id" --out ./bgm.mp3 --json
+sub2 canvas export "$canvas_id" --bgm-asset-id "$asset_id" --wait --out final.mp4 --json
 sub2 canvas export "$canvas_id" --file ./export.json --bgm-asset-id "$asset_id" --climax-shot 2 --align-climax --json
 sub2 canvas exports "$canvas_id" --json
 sub2 canvas export-get "$canvas_id" "$export_id" --json

@@ -120,7 +120,14 @@
                 <div class="cc-export-clip-controls">
                   <label class="cc-vo-field">
                     <span>原声音量 {{ Math.round(clip.videoVolume * 100) }}%</span>
-                    <input v-model.number="clip.videoVolume" type="range" min="0" max="1" step="0.05" />
+                    <input
+                      v-model.number="clip.videoVolume"
+                      type="range"
+                      min="0"
+                      max="1"
+                      step="0.05"
+                      @input="userTouchedVideoAudio = true"
+                    />
                   </label>
                   <label class="cc-vo-field">
                     <span>起始裁切 (秒)</span>
@@ -283,7 +290,7 @@
               @asset-completed="handleAiBgmCompleted"
             />
 
-            <!-- Energy Waveform & Climax Alignment Editor -->
+            <!-- Manual Waveform & Fade-out Editor (0:00 native start by default) -->
             <BgmWaveformAligner
               v-if="selectedBgmMeta"
               :track-title="selectedBgmMeta.title"
@@ -296,15 +303,50 @@
               :climax-ms="selectedBgmMeta.climaxMs"
               :video-total-ms="estimatedTotalMs"
               :start-offset-ms="bgmStartOffsetMs"
+              :fade-out-ms="bgmFadeOutMs"
               :climax-shot-index="effectiveClimaxShotIndex"
               :shot-options="alignerShotOptions"
               :is-playing-preview="playingBgmKey === selectedBgmPreviewKey"
               :preview-current-ms="previewCurrentMs"
-              @update:start-offset-ms="bgmStartOffsetMs = $event"
+              @update:start-offset-ms="onManualBgmOffsetChange"
               @update:climax-shot-index="climaxShotIndex = $event"
               @toggle-preview="toggleSelectedBgmWindowPreview"
               @seek-preview="seekSelectedBgmPreview"
             />
+
+            <!-- Seedance / Video Native Audio Anti-Conflict Presets -->
+            <div v-if="bgmPresetId || bgmAudioId" class="cc-bgm-orig-audio-bar">
+              <div class="cc-bgm-orig-audio-head">
+                <strong>视频原声处理</strong>
+                <span class="cc-vo-meta">防止 Seedance 等视频模型自带背景音与所选 BGM 叠音打架</span>
+              </div>
+              <div class="cc-bgm-orig-audio-pills" role="group" aria-label="视频原声防冲突预设">
+                <button
+                  type="button"
+                  class="cc-btn is-sm"
+                  :class="{ 'is-primary': videoAudioPreset === 'muted' }"
+                  @click="setAllVideoVolume(0)"
+                >
+                  静音视频原声（推荐）
+                </button>
+                <button
+                  type="button"
+                  class="cc-btn is-sm"
+                  :class="{ 'is-primary': videoAudioPreset === 'ambient' }"
+                  @click="setAllVideoVolume(0.25)"
+                >
+                  轻留 25% 环境音
+                </button>
+                <button
+                  type="button"
+                  class="cc-btn is-sm"
+                  :class="{ 'is-primary': videoAudioPreset === 'full' }"
+                  @click="setAllVideoVolume(1.0)"
+                >
+                  保留 100% 原声
+                </button>
+              </div>
+            </div>
 
             <div v-if="bgmPresetId || bgmAudioId" class="cc-export-bgm-mixer">
               <label class="cc-vo-field">
@@ -312,11 +354,11 @@
                 <input v-model.number="bgmVolume" type="range" min="0.05" max="1" step="0.05" />
               </label>
               <label class="cc-vo-field">
-                <span>淡入 (ms)</span>
+                <span>开场淡入 (ms · 0=原汁原味)</span>
                 <input v-model.number="bgmFadeInMs" type="number" min="0" max="5000" step="100" class="cc-vo-select" />
               </label>
               <label class="cc-vo-field">
-                <span>淡出 (ms)</span>
+                <span>结尾渐弱 (ms · 平滑曲线)</span>
                 <input v-model.number="bgmFadeOutMs" type="number" min="0" max="5000" step="100" class="cc-vo-select" />
               </label>
               <label class="cc-dir-adv-check">
@@ -503,8 +545,32 @@
             </div>
           </section>
 
-          <!-- Export Jobs History & Active Progress -->
+          <!-- Export Jobs History & Final Delivery Card -->
           <section v-if="exportJobs.length || previewVideoUrl" class="cc-export-history">
+            <div v-if="latestCompletedExport" class="cc-export-final-card">
+              <div class="cc-export-final-copy">
+                <span class="cc-bgm-badge is-accent">最终成片已交付 · 音画合一 MP4</span>
+                <strong>{{ latestCompletedExport.title || '最终成片' }}</strong>
+                <span class="cc-vo-meta">
+                  {{ latestCompletedExport.aspect_ratio }} · {{ latestCompletedExport.resolution }}
+                  <template v-if="latestCompletedExport.duration_ms">
+                    · {{ formatAudioDuration(latestCompletedExport.duration_ms) }}
+                  </template>
+                  <template v-if="latestCompletedExport.byte_size">
+                    · {{ formatByteSize(latestCompletedExport.byte_size) }}
+                  </template>
+                </span>
+              </div>
+              <div class="cc-export-card-actions">
+                <button type="button" class="cc-btn is-sm" @click="previewExport(latestCompletedExport.id)">
+                  在线预览成片
+                </button>
+                <button type="button" class="cc-btn is-sm is-primary" @click="downloadExport(latestCompletedExport)">
+                  下载最终 MP4 成片
+                </button>
+              </div>
+            </div>
+
             <div class="cc-export-card-top">
               <strong>导出成片记录（保留 7 天）</strong>
               <button type="button" class="cc-btn is-sm" @click="refreshExports">刷新状态</button>
@@ -574,7 +640,6 @@ import AIBgmComposerPanel from './AIBgmComposerPanel.vue'
 import BgmWaveformAligner, { type AlignerShotOption } from './BgmWaveformAligner.vue'
 import {
   audioStudioApi,
-  computeBgmClimaxStartOffsetMs,
   formatAudioDuration,
   type AudioStudioBGMPresetTag,
   type AudioStudioModel,
@@ -668,11 +733,12 @@ const bgmAudioId = ref('')
 const bgmPresetTagHint = ref('')
 const bgmPromptHint = ref('')
 const bgmStartOffsetMs = ref(0)
-const bgmVolume = ref(0.25)
-const bgmFadeInMs = ref(800)
-const bgmFadeOutMs = ref(1500)
+const bgmVolume = ref(0.28)
+const bgmFadeInMs = ref(0)
+const bgmFadeOutMs = ref(2000)
 const bgmLoop = ref(true)
 const bgmDucking = ref(true)
+const userTouchedVideoAudio = ref(false)
 const directorRecipeApplied = ref(false)
 let lastHydratedSignature = ''
 
@@ -706,6 +772,18 @@ let pollTimer: ReturnType<typeof setInterval> | null = null
 
 const enabledClipCount = computed(() => clips.value.filter(c => c.enabled).length)
 const hasActiveJob = computed(() => exportJobs.value.some(j => j.status === 'queued' || j.status === 'running'))
+const latestCompletedExport = computed<CanvasExportJob | null>(
+  () => exportJobs.value.find(j => j.status === 'completed') ?? null,
+)
+
+const videoAudioPreset = computed<'muted' | 'ambient' | 'full' | 'custom'>(() => {
+  const active = clips.value.filter(c => c.enabled)
+  if (active.length === 0) return 'muted'
+  if (active.every(c => c.videoVolume <= 0.01)) return 'muted'
+  if (active.every(c => Math.abs(c.videoVolume - 0.25) <= 0.04)) return 'ambient'
+  if (active.every(c => c.videoVolume >= 0.95)) return 'full'
+  return 'custom'
+})
 
 const clipTimelineInfo = computed(() =>
   computeClipTimelineRanges(
@@ -762,18 +840,12 @@ const selectedBgmMeta = computed(() => {
     const asset = allBgmAssets.value.find(a => a.id === bgmAudioId.value)
     if (!asset) return null
     const isAi = asset.source === 'ai_bgm_generated'
-    const badge = asset.metadata?.from_spare_pool
-      ? '⚡ 秒出独享'
-      : isAi
-        ? asset.metadata?.take_label
-          ? `AI 原创 · 版本 ${asset.metadata.take_label}`
-          : 'AI 原创配乐'
-        : '本地上传'
-    const badgeTone: 'accent' | 'amber' | 'neutral' = asset.metadata?.from_spare_pool
-      ? 'amber'
-      : isAi
-        ? 'accent'
-        : 'neutral'
+    const badge = isAi
+      ? asset.metadata?.take_label
+        ? `AI 原创 · 版本 ${asset.metadata.take_label}`
+        : 'AI 原创配乐'
+      : '本地上传'
+    const badgeTone: 'accent' | 'amber' | 'neutral' = isAi ? 'accent' : 'neutral'
     return {
       title: asset.title,
       badge,
@@ -831,7 +903,7 @@ function syncClipsFromShots(): void {
       narration: shot.narration || '',
       voiceoverAudioId: shot.voiceoverAudioId || '',
       enabled: true,
-      videoVolume: shot.voiceoverAudioId ? 0.3 : 1.0,
+      videoVolume: bgmAudioId.value || bgmPresetId.value ? 0 : shot.voiceoverAudioId ? 0.3 : 1.0,
       trimStartSec: 0,
       trimEndSec: 0,
       transition: idx > 0 ? 'fade' : 'none',
@@ -879,49 +951,73 @@ function stopBgmPreview(): void {
   previewWindowEndMs.value = null
 }
 
-function autoAlignAssetOffset(asset: CanvasAudioAsset): void {
-  const climaxMs = asset.metadata?.climax_ms ?? 0
-  const durMs = asset.duration_ms || 0
-  if (climaxMs > 0 && durMs > 0 && alignerShotOptions.value.length > 0) {
-    const target =
-      alignerShotOptions.value.find(s => s.index === effectiveClimaxShotIndex.value) ??
-      alignerShotOptions.value[alignerShotOptions.value.length - 1]
-    if (target) {
-      bgmStartOffsetMs.value = computeBgmClimaxStartOffsetMs(durMs, climaxMs, estimatedTotalMs.value, target.climaxOffsetMs)
-      return
+function setAllVideoVolume(volume: number): void {
+  const clamped = Math.max(0, Math.min(1, Number(volume)))
+  userTouchedVideoAudio.value = true
+  for (const clip of clips.value) {
+    if (clip.enabled) {
+      clip.videoVolume = clamped
     }
   }
-  const maxOffset = Math.max(0, durMs - estimatedTotalMs.value)
-  bgmStartOffsetMs.value = Math.max(0, Math.min(maxOffset, bgmStartOffsetMs.value))
+}
+
+function applyDefaultMuteForBgm(hadBgmBefore: boolean): void {
+  if (hadBgmBefore || userTouchedVideoAudio.value) return
+  for (const clip of clips.value) {
+    if (clip.enabled) {
+      clip.videoVolume = 0
+    }
+  }
+}
+
+function onManualBgmOffsetChange(nextOffsetMs: number): void {
+  const prev = bgmStartOffsetMs.value
+  const next = Math.max(0, Math.round(nextOffsetMs))
+  bgmStartOffsetMs.value = next
+  // When user manually drags away from 0:00, apply a smooth 1200ms fade-in to avoid harsh mid-bar entry.
+  // When user returns to 0:00, restore native 0ms intro if fade-in was auto-applied.
+  if (prev === 0 && next > 0 && bgmFadeInMs.value === 0) {
+    bgmFadeInMs.value = 1200
+  } else if (prev > 0 && next === 0 && bgmFadeInMs.value === 1200) {
+    bgmFadeInMs.value = 0
+  }
+}
+
+function resetBgmOffsetToNativeStart(): void {
+  const prev = bgmStartOffsetMs.value
+  bgmStartOffsetMs.value = 0
+  if (prev > 0 && bgmFadeInMs.value === 1200) {
+    bgmFadeInMs.value = 0
+  }
 }
 
 function clearBgm(): void {
   stopBgmPreview()
   bgmPresetId.value = ''
   bgmAudioId.value = ''
-  bgmStartOffsetMs.value = 0
+  resetBgmOffsetToNativeStart()
 }
 
 function selectPresetBgm(id: string): void {
+  const hadBgm = Boolean(bgmPresetId.value || bgmAudioId.value)
   stopBgmPreview()
   bgmPresetId.value = id
   bgmAudioId.value = ''
-  bgmStartOffsetMs.value = 0
+  resetBgmOffsetToNativeStart()
+  applyDefaultMuteForBgm(hadBgm)
 }
 
 function selectUploadedBgm(id: string): void {
+  const hadBgm = Boolean(bgmPresetId.value || bgmAudioId.value)
   stopBgmPreview()
   bgmAudioId.value = id
   bgmPresetId.value = ''
-  const asset = allBgmAssets.value.find(a => a.id === id)
-  if (asset) {
-    autoAlignAssetOffset(asset)
-  } else {
-    bgmStartOffsetMs.value = 0
-  }
+  resetBgmOffsetToNativeStart()
+  applyDefaultMuteForBgm(hadBgm)
 }
 
 function handleSelectAiBgmAsset(asset: CanvasAudioAsset): void {
+  const hadBgm = Boolean(bgmPresetId.value || bgmAudioId.value)
   const prevId = bgmAudioId.value
   bgmAudioId.value = asset.id
   bgmPresetId.value = ''
@@ -930,8 +1026,9 @@ function handleSelectAiBgmAsset(asset: CanvasAudioAsset): void {
   }
   if (prevId !== asset.id) {
     stopBgmPreview()
-    autoAlignAssetOffset(asset)
+    resetBgmOffsetToNativeStart()
   }
+  applyDefaultMuteForBgm(hadBgm)
 }
 
 async function handleAiBgmCompleted(asset: CanvasAudioAsset): Promise<void> {

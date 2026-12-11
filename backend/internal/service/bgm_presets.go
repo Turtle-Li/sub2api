@@ -2,13 +2,16 @@ package service
 
 import (
 	"strings"
+	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
 const (
-	BGMModePresetPool = "preset_pool"
-	BGMModeCustomDual = "custom_dual"
-	BGMSpareDiscount  = 0.5
+	BGMModePresetPool     = "preset_pool"
+	BGMModeCustomDual     = "custom_dual"
+	BGMModeCustomSingle   = "custom_single"
+	BGMSparePoolRetention = 30 * 24 * time.Hour
 )
 
 type AudioStudioBGMPresetTag struct {
@@ -49,7 +52,53 @@ func bgmPreset(id string) (AudioStudioBGMPresetTag, bool) {
 	return AudioStudioBGMPresetTag{}, false
 }
 
+// Specific scene phrases beat generic moods. Unrecognized descriptions are
+// kept private rather than assigned a catch-all tag.
+func ClassifyBGMPresetTag(prompt, mood string) (string, bool) {
+	rules := []struct {
+		tag, terms string
+	}{
+		{"guofeng-epic", "国潮史诗|国风史诗|国潮|唢呐|民族鼓阵|chinese epic|chinese war drums|suona"},
+		{"ambient-zen", "禅意|古琴|箫声|冥想|meditation|zen|guqin|temple bell"},
+		{"tech-cyber", "赛博|霓虹|cyberpunk|synthwave|neon"},
+		{"ecommerce-luxury", "高定|轻奢|高级定制|奢侈品|luxury|haute couture|high end branding"},
+		{"suspense-twist", "悬疑|反转|惊悚|suspense|plot twist|thriller|noir"},
+		{"gov-documentary", "人文|纪实|纪录片|documentary|human interest"},
+		{"gov-grand", "政企|政府宣传|企业形象|企业愿景|government|corporate anthem|corporate grand|corporate video"},
+		{"tech-launch", "科技|发布会|产品揭幕|tech launch|product launch|technology|futuristic product"},
+		{"guofeng-cultural", "文旅|国风|山水|古筝|竹笛|二胡|chinese traditional|traditional chinese|cultural tourism|guzheng|erhu|dizi"},
+		{"epic-trailer", "预告|院线|movie trailer|cinematic trailer|film trailer|epic trailer"},
+		{"ecommerce-promo", "电商|带货|商品展示|广告配乐|ecommerce|e commerce|product showcase|product promo|commercial promo"},
+		{"youth-energy", "燃情|热血|运动|燃向|活力|energetic|sports montage|workout|pop rock"},
+		{"vlog-sunny", "轻快|日常|阳光|旅行日志|vlog|sunny|bright indie|upbeat daily"},
+		{"warm-healing", "温暖|治愈|暖心|木吉他|warm|healing|cozy|acoustic guitar"},
+	}
+	for _, text := range []string{prompt, mood} {
+		lower := strings.ToLower(strings.TrimSpace(text))
+		words := " " + strings.Join(strings.FieldsFunc(lower, func(r rune) bool {
+			return r > unicode.MaxASCII || (!unicode.IsLetter(r) && !unicode.IsDigit(r))
+		}), " ") + " "
+		for _, preset := range audioBGMPresets {
+			if lower == preset.ID || strings.Contains(lower, preset.Label) {
+				return preset.ID, true
+			}
+		}
+		for _, rule := range rules {
+			for _, term := range strings.Split(rule.terms, "|") {
+				if (term[0] >= utf8.RuneSelf && strings.Contains(lower, term)) || strings.Contains(words, " "+term+" ") {
+					return rule.tag, true
+				}
+			}
+		}
+	}
+	return "", false
+}
+
 func normalizeBGMRequest(r BGMGenerationRequest) (BGMGenerationRequest, error) {
+	return normalizeBGMRequestForReplay(r, false)
+}
+
+func normalizeBGMRequestForReplay(r BGMGenerationRequest, legacy bool) (BGMGenerationRequest, error) {
 	r.Model = strings.ToLower(strings.TrimSpace(r.Model))
 	if r.Model == "" {
 		r.Model = "suno-v6"
@@ -64,17 +113,30 @@ func normalizeBGMRequest(r BGMGenerationRequest) (BGMGenerationRequest, error) {
 	if (r.PresetTag != "" && !ok) || (!ok && r.Prompt == "") || utf8.RuneCountInString(r.Prompt) > 1000 || utf8.RuneCountInString(r.Lyrics) > 5000 || utf8.RuneCountInString(r.Mood) > 100 || r.DurationSec < 0 || r.DurationSec > 360 {
 		return r, ErrAudioAssetInvalid
 	}
-	standard := ok && (r.Prompt == "" || r.Prompt == p.DefaultPrompt) && r.Instrumental && r.Lyrics == "" && (r.Mood == "" || r.Mood == p.Mood)
 	switch r.Mode {
-	case "", "auto":
-		if standard {
-			r.Mode = BGMModePresetPool
+	case "", "auto", BGMModePresetPool:
+		poolEligible := r.Instrumental && r.Lyrics == ""
+		if legacy {
+			standard := ok && poolEligible && (r.Prompt == "" || r.Prompt == p.DefaultPrompt) && (r.Mood == "" || r.Mood == p.Mood)
+			if r.Mode == BGMModePresetPool && !standard {
+				return r, ErrAudioAssetInvalid
+			}
+			if standard {
+				r.Mode = BGMModePresetPool
+			} else {
+				r.Mode = BGMModeCustomDual
+			}
 		} else {
-			r.Mode = BGMModeCustomDual
-		}
-	case BGMModePresetPool:
-		if !standard {
-			return r, ErrAudioAssetInvalid
+			if poolEligible && !ok {
+				if tag, matched := ClassifyBGMPresetTag(r.Prompt, r.Mood); matched {
+					r.PresetTag = tag
+					p, ok = bgmPreset(tag)
+				}
+			}
+			r.Mode = BGMModeCustomSingle
+			if poolEligible && ok {
+				r.Mode = BGMModePresetPool
+			}
 		}
 	case BGMModeCustomDual:
 	default:
@@ -116,11 +178,11 @@ func bgmPromptStyle(r BGMGenerationRequest) (style, negative string) {
 	}
 	parts = append(parts, r.Prompt)
 	style = firstBGMRuneString(strings.Trim(strings.Join(parts, ", "), ", "), 1000)
-	if p.AntiJapaneseGuard {
-		return style, "vocals, singing, Japanese koto, shamisen, shakuhachi"
-	}
 	if r.Instrumental {
 		negative = "vocals, singing"
+	}
+	if p.AntiJapaneseGuard {
+		negative = strings.Trim(negative+", Japanese koto, shamisen, shakuhachi", ", ")
 	}
 	return style, negative
 }

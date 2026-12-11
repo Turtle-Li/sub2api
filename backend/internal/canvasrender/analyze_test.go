@@ -82,6 +82,18 @@ func TestClimaxOffsetClamp(t *testing.T) {
 	require.Zero(t, ComputeBGMClimaxStartOffsetMS(2000, 1990, 3000, 1000))
 }
 
+func TestSnapBGMStartToBreathDipMS(t *testing.T) {
+	curve := []float64{.8, .65, .17, .65, .84, .08, .76, .89}
+	require.Equal(t, 2500, SnapBGMStartToBreathDipMS(curve, 8000, 2800, 650, 650))
+	require.Equal(t, 5500, SnapBGMStartToBreathDipMS(curve, 8000, 5200, 0, 650))
+	require.Equal(t, 2800, SnapBGMStartToBreathDipMS(curve, 8000, 2800, 200, 650), "outside of the search range")
+	require.Equal(t, 5200, SnapBGMStartToBreathDipMS(curve, 8000, 5200, 650, 0), "cannot move past the latest allowed start")
+	require.Equal(t, 2500, SnapBGMStartToBreathDipMS([]float64{.8, .17, .17, .8}, 4000, 2200, 800, 800), "choose closest edge of a flat valley")
+	require.Equal(t, 2800, SnapBGMStartToBreathDipMS([]float64{.5, .5, .5, .5}, 8000, 2800, 650, 650))
+	require.Equal(t, 2800, SnapBGMStartToBreathDipMS(nil, 8000, 2800, 650, 650))
+	require.Zero(t, SnapBGMStartToBreathDipMS(curve, 8000, 0, 650, 3500))
+}
+
 func TestBGMRenderOffsetAndLoopWrapAround(t *testing.T) {
 	ff, e := exec.LookPath("ffmpeg")
 	if e != nil {
@@ -127,5 +139,28 @@ func TestBGMRenderOffsetAndLoopWrapAround(t *testing.T) {
 		require.InDelta(t, 1600, envelope.DurationMS, 50)
 		require.Less(t, envelope.EnergyCurve[25], .4, "the BGM should still be quiet at about .42s")
 		require.Greater(t, envelope.EnergyCurve[46], .75, "the BGM should be loud shortly after .6s")
+
+		// Plan-provided envelope marks a dip 0.35s after the arithmetic cut.
+		// The high-energy source section therefore arrives 0.35s earlier.
+		p.BGM.Alignment.EnergyCurve = []float64{.4, .7, .1, .7, .9, .9}
+		out, err = Execute(t.Context(), d, p, ExecuteOptions{FFmpegBin: ff, FFprobeBin: fp, Threads: 2})
+		require.NoError(t, err)
+		pcm = run("-v", "error", "-i", out.OutputPath, "-map", "0:a:0", "-ar", "8000", "-ac", "1", "-f", "s16le", "-")
+		envelope = analyzePCM(pcm, 8000, 1)
+		require.Greater(t, envelope.EnergyCurve[25], .75, "the mix uses the nearby entrance dip, not the exact offset")
+	})
+	t.Run("zero fade retains natural opening at zero or explicit offset", func(t *testing.T) {
+		tone := filepath.Join(d, "opening.wav")
+		run("-y", "-f", "lavfi", "-i", "sine=frequency=220:sample_rate=48000:duration=2", tone)
+		p.Clips = p.Clips[:1]
+		for _, offset := range []int{0, 250} {
+			p.BGM = &RenderBGM{AudioFile: "opening.wav", StartOffsetMS: offset, FadeOutMS: 250, Volume: 1}
+			out, err := Execute(t.Context(), d, p, ExecuteOptions{FFmpegBin: ff, FFprobeBin: fp, Threads: 2})
+			require.NoError(t, err)
+			pcm = run("-v", "error", "-i", out.OutputPath, "-map", "0:a:0", "-ar", "8000", "-ac", "1", "-f", "s16le", "-")
+			envelope := analyzePCM(pcm, 8000, 1)
+			require.Greater(t, envelope.EnergyCurve[4], .85, "first audio is not faded at offset %d", offset)
+			require.Less(t, envelope.EnergyCurve[95], .55, "tail falls away")
+		}
 	})
 }

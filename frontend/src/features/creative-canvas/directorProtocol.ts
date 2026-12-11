@@ -436,8 +436,9 @@ export function buildStoryboardDirectorSystemPrompt(options: StoryboardPromptOpt
       ? '3. continuity 规则：当前为参考图模式，画布会把所有分镜直接关联到所选参考素材（不建立镜头间串联边），每个分镜 continuity 填 "root" 即可。'
       : '3. continuity 规则：第 1 镜必须为 "root"；后续镜若在叙事与视觉上承接上一镜填 "continue_prev"（落盘为连续分镜链，初始沿用上游输入规划，前镜出片后可按成片尾帧续拍），若切换到独立新场景填 "root"。',
     '4. 语言默认与用户输入保持一致（中文输入则输出中文提示词，精炼有画面感，避免空泛形容词）。',
+    '5. 音画防冲突规则：每个分镜提示词默认不要生成背景音乐（若需环境氛围请注明“仅自然环境音效，无背景音乐”），整片配乐由后期统一合成；如需角色对白则仅写自然台词与一致的音色特征。',
     ...(options.includeNarration !== false
-      ? ['5. narration 规则：每个分镜给出一句流畅的配音旁白，前后镜叙事连贯，不要带“旁白：”等前缀。']
+      ? ['6. narration 规则：每个分镜给出一句流畅的配音旁白，前后镜叙事连贯，不要带“旁白：”等前缀。']
       : []),
     ...(contextLines.length ? ['', '【当前画布上下文】', ...contextLines] : []),
   ].join('\n')
@@ -845,9 +846,9 @@ export function packagingToAssemblySpec(
       ...(packaging.bgm_mood ? { preset_id: packaging.bgm_mood } : {}),
       ...(packaging.bgm_preset_tag ? { preset_tag: packaging.bgm_preset_tag } : {}),
       ...(packaging.bgm_prompt ? { prompt: packaging.bgm_prompt } : {}),
-      volume: 0.25,
-      fade_in_ms: 800,
-      fade_out_ms: 1500,
+      volume: 0.28,
+      fade_in_ms: 0,
+      fade_out_ms: 2000,
       loop: true,
       ducking: true,
     }

@@ -5,6 +5,7 @@ package repository
 import (
 	"fmt"
 	"net/http"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -19,6 +20,70 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
+
+func TestCanvasBGMExpiredSpareIsUnavailableAndWorkerDeletesBlob(t *testing.T) {
+	ctx := t.Context()
+	db := integrationDB
+	user := mustCreateUser(t, testEntClient(t), &service.User{Balance: 1})
+	cleanupCommittedFixture(t, `DELETE FROM users WHERE id=$1`, user.ID)
+	cleanupCommittedFixture(t, `DELETE FROM canvas_audio_assets WHERE user_id=$1`, user.ID)
+	cleanupCommittedFixture(t, `DELETE FROM canvas_bgm_jobs WHERE user_id=$1`, user.ID)
+	store := &canvasAudioAssetRepository{db: db}
+	blobs := NewCanvasAudioBlobStore(nil, "", t.TempDir())
+	tag := "expiry-" + uuid.NewString()
+	insert := func(age, status string) (string, string) {
+		t.Helper()
+		id := uuid.NewString()
+		key := "test/" + id + ".mp3"
+		cleanupCommittedFixture(t, `DELETE FROM canvas_bgm_spare_pool WHERE id=$1`, id)
+		cleanupCommittedFixture(t, `DELETE FROM canvas_bgm_spare_blob_deletes WHERE id=$1`, id)
+		_, e := db.ExecContext(ctx, `INSERT INTO canvas_bgm_spare_pool(id,preset_tag,model,provider_id,title,storage_key,status,created_at)
+		 VALUES ($1,$2,'suno-v6','kie_suno','expiry fixture',$3,$4, NOW() - CAST($5 AS INTERVAL))`, id, tag, key, status, age)
+		require.NoError(t, e)
+		require.NoError(t, blobs.Put(ctx, key, "audio/mpeg", []byte("fixture")))
+		return id, key
+	}
+	expiredID, expiredKey := insert("31 days", "available")
+	claimedID, claimedKey := insert("35 days", "claimed")
+	tags, err := store.BGMSpareTags(ctx, "suno-v6")
+	require.NoError(t, err)
+	require.False(t, tags[tag], "expired inventory not shown before the worker runs")
+	reqID := uuid.NewString()
+	now := time.Now().UTC()
+	asset := &service.CanvasAudioAsset{ID: uuid.NewString(), UserID: user.ID, Kind: service.CanvasAudioKindBGM, Source: service.CanvasAudioSourceAIBGMGenerated, Title: "expiry fixture", Model: "suno-v6", MimeType: "audio/mpeg", Status: service.CanvasAudioStatusProcessing, BillingRequestID: &reqID, CreatedAt: now, UpdatedAt: now, Metadata: &service.CanvasAudioMetadata{PresetTag: tag, BGMMode: service.BGMModePresetPool, ProviderID: "kie_suno"}}
+	got, dispatch, err := store.ReserveBGM(ctx, asset, service.BGMReservation{RequestHash: "expire-test", GroupID: 1, Currency: "USD", FullCost: .06, PoolCost: .06})
+	require.NoError(t, err)
+	require.True(t, dispatch, "expired inventory cannot fulfill a new request")
+	require.False(t, got.Metadata.FromSparePool)
+	got.Status = service.CanvasAudioStatusFailed
+	_, err = store.FinishBGM(ctx, got, nil, nil, "")
+	require.NoError(t, err)
+	freshID, freshKey := insert("29 days", "available")
+
+	svc := service.ProvideAudioStudioService(store, blobs, nil, nil, nil, nil, nil, nil, nil, nil)
+	defer func() { require.NoError(t, svc.StopBGMWorker(ctx)) }()
+	require.Eventually(t, func() bool {
+		var count int
+		e := db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM canvas_bgm_spare_pool WHERE id=$1) +
+		 (SELECT COUNT(*) FROM canvas_bgm_spare_blob_deletes WHERE id=$1)`, expiredID).Scan(&count)
+		if e != nil || count != 0 {
+			return false
+		}
+		r, _, _, e := blobs.Open(ctx, expiredKey)
+		if r != nil {
+			_ = r.Close()
+		}
+		return os.IsNotExist(e)
+	}, 5*time.Second, 50*time.Millisecond, "worker deletes expired rows and blobs and acknowledges the cleanup")
+	for id, key := range map[string]string{claimedID: claimedKey, freshID: freshKey} {
+		var count int
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM canvas_bgm_spare_pool WHERE id=$1`, id).Scan(&count))
+		require.Equal(t, 1, count)
+		r, _, _, e := blobs.Open(ctx, key)
+		require.NoError(t, e)
+		require.NoError(t, r.Close())
+	}
+}
 
 func TestCanvasBGMPostgresClaimAndSettle(t *testing.T) {
 	ctx := t.Context()
@@ -41,7 +106,7 @@ func TestCanvasBGMPostgresClaimAndSettle(t *testing.T) {
 		now := time.Now().UTC()
 		return &service.CanvasAudioAsset{ID: id, UserID: user, Kind: service.CanvasAudioKindBGM, Source: service.CanvasAudioSourceAIBGMGenerated, Title: "test", Model: "suno-v6", MimeType: "audio/mpeg", Status: service.CanvasAudioStatusProcessing, BillingRequestID: &req, CreatedAt: now, UpdatedAt: now, Metadata: &service.CanvasAudioMetadata{PresetTag: tag, BGMMode: mode, ProviderID: "kie_suno"}}
 	}
-	spec := service.BGMReservation{RequestHash: "fixture", GroupID: 1, FullCost: .06, PoolCost: .03, Currency: "USD"}
+	spec := service.BGMReservation{RequestHash: "fixture", GroupID: 1, FullCost: .06, PoolCost: .06, Currency: "USD"}
 	balance := func(u int64, wantBalance, wantHold float64) {
 		var b, f float64
 		require.NoError(t, db.QueryRowContext(ctx, `SELECT balance,frozen_balance FROM users WHERE id=$1`, u).Scan(&b, &f))
@@ -120,7 +185,7 @@ func TestCanvasBGMPostgresClaimAndSettle(t *testing.T) {
 		}
 		return 1
 	}
-	balance(hit.UserID, before(hit.UserID)-.03, 0)
+	balance(hit.UserID, before(hit.UserID)-.06, 0)
 	balance(miss.UserID, before(miss.UserID)-.06, .06)
 	miss.Status = service.CanvasAudioStatusFailed
 	ok, e = repo.FinishBGM(ctx, miss, nil, nil, "")
@@ -180,7 +245,7 @@ func TestCanvasBGMPostgresClaimAndSettle(t *testing.T) {
 	require.Equal(t, 1, count)
 	var total float64
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT SUM(actual_amount) FROM canvas_bgm_jobs WHERE user_id IN ($1,$2)`, u1.ID, u2.ID).Scan(&total))
-	require.InDelta(t, .15, total, 1e-8, fmt.Sprintf("actual charges = %f", total))
+	require.InDelta(t, .18, total, 1e-8, fmt.Sprintf("actual charges = %f", total))
 }
 
 func TestCanvasBGMCLIPoolQuoteAndReplay(t *testing.T) {
@@ -224,15 +289,17 @@ func TestCanvasBGMCLIPoolQuoteAndReplay(t *testing.T) {
 	g.POST("", cli.CLIBGM(audio, false))
 
 	const path = "/cli/v1/audio/bgm"
-	const body = `{"preset_tag":"ecommerce-promo"}`
+	const body = `{"prompt":"为新品电商宣传写一首轻盈的纯音乐"}`
 	_, err = svc.QuoteBGM(ctx, user.ID, service.BGMGenerationRequest{PresetTag: "ecommerce-promo", Instrumental: true})
 	require.NoError(t, err)
 	quote := m2Call(r, http.MethodPost, path+"/quote", token, "", body)
 	require.Equal(t, http.StatusOK, quote.Code, quote.Body.String())
 	require.True(t, gjson.Get(quote.Body.String(), "data.dry_run").Bool())
 	require.True(t, gjson.Get(quote.Body.String(), "data.spare_pool_hit").Bool())
-	require.InDelta(t, .06, gjson.Get(quote.Body.String(), "data.estimated_cost").Float(), 1e-8)
+	require.InDelta(t, .12, gjson.Get(quote.Body.String(), "data.estimated_cost").Float(), 1e-8)
 	require.InDelta(t, .12, gjson.Get(quote.Body.String(), "data.pool_miss_cost").Float(), 1e-8)
+	require.Equal(t, "ecommerce-promo", gjson.Get(quote.Body.String(), "data.preset_tag").String())
+	require.EqualValues(t, 1, gjson.Get(quote.Body.String(), "data.takes_count").Int())
 	require.Equal(t, "permanent_balance_only", gjson.Get(quote.Body.String(), "data.funding_source").String())
 	var jobs int
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM canvas_bgm_jobs WHERE user_id=$1`, user.ID).Scan(&jobs))
@@ -245,6 +312,7 @@ func TestCanvasBGMCLIPoolQuoteAndReplay(t *testing.T) {
 	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
 	require.Equal(t, "completed", gjson.Get(first.Body.String(), "data.status").String())
 	require.True(t, gjson.Get(first.Body.String(), "data.metadata.from_spare_pool").Bool())
+	require.Equal(t, "为新品电商宣传写一首轻盈的纯音乐", gjson.Get(first.Body.String(), "data.metadata.prompt").String())
 	require.Equal(t, int64(5000), gjson.Get(first.Body.String(), "data.metadata.climax_ms").Int())
 	replay := m2Call(r, http.MethodPost, path, token, "cli-bgm-pool-key", body)
 	require.Equal(t, http.StatusOK, replay.Code, replay.Body.String())
@@ -253,8 +321,26 @@ func TestCanvasBGMCLIPoolQuoteAndReplay(t *testing.T) {
 	require.Equal(t, http.StatusConflict, conflict.Code, conflict.Body.String())
 	var balance, frozen float64
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT balance,frozen_balance FROM users WHERE id=$1`, user.ID).Scan(&balance, &frozen))
-	require.InDelta(t, .94, balance, 1e-8)
+	require.InDelta(t, .88, balance, 1e-8)
 	require.Zero(t, frozen)
+	missQuote := m2Call(r, http.MethodPost, path+"/quote", token, "", body)
+	require.Equal(t, http.StatusOK, missQuote.Code, missQuote.Body.String())
+	require.False(t, gjson.Get(missQuote.Body.String(), "data.spare_pool_hit").Bool())
+	require.InDelta(t, .12, gjson.Get(missQuote.Body.String(), "data.estimated_cost").Float(), 1e-8)
+	for _, tc := range []struct {
+		body, mode string
+		takes      int64
+	}{
+		{`{"prompt":"Ten dozen rubber ducks in odd meters"}`, service.BGMModeCustomSingle, 1},
+		{`{"prompt":"Warm acoustic with a chorus","instrumental":false,"lyrics":"Verse"}`, service.BGMModeCustomSingle, 1},
+		{`{"prompt":"Product showcase","mode":"custom_dual"}`, service.BGMModeCustomDual, 2},
+	} {
+		q := m2Call(r, http.MethodPost, path+"/quote", token, "", tc.body)
+		require.Equal(t, http.StatusOK, q.Code, q.Body.String())
+		require.Equal(t, tc.mode, gjson.Get(q.Body.String(), "data.mode").String())
+		require.Equal(t, tc.takes, gjson.Get(q.Body.String(), "data.takes_count").Int())
+		require.InDelta(t, .12, gjson.Get(q.Body.String(), "data.estimated_cost").Float(), 1e-8)
+	}
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM canvas_bgm_jobs WHERE user_id=$1 AND account_id IS NULL`, user.ID).Scan(&jobs))
 	require.Equal(t, 1, jobs)
 

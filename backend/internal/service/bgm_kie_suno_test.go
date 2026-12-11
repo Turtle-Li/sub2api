@@ -85,6 +85,19 @@ func TestKieSunoBGMSchedulingAffinityAndTakes(t *testing.T) {
 	require.Len(t, status.Takes, 2)
 	require.Equal(t, 1010, status.Takes[0].DurationMS)
 	require.Equal(t, []string{"GET /api/v1/chat/credit Bearer fixture-11", "GET /api/v1/chat/credit Bearer fixture-22", "POST /api/v1/generate Bearer fixture-22", "GET /api/v1/generate/record-info Bearer fixture-22"}, seen)
+	p.audio.Transport = bgmRoundTrip(func(r *http.Request) (*http.Response, error) {
+		require.Equal(t, "/a", r.URL.Path, "private single only downloads take A")
+		return bgmMockResponse(r, 200, string(media)), nil
+	})
+	single, e := p.pollTakes(t.Context(), ref, 1)
+	require.NoError(t, e)
+	require.Len(t, single.Takes, 1)
+	p.audio.Transport = bgmRoundTrip(func(r *http.Request) (*http.Response, error) {
+		require.Equal(t, "/a", r.URL.Path, "unavailable A does not promote B")
+		return bgmMockResponse(r, http.StatusNotFound, ""), nil
+	})
+	_, e = p.pollTakes(t.Context(), ref, 1)
+	require.ErrorIs(t, e, errKieTakeUnavailable)
 }
 
 func TestKieSunoBGMAmbiguousSubmissionDoesNotFallThrough(t *testing.T) {
@@ -127,7 +140,8 @@ func TestBGMScenePresetsAndModeIsolation(t *testing.T) {
 		require.Equal(t, BGMModePresetPool, got.Mode)
 		got, e = normalizeBGMRequest(BGMGenerationRequest{PresetTag: p.ID, Prompt: "a different requested composition", Instrumental: true})
 		require.NoError(t, e)
-		require.Equal(t, BGMModeCustomDual, got.Mode)
+		require.Equal(t, BGMModePresetPool, got.Mode)
+		require.Contains(t, got.Prompt, "a different requested composition")
 		style, negative := bgmPromptStyle(got)
 		if p.AntiJapaneseGuard {
 			require.Contains(t, style, "Chinese pentatonic scale")
@@ -136,6 +150,55 @@ func TestBGMScenePresetsAndModeIsolation(t *testing.T) {
 			require.Equal(t, "vocals, singing", negative)
 		}
 	}
-	_, e := normalizeBGMRequest(BGMGenerationRequest{PresetTag: tags[0].ID, Prompt: "custom", Mode: BGMModePresetPool, Instrumental: true})
-	require.ErrorIs(t, e, ErrAudioAssetInvalid)
+	for _, tc := range []struct {
+		name, mode, tag, prompt, lyrics string
+		instrumental                    bool
+		wantMode, wantTag               string
+	}{
+		{"classified", "auto", "", "为苏州文旅拍摄的国风短片", "", true, BGMModePresetPool, "guofeng-cultural"},
+		{"unmatched preset mode", BGMModePresetPool, "", "rubber ducks with odd meters", "", true, BGMModeCustomSingle, ""},
+		{"unmatched default mode", "", "", "rubber ducks with odd meters", "", true, BGMModeCustomSingle, ""},
+		{"vocals", "", "", "warm acoustic guitar", "chorus", false, BGMModeCustomSingle, ""},
+		{"lyrics on explicit preset", "", "ecommerce-promo", "custom", "chorus", true, BGMModeCustomSingle, "ecommerce-promo"},
+		{"explicit dual", BGMModeCustomDual, "", "warm acoustic guitar", "", true, BGMModeCustomDual, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := normalizeBGMRequest(BGMGenerationRequest{Mode: tc.mode, PresetTag: tc.tag, Prompt: tc.prompt, Instrumental: tc.instrumental, Lyrics: tc.lyrics})
+			require.NoError(t, err)
+			require.Equal(t, tc.wantMode, got.Mode)
+			require.Equal(t, tc.wantTag, got.PresetTag)
+			require.Equal(t, tc.prompt, got.Prompt)
+		})
+	}
+}
+
+func TestClassifyBGMPresetTagCoversCatalog(t *testing.T) {
+	for _, tc := range []struct{ tag, zh, en string }{
+		{"guofeng-cultural", "江南山水和古筝", "Chinese traditional orchestral"},
+		{"guofeng-epic", "宏大的国潮鼓阵", "Chinese epic with live drums"},
+		{"ambient-zen", "古琴与清疏的留白", "Meditation with temple bells"},
+		{"gov-grand", "企业愿景片的庄严铜管", "Corporate video with large strings"},
+		{"gov-documentary", "这段是关于工匠的纪录片", "Human-interest documentary"},
+		{"ecommerce-promo", "轻松的商品展示", "E-commerce product promo"},
+		{"ecommerce-luxury", "轻奢皮包的细节片", "High-end branding"},
+		{"tech-launch", "机械臂的科技发布会", "Futuristic product launch"},
+		{"tech-cyber", "霓虹雨夜", "Dark synthwave with kick"},
+		{"warm-healing", "轻柔的木吉他", "Warm acoustic guitar"},
+		{"vlog-sunny", "阳光小旅行", "Sunny vlog with warm strings"},
+		{"suspense-twist", "剧情末段反转", "Noir plot twist"},
+		{"epic-trailer", "院线大片预告", "Hybrid film trailer"},
+		{"youth-energy", "热血运动混剪", "Energetic sports montage"},
+	} {
+		for _, prompt := range []string{tc.zh, tc.en} {
+			got, ok := ClassifyBGMPresetTag(prompt, "warm-healing")
+			require.True(t, ok, prompt)
+			require.Equal(t, tc.tag, got, prompt)
+		}
+	}
+	tag, ok := ClassifyBGMPresetTag("ten dozen rubber ducks", "")
+	require.False(t, ok)
+	require.Empty(t, tag)
+	tag, ok = ClassifyBGMPresetTag("miscellaneous", "suspense-twist")
+	require.True(t, ok)
+	require.Equal(t, "suspense-twist", tag)
 }

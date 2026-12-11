@@ -3,7 +3,7 @@
     <!-- Disabled State -->
     <div v-if="!enabled" class="cc-hint-box">
       <b>AI 生成 BGM 插件槽位已就绪：</b>
-      管理员在后台启用 <code>Kie.ai Suno BGM</code> 专属渠道后，即可在此使用 14 套中文场景标签秒出独享配乐或自由定制双版原创 BGM。
+      管理员在后台启用 <code>Kie.ai Suno BGM</code> 专属渠道后，即可在此通过场景标签或一句话描述生成专属商用纯音乐配乐。
       <p v-if="directorPromptHint || directorPresetTag" class="cc-vo-meta" style="margin-top: 8px">
         <b>AI 导演推荐配方：</b>
         <span v-if="directorPresetTagLabel" class="cc-bgm-badge is-accent" style="margin-right: 6px">{{ directorPresetTagLabel }}</span>
@@ -24,41 +24,8 @@
         </button>
       </div>
 
-      <!-- Mode Switcher: Preset Pool (Mode A) vs Custom Dual (Mode B) -->
-      <div class="cc-ai-bgm-mode-bar" role="tablist" aria-label="AI BGM 生成模式">
-        <button
-          type="button"
-          role="tab"
-          class="cc-ai-bgm-mode-btn"
-          :class="{ 'is-active': composerMode === 'preset_pool' }"
-          :aria-selected="composerMode === 'preset_pool'"
-          @click="composerMode = 'preset_pool'"
-        >
-          <span class="cc-ai-bgm-mode-title">
-            <span>场景精选标签</span>
-            <span class="cc-bgm-badge is-amber">省 50% · 秒出独享</span>
-          </span>
-          <span class="cc-ai-bgm-mode-desc">14 套电商 / 政企 / 文旅国风专业声学配方，独享绝不撞曲</span>
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          class="cc-ai-bgm-mode-btn"
-          :class="{ 'is-active': composerMode === 'custom_dual' }"
-          :aria-selected="composerMode === 'custom_dual'"
-          @click="composerMode = 'custom_dual'"
-        >
-          <span class="cc-ai-bgm-mode-title">
-            <span>自定义描述词</span>
-            <span class="cc-bgm-badge is-accent">一单双版 A/B</span>
-          </span>
-          <span class="cc-ai-bgm-mode-desc">自由输入风格与器乐要求，一次交付版本 A / B 两首任选</span>
-        </button>
-      </div>
-
-      <!-- Mode A: Curated Chinese Scene Tags -->
-      <div v-if="composerMode === 'preset_pool'" class="cc-ai-bgm-preset-pane">
+      <!-- Unified Scene Preset Selector + Optional Custom Description -->
+      <div class="cc-ai-bgm-preset-pane">
         <div class="cc-ai-bgm-cat-row" role="tablist" aria-label="配乐场景分类">
           <button
             v-for="cat in categoryTabs"
@@ -79,24 +46,17 @@
             type="button"
             class="cc-ai-bgm-tag-card"
             :class="{ 'is-selected': selectedPresetTag === tag.id }"
-            @click="selectPresetTag(tag.id)"
+            @click="togglePresetTag(tag.id)"
           >
             <div class="cc-ai-bgm-tag-top">
               <strong>{{ tag.label }}</strong>
               <span class="cc-ai-bgm-tag-badges">
                 <span
-                  v-if="tag.spare_pool_available"
-                  class="cc-bgm-badge is-amber"
-                  title="未曝光独享池有现货，认领后立刻销毁，0.2 秒极速交付"
-                >
-                  ⚡ 秒出
-                </span>
-                <span
                   v-if="tag.anti_japanese_guard"
                   class="cc-bgm-badge is-accent"
                   title="中国五声音阶与民族器乐声学增强，自动排除日式器乐串风"
                 >
-                  纯正国风
+                  防串日风
                 </span>
               </span>
             </div>
@@ -105,59 +65,24 @@
         </div>
       </div>
 
-      <!-- Mode B: Custom Prompt Dual-Take Composer -->
-      <div v-else class="cc-ai-bgm-custom-pane">
+      <!-- Optional Free-Text Description (auto-mapped to matching scene tag on backend) -->
+      <div class="cc-ai-bgm-custom-pane">
         <label class="cc-vo-field">
           <span class="cc-ai-bgm-field-head">
-            <span>配乐氛围与器乐描述（支持中 / 英文）</span>
+            <span>补充风格描述（可选，直接输入一句话也会自动归类匹配最优声学标签）</span>
             <span class="cc-vo-meta">{{ customPrompt.trim().length }} / 400</span>
           </span>
-          <textarea
+          <input
             v-model="customPrompt"
-            rows="3"
+            type="text"
             maxlength="400"
-            class="cc-note-input cc-ai-bgm-textarea"
-            placeholder="例如：古筝与竹笛婉转开篇，中段加入大提琴与堂鼓强力推向高潮，适合高端文旅风光大片，纯音乐无人声"
+            class="cc-note-input"
+            placeholder="例如：东方山水宣传片，古筝竹笛清脆开场，后半段弦乐大气推升（可留空直接按上方标签生成）"
           />
         </label>
-
-        <div class="cc-ai-bgm-idea-row">
-          <span class="cc-vo-meta">快捷灵感：</span>
-          <button
-            v-for="sample in CUSTOM_PROMPT_SAMPLES"
-            :key="sample.label"
-            type="button"
-            class="cc-ai-bgm-idea-chip"
-            @click="applyCustomSample(sample)"
-          >
-            {{ sample.label }}
-          </button>
-        </div>
-
-        <div class="cc-ai-bgm-custom-opts">
-          <label class="cc-vo-field">
-            <span>曲目标题（可选）</span>
-            <input
-              v-model="customTitle"
-              type="text"
-              maxlength="80"
-              class="cc-note-input"
-              placeholder="默认按描述自动命名"
-            />
-          </label>
-          <label class="cc-vo-field">
-            <span>基础声学增强标签（可选）</span>
-            <select v-model="customEnhanceTag" class="cc-vo-select">
-              <option value="">不叠加（按描述词直出）</option>
-              <option v-for="tag in normalizedTags" :key="tag.id" :value="tag.id">
-                {{ tag.label }}{{ tag.anti_japanese_guard ? '（含防串日风）' : '' }}
-              </option>
-            </select>
-          </label>
-        </div>
       </div>
 
-      <!-- Model + Live Quote + Generate CTA -->
+      <!-- Unified Price + Generate CTA -->
       <div class="cc-ai-bgm-action-bar">
         <div class="cc-ai-bgm-action-left">
           <label v-if="models.length > 1" class="cc-ai-bgm-model-select">
@@ -171,13 +96,7 @@
           <span class="cc-ai-bgm-quote-text">
             <template v-if="quoting">核算报价中…</template>
             <template v-else-if="quote">
-              预估 <b>{{ formatAudioCost(quote.estimated_cost, quote.currency) }}</b>
-              <template v-if="quote.mode === 'preset_pool'">
-                · {{ quote.spare_pool_hit ? '⚡ 命中独享池 0.2s 秒出' : '独享新曲（约 45s）' }}
-              </template>
-              <template v-else>
-                · 一单交付 <b>{{ quote.takes_count || 2 }} 首</b>（版本 A / B）
-              </template>
+              单曲 <b>{{ formatAudioCost(quote.estimated_cost, quote.currency) }}</b> · 独享纯音乐（默认从头自然起播 + 结尾渐弱）
               <span v-if="quote.can_fund === false" class="cc-vo-err" style="margin-left: 6px">
                 永久余额不足（不支持赠金）
               </span>
@@ -196,9 +115,7 @@
         >
           <template v-if="submitting">提交中…</template>
           <template v-else-if="hasInFlightTask">正在作曲中…</template>
-          <template v-else-if="composerMode === 'preset_pool' && isSelectedTagInstant">⚡ 秒领独享配乐</template>
-          <template v-else-if="composerMode === 'preset_pool'">生成场景专属 BGM</template>
-          <template v-else>生成双版定制 BGM（A / B）</template>
+          <template v-else>生成专属 BGM</template>
         </button>
       </div>
 
@@ -212,21 +129,21 @@
         <div class="cc-ai-bgm-progress-copy">
           <strong>正在为您原创作曲：{{ inFlightAssets[0]!.title }}</strong>
           <p class="cc-vo-meta">
-            Suno V6 正在编曲并自动分析高潮点波形，通常需 40–55 秒；完成后将自动选中并点亮高潮对齐器。
+            Suno V6 正在编曲并分析波形，通常需 40–55 秒；完成后将自动选用并默认从 0:00 原生起播。
           </p>
         </div>
         <button type="button" class="cc-btn is-sm" @click="pollInFlightTasks">立即刷新</button>
       </div>
 
-      <!-- Generated AI BGM Library with A/B Variant Switcher -->
+      <!-- Generated AI BGM Library -->
       <div class="cc-ai-bgm-library">
         <div class="cc-export-card-top">
           <strong class="cc-ai-bgm-lib-title">我的 AI 原创配乐（{{ groupedAiBgms.length }}）</strong>
-          <span v-if="groupedAiBgms.length > 0" class="cc-vo-meta">点击「选用」即可在下方波形区对齐高潮点</span>
+          <span v-if="groupedAiBgms.length > 0" class="cc-vo-meta">选中后默认 0:00 起播，可在下方波形区手动精调</span>
         </div>
 
         <div v-if="groupedAiBgms.length === 0" class="cc-hint-box">
-          暂无已生成的 AI 配乐。选一个场景标签或输入描述词，即可立刻获得专属商用纯音乐。
+          暂无已生成的 AI 配乐。选一个场景标签或输入一句话，即可获得专属商用纯音乐。
         </div>
 
         <div v-else class="cc-export-list">
@@ -239,15 +156,9 @@
             <div class="cc-ai-bgm-item-main">
               <div class="cc-ai-bgm-item-head">
                 <strong class="cc-ai-bgm-item-title">{{ activeTakeForGroup(group).title }}</strong>
-                <span v-if="activeTakeForGroup(group).metadata?.from_spare_pool" class="cc-bgm-badge is-amber">
-                  ⚡ 秒出独享
-                </span>
-                <span v-else-if="group.isDualTake" class="cc-bgm-badge is-accent">
-                  双版定制
-                </span>
                 <span
                   v-if="presetLabelForAsset(activeTakeForGroup(group))"
-                  class="cc-bgm-badge"
+                  class="cc-bgm-badge is-accent"
                 >
                   {{ presetLabelForAsset(activeTakeForGroup(group)) }}
                 </span>
@@ -280,7 +191,7 @@
             </div>
 
             <div class="cc-ai-bgm-item-controls">
-              <!-- A / B Take Switcher for Custom Dual-Take -->
+              <!-- Keep backward-compatible A/B switcher only for historical dual-take batches -->
               <div
                 v-if="group.isDualTake && group.takeB"
                 class="cc-ai-bgm-ab-switch"
@@ -358,7 +269,6 @@ import {
   type AudioStudioBGMQuote,
   type AudioStudioModel,
   type CanvasAudioAsset,
-  type CanvasBGMMode,
   type GroupedBgmAssetEntry,
 } from './audioApi'
 import { formatTimelineMs } from './exportApi'
@@ -381,24 +291,6 @@ const DEFAULT_FALLBACK_TAGS: readonly AudioStudioBGMPresetTag[] = [
   { id: 'ambient-zen', label: '禅意留白', category: 'cultural', description: '空灵古琴、萧声与自然留白，东方美学意境', mood: 'oriental-mist', anti_japanese_guard: true },
 ]
 
-const CUSTOM_PROMPT_SAMPLES = [
-  {
-    label: '东方山水国风',
-    tag: 'guofeng-cultural',
-    prompt: '东方山水画卷，古筝与竹笛婉转开篇，中段加入二胡与雄浑堂鼓推向高潮，纯音乐无人声',
-  },
-  {
-    label: '高端新品科技发布',
-    tag: 'tech-launch',
-    prompt: '极简现代科技发布会配乐，精准电子脉冲开场，中段层层叠加氛围合成器与震撼低音落地',
-  },
-  {
-    label: '电商爆款快剪节奏',
-    tag: 'ecommerce-promo',
-    prompt: '明亮轻快时尚电商宣传配乐，清晰鼓点卡点，活力吉他与轻电音推进，节奏抓耳',
-  },
-] as const
-
 const props = defineProps<{
   enabled: boolean
   boardId: string
@@ -419,19 +311,16 @@ const emit = defineEmits<{
   assetCompleted: [asset: CanvasAudioAsset]
 }>()
 
-const composerMode = ref<CanvasBGMMode>('preset_pool')
 const activeCategory = ref('all')
 const selectedPresetTag = ref('guofeng-cultural')
 const customPrompt = ref('')
-const customTitle = ref('')
-const customEnhanceTag = ref('')
 const selectedModelId = ref('')
 const submitting = ref(false)
 const quoting = ref(false)
 const quote = ref<AudioStudioBGMQuote | null>(null)
 const errorMessage = ref('')
 
-// Per-batch selected take ('A' | 'B')
+// Per-batch selected take ('A' | 'B') for historical dual-take items
 const activeTakeByBatch = reactive<Record<string, 'A' | 'B'>>({})
 
 let quoteTimer: ReturnType<typeof setTimeout> | null = null
@@ -458,10 +347,8 @@ const filteredTags = computed(() => {
 })
 
 const selectedTagObj = computed(
-  () => normalizedTags.value.find(t => t.id === selectedPresetTag.value) ?? normalizedTags.value[0] ?? null,
+  () => normalizedTags.value.find(t => t.id === selectedPresetTag.value) ?? null,
 )
-
-const isSelectedTagInstant = computed(() => Boolean(quote.value?.spare_pool_hit || selectedTagObj.value?.spare_pool_available))
 
 const activeModel = computed(
   () => props.models.find(m => m.id === selectedModelId.value) ?? props.models[0] ?? null,
@@ -482,16 +369,13 @@ const hasInFlightTask = computed(() => inFlightAssets.value.length > 0)
 const canSubmit = computed(() => {
   if (!props.enabled) return false
   if (quote.value && quote.value.can_fund === false) return false
-  if (composerMode.value === 'preset_pool') return Boolean(selectedPresetTag.value)
-  return customPrompt.value.trim().length > 0
+  return Boolean(selectedPresetTag.value || customPrompt.value.trim())
 })
 
 const fallbackEstimatedText = computed(() => {
   const m = activeModel.value
   if (!m || !m.price_per_request) return ''
-  const ratio = composerMode.value === 'preset_pool' ? (m.spare_pool_discount_ratio ?? 0.5) : 1
-  const est = m.price_per_request * ratio
-  return `参考价 ${formatAudioCost(est, m.currency || 'USD')}`
+  return `统一单曲价 ${formatAudioCost(m.price_per_request, m.currency || 'USD')}`
 })
 
 function presetLabelForAsset(asset: CanvasAudioAsset): string {
@@ -516,7 +400,6 @@ function isGroupSelected(group: GroupedBgmAssetEntry): boolean {
 function switchGroupTake(group: GroupedBgmAssetEntry, label: 'A' | 'B'): void {
   activeTakeByBatch[group.key] = label
   const nextAsset = label === 'B' && group.takeB ? group.takeB : group.takeA
-  // If user is currently using this batch as the selected BGM, seamlessly swap the waveform & selection
   if (isGroupSelected(group) && nextAsset.status === 'completed') {
     emit('selectAsset', nextAsset)
   }
@@ -539,65 +422,40 @@ function miniBarsForAsset(asset: CanvasAudioAsset): Array<{ pct: number; hot: bo
   return out
 }
 
-function selectPresetTag(tagId: string): void {
-  selectedPresetTag.value = tagId
-  scheduleQuote()
-}
-
-function applyCustomSample(sample: (typeof CUSTOM_PROMPT_SAMPLES)[number]): void {
-  customPrompt.value = sample.prompt
-  customEnhanceTag.value = sample.tag
-  scheduleQuote()
+function togglePresetTag(tagId: string): void {
+  selectedPresetTag.value = selectedPresetTag.value === tagId && customPrompt.value.trim() ? '' : tagId
+  void fetchQuote()
 }
 
 function applyDirectorRecipe(): void {
   if (props.directorPresetTag && normalizedTags.value.some(t => t.id === props.directorPresetTag)) {
     selectedPresetTag.value = props.directorPresetTag
     activeCategory.value = 'all'
-    if (props.directorPromptHint && !props.directorPresetTag) {
-      composerMode.value = 'custom_dual'
-      customPrompt.value = props.directorPromptHint
-    } else {
-      composerMode.value = 'preset_pool'
-      if (props.directorPromptHint) {
-        customPrompt.value = props.directorPromptHint
-        customEnhanceTag.value = props.directorPresetTag
-      }
-    }
-  } else if (props.directorPromptHint) {
-    composerMode.value = 'custom_dual'
+  }
+  if (props.directorPromptHint) {
     customPrompt.value = props.directorPromptHint
   }
-  scheduleQuote()
+  void fetchQuote()
 }
 
 function buildPayload(): AudioStudioBGMPayload {
   const model = selectedModelId.value || activeModel.value?.id || undefined
-  if (composerMode.value === 'preset_pool') {
-    const tag = selectedTagObj.value
-    return {
-      ...(model ? { model } : {}),
-      mode: 'preset_pool',
-      preset_tag: selectedPresetTag.value,
-      ...(tag?.mood ? { mood: tag.mood } : {}),
-      instrumental: true,
-      board_id: props.boardId,
-      title: tag ? `${tag.label} · AI 原创配乐` : undefined,
-    }
-  }
+  const tag = selectedTagObj.value
+  const trimmedPrompt = customPrompt.value.trim()
   return {
     ...(model ? { model } : {}),
-    mode: 'custom_dual',
-    prompt: customPrompt.value.trim(),
-    ...(customEnhanceTag.value ? { preset_tag: customEnhanceTag.value } : {}),
+    mode: 'auto',
+    ...(selectedPresetTag.value ? { preset_tag: selectedPresetTag.value } : {}),
+    ...(trimmedPrompt ? { prompt: trimmedPrompt } : {}),
+    ...(tag?.mood ? { mood: tag.mood } : {}),
     instrumental: true,
     board_id: props.boardId,
-    ...(customTitle.value.trim() ? { title: customTitle.value.trim() } : {}),
+    ...(tag && !trimmedPrompt ? { title: `${tag.label} · AI 原创配乐` } : {}),
   }
 }
 
 async function fetchQuote(): Promise<void> {
-  if (!props.enabled || !canSubmit.value) {
+  if (!props.enabled || (!selectedPresetTag.value && !customPrompt.value.trim())) {
     quote.value = null
     return
   }
@@ -708,7 +566,7 @@ watch(
 )
 
 watch(
-  () => [props.enabled, composerMode.value, selectedPresetTag.value, selectedModelId.value, customEnhanceTag.value],
+  () => [props.enabled, selectedPresetTag.value, selectedModelId.value],
   () => {
     if (props.enabled) void fetchQuote()
   },
@@ -718,7 +576,7 @@ watch(
 watch(
   () => customPrompt.value,
   () => {
-    if (props.enabled && composerMode.value === 'custom_dual') {
+    if (props.enabled) {
       scheduleQuote()
     }
   },

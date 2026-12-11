@@ -85,16 +85,16 @@
             </label>
 
             <label v-if="selectedModel?.supports_audio" class="cc-batch-field">
-              <span>原生配音</span>
+              <span>视频原声</span>
               <select
                 v-model="audioChoice"
                 class="cc-batch-select"
-                aria-label="原生配音选项"
+                aria-label="视频原声选项"
                 :disabled="starting"
               >
-                <option value="">默认</option>
-                <option value="true">开启</option>
-                <option value="false">关闭</option>
+                <option value="false">关闭（推荐 · 防自带 BGM 冲突）</option>
+                <option value="true">开启（保留环境音 / 对白）</option>
+                <option value="">按渠道默认</option>
               </select>
             </label>
 
@@ -349,6 +349,8 @@ function syncModelDefaults(model: VideoModel | null): void {
   }
   if (!model.supports_audio) {
     audioChoice.value = ''
+  } else if (audioChoice.value === '') {
+    audioChoice.value = 'false'
   }
   if (videoDurationMode(model) === 'automatic') {
     selectedSeconds.value = model.default_seconds || 5

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"strings"
 	"time"
@@ -25,6 +26,9 @@ var (
 // A durable poll token keeps slow storage/FFmpeg work outside transactions.
 type CanvasBGMStore interface {
 	BGMSpareTags(context.Context, string) (map[string]bool, error)
+	PurgeExpiredBGMSpares(context.Context, time.Time, int) ([]BGMSpare, error)
+	PendingBGMSpareBlobDeletes(context.Context, int) ([]BGMSpare, error)
+	CompleteBGMSpareBlobDelete(context.Context, string) error
 	FindBGMRequest(context.Context, int64, string, string) (*CanvasAudioAsset, error)
 	ReserveBGM(context.Context, *CanvasAudioAsset, BGMReservation) (*CanvasAudioAsset, bool, error)
 	TryBGMAccount(context.Context, string, int64, int) (bool, error)
@@ -161,7 +165,7 @@ func (p *bgmPricingService) price(ctx context.Context, userID int64, model strin
 	if math.IsNaN(actual) || math.IsInf(actual, 0) || actual < 0 || actual > 1e6 {
 		return nil, out, nil, ErrAudioStorageUnavailable
 	}
-	out = BGMReservation{GroupID: group.ID, FullCost: actual, PoolCost: roundBGM(actual * BGMSpareDiscount), Currency: policy.SettlementCurrency}
+	out = BGMReservation{GroupID: group.ID, FullCost: actual, PoolCost: actual, Currency: policy.SettlementCurrency}
 	return user, out, ids, nil
 }
 
@@ -193,17 +197,16 @@ func (s *AudioStudioService) QuoteBGM(ctx context.Context, userID int64, r BGMGe
 	if err != nil {
 		return q, err
 	}
-	q = BGMStudioQuote{Model: r.Model, Provider: kieBGMProviderID, Mode: r.Mode, PresetTag: r.PresetTag, TakesCount: 2, EstimatedCost: res.FullCost, PoolMissCost: res.FullCost, Currency: res.Currency, UserBalance: user.Balance, FundingSource: "permanent_balance_only", DryRun: true}
+	q = BGMStudioQuote{Model: r.Model, Provider: kieBGMProviderID, Mode: r.Mode, PresetTag: r.PresetTag, TakesCount: 1, EstimatedCost: res.FullCost, PoolMissCost: res.FullCost, Currency: res.Currency, UserBalance: user.Balance, FundingSource: "permanent_balance_only", DryRun: true}
+	if r.Mode == BGMModeCustomDual {
+		q.TakesCount = 2
+	}
 	if r.Mode == BGMModePresetPool {
 		tags, err := s.bgmStore.BGMSpareTags(ctx, r.Model)
 		if err != nil {
 			return q, err
 		}
-		q.TakesCount = 1
 		q.SparePoolHit = tags[r.PresetTag]
-		if q.SparePoolHit {
-			q.EstimatedCost = res.PoolCost
-		}
 	}
 	q.CanFund = user.Balance >= q.EstimatedCost
 	return q, nil
@@ -214,6 +217,7 @@ func (s *AudioStudioService) submitManagedBGM(ctx context.Context, userID int64,
 		return nil, ErrAudioAssetInvalid
 	}
 	r.Title = title
+	original := r
 	r, err := normalizeBGMRequest(r)
 	if err != nil {
 		return nil, err
@@ -225,15 +229,20 @@ func (s *AudioStudioService) submitManagedBGM(ctx context.Context, userID int64,
 	if len(reqID) > 160 {
 		return nil, ErrAudioAssetInvalid
 	}
-	encoded, _ := json.Marshal(struct {
-		Request BGMGenerationRequest
-		Board   *string
-	}{r, boardID})
-	digest := sha256.Sum256(encoded)
-	hash := hex.EncodeToString(digest[:])
+	// Version new hashes so an auto request cannot accidentally replay a new
+	// explicit dual order by falling back to the old equivalent normalization.
+	hash := "v2:" + bgmRequestDigest(r, boardID)
 	// Replay before looking at mutable provider configuration or wallet balance.
-	if existing, err := s.bgmStore.FindBGMRequest(ctx, userID, reqID, hash); err != nil || existing != nil {
-		return existing, err
+	existing, lookupErr := s.bgmStore.FindBGMRequest(ctx, userID, reqID, hash)
+	if errors.Is(lookupErr, ErrBGMIdempotencyConflict) {
+		if prior, err := normalizeBGMRequestForReplay(original, true); err == nil {
+			if replay, err := s.bgmStore.FindBGMRequest(ctx, userID, reqID, bgmRequestDigest(prior, boardID)); err != nil || replay != nil {
+				return replay, err
+			}
+		}
+	}
+	if lookupErr != nil || existing != nil {
+		return existing, lookupErr
 	}
 	_, res, ids, err := s.bgmPricing.price(ctx, userID, r.Model)
 	if err != nil {
@@ -294,6 +303,15 @@ func (s *AudioStudioService) submitManagedBGM(ctx context.Context, userID int64,
 	return a, nil
 }
 
+func bgmRequestDigest(r BGMGenerationRequest, boardID *string) string {
+	encoded, _ := json.Marshal(struct {
+		Request BGMGenerationRequest
+		Board   *string
+	}{r, boardID})
+	digest := sha256.Sum256(encoded)
+	return hex.EncodeToString(digest[:])
+}
+
 func (s *AudioStudioService) bgmInvalidate(ctx context.Context, userID int64) {
 	if s.invalidateBalance != nil {
 		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
@@ -330,7 +348,12 @@ func (s *AudioStudioService) pollManagedBGM(ctx context.Context, a *CanvasAudioA
 		if a.Metadata == nil || a.Metadata.UpstreamTask == "" || j.AccountID <= 0 {
 			return a, nil
 		}
-		result, e := s.bgmPricing.kie.Poll(ctx, fmt.Sprintf("%d:%s", j.AccountID, a.Metadata.UpstreamTask))
+		keepSecond := a.Metadata.BGMMode == BGMModePresetPool || a.Metadata.BGMMode == BGMModeCustomDual
+		takeLimit := 1
+		if keepSecond {
+			takeLimit = 2
+		}
+		result, e := s.bgmPricing.kie.pollTakes(ctx, fmt.Sprintf("%d:%s", j.AccountID, a.Metadata.UpstreamTask), takeLimit)
 		if e != nil || result.Status == CanvasAudioStatusProcessing {
 			return a, nil
 		}
@@ -353,7 +376,7 @@ func (s *AudioStudioService) pollManagedBGM(ctx context.Context, a *CanvasAudioA
 				return nil, err
 			}
 			keys = append(keys, a.StorageKey)
-			if len(result.Takes) > 1 {
+			if keepSecond && len(result.Takes) > 1 {
 				other := *a
 				other.ID = uuid.NewString()
 				other.BillingRequestID = nil
@@ -428,13 +451,55 @@ func (s *AudioStudioService) stageBGMTake(ctx context.Context, a *CanvasAudioAss
 	return nil
 }
 
+// PurgeExpiredBGMSpares removes expired inventory and its blobs. Pending keys
+// survive process restarts or a storage outage; a claimed key is never queued.
+func (s *AudioStudioService) PurgeExpiredBGMSpares(ctx context.Context) (int, error) {
+	if s == nil || s.bgmStore == nil || s.blobs == nil {
+		return 0, nil
+	}
+	const batch = 100
+	pending, err := s.bgmStore.PendingBGMSpareBlobDeletes(ctx, batch)
+	if err != nil {
+		return 0, err
+	}
+	expired, err := s.bgmStore.PurgeExpiredBGMSpares(ctx, time.Now().UTC().Add(-BGMSparePoolRetention), batch)
+	var deleted int
+	for _, spare := range append(pending, expired...) {
+		if ctx.Err() != nil {
+			return deleted, errors.Join(err, ctx.Err())
+		}
+		deleteCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		deleteErr := s.blobs.Delete(deleteCtx, spare.StorageKey)
+		cancel()
+		if deleteErr == nil {
+			deleteErr = s.bgmStore.CompleteBGMSpareBlobDelete(ctx, spare.ID)
+		}
+		if deleteErr != nil {
+			err = errors.Join(err, fmt.Errorf("delete expired BGM spare %s: %w", spare.ID, deleteErr))
+			continue
+		}
+		deleted++
+	}
+	return deleted, err
+}
+
 func (s *AudioStudioService) RunBGMWorker(ctx context.Context) {
 	if s.bgmStore == nil {
 		return
 	}
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
+	var nextPurge time.Time
 	for {
+		if ctx.Err() == nil && !time.Now().Before(nextPurge) {
+			nextPurge = time.Now().Add(time.Hour)
+			purgeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			_, err := s.PurgeExpiredBGMSpares(purgeCtx)
+			cancel()
+			if err != nil && ctx.Err() == nil {
+				slog.Warn("BGM spare pool cleanup incomplete", "error", err)
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return
