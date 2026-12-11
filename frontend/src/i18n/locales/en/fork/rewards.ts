@@ -446,6 +446,7 @@ export default {
     cutsceneTapAudio: 'Tap for sound',
     cutsceneBgmOn: 'SFX On',
     cutsceneBgmOff: 'SFX Off',
+    cutsceneLoading: 'Loading Mythic Cutscene…',
     progressTotal: 'Album Completion',
     progressHolo: 'Holo Completion',
     shardsLabel: 'Shards',

@@ -446,6 +446,7 @@ export default {
     cutsceneTapAudio: '点此开启声音',
     cutsceneBgmOn: '声音开',
     cutsceneBgmOff: '声音关',
+    cutsceneLoading: '神话演出载入中…',
     progressTotal: '全图鉴收集度',
     progressHolo: '璀璨闪卡进度',
     shardsLabel: '当前碎片',

@@ -71,18 +71,37 @@
               preload="auto"
               referrerpolicy="no-referrer"
               class="mco-alpha-video h-full w-full object-contain"
+              @loadedmetadata="handleLoadedMetadata"
+              @progress="handleProgress"
               @loadeddata="handleLoadedData"
               @canplay="handleCanPlay"
               @playing="handlePlaying"
+              @timeupdate="handleTimeUpdate"
               @ended="handleEnded"
-              @error="handleVideoError"
+              @error="handleVideoError('video-element-error')"
             >
-              <source :src="videoSources.mov" type='video/quicktime; codecs="hvc1"' />
-              <source :src="videoSources.webm" type="video/webm" />
-              <source :src="videoSources.mp4" type="video/mp4" @error="handleVideoError" />
+              <source
+                v-for="(candidate, idx) in videoCandidates"
+                :key="`${candidate.format}-${idx}`"
+                :src="candidate.src"
+                :type="candidate.type"
+                @error="idx === videoCandidates.length - 1 ? handleVideoError('sources-exhausted') : undefined"
+              />
             </video>
           </div>
         </div>
+      </div>
+
+      <!-- Subtle Summoning Loading Pill (only fades in if first frame takes > 350ms; never flashes when cached) -->
+      <div
+        v-if="showLoadingHint && !videoReady && phase === 'awakening'"
+        class="mco-loading-pill pointer-events-none fixed z-20 -translate-x-1/2 -translate-y-1/2"
+        :style="stageCenterStyle"
+        data-test="mythic-cutscene-loading"
+        aria-live="polite"
+      >
+        <span class="mco-loading-dot" aria-hidden="true" />
+        <span>{{ t('rewards.cards.cutsceneLoading') }}</span>
       </div>
 
       <!-- Celestial Fusion Veil positioned strictly over `.cc-art-wrap`:
@@ -140,7 +159,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { resolveCardIntroVideoSources } from '@/utils/cardAssets'
+import {
+  resolveCardIntroVideoSources,
+  resolveOrderedCardIntroVideoCandidates,
+} from '@/utils/cardAssets'
 import type { CardCatalogItem } from '@/types/rewards'
 
 const props = withDefaults(
@@ -188,11 +210,16 @@ function readSavedSfxMuted(): boolean {
 const videoRef = ref<HTMLVideoElement | null>(null)
 const figureRef = ref<HTMLElement | null>(null)
 const videoReady = ref(false)
+const showLoadingHint = ref(false)
 const phase = ref<'awakening' | 'mapping' | 'dissolving'>('awakening')
 const isSkipping = ref(false)
 const fusionActive = ref(false)
 const sfxMuted = ref<boolean>(readSavedSfxMuted())
 const targetArtBox = ref<{ left: number; top: number; width: number; height: number } | null>(null)
+
+const STALL_TIMEOUT_MS = 8000
+const MAX_LOAD_WAIT_MS = 20000
+const LOADING_HINT_DELAY_MS = 350
 
 const layoutBox = ref({
   cx: 720,
@@ -209,18 +236,32 @@ const morphDelta = ref({
 
 let mappingStarted = false
 let finished = false
+let startedAtMs = 0
+let lastBufferedEnd = -1
+let sfxStartedForRun = false
 let rafId: number | null = null
 let unfoldTimer: number | null = null
 let fusionTimer: number | null = null
 let dissolveTimer: number | null = null
 let doneTimer: number | null = null
-let safetyTimer: number | null = null
+let stallTimer: number | null = null
+let maxWaitTimer: number | null = null
+let loadingHintTimer: number | null = null
 let sfxAudio: HTMLAudioElement | null = null
 let sfxFadeRaf: number | null = null
 
 const videoSources = computed(() => {
   if (!props.card) return null
   return resolveCardIntroVideoSources(props.card.image_key, {
+    baseUrl: props.assetsBaseUrl,
+    imageVersion: props.card.image_version,
+  })
+})
+
+const videoCandidates = computed(() => {
+  if (!props.open || !props.card) return []
+  void props.runKey
+  return resolveOrderedCardIntroVideoCandidates(props.card.image_key, {
     baseUrl: props.assetsBaseUrl,
     imageVersion: props.card.image_version,
   })
@@ -344,8 +385,25 @@ function stopProgressLoop() {
   }
 }
 
+function clearLoadWatchdogs() {
+  if (stallTimer !== null) {
+    window.clearTimeout(stallTimer)
+    stallTimer = null
+  }
+  if (maxWaitTimer !== null) {
+    window.clearTimeout(maxWaitTimer)
+    maxWaitTimer = null
+  }
+  if (loadingHintTimer !== null) {
+    window.clearTimeout(loadingHintTimer)
+    loadingHintTimer = null
+  }
+  showLoadingHint.value = false
+}
+
 function clearTimers() {
   stopProgressLoop()
+  clearLoadWatchdogs()
   if (unfoldTimer !== null) {
     window.clearTimeout(unfoldTimer)
     unfoldTimer = null
@@ -362,10 +420,41 @@ function clearTimers() {
     window.clearTimeout(doneTimer)
     doneTimer = null
   }
-  if (safetyTimer !== null) {
-    window.clearTimeout(safetyTimer)
-    safetyTimer = null
+}
+
+function armStallWatchdog() {
+  if (stallTimer !== null) {
+    window.clearTimeout(stallTimer)
+    stallTimer = null
   }
+  if (videoReady.value || finished) return
+  stallTimer = window.setTimeout(() => {
+    if (!videoReady.value && !finished) {
+      handleVideoError('load-stalled-timeout')
+    }
+  }, STALL_TIMEOUT_MS)
+}
+
+function armLoadWatchdogs() {
+  clearLoadWatchdogs()
+  armStallWatchdog()
+  maxWaitTimer = window.setTimeout(() => {
+    if (!videoReady.value && !finished) {
+      handleVideoError('load-max-wait-timeout')
+    }
+  }, MAX_LOAD_WAIT_MS)
+  loadingHintTimer = window.setTimeout(() => {
+    if (!videoReady.value && !finished && phase.value === 'awakening') {
+      showLoadingHint.value = true
+    }
+  }, LOADING_HINT_DELAY_MS)
+}
+
+function markVideoReady() {
+  if (!videoReady.value) {
+    videoReady.value = true
+  }
+  clearLoadWatchdogs()
 }
 
 function startProgressLoop() {
@@ -492,44 +581,96 @@ function toggleSfxMute() {
   }
 }
 
+function ensurePlaybackLoopsRunning(el: HTMLVideoElement) {
+  if (!sfxStartedForRun) {
+    sfxStartedForRun = true
+    startSyncedSfx(el.currentTime || 0)
+  }
+  if (rafId === null && !mappingStarted && !finished) {
+    startProgressLoop()
+  }
+}
+
 async function startPlayback() {
   const el = videoRef.value
   if (!el || finished) return
   if (el.readyState >= 2) {
-    videoReady.value = true
+    markVideoReady()
   }
+  el.defaultMuted = true
   el.muted = true
   try {
     if (el.currentTime > 0.05) {
       el.currentTime = 0
     }
     await el.play()
-    videoReady.value = true
-    startSyncedSfx(el.currentTime || 0)
-    startProgressLoop()
+    markVideoReady()
+    ensurePlaybackLoopsRunning(el)
   } catch (err: any) {
-    // Switching between <source> candidates can transiently abort an early play() call;
-    // let loadeddata/canplay retry instead of killing the cutscene prematurely.
-    if (err?.name === 'AbortError' && !finished) {
+    if (finished) return
+    const name = err?.name || ''
+    // Switching between <source> candidates can transiently abort an early play() call
+    // or throw NotSupportedError while the browser is still probing the next <source>.
+    if (name === 'AbortError') {
       return
     }
-    handleVideoError()
+    const networkLoadingState =
+      typeof HTMLMediaElement !== 'undefined' ? HTMLMediaElement.NETWORK_LOADING : 2
+    if (name === 'NotSupportedError' && el.networkState === networkLoadingState) {
+      return
+    }
+    handleVideoError(`play-rejected:${name || 'unknown'}`)
+  }
+}
+
+function handleLoadedMetadata() {
+  if (!videoReady.value && !finished) {
+    armStallWatchdog()
+  }
+}
+
+function handleProgress() {
+  if (videoReady.value || finished) return
+  const el = videoRef.value
+  if (!el) return
+  try {
+    const end = el.buffered && el.buffered.length > 0 ? el.buffered.end(el.buffered.length - 1) : -1
+    if (end > lastBufferedEnd || el.readyState >= 1) {
+      lastBufferedEnd = Math.max(lastBufferedEnd, end)
+      armStallWatchdog()
+    }
+  } catch {
+    // ignore buffered TimeRanges errors
   }
 }
 
 function handleLoadedData() {
-  videoReady.value = true
+  markVideoReady()
 }
 
 function handlePlaying() {
-  videoReady.value = true
+  markVideoReady()
+  const el = videoRef.value
+  if (el && !finished) {
+    ensurePlaybackLoopsRunning(el)
+  }
+}
+
+function handleTimeUpdate() {
+  const el = videoRef.value
+  if (el && el.currentTime > 0 && !videoReady.value && !finished) {
+    markVideoReady()
+    ensurePlaybackLoopsRunning(el)
+  }
 }
 
 function handleCanPlay() {
-  videoReady.value = true
+  markVideoReady()
   const el = videoRef.value
   if (el && el.paused && !finished) {
     void startPlayback()
+  } else if (el && !finished) {
+    ensurePlaybackLoopsRunning(el)
   }
 }
 
@@ -593,9 +734,22 @@ function triggerSkip() {
   beginSmoothMapToCard(true)
 }
 
-function handleVideoError() {
+function handleVideoError(reason = 'unknown') {
   if (finished) return
   finished = true
+  const el = videoRef.value
+  const elapsedMs = startedAtMs > 0 ? Math.round(performance.now() - startedAtMs) : 0
+  if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+    console.warn('[MythicCutscene] falling back to CSS intro', {
+      cardId: props.card?.card_id || '',
+      reason,
+      elapsedMs,
+      currentSrc: el?.currentSrc || '',
+      readyState: el?.readyState ?? null,
+      networkState: el?.networkState ?? null,
+      mediaErrorCode: el?.error?.code ?? null,
+    })
+  }
   clearTimers()
   fadeOutSfx(180)
   emit('error')
@@ -608,7 +762,7 @@ function onKeyDown(e: KeyboardEvent) {
 }
 
 watch(
-  () => [props.open, props.card?.card_id, props.runKey, videoSources.value?.webm] as const,
+  () => [props.open, props.card?.card_id, props.runKey, videoCandidates.value[0]?.src] as const,
   ([isOpen, , , src]) => {
     clearTimers()
     if (isOpen && src) {
@@ -616,17 +770,16 @@ watch(
       sfxMuted.value = readSavedSfxMuted()
       mappingStarted = false
       finished = false
+      startedAtMs = typeof performance !== 'undefined' ? performance.now() : 0
+      lastBufferedEnd = -1
+      sfxStartedForRun = false
       isSkipping.value = false
       fusionActive.value = false
       targetArtBox.value = null
       phase.value = 'awakening'
       videoReady.value = false
       window.addEventListener('keydown', onKeyDown)
-      safetyTimer = window.setTimeout(() => {
-        if (!videoReady.value && !finished) {
-          handleVideoError()
-        }
-      }, 6500)
+      armLoadWatchdogs()
       void nextTick(() => {
         measureInitialStageBox()
         void startPlayback()
@@ -885,6 +1038,43 @@ onBeforeUnmount(() => {
 
 .mco-skip-btn {
   animation: mco-skip-in 0.45s cubic-bezier(0.22, 1, 0.36, 1) 0.22s both;
+}
+
+.mco-loading-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 9999px;
+  border: 1px solid rgba(253, 230, 138, 0.28);
+  background: rgba(15, 23, 42, 0.72);
+  padding: 6px 14px;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: rgba(254, 243, 199, 0.92);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.35);
+  animation: mco-skip-in 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.mco-loading-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: radial-gradient(circle, #fef08a 0%, #f0abfc 70%, #38bdf8 100%);
+  box-shadow: 0 0 10px rgba(240, 171, 252, 0.8);
+  animation: mco-loading-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes mco-loading-pulse {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.2);
+  }
 }
 
 @keyframes mco-spotlight-awaken {

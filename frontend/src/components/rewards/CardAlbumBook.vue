@@ -250,7 +250,11 @@
                     :data-card-id="card.card_id"
                     class="album-card-slot"
                   >
-                    <div class="album-card-holder">
+                    <div
+                      class="album-card-holder"
+                      @pointerenter="warmOwnedCardIntro(card, 'high')"
+                      @focusin="warmOwnedCardIntro(card, 'high')"
+                    >
                       <CollectibleCard
                         :card="card"
                         :owned="Boolean(overview?.owned[card.card_id])"
@@ -470,7 +474,11 @@
                         ]"
                       >
                         <template v-if="slot.item">
-                          <div class="w-full">
+                          <div
+                            class="w-full"
+                            @pointerenter="warmOwnedCardIntro(slot.item.card, 'high')"
+                            @focusin="warmOwnedCardIntro(slot.item.card, 'high')"
+                          >
                             <CollectibleCard
                               :card="slot.item.card"
                               :owned="true"
@@ -1119,7 +1127,7 @@ import CardInspectModal from '@/components/rewards/CardInspectModal.vue'
 import CardPackOpeningStage from '@/components/rewards/CardPackOpeningStage.vue'
 import { useAppStore } from '@/stores'
 import { generateRequestId, rewardsAPI } from '@/api/rewards'
-import { resolveCardAssetUrl } from '@/utils/cardAssets'
+import { hasCardIntroVideo, prefetchCardIntroVideo, resolveCardAssetUrl } from '@/utils/cardAssets'
 import {
   DEFAULT_CARD_SERIES_SKELETON,
   useCardAlbumCache,
@@ -1369,8 +1377,26 @@ const quickPinCandidates = computed(() => {
     .slice(0, 6)
 })
 
+function warmOwnedCardIntro(
+  card: CardCatalogItem | null | undefined,
+  priority: 'high' | 'idle' = 'high',
+) {
+  if (!overview.value || !card) return
+  if (!overview.value.owned[card.card_id] || !hasCardIntroVideo(card.image_key)) return
+  prefetchCardIntroVideo(card.image_key, {
+    baseUrl: overview.value.card_assets_base_url,
+    imageVersion: card.image_version,
+    priority,
+  })
+}
+
 function selectShowcaseSpotlight(cardId: string) {
+  if (activeShowcaseItem.value?.card.card_id === cardId) {
+    openCardInspect(cardId)
+    return
+  }
   selectedShowcaseCardId.value = cardId
+  warmOwnedCardIntro(catalogById.value[cardId], 'high')
 }
 
 const ownedFilters = computed(() => [
@@ -1485,6 +1511,10 @@ function scheduleWarmSeriesAssets() {
   const baseUrl = overview.value.card_assets_base_url
   const ownedMap = overview.value.owned
   const candidates = filteredSeriesCards.value.filter((c) => Boolean(ownedMap[c.card_id]))
+  const allOwnedMythicCards = [
+    ...candidates,
+    ...catalog.value.filter((c) => Boolean(ownedMap[c.card_id]) && c.series_key !== activeSeriesKey.value),
+  ].filter((c) => hasCardIntroVideo(c.image_key))
   const warm = () => {
     for (const card of candidates) {
       const url = resolveCardAssetUrl(card.image_key, '384', {
@@ -1497,6 +1527,13 @@ function scheduleWarmSeriesAssets() {
       img.referrerPolicy = 'no-referrer'
       img.decoding = 'async'
       img.src = url
+    }
+    for (const card of allOwnedMythicCards) {
+      prefetchCardIntroVideo(card.image_key, {
+        baseUrl,
+        imageVersion: card.image_version,
+        priority: 'idle',
+      })
     }
   }
   const win = window as Window & { requestIdleCallback?: (cb: () => void) => number }
