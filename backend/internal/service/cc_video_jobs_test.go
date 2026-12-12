@@ -178,7 +178,7 @@ func TestCCVideoDispatchOnceAndArchive(t *testing.T) {
 				require.Equal(t, 1, downloads)
 				body, _, ct, err := gw.OpenCCVideo(ctx, &repo.job)
 				require.NoError(t, err)
-				defer body.Close()
+				defer func() { _ = body.Close() }()
 				data, err := io.ReadAll(body)
 				require.NoError(t, err)
 				require.Equal(t, movie, string(data))

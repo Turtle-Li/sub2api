@@ -56,6 +56,6 @@ func (h *OpenAIGatewayHandler) readCCVideo(c *gin.Context, id string, content bo
 		h.errorResponse(c, 409, "video_not_ready", "Video content not available")
 		return
 	}
-	defer body.Close()
+	defer func() { _ = body.Close() }()
 	c.DataFromReader(200, n, ct, body, map[string]string{"X-Content-Type-Options": "nosniff"})
 }

@@ -133,7 +133,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	canonicalImageIntentBody []byte,
 	reqModel string,
 	attemptImageIntentInvalidated bool,
-	reasoningEffort *string,
+	_ *string,
 	reqStream bool,
 	startTime time.Time,
 ) (*OpenAIForwardResult, error) {
@@ -269,7 +269,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	}
 	// 透传入口可能在 compact 映射或 OAuth 归一化后改变实际模型（policyModel），
 	// 无论策略是否改写正文，均按最终模型与正文重算计费档位。
-	reasoningEffort = extractOpenAIReasoningEffortFromBody(body, policyModel, reqModel)
+	reasoningEffort := extractOpenAIReasoningEffortFromBody(body, policyModel, reqModel)
 	reasoningEffort = ApplyThinkingEnabledFallback(reasoningEffort, body, policyModel)
 	updatedBody, policyErr := s.applyOpenAIFastPolicyToBody(ctx, account, policyModel, body)
 	if policyErr != nil {

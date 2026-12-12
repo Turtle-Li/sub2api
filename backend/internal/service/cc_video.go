@@ -217,7 +217,7 @@ func (s *OpenAIGatewayService) sendCC(ctx context.Context, a *Account, native st
 	if err != nil {
 		return ccReceipt{}, errCCUnconfirmed
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if native == "" {
 		switch resp.StatusCode {
 		case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusUnprocessableEntity, http.StatusTooManyRequests:
