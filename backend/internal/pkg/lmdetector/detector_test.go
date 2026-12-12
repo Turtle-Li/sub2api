@@ -34,10 +34,10 @@ func TestLoadBundledDetector(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Analyze() failed: %v", err)
 	}
-	if len(analysis.Results) != 81 {
-		t.Fatalf("expected 81 ranked models in bundled v0.2.2 bank, got %d", len(analysis.Results))
+	if len(analysis.Results) != 84 {
+		t.Fatalf("expected 84 ranked models in bundled dbd87fdc bank, got %d", len(analysis.Results))
 	}
-	for _, want := range []string{"gpt-6.2-sol", "gpt-6.2-astra", "gemini-4-neon", "minimax-m4"} {
+	for _, want := range []string{"gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gemini-4-neon", "minimax-m4", "qwen4-35b-a3b", "muse-ember-1.1"} {
 		if !slices.ContainsFunc(analysis.Results, func(r lmfpd.AnalysisResult) bool { return r.Model == want }) {
 			t.Errorf("expected bundled bank to contain model %q", want)
 		}
@@ -45,7 +45,7 @@ func TestLoadBundledDetector(t *testing.T) {
 			t.Errorf("expected HasModel(%q) to be true", want)
 		}
 	}
-	if !HasModel("  GPT-6.2-SOL ") {
+	if !HasModel("  GPT-6.3-ASTRA ") || !HasModel("  GPT-6.2-SOL ") {
 		t.Errorf("expected HasModel to trim and normalize case")
 	}
 	if HasModel("unknown-fingerprint") || HasModel("") {

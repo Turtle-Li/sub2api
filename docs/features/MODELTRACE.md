@@ -40,12 +40,13 @@ Task: MODELTRACE-20261013 (feature). Source baseline: Turtle-Li/sub2api
   Verify fingerprint implementation, embedded bank and license before edits.
   Adopt the challenge generation, integer parsing, robust statistical classifier
   and fixed fingerprint bank; do not replace them with invented quality scores.
-- Manual and scheduled probes: `Ikaleio/dubias` (formerly `Ikaleio/lm-detector`)
-  at tag `sdk/go/v0.2.2` (`f5eab0c409da9a8253b311f84d742cb5b993cd48`); use the
-  unmodified upstream Go SDK (`github.com/Ikaleio/dubias/sdk/go v0.2.2`) and the
-  frozen reference data from the same revision. See `MODELTRACE_UPSTREAM.md`
-  for source/test paths, asset hashes, and license. The legacy detector is
-  retained for rollback, not run as a fallback in either entry point.
+- Manual and scheduled probes: `Ikaleio/dubias` (formerly `Ikaleio/lm-detector`),
+  using the unmodified upstream Go SDK (`github.com/Ikaleio/dubias/sdk/go v0.2.2`,
+  `f5eab0c409da9a8253b311f84d742cb5b993cd48`) and the frozen 84-model reference
+  data from `dbd87fdc57e20a7f4409e54f24009154968ee680` (including `gpt-6.3-astra`).
+  See `MODELTRACE_UPSTREAM.md` for source/test paths, asset hashes, and license.
+  The legacy detector is retained for rollback, not run as a fallback in either
+  entry point.
 
 ## Design and task DAG
 
@@ -129,7 +130,7 @@ Use the same model and reasoning effort when comparing accounts. Scores from
 different detectors are not directly comparable.
 
 When `notify_on_mismatch` / `pause_on_mismatch` are enabled in global settings,
-LM Detector probes evaluate the shared mismatch policy (using the 81-model
+LM Detector probes evaluate the shared mismatch policy (using the 84-model
 bundled bank plus `allowed_detections`) for calibrated `mismatch` verdicts, and
 send Feishu alerts (without auto-pausing) after 2 consecutive probe failures or
 suspected uncalibrated degradation (`partial` unexpected model). Switching

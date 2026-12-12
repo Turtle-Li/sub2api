@@ -7,7 +7,7 @@ Live fingerprint classification and Feishu delivery are outside validation.
 
 Since 2026-12-11, LM Detector checks also evaluate the policy below:
 calibrated 3/3 mismatches can send Feishu alerts and optionally pause
-scheduling (using the 81-model bundled bank plus `allowed_detections`), and
+scheduling (using the 84-model bundled bank plus `allowed_detections`), and
 two consecutive probe failures or uncalibrated partial unexpected-model rounds
 send notify-only Feishu alerts (without pausing scheduling) when
 `notify_on_mismatch` is enabled. Accounts already paused stay paused.

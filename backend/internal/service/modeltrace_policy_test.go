@@ -197,10 +197,10 @@ func TestModelTracePolicyConfigRoundTripAndBounds(t *testing.T) {
 	cfg.AllowedDetections = map[string][]string{"gpt-6.1-sol": {"unknown-fingerprint"}}
 	require.Error(t, svc.UpdateGlobalConfig(context.Background(), cfg))
 
-	// LM Detector 81-model bank entries (such as gpt-6.2-astra) must be accepted.
-	cfg.AllowedDetections = map[string][]string{"gpt-6.2-sol": {"gpt-6.2-astra"}}
+	// LM Detector 84-model bank entries (including gpt-6.3-astra and gpt-6.2-astra) must be accepted.
+	cfg.AllowedDetections = map[string][]string{"gpt-6.2-sol": {"gpt-6.2-astra"}, "gpt-6.3-astra": {"gpt-6.3-astra"}}
 	require.NoError(t, svc.UpdateGlobalConfig(context.Background(), cfg))
-	require.Equal(t, map[string][]string{"gpt-6.2-sol": {"gpt-6.2-astra"}}, svc.GetGlobalConfig(context.Background()).AllowedDetections)
+	require.Equal(t, map[string][]string{"gpt-6.2-sol": {"gpt-6.2-astra"}, "gpt-6.3-astra": {"gpt-6.3-astra"}}, svc.GetGlobalConfig(context.Background()).AllowedDetections)
 }
 
 func TestModelTraceLMDetectorAttributionAndActions(t *testing.T) {
@@ -267,6 +267,19 @@ func TestModelTraceLMDetectorAttributionAndActions(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "match", allowed.MatchStatus)
 	require.Nil(t, DecodeModelTraceConfig(f.repo.account.Extra).Models["public-gpt"].Alert)
+
+	// Bundled 84-model bank directly matches calibrated gpt-6.3-astra without extra rules.
+	f.repo.account.Credentials["model_mapping"] = map[string]any{"public-gpt": "gpt-6.3-astra"}
+	astraMatch, err := f.svc.saveProbeResult(context.Background(), 55, "public-gpt", &ModelTraceRecord{
+		Detector:          modelTraceLMDetector,
+		ExpectedModel:     "gpt-6.3-astra",
+		DetectedModel:     "gpt-6.3-astra",
+		Probability:       0.95,
+		ProbabilityStatus: "reference_calibrated",
+		TestedAt:          at.Add(90 * time.Minute),
+	})
+	require.NoError(t, err)
+	require.Equal(t, "match", astraMatch.MatchStatus)
 }
 
 func TestModelTraceConsecutiveUnhealthyAlertsAndEscalation(t *testing.T) {

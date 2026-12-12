@@ -5,30 +5,35 @@ integration. It is research for the target port; it does not authorize copying
 the upstream account, usage, or platform behavior without the differences in
 `MODELTRACE.md`.
 
-## Active Detector Pin: 2026-12-04 (`sdk/go/v0.2.2`)
+## Active Detector Pin: 2026-12-12 (`sdk/go/v0.2.2` + bank `dbd87fdc57`)
 
 - Repository: https://github.com/Ikaleio/dubias (renamed from
-  `Ikaleio/lm-detector` in `560411ac9f33`), tag `sdk/go/v0.2.2`, revision
-  `f5eab0c409da9a8253b311f84d742cb5b993cd48`. The unmodified Go module
-  `github.com/Ikaleio/dubias/sdk/go` is pinned to `v0.2.2` with `go.sum`
-  checksums (replacing the prior `33fb43f26670be0ed7817ab13e5c4c4731ccb76a`
-  pin under `github.com/Ikaleio/lm-detector/sdk/go`).
+  `Ikaleio/lm-detector` in `560411ac9f33`).
+  - Go SDK module: unmodified `github.com/Ikaleio/dubias/sdk/go` remains pinned
+    to tag `sdk/go/v0.2.2` (`f5eab0c409da9a8253b311f84d742cb5b993cd48`) with
+    `go.sum` checksums. Between `f5eab0c4` and `dbd87fdc`, `sdk/go` only added
+    six extra non-CN/EN prompt languages in `templates.json` and a comment edit
+    in `lmfpd.go`; parser, ranker, calibration, and binary-data loader
+    (`data.go`, `analysis.go`, `features.go`, `ranker.go`) are unchanged.
+  - Reference bank data: updated to upstream `main` revision
+    `dbd87fdc57e20a7f4409e54f24009154968ee680` (`2026-12-11T19:22:39Z`,
+    `feat(data): enroll GPT-6.3 Astra from OpenRouter`).
 - Source and contract: `sdk/go/lmfpd.go` (`GenerateChallenges`, `Analyze`),
   `sdk/go/challenge.go`, `sdk/go/templates.json`, `sdk/go/analysis.go`,
   `sdk/go/features.go` (ranks the first `expected_count` valid numbers to match
   enrollment truncation introduced in `3a6fb592a3`), `sdk/go/ranker.go`,
   `sdk/go/data.go` (single local-directory `Load`).
-  Parity runner: `sdk/go/cmd/conformance/main.go`, using
+  Parity runner: `sdk/go/cmd/conformance/main.go`, verified against
   `sdk/conformance/analyze.json` (SHA-256
-  `d686aeae7d0f0f599d00f7242973ca1ff94226d103e4cc7199b80389556efb76`) plus the
-  frozen data in `data/` at the same revision.
+  `c1afb10680224f74947b6d8ce05ff9a8ff37e086295acb6d595954c8b5e71659`) plus the
+  frozen data in `data/` at `dbd87fdc57e20a7f4409e54f24009154968ee680`.
 - Bundled data in `backend/internal/pkg/lmdetector/data/`: `shared_detector.bin`
-  is copied unchanged (6,739,128 bytes), SHA-256
-  `2c13360ffcf0aeb7f7bfbd5174a13e372e0c225646324f68020aca78b1372df9`.
+  is copied unchanged (6,950,756 bytes), SHA-256
+  `0dd5c242c23eeda1b936e200faaf665e54fca95e2787065127c005e6dd346236`.
   Upstream `data/unified_bank.json` SHA-256 is
-  `3f3c96dad8121ae6d3712f557cdfce074b1278422254f71ca130731f3afafd9d`;
-  the bundled JSON (SHA-256
-  `babb57c272b937a782aad178d1d84c6fe090a51fcf28f964c27abfe01792824c`) keeps only
+  `b0b76b0c7b192b7e8a3fea3becb1245fd321e0f2c7c5e90215a7861d90690845`;
+  the bundled JSON (10,026 bytes, SHA-256
+  `bc818f29ccf39b5859bbe1a64260643fdd05342fac2a1f2a62d65701104d2964`) keeps only
   `built_at` and each model's `id`, `display_name`, `family`, `family_name`,
   and `response_count`, in upstream order. The SDK validates the build ID,
   model order, and reference counts against the binary.
@@ -39,18 +44,19 @@ the upstream account, usage, or platform behavior without the differences in
   or remote data sources. Both entry points share the same detector and
   evidence-only verdicts. The legacy pin and policy remain for rollback, not
   as a second probe or an automatic fallback.
-- Limits: bank built `2026-12-03T19:16:16.149Z`, 81 labels (expanded from 72:
-  added `ergo-1.0`, `gemini-4-neon`, `glm-5.4`, `hy4`, `hy4-flash`,
-  `minimax-m4`, `qwen4-max`, `step-5`, `swe-2.1`; refreshed Claude 5 and
-  Gemini 4 reference sets; includes `gpt-6.2-sol` and `gpt-6.2-astra`, still
-  not `gpt-6.1-sol`). The two 6.2 references were collected with `low`
-  reasoning. Calibrated probabilities are closed-set, not proof of routing
+- Limits: bank built `2026-12-11T19:13:40.366Z`, 84 labels (expanded from 81:
+  added `qwen4-35b-a3b`, `muse-ember-1.1`, `gpt-6.3-astra`; includes
+  `gpt-6.3-astra`, `gpt-6.2-sol`, and `gpt-6.2-astra`, still not `gpt-6.1-sol`).
+  `gpt-6.3-astra` (36 reference answers via OpenRouter Responses API
+  `openai/gpt-6.3-astra-20261211`) and both 6.2 references were collected with
+  `low` reasoning. Calibrated probabilities are closed-set, not proof of routing
   across providers or reasoning efforts. Keep results evidence-only; automatic
   actions require a separately approved mismatch policy validated with
   representative same-route responses.
 - License: MIT, Copyright (c) 2026 xqy2006. Preserve the upstream notice in
-  source and redistributions. The original `LICENSE` accompanies the bundled
-  data and is embedded with it in the binary.
+  source and redistributions. The original `LICENSE` (SHA-256
+  `238afb57e498990742f84b9ce6167b4e256ac06104a9938ce953bc41c14bea51`) accompanies
+  the bundled data and is embedded with it in the binary.
 
 ## Update check: 2026-10-21
 
