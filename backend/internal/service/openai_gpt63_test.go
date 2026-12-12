@@ -3,6 +3,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func TestGPT63PublicPersistentReasoning(t *testing.T) {
@@ -949,7 +951,11 @@ func TestExtractOpenAIReasoningEffortPrioritizesActiveConfigurationUpdate(t *tes
 		require.Equal(t, "high", *fromView)
 
 		var wsMeta openAIWSPassthroughUsageMeta
-		wsMeta.setSession("gpt-6.3-astra", "gpt-6.3-astra", capped)
+		wsMeta.initFromFirstFrame(capped, "gpt-6.3-astra")
+		require.NotNil(t, wsMeta.reasoningEffort.Load())
+		require.Equal(t, "high", *wsMeta.reasoningEffort.Load())
+
+		wsMeta.updateFromResponseCreate(capped, "gpt-6.3-astra", "gpt-6.3-astra")
 		require.NotNil(t, wsMeta.reasoningEffort.Load())
 		require.Equal(t, "high", *wsMeta.reasoningEffort.Load())
 	})
@@ -1009,7 +1015,7 @@ func TestForwardChatCompletions_ResponsesShapePersistentOnlyDowngradeRecordsEffo
 		Schedulable: true,
 	}
 
-	res, err := svc.ForwardAsChatCompletions(ctx, c, account, body)
+	res, err := svc.ForwardAsChatCompletions(ctx, c, account, body, "", "")
 	require.NoError(t, err)
 	require.NotNil(t, res)
 	require.Len(t, upstream.bodies, 1)

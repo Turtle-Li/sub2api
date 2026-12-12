@@ -602,41 +602,21 @@ func TestOpenAICompactFallbackToGPT63EnforcesPersistentCeiling(t *testing.T) {
 
 				var firstBodyClosed bool
 				var firstBodyClosedBeforeRetry bool
-				var firstReqTimeout time.Duration
-				var secondReqTimeout time.Duration
-				var firstBody io.ReadCloser
-				if stream {
-					// Include trailing unconsumed data after response.failed so the body has not hit EOF.
-					failed := "event: response.failed\n" +
-						`data: {"type":"response.failed","response":{"status":"failed","error":{"code":"model_not_found","message":"model not found"}}}` + "\n\n" +
-						"event: keepalive\ndata: {}\n\n"
-					firstBody = &compactFallbackTrackingBody{
-						Reader:  strings.NewReader(failed),
-						onClose: func() { firstBodyClosed = true },
-					}
-				} else {
-					failed := `{"id":"resp_fail","status":"failed","error":{"code":"model_not_found","message":"model not found"}}`
-					firstBody = &compactFallbackTrackingBody{
-						Reader:  strings.NewReader(failed),
-						onClose: func() { firstBodyClosed = true },
-					}
+				// Include trailing unconsumed data after response.failed so the body has not hit EOF.
+				failed := "event: response.failed\n" +
+					`data: {"type":"response.failed","response":{"status":"failed","error":{"code":"model_not_found","message":"model not found"}}}` + "\n\n" +
+					"event: keepalive\ndata: {}\n\n"
+				firstBody := &compactFallbackTrackingBody{
+					Reader:  strings.NewReader(failed),
+					onClose: func() { firstBodyClosed = true },
 				}
 
-				var secondResp *http.Response
-				if stream {
-					done := "event: response.completed\n" +
-						`data: {"type":"response.completed","response":{"id":"resp_ok","status":"completed","model":"gpt-6.3-astra","usage":{"input_tokens":1,"output_tokens":1}}}` + "\n\n"
-					secondResp = &http.Response{
-						StatusCode: http.StatusOK,
-						Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
-						Body:       io.NopCloser(strings.NewReader(done)),
-					}
-				} else {
-					secondResp = &http.Response{
-						StatusCode: http.StatusOK,
-						Header:     http.Header{"Content-Type": []string{"application/json"}},
-						Body:       io.NopCloser(strings.NewReader(`{"id":"resp_ok","status":"completed","model":"gpt-6.3-astra","output":[],"usage":{"input_tokens":1,"output_tokens":1}}`)),
-					}
+				done := "event: response.completed\n" +
+					`data: {"type":"response.completed","response":{"id":"resp_ok","status":"completed","model":"gpt-6.3-astra","output":[],"usage":{"input_tokens":1,"output_tokens":1}}}` + "\n\n"
+				secondResp := &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+					Body:       io.NopCloser(strings.NewReader(done)),
 				}
 
 				callCount := 0
@@ -644,20 +624,20 @@ func TestOpenAICompactFallbackToGPT63EnforcesPersistentCeiling(t *testing.T) {
 					do: func(req *http.Request) (*http.Response, error) {
 						callCount++
 						if callCount == 1 {
-							if deadline, ok := req.Context().Deadline(); ok {
-								firstReqTimeout = time.Until(deadline)
-							}
 							return &http.Response{
 								StatusCode: http.StatusOK,
-								Header: http.Header{
-									"Content-Type": []string{map[bool]string{true: "text/event-stream", false: "application/json"}[stream]},
-								},
-								Body: firstBody,
+								Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+								Body:       firstBody,
 							}, nil
 						}
 						firstBodyClosedBeforeRetry = firstBodyClosed
-						if deadline, ok := req.Context().Deadline(); ok {
-							secondReqTimeout = time.Until(deadline)
+						if stream {
+							// Sleep past the 1s default timeout; succeeds only if retry refreshed firstOutputTimeout to high (30s).
+							select {
+							case <-req.Context().Done():
+								return nil, req.Context().Err()
+							case <-time.After(1150 * time.Millisecond):
+							}
 						}
 						return secondResp, nil
 					},
@@ -666,8 +646,8 @@ func TestOpenAICompactFallbackToGPT63EnforcesPersistentCeiling(t *testing.T) {
 				cfg := &config.Config{
 					Gateway: config.GatewayConfig{
 						OpenAICompactModel:                        "gpt-6.3-astra",
-						OpenAIFirstOutputTimeoutSeconds:           10,
-						OpenAIHighEffortFirstOutputTimeoutSeconds: 45,
+						OpenAIFirstOutputTimeoutSeconds:           1,
+						OpenAIHighEffortFirstOutputTimeoutSeconds: 30,
 					},
 				}
 				svc := &OpenAIGatewayService{
@@ -688,10 +668,6 @@ func TestOpenAICompactFallbackToGPT63EnforcesPersistentCeiling(t *testing.T) {
 				require.NotNil(t, res.ReasoningEffort)
 				require.Equal(t, "high", *res.ReasoningEffort)
 				require.Equal(t, 1.5, reasoningEffortBillingMultiplier(*res.ReasoningEffort, map[string]float64{"low": 0.9, "high": 1.5}))
-				if stream {
-					require.LessOrEqual(t, firstReqTimeout, 12*time.Second)
-					require.Greater(t, secondReqTimeout, 20*time.Second)
-				}
 			})
 		}
 	})
