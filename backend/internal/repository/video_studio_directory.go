@@ -57,16 +57,23 @@ const videoCredentialSpace = "\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2
 // No proxy, secondary groups, tokens or usable key material are fetched. Quota
 // fields are request-local inputs to the ordinary Account.IsSchedulable gate.
 func (r *accountRepository) VideoStudioCatalogueAccounts(ctx context.Context, groups []int64) (out map[int64][]service.VideoStudioCatalogueAccount, retErr error) {
-	rows, err := r.sql.QueryContext(ctx, `SELECT ag.group_id,jsonb_build_object('base_url',
+	return videoCatalogueAccounts(ctx, r.sql, groups, false)
+}
+func videoCatalogueAccounts(ctx context.Context, db sqlQueryer, groups []int64, lock bool) (out map[int64][]service.VideoStudioCatalogueAccount, retErr error) {
+	query := `SELECT ag.group_id,a.id,a.parent_account_id,jsonb_build_object('base_url',
       CASE WHEN jsonb_typeof(a.credentials->'base_url') IN ('string','number') THEN a.credentials->'base_url' END,
-      'model_mapping',a.credentials->'model_mapping'),
+      'openai_capabilities',a.credentials->'openai_capabilities','model_mapping',a.credentials->'model_mapping'),
       COALESCE(jsonb_typeof(a.credentials->'api_key') IN ('string','number') AND
           btrim(a.credentials->>'api_key',$2) <> '',false),
-      (SELECT jsonb_object_agg(q.key,q.value) FROM jsonb_each(a.extra) AS q WHERE starts_with(q.key,'quota_')),
+      (SELECT jsonb_object_agg(q.key,q.value) FROM jsonb_each(a.extra) AS q WHERE starts_with(q.key,'quota_') OR q.key='openai_cc_video_supported'),
       a.expires_at,a.auto_pause_on_expired,a.overload_until,a.rate_limit_reset_at,a.temp_unschedulable_until
  FROM account_groups ag JOIN accounts a ON a.id=ag.account_id
  WHERE ag.group_id=ANY($1::bigint[]) AND a.platform='openai' AND a.type='apikey' AND a.status='active' AND a.schedulable AND a.deleted_at IS NULL
- AND (a.temp_unschedulable_until IS NULL OR a.temp_unschedulable_until<=NOW())`, pq.Array(groups), videoCredentialSpace)
+ AND (a.temp_unschedulable_until IS NULL OR a.temp_unschedulable_until<=NOW())`
+	if lock {
+		query += " ORDER BY a.id FOR SHARE OF a,ag"
+	}
+	rows, err := db.QueryContext(ctx, query, pq.Array(groups), videoCredentialSpace)
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +83,7 @@ func (r *accountRepository) VideoStudioCatalogueAccounts(ctx context.Context, gr
 		var gid int64
 		var attrs, quota []byte
 		a := service.VideoStudioCatalogueAccount{Account: service.Account{Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true}}
-		if err := rows.Scan(&gid, &attrs, &a.HasAPIKey, &quota, &a.ExpiresAt, &a.AutoPauseOnExpired, &a.OverloadUntil, &a.RateLimitResetAt, &a.TempUnschedulableUntil); err != nil {
+		if err := rows.Scan(&gid, &a.ID, &a.ParentAccountID, &attrs, &a.HasAPIKey, &quota, &a.ExpiresAt, &a.AutoPauseOnExpired, &a.OverloadUntil, &a.RateLimitResetAt, &a.TempUnschedulableUntil); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(attrs, &a.Credentials); err != nil {

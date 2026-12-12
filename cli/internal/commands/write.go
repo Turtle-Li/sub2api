@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/cli/internal/client"
 )
@@ -386,7 +387,7 @@ func (a *App) cmdVideoWrite(ctx context.Context, api *apiHelper, subcmd string, 
 	switch subcmd {
 	case "quote":
 		return a.cmdVideoSubmit(ctx, api, args, true)
-	case "generate":
+	case "generate", "create":
 		return a.cmdVideoSubmit(ctx, api, args, false)
 	default:
 		return nil, fmt.Errorf("unknown video subcommand %q", subcmd)
@@ -397,6 +398,27 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, args []string,
 	fs := flag.NewFlagSet("video generate", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	filePath := fs.String("file", "", "VideoStudio JSON payload file")
+	var first, last string
+	for name, dst := range map[string]*string{"first-frame": &first, "last-frame": &last} {
+		fs.Func(name, "Frame image file or public HTTP(S) URL", func(value string) error {
+			if *dst != "" || value == "" {
+				return fmt.Errorf("--%s requires one nonempty image", name)
+			}
+			*dst = value
+			return nil
+		})
+	}
+	var refs []videoReference
+	for _, name := range []string{"ref", "ref-image", "ref-audio", "ref-video"} {
+		fs.Func(name, "Local file or public HTTP(S) URL (repeatable, in input order)", func(path string) error {
+			kind := strings.TrimPrefix(name, "ref-")
+			if name == "ref" {
+				kind = "image"
+			}
+			refs = append(refs, videoReference{kind, path})
+			return nil
+		})
+	}
 	model := fs.String("model", "", "Video model ID")
 	prompt := fs.String("prompt", "", "Video prompt")
 	seconds := fs.Int("seconds", 0, "Optional target duration in seconds")
@@ -414,13 +436,28 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, args []string,
 
 	isDryRun := forceDryRun || *dryRun
 	payload := map[string]any{}
+	if fs.NArg() != 0 {
+		return nil, fmt.Errorf("unexpected video argument %q", fs.Arg(0))
+	}
 	if strings.TrimSpace(*filePath) != "" {
 		rawFile, err := readJSONFile(*filePath)
 		if err != nil {
 			return nil, err
 		}
+		if len(rawFile) > 24<<20 || !utf8.Valid(rawFile) {
+			return nil, errors.New("video payload must be valid UTF-8 and at most 24 MiB")
+		}
 		if err := json.Unmarshal(rawFile, &payload); err != nil {
 			return nil, fmt.Errorf("decode video payload file: %w", err)
+		}
+		if payload == nil {
+			return nil, errors.New("video payload must be a JSON object")
+		}
+		if ccVideo(payload["model"]) {
+			n, ok := payload["seconds"].(float64)
+			if !ok || n < 5 || n > 30 || n != float64(int(n)) {
+				return nil, errors.New("Seedance 2.5 requires 5–30 whole seconds")
+			}
 		}
 	} else {
 		if strings.TrimSpace(*model) == "" || strings.TrimSpace(*prompt) == "" {
@@ -428,6 +465,11 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, args []string,
 		}
 		payload["model"] = strings.TrimSpace(*model)
 		payload["prompt"] = strings.TrimSpace(*prompt)
+		if ccVideo(payload["model"]) {
+			if *seconds < 5 || *seconds > 30 {
+				return nil, errors.New("Seedance 2.5 requires --seconds between 5 and 30")
+			}
+		}
 		if *seconds > 0 {
 			payload["seconds"] = *seconds
 		}
@@ -436,16 +478,22 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, args []string,
 		}
 	}
 
-	if isDryRun {
-		delete(payload, "request_id")
-		delete(payload, "quote_id")
-		quoteBody, _ := json.Marshal(payload)
+	if err := addVideoMedia(payload, first, last, refs); err != nil {
+		return nil, err
+	}
+	request := func(path, key string, data map[string]any) (json.RawMessage, error) {
+		body, err := json.Marshal(data)
+		if err != nil {
+			return nil, err
+		}
+		if len(body) > 24<<20 {
+			return nil, errors.New("video payload exceeds the 24 MiB Studio request limit")
+		}
 		raw, _, err := api.doJSON(ctx, client.RequestOptions{
 			Method: http.MethodPost,
-			Path:   "/video/jobs/quote",
-			Body:   quoteBody,
+			Path:   path, IdempotencyKey: key, Body: body,
 		})
-		return raw, err
+		return raw, videoRequestError(err)
 	}
 
 	// Obtain quote_id automatically if not explicitly provided.
@@ -453,7 +501,7 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, args []string,
 	if existing, ok := payload["quote_id"].(string); resolvedQuoteID == "" && ok {
 		resolvedQuoteID = strings.TrimSpace(existing)
 	}
-	if resolvedQuoteID == "" {
+	if isDryRun || resolvedQuoteID == "" {
 		quotePayload := make(map[string]any, len(payload))
 		for k, v := range payload {
 			if k == "request_id" || k == "quote_id" {
@@ -461,22 +509,27 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, args []string,
 			}
 			quotePayload[k] = v
 		}
-		quoteBody, _ := json.Marshal(quotePayload)
-		quoteRaw, _, err := api.doJSON(ctx, client.RequestOptions{
-			Method: http.MethodPost,
-			Path:   "/video/jobs/quote",
-			Body:   quoteBody,
-		})
+		quoteRaw, err := request("/video/jobs/quote", "", quotePayload)
+		if isDryRun {
+			return quoteRaw, err
+		}
 		if err != nil {
 			return nil, fmt.Errorf("fetch video quote before submit: %w", err)
 		}
 		var qResp struct {
+			QuoteID         string `json:"quote_id"`
 			PricingRevision string `json:"pricing_revision"`
 		}
-		if err := json.Unmarshal(quoteRaw, &qResp); err != nil || strings.TrimSpace(qResp.PricingRevision) == "" {
-			return nil, errors.New("video quote did not return a valid pricing_revision")
+		if err := json.Unmarshal(quoteRaw, &qResp); err != nil {
+			return nil, fmt.Errorf("decode video quote: %w", err)
 		}
-		resolvedQuoteID = qResp.PricingRevision
+		resolvedQuoteID = strings.TrimSpace(qResp.QuoteID)
+		if resolvedQuoteID == "" {
+			resolvedQuoteID = strings.TrimSpace(qResp.PricingRevision)
+		}
+		if resolvedQuoteID == "" {
+			return nil, errors.New("video quote did not return a valid quote_id or pricing_revision")
+		}
 	}
 	payload["quote_id"] = resolvedQuoteID
 
@@ -497,13 +550,7 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, args []string,
 	if err != nil {
 		return nil, err
 	}
-	submitBody, _ := json.Marshal(payload)
-	raw, _, err := api.doJSON(ctx, client.RequestOptions{
-		Method:         http.MethodPost,
-		Path:           "/video/jobs",
-		Body:           submitBody,
-		IdempotencyKey: key,
-	})
+	raw, err := request("/video/jobs", key, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -533,9 +580,9 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, args []string,
 				return nil, dlErr
 			}
 			return map[string]any{
-				"job":          finalRaw,
-				"download":     map[string]any{"path": *outPath, "bytes": n, "content_type": ct},
-				"request_id":   resolvedReqID,
+				"job":           finalRaw,
+				"download":      map[string]any{"path": *outPath, "bytes": n, "content_type": ct},
+				"request_id":    resolvedReqID,
 				"pricing_quote": resolvedQuoteID,
 			}, nil
 		}
@@ -559,7 +606,7 @@ func (a *App) pollJobUntilTerminal(ctx context.Context, api *apiHelper, path str
 		_ = json.Unmarshal(raw, &state)
 		st := strings.ToLower(firstNonEmpty(state.Status, state.State))
 		switch st {
-		case "completed", "succeeded", "failed", "cancelled", "canceled", "expired", "review":
+		case "completed", "succeeded", "failed", "cancelled", "canceled", "expired", "review", "uncertain":
 			return raw, nil
 		}
 		select {

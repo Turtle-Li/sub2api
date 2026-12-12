@@ -14,11 +14,25 @@ import (
 // Public projections use an allowlist. Never marshal a wallet, group, account,
 // quote identifier or routing record into a delegated response.
 type CreativeCapabilityModel struct {
-	ID             string                              `json:"id"`
-	Sizes          []string                            `json:"sizes"`
-	MaxReferences  int                                 `json:"max_references"`
-	OfficialPrices map[string]MediaStudioOfficialPrice `json:"official_prices"`
-	Delegable      bool                                `json:"delegable"`
+	Provider                            string                              `json:"provider,omitempty"`
+	MinSeconds                          int                                 `json:"min_seconds,omitempty"`
+	MaxSeconds                          int                                 `json:"max_seconds,omitempty"`
+	DefaultSeconds                      int                                 `json:"default_seconds,omitempty"`
+	DurationMode                        VideoStudioDurationMode             `json:"duration_mode,omitempty"`
+	SupportsFrames                      bool                                `json:"supports_frames"`
+	SupportsCombinedFramesAndReferences bool                                `json:"supports_combined_frames_and_references,omitempty"`
+	MaxReferenceImages                  int                                 `json:"max_reference_images,omitempty"`
+	MaxReferenceAudios                  int                                 `json:"max_reference_audios,omitempty"`
+	MaxReferenceVideos                  int                                 `json:"max_reference_videos,omitempty"`
+	MaxPromptChars                      int                                 `json:"max_prompt_chars,omitempty"`
+	SupportsSeed                        bool                                `json:"supports_seed"`
+	ReferenceKinds                      []string                            `json:"reference_kinds,omitempty"`
+	BillingStrategy                     string                              `json:"billing_strategy,omitempty"`
+	ID                                  string                              `json:"id"`
+	Sizes                               []string                            `json:"sizes"`
+	MaxReferences                       int                                 `json:"max_references"`
+	OfficialPrices                      map[string]MediaStudioOfficialPrice `json:"official_prices"`
+	Delegable                           bool                                `json:"delegable"`
 }
 type creativeMediaModule struct {
 	Operations []string                  `json:"operations"`
@@ -150,7 +164,13 @@ func (s *CreativeCapabilityService) videoCapabilities(ctx context.Context, u *Us
 		for size, v := range m.OfficialPrices {
 			prices[size] = v.MediaStudioOfficialPrice
 		}
-		out.Models = append(out.Models, CreativeCapabilityModel{ID: m.ID, Sizes: m.Sizes, MaxReferences: m.MaxReferences, OfficialPrices: prices, Delegable: bind})
+		out.Models = append(out.Models, CreativeCapabilityModel{
+			ID: m.ID, Sizes: m.Sizes, MaxReferences: m.MaxReferences, OfficialPrices: prices, Delegable: bind, Provider: m.Provider,
+			MinSeconds: m.MinSeconds, MaxSeconds: m.MaxSeconds, DefaultSeconds: m.DefaultSeconds, DurationMode: m.DurationMode,
+			SupportsFrames: m.SupportsFrames, SupportsSeed: m.SupportsSeed, ReferenceKinds: m.ReferenceKinds, BillingStrategy: m.BillingStrategy,
+			SupportsCombinedFramesAndReferences: m.SupportsCombinedFramesAndReferences, MaxPromptChars: m.MaxPromptChars,
+			MaxReferenceImages: m.MaxReferenceImages, MaxReferenceAudios: m.MaxReferenceAudios, MaxReferenceVideos: m.MaxReferenceVideos,
+		})
 		out.Delegable = out.Delegable || bind
 	}
 	return out, nil

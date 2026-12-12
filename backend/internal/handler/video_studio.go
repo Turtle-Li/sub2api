@@ -78,7 +78,7 @@ func (h *OpenAIGatewayHandler) studioModels(c *gin.Context, store service.VideoS
 		return nil, err
 	}
 	if h.cfg != nil && h.cfg.Gateway.VideoStudioShareConfiguredGroups {
-		for _, id := range []int64{h.cfg.Gateway.VideoStudioUnifiedGroupID, h.cfg.Gateway.VideoStudioMuseGroupID, h.cfg.Gateway.VideoStudioH3GroupID, h.cfg.Gateway.VideoStudioKlingGroupID} {
+		for _, id := range []int64{h.cfg.Gateway.VideoStudioUnifiedGroupID, h.cfg.Gateway.VideoStudioMuseGroupID, h.cfg.Gateway.VideoStudioH3GroupID, h.cfg.Gateway.VideoStudioKlingGroupID, h.cfg.Gateway.CCVideoGroupID} {
 			if id > 0 && !slices.Contains(ids, id) {
 				ids = append(ids, id)
 			}
@@ -332,6 +332,7 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 		if m.ID != q.Model {
 			continue
 		}
+		m = m.ForReferenceVideo(q.Media.HasVideo() || slices.ContainsFunc(q.References, func(value string) bool { return studioMediaKind(value) == "video" }))
 		if !quoteOnly && q.Quote != m.QuoteID {
 			if middleware.GetCLIPrincipal(c) != nil {
 				middleware.AbortWithError(c, 409, "VIDEO_QUOTE_CHANGED", "Refresh the quote and confirm again")
@@ -373,6 +374,10 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 		}
 		j := service.VideoStudioJob{ID: q.ID, UserID: user, KeyID: m.KeyID, GroupID: m.GroupID, Model: q.Model, Seconds: q.Seconds, Size: q.Size, Fingerprint: fingerprint, Parameters: q.parameters()}
 		c.Set(studioPreparedKey, studioDispatch{job: j, body: body, price: price, currency: m.Currency})
+		return
+	}
+	if !quoteOnly && service.IsCCVideoModel(q.Model) {
+		studioStop(c, 409, "视频报价或授权已变化，请刷新并重新确认")
 		return
 	}
 	if middleware.GetCLIPrincipal(c) != nil {
@@ -471,6 +476,9 @@ func matchesStudioGrant(key *service.APIKey, job service.VideoStudioJob) bool {
 		return (key.ID == service.VideoStudioWalletSlot || g.IsExclusive || (key.User != nil && key.User.CanBindGroup(g.ID, g.IsExclusive))) &&
 			(g.IsMuseMediaOnly() || service.IsUnifiedVideoGroup(g))
 	}
+	if service.IsCCVideoModel(job.Model) {
+		return service.IsCCVideoGroup(g) || service.IsUnifiedVideoGroup(g)
+	}
 	if job.Model == service.KlingVideoModel {
 		return service.IsKlingVideoGroup(g) || service.IsUnifiedVideoGroup(g)
 	}
@@ -530,7 +538,9 @@ func (h *OpenAIGatewayHandler) VideoStudioSubmit(c *gin.Context) {
 	c.Request = c.Request.WithContext(posterCtx)
 	setActualUpstreamEndpoint(c, EndpointVideos)
 	ep := service.MuseVideoCreate
-	if service.IsGoodPutVideoModel(p.job.Model) {
+	if service.IsCCVideoModel(p.job.Model) {
+		ep = service.CCVideoCreate
+	} else if service.IsGoodPutVideoModel(p.job.Model) {
 		ep = service.GoodPutVideoCreate
 	} else if p.job.Model == service.KlingVideoModel {
 		ep = service.KlingVideoCreate
@@ -560,8 +570,10 @@ func (h *OpenAIGatewayHandler) VideoStudioSubmit(c *gin.Context) {
 }
 func studioFailureMessage(status int, code string) string {
 	switch {
-	case code == "studio_quote_changed":
+	case code == "studio_quote_changed" || code == "video_quote_changed":
 		return "报价已变化，请刷新模型后重新确认"
+	case code == "video_input_unavailable":
+		return "视频参考素材需要私有 COS 存储，当前仅支持纯文本生成"
 	case code == "goodput_video_price_unavailable" || code == "muse_video_price_unavailable" || code == "video_price_unavailable":
 		return "通道暂时无法确认视频价格，未向渠道生成视频"
 	case status == 429:
@@ -593,7 +605,13 @@ func (h *OpenAIGatewayHandler) VideoStudioGet(c *gin.Context) {
 		ep = service.GoodPutVideoStatus
 	}
 	setActualUpstreamEndpoint(c, EndpointVideos)
-	r := studioJSON(c, func() { h.handleGrokMedia(c, ep, j.Receipt) })
+	r := studioJSON(c, func() {
+		if service.IsCCVideoModel(j.Model) {
+			h.readCCVideo(c, j.Receipt, false)
+			return
+		}
+		h.handleGrokMedia(c, ep, j.Receipt)
+	})
 	state, review := studioReceiptState(j.Model, j.Receipt, r)
 	if state == "" {
 		if r.status == 404 && time.Since(j.CreatedAt) >= 24*time.Hour {
@@ -663,6 +681,10 @@ func (h *OpenAIGatewayHandler) VideoStudioContent(c *gin.Context) {
 	}
 	if j.Receipt == "" {
 		studioStop(c, 409, "视频尚不可读取")
+		return
+	}
+	if service.IsCCVideoModel(j.Model) {
+		h.readCCVideo(c, j.Receipt, true)
 		return
 	}
 	ep := service.MuseVideoContent
@@ -739,6 +761,8 @@ func studioReceiptState(model, id string, r studioResult) (string, bool) {
 	switch model {
 	case service.MuseVideoModel:
 		matches = service.IsMuseVideoTaskID(id)
+	case service.CCVideoModel, service.CCVideoPortraitModel:
+		matches = service.IsCCVideoTaskID(id)
 	case service.GoodPutH3Model:
 		matches = service.IsGoodPutVideoTaskID(id) || service.IsWorkBuddyVideoTaskID(id)
 	case service.GoodPutH3FastModel:
@@ -763,7 +787,7 @@ func studioReceiptState(model, id string, r studioResult) (string, bool) {
 	case "failed":
 		return "failed", false
 	case "review":
-		if service.IsWorkBuddyVideoTaskID(id) {
+		if service.IsWorkBuddyVideoTaskID(id) || service.IsCCVideoTaskID(id) {
 			return "uncertain", false
 		}
 	}

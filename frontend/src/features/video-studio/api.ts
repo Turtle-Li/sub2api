@@ -11,19 +11,25 @@ export type VideoDurationMode = 'automatic' | 'selectable'
 export interface VideoModel {
   readonly id: string
   readonly label: string
-  readonly provider: 'muse' | 'h3' | 'kling' | 'wan' | 'goodput' // 'goodput' only for the previous server version.
+  readonly provider: 'muse' | 'h3' | 'kling' | 'wan' | 'cc' | 'goodput' // 'goodput' only for the previous server version.
   readonly duration_mode?: VideoDurationMode
   readonly min_seconds: number
   readonly max_seconds: number
   readonly default_seconds: number
   readonly sizes: string[]
   readonly supports_frames: boolean
+  readonly supports_combined_frames_and_references?: boolean
   readonly supports_seed: boolean
   readonly supports_audio?: boolean
   readonly supports_watermark?: boolean
   readonly supports_prompt_extend?: boolean
   readonly max_references: number
+  readonly max_reference_images?: number
+  readonly max_reference_audios?: number
+  readonly max_reference_videos?: number
+  readonly max_prompt_chars?: number
   readonly reference_kinds?: VideoReferenceKind[]
+  readonly billing_strategy?: string
   readonly muse_options?: {
     readonly resolution_max_bytes: number
     readonly extra_max_bytes: number
@@ -32,9 +38,11 @@ export interface VideoModel {
   }
   readonly quotes: Record<string, number>
   readonly size_quotes?: Readonly<Record<string, Readonly<Record<string, number>>>>
+  readonly reference_video_size_quotes?: Readonly<Record<string, Readonly<Record<string, number>>>>
   readonly official_prices?: Readonly<Record<string, VideoOfficialPrice>>
   readonly currency: 'USD' | 'CNY'
   readonly quote_id: string
+  readonly reference_video_quote_id?: string
 }
 
 export function isH3Video(model: Pick<VideoModel, 'id'>): boolean {
@@ -49,6 +57,26 @@ export function isWanVideoId(id: string): boolean {
     id === 'wan/wan2.7-i2v' ||
     id === 'wan/wan2.7-r2v'
   )
+}
+
+export function isCCVideoId(id: string): boolean {
+  return id === 'seedance-2.5' || id === 'seedance-2.5-portrait'
+}
+
+export function supportsCombinedVideoMaterials(
+  model: Pick<VideoModel, 'id' | 'provider' | 'supports_combined_frames_and_references'>,
+): boolean {
+  return model.supports_combined_frames_and_references === true || model.provider === 'cc' || isCCVideoId(model.id)
+}
+
+export function videoPromptLimit(
+  model: Pick<VideoModel, 'id' | 'provider' | 'max_prompt_chars'> | null,
+): { readonly unit: 'chars' | 'bytes'; readonly max: number; readonly maxBytes: number } {
+  if (model && (model.max_prompt_chars || model.provider === 'cc' || isCCVideoId(model.id))) {
+    const max = model.max_prompt_chars && model.max_prompt_chars > 0 ? model.max_prompt_chars : 15000
+    return { unit: 'chars', max, maxBytes: Math.max(60000, max * 4) }
+  }
+  return { unit: 'bytes', max: 8192, maxBytes: 8192 }
 }
 
 export function videoModelLabel(id: string): string {
@@ -74,6 +102,8 @@ const canonicalVideoModelLabels: Readonly<Record<string, string>> = {
   'wan/wan2.7-t2v': '万相 2.7 文生',
   'wan/wan2.7-i2v': '万相 2.7 图生',
   'wan/wan2.7-r2v': '万相 2.7 参考生',
+  'seedance-2.5': 'Seedance 2.5 满血',
+  'seedance-2.5-portrait': 'Seedance 2.5 满血 · 真人优选',
 }
 
 /** Single public display-name resolver across picker, trigger, gallery, detail, and canvas. */

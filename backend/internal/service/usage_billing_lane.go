@@ -127,6 +127,14 @@ func (c *UsageBillingLaneCombiner) goodPutVideoJobs() GoodPutVideoJobRepository 
 	return repo
 }
 
+func (c *UsageBillingLaneCombiner) CCVideoJobs() CCVideoJobRepository {
+	if c != nil {
+		if p, ok := c.repo.(ccVideoLedgerProvider); ok {
+			return p.CCVideoJobs()
+		}
+	}
+	return nil
+}
 func (c *UsageBillingLaneCombiner) HiAPIVideoJobs() DurableVideoJobRepository {
 	if c != nil {
 		if provider, ok := c.repo.(hiAPIVideoLedgerProvider); ok {

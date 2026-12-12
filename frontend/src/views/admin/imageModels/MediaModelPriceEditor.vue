@@ -3,7 +3,12 @@ import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { getById, update } from '@/api/admin/groups'
 import type { AdminGroup } from '@/types'
 import { extractApiErrorCode, extractApiErrorMessage } from '@/utils/apiError'
-import { readMediaGroupPrice, type MediaGroupPrice, type MediaPriceTarget } from './mediaGroupPrice'
+import {
+  isCCVideoModelId,
+  readMediaGroupPrice,
+  type MediaGroupPrice,
+  type MediaPriceTarget,
+} from './mediaGroupPrice'
 
 const props = defineProps<{
   target: MediaPriceTarget
@@ -56,7 +61,111 @@ const tiers = computed<readonly string[]>(() =>
   editableConfig.value ? Object.keys(editableConfig.value.values) : [],
 )
 
-const unitLabel = computed(() => (props.target.kind === 'image' ? '每张' : '每计费秒'))
+const isCCVideoTarget = computed(
+  () => props.target.kind === 'video' && isCCVideoModelId(props.target.id),
+)
+
+const CC_TIER_LABELS: Readonly<Record<string, string>> = {
+  '480p:nv:second': '480P 常规 · 按秒',
+  '480p:av:second': '480P 含参考视频 · 按秒',
+  '480p:all:request': '480P 通用 · 按次封顶',
+  '720p:nv:second': '720P 常规 · 按秒',
+  '720p:av:second': '720P 含参考视频 · 按秒',
+  '720p:all:request': '720P 通用 · 按次封顶',
+  '1080p:all:second': '1080P 通用 · 按秒',
+  '1080p:all:request': '1080P 通用 · 按次封顶',
+}
+
+function tierDisplayLabel(tier: string): string {
+  return isCCVideoTarget.value ? (CC_TIER_LABELS[tier] ?? tier) : tier
+}
+
+function tierUnitLabel(tier: string): string {
+  if (props.target.kind === 'image') return '每张'
+  if (tier.endsWith(':request')) return '每次（5–30s）'
+  if (tier.endsWith(':second')) return '每计费秒'
+  return '每计费秒'
+}
+
+const unitLabel = computed(() => {
+  if (props.target.kind === 'image') return '每张'
+  if (isCCVideoTarget.value) return '按秒 / 按次混合分档'
+  return '每计费秒'
+})
+
+function formatPreviewPrice(amount: number): string {
+  return amount < 0.01 ? amount.toFixed(4).replace(/0+$/, '') : amount.toFixed(2)
+}
+
+interface CCCutoverPreviewRow {
+  readonly key: string
+  readonly label: string
+  readonly summary: string
+}
+
+const ccCutoverPreviews = computed<CCCutoverPreviewRow[]>(() => {
+  if (!isCCVideoTarget.value || !editableConfig.value) return []
+  const tierSet = new Set(tiers.value)
+  const symbol = editableConfig.value.currency === 'CNY' ? '¥' : '$'
+  const specs: Array<{ key: string; label: string; secondTier?: string; requestTier?: string }> = [
+    { key: '480p-nv', label: '480P · 无参考视频', secondTier: '480p:nv:second', requestTier: '480p:all:request' },
+    {
+      key: '480p-av',
+      label: '480P · 含参考视频',
+      secondTier: tierSet.has('480p:av:second') ? '480p:av:second' : undefined,
+      requestTier: '480p:all:request',
+    },
+    { key: '720p-nv', label: '720P · 无参考视频', secondTier: '720p:nv:second', requestTier: '720p:all:request' },
+    {
+      key: '720p-av',
+      label: '720P · 含参考视频',
+      secondTier: tierSet.has('720p:av:second') ? '720p:av:second' : undefined,
+      requestTier: '720p:all:request',
+    },
+  ]
+  if (tierSet.has('1080p:all:second') || tierSet.has('1080p:all:request')) {
+    specs.push({
+      key: '1080p-all',
+      label: '1080P · 通用',
+      secondTier: tierSet.has('1080p:all:second') ? '1080p:all:second' : undefined,
+      requestTier: tierSet.has('1080p:all:request') ? '1080p:all:request' : undefined,
+    })
+  }
+  return specs
+    .filter((spec) => (spec.secondTier && tierSet.has(spec.secondTier)) || (spec.requestTier && tierSet.has(spec.requestTier)))
+    .map((spec) => {
+      const secPrice = spec.secondTier ? parsePositivePrice(draftInputs.value[spec.secondTier] ?? '') : null
+      const reqPrice = spec.requestTier ? parsePositivePrice(draftInputs.value[spec.requestTier] ?? '') : null
+      if (secPrice !== null && reqPrice !== null) {
+        let firstRequestSec: number | null = null
+        for (let s = 5; s <= 30; s++) {
+          const secTotal = Number((secPrice * s).toFixed(8))
+          if (reqPrice < secTotal) {
+            firstRequestSec = s
+            break
+          }
+        }
+        if (firstRequestSec === null) {
+          return { key: spec.key, label: spec.label, summary: `5–30s 均按秒（${symbol}${formatPreviewPrice(secPrice)}/s）` }
+        }
+        if (firstRequestSec <= 5) {
+          return { key: spec.key, label: spec.label, summary: `5–30s 均按次封顶（${symbol}${formatPreviewPrice(reqPrice)}/次）` }
+        }
+        return {
+          key: spec.key,
+          label: spec.label,
+          summary: `5–${firstRequestSec - 1}s 按秒，${firstRequestSec}–30s 自动切换按次封顶（${symbol}${formatPreviewPrice(reqPrice)}）`,
+        }
+      }
+      if (secPrice !== null) {
+        return { key: spec.key, label: spec.label, summary: `5–30s 仅按秒（${symbol}${formatPreviewPrice(secPrice)}/s）` }
+      }
+      if (reqPrice !== null) {
+        return { key: spec.key, label: spec.label, summary: `5–30s 仅按次封顶（${symbol}${formatPreviewPrice(reqPrice)}/次）` }
+      }
+      return { key: spec.key, label: spec.label, summary: '未配置（该组合不可报价）' }
+    })
+})
 
 const storageLabel = computed(() =>
   props.target.storage === 'video_model_prices' ? '分组视频模型价表' : '分组精确价卡',
@@ -476,6 +585,27 @@ onBeforeUnmount(() => {
         <p class="mt-1 text-gray-600 dark:text-gray-400">
           空白表示当前未配置，留空档位不会发送，也不使用默认猜测值；调价仅影响新报价，不影响已冻结或已入账订单。
         </p>
+        <p v-if="isCCVideoTarget" class="mt-1 text-gray-600 dark:text-gray-400">
+          用户端不选择按秒或按次；系统会根据所选尺寸、时长（5–30s）与是否含参考视频自动取低价档位，两者相等时优先按秒。
+        </p>
+      </div>
+
+      <div
+        v-if="ccCutoverPreviews.length > 0"
+        data-testid="cc-cutover-preview"
+        class="space-y-2 rounded-xl border border-emerald-200/80 bg-emerald-50/70 p-3 text-xs text-emerald-950 dark:border-emerald-800/50 dark:bg-emerald-950/25 dark:text-emerald-100"
+      >
+        <p class="font-semibold">自动择优切点预览（实时随当前输入更新）</p>
+        <dl class="space-y-1">
+          <div
+            v-for="row in ccCutoverPreviews"
+            :key="row.key"
+            class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5"
+          >
+            <dt class="font-medium">{{ row.label }}</dt>
+            <dd class="font-mono text-[11px] opacity-90">{{ row.summary }}</dd>
+          </div>
+        </dl>
       </div>
 
       <div
@@ -520,18 +650,27 @@ onBeforeUnmount(() => {
 
       <fieldset :disabled="loading || saving" class="min-w-0">
         <legend class="sr-only">分档本站配置价</legend>
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <div
+          class="grid grid-cols-1 gap-3 sm:grid-cols-2"
+          :class="isCCVideoTarget ? '' : 'lg:grid-cols-3'"
+        >
           <div
             v-for="tier in tiers"
             :key="tier"
             class="min-w-0 rounded-xl border border-gray-200 bg-white p-3 dark:border-dark-600 dark:bg-dark-800/70"
           >
-            <div class="mb-1.5 flex items-center justify-between gap-2">
+            <div class="mb-1.5 flex items-start justify-between gap-2">
               <label :for="inputId(tier)" class="text-sm font-medium text-gray-800 dark:text-gray-200">
-                {{ tier }}
+                <span>{{ tierDisplayLabel(tier) }}</span>
+                <span
+                  v-if="isCCVideoTarget && tierDisplayLabel(tier) !== tier"
+                  class="block font-mono text-[11px] font-normal text-gray-400 dark:text-gray-500"
+                >
+                  {{ tier }}
+                </span>
               </label>
-              <span class="text-xs text-gray-500 dark:text-gray-400">
-                {{ editableConfig.currency }} / {{ unitLabel }}
+              <span class="shrink-0 text-xs text-gray-500 dark:text-gray-400">
+                {{ editableConfig.currency }} / {{ tierUnitLabel(tier) }}
               </span>
             </div>
             <input

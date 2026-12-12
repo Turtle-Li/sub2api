@@ -298,6 +298,97 @@ describe('useCanvasBatchRender pipeline', () => {
     // Uncertain submissions must NEVER be replayed
     expect(runner.retryItem(SHOT1_ID)).toBe(false)
   })
+
+  it('uses no-video quote_id and 30-minute default poll timeout for CC Seedance 2.5 jobs', async () => {
+    vi.useFakeTimers()
+    try {
+      const doc: CanvasDocument = {
+        viewport: { x: 0, y: 0, zoom: 1 },
+        nodes: [
+          { id: SHOT1_ID, kind: 'video-draft', x: 0, y: 0, title: '镜 1', prompt: '古镇清晨航拍' },
+        ],
+        edges: [],
+      }
+      const board = makeBoard(doc)
+      const ccModel = makeModel({
+        id: 'seedance-2.5',
+        label: 'Seedance 2.5 满血',
+        provider: 'cc',
+        billing_strategy: 'auto_optimal',
+        min_seconds: 5,
+        max_seconds: 30,
+        default_seconds: 5,
+        sizes: ['832x480', '1280x720', '1920x1080'],
+        supports_audio: false,
+        quote_id: 'q-cc-no-video',
+        reference_video_quote_id: 'q-cc-with-video',
+        quotes: { '5': 3.5, '20': 8.8 },
+        size_quotes: { '1280x720': { '5': 3.5, '20': 8.8 } },
+        reference_video_size_quotes: { '1280x720': { '5': 5.0, '20': 8.8 } },
+      })
+
+      const submitted: VideoSubmission[] = []
+      let pollCount = 0
+      const runner = useCanvasBatchRender({
+        getBoard: () => board,
+        getDoc: () => doc,
+        getUserId: () => 42,
+        hasConflict: () => false,
+        hasPendingSave: () => false,
+        saveBoard: async () => true,
+        refreshBoardSilently: async () => {},
+        pinEdgeTakeId: () => true,
+        fetchModels: async () => ({ enabled: true, items: [ccModel] }),
+        bindAttempt: async () => {},
+        submitVideo: async (body) => {
+          submitted.push(body)
+          return {
+            id: body.request_id,
+            model: body.model,
+            status: 'processing',
+            seconds: body.seconds ?? 20,
+            size: body.size ?? '1280x720',
+            created_at: '2026-12-13T00:00:00Z',
+          }
+        },
+        pollIntervalMs: 60_000,
+        // Intentionally omit maxPollMs to verify CC default 30-minute window (> 15 min standard default)
+        pollVideoJob: async (id) => {
+          pollCount += 1
+          return {
+            id,
+            model: 'seedance-2.5',
+            status: pollCount >= 17 ? 'completed' : 'processing',
+            seconds: 20,
+            size: '1280x720',
+            created_at: '2026-12-13T00:00:00Z',
+          }
+        },
+      })
+
+      const res = await runner.start({
+        shotIds: [SHOT1_ID],
+        modelId: 'seedance-2.5',
+        size: '1280x720',
+        seconds: 20,
+        expectedUnitAmount: 8.8,
+        expectedCurrency: 'CNY',
+      })
+      expect(res.ok).toBe(true)
+
+      await vi.advanceTimersByTimeAsync(17 * 60_000 + 1_000)
+      await flushPromises()
+
+      expect(submitted).toHaveLength(1)
+      expect(submitted[0].quote_id).toBe('q-cc-no-video')
+      expect(submitted[0].seconds).toBe(20)
+      expect(pollCount).toBe(17)
+      expect(runner.items.value[0]?.status).toBe('completed')
+      expect(runner.running.value).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('BatchRenderQueueModal', () => {
@@ -350,6 +441,49 @@ describe('BatchRenderQueueModal', () => {
     expect(manualBtn).toBeDefined()
     manualBtn!.click()
     expect(wrapper.emitted('startQueue')?.[0]).toEqual([[SHOT1_ID, SHOT2_ID, SHOT3_ID]])
+
+    wrapper.unmount()
+  })
+
+  it('defaults CC Seedance 2.5 to 1280x720 and surfaces auto-optimal billing copy', async () => {
+    const doc = makeDoc()
+    const board = makeBoard(doc)
+    const ccModel = makeModel({
+      id: 'seedance-2.5',
+      label: 'Seedance 2.5 满血',
+      provider: 'cc',
+      billing_strategy: 'auto_optimal',
+      min_seconds: 5,
+      max_seconds: 30,
+      default_seconds: 5,
+      sizes: ['832x480', '1280x720', '1920x1080'],
+      supports_audio: false,
+      quote_id: 'q-cc-1',
+      quotes: { '5': 3.5, '20': 8.8 },
+      size_quotes: {
+        '832x480': { '5': 1.75, '20': 4.5 },
+        '1280x720': { '5': 3.5, '20': 8.8 },
+        '1920x1080': { '5': 7.0, '20': 15.0 },
+      },
+    })
+    const wrapper = mount(BatchRenderQueueModal, {
+      attachTo: document.body,
+      props: {
+        open: true,
+        doc,
+        board,
+        shots: doc.nodes,
+        completedMap: {},
+        fetchModels: async () => ({ enabled: true, items: [ccModel] }),
+      },
+    })
+
+    await flushPromises()
+    const modal = document.body.querySelector('.cc-batch-modal')!
+    const sizeSelect = modal.querySelector<HTMLSelectElement>('select[aria-label="选择批量视频尺寸"]')!
+    expect(sizeSelect.value).toBe('1280x720')
+    expect(modal.textContent).toContain('自动择优计费')
+    expect(modal.textContent).toContain('¥10.5')
 
     wrapper.unmount()
   })

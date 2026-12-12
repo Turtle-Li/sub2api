@@ -23,6 +23,8 @@ func GatewayGroupModelAllowlist() gin.HandlerFunc {
 		if c.Request != nil && key != nil && !videoOnlyGroupRouteAllowed(c) {
 			var model string
 			switch {
+			case service.IsCCVideoGroup(key.Group):
+				model = "CC Video"
 			case service.IsKlingVideoGroup(key.Group):
 				model = "Kling 3.0"
 			case service.IsGoodPutWanVideoGroup(key.Group):

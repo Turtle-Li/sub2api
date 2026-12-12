@@ -191,7 +191,7 @@
               </template>
             </span>
             <small>
-              单镜 {{ formatBatchCurrency(quoteSummary.unitAmount, quoteSummary.currency) }} · 实际按完成结果结算，单镜失败可重试
+              单镜 {{ formatBatchCurrency(quoteSummary.unitAmount, quoteSummary.currency) }} · {{ selectedModel?.billing_strategy === 'auto_optimal' ? '按所选尺寸与时长自动择优计费，' : '' }}实际按完成结果结算，单镜失败可重试
             </small>
           </div>
           <div class="cc-batch-summary-total">
@@ -345,7 +345,10 @@ const availableSeconds = computed<number[]>(() => {
 function syncModelDefaults(model: VideoModel | null): void {
   if (!model) return
   if (!model.sizes.includes(selectedSize.value)) {
-    selectedSize.value = model.sizes[0] ?? ''
+    selectedSize.value =
+      model.provider === 'cc' && model.sizes.includes('1280x720')
+        ? '1280x720'
+        : (model.sizes[0] ?? '')
   }
   if (!model.supports_audio) {
     audioChoice.value = ''

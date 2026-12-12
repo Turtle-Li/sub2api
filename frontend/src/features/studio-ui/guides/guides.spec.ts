@@ -53,6 +53,8 @@ describe.each(['image', 'video'] as const)('%s agent handout', kind => {
       expect(doc).toContain('wan/wan2.7-t2v')
       expect(doc).toContain('wan/wan2.7-i2v')
       expect(doc).toContain('wan/wan2.7-r2v')
+      expect(doc).toContain('seedance-2.5')
+      expect(doc).toContain('seedance-2.5-portrait')
     }
     expect(doc).not.toContain(kind === 'image' ? '$TURTLE_VIDEO_API_KEY' : '$TURTLE_IMAGE_API_KEY')
   })

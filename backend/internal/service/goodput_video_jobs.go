@@ -26,6 +26,10 @@ var (
 )
 
 type DurableVideoJob struct {
+	CCPlan                                  CCVideoPlan
+	CCQuoteID                               string
+	CCInputCount                            int
+	CCDeliveryType                          string
 	EntryGroupID                            *int64
 	StudioRequestID                         string
 	StudioGroupShared                       bool   // Transaction input only, never restored or inherited from a receipt.
@@ -321,6 +325,9 @@ func (s *OpenAIGatewayService) startDurableVideoReconciliation() {
 	}
 	if s.workBuddyVideoJobs() != nil {
 		stops = append(stops, startVideoReconciliation(s.reconcileWorkBuddyVideo))
+	}
+	if s.ccVideoJobs() != nil {
+		stops = append(stops, startVideoReconciliation(s.reconcileCCVideo))
 	}
 	if s.hiAPIVideoJobs() != nil {
 		stops = append(stops, startVideoReconciliation(s.reconcileHiAPIVideo))

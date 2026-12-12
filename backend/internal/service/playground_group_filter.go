@@ -32,14 +32,14 @@ func PlaygroundBodyBytes(cfg *config.Config) int64 {
 // Mixed text/image groups remain eligible; enabling image generation alone
 // does not make an otherwise text-capable group image-only.
 func IsPlaygroundGroupBlocked(cfg *config.Config, group *Group) bool {
-	if group == nil || group.IsMuseMediaOnly() || IsUnifiedVideoGroup(group) || IsKlingVideoGroup(group) ||
+	if group == nil || group.IsMuseMediaOnly() || IsUnifiedVideoGroup(group) || IsKlingVideoGroup(group) || IsCCVideoGroup(group) ||
 		IsGoodPutVideoGroup(group) || IsGoodPutWanVideoGroup(group) || IsHiAPIVideoGroup(group) {
 		return true
 	}
 	if cfg != nil && group.ID > 0 {
 		g := cfg.Gateway
 		if group.ID == g.VideoStudioUnifiedGroupID || group.ID == g.VideoStudioMuseGroupID || group.ID == g.VideoStudioKlingGroupID ||
-			group.ID == g.VideoStudioH3GroupID || group.ID == g.GoodPutVideoPublicGroupID || group.ID == g.GoodPutVideoWanGroupID {
+			group.ID == g.VideoStudioH3GroupID || group.ID == g.GoodPutVideoPublicGroupID || group.ID == g.GoodPutVideoWanGroupID || group.ID == g.CCVideoGroupID {
 			return true
 		}
 	}

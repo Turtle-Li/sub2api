@@ -2,6 +2,11 @@ import type { ChannelModelPricing, PricingInterval } from '@/api/admin/channels'
 import type { MediaStudioModelKind, MediaStudioVideoPriceStorage } from '@/api/admin/mediaStudio'
 import type { AdminGroup, UpdateGroupRequest } from '@/types'
 
+export function isCCVideoModelId(id: string): boolean {
+  const normalized = id.trim().toLowerCase()
+  return normalized === 'seedance-2.5' || normalized === 'seedance-2.5-portrait'
+}
+
 export interface MediaPriceTarget {
   readonly kind: MediaStudioModelKind
   readonly id: string
@@ -72,12 +77,17 @@ export function readMediaGroupPrice(group: PriceGroup, target: MediaPriceTarget)
 
   const cards = group.model_pricing ?? []
   const id = normalizeModel(target.id)
+  const isCCVideo = target.kind === 'video' && isCCVideoModelId(target.id)
   const matches = cards.filter(card => card.models.some(name => normalizeModel(name) === id))
   const original = matches[0]
-  const currency = original ? (original.currency || 'USD') : (target.kind === 'image' ? 'CNY' : 'USD')
+  const currency = original
+    ? (original.currency || 'USD')
+    : (target.kind === 'image' || isCCVideo ? 'CNY' : 'USD')
   const compatible = !original || (target.kind === 'image'
     ? currency === 'CNY' && (original.billing_mode === 'image' || original.billing_mode === 'per_request')
-    : original.billing_mode === 'video' && (currency === 'CNY' || currency === 'USD'))
+    : isCCVideo
+      ? original.billing_mode === 'video' && currency === 'CNY'
+      : original.billing_mode === 'video' && (currency === 'CNY' || currency === 'USD'))
   const wildcard = cards.some(card => card.models.some(name => {
     const pattern = normalizeModel(name)
     return pattern.endsWith('*') && id.startsWith(pattern.slice(0, -1))
@@ -91,7 +101,10 @@ export function readMediaGroupPrice(group: PriceGroup, target: MediaPriceTarget)
     return { editable: false, reason: '现有价卡口径、通配符或分档不能安全拆分，请在原分组核对。' }
   }
 
-  const values = readValues(tier => intervals.find(interval => tierMatches(interval, tier))?.per_request_price ?? original?.per_request_price ?? null)
+  const values = readValues(tier =>
+    intervals.find(interval => tierMatches(interval, tier))?.per_request_price ??
+    (isCCVideo ? null : (original?.per_request_price ?? null)),
+  )
   return {
     editable: true, currency, values,
     buildUpdate(edits) {

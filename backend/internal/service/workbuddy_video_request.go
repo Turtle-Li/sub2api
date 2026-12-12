@@ -32,7 +32,7 @@ func IsKlingVideoGroup(group *Group) bool {
 }
 
 func IsStudioFrameVideoModel(model string) bool {
-	return IsGoodPutVideoModel(model) || model == KlingVideoModel
+	return IsCCVideoModel(model) || IsGoodPutVideoModel(model) || model == KlingVideoModel
 }
 
 func workBuddyVideoNativeModel(model string) string {

@@ -8,7 +8,7 @@ const maxAge = 10 * 60 * 1000
 const maxBytes = 64 * 1024
 const maxModels = 32
 
-const validProviders = new Set<VideoModel['provider']>(['muse', 'h3', 'kling', 'wan', 'goodput'])
+const validProviders = new Set<VideoModel['provider']>(['muse', 'h3', 'kling', 'wan', 'cc', 'goodput'])
 const validDurationModes = new Set<VideoDurationMode>(['automatic', 'selectable'])
 const validReferenceKinds = new Set<VideoReferenceKind>(['image', 'video', 'audio', 'file'])
 
@@ -22,12 +22,18 @@ interface CachedVideoModelDisplay {
   readonly default_seconds: number
   readonly sizes: string[]
   readonly supports_frames: boolean
+  readonly supports_combined_frames_and_references?: boolean
   readonly supports_seed: boolean
   readonly supports_audio?: boolean
   readonly supports_watermark?: boolean
   readonly supports_prompt_extend?: boolean
   readonly max_references: number
+  readonly max_reference_images?: number
+  readonly max_reference_audios?: number
+  readonly max_reference_videos?: number
+  readonly max_prompt_chars?: number
   readonly reference_kinds?: VideoReferenceKind[]
+  readonly billing_strategy?: string
   readonly muse_options?: NonNullable<VideoModel['muse_options']>
 }
 
@@ -38,6 +44,8 @@ const isWanVideoId = (id: string): boolean =>
   id === 'wan/wan2.7-t2v' ||
   id === 'wan/wan2.7-i2v' ||
   id === 'wan/wan2.7-r2v'
+const isCCVideoId = (id: string): boolean =>
+  id === 'seedance-2.5' || id === 'seedance-2.5-portrait'
 
 export function isSupportedVideoStudioModel(model: Pick<VideoModel, 'id' | 'provider'>): boolean {
   return (
@@ -45,7 +53,8 @@ export function isSupportedVideoStudioModel(model: Pick<VideoModel, 'id' | 'prov
     (model.provider === 'h3' && model.id === 'minimax/h3') ||
     (model.provider === 'goodput' && isH3VideoId(model.id)) ||
     (model.provider === 'kling' && model.id === 'kling-video-v3') ||
-    (model.provider === 'wan' && isWanVideoId(model.id))
+    (model.provider === 'wan' && isWanVideoId(model.id)) ||
+    (model.provider === 'cc' && isCCVideoId(model.id))
   )
 }
 
@@ -85,10 +94,15 @@ function validCachedModel(value: unknown): value is CachedVideoModelDisplay {
   if (value.max_seconds < value.min_seconds) return false
   if (!Array.isArray(value.sizes) || value.sizes.length > 64 || !value.sizes.every(s => typeof s === 'string' && s.length > 0 && s.length <= 64)) return false
   if (typeof value.supports_frames !== 'boolean' || typeof value.supports_seed !== 'boolean') return false
+  if (value.supports_combined_frames_and_references !== undefined && typeof value.supports_combined_frames_and_references !== 'boolean') return false
   if (value.supports_audio !== undefined && typeof value.supports_audio !== 'boolean') return false
   if (value.supports_watermark !== undefined && typeof value.supports_watermark !== 'boolean') return false
   if (value.supports_prompt_extend !== undefined && typeof value.supports_prompt_extend !== 'boolean') return false
-  if (!isBoundedInt(value.max_references, 0, 16)) return false
+  if (!isBoundedInt(value.max_references, 0, 64)) return false
+  if (value.max_reference_images !== undefined && !isBoundedInt(value.max_reference_images, 0, 64)) return false
+  if (value.max_reference_audios !== undefined && !isBoundedInt(value.max_reference_audios, 0, 64)) return false
+  if (value.max_reference_videos !== undefined && !isBoundedInt(value.max_reference_videos, 0, 64)) return false
+  if (value.max_prompt_chars !== undefined && !isBoundedInt(value.max_prompt_chars, 1, 100000)) return false
   if (
     value.reference_kinds !== undefined &&
     (!Array.isArray(value.reference_kinds) ||
@@ -97,6 +111,7 @@ function validCachedModel(value: unknown): value is CachedVideoModelDisplay {
   ) {
     return false
   }
+  if (value.billing_strategy !== undefined && (typeof value.billing_strategy !== 'string' || value.billing_strategy.length > 64)) return false
   if (value.muse_options !== undefined && !validMuseOptions(value.muse_options)) return false
   return true
 }
@@ -112,12 +127,20 @@ function projectDisplayModel(model: CachedVideoModelDisplay): CachedVideoModelDi
     default_seconds: model.default_seconds,
     sizes: model.sizes.slice(0, 64),
     supports_frames: model.supports_frames,
+    ...(model.supports_combined_frames_and_references !== undefined
+      ? { supports_combined_frames_and_references: model.supports_combined_frames_and_references }
+      : {}),
     supports_seed: model.supports_seed,
     ...(model.supports_audio !== undefined ? { supports_audio: model.supports_audio } : {}),
     ...(model.supports_watermark !== undefined ? { supports_watermark: model.supports_watermark } : {}),
     ...(model.supports_prompt_extend !== undefined ? { supports_prompt_extend: model.supports_prompt_extend } : {}),
     max_references: model.max_references,
+    ...(model.max_reference_images !== undefined ? { max_reference_images: model.max_reference_images } : {}),
+    ...(model.max_reference_audios !== undefined ? { max_reference_audios: model.max_reference_audios } : {}),
+    ...(model.max_reference_videos !== undefined ? { max_reference_videos: model.max_reference_videos } : {}),
+    ...(model.max_prompt_chars !== undefined ? { max_prompt_chars: model.max_prompt_chars } : {}),
     ...(model.reference_kinds ? { reference_kinds: [...model.reference_kinds] } : {}),
+    ...(model.billing_strategy ? { billing_strategy: model.billing_strategy } : {}),
     ...(model.muse_options
       ? {
           muse_options: {
@@ -144,14 +167,22 @@ function toDisplayVideoModel(item: CachedVideoModelDisplay): VideoModel {
     default_seconds: projected.default_seconds,
     sizes: projected.sizes,
     supports_frames: projected.supports_frames,
+    ...(projected.supports_combined_frames_and_references !== undefined
+      ? { supports_combined_frames_and_references: projected.supports_combined_frames_and_references }
+      : {}),
     supports_seed: projected.supports_seed,
     ...(projected.supports_audio !== undefined ? { supports_audio: projected.supports_audio } : {}),
     ...(projected.supports_watermark !== undefined ? { supports_watermark: projected.supports_watermark } : {}),
     ...(projected.supports_prompt_extend !== undefined ? { supports_prompt_extend: projected.supports_prompt_extend } : {}),
     max_references: projected.max_references,
+    ...(projected.max_reference_images !== undefined ? { max_reference_images: projected.max_reference_images } : {}),
+    ...(projected.max_reference_audios !== undefined ? { max_reference_audios: projected.max_reference_audios } : {}),
+    ...(projected.max_reference_videos !== undefined ? { max_reference_videos: projected.max_reference_videos } : {}),
+    ...(projected.max_prompt_chars !== undefined ? { max_prompt_chars: projected.max_prompt_chars } : {}),
     ...(projected.reference_kinds ? { reference_kinds: projected.reference_kinds } : {}),
+    ...(projected.billing_strategy ? { billing_strategy: projected.billing_strategy } : {}),
     ...(projected.muse_options ? { muse_options: projected.muse_options } : {}),
-    // Display cache deliberately strips quotes, size_quotes, official_prices, and quote_id;
+    // Display cache deliberately strips quotes, size_quotes, reference_video_size_quotes, official_prices, and quote IDs;
     // submission always requires fresh authoritative discovery.
     quotes: {},
     currency: 'CNY',

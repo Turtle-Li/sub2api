@@ -11,7 +11,7 @@ import {
   type VideoModel,
   type VideoSubmission,
 } from '@/features/video-studio/api'
-import { videoQuoteAmount } from '@/features/video-studio/quote'
+import { videoQuoteAmount, videoQuoteId } from '@/features/video-studio/quote'
 import { TAIL_FRAME_DECODE_TIMEOUT_MS, TAIL_FRAME_MAX_PIXELS } from '@/features/video-studio/source'
 import { creativeCanvasApi, getApiErrorMessage, getApiErrorStatus } from './api'
 import {
@@ -141,6 +141,7 @@ export interface UseCanvasBatchRenderDeps {
 const DEFAULT_MAX_CONCURRENCY = 2
 const DEFAULT_POLL_INTERVAL_MS = 4_000
 const DEFAULT_MAX_POLL_MS = 15 * 60_000
+const DEFAULT_CC_MAX_POLL_MS = 30 * 60_000
 const QUOTE_REFRESH_TTL_MS = 2 * 60_000
 
 function isAbortLike(err: unknown): boolean {
@@ -446,7 +447,7 @@ export function computeBatchQuoteSummary(
   const { model, size, seconds } = config
   const isAuto = videoDurationMode(model) === 'automatic'
   const quoteSeconds = isAuto ? model.default_seconds : seconds
-  const unitAmount = videoQuoteAmount(model, size, quoteSeconds)
+  const unitAmount = videoQuoteAmount(model, size, quoteSeconds, false)
   const modelBlockedReasons: Record<string, string> = {}
 
   const allowsImage = modelSupportsImageInput(model)
@@ -696,7 +697,7 @@ export function useCanvasBatchRender(deps: UseCanvasBatchRenderDeps) {
   async function ensureFreshModelQuote(token: number, signal: AbortSignal): Promise<VideoModel> {
     const cfg = activeConfig.value
     if (!cfg) throw new Error('批量生成上下文已失效。')
-    if (Date.now() - cfg.quoteCheckedAt < QUOTE_REFRESH_TTL_MS && cfg.model.quote_id) {
+    if (Date.now() - cfg.quoteCheckedAt < QUOTE_REFRESH_TTL_MS && videoQuoteId(cfg.model, false)) {
       return cfg.model
     }
     const catalog = await fetchModelsFn(signal)
@@ -706,7 +707,7 @@ export function useCanvasBatchRender(deps: UseCanvasBatchRenderDeps) {
       throw new Error('所选视频模型当前已下线或不可用，未提交。')
     }
     const quoteSec = videoDurationMode(latest) === 'automatic' ? latest.default_seconds : cfg.seconds
-    const latestAmount = videoQuoteAmount(latest, cfg.size, quoteSec)
+    const latestAmount = videoQuoteAmount(latest, cfg.size, quoteSec, false)
     if (latestAmount === null || latest.currency !== cfg.confirmedCurrency) {
       throw new Error('视频模型实时报价已变化，未提交。请重新核对报价。')
     }
@@ -740,7 +741,13 @@ export function useCanvasBatchRender(deps: UseCanvasBatchRenderDeps) {
     token: number,
     signal: AbortSignal,
   ): Promise<VideoJob> {
-    const deadline = Date.now() + maxPollMs
+    const effectiveMaxPollMs =
+      deps.maxPollMs !== undefined
+        ? maxPollMs
+        : activeConfig.value?.model.provider === 'cc'
+          ? DEFAULT_CC_MAX_POLL_MS
+          : maxPollMs
+    const deadline = Date.now() + effectiveMaxPollMs
     let lastJob: VideoJob | null = null
     while (Date.now() < deadline) {
       await waitWithAbort(pollIntervalMs, signal)
@@ -851,10 +858,11 @@ export function useCanvasBatchRender(deps: UseCanvasBatchRenderDeps) {
 
       const requestId = createCanvasUuid()
       const isAuto = videoDurationMode(model) === 'automatic'
+      const quoteId = videoQuoteId(model, false)
       const submission: VideoSubmission = {
         request_id: requestId,
         model: model.id,
-        quote_id: model.quote_id,
+        quote_id: quoteId,
         prompt: promptText,
         ...(isAuto ? {} : { seconds: cfg.seconds }),
         ...(cfg.size ? { size: cfg.size } : {}),

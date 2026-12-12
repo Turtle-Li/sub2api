@@ -77,7 +77,7 @@ func (s *OpenAIGatewayService) videoStudioDirectory(ctx context.Context, store V
 	var shared []int64
 	if agent == nil && delegate == nil && s.cfg != nil && s.cfg.Gateway.VideoStudioShareConfiguredGroups {
 		g := s.cfg.Gateway
-		shared = []int64{g.VideoStudioUnifiedGroupID, g.VideoStudioMuseGroupID, g.VideoStudioH3GroupID, g.VideoStudioKlingGroupID}
+		shared = []int64{g.VideoStudioUnifiedGroupID, g.VideoStudioMuseGroupID, g.VideoStudioH3GroupID, g.VideoStudioKlingGroupID, g.CCVideoGroupID}
 	}
 	rows, err := store.VideoStudioCatalogueGroups(ctx, userID, bound, shared)
 	if err != nil {

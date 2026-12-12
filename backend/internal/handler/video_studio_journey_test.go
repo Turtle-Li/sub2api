@@ -20,6 +20,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/useraccess"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -34,6 +35,236 @@ type studioJourneyRepo struct {
 	failSave     bool
 	directoryErr error
 	bearerReads  int
+}
+
+type ccJourneyLedger struct {
+	goodPutVideoTestJobs
+}
+
+func (l *ccJourneyLedger) CCVideoJobs() service.CCVideoJobRepository { return l }
+func (*ccJourneyLedger) ClaimCCCleanup(context.Context) (*service.DurableVideoJob, error) {
+	return nil, nil
+}
+func (*ccJourneyLedger) FinishCCCleanup(context.Context, string) error { return nil }
+func (*ccJourneyLedger) CCStudioJob(context.Context, int64, string) (service.VideoStudioJob, error) {
+	panic("unexpected archive on submit")
+}
+func (*ccJourneyLedger) SaveCCDelivery(context.Context, string, string, []byte) error {
+	panic("unexpected delivery")
+}
+func (*ccJourneyLedger) ReadCCDelivery(context.Context, string) ([]byte, error) {
+	panic("unexpected delivery")
+}
+
+type ccJourneyInputs struct {
+	service.BatchImageUpscaleObjectStore
+	puts int
+}
+
+func (s *ccJourneyInputs) Put(_ context.Context, _ string, _ string, _ io.Reader, _ int64) error {
+	s.puts++
+	return nil
+}
+func (*ccJourneyInputs) PresignGet(context.Context, string, string, time.Duration) (string, error) {
+	return "https://cos.example.org/private.mp4?sig=test", nil
+}
+func (*ccJourneyInputs) Delete(context.Context, []string) error { return nil }
+
+type ccJourneyCLI struct {
+	cliReceiptFault
+	user *service.User
+}
+
+type ccJourneySettings struct{ service.SettingRepository }
+
+func (ccJourneySettings) GetValue(context.Context, string) (string, error) {
+	return "", service.ErrSettingNotFound
+}
+
+func (s *ccJourneyCLI) Authenticate(context.Context, string) (*service.CLIPrincipal, error) {
+	return &service.CLIPrincipal{User: s.user, Grant: &service.CLIOAuthGrant{ID: "test", Resource: service.CLIResource, Scopes: []string{useraccess.AccountRead, useraccess.VideoCreate}}}, nil
+}
+func (s *ccJourneyCLI) CanFundCLI(_ context.Context, id int64, amount float64, bonus bool) (bool, error) {
+	return id == s.user.ID && amount <= s.user.Balance && !bonus, nil
+}
+
+func TestCCVideoCLIJourney(t *testing.T) {
+	for _, model := range []string{service.CCVideoModel, service.CCVideoPortraitModel} {
+		t.Run(model, func(t *testing.T) {
+			cfg := &config.Config{Gateway: config.GatewayConfig{CCVideoEnabled: true, CCVideoGroupID: 24}}
+			accounts := openAIImagesFailoverAccountRepo{accounts: []service.Account{{ID: 1, GroupIDs: []int64{24}, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Concurrency: 5, Credentials: map[string]any{"base_url": service.CCVideoOrigin, "api_key": "fake"}, Extra: map[string]any{"openai_cc_video_supported": true}}}}
+			ledger := &ccJourneyLedger{}
+			inputs := &ccJourneyInputs{}
+			upstream := &grokMediaSlotUpstream{call: func(req *http.Request, _ int64) (*http.Response, error) {
+				require.Equal(t, "POST", req.Method)
+				require.Equal(t, service.CCVideoOrigin+"/v1/videos", req.URL.String())
+				b, err := io.ReadAll(req.Body)
+				require.NoError(t, err)
+				require.NotContains(t, string(b), "base64")
+				if ledger.job.CCPlan.HasReferenceVideo {
+					require.Contains(t, string(b), "reference_video")
+				}
+				if ledger.job.CCInputCount > 0 {
+					require.Contains(t, string(b), "sig=test")
+				} else {
+					require.NotContains(t, string(b), "sig=test")
+				}
+				return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"status":"RUNNING","task_id":"native"}`))}, nil
+			}}
+			concurrency := service.NewConcurrencyService(&grokMediaSlotsCache{accounts: map[string]int64{}, users: map[string]int64{}})
+			gw := service.NewOpenAIGatewayService(accounts, nil, ledger, nil, nil, nil, nil, cfg, nil, concurrency, nil, nil, nil, upstream, nil, nil, nil, nil, nil, nil, nil, nil)
+			t.Cleanup(gw.CloseOpenAIWSPool)
+			gw.SetMediaCloud(service.NewMediaCloudService(nil, inputs, nil, cfg))
+			h := NewOpenAIGatewayHandler(gw, concurrency, nil, nil, nil, nil, nil, nil, cfg)
+			k, repo, _, studio := studioJourney(t, h, model)
+			sec, req := 0.14, 2.8
+			k.Group.ModelPricing = []service.ChannelModelPricing{{Models: []string{model}, Platform: service.PlatformOpenAI, BillingMode: service.BillingModeVideo, Currency: "CNY", Intervals: []service.PricingInterval{{TierLabel: "480p:nv:second", PerRequestPrice: &sec}, {TierLabel: "480p:all:request", PerRequestPrice: &req}}}}
+			cli := &ccJourneyCLI{user: k.User}
+			settings := service.NewSettingService(ccJourneySettings{}, cfg)
+			caps := NewCLIOAuthHandler(nil, service.NewCreativeCapabilityService(settings, nil, gw, h.apiKeyService, cfg, nil), settings, cfg)
+			r := gin.New()
+			g := r.Group("/api/v1/cli/v1", middleware.CLIOAuthAuth(cli))
+			g.GET("/capabilities", middleware.RequireCLIScope(useraccess.AccountRead), caps.Capabilities)
+			for _, path := range []string{"/video/jobs/quote", "/video/jobs"} {
+				g.POST(path, middleware.RequireCLIScope(useraccess.VideoCreate), middleware.RequestBodyLimit(VideoStudioBodyLimit, httputil.NewBodyMemoryBudget(512<<20)), CLIPaidGate(cli, "video:create", strings.HasSuffix(path, "/quote")), MediaStudioPolicyRoutes(settings), h.PrepareVideoStudioSubmit, h.VideoStudioBind(func(*gin.Context) { t.Fatal("unexpected bearer fallback") }), middleware.RequireGroupAssignment(settings, middleware.OpenAIErrorWriter), CLIDispatch(h.VideoStudioSubmit))
+			}
+			run := func(method, path string, q studioSubmission, code int) map[string]any {
+				t.Helper()
+				b, err := json.Marshal(q)
+				require.NoError(t, err)
+				req := httptest.NewRequest(method, "/api/v1/cli/v1/"+path, bytes.NewReader(b))
+				req.Header.Set("Authorization", "Bearer s2cli_at_test")
+				req.Header.Set("Content-Type", "application/json")
+				if q.ID != "" {
+					req.Header.Set("Idempotency-Key", q.ID)
+				}
+				w := httptest.NewRecorder()
+				r.ServeHTTP(w, req)
+				require.Equal(t, code, w.Code, w.Body.String())
+				require.NotContains(t, w.Body.String(), "sig=test")
+				var envelope struct {
+					Data map[string]any `json:"data"`
+				}
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &envelope))
+				return envelope.Data
+			}
+			data := run("GET", "capabilities", studioSubmission{}, 200)
+			models := data["modules"].(map[string]any)["video"].(map[string]any)["models"].([]any)
+			require.Len(t, models, 1)
+			card := models[0].(map[string]any)
+			for field, want := range map[string]any{"id": model, "provider": "cc", "min_seconds": 5., "max_seconds": 30., "default_seconds": 5., "supports_frames": true, "reference_kinds": []any{"image", "audio", "video"}, "billing_strategy": "auto_optimal", "delegable": true} {
+				require.Equal(t, want, card[field], field)
+			}
+			q := studioSubmission{Model: model, Prompt: "waves", Size: "832x480"}
+			for _, q.Seconds = range []int{4, 31} {
+				run("POST", "video/jobs/quote", q, 400)
+			}
+			for _, q.Seconds = range []int{5, 30} {
+				q.References = nil
+				text := run("POST", "video/jobs/quote", q, 200)
+				q.References = studioReferences{"data:video/mp4;base64," + base64.StdEncoding.EncodeToString([]byte("0000ftypisomtest"))}
+				video := run("POST", "video/jobs/quote", q, 200)
+				require.Equal(t, upstream.calls/2, inputs.puts, "quoting must never upload inputs")
+				require.NotEqual(t, text["pricing_revision"], video["pricing_revision"])
+				require.Equal(t, req, video["estimated_max_cost"])
+				if q.Seconds == 5 {
+					require.Equal(t, .7, text["estimated_max_cost"])
+				}
+				before := upstream.calls
+				q.Quote, q.ID = text["pricing_revision"].(string), uuid.NewString()
+				cli.cliReceiptFault = cliReceiptFault{}
+				run("POST", "video/jobs", q, 409)
+				require.Equal(t, before, upstream.calls)
+				require.NotContains(t, repo.rows, q.ID)
+				if q.Seconds == 5 {
+					gw.SetMediaCloud(nil)
+					cli.cliReceiptFault = cliReceiptFault{}
+					q.ID, q.Quote = uuid.NewString(), video["pricing_revision"].(string)
+					run("POST", "video/jobs", q, 422)
+					require.Contains(t, string(cli.last.Body), "COS")
+					require.Empty(t, ledger.job.ID)
+					require.Zero(t, upstream.calls)
+					gw.SetMediaCloud(service.NewMediaCloudService(nil, inputs, nil, cfg))
+				}
+				for _, hasVideo := range []bool{true, false} {
+					cli.cliReceiptFault = cliReceiptFault{}
+					q.ID = uuid.NewString()
+					if hasVideo {
+						q.Quote = video["pricing_revision"].(string)
+					} else {
+						q.Quote = text["pricing_revision"].(string)
+						q.References = nil
+					}
+					before = upstream.calls
+					for range 2 {
+						require.Equal(t, q.ID, run("POST", "video/jobs", q, 202)["id"])
+					}
+					require.Equal(t, before+1, upstream.calls)
+					require.Equal(t, hasVideo, ledger.job.CCPlan.HasReferenceVideo)
+					require.Equal(t, q.Seconds, ledger.job.Seconds)
+					require.Equal(t, q.Quote, ledger.job.CCQuoteID)
+				}
+				q.ID, q.Quote = "", ""
+			}
+			require.Equal(t, 2, inputs.puts)
+			require.Equal(t, 4, upstream.calls)
+			require.Zero(t, repo.bearerReads)
+
+			// Typed URL roles, not suffixes, select the tariff. Neither the CLI nor
+			// the API Key handler needs a private input store for these jobs.
+			gw.SetMediaCloud(nil)
+			wide := studioSubmission{Model: model, Prompt: strings.Repeat("镜", 15000), Seconds: 5, Size: "832x480", Media: service.CCMediaList{
+				{Type: "first_frame", URL: "https://cdn.example.org/start"}, {Type: "last_frame", URL: "http://cdn.example.org/end"},
+				{Type: "reference_image", URL: "https://cdn.example.org/a.mp4"}, {Type: "reference_audio", URL: "https://cdn.example.org/b"},
+			}}
+			low := run("POST", "video/jobs/quote", wide, 200)
+			require.Equal(t, .7, low["estimated_max_cost"])
+			wide.Media = append(wide.Media, service.CCVideoMedia{Type: "reference_video", URL: "https://cdn.example.org/opaque"})
+			high := run("POST", "video/jobs/quote", wide, 200)
+			require.Equal(t, req, high["estimated_max_cost"])
+			require.NotEqual(t, low["pricing_revision"], high["pricing_revision"])
+			for _, tc := range []struct {
+				quote any
+				code  int
+			}{{low["pricing_revision"], 409}, {high["pricing_revision"], 202}} {
+				cli.cliReceiptFault = cliReceiptFault{}
+				wide.ID, wide.Quote = uuid.NewString(), tc.quote.(string)
+				run("POST", "video/jobs", wide, tc.code)
+			}
+			require.Equal(t, 5, upstream.calls)
+			require.Zero(t, ledger.job.CCInputCount)
+			require.True(t, ledger.job.CCPlan.HasReferenceVideo)
+			require.Equal(t, []string{"image", "audio", "video"}, repo.rows[wide.ID].Parameters.ReferenceKinds)
+			mediaJSON, err := json.Marshal(wide.Media)
+			require.NoError(t, err)
+			for _, path := range []string{"/v1/videos", "/v1/videos/generations"} {
+				c, w := goodPutVideoTestContext(t, model, "")
+				c.Set(string(middleware.ContextKeyAPIKey), k)
+				body := `{"model":"` + model + `","input":{"prompt":"pan","media":` + string(mediaJSON) + `},"parameters":{"duration":5,"resolution":"480p"}}`
+				c.Request = httptest.NewRequest("POST", path, strings.NewReader(body))
+				c.Request.Header.Set("Content-Type", "application/json")
+				h.CCVideoGeneration(c)
+				require.Equal(t, 202, w.Code, w.Body.String())
+				require.True(t, ledger.job.CCPlan.HasReferenceVideo)
+				require.Zero(t, ledger.job.CCInputCount)
+			}
+			require.Equal(t, 7, upstream.calls)
+			require.Equal(t, 2, inputs.puts)
+
+			// The original session request still accepts data URLs and retains its
+			// fingerprint format, now including both frames with the references.
+			gw.SetMediaCloud(service.NewMediaCloudService(nil, inputs, nil, cfg))
+			legacy := studioSubmission{ID: uuid.NewString(), Model: model, Seconds: 5, Size: wide.Size, Quote: wide.Quote, Prompt: wide.Prompt, First: testStudioPNG, Last: testStudioPNG,
+				References: studioReferences{testStudioPNG, "data:audio/wav;base64,UklGRjAwMDBXQVZF", "data:video/mp4;base64,MDAwMGZ0eXBpc29tdGVzdA=="}}
+			b, err := json.Marshal(legacy)
+			require.NoError(t, err)
+			w := studio("POST", "jobs", b)
+			require.Equal(t, 202, w.Code, w.Body.String())
+			require.Equal(t, 5, ledger.job.CCInputCount)
+			require.True(t, ledger.job.CCPlan.HasReferenceVideo)
+			require.Equal(t, 7, inputs.puts)
+		})
+	}
 }
 
 func (r *studioJourneyRepo) GetByID(_ context.Context, id int64) (*service.APIKey, error) {

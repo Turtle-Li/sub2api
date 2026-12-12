@@ -8,6 +8,9 @@ import (
 
 func videoStudioModelFamily(model string) string {
 	normalized := strings.ToLower(strings.TrimSpace(model))
+	if IsCCVideoModel(normalized) {
+		return "cc"
+	}
 	if IsGoodPutWanVideoModel(normalized) {
 		return "wan"
 	}

@@ -19,7 +19,7 @@ func (r videoJobLedger) ResolveWorkBuddyVideoReview(ctx context.Context, cmd ser
 		return nil, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	job, err := scanDurableVideoJob(tx.QueryRowContext(ctx, `SELECT `+r.jobColumns()+` FROM workbuddy_video_jobs WHERE id=$1 FOR UPDATE`, cmd.JobID))
+	job, err := r.scanJob(tx.QueryRowContext(ctx, `SELECT `+r.jobColumns()+` FROM workbuddy_video_jobs WHERE id=$1 FOR UPDATE`, cmd.JobID))
 	if err != nil {
 		return nil, false, err
 	}

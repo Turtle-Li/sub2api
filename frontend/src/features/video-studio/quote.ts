@@ -1,5 +1,5 @@
 import { isOfficialMediaPrice, mediaDiscount, type OfficialMediaPrice } from '@/utils/mediaPrice'
-import { isWanVideoId, videoDurationMode, type VideoModel } from './api'
+import { isCCVideoId, isWanVideoId, videoDurationMode, type VideoModel } from './api'
 
 export type VideoMaterialMode = 'text' | 'first_frame' | 'first_last_frame' | 'references'
 export type VideoOfficialPrice = OfficialMediaPrice & {
@@ -10,10 +10,50 @@ export function isWanVideoModel(model: Pick<VideoModel, 'id' | 'provider'> | nul
   return Boolean(model && (model.provider === 'wan' || isWanVideoId(model.id)))
 }
 
-export function videoQuoteAmount(model: VideoModel | null, size: string, seconds: number): number | null {
-  if (!model?.quote_id?.trim() || !Number.isSafeInteger(seconds) || seconds <= 0 ||
+export function isCCVideoModel(model: Pick<VideoModel, 'id' | 'provider'> | null | undefined): boolean {
+  return Boolean(model && (model.provider === 'cc' || isCCVideoId(model.id)))
+}
+
+export function isAutoOptimalVideoModel(model: Pick<VideoModel, 'id' | 'provider' | 'billing_strategy'> | null | undefined): boolean {
+  return Boolean(model && (model.billing_strategy === 'auto_optimal' || isCCVideoModel(model)))
+}
+
+export function videoQuoteId(model: VideoModel | null, hasReferenceVideo = false): string {
+  if (!model) return ''
+  if (hasReferenceVideo && isCCVideoModel(model)) {
+    return model.reference_video_quote_id?.trim() || ''
+  }
+  return model.quote_id?.trim() || ''
+}
+
+function resolveQuoteTable(
+  model: VideoModel,
+  size: string,
+  hasReferenceVideo = false,
+): Readonly<Record<string, number>> | undefined {
+  if (hasReferenceVideo && isCCVideoModel(model)) {
+    const refTable = model.reference_video_size_quotes
+    if (!refTable) return undefined
+    const effectiveSize = size || '1280x720'
+    return refTable[effectiveSize]
+  }
+  if (isCCVideoModel(model)) {
+    const effectiveSize = size || '1280x720'
+    if (model.size_quotes !== undefined) return model.size_quotes[effectiveSize]
+    return model.quotes
+  }
+  return size && model.size_quotes !== undefined ? model.size_quotes?.[size] : model.quotes
+}
+
+export function videoQuoteAmount(
+  model: VideoModel | null,
+  size: string,
+  seconds: number,
+  hasReferenceVideo = false,
+): number | null {
+  if (!model || !videoQuoteId(model, hasReferenceVideo) || !Number.isSafeInteger(seconds) || seconds <= 0 ||
     (model.currency !== 'CNY' && model.currency !== 'USD')) return null
-  const quotes = size && model.size_quotes !== undefined ? model.size_quotes?.[size] : model.quotes
+  const quotes = resolveQuoteTable(model, size, hasReferenceVideo)
   const value = quotes?.[seconds]
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
 }
@@ -22,19 +62,20 @@ export function videoQuoteUnitRate(
   model: VideoModel | null,
   size: string,
   preferredSeconds?: number,
+  hasReferenceVideo = false,
 ): number | null {
-  if (!model?.quote_id?.trim() || (model.currency !== 'CNY' && model.currency !== 'USD')) return null
+  if (!model || !videoQuoteId(model, hasReferenceVideo) || (model.currency !== 'CNY' && model.currency !== 'USD')) return null
   if (videoDurationMode(model) === 'automatic') {
-    return videoQuoteAmount(model, size, model.default_seconds)
+    return videoQuoteAmount(model, size, model.default_seconds, hasReferenceVideo)
   }
   if (preferredSeconds !== undefined) {
-    const selected = videoQuoteAmount(model, size, preferredSeconds)
+    const selected = videoQuoteAmount(model, size, preferredSeconds, hasReferenceVideo)
     if (selected !== null) return selected / preferredSeconds
-    if (isWanVideoModel(model)) return null
+    if (isWanVideoModel(model) || isCCVideoModel(model)) return null
   }
-  const base = videoQuoteAmount(model, size, model.default_seconds)
+  const base = videoQuoteAmount(model, size, model.default_seconds, hasReferenceVideo)
   if (base !== null) return base / model.default_seconds
-  const table = size && model.size_quotes !== undefined ? model.size_quotes?.[size] : model.quotes
+  const table = resolveQuoteTable(model, size, hasReferenceVideo)
   if (!table) return null
   for (const [secKey, val] of Object.entries(table)) {
     const sec = Number(secKey)
@@ -45,9 +86,15 @@ export function videoQuoteUnitRate(
   return null
 }
 
-export function videoQuoteComparison(model: VideoModel | null, size: string, seconds: number, mode: VideoMaterialMode) {
+export function videoQuoteComparison(
+  model: VideoModel | null,
+  size: string,
+  seconds: number,
+  mode: VideoMaterialMode,
+  hasReferenceVideo = false,
+) {
   if (!model || !size || isWanVideoModel(model)) return null
-  const amount = videoQuoteAmount(model, size, seconds)
+  const amount = videoQuoteAmount(model, size, seconds, hasReferenceVideo)
   const reference = model.official_prices?.[size]
   if (amount === null || !isOfficialMediaPrice(reference) || reference.unit === 'image') return null
   const modes = reference.comparison_material_modes

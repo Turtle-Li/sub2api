@@ -197,11 +197,11 @@
               />
             </div>
           </div>
-          <label class="vs-field wb-field"><span class="vs-label-row wb-label-row"><span class="wb-label">画面与运镜描述</span><small class="wb-label-meta">{{ promptBytes }} / 8192 字节</small></span>
+          <label class="vs-field wb-field"><span class="vs-label-row wb-label-row"><span class="wb-label">画面与运镜描述</span><small class="wb-label-meta">{{ promptLimit.unit === 'chars' ? `${promptChars} / ${promptLimit.max} 字` : `${promptBytes} / ${promptLimit.max} 字节` }}</small></span>
             <textarea ref="promptInput" v-model="prompt" rows="4" aria-label="画面与运动" :aria-invalid="tooLong"
               placeholder="描述画面主体、镜头运动、光影节奏与氛围…" />
           </label>
-          <p v-if="tooLong" class="vs-error" role="alert">描述超过 8192 字节，请缩短文字。</p>
+          <p v-if="tooLong" class="vs-error" role="alert">{{ promptLimit.unit === 'chars' ? `描述超过 ${promptLimit.max} 字，请缩短文字。` : `描述超过 ${promptLimit.max} 字节，请缩短文字。` }}</p>
           <VideoMaterials
             v-if="model && supportsMaterials"
             ref="materials"
@@ -306,7 +306,7 @@
       </footer>
     </form>
   </Teleport>
-  <VideoModelPicker ref="picker" :models="pickerModels" :mobile="mobile" :overlay-target="mobile ? sheet : undefined" :quote-state="pickerQuoteState" :selected-model-id="model?.id" :selected-size="size" :selected-seconds="seconds" @choose="requestModel" />
+  <VideoModelPicker ref="picker" :models="pickerModels" :mobile="mobile" :overlay-target="mobile ? sheet : undefined" :quote-state="pickerQuoteState" :selected-model-id="model?.id" :selected-size="size" :selected-seconds="seconds" :has-reference-video="hasReferenceVideo" @choose="requestModel" />
 </template>
 
 <script setup lang="ts">
@@ -316,11 +316,11 @@ import { useAuthStore } from '@/stores/auth'
 import { creativeCanvasApi } from '@/features/creative-canvas/api'
 import { getModelThemeMeta, resolveVideoModelTheme } from '@/features/studio-ui/modelThemes'
 import LiquidSelect, { type LiquidSelectOption } from '@/features/studio-ui/LiquidSelect.vue'
-import { isH3Video, observeVideoOwner, videoDurationMode, videoFrameRequestMiB, videoModelDisplayName, videoReferenceKind, videoStudio, type VideoModel, type VideoJob, type VideoReferenceKind, type VideoSubmission } from '@/features/video-studio/api'
+import { isH3Video, observeVideoOwner, videoDurationMode, videoFrameRequestMiB, videoModelDisplayName, videoPromptLimit, videoReferenceKind, videoStudio, type VideoModel, type VideoJob, type VideoReferenceKind, type VideoSubmission } from '@/features/video-studio/api'
 import type { pendingImage } from '@/features/video-studio/source'
 import { clearCachedVideoModels, isSupportedVideoStudioModel, readCachedVideoModels, writeCachedVideoModels } from './catalogueCache'
 import { formatCanvasBindError, type CanvasDraftState } from './canvasDraft'
-import { videoQuoteAmount, videoQuoteUnitRate } from './quote'
+import { isAutoOptimalVideoModel, isCCVideoModel, videoQuoteAmount, videoQuoteId, videoQuoteUnitRate } from './quote'
 import VideoMaterials from './VideoMaterials.vue'
 import VideoModelPicker from './VideoModelPicker.vue'
 import './composer.css'
@@ -412,8 +412,10 @@ const pickerModels = computed<VideoModel[]>(() =>
         ...item,
         quotes: {},
         size_quotes: undefined,
+        reference_video_size_quotes: undefined,
         official_prices: undefined,
         quote_id: '',
+        reference_video_quote_id: undefined,
       })),
 )
 type OptionalBoolChoice = '' | 'true' | 'false'
@@ -459,6 +461,11 @@ const receiptSummary = computed(() => {
 const priceHint = computed(() => {
   const m = model.value
   if (!m) return '以当前账号的可用报价为准。'
+  if (isCCVideoModel(m)) {
+    return hasReferenceVideo.value
+      ? '已按含参考视频档位自动择优报价，生成成功后按提交前确认的总价一次性结算；失败自动退还冻结。'
+      : '系统按清晰度与时长自动择优计费，生成成功后按提交前确认的总价一次性结算；失败自动退还冻结。'
+  }
   if (isWanVideo(m)) return '按核实的实际秒数与分辨率档位结算，多余冻结将释放。'
   if (isH3Video(m)) return '按核实的秒数结算，多余冻结将释放。'
   if (m.id === 'kling-video-v3') return '生成成功后按提交前确认的报价结算。图生画幅以成片为准。'
@@ -524,9 +531,16 @@ const rawSeed = computed(() => String(seed.value ?? '').trim())
 const rawTimeout = computed(() => String(timeout.value ?? '').trim())
 const seedValid = computed(() => !hasSeed.value || rawSeed.value === '' || (/^\d+$/.test(rawSeed.value) && Number(rawSeed.value) <= 2147483647))
 const bytes = (value: string) => new TextEncoder().encode(value).byteLength
-const promptBytes = computed(() => bytes(prompt.value.trim()))
+const promptTrimmed = computed(() => prompt.value.trim())
+const promptBytes = computed(() => bytes(promptTrimmed.value))
+const promptChars = computed(() => [...promptTrimmed.value].length)
+const promptLimit = computed(() => videoPromptLimit(model.value))
 const extraBytes = computed(() => bytes(extra.value))
-const tooLong = computed(() => promptBytes.value > 8192)
+const tooLong = computed(() =>
+  promptLimit.value.unit === 'chars'
+    ? promptChars.value > promptLimit.value.max || promptBytes.value > promptLimit.value.maxBytes
+    : promptBytes.value > promptLimit.value.max,
+)
 const advancedError = computed(() => {
   const options = model.value?.muse_options
   if (!options) return ''
@@ -557,13 +571,15 @@ function onAdvancedToggle(event: Event) {
 }
 const pointsFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 4 })
 const formatPoints = (value: number) => pointsFormat.format(value)
+const hasReferenceVideo = computed(() => Boolean(supportsMaterials.value && materials.value?.hasReferenceVideo))
 const quoteSeconds = (m: VideoModel | null) => !m ? 0 : isAutomatic(m) ? m.default_seconds : seconds.value
-const quoteAmount = (m: VideoModel | null, s: number, selectedSize = size.value) => videoQuoteAmount(m, selectedSize, s)
+const quoteAmount = (m: VideoModel | null, s: number, selectedSize = size.value, refVideo = hasReferenceVideo.value) =>
+  videoQuoteAmount(m, selectedSize, s, refVideo)
 const amount = computed(() => catalogVerified.value && enabled.value && eligible.value && !catalogError.value ? quoteAmount(model.value, quoteSeconds(model.value)) : null)
 const triggerUnitRate = computed(() => {
   const m = model.value
   if (!m || !catalogVerified.value || !enabled.value || !eligible.value || catalogError.value) return null
-  return videoQuoteUnitRate(m, size.value, isAutomatic(m) ? m.default_seconds : seconds.value)
+  return videoQuoteUnitRate(m, size.value, isAutomatic(m) ? m.default_seconds : seconds.value, hasReferenceVideo.value)
 })
 const triggerPriceSub = computed(() => {
   const m = model.value
@@ -573,6 +589,9 @@ const triggerPriceSub = computed(() => {
   if (triggerUnitRate.value === null) return '当前档位暂无报价'
   if (isAutomatic(m)) return '按次计费'
   const cur = parsedSizes.value.find(item => item.raw === size.value)
+  if (isAutoOptimalVideoModel(m)) {
+    return cur && cur.tierKey !== 'aspect' && cur.tierKey !== 'default' ? `${cur.tierLabel} · 自动择优` : '自动择优'
+  }
   if (cur && cur.tierKey !== 'aspect' && cur.tierKey !== 'default') return cur.tierLabel
   return '按秒计费'
 })
@@ -753,12 +772,14 @@ function choose(m: VideoModel) {
   if (!m.muse_options) {
     nativeSize.value = ''; resolution.value = ''; timeout.value = ''; extra.value = ''
   }
+  const defaultSizeForModel = (target: VideoModel) =>
+    isCCVideoModel(target) && target.sizes?.includes('1280x720') ? '1280x720' : target.sizes?.[0] || ''
   if (!previous || different) {
     if (!m.sizes?.includes(size.value)) {
-      size.value = m.sizes?.[0] || ''
+      size.value = defaultSizeForModel(m)
     }
   } else if (size.value && !m.sizes?.includes(size.value)) {
-    size.value = m.sizes?.[0] || ''
+    size.value = defaultSizeForModel(m)
   }
   if (!m.supports_seed) seed.value = ''
   if (m.supports_audio !== true) audioChoice.value = ''
@@ -860,8 +881,9 @@ if (initialCachedModels.length > 0) {
 }
 function snapshot(m: VideoModel) {
   const qSec = quoteSeconds(m)
+  const refVideo = hasReferenceVideo.value
   return JSON.stringify([
-    m.id, m.quote_id, m.currency, videoDurationMode(m), quoteAmount(m, qSec), qSec, size.value,
+    m.id, videoQuoteId(m, refVideo), refVideo, m.currency, videoDurationMode(m), quoteAmount(m, qSec, size.value, refVideo), qSec, size.value,
     m.supports_frames, m.supports_seed, m.supports_audio === true, m.supports_watermark === true, m.supports_prompt_extend === true,
     m.max_references, m.reference_kinds || null, m.muse_options || null,
     rawSeed.value, audioChoice.value, watermarkChoice.value, promptExtendChoice.value,
@@ -908,11 +930,21 @@ async function submit() {
         return
       }
     }
+    const preparedHasRefVideo = Boolean(images.references?.some(value => videoReferenceKind(value) === 'video'))
+    if (isCCVideoModel(model.value) && preparedHasRefVideo !== hasReferenceVideo.value) {
+      notice.value = '参考视频状态已变化，请重新核对报价后再提交。'
+      return
+    }
+    const activeQuoteId = videoQuoteId(model.value, preparedHasRefVideo)
+    if (!activeQuoteId) {
+      notice.value = '当前所选素材与尺寸暂无有效报价，请刷新后重新确认。'
+      return
+    }
     const muse = model.value.muse_options
     const body: VideoSubmission = {
       request_id: crypto.randomUUID(),
       model: model.value.id,
-      quote_id: model.value.quote_id,
+      quote_id: activeQuoteId,
       prompt: prompt.value.trim(),
       ...(isAutomatic(model.value) ? {} : { seconds: seconds.value }),
       ...(size.value ? { size: size.value } : {}),

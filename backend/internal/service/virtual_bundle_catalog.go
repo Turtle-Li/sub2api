@@ -189,6 +189,12 @@ func (s *GatewayService) VirtualBundleModels(ctx context.Context, group *Group, 
 			result = append(result, ollamaCloudOutboundModelNames(a)...)
 		}
 		for _, model := range group.ModelAllowlist.Models {
+			if IsCCVideoModel(model) && ep.Scope == "videos" {
+				if bundleInventoryAccountSupports(a, ep, model) {
+					result = append(result, model)
+				}
+				continue
+			}
 			// An explicit leaf listing can make an otherwise unenumerable account
 			// visible, but only when a schedulable account accepts that model.
 			if !strings.ContainsAny(model, "*?") && bundleModelSupports(ep, model) && a.IsModelSupported(model) && bundleInventoryAccountSupports(a, ep, a.GetMappedModel(model)) {
@@ -237,6 +243,8 @@ func bundleInventoryAccountSupports(a *Account, ep BundleEndpoint, model string)
 		return supported && platform == a.Platform && a.Type == AccountTypeAPIKey
 	case "videos":
 		switch {
+		case IsCCVideoModel(model):
+			return a.supportsCCVideo() && slices.ContainsFunc(ccSKUs[model], func(o ccSKU) bool { return a.ccAllows(o.ID) })
 		case IsGoodPutVideoModel(model):
 			return a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityGoodPutVideo) || a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityHiAPIVideo) || a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityWorkBuddyVideo)
 		case model == KlingVideoModel:

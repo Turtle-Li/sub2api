@@ -1,0 +1,239 @@
+package commands
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func runVideoCLI(t *testing.T, app *App, success bool, args ...string) string {
+	t.Helper()
+	var out bytes.Buffer
+	app.Stdout, app.Stderr = &out, &out
+	code := app.Execute(t.Context(), append(args, "--json"))
+	if (code == 0) != success || !json.Valid(out.Bytes()) {
+		t.Fatalf("%v: exit %d: %s", args, code, out.String())
+	}
+	return out.String()
+}
+
+func videoTestFile(t *testing.T, name, data string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(p, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestVideoCapabilitiesAreLossless(t *testing.T) {
+	const caps = `{"modules":{"video":{"models":[{"id":"seedance-2.5","provider":"cc","min_seconds":5,"max_seconds":30,"default_seconds":5,"supports_frames":true,"reference_kinds":["image","audio","video"],"billing_strategy":"auto_optimal"}]}}}`
+	app := newCanvasExportTestApp(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/api/v1/cli/v1/capabilities" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+		fmt.Fprintf(w, `{"code":0,"data":%s}`, caps)
+	})
+	var got struct {
+		Data any `json:"data"`
+	}
+	var want any
+	if json.Unmarshal([]byte(runVideoCLI(t, app, true, "capabilities")), &got) != nil || json.Unmarshal([]byte(caps), &want) != nil || !reflect.DeepEqual(got.Data, want) {
+		t.Errorf("lost capability fields: %+v", got)
+	}
+}
+
+func TestVideoMaterialsAndQuoteIdentity(t *testing.T) {
+	const png = "\x89PNG\r\n\x1a\nfixture"
+	const wav = "RIFF0000WAVEtest"
+	const mp4 = "0000ftypisomtest"
+	img, audio, video := videoTestFile(t, "sample.png", png), videoTestFile(t, "sample.wav", wav), videoTestFile(t, "sample.mp4", mp4)
+	url := func(mime, b string) string {
+		return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString([]byte(b))
+	}
+	imageURL := url("image/png", png)
+	file := videoTestFile(t, "studio.json", `{"model":"seedance-2.5","seconds":5,"prompt":"waves","size":"832x480","references":["`+imageURL+`"]}`)
+	for _, tc := range []struct {
+		name       string
+		flags      []string
+		refs       []any
+		frames     bool
+		quoteField string
+	}{
+		{"mixed", []string{"--model", "seedance-2.5", "--seconds", "5", "--prompt", "waves", "--size", "832x480", "--ref-audio", audio, "--ref-image", img, "--ref-video", video, "--ref", img}, []any{url("audio/wav", wav), imageURL, url("video/mp4", mp4), imageURL}, false, "pricing_revision"},
+		{"frames", []string{"--model", "seedance-2.5-portrait", "--seconds", "30", "--prompt", "waves", "--size", "720x1280", "--first-frame", img, "--last-frame", img}, nil, true, "quote_id"},
+		{"file", []string{"--file", file, "--ref-video", video}, []any{imageURL, url("video/mp4", mp4)}, false, "pricing_revision"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var quotes, submits int
+			var quoted map[string]any
+			app := newCanvasExportTestApp(t, func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&body) != nil {
+					t.Error("invalid video POST")
+				}
+				key := r.Header.Get("Idempotency-Key")
+				switch r.URL.Path {
+				case "/api/v1/cli/v1/video/jobs/quote":
+					quotes++
+					if key != "" || body["quote_id"] != nil || body["request_id"] != nil {
+						t.Error("quote carried submit identifiers")
+					}
+					if tc.frames {
+						if body["first_frame"] != imageURL || body["last_frame"] != imageURL || body["references"] != nil || body["size"] != "720x1280" || body["seconds"] != 30. {
+							t.Errorf("bad frames: %v", body)
+						}
+					} else if !reflect.DeepEqual(body["references"], tc.refs) || body["size"] != "832x480" || body["seconds"] != 5. {
+						t.Errorf("wrong references or settings: %v", body)
+					}
+					quoted = body
+					fmt.Fprintf(w, `{"code":0,"data":{"%s":"variant-%d"}}`, tc.quoteField, quotes)
+				case "/api/v1/cli/v1/video/jobs":
+					submits++
+					if body["quote_id"] != "variant-2" || body["request_id"] == nil || key == "" {
+						t.Errorf("bad submit identifiers: %v", body)
+					}
+					delete(body, "quote_id")
+					delete(body, "request_id")
+					if !reflect.DeepEqual(body, quoted) {
+						t.Error("submit differs from quote")
+					}
+					fmt.Fprint(w, `{"code":0,"data":{"id":"job"}}`)
+				default:
+					t.Errorf("unexpected %s", r.URL.Path)
+				}
+			})
+			for _, op := range []string{"quote", "generate"} {
+				runVideoCLI(t, app, true, append([]string{"video", op}, tc.flags...)...)
+			}
+			if quotes != 2 || submits != 1 {
+				t.Fatalf("quotes=%d, submits=%d", quotes, submits)
+			}
+		})
+	}
+}
+
+func TestVideoQuoteConflictDoesNotReplay(t *testing.T) {
+	calls := 0
+	app := newCanvasExportTestApp(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.URL.Path != "/api/v1/cli/v1/video/jobs" {
+			t.Error("explicit quote must not re-quote")
+		}
+		w.WriteHeader(http.StatusConflict)
+		fmt.Fprint(w, `{"code":409,"reason":"VIDEO_QUOTE_CHANGED","message":"stale"}`)
+	})
+	out := runVideoCLI(t, app, false, "video", "generate", "--model", "seedance-2.5", "--prompt", "x", "--size", "832x480", "--seconds", "30", "--quote-id", "old")
+	if calls != 1 || !strings.Contains(out, "VIDEO_QUOTE_CHANGED") || !strings.Contains(out, "sub2 video quote") || !strings.Contains(out, "409") {
+		t.Fatalf("calls=%d: %s", calls, out)
+	}
+}
+
+func TestVideoInvalidLocalInputsNeverDispatch(t *testing.T) {
+	app := newCanvasExportTestApp(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("invalid inputs sent to API")
+		w.WriteHeader(400)
+	})
+	p := videoTestFile(t, "test.jpg", "\xff\xd8\xffsample")
+	oversize := videoTestFile(t, "big.png", strings.Repeat("x", 8<<20+1))
+	for _, flags := range [][]string{{"--seconds", "4"}, {"--seconds", "31"}, {"--last-frame", p}, {"--first-frame", p, "--first-frame", p}, {"--ref-audio", p}, {"--ref-video", p}, {"--ref-image", oversize}, {"--ref-video", videoTestFile(t, "fake.mp4", "not video")}, {"--ref", videoTestFile(t, "empty.jpg", "")}, strings.Fields(strings.Repeat("--ref x ", 51)), {"--ref-video", "https://127.0.0.1/private"}, {"--ref-audio", "http://[::1]/x"}, {"--first-frame", "https://localhost./x"}, {"--ref-image", "https://a:b@public.example.org"}} {
+		runVideoCLI(t, app, false, append([]string{"video", "generate", "--model", "seedance-2.5", "--prompt", "x", "--seconds", "5"}, flags...)...)
+	}
+	runVideoCLI(t, app, false, "video", "quote", "--model", "h3", "--prompt", "x", "--seconds", "5", "--first-frame", p, "--ref", p)
+}
+
+func TestCCVideoPublicMediaQuoteCreate(t *testing.T) {
+	const cdn = "https://cdn.example.org/asset?token=opaque&v=1"
+	img := videoTestFile(t, "start.png", "\x89PNG\r\n\x1a\nfixture")
+	for _, model := range []string{"seedance-2.5", "seedance-2.5-portrait"} {
+		var quotes, creates int
+		var quoted map[string]any
+		app := newCanvasExportTestApp(t, func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			if json.NewDecoder(r.Body).Decode(&body) != nil || body["references"] != nil || body["first_frame"] != nil || body["last_frame"] != nil {
+				t.Error("bad typed envelope")
+			}
+			media, _ := body["media"].([]any)
+			roles := []string{"first_frame", "last_frame", "reference_image", "reference_voice"}
+			if quotes > 0 {
+				roles = append(roles, "reference_video")
+			}
+			if len(media) != len(roles) {
+				t.Errorf("roles: %v", media)
+				w.WriteHeader(400)
+				return
+			}
+			for i, role := range roles {
+				m := media[i].(map[string]any)
+				if m["type"] != role || i > 0 && m["url"] != cdn || i == 0 && !strings.HasPrefix(m["url"].(string), "data:image/png;") {
+					t.Errorf("bad %s: %v", role, m)
+				}
+			}
+			switch r.URL.Path {
+			case "/api/v1/cli/v1/video/jobs/quote":
+				quoted = body
+				quotes++
+				fmt.Fprintf(w, `{"code":0,"data":{"pricing_revision":"roles-%d"}}`, len(media))
+			case "/api/v1/cli/v1/video/jobs":
+				creates++
+				if body["quote_id"] != "roles-5" {
+					t.Error("wrong quote variant")
+				}
+				delete(body, "quote_id")
+				delete(body, "request_id")
+				if !reflect.DeepEqual(body, quoted) {
+					t.Error("quoted media changed")
+				}
+				fmt.Fprint(w, `{"code":0,"data":{"id":"job"}}`)
+			default:
+				t.Errorf("unexpected %s", r.URL.Path)
+			}
+		})
+		args := []string{"--model", model, "--seconds", "5", "--prompt", "waves", "--first-frame", img, "--last-frame", cdn, "--ref-image", cdn, "--ref-audio", cdn}
+		runVideoCLI(t, app, true, append([]string{"video", "quote"}, args...)...)
+		args = append(args, "--ref-video", cdn)
+		runVideoCLI(t, app, true, append([]string{"video", "create"}, args...)...)
+		if quotes != 2 || creates != 1 {
+			t.Fatalf("quotes=%d creates=%d", quotes, creates)
+		}
+	}
+}
+
+func TestCCVideoMediaLimits(t *testing.T) {
+	const cdn = "http://cdn.example.org/asset"
+	payload := func(n int) map[string]any {
+		return map[string]any{"model": "seedance-2.5", "prompt": strings.Repeat("镜", n)}
+	}
+	var all []videoReference
+	for kind, n := range map[string]int{"image": 30, "audio": 10, "video": 10} {
+		var refs []videoReference
+		for range n {
+			refs = append(refs, videoReference{kind, cdn})
+		}
+		all = append(all, refs...)
+		if addVideoMedia(payload(1), "", "", append(refs, refs[0])) == nil {
+			t.Error("over limit", kind)
+		}
+	}
+	p := payload(15000)
+	if err := addVideoMedia(p, cdn, cdn, all); err != nil || len(p["media"].([]any)) != 52 {
+		t.Fatal(err)
+	}
+	if addVideoMedia(payload(15001), "", "", nil) == nil {
+		t.Error("long prompt accepted")
+	}
+	if addVideoMedia(p, "", "", all[:1]) == nil {
+		t.Error("typed media mixed with flags")
+	}
+	img := videoTestFile(t, "photo.jpg", "\xff\xd8\xffsample")
+	if err := addVideoMedia(payload(1), img, img, []videoReference{{"image", img}}); err != nil {
+		t.Fatal(err)
+	}
+}

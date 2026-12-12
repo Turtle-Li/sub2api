@@ -13,6 +13,84 @@ import (
 
 const testStudioPNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGP4b8zAkPafAUIBACO3BS8QBf+HAAAAAElFTkSuQmCC"
 
+func TestVideoStudioCCMediaLimitsAndLegacyIsolation(t *testing.T) {
+	decode := func(q studioSubmission) (studioSubmission, error) {
+		raw, err := json.Marshal(q)
+		require.NoError(t, err)
+		return decodeStudioSubmissionMode(raw, true)
+	}
+	const audio = "data:audio/wav;base64,UklGRjAwMDBXQVZF"
+	const video = "data:video/mp4;base64,MDAwMGZ0eXBpc29tdGVzdA=="
+	for _, id := range []string{service.CCVideoModel, service.CCVideoPortraitModel} {
+		m := service.VideoStudioModel{ID: id, SupportsFrames: true, SupportsCombinedFramesAndReferences: true, MaxReferences: 50, ReferenceKinds: []string{"image", "audio", "video"}, MinSeconds: 5, MaxSeconds: 30}
+		q := studioSubmission{Model: id, Prompt: strings.Repeat("镜", 15000), Seconds: 5, First: testStudioPNG, Last: testStudioPNG}
+		for value, n := range map[string]int{testStudioPNG: 30, audio: 10, video: 10} {
+			var refs studioReferences
+			for range n {
+				refs = append(refs, value)
+			}
+			bad := q
+			bad.References = append(refs, value)
+			_, err := bad.providerBody(t.Context(), m)
+			require.Error(t, err)
+			q.References = append(q.References, refs...)
+		}
+		parsed, err := decode(q)
+		require.NoError(t, err)
+		body, err := parsed.providerBody(t.Context(), m)
+		require.NoError(t, err)
+		r, err := service.ParseCCVideoRequest("application/json", body)
+		require.NoError(t, err)
+		require.Len(t, r.Media, 52)
+		require.True(t, r.Media.HasVideo())
+		q.Prompt += "字"
+		_, err = decode(q)
+		require.Error(t, err)
+		q = studioSubmission{Model: id, Prompt: "pan", Seconds: 5, Media: r.Media}
+		parsed, err = decode(q)
+		require.NoError(t, err)
+		require.Equal(t, 50, parsed.parameters().ReferenceCount)
+		_, err = parsed.providerBody(t.Context(), m)
+		require.NoError(t, err)
+		q.References = studioReferences{testStudioPNG}
+		_, err = decode(q)
+		require.Error(t, err)
+	}
+	for _, fields := range []string{
+		`"media":[],"first_frame":""`, `"media":[],"references":[]`, `"media":null`,
+		`"media":[{"type":"reference_image","url":"http://localhost/a"}]`,
+		`"media":[{"type":"reference_video","url":"data:audio/wav;base64,UklGRjAwMDBXQVZF"}]`,
+		`"media":[{"type":"last_frame","url":"https://cdn.example.org/x"}]`,
+		`"media":[{"type":"first_frame","url":"https://cdn.example.org/x","unrecognized":true}]`,
+	} {
+		_, err := decodeStudioSubmissionMode([]byte(`{"model":"seedance-2.5","prompt":"x","seconds":5,`+fields+`}`), true)
+		require.Error(t, err, fields)
+	}
+	for _, id := range []string{service.GoodPutH3Model, service.KlingVideoModel, service.GoodPutWanVideoModel, service.MuseVideoModel} {
+		q := studioSubmission{Model: id, Prompt: strings.Repeat("a", 8192), Seconds: 6}
+		_, err := decode(q)
+		require.NoError(t, err, id)
+		q.Prompt += "a"
+		_, err = decode(q)
+		require.Error(t, err, id)
+		q.Prompt = "pan"
+		q.Media = service.CCMediaList{{Type: "reference_image", URL: "https://cdn.example.org/i"}}
+		_, err = decode(q)
+		require.Error(t, err, id)
+		q.Media = nil
+		q.First = testStudioPNG
+		q.References = studioReferences{testStudioPNG}
+		_, err = q.providerBody(t.Context(), service.VideoStudioModel{ID: id, MinSeconds: 5, MaxSeconds: 10, SupportsFrames: true, MaxReferences: 10})
+		require.Error(t, err, id)
+		q.First = ""
+		for range 10 {
+			q.References = append(q.References, testStudioPNG)
+		}
+		_, err = decode(q)
+		require.Error(t, err, id)
+	}
+}
+
 func TestVideoStudioRequestSeparatesRolesAndUsesNativePayloads(t *testing.T) {
 	m := service.VideoStudioModel{ID: service.GoodPutH3Model, MinSeconds: 4, MaxSeconds: 15, MaxReferences: 2, SupportsFrames: true, Sizes: []string{"1344x768"}}
 	q := studioSubmission{Model: m.ID, Prompt: "camera moves", Seconds: 5, Size: m.Sizes[0], First: testStudioPNG, Last: testStudioPNG}

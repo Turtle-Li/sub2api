@@ -260,7 +260,7 @@ func (a *App) cmdImage(ctx context.Context, profile string, args []string) (any,
 
 func (a *App) cmdVideo(ctx context.Context, profile string, args []string) (any, error) {
 	if len(args) == 0 {
-		return nil, errors.New("usage: sub2 video <jobs|get|poster|download>")
+		return nil, errors.New("usage: sub2 video <jobs|get|poster|download|quote|generate|create>")
 	}
 	api := a.api(profile)
 	switch args[0] {
@@ -372,7 +372,11 @@ Read & write commands:
   sub2 capabilities
   sub2 canvas <list|get <id>|director|create|update <id>|duplicate <id>|storyboard <id>|patch <id>|bind <id>|delete <id>>
   sub2 image <jobs|get <id>|items <id>|result-files <id>|download <id>|quote|generate|cancel <id>>
-  sub2 video <jobs|get <id>|poster <id>|download <id>|quote|generate>
+  sub2 video <jobs|get <id>|poster <id>|download <id>|quote|generate|create>
+  sub2 video <quote|generate|create> (--model ID --prompt TEXT --seconds N [--size WxH] | --file JSON)
+      [--first-frame IMAGE [--last-frame IMAGE]] [--ref-image IMAGE] [--ref-audio AUDIO] [--ref-video VIDEO]
+      Seedance 2.5 accepts files or public HTTP(S) URLs and can combine frames with references.
+      References repeat in order; --ref aliases --ref-image. Create aliases generate; both accept --quote-id ID.
   sub2 bgm <catalog|quote|generate|get <asset_id>|download <asset_id>>
   sub2 canvas <export|exports|export-get|export-download> <canvas_id>
   sub2 tts <quote|generate>

@@ -50,9 +50,17 @@ Use the local `sub2` binary to operate the user's Sub2 creative workspace from n
 
 5. **Quote, generate & download videos**:
    ```bash
-   sub2 video quote --model <video_model> --prompt "..." --seconds 5 --json
-   sub2 video generate --model <video_model> --prompt "..." --seconds 5 --wait --out ./clip_01.mp4 --json
+   sub2 video quote --model seedance-2.5 --prompt "Orbit the vase" --seconds 5 --size 1280x720 --ref-image ./vase.png --ref-audio ./beat.wav --ref-video ./motion.mp4 --json
+   sub2 video generate --model seedance-2.5 --prompt "Orbit the vase" --seconds 5 --size 1280x720 --ref-image ./vase.png --ref-audio ./beat.wav --ref-video ./motion.mp4 --quote-id <confirmed_pricing_revision> --wait --out ./clip_01.mp4 --json
+   sub2 video quote --model seedance-2.5-portrait --prompt "Slow pan" --seconds 30 --size 720x1280 --first-frame ./start.jpg --last-frame ./end.jpg --json
+   sub2 video quote --model seedance-2.5 --prompt "Match the movement" --seconds 8 --size 1280x720 --first-frame ./start.jpg --last-frame https://cdn.example.org/end.jpg --ref-image ./scene.png --ref-audio https://cdn.example.org/voice.wav --ref-video https://cdn.example.org/motion.mp4 --json
+   sub2 video create --model seedance-2.5 --prompt "Match the movement" --seconds 8 --size 1280x720 --first-frame ./start.jpg --last-frame https://cdn.example.org/end.jpg --ref-image ./scene.png --ref-audio https://cdn.example.org/voice.wav --ref-video https://cdn.example.org/motion.mp4 --quote-id <confirmed_pricing_revision> --json
    ```
+   Check `sub2 capabilities --json` for sizes, limits and delegation. `create` aliases `generate`. For `seedance-2.5` and `seedance-2.5-portrait` only: 5–30 whole seconds, up to 15,000 Unicode characters. Use text alone or combine one first frame (optional last frame) with up to 30 images, 10 audio clips and 10 videos. Repeat flags in reference order; `--ref` aliases `--ref-image`. Other models retain their own limits and do not mix frames with references. Portrait does not support 1080p.
+
+   All five CC media flags accept local files (PNG/JPEG/WebP, WAV/MP3, MP4/WebM; 8 MiB each) or public HTTP(S) URLs. Only inline inputs need private COS; remote URLs go directly to the provider. Keep the entire JSON under 24 MiB. For `--file payload.json`, use Studio fields with either `first_frame` / `last_frame` / `references` data URLs or `media: [{"type":"reference_video","url":"https://cdn.example.org/clip"}]` (never both). Typed roles: `first_frame`, `last_frame`, `reference_image`, `reference_voice` (alias `reference_audio`), `reference_video`. Only `reference_video` selects the video-reference price, regardless of the URL suffix.
+
+   Quote with the exact materials: a video reference changes pricing. `quote` and `generate --dry-run` do not create a job. After approval pass `pricing_revision` as `--quote-id`; if omitted, generate fetches the applicable quote automatically. On HTTP 409 check the original job, re-quote and obtain confirmation. Never replay an uncertain paid request.
 
 6. **Create and orchestrate creative canvases** (never triggers paid generation):
    ```bash

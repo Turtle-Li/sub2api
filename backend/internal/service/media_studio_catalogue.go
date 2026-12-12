@@ -66,6 +66,10 @@ type MediaStudioVideoOfficialPrice struct {
 }
 
 func videoStudioOfficialTier(model, size string) string {
+	if IsCCVideoModel(model) {
+		res, _ := ccCanvas(model, size)
+		return res
+	}
 	if IsGoodPutWanVideoModel(model) {
 		return goodPutWanVideoResolutionForModel(model, size)
 	}
@@ -115,6 +119,16 @@ func MediaStudioVideoAdminConfig(cfg *config.Config) MediaStudioAdminVideo {
 		}
 		unified := gateway.VideoStudioUnifiedGroupID
 		switch id {
+		case CCVideoModel, CCVideoPortraitModel:
+			model.GroupID = gateway.CCVideoGroupID
+			if unified > 0 {
+				model.GroupID = unified
+			}
+			model.DispatchEnabled = gateway.CCVideoEnabled && model.GroupID > 0
+			model.PriceTiers = nil
+			for _, sku := range ccSKUs[id] {
+				model.PriceTiers = append(model.PriceTiers, sku.Tier)
+			}
 		case MuseVideoModel:
 			model.GroupID = gateway.VideoStudioMuseGroupID
 			if unified > 0 {

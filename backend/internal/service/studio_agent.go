@@ -107,6 +107,9 @@ func eligibleStudioAgentChannel(cfg *config.Config, kind string, g *Group) bool 
 			pin := cfg.Gateway.VideoStudioMuseGroupID
 			return pin == g.ID || (pin == 0 && g.IsExclusive)
 		}
+		if IsCCVideoGroup(g) {
+			return configuredCCGroup(cfg, g) && cfg.Gateway.CCVideoEnabled
+		}
 		if IsGoodPutWanVideoGroup(g) {
 			return cfg.Gateway.GoodPutVideoWanEnabled && isConfiguredGoodPutWanVideoGroup(cfg, g)
 		}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { VideoModel } from '../api'
-import { videoQuoteAmount, videoQuoteComparison, videoQuoteUnitRate, type VideoOfficialPrice } from '../quote'
+import { videoQuoteAmount, videoQuoteComparison, videoQuoteId, videoQuoteUnitRate, type VideoOfficialPrice } from '../quote'
 
 const lowReference: VideoOfficialPrice = {
   amount: .3, currency: 'CNY', unit: 'second', source_name: '官方参考',
@@ -84,5 +84,69 @@ describe('video quotes for the exact request', () => {
     const unquotedWan: VideoModel = { ...wanModel, quotes: {}, size_quotes: {} }
     expect(videoQuoteAmount(unquotedWan, '1280x720', 5)).toBeNull()
     expect(videoQuoteComparison(unquotedWan, '1280x720', 5, 'text')).toBeNull()
+  })
+
+  it('switches CC Seedance 2.5 quotes and quote_id cleanly between no-video and reference-video variants without cross-fallback', () => {
+    const ccModel: VideoModel = {
+      id: 'seedance-2.5',
+      label: 'Seedance 2.5 满血',
+      provider: 'cc',
+      duration_mode: 'selectable',
+      billing_strategy: 'auto_optimal',
+      min_seconds: 5,
+      max_seconds: 30,
+      default_seconds: 5,
+      sizes: ['832x480', '1280x720', '1920x1080'],
+      supports_frames: true,
+      supports_seed: false,
+      max_references: 10,
+      reference_kinds: ['image', 'audio', 'video'],
+      currency: 'CNY',
+      quote_id: 'c'.repeat(64),
+      reference_video_quote_id: 'd'.repeat(64),
+      quotes: { 5: 3.5, 12: 8.4, 15: 8.8, 30: 8.8 },
+      size_quotes: {
+        '1280x720': { 5: 3.5, 12: 8.4, 15: 8.8, 30: 8.8 },
+        '832x480': { 5: 1.75, 30: 4.5 },
+      },
+      reference_video_size_quotes: {
+        '1280x720': { 5: 5.0, 10: 8.8, 30: 8.8 },
+      },
+    }
+
+    // No reference video -> uses size_quotes + quote_id, supports flat-cap pricing for longer clips
+    expect(videoQuoteId(ccModel, false)).toBe('c'.repeat(64))
+    expect(videoQuoteAmount(ccModel, '1280x720', 5, false)).toBe(3.5)
+    expect(videoQuoteAmount(ccModel, '1280x720', 15, false)).toBe(8.8)
+    expect(videoQuoteAmount(ccModel, '1280x720', 30, false)).toBe(8.8)
+    expect(videoQuoteUnitRate(ccModel, '1280x720', 5, false)).toBe(0.7)
+
+    // With reference video -> uses reference_video_size_quotes + reference_video_quote_id
+    expect(videoQuoteId(ccModel, true)).toBe('d'.repeat(64))
+    expect(videoQuoteAmount(ccModel, '1280x720', 5, true)).toBe(5.0)
+    expect(videoQuoteAmount(ccModel, '1280x720', 10, true)).toBe(8.8)
+
+    // Missing size in reference_video_size_quotes must NEVER fall back to size_quotes
+    expect(videoQuoteAmount(ccModel, '832x480', 5, true)).toBeNull()
+    expect(videoQuoteUnitRate(ccModel, '832x480', 5, true)).toBeNull()
+
+    // Missing reference_video_quote_id must NEVER fall back to quote_id
+    const missingRefId: VideoModel = { ...ccModel, reference_video_quote_id: '' }
+    expect(videoQuoteId(missingRefId, true)).toBe('')
+    expect(videoQuoteAmount(missingRefId, '1280x720', 5, true)).toBeNull()
+    expect(videoQuoteAmount(missingRefId, '1280x720', 5, false)).toBe(3.5)
+
+    // Portrait variant with reference video stays flat-capped via reference_video_size_quotes
+    const portrait: VideoModel = {
+      ...ccModel,
+      id: 'seedance-2.5-portrait',
+      label: 'Seedance 2.5 满血 · 真人优选',
+      sizes: ['832x480', '1280x720'],
+      reference_video_size_quotes: {
+        '1280x720': { 5: 9.8, 30: 9.8 },
+      },
+    }
+    expect(videoQuoteAmount(portrait, '1280x720', 5, true)).toBe(9.8)
+    expect(videoQuoteAmount(portrait, '1280x720', 30, true)).toBe(9.8)
   })
 })

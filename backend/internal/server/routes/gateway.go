@@ -180,6 +180,10 @@ func RegisterGatewayRoutes(
 	}
 	videoGenerationHandler := func(c *gin.Context) {
 		if key, ok := middleware.GetAPIKeyFromContext(c); ok && key != nil && key.Group != nil && key.Group.Platform == service.PlatformOpenAI {
+			if service.IsCCVideoGroup(key.Group) {
+				h.OpenAIGateway.CCVideoGeneration(c)
+				return
+			}
 			if service.IsUnifiedVideoGroup(key.Group) {
 				body, err := pkghttputil.ReadRequestBodyWithPrealloc(c.Request)
 				if err != nil {
@@ -189,6 +193,8 @@ func RegisterGatewayRoutes(
 				requestmodel.ResetRequestBody(c.Request, body)
 				model := strings.TrimSpace(requestmodel.FromBody(c.GetHeader("Content-Type"), body))
 				switch {
+				case service.IsCCVideoModel(model):
+					h.OpenAIGateway.CCVideoGeneration(c)
 				case model == service.KlingVideoModel:
 					h.OpenAIGateway.KlingVideoGeneration(c)
 				case service.IsGoodPutVideoModel(model):
@@ -235,6 +241,10 @@ func RegisterGatewayRoutes(
 			h.OpenAIGateway.WorkBuddyVideoStatus(c)
 			return
 		}
+		if getGroupPlatform(c) == service.PlatformOpenAI && service.IsCCVideoTaskID(c.Param("request_id")) {
+			h.OpenAIGateway.CCVideoStatus(c)
+			return
+		}
 		if getGroupPlatform(c) == service.PlatformOpenAI && service.IsHiAPIVideoTaskID(c.Param("request_id")) {
 			h.OpenAIGateway.HiAPIVideoStatus(c)
 			return
@@ -265,6 +275,10 @@ func RegisterGatewayRoutes(
 	videoContentHandler := func(c *gin.Context) {
 		if getGroupPlatform(c) == service.PlatformOpenAI && service.IsWorkBuddyVideoTaskID(c.Param("request_id")) {
 			h.OpenAIGateway.WorkBuddyVideoContent(c)
+			return
+		}
+		if getGroupPlatform(c) == service.PlatformOpenAI && service.IsCCVideoTaskID(c.Param("request_id")) {
+			h.OpenAIGateway.CCVideoContent(c)
 			return
 		}
 		if getGroupPlatform(c) == service.PlatformOpenAI && service.IsHiAPIVideoTaskID(c.Param("request_id")) {

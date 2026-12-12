@@ -56,6 +56,9 @@ func (h *OpenAIGatewayHandler) GrokVideoContent(c *gin.Context) {
 func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.GrokMediaEndpoint, requestID string) {
 	platform := service.PlatformGrok
 	noAccountCode, noAccountMessage := "grok_media_no_eligible_account", "No eligible Grok media accounts"
+	if endpoint == service.CCVideoCreate {
+		platform = service.PlatformOpenAI
+	}
 	if endpoint.IsSeedance() {
 		platform = service.PlatformOpenAI
 		noAccountCode, noAccountMessage = "seedance_no_eligible_account", "No eligible Seedance accounts"
@@ -142,9 +145,21 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 	var goodPutJob *service.DurableVideoJob
 	var workBuddyJob *service.DurableVideoJob
 	var workBuddyBody []byte
+	var ccRequest *service.CCVideoRequest
 	var hiAPIRequest *service.HiAPIVideoRequest
 	var hiAPIJob *service.DurableVideoJob
 	switch {
+	case endpoint == service.CCVideoCreate:
+		ccRequest, err = service.ParseCCVideoRequest(contentType, body)
+		if err != nil {
+			h.errorResponse(c, 400, "invalid_request_error", err.Error())
+			return
+		}
+		requestInfo = ccRequest.Info()
+		if !h.gatewayService.StudioModelGroup(apiKey.Group, requestInfo.Model) {
+			h.errorResponse(c, 403, "video_group_not_enabled", "CC video is not enabled for this group")
+			return
+		}
 	case endpoint == service.HiAPIVideoCreate:
 		hiAPIRequest, err = service.ParseHiAPIVideoRequest(contentType, body)
 		if err != nil {
@@ -394,6 +409,12 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		}
 	}
 
+	// CC reserves its exact (possibly per-request) permanent-wallet amount in SQL.
+	// Do not pass it to generic model remapping, failover or linear cost estimation.
+	if ccRequest != nil {
+		h.forwardCCVideo(c, apiKey, ccRequest)
+		return
+	}
 	// 余额模式在途预留（与计费同口径估算；计费任务扣减余额缓存后才释放）。
 	inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, grokMediaInflightEstimate(endpoint, routingModel, requestInfo, body))
 	if inflightErr != nil {
@@ -940,7 +961,7 @@ func grokMediaScheduleModel(account *service.Account, routingModel string, resul
 
 func isGrokVideoCreateEndpoint(endpoint service.GrokMediaEndpoint) bool {
 	switch endpoint {
-	case service.SeedanceEndpointCreate, service.MuseVideoCreate, service.GoodPutVideoCreate, service.KlingVideoCreate, service.GrokMediaEndpointVideosGenerations,
+	case service.CCVideoCreate, service.SeedanceEndpointCreate, service.MuseVideoCreate, service.GoodPutVideoCreate, service.KlingVideoCreate, service.GrokMediaEndpointVideosGenerations,
 		service.GrokMediaEndpointVideosEdits,
 		service.GrokMediaEndpointVideosExtensions:
 		return true

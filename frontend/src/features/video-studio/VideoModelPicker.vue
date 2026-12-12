@@ -173,8 +173,14 @@ import Icon from '@/components/icons/Icon.vue'
 import '@/styles/model-picker.css'
 import { getModelThemeMeta, resolveVideoModelTheme } from '@/features/studio-ui/modelThemes'
 import { mediaPriceBasis } from '@/utils/mediaPrice'
-import { videoDurationMode, videoModelDisplayName, type VideoModel, type VideoReferenceKind } from './api'
-import { isWanVideoModel, videoQuoteComparison, videoQuoteUnitRate } from './quote'
+import {
+  supportsCombinedVideoMaterials,
+  videoDurationMode,
+  videoModelDisplayName,
+  type VideoModel,
+  type VideoReferenceKind,
+} from './api'
+import { isAutoOptimalVideoModel, isCCVideoModel, isWanVideoModel, videoQuoteComparison, videoQuoteUnitRate } from './quote'
 
 const props = defineProps<{
   models: VideoModel[]
@@ -185,6 +191,7 @@ const props = defineProps<{
   selectedModelId?: string
   selectedSize?: string
   selectedSeconds?: number
+  hasReferenceVideo?: boolean
 }>()
 const resolvedQuoteState = computed<'verified' | 'pending' | 'unavailable'>(() =>
   props.quoteState ?? (props.quotesPending ? 'pending' : 'verified'),
@@ -407,6 +414,9 @@ function hasMultipleResolutionTiers(model: VideoModel): boolean {
 function optionDefaultSize(model: VideoModel): string {
   const sizes = model.sizes || []
   if (!sizes.length) return ''
+  if (isCCVideoModel(model)) {
+    return sizes.includes('1280x720') ? '1280x720' : sizes[0] || ''
+  }
   if (isWanVideoModel(model)) return sizes[0] || ''
   const official = model.official_prices
   if (official) {
@@ -418,7 +428,7 @@ function optionDefaultSize(model: VideoModel): string {
 
 function optionEffectiveSize(model: VideoModel): string {
   if (effectiveActiveModelId.value === model.id && props.selectedSize !== undefined) {
-    if (props.selectedSize === '') return ''
+    if (props.selectedSize === '') return isCCVideoModel(model) ? optionDefaultSize(model) : ''
     if (model.sizes?.includes(props.selectedSize)) return props.selectedSize
   }
   return optionDefaultSize(model)
@@ -430,18 +440,31 @@ function optionTierLabel(model: VideoModel): string {
   return size ? sizeTierLabel(size) : ''
 }
 
+function optionHasRefVideo(model: VideoModel): boolean {
+  return Boolean(effectiveActiveModelId.value === model.id && props.hasReferenceVideo)
+}
+
 function optionUnitRate(model: VideoModel): number | null {
   if (resolvedQuoteState.value !== 'verified') return null
   const size = optionEffectiveSize(model)
   const preferredSeconds = effectiveActiveModelId.value === model.id ? props.selectedSeconds : undefined
-  return videoQuoteUnitRate(model, size, preferredSeconds)
+  return videoQuoteUnitRate(model, size, preferredSeconds, optionHasRefVideo(model))
 }
 function optionUnitLabel(model: VideoModel) {
   return isAutomatic(model) ? '点/次' : '点/秒'
 }
 function optionComparison(model: VideoModel) {
   if (resolvedQuoteState.value !== 'verified' || isWanVideoModel(model)) return null
-  return videoQuoteComparison(model, optionEffectiveSize(model), model.default_seconds, model.supports_frames ? 'text' : 'references')
+  const preferredSeconds = effectiveActiveModelId.value === model.id && props.selectedSeconds
+    ? props.selectedSeconds
+    : model.default_seconds
+  return videoQuoteComparison(
+    model,
+    optionEffectiveSize(model),
+    preferredSeconds,
+    model.supports_frames ? 'text' : 'references',
+    optionHasRefVideo(model),
+  )
 }
 function optionDiscount(model: VideoModel) {
   return optionComparison(model)?.discount ?? ''
@@ -461,7 +484,9 @@ function optionPriceValue(model: VideoModel) {
   return pointsFormat.format(v)
 }
 function optionPriceMeta(model: VideoModel) {
-  return isAutomatic(model) ? '按次计费' : '按秒计费'
+  if (isAutomatic(model)) return '按次计费'
+  if (isAutoOptimalVideoModel(model)) return '自动择优'
+  return '按秒计费'
 }
 
 function optionCapabilitySummary(model: VideoModel) {
@@ -475,8 +500,12 @@ function optionCapabilitySummary(model: VideoModel) {
 
 function detailSubtitle(model: VideoModel) {
   const parts = [durationBadge(model)]
-  if (model.supports_frames) parts.push('支持首尾帧')
-  if (model.max_references > 0) parts.push(`最多 ${Math.min(10, model.max_references)} 个参考素材`)
+  if (supportsCombinedVideoMaterials(model)) {
+    parts.push('首尾帧 + 参考素材可同传')
+  } else {
+    if (model.supports_frames) parts.push('支持首尾帧')
+    if (model.max_references > 0) parts.push(`最多 ${Math.min(50, model.max_references)} 个参考素材`)
+  }
   if (model.supports_seed) parts.push('支持 Seed')
   return parts.join(' · ')
 }
@@ -499,6 +528,8 @@ function durationCapability(model: VideoModel) {
 
 function sizeCapability(model: VideoModel) {
   if (!model.sizes?.length) return '自动'
+  if (model.id === 'seedance-2.5') return '480P · 720P · 1080P（6 种画幅）'
+  if (model.id === 'seedance-2.5-portrait') return '480P · 720P（6 种画幅）'
   if (model.id === 'wan/wan3.0-video') return '480P · 720P · 1080P（多画幅）'
   if (model.id === 'kling-video-v3') return '720P（16:9 · 9:16 · 1:1）'
   if (model.id === 'minimax/h3' || model.id === 'minimax/h3-fast') return '720P（16:9 · 9:16 · 1:1 · 4:3 · 21:9）'
@@ -506,6 +537,12 @@ function sizeCapability(model: VideoModel) {
 }
 
 function materialCapability(model: VideoModel) {
+  if (supportsCombinedVideoMaterials(model)) {
+    const imgs = model.max_reference_images || 30
+    const audios = model.max_reference_audios || 10
+    const videos = model.max_reference_videos || 10
+    return `支持首尾帧与多模态参考同传（最多 ${imgs} 图 / ${audios} 音频 / ${videos} 视频）`
+  }
   const caps: string[] = []
   if (model.supports_frames) caps.push('首帧 / 尾帧（图片）')
   if (model.max_references > 0) {
@@ -536,6 +573,9 @@ function priceCapability(model: VideoModel) {
   const pts = `${pointsFormat.format(v)} ${optionUnitLabel(model)}`
   if (isAutomatic(model)) return `${pts}（按次计费，以成片为准）`
   const tier = optionTierLabel(model)
+  if (isAutoOptimalVideoModel(model)) {
+    return tier ? `折合 ${pts}（${tier}，按时长自动择优，按确认总价结算）` : `折合 ${pts}（按时长自动择优，按确认总价结算）`
+  }
   return tier ? `${pts}（${tier}，按核实秒数结算）` : `${pts}（按核实秒数结算）`
 }
 

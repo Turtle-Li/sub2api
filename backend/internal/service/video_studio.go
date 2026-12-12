@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // VideoStudioParameters contains submitted options, never prompt or media data.
@@ -136,6 +138,24 @@ type VideoStudioMuseOptions struct {
 
 const VideoStudioMaxReferences = 10
 
+const (
+	CCMaxReferenceImages = 30
+	CCMaxReferenceAudios = 10
+	CCMaxReferenceVideos = 10
+	CCMaxReferences      = CCMaxReferenceImages + CCMaxReferenceAudios + CCMaxReferenceVideos
+	CCMaxPromptChars     = 15000
+)
+
+func ValidVideoStudioPrompt(model, prompt string) bool {
+	if !utf8.ValidString(prompt) || strings.TrimSpace(prompt) == "" {
+		return false
+	}
+	if IsCCVideoModel(model) {
+		return len(prompt) <= utf8.UTFMax*CCMaxPromptChars && utf8.RuneCountInString(prompt) <= CCMaxPromptChars
+	}
+	return len(prompt) <= 8192
+}
+
 type VideoStudioDurationMode string
 
 const (
@@ -144,29 +164,37 @@ const (
 )
 
 type VideoStudioModel struct {
-	OfficialPrices       map[string]MediaStudioVideoOfficialPrice `json:"official_prices,omitempty"`
-	DurationMode         VideoStudioDurationMode                  `json:"duration_mode"`
-	ReferenceKinds       []string                                 `json:"reference_kinds"`
-	MuseOptions          *VideoStudioMuseOptions                  `json:"muse_options,omitempty"`
-	ID                   string                                   `json:"id"`
-	Label                string                                   `json:"label"`
-	Provider             string                                   `json:"provider"`
-	MinSeconds           int                                      `json:"min_seconds"`
-	MaxSeconds           int                                      `json:"max_seconds"`
-	DefaultSeconds       int                                      `json:"default_seconds"`
-	Sizes                []string                                 `json:"sizes"`
-	SupportsFrames       bool                                     `json:"supports_frames"`
-	SupportsSeed         bool                                     `json:"supports_seed"`
-	SupportsAudio        bool                                     `json:"supports_audio"`
-	SupportsWatermark    bool                                     `json:"supports_watermark"`
-	SupportsPromptExtend bool                                     `json:"supports_prompt_extend"`
-	MaxReferences        int                                      `json:"max_references"`
-	Quotes               map[int]float64                          `json:"quotes"`
-	SizeQuotes           map[string]map[int]float64               `json:"size_quotes,omitempty"`
-	Currency             string                                   `json:"currency"`
-	QuoteID              string                                   `json:"quote_id"`
-	KeyID                int64                                    `json:"-"`
-	GroupID              int64                                    `json:"-"`
+	ReferenceVideoSizeQuotes            map[string]map[int]float64               `json:"reference_video_size_quotes,omitempty"`
+	ReferenceVideoQuoteID               string                                   `json:"reference_video_quote_id,omitempty"`
+	BillingStrategy                     string                                   `json:"billing_strategy,omitempty"`
+	OfficialPrices                      map[string]MediaStudioVideoOfficialPrice `json:"official_prices,omitempty"`
+	DurationMode                        VideoStudioDurationMode                  `json:"duration_mode"`
+	ReferenceKinds                      []string                                 `json:"reference_kinds"`
+	MuseOptions                         *VideoStudioMuseOptions                  `json:"muse_options,omitempty"`
+	ID                                  string                                   `json:"id"`
+	Label                               string                                   `json:"label"`
+	Provider                            string                                   `json:"provider"`
+	MinSeconds                          int                                      `json:"min_seconds"`
+	MaxSeconds                          int                                      `json:"max_seconds"`
+	DefaultSeconds                      int                                      `json:"default_seconds"`
+	Sizes                               []string                                 `json:"sizes"`
+	SupportsFrames                      bool                                     `json:"supports_frames"`
+	SupportsCombinedFramesAndReferences bool                                     `json:"supports_combined_frames_and_references,omitempty"`
+	MaxReferenceImages                  int                                      `json:"max_reference_images,omitempty"`
+	MaxReferenceAudios                  int                                      `json:"max_reference_audios,omitempty"`
+	MaxReferenceVideos                  int                                      `json:"max_reference_videos,omitempty"`
+	MaxPromptChars                      int                                      `json:"max_prompt_chars,omitempty"`
+	SupportsSeed                        bool                                     `json:"supports_seed"`
+	SupportsAudio                       bool                                     `json:"supports_audio"`
+	SupportsWatermark                   bool                                     `json:"supports_watermark"`
+	SupportsPromptExtend                bool                                     `json:"supports_prompt_extend"`
+	MaxReferences                       int                                      `json:"max_references"`
+	Quotes                              map[int]float64                          `json:"quotes"`
+	SizeQuotes                          map[string]map[int]float64               `json:"size_quotes,omitempty"`
+	Currency                            string                                   `json:"currency"`
+	QuoteID                             string                                   `json:"quote_id"`
+	KeyID                               int64                                    `json:"-"`
+	GroupID                             int64                                    `json:"-"`
 }
 
 var videoStudioCatalogueModels = [...]string{
@@ -177,7 +205,7 @@ var videoStudioCatalogueModels = [...]string{
 	GoodPutWanVideoPrimeModel,
 	GoodPutWan27T2VModel,
 	GoodPutWan27I2VModel,
-	GoodPutWan27R2VModel,
+	GoodPutWan27R2VModel, CCVideoModel, CCVideoPortraitModel,
 }
 
 func isVideoStudioCatalogueModel(id string) bool {
@@ -187,6 +215,25 @@ func isVideoStudioCatalogueModel(id string) bool {
 func studioModel(id string) VideoStudioModel {
 	m := VideoStudioModel{ID: id, DurationMode: VideoStudioDurationSelectable, MaxReferences: VideoStudioMaxReferences, ReferenceKinds: []string{"image", "video", "audio"}, MaxSeconds: 15, DefaultSeconds: 5}
 	switch id {
+	case CCVideoModel, CCVideoPortraitModel:
+		m.Label = "Seedance 2.5 满血"
+		if id == CCVideoPortraitModel {
+			m.Label += " · 真人优选"
+		}
+		m.Provider = "cc"
+		m.MinSeconds = 5
+		m.MaxSeconds = 30
+		m.SupportsFrames = true
+		m.SupportsCombinedFramesAndReferences = true
+		m.MaxReferences = CCMaxReferences
+		m.MaxReferenceImages = CCMaxReferenceImages
+		m.MaxReferenceAudios = CCMaxReferenceAudios
+		m.MaxReferenceVideos = CCMaxReferenceVideos
+		m.MaxPromptChars = CCMaxPromptChars
+		m.ReferenceKinds = []string{"image", "audio", "video"}
+		for _, tier := range mediaStudioVideoOfficialTiers(id) {
+			m.Sizes = append(m.Sizes, ccSizes[tier]...)
+		}
 	case MuseVideoModel:
 		m.Provider = "muse"
 		m.ReferenceKinds = append(m.ReferenceKinds, "file")
@@ -287,6 +334,15 @@ func (s *OpenAIGatewayService) videoStudioModels(ctx context.Context, wallets []
 		for _, id := range videoStudioCatalogueModels {
 			if seen[id] || !s.StudioModelGroup(g, id) || (id == KlingVideoModel && !s.CanSubmitKlingVideo(g)) ||
 				(IsGoodPutWanVideoModel(id) && !s.CanSubmitGoodPutVideo(g)) {
+				continue
+			}
+			if IsCCVideoModel(id) {
+				t := ccPriceTable(g, id, w.factor, accountsByGroup[g.ID])
+				m := t.catalogue(k)
+				if len(m.Sizes) > 0 {
+					out = append(out, m)
+					seen[id] = true
+				}
 				continue
 			}
 			mapped := slices.ContainsFunc(accountsByGroup[g.ID], func(a VideoStudioCatalogueAccount) bool {

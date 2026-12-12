@@ -36,8 +36,8 @@ func (r *studioReferences) UnmarshalJSON(data []byte) error {
 		return errors.New("参考图须为数组")
 	}
 	for d.More() {
-		if len(*r) >= service.VideoStudioMaxReferences {
-			return errors.New("最多可使用十个参考素材")
+		if len(*r) >= service.CCMaxReferences {
+			return errors.New("参考素材数量超限")
 		}
 		var image string
 		if err := d.Decode(&image); err != nil {
@@ -53,42 +53,55 @@ func (r *studioReferences) UnmarshalJSON(data []byte) error {
 }
 
 type studioSubmission struct {
-	ID           string           `json:"request_id"`
-	Model        string           `json:"model"`
-	Quote        string           `json:"quote_id"`
-	Prompt       string           `json:"prompt"`
-	Seconds      int              `json:"seconds"`
-	Size         string           `json:"size,omitempty"`
-	Seed         *int64           `json:"seed,omitempty"`
-	First        string           `json:"first_frame,omitempty"`
-	Last         string           `json:"last_frame,omitempty"`
-	References   studioReferences `json:"references,omitempty"`
-	NativeSize   string           `json:"native_size,omitempty"`
-	Resolution   string           `json:"resolution,omitempty"`
-	Timeout      *int             `json:"timeout,omitempty"`
-	Extra        string           `json:"extra,omitempty"`
-	Audio        *bool            `json:"audio,omitempty"`
-	Watermark    *bool            `json:"watermark,omitempty"`
-	PromptExtend *bool            `json:"prompt_extend,omitempty"`
+	ID           string              `json:"request_id"`
+	Model        string              `json:"model"`
+	Quote        string              `json:"quote_id"`
+	Prompt       string              `json:"prompt"`
+	Seconds      int                 `json:"seconds"`
+	Size         string              `json:"size,omitempty"`
+	Seed         *int64              `json:"seed,omitempty"`
+	First        string              `json:"first_frame,omitempty"`
+	Last         string              `json:"last_frame,omitempty"`
+	References   studioReferences    `json:"references,omitempty"`
+	Media        service.CCMediaList `json:"media,omitempty"`
+	NativeSize   string              `json:"native_size,omitempty"`
+	Resolution   string              `json:"resolution,omitempty"`
+	Timeout      *int                `json:"timeout,omitempty"`
+	Extra        string              `json:"extra,omitempty"`
+	Audio        *bool               `json:"audio,omitempty"`
+	Watermark    *bool               `json:"watermark,omitempty"`
+	PromptExtend *bool               `json:"prompt_extend,omitempty"`
 }
 
 func (q studioSubmission) parameters() *service.VideoStudioParameters {
+	var kinds []string
+	for _, v := range q.References {
+		kinds = append(kinds, studioMediaKind(v))
+	}
+	for _, v := range q.Media {
+		switch v.Type {
+		case "first_frame":
+			q.First = v.URL
+		case "last_frame":
+			q.Last = v.URL
+		case "reference_voice", "reference_audio":
+			kinds = append(kinds, "audio")
+		default:
+			kinds = append(kinds, strings.TrimPrefix(v.Type, "reference_"))
+		}
+	}
 	mode := "text"
 	switch {
 	case q.Last != "":
 		mode = "first_last_frame"
 	case q.First != "":
 		mode = "first_frame"
-	case len(q.References) > 0:
+	case len(kinds) > 0:
 		mode = "references"
-	}
-	var kinds []string
-	for _, v := range q.References {
-		kinds = append(kinds, studioMediaKind(v))
 	}
 	p := &service.VideoStudioParameters{
 		MaterialMode:   mode,
-		ReferenceCount: len(q.References),
+		ReferenceCount: len(kinds),
 		ReferenceKinds: kinds,
 		Seed:           q.Seed,
 		NativeSize:     q.NativeSize,
@@ -117,6 +130,9 @@ func decodeStudioSubmission(raw []byte) (studioSubmission, error) {
 func decodeStudioSubmissionMode(raw []byte, quoteOnly bool) (studioSubmission, error) {
 	var q studioSubmission
 	bad := errors.New("视频请求字段无效或重复")
+	if len(raw) > VideoStudioBodyLimit {
+		return q, bad
+	}
 	if _, yes := requestmodel.ConflictingField("application/json", raw); yes {
 		return q, bad
 	}
@@ -135,6 +151,20 @@ func decodeStudioSubmissionMode(raw []byte, quoteOnly bool) (studioSubmission, e
 	if err := d.Decode(&input); err != nil || d.Decode(new(json.RawMessage)) != io.EOF {
 		return q, bad
 	}
+	if !service.IsCCVideoModel(q.Model) && (q.Media != nil || len(q.References) > service.VideoStudioMaxReferences) {
+		return q, bad
+	}
+	if q.Media != nil {
+		// Reject even empty legacy fields alongside typed media, before fingerprinting.
+		var legacy struct {
+			First      json.RawMessage `json:"first_frame"`
+			Last       json.RawMessage `json:"last_frame"`
+			References json.RawMessage `json:"references"`
+		}
+		if json.Unmarshal(raw, &legacy) != nil || legacy.First != nil || legacy.Last != nil || legacy.References != nil || q.Media.Validate() != nil {
+			return q, bad
+		}
+	}
 	q.Audio, q.Watermark, q.PromptExtend = input.Audio.value, input.Watermark.value, input.PromptExtend.value
 	// Normalize an absent Muse duration before fingerprinting. Explicit historical seconds
 	// keep the original fingerprint for receipt lookups; only new dispatches use today's catalogue.
@@ -144,7 +174,7 @@ func decodeStudioSubmissionMode(raw []byte, quoteOnly bool) (studioSubmission, e
 		return q, errors.New("时长字段无效：Muse 由渠道决定，其他模型须提交正整数秒数")
 	}
 	q.Prompt = strings.TrimSpace(q.Prompt)
-	if ((!quoteOnly || q.ID != "") && !validStudioID(q.ID)) || q.Prompt == "" || !utf8.ValidString(q.Prompt) || len(q.Prompt) > 8192 || ((!quoteOnly || q.Quote != "") && len(q.Quote) != 64) || (!service.IsStudioFrameVideoModel(q.Model) && q.Model != service.MuseVideoModel) {
+	if ((!quoteOnly || q.ID != "") && !validStudioID(q.ID)) || !service.ValidVideoStudioPrompt(q.Model, q.Prompt) || ((!quoteOnly || q.Quote != "") && len(q.Quote) != 64) || (!service.IsStudioFrameVideoModel(q.Model) && q.Model != service.MuseVideoModel) {
 		return q, errors.New("请检查模型、提示词或任务标识并刷新报价")
 	}
 	return q, nil
@@ -194,7 +224,11 @@ func (q studioSubmission) providerBody(ctx context.Context, m service.VideoStudi
 	if q.Model != m.ID || q.Seconds < m.MinSeconds || q.Seconds > m.MaxSeconds || (q.Size != "" && !slices.Contains(m.Sizes, q.Size)) {
 		return nil, errors.New("此模型不支持所选时长或画幅")
 	}
-	if len(q.References) > m.MaxReferences || q.Last != "" && q.First == "" || (q.First != "" || q.Last != "") && (!m.SupportsFrames || len(q.References) > 0) {
+	cc := service.IsCCVideoModel(q.Model)
+	if q.Media != nil && (!cc || q.First != "" || q.Last != "" || len(q.References) != 0) {
+		return nil, errors.New("media 仅适用于 CC 模型，且不可混用其他素材字段")
+	}
+	if len(q.References) > m.MaxReferences || q.Last != "" && q.First == "" || (q.First != "" || q.Last != "") && (!m.SupportsFrames || len(q.References) > 0 && !cc) {
 		return nil, errors.New("请使用首帧和可选尾帧，或单独使用参考素材；两种模式不能混用")
 	}
 	if err := service.ValidateGoodPutVideoIntent(q.Model, q.Size, int64(q.Seconds), q.First != "" || len(q.References) > 0); err != nil {
@@ -209,19 +243,24 @@ func (q studioSubmission) providerBody(ctx context.Context, m service.VideoStudi
 	if err := q.validateMuseOptions(m); err != nil {
 		return nil, err
 	}
-	for _, v := range q.References {
-		if err := validateStudioReference(ctx, v, m.ReferenceKinds); err != nil {
-			return nil, err
-		}
-	}
-	for _, v := range []string{q.First, q.Last} {
-		if v != "" {
-			if err := validateStudioImage(ctx, v); err != nil {
+	if !cc {
+		for _, v := range q.References {
+			if err := validateStudioReference(ctx, v, m.ReferenceKinds); err != nil {
 				return nil, err
+			}
+		}
+		for _, v := range []string{q.First, q.Last} {
+			if v != "" {
+				if err := validateStudioImage(ctx, v); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
 	body := map[string]any{"model": q.Model, "prompt": q.Prompt}
+	if cc {
+		body["quote_id"] = q.Quote
+	}
 	if q.Model == service.MuseVideoModel {
 		// Omit duration. Muse's adapter applies its own default; the wallet uses that same fixed basis.
 		if q.NativeSize != "" {
@@ -259,25 +298,36 @@ func (q studioSubmission) providerBody(ctx context.Context, m service.VideoStudi
 		if q.PromptExtend != nil {
 			body["prompt_extend"] = *q.PromptExtend
 		}
-		type media struct {
-			Type string `json:"type"`
-			URL  string `json:"url"`
-		}
-		var images []media
+		media := q.Media
 		if q.First != "" {
-			images = append(images, media{"first_frame", q.First})
+			media = append(media, service.CCVideoMedia{Type: "first_frame", URL: q.First})
 		}
 		if q.Last != "" {
-			images = append(images, media{"last_frame", q.Last})
+			media = append(media, service.CCVideoMedia{Type: "last_frame", URL: q.Last})
 		}
 		for _, v := range q.References {
-			images = append(images, media{"reference_" + studioMediaKind(v), v})
+			media = append(media, service.CCVideoMedia{Type: "reference_" + studioMediaKind(v), URL: v})
 		}
-		if len(images) > 0 {
-			body["media"] = images
+		if cc {
+			if q.Media == nil && media.Validate() != nil {
+				return nil, errors.New("请检查 CC 首尾帧与参考素材，最多 30 张参考图、10 个音频和 10 个视频")
+			}
+			for _, v := range media {
+				if strings.HasPrefix(v.URL, "data:image/") {
+					if err := validateStudioImage(ctx, v.URL); err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
+		if len(media) > 0 {
+			body["media"] = media
 		}
 	}
 	b, err := json.Marshal(body)
+	if cc && len(b) > VideoStudioBodyLimit {
+		return nil, errors.New("CC 视频请求不能超过 24 MiB")
+	}
 	if service.IsGoodPutVideoModel(q.Model) && len(b) > service.GoodPutVideoRequestMaxBytes {
 		if service.IsGoodPutWanVideoModel(q.Model) {
 			return nil, errors.New("万相视频的整个请求不能超过 8 MiB，请缩小图片")

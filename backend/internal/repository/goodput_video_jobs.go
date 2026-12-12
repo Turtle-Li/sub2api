@@ -16,6 +16,7 @@ var errInvalidBillableVideoDuration = errors.New("invalid billable video duratio
 type videoJobTable string
 
 const (
+	ccVideoTable         videoJobTable = "cc_video_jobs"
 	goodPutVideoTable    videoJobTable = "goodput_video_jobs"
 	hiAPIVideoTable      videoJobTable = "hiapi_video_jobs"
 	museStudioVideoTable videoJobTable = "muse_studio_video_jobs"
@@ -126,7 +127,7 @@ func (r videoJobLedger) ReserveVideoJob(ctx context.Context, job service.Durable
 		  AND (models_list_config->'models'=jsonb_build_array($2::text)
 		       OR (models_list_config->'models' ? $2::text
 		           AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(models_list_config->'models') AS m(val)
-		                           WHERE m.val NOT IN ('muse-video','minimax/h3','minimax/h3-fast','wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v','kling-video-v3')))))) FOR SHARE`, job.GroupID, job.Model).Scan(&exclusive); errors.Is(err, sql.ErrNoRows) {
+		                           WHERE m.val NOT IN ('seedance-2.5','seedance-2.5-portrait','muse-video','minimax/h3','minimax/h3-fast','wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v','kling-video-v3')))))) FOR SHARE`, job.GroupID, job.Model).Scan(&exclusive); errors.Is(err, sql.ErrNoRows) {
 		return service.ErrGoodPutVideoGroup
 	} else if err != nil {
 		return err
@@ -134,6 +135,11 @@ func (r videoJobLedger) ReserveVideoJob(ctx context.Context, job service.Durable
 	if !exclusive && (!publicEnabled || r.table == hiAPIVideoTable ||
 		(job.Model == service.KlingVideoModel && r.table != workBuddyVideoTable) || (service.IsGoodPutWanVideoModel(job.Model) && r.table != goodPutVideoTable)) {
 		return service.ErrGoodPutVideoGroup
+	}
+	if r.table == ccVideoTable {
+		if err := verifyCCReservation(ctx, tx, job); err != nil {
+			return err
+		}
 	}
 	if err := rejectTeamPrincipalTx(ctx, tx, job.UserID); err != nil {
 		return err
@@ -167,6 +173,16 @@ func (r videoJobLedger) ReserveVideoJob(ctx context.Context, job service.Durable
 		insert += ",relay_origin"
 		values += ",$18"
 		args = append(args, job.RelayOrigin)
+	}
+	if r.table == ccVideoTable {
+		p := job.CCPlan
+		material := "nv"
+		if p.HasReferenceVideo {
+			material = "av"
+		}
+		insert += ",public_id,upstream_model,billing_unit,billing_quantity,unit_price,quote_id,route_revision,price_revision,aspect_ratio,material_class,origin,input_count,cleanup_at"
+		values += ",$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,NOW()+INTERVAL '2 hours'"
+		args = append(args, job.PublicID, p.UpstreamModel, p.BillingUnit, p.BillingQuantity, p.UnitPrice, job.CCQuoteID, p.RouteRevision, p.PriceRevision, p.Ratio, material, job.RelayOrigin, job.CCInputCount)
 	}
 	if job.EntryGroupID != nil {
 		insert += ",entry_group_id"
@@ -213,7 +229,8 @@ func (r videoJobLedger) checkBearerReservation(ctx context.Context, tx *sql.Tx, 
 			AND NOT ($2 AND state='review' AND review_reason='completed_usage_unverified')
 		UNION ALL SELECT 1 FROM workbuddy_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')
 			AND NOT ($2 AND state='review' AND review_reason='completed_usage_unverified')
-		UNION ALL SELECT 1 FROM hiapi_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review'))`, job.APIKeyID, meteredVideo).Scan(&pending); err != nil {
+		UNION ALL SELECT 1 FROM cc_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')
+ UNION ALL SELECT 1 FROM hiapi_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review'))`, job.APIKeyID, meteredVideo).Scan(&pending); err != nil {
 		return err
 	}
 	if pending {
@@ -234,6 +251,9 @@ func (r videoJobLedger) AttachVideoReceipt(ctx context.Context, id, publicID, na
 	query := `UPDATE ` + string(r.table) + ` SET public_id=$2,native_id=$3,
  state=CASE WHEN native_id IS NULL THEN 'pending' ELSE state END, next_poll_at=CASE WHEN native_id IS NULL THEN NOW() ELSE next_poll_at END
  WHERE id=$1 AND ((native_id IS NULL AND state IN ('submitting','review')) OR (public_id=$2 AND native_id=$3))`
+	if r.table == ccVideoTable {
+		query = `UPDATE cc_video_jobs SET native_id=$3,state='pending',next_poll_at=clock_timestamp()+INTERVAL '20 seconds' WHERE id=$1 AND public_id=$2 AND native_id IS NULL AND state='submitting'`
+	}
 	if r.table == hiAPIVideoTable {
 		query += " RETURNING id"
 	} else {
@@ -249,6 +269,9 @@ const durableVideoJobColumns = `id,COALESCE(public_id,''),COALESCE(native_id,'')
 	account_quota_weekly,account_request_count,created_at,resolution,state,entry_group_id`
 
 func (r videoJobLedger) jobColumns() string {
+	if r.table == ccVideoTable {
+		return durableVideoJobColumns + `,0,false,COALESCE(studio_request_id::text,''),origin,review_reason,upstream_model,billing_unit,billing_quantity,unit_price,quote_id,route_revision,price_revision,aspect_ratio,material_class='av',input_count,COALESCE(delivery_type,'')`
+	}
 	if r.table == goodPutVideoTable {
 		return durableVideoJobColumns + `,COALESCE(billed_seconds,0),content_failure_at IS NOT NULL,COALESCE(studio_request_id::text,''),'',review_reason`
 	}
@@ -261,11 +284,24 @@ func (r videoJobLedger) jobColumns() string {
 	return durableVideoJobColumns + `,0,false,'','',''`
 }
 
-func scanDurableVideoJob(row *sql.Row) (*service.DurableVideoJob, error) {
+func (r videoJobLedger) scanJob(row *sql.Row) (*service.DurableVideoJob, error) {
 	var job service.DurableVideoJob
-	err := row.Scan(&job.ID, &job.PublicID, &job.NativeID, &job.UserID, &job.APIKeyID, &job.GroupID, &job.AccountID,
+	cols := []any{&job.ID, &job.PublicID, &job.NativeID, &job.UserID, &job.APIKeyID, &job.GroupID, &job.AccountID,
 		&job.Model, &job.Seconds, &job.HoldAmount, &job.ReferenceAmount, &job.Multiplier, &job.Currency, &job.AccountRate, &job.AccountQuotaCost,
-		&job.AccountQuotaDaily, &job.AccountQuotaWeekly, &job.AccountRequestCount, &job.CreatedAt, &job.Resolution, &job.State, &job.EntryGroupID, &job.BilledSeconds, &job.ContentFailed, &job.StudioRequestID, &job.RelayOrigin, &job.ReviewReason)
+		&job.AccountQuotaDaily, &job.AccountQuotaWeekly, &job.AccountRequestCount, &job.CreatedAt, &job.Resolution, &job.State, &job.EntryGroupID, &job.BilledSeconds, &job.ContentFailed, &job.StudioRequestID, &job.RelayOrigin, &job.ReviewReason}
+	p := &job.CCPlan
+	if r.table == ccVideoTable {
+		cols = append(cols, &p.UpstreamModel, &p.BillingUnit, &p.BillingQuantity, &p.UnitPrice, &job.CCQuoteID, &p.RouteRevision, &p.PriceRevision, &p.Ratio, &p.HasReferenceVideo, &job.CCInputCount, &job.CCDeliveryType)
+	}
+	err := row.Scan(cols...)
+	if r.table == ccVideoTable {
+		p.AccountID = job.AccountID
+		p.LogicalModel = job.Model
+		p.FinalAmount = job.HoldAmount
+		p.Currency = job.Currency
+		p.Seconds = job.Seconds
+		p.Resolution = job.Resolution
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -276,11 +312,14 @@ func scanDurableVideoJob(row *sql.Row) (*service.DurableVideoJob, error) {
 }
 
 func (r videoJobLedger) FindVideoJob(ctx context.Context, publicID string, userID, keyID, groupID int64) (*service.DurableVideoJob, error) {
-	return scanDurableVideoJob(r.db.QueryRowContext(ctx, `SELECT `+r.jobColumns()+` FROM `+string(r.table)+`
+	return r.scanJob(r.db.QueryRowContext(ctx, `SELECT `+r.jobColumns()+` FROM `+string(r.table)+`
 		WHERE public_id=$1 AND user_id=$2 AND api_key_id=$3 AND group_id=$4 AND entry_group_id IS NOT DISTINCT FROM $5::bigint AND created_at > NOW() - INTERVAL '24 hours'`, publicID, userID, keyID, groupID, service.BundleEntryGroupID(ctx)))
 }
 
 func (r videoJobLedger) ClaimVideoJob(ctx context.Context) (*service.DurableVideoJob, error) {
+	if r.table == ccVideoTable {
+		return r.claimCC(ctx)
+	}
 	if r.table == goodPutVideoTable || r.table == workBuddyVideoTable {
 		// Legacy review rows with a receipt can be checked again, but not
 		// submissions with no receipt nor receipts outside the read window.
@@ -288,7 +327,7 @@ func (r videoJobLedger) ClaimVideoJob(ctx context.Context) (*service.DurableVide
 		if r.table == workBuddyVideoTable {
 			window = `INTERVAL '12 hours'`
 		}
-		return scanDurableVideoJob(r.db.QueryRowContext(ctx, `UPDATE `+string(r.table)+`
+		return r.scanJob(r.db.QueryRowContext(ctx, `UPDATE `+string(r.table)+`
 			SET next_poll_at=NOW()+CASE WHEN state='review' THEN INTERVAL '5 minutes' ELSE INTERVAL '20 seconds' END,
 				state=CASE WHEN state='submitting' THEN 'review' ELSE state END
 			WHERE id=(SELECT id FROM `+string(r.table)+` WHERE next_poll_at <= NOW()
@@ -296,7 +335,7 @@ func (r videoJobLedger) ClaimVideoJob(ctx context.Context) (*service.DurableVide
 					AND review_reason IN ('','completed_usage_unverified') AND created_at > NOW()-`+window+`))
 				ORDER BY next_poll_at,id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING `+r.jobColumns()))
 	}
-	return scanDurableVideoJob(r.db.QueryRowContext(ctx, `UPDATE `+string(r.table)+` SET next_poll_at=NOW()+INTERVAL '20 seconds',
+	return r.scanJob(r.db.QueryRowContext(ctx, `UPDATE `+string(r.table)+` SET next_poll_at=NOW()+INTERVAL '20 seconds',
 		state=CASE WHEN state='submitting' THEN 'review' ELSE state END
 		WHERE id=(SELECT id FROM `+string(r.table)+` WHERE state IN ('submitting','pending') AND next_poll_at <= NOW()
 		ORDER BY next_poll_at,id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING `+r.jobColumns()))
@@ -337,6 +376,9 @@ func (r videoJobLedger) transitionVideoJob(ctx context.Context, id, state string
 	defer func() { _ = tx.Rollback() }()
 	query := `UPDATE ` + string(r.table) + ` SET state=$2 WHERE id=$1 AND (state='pending' OR (state='submitting' AND $2='failed'))`
 	args := []any{id, state}
+	if r.table == ccVideoTable && state == "review" {
+		query = `UPDATE cc_video_jobs SET state=$2,review_reason=CASE WHEN native_id IS NULL THEN 'submission_unconfirmed' ELSE 'receipt_unconfirmed' END WHERE id=$1 AND state IN ('submitting','pending')`
+	}
 	if r.table == goodPutVideoTable {
 		// Preserve a review incident for Ops even if reconciliation wins the race
 		// with the next notification cycle (including rows from the old binary).
@@ -367,9 +409,14 @@ func (r videoJobLedger) transitionVideoJob(ctx context.Context, id, state string
 			args = append(args, billedSeconds)
 		}
 	}
-	job, err := scanDurableVideoJob(tx.QueryRowContext(ctx, query+` RETURNING `+r.jobColumns(), args...))
+	job, err := r.scanJob(tx.QueryRowContext(ctx, query+` RETURNING `+r.jobColumns(), args...))
 	if err != nil || job == nil {
 		return false, err
+	}
+	if state == "review" && r.table == ccVideoTable && job.APIKeyID == 0 {
+		if _, err := tx.ExecContext(ctx, `UPDATE video_studio_jobs SET state='uncertain',billing_review=true,receipt=$3 WHERE user_id=$1 AND id=$2 AND api_key_id=0 AND state IN ('submitting','queued','running','uncertain')`, job.UserID, job.StudioRequestID, job.PublicID); err != nil {
+			return false, err
+		}
 	}
 	if state != "review" {
 		if err := r.applyVideoJobSettlement(ctx, tx, *job, !forFallback); err != nil {
@@ -385,7 +432,7 @@ func (r videoJobLedger) transitionVideoJob(ctx context.Context, id, state string
 // The caller has already claimed the job's terminal transition in this transaction.
 func (r videoJobLedger) applyVideoJobSettlement(ctx context.Context, tx *sql.Tx, job service.DurableVideoJob, updateStudio bool) error {
 	settlement := job
-	if job.BilledSeconds > 0 {
+	if r.table != ccVideoTable && job.BilledSeconds > 0 {
 		// Scale only the submitted snapshot, with the ledger's numeric precision.
 		if err := tx.QueryRowContext(ctx, `SELECT round(hold_amount*billed_seconds/seconds,8),
 			round(reference_amount*billed_seconds/seconds,8),round(account_quota_cost*billed_seconds/seconds,8)
@@ -420,7 +467,7 @@ func (r videoJobLedger) applyVideoJobSettlement(ctx context.Context, tx *sql.Tx,
 // The user row is already locked. A wallet slot is unique only within (user,group),
 // never a shared per-key quota. Recheck the live entitlement in the hold transaction.
 func (r videoJobLedger) checkStudioReservation(ctx context.Context, tx *sql.Tx, job service.DurableVideoJob) error {
-	allowedLane := (r.table == museStudioVideoTable && job.Model == service.MuseVideoModel) ||
+	allowedLane := (r.table == ccVideoTable && service.IsCCVideoModel(job.Model)) || (r.table == museStudioVideoTable && job.Model == service.MuseVideoModel) ||
 		(r.table == goodPutVideoTable && service.IsGoodPutVideoModel(job.Model)) ||
 		(r.table == workBuddyVideoTable && (job.Model == service.GoodPutH3Model || job.Model == service.KlingVideoModel))
 	if !allowedLane {
@@ -429,7 +476,7 @@ func (r videoJobLedger) checkStudioReservation(ctx context.Context, tx *sql.Tx, 
 	var allowed bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM groups g JOIN users u ON u.id=$1 WHERE g.id=$2 AND g.deleted_at IS NULL AND g.status='active' AND g.subscription_type='standard' AND g.platform='openai' AND g.allow_image_generation AND COALESCE((g.models_list_config->>'enabled')::boolean,false) AND (g.models_list_config->'models') ? $3
 		 AND (NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(g.models_list_config->'models') AS model_id WHERE NOT (CASE WHEN $3='muse-video' THEN model_id IN ('muse-video','muse-image','muse-spark') WHEN $3='kling-video-v3' THEN model_id=$3 WHEN $3 IN ('wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v') THEN model_id IN ('wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v') ELSE model_id IN ('minimax/h3','minimax/h3-fast') END))
-		      OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(g.models_list_config->'models') AS model_id WHERE model_id NOT IN ('muse-video','minimax/h3','minimax/h3-fast','kling-video-v3','wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v')))
+		      OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(g.models_list_config->'models') AS model_id WHERE model_id NOT IN ('seedance-2.5','seedance-2.5-portrait','muse-video','minimax/h3','minimax/h3-fast','kling-video-v3','wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v')))
 		 AND ((NOT g.is_exclusive OR $4) AND NOT u.restrict_public_groups OR EXISTS(SELECT 1 FROM user_allowed_groups a WHERE a.user_id=u.id AND a.group_id=g.id)))`, job.UserID, job.GroupID, job.Model, job.StudioGroupShared).Scan(&allowed)
 	if err != nil {
 		return err
@@ -492,6 +539,9 @@ func (r videoJobLedger) recordVideoSettlement(ctx context.Context, tx *sql.Tx, j
 		RateMultiplier: job.Multiplier, AccountRateMultiplier: &job.AccountRate, BillingType: service.BillingTypeBalance, BillingMode: &mode,
 		RequestType: service.RequestTypeSync, VideoCount: 1, VideoResolution: &job.Resolution, VideoDurationSeconds: &job.Seconds,
 		InboundEndpoint: &inbound, UpstreamEndpoint: &upstream, MediaType: &media}
+	if r.table == ccVideoTable {
+		log.UpstreamModel = &job.CCPlan.UpstreamModel
+	}
 	inserted, err := (&usageLogRepository{}).createSingle(ctx, tx, log)
 	if err == nil && !inserted {
 		return errors.New("video usage row already exists before settlement")

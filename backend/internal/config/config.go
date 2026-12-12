@@ -1313,6 +1313,8 @@ type GatewayConfig struct {
 	CanvasExport                     CanvasExportConfig `mapstructure:"canvas_export"`
 	PlaygroundEnabled                bool               `mapstructure:"playground_enabled"`
 	GoodPutVideoPublicGroupID        int64              `mapstructure:"goodput_video_public_group_id"`
+	CCVideoEnabled                   bool               `mapstructure:"cc_video_enabled"`
+	CCVideoGroupID                   int64              `mapstructure:"cc_video_group_id"`
 	GoodPutVideoWanGroupID           int64              `mapstructure:"goodput_video_wan_group_id"`
 	GoodPutVideoWanEnabled           bool               `mapstructure:"goodput_video_wan_enabled"`
 	WorkBuddyVideoBaseURL            string             `mapstructure:"workbuddy_video_base_url"`
@@ -2543,6 +2545,8 @@ func setDefaults() {
 	viper.SetDefault("gateway.workbuddy_video_kling_enabled", true)
 	viper.SetDefault("gateway.video_studio_share_configured_groups", false)
 	viper.SetDefault("gateway.goodput_video_public_group_id", 0)
+	viper.SetDefault("gateway.cc_video_enabled", false)
+	viper.SetDefault("gateway.cc_video_group_id", 0)
 	viper.SetDefault("gateway.goodput_video_wan_group_id", 0)
 	viper.SetDefault("gateway.goodput_video_wan_enabled", false)
 	viper.SetDefault("gateway.min_output_tokens", 128)
@@ -3409,6 +3413,9 @@ func (c *Config) Validate() error {
 	}
 	if id := c.Gateway.VideoStudioKlingGroupID; id > 0 && (id == c.Gateway.VideoStudioMuseGroupID || id == c.Gateway.GoodPutVideoPublicGroupID) {
 		return fmt.Errorf("video studio providers must use different dedicated groups")
+	}
+	if c.Gateway.CCVideoGroupID < 0 || (c.Gateway.CCVideoEnabled && c.Gateway.CCVideoGroupID == 0 && c.Gateway.VideoStudioUnifiedGroupID == 0) {
+		return fmt.Errorf("CC video requires a configured video group")
 	}
 	if id := c.Gateway.GoodPutVideoWanGroupID; id < 0 || (c.Gateway.GoodPutVideoWanEnabled && id == 0) {
 		return fmt.Errorf("goodput_video_wan_group_id must identify a dedicated group when Wan is enabled")

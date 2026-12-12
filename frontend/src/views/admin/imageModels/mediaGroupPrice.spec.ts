@@ -70,4 +70,63 @@ describe('media group price changes', () => {
     expect(readMediaGroupPrice({ ...group, model_pricing: [{ ...card, models: ['minimax/*'] }] }, h3).editable).toBe(false)
     expect(readMediaGroupPrice({ ...group, model_pricing: [{ ...card, intervals: [interval, interval].map(i => ({ ...i, tier_label: '720p' })) }] }, h3).editable).toBe(false)
   })
+
+  it('defaults new CC Seedance 2.5 cards to CNY, rejects USD CC cards, and keeps multi-tier intervals isolated', () => {
+    const ccTarget: MediaPriceTarget = {
+      kind: 'video',
+      id: 'seedance-2.5',
+      groupId: 50,
+      storage: 'model_pricing',
+      tiers: ['480p:nv:second', '480p:av:second', '480p:all:request', '720p:nv:second', '720p:all:request'],
+    }
+    const emptyGroup = { id: 50, platform: 'openai', updated_at: timestamp, model_pricing: [] }
+    const fresh = editable(readMediaGroupPrice(emptyGroup, ccTarget))
+    expect(fresh.currency).toBe('CNY')
+    expect(fresh.values).toEqual({
+      '480p:nv:second': null,
+      '480p:av:second': null,
+      '480p:all:request': null,
+      '720p:nv:second': null,
+      '720p:all:request': null,
+    })
+
+    const update = fresh.buildUpdate({ '720p:nv:second': 0.7, '720p:all:request': 8.8 })
+    expect(update).toEqual({
+      expected_updated_at: timestamp,
+      model_pricing: [
+        expect.objectContaining({
+          models: ['seedance-2.5'],
+          billing_mode: 'video',
+          currency: 'CNY',
+          per_request_price: null,
+          intervals: [
+            expect.objectContaining({ tier_label: '720p:nv:second', per_request_price: 0.7 }),
+            expect.objectContaining({ tier_label: '720p:all:request', per_request_price: 8.8 }),
+          ],
+        }),
+      ],
+    })
+
+    // Non-CNY CC video card must be blocked so admin edits cannot be ignored by backend CNY pricing gate
+    const usdCard: ChannelModelPricing = {
+      ...card,
+      models: ['seedance-2.5'],
+      billing_mode: 'video',
+      currency: 'USD',
+    }
+    expect(readMediaGroupPrice({ ...emptyGroup, model_pricing: [usdCard] }, ccTarget).editable).toBe(false)
+
+    // Card-level per_request_price must never leak onto missing CC multi-unit tiers
+    const cnyCardWithFallback: ChannelModelPricing = {
+      ...card,
+      models: ['seedance-2.5'],
+      billing_mode: 'video',
+      currency: 'CNY',
+      per_request_price: 9.9,
+      intervals: [{ ...interval, tier_label: '720p:nv:second', per_request_price: 0.7 }],
+    }
+    const existing = editable(readMediaGroupPrice({ ...emptyGroup, model_pricing: [cnyCardWithFallback] }, ccTarget))
+    expect(existing.values['720p:nv:second']).toBe(0.7)
+    expect(existing.values['720p:all:request']).toBeNull()
+  })
 })

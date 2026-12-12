@@ -115,6 +115,10 @@ beforeEach(() => {
     showModal: { configurable: true, value: modalShow },
     close: { configurable: true, value: modalClose },
   })
+  Object.defineProperties(URL, {
+    createObjectURL: { configurable: true, value: vi.fn(() => 'blob:mock-preview') },
+    revokeObjectURL: { configurable: true, value: vi.fn() },
+  })
   modalShow.mockImplementation(function () { this.setAttribute('open', '') })
   modalClose.mockImplementation(function () { this.removeAttribute('open'); this.dispatchEvent(new Event('close')) })
   sources.pendingImage.mockReturnValue(null)
@@ -229,6 +233,64 @@ describe('video-studio catalogueCache safety bounds', () => {
 
     clearCachedVideoModels()
     expect(readCachedVideoModels(22)).toBeUndefined()
+  })
+
+  it('retains CC Seedance 2.5 display metadata and billing_strategy while stripping reference_video quote fields', () => {
+    const cc: VideoModel = {
+      id: 'seedance-2.5',
+      label: 'Seedance 2.5 满血',
+      provider: 'cc',
+      duration_mode: 'selectable',
+      billing_strategy: 'auto_optimal',
+      min_seconds: 5,
+      max_seconds: 30,
+      default_seconds: 5,
+      sizes: ['832x480', '1280x720', '1920x1080'],
+      supports_frames: true,
+      supports_combined_frames_and_references: true,
+      supports_seed: false,
+      max_references: 50,
+      max_reference_images: 30,
+      max_reference_audios: 10,
+      max_reference_videos: 10,
+      max_prompt_chars: 15000,
+      reference_kinds: ['image', 'audio', 'video'],
+      quotes: { 5: 3.5 },
+      size_quotes: { '1280x720': { 5: 3.5, 20: 8.8 } },
+      reference_video_size_quotes: { '1280x720': { 5: 5.0, 20: 8.8 } },
+      currency: 'CNY',
+      quote_id: 'c'.repeat(64),
+      reference_video_quote_id: 'd'.repeat(64),
+    }
+
+    writeCachedVideoModels(11, [cc])
+    const raw = sessionStorage.getItem('video-studio:directory:v1:11')
+    expect(raw).toBeTruthy()
+    expect(raw).not.toContain(cc.quote_id)
+    expect(raw).not.toContain(cc.reference_video_quote_id!)
+    expect(raw).not.toContain('reference_video_size_quotes')
+    expect(raw).not.toContain('reference_video_quote_id')
+
+    const restored = readCachedVideoModels(11)
+    expect(restored).toHaveLength(1)
+    expect(restored![0]).toMatchObject({
+      id: 'seedance-2.5',
+      provider: 'cc',
+      billing_strategy: 'auto_optimal',
+      supports_combined_frames_and_references: true,
+      max_references: 50,
+      max_reference_images: 30,
+      max_reference_audios: 10,
+      max_reference_videos: 10,
+      max_prompt_chars: 15000,
+      quote_id: '',
+      quotes: {},
+    })
+    const record = restored![0] as unknown as Record<string, unknown>
+    expect('reference_video_size_quotes' in record).toBe(false)
+    expect('reference_video_quote_id' in record).toBe(false)
+    expect(videoQuoteAmount(restored![0], '1280x720', 5, false)).toBeNull()
+    expect(videoQuoteAmount(restored![0], '1280x720', 5, true)).toBeNull()
   })
 })
 
@@ -619,5 +681,167 @@ describe('VideoComposer warm-open catalogue and authority separation', () => {
     await nextTick()
     expect(document.body.querySelector('.mp-detail-popover')?.textContent).toContain('暂时无法核对报价')
     expect(document.body.querySelector('.mp-detail-popover')?.textContent).not.toMatch(/0\.67|0\.60|¥|官网参考/)
+  })
+
+  it('switches CC Seedance 2.5 quote and submitted quote_id when attaching a reference video and strips reference_video quotes on 5xx', async () => {
+    const ccModel: VideoModel = {
+      id: 'seedance-2.5',
+      label: 'Seedance 2.5 满血',
+      provider: 'cc',
+      duration_mode: 'selectable',
+      billing_strategy: 'auto_optimal',
+      min_seconds: 5,
+      max_seconds: 30,
+      default_seconds: 5,
+      sizes: ['832x480', '1280x720', '1920x1080'],
+      supports_frames: true,
+      supports_combined_frames_and_references: true,
+      supports_seed: false,
+      max_references: 50,
+      max_reference_images: 30,
+      max_reference_audios: 10,
+      max_reference_videos: 10,
+      max_prompt_chars: 15000,
+      reference_kinds: ['image', 'audio', 'video'],
+      quotes: { 5: 3.5, 20: 8.8 },
+      size_quotes: {
+        '832x480': { 5: 1.75, 20: 4.5 },
+        '1280x720': { 5: 3.5, 20: 8.8 },
+        '1920x1080': { 5: 7.0, 20: 15.0 },
+      },
+      reference_video_size_quotes: {
+        '832x480': { 5: 2.5, 20: 4.5 },
+        '1280x720': { 5: 5.0, 20: 8.8 },
+        '1920x1080': { 5: 7.0, 20: 15.0 },
+      },
+      currency: 'CNY',
+      quote_id: 'c'.repeat(64),
+      reference_video_quote_id: 'd'.repeat(64),
+    }
+
+    video.models.mockResolvedValue({ enabled: true, items: [ccModel] })
+    mountPage()
+    await flushPromises()
+
+    // Defaults to 1280x720 (not 832x480) and shows no-video quote (3.5 点)
+    expect(current!.get('[aria-label="选择视频模型"]').text()).toContain('Seedance 2.5 满血')
+    expect(current!.get('.vs-price strong').text()).toBe('3.5 点')
+
+    // Upload a reference video via the quick reference-video file input
+    const videoFile = new File(
+      [new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0, 0, 0, 1])],
+      'ref.mp4',
+      { type: 'video/mp4' },
+    )
+    const refInput = current!.get('input[aria-label="上传参考视频"]')
+    Object.defineProperty(refInput.element, 'files', { configurable: true, value: [videoFile] })
+    await refInput.trigger('change')
+    await vi.waitFor(() => expect(current!.get('.vs-price strong').text()).toBe('5 点'))
+
+    // Submit sends reference_video_quote_id as quote_id
+    await current!.get('textarea').setValue('参考视频镜头节奏生成城市穿梭画面')
+    await current!.get('.vs-form').trigger('submit')
+    await vi.waitFor(() => expect(video.create).toHaveBeenCalledTimes(1))
+
+    expect(video.create.mock.calls[0][0]).toMatchObject({
+      model: 'seedance-2.5',
+      size: '1280x720',
+      seconds: 5,
+      quote_id: ccModel.reference_video_quote_id,
+    })
+  })
+
+  it('supports combined first_frame + reference audio + reference video and 10,000-char Chinese prompts on CC Seedance 2.5', async () => {
+    const ccModel: VideoModel = {
+      id: 'seedance-2.5',
+      label: 'Seedance 2.5 满血',
+      provider: 'cc',
+      duration_mode: 'selectable',
+      billing_strategy: 'auto_optimal',
+      min_seconds: 5,
+      max_seconds: 30,
+      default_seconds: 5,
+      sizes: ['832x480', '1280x720', '1920x1080'],
+      supports_frames: true,
+      supports_combined_frames_and_references: true,
+      supports_seed: false,
+      max_references: 50,
+      max_reference_images: 30,
+      max_reference_audios: 10,
+      max_reference_videos: 10,
+      max_prompt_chars: 15000,
+      reference_kinds: ['image', 'audio', 'video'],
+      quotes: { 5: 1.9 },
+      size_quotes: { '1280x720': { 5: 1.9 } },
+      reference_video_size_quotes: { '1280x720': { 5: 2.3 } },
+      currency: 'CNY',
+      quote_id: 'c'.repeat(64),
+      reference_video_quote_id: 'd'.repeat(64),
+    }
+
+    video.models.mockResolvedValue({ enabled: true, items: [ccModel] })
+    mountPage()
+    await flushPromises()
+
+    // Both frame section and reference section are visible simultaneously
+    expect(current!.find('[data-testid="vs-combined-frames"]').exists()).toBe(true)
+    expect(current!.find('[data-testid="vs-combined-refs"]').exists()).toBe(true)
+
+    // 10,000 Chinese chars (30,000 UTF-8 bytes) is valid; 15,001 chars is rejected
+    const longPrompt = '漫'.repeat(10000)
+    await current!.get('textarea').setValue(longPrompt)
+    expect(current!.text()).toContain('10000 / 15000 字')
+    expect((current!.get('button[type="submit"]').element as HTMLButtonElement).disabled).toBe(false)
+
+    await current!.get('textarea').setValue('漫'.repeat(15001))
+    expect(current!.text()).toContain('描述超过 15000 字')
+    expect((current!.get('button[type="submit"]').element as HTMLButtonElement).disabled).toBe(true)
+    await current!.get('textarea').setValue(longPrompt)
+
+    // Upload first frame PNG -> stays on no-video low quote (1.9 点)
+    const pngFile = new File(
+      [new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52])],
+      'first.png',
+      { type: 'image/png' },
+    )
+    const frameInput = current!.get('input[aria-label="上传首帧"]')
+    Object.defineProperty(frameInput.element, 'files', { configurable: true, value: [pngFile] })
+    await frameInput.trigger('change')
+    await vi.waitFor(() => expect(current!.find('[data-testid="vs-combined-frames"]').text()).toContain('已选 1 / 2'))
+    expect(current!.get('.vs-price strong').text()).toBe('1.9 点')
+
+    // Add reference MP3 audio -> still stays on no-video low quote (1.9 点)
+    const mp3File = new File(
+      [new Uint8Array([0x49, 0x44, 0x33, 0x03, 0, 0, 0, 0, 0, 0, 0xff, 0xfb, 0x90, 0, 0, 0])],
+      'voice.mp3',
+      { type: 'audio/mpeg' },
+    )
+    const refInput = current!.get('input[aria-label="上传参考素材 1"]')
+    Object.defineProperty(refInput.element, 'files', { configurable: true, value: [mp3File] })
+    await refInput.trigger('change')
+    await vi.waitFor(() => expect(current!.find('[data-testid="vs-combined-refs"]').text()).toContain('音频 1/10'))
+    expect(current!.get('.vs-price strong').text()).toBe('1.9 点')
+
+    // Add reference MP4 video -> switches to reference-video quote (2.3 点) while preserving first frame & audio
+    const mp4File = new File(
+      [new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0, 0, 0, 1])],
+      'motion.mp4',
+      { type: 'video/mp4' },
+    )
+    const refVideoInput = current!.get('input[aria-label="上传参考视频"]')
+    Object.defineProperty(refVideoInput.element, 'files', { configurable: true, value: [mp4File] })
+    await refVideoInput.trigger('change')
+    await vi.waitFor(() => expect(current!.get('.vs-price strong').text()).toBe('2.3 点'))
+
+    // Submit sends first_frame AND both references (audio + video) with reference_video_quote_id
+    await current!.get('.vs-form').trigger('submit')
+    await vi.waitFor(() => expect(video.create).toHaveBeenCalledTimes(1))
+    const payload = video.create.mock.calls[0][0] as VideoSubmission
+    expect(payload.model).toBe('seedance-2.5')
+    expect(payload.quote_id).toBe(ccModel.reference_video_quote_id)
+    expect(payload.first_frame).toMatch(/^data:image\/png;base64,/)
+    expect(payload.references).toHaveLength(2)
+    expect(payload.references?.[0]).toMatch(/^data:audio\/mpeg;base64,/)
+    expect(payload.references?.[1]).toMatch(/^data:video\/mp4;base64,/)
   })
 })

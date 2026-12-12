@@ -434,7 +434,7 @@ func (r *apiKeyRepository) BundleMediaOwner(ctx context.Context, user, key, entr
 		return 0, "", service.ErrBundleNoRoute
 	}
 	parts := []string{}
-	for _, table := range []videoJobTable{goodPutVideoTable, hiAPIVideoTable, museStudioVideoTable, workBuddyVideoTable} {
+	for _, table := range []videoJobTable{goodPutVideoTable, hiAPIVideoTable, museStudioVideoTable, workBuddyVideoTable, ccVideoTable} {
 		parts = append(parts, fmt.Sprintf(`SELECT group_id,model FROM %s WHERE public_id=$1 AND user_id=$2 AND api_key_id=$3 AND entry_group_id=$4`, table))
 	}
 	rows, err := db.QueryContext(ctx, strings.Join(parts, " UNION ALL "), publicID, user, key, entry)

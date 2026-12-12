@@ -57,7 +57,7 @@ func (e GrokMediaEndpoint) IsTaskLookupRequest() bool {
 }
 
 func (e GrokMediaEndpoint) IsGenerationRequest() bool {
-	if e == SeedanceEndpointCreate || e == MuseVideoCreate || e == GoodPutVideoCreate || e == HiAPIVideoCreate || e == KlingVideoCreate {
+	if e == CCVideoCreate || e == SeedanceEndpointCreate || e == MuseVideoCreate || e == GoodPutVideoCreate || e == HiAPIVideoCreate || e == KlingVideoCreate {
 		return true
 	}
 	switch e {

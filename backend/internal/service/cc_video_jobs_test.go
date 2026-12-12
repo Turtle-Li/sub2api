@@ -1,0 +1,239 @@
+//go:build unit
+
+package service
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/stretchr/testify/require"
+)
+
+type ccMemoryStore struct {
+	BatchImageUpscaleObjectStore
+	puts, deleted []string
+	failSign      bool
+}
+
+func (s *ccMemoryStore) Put(_ context.Context, k, _ string, _ io.Reader, _ int64) error {
+	s.puts = append(s.puts, k)
+	return nil
+}
+func (s *ccMemoryStore) PresignGet(_ context.Context, k, _ string, ttl time.Duration) (string, error) {
+	if s.failSign || ttl != time.Hour {
+		return "", errors.New("signing failed")
+	}
+	return "https://cos.example.org/" + k + "?sig=private", nil
+}
+func (s *ccMemoryStore) Delete(_ context.Context, keys []string) error {
+	s.deleted = append(s.deleted, keys...)
+	return nil
+}
+
+type ccTestLedger struct {
+	UsageBillingRepository
+	CCVideoJobRepository
+	job                    DurableVideoJob
+	reservations, finishes int
+	failReceipt            bool
+	data                   []byte
+}
+
+func (r *ccTestLedger) CCVideoJobs() CCVideoJobRepository { return r }
+func (r *ccTestLedger) ReserveVideoJob(_ context.Context, j DurableVideoJob, _ bool) error {
+	r.job = j
+	r.reservations++
+	return nil
+}
+func (r *ccTestLedger) AttachVideoReceipt(_ context.Context, _, _, native string) error {
+	if r.failReceipt {
+		return errors.New("lost receipt")
+	}
+	r.job.NativeID = native
+	r.job.State = "pending"
+	return nil
+}
+func (r *ccTestLedger) ClaimCCCleanup(context.Context) (*DurableVideoJob, error) { return nil, nil }
+func (r *ccTestLedger) ClaimVideoJob(context.Context) (*DurableVideoJob, error) {
+	if r.job.State != "pending" {
+		return nil, nil
+	}
+	j := r.job
+	return &j, nil
+}
+func (r *ccTestLedger) FinishVideoJob(_ context.Context, _, state string) (bool, error) {
+	r.finishes++
+	r.job.State = state
+	return true, nil
+}
+func (r *ccTestLedger) FindVideoJob(context.Context, string, int64, int64, int64) (*DurableVideoJob, error) {
+	return &r.job, nil
+}
+func (r *ccTestLedger) SaveCCDelivery(_ context.Context, _, kind string, b []byte) error {
+	r.data = b
+	r.job.CCDeliveryType = kind
+	return nil
+}
+func (r *ccTestLedger) ReadCCDelivery(context.Context, string) ([]byte, error) { return r.data, nil }
+
+type ccTestAccounts struct {
+	*openAIRecordUsageAccountRepoStub
+}
+
+func (a ccTestAccounts) VideoStudioCatalogueAccounts(context.Context, []int64) (map[int64][]VideoStudioCatalogueAccount, error) {
+	return map[int64][]VideoStudioCatalogueAccount{23: {{Account: *a.account, HasAPIKey: true}}}, nil
+}
+func ccTestGateway(repo *ccTestLedger, transport goodPutReconcileTransport) *OpenAIGatewayService {
+	return &OpenAIGatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{CCVideoEnabled: true, CCVideoGroupID: 23}}, accountRepo: ccTestAccounts{&openAIRecordUsageAccountRepoStub{account: ccTestAccount()}}, usageBillingRepo: repo, concurrencyService: NewConcurrencyService(&stubConcurrencyCacheForTest{acquireResult: true}), httpUpstream: transport}
+}
+func ccTestHTTP(body string) *http.Response {
+	return &http.Response{StatusCode: 200, Header: http.Header{}, ContentLength: int64(len(body)), Body: io.NopCloser(strings.NewReader(body))}
+}
+func TestCCVideoDispatchOnceAndArchive(t *testing.T) {
+	for _, tc := range []struct {
+		name, create, poll, want string
+		lost                     bool
+	}{
+		{"success", `{"status":"RUNNING","task_id":"native"}`, `{"status":"SUCCEEDED","usage":{"duration_seconds":5},"object":"https://cdn.example.org/result.mp4?sig=private"}`, "completed", false},
+		{"cos", `{"status":"PENDING","task_id":"native"}`, `{"status":"SUCCEEDED","object":"https://cdn.example.org/result.mp4?sig=private"}`, "completed", false},
+		{"failure", `{"status":"PENDING","task_id":"native"}`, `{"status":"FAILED: rejected"}`, "failed", false},
+		{"rejected", `{"status":"FAILED: bad parameters","task_id":""}`, "", "failed", false},
+		{"timeout", "", "", "review", false},
+		{"disconnect", "", "", "review", false},
+		{"unparseable", "not json", "", "review", false},
+		{"no_receipt", `{"status":"RUNNING"}`, "", "review", false},
+		{"db_error", `{"status":"RUNNING","task_id":"native"}`, "", "review", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			k, _ := ccTestCard(CCVideoModel)
+			repo := &ccTestLedger{failReceipt: tc.lost}
+			posts, polls, downloads := 0, 0, 0
+			movie := "0000ftypisomtestvideo"
+			gw := ccTestGateway(repo, goodPutReconcileTransport{call: func(req *http.Request, id int64) (*http.Response, error) {
+				require.EqualValues(t, 17, id)
+				if req.URL.Host == "cdn.example.org" {
+					downloads++
+					require.Empty(t, req.Header.Get("Authorization"))
+					require.Equal(t, "GET", req.Method)
+					return ccTestHTTP(movie), nil
+				}
+				require.Equal(t, "api.meaicc.com", req.URL.Host)
+				require.Equal(t, "Bearer dummy", req.Header.Get("Authorization"))
+				if req.Method == "POST" {
+					posts++
+					require.Nil(t, req.GetBody)
+					require.Equal(t, "/v1/videos", req.URL.Path)
+					data, err := io.ReadAll(req.Body)
+					require.NoError(t, err)
+					require.JSONEq(t, `{"model":"cc-sd2.5-t2-480","input":{"prompt":"waves"},"parameters":{"resolution":"480p","ratio":"16:9","duration":30}}`, string(data))
+					if tc.name == "disconnect" {
+						return nil, io.ErrUnexpectedEOF
+					}
+					if tc.create == "" {
+						return nil, context.DeadlineExceeded
+					}
+					return ccTestHTTP(tc.create), nil
+				}
+				polls++
+				require.Equal(t, "/v1/videos/native", req.URL.Path)
+				require.Equal(t, "GET", req.Method)
+				return ccTestHTTP(tc.poll), nil
+			}})
+			if tc.name == "cos" {
+				gw.SetMediaCloud(NewMediaCloudService(&fakeMediaCloudStore{}, newFakeMediaCloudObjectStore(), nil, gw.cfg))
+			}
+			job, err := gw.SubmitCCVideoJob(ctx, k, &CCVideoRequest{Prompt: "waves", Size: "832x480", Seconds: 30, Model: CCVideoModel})
+			require.NoError(t, err)
+			require.True(t, IsCCVideoTaskID(job.PublicID))
+			require.Equal(t, 1, repo.reservations)
+			require.Equal(t, 2.8, repo.job.HoldAmount)
+			for range 3 {
+				found, err := gw.FindCCVideoJob(ctx, k, job.PublicID)
+				require.NoError(t, err)
+				require.NotNil(t, found)
+				require.NotContains(t, CCVideoPublic(found), "task_id")
+			}
+			require.Zero(t, polls)
+			gw.reconcileCCVideo(ctx)
+			gw.reconcileCCVideo(ctx)
+			require.Equal(t, 1, posts)
+			require.Equal(t, 1, repo.finishes)
+			require.Equal(t, tc.want, repo.job.State)
+			if tc.poll == "" {
+				require.Zero(t, polls)
+			} else {
+				require.Equal(t, 1, polls)
+			}
+			if tc.want == "completed" {
+				require.Equal(t, "request", repo.job.CCPlan.BillingUnit)
+				require.Equal(t, 1, repo.job.CCPlan.BillingQuantity)
+				require.Equal(t, 2.8, repo.job.HoldAmount)
+				require.Equal(t, 1, downloads)
+				body, _, ct, err := gw.OpenCCVideo(ctx, &repo.job)
+				require.NoError(t, err)
+				defer body.Close()
+				data, err := io.ReadAll(body)
+				require.NoError(t, err)
+				require.Equal(t, movie, string(data))
+				require.Equal(t, "video/mp4", ct)
+				if tc.name == "cos" {
+					require.Equal(t, "cos", repo.job.CCDeliveryType)
+					require.Empty(t, repo.data)
+					repo.job.CreatedAt = time.Now().Add(-25 * time.Hour)
+					_, _, _, err = gw.OpenCCVideo(ctx, &repo.job)
+					require.ErrorIs(t, err, ErrMediaCloudUnavailable)
+				}
+			} else {
+				require.Zero(t, downloads)
+			}
+		})
+	}
+}
+func TestCCVideoInputBridgeAndCleanup(t *testing.T) {
+	ctx := t.Context()
+	k, a := ccTestCard(CCVideoModel)
+	req, err := ParseCCVideoRequest("application/json", []byte(`{"model":"seedance-2.5","prompt":"waves","size":"832x480","seconds":5,"media":[{"type":"reference_audio","url":"data:audio/wav;base64,UklGRjAwMDBXQVZF"},{"type":"reference_video","url":"https://cdn.example.org/input.mp4"}]}`))
+	require.NoError(t, err)
+	ledger := &ccTestLedger{}
+	posts := 0
+	gw := ccTestGateway(ledger, goodPutReconcileTransport{call: func(r *http.Request, _ int64) (*http.Response, error) {
+		posts++
+		data, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		require.Contains(t, string(data), "reference_voice")
+		require.Contains(t, string(data), "cc-sd2.5-480")
+		require.Contains(t, string(data), "?sig=private")
+		require.NotContains(t, string(data), "base64")
+		return ccTestHTTP(`{"status":"FAILED: bad media"}`), nil
+	}})
+	_, err = gw.SubmitCCVideoJob(ctx, k, req)
+	require.ErrorIs(t, err, ErrCCInputUnavailable)
+	require.Zero(t, ledger.reservations)
+	cos := &ccMemoryStore{}
+	gw.mediaCloud = &MediaCloudService{objectStore: cos}
+	table := ccPriceTable(k.Group, req.Model, 1, a).catalogue(k)
+	req.QuoteID = table.QuoteID
+	_, err = gw.SubmitCCVideoJob(ctx, k, req)
+	require.ErrorIs(t, err, ErrCCQuoteChanged)
+	require.Empty(t, cos.puts)
+	require.Zero(t, ledger.reservations)
+	req.QuoteID = table.ReferenceVideoQuoteID
+	for _, cos.failSign = range []bool{true, false} {
+		job, err := gw.SubmitCCVideoJob(ctx, k, req)
+		require.NoError(t, err)
+		require.Equal(t, 1, job.CCInputCount)
+		require.Equal(t, "failed", job.State)
+		require.Equal(t, cos.puts, cos.deleted)
+		require.True(t, strings.HasPrefix(req.Media[0].URL, "data:"))
+		require.NotContains(t, job.PublicID, "private")
+	}
+	require.Len(t, cos.puts, 2)
+	require.Equal(t, 1, posts)
+}
