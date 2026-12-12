@@ -81,6 +81,16 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 		writeOpenAIResponsesFallbackError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
 	}
+	activeConfigEffort, hasActiveConfigEffort := latestActiveConfigurationUpdateEffort(body, upstreamModel)
+	activeConfigEffortNormalized := ""
+	if hasActiveConfigEffort {
+		activeConfigEffortNormalized = normalizeOpenAIReasoningEffortForModel(activeConfigEffort, upstreamModel)
+		if activeConfigEffortNormalized != "" {
+			responsesReq.Reasoning = &apicompat.ResponsesReasoning{Effort: activeConfigEffortNormalized}
+		} else {
+			responsesReq.Reasoning = nil
+		}
+	}
 	if openai.RequiresResponsesForToolCalls(upstreamModel) && len(effectiveTools) > 0 {
 		err := fmt.Errorf("%s requires Responses for tool calls; this account only supports Chat Completions", normalizeKnownOpenAICodexModel(upstreamModel))
 		// A managed gateway can select another account. Do not commit an error or
@@ -117,9 +127,6 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 		return nil, fmt.Errorf("convert responses to chat completions: %w", err)
 	}
 
-	reasoningEffort := extractOpenAIReasoningEffortFromBody(body, upstreamModel, billingModel, originalModel)
-	// 国产模型默认 effort 补充：需要 mappedModel 判定，推迟到 billingModel 算出之后。
-	reasoningEffort = ApplyThinkingEnabledFallback(reasoningEffort, body, billingModel)
 	chatReq.Model = upstreamModel
 	if openai.GPT62ModelID(upstreamModel) != "" || openai.GPT63ModelID(upstreamModel) != "" {
 		chatReq.Temperature = nil
@@ -133,6 +140,12 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 	if err != nil {
 		return nil, fmt.Errorf("marshal chat completions fallback request: %w", err)
 	}
+	var reasoningEffort *string
+	if !hasActiveConfigEffort || activeConfigEffortNormalized != "" {
+		reasoningEffort = extractOpenAIReasoningEffortFromBody(chatBody, upstreamModel, billingModel, originalModel)
+	}
+	// 国产模型默认 effort 补充：需要 mappedModel 判定，推迟到 billingModel 算出之后。
+	reasoningEffort = ApplyThinkingEnabledFallback(reasoningEffort, body, billingModel)
 	chatBody, err = s.applyOpenAIFastPolicyToBody(ctx, account, upstreamModel, chatBody)
 	if err != nil {
 		var blocked *OpenAIFastBlockedError

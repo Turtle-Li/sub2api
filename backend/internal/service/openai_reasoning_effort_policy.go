@@ -558,7 +558,7 @@ func applyReasoningEffortPolicy(body []byte, modelOverride, maxEffort string, ma
 		}
 		if isGPT63PersistentEffort(requestModel, effective) {
 			if hasMax {
-				if deny {
+				if deny || openai.ValidateGPT61ReasoningEffort(requestModel, canonicalMax) != nil {
 					return "", false, &ReasoningEffortOverLimitError{Requested: "disabled", Max: canonicalMax}
 				}
 				effective = canonicalMax
@@ -608,7 +608,7 @@ func applyReasoningEffortPolicy(body []byte, modelOverride, maxEffort string, ma
 	// 公开 Responses API 用独立的持久推理配置，降档时不能同时保留该配置和固定档位。
 	const persistentPath = "reasoning.experimental.persistent"
 	if hasMax && openai.GPT63ModelID(requestModel) != "" && gjson.GetBytes(result, persistentPath).IsObject() {
-		if deny {
+		if deny || openai.ValidateGPT61ReasoningEffort(requestModel, canonicalMax) != nil {
 			return body, false, &ReasoningEffortOverLimitError{Requested: "persistent", Max: canonicalMax}
 		}
 		updated, err := sjson.DeleteBytes(result, persistentPath)
@@ -697,22 +697,20 @@ func applyOpenAIWSReasoningEffortPolicy(payload []byte, hooks *OpenAIWSIngressHo
 // Persistent mode ("disabled") once the frame's effective model is resolved
 // (after session-model inheritance or channel/account model_mapping).
 func enforceOpenAIWSGPT63PersistentCeiling(payload []byte, model string, hooks *OpenAIWSIngressHooks) ([]byte, error) {
+	if hooks != nil && strings.TrimSpace(hooks.MaxReasoningEffort) != "" && openai.GPT63ModelID(model) != "" {
+		capped, changed, err := applyReasoningEffortPolicy(payload, model, hooks.MaxReasoningEffort, nil, hooks.MaxReasoningEffortOverLimit, true)
+		if err != nil {
+			return payload, err
+		}
+		if changed {
+			payload = capped
+		}
+	}
 	normalized, err := normalizeGPT63ResponsesRequest(payload, model)
 	if err != nil {
 		return payload, err
 	}
-	payload = normalized
-	if hooks == nil || strings.TrimSpace(hooks.MaxReasoningEffort) == "" || openai.GPT63ModelID(model) == "" {
-		return payload, nil
-	}
-	capped, changed, err := applyReasoningEffortPolicy(payload, model, hooks.MaxReasoningEffort, nil, hooks.MaxReasoningEffortOverLimit, true)
-	if err != nil {
-		return payload, err
-	}
-	if changed {
-		return capped, nil
-	}
-	return payload, nil
+	return normalized, nil
 }
 
 // enforceOpenAIGPT63PersistentCeilingFromContext enforces the group's

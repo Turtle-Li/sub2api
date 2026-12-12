@@ -1026,3 +1026,226 @@ func TestForwardChatCompletions_ResponsesShapePersistentOnlyDowngradeRecordsEffo
 	require.Equal(t, "high", *res.ReasoningEffort)
 	require.Equal(t, 1.5, reasoningEffortBillingMultiplier(*res.ReasoningEffort, map[string]float64{"low": 0.9, "high": 1.5}))
 }
+
+func TestForwardResponsesViaRawChatCompletions_ActiveConfigurationUpdateProjectsToOutboundAndBilling(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("policy-downgraded configuration_update projects to outbound Chat reasoning_effort and billing", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-6.3-astra","stream":false,"reasoning":{"effort":"low"},"input":[{"type":"message","role":"user","content":"hello"},{"type":"configuration_update","reasoning":{"effort":"disabled"}}]}`)
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		ctx := WithOpenAIReasoningEffortPolicy(context.Background(), "high", nil, ReasoningEffortOverLimitDowngrade)
+		c.Request = c.Request.WithContext(ctx)
+
+		upstream := &httpUpstreamRecorder{resp: &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"id":"chatcmpl_ok","object":"chat.completion","model":"gpt-6.3-astra","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`)),
+		}}
+		svc := &OpenAIGatewayService{
+			cfg:          &config.Config{},
+			httpUpstream: upstream,
+		}
+		account := &Account{
+			ID:          12,
+			Name:        "chat-only-astra",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Concurrency: 1,
+			Credentials: map[string]any{"api_key": "sk-test", "base_url": "https://api.openai.com"},
+			Status:      StatusActive,
+			Schedulable: true,
+		}
+
+		res, err := svc.forwardResponsesViaRawChatCompletions(ctx, c, account, body, time.Now())
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.Len(t, upstream.bodies, 1)
+		require.Equal(t, "high", gjson.GetBytes(upstream.bodies[0], "reasoning_effort").String())
+		require.NotNil(t, res.ReasoningEffort)
+		require.Equal(t, "high", *res.ReasoningEffort)
+		require.Equal(t, 1.5, reasoningEffortBillingMultiplier(*res.ReasoningEffort, map[string]float64{"low": 0.9, "high": 1.5}))
+	})
+
+	t.Run("unbounded active disabled configuration_update clears stale top-level Chat reasoning_effort and billing", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-6.3-astra","stream":false,"reasoning":{"effort":"low"},"input":[{"type":"message","role":"user","content":"hello"},{"type":"configuration_update","reasoning":{"effort":"disabled"}}]}`)
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+
+		upstream := &httpUpstreamRecorder{resp: &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"id":"chatcmpl_ok","object":"chat.completion","model":"gpt-6.3-astra","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`)),
+		}}
+		svc := &OpenAIGatewayService{
+			cfg:          &config.Config{},
+			httpUpstream: upstream,
+		}
+		account := &Account{
+			ID:          13,
+			Name:        "chat-only-astra",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Concurrency: 1,
+			Credentials: map[string]any{"api_key": "sk-test", "base_url": "https://api.openai.com"},
+			Status:      StatusActive,
+			Schedulable: true,
+		}
+
+		res, err := svc.forwardResponsesViaRawChatCompletions(context.Background(), c, account, body, time.Now())
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.Len(t, upstream.bodies, 1)
+		require.Empty(t, gjson.GetBytes(upstream.bodies[0], "reasoning_effort").String())
+		require.Nil(t, res.ReasoningEffort)
+	})
+}
+
+func TestForwardOpenAIPassthrough_InitialCompactModelRefreshEffortWithoutPolicyMutation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("max effort stays max when compact maps legacy gpt-5.5 to gpt-6.3-astra", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-5.5","stream":false,"input":[{"type":"configuration_update","reasoning":{"effort":"max"}}]}`)
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses/compact", bytes.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+
+		upstream := &httpUpstreamRecorder{resp: &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"id":"resp_compact_max","status":"completed","model":"gpt-6.3-astra","output":[],"usage":{"input_tokens":10,"output_tokens":5}}`)),
+		}}
+		svc := &OpenAIGatewayService{
+			cfg:          &config.Config{Gateway: config.GatewayConfig{OpenAICompactModel: "gpt-6.3-astra"}},
+			httpUpstream: upstream,
+		}
+		account := &Account{
+			ID:          14,
+			Name:        "passthrough-apikey",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Concurrency: 1,
+			Credentials: map[string]any{"api_key": "sk-test", "base_url": "https://api.openai.com"},
+			Status:      StatusActive,
+			Schedulable: true,
+		}
+		staleLegacyEffort := "xhigh"
+		res, err := svc.forwardOpenAIPassthrough(
+			context.Background(), c, account, body, body, "gpt-5.5", false, &staleLegacyEffort, false, time.Now(),
+		)
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.Len(t, upstream.bodies, 1)
+		require.Equal(t, "gpt-6.3-astra", gjson.GetBytes(upstream.bodies[0], "model").String())
+		require.NotNil(t, res.ReasoningEffort)
+		require.Equal(t, "max", *res.ReasoningEffort)
+	})
+
+	t.Run("active disabled configuration_update clears stale legacy top-level effort on compact mapping to gpt-6.3-astra", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-5.5","stream":false,"reasoning":{"effort":"low"},"input":[{"type":"configuration_update","reasoning":{"effort":"disabled"}}]}`)
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses/compact", bytes.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+
+		upstream := &httpUpstreamRecorder{resp: &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"id":"resp_compact_disabled","status":"completed","model":"gpt-6.3-astra","output":[],"usage":{"input_tokens":10,"output_tokens":5}}`)),
+		}}
+		svc := &OpenAIGatewayService{
+			cfg:          &config.Config{Gateway: config.GatewayConfig{OpenAICompactModel: "gpt-6.3-astra"}},
+			httpUpstream: upstream,
+		}
+		account := &Account{
+			ID:          15,
+			Name:        "passthrough-apikey",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Concurrency: 1,
+			Credentials: map[string]any{"api_key": "sk-test", "base_url": "https://api.openai.com"},
+			Status:      StatusActive,
+			Schedulable: true,
+		}
+		staleTopLevel := "low"
+		res, err := svc.forwardOpenAIPassthrough(
+			context.Background(), c, account, body, body, "gpt-5.5", false, &staleTopLevel, false, time.Now(),
+		)
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.Nil(t, res.ReasoningEffort)
+	})
+}
+
+func TestGPT63PersistentDowngradeRejectsUnsupportedMinimalCeiling(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("policy rejects minimal ceiling instead of emitting unsupported minimal or promoting to low", func(t *testing.T) {
+		for _, body := range [][]byte{
+			[]byte(`{"model":"gpt-6.3-astra","reasoning":{"effort":"disabled"}}`),
+			[]byte(`{"model":"gpt-6.3-astra","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}`),
+			[]byte(`{"model":"gpt-6.3-astra","input":[{"type":"configuration_update","reasoning":{"effort":"disabled"}}]}`),
+		} {
+			_, changed, err := ApplyOpenAIReasoningEffortPolicy(body, "minimal", nil, ReasoningEffortOverLimitDowngrade)
+			require.Error(t, err)
+			require.False(t, changed)
+			require.True(t, IsReasoningEffortPolicyDenied(err))
+		}
+	})
+
+	t.Run("WS post-mapping persistent ceiling rejects minimal without forwarding", func(t *testing.T) {
+		hooks := &OpenAIWSIngressHooks{
+			MaxReasoningEffort:          "minimal",
+			MaxReasoningEffortOverLimit: ReasoningEffortOverLimitDowngrade,
+		}
+		_, err := enforceOpenAIWSGPT63PersistentCeiling(
+			[]byte(`{"type":"response.create","model":"gpt-6.3-astra","reasoning":{"effort":"disabled"}}`),
+			"gpt-6.3-astra",
+			hooks,
+		)
+		require.Error(t, err)
+		require.True(t, IsReasoningEffortPolicyDenied(err))
+	})
+
+	t.Run("chat completions alias mapped to gpt-6.3-astra rejects persistent-only under minimal ceiling", func(t *testing.T) {
+		body := []byte(`{"model":"my-astra-alias","stream":false,"reasoning":{"experimental":{"persistent":{"enabled":true}}},"input":[{"type":"message","role":"user","content":"hello"}]}`)
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		ctx := WithOpenAIReasoningEffortPolicy(context.Background(), "minimal", nil, ReasoningEffortOverLimitDowngrade)
+		c.Request = c.Request.WithContext(ctx)
+
+		upstream := &httpUpstreamRecorder{}
+		svc := &OpenAIGatewayService{
+			cfg:          &config.Config{},
+			httpUpstream: upstream,
+		}
+		account := &Account{
+			ID:          16,
+			Name:        "openai-apikey-astra",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Concurrency: 1,
+			Credentials: map[string]any{
+				"api_key":       "sk-test",
+				"base_url":      "https://api.openai.com",
+				"model_mapping": map[string]any{"my-astra-alias": "gpt-6.3-astra"},
+			},
+			Status:      StatusActive,
+			Schedulable: true,
+		}
+
+		res, err := svc.ForwardAsChatCompletions(ctx, c, account, body, "", "")
+		require.Error(t, err)
+		require.True(t, IsReasoningEffortPolicyDenied(err))
+		require.Nil(t, res)
+		require.Empty(t, upstream.bodies)
+		require.Equal(t, http.StatusForbidden, recorder.Code)
+	})
+}
