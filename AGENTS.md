@@ -166,6 +166,14 @@
 
 ## Upstream release integration
 
+- Read `docs/operations/UPSTREAM_V0229_20261212.md` for the v0.2.29 integration.
+  Preserve `extra.openai_codex_oauth_relay` alongside upstream's custom-URL
+  `extra.openai_ignore_default_service_tier_downgrade`, keep CPR API-key
+  `auto_reset_credit` eligibility and 5h/7d trigger controls in both backend and
+  `EditAccountModal`, enforce GPT-6.3 persistent ceiling across explicit Compact
+  fallbacks, validate active `configuration_update` effort values, and keep
+  Core Go `1.27.5` + `wire` `go.sum` checksums intact.
+
 - Read `docs/operations/UPSTREAM_V0228_20261208.md` for the v0.2.28 integration.
   Preserve Wave 1 settlement and strict WS replay, Team-aware admission and
   funding, opt-in Composite pools and compression, and the fork's local-first

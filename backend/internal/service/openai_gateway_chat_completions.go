@@ -357,7 +357,26 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		}
 	}
 
-	// 4b. Apply OpenAI fast policy (may filter service_tier or block the request).
+	// 4b. Apply post-mapping GPT-6.3 Persistent ceiling, sampling cleanup, and OpenAI fast policy.
+	if cappedBody, changed, policyErr := enforceOpenAIGPT63PersistentCeilingFromContext(ctx, account, upstreamModel, responsesBody); policyErr != nil {
+		if IsReasoningEffortPolicyDenied(policyErr) {
+			MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
+			writeChatCompletionsError(c, http.StatusForbidden, "permission_error", policyErr.Error())
+		}
+		return nil, policyErr
+	} else if changed {
+		responsesBody = cappedBody
+		if responsesReq != nil {
+			if effort := strings.TrimSpace(gjson.GetBytes(responsesBody, "reasoning.effort").String()); effort != "" {
+				if responsesReq.Reasoning == nil {
+					responsesReq.Reasoning = &apicompat.ResponsesReasoning{}
+				}
+				responsesReq.Reasoning.Effort = effort
+			} else if responsesReq.Reasoning != nil {
+				responsesReq.Reasoning.Effort = ""
+			}
+		}
+	}
 	responsesBody, _, err = normalizeGPT6ResponsesSampling(responsesBody, upstreamModel)
 	if err != nil {
 		return nil, err
@@ -496,7 +515,9 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		if tier := resolvedOpenAIUpstreamServiceTier(c, extractOpenAIServiceTierFromBody(responsesBody)); tier != nil {
 			result.ServiceTier = tier
 		}
-		if responsesReq.Reasoning != nil && responsesReq.Reasoning.Effort != "" {
+		if effort := extractOpenAIReasoningEffortFromBody(responsesBody, upstreamModel, billingModel, originalModel); effort != nil {
+			result.ReasoningEffort = effort
+		} else if _, hasActiveCfg := latestActiveConfigurationUpdateEffort(responsesBody, upstreamModel); !hasActiveCfg && responsesReq.Reasoning != nil && responsesReq.Reasoning.Effort != "" && !isGPT63PersistentEffort(upstreamModel, responsesReq.Reasoning.Effort) {
 			re := responsesReq.Reasoning.Effort
 			result.ReasoningEffort = &re
 		}

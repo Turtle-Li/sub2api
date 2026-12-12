@@ -816,6 +816,7 @@ func (s *CRSSyncService) SyncFromCRS(ctx context.Context, input SyncFromCRSInput
 			result.Items = append(result.Items, item)
 			continue
 		}
+		_, explicitTier := extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]
 		extra, err = mergeCRSAccountExtra(existing, PlatformOpenAI, AccountTypeAPIKey, extra)
 		if err != nil {
 			item.Action = "failed"
@@ -826,6 +827,10 @@ func (s *CRSSyncService) SyncFromCRS(ctx context.Context, input SyncFromCRSInput
 		}
 		if existing != nil {
 			credentials = mergeMap(existing.Credentials, credentials)
+		}
+		baseURL, _ := credentials["base_url"].(string)
+		if !isCustomOpenAITierEndpoint(baseURL) || (!explicitTier && existing != nil && existing.GetCredential("base_url") != baseURL) {
+			delete(extra, OpenAIIgnoreDefaultServiceTierDowngradeExtraKey)
 		}
 		reconcileCRSUpstreamBillingProbeExtra(existing, PlatformOpenAI, AccountTypeAPIKey, credentials, extra)
 
@@ -1254,7 +1259,15 @@ func mergeCRSAccountExtra(existing *Account, platform, accountType string, updat
 	if err := ValidateOpenAICodexOAuthRelayExtra(platform, accountType, extra); err != nil {
 		return nil, err
 	}
-	return normalizeOpenAILongContextBillingExtra(platform, extra)
+	normalized, err := normalizeOpenAILongContextBillingExtra(platform, extra)
+	if err != nil {
+		return nil, err
+	}
+	if platform != PlatformOpenAI {
+		delete(normalized, OpenAIIgnoreDefaultServiceTierDowngradeExtraKey)
+		return normalized, nil
+	}
+	return normalizeOpenAIIgnoreDefaultServiceTierDowngradeExtra(platform, accountType, normalized)
 }
 
 func (s *CRSSyncService) mapOrCreateProxy(ctx context.Context, enabled bool, cached *[]Proxy, src *crsProxy, defaultName string) (*int64, error) {
