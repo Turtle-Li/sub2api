@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
@@ -68,6 +69,7 @@ type batchImageCOSDeliveryStore struct {
 	cdnSigner         *batchImageCDNSigner
 	bucket            string
 	multipartPartSize int64
+	multipartDenied   atomic.Bool
 	initErr           error
 }
 
@@ -297,8 +299,15 @@ func (s *batchImageCOSDeliveryStore) Put(ctx context.Context, key, contentType s
 	if partSize <= 0 {
 		partSize = batchImageCOSMultipartPartSize
 	}
-	if ra, ok := body.(io.ReaderAt); ok && size > partSize {
-		return s.putMultipart(ctx, key, contentType, ra, size, partSize)
+	if ra, ok := body.(io.ReaderAt); ok && size > partSize && !s.multipartDenied.Load() {
+		fallback, err := s.putMultipart(ctx, key, contentType, ra, size, partSize)
+		if err == nil {
+			return nil
+		}
+		if !fallback {
+			return err
+		}
+		body = io.NewSectionReader(ra, 0, size)
 	}
 	_, err := s.client.PutObject(ctx, &s3.PutObjectInput{
 		Bucket:        &s.bucket,
@@ -313,15 +322,27 @@ func (s *batchImageCOSDeliveryStore) Put(ctx context.Context, key, contentType s
 	return nil
 }
 
+func isBatchImageCOSAccessDenied(err error) bool {
+	var respErr *smithyhttp.ResponseError
+	if errors.As(err, &respErr) && respErr.HTTPStatusCode() == http.StatusForbidden {
+		return true
+	}
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) && strings.EqualFold(strings.TrimSpace(apiErr.ErrorCode()), "AccessDenied") {
+		return true
+	}
+	return false
+}
+
 func (s *batchImageCOSDeliveryStore) putMultipart(
 	ctx context.Context,
 	key, contentType string,
 	ra io.ReaderAt,
 	size, partSize int64,
-) error {
+) (bool, error) {
 	partCount := int((size + partSize - 1) / partSize)
 	if partCount <= 1 || partCount > batchImageCOSMultipartMaxParts {
-		return errors.New("invalid COS multipart upload size")
+		return false, errors.New("invalid COS multipart upload size")
 	}
 	createOut, err := s.client.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{
 		Bucket:      &s.bucket,
@@ -329,10 +350,14 @@ func (s *batchImageCOSDeliveryStore) putMultipart(
 		ContentType: &contentType,
 	})
 	if err != nil {
-		return batchImageCOSOperationError("put COS delivery object", err)
+		if isBatchImageCOSAccessDenied(err) {
+			s.multipartDenied.Store(true)
+			return true, err
+		}
+		return false, batchImageCOSOperationError("put COS delivery object", err)
 	}
 	if createOut == nil || createOut.UploadId == nil || strings.TrimSpace(*createOut.UploadId) == "" {
-		return errors.New("put COS delivery object failed (category=missing_upload_id)")
+		return false, errors.New("put COS delivery object failed (category=missing_upload_id)")
 	}
 	uploadID := *createOut.UploadId
 	completed := false
@@ -436,7 +461,7 @@ func (s *batchImageCOSDeliveryStore) putMultipart(
 	}
 	wg.Wait()
 	if firstErr != nil {
-		return batchImageCOSOperationError("put COS delivery object", firstErr)
+		return false, batchImageCOSOperationError("put COS delivery object", firstErr)
 	}
 	if _, err := s.client.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
 		Bucket:          &s.bucket,
@@ -444,10 +469,10 @@ func (s *batchImageCOSDeliveryStore) putMultipart(
 		UploadId:        &uploadID,
 		MultipartUpload: &s3types.CompletedMultipartUpload{Parts: parts},
 	}); err != nil {
-		return batchImageCOSOperationError("put COS delivery object", err)
+		return false, batchImageCOSOperationError("put COS delivery object", err)
 	}
 	completed = true
-	return nil
+	return false, nil
 }
 
 type batchImageCOSOperationFailure string

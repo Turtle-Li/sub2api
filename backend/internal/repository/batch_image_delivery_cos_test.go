@@ -565,3 +565,43 @@ func TestBatchImageCOSPutMultipartAbortsOnPartFailure(t *testing.T) {
 	require.Contains(t, err.Error(), "status=403")
 	require.Equal(t, int32(1), aborted.Load())
 }
+
+func TestBatchImageCOSPutFallsBackToPutObjectWhenMultipartDenied(t *testing.T) {
+	payload := bytes.Repeat([]byte("xyz1"), 600) // 2400 bytes > 1024 partSize
+	var (
+		initCalls atomic.Int32
+		putCalls  atomic.Int32
+		gotBody   []byte
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		switch {
+		case r.Method == http.MethodPost && q.Has("uploads"):
+			initCalls.Add(1)
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `<Error><Code>AccessDenied</Code><Message>multipart not granted</Message></Error>`)
+		case r.Method == http.MethodPut && !q.Has("uploadId"):
+			putCalls.Add(1)
+			b, err := io.ReadAll(r.Body)
+			require.NoError(t, err)
+			gotBody = b
+			w.WriteHeader(http.StatusOK)
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.String())
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	store := testBatchImageCOSStore(t, server.URL)
+	store.multipartPartSize = 1024
+	require.NoError(t, store.Put(t.Context(), "videos/fallback-1.mp4", "video/mp4", bytes.NewReader(payload), int64(len(payload))))
+	require.Equal(t, int32(1), initCalls.Load())
+	require.Equal(t, int32(1), putCalls.Load())
+	require.Equal(t, payload, gotBody)
+
+	// Second large upload skips CreateMultipartUpload once AccessDenied is cached.
+	require.NoError(t, store.Put(t.Context(), "videos/fallback-2.mp4", "video/mp4", bytes.NewReader(payload), int64(len(payload))))
+	require.Equal(t, int32(1), initCalls.Load())
+	require.Equal(t, int32(2), putCalls.Load())
+}
