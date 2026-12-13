@@ -10,13 +10,16 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"path"
 	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	"github.com/Wei-Shaw/sub2api/internal/runtimegate"
+	"go.uber.org/zap"
 )
 
 const CCVideoCreate GrokMediaEndpoint = "cc_video_create"
@@ -98,14 +101,31 @@ func (s *OpenAIGatewayService) ccStore() ccInputStore {
 	store, _ := s.mediaCloud.objectStore.(ccInputStore)
 	return store
 }
-func ccInputKeys(j DurableVideoJob) []string {
+func (s *OpenAIGatewayService) ccObjectPrefix() string {
+	var raw string
+	if s != nil && s.mediaCloud != nil && s.mediaCloud.cfg != nil {
+		raw = s.mediaCloud.cfg.BatchImage.DeliveryCOSPrefix
+	} else if s != nil && s.cfg != nil {
+		raw = s.cfg.BatchImage.DeliveryCOSPrefix
+	}
+	base := strings.Trim(strings.TrimSpace(raw), "/")
+	if base == "" {
+		return "cc-private"
+	}
+	return path.Join(base, "cc-private")
+}
+func ccInputKeys(prefix string, j DurableVideoJob) []string {
+	prefix = strings.Trim(strings.TrimSpace(prefix), "/")
+	if prefix == "" {
+		prefix = "cc-private"
+	}
 	keys := make([]string, j.CCInputCount)
 	for i := range keys {
-		keys[i] = fmt.Sprintf("cc-private/inputs/%s/%d", j.ID, i)
+		keys[i] = fmt.Sprintf("%s/inputs/%s/%d", prefix, j.ID, i)
 	}
 	return keys
 }
-func cleanupCCInputs(ctx context.Context, store ccInputStore, j DurableVideoJob) error {
+func cleanupCCInputs(ctx context.Context, store ccInputStore, prefix string, j DurableVideoJob) error {
 	if j.CCInputCount == 0 {
 		return nil
 	}
@@ -114,32 +134,32 @@ func cleanupCCInputs(ctx context.Context, store ccInputStore, j DurableVideoJob)
 	}
 	clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	return store.Delete(clean, ccInputKeys(j))
+	return store.Delete(clean, ccInputKeys(prefix, j))
 }
-func (r CCVideoRequest) body(ctx context.Context, j DurableVideoJob, store ccInputStore) ([]byte, error) {
+func (r CCVideoRequest) body(ctx context.Context, j DurableVideoJob, store ccInputStore, prefix string) ([]byte, error) {
 	p := j.CCPlan
 	media := append(CCMediaList(nil), r.Media...)
-	keys := ccInputKeys(j)
+	keys := ccInputKeys(prefix, j)
 	n := 0
 	for i, m := range media {
 		if !strings.HasPrefix(m.URL, "data:") {
 			continue
 		}
 		if store == nil || n >= len(keys) {
-			return nil, ErrCCInputUnavailable
+			return nil, fmt.Errorf("%w: store unavailable", ErrCCInputUnavailable)
 		}
 		typ, b, err := decodeCCMedia(m.URL)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("decode inline media %d: %w", i, err)
 		}
 		key := keys[n]
 		n++
-		if store.Put(ctx, key, typ, bytes.NewReader(b), int64(len(b))) != nil {
-			return nil, ErrCCInputUnavailable
+		if err := store.Put(ctx, key, typ, bytes.NewReader(b), int64(len(b))); err != nil {
+			return nil, fmt.Errorf("%w: put failed (%v)", ErrCCInputUnavailable, err)
 		}
 		signed, err := store.PresignGet(ctx, key, "", time.Hour)
 		if err != nil || !strings.HasPrefix(signed, "https://") {
-			return nil, ErrCCInputUnavailable
+			return nil, fmt.Errorf("%w: presign failed (%v)", ErrCCInputUnavailable, err)
 		}
 		media[i].URL = signed
 	}
@@ -154,6 +174,23 @@ type ccReceipt struct {
 	ID     string `json:"task_id"`
 	Status string `json:"status"`
 	URL    string `json:"object"`
+	Reason string `json:"-"`
+}
+
+var ccLogURLPattern = regexp.MustCompile(`https?://\S+`)
+
+func sanitizeCCDiagnostic(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = ccLogURLPattern.ReplaceAllString(s, "[redacted-url]")
+	s = strings.Join(strings.Fields(s), " ")
+	runes := []rune(s)
+	if len(runes) > 200 {
+		return string(runes[:200]) + "..."
+	}
+	return s
 }
 
 func decodeCCReceipt(reader io.Reader, expected string) (ccReceipt, error) {
@@ -165,6 +202,9 @@ func decodeCCReceipt(reader io.Reader, expected string) (ccReceipt, error) {
 	if r.Status == "FAILED" || strings.HasPrefix(r.Status, "FAILED:") {
 		if r.URL != "" {
 			return ccReceipt{}, errCCUnconfirmed
+		}
+		if strings.HasPrefix(r.Status, "FAILED:") {
+			r.Reason = sanitizeCCDiagnostic(strings.TrimPrefix(r.Status, "FAILED:"))
 		}
 		r.Status = "FAILED"
 		return r, nil
@@ -215,6 +255,12 @@ func (s *OpenAIGatewayService) sendCC(ctx context.Context, a *Account, native st
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := s.httpUpstream.Do(req, proxy, a.ID, a.Concurrency)
 	if err != nil {
+		logger.L().Warn("cc_video.upstream_transport_error",
+			zap.Int64("account_id", a.ID),
+			zap.String("method", method),
+			zap.Bool("has_native_id", native != ""),
+			zap.String("error", sanitizeCCDiagnostic(err.Error())),
+		)
 		return ccReceipt{}, errCCUnconfirmed
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -226,10 +272,19 @@ func (s *OpenAIGatewayService) sendCC(ctx context.Context, a *Account, native st
 			if decodeErr == nil && result.Status == "FAILED" && result.ID == "" {
 				return result, nil
 			}
+			logger.L().Warn("cc_video.upstream_rejected_unconfirmed",
+				zap.Int64("account_id", a.ID),
+				zap.Int("http_status", resp.StatusCode),
+			)
 			return ccReceipt{}, errCCUnconfirmed
 		}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		logger.L().Warn("cc_video.upstream_non_2xx",
+			zap.Int64("account_id", a.ID),
+			zap.String("method", method),
+			zap.Int("http_status", resp.StatusCode),
+		)
 		return ccReceipt{}, errCCUnconfirmed
 	}
 	return decodeCCReceipt(resp.Body, native)

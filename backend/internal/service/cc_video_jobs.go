@@ -10,9 +10,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/runtimegate"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 )
 
 type CCVideoJobRepository interface {
@@ -129,11 +131,16 @@ func (s *OpenAIGatewayService) SubmitCCVideoJob(ctx context.Context, key *APIKey
 func (s *OpenAIGatewayService) dispatchCC(ctx context.Context, repo CCVideoJobRepository, a *Account, r *CCVideoRequest, j DurableVideoJob) (*DurableVideoJob, error) {
 	submit, cancel := context.WithTimeout(ctx, 75*time.Second)
 	defer cancel()
-	body, err := r.body(submit, j, s.ccStore())
+	prefix := s.ccObjectPrefix()
+	stage := "prepare_body"
+	body, err := r.body(submit, j, s.ccStore(), prefix)
+	var bodyErr error
 	var receipt ccReceipt
 	if err == nil {
+		stage = "send_upstream"
 		receipt, err = s.sendCC(submit, a, "", body)
 	} else {
+		bodyErr = err
 		err = errCCNotSent
 	}
 	save, stop := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
@@ -144,19 +151,36 @@ func (s *OpenAIGatewayService) dispatchCC(ctx context.Context, repo CCVideoJobRe
 			j.State = "pending"
 			return &j, nil
 		}
+		stage = "attach_receipt"
 		err = errCCUnconfirmed
 	}
 	state := "review"
 	if errors.Is(err, errCCNotSent) || receipt.Status == "FAILED" {
 		state = "failed"
 	}
+	reason := receipt.Reason
+	if reason == "" && bodyErr != nil {
+		reason = sanitizeCCDiagnostic(bodyErr.Error())
+	} else if reason == "" && err != nil {
+		reason = sanitizeCCDiagnostic(err.Error())
+	}
+	logger.L().Warn("cc_video.dispatch_failed",
+		zap.String("job_id", j.ID),
+		zap.String("public_id", j.PublicID),
+		zap.Int64("account_id", j.AccountID),
+		zap.String("upstream_model", j.CCPlan.UpstreamModel),
+		zap.String("stage", stage),
+		zap.String("state", state),
+		zap.String("upstream_status", receipt.Status),
+		zap.String("reason", reason),
+	)
 	applied, finishErr := repo.FinishVideoJob(save, j.ID, state)
 	s.afterDurableVideoFinish(save, j, state, applied, finishErr)
 	if !applied || finishErr != nil {
 		state = "review"
 	}
 	j.State = state
-	_ = cleanupCCInputs(ctx, s.ccStore(), j)
+	_ = cleanupCCInputs(ctx, s.ccStore(), prefix, j)
 	return &j, nil
 }
 func (s *OpenAIGatewayService) reconcileCCVideo(ctx context.Context) {
@@ -189,8 +213,15 @@ func (s *OpenAIGatewayService) reconcileCCVideo(ctx context.Context) {
 		return
 	}
 	if task.Status == "FAILED" && j.State == "pending" {
+		logger.L().Warn("cc_video.upstream_failed",
+			zap.String("job_id", j.ID),
+			zap.String("public_id", j.PublicID),
+			zap.Int64("account_id", j.AccountID),
+			zap.String("upstream_model", j.CCPlan.UpstreamModel),
+			zap.String("reason", task.Reason),
+		)
 		s.finishDurableVideo(ctx, repo, *j, "failed")
-		_ = cleanupCCInputs(ctx, s.ccStore(), *j)
+		_ = cleanupCCInputs(ctx, s.ccStore(), s.ccObjectPrefix(), *j)
 		return
 	}
 	if task.Status != "SUCCEEDED" {
@@ -206,13 +237,20 @@ func (s *OpenAIGatewayService) reconcileCCVideo(ctx context.Context) {
 	}
 	s.archiveCC(ctx, repo, *j, a, task.URL)
 }
-func ccDeliveryKey(id string) string { return "cc-private/results/" + id }
+func ccDeliveryKey(prefix, id string) string {
+	prefix = strings.Trim(strings.TrimSpace(prefix), "/")
+	if prefix == "" {
+		prefix = "cc-private"
+	}
+	return prefix + "/results/" + id
+}
 func (s *OpenAIGatewayService) cleanupCC(ctx context.Context, repo CCVideoJobRepository, j DurableVideoJob) {
-	if cleanupCCInputs(ctx, s.ccStore(), j) != nil {
+	prefix := s.ccObjectPrefix()
+	if cleanupCCInputs(ctx, s.ccStore(), prefix, j) != nil {
 		return
 	}
 	if j.CCDeliveryType == "cos" {
-		if s.ccStore() == nil || s.ccStore().Delete(ctx, []string{ccDeliveryKey(j.ID)}) != nil {
+		if s.ccStore() == nil || s.ccStore().Delete(ctx, []string{ccDeliveryKey(prefix, j.ID)}) != nil {
 			return
 		}
 	}
@@ -237,8 +275,9 @@ func (s *OpenAIGatewayService) archiveCC(ctx context.Context, repo CCVideoJobRep
 		}
 		return s.httpUpstream.Do(req, proxy, a.ID, a.Concurrency)
 	}
+	prefix := s.ccObjectPrefix()
 	// Input cleanup is retried independently; a COS deletion failure must not lose the movie.
-	_ = cleanupCCInputs(ctx, s.ccStore(), j)
+	_ = cleanupCCInputs(ctx, s.ccStore(), prefix, j)
 	if j.APIKeyID == 0 && s.MediaCloudArchiveEnabled() {
 		row, err := repo.CCStudioJob(ctx, j.UserID, j.StudioRequestID)
 		if err != nil || row.Receipt != j.PublicID {
@@ -258,7 +297,7 @@ func (s *OpenAIGatewayService) archiveCC(ctx context.Context, repo CCVideoJobRep
 			return
 		}
 		if s.MediaCloudArchiveEnabled() {
-			if s.mediaCloud.objectStore.Put(ctx, ccDeliveryKey(j.ID), ct, f, n) == nil {
+			if s.mediaCloud.objectStore.Put(ctx, ccDeliveryKey(prefix, j.ID), ct, f, n) == nil {
 				_ = repo.SaveCCDelivery(ctx, j.ID, "cos", nil)
 			}
 			return
@@ -274,7 +313,7 @@ func (s *OpenAIGatewayService) OpenCCVideo(ctx context.Context, j *DurableVideoJ
 		return nil, 0, "", ErrMediaCloudUnavailable
 	}
 	if j.CCDeliveryType == "cos" && s.MediaCloudArchiveEnabled() {
-		return s.mediaCloud.OpenArchivedVideo(ctx, ccDeliveryKey(j.ID))
+		return s.mediaCloud.OpenArchivedVideo(ctx, ccDeliveryKey(s.ccObjectPrefix(), j.ID))
 	}
 	if strings.HasPrefix(j.CCDeliveryType, "video/") {
 		b, err := s.ccVideoJobs().ReadCCDelivery(ctx, j.ID)

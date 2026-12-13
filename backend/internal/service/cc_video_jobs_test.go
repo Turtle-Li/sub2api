@@ -17,21 +17,57 @@ import (
 
 type ccMemoryStore struct {
 	BatchImageUpscaleObjectStore
-	puts, deleted []string
-	failSign      bool
+	puts, deleted  []string
+	failSign       bool
+	requiredPrefix string
+	objects        map[string][]byte
+	contentTypes   map[string]string
 }
 
-func (s *ccMemoryStore) Put(_ context.Context, k, _ string, _ io.Reader, _ int64) error {
+func (s *ccMemoryStore) Put(_ context.Context, k, ct string, r io.Reader, _ int64) error {
+	if s.requiredPrefix != "" && !strings.HasPrefix(k, s.requiredPrefix) {
+		return errors.New("COS object key is outside allowed prefix")
+	}
 	s.puts = append(s.puts, k)
+	if r != nil {
+		b, err := io.ReadAll(r)
+		if err != nil {
+			return err
+		}
+		if s.objects == nil {
+			s.objects = map[string][]byte{}
+			s.contentTypes = map[string]string{}
+		}
+		s.objects[k] = b
+		s.contentTypes[k] = ct
+	}
 	return nil
+}
+func (s *ccMemoryStore) Open(_ context.Context, k string) (io.ReadCloser, int64, string, error) {
+	if s.requiredPrefix != "" && !strings.HasPrefix(k, s.requiredPrefix) {
+		return nil, 0, "", errors.New("COS object key is outside allowed prefix")
+	}
+	b, ok := s.objects[k]
+	if !ok {
+		return nil, 0, "", errors.New("object not found")
+	}
+	return io.NopCloser(strings.NewReader(string(b))), int64(len(b)), s.contentTypes[k], nil
 }
 func (s *ccMemoryStore) PresignGet(_ context.Context, k, _ string, ttl time.Duration) (string, error) {
 	if s.failSign || ttl != time.Hour {
 		return "", errors.New("signing failed")
 	}
+	if s.requiredPrefix != "" && !strings.HasPrefix(k, s.requiredPrefix) {
+		return "", errors.New("CDN object key is outside allowed prefix")
+	}
 	return "https://cos.example.org/" + k + "?sig=private", nil
 }
 func (s *ccMemoryStore) Delete(_ context.Context, keys []string) error {
+	for _, k := range keys {
+		if s.requiredPrefix != "" && !strings.HasPrefix(k, s.requiredPrefix) {
+			return errors.New("COS object key is outside allowed prefix")
+		}
+	}
 	s.deleted = append(s.deleted, keys...)
 	return nil
 }
@@ -60,6 +96,7 @@ func (r *ccTestLedger) AttachVideoReceipt(_ context.Context, _, _, native string
 	return nil
 }
 func (r *ccTestLedger) ClaimCCCleanup(context.Context) (*DurableVideoJob, error) { return nil, nil }
+func (r *ccTestLedger) FinishCCCleanup(context.Context, string) error            { return nil }
 func (r *ccTestLedger) ClaimVideoJob(context.Context) (*DurableVideoJob, error) {
 	if r.job.State != "pending" {
 		return nil, nil
@@ -236,4 +273,61 @@ func TestCCVideoInputBridgeAndCleanup(t *testing.T) {
 	}
 	require.Len(t, cos.puts, 2)
 	require.Equal(t, 1, posts)
+}
+
+func TestCCVideoObjectKeysRespectDeliveryCOSPrefix(t *testing.T) {
+	ctx := t.Context()
+	k, a := ccTestCard(CCVideoModel)
+	req, err := ParseCCVideoRequest("application/json", []byte(`{"model":"seedance-2.5","prompt":"waves","size":"832x480","seconds":5,"media":[{"type":"reference_audio","url":"data:audio/wav;base64,UklGRjAwMDBXQVZF"}]}`))
+	require.NoError(t, err)
+	const prefix = "sub2-batch-image/prod/"
+	const movie = "\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isommp41"
+	ledger := &ccTestLedger{}
+	cos := &ccMemoryStore{requiredPrefix: prefix}
+	var sentBody string
+	gw := ccTestGateway(ledger, goodPutReconcileTransport{call: func(r *http.Request, _ int64) (*http.Response, error) {
+		switch r.URL.String() {
+		case CCVideoOrigin + "/v1/videos":
+			b, readErr := io.ReadAll(r.Body)
+			require.NoError(t, readErr)
+			sentBody = string(b)
+			return ccTestHTTP(`{"task_id":"cc_prefixed_1","status":"PENDING"}`), nil
+		case CCVideoOrigin + "/v1/videos/cc_prefixed_1":
+			return ccTestHTTP(`{"task_id":"cc_prefixed_1","status":"SUCCEEDED","object":"https://cdn.example.org/out.mp4"}`), nil
+		case "https://cdn.example.org/out.mp4":
+			res := ccTestHTTP(movie)
+			res.Header.Set("Content-Type", "video/mp4")
+			return res, nil
+		default:
+			t.Fatalf("unexpected url %s", r.URL.String())
+			return nil, nil
+		}
+	}})
+	gw.cfg.BatchImage.DeliveryCOSPrefix = prefix
+	gw.SetMediaCloud(NewMediaCloudService(&fakeMediaCloudStore{}, cos, nil, gw.cfg))
+	table := ccPriceTable(k.Group, req.Model, 1, a).catalogue(k)
+	req.QuoteID = table.QuoteID
+
+	job, err := gw.SubmitCCVideoJob(ctx, k, req)
+	require.NoError(t, err)
+	require.Equal(t, "pending", job.State)
+	require.Contains(t, sentBody, "https://cos.example.org/"+prefix+"cc-private/inputs/"+job.ID+"/0?sig=private")
+
+	gw.reconcileCCVideo(ctx)
+	require.Equal(t, "completed", ledger.job.State)
+	require.Equal(t, "cos", ledger.job.CCDeliveryType)
+	require.Contains(t, cos.puts, prefix+"cc-private/inputs/"+job.ID+"/0")
+	require.Contains(t, cos.puts, prefix+"cc-private/results/"+job.ID)
+	require.Contains(t, cos.deleted, prefix+"cc-private/inputs/"+job.ID+"/0")
+
+	rc, _, ct, err := gw.OpenCCVideo(ctx, &ledger.job)
+	require.NoError(t, err)
+	defer func() { _ = rc.Close() }()
+	got, err := io.ReadAll(rc)
+	require.NoError(t, err)
+	require.Equal(t, movie, string(got))
+	require.Equal(t, "video/mp4", ct)
+
+	gw.cleanupCC(ctx, ledger, ledger.job)
+	require.Contains(t, cos.deleted, prefix+"cc-private/results/"+job.ID)
 }
