@@ -26,14 +26,20 @@ import (
 )
 
 const (
-	batchImageCOSDeleteChunkSize     = 1000
-	batchImageCOSDeleteConcurrency   = 32
-	batchImageCOSVaultAgentSocket    = "/run/sub2api-upscale-vault/public.sock"
-	batchImageCOSVaultAgentTimeout   = 3 * time.Second
-	batchImageCOSVaultAgentMaxBody   = 4 * 1024
-	batchImageCOSStartupProbeTimeout = 5 * time.Second
-	batchImageCOSVaultAccessKeyField = "access_key_id"
-	batchImageCOSVaultSecretKeyField = "secret_access_key"
+	batchImageCOSDeleteChunkSize         = 1000
+	batchImageCOSDeleteConcurrency       = 32
+	batchImageCOSVaultAgentSocket        = "/run/sub2api-upscale-vault/public.sock"
+	batchImageCOSVaultAgentTimeout       = 3 * time.Second
+	batchImageCOSVaultAgentMaxBody       = 4 * 1024
+	batchImageCOSStartupProbeTimeout     = 5 * time.Second
+	batchImageCOSVaultAccessKeyField     = "access_key_id"
+	batchImageCOSVaultSecretKeyField     = "secret_access_key"
+	batchImageCOSMultipartPartSize       = 5 << 20
+	batchImageCOSMultipartCOSPartSize    = 1536 << 10
+	batchImageCOSMultipartConcurrency    = 6
+	batchImageCOSMultipartPartTimeout    = 75 * time.Second
+	batchImageCOSMultipartPartMaxRetries = 2
+	batchImageCOSMultipartMaxParts       = 10000
 )
 
 type batchImageCOSForbidOverwriteMiddleware struct{}
@@ -57,11 +63,12 @@ func (batchImageCOSForbidOverwriteMiddleware) HandleBuild(
 }
 
 type batchImageCOSDeliveryStore struct {
-	client    *s3.Client
-	presign   *s3.PresignClient
-	cdnSigner *batchImageCDNSigner
-	bucket    string
-	initErr   error
+	client            *s3.Client
+	presign           *s3.PresignClient
+	cdnSigner         *batchImageCDNSigner
+	bucket            string
+	multipartPartSize int64
+	initErr           error
 }
 
 var _ service.BatchImageDeliveryObjectStore = (*batchImageCOSDeliveryStore)(nil)
@@ -100,9 +107,14 @@ func provideBatchImageDeliveryObjectStore(cfg *config.Config, vaultClient *http.
 	if err != nil {
 		return nil, errors.New("initialize COS delivery client failed")
 	}
+	partSize := int64(batchImageCOSMultipartPartSize)
+	if strings.Contains(strings.ToLower(strings.TrimSpace(cfg.BatchImage.DeliveryCOSEndpoint)), ".myqcloud.com") {
+		partSize = batchImageCOSMultipartCOSPartSize
+	}
 	store := &batchImageCOSDeliveryStore{
-		client: client,
-		bucket: strings.TrimSpace(cfg.BatchImage.DeliveryCOSBucket),
+		client:            client,
+		bucket:            strings.TrimSpace(cfg.BatchImage.DeliveryCOSBucket),
+		multipartPartSize: partSize,
 	}
 	if client != nil {
 		store.presign = s3.NewPresignClient(client)
@@ -281,6 +293,13 @@ func (s *batchImageCOSDeliveryStore) Put(ctx context.Context, key, contentType s
 	if strings.TrimSpace(key) == "" || body == nil || size <= 0 {
 		return errors.New("invalid COS delivery object")
 	}
+	partSize := s.multipartPartSize
+	if partSize <= 0 {
+		partSize = batchImageCOSMultipartPartSize
+	}
+	if ra, ok := body.(io.ReaderAt); ok && size > partSize {
+		return s.putMultipart(ctx, key, contentType, ra, size, partSize)
+	}
 	_, err := s.client.PutObject(ctx, &s3.PutObjectInput{
 		Bucket:        &s.bucket,
 		Key:           &key,
@@ -291,6 +310,143 @@ func (s *batchImageCOSDeliveryStore) Put(ctx context.Context, key, contentType s
 	if err != nil {
 		return batchImageCOSOperationError("put COS delivery object", err)
 	}
+	return nil
+}
+
+func (s *batchImageCOSDeliveryStore) putMultipart(
+	ctx context.Context,
+	key, contentType string,
+	ra io.ReaderAt,
+	size, partSize int64,
+) error {
+	partCount := int((size + partSize - 1) / partSize)
+	if partCount <= 1 || partCount > batchImageCOSMultipartMaxParts {
+		return errors.New("invalid COS multipart upload size")
+	}
+	createOut, err := s.client.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{
+		Bucket:      &s.bucket,
+		Key:         &key,
+		ContentType: &contentType,
+	})
+	if err != nil {
+		return batchImageCOSOperationError("put COS delivery object", err)
+	}
+	if createOut == nil || createOut.UploadId == nil || strings.TrimSpace(*createOut.UploadId) == "" {
+		return errors.New("put COS delivery object failed (category=missing_upload_id)")
+	}
+	uploadID := *createOut.UploadId
+	completed := false
+	defer func() {
+		if completed {
+			return
+		}
+		abortCtx, abortCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer abortCancel()
+		_, _ = s.client.AbortMultipartUpload(abortCtx, &s3.AbortMultipartUploadInput{
+			Bucket:   &s.bucket,
+			Key:      &key,
+			UploadId: &uploadID,
+		})
+	}()
+
+	workers := batchImageCOSMultipartConcurrency
+	if partCount < workers {
+		workers = partCount
+	}
+	parts := make([]s3types.CompletedPart, partCount)
+	uploadCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	jobs := make(chan int, partCount)
+	for i := range partCount {
+		jobs <- i
+	}
+	close(jobs)
+
+	var (
+		wg       sync.WaitGroup
+		errOnce  sync.Once
+		firstErr error
+	)
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				if uploadCtx.Err() != nil {
+					return
+				}
+				offset := int64(idx) * partSize
+				partLen := size - offset
+				if partLen > partSize {
+					partLen = partSize
+				}
+				partNum := int32(idx + 1)
+				var (
+					etag    *string
+					partErr error
+				)
+				for attempt := 0; attempt <= batchImageCOSMultipartPartMaxRetries; attempt++ {
+					if uploadCtx.Err() != nil {
+						partErr = uploadCtx.Err()
+						break
+					}
+					partCtx, partCancel := context.WithTimeout(uploadCtx, batchImageCOSMultipartPartTimeout)
+					section := io.NewSectionReader(ra, offset, partLen)
+					out, err := s.client.UploadPart(partCtx, &s3.UploadPartInput{
+						Bucket:        &s.bucket,
+						Key:           &key,
+						UploadId:      &uploadID,
+						PartNumber:    &partNum,
+						Body:          section,
+						ContentLength: &partLen,
+					})
+					partCancel()
+					if err == nil && out != nil && out.ETag != nil && strings.TrimSpace(*out.ETag) != "" {
+						etag = out.ETag
+						partErr = nil
+						break
+					}
+					if err == nil {
+						partErr = errors.New("missing multipart ETag")
+					} else {
+						partErr = err
+					}
+					// Do not retry non-transient 4xx service errors or parent cancellation.
+					if ctx.Err() != nil {
+						break
+					}
+					var respErr *smithyhttp.ResponseError
+					if errors.As(partErr, &respErr) && respErr.HTTPStatusCode() >= 400 && respErr.HTTPStatusCode() < 500 && respErr.HTTPStatusCode() != http.StatusTooManyRequests && respErr.HTTPStatusCode() != http.StatusRequestTimeout {
+						break
+					}
+				}
+				if partErr != nil {
+					errOnce.Do(func() {
+						firstErr = partErr
+						cancel()
+					})
+					return
+				}
+				parts[idx] = s3types.CompletedPart{
+					ETag:       etag,
+					PartNumber: &partNum,
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return batchImageCOSOperationError("put COS delivery object", firstErr)
+	}
+	if _, err := s.client.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
+		Bucket:          &s.bucket,
+		Key:             &key,
+		UploadId:        &uploadID,
+		MultipartUpload: &s3types.CompletedMultipartUpload{Parts: parts},
+	}); err != nil {
+		return batchImageCOSOperationError("put COS delivery object", err)
+	}
+	completed = true
 	return nil
 }
 

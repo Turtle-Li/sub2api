@@ -6,12 +6,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -458,4 +461,107 @@ func TestBatchImageCOSHeadClassifiesNotFoundTransientAndCanceled(t *testing.T) {
 		require.NotErrorIs(t, err, service.ErrBatchImageDeliveryTransient)
 		require.NotErrorIs(t, err, service.ErrBatchImageDeliveryObjectMissing)
 	})
+}
+
+func TestBatchImageCOSPutUsesMultipartForLargeReaderAt(t *testing.T) {
+	payload := bytes.Repeat([]byte("0123456789abcdef"), 300) // 4800 bytes
+	const partSize = 1024                                    // 5 parts (4*1024 + 704)
+	var (
+		mu             sync.Mutex
+		parts          = make(map[int][]byte)
+		part2Attempts  atomic.Int32
+		completedBody  string
+		abortedUploads atomic.Int32
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		switch {
+		case r.Method == http.MethodPost && q.Has("uploads"):
+			require.Equal(t, "video/mp4", r.Header.Get("Content-Type"))
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = io.WriteString(w, `<InitiateMultipartUploadResult><Bucket>private-bucket</Bucket><Key>videos/test.mp4</Key><UploadId>up-123</UploadId></InitiateMultipartUploadResult>`)
+		case r.Method == http.MethodPut && q.Get("uploadId") == "up-123":
+			pn, err := strconv.Atoi(q.Get("partNumber"))
+			require.NoError(t, err)
+			body, err := io.ReadAll(r.Body)
+			require.NoError(t, err)
+			// Simulate one transient 503 on part 2 to prove per-part retry succeeds cleanly.
+			if pn == 2 && part2Attempts.Add(1) == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = io.WriteString(w, `<Error><Code>ServiceUnavailable</Code><Message>retry</Message></Error>`)
+				return
+			}
+			mu.Lock()
+			parts[pn] = body
+			mu.Unlock()
+			w.Header().Set("ETag", fmt.Sprintf(`"etag-%d"`, pn))
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && q.Get("uploadId") == "up-123":
+			body, err := io.ReadAll(r.Body)
+			require.NoError(t, err)
+			mu.Lock()
+			completedBody = string(body)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = io.WriteString(w, `<CompleteMultipartUploadResult><Bucket>private-bucket</Bucket><Key>videos/test.mp4</Key><ETag>"final-etag"</ETag></CompleteMultipartUploadResult>`)
+		case r.Method == http.MethodDelete && q.Get("uploadId") == "up-123":
+			abortedUploads.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.String())
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	store := testBatchImageCOSStore(t, server.URL)
+	store.multipartPartSize = partSize
+	err := store.Put(t.Context(), "videos/test.mp4", "video/mp4", bytes.NewReader(payload), int64(len(payload)))
+	require.NoError(t, err)
+	require.Equal(t, int32(2), part2Attempts.Load())
+	require.Zero(t, abortedUploads.Load())
+
+	var reassembled bytes.Buffer
+	for pn := 1; pn <= 5; pn++ {
+		require.Contains(t, completedBody, fmt.Sprintf("<PartNumber>%d</PartNumber>", pn))
+		require.Contains(t, completedBody, fmt.Sprintf("etag-%d", pn))
+		reassembled.Write(parts[pn])
+	}
+	require.Equal(t, payload, reassembled.Bytes())
+}
+
+func TestBatchImageCOSPutMultipartAbortsOnPartFailure(t *testing.T) {
+	payload := bytes.Repeat([]byte("abcd"), 600) // 2400 bytes -> 3 parts
+	var aborted atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		switch {
+		case r.Method == http.MethodPost && q.Has("uploads"):
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = io.WriteString(w, `<InitiateMultipartUploadResult><Bucket>private-bucket</Bucket><Key>videos/fail.mp4</Key><UploadId>up-fail</UploadId></InitiateMultipartUploadResult>`)
+		case r.Method == http.MethodPut && q.Get("uploadId") == "up-fail":
+			_, _ = io.Copy(io.Discard, r.Body)
+			if q.Get("partNumber") == "2" {
+				w.Header().Set("Content-Type", "application/xml")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `<Error><Code>AccessDenied</Code><Message>denied</Message></Error>`)
+				return
+			}
+			w.Header().Set("ETag", `"ok"`)
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodDelete && q.Get("uploadId") == "up-fail":
+			aborted.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.String())
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	store := testBatchImageCOSStore(t, server.URL)
+	store.multipartPartSize = 1024
+	err := store.Put(t.Context(), "videos/fail.mp4", "video/mp4", bytes.NewReader(payload), int64(len(payload)))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "put COS delivery object failed")
+	require.Contains(t, err.Error(), "status=403")
+	require.Equal(t, int32(1), aborted.Load())
 }

@@ -154,7 +154,7 @@ func (s *OpenAIGatewayService) CaptureVideoStudioMedia(ctx context.Context, j *V
 	var key, lease string
 	if hasCache && ttl > 0 {
 		key, lease = j.posterKey(), uuid.NewString()
-		got, err := cache.ClaimStudioPoster(ctx, key, lease, min(4*time.Minute, ttl))
+		got, err := cache.ClaimStudioPoster(ctx, key, lease, min(6*time.Minute, ttl))
 		if err != nil {
 			slog.Warn("video studio poster cache unavailable", "job_id", j.ID)
 			if !wantArchive {
@@ -170,7 +170,7 @@ func (s *OpenAIGatewayService) CaptureVideoStudioMedia(ctx context.Context, j *V
 	if wantArchive {
 		jobSnapshot := *j
 		onArchive = func(file *os.File, size int64, contentType string, posterJPEG []byte) {
-			archiveCtx, archiveCancel := context.WithTimeout(context.WithoutCancel(ctx), 120*time.Second)
+			archiveCtx, archiveCancel := context.WithTimeout(context.WithoutCancel(ctx), 240*time.Second)
 			defer archiveCancel()
 			meta, archiveErr := s.mediaCloud.ArchiveVideo(archiveCtx, jobSnapshot, file, size, contentType, posterJPEG)
 			if archiveErr != nil {

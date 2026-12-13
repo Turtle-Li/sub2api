@@ -348,7 +348,7 @@ func (s *OpenAIGatewayService) archiveCC(ctx context.Context, repo CCVideoJobRep
 	}
 	// Detach from the short reconciliation poll tick so 20-30s videos (25-60 MB)
 	// have sufficient budget to download, extract a poster, and archive to COS.
-	archiveCtx, archiveStop := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Minute)
+	archiveCtx, archiveStop := context.WithTimeout(context.WithoutCancel(ctx), 6*time.Minute)
 	defer archiveStop()
 	open := func(reqCtx context.Context) (*http.Response, error) {
 		return s.openCCArchiveMedia(reqCtx, j, a, proxy, target)
@@ -383,7 +383,7 @@ func (s *OpenAIGatewayService) archiveCC(ctx context.Context, repo CCVideoJobRep
 			return
 		}
 		if s.MediaCloudArchiveEnabled() {
-			putCtx, putStop := context.WithTimeout(archiveCtx, 120*time.Second)
+			putCtx, putStop := context.WithTimeout(archiveCtx, 240*time.Second)
 			defer putStop()
 			if s.mediaCloud.objectStore.Put(putCtx, ccDeliveryKey(prefix, j.ID), ct, f, n) == nil {
 				_ = repo.SaveCCDelivery(archiveCtx, j.ID, "cos", nil)
