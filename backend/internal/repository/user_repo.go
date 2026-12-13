@@ -213,6 +213,9 @@ func (r *userRepository) GetByID(ctx context.Context, id int64) (*service.User, 
 	if err := r.loadTeamCreationPolicies(ctx, []int64{id}, map[int64]*service.User{id: out}); err != nil {
 		return nil, err
 	}
+	if err := r.loadMembershipLevels(ctx, []int64{id}, map[int64]*service.User{id: out}); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -231,6 +234,9 @@ func (r *userRepository) GetByIDIncludeDeleted(ctx context.Context, id int64) (*
 		out.AllowedGroups = v
 	}
 	if err := r.loadTeamCreationPolicies(ctx, []int64{id}, map[int64]*service.User{id: out}); err != nil {
+		return nil, err
+	}
+	if err := r.loadMembershipLevels(ctx, []int64{id}, map[int64]*service.User{id: out}); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -259,6 +265,9 @@ func (r *userRepository) GetByEmail(ctx context.Context, email string) (*service
 	}
 	if v, ok := groups[m.ID]; ok {
 		out.AllowedGroups = v
+	}
+	if err := r.loadMembershipLevels(ctx, []int64{m.ID}, map[int64]*service.User{m.ID: out}); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

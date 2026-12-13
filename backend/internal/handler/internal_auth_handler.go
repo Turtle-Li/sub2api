@@ -154,7 +154,7 @@ func (h *InternalAuthHandler) Introspect(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"active": true, "user_id": user.ID, "role": user.Role, "membership_level": membershipLevel,
-		"token_version": user.TokenVersion, "session_id": claims.SessionID, "concurrency": user.Concurrency,
+		"token_version": user.TokenVersion, "session_id": claims.SessionID, "concurrency": user.EffectiveConcurrency(),
 		"restrict_public_groups": user.RestrictPublicGroups, "allowed_groups": user.AllowedGroups,
 	})
 }

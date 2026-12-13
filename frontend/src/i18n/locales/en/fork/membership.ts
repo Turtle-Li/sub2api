@@ -6,14 +6,17 @@ export default {
   loadFailed: 'Could not load membership details.',
 
   // Member view
-  historyTotal: 'Total recharged', actualConcurrency: 'Account concurrency', referenceConcurrency: 'Reference concurrency',
+  historyTotal: 'Total recharged', actualConcurrency: 'Effective concurrency', referenceConcurrency: 'Tier concurrency',
+  baseConcurrencyInline: 'account base {base}',
+  effectiveConcurrencyTooltip: 'Effective concurrency {effective} (membership tier floor; account base {base})',
+  editConcurrencyFloorHint: 'Current effective concurrency is {effective} via membership tier floor (account base {base}). Manual values higher than {effective} (or 0 for unlimited) take precedence.',
   cloudQuotaLabel: 'Media cloud storage', retentionDaysLabel: 'Media retention', retentionDaysValue: 'Up to {days} days',
   untilNext: '{amount} more credits to reach {title}', progress: 'Upgrade progress', toward: '{total} of {target}',
   manual: 'Set by admin', manualProgress: 'Your level was set by an administrator. Recharges do not change it.',
   highest: 'You are at the highest level.', topPublished: 'Higher levels are not open yet.', unpublished: 'Membership upgrades are not open yet.',
   tierDetails: 'Level details', upgradeAt: 'Reached at {amount} credits recharged', noDetails: 'No additional details',
   historyNote: 'Total recharged sums your balance credits, including recharge bonuses. Spending does not reduce it.',
-  referenceNote: 'Reference concurrency is a suggested value for the level. Your account concurrency is the actual limit and does not change with your level.',
+  referenceNote: 'Tier concurrency acts as a floor: your effective concurrency is the higher of your account concurrency and your current tier concurrency (unlimited accounts stay unlimited).',
   cloudNote: 'Media cloud storage and retention apply across Image Studio and Video Studio. Items past retention or over quota are automatically cleaned oldest-first without blocking new creations.',
 
   // Member view: game layer
@@ -22,11 +25,11 @@ export default {
   levelUpTitle: 'Level up', levelUpText: 'You are now {title}. Your new badge is lit.', dismiss: 'Got it',
 
   // Admin: test / assign
-  selfTest: 'Admin test', selfTestIntro: 'Assign any level to your own account to check how the pages look. Only the level shown changes; balance, recharge history, plans and concurrency stay the same.',
+  selfTest: 'Admin test', selfTestIntro: 'Assign any level to your own account to check how the pages look. Balance, recharge history, plans and base account concurrency stay unchanged; higher tier concurrency applies as a floor.',
   selfTestReason: 'Admin self-test', manage: 'Adjust membership level',
   automaticTitle: 'Level from recharge history: {title}', modeAuto: 'Automatic (recharge history)', modeManual: 'Manually assigned',
   automaticLevel: 'Level from recharge history', levelSource: 'Level source', currentReason: 'Reason: {reason}',
-  overrideNote: 'An assigned level no longer follows recharges and shows no upgrade target. Only the level shown changes; balance, recharge history, plans, permissions and concurrency stay the same.',
+  overrideNote: 'An assigned level no longer follows recharges and shows no upgrade target. Balance, recharge history, plans and base account concurrency stay unchanged; higher tier concurrency applies as a floor.',
   assignLevel: 'Assign level', reason: 'Reason (admin only)', reasonPlaceholder: 'e.g. support compensation', assign: 'Assign this level', restore: 'Return to automatic',
   saved: 'Level assigned.', restored: 'Returned to automatic level.', saveFailed: 'Change not confirmed. Refresh and check before trying again.',
 
@@ -37,13 +40,13 @@ export default {
   mediaStorageQuota: 'Cloud storage (MB)', mediaRetentionDays: 'Retention (days)', maxCustomVoices: 'Voice limit',
   registration: 'On sign-up', notOpen: 'Closed', notSet: 'Not set',
   ruleThreshold: 'Thresholds use total recharged and must increase level by level. Leave blank to keep a level closed. Existing users are re-levelled under new thresholds and may move up or down.',
-  ruleConcurrency: 'Reference concurrency is display-only and never changes any account’s actual concurrency.',
+  ruleConcurrency: 'Tier concurrency acts as a floor for all new and existing users: effective concurrency is the higher of account concurrency and tier concurrency (unlimited 0 stays unlimited, and higher manual values always win without overwriting account records).',
   ruleCloud: 'Cloud storage quota and retention apply across Image Studio and Video Studio. Items past retention or over quota are cleaned up oldest-first without blocking new creations.',
   ruleCustomVoices: 'Voice limit caps how many active custom voices each user can hold (0–20; blank uses defaults: Lv.0–1 = 1, Lv.2–3 = 2, Lv.4 = 3, Lv.5 = 4, Lv.6 = 5).',
   ruleNote: 'Describe only what you already provide. The note does not grant any access.',
   unsaved: 'Edited', draftCount: '{n} level(s) with unpublished changes', noChanges: 'No unpublished changes', published: 'Membership rules published.',
   review: 'Review and publish', publish: 'Publish rules', discardDraft: 'Undo changes',
-  publishNotice: 'Publishing recalculates automatic levels under the new thresholds. Levels may move up or down. Manual levels and every account’s actual concurrency stay unchanged.',
+  publishNotice: 'Publishing recalculates automatic levels under the new thresholds and applies tier concurrency floors to all users (higher manual concurrency and unlimited accounts stay intact).',
   reloadTitle: 'Reload level rules?', discard: 'Unpublished changes will be lost.',
   catalogLoadFailed: 'Could not load the level rules.', catalogSaveFailed: 'Publication was not confirmed. Reload and check before trying again.',
   conflict: 'Another administrator published a newer version. Your edits are kept here but cannot overwrite it. Review, then reload.',

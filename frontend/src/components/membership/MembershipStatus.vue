@@ -54,7 +54,7 @@
 
         <dl class="stats">
           <div class="stat"><dt>{{ t('membership.historyTotal') }}</dt><dd>{{ t('membership.credits', { amount: amount(data.total_recharged) }) }}</dd></div>
-          <div class="stat"><dt>{{ t('membership.actualConcurrency') }}</dt><dd>{{ data.account_concurrency }}</dd></div>
+          <div class="stat"><dt>{{ t('membership.actualConcurrency') }}</dt><dd>{{ data.effective_concurrency ?? data.account_concurrency }}</dd></div>
         </dl>
       </div>
 

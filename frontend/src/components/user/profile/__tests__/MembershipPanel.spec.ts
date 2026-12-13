@@ -44,7 +44,7 @@ describe('membership center', () => {
     expect(wrapper.text()).toContain('1,500 额度')
     expect(wrapper.text()).toContain('会员升级暂未开放')
     expect(wrapper.text()).not.toContain('还差')
-    expect(wrapper.text()).not.toContain('参考并发')
+    expect(wrapper.text()).not.toContain('等级并发')
     // Only the member's own original badge appears; no locked next badge without an open goal.
     expect([...new Set(wrapper.findAll('[data-badge]').map(el => el.attributes('data-badge')))]).toEqual(['0'])
     expect(wrapper.get('[data-test="membership-status"] [role="img"]').attributes('aria-label')).toBe('普通徽章')
@@ -108,20 +108,33 @@ describe('membership center', () => {
     expect(wrapper.find('dl').exists()).toBe(true)
   })
 
-  it('shows a real gap to the next open tier, its notes, and keeps reference and actual concurrency apart', async () => {
+  it('shows a real gap to the next open tier, its notes, and displays effective concurrency floor', async () => {
     const data = state(); data.total_recharged = 99.9999; data.next_upgrade = { level: 2, target: 100, remaining: 0.0001 }
     Object.assign(data.tiers[2], { required_recharge: 100, reference_concurrency: 18, display_name: '金卡', benefit_note: '优先客服' })
     api.get.mockResolvedValue({ data }); const wrapper = open(false); await flushPromises()
     expect(wrapper.get('[data-test="goal"]').text()).toBe('距离金卡还差 0.0001 额度')
     expect(wrapper.get('[role="progressbar"]').attributes('aria-valuemax')).toBe('100')
-    expect(wrapper.get('[data-test="membership-status"] dl').text()).toContain('账户并发2')
+    expect(wrapper.get('[data-test="membership-status"] dl').text()).toContain('生效并发2')
     expect(tierTitles(wrapper)).toEqual(['普通Lv.0', '金卡Lv.2'])
     const next = wrapper.get('[data-tier="2"]').text()
-    expect(next).toContain('参考并发18'); expect(next).toContain('累计充值达到 100 额度'); expect(next).toContain('优先客服')
-    expect(wrapper.text()).toContain('不会因等级变化自动调整')
+    expect(next).toContain('等级并发18'); expect(next).toContain('累计充值达到 100 额度'); expect(next).toContain('优先客服')
+    expect(wrapper.text()).toContain('保底并发')
     const strip = open(false, false, true); await flushPromises()
     expect(strip.get('a').attributes('href')).toBe('/membership'); expect(strip.text()).toContain('还差 0.0001')
     expect(strip.find('[data-tier]').exists()).toBe(false)
+
+    // When tier floor lifts effective concurrency above account base concurrency,
+    // both member view and admin view show the effective value (admin view also shows account base).
+    const boosted = { ...state(2), account_concurrency: 3, effective_concurrency: 10 }
+    api.get.mockResolvedValueOnce({ data: boosted })
+    const memberBoosted = open(false); await flushPromises()
+    expect(memberBoosted.get('[data-test="membership-status"] dl').text()).toContain('生效并发10')
+
+    api.get.mockResolvedValueOnce({ data: boosted })
+    const adminBoosted = open(true, true); await flushPromises()
+    const adminFacts = adminBoosted.get('[data-test="admin-facts"]').text()
+    expect(adminFacts).toContain('10')
+    expect(adminFacts).toContain('账户基础 3')
   })
 
   it('uses the member endpoint for compact summaries even for administrators', async () => {

@@ -1625,6 +1625,10 @@ func (s *PaymentService) paymentRefundBenefitConcurrencyCeilingForUser(
 		return UserConcurrencyAuthorizationFenceProjection{}, false, nil
 	}
 	rows, err := s.entClient.QueryContext(ctx, `SELECT users.concurrency,
+		(SELECT t.reference_concurrency
+		 FROM user_membership_status m
+		 JOIN membership_tiers t ON t.level = m.level
+		 WHERE m.user_id = users.id) AS tier_concurrency,
 		baseline.fence_revision,
 		EXISTS (
 			SELECT 1 FROM payment_refund_benefit_sources source
@@ -1649,20 +1653,27 @@ func (s *PaymentService) paymentRefundBenefitConcurrencyCeilingForUser(
 		return UserConcurrencyAuthorizationFenceProjection{}, false, nil
 	}
 	var current int
+	var tierConcurrency sql.NullInt64
 	var revision int64
 	var tracked, held bool
-	if err := rows.Scan(&current, &revision, &tracked, &held); err != nil {
+	if err := rows.Scan(&current, &tierConcurrency, &revision, &tracked, &held); err != nil {
 		return UserConcurrencyAuthorizationFenceProjection{}, false, err
 	}
-	if current < 0 || current > maxUserConcurrency || revision < 0 {
+	var tierPtr *int
+	if tierConcurrency.Valid {
+		v := int(tierConcurrency.Int64)
+		tierPtr = &v
+	}
+	effective := ResolveEffectiveConcurrency(current, tierPtr)
+	if current < 0 || current > maxUserConcurrency || effective < 0 || effective > maxUserConcurrency || revision < 0 {
 		return UserConcurrencyAuthorizationFenceProjection{}, false, errors.New("stored user concurrency fence projection is invalid")
 	}
 	if err := rows.Err(); err != nil {
 		return UserConcurrencyAuthorizationFenceProjection{}, false, err
 	}
 	ceiling := 0
-	if held && current > 0 {
-		ceiling = current
+	if held && effective > 0 {
+		ceiling = effective
 	}
 	return UserConcurrencyAuthorizationFenceProjection{Ceiling: ceiling, Revision: revision}, tracked, nil
 }

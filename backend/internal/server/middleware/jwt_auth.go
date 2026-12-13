@@ -99,7 +99,7 @@ func jwtAuth(
 
 		c.Set(string(ContextKeyUser), AuthSubject{
 			UserID:               user.ID,
-			Concurrency:          user.Concurrency,
+			Concurrency:          user.EffectiveConcurrency(),
 			AllowedGroups:        user.AllowedGroups,
 			RestrictPublicGroups: user.RestrictPublicGroups,
 		})

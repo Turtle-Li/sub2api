@@ -54,7 +54,7 @@ func CLIOAuthAuth(auth cliAuthenticator) gin.HandlerFunc {
 				if err == nil && p != nil && p.User != nil && p.Grant != nil && p.Grant.Resource == service.CLIResource {
 					u, g := p.User, p.Grant
 					c.Set(cliPrincipalKey, p)
-					c.Set(string(ContextKeyUser), AuthSubject{UserID: u.ID, Concurrency: u.Concurrency, AllowedGroups: u.AllowedGroups, RestrictPublicGroups: u.RestrictPublicGroups})
+					c.Set(string(ContextKeyUser), AuthSubject{UserID: u.ID, Concurrency: u.EffectiveConcurrency(), AllowedGroups: u.AllowedGroups, RestrictPublicGroups: u.RestrictPublicGroups})
 					c.Set(string(ContextKeyUserRole), u.Role)
 					c.Set(ContextKeyAuthEmail, u.Email)
 					c.Set(ContextKeySessionID, "cli:"+g.ID)

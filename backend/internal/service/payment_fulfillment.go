@@ -1169,7 +1169,7 @@ func (s *PaymentService) sendBalanceRechargeSuccessNotification(ctx context.Cont
 	if s.userRepo != nil {
 		if user, err := s.userRepo.GetByID(ctx, o.UserID); err == nil && user != nil {
 			currentBalance = fmt.Sprintf("%.2f", user.Balance)
-			currentConcurrency = strconv.Itoa(user.Concurrency)
+			currentConcurrency = strconv.Itoa(user.EffectiveConcurrency())
 		}
 	}
 	return s.notificationEmailService.Send(ctx, NotificationEmailSendInput{

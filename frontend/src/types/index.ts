@@ -89,7 +89,8 @@ export interface User {
   frozen_balance?: number // Balance currently held by async batch jobs
   bonus_balance?: number // Active weekly expiring bonus balance (regular API only)
   bonus_balance_buckets?: import('./rewards').BonusBalanceBucket[] // Active weekly bonus buckets sorted by expires_at ASC
-  concurrency: number // Allowed concurrent requests
+  concurrency: number // Allowed concurrent requests (admin DTO keeps persisted base value; user DTO uses effective value)
+  effective_concurrency?: number // Effective request concurrency cap after applying membership floor (higher wins; 0 = unlimited)
   rpm_limit?: number // User-level RPM cap (0 = unlimited); effective as fallback when group has no rpm_limit
   can_create_team?: boolean // Enterprise permission to create team workspaces (admins always allowed)
   team_creation_billing_mode?: 'balance' | 'seat_subscription' // Default billing mode assigned when this user creates a team

@@ -53,6 +53,18 @@
           data-test="concurrency-input"
         />
         <p class="input-hint">{{ t('admin.users.form.concurrencyHint') }}</p>
+        <p
+          v-if="user && (user.effective_concurrency ?? user.concurrency) > user.concurrency"
+          class="mt-1 text-xs text-primary-600 dark:text-primary-400"
+          data-test="membership-concurrency-floor-hint"
+        >
+          {{
+            t('membership.editConcurrencyFloorHint', {
+              effective: user.effective_concurrency,
+              base: user.concurrency
+            })
+          }}
+        </p>
       </div>
       <div>
         <label class="input-label">{{ t('admin.users.form.rpmLimit') }}</label>

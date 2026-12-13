@@ -55,7 +55,7 @@ func OwnedSessionKeyAuth(keys studioAPIKeyReader, subscriptions *service.Subscri
 // Only called after binding the JWT owner and freshly authorized channel group.
 func BindVideoStudioWallet(c *gin.Context, key *service.APIKey) {
 	c.Set(string(ContextKeyAPIKey), key)
-	c.Set(string(ContextKeyUser), AuthSubject{UserID: key.UserID, Concurrency: key.User.Concurrency})
+	c.Set(string(ContextKeyUser), AuthSubject{UserID: key.UserID, Concurrency: key.User.EffectiveConcurrency()})
 	c.Set(string(ContextKeyUserRole), key.User.Role)
 	c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.UserID, key.UserID))
 	setGroupContext(c, key.Group)

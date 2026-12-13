@@ -76,7 +76,18 @@ type User struct {
 	APIKeys       []APIKey
 	Subscriptions []UserSubscription
 
-	MembershipLevel int `json:"-"` // admin list projection only, never part of an auth snapshot
+	MembershipLevel       int  `json:"-"` // resolved effective membership level
+	MembershipConcurrency *int `json:"-"` // floor concurrency from active membership tier, nil when unset/unloaded
+}
+
+// EffectiveConcurrency returns the active request concurrency cap for this user,
+// applying the higher of account concurrency and membership tier concurrency while
+// preserving unlimited (<= 0).
+func (u *User) EffectiveConcurrency() int {
+	if u == nil {
+		return 0
+	}
+	return ResolveEffectiveConcurrency(u.Concurrency, u.MembershipConcurrency)
 }
 
 func (u *User) EffectiveTeamCreationBillingMode() string {

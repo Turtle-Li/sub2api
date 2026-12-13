@@ -15,7 +15,16 @@
         <div><dt class="fact-label">{{ t('membership.current') }}</dt><dd class="fact-value flex items-center gap-1.5" data-test="current-title"><MembershipBadge :level="membership.level" class="h-5 w-5 shrink-0" />{{ title(membership.level, adminDetails.tiers) }} <span class="text-xs font-normal text-gray-500">{{ levelTag(membership.level) }}</span></dd></div>
         <div><dt class="fact-label">{{ t('membership.levelSource') }}</dt><dd class="fact-value">{{ t(membership.manual_level === null ? 'membership.modeAuto' : 'membership.modeManual') }}</dd></div>
         <div><dt class="fact-label">{{ t('membership.historyTotal') }}</dt><dd class="fact-value tabular-nums">{{ t('membership.credits', { amount: amount(membership.total_recharged) }) }}</dd></div>
-        <div><dt class="fact-label">{{ t('membership.actualConcurrency') }}</dt><dd class="fact-value tabular-nums">{{ membership.account_concurrency }}</dd></div>
+        <div>
+          <dt class="fact-label">{{ t('membership.actualConcurrency') }}</dt>
+          <dd class="fact-value tabular-nums">
+            {{ membership.effective_concurrency ?? membership.account_concurrency }}
+            <span
+              v-if="(membership.effective_concurrency ?? membership.account_concurrency) > membership.account_concurrency"
+              class="ml-1 text-xs font-normal text-gray-500 dark:text-dark-300"
+            >({{ t('membership.baseConcurrencyInline', { base: membership.account_concurrency }) }})</span>
+          </dd>
+        </div>
         <div v-if="membership.manual_level !== null" class="col-span-2"><dt class="fact-label">{{ t('membership.automaticLevel') }}</dt><dd class="fact-value">{{ title(adminDetails.automatic_level, adminDetails.tiers) }} <span class="text-xs font-normal text-gray-500">{{ levelTag(adminDetails.automatic_level) }}</span></dd></div>
         <div v-else-if="membership.next_upgrade" class="col-span-2"><dt class="fact-label">{{ t('membership.nextLevel') }}</dt><dd class="fact-value">{{ t('membership.untilNext', { title: title(membership.next_upgrade.level, adminDetails.tiers), amount: amount(membership.next_upgrade.remaining) }) }}</dd></div>
         <div v-if="adminDetails.assignment_reason" class="col-span-full"><dt class="sr-only">{{ t('membership.reason') }}</dt><dd class="break-words text-gray-600 dark:text-dark-300">{{ t('membership.currentReason', { reason: adminDetails.assignment_reason }) }}</dd></div>

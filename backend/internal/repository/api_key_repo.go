@@ -214,7 +214,13 @@ func (r *apiKeyRepository) GetByKey(ctx context.Context, key string) (*service.A
 		}
 		return nil, err
 	}
-	return apiKeyEntityToService(m), nil
+	apiKey := apiKeyEntityToService(m)
+	if apiKey.User != nil {
+		if err := loadUsersMembershipStatus(ctx, r.client, r.sql, []int64{apiKey.User.ID}, map[int64]*service.User{apiKey.User.ID: apiKey.User}); err != nil {
+			return nil, err
+		}
+	}
+	return apiKey, nil
 }
 
 func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*service.APIKey, error) {
@@ -336,6 +342,11 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 	apiKey := apiKeyEntityToService(m)
 	if err := r.attachTeamSnapshot(ctx, apiKey); err != nil {
 		return nil, err
+	}
+	if apiKey.User != nil && apiKey.Team == nil && !service.IsTeamPrincipalEmail(apiKey.User.Email) {
+		if err := loadUsersMembershipStatus(ctx, r.client, r.sql, []int64{apiKey.User.ID}, map[int64]*service.User{apiKey.User.ID: apiKey.User}); err != nil {
+			return nil, err
+		}
 	}
 	if db, ok := r.sql.(*sql.DB); ok && db != nil && apiKey.GroupID != nil {
 		if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM group_bundles WHERE group_id=$1)`, *apiKey.GroupID).Scan(&apiKey.IsBundleCredential); err != nil {

@@ -600,10 +600,22 @@
           </template>
 
           <template #cell-concurrency="{ row }">
-            <UserConcurrencyCell
-              :current="row.current_concurrency ?? 0"
-              :max="row.concurrency"
-            />
+            <div
+              class="inline-flex items-center gap-1"
+              :title="
+                (row.effective_concurrency ?? row.concurrency) > row.concurrency
+                  ? t('membership.effectiveConcurrencyTooltip', {
+                      effective: row.effective_concurrency,
+                      base: row.concurrency
+                    })
+                  : undefined
+              "
+            >
+              <UserConcurrencyCell
+                :current="row.current_concurrency ?? 0"
+                :max="row.effective_concurrency ?? row.concurrency"
+              />
+            </div>
           </template>
 
           <template #cell-status="{ value }">

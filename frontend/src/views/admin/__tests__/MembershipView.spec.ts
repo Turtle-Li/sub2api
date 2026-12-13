@@ -32,7 +32,7 @@ describe('membership rules editor', () => {
     expect(page.get('[role="status"]').text()).toContain('2 个等级')
     await page.get('form').trigger('submit'); expect(api.put).not.toHaveBeenCalled()
     const dialog = page.get('aside').text()
-    expect(dialog).toContain('实际并发保持不变'); expect(dialog).toContain('45.25'); expect(dialog).toContain('钻石卡')
+    expect(dialog).toContain('账户并发与当前等级并发取较高值'); expect(dialog).toContain('45.25'); expect(dialog).toContain('钻石卡')
     const expected = initial(); expected.tiers[1].required_recharge = 45.25; Object.assign(expected.tiers[4], { display_name: '钻石卡', reference_concurrency: 16, benefit_note: '测试说明' })
     api.put.mockResolvedValue({ data: { ...expected, revision: 5 } }); await page.get('[data-confirm]').trigger('click'); await flushPromises()
     expect(api.put).toHaveBeenCalledWith('/admin/membership/tiers', expected); expect(page.get('[role="status"]').text()).toContain('已发布'); expect(submit().disabled).toBe(true)

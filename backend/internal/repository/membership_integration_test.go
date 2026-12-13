@@ -345,6 +345,7 @@ func TestMembershipCatalogPublishAndConcurrentEditors(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 2, m.Level)
 	require.Equal(t, 2, m.AccountConcurrency)
+	require.Equal(t, 12, m.EffectiveConcurrency)
 	require.Equal(t, 48.25, m.TotalRecharged)
 	require.Equal(t, saved.Tiers, m.Tiers)
 	manual := 0
@@ -359,6 +360,7 @@ func TestMembershipCatalogPublishAndConcurrentEditors(t *testing.T) {
 	require.Equal(t, 0, m.Level)
 	require.Equal(t, 2, m.AutomaticLevel)
 	require.Equal(t, 2, m.AccountConcurrency)
+	require.Equal(t, 2, m.EffectiveConcurrency)
 	u, err := integrationEntClient.User.Get(ctx, user.ID)
 	require.NoError(t, err)
 	require.Equal(t, 11.0, u.Balance)

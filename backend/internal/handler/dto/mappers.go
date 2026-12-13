@@ -23,6 +23,7 @@ func UserFromServiceShallow(u *service.User) *User {
 		BonusBalance:               u.BonusBalance,
 		BonusBalanceBuckets:        append([]service.UserBonusBucket{}, u.BonusBalanceBuckets...),
 		Concurrency:                u.Concurrency,
+		EffectiveConcurrency:       u.EffectiveConcurrency(),
 		Status:                     u.Status,
 		AllowedGroups:              u.AllowedGroups,
 		LastActiveAt:               u.LastActiveAt,
@@ -45,6 +46,7 @@ func UserFromService(u *service.User) *User {
 		return nil
 	}
 	out := UserFromServiceShallow(u)
+	out.Concurrency = u.EffectiveConcurrency()
 	if len(u.APIKeys) > 0 {
 		out.APIKeys = make([]APIKey, 0, len(u.APIKeys))
 		for i := range u.APIKeys {
@@ -75,6 +77,10 @@ func UserFromServiceAdmin(u *service.User) *AdminUser {
 	if base == nil {
 		return nil
 	}
+	// Preserve the raw persisted account concurrency on admin DTOs so edit forms
+	// do not accidentally overwrite users.concurrency with a tier floor value.
+	base.Concurrency = u.Concurrency
+	base.EffectiveConcurrency = u.EffectiveConcurrency()
 	return &AdminUser{
 		User:                 *base,
 		Notes:                u.Notes,

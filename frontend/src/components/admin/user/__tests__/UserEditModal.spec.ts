@@ -45,10 +45,10 @@ vi.mock('vue-i18n', async (importOriginal) => ({
   })
 }))
 
-const mountModal = (concurrency: number) => mount(UserEditModal, {
+const mountModal = (concurrency: number, extra: Record<string, unknown> = {}) => mount(UserEditModal, {
   props: {
     show: true,
-    user: { id: 7, email: 'user@example.test', username: 'user', notes: '', role: 'user', concurrency, rpm_limit: 0 } as never
+    user: { id: 7, email: 'user@example.test', username: 'user', notes: '', role: 'user', concurrency, rpm_limit: 0, ...extra } as never
   },
   global: {
     stubs: {
@@ -128,5 +128,19 @@ describe('UserEditModal concurrency', () => {
         team_creation_billing_mode: 'seat_subscription'
       })
     )
+  })
+
+  it('keeps account base concurrency in the input and shows membership floor hint when tier floor is higher', async () => {
+    const wrapper = mountModal(3, { effective_concurrency: 10 })
+
+    expect((wrapper.get('[data-test="concurrency-input"]').element as HTMLInputElement).value).toBe('3')
+    expect(wrapper.get('[data-test="membership-concurrency-floor-hint"]').text()).toContain('membership.editConcurrencyFloorHint')
+    expect(wrapper.get('[data-test="membership-concurrency-floor-hint"]').text()).toContain('"effective":10')
+    expect(wrapper.get('[data-test="membership-concurrency-floor-hint"]').text()).toContain('"base":3')
+
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(update).toHaveBeenCalledWith(7, expect.objectContaining({ concurrency: 3 }))
   })
 })

@@ -117,14 +117,16 @@ func TestMembershipHTTPBoundaries(t *testing.T) {
 			raw := request("GET", own+"?id=123&level=6", "", 200)
 			var envelope struct {
 				Data struct {
-					Tiers  []map[string]any           `json:"tiers"`
-					Next   *service.MembershipUpgrade `json:"next_upgrade"`
-					Actual int                        `json:"account_concurrency"`
+					Tiers     []map[string]any           `json:"tiers"`
+					Next      *service.MembershipUpgrade `json:"next_upgrade"`
+					Actual    int                        `json:"account_concurrency"`
+					Effective int                        `json:"effective_concurrency"`
 				} `json:"data"`
 			}
 			require.NoError(t, json.Unmarshal([]byte(raw), &envelope))
 			require.Equal(t, tc.next, envelope.Data.Next)
 			require.Equal(t, 9, envelope.Data.Actual)
+			require.Equal(t, 9, envelope.Data.Effective)
 			require.Len(t, envelope.Data.Tiers, len(tc.visible))
 			for i, level := range tc.visible {
 				require.Equal(t, float64(level), envelope.Data.Tiers[i]["level"])

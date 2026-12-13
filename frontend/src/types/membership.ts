@@ -19,6 +19,7 @@ export interface Membership {
   manual_level: MembershipLevel | null
   total_recharged: number
   account_concurrency: number
+  effective_concurrency?: number
   next_upgrade: { level: MembershipLevel; target: number; remaining: number } | null
   tiers: MembershipTierInfo[] // self endpoint: current and, if eligible, the next open tier
 }

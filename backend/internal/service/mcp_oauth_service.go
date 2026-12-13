@@ -645,7 +645,7 @@ func (s *MCPOAuthService) Authenticate(ctx context.Context, raw string) (*MCPPri
 		}
 	}
 	return &MCPPrincipal{GrantID: grant.ID, UserID: user.ID, Role: user.Role, Scope: grant.Scope,
-		ReadOnly: grant.ReadOnly, Concurrency: user.Concurrency, Email: user.Email, Resource: grant.Resource}, nil
+		ReadOnly: grant.ReadOnly, Concurrency: user.EffectiveConcurrency(), Email: user.Email, Resource: grant.Resource}, nil
 }
 
 func (s *MCPOAuthService) ListGrants(ctx context.Context, userID int64) ([]*MCPOAuthGrant, error) {

@@ -602,9 +602,6 @@ func (s *adminServiceImpl) UpdateUserBalance(ctx context.Context, userID int64, 
 	}
 
 	balanceDiff := change.New - change.Old
-	if s.authCacheInvalidator != nil && balanceDiff != 0 {
-		s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, userID)
-	}
 	s.tryAccrueAffiliateRebateForAdminRecharge(ctx, userID, operation, balance)
 
 	if s.billingCacheService != nil {
@@ -621,6 +618,9 @@ func (s *adminServiceImpl) UpdateUserBalance(ctx context.Context, userID int64, 
 		code, err := GenerateRedeemCode()
 		if err != nil {
 			logger.LegacyPrintf("service.admin", "failed to generate adjustment redeem code: %v", err)
+			if s.authCacheInvalidator != nil {
+				s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, userID)
+			}
 			return user, nil
 		}
 
@@ -637,6 +637,17 @@ func (s *adminServiceImpl) UpdateUserBalance(ctx context.Context, userID int64, 
 
 		if err := s.redeemCodeRepo.Create(ctx, adjustmentRecord); err != nil {
 			logger.LegacyPrintf("service.admin", "failed to create balance adjustment redeem code: %v", err)
+		} else if balanceDiff > 0 {
+			// Positive admin_balance credits affect total_recharged and may advance
+			// the user's membership tier (and thus floor concurrency).
+			if refreshed, refreshErr := s.userRepo.GetByID(ctx, userID); refreshErr == nil && refreshed != nil {
+				user = refreshed
+			}
+		}
+		// Invalidate auth cache after the admin_balance record is written so fresh
+		// auth snapshots observe both the updated balance and any upgraded tier concurrency.
+		if s.authCacheInvalidator != nil {
+			s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, userID)
 		}
 	}
 

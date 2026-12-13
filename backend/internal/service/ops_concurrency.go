@@ -281,7 +281,8 @@ func (s *OpsService) listAllActiveUsersForOps(ctx context.Context) ([]User, erro
 			Page:     page,
 			PageSize: opsAccountsPageSize,
 		}, UserListFilters{
-			Status: StatusActive,
+			Status:            StatusActive,
+			IncludeMembership: true,
 		})
 		if err != nil {
 			return nil, err
@@ -323,8 +324,9 @@ func (s *OpsService) getUsersLoadMapBestEffort(ctx context.Context, users []User
 		if u.ID <= 0 {
 			continue
 		}
-		if prev, ok := unique[u.ID]; !ok || u.Concurrency > prev {
-			unique[u.ID] = u.Concurrency
+		effective := u.EffectiveConcurrency()
+		if prev, ok := unique[u.ID]; !ok || effective > prev {
+			unique[u.ID] = effective
 		}
 	}
 

@@ -43,17 +43,19 @@ type selfMembershipTier struct {
 }
 
 type selfMembership struct {
-	Level              int                        `json:"level"`
-	ManualLevel        *int                       `json:"manual_level"`
-	TotalRecharged     float64                    `json:"total_recharged"`
-	AccountConcurrency int                        `json:"account_concurrency"`
-	NextUpgrade        *service.MembershipUpgrade `json:"next_upgrade"`
-	Tiers              []selfMembershipTier       `json:"tiers"`
+	Level                int                        `json:"level"`
+	ManualLevel          *int                       `json:"manual_level"`
+	TotalRecharged       float64                    `json:"total_recharged"`
+	AccountConcurrency   int                        `json:"account_concurrency"`
+	EffectiveConcurrency int                        `json:"effective_concurrency"`
+	NextUpgrade          *service.MembershipUpgrade `json:"next_upgrade"`
+	Tiers                []selfMembershipTier       `json:"tiers"`
 }
 
 func membershipForSelf(m *service.Membership) selfMembership {
 	view := selfMembership{Level: m.Level, ManualLevel: m.ManualLevel, TotalRecharged: m.TotalRecharged,
-		AccountConcurrency: m.AccountConcurrency, Tiers: make([]selfMembershipTier, 0, 2)}
+		AccountConcurrency: m.AccountConcurrency, EffectiveConcurrency: m.ResolvedEffectiveConcurrency(),
+		Tiers: make([]selfMembershipTier, 0, 2)}
 	if m.ManualLevel == nil {
 		view.NextUpgrade = m.NextUpgrade
 	}
@@ -272,6 +274,9 @@ func adminMembershipResult(c *gin.Context, data *service.Membership, err error) 
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
+	}
+	if data != nil {
+		data.EffectiveConcurrency = data.ResolvedEffectiveConcurrency()
 	}
 	response.Success(c, struct {
 		*service.Membership

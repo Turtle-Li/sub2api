@@ -197,7 +197,7 @@ func (h *UserHandler) List(c *gin.Context) {
 		for i := range users {
 			usersConcurrency[i] = service.UserWithConcurrency{
 				ID:             users[i].ID,
-				MaxConcurrency: users[i].Concurrency,
+				MaxConcurrency: users[i].EffectiveConcurrency(),
 			}
 		}
 		loadInfo, _ = h.concurrencyService.GetUsersLoadBatch(c.Request.Context(), usersConcurrency)
