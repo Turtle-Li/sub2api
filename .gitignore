@@ -138,6 +138,7 @@ deploy/docker-compose.override.yml
 .gocache/
 vite.config.js
 docs/*
+!docs/AGENTS-HISTORY.md
 !docs/operations/
 docs/operations/*
 !docs/operations/FORK_MERGE_GOVERNANCE.md
