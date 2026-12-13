@@ -13,6 +13,7 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -140,28 +141,83 @@ func (r CCVideoRequest) body(ctx context.Context, j DurableVideoJob, store ccInp
 	p := j.CCPlan
 	media := append(CCMediaList(nil), r.Media...)
 	keys := ccInputKeys(prefix, j)
-	n := 0
+	type uploadJob struct {
+		mediaIdx int
+		key      string
+		typ      string
+		data     []byte
+	}
+	var uploads []uploadJob
 	for i, m := range media {
 		if !strings.HasPrefix(m.URL, "data:") {
 			continue
 		}
-		if store == nil || n >= len(keys) {
+		if store == nil || len(uploads) >= len(keys) {
 			return nil, fmt.Errorf("%w: store unavailable", ErrCCInputUnavailable)
 		}
 		typ, b, err := decodeCCMedia(m.URL)
 		if err != nil {
 			return nil, fmt.Errorf("decode inline media %d: %w", i, err)
 		}
-		key := keys[n]
-		n++
-		if err := store.Put(ctx, key, typ, bytes.NewReader(b), int64(len(b))); err != nil {
-			return nil, fmt.Errorf("%w: put failed (%v)", ErrCCInputUnavailable, err)
+		uploads = append(uploads, uploadJob{
+			mediaIdx: i,
+			key:      keys[len(uploads)],
+			typ:      typ,
+			data:     b,
+		})
+	}
+	if len(uploads) > 0 {
+		uploadCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		workers := 4
+		if len(uploads) < workers {
+			workers = len(uploads)
 		}
-		signed, err := store.PresignGet(ctx, key, "", time.Hour)
-		if err != nil || !strings.HasPrefix(signed, "https://") {
-			return nil, fmt.Errorf("%w: presign failed (%v)", ErrCCInputUnavailable, err)
+		sem := make(chan struct{}, workers)
+		var (
+			wg       sync.WaitGroup
+			errOnce  sync.Once
+			firstErr error
+			signed   = make([]string, len(uploads))
+		)
+		for idx, item := range uploads {
+			wg.Add(1)
+			go func(idx int, item uploadJob) {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-uploadCtx.Done():
+					return
+				}
+				if uploadCtx.Err() != nil {
+					return
+				}
+				if err := store.Put(uploadCtx, item.key, item.typ, bytes.NewReader(item.data), int64(len(item.data))); err != nil {
+					errOnce.Do(func() {
+						firstErr = fmt.Errorf("%w: put failed (%v)", ErrCCInputUnavailable, err)
+						cancel()
+					})
+					return
+				}
+				urlStr, err := store.PresignGet(uploadCtx, item.key, "", time.Hour)
+				if err != nil || !strings.HasPrefix(urlStr, "https://") {
+					errOnce.Do(func() {
+						firstErr = fmt.Errorf("%w: presign failed (%v)", ErrCCInputUnavailable, err)
+						cancel()
+					})
+					return
+				}
+				signed[idx] = urlStr
+			}(idx, item)
 		}
-		media[i].URL = signed
+		wg.Wait()
+		if firstErr != nil {
+			return nil, firstErr
+		}
+		for idx, item := range uploads {
+			media[item.mediaIdx].URL = signed[idx]
+		}
 	}
 	input := map[string]any{"prompt": r.Prompt}
 	if len(media) > 0 {

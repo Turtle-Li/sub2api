@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 
 type ccMemoryStore struct {
 	BatchImageUpscaleObjectStore
+	mu             sync.Mutex
 	puts, deleted  []string
 	failSign       bool
 	requiredPrefix string
@@ -28,12 +30,18 @@ func (s *ccMemoryStore) Put(_ context.Context, k, ct string, r io.Reader, _ int6
 	if s.requiredPrefix != "" && !strings.HasPrefix(k, s.requiredPrefix) {
 		return errors.New("COS object key is outside allowed prefix")
 	}
-	s.puts = append(s.puts, k)
+	var b []byte
 	if r != nil {
-		b, err := io.ReadAll(r)
+		var err error
+		b, err = io.ReadAll(r)
 		if err != nil {
 			return err
 		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.puts = append(s.puts, k)
+	if r != nil {
 		if s.objects == nil {
 			s.objects = map[string][]byte{}
 			s.contentTypes = map[string]string{}
@@ -47,11 +55,14 @@ func (s *ccMemoryStore) Open(_ context.Context, k string) (io.ReadCloser, int64,
 	if s.requiredPrefix != "" && !strings.HasPrefix(k, s.requiredPrefix) {
 		return nil, 0, "", errors.New("COS object key is outside allowed prefix")
 	}
+	s.mu.Lock()
 	b, ok := s.objects[k]
+	ct := s.contentTypes[k]
+	s.mu.Unlock()
 	if !ok {
 		return nil, 0, "", errors.New("object not found")
 	}
-	return io.NopCloser(strings.NewReader(string(b))), int64(len(b)), s.contentTypes[k], nil
+	return io.NopCloser(strings.NewReader(string(b))), int64(len(b)), ct, nil
 }
 func (s *ccMemoryStore) PresignGet(_ context.Context, k, _ string, ttl time.Duration) (string, error) {
 	if s.failSign || ttl != time.Hour {
@@ -68,7 +79,9 @@ func (s *ccMemoryStore) Delete(_ context.Context, keys []string) error {
 			return errors.New("COS object key is outside allowed prefix")
 		}
 	}
+	s.mu.Lock()
 	s.deleted = append(s.deleted, keys...)
+	s.mu.Unlock()
 	return nil
 }
 
@@ -330,4 +343,37 @@ func TestCCVideoObjectKeysRespectDeliveryCOSPrefix(t *testing.T) {
 
 	gw.cleanupCC(ctx, ledger, ledger.job)
 	require.Contains(t, cos.deleted, prefix+"cc-private/results/"+job.ID)
+}
+
+func TestCCVideoConcurrentInlineUploadPreservesOrder(t *testing.T) {
+	ctx := t.Context()
+	k, a := ccTestCard(CCVideoModel)
+	req, err := ParseCCVideoRequest("application/json", []byte(`{"model":"seedance-2.5","prompt":"multi","size":"832x480","seconds":5,"media":[{"type":"reference_audio","url":"data:audio/wav;base64,UklGRjAwMDBXQVZF"},{"type":"reference_audio","url":"data:audio/wav;base64,UklGRjAwMDBXQVZF"},{"type":"reference_video","url":"https://cdn.example.org/keep.mp4"},{"type":"reference_audio","url":"data:audio/wav;base64,UklGRjAwMDBXQVZF"},{"type":"reference_audio","url":"data:audio/wav;base64,UklGRjAwMDBXQVZF"}]}`))
+	require.NoError(t, err)
+	const prefix = "sub2-batch-image/prod/"
+	ledger := &ccTestLedger{}
+	cos := &ccMemoryStore{requiredPrefix: prefix}
+	var sentBody string
+	gw := ccTestGateway(ledger, goodPutReconcileTransport{call: func(r *http.Request, _ int64) (*http.Response, error) {
+		b, readErr := io.ReadAll(r.Body)
+		require.NoError(t, readErr)
+		sentBody = string(b)
+		return ccTestHTTP(`{"task_id":"cc_conc_1","status":"PENDING"}`), nil
+	}})
+	gw.cfg.BatchImage.DeliveryCOSPrefix = prefix
+	gw.SetMediaCloud(NewMediaCloudService(&fakeMediaCloudStore{}, cos, nil, gw.cfg))
+	table := ccPriceTable(k.Group, req.Model, 1, a).catalogue(k)
+	req.QuoteID = table.ReferenceVideoQuoteID
+
+	job, err := gw.SubmitCCVideoJob(ctx, k, req)
+	require.NoError(t, err)
+	require.Equal(t, "pending", job.State)
+	require.Equal(t, 4, job.CCInputCount)
+	require.Len(t, cos.puts, 4)
+	i0 := strings.Index(sentBody, prefix+"cc-private/inputs/"+job.ID+"/0?sig=private")
+	i1 := strings.Index(sentBody, prefix+"cc-private/inputs/"+job.ID+"/1?sig=private")
+	ik := strings.Index(sentBody, "https://cdn.example.org/keep.mp4")
+	i2 := strings.Index(sentBody, prefix+"cc-private/inputs/"+job.ID+"/2?sig=private")
+	i3 := strings.Index(sentBody, prefix+"cc-private/inputs/"+job.ID+"/3?sig=private")
+	require.True(t, i0 > 0 && i0 < i1 && i1 < ik && ik < i2 && i2 < i3, "expected media order preserved in payload: %s", sentBody)
 }

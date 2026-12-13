@@ -146,7 +146,7 @@ func (s *OpenAIGatewayService) CaptureVideoStudioMedia(ctx context.Context, j *V
 	}
 	timeout := 6 * time.Second
 	if wantArchive {
-		timeout = 12 * time.Second
+		timeout = 90 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -154,7 +154,7 @@ func (s *OpenAIGatewayService) CaptureVideoStudioMedia(ctx context.Context, j *V
 	var key, lease string
 	if hasCache && ttl > 0 {
 		key, lease = j.posterKey(), uuid.NewString()
-		got, err := cache.ClaimStudioPoster(ctx, key, lease, min(2*time.Minute, ttl))
+		got, err := cache.ClaimStudioPoster(ctx, key, lease, min(4*time.Minute, ttl))
 		if err != nil {
 			slog.Warn("video studio poster cache unavailable", "job_id", j.ID)
 			if !wantArchive {
@@ -170,7 +170,7 @@ func (s *OpenAIGatewayService) CaptureVideoStudioMedia(ctx context.Context, j *V
 	if wantArchive {
 		jobSnapshot := *j
 		onArchive = func(file *os.File, size int64, contentType string, posterJPEG []byte) {
-			archiveCtx, archiveCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			archiveCtx, archiveCancel := context.WithTimeout(context.WithoutCancel(ctx), 120*time.Second)
 			defer archiveCancel()
 			meta, archiveErr := s.mediaCloud.ArchiveVideo(archiveCtx, jobSnapshot, file, size, contentType, posterJPEG)
 			if archiveErr != nil {
@@ -192,7 +192,7 @@ func (s *OpenAIGatewayService) CaptureVideoStudioMedia(ctx context.Context, j *V
 
 	preview, err := decodeStudioVideoMedia(ctx, src.open, onArchive)
 	if err != nil {
-		slog.Info("video studio frame unavailable", "job_id", j.ID, "model", j.Model)
+		slog.Info("video studio frame unavailable", "job_id", j.ID, "model", j.Model, "error", sanitizeCCDiagnostic(err.Error()))
 		return 0
 	}
 	if hasCache {

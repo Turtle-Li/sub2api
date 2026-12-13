@@ -49,7 +49,7 @@ func New(authenticator *auth.Authenticator, profile string) *Client {
 		Auth:    authenticator,
 		Profile: profile,
 		HTTPClient: &http.Client{
-			Timeout: 60 * time.Second,
+			Timeout: 150 * time.Second,
 			// Never auto-follow redirects with our Bearer header attached.
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
@@ -63,7 +63,7 @@ func (c *Client) httpClient() *http.Client {
 		return c.HTTPClient
 	}
 	return &http.Client{
-		Timeout: 60 * time.Second,
+		Timeout: 150 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},

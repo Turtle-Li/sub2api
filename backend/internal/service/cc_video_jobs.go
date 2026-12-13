@@ -129,7 +129,7 @@ func (s *OpenAIGatewayService) SubmitCCVideoJob(ctx context.Context, key *APIKey
 // Only the caller that committed this reservation may enter dispatch. Neither
 // polling nor recovery contains a path back to the non-idempotent POST.
 func (s *OpenAIGatewayService) dispatchCC(ctx context.Context, repo CCVideoJobRepository, a *Account, r *CCVideoRequest, j DurableVideoJob) (*DurableVideoJob, error) {
-	submit, cancel := context.WithTimeout(ctx, 75*time.Second)
+	submit, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
 	prefix := s.ccObjectPrefix()
 	stage := "prepare_body"
@@ -258,18 +258,31 @@ func (s *OpenAIGatewayService) cleanupCC(ctx context.Context, repo CCVideoJobRep
 }
 func (s *OpenAIGatewayService) archiveCC(ctx context.Context, repo CCVideoJobRepository, j DurableVideoJob, a *Account, target string) {
 	if !strings.HasPrefix(target, "https://") || !goodPutVideoMediaURL(target, "video") {
+		logger.L().Warn("cc_video.archive_invalid_target",
+			zap.String("job_id", j.ID),
+			zap.String("public_id", j.PublicID),
+		)
 		return
 	}
 	if _, err := s.validateOutboundURL(target); err != nil {
+		logger.L().Warn("cc_video.archive_blocked_target",
+			zap.String("job_id", j.ID),
+			zap.String("public_id", j.PublicID),
+			zap.String("reason", sanitizeCCDiagnostic(err.Error())),
+		)
 		return
 	}
 	proxy, err := ResolveAccountProxyURL(a)
 	if err != nil {
 		return
 	}
-	open := func(ctx context.Context) (*http.Response, error) {
-		ctx = WithHTTPUpstreamRedirectsDisabled(WithHTTPUpstreamPublicHostsOnly(ctx))
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	// Detach from the short reconciliation poll tick so 20-30s videos (25-60 MB)
+	// have sufficient budget to download, extract a poster, and archive to COS.
+	archiveCtx, archiveStop := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Minute)
+	defer archiveStop()
+	open := func(reqCtx context.Context) (*http.Response, error) {
+		reqCtx = WithHTTPUpstreamRedirectsDisabled(WithHTTPUpstreamPublicHostsOnly(reqCtx))
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -277,34 +290,44 @@ func (s *OpenAIGatewayService) archiveCC(ctx context.Context, repo CCVideoJobRep
 	}
 	prefix := s.ccObjectPrefix()
 	// Input cleanup is retried independently; a COS deletion failure must not lose the movie.
-	_ = cleanupCCInputs(ctx, s.ccStore(), prefix, j)
+	_ = cleanupCCInputs(archiveCtx, s.ccStore(), prefix, j)
 	if j.APIKeyID == 0 && s.MediaCloudArchiveEnabled() {
-		row, err := repo.CCStudioJob(ctx, j.UserID, j.StudioRequestID)
+		row, err := repo.CCStudioJob(archiveCtx, j.UserID, j.StudioRequestID)
 		if err != nil || row.Receipt != j.PublicID {
 			return
 		}
 		if row.MediaObjectKey == "" && row.MediaDeletedAt == nil {
-			s.CaptureVideoStudioMedia(ctx, &row, &StudioPosterSource{receipt: j.PublicID, open: open}, s.studioMediaWriter())
+			s.CaptureVideoStudioMedia(archiveCtx, &row, &StudioPosterSource{receipt: j.PublicID, open: open}, s.studioMediaWriter())
 		}
 		if row.MediaObjectKey != "" || row.MediaDeletedAt != nil {
-			_ = repo.SaveCCDelivery(ctx, j.ID, "studio", nil)
+			_ = repo.SaveCCDelivery(archiveCtx, j.ID, "studio", nil)
+		} else {
+			logger.L().Warn("cc_video.archive_studio_incomplete",
+				zap.String("job_id", j.ID),
+				zap.String("public_id", j.PublicID),
+				zap.String("studio_request_id", j.StudioRequestID),
+			)
 		}
 		return
 	}
 	// Bearer deliveries are private, expire after 24h and never consume Studio quota.
-	_, _ = decodeStudioVideoMedia(ctx, open, func(f *os.File, n int64, ct string, _ []byte) {
+	dlCtx, dlStop := context.WithTimeout(archiveCtx, 90*time.Second)
+	defer dlStop()
+	_, _ = decodeStudioVideoMedia(dlCtx, open, func(f *os.File, n int64, ct string, _ []byte) {
 		if _, err := f.Seek(0, io.SeekStart); err != nil {
 			return
 		}
 		if s.MediaCloudArchiveEnabled() {
-			if s.mediaCloud.objectStore.Put(ctx, ccDeliveryKey(prefix, j.ID), ct, f, n) == nil {
-				_ = repo.SaveCCDelivery(ctx, j.ID, "cos", nil)
+			putCtx, putStop := context.WithTimeout(archiveCtx, 120*time.Second)
+			defer putStop()
+			if s.mediaCloud.objectStore.Put(putCtx, ccDeliveryKey(prefix, j.ID), ct, f, n) == nil {
+				_ = repo.SaveCCDelivery(archiveCtx, j.ID, "cos", nil)
 			}
 			return
 		}
 		// No signed result URL is ever persisted, even on text-only installations.
 		if b, err := io.ReadAll(io.LimitReader(f, VideoArchiveMaxBytes+1)); err == nil && int64(len(b)) == n {
-			_ = repo.SaveCCDelivery(ctx, j.ID, ct, b)
+			_ = repo.SaveCCDelivery(archiveCtx, j.ID, ct, b)
 		}
 	})
 }
