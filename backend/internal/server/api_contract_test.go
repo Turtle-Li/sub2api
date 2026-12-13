@@ -60,6 +60,7 @@ func TestAPIContracts(t *testing.T) {
 						"can_create_team": false,
 						"team_creation_billing_mode": "balance",
 						"concurrency": 5,
+						"effective_concurrency": 5,
 					"rpm_limit": 0,
 					"status": "active",
 					"allowed_groups": null,
