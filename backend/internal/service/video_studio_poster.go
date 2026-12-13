@@ -154,7 +154,16 @@ func (s *OpenAIGatewayService) CaptureVideoStudioMedia(ctx context.Context, j *V
 	var key, lease string
 	if hasCache && ttl > 0 {
 		key, lease = j.posterKey(), uuid.NewString()
-		got, err := cache.ClaimStudioPoster(ctx, key, lease, min(6*time.Minute, ttl))
+		claimKey := key
+		claimTTL := min(2*time.Minute, ttl)
+		if wantArchive {
+			// Keep COS archive dedup separate from the 24h poster cache key so a
+			// cached poster never permanently blocks COS archive retries after a
+			// transient upload failure.
+			claimKey = key + ":archive"
+			claimTTL = min(6*time.Minute, ttl)
+		}
+		got, err := cache.ClaimStudioPoster(ctx, claimKey, lease, claimTTL)
 		if err != nil {
 			slog.Warn("video studio poster cache unavailable", "job_id", j.ID)
 			if !wantArchive {
@@ -197,8 +206,18 @@ func (s *OpenAIGatewayService) CaptureVideoStudioMedia(ctx context.Context, j *V
 	}
 	if hasCache {
 		if saveTTL := j.posterTTL(time.Now()); saveTTL > 0 {
-			if err := cache.SaveStudioPoster(ctx, key, lease, preview.jpeg, saveTTL); err != nil {
-				slog.Warn("video studio poster write unavailable", "job_id", j.ID)
+			saveLease := lease
+			if wantArchive {
+				saveLease = uuid.NewString()
+				got, claimErr := cache.ClaimStudioPoster(ctx, key, saveLease, min(2*time.Minute, saveTTL))
+				if claimErr != nil || !got {
+					saveLease = ""
+				}
+			}
+			if saveLease != "" {
+				if err := cache.SaveStudioPoster(ctx, key, saveLease, preview.jpeg, saveTTL); err != nil {
+					slog.Warn("video studio poster write unavailable", "job_id", j.ID)
+				}
 			}
 		}
 	}
