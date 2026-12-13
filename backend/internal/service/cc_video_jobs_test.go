@@ -377,3 +377,92 @@ func TestCCVideoConcurrentInlineUploadPreservesOrder(t *testing.T) {
 	i3 := strings.Index(sentBody, prefix+"cc-private/inputs/"+job.ID+"/3?sig=private")
 	require.True(t, i0 > 0 && i0 < i1 && i1 < ik && ik < i2 && i2 < i3, "expected media order preserved in payload: %s", sentBody)
 }
+
+func TestCCVideoArchiveFollowsSafeHTTPSRedirectAndBlocksUnsafeTargets(t *testing.T) {
+	const movie = "\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isommp41"
+
+	t.Run("follows public https 302 to r2 without auth headers", func(t *testing.T) {
+		ctx := t.Context()
+		k, a := ccTestCard(CCVideoModel)
+		req, err := ParseCCVideoRequest("application/json", []byte(`{"model":"seedance-2.5","prompt":"redirect","size":"832x480","seconds":5}`))
+		require.NoError(t, err)
+		ledger := &ccTestLedger{}
+		cos := &ccMemoryStore{}
+		var visited []string
+		gw := ccTestGateway(ledger, goodPutReconcileTransport{call: func(r *http.Request, _ int64) (*http.Response, error) {
+			switch r.URL.String() {
+			case CCVideoOrigin + "/v1/videos":
+				return ccTestHTTP(`{"task_id":"vid_redirect_ok","status":"PENDING"}`), nil
+			case CCVideoOrigin + "/v1/videos/vid_redirect_ok":
+				return ccTestHTTP(`{"task_id":"vid_redirect_ok","status":"SUCCEEDED","object":"https://plcdn.meaicc.com/video/token.bin"}`), nil
+			case "https://plcdn.meaicc.com/video/token.bin":
+				require.Empty(t, r.Header.Get("Authorization"))
+				visited = append(visited, r.URL.Host)
+				res := &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": []string{"https://bucket.r2.cloudflarestorage.com/out.mp4?sig=ok"}}, Body: io.NopCloser(strings.NewReader(""))}
+				return res, nil
+			case "https://bucket.r2.cloudflarestorage.com/out.mp4?sig=ok":
+				require.Empty(t, r.Header.Get("Authorization"))
+				visited = append(visited, r.URL.Host)
+				res := ccTestHTTP(movie)
+				res.Header.Set("Content-Type", "video/mp4")
+				return res, nil
+			default:
+				t.Fatalf("unexpected url %s", r.URL.String())
+				return nil, nil
+			}
+		}})
+		gw.SetMediaCloud(NewMediaCloudService(&fakeMediaCloudStore{}, cos, nil, gw.cfg))
+		table := ccPriceTable(k.Group, req.Model, 1, a).catalogue(k)
+		req.QuoteID = table.QuoteID
+
+		_, err = gw.SubmitCCVideoJob(ctx, k, req)
+		require.NoError(t, err)
+		gw.reconcileCCVideo(ctx)
+		require.Equal(t, "completed", ledger.job.State)
+		require.Equal(t, "cos", ledger.job.CCDeliveryType)
+		require.Equal(t, []string{"plcdn.meaicc.com", "bucket.r2.cloudflarestorage.com"}, visited)
+
+		rc, _, ct, err := gw.OpenCCVideo(ctx, &ledger.job)
+		require.NoError(t, err)
+		defer func() { _ = rc.Close() }()
+		got, err := io.ReadAll(rc)
+		require.NoError(t, err)
+		require.Equal(t, movie, string(got))
+		require.Equal(t, "video/mp4", ct)
+	})
+
+	t.Run("blocks redirect to private ip or http scheme", func(t *testing.T) {
+		for _, badLoc := range []string{
+			"http://cdn.example.org/insecure.mp4",
+			"https://127.0.0.1/secret.mp4",
+			"https://169.254.169.254/latest/meta-data/",
+		} {
+			ctx := t.Context()
+			acc := &Account{ID: 1, Concurrency: 1}
+			calls := 0
+			gw := ccTestGateway(&ccTestLedger{}, goodPutReconcileTransport{call: func(r *http.Request, _ int64) (*http.Response, error) {
+				calls++
+				require.Equal(t, "https://plcdn.meaicc.com/video/start", r.URL.String())
+				return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": []string{badLoc}}, Body: io.NopCloser(strings.NewReader(""))}, nil
+			}})
+			resp, err := gw.openCCArchiveMedia(ctx, DurableVideoJob{ID: "j1", PublicID: "ccv_1"}, acc, "", "https://plcdn.meaicc.com/video/start")
+			require.Error(t, err)
+			require.Nil(t, resp)
+			require.Equal(t, 1, calls)
+		}
+	})
+
+	t.Run("stops after max redirect hops", func(t *testing.T) {
+		ctx := t.Context()
+		acc := &Account{ID: 1, Concurrency: 1}
+		calls := 0
+		gw := ccTestGateway(&ccTestLedger{}, goodPutReconcileTransport{call: func(r *http.Request, _ int64) (*http.Response, error) {
+			calls++
+			return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": []string{"https://plcdn.meaicc.com/loop"}}, Body: io.NopCloser(strings.NewReader(""))}, nil
+		}})
+		resp, err := gw.openCCArchiveMedia(ctx, DurableVideoJob{ID: "j2", PublicID: "ccv_2"}, acc, "", "https://plcdn.meaicc.com/start")
+		require.Error(t, err)
+		require.Nil(t, resp)
+		require.Equal(t, ccArchiveMaxRedirects+1, calls)
+	})
+}

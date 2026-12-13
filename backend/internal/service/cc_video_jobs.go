@@ -256,6 +256,76 @@ func (s *OpenAIGatewayService) cleanupCC(ctx context.Context, repo CCVideoJobRep
 	}
 	_ = repo.FinishCCCleanup(ctx, j.ID)
 }
+
+const ccArchiveMaxRedirects = 3
+
+func isCCRedirectStatus(code int) bool {
+	switch code {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *OpenAIGatewayService) openCCArchiveMedia(reqCtx context.Context, j DurableVideoJob, a *Account, proxy, target string) (*http.Response, error) {
+	cur := target
+	for hop := 0; hop <= ccArchiveMaxRedirects; hop++ {
+		hopCtx := WithHTTPUpstreamRedirectsDisabled(WithHTTPUpstreamPublicHostsOnly(reqCtx))
+		req, err := http.NewRequestWithContext(hopCtx, http.MethodGet, cur, nil)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := s.httpUpstream.Do(req, proxy, a.ID, a.Concurrency)
+		if err != nil {
+			return nil, err
+		}
+		if !isCCRedirectStatus(resp.StatusCode) {
+			return resp, nil
+		}
+		loc := strings.TrimSpace(resp.Header.Get("Location"))
+		if loc == "" {
+			return resp, nil
+		}
+		_ = resp.Body.Close()
+		if hop == ccArchiveMaxRedirects {
+			logger.L().Warn("cc_video.archive_too_many_redirects",
+				zap.String("job_id", j.ID),
+				zap.String("public_id", j.PublicID),
+			)
+			return nil, errors.New("cc archive exceeded max redirects")
+		}
+		next, err := req.URL.Parse(loc)
+		if err != nil {
+			logger.L().Warn("cc_video.archive_blocked_redirect",
+				zap.String("job_id", j.ID),
+				zap.String("public_id", j.PublicID),
+				zap.String("reason", "invalid redirect location"),
+			)
+			return nil, errors.New("invalid cc archive redirect location")
+		}
+		nextURL := next.String()
+		if !strings.HasPrefix(nextURL, "https://") || !goodPutVideoMediaURL(nextURL, "video") {
+			logger.L().Warn("cc_video.archive_blocked_redirect",
+				zap.String("job_id", j.ID),
+				zap.String("public_id", j.PublicID),
+				zap.String("reason", "non-https or blocked redirect target"),
+			)
+			return nil, errors.New("blocked cc archive redirect target")
+		}
+		if _, err := s.validateOutboundURL(nextURL); err != nil {
+			logger.L().Warn("cc_video.archive_blocked_redirect",
+				zap.String("job_id", j.ID),
+				zap.String("public_id", j.PublicID),
+				zap.String("reason", sanitizeCCDiagnostic(err.Error())),
+			)
+			return nil, err
+		}
+		cur = nextURL
+	}
+	return nil, errors.New("cc archive exceeded max redirects")
+}
+
 func (s *OpenAIGatewayService) archiveCC(ctx context.Context, repo CCVideoJobRepository, j DurableVideoJob, a *Account, target string) {
 	if !strings.HasPrefix(target, "https://") || !goodPutVideoMediaURL(target, "video") {
 		logger.L().Warn("cc_video.archive_invalid_target",
@@ -281,12 +351,7 @@ func (s *OpenAIGatewayService) archiveCC(ctx context.Context, repo CCVideoJobRep
 	archiveCtx, archiveStop := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Minute)
 	defer archiveStop()
 	open := func(reqCtx context.Context) (*http.Response, error) {
-		reqCtx = WithHTTPUpstreamRedirectsDisabled(WithHTTPUpstreamPublicHostsOnly(reqCtx))
-		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target, nil)
-		if err != nil {
-			return nil, err
-		}
-		return s.httpUpstream.Do(req, proxy, a.ID, a.Concurrency)
+		return s.openCCArchiveMedia(reqCtx, j, a, proxy, target)
 	}
 	prefix := s.ccObjectPrefix()
 	// Input cleanup is retried independently; a COS deletion failure must not lose the movie.
