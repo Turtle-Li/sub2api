@@ -266,24 +266,39 @@ func TestCustomVoiceEndToEndMultiUserIsolationAndAccountBinding(t *testing.T) {
 				var body map[string]any
 				_ = json.Unmarshal(raw, &body)
 				in, _ := body["input"].(map[string]any)
-				if in["action"] == "create" {
+				switch in["action"] {
+				case "create", "create_voice":
 					resp, _ := json.Marshal(map[string]any{
 						"request_id": "ds-enroll-99",
-						"output":     map[string]any{"voice": "qwen-audio-3.1-tts-plus-u101-bound265"},
+						"output":     map[string]any{"voice_id": "qwen-audio-3.1-tts-plus-u101-bound265"},
 					})
 					return &http.Response{
 						StatusCode: http.StatusOK,
 						Header:     http.Header{"Content-Type": []string{"application/json"}},
 						Body:       io.NopCloser(strings.NewReader(string(resp))),
 					}, nil
+				case "query_voice":
+					resp, _ := json.Marshal(map[string]any{
+						"request_id": "ds-query-99",
+						"output":     map[string]any{"voice_id": in["voice_id"], "status": "OK"},
+					})
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(string(resp))),
+					}, nil
+				default:
+					voiceName, _ := in["voice_id"].(string)
+					if voiceName == "" {
+						voiceName, _ = in["voice"].(string)
+					}
+					deletedVoices = append(deletedVoices, voiceName)
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"output":{}}`)),
+					}, nil
 				}
-				voiceName, _ := in["voice"].(string)
-				deletedVoices = append(deletedVoices, voiceName)
-				return &http.Response{
-					StatusCode: http.StatusOK,
-					Header:     http.Header{"Content-Type": []string{"application/json"}},
-					Body:       io.NopCloser(strings.NewReader(`{"output":{}}`)),
-				}, nil
 			}
 			// TTS synthesis endpoint
 			ttsAuthHeader = req.Header.Get("Authorization")

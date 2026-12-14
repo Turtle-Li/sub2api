@@ -556,9 +556,7 @@ func (s *Server) objectDestination(raw, id string) (*url.URL, bool) {
 		return nil, false
 	}
 	key := strings.TrimPrefix(u.Path, "/")
-	allowedPrefix := strings.HasPrefix(key, s.ObjectPrefix+"/video-studio/") ||
-		strings.HasPrefix(key, s.ObjectPrefix+"/cc-private/")
-	if !allowedPrefix || ObjectID(key) != id {
+	if strings.Trim(strings.TrimSpace(s.ObjectPrefix), "/") == "" || !AllowedObjectKey(s.ObjectPrefix, key) || ObjectID(key) != id {
 		return nil, false
 	}
 	expiration := u.Query().Get("X-Amz-Expires")

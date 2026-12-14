@@ -26,9 +26,11 @@ import (
 )
 
 const (
-	dashScopeTTSPath            = "/api/v1/services/aigc/multimodal-generation/generation"
-	dashScopeTTSDefaultVoice    = "Cherry"
-	dashScopeTTSMaxDownloadSize = 64 << 20 // 64 MiB safety bound for fetched audio artifacts
+	dashScopeTTSPath               = "/api/v1/services/aigc/multimodal-generation/generation"
+	dashScopeSpeechSynthesizerPath = "/api/v1/services/audio/tts/SpeechSynthesizer"
+	dashScopeTTSDefaultVoice       = "Cherry"
+	dashScopeAudio31DefaultVoice   = "longanhuan_v3.1"
+	dashScopeTTSMaxDownloadSize    = 64 << 20 // 64 MiB safety bound for fetched audio artifacts
 )
 
 var ssmlTagRegexp = regexp.MustCompile(`<[^>]+>`)
@@ -48,6 +50,27 @@ var openAIVoiceToQwenPresetVoice = map[string]string{
 	"sage":    "Serena",
 	"shimmer": "Chelsie",
 	"verse":   "Ethan",
+}
+
+// openAIAndQwen3VoiceToAudio31Voice maps legacy OpenAI and Qwen3-TTS preset names
+// to verified Qwen-Audio 3.1 (CosyVoice 3.1) flagship system voices while passing
+// through explicit 3.1 voices and user-enrolled custom voice_ids verbatim.
+var openAIAndQwen3VoiceToAudio31Voice = map[string]string{
+	"alloy":   "longanhuan_v3.1",
+	"coral":   "longanhuan_v3.1",
+	"nova":    "longanhuan_v3.1",
+	"cherry":  "longanhuan_v3.1",
+	"serena":  "longanlingxin_v3.1",
+	"sage":    "longanlingxin_v3.1",
+	"ballad":  "longanlingxin_v3.1",
+	"ethan":   "xunanchuan_v3.1",
+	"echo":    "xunanchuan_v3.1",
+	"onyx":    "xunanchuan_v3.1",
+	"ash":     "xunanchuan_v3.1",
+	"verse":   "xunanchuan_v3.1",
+	"chelsie": "longanfengyue_v3.1",
+	"fable":   "longanfengyue_v3.1",
+	"shimmer": "longanfengyue_v3.1",
 }
 
 // ExtractTTSInputText extracts the primary spoken text from an OpenAI
@@ -106,14 +129,27 @@ func IsDashScopeTTSHost(host string) bool {
 		strings.HasSuffix(h, ".qwencloudapi.com")
 }
 
+// IsDashScopeAudio31TTSModel reports whether model uses Alibaba Cloud Model
+// Studio's CosyVoice / Qwen-Audio 3.x SpeechSynthesizer HTTP protocol rather
+// than the legacy multimodal-generation endpoint.
+func IsDashScopeAudio31TTSModel(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if m == "" || strings.Contains(m, "realtime") {
+		return false
+	}
+	return (strings.HasPrefix(m, "qwen-audio-3.") && strings.Contains(m, "tts")) ||
+		strings.HasPrefix(m, "cosyvoice")
+}
+
 // IsDashScopeQwenTTSModel reports whether model is a non-realtime Qwen TTS model
-// served through DashScope's native multimodal-generation endpoint.
+// served through DashScope's native TTS HTTP APIs.
 func IsDashScopeQwenTTSModel(model string) bool {
 	m := strings.ToLower(strings.TrimSpace(model))
 	if m == "" || strings.Contains(m, "realtime") {
 		return false
 	}
-	return strings.Contains(m, "qwen") && strings.Contains(m, "tts")
+	return (strings.Contains(m, "qwen") && strings.Contains(m, "tts")) ||
+		strings.HasPrefix(m, "cosyvoice")
 }
 
 // IsDashScopeTTSAccount reports whether an account + resolved upstream model should
@@ -133,14 +169,25 @@ func IsDashScopeTTSAccount(account *Account, upstreamModel string) bool {
 	return IsDashScopeTTSHost(u.Host)
 }
 
-// BuildDashScopeTTSURL derives the native DashScope multimodal-generation URL from
+// BuildDashScopeTTSURL derives the legacy DashScope multimodal-generation URL from
 // an account's base_url (e.g. https://maas.qianwenaiapi.com/compatible-mode/v1).
 func BuildDashScopeTTSURL(baseURL string) (string, error) {
+	return BuildDashScopeTTSURLForModel(baseURL, "")
+}
+
+// BuildDashScopeTTSURLForModel derives the appropriate DashScope native TTS URL
+// for upstreamModel (SpeechSynthesizer for Qwen-Audio 3.x / CosyVoice, and
+// multimodal-generation for legacy Qwen3-TTS).
+func BuildDashScopeTTSURLForModel(baseURL, upstreamModel string) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(baseURL))
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return "", fmt.Errorf("invalid dashscope base_url")
 	}
-	u.Path = dashScopeTTSPath
+	if IsDashScopeAudio31TTSModel(upstreamModel) {
+		u.Path = dashScopeSpeechSynthesizerPath
+	} else {
+		u.Path = dashScopeTTSPath
+	}
 	u.RawPath = ""
 	u.RawQuery = ""
 	u.Fragment = ""
@@ -152,8 +199,8 @@ func BuildOpenAIAudioSpeechURL(base string) string {
 	return buildOpenAIEndpointURL(base, "/v1/audio/speech")
 }
 
-// NormalizeQwenTTSVoice maps common OpenAI voice aliases to Qwen presets while
-// passing through built-in Qwen voices and user-enrolled custom voice_ids verbatim.
+// NormalizeQwenTTSVoice maps common OpenAI voice aliases to legacy Qwen3-TTS presets
+// while passing through built-in Qwen voices and user-enrolled custom voice_ids verbatim.
 func NormalizeQwenTTSVoice(voice string) string {
 	trimmed := strings.TrimSpace(voice)
 	if trimmed == "" {
@@ -165,8 +212,25 @@ func NormalizeQwenTTSVoice(voice string) string {
 	return trimmed
 }
 
+// NormalizeQwenTTSVoiceForModel maps OpenAI and legacy Qwen3 preset aliases to
+// voices supported by upstreamModel, while passing custom voice_ids through verbatim.
+func NormalizeQwenTTSVoiceForModel(voice, upstreamModel string) string {
+	if !IsDashScopeAudio31TTSModel(upstreamModel) {
+		return NormalizeQwenTTSVoice(voice)
+	}
+	trimmed := strings.TrimSpace(voice)
+	if trimmed == "" {
+		return dashScopeAudio31DefaultVoice
+	}
+	if mapped, ok := openAIAndQwen3VoiceToAudio31Voice[strings.ToLower(trimmed)]; ok {
+		return mapped
+	}
+	return trimmed
+}
+
 // TranslateOpenAISpeechToDashScopeTTS translates an OpenAI /v1/audio/speech (or /v1/tts)
-// JSON payload into Alibaba Cloud DashScope's multimodal-generation/generation request body.
+// JSON payload into Alibaba Cloud DashScope's native TTS request body (SpeechSynthesizer
+// for Qwen-Audio 3.x / CosyVoice, multimodal-generation for legacy Qwen3-TTS).
 func TranslateOpenAISpeechToDashScopeTTS(body []byte, upstreamModel string) ([]byte, string, string, error) {
 	if len(body) == 0 || !gjson.ValidBytes(body) {
 		return nil, "", "", errors.New("request body must be a valid JSON object")
@@ -175,7 +239,8 @@ func TranslateOpenAISpeechToDashScopeTTS(body []byte, upstreamModel string) ([]b
 	if text == "" {
 		return nil, "", "", errors.New("input text is required")
 	}
-	voice := NormalizeQwenTTSVoice(gjson.GetBytes(body, "voice").String())
+	isAudio31 := IsDashScopeAudio31TTSModel(upstreamModel)
+	voice := NormalizeQwenTTSVoiceForModel(gjson.GetBytes(body, "voice").String(), upstreamModel)
 
 	inputObj := map[string]any{
 		"text":  text,
@@ -184,8 +249,15 @@ func TranslateOpenAISpeechToDashScopeTTS(body []byte, upstreamModel string) ([]b
 	if lang := strings.TrimSpace(gjson.GetBytes(body, "language_type").String()); lang != "" {
 		inputObj["language_type"] = lang
 	}
-	if instructions := strings.TrimSpace(gjson.GetBytes(body, "instructions").String()); instructions != "" {
-		inputObj["instructions"] = instructions
+	if instructions := strings.TrimSpace(firstNonEmptyString(
+		gjson.GetBytes(body, "instructions").String(),
+		gjson.GetBytes(body, "instruction").String(),
+	)); instructions != "" {
+		if isAudio31 {
+			inputObj["instruction"] = instructions
+		} else {
+			inputObj["instructions"] = instructions
+		}
 	}
 
 	respFormat := strings.ToLower(strings.TrimSpace(firstNonEmptyString(
@@ -194,10 +266,18 @@ func TranslateOpenAISpeechToDashScopeTTS(body []byte, upstreamModel string) ([]b
 	)))
 	params := map[string]any{}
 	if respFormat != "" {
-		params["format"] = respFormat
+		if isAudio31 {
+			inputObj["format"] = respFormat
+		} else {
+			params["format"] = respFormat
+		}
 	}
 	if sr := gjson.GetBytes(body, "sample_rate"); sr.Exists() && sr.Int() > 0 {
-		params["sample_rate"] = sr.Int()
+		if isAudio31 {
+			inputObj["sample_rate"] = sr.Int()
+		} else {
+			params["sample_rate"] = sr.Int()
+		}
 	}
 	if speed := gjson.GetBytes(body, "speed"); speed.Exists() && speed.Float() > 0 {
 		params["speech_rate"] = speed.Float()
@@ -285,7 +365,7 @@ func (s *OpenAIGatewayService) ForwardOpenAIAudioSpeech(
 	var upstreamBody []byte
 	var requestedFormat string
 	if useDashScope {
-		targetURL, err = BuildDashScopeTTSURL(validatedURL)
+		targetURL, err = BuildDashScopeTTSURLForModel(validatedURL, upstreamModel)
 		if err != nil {
 			return nil, err
 		}

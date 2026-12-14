@@ -376,15 +376,7 @@ func (s *batchImageCOSDeliveryStore) shouldUseShanghaiRelay(key, contentType str
 	if until := s.shanghaiUnsupportedUntil.Load(); until > 0 && time.Now().Unix() < until {
 		return "", false
 	}
-	cleanKey := strings.TrimPrefix(strings.TrimSpace(key), "/")
-	prefix := strings.Trim(strings.TrimSpace(s.deliveryPrefix), "/")
-	videoPrefix := "video-studio/"
-	ccPrefix := "cc-private/"
-	if prefix != "" {
-		videoPrefix = prefix + "/video-studio/"
-		ccPrefix = prefix + "/cc-private/"
-	}
-	if !strings.HasPrefix(cleanKey, videoPrefix) && !strings.HasPrefix(cleanKey, ccPrefix) {
+	if !shanghaidelivery.AllowedObjectKey(s.deliveryPrefix, key) {
 		return "", false
 	}
 	return shanghaidelivery.AllowedObjectMIME(contentType)

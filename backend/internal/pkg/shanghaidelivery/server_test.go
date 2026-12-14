@@ -313,3 +313,20 @@ func TestRelayObjectRejectsBadPrefixMIMEAndForeignHost(t *testing.T) {
 		})
 	}
 }
+
+func TestAllowedObjectKeySubprefixes(t *testing.T) {
+	for _, key := range []string{
+		"studio/prod/video-studio/u1/job-1/video.mp4",
+		"studio/prod/cc-private/inputs/j1/0",
+		"studio/prod/canvas-audio/1/asset.mp3",
+		"studio/prod/canvas-bgm-spare/tech-launch/take.mp3",
+		"studio/prod/canvas-exports/1/export.mp4",
+	} {
+		if !AllowedObjectKey("studio/prod", key) {
+			t.Fatalf("expected %q to be allowed", key)
+		}
+	}
+	if AllowedObjectKey("studio/prod", "studio/prod/upscaled/job/00.png") {
+		t.Fatalf("expected upscaled prefix to be rejected")
+	}
+}

@@ -29,9 +29,13 @@ const (
 	CustomVoiceDefaultLimit   = 100
 	CustomVoiceMaxLimit       = 200
 
-	dashScopeVoiceEnrollmentModel = "qwen-voice-enrollment"
-	dashScopeVoiceCustomPath      = "/api/v1/services/audio/tts/customization"
+	dashScopeVoiceEnrollmentModel     = "qwen-voice-enrollment"
+	dashScopeCosyVoiceEnrollmentModel = "voice-enrollment"
+	dashScopeVoiceCustomPath          = "/api/v1/services/audio/tts/customization"
+	dashScopeCosyVoicePollMaxWait     = 30 * time.Second
 )
+
+var dashScopeCosyVoicePollInterval = 2 * time.Second
 
 var (
 	ErrCustomVoiceNotFound       = errors.New("custom voice not found")
@@ -137,6 +141,37 @@ func BuildDashScopePreferredName(userID int64, userLabel string) string {
 		name = name[:32]
 	}
 	return strings.TrimRight(name, "_")
+}
+
+// BuildDashScopeCosyVoicePrefix normalizes preferredName into a DashScope
+// CosyVoice voice-enrollment prefix (<= 10 lowercase ASCII letters/digits,
+// starting with a letter).
+func BuildDashScopeCosyVoicePrefix(preferredName string) string {
+	var clean strings.Builder
+	for _, r := range strings.TrimSpace(preferredName) {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			_, _ = clean.WriteRune(unicode.ToLower(r))
+		}
+		if clean.Len() >= 10 {
+			break
+		}
+	}
+	out := clean.String()
+	if out == "" {
+		return "sub2voice"
+	}
+	if out[0] >= '0' && out[0] <= '9' {
+		out = "v" + out
+		if len(out) > 10 {
+			out = out[:10]
+		}
+	}
+	return out
+}
+
+func isDashScopeCosyVoiceID(upstreamVoiceID string) bool {
+	lower := strings.ToLower(strings.TrimSpace(upstreamVoiceID))
+	return strings.Contains(lower, "qwen-audio-3.") || strings.Contains(lower, "cosyvoice")
 }
 
 // BuildDashScopeVoiceCustomizationURL builds the DashScope voice-enrollment endpoint.
@@ -438,23 +473,41 @@ func (s *OpenAIGatewayService) EnrollDashScopeVoice(
 		targetModel = strings.TrimSpace(mappedTargetModel)
 	}
 
-	inputObj := map[string]any{
-		"action":         "create",
-		"target_model":   targetModel,
-		"preferred_name": strings.TrimSpace(req.PreferredName),
-		"audio": map[string]any{
-			"data": req.AudioDataURI,
-		},
-	}
-	if lang := strings.TrimSpace(req.Language); lang != "" {
-		inputObj["language"] = lang
-	}
-	if text := strings.TrimSpace(req.Text); text != "" {
-		inputObj["text"] = text
-	}
-	payload := map[string]any{
-		"model": dashScopeVoiceEnrollmentModel,
-		"input": inputObj,
+	useCosyVoice31 := IsDashScopeAudio31TTSModel(targetModel)
+	var payload map[string]any
+	if useCosyVoice31 {
+		inputObj := map[string]any{
+			"action":       "create_voice",
+			"target_model": targetModel,
+			"prefix":       BuildDashScopeCosyVoicePrefix(req.PreferredName),
+			"url":          req.AudioDataURI,
+		}
+		if lang := strings.TrimSpace(req.Language); lang != "" {
+			inputObj["language_hints"] = []string{lang}
+		}
+		payload = map[string]any{
+			"model": dashScopeCosyVoiceEnrollmentModel,
+			"input": inputObj,
+		}
+	} else {
+		inputObj := map[string]any{
+			"action":         "create",
+			"target_model":   targetModel,
+			"preferred_name": strings.TrimSpace(req.PreferredName),
+			"audio": map[string]any{
+				"data": req.AudioDataURI,
+			},
+		}
+		if lang := strings.TrimSpace(req.Language); lang != "" {
+			inputObj["language"] = lang
+		}
+		if text := strings.TrimSpace(req.Text); text != "" {
+			inputObj["text"] = text
+		}
+		payload = map[string]any{
+			"model": dashScopeVoiceEnrollmentModel,
+			"input": inputObj,
+		}
 	}
 	payloadBytes, err := json.Marshal(payload)
 	if err != nil {
@@ -508,11 +561,74 @@ func (s *OpenAIGatewayService) EnrollDashScopeVoice(
 	if voiceID == "" {
 		return nil, http.StatusBadGateway, respBody, errors.New("upstream voice enrollment response missing voice id")
 	}
+	if useCosyVoice31 {
+		if waitErr := s.waitDashScopeCosyVoiceReady(upstreamCtx, account, proxyURL, targetURL, token, voiceID); waitErr != nil {
+			_ = s.DeleteDashScopeVoice(upstreamCtx, account, voiceID)
+			return nil, http.StatusUnprocessableEntity, respBody, waitErr
+		}
+	}
 	return &DashScopeVoiceEnrollResult{
 		UpstreamVoiceID: voiceID,
 		RequestID:       firstNonEmptyString(strings.TrimSpace(gjson.GetBytes(respBody, "request_id").String()), resp.Header.Get("x-request-id")),
 		TargetModel:     targetModel,
 	}, resp.StatusCode, respBody, nil
+}
+
+// waitDashScopeCosyVoiceReady polls query_voice briefly so newly enrolled
+// Qwen-Audio 3.x voices are deployed (status == "OK") before returning to the user.
+func (s *OpenAIGatewayService) waitDashScopeCosyVoiceReady(
+	ctx context.Context,
+	account *Account,
+	proxyURL, targetURL, token, voiceID string,
+) error {
+	deadline := time.Now().Add(dashScopeCosyVoicePollMaxWait)
+	queryPayload, err := json.Marshal(map[string]any{
+		"model": dashScopeCosyVoiceEnrollmentModel,
+		"input": map[string]any{
+			"action":   "query_voice",
+			"voice_id": voiceID,
+		},
+	})
+	if err != nil {
+		return nil
+	}
+	for {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(queryPayload))
+		if err != nil {
+			return nil
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json")
+		account.ApplyHeaderOverrides(req.Context(), req.Header)
+		resp, err := s.httpUpstream.Do(req, proxyURL, account.ID, account.Concurrency)
+		if err == nil {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK && gjson.ValidBytes(body) {
+				status := strings.ToUpper(strings.TrimSpace(gjson.GetBytes(body, "output.status").String()))
+				switch status {
+				case "OK":
+					return nil
+				case "UNDEPLOYED", "FAILED", "ERROR":
+					return fmt.Errorf("upstream voice deployment failed (%s)", status)
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			// Voice was already created upstream; return without failing so we don't leak it.
+			return nil
+		}
+		interval := dashScopeCosyVoicePollInterval
+		if interval <= 0 {
+			interval = 50 * time.Millisecond
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(interval):
+		}
+	}
 }
 
 // DeleteDashScopeVoice deletes an enrolled voice from its owning DashScope account.
@@ -539,13 +655,25 @@ func (s *OpenAIGatewayService) DeleteDashScopeVoice(
 	if _, err := s.validateUpstreamBaseURL(targetURL); err != nil {
 		return err
 	}
-	payloadBytes, err := json.Marshal(map[string]any{
-		"model": dashScopeVoiceEnrollmentModel,
-		"input": map[string]any{
-			"action": "delete",
-			"voice":  strings.TrimSpace(upstreamVoiceID),
-		},
-	})
+	var delPayload map[string]any
+	if isDashScopeCosyVoiceID(upstreamVoiceID) {
+		delPayload = map[string]any{
+			"model": dashScopeCosyVoiceEnrollmentModel,
+			"input": map[string]any{
+				"action":   "delete_voice",
+				"voice_id": strings.TrimSpace(upstreamVoiceID),
+			},
+		}
+	} else {
+		delPayload = map[string]any{
+			"model": dashScopeVoiceEnrollmentModel,
+			"input": map[string]any{
+				"action": "delete",
+				"voice":  strings.TrimSpace(upstreamVoiceID),
+			},
+		}
+	}
+	payloadBytes, err := json.Marshal(delPayload)
 	if err != nil {
 		return err
 	}

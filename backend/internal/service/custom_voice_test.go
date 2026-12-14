@@ -195,86 +195,178 @@ func TestCustomVoiceMultiUserIsolationResolution(t *testing.T) {
 }
 
 func TestDashScopeVoiceEnrollmentAndDelete(t *testing.T) {
-	var seenActions []string
-	var capturedCreate map[string]any
-	var capturedDelete map[string]any
+	origInterval := dashScopeCosyVoicePollInterval
+	dashScopeCosyVoicePollInterval = time.Millisecond
+	t.Cleanup(func() { dashScopeCosyVoicePollInterval = origInterval })
 
-	svc := &OpenAIGatewayService{
-		cfg: &config.Config{},
-		httpUpstream: staticAudioUpstream{
-			handler: func(req *http.Request) (*http.Response, error) {
-				require.Equal(t, "https://maas.qianwenaiapi.com/api/v1/services/audio/tts/customization", req.URL.String())
-				raw, _ := io.ReadAll(req.Body)
-				var body map[string]any
-				require.NoError(t, json.Unmarshal(raw, &body))
-				input, ok := body["input"].(map[string]any)
-				require.True(t, ok)
-				action, ok := input["action"].(string)
-				require.True(t, ok)
-				seenActions = append(seenActions, action)
-				if action == "create" {
-					capturedCreate = body
-					respBytes, _ := json.Marshal(map[string]any{
-						"request_id": "req-enroll-1",
-						"output":     map[string]any{"voice": "qwen-audio-3.1-tts-plus-u101_demo-xyz"},
-					})
+	t.Run("qwen-audio-3.1 uses voice-enrollment create_voice/query_voice/delete_voice", func(t *testing.T) {
+		var seenActions []string
+		var capturedCreate map[string]any
+		var capturedDelete map[string]any
+		queryCount := 0
+
+		svc := &OpenAIGatewayService{
+			cfg: &config.Config{},
+			httpUpstream: staticAudioUpstream{
+				handler: func(req *http.Request) (*http.Response, error) {
+					require.Equal(t, "https://maas.qianwenaiapi.com/api/v1/services/audio/tts/customization", req.URL.String())
+					raw, _ := io.ReadAll(req.Body)
+					var body map[string]any
+					require.NoError(t, json.Unmarshal(raw, &body))
+					input, ok := body["input"].(map[string]any)
+					require.True(t, ok)
+					action, ok := input["action"].(string)
+					require.True(t, ok)
+					seenActions = append(seenActions, action)
+					switch action {
+					case "create_voice":
+						capturedCreate = body
+						respBytes, _ := json.Marshal(map[string]any{
+							"request_id": "req-enroll-31",
+							"output":     map[string]any{"voice_id": "qwen-audio-3.1-tts-plus-u101demo-xyz"},
+						})
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Header:     http.Header{"Content-Type": []string{"application/json"}},
+							Body:       io.NopCloser(strings.NewReader(string(respBytes))),
+						}, nil
+					case "query_voice":
+						queryCount++
+						status := "DEPLOYING"
+						if queryCount >= 2 {
+							status = "OK"
+						}
+						respBytes, _ := json.Marshal(map[string]any{
+							"request_id": "req-query-31",
+							"output":     map[string]any{"voice_id": input["voice_id"], "status": status},
+						})
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Header:     http.Header{"Content-Type": []string{"application/json"}},
+							Body:       io.NopCloser(strings.NewReader(string(respBytes))),
+						}, nil
+					default:
+						capturedDelete = body
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Header:     http.Header{"Content-Type": []string{"application/json"}},
+							Body:       io.NopCloser(strings.NewReader(`{"output":{},"request_id":"req-del-31"}`)),
+						}, nil
+					}
+				},
+			},
+		}
+
+		acc := &Account{
+			ID:       265,
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"base_url":      "https://maas.qianwenaiapi.com/compatible-mode/v1",
+				"api_key":       "sk-qwen-test",
+				"model_mapping": map[string]any{"qwen-audio-3.1-tts-plus": "qwen-audio-3.1-tts-plus"},
+			},
+		}
+
+		wavURI, err := EncodeCustomVoiceAudioBytes([]byte("RIFF\x24\x00\x00\x00WAVEfmt "), "audio/wav")
+		require.NoError(t, err)
+		require.True(t, strings.HasPrefix(wavURI, "data:audio/wav;base64,"))
+
+		pref := BuildDashScopePreferredName(101, "中文 音色 My-Voice!")
+		require.True(t, strings.HasPrefix(pref, "u101_"))
+		require.LessOrEqual(t, len(pref), 32)
+		cosyPrefix := BuildDashScopeCosyVoicePrefix(pref)
+		require.LessOrEqual(t, len(cosyPrefix), 10)
+		require.NotContains(t, cosyPrefix, "_")
+
+		res, status, _, err := svc.EnrollDashScopeVoice(context.Background(), acc, DashScopeVoiceEnrollRequest{
+			TargetModel:   "qwen-audio-3.1-tts-plus",
+			PreferredName: pref,
+			AudioDataURI:  wavURI,
+			Language:      "zh",
+		})
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, status)
+		require.Equal(t, "qwen-audio-3.1-tts-plus-u101demo-xyz", res.UpstreamVoiceID)
+		require.Equal(t, "voice-enrollment", capturedCreate["model"])
+		in, ok := capturedCreate["input"].(map[string]any)
+		require.True(t, ok)
+		require.Equal(t, "qwen-audio-3.1-tts-plus", in["target_model"])
+		require.Equal(t, wavURI, in["url"])
+		require.Equal(t, cosyPrefix, in["prefix"])
+
+		require.NoError(t, svc.DeleteDashScopeVoice(context.Background(), acc, res.UpstreamVoiceID))
+		require.Equal(t, []string{"create_voice", "query_voice", "query_voice", "delete_voice"}, seenActions)
+		require.Equal(t, "voice-enrollment", capturedDelete["model"])
+		delIn, ok := capturedDelete["input"].(map[string]any)
+		require.True(t, ok)
+		require.Equal(t, res.UpstreamVoiceID, delIn["voice_id"])
+	})
+
+	t.Run("legacy qwen3-tts-vc keeps qwen-voice-enrollment create/delete", func(t *testing.T) {
+		var seenActions []string
+		var capturedCreate map[string]any
+		var capturedDelete map[string]any
+
+		svc := &OpenAIGatewayService{
+			cfg: &config.Config{},
+			httpUpstream: staticAudioUpstream{
+				handler: func(req *http.Request) (*http.Response, error) {
+					raw, _ := io.ReadAll(req.Body)
+					var body map[string]any
+					require.NoError(t, json.Unmarshal(raw, &body))
+					input := body["input"].(map[string]any)
+					action := input["action"].(string)
+					seenActions = append(seenActions, action)
+					if action == "create" {
+						capturedCreate = body
+						respBytes, _ := json.Marshal(map[string]any{
+							"request_id": "req-enroll-legacy",
+							"output":     map[string]any{"voice": "qwen3-tts-vc-u101_demo-xyz"},
+						})
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Header:     http.Header{"Content-Type": []string{"application/json"}},
+							Body:       io.NopCloser(strings.NewReader(string(respBytes))),
+						}, nil
+					}
+					capturedDelete = body
 					return &http.Response{
 						StatusCode: http.StatusOK,
 						Header:     http.Header{"Content-Type": []string{"application/json"}},
-						Body:       io.NopCloser(strings.NewReader(string(respBytes))),
+						Body:       io.NopCloser(strings.NewReader(`{"output":{}}`)),
 					}, nil
-				}
-				capturedDelete = body
-				return &http.Response{
-					StatusCode: http.StatusOK,
-					Header:     http.Header{"Content-Type": []string{"application/json"}},
-					Body:       io.NopCloser(strings.NewReader(`{"output":{},"request_id":"req-del-1"}`)),
-				}, nil
+				},
 			},
-		},
-	}
+		}
 
-	acc := &Account{
-		ID:       265,
-		Platform: PlatformOpenAI,
-		Type:     AccountTypeAPIKey,
-		Credentials: map[string]any{
-			"base_url":      "https://maas.qianwenaiapi.com/compatible-mode/v1",
-			"api_key":       "sk-qwen-test",
-			"model_mapping": map[string]any{"qwen-audio-3.1-tts-plus": "qwen-audio-3.1-tts-plus"},
-		},
-	}
+		acc := &Account{
+			ID:       265,
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"base_url":      "https://maas.qianwenaiapi.com/compatible-mode/v1",
+				"api_key":       "sk-qwen-test",
+				"model_mapping": map[string]any{"qwen3-tts-vc": "qwen3-tts-vc"},
+			},
+		}
 
-	wavURI, err := EncodeCustomVoiceAudioBytes([]byte("RIFF\x24\x00\x00\x00WAVEfmt "), "audio/wav")
-	require.NoError(t, err)
-	require.True(t, strings.HasPrefix(wavURI, "data:audio/wav;base64,"))
-
-	pref := BuildDashScopePreferredName(101, "中文 音色 My-Voice!")
-	require.True(t, strings.HasPrefix(pref, "u101_"))
-	require.LessOrEqual(t, len(pref), 32)
-
-	res, status, _, err := svc.EnrollDashScopeVoice(context.Background(), acc, DashScopeVoiceEnrollRequest{
-		TargetModel:   "qwen-audio-3.1-tts-plus",
-		PreferredName: pref,
-		AudioDataURI:  wavURI,
-		Language:      "zh",
+		wavURI, err := EncodeCustomVoiceAudioBytes([]byte("RIFF\x24\x00\x00\x00WAVEfmt "), "audio/wav")
+		require.NoError(t, err)
+		res, status, _, err := svc.EnrollDashScopeVoice(context.Background(), acc, DashScopeVoiceEnrollRequest{
+			TargetModel:   "qwen3-tts-vc",
+			PreferredName: "u101_demo_abc",
+			AudioDataURI:  wavURI,
+		})
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, status)
+		require.Equal(t, "qwen-voice-enrollment", capturedCreate["model"])
+		require.NoError(t, svc.DeleteDashScopeVoice(context.Background(), acc, res.UpstreamVoiceID))
+		require.Equal(t, []string{"create", "delete"}, seenActions)
+		require.Equal(t, "qwen-voice-enrollment", capturedDelete["model"])
+		delIn := capturedDelete["input"].(map[string]any)
+		require.Equal(t, res.UpstreamVoiceID, delIn["voice"])
 	})
-	require.NoError(t, err)
-	require.Equal(t, http.StatusOK, status)
-	require.Equal(t, "qwen-audio-3.1-tts-plus-u101_demo-xyz", res.UpstreamVoiceID)
-	require.Equal(t, "qwen-voice-enrollment", capturedCreate["model"])
-	in, ok := capturedCreate["input"].(map[string]any)
-	require.True(t, ok)
-	require.Equal(t, "qwen-audio-3.1-tts-plus", in["target_model"])
-	audioObj, ok := in["audio"].(map[string]any)
-	require.True(t, ok)
-	require.Equal(t, wavURI, audioObj["data"])
-
-	require.NoError(t, svc.DeleteDashScopeVoice(context.Background(), acc, res.UpstreamVoiceID))
-	require.Equal(t, []string{"create", "delete"}, seenActions)
-	delIn, ok := capturedDelete["input"].(map[string]any)
-	require.True(t, ok)
-	require.Equal(t, res.UpstreamVoiceID, delIn["voice"])
 }
 
 func TestCustomVoiceHelpersAndJSONRedaction(t *testing.T) {

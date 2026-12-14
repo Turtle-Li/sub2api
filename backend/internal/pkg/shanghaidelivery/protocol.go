@@ -72,6 +72,31 @@ func AllowedObjectMIME(raw string) (string, bool) {
 	}
 }
 
+var allowedObjectSubprefixes = []string{
+	"video-studio/",
+	"cc-private/",
+	"canvas-audio/",
+	"canvas-bgm-spare/",
+	"canvas-exports/",
+}
+
+// AllowedObjectKey reports whether key falls under one of the controlled media
+// subprefixes permitted on the /v1/objects/{id} relay endpoint.
+func AllowedObjectKey(objectPrefix, key string) bool {
+	cleanKey := strings.TrimPrefix(strings.TrimSpace(key), "/")
+	prefix := strings.Trim(strings.TrimSpace(objectPrefix), "/")
+	for _, sub := range allowedObjectSubprefixes {
+		want := sub
+		if prefix != "" {
+			want = prefix + "/" + sub
+		}
+		if strings.HasPrefix(cleanKey, want) {
+			return true
+		}
+	}
+	return false
+}
+
 func validID(id string) bool {
 	if len(id) != sha256.Size*2 || id != strings.ToLower(id) {
 		return false

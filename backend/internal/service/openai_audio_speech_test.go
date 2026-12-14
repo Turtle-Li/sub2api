@@ -43,12 +43,27 @@ func TestDashScopeTTSDetectionAndTranslation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "https://maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation", targetURL)
 
+	audio31URL, err := BuildDashScopeTTSURLForModel("https://maas.qianwenaiapi.com/compatible-mode/v1", "qwen-audio-3.1-tts-plus")
+	require.NoError(t, err)
+	require.Equal(t, "https://maas.qianwenaiapi.com/api/v1/services/audio/tts/SpeechSynthesizer", audio31URL)
+
+	legacyURL, err := BuildDashScopeTTSURLForModel("https://maas.qianwenaiapi.com/compatible-mode/v1", "qwen3-tts-flash")
+	require.NoError(t, err)
+	require.Equal(t, "https://maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation", legacyURL)
+
 	// OpenAI voice alias maps to safe Qwen preset; custom voice_id passes through verbatim.
 	require.Equal(t, "Cherry", NormalizeQwenTTSVoice("alloy"))
 	require.Equal(t, "Cherry", NormalizeQwenTTSVoice(""))
 	require.Equal(t, "qwen-tts-vc-myvoice-20261208", NormalizeQwenTTSVoice("qwen-tts-vc-myvoice-20261208"))
+	require.Equal(t, "longanhuan_v3.1", NormalizeQwenTTSVoiceForModel("alloy", "qwen-audio-3.1-tts-plus"))
+	require.Equal(t, "longanhuan_v3.1", NormalizeQwenTTSVoiceForModel("Cherry", "qwen-audio-3.1-tts-plus"))
+	require.Equal(t, "xunanchuan_v3.1", NormalizeQwenTTSVoiceForModel("Ethan", "qwen-audio-3.1-tts-plus"))
+	require.Equal(t, "longanlingxin_v3.1", NormalizeQwenTTSVoiceForModel("Serena", "qwen-audio-3.1-tts-plus"))
+	require.Equal(t, "longanfengyue_v3.1", NormalizeQwenTTSVoiceForModel("Chelsie", "qwen-audio-3.1-tts-plus"))
+	require.Equal(t, "qwen-audio-3.1-tts-plus-u1-abc", NormalizeQwenTTSVoiceForModel("qwen-audio-3.1-tts-plus-u1-abc", "qwen-audio-3.1-tts-plus"))
 
-	raw := []byte(`{"model":"qwen-audio-3.1-tts-plus","text":"欢迎体验","voice":"qwen-tts-vc-custom-1","instructions":"温柔自然","response_format":"mp3","speed":1.1}`)
+	// Qwen-Audio 3.1 (SpeechSynthesizer): format/sample_rate/instruction belong under input.
+	raw := []byte(`{"model":"qwen-audio-3.1-tts-plus","text":"欢迎体验","voice":"qwen-audio-3.1-tts-plus-custom-1","instructions":"温柔自然","response_format":"mp3","sample_rate":24000,"speed":1.1}`)
 	translated, text, format, err := TranslateOpenAISpeechToDashScopeTTS(raw, "qwen-audio-3.1-tts-plus")
 	require.NoError(t, err)
 	require.Equal(t, "欢迎体验", text)
@@ -60,14 +75,26 @@ func TestDashScopeTTSDetectionAndTranslation(t *testing.T) {
 	input, ok := parsed["input"].(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, "欢迎体验", input["text"])
-	require.Equal(t, "qwen-tts-vc-custom-1", input["voice"])
-	require.Equal(t, "温柔自然", input["instructions"])
+	require.Equal(t, "qwen-audio-3.1-tts-plus-custom-1", input["voice"])
+	require.Equal(t, "温柔自然", input["instruction"])
+	require.Equal(t, "mp3", input["format"])
+	require.InDelta(t, 24000.0, input["sample_rate"], 1e-9)
 	params, ok := parsed["parameters"].(map[string]any)
 	require.True(t, ok)
-	require.Equal(t, "mp3", params["format"])
 	speechRate, ok := params["speech_rate"].(float64)
 	require.True(t, ok)
 	require.InDelta(t, 1.1, speechRate, 1e-9)
+
+	// Legacy Qwen3-TTS keeps multimodal-generation payload schema.
+	legacyTranslated, _, _, err := TranslateOpenAISpeechToDashScopeTTS([]byte(`{"model":"qwen3-tts-flash","text":"旧版测试","voice":"alloy","instructions":"平稳","response_format":"wav"}`), "qwen3-tts-flash")
+	require.NoError(t, err)
+	var legacyParsed map[string]any
+	require.NoError(t, json.Unmarshal(legacyTranslated, &legacyParsed))
+	legacyIn := legacyParsed["input"].(map[string]any)
+	require.Equal(t, "Cherry", legacyIn["voice"])
+	require.Equal(t, "平稳", legacyIn["instructions"])
+	legacyParams := legacyParsed["parameters"].(map[string]any)
+	require.Equal(t, "wav", legacyParams["format"])
 }
 
 type staticAudioUpstream struct {
@@ -128,8 +155,8 @@ func TestForwardOpenAIAudioSpeech_DashScopeBase64AndURL(t *testing.T) {
 		}
 		res, err := svc.ForwardOpenAIAudioSpeech(context.Background(), c, acc, []byte(`{"model":"qwen-audio-3.1-tts-plus","input":"测试音频","voice":"alloy","response_format":"wav"}`), "")
 		require.NoError(t, err)
-		require.Equal(t, "https://maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation", capturedURL)
-		require.Contains(t, string(capturedBody), `"voice":"Cherry"`)
+		require.Equal(t, "https://maas.qianwenaiapi.com/api/v1/services/audio/tts/SpeechSynthesizer", capturedURL)
+		require.Contains(t, string(capturedBody), `"voice":"longanhuan_v3.1"`)
 		require.Equal(t, http.StatusOK, rec.Code)
 		require.Equal(t, "audio/wav", rec.Header().Get("Content-Type"))
 		require.Equal(t, fakeWAV, rec.Body.Bytes())
@@ -187,7 +214,7 @@ func TestForwardOpenAIAudioSpeech_DashScopeBase64AndURL(t *testing.T) {
 		res, err := svc.ForwardOpenAIAudioSpeech(context.Background(), c, acc, []byte(`{"model":"qwen-audio-3.1-tts-plus","input":"你好"}`), "")
 		require.NoError(t, err)
 		require.Equal(t, []string{
-			"POST https://maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation",
+			"POST https://maas.qianwenaiapi.com/api/v1/services/audio/tts/SpeechSynthesizer",
 			"GET " + downloadURL,
 		}, requestURLs)
 		require.Equal(t, http.StatusOK, rec.Code)

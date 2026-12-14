@@ -657,10 +657,24 @@ func TestBatchImageCOSPutUsesShanghaiRelayForVideoAndCCKeys(t *testing.T) {
 	require.Equal(t, int32(0), directHits.Load())
 	require.Equal(t, audioBody, lastRelayBody)
 
-	// Non-video/CC objects stay on direct COS path.
+	for i, key := range []string{
+		"sub2-batch-image/prod/canvas-audio/1/bgm-take.mp3",
+		"sub2-batch-image/prod/canvas-bgm-spare/tech-launch/spare-take.mp3",
+		"sub2-batch-image/prod/canvas-exports/1/final.mp4",
+	} {
+		ct := "audio/mpeg"
+		if strings.HasSuffix(key, ".mp4") {
+			ct = "video/mp4"
+		}
+		require.NoError(t, store.Put(t.Context(), key, ct, bytes.NewReader(audioBody), int64(len(audioBody))))
+		require.Equal(t, int32(3+i), relayHits.Load())
+		require.Equal(t, int32(0), directHits.Load())
+	}
+
+	// Non-media-relay objects stay on direct COS path.
 	otherKey := "sub2-batch-image/prod/upscaled/job-3/00.png"
 	require.NoError(t, store.Put(t.Context(), otherKey, "image/png", bytes.NewReader(otherBody), int64(len(otherBody))))
-	require.Equal(t, int32(2), relayHits.Load())
+	require.Equal(t, int32(5), relayHits.Load())
 	require.Equal(t, int32(1), directHits.Load())
 }
 
