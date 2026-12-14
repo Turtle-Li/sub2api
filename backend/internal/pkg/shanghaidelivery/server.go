@@ -68,6 +68,7 @@ func (s *Server) Control() http.Handler {
 	mux.HandleFunc("POST /v1/slots/{id}/publish", s.publish)
 	mux.HandleFunc("GET /v1/slots/{id}/thumbnail", s.preview)
 	mux.HandleFunc("DELETE /v1/slots/{id}", s.acknowledge)
+	mux.HandleFunc("PUT /v1/objects/{id}", s.relayObject)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host, _, _ := net.SplitHostPort(r.RemoteAddr)
 		peer, err := netip.ParseAddr(host)
@@ -455,6 +456,140 @@ func (s *Server) putObject(ctx context.Context, u *url.URL, dir string, img *Ima
 	}
 	defer func() { _ = resp.Body.Close() }()
 	return resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusConflict
+}
+
+func (s *Server) relayObject(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !validID(id) {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	contentType, ok := AllowedObjectMIME(r.Header.Get("Content-Type"))
+	if !ok {
+		w.WriteHeader(http.StatusUnsupportedMediaType)
+		return
+	}
+	if r.ContentLength <= 0 || r.ContentLength > MaxObjectBytes {
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		return
+	}
+	putURL, ok := s.objectDestination(r.Header.Get(ObjectPutHeader), id)
+	if !ok {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	tmp, err := s.openObjectTempFile(r.ContentLength)
+	if err != nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	tmpName := tmp.Name()
+	defer func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName) //nolint:gosec // G703: temp file created inside Root by os.CreateTemp
+	}()
+	sha, md := sha256.New(), md5.New()
+	n, err := io.Copy(io.MultiWriter(tmp, sha, md), http.MaxBytesReader(w, r.Body, MaxObjectBytes))
+	if err != nil || n != r.ContentLength || r.Context().Err() != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if _, err = tmp.Seek(0, io.SeekStart); err != nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	receipt := ObjectReceipt{
+		Bytes:       n,
+		ContentType: contentType,
+		SHA256:      hex.EncodeToString(sha.Sum(nil)),
+		MD5Base64:   base64.StdEncoding.EncodeToString(md.Sum(nil)),
+	}
+	putCtx, cancel := context.WithTimeout(r.Context(), ObjectPutTimeout)
+	defer cancel()
+	if !s.putRelayObject(putCtx, putURL, tmp, receipt) {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, receipt)
+}
+
+func (s *Server) openObjectTempFile(size int64) (*os.File, error) {
+	s.capacity.Lock()
+	defer s.capacity.Unlock()
+	if !s.reserveObjectLocked(size) {
+		return nil, errors.New("delivery spool is at capacity")
+	}
+	return os.CreateTemp(s.Root, ".object-*")
+}
+
+func (s *Server) reserveObjectLocked(size int64) bool {
+	entries, err := os.ReadDir(s.Root)
+	if err != nil {
+		return false
+	}
+	total := size
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() && validID(name) {
+			if file, err := os.Stat(filepath.Join(s.Root, name, "image.writing")); err == nil && file.Mode().IsRegular() {
+				total += MaxImage
+			}
+			if file, err := os.Stat(filepath.Join(s.Root, name, "image")); err == nil && file.Mode().IsRegular() {
+				total += file.Size()
+			}
+		} else if strings.HasPrefix(name, ".object-") {
+			if info, err := entry.Info(); err == nil && info.Mode().IsRegular() {
+				total += max(info.Size(), MaxObjectBytes)
+			}
+		}
+		if total > maxPendingBytes {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) objectDestination(raw, id string) (*url.URL, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "https" || u.Host != s.COSHost || u.User != nil || u.Fragment != "" ||
+		u.RawQuery == "" || u.RawPath != "" || u.Path != path.Clean(u.Path) {
+		return nil, false
+	}
+	key := strings.TrimPrefix(u.Path, "/")
+	allowedPrefix := strings.HasPrefix(key, s.ObjectPrefix+"/video-studio/") ||
+		strings.HasPrefix(key, s.ObjectPrefix+"/cc-private/")
+	if !allowedPrefix || ObjectID(key) != id {
+		return nil, false
+	}
+	expiration := u.Query().Get("X-Amz-Expires")
+	if u.Query().Get("X-Amz-Algorithm") != "AWS4-HMAC-SHA256" || u.Query().Get("X-Amz-Signature") == "" || expiration == "" {
+		return nil, false
+	}
+	seconds, err := strconv.Atoi(expiration)
+	return u, err == nil && seconds > 0 && seconds <= 300
+}
+
+func (s *Server) putRelayObject(ctx context.Context, u *url.URL, file *os.File, receipt ObjectReceipt) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u.String(), file)
+	if err != nil {
+		return false
+	}
+	req.ContentLength = receipt.Bytes
+	req.Header.Set("Content-Type", receipt.ContentType)
+	req.Header.Set("Content-MD5", receipt.MD5Base64)
+	req.Header.Set("X-Cos-Meta-Sub2-Sha256", receipt.SHA256)
+	client := s.HTTP
+	if client != nil && client.Timeout > 0 && client.Timeout < ObjectPutTimeout {
+		cloned := *client
+		cloned.Timeout = ObjectPutTimeout
+		client = &cloned
+	}
+	resp, err := client.Do(req) //nolint:gosec // G704: u 已经 objectDestination() 校验为 https+固定 COSHost+受控前缀+短期签名；客户端禁用代理与重定向
+	if err != nil {
+		return false
+	}
+	defer func() { _ = resp.Body.Close() }()
+	return resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNoContent
 }
 
 func (s *Server) acknowledge(w http.ResponseWriter, r *http.Request) {

@@ -124,3 +124,83 @@ func TestCaptureVideoStudioMediaArchiveNotBlockedByCachedPoster(t *testing.T) {
 	require.Equal(t, "video/mp4", ct)
 	require.Equal(t, movie, string(got))
 }
+
+type stubPresignMediaStore struct {
+	*fakeMediaCloudObjectStore
+	signedURL string
+	signErr   error
+}
+
+func (s *stubPresignMediaStore) PresignGet(_ context.Context, key, filename string, expires time.Duration) (string, error) {
+	if s.signErr != nil {
+		return "", s.signErr
+	}
+	return s.signedURL, nil
+}
+
+func TestPresignArchivedVideoStudioContentAndCCVideoURL(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.BatchImage.DeliveryCOSPrefix = "sub2-batch-image/prod/"
+	cfg.BatchImage.DeliveryCOSBucket = "image-1309919944"
+	cfg.BatchImage.DeliveryCOSEndpoint = "https://cos.ap-shanghai.myqcloud.com"
+
+	t.Run("signs trusted domestic CDN URL and clamps TTL", func(t *testing.T) {
+		store := &stubPresignMediaStore{
+			fakeMediaCloudObjectStore: newFakeMediaCloudObjectStore(),
+			signedURL:                 "https://img.totools.cn/sub2-batch-image/prod/video-studio/u1/job-1/video.mp4?sign=ok",
+		}
+		gw := &OpenAIGatewayService{cfg: cfg}
+		gw.SetMediaCloud(NewMediaCloudService(&fakeMediaCloudStore{saveResult: true}, store, nil, cfg))
+
+		exp := time.Now().Add(5 * time.Minute)
+		res, err := gw.PresignArchivedVideoStudioContent(t.Context(), VideoStudioJob{
+			ID:               "job-1",
+			Status:           "completed",
+			MediaObjectKey:   "sub2-batch-image/prod/video-studio/u1/job-1/video.mp4",
+			MediaContentType: "video/mp4",
+			MediaExpiresAt:   &exp,
+		}, nil)
+		require.NoError(t, err)
+		require.True(t, res.Direct)
+		require.Equal(t, store.signedURL, res.URL)
+		require.Equal(t, "video/mp4", res.ContentType)
+		require.Equal(t, "video-job-1.mp4", res.Filename)
+		require.LessOrEqual(t, res.ExpiresAt, exp.Unix()+1)
+
+		ccRes, err := gw.PresignCCVideoURL(t.Context(), &DurableVideoJob{
+			ID:             "cc-id-1",
+			PublicID:       "ccv_0123456789abcdef0123456789abcdef",
+			State:          "completed",
+			CCDeliveryType: "cos",
+			CreatedAt:      time.Now(),
+		}, nil)
+		require.NoError(t, err)
+		require.True(t, ccRes.Direct)
+		require.Equal(t, store.signedURL, ccRes.URL)
+	})
+
+	t.Run("rejects untrusted host or unarchived job with direct=false", func(t *testing.T) {
+		store := &stubPresignMediaStore{
+			fakeMediaCloudObjectStore: newFakeMediaCloudObjectStore(),
+			signedURL:                 "https://evil.example.com/video.mp4?sign=bad",
+		}
+		gw := &OpenAIGatewayService{cfg: cfg}
+		gw.SetMediaCloud(NewMediaCloudService(&fakeMediaCloudStore{saveResult: true}, store, nil, cfg))
+
+		res, err := gw.PresignArchivedVideoStudioContent(t.Context(), VideoStudioJob{
+			ID:             "job-2",
+			Status:         "completed",
+			MediaObjectKey: "sub2-batch-image/prod/video-studio/u1/job-2/video.mp4",
+		}, nil)
+		require.NoError(t, err)
+		require.False(t, res.Direct)
+		require.Empty(t, res.URL)
+
+		unarchived, err := gw.PresignArchivedVideoStudioContent(t.Context(), VideoStudioJob{
+			ID:     "job-3",
+			Status: "completed",
+		}, nil)
+		require.NoError(t, err)
+		require.False(t, unarchived.Direct)
+	})
+}

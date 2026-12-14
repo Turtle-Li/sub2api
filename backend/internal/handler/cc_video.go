@@ -3,6 +3,7 @@ package handler
 import (
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -50,6 +51,18 @@ func (h *OpenAIGatewayHandler) readCCVideo(c *gin.Context, id string, content bo
 	if !content {
 		c.JSON(http.StatusOK, service.CCVideoPublic(job))
 		return
+	}
+	if redirect := c.Query("redirect"); redirect == "1" || redirect == "true" {
+		var expiry *time.Time
+		if key != nil && key.ExpiresAt != nil {
+			exp := *key.ExpiresAt
+			expiry = &exp
+		}
+		if res, signErr := h.gatewayService.PresignCCVideoURL(ctx, job, expiry); signErr == nil && res != nil && res.Direct && res.URL != "" {
+			c.Header("Referrer-Policy", "no-referrer")
+			c.Redirect(http.StatusFound, res.URL)
+			return
+		}
 	}
 	body, n, ct, err := h.gatewayService.OpenCCVideo(ctx, job)
 	if err != nil {

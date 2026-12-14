@@ -305,6 +305,31 @@ func (s *MediaCloudService) OpenArchivedVideo(ctx context.Context, objectKey str
 	return s.objectStore.Open(ctx, objectKey)
 }
 
+type mediaCloudPresigner interface {
+	PresignGet(ctx context.Context, key, filename string, expires time.Duration) (string, error)
+}
+
+// PresignArchivedVideo signs a short-lived domestic CDN (or private COS) GET URL
+// so clients play and download archived videos directly without routing large MP4
+// traffic back through the overseas AWS host.
+func (s *MediaCloudService) PresignArchivedVideo(ctx context.Context, objectKey, filename string, ttl time.Duration) (string, error) {
+	if !s.ArchiveEnabled() || strings.TrimSpace(objectKey) == "" || ttl < time.Second {
+		return "", ErrMediaCloudUnavailable
+	}
+	if s.cfg != nil && isBrowserDirectCOSConfigIncompatible(s.cfg) {
+		return "", ErrMediaCloudUnavailable
+	}
+	presigner, ok := s.objectStore.(mediaCloudPresigner)
+	if !ok || presigner == nil {
+		return "", ErrMediaCloudUnavailable
+	}
+	signed, err := presigner.PresignGet(ctx, objectKey, filename, ttl)
+	if err != nil || !isBrowserDirectImageURLAllowed(signed) {
+		return "", ErrMediaCloudUnavailable
+	}
+	return signed, nil
+}
+
 func (s *MediaCloudService) ReadArchivedPoster(ctx context.Context, objectKey string) ([]byte, error) {
 	if !s.ArchiveEnabled() || strings.TrimSpace(objectKey) == "" {
 		return nil, ErrMediaCloudUnavailable

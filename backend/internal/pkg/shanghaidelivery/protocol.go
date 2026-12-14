@@ -11,11 +11,14 @@ import (
 )
 
 const (
-	ControlPort = "18486"
-	IngressPort = "18488"
-	MaxImage    = 48 << 20
-	PutTimeout  = 30 * time.Second
-	TicketTTL   = 20 * time.Minute
+	ControlPort      = "18486"
+	IngressPort      = "18488"
+	MaxImage         = 48 << 20
+	MaxObjectBytes   = 100_000_000
+	PutTimeout       = 30 * time.Second
+	ObjectPutTimeout = 90 * time.Second
+	TicketTTL        = 20 * time.Minute
+	ObjectPutHeader  = "X-Sub2-Put-URL"
 )
 
 var tailnetIPv4 = netip.MustParsePrefix("100.64.0.0/10")
@@ -41,6 +44,32 @@ func SlotID(key string) string {
 	}
 	sum := sha256.Sum256([]byte(stem))
 	return hex.EncodeToString(sum[:])
+}
+
+// ObjectID hashes the full object key (including any extension) so distinct
+// objects in the same folder (e.g. video.mp4 and poster.jpg) get unique IDs.
+func ObjectID(key string) string {
+	sum := sha256.Sum256([]byte(strings.TrimPrefix(strings.TrimSpace(key), "/")))
+	return hex.EncodeToString(sum[:])
+}
+
+type ObjectReceipt struct {
+	Bytes       int64  `json:"bytes"`
+	ContentType string `json:"content_type"`
+	SHA256      string `json:"sha256"`
+	MD5Base64   string `json:"md5_base64"`
+}
+
+func AllowedObjectMIME(raw string) (string, bool) {
+	ct := strings.ToLower(strings.TrimSpace(strings.Split(raw, ";")[0]))
+	switch ct {
+	case "video/mp4", "video/webm", "video/quicktime", "video/3gpp",
+		"audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav", "audio/mp4", "audio/aac", "audio/ogg", "audio/flac", "audio/webm",
+		"image/png", "image/jpeg", "image/webp":
+		return ct, true
+	default:
+		return "", false
+	}
 }
 
 func validID(id string) bool {

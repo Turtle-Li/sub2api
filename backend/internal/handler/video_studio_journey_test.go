@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -58,11 +59,11 @@ func (*ccJourneyLedger) ReadCCDelivery(context.Context, string) ([]byte, error) 
 
 type ccJourneyInputs struct {
 	service.BatchImageUpscaleObjectStore
-	puts int
+	puts atomic.Int64
 }
 
 func (s *ccJourneyInputs) Put(_ context.Context, _ string, _ string, _ io.Reader, _ int64) error {
-	s.puts++
+	s.puts.Add(1)
 	return nil
 }
 func (*ccJourneyInputs) PresignGet(context.Context, string, string, time.Duration) (string, error) {
@@ -164,7 +165,7 @@ func TestCCVideoCLIJourney(t *testing.T) {
 				text := run("POST", "video/jobs/quote", q, 200)
 				q.References = studioReferences{"data:video/mp4;base64," + base64.StdEncoding.EncodeToString([]byte("0000ftypisomtest"))}
 				video := run("POST", "video/jobs/quote", q, 200)
-				require.Equal(t, upstream.calls/2, inputs.puts, "quoting must never upload inputs")
+				require.Equal(t, int64(upstream.calls/2), inputs.puts.Load(), "quoting must never upload inputs")
 				require.NotEqual(t, text["pricing_revision"], video["pricing_revision"])
 				require.Equal(t, req, video["estimated_max_cost"])
 				if q.Seconds == 5 {
@@ -206,7 +207,7 @@ func TestCCVideoCLIJourney(t *testing.T) {
 				}
 				q.ID, q.Quote = "", ""
 			}
-			require.Equal(t, 2, inputs.puts)
+			require.Equal(t, int64(2), inputs.puts.Load())
 			require.Equal(t, 4, upstream.calls)
 			require.Zero(t, repo.bearerReads)
 
@@ -249,7 +250,7 @@ func TestCCVideoCLIJourney(t *testing.T) {
 				require.Zero(t, ledger.job.CCInputCount)
 			}
 			require.Equal(t, 7, upstream.calls)
-			require.Equal(t, 2, inputs.puts)
+			require.Equal(t, int64(2), inputs.puts.Load())
 
 			// The original session request still accepts data URLs and retains its
 			// fingerprint format, now including both frames with the references.
@@ -262,7 +263,7 @@ func TestCCVideoCLIJourney(t *testing.T) {
 			require.Equal(t, 202, w.Code, w.Body.String())
 			require.Equal(t, 5, ledger.job.CCInputCount)
 			require.True(t, ledger.job.CCPlan.HasReferenceVideo)
-			require.Equal(t, 7, inputs.puts)
+			require.Equal(t, int64(7), inputs.puts.Load())
 		})
 	}
 }

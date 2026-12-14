@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/runtimegate"
@@ -45,6 +46,54 @@ func (s *OpenAIGatewayService) OpenArchivedVideoStudioContent(ctx context.Contex
 		return nil, 0, "", ErrMediaCloudUnavailable
 	}
 	return s.mediaCloud.OpenArchivedVideo(ctx, j.MediaObjectKey)
+}
+
+const videoStudioDirectMaxTTL = 15 * time.Minute
+
+type VideoStudioContentURLResult struct {
+	Direct      bool   `json:"direct"`
+	URL         string `json:"url,omitempty"`
+	ExpiresAt   int64  `json:"expires_at,omitempty"`
+	ContentType string `json:"content_type,omitempty"`
+	Filename    string `json:"filename,omitempty"`
+}
+
+func (s *OpenAIGatewayService) PresignArchivedVideoStudioContent(
+	ctx context.Context,
+	j VideoStudioJob,
+	credentialExpiresAt *time.Time,
+) (*VideoStudioContentURLResult, error) {
+	if !s.MediaCloudArchiveEnabled() || j.MediaObjectKey == "" || j.MediaDeletedAt != nil {
+		return &VideoStudioContentURLResult{Direct: false}, nil
+	}
+	now := time.Now()
+	expiresAt := now.Add(videoStudioDirectMaxTTL)
+	if j.MediaExpiresAt != nil && j.MediaExpiresAt.Before(expiresAt) {
+		expiresAt = *j.MediaExpiresAt
+	}
+	if credentialExpiresAt != nil && credentialExpiresAt.Before(expiresAt) {
+		expiresAt = *credentialExpiresAt
+	}
+	ttl := expiresAt.Sub(now)
+	if ttl < time.Second {
+		return &VideoStudioContentURLResult{Direct: false}, nil
+	}
+	contentType := strings.TrimSpace(j.MediaContentType)
+	if contentType == "" {
+		contentType = "video/mp4"
+	}
+	filename := "video-" + j.ID + videoExtensionForContentType(contentType)
+	signed, err := s.mediaCloud.PresignArchivedVideo(ctx, j.MediaObjectKey, filename, ttl)
+	if err != nil {
+		return &VideoStudioContentURLResult{Direct: false}, nil
+	}
+	return &VideoStudioContentURLResult{
+		Direct:      true,
+		URL:         signed,
+		ExpiresAt:   expiresAt.Unix(),
+		ContentType: contentType,
+		Filename:    filename,
+	}, nil
 }
 
 func (j VideoStudioJob) posterTTL(now time.Time) time.Duration {

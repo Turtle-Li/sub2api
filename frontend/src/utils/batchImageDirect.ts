@@ -7,8 +7,10 @@ export const ALLOWED_DIRECT_IMAGE_ORIGINS = new Set([
   DIRECT_IMAGE_CDN_ORIGIN,
 ])
 export const DEFAULT_DIRECT_IMAGE_TIMEOUT_MS = 30_000
+export const DEFAULT_DIRECT_VIDEO_TIMEOUT_MS = 120_000
 
 const ALLOWED_DIRECT_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp'])
+const ALLOWED_DIRECT_VIDEO_MIMES = new Set(['video/mp4', 'video/webm', 'video/quicktime', 'video/3gpp'])
 
 export interface BatchImageContentURLCapability {
   direct: boolean
@@ -54,6 +56,12 @@ function normalizeDirectImageMime(raw: string | null): string {
   const mime = raw.split(';', 1)[0].trim().toLowerCase()
   const normalized = mime === 'image/jpg' ? 'image/jpeg' : mime
   return ALLOWED_DIRECT_IMAGE_MIMES.has(normalized) ? normalized : ''
+}
+
+function normalizeDirectVideoMime(raw: string | null): string {
+  if (!raw) return ''
+  const mime = raw.split(';', 1)[0].trim().toLowerCase()
+  return ALLOWED_DIRECT_VIDEO_MIMES.has(mime) ? mime : ''
 }
 
 export function assertSafeDirectImageURL(rawUrl: unknown): URL {
@@ -223,10 +231,40 @@ export async function fetchDirectImageBlob(
   refreshCapability: (signal: AbortSignal) => Promise<BatchImageContentURLCapability>,
   options: DirectImageFetchOptions = {},
 ): Promise<Blob> {
+  return fetchDirectMediaBlob(initialCapability, refreshCapability, {
+    ...options,
+    defaultTimeoutMs: DEFAULT_DIRECT_IMAGE_TIMEOUT_MS,
+    normalizeMime: normalizeDirectImageMime,
+    label: '图片',
+  })
+}
+
+export async function fetchDirectVideoBlob(
+  initialCapability: BatchImageContentURLCapability,
+  refreshCapability: (signal: AbortSignal) => Promise<BatchImageContentURLCapability>,
+  options: DirectImageFetchOptions = {},
+): Promise<Blob> {
+  return fetchDirectMediaBlob(initialCapability, refreshCapability, {
+    ...options,
+    defaultTimeoutMs: DEFAULT_DIRECT_VIDEO_TIMEOUT_MS,
+    normalizeMime: normalizeDirectVideoMime,
+    label: '视频',
+  })
+}
+
+async function fetchDirectMediaBlob(
+  initialCapability: BatchImageContentURLCapability,
+  refreshCapability: (signal: AbortSignal) => Promise<BatchImageContentURLCapability>,
+  options: DirectImageFetchOptions & {
+    defaultTimeoutMs: number
+    normalizeMime: (raw: string | null) => string
+    label: string
+  },
+): Promise<Blob> {
   const timeoutMs =
     options.timeoutMs !== undefined && options.timeoutMs > 0
       ? options.timeoutMs
-      : DEFAULT_DIRECT_IMAGE_TIMEOUT_MS
+      : options.defaultTimeoutMs
   const controller = new AbortController()
   const onCallerAbort = () => {
     controller.abort(options.signal?.reason ?? new DOMException('Aborted', 'AbortError'))
@@ -282,7 +320,7 @@ export async function fetchDirectImageBlob(
         }
         guardActiveSession(controller.signal, options.sessionUserId)
         if (!refreshed || refreshed.direct !== true) {
-          throw new DirectImageFetchError('DIRECT_IMAGE_UNAVAILABLE', '图片直连签名刷新失败。', 403)
+          throw new DirectImageFetchError('DIRECT_IMAGE_UNAVAILABLE', `${options.label}直连签名刷新失败。`, 403)
         }
         capability = refreshed
         continue
@@ -291,18 +329,18 @@ export async function fetchDirectImageBlob(
         await response.body?.cancel().catch(() => {})
         throw new DirectImageFetchError(
           'DIRECT_IMAGE_HTTP_ERROR',
-          response.status === 404 ? '图片对象不存在或已清理。' : `图片直连下载失败（HTTP ${response.status}）。`,
+          response.status === 404 ? `${options.label}对象不存在或已清理。` : `${options.label}直连下载失败（HTTP ${response.status}）。`,
           response.status,
         )
       }
-      const mimeType = normalizeDirectImageMime(response.headers.get('content-type'))
+      const mimeType = options.normalizeMime(response.headers.get('content-type'))
       if (!mimeType) {
         await response.body?.cancel().catch(() => {})
-        throw new DirectImageFetchError('DIRECT_IMAGE_INVALID_MIME', '图片响应类型不受支持。')
+        throw new DirectImageFetchError('DIRECT_IMAGE_INVALID_MIME', `${options.label}响应类型不受支持。`)
       }
       return await readBoundedImageBlob(response, mimeType, controller.signal, options)
     }
-    throw new DirectImageFetchError('DIRECT_IMAGE_HTTP_ERROR', '图片直连签名已失效。', 403)
+    throw new DirectImageFetchError('DIRECT_IMAGE_HTTP_ERROR', `${options.label}直连签名已失效。`, 403)
   } finally {
     clearTimeout(timer)
     options.signal?.removeEventListener('abort', onCallerAbort)

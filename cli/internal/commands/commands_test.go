@@ -106,3 +106,56 @@ func TestCommandsReadJSONAndDownloadFlow(t *testing.T) {
 		t.Fatalf("expected structured 403 JSON error, got code=%d out=%s", code, out)
 	}
 }
+
+func TestVideoDownloadFollows302DirectCDNWithoutForwardingAuth(t *testing.T) {
+	var cdnGotAuth string
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cdnGotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "video/mp4")
+		_, _ = w.Write([]byte("DIRECT-CDN-MP4"))
+	}))
+	defer cdn.Close()
+
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer s2cli_at_ok" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path == "/api/v1/cli/v1/video/jobs/v_cdn/content" {
+			w.Header().Set("Location", cdn.URL+"/video.mp4?sign=ok")
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer api.Close()
+
+	store := auth.NewStore(filepath.Join(t.TempDir(), "credentials.json"))
+	_ = store.Save(auth.DefaultProfile, auth.ProfileCredentials{
+		BaseURL:         api.URL,
+		ClientID:        auth.DefaultClient,
+		AccessToken:     "s2cli_at_ok",
+		RefreshToken:    "s2cli_rt_ok",
+		AccessExpiresAt: time.Now().Add(5 * time.Minute),
+		Scopes:          []string{"media:video:read"},
+	})
+
+	var out, errBuf bytes.Buffer
+	app := &App{
+		Auth:   auth.NewAuthenticator(store),
+		Stdout: &out,
+		Stderr: &errBuf,
+	}
+	videoPath := filepath.Join(t.TempDir(), "direct.mp4")
+	code := app.Execute(context.Background(), []string{"video", "download", "v_cdn", "--out", videoPath, "--json"})
+	if code != 0 {
+		t.Fatalf("video download 302 failed: code=%d out=%s err=%s", code, out.String(), errBuf.String())
+	}
+	if cdnGotAuth != "" {
+		t.Fatalf("CDN request unexpectedly received Authorization header %q", cdnGotAuth)
+	}
+	raw, err := os.ReadFile(videoPath)
+	if err != nil || string(raw) != "DIRECT-CDN-MP4" {
+		t.Fatalf("unexpected direct CDN bytes: %q err=%v", string(raw), err)
+	}
+}

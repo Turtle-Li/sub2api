@@ -637,6 +637,72 @@ func (h *OpenAIGatewayHandler) VideoStudioGet(c *gin.Context) {
 	h.gatewayService.CaptureVideoStudioMedia(c.Request.Context(), &current, source, store)
 	response.Success(c, h.studioView(c, current))
 }
+func videoStudioCredentialExpiry(c *gin.Context, j service.VideoStudioJob) *time.Time {
+	if j.KeyID == service.VideoStudioWalletSlot {
+		return nil
+	}
+	var expiry *time.Time
+	if apiKey, exists := middleware.GetAPIKeyFromContext(c); exists && apiKey != nil && apiKey.ExpiresAt != nil {
+		exp := *apiKey.ExpiresAt
+		expiry = &exp
+	}
+	if sub, exists := middleware.GetSubscriptionFromContext(c); exists && sub != nil && !sub.ExpiresAt.IsZero() {
+		if expiry == nil || sub.ExpiresAt.Before(*expiry) {
+			exp := sub.ExpiresAt
+			expiry = &exp
+		}
+	}
+	return expiry
+}
+
+func (h *OpenAIGatewayHandler) VideoStudioContentURL(c *gin.Context) {
+	p, ok := studioAuthorized(c)
+	if !ok {
+		return
+	}
+	now := time.Now()
+	j := p.job.Visible(now)
+	if j.Status == "expired" {
+		studioStop(c, 410, "视频已过期")
+		return
+	}
+	if j.Status != "completed" {
+		studioStop(c, 409, "视频尚不可读取")
+		return
+	}
+	result, err := h.gatewayService.PresignArchivedVideoStudioContent(c.Request.Context(), j, videoStudioCredentialExpiry(c, j))
+	if err != nil {
+		studioStop(c, 503, "视频暂时无法读取")
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("Referrer-Policy", "no-referrer")
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.JSON(http.StatusOK, result)
+}
+
+func (h *OpenAIGatewayHandler) CLIVideoStudioContent(c *gin.Context) {
+	p, ok := studioAuthorized(c)
+	if !ok {
+		return
+	}
+	now := time.Now()
+	j := p.job.Visible(now)
+	if j.Status == "expired" {
+		studioStop(c, 410, "视频已过期")
+		return
+	}
+	if j.MediaObjectKey != "" && j.MediaDeletedAt == nil && h.gatewayService.MediaCloudArchiveEnabled() {
+		if result, err := h.gatewayService.PresignArchivedVideoStudioContent(c.Request.Context(), j, videoStudioCredentialExpiry(c, j)); err == nil && result != nil && result.Direct && result.URL != "" {
+			c.Header("Cache-Control", "private, no-store")
+			c.Header("Referrer-Policy", "no-referrer")
+			c.Redirect(http.StatusFound, result.URL)
+			return
+		}
+	}
+	h.VideoStudioContent(c)
+}
+
 func (h *OpenAIGatewayHandler) VideoStudioContent(c *gin.Context) {
 	p, ok := studioAuthorized(c)
 	if !ok {

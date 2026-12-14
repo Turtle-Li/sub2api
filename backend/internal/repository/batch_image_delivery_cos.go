@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -23,6 +24,7 @@ import (
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/shanghaidelivery"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -41,6 +43,9 @@ const (
 	batchImageCOSMultipartPartTimeout    = 75 * time.Second
 	batchImageCOSMultipartPartMaxRetries = 2
 	batchImageCOSMultipartMaxParts       = 10000
+	batchImageCOSShanghaiPresignTTL      = 180 * time.Second
+	batchImageCOSShanghaiRelayTimeout    = 210 * time.Second
+	batchImageCOSShanghaiNotFoundBackoff = 5 * time.Minute
 )
 
 type batchImageCOSForbidOverwriteMiddleware struct{}
@@ -64,13 +69,39 @@ func (batchImageCOSForbidOverwriteMiddleware) HandleBuild(
 }
 
 type batchImageCOSDeliveryStore struct {
-	client            *s3.Client
-	presign           *s3.PresignClient
-	cdnSigner         *batchImageCDNSigner
-	bucket            string
-	multipartPartSize int64
-	multipartDenied   atomic.Bool
-	initErr           error
+	client                   *s3.Client
+	presign                  *s3.PresignClient
+	cdnSigner                *batchImageCDNSigner
+	bucket                   string
+	deliveryPrefix           string
+	shanghaiRelayURL         string
+	shanghaiHTTP             *http.Client
+	shanghaiUnsupportedUntil atomic.Int64
+	multipartPartSize        int64
+	multipartDenied          atomic.Bool
+	initErr                  error
+}
+
+func newShanghaiObjectRelayClient() *http.Client {
+	transport := &http.Transport{
+		ForceAttemptHTTP2:   true,
+		MaxIdleConns:        32,
+		IdleConnTimeout:     90 * time.Second,
+		TLSHandshakeTimeout: 10 * time.Second,
+	}
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport = base.Clone()
+	}
+	transport.Proxy = nil
+	transport.DialContext = (&net.Dialer{Timeout: 5 * time.Second}).DialContext
+	transport.ResponseHeaderTimeout = batchImageCOSShanghaiRelayTimeout
+	return &http.Client{
+		Transport: transport,
+		Timeout:   batchImageCOSShanghaiRelayTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 var _ service.BatchImageDeliveryObjectStore = (*batchImageCOSDeliveryStore)(nil)
@@ -116,7 +147,12 @@ func provideBatchImageDeliveryObjectStore(cfg *config.Config, vaultClient *http.
 	store := &batchImageCOSDeliveryStore{
 		client:            client,
 		bucket:            strings.TrimSpace(cfg.BatchImage.DeliveryCOSBucket),
+		deliveryPrefix:    strings.Trim(strings.TrimSpace(cfg.BatchImage.DeliveryCOSPrefix), "/"),
 		multipartPartSize: partSize,
+	}
+	if relayURL := strings.TrimRight(strings.TrimSpace(cfg.BatchImage.ShanghaiDeliveryURL), "/"); relayURL != "" && shanghaidelivery.ValidateControlURL(relayURL) == nil {
+		store.shanghaiRelayURL = relayURL
+		store.shanghaiHTTP = newShanghaiObjectRelayClient()
 	}
 	if client != nil {
 		store.presign = s3.NewPresignClient(client)
@@ -295,6 +331,17 @@ func (s *batchImageCOSDeliveryStore) Put(ctx context.Context, key, contentType s
 	if strings.TrimSpace(key) == "" || body == nil || size <= 0 {
 		return errors.New("invalid COS delivery object")
 	}
+	if ra, ok := body.(io.ReaderAt); ok {
+		if normalizedCT, useRelay := s.shouldUseShanghaiRelay(key, contentType, size); useRelay {
+			if err := s.putViaShanghaiRelay(ctx, key, normalizedCT, ra, size); err == nil {
+				return nil
+			} else if ctx.Err() != nil {
+				return batchImageCOSOperationError("put COS delivery object", ctx.Err())
+			}
+			// Fall back cleanly to direct COS PUT using a fresh SectionReader from offset 0.
+			body = io.NewSectionReader(ra, 0, size)
+		}
+	}
 	partSize := s.multipartPartSize
 	if partSize <= 0 {
 		partSize = batchImageCOSMultipartPartSize
@@ -320,6 +367,67 @@ func (s *batchImageCOSDeliveryStore) Put(ctx context.Context, key, contentType s
 		return batchImageCOSOperationError("put COS delivery object", err)
 	}
 	return nil
+}
+
+func (s *batchImageCOSDeliveryStore) shouldUseShanghaiRelay(key, contentType string, size int64) (string, bool) {
+	if s.shanghaiRelayURL == "" || s.shanghaiHTTP == nil || size <= 0 || size > shanghaidelivery.MaxObjectBytes {
+		return "", false
+	}
+	if until := s.shanghaiUnsupportedUntil.Load(); until > 0 && time.Now().Unix() < until {
+		return "", false
+	}
+	cleanKey := strings.TrimPrefix(strings.TrimSpace(key), "/")
+	prefix := strings.Trim(strings.TrimSpace(s.deliveryPrefix), "/")
+	videoPrefix := "video-studio/"
+	ccPrefix := "cc-private/"
+	if prefix != "" {
+		videoPrefix = prefix + "/video-studio/"
+		ccPrefix = prefix + "/cc-private/"
+	}
+	if !strings.HasPrefix(cleanKey, videoPrefix) && !strings.HasPrefix(cleanKey, ccPrefix) {
+		return "", false
+	}
+	return shanghaidelivery.AllowedObjectMIME(contentType)
+}
+
+func (s *batchImageCOSDeliveryStore) putViaShanghaiRelay(
+	ctx context.Context,
+	key, contentType string,
+	ra io.ReaderAt,
+	size int64,
+) error {
+	putURL, err := s.PresignPut(ctx, key, batchImageCOSShanghaiPresignTTL)
+	if err != nil {
+		return err
+	}
+	endpoint := s.shanghaiRelayURL + "/v1/objects/" + shanghaidelivery.ObjectID(key)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint, io.NewSectionReader(ra, 0, size))
+	if err != nil {
+		return err
+	}
+	req.ContentLength = size
+	req.Header.Set("Content-Type", contentType)
+	req.Header.Set("Expect", "100-continue")
+	req.Header.Set(shanghaidelivery.ObjectPutHeader, putURL)
+	resp, err := s.shanghaiHTTP.Do(req)
+	if err != nil {
+		slog.Warn("shanghai media relay transport failed; falling back to direct COS", "size_bytes", size)
+		return err
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}()
+	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNoContent {
+		return nil
+	}
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
+		s.shanghaiUnsupportedUntil.Store(time.Now().Add(batchImageCOSShanghaiNotFoundBackoff).Unix())
+		slog.Info("shanghai media relay endpoint not yet available; falling back to direct COS", "status", resp.StatusCode)
+		return errors.New("shanghai media relay unsupported")
+	}
+	slog.Warn("shanghai media relay rejected upload; falling back to direct COS", "status", resp.StatusCode, "size_bytes", size)
+	return fmt.Errorf("shanghai media relay status %d", resp.StatusCode)
 }
 
 func isBatchImageCOSAccessDenied(err error) bool {

@@ -80,7 +80,7 @@ func main() {
 	case <-fail:
 		log.Fatal("delivery listener stopped unexpectedly")
 	}
-	shutdown, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	shutdown, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	for _, srv := range servers {
 		_ = srv.Shutdown(shutdown)
@@ -89,6 +89,6 @@ func main() {
 
 func server(addr string, handler http.Handler) *http.Server {
 	return &http.Server{Addr: addr, Handler: handler, MaxHeaderBytes: 16 << 10,
-		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 50 * time.Second, WriteTimeout: 55 * time.Second,
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 180 * time.Second, WriteTimeout: 240 * time.Second,
 		IdleTimeout: 15 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
 }

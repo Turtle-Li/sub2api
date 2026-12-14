@@ -11,8 +11,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -192,4 +194,122 @@ func jsonBytes(t *testing.T, input any) []byte {
 func sha(data []byte) string {
 	digest := sha256.Sum256(data)
 	return hex.EncodeToString(digest[:])
+}
+
+func TestRelayObjectUploadsToCOSAndCleansTempFile(t *testing.T) {
+	root := t.TempDir()
+	videoPayload := []byte("\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isommp41-video-body")
+	const key = "studio/prod/video-studio/u1/job-1/video.mp4"
+	var (
+		gotPath string
+		gotBody []byte
+		gotCT   string
+		gotSHA  string
+		gotMD5  string
+	)
+	cos := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		gotPath = r.URL.Path
+		gotCT = r.Header.Get("Content-Type")
+		gotSHA = r.Header.Get("X-Cos-Meta-Sub2-Sha256")
+		gotMD5 = r.Header.Get("Content-MD5")
+		gotBody, _ = io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer cos.Close()
+
+	cosHost := strings.TrimPrefix(cos.URL, "https://")
+	s := &Server{
+		Root:         root,
+		Controller:   netip.MustParseAddr("100.64.0.2"),
+		COSHost:      cosHost,
+		ObjectPrefix: "studio/prod",
+		HTTP:         cos.Client(),
+	}
+	ctl := s.Control()
+	putURL := cos.URL + "/" + key + "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=180&X-Amz-Signature=sig"
+	req := httptest.NewRequest(http.MethodPut, "/v1/objects/"+ObjectID(key), bytes.NewReader(videoPayload))
+	req.RemoteAddr = "100.64.0.2:1234"
+	req.Header.Set("Content-Type", "video/mp4")
+	req.Header.Set(ObjectPutHeader, putURL)
+	w := httptest.NewRecorder()
+	ctl.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("relayObject status=%d want 200", w.Code)
+	}
+	var receipt ObjectReceipt
+	if err := json.Unmarshal(w.Body.Bytes(), &receipt); err != nil {
+		t.Fatalf("decode receipt: %v", err)
+	}
+	if receipt.Bytes != int64(len(videoPayload)) || receipt.SHA256 != sha(videoPayload) || receipt.ContentType != "video/mp4" {
+		t.Fatalf("unexpected receipt: %+v", receipt)
+	}
+	if gotPath != "/"+key || !bytes.Equal(gotBody, videoPayload) || gotCT != "video/mp4" || gotSHA != sha(videoPayload) || gotMD5 == "" {
+		t.Fatalf("unexpected COS PUT: path=%s ct=%s sha=%s md5=%s bodyLen=%d", gotPath, gotCT, gotSHA, gotMD5, len(gotBody))
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("expected spool root clean after relay, got %d entries (err=%v)", len(entries), err)
+	}
+}
+
+func TestRelayObjectRejectsBadPrefixMIMEAndForeignHost(t *testing.T) {
+	s := &Server{
+		Root:         t.TempDir(),
+		Controller:   netip.MustParseAddr("100.64.0.2"),
+		COSHost:      "cos.example.com",
+		ObjectPrefix: "studio/prod",
+	}
+	ctl := s.Control()
+	for _, tc := range []struct {
+		name   string
+		key    string
+		url    string
+		mime   string
+		status int
+	}{
+		{
+			name:   "upscaled prefix forbidden on object endpoint",
+			key:    "studio/prod/upscaled/job/00.png",
+			url:    "https://cos.example.com/studio/prod/upscaled/job/00.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=60&X-Amz-Signature=sig",
+			mime:   "image/png",
+			status: http.StatusBadRequest,
+		},
+		{
+			name:   "foreign host rejected",
+			key:    "studio/prod/cc-private/inputs/j1/0",
+			url:    "https://evil.example.com/studio/prod/cc-private/inputs/j1/0?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=60&X-Amz-Signature=sig",
+			mime:   "video/mp4",
+			status: http.StatusBadRequest,
+		},
+		{
+			name:   "disallowed mime rejected",
+			key:    "studio/prod/cc-private/inputs/j1/0",
+			url:    "https://cos.example.com/studio/prod/cc-private/inputs/j1/0?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=60&X-Amz-Signature=sig",
+			mime:   "application/octet-stream",
+			status: http.StatusUnsupportedMediaType,
+		},
+		{
+			name:   "long presign ttl rejected",
+			key:    "studio/prod/cc-private/inputs/j1/0",
+			url:    "https://cos.example.com/studio/prod/cc-private/inputs/j1/0?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=900&X-Amz-Signature=sig",
+			mime:   "audio/mpeg",
+			status: http.StatusBadRequest,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPut, "/v1/objects/"+ObjectID(tc.key), bytes.NewReader([]byte("payload")))
+			req.RemoteAddr = "100.64.0.2:1234"
+			req.Header.Set("Content-Type", tc.mime)
+			req.Header.Set(ObjectPutHeader, tc.url)
+			w := httptest.NewRecorder()
+			ctl.ServeHTTP(w, req)
+			if w.Code != tc.status {
+				t.Fatalf("got %d want %d", w.Code, tc.status)
+			}
+		})
+	}
 }

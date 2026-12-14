@@ -411,3 +411,38 @@ func (s *OpenAIGatewayService) OpenCCVideo(ctx context.Context, j *DurableVideoJ
 	}
 	return nil, 0, "", ErrMediaCloudUnavailable
 }
+
+func (s *OpenAIGatewayService) PresignCCVideoURL(
+	ctx context.Context,
+	j *DurableVideoJob,
+	credentialExpiresAt *time.Time,
+) (*VideoStudioContentURLResult, error) {
+	if j == nil || j.State != "completed" || !IsCCVideoTaskID(j.PublicID) || j.CCDeliveryType != "cos" || !s.MediaCloudArchiveEnabled() {
+		return &VideoStudioContentURLResult{Direct: false}, nil
+	}
+	now := time.Now()
+	expiresAt := now.Add(videoStudioDirectMaxTTL)
+	hardExpiry := j.CreatedAt.Add(24 * time.Hour)
+	if hardExpiry.Before(expiresAt) {
+		expiresAt = hardExpiry
+	}
+	if credentialExpiresAt != nil && credentialExpiresAt.Before(expiresAt) {
+		expiresAt = *credentialExpiresAt
+	}
+	ttl := expiresAt.Sub(now)
+	if ttl < time.Second {
+		return &VideoStudioContentURLResult{Direct: false}, nil
+	}
+	filename := "video-" + j.PublicID + ".mp4"
+	signed, err := s.mediaCloud.PresignArchivedVideo(ctx, ccDeliveryKey(s.ccObjectPrefix(), j.ID), filename, ttl)
+	if err != nil {
+		return &VideoStudioContentURLResult{Direct: false}, nil
+	}
+	return &VideoStudioContentURLResult{
+		Direct:      true,
+		URL:         signed,
+		ExpiresAt:   expiresAt.Unix(),
+		ContentType: "video/mp4",
+		Filename:    filename,
+	}, nil
+}

@@ -253,13 +253,21 @@ describe('owner-bound, one-use video tail-frame PNG handoff', () => {
     expect(get).not.toHaveBeenCalled()
     expect(extractSpy).not.toHaveBeenCalled()
 
-    get.mockResolvedValueOnce({ data: videoBlob })
+    get
+      .mockResolvedValueOnce({ data: { direct: false } })
+      .mockResolvedValueOnce({ data: videoBlob })
     await expect(readImage(tailSource, new AbortController().signal)).resolves.toBe(
       'data:image/png;base64,iVBORw0KGgo=',
     )
 
-    expect(get).toHaveBeenCalledTimes(1)
-    expect(get).toHaveBeenCalledWith(
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(get).toHaveBeenNthCalledWith(
+      1,
+      `/video-studio/jobs/${videoId}/direct`,
+      expect.any(Object),
+    )
+    expect(get).toHaveBeenNthCalledWith(
+      2,
       `/video-studio/jobs/${videoId}/content`,
       expect.objectContaining({ responseType: 'blob' }),
     )
@@ -291,7 +299,9 @@ describe('owner-bound, one-use video tail-frame PNG handoff', () => {
     const revokeUrl = vi.fn()
     Object.defineProperty(URL, 'createObjectURL', { configurable: true, writable: true, value: createUrl })
     Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, writable: true, value: revokeUrl })
-    const get = vi.spyOn(apiClient, 'get').mockResolvedValue({ data: videoBlob })
+    const get = vi.spyOn(apiClient, 'get').mockImplementation((url: string) =>
+      Promise.resolve({ data: url.endsWith('/direct') ? { direct: false } : videoBlob }) as never,
+    )
     const extractSpy = vi.spyOn(upstreamAdapterModule, 'extractBoundedVideoFrame')
 
     // 1. Decode error
@@ -325,7 +335,8 @@ describe('owner-bound, one-use video tail-frame PNG handoff', () => {
     const s3 = prepareVideoTailFrame(owner, { videoId })
     await expect(readImage(s3, new AbortController().signal)).rejects.toThrow(/像素超出安全上限/)
     expect(revokeUrl).toHaveBeenCalledTimes(3)
-    expect(get).toHaveBeenCalledTimes(3)
+    expect(get.mock.calls.filter(([url]) => String(url).endsWith('/content'))).toHaveLength(3)
+    expect(get).toHaveBeenCalledTimes(6)
   })
 
   it('extractBoundedVideoFrame rejects immediately on media error, checks maxPixels BEFORE canvas allocation, and cleans up on abort', async () => {

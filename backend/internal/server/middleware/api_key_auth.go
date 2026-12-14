@@ -465,7 +465,7 @@ func isBoundOpenAIVideoTaskRead(c *gin.Context, key *service.APIKey) bool {
 		return false
 	}
 	path := c.FullPath()
-	if (c.Request.Method == http.MethodGet && (path == "/api/v1/video-studio/jobs/:id" || path == "/api/v1/video-studio/jobs/:id/content" || path == "/api/v1/video-studio/jobs/:id/poster")) ||
+	if (c.Request.Method == http.MethodGet && (path == "/api/v1/video-studio/jobs/:id" || path == "/api/v1/video-studio/jobs/:id/content" || path == "/api/v1/video-studio/jobs/:id/direct" || path == "/api/v1/video-studio/jobs/:id/content-url" || path == "/api/v1/video-studio/jobs/:id/poster")) ||
 		(c.Request.Method == http.MethodPost && path == "/api/v1/video-studio/jobs") {
 		// Set only by a server-side owner lookup. An identical POST returning an existing
 		// receipt is a read; a new POST (including a different ID) never sets this key.

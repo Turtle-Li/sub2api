@@ -163,18 +163,35 @@ describe('video panel transport (real Axios interceptors, in-memory Fetch)', () 
     expect(fetch).toHaveBeenCalledOnce()
   })
 
-  it('reads a protected Blob only on demand, preserving the actual container type', async () => {
-    fetch.mockResolvedValueOnce(new Response(new Uint8Array([0x1a, 0x45, 0xdf, 0xa3]), { headers: { 'Content-Type': 'video/webm' } }))
+  it('fetches archived video directly from trusted domestic CDN without forwarding credentials', async () => {
+    const cdnUrl = 'https://img.totools.cn/sub2-batch-image/prod/video-studio/u41/job/video.mp4?sign=ok'
+    fetch
+      .mockResolvedValueOnce(Response.json({ direct: true, url: cdnUrl, expires_at: 1999999999, content_type: 'video/mp4' }))
+      .mockResolvedValueOnce(new Response(new Uint8Array([0, 0, 0, 0x18]), { headers: { 'Content-Type': 'video/mp4' } }))
+    const file = await videoStudio.content(id)
+    expect(file.type).toBe('video/mp4'); expect(file.size).toBe(4)
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(new URL(request(fetch.mock.calls[0][0]).url).pathname).toBe(`/api/v1/video-studio/jobs/${id}/direct`)
+    expect(fetch.mock.calls[1][0]).toBe(cdnUrl)
+    expect(fetch.mock.calls[1][1]).toMatchObject({ credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer' })
+  })
+
+  it('reads a protected Blob via /content fallback when direct is false, preserving the actual container type', async () => {
+    fetch
+      .mockResolvedValueOnce(Response.json({ direct: false }))
+      .mockResolvedValueOnce(new Response(new Uint8Array([0x1a, 0x45, 0xdf, 0xa3]), { headers: { 'Content-Type': 'video/webm' } }))
     const file = await videoStudio.content(id)
     expect(file.type).toBe('video/webm'); expect(file.size).toBe(4)
-    const sent = request(fetch.mock.calls[0][0])
+    const sent = request(fetch.mock.calls[1][0])
     expect(new URL(sent.url).pathname).toBe(`/api/v1/video-studio/jobs/${id}/content`)
     expect(sent.credentials).toBe('include'); expect(sent.cache).toBe('no-store'); expect(sent.redirect).toBe('error')
     expect(sent.headers.get('Authorization')).toBe('Bearer fixture-session')
   })
 
   it('rejects a declared oversize video before reading any video bytes', async () => {
-    fetch.mockResolvedValueOnce(new Response(null, { headers: { 'Content-Length': String(VIDEO_CONTENT_MAX_BYTES + 1), 'Content-Type': 'video/mp4' } }))
+    fetch
+      .mockResolvedValueOnce(Response.json({ direct: false }))
+      .mockResolvedValueOnce(new Response(null, { headers: { 'Content-Length': String(VIDEO_CONTENT_MAX_BYTES + 1), 'Content-Type': 'video/mp4' } }))
     await expect(videoStudio.content(id)).rejects.toMatchObject({ status: 413 })
   })
 
@@ -192,7 +209,9 @@ describe('video panel transport (real Axios interceptors, in-memory Fetch)', () 
   })
 
   it('does not hand HTML error pages to a player or downloader', async () => {
-    fetch.mockResolvedValueOnce(new Response('<html>login</html>', { headers: { 'Content-Type': 'text/html' } }))
+    fetch
+      .mockResolvedValueOnce(Response.json({ direct: false }))
+      .mockResolvedValueOnce(new Response('<html>login</html>', { headers: { 'Content-Type': 'text/html' } }))
     await expect(videoStudio.content(id)).rejects.toThrow()
   })
 

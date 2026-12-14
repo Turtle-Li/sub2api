@@ -25,5 +25,7 @@ func registerVideoStudioRoutes(auth *gin.RouterGroup, h *handler.Handlers, keys 
 	v.POST("/jobs", middleware.RequestBodyLimit(handler.VideoStudioBodyLimit, httputil.NewBodyMemoryBudget(limit)), policy, g.PrepareVideoStudioSubmit, bind, group, g.VideoStudioSubmit)
 	v.GET("/jobs/:id", g.PrepareVideoStudioRead, bind, group, g.VideoStudioGet)
 	v.GET("/jobs/:id/poster", g.PrepareVideoStudioRead, bind, group, g.VideoStudioPoster)
+	v.GET("/jobs/:id/direct", g.PrepareVideoStudioRead, bind, group, g.VideoStudioContentURL)
+	v.GET("/jobs/:id/content-url", g.PrepareVideoStudioRead, bind, group, g.VideoStudioContentURL)
 	v.GET("/jobs/:id/content", g.PrepareVideoStudioRead, bind, group, g.VideoStudioContent)
 }

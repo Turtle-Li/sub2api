@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/shanghaidelivery"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/require"
@@ -604,4 +605,111 @@ func TestBatchImageCOSPutFallsBackToPutObjectWhenMultipartDenied(t *testing.T) {
 	require.NoError(t, store.Put(t.Context(), "videos/fallback-2.mp4", "video/mp4", bytes.NewReader(payload), int64(len(payload))))
 	require.Equal(t, int32(1), initCalls.Load())
 	require.Equal(t, int32(2), putCalls.Load())
+}
+
+func TestBatchImageCOSPutUsesShanghaiRelayForVideoAndCCKeys(t *testing.T) {
+	videoBody := []byte("fake-mp4-video-stream-payload")
+	audioBody := []byte("fake-mp3-audio-ref-payload")
+	otherBody := []byte("other-jsonl-payload")
+
+	var (
+		relayHits     atomic.Int32
+		directHits    atomic.Int32
+		lastPutHeader string
+		lastRelayBody []byte
+	)
+	cosServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		directHits.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(cosServer.Close)
+
+	relayServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		relayHits.Add(1)
+		require.Equal(t, http.MethodPut, r.Method)
+		lastPutHeader = r.Header.Get(shanghaidelivery.ObjectPutHeader)
+		b, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		lastRelayBody = b
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"bytes":29}`)
+	}))
+	t.Cleanup(relayServer.Close)
+
+	store := testBatchImageCOSStore(t, cosServer.URL)
+	store.deliveryPrefix = "sub2-batch-image/prod"
+	store.shanghaiRelayURL = relayServer.URL
+	store.shanghaiHTTP = relayServer.Client()
+
+	videoKey := "sub2-batch-image/prod/video-studio/u1/job-1/video.mp4"
+	require.NoError(t, store.Put(t.Context(), videoKey, "video/mp4", bytes.NewReader(videoBody), int64(len(videoBody))))
+	require.Equal(t, int32(1), relayHits.Load())
+	require.Equal(t, int32(0), directHits.Load())
+	require.Equal(t, videoBody, lastRelayBody)
+	require.Contains(t, lastPutHeader, "/"+videoKey)
+	require.Contains(t, lastPutHeader, "X-Amz-Signature=")
+
+	ccKey := "sub2-batch-image/prod/cc-private/inputs/job-2/0"
+	require.NoError(t, store.Put(t.Context(), ccKey, "audio/mpeg", bytes.NewReader(audioBody), int64(len(audioBody))))
+	require.Equal(t, int32(2), relayHits.Load())
+	require.Equal(t, int32(0), directHits.Load())
+	require.Equal(t, audioBody, lastRelayBody)
+
+	// Non-video/CC objects stay on direct COS path.
+	otherKey := "sub2-batch-image/prod/upscaled/job-3/00.png"
+	require.NoError(t, store.Put(t.Context(), otherKey, "image/png", bytes.NewReader(otherBody), int64(len(otherBody))))
+	require.Equal(t, int32(2), relayHits.Load())
+	require.Equal(t, int32(1), directHits.Load())
+}
+
+func TestBatchImageCOSPutFallsBackWhenShanghaiRelayUnsupportedOrUnavailable(t *testing.T) {
+	payload := []byte("fallback-video-bytes-0123456789")
+	for _, tc := range []struct {
+		name            string
+		relayStatus     int
+		wantSecondRelay int32
+	}{
+		{name: "404 backs off and falls back to direct COS", relayStatus: http.StatusNotFound, wantSecondRelay: 1},
+		{name: "502 falls back to direct COS without backoff", relayStatus: http.StatusBadGateway, wantSecondRelay: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				relayHits  atomic.Int32
+				directHits atomic.Int32
+				gotDirect  []byte
+			)
+			cosServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				directHits.Add(1)
+				b, err := io.ReadAll(r.Body)
+				require.NoError(t, err)
+				gotDirect = b
+				w.WriteHeader(http.StatusOK)
+			}))
+			t.Cleanup(cosServer.Close)
+
+			relayServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				relayHits.Add(1)
+				_, _ = io.Copy(io.Discard, r.Body)
+				w.WriteHeader(tc.relayStatus)
+			}))
+			t.Cleanup(relayServer.Close)
+
+			store := testBatchImageCOSStore(t, cosServer.URL)
+			store.deliveryPrefix = "sub2-batch-image/prod"
+			store.shanghaiRelayURL = relayServer.URL
+			store.shanghaiHTTP = relayServer.Client()
+
+			key := "sub2-batch-image/prod/video-studio/u1/job-fb/video.mp4"
+			require.NoError(t, store.Put(t.Context(), key, "video/mp4", bytes.NewReader(payload), int64(len(payload))))
+			require.Equal(t, int32(1), relayHits.Load())
+			require.Equal(t, int32(1), directHits.Load())
+			require.Equal(t, payload, gotDirect)
+
+			require.NoError(t, store.Put(t.Context(), key, "video/mp4", bytes.NewReader(payload), int64(len(payload))))
+			require.Equal(t, tc.wantSecondRelay, relayHits.Load())
+			require.Equal(t, int32(2), directHits.Load())
+		})
+	}
 }

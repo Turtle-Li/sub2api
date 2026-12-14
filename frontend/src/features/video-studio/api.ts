@@ -3,6 +3,7 @@ import apiClient, { boundedBlobConfig } from '@/api/client'
 import { getStoredUserID } from '@/api/tokenRefresh'
 import { useAuthStore } from '@/stores/auth'
 import { hasRasterSignature } from '@/utils/batchImageArchive'
+import { fetchDirectVideoBlob, type BatchImageContentURLCapability } from '@/utils/batchImageDirect'
 import type { VideoOfficialPrice } from './quote'
 
 export type VideoReferenceKind = 'image' | 'video' | 'audio' | 'file'
@@ -326,13 +327,44 @@ export const videoStudio = {
     const stop = observeVideoOwner(config.sessionUserId, abort)
     signal?.addEventListener('abort', abort, { once: true })
     try {
-      const { data } = await apiClient.get<Blob>(`${jobPath(id)}/content`, {
-        ...config, ...boundedBlobConfig(VIDEO_CONTENT_MAX_BYTES), signal: controller.signal, timeout: 120_000,
+      const fetchProxied = async (): Promise<Blob> => {
+        const { data } = await apiClient.get<Blob>(`${jobPath(id)}/content`, {
+          ...config, ...boundedBlobConfig(VIDEO_CONTENT_MAX_BYTES), signal: controller.signal, timeout: 120_000,
+        })
+        controller.signal.throwIfAborted()
+        if (data?.size > VIDEO_CONTENT_MAX_BYTES) throw new RangeError('视频超过 100 MB 读取上限。')
+        if (!(data?.size > 0) || !videoTypes.has(data.type)) throw new TypeError('未收到可用的视频文件。')
+        return data
+      }
+      const requestCapability = async (requestSignal: AbortSignal = controller.signal) =>
+        (await apiClient.get<BatchImageContentURLCapability>(`${jobPath(id)}/direct`, {
+          ...config, signal: requestSignal,
+        })).data
+      let capability: BatchImageContentURLCapability | undefined
+      try {
+        capability = await requestCapability()
+      } catch (error) {
+        if (controller.signal.aborted) throw error
+        const status = typeof error === 'object' && error !== null && 'status' in error ? Number(error.status) : undefined
+        if (status === 404 || status === 405 || status === 501) {
+          return await fetchProxied()
+        }
+        throw error
+      }
+      controller.signal.throwIfAborted()
+      if (!capability || capability.direct !== true) {
+        return await fetchProxied()
+      }
+      const blob = await fetchDirectVideoBlob(capability, requestCapability, {
+        signal: controller.signal,
+        maxBytes: VIDEO_CONTENT_MAX_BYTES,
+        sessionUserId: config.sessionUserId,
+        timeoutMs: 120_000,
       })
       controller.signal.throwIfAborted()
-      if (data?.size > VIDEO_CONTENT_MAX_BYTES) throw new RangeError('视频超过 100 MB 读取上限。')
-      if (!(data?.size > 0) || !videoTypes.has(data.type)) throw new TypeError('未收到可用的视频文件。')
-      return data
+      if (blob.size > VIDEO_CONTENT_MAX_BYTES) throw new RangeError('视频超过 100 MB 读取上限。')
+      if (!(blob.size > 0) || !videoTypes.has(blob.type)) throw new TypeError('未收到可用的视频文件。')
+      return blob
     } finally {
       signal?.removeEventListener('abort', abort)
       stop()
