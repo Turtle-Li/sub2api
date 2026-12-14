@@ -249,6 +249,9 @@ func (a *App) cmdImage(ctx context.Context, profile string, args []string) (any,
 			endpoint = "/image/jobs/" + url.PathEscape(jobID) + "/items/" + url.PathEscape(*itemID) + suffix
 		}
 		n, ct, err := api.c.DownloadAuthenticated(ctx, endpoint, nil, *outPath)
+		if err != nil && strings.TrimSpace(*itemID) != "" && !*thumb && isBatchImageArchiveClientRequired(err) {
+			n, ct, err = downloadImageFromResultArchive(ctx, api.c, jobID, *itemID, *outPath)
+		}
 		if err != nil {
 			return nil, err
 		}
