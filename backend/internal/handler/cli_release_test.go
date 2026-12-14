@@ -89,7 +89,8 @@ func TestCLIReleaseManifestDownloadAndInstallScripts(t *testing.T) {
 		bin, ok := got.Binaries["darwin-arm64"]
 		require.True(t, ok)
 		require.Equal(t, sumHex, bin.SHA256)
-		require.Equal(t, "https://www.example.com/cli/downloads/sub2-darwin-arm64", bin.URL)
+		require.Equal(t, "/cli/downloads/sub2-darwin-arm64", bin.URL)
+		require.Equal(t, "/cli/downloads/sub2-darwin-arm64.sha256", bin.SHA256URL)
 		require.NotContains(t, w.Body.String(), "evil.invalid")
 	})
 

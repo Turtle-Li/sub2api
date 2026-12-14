@@ -151,8 +151,8 @@ func (h *CLIOAuthHandler) buildPublicManifest(ctx context.Context) cliPublicMani
 			GOOS:      spec.GOOS,
 			GOARCH:    spec.GOARCH,
 			Filename:  spec.Filename,
-			URL:       prefix + "/cli/downloads/" + spec.Filename,
-			SHA256URL: prefix + "/cli/downloads/" + spec.Filename + ".sha256",
+			URL:       "/cli/downloads/" + spec.Filename,
+			SHA256URL: "/cli/downloads/" + spec.Filename + ".sha256",
 			SHA256:    strings.ToLower(strings.TrimSpace(rec.SHA256)),
 			Size:      rec.Size,
 		}
