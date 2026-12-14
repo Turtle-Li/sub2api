@@ -122,7 +122,11 @@ func newM3(t *testing.T) *m3Fixture {
 	gemSvc := service.NewGeminiMessagesCompatService(as, groups, nil, nil, nil, nil, up, nil, cfg)
 	general := service.NewGatewayService(as, groups, NewUsageLogRepository(c, db), NewUsageBillingRepository(c, db), users, nil, nil, NewGatewayCache(integrationRedis), cfg, nil, con, price, nil, bc, nil, up, service.NewDeferredService(as, nil, time.Minute), nil, nil, nil, nil, settings, nil, nil, service.NewModelPricingResolver(nil, price), nil, nil, nil)
 	gem := handler.NewGatewayHandler(general, gw, gemSvc, nil, nil, con, bc, nil, keys, nil, nil, nil, nil, cfg, settings)
-	caps := service.NewCreativeCapabilityService(settings, nil, gw, keys, cfg, NewMembershipRepository(db))
+	membershipRepo := NewMembershipRepository(db)
+	silverLevel := 1
+	_, e = membershipRepo.SetOverride(ctx, u.ID, u.ID, &silverLevel, "m3 fixture")
+	require.NoError(t, e)
+	caps := service.NewCreativeCapabilityService(settings, nil, gw, keys, cfg, membershipRepo)
 	h := &handler.Handlers{Gateway: gem, CLIOAuth: handler.NewCLIOAuthHandler(oa, caps, settings, cfg), OpenAIGateway: og}
 	r := gin.New()
 	routes.RegisterCLIRoutes(r, r.Group("/api/v1"), h, func(c *gin.Context) { c.Next() }, settings, middleware.NewPanelRateLimiter(integrationRedis, settings), keys, nil, cfg, integrationRedis)
