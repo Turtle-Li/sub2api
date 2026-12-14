@@ -371,7 +371,7 @@ const routes: RouteRecordRaw[] = [
     meta: {
       requiresAuth: true,
       requiresAdmin: false,
-      title: 'Authorize Sub2 Creative CLI',
+      title: 'Authorize CLI',
       titleKey: 'cli.consentTitle'
     }
   },

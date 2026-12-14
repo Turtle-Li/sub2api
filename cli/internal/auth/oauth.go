@@ -34,6 +34,7 @@ type Metadata struct {
 	CodeChallengeMethods       []string `json:"code_challenge_methods_supported"`
 	TokenEndpointAuthMethods   []string `json:"token_endpoint_auth_methods_supported"`
 	ScopesSupported            []string `json:"scopes_supported"`
+	SiteName                   string   `json:"site_name,omitempty"`
 }
 
 // TokenResponse mirrors POST /api/v1/cli/oauth/token.
@@ -191,6 +192,10 @@ func (a *Authenticator) Login(ctx context.Context, opts LoginOptions) (LoginResu
 		return LoginResult{}, err
 	}
 
+	serverHost := extractServerHost(base)
+	manageURL := buildManageDevicesURL(meta.AuthorizationEndpoint)
+	siteName := sanitizeSiteName(meta.SiteName)
+
 	type callbackOutcome struct {
 		code string
 		err  error
@@ -202,10 +207,20 @@ func (a *Authenticator) Login(ctx context.Context, opts LoginOptions) (LoginResu
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		isZh := preferChinese(r.Header.Get("Accept-Language"))
 		q := r.URL.Query()
 		gotState := q.Get("state")
 		if subtle.ConstantTimeCompare([]byte(gotState), []byte(state)) != 1 {
-			http.Error(w, "state mismatch; return to terminal and retry sub2 login", http.StatusBadRequest)
+			writeCallbackPage(w, http.StatusBadRequest, callbackPageData{
+				Kind:       callbackKindError,
+				Chinese:    isZh,
+				SiteName:   siteName,
+				DeviceName: deviceName,
+				Profile:    opts.Profile,
+				ServerHost: serverHost,
+				ManageURL:  manageURL,
+				ErrorCode:  "state_mismatch",
+			})
 			select {
 			case resultCh <- callbackOutcome{err: errors.New("oauth callback state mismatch")}:
 			default:
@@ -214,9 +229,17 @@ func (a *Authenticator) Login(ctx context.Context, opts LoginOptions) (LoginResu
 		}
 		if oauthErr := strings.TrimSpace(q.Get("error")); oauthErr != "" {
 			desc := strings.TrimSpace(q.Get("error_description"))
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.WriteHeader(http.StatusOK)
-			_, _ = io.WriteString(w, "<!doctype html><html><body><h2>Authorization cancelled</h2><p>You may close this tab and return to your terminal.</p></body></html>")
+			writeCallbackPage(w, http.StatusOK, callbackPageData{
+				Kind:       callbackKindCancelled,
+				Chinese:    isZh,
+				SiteName:   siteName,
+				DeviceName: deviceName,
+				Profile:    opts.Profile,
+				ServerHost: serverHost,
+				ManageURL:  manageURL,
+				ErrorCode:  oauthErr,
+				ErrorDesc:  desc,
+			})
 			select {
 			case resultCh <- callbackOutcome{err: &OAuthError{StatusCode: http.StatusBadRequest, Code: oauthErr, Description: desc}}:
 			default:
@@ -225,16 +248,31 @@ func (a *Authenticator) Login(ctx context.Context, opts LoginOptions) (LoginResu
 		}
 		code := strings.TrimSpace(q.Get("code"))
 		if code == "" {
-			http.Error(w, "missing authorization code", http.StatusBadRequest)
+			writeCallbackPage(w, http.StatusBadRequest, callbackPageData{
+				Kind:       callbackKindError,
+				Chinese:    isZh,
+				SiteName:   siteName,
+				DeviceName: deviceName,
+				Profile:    opts.Profile,
+				ServerHost: serverHost,
+				ManageURL:  manageURL,
+				ErrorCode:  "missing_code",
+			})
 			select {
 			case resultCh <- callbackOutcome{err: errors.New("oauth callback missing authorization code")}:
 			default:
 			}
 			return
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, "<!doctype html><html><body><h2>Sub2 Creative CLI Authorized</h2><p>You may close this tab and return to your terminal.</p></body></html>")
+		writeCallbackPage(w, http.StatusOK, callbackPageData{
+			Kind:       callbackKindSuccess,
+			Chinese:    isZh,
+			SiteName:   siteName,
+			DeviceName: deviceName,
+			Profile:    opts.Profile,
+			ServerHost: serverHost,
+			ManageURL:  manageURL,
+		})
 		select {
 		case resultCh <- callbackOutcome{code: code}:
 		default:

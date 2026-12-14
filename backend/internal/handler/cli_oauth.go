@@ -53,6 +53,21 @@ func (h *CLIOAuthHandler) configuredURLs(ctx context.Context) (front, api string
 	return front, api, nil
 }
 
+func (h *CLIOAuthHandler) configuredSiteName(ctx context.Context) string {
+	if h.settings == nil {
+		return ""
+	}
+	values, err := h.settings.GetSettingsValues(ctx, []string{service.SettingKeySiteName})
+	if err != nil {
+		return ""
+	}
+	rawName := strings.TrimSpace(values[service.SettingKeySiteName])
+	if rawName == "" || strings.Contains(strings.ToLower(rawName), "sub2") {
+		return ""
+	}
+	return rawName
+}
+
 func (h *CLIOAuthHandler) Metadata(c *gin.Context) {
 	mcpOAuthNoStore(c)
 	front, api, err := h.configuredURLs(c.Request.Context())
@@ -91,14 +106,18 @@ func (h *CLIOAuthHandler) Metadata(c *gin.Context) {
 	origin := a.Scheme + "://" + a.Host
 	f.Path = strings.TrimRight(f.Path, "/") + "/oauth/cli/authorize"
 	f.RawPath = ""
-	c.JSON(200, gin.H{
+	payload := gin.H{
 		"resource": service.CLIResource, "client_id": service.CLIClientID,
 		"authorization_endpoint": f.String(), "token_endpoint": origin + "/api/v1/cli/oauth/token",
 		"revocation_endpoint":      origin + "/api/v1/cli/oauth/revoke",
 		"response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"},
 		"code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none"},
 		"scopes_supported": useraccess.SupportedScopes(),
-	})
+	}
+	if siteName := h.configuredSiteName(c.Request.Context()); siteName != "" {
+		payload["site_name"] = siteName
+	}
+	c.JSON(200, payload)
 }
 func cliPublicForm(c *gin.Context) (url.Values, bool) {
 	mcpOAuthNoStore(c)
@@ -170,6 +189,9 @@ func (h *CLIOAuthHandler) Preview(c *gin.Context) {
 	consent, err := h.oauth.Preview(c.Request.Context(), subject.UserID, input)
 	if cliOAuthHandleError(c, err, false) {
 		return
+	}
+	if siteName := h.configuredSiteName(c.Request.Context()); siteName != "" {
+		consent.ClientName = siteName + " CLI"
 	}
 	response.Success(c, consent)
 }

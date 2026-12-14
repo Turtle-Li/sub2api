@@ -4,8 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import CLIOAuthAuthorizeView from '../CLIOAuthAuthorizeView.vue'
 import type { CLIAuthorization, CLIConsentPreview } from '@/api/cli'
 
-const { auth, previewAuthorization, authorize, routeState, assign } = vi.hoisted(() => ({
-  auth: { isAdmin: false, user: { email: 'creator@example.com' } },
+const { auth, app, previewAuthorization, authorize, routeState, assign } = vi.hoisted(() => ({
+  auth: { isAdmin: false, user: { email: 'creator@example.com', username: 'Creator' } },
+  app: {
+    siteName: 'My Studio',
+    siteLogo: '',
+    cachedPublicSettings: null as null | { site_name?: string; site_logo?: string },
+    fetchPublicSettings: vi.fn()
+  },
   previewAuthorization: vi.fn(),
   authorize: vi.fn(),
   assign: vi.fn(),
@@ -15,6 +21,7 @@ const { auth, previewAuthorization, authorize, routeState, assign } = vi.hoisted
 vi.mock('vue-router', () => ({ useRoute: () => routeState.current }))
 vi.mock('@/api/cli', () => ({ cliAPI: { previewAuthorization, authorize } }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
+vi.mock('@/stores/app', () => ({ useAppStore: () => app }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key, locale: { value: 'zh' } }) }))
 
 const request: CLIAuthorization = {
@@ -76,6 +83,9 @@ function render() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  app.siteName = 'My Studio'
+  app.siteLogo = ''
+  app.cachedPublicSettings = null
   routeState.current = reactive({
     fullPath: '/oauth/cli/authorize?req=1',
     query: { ...request }
@@ -94,27 +104,88 @@ afterEach(() => {
 })
 
 describe('CLIOAuthAuthorizeView', () => {
-  it('loads preview, allows narrowing granted scopes, and redirects back to loopback callback', async () => {
+  it('renders clean site branding without redundant logos or upstream sub2 text, supports one-click approval, and redirects back', async () => {
     const wrapper = render()
     await flushPromises()
 
     expect(previewAuthorization).toHaveBeenCalledWith(request)
-    expect(wrapper.get('[data-testid="client-name"]').text()).toBe('Sub2 Creative CLI')
+    expect(wrapper.get('[data-testid="site-brand-name"]').text()).toBe('My Studio')
+    expect(wrapper.get('[data-testid="client-name"]').text()).toBe('My Studio CLI')
     expect(wrapper.get('[data-testid="device-name"]').text()).toBe('MacBook-Pro')
     expect(wrapper.get('[data-testid="redirect-uri"]').text()).toBe(request.redirect_uri)
+    expect(wrapper.findAll('img')).toHaveLength(0)
+    expect(wrapper.findAll('input[type="checkbox"]')).toHaveLength(0)
+    expect(wrapper.findAll('[data-testid="capability-summary"] > li')).toHaveLength(3)
+    expect(wrapper.text().toLowerCase()).not.toContain('sub2')
+    expect(wrapper.html().toLowerCase()).not.toContain('sub2')
 
-    // Uncheck media:image:read to verify scope narrowing
-    const checkbox = wrapper.get('[data-testid="scope-option-media:image:read"] input[type="checkbox"]')
-    await checkbox.trigger('change')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
 
     expect(authorize).toHaveBeenCalledWith({
       authorization: request,
       approved: true,
-      scopes: ['account:read', 'canvas:read']
+      scopes: ['account:read', 'canvas:read', 'media:image:read']
     })
     expect(assign).toHaveBeenCalledWith(redirectURL)
+  })
+
+  it('strips upstream Sub2API defaults cleanly even when site settings are unset', async () => {
+    app.siteName = 'Sub2API'
+    app.siteLogo = '/logo.svg'
+
+    const wrapper = render()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="site-brand-name"]').text()).toBe('cli.defaultSiteName')
+    expect(wrapper.get('[data-testid="client-name"]').text()).toBe('cli.defaultClientName')
+    expect(wrapper.findAll('img')).toHaveLength(0)
+    expect(wrapper.html().toLowerCase()).not.toContain('sub2')
+  })
+
+  it('condenses all 13 creative CLI scopes into 4 concise capability rows', async () => {
+    const fullScopes = [
+      'account:read',
+      'canvas:read',
+      'canvas:write',
+      'canvas:delete',
+      'media:image:read',
+      'media:image:create',
+      'media:video:read',
+      'media:video:create',
+      'media:audio:tts',
+      'media:audio:bgm',
+      'voice:read',
+      'voice:enroll',
+      'voice:delete'
+    ].map(id => ({
+      id,
+      label_zh: id,
+      label_en: id,
+      description_zh: id,
+      description_en: id,
+      read_only: id.endsWith(':read')
+    }))
+
+    previewAuthorization.mockResolvedValueOnce({
+      ...preview,
+      requested_scopes: fullScopes
+    })
+
+    const wrapper = render()
+    await flushPromises()
+
+    expect(wrapper.findAll('input[type="checkbox"]')).toHaveLength(0)
+    expect(wrapper.findAll('[data-testid="capability-summary"] > li')).toHaveLength(4)
+
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(authorize).toHaveBeenCalledWith({
+      authorization: request,
+      approved: true,
+      scopes: fullScopes.map(item => item.id)
+    })
   })
 
   it('rejects non-loopback redirect_uri before calling preview API', async () => {

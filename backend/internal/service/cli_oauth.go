@@ -20,7 +20,7 @@ import (
 
 const (
 	CLIClientID             = "sub2_cli"
-	CLIClientName           = "Sub2 Creative CLI"
+	CLIClientName           = "Creative CLI"
 	CLIResource             = "urn:sub2api:cli:v1"
 	AuditAuthMethodCLIOAuth = "cli_oauth"
 	CLIOAuthGrantLimit      = 20
