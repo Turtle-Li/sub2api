@@ -27,6 +27,14 @@ func (h *OpenAIGatewayHandler) SetCustomVoiceService(svc *service.CustomVoiceSer
 	}
 }
 
+// SetVoiceQuotaResolver wires membership-backed custom voice quota enforcement
+// onto API-key voice enrollment endpoints without altering Wire provider signatures.
+func (h *OpenAIGatewayHandler) SetVoiceQuotaResolver(fn func(ctx context.Context, userID int64) (int, error)) {
+	if h != nil {
+		h.voiceQuotaResolver = fn
+	}
+}
+
 type parsedCustomVoiceCreateInput struct {
 	TargetModel   string
 	ProviderHint  string
@@ -268,6 +276,29 @@ func (h *OpenAIGatewayHandler) CustomVoicesCreate(c *gin.Context) {
 		}
 		h.errorResponse(c, status, code, message)
 		return
+	}
+
+	if h.voiceQuotaResolver != nil {
+		limit, qErr := h.voiceQuotaResolver(c.Request.Context(), authSubject.UserID)
+		if qErr != nil {
+			h.errorResponse(c, http.StatusServiceUnavailable, "service_unavailable", "Failed to verify custom voice quota")
+			return
+		}
+		if limit >= 0 {
+			if limit == 0 {
+				h.errorResponse(c, http.StatusUnprocessableEntity, "voice_quota_exceeded", "Active voice quota exceeded: upgrade membership tier to enroll custom voices")
+				return
+			}
+			existing, listErr := h.customVoiceService.ListForUser(c.Request.Context(), authSubject.UserID, service.CustomVoiceListFilter{Limit: service.CustomVoiceMaxLimit})
+			if listErr != nil {
+				h.errorResponse(c, http.StatusInternalServerError, "api_error", "Failed to verify existing custom voices")
+				return
+			}
+			if len(existing) >= limit {
+				h.errorResponse(c, http.StatusUnprocessableEntity, "voice_quota_exceeded", "Active voice quota exceeded")
+				return
+			}
+		}
 	}
 
 	parsed, err := parseCustomVoiceCreateRequest(c)

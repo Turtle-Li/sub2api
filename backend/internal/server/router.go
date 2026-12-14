@@ -172,6 +172,9 @@ func registerRoutes(
 	}
 	routes.RegisterMCPRoutes(v1, h, auditLog, stepUpAuth, settingService, panelRateLimiter, cfg.CORS.AllowedOrigins, redisClient, bridge)
 	routes.RegisterMCPOAuthRoutes(r, v1, h, redisClient)
+	if h != nil && h.OpenAIGateway != nil && h.CLIOAuth != nil {
+		h.OpenAIGateway.SetVoiceQuotaResolver(h.CLIOAuth.MaxCustomVoicesForUser)
+	}
 	routes.RegisterCLIRoutes(r, v1, h, auditLog, settingService, panelRateLimiter, apiKeyService, subscriptionService, cfg, redisClient)
 	routes.RegisterGatewayRoutes(r, h, apiKeyAuth, apiKeyService, subscriptionService, opsService, settingService, compositeResolver, cfg)
 	routes.RegisterPaymentRoutes(v1, h.Payment, h.PaymentWebhook, h.Admin.Payment, jwtAuth, adminAuth, auditLog, settingService, panelRateLimiter, redisClient)

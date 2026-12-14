@@ -123,7 +123,7 @@ func (p *bgmPricingService) price(ctx context.Context, userID int64, model strin
 				if e != nil {
 					return nil, out, nil, e
 				}
-				if g == nil || !g.IsActive() || !g.IsExclusive || !user.CanBindGroup(g.ID, g.IsExclusive) {
+				if g == nil || !g.IsActive() || !user.CanBindGroup(g.ID, g.IsExclusive) {
 					continue
 				}
 				group = g

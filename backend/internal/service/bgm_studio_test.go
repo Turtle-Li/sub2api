@@ -97,3 +97,82 @@ func TestBGMModeUpgradeReplaysLegacyButNotAnExplicitNewDualOrder(t *testing.T) {
 	_, err = s.submitManagedBGM(t.Context(), 1, nil, "", r)
 	require.ErrorIs(t, err, ErrBGMIdempotencyConflict)
 }
+
+type bgmPublicUserRepo struct {
+	UserRepository
+	users map[int64]*User
+}
+
+func (r bgmPublicUserRepo) GetByID(_ context.Context, id int64) (*User, error) {
+	u, ok := r.users[id]
+	if !ok {
+		return nil, ErrUserNotFound
+	}
+	return u, nil
+}
+
+type bgmPublicGroupRepo struct {
+	GroupRepository
+	groups map[int64]*Group
+}
+
+func (r bgmPublicGroupRepo) GetByID(_ context.Context, id int64) (*Group, error) {
+	g, ok := r.groups[id]
+	if !ok {
+		return nil, ErrGroupNotFound
+	}
+	return g, nil
+}
+
+type bgmPublicAccountSource struct {
+	accounts []Account
+}
+
+func (s bgmPublicAccountSource) ListSchedulable(context.Context) ([]Account, error) {
+	return s.accounts, nil
+}
+
+func (s bgmPublicAccountSource) GetByID(_ context.Context, id int64) (*Account, error) {
+	for i := range s.accounts {
+		if s.accounts[i].ID == id {
+			return &s.accounts[i], nil
+		}
+	}
+	return nil, ErrAccountNotFound
+}
+
+func TestBGMPricingAllowsNonExclusivePublicGroupForAllActiveUsers(t *testing.T) {
+	const groupID int64 = 55
+	acc := Account{
+		ID:          266,
+		Platform:    PlatformOpenAI,
+		Status:      StatusActive,
+		Schedulable: true,
+		Concurrency: 5,
+		GroupIDs:    []int64{groupID},
+		Credentials: map[string]any{"api_key": "sk-kie", "base_url": "https://api.kie.ai"},
+		Extra:       map[string]any{"bgm_provider": kieBGMProviderID},
+	}
+	newUser := &User{ID: 999, Status: StatusActive, Balance: 10, AllowedGroups: nil}
+	publicGroup := &Group{ID: groupID, Status: StatusActive, IsExclusive: false, RateMultiplier: 1}
+	exclusiveGroup := &Group{ID: groupID, Status: StatusActive, IsExclusive: true, RateMultiplier: 1}
+
+	pricing := &bgmPricingService{
+		kie:     &KieSunoBGMProvider{accounts: bgmPublicAccountSource{accounts: []Account{acc}}},
+		users:   bgmPublicUserRepo{users: map[int64]*User{newUser.ID: newUser}},
+		groups:  bgmPublicGroupRepo{groups: map[int64]*Group{groupID: publicGroup}},
+		billing: &BillingService{},
+	}
+
+	// Non-exclusive public BGM group is automatically accessible to newly registered users.
+	u, res, ids, err := pricing.price(t.Context(), newUser.ID, "suno-v6")
+	require.NoError(t, err)
+	require.Equal(t, newUser.ID, u.ID)
+	require.Equal(t, groupID, res.GroupID)
+	require.Equal(t, []int64{acc.ID}, ids)
+
+	// Exclusive BGM group still respects explicit AllowedGroups authorization.
+	pricing.groups = bgmPublicGroupRepo{groups: map[int64]*Group{groupID: exclusiveGroup}}
+	_, _, _, err = pricing.price(t.Context(), newUser.ID, "suno-v6")
+	require.ErrorIs(t, err, ErrBGMProviderNotConfigured)
+}

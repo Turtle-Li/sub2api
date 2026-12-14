@@ -23,14 +23,10 @@ const (
 func ValidMembershipLevel(level int) bool { return level >= 0 && level <= HighestMembershipLevel }
 
 func DefaultMaxCustomVoices(level int) int {
-	switch level {
-	case 2, 3:
-		return 2
-	case 4, 5, 6:
-		return level - 1
-	default:
-		return 1
+	if level < 0 || level > HighestMembershipLevel {
+		return 0
 	}
+	return level
 }
 
 func DefaultMediaStorageQuotaMB(level int) int {

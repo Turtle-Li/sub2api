@@ -119,7 +119,7 @@ const fields = {
   max_custom_voices: 'maxCustomVoices',
   benefit_note: 'benefitNote',
 } as const
-const defaultCustomVoices = (level: MembershipLevel) => [1, 1, 2, 2, 3, 4, 5][level] ?? 1
+const defaultCustomVoices = (level: MembershipLevel) => [0, 1, 2, 3, 4, 5, 6][level] ?? 0
 const name = (tier: TierDraft) => tier.display_name.trim() || t(`membership.levels.${tier.level}`)
 const threshold = (tier: TierDraft) => tier.level === 0 ? t('membership.registration') : tier.required_recharge.trim() ? t('membership.credits', { amount: tier.required_recharge.trim() }) : t('membership.notOpen')
 function changes(tier: TierDraft) {

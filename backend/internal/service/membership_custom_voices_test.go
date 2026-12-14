@@ -10,12 +10,12 @@ import (
 
 func TestMembershipCustomVoiceLimits(t *testing.T) {
 	c := MembershipCatalog{Revision: 1}
-	for level, want := range []int{1, 1, 2, 2, 3, 4, 5} {
+	for level, want := range []int{0, 1, 2, 3, 4, 5, 6} {
 		require.Equal(t, want, DefaultMaxCustomVoices(level))
 		c.Tiers = append(c.Tiers, MembershipTier{Level: level})
 	}
-	require.Equal(t, 1, DefaultMaxCustomVoices(-1))
-	require.Equal(t, 1, DefaultMaxCustomVoices(7))
+	require.Equal(t, 0, DefaultMaxCustomVoices(-1))
+	require.Equal(t, 0, DefaultMaxCustomVoices(7))
 	require.NoError(t, c.Validate())
 	for _, n := range []int{-1, 0, 20, 21} {
 		c.Tiers[1].MaxCustomVoices = &n

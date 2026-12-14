@@ -128,14 +128,6 @@
                   <dt>{{ t('cli.returnAddress') }}</dt>
                   <dd data-testid="redirect-uri" class="cli-mono">{{ consent.redirect_uri }}</dd>
                 </div>
-                <div class="cli-details-row is-stacked">
-                  <dt>{{ t('cli.requestedScopesLabel') }}</dt>
-                  <dd class="cli-scope-tags">
-                    <span v-for="item in consent.requested_scopes" :key="item.id" class="cli-scope-tag">
-                      {{ isZhLocale() ? item.label_zh : item.label_en }}
-                    </span>
-                  </dd>
-                </div>
               </dl>
             </details>
           </div>

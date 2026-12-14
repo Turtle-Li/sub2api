@@ -451,4 +451,16 @@ func TestCustomVoiceEndToEndMultiUserIsolationAndAccountBinding(t *testing.T) {
 	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 101, Concurrency: 5})
 	h.AudioSpeech(c)
 	require.Equal(t, http.StatusNotFound, rec.Code)
+
+	// 7. When membership voice quota is 0 (e.g. Standard level), API-key voice enrollment is blocked with 422.
+	h.SetVoiceQuotaResolver(func(context.Context, int64) (int, error) { return 0, nil })
+	rec = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/custom-voices", strings.NewReader(`{"model":"qwen-audio-3.1-tts-plus","name":"Blocked","audio":"data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAACJWAAACABAAZGF0YQAAAAA="}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set(string(middleware2.ContextKeyAPIKey), userBKey)
+	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 202, Concurrency: 5})
+	h.CustomVoicesCreate(c)
+	require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "voice_quota_exceeded")
 }

@@ -50,6 +50,7 @@ type OpenAIGatewayHandler struct {
 	securityAuditCoordinator      *securityaudit.Coordinator
 	grokMediaEligibilityProber    grokMediaEligibilityProber
 	customVoiceService            *service.CustomVoiceService
+	voiceQuotaResolver            func(ctx context.Context, userID int64) (int, error)
 	opsService                    *service.OpsService
 	retryProtectionRegistrar      service.OpenAIAbnormalRetryRegistrar
 	concurrencyHelper             *ConcurrencyHelper

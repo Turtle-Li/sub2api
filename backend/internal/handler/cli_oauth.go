@@ -27,6 +27,19 @@ func NewCLIOAuthHandler(o *service.CLIOAuthService, caps *service.CreativeCapabi
 	return &CLIOAuthHandler{o, caps, settings, cfg}
 }
 func (h *CLIOAuthHandler) Service() *service.CLIOAuthService { return h.oauth }
+
+// MaxCustomVoicesForUser resolves a user's effective custom voice limit from
+// membership tier rules (falling back to audio wallet config when membership is absent).
+func (h *CLIOAuthHandler) MaxCustomVoicesForUser(ctx context.Context, userID int64) (int, error) {
+	if h == nil || h.caps == nil || h.settings == nil {
+		return -1, nil
+	}
+	w, err := h.settings.AudioStudioWalletConfig(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return h.caps.MaxCustomVoices(ctx, userID, w)
+}
 func cliBase(raw string) (*url.URL, bool) {
 	u, e := url.Parse(raw)
 	if e != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(raw, "#") {

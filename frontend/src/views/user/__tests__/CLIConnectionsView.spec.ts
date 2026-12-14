@@ -74,7 +74,15 @@ describe('CLIConnectionsView', () => {
     expect(copyToClipboard).toHaveBeenCalledWith(promptEl.text(), 'cli.copiedForAI')
   })
 
-  it('lists authorized CLI grants with scopes and revokes after confirmation', async () => {
+  it('lists authorized CLI devices without technical scope pills and revokes after confirmation', async () => {
+    const revokedGrant: CLIGrant = {
+      ...activeGrant,
+      id: 'grant-old',
+      device_name: 'Old MacBook',
+      revoked_at: '2026-12-08T10:00:00Z'
+    }
+    listGrants.mockResolvedValue([activeGrant, revokedGrant])
+
     const wrapper = mount(CLIConnectionsView, {
       global: {
         stubs: {
@@ -91,8 +99,9 @@ describe('CLIConnectionsView', () => {
 
     expect(listGrants).toHaveBeenCalledTimes(1)
     expect(wrapper.text()).toContain('Studio MacBook')
-    expect(wrapper.text()).toContain('account:read')
-    expect(wrapper.text()).toContain('canvas:read')
+    expect(wrapper.text()).not.toContain('account:read')
+    expect(wrapper.text()).not.toContain('canvas:read')
+    expect(wrapper.find('[data-testid="cli-history-grants"]').exists()).toBe(true)
 
     await wrapper.get('[data-grant-id="grant-1"] button').trigger('click')
     await wrapper.get('[data-testid="confirm-revoke"]').trigger('click')

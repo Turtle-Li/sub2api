@@ -24,7 +24,7 @@ func TestCLIM3MembershipVoiceLimits(t *testing.T) {
 	for _, tc := range []struct {
 		level, limit int
 		custom       bool
-	}{{0, 1, false}, {2, 2, false}, {4, 3, false}, {5, 2, true}, {6, 0, true}} {
+	}{{0, 0, false}, {1, 1, false}, {2, 2, false}, {4, 4, false}, {5, 2, true}, {6, 0, true}} {
 		t.Run(fmt.Sprint(tc.level), func(t *testing.T) {
 			f := newM3(t)
 			store := NewMembershipRepository(integrationDB)
