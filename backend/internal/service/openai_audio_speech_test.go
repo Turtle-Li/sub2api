@@ -90,10 +90,12 @@ func TestDashScopeTTSDetectionAndTranslation(t *testing.T) {
 	require.NoError(t, err)
 	var legacyParsed map[string]any
 	require.NoError(t, json.Unmarshal(legacyTranslated, &legacyParsed))
-	legacyIn := legacyParsed["input"].(map[string]any)
+	legacyIn, ok := legacyParsed["input"].(map[string]any)
+	require.True(t, ok)
 	require.Equal(t, "Cherry", legacyIn["voice"])
 	require.Equal(t, "平稳", legacyIn["instructions"])
-	legacyParams := legacyParsed["parameters"].(map[string]any)
+	legacyParams, ok := legacyParsed["parameters"].(map[string]any)
+	require.True(t, ok)
 	require.Equal(t, "wav", legacyParams["format"])
 }
 

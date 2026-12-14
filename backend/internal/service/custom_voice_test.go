@@ -315,8 +315,10 @@ func TestDashScopeVoiceEnrollmentAndDelete(t *testing.T) {
 					raw, _ := io.ReadAll(req.Body)
 					var body map[string]any
 					require.NoError(t, json.Unmarshal(raw, &body))
-					input := body["input"].(map[string]any)
-					action := input["action"].(string)
+					input, ok := body["input"].(map[string]any)
+					require.True(t, ok)
+					action, ok := input["action"].(string)
+					require.True(t, ok)
 					seenActions = append(seenActions, action)
 					if action == "create" {
 						capturedCreate = body
@@ -364,7 +366,8 @@ func TestDashScopeVoiceEnrollmentAndDelete(t *testing.T) {
 		require.NoError(t, svc.DeleteDashScopeVoice(context.Background(), acc, res.UpstreamVoiceID))
 		require.Equal(t, []string{"create", "delete"}, seenActions)
 		require.Equal(t, "qwen-voice-enrollment", capturedDelete["model"])
-		delIn := capturedDelete["input"].(map[string]any)
+		delIn, ok := capturedDelete["input"].(map[string]any)
+		require.True(t, ok)
 		require.Equal(t, res.UpstreamVoiceID, delIn["voice"])
 	})
 }
