@@ -38,9 +38,12 @@ func (e *APIError) Error() string {
 
 // Client calls /api/v1/cli/v1/* endpoints using rotating CLI OAuth credentials.
 type Client struct {
-	Auth       *auth.Authenticator
-	Profile    string
-	HTTPClient *http.Client
+	Auth          *auth.Authenticator
+	Profile       string
+	HTTPClient    *http.Client
+	ClientVersion string
+	NoticeOut     io.Writer
+	noticePrinted bool
 }
 
 // New creates a CLI API client for the given profile.
@@ -211,6 +214,10 @@ func (c *Client) execOnce(ctx context.Context, creds auth.ProfileCredentials, op
 	}
 	req.Header.Set("Authorization", "Bearer "+creds.AccessToken)
 	req.Header.Set("Accept", "application/json")
+	if v := strings.TrimSpace(c.ClientVersion); v != "" {
+		req.Header.Set("X-Sub2-CLI-Version", v)
+		req.Header.Set("User-Agent", "sub2-cli/"+v)
+	}
 	if opts.ContentType != "" {
 		req.Header.Set("Content-Type", opts.ContentType)
 	} else if len(opts.Body) > 0 {
@@ -224,12 +231,73 @@ func (c *Client) execOnce(ctx context.Context, creds auth.ProfileCredentials, op
 		return nil, nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	c.maybePrintVersionNotice(resp.Header)
 	// Cap in-memory reads for JSON / direct artifacts at 256 MiB.
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 256<<20))
 	if err != nil {
 		return nil, nil, err
 	}
 	return resp, raw, nil
+}
+
+func (c *Client) maybePrintVersionNotice(header http.Header) {
+	if c.noticePrinted || c.NoticeOut == nil || strings.TrimSpace(c.ClientVersion) == "" {
+		return
+	}
+	if minVer := strings.TrimSpace(header.Get("X-Sub2-CLI-Min-Version")); minVer != "" {
+		if cmp, ok := CompareSemver(c.ClientVersion, minVer); ok && cmp < 0 {
+			c.noticePrinted = true
+			_, _ = fmt.Fprintf(c.NoticeOut, "Warning: sub2 CLI %s is below server minimum %s. Run 'sub2 update' to upgrade.\n", c.ClientVersion, minVer)
+			return
+		}
+	}
+	if latest := strings.TrimSpace(header.Get("X-Sub2-CLI-Latest")); latest != "" {
+		if cmp, ok := CompareSemver(c.ClientVersion, latest); ok && cmp < 0 {
+			c.noticePrinted = true
+			_, _ = fmt.Fprintf(c.NoticeOut, "Notice: a newer sub2 CLI (%s) is available (current: %s). Run 'sub2 update' to upgrade.\n", latest, c.ClientVersion)
+		}
+	}
+}
+
+// CompareSemver compares two semantic versions (e.g. "1.0.0", "v1.1.0", "1.1.0-rc1").
+func CompareSemver(a, b string) (int, bool) {
+	pa, oka := parseSemver(a)
+	pb, okb := parseSemver(b)
+	if !oka || !okb {
+		return 0, false
+	}
+	for i := 0; i < 3; i++ {
+		if pa[i] < pb[i] {
+			return -1, true
+		}
+		if pa[i] > pb[i] {
+			return 1, true
+		}
+	}
+	return 0, true
+}
+
+func parseSemver(raw string) ([3]int, bool) {
+	var out [3]int
+	s := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "v"))
+	if s == "" {
+		return out, false
+	}
+	if idx := strings.IndexAny(s, "+-"); idx >= 0 {
+		s = s[:idx]
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) == 0 || len(parts) > 3 {
+		return out, false
+	}
+	for i, part := range parts {
+		n, err := strconv.Atoi(part)
+		if err != nil || n < 0 {
+			return out, false
+		}
+		out[i] = n
+	}
+	return out, true
 }
 
 func unwrapEnvelope(raw []byte) json.RawMessage {

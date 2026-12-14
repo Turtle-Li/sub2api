@@ -286,5 +286,15 @@ func (h *CLIOAuthHandler) Capabilities(c *gin.Context) {
 		response.ErrorWithDetails(c, 503, "Creative capabilities are temporarily unavailable", "CLI_CAPABILITIES_UNAVAILABLE", nil)
 		return
 	}
+	release, skill := h.cliReleaseSummary(c.Request.Context(), c.GetHeader("X-Sub2-CLI-Version"))
+	caps["cli_release"] = release
+	caps["skill"] = skill
+	if latest, ok := release["latest_version"].(string); ok && latest != "" {
+		c.Header("X-Sub2-CLI-Latest", latest)
+	}
+	c.Header("X-Sub2-CLI-Min-Version", CLIMinSupportedVersion)
+	if sv, ok := skill["version"].(string); ok && sv != "" {
+		c.Header("X-Sub2-Skill-Version", sv)
+	}
 	response.Success(c, caps)
 }

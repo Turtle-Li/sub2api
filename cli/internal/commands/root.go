@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -16,13 +17,17 @@ import (
 	"github.com/Wei-Shaw/sub2api/cli/internal/client"
 )
 
-const Version = "1.0.0"
+// Version is overridden at release build time via -ldflags "-X ...Version=...".
+var Version = "1.1.0"
 
 // App wires dependencies so commands can be tested in-process without spawning binaries.
 type App struct {
-	Auth   *auth.Authenticator
-	Stdout io.Writer
-	Stderr io.Writer
+	Auth           *auth.Authenticator
+	Stdout         io.Writer
+	Stderr         io.Writer
+	HTTPClient     *http.Client
+	ExecutablePath string
+	Platform       string
 }
 
 type jsonEnvelope struct {
@@ -56,6 +61,10 @@ func (a *App) Execute(ctx context.Context, args []string) int {
 	switch rest[0] {
 	case "version":
 		data = map[string]string{"version": Version}
+	case "update":
+		data, err = a.cmdUpdate(ctx, profile, rest[1:])
+	case "guide":
+		data, err = a.cmdGuide(ctx, profile, jsonOut, rest[1:])
 	case "login":
 		data, err = a.cmdLogin(ctx, profile, rest[1:])
 	case "logout":
@@ -91,7 +100,10 @@ func (a *App) Execute(ctx context.Context, args []string) int {
 }
 
 func (a *App) api(profile string) *apiHelper {
-	return &apiHelper{c: client.New(a.Auth, profile)}
+	c := client.New(a.Auth, profile)
+	c.ClientVersion = Version
+	c.NoticeOut = a.Stderr
+	return &apiHelper{c: c}
 }
 
 type apiHelper struct {
@@ -320,11 +332,19 @@ func (a *App) cmdVoice(ctx context.Context, profile string, args []string) (any,
 	}
 }
 
+type plainTextOutput struct {
+	text string
+}
+
 func (a *App) writeSuccess(jsonOut bool, data any) {
 	if jsonOut {
 		enc := json.NewEncoder(a.Stdout)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(jsonEnvelope{OK: true, Data: data})
+		return
+	}
+	if p, ok := data.(plainTextOutput); ok {
+		_, _ = io.WriteString(a.Stdout, p.text)
 		return
 	}
 	enc := json.NewEncoder(a.Stdout)
@@ -384,6 +404,8 @@ Read & write commands:
   sub2 canvas <export|exports|export-get|export-download> <canvas_id>
   sub2 tts <quote|generate>
   sub2 voice <list|get <voice_id>|quote|clone|update <voice_id>|delete <voice_id>>
+  sub2 update [--base-url URL] [--check] [--force]
+  sub2 guide [--base-url URL] [--out FILE]
   sub2 version
 `)
 }

@@ -127,7 +127,8 @@ func (s *CreativeCapabilityService) audioCapabilities(ctx context.Context, u *Us
 	for _, m := range slices.Compact(ids) {
 		for _, kind := range []MediaStudioKind{MediaStudioAudio, MediaStudioVoiceClone} {
 			p := policy.Model(kind, m)
-			if p.Disabled || len(s.video.AudioModelPool(ctx, g, pool, m, kind)) == 0 {
+			matched := s.video.AudioModelPool(ctx, g, pool, m, kind)
+			if p.Disabled || len(matched) == 0 {
 				continue
 			}
 			module := audio
@@ -136,8 +137,43 @@ func (s *CreativeCapabilityService) audioCapabilities(ctx context.Context, u *Us
 			}
 			module["enabled"] = true
 			module["delegable"] = bound
+			entry := CreativeCapabilityModel{
+				ID:             strings.TrimSpace(m),
+				Provider:       matched[0].Platform,
+				OfficialPrices: p.OfficialPrices,
+				Delegable:      bound,
+			}
+			if kind == MediaStudioAudio {
+				upstream := matched[0].GetMappedModel(entry.ID)
+				if strings.TrimSpace(upstream) == "" {
+					upstream = entry.ID
+				}
+				mapping, _ := s.video.ResolveChannelMappingAndRestrict(ctx, &g.ID, entry.ID)
+				if cost, currency, qErr := s.video.AudioCharQuote(ctx, u, g, matched[0], entry.ID, upstream, mapping, 10000); qErr == nil {
+					v := cost
+					entry.UnitPrice = &v
+					entry.Currency = currency
+					entry.PriceUnit = "per_10k_chars"
+				}
+			} else {
+				v := w.VoiceEnrollmentPrice
+				entry.UnitPrice = &v
+				entry.Currency = w.VoiceEnrollmentCurrency
+				entry.PriceUnit = "per_voice"
+			}
+			enrichCapabilityModelGuide(kind, &entry)
 			existing, _ := module["models"].([]CreativeCapabilityModel)
-			module["models"] = append(existing, CreativeCapabilityModel{ID: strings.TrimSpace(m), OfficialPrices: p.OfficialPrices, Delegable: bound})
+			module["models"] = append(existing, entry)
+		}
+	}
+	if models, ok := audio["models"].([]CreativeCapabilityModel); ok {
+		if def := selectDefaultCapabilityModel(models, ttsDefaultPriority); def != "" {
+			audio["default_model"] = def
+		}
+	}
+	if models, ok := voice["models"].([]CreativeCapabilityModel); ok {
+		if def := selectDefaultCapabilityModel(models, voiceCloneDefaultPriority); def != "" {
+			voice["default_model"] = def
 		}
 	}
 	return audio, voice, nil

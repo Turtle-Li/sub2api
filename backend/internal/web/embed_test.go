@@ -627,6 +627,10 @@ func TestFrontendServer_Middleware(t *testing.T) {
 		apiPaths := []string{
 			"/api/v1/users",
 			"/cli/skill.md",
+			"/cli/manifest.json",
+			"/cli/install.sh",
+			"/cli/install.ps1",
+			"/cli/downloads/sub2-darwin-arm64",
 			"/models",
 			"/v1/models",
 			"/v1beta/chat",
@@ -1032,6 +1036,10 @@ func TestServeEmbeddedFrontend(t *testing.T) {
 		apiPaths := []string{
 			"/api/users",
 			"/cli/skill.md",
+			"/cli/manifest.json",
+			"/cli/install.sh",
+			"/cli/install.ps1",
+			"/cli/downloads/sub2-linux-amd64",
 			"/models",
 			"/v1/models",
 			"/v1beta/chat",

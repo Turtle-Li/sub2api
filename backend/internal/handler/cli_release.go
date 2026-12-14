@@ -1,0 +1,498 @@
+package handler
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+)
+
+const (
+	// CLILatestVersionFallback is returned when /app/cli-dist/manifest.json is not present (e.g. local dev).
+	CLILatestVersionFallback = "1.1.0"
+	// CLIMinSupportedVersion marks the oldest CLI binary still compatible with the current server protocol.
+	CLIMinSupportedVersion = "1.0.0"
+	defaultCLIDistDir      = "/app/cli-dist"
+)
+
+type cliBinarySpec struct {
+	Platform string
+	GOOS     string
+	GOARCH   string
+	Filename string
+}
+
+var cliReleaseBinarySpecs = []cliBinarySpec{
+	{Platform: "darwin-arm64", GOOS: "darwin", GOARCH: "arm64", Filename: "sub2-darwin-arm64"},
+	{Platform: "darwin-amd64", GOOS: "darwin", GOARCH: "amd64", Filename: "sub2-darwin-amd64"},
+	{Platform: "linux-amd64", GOOS: "linux", GOARCH: "amd64", Filename: "sub2-linux-amd64"},
+	{Platform: "linux-arm64", GOOS: "linux", GOARCH: "arm64", Filename: "sub2-linux-arm64"},
+	{Platform: "windows-amd64", GOOS: "windows", GOARCH: "amd64", Filename: "sub2-windows-amd64.exe"},
+}
+
+type cliDistManifestFile struct {
+	Version   string                        `json:"version"`
+	Commit    string                        `json:"commit,omitempty"`
+	BuiltAt   string                        `json:"built_at,omitempty"`
+	Artifacts map[string]cliDistArtifactRec `json:"artifacts"`
+}
+
+type cliDistArtifactRec struct {
+	Filename string `json:"filename"`
+	SHA256   string `json:"sha256"`
+	Size     int64  `json:"size"`
+}
+
+type cliPublicBinary struct {
+	Platform  string `json:"platform"`
+	GOOS      string `json:"goos"`
+	GOARCH    string `json:"goarch"`
+	Filename  string `json:"filename"`
+	URL       string `json:"url"`
+	SHA256URL string `json:"sha256_url"`
+	SHA256    string `json:"sha256"`
+	Size      int64  `json:"size"`
+}
+
+type cliPublicManifest struct {
+	LatestVersion  string                     `json:"latest_version"`
+	MinVersion     string                     `json:"min_version"`
+	Commit         string                     `json:"commit,omitempty"`
+	BuiltAt        string                     `json:"built_at,omitempty"`
+	SkillVersion   string                     `json:"skill_version"`
+	SkillURL       string                     `json:"skill_url"`
+	InstallScripts map[string]string          `json:"install_scripts"`
+	Binaries       map[string]cliPublicBinary `json:"binaries"`
+	Available      bool                       `json:"available"`
+}
+
+// CLISkillVersion returns a deterministic 12-hex-char fingerprint of the embedded CLI skill document.
+func CLISkillVersion() string {
+	sum := sha256.Sum256([]byte(cliSkillMarkdown))
+	return hex.EncodeToString(sum[:6])
+}
+
+func cliReleaseDistDir() string {
+	if raw := strings.TrimSpace(os.Getenv("SUB2_CLI_DIST_DIR")); raw != "" {
+		return filepath.Clean(raw)
+	}
+	return defaultCLIDistDir
+}
+
+func (h *CLIOAuthHandler) cliPublicBaseURL(ctx context.Context) (string, bool) {
+	front, api, err := h.configuredURLs(ctx)
+	if err != nil {
+		return "", false
+	}
+	if api == "" {
+		api = front
+	}
+	// A publicly cacheable command or manifest must not vary with request headers.
+	// Restrict the authority to characters safe inside shell/PowerShell scripts.
+	u, ok := cliBase(api)
+	if !ok || strings.Trim(u.Host, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:[]") != "" {
+		return "", false
+	}
+	return u.Scheme + "://" + u.Host, true
+}
+
+func readCLIDistManifest(distDir string) *cliDistManifestFile {
+	// #nosec G304 -- path is joined with a fixed filename inside the configured CLI dist directory.
+	raw, err := os.ReadFile(filepath.Join(distDir, "manifest.json"))
+	if err != nil {
+		return nil
+	}
+	var parsed cliDistManifestFile
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil
+	}
+	return &parsed
+}
+
+func (h *CLIOAuthHandler) buildPublicManifest(ctx context.Context) cliPublicManifest {
+	base, ok := h.cliPublicBaseURL(ctx)
+	prefix := ""
+	if ok {
+		prefix = base
+	}
+	distDir := cliReleaseDistDir()
+	disk := readCLIDistManifest(distDir)
+
+	latest := CLILatestVersionFallback
+	commit := ""
+	builtAt := ""
+	if disk != nil {
+		if v := strings.TrimSpace(disk.Version); v != "" {
+			latest = v
+		}
+		commit = strings.TrimSpace(disk.Commit)
+		builtAt = strings.TrimSpace(disk.BuiltAt)
+	}
+
+	binaries := make(map[string]cliPublicBinary, len(cliReleaseBinarySpecs))
+	for _, spec := range cliReleaseBinarySpecs {
+		if disk == nil {
+			continue
+		}
+		rec, exists := disk.Artifacts[spec.Platform]
+		if !exists || strings.TrimSpace(rec.SHA256) == "" || rec.Size <= 0 {
+			continue
+		}
+		binaries[spec.Platform] = cliPublicBinary{
+			Platform:  spec.Platform,
+			GOOS:      spec.GOOS,
+			GOARCH:    spec.GOARCH,
+			Filename:  spec.Filename,
+			URL:       prefix + "/cli/downloads/" + spec.Filename,
+			SHA256URL: prefix + "/cli/downloads/" + spec.Filename + ".sha256",
+			SHA256:    strings.ToLower(strings.TrimSpace(rec.SHA256)),
+			Size:      rec.Size,
+		}
+	}
+
+	return cliPublicManifest{
+		LatestVersion: latest,
+		MinVersion:    CLIMinSupportedVersion,
+		Commit:        commit,
+		BuiltAt:       builtAt,
+		SkillVersion:  CLISkillVersion(),
+		SkillURL:      prefix + "/cli/skill.md",
+		InstallScripts: map[string]string{
+			"sh":  prefix + "/cli/install.sh",
+			"ps1": prefix + "/cli/install.ps1",
+		},
+		Binaries:  binaries,
+		Available: len(binaries) > 0,
+	}
+}
+
+func (h *CLIOAuthHandler) latestCLIVersion() string {
+	if disk := readCLIDistManifest(cliReleaseDistDir()); disk != nil {
+		if v := strings.TrimSpace(disk.Version); v != "" {
+			return v
+		}
+	}
+	return CLILatestVersionFallback
+}
+
+// CLIVersionHeaders attaches server CLI & skill version hints to every /api/v1/cli/v1 response
+// so older clients can emit a non-intrusive stderr update notice without extra requests.
+func (h *CLIOAuthHandler) CLIVersionHeaders() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("X-Sub2-CLI-Latest", h.latestCLIVersion())
+		c.Header("X-Sub2-CLI-Min-Version", CLIMinSupportedVersion)
+		c.Header("X-Sub2-Skill-Version", CLISkillVersion())
+		c.Next()
+	}
+}
+
+func (h *CLIOAuthHandler) cliReleaseSummary(ctx context.Context, clientVersion string) (map[string]any, map[string]any) {
+	m := h.buildPublicManifest(ctx)
+	cv := strings.TrimSpace(clientVersion)
+	updateAvailable := false
+	updateRequired := false
+	if cv != "" {
+		if cmp, ok := compareCLISemver(cv, m.LatestVersion); ok && cmp < 0 {
+			updateAvailable = true
+		}
+		if cmp, ok := compareCLISemver(cv, m.MinVersion); ok && cmp < 0 {
+			updateRequired = true
+			updateAvailable = true
+		}
+	}
+	prefix := ""
+	if base, ok := h.cliPublicBaseURL(ctx); ok {
+		prefix = base
+	}
+	release := map[string]any{
+		"latest_version":   m.LatestVersion,
+		"min_version":      m.MinVersion,
+		"client_version":   cv,
+		"update_available": updateAvailable,
+		"update_required":  updateRequired,
+		"manifest_url":     prefix + "/cli/manifest.json",
+		"install_sh_url":   m.InstallScripts["sh"],
+		"install_ps1_url":  m.InstallScripts["ps1"],
+		"update_command":   "sub2 update",
+		"binaries_ready":   m.Available,
+	}
+	skill := map[string]any{
+		"version":       m.SkillVersion,
+		"url":           m.SkillURL,
+		"guide_command": "sub2 guide",
+	}
+	return release, skill
+}
+
+// Manifest serves /cli/manifest.json and /api/v1/cli/manifest.json.
+func (h *CLIOAuthHandler) Manifest(c *gin.Context) {
+	m := h.buildPublicManifest(c.Request.Context())
+	c.Header("Cache-Control", "public, max-age=120")
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("X-Sub2-CLI-Latest", m.LatestVersion)
+	c.Header("X-Sub2-CLI-Min-Version", m.MinVersion)
+	c.Header("X-Sub2-Skill-Version", m.SkillVersion)
+	c.JSON(http.StatusOK, m)
+}
+
+func lookupCLIReleaseArtifact(name string) (spec cliBinarySpec, isChecksum bool, ok bool) {
+	trimmed := strings.TrimSpace(name)
+	for _, s := range cliReleaseBinarySpecs {
+		if trimmed == s.Filename {
+			return s, false, true
+		}
+		if trimmed == s.Filename+".sha256" {
+			return s, true, true
+		}
+	}
+	return cliBinarySpec{}, false, false
+}
+
+// DownloadBinary serves prebuilt sub2 binaries and their .sha256 files from an allowlist.
+func (h *CLIOAuthHandler) DownloadBinary(c *gin.Context) {
+	spec, isChecksum, ok := lookupCLIReleaseArtifact(c.Param("filename"))
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"error": "CLI_ARTIFACT_NOT_FOUND", "message": "Requested CLI artifact is not recognized"})
+		return
+	}
+	distDir := cliReleaseDistDir()
+	disk := readCLIDistManifest(distDir)
+	if isChecksum {
+		if disk != nil {
+			if rec, exists := disk.Artifacts[spec.Platform]; exists && strings.TrimSpace(rec.SHA256) != "" {
+				c.Header("Cache-Control", "public, max-age=300")
+				c.Header("X-Content-Type-Options", "nosniff")
+				c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(strings.ToLower(strings.TrimSpace(rec.SHA256))+"  "+spec.Filename+"\n"))
+				return
+			}
+		}
+		c.JSON(http.StatusNotFound, gin.H{"error": "CLI_ARTIFACT_UNAVAILABLE", "message": "CLI checksum is not available on this server"})
+		return
+	}
+
+	// #nosec G304 -- spec.Filename comes exclusively from the static cliReleaseBinarySpecs allowlist.
+	target := filepath.Join(distDir, spec.Filename)
+	info, err := os.Stat(target)
+	if err != nil || info.IsDir() {
+		c.JSON(http.StatusNotFound, gin.H{"error": "CLI_ARTIFACT_UNAVAILABLE", "message": "CLI binary is not bundled in this server build"})
+		return
+	}
+	c.Header("Cache-Control", "public, max-age=300")
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, spec.Filename))
+	if disk != nil {
+		if rec, exists := disk.Artifacts[spec.Platform]; exists && strings.TrimSpace(rec.SHA256) != "" {
+			c.Header("ETag", `"`+strings.ToLower(strings.TrimSpace(rec.SHA256))+`"`)
+			c.Header("X-Sub2-SHA256", strings.ToLower(strings.TrimSpace(rec.SHA256)))
+		}
+	}
+	c.File(target)
+}
+
+// InstallScriptSH serves a zero-dependency POSIX shell installer with mandatory SHA-256 verification.
+func (h *CLIOAuthHandler) InstallScriptSH(c *gin.Context) {
+	base, ok := h.cliPublicBaseURL(c.Request.Context())
+	if !ok {
+		base = ""
+	}
+	script := renderCLIInstallSH(base, h.latestCLIVersion())
+	c.Header("Cache-Control", "public, max-age=300")
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Data(http.StatusOK, "text/x-shellscript; charset=utf-8", []byte(script))
+}
+
+// InstallScriptPS1 serves a Windows PowerShell installer with mandatory SHA-256 verification.
+func (h *CLIOAuthHandler) InstallScriptPS1(c *gin.Context) {
+	base, ok := h.cliPublicBaseURL(c.Request.Context())
+	if !ok {
+		base = ""
+	}
+	script := renderCLIInstallPS1(base, h.latestCLIVersion())
+	c.Header("Cache-Control", "public, max-age=300")
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(script))
+}
+
+func renderCLIInstallSH(defaultBase, version string) string {
+	return fmt.Sprintf(`#!/bin/sh
+set -eu
+
+BASE_URL="${SUB2_BASE_URL:-%s}"
+INSTALL_DIR="${SUB2_INSTALL_DIR:-$HOME/.local/bin}"
+EXPECTED_VERSION="%s"
+
+if [ -z "$BASE_URL" ]; then
+  echo "error: SUB2_BASE_URL is not configured. Re-run with SUB2_BASE_URL=https://your-site.example" >&2
+  exit 1
+fi
+BASE_URL="${BASE_URL%%/}"
+
+OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
+case "$OS" in
+  darwin|linux) ;;
+  *)
+    echo "error: unsupported OS '$OS'. Use install.ps1 on Windows." >&2
+    exit 1
+    ;;
+esac
+
+ARCH="$(uname -m)"
+case "$ARCH" in
+  arm64|aarch64) ARCH="arm64" ;;
+  x86_64|amd64) ARCH="amd64" ;;
+  *)
+    echo "error: unsupported architecture '$ARCH'." >&2
+    exit 1
+    ;;
+esac
+
+ARTIFACT="sub2-${OS}-${ARCH}"
+BIN_URL="${BASE_URL}/cli/downloads/${ARTIFACT}"
+SUM_URL="${BIN_URL}.sha256"
+
+TMP_DIR="$(mktemp -d)"
+cleanup() { rm -rf "$TMP_DIR"; }
+trap cleanup EXIT INT TERM
+
+echo "Downloading ${ARTIFACT} (${EXPECTED_VERSION}) from ${BASE_URL}..."
+curl -fsSL "$BIN_URL" -o "${TMP_DIR}/${ARTIFACT}"
+curl -fsSL "$SUM_URL" -o "${TMP_DIR}/${ARTIFACT}.sha256"
+
+EXPECTED_SHA="$(awk '{print tolower($1)}' "${TMP_DIR}/${ARTIFACT}.sha256" | head -n 1)"
+if [ -z "$EXPECTED_SHA" ]; then
+  echo "error: empty checksum from ${SUM_URL}" >&2
+  exit 1
+fi
+
+if command -v sha256sum >/dev/null 2>&1; then
+  ACTUAL_SHA="$(sha256sum "${TMP_DIR}/${ARTIFACT}" | awk '{print tolower($1)}')"
+elif command -v shasum >/dev/null 2>&1; then
+  ACTUAL_SHA="$(shasum -a 256 "${TMP_DIR}/${ARTIFACT}" | awk '{print tolower($1)}')"
+else
+  echo "error: neither sha256sum nor shasum is available to verify download integrity" >&2
+  exit 1
+fi
+
+if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+  echo "error: SHA-256 mismatch (expected ${EXPECTED_SHA}, got ${ACTUAL_SHA})" >&2
+  exit 1
+fi
+
+mkdir -p "$INSTALL_DIR"
+chmod 755 "${TMP_DIR}/${ARTIFACT}"
+mv -f "${TMP_DIR}/${ARTIFACT}" "${INSTALL_DIR}/sub2"
+
+echo "Installed sub2 to ${INSTALL_DIR}/sub2 (SHA-256 verified)."
+case ":${PATH}:" in
+  *":${INSTALL_DIR}:"*) ;;
+  *)
+    echo ""
+    echo "Add ${INSTALL_DIR} to your PATH to run 'sub2' directly:"
+    echo "  export PATH=\"${INSTALL_DIR}:\$PATH\""
+    ;;
+esac
+"${INSTALL_DIR}/sub2" version
+`, defaultBase, version)
+}
+
+func renderCLIInstallPS1(defaultBase, version string) string {
+	return fmt.Sprintf(`$ErrorActionPreference = 'Stop'
+
+$BaseUrl = if ($env:SUB2_BASE_URL) { $env:SUB2_BASE_URL } else { '%s' }
+$InstallDir = if ($env:SUB2_INSTALL_DIR) { $env:SUB2_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'sub2\bin' }
+if ([string]::IsNullOrWhiteSpace($BaseUrl)) {
+    throw 'SUB2_BASE_URL is not configured. Set $env:SUB2_BASE_URL before running.'
+}
+$BaseUrl = $BaseUrl.TrimEnd('/')
+
+$Artifact = 'sub2-windows-amd64.exe'
+$BinUrl = "$BaseUrl/cli/downloads/$Artifact"
+$SumUrl = "$BinUrl.sha256"
+
+$TempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("sub2-install-" + [System.Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $TempDir | Out-Null
+
+try {
+    $TmpBin = Join-Path $TempDir $Artifact
+    Write-Host "Downloading $Artifact (%s) from $BaseUrl..."
+    Invoke-WebRequest -UseBasicParsing -Uri $BinUrl -OutFile $TmpBin
+    $ExpectedRaw = (Invoke-WebRequest -UseBasicParsing -Uri $SumUrl).Content
+    $ExpectedSha = ($ExpectedRaw -split '\s+')[0].Trim().ToLowerInvariant()
+    if ([string]::IsNullOrWhiteSpace($ExpectedSha)) {
+        throw "Empty SHA-256 checksum from $SumUrl"
+    }
+    $ActualSha = (Get-FileHash -Path $TmpBin -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($ActualSha -ne $ExpectedSha) {
+        throw "SHA-256 mismatch (expected $ExpectedSha, got $ActualSha)"
+    }
+    New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+    $Target = Join-Path $InstallDir 'sub2.exe'
+    Move-Item -Force -Path $TmpBin -Destination $Target
+
+    $UserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    $Segments = @()
+    if ($UserPath) { $Segments = $UserPath -split ';' }
+    if ($Segments -notcontains $InstallDir) {
+        $NewPath = if ($UserPath) { "$UserPath;$InstallDir" } else { $InstallDir }
+        [Environment]::SetEnvironmentVariable('Path', $NewPath, 'User')
+        $env:Path = "$env:Path;$InstallDir"
+        Write-Host "Added $InstallDir to User PATH."
+    }
+
+    Write-Host "Installed sub2 to $Target (SHA-256 verified)."
+    & $Target version
+} finally {
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $TempDir
+}
+`, defaultBase, version)
+}
+
+// compareCLISemver compares two semantic versions (e.g. "1.0.0", "v1.1.0", "1.1.0-rc1").
+// Returns (-1/0/1, true) when both versions parse cleanly.
+func compareCLISemver(a, b string) (int, bool) {
+	pa, oka := parseCLISemver(a)
+	pb, okb := parseCLISemver(b)
+	if !oka || !okb {
+		return 0, false
+	}
+	for i := 0; i < 3; i++ {
+		if pa[i] < pb[i] {
+			return -1, true
+		}
+		if pa[i] > pb[i] {
+			return 1, true
+		}
+	}
+	return 0, true
+}
+
+func parseCLISemver(raw string) ([3]int, bool) {
+	var out [3]int
+	s := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "v"))
+	if s == "" {
+		return out, false
+	}
+	if idx := strings.IndexAny(s, "+-"); idx >= 0 {
+		s = s[:idx]
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) == 0 || len(parts) > 3 {
+		return out, false
+	}
+	for i, part := range parts {
+		n, err := strconv.Atoi(part)
+		if err != nil || n < 0 {
+			return out, false
+		}
+		out[i] = n
+	}
+	return out, true
+}

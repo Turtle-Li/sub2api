@@ -25,6 +25,14 @@ func RegisterCLIRoutes(r *gin.Engine, v1 *gin.RouterGroup, h *handler.Handlers, 
 	}
 	r.GET("/cli/skill.md", publicLimit, h.CLIOAuth.Skill)
 	v1.GET("/cli/skill.md", publicLimit, h.CLIOAuth.Skill)
+	r.GET("/cli/manifest.json", publicLimit, h.CLIOAuth.Manifest)
+	v1.GET("/cli/manifest.json", publicLimit, h.CLIOAuth.Manifest)
+	r.GET("/cli/install.sh", publicLimit, h.CLIOAuth.InstallScriptSH)
+	v1.GET("/cli/install.sh", publicLimit, h.CLIOAuth.InstallScriptSH)
+	r.GET("/cli/install.ps1", publicLimit, h.CLIOAuth.InstallScriptPS1)
+	v1.GET("/cli/install.ps1", publicLimit, h.CLIOAuth.InstallScriptPS1)
+	r.GET("/cli/downloads/:filename", publicLimit, h.CLIOAuth.DownloadBinary)
+	v1.GET("/cli/downloads/:filename", publicLimit, h.CLIOAuth.DownloadBinary)
 	oauth := v1.Group("/cli/oauth", publicLimit)
 	oauth.GET("/metadata", h.CLIOAuth.Metadata)
 	oauth.POST("/token", h.CLIOAuth.Token)
@@ -36,7 +44,7 @@ func RegisterCLIRoutes(r *gin.Engine, v1 *gin.RouterGroup, h *handler.Handlers, 
 	if rdb == nil {
 		limiter = nil
 	}
-	g := v1.Group("/cli/v1", middleware.CLIOAuthAuth(h.CLIOAuth.Service()), middleware.CLIBackendMode(blocked), limiter.CLI(), gin.HandlerFunc(audit))
+	g := v1.Group("/cli/v1", h.CLIOAuth.CLIVersionHeaders(), middleware.CLIOAuthAuth(h.CLIOAuth.Service()), middleware.CLIBackendMode(blocked), limiter.CLI(), gin.HandlerFunc(audit))
 	registerCLIReadRoutes(g, h, settings, keys, subs, cfg)
 	registerCLIWriteRoutes(g, h, settings, limiter, cfg)
 }

@@ -376,6 +376,10 @@ func shouldBypassEmbeddedFrontend(path string) bool {
 	trimmed := strings.TrimSpace(path)
 	return strings.HasPrefix(trimmed, "/api/") ||
 		trimmed == "/cli/skill.md" ||
+		trimmed == "/cli/manifest.json" ||
+		trimmed == "/cli/install.sh" ||
+		trimmed == "/cli/install.ps1" ||
+		strings.HasPrefix(trimmed, "/cli/downloads/") ||
 		trimmed == "/.well-known/oauth-protected-resource" ||
 		trimmed == "/.well-known/oauth-protected-resource/api/v1/mcp" ||
 		trimmed == "/.well-known/oauth-authorization-server" ||

@@ -118,6 +118,48 @@ RUN --mount=type=cache,id=sub2api-go-mod,target=/go/pkg/mod,sharing=locked \
     -o /app/sub2api-vault-agent \
     ./cmd/sub2api-vault-agent
 
+# Cross-compile the zero-dependency Sub2 Creative CLI for all supported client
+# platforms and generate a signed-checksum manifest for /cli/install.sh and
+# `sub2 update` self-upgrades.
+COPY cli/ /app/cli/
+RUN --mount=type=cache,id=sub2api-go-build,target=/root/.cache/go-build,sharing=locked \
+    set -eu && \
+    CLI_VERSION="$(tr -d '\r\n ' < /app/cli/VERSION)" && \
+    BUILT_AT="${DATE:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" && \
+    mkdir -p /app/cli-dist && \
+    cd /app/cli && \
+    build_cli() { \
+      goos="$1"; goarch="$2"; fname="$3"; \
+      CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" GOMAXPROCS="${BUILD_GOMAXPROCS}" GOMEMLIMIT="${BUILD_GO_MEMORY_LIMIT}" nice -n 10 go build \
+        -p "${BUILD_GO_PARALLELISM}" \
+        -ldflags="-s -w -X github.com/Wei-Shaw/sub2api/cli/internal/commands.Version=${CLI_VERSION}" \
+        -trimpath \
+        -o "/app/cli-dist/${fname}" \
+        ./cmd/sub2; \
+    } && \
+    build_cli darwin arm64 sub2-darwin-arm64 && \
+    build_cli darwin amd64 sub2-darwin-amd64 && \
+    build_cli linux amd64 sub2-linux-amd64 && \
+    build_cli linux arm64 sub2-linux-arm64 && \
+    build_cli windows amd64 sub2-windows-amd64.exe && \
+    { \
+      printf '{\n  "version": "%s",\n  "commit": "%s",\n  "built_at": "%s",\n  "artifacts": {\n' "${CLI_VERSION}" "${COMMIT}" "${BUILT_AT}"; \
+      sep=""; \
+      for entry in \
+        "darwin-arm64:sub2-darwin-arm64" \
+        "darwin-amd64:sub2-darwin-amd64" \
+        "linux-amd64:sub2-linux-amd64" \
+        "linux-arm64:sub2-linux-arm64" \
+        "windows-amd64:sub2-windows-amd64.exe"; do \
+        plat="${entry%%:*}"; fname="${entry#*:}"; \
+        sha="$(sha256sum "/app/cli-dist/${fname}" | awk '{print $1}')"; \
+        sz="$(wc -c < "/app/cli-dist/${fname}" | tr -d ' ')"; \
+        printf '%s    "%s": {"filename": "%s", "sha256": "%s", "size": %s}' "${sep}" "${plat}" "${fname}" "${sha}" "${sz}"; \
+        sep=",\n"; \
+      done; \
+      printf '\n  }\n}\n'; \
+    } > /app/cli-dist/manifest.json
+
 # -----------------------------------------------------------------------------
 # Stage 3: PostgreSQL Client (version-matched with docker-compose)
 # -----------------------------------------------------------------------------
@@ -209,6 +251,7 @@ FROM image-bridge-runtime
 COPY --from=backend-builder --chown=sub2api:sub2api /app/sub2api /app/sub2api
 COPY --from=backend-builder --chown=sub2api:sub2api /app/sub2api-vault-agent /app/sub2api-vault-agent
 COPY --from=backend-builder --chown=sub2api:sub2api /app/backend/resources /app/resources
+COPY --from=backend-builder --chown=sub2api:sub2api /app/cli-dist /app/cli-dist
 
 # Create data directory and multicall symlink for sub2api-feishu-notify
 RUN mkdir -p /app/data && chown sub2api:sub2api /app/data \
