@@ -260,10 +260,10 @@ gateway:
   # Operator-approved self-hosted WorkBuddy2API origin. Leave blank until rollout;
   # keep it unchanged while existing WorkBuddy jobs are settling and downloadable.
   workbuddy_video_base_url: ""
-  # Only equivalent minimax/h3 requests. H3 Fast remains on its existing route.
-  workbuddy_video_prefer_h3: true
+  # Only equivalent minimax/h3 requests. Default false so H3 routes to GoodPut instead of consuming WorkBuddy credits.
+  workbuddy_video_prefer_h3: false
   # Turn off new Kling submissions without changing wallet grants or existing receipts.
-  workbuddy_video_kling_enabled: true
+  workbuddy_video_kling_enabled: false
   # Studio-only opt-in for unrestricted logged-in users, including users with zero keys/grants.
   # A zero/unconfigured group is NEVER shared. Wan is not included. This does not grant access on /v1.
   video_studio_share_configured_groups: false
