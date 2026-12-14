@@ -144,7 +144,7 @@ RUN --mount=type=cache,id=sub2api-go-build,target=/root/.cache/go-build,sharing=
     build_cli windows amd64 sub2-windows-amd64.exe && \
     { \
       printf '{\n  "version": "%s",\n  "commit": "%s",\n  "built_at": "%s",\n  "artifacts": {\n' "${CLI_VERSION}" "${COMMIT}" "${BUILT_AT}"; \
-      sep=""; \
+      first=1; \
       for entry in \
         "darwin-arm64:sub2-darwin-arm64" \
         "darwin-amd64:sub2-darwin-amd64" \
@@ -154,8 +154,9 @@ RUN --mount=type=cache,id=sub2api-go-build,target=/root/.cache/go-build,sharing=
         plat="${entry%%:*}"; fname="${entry#*:}"; \
         sha="$(sha256sum "/app/cli-dist/${fname}" | awk '{print $1}')"; \
         sz="$(wc -c < "/app/cli-dist/${fname}" | tr -d ' ')"; \
-        printf '%s    "%s": {"filename": "%s", "sha256": "%s", "size": %s}' "${sep}" "${plat}" "${fname}" "${sha}" "${sz}"; \
-        sep=",\n"; \
+        if [ "${first}" -eq 0 ]; then printf ',\n'; fi; \
+        first=0; \
+        printf '    "%s": {"filename": "%s", "sha256": "%s", "size": %s}' "${plat}" "${fname}" "${sha}" "${sz}"; \
       done; \
       printf '\n  }\n}\n'; \
     } > /app/cli-dist/manifest.json
@@ -252,6 +253,19 @@ COPY --from=backend-builder --chown=sub2api:sub2api /app/sub2api /app/sub2api
 COPY --from=backend-builder --chown=sub2api:sub2api /app/sub2api-vault-agent /app/sub2api-vault-agent
 COPY --from=backend-builder --chown=sub2api:sub2api /app/backend/resources /app/resources
 COPY --from=backend-builder --chown=sub2api:sub2api /app/cli-dist /app/cli-dist
+RUN --network=none python3 - <<'PY'
+import hashlib, json, os
+m = json.load(open("/app/cli-dist/manifest.json"))
+assert m.get("version"), m
+arts = m.get("artifacts", {})
+assert len(arts) == 5, arts
+for plat, rec in arts.items():
+    p = os.path.join("/app/cli-dist", rec["filename"])
+    data = open(p, "rb").read()
+    assert len(data) == rec["size"] and len(data) > 100000, (plat, len(data), rec)
+    assert hashlib.sha256(data).hexdigest() == rec["sha256"], (plat, rec)
+print(f"cli-dist smoke PASS: version={m['version']} artifacts={len(arts)}")
+PY
 
 # Create data directory and multicall symlink for sub2api-feishu-notify
 RUN mkdir -p /app/data && chown sub2api:sub2api /app/data \

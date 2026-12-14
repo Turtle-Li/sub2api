@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -150,7 +151,7 @@ func (s *CreativeCapabilityService) audioCapabilities(ctx context.Context, u *Us
 				}
 				mapping, _ := s.video.ResolveChannelMappingAndRestrict(ctx, &g.ID, entry.ID)
 				if cost, currency, qErr := s.video.AudioCharQuote(ctx, u, g, matched[0], entry.ID, upstream, mapping, 10000); qErr == nil {
-					v := cost
+					v := math.Round(cost*1e6) / 1e6
 					entry.UnitPrice = &v
 					entry.Currency = currency
 					entry.PriceUnit = "per_10k_chars"
