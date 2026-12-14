@@ -263,16 +263,24 @@ func TestCLIPaidMediaAndCanvasHTTP(t *testing.T) {
 	require.Equal(t, []float64{3, 5, 0}, []float64{cash, bonus, frozen})
 	require.Zero(t, up.creates.Load())
 	require.Zero(t, image.posts)
-	// The account-wide paid budget has exactly two requests left. A transport
-	// that loses the receipt must leave BOTH the job and the claim discoverable.
+	// /quote endpoints are intentionally exempt from the strict CLIPaid() write bucket;
+	// only dry_run on the write path (2 calls above) plus actual paid writes consume it.
+	// A transport that loses the receipt must leave BOTH the job and the claim discoverable.
 	vid["quote_id"], vid["request_id"] = revision, uuid.NewString()
 	up.ambiguous.Store(true)
 	w = call("video/jobs", "ambiguous", body(), 409)
 	require.Contains(t, w.Body.String(), "poll_only")
 	w = call("video/jobs", "ambiguous", body(), 409)
 	require.Contains(t, w.Body.String(), vid["request_id"])
+	// Exhaust the remaining 4 slots in the 8/min account-wide paid write bucket without creating new upstream jobs.
+	for range 4 {
+		w = call("video/jobs", "ambiguous", body(), 409)
+		require.Contains(t, w.Body.String(), vid["request_id"])
+	}
 	require.EqualValues(t, 1, up.creates.Load())
 	require.Contains(t, call("video/jobs", "other-key", body(), 429).Body.String(), "RATE")
+	// Even while the paid write bucket is saturated, zero-cost /quote endpoints remain available.
+	call("video/jobs/quote", "", body(), 200)
 	// A different owner has an independent write budget and its own price revision.
 	other := mustCreateUser(t, c, &service.User{Balance: 4})
 	cleanupCommittedUser(t, other.ID)

@@ -111,4 +111,33 @@ describe('CLIConnectionsView', () => {
     expect(showSuccess).toHaveBeenCalledWith('cli.revokeSuccess')
     expect(listGrants).toHaveBeenCalledTimes(2)
   })
+
+  it('switches cinematic showcase scenes via tabs and carousel arrows and copies scene prompts', async () => {
+    const wrapper = mount(CLIConnectionsView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          Icon: true,
+          BaseDialog: {
+            props: ['show'],
+            template: '<div v-if="show"><slot /><slot name="footer" /></div>'
+          }
+        }
+      }
+    })
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="cli-scene-slide-video"]').classes()).toContain('is-active')
+    expect(wrapper.get('[data-testid="cli-scene-slide-image"]').classes()).toContain('is-next')
+
+    await wrapper.get('[data-testid="cli-carousel-next"]').trigger('click')
+    expect(wrapper.get('[data-testid="cli-scene-slide-image"]').classes()).toContain('is-active')
+    expect(wrapper.get('[data-testid="cli-scene-slide-video"]').classes()).toContain('is-prev')
+
+    await wrapper.get('[data-testid="cli-scene-tab-canvas"]').trigger('click')
+    expect(wrapper.get('[data-testid="cli-scene-slide-canvas"]').classes()).toContain('is-active')
+
+    await wrapper.get('[data-testid="cli-scene-copy-canvas"]').trigger('click')
+    expect(copyToClipboard).toHaveBeenCalledWith('cli.sceneCanvasPrompt', 'cli.showcaseCopiedPrompt')
+  })
 })
