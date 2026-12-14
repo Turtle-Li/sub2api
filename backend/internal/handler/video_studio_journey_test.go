@@ -82,6 +82,10 @@ func (ccJourneySettings) GetValue(context.Context, string) (string, error) {
 	return "", service.ErrSettingNotFound
 }
 
+func (ccJourneySettings) GetMultiple(context.Context, []string) (map[string]string, error) {
+	return map[string]string{}, nil
+}
+
 func (s *ccJourneyCLI) Authenticate(context.Context, string) (*service.CLIPrincipal, error) {
 	return &service.CLIPrincipal{User: s.user, Grant: &service.CLIOAuthGrant{ID: "test", Resource: service.CLIResource, Scopes: []string{useraccess.AccountRead, useraccess.VideoCreate}}}, nil
 }
