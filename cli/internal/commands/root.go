@@ -18,7 +18,7 @@ import (
 )
 
 // Version is overridden at release build time via -ldflags "-X ...Version=...".
-var Version = "1.1.0"
+var Version = "1.2.0"
 
 // App wires dependencies so commands can be tested in-process without spawning binaries.
 type App struct {
@@ -60,7 +60,11 @@ func (a *App) Execute(ctx context.Context, args []string) int {
 	)
 	switch rest[0] {
 	case "version":
-		data = map[string]string{"version": Version}
+		if hasAnyHelpArg(rest[1:]) {
+			data = helpOutput{text: "Usage:\n  sub2 version [--json]\n\nPrint the local Sub2 CLI version.\n"}
+		} else {
+			data = map[string]string{"version": Version}
+		}
 	case "update":
 		data, err = a.cmdUpdate(ctx, profile, rest[1:])
 	case "guide":
@@ -68,13 +72,21 @@ func (a *App) Execute(ctx context.Context, args []string) int {
 	case "login":
 		data, err = a.cmdLogin(ctx, profile, rest[1:])
 	case "logout":
-		data, err = a.cmdLogout(ctx, profile)
+		if hasAnyHelpArg(rest[1:]) {
+			data = helpOutput{text: "Usage:\n  sub2 logout [--profile NAME] [--json]\n\nRevoke and remove stored local CLI credentials.\n"}
+		} else {
+			data, err = a.cmdLogout(ctx, profile)
+		}
 	case "auth":
 		data, err = a.cmdAuth(profile, rest[1:])
 	case "me":
-		data, err = a.api(profile).doJSONGet(ctx, "/me", nil)
+		if hasAnyHelpArg(rest[1:]) {
+			data = helpOutput{text: "Usage:\n  sub2 me [--profile NAME] [--json]\n\nShow current account identity, permanent/bonus balance, currency, and grant scopes.\n"}
+		} else {
+			data, err = a.api(profile).doJSONGet(ctx, "/me", nil)
+		}
 	case "capabilities":
-		data, err = a.api(profile).doJSONGet(ctx, "/capabilities", nil)
+		data, err = a.cmdCapabilities(ctx, profile, rest[1:])
 	case "canvas":
 		data, err = a.cmdCanvas(ctx, profile, rest[1:])
 	case "image":
@@ -94,6 +106,10 @@ func (a *App) Execute(ctx context.Context, args []string) int {
 	if err != nil {
 		a.writeError(jsonOut, err)
 		return 1
+	}
+	if h, ok := data.(helpOutput); ok {
+		_, _ = io.WriteString(a.Stdout, h.text)
+		return 0
 	}
 	a.writeSuccess(jsonOut, data)
 	return 0
@@ -119,15 +135,42 @@ func (h *apiHelper) doJSONGet(ctx context.Context, path string, query url.Values
 	return raw, err
 }
 
+func (a *App) cmdCapabilities(ctx context.Context, profile string, args []string) (any, error) {
+	fs := flag.NewFlagSet("capabilities", flag.ContinueOnError)
+	module := fs.String("module", "", "Filter to one or more comma-separated modules (image,video,audio_tts,voice_clone,bgm,canvas)")
+	compact := fs.Bool("compact", false, "Request compact video pricing grid and emit single-line compact JSON")
+	if h, shown, err := parseFlagSet(fs, args, "sub2 capabilities [--module NAME[,NAME...]] [--compact] [--json]",
+		"Examples:\n  sub2 capabilities --module video --compact --json\n  sub2 capabilities --module audio_tts,voice_clone --json"); shown || err != nil {
+		return h, err
+	}
+	if fs.NArg() != 0 {
+		return nil, fmt.Errorf("unexpected capabilities argument %q", fs.Arg(0))
+	}
+	q := url.Values{}
+	if m := strings.TrimSpace(*module); m != "" {
+		q.Set("module", m)
+	}
+	if *compact {
+		q.Set("detail", "compact")
+	}
+	raw, err := a.api(profile).doJSONGet(ctx, "/capabilities", q)
+	if err != nil {
+		return nil, err
+	}
+	if *compact {
+		return compactJSONOutput{data: raw}, nil
+	}
+	return raw, nil
+}
+
 func (a *App) cmdLogin(ctx context.Context, profile string, args []string) (any, error) {
 	fs := flag.NewFlagSet("login", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
 	baseURL := fs.String("base-url", os.Getenv("SUB2_BASE_URL"), "Sub2 server base URL")
 	scopesRaw := fs.String("scopes", "", "Comma- or space-separated scopes to request")
 	deviceName := fs.String("device-name", "", "Human-readable device name shown in browser consent")
 	noBrowser := fs.Bool("no-browser", false, "Print authorization URL without launching browser")
-	if err := fs.Parse(args); err != nil {
-		return nil, err
+	if h, shown, err := parseFlagSet(fs, args, "sub2 login [--base-url URL] [--scopes s1,s2] [--device-name NAME] [--no-browser]"); shown || err != nil {
+		return h, err
 	}
 	var scopes []string
 	if raw := strings.TrimSpace(*scopesRaw); raw != "" {
@@ -155,12 +198,18 @@ func (a *App) cmdLogout(ctx context.Context, profile string) (any, error) {
 }
 
 func (a *App) cmdAuth(profile string, args []string) (any, error) {
+	if hasLeadingHelpArg(args) {
+		return helpOutput{text: authHelpText}, nil
+	}
 	if len(args) == 0 || args[0] != "status" {
 		return nil, errors.New("usage: sub2 auth status")
 	}
+	if hasAnyHelpArg(args[1:]) {
+		return helpOutput{text: "Usage:\n  sub2 auth status [--profile NAME] [--json]\n\nShow local OAuth login status, scopes, access token validity, and refresh capability.\n"}, nil
+	}
 	creds, err := a.Auth.Store.Load(profile)
 	if errors.Is(err, auth.ErrNotLoggedIn) {
-		return map[string]any{"logged_in": false, "profile": profile}, nil
+		return map[string]any{"logged_in": false, "can_refresh": false, "profile": profile}, nil
 	}
 	if err != nil {
 		return nil, err
@@ -178,23 +227,36 @@ func (a *App) cmdAuth(profile string, args []string) (any, error) {
 		"scopes":            creds.Scopes,
 		"access_expires_at": creds.AccessExpiresAt,
 		"access_valid":      creds.IsAccessValid(now, 0),
+		"can_refresh":       strings.TrimSpace(creds.RefreshToken) != "",
 	}, nil
 }
 
 func (a *App) cmdCanvas(ctx context.Context, profile string, args []string) (any, error) {
+	if hasLeadingHelpArg(args) {
+		return helpOutput{text: canvasHelpText}, nil
+	}
 	if len(args) == 0 {
-		return nil, errors.New("usage: sub2 canvas <list|get|director>")
+		return nil, errors.New("usage: sub2 canvas <list|get|director|create|update|duplicate|storyboard|patch|bind|delete|export|exports|export-get|export-download>")
 	}
 	api := a.api(profile)
 	switch args[0] {
 	case "list":
+		if hasAnyHelpArg(args[1:]) {
+			return helpOutput{text: "Usage:\n  sub2 canvas list [--json]\n\nList owned creative canvases.\n"}, nil
+		}
 		return api.doJSONGet(ctx, "/canvases", nil)
 	case "get":
+		if hasAnyHelpArg(args[1:]) {
+			return helpOutput{text: "Usage:\n  sub2 canvas get <canvas_id> [--json]\n\nFetch canvas document and latest revision.\n"}, nil
+		}
 		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
 			return nil, errors.New("usage: sub2 canvas get <canvas_id>")
 		}
 		return api.doJSONGet(ctx, "/canvases/"+url.PathEscape(args[1]), nil)
 	case "director":
+		if hasAnyHelpArg(args[1:]) {
+			return helpOutput{text: "Usage:\n  sub2 canvas director [--json]\n\nFetch director capabilities for creative canvases.\n"}, nil
+		}
 		return api.doJSONGet(ctx, "/canvases/director/capabilities", nil)
 	case "export", "exports", "export-get", "export-download":
 		return a.cmdCanvasExport(ctx, api, args[0], args[1:])
@@ -204,17 +266,19 @@ func (a *App) cmdCanvas(ctx context.Context, profile string, args []string) (any
 }
 
 func (a *App) cmdImage(ctx context.Context, profile string, args []string) (any, error) {
+	if hasLeadingHelpArg(args) {
+		return helpOutput{text: imageHelpText}, nil
+	}
 	if len(args) == 0 {
-		return nil, errors.New("usage: sub2 image <jobs|get|items|result-files|download>")
+		return nil, errors.New("usage: sub2 image <jobs|get|items|result-files|download|quote|generate|cancel>")
 	}
 	api := a.api(profile)
 	switch args[0] {
 	case "jobs":
 		fs := flag.NewFlagSet("image jobs", flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
 		limit := fs.Int("limit", 0, "Max jobs to return")
-		if err := fs.Parse(args[1:]); err != nil {
-			return nil, err
+		if h, shown, err := parseFlagSet(fs, args[1:], "sub2 image jobs [--limit N] [--json]"); shown || err != nil {
+			return h, err
 		}
 		q := url.Values{}
 		if *limit > 0 {
@@ -222,32 +286,43 @@ func (a *App) cmdImage(ctx context.Context, profile string, args []string) (any,
 		}
 		return api.doJSONGet(ctx, "/image/jobs", q)
 	case "get":
+		if hasAnyHelpArg(args[1:]) {
+			return helpOutput{text: "Usage:\n  sub2 image get <job_id> [--json]\n\nFetch status and metadata for an image job.\n"}, nil
+		}
 		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
 			return nil, errors.New("usage: sub2 image get <job_id>")
 		}
 		return api.doJSONGet(ctx, "/image/jobs/"+url.PathEscape(args[1]), nil)
 	case "items":
+		if hasAnyHelpArg(args[1:]) {
+			return helpOutput{text: "Usage:\n  sub2 image items <job_id> [--json]\n\nList individual output items of an image job.\n"}, nil
+		}
 		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
 			return nil, errors.New("usage: sub2 image items <job_id>")
 		}
 		return api.doJSONGet(ctx, "/image/jobs/"+url.PathEscape(args[1])+"/items", nil)
 	case "result-files":
+		if hasAnyHelpArg(args[1:]) {
+			return helpOutput{text: "Usage:\n  sub2 image result-files <job_id> [--json]\n\nList downloadable result archive files for an image job.\n"}, nil
+		}
 		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
 			return nil, errors.New("usage: sub2 image result-files <job_id>")
 		}
 		return api.doJSONGet(ctx, "/image/jobs/"+url.PathEscape(args[1])+"/result-files", nil)
 	case "download":
+		fs := flag.NewFlagSet("image download", flag.ContinueOnError)
+		itemID := fs.String("item", "", "Item custom_id to download")
+		thumb := fs.Bool("thumbnail", false, "Download thumbnail instead of full image")
+		outPath := fs.String("out", "", "Destination file path")
+		if hasLeadingHelpArg(args[1:]) {
+			return formatFlagHelp(fs, "sub2 image download <job_id> [--item <custom_id>] [--thumbnail] --out <file>"), nil
+		}
 		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
 			return nil, errors.New("usage: sub2 image download <job_id> [--item <custom_id>] --out <file>")
 		}
 		jobID := args[1]
-		fs := flag.NewFlagSet("image download", flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
-		itemID := fs.String("item", "", "Item custom_id to download")
-		thumb := fs.Bool("thumbnail", false, "Download thumbnail instead of full image")
-		outPath := fs.String("out", "", "Destination file path")
-		if err := fs.Parse(args[2:]); err != nil {
-			return nil, err
+		if h, shown, err := parseFlagSet(fs, args[2:], "sub2 image download <job_id> [--item <custom_id>] [--thumbnail] --out <file>"); shown || err != nil {
+			return h, err
 		}
 		if strings.TrimSpace(*outPath) == "" {
 			return nil, errors.New("--out <file> is required")
@@ -274,28 +349,40 @@ func (a *App) cmdImage(ctx context.Context, profile string, args []string) (any,
 }
 
 func (a *App) cmdVideo(ctx context.Context, profile string, args []string) (any, error) {
+	if hasLeadingHelpArg(args) {
+		return helpOutput{text: videoHelpText}, nil
+	}
 	if len(args) == 0 {
 		return nil, errors.New("usage: sub2 video <jobs|get|poster|download|quote|generate|create>")
 	}
 	api := a.api(profile)
 	switch args[0] {
 	case "jobs":
+		if hasAnyHelpArg(args[1:]) {
+			return helpOutput{text: "Usage:\n  sub2 video jobs [--json]\n\nList recent video generation jobs.\n"}, nil
+		}
 		return api.doJSONGet(ctx, "/video/jobs", nil)
 	case "get":
+		if hasAnyHelpArg(args[1:]) {
+			return helpOutput{text: "Usage:\n  sub2 video get <job_id> [--json]\n\nFetch video job status and details.\n"}, nil
+		}
 		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
 			return nil, errors.New("usage: sub2 video get <job_id>")
 		}
 		return api.doJSONGet(ctx, "/video/jobs/"+url.PathEscape(args[1]), nil)
 	case "poster", "download":
+		fs := flag.NewFlagSet("video "+args[0], flag.ContinueOnError)
+		outPath := fs.String("out", "", "Destination file path")
+		usageLine := fmt.Sprintf("sub2 video %s <job_id> --out <file>", args[0])
+		if hasLeadingHelpArg(args[1:]) {
+			return formatFlagHelp(fs, usageLine), nil
+		}
 		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
-			return nil, fmt.Errorf("usage: sub2 video %s <job_id> --out <file>", args[0])
+			return nil, fmt.Errorf("usage: %s", usageLine)
 		}
 		jobID := args[1]
-		fs := flag.NewFlagSet("video "+args[0], flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
-		outPath := fs.String("out", "", "Destination file path")
-		if err := fs.Parse(args[2:]); err != nil {
-			return nil, err
+		if h, shown, err := parseFlagSet(fs, args[2:], usageLine); shown || err != nil {
+			return h, err
 		}
 		if strings.TrimSpace(*outPath) == "" {
 			return nil, errors.New("--out <file> is required")
@@ -315,14 +402,23 @@ func (a *App) cmdVideo(ctx context.Context, profile string, args []string) (any,
 }
 
 func (a *App) cmdVoice(ctx context.Context, profile string, args []string) (any, error) {
+	if hasLeadingHelpArg(args) {
+		return helpOutput{text: voiceHelpText}, nil
+	}
 	if len(args) == 0 {
-		return nil, errors.New("usage: sub2 voice <list|get>")
+		return nil, errors.New("usage: sub2 voice <list|get|quote|clone|update|delete>")
 	}
 	api := a.api(profile)
 	switch args[0] {
 	case "list":
+		if hasAnyHelpArg(args[1:]) {
+			return helpOutput{text: "Usage:\n  sub2 voice list [--json]\n\nList your enrolled custom voices.\n"}, nil
+		}
 		return api.doJSONGet(ctx, "/voices", nil)
 	case "get":
+		if hasAnyHelpArg(args[1:]) {
+			return helpOutput{text: "Usage:\n  sub2 voice get <voice_id> [--json]\n\nFetch details for a custom voice.\n"}, nil
+		}
 		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
 			return nil, errors.New("usage: sub2 voice get <voice_id>")
 		}
@@ -337,9 +433,16 @@ type plainTextOutput struct {
 }
 
 func (a *App) writeSuccess(jsonOut bool, data any) {
+	compact := false
+	if c, ok := data.(compactJSONOutput); ok {
+		compact = true
+		data = c.data
+	}
 	if jsonOut {
 		enc := json.NewEncoder(a.Stdout)
-		enc.SetIndent("", "  ")
+		if !compact {
+			enc.SetIndent("", "  ")
+		}
 		_ = enc.Encode(jsonEnvelope{OK: true, Data: data})
 		return
 	}
@@ -348,7 +451,9 @@ func (a *App) writeSuccess(jsonOut bool, data any) {
 		return
 	}
 	enc := json.NewEncoder(a.Stdout)
-	enc.SetIndent("", "  ")
+	if !compact {
+		enc.SetIndent("", "  ")
+	}
 	_ = enc.Encode(data)
 }
 
@@ -392,21 +497,23 @@ Auth commands:
 
 Read & write commands:
   sub2 me
-  sub2 capabilities
+  sub2 capabilities [--module NAME] [--compact]
   sub2 canvas <list|get <id>|director|create|update <id>|duplicate <id>|storyboard <id>|patch <id>|bind <id>|delete <id>>
   sub2 image <jobs|get <id>|items <id>|result-files <id>|download <id>|quote|generate|cancel <id>>
   sub2 video <jobs|get <id>|poster <id>|download <id>|quote|generate|create>
-  sub2 video <quote|generate|create> (--model ID --prompt TEXT --seconds N [--size WxH] | --file JSON)
+  sub2 video <quote|generate|create> (--model ID --prompt TEXT --seconds N [--size WxH|RATIO] [--audio=false] | --file JSON)
       [--first-frame IMAGE [--last-frame IMAGE]] [--ref-image IMAGE] [--ref-audio AUDIO] [--ref-video VIDEO]
       Seedance 2.5 accepts files or public HTTP(S) URLs and can combine frames with references.
       References repeat in order; --ref aliases --ref-image. Create aliases generate; both accept --quote-id ID.
   sub2 bgm <catalog|quote|generate|get <asset_id>|download <asset_id>>
   sub2 canvas <export|exports|export-get|export-download> <canvas_id>
-  sub2 tts <quote|generate>
+  sub2 tts <voices|quote|generate>
   sub2 voice <list|get <voice_id>|quote|clone|update <voice_id>|delete <voice_id>>
   sub2 update [--base-url URL] [--check] [--force]
   sub2 guide [--base-url URL] [--out FILE]
   sub2 version
+
+Run 'sub2 <command> --help' or 'sub2 <command> <subcommand> --help' for detailed flags.
 `)
 }
 

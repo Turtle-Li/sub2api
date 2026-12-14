@@ -8,7 +8,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"mime"
 	"net/http"
 	"net/url"
@@ -73,11 +72,10 @@ func (a *App) cmdCanvasWrite(ctx context.Context, api *apiHelper, subcmd string,
 	switch subcmd {
 	case "create":
 		fs := flag.NewFlagSet("canvas create", flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
 		title := fs.String("title", "", "Canvas title")
 		filePath := fs.String("file", "", "Optional JSON file containing CanvasCreate payload")
-		if err := fs.Parse(args); err != nil {
-			return nil, err
+		if h, shown, err := parseFlagSet(fs, args, "sub2 canvas create (--title TEXT | --file JSON) [--json]"); shown || err != nil {
+			return h, err
 		}
 		var body []byte
 		var err error
@@ -100,15 +98,17 @@ func (a *App) cmdCanvasWrite(ctx context.Context, api *apiHelper, subcmd string,
 		return raw, err
 
 	case "update":
+		fs := flag.NewFlagSet("canvas update", flag.ContinueOnError)
+		filePath := fs.String("file", "", "JSON file containing CanvasUpdate payload")
+		if hasLeadingHelpArg(args) {
+			return formatFlagHelp(fs, "sub2 canvas update <canvas_id> --file <update.json> [--json]"), nil
+		}
 		if len(args) < 1 || strings.TrimSpace(args[0]) == "" {
 			return nil, errors.New("usage: sub2 canvas update <canvas_id> --file <update.json>")
 		}
 		canvasID := args[0]
-		fs := flag.NewFlagSet("canvas update", flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
-		filePath := fs.String("file", "", "JSON file containing CanvasUpdate payload")
-		if err := fs.Parse(args[1:]); err != nil {
-			return nil, err
+		if h, shown, err := parseFlagSet(fs, args[1:], "sub2 canvas update <canvas_id> --file <update.json> [--json]"); shown || err != nil {
+			return h, err
 		}
 		if strings.TrimSpace(*filePath) == "" {
 			return nil, errors.New("--file <update.json> is required")
@@ -125,15 +125,17 @@ func (a *App) cmdCanvasWrite(ctx context.Context, api *apiHelper, subcmd string,
 		return raw, err
 
 	case "duplicate":
+		fs := flag.NewFlagSet("canvas duplicate", flag.ContinueOnError)
+		title := fs.String("title", "", "Optional title for duplicated canvas")
+		if hasLeadingHelpArg(args) {
+			return formatFlagHelp(fs, "sub2 canvas duplicate <canvas_id> [--title <title>] [--json]"), nil
+		}
 		if len(args) < 1 || strings.TrimSpace(args[0]) == "" {
 			return nil, errors.New("usage: sub2 canvas duplicate <canvas_id> [--title <title>]")
 		}
 		canvasID := args[0]
-		fs := flag.NewFlagSet("canvas duplicate", flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
-		title := fs.String("title", "", "Optional title for duplicated canvas")
-		if err := fs.Parse(args[1:]); err != nil {
-			return nil, err
+		if h, shown, err := parseFlagSet(fs, args[1:], "sub2 canvas duplicate <canvas_id> [--title <title>] [--json]"); shown || err != nil {
+			return h, err
 		}
 		var body []byte
 		if strings.TrimSpace(*title) != "" {
@@ -147,15 +149,18 @@ func (a *App) cmdCanvasWrite(ctx context.Context, api *apiHelper, subcmd string,
 		return raw, err
 
 	case "storyboard", "patch":
+		fs := flag.NewFlagSet("canvas "+subcmd, flag.ContinueOnError)
+		filePath := fs.String("file", "", "JSON payload file")
+		usageLine := fmt.Sprintf("sub2 canvas %s <canvas_id> --file <payload.json> [--json]", subcmd)
+		if hasLeadingHelpArg(args) {
+			return formatFlagHelp(fs, usageLine), nil
+		}
 		if len(args) < 1 || strings.TrimSpace(args[0]) == "" {
 			return nil, fmt.Errorf("usage: sub2 canvas %s <canvas_id> --file <payload.json>", subcmd)
 		}
 		canvasID := args[0]
-		fs := flag.NewFlagSet("canvas "+subcmd, flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
-		filePath := fs.String("file", "", "JSON payload file")
-		if err := fs.Parse(args[1:]); err != nil {
-			return nil, err
+		if h, shown, err := parseFlagSet(fs, args[1:], usageLine); shown || err != nil {
+			return h, err
 		}
 		if strings.TrimSpace(*filePath) == "" {
 			return nil, errors.New("--file <payload.json> is required")
@@ -176,18 +181,21 @@ func (a *App) cmdCanvasWrite(ctx context.Context, api *apiHelper, subcmd string,
 		return raw, err
 
 	case "bind":
-		if len(args) < 1 || strings.TrimSpace(args[0]) == "" {
-			return nil, errors.New("usage: sub2 canvas bind <canvas_id> --node <node_id> --request-id <req_id> --revision <N> [--graph-version <V>]")
-		}
-		canvasID := args[0]
 		fs := flag.NewFlagSet("canvas bind", flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
 		nodeID := fs.String("node", "", "Target canvas node ID")
 		reqID := fs.String("request-id", "", "Attempt request ID to bind")
 		revision := fs.Int64("revision", 0, "Expected canvas revision")
 		graphVersion := fs.Int("graph-version", 0, "Optional graph version")
-		if err := fs.Parse(args[1:]); err != nil {
-			return nil, err
+		usageLine := "sub2 canvas bind <canvas_id> --node <node_id> --request-id <req_id> --revision <N> [--graph-version <V>]"
+		if hasLeadingHelpArg(args) {
+			return formatFlagHelp(fs, usageLine), nil
+		}
+		if len(args) < 1 || strings.TrimSpace(args[0]) == "" {
+			return nil, errors.New("usage: " + usageLine)
+		}
+		canvasID := args[0]
+		if h, shown, err := parseFlagSet(fs, args[1:], usageLine); shown || err != nil {
+			return h, err
 		}
 		if strings.TrimSpace(*nodeID) == "" || strings.TrimSpace(*reqID) == "" || *revision <= 0 {
 			return nil, errors.New("--node, --request-id, and positive --revision are required")
@@ -208,15 +216,18 @@ func (a *App) cmdCanvasWrite(ctx context.Context, api *apiHelper, subcmd string,
 		return raw, err
 
 	case "delete":
+		fs := flag.NewFlagSet("canvas delete", flag.ContinueOnError)
+		revision := fs.Int64("revision", 0, "Expected canvas revision")
+		usageLine := "sub2 canvas delete <canvas_id> --revision <N> [--json]"
+		if hasLeadingHelpArg(args) {
+			return formatFlagHelp(fs, usageLine), nil
+		}
 		if len(args) < 1 || strings.TrimSpace(args[0]) == "" {
 			return nil, errors.New("usage: sub2 canvas delete <canvas_id> --revision <N>")
 		}
 		canvasID := args[0]
-		fs := flag.NewFlagSet("canvas delete", flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
-		revision := fs.Int64("revision", 0, "Expected canvas revision")
-		if err := fs.Parse(args[1:]); err != nil {
-			return nil, err
+		if h, shown, err := parseFlagSet(fs, args[1:], usageLine); shown || err != nil {
+			return h, err
 		}
 		if *revision <= 0 {
 			return nil, errors.New("positive --revision is required")
@@ -229,7 +240,7 @@ func (a *App) cmdCanvasWrite(ctx context.Context, api *apiHelper, subcmd string,
 		return raw, err
 
 	default:
-		return nil, fmt.Errorf("unknown canvas subcommand %q", subcmd)
+		return nil, fmt.Errorf("unknown canvas subcommand %q (run `sub2 canvas --help`)", subcmd)
 	}
 }
 
@@ -242,6 +253,9 @@ func (a *App) cmdImageWrite(ctx context.Context, api *apiHelper, subcmd string, 
 	case "generate":
 		return a.cmdImageSubmit(ctx, api, args, false)
 	case "cancel":
+		if hasAnyHelpArg(args) {
+			return helpOutput{text: "Usage:\n  sub2 image cancel <job_id> [--json]\n\nCancel an in-flight image job.\n"}, nil
+		}
 		if len(args) < 1 || strings.TrimSpace(args[0]) == "" {
 			return nil, errors.New("usage: sub2 image cancel <job_id>")
 		}
@@ -251,13 +265,16 @@ func (a *App) cmdImageWrite(ctx context.Context, api *apiHelper, subcmd string, 
 		})
 		return raw, err
 	default:
-		return nil, fmt.Errorf("unknown image subcommand %q", subcmd)
+		return nil, fmt.Errorf("unknown image subcommand %q (run `sub2 image --help`)", subcmd)
 	}
 }
 
 func (a *App) cmdImageSubmit(ctx context.Context, api *apiHelper, args []string, forceDryRun bool) (any, error) {
-	fs := flag.NewFlagSet("image generate", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	sub := "generate"
+	if forceDryRun {
+		sub = "quote"
+	}
+	fs := flag.NewFlagSet("image "+sub, flag.ContinueOnError)
 	filePath := fs.String("file", "", "Raw BatchImageSubmitRequest JSON file")
 	model := fs.String("model", "", "Image model ID")
 	prompt := fs.String("prompt", "", "Single-item image prompt")
@@ -267,12 +284,22 @@ func (a *App) cmdImageSubmit(ctx context.Context, api *apiHelper, args []string,
 	outputCount := fs.Int("count", 1, "Output count for single prompt (1-4)")
 	var refs stringListFlag
 	fs.Var(&refs, "ref", "Local reference image path (repeatable)")
-	dryRun := fs.Bool("dry-run", false, "Quote only without creating a job or debiting balance")
-	idempKey := fs.String("idempotency-key", "", "Explicit Idempotency-Key (auto-generated if omitted)")
-	wait := fs.Bool("wait", false, "Poll until job completes")
-	pollInterval := fs.Duration("poll-interval", 15*time.Second, "Polling interval when --wait is enabled")
-	if err := fs.Parse(args); err != nil {
-		return nil, err
+	var (
+		dryRun       = new(bool)
+		idempKey     = new(string)
+		wait         = new(bool)
+		pollInterval = new(time.Duration)
+	)
+	*pollInterval = 15 * time.Second
+	if !forceDryRun {
+		dryRun = fs.Bool("dry-run", false, "Quote only without creating a job or debiting balance")
+		idempKey = fs.String("idempotency-key", "", "Explicit Idempotency-Key (auto-generated if omitted)")
+		wait = fs.Bool("wait", false, "Poll until job completes")
+		pollInterval = fs.Duration("poll-interval", 15*time.Second, "Polling interval when --wait is enabled")
+	}
+	usageLine := fmt.Sprintf("sub2 image %s (--model ID --prompt TEXT [--size 1K|2K|4K] [--aspect-ratio RATIO] [--count N] [--ref IMAGE] | --file JSON)", sub)
+	if h, shown, err := parseFlagSet(fs, args, usageLine); shown || err != nil {
+		return h, err
 	}
 
 	isDryRun := forceDryRun || *dryRun
@@ -386,17 +413,16 @@ func encodeLocalImageReference(path string) (string, string, error) {
 func (a *App) cmdVideoWrite(ctx context.Context, api *apiHelper, subcmd string, args []string) (any, error) {
 	switch subcmd {
 	case "quote":
-		return a.cmdVideoSubmit(ctx, api, args, true)
+		return a.cmdVideoSubmit(ctx, api, subcmd, args, true)
 	case "generate", "create":
-		return a.cmdVideoSubmit(ctx, api, args, false)
+		return a.cmdVideoSubmit(ctx, api, subcmd, args, false)
 	default:
-		return nil, fmt.Errorf("unknown video subcommand %q", subcmd)
+		return nil, fmt.Errorf("unknown video subcommand %q (run `sub2 video --help`)", subcmd)
 	}
 }
 
-func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, args []string, forceDryRun bool) (any, error) {
-	fs := flag.NewFlagSet("video generate", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string, args []string, forceDryRun bool) (any, error) {
+	fs := flag.NewFlagSet("video "+subcmd, flag.ContinueOnError)
 	filePath := fs.String("file", "", "VideoStudio JSON payload file")
 	var first, last string
 	for name, dst := range map[string]*string{"first-frame": &first, "last-frame": &last} {
@@ -422,16 +448,31 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, args []string,
 	model := fs.String("model", "", "Video model ID")
 	prompt := fs.String("prompt", "", "Video prompt")
 	seconds := fs.Int("seconds", 0, "Optional target duration in seconds")
-	size := fs.String("size", "", "Optional output size / resolution")
-	requestID := fs.String("request-id", "", "Explicit lowercase UUID request_id (auto-generated if omitted)")
-	quoteID := fs.String("quote-id", "", "Explicit quote_id from prior quote (auto-fetched if omitted)")
-	idempKey := fs.String("idempotency-key", "", "Explicit Idempotency-Key (auto-generated if omitted)")
-	dryRun := fs.Bool("dry-run", false, "Quote only without creating a job or debiting balance")
-	wait := fs.Bool("wait", false, "Poll until video job completes")
-	outPath := fs.String("out", "", "When --wait succeeds, download video to this path")
-	pollInterval := fs.Duration("poll-interval", 15*time.Second, "Polling interval when --wait is enabled")
-	if err := fs.Parse(args); err != nil {
-		return nil, err
+	size := fs.String("size", "", "Optional output size or aspect ratio (WxH|RATIO, omit for model default)")
+	var audioFlag optionalBoolFlag
+	fs.Var(&audioFlag, "audio", "Optional audio toggle (--audio=true or --audio=false; omit to use model default)")
+	var (
+		requestID    = new(string)
+		quoteID      = new(string)
+		idempKey     = new(string)
+		dryRun       = new(bool)
+		wait         = new(bool)
+		outPath      = new(string)
+		pollInterval = new(time.Duration)
+	)
+	*pollInterval = 15 * time.Second
+	if !forceDryRun {
+		requestID = fs.String("request-id", "", "Explicit lowercase UUID request_id (auto-generated if omitted)")
+		quoteID = fs.String("quote-id", "", "Explicit quote_id from prior quote (auto-fetched if omitted)")
+		idempKey = fs.String("idempotency-key", "", "Explicit Idempotency-Key (auto-generated if omitted)")
+		dryRun = fs.Bool("dry-run", false, "Quote only without creating a job or debiting balance")
+		wait = fs.Bool("wait", false, "Poll until video job completes")
+		outPath = fs.String("out", "", "When --wait succeeds, download video to this path")
+		pollInterval = fs.Duration("poll-interval", 15*time.Second, "Polling interval when --wait is enabled")
+	}
+	usageLine := fmt.Sprintf("sub2 video %s (--model ID --prompt TEXT [--seconds N] [--size WxH|RATIO] [--audio=false] | --file JSON)", subcmd)
+	if h, shown, err := parseFlagSet(fs, args, usageLine); shown || err != nil {
+		return h, err
 	}
 
 	isDryRun := forceDryRun || *dryRun
@@ -476,6 +517,9 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, args []string,
 		if strings.TrimSpace(*size) != "" {
 			payload["size"] = strings.TrimSpace(*size)
 		}
+	}
+	if audioFlag.set {
+		payload["audio"] = audioFlag.value
 	}
 
 	if err := addVideoMedia(payload, first, last, refs); err != nil {

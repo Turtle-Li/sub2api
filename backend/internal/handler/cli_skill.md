@@ -3,9 +3,9 @@ name: sub2-creative
 description: 使用本机 sub2 CLI 登录创作工作台、动态拉取实时模型/价格/版本信息、智能选择渠道并按报价生成图片/视频/配音/声纹/配乐与成片剪辑。
 ---
 
-# Sub2 Creative CLI Agent Skill（v1.1 · 动态能力与自更新版）
+# Sub2 Creative CLI Agent Skill（v1.2 · 动态能力与自更新版）
 
-> **核心原则**：站点支持的模型、渠道、价格与额度会随后台配置动态变化。**永远不要凭旧记忆猜测可用模型或单价**，每次任务开始前以 `sub2 capabilities --json` 的实时返回为唯一真源。
+> **核心原则**：站点支持的模型、渠道、价格与额度会随后台配置动态变化。**永远不要凭旧记忆猜测可用模型或单价**，每次任务开始前以 `sub2 capabilities --json`（推荐配合 `--module <name> --compact` 控体积防截断）的实时返回为唯一真源。
 
 ## 1. 安装、更新与动态指南
 
@@ -18,31 +18,37 @@ description: 使用本机 sub2 CLI 登录创作工作台、动态拉取实时模
      ```powershell
      irm "<SUB2_BASE_URL>/cli/install.ps1" | iex
      ```
-2. **检查登录**：运行 `sub2 auth status --json`。若 `logged_in` 为 `false`，运行以下命令拉起浏览器让用户本人点击一次同意授权（若地址仍是占位符，先向用户确认可信站点地址）：
+2. **检查登录**：运行 `sub2 auth status --json`。若 `logged_in` 为 `false`（或 `access_valid: false` 且 `can_refresh: false`），运行以下命令拉起浏览器让用户本人点击一次同意授权（若 `can_refresh: true`，短效 access token 过期后 CLI 会自动刷新，无需重新 `sub2 login`；若地址仍是占位符，先向用户确认可信站点地址）：
    ```sh
    sub2 login --base-url "<SUB2_BASE_URL>"
    ```
 3. **动态拉取能力与版本检查**：
    ```sh
    sub2 capabilities --json
+   # 推荐按模块精简查询，显著缩小输出体积、避免长上下文截断：
+   sub2 capabilities --module video --compact --json
+   sub2 capabilities --module image --compact --json
+   sub2 capabilities --module audio_tts,voice_clone --compact --json
    sub2 me --json
    ```
+   - 任意命令均可加 `-h` / `--help` 自发现完整子命令与参数（如 `sub2 video --help`、`sub2 video quote --help`）。
    - 若返回 `cli_release.update_available: true`（或 stderr 提示有新版），提醒用户可运行 `sub2 update` 原地升级；若 `cli_release.update_required: true`，请先执行 `sub2 update` 再继续。
    - 若需要同步最新使用说明或发现 `skill.version` 变化，执行 `sub2 guide` 直接从服务端拉取最新指南（`sub2 guide --out ./SKILL.md` 可保存本地）。
 
 ## 2. 多渠道智能选型与透明报价规范
 
-`sub2 capabilities --json` 会实时返回每个模块（`image` / `video` / `audio_tts` / `voice_clone` / `bgm` / `canvas`）的：
+`sub2 capabilities --json`（支持 `--module <image|video|audio_tts|voice_clone|bgm|canvas>` 与 `--compact`）会实时返回每个模块的：
 - `default_model`（站点动态推荐的当前可用默认模型）
 - 每个模型的 `label`、`provider`、`recommended`、`tags`、`best_for`、`delegable`
 - 本站真实实时售价：`site_prices`（图像各分辨率）、`video_quotes` / `video_size_quotes` / `reference_video_size_quotes`（视频按规格与时长，含参考视频价）、`unit_price` + `price_unit`（TTS 每万字 / 声纹克隆每次 / BGM 每首）及 `currency`
+- `audio_tts.system_voices`（内置音色列表）与 `voice_clone` 的 `max_voices` / `used_voices` / `remaining_voices`
 
 面对多渠道选择时，按以下 **三层决策策略** 服务用户（不要把一长串冷冰冰的模型 ID 直接甩给用户）：
 
 1. **第 1 层 · 用户明确指定渠道/模型**（如「用 Seedance 2.5」「用 GPT Image 2.6 画海报」「用 Muse」「用 H3」）：
    - 直接命中对应可用模型 → 用精确参数执行 `quote` → 展示实际费用与余额要求，用户确认后下单。
 2. **第 2 层 · 常规单次任务且未指定渠道**（如「画张配图」「配一段中文旁白」「配一首国风 BGM」）：
-   - 结合任务特征、`default_model`、`recommended`、`tags`、`best_for` 与真实售价自动选出最合适的一档（例：含中文文字/海报排版选 GPT Image 2.6；常规高性价比配图选 `default_model`；中文旁白/克隆声纹选 `qwen-audio-3.1-tts-plus`；英文低成本旁白选 Gemini Flash TTS；常规短视频选 `default_model`）。
+   - 结合任务特征、`default_model`、`recommended`、`tags`、`best_for` 与真实售价自动选出最合适的一档（例：含中文文字/海报排版选 GPT Image 2.6 Flare；常规高性价比配图选 `default_model`；中文旁白/克隆声纹选 `qwen-audio-3.1-tts-plus`；英文低成本旁白选 Gemini Flash TTS；常规短视频选 `default_model`）。
    - 执行 `quote` 后，用一句清晰的话说明：**选用模型 + 理由 + 实时报价 + 如需切换其他档位可告知**，用户确认后执行。
 3. **第 3 层 · 高价、批量或多渠道价格/画质差异大的任务**（如 10 秒以上/多参考视频、批量生图、多镜头成片）：
    - 严禁替用户默默拍板。先根据 `capabilities` 中的实时售价整理 **2–3 档对比方案**（如「高性价比档 / 均衡推荐档 / 旗舰高画质档」，写清渠道、特点标签、实时单价与预估总价），让用户一眼选定后再精准 `quote` 并执行。
@@ -51,13 +57,15 @@ description: 使用本机 sub2 CLI 登录创作工作台、动态拉取实时模
 
 - **严禁**读取、打印、上传或泄露 `~/.config/sub2/credentials.json` 或任何 `s2cli_at_*` / `s2cli_rt_*` 令牌。
 - **严禁**向 COS 或任何外部签名 URL 转发 Bearer / Authorization 头；下载素材一律用 `sub2 ... download` 命令。
-- **资金规则**（以 `funding_policy` 为准）：仅 `llm` 和 `image` 支持赠金；`video`、`audio_tts`、`audio_bgm`、`voice_enroll` 强制使用**永久余额**（`permanent_balance_only`）。
-- **先报价后扣费**：任何付费生成前必须用相同参数跑 `quote`（或 `--dry-run`），向用户确认费用后再提交。
+- **资金规则**（以 `funding_policy` 为准）：仅 `llm` 和 `image` 支持赠金；`video`、`audio_tts`、`audio_bgm`、`voice_enroll` 强制使用**永久余额**（`permanent_balance_only`），`sub2 me --json` 返回 `permanent_balance`、`bonus_balance` 与 `currency`。
+- **先报价后扣费**：任何付费生成前必须用相同参数跑 `quote`（或 `--dry-run`），向用户确认费用后再提交（`/quote` 接口零扣费且不消耗付费限流桶，可自由比价）。
 - **防重复扣费**：遇到 `retry_policy: "poll_only"` 或提交后网络超时/结果不明，**严禁**更换 `Idempotency-Key` 或 `request_id` 重提；只保留原 ID 查询或让用户核对。
 
 ## 4. 常用命令速查
 
 ### 生图与生视频
+
+> **画幅注意事项**：不同视频模型支持的 `sizes` 各不相同（例如 MiniMax H3 为 `1344x768` 等、Muse 为 `16:9` 等、Seedance 2.5 支持多种 `WxH`）。**请先通过 `sub2 capabilities --module video --compact --json` 查看目标模型的 `sizes` 再传 `--size`**，或直接省略 `--size` 由服务端自动选用该模型默认横屏规格。
 
 ```sh
 sub2 image quote --model "$image_model" --prompt "$prompt" --size 1K --json
@@ -67,30 +75,39 @@ sub2 image items "$image_job" --json
 sub2 image download "$image_job" --item "$custom_id" --out ./shot.png --json
 sub2 image cancel "$image_job" --json
 
-sub2 video quote --model "$video_model" --prompt "$prompt" --seconds 5 --size 1280x720 --json
-sub2 video generate --model "$video_model" --prompt "$prompt" --seconds 5 --size 1280x720 --wait --out ./clip.mp4 --json
+# 省略 --size 使用默认横屏规格，或按 capabilities 中该模型的 sizes 传入 --size <WxH|RATIO>
+sub2 video quote --model "$video_model" --prompt "$prompt" --seconds 5 --json
+sub2 video generate --model "$video_model" --prompt "$prompt" --seconds 5 --wait --out ./clip.mp4 --json
+# 无对白镜头若渠道支持音频开关，可显式传 --audio=false 关闭视频自带声音
+sub2 video quote --model "$video_model" --prompt "$prompt" --seconds 5 --audio=false --json
 sub2 video jobs --json
 sub2 video get "$video_job" --json
 sub2 video poster "$video_job" --out ./poster.jpg --json
 sub2 video download "$video_job" --out ./clip.mp4 --json
 ```
 
-Seedance 2.5（`seedance-2.5` / `seedance-2.5-portrait`）支持 5–30 整秒、首尾帧（`--first-frame` / `--last-frame`）及多参考素材（`--ref-image` / `--ref-audio` / `--ref-video`，可传本地文件或公网 URL，含参考视频时价格不同，务必带完整素材 `quote` 并传 `--quote-id <pricing_revision>`）。
+Seedance 2.5（`seedance-2.5` / `seedance-2.5-portrait`）支持 5–30 整秒、首尾帧（`--first-frame` / `--last-frame`）及参考素材（`--ref-image` / `--ref-audio` / `--ref-video`，可传本地文件或公网 URL，含参考视频时价格不同，务必带完整素材 `quote` 并传 `--quote-id <pricing_revision>`）。
 
 ### AI 配音与自定义声纹
 
-先检查 `capabilities.modules.voice_clone` 的 `max_voices` / `remaining_voices`（Lv.0 标准会员默认额度为 0，Lv.1–Lv.6 分别为 1–6 或按管理员配置）。仅在用户确认拥有声音样本授权后克隆。首次 `tts generate` 务必传 `--out` 保存文件（幂等重放不重传音频字节）。
+先用 `sub2 tts voices --json` 查看系统内置音色（如 `Cherry`、`Ethan`、`alloy` 等）及已有自定义声纹，并检查 `capabilities --module voice_clone --json` 中的 `max_voices` / `used_voices` / `remaining_voices`（Lv.0 标准会员默认额度为 0，Lv.1–Lv.6 分别为 1–6 或按管理员配置）。仅在用户确认拥有声音样本授权后克隆。
+
+- **TTS 字符计费提醒**：
+  - 千问 3.1 TTS（`qwen-audio-3.1-tts-plus` 等 DashScope Qwen 模型）：**每个汉字按 2 字符计费**（`qwen_han2_no_ssml`）。
+  - Gemini / 通用 TTS：按 Unicode 字符计 1 字符（`unicode_rune`）。
+- 首次 `tts generate` 务必传 `--out` 保存文件（幂等重放不重传音频字节）。
 
 ```sh
+sub2 tts voices --json
+sub2 tts quote --model "$tts_model" --voice "$voice_id" --text "$text" --json
+sub2 tts generate --model "$tts_model" --voice "$voice_id" --text "$text" --out ./narration.wav --json
+
 sub2 voice quote --model "$voice_model" --json
 sub2 voice clone --model "$voice_model" --file ./sample.wav --name "旁白" --language zh --json
 sub2 voice list --json
 sub2 voice get "$voice_id" --json
 sub2 voice update "$voice_id" --name "中文旁白" --json
 sub2 voice delete "$voice_id" --json
-
-sub2 tts quote --model "$tts_model" --voice "$voice_id" --text "$text" --json
-sub2 tts generate --model "$tts_model" --voice "$voice_id" --text "$text" --out ./narration.wav --json
 ```
 
 ### AI 配乐、画布编排与成片剪辑
@@ -119,6 +136,6 @@ sub2 canvas export-download "$canvas_id" "$export_id" --out ./finished.mp4 --jso
 ```
 
 **多镜头成片音画规范**：
-1. 每个镜头 Prompt 显式注明「仅自然环境声与台词，不要背景音乐（no background music）」，无对白镜头若渠道支持 `audio` 开关默认传 `audio: false`。
+1. 每个镜头 Prompt 显式注明「仅自然环境声与台词，不要背景音乐（no background music）」，无对白镜头若渠道支持 `audio` 开关默认传 `--audio=false`。
 2. 画外音按镜头逐镜合成 TTS 并绑定到对应镜头。
 3. 全片统一挂载一首纯音乐 BGM（默认 `0:00` 自然起播、结尾 `2.0s` 渐弱，并自动静音镜头原声以避免音轨叠撞，不影响独立 TTS；可用 `--video-volume 0.25` 保留轻微环境声或 `--keep-video-audio` 保留原声；`--climax-shot` 为 `assembly.clips` 的 0 基索引，不可与 `--bgm-start-offset-ms` 同用）。

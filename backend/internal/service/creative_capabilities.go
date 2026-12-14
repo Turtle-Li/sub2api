@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -22,6 +23,7 @@ type CreativeCapabilityModel struct {
 	Currency                            string                               `json:"currency,omitempty"`
 	PriceUnit                           string                               `json:"price_unit,omitempty"`
 	UnitPrice                           *float64                             `json:"unit_price,omitempty"`
+	CharCountingRule                    string                               `json:"char_counting_rule,omitempty"`
 	SitePrices                          map[string]BatchImageModelPriceRange `json:"site_prices,omitempty"`
 	VideoQuotes                         map[int]float64                      `json:"video_quotes,omitempty"`
 	VideoSizeQuotes                     map[string]map[int]float64           `json:"video_size_quotes,omitempty"`
@@ -31,19 +33,19 @@ type CreativeCapabilityModel struct {
 	MaxSeconds                          int                                  `json:"max_seconds,omitempty"`
 	DefaultSeconds                      int                                  `json:"default_seconds,omitempty"`
 	DurationMode                        VideoStudioDurationMode              `json:"duration_mode,omitempty"`
-	SupportsFrames                      bool                                 `json:"supports_frames"`
+	SupportsFrames                      bool                                 `json:"supports_frames,omitempty"`
 	SupportsCombinedFramesAndReferences bool                                 `json:"supports_combined_frames_and_references,omitempty"`
 	MaxReferenceImages                  int                                  `json:"max_reference_images,omitempty"`
 	MaxReferenceAudios                  int                                  `json:"max_reference_audios,omitempty"`
 	MaxReferenceVideos                  int                                  `json:"max_reference_videos,omitempty"`
 	MaxPromptChars                      int                                  `json:"max_prompt_chars,omitempty"`
-	SupportsSeed                        bool                                 `json:"supports_seed"`
+	SupportsSeed                        bool                                 `json:"supports_seed,omitempty"`
 	ReferenceKinds                      []string                             `json:"reference_kinds,omitempty"`
 	BillingStrategy                     string                               `json:"billing_strategy,omitempty"`
 	ID                                  string                               `json:"id"`
-	Sizes                               []string                             `json:"sizes"`
-	MaxReferences                       int                                  `json:"max_references"`
-	OfficialPrices                      map[string]MediaStudioOfficialPrice  `json:"official_prices"`
+	Sizes                               []string                             `json:"sizes,omitempty"`
+	MaxReferences                       int                                  `json:"max_references,omitempty"`
+	OfficialPrices                      map[string]MediaStudioOfficialPrice  `json:"official_prices,omitempty"`
 	Delegable                           bool                                 `json:"delegable"`
 }
 type creativeMediaModule struct {
@@ -54,6 +56,44 @@ type creativeMediaModule struct {
 	DefaultModel string                    `json:"default_model,omitempty"`
 	Models       []CreativeCapabilityModel `json:"models"`
 }
+
+type CapabilityQueryOptions struct {
+	Modules []string
+	Compact bool
+}
+
+var supportedCapabilityModules = []string{"image", "video", "audio_tts", "voice_clone", "bgm", "canvas"}
+
+// NormalizeCapabilityModules parses a comma-separated module filter query into canonical module names.
+func NormalizeCapabilityModules(raw string) ([]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	out := make([]string, 0, 6)
+	seen := make(map[string]struct{}, 6)
+	for _, part := range strings.Split(trimmed, ",") {
+		tok := strings.ToLower(strings.TrimSpace(part))
+		if tok == "" {
+			continue
+		}
+		switch tok {
+		case "tts":
+			tok = "audio_tts"
+		case "voice":
+			tok = "voice_clone"
+		}
+		if !slices.Contains(supportedCapabilityModules, tok) {
+			return nil, fmt.Errorf("unknown capability module %q (supported: %s)", part, strings.Join(supportedCapabilityModules, ", "))
+		}
+		if _, dup := seen[tok]; !dup {
+			seen[tok] = struct{}{}
+			out = append(out, tok)
+		}
+	}
+	return out, nil
+}
+
 type CreativeCapabilityService struct {
 	settings   *SettingService
 	images     *BatchImagePublicService
@@ -62,59 +102,154 @@ type CreativeCapabilityService struct {
 	cfg        *config.Config
 	membership MembershipStore
 	bgm        *AudioStudioService
+	voices     VoiceEnrollmentStore
 }
 
 func NewCreativeCapabilityService(settings *SettingService, images *BatchImagePublicService, video *OpenAIGatewayService, keys *APIKeyService, cfg *config.Config, membership MembershipStore) *CreativeCapabilityService {
 	return &CreativeCapabilityService{settings: settings, images: images, video: video, keys: keys, cfg: cfg, membership: membership}
 }
+
+func (s *CreativeCapabilityService) SetVoiceStore(store VoiceEnrollmentStore) {
+	if s != nil && store != nil {
+		s.voices = store
+	}
+}
+
 func (s *CreativeCapabilityService) ForUser(ctx context.Context, u *User) (map[string]any, error) {
-	policy, err := s.settings.MediaCatalogueDisplay(ctx)
-	if err != nil {
-		return nil, err
+	return s.ForUserWithOptions(ctx, u, CapabilityQueryOptions{})
+}
+
+func (s *CreativeCapabilityService) ForUserWithOptions(ctx context.Context, u *User, opts CapabilityQueryOptions) (map[string]any, error) {
+	want := func(name string) bool {
+		return len(opts.Modules) == 0 || slices.Contains(opts.Modules, name)
 	}
-	image, err := s.imageCapabilities(ctx, u, policy.Models)
-	if err != nil {
-		return nil, err
-	}
-	video, err := s.videoCapabilities(ctx, u, policy.Models)
-	if err != nil {
-		return nil, err
+	var policy MediaStudioPolicySnapshot
+	if want("image") || want("video") || want("audio_tts") || want("voice_clone") {
+		var err error
+		policy, err = s.settings.MediaCatalogueDisplay(ctx)
+		if err != nil {
+			return nil, err
+		}
 	}
 	g := s.cfg.Gateway
-	audio, voice, err := s.audioCapabilities(ctx, u, policy.Models)
-	if err != nil {
-		return nil, err
+	modules := map[string]any{}
+	if want("image") {
+		image, err := s.imageCapabilities(ctx, u, policy.Models)
+		if err != nil {
+			return nil, err
+		}
+		modules["image"] = image
 	}
-	bgm := s.bgm.BGMModelsForUser(ctx, u.ID)
-	return map[string]any{
+	if want("video") {
+		video, err := s.videoCapabilities(ctx, u, policy.Models)
+		if err != nil {
+			return nil, err
+		}
+		if opts.Compact {
+			compactVideoCapabilityModule(&video)
+		}
+		modules["video"] = video
+	}
+	if want("audio_tts") || want("voice_clone") {
+		audio, voice, err := s.audioCapabilities(ctx, u, policy.Models)
+		if err != nil {
+			return nil, err
+		}
+		if want("audio_tts") {
+			modules["audio_tts"] = audio
+		}
+		if want("voice_clone") {
+			modules["voice_clone"] = voice
+		}
+	}
+	if want("bgm") {
+		bgm := s.bgm.BGMModelsForUser(ctx, u.ID)
+		for i := range bgm {
+			enrichBGMModelGuide(&bgm[i])
+		}
+		modules["bgm"] = map[string]any{
+			"enabled":          g.CreativeCanvasEnabled && len(bgm) > 0,
+			"delegable":        g.CreativeCanvasEnabled && len(bgm) > 0,
+			"read_only_in_cli": false,
+			"default_model":    selectDefaultBGMModel(bgm),
+			"models":           bgm,
+			"operations":       []string{"catalog", "quote", "generate", "get", "download"},
+		}
+	}
+	if want("canvas") {
+		modules["canvas"] = map[string]any{
+			"enabled":          g.CreativeCanvasEnabled,
+			"read_only_in_cli": false,
+			"graph_version":    CanvasAudioVersion,
+			"operations": []string{
+				"list", "get", "create", "update", "duplicate", "storyboard", "director_patch", "bind", "delete",
+				"audio_assets_list", "audio_assets_get", "audio_assets_upload", "audio_assets_delete", "audio_presets_download",
+				"overlays_list", "overlays_upload", "overlays_delete",
+				"export_capabilities", "exports_create", "exports_list", "exports_get", "exports_download",
+			},
+			"node_kinds":           []string{"image", "video", "video-draft", "note", "group"},
+			"director_enabled":     g.CreativeCanvasEnabled && g.PlaygroundEnabled,
+			"export_enabled":       g.CreativeCanvasEnabled && g.CanvasExport.Enabled,
+			"export_renderer_mode": canvasExportRendererMode(g.CanvasExport),
+			"preset_bgm_ids":       builtinPresetBGMIDs(),
+		}
+	}
+	out := map[string]any{
 		"version": "v1", "generated_at": time.Now().UTC(),
 		"funding_policy": map[string][]string{
 			"bonus_balance_allowed":  {"llm", "image"},
 			"permanent_balance_only": {"video", "audio_tts", "audio_bgm", "voice_enroll"},
 		},
-		"modules": map[string]any{
-			"image": image, "video": video,
-			"audio_tts":   audio,
-			"bgm":         map[string]any{"enabled": g.CreativeCanvasEnabled && len(bgm) > 0, "delegable": g.CreativeCanvasEnabled && len(bgm) > 0, "read_only_in_cli": false, "default_model": selectDefaultBGMModel(bgm), "models": bgm, "operations": []string{"catalog", "quote", "generate", "get", "download"}},
-			"voice_clone": voice,
-			"canvas": map[string]any{
-				"enabled":          g.CreativeCanvasEnabled,
-				"read_only_in_cli": false,
-				"graph_version":    CanvasAudioVersion,
-				"operations": []string{
-					"list", "get", "create", "update", "duplicate", "storyboard", "director_patch", "bind", "delete",
-					"audio_assets_list", "audio_assets_get", "audio_assets_upload", "audio_assets_delete", "audio_presets_download",
-					"overlays_list", "overlays_upload", "overlays_delete",
-					"export_capabilities", "exports_create", "exports_list", "exports_get", "exports_download",
-				},
-				"node_kinds":           []string{"image", "video", "video-draft", "note", "group"},
-				"director_enabled":     g.CreativeCanvasEnabled && g.PlaygroundEnabled,
-				"export_enabled":       g.CreativeCanvasEnabled && g.CanvasExport.Enabled,
-				"export_renderer_mode": canvasExportRendererMode(g.CanvasExport),
-				"preset_bgm_ids":       builtinPresetBGMIDs(),
-			},
-		},
-	}, nil
+		"modules": modules,
+	}
+	if opts.Compact {
+		out["detail"] = "compact"
+	}
+	return out, nil
+}
+
+func compactVideoCapabilityModule(mod *creativeMediaModule) {
+	if mod == nil {
+		return
+	}
+	for i := range mod.Models {
+		m := &mod.Models[i]
+		m.VideoQuotes = compactDurationQuotes(m.VideoQuotes, m.MinSeconds, m.DefaultSeconds, m.MaxSeconds)
+		if len(m.VideoSizeQuotes) > 0 {
+			compacted := make(map[string]map[int]float64, len(m.VideoSizeQuotes))
+			for sz, q := range m.VideoSizeQuotes {
+				compacted[sz] = compactDurationQuotes(q, m.MinSeconds, m.DefaultSeconds, m.MaxSeconds)
+			}
+			m.VideoSizeQuotes = compacted
+		}
+		if len(m.ReferenceVideoSizeQuotes) > 0 {
+			compacted := make(map[string]map[int]float64, len(m.ReferenceVideoSizeQuotes))
+			for sz, q := range m.ReferenceVideoSizeQuotes {
+				compacted[sz] = compactDurationQuotes(q, m.MinSeconds, m.DefaultSeconds, m.MaxSeconds)
+			}
+			m.ReferenceVideoSizeQuotes = compacted
+		}
+	}
+}
+
+func compactDurationQuotes(quotes map[int]float64, minSec, defaultSec, maxSec int) map[int]float64 {
+	if len(quotes) <= 5 {
+		return quotes
+	}
+	anchors := []int{minSec, defaultSec, 5, 10, 15, maxSec}
+	out := make(map[int]float64, len(anchors))
+	for _, sec := range anchors {
+		if sec <= 0 {
+			continue
+		}
+		if price, ok := quotes[sec]; ok {
+			out[sec] = price
+		}
+	}
+	if len(out) == 0 {
+		return quotes
+	}
+	return out
 }
 func (s *CreativeCapabilityService) imageCapabilities(ctx context.Context, u *User, policy MediaStudioPolicy) (creativeMediaModule, error) {
 	out := creativeMediaModule{Models: []CreativeCapabilityModel{}, Operations: []string{"list", "get", "items", "download", "quote", "create", "cancel"}}

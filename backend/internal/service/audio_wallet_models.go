@@ -9,6 +9,11 @@ import (
 	"time"
 )
 
+// DefaultAudioTTSPricePerMillionChars returns the fallback USD/1M-chars TTS rate used by BillingService.
+func DefaultAudioTTSPricePerMillionChars() float64 {
+	return defaultAudioTTSPricePerMillionChars
+}
+
 // IsAudioWalletTTSModel identifies batch speech synthesis; realtime and
 // transcription have different metering units and cannot use this wallet.
 func IsAudioWalletTTSModel(model string) bool {
@@ -96,19 +101,52 @@ func (s *OpenAIGatewayService) AudioCharQuote(ctx context.Context, user *User, g
 	if cost == nil {
 		return 0, "", ErrAudioWalletUnavailable
 	}
-	return cost.ActualCost, s.billingService.SettlementCurrency(), nil
+	return math.Round(cost.ActualCost*1e6) / 1e6, s.billingService.SettlementCurrency(), nil
 }
 func (s *CreativeCapabilityService) audioCapabilities(ctx context.Context, u *User, policy MediaStudioPolicy) (map[string]any, map[string]any, error) {
 	w, err := s.settings.AudioStudioWalletConfig(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	audio := map[string]any{"enabled": false, "delegable": false, "read_only_in_cli": false, "operations": []string{"quote", "create"}, "models": []CreativeCapabilityModel{}}
+	audio := map[string]any{
+		"enabled":          false,
+		"delegable":        false,
+		"read_only_in_cli": false,
+		"operations":       []string{"voices", "quote", "create"},
+		"system_voices":    AudioStudioSystemVoices(),
+		"char_counting_rules": map[string]string{
+			"qwen_han2_no_ssml": "千问 3.1 等 DashScope Qwen TTS 按汉字计 2 字符（不含 SSML 标签）",
+			"unicode_rune":      "Gemini / 通用 TTS 按 Unicode 字符计 1 字符",
+		},
+		"models": []CreativeCapabilityModel{},
+	}
 	limit, err := s.MaxCustomVoices(ctx, u.ID, w)
 	if err != nil {
 		return nil, nil, err
 	}
-	voice := map[string]any{"enabled": false, "delegable": false, "read_only_in_cli": false, "operations": []string{"list", "get", "quote", "enroll", "update", "delete"}, "max_voices_per_user": limit, "enrollment_price": w.VoiceEnrollmentPrice, "enrollment_currency": w.VoiceEnrollmentCurrency, "models": []CreativeCapabilityModel{}}
+	used := 0
+	if s.voices != nil && u != nil && u.ID > 0 {
+		if cnt, _, countErr := s.voices.VoiceCounts(ctx, u.ID, nil); countErr == nil {
+			used = cnt
+		}
+	}
+	remaining := limit - used
+	if remaining < 0 {
+		remaining = 0
+	}
+	voice := map[string]any{
+		"enabled":             false,
+		"delegable":           false,
+		"read_only_in_cli":    false,
+		"operations":          []string{"list", "get", "quote", "enroll", "update", "delete"},
+		"max_voices_per_user": limit,
+		"max_voices":          limit,
+		"used_voices":         used,
+		"remaining_voices":    remaining,
+		"enrollment_price":    w.VoiceEnrollmentPrice,
+		"enrollment_currency": w.VoiceEnrollmentCurrency,
+		"models":              []CreativeCapabilityModel{},
+	}
 	if w.GroupID == 0 {
 		return audio, voice, nil
 	}
@@ -139,15 +177,22 @@ func (s *CreativeCapabilityService) audioCapabilities(ctx context.Context, u *Us
 			module["enabled"] = true
 			module["delegable"] = bound
 			entry := CreativeCapabilityModel{
-				ID:             strings.TrimSpace(m),
-				Provider:       matched[0].Platform,
-				OfficialPrices: p.OfficialPrices,
-				Delegable:      bound,
+				ID:        strings.TrimSpace(m),
+				Provider:  matched[0].Platform,
+				Delegable: bound,
+			}
+			if len(p.OfficialPrices) > 0 {
+				entry.OfficialPrices = p.OfficialPrices
 			}
 			if kind == MediaStudioAudio {
 				upstream := matched[0].GetMappedModel(entry.ID)
 				if strings.TrimSpace(upstream) == "" {
 					upstream = entry.ID
+				}
+				if IsDashScopeTTSAccount(matched[0], upstream) {
+					entry.CharCountingRule = "qwen_han2_no_ssml"
+				} else {
+					entry.CharCountingRule = "unicode_rune"
 				}
 				mapping, _ := s.video.ResolveChannelMappingAndRestrict(ctx, &g.ID, entry.ID)
 				if cost, currency, qErr := s.video.AudioCharQuote(ctx, u, g, matched[0], entry.ID, upstream, mapping, 10000); qErr == nil {
@@ -178,4 +223,80 @@ func (s *CreativeCapabilityService) audioCapabilities(ctx context.Context, u *Us
 		}
 	}
 	return audio, voice, nil
+}
+
+// WalletAudioStudioTTSModels returns the user's audio-wallet TTS models priced with
+// the exact same AudioCharQuote pipeline used by /cli/v1/capabilities and /audio/tts/quote.
+func (s *CreativeCapabilityService) WalletAudioStudioTTSModels(ctx context.Context, u *User) ([]AudioStudioModel, error) {
+	if s == nil || s.settings == nil || s.video == nil || s.keys == nil || u == nil {
+		return nil, nil
+	}
+	w, err := s.settings.AudioStudioWalletConfig(ctx)
+	if err != nil || w.GroupID == 0 {
+		return nil, err
+	}
+	policy, err := s.settings.MediaCatalogueDisplay(ctx)
+	if err != nil {
+		return nil, err
+	}
+	g, pool, err := s.video.AudioWalletPool(ctx, s.keys, w)
+	if errors.Is(err, ErrAudioWalletConfig) || errors.Is(err, ErrGroupNotFound) || errors.Is(err, ErrAudioWalletUnavailable) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !u.CanBindGroup(g.ID, g.IsExclusive) {
+		return nil, nil
+	}
+	ids := []string{}
+	for _, a := range pool {
+		ids = append(ids, audioWalletModelIDs(g, a)...)
+	}
+	slices.Sort(ids)
+	out := make([]AudioStudioModel, 0, len(ids))
+	for _, m := range slices.Compact(ids) {
+		if policy.Models.Model(MediaStudioAudio, m).Disabled {
+			continue
+		}
+		matched := s.video.AudioModelPool(ctx, g, pool, m, MediaStudioAudio)
+		if len(matched) == 0 {
+			continue
+		}
+		id := strings.TrimSpace(m)
+		upstream := matched[0].GetMappedModel(id)
+		if strings.TrimSpace(upstream) == "" {
+			upstream = id
+		}
+		mapping, _ := s.video.ResolveChannelMappingAndRestrict(ctx, &g.ID, id)
+		price1M, currency, qErr := s.video.AudioCharQuote(ctx, u, g, matched[0], id, upstream, mapping, 1_000_000)
+		if qErr != nil {
+			price1M = 0
+		}
+		provider := AudioStudioTTSProvider(id, matched[0].Platform)
+		charMode := "unicode_rune"
+		if IsDashScopeTTSAccount(matched[0], upstream) {
+			charMode = "qwen_han2"
+		}
+		entry := AudioStudioModel{
+			ID:                id,
+			Name:              id,
+			Provider:          provider,
+			GroupID:           g.ID,
+			GroupName:         g.Name,
+			Platform:          g.Platform,
+			PricePer1MChars:   math.Round(price1M*1e6) / 1e6,
+			Currency:          currency,
+			SupportsSpeed:     provider != "gemini",
+			SupportsCustomVce: provider == "qwen" || provider == "grok",
+			CharWeightMode:    charMode,
+		}
+		if entry.PricePer1MChars > 0 {
+			per10k := math.Round((entry.PricePer1MChars/100.0)*1e6) / 1e6
+			entry.UnitPrice = &per10k
+			entry.PriceUnit = "per_10k_chars"
+		}
+		out = append(out, entry)
+	}
+	return out, nil
 }

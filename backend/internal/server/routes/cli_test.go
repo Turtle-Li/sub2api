@@ -76,6 +76,8 @@ func TestCLIReadRouteScopeMatrix(t *testing.T) {
 	r.ServeHTTP(w, req)
 	require.Equal(t, 200, w.Code)
 	require.Contains(t, w.Body.String(), "cli-test")
+	require.Contains(t, w.Body.String(), `"currency":"CNY"`)
+	require.Contains(t, w.Body.String(), `"permanent_balance":`)
 	require.NotContains(t, w.Body.String(), "private@example.org")
 	require.Equal(t, "private, no-store", w.Header().Get("Cache-Control"))
 }

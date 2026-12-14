@@ -52,10 +52,54 @@ func TestEnrichCapabilityModelGuideAndDefaultSelection(t *testing.T) {
 	t.Run("bgm default prefers priority available model", func(t *testing.T) {
 		models := []AudioStudioModel{
 			{ID: "suno-v5"},
-			{ID: "suno-v6"},
+			{ID: "suno-v6", PricePerRequest: 0.42},
+			{ID: "suno-v6-mini", PricePerRequest: 0.21},
 		}
 		require.Equal(t, "suno-v6", selectDefaultBGMModel(models))
 		require.Equal(t, "suno-v5", selectDefaultBGMModel(models[:1]))
 		require.Equal(t, "", selectDefaultBGMModel(nil))
+
+		enrichBGMModelGuide(&models[1])
+		enrichBGMModelGuide(&models[2])
+		require.Equal(t, "Suno V6", models[1].Label)
+		require.True(t, models[1].Recommended)
+		require.NotEmpty(t, models[1].Tags)
+		require.NotEmpty(t, models[1].BestFor)
+		require.NotNil(t, models[1].UnitPrice)
+		require.Equal(t, 0.42, *models[1].UnitPrice)
+		require.Equal(t, "per_track", models[1].PriceUnit)
+		require.Equal(t, "Suno V6 Mini", models[2].Label)
+		require.False(t, models[2].Recommended)
+	})
+
+	t.Run("seedance naming and differentiated model family guides", func(t *testing.T) {
+		cc := CreativeCapabilityModel{ID: CCVideoModel}
+		ccPortrait := CreativeCapabilityModel{ID: CCVideoPortraitModel}
+		enrichCapabilityModelGuide(MediaStudioVideo, &cc)
+		enrichCapabilityModelGuide(MediaStudioVideo, &ccPortrait)
+		require.Equal(t, "Seedance 2.5", cc.Label)
+		require.NotContains(t, cc.Label, "满血")
+		require.NotContains(t, cc.Tags, "旗舰多参考")
+		require.Equal(t, []string{"音画同步", "5-30秒", "旗舰画质"}, cc.Tags)
+		require.Equal(t, "Seedance 2.5 真人版", ccPortrait.Label)
+
+		g25 := CreativeCapabilityModel{ID: "gemini-2.5-flash-image"}
+		g31 := CreativeCapabilityModel{ID: "gemini-3.1-flash-image"}
+		g31Lite := CreativeCapabilityModel{ID: "gemini-3.1-flash-lite-image"}
+		gptFlare := CreativeCapabilityModel{ID: "gpt-image-2.6-flare"}
+		gptSunburst := CreativeCapabilityModel{ID: "gpt-image-2.6-sunburst"}
+		hunyuan := CreativeCapabilityModel{ID: "cn:hunyuan-image-alpha"}
+		for _, m := range []*CreativeCapabilityModel{&g25, &g31, &g31Lite, &gptFlare, &gptSunburst, &hunyuan} {
+			enrichCapabilityModelGuide(MediaStudioImage, m)
+			require.NotEmpty(t, m.Label, m.ID)
+			require.NotEmpty(t, m.Tags, m.ID)
+			require.NotEmpty(t, m.BestFor, m.ID)
+		}
+		require.True(t, g25.Recommended)
+		require.False(t, g31.Recommended)
+		require.False(t, g31Lite.Recommended)
+		require.True(t, gptFlare.Recommended)
+		require.False(t, gptSunburst.Recommended)
+		require.Equal(t, "混元图像", hunyuan.Label)
 	})
 }

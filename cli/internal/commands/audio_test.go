@@ -81,7 +81,7 @@ func TestTTSAndVoiceCommands(t *testing.T) {
 		return app.Execute(context.Background(), args), out.String()
 	}
 
-	if code, out := run("tts", "quote", "--model", "qwen3-tts-flash", "--text", "你好世界", "--json"); code != 0 || !strings.Contains(out, `"qwen_han2_no_ssml"`) {
+	if code, out := run("tts", "quote", "--model", "qwen3-tts-flash", "--voice", "Cherry", "--text", "你好世界", "--json"); code != 0 || !strings.Contains(out, `"qwen_han2_no_ssml"`) {
 		t.Fatalf("tts quote failed: code=%d out=%s", code, out)
 	}
 

@@ -545,6 +545,7 @@ func (s *AudioStudioService) BGMModelsForUser(ctx context.Context, userID int64)
 			m.PricePerRequest = price.FullCost
 			m.Currency = price.Currency
 		}
+		enrichBGMModelGuide(&m)
 		out = append(out, m)
 	}
 	return out

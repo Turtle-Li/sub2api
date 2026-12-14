@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -35,6 +36,9 @@ const (
 // gateway error JSON) to the response recorder.
 type AudioStudioTTSDispatch func(parent *gin.Context, key *service.APIKey, body []byte) (status int, contentType string, respBody []byte)
 
+// AudioStudioWalletTTSResolver resolves wallet-backed TTS models using the live AudioCharQuote pipeline.
+type AudioStudioWalletTTSResolver func(ctx context.Context, user *service.User) ([]service.AudioStudioModel, error)
+
 type AudioStudioHandler struct {
 	audioService   *service.AudioStudioService
 	canvasStore    service.CreativeCanvasStore
@@ -45,9 +49,10 @@ type AudioStudioHandler struct {
 	settingService *service.SettingService
 	cfg            *config.Config
 
-	mu            sync.RWMutex
-	ttsDispatcher AudioStudioTTSDispatch
-	keyLocks      sync.Map
+	mu                sync.RWMutex
+	ttsDispatcher     AudioStudioTTSDispatch
+	walletTTSResolver AudioStudioWalletTTSResolver
+	keyLocks          sync.Map
 }
 
 func NewAudioStudioHandler(
@@ -88,6 +93,24 @@ func (h *AudioStudioHandler) getTTSDispatcher() AudioStudioTTSDispatch {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return h.ttsDispatcher
+}
+
+func (h *AudioStudioHandler) SetWalletTTSResolver(fn AudioStudioWalletTTSResolver) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.walletTTSResolver = fn
+	h.mu.Unlock()
+}
+
+func (h *AudioStudioHandler) getWalletTTSResolver() AudioStudioWalletTTSResolver {
+	if h == nil {
+		return nil
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.walletTTSResolver
 }
 
 func (h *AudioStudioHandler) requireUser(c *gin.Context) int64 {
@@ -138,6 +161,22 @@ func (h *AudioStudioHandler) Catalog(c *gin.Context) {
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
+	}
+	if walletResolver := h.getWalletTTSResolver(); walletResolver != nil {
+		var user *service.User
+		if p := middleware.GetCLIPrincipal(c); p != nil && p.User != nil {
+			user = p.User
+		} else if h.apiKeyService != nil {
+			user, _ = h.apiKeyService.PlaygroundUser(ctx, userID)
+		}
+		if user != nil {
+			if balance == 0 && user.Balance > 0 {
+				balance = user.Balance
+			}
+			if walletModels, wErr := walletResolver(ctx, user); wErr == nil && len(walletModels) > 0 {
+				models = mergeWalletTTSModels(models, walletModels)
+			}
+		}
 	}
 
 	customVoiceOpts := make([]service.AudioStudioVoiceOption, 0)
@@ -789,7 +828,7 @@ func (h *AudioStudioHandler) discoverUserTTSModels(ctx context.Context, userID i
 				continue
 			}
 			provider := service.AudioStudioTTSProvider(pm.Name, pm.Platform)
-			pricePer1M, pricePerReq, effectiveCurrency := extractTTSModelEffectivePrice(pm, rate, currency)
+			pricePer1M, pricePerReq, effectiveCurrency := extractTTSModelEffectivePrice(pm, g, rate, currency)
 			charMode := "unicode_rune"
 			if service.IsDashScopeQwenTTSModel(pm.Name) {
 				charMode = "qwen_han2"
@@ -807,6 +846,11 @@ func (h *AudioStudioHandler) discoverUserTTSModels(ctx context.Context, userID i
 				SupportsSpeed:     provider != "gemini",
 				SupportsCustomVce: provider == "qwen" || provider == "grok",
 				CharWeightMode:    charMode,
+			}
+			if entry.PricePer1MChars > 0 {
+				per10k := math.Round((entry.PricePer1MChars/100.0)*1e6) / 1e6
+				entry.UnitPrice = &per10k
+				entry.PriceUnit = "per_10k_chars"
 			}
 			// Prefer standard pay-as-you-go groups and Qwen/OpenAI voices first.
 			prio := 10
@@ -864,30 +908,75 @@ func ttsProviderSortRank(provider string) int {
 	}
 }
 
-func extractTTSModelEffectivePrice(pm service.PlazaModel, rate float64, fallbackCurrency string) (pricePer1M float64, pricePerReq float64, currency string) {
+func extractTTSModelEffectivePrice(pm service.PlazaModel, g service.PlazaGroup, rate float64, fallbackCurrency string) (pricePer1M float64, pricePerReq float64, currency string) {
 	currency = fallbackCurrency
-	if pm.Pricing != nil {
+	usdScale := 1.0
+	if strings.EqualFold(currency, "CNY") && g.DisplayUSDRate > 0 {
+		usdScale = g.DisplayUSDRate
+	}
+	if pm.Pricing != nil && pm.Pricing.BillingMode == service.BillingModePerRequest && pm.Pricing.PerRequestPrice != nil && *pm.Pricing.PerRequestPrice > 0 {
 		if strings.TrimSpace(pm.Pricing.Currency) != "" {
 			currency = strings.TrimSpace(pm.Pricing.Currency)
 		}
-		if pm.Pricing.PerRequestPrice != nil && *pm.Pricing.PerRequestPrice > 0 {
-			pricePerReq = *pm.Pricing.PerRequestPrice * rate
+		unit := *pm.Pricing.PerRequestPrice * rate
+		if strings.EqualFold(currency, "CNY") && !strings.EqualFold(strings.TrimSpace(pm.Pricing.Currency), "CNY") && g.DisplayUSDRate > 0 {
+			unit *= g.DisplayUSDRate
 		}
-		if pm.Pricing.InputPrice != nil && *pm.Pricing.InputPrice > 0 {
-			// ChannelModelPricing InputPrice is per single unit (token/char); scale to per-1M chars.
-			pricePer1M = *pm.Pricing.InputPrice * 1_000_000 * rate
-		} else if pm.Pricing.OutputPrice != nil && *pm.Pricing.OutputPrice > 0 {
-			pricePer1M = *pm.Pricing.OutputPrice * 1_000_000 * rate
-		}
+		pricePer1M = math.Round(unit*1e6) / 1e6
+		return pricePer1M, 0, currency
 	}
-	if pricePer1M == 0 && pm.OfficialPricing != nil {
-		if pm.OfficialPricing.InputPrice != nil && *pm.OfficialPricing.InputPrice > 0 {
-			pricePer1M = *pm.OfficialPricing.InputPrice * 1_000_000 * rate
-		} else if pm.OfficialPricing.OutputPrice != nil && *pm.OfficialPricing.OutputPrice > 0 {
-			pricePer1M = *pm.OfficialPricing.OutputPrice * 1_000_000 * rate
-		}
+	basePer1M := service.DefaultAudioTTSPricePerMillionChars()
+	if g.SourceGroup != nil && g.SourceGroup.AudioTTSPricePerMillionChars != nil {
+		basePer1M = *g.SourceGroup.AudioTTSPricePerMillionChars
+	}
+	if basePer1M > 0 {
+		pricePer1M = math.Round(basePer1M*rate*usdScale*1e6) / 1e6
 	}
 	return pricePer1M, pricePerReq, currency
+}
+
+func mergeWalletTTSModels(plazaModels, walletModels []service.AudioStudioModel) []service.AudioStudioModel {
+	if len(walletModels) == 0 {
+		return plazaModels
+	}
+	byID := make(map[string]service.AudioStudioModel, len(plazaModels)+len(walletModels))
+	for _, m := range plazaModels {
+		key := strings.ToLower(strings.TrimSpace(m.ID))
+		if key == "" {
+			continue
+		}
+		if _, exists := byID[key]; !exists {
+			byID[key] = m
+		}
+	}
+	for _, m := range walletModels {
+		key := strings.ToLower(strings.TrimSpace(m.ID))
+		if key == "" {
+			continue
+		}
+		byID[key] = m
+	}
+	out := make([]service.AudioStudioModel, 0, len(byID))
+	for _, m := range byID {
+		out = append(out, m)
+	}
+	slices.SortFunc(out, func(a, b service.AudioStudioModel) int {
+		pa, pb := ttsProviderSortRank(a.Provider), ttsProviderSortRank(b.Provider)
+		if pa != pb {
+			return pa - pb
+		}
+		if a.ID != b.ID {
+			return strings.Compare(a.ID, b.ID)
+		}
+		if a.GroupID < b.GroupID {
+			return -1
+		}
+		if a.GroupID > b.GroupID {
+			return 1
+		}
+		return 0
+	})
+	return out
 }
 
 func (h *AudioStudioHandler) resolveTargetTTSGroup(ctx context.Context, userID, requestedGroupID int64, model string) (int64, error) {

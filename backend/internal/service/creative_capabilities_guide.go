@@ -1,6 +1,7 @@
 package service
 
 import (
+	"math"
 	"slices"
 	"strings"
 )
@@ -55,12 +56,34 @@ func enrichCapabilityModelGuide(kind MediaStudioKind, m *CreativeCapabilityModel
 	switch kind {
 	case MediaStudioImage:
 		switch {
-		case strings.Contains(id, "gpt-image-2.6"):
+		case strings.Contains(id, "gpt-image-2.6") && strings.Contains(id, "sunburst"):
 			g = capabilityModelGuide{
-				Label:       "GPT Image 2.6",
-				Tags:        []string{"中文文字最强", "海报封面", "指令遵循强"},
-				BestFor:     "海报、封面、含文字排版与精细改图",
+				Label:   "GPT Image 2.6 Sunburst",
+				Tags:    []string{"高亮明快", "广告视觉", "中文文字强"},
+				BestFor: "明亮清新风海报、电商主图与高饱和商业创意",
+			}
+		case strings.Contains(id, "gpt-image-2.6"):
+			label := "GPT Image 2.6"
+			if strings.Contains(id, "flare") {
+				label = "GPT Image 2.6 Flare"
+			}
+			g = capabilityModelGuide{
+				Label:       label,
+				Tags:        []string{"中文文字最强", "均衡质感", "指令遵循强"},
+				BestFor:     "海报、封面、含中文排版与精细商业改图",
 				Recommended: true,
+			}
+		case strings.Contains(id, "gpt-image-2.5") && strings.Contains(id, "sunburst"):
+			g = capabilityModelGuide{
+				Label:   "GPT Image 2.5 Sunburst",
+				Tags:    []string{"高亮明快", "商业设计"},
+				BestFor: "明快色调广告图与带文字电商海报",
+			}
+		case strings.Contains(id, "gpt-image-2.5") && strings.Contains(id, "flare"):
+			g = capabilityModelGuide{
+				Label:   "GPT Image 2.5 Flare",
+				Tags:    []string{"均衡写实", "图文准确"},
+				BestFor: "写实商业视觉、封面与多元素构图",
 			}
 		case strings.Contains(id, "gpt-image"):
 			g = capabilityModelGuide{
@@ -75,12 +98,30 @@ func enrichCapabilityModelGuide(kind MediaStudioKind, m *CreativeCapabilityModel
 				BestFor:     "高质量电影分镜、产品精修与多图参考",
 				Recommended: true,
 			}
-		case strings.Contains(id, "gemini-2.5-flash") || strings.Contains(id, "gemini-3.1-flash"):
+		case strings.Contains(id, "gemini-3.1-flash") && strings.Contains(id, "lite"):
 			g = capabilityModelGuide{
-				Label:       "Gemini Flash 生图",
-				Tags:        []string{"高性价比", "极速出图", "日常首选"},
-				BestFor:     "日常配图、批量分镜与快速试稿",
+				Label:   "Gemini 3.1 Flash Lite 生图",
+				Tags:    []string{"极速低价", "轻量草稿"},
+				BestFor: "极速草稿预览、大批量低预算概念试稿",
+			}
+		case strings.Contains(id, "gemini-3.1-flash"):
+			g = capabilityModelGuide{
+				Label:   "Gemini 3.1 Flash 生图",
+				Tags:    []string{"新版增强", "画质升级", "高性价比"},
+				BestFor: "进阶配图、细腻材质与多轮迭代出图",
+			}
+		case strings.Contains(id, "gemini-2.5-flash"):
+			g = capabilityModelGuide{
+				Label:       "Gemini 2.5 Flash 生图",
+				Tags:        []string{"日常默认", "高性价比", "极速出图"},
+				BestFor:     "日常配图、批量分镜与稳定快速试稿",
 				Recommended: true,
+			}
+		case strings.Contains(id, "hunyuan"):
+			g = capabilityModelGuide{
+				Label:   "混元图像",
+				Tags:    []string{"中文理解强", "国风写实", "高性价比"},
+				BestFor: "中文创意海报、国风场景与本土化商业插画",
 			}
 		case strings.Contains(id, "seedream"):
 			g = capabilityModelGuide{
@@ -105,15 +146,15 @@ func enrichCapabilityModelGuide(kind MediaStudioKind, m *CreativeCapabilityModel
 		switch id {
 		case CCVideoModel:
 			g = capabilityModelGuide{
-				Label:       "Seedance 2.5 满血",
-				Tags:        []string{"旗舰多参考", "音画同步", "5-30秒"},
-				BestFor:     "复杂剧情短片、多图/音视频参考与人物场景一致性",
+				Label:       "Seedance 2.5",
+				Tags:        []string{"音画同步", "5-30秒", "旗舰画质"},
+				BestFor:     "复杂剧情短片、音画同步与人物场景一致性",
 				Recommended: true,
 			}
 		case CCVideoPortraitModel:
 			g = capabilityModelGuide{
-				Label:   "Seedance 2.5 真人优选",
-				Tags:    []string{"真人人像", "多参考", "5-30秒"},
+				Label:   "Seedance 2.5 真人版",
+				Tags:    []string{"真人人像", "音画同步", "5-30秒"},
 				BestFor: "口播/人物主体与真人实拍风格视频",
 			}
 		case GoodPutH3Model:
@@ -247,4 +288,65 @@ func selectDefaultBGMModel(models []AudioStudioModel) string {
 		return ids[0]
 	}
 	return ""
+}
+
+func enrichBGMModelGuide(m *AudioStudioModel) {
+	if m == nil {
+		return
+	}
+	id := strings.ToLower(strings.TrimSpace(m.ID))
+	var g capabilityModelGuide
+	switch {
+	case id == "suno-v6":
+		g = capabilityModelGuide{
+			Label:       "Suno V6",
+			Tags:        []string{"高质量", "纯音乐/人声", "默认推荐"},
+			BestFor:     "品牌宣传片、剧情短片与高质量主题配乐",
+			Recommended: true,
+		}
+	case id == "suno-v6-mini" || (strings.Contains(id, "suno") && strings.Contains(id, "mini")):
+		g = capabilityModelGuide{
+			Label:   "Suno V6 Mini",
+			Tags:    []string{"快速轻量", "高并发", "高性价比"},
+			BestFor: "快速出曲试听、短视频轻量配乐与批量生成",
+		}
+	case strings.Contains(id, "suno"):
+		g = capabilityModelGuide{
+			Label:   strings.TrimSpace(m.Name),
+			Tags:    []string{"AI 配乐", "纯音乐/人声"},
+			BestFor: "短视频、广告与通用场景配乐",
+		}
+	case strings.Contains(id, "lyria"):
+		g = capabilityModelGuide{
+			Label:   "Google Lyria",
+			Tags:    []string{"纯音乐", "电影氛围"},
+			BestFor: "影视纯音乐与环境氛围配乐",
+		}
+	}
+	if m.Label == "" {
+		if g.Label != "" {
+			m.Label = g.Label
+		} else if strings.TrimSpace(m.Name) != "" {
+			m.Label = strings.TrimSpace(m.Name)
+		}
+	}
+	if len(m.Tags) == 0 && len(g.Tags) > 0 {
+		m.Tags = append([]string(nil), g.Tags...)
+	}
+	if m.BestFor == "" && g.BestFor != "" {
+		m.BestFor = g.BestFor
+	}
+	if g.Recommended {
+		m.Recommended = true
+	}
+	if m.PricePerRequest > 0 {
+		rounded := math.Round(m.PricePerRequest*1e6) / 1e6
+		m.PricePerRequest = rounded
+		if m.UnitPrice == nil {
+			m.UnitPrice = &rounded
+		}
+		if m.PriceUnit == "" {
+			m.PriceUnit = "per_track"
+		}
+	}
 }

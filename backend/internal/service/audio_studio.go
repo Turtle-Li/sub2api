@@ -128,19 +128,25 @@ type CanvasAudioBlobStore interface {
 
 // AudioStudioModel describes a TTS or future AI BGM model exposed to the canvas UI.
 type AudioStudioModel struct {
-	SparePoolDiscountRatio float64 `json:"spare_pool_discount_ratio,omitempty"`
-	ID                     string  `json:"id"`
-	Name                   string  `json:"name"`
-	Provider               string  `json:"provider"` // qwen | openai | gemini | grok | bgm_provider
-	GroupID                int64   `json:"group_id,omitempty"`
-	GroupName              string  `json:"group_name,omitempty"`
-	Platform               string  `json:"platform,omitempty"`
-	PricePer1MChars        float64 `json:"price_per_1m_chars,omitempty"`
-	PricePerRequest        float64 `json:"price_per_request,omitempty"`
-	Currency               string  `json:"currency,omitempty"`
-	SupportsSpeed          bool    `json:"supports_speed"`
-	SupportsCustomVce      bool    `json:"supports_custom_voice"`
-	CharWeightMode         string  `json:"char_weight_mode,omitempty"` // "qwen_han2" | "unicode_rune"
+	SparePoolDiscountRatio float64  `json:"spare_pool_discount_ratio,omitempty"`
+	ID                     string   `json:"id"`
+	Name                   string   `json:"name"`
+	Label                  string   `json:"label,omitempty"`
+	Recommended            bool     `json:"recommended,omitempty"`
+	Tags                   []string `json:"tags,omitempty"`
+	BestFor                string   `json:"best_for,omitempty"`
+	Provider               string   `json:"provider"` // qwen | openai | gemini | grok | bgm_provider
+	GroupID                int64    `json:"group_id,omitempty"`
+	GroupName              string   `json:"group_name,omitempty"`
+	Platform               string   `json:"platform,omitempty"`
+	PricePer1MChars        float64  `json:"price_per_1m_chars,omitempty"`
+	PricePerRequest        float64  `json:"price_per_request,omitempty"`
+	UnitPrice              *float64 `json:"unit_price,omitempty"`
+	PriceUnit              string   `json:"price_unit,omitempty"`
+	Currency               string   `json:"currency,omitempty"`
+	SupportsSpeed          bool     `json:"supports_speed"`
+	SupportsCustomVce      bool     `json:"supports_custom_voice"`
+	CharWeightMode         string   `json:"char_weight_mode,omitempty"` // "qwen_han2" | "unicode_rune"
 }
 
 type AudioStudioVoiceOption struct {

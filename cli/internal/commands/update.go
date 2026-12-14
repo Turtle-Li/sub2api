@@ -76,12 +76,11 @@ func (a *App) targetPlatform() string {
 
 func (a *App) cmdUpdate(ctx context.Context, profile string, args []string) (any, error) {
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
 	baseFlag := fs.String("base-url", "", "Sub2 server base URL (defaults to logged-in profile or SUB2_BASE_URL)")
 	checkOnly := fs.Bool("check", false, "Only check for updates without modifying the binary")
 	force := fs.Bool("force", false, "Re-download and replace even if already on the latest version")
-	if err := fs.Parse(args); err != nil {
-		return nil, err
+	if h, shown, err := parseFlagSet(fs, args, "sub2 update [--base-url URL] [--check] [--force] [--json]"); shown || err != nil {
+		return h, err
 	}
 
 	baseURL, err := a.resolvePublicBaseURL(profile, *baseFlag)
@@ -232,11 +231,10 @@ func (a *App) cmdUpdate(ctx context.Context, profile string, args []string) (any
 
 func (a *App) cmdGuide(ctx context.Context, profile string, jsonOut bool, args []string) (any, error) {
 	fs := flag.NewFlagSet("guide", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
 	baseFlag := fs.String("base-url", "", "Sub2 server base URL (defaults to logged-in profile or SUB2_BASE_URL)")
 	outPath := fs.String("out", "", "Optional local file path to save the latest skill guide")
-	if err := fs.Parse(args); err != nil {
-		return nil, err
+	if h, shown, err := parseFlagSet(fs, args, "sub2 guide [--base-url URL] [--out FILE] [--json]"); shown || err != nil {
+		return h, err
 	}
 
 	baseURL, err := a.resolvePublicBaseURL(profile, *baseFlag)

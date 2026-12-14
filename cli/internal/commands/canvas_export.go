@@ -16,6 +16,40 @@ import (
 )
 
 func (a *App) cmdCanvasExport(ctx context.Context, api *apiHelper, cmd string, args []string) (any, error) {
+	f := flag.NewFlagSet("canvas export", flag.ContinueOnError)
+	file := f.String("file", "", "Export request or raw assembly JSON (default: read the canvas)")
+	bgmID := f.String("bgm-asset-id", "", "Override the assembly BGM with an owned audio asset")
+	offset := f.Int("bgm-start-offset-ms", -1, "BGM in-point in ms (0–600000)")
+	shot := f.Int("climax-shot", -1, "Zero-based climax shot index in assembly.clips")
+	align := f.Bool("align-climax", false, "Align to analyzed BGM using measured rendered timings")
+	mute := f.Bool("mute-video", false, "Mute video source audio (default when adding BGM)")
+	keep := f.Bool("keep-video-audio", false, "Keep video source audio at 1.0")
+	videoVolume := f.Float64("video-volume", -1, "Video source volume, 0.0–2.0 (-1: automatic)")
+	fadeIn := f.Int("fade-in-ms", -1, "BGM fade-in in ms (-1: automatic)")
+	fadeOut := f.Int("fade-out-ms", -1, "BGM fade-out in ms (-1: automatic)")
+	wait := f.Bool("wait", false, "Wait until the export finishes")
+	interval := f.Duration("poll-interval", 3*time.Second, "Export status poll interval")
+	out := f.String("out", "", "Download the MP4 to this path (implies --wait)")
+
+	switch cmd {
+	case "exports":
+		if hasAnyHelpArg(args) {
+			return helpOutput{text: "Usage:\n  sub2 canvas exports <canvas_id> [--json]\n\nList render exports for a canvas.\n"}, nil
+		}
+	case "export-get":
+		if hasAnyHelpArg(args) {
+			return helpOutput{text: "Usage:\n  sub2 canvas export-get <canvas_id> <export_id> [--json]\n\nGet status of a canvas export job.\n"}, nil
+		}
+	case "export-download":
+		if hasLeadingHelpArg(args) {
+			return helpOutput{text: "Usage:\n  sub2 canvas export-download <canvas_id> <export_id> --out <file.mp4> [--json]\n\nFlags:\n  -out string\n    \tLocal output file\n"}, nil
+		}
+	default:
+		if hasLeadingHelpArg(args) {
+			return formatFlagHelp(f, "sub2 canvas export <canvas_id> [--file <spec.json>] [--bgm-asset-id ID] [--wait] [--out <file.mp4>]"), nil
+		}
+	}
+
 	if len(args) == 0 || strings.TrimSpace(args[0]) == "" {
 		return nil, errors.New("provide a canvas id")
 	}
@@ -40,23 +74,8 @@ func (a *App) cmdCanvasExport(ctx context.Context, api *apiHelper, cmd string, a
 		}
 		return a.canvasDownload(ctx, api, "canvas export-download", path+"/content", args[2:])
 	}
-	f := flag.NewFlagSet("canvas export", flag.ContinueOnError)
-	f.SetOutput(a.Stderr)
-	file := f.String("file", "", "Export request or raw assembly JSON (default: read the canvas)")
-	bgmID := f.String("bgm-asset-id", "", "Override the assembly BGM with an owned audio asset")
-	offset := f.Int("bgm-start-offset-ms", -1, "BGM in-point in ms (0–600000)")
-	shot := f.Int("climax-shot", -1, "Zero-based climax shot index in assembly.clips")
-	align := f.Bool("align-climax", false, "Align to analyzed BGM using measured rendered timings")
-	mute := f.Bool("mute-video", false, "Mute video source audio (default when adding BGM)")
-	keep := f.Bool("keep-video-audio", false, "Keep video source audio at 1.0")
-	videoVolume := f.Float64("video-volume", -1, "Video source volume, 0.0–2.0 (-1: automatic)")
-	fadeIn := f.Int("fade-in-ms", -1, "BGM fade-in in ms (-1: automatic)")
-	fadeOut := f.Int("fade-out-ms", -1, "BGM fade-out in ms (-1: automatic)")
-	wait := f.Bool("wait", false, "Wait until the export finishes")
-	interval := f.Duration("poll-interval", 3*time.Second, "Export status poll interval")
-	out := f.String("out", "", "Download the MP4 to this path (implies --wait)")
-	if err := f.Parse(args[1:]); err != nil {
-		return nil, err
+	if h, shown, err := parseFlagSet(f, args[1:], "sub2 canvas export <canvas_id> [--file <spec.json>] [--bgm-asset-id ID] [--wait] [--out <file.mp4>]"); shown || err != nil {
+		return h, err
 	}
 	if f.NArg() != 0 {
 		return nil, errors.New("usage: sub2 canvas export <canvas_id> [--file <spec.json>] [--wait] [--out <file.mp4>]")
@@ -268,10 +287,9 @@ func setJSON(m map[string]json.RawMessage, key string, value any) { m[key], _ = 
 
 func (a *App) canvasDownload(ctx context.Context, api *apiHelper, label, path string, args []string) (any, error) {
 	f := flag.NewFlagSet(label, flag.ContinueOnError)
-	f.SetOutput(a.Stderr)
 	out := f.String("out", "", "Local output file")
-	if err := f.Parse(args); err != nil {
-		return nil, err
+	if h, shown, err := parseFlagSet(f, args, "sub2 "+label+" <id> --out <file>"); shown || err != nil {
+		return h, err
 	}
 	if f.NArg() != 0 || strings.TrimSpace(*out) == "" {
 		return nil, errors.New("--out <file> is required")

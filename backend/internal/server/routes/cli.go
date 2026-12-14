@@ -80,19 +80,19 @@ func registerCLIWriteRoutes(g *gin.RouterGroup, h *handler.Handlers, settings *s
 		g.DELETE("/canvases/overlays/:overlay_id", middleware.RequireCLIScope(useraccess.CanvasDelete), h.CanvasExport.DeleteOverlay)
 	}
 	if h.AudioStudio != nil {
-		bgm := g.Group("/audio/bgm", middleware.RequireCLIScope(useraccess.AudioBGM), limiter.CLIPaid(), middleware.RequestBodyLimit(64<<10, budget))
+		bgm := g.Group("/audio/bgm", middleware.RequireCLIScope(useraccess.AudioBGM), middleware.RequestBodyLimit(64<<10, budget))
 		bgm.POST("/quote", h.CLIOAuth.CLIBGM(h.AudioStudio, true))
-		bgm.POST("", h.CLIOAuth.CLIBGM(h.AudioStudio, false))
+		bgm.POST("", limiter.CLIPaid(), h.CLIOAuth.CLIBGM(h.AudioStudio, false))
 		c.POST("/audio/assets", middleware.RequestBodyLimit(21<<20, budget), h.AudioStudio.Upload)
 		g.DELETE("/canvases/audio/assets/:id", middleware.RequireCLIScope(useraccess.CanvasDelete), h.AudioStudio.DeleteAsset)
 	}
-	audio := g.Group("/audio/tts", middleware.RequireCLIScope(useraccess.AudioTTS), limiter.CLIPaid(), middleware.RequestBodyLimit(1<<20, budget))
+	audio := g.Group("/audio/tts", middleware.RequireCLIScope(useraccess.AudioTTS), middleware.RequestBodyLimit(1<<20, budget))
 	audio.POST("/quote", h.CLIOAuth.CLITTS(video, h.Gateway, true))
-	audio.POST("", h.CLIOAuth.CLITTS(video, h.Gateway, false))
-	voices := g.Group("/voices", middleware.RequireCLIScope(useraccess.VoiceEnroll), limiter.CLIPaid(), middleware.RequestBodyLimit(16<<20, budget))
+	audio.POST("", limiter.CLIPaid(), h.CLIOAuth.CLITTS(video, h.Gateway, false))
+	voices := g.Group("/voices", middleware.RequireCLIScope(useraccess.VoiceEnroll), middleware.RequestBodyLimit(16<<20, budget))
 	voices.POST("/enroll/quote", h.CLIOAuth.CLIEnroll(video, true))
-	voices.POST("", h.CLIOAuth.CLIEnroll(video, false))
-	voices.PATCH("/:voice_id", video.UserUpdateCustomVoice)
+	voices.POST("", limiter.CLIPaid(), h.CLIOAuth.CLIEnroll(video, false))
+	voices.PATCH("/:voice_id", limiter.CLIPaid(), video.UserUpdateCustomVoice)
 	g.DELETE("/voices/:voice_id", middleware.RequireCLIScope(useraccess.VoiceDelete), limiter.CLIPaid(), h.CLIOAuth.CLIDeleteVoice(video))
 	i := g.Group("/image/jobs", middleware.RequireCLIScope(useraccess.ImageCreate))
 	v := g.Group("/video/jobs", middleware.RequireCLIScope(useraccess.VideoCreate))
@@ -102,8 +102,17 @@ func registerCLIWriteRoutes(g *gin.RouterGroup, h *handler.Handlers, settings *s
 		bind := video.VideoStudioBind(func(c *gin.Context) {
 			middleware.AbortWithError(c, 403, "CLI_GROUP_NOT_DELEGABLE", "Wallet binding required")
 		})
-		i.POST(path, limiter.CLIPaid(), middleware.RequestBodyLimit(imageLimit, budget), handler.CLIPaidGate(store, "image:create", path != ""), image.ImageStudioWalletSession(settings, true), policy, image.CLIImagePreflight, handler.CLIDispatch(image.Submit))
-		v.POST(path, limiter.CLIPaid(), middleware.RequestBodyLimit(handler.VideoStudioBodyLimit, budget), handler.CLIPaidGate(store, "video:create", path != ""), policy, video.PrepareVideoStudioSubmit, bind, middleware.RequireGroupAssignment(settings, middleware.OpenAIErrorWriter), handler.CLIDispatch(video.VideoStudioSubmit))
+		isQuote := path != ""
+		imgChain := make([]gin.HandlerFunc, 0, 7)
+		vidChain := make([]gin.HandlerFunc, 0, 8)
+		if !isQuote {
+			imgChain = append(imgChain, limiter.CLIPaid())
+			vidChain = append(vidChain, limiter.CLIPaid())
+		}
+		imgChain = append(imgChain, middleware.RequestBodyLimit(imageLimit, budget), handler.CLIPaidGate(store, "image:create", isQuote), image.ImageStudioWalletSession(settings, true), policy, image.CLIImagePreflight, handler.CLIDispatch(image.Submit))
+		vidChain = append(vidChain, middleware.RequestBodyLimit(handler.VideoStudioBodyLimit, budget), handler.CLIPaidGate(store, "video:create", isQuote), policy, video.PrepareVideoStudioSubmit, bind, middleware.RequireGroupAssignment(settings, middleware.OpenAIErrorWriter), handler.CLIDispatch(video.VideoStudioSubmit))
+		i.POST(path, imgChain...)
+		v.POST(path, vidChain...)
 	}
 }
 func registerCLIReadRoutes(g *gin.RouterGroup, h *handler.Handlers, settings *service.SettingService, keys *service.APIKeyService, subs *service.SubscriptionService, cfg *config.Config) {

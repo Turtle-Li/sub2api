@@ -24,9 +24,23 @@ type CLIOAuthHandler struct {
 }
 
 func NewCLIOAuthHandler(o *service.CLIOAuthService, caps *service.CreativeCapabilityService, settings *service.SettingService, cfg *config.Config) *CLIOAuthHandler {
+	if o != nil && caps != nil {
+		if vs, ok := o.PaidStore().(service.VoiceEnrollmentStore); ok {
+			caps.SetVoiceStore(vs)
+		}
+	}
 	return &CLIOAuthHandler{o, caps, settings, cfg}
 }
 func (h *CLIOAuthHandler) Service() *service.CLIOAuthService { return h.oauth }
+
+// WalletAudioStudioTTSModels exposes the user's audio-wallet TTS catalog and live pricing
+// so AudioStudioHandler.Catalog stays consistent with /cli/v1/capabilities and /audio/tts/quote.
+func (h *CLIOAuthHandler) WalletAudioStudioTTSModels(ctx context.Context, user *service.User) ([]service.AudioStudioModel, error) {
+	if h == nil || h.caps == nil || user == nil {
+		return nil, nil
+	}
+	return h.caps.WalletAudioStudioTTSModels(ctx, user)
+}
 
 // MaxCustomVoicesForUser resolves a user's effective custom voice limit from
 // membership tier rules (falling back to audio wallet config when membership is absent).
@@ -278,10 +292,35 @@ func cliOAuthHandleError(c *gin.Context, err error, protocol bool) bool {
 func (h *CLIOAuthHandler) Me(c *gin.Context) {
 	p := middleware.GetCLIPrincipal(c)
 	u, g := p.User, p.Grant
-	response.Success(c, gin.H{"user_id": u.ID, "email_masked": service.MaskEmail(u.Email), "username": u.Username, "balance": u.Balance, "bonus_balance": u.BonusBalance, "grant_id": g.ID, "device_name": g.DeviceName, "scopes": g.Scopes, "expires_at": g.ExpiresAt})
+	response.Success(c, gin.H{
+		"user_id":           u.ID,
+		"email_masked":      service.MaskEmail(u.Email),
+		"username":          u.Username,
+		"balance":           u.Balance,
+		"permanent_balance": u.Balance,
+		"bonus_balance":     u.BonusBalance,
+		"currency":          service.PricingCurrencyCNY,
+		"grant_id":          g.ID,
+		"device_name":       g.DeviceName,
+		"scopes":            g.Scopes,
+		"expires_at":        g.ExpiresAt,
+	})
 }
 func (h *CLIOAuthHandler) Capabilities(c *gin.Context) {
-	caps, err := h.caps.ForUser(c.Request.Context(), middleware.GetCLIPrincipal(c).User)
+	modules, err := service.NormalizeCapabilityModules(c.Query("module"))
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	detail := strings.ToLower(strings.TrimSpace(c.Query("detail")))
+	if detail != "" && detail != "full" && detail != "compact" {
+		response.BadRequest(c, "detail must be 'full' or 'compact'")
+		return
+	}
+	caps, err := h.caps.ForUserWithOptions(c.Request.Context(), middleware.GetCLIPrincipal(c).User, service.CapabilityQueryOptions{
+		Modules: modules,
+		Compact: detail == "compact",
+	})
 	if err != nil {
 		response.ErrorWithDetails(c, 503, "Creative capabilities are temporarily unavailable", "CLI_CAPABILITIES_UNAVAILABLE", nil)
 		return

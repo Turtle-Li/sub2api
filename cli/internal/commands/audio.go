@@ -7,7 +7,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"mime/multipart"
 	"net/http"
 	"net/url"
@@ -19,35 +18,120 @@ import (
 )
 
 func (a *App) cmdTTS(ctx context.Context, profile string, args []string) (any, error) {
+	if hasLeadingHelpArg(args) {
+		return helpOutput{text: ttsHelpText}, nil
+	}
 	if len(args) == 0 {
-		return nil, errors.New("usage: sub2 tts <quote|generate> [flags]")
+		return nil, errors.New("usage: sub2 tts <voices|quote|generate> [flags]")
 	}
 	api := a.api(profile)
 	switch args[0] {
+	case "voices":
+		return a.cmdTTSVoices(ctx, api, args[1:])
 	case "quote":
 		return a.cmdTTSSubmit(ctx, api, args[1:], true)
 	case "generate":
 		return a.cmdTTSSubmit(ctx, api, args[1:], false)
 	default:
-		return nil, fmt.Errorf("unknown tts subcommand %q", args[0])
+		return nil, fmt.Errorf("unknown tts subcommand %q (run `sub2 tts --help`)", args[0])
 	}
 }
 
+func (a *App) cmdTTSVoices(ctx context.Context, api *apiHelper, args []string) (any, error) {
+	fs := flag.NewFlagSet("tts voices", flag.ContinueOnError)
+	if h, shown, err := parseFlagSet(fs, args, "sub2 tts voices [--json]",
+		"Lists built-in system voices and your enrolled custom voices."); shown || err != nil {
+		return h, err
+	}
+	if fs.NArg() != 0 {
+		return nil, fmt.Errorf("unexpected tts voices argument %q", fs.Arg(0))
+	}
+
+	rawCaps, err := api.doJSONGet(ctx, "/capabilities", url.Values{"module": {"audio_tts"}})
+	if err != nil {
+		return nil, err
+	}
+	var caps struct {
+		Modules struct {
+			AudioTTS struct {
+				DefaultModel      string            `json:"default_model"`
+				SystemVoices      json.RawMessage   `json:"system_voices"`
+				Models            json.RawMessage   `json:"models"`
+				CharCountingRules map[string]string `json:"char_counting_rules"`
+			} `json:"audio_tts"`
+		} `json:"modules"`
+	}
+	_ = json.Unmarshal(rawCaps, &caps)
+
+	systemVoices := any([]any{})
+	if len(caps.Modules.AudioTTS.SystemVoices) > 0 && string(caps.Modules.AudioTTS.SystemVoices) != "null" {
+		systemVoices = caps.Modules.AudioTTS.SystemVoices
+	}
+	models := any([]any{})
+	if len(caps.Modules.AudioTTS.Models) > 0 && string(caps.Modules.AudioTTS.Models) != "null" {
+		models = caps.Modules.AudioTTS.Models
+	}
+
+	// Best-effort fetch of custom voices (do not fail system voice listing if voice:read scope is absent).
+	customVoices := any([]any{})
+	customNote := ""
+	if rawVoices, vErr := api.doJSONGet(ctx, "/voices", nil); vErr == nil && len(rawVoices) > 0 {
+		var wrapper struct {
+			Items json.RawMessage `json:"items"`
+		}
+		if json.Unmarshal(rawVoices, &wrapper) == nil && len(wrapper.Items) > 0 && string(wrapper.Items) != "null" {
+			customVoices = wrapper.Items
+		} else {
+			customVoices = rawVoices
+		}
+	} else if vErr != nil {
+		customNote = vErr.Error()
+	}
+
+	out := map[string]any{
+		"default_model": caps.Modules.AudioTTS.DefaultModel,
+		"system_voices": systemVoices,
+		"custom_voices": customVoices,
+		"models":        models,
+	}
+	if len(caps.Modules.AudioTTS.CharCountingRules) > 0 {
+		out["char_counting_rules"] = caps.Modules.AudioTTS.CharCountingRules
+	}
+	if customNote != "" {
+		out["custom_voices_note"] = customNote
+	}
+	return out, nil
+}
+
 func (a *App) cmdTTSSubmit(ctx context.Context, api *apiHelper, args []string, forceDryRun bool) (any, error) {
-	fs := flag.NewFlagSet("tts generate", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	model := fs.String("model", "", "TTS model ID (e.g. qwen3-tts-flash)")
+	sub := "generate"
+	if forceDryRun {
+		sub = "quote"
+	}
+	fs := flag.NewFlagSet("tts "+sub, flag.ContinueOnError)
+	model := fs.String("model", "", "TTS model ID (e.g. qwen-audio-3.1-tts-plus)")
 	text := fs.String("text", "", "Spoken text input")
 	textFile := fs.String("text-file", "", "Optional UTF-8 file containing spoken text")
-	voice := fs.String("voice", "", "Preset voice name or enrolled custom voice_id")
+	voice := fs.String("voice", "", "Built-in voice name (e.g. Cherry, alloy) or enrolled custom voice_id")
 	format := fs.String("format", "", "Optional audio format (e.g. mp3, wav)")
 	speed := fs.Float64("speed", 0, "Optional speech speed multiplier")
 	instructions := fs.String("instructions", "", "Optional style/delivery instructions")
-	outPath := fs.String("out", "", "Output audio file path (required for non-dry-run)")
-	dryRun := fs.Bool("dry-run", false, "Quote only without synthesizing or debiting balance")
-	idempKey := fs.String("idempotency-key", "", "Explicit Idempotency-Key (auto-generated if omitted)")
-	if err := fs.Parse(args); err != nil {
-		return nil, err
+	var (
+		outPath  = new(string)
+		dryRun   = new(bool)
+		idempKey = new(string)
+	)
+	if !forceDryRun {
+		outPath = fs.String("out", "", "Output audio file path (required for non-dry-run)")
+		dryRun = fs.Bool("dry-run", false, "Quote only without synthesizing or debiting balance")
+		idempKey = fs.String("idempotency-key", "", "Explicit Idempotency-Key (auto-generated if omitted)")
+	}
+	usageLine := fmt.Sprintf("sub2 tts %s --model ID --voice VOICE (--text TEXT | --text-file FILE)", sub)
+	if !forceDryRun {
+		usageLine += " --out FILE [--dry-run]"
+	}
+	if h, shown, err := parseFlagSet(fs, args, usageLine, "Tip: run `sub2 tts voices --json` to list built-in and custom voices."); shown || err != nil {
+		return h, err
 	}
 
 	spoken := strings.TrimSpace(*text)
@@ -58,16 +142,14 @@ func (a *App) cmdTTSSubmit(ctx context.Context, api *apiHelper, args []string, f
 		}
 		spoken = strings.TrimSpace(string(rawText))
 	}
-	if strings.TrimSpace(*model) == "" || spoken == "" {
-		return nil, errors.New("--model and (--text or --text-file) are required")
+	if strings.TrimSpace(*model) == "" || strings.TrimSpace(*voice) == "" || spoken == "" {
+		return nil, errors.New("--model, --voice, and (--text or --text-file) are required")
 	}
 
 	payload := map[string]any{
 		"model": strings.TrimSpace(*model),
+		"voice": strings.TrimSpace(*voice),
 		"input": spoken,
-	}
-	if v := strings.TrimSpace(*voice); v != "" {
-		payload["voice"] = v
 	}
 	if f := strings.TrimSpace(*format); f != "" {
 		payload["response_format"] = f
@@ -141,16 +223,19 @@ func (a *App) cmdVoiceWrite(ctx context.Context, api *apiHelper, subcmd string, 
 	case "clone", "enroll":
 		return a.cmdVoiceEnroll(ctx, api, args, false)
 	case "update":
+		fs := flag.NewFlagSet("voice update", flag.ContinueOnError)
+		name := fs.String("name", "", "New voice display name")
+		desc := fs.String("description", "", "New voice description")
+		usageLine := "sub2 voice update <voice_id> [--name NAME] [--description DESC] [--json]"
+		if hasLeadingHelpArg(args) {
+			return formatFlagHelp(fs, usageLine), nil
+		}
 		if len(args) < 1 || strings.TrimSpace(args[0]) == "" {
 			return nil, errors.New("usage: sub2 voice update <voice_id> [--name NAME] [--description DESC]")
 		}
 		voiceID := args[0]
-		fs := flag.NewFlagSet("voice update", flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
-		name := fs.String("name", "", "New voice display name")
-		desc := fs.String("description", "", "New voice description")
-		if err := fs.Parse(args[1:]); err != nil {
-			return nil, err
+		if h, shown, err := parseFlagSet(fs, args[1:], usageLine); shown || err != nil {
+			return h, err
 		}
 		payload := map[string]any{}
 		if v := strings.TrimSpace(*name); v != "" {
@@ -170,6 +255,9 @@ func (a *App) cmdVoiceWrite(ctx context.Context, api *apiHelper, subcmd string, 
 		})
 		return raw, err
 	case "delete":
+		if hasAnyHelpArg(args) {
+			return helpOutput{text: "Usage:\n  sub2 voice delete <voice_id> [--json]\n\nDelete or disable a custom voice.\n"}, nil
+		}
 		if len(args) < 1 || strings.TrimSpace(args[0]) == "" {
 			return nil, errors.New("usage: sub2 voice delete <voice_id>")
 		}
@@ -179,28 +267,46 @@ func (a *App) cmdVoiceWrite(ctx context.Context, api *apiHelper, subcmd string, 
 		})
 		return raw, err
 	default:
-		return nil, fmt.Errorf("unknown voice subcommand %q", subcmd)
+		return nil, fmt.Errorf("unknown voice subcommand %q (run `sub2 voice --help`)", subcmd)
 	}
 }
 
 func (a *App) cmdVoiceEnroll(ctx context.Context, api *apiHelper, args []string, forceDryRun bool) (any, error) {
-	fs := flag.NewFlagSet("voice clone", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	sub := "clone"
+	if forceDryRun {
+		sub = "quote"
+	}
+	fs := flag.NewFlagSet("voice "+sub, flag.ContinueOnError)
 	targetModel := fs.String("model", "", "Target TTS model for the cloned voice (e.g. qwen-audio-3.1-tts-plus)")
-	filePath := fs.String("file", "", "Local audio sample file (WAV/MP3/M4A/OGG/FLAC, <=10 MiB)")
-	name := fs.String("name", "", "Display name for the custom voice")
-	language := fs.String("language", "", "Optional sample language (e.g. zh, en)")
-	sampleText := fs.String("text", "", "Optional transcript of the audio sample")
-	dryRun := fs.Bool("dry-run", false, "Quote enrollment cost and quota without uploading or enrolling")
-	idempKey := fs.String("idempotency-key", "", "Explicit Idempotency-Key (auto-generated if omitted)")
-	if err := fs.Parse(args); err != nil {
-		return nil, err
+	var (
+		filePath   = new(string)
+		name       = new(string)
+		language   = new(string)
+		sampleText = new(string)
+		dryRun     = new(bool)
+		idempKey   = new(string)
+	)
+	usageLine := "sub2 voice quote --model ID [--json]"
+	if !forceDryRun {
+		filePath = fs.String("file", "", "Local audio sample file (WAV/MP3/M4A/OGG/FLAC, <=10 MiB)")
+		name = fs.String("name", "", "Display name for the custom voice")
+		language = fs.String("language", "", "Optional sample language (e.g. zh, en)")
+		sampleText = fs.String("text", "", "Optional transcript of the audio sample")
+		dryRun = fs.Bool("dry-run", false, "Quote enrollment cost and quota without uploading or enrolling")
+		idempKey = fs.String("idempotency-key", "", "Explicit Idempotency-Key (auto-generated if omitted)")
+		usageLine = "sub2 voice clone --model ID --file AUDIO_PATH [--name NAME] [--language LANG] [--text TRANSCRIPT]"
+	}
+	if h, shown, err := parseFlagSet(fs, args, usageLine); shown || err != nil {
+		return h, err
+	}
+
+	if strings.TrimSpace(*targetModel) == "" {
+		return nil, errors.New("--model is required (e.g. --model qwen-audio-3.1-tts-plus)")
 	}
 
 	if forceDryRun || *dryRun {
-		payload := map[string]any{}
-		if m := strings.TrimSpace(*targetModel); m != "" {
-			payload["target_model"] = m
+		payload := map[string]any{
+			"target_model": strings.TrimSpace(*targetModel),
 		}
 		body, _ := json.Marshal(payload)
 		raw, _, err := api.doJSON(ctx, client.RequestOptions{
@@ -211,7 +317,7 @@ func (a *App) cmdVoiceEnroll(ctx context.Context, api *apiHelper, args []string,
 		return raw, err
 	}
 
-	if strings.TrimSpace(*targetModel) == "" || strings.TrimSpace(*filePath) == "" {
+	if strings.TrimSpace(*filePath) == "" {
 		return nil, errors.New("--model and --file <audio_path> are required (or pass --dry-run)")
 	}
 	sampleBytes, err := os.ReadFile(strings.TrimSpace(*filePath))

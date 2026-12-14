@@ -322,3 +322,69 @@ func TestAudioStudioTTSIdempotencyReturnsExistingAssetWithoutRedispach(t *testin
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	require.Equal(t, existing.ID, resp.Data.ID)
 }
+
+func TestAudioStudioCatalogUsesWalletPricingAndAvoidsTokenPriceMismatch(t *testing.T) {
+	store := newHandlerMemAudioStore()
+	blobs := newHandlerMemBlobStore()
+	svc := service.NewAudioStudioService(store, blobs, nil)
+	cfg := &config.Config{}
+	cfg.Gateway.CreativeCanvasEnabled = true
+	h := NewAudioStudioHandler(svc, nil, nil, nil, nil, nil, nil, cfg)
+	h.SetWalletTTSResolver(func(_ context.Context, user *service.User) ([]service.AudioStudioModel, error) {
+		per10k := 2.0
+		return []service.AudioStudioModel{
+			{
+				ID:                "qwen-audio-3.1-tts-plus",
+				Name:              "qwen-audio-3.1-tts-plus",
+				Provider:          "qwen",
+				PricePer1MChars:   200.0,
+				UnitPrice:         &per10k,
+				PriceUnit:         "per_10k_chars",
+				Currency:          "CNY",
+				SupportsSpeed:     true,
+				SupportsCustomVce: true,
+				CharWeightMode:    "qwen_han2",
+			},
+		}, nil
+	})
+
+	// Token pricing on a PlazaModel must never be multiplied into a 1.1 CNY/1M fake TTS price.
+	tokenInput := 0.0000011
+	ttsPer1M := 200.0
+	price1M, _, currency := extractTTSModelEffectivePrice(
+		service.PlazaModel{
+			Name:    "qwen-audio-3.1-tts-plus",
+			Pricing: &service.ChannelModelPricing{BillingMode: service.BillingModeToken, InputPrice: &tokenInput},
+		},
+		service.PlazaGroup{
+			DisplayCurrency: "CNY",
+			DisplayUSDRate:  1,
+			SourceGroup:     &service.Group{AudioTTSPricePerMillionChars: &ttsPer1M},
+		},
+		1.0,
+		"CNY",
+	)
+	require.Equal(t, 200.0, price1M)
+	require.Equal(t, "CNY", currency)
+
+	// Catalog merges wallet TTS models when called with CLI principal.
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 101})
+		c.Set("cli_oauth_principal", &service.CLIPrincipal{User: &service.User{ID: 101, Balance: 88.5}})
+		c.Next()
+	})
+	r.GET("/catalog", h.Catalog)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/catalog", nil))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var catResp struct {
+		Data service.AudioStudioCatalog `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &catResp))
+	require.Len(t, catResp.Data.Models, 1)
+	require.Equal(t, "qwen-audio-3.1-tts-plus", catResp.Data.Models[0].ID)
+	require.Equal(t, 200.0, catResp.Data.Models[0].PricePer1MChars)
+	require.Equal(t, "CNY", catResp.Data.Models[0].Currency)
+}

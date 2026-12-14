@@ -1,0 +1,219 @@
+package commands
+
+import (
+	"bytes"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+)
+
+// helpOutput signals App.Execute to print usage text to stdout and exit 0,
+// even when --json is passed alongside -h / --help.
+type helpOutput struct {
+	text string
+}
+
+// compactJSONOutput signals App.writeSuccess to emit single-line JSON without indentation.
+type compactJSONOutput struct {
+	data any
+}
+
+func isHelpArg(arg string) bool {
+	switch strings.TrimSpace(arg) {
+	case "-h", "--help", "help":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasLeadingHelpArg(args []string) bool {
+	return len(args) > 0 && isHelpArg(args[0])
+}
+
+func hasAnyHelpArg(args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			return false
+		}
+		if arg == "-h" || arg == "--help" {
+			return true
+		}
+	}
+	return false
+}
+
+func formatFlagHelp(fs *flag.FlagSet, usageLine string, notes ...string) helpOutput {
+	var buf bytes.Buffer
+	_, _ = fmt.Fprintf(&buf, "Usage:\n  %s\n", usageLine)
+	hasFlags := false
+	fs.VisitAll(func(*flag.Flag) { hasFlags = true })
+	if hasFlags {
+		buf.WriteString("\nFlags:\n")
+		fs.SetOutput(&buf)
+		fs.PrintDefaults()
+		fs.SetOutput(io.Discard)
+	}
+	for _, note := range notes {
+		if trimmed := strings.TrimSpace(note); trimmed != "" {
+			buf.WriteString("\n")
+			buf.WriteString(trimmed)
+			buf.WriteString("\n")
+		}
+	}
+	return helpOutput{text: buf.String()}
+}
+
+func parseFlagSet(fs *flag.FlagSet, args []string, usageLine string, notes ...string) (helpOutput, bool, error) {
+	fs.SetOutput(io.Discard)
+	err := fs.Parse(args)
+	if errors.Is(err, flag.ErrHelp) {
+		return formatFlagHelp(fs, usageLine, notes...), true, nil
+	}
+	return helpOutput{}, false, err
+}
+
+// optionalBoolFlag distinguishes omitted flags from explicit --flag=true / --flag=false.
+type optionalBoolFlag struct {
+	set   bool
+	value bool
+}
+
+func (b *optionalBoolFlag) String() string {
+	if !b.set {
+		return ""
+	}
+	return strconv.FormatBool(b.value)
+}
+
+func (b *optionalBoolFlag) Set(s string) error {
+	v, err := strconv.ParseBool(strings.TrimSpace(s))
+	if err != nil {
+		return err
+	}
+	b.value = v
+	b.set = true
+	return nil
+}
+
+func (b *optionalBoolFlag) IsBoolFlag() bool { return true }
+
+const (
+	authHelpText = `Usage:
+  sub2 auth <subcommand> [flags]
+
+Subcommands:
+  status    Show login status, scopes, expiry, and whether the token can auto-refresh
+
+Examples:
+  sub2 auth status --json
+`
+	canvasHelpText = `Usage:
+  sub2 canvas <subcommand> [args...]
+
+Subcommands:
+  list                                 List creative canvases
+  get <canvas_id>                      Get canvas details and revision
+  director                             Get director capabilities
+  create --title TEXT [--file JSON]    Create a canvas
+  update <canvas_id> --file JSON       Replace canvas document
+  duplicate <canvas_id> [--title TEXT] Duplicate a canvas
+  storyboard <canvas_id> --file JSON   Apply storyboard layout
+  patch <canvas_id> --file JSON        Apply director patch
+  bind <canvas_id> [flags]             Bind a generated job attempt to a canvas node
+  delete <canvas_id> --revision N      Delete a canvas
+  export <canvas_id> [flags]           Create (and optionally wait/download) a rendered MP4 export
+  exports <canvas_id>                  List exports for a canvas
+  export-get <canvas_id> <export_id>   Get export job status
+  export-download <canvas_id> <export_id> --out FILE
+
+Examples:
+  sub2 canvas list --json
+  sub2 canvas create --title "Product Promo" --json
+  sub2 canvas export <canvas_id> --bgm-asset-id <asset_id> --wait --out ./final.mp4 --json
+`
+	imageHelpText = `Usage:
+  sub2 image <subcommand> [args...]
+
+Subcommands:
+  quote [flags]                                 Get a zero-charge price quote before submitting
+  generate [flags]                              Create an image generation job
+  jobs [--limit N]                              List recent image jobs
+  get <job_id>                                  Get image job status
+  items <job_id>                                List generated image items in a job
+  result-files <job_id>                         List downloadable result archives
+  download <job_id> [--item ID] --out FILE      Download generated image or archive
+  cancel <job_id>                               Cancel an in-flight image job
+
+Examples:
+  sub2 image quote --model gemini-2.5-flash-image --prompt "minimalist studio lamp" --size 1K --json
+  sub2 image generate --model gemini-2.5-flash-image --prompt "minimalist studio lamp" --size 1K --wait --json
+`
+	videoHelpText = `Usage:
+  sub2 video <subcommand> [args...]
+
+Subcommands:
+  quote [flags]                         Get a zero-charge video price quote (returns pricing_revision)
+  generate [flags]                      Create a video generation job (aliases: create)
+  create [flags]                        Alias for generate
+  jobs                                  List video jobs
+  get <job_id>                          Get video job status
+  poster <job_id> --out FILE            Download poster frame image
+  download <job_id> --out FILE          Download completed video MP4
+
+Flags highlight (run 'sub2 video quote --help' or 'sub2 video generate --help' for full list):
+  --model ID --prompt TEXT --seconds N [--size WxH|RATIO] [--audio=false]
+  [--first-frame IMAGE [--last-frame IMAGE]] [--ref-image IMAGE] [--ref-audio AUDIO] [--ref-video VIDEO]
+
+Examples:
+  sub2 video quote --model minimax/hailuo-02-fast --prompt "ocean waves at sunrise" --seconds 6 --json
+  sub2 video generate --model seedance-2.5 --prompt "orbit camera" --seconds 5 --audio=false --wait --out ./clip.mp4 --json
+`
+	bgmHelpText = `Usage:
+  sub2 bgm <subcommand> [args...]
+
+Subcommands:
+  catalog                               List BGM models, preset tags, TTS models, and system voices
+  quote [flags]                         Get a zero-charge BGM quote without creating a job
+  generate [flags]                      Generate a BGM track (optionally --wait and --out)
+  get <asset_id>                        Get BGM asset status and energy analysis
+  download <asset_id> --out FILE        Download completed BGM audio file
+
+Examples:
+  sub2 bgm catalog --json
+  sub2 bgm quote --preset-tag tech-launch --json
+  sub2 bgm generate --preset-tag tech-launch --wait --out ./bgm.mp3 --json
+`
+	ttsHelpText = `Usage:
+  sub2 tts <subcommand> [args...]
+
+Subcommands:
+  voices                                List built-in system voices and your custom cloned voices
+  quote [flags]                         Get a zero-charge TTS quote (--model, --voice, --text required)
+  generate [flags]                      Synthesize speech audio to --out FILE
+
+Examples:
+  sub2 tts voices --json
+  sub2 tts quote --model qwen-audio-3.1-tts-plus --voice Cherry --text "欢迎来到未来之城" --json
+  sub2 tts generate --model qwen-audio-3.1-tts-plus --voice Cherry --text "欢迎来到未来之城" --out ./narration.mp3 --json
+`
+	voiceHelpText = `Usage:
+  sub2 voice <subcommand> [args...]
+
+Subcommands:
+  list                                  List your enrolled custom voices
+  get <voice_id>                        Get details of a custom voice
+  quote --model ID                      Get a zero-charge voice enrollment quote and remaining quota
+  clone [flags]                         Enroll a new custom voice from a local audio sample (alias: enroll)
+  update <voice_id> [flags]             Rename or update a custom voice description
+  delete <voice_id>                     Delete / disable a custom voice
+
+Examples:
+  sub2 voice quote --model qwen-audio-3.1-tts-plus --json
+  sub2 voice clone --model qwen-audio-3.1-tts-plus --file ./sample.wav --name "Narrator" --language zh --json
+  sub2 voice list --json
+`
+)

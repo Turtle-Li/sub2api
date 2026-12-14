@@ -352,7 +352,7 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 		}
 		price, priced := m.QuoteFor(q.Size, q.Seconds)
 		if !priced {
-			studioStop(c, 400, "此模型不支持所选时长或画幅")
+			studioStop(c, 400, formatVideoModelConstraintError(m, q.Seconds, q.Size).Error())
 			return
 		}
 		if middleware.GetCLIPrincipal(c) != nil {

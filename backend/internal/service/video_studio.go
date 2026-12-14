@@ -216,9 +216,9 @@ func studioModel(id string) VideoStudioModel {
 	m := VideoStudioModel{ID: id, DurationMode: VideoStudioDurationSelectable, MaxReferences: VideoStudioMaxReferences, ReferenceKinds: []string{"image", "video", "audio"}, MaxSeconds: 15, DefaultSeconds: 5}
 	switch id {
 	case CCVideoModel, CCVideoPortraitModel:
-		m.Label = "Seedance 2.5 满血"
+		m.Label = "Seedance 2.5"
 		if id == CCVideoPortraitModel {
-			m.Label += " · 真人优选"
+			m.Label = "Seedance 2.5 真人版"
 		}
 		m.Provider = "cc"
 		m.MinSeconds = 5

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -189,6 +190,7 @@ func (h *CLIOAuthHandler) CLITTS(gw *OpenAIGatewayHandler, gem *GatewayHandler, 
 		priceModel := a.GetMappedModel(mapped)
 		price, currency, e := gw.gatewayService.AudioCharQuote(ctx, o.user, g, a, q.Model, priceModel, mapping, chars)
 		if e == nil {
+			price = math.Round(price*1e6) / 1e6
 			e = o.fund(ctx, price)
 		}
 		if e != nil {

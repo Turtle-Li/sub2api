@@ -101,3 +101,86 @@ func TestCreativeCapabilitiesWebShareIsNotDelegable(t *testing.T) {
 	require.NoError(t, e)
 	require.Equal(t, []int64{77}, a.read)
 }
+
+type stubVoiceCounter struct {
+	VoiceEnrollmentStore
+	used int
+}
+
+func (s stubVoiceCounter) VoiceCounts(context.Context, int64, []int64) (int, map[int64]int, error) {
+	return s.used, map[int64]int{}, nil
+}
+
+func TestCreativeCapabilitiesModuleFilterCompactAndMetadata(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Gateway.CreativeCanvasEnabled = true
+	svc := NewCreativeCapabilityService(NewSettingService(capabilitySettings{}, cfg), nil, nil, nil, cfg, nil)
+	svc.SetVoiceStore(stubVoiceCounter{used: 1})
+
+	// Module normalization & validation
+	mods, err := NormalizeCapabilityModules("tts, voice")
+	require.NoError(t, err)
+	require.Equal(t, []string{"audio_tts", "voice_clone"}, mods)
+	_, err = NormalizeCapabilityModules("nonexistent")
+	require.Error(t, err)
+
+	// Filtered capabilities only include requested modules and expose system_voices + voice_clone quota fields
+	caps, err := svc.ForUserWithOptions(t.Context(), &User{ID: 7}, CapabilityQueryOptions{
+		Modules: mods,
+		Compact: true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "compact", caps["detail"])
+	modMap, ok := caps["modules"].(map[string]any)
+	require.True(t, ok)
+	require.Len(t, modMap, 2)
+	require.Contains(t, modMap, "audio_tts")
+	require.Contains(t, modMap, "voice_clone")
+
+	audioMod, ok := modMap["audio_tts"].(map[string]any)
+	require.True(t, ok)
+	sysVoices, ok := audioMod["system_voices"].([]AudioStudioVoiceOption)
+	require.True(t, ok)
+	require.NotEmpty(t, sysVoices)
+	require.Contains(t, audioMod, "char_counting_rules")
+
+	voiceMod, ok := modMap["voice_clone"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, voiceMod["max_voices_per_user"], voiceMod["max_voices"])
+	require.Equal(t, 1, voiceMod["used_voices"])
+	require.Equal(t, 0, voiceMod["remaining_voices"])
+
+	// Video compact helper compresses dense 2..30s grids to key anchor durations
+	dense := make(map[int]float64, 26)
+	for sec := 5; sec <= 30; sec++ {
+		dense[sec] = float64(sec) * 0.5
+	}
+	vm := creativeMediaModule{
+		Models: []CreativeCapabilityModel{{
+			ID:             CCVideoModel,
+			MinSeconds:     5,
+			MaxSeconds:     30,
+			DefaultSeconds: 5,
+			VideoQuotes:    dense,
+			VideoSizeQuotes: map[string]map[int]float64{
+				"1280x720": dense,
+			},
+			ReferenceVideoSizeQuotes: map[string]map[int]float64{
+				"1280x720": dense,
+			},
+		}},
+	}
+	compactVideoCapabilityModule(&vm)
+	require.Len(t, vm.Models[0].VideoQuotes, 4) // 5, 10, 15, 30
+	require.Equal(t, 2.5, vm.Models[0].VideoQuotes[5])
+	require.Equal(t, 15.0, vm.Models[0].VideoQuotes[30])
+	require.Len(t, vm.Models[0].VideoSizeQuotes["1280x720"], 4)
+	require.Len(t, vm.Models[0].ReferenceVideoSizeQuotes["1280x720"], 4)
+
+	// Non-video models must omit empty video-only fields
+	ttsRaw, err := json.Marshal(CreativeCapabilityModel{ID: "qwen-audio-3.1-tts-plus", Delegable: true})
+	require.NoError(t, err)
+	for _, noise := range []string{"supports_frames", "supports_seed", "sizes", "max_references", "official_prices"} {
+		require.NotContains(t, string(ttsRaw), noise)
+	}
+}

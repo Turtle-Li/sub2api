@@ -235,3 +235,18 @@ func TestVideoStudioBooleanOptionsRequireJSONBooleans(t *testing.T) {
 		})
 	}
 }
+
+func TestVideoStudioConstraintErrorListsAllowedSizesAndSeconds(t *testing.T) {
+	m := service.VideoStudioModel{
+		ID:         service.GoodPutH3Model,
+		MinSeconds: 4,
+		MaxSeconds: 15,
+		Sizes:      []string{"1344x768", "768x1344"},
+	}
+	q := studioSubmission{Model: m.ID, Prompt: "waves", Seconds: 5, Size: "1280x720"}
+	_, err := q.providerBody(t.Context(), m)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "1344x768, 768x1344")
+	require.Contains(t, err.Error(), "4-15s")
+	require.Contains(t, err.Error(), "1280x720")
+}

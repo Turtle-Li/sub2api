@@ -28,12 +28,18 @@ type bgmAssetResult struct {
 }
 
 func (a *App) cmdBGM(ctx context.Context, profile string, args []string) (any, error) {
+	if hasLeadingHelpArg(args) {
+		return helpOutput{text: bgmHelpText}, nil
+	}
 	if len(args) == 0 {
 		return nil, errors.New("usage: sub2 bgm <catalog|quote|generate|get|download>")
 	}
 	api := a.api(profile)
 	switch args[0] {
 	case "catalog":
+		if hasAnyHelpArg(args[1:]) {
+			return helpOutput{text: "Usage:\n  sub2 bgm catalog [--json]\n\nList available BGM models, preset tags, TTS models, and system voices.\n"}, nil
+		}
 		if len(args) != 1 {
 			return nil, errors.New("usage: sub2 bgm catalog")
 		}
@@ -41,23 +47,29 @@ func (a *App) cmdBGM(ctx context.Context, profile string, args []string) (any, e
 	case "quote", "generate":
 		return a.cmdBGMSubmit(ctx, api, args[0], args[1:])
 	case "get":
+		if hasAnyHelpArg(args[1:]) {
+			return helpOutput{text: "Usage:\n  sub2 bgm get <asset_id> [--json]\n\nGet BGM asset generation status and energy curve analysis.\n"}, nil
+		}
 		if len(args) != 2 || strings.TrimSpace(args[1]) == "" {
 			return nil, errors.New("usage: sub2 bgm get <asset_id>")
 		}
 		return api.doJSONGet(ctx, bgmAssetsPath+url.PathEscape(args[1]), nil)
 	case "download":
+		if hasLeadingHelpArg(args[1:]) {
+			return helpOutput{text: "Usage:\n  sub2 bgm download <asset_id> --out <file> [--json]\n\nFlags:\n  -out string\n    \tLocal output file\n"}, nil
+		}
 		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
 			return nil, errors.New("usage: sub2 bgm download <asset_id> --out <file>")
 		}
 		return a.canvasDownload(ctx, api, "bgm download", bgmAssetsPath+url.PathEscape(args[1])+"/content", args[2:])
 	default:
-		return nil, fmt.Errorf("unknown bgm subcommand %q", args[0])
+		return nil, fmt.Errorf("unknown bgm subcommand %q (run `sub2 bgm --help`)", args[0])
 	}
 }
 
 func (a *App) cmdBGMSubmit(ctx context.Context, api *apiHelper, sub string, args []string) (any, error) {
+	isQuote := sub == "quote"
 	f := flag.NewFlagSet("bgm "+sub, flag.ContinueOnError)
-	f.SetOutput(a.Stderr)
 	model := f.String("model", "suno-v6", "BGM model from the catalog")
 	tag := f.String("preset-tag", "", "Curated scene preset")
 	prompt := f.String("prompt", "", "Custom music direction")
@@ -68,13 +80,24 @@ func (a *App) cmdBGMSubmit(ctx context.Context, api *apiHelper, sub string, args
 	lyrics := f.String("lyrics", "", "Optional lyrics when requesting vocals")
 	board := f.String("board-id", "", "Associate an owned canvas")
 	title := f.String("title", "", "Asset title")
-	dry := f.Bool("dry-run", false, "Get a quote without submitting")
-	wait := f.Bool("wait", false, "Wait for a completed asset")
-	interval := f.Duration("poll-interval", 5*time.Second, "Status poll interval")
-	out := f.String("out", "", "Download the completed first take to this path (implies --wait)")
-	keyFlag := f.String("idempotency-key", "", "Reuse the same key for retries of the same request")
-	if err := f.Parse(args); err != nil {
-		return nil, err
+	var (
+		dry      = new(bool)
+		wait     = new(bool)
+		interval = new(time.Duration)
+		out      = new(string)
+		keyFlag  = new(string)
+	)
+	*interval = 5 * time.Second
+	if !isQuote {
+		dry = f.Bool("dry-run", false, "Get a quote without submitting")
+		wait = f.Bool("wait", false, "Wait for a completed asset")
+		interval = f.Duration("poll-interval", 5*time.Second, "Status poll interval")
+		out = f.String("out", "", "Download the completed first take to this path (implies --wait)")
+		keyFlag = f.String("idempotency-key", "", "Reuse the same key for retries of the same request")
+	}
+	usageLine := fmt.Sprintf("sub2 bgm %s (--preset-tag TAG | --prompt TEXT) [--model ID] [--mode auto|preset_pool|custom_dual]", sub)
+	if h, shown, err := parseFlagSet(f, args, usageLine); shown || err != nil {
+		return h, err
 	}
 	if f.NArg() != 0 || (strings.TrimSpace(*tag) == "" && strings.TrimSpace(*prompt) == "") {
 		return nil, errors.New("provide --preset-tag or --prompt")
@@ -89,7 +112,7 @@ func (a *App) cmdBGMSubmit(ctx context.Context, api *apiHelper, sub string, args
 	}
 	body, _ := json.Marshal(map[string]any{"model": *model, "preset_tag": *tag, "prompt": *prompt, "mode": *mode, "mood": *mood, "duration_sec": *duration, "instrumental": *instrumental, "lyrics": *lyrics, "board_id": *board, "title": *title})
 	opts := client.RequestOptions{Method: http.MethodPost, Path: "/audio/bgm", Body: body}
-	if sub == "quote" || *dry {
+	if isQuote || *dry {
 		opts.Path += "/quote"
 		raw, _, err := api.doJSON(ctx, opts)
 		return raw, err

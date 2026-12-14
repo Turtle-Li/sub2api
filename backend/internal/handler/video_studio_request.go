@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
@@ -217,12 +218,43 @@ func validateStudioImage(ctx context.Context, s string) error {
 	}
 	return nil
 }
+func formatVideoModelConstraintError(m service.VideoStudioModel, seconds int, size string) error {
+	var parts []string
+	if m.MinSeconds > 0 && m.MaxSeconds > 0 {
+		if m.MinSeconds == m.MaxSeconds {
+			parts = append(parts, fmt.Sprintf("支持固定时长 %ds", m.MinSeconds))
+		} else {
+			parts = append(parts, fmt.Sprintf("支持时长 %d-%ds", m.MinSeconds, m.MaxSeconds))
+		}
+	}
+	if len(m.Sizes) > 0 {
+		parts = append(parts, "支持画幅 "+strings.Join(m.Sizes, ", ")+"（可省略 size 使用默认画幅）")
+	}
+	var got []string
+	if seconds > 0 && (seconds < m.MinSeconds || seconds > m.MaxSeconds) {
+		got = append(got, fmt.Sprintf("当前时长 %ds", seconds))
+	}
+	if size != "" && len(m.Sizes) > 0 && !slices.Contains(m.Sizes, size) {
+		got = append(got, fmt.Sprintf("当前画幅 %s", size))
+	}
+	if len(parts) == 0 && len(got) == 0 {
+		return errors.New("此模型不支持所选时长或画幅")
+	}
+	detail := make([]string, 0, len(got)+len(parts))
+	if m.ID != "" {
+		detail = append(detail, "模型 "+m.ID)
+	}
+	detail = append(detail, got...)
+	detail = append(detail, parts...)
+	return errors.New("此模型不支持所选时长或画幅（" + strings.Join(detail, "；") + "）")
+}
+
 func (q studioSubmission) providerBody(ctx context.Context, m service.VideoStudioModel) ([]byte, error) {
 	if q.Model == service.MuseVideoModel && q.Seconds != service.MuseVideoDefaultSeconds {
 		return nil, errors.New("成片时长由 Muse 渠道决定，不能自定义秒数")
 	}
 	if q.Model != m.ID || q.Seconds < m.MinSeconds || q.Seconds > m.MaxSeconds || (q.Size != "" && !slices.Contains(m.Sizes, q.Size)) {
-		return nil, errors.New("此模型不支持所选时长或画幅")
+		return nil, formatVideoModelConstraintError(m, q.Seconds, q.Size)
 	}
 	cc := service.IsCCVideoModel(q.Model)
 	if q.Media != nil && (!cc || q.First != "" || q.Last != "" || len(q.References) != 0) {
