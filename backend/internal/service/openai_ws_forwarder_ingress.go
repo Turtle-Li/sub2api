@@ -1389,7 +1389,6 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		// here would tear down the upstream conn and bypass bounded post-send
 		// settlement. Control cancellation (ctx) and openAIWSWriteTimeout still bound it.
 		writeErr := lease.WriteJSONWithContextTimeout(ctx, json.RawMessage(upstreamPayload), s.openAIWSWriteTimeout())
-		upstreamPayload = nil
 		finishPaid(0, writeErr)
 		if err := writeErr; err != nil {
 			return nil, wrapOpenAIWSIngressTurnError(
@@ -3154,7 +3153,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			preferredConnID = ""
 		}
 
-		currentClientPayload, currentAccountFailoverBaseline, currentPayload = nil, nil, nil
+		currentAccountFailoverBaseline, currentPayload = nil, nil
 		rejectedFieldRetryState = nil // initialBody may still reference the untransformed client frame
 		nextClientMessage, readErr := readClientMessage()
 		if readErr != nil {

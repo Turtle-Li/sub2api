@@ -236,7 +236,7 @@ func TestOpenAIAttachmentWSTurnRetry(t *testing.T) {
 					require.Equal(t, "response.completed", gjson.GetBytes(event, "type").String())
 				}
 				_ = client.CloseNow()
-				wave1Receive(t, done, 2*time.Second)
+				_ = wave1Receive(t, done, 2*time.Second)
 				require.Empty(t, settled)
 				require.Zero(t, probe.foreign.Load())
 				require.Equal(t, failedTurn, admissions)
@@ -294,7 +294,7 @@ func TestOpenAIAttachmentWSNoReplay(t *testing.T) {
 			}()
 			require.Equal(t, 1, wave1Receive(t, settled, 2*time.Second))
 			_ = client.CloseNow()
-			wave1Receive(t, done, 2*time.Second)
+			_ = wave1Receive(t, done, 2*time.Second)
 			require.Nil(t, turn.fallback, "confirmed rejection must still count")
 			require.Equal(t, 1, dialer.DialCount())
 			require.Len(t, old.writes, 1)
