@@ -1199,6 +1199,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					)
 				}
 				out = transformed
+				hooks.attachment(turnNo).observePassthrough(out)
 			}
 			if policyErr == nil && blocked == nil && isResponseCreate && account.Type == AccountTypeOAuth {
 				var clientHeaders http.Header
@@ -1257,6 +1258,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		return ErrOpenAIWSClientGone
 	}
 	firstWriteCtx, cancelFirstWrite := context.WithTimeout(admitCtx, s.openAIWSWriteTimeout())
+	hooks.attachment(1).observePassthrough(firstClientMessage)
 	firstWriteErr := relayUpstreamFrameConn.WriteFrame(firstWriteCtx, coderws.MessageText, firstClientMessage)
 	cancelFirstWrite()
 	if firstWriteErr != nil {
@@ -1414,6 +1416,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				}
 				errCodeRaw, errTypeRaw, errMsgRaw := parseOpenAIWSFailureEventFields(eventType, payload)
 				isFailureEvent := eventType == "error" || eventType == "response.failed"
+				if isFailureEvent {
+					hooks.attachment(int(completedTurns.Load())+1).reject(ctx, nil, http.StatusOK, payload, false)
+				}
 				isPreOutputRateLimit := isFailureEvent && !wroteDownstream && isOpenAIWSRateLimitError(errCodeRaw, errTypeRaw, errMsgRaw)
 				if isFailureEvent && !failureAccountSideEffectsApplied && !isPreOutputRateLimit {
 					failureAccountSideEffectsApplied = s.handleOpenAIWSFailureAccountSideEffects(ctx, account, capturedSessionModel, handshakeHeaders, payload)

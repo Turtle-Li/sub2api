@@ -1198,6 +1198,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		// A plugin response already represents an executed delegated request. Its
 		// RPC stream can reset independently of the upstream HTTP connection.
 		_, pluginResponse := resp.Body.(*pluginResponseBody)
+		attachmentTurn(ctx).guardResponse(ctx, account, resp)
 		if headerGuard != nil {
 			resp.Body = &openAIRequestContextReadCloser{ReadCloser: resp.Body, cleanup: headerGuard.close}
 		}
@@ -1210,6 +1211,10 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			respBody := s.readUpstreamErrorBody(resp)
 			_ = resp.Body.Close()
 			resp.Body = io.NopCloser(bytes.NewReader(respBody))
+			if inline := attachmentTurn(ctx).rejectHTTP(ctx, c, body, resp.StatusCode, respBody, true); inline != nil {
+				body, reqBody, requestView = inline, nil, newOpenAIRequestView(inline)
+				continue
+			}
 
 			upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 			upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
@@ -1345,9 +1350,15 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		imageCount := 0
 		searchCount := 0
 		var imageOutputSizes []string
+		responseCtx := attachmentResponseContext(ctx, body)
 		if reqStream {
-			streamResult, err := s.handleStreamingResponseWithReasoning(ctx, resp, c, account, startTime, originalModel, upstreamModel, reasoningEffortValue)
+			streamResult, err := s.handleStreamingResponseWithReasoning(responseCtx, resp, c, account, startTime, originalModel, upstreamModel, reasoningEffortValue)
 			if err != nil {
+				if retry, ok := err.(*openAIInlineRetry); ok {
+					_ = resp.Body.Close()
+					body, reqBody, requestView = retry.body, nil, newOpenAIRequestView(retry.body)
+					continue
+				}
 				// #8933: the upstream stream was reset after the connection was
 				// established but before any byte reached the client. Replay once on
 				// the same account; the reset is a transport incident, not an account
@@ -1423,8 +1434,13 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			imageOutputSizes = streamResult.imageOutputSizes
 			searchCount = streamResult.searchCount
 		} else {
-			nonStreamResult, err := s.handleNonStreamingResponse(ctx, resp, c, account, originalModel, upstreamModel)
+			nonStreamResult, err := s.handleNonStreamingResponse(responseCtx, resp, c, account, originalModel, upstreamModel)
 			if err != nil {
+				if retry, ok := err.(*openAIInlineRetry); ok {
+					_ = resp.Body.Close()
+					body, reqBody, requestView = retry.body, nil, newOpenAIRequestView(retry.body)
+					continue
+				}
 				if signal, ok := asOpenAICompactFallbackSignal(err); ok {
 					if retryBody, fallbackModel, retry, policyErr := s.prepareOpenAICompactFallbackRetry(
 						ctx, c, account, requestedModel, body, http.StatusBadRequest, signal.message, signal.payload, compactModelFallbackRetried,

@@ -58,6 +58,7 @@ type OpenAIGatewayHandler struct {
 	attachmentOptimizer           responsesAttachmentOptimizer
 	attachmentRemoteURLPrefetcher responsesAttachmentRemoteURLPrefetcher
 	attachmentURLExternalizer     responsesAttachmentURLExternalizer
+	attachmentURLBreaker          attachmentgateway.URLBreaker
 	retryProtectionCache          openAIAbnormalRetryRuntimeCache
 	maxAccountSwitches            int
 	cfg                           *config.Config
@@ -751,10 +752,13 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// retry protection, audit and billing, but before the account failover loop.
 	// The original body remains the source of all security/session fingerprints.
 	forwardBody := body
+	var attachmentTurn *service.OpenAIAttachmentTurn
 	attachmentPreparationRan := false
 	if requestPlatform == service.PlatformOpenAI && isBareOpenAIResponsesPath(c) {
 		attachmentPreparationRan = true
 		preparedAttachments := h.prepareResponsesAttachments(c.Request.Context(), reqLog, apiKey, body)
+		attachmentTurn = preparedAttachments.Turn
+		defer attachmentTurn.Finish(false)
 		// The body is fully buffered before attachment optimization. A client can
 		// disconnect while the optimizer is running; classify that request before
 		// any budget or forwarding-size response turns it into a misleading 413.
@@ -1100,8 +1104,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				forwardCtx = attemptPolicy.AttemptCtx
 			}
 			forwardCtx = service.WithPaidFallbackPublicModel(service.ContextWithSelectionProfitGate(forwardCtx, selection), reqModel)
-			return h.gatewayService.Forward(forwardCtx, c, account, attemptBody)
+			return h.gatewayService.Forward(service.WithOpenAIAttachmentTurn(forwardCtx, attachmentTurn), c, account, attemptBody)
 		}()
+		if err == nil && result != nil {
+			attachmentTurn.Finish(true)
+		}
 		if h.handleForwardRequestBodyMemoryOverload(c, err, streamStarted) {
 			return
 		}
@@ -3367,7 +3374,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	cyberBlockedThisConn := false
 	cyberBlockPendingAfterFailover := false
 	var cyberTurnBodiesMu sync.Mutex
-	cyberTurnBodies := map[int][]byte{1: append([]byte(nil), firstMessage...)}
+	cyberTurnBodies := make(map[int][]byte) // populated before each attempt, including turn 1
 	setCyberTurnBody := func(turn int, payload []byte) {
 		cyberTurnBodiesMu.Lock()
 		cyberTurnBodies[turn] = append([]byte(nil), payload...)
@@ -3509,8 +3516,22 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	// original first-frame bytes. Attachment processing runs here for turn 1;
 	// subsequent response.create frames use the lifecycle transform hook below.
 	forwardFirstMessage := firstMessage
+	// Passthrough can admit the next turn before the previous settlement.
+	// Key by logical turn; the session teardown covers all pre-admission exits.
+	var attachmentTurns sync.Map
+	defer func() {
+		attachmentTurns.Range(func(_, value any) bool {
+			if turn, ok := value.(*service.OpenAIAttachmentTurn); ok {
+				turn.Finish(false)
+			}
+			return true
+		})
+	}()
 	if requestPlatform == service.PlatformOpenAI {
 		preparedAttachments := h.prepareResponsesAttachments(ctx, reqLog.With(zap.Int("ws_turn", 1)), apiKey, firstMessage)
+		if preparedAttachments.Turn != nil {
+			attachmentTurns.Store(1, preparedAttachments.Turn)
+		}
 		// The client may close the WS while attachment work is running. Do not
 		// reinterpret the untouched body as a policy-size violation; the deferred
 		// connection close handles the already-disconnected client.
@@ -3546,7 +3567,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	// Keep the attachment-prepared body as the replay baseline. A failover on
 	// the first turn must not silently drop transformed file/image inputs.
 	wsAttemptMessage := append([]byte(nil), forwardFirstMessage...)
-	wsAttemptAuditMessage := append([]byte(nil), firstMessage...)
+	wsAttemptAuditMessage := firstMessage // immutable; setCyberTurnBody takes the audit copy
 	type teamTurnModels struct {
 		turn       int
 		candidates []string
@@ -3923,6 +3944,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			return
 		}
 		hooks := &service.OpenAIWSIngressHooks{
+			AttachmentTurn: func(turn int) *service.OpenAIAttachmentTurn {
+				value, _ := attachmentTurns.Load(logicalTurn(turn))
+				t, _ := value.(*service.OpenAIAttachmentTurn)
+				return t
+			},
 			ClientSession:               clientSession,
 			ClientLifecycleContext:      clientLifecycleCtx,
 			InitialRequestModel:         reqModel,
@@ -4039,6 +4065,13 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					zap.Bool("ws_subsequent_turn", true),
 				)
 				prepared := h.prepareResponsesAttachments(ctx, turnLog, apiKey, payload)
+				if prepared.Turn != nil {
+					if prev, loaded := attachmentTurns.Swap(logicalTurn(turn), prepared.Turn); loaded {
+						if prevTurn, ok := prev.(*service.OpenAIAttachmentTurn); ok {
+							prevTurn.Finish(false)
+						}
+					}
+				}
 				if ctx.Err() != nil {
 					return nil, service.NewOpenAIWSClientCloseError(
 						coderws.StatusNormalClosure,
@@ -4183,9 +4216,18 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			},
 			AfterTurn: func(turn int, result *service.OpenAIForwardResult, turnErr error) {
 				lt := logicalTurn(turn)
+				if value, ok := attachmentTurns.LoadAndDelete(lt); ok {
+					if attachmentTurn, ok := value.(*service.OpenAIAttachmentTurn); ok {
+						attachmentTurn.Finish(turnErr == nil && result != nil &&
+							(result.UpstreamTerminalEvent == "response.completed" || result.UpstreamTerminalEvent == "response.done"))
+					}
+				}
 				turnCtx, turnDone := turnInflight.Take(lt, ctx)
 				defer turnDone()
 				if turnErr == nil && result != nil {
+					// A completed attempt is never a fallback for a later turn. Do
+					// not pin its audit or inline frame during an idle connection.
+					wsAttemptAuditMessage, wsAttemptMessage = nil, nil
 					completedLogicalTurns.Add(1)
 					capacityShedRetryExhaustion.resetAfterSuccessfulTurn()
 					// Reset per-turn failover budgets after a turn settles so long multi-turn
@@ -4335,10 +4377,8 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			}
 		}
 
-		wsFirstMessage := wsAttemptMessage
-
 		// WebSocket 首包可能很大，hash 必须在 hooks 外算成字符串，避免 AfterTurn 闭包保活请求体。
-		requestPayloadHash = service.HashUsageRequestPayload(wsFirstMessage)
+		requestPayloadHash = service.HashUsageRequestPayload(wsAttemptMessage)
 
 		for {
 			attemptBaseTurn.Store(completedLogicalTurns.Load())
@@ -4352,7 +4392,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			setCyberTurnBody(firstLogicalTurn, wsAttemptAuditMessage)
 			turnChannelMapping.Store(&openAIWSTurnChannelMappingSnapshot{turn: firstLogicalTurn, mapping: channelMappingWS})
 
-			attemptModel := gjson.GetBytes(wsFirstMessage, "model").String()
+			attemptModel := gjson.GetBytes(wsAttemptMessage, "model").String()
 			if attemptModel == "" {
 				attemptModel = reqModel
 			}
@@ -4389,7 +4429,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				turnBillingAPIKeys.set(firstLogicalTurn, latest)
 			}
 			attemptedTurn = firstLogicalTurn
-			attemptCtx, attemptDone, attemptErr := reserveInflightBalanceCtx(ctx, h.billingCacheService, h.gatewayService, attemptKey, subscription, tokenInflightEstimate(attemptModel, wsFirstMessage))
+			attemptCtx, attemptDone, attemptErr := reserveInflightBalanceCtx(ctx, h.billingCacheService, h.gatewayService, attemptKey, subscription, tokenInflightEstimate(attemptModel, wsAttemptMessage))
 			if attemptErr != nil {
 				reqLog.Info("openai.websocket_attempt_inflight_reservation_rejected", zap.Error(attemptErr))
 				closeClientWS(coderws.StatusPolicyViolation, "billing check failed")
@@ -4398,7 +4438,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			turnInflight.Store(firstLogicalTurn, attemptCtx, attemptDone)
 
 			proxyCtx, stopProxy := openAIWSControlContext(ctx, wsControlCtx)
-			err := h.gatewayService.ProxyResponsesWebSocketFromClient(proxyCtx, c, wsConn, account, token, wsFirstMessage, hooks)
+			err := h.gatewayService.ProxyResponsesWebSocketFromClient(proxyCtx, c, wsConn, account, token, wsAttemptMessage, hooks)
 			stopProxy()
 			if err == nil {
 				reqLog.Info("openai.websocket_ingress_closed", zap.Int64("account_id", account.ID))
@@ -4524,7 +4564,6 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						return
 					}
 					setOpsSelectedAccount(c, account.ID, account.Platform)
-					wsFirstMessage = wsAttemptMessage
 					continue
 				}
 				if handleWSFailover(account, failoverErr) {
@@ -5424,7 +5463,7 @@ func closeOpenAIClientWS(conn *coderws.Conn, status coderws.StatusCode, reason s
 
 func openAIWSNextAttemptMessage(current, retryPayload []byte, retryCurrentTurn bool) ([]byte, bool) {
 	if !retryCurrentTurn {
-		return append([]byte(nil), current...), true
+		return append([]byte(nil), current...), len(current) > 0
 	}
 	if len(retryPayload) == 0 {
 		return nil, false

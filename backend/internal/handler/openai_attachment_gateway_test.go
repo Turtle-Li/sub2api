@@ -384,6 +384,7 @@ func TestCanceledAttachmentSkipsURLExternalization(t *testing.T) {
 type attachmentGatewayCaptureUpstream struct {
 	requestBody []byte
 	calls       int
+	rejectURL   bool
 }
 
 func (u *attachmentGatewayCaptureUpstream) Do(request *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
@@ -393,6 +394,10 @@ func (u *attachmentGatewayCaptureUpstream) Do(request *http.Request, _ string, _
 	}
 	u.requestBody = append([]byte(nil), requestBody...)
 	u.calls++
+	if u.rejectURL && bytes.Contains(requestBody, []byte("r2.example.test")) {
+		return &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{"Content-Type": {"application/json"}},
+			Body: io.NopCloser(strings.NewReader(`{"error":{"type":"invalid_request_error","code":"invalid_value","message":"Error while downloading file."}}`))}, nil
+	}
 	return &http.Response{
 		StatusCode: http.StatusOK,
 		Header:     http.Header{"Content-Type": []string{"application/json"}},
@@ -546,6 +551,30 @@ func TestResponsesAttachmentGatewayLocalForwardIntegration(t *testing.T) {
 	require.Equal(t, http.StatusRequestEntityTooLarge, capRecorder.Code)
 	require.Contains(t, capRecorder.Body.String(), openAIResponsesForwardBodyLimitMessage(cfg.Gateway.OpenAIResponsesMaxForwardBodySize))
 	require.Equal(t, 1, upstream.calls, "unscoped oversized body must not reach upstream")
+
+	// Two real publications followed by the same validation failure trip the
+	// shared breaker. Each rejected publication has exactly one inline send.
+	cfg.Gateway.AttachmentGateway.AllowUnscoped = true
+	cfg.Gateway.AttachmentGateway.URLRewriteEnabled = true
+	cfg.Gateway.AttachmentGateway.URLRewriteMinBodyBytes = 1
+	cfg.Gateway.AttachmentGateway.URLUploadTimeoutMilliseconds = 1000
+	cfg.Gateway.OpenAIResponsesMaxForwardBodySize = 64 << 20
+	handler.attachmentURLExternalizer = newResponsesAttachmentURLExternalizer(cfg, &recordingResponsesAttachmentStorage{})
+	upstream.rejectURL = true
+	for _, calls := range []int{3, 5, 6} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/openai/v1/responses", strings.NewReader(payload))
+		c.Request.Header.Set("Content-Type", "application/json")
+		for _, key := range []string{string(middleware.ContextKeyAPIKey), string(middleware.ContextKeyUser)} {
+			c.Set(key, requestContext.MustGet(key))
+		}
+		handler.Responses(c)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, calls, upstream.calls)
+		require.Contains(t, string(upstream.requestBody), "data:image/webp;base64,")
+		require.NotContains(t, rec.Body.String(), "downloading file")
+	}
 }
 
 func TestResponsesAttachmentOptimizerScopeIsFailClosed(t *testing.T) {
@@ -938,6 +967,29 @@ func TestResponsesAttachmentGatewayWebSocketLocalForwardMatrix(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestResponsesAttachmentBreakerKeepsLocalWebP(t *testing.T) {
+	cfg := attachmentGatewayHandlerTestConfig(config.AttachmentGatewayConfig{
+		AttachmentOptimizerEnabled: true, AllowUnscoped: true, OptimizeTimeoutMilliseconds: 5000,
+		ThresholdBytes: 1, MinSavingsRatio: 0.01, CacheDir: t.TempDir(), MaxConcurrentEncodes: 1,
+		URLRewriteEnabled: true, URLRewriteMinBodyBytes: 1, URLUploadTimeoutMilliseconds: 1000,
+	})
+	store := &recordingResponsesAttachmentStorage{}
+	h := &OpenAIGatewayHandler{cfg: cfg, attachmentOptimizer: newResponsesAttachmentOptimizer(cfg), attachmentURLExternalizer: newResponsesAttachmentURLExternalizer(cfg, store)}
+	for range 2 {
+		p, _ := h.attachmentURLBreaker.Acquire()
+		p.Finish(attachmentgateway.URLDownloadFailed)
+	}
+	core, logs := observer.New(zap.InfoLevel)
+	body := []byte(`{"input":[{"type":"input_image","image_url":"data:image/png;base64,` + base64.StdEncoding.EncodeToString(localIntegrationPNG(t)) + `"}]}`)
+	p := h.prepareResponsesAttachments(t.Context(), zap.New(core), &service.APIKey{ID: 1}, body)
+	require.Nil(t, p.Turn)
+	require.Contains(t, string(p.Body), "data:image/webp;base64,")
+	require.Zero(t, store.calls)
+	require.Len(t, logs.All(), 1)
+	require.Equal(t, "open", logs.All()[0].ContextMap()["url_breaker_state"])
+	require.Equal(t, true, logs.All()[0].ContextMap()["url_skipped_breaker"])
 }
 
 func localIntegrationPNG(t *testing.T) []byte {

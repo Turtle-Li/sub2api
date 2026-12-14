@@ -480,8 +480,6 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	if writeClientMessage == nil {
 		return nil, errors.New("client websocket writer is nil")
 	}
-	responseModelObserver := &upstreamResponseModelObserver{}
-
 	body, err := prepareOpenAIWSHTTPBridgeBody(account, payload)
 	if err != nil {
 		return nil, fmt.Errorf("prepare http bridge body: %w", err)
@@ -610,6 +608,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	}
 
 	turnStart := time.Now()
+	attachment := attachmentTurn(ctx)
 	rejectedFieldRetryState := newOpenAIResponsesRejectedFieldRetryState(body)
 	var resp *http.Response
 	for {
@@ -630,12 +629,29 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			}
 			return nil, fmt.Errorf("upstream http bridge request failed: %s", safeErr)
 		}
+		attachment.guardResponse(ctx, account, resp)
 		if resp.StatusCode < 400 {
-			break
+			result, streamErr := s.relayOpenAIWSHTTPBridgeResponse(ctx, c, account, resp, body, payloadBytes,
+				originalModel, actualModel, imageBillingModel, imageSizeTier, imageInputSize, turn, turnStart,
+				clientToolMapping, replayCollector, writeClientMessage)
+			if retry, ok := streamErr.(*openAIInlineRetry); ok {
+				// The first stream is closed and joined. Change only the final wire
+				// body: never re-run adapters or put the inline copy in history.
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				body, payloadBytes = retry.body, len(retry.body)
+				continue
+			}
+			return result, streamErr
 		}
 
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, openAIWSHTTPBridgeErrorBodyLimitBytes))
 		_ = resp.Body.Close()
+		if inline := attachment.reject(ctx, body, resp.StatusCode, respBody, true); inline != nil {
+			body, payloadBytes = inline, len(inline)
+			continue
+		}
 		markOpenAICyberPolicyEvent(c, respBody, resp.StatusCode, nil)
 		if resp.StatusCode == http.StatusBadRequest &&
 			extractUpstreamErrorCode(respBody) == openAIWSFallbackReasonInvalidEncryptedContent {
@@ -682,6 +698,16 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		}
 		return nil, fmt.Errorf("upstream http bridge error: status=%d message=%s", resp.StatusCode, upstreamMsg)
 	}
+}
+
+func (s *OpenAIGatewayService) relayOpenAIWSHTTPBridgeResponse(
+	ctx context.Context, c *gin.Context, account *Account, resp *http.Response, body []byte, payloadBytes int,
+	originalModel, actualModel, imageBillingModel, imageSizeTier, imageInputSize string, turn int, turnStart time.Time,
+	clientToolMapping apicompat.ResponsesClientToolMapping, replayCollector *openAIWSToolCallReplayCollector,
+	writeClientMessage func([]byte) error,
+) (*OpenAIForwardResult, error) {
+	attachment := attachmentTurn(ctx)
+	responseModelObserver := &upstreamResponseModelObserver{}
 	maxLineSize := defaultMaxLineSize
 	if s.cfg != nil && s.cfg.Gateway.MaxLineSize > 0 {
 		maxLineSize = s.cfg.Gateway.MaxLineSize
@@ -874,6 +900,10 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			parseOpenAIWSResponseUsageFromCompletedEvent(upstreamMessage, &usage)
 		}
 		if eventType == "error" || eventType == "response.failed" {
+			safe := !wroteDownstream && !clientDisconnected && !bareErrorPending && tokenEventCount == 0 && !openAIUsageHasTokens(&usage) && imageCounter.Count() == 0
+			if inline := attachment.reject(ctx, body, http.StatusOK, upstreamMessage, safe); inline != nil {
+				return nil, &openAIInlineRetry{body: inline}
+			}
 			markOpenAICyberPolicyEvent(c, upstreamMessage, http.StatusOK, &usage)
 		}
 		imageCounter.AddSSEData(upstreamMessage)
@@ -1007,6 +1037,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 				}
 				messages = append(messages, clientMessage)
 				for _, message := range messages {
+					attachment.committed()
 					if err := writeClientMessage(message); err != nil {
 						if cause := context.Cause(ctx); cause != nil {
 							return resultWithUsage(), cause

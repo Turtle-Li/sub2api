@@ -286,6 +286,8 @@ func TestRewritePlanStorageVersionChangeUsesEntireInlineCandidate(t *testing.T) 
 	require.Equal(t, expected, result.Body)
 	require.Equal(t, 1, result.Metrics.CacheHits)
 	require.Equal(t, 2, result.Metrics.Errors)
+	require.Zero(t, result.Metrics.ExternalizedCount)
+	require.Nil(t, result.Fallback)
 	require.NotContains(t, string(result.Body), "https://r2.example.test/")
 }
 

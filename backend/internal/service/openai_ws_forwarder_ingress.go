@@ -59,6 +59,10 @@ func openAIWSIngressTurnCanFailoverInPlace(turn int, previousResponseID string, 
 	if turn != 1 || strings.TrimSpace(previousResponseID) != "" {
 		return false
 	}
+	return openAIWSIngressToolContextComplete(payload)
+}
+
+func openAIWSIngressToolContextComplete(payload []byte) bool {
 	if !openAIWSRawPayloadHasToolCallOutput(payload) {
 		return true
 	}
@@ -735,7 +739,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		// Keep the first turn as the stable conversation seed. The mapped model
 		// is resolved again for each turn below so an in-connection model switch
 		// cannot reuse another model's upstream cache identity.
-		grokCacheSeedPayload := firstPayload.payloadRaw
+		var grokCacheSeedPayload []byte
+		if account.Platform == PlatformGrok {
+			grokCacheSeedPayload = firstPayload.payloadRaw
+		}
 		history := openAIWSLegacyBridgeHistory{budget: &ResponsesWSBridgeHistory{}}
 		if hooks != nil && hooks.BridgeHistory != nil {
 			history.budget = hooks.BridgeHistory
@@ -758,6 +765,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			accountFailoverPayloadRaw := currentBridgePayload.payloadRaw
 			if turn == 1 {
 				accountFailoverPayloadRaw = firstClientReplayBaseline
+				firstClientReplayBaseline = nil
 			}
 			if turn > 1 && hooks != nil && hooks.BeforeRequest != nil {
 				if err := hooks.BeforeRequest(turn, currentBridgePayload.rawForHash, currentBridgePayload.originalModel); err != nil {
@@ -996,6 +1004,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				disabled: !cacheTurn,
 			}
 			bridgeCtx, stopBridge := clientSession.AdmissionContext(ctx)
+			bridgeCtx = WithOpenAIAttachmentTurn(bridgeCtx, hooks.attachment(turn))
 			result, bridgeErr := s.proxyOpenAIWSHTTPBridgeTurn(
 				bridgeCtx,
 				c,
@@ -1097,6 +1106,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				ttl := s.openAIWSResponseStickyTTL()
 				logOpenAIWSBindResponseAccountWarn(groupID, account.ID, responseID, stateStore.BindResponseAccount(ctx, groupID, responseID, account.ID, ttl))
 			}
+			currentBridgePayload = openAIWSClientPayload{}
 			nextClientMessage, readErr := readClientMessage()
 			if readErr != nil {
 				if isOpenAIWSSessionPreempted(ctx) {
@@ -1328,6 +1338,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	}
 
 	var rejectedFieldRetryState *openAIResponsesRejectedFieldRetryState
+	var inlineWire []byte
 	sendAndRelay := func(state *openAIWSIngressTurn, quarantine func(), preparePrevRecovery func() []byte, turn int, fallbackRequestID string, lease *openAIWSConnLease, payload []byte, payloadBytes int, originalModel string, imageBillingModel string, imageSizeTier string, imageInputSize string, requestedReasoningEffort *string, failoverHistory *openAIWSIngressFailoverHistory, cacheTurnForFailover bool) (*OpenAIForwardResult, error) {
 		responseModelObserver := &upstreamResponseModelObserver{}
 		if lease == nil {
@@ -1335,6 +1346,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		}
 		turnStart := time.Now()
 		wroteDownstream := false
+		attachment := hooks.attachment(turn)
 		var pendingBareErrorPayload []byte
 		defer func() {
 			if len(pendingBareErrorPayload) > 0 {
@@ -1342,11 +1354,14 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 		}()
 		upstreamPayload := payload
+		if inlineWire != nil {
+			upstreamPayload, inlineWire = inlineWire, nil
+		}
 		if account.UsesOpenAICodexProtocol() {
 			// 与 HTTP 路径 applyCodexOAuthTransform 对齐：codex 后端只收列表形式的 input，
 			// 字符串会被以 "Input must be a list" 拒绝。只改发往原生上游 WS 的副本，
 			// 会话内保存的客户端载荷（跨轮前缀比对、http_bridge 路径）保持原样。
-			listPayload, converted, inputErr := normalizeOpenAIWSCodexStringInput(payload)
+			listPayload, converted, inputErr := normalizeOpenAIWSCodexStringInput(upstreamPayload)
 			if inputErr != nil {
 				return nil, wrapOpenAIWSIngressTurnError("normalize_input", inputErr, false)
 			}
@@ -1374,6 +1389,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		// here would tear down the upstream conn and bypass bounded post-send
 		// settlement. Control cancellation (ctx) and openAIWSWriteTimeout still bound it.
 		writeErr := lease.WriteJSONWithContextTimeout(ctx, json.RawMessage(upstreamPayload), s.openAIWSWriteTimeout())
+		upstreamPayload = nil
 		finishPaid(0, writeErr)
 		if err := writeErr; err != nil {
 			return nil, wrapOpenAIWSIngressTurnError(
@@ -1565,6 +1581,26 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				openAIWSIngressProducesOutput(eventType) || (usage != usageBefore && openAIUsageHasTokens(&usage)) || imageCounter.Count() > previousImageCount)
 			canReplayWithoutOutput := ctx.Err() == nil && !clientDisconnected && cprFailureID == "" &&
 				!wroteDownstream && len(pendingBareErrorPayload) == 0 && !openAIUsageHasTokens(&usage) && imageCounter.Count() == 0
+			if attachment != nil && (eventType == "error" || eventType == "response.failed") && openAIAttachmentDownloadFailure(http.StatusOK, upstreamMessage) {
+				safe := canReplayWithoutOutput && state.preflight.Err() == nil && clientSession.PeerErr() == nil && tokenEventCount == 0 && !isOpenAIPaidFallbackResetRetryBlocked(state.admission, account)
+				candidate := payload
+				var recovered []byte
+				if safe && turnPreviousResponseID != "" {
+					// A fresh socket cannot inherit a connection-bound parent.
+					recovered = preparePrevRecovery()
+					if recovered != nil {
+						candidate = recovered
+					} else {
+						safe = false
+					}
+				}
+				if safe && !openAIWSIngressToolContextComplete(candidate) {
+					safe = false
+				}
+				if inline := attachment.rejectConfirmed(state.preflight, candidate, upstreamMessage, safe); inline != nil && int64(len(inline)) <= ResolveOpenAIWSClientReadLimitBytes(s.cfg) {
+					return nil, &openAIInlineRetry{body: inline, recoveredParent: recovered}
+				}
+			}
 			parentNotFound := false
 			switch eventType {
 			case "error":
@@ -1782,6 +1818,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					pendingPreamble = nil
 				}
 				for i, message := range messages {
+					attachment.committed() // even a non-semantic keepalive closes this replay gate
 					writeDeadline := earlierOpenAIWSDeadline(time.Now().Add(s.openAIWSWriteTimeout()), state.bareUntil)
 					var writeCtx context.Context
 					var cancelWrite context.CancelFunc
@@ -2917,6 +2954,20 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				// but cannot spend another same-account budget for this failure.
 				failoverErr.RetryableOnSameAccount = false
 			}
+			if retry, ok := relayErr.(*openAIInlineRetry); ok {
+				resetSessionLease(true)
+				if err := activeTurn.preflight.Err(); err != nil {
+					finishTurn(result, err, true)
+					return err
+				}
+				forceNewConnNextAcquire = true
+				if retry.recoveredParent != nil {
+					currentPayload, currentPayloadBytes = retry.recoveredParent, len(retry.recoveredParent)
+					turnPrevRecoveryTried = true
+				}
+				inlineWire, skipBeforeTurn = retry.body, true
+				continue
+			}
 			var rejectedFieldErr *openAIWSRejectedFieldRetryError
 			if errors.As(relayErr, &rejectedFieldErr) && rejectedFieldErr != nil && len(rejectedFieldErr.body) > 0 && activeTurn.preflight.Err() == nil {
 				resetSessionLease(true)
@@ -3103,6 +3154,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			preferredConnID = ""
 		}
 
+		currentClientPayload, currentAccountFailoverBaseline, currentPayload = nil, nil, nil
+		rejectedFieldRetryState = nil // initialBody may still reference the untransformed client frame
 		nextClientMessage, readErr := readClientMessage()
 		if readErr != nil {
 			if isOpenAIWSSessionPreempted(ctx) {

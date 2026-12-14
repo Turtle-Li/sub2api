@@ -393,6 +393,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			// a failover so the handler switches to a healthy account.
 			return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, true)
 		}
+		attachmentTurn(ctx).guardResponse(ctx, account, resp)
 		if resp.StatusCode >= 400 {
 			if failure := s.probeOpenAIBalanceResponse(ctx, c, account, resp, upstreamPassthroughModel); failure != nil {
 				return nil, failure
@@ -402,6 +403,10 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			probeBody := s.readUpstreamErrorBody(resp)
 			_ = resp.Body.Close()
 			resp.Body = io.NopCloser(bytes.NewReader(probeBody))
+			if inline := attachmentTurn(ctx).rejectHTTP(ctx, c, body, resp.StatusCode, probeBody, true); inline != nil {
+				body = inline
+				continue
+			}
 			if retryBody, reason, changed, retryErr := normalizeOpenAIResponsesRejectedFieldRetryBody(resp.StatusCode, body, probeBody); retryErr != nil {
 				return nil, fmt.Errorf("normalize passthrough rejected Responses field retry body: %w", retryErr)
 			} else if changed && rejectedFieldRetryState.Allow(retryBody) {
@@ -469,9 +474,23 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			s.noteOpenAICodexTurnStateProvenance(c, account)
 		}
 
+		responseCtx := attachmentResponseContext(ctx, body)
 		if reqStream {
-			result, handleErr := s.handleStreamingResponsePassthrough(ctx, resp, c, account, startTime, reqModel, actualModel)
+			var before http.Header
+			if attachmentTurn(ctx) != nil {
+				before = c.Writer.Header().Clone()
+			}
+			result, handleErr := s.handleStreamingResponsePassthrough(responseCtx, resp, c, account, startTime, reqModel, actualModel)
 			if handleErr != nil {
+				if retry, ok := handleErr.(*openAIInlineRetry); ok {
+					_ = resp.Body.Close()
+					clear(c.Writer.Header())
+					for k, v := range before {
+						c.Writer.Header()[k] = v
+					}
+					body = retry.body
+					continue
+				}
 				if retryBody, fallbackModel, retry, policyErr := s.applyOpenAIPassthroughCompactFallbackFromSignal(
 					ctx, c, account, requestedModel, body, handleErr, compactModelFallbackRetried, resp,
 				); policyErr != nil {
@@ -501,8 +520,13 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			imageCount = result.imageCount
 			imageOutputSizes = result.imageOutputSizes
 		} else {
-			result, handleErr := s.handleNonStreamingResponsePassthrough(ctx, resp, c, account, reqModel, actualModel)
+			result, handleErr := s.handleNonStreamingResponsePassthrough(responseCtx, resp, c, account, reqModel, actualModel)
 			if handleErr != nil {
+				if retry, ok := handleErr.(*openAIInlineRetry); ok {
+					_ = resp.Body.Close()
+					body = retry.body
+					continue
+				}
 				if retryBody, fallbackModel, retry, policyErr := s.applyOpenAIPassthroughCompactFallbackFromSignal(
 					ctx, c, account, requestedModel, body, handleErr, compactModelFallbackRetried, resp,
 				); policyErr != nil {
@@ -2596,6 +2620,9 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 					})
 				}
 				outputStarted := openAIStreamClientOutputStarted(c, clientOutputStarted)
+				if retry := attachmentStreamRetry(ctx, c, dataBytes, !outputStarted && !semanticOutputSeen && !clientDisconnected && !cyberHit && !openAIUsageHasTokens(usage) && imageCounter.Count() == 0); retry != nil {
+					return resultWithUsage(), retry
+				}
 				if !outputStarted && !cyberHit {
 					if compactErr := newOpenAICompactFallbackSignal(c, dataBytes, failedMessage); compactErr != nil {
 						return resultWithUsage(), compactErr
@@ -2705,6 +2732,9 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 					continue
 				}
 			}
+			if !clientOutputStarted {
+				attachmentTurn(ctx).committed()
+			}
 			if _, err := fmt.Fprintln(w, line); err != nil {
 				clientDisconnected = true
 				logger.LegacyPrintf("service.openai_gateway", "[OpenAI passthrough] Client disconnected during streaming, continue draining upstream for usage: account=%d", account.ID)
@@ -2810,6 +2840,9 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 		return nil, err
 	}
 	body = unwrapOpenAICompatDataEnvelope(body)
+	if retry := attachmentBufferedRetry(ctx, c, body); retry != nil {
+		return nil, retry
+	}
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
 		observer = beginUpstreamResponseModelObservation(c)

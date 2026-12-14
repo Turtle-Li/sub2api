@@ -36,6 +36,10 @@ type attachmentDiscovery struct {
 // a field and case-folds part types; the rewriter historically uses the last
 // image_url and last string type, and matches the type case-sensitively.
 func discoverAttachments(body []byte, limit int, inspect bool) (attachmentDiscovery, error) {
+	return scanAttachments(body, limit, inspect, nil)
+}
+
+func scanAttachments(body []byte, limit int, inspect bool, remote func(gjson.Result)) (attachmentDiscovery, error) {
 	if !json.Valid(body) {
 		return attachmentDiscovery{}, errors.New("attachment gateway: invalid JSON body")
 	}
@@ -89,6 +93,11 @@ func discoverAttachments(body []byte, limit int, inspect bool) (attachmentDiscov
 		var children, files [4]gjson.Result
 		childCount, fileCount := 0, 0
 		value.ForEach(func(key, child gjson.Result) bool {
+			if remote != nil && (key.Str == "image_url" || key.Str == "file_url" || key.Str == "video_url") {
+				if v := imageURLValue(child); v.Type == gjson.String && !hasDataURLPrefix(v.Str) && v.Str != "" {
+					remote(v)
+				}
+			}
 			switch key.Str {
 			case "type":
 				if !firstType.Exists() {

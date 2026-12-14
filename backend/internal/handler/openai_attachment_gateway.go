@@ -29,6 +29,7 @@ const (
 
 type responsesAttachmentPreparation struct {
 	Body            []byte
+	Turn            *service.OpenAIAttachmentTurn
 	BudgetViolation *responsesAttachmentBudgetViolation
 }
 
@@ -158,7 +159,9 @@ func (h *OpenAIGatewayHandler) optimizeResponsesAttachments(
 	apiKey *service.APIKey,
 	body []byte,
 ) []byte {
-	return h.prepareResponsesAttachments(ctx, reqLog, apiKey, body).Body
+	prepared := h.prepareResponsesAttachments(ctx, reqLog, apiKey, body)
+	prepared.Turn.Finish(false)
+	return prepared.Body
 }
 
 func (h *OpenAIGatewayHandler) responsesAttachmentsMayExternalize(apiKey *service.APIKey) bool {
@@ -263,9 +266,16 @@ func (h *OpenAIGatewayHandler) prepareResponsesAttachments(
 	metrics := result.Metrics
 	contextErr := optimizeCtx.Err()
 	urlMetrics := attachmentgateway.URLMetrics{}
+	var permit *attachmentgateway.URLPermit
+	var fallback *attachmentgateway.URLFallback
+	breakerState := "disabled"
 	// A canceled foreground request must not start a new URL/object-storage
 	// phase; only work already admitted by the service may finish.
 	if !dryRun && contextErr == nil && ctx.Err() == nil && experiment.URLRewriteEnabled && h.attachmentURLExternalizer != nil && h.attachmentURLExternalizer.Enabled() {
+		permit, breakerState = h.attachmentURLBreaker.Acquire()
+	}
+	if permit != nil {
+		defer func() { permit.Finish(attachmentgateway.URLInconclusive) }()
 		uploadCtx, uploadCancel := context.WithTimeout(ctx, time.Duration(experiment.URLUploadTimeoutMilliseconds)*time.Millisecond)
 		canWrite := func() bool {
 			return resolveAttachmentGatewayRolloutMode(experiment) == attachmentGatewayRolloutRewrite
@@ -282,6 +292,7 @@ func (h *OpenAIGatewayHandler) prepareResponsesAttachments(
 			plan.MaterializeFallback(&externalized, &metrics)
 		}
 		urlMetrics = externalized.Metrics
+		fallback = externalized.Fallback
 		result.Body = externalized.Body
 		metrics.OptimizedBodyBytes = len(externalized.Body)
 		if experiment.RequestBudgetEnabled || experiment.AggregateSmallImageEnabled {
@@ -353,6 +364,8 @@ func (h *OpenAIGatewayHandler) prepareResponsesAttachments(
 		zap.Bool("url_storage_unavailable", urlMetrics.StorageUnavailable),
 		zap.Bool("url_write_suppressed", urlMetrics.WriteSuppressed),
 		zap.Int("url_externalized_count", urlMetrics.ExternalizedCount),
+		zap.String("url_breaker_state", breakerState),
+		zap.Bool("url_skipped_breaker", breakerState == "open" || breakerState == "probe_busy"),
 		zap.Int("url_upload_count", urlMetrics.UploadCount),
 		zap.Int("url_cache_hits", urlMetrics.CacheHits),
 		zap.Int("url_cache_shared", urlMetrics.CacheShared),
@@ -391,7 +404,12 @@ func (h *OpenAIGatewayHandler) prepareResponsesAttachments(
 	if budgetEnforced {
 		return responsesAttachmentPreparation{Body: body, BudgetViolation: budgetViolation}
 	}
-	return responsesAttachmentPreparation{Body: forwardBody}
+	prepared := responsesAttachmentPreparation{Body: forwardBody}
+	if payloadRewritten && urlMetrics.ExternalizedCount > 0 && fallback != nil {
+		prepared.Turn = service.NewOpenAIAttachmentTurn(permit, fallback, h.openAIResponsesMaxForwardBodyBytes(), experiment)
+		permit = nil // ownership passes to the request/turn, including early exits
+	}
+	return prepared
 }
 
 func evaluateResponsesAttachmentBudgetPreflight(experiment config.AttachmentGatewayConfig, bodyBytes int, stats attachmentgateway.InlineAttachmentStats) *responsesAttachmentBudgetViolation {

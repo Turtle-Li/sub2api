@@ -131,8 +131,9 @@ type URLMetrics struct {
 }
 
 type URLResult struct {
-	Body    []byte
-	Metrics URLMetrics
+	Body     []byte
+	Metrics  URLMetrics
+	Fallback *URLFallback
 }
 
 type publishedURL struct {
@@ -428,6 +429,7 @@ func (e *URLExternalizer) externalizePlan(
 	close(outcomes)
 
 	rewritten := make([]imageURLRewrite, len(tokens))
+	externalized := 0
 	for outcome := range outcomes {
 		if outcome.err != nil {
 			if errors.Is(outcome.err, context.DeadlineExceeded) {
@@ -447,7 +449,7 @@ func (e *URLExternalizer) externalizePlan(
 		if outcome.shared {
 			result.Metrics.CacheShared++
 		}
-		result.Metrics.ExternalizedCount++
+		externalized++
 		rewritten[outcome.index] = imageURLRewrite{value: outcome.url, changed: true}
 	}
 	// A destination or credential switch during this request must not leave a
@@ -476,12 +478,16 @@ func (e *URLExternalizer) externalizePlan(
 	if changed {
 		// Encoding inline fallbacks can take time in a mixed batch. Do not
 		// return URLs if the generation changed while building this body.
-		if plan != nil && result.Metrics.ExternalizedCount > 0 && !e.storageVersionCurrent(storageVersion) {
+		if plan != nil && externalized > 0 && !e.storageVersionCurrent(storageVersion) {
 			result.Metrics.Errors++
 			return result
 		}
 		result.Body = rewrittenBody
 		result.Metrics.RewrittenBodyBytes = len(rewrittenBody)
+		if externalized > 0 {
+			result.Metrics.ExternalizedCount = externalized
+			result.Fallback = newURLFallback(body, tokens, rewritten, plan)
+		}
 	}
 	return result
 }
