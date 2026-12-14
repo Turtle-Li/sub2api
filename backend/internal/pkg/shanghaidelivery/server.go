@@ -570,7 +570,7 @@ func (s *Server) objectDestination(raw, id string) (*url.URL, bool) {
 }
 
 func (s *Server) putRelayObject(ctx context.Context, u *url.URL, file *os.File, receipt ObjectReceipt) bool {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u.String(), file)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u.String(), file) //nolint:gosec // G704: u 已经 objectDestination() 校验为 https+固定 COSHost+受控前缀+短期签名；客户端禁用代理与重定向
 	if err != nil {
 		return false
 	}
