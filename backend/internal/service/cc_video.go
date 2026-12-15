@@ -68,7 +68,11 @@ func ParseCCVideoRequest(contentType string, body []byte) (*CCVideoRequest, erro
 		return nil, errCCInvalid
 	}
 	r, err := parseCCFields(body)
-	if err != nil || !ValidVideoStudioPrompt(r.Model, r.Prompt) || r.Seconds < 5 || r.Seconds > 30 || r.Media.Validate() != nil {
+	if err != nil || !ValidVideoStudioPrompt(r.Model, r.Prompt) {
+		return nil, errCCInvalid
+	}
+	spec, ok := ccModelSpecFor(r.Model)
+	if !ok || r.Seconds < spec.MinSeconds || r.Seconds > spec.MaxSeconds || r.Media.ValidateForModel(r.Model) != nil {
 		return nil, errCCInvalid
 	}
 	return r, nil

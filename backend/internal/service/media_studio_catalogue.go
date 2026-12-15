@@ -96,13 +96,14 @@ type MediaStudioAdminVideo struct {
 }
 
 type MediaStudioAdminVideoModel struct {
-	ID                 string   `json:"id"`
-	Label              string   `json:"label"`
-	GroupID            int64    `json:"group_id"`
-	DispatchEnabled    bool     `json:"dispatch_enabled"`
-	PriceStorage       string   `json:"price_storage"`
-	PriceTiers         []string `json:"price_tiers"`
-	OfficialPriceTiers []string `json:"official_price_tiers"`
+	ID                 string                      `json:"id"`
+	Label              string                      `json:"label"`
+	GroupID            int64                       `json:"group_id"`
+	DispatchEnabled    bool                        `json:"dispatch_enabled"`
+	PriceStorage       string                      `json:"price_storage"`
+	PriceTiers         []string                    `json:"price_tiers"`
+	OfficialPriceTiers []string                    `json:"official_price_tiers"`
+	UpstreamRouting    *MediaStudioCCRoutingStatus `json:"upstream_routing,omitempty"`
 }
 
 func MediaStudioVideoAdminConfig(cfg *config.Config) MediaStudioAdminVideo {
@@ -119,16 +120,14 @@ func MediaStudioVideoAdminConfig(cfg *config.Config) MediaStudioAdminVideo {
 		}
 		unified := gateway.VideoStudioUnifiedGroupID
 		switch id {
-		case CCVideoModel, CCVideoPortraitModel:
+		case CCVideoModel, CCVideoPortraitModel, CCVideoFlashModel, CCVideo20Model, CCVideo20FastModel, CCVideo20MiniModel:
 			model.GroupID = gateway.CCVideoGroupID
 			if unified > 0 {
 				model.GroupID = unified
 			}
 			model.DispatchEnabled = gateway.CCVideoEnabled && model.GroupID > 0
-			model.PriceTiers = nil
-			for _, sku := range ccSKUs[id] {
-				model.PriceTiers = append(model.PriceTiers, sku.Tier)
-			}
+			model.PriceTiers = mediaStudioVideoOfficialTiers(id)
+			model.UpstreamRouting = CCVideoAdminRoutingStatus(id)
 		case MuseVideoModel:
 			model.GroupID = gateway.VideoStudioMuseGroupID
 			if unified > 0 {

@@ -183,7 +183,7 @@ func TestCCVideoDispatchOnceAndArchive(t *testing.T) {
 					require.Equal(t, "/v1/videos", req.URL.Path)
 					data, err := io.ReadAll(req.Body)
 					require.NoError(t, err)
-					require.JSONEq(t, `{"model":"cc-sd2.5-t2-480","input":{"prompt":"waves"},"parameters":{"resolution":"480p","ratio":"16:9","duration":30}}`, string(data))
+					require.JSONEq(t, `{"model":"cc-sd2.5-t-480","input":{"prompt":"waves"},"parameters":{"resolution":"480p","ratio":"16:9","duration":30}}`, string(data))
 					if tc.name == "disconnect" {
 						return nil, io.ErrUnexpectedEOF
 					}
@@ -204,7 +204,7 @@ func TestCCVideoDispatchOnceAndArchive(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, IsCCVideoTaskID(job.PublicID))
 			require.Equal(t, 1, repo.reservations)
-			require.Equal(t, 2.8, repo.job.HoldAmount)
+			require.InDelta(t, 10.8, repo.job.HoldAmount, 1e-8)
 			for range 3 {
 				found, err := gw.FindCCVideoJob(ctx, k, job.PublicID)
 				require.NoError(t, err)
@@ -223,9 +223,10 @@ func TestCCVideoDispatchOnceAndArchive(t *testing.T) {
 				require.Equal(t, 1, polls)
 			}
 			if tc.want == "completed" {
-				require.Equal(t, "request", repo.job.CCPlan.BillingUnit)
-				require.Equal(t, 1, repo.job.CCPlan.BillingQuantity)
-				require.Equal(t, 2.8, repo.job.HoldAmount)
+				require.Equal(t, "second", repo.job.CCPlan.BillingUnit)
+				require.Equal(t, 30, repo.job.CCPlan.BillingQuantity)
+				require.Equal(t, "cc-sd2.5-t-480", repo.job.CCPlan.UpstreamModel)
+				require.InDelta(t, 10.8, repo.job.HoldAmount, 1e-8)
 				require.Equal(t, 1, downloads)
 				body, _, ct, err := gw.OpenCCVideo(ctx, &repo.job)
 				require.NoError(t, err)

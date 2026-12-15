@@ -122,8 +122,9 @@ func TestCCVideoCLIJourney(t *testing.T) {
 			gw.SetMediaCloud(service.NewMediaCloudService(nil, inputs, nil, cfg))
 			h := NewOpenAIGatewayHandler(gw, concurrency, nil, nil, nil, nil, nil, nil, cfg)
 			k, repo, _, studio := studioJourney(t, h, model)
-			sec, req := 0.14, 2.8
-			k.Group.ModelPricing = []service.ChannelModelPricing{{Models: []string{model}, Platform: service.PlatformOpenAI, BillingMode: service.BillingModeVideo, Currency: "CNY", Intervals: []service.PricingInterval{{TierLabel: "480p:nv:second", PerRequestPrice: &sec}, {TierLabel: "480p:all:request", PerRequestPrice: &req}}}}
+			k.User.Balance = 100
+			p480, p720 := 0.36, 0.55
+			k.Group.ModelPricing = []service.ChannelModelPricing{{Models: []string{model}, Platform: service.PlatformOpenAI, BillingMode: service.BillingModeVideo, Currency: "CNY", Intervals: []service.PricingInterval{{TierLabel: "480p", PerRequestPrice: &p480}, {TierLabel: "720p", PerRequestPrice: &p720}}}}
 			cli := &ccJourneyCLI{user: k.User}
 			settings := service.NewSettingService(ccJourneySettings{}, cfg)
 			caps := NewCLIOAuthHandler(nil, service.NewCreativeCapabilityService(settings, nil, gw, h.apiKeyService, cfg, nil), settings, cfg)
@@ -157,10 +158,11 @@ func TestCCVideoCLIJourney(t *testing.T) {
 			models := data["modules"].(map[string]any)["video"].(map[string]any)["models"].([]any)
 			require.Len(t, models, 1)
 			card := models[0].(map[string]any)
-			for field, want := range map[string]any{"id": model, "provider": "cc", "min_seconds": 5., "max_seconds": 30., "default_seconds": 5., "supports_frames": true, "reference_kinds": []any{"image", "audio", "video"}, "billing_strategy": "auto_optimal", "delegable": true} {
+			for field, want := range map[string]any{"id": model, "provider": "cc", "min_seconds": 5., "max_seconds": 30., "default_seconds": 5., "supports_frames": true, "reference_kinds": []any{"image", "audio", "video"}, "billing_strategy": "per_second", "delegable": true} {
 				require.Equal(t, want, card[field], field)
 			}
-			q := studioSubmission{Model: model, Prompt: "waves", Size: "832x480"}
+			// 720p supports reference videos on both seedance-2.5 and seedance-2.5-portrait.
+			q := studioSubmission{Model: model, Prompt: "waves", Size: "1280x720"}
 			for _, q.Seconds = range []int{4, 31} {
 				run("POST", "video/jobs/quote", q, 400)
 			}
@@ -171,10 +173,9 @@ func TestCCVideoCLIJourney(t *testing.T) {
 				video := run("POST", "video/jobs/quote", q, 200)
 				require.Equal(t, int64(upstream.calls/2), inputs.puts.Load(), "quoting must never upload inputs")
 				require.NotEqual(t, text["pricing_revision"], video["pricing_revision"])
-				require.Equal(t, req, video["estimated_max_cost"])
-				if q.Seconds == 5 {
-					require.Equal(t, .7, text["estimated_max_cost"])
-				}
+				wantCost := p720 * float64(q.Seconds)
+				require.InDelta(t, wantCost, text["estimated_max_cost"], 1e-8)
+				require.InDelta(t, wantCost, video["estimated_max_cost"], 1e-8)
 				before := upstream.calls
 				q.Quote, q.ID = text["pricing_revision"].(string), uuid.NewString()
 				cli.cliReceiptFault = cliReceiptFault{}
@@ -218,15 +219,15 @@ func TestCCVideoCLIJourney(t *testing.T) {
 			// Typed URL roles, not suffixes, select the tariff. Neither the CLI nor
 			// the API Key handler needs a private input store for these jobs.
 			gw.SetMediaCloud(nil)
-			wide := studioSubmission{Model: model, Prompt: strings.Repeat("镜", 15000), Seconds: 5, Size: "832x480", Media: service.CCMediaList{
+			wide := studioSubmission{Model: model, Prompt: strings.Repeat("镜", 15000), Seconds: 5, Size: "1280x720", Media: service.CCMediaList{
 				{Type: "first_frame", URL: "https://cdn.example.org/start"}, {Type: "last_frame", URL: "http://cdn.example.org/end"},
 				{Type: "reference_image", URL: "https://cdn.example.org/a.mp4"}, {Type: "reference_audio", URL: "https://cdn.example.org/b"},
 			}}
 			low := run("POST", "video/jobs/quote", wide, 200)
-			require.Equal(t, .7, low["estimated_max_cost"])
+			require.InDelta(t, p720*5, low["estimated_max_cost"], 1e-8)
 			wide.Media = append(wide.Media, service.CCVideoMedia{Type: "reference_video", URL: "https://cdn.example.org/opaque"})
 			high := run("POST", "video/jobs/quote", wide, 200)
-			require.Equal(t, req, high["estimated_max_cost"])
+			require.InDelta(t, p720*5, high["estimated_max_cost"], 1e-8)
 			require.NotEqual(t, low["pricing_revision"], high["pricing_revision"])
 			for _, tc := range []struct {
 				quote any
@@ -245,7 +246,7 @@ func TestCCVideoCLIJourney(t *testing.T) {
 			for _, path := range []string{"/v1/videos", "/v1/videos/generations"} {
 				c, w := goodPutVideoTestContext(t, model, "")
 				c.Set(string(middleware.ContextKeyAPIKey), k)
-				body := `{"model":"` + model + `","input":{"prompt":"pan","media":` + string(mediaJSON) + `},"parameters":{"duration":5,"resolution":"480p"}}`
+				body := `{"model":"` + model + `","input":{"prompt":"pan","media":` + string(mediaJSON) + `},"parameters":{"duration":5,"resolution":"720p"}}`
 				c.Request = httptest.NewRequest("POST", path, strings.NewReader(body))
 				c.Request.Header.Set("Content-Type", "application/json")
 				h.CCVideoGeneration(c)

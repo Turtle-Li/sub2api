@@ -32,8 +32,11 @@ func NormalizeVideoBillingDurationSecondsOrDefault(durationSeconds int) int {
 }
 
 func normalizeVideoBillingDurationForModel(model string, seconds int) int {
-	if IsCCVideoModel(model) {
-		return min(30, max(5, seconds))
+	if spec, ok := ccModelSpecFor(model); ok {
+		if seconds <= 0 {
+			return spec.DefaultSeconds
+		}
+		return min(spec.MaxSeconds, max(spec.MinSeconds, seconds))
 	}
 	if spec, ok := goodPutWanSpec(model); ok {
 		if seconds <= 0 {

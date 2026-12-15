@@ -15,7 +15,7 @@ export function isCCVideoModel(model: Pick<VideoModel, 'id' | 'provider'> | null
 }
 
 export function isAutoOptimalVideoModel(model: Pick<VideoModel, 'id' | 'provider' | 'billing_strategy'> | null | undefined): boolean {
-  return Boolean(model && (model.billing_strategy === 'auto_optimal' || isCCVideoModel(model)))
+  return Boolean(model && model.billing_strategy === 'auto_optimal')
 }
 
 export function videoQuoteId(model: VideoModel | null, hasReferenceVideo = false): string {

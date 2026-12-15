@@ -16,39 +16,73 @@ func ccTestAccount() *Account {
 	return &Account{ID: 17, GroupIDs: []int64{23}, Concurrency: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Credentials: map[string]any{"base_url": CCVideoOrigin, "api_key": "dummy"}, Extra: map[string]any{"openai_cc_video_supported": true}}
 }
 func ccTestCard(model string) (*APIKey, []VideoStudioCatalogueAccount) {
-	prices := []float64{.14, .19, 2.8, .19, .23, 4.5, .29, 7.4}
-	if model == CCVideoPortraitModel {
-		prices = []float64{.25, 2.8, .31, 4.5}
+	spec, _ := ccModelSpecFor(model)
+	tierPrices := map[string]float64{"480p": 0.36, "720p": 0.55, "1080p": 0.85}
+	switch model {
+	case CCVideoPortraitModel:
+		tierPrices = map[string]float64{"480p": 0.42, "720p": 0.65}
+	case CCVideoFlashModel:
+		tierPrices = map[string]float64{"480p": 0.28, "720p": 0.42}
+	case CCVideo20Model:
+		tierPrices = map[string]float64{"720p": 0.75}
+	case CCVideo20FastModel:
+		tierPrices = map[string]float64{"720p": 0.48}
+	case CCVideo20MiniModel:
+		tierPrices = map[string]float64{"480p": 0.25, "720p": 0.36}
 	}
 	card := ChannelModelPricing{Platform: PlatformOpenAI, Models: []string{model}, BillingMode: BillingModeVideo, Currency: PricingCurrencyCNY}
-	for i, s := range ccSKUs[model] {
-		card.Intervals = append(card.Intervals, PricingInterval{TierLabel: s.Tier, PerRequestPrice: &prices[i]})
+	for _, res := range spec.Resolutions {
+		p := tierPrices[res]
+		card.Intervals = append(card.Intervals, PricingInterval{TierLabel: res, PerRequestPrice: &p})
 	}
-	g := &Group{ID: 23, Status: StatusActive, Platform: PlatformOpenAI, SubscriptionType: SubscriptionTypeStandard, AllowImageGeneration: true, RateMultiplier: 1, ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{model}}, ModelPricing: []ChannelModelPricing{card}}
+	allowModels := []string{model}
+	if model == CCVideo20MiniModel {
+		// Multi-model CC group keeps single-model seedance-2.0-mini reserved for HiAPI.
+		allowModels = []string{CCVideoModel, CCVideo20MiniModel}
+	}
+	g := &Group{ID: 23, Status: StatusActive, Platform: PlatformOpenAI, SubscriptionType: SubscriptionTypeStandard, AllowImageGeneration: true, RateMultiplier: 1, ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: allowModels}, ModelPricing: []ChannelModelPricing{card}}
 	return &APIKey{UserID: 1, ID: 9, GroupID: &g.ID, Group: g}, []VideoStudioCatalogueAccount{{Account: *ccTestAccount(), HasAPIKey: true}}
 }
+
 func TestCCVideoBreakpoints(t *testing.T) {
 	for _, tc := range []struct {
 		model, size    string
 		video          bool
-		cut            int
+		cut            int // <= cut uses perSec; > cut uses perReq (0 means always perReq; >max means always perSec)
 		perSec, perReq string
 	}{
-		{CCVideoModel, "832x480", true, 14, "cc-sd2.5-480", "cc-sd2.5-t2-480"},
-		{CCVideoModel, "480x832", false, 20, "cc-sd2.5-nv-480", "cc-sd2.5-t2-480"},
-		{CCVideoModel, "1280x720", true, 19, "cc-sd2.5-720", "cc-sd2.5-t-720"},
-		{CCVideoModel, "720x720", false, 23, "cc-sd2.5-nv-720", "cc-sd2.5-t-720"},
-		{CCVideoModel, "1440x1080", false, 25, "cc-sd2.5-1080", "cc-sd2.5-t-1080"},
-		{CCVideoModel, "2520x1080", true, 25, "cc-sd2.5-1080", "cc-sd2.5-t-1080"},
-		{CCVideoPortraitModel, "480x480", false, 11, "sd-2.5-d2", "cc-sd2.5-t2-480"},
-		{CCVideoPortraitModel, "960x720", false, 14, "sd-2.5-d3", "cc-sd2.5-t-720"},
+		{CCVideoModel, "832x480", false, 24, "cc-sd2.5-480", "cc-sd2.5-t-480"},
+		{CCVideoModel, "480x832", true, 30, "cc-sd2.5-480", "cc-sd2.5-480"},
+		{CCVideoModel, "1280x720", false, 19, "cc-sd2.5-720", "cc-sd2.5-t-720"},
+		{CCVideoModel, "720x720", true, 19, "cc-sd2.5-720", "cc-sd2.5-t-720"},
+		{CCVideoModel, "1440x1080", false, 26, "cc-sd2.5-1080", "cc-sd2.5-t-1080"},
+		{CCVideoModel, "2520x1080", true, 26, "cc-sd2.5-1080", "cc-sd2.5-t-1080"},
+		{CCVideoPortraitModel, "480x480", false, 17, "sd-2.5-d2", "cc-sd2.5-t-480"},
+		{CCVideoPortraitModel, "960x720", false, 13, "sd-2.5-d3", "cc-sd2.5-t-720"},
+		{CCVideoPortraitModel, "1280x720", true, 0, "", "cc-sd2.5-t-720"},
+		{CCVideoFlashModel, "832x480", false, 28, "cc-sd2.5-flash-480", "cc-sd2.5-flash-t-480"},
+		{CCVideoFlashModel, "832x480", true, 30, "cc-sd2.5-flash-480", "cc-sd2.5-flash-480"},
+		{CCVideoFlashModel, "1280x720", false, 22, "cc-sd2.5-flash-720", "cc-sd2.5-flash-t-720"},
+		{CCVideo20Model, "1280x720", false, 0, "", "cc-sd2-720"},
+		{CCVideo20Model, "1280x720", true, 0, "", "sd-2-c8"},
+		{CCVideo20FastModel, "1280x720", false, 0, "", "cc-sd2-fast-720"},
+		{CCVideo20FastModel, "1280x720", true, 0, "", "sd-2-c4"},
+		{CCVideo20FastModel, "960x720", true, 0, "", "sd-2-c7"},
+		{CCVideo20MiniModel, "832x480", false, 0, "", "cc-sd2-mini-480"},
+		{CCVideo20MiniModel, "1280x720", false, 0, "", "cc-sd2-mini-720"},
 	} {
-		t.Run(tc.perSec+tc.size, func(t *testing.T) {
+		t.Run(tc.model+"_"+tc.size+"_"+fmt.Sprint(tc.video), func(t *testing.T) {
+			spec, ok := ccModelSpecFor(tc.model)
+			require.True(t, ok)
 			k, a := ccTestCard(tc.model)
-			for _, seconds := range []int{4, 5, 15, 16, 25, 26, 30, 31, tc.cut, tc.cut + 1} {
+			checkSecs := []int{spec.MinSeconds - 1, spec.MinSeconds, spec.MaxSeconds, spec.MaxSeconds + 1}
+			if tc.cut >= spec.MinSeconds && tc.cut < spec.MaxSeconds {
+				checkSecs = append(checkSecs, tc.cut, tc.cut+1)
+			}
+			for _, seconds := range checkSecs {
 				p, ok := ResolveCCVideoPlan(k.Group, tc.model, tc.size, seconds, tc.video, 1.1, a)
 				_, err := ParseCCVideoRequest("application/json", []byte(fmt.Sprintf(`{"model":%q,"size":%q,"seconds":%d,"prompt":"waves"}`, tc.model, tc.size, seconds)))
-				if seconds < 5 || seconds > 30 {
+				if seconds < spec.MinSeconds || seconds > spec.MaxSeconds {
 					require.False(t, ok)
 					require.Error(t, err)
 					continue
@@ -58,63 +92,119 @@ func TestCCVideoBreakpoints(t *testing.T) {
 				require.Equal(t, seconds, normalizeVideoBillingDurationForModel(tc.model, seconds))
 				require.Equal(t, seconds, p.Seconds)
 				require.Equal(t, "CNY", p.Currency)
+				// User-facing billing is always strictly per-second regardless of internal SKU unit.
+				require.Equal(t, "second", p.BillingUnit)
+				require.Equal(t, seconds, p.BillingQuantity)
+				require.InDelta(t, p.UnitPrice*float64(seconds)*1.1, p.FinalAmount, 1e-8)
 				if seconds <= tc.cut {
 					require.Equal(t, tc.perSec, p.UpstreamModel)
-					require.Equal(t, "second", p.BillingUnit)
-					require.Equal(t, seconds, p.BillingQuantity)
 				} else {
 					require.Equal(t, tc.perReq, p.UpstreamModel)
-					require.Equal(t, "request", p.BillingUnit)
-					require.Equal(t, 1, p.BillingQuantity)
 				}
-				require.InDelta(t, p.UnitPrice*float64(p.BillingQuantity)*1.1, p.FinalAmount, 1e-8)
+			}
+			// Verify strictly increasing user-facing price across the entire duration range.
+			var prev float64
+			for sec := spec.MinSeconds; sec <= spec.MaxSeconds; sec++ {
+				p, ok := ResolveCCVideoPlan(k.Group, tc.model, tc.size, sec, tc.video, 1, a)
+				require.True(t, ok)
+				require.Greater(t, p.FinalAmount, prev, "longer duration must always cost more for users")
+				prev = p.FinalAmount
 			}
 		})
 	}
 }
+
 func TestCCVideoCatalogueAndIsolation(t *testing.T) {
-	for _, model := range []string{CCVideoModel, CCVideoPortraitModel} {
+	allModels := []string{CCVideoModel, CCVideoPortraitModel, CCVideoFlashModel, CCVideo20Model, CCVideo20FastModel, CCVideo20MiniModel}
+	for _, model := range allModels {
+		spec, ok := ccModelSpecFor(model)
+		require.True(t, ok)
 		k, a := ccTestCard(model)
 		m := ccPriceTable(k.Group, model, 1, a).catalogue(k)
 		require.Regexp(t, "^[0-9a-f]{64}$", m.QuoteID)
-		require.NotEqual(t, m.QuoteID, m.ReferenceVideoQuoteID)
-		require.Equal(t, "auto_optimal", m.BillingStrategy)
+		require.Equal(t, "per_second", m.BillingStrategy)
 		require.Equal(t, "cc", m.Provider)
-		require.Equal(t, 50, m.MaxReferences)
+		require.Equal(t, spec.MinSeconds, m.MinSeconds)
+		require.Equal(t, spec.MaxSeconds, m.MaxSeconds)
+		require.Equal(t, spec.MaxReferenceImages+spec.MaxReferenceAudios+spec.MaxReferenceVideos, m.MaxReferences)
 		require.True(t, m.SupportsCombinedFramesAndReferences)
-		require.Equal(t, 30, m.MaxReferenceImages)
-		require.Equal(t, 10, m.MaxReferenceAudios)
-		require.Equal(t, 10, m.MaxReferenceVideos)
+		require.Equal(t, spec.MaxReferenceImages, m.MaxReferenceImages)
+		require.Equal(t, spec.MaxReferenceAudios, m.MaxReferenceAudios)
+		require.Equal(t, spec.MaxReferenceVideos, m.MaxReferenceVideos)
 		require.Equal(t, 15000, m.MaxPromptChars)
 		require.True(t, m.SupportsFrames)
 		require.False(t, m.SupportsSeed)
-		require.Equal(t, []string{"image", "audio", "video"}, m.ReferenceKinds)
+		if spec.MaxReferenceVideos > 0 {
+			require.Equal(t, []string{"image", "audio", "video"}, m.ReferenceKinds)
+			require.NotEqual(t, m.QuoteID, m.ReferenceVideoQuoteID)
+		} else {
+			require.Equal(t, []string{"image", "audio"}, m.ReferenceKinds)
+			require.Empty(t, m.ReferenceVideoQuoteID)
+			require.Empty(t, m.ReferenceVideoSizeQuotes)
+		}
 		require.Len(t, m.Sizes, len(mediaStudioVideoOfficialTiers(model))*6)
+		expectedDurationCount := spec.MaxSeconds - spec.MinSeconds + 1
 		for _, size := range m.Sizes {
-			for _, hasVideo := range []bool{true, false} {
-				variant := m.ForReferenceVideo(hasVideo)
-				require.Len(t, variant.SizeQuotes[size], 26)
-				for sec := 5; sec <= 30; sec++ {
-					p, ok := ResolveCCVideoPlan(k.Group, model, size, sec, hasVideo, 1, a)
-					require.True(t, ok)
-					require.Equal(t, p.Resolution, videoStudioOfficialTier(model, size))
-					require.Equal(t, p.FinalAmount, variant.SizeQuotes[size][sec])
-					if hasVideo && model == CCVideoPortraitModel {
-						require.Equal(t, "request", p.BillingUnit)
-					}
-				}
+			require.Len(t, m.SizeQuotes[size], expectedDurationCount)
+			for sec := spec.MinSeconds; sec <= spec.MaxSeconds; sec++ {
+				p, ok := ResolveCCVideoPlan(k.Group, model, size, sec, false, 1, a)
+				require.True(t, ok)
+				require.Equal(t, p.Resolution, videoStudioOfficialTier(model, size))
+				require.Equal(t, p.FinalAmount, m.SizeQuotes[size][sec])
 			}
 		}
 		data, err := json.Marshal(m)
 		require.NoError(t, err)
-		require.NotContains(t, string(data), "cc-sd2.5")
+		require.NotContains(t, string(data), "cc-sd2")
+		require.NotContains(t, string(data), "sd-2-")
 		require.NotContains(t, string(data), "route_revision")
 		for _, size := range []string{"3840x2160", "480p", "4K"} {
-			_, ok := ResolveCCVideoPlan(k.Group, model, size, 5, false, 1, a)
+			_, ok := ResolveCCVideoPlan(k.Group, model, size, spec.MinSeconds, false, 1, a)
 			require.False(t, ok)
 		}
 	}
+
+	// Unsupported reference-video resolution combinations must never quote.
+	kp, ap := ccTestCard(CCVideoPortraitModel)
+	_, ok := ResolveCCVideoPlan(kp.Group, CCVideoPortraitModel, "832x480", 5, true, 1, ap)
+	require.False(t, ok, "seedance-2.5-portrait 480p has no reference-video upstream SKU")
+	kf, af := ccTestCard(CCVideoFlashModel)
+	_, ok = ResolveCCVideoPlan(kf.Group, CCVideoFlashModel, "1280x720", 5, true, 1, af)
+	require.False(t, ok, "seedance-2.5-flash 720p has no reference-video upstream SKU")
+	km, am := ccTestCard(CCVideo20MiniModel)
+	_, ok = ResolveCCVideoPlan(km.Group, CCVideo20MiniModel, "1280x720", 5, true, 1, am)
+	require.False(t, ok, "seedance-2.0-mini does not support reference video")
+
+	// Single-model seedance-2.0-mini group stays strictly isolated to HiAPI.
+	hiAPIGroup := &Group{
+		ID: 99, Status: StatusActive, Platform: PlatformOpenAI, SubscriptionType: SubscriptionTypeStandard,
+		AllowImageGeneration: true, IsExclusive: true,
+		ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{HiAPISeedanceMiniModel}},
+	}
+	require.True(t, IsHiAPIVideoGroup(hiAPIGroup))
+	require.False(t, IsCCVideoGroup(hiAPIGroup))
+	require.False(t, IsUnifiedVideoGroup(hiAPIGroup))
+
+	// Legacy per-second pricing intervals remain readable without capping at legacy request prices.
 	k, a := ccTestCard(CCVideoModel)
+	legacySec, legacyReq := 0.30, 4.40
+	k.Group.ModelPricing[0].Intervals = []PricingInterval{
+		{TierLabel: "480p:nv:second", PerRequestPrice: &legacySec},
+		{TierLabel: "480p:all:request", PerRequestPrice: &legacyReq},
+	}
+	p30, ok := ResolveCCVideoPlan(k.Group, CCVideoModel, "832x480", 30, false, 1, a)
+	require.True(t, ok)
+	require.Equal(t, "cc-sd2.5-t-480", p30.UpstreamModel)
+	require.Equal(t, "second", p30.BillingUnit)
+	require.Equal(t, 30, p30.BillingQuantity)
+	require.InDelta(t, 9.0, p30.FinalAmount, 1e-8)
+
+	// Legacy request-only cards must never be misinterpreted as per-second rates.
+	k.Group.ModelPricing[0].Intervals = []PricingInterval{{TierLabel: "480p:all:request", PerRequestPrice: &legacyReq}}
+	_, ok = ResolveCCVideoPlan(k.Group, CCVideoModel, "832x480", 30, false, 1, a)
+	require.False(t, ok)
+
+	k, a = ccTestCard(CCVideoModel)
 	acc := &a[0].Account
 	require.False(t, acc.IsModelSupported("gpt-5"))
 	require.False(t, supportsOpenAIRequestModel(acc, "gpt-5", false))
@@ -127,19 +217,15 @@ func TestCCVideoCatalogueAndIsolation(t *testing.T) {
 	require.False(t, acc.supportsCCVideo())
 	acc.Credentials["openai_capabilities"] = []any{"cc_video"}
 	require.True(t, acc.supportsCCVideo())
-	acc.Credentials["model_mapping"] = map[string]any{"cc-sd2.5-nv-480": "flash"}
-	_, ok := ResolveCCVideoPlan(k.Group, CCVideoModel, "832x480", 20, false, 1, a)
+	acc.Credentials["model_mapping"] = map[string]any{"cc-sd2.5-480": "flash"}
+	_, ok = ResolveCCVideoPlan(k.Group, CCVideoModel, "832x480", 20, false, 1, a)
 	require.False(t, ok)
 	delete(acc.Credentials, "model_mapping")
-	k.Group.ModelPricing[0].Intervals = k.Group.ModelPricing[0].Intervals[:1]
-	_, ok = ResolveCCVideoPlan(k.Group, CCVideoModel, "832x480", 30, false, 1, a)
-	require.True(t, ok)
-	_, ok = ResolveCCVideoPlan(k.Group, CCVideoModel, "832x480", 30, true, 1, a)
-	require.False(t, ok)
 	k.Group.ModelPricing[0].Currency = "USD"
 	_, ok = ResolveCCVideoPlan(k.Group, CCVideoModel, "832x480", 30, false, 1, a)
 	require.False(t, ok)
 }
+
 func TestCCVideoQuoteBindsRouteAndPrice(t *testing.T) {
 	k, a := ccTestCard(CCVideoModel)
 	quote := func(rate float64) (CCVideoPlan, string) {
@@ -149,21 +235,23 @@ func TestCCVideoQuoteBindsRouteAndPrice(t *testing.T) {
 	}
 	p, id := quote(1)
 	require.Equal(t, "second", p.BillingUnit)
-	require.Equal(t, 2.8, p.FinalAmount)
+	require.Equal(t, "cc-sd2.5-480", p.UpstreamModel)
+	require.InDelta(t, 7.2, p.FinalAmount, 1e-8)
 	_, next := quote(1.02)
 	require.NotEqual(t, id, next)
-	*k.Group.ModelPricing[0].Intervals[4].PerRequestPrice = .2
+	*k.Group.ModelPricing[0].Intervals[1].PerRequestPrice = .60
 	_, next = quote(1)
 	require.NotEqual(t, id, next)
-	*k.Group.ModelPricing[0].Intervals[4].PerRequestPrice = .23
+	*k.Group.ModelPricing[0].Intervals[1].PerRequestPrice = .55
 	a[0].ID++
 	_, next = quote(1)
 	require.NotEqual(t, id, next)
 	a[0].ID--
-	a[0].Credentials["model_mapping"] = map[string]any{"cc-sd2.5-t2-480": "cc-sd2.5-t2-480"}
+	a[0].Credentials["model_mapping"] = map[string]any{"cc-sd2.5-t-480": "cc-sd2.5-t-480"}
 	p2, next := quote(1)
 	require.Equal(t, p.FinalAmount, p2.FinalAmount)
-	require.Equal(t, "request", p2.BillingUnit)
+	require.Equal(t, "second", p2.BillingUnit)
+	require.Equal(t, "cc-sd2.5-t-480", p2.UpstreamModel)
 	require.NotEqual(t, id, next)
 }
 func TestCCVideoReceiptValidation(t *testing.T) {
@@ -354,4 +442,36 @@ func TestCCVideoRequestLimits(t *testing.T) {
 	}
 	_, err := ParseCCVideoRequest("application/json", append([]byte(`{"model":"seedance-2.5","prompt":"x","seconds":5}`), bytes.Repeat([]byte{' '}, 24<<20)...))
 	require.Error(t, err)
+
+	// Verify tighter per-model limits on 2.5 Flash and 2.0 series.
+	for _, tc := range []struct {
+		model                      string
+		minSec, maxSec             int
+		maxImg, maxAudio, maxVideo int
+	}{
+		{CCVideoFlashModel, 5, 30, 10, 5, 5},
+		{CCVideo20Model, 4, 15, 9, 3, 3},
+		{CCVideo20FastModel, 4, 15, 9, 3, 3},
+		{CCVideo20MiniModel, 4, 15, 9, 3, 0},
+	} {
+		check := func(sec int, media CCMediaList) error {
+			b, err := json.Marshal(CCVideoRequest{Model: tc.model, Prompt: "x", Seconds: sec, Size: "1280x720", Media: media})
+			require.NoError(t, err)
+			_, err = ParseCCVideoRequest("application/json", b)
+			return err
+		}
+		require.NoError(t, check(tc.minSec, nil), tc.model)
+		require.NoError(t, check(tc.maxSec, nil), tc.model)
+		require.Error(t, check(tc.minSec-1, nil), tc.model)
+		require.Error(t, check(tc.maxSec+1, nil), tc.model)
+		for role, limit := range map[string]int{"reference_image": tc.maxImg, "reference_voice": tc.maxAudio, "reference_video": tc.maxVideo} {
+			var part CCMediaList
+			item := CCVideoMedia{Type: role, URL: "https://cdn.example.org/asset"}
+			for range limit {
+				part = append(part, item)
+			}
+			require.NoError(t, check(tc.minSec, part), tc.model+":"+role)
+			require.Error(t, check(tc.minSec, append(part, item)), tc.model+":"+role+"+1")
+		}
+	}
 }

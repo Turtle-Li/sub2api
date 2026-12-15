@@ -205,7 +205,13 @@ var videoStudioCatalogueModels = [...]string{
 	GoodPutWanVideoPrimeModel,
 	GoodPutWan27T2VModel,
 	GoodPutWan27I2VModel,
-	GoodPutWan27R2VModel, CCVideoModel, CCVideoPortraitModel,
+	GoodPutWan27R2VModel,
+	CCVideoModel,
+	CCVideoPortraitModel,
+	CCVideoFlashModel,
+	CCVideo20Model,
+	CCVideo20FastModel,
+	CCVideo20MiniModel,
 }
 
 func isVideoStudioCatalogueModel(id string) bool {
@@ -215,23 +221,26 @@ func isVideoStudioCatalogueModel(id string) bool {
 func studioModel(id string) VideoStudioModel {
 	m := VideoStudioModel{ID: id, DurationMode: VideoStudioDurationSelectable, MaxReferences: VideoStudioMaxReferences, ReferenceKinds: []string{"image", "video", "audio"}, MaxSeconds: 15, DefaultSeconds: 5}
 	switch id {
-	case CCVideoModel, CCVideoPortraitModel:
-		m.Label = "Seedance 2.5"
-		if id == CCVideoPortraitModel {
-			m.Label = "Seedance 2.5 真人版"
-		}
+	case CCVideoModel, CCVideoPortraitModel, CCVideoFlashModel, CCVideo20Model, CCVideo20FastModel, CCVideo20MiniModel:
+		spec, _ := ccModelSpecFor(id)
+		m.Label = spec.Label
 		m.Provider = "cc"
-		m.MinSeconds = 5
-		m.MaxSeconds = 30
+		m.MinSeconds = spec.MinSeconds
+		m.MaxSeconds = spec.MaxSeconds
+		m.DefaultSeconds = spec.DefaultSeconds
 		m.SupportsFrames = true
 		m.SupportsCombinedFramesAndReferences = true
-		m.MaxReferences = CCMaxReferences
-		m.MaxReferenceImages = CCMaxReferenceImages
-		m.MaxReferenceAudios = CCMaxReferenceAudios
-		m.MaxReferenceVideos = CCMaxReferenceVideos
-		m.MaxPromptChars = CCMaxPromptChars
-		m.ReferenceKinds = []string{"image", "audio", "video"}
-		for _, tier := range mediaStudioVideoOfficialTiers(id) {
+		m.MaxReferenceImages = spec.MaxReferenceImages
+		m.MaxReferenceAudios = spec.MaxReferenceAudios
+		m.MaxReferenceVideos = spec.MaxReferenceVideos
+		m.MaxReferences = spec.MaxReferenceImages + spec.MaxReferenceAudios + spec.MaxReferenceVideos
+		m.MaxPromptChars = spec.MaxPromptChars
+		if spec.MaxReferenceVideos > 0 {
+			m.ReferenceKinds = []string{"image", "audio", "video"}
+		} else {
+			m.ReferenceKinds = []string{"image", "audio"}
+		}
+		for _, tier := range spec.Resolutions {
 			m.Sizes = append(m.Sizes, ccSizes[tier]...)
 		}
 	case MuseVideoModel:

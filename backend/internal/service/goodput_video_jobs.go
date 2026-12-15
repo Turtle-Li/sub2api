@@ -329,6 +329,9 @@ func (s *OpenAIGatewayService) startDurableVideoReconciliation() {
 	if s.ccVideoJobs() != nil {
 		stops = append(stops, startVideoReconciliation(s.reconcileCCVideo))
 	}
+	if s.cfg != nil && s.cfg.Gateway.CCVideoEnabled && s.httpUpstream != nil {
+		stops = append(stops, s.startCCCatalogSync())
+	}
 	if s.hiAPIVideoJobs() != nil {
 		stops = append(stops, startVideoReconciliation(s.reconcileHiAPIVideo))
 	}

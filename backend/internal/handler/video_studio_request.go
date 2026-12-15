@@ -162,7 +162,7 @@ func decodeStudioSubmissionMode(raw []byte, quoteOnly bool) (studioSubmission, e
 			Last       json.RawMessage `json:"last_frame"`
 			References json.RawMessage `json:"references"`
 		}
-		if json.Unmarshal(raw, &legacy) != nil || legacy.First != nil || legacy.Last != nil || legacy.References != nil || q.Media.Validate() != nil {
+		if json.Unmarshal(raw, &legacy) != nil || legacy.First != nil || legacy.Last != nil || legacy.References != nil || q.Media.ValidateForModel(q.Model) != nil {
 			return q, bad
 		}
 	}
@@ -341,8 +341,8 @@ func (q studioSubmission) providerBody(ctx context.Context, m service.VideoStudi
 			media = append(media, service.CCVideoMedia{Type: "reference_" + studioMediaKind(v), URL: v})
 		}
 		if cc {
-			if q.Media == nil && media.Validate() != nil {
-				return nil, errors.New("请检查 CC 首尾帧与参考素材，最多 30 张参考图、10 个音频和 10 个视频")
+			if q.Media == nil && media.ValidateForModel(q.Model) != nil {
+				return nil, fmt.Errorf("请检查 %s 首尾帧与参考素材数量（最多 %d 图 / %d 音频 / %d 视频）", m.Label, m.MaxReferenceImages, m.MaxReferenceAudios, m.MaxReferenceVideos)
 			}
 			for _, v := range media {
 				if strings.HasPrefix(v.URL, "data:image/") {

@@ -66,14 +66,70 @@ const isCCVideoTarget = computed(
 )
 
 const CC_TIER_LABELS: Readonly<Record<string, string>> = {
-  '480p:nv:second': '480P 常规 · 按秒',
-  '480p:av:second': '480P 含参考视频 · 按秒',
-  '480p:all:request': '480P 通用 · 按次封顶',
-  '720p:nv:second': '720P 常规 · 按秒',
-  '720p:av:second': '720P 含参考视频 · 按秒',
-  '720p:all:request': '720P 通用 · 按次封顶',
-  '1080p:all:second': '1080P 通用 · 按秒',
-  '1080p:all:request': '1080P 通用 · 按次封顶',
+  '480p': '480P · 按秒售价',
+  '720p': '720P · 按秒售价',
+  '1080p': '1080P · 按秒售价',
+}
+
+interface CCUpstreamCostSpec {
+  readonly minSeconds: number
+  readonly maxSeconds: number
+  readonly tiers: Readonly<Record<string, {
+    readonly perSecondCost?: number
+    readonly perRequestCost?: number
+    readonly refVideoRequestCost?: number
+    readonly note?: string
+  }>>
+}
+
+const CC_UPSTREAM_COST_SPECS: Readonly<Record<string, CCUpstreamCostSpec>> = {
+  'seedance-2.5': {
+    minSeconds: 5,
+    maxSeconds: 30,
+    tiers: {
+      '480p': { perSecondCost: 0.18, perRequestCost: 4.4 },
+      '720p': { perSecondCost: 0.22, perRequestCost: 4.2 },
+      '1080p': { perSecondCost: 0.28, perRequestCost: 7.4 },
+    },
+  },
+  'seedance-2.5-portrait': {
+    minSeconds: 5,
+    maxSeconds: 30,
+    tiers: {
+      '480p': { perSecondCost: 0.25, perRequestCost: 4.4 },
+      '720p': { perSecondCost: 0.31, perRequestCost: 4.2, refVideoRequestCost: 4.2 },
+    },
+  },
+  'seedance-2.5-flash': {
+    minSeconds: 5,
+    maxSeconds: 30,
+    tiers: {
+      '480p': { perSecondCost: 0.14, perRequestCost: 4.0 },
+      '720p': { perSecondCost: 0.20, perRequestCost: 4.4 },
+    },
+  },
+  'seedance-2.0': {
+    minSeconds: 4,
+    maxSeconds: 15,
+    tiers: {
+      '720p': { perRequestCost: 2.8, refVideoRequestCost: 3.5 },
+    },
+  },
+  'seedance-2.0-fast': {
+    minSeconds: 4,
+    maxSeconds: 15,
+    tiers: {
+      '720p': { perRequestCost: 1.6, refVideoRequestCost: 2.8 },
+    },
+  },
+  'seedance-2.0-mini': {
+    minSeconds: 4,
+    maxSeconds: 15,
+    tiers: {
+      '480p': { perRequestCost: 0.8 },
+      '720p': { perRequestCost: 1.2 },
+    },
+  },
 }
 
 function tierDisplayLabel(tier: string): string {
@@ -82,14 +138,12 @@ function tierDisplayLabel(tier: string): string {
 
 function tierUnitLabel(tier: string): string {
   if (props.target.kind === 'image') return '每张'
-  if (tier.endsWith(':request')) return '每次（5–30s）'
-  if (tier.endsWith(':second')) return '每计费秒'
+  if (tier.endsWith(':request')) return '每次'
   return '每计费秒'
 }
 
 const unitLabel = computed(() => {
   if (props.target.kind === 'image') return '每张'
-  if (isCCVideoTarget.value) return '按秒 / 按次混合分档'
   return '每计费秒'
 })
 
@@ -97,73 +151,135 @@ function formatPreviewPrice(amount: number): string {
   return amount < 0.01 ? amount.toFixed(4).replace(/0+$/, '') : amount.toFixed(2)
 }
 
-interface CCCutoverPreviewRow {
+interface CCProfitPreviewRow {
   readonly key: string
   readonly label: string
+  readonly routing: string
+  readonly suggestedPrice?: string
   readonly summary: string
+  readonly warning?: string
 }
 
-const ccCutoverPreviews = computed<CCCutoverPreviewRow[]>(() => {
-  if (!isCCVideoTarget.value || !editableConfig.value) return []
-  const tierSet = new Set(tiers.value)
-  const symbol = editableConfig.value.currency === 'CNY' ? '¥' : '$'
-  const specs: Array<{ key: string; label: string; secondTier?: string; requestTier?: string }> = [
-    { key: '480p-nv', label: '480P · 无参考视频', secondTier: '480p:nv:second', requestTier: '480p:all:request' },
-    {
-      key: '480p-av',
-      label: '480P · 含参考视频',
-      secondTier: tierSet.has('480p:av:second') ? '480p:av:second' : undefined,
-      requestTier: '480p:all:request',
-    },
-    { key: '720p-nv', label: '720P · 无参考视频', secondTier: '720p:nv:second', requestTier: '720p:all:request' },
-    {
-      key: '720p-av',
-      label: '720P · 含参考视频',
-      secondTier: tierSet.has('720p:av:second') ? '720p:av:second' : undefined,
-      requestTier: '720p:all:request',
-    },
-  ]
-  if (tierSet.has('1080p:all:second') || tierSet.has('1080p:all:request')) {
-    specs.push({
-      key: '1080p-all',
-      label: '1080P · 通用',
-      secondTier: tierSet.has('1080p:all:second') ? '1080p:all:second' : undefined,
-      requestTier: tierSet.has('1080p:all:request') ? '1080p:all:request' : undefined,
-    })
+const ccEffectiveRouting = computed(() => {
+  if (!isCCVideoTarget.value) return null
+  const live = props.target.upstreamRouting
+  if (live && live.tiers) {
+    const tiersMap: Record<string, {
+      readonly perSecondCost?: number
+      readonly perRequestCost?: number
+      readonly refVideoRequestCost?: number
+      readonly activeSkuCount?: number
+    }> = {}
+    for (const [tierKey, info] of Object.entries(live.tiers)) {
+      tiersMap[tierKey] = {
+        perSecondCost: info.per_second_cost,
+        perRequestCost: info.per_request_cost,
+        refVideoRequestCost: info.ref_video_request_cost,
+        activeSkuCount: info.active_sku_count,
+      }
+    }
+    return {
+      live: live.live,
+      syncedAt: live.synced_at,
+      removedSkus: live.removed_skus ?? [],
+      minSeconds: live.min_seconds,
+      maxSeconds: live.max_seconds,
+      tiers: tiersMap,
+    }
   }
-  return specs
-    .filter((spec) => (spec.secondTier && tierSet.has(spec.secondTier)) || (spec.requestTier && tierSet.has(spec.requestTier)))
-    .map((spec) => {
-      const secPrice = spec.secondTier ? parsePositivePrice(draftInputs.value[spec.secondTier] ?? '') : null
-      const reqPrice = spec.requestTier ? parsePositivePrice(draftInputs.value[spec.requestTier] ?? '') : null
-      if (secPrice !== null && reqPrice !== null) {
-        let firstRequestSec: number | null = null
-        for (let s = 5; s <= 30; s++) {
-          const secTotal = Number((secPrice * s).toFixed(8))
-          if (reqPrice < secTotal) {
-            firstRequestSec = s
+  const fallback = CC_UPSTREAM_COST_SPECS[props.target.id.trim().toLowerCase()]
+  if (!fallback) return null
+  return {
+    live: false,
+    syncedAt: undefined,
+    removedSkus: [] as string[],
+    minSeconds: fallback.minSeconds,
+    maxSeconds: fallback.maxSeconds,
+    tiers: fallback.tiers as Record<string, {
+      readonly perSecondCost?: number
+      readonly perRequestCost?: number
+      readonly refVideoRequestCost?: number
+      readonly activeSkuCount?: number
+    }>,
+  }
+})
+
+function roundUpCent(value: number): number {
+  return Math.ceil(value * 100 - 1e-9) / 100
+}
+
+const ccProfitPreviews = computed<CCProfitPreviewRow[]>(() => {
+  if (!isCCVideoTarget.value || !editableConfig.value || !ccEffectiveRouting.value) return []
+  const spec = ccEffectiveRouting.value
+  const symbol = editableConfig.value.currency === 'CNY' ? '¥' : '$'
+  return tiers.value
+    .filter((tier) => Boolean(spec.tiers[tier]))
+    .map((tier) => {
+      const up = spec.tiers[tier]!
+      if (up.activeSkuCount === 0 || (up.perSecondCost === undefined && up.perRequestCost === undefined)) {
+        return {
+          key: tier,
+          label: tier.toUpperCase(),
+          routing: '内部调度：当前无在架上游通道',
+          summary: '上游通道已全部下架，系统已自动暂停该清晰度报价',
+          warning: '该清晰度暂无可用上游通道，请联系渠道确认上架状态。',
+        }
+      }
+      const userPerSec = parsePositivePrice(draftInputs.value[tier] ?? '')
+      let firstReqSec: number | null = null
+      if (up.perSecondCost !== undefined && up.perRequestCost !== undefined) {
+        for (let s = spec.minSeconds; s <= spec.maxSeconds; s++) {
+          if (up.perRequestCost < Number((up.perSecondCost * s).toFixed(8))) {
+            firstReqSec = s
             break
           }
         }
-        if (firstRequestSec === null) {
-          return { key: spec.key, label: spec.label, summary: `5–30s 均按秒（${symbol}${formatPreviewPrice(secPrice)}/s）` }
-        }
-        if (firstRequestSec <= 5) {
-          return { key: spec.key, label: spec.label, summary: `5–30s 均按次封顶（${symbol}${formatPreviewPrice(reqPrice)}/次）` }
-        }
+      }
+      const upstreamCostAt = (sec: number): number => {
+        const secCost = up.perSecondCost !== undefined ? up.perSecondCost * sec : Infinity
+        const reqCost = up.perRequestCost !== undefined ? up.perRequestCost : Infinity
+        return Math.min(secCost, reqCost)
+      }
+      const routing = up.perSecondCost !== undefined && up.perRequestCost !== undefined
+        ? (firstReqSec !== null && firstReqSec > spec.minSeconds
+          ? `内部调度：${spec.minSeconds}–${firstReqSec - 1}s 按秒(${symbol}${formatPreviewPrice(up.perSecondCost)}/s)，${firstReqSec}–${spec.maxSeconds}s 切按次(${symbol}${formatPreviewPrice(up.perRequestCost)})`
+          : `内部调度：${spec.minSeconds}–${spec.maxSeconds}s 按秒(${symbol}${formatPreviewPrice(up.perSecondCost)}/s)`)
+        : up.perSecondCost !== undefined
+          ? `内部调度：${spec.minSeconds}–${spec.maxSeconds}s 走按秒(${symbol}${formatPreviewPrice(up.perSecondCost)}/s)`
+          : `内部调度：${spec.minSeconds}–${spec.maxSeconds}s 走按次(${symbol}${formatPreviewPrice(up.perRequestCost ?? 0)}/次${up.refVideoRequestCost && up.refVideoRequestCost !== up.perRequestCost ? `，含参考视频 ${symbol}${formatPreviewPrice(up.refVideoRequestCost)}` : ''})`
+      const minCost = upstreamCostAt(spec.minSeconds)
+      const maxCost = upstreamCostAt(spec.maxSeconds)
+      const breakeven = minCost / spec.minSeconds
+      const suggested = up.perSecondCost !== undefined
+        ? roundUpCent(up.perSecondCost * 1.8)
+        : roundUpCent(breakeven * 1.3)
+      const suggestedPrice = up.perSecondCost !== undefined
+        ? `约 80% 加价参考：${symbol}${formatPreviewPrice(suggested)}/s`
+        : `${spec.minSeconds}s 保本 ≥ ${symbol}${formatPreviewPrice(roundUpCent(breakeven))}/s（参考 ${symbol}${formatPreviewPrice(suggested)}/s）`
+      if (userPerSec === null) {
         return {
-          key: spec.key,
-          label: spec.label,
-          summary: `5–${firstRequestSec - 1}s 按秒，${firstRequestSec}–30s 自动切换按次封顶（${symbol}${formatPreviewPrice(reqPrice)}）`,
+          key: tier,
+          label: tier.toUpperCase(),
+          routing,
+          suggestedPrice,
+          summary: '未配置每秒售价（该档位不可报价）',
         }
       }
-      if (secPrice !== null) {
-        return { key: spec.key, label: spec.label, summary: `5–30s 仅按秒（${symbol}${formatPreviewPrice(secPrice)}/s）` }
+      const minRev = userPerSec * spec.minSeconds
+      const maxRev = userPerSec * spec.maxSeconds
+      const minProfit = minRev - minCost
+      const maxProfit = maxRev - maxCost
+      const warning = minProfit < 0
+        ? `${spec.minSeconds}s 售价 ${symbol}${formatPreviewPrice(minRev)} 低于上游成本 ${symbol}${formatPreviewPrice(minCost)}（建议 ≥ ${symbol}${formatPreviewPrice(roundUpCent(breakeven))}/s）`
+        : undefined
+      return {
+        key: tier,
+        label: tier.toUpperCase(),
+        routing,
+        suggestedPrice,
+        summary: `用户实付 ${spec.minSeconds}s ${symbol}${formatPreviewPrice(minRev)} → ${spec.maxSeconds}s ${symbol}${formatPreviewPrice(maxRev)} · 毛利 ${symbol}${formatPreviewPrice(minProfit)} → ${symbol}${formatPreviewPrice(maxProfit)}`,
+        warning,
       }
-      if (reqPrice !== null) {
-        return { key: spec.key, label: spec.label, summary: `5–30s 仅按次封顶（${symbol}${formatPreviewPrice(reqPrice)}/次）` }
-      }
-      return { key: spec.key, label: spec.label, summary: '未配置（该组合不可报价）' }
     })
 })
 
@@ -586,24 +702,47 @@ onBeforeUnmount(() => {
           空白表示当前未配置，留空档位不会发送，也不使用默认猜测值；调价仅影响新报价，不影响已冻结或已入账订单。
         </p>
         <p v-if="isCCVideoTarget" class="mt-1 text-gray-600 dark:text-gray-400">
-          用户端不选择按秒或按次；系统会根据所选尺寸、时长（5–30s）与是否含参考视频自动取低价档位，两者相等时优先按秒。
+          用户侧统一按「每秒售价 × 秒数」计费（时长越长越贵，不对用户做按次封顶）；系统内部调度会自动按上游成本在按秒/按次通道间择优路由。
         </p>
       </div>
 
       <div
-        v-if="ccCutoverPreviews.length > 0"
-        data-testid="cc-cutover-preview"
+        v-if="ccProfitPreviews.length > 0"
+        data-testid="cc-profit-preview"
         class="space-y-2 rounded-xl border border-emerald-200/80 bg-emerald-50/70 p-3 text-xs text-emerald-950 dark:border-emerald-800/50 dark:bg-emerald-950/25 dark:text-emerald-100"
       >
-        <p class="font-semibold">自动择优切点预览（实时随当前输入更新）</p>
-        <dl class="space-y-1">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <p class="font-semibold">内部调度与预估毛利预览（1× 基准，实时随当前输入更新）</p>
+          <span class="rounded bg-emerald-100/90 px-1.5 py-0.5 text-[11px] font-medium text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200">
+            {{ ccEffectiveRouting?.live ? '上游实时巡检已同步' : '内置基准成本（后台每 10 分钟定时巡检）' }}
+          </span>
+        </div>
+        <p
+          v-if="ccEffectiveRouting && ccEffectiveRouting.removedSkus.length > 0"
+          class="rounded-lg border border-amber-300/80 bg-amber-50/90 px-2.5 py-1.5 text-[11px] font-medium text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200"
+        >
+          已自动剔除上游下架通道：{{ ccEffectiveRouting.removedSkus.join('、') }}（系统已自动改走仍在架的备选通道）
+        </p>
+        <dl class="space-y-2">
           <div
-            v-for="row in ccCutoverPreviews"
+            v-for="row in ccProfitPreviews"
             :key="row.key"
-            class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5"
+            class="space-y-0.5 border-t border-emerald-200/60 pt-1.5 first:border-t-0 first:pt-0 dark:border-emerald-800/40"
           >
-            <dt class="font-medium">{{ row.label }}</dt>
-            <dd class="font-mono text-[11px] opacity-90">{{ row.summary }}</dd>
+            <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+              <dt class="font-semibold">{{ row.label }}</dt>
+              <dd class="font-mono text-[11px] opacity-90">{{ row.routing }}</dd>
+            </div>
+            <dd v-if="row.suggestedPrice" class="font-mono text-[11px] text-emerald-800 dark:text-emerald-200">
+              {{ row.suggestedPrice }}
+            </dd>
+            <dd class="font-mono text-[11px] opacity-95">{{ row.summary }}</dd>
+            <dd
+              v-if="row.warning"
+              class="font-medium text-amber-800 dark:text-amber-300"
+            >
+              ⚠️ {{ row.warning }}
+            </dd>
           </div>
         </dl>
       </div>

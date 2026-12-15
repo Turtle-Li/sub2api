@@ -827,8 +827,6 @@ func studioReceiptState(model, id string, r studioResult) (string, bool) {
 	switch model {
 	case service.MuseVideoModel:
 		matches = service.IsMuseVideoTaskID(id)
-	case service.CCVideoModel, service.CCVideoPortraitModel:
-		matches = service.IsCCVideoTaskID(id)
 	case service.GoodPutH3Model:
 		matches = service.IsGoodPutVideoTaskID(id) || service.IsWorkBuddyVideoTaskID(id)
 	case service.GoodPutH3FastModel:
@@ -836,7 +834,9 @@ func studioReceiptState(model, id string, r studioResult) (string, bool) {
 	case service.KlingVideoModel:
 		matches = service.IsWorkBuddyVideoTaskID(id)
 	default:
-		if service.IsGoodPutWanVideoModel(model) {
+		if service.IsCCVideoModel(model) {
+			matches = service.IsCCVideoTaskID(id)
+		} else if service.IsGoodPutWanVideoModel(model) {
 			matches = service.IsGoodPutVideoTaskID(id)
 		}
 	}

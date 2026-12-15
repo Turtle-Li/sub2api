@@ -28,6 +28,10 @@ var (
 		MuseVideoModel,
 		CCVideoModel,
 		CCVideoPortraitModel,
+		CCVideoFlashModel,
+		CCVideo20Model,
+		CCVideo20FastModel,
+		CCVideo20MiniModel,
 		GoodPutWan27T2VModel,
 		GoodPutWan27I2VModel,
 	}
@@ -165,15 +169,39 @@ func enrichCapabilityModelGuide(kind MediaStudioKind, m *CreativeCapabilityModel
 		case CCVideoModel:
 			g = capabilityModelGuide{
 				Label:       "Seedance 2.5",
-				Tags:        []string{"音画同步", "5-30秒", "旗舰画质"},
-				BestFor:     "复杂剧情短片、音画同步与人物场景一致性",
+				Tags:        []string{"音画同步", "5-30秒", "旗舰画质", "最高1080P"},
+				BestFor:     "旗舰剧情短片、音画同步与复杂多模态参考（上传真人人脸照片易触发审核，真人实拍请选真人人脸免审版）",
 				Recommended: true,
 			}
 		case CCVideoPortraitModel:
 			g = capabilityModelGuide{
-				Label:   "Seedance 2.5 真人版",
-				Tags:    []string{"真人人像", "音画同步", "5-30秒"},
-				BestFor: "口播/人物主体与真人实拍风格视频",
+				Label:   "Seedance 2.5（真人人脸免审）",
+				Tags:    []string{"真人不卡脸", "音画同步", "5-30秒"},
+				BestFor: "上传真人照片/人脸参考不易触发风控拦截，适合口播、实拍人像与多镜头人物一致性（480P/720P）",
+			}
+		case CCVideoFlashModel:
+			g = capabilityModelGuide{
+				Label:   "Seedance 2.5 Flash",
+				Tags:    []string{"极速高性价比", "真人不卡脸", "5-30秒"},
+				BestFor: "2.5 高性价比高速版，出片快且支持真人人脸免审，适合高频短视频创作与批量分镜（480P/720P）",
+			}
+		case CCVideo20Model:
+			g = capabilityModelGuide{
+				Label:   "Seedance 2.0",
+				Tags:    []string{"经典满血", "真人不卡脸", "4-15秒"},
+				BestFor: "经典 2.0 满血版，画面与叙事稳定、支持真人人脸免审与多模态参考（720P，4-15秒）",
+			}
+		case CCVideo20FastModel:
+			g = capabilityModelGuide{
+				Label:   "Seedance 2.0 Fast",
+				Tags:    []string{"快速出片", "真人不卡脸", "4-15秒"},
+				BestFor: "2.0 快速版，生成速度更快且支持真人人脸免审，适合短视频试稿与高频迭代（720P，4-15秒）",
+			}
+		case CCVideo20MiniModel:
+			g = capabilityModelGuide{
+				Label:   "Seedance 2.0 Mini",
+				Tags:    []string{"轻量低价", "真人不卡脸", "4-15秒"},
+				BestFor: "2.0 轻量入门版，单价更低且支持真人人脸参考（不含参考视频），适合低预算草稿预览（480P/720P）",
 			}
 		case GoodPutH3Model:
 			g = capabilityModelGuide{

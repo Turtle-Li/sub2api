@@ -159,11 +159,8 @@ func mediaStudioPriceUnit(kind MediaStudioKind, model, tier string) MediaStudioP
 }
 
 func mediaStudioVideoOfficialTiers(model string) []string {
-	if model == CCVideoModel {
-		return []string{"480p", "720p", "1080p"}
-	}
-	if model == CCVideoPortraitModel {
-		return []string{"480p", "720p"}
+	if spec, ok := ccModelSpecFor(model); ok {
+		return slices.Clone(spec.Resolutions)
 	}
 	if spec, ok := goodPutWanSpec(model); ok {
 		tiers := make([]string, 0, len(spec.tiers))

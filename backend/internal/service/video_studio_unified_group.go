@@ -30,7 +30,8 @@ func videoStudioModelFamily(model string) string {
 // media group whose explicit allowlist contains only supported Video Studio models.
 func isVideoStudioModelOnly(group *Group) bool {
 	if group == nil || group.Platform != PlatformOpenAI || group.IsSubscriptionType() ||
-		!GroupAllowsImageGeneration(group) || !group.ModelAllowlist.Enabled || len(group.ModelAllowlist.Models) == 0 {
+		!GroupAllowsImageGeneration(group) || !group.ModelAllowlist.Enabled || len(group.ModelAllowlist.Models) == 0 ||
+		IsHiAPIVideoGroup(group) {
 		return false
 	}
 	for _, model := range group.ModelAllowlist.Models {

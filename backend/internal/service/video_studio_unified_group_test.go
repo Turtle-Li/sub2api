@@ -72,7 +72,7 @@ func TestVideoStudioUnifiedGroup_PredicatesAndAdmission(t *testing.T) {
 
 	adminCfg := MediaStudioVideoAdminConfig(cfg)
 	require.True(t, adminCfg.Enabled)
-	require.Len(t, adminCfg.Models, 10)
+	require.Len(t, adminCfg.Models, 14)
 	for _, m := range adminCfg.Models {
 		require.Equal(t, int64(50), m.GroupID, "model %s should point to unified group", m.ID)
 		require.True(t, m.DispatchEnabled, "model %s should be dispatch-enabled", m.ID)

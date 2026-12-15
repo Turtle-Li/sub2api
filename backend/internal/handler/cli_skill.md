@@ -89,7 +89,7 @@ sub2 video poster "$video_job" --out ./poster.jpg --json
 sub2 video download "$video_job" --out ./clip.mp4 --json
 ```
 
-Seedance 2.5（`seedance-2.5` / `seedance-2.5-portrait`）支持 5–30 整秒、首尾帧（`--first-frame` / `--last-frame`）及参考素材（`--ref-image` / `--ref-audio` / `--ref-video`，可传本地文件或公网 URL，含参考视频时价格不同，务必带完整素材 `quote` 并传 `--quote-id <pricing_revision>`）。
+Seedance 系列支持 2.5（`seedance-2.5` / `seedance-2.5-portrait` 真人人脸免审 / `seedance-2.5-flash`，5–30 整秒）与 2.0（`seedance-2.0` / `seedance-2.0-fast` / `seedance-2.0-mini`，4–15 整秒），统一按所选清晰度与秒数线性计费；支持首尾帧（`--first-frame` / `--last-frame`）及参考素材（`--ref-image` / `--ref-audio` / `--ref-video`，可传本地文件或公网 URL，提交前请带完整素材 `quote` 并传 `--quote-id <pricing_revision>`）。
 
 ### AI 配音与自定义声纹
 

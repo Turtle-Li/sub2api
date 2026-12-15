@@ -96,13 +96,25 @@ describe('admin media site-price editor', () => {
     wrapper.unmount()
   })
 
-  it('renders CC Seedance 2.5 mixed second/request tier units and live auto-optimal cutover preview (tie goes to per-second)', async () => {
+  it('renders CC Seedance per-second resolution tiers with live internal routing, 80% markup suggestion, delisting alert, and profit/loss preview', async () => {
     const ccTarget: MediaPriceTarget = {
       id: 'seedance-2.5',
       kind: 'video',
       groupId: 50,
       storage: 'model_pricing',
-      tiers: ['480p:nv:second', '480p:av:second', '480p:all:request', '720p:nv:second', '720p:av:second', '720p:all:request', '1080p:all:second', '1080p:all:request'],
+      tiers: ['480p', '720p', '1080p'],
+      upstreamRouting: {
+        live: true,
+        synced_at: '2026-12-16T01:20:00Z',
+        min_seconds: 5,
+        max_seconds: 30,
+        removed_skus: ['cc-sd2.5-t-1080'],
+        tiers: {
+          '480p': { per_second_cost: 0.18, per_request_cost: 4.4, active_sku_count: 2 },
+          '720p': { per_second_cost: 0.22, per_request_cost: 4.2, ref_video_request_cost: 4.2, active_sku_count: 2 },
+          '1080p': { per_second_cost: 0.28, active_sku_count: 1 },
+        },
+      },
     }
     vi.mocked(getById).mockResolvedValueOnce({
       id: 50,
@@ -113,29 +125,29 @@ describe('admin media site-price editor', () => {
     } as unknown as AdminGroup)
 
     const wrapper = mount(MediaModelPriceEditor, {
-      props: { label: 'Seedance 2.5 满血', target: ccTarget },
+      props: { label: 'Seedance 2.5', target: ccTarget },
     })
     await flushPromises()
 
     expect(wrapper.text()).toContain('CNY')
-    expect(wrapper.text()).toContain('按秒 / 按次混合分档')
-    expect(wrapper.text()).toContain('720P 常规 · 按秒')
-    expect(wrapper.text()).toContain('720P 通用 · 按次封顶')
+    expect(wrapper.text()).toContain('720P · 按秒售价')
     expect(wrapper.text()).toContain('CNY / 每计费秒')
-    expect(wrapper.text()).toContain('CNY / 每次（5–30s）')
+    expect(wrapper.text()).toContain('时长越长越贵')
+    expect(wrapper.text()).toContain('上游实时巡检已同步')
+    expect(wrapper.text()).toContain('已自动剔除上游下架通道：cc-sd2.5-t-1080')
+    expect(wrapper.text()).toContain('约 80% 加价参考：¥0.33/s')
+    expect(wrapper.text()).toContain('约 80% 加价参考：¥0.40/s')
 
-    // Exact tie at 12s: 0.70 * 12 = 8.40 == 8.40 -> per-second wins at 12s, switches to per-request at 13s
-    await wrapper.get('input[data-tier="720p:nv:second"]').setValue('0.7')
-    await wrapper.get('input[data-tier="720p:all:request"]').setValue('8.4')
-    const preview = wrapper.get('[data-testid="cc-cutover-preview"]').text()
-    expect(preview).toContain('720P · 无参考视频')
-    expect(preview).toContain('5–12s 按秒，13–30s 自动切换按次封顶（¥8.40）')
+    await wrapper.get('input[data-tier="720p"]').setValue('0.40')
+    const preview = wrapper.get('[data-testid="cc-profit-preview"]').text()
+    expect(preview).toContain('720P')
+    expect(preview).toContain('5–19s 按秒(¥0.22/s)，20–30s 切按次(¥4.20)')
+    expect(preview).toContain('用户实付 5s ¥2.00 → 30s ¥12.00')
+    expect(preview).toContain('毛利 ¥0.90 → ¥7.80')
 
-    // Raising per-second price shifts cutover lower in real time
-    await wrapper.get('input[data-tier="720p:av:second"]').setValue('1.0')
-    expect(wrapper.get('[data-testid="cc-cutover-preview"]').text()).toContain(
-      '5–8s 按秒，9–30s 自动切换按次封顶（¥8.40）',
-    )
+    // Below shortest-duration upstream cost triggers a live breakeven warning
+    await wrapper.get('input[data-tier="720p"]').setValue('0.15')
+    expect(wrapper.get('[data-testid="cc-profit-preview"]').text()).toContain('低于上游成本')
 
     wrapper.unmount()
   })

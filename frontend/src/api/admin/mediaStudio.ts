@@ -46,6 +46,22 @@ export interface MediaStudioModelPolicySnapshot {
 
 export type MediaStudioVideoPriceStorage = 'model_pricing' | 'video_model_prices'
 
+export interface MediaStudioCCRoutingTier {
+  per_second_cost?: number
+  per_request_cost?: number
+  ref_video_request_cost?: number
+  active_sku_count: number
+}
+
+export interface MediaStudioCCRoutingStatus {
+  live: boolean
+  synced_at?: string
+  min_seconds: number
+  max_seconds: number
+  tiers: Record<string, MediaStudioCCRoutingTier>
+  removed_skus?: string[]
+}
+
 export interface MediaStudioVideoModel {
   id: string
   label: string
@@ -54,6 +70,7 @@ export interface MediaStudioVideoModel {
   price_storage: MediaStudioVideoPriceStorage
   price_tiers: string[]
   official_price_tiers: string[]
+  upstream_routing?: MediaStudioCCRoutingStatus
 }
 
 export interface MediaStudioVideoCatalog {

@@ -462,9 +462,7 @@ const priceHint = computed(() => {
   const m = model.value
   if (!m) return '以当前账号的可用报价为准。'
   if (isCCVideoModel(m)) {
-    return hasReferenceVideo.value
-      ? '已按含参考视频档位自动择优报价，生成成功后按提交前确认的总价一次性结算；失败自动退还冻结。'
-      : '系统按清晰度与时长自动择优计费，生成成功后按提交前确认的总价一次性结算；失败自动退还冻结。'
+    return '按所选清晰度与秒数计费，生成成功后按提交前确认的总价结算；失败自动退还冻结。'
   }
   if (isWanVideo(m)) return '按核实的实际秒数与分辨率档位结算，多余冻结将释放。'
   if (isH3Video(m)) return '按核实的秒数结算，多余冻结将释放。'

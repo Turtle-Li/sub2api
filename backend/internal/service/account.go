@@ -1065,7 +1065,7 @@ func (a *Account) IsModelSupported(requestedModel string) bool {
 
 func (a *Account) isModelMappingSupported(requestedModel string) bool {
 	if a != nil && a.Platform == PlatformOpenAI && a.Type == AccountTypeAPIKey && a.ccOrigin() {
-		return a.supportsCCVideo() && IsCCVideoModel(requestedModel) && slices.ContainsFunc(ccSKUs[requestedModel], func(o ccSKU) bool { return a.ccAllows(o.ID) })
+		return a.supportsCCVideo() && IsCCVideoModel(requestedModel) && slices.ContainsFunc(ccActiveSKUs(requestedModel), func(o ccSKU) bool { return a.ccAllows(o.ID) })
 	}
 	// 透传模式仅替换认证、模型语义交由上游决定，因此除下面 OAuth 的异族厂商模型外放行所有模型。
 	// 该短路必须在 model_mapping 判定之前：账号从"白名单模式"切换到透传后，

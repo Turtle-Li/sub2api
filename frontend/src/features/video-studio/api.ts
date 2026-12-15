@@ -60,8 +60,17 @@ export function isWanVideoId(id: string): boolean {
   )
 }
 
+export const CC_VIDEO_MODEL_IDS = [
+  'seedance-2.5',
+  'seedance-2.5-portrait',
+  'seedance-2.5-flash',
+  'seedance-2.0',
+  'seedance-2.0-fast',
+  'seedance-2.0-mini',
+] as const
+
 export function isCCVideoId(id: string): boolean {
-  return id === 'seedance-2.5' || id === 'seedance-2.5-portrait'
+  return (CC_VIDEO_MODEL_IDS as readonly string[]).includes(id)
 }
 
 export function supportsCombinedVideoMaterials(
@@ -103,8 +112,12 @@ const canonicalVideoModelLabels: Readonly<Record<string, string>> = {
   'wan/wan2.7-t2v': '万相 2.7 文生',
   'wan/wan2.7-i2v': '万相 2.7 图生',
   'wan/wan2.7-r2v': '万相 2.7 参考生',
-  'seedance-2.5': 'Seedance 2.5 满血',
-  'seedance-2.5-portrait': 'Seedance 2.5 满血 · 真人优选',
+  'seedance-2.5': 'Seedance 2.5',
+  'seedance-2.5-portrait': 'Seedance 2.5（真人人脸免审）',
+  'seedance-2.5-flash': 'Seedance 2.5 Flash',
+  'seedance-2.0': 'Seedance 2.0',
+  'seedance-2.0-fast': 'Seedance 2.0 Fast',
+  'seedance-2.0-mini': 'Seedance 2.0 Mini',
 }
 
 /** Single public display-name resolver across picker, trigger, gallery, detail, and canvas. */

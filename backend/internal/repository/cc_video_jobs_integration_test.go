@@ -55,10 +55,10 @@ func TestCCVideoCLIPaidHTTP(t *testing.T) {
 	cleanupCommittedAccount(t, a.ID)
 	cleanupCommittedUser(t, u.ID)
 	t.Cleanup(func() { _, err := db.Exec(`DELETE FROM cc_video_jobs WHERE user_id=$1`, u.ID); require.NoError(t, err) })
-	price := 2.8
+	p480, p720 := 0.36, 0.55
 	var cards []service.ChannelModelPricing
 	for _, id := range []string{service.CCVideoModel, service.CCVideoPortraitModel} {
-		cards = append(cards, service.ChannelModelPricing{Models: []string{id}, Platform: service.PlatformOpenAI, Currency: "CNY", BillingMode: service.BillingModeVideo, Intervals: []service.PricingInterval{{TierLabel: "480p:all:request", PerRequestPrice: &price}}})
+		cards = append(cards, service.ChannelModelPricing{Models: []string{id}, Platform: service.PlatformOpenAI, Currency: "CNY", BillingMode: service.BillingModeVideo, Intervals: []service.PricingInterval{{TierLabel: "480p", PerRequestPrice: &p480}, {TierLabel: "720p", PerRequestPrice: &p720}}})
 	}
 	b, err := json.Marshal(cards)
 	require.NoError(t, err)
@@ -95,7 +95,7 @@ func TestCCVideoCLIPaidHTTP(t *testing.T) {
 		for field, limit := range map[string]int64{"max_references": 50, "max_reference_images": 30, "max_reference_audios": 10, "max_reference_videos": 10, "max_prompt_chars": 15000} {
 			require.Equal(t, limit, card.Get(field).Int(), field)
 		}
-		payload := map[string]any{"model": id, "seconds": []int{5, 30}[i], "size": "832x480", "prompt": "test"}
+		payload := map[string]any{"model": id, "seconds": []int{5, 30}[i], "size": "1280x720", "prompt": "test"}
 		if i == 1 {
 			payload["prompt"] = strings.Repeat("镜", 15000)
 			payload["media"] = service.CCMediaList{
@@ -124,7 +124,7 @@ func TestCCVideoCLIPaidHTTP(t *testing.T) {
 	require.EqualValues(t, 1, up.puts.Load())
 	require.EqualValues(t, 1, up.deletes.Load())
 	var count int
-	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM cc_video_jobs WHERE user_id=$1 AND state='failed' AND api_key_id=0 AND billing_quantity=1 AND studio_request_id IS NOT NULL`, u.ID).Scan(&count))
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM cc_video_jobs WHERE user_id=$1 AND state='failed' AND api_key_id=0 AND billing_unit='second' AND billing_quantity=seconds AND studio_request_id IS NOT NULL`, u.ID).Scan(&count))
 	require.Equal(t, 2, count)
 }
 
@@ -143,8 +143,8 @@ func TestCCVideoReservationSnapshotAndPollLease(t *testing.T) {
 	}
 	exec(`UPDATE accounts SET credentials='{"api_key":"test-only","base_url":"https://api.meaicc.com"}',extra='{"openai_cc_video_supported":true}',schedulable=true WHERE id=$1`, account.ID)
 	exec(`INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, account.ID, group.ID)
-	price := 2.8
-	g := &service.Group{ID: group.ID, Platform: service.PlatformOpenAI, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, AllowImageGeneration: true, RateMultiplier: 1, ModelAllowlist: service.GroupModelAllowlist{Enabled: true, Models: []string{service.CCVideoModel, service.MuseVideoModel}}, ModelPricing: []service.ChannelModelPricing{{Models: []string{service.CCVideoModel}, Platform: service.PlatformOpenAI, Currency: service.PricingCurrencyCNY, BillingMode: service.BillingModeVideo, Intervals: []service.PricingInterval{{TierLabel: "480p:all:request", PerRequestPrice: &price}}}}}
+	price := 0.1
+	g := &service.Group{ID: group.ID, Platform: service.PlatformOpenAI, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, AllowImageGeneration: true, RateMultiplier: 1, ModelAllowlist: service.GroupModelAllowlist{Enabled: true, Models: []string{service.CCVideoModel, service.MuseVideoModel}}, ModelPricing: []service.ChannelModelPricing{{Models: []string{service.CCVideoModel}, Platform: service.PlatformOpenAI, Currency: service.PricingCurrencyCNY, BillingMode: service.BillingModeVideo, Intervals: []service.PricingInterval{{TierLabel: "480p", PerRequestPrice: &price}}}}}
 	setPrice := func(n float64) {
 		t.Helper()
 		price = n
@@ -152,7 +152,7 @@ func TestCCVideoReservationSnapshotAndPollLease(t *testing.T) {
 		require.NoError(t, err)
 		exec(`UPDATE groups SET is_exclusive=false,allow_image_generation=true,rate_multiplier=1,video_rate_independent=false,models_list_config='{"enabled":true,"models":["seedance-2.5","muse-video"]}',model_pricing=$1::jsonb WHERE id=$2`, string(b), g.ID)
 	}
-	setPrice(2.8)
+	setPrice(0.1)
 	accounts, err := videoCatalogueAccounts(ctx, integrationDB, []int64{g.ID}, false)
 	require.NoError(t, err)
 	require.Len(t, accounts[g.ID], 1)
@@ -171,19 +171,19 @@ func TestCCVideoReservationSnapshotAndPollLease(t *testing.T) {
 		return service.DurableVideoJob{ID: uuid.NewString(), PublicID: "ccv_" + strings.ReplaceAll(uuid.NewString(), "-", ""), CCPlan: plan, CCQuoteID: quote, Model: plan.LogicalModel, UserID: user.ID, APIKeyID: key.ID, GroupID: g.ID, AccountID: account.ID, RelayOrigin: service.CCVideoOrigin, Resolution: plan.Resolution, Seconds: 30, Multiplier: 1, Currency: plan.Currency, HoldAmount: plan.FinalAmount, ReferenceAmount: plan.FinalAmount, AccountRate: 1}
 	}
 	job := makeJob()
-	setPrice(3)
+	setPrice(0.15)
 	require.ErrorIs(t, repo.ReserveVideoJob(ctx, job, true), service.ErrCCQuoteChanged)
 	wallet(20, 0)
-	setPrice(2.8)
+	setPrice(0.1)
 	exec("UPDATE groups SET rate_multiplier=2 WHERE id=$1", g.ID)
 	require.ErrorIs(t, repo.ReserveVideoJob(ctx, job, true), service.ErrCCQuoteChanged)
-	setPrice(2.8)
+	setPrice(0.1)
 	exec("UPDATE accounts SET extra='{}' WHERE id=$1", account.ID)
 	require.ErrorIs(t, repo.ReserveVideoJob(ctx, job, true), service.ErrCCQuoteChanged)
 	wallet(20, 0)
 	exec(`UPDATE accounts SET extra='{"openai_cc_video_supported":true}' WHERE id=$1`, account.ID)
 	require.NoError(t, repo.ReserveVideoJob(ctx, job, true))
-	wallet(17.2, 2.8)
+	wallet(17, 3)
 	require.NoError(t, repo.AttachVideoReceipt(ctx, job.ID, job.PublicID, "native-test"))
 	checkDelay := func() {
 		t.Helper()
@@ -201,20 +201,20 @@ func TestCCVideoReservationSnapshotAndPollLease(t *testing.T) {
 	require.NotNil(t, claimed)
 	require.Equal(t, job.CCPlan, claimed.CCPlan)
 	checkDelay()
-	setPrice(8)
+	setPrice(0.5)
 	applied, err := repo.FinishVideoJob(ctx, job.ID, "completed")
 	require.NoError(t, err)
 	require.True(t, applied)
-	wallet(17.2, 0)
+	wallet(17, 0)
 	applied, err = repo.FinishVideoJob(ctx, job.ID, "failed")
 	require.NoError(t, err)
 	require.False(t, applied)
-	wallet(17.2, 0)
+	wallet(17, 0)
 	require.NoError(t, repo.SaveCCDelivery(ctx, job.ID, "video/mp4", []byte("movie")))
 	data, err := repo.ReadCCDelivery(ctx, job.ID)
 	require.NoError(t, err)
 	require.Equal(t, "movie", string(data))
-	setPrice(2.8)
+	setPrice(0.1)
 	// A successful Studio archive must not cancel an outstanding deletion
 	// retry for its signed inputs. The archive itself belongs to MediaCloud.
 	archived := makeJob()
@@ -237,7 +237,7 @@ func TestCCVideoReservationSnapshotAndPollLease(t *testing.T) {
 	var cleaned bool
 	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT cleanup_at IS NULL AND input_count=0 AND delivery_type='studio' FROM cc_video_jobs WHERE id=$1`, archived.ID).Scan(&cleaned))
 	require.True(t, cleaned)
-	wallet(14.4, 0)
+	wallet(14, 0)
 	for _, state := range []string{"failed", "review"} {
 		j := makeJob()
 		require.NoError(t, repo.ReserveVideoJob(ctx, j, true))
@@ -245,9 +245,9 @@ func TestCCVideoReservationSnapshotAndPollLease(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, applied)
 		if state == "failed" {
-			wallet(14.4, 0)
+			wallet(14, 0)
 		} else {
-			wallet(11.6, 2.8)
+			wallet(11, 3)
 		}
 	}
 }

@@ -71,26 +71,20 @@ describe('media group price changes', () => {
     expect(readMediaGroupPrice({ ...group, model_pricing: [{ ...card, intervals: [interval, interval].map(i => ({ ...i, tier_label: '720p' })) }] }, h3).editable).toBe(false)
   })
 
-  it('defaults new CC Seedance 2.5 cards to CNY, rejects USD CC cards, and keeps multi-tier intervals isolated', () => {
+  it('defaults new CC Seedance family cards to CNY, reads legacy per-second intervals, and normalizes edits to clean resolution tiers', () => {
     const ccTarget: MediaPriceTarget = {
       kind: 'video',
       id: 'seedance-2.5',
       groupId: 50,
       storage: 'model_pricing',
-      tiers: ['480p:nv:second', '480p:av:second', '480p:all:request', '720p:nv:second', '720p:all:request'],
+      tiers: ['480p', '720p', '1080p'],
     }
     const emptyGroup = { id: 50, platform: 'openai', updated_at: timestamp, model_pricing: [] }
     const fresh = editable(readMediaGroupPrice(emptyGroup, ccTarget))
     expect(fresh.currency).toBe('CNY')
-    expect(fresh.values).toEqual({
-      '480p:nv:second': null,
-      '480p:av:second': null,
-      '480p:all:request': null,
-      '720p:nv:second': null,
-      '720p:all:request': null,
-    })
+    expect(fresh.values).toEqual({ '480p': null, '720p': null, '1080p': null })
 
-    const update = fresh.buildUpdate({ '720p:nv:second': 0.7, '720p:all:request': 8.8 })
+    const update = fresh.buildUpdate({ '480p': 0.36, '720p': 0.55 })
     expect(update).toEqual({
       expected_updated_at: timestamp,
       model_pricing: [
@@ -100,8 +94,8 @@ describe('media group price changes', () => {
           currency: 'CNY',
           per_request_price: null,
           intervals: [
-            expect.objectContaining({ tier_label: '720p:nv:second', per_request_price: 0.7 }),
-            expect.objectContaining({ tier_label: '720p:all:request', per_request_price: 8.8 }),
+            expect.objectContaining({ tier_label: '480p', per_request_price: 0.36 }),
+            expect.objectContaining({ tier_label: '720p', per_request_price: 0.55 }),
           ],
         }),
       ],
@@ -110,23 +104,35 @@ describe('media group price changes', () => {
     // Non-CNY CC video card must be blocked so admin edits cannot be ignored by backend CNY pricing gate
     const usdCard: ChannelModelPricing = {
       ...card,
-      models: ['seedance-2.5'],
+      models: ['seedance-2.0-fast'],
       billing_mode: 'video',
       currency: 'USD',
     }
-    expect(readMediaGroupPrice({ ...emptyGroup, model_pricing: [usdCard] }, ccTarget).editable).toBe(false)
+    expect(readMediaGroupPrice({ ...emptyGroup, model_pricing: [usdCard] }, { ...ccTarget, id: 'seedance-2.0-fast', tiers: ['720p'] }).editable).toBe(false)
 
-    // Card-level per_request_price must never leak onto missing CC multi-unit tiers
-    const cnyCardWithFallback: ChannelModelPricing = {
+    // Legacy per-second intervals are read cleanly while legacy request caps are ignored and retired upon save.
+    const legacyCard: ChannelModelPricing = {
       ...card,
       models: ['seedance-2.5'],
       billing_mode: 'video',
       currency: 'CNY',
       per_request_price: 9.9,
-      intervals: [{ ...interval, tier_label: '720p:nv:second', per_request_price: 0.7 }],
+      intervals: [
+        { ...interval, tier_label: '720p:nv:second', per_request_price: 0.5 },
+        { ...interval, tier_label: '720p:all:request', per_request_price: 4.2 },
+        { ...interval, tier_label: '480p:all:request', per_request_price: 4.4 },
+      ],
     }
-    const existing = editable(readMediaGroupPrice({ ...emptyGroup, model_pricing: [cnyCardWithFallback] }, ccTarget))
-    expect(existing.values['720p:nv:second']).toBe(0.7)
-    expect(existing.values['720p:all:request']).toBeNull()
+    const existing = editable(readMediaGroupPrice({ ...emptyGroup, model_pricing: [legacyCard] }, ccTarget))
+    expect(existing.values).toEqual({ '480p': null, '720p': 0.5, '1080p': null })
+
+    const migrated = existing.buildUpdate({ '720p': 0.58 })
+    expect(migrated?.model_pricing?.[0]).toEqual(expect.objectContaining({
+      per_request_price: null,
+      intervals: [
+        expect.objectContaining({ tier_label: '480p:all:request', per_request_price: 4.4 }),
+        expect.objectContaining({ tier_label: '720p', per_request_price: 0.58 }),
+      ],
+    }))
   })
 })

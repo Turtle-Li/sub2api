@@ -1,10 +1,22 @@
 import type { ChannelModelPricing, PricingInterval } from '@/api/admin/channels'
-import type { MediaStudioModelKind, MediaStudioVideoPriceStorage } from '@/api/admin/mediaStudio'
+import type {
+  MediaStudioCCRoutingStatus,
+  MediaStudioModelKind,
+  MediaStudioVideoPriceStorage,
+} from '@/api/admin/mediaStudio'
 import type { AdminGroup, UpdateGroupRequest } from '@/types'
 
+const CC_VIDEO_MODEL_IDS = new Set([
+  'seedance-2.5',
+  'seedance-2.5-portrait',
+  'seedance-2.5-flash',
+  'seedance-2.0',
+  'seedance-2.0-fast',
+  'seedance-2.0-mini',
+])
+
 export function isCCVideoModelId(id: string): boolean {
-  const normalized = id.trim().toLowerCase()
-  return normalized === 'seedance-2.5' || normalized === 'seedance-2.5-portrait'
+  return CC_VIDEO_MODEL_IDS.has(id.trim().toLowerCase())
 }
 
 export interface MediaPriceTarget {
@@ -13,6 +25,7 @@ export interface MediaPriceTarget {
   readonly groupId: number
   readonly storage: MediaStudioVideoPriceStorage
   readonly tiers: readonly string[]
+  readonly upstreamRouting?: MediaStudioCCRoutingStatus
 }
 
 type PriceGroup = Pick<AdminGroup, 'id' | 'platform' | 'updated_at' | 'model_pricing' | 'video_model_prices'>
@@ -101,20 +114,44 @@ export function readMediaGroupPrice(group: PriceGroup, target: MediaPriceTarget)
     return { editable: false, reason: '现有价卡口径、通配符或分档不能安全拆分，请在原分组核对。' }
   }
 
-  const values = readValues(tier =>
-    intervals.find(interval => tierMatches(interval, tier))?.per_request_price ??
-    (isCCVideo ? null : (original?.per_request_price ?? null)),
-  )
+  const readCCLegacyPerSecond = (tier: string): number | null => {
+    for (const suffix of [':nv:second', ':all:second']) {
+      const legacy = intervals.find(interval => interval.tier_label === `${tier}${suffix}`)
+      if (legacy?.per_request_price !== undefined && legacy.per_request_price !== null && isPrice(legacy.per_request_price)) {
+        return legacy.per_request_price
+      }
+    }
+    if (target.tiers.length === 1 && intervals.length === 0 && original?.per_request_price != null && isPrice(original.per_request_price)) {
+      return original.per_request_price
+    }
+    return null
+  }
+
+  const values = readValues(tier => {
+    const exact = intervals.find(interval => tierMatches(interval, tier))?.per_request_price
+    if (exact !== undefined && exact !== null) return exact
+    if (isCCVideo) return readCCLegacyPerSecond(tier)
+    return original?.per_request_price ?? null
+  })
   return {
     editable: true, currency, values,
     buildUpdate(edits) {
       const entries = changed(values, edits)
       if (!entries.length) return null
       const card = { ...(original ?? blankCard(group, target, currency)), models: [target.id], intervals: [...intervals] }
+      if (isCCVideo) {
+        // Normalize edited resolution tiers to clean per-second labels and retire
+        // obsolete mixed ":second"/":request" entries for those resolutions.
+        const editedSet = new Set(entries.map(([tier]) => tier))
+        card.intervals = card.intervals.filter(
+          interval => !Array.from(editedSet).some(tier => interval.tier_label.startsWith(`${tier}:`)),
+        )
+        card.per_request_price = null
+      }
       for (const [tier, amount] of entries) {
         const index = card.intervals.findIndex(interval => tierMatches(interval, tier))
         if (index >= 0) card.intervals[index] = { ...card.intervals[index], per_request_price: amount }
-        else if (target.kind === 'video' && target.tiers.length === 1 && !intervals.length) card.per_request_price = amount
+        else if (!isCCVideo && target.kind === 'video' && target.tiers.length === 1 && !intervals.length) card.per_request_price = amount
         else card.intervals.push(priceInterval(tier, amount, card.intervals.length))
       }
       if (!original) return { expected_updated_at, model_pricing: [...cards, card] }

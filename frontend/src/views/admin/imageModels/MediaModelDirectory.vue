@@ -336,6 +336,7 @@ function buildVideoPriceState(item: VideoModel): {
       groupId: item.group_id,
       storage: item.price_storage,
       tiers,
+      upstreamRouting: item.upstream_routing,
     },
     reason: '',
   }

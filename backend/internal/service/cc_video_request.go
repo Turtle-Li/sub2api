@@ -185,18 +185,26 @@ func (media *CCMediaList) UnmarshalJSON(raw []byte) error {
 
 // Normalise audio before counting: the two spellings share one allowance.
 func (media CCMediaList) Validate() error {
+	return media.ValidateForModel(CCVideoModel)
+}
+
+func (media CCMediaList) ValidateForModel(model string) error {
+	maxImages, maxAudios, maxVideos := CCMaxReferenceImages, CCMaxReferenceAudios, CCMaxReferenceVideos
+	if spec, ok := ccModelSpecFor(model); ok {
+		maxImages, maxAudios, maxVideos = spec.MaxReferenceImages, spec.MaxReferenceAudios, spec.MaxReferenceVideos
+	}
 	counts := map[string]int{}
 	for i, m := range media {
 		kind, limit := "image", 1
 		switch m.Type {
 		case "first_frame", "last_frame":
 		case "reference_video":
-			kind, limit = "video", CCMaxReferenceVideos
+			kind, limit = "video", maxVideos
 		case "reference_audio", "reference_voice":
-			kind, limit = "audio", CCMaxReferenceAudios
+			kind, limit = "audio", maxAudios
 			media[i].Type = "reference_voice"
 		case "reference_image":
-			limit = CCMaxReferenceImages
+			limit = maxImages
 		default:
 			return errCCInvalid
 		}

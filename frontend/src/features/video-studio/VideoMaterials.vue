@@ -243,9 +243,9 @@ const refLimit = (m: VideoModel) => {
   return Math.max(0, Math.min(cap, m.max_references))
 }
 const kindLimit = (kind: VideoReferenceKind, m: VideoModel = props.model): number => {
-  if (kind === 'image') return m.max_reference_images || (supportsCombinedVideoMaterials(m) ? 30 : refLimit(m))
-  if (kind === 'audio') return m.max_reference_audios || (supportsCombinedVideoMaterials(m) ? 10 : refLimit(m))
-  if (kind === 'video') return m.max_reference_videos || (supportsCombinedVideoMaterials(m) ? 10 : refLimit(m))
+  if (kind === 'image') return m.max_reference_images !== undefined ? m.max_reference_images : (supportsCombinedVideoMaterials(m) ? 30 : refLimit(m))
+  if (kind === 'audio') return m.max_reference_audios !== undefined ? m.max_reference_audios : (supportsCombinedVideoMaterials(m) ? 10 : refLimit(m))
+  if (kind === 'video') return m.max_reference_videos !== undefined ? m.max_reference_videos : (supportsCombinedVideoMaterials(m) ? 10 : refLimit(m))
   return refLimit(m)
 }
 const isCombinedModel = (m: VideoModel) => supportsCombinedVideoMaterials(m) && canFrame(m) && refLimit(m) > 0
@@ -266,8 +266,8 @@ const showRefVideoBar = computed(() => isStandardH3VideoRef.value || isCCVideoRe
 const refVideoBarNote = computed(() => {
   if (isCCVideoRef.value) {
     return hasReferenceVideo.value
-      ? '已添加参考视频：当前报价已切换为含参考视频档位，系统自动择优计费。'
-      : '支持与首尾帧及参考图/音频同传；不含参考视频（文生/首尾帧/图音参考）自动享受更低价档。'
+      ? '已添加参考视频：支持与首尾帧、参考图及音频同传，按所选清晰度与秒数计费。'
+      : '支持与首尾帧及参考图/音频同传，可上传本地 MP4/WebM 作为动作或节奏参考。'
   }
   return hasReferenceVideo.value
     ? '已添加参考视频：本次将走支持视频参考的渠道，按槽位顺序本地提交。'
