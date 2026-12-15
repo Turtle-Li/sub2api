@@ -184,13 +184,13 @@ func (r *canvasExportRepository) Create(ctx context.Context, job *service.Canvas
 	return err
 }
 
-func (r *canvasExportRepository) CountActiveForUser(ctx context.Context, userID int64) (int, error) {
+func (r *canvasExportRepository) reapExpiredLeases(ctx context.Context, userID int64, boardID, exportID string) error {
 	if r == nil || r.db == nil {
-		return 0, service.ErrAudioStorageUnavailable
+		return service.ErrAudioStorageUnavailable
 	}
-	// Reap expired leases for this user without disturbing actively heartbeating jobs
-	// on peer blue/green instances.
-	if _, err := r.db.ExecContext(ctx, `
+	// Atomically reap expired worker leases without disturbing actively
+	// heartbeating jobs on peer blue/green instances.
+	const baseUpdate = `
 		UPDATE canvas_export_jobs
 		SET status = 'failed',
 		    error_message = CASE WHEN error_message = '' THEN '渲染任务已超时中断，请重新提交' ELSE error_message END,
@@ -201,8 +201,22 @@ func (r *canvasExportRepository) CountActiveForUser(ctx context.Context, userID 
 		  AND (
 		      (lease_expires_at IS NOT NULL AND lease_expires_at < NOW())
 		      OR (lease_expires_at IS NULL AND updated_at < NOW() - INTERVAL '10 minutes')
-		  )
-	`, userID); err != nil {
+		  )`
+	switch {
+	case boardID != "" && exportID != "":
+		_, err := r.db.ExecContext(ctx, baseUpdate+` AND board_id = $2 AND id = $3`, userID, boardID, exportID)
+		return err
+	case boardID != "":
+		_, err := r.db.ExecContext(ctx, baseUpdate+` AND board_id = $2`, userID, boardID)
+		return err
+	default:
+		_, err := r.db.ExecContext(ctx, baseUpdate, userID)
+		return err
+	}
+}
+
+func (r *canvasExportRepository) CountActiveForUser(ctx context.Context, userID int64) (int, error) {
+	if err := r.reapExpiredLeases(ctx, userID, "", ""); err != nil {
 		return 0, err
 	}
 	var n int
@@ -214,24 +228,9 @@ func (r *canvasExportRepository) CountActiveForUser(ctx context.Context, userID 
 }
 
 func (r *canvasExportRepository) GetByIDForUser(ctx context.Context, userID int64, boardID, exportID string) (*service.CanvasExportJob, error) {
-	if r == nil || r.db == nil {
-		return nil, service.ErrAudioStorageUnavailable
+	if err := r.reapExpiredLeases(ctx, userID, boardID, exportID); err != nil {
+		return nil, err
 	}
-	// Atomically reap this specific job if its worker lease has expired so status
-	// polling (--wait) converges to failed instead of polling forever after a restart.
-	_, _ = r.db.ExecContext(ctx, `
-		UPDATE canvas_export_jobs
-		SET status = 'failed',
-		    error_message = CASE WHEN error_message = '' THEN '渲染任务已超时中断，请重新提交' ELSE error_message END,
-		    lease_expires_at = NULL,
-		    updated_at = NOW()
-		WHERE user_id = $1 AND board_id = $2 AND id = $3
-		  AND status IN ('queued', 'running')
-		  AND (
-		      (lease_expires_at IS NOT NULL AND lease_expires_at < NOW())
-		      OR (lease_expires_at IS NULL AND updated_at < NOW() - INTERVAL '10 minutes')
-		  )
-	`, userID, boardID, exportID)
 	row := r.db.QueryRowContext(ctx, `
 		SELECT `+canvasExportSelectCols+`
 		FROM canvas_export_jobs
@@ -245,8 +244,8 @@ func (r *canvasExportRepository) GetByIDForUser(ctx context.Context, userID int6
 }
 
 func (r *canvasExportRepository) ListForBoard(ctx context.Context, userID int64, boardID string, limit int) ([]*service.CanvasExportJob, error) {
-	if r == nil || r.db == nil {
-		return nil, service.ErrAudioStorageUnavailable
+	if err := r.reapExpiredLeases(ctx, userID, boardID, ""); err != nil {
+		return nil, err
 	}
 	if limit <= 0 || limit > 50 {
 		limit = 20

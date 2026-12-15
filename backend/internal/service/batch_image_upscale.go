@@ -162,6 +162,11 @@ type batchImageUpscaleDelivery struct {
 	thumbnails  *batchImageThumbnailCapture
 }
 
+func validBatchImageFinalCheckpoint(cp *BatchImageResultCheckpoint) bool {
+	w, h, mime, err := decodeUpscaleImageConfig(cp.Data)
+	return err == nil && w == cp.Width && h == cp.Height && mime == normalizeUpscaleMime(cp.MimeType)
+}
+
 // computeUpscale performs lock-free checkpoint lookup and pure upscaling without
 // taking the batch_image_jobs FOR UPDATE row lock, so multiple items in a batch
 // can safely upscale in parallel while checkpoint writes and publish stay strictly
@@ -187,6 +192,10 @@ func (d batchImageUpscaleDelivery) computeUpscale(
 			return nil, false, batchImageDeliveryError("final_checkpoint", "IMAGE_FINAL_CHECKPOINT_READ_FAILED", err)
 		}
 		if checkpoint != nil {
+			if !validBatchImageFinalCheckpoint(checkpoint) {
+				clearBytes(checkpoint.Data)
+				return nil, false, batchImageDeliveryError("final_checkpoint", "IMAGE_FINAL_CHECKPOINT_INVALID", nil)
+			}
 			return checkpoint, true, nil
 		}
 	}
@@ -233,6 +242,10 @@ func (d batchImageUpscaleDelivery) persistCheckpoint(
 	cancelRead()
 	if err != nil || canonical == nil {
 		return nil, batchImageDeliveryError("final_checkpoint", "IMAGE_FINAL_CHECKPOINT_READ_FAILED", err)
+	}
+	if !validBatchImageFinalCheckpoint(canonical) {
+		clearBytes(canonical.Data)
+		return nil, batchImageDeliveryError("final_checkpoint", "IMAGE_FINAL_CHECKPOINT_INVALID", nil)
 	}
 	return canonical, nil
 }

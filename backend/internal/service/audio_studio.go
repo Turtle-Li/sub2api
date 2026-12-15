@@ -443,17 +443,32 @@ func (s *AudioStudioService) SaveCompletedAudio(
 	}
 	if err := s.store.Create(ctx, asset); err != nil {
 		// Check whether the DB insert actually committed (e.g. lost ACK) or collided
-		// with an existing billing_request_id BEFORE deleting the newly written blob.
+		// with an existing record BEFORE deleting the newly written blob. If the lookup
+		// itself fails due to a DB error, keep the blob for orphan cleanup rather than
+		// risking a completed DB row pointing at a deleted object.
+		lookupCtx, lookupCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer lookupCancel()
 		if asset.BillingRequestID != nil {
-			lookupCtx, lookupCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			existing, lookupErr := s.store.GetByBillingRequestID(lookupCtx, userID, *asset.BillingRequestID)
-			lookupCancel()
-			if lookupErr == nil && existing != nil {
+			if lookupErr != nil {
+				return nil, err
+			}
+			if existing != nil {
 				if existing.StorageKey != storageKey {
 					_ = s.blobs.Delete(context.WithoutCancel(ctx), storageKey)
 				}
 				return existing, nil
 			}
+		}
+		existingByID, lookupErr := s.store.GetByIDForUser(lookupCtx, userID, assetID)
+		if lookupErr != nil {
+			return nil, err
+		}
+		if existingByID != nil {
+			if existingByID.StorageKey != storageKey {
+				_ = s.blobs.Delete(context.WithoutCancel(ctx), storageKey)
+			}
+			return existingByID, nil
 		}
 		_ = s.blobs.Delete(context.WithoutCancel(ctx), storageKey)
 		return nil, err

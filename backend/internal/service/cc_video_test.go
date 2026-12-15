@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap/zapcore"
 )
 
 func ccTestAccount() *Account {
@@ -170,6 +171,70 @@ func TestCCVideoReceiptValidation(t *testing.T) {
 		_, err := decodeCCReceipt(strings.NewReader(body), "job")
 		require.ErrorIs(t, err, errCCUnconfirmed)
 	}
+}
+
+func TestCCVideoRejectionDomains(t *testing.T) {
+	for _, status := range []string{`400`, `false`, `"error"`, `"fAiLeD"`, `"INVALID_ARGUMENT"`} {
+		body := fmt.Sprintf(`{"status":%s,"error":{"status":"INVALID_ARGUMENT","id":"trace-42","url":"https://docs.example","message":"bad size"}}`, status)
+		r, ok := parseCCExplicitRejection(strings.NewReader(body), 400)
+		require.True(t, ok, body)
+		require.Equal(t, "bad size", r.Reason)
+	}
+	for _, field := range []string{"task_id", "taskId", "job_id", "jobId", "video_url", "object", "id", "url"} {
+		for _, domain := range []string{"data", "result", "task", "job"} {
+			body := fmt.Sprintf(`{"status":"FAILED: denied","error":{"message":"denied","%s":[{"%s":"video"}]}}`, domain, field)
+			_, ok := parseCCExplicitRejection(strings.NewReader(body), 400)
+			require.False(t, ok, body)
+			_, err := decodeCCReceipt(strings.NewReader(body), "")
+			require.ErrorIs(t, err, errCCUnconfirmed, body)
+		}
+	}
+	for _, text := range []string{"Accepted", "Queued", "Processing", "IN_PROGRESS", "created", "SUCCESS", "check later", "已受理", "排队中", "处理中", "生成中"} {
+		for _, pattern := range []string{`invalid: %s`, `{"error":"%s"}`, `{"error":{"message":"denied","code":"%s"}}`, `{"status":"FAILED","error":{"message":"%s"}}`, `{"message":"denied","detail":"%s"}`, `{"msg":"%s"}`, `{"status":"FAILED: %s"}`} {
+			body := fmt.Sprintf(pattern, text)
+			_, ok := parseCCExplicitRejection(strings.NewReader(body), 429)
+			require.False(t, ok, body)
+		}
+	}
+	for _, body := range []string{`please wait`, `something happened`, `{"taskId":"paid","taskId":null,"message":"denied"}`, `{"error":{"message":"denied","data":{"status":"pEnDiNg"}}}`, `{"error":"invalid"} garbage`, `{"error":"denied","extra":[[[[[[[[[0]]]]]]]]]}`} {
+		_, ok := parseCCExplicitRejection(strings.NewReader(body), 400)
+		require.False(t, ok, body)
+	}
+}
+
+func TestCCVideoTrackableReceipts(t *testing.T) {
+	for status, want := range map[string]string{"pending": "PENDING", "running": "RUNNING", "QUEUED": "PENDING", "pRoCeSsInG": "RUNNING", "in_progress": "RUNNING", "accepted": "PENDING"} {
+		r, err := decodeCCReceipt(strings.NewReader(fmt.Sprintf(`{"status":"%s","task_id":"native"}`, status)), "")
+		require.NoError(t, err)
+		require.Equal(t, want, r.Status)
+		require.Equal(t, "native", r.ID)
+	}
+	for _, body := range []string{`{"status":"FAILED","video_url":"https://example.org/a"}`, `{"status":"failed: denied","data":{"status":"SUCCEEDED"}}`, `{"status":"FAILED","task_id":"native"}`, `{"status":"FAILED: processing"}`, `{"status":"FAILED","error":{"code":"queued"}}`} {
+		_, err := decodeCCReceipt(strings.NewReader(body), "")
+		require.ErrorIs(t, err, errCCUnconfirmed, body)
+	}
+	r, err := decodeCCReceipt(strings.NewReader(`{"status":"failed: denied","task_id":"native"}`), "native")
+	require.NoError(t, err)
+	require.Equal(t, "FAILED", r.Status)
+}
+
+func TestCCVideoDiagnosticRedaction(t *testing.T) {
+	b := []byte(`{"error":{"message":"Service unavailable https://private.example/path Bearer fixture-123"},"message":"overloaded","msg":"prompt=private-input","detail":"upstream","code":"503","status":"error","data":{},"result":{},"id":1,"type":"test","state":"error","taskId":"secret","https://private.example":"prompt"}`)
+	fields := ccDiagnosticFields(b, nil)
+	enc := zapcore.NewMapObjectEncoder()
+	for _, field := range fields {
+		field.AddTo(enc)
+	}
+	require.EqualValues(t, len(b), enc.Fields["body_len"])
+	require.Len(t, enc.Fields["top_keys"], 10)
+	require.Contains(t, enc.Fields["diagnostic"], "Service unavailable")
+	for _, secret := range []string{"private", "fixture-123", "Bearer", "https://", "secret"} {
+		require.NotContains(t, fmt.Sprint(fields), secret)
+	}
+	for _, raw := range []string{`Bearer fixture-123`, `token=fixture-123`, `api_key: fixture-123`, `HTTPS://fixture-123`, `https:\/\/fixture-123`, `{"access_token":"fixture-123"}`} {
+		require.NotContains(t, sanitizeCCDiagnostic(raw), "fixture-123")
+	}
+	require.Len(t, []rune(sanitizeCCDiagnostic(strings.Repeat("测", 300))), 200)
 }
 
 func TestCCVideoRequestEnvelopes(t *testing.T) {

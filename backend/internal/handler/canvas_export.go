@@ -232,7 +232,32 @@ func (h *CanvasExportHandler) CreateExport(c *gin.Context) {
 	dec := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, canvasExportJSONBodyLimit))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
-		response.BadRequest(c, "合成导出配置格式无效")
+		status, msg, code := classifyCanvasExportDecodeError(err)
+		if middleware.GetCLIPrincipal(c) != nil {
+			response.ErrorWithDetails(c, status, msg, code, nil)
+			return
+		}
+		response.Error(c, status, msg)
+		return
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			status, msg, code := classifyCanvasExportDecodeError(err)
+			if middleware.GetCLIPrincipal(c) != nil {
+				response.ErrorWithDetails(c, status, msg, code, nil)
+				return
+			}
+			response.Error(c, status, msg)
+			return
+		}
+		msg := "合成导出配置格式无效：仅允许单个 JSON 对象"
+		if middleware.GetCLIPrincipal(c) != nil {
+			response.ErrorWithDetails(c, http.StatusBadRequest, msg, "CANVAS_EXPORT_INVALID_JSON", nil)
+			return
+		}
+		response.BadRequest(c, msg)
 		return
 	}
 	job, err := h.svc.SubmitExport(c.Request.Context(), userID, strings.TrimSpace(c.Param("id")), req)
@@ -241,6 +266,49 @@ func (h *CanvasExportHandler) CreateExport(c *gin.Context) {
 		return
 	}
 	response.Success(c, job)
+}
+
+func safeExportJSONFieldName(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 96 {
+		return ""
+	}
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+			(ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.' {
+			continue
+		}
+		return ""
+	}
+	return s
+}
+
+func classifyCanvasExportDecodeError(err error) (int, string, string) {
+	if err == nil {
+		return http.StatusBadRequest, "合成导出配置格式无效", "CANVAS_EXPORT_INVALID_JSON"
+	}
+	var maxErr *http.MaxBytesError
+	if errors.As(err, &maxErr) {
+		return http.StatusRequestEntityTooLarge, "合成导出配置过大", "CANVAS_EXPORT_BODY_TOO_LARGE"
+	}
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &typeErr) {
+		if field := safeExportJSONFieldName(typeErr.Field); field != "" {
+			return http.StatusBadRequest, "合成导出配置字段类型无效: " + field, "CANVAS_EXPORT_INVALID_FIELD_TYPE"
+		}
+		return http.StatusBadRequest, "合成导出配置字段类型无效", "CANVAS_EXPORT_INVALID_FIELD_TYPE"
+	}
+	const unknownPrefix = "json: unknown field "
+	if msg := err.Error(); strings.HasPrefix(msg, unknownPrefix) {
+		quoted := strings.TrimSpace(strings.TrimPrefix(msg, unknownPrefix))
+		unquoted := strings.Trim(quoted, `"`)
+		if field := safeExportJSONFieldName(unquoted); field != "" {
+			return http.StatusBadRequest, "合成导出配置包含不支持的字段: " + field, "CANVAS_EXPORT_UNKNOWN_FIELD"
+		}
+		return http.StatusBadRequest, "合成导出配置包含不支持的字段", "CANVAS_EXPORT_UNKNOWN_FIELD"
+	}
+	return http.StatusBadRequest, "合成导出配置格式无效", "CANVAS_EXPORT_INVALID_JSON"
 }
 
 func (h *CanvasExportHandler) ListExports(c *gin.Context) {

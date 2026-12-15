@@ -293,6 +293,30 @@ func (i *BatchImageResultIndexer) indexDirectCheckpoints(
 		}
 		wg.Wait()
 
+		// Commit the entire paid wave before inspecting failures or publishing
+		// anything. A failed write must not discard a later sibling's result.
+		for idx := range prepared {
+			p := &prepared[idx]
+			if !requiresUpscale || p.fromCheckpoint || p.checkpoint == nil {
+				continue
+			}
+			saved, saveErr := d.persistCheckpoint(ctx, job, p.customID, p.checkpoint)
+			if saveErr != nil {
+				p.fatalErr = saveErr
+				continue
+			}
+			if saved != p.checkpoint {
+				p.checkpoint = saved
+				key, keyErr := batchImageUpscaleObjectKey(d.config, job.BatchID, p.customID, 0, batchImageFileExtension(saved.MimeType))
+				if keyErr != nil {
+					p.fatalErr = batchImageDeliveryError("final_archive", "IMAGE_OBJECT_KEY_INVALID", keyErr)
+					continue
+				}
+				p.alreadyInCOS = p.alreadyInCOS && key == p.objectKey
+				p.objectKey = key
+			}
+		}
+
 		clearWave := func() {
 			for idx := range prepared {
 				if prepared[idx].checkpoint != nil {
@@ -328,26 +352,6 @@ func (i *BatchImageResultIndexer) indexDirectCheckpoints(
 
 			cp := p.checkpoint
 			if requiresUpscale && !p.fromCheckpoint && cp != nil {
-				saved, saveErr := d.persistCheckpoint(ctx, job, p.customID, cp)
-				if saveErr != nil {
-					for rest := idx; rest < len(prepared); rest++ {
-						if prepared[rest].shanghaiSlot != nil {
-							prepared[rest].shanghaiSlot.deleteBestEffort(ctx)
-						}
-					}
-					clearWave()
-					return nil, saveErr
-				}
-				if saved != nil && saved != cp {
-					clearBytes(cp.Data)
-					cp = saved
-					p.checkpoint = saved
-					if ext := batchImageFileExtension(cp.MimeType); ext != "" {
-						if key, keyErr := batchImageUpscaleObjectKey(d.config, job.BatchID, p.customID, 0, ext); keyErr == nil {
-							p.objectKey = key
-						}
-					}
-				}
 				// Now that the final upscale checkpoint bytes are authoritative,
 				// stage them to the Shanghai jumpbox for fast intranet COS publish.
 				if !p.alreadyInCOS && p.shanghaiSlot == nil && cp != nil &&
@@ -456,7 +460,7 @@ func (i *BatchImageResultIndexer) prepareDirectCheckpointItem(
 		return out
 	}
 	parsedLine, parseErr := ParseBatchImageResultLine(source.Data, 1)
-	if parseErr != nil || parsedLine == nil {
+	if parseErr != nil || parsedLine == nil || parsedLine.CustomID != customID {
 		clearBytes(source.Data)
 		out.failed = true
 		out.errorCode = "INVALID_RESULT_LINE"
@@ -476,7 +480,7 @@ func (i *BatchImageResultIndexer) prepareDirectCheckpointItem(
 	}
 	parsed, err := ExtractBatchImagePartsFromResultLine(source.Data)
 	clearBytes(source.Data)
-	if err != nil || parsed == nil || len(parsed.Images) == 0 || strings.TrimSpace(parsed.Images[0].Base64Data) == "" {
+	if err != nil || parsed == nil || parsed.CustomID != customID || len(parsed.Images) != 1 || strings.TrimSpace(parsed.Images[0].Base64Data) == "" {
 		out.failed = true
 		out.errorCode = "EMPTY_IMAGE_OUTPUT"
 		out.errorMessage = "provider returned no image output"

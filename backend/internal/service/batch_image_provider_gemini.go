@@ -13,6 +13,7 @@ import (
 	"net/textproto"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -66,7 +67,8 @@ type GeminiBatchError struct {
 }
 
 type GeminiAPIBatchImageProvider struct {
-	client GeminiBatchClient
+	client             GeminiBatchClient
+	resultStallTimeout time.Duration
 }
 
 func NewGeminiAPIBatchImageProvider(client GeminiBatchClient) *GeminiAPIBatchImageProvider {
@@ -200,8 +202,64 @@ func (p *GeminiAPIBatchImageProvider) OpenResult(ctx context.Context, job *Batch
 	if outputRef == "" {
 		return nil, "", ErrBatchImageProviderMissingResultRef
 	}
-	r, contentType, err := p.client.DownloadFile(ctx, apiKey, outputRef)
-	return r, contentType, mapGeminiClientError(err)
+	timeout := p.resultStallTimeout
+	if timeout <= 0 {
+		timeout = 3 * time.Minute
+	}
+	download, cancel := context.WithCancel(ctx)
+	// Bound the metadata/error-body reads before the streaming body is handed off.
+	timer := time.AfterFunc(timeout, cancel)
+	r, contentType, err := p.client.DownloadFile(download, apiKey, outputRef)
+	if !timer.Stop() {
+		err = context.DeadlineExceeded
+	}
+	if err != nil || r == nil {
+		cancel()
+		if r != nil {
+			_ = r.Close()
+		}
+		if err == nil {
+			err = io.ErrUnexpectedEOF
+		}
+		return nil, "", mapGeminiClientError(err)
+	}
+	return &geminiResultStream{body: r, cancel: cancel, timeout: timeout}, contentType, nil
+}
+
+type geminiResultStream struct {
+	body     io.ReadCloser
+	cancel   context.CancelFunc
+	timeout  time.Duration
+	once     sync.Once
+	closeErr error
+}
+
+func (s *geminiResultStream) Close() error {
+	s.once.Do(func() { s.cancel(); s.closeErr = s.body.Close() })
+	return s.closeErr
+}
+
+func (s *geminiResultStream) Read(buf []byte) (int, error) {
+	// Count only time waiting for bytes, not the caller's upscale/publish work.
+	if len(buf) == 0 {
+		return 0, nil
+	}
+	timer := time.AfterFunc(s.timeout, func() { _ = s.Close() })
+	for empty := 0; ; empty++ {
+		n, err := s.body.Read(buf)
+		if n == 0 && err == nil {
+			if empty >= 99 {
+				timer.Stop()
+				_ = s.Close()
+				return 0, io.ErrNoProgress
+			}
+			continue
+		}
+		if !timer.Stop() {
+			return n, context.DeadlineExceeded
+		}
+		return n, err
+	}
 }
 
 func (p *GeminiAPIBatchImageProvider) Cleanup(ctx context.Context, job *BatchImageJob, account *Account, target CleanupTarget) error {

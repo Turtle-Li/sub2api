@@ -179,8 +179,13 @@ func TestExtractBatchImageInlineImagesSkipsThoughtParts(t *testing.T) {
 	}`
 	outOnly, err := ExtractBatchImagePartsFromResultLine([]byte(thoughtOnlyLine))
 	require.NoError(t, err)
-	require.Len(t, outOnly.Images, 1)
-	require.Equal(t, "dGhvdWdodF9vbmx5", outOnly.Images[0].Base64Data)
+	require.Empty(t, outOnly.Images)
+	require.Equal(t, "EMPTY_IMAGE_OUTPUT", outOnly.ErrorCode)
+	parsed, err := ParseBatchImageResultLine([]byte(thoughtOnlyLine), 1)
+	require.NoError(t, err)
+	require.Equal(t, BatchImageParsedStatusFailed, parsed.Status)
+	require.Equal(t, "EMPTY_IMAGE_OUTPUT", parsed.ErrorCode)
+	require.Zero(t, parsed.ImageCount)
 }
 
 func TestBridgeImageResultDiagnosticDetail(t *testing.T) {

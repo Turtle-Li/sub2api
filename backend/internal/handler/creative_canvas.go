@@ -52,7 +52,18 @@ func canvasErr(c *gin.Context, err error) {
 	case errors.Is(err, service.ErrCanvasConflict):
 		status = 409
 		if middleware.GetCLIPrincipal(c) != nil {
-			response.ErrorWithDetails(c, status, err.Error(), "CANVAS_REVISION_CONFLICT", nil)
+			code := "CANVAS_REVISION_CONFLICT"
+			switch {
+			case errors.Is(err, service.ErrCanvasRequestAlreadySubmitted):
+				code = "CANVAS_REQUEST_ALREADY_SUBMITTED"
+			case errors.Is(err, service.ErrCanvasRequestAlreadyBound):
+				code = "CANVAS_REQUEST_ALREADY_BOUND"
+			case errors.Is(err, service.ErrCanvasBoundSource):
+				code = "CANVAS_BOUND_SOURCE_CONFLICT"
+			case errors.Is(err, service.ErrCanvasBindRace):
+				code = "CANVAS_BIND_RACE"
+			}
+			response.ErrorWithDetails(c, status, err.Error(), code, nil)
 			return
 		}
 	case errors.Is(err, service.ErrCanvasLimit):

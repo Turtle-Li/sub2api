@@ -996,7 +996,23 @@ func (s *CanvasExportService) runExportJob(
 	expiresAt := completedAt.Add(retain)
 	stopHeartbeat()
 	if err := s.exports.Complete(ctx, job.UserID, job.ID, outputKey, res.DurationMS, size, completedAt, expiresAt); err != nil {
-		_ = s.blobs.Delete(context.WithoutCancel(ctx), outputKey)
+		// Only delete the uploaded MP4 when we know the DB row does not reference it.
+		// On an ambiguous DB error (e.g. lost COMMIT ACK), re-check first and leave the
+		// object intact if the re-check also fails, avoiding a completed row with a missing blob.
+		if errors.Is(err, ErrCanvasExportNotFound) {
+			_ = s.blobs.Delete(context.WithoutCancel(ctx), outputKey)
+			fail("更新导出状态失败")
+			return
+		}
+		lookupCtx, lookupCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		existing, lookupErr := s.exports.GetByIDForUser(lookupCtx, job.UserID, job.BoardID, job.ID)
+		lookupCancel()
+		if lookupErr == nil && existing != nil && existing.Status == CanvasExportStatusCompleted && existing.OutputStorageKey == outputKey {
+			return
+		}
+		if lookupErr == nil && (existing == nil || existing.OutputStorageKey != outputKey) {
+			_ = s.blobs.Delete(context.WithoutCancel(ctx), outputKey)
+		}
 		fail("更新导出状态失败")
 	}
 }

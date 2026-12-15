@@ -19,8 +19,12 @@ const (
 	batchImageSettlementRequestPrefix = "batch_image_settlement:"
 	batchImageSettlementRetryDelay    = time.Minute
 	batchImageSettlementMaxRetries    = 5
+	batchImageSettlementReview        = "SETTLEMENT_REVIEW_REQUIRED"
 	batchImageCostEpsilon             = 0.00000001
 )
+
+var errBatchImageCurrencyMismatch = errors.New("batch image currency differs from wallet currency")
+var errBatchImageSettlementReview = errors.New("batch image settlement requires reconciliation")
 
 type BatchImagePricingResolver interface {
 	BatchImageUnitPrice(ctx context.Context, job *BatchImageJob) (float64, error)
@@ -112,11 +116,17 @@ func (s *BatchImageSettlementService) Settle(ctx context.Context, batchID string
 	if job.Status != BatchImageJobStatusSettling {
 		return nil, ErrBatchImageSettlementInvalidStatus
 	}
+	if batchImageDerefString(job.LastErrorCode) == batchImageSettlementReview {
+		if batchImageDerefString(job.LastErrorMessage) == "SETTLEMENT_COST_EXCEEDS_HOLD" {
+			return nil, errors.Join(errBatchImageSettlementReview, ErrBatchImageSettlementCostExceedsHold)
+		}
+		return nil, errBatchImageSettlementReview
+	}
 	if !validBatchImageBillingIdentity(job) {
-		return nil, ErrBatchImageSettlementMissingAPIKeyID
+		return nil, s.settlementFailure(ctx, job, "SETTLEMENT_MISSING_API_KEY", "missing billing identity", ErrBatchImageSettlementMissingAPIKeyID)
 	}
 	if job.AccountID == nil || *job.AccountID <= 0 {
-		return nil, ErrBatchImageSettlementMissingAccountID
+		return nil, s.settlementFailure(ctx, job, "SETTLEMENT_MISSING_ACCOUNT", "missing billing account", ErrBatchImageSettlementMissingAccountID)
 	}
 	// Jobs without usable output can still take the legacy exhausted path.
 	// Once output was indexed, never release its hold for a local settlement error.
@@ -191,6 +201,28 @@ func (s *BatchImageSettlementService) Settle(ctx context.Context, batchID string
 }
 
 func (s *BatchImageSettlementService) settlementFailure(ctx context.Context, job *BatchImageJob, code, message string, cause error) error {
+	// An opposite ledger decision, currency mismatch or missing identity is
+	// never safe to resolve by retrying Capture or falling back to Release.
+	switch {
+	case errors.Is(cause, ErrBatchImageHoldAlreadyFinalized):
+		return s.requireReview(ctx, job, "SETTLEMENT_HOLD_ALREADY_FINALIZED", cause)
+	case errors.Is(cause, ErrUsageBillingRequestConflict):
+		return s.requireReview(ctx, job, "SETTLEMENT_LEDGER_CONFLICT", cause)
+	case errors.Is(cause, errBatchImageCurrencyMismatch):
+		return s.requireReview(ctx, job, "SETTLEMENT_CURRENCY_MISMATCH", cause)
+	case errors.Is(cause, ErrBatchImageSettlementMissingAPIKeyID), errors.Is(cause, ErrBatchImageSettlementMissingAccountID):
+		return s.requireReview(ctx, job, code, cause)
+	}
+	if job.SuccessCount > 0 || code == "SETTLEMENT_FINALIZATION_FAILED" {
+		limit := batchImageSettlementMaxRetries
+		// Allow a longer recovery window for transient billing/storage outages.
+		if code == "SETTLEMENT_BILLING_FAILED" || code == "SETTLEMENT_FINALIZATION_FAILED" {
+			limit *= 2
+		}
+		if job.RetryCount+1 >= limit {
+			return s.requireReview(ctx, job, code, cause)
+		}
+	}
 	if err := s.recordSettlementFailure(ctx, job, code, message); err != nil {
 		return err
 	}
@@ -200,6 +232,15 @@ func (s *BatchImageSettlementService) settlementFailure(ctx context.Context, job
 	return cause
 }
 
+func (s *BatchImageSettlementService) requireReview(ctx context.Context, job *BatchImageJob, code string, cause error) error {
+	if _, err := s.Repo.SetBatchImageJobSettlementFailed(ctx, job.BatchID, batchImageSettlementReview, code); err != nil {
+		return err
+	}
+	s.Alerts.observeBatchImage(ctx, job.BatchID, "settlement_review", code)
+	logger.L().Error("batch_image.settlement_review_required", zap.String("batch_id", job.BatchID), zap.String("code", code))
+	return errors.Join(errBatchImageSettlementReview, cause)
+}
+
 func isBatchImageSettlementRetryExhausted(job *BatchImageJob) bool {
 	if job == nil || job.Status != BatchImageJobStatusSettling || job.SuccessCount > 0 || job.RetryCount < batchImageSettlementMaxRetries {
 		return false
@@ -207,7 +248,7 @@ func isBatchImageSettlementRetryExhausted(job *BatchImageJob) bool {
 	code := batchImageDerefString(job.LastErrorCode)
 	// Never fall back to Release after Capture has already succeeded (SETTLEMENT_FINALIZATION_FAILED),
 	// otherwise a zero-success batch could double-refund held funds.
-	if code == "SETTLEMENT_FINALIZATION_FAILED" {
+	if code == "SETTLEMENT_FINALIZATION_FAILED" || code == batchImageSettlementReview {
 		return false
 	}
 	return strings.HasPrefix(code, "SETTLEMENT_")
@@ -222,7 +263,7 @@ func (s *BatchImageSettlementService) recordSettlementFailure(ctx context.Contex
 			zap.String("code", code),
 			zap.Error(recordErr),
 		)
-		return nil
+		return recordErr
 	}
 	job.RetryCount = retryCount
 	job.LastErrorCode = &code
@@ -339,7 +380,7 @@ func (s *BatchImageSettlementService) settlementUnitPrice(ctx context.Context, j
 			currency = "USD"
 		}
 		if currency != resolver.Resolver.billingService.SettlementCurrency() {
-			return 0, fmt.Errorf("batch image currency %s differs from wallet currency: reconcile the pre-cutover reservation before capture", currency)
+			return 0, fmt.Errorf("%w (%s): reconcile the pre-cutover reservation before capture", errBatchImageCurrencyMismatch, currency)
 		}
 	}
 	if job != nil && job.PricingSnapshotVersion >= 1 {
@@ -408,6 +449,9 @@ func (p *BatchImagePipelineProcessor) Process(ctx context.Context, batchID strin
 		return BatchImageProcessResult{}, err
 	}
 	if job.Status == BatchImageJobStatusSettling {
+		if batchImageDerefString(job.LastErrorCode) == batchImageSettlementReview {
+			return BatchImageProcessResult{Terminal: true}, nil
+		}
 		if p.SettlementService == nil {
 			return BatchImageProcessResult{}, errors.New("batch image settlement service is not configured")
 		}
@@ -416,6 +460,9 @@ func (p *BatchImagePipelineProcessor) Process(ctx context.Context, batchID strin
 		}
 		_, err := p.SettlementService.Settle(ctx, batchID)
 		if err != nil {
+			if errors.Is(err, errBatchImageSettlementReview) {
+				return BatchImageProcessResult{Terminal: true}, nil
+			}
 			if job.SuccessCount > 0 {
 				var failure *batchImageDeliveryFailure
 				if !errors.As(err, &failure) {

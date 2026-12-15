@@ -14,9 +14,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/canvasrender"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
 
 const kieBGMProviderID = "kie_suno"
@@ -147,8 +149,9 @@ func kieBaseURL(a *Account) (string, error) {
 }
 
 type kieEnvelope struct {
-	Code int             `json:"code"`
-	Data json.RawMessage `json:"data"`
+	Code              int             `json:"code"`
+	Data              json.RawMessage `json:"data"`
+	explicitRejection bool
 }
 
 func kieRequest(ctx context.Context, client *http.Client, a *Account, method, endpoint string, body any) (httpCode int, result kieEnvelope, err error) {
@@ -181,10 +184,84 @@ func kieRequest(ctx context.Context, client *http.Client, a *Account, method, en
 		return 0, result, errors.New("kie.ai transport unavailable")
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
+	const limit = 1 << 20
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if readErr != nil || len(raw) > limit || json.Unmarshal(raw, &result) != nil {
 		return resp.StatusCode, result, errors.New("kie.ai returned malformed response")
 	}
+	if method == http.MethodPost {
+		var fields map[string]any
+		if !utf8.Valid(raw) || json.Unmarshal(raw, &fields) != nil || fields == nil || ambiguousReceiptJSON(gjson.ParseBytes(raw), 0) {
+			return resp.StatusCode, result, errKieBGMUnknown
+		}
+		// An HTTP refusal cannot override a successful/unknown business code.
+		_, hasCode := fields["code"]
+		refused := kieExplicitRejection(result.Code) && (resp.StatusCode == http.StatusOK || kieExplicitRejection(resp.StatusCode))
+		if !hasCode && result.Code == 0 && kieExplicitRejection(resp.StatusCode) {
+			if detail, ok := fields["error"].(map[string]any); ok {
+				message, _ := detail["message"].(string)
+				refused = strings.TrimSpace(message) != ""
+			}
+			for _, key := range []string{"msg", "message", "error", "detail"} {
+				if v, ok := fields[key].(string); ok && strings.TrimSpace(v) != "" {
+					refused = true
+				}
+			}
+		}
+		result.explicitRejection = refused && !kieTaskEvidence(fields)
+	}
 	return resp.StatusCode, result, nil
+}
+
+func kieTaskEvidence(v any) bool {
+	switch x := v.(type) {
+	case map[string]any:
+		for key, child := range x {
+			switch strings.ToLower(key) {
+			case "success", "accepted", "queued", "processing", "created", "running", "pending":
+				if kieAffirmativeOrUnknownFlag(child) {
+					return true
+				}
+			case "taskid", "task_id", "jobid", "job_id", "id", "audiourl", "audio_url":
+				if child != nil && child != "" {
+					return true
+				}
+			case "status", "state", "message", "msg", "error", "detail":
+				if text, ok := child.(string); ok && text != "" && isCCAmbiguousOrAcceptedText(text) {
+					return true
+				}
+			}
+			if kieTaskEvidence(child) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range x {
+			if kieTaskEvidence(child) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// kieAffirmativeOrUnknownFlag fails closed on truthy, case-insensitive truthy,
+// or non-empty ambiguous acceptance flags so contradictory receipts never rotate.
+func kieAffirmativeOrUnknownFlag(v any) bool {
+	if v == nil {
+		return false
+	}
+	switch x := v.(type) {
+	case bool:
+		return x
+	case string:
+		lower := strings.ToLower(strings.TrimSpace(x))
+		return lower != "" && lower != "false" && lower != "0" && lower != "no"
+	case float64:
+		return x != 0
+	default:
+		return true
+	}
 }
 
 func kieCredits(ctx context.Context, client *http.Client, a *Account) (float64, error) {
@@ -248,7 +325,7 @@ func (p *KieSunoBGMProvider) Submit(ctx context.Context, r BGMGenerationRequest)
 			body["duration"] = r.DurationSec
 		}
 		code, env, e := kieRequest(ctx, p.api, a, http.MethodPost, "/api/v1/generate", body)
-		if kieExplicitRejection(code) || (code == 200 && kieExplicitRejection(env.Code)) {
+		if e == nil && env.explicitRejection {
 			continue
 		}
 		if e != nil || code != 200 || env.Code != 200 {

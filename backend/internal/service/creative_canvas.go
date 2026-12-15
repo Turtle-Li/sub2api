@@ -38,10 +38,13 @@ var (
 	// ErrCanvasBoundSource rejects a save that alters the inputs of a draft already bound to a
 	// take. The take may have been bound by another tab at the editor's own revision (binding does
 	// not bump the board revision), so it is a conflict resolved by reloading, not invalid input.
-	ErrCanvasBoundSource = fmt.Errorf("%w（视频草稿已提交生成，其来源不可再修改）", ErrCanvasConflict)
-	ErrCanvasLimit       = errors.New("已达画布容量限制")
-	ErrCanvasAsset       = errors.New("作品不可用，请重新选择本人的作品")
-	canvasSegment        = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$`)
+	ErrCanvasBoundSource             = fmt.Errorf("%w（视频草稿已提交生成，其来源不可再修改）", ErrCanvasConflict)
+	ErrCanvasRequestAlreadyBound     = fmt.Errorf("%w（该请求 ID 已绑定到其他分镜或来源不一致）", ErrCanvasConflict)
+	ErrCanvasRequestAlreadySubmitted = fmt.Errorf("%w（该视频任务已存在，无需 bind；如需拼装已有视频请直接写入 export.json）", ErrCanvasConflict)
+	ErrCanvasBindRace                = fmt.Errorf("%w（分镜绑定发生并发冲突，请刷新后重试）", ErrCanvasConflict)
+	ErrCanvasLimit                   = errors.New("已达画布容量限制")
+	ErrCanvasAsset                   = errors.New("作品不可用，请重新选择本人的作品")
+	canvasSegment                    = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$`)
 )
 
 type CanvasViewport struct {

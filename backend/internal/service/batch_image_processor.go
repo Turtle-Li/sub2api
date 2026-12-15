@@ -28,6 +28,7 @@ const (
 	defaultBatchImageProcessorRequeue              = 30 * time.Second
 	batchImageProviderErrorRequeue                 = time.Minute
 	batchImageMaxErrorMessageLength                = 1000
+	batchImageIndexReview                          = "INDEX_REVIEW_REQUIRED"
 	defaultBatchImageHighResolutionFinalizeRequeue = 15 * time.Second
 )
 
@@ -107,9 +108,21 @@ func (p *BatchImageProviderProcessor) Process(ctx context.Context, batchID strin
 		}
 		return BatchImageProcessResult{Terminal: true}, nil
 	}
+	if job.Status == BatchImageJobStatusIndexing && batchImageDerefString(job.LastErrorCode) == batchImageIndexReview {
+		// Recovery may enqueue nonterminal rows again after an ACK.
+		return BatchImageProcessResult{Terminal: true}, nil
+	}
 
 	if delay, err := p.deliveryDelay(ctx, batchID); err != nil || delay > 0 {
 		return BatchImageProcessResult{RequeueAfter: delay}, err
+	}
+	if job.Status == BatchImageJobStatusIndexing && job.SuccessCount > 0 {
+		// ReplaceBatchImageItemsForJob committed, but the state transition may
+		// have lost its reply. No provider or account is needed to resume it.
+		if job.FailCount < 0 || job.SuccessCount+job.FailCount != job.ItemCount {
+			return p.reviewIndex(ctx, job, "INDEX_INCONSISTENT_COUNTS")
+		}
+		return p.startSettlement(ctx, job, &BatchImageIndexResult{SuccessCount: job.SuccessCount, FailCount: job.FailCount, TotalCount: job.ItemCount})
 	}
 	if (batchImageUsesShanghai(job) || batchImageUsesDirectCheckpoints(job)) &&
 		(job.Status == BatchImageJobStatusSubmitted || job.Status == BatchImageJobStatusRunning || job.Status == BatchImageJobStatusIndexing) {
@@ -333,6 +346,10 @@ func (p *BatchImageProviderProcessor) indexAndSettle(ctx context.Context, job *B
 		}
 		var failure *batchImageDeliveryFailure
 		if errors.As(err, &failure) {
+			switch failure.code {
+			case "IMAGE_OBJECT_KEY_INVALID", "IMAGE_FINAL_CHECKPOINT_INVALID", "VERTEX_ARCHIVE_WORKFLOW_TERMINAL", "VERTEX_ARCHIVE_WORKFLOW_TERMINATED", "VERTEX_ARCHIVE_REQUEST_INVALID":
+				return p.reviewIndex(ctx, job, failure.code)
+			}
 			return p.retryDelivery(ctx, job, failure)
 		}
 		code := "INDEX_PARSE_FAILED"
@@ -342,6 +359,9 @@ func (p *BatchImageProviderProcessor) indexAndSettle(ctx context.Context, job *B
 			code = "RESULT_DELIVERY_FAILED"
 		}
 		p.Alerts.observeBatchImage(ctx, job.BatchID, "result_index", code)
+		if job.SuccessCount > 0 || errors.Is(err, ErrBatchImageDeliveryPending) {
+			return p.reviewIndex(ctx, job, code)
+		}
 		msg := truncateBatchImageMessage(err.Error(), batchImageMaxErrorMessageLength)
 		transitionErr := p.Repo.TransitionBatchImageJobStatus(ctx, job.BatchID, BatchImageJobStatusFailed, BatchImageTransitionOptions{
 			EventType:    "indexing_failed",
@@ -350,7 +370,7 @@ func (p *BatchImageProviderProcessor) indexAndSettle(ctx context.Context, job *B
 			ErrorMessage: batchImageOptionalStringPtr(msg),
 		})
 		if errors.Is(transitionErr, ErrBatchImageDeliveryPending) {
-			return p.retryDelivery(ctx, job, &batchImageDeliveryFailure{stage: "result_index", code: code})
+			return p.reviewIndex(ctx, job, code)
 		}
 		if transitionErr != nil {
 			return BatchImageProcessResult{}, transitionErr
@@ -361,7 +381,21 @@ func (p *BatchImageProviderProcessor) indexAndSettle(ctx context.Context, job *B
 		}
 		return BatchImageProcessResult{Terminal: true}, nil
 	}
+	return p.startSettlement(ctx, job, result)
+}
 
+func (p *BatchImageProviderProcessor) reviewIndex(ctx context.Context, job *BatchImageJob, code string) (BatchImageProcessResult, error) {
+	// The non-failing queue-error path persists a marker without changing
+	// status, releasing the hold or making checkpoints eligible for cleanup.
+	if err := p.Repo.RecordBatchImageJobSubmitFailure(ctx, job.BatchID, batchImageIndexReview, code, false); err != nil {
+		return BatchImageProcessResult{}, err
+	}
+	p.Alerts.observeBatchImage(ctx, job.BatchID, "index_review", code)
+	logger.L().Error("batch_image.index_review_required", zap.String("batch_id", job.BatchID), zap.String("code", code))
+	return BatchImageProcessResult{Terminal: true}, nil
+}
+
+func (p *BatchImageProviderProcessor) startSettlement(ctx context.Context, job *BatchImageJob, result *BatchImageIndexResult) (BatchImageProcessResult, error) {
 	if err := p.Repo.TransitionBatchImageJobStatus(ctx, job.BatchID, BatchImageJobStatusSettling, BatchImageTransitionOptions{
 		EventType: "indexing_completed",
 		EventPayload: map[string]any{
@@ -470,7 +504,7 @@ func (i *BatchImageResultIndexer) Index(ctx context.Context, job *BatchImageJob,
 		// Once every final image is staged, the originals are no longer needed
 		// for delivery. This also works after a provider's source URL expires.
 		if batchImageJobRequiresUpscale(job) && checkpoints != nil && len(expected) == job.ItemCount && len(expected) > 0 {
-			if result, recoverErr := i.recoverFinalCheckpoints(ctx, job, expected, upscaleDelivery); recoverErr != nil || result != nil {
+			if result, recoverErr := i.recoverFinalCheckpoints(ctx, job, expected, upscaleDelivery, false); recoverErr != nil || result != nil {
 				return result, recoverErr
 			}
 		}
@@ -480,6 +514,20 @@ func (i *BatchImageResultIndexer) Index(ctx context.Context, job *BatchImageJob,
 
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), batchImageDownloadScannerMaxLineBytes)
+	recoverInvalidOutput := func(parseErr error) (*BatchImageIndexResult, error) {
+		// Scan can return a truncated last token before reporting a read error.
+		// Never finalize a partial batch on a transient stream interruption.
+		if readErr := scanner.Err(); readErr != nil && !errors.Is(readErr, bufio.ErrTooLong) {
+			return nil, batchImageDeliveryError("result_read", "RESULT_STREAM_READ_FAILED", readErr)
+		}
+		if checkpoints != nil && batchImageJobRequiresUpscale(job) && len(expected) == job.ItemCount && len(expected) > 0 {
+			if recovered, recoverErr := i.recoverFinalCheckpoints(ctx, job, expected, upscaleDelivery, true); recoverErr != nil || recovered != nil {
+				i.Alerts.observeBatchImage(ctx, job.BatchID, "result_index", "INDEX_INVALID_PROVIDER_OUTPUT")
+				return recovered, recoverErr
+			}
+		}
+		return nil, parseErr
+	}
 
 	seen := make(map[string]int)
 	unknownCount := 0
@@ -598,7 +646,7 @@ func (i *BatchImageResultIndexer) Index(ctx context.Context, job *BatchImageJob,
 		parsed, err := ParseBatchImageResultLine([]byte(line), lineNumber)
 		if err != nil {
 			drainPendingForError()
-			return nil, err
+			return recoverInvalidOutput(err)
 		}
 		// 与提交时的 custom_id 集对账：provider 输出中未知/多余的行不能进入 item 表，
 		// 否则 success+fail > item_count 会让结算永远校验失败。
@@ -610,7 +658,7 @@ func (i *BatchImageResultIndexer) Index(ctx context.Context, job *BatchImageJob,
 		}
 		if firstLine, ok := seen[parsed.CustomID]; ok {
 			drainPendingForError()
-			return nil, ErrBatchImageDuplicateCustomID.WithCause(fmt.Errorf("custom id %q duplicated at lines %d and %d", parsed.CustomID, firstLine, lineNumber))
+			return recoverInvalidOutput(ErrBatchImageDuplicateCustomID.WithCause(fmt.Errorf("custom id %q duplicated at lines %d and %d", parsed.CustomID, firstLine, lineNumber)))
 		}
 		seen[parsed.CustomID] = lineNumber
 
@@ -695,13 +743,19 @@ func (i *BatchImageResultIndexer) Index(ctx context.Context, job *BatchImageJob,
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		if checkpoints != nil && !errors.Is(err, bufio.ErrTooLong) {
+		if errors.Is(err, bufio.ErrTooLong) {
+			return recoverInvalidOutput(err)
+		}
+		if checkpoints != nil || errors.Is(err, context.DeadlineExceeded) {
 			return nil, batchImageDeliveryError("result_read", "RESULT_STREAM_READ_FAILED", err)
 		}
 		if errors.Is(err, io.ErrUnexpectedEOF) {
 			return nil, ErrBatchImageIndexParseFailed.WithCause(err)
 		}
 		return nil, err
+	}
+	if result.TotalCount == 0 && checkpoints != nil && batchImageJobRequiresUpscale(job) {
+		return recoverInvalidOutput(ErrBatchImageIndexNoResultLines)
 	}
 	// 输出中漏掉的已提交项必须补失败记录，而不是静默消失：
 	// 否则用户看不到该项，且只按成功数计费会掩盖 provider 的丢单。
@@ -753,6 +807,23 @@ func (i *BatchImageResultIndexer) Index(ctx context.Context, job *BatchImageJob,
 }
 
 func (i *BatchImageResultIndexer) commitItems(ctx context.Context, job *BatchImageJob, items []CreateBatchImageItemParams, result *BatchImageIndexResult) (*BatchImageIndexResult, error) {
+	// A changed/truncated source must never turn an earlier paid final into a
+	// failed item. The settlement transaction would then discard its bytes.
+	if store, ok := i.Repo.(BatchImageResultCheckpointStore); ok && result.FailCount > 0 && batchImageJobRequiresUpscale(job) {
+		finals, err := store.ListBatchImageCheckpointIDs(ctx, job.BatchID, BatchImageCheckpointFinal)
+		if err != nil {
+			return nil, batchImageDeliveryError("final_checkpoint", "IMAGE_FINAL_CHECKPOINT_READ_FAILED", err)
+		}
+		matched := 0
+		for _, item := range items {
+			if _, found := finals[item.CustomID]; found && item.Status == BatchImageItemStatusSuccess {
+				matched++
+			}
+		}
+		if matched != len(finals) {
+			return nil, ErrBatchImageDeliveryPending
+		}
+	}
 	if err := i.Repo.ReplaceBatchImageItemsForJob(ctx, job.BatchID, items, BatchImageCounts{
 		SuccessCount: result.SuccessCount,
 		FailCount:    result.FailCount,
@@ -765,14 +836,33 @@ func (i *BatchImageResultIndexer) commitItems(ctx context.Context, job *BatchIma
 	return result, nil
 }
 
-func (i *BatchImageResultIndexer) recoverFinalCheckpoints(ctx context.Context, job *BatchImageJob, expected map[string]struct{}, delivery batchImageUpscaleDelivery) (*BatchImageIndexResult, error) {
+func (i *BatchImageResultIndexer) recoverFinalCheckpoints(ctx context.Context, job *BatchImageJob, expected map[string]struct{}, delivery batchImageUpscaleDelivery, allowPartial bool) (*BatchImageIndexResult, error) {
 	staged, err := delivery.checkpoints.ListBatchImageCheckpointIDs(ctx, job.BatchID, BatchImageCheckpointFinal)
 	if err != nil {
 		return nil, batchImageDeliveryError("final_checkpoint", "IMAGE_FINAL_CHECKPOINT_READ_FAILED", err)
 	}
+	if len(staged) == 0 {
+		return nil, nil
+	}
+	for id := range staged {
+		if _, ok := expected[id]; !ok {
+			return nil, ErrBatchImageDeliveryPending
+		}
+	}
+	if allowPartial && len(staged) < len(expected) {
+		sources, err := delivery.checkpoints.ListBatchImageCheckpointIDs(ctx, job.BatchID, BatchImageCheckpointSource)
+		if err != nil {
+			return nil, batchImageDeliveryError("source_checkpoint", "PROVIDER_RESULT_CHECKPOINT_READ_FAILED", err)
+		}
+		for id := range sources {
+			if _, done := staged[id]; !done {
+				return nil, ErrBatchImageDeliveryPending
+			}
+		}
+	}
 	ids := make([]string, 0, len(expected))
 	for id := range expected {
-		if _, ok := staged[id]; !ok {
+		if _, ok := staged[id]; !ok && !allowPartial {
 			return nil, nil
 		}
 		ids = append(ids, id)
@@ -781,9 +871,17 @@ func (i *BatchImageResultIndexer) recoverFinalCheckpoints(ctx context.Context, j
 	now := time.Now()
 	items := make([]CreateBatchImageItemParams, 0, len(ids))
 	for _, id := range ids {
+		if _, ok := staged[id]; !ok {
+			items = append(items, CreateBatchImageItemParams{JobID: job.BatchID, CustomID: id, Status: BatchImageItemStatusFailed, ErrorCode: batchImageStringPtr("INVALID_PROVIDER_OUTPUT"), IndexedAt: &now})
+			continue
+		}
 		checkpoint, readErr := delivery.checkpoints.GetBatchImageCheckpoint(ctx, job.BatchID, id, BatchImageCheckpointFinal)
 		if readErr != nil || checkpoint == nil {
 			return nil, batchImageDeliveryError("final_checkpoint", "IMAGE_FINAL_CHECKPOINT_READ_FAILED", readErr)
+		}
+		if !validBatchImageFinalCheckpoint(checkpoint) {
+			clearBytes(checkpoint.Data)
+			return nil, ErrBatchImageDeliveryPending
 		}
 		output, publishErr := delivery.publish(ctx, job, id, checkpoint)
 		clearBytes(checkpoint.Data)
@@ -798,7 +896,7 @@ func (i *BatchImageResultIndexer) recoverFinalCheckpoints(ctx context.Context, j
 			ImageCount: output.imageCount, PreviewSize: output.previewSize, IndexedAt: &now,
 		})
 	}
-	return i.commitItems(ctx, job, items, &BatchImageIndexResult{SuccessCount: len(items), TotalCount: len(items)})
+	return i.commitItems(ctx, job, items, &BatchImageIndexResult{SuccessCount: len(staged), FailCount: len(items) - len(staged), TotalCount: len(items)})
 }
 
 // listExpectedCustomIDs 返回该 job 当前 item 表中的全部 custom_id 集合，
@@ -889,67 +987,12 @@ func ParseBatchImageResultLine(line []byte, lineNumber int) (*ParsedBatchImageRe
 }
 
 func batchImageFindImageParts(obj map[string]any) (int, string, *BatchImagePreviewSize) {
-	count, mimeType, previewSize := batchImageFindImagePartsInCandidates(batchImageNestedAny(obj, "response", "candidates"))
-	if count > 0 {
-		return count, mimeType, previewSize
-	}
-	return batchImageFindImagePartsInCandidates(obj["candidates"])
-}
-
-func batchImageFindImagePartsInCandidates(raw any) (int, string, *BatchImagePreviewSize) {
-	candidates, ok := raw.([]any)
-	if !ok {
+	images := batchImageFinalImages(obj)
+	if len(images) == 0 {
 		return 0, "", nil
 	}
-	finalCount := 0
-	finalMime := ""
-	var finalPreview *BatchImagePreviewSize
-	thoughtCount := 0
-	thoughtMime := ""
-	var thoughtPreview *BatchImagePreviewSize
-	for _, candidateRaw := range candidates {
-		candidate, ok := candidateRaw.(map[string]any)
-		if !ok {
-			continue
-		}
-		partsRaw := batchImageNestedAny(candidate, "content", "parts")
-		parts, ok := partsRaw.([]any)
-		if !ok {
-			continue
-		}
-		for _, partRaw := range parts {
-			part, ok := partRaw.(map[string]any)
-			if !ok {
-				continue
-			}
-			inline, ok := firstMap(part["inlineData"], part["inline_data"])
-			if !ok {
-				continue
-			}
-			data := strings.TrimSpace(batchImageMapString(inline, "data"))
-			mime := batchImageFirstNonEmptyString(batchImageMapString(inline, "mimeType"), batchImageMapString(inline, "mime_type"))
-			if data == "" || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(mime)), "image/") {
-				continue
-			}
-			if isThought, _ := part["thought"].(bool); isThought {
-				thoughtCount++
-				if thoughtMime == "" {
-					thoughtMime = strings.TrimSpace(mime)
-					thoughtPreview = readBatchImagePreviewSize(base64.NewDecoder(base64.StdEncoding, strings.NewReader(data)))
-				}
-				continue
-			}
-			finalCount++
-			if finalMime == "" {
-				finalMime = strings.TrimSpace(mime)
-				finalPreview = readBatchImagePreviewSize(base64.NewDecoder(base64.StdEncoding, strings.NewReader(data)))
-			}
-		}
-	}
-	if finalCount > 0 {
-		return finalCount, finalMime, finalPreview
-	}
-	return thoughtCount, thoughtMime, thoughtPreview
+	preview := readBatchImagePreviewSize(base64.NewDecoder(base64.StdEncoding, strings.NewReader(images[0].Base64Data)))
+	return len(images), images[0].MimeType, preview
 }
 
 func batchImageFailureFromProviderFields(obj map[string]any) (string, string, bool) {

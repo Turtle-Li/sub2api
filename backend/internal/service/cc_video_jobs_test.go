@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net/http"
@@ -246,6 +247,41 @@ func TestCCVideoDispatchOnceAndArchive(t *testing.T) {
 		})
 	}
 }
+func TestCCVideoUnconfirmedKeepsFirstFrame(t *testing.T) {
+	for _, tc := range []struct {
+		code  int
+		body  string
+		lost  bool
+		state string
+	}{
+		{503, `{"error":"service unavailable"}`, false, "review"},
+		{400, `{"error":"已受理"}`, false, "review"},
+		{200, `{"status":"QUEUED","task_id":"native"}`, true, "review"},
+		{200, `not json`, false, "review"},
+		{400, `{"status":400,"error":{"message":"invalid size"}}`, false, "failed"},
+	} {
+		k, _ := ccTestCard(CCVideoModel)
+		repo := &ccTestLedger{failReceipt: tc.lost}
+		gw := ccTestGateway(repo, goodPutReconcileTransport{call: func(*http.Request, int64) (*http.Response, error) {
+			resp := ccTestHTTP(tc.body)
+			resp.StatusCode = tc.code
+			return resp, nil
+		}})
+		cos := &ccMemoryStore{}
+		gw.mediaCloud = &MediaCloudService{objectStore: cos}
+		frame := "data:image/png;base64," + base64.StdEncoding.EncodeToString(batchImageUpscaleTestPNG(16, 16))
+		job, err := gw.SubmitCCVideoJob(t.Context(), k, &CCVideoRequest{Prompt: "waves", Size: "832x480", Seconds: 5, Model: CCVideoModel, Media: CCMediaList{{Type: "first_frame", URL: frame}}})
+		require.NoError(t, err)
+		require.Equal(t, tc.state, job.State, tc.body)
+		require.Len(t, cos.puts, 1)
+		if tc.state == "failed" {
+			require.Equal(t, cos.puts, cos.deleted)
+		} else {
+			require.Empty(t, cos.deleted)
+		}
+	}
+}
+
 func TestCCVideoInputBridgeAndCleanup(t *testing.T) {
 	ctx := t.Context()
 	k, a := ccTestCard(CCVideoModel)

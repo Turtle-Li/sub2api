@@ -554,6 +554,58 @@ var (
 	_                           = strings.TrimSpace
 )
 
+func TestBatchImageSettlementReviewSurvivesQueueRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		attempts int
+	}{
+		{"currency", 1}, {"identity", 1}, {"account", 1}, {"ledger", 1}, {"fingerprint", 1},
+		{"over_hold", batchImageSettlementMaxRetries}, {"invalid_counts", batchImageSettlementMaxRetries}, {"billing", 2 * batchImageSettlementMaxRetries},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newFakeBatchImageRepository()
+			job := testSettlingBatchImageJob("imgbatch_review")
+			repo.jobs[job.BatchID] = job
+			billing := &fakeBatchImageBillingRepo{}
+			p := newRetainedSettlementProcessor(repo, billing)
+			switch tc.name {
+			case "currency":
+				job.Currency = "CNY"
+				p.SettlementService.Pricing = &BatchImageModelPricingResolver{Resolver: &ModelPricingResolver{billingService: &BillingService{}}}
+			case "identity":
+				job.APIKeyID = nil
+			case "account":
+				job.AccountID = nil
+			case "ledger":
+				billing.captureErr = ErrBatchImageHoldAlreadyFinalized
+			case "fingerprint":
+				billing.captureErr = ErrUsageBillingRequestConflict
+			case "over_hold":
+				*job.HoldAmount = 0.01
+			case "invalid_counts":
+				job.FailCount = job.ItemCount
+			case "billing":
+				billing.captureErr = errors.New("unavailable")
+			}
+			for n := 1; n <= tc.attempts; n++ {
+				result, err := p.Process(t.Context(), job.BatchID)
+				require.NoError(t, err)
+				require.Equal(t, n == tc.attempts, result.Terminal)
+			}
+			require.Equal(t, batchImageSettlementReview, batchImageDerefString(job.LastErrorCode))
+			attempts := len(billing.captures)
+			billing.captureErr = nil
+			result, err := newRetainedSettlementProcessor(repo, billing).Process(t.Context(), job.BatchID)
+			require.NoError(t, err)
+			require.True(t, result.Terminal)
+			require.Equal(t, tc.attempts, job.RetryCount)
+			require.Equal(t, BatchImageJobStatusSettling, job.Status)
+			require.Len(t, billing.captures, attempts)
+			require.Empty(t, billing.releases)
+		})
+	}
+}
+
 func TestBatchImageSettlementRetainsIndexedWorkUntilBillingRecovers(t *testing.T) {
 	repo := newFakeBatchImageRepository()
 	job := testSettlingBatchImageJob("imgbatch_retained_settlement")

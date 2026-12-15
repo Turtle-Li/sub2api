@@ -17,6 +17,116 @@ import (
 
 const batchImageTestData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ"
 
+func TestBatchImageDamagedJSONLReconcilesCanonicalResults(t *testing.T) {
+	for _, tc := range []struct {
+		name, body             string
+		corrupt, sourcePending bool
+	}{
+		{"bad_line", `{broken`, false, false},
+		{"duplicate", "{\"key\":\"b\"}\n{\"key\":\"b\"}", false, false},
+		{"invalid_checkpoint", `{broken`, true, false},
+		{"unprocessed_source", `{broken`, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &checkpointIndexerRepo{newFakeBatchImageRepository(), newBatchImageCheckpointMemory()}
+			job := testSettlingBatchImageJob("imgbatch_reconcile")
+			job.Status, job.Provider, job.ImageSize = BatchImageJobStatusIndexing, "fake", "2K"
+			job.SuccessCount, job.FailCount, job.ItemCount = 0, 0, 2
+			repo.jobs[job.BatchID] = job
+			repo.items[job.BatchID] = []CreateBatchImageItemParams{{CustomID: "a", Status: BatchImageItemStatusPending}, {CustomID: "b", Status: BatchImageItemStatusPending}}
+			data := batchImageUpscaleTestPNG(8, 8)
+			if tc.corrupt {
+				data = []byte("not an image")
+			}
+			_, err := repo.SaveBatchImageCheckpoint(t.Context(), job.BatchID, "a", BatchImageCheckpointFinal, BatchImageResultCheckpoint{Data: data, Width: 8, Height: 8, MimeType: "image/png"})
+			require.NoError(t, err)
+			if tc.sourcePending {
+				_, err = repo.SaveBatchImageCheckpoint(t.Context(), job.BatchID, "b", BatchImageCheckpointSource, BatchImageResultCheckpoint{Data: []byte("pending")})
+				require.NoError(t, err)
+			}
+			cfg, _ := newBatchImageUpscaleTestService("https://mini.example", "batch-image/test")
+			provider := &fakeProcessorProvider{result: tc.body}
+			billing := &fakeBatchImageBillingRepo{}
+			p := newRetainedSettlementProcessor(repo, billing)
+			p.ProviderProcessor = &BatchImageProviderProcessor{
+				Repo: repo, BillingRepo: billing, ProviderRegistry: NewBatchImageProviderRegistry(provider),
+				AccountResolver: &fakeBatchImageAccountResolver{account: &Account{ID: *job.AccountID}},
+				Indexer:         &BatchImageResultIndexer{Repo: repo, Config: cfg, UpscaleStore: newBatchImageUpscaleTestStore()},
+			}
+			result, err := p.Process(t.Context(), job.BatchID)
+			require.NoError(t, err)
+			if tc.corrupt || tc.sourcePending {
+				require.True(t, result.Terminal)
+				require.Equal(t, batchImageIndexReview, batchImageDerefString(job.LastErrorCode))
+				require.Equal(t, BatchImageJobStatusIndexing, job.Status)
+				provider.openResultCalled = false
+				result, err = p.Process(t.Context(), job.BatchID)
+				require.NoError(t, err)
+				require.True(t, result.Terminal)
+				require.False(t, provider.openResultCalled)
+				require.Empty(t, billing.captures)
+			} else {
+				require.False(t, result.Terminal)
+				require.Equal(t, BatchImageJobStatusSettling, job.Status)
+				require.Equal(t, 1, job.SuccessCount)
+				require.Equal(t, 1, job.FailCount)
+				result, err = p.Process(t.Context(), job.BatchID)
+				require.NoError(t, err)
+				require.True(t, result.Terminal)
+				require.Len(t, billing.captures, 1)
+				require.Equal(t, 0.25, billing.captures[0].ActualAmount)
+			}
+			require.Empty(t, billing.releases)
+		})
+	}
+}
+
+func TestBatchImageCommittedCountsResumeWithoutReindexing(t *testing.T) {
+	repo := newFakeBatchImageRepository()
+	job := testSettlingBatchImageJob("imgbatch_already_indexed")
+	job.Status = BatchImageJobStatusIndexing
+	repo.jobs[job.BatchID] = job
+	p := &BatchImageProviderProcessor{Repo: repo, ProviderRegistry: NewBatchImageProviderRegistry(), AccountResolver: &fakeBatchImageAccountResolver{}}
+	result, err := p.Process(t.Context(), job.BatchID)
+	require.NoError(t, err)
+	require.Positive(t, result.RequeueAfter)
+	require.Equal(t, BatchImageJobStatusSettling, job.Status)
+	require.Zero(t, repo.replaceCalls)
+}
+
+func TestBatchImageChangedSourceCannotDropPaidFinal(t *testing.T) {
+	repo := &checkpointIndexerRepo{newFakeBatchImageRepository(), newBatchImageCheckpointMemory()}
+	job := testSettlingBatchImageJob("imgbatch_changed_source")
+	job.Status, job.ImageSize, job.SuccessCount, job.FailCount, job.ItemCount = BatchImageJobStatusIndexing, "2K", 0, 0, 1
+	repo.jobs[job.BatchID] = job
+	repo.items[job.BatchID] = []CreateBatchImageItemParams{{CustomID: "a", Status: BatchImageItemStatusPending}}
+	_, err := repo.SaveBatchImageCheckpoint(t.Context(), job.BatchID, "a", BatchImageCheckpointFinal, BatchImageResultCheckpoint{Data: batchImageUpscaleTestPNG(8, 8), Width: 8, Height: 8, MimeType: "image/png"})
+	require.NoError(t, err)
+	billing := &fakeBatchImageBillingRepo{}
+	p := &BatchImageProviderProcessor{Repo: repo, BillingRepo: billing}
+	result, err := p.indexAndSettle(t.Context(), job, &fakeProcessorProvider{result: `{"key":"a","response":{"candidates":[]}}`}, nil)
+	require.NoError(t, err)
+	require.True(t, result.Terminal)
+	require.Equal(t, batchImageIndexReview, batchImageDerefString(job.LastErrorCode))
+	require.Zero(t, repo.replaceCalls)
+	require.Empty(t, billing.releases)
+}
+
+func TestBatchImageIndexPendingStopsWithoutRelease(t *testing.T) {
+	repo := newFakeBatchImageRepository()
+	job := testSettlingBatchImageJob("imgbatch_pending")
+	job.Status, job.SuccessCount, job.FailCount = BatchImageJobStatusIndexing, 0, 0
+	repo.jobs[job.BatchID] = job
+	repo.transitionErr = ErrBatchImageDeliveryPending
+	billing := &fakeBatchImageBillingRepo{}
+	p := &BatchImageProviderProcessor{Repo: repo, BillingRepo: billing}
+	result, err := p.indexAndSettle(t.Context(), job, &fakeProcessorProvider{result: "{broken"}, nil)
+	require.NoError(t, err)
+	require.True(t, result.Terminal)
+	require.Equal(t, batchImageIndexReview, batchImageDerefString(job.LastErrorCode))
+	require.Empty(t, billing.releases)
+}
+
 func TestParseBatchImageResultLine_SuccessShapes(t *testing.T) {
 	tests := []struct {
 		name      string

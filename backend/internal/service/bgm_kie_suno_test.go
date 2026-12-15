@@ -114,6 +114,57 @@ func TestKieSunoBGMAmbiguousSubmissionDoesNotFallThrough(t *testing.T) {
 	require.Equal(t, 1, posts)
 }
 
+func TestKieSunoBGMOnlyRotatesOnConfirmedRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		rotate bool
+	}{
+		{"http_with_id", 400, `{"code":400,"data":{"taskId":"paid"}}`, false},
+		{"truncated", 429, `{"code":429`, false},
+		{"business_with_id", 200, `{"code":422,"data":{"taskId":"paid"}}`, false},
+		{"top_id", 429, `{"code":429,"taskId":"paid"}`, false},
+		{"duplicate_data", 429, `{"code":429,"data":{"taskId":"paid"},"data":null}`, false},
+		{"trailing", 429, `{"code":429} {"taskId":"paid"}`, false},
+		{"oversize", 429, `{"code":429}` + strings.Repeat(" ", 1<<20), false},
+		{"contradictory", 429, `{"code":200,"msg":"ok"}`, false},
+		{"empty", 429, `{}`, false},
+		{"server_error", 503, `{"code":429}`, false},
+		{"queued_flag", 429, `{"code":429,"queued":true}`, false},
+		{"processing_flag", 429, `{"code":429,"processing":true}`, false},
+		{"accepted_upper_str", 200, `{"code":422,"accepted":"TRUE"}`, false},
+		{"accepted_unknown_str", 429, `{"code":429,"accepted":"maybe"}`, false},
+		{"explicit_false_flags_still_refuse", 429, `{"code":429,"queued":false,"processing":false,"accepted":"false","msg":"Too many requests"}`, true},
+		{"refusal", 429, `{"code":429,"msg":"Too many requests","data":null}`, true},
+		{"business_refusal", 200, `{"code":422,"msg":"invalid prompt"}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			posts := 0
+			p := &KieSunoBGMProvider{accounts: bgmMockAccounts{mockKieBGMAccount(1, 1), mockKieBGMAccount(2, 2)}, api: &http.Client{Transport: bgmRoundTrip(func(r *http.Request) (*http.Response, error) {
+				if r.Method == "GET" {
+					return bgmMockResponse(r, 200, `{"code":200,"data":80}`), nil
+				}
+				posts++
+				if posts == 1 {
+					return bgmMockResponse(r, tc.status, tc.body), nil
+				}
+				return bgmMockResponse(r, 200, `{"code":200,"data":{"taskId":"second"}}`), nil
+			})}}
+			ref, err := p.Submit(t.Context(), BGMGenerationRequest{Model: "suno-v6", Prompt: "fixture"})
+			if tc.rotate {
+				require.NoError(t, err)
+				require.Equal(t, "2:second", ref)
+				require.Equal(t, 2, posts)
+			} else {
+				require.ErrorIs(t, err, errKieBGMUnknown)
+				require.Empty(t, ref)
+				require.Equal(t, 1, posts)
+			}
+		})
+	}
+}
+
 func TestKieSunoBGMAudioRejectsBlockedURLsAndNonMP3(t *testing.T) {
 	hits := 0
 	c := &http.Client{Transport: bgmRoundTrip(func(r *http.Request) (*http.Response, error) {

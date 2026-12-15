@@ -180,7 +180,9 @@ func (s *OpenAIGatewayService) dispatchCC(ctx context.Context, repo CCVideoJobRe
 		state = "review"
 	}
 	j.State = state
-	_ = cleanupCCInputs(ctx, s.ccStore(), prefix, j)
+	if state == "failed" {
+		_ = cleanupCCInputs(ctx, s.ccStore(), prefix, j)
+	}
 	return &j, nil
 }
 func (s *OpenAIGatewayService) reconcileCCVideo(ctx context.Context) {

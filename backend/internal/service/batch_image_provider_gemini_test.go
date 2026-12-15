@@ -11,6 +11,8 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/stretchr/testify/require"
@@ -286,6 +288,50 @@ func TestGeminiProvider_OpenResultStreamsResultFile(t *testing.T) {
 	require.Equal(t, "line1\n", string(body))
 	require.Equal(t, "application/jsonl", contentType)
 	require.Equal(t, "files/output-jsonl", client.downloadedFile)
+}
+
+type stalledGeminiClient struct {
+	GeminiBatchClient
+	stream   io.ReadCloser
+	download context.Context
+}
+
+func (c *stalledGeminiClient) DownloadFile(ctx context.Context, _, _ string) (io.ReadCloser, string, error) {
+	c.download = ctx
+	return c.stream, "application/jsonl", nil
+}
+
+func TestGeminiProvider_ResultProgressResetsStallTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, w := io.Pipe()
+		defer w.Close()
+		client := &stalledGeminiClient{stream: r}
+		provider := NewGeminiAPIBatchImageProvider(client)
+		provider.resultStallTimeout = time.Second
+		body, _, err := provider.OpenResult(t.Context(), &BatchImageJob{ProviderOutputRef: batchImageStringPtr("files/result")}, geminiAPIKeyAccount("fixture"))
+		require.NoError(t, err)
+		defer body.Close()
+		go func() {
+			for range 4 {
+				time.Sleep(750 * time.Millisecond)
+				if _, err := w.Write([]byte("x")); err != nil {
+					return
+				}
+			}
+		}()
+		data := make([]byte, 4)
+		_, err = io.ReadFull(body, data)
+		require.NoError(t, err)
+		require.Equal(t, "xxxx", string(data))
+		time.Sleep(2 * time.Second) // local processing is not a stalled read
+		require.NoError(t, client.download.Err())
+		start := time.Now()
+		_, err = body.Read(data)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Equal(t, time.Second, time.Since(start))
+		require.ErrorIs(t, client.download.Err(), context.Canceled)
+		require.NoError(t, t.Context().Err())
+	})
 }
 
 func TestGeminiProvider_CancelCallsClient(t *testing.T) {

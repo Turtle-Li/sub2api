@@ -354,7 +354,7 @@ func (r *creativeCanvasRepository) Bind(ctx context.Context, u int64, id, node, 
 		if board == id && n == node && sameInput {
 			return nil
 		}
-		return service.ErrCanvasConflict
+		return service.ErrCanvasRequestAlreadyBound
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
@@ -366,8 +366,11 @@ func (r *creativeCanvasRepository) Bind(ctx context.Context, u int64, id, node, 
 	if err != nil {
 		return err
 	}
-	if different || claimed {
-		return service.ErrCanvasConflict
+	if different {
+		return service.ErrCanvasBoundSource
+	}
+	if claimed {
+		return service.ErrCanvasRequestAlreadySubmitted
 	}
 	if count >= service.CanvasMaxAttempts || nodeCount >= service.CanvasMaxDraftAttempts {
 		return service.ErrCanvasLimit
@@ -381,7 +384,7 @@ func (r *creativeCanvasRepository) Bind(ctx context.Context, u int64, id, node, 
 		return err
 	}
 	if added != 1 {
-		return service.ErrCanvasConflict
+		return service.ErrCanvasBindRace
 	}
 	return tx.Commit()
 }

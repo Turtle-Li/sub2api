@@ -874,6 +874,59 @@ func TestOpenAIImagesBatchProvider_DirectCheckpoints_BlueGreenOutputAndSwitchAnd
 	})
 }
 
+type waveReadFailureRepo struct {
+	*checkpointIndexerRepo
+	fail bool
+}
+
+func (r *waveReadFailureRepo) GetBatchImageCheckpoint(ctx context.Context, batchID, id, stage string) (*BatchImageResultCheckpoint, error) {
+	if r.fail && id == "a" && stage == BatchImageCheckpointSource {
+		return nil, errors.New("source unavailable")
+	}
+	return r.checkpointIndexerRepo.GetBatchImageCheckpoint(ctx, batchID, id, stage)
+}
+
+func TestBatchImageDirectWaveRetainsLaterPaidResult(t *testing.T) {
+	mini := newBatchImageUpscaleTestAPI()
+	t.Cleanup(mini.Close)
+	cfg, upscaler := newBatchImageUpscaleTestService(mini.URL(), "batch-image/test")
+	upscaler.slots = make(chan struct{}, 2)
+	require.Equal(t, 2, upscaler.batchUpscaleConcurrency())
+	repo := &waveReadFailureRepo{&checkpointIndexerRepo{newFakeBatchImageRepository(), newBatchImageCheckpointMemory()}, true}
+	job := &BatchImageJob{BatchID: "imgbatch_wave", Status: BatchImageJobStatusIndexing, ImageSize: "2K", ItemCount: 2, Provider: BatchImageProviderOpenAI, ProviderOutputRef: batchImageStringPtr(BatchImageDirectCheckpointRef)}
+	repo.jobs[job.BatchID] = job
+	for _, id := range []string{"a", "b"} {
+		repo.items[job.BatchID] = append(repo.items[job.BatchID], CreateBatchImageItemParams{CustomID: id, Status: BatchImageItemStatusPending})
+		_, err := repo.SaveBatchImageCheckpoint(t.Context(), job.BatchID, id, BatchImageCheckpointSource, BatchImageResultCheckpoint{Data: batchImageUpscaleTestResultLine(id, batchImageUpscaleTestPNG(16, 16))})
+		require.NoError(t, err)
+	}
+	i := &BatchImageResultIndexer{Repo: repo, Config: cfg, Upscaler: upscaler, UpscaleStore: newBatchImageUpscaleTestStore()}
+	_, err := i.Index(t.Context(), job, nil, nil)
+	require.ErrorContains(t, err, "PROVIDER_RESULT_CHECKPOINT_READ_FAILED")
+	cp, err := repo.GetBatchImageCheckpoint(t.Context(), job.BatchID, "b", BatchImageCheckpointFinal)
+	require.NoError(t, err)
+	require.NotNil(t, cp)
+	require.NotEmpty(t, cp.Data)
+	require.Len(t, mini.SubmittedScales(), 1)
+	repo.fail = false
+	result, err := i.Index(t.Context(), job, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, 2, result.SuccessCount)
+	require.Len(t, mini.SubmittedScales(), 2, "the later paid item must not be generated twice")
+}
+
+func TestBatchImageDirectCheckpointRejectsWrongCustomID(t *testing.T) {
+	store := newBatchImageCheckpointMemory()
+	job := &BatchImageJob{BatchID: "imgbatch_mismatch"}
+	_, err := store.SaveBatchImageCheckpoint(t.Context(), job.BatchID, "expected", BatchImageCheckpointSource, BatchImageResultCheckpoint{Data: batchImageUpscaleTestResultLine("another", batchImageUpscaleTestPNG(16, 16))})
+	require.NoError(t, err)
+	i := &BatchImageResultIndexer{}
+	item := i.prepareDirectCheckpointItem(t.Context(), t.Context(), job, "expected", true, batchImageUpscaleDelivery{checkpoints: store}, nil)
+	require.True(t, item.failed)
+	require.Equal(t, "INVALID_RESULT_LINE", item.errorCode)
+	require.Nil(t, item.checkpoint)
+}
+
 func TestBatchImageResultIndexer_DirectCheckpoints_2KUpscaleRespectsConcurrencyAndCheckpointRace(t *testing.T) {
 	ctx := context.Background()
 	src1 := batchImageUpscaleTestPNG(16, 16)

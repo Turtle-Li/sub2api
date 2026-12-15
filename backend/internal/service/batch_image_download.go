@@ -1093,8 +1093,7 @@ func ExtractBatchImagePartsFromResultLine(line []byte) (*BatchImageLineImages, e
 		return nil, ErrBatchImageIndexParseFailed.WithCause(fmt.Errorf("missing custom id"))
 	}
 	out := &BatchImageLineImages{CustomID: customID}
-	out.Images = append(out.Images, extractBatchImageInlineImages(batchImageNestedAny(obj, "response", "candidates"))...)
-	out.Images = append(out.Images, extractBatchImageInlineImages(obj["candidates"])...)
+	out.Images = batchImageFinalImages(obj)
 	if len(out.Images) > 0 {
 		return out, nil
 	}
@@ -1113,13 +1112,20 @@ func ExtractBatchImagePartsFromResultLine(line []byte) (*BatchImageLineImages, e
 	return out, nil
 }
 
+func batchImageFinalImages(obj map[string]any) []BatchImageInlineImage {
+	images := extractBatchImageInlineImages(batchImageNestedAny(obj, "response", "candidates"))
+	if len(images) != 0 {
+		return images
+	}
+	return extractBatchImageInlineImages(obj["candidates"])
+}
+
 func extractBatchImageInlineImages(raw any) []BatchImageInlineImage {
 	candidates, ok := raw.([]any)
 	if !ok {
 		return nil
 	}
 	var finalImages []BatchImageInlineImage
-	var thoughtImages []BatchImageInlineImage
 	for _, candidateRaw := range candidates {
 		candidate, ok := candidateRaw.(map[string]any)
 		if !ok {
@@ -1148,17 +1154,12 @@ func extractBatchImageInlineImages(raw any) []BatchImageInlineImage {
 				Extension:  batchImageFileExtension(mime),
 				Base64Data: data,
 			}
-			if isThought, _ := part["thought"].(bool); isThought {
-				thoughtImages = append(thoughtImages, img)
-			} else {
+			if isThought, _ := part["thought"].(bool); !isThought {
 				finalImages = append(finalImages, img)
 			}
 		}
 	}
-	if len(finalImages) > 0 {
-		return finalImages
-	}
-	return thoughtImages
+	return finalImages
 }
 
 func findBatchImageLineImages(r io.Reader, customID string) (*BatchImageLineImages, error) {

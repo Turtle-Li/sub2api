@@ -3,7 +3,7 @@ name: sub2-creative
 description: 使用本机 sub2 CLI 登录创作工作台、动态拉取实时模型/价格/版本信息、智能选择渠道并按报价生成图片/视频/配音/声纹/配乐与成片剪辑。
 ---
 
-# Sub2 Creative CLI Agent Skill（v1.2.1 · 动态能力、全云端配音与自更新版）
+# Sub2 Creative CLI Agent Skill（v1.2.2 · 动态能力、全云端配音与自更新版）
 
 > **核心原则**：站点支持的模型、渠道、价格与额度会随后台配置动态变化。**永远不要凭旧记忆猜测可用模型或单价**，每次任务开始前以 `sub2 capabilities --json`（推荐配合 `--module <name> --compact` 控体积防截断）的实时返回为唯一真源。
 
@@ -158,6 +158,8 @@ sub2 canvas export-download "$canvas_id" "$export_id" --out ./finished.mp4 --jso
 
 ```json
 // export.json（纯云端多镜拼接 + 逐镜 TTS 旁白 + 独享 BGM 高潮对齐）
+// 说明：canvas bind 仅用于在提交新视频前预占客户端生成的 request_id；若视频已由 `sub2 video generate` 生成完成，无需再调用 bind，直接把已有 `video_id` 写入下方 `assembly.clips` 即可。
+// 转场字段为 `transition`（"none" | "fade"，作用于切入该镜头的入场过渡，i>0 生效）与 `transition_ms`（毫秒）。
 {
   "assembly": {
     "aspect_ratio": "16:9",
@@ -167,8 +169,8 @@ sub2 canvas export-download "$canvas_id" "$export_id" --out ./finished.mp4 --jso
     "climax_shot_index": 1,
     "clips": [
       { "node_id": "<node1_uuid>", "video_id": "<video1_uuid>", "enabled": true, "video_volume": 0, "voiceover_audio_id": "<tts1_asset_uuid>", "voiceover_volume": 1.0 },
-      { "node_id": "<node2_uuid>", "video_id": "<video2_uuid>", "enabled": true, "video_volume": 0, "voiceover_audio_id": "<tts2_asset_uuid>", "voiceover_volume": 1.0 },
-      { "node_id": "<node3_uuid>", "video_id": "<video3_uuid>", "enabled": true, "video_volume": 0, "voiceover_audio_id": "<tts3_asset_uuid>", "voiceover_volume": 1.0 }
+      { "node_id": "<node2_uuid>", "video_id": "<video2_uuid>", "enabled": true, "video_volume": 0, "transition": "fade", "transition_ms": 500, "voiceover_audio_id": "<tts2_asset_uuid>", "voiceover_volume": 1.0 },
+      { "node_id": "<node3_uuid>", "video_id": "<video3_uuid>", "enabled": true, "video_volume": 0, "transition": "fade", "transition_ms": 500, "voiceover_audio_id": "<tts3_asset_uuid>", "voiceover_volume": 1.0 }
     ],
     "bgm": { "audio_id": "<bgm_asset_uuid>", "volume": 0.25, "fade_out_ms": 2000, "loop": true, "ducking": true }
   }

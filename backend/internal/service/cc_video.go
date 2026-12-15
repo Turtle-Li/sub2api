@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"path"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	"github.com/Wei-Shaw/sub2api/internal/runtimegate"
+	"github.com/tidwall/gjson"
 	"go.uber.org/zap"
 )
 
@@ -233,34 +235,59 @@ type ccReceipt struct {
 	Reason string `json:"-"`
 }
 
-var ccLogURLPattern = regexp.MustCompile(`https?://\S+`)
+const ccReceiptLimit = 256 << 10
+
+var (
+	ccLogURLPattern    = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*:)?//\S+|data:\S+`)
+	ccLogSecretPattern = regexp.MustCompile(`(?i)(?:bearer\s+|(?:authorization|(?:access[_-]?)?token|api[_-]?key|secret|password|signature|prompt|input|body)"?\s*[:=]\s*|sk-)[\s\S]*`)
+	ccRejectionPattern = regexp.MustCompile(`(?i)\b(?:bad request|invalid|denied|forbidden|unauthorized|not found|rejected|failed|too many requests|rate limit(?:ed| exceeded)?|payload too large|unsupported media type|unprocessable entity|insufficient (?:credits|quota|balance))\b|拒绝|无效|错误|失败|超限|限流|余额不足`)
+)
 
 func sanitizeCCDiagnostic(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return ""
 	}
-	s = ccLogURLPattern.ReplaceAllString(s, "[redacted-url]")
+	s = ccLogSecretPattern.ReplaceAllString(s, "[redacted]")
+	s = ccLogURLPattern.ReplaceAllString(strings.ReplaceAll(s, `\/`, `/`), "[redacted-url]")
 	s = strings.Join(strings.Fields(s), " ")
 	runes := []rune(s)
 	if len(runes) > 200 {
-		return string(runes[:200]) + "..."
+		return string(runes[:197]) + "..."
 	}
 	return s
 }
 
 func decodeCCReceipt(reader io.Reader, expected string) (ccReceipt, error) {
-	var r ccReceipt
-	b, err := io.ReadAll(io.LimitReader(reader, 256<<10+1))
-	if err != nil || len(b) > 256<<10 || json.Unmarshal(b, &r) != nil || expected != "" && r.ID != "" && r.ID != expected {
+	b, err := io.ReadAll(io.LimitReader(reader, ccReceiptLimit+1))
+	if err != nil || len(b) > ccReceiptLimit {
 		return ccReceipt{}, errCCUnconfirmed
 	}
-	if r.Status == "FAILED" || strings.HasPrefix(r.Status, "FAILED:") {
-		if r.URL != "" {
+	return decodeCCReceiptBytes(b, expected)
+}
+
+func decodeCCReceiptBytes(b []byte, expected string) (ccReceipt, error) {
+	var r ccReceipt
+	if json.Unmarshal(b, &r) != nil || expected != "" && r.ID != "" && r.ID != expected || ambiguousReceiptJSON(gjson.ParseBytes(b), 0) {
+		return ccReceipt{}, errCCUnconfirmed
+	}
+	r.Status = strings.TrimSpace(r.Status)
+	status := strings.ToUpper(r.Status)
+	if status == "FAILED" || strings.HasPrefix(status, "FAILED:") {
+		var fields map[string]any
+		if json.Unmarshal(b, &fields) != nil {
 			return ccReceipt{}, errCCUnconfirmed
 		}
-		if strings.HasPrefix(r.Status, "FAILED:") {
-			r.Reason = sanitizeCCDiagnostic(strings.TrimPrefix(r.Status, "FAILED:"))
+		// A poll may echo the known ID; on create even a FAILED receipt with
+		// a new ID must be reviewed rather than refunded.
+		if expected != "" && r.ID == expected {
+			delete(fields, "task_id")
+		}
+		if hasCCConflictEvidence(fields, 0) {
+			return ccReceipt{}, errCCUnconfirmed
+		}
+		if _, reason, ok := strings.Cut(r.Status, ":"); ok {
+			r.Reason = sanitizeCCDiagnostic(reason)
 		}
 		r.Status = "FAILED"
 		return r, nil
@@ -268,52 +295,102 @@ func decodeCCReceipt(reader io.Reader, expected string) (ccReceipt, error) {
 	if expected == "" && !ccNativeID.MatchString(r.ID) {
 		return ccReceipt{}, errCCUnconfirmed
 	}
-	switch r.Status {
+	r.Status = status
+	switch status {
 	case "SUCCEEDED":
 		if expected != "" && (!strings.HasPrefix(r.URL, "https://") || !goodPutVideoMediaURL(r.URL, "video")) {
 			return ccReceipt{}, errCCUnconfirmed
 		}
 		return r, nil
-	case "PENDING", "RUNNING":
+	case "PENDING", "QUEUED", "ACCEPTED":
+		r.Status = "PENDING"
+		return r, nil
+	case "RUNNING", "PROCESSING", "IN_PROGRESS":
+		r.Status = "RUNNING"
 		return r, nil
 	}
 	return ccReceipt{}, errCCUnconfirmed
 }
-func hasCCConflictEvidence(v any, depth int) bool {
-	if v == nil {
-		return false
+
+// encoding/json silently overwrites duplicate fields. Never make a paid
+// retry/refund decision from a receipt that can be interpreted two ways.
+func ambiguousReceiptJSON(v gjson.Result, depth int) bool {
+	if depth > 8 || v.IsObject() && hasDuplicateJSONObjectKeys(v) {
+		return true
 	}
-	// Fail closed on deeply nested payloads so hidden task receipts can never slip through.
+	var ambiguous bool
+	if v.IsObject() || v.IsArray() {
+		v.ForEach(func(_, child gjson.Result) bool {
+			ambiguous = ambiguousReceiptJSON(child, depth+1)
+			return !ambiguous
+		})
+	}
+	return ambiguous
+}
+
+func hasCCConflictEvidence(v any, depth int) bool {
+	return ccConflictEvidence(v, depth, false)
+}
+
+func ccConflictEvidence(v any, depth int, errorDomain bool) bool {
 	if depth > 8 {
 		return true
 	}
 	switch x := v.(type) {
 	case map[string]any:
-		for _, conflictKey := range []string{"task_id", "id", "job_id", "object", "video_url", "url"} {
-			if rawVal, exists := x[conflictKey]; exists && rawVal != nil {
-				if s, ok := rawVal.(string); !ok || strings.TrimSpace(s) != "" {
+		for key, child := range x {
+			key = strings.ToLower(key)
+			text, isText := child.(string)
+			text = strings.TrimSpace(text)
+			present := child != nil && (!isText || text != "")
+			switch key {
+			case "task_id", "taskid", "job_id", "jobid", "video_url", "videourl":
+				if present {
+					return true
+				}
+			case "id", "url":
+				if present && !errorDomain {
+					return true
+				}
+			case "object":
+				if present && !strings.EqualFold(text, "error") {
+					return true
+				}
+			case "status", "state":
+				switch s := child.(type) {
+				case nil:
+				case bool:
+					if s {
+						return true
+					}
+				case float64:
+					if s < 400 || s >= 600 || s != float64(int(s)) {
+						return true
+					}
+				case string:
+					st := strings.ToUpper(text)
+					if st != "" && (isCCAmbiguousOrAcceptedText(st) || (!errorDomain && st != "ERROR" && st != "FAILED" && !strings.HasPrefix(st, "FAILED:") && st != "INVALID_ARGUMENT")) {
+						return true
+					}
+				default:
+					return true
+				}
+			case "success", "accepted", "queued", "processing":
+				if present && child != false && !strings.EqualFold(text, "false") {
+					return true
+				}
+			case "error", "message", "detail", "msg", "code":
+				if isText && text != "" && isCCAmbiguousOrAcceptedText(text) {
 					return true
 				}
 			}
-		}
-		if rawStatus, exists := x["status"]; exists && rawStatus != nil {
-			statusStr, ok := rawStatus.(string)
-			if !ok {
-				return true
-			}
-			st := strings.TrimSpace(statusStr)
-			if st != "" && st != "FAILED" && !strings.HasPrefix(st, "FAILED:") {
-				return true
-			}
-		}
-		for _, child := range x {
-			if hasCCConflictEvidence(child, depth+1) {
+			if ccConflictEvidence(child, depth+1, key == "error") {
 				return true
 			}
 		}
 	case []any:
 		for _, item := range x {
-			if hasCCConflictEvidence(item, depth+1) {
+			if ccConflictEvidence(item, depth+1, errorDomain) {
 				return true
 			}
 		}
@@ -327,8 +404,9 @@ func isCCAmbiguousOrAcceptedText(raw string) bool {
 		return true
 	}
 	for _, token := range []string{
-		"task_id", "job_id", "succeeded", "running", "pending",
-		"accepted", "queued", "created", "success", "processing", "in_progress",
+		"task_id", "taskid", "job_id", "jobid", "succeeded", "running", "pending",
+		"accepted", "queued", "created", "success", "processing", "in_progress", "in progress", "check later", "check_later", "please wait",
+		"已受理", "排队中", "处理中", "生成中", "已创建", "已成功",
 	} {
 		if strings.Contains(lower, token) {
 			return true
@@ -338,33 +416,38 @@ func isCCAmbiguousOrAcceptedText(raw string) bool {
 }
 
 func parseCCExplicitRejection(reader io.Reader, statusCode int) (ccReceipt, bool) {
-	b, err := io.ReadAll(io.LimitReader(reader, 256<<10+1))
-	if err != nil || len(b) > 256<<10 {
+	b, err := io.ReadAll(io.LimitReader(reader, ccReceiptLimit+1))
+	if err != nil || len(b) > ccReceiptLimit {
 		return ccReceipt{}, false
 	}
+	return ccRejectionBytes(b, statusCode)
+}
+
+func ccRejectionBytes(b []byte, statusCode int) (ccReceipt, bool) {
 	trimmed := bytes.TrimSpace(b)
-	if len(trimmed) == 0 {
+	if len(trimmed) == 0 || len(b) > ccReceiptLimit || !utf8.Valid(b) || statusCode < 400 || statusCode >= 500 {
 		return ccReceipt{}, false
 	}
 	// If the payload looks like JSON, parse strictly and recursively scan ALL nested
 	// objects/arrays for conflicting task receipt evidence before allowing any refund.
-	if trimmed[0] == '{' || trimmed[0] == '[' {
+	if trimmed[0] == '{' || trimmed[0] == '[' || trimmed[0] == '"' {
 		var generic map[string]any
 		if json.Unmarshal(trimmed, &generic) != nil || generic == nil {
 			return ccReceipt{}, false
 		}
-		if hasCCConflictEvidence(generic, 0) {
+		if ambiguousReceiptJSON(gjson.ParseBytes(trimmed), 0) || hasCCConflictEvidence(generic, 0) {
 			return ccReceipt{}, false
 		}
 		reason := ""
 		explicitFailed := false
 		if rawStatus, exists := generic["status"]; exists && rawStatus != nil {
 			if statusStr, ok := rawStatus.(string); ok {
-				st := strings.TrimSpace(statusStr)
+				st := strings.ToUpper(strings.TrimSpace(statusStr))
 				if st == "FAILED" || strings.HasPrefix(st, "FAILED:") {
 					explicitFailed = true
 					if strings.HasPrefix(st, "FAILED:") {
-						reason = sanitizeCCDiagnostic(strings.TrimPrefix(st, "FAILED:"))
+						_, detail, _ := strings.Cut(statusStr, ":")
+						reason = sanitizeCCDiagnostic(detail)
 					}
 				}
 			}
@@ -384,9 +467,6 @@ func parseCCExplicitRejection(reader io.Reader, statusCode int) (ccReceipt, bool
 		if reason == "" {
 			for _, field := range []string{"message", "detail", "msg"} {
 				if v, ok := generic[field].(string); ok && strings.TrimSpace(v) != "" {
-					if !explicitFailed && isCCAmbiguousOrAcceptedText(v) {
-						return ccReceipt{}, false
-					}
 					reason = sanitizeCCDiagnostic(v)
 					break
 				}
@@ -402,7 +482,7 @@ func parseCCExplicitRejection(reader io.Reader, statusCode int) (ccReceipt, bool
 	}
 	// Plain-text 4xx rejection from reverse proxy / rate limiter: fail closed on any
 	// ambiguous/acceptance-like text.
-	if isCCAmbiguousOrAcceptedText(string(trimmed)) {
+	if isCCAmbiguousOrAcceptedText(string(trimmed)) || !ccRejectionPattern.Match(trimmed) {
 		return ccReceipt{}, false
 	}
 	txt := sanitizeCCDiagnostic(string(trimmed))
@@ -410,6 +490,51 @@ func parseCCExplicitRejection(reader io.Reader, statusCode int) (ccReceipt, bool
 		return ccReceipt{}, false
 	}
 	return ccReceipt{Status: "FAILED", Reason: txt}, true
+}
+
+// Only log known field names and diagnostic vocabulary. Even an error message
+// (or an arbitrary JSON key) can contain the original prompt or credentials.
+var ccDiagnosticWords = regexp.MustCompile(`(?i)\b(?:[45]\d\d|internal server error|bad gateway|gateway timeout|service unavailable|overloaded|upstream|timeout|temporarily unavailable|rate limited|too many requests|invalid_argument|unauthorized|forbidden|rejected|failed|error|accepted|pending|queued|running|processing|succeeded)\b|服务不可用|超时|限流|已受理|排队中|处理中|生成中`)
+
+func ccDiagnosticFields(b []byte, readErr error) []zap.Field {
+	keys := []string{}
+	var fields map[string]any
+	summary := "non-JSON response"
+	var texts []string
+	switch {
+	case readErr != nil:
+		summary = "incomplete response"
+	case len(b) > ccReceiptLimit:
+		summary = "response exceeds limit"
+	case len(bytes.TrimSpace(b)) == 0:
+		summary = "empty response"
+	case json.Unmarshal(b, &fields) == nil && fields != nil:
+		summary = "JSON response"
+		for key := range fields {
+			switch key {
+			case "error", "message", "msg", "detail", "code", "status", "state", "data", "result", "task_id", "taskId", "jobId", "job_id", "id", "object", "video_url", "request_id", "type", "success":
+				keys = append(keys, key)
+			}
+		}
+		sort.Strings(keys)
+		keys = keys[:min(len(keys), 10)]
+		errFields, _ := fields["error"].(map[string]any)
+		for _, m := range []map[string]any{fields, errFields} {
+			for _, k := range []string{"status", "code", "error", "message", "detail", "msg"} {
+				if text, ok := m[k].(string); ok {
+					texts = append(texts, text)
+				}
+			}
+		}
+	default:
+		texts = append(texts, string(b))
+	}
+	for _, text := range texts {
+		if words := ccDiagnosticWords.FindAllString(sanitizeCCDiagnostic(text), 6); len(words) > 0 {
+			summary += ": " + strings.Join(words, " ")
+		}
+	}
+	return []zap.Field{zap.Int("body_len", len(b)), zap.Strings("top_keys", keys), zap.String("diagnostic", sanitizeCCDiagnostic(summary))}
 }
 
 func (s *OpenAIGatewayService) sendCC(ctx context.Context, a *Account, native string, body []byte) (ccReceipt, error) {
@@ -453,12 +578,19 @@ func (s *OpenAIGatewayService) sendCC(ctx context.Context, a *Account, native st
 		return ccReceipt{}, errCCUnconfirmed
 	}
 	defer func() { _ = resp.Body.Close() }()
+	b, readErr := io.ReadAll(io.LimitReader(resp.Body, ccReceiptLimit+1))
+	unconfirmed := func(event string) (ccReceipt, error) {
+		fields := append(ccDiagnosticFields(b, readErr), zap.Int64("account_id", a.ID), zap.String("method", method), zap.Int("http_status", resp.StatusCode))
+		logger.L().Warn(event, fields...)
+		return ccReceipt{}, errCCUnconfirmed
+	}
+	complete := readErr == nil && len(b) <= ccReceiptLimit
 	if native == "" {
 		switch resp.StatusCode {
 		case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity, http.StatusTooManyRequests:
 			// A rejection must not carry a conflicting task receipt; standard 4xx error
 			// responses without a task ID are definitive upstream rejections and safe to refund.
-			if result, ok := parseCCExplicitRejection(resp.Body, resp.StatusCode); ok {
+			if result, ok := ccRejectionBytes(b, resp.StatusCode); complete && ok {
 				logger.L().Warn("cc_video.upstream_rejected",
 					zap.Int64("account_id", a.ID),
 					zap.Int("http_status", resp.StatusCode),
@@ -466,20 +598,16 @@ func (s *OpenAIGatewayService) sendCC(ctx context.Context, a *Account, native st
 				)
 				return result, nil
 			}
-			logger.L().Warn("cc_video.upstream_rejected_unconfirmed",
-				zap.Int64("account_id", a.ID),
-				zap.Int("http_status", resp.StatusCode),
-			)
-			return ccReceipt{}, errCCUnconfirmed
+			return unconfirmed("cc_video.upstream_rejected_unconfirmed")
 		}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		logger.L().Warn("cc_video.upstream_non_2xx",
-			zap.Int64("account_id", a.ID),
-			zap.String("method", method),
-			zap.Int("http_status", resp.StatusCode),
-		)
-		return ccReceipt{}, errCCUnconfirmed
+		return unconfirmed("cc_video.upstream_non_2xx")
 	}
-	return decodeCCReceipt(resp.Body, native)
+	if complete {
+		if receipt, err := decodeCCReceiptBytes(b, native); err == nil {
+			return receipt, nil
+		}
+	}
+	return unconfirmed("cc_video.upstream_receipt_unconfirmed")
 }
