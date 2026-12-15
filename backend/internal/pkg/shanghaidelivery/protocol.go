@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/netip"
 	"net/url"
+	"path"
 	"strings"
 	"time"
 )
@@ -73,6 +74,7 @@ func AllowedObjectMIME(raw string) (string, bool) {
 }
 
 var allowedObjectSubprefixes = []string{
+	"upscaled/",
 	"video-studio/",
 	"cc-private/",
 	"canvas-audio/",
@@ -80,17 +82,42 @@ var allowedObjectSubprefixes = []string{
 	"canvas-exports/",
 }
 
-// AllowedObjectKey reports whether key falls under one of the controlled media
-// subprefixes permitted on the /v1/objects/{id} relay endpoint.
+func validObjectSegment(seg string) bool {
+	if seg == "" || seg == "." || seg == ".." {
+		return false
+	}
+	for i := 0; i < len(seg); i++ {
+		c := seg[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// AllowedObjectKey reports whether raw key is a canonical relative object key
+// falling strictly under one of the controlled media subprefixes permitted on
+// the /v1/objects/{id} relay endpoint.
 func AllowedObjectKey(objectPrefix, key string) bool {
-	cleanKey := strings.TrimPrefix(strings.TrimSpace(key), "/")
+	if key == "" || strings.TrimSpace(key) != key || strings.HasPrefix(key, "/") || strings.HasSuffix(key, "/") {
+		return false
+	}
+	if path.Clean(key) != key {
+		return false
+	}
+	for _, seg := range strings.Split(key, "/") {
+		if !validObjectSegment(seg) {
+			return false
+		}
+	}
 	prefix := strings.Trim(strings.TrimSpace(objectPrefix), "/")
 	for _, sub := range allowedObjectSubprefixes {
 		want := sub
 		if prefix != "" {
 			want = prefix + "/" + sub
 		}
-		if strings.HasPrefix(cleanKey, want) {
+		if strings.HasPrefix(key, want) && len(key) > len(want) {
 			return true
 		}
 	}

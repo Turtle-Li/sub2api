@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -91,6 +92,7 @@ type ccTestLedger struct {
 	CCVideoJobRepository
 	job                    DurableVideoJob
 	reservations, finishes int
+	refunded               float64
 	failReceipt            bool
 	data                   []byte
 }
@@ -121,6 +123,9 @@ func (r *ccTestLedger) ClaimVideoJob(context.Context) (*DurableVideoJob, error) 
 func (r *ccTestLedger) FinishVideoJob(_ context.Context, _, state string) (bool, error) {
 	r.finishes++
 	r.job.State = state
+	if state == "failed" {
+		r.refunded += r.job.HoldAmount
+	}
 	return true, nil
 }
 func (r *ccTestLedger) FindVideoJob(context.Context, string, int64, int64, int64) (*DurableVideoJob, error) {
@@ -248,6 +253,128 @@ func TestCCVideoDispatchOnceAndArchive(t *testing.T) {
 		})
 	}
 }
+func TestCCVideoSubmitRejectsStaleLivePrice(t *testing.T) {
+	resetCCVideoCatalogForTest(t)
+	setCCVideoCatalogSnapshotForTest(t, ccPricingFixture)
+	k, accounts := ccTestCard(CCVideoModel)
+	*k.Group.ModelPricing[0].Intervals[1].PerRequestPrice = .46
+	_, old, ok := ResolveCCVideoQuote(k, CCVideoModel, "1280x720", 5, false, 1, accounts)
+	require.True(t, ok)
+	setCCVideoCatalogSnapshotForTest(t, strings.Replace(ccPricingFixture, "0.22", "0.24", 1))
+	ledger := &ccTestLedger{}
+	posts := 0
+	gw := ccTestGateway(ledger, goodPutReconcileTransport{call: func(r *http.Request, _ int64) (*http.Response, error) {
+		posts++
+		b, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		require.Contains(t, string(b), `"cc-sd2.5-720"`)
+		return ccTestHTTP(`{"status":"PENDING","task_id":"native"}`), nil
+	}})
+	req := &CCVideoRequest{Model: CCVideoModel, Prompt: "waves", Size: "1280x720", Seconds: 5, QuoteID: old}
+	_, err := gw.SubmitCCVideoJob(t.Context(), k, req)
+	require.ErrorIs(t, err, ErrCCQuoteChanged)
+	require.Zero(t, ledger.reservations)
+	require.Zero(t, posts)
+	_, req.QuoteID, ok = ResolveCCVideoQuote(k, CCVideoModel, req.Size, req.Seconds, false, 1, accounts)
+	require.True(t, ok)
+	job, err := gw.SubmitCCVideoJob(t.Context(), k, req)
+	require.NoError(t, err)
+	require.Equal(t, "pending", job.State)
+	require.Equal(t, .46, ledger.job.CCPlan.UnitPrice)
+	require.Equal(t, 2.3, ledger.job.HoldAmount)
+	require.True(t, ValidCCReservation(ledger.job, k.Group, 1, accounts))
+	require.Equal(t, 1, posts)
+}
+
+func TestCCVideo503SettlementAndCooldown(t *testing.T) {
+	const unavailable = `{"error":{"message":"当前分组 default 下对于模型 cc-sd2.5-720 无可用渠道"}}`
+	for _, tc := range []struct {
+		name, body, state string
+	}{
+		{"no channel", unavailable, "failed"},
+		{"generic", `{"error":"service unavailable"}`, "review"},
+		{"task", `{"error":"无可用渠道","task_id":"receipt"}`, "review"},
+		{"task-hyphen", `{"error":"无可用渠道","task-id":"native-123"}`, "review"},
+		{"is-accepted", `{"error":"无可用渠道","is_accepted":true}`, "review"},
+		{"timeout-flag", `{"error":"无可用渠道","timeout":true}`, "review"},
+		{"lookup-unknown", `{"message":"No available channel for status lookup; submission outcome unknown"}`, "review"},
+		{"code-outcome-unknown", `{"error":"无可用渠道","code":"SUBMISSION_OUTCOME_UNKNOWN"}`, "review"},
+		{"code-retry-later", `{"error":"无可用渠道","code":"RETRY_LATER"}`, "review"},
+		{"queued", `{"error":{"message":"无可用渠道","code":"queued"}}`, "review"},
+		{"html", unavailable, "review"},
+		{"incomplete", unavailable, "review"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetCCVideoCatalogForTest(t)
+			k, accounts := ccTestCard(CCVideoModel)
+			ledger := &ccTestLedger{}
+			posts := 0
+			gw := ccTestGateway(ledger, goodPutReconcileTransport{call: func(req *http.Request, _ int64) (*http.Response, error) {
+				require.Equal(t, http.MethodPost, req.Method)
+				posts++
+				resp := ccTestHTTP(tc.body)
+				resp.StatusCode = http.StatusServiceUnavailable
+				switch tc.name {
+				case "html":
+					resp.Header.Set("Content-Type", "text/html; charset=utf-8")
+				case "incomplete":
+					resp.ContentLength++
+				}
+				return resp, nil
+			}})
+			cos := &ccMemoryStore{}
+			gw.mediaCloud = &MediaCloudService{objectStore: cos}
+			frame := "data:image/png;base64," + base64.StdEncoding.EncodeToString(batchImageUpscaleTestPNG(16, 16))
+			req := &CCVideoRequest{Prompt: "waves", Model: CCVideoModel, Size: "1280x720", Seconds: 5, Media: CCMediaList{{Type: "first_frame", URL: frame}}}
+			before, id, ok := ResolveCCVideoQuote(k, req.Model, req.Size, req.Seconds, false, 1, accounts)
+			require.True(t, ok)
+			require.Equal(t, "cc-sd2.5-720", before.UpstreamModel)
+			req.QuoteID = id
+			job, err := gw.SubmitCCVideoJob(t.Context(), k, req)
+			require.NoError(t, err)
+			require.Equal(t, tc.state, job.State)
+			require.Equal(t, tc.state, ledger.job.State)
+			require.Equal(t, before.FinalAmount, ledger.job.HoldAmount)
+			require.Equal(t, 1, ledger.reservations)
+			require.Equal(t, 1, ledger.finishes)
+			require.Len(t, cos.puts, 1)
+			next, newID, ok := ResolveCCVideoQuote(k, req.Model, req.Size, req.Seconds, false, 1, accounts)
+			require.True(t, ok)
+			if tc.state == "failed" {
+				require.Equal(t, ledger.job.HoldAmount, ledger.refunded)
+				require.Equal(t, cos.puts, cos.deleted)
+				require.Equal(t, "cc-sd2.5-t-720", next.UpstreamModel)
+				require.NotEqual(t, id, newID)
+				require.Len(t, ccCatalogRefresh, 1)
+				_, err = gw.SubmitCCVideoJob(t.Context(), k, req)
+				require.ErrorIs(t, err, ErrCCQuoteChanged)
+			} else {
+				require.Zero(t, ledger.refunded)
+				require.Empty(t, cos.deleted)
+				require.Equal(t, before, next)
+				require.Equal(t, id, newID)
+				require.Empty(t, ccCatalogRefresh)
+			}
+			require.Equal(t, 1, posts)
+		})
+	}
+}
+
+func TestCCVideo503UnconfirmedOnPollOrReadFailure(t *testing.T) {
+	for _, native := range []string{"", "native"} {
+		gw := ccTestGateway(&ccTestLedger{}, goodPutReconcileTransport{call: func(req *http.Request, _ int64) (*http.Response, error) {
+			resp := ccTestHTTP(`{"error":"no available channel"}`)
+			resp.StatusCode = http.StatusServiceUnavailable
+			if native == "" {
+				resp.Body = io.NopCloser(io.MultiReader(resp.Body, iotest.ErrReader(io.ErrUnexpectedEOF)))
+			}
+			return resp, nil
+		}})
+		_, err := gw.sendCC(t.Context(), ccTestAccount(), native, []byte(`{}`))
+		require.ErrorIs(t, err, errCCUnconfirmed)
+	}
+}
+
 func TestCCVideoUnconfirmedKeepsFirstFrame(t *testing.T) {
 	for _, tc := range []struct {
 		code  int

@@ -80,9 +80,8 @@
         </p>
       </section>
 
-      <!-- Dual Creative Launchpad Cards -->
-      <section class="cli-dual-grid" aria-label="CLI launch options">
-        <!-- Left Card: All-in-One Creative CLI -->
+      <!-- Unified Creative Launchpad Card -->
+      <section class="cli-launch-section" aria-label="CLI launch options">
         <article class="cli-launch-card">
           <div class="cli-launch-head">
             <div class="cli-launch-title-group">
@@ -108,34 +107,40 @@
             <span class="cli-card-badge is-emerald">{{ t('cli.cardAllBadge') }}</span>
           </div>
 
-          <div class="cli-inset-panel">
-            <ul class="cli-check-list">
-              <li>
-                <span class="cli-check-mark" aria-hidden="true">✓</span>
-                <span>{{ t('cli.cardAllFeat1') }}</span>
-              </li>
-              <li>
-                <span class="cli-check-mark" aria-hidden="true">✓</span>
-                <span>{{ t('cli.cardAllFeat2') }}</span>
-              </li>
-              <li>
-                <span class="cli-check-mark" aria-hidden="true">✓</span>
-                <span>{{ t('cli.cardAllFeat3') }}</span>
-              </li>
-            </ul>
-          </div>
+          <div class="cli-launch-panels">
+            <div class="cli-inset-panel">
+              <ul class="cli-check-list">
+                <li>
+                  <span class="cli-check-mark" aria-hidden="true">✓</span>
+                  <span>{{ t('cli.cardAllFeat1') }}</span>
+                </li>
+                <li>
+                  <span class="cli-check-mark" aria-hidden="true">✓</span>
+                  <span>{{ t('cli.cardAllFeat2') }}</span>
+                </li>
+                <li>
+                  <span class="cli-check-mark" aria-hidden="true">✓</span>
+                  <span>{{ t('cli.cardAllFeat3') }}</span>
+                </li>
+              </ul>
+            </div>
 
-          <div class="cli-inset-panel">
-            <ul class="cli-check-list">
-              <li>
-                <span class="cli-check-mark" aria-hidden="true">✓</span>
-                <span>{{ t('cli.cardAllFeat4') }}</span>
-              </li>
-              <li>
-                <span class="cli-check-mark" aria-hidden="true">✓</span>
-                <span>{{ t('cli.cardAllFeat5') }}</span>
-              </li>
-            </ul>
+            <div class="cli-inset-panel">
+              <ul class="cli-check-list">
+                <li>
+                  <span class="cli-check-mark" aria-hidden="true">✓</span>
+                  <span>{{ t('cli.cardAllFeat4') }}</span>
+                </li>
+                <li>
+                  <span class="cli-check-mark" aria-hidden="true">✓</span>
+                  <span>{{ t('cli.cardAllFeat5') }}</span>
+                </li>
+                <li>
+                  <span class="cli-check-mark" aria-hidden="true">✓</span>
+                  <span>{{ t('cli.cardAllFeat6') }}</span>
+                </li>
+              </ul>
+            </div>
           </div>
 
           <p v-if="copyFallback" role="status" class="cli-copy-fallback">
@@ -169,80 +174,6 @@
               rel="noopener noreferrer"
               class="cli-guide-link"
             >
-              <span>{{ t('cli.previewSkill') }}</span>
-              <Icon name="externalLink" size="xs" aria-hidden="true" />
-            </a>
-          </div>
-        </article>
-
-        <!-- Right Card: Film & Canvas Workflow -->
-        <article class="cli-launch-card">
-          <div class="cli-launch-head">
-            <div class="cli-launch-title-group">
-              <span class="cli-launch-icon" aria-hidden="true">
-                <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none">
-                  <rect x="3" y="4" width="18" height="14" rx="2.5" stroke="currentColor" stroke-width="1.8" />
-                  <path
-                    d="M8 21h8M10 8.8l5 2.7-5 2.7V8.8z"
-                    stroke="currentColor"
-                    stroke-width="1.8"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  />
-                </svg>
-              </span>
-              <h2 class="cli-launch-title">{{ t('cli.cardStudioTitle') }}</h2>
-            </div>
-            <button
-              data-testid="copy-cli-studio-handoff"
-              type="button"
-              class="cli-cta-btn"
-              :class="{ 'is-copied': copiedStudio }"
-              @click="handleCopyStudioPrompt"
-            >
-              <Icon :name="copiedStudio ? 'check' : 'clipboard'" size="xs" aria-hidden="true" />
-              <span>{{ copiedStudio ? t('cli.copiedForAI') : t('cli.copyForAI') }}</span>
-            </button>
-          </div>
-
-          <div class="cli-launch-sub-row">
-            <p class="cli-launch-sub">{{ t('cli.cardStudioSub') }}</p>
-            <span class="cli-card-badge is-sky">{{ t('cli.cardStudioBadge') }}</span>
-          </div>
-
-          <div class="cli-inset-panel">
-            <ul class="cli-check-list">
-              <li>
-                <span class="cli-check-mark" aria-hidden="true">✓</span>
-                <span>{{ t('cli.cardStudioFeat1') }}</span>
-              </li>
-              <li>
-                <span class="cli-check-mark" aria-hidden="true">✓</span>
-                <span>{{ t('cli.cardStudioFeat2') }}</span>
-              </li>
-              <li>
-                <span class="cli-check-mark" aria-hidden="true">✓</span>
-                <span>{{ t('cli.cardStudioFeat3') }}</span>
-              </li>
-            </ul>
-          </div>
-
-          <div class="cli-inset-panel">
-            <ul class="cli-check-list">
-              <li>
-                <span class="cli-check-mark" aria-hidden="true">✓</span>
-                <span>{{ t('cli.cardStudioFeat4') }}</span>
-              </li>
-              <li>
-                <span class="cli-check-mark" aria-hidden="true">✓</span>
-                <span>{{ t('cli.cardStudioFeat5') }}</span>
-              </li>
-            </ul>
-          </div>
-
-          <div class="cli-launch-foot">
-            <span>{{ t('cli.cardStudioFoot') }}</span>
-            <a :href="skillUrl" target="_blank" rel="noopener noreferrer" class="cli-guide-link">
               <span>{{ t('cli.previewSkill') }}</span>
               <Icon name="externalLink" size="xs" aria-hidden="true" />
             </a>
@@ -768,7 +699,6 @@ const revoking = ref(false)
 const revokeError = ref('')
 const copyFallback = ref(false)
 const copiedAll = ref(false)
-const copiedStudio = ref(false)
 const copiedInstall = ref(false)
 const copiedSceneKey = ref('')
 const activeSceneIndex = ref(0)
@@ -787,7 +717,6 @@ const baseOrigin = computed(() => {
 const handoffPrompt = computed(() =>
   buildCLIAgentPrompt(skillUrl.value, { locale: locale.value, focus: 'all' })
 )
-const studioHandoffPrompt = computed(() => `${handoffPrompt.value}\n${t('cli.studioPromptSuffix')}`)
 const manualInstallCmd = computed(() => {
   const base = baseOrigin.value || 'https://www.turtleligpt.com'
   return installOS.value === 'unix'
@@ -861,17 +790,6 @@ async function handleCopyPrompt(): Promise<void> {
     copiedAll.value = true
     scheduleReset(() => {
       copiedAll.value = false
-    })
-  }
-}
-
-async function handleCopyStudioPrompt(): Promise<void> {
-  const ok = await copyToClipboard(studioHandoffPrompt.value, t('cli.copiedForAI'))
-  copyFallback.value = !ok
-  if (ok) {
-    copiedStudio.value = true
-    scheduleReset(() => {
-      copiedStudio.value = false
     })
   }
 }
@@ -997,8 +915,6 @@ onBeforeUnmount(() => {
   --cli-ghost-hover: rgba(15, 23, 42, 0.085);
   --cli-accent: #059669;
   --cli-accent-soft: rgba(5, 150, 105, 0.1);
-  --cli-sky-soft: rgba(2, 132, 199, 0.1);
-  --cli-sky-fg: #0369a1;
   --cli-shadow: 0 12px 30px -18px rgba(15, 23, 42, 0.14), 0 1px 2px rgba(15, 23, 42, 0.04);
   --cli-dock-bg: #ffffff;
   --cli-dock-shadow: 0 10px 22px -10px rgba(15, 23, 42, 0.18), 0 1px 3px rgba(15, 23, 42, 0.06);
@@ -1146,15 +1062,19 @@ onBeforeUnmount(() => {
   color: var(--cli-text-secondary);
 }
 
-/* Dual Launchpad Grid */
-.cli-dual-grid {
+/* Unified Launchpad Card */
+.cli-launch-section {
+  display: block;
+}
+
+.cli-launch-panels {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 18px;
+  gap: 14px;
 }
 
 @media (max-width: 820px) {
-  .cli-dual-grid {
+  .cli-launch-panels {
     grid-template-columns: 1fr;
   }
 }
@@ -1258,11 +1178,6 @@ onBeforeUnmount(() => {
 .cli-card-badge.is-emerald {
   background: var(--cli-accent-soft);
   color: var(--cli-accent);
-}
-
-.cli-card-badge.is-sky {
-  background: var(--cli-sky-soft);
-  color: var(--cli-sky-fg);
 }
 
 .cli-inset-panel {

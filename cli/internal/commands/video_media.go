@@ -3,8 +3,14 @@ package commands
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	_ "image/jpeg"
+	"image/png"
 	"io"
 	"net"
 	"net/http"
@@ -75,21 +81,58 @@ func (r videoReference) input(cc bool) (string, error) {
 	return r.dataURL()
 }
 
-// Match Video Studio's data URL types. A filename alone cannot establish the
-// kind: a reference video changes which tariff is quoted.
-func (r videoReference) dataURL() (string, error) {
-	f, err := os.Open(r.path)
-	if err != nil {
-		return "", err
+func validateDecodedImageBytes(b []byte, expectedMime string) error {
+	switch expectedMime {
+	case "image/png", "image/jpeg":
+		cfg, format, err := image.DecodeConfig(bytes.NewReader(b))
+		if err != nil || "image/"+format != expectedMime || cfg.Width < 1 || cfg.Height < 1 {
+			return fmt.Errorf("invalid or truncated %s image", expectedMime)
+		}
+		if _, _, err := image.Decode(bytes.NewReader(b)); err != nil {
+			return fmt.Errorf("invalid or corrupted %s image: %w", expectedMime, err)
+		}
+		return nil
+	case "image/webp":
+		if len(b) < 20 || string(b[0:4]) != "RIFF" || string(b[8:12]) != "WEBP" {
+			return errors.New("invalid or truncated image/webp image")
+		}
+		riffLen := int(binary.LittleEndian.Uint32(b[4:8])) + 8
+		if riffLen < 20 || riffLen > len(b) {
+			return errors.New("invalid or truncated image/webp container")
+		}
+		offset := 12
+		hasImageChunk := false
+		for offset+8 <= riffLen {
+			chunk := string(b[offset : offset+4])
+			chunkLen := int(binary.LittleEndian.Uint32(b[offset+4 : offset+8]))
+			dataStart := offset + 8
+			if chunkLen < 0 || dataStart+chunkLen > riffLen {
+				return errors.New("truncated image/webp chunk")
+			}
+			switch chunk {
+			case "VP8 ", "VP8L", "ANMF":
+				if chunkLen > 0 {
+					hasImageChunk = true
+				}
+			}
+			step := chunkLen
+			if step%2 == 1 {
+				step++
+			}
+			offset = dataStart + step
+		}
+		if !hasImageChunk {
+			return errors.New("image/webp missing image data chunk")
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported image MIME %q", expectedMime)
 	}
-	defer f.Close()
-	const limit = 8 << 20
-	b, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil {
-		return "", err
-	}
-	if len(b) == 0 || len(b) > limit {
-		return "", fmt.Errorf("video input %q must be nonempty and at most 8 MiB", r.path)
+}
+
+func detectAndValidateMediaBytes(b []byte, label string) (string, error) {
+	if len(b) == 0 {
+		return "", fmt.Errorf("media input %q is empty", label)
 	}
 	ct := http.DetectContentType(b)
 	switch {
@@ -97,10 +140,10 @@ func (r videoReference) dataURL() (string, error) {
 		brand := string(b[8:12])
 		switch brand {
 		case "qt  ", "M4A ", "M4B ", "heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1", "heif", "avif", "avis":
-			return "", fmt.Errorf("unsupported video input format for %q", r.path)
+			return "", fmt.Errorf("unsupported video input format for %q", label)
 		}
 		if strings.HasPrefix(brand, "3g") {
-			return "", fmt.Errorf("unsupported 3GPP input %q", r.path)
+			return "", fmt.Errorf("unsupported 3GPP input %q", label)
 		}
 		ct = "video/mp4"
 	case bytes.HasPrefix(b, []byte("\x1a\x45\xdf\xa3")):
@@ -111,10 +154,40 @@ func (r videoReference) dataURL() (string, error) {
 		ct = "audio/wav"
 	}
 	switch ct {
-	case "image/png", "image/jpeg", "image/webp", "audio/wav", "audio/mpeg", "video/mp4", "video/webm":
-		if strings.HasPrefix(ct, r.kind+"/") {
-			return "data:" + ct + ";base64," + base64.StdEncoding.EncodeToString(b), nil
+	case "image/png", "image/jpeg", "image/webp":
+		if err := validateDecodedImageBytes(b, ct); err != nil {
+			return "", fmt.Errorf("invalid image input %q: %w", label, err)
 		}
+		return ct, nil
+	case "audio/wav", "audio/mpeg", "video/mp4", "video/webm":
+		return ct, nil
+	default:
+		return "", fmt.Errorf("unsupported media input %q (detected %s)", label, ct)
+	}
+}
+
+// Match Video Studio's data URL types. A filename alone cannot establish the
+// kind: a reference video changes which tariff is quoted.
+func (r videoReference) dataURL() (string, error) {
+	f, err := os.Open(r.path)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	const limit = 8 << 20
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return "", err
+	}
+	if len(b) == 0 || len(b) > limit {
+		return "", fmt.Errorf("video input %q must be nonempty and at most 8 MiB", r.path)
+	}
+	ct, err := detectAndValidateMediaBytes(b, r.path)
+	if err != nil {
+		return "", err
+	}
+	if strings.HasPrefix(ct, r.kind+"/") {
+		return "data:" + ct + ";base64," + base64.StdEncoding.EncodeToString(b), nil
 	}
 	return "", fmt.Errorf("unsupported %s reference %q (detected %s)", r.kind, r.path, ct)
 }
@@ -250,4 +323,219 @@ func videoRequestError(err error) error {
 		apiErr.Message += "; not retried. Check the original job first; run `sub2 video quote` and confirm a fresh quote before any new submission"
 	}
 	return err
+}
+
+var (
+	minimalQuotePNGBase64 = func() string {
+		img := image.NewRGBA(image.Rect(0, 0, 1, 1))
+		img.SetRGBA(0, 0, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil {
+			panic(err)
+		}
+		return base64.StdEncoding.EncodeToString(buf.Bytes())
+	}()
+	// Minimal valid 46-byte PCM WAV (1 channel, 8kHz, 16-bit, 1 silent sample).
+	minimalQuoteWAVBase64 = base64.StdEncoding.EncodeToString([]byte{
+		'R', 'I', 'F', 'F', 38, 0, 0, 0,
+		'W', 'A', 'V', 'E',
+		'f', 'm', 't', ' ', 16, 0, 0, 0,
+		1, 0, 1, 0,
+		0x40, 0x1f, 0, 0,
+		0x80, 0x3e, 0, 0,
+		2, 0, 16, 0,
+		'd', 'a', 't', 'a', 2, 0, 0, 0,
+		0, 0,
+	})
+	minimalQuoteMP3Base64  = base64.StdEncoding.EncodeToString([]byte{0xff, 0xfb, 0x90, 0x00})
+	minimalQuoteMP4Base64  = base64.StdEncoding.EncodeToString([]byte{0x00, 0x00, 0x00, 0x14, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0x00, 0x00, 0x02, 0x00, 'i', 's', 'o', 'm'})
+	minimalQuoteWebMBase64 = base64.StdEncoding.EncodeToString([]byte{0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x00, 0x00, 0x00})
+)
+
+func lightweightMediaQuoteDataURL(raw string) (string, error) {
+	if !strings.HasPrefix(raw, "data:") {
+		return raw, nil
+	}
+	head, encoded, ok := strings.Cut(raw, ",")
+	if !ok || !strings.HasSuffix(head, ";base64") {
+		return "", errors.New("invalid inline media data URL (expected data:<mime>;base64,...)")
+	}
+	mimeType := strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(head, "data:"), ";base64"))
+	if mimeType == "audio/wave" {
+		mimeType = "audio/wav"
+	}
+	const limit = 8 << 20
+	if len(encoded) == 0 || len(encoded) > base64.StdEncoding.EncodedLen(limit) {
+		return "", fmt.Errorf("inline %s media must be nonempty and at most 8 MiB", mimeType)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || len(decoded) == 0 || len(decoded) > limit {
+		return "", fmt.Errorf("invalid base64 payload for inline %s media", mimeType)
+	}
+	actual, err := detectAndValidateMediaBytes(decoded, mimeType)
+	if err != nil {
+		return "", err
+	}
+	if actual != mimeType {
+		return "", fmt.Errorf("inline media MIME mismatch: declared %s, detected %s", mimeType, actual)
+	}
+	switch mimeType {
+	case "image/png", "image/jpeg", "image/webp":
+		return "data:image/png;base64," + minimalQuotePNGBase64, nil
+	case "audio/wav":
+		return "data:audio/wav;base64," + minimalQuoteWAVBase64, nil
+	case "audio/mpeg":
+		return "data:audio/mpeg;base64," + minimalQuoteMP3Base64, nil
+	case "video/mp4":
+		return "data:video/mp4;base64," + minimalQuoteMP4Base64, nil
+	case "video/webm":
+		return "data:video/webm;base64," + minimalQuoteWebMBase64, nil
+	default:
+		return "", fmt.Errorf("unsupported inline media MIME %q", mimeType)
+	}
+}
+
+// lightweightVideoQuotePayload validates the full original payload size and
+// every inline data: media blob before cloning payload for /video/jobs/quote
+// with minimal valid placeholders (<100 B each). Original submit bytes are
+// never mutated, and corrupted or oversized inputs fail locally before quote.
+func lightweightVideoQuotePayload(payload map[string]any) (map[string]any, error) {
+	fullBytes, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	if len(fullBytes) > 24<<20 {
+		return nil, errors.New("video payload exceeds the 24 MiB Studio request limit")
+	}
+	out := make(map[string]any, len(payload))
+	for k, v := range payload {
+		if k == "request_id" || k == "quote_id" {
+			continue
+		}
+		switch k {
+		case "first_frame", "last_frame":
+			if s, ok := v.(string); ok {
+				slim, err := lightweightMediaQuoteDataURL(s)
+				if err != nil {
+					return nil, fmt.Errorf("%s: %w", k, err)
+				}
+				out[k] = slim
+				continue
+			}
+		case "references":
+			if list, ok := v.([]any); ok {
+				cloned := make([]any, len(list))
+				for i, item := range list {
+					if s, ok := item.(string); ok {
+						slim, err := lightweightMediaQuoteDataURL(s)
+						if err != nil {
+							return nil, fmt.Errorf("references[%d]: %w", i, err)
+						}
+						cloned[i] = slim
+					} else {
+						cloned[i] = item
+					}
+				}
+				out[k] = cloned
+				continue
+			}
+		case "media":
+			if list, ok := v.([]any); ok {
+				cloned := make([]any, len(list))
+				for i, item := range list {
+					if m, ok := item.(map[string]any); ok {
+						entry := make(map[string]any, len(m))
+						for mk, mv := range m {
+							if mk == "url" {
+								if s, ok := mv.(string); ok {
+									slim, err := lightweightMediaQuoteDataURL(s)
+									if err != nil {
+										return nil, fmt.Errorf("media[%d]: %w", i, err)
+									}
+									entry[mk] = slim
+									continue
+								}
+							}
+							entry[mk] = mv
+						}
+						cloned[i] = entry
+					} else {
+						cloned[i] = item
+					}
+				}
+				out[k] = cloned
+				continue
+			}
+		}
+		out[k] = v
+	}
+	return out, nil
+}
+
+// lightweightImageQuoteBody checks the raw request body size limit (<=24 MiB)
+// and validates every inline reference_images[].data payload (base64, <=10 MiB,
+// required string mime_type matching actual MIME, and full image decode) before
+// replacing it with a minimal 1x1 PNG for /image/jobs/quote.
+func lightweightImageQuoteBody(body []byte) ([]byte, error) {
+	if len(body) > 24<<20 {
+		return nil, errors.New("image payload exceeds the 24 MiB request limit")
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(body, &payload); err != nil || payload == nil {
+		return body, nil
+	}
+	items, ok := payload["items"].([]any)
+	if !ok || len(items) == 0 {
+		return body, nil
+	}
+	changed := false
+	for itemIdx, rawItem := range items {
+		item, ok := rawItem.(map[string]any)
+		if !ok {
+			continue
+		}
+		refs, ok := item["reference_images"].([]any)
+		if !ok || len(refs) == 0 {
+			continue
+		}
+		for refIdx, rawRef := range refs {
+			ref, ok := rawRef.(map[string]any)
+			if !ok {
+				continue
+			}
+			data, _ := ref["data"].(string)
+			if strings.TrimSpace(data) == "" {
+				continue
+			}
+			declared, ok := ref["mime_type"].(string)
+			if !ok || strings.TrimSpace(declared) == "" {
+				return nil, fmt.Errorf("items[%d].reference_images[%d]: missing or non-string mime_type", itemIdx, refIdx)
+			}
+			decoded, decErr := decodeBase64Flexible(data)
+			if decErr != nil || len(decoded) == 0 || len(decoded) > 10<<20 {
+				return nil, fmt.Errorf("items[%d].reference_images[%d]: invalid or oversized base64 image data", itemIdx, refIdx)
+			}
+			actual, err := detectAndValidateMediaBytes(decoded, fmt.Sprintf("items[%d].reference_images[%d]", itemIdx, refIdx))
+			if err != nil || !strings.HasPrefix(actual, "image/") {
+				if err == nil {
+					err = fmt.Errorf("unsupported reference image MIME %q", actual)
+				}
+				return nil, fmt.Errorf("items[%d].reference_images[%d]: %w", itemIdx, refIdx, err)
+			}
+			if !strings.EqualFold(strings.TrimSpace(declared), actual) {
+				return nil, fmt.Errorf("items[%d].reference_images[%d]: declared MIME %q does not match detected %q", itemIdx, refIdx, declared, actual)
+			}
+			ref["mime_type"] = "image/png"
+			ref["data"] = minimalQuotePNGBase64
+			changed = true
+		}
+	}
+	if !changed {
+		return body, nil
+	}
+	slim, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	return slim, nil
 }

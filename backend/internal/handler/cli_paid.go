@@ -150,6 +150,9 @@ func runClaimedCLI(c *gin.Context, store service.CLIPaidStore, k service.CLIPaid
 			middleware.AbortWithError(c, 409, "IDEMPOTENCY_CONFLICT", "Key already used with different parameters")
 			return
 		}
+		if rec.State == "pending_reconcile" && rec.Resource != "" {
+			rec = reconcilePendingCLI(c.Request.Context(), store, k, rec)
+		}
 		switch rec.State {
 		case "completed", "failed":
 			if rec.Code >= 200 && rec.Code < 600 && json.Valid(rec.Body) {
@@ -186,6 +189,46 @@ func runClaimedCLI(c *gin.Context, store service.CLIPaidStore, k service.CLIPaid
 	c.Abort()
 }
 
+func cliKnownResourceStatus(status string) bool {
+	switch status {
+	case "queued", "running", "completed", "processing_results", "settling", "failed", "cancelled", "expired", "output_deleted":
+		return true
+	}
+	return false
+}
+
+func reconcilePendingCLI(ctx context.Context, store service.CLIPaidStore, k service.CLIPaidKey, pending service.CLIPaidReceipt) service.CLIPaidReceipt {
+	reader, ok := store.(service.CLIResourceStatusReader)
+	if !ok || (k.Operation != "video:create" && k.Operation != "image:create") {
+		return pending
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	status, review, err := reader.CLIResourceStatus(ctx, k, pending.Resource)
+	if err != nil || review || !cliKnownResourceStatus(status) {
+		return pending
+	}
+	// As on the initial dispatch, "completed" means a known creation receipt,
+	// not a successful render. Even failed jobs are polled by their original ID.
+	body := gin.H{"id": pending.Resource, "status": status}
+	if k.Operation == "video:create" {
+		body = gin.H{"code": 0, "message": "success", "data": body}
+	}
+	body["operation_id"] = k.OperationID()
+	body["retry_policy"] = "poll_resource"
+	body["resource_id"] = pending.Resource
+	rec := service.CLIPaidReceipt{RequestHash: k.RequestHash, Resource: pending.Resource, State: "completed", Code: http.StatusOK}
+	rec.Body, err = json.Marshal(body)
+	if err != nil {
+		return pending
+	}
+	if applied, err := store.ReconcileCLI(ctx, k, rec); err != nil || !applied {
+		// Never present our local snapshot as the winner of a concurrent CAS.
+		return pending
+	}
+	return rec
+}
+
 func cliDispatchReceipt(c *gin.Context, w *studioBuffer, k service.CLIPaidKey, resource string) service.CLIPaidReceipt {
 	opID := k.OperationID()
 	var body map[string]json.RawMessage
@@ -203,11 +246,8 @@ func cliDispatchReceipt(c *gin.Context, w *studioBuffer, k service.CLIPaidKey, r
 			}
 			if json.Unmarshal(src, &job) == nil && job.ID != "" {
 				rec.Resource = job.ID
-				if !job.Review {
-					switch job.Status {
-					case "queued", "running", "completed", "processing_results", "settling", "failed", "cancelled", "expired", "output_deleted":
-						rec.State = "completed"
-					}
+				if !job.Review && cliKnownResourceStatus(job.Status) {
+					rec.State = "completed"
 				}
 			}
 		} else if !c.GetBool(cliPollOnly) && (!c.GetBool(cliDispatched) || c.GetBool(cliRejected)) {

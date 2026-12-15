@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"net/url"
@@ -306,6 +307,8 @@ func (a *App) cmdImageSubmit(ctx context.Context, api *apiHelper, args []string,
 		dryRun       = new(bool)
 		idempKey     = new(string)
 		wait         = new(bool)
+		outPath      = new(string)
+		outDir       = new(string)
 		pollInterval = new(time.Duration)
 	)
 	*pollInterval = 15 * time.Second
@@ -313,9 +316,11 @@ func (a *App) cmdImageSubmit(ctx context.Context, api *apiHelper, args []string,
 		dryRun = fs.Bool("dry-run", false, "Quote only without creating a job or debiting balance")
 		idempKey = fs.String("idempotency-key", "", "Explicit Idempotency-Key (auto-generated if omitted)")
 		wait = fs.Bool("wait", false, "Poll until job completes")
+		outPath = fs.String("out", "", "Download single generated image to this file (implies --wait)")
+		outDir = fs.String("out-dir", "", "Download all generated images into this directory (implies --wait)")
 		pollInterval = fs.Duration("poll-interval", 15*time.Second, "Polling interval when --wait is enabled")
 	}
-	usageLine := fmt.Sprintf("sub2 image %s (--model ID --prompt TEXT [--size 1K|2K|4K] [--aspect-ratio RATIO] [--count N] [--ref IMAGE] | --file JSON)", sub)
+	usageLine := fmt.Sprintf("sub2 image %s (--model ID --prompt TEXT [--size 1K|2K|4K] [--aspect-ratio RATIO] [--count N] [--ref IMAGE] [--out FILE | --out-dir DIR] | --file JSON)", sub)
 	if h, shown, err := parseFlagSet(fs, args, usageLine); shown || err != nil {
 		return h, err
 	}
@@ -324,6 +329,17 @@ func (a *App) cmdImageSubmit(ctx context.Context, api *apiHelper, args []string,
 	}
 
 	isDryRun := forceDryRun || *dryRun
+	outFile := strings.TrimSpace(*outPath)
+	dirPath := strings.TrimSpace(*outDir)
+	if outFile != "" && dirPath != "" {
+		return nil, errors.New("cannot specify both --out and --out-dir")
+	}
+	if isDryRun && (outFile != "" || dirPath != "") {
+		return nil, errors.New("--out and --out-dir cannot be combined with --dry-run")
+	}
+	if outFile != "" || dirPath != "" {
+		*wait = true
+	}
 	var body []byte
 	var err error
 	if strings.TrimSpace(*filePath) != "" {
@@ -371,10 +387,14 @@ func (a *App) cmdImageSubmit(ctx context.Context, api *apiHelper, args []string,
 	}
 
 	if isDryRun {
+		quoteBody, qErr := lightweightImageQuoteBody(body)
+		if qErr != nil {
+			return nil, qErr
+		}
 		raw, _, err := api.doJSON(ctx, client.RequestOptions{
 			Method: http.MethodPost,
 			Path:   "/image/jobs/quote",
-			Body:   body,
+			Body:   quoteBody,
 		})
 		return raw, err
 	}
@@ -408,7 +428,221 @@ func (a *App) cmdImageSubmit(ctx context.Context, api *apiHelper, args []string,
 	if failErr := inspectImageWaitFailure(ctx, api, receipt.ID, finalRaw); failErr != nil {
 		return nil, failErr
 	}
+	if outFile != "" || dirPath != "" {
+		return downloadImageJobOutputs(ctx, api, receipt.ID, finalRaw, outFile, dirPath)
+	}
 	return finalRaw, nil
+}
+
+func downloadSingleImageItem(ctx context.Context, c *client.Client, jobID, itemID, destPath string) (int64, string, error) {
+	endpoint := "/image/jobs/" + url.PathEscape(jobID) + "/download"
+	if strings.TrimSpace(itemID) != "" {
+		endpoint = "/image/jobs/" + url.PathEscape(jobID) + "/items/" + url.PathEscape(itemID) + "/content"
+	}
+	n, ct, err := c.DownloadAuthenticated(ctx, endpoint, nil, destPath)
+	if err != nil && strings.TrimSpace(itemID) != "" && isBatchImageArchiveClientRequired(err) {
+		n, ct, err = downloadImageFromResultArchive(ctx, c, jobID, itemID, destPath)
+	}
+	return n, ct, err
+}
+
+func imageExtensionFromMeta(fileExt, mimeType string) string {
+	ext := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(fileExt), "."))
+	switch ext {
+	case "png", "jpg", "jpeg", "webp":
+		if ext == "jpeg" {
+			return ".jpg"
+		}
+		return "." + ext
+	}
+	mt := strings.ToLower(strings.TrimSpace(mimeType))
+	if idx := strings.Index(mt, ";"); idx > 0 {
+		mt = strings.TrimSpace(mt[:idx])
+	}
+	switch mt {
+	case "image/jpeg":
+		return ".jpg"
+	case "image/webp":
+		return ".webp"
+	default:
+		return ".png"
+	}
+}
+
+func sanitizeImageItemFilename(customID string, idx int) string {
+	raw := strings.TrimSpace(customID)
+	var b strings.Builder
+	for _, r := range raw {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else if b.Len() > 0 {
+			b.WriteByte('_')
+		}
+	}
+	name := strings.Trim(b.String(), "_-")
+	if name == "" {
+		return fmt.Sprintf("img_%03d", idx+1)
+	}
+	if len(name) > 80 {
+		name = name[:80]
+	}
+	return name
+}
+
+func downloadImageJobOutputs(ctx context.Context, api *apiHelper, jobID string, finalRaw json.RawMessage, outFile, outDir string) (any, error) {
+	itemsRaw, err := api.doJSONGet(ctx, "/image/jobs/"+url.PathEscape(jobID)+"/items", nil)
+	if err != nil {
+		return nil, fmt.Errorf("fetch image job items for download: %w", err)
+	}
+	type imageJobItem struct {
+		CustomID      string `json:"custom_id"`
+		Status        string `json:"status"`
+		MimeType      string `json:"mime_type"`
+		FileExtension string `json:"file_extension"`
+	}
+	var itemsResp struct {
+		Data []imageJobItem `json:"data"`
+	}
+	if err := json.Unmarshal(itemsRaw, &itemsResp); err != nil {
+		return nil, fmt.Errorf("decode image job items: %w", err)
+	}
+	var ready []imageJobItem
+	for _, it := range itemsResp.Data {
+		st := strings.ToLower(strings.TrimSpace(it.Status))
+		if (st == "succeeded" || st == "success" || st == "result_available") && strings.TrimSpace(it.CustomID) != "" {
+			ready = append(ready, it)
+		}
+	}
+	if outFile != "" {
+		if len(ready) > 1 {
+			return nil, fmt.Errorf("image job %s produced %d images; use --out-dir <dir> instead of --out <file>", jobID, len(ready))
+		}
+		itemID := ""
+		if len(ready) == 1 {
+			itemID = ready[0].CustomID
+		}
+		n, ct, dlErr := downloadSingleImageItem(ctx, api.c, jobID, itemID, outFile)
+		if dlErr != nil {
+			return nil, dlErr
+		}
+		return map[string]any{
+			"job": finalRaw,
+			"download": map[string]any{
+				"job_id":       jobID,
+				"item":         itemID,
+				"path":         outFile,
+				"bytes":        n,
+				"content_type": ct,
+			},
+		}, nil
+	}
+	if len(ready) == 0 {
+		return nil, fmt.Errorf("image job %s has no downloadable succeeded items", jobID)
+	}
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return nil, fmt.Errorf("create output directory %q: %w", outDir, err)
+	}
+	existing, readErr := os.ReadDir(outDir)
+	if readErr != nil {
+		return nil, fmt.Errorf("read output directory %q: %w", outDir, readErr)
+	}
+	used := make(map[string]struct{}, len(ready)+len(existing))
+	for _, entry := range existing {
+		used[strings.ToLower(entry.Name())] = struct{}{}
+	}
+	downloads := make([]map[string]any, 0, len(ready))
+	for i, it := range ready {
+		base := sanitizeImageItemFilename(it.CustomID, i)
+		ext := imageExtensionFromMeta(it.FileExtension, it.MimeType)
+		dest, n, ct, dlErr := downloadSingleImageItemExclusive(ctx, api.c, jobID, it.CustomID, outDir, base, ext, used)
+		if dlErr != nil {
+			return nil, fmt.Errorf("download image item %q: %w", it.CustomID, dlErr)
+		}
+		downloads = append(downloads, map[string]any{
+			"job_id":       jobID,
+			"item":         it.CustomID,
+			"path":         dest,
+			"bytes":        n,
+			"content_type": ct,
+		})
+	}
+	return map[string]any{
+		"job":       finalRaw,
+		"downloads": downloads,
+	}, nil
+}
+
+// publishExclusiveFile moves src to dest without ever overwriting an existing
+// file, even under concurrent CLI runs targeting the same directory.
+func publishExclusiveFile(src, dest string) error {
+	if err := os.Link(src, dest); err == nil {
+		_ = os.Remove(src)
+		return nil
+	} else if errors.Is(err, os.ErrExist) {
+		return err
+	}
+	// Fallback for filesystems that do not support hard links: O_CREATE|O_EXCL.
+	dstFile, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	srcFile, err := os.Open(src)
+	if err != nil {
+		_ = dstFile.Close()
+		_ = os.Remove(dest)
+		return err
+	}
+	_, copyErr := io.Copy(dstFile, srcFile)
+	_ = srcFile.Close()
+	syncErr := dstFile.Sync()
+	closeErr := dstFile.Close()
+	if copyErr != nil || syncErr != nil || closeErr != nil {
+		_ = os.Remove(dest)
+		if copyErr != nil {
+			return copyErr
+		}
+		if syncErr != nil {
+			return syncErr
+		}
+		return closeErr
+	}
+	_ = os.Remove(src)
+	return nil
+}
+
+func downloadSingleImageItemExclusive(ctx context.Context, c *client.Client, jobID, itemID, outDir, base, ext string, used map[string]struct{}) (string, int64, string, error) {
+	tmpFile, err := os.CreateTemp(outDir, ".sub2-img-*")
+	if err != nil {
+		return "", 0, "", err
+	}
+	tmpPath := tmpFile.Name()
+	_ = tmpFile.Close()
+	defer func() { _ = os.Remove(tmpPath) }()
+
+	n, ct, dlErr := downloadSingleImageItem(ctx, c, jobID, itemID, tmpPath)
+	if dlErr != nil {
+		return "", 0, "", dlErr
+	}
+	for seq := 1; ; seq++ {
+		filename := base + ext
+		if seq > 1 {
+			filename = fmt.Sprintf("%s_%d%s", base, seq, ext)
+		}
+		lower := strings.ToLower(filename)
+		if _, taken := used[lower]; taken {
+			continue
+		}
+		dest := filepath.Join(outDir, filename)
+		if err := publishExclusiveFile(tmpPath, dest); err != nil {
+			if errors.Is(err, os.ErrExist) {
+				used[lower] = struct{}{}
+				continue
+			}
+			return "", 0, "", err
+		}
+		used[lower] = struct{}{}
+		return dest, n, ct, nil
+	}
 }
 
 func inspectImageWaitFailure(ctx context.Context, api *apiHelper, jobID string, finalRaw json.RawMessage) error {
@@ -500,6 +734,9 @@ func encodeLocalImageReference(path string) (string, string, error) {
 	}
 	switch ct {
 	case "image/png", "image/jpeg", "image/webp":
+		if err := validateDecodedImageBytes(raw, ct); err != nil {
+			return "", "", fmt.Errorf("invalid reference image %q: %w", path, err)
+		}
 	default:
 		return "", "", fmt.Errorf("unsupported reference image MIME %q for %q (allowed: PNG, JPEG, WebP)", ct, path)
 	}
@@ -565,7 +802,7 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 		idempKey = fs.String("idempotency-key", "", "Explicit Idempotency-Key (auto-generated if omitted)")
 		dryRun = fs.Bool("dry-run", false, "Quote only without creating a job or debiting balance")
 		wait = fs.Bool("wait", false, "Poll until video job completes")
-		outPath = fs.String("out", "", "When --wait succeeds, download video to this path")
+		outPath = fs.String("out", "", "Download completed video to this path (implies --wait)")
 		pollInterval = fs.Duration("poll-interval", 15*time.Second, "Polling interval when --wait is enabled")
 	}
 	usageLine := fmt.Sprintf("sub2 video %s (--model ID --prompt TEXT [--seconds N] [--size WxH|RATIO] [--audio=false] | --file JSON)", subcmd)
@@ -574,6 +811,12 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 	}
 
 	isDryRun := forceDryRun || *dryRun
+	if isDryRun && strings.TrimSpace(*outPath) != "" {
+		return nil, errors.New("--out cannot be combined with --dry-run")
+	}
+	if strings.TrimSpace(*outPath) != "" {
+		*wait = true
+	}
 	payload := map[string]any{}
 	if fs.NArg() != 0 {
 		return nil, fmt.Errorf("unexpected video argument %q", fs.Arg(0))
@@ -644,12 +887,9 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 		resolvedQuoteID = strings.TrimSpace(existing)
 	}
 	if isDryRun || resolvedQuoteID == "" {
-		quotePayload := make(map[string]any, len(payload))
-		for k, v := range payload {
-			if k == "request_id" || k == "quote_id" {
-				continue
-			}
-			quotePayload[k] = v
+		quotePayload, qErr := lightweightVideoQuotePayload(payload)
+		if qErr != nil {
+			return nil, qErr
 		}
 		quoteRaw, err := request("/video/jobs/quote", "", quotePayload)
 		if isDryRun {
@@ -727,7 +967,11 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 		return nil, failErr
 	}
 	if strings.TrimSpace(*outPath) != "" {
-		n, ct, dlErr := api.c.DownloadAuthenticated(ctx, "/video/jobs/"+url.PathEscape(pollJobID)+"/content", nil, *outPath)
+		retryWait := 2 * time.Second
+		if *pollInterval > 0 && *pollInterval < retryWait {
+			retryWait = *pollInterval
+		}
+		n, ct, dlErr := downloadVideoContentWhenReady(ctx, api.c, "/video/jobs/"+url.PathEscape(pollJobID)+"/content", *outPath, retryWait, 30)
 		if dlErr != nil {
 			return nil, dlErr
 		}
@@ -739,6 +983,37 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 		}, nil
 	}
 	return finalRaw, nil
+}
+
+func isVideoContentNotReady(err error) bool {
+	var apiErr *client.APIError
+	return errors.As(err, &apiErr) &&
+		apiErr.StatusCode == http.StatusConflict &&
+		strings.EqualFold(strings.TrimSpace(apiErr.Code), "video_not_ready")
+}
+
+// downloadVideoContentWhenReady retries read-only video content downloads when a
+// freshly completed job is still finalizing its COS archive (409 video_not_ready).
+func downloadVideoContentWhenReady(ctx context.Context, c *client.Client, endpoint, outPath string, retryInterval time.Duration, maxAttempts int) (int64, string, error) {
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
+	if retryInterval <= 0 {
+		retryInterval = 2 * time.Second
+	}
+	for attempt := 1; ; attempt++ {
+		n, ct, err := c.DownloadAuthenticated(ctx, endpoint, nil, outPath)
+		if err == nil || attempt >= maxAttempts || !isVideoContentNotReady(err) {
+			return n, ct, err
+		}
+		timer := time.NewTimer(retryInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return 0, "", ctx.Err()
+		case <-timer.C:
+		}
+	}
 }
 
 func inspectVideoWaitFailure(jobID string, finalRaw json.RawMessage) error {

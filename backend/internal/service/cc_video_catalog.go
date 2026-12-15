@@ -1,0 +1,445 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"maps"
+	"math"
+	"net/http"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/runtimegate"
+	"go.uber.org/zap"
+)
+
+func (a *Account) supportsCCLogicalModel(model string) bool {
+	return a.supportsCCVideo() && IsCCVideoModel(model) && slices.ContainsFunc(ccSKUs[model], func(s ccSKU) bool { return a.ccAllows(s.ID) })
+}
+
+const ccPricingLimit = 4 << 20
+
+var ccNoReferenceVideo = regexp.MustCompile(`(?:^|[^\d])0\s*视频`)
+
+type ccCatalogEntry struct {
+	ModelPrice             float64
+	SupportsReferenceVideo bool
+}
+
+// ccCatalogSnapshot holds the latest verified read-only snapshot from api.meaicc.com/api/pricing.
+// It filters out delisted upstream SKUs, refreshes real-time upstream procurement costs
+// (including default group_ratio), and enforces live "0 视频" capability restrictions for
+// internal least-cost routing without altering user-facing per-second tariffs.
+type ccCatalogSnapshot struct {
+	SyncedAt          time.Time
+	DefaultGroupRatio float64
+	Models            map[string]ccCatalogEntry
+	ActiveSKUs        map[string][]ccSKU
+	RemovedSKUs       map[string][]string
+	NewSeedance       []string
+	RawItemCount      int
+}
+
+func isSeedanceCatalogName(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	return strings.Contains(low, "sd2") || strings.Contains(low, "sd-2") || strings.Contains(low, "seedance")
+}
+
+func ccLiveUpstreamCost(price, ratio float64) float64 {
+	if !finitePositiveVideoCost(price) || !finitePositiveVideoCost(ratio) {
+		return 0
+	}
+	v := ccDecimal(price)
+	v.Mul(v, ccDecimal(ratio))
+	out, err := strconv.ParseFloat(v.FloatString(6), 64)
+	if err != nil || !finitePositiveVideoCost(out) {
+		return 0
+	}
+	return out
+}
+
+func parseCCVideoPricingResponse(r io.Reader) (*ccCatalogSnapshot, error) {
+	b, err := io.ReadAll(io.LimitReader(r, ccPricingLimit+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > ccPricingLimit {
+		return nil, errors.New("oversized CC pricing response")
+	}
+	// model_availability also lists historical SKUs. Only data is authoritative.
+	var payload struct {
+		Success    bool               `json:"success"`
+		GroupRatio map[string]float64 `json:"group_ratio"`
+		Data       []struct {
+			Name        string   `json:"model_name"`
+			Price       float64  `json:"model_price"`
+			Groups      []string `json:"enable_groups"`
+			Description string   `json:"description"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(b, &payload) != nil || !payload.Success {
+		return nil, errors.New("invalid CC pricing response")
+	}
+	ratio, ok := payload.GroupRatio["default"]
+	if !ok {
+		ratio = 1
+	}
+	if !finitePositiveVideoCost(ratio) {
+		return nil, errors.New("invalid CC default group ratio")
+	}
+	known := make(map[string]bool, 32)
+	for _, list := range ccSKUs {
+		for _, sku := range list {
+			known[sku.ID] = true
+		}
+	}
+	snapshot := &ccCatalogSnapshot{
+		SyncedAt:          time.Now().UTC(),
+		DefaultGroupRatio: ratio,
+		Models:            make(map[string]ccCatalogEntry),
+		ActiveSKUs:        make(map[string][]ccSKU, len(ccSKUs)),
+		RemovedSKUs:       make(map[string][]string, len(ccSKUs)),
+		RawItemCount:      len(payload.Data),
+	}
+	discovered := make(map[string]struct{})
+	for _, row := range payload.Data {
+		name := strings.TrimSpace(row.Name)
+		if name == "" || !finitePositiveVideoCost(row.Price) || !slices.Contains(row.Groups, "default") {
+			continue
+		}
+		if !known[name] {
+			if isSeedanceCatalogName(name) {
+				discovered[name] = struct{}{}
+			}
+			continue
+		}
+		entry := ccCatalogEntry{
+			ModelPrice:             row.Price,
+			SupportsReferenceVideo: !ccNoReferenceVideo.MatchString(row.Description),
+		}
+		if prev, exists := snapshot.Models[name]; exists && prev != entry {
+			return nil, errors.New("conflicting CC pricing rows")
+		}
+		snapshot.Models[name] = entry
+	}
+	if len(snapshot.Models) == 0 {
+		return nil, errors.New("no active CC video models")
+	}
+	for model, baseline := range ccSKUs {
+		active := make([]ccSKU, 0, len(baseline))
+		var removed []string
+		for _, sku := range baseline {
+			entry, online := snapshot.Models[sku.ID]
+			if !online {
+				removed = append(removed, sku.ID)
+				continue
+			}
+			cost := ccLiveUpstreamCost(entry.ModelPrice, ratio)
+			if cost <= 0 {
+				removed = append(removed, sku.ID)
+				continue
+			}
+			updated := sku
+			updated.UpstreamCost = cost
+			if !entry.SupportsReferenceVideo {
+				updated.Material = "nv"
+			}
+			active = append(active, updated)
+		}
+		snapshot.ActiveSKUs[model] = active
+		if len(removed) > 0 {
+			snapshot.RemovedSKUs[model] = removed
+		}
+	}
+	for name := range discovered {
+		snapshot.NewSeedance = append(snapshot.NewSeedance, name)
+	}
+	slices.Sort(snapshot.NewSeedance)
+	return snapshot, nil
+}
+
+// Snapshots are immutable once published. Cooldowns survive catalog replacement.
+var ccVideoCatalog = struct {
+	sync.RWMutex
+	snapshot      *ccCatalogSnapshot
+	cooldownUntil map[string]time.Time
+}{cooldownUntil: make(map[string]time.Time)}
+
+func currentCCVideoCatalog() (*ccCatalogSnapshot, map[string]time.Time) {
+	ccVideoCatalog.RLock()
+	defer ccVideoCatalog.RUnlock()
+	return ccVideoCatalog.snapshot, maps.Clone(ccVideoCatalog.cooldownUntil)
+}
+
+func markCCUpstreamModelCooldown(id string, duration time.Duration) {
+	ccVideoCatalog.Lock()
+	defer ccVideoCatalog.Unlock()
+	ccVideoCatalog.cooldownUntil[id] = time.Now().Add(duration)
+}
+
+// ccActiveSKUs returns the currently schedulable upstream SKUs for a logical CC model,
+// applying any active live catalog snapshot and excluding SKUs under 503 cooldown.
+func ccActiveSKUs(model string) []ccSKU {
+	snapshot, cooldown := currentCCVideoCatalog()
+	var candidates []ccSKU
+	if snapshot != nil {
+		candidates = snapshot.ActiveSKUs[model]
+	} else {
+		candidates = ccSKUs[model]
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	now := time.Now()
+	active := make([]ccSKU, 0, len(candidates))
+	for _, sku := range candidates {
+		if now.Before(cooldown[sku.ID]) {
+			continue
+		}
+		active = append(active, sku)
+	}
+	return active
+}
+
+func applyCCVideoCatalogSnapshot(next *ccCatalogSnapshot) {
+	if next == nil {
+		return
+	}
+	ccVideoCatalog.Lock()
+	prev := ccVideoCatalog.snapshot
+	ccVideoCatalog.snapshot = next
+	ccVideoCatalog.Unlock()
+
+	prevCosts := map[string]float64{}
+	prevRemoved := map[string]bool{}
+	if prev != nil {
+		for _, list := range prev.ActiveSKUs {
+			for _, sku := range list {
+				prevCosts[sku.ID] = sku.UpstreamCost
+			}
+		}
+		for _, ids := range prev.RemovedSKUs {
+			for _, id := range ids {
+				prevRemoved[id] = true
+			}
+		}
+	} else {
+		for _, list := range ccSKUs {
+			for _, sku := range list {
+				prevCosts[sku.ID] = sku.UpstreamCost
+			}
+		}
+	}
+
+	for model, spec := range ccModelSpecs {
+		removed := next.RemovedSKUs[model]
+		newlyRemoved := make([]string, 0, len(removed))
+		for _, id := range removed {
+			if !prevRemoved[id] {
+				newlyRemoved = append(newlyRemoved, id)
+			}
+		}
+		if len(newlyRemoved) > 0 {
+			logger.L().Warn("cc_video.upstream_sku_removed",
+				zap.String("logical_model", model),
+				zap.Strings("removed_skus", newlyRemoved),
+				zap.Int("remaining_skus", len(next.ActiveSKUs[model])),
+			)
+		}
+		for _, sku := range next.ActiveSKUs[model] {
+			if oldPrice, ok := prevCosts[sku.ID]; ok && math.Abs(oldPrice-sku.UpstreamCost) > 1e-8 {
+				fields := []zap.Field{
+					zap.String("logical_model", model),
+					zap.String("upstream_sku", sku.ID),
+					zap.String("upstream_unit", sku.UpstreamUnit),
+					zap.Float64("old_cost", oldPrice),
+					zap.Float64("new_cost", sku.UpstreamCost),
+				}
+				anomaly := math.Abs(sku.UpstreamCost-oldPrice)/oldPrice >= 0.5 ||
+					(sku.UpstreamUnit == "second" && sku.UpstreamCost >= 2.0) ||
+					(sku.UpstreamUnit == "request" && sku.UpstreamCost < 0.5)
+				if anomaly {
+					logger.L().Warn("cc_video.upstream_sku_price_anomaly", fields...)
+				} else {
+					logger.L().Info("cc_video.upstream_sku_price_changed", fields...)
+				}
+			}
+		}
+		for _, res := range spec.Resolutions {
+			hasActive := slices.ContainsFunc(next.ActiveSKUs[model], func(s ccSKU) bool {
+				return s.Resolution == res
+			})
+			if !hasActive {
+				logger.L().Warn("cc_video.upstream_tier_unavailable",
+					zap.String("logical_model", model),
+					zap.String("resolution", res),
+				)
+			}
+		}
+	}
+	if len(next.NewSeedance) > 0 && (prev == nil || !slices.Equal(prev.NewSeedance, next.NewSeedance)) {
+		logger.L().Info("cc_video.upstream_new_sku_discovered",
+			zap.Strings("discovered_skus", next.NewSeedance),
+		)
+	}
+}
+
+var ccCatalogRefresh = make(chan struct{}, 1)
+
+func triggerCCVideoCatalogRefresh() {
+	select {
+	case ccCatalogRefresh <- struct{}{}:
+	default:
+	}
+}
+
+func (s *OpenAIGatewayService) refreshCCVideoCatalog(ctx context.Context, client *http.Client) error {
+	target, err := s.validateOutboundURL(CCVideoOrigin + "/api/pricing")
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("CC pricing HTTP %d", resp.StatusCode)
+	}
+	snapshot, err := parseCCVideoPricingResponse(resp.Body)
+	if err != nil {
+		return err
+	}
+	applyCCVideoCatalogSnapshot(snapshot)
+	return nil
+}
+
+func (s *OpenAIGatewayService) startCCVideoCatalogSync() func() {
+	client := &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.runCCVideoCatalogSync(ctx, client, ccCatalogRefresh)
+	}()
+	return func() { cancel(); <-done }
+}
+
+func (s *OpenAIGatewayService) runCCVideoCatalogSync(ctx context.Context, client *http.Client, refresh <-chan struct{}) {
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	var earliest time.Time
+	ready, _ := currentCCVideoCatalog()
+	loaded := ready != nil
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-refresh:
+			// Coalesce bursts without losing a rejection just after a scheduled refresh.
+			if delay := time.Until(earliest); delay > 0 {
+				timer.Reset(delay)
+				continue
+			}
+		case <-timer.C:
+		}
+		if !runtimegate.SharedWorkAllowed() {
+			timer.Reset(30 * time.Second)
+			continue
+		}
+		earliest = time.Now().Add(15 * time.Second)
+		if err := s.refreshCCVideoCatalog(ctx, client); err == nil {
+			loaded = true
+		} else if ctx.Err() == nil {
+			slog.Warn("CC video catalog refresh failed; retaining last snapshot", "error", err)
+		}
+		if loaded {
+			timer.Reset(5 * time.Minute)
+		} else {
+			timer.Reset(30 * time.Second)
+		}
+	}
+}
+
+// MediaStudioCCRoutingTier summarizes live upstream procurement costs and availability
+// for one resolution tier so admins see real-time margins and delisting alerts.
+type MediaStudioCCRoutingTier struct {
+	PerSecondCost       *float64 `json:"per_second_cost,omitempty"`
+	PerRequestCost      *float64 `json:"per_request_cost,omitempty"`
+	RefVideoRequestCost *float64 `json:"ref_video_request_cost,omitempty"`
+	ActiveSKUCount      int      `json:"active_sku_count"`
+}
+
+type MediaStudioCCRoutingStatus struct {
+	Live        bool                                `json:"live"`
+	SyncedAt    string                              `json:"synced_at,omitempty"`
+	MinSeconds  int                                 `json:"min_seconds"`
+	MaxSeconds  int                                 `json:"max_seconds"`
+	Tiers       map[string]MediaStudioCCRoutingTier `json:"tiers"`
+	RemovedSKUs []string                            `json:"removed_skus,omitempty"`
+}
+
+// CCVideoAdminRoutingStatus projects the currently active upstream SKU costs and
+// delisting state for a logical CC model.
+func CCVideoAdminRoutingStatus(model string) *MediaStudioCCRoutingStatus {
+	spec, ok := ccModelSpecFor(model)
+	if !ok {
+		return nil
+	}
+	snap, _ := currentCCVideoCatalog()
+	skus := ccActiveSKUs(model)
+	out := &MediaStudioCCRoutingStatus{
+		Live:       snap != nil,
+		MinSeconds: spec.MinSeconds,
+		MaxSeconds: spec.MaxSeconds,
+		Tiers:      make(map[string]MediaStudioCCRoutingTier, len(spec.Resolutions)),
+	}
+	if snap != nil {
+		out.SyncedAt = snap.SyncedAt.Format(time.RFC3339)
+		if removed := snap.RemovedSKUs[model]; len(removed) > 0 {
+			out.RemovedSKUs = slices.Clone(removed)
+		}
+	}
+	for _, res := range spec.Resolutions {
+		var tier MediaStudioCCRoutingTier
+		for _, sku := range skus {
+			if sku.Resolution != res {
+				continue
+			}
+			tier.ActiveSKUCount++
+			c := sku.UpstreamCost
+			switch sku.UpstreamUnit {
+			case "second":
+				if tier.PerSecondCost == nil || c < *tier.PerSecondCost {
+					v := c
+					tier.PerSecondCost = &v
+				}
+			case "request":
+				if tier.PerRequestCost == nil || c < *tier.PerRequestCost {
+					v := c
+					tier.PerRequestCost = &v
+				}
+				if sku.Material == "all" && (tier.RefVideoRequestCost == nil || c < *tier.RefVideoRequestCost) {
+					v := c
+					tier.RefVideoRequestCost = &v
+				}
+			}
+		}
+		out.Tiers[res] = tier
+	}
+	return out
+}

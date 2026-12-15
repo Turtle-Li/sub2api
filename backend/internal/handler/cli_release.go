@@ -17,7 +17,7 @@ import (
 
 const (
 	// CLILatestVersionFallback is returned when /app/cli-dist/manifest.json is not present (e.g. local dev).
-	CLILatestVersionFallback = "1.2.2"
+	CLILatestVersionFallback = "1.2.4"
 	// CLIMinSupportedVersion marks the oldest CLI binary still compatible with the current server protocol.
 	CLIMinSupportedVersion = "1.0.0"
 	defaultCLIDistDir      = "/app/cli-dist"

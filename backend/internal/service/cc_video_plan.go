@@ -216,7 +216,6 @@ var ccSKUs = map[string][]ccSKU{
 		{Resolution: "720p", Material: "nv", UpstreamUnit: "request", UpstreamCost: 1.20, ID: "cc-sd2-mini-720"},
 	},
 }
-
 var ccRatios = []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9"}
 var ccSizes = map[string][]string{
 	"480p":  append(goodPutWan480Sizes[:], "1120x480"),
@@ -324,6 +323,11 @@ func ccPriceTable(g *Group, model string, factor float64, accounts []VideoStudio
 	return t
 }
 
+func ccDecimal(n float64) *big.Rat {
+	r, _ := new(big.Rat).SetString(strconv.FormatFloat(n, 'f', -1, 64))
+	return r
+}
+
 // userSecondPrice resolves the user-facing CNY per-second rate for a resolution.
 // Simple resolution tiers ("480p", "720p", "1080p") take precedence; legacy
 // per-second tiers ("*:nv:second", "*:av:second", "*:all:second") remain readable
@@ -353,8 +357,7 @@ func ccAmount(price float64, quantity int, factor float64) (int64, float64) {
 	}
 	v := big.NewRat(int64(quantity)*100000000, 1)
 	for _, n := range []float64{price, factor} {
-		r, _ := new(big.Rat).SetString(strconv.FormatFloat(n, 'f', -1, 64))
-		v.Mul(v, r)
+		v.Mul(v, ccDecimal(n))
 	}
 	v.Add(v, big.NewRat(1, 2))
 	u := new(big.Int).Quo(v.Num(), v.Denom())

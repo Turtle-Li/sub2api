@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -51,7 +53,11 @@ func TestVideoCapabilitiesAreLossless(t *testing.T) {
 }
 
 func TestVideoMaterialsAndQuoteIdentity(t *testing.T) {
-	const png = "\x89PNG\r\n\x1a\nfixture"
+	pngBytes, err := base64.StdEncoding.DecodeString(minimalQuotePNGBase64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	png := string(pngBytes)
 	const wav = "RIFF0000WAVEtest"
 	const mp4 = "0000ftypisomtest"
 	img, audio, video := videoTestFile(t, "sample.png", png), videoTestFile(t, "sample.wav", wav), videoTestFile(t, "sample.mp4", mp4)
@@ -59,6 +65,14 @@ func TestVideoMaterialsAndQuoteIdentity(t *testing.T) {
 		return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString([]byte(b))
 	}
 	imageURL := url("image/png", png)
+	mustSlimURL := func(raw string) string {
+		t.Helper()
+		s, err := lightweightMediaQuoteDataURL(raw)
+		if err != nil {
+			t.Fatalf("lightweightMediaQuoteDataURL(%q): %v", raw, err)
+		}
+		return s
+	}
 	file := videoTestFile(t, "studio.json", `{"model":"seedance-2.5","seconds":5,"prompt":"waves","size":"832x480","references":["`+imageURL+`"]}`)
 	for _, tc := range []struct {
 		name       string
@@ -87,11 +101,18 @@ func TestVideoMaterialsAndQuoteIdentity(t *testing.T) {
 						t.Error("quote carried submit identifiers")
 					}
 					if tc.frames {
-						if body["first_frame"] != imageURL || body["last_frame"] != imageURL || body["references"] != nil || body["size"] != "720x1280" || body["seconds"] != 30. {
+						wantFrame := mustSlimURL(imageURL)
+						if body["first_frame"] != wantFrame || body["last_frame"] != wantFrame || body["references"] != nil || body["size"] != "720x1280" || body["seconds"] != 30. {
 							t.Errorf("bad frames: %v", body)
 						}
-					} else if !reflect.DeepEqual(body["references"], tc.refs) || body["size"] != "832x480" || body["seconds"] != 5. {
-						t.Errorf("wrong references or settings: %v", body)
+					} else {
+						wantRefs := make([]any, len(tc.refs))
+						for i, ref := range tc.refs {
+							wantRefs[i] = mustSlimURL(ref.(string))
+						}
+						if !reflect.DeepEqual(body["references"], wantRefs) || body["size"] != "832x480" || body["seconds"] != 5. {
+							t.Errorf("wrong references or settings: %v", body)
+						}
 					}
 					quoted = body
 					fmt.Fprintf(w, `{"code":0,"data":{"%s":"variant-%d"}}`, tc.quoteField, quotes)
@@ -100,10 +121,16 @@ func TestVideoMaterialsAndQuoteIdentity(t *testing.T) {
 					if body["quote_id"] != "variant-2" || body["request_id"] == nil || key == "" {
 						t.Errorf("bad submit identifiers: %v", body)
 					}
-					delete(body, "quote_id")
-					delete(body, "request_id")
-					if !reflect.DeepEqual(body, quoted) {
-						t.Error("submit differs from quote")
+					if tc.frames {
+						if body["first_frame"] != imageURL || body["last_frame"] != imageURL {
+							t.Errorf("submit did not preserve original frames: %v", body)
+						}
+					} else if !reflect.DeepEqual(body["references"], tc.refs) {
+						t.Errorf("submit did not preserve original references: %v", body["references"])
+					}
+					slimBody, slimErr := lightweightVideoQuotePayload(body)
+					if slimErr != nil || !reflect.DeepEqual(slimBody, quoted) {
+						t.Errorf("lightweight submit payload differs from quote: err=%v", slimErr)
 					}
 					fmt.Fprint(w, `{"code":0,"data":{"id":"job"}}`)
 				default:
@@ -151,7 +178,11 @@ func TestVideoInvalidLocalInputsNeverDispatch(t *testing.T) {
 
 func TestCCVideoPublicMediaQuoteCreate(t *testing.T) {
 	const cdn = "https://cdn.example.org/asset?token=opaque&v=1"
-	img := videoTestFile(t, "start.png", "\x89PNG\r\n\x1a\nfixture")
+	pngBytes, err := base64.StdEncoding.DecodeString(minimalQuotePNGBase64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img := videoTestFile(t, "start.png", string(pngBytes))
 	for _, model := range []string{"seedance-2.5", "seedance-2.5-portrait"} {
 		var quotes, creates int
 		var quoted map[string]any
@@ -186,10 +217,12 @@ func TestCCVideoPublicMediaQuoteCreate(t *testing.T) {
 				if body["quote_id"] != "roles-5" {
 					t.Error("wrong quote variant")
 				}
-				delete(body, "quote_id")
-				delete(body, "request_id")
-				if !reflect.DeepEqual(body, quoted) {
-					t.Error("quoted media changed")
+				if first := media[0].(map[string]any)["url"].(string); first != "data:image/png;base64,"+minimalQuotePNGBase64 {
+					t.Errorf("submit did not preserve original first_frame: %s", first)
+				}
+				slimBody, slimErr := lightweightVideoQuotePayload(body)
+				if slimErr != nil || !reflect.DeepEqual(slimBody, quoted) {
+					t.Errorf("quoted media changed: err=%v", slimErr)
 				}
 				fmt.Fprint(w, `{"code":0,"data":{"id":"job"}}`)
 			default:
@@ -232,7 +265,11 @@ func TestCCVideoMediaLimits(t *testing.T) {
 	if addVideoMedia(p, "", "", all[:1]) == nil {
 		t.Error("typed media mixed with flags")
 	}
-	img := videoTestFile(t, "photo.jpg", "\xff\xd8\xffsample")
+	var jpgBuf bytes.Buffer
+	if err := jpeg.Encode(&jpgBuf, image.NewRGBA(image.Rect(0, 0, 1, 1)), nil); err != nil {
+		t.Fatal(err)
+	}
+	img := videoTestFile(t, "photo.jpg", jpgBuf.String())
 	if err := addVideoMedia(payload(1), img, img, []videoReference{{"image", img}}); err != nil {
 		t.Fatal(err)
 	}

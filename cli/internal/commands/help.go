@@ -154,7 +154,7 @@ Subcommands:
 
 Examples:
   sub2 image quote --model gemini-2.5-flash-image --prompt "minimalist studio lamp" --size 1K --json
-  sub2 image generate --model gemini-2.5-flash-image --prompt "minimalist studio lamp" --size 1K --wait --json
+  sub2 image generate --model gemini-2.5-flash-image --prompt "minimalist studio lamp" --size 1K --out ./lamp.png --json
 `
 	videoHelpText = `Usage:
   sub2 video <subcommand> [args...]

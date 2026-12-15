@@ -3,7 +3,7 @@ name: sub2-creative
 description: 使用本机 sub2 CLI 登录创作工作台、动态拉取实时模型/价格/版本信息、智能选择渠道并按报价生成图片/视频/配音/声纹/配乐与成片剪辑。
 ---
 
-# Sub2 Creative CLI Agent Skill（v1.2.2 · 动态能力、全云端配音与自更新版）
+# Sub2 Creative CLI Agent Skill（v1.2.4 · 动态能力、全云端配音与自更新版）
 
 > **核心原则**：站点支持的模型、渠道、价格与额度会随后台配置动态变化。**永远不要凭旧记忆猜测可用模型或单价**，每次任务开始前以 `sub2 capabilities --json`（推荐配合 `--module <name> --compact` 控体积防截断）的实时返回为唯一真源。
 
@@ -72,15 +72,17 @@ description: 使用本机 sub2 CLI 登录创作工作台、动态拉取实时模
 
 ```sh
 sub2 image quote --model "$image_model" --prompt "$prompt" --size 1K --json
-sub2 image generate --model "$image_model" --prompt "$prompt" --size 1K --wait --json
+# 单图一步生成并下载（--out / --out-dir 自动隐含 --wait；批量多图用 --out-dir）
+sub2 image generate --model "$image_model" --prompt "$prompt" --size 1K --out ./shot.png --json
 sub2 image jobs --json
 sub2 image items "$image_job" --json
 sub2 image download "$image_job" --item "$custom_id" --out ./shot.png --json
 sub2 image cancel "$image_job" --json
 
 # 省略 --size 使用默认横屏规格，或按 capabilities 中该模型的 sizes 传入 --size <WxH|RATIO>
+# 注：video/image quote 在本地校验完参考素材后仅传输轻量占位头，弱网下可秒级返回实时报价
 sub2 video quote --model "$video_model" --prompt "$prompt" --seconds 5 --json
-sub2 video generate --model "$video_model" --prompt "$prompt" --seconds 5 --wait --out ./clip.mp4 --json
+sub2 video generate --model "$video_model" --prompt "$prompt" --seconds 5 --out ./clip.mp4 --json
 # 仅当目标模型 capabilities.supports_audio 为 true（如 wan/wan3.0-video）时传 --audio=false
 sub2 video quote --model "wan/wan3.0-video" --prompt "$prompt" --seconds 5 --audio=false --json
 sub2 video jobs --json
@@ -89,7 +91,7 @@ sub2 video poster "$video_job" --out ./poster.jpg --json
 sub2 video download "$video_job" --out ./clip.mp4 --json
 ```
 
-Seedance 系列支持 2.5（`seedance-2.5` / `seedance-2.5-portrait` 真人人脸免审 / `seedance-2.5-flash`，5–30 整秒）与 2.0（`seedance-2.0` / `seedance-2.0-fast` / `seedance-2.0-mini`，4–15 整秒），统一按所选清晰度与秒数线性计费；支持首尾帧（`--first-frame` / `--last-frame`）及参考素材（`--ref-image` / `--ref-audio` / `--ref-video`，可传本地文件或公网 URL，提交前请带完整素材 `quote` 并传 `--quote-id <pricing_revision>`）。
+Seedance 系列支持 2.5（`seedance-2.5` / `seedance-2.5-portrait` 真人人脸免审 / `seedance-2.5-flash`，5–30 整秒）与 2.0（`seedance-2.0` / `seedance-2.0-fast` / `seedance-2.0-mini`，4–15 整秒），统一按所选清晰度与秒数线性计费；支持首尾帧（`--first-frame` / `--last-frame`）及参考素材（`--ref-image` / `--ref-audio` / `--ref-video`，可传本地文件或公网 URL，提交前请带完整素材 `quote` 并传 `--quote-id <pricing_revision>`；站点自动动态巡检上游在架规格并优先调度最优通道，若单次渠道失败并自动退款且重试仍不可用，请重新查看 `capabilities --module video --compact --json` 切换其他可用视频模型）。
 
 ### AI 配音与自定义声纹
 

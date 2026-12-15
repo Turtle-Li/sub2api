@@ -354,12 +354,28 @@ func (s *AudioStudioService) pollManagedBGM(ctx context.Context, a *CanvasAudioA
 			takeLimit = 2
 		}
 		result, e := s.bgmPricing.kie.pollTakes(ctx, fmt.Sprintf("%d:%s", j.AccountID, a.Metadata.UpstreamTask), takeLimit)
-		if e != nil || result.Status == CanvasAudioStatusProcessing {
+		if errors.Is(e, errKieTakeUnavailable) && a.Metadata.BGMMode == BGMModeCustomDual {
+			if time.Until(j.Deadline) > 30*time.Second {
+				return a, nil
+			}
+			a.Status = CanvasAudioStatusFailed
+			a.ErrorMessage = "BGM 双版本未能完整交付；已退回冻结余额，未自动重新生成"
+		} else if e != nil || result.Status == CanvasAudioStatusProcessing {
 			return a, nil
-		}
-		if result.Status == CanvasAudioStatusFailed {
+		} else if result.Status == CanvasAudioStatusFailed {
 			a.Status = CanvasAudioStatusFailed
 			a.ErrorMessage = result.ErrorMessage
+		} else if result.Status == CanvasAudioStatusCompleted && a.Metadata.BGMMode == BGMModeCustomDual && len(result.Takes) < 2 {
+			// Suno may report success before both takes are available (0 or 1 take).
+			// FinishBGM charges the entire hold on success, so stage neither until we have both.
+			if time.Until(j.Deadline) > 30*time.Second {
+				return a, nil
+			}
+			a.Status = CanvasAudioStatusFailed
+			a.ErrorMessage = "BGM 双版本未能完整交付；已退回冻结余额，未自动重新生成"
+		} else if result.Status == CanvasAudioStatusCompleted && len(result.Takes) == 0 {
+			a.Status = CanvasAudioStatusFailed
+			a.ErrorMessage = "Kie.ai 没有返回可用的 MP3"
 		} else if result.Status == CanvasAudioStatusCompleted && len(result.Takes) > 0 {
 			keys := make([]string, 0, 2)
 			cleanup := true

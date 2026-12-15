@@ -43,6 +43,19 @@ func ccTestCard(model string) (*APIKey, []VideoStudioCatalogueAccount) {
 	g := &Group{ID: 23, Status: StatusActive, Platform: PlatformOpenAI, SubscriptionType: SubscriptionTypeStandard, AllowImageGeneration: true, RateMultiplier: 1, ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: allowModels}, ModelPricing: []ChannelModelPricing{card}}
 	return &APIKey{UserID: 1, ID: 9, GroupID: &g.ID, Group: g}, []VideoStudioCatalogueAccount{{Account: *ccTestAccount(), HasAPIKey: true}}
 }
+func TestCCVideoAdditionalSKUAdmission(t *testing.T) {
+	for _, model := range []string{CCVideoModel, CCVideoPortraitModel} {
+		k, accounts := ccTestCard(model)
+		a := &accounts[0].Account
+		const sku = "cc-sd2.5-t-480"
+		a.Credentials["model_mapping"] = map[string]any{sku: sku}
+		require.True(t, a.IsModelSupported(model))
+		require.True(t, bundleInventoryAccountSupports(a, BundleEndpoint{Scope: "videos"}, model))
+		plan, ok := ResolveCCVideoPlan(k.Group, model, "832x480", 30, false, 1, accounts)
+		require.True(t, ok)
+		require.Equal(t, sku, plan.UpstreamModel)
+	}
+}
 
 func TestCCVideoBreakpoints(t *testing.T) {
 	for _, tc := range []struct {
@@ -290,6 +303,42 @@ func TestCCVideoRejectionDomains(t *testing.T) {
 	}
 }
 
+func TestCCVideoExplicitChannelRejection(t *testing.T) {
+	for _, body := range []string{
+		`{"error":{"message":"当前分组 default 下对于模型 cc-sd2.5-nv-720 无可用渠道","type":"new_api_error","code":"model_not_found"}}`,
+		`{"success":false,"error":{"code":"channel_not_found","message":"Unavailable"}}`,
+		`{"code":"model_not_available"}`, `{"message":"模型不存在"}`, `{"detail":"模型未上架"}`,
+		`{"error":"模型 cc-sd2.5-nv-720 尚未上架"}`,
+		`未找到可用渠道`, `No available channel for requested model`,
+	} {
+		r, ok := parseCCExplicitRejection(strings.NewReader(body), 503)
+		require.True(t, ok, body)
+		require.Equal(t, "FAILED", r.Status)
+		require.True(t, r.ChannelUnavailable)
+		require.NotEmpty(t, r.Reason)
+		_, ok = parseCCExplicitRejection(strings.NewReader(body), 502)
+		require.False(t, ok)
+	}
+	for _, body := range []string{
+		``, `not found`, `service unavailable`, `{"status":"FAILED"}`, `{"error":"upstream overloaded"}`,
+		`<html>no available channel</html>`, `{"error":"no available channel","task_id":"native"}`,
+		`{"error":"no available channel","task_id":null}`, `{"error":"no available channel","task_id":"x","task_id":null}`,
+		`{"error":{"code":"model_not_found","message":"queued"}}`, `{"message":"无可用渠道","data":[{"job_id":"native"}]}`,
+		`{"message":"模型不存在","meta":{"note":"\u0071ueued"}}`, `{"error":"模型不存在","success":true}`,
+		`{"error":"模型不存在","error":"模型不存在"}`, `{"message":"无可用渠道"} trailing`, `queued: no available channel`,
+		`{"error":"timeout","code":"model_not_found"}`, `{"error":"no available channel","result":{"status":"accepted"}}`,
+		`{"prompt":"no available channel","message":"gateway failure"}`, `无可用渠道` + strings.Repeat(" ", ccReceiptLimit),
+		`{"error":"无可用渠道","task-id":"native-123"}`, `{"error":"无可用渠道","is_accepted":true}`,
+		`{"error":"无可用渠道","timeout":true}`, `{"message":"No available channel for status lookup; submission outcome unknown"}`,
+		`{"error":"无可用渠道","extra":{"nested":"ok"}}`,
+		`{"error":"无可用渠道","code":"SUBMISSION_OUTCOME_UNKNOWN"}`,
+		`{"error":"无可用渠道","code":"RETRY_LATER"}`,
+	} {
+		_, ok := parseCCExplicitRejection(strings.NewReader(body), 503)
+		require.False(t, ok, body[:min(len(body), 100)])
+	}
+}
+
 func TestCCVideoTrackableReceipts(t *testing.T) {
 	for status, want := range map[string]string{"pending": "PENDING", "running": "RUNNING", "QUEUED": "PENDING", "pRoCeSsInG": "RUNNING", "in_progress": "RUNNING", "accepted": "PENDING"} {
 		r, err := decodeCCReceipt(strings.NewReader(fmt.Sprintf(`{"status":"%s","task_id":"native"}`, status)), "")
@@ -297,13 +346,28 @@ func TestCCVideoTrackableReceipts(t *testing.T) {
 		require.Equal(t, want, r.Status)
 		require.Equal(t, "native", r.ID)
 	}
-	for _, body := range []string{`{"status":"FAILED","video_url":"https://example.org/a"}`, `{"status":"failed: denied","data":{"status":"SUCCEEDED"}}`, `{"status":"FAILED","task_id":"native"}`, `{"status":"FAILED: processing"}`, `{"status":"FAILED","error":{"code":"queued"}}`} {
+	for _, body := range []string{`{"status":"FAILED","video_url":"https://example.org/a"}`, `{"status":"failed: denied","data":{"status":"SUCCEEDED"}}`, `{"status":"FAILED","task_id":"native"}`, `{"status":"FAILED","id":"native","object":"video"}`, `{"status":"FAILED: processing"}`, `{"status":"FAILED","error":{"code":"queued"}}`} {
 		_, err := decodeCCReceipt(strings.NewReader(body), "")
 		require.ErrorIs(t, err, errCCUnconfirmed, body)
 	}
-	r, err := decodeCCReceipt(strings.NewReader(`{"status":"failed: denied","task_id":"native"}`), "native")
-	require.NoError(t, err)
-	require.Equal(t, "FAILED", r.Status)
+	for _, body := range []string{
+		`{"id":"other","object":"video","status":"FAILED"}`,
+		`{"task_id":"native","id":"other","status":"RUNNING"}`,
+		`{"id":"native","object":"https://cdn.example.org/file.mp4","status":"FAILED"}`,
+		`{"id":"native","object":"video","video_url":"https://cdn.example.org/file.mp4","status":"FAILED"}`,
+	} {
+		_, err := decodeCCReceipt(strings.NewReader(body), "native")
+		require.ErrorIs(t, err, errCCUnconfirmed, body)
+	}
+	for _, body := range []string{
+		`{"status":"failed: denied","task_id":"native"}`,
+		`{"id":"native","object":"video","status":"FAILED"}`,
+		`{"id":"native","object":"video","status":"FAILED: upstream rejected","created_at":1797342225,"model":"cc-sd2.5-480"}`,
+	} {
+		r, err := decodeCCReceipt(strings.NewReader(body), "native")
+		require.NoError(t, err, body)
+		require.Equal(t, "FAILED", r.Status)
+	}
 }
 
 func TestCCVideoDiagnosticRedaction(t *testing.T) {

@@ -18,7 +18,7 @@ import (
 )
 
 // Version is overridden at release build time via -ldflags "-X ...Version=...".
-var Version = "1.2.2"
+var Version = "1.2.4"
 
 // App wires dependencies so commands can be tested in-process without spawning binaries.
 type App struct {
@@ -393,7 +393,7 @@ func (a *App) cmdVideo(ctx context.Context, profile string, args []string) (any,
 		if args[0] == "poster" {
 			suffix = "/poster"
 		}
-		n, ct, err := api.c.DownloadAuthenticated(ctx, "/video/jobs/"+url.PathEscape(jobID)+suffix, nil, *outPath)
+		n, ct, err := downloadVideoContentWhenReady(ctx, api.c, "/video/jobs/"+url.PathEscape(jobID)+suffix, *outPath, 2*time.Second, 6)
 		if err != nil {
 			return nil, err
 		}

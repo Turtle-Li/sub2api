@@ -423,7 +423,7 @@ func (p *KieSunoBGMProvider) pollTakes(ctx context.Context, ref string, takeLimi
 		if unavailable && len(out.Takes) < takeLimit {
 			return BGMTaskStatus{}, errKieTakeUnavailable
 		}
-		if len(out.Takes) == 0 {
+		if len(out.Takes) == 0 && takeLimit == 1 {
 			return BGMTaskStatus{Status: CanvasAudioStatusFailed, ErrorMessage: "Kie.ai 没有返回可用的 MP3"}, nil
 		}
 		return out, nil

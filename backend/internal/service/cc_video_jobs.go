@@ -158,6 +158,10 @@ func (s *OpenAIGatewayService) dispatchCC(ctx context.Context, repo CCVideoJobRe
 	if errors.Is(err, errCCNotSent) || receipt.Status == "FAILED" {
 		state = "failed"
 	}
+	if receipt.Status == "FAILED" && receipt.ChannelUnavailable {
+		markCCUpstreamModelCooldown(j.CCPlan.UpstreamModel, 5*time.Minute)
+		triggerCCVideoCatalogRefresh()
+	}
 	reason := receipt.Reason
 	if reason == "" && bodyErr != nil {
 		reason = sanitizeCCDiagnostic(bodyErr.Error())
