@@ -59,8 +59,17 @@ async function click(label: string, area?: string) { button(label, area).click()
 async function chooseModel(label: string) {
   await get('[aria-label="选择视频模型"]').trigger('click')
   await nextTick()
-  const option = [...document.querySelectorAll<HTMLButtonElement>('.vs-model-dialog [role="option"]')]
+  const findOption = () => [...document.querySelectorAll<HTMLButtonElement>('.vs-model-dialog [role="option"]')]
     .find(node => node.querySelector('strong')?.textContent?.trim() === label)
+  let option = findOption()
+  if (!option) {
+    for (const brandBtn of document.querySelectorAll<HTMLButtonElement>('.vs-model-dialog .mp-family-btn')) {
+      brandBtn.click()
+      await nextTick()
+      option = findOption()
+      if (option) break
+    }
+  }
   if (!option) throw new Error(`缺少模型选项：${label}`)
   option.click()
   await flushPromises()
@@ -201,11 +210,10 @@ describe('创作栏：能力、素材和原图归属', () => {
     expect(triggerPopover.textContent).not.toMatch(/0\.60|¥|官网参考|百炼官网参考|折/)
     await get('.mp-trigger .mp-trigger-info-btn').trigger('click'); await nextTick()
 
-    // Open model picker: Wan card + ARIA + detail show only 0.67 点/秒; H3 preserves 5 折 comparison
+    // Open model picker: Wan card + ARIA + detail show only 0.67 点/秒; switching brand to MiniMax preserves H3 5 折 comparison
     await get('.vs-model-trigger').trigger('click'); await nextTick()
-    const options = [...document.body.querySelectorAll<HTMLElement>('.mp-dropdown [role="option"]')]
-    const wanOption = options.find(el => el.querySelector('.mp-card-name')?.textContent?.trim() === '万相 3.0')!
-    const h3Option = options.find(el => el.querySelector('.mp-card-name')?.textContent?.trim() === 'H3')!
+    const wanOption = [...document.body.querySelectorAll<HTMLElement>('.mp-dropdown [role="option"]')]
+      .find(el => el.querySelector('.mp-card-name')?.textContent?.trim() === '万相 3.0')!
     expect(wanOption.querySelector('.mp-card-price-top strong')?.textContent).toBe('0.67')
     expect(wanOption.querySelector('.mp-card-price-top small')?.textContent).toBe('点/秒')
     expect(wanOption.querySelector('.mp-card-price-sub')).toBeNull()
@@ -222,7 +230,12 @@ describe('创作栏：能力、素材和原图归属', () => {
     expect(pickerWanPopover.textContent).toContain('0.67 点/秒')
     expect(pickerWanPopover.textContent).not.toMatch(/0\.60|¥|官网参考|百炼官网参考|折/)
 
-    // Non-Wan H3 keeps its meaningful 5 折 card and detail reference
+    // Non-Wan H3 keeps its meaningful 5 折 card and detail reference after switching brand
+    const minimaxBrand = [...document.body.querySelectorAll<HTMLButtonElement>('.mp-dropdown .mp-family-btn')]
+      .find(el => el.querySelector('.mp-family-name')?.textContent?.trim() === 'MiniMax')!
+    minimaxBrand.click(); await nextTick()
+    const h3Option = [...document.body.querySelectorAll<HTMLElement>('.mp-dropdown [role="option"]')]
+      .find(el => el.querySelector('.mp-card-name')?.textContent?.trim() === 'H3')!
     expect(h3Option.querySelector('.mp-card-strike')?.textContent).toBe('¥0.50/秒')
     expect(h3Option.querySelector('.mp-discount-pill')?.textContent).toBe('5 折')
     h3Option.querySelector<HTMLButtonElement>('.mp-info-btn')!.click(); await nextTick()

@@ -6,7 +6,7 @@
         ref="menuEl"
         role="dialog"
         aria-label="选择视频模型"
-        class="vs-model-dialog mp-dropdown is-single-col"
+        class="vs-model-dialog mp-dropdown"
         :style="{ top: `${menuPos.top}px`, left: `${menuPos.left}px`, maxHeight: `${menuPos.maxHeight}px` }"
         @click="onMenuClick"
         @keydown="onKeydown"
@@ -21,14 +21,35 @@
             class="mp-search-input"
             type="search"
             aria-label="搜索视频模型"
-            placeholder="搜索模型名称或能力…"
+            placeholder="搜索模型名称、品牌或能力…"
           />
         </div>
 
         <div class="mp-menu-body">
-          <div v-if="filteredModels.length" class="mp-cards vs-picker-list" role="listbox" aria-label="视频模型列表">
+          <nav class="mp-families" aria-label="模型品牌">
+            <button
+              v-for="group in brandGroups"
+              :key="group.name"
+              type="button"
+              class="mp-family-btn"
+              :data-model-theme="group.theme"
+              :aria-pressed="activeBrandName === group.name"
+              @mouseenter="onBrandHover(group.name)"
+              @click="selectBrand(group.name)"
+            >
+              <span class="mp-family-mark" aria-hidden="true">
+                <svg :viewBox="group.meta.viewBox" fill="currentColor" focusable="false">
+                  <path v-for="(d, pIdx) in group.meta.paths" :key="pIdx" :d="d" />
+                </svg>
+              </span>
+              <span class="mp-family-name">{{ group.name }}</span>
+              <span class="mp-family-count">{{ group.models.length }}</span>
+            </button>
+          </nav>
+
+          <div v-if="visibleModels.length" class="mp-cards vs-picker-list" role="listbox" aria-label="视频模型列表">
             <div
-              v-for="(item, index) in filteredModels"
+              v-for="(item, index) in visibleModels"
               :key="item.id"
               class="mp-card-row"
               role="presentation"
@@ -100,7 +121,7 @@
 
           <div v-else class="mp-empty vs-picker-empty" role="status">
             <strong>{{ models.length ? '没有匹配的视频模型' : '当前暂无可用视频模型' }}</strong>
-            <p>{{ models.length ? '请尝试调整或清空搜索关键词。' : '请联系管理员确认视频工作台权限与报价配置。' }}</p>
+            <p>{{ models.length ? '尝试切换品牌或清空搜索关键词。' : '请联系管理员确认视频工作台权限与报价配置。' }}</p>
           </div>
         </div>
       </div>
@@ -128,6 +149,10 @@
           </button>
         </div>
         <dl class="mp-spec-list">
+          <div v-if="modelDescription(infoModel)" class="mp-spec-row">
+            <dt>适用说明</dt>
+            <dd>{{ modelDescription(infoModel) }}</dd>
+          </div>
           <div class="mp-spec-row">
             <dt>{{ isAutomatic(infoModel) ? '时长模式' : '时长范围' }}</dt>
             <dd>{{ durationCapability(infoModel) }}</dd>
@@ -171,7 +196,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import Icon from '@/components/icons/Icon.vue'
 import '@/styles/model-picker.css'
-import { getModelThemeMeta, resolveVideoModelTheme } from '@/features/studio-ui/modelThemes'
+import { getModelThemeMeta, resolveVideoModelTheme, type ModelThemeKey } from '@/features/studio-ui/modelThemes'
 import { mediaPriceBasis } from '@/utils/mediaPrice'
 import {
   supportsCombinedVideoMaterials,
@@ -212,7 +237,34 @@ const popoverId = `vs-model-detail-${Math.random().toString(36).slice(2, 8)}`
 const activeModelId = ref('')
 const effectiveActiveModelId = computed(() => activeModelId.value || props.selectedModelId || '')
 const query = ref('')
+const selectedBrand = ref('')
 let opener: HTMLElement | undefined
+
+function videoModelBrand(model: Pick<VideoModel, 'id' | 'provider'>): string {
+  const p = model.provider.trim().toLowerCase()
+  const m = model.id.trim().toLowerCase()
+  if (m.includes('seedance') || m.includes('seedream') || p === 'cc') return '豆包 Seedance'
+  if (m.includes('kling') || p === 'kling') return '可灵 Kling'
+  if (m.includes('wan') || p === 'wan') return '通义万相'
+  if (m.includes('muse') || p === 'muse') return 'Muse'
+  if (m.includes('minimax') || m.includes('h3') || p === 'h3' || p === 'goodput') return 'MiniMax'
+  if (m.includes('gemini') || m.includes('veo')) return 'Gemini'
+  if (m.includes('openai') || m.includes('sora')) return 'OpenAI'
+  if (/(^|:)(hunyuan|hy-video)/.test(m)) return '腾讯混元'
+  return p || '其他'
+}
+
+function videoBrandTheme(brand: string, entries: readonly VideoModel[]): ModelThemeKey {
+  if (brand.includes('Seedance')) return 'seedream'
+  if (brand.includes('可灵')) return 'kling'
+  if (brand.includes('万相')) return 'wan'
+  if (brand === 'MiniMax') return 'minimax'
+  if (brand === 'Muse') return 'muse'
+  if (brand === 'Gemini') return 'gemini'
+  if (brand === 'OpenAI') return 'openai'
+  if (brand.includes('混元')) return 'hunyuan'
+  return entries[0] ? modelTheme(entries[0]) : 'neutral'
+}
 
 function clearInfoLeaveTimer() {
   if (infoLeaveTimer !== null) {
@@ -232,7 +284,7 @@ const officialAmountFormat = new Intl.NumberFormat('zh-CN', { minimumFractionDig
 
 const infoModel = computed(() => {
   if (!infoId.value) return null
-  const pool = isOpen.value ? filteredModels.value : props.models
+  const pool = isOpen.value ? visibleModels.value : props.models
   return pool.find(i => i.id === infoId.value) ?? null
 })
 const infoComparison = computed(() => (infoModel.value ? optionComparison(infoModel.value) : null))
@@ -247,7 +299,7 @@ function computeMenuPos(anchor?: HTMLElement) {
   const rect = anchor.getBoundingClientRect()
   const margin = 12
   const gap = 8
-  const menuW = Math.min(440, window.innerWidth - margin * 2)
+  const menuW = Math.min(600, window.innerWidth - margin * 2)
   const left = Math.max(margin, Math.min(rect.left, window.innerWidth - menuW - margin))
   const spaceBelow = window.innerHeight - rect.bottom - gap - margin
   const spaceAbove = rect.top - gap - margin
@@ -490,6 +542,20 @@ function optionPriceMeta(model: VideoModel) {
 }
 
 function optionCapabilitySummary(model: VideoModel) {
+  switch (model.id) {
+    case 'seedance-2.5':
+      return `${durationBadge(model)} · 旗舰满血 · 最高 1080P`
+    case 'seedance-2.5-portrait':
+      return `${durationBadge(model)} · 真人照片/人脸不卡脸`
+    case 'seedance-2.5-flash':
+      return `${durationBadge(model)} · 极速高性价比 · 真人不卡脸`
+    case 'seedance-2.0':
+      return `${durationBadge(model)} · 经典 2.0 满血 · 真人不卡脸`
+    case 'seedance-2.0-fast':
+      return `${durationBadge(model)} · 2.0 快速出片 · 真人不卡脸`
+    case 'seedance-2.0-mini':
+      return `${durationBadge(model)} · 轻量低价 · 真人不卡脸`
+  }
   const parts = [durationBadge(model)]
   if (model.supports_frames && model.max_references > 0) parts.push('首尾帧 · 全参多模态')
   else if (model.supports_frames) parts.push('首尾帧')
@@ -498,8 +564,40 @@ function optionCapabilitySummary(model: VideoModel) {
   return parts.join(' · ')
 }
 
+function modelDescription(model: VideoModel): string {
+  switch (model.id) {
+    case 'seedance-2.5':
+      return '旗舰满血版，画质与运镜表现最佳，最高支持 1080P 与 5–30 秒长视频；注意普通通道上传真人人脸照片可能触发审核拦截，若需上传真人照片请选用「真人人脸免审」或「2.5 Flash」。'
+    case 'seedance-2.5-portrait':
+      return '专为上传真人照片与人脸参考优化，原生真人不卡脸、不易触发审核拦截；适合口播、实拍人像、换装与多镜头人物一致性（支持 480P / 720P，5–30 秒，其中 720P 支持参考视频）。'
+    case 'seedance-2.5-flash':
+      return '2.5 极速高性价比版，出片更快、单价更低，同样支持原生真人人脸不卡脸；适合高频短视频创作、批量分镜与日常出片（支持 480P / 720P，5–30 秒，其中 480P 支持参考视频）。'
+    case 'seedance-2.0':
+      return '经典 2.0 满血版，叙事连贯、画面稳定，支持原生真人人脸不卡脸与图片/音频/视频多模态参考（720P，4–15 秒）。'
+    case 'seedance-2.0-fast':
+      return '2.0 快速版，生成速度更快、成本更低，支持原生真人人脸不卡脸；适合 4–15 秒短视频快速出片与多轮试稿（720P）。'
+    case 'seedance-2.0-mini':
+      return '2.0 轻量入门版，单价最低，支持原生真人人脸参考（支持图片与音频参考，不含参考视频）；适合 4–15 秒低预算草稿预览与大批量测试（480P / 720P）。'
+    case 'minimax/h3':
+      return 'MiniMax 海螺 H3，性价比高、动态自然流畅，适合日常短视频镜头与快速批量出片。'
+    case 'kling-video-v3':
+      return '可灵 3.0，擅长写实物理运动与首尾帧过渡控制，适合影视镜头与商业短片。'
+    case 'muse-video':
+      return 'Muse 影视风格视频模型，支持多模态参考与自然语言画质/比例意图，时长由模型自动决定。'
+    case 'wan/wan3.0-video':
+    case 'wan/wan3.0-video-prime':
+      return '通义万相 3.0，中文提示词理解准确、动态稳定，支持原生配音与长达 30 秒镜头生成。'
+    case 'wan/wan2.7-t2v':
+    case 'wan/wan2.7-i2v':
+    case 'wan/wan2.7-r2v':
+      return '通义万相 2.7 专项版，针对文生/图生/参考生视频优化，适合中文场景与产品镜头展示。'
+    default:
+      return ''
+  }
+}
+
 function detailSubtitle(model: VideoModel) {
-  const parts = [durationBadge(model)]
+  const parts = [videoModelBrand(model), durationBadge(model)]
   if (supportsCombinedVideoMaterials(model)) {
     parts.push('首尾帧 + 参考素材可同传')
   } else {
@@ -529,7 +627,10 @@ function durationCapability(model: VideoModel) {
 function sizeCapability(model: VideoModel) {
   if (!model.sizes?.length) return '自动'
   if (model.id === 'seedance-2.5') return '480P · 720P · 1080P（6 种画幅）'
-  if (model.id === 'seedance-2.5-portrait') return '480P · 720P（6 种画幅）'
+  if (model.id === 'seedance-2.5-portrait' || model.id === 'seedance-2.5-flash' || model.id === 'seedance-2.0-mini') {
+    return '480P · 720P（6 种画幅）'
+  }
+  if (model.id === 'seedance-2.0' || model.id === 'seedance-2.0-fast') return '720P（6 种画幅）'
   if (model.id === 'wan/wan3.0-video') return '480P · 720P · 1080P（多画幅）'
   if (model.id === 'kling-video-v3') return '720P（16:9 · 9:16 · 1:1）'
   if (model.id === 'minimax/h3' || model.id === 'minimax/h3-fast') return '720P（16:9 · 9:16 · 1:1 · 4:3 · 21:9）'
@@ -538,10 +639,13 @@ function sizeCapability(model: VideoModel) {
 
 function materialCapability(model: VideoModel) {
   if (supportsCombinedVideoMaterials(model)) {
-    const imgs = model.max_reference_images || 30
-    const audios = model.max_reference_audios || 10
-    const videos = model.max_reference_videos || 10
-    return `支持首尾帧与多模态参考同传（最多 ${imgs} 图 / ${audios} 音频 / ${videos} 视频）`
+    const imgs = model.max_reference_images ?? 30
+    const audios = model.max_reference_audios ?? 10
+    const videos = model.max_reference_videos ?? 10
+    if (videos > 0) {
+      return `支持首尾帧与多模态参考同传（最多 ${imgs} 图 / ${audios} 音频 / ${videos} 视频）`
+    }
+    return `支持首尾帧与参考素材同传（最多 ${imgs} 图 / ${audios} 音频，不含参考视频）`
   }
   const caps: string[] = []
   if (model.supports_frames) caps.push('首帧 / 尾帧（图片）')
@@ -573,6 +677,9 @@ function priceCapability(model: VideoModel) {
   const pts = `${pointsFormat.format(v)} ${optionUnitLabel(model)}`
   if (isAutomatic(model)) return `${pts}（按次计费，以成片为准）`
   const tier = optionTierLabel(model)
+  if (isCCVideoModel(model)) {
+    return tier ? `${pts}（${tier}，按所选秒数计费，成功后按确认总价结算）` : `${pts}（按所选秒数计费，成功后按确认总价结算）`
+  }
   if (isAutoOptimalVideoModel(model)) {
     return tier ? `折合 ${pts}（${tier}，按时长自动择优，按确认总价结算）` : `折合 ${pts}（按时长自动择优，按确认总价结算）`
   }
@@ -583,13 +690,45 @@ const filteredModels = computed(() => {
   const q = query.value.trim().toLowerCase()
   if (!q) return props.models
   return props.models.filter(item =>
-    [displayLabel(item), item.id, durationBadge(item), materialCapability(item), optionCapability(item)]
+    [videoModelBrand(item), displayLabel(item), item.id, durationBadge(item), modelDescription(item), materialCapability(item), optionCapability(item)]
       .join(' ').toLowerCase().includes(q),
   )
 })
 
-watch(filteredModels, list => {
-  if (infoId.value && !list.some(i => i.id === infoId.value)) closeInfo()
+const brandGroups = computed(() => {
+  const map = new Map<string, VideoModel[]>()
+  for (const item of filteredModels.value) {
+    const brand = videoModelBrand(item)
+    const list = map.get(brand)
+    if (list) list.push(item)
+    else map.set(brand, [item])
+  }
+  return Array.from(map.entries()).map(([name, models]) => {
+    const theme = videoBrandTheme(name, models)
+    return { name, theme, meta: getModelThemeMeta(theme), models }
+  })
+})
+
+const activeBrandName = computed(() => {
+  if (brandGroups.value.some(g => g.name === selectedBrand.value)) return selectedBrand.value
+  return brandGroups.value[0]?.name || ''
+})
+
+const visibleModels = computed(() =>
+  brandGroups.value.find(g => g.name === activeBrandName.value)?.models ?? [],
+)
+
+function onBrandHover(name: string) {
+  if (!infoPinned.value) selectedBrand.value = name
+}
+
+function selectBrand(name: string) {
+  closeInfo()
+  selectedBrand.value = name
+}
+
+watch(visibleModels, list => {
+  if (isOpen.value && infoId.value && !list.some(i => i.id === infoId.value)) closeInfo()
 })
 
 function onWindowResize() {
@@ -630,7 +769,9 @@ async function open(model: VideoModel | null, trigger: HTMLElement) {
   opener = trigger
   query.value = ''
   closeInfo()
-  activeModelId.value = model?.id || ''
+  const targetModel = model ?? props.models.find(m => m.id === props.selectedModelId) ?? null
+  activeModelId.value = targetModel?.id || ''
+  selectedBrand.value = targetModel ? videoModelBrand(targetModel) : ''
   menuPos.value = computeMenuPos(trigger)
   isOpen.value = true
   window.addEventListener('resize', onWindowResize)
@@ -640,7 +781,7 @@ async function open(model: VideoModel | null, trigger: HTMLElement) {
 }
 
 function onKeydown(event: KeyboardEvent) {
-  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key) || !filteredModels.value.length) return
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key) || !visibleModels.value.length) return
   const items = Array.from(menuEl.value?.querySelectorAll<HTMLButtonElement>('[role="option"]') ?? [])
   if (!items.length) return
   const idx = items.findIndex(el => el === document.activeElement)

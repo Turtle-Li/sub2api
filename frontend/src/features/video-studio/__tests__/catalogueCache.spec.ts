@@ -323,10 +323,15 @@ describe('VideoComposer warm-open catalogue and authority separation', () => {
     const submitBtn = current!.get('button[type="submit"]').element as HTMLButtonElement
     expect(submitBtn.disabled).toBe(true)
 
-    // User can open picker and switch to Muse while /models is still in flight.
+    // User can open picker, switch brand to Muse, and pick Muse while /models is still in flight.
     await current!.get('[aria-label="选择视频模型"]').trigger('click')
     await nextTick()
     expect(document.body.querySelector('.vs-model-dialog')?.textContent).toContain('核对报价中')
+    const museBrand = [...document.body.querySelectorAll<HTMLButtonElement>('.vs-model-dialog .mp-family-btn')]
+      .find(el => el.querySelector('.mp-family-name')?.textContent?.trim() === 'Muse')
+    expect(museBrand).toBeTruthy()
+    museBrand!.click()
+    await nextTick()
     const museOption = [...document.body.querySelectorAll<HTMLButtonElement>('.vs-model-dialog [role="option"]')]
       .find(el => el.querySelector('strong')?.textContent?.trim() === 'Muse')
     expect(museOption).toBeTruthy()
@@ -590,6 +595,10 @@ describe('VideoComposer warm-open catalogue and authority separation', () => {
     expect(recoveredDialog.textContent).not.toContain('0.25')
     expect(recoveredDialog.textContent).not.toContain('5 折')
 
+    const klingBrand = [...recoveredDialog.querySelectorAll<HTMLButtonElement>('.mp-family-btn')]
+      .find(el => el.querySelector('.mp-family-name')?.textContent?.trim() === '可灵 Kling')!
+    klingBrand.click()
+    await nextTick()
     const klingOption = [...recoveredDialog.querySelectorAll<HTMLElement>('[role="option"]')]
       .find(el => el.querySelector('strong')?.textContent?.trim() === '可灵 3.0')!
     expect(klingOption.textContent).toContain('价格待配置')

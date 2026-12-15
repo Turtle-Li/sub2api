@@ -117,8 +117,17 @@ async function click(label: string, area?: string) {
 async function chooseModel(label: string) {
   await get('[aria-label="选择视频模型"]').trigger('click')
   await nextTick()
-  const option = [...document.querySelectorAll<HTMLButtonElement>('.vs-model-dialog [role="option"]')]
+  const findOption = () => [...document.querySelectorAll<HTMLButtonElement>('.vs-model-dialog [role="option"]')]
     .find(node => node.querySelector('strong')?.textContent?.trim() === label)
+  let option = findOption()
+  if (!option) {
+    for (const brandBtn of document.querySelectorAll<HTMLButtonElement>('.vs-model-dialog .mp-family-btn')) {
+      brandBtn.click()
+      await nextTick()
+      option = findOption()
+      if (option) break
+    }
+  }
   if (!option) throw new Error(`缺少模型选项：${label}`)
   option.click()
   await flushPromises()

@@ -819,14 +819,26 @@ describe('VideoModelPicker search & current model badge', () => {
     await flushPromises()
 
     const dropdown = document.body.querySelector<HTMLElement>('.mp-dropdown')!
-    expect(dropdown.querySelectorAll('.vs-model-option')).toHaveLength(2)
+    const brands = Array.from(dropdown.querySelectorAll<HTMLButtonElement>('.mp-families .mp-family-btn'))
+    expect(brands.map(b => b.querySelector('.mp-family-name')?.textContent?.trim())).toEqual(['Muse', 'MiniMax'])
+    expect(brands[0]?.getAttribute('aria-pressed')).toBe('true')
+    expect(dropdown.querySelectorAll('.vs-model-option')).toHaveLength(1)
     expect(dropdown.querySelector('[aria-selected="true"] strong')?.textContent).toBe('Muse Video')
     expect(dropdown.textContent).not.toMatch(/渠道|GoodPut|goodput|线路|API Key|分组/)
 
+    brands[1]!.click()
+    await flushPromises()
+    expect(brands[1]?.getAttribute('aria-pressed')).toBe('true')
+    expect(dropdown.querySelectorAll('.vs-model-option')).toHaveLength(1)
+    expect(dropdown.querySelector('.vs-model-option strong')?.textContent).toBe('H3')
+
+    brands[0]!.click()
+    await flushPromises()
     const search = dropdown.querySelector<HTMLInputElement>('input[aria-label="搜索视频模型"]')!
     search.value = 'H3'
     search.dispatchEvent(new Event('input', { bubbles: true }))
     await flushPromises()
+    expect(dropdown.querySelectorAll('.mp-families .mp-family-btn')).toHaveLength(1)
     expect(dropdown.querySelectorAll('.vs-model-option')).toHaveLength(1)
     expect(document.body.querySelector('.mp-detail-popover')).toBeNull()
     expect(dropdown.querySelector('.vs-model-option')?.getAttribute('aria-label')).toContain('4–15 秒')
@@ -875,12 +887,12 @@ describe('VideoModelPicker search & current model badge', () => {
 
     const dropdown = document.body.querySelector<HTMLElement>('.mp-dropdown')!
     const options = Array.from(dropdown.querySelectorAll<HTMLButtonElement>('[role="option"]'))
-    expect(options).toHaveLength(2)
-    expect(options[1].getAttribute('title')).toBe(longTitleModel.label)
-    expect(options[1].getAttribute('aria-label')).toContain(longTitleModel.label)
-    expect(options[1].getAttribute('aria-label')).toContain('823.0453')
+    expect(options).toHaveLength(1)
+    expect(options[0].getAttribute('title')).toBe(longTitleModel.label)
+    expect(options[0].getAttribute('aria-label')).toContain(longTitleModel.label)
+    expect(options[0].getAttribute('aria-label')).toContain('823.0453')
     expect(document.body.querySelector('.mp-detail-popover')).toBeNull()
-    const longModelInfo = dropdown.querySelectorAll<HTMLButtonElement>('button.mp-info-btn')[1]!
+    const longModelInfo = dropdown.querySelector<HTMLButtonElement>('button.mp-info-btn')!
     longModelInfo.click()
     await flushPromises()
     expect(document.body.querySelector('.mp-detail-popover h3')?.textContent).toBe(longTitleModel.label)
