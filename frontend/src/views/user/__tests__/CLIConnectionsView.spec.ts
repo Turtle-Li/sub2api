@@ -2,6 +2,8 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import CLIConnectionsView from '../CLIConnectionsView.vue'
+import zhCLI from '@/i18n/locales/zh/fork/cli'
+import enCLI from '@/i18n/locales/en/fork/cli'
 import type { CLIGrant } from '@/api/cli'
 
 const { listGrants, revokeGrant, showSuccess, copyToClipboard, copiedRef } = vi.hoisted(() => ({
@@ -63,6 +65,9 @@ describe('CLIConnectionsView', () => {
     const expectedSkillUrl = `${window.location.origin}/cli/skill.md`
     const promptEl = wrapper.get('[data-testid="cli-handoff-prompt"]')
     expect(promptEl.text()).toContain(expectedSkillUrl)
+    expect(wrapper.findAll('.cli-launch-card')).toHaveLength(1)
+    expect(wrapper.findAll('[data-testid="copy-cli-handoff"]')).toHaveLength(1)
+    expect(wrapper.find('[data-testid="copy-cli-studio-handoff"]').exists()).toBe(false)
     expect(wrapper.find('input#cli-login-command').exists()).toBe(false)
     expect(wrapper.find('ol').exists()).toBe(false)
 
@@ -139,5 +144,19 @@ describe('CLIConnectionsView', () => {
 
     await wrapper.get('[data-testid="cli-scene-copy-canvas"]').trigger('click')
     expect(copyToClipboard).toHaveBeenCalledWith('cli.sceneCanvasPrompt', 'cli.showcaseCopiedPrompt')
+  })
+
+  it('avoids hardcoded static prices in showcase scene price labels', () => {
+    const priceKeys = [
+      'sceneVideoPrice',
+      'sceneImagePrice',
+      'sceneAudioPrice',
+      'sceneCanvasPrice'
+    ] as const
+    for (const localeObj of [zhCLI, enCLI]) {
+      for (const key of priceKeys) {
+        expect(localeObj[key]).not.toMatch(/[¥$]\s*\d/)
+      }
+    }
   })
 })
