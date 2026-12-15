@@ -1,7 +1,7 @@
 <template>
   <header class="glass sticky top-0 z-30 border-b border-gray-200/50 dark:border-dark-700/50">
     <div class="flex h-16 min-w-0 items-center justify-between gap-1.5 px-2 sm:gap-2 sm:px-4 md:px-6">
-      <!-- Left: Mobile Menu Toggle + Page Title -->
+      <!-- Left: Mobile Menu Toggle + User Top Nav or Page Title -->
       <div class="flex min-w-0 flex-1 items-center gap-2 sm:gap-4">
         <button
           @click="toggleMobileSidebar"
@@ -11,7 +11,65 @@
           <Icon name="menu" size="md" />
         </button>
 
-        <div class="hidden min-w-0 flex-1 lg:block">
+        <!-- Style A Jimeng-style Full-Width Top Navigation (No Desktop Left Sidebar) -->
+        <div v-if="isUserShellHeader" class="hidden min-w-0 flex-1 items-center gap-6 lg:flex">
+          <router-link
+            to="/dashboard"
+            class="flex shrink-0 items-center gap-2.5 text-[15px] font-bold tracking-tight text-gray-900 transition-opacity hover:opacity-85 dark:text-white"
+          >
+            <span class="flex h-8 w-8 items-center justify-center overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-sm dark:border-white/12 dark:bg-white/[0.06]">
+              <img :src="userShellLogo" alt="Logo" class="h-full w-full object-contain" />
+            </span>
+            <span>{{ siteName }}</span>
+          </router-link>
+
+          <nav class="us-top-nav" aria-label="Workspace sections">
+            <div
+              v-for="tab in userTopNavTabs"
+              :key="tab.key"
+              class="group/nav relative"
+            >
+              <router-link
+                :to="tab.to"
+                class="us-top-nav-item"
+                :class="{ 'is-active': tab.active }"
+              >
+                <span>{{ tab.label }}</span>
+                <svg
+                  v-if="tab.children?.length"
+                  class="ml-1 h-3 w-3 opacity-60 transition-transform duration-150 group-hover/nav:rotate-180"
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  stroke="currentColor"
+                  stroke-width="2"
+                >
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 8.25l-7.5 7.5-7.5-7.5" />
+                </svg>
+              </router-link>
+
+              <!-- Floating Submenu Panel on Hover -->
+              <div
+                v-if="tab.children?.length"
+                class="pointer-events-none invisible absolute left-0 top-full z-50 pt-2 opacity-0 transition-all duration-150 group-hover/nav:pointer-events-auto group-hover/nav:visible group-hover/nav:opacity-100"
+              >
+                <div class="us-top-submenu min-w-[216px] rounded-2xl p-1.5 shadow-2xl">
+                  <router-link
+                    v-for="child in tab.children"
+                    :key="child.label"
+                    :to="child.to"
+                    class="us-top-submenu-item"
+                    :class="{ 'is-active': route.path === (typeof child.to === 'string' ? child.to : child.to.path) }"
+                  >
+                    <span class="block text-[12.5px] font-medium">{{ child.label }}</span>
+                    <span v-if="child.desc" class="block text-[10.5px] opacity-60">{{ child.desc }}</span>
+                  </router-link>
+                </div>
+              </div>
+            </div>
+          </nav>
+        </div>
+
+        <div v-else class="hidden min-w-0 flex-1 lg:block">
           <h1
             class="truncate text-lg font-semibold text-gray-900 dark:text-white"
             :title="pageTitle || undefined"
@@ -28,8 +86,34 @@
         </div>
       </div>
 
-      <!-- Right: Announcements + Docs + Language + Subscriptions + Balance + User Dropdown -->
+        <!-- Right: UI Version Switcher (Classic -> Next) + Announcements + Docs + Language + Subscriptions + Balance + User Dropdown -->
       <div class="flex shrink-0 items-center gap-1 sm:gap-2 min-[1400px]:gap-3">
+        <!-- UI Version Switcher (Classic <-> Next, User Routes Only) -->
+        <button
+          v-if="user && isUserRoute"
+          type="button"
+          data-test="header-ui-version-btn"
+          @click="handleToggleUiVersion"
+          :class="
+            isNextUi
+              ? 'hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-white/[0.12] bg-white/[0.05] px-3 py-1 text-xs font-medium text-[#c7cedd] transition-all hover:border-white/[0.22] hover:bg-white/[0.1] hover:text-white md:inline-flex'
+              : 'hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-violet-500/30 bg-violet-50 px-3 py-1 text-xs font-semibold text-violet-700 transition-all hover:border-violet-500/50 hover:bg-violet-100 dark:border-violet-400/35 dark:bg-violet-500/15 dark:text-violet-200 dark:hover:bg-violet-500/25 md:inline-flex'
+          "
+        >
+          <span
+            v-if="!isNextUi"
+            class="h-1.5 w-1.5 rounded-full bg-violet-500 dark:bg-violet-300"
+          ></span>
+          <Icon v-else name="swap" size="xs" />
+          <span>
+            {{
+              isNextUi
+                ? (isEnLocale ? 'Classic UI' : '切回旧版')
+                : (isEnLocale ? 'Try New UI' : '体验新版')
+            }}
+          </span>
+        </button>
+
         <!-- Announcement Bell -->
         <AnnouncementBell v-if="user" class="shrink-0" />
 
@@ -56,7 +140,7 @@
           class="hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1.5 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:text-dark-400 dark:hover:bg-dark-800 dark:hover:text-white sm:flex min-[1400px]:px-2.5"
         >
           <Icon name="chart" size="sm" />
-          <span class="hidden min-[1400px]:inline">{{ t('nav.channelStatus') }}</span>
+          <span :class="isUserShellHeader ? 'hidden min-[1680px]:inline' : 'hidden min-[1400px]:inline'">{{ t('nav.channelStatus') }}</span>
         </router-link>
         <!-- Model Plaza Entry (in user menu below sm, icon-only until 1400px) -->
         <router-link
@@ -68,7 +152,7 @@
           class="hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1.5 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:text-dark-400 dark:hover:bg-dark-800 dark:hover:text-white sm:flex min-[1400px]:px-2.5"
         >
           <Icon name="grid" size="sm" />
-          <span class="hidden min-[1400px]:inline">{{ t('nav.modelPlaza') }}</span>
+          <span :class="isUserShellHeader ? 'hidden min-[1680px]:inline' : 'hidden min-[1400px]:inline'">{{ t('nav.modelPlaza') }}</span>
         </router-link>
 
         <!-- AI CLI Entry (in user menu below sm, icon-only until 1400px) -->
@@ -81,7 +165,7 @@
           class="hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1.5 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:text-dark-400 dark:hover:bg-dark-800 dark:hover:text-white sm:flex min-[1400px]:px-2.5"
         >
           <Icon name="terminal" size="sm" />
-          <span class="hidden min-[1400px]:inline">{{ t('cli.headerNavLabel') }}</span>
+          <span :class="isUserShellHeader ? 'hidden min-[1680px]:inline' : 'hidden min-[1400px]:inline'">{{ t('cli.headerNavLabel') }}</span>
         </router-link>
 
         <!-- Language Switcher -->
@@ -435,6 +519,63 @@
                   {{ t('membership.center') }}
                 </router-link>
 
+                <template v-if="isUserShellHeader">
+                  <router-link to="/rewards" @click="closeDropdown" class="dropdown-item">
+                    <Icon name="gift" size="sm" />
+                    {{ isEnLocale ? 'Daily Check-in' : '每日签到与奖励' }}
+                  </router-link>
+                  <router-link to="/affiliate" @click="closeDropdown" class="dropdown-item">
+                    <Icon name="users" size="sm" />
+                    {{ isEnLocale ? 'Referral & Rewards' : '邀请返利' }}
+                  </router-link>
+                  <router-link to="/orders" @click="closeDropdown" class="dropdown-item">
+                    <Icon name="creditCard" size="sm" />
+                    {{ isEnLocale ? 'My Orders' : '我的订单' }}
+                  </router-link>
+                  <button type="button" @click="toggleShellTheme" class="dropdown-item w-full">
+                    <Icon :name="isDarkTheme ? 'sun' : 'moon'" size="sm" />
+                    {{ isDarkTheme ? (isEnLocale ? 'Switch to Light' : '切换浅色模式') : (isEnLocale ? 'Switch to Dark' : '切换暗夜模式') }}
+                  </button>
+                </template>
+
+                <!-- Admin Console Shortcut when viewing User New UI as Admin -->
+                <router-link
+                  v-if="authStore.isAdmin && isUserShellHeader"
+                  to="/admin/dashboard"
+                  data-test="dropdown-admin-panel-link"
+                  @click="closeDropdown"
+                  class="dropdown-item"
+                >
+                  <Icon name="shield" size="sm" />
+                  <span>{{ isEnLocale ? 'Admin Console' : '进入管理后台' }}</span>
+                </router-link>
+
+                <!-- New / Classic UI Version Switcher (User Routes Only) -->
+                <button
+                  v-if="isUserRoute"
+                  type="button"
+                  data-test="dropdown-ui-version-toggle"
+                  @click="handleToggleUiVersion"
+                  class="dropdown-item w-full justify-between"
+                >
+                  <span class="flex items-center gap-2">
+                    <Icon name="swap" size="sm" />
+                    <span>
+                      {{
+                        isNextUi
+                          ? (isEnLocale ? 'Switch to Classic UI' : '切回经典旧版')
+                          : (isEnLocale ? 'Try New UI' : '体验全新工作台')
+                      }}
+                    </span>
+                  </span>
+                  <span
+                    v-if="!isNextUi"
+                    class="rounded-full bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-violet-600 dark:text-violet-300"
+                  >
+                    NEW
+                  </span>
+                </button>
+
                 <a
                   v-if="authStore.isAdmin"
                   href="https://github.com/Wei-Shaw/sub2api"
@@ -541,6 +682,8 @@ import SubscriptionProgressMini from '@/components/common/SubscriptionProgressMi
 import AnnouncementBell from '@/components/common/AnnouncementBell.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { sanitizeUrl } from '@/utils/url'
+import { BRAND_MEDIA } from '@/config/brandMedia'
+import { useUserUiVersion } from '@/composables/useUserUiVersion'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { resolveRouteMetaKeys } from '@/router/title'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
@@ -555,11 +698,168 @@ const RewardCaptchaModal = defineAsyncComponent(() => import('@/components/rewar
 
 const router = useRouter()
 const route = useRoute()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const appStore = useAppStore()
 const authStore = useAuthStore()
 const adminSettingsStore = useAdminSettingsStore()
 const onboardingStore = useOnboardingStore()
+
+const { isNextUi, toggleUserUiVersion } = useUserUiVersion()
+const isUserRoute = computed(() => !route.path.startsWith('/admin'))
+const isUserShellHeader = computed(() => isUserRoute.value && isNextUi.value)
+const isEnLocale = computed(() => String(locale?.value || '').toLowerCase().startsWith('en'))
+const siteName = computed(() => appStore.siteName || appStore.cachedPublicSettings?.site_name || 'Sub2API')
+const userShellLogo = computed(() => {
+  const custom = sanitizeUrl(appStore.siteLogo || appStore.cachedPublicSettings?.site_logo || '', {
+    allowRelative: true,
+    allowDataUrl: true,
+  })
+  return custom || BRAND_MEDIA.brandMark
+})
+
+const isDarkTheme = ref(typeof document !== 'undefined' ? document.documentElement.classList.contains('dark') : true)
+function toggleShellTheme() {
+  if (typeof document === 'undefined') return
+  const nextDark = !document.documentElement.classList.contains('dark')
+  document.documentElement.classList.toggle('dark', nextDark)
+  isDarkTheme.value = nextDark
+  try {
+    window.localStorage?.setItem('theme', nextDark ? 'dark' : 'light')
+  } catch {
+    // ignore storage restrictions
+  }
+  closeDropdown()
+}
+
+function handleToggleUiVersion() {
+  const next = toggleUserUiVersion()
+  if (typeof document !== 'undefined') {
+    isDarkTheme.value = document.documentElement.classList.contains('dark')
+  }
+  closeDropdown()
+  appStore.showSuccess(
+    next === 'next'
+      ? (isEnLocale.value ? 'Switched to the new workspace UI' : '已切换至全新界面，可随时在右上角切回经典旧版')
+      : (isEnLocale.value ? 'Switched back to Classic UI' : '已切回经典旧版，可随时点击顶栏「体验新版」')
+  )
+}
+
+interface TopNavChild {
+  label: string
+  desc?: string
+  to: string | { path: string; query?: Record<string, string> }
+}
+interface TopNavTab {
+  key: string
+  label: string
+  to: string | { path: string; query?: Record<string, string> }
+  active: boolean
+  children?: TopNavChild[]
+}
+
+const userTopNavTabs = computed<TopNavTab[]>(() => {
+  const isEn = isEnLocale.value
+  const p = route.path
+  const studioChildren: TopNavChild[] = []
+  if (isFeatureFlagEnabled(FeatureFlags.creativeCanvas)) {
+    studioChildren.push({ label: isEn ? 'Infinite Canvas' : '无限创意画布', desc: isEn ? 'Node-based workflow' : '节点式图文视频编排', to: '/creative-canvas' })
+  }
+  studioChildren.push({ label: isEn ? 'Image Studio' : '生图工作台', desc: 'GPT Image 2.5 · Seedream', to: '/image-studio' })
+  if (isFeatureFlagEnabled(FeatureFlags.videoStudio)) {
+    studioChildren.push({ label: isEn ? 'Video Studio' : '视频工作台', desc: 'Seedance · Kling', to: '/video-studio' })
+  }
+  if (isFeatureFlagEnabled(FeatureFlags.playground)) {
+    studioChildren.push({ label: isEn ? 'Model Playground' : '模型调试台', desc: isEn ? 'Instant chat & compare' : '网页多模型即时对话', to: '/playground' })
+  }
+  if (modelPlazaEnabled.value) {
+    studioChildren.push({ label: isEn ? 'Model Plaza' : '模型广场', desc: isEn ? 'Catalog & live pricing' : '全线模型与实时定价', to: { path: '/model-plaza', query: { embedded: '1' } } })
+  }
+
+  const devChildren: TopNavChild[] = [
+    { label: isEn ? 'API Keys' : 'API 密钥管理', desc: isEn ? 'Keys, quotas & groups' : '创建密钥与分组配额', to: '/keys' },
+    { label: isEn ? 'AI CLI Setup' : 'CLI 一键配置', desc: 'Claude Code · Codex · Gemini', to: '/settings/cli' },
+  ]
+  if (isFeatureFlagEnabled(FeatureFlags.mcp)) {
+    devChildren.push({ label: 'MCP', desc: isEn ? 'Model Context Protocol' : '协议工具接入', to: '/settings/mcp' })
+  }
+  if (isFeatureFlagEnabled(FeatureFlags.availableChannels)) {
+    devChildren.push({ label: isEn ? 'Channels' : '可用渠道', desc: isEn ? 'Routes & multipliers' : '路由池与倍率查看', to: '/available-channels' })
+  }
+  if (channelStatusEnabled.value) {
+    devChildren.push({ label: isEn ? 'Node Status' : '模型健康状态', desc: isEn ? 'Live latency monitor' : '节点实时监控', to: '/monitor' })
+  }
+
+  const billingChildren: TopNavChild[] = []
+  if (isFeatureFlagEnabled(FeatureFlags.payment)) {
+    billingChildren.push({ label: isEn ? 'Top Up & Plans' : '充值与订阅', desc: isEn ? 'Balance & monthly plans' : '余额充值与套餐购买', to: '/purchase' })
+  }
+  if (isFeatureFlagEnabled(FeatureFlags.subscription)) {
+    billingChildren.push({ label: isEn ? 'My Subscriptions' : '我的订阅', desc: isEn ? 'Active quotas & reset' : '订阅周期进度与重置卡', to: '/subscriptions' })
+  }
+  billingChildren.push(
+    { label: isEn ? 'Shop' : '精选商城', desc: isEn ? 'Reset cards & seats' : '重置卡与独立商品', to: '/shop' },
+    { label: isEn ? 'Orders' : '我的订单', desc: isEn ? 'Invoices & receipts' : '交易与履约记录', to: '/orders' },
+    { label: isEn ? 'Redeem Code' : '兑换码充值', desc: isEn ? 'Gift & voucher codes' : '礼品卡与额度兑换', to: '/redeem' },
+  )
+
+  const workspaceChildren: TopNavChild[] = [
+    { label: isEn ? 'Workspace Home' : '聚合工作台', desc: isEn ? 'Quick access & studio hub' : 'CLI 接入与全站工坊入口', to: '/dashboard' },
+    { label: isEn ? 'Team Workspace' : '团队工作区', desc: isEn ? 'Shared pool & seats' : '多人协作与共享配额', to: '/team' },
+  ]
+
+  return [
+    {
+      key: 'overview',
+      label: isEn ? 'Workspace' : '工作台',
+      to: '/dashboard',
+      active: p === '/dashboard' || p.startsWith('/team'),
+      children: workspaceChildren,
+    },
+    {
+      key: 'studio',
+      label: isEn ? 'AI Studios' : '聚合工坊',
+      to: studioChildren[0]?.to || '/playground',
+      active:
+        p.startsWith('/video-studio') ||
+        p.startsWith('/image-studio') ||
+        p.startsWith('/creative-canvas') ||
+        p.startsWith('/batch-image') ||
+        p.startsWith('/playground') ||
+        p.startsWith('/model-plaza'),
+      children: studioChildren,
+    },
+    {
+      key: 'developer',
+      label: isEn ? 'API & CLI' : 'API 与 CLI',
+      to: '/keys',
+      active:
+        p.startsWith('/keys') ||
+        p.startsWith('/available-channels') ||
+        p.startsWith('/monitor') ||
+        p.startsWith('/settings/cli') ||
+        p.startsWith('/settings/mcp'),
+      children: devChildren,
+    },
+    {
+      key: 'usage',
+      label: isEn ? 'Activity' : '使用记录',
+      to: '/usage',
+      active: p.startsWith('/usage'),
+    },
+    {
+      key: 'billing',
+      label: isEn ? 'Plans & Shop' : '订阅商城',
+      to: billingChildren[0]?.to || '/shop',
+      active:
+        p.startsWith('/purchase') ||
+        p.startsWith('/subscriptions') ||
+        p.startsWith('/shop') ||
+        p.startsWith('/orders') ||
+        p.startsWith('/redeem'),
+      children: billingChildren,
+    },
+  ]
+})
 
 const user = computed(() => authStore.user)
 const { identity } = useShellMembership()

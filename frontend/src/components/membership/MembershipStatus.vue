@@ -196,11 +196,11 @@ watch([() => props.seenKey, () => props.data.level, () => props.data.manual_leve
     radial-gradient(26rem 16rem at 0% 0%, color-mix(in srgb, var(--tier-glow) 20%, transparent), transparent 70%),
     repeating-linear-gradient(135deg, transparent 0 22px, color-mix(in srgb, var(--tier-core) 3%, transparent) 22px 23px),
     linear-gradient(135deg, color-mix(in srgb, var(--tier-light) 42%, white) 0%, #fff 58%); }
-.dark .hero { border-color: color-mix(in srgb, var(--tier-glow) 16%, #334155); box-shadow: 0 14px 36px -24px color-mix(in srgb, var(--tier-glow) 32%, transparent); }
+.dark .hero { border-color: color-mix(in srgb, var(--tier-glow) 24%, rgba(255, 255, 255, 0.11)); box-shadow: 0 20px 44px -26px color-mix(in srgb, var(--tier-glow) 34%, transparent); }
 .dark .hero-bg { background:
-    radial-gradient(26rem 16rem at 0% 0%, color-mix(in srgb, var(--tier-glow) 16%, transparent), transparent 70%),
+    radial-gradient(28rem 18rem at 0% 0%, color-mix(in srgb, var(--tier-glow) 22%, transparent), transparent 70%),
     repeating-linear-gradient(135deg, transparent 0 22px, color-mix(in srgb, var(--tier-glow) 4%, transparent) 22px 23px),
-    linear-gradient(135deg, color-mix(in srgb, var(--tier-core) 14%, #1e293b) 0%, #1e293b 62%); }
+    linear-gradient(135deg, color-mix(in srgb, var(--tier-core) 16%, #1d2231) 0%, #181c28 64%); }
 
 .hero-main { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1rem 1.25rem; align-items: center; }
 .stats { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: .625rem; }
@@ -242,13 +242,13 @@ watch([() => props.seenKey, () => props.data.level, () => props.data.manual_leve
 .dark .chip-near { color: var(--tier-night); }
 
 .stat { @apply rounded-xl px-3.5 py-2.5 backdrop-blur-sm; background: rgb(255 255 255 / .78); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tier-core) 12%, #e5e7eb); }
-.dark .stat { background: rgb(15 23 42 / .4); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tier-glow) 16%, transparent); }
-.stat dt { @apply text-xs text-gray-500 dark:text-dark-300; }
+.dark .stat { background: rgb(19 22 32 / .55); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tier-glow) 22%, rgba(255, 255, 255, 0.09)); }
+.stat dt { @apply text-xs text-gray-500 dark:text-slate-400; }
 .stat dd { @apply mt-0.5 text-lg font-semibold tabular-nums text-gray-900 dark:text-white; }
 
 /* ---------- Quest ---------- */
 .quest { @apply mt-5 border-t pt-4; border-color: color-mix(in srgb, var(--tier-core) 12%, #e5e7eb); }
-.dark .quest { border-color: color-mix(in srgb, var(--tier-glow) 12%, #334155); }
+.dark .quest { border-color: color-mix(in srgb, var(--tier-glow) 14%, rgba(255, 255, 255, 0.08)); }
 .quest-head { @apply flex items-center gap-2; }
 .quest-title { @apply text-xs font-semibold uppercase tracking-wider; color: color-mix(in srgb, var(--tier-ink) 85%, #6b7280); }
 .dark .quest-title { color: color-mix(in srgb, var(--tier-night) 80%, #9ca3af); }
@@ -257,7 +257,7 @@ watch([() => props.seenKey, () => props.data.level, () => props.data.manual_leve
 .track :deep(.node) { width: 2.5rem; height: 2.5rem; flex-shrink: 0; }
 @container (min-width: 30rem) { .track :deep(.node) { width: 3rem; height: 3rem; } }
 .xp { @apply relative h-3.5 min-w-0 flex-1 rounded-full; background: color-mix(in srgb, var(--tier-core) 8%, #e5e7eb); box-shadow: inset 0 1px 2px rgb(0 0 0 / .12); }
-.dark .xp { background: color-mix(in srgb, var(--tier-glow) 12%, #1f2937); }
+.dark .xp { background: color-mix(in srgb, var(--tier-glow) 14%, rgba(255, 255, 255, 0.08)); }
 .xp-fill { position: absolute; inset: 0 auto 0 0; border-radius: inherit; overflow: visible;
   background: linear-gradient(90deg, var(--tier-core), var(--next-core)); box-shadow: 0 0 12px -2px var(--next-glow); transition: width .9s cubic-bezier(.2,.8,.2,1); }
 .xp-fill::after { content: ''; position: absolute; inset: 0; border-radius: inherit;

@@ -80,7 +80,7 @@
               <button
                 v-if="canBuyResetCard(subscription)"
                 type="button"
-                class="rounded-lg border border-primary-200 bg-primary-50 px-3 py-1.5 text-xs font-semibold text-primary-700 transition-colors hover:border-primary-300 hover:bg-primary-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 dark:border-primary-800 dark:bg-primary-950/30 dark:text-primary-200 dark:hover:border-primary-700 dark:hover:bg-primary-900/40"
+                class="rounded-full border border-violet-400/30 bg-violet-500/15 px-3 py-1.5 text-xs font-semibold text-violet-700 transition-colors hover:border-violet-400/50 hover:bg-violet-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 dark:text-violet-200"
                 @click="openResetCardShop(subscription)"
               >
                 {{ t('payment.resetShop.quickEntry') }}

@@ -1,40 +1,55 @@
 <template>
-  <div class="card">
-    <div class="flex items-center justify-between border-b border-gray-100 px-6 py-4 dark:border-dark-700">
-      <h2 class="text-lg font-semibold text-gray-900 dark:text-white">{{ t('dashboard.recentUsage') }}</h2>
-      <span class="badge badge-gray">{{ t('dashboard.last7Days') }}</span>
+  <div class="us-stat-tile overflow-hidden">
+    <div class="flex items-center justify-between border-b border-gray-100 px-5 py-4 dark:border-white/[0.07]">
+      <h2 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('dashboard.recentUsage') }}</h2>
+      <router-link
+        to="/usage"
+        class="inline-flex items-center gap-1 text-xs font-medium text-violet-600 transition-colors hover:text-violet-500 dark:text-violet-300 dark:hover:text-violet-200"
+      >
+        {{ t('dashboard.viewAllUsage') }}
+        <span aria-hidden="true">→</span>
+      </router-link>
     </div>
-    <div class="p-6">
+
+    <div class="px-5 py-3">
       <div v-if="loading" class="flex items-center justify-center py-12">
         <LoadingSpinner size="lg" />
       </div>
       <div v-else-if="data.length === 0" class="py-8">
         <EmptyState :title="t('dashboard.noUsageRecords')" :description="t('dashboard.startUsingApi')" />
       </div>
-      <div v-else class="space-y-3">
-        <div v-for="log in data" :key="log.id" class="flex items-center justify-between rounded-xl bg-gray-50 p-4 transition-colors hover:bg-gray-100 dark:bg-dark-800/50 dark:hover:bg-dark-800">
-          <div class="flex items-center gap-4">
-            <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-primary-100 dark:bg-primary-900/30">
-              <Icon name="beaker" size="md" class="text-primary-600 dark:text-primary-400" />
-            </div>
-            <div>
-              <p class="text-sm font-medium text-gray-900 dark:text-white">{{ log.model }}</p>
-              <p class="text-xs text-gray-500 dark:text-dark-400">{{ formatDateTime(log.created_at) }}</p>
-            </div>
-          </div>
-          <div class="text-right">
-            <p class="text-sm font-semibold">
-              <span class="text-green-600 dark:text-green-400" :title="t('dashboard.actual')">{{ usageCurrencySymbol(log) }}{{ formatCost(log.actual_cost) }}</span>
-              <span class="font-normal text-gray-400 dark:text-gray-500" :title="t('dashboard.standard')"> / {{ usageCurrencySymbol(log) }}{{ formatCost(log.total_cost) }}</span>
-            </p>
-            <p class="text-xs text-gray-500 dark:text-dark-400">{{ (log.input_tokens + log.output_tokens).toLocaleString() }} tokens</p>
-          </div>
-        </div>
-
-        <router-link to="/usage" class="flex items-center justify-center gap-2 py-3 text-sm font-medium text-primary-600 transition-colors hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300">
-          {{ t('dashboard.viewAllUsage') }}
-          <Icon name="arrowRight" size="sm" />
-        </router-link>
+      <div v-else class="overflow-x-auto">
+        <table class="w-full text-left text-xs">
+          <thead>
+            <tr class="border-b border-gray-100 text-[11px] font-medium text-gray-400 dark:border-white/[0.06] dark:text-zinc-500">
+              <th class="pb-2.5 pr-4 font-medium">{{ t('dashboard.model') }}</th>
+              <th class="px-3 pb-2.5 font-medium">Token (In / Out)</th>
+              <th class="px-3 pb-2.5 text-right font-medium">{{ t('dashboard.avgResponse') }}</th>
+              <th class="pb-2.5 pl-3 text-right font-medium">{{ t('dashboard.actual') }}</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-gray-100 dark:divide-white/[0.05]">
+            <tr
+              v-for="log in data"
+              :key="log.id"
+              class="transition-colors hover:bg-gray-50/70 dark:hover:bg-white/[0.025]"
+            >
+              <td class="py-3 pr-4">
+                <p class="font-mono text-[12.5px] font-medium text-gray-900 dark:text-zinc-100">{{ log.model }}</p>
+                <p class="mt-0.5 font-mono text-[10.5px] text-gray-400 dark:text-zinc-500">{{ formatDateTime(log.created_at) }}</p>
+              </td>
+              <td class="whitespace-nowrap px-3 py-3 font-mono tabular-nums text-gray-600 dark:text-zinc-300">
+                {{ formatTokens(log.input_tokens) }} / {{ formatTokens(log.output_tokens) }}
+              </td>
+              <td class="whitespace-nowrap px-3 py-3 text-right font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                {{ log.duration_ms ? `${(log.duration_ms / 1000).toFixed(2)}s` : '—' }}
+              </td>
+              <td class="whitespace-nowrap py-3 pl-3 text-right font-mono font-semibold tabular-nums text-gray-900 dark:text-white">
+                {{ usageCurrencySymbol(log) }}{{ formatCost(log.actual_cost) }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
       </div>
     </div>
   </div>
@@ -44,8 +59,7 @@
 import { useI18n } from 'vue-i18n'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
-import Icon from '@/components/icons/Icon.vue'
-import { formatDateTime } from '@/utils/format'
+import { formatDateTime, formatTokensK as formatTokens } from '@/utils/format'
 import { usageCurrencySymbol } from '@/utils/usagePricing'
 import type { UsageLog } from '@/types'
 

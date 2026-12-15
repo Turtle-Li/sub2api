@@ -2,21 +2,21 @@
   <aside
     class="sidebar"
     :class="[
-      sidebarCollapsed ? 'w-[72px]' : 'w-64',
+      isUserTopShell ? 'w-64 lg:hidden' : sidebarCollapsed ? 'w-[72px]' : 'w-64',
       { '-translate-x-full lg:translate-x-0': !mobileOpen }
     ]"
   >
     <!-- Logo/Brand -->
-    <div class="sidebar-header" :class="{ 'sidebar-header-collapsed': sidebarCollapsed }">
+    <div class="sidebar-header" :class="{ 'sidebar-header-collapsed': sidebarCollapsed, 'us-rail-header': isUserRail }">
       <!-- Custom Logo or Default Logo -->
       <router-link
         :to="homePath"
         class="sidebar-logo flex h-9 w-9 items-center justify-center overflow-hidden rounded-xl shadow-glow transition-opacity hover:opacity-80"
         @click="handleMenuItemClick(homePath)"
       >
-        <img v-if="settingsLoaded" :src="siteLogo || '/logo.svg'" alt="Logo" class="h-full w-full object-contain" />
+        <img v-if="settingsLoaded" :src="siteLogo || (!isAdmin ? BRAND_MEDIA.brandMark : '/logo.svg')" alt="Logo" class="h-full w-full object-contain" />
       </router-link>
-      <div class="sidebar-brand" :class="{ 'sidebar-brand-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">
+      <div class="sidebar-brand" :class="{ 'sidebar-brand-collapsed': sidebarCollapsed, 'us-rail-hide-desktop': isUserRail }" :aria-hidden="(sidebarCollapsed || isUserRail) ? 'true' : 'false'">
         <router-link
           :to="homePath"
           class="sidebar-brand-title text-lg font-bold text-gray-900 transition-colors hover:text-primary-600 dark:text-white dark:hover:text-primary-400"
@@ -128,37 +128,64 @@
 
       <!-- Regular User View -->
       <template v-else-if="!appStore.backendModeEnabled">
-        <div class="sidebar-section">
-          <router-link
-            v-for="item in userNavItems"
-            :key="item.path"
-            :to="item.path"
-            class="sidebar-link mb-1"
-            :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed }"
-            :title="sidebarCollapsed ? item.label : undefined"
-            :data-tour="item.path === '/keys' ? 'sidebar-my-keys' : undefined"
-            @click="handleMenuItemClick(item.path)"
-          >
-            <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
-            <component v-else :is="item.icon" class="h-5 w-5 flex-shrink-0" />
-            <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
-          </router-link>
+        <div class="sidebar-section" :class="{ 'us-rail-section': isUserRail }">
+          <template v-for="(item, idx) in userNavItems" :key="item.path">
+            <div
+              v-if="shouldShowUserGroupHeader(userNavItems, idx)"
+              :class="isUserRail ? 'us-rail-divider' : sidebarCollapsed ? 'sidebar-group-divider' : 'sidebar-group-heading'"
+              :aria-hidden="(sidebarCollapsed || isUserRail) ? 'true' : undefined"
+            >
+              <span v-if="!sidebarCollapsed && !isUserRail">{{ getUserNavGroupLabel(item.path) }}</span>
+              <span v-else-if="isUserRail" class="lg:hidden">{{ getUserNavGroupLabel(item.path) }}</span>
+            </div>
+            <router-link
+              :to="item.path"
+              class="sidebar-link mb-1"
+              :class="{
+                'sidebar-link-active': isActive(item.path),
+                'sidebar-link-collapsed': !isUserRail && sidebarCollapsed,
+                'us-rail-link': isUserRail
+              }"
+              :title="(sidebarCollapsed || isUserRail) ? item.label : undefined"
+              :data-tour="item.path === '/keys' ? 'sidebar-my-keys' : undefined"
+              @click="handleMenuItemClick(item.path)"
+            >
+              <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
+              <component v-else :is="item.icon" class="h-[18px] w-[18px] flex-shrink-0" />
+              <span
+                v-if="isUserRail"
+                class="us-rail-short-label hidden lg:block"
+              >{{ getRailShortLabel(item.path, item.label) }}</span>
+              <span
+                class="sidebar-label"
+                :class="{
+                  'sidebar-label-collapsed': !isUserRail && sidebarCollapsed,
+                  'lg:hidden': isUserRail
+                }"
+                :aria-hidden="(!isUserRail && sidebarCollapsed) ? 'true' : 'false'"
+              >{{ item.label }}</span>
+            </router-link>
+          </template>
         </div>
       </template>
     </nav>
 
     <!-- Bottom Section -->
-    <div class="mt-auto border-t border-gray-100 p-3 dark:border-dark-800">
+    <div class="mt-auto border-t border-gray-100 p-3 dark:border-dark-800" :class="{ 'us-rail-footer': isUserRail }">
       <!-- Theme Toggle -->
       <button
         @click="toggleTheme"
         class="sidebar-link mb-2 w-full"
-        :class="{ 'sidebar-link-collapsed': sidebarCollapsed }"
-        :title="sidebarCollapsed ? (isDark ? t('nav.lightMode') : t('nav.darkMode')) : undefined"
+        :class="{ 'sidebar-link-collapsed': !isUserRail && sidebarCollapsed, 'us-rail-footer-btn': isUserRail }"
+        :title="(sidebarCollapsed || isUserRail) ? (isDark ? t('nav.lightMode') : t('nav.darkMode')) : undefined"
       >
         <SunIcon v-if="isDark" class="h-5 w-5 flex-shrink-0 text-amber-500" />
         <MoonIcon v-else class="h-5 w-5 flex-shrink-0" />
-        <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{
+        <span
+          class="sidebar-label"
+          :class="{ 'sidebar-label-collapsed': !isUserRail && sidebarCollapsed, 'lg:hidden': isUserRail }"
+          :aria-hidden="(sidebarCollapsed || isUserRail) ? 'true' : 'false'"
+        >{{
           isDark ? t('nav.lightMode') : t('nav.darkMode')
         }}</span>
       </button>
@@ -167,12 +194,16 @@
       <button
         @click="toggleSidebar"
         class="sidebar-link w-full"
-        :class="{ 'sidebar-link-collapsed': sidebarCollapsed }"
-        :title="sidebarCollapsed ? t('nav.expand') : t('nav.collapse')"
+        :class="{ 'sidebar-link-collapsed': !isUserRail && sidebarCollapsed, 'us-rail-footer-btn': isUserRail }"
+        :title="isUserRail ? t('nav.expand') : sidebarCollapsed ? t('nav.expand') : t('nav.collapse')"
       >
-        <ChevronDoubleLeftIcon v-if="!sidebarCollapsed" class="h-5 w-5 flex-shrink-0" />
-        <ChevronDoubleRightIcon v-else class="h-5 w-5 flex-shrink-0" />
-        <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ t('nav.collapse') }}</span>
+        <ChevronDoubleRightIcon v-if="isUserRail || sidebarCollapsed" class="h-5 w-5 flex-shrink-0" />
+        <ChevronDoubleLeftIcon v-else class="h-5 w-5 flex-shrink-0" />
+        <span
+          class="sidebar-label"
+          :class="{ 'sidebar-label-collapsed': !isUserRail && sidebarCollapsed, 'lg:hidden': isUserRail }"
+          :aria-hidden="(sidebarCollapsed || isUserRail) ? 'true' : 'false'"
+        >{{ isUserRail ? t('nav.expand') : t('nav.collapse') }}</span>
       </button>
     </div>
   </aside>
@@ -199,6 +230,8 @@ import { sanitizeUrl } from '@/utils/url'
 import { FeatureFlags, makeSidebarFlag, isPaymentEntryVisible } from '@/utils/featureFlags'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
+import { BRAND_MEDIA } from '@/config/brandMedia'
+import { useUserUiVersion } from '@/composables/useUserUiVersion'
 
 interface NavItem {
   path: string
@@ -236,7 +269,7 @@ function applyFeatureFlags(items: NavItem[]): NavItem[] {
   return out
 }
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const route = useRoute()
 const router = useRouter()
@@ -852,6 +885,87 @@ function finalizeNav(items: NavItem[]): NavItem[] {
 // User navigation items (for regular users)
 const userNavItems = computed((): NavItem[] => finalizeNav(buildSelfNavItems(true)))
 
+type UserNavGroupKey = 'workspace' | 'studio' | 'billing' | 'account'
+
+function resolveUserNavGroup(itemPath: string): UserNavGroupKey {
+  if (itemPath === '/dashboard' || itemPath === '/keys' || itemPath === '/teams') return 'workspace'
+  if (
+    itemPath === '/playground' ||
+    itemPath === '/image-studio' ||
+    itemPath === '/video-studio' ||
+    itemPath === '/creative-canvas'
+  ) {
+    return 'studio'
+  }
+  if (
+    itemPath === '/usage' ||
+    itemPath === '/available-channels' ||
+    itemPath === '/subscriptions' ||
+    itemPath === '/purchase' ||
+    itemPath === '/shop' ||
+    itemPath === '/orders' ||
+    itemPath === '/redeem'
+  ) {
+    return 'billing'
+  }
+  return 'account'
+}
+
+const { isNextUi } = useUserUiVersion()
+const isUserTopShell = computed(() => !route.path.startsWith('/admin') && isNextUi.value)
+const isUserRail = computed(() => false)
+
+function shouldShowUserGroupHeader(items: NavItem[], idx: number): boolean {
+  const currentGroup = resolveUserNavGroup(items[idx].path)
+  if (idx === 0) return !sidebarCollapsed.value && !isUserRail.value
+  return resolveUserNavGroup(items[idx - 1].path) !== currentGroup
+}
+
+function getRailShortLabel(itemPath: string, fallback: string): string {
+  const isEn = String(locale?.value || '').toLowerCase().startsWith('en')
+  const map: Record<string, [string, string]> = {
+    '/dashboard': ['总览', 'Home'],
+    '/keys': ['密钥', 'Keys'],
+    '/team': ['团队', 'Team'],
+    '/playground': ['调试', 'Play'],
+    '/image-studio': ['生图', 'Image'],
+    '/video-studio': ['视频', 'Video'],
+    '/creative-canvas': ['画布', 'Canvas'],
+    '/batch-image': ['批量', 'Batch'],
+    '/usage': ['用量', 'Usage'],
+    '/available-channels': ['渠道', 'Routes'],
+    '/subscriptions': ['订阅', 'Plans'],
+    '/purchase': ['充值', 'TopUp'],
+    '/shop': ['商城', 'Shop'],
+    '/orders': ['订单', 'Orders'],
+    '/redeem': ['兑换', 'Redeem'],
+    '/affiliate': ['返利', 'Aff'],
+    '/membership': ['会员', 'VIP'],
+    '/rewards': ['签到', 'Check'],
+    '/games': ['游戏', 'Games'],
+    '/settings/cli': ['CLI', 'CLI'],
+    '/settings/mcp': ['MCP', 'MCP'],
+    '/profile': ['设置', 'Me'],
+  }
+  const hit = map[itemPath]
+  if (hit) return isEn ? hit[1] : hit[0]
+  return fallback.slice(0, isEn ? 6 : 2)
+}
+
+function getUserNavGroupLabel(itemPath: string): string {
+  const isEn = String(locale?.value || '').toLowerCase().startsWith('en')
+  switch (resolveUserNavGroup(itemPath)) {
+    case 'workspace':
+      return isEn ? 'Workspace' : '工作台'
+    case 'studio':
+      return isEn ? 'AI Studio' : 'AI 创作'
+    case 'billing':
+      return isEn ? 'Usage & Billing' : '用量与消费'
+    default:
+      return isEn ? 'Account & Connect' : '会员与接入'
+  }
+}
+
 // Personal navigation items (for admin's "My Account" section, without Dashboard).
 // Admins access 可用渠道 from this section just like regular users — there is no
 // separate admin entry, since the page is purely a user-facing view.
@@ -1044,7 +1158,7 @@ function handleGroupClick(item: NavItem) {
 const savedTheme = localStorage.getItem('theme')
 if (
   savedTheme === 'dark' ||
-  (!savedTheme && window.matchMedia('(prefers-color-scheme: dark)').matches)
+  (!savedTheme && (!route.path.startsWith('/admin') || window.matchMedia('(prefers-color-scheme: dark)').matches))
 ) {
   isDark.value = true
   document.documentElement.classList.add('dark')

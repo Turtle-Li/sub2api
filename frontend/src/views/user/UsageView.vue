@@ -1,156 +1,158 @@
 <template>
   <AppLayout>
-    <div class="space-y-6">
-      <UsageStatsCards v-if="usageStats" :stats="usageStats" :show-account-cost="false" :strike-standard-cost="true" />
+    <div class="space-y-5">
+      <!-- Style A Header with Inline Date Range, Granularity & Export CSV (04-usage.png) -->
+      <header class="flex flex-wrap items-end justify-between gap-4">
+        <div class="min-w-0">
+          <h1 class="text-2xl font-bold tracking-tight text-gray-900 dark:text-white">{{ t('usage.title') }}</h1>
+          <p class="mt-1 text-sm text-gray-500 dark:text-zinc-400">{{ t('usage.description') }}</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2.5">
+          <DateRangePicker
+            v-model:start-date="startDate"
+            v-model:end-date="endDate"
+            @change="onDateRangeChange"
+          />
+          <div class="w-28">
+            <Select v-model="granularity" :options="granularityOptions" @change="loadChartData" />
+          </div>
+          <button
+            v-if="activeTab !== 'errors'"
+            type="button"
+            @click="exportToCSV"
+            :disabled="exporting"
+            class="btn btn-primary rounded-full px-4 py-2 text-xs"
+          >
+            {{ exporting ? t('usage.exporting') : t('usage.exportCsv') }}
+          </button>
+        </div>
+      </header>
 
-      <p v-else class="card p-4 text-sm text-gray-500" role="status">
+      <!-- 4-Card Modern Big-Number KPI Strip (04-usage.png) -->
+      <UserUsageStatsCards v-if="usageStats" :stats="usageStats" :show-account-cost="false" :strike-standard-cost="true" />
+      <p v-else class="us-stat-tile p-4 text-sm text-gray-500 dark:text-zinc-400" role="status">
         {{ endpointStatsLoading ? t('common.loading') : t('usage.statsUnavailable') }}
       </p>
 
-      <div class="space-y-4">
-        <div class="card p-4">
-          <div class="flex flex-wrap items-center gap-4">
-            <div class="flex items-center gap-2">
-              <span class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('admin.dashboard.timeRange') }}:</span>
-              <DateRangePicker
-                v-model:start-date="startDate"
-                v-model:end-date="endDate"
-                @change="onDateRangeChange"
-              />
-            </div>
-            <div class="ml-auto flex items-center gap-2">
-              <span class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('admin.dashboard.granularity') }}:</span>
-              <div class="w-28">
-                <Select v-model="granularity" :options="granularityOptions" @change="loadChartData" />
-              </div>
-            </div>
-          </div>
-        </div>
+      <!-- 3-Column High-Density Analytics Grid + Collapsible Trend (04-usage.png) -->
+      <UserUsageAnalyticsGrid
+        v-model:model-metric="modelDistributionMetric"
+        :models="requestedModelStats"
+        :endpoints="inboundEndpointStats"
+        :groups="groupStats"
+        :trend-data="trendData"
+        :model-loading="modelStatsLoading"
+        :endpoint-loading="endpointStatsLoading"
+        :charts-loading="chartsLoading"
+        :start-date="startDate"
+        :end-date="endDate"
+        @select-model="quickFilterByModel"
+        @select-group="quickFilterByGroup"
+      />
 
-        <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          <ModelDistributionChart
-            v-model:metric="modelDistributionMetric"
-            :model-stats="requestedModelStats"
-            :loading="modelStatsLoading"
-            :show-source-toggle="false"
-            :show-metric-toggle="true"
-            :enable-breakdown="false"
-            :show-account-cost="false"
-            :start-date="startDate"
-            :end-date="endDate"
-          />
-          <GroupDistributionChart
-            v-model:metric="groupDistributionMetric"
-            :group-stats="groupStats"
-            :loading="chartsLoading"
-            :show-metric-toggle="true"
-            :enable-breakdown="false"
-            :show-account-cost="false"
-            :start-date="startDate"
-            :end-date="endDate"
-          />
-        </div>
+      <!-- Unified Activity & Stream Workspace (Jimeng-style Feed + Inspector, optional Full Table) -->
+      <section class="space-y-4">
+        <!-- Toolbar Row: Tabs + View Mode + Quick Actions -->
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-3">
+            <div
+              v-if="errorViewEnabled"
+              class="inline-flex items-center rounded-full border border-gray-200 bg-white p-0.5 text-xs dark:border-white/10 dark:bg-white/[0.04]"
+            >
+              <button
+                type="button"
+                class="rounded-full px-3.5 py-1 font-medium transition-colors"
+                :class="activeTab === 'usage' ? 'bg-gray-900 text-white dark:bg-white dark:text-zinc-950' : 'text-gray-500 hover:text-gray-900 dark:text-zinc-400 dark:hover:text-white'"
+                @click="activeTab = 'usage'"
+              >
+                {{ t('usage.tabs.usage') }}
+              </button>
+              <button
+                type="button"
+                class="rounded-full px-3.5 py-1 font-medium transition-colors"
+                :class="activeTab === 'errors' ? 'bg-gray-900 text-white dark:bg-white dark:text-zinc-950' : 'text-gray-500 hover:text-gray-900 dark:text-zinc-400 dark:hover:text-white'"
+                @click="switchToErrors"
+              >
+                {{ t('usage.tabs.errors') }}
+              </button>
+            </div>
+            <h2 v-else class="text-sm font-semibold text-gray-900 dark:text-white">
+              {{ t('usage.tabs.usage') }}
+            </h2>
 
-        <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          <EndpointDistributionChart
-            v-model:source="endpointDistributionSource"
-            v-model:metric="endpointDistributionMetric"
-            :endpoint-stats="inboundEndpointStats"
-            :upstream-endpoint-stats="upstreamEndpointStats"
-            :endpoint-path-stats="endpointPathStats"
-            :loading="endpointStatsLoading"
-            :show-source-toggle="false"
-            :show-metric-toggle="true"
-            :enable-breakdown="false"
-            :show-account-cost="false"
-            :title="t('usage.endpointDistribution')"
-            :start-date="startDate"
-            :end-date="endDate"
-          />
-          <TokenUsageTrend :trend-data="trendData" :loading="chartsLoading" />
-        </div>
-      </div>
-
-      <div class="card p-6">
-        <div class="flex flex-wrap items-end justify-between gap-4">
-          <div v-if="activeTab === 'errors'" class="flex flex-1 flex-wrap items-end gap-4">
-            <div class="w-full sm:w-auto sm:min-w-[220px]">
-              <label class="input-label">{{ t('usage.errors.keyName') }}</label>
-              <Select v-model="errorFilter.api_key_id" :options="errorKeyOptions" @change="applyErrorFilters" />
-            </div>
-            <div class="w-full sm:w-auto sm:min-w-[220px]">
-              <label class="input-label">{{ t('usage.errors.model') }}</label>
-              <Select
-                v-model="errorFilter.model"
-                :options="errorModelOptions"
-                searchable
-                creatable
-                clearable
-                :placeholder="t('usage.errors.modelPlaceholder')"
-                @change="applyErrorFilters"
-              />
-            </div>
-            <div class="w-full sm:w-auto sm:min-w-[200px]">
-              <label class="input-label">{{ t('usage.errors.category') }}</label>
-              <Select v-model="errorFilter.category" :options="errorCategoryOptions" @change="applyErrorFilters" />
-            </div>
-            <div class="w-full sm:w-auto sm:min-w-[180px]">
-              <label class="input-label">{{ t('usage.errors.status') }}</label>
-              <Select v-model="errorFilter.status_code" :options="errorStatusOptions" @change="applyErrorFilters" />
-            </div>
-          </div>
-          <div v-else class="flex flex-1 flex-wrap items-end gap-4">
-            <div class="w-full sm:w-auto sm:min-w-[220px]">
-              <label class="input-label">{{ t('usage.apiKeyFilter') }}</label>
-              <Select v-model="filters.api_key_id" :options="apiKeyOptions" @change="applyFilters" />
-            </div>
-            <div class="w-full sm:w-auto sm:min-w-[220px]">
-              <label class="input-label">{{ t('usage.model') }}</label>
-              <Select v-model="filters.model" :options="modelOptions" searchable @change="applyFilters" />
-            </div>
-            <div class="w-full sm:w-auto sm:min-w-[200px]">
-              <label class="input-label">{{ t('admin.usage.group') }}</label>
-              <Select v-model="filters.group_id" :options="groupOptions" searchable @change="applyFilters" />
-            </div>
-            <div class="w-full sm:w-auto sm:min-w-[180px]">
-              <label class="input-label">{{ t('usage.type') }}</label>
-              <Select v-model="filters.request_type" :options="requestTypeOptions" @change="applyFilters" />
-            </div>
-            <div class="w-full sm:w-auto sm:min-w-[180px]">
-              <label class="input-label">{{ t('usage.compactionFilter') }}</label>
-              <Select v-model="filters.native_compaction_v2" :options="compactionOptions" @change="applyFilters" />
-            </div>
-            <div v-if="subscriptionFeatureEnabled" class="w-full sm:w-auto sm:min-w-[200px]">
-              <label class="input-label">{{ t('admin.usage.billingType') }}</label>
-              <Select v-model="filters.billing_type" :options="billingTypeOptions" @change="applyFilters" />
-            </div>
-            <div class="w-full sm:w-auto sm:min-w-[200px]">
-              <label class="input-label">{{ t('admin.usage.billingMode') }}</label>
-              <Select v-model="filters.billing_mode" :options="billingModeOptions" @change="applyFilters" />
-            </div>
+            <span class="rounded-full border border-gray-200 bg-white px-2.5 py-0.5 font-mono text-[11px] tabular-nums text-gray-500 dark:border-white/10 dark:bg-white/[0.04] dark:text-zinc-400">
+              {{ activeTab === 'errors' ? errorTotal : pagination.total }}
+            </span>
           </div>
 
-          <div class="flex w-full flex-wrap items-center justify-end gap-3 sm:w-auto">
-            <button type="button" @click="refreshData" :disabled="activeTab === 'errors' ? errorLoading : loading" class="btn btn-secondary">
+          <div class="flex flex-wrap items-center gap-2">
+            <!-- Feed vs Table Mode Toggle -->
+            <div
+              v-if="activeTab === 'usage'"
+              class="inline-flex items-center rounded-full border border-gray-200 bg-white p-0.5 text-[11px] dark:border-white/10 dark:bg-white/[0.04]"
+            >
+              <button
+                type="button"
+                class="rounded-full px-2.5 py-1 font-medium transition-colors"
+                :class="logViewMode === 'feed' ? 'bg-gray-900 text-white dark:bg-white/15 dark:text-white' : 'text-gray-500 hover:text-gray-900 dark:text-zinc-400 dark:hover:text-white'"
+                @click="logViewMode = 'feed'"
+              >
+                {{ isEn ? 'Activity Feed' : '流水视图' }}
+              </button>
+              <button
+                type="button"
+                class="rounded-full px-2.5 py-1 font-medium transition-colors"
+                :class="logViewMode === 'table' ? 'bg-gray-900 text-white dark:bg-white/15 dark:text-white' : 'text-gray-500 hover:text-gray-900 dark:text-zinc-400 dark:hover:text-white'"
+                @click="logViewMode = 'table'"
+              >
+                {{ isEn ? 'Full Table' : '完整表格' }}
+              </button>
+            </div>
+
+            <button
+              v-if="activeTab !== 'errors'"
+              type="button"
+              class="btn btn-secondary btn-sm rounded-full px-3 text-xs"
+              :class="showAdvancedFilters || activeAdvancedFilterCount > 0 ? 'border-violet-400/40 text-violet-600 dark:text-violet-300' : ''"
+              @click="showAdvancedFilters = !showAdvancedFilters"
+            >
+              <span>{{ isEn ? 'Filters' : '高级筛选' }}</span>
+              <span
+                v-if="activeAdvancedFilterCount > 0"
+                class="ml-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-violet-500 px-1 font-mono text-[10px] text-white"
+              >
+                {{ activeAdvancedFilterCount }}
+              </span>
+            </button>
+            <button
+              type="button"
+              @click="refreshData"
+              :disabled="activeTab === 'errors' ? errorLoading : loading"
+              class="btn btn-secondary btn-sm rounded-full px-3 text-xs"
+            >
               {{ t('common.refresh') }}
             </button>
-            <button type="button" @click="resetFilters" class="btn btn-secondary">
+            <button
+              type="button"
+              @click="resetFilters"
+              class="btn btn-secondary btn-sm rounded-full px-3 text-xs"
+            >
               {{ t('common.reset') }}
             </button>
-            <div class="relative" ref="columnDropdownRef">
+            <div v-show="activeTab === 'errors' || logViewMode === 'table'" class="relative" ref="columnDropdownRef">
               <button
                 type="button"
                 data-testid="usage-column-settings"
                 @click="showColumnDropdown = !showColumnDropdown"
-                class="btn btn-secondary px-2 md:px-3"
+                class="btn btn-secondary btn-sm rounded-full px-3 text-xs"
                 :title="t('admin.users.columnSettings')"
               >
-                <Icon name="grid" size="sm" />
-                <span class="hidden md:inline">{{ t('admin.users.columnSettings') }}</span>
+                <Icon name="grid" size="xs" />
+                <span class="ml-1 hidden md:inline">{{ t('admin.users.columnSettings') }}</span>
               </button>
               <div
                 v-if="showColumnDropdown"
-                class="absolute right-0 top-full z-50 mt-1 max-h-80 w-48 overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg dark:border-dark-600 dark:bg-dark-800"
+                class="dropdown right-0 top-full z-50 mt-1 max-h-80 w-48 overflow-y-auto py-1"
               >
                 <button
                   v-for="col in currentToggleableColumns"
@@ -158,73 +160,137 @@
                   type="button"
                   :data-testid="`usage-column-toggle-${col.key}`"
                   @click="toggleCurrentColumn(col.key)"
-                  class="flex w-full items-center justify-between px-4 py-2 text-left text-sm text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-dark-700"
+                  class="dropdown-item w-full justify-between text-left"
                 >
                   <span>{{ col.label }}</span>
-                  <Icon v-if="isCurrentColumnVisible(col.key)" name="check" size="sm" class="text-primary-500" />
+                  <Icon v-if="isCurrentColumnVisible(col.key)" name="check" size="sm" class="text-violet-400" />
                 </button>
               </div>
             </div>
-            <button v-if="activeTab !== 'errors'" type="button" @click="exportToCSV" :disabled="exporting" class="btn btn-primary">
-              {{ exporting ? t('usage.exporting') : t('usage.exportCsv') }}
-            </button>
           </div>
         </div>
-      </div>
 
-      <div v-if="errorViewEnabled" class="flex gap-2 border-b border-gray-200 dark:border-dark-700">
-        <button class="tab" :class="{ 'tab-active': activeTab === 'usage' }" @click="activeTab = 'usage'">
-          {{ t('usage.tabs.usage') }}
-        </button>
-        <button class="tab" :class="{ 'tab-active': activeTab === 'errors' }" @click="switchToErrors">
-          {{ t('usage.tabs.errors') }}
-        </button>
-      </div>
+        <!-- Compact Inline Filters -->
+        <div class="space-y-2.5">
+          <div v-if="activeTab === 'errors'" class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+            <Select v-model="errorFilter.api_key_id" :options="errorKeyOptions" :placeholder="t('usage.errors.keyName')" @change="applyErrorFilters" />
+            <Select
+              v-model="errorFilter.model"
+              :options="errorModelOptions"
+              searchable
+              creatable
+              clearable
+              :placeholder="t('usage.errors.modelPlaceholder')"
+              @change="applyErrorFilters"
+            />
+            <Select v-model="errorFilter.category" :options="errorCategoryOptions" :placeholder="t('usage.errors.category')" @change="applyErrorFilters" />
+            <Select v-model="errorFilter.status_code" :options="errorStatusOptions" :placeholder="t('usage.errors.status')" @change="applyErrorFilters" />
+          </div>
 
-      <template v-if="activeTab === 'usage'">
-        <UsageTable
-          :data="usageLogs"
-          :loading="loading"
-          :columns="visibleColumns"
-          :server-side-sort="true"
-          :show-account-billing="false"
-          :show-upstream-endpoint="false"
-          default-sort-key="created_at"
-          default-sort-order="desc"
-          @sort="handleSort"
-          @ipGeoBatchFailed="handleIpGeoBatchFailed"
-        />
+          <div v-else class="space-y-2.5">
+            <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              <Select
+                v-model="filters.api_key_id"
+                :options="apiKeyOptions"
+                :placeholder="t('usage.apiKeyFilter')"
+                @change="applyFilters"
+              />
+              <Select
+                v-model="filters.model"
+                :options="modelOptions"
+                searchable
+                :placeholder="t('usage.model')"
+                @change="applyFilters"
+              />
+              <Select
+                v-model="filters.group_id"
+                :options="groupOptions"
+                searchable
+                :placeholder="t('admin.usage.group')"
+                @change="applyFilters"
+              />
+            </div>
 
-        <Pagination
-          v-if="pagination.total > 0"
-          :page="pagination.page"
-          :total="pagination.total"
-          :page-size="pagination.page_size"
-          @update:page="handlePageChange"
-          @update:pageSize="handlePageSizeChange"
-        />
-      </template>
+            <div
+              v-show="showAdvancedFilters"
+              class="grid grid-cols-1 gap-2.5 rounded-2xl border border-gray-200/80 bg-white/70 p-3.5 dark:border-white/[0.07] dark:bg-white/[0.02] sm:grid-cols-2 lg:grid-cols-4"
+            >
+              <div>
+                <label class="input-label text-[11px]">{{ t('usage.type') }}</label>
+                <Select v-model="filters.request_type" :options="requestTypeOptions" @change="applyFilters" />
+              </div>
+              <div>
+                <label class="input-label text-[11px]">{{ t('usage.compactionFilter') }}</label>
+                <Select v-model="filters.native_compaction_v2" :options="compactionOptions" @change="applyFilters" />
+              </div>
+              <div v-if="subscriptionFeatureEnabled">
+                <label class="input-label text-[11px]">{{ t('admin.usage.billingType') }}</label>
+                <Select v-model="filters.billing_type" :options="billingTypeOptions" @change="applyFilters" />
+              </div>
+              <div>
+                <label class="input-label text-[11px]">{{ t('admin.usage.billingMode') }}</label>
+                <Select v-model="filters.billing_mode" :options="billingModeOptions" @change="applyFilters" />
+              </div>
+            </div>
+          </div>
+        </div>
 
-      <UserErrorRequestsTable
-        v-else-if="errorViewEnabled"
-        :rows="errorRows"
-        :total="errorTotal"
-        :loading="errorLoading"
-        :page="errorPage"
-        :page-size="errorPageSize"
-        :visible-column-keys="errVisibleColumnKeys"
-        @sort="onErrorSort"
-        @update:page="onErrorPage"
-        @update:pageSize="onErrorPageSize"
-        @ipGeoBatchFailed="handleIpGeoBatchFailed"
-      />
+        <!-- Activity Feed (Default) + Optional Full Table -->
+        <div>
+          <template v-if="activeTab === 'usage'">
+            <UserUsageActivityFeed
+              v-if="logViewMode === 'feed'"
+              :logs="usageLogs"
+              :loading="loading"
+            />
+            <div v-show="logViewMode === 'table'">
+              <UsageTable
+                :data="usageLogs"
+                :loading="loading"
+                :columns="visibleColumns"
+                :server-side-sort="true"
+                :show-account-billing="false"
+                :show-upstream-endpoint="false"
+                default-sort-key="created_at"
+                default-sort-order="desc"
+                @sort="handleSort"
+                @ipGeoBatchFailed="handleIpGeoBatchFailed"
+              />
+            </div>
+
+            <div v-if="pagination.total > 0" class="mt-4">
+              <Pagination
+                :page="pagination.page"
+                :total="pagination.total"
+                :page-size="pagination.page_size"
+                @update:page="handlePageChange"
+                @update:pageSize="handlePageSizeChange"
+              />
+            </div>
+          </template>
+
+          <UserErrorRequestsTable
+            v-else-if="errorViewEnabled"
+            :rows="errorRows"
+            :total="errorTotal"
+            :loading="errorLoading"
+            :page="errorPage"
+            :page-size="errorPageSize"
+            :visible-column-keys="errVisibleColumnKeys"
+            @sort="onErrorSort"
+            @update:page="onErrorPage"
+            @update:pageSize="onErrorPageSize"
+            @ipGeoBatchFailed="handleIpGeoBatchFailed"
+          />
+        </div>
+      </section>
     </div>
   </AppLayout>
-
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { useUserUiVersion } from '@/composables/useUserUiVersion'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { FeatureFlags, resolveFeatureFlag } from '@/utils/featureFlags'
@@ -233,12 +299,10 @@ import AppLayout from '@/components/layout/AppLayout.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
-import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'
+import UserUsageStatsCards from '@/components/user/usage/UserUsageStatsCards.vue'
+import UserUsageAnalyticsGrid from '@/components/user/usage/UserUsageAnalyticsGrid.vue'
+import UserUsageActivityFeed from '@/components/user/usage/UserUsageActivityFeed.vue'
 import UsageTable from '@/components/admin/usage/UsageTable.vue'
-import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'
-import GroupDistributionChart from '@/components/charts/GroupDistributionChart.vue'
-import EndpointDistributionChart from '@/components/charts/EndpointDistributionChart.vue'
-import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
 import Icon from '@/components/icons/Icon.vue'
 import UserErrorRequestsTable from '@/components/user/UserErrorRequestsTable.vue'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
@@ -260,11 +324,17 @@ import type {
 import type { Column } from '@/components/common/types'
 import { COMMON_ERROR_STATUS_CODES } from '@/utils/errorBadges'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const { isNextUi } = useUserUiVersion()
+const isEn = computed(() => String(locale?.value || '').toLowerCase().startsWith('en'))
 const appStore = useAppStore()
+const showAdvancedFilters = ref(false)
+const logViewMode = ref<'feed' | 'table'>(isNextUi.value ? 'feed' : 'table')
+watch(isNextUi, (next) => {
+  logViewMode.value = next ? 'feed' : 'table'
+})
 
 type DistributionMetric = 'tokens' | 'actual_cost'
-type EndpointSource = 'inbound' | 'upstream' | 'path'
 
 const usageStats = ref<UsageStatsResponse | null>(null)
 const usageLogs = ref<UsageLog[]>([])
@@ -272,8 +342,6 @@ const trendData = ref<TrendDataPoint[]>([])
 const requestedModelStats = ref<ModelStat[]>([])
 const groupStats = ref<GroupStat[]>([])
 const inboundEndpointStats = ref<EndpointStat[]>([])
-const upstreamEndpointStats = ref<EndpointStat[]>([])
-const endpointPathStats = ref<EndpointStat[]>([])
 
 const loading = ref(false)
 const chartsLoading = ref(false)
@@ -357,10 +425,26 @@ const startDate = ref(defaultRange.start)
 const endDate = ref(defaultRange.end)
 const granularity = ref<'day' | 'hour'>(getGranularityForRange(startDate.value, endDate.value))
 
-const modelDistributionMetric = ref<DistributionMetric>('tokens')
-const groupDistributionMetric = ref<DistributionMetric>('tokens')
-const endpointDistributionMetric = ref<DistributionMetric>('tokens')
-const endpointDistributionSource = ref<EndpointSource>('inbound')
+const modelDistributionMetric = ref<DistributionMetric>('actual_cost')
+
+const activeAdvancedFilterCount = computed(() => {
+  let count = 0
+  if (filters.value.request_type) count++
+  if (filters.value.native_compaction_v2 != null) count++
+  if (filters.value.billing_type) count++
+  if (filters.value.billing_mode) count++
+  return count
+})
+
+const quickFilterByModel = (model: string) => {
+  filters.value.model = filters.value.model === model ? undefined : model
+  applyFilters()
+}
+
+const quickFilterByGroup = (groupId: number) => {
+  filters.value.group_id = filters.value.group_id === groupId ? undefined : groupId
+  applyFilters()
+}
 const activeTab = ref<'usage' | 'errors'>('usage')
 const errorViewEnabled = computed(() => appStore.cachedPublicSettings?.allow_user_view_error_requests ?? false)
 
@@ -480,14 +564,10 @@ const loadStats = async () => {
     if (seq !== statsReqSeq) return
     usageStats.value = stats
     inboundEndpointStats.value = stats.endpoints || []
-    upstreamEndpointStats.value = []
-    endpointPathStats.value = []
   } catch (error) {
     if (seq !== statsReqSeq) return
     console.error('Failed to load usage stats:', error)
     inboundEndpointStats.value = []
-    upstreamEndpointStats.value = []
-    endpointPathStats.value = []
   } finally {
     if (seq === statsReqSeq) endpointStatsLoading.value = false
   }
@@ -946,9 +1026,5 @@ onUnmounted(() => {
   ++errorReqSeq
   abortController?.abort()
   document.removeEventListener('click', handleColumnClickOutside)
-})
-
-watch(endpointDistributionSource, () => {
-  // Endpoint source switching is handled by the chart component using already loaded stats.
 })
 </script>

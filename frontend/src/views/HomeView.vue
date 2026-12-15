@@ -16,17 +16,23 @@
   <div
     v-else-if="compactHomeEnabled"
     data-testid="compact-home"
-    class="flex min-h-screen flex-col bg-gray-50 text-gray-900 dark:bg-dark-950 dark:text-white"
+    class="relative flex min-h-screen flex-col overflow-hidden bg-gray-50 text-gray-900 dark:bg-[#131620] dark:text-white"
   >
-    <header class="border-b border-gray-200 px-4 py-4 sm:px-6 dark:border-dark-800">
-      <nav class="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 sm:gap-4">
+    <div
+      aria-hidden="true"
+      class="pointer-events-none absolute left-1/2 top-0 h-[420px] w-[760px] -translate-x-1/2 rounded-full opacity-0 blur-3xl dark:opacity-100"
+      style="background: radial-gradient(circle, rgba(139, 92, 246, 0.2), rgba(56, 189, 248, 0.08) 55%, transparent 75%)"
+    ></div>
+
+    <header class="relative z-20 border-b border-gray-200/80 bg-white/80 px-4 py-4 backdrop-blur-md sm:px-6 dark:border-white/[0.08] dark:bg-[#131620]/75">
+      <nav class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 sm:gap-4">
         <div class="flex min-w-0 flex-1 items-center gap-3">
           <img
-            :src="siteLogo || '/logo.svg'"
+            :src="siteLogo || BRAND_MEDIA.brandMark"
             alt="Logo"
-            class="h-9 w-9 shrink-0 rounded-lg object-contain"
+            class="h-9 w-9 shrink-0 rounded-xl object-contain"
           />
-          <span class="min-w-0 truncate text-base font-semibold">{{ siteName }}</span>
+          <span class="min-w-0 truncate text-base font-semibold tracking-tight">{{ siteName }}</span>
         </div>
         <div class="flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2">
           <LocaleSwitcher />
@@ -35,7 +41,7 @@
             :href="docUrl"
             target="_blank"
             rel="noopener noreferrer"
-            class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 dark:text-dark-400 dark:hover:bg-dark-800"
+            class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-gray-500 transition-colors hover:bg-gray-100 dark:text-slate-400 dark:hover:bg-white/[0.06] dark:hover:text-white"
             :title="t('home.viewDocs')"
           >
             <Icon name="book" size="md" />
@@ -43,15 +49,15 @@
           <router-link
             v-if="showModelPlazaEntry"
             to="/model-plaza"
-            class="flex h-10 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-gray-500 hover:bg-gray-100 hover:text-gray-700 dark:text-dark-400 dark:hover:bg-dark-800 dark:hover:text-white"
+            class="flex h-10 shrink-0 items-center gap-1.5 rounded-xl px-3 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:text-slate-300 dark:hover:bg-white/[0.06] dark:hover:text-white"
             :title="t('nav.modelPlaza')"
           >
             <Icon name="grid" size="md" />
             <span class="hidden sm:inline">{{ t('nav.modelPlaza') }}</span>
           </router-link>
-          <router-link to="/status" class="flex h-10 shrink-0 items-center rounded-lg px-2.5 text-sm text-gray-500 hover:bg-gray-100 dark:text-dark-400 dark:hover:bg-dark-800">{{ t('nav.channelStatus') }}</router-link>
+          <router-link to="/status" class="flex h-10 shrink-0 items-center rounded-xl px-3 text-sm text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:text-slate-300 dark:hover:bg-white/[0.06] dark:hover:text-white">{{ t('nav.channelStatus') }}</router-link>
           <button
-            class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 dark:text-dark-400 dark:hover:bg-dark-800"
+            class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-gray-500 transition-colors hover:bg-gray-100 dark:text-slate-400 dark:hover:bg-white/[0.06] dark:hover:text-white"
             :title="isDark ? t('home.switchToLight') : t('home.switchToDark')"
             @click="toggleTheme"
           >
@@ -60,7 +66,7 @@
           </button>
           <router-link
             :to="isAuthenticated ? dashboardPath : '/login'"
-            class="inline-flex min-h-10 shrink-0 items-center justify-center rounded-lg bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-gray-800 dark:bg-white dark:text-gray-900 dark:hover:bg-gray-200"
+            class="inline-flex min-h-10 shrink-0 items-center justify-center rounded-full bg-gray-900 px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-gray-800 dark:bg-white dark:text-[#07080c] dark:hover:bg-slate-200"
           >
             {{ isAuthenticated ? t('home.dashboard') : t('home.login') }}
           </router-link>
@@ -68,25 +74,28 @@
       </nav>
     </header>
 
-    <main class="flex min-w-0 flex-1 items-center justify-center px-4 py-16 sm:px-6">
+    <main class="relative z-10 flex min-w-0 flex-1 items-center justify-center px-4 py-16 sm:px-6">
       <div class="min-w-0 max-w-2xl text-center">
-        <img
-          :src="siteLogo || '/logo.svg'"
-          alt="Logo"
-          class="mx-auto mb-6 h-20 w-20 rounded-2xl object-contain"
-        />
-        <h1 class="[overflow-wrap:anywhere] text-3xl font-bold md:text-4xl">{{ siteName }}</h1>
-        <p class="mt-4 whitespace-pre-wrap [overflow-wrap:anywhere] text-base text-gray-600 dark:text-dark-300">{{ siteSubtitle }}</p>
+        <div class="mx-auto mb-7 flex h-20 w-20 items-center justify-center rounded-3xl border border-gray-200/80 bg-white p-3 shadow-lg dark:border-white/[0.1] dark:bg-white/[0.04]">
+          <img
+            :src="siteLogo || BRAND_MEDIA.brandMark"
+            alt="Logo"
+            class="h-full w-full object-contain"
+          />
+        </div>
+        <h1 class="[overflow-wrap:anywhere] text-4xl font-bold tracking-tight md:text-5xl">{{ siteName }}</h1>
+        <p class="mt-4 whitespace-pre-wrap [overflow-wrap:anywhere] text-base leading-relaxed text-gray-600 dark:text-slate-400">{{ siteSubtitle }}</p>
         <router-link
           :to="isAuthenticated ? dashboardPath : '/login'"
-          class="mt-8 inline-flex min-h-10 items-center justify-center rounded-lg bg-primary-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-primary-700"
+          class="mt-8 inline-flex min-h-11 items-center justify-center gap-2 rounded-full bg-gray-900 px-7 py-3 text-sm font-semibold text-white transition-colors hover:bg-gray-800 dark:bg-white dark:text-[#07080c] dark:hover:bg-slate-200"
         >
-          {{ isAuthenticated ? t('home.goToDashboard') : t('home.login') }}
+          <span>{{ isAuthenticated ? t('home.goToDashboard') : t('home.login') }}</span>
+          <Icon name="arrowRight" size="sm" />
         </router-link>
       </div>
     </main>
 
-    <footer class="min-w-0 border-t border-gray-200 px-4 py-5 text-center text-sm text-gray-500 [overflow-wrap:anywhere] sm:px-6 dark:border-dark-800 dark:text-dark-400">
+    <footer class="relative z-10 min-w-0 border-t border-gray-200/80 px-4 py-5 text-center text-sm text-gray-500 [overflow-wrap:anywhere] sm:px-6 dark:border-white/[0.08] dark:text-slate-500">
       &copy; {{ currentYear }} {{ siteName }}
     </footer>
   </div>
@@ -94,41 +103,49 @@
   <!-- Default Home Page -->
   <div
     v-else
-    class="relative flex min-h-screen flex-col overflow-hidden bg-gradient-to-br from-gray-50 via-primary-50/30 to-gray-100 dark:from-dark-950 dark:via-dark-900 dark:to-dark-950"
+    class="relative flex min-h-screen flex-col overflow-hidden bg-gray-50 text-gray-900 dark:bg-[#131620] dark:text-white"
   >
-    <!-- Background Decorations -->
-    <div class="pointer-events-none absolute inset-0 overflow-hidden">
+    <!-- Ambient Gallery Backdrop -->
+    <div class="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
+      <img
+        :src="BRAND_MEDIA.dashboardHeroBackdrop"
+        alt=""
+        class="h-[640px] w-full object-cover opacity-0 transition-opacity duration-700 dark:opacity-30"
+      />
+      <div class="absolute inset-0 hidden bg-gradient-to-b from-[#131620]/25 via-[#131620]/75 to-[#131620] dark:block"></div>
       <div
-        class="absolute -right-40 -top-40 h-96 w-96 rounded-full bg-primary-400/20 blur-3xl"
+        class="absolute -right-32 -top-36 h-[460px] w-[460px] rounded-full blur-3xl"
+        style="background: radial-gradient(circle, rgba(139, 92, 246, 0.22), transparent 70%)"
       ></div>
       <div
-        class="absolute -bottom-40 -left-40 h-96 w-96 rounded-full bg-primary-500/15 blur-3xl"
-      ></div>
-      <div
-        class="absolute left-1/3 top-1/4 h-72 w-72 rounded-full bg-primary-300/10 blur-3xl"
-      ></div>
-      <div
-        class="absolute bottom-1/4 right-1/4 h-64 w-64 rounded-full bg-primary-400/10 blur-3xl"
-      ></div>
-      <div
-        class="absolute inset-0 bg-[linear-gradient(rgba(20,184,166,0.03)_1px,transparent_1px),linear-gradient(90deg,rgba(20,184,166,0.03)_1px,transparent_1px)] bg-[size:64px_64px]"
+        class="absolute -left-32 top-1/3 h-[420px] w-[420px] rounded-full blur-3xl"
+        style="background: radial-gradient(circle, rgba(56, 189, 248, 0.14), transparent 70%)"
       ></div>
     </div>
 
-    <!-- Header -->
-    <header class="relative z-20 px-6 py-4">
-      <nav class="mx-auto flex max-w-6xl items-center justify-between">
+    <!-- Floating Glass Header -->
+    <header class="relative z-20 px-4 py-4 sm:px-6">
+      <nav class="mx-auto flex max-w-6xl items-center justify-between rounded-full border border-gray-200/80 bg-white/80 px-4 py-2.5 shadow-sm backdrop-blur-xl dark:border-white/[0.09] dark:bg-[#1a1f2d]/80">
         <!-- Logo -->
-        <div class="flex items-center">
-          <div class="h-10 w-10 overflow-hidden rounded-xl shadow-md">
-            <img :src="siteLogo || '/logo.svg'" alt="Logo" class="h-full w-full object-contain" />
+        <div class="flex items-center gap-2.5">
+          <div class="flex h-9 w-9 items-center justify-center overflow-hidden rounded-xl border border-gray-200/80 bg-white p-1 dark:border-white/[0.1] dark:bg-white/[0.05]">
+            <img :src="siteLogo || BRAND_MEDIA.brandMark" alt="Logo" class="h-full w-full object-contain" />
           </div>
+          <span class="hidden text-sm font-semibold tracking-tight text-gray-900 dark:text-white sm:inline">{{ siteName }}</span>
         </div>
 
         <!-- Nav Actions -->
-        <div class="flex items-center gap-3">
-          <!-- Language Switcher -->
-          <LocaleSwitcher />
+        <div class="flex items-center gap-1.5 sm:gap-2">
+          <!-- Model Plaza Link -->
+          <router-link
+            v-if="showModelPlazaEntry"
+            to="/model-plaza"
+            class="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:text-slate-300 dark:hover:bg-white/[0.07] dark:hover:text-white"
+            :title="t('nav.modelPlaza')"
+          >
+            <Icon name="grid" size="sm" />
+            <span class="hidden sm:inline">{{ t('nav.modelPlaza') }}</span>
+          </router-link>
 
           <!-- Doc Link -->
           <a
@@ -136,47 +153,55 @@
             :href="docUrl"
             target="_blank"
             rel="noopener noreferrer"
-            class="rounded-lg p-2 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:text-dark-400 dark:hover:bg-dark-800 dark:hover:text-white"
+            class="rounded-full p-2 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-800 dark:text-slate-400 dark:hover:bg-white/[0.07] dark:hover:text-white"
             :title="t('home.viewDocs')"
           >
-            <Icon name="book" size="md" />
+            <Icon name="book" size="sm" />
           </a>
 
-          <!-- Model Plaza Link -->
-          <router-link
-            v-if="showModelPlazaEntry"
-            to="/model-plaza"
-            class="inline-flex items-center gap-1.5 rounded-lg p-2 text-sm text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:text-dark-400 dark:hover:bg-dark-800 dark:hover:text-white"
-            :title="t('nav.modelPlaza')"
+          <!-- Language Switcher -->
+          <LocaleSwitcher />
+
+          <!-- UI Version Toggle (Classic <-> Next) -->
+          <button
+            type="button"
+            data-test="home-ui-version-toggle"
+            @click="handleToggleUiVersion"
+            class="hidden items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors sm:inline-flex"
+            :class="
+              isNextUi
+                ? 'border-gray-200 bg-white/80 text-gray-700 hover:bg-gray-100 dark:border-white/[0.12] dark:bg-white/[0.06] dark:text-[#d5dce8] dark:hover:bg-white/[0.12] dark:hover:text-white'
+                : 'border-violet-500/30 bg-violet-50 text-violet-700 hover:bg-violet-100 dark:border-violet-400/35 dark:bg-violet-500/15 dark:text-violet-200 dark:hover:bg-violet-500/25'
+            "
           >
-            <Icon name="grid" size="md" />
-            <span class="hidden sm:inline">{{ t('nav.modelPlaza') }}</span>
-          </router-link>
+            <span v-if="!isNextUi" class="h-1.5 w-1.5 rounded-full bg-violet-500 dark:bg-violet-300" />
+            <span>{{ isNextUi ? (isEnLocale ? 'Classic UI' : '切回旧版') : (isEnLocale ? 'Try New UI' : '体验新版') }}</span>
+          </button>
 
           <!-- Theme Toggle -->
           <button
             @click="toggleTheme"
-            class="rounded-lg p-2 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:text-dark-400 dark:hover:bg-dark-800 dark:hover:text-white"
+            class="rounded-full p-2 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-800 dark:text-slate-400 dark:hover:bg-white/[0.07] dark:hover:text-white"
             :title="isDark ? t('home.switchToLight') : t('home.switchToDark')"
           >
-            <Icon v-if="isDark" name="sun" size="md" />
-            <Icon v-else name="moon" size="md" />
+            <Icon v-if="isDark" name="sun" size="sm" />
+            <Icon v-else name="moon" size="sm" />
           </button>
 
           <!-- Login / Dashboard Button -->
           <router-link
             v-if="isAuthenticated"
             :to="dashboardPath"
-            class="inline-flex items-center gap-1.5 rounded-full bg-gray-900 py-1 pl-1 pr-2.5 transition-colors hover:bg-gray-800 dark:bg-gray-800 dark:hover:bg-gray-700"
+            class="inline-flex items-center gap-1.5 rounded-full bg-gray-900 py-1.5 pl-1.5 pr-3.5 text-xs font-semibold text-white transition-colors hover:bg-gray-800 dark:bg-white dark:text-[#07080c] dark:hover:bg-slate-200"
           >
             <span
-              class="flex h-5 w-5 items-center justify-center rounded-full bg-gradient-to-br from-primary-400 to-primary-600 text-[10px] font-semibold text-white"
+              class="flex h-5 w-5 items-center justify-center rounded-full bg-gradient-to-br from-violet-500 to-sky-500 text-[10px] font-semibold text-white"
             >
               {{ userInitial }}
             </span>
-            <span class="text-xs font-medium text-white">{{ t('home.dashboard') }}</span>
+            <span>{{ t('home.dashboard') }}</span>
             <svg
-              class="h-3 w-3 text-gray-400"
+              class="h-3 w-3 opacity-70"
               fill="none"
               viewBox="0 0 24 24"
               stroke="currentColor"
@@ -192,7 +217,7 @@
           <router-link
             v-else
             to="/login"
-            class="inline-flex items-center rounded-full bg-gray-900 px-3 py-1 text-xs font-medium text-white transition-colors hover:bg-gray-800 dark:bg-gray-800 dark:hover:bg-gray-700"
+            class="inline-flex items-center rounded-full bg-gray-900 px-4 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-gray-800 dark:bg-white dark:text-[#07080c] dark:hover:bg-slate-200"
           >
             {{ t('home.login') }}
           </router-link>
@@ -201,34 +226,70 @@
     </header>
 
     <!-- Main Content -->
-    <main class="relative z-10 flex-1 px-6 py-16">
+    <main class="relative z-10 flex-1 px-6 pb-20 pt-12 sm:pt-16">
       <div class="mx-auto max-w-6xl">
-        <!-- Hero Section - Left/Right Layout -->
-        <div class="mb-12 flex flex-col items-center justify-between gap-12 lg:flex-row lg:gap-16">
-          <!-- Left: Text Content -->
+        <!-- Hero Section -->
+        <div class="mb-16 flex flex-col items-center justify-between gap-12 lg:flex-row lg:gap-16">
+          <!-- Left: Editorial Copy -->
           <div class="flex-1 text-center lg:text-left">
+            <div class="mb-5 inline-flex items-center gap-2 rounded-full border border-violet-500/25 bg-violet-500/10 px-3.5 py-1 text-xs font-medium text-violet-700 dark:text-violet-300">
+              <span class="h-1.5 w-1.5 rounded-full bg-violet-400"></span>
+              <span>Claude · OpenAI · Gemini · CLI</span>
+            </div>
+
             <h1
-              class="mb-4 text-4xl font-bold text-gray-900 dark:text-white md:text-5xl lg:text-6xl"
+              class="mb-5 text-4xl font-bold tracking-tight text-gray-900 dark:text-white md:text-5xl lg:text-[56px] lg:leading-[1.08]"
             >
               {{ siteName }}
             </h1>
-            <p class="mb-8 text-lg text-gray-600 dark:text-dark-300 md:text-xl">
+            <p class="mx-auto mb-8 max-w-xl text-balance text-base leading-relaxed text-gray-600 dark:text-slate-300 md:text-lg lg:mx-0">
               {{ siteSubtitle }}
             </p>
 
-            <!-- CTA Button -->
-            <div>
+            <!-- CTA Actions -->
+            <div class="flex flex-wrap items-center justify-center gap-3 lg:justify-start">
               <router-link
                 :to="isAuthenticated ? dashboardPath : '/login'"
-                class="btn btn-primary px-8 py-3 text-base shadow-lg shadow-primary-500/30"
+                class="inline-flex items-center gap-2 rounded-full bg-gray-900 px-7 py-3.5 text-sm font-semibold text-white transition-all hover:bg-gray-800 dark:bg-white dark:text-[#07080c] dark:hover:bg-slate-200"
               >
-                {{ isAuthenticated ? t('home.goToDashboard') : t('home.getStarted') }}
-                <Icon name="arrowRight" size="md" class="ml-2" :stroke-width="2" />
+                <span>{{ isAuthenticated ? t('home.goToDashboard') : t('home.getStarted') }}</span>
+                <Icon name="arrowRight" size="sm" :stroke-width="2" />
               </router-link>
+
+              <router-link
+                v-if="showModelPlazaEntry"
+                to="/model-plaza"
+                class="inline-flex items-center gap-2 rounded-full border border-gray-300 bg-white/80 px-6 py-3.5 text-sm font-medium text-gray-800 backdrop-blur-sm transition-colors hover:bg-gray-100 dark:border-white/[0.14] dark:bg-white/[0.04] dark:text-slate-100 dark:hover:bg-white/[0.09]"
+              >
+                <Icon name="grid" size="sm" />
+                <span>{{ t('nav.modelPlaza') }}</span>
+              </router-link>
+            </div>
+
+            <!-- Subtle Capability Pills -->
+            <div class="mt-9 flex flex-wrap items-center justify-center gap-2.5 lg:justify-start">
+              <div
+                class="inline-flex items-center gap-2 rounded-full border border-gray-200/80 bg-white/80 px-3.5 py-1.5 text-xs font-medium text-gray-700 backdrop-blur-sm dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-slate-300"
+              >
+                <Icon name="swap" size="xs" class="text-violet-500 dark:text-violet-400" />
+                <span>{{ t('home.tags.subscriptionToApi') }}</span>
+              </div>
+              <div
+                class="inline-flex items-center gap-2 rounded-full border border-gray-200/80 bg-white/80 px-3.5 py-1.5 text-xs font-medium text-gray-700 backdrop-blur-sm dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-slate-300"
+              >
+                <Icon name="shield" size="xs" class="text-sky-500 dark:text-sky-400" />
+                <span>{{ t('home.tags.stickySession') }}</span>
+              </div>
+              <div
+                class="inline-flex items-center gap-2 rounded-full border border-gray-200/80 bg-white/80 px-3.5 py-1.5 text-xs font-medium text-gray-700 backdrop-blur-sm dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-slate-300"
+              >
+                <Icon name="chart" size="xs" class="text-emerald-500 dark:text-emerald-400" />
+                <span>{{ t('home.tags.realtimeBilling') }}</span>
+              </div>
             </div>
           </div>
 
-          <!-- Right: Terminal Animation -->
+          <!-- Right: Terminal Stage -->
           <div class="flex flex-1 justify-center lg:justify-end">
             <div class="terminal-container">
               <div class="terminal-window">
@@ -239,7 +300,7 @@
                     <span class="btn-minimize"></span>
                     <span class="btn-maximize"></span>
                   </div>
-                  <span class="terminal-title">terminal</span>
+                  <span class="terminal-title">api-gateway · live</span>
                 </div>
                 <!-- Terminal content -->
                 <div class="terminal-body">
@@ -266,66 +327,38 @@
           </div>
         </div>
 
-        <!-- Feature Tags - Centered -->
-        <div class="mb-12 flex flex-wrap items-center justify-center gap-4 md:gap-6">
-          <div
-            class="inline-flex items-center gap-2.5 rounded-full border border-gray-200/50 bg-white/80 px-5 py-2.5 shadow-sm backdrop-blur-sm dark:border-dark-700/50 dark:bg-dark-800/80"
-          >
-            <Icon name="swap" size="sm" class="text-primary-500" />
-            <span class="text-sm font-medium text-gray-700 dark:text-dark-200">{{
-              t('home.tags.subscriptionToApi')
-            }}</span>
-          </div>
-          <div
-            class="inline-flex items-center gap-2.5 rounded-full border border-gray-200/50 bg-white/80 px-5 py-2.5 shadow-sm backdrop-blur-sm dark:border-dark-700/50 dark:bg-dark-800/80"
-          >
-            <Icon name="shield" size="sm" class="text-primary-500" />
-            <span class="text-sm font-medium text-gray-700 dark:text-dark-200">{{
-              t('home.tags.stickySession')
-            }}</span>
-          </div>
-          <div
-            class="inline-flex items-center gap-2.5 rounded-full border border-gray-200/50 bg-white/80 px-5 py-2.5 shadow-sm backdrop-blur-sm dark:border-dark-700/50 dark:bg-dark-800/80"
-          >
-            <Icon name="chart" size="sm" class="text-primary-500" />
-            <span class="text-sm font-medium text-gray-700 dark:text-dark-200">{{
-              t('home.tags.realtimeBilling')
-            }}</span>
-          </div>
-        </div>
-
-        <!-- Features Grid -->
-        <div class="mb-12 grid gap-6 md:grid-cols-3">
+        <!-- Features Bento Grid -->
+        <div class="mb-20 grid gap-5 md:grid-cols-3">
           <!-- Feature 1: Unified Gateway -->
           <div
-            class="group rounded-2xl border border-gray-200/50 bg-white/60 p-6 backdrop-blur-sm transition-all duration-300 hover:shadow-xl hover:shadow-primary-500/10 dark:border-dark-700/50 dark:bg-dark-800/60"
+            class="group rounded-3xl border border-gray-200/80 bg-white/90 p-7 backdrop-blur-md transition-all duration-300 hover:-translate-y-0.5 hover:border-gray-300 dark:border-white/[0.08] dark:bg-[#1b202e]/85 dark:hover:border-white/[0.16]"
           >
             <div
-              class="mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br from-blue-500 to-blue-600 shadow-lg shadow-blue-500/30 transition-transform group-hover:scale-110"
+              class="mb-5 flex h-11 w-11 items-center justify-center rounded-2xl border border-sky-500/20 bg-sky-500/10 text-sky-600 dark:text-sky-300"
             >
-              <Icon name="server" size="lg" class="text-white" />
+              <Icon name="server" size="md" />
             </div>
-            <h3 class="mb-2 text-lg font-semibold text-gray-900 dark:text-white">
+            <h3 class="mb-2 text-lg font-semibold tracking-tight text-gray-900 dark:text-white">
               {{ t('home.features.unifiedGateway') }}
             </h3>
-            <p class="text-sm leading-relaxed text-gray-600 dark:text-dark-400">
+            <p class="text-sm leading-relaxed text-gray-600 dark:text-slate-400">
               {{ t('home.features.unifiedGatewayDesc') }}
             </p>
           </div>
 
           <!-- Feature 2: Account Pool -->
           <div
-            class="group rounded-2xl border border-gray-200/50 bg-white/60 p-6 backdrop-blur-sm transition-all duration-300 hover:shadow-xl hover:shadow-primary-500/10 dark:border-dark-700/50 dark:bg-dark-800/60"
+            class="group rounded-3xl border border-gray-200/80 bg-white/90 p-7 backdrop-blur-md transition-all duration-300 hover:-translate-y-0.5 hover:border-gray-300 dark:border-white/[0.08] dark:bg-[#1b202e]/85 dark:hover:border-white/[0.16]"
           >
             <div
-              class="mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br from-primary-500 to-primary-600 shadow-lg shadow-primary-500/30 transition-transform group-hover:scale-110"
+              class="mb-5 flex h-11 w-11 items-center justify-center rounded-2xl border border-violet-500/20 bg-violet-500/10 text-violet-600 dark:text-violet-300"
             >
               <svg
-                class="h-6 w-6 text-white"
+                class="h-5 w-5"
                 fill="none"
                 viewBox="0 0 24 24"
                 stroke="currentColor"
-                stroke-width="1.5"
+                stroke-width="1.6"
               >
                 <path
                   stroke-linecap="round"
@@ -334,27 +367,27 @@
                 />
               </svg>
             </div>
-            <h3 class="mb-2 text-lg font-semibold text-gray-900 dark:text-white">
+            <h3 class="mb-2 text-lg font-semibold tracking-tight text-gray-900 dark:text-white">
               {{ t('home.features.multiAccount') }}
             </h3>
-            <p class="text-sm leading-relaxed text-gray-600 dark:text-dark-400">
+            <p class="text-sm leading-relaxed text-gray-600 dark:text-slate-400">
               {{ t('home.features.multiAccountDesc') }}
             </p>
           </div>
 
           <!-- Feature 3: Billing & Quota -->
           <div
-            class="group rounded-2xl border border-gray-200/50 bg-white/60 p-6 backdrop-blur-sm transition-all duration-300 hover:shadow-xl hover:shadow-primary-500/10 dark:border-dark-700/50 dark:bg-dark-800/60"
+            class="group rounded-3xl border border-gray-200/80 bg-white/90 p-7 backdrop-blur-md transition-all duration-300 hover:-translate-y-0.5 hover:border-gray-300 dark:border-white/[0.08] dark:bg-[#1b202e]/85 dark:hover:border-white/[0.16]"
           >
             <div
-              class="mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br from-purple-500 to-purple-600 shadow-lg shadow-purple-500/30 transition-transform group-hover:scale-110"
+              class="mb-5 flex h-11 w-11 items-center justify-center rounded-2xl border border-emerald-500/20 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300"
             >
               <svg
-                class="h-6 w-6 text-white"
+                class="h-5 w-5"
                 fill="none"
                 viewBox="0 0 24 24"
                 stroke="currentColor"
-                stroke-width="1.5"
+                stroke-width="1.6"
               >
                 <path
                   stroke-linecap="round"
@@ -363,10 +396,10 @@
                 />
               </svg>
             </div>
-            <h3 class="mb-2 text-lg font-semibold text-gray-900 dark:text-white">
+            <h3 class="mb-2 text-lg font-semibold tracking-tight text-gray-900 dark:text-white">
               {{ t('home.features.balanceQuota') }}
             </h3>
-            <p class="text-sm leading-relaxed text-gray-600 dark:text-dark-400">
+            <p class="text-sm leading-relaxed text-gray-600 dark:text-slate-400">
               {{ t('home.features.balanceQuotaDesc') }}
             </p>
           </div>
@@ -374,109 +407,84 @@
 
         <!-- Supported Providers -->
         <div class="mb-8 text-center">
-          <h2 class="mb-3 text-2xl font-bold text-gray-900 dark:text-white">
+          <h2 class="mb-2.5 text-2xl font-semibold tracking-tight text-gray-900 dark:text-white sm:text-3xl">
             {{ t('home.providers.title') }}
           </h2>
-          <p class="text-sm text-gray-600 dark:text-dark-400">
+          <p class="text-sm text-gray-600 dark:text-slate-400">
             {{ t('home.providers.description') }}
           </p>
         </div>
 
-        <div class="mb-16 flex flex-wrap items-center justify-center gap-4">
-          <!-- Claude - Supported -->
+        <div class="mb-10 flex flex-wrap items-center justify-center gap-3.5">
+          <!-- Claude -->
           <div
-            class="flex items-center gap-2 rounded-xl border border-primary-200 bg-white/60 px-5 py-3 ring-1 ring-primary-500/20 backdrop-blur-sm dark:border-primary-800 dark:bg-dark-800/60"
+            class="flex items-center gap-2.5 rounded-2xl border border-gray-200/80 bg-white/90 px-5 py-3 backdrop-blur-sm dark:border-white/[0.09] dark:bg-[#1b202e]/90"
           >
-            <div
-              class="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-orange-400 to-orange-500"
-            >
+            <div class="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-orange-400 to-amber-500">
               <span class="text-xs font-bold text-white">C</span>
             </div>
-            <span class="text-sm font-medium text-gray-700 dark:text-dark-200">{{ t('home.providers.claude') }}</span>
-            <span
-              class="rounded bg-primary-100 px-1.5 py-0.5 text-[10px] font-medium text-primary-600 dark:bg-primary-900/30 dark:text-primary-400"
-              >{{ t('home.providers.supported') }}</span
-            >
+            <span class="text-sm font-medium text-gray-800 dark:text-slate-100">{{ t('home.providers.claude') }}</span>
+            <span class="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-300">{{ t('home.providers.supported') }}</span>
           </div>
-          <!-- GPT - Supported -->
+          <!-- GPT -->
           <div
-            class="flex items-center gap-2 rounded-xl border border-primary-200 bg-white/60 px-5 py-3 ring-1 ring-primary-500/20 backdrop-blur-sm dark:border-primary-800 dark:bg-dark-800/60"
+            class="flex items-center gap-2.5 rounded-2xl border border-gray-200/80 bg-white/90 px-5 py-3 backdrop-blur-sm dark:border-white/[0.09] dark:bg-[#1b202e]/90"
           >
-            <div
-              class="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-green-500 to-green-600"
-            >
+            <div class="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600">
               <span class="text-xs font-bold text-white">G</span>
             </div>
-            <span class="text-sm font-medium text-gray-700 dark:text-dark-200">GPT</span>
-            <span
-              class="rounded bg-primary-100 px-1.5 py-0.5 text-[10px] font-medium text-primary-600 dark:bg-primary-900/30 dark:text-primary-400"
-              >{{ t('home.providers.supported') }}</span
-            >
+            <span class="text-sm font-medium text-gray-800 dark:text-slate-100">GPT</span>
+            <span class="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-300">{{ t('home.providers.supported') }}</span>
           </div>
-          <!-- Gemini - Supported -->
+          <!-- Gemini -->
           <div
-            class="flex items-center gap-2 rounded-xl border border-primary-200 bg-white/60 px-5 py-3 ring-1 ring-primary-500/20 backdrop-blur-sm dark:border-primary-800 dark:bg-dark-800/60"
+            class="flex items-center gap-2.5 rounded-2xl border border-gray-200/80 bg-white/90 px-5 py-3 backdrop-blur-sm dark:border-white/[0.09] dark:bg-[#1b202e]/90"
           >
-            <div
-              class="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-blue-500 to-blue-600"
-            >
+            <div class="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-sky-500 to-indigo-600">
               <span class="text-xs font-bold text-white">G</span>
             </div>
-            <span class="text-sm font-medium text-gray-700 dark:text-dark-200">{{ t('home.providers.gemini') }}</span>
-            <span
-              class="rounded bg-primary-100 px-1.5 py-0.5 text-[10px] font-medium text-primary-600 dark:bg-primary-900/30 dark:text-primary-400"
-              >{{ t('home.providers.supported') }}</span
-            >
+            <span class="text-sm font-medium text-gray-800 dark:text-slate-100">{{ t('home.providers.gemini') }}</span>
+            <span class="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-300">{{ t('home.providers.supported') }}</span>
           </div>
-          <!-- Antigravity - Supported -->
+          <!-- Antigravity -->
           <div
-            class="flex items-center gap-2 rounded-xl border border-primary-200 bg-white/60 px-5 py-3 ring-1 ring-primary-500/20 backdrop-blur-sm dark:border-primary-800 dark:bg-dark-800/60"
+            class="flex items-center gap-2.5 rounded-2xl border border-gray-200/80 bg-white/90 px-5 py-3 backdrop-blur-sm dark:border-white/[0.09] dark:bg-[#1b202e]/90"
           >
-            <div
-              class="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-rose-500 to-pink-600"
-            >
+            <div class="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-violet-500 to-fuchsia-600">
               <span class="text-xs font-bold text-white">A</span>
             </div>
-            <span class="text-sm font-medium text-gray-700 dark:text-dark-200">{{ t('home.providers.antigravity') }}</span>
-            <span
-              class="rounded bg-primary-100 px-1.5 py-0.5 text-[10px] font-medium text-primary-600 dark:bg-primary-900/30 dark:text-primary-400"
-              >{{ t('home.providers.supported') }}</span
-            >
+            <span class="text-sm font-medium text-gray-800 dark:text-slate-100">{{ t('home.providers.antigravity') }}</span>
+            <span class="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-300">{{ t('home.providers.supported') }}</span>
           </div>
-          <!-- More - Coming Soon -->
+          <!-- More -->
           <div
-            class="flex items-center gap-2 rounded-xl border border-gray-200/50 bg-white/40 px-5 py-3 opacity-60 backdrop-blur-sm dark:border-dark-700/50 dark:bg-dark-800/40"
+            class="flex items-center gap-2.5 rounded-2xl border border-dashed border-gray-300/80 bg-white/50 px-5 py-3 opacity-75 backdrop-blur-sm dark:border-white/[0.12] dark:bg-white/[0.02]"
           >
-            <div
-              class="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-gray-500 to-gray-600"
-            >
-              <span class="text-xs font-bold text-white">+</span>
+            <div class="flex h-8 w-8 items-center justify-center rounded-xl bg-gray-200 text-gray-600 dark:bg-white/[0.08] dark:text-slate-300">
+              <span class="text-xs font-bold">+</span>
             </div>
-            <span class="text-sm font-medium text-gray-700 dark:text-dark-200">{{ t('home.providers.more') }}</span>
-            <span
-              class="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-gray-500 dark:bg-dark-700 dark:text-dark-400"
-              >{{ t('home.providers.soon') }}</span
-            >
+            <span class="text-sm font-medium text-gray-700 dark:text-slate-300">{{ t('home.providers.more') }}</span>
+            <span class="rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-medium text-gray-500 dark:bg-white/[0.06] dark:text-slate-400">{{ t('home.providers.soon') }}</span>
           </div>
         </div>
       </div>
     </main>
 
     <!-- Footer -->
-    <footer class="relative z-10 border-t border-gray-200/50 px-6 py-8 dark:border-dark-800/50">
+    <footer class="relative z-10 border-t border-gray-200/70 px-6 py-7 dark:border-white/[0.07]">
       <div
-        class="mx-auto flex max-w-6xl flex-col items-center justify-center gap-4 text-center sm:flex-row sm:text-left"
+        class="mx-auto flex max-w-6xl flex-col items-center justify-between gap-4 text-center sm:flex-row sm:text-left"
       >
-        <p class="text-sm text-gray-500 dark:text-dark-400">
+        <p class="text-xs text-gray-500 dark:text-slate-500">
           &copy; {{ currentYear }} {{ siteName }}. {{ t('home.footer.allRightsReserved') }}
         </p>
-        <div class="flex items-center gap-4">
+        <div class="flex items-center gap-5">
           <a
             v-if="docUrl"
             :href="docUrl"
             target="_blank"
             rel="noopener noreferrer"
-            class="text-sm text-gray-500 transition-colors hover:text-gray-700 dark:text-dark-400 dark:hover:text-white"
+            class="text-xs text-gray-500 transition-colors hover:text-gray-800 dark:text-slate-400 dark:hover:text-white"
           >
             {{ t('home.docs') }}
           </a>
@@ -484,7 +492,7 @@
             :href="githubUrl"
             target="_blank"
             rel="noopener noreferrer"
-            class="text-sm text-gray-500 transition-colors hover:text-gray-700 dark:text-dark-400 dark:hover:text-white"
+            class="text-xs text-gray-500 transition-colors hover:text-gray-800 dark:text-slate-400 dark:hover:text-white"
           >
             GitHub
           </a>
@@ -502,8 +510,12 @@ import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { sanitizeUrl } from '@/utils/url'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
+import { BRAND_MEDIA } from '@/config/brandMedia'
+import { useUserUiVersion } from '@/composables/useUserUiVersion'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const { isNextUi, toggleUserUiVersion } = useUserUiVersion()
+const isEnLocale = computed(() => String(locale?.value || '').toLowerCase().startsWith('en'))
 
 const authStore = useAuthStore()
 const appStore = useAppStore()
@@ -556,16 +568,26 @@ function toggleTheme() {
   localStorage.setItem('theme', isDark.value ? 'dark' : 'light')
 }
 
-// Initialize theme
+// Toggle UI version and sync dark mode indicator
+function handleToggleUiVersion() {
+  toggleUserUiVersion()
+  isDark.value = document.documentElement.classList.contains('dark')
+}
+
+// Initialize theme — Next UI defaults to dark gallery; Classic UI honors saved/system preference
 function initTheme() {
   const savedTheme = localStorage.getItem('theme')
-  if (
-    savedTheme === 'dark' ||
-    (!savedTheme && window.matchMedia('(prefers-color-scheme: dark)').matches)
-  ) {
-    isDark.value = true
-    document.documentElement.classList.add('dark')
+  if (isNextUi.value) {
+    const preferDark = savedTheme !== 'light'
+    isDark.value = preferDark
+    document.documentElement.classList.toggle('dark', preferDark)
+    return
   }
+  const preferDark =
+    savedTheme === 'dark' ||
+    (!savedTheme && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+  isDark.value = preferDark
+  document.documentElement.classList.toggle('dark', preferDark)
 }
 
 onMounted(() => {
@@ -590,29 +612,35 @@ onMounted(() => {
 
 /* Terminal Window */
 .terminal-window {
-  width: 420px;
-  background: linear-gradient(145deg, #1e293b 0%, #0f172a 100%);
-  border-radius: 14px;
+  width: 440px;
+  max-width: 100%;
+  background: linear-gradient(160deg, rgba(31, 37, 54, 0.96) 0%, rgba(21, 25, 37, 0.98) 100%);
+  border-radius: 22px;
   box-shadow:
-    0 25px 50px -12px rgba(0, 0, 0, 0.4),
+    0 28px 60px -20px rgba(0, 0, 0, 0.72),
     0 0 0 1px rgba(255, 255, 255, 0.1),
-    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    0 0 48px -12px rgba(139, 92, 246, 0.25),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
   overflow: hidden;
-  transform: perspective(1000px) rotateX(2deg) rotateY(-2deg);
-  transition: transform 0.3s ease;
+  transition: transform 0.3s ease, box-shadow 0.3s ease;
 }
 
 .terminal-window:hover {
-  transform: perspective(1000px) rotateX(0deg) rotateY(0deg) translateY(-4px);
+  transform: translateY(-3px);
+  box-shadow:
+    0 32px 64px -20px rgba(0, 0, 0, 0.8),
+    0 0 0 1px rgba(167, 139, 250, 0.28),
+    0 0 56px -10px rgba(139, 92, 246, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
 
 /* Terminal Header */
 .terminal-header {
   display: flex;
   align-items: center;
-  padding: 12px 16px;
-  background: rgba(30, 41, 59, 0.8);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  padding: 13px 18px;
+  background: rgba(255, 255, 255, 0.03);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
 }
 
 .terminal-buttons {
@@ -737,9 +765,9 @@ onMounted(() => {
 /* Dark mode adjustments */
 :deep(.dark) .terminal-window {
   box-shadow:
-    0 25px 50px -12px rgba(0, 0, 0, 0.6),
-    0 0 0 1px rgba(20, 184, 166, 0.2),
-    0 0 40px rgba(20, 184, 166, 0.1),
+    0 28px 60px -20px rgba(0, 0, 0, 0.78),
+    0 0 0 1px rgba(167, 139, 250, 0.22),
+    0 0 54px -10px rgba(139, 92, 246, 0.28),
     inset 0 1px 0 rgba(255, 255, 255, 0.1);
 }
 </style>

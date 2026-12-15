@@ -6,27 +6,27 @@
         <div class="flex items-center gap-2.5">
           <router-link
             to="/games"
-            class="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-50 dark:border-dark-700 dark:bg-dark-800 dark:text-dark-300 dark:hover:bg-dark-700"
+            class="inline-flex items-center gap-1 rounded-full border border-gray-200/80 bg-white px-3.5 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-50 dark:border-white/[0.1] dark:bg-[#1b202e]/90 dark:text-[#c7cedd] dark:hover:bg-white/[0.08] dark:hover:text-white"
           >
             ← {{ t('rewards.common.backToHub') }}
           </router-link>
-          <h1 class="text-lg font-semibold text-gray-900 dark:text-white">{{ gameTitle }}</h1>
+          <h1 class="text-xl font-semibold tracking-tight text-gray-900 dark:text-white">{{ gameTitle }}</h1>
           <span
             v-if="isNewRecord"
-            class="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800 dark:bg-amber-900/40 dark:text-amber-200"
+            class="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800 dark:border dark:border-amber-400/25 dark:bg-amber-500/15 dark:text-amber-200"
           >
             {{ t('rewards.games.play.newRecordBadge') }}
           </span>
         </div>
 
         <div class="flex flex-wrap items-center gap-2 text-xs">
-          <div class="rounded-xl border border-gray-200 bg-white px-3 py-1.5 dark:border-dark-700 dark:bg-dark-800">
-            <span class="text-gray-500 dark:text-dark-400">{{ t('rewards.games.play.currentScore') }}: </span>
-            <span class="font-mono font-bold text-gray-900 dark:text-white">{{ currentScore }}</span>
+          <div class="rounded-full border border-gray-200/80 bg-white px-3.5 py-1.5 dark:border-white/[0.1] dark:bg-[#1b202e]/90">
+            <span class="text-gray-500 dark:text-[#98a1b5]">{{ t('rewards.games.play.currentScore') }}: </span>
+            <span class="font-mono font-bold tabular-nums text-gray-900 dark:text-white">{{ currentScore }}</span>
           </div>
-          <div class="rounded-xl border border-gray-200 bg-white px-3 py-1.5 dark:border-dark-700 dark:bg-dark-800">
-            <span class="text-gray-500 dark:text-dark-400">{{ t('rewards.games.personalBest') }}: </span>
-            <span class="font-mono font-bold text-primary-600 dark:text-primary-400">{{ personalBest }}</span>
+          <div class="rounded-full border border-gray-200/80 bg-white px-3.5 py-1.5 dark:border-white/[0.1] dark:bg-[#1b202e]/90">
+            <span class="text-gray-500 dark:text-[#98a1b5]">{{ t('rewards.games.personalBest') }}: </span>
+            <span class="font-mono font-bold tabular-nums text-violet-600 dark:text-violet-300">{{ personalBest }}</span>
           </div>
         </div>
       </div>
@@ -34,13 +34,13 @@
       <!-- Daily Bonus Claim Strip -->
       <div
         v-if="minigames?.daily_claim_enabled"
-        class="flex flex-col gap-3 rounded-2xl border border-gray-200/80 bg-white p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between dark:border-dark-700 dark:bg-dark-800/90"
+        class="flex flex-col gap-3 rounded-3xl border border-gray-200/80 bg-white/95 p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between dark:border-white/[0.095] dark:bg-[#1b202e]/90 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
       >
         <div class="space-y-0.5">
           <div class="text-xs font-semibold text-gray-900 dark:text-white">
             {{ t('rewards.games.dailyCheckinCardTitle') }}
           </div>
-          <div class="text-xs text-gray-500 dark:text-dark-400">
+          <div class="text-xs text-gray-500 dark:text-[#98a1b5]">
             {{ t('rewards.games.play.targetScore', { target: targetThreshold }) }}
           </div>
         </div>
@@ -48,14 +48,14 @@
         <div>
           <span
             v-if="minigames.daily_claimed_today"
-            class="inline-flex rounded-xl bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300"
+            class="inline-flex rounded-full bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-700 dark:border dark:border-emerald-400/25 dark:bg-emerald-500/15 dark:text-emerald-200"
           >
             ✓ {{ t('rewards.games.play.dailyClaimedTag') }}
           </span>
           <button
             v-else
             type="button"
-            class="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-45"
+            class="rounded-full bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-45"
             :disabled="!canClaimDaily || claiming"
             @click="captchaOpen = true"
           >
@@ -65,7 +65,7 @@
       </div>
 
       <!-- Game Canvas / Board Surface -->
-      <div class="rounded-2xl border border-gray-200/80 bg-white p-5 shadow-sm dark:border-dark-700 dark:bg-dark-800/90">
+      <div class="rounded-3xl border border-gray-200/80 bg-white/95 p-5 shadow-sm dark:border-white/[0.095] dark:bg-[#1b202e]/90 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
         <TurtleRunGame
           v-if="gameKey === 'turtle_run'"
           @score-update="handleScoreUpdate"

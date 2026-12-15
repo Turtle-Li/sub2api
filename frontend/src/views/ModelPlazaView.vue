@@ -5,15 +5,24 @@
   </AppLayout>
 
   <!-- 独立形态:自带导航条(logo/站名 + 登录/回后台) -->
-  <div v-else class="min-h-screen bg-gray-50 dark:bg-dark-950">
-    <PlazaNavBar />
-    <main class="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
-      <ModelPlazaContent :response="data" :loading="loading" :error="loadFailed" />
-    </main>
+  <div
+    v-else
+    data-ui-shell="user"
+    :data-user-theme="userTheme"
+    class="relative min-h-screen"
+  >
+    <div class="user-shell-ambient pointer-events-none fixed inset-0"></div>
+    <div class="relative z-10">
+      <PlazaNavBar />
+      <main class="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+        <ModelPlazaContent :response="data" :loading="loading" :error="loadFailed" />
+      </main>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import '@/styles/user-shell.css'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
@@ -22,10 +31,12 @@ import ModelPlazaContent from '@/components/modelPlaza/ModelPlazaContent.vue'
 import { getModelPlaza, type ModelPlazaResponse } from '@/api/modelPlaza'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
+import { useUserShellTheme } from '@/composables/useUserShellTheme'
 
 const route = useRoute()
 const appStore = useAppStore()
 const authStore = useAuthStore()
+const { userTheme } = useUserShellTheme()
 const props = defineProps<{ embedded?: boolean }>()
 
 // embedded=1 但未登录(如转发的链接)自动降级为独立形态。

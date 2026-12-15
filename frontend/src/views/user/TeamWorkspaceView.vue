@@ -64,7 +64,7 @@
       <!-- Loading State -->
       <div
         v-if="loadingTeams"
-        class="rounded-xl border border-gray-200 bg-white p-12 text-center text-sm text-gray-400 dark:border-dark-700 dark:bg-dark-800"
+        class="rounded-3xl border border-gray-200/80 bg-white p-12 text-center text-sm text-gray-400 dark:border-white/[0.08] dark:bg-[#1b202e]/90 dark:text-slate-400"
       >
         {{ t('common.loading') }}
       </div>
@@ -72,27 +72,27 @@
       <!-- Friendly Onboarding Empty State -->
       <div
         v-else-if="teams.length === 0"
-        class="relative overflow-hidden rounded-2xl border border-gray-200/90 bg-white p-8 shadow-sm sm:p-12 dark:border-dark-700 dark:bg-dark-800"
+        class="relative overflow-hidden rounded-3xl border border-gray-200/90 bg-white p-8 shadow-sm sm:p-12 dark:border-white/[0.08] dark:bg-[#1b202e]/90"
       >
-        <div class="pointer-events-none absolute -right-24 -top-24 h-64 w-64 rounded-full bg-primary-500/10 blur-3xl dark:bg-primary-500/15" />
-        <div class="pointer-events-none absolute -bottom-24 -left-24 h-64 w-64 rounded-full bg-indigo-500/10 blur-3xl dark:bg-indigo-500/15" />
+        <div class="pointer-events-none absolute -right-24 -top-24 h-72 w-72 rounded-full bg-violet-500/15 blur-3xl dark:bg-violet-500/20" />
+        <div class="pointer-events-none absolute -bottom-24 -left-24 h-72 w-72 rounded-full bg-sky-500/10 blur-3xl dark:bg-sky-500/15" />
 
         <div class="relative mx-auto max-w-3xl text-center">
-          <div class="mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-primary-500 to-indigo-600 text-white shadow-lg shadow-primary-500/20">
+          <div class="mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-violet-500 to-indigo-600 text-white shadow-lg shadow-violet-500/25">
             <svg class="h-8 w-8" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
               <path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
             </svg>
           </div>
 
-          <span class="inline-flex items-center rounded-full bg-primary-50 px-3 py-1 text-xs font-medium text-primary-700 dark:bg-primary-950/50 dark:text-primary-300">
+          <span class="inline-flex items-center rounded-full border border-violet-500/20 bg-violet-500/10 px-3 py-1 text-xs font-medium text-violet-700 dark:text-violet-300">
             {{ t('team.empty.badge') }}
           </span>
-          <h2 class="mt-4 text-balance text-2xl font-semibold tracking-tight text-gray-900 dark:text-white">
+          <h2 class="mt-4 text-balance text-2xl font-semibold tracking-tight text-gray-900 dark:text-white sm:text-3xl">
             {{ t('team.empty.title') }}
           </h2>
           <p
             data-test="empty-workspace-desc"
-            class="mx-auto mt-3 max-w-xl text-balance text-sm leading-6 text-gray-500 dark:text-gray-400"
+            class="mx-auto mt-3 max-w-xl text-balance text-sm leading-6 text-gray-500 dark:text-slate-400"
           >
             {{ t('team.empty.desc') }}
           </p>
@@ -105,7 +105,7 @@
             >
               <button
                 type="button"
-                class="btn px-5 py-2.5"
+                class="btn !rounded-2xl px-5 py-2.5"
                 :class="createTeamButtonClass"
                 :disabled="createTeamDisabled"
                 data-test="empty-create-team-btn"
@@ -117,29 +117,29 @@
                 v-if="showCreatePermissionTooltip"
                 role="tooltip"
                 data-test="empty-create-team-tooltip"
-                class="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 -translate-x-1/2 whitespace-nowrap rounded-lg bg-gray-900 px-2.5 py-1.5 text-xs font-medium text-white opacity-0 shadow-lg transition-opacity duration-150 group-hover/create:opacity-100 group-focus-within/create:opacity-100 dark:bg-dark-600"
+                class="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 -translate-x-1/2 whitespace-nowrap rounded-lg bg-gray-900 px-2.5 py-1.5 text-xs font-medium text-white opacity-0 shadow-lg transition-opacity duration-150 group-hover/create:opacity-100 group-focus-within/create:opacity-100 dark:bg-[#1a1d28]"
               >
                 {{ t('team.empty.createPermissionTooltip') }}
-                <div class="absolute left-1/2 top-full -translate-x-1/2 border-4 border-transparent border-t-gray-900 dark:border-t-dark-600" />
+                <div class="absolute left-1/2 top-full -translate-x-1/2 border-4 border-transparent border-t-gray-900 dark:border-t-[#1a1d28]" />
               </div>
             </div>
             <button
               v-if="subscriptionWritesEnabled"
               type="button"
-              class="btn btn-primary px-5 py-2.5"
+              class="inline-flex items-center justify-center rounded-2xl bg-gray-900 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-gray-800 dark:bg-white dark:text-[#07080c] dark:hover:bg-slate-200"
               data-test="empty-redeem-create-team-btn"
               @click="openRedeemCreateModal()"
             >
               {{ t('team.subscription.redeemCreateBtn') }}
             </button>
-            <RouterLink to="/teams/join" class="btn btn-secondary px-5 py-2.5">
+            <RouterLink to="/teams/join" class="btn btn-secondary !rounded-2xl px-5 py-2.5">
               {{ t('team.empty.joinBtn') }}
             </RouterLink>
           </div>
 
           <div class="mt-10 grid gap-4 text-left sm:grid-cols-3">
-            <div class="rounded-xl border border-gray-100 bg-gray-50/70 p-4 dark:border-dark-700 dark:bg-dark-900/50">
-              <div class="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-100 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400">
+            <div class="rounded-2xl border border-gray-100 bg-gray-50/70 p-4 dark:border-white/[0.07] dark:bg-white/[0.025]">
+              <div class="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-100 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400">
                 <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
                   <path stroke-linecap="round" stroke-linejoin="round" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" />
                 </svg>
@@ -147,13 +147,13 @@
               <h3 class="mt-3 text-sm font-semibold text-gray-900 dark:text-white">
                 {{ t('team.empty.features.walletTitle') }}
               </h3>
-              <p class="mt-1 text-xs leading-5 text-gray-500 dark:text-gray-400">
+              <p class="mt-1 text-xs leading-5 text-gray-500 dark:text-slate-400">
                 {{ t('team.empty.features.walletDesc') }}
               </p>
             </div>
 
-            <div class="rounded-xl border border-gray-100 bg-gray-50/70 p-4 dark:border-dark-700 dark:bg-dark-900/50">
-              <div class="flex h-9 w-9 items-center justify-center rounded-lg bg-primary-100 text-primary-600 dark:bg-primary-950/60 dark:text-primary-400">
+            <div class="rounded-2xl border border-gray-100 bg-gray-50/70 p-4 dark:border-white/[0.07] dark:bg-white/[0.025]">
+              <div class="flex h-9 w-9 items-center justify-center rounded-xl bg-violet-100 text-violet-600 dark:bg-violet-500/15 dark:text-violet-300">
                 <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
                   <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
                 </svg>
@@ -161,13 +161,13 @@
               <h3 class="mt-3 text-sm font-semibold text-gray-900 dark:text-white">
                 {{ t('team.empty.features.groupsTitle') }}
               </h3>
-              <p class="mt-1 text-xs leading-5 text-gray-500 dark:text-gray-400">
+              <p class="mt-1 text-xs leading-5 text-gray-500 dark:text-slate-400">
                 {{ t('team.empty.features.groupsDesc') }}
               </p>
             </div>
 
-            <div class="rounded-xl border border-gray-100 bg-gray-50/70 p-4 dark:border-dark-700 dark:bg-dark-900/50">
-              <div class="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-100 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400">
+            <div class="rounded-2xl border border-gray-100 bg-gray-50/70 p-4 dark:border-white/[0.07] dark:bg-white/[0.025]">
+              <div class="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-100 text-sky-600 dark:bg-sky-500/15 dark:text-sky-300">
                 <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
                   <path stroke-linecap="round" stroke-linejoin="round" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
                 </svg>
@@ -175,13 +175,13 @@
               <h3 class="mt-3 text-sm font-semibold text-gray-900 dark:text-white">
                 {{ t('team.empty.features.reportsTitle') }}
               </h3>
-              <p class="mt-1 text-xs leading-5 text-gray-500 dark:text-gray-400">
+              <p class="mt-1 text-xs leading-5 text-gray-500 dark:text-slate-400">
                 {{ t('team.empty.features.reportsDesc') }}
               </p>
             </div>
           </div>
 
-          <p class="mx-auto mt-6 max-w-xl text-balance text-xs text-gray-400 dark:text-gray-500">
+          <p class="mx-auto mt-6 max-w-xl text-balance text-xs text-gray-400 dark:text-slate-500">
             {{ t('team.empty.helperTip') }}
           </p>
         </div>
@@ -189,7 +189,7 @@
 
       <!-- Active Team Tabs -->
       <template v-else-if="activeTeam">
-        <div class="border-b border-gray-200 dark:border-dark-700">
+        <div class="border-b border-gray-200 dark:border-white/[0.08]">
           <nav class="-mb-px flex flex-wrap gap-1" aria-label="Team Workspace Tabs">
             <button
               v-for="tab in visibleTabs"
@@ -197,8 +197,8 @@
               type="button"
               class="border-b-2 px-4 py-2.5 text-sm font-medium transition"
               :class="activeTab === tab.id
-                ? 'border-primary-600 text-primary-600 dark:border-primary-400 dark:text-primary-400'
-                : 'border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'"
+                ? 'border-gray-900 text-gray-900 dark:border-white dark:text-white'
+                : 'border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700 dark:text-slate-400 dark:hover:border-white/20 dark:hover:text-slate-200'"
               @click="activeTab = tab.id"
             >
               {{ tab.label }}
