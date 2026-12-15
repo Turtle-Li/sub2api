@@ -75,13 +75,25 @@ func TestEnrichCapabilityModelGuideAndDefaultSelection(t *testing.T) {
 	t.Run("seedance naming and differentiated model family guides", func(t *testing.T) {
 		cc := CreativeCapabilityModel{ID: CCVideoModel}
 		ccPortrait := CreativeCapabilityModel{ID: CCVideoPortraitModel}
-		enrichCapabilityModelGuide(MediaStudioVideo, &cc)
-		enrichCapabilityModelGuide(MediaStudioVideo, &ccPortrait)
+		ccFlash := CreativeCapabilityModel{ID: CCVideoFlashModel}
+		cc20 := CreativeCapabilityModel{ID: CCVideo20Model}
+		cc20Fast := CreativeCapabilityModel{ID: CCVideo20FastModel}
+		cc20Mini := CreativeCapabilityModel{ID: CCVideo20MiniModel}
+		for _, m := range []*CreativeCapabilityModel{&cc, &ccPortrait, &ccFlash, &cc20, &cc20Fast, &cc20Mini} {
+			enrichCapabilityModelGuide(MediaStudioVideo, m)
+			require.NotEmpty(t, m.Label, m.ID)
+			require.NotEmpty(t, m.Tags, m.ID)
+			require.NotEmpty(t, m.BestFor, m.ID)
+		}
 		require.Equal(t, "Seedance 2.5", cc.Label)
 		require.NotContains(t, cc.Label, "满血")
 		require.NotContains(t, cc.Tags, "旗舰多参考")
-		require.Equal(t, []string{"音画同步", "5-30秒", "旗舰画质"}, cc.Tags)
-		require.Equal(t, "Seedance 2.5 真人版", ccPortrait.Label)
+		require.Equal(t, []string{"音画同步", "5-30秒", "旗舰画质", "最高1080P"}, cc.Tags)
+		require.Equal(t, "Seedance 2.5（真人人脸免审）", ccPortrait.Label)
+		require.Equal(t, "Seedance 2.5 Flash", ccFlash.Label)
+		require.Equal(t, "Seedance 2.0", cc20.Label)
+		require.Equal(t, "Seedance 2.0 Fast", cc20Fast.Label)
+		require.Equal(t, "Seedance 2.0 Mini", cc20Mini.Label)
 
 		g25 := CreativeCapabilityModel{ID: "gemini-2.5-flash-image"}
 		g31 := CreativeCapabilityModel{ID: "gemini-3.1-flash-image"}
