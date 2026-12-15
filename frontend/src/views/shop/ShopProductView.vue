@@ -227,36 +227,41 @@ watch(methods, available => { if (!available.includes(method.value)) method.valu
 </script>
 <template>
   <AppLayout>
-    <div class="mx-auto w-full max-w-[1180px]">
-      <RouterLink to="/shop" class="mb-2 inline-flex min-h-11 items-center gap-2 rounded-md text-sm font-medium text-gray-600 hover:text-gray-900 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 dark:text-gray-400 dark:hover:text-gray-100 dark:focus:ring-offset-gray-950">
-        <Icon name="chevronLeft" class="h-4 w-4" />
+    <div class="mx-auto w-full max-w-[1180px] pb-10">
+      <RouterLink to="/shop" class="mb-4 inline-flex min-h-10 items-center gap-1.5 rounded-full border border-gray-200/80 bg-white px-3.5 text-xs font-medium text-gray-600 transition-colors hover:border-gray-300 hover:text-gray-900 focus:outline-none focus:ring-2 focus:ring-violet-500 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-slate-300 dark:hover:bg-white/[0.07] dark:hover:text-white">
+        <Icon name="chevronLeft" class="h-3.5 w-3.5" />
         返回商店
       </RouterLink>
 
-      <div v-if="loading" class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px] lg:gap-6" aria-busy="true" aria-label="正在加载商品">
-        <div class="h-72 animate-pulse rounded-xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900"></div>
-        <div class="h-80 animate-pulse rounded-xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900"></div>
+      <div v-if="loading" class="grid gap-5 lg:grid-cols-[minmax(0,1fr)_360px] lg:gap-6" aria-busy="true" aria-label="正在加载商品">
+        <div class="h-72 animate-pulse rounded-3xl border border-gray-200 bg-white dark:border-white/[0.08] dark:bg-[#1b202e]/85"></div>
+        <div class="h-80 animate-pulse rounded-3xl border border-gray-200 bg-white dark:border-white/[0.08] dark:bg-[#1b202e]/85"></div>
       </div>
 
-      <section v-else-if="!product" class="rounded-xl border border-red-200 bg-white p-6 dark:border-red-900 dark:bg-gray-900" role="alert">
-        <h1 class="text-lg font-semibold text-gray-900 dark:text-gray-100">无法显示商品</h1>
+      <section v-else-if="!product" class="rounded-3xl border border-red-200 bg-white p-6 dark:border-red-500/25 dark:bg-[#1b202e]/90" role="alert">
+        <h1 class="text-lg font-semibold text-gray-900 dark:text-white">无法显示商品</h1>
         <p class="mt-2 text-sm text-red-700 dark:text-red-300">{{ error }}</p>
-        <button type="button" class="mt-5 inline-flex min-h-11 items-center justify-center rounded-md bg-primary-700 px-5 text-sm font-medium text-white hover:bg-primary-800 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 dark:bg-primary-400 dark:text-gray-950 dark:hover:bg-primary-300 dark:focus:ring-offset-gray-900" @click="load">
+        <button type="button" class="mt-5 inline-flex min-h-11 items-center justify-center rounded-2xl bg-gray-900 px-5 text-sm font-semibold text-white hover:bg-gray-800 focus:outline-none focus:ring-2 focus:ring-violet-500 dark:bg-white dark:text-[#07080c] dark:hover:bg-slate-200" @click="load">
           重新加载
         </button>
       </section>
 
-      <div v-else class="grid items-start gap-3 lg:grid-cols-[minmax(0,1fr)_360px] lg:gap-x-6 lg:gap-y-4">
-        <header class="min-w-0 lg:col-span-2 lg:row-start-1">
-          <div class="flex flex-wrap items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
-            <span class="badge bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300">{{ product.category }}</span>
-            <span>{{ shopDeliveryLabel(product) }}</span>
+      <div v-else class="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_360px] lg:gap-x-6 lg:gap-y-5">
+        <header class="relative min-w-0 overflow-hidden rounded-3xl border border-gray-200/80 bg-white px-6 py-6 dark:border-white/[0.08] dark:bg-[#1b202e]/90 lg:col-span-2 lg:row-start-1">
+          <div
+            aria-hidden="true"
+            class="pointer-events-none absolute -right-12 -top-20 h-52 w-80 rounded-full opacity-0 blur-3xl dark:opacity-100"
+            style="background: radial-gradient(circle, rgba(139, 92, 246, 0.24), rgba(56, 189, 248, 0.1) 55%, transparent 75%)"
+          ></div>
+          <div class="relative flex flex-wrap items-center gap-2 text-xs text-gray-500 dark:text-slate-400">
+            <span class="rounded-full border border-violet-500/20 bg-violet-500/10 px-2.5 py-0.5 font-medium text-violet-700 dark:text-violet-300">{{ product.category }}</span>
+            <span class="rounded-full border border-gray-200/80 bg-gray-100 px-2.5 py-0.5 text-gray-600 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-slate-300">{{ shopDeliveryLabel(product) }}</span>
           </div>
-          <h1 class="mt-2 break-words text-[22px] font-semibold leading-tight tracking-tight text-gray-900 dark:text-gray-100 sm:text-[28px]">{{ product.name }}</h1>
+          <h1 class="relative mt-3 break-words text-[24px] font-semibold leading-tight tracking-tight text-gray-900 dark:text-white sm:text-[30px]">{{ product.name }}</h1>
         </header>
 
         <aside
-          class="grid min-w-0 gap-2 rounded-xl border border-gray-200 bg-white px-4 py-3 dark:border-gray-800 dark:bg-gray-900 sm:gap-3 sm:p-5 lg:row-start-2"
+          class="grid min-w-0 gap-2 rounded-3xl border border-gray-200/80 bg-white px-4 py-4 dark:border-white/[0.08] dark:bg-[#1b202e]/90 sm:gap-3.5 sm:p-6 lg:row-start-2"
           :class="product.daypass_cards ? 'lg:col-span-2 lg:grid-cols-[minmax(0,1fr)_minmax(17rem,.65fr)] lg:items-start lg:gap-6' : 'lg:sticky lg:top-24 lg:col-start-2'"
           aria-label="购买商品"
         >
@@ -314,19 +319,19 @@ watch(methods, available => { if (!available.includes(method.value)) method.valu
           <p v-else class="text-sm text-gray-600 dark:text-gray-400">暂无可用支付方式，请稍后再试。</p>
           </div>
 
-          <div :class="product.daypass_cards ? 'grid min-w-0 gap-3 rounded-xl border border-gray-200 bg-gray-50 p-3 dark:border-gray-800 dark:bg-gray-800/50 sm:p-4' : 'contents'">
+          <div :class="product.daypass_cards ? 'grid min-w-0 gap-3 rounded-2xl border border-gray-200 bg-gray-50 p-3.5 dark:border-white/[0.08] dark:bg-white/[0.03] sm:p-4' : 'contents'">
             <div v-if="product.daypass_cards" class="flex items-baseline justify-between gap-2">
-              <h2 class="text-sm font-semibold text-gray-900 dark:text-gray-100">本次订单</h2>
-              <span class="text-xs text-gray-600 dark:text-gray-400">北京时间</span>
+              <h2 class="text-sm font-semibold text-gray-900 dark:text-white">本次订单</h2>
+              <span class="text-xs text-gray-600 dark:text-slate-400">北京时间</span>
             </div>
-            <dl class="flex items-end justify-between gap-3 border-b border-gray-200 pb-3 dark:border-gray-700" :class="{ 'order-first': !product.daypass_cards }">
+            <dl class="flex items-end justify-between gap-3 border-b border-gray-200 pb-3 dark:border-white/[0.08]" :class="{ 'order-first': !product.daypass_cards }">
               <div>
-                <dt class="sr-only text-xs text-gray-500 dark:text-gray-400 sm:not-sr-only">价格</dt>
-                <dd aria-live="polite" aria-atomic="true" class="text-2xl font-semibold leading-none tabular-nums text-gray-900 dark:text-gray-100 sm:mt-1">¥{{ selectedPrice.toFixed(2) }}</dd>
+                <dt class="sr-only text-xs text-gray-500 dark:text-slate-400 sm:not-sr-only">价格</dt>
+                <dd aria-live="polite" aria-atomic="true" class="text-3xl font-bold leading-none tabular-nums text-gray-900 dark:text-white sm:mt-1">¥{{ selectedPrice.toFixed(2) }}</dd>
               </div>
               <div class="text-right">
-                <dt class="sr-only text-xs text-gray-500 dark:text-gray-400 sm:not-sr-only">时长</dt>
-                <dd class="text-sm font-medium text-gray-800 dark:text-gray-200 sm:mt-1">{{ selectedDuration }}<template v-if="product.daypass_cards"> · {{ selectedSKU?.concurrency || concurrency }} 并发</template></dd>
+                <dt class="sr-only text-xs text-gray-500 dark:text-slate-400 sm:not-sr-only">时长</dt>
+                <dd class="text-sm font-medium text-gray-800 dark:text-slate-200 sm:mt-1">{{ selectedDuration }}<template v-if="product.daypass_cards"> · {{ selectedSKU?.concurrency || concurrency }} 并发</template></dd>
               </div>
             </dl>
             <div v-if="product.daypass_cards" class="min-h-[5.5rem]" aria-live="polite" data-testid="daypass-order-estimate">
@@ -369,26 +374,26 @@ watch(methods, available => { if (!available.includes(method.value)) method.valu
                 </dl>
               </template>
             </div>
-            <button type="button" class="inline-flex min-h-11 w-full items-center justify-center rounded-md bg-primary-700 px-5 text-sm font-semibold text-white hover:bg-primary-800 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-primary-400 dark:text-gray-950 dark:hover:bg-primary-300 dark:focus:ring-offset-gray-900" :disabled="!canBuy" :aria-busy="busy" @click="buy">
+            <button type="button" class="inline-flex min-h-11 w-full items-center justify-center rounded-2xl bg-gray-900 px-5 text-sm font-semibold text-white transition-colors hover:bg-gray-800 focus:outline-none focus:ring-2 focus:ring-violet-500 disabled:cursor-not-allowed disabled:opacity-45 dark:bg-white dark:text-[#07080c] dark:hover:bg-slate-200" :disabled="!canBuy" :aria-busy="busy" @click="buy">
               {{ product.daypass_cards ? '确认并付款' : '购买' }}
             </button>
             <p v-if="error" class="break-words text-sm leading-6 text-red-700 dark:text-red-300" role="alert">{{ error }}</p>
           </div>
         </aside>
 
-        <article class="min-w-0 rounded-xl border border-gray-200 bg-white p-4 dark:border-gray-800 dark:bg-gray-900 sm:p-5 lg:col-start-1" :class="product.daypass_cards ? 'lg:col-span-2 lg:row-start-3' : 'lg:row-start-2'">
-          <h2 class="text-lg font-semibold text-gray-900 dark:text-gray-100">商品详情</h2>
-          <p v-if="product.summary" class="mt-3 whitespace-pre-wrap break-words text-sm leading-6 text-gray-700 dark:text-gray-300">{{ product.summary }}</p>
-          <div v-if="product.description" class="mt-3 min-w-0 text-sm leading-7 text-gray-700 dark:text-gray-300">
+        <article class="min-w-0 rounded-3xl border border-gray-200/80 bg-white p-5 dark:border-white/[0.08] dark:bg-[#1b202e]/90 sm:p-6 lg:col-start-1" :class="product.daypass_cards ? 'lg:col-span-2 lg:row-start-3' : 'lg:row-start-2'">
+          <h2 class="text-lg font-semibold text-gray-900 dark:text-white">商品详情</h2>
+          <p v-if="product.summary" class="mt-3 whitespace-pre-wrap break-words text-sm leading-6 text-gray-700 dark:text-slate-300">{{ product.summary }}</p>
+          <div v-if="product.description" class="mt-3 min-w-0 text-sm leading-7 text-gray-700 dark:text-slate-300">
             <ShopMarkdown :content="product.description" />
           </div>
-          <p v-else-if="!product.summary" class="mt-3 text-sm text-gray-500 dark:text-gray-400">暂无更多商品说明。</p>
-          <ShopNotice class="mt-4 border-t border-gray-200 pt-3 dark:border-gray-800" :show-delivery-time="!hasDeliveryTime" :automatic="product.automatic_fulfillment" :daypass="isShopDaypass(product)" :concurrency="selectedSKU?.concurrency || (options.length ? concurrency : undefined)" :duration-days="selectedSKU?.duration_unit === 'day' && selectedSKU.duration_value === 7 ? 7 : durationDays" />
-          <section v-if="product.guide_key" class="mt-4 border-t border-gray-200 pt-4 dark:border-gray-800" aria-labelledby="product-guide-title">
-            <h3 id="product-guide-title" class="text-base font-semibold text-gray-900 dark:text-gray-100">使用指南</h3>
+          <p v-else-if="!product.summary" class="mt-3 text-sm text-gray-500 dark:text-slate-400">暂无更多商品说明。</p>
+          <ShopNotice class="mt-4 border-t border-gray-200 pt-4 dark:border-white/[0.08]" :show-delivery-time="!hasDeliveryTime" :automatic="product.automatic_fulfillment" :daypass="isShopDaypass(product)" :concurrency="selectedSKU?.concurrency || (options.length ? concurrency : undefined)" :duration-days="selectedSKU?.duration_unit === 'day' && selectedSKU.duration_value === 7 ? 7 : durationDays" />
+          <section v-if="product.guide_key" class="mt-4 border-t border-gray-200 pt-4 dark:border-white/[0.08]" aria-labelledby="product-guide-title">
+            <h3 id="product-guide-title" class="text-base font-semibold text-gray-900 dark:text-white">使用指南</h3>
             <ShopGuideContent v-if="isShopDaypass(product)" :guide-key="product.guide_key" embedded class="mt-3" />
             <details v-else class="group mt-2">
-              <summary class="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 rounded-md bg-gray-50 px-3 py-2 text-sm font-medium text-gray-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-500 dark:bg-gray-800/70 dark:text-gray-200 [&::-webkit-details-marker]:hidden">
+              <summary class="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 rounded-xl bg-gray-50 px-3.5 py-2 text-sm font-medium text-gray-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-500 dark:bg-white/[0.04] dark:text-slate-200 [&::-webkit-details-marker]:hidden">
                 登录、账号安全与售后（图文）
                 <Icon name="chevronDown" class="h-4 w-4 shrink-0 group-open:rotate-180" aria-hidden="true" />
               </summary>
@@ -401,7 +406,7 @@ watch(methods, available => { if (!available.includes(method.value)) method.valu
 
     <BaseDialog v-if="checkout" :show="true" :title="`订单支付 · ¥${checkout.pay_amount.toFixed(2)}`" mobile-sheet @close="closeCheckout">
       <div class="shop-checkout">
-      <p v-if="estimate" class="mb-3 rounded-lg bg-gray-50 px-3 py-2 text-sm text-gray-700 dark:bg-gray-800 dark:text-gray-300">{{ estimate.target }} · {{ selectedDuration }}</p>
+      <p v-if="estimate" class="mb-3 rounded-xl bg-gray-50 px-3.5 py-2.5 text-sm text-gray-700 dark:bg-white/[0.04] dark:text-slate-300">{{ estimate.target }} · {{ selectedDuration }}</p>
       <PaymentStatusPanel
         :key="checkout.order_id"
         :order-id="checkout.order_id"
@@ -427,13 +432,13 @@ watch(methods, available => { if (!available.includes(method.value)) method.valu
 </template>
 <style scoped>
 .sku-choice {
-  @apply flex min-h-11 min-w-0 cursor-pointer items-center gap-1.5 rounded-lg border border-gray-200 px-2.5 py-1 text-sm text-gray-800 transition-colors hover:border-gray-400 focus-within:ring-2 focus-within:ring-primary-500 dark:border-gray-700 dark:text-gray-200 dark:hover:border-gray-500 sm:gap-2;
+  @apply flex min-h-11 min-w-0 cursor-pointer items-center gap-1.5 rounded-xl border border-gray-200 px-3 py-1.5 text-sm text-gray-800 transition-colors hover:border-gray-400 focus-within:ring-2 focus-within:ring-violet-500 dark:border-white/[0.1] dark:bg-white/[0.02] dark:text-slate-200 dark:hover:border-white/[0.2] sm:gap-2;
 }
 .sku-choice input {
-  @apply h-4 w-4 shrink-0 accent-primary-700 focus:outline-none focus:ring-0 focus:ring-offset-0;
+  @apply h-4 w-4 shrink-0 accent-violet-600 dark:accent-violet-400 focus:outline-none focus:ring-0 focus:ring-offset-0;
 }
 .sku-choice--selected {
-  @apply border-primary-500 bg-primary-50 hover:border-primary-500 dark:border-primary-600 dark:bg-primary-950 dark:hover:border-primary-600;
+  @apply border-violet-500 bg-violet-50 hover:border-violet-500 dark:border-violet-400/60 dark:bg-violet-500/15 dark:hover:border-violet-400/70;
 }
 fieldset:disabled .sku-choice {
   @apply cursor-not-allowed opacity-70;

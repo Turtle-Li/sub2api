@@ -1,23 +1,56 @@
 <template>
   <AppLayout>
-    <div class="user-orders mx-auto max-w-6xl space-y-5">
-      <header class="flex flex-wrap items-center justify-between gap-3">
-        <p class="text-sm text-gray-500 dark:text-gray-400">共 <span class="font-medium tabular-nums text-gray-900 dark:text-white">{{ pagination.total }}</span> 笔订单</p>
-        <div class="flex flex-wrap gap-2">
-          <RouterLink v-if="canShowShopEntry" to="/shop" class="btn btn-secondary min-h-[44px]">前往商城</RouterLink>
-          <button v-if="canShowPaymentEntry" class="btn btn-secondary min-h-[44px]" @click="router.push('/purchase')">{{ t('payment.result.backToRecharge') }}</button>
+    <div class="user-orders mx-auto max-w-6xl space-y-6">
+      <!-- Modern Frameless Header -->
+      <header class="flex flex-wrap items-end justify-between gap-4">
+        <div class="space-y-1.5">
+          <div class="flex flex-wrap items-center gap-2.5">
+            <h1 class="text-2xl font-semibold tracking-tight text-gray-900 dark:text-white sm:text-[26px]">
+              {{ t('payment.orders.title') }}
+            </h1>
+            <span class="inline-flex items-center gap-1 rounded-full border border-gray-200/80 bg-white/90 px-3 py-1 text-xs text-gray-500 dark:border-white/[0.1] dark:bg-white/[0.05] dark:text-[#b2b9c9]">
+              共 <span class="font-semibold tabular-nums text-gray-900 dark:text-white">{{ pagination.total }}</span> 笔订单
+            </span>
+          </div>
+          <p class="text-sm text-gray-500 dark:text-[#98a1b5]">
+            {{ isEnLocale ? 'Track balance top-ups, subscriptions, and shop fulfillment' : '查看余额充值、站内订阅与商城履约记录' }}
+          </p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <RouterLink
+            v-if="canShowShopEntry"
+            to="/shop"
+            class="btn btn-secondary h-9 rounded-full px-4 text-xs font-medium"
+          >前往商城</RouterLink>
+          <button
+            v-if="canShowPaymentEntry"
+            class="btn btn-primary h-9 rounded-full px-4 text-xs font-semibold"
+            @click="router.push('/purchase')"
+          >{{ t('payment.result.backToRecharge') }}</button>
         </div>
       </header>
       <!-- Filters -->
-      <details :open="filtersInitiallyOpen" class="rounded-xl border border-gray-200 bg-white p-4 dark:border-dark-700 dark:bg-dark-900">
-        <summary class="cursor-pointer text-sm font-medium text-gray-900 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary-600 dark:text-white">筛选订单<span v-if="activeFilterCount" class="ml-2 text-xs font-normal text-gray-500 dark:text-gray-400">已选 {{ activeFilterCount }} 项</span></summary>
-        <div class="mt-4 grid items-end gap-3 sm:grid-cols-2 xl:grid-cols-[repeat(4,minmax(0,1fr))_44px]">
-          <div class="min-w-0 space-y-1.5"><p class="text-xs text-gray-500 dark:text-gray-400">支付状态</p><Select :aria-label="t('payment.orders.status')" v-model="currentFilter" :options="statusFilters" class="w-full" @change="handleFilterChange" /></div>
-          <div class="min-w-0 space-y-1.5"><p class="text-xs text-gray-500 dark:text-gray-400">订单类型</p><Select v-model="orderTypeFilter" :options="[{ value: '', label: '全部订单类型' }, { value: 'manual_shop', label: '商城订单' }, { value: 'balance', label: '余额充值' }, { value: 'subscription', label: '站内订阅' }, { value: 'reset_card', label: '重置卡' }]" aria-label="订单类型" class="w-full" @change="handleFilterChange" /></div>
-          <div class="min-w-0 space-y-1.5"><p class="text-xs text-gray-500 dark:text-gray-400">履约状态</p><Select v-model="fulfillmentFilter" :options="fulfillmentOptions" :aria-label="t('payment.orderOps.fulfillmentFilterLabel')" class="w-full" @change="handleFilterChange" /></div>
-          <div class="min-w-0 space-y-1.5"><p class="text-xs text-gray-500 dark:text-gray-400">发票状态</p><Select v-model="invoiceFilter" :options="invoiceOptions" :aria-label="t('payment.invoice.currentStatus')" class="w-full" @change="handleFilterChange" /></div>
-          <button type="button" @click="fetchOrders()" :disabled="loading" class="btn btn-secondary min-h-[44px] min-w-[44px]" :title="t('common.refresh')" :aria-label="t('common.refresh')">
-            <Icon name="refresh" size="md" :class="loading ? 'animate-spin' : ''" />
+      <details
+        :open="filtersInitiallyOpen"
+        class="rounded-3xl border border-gray-200/80 bg-white/95 p-5 shadow-sm transition-colors dark:border-white/[0.095] dark:bg-[#1b202e]/90 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+      >
+        <summary class="flex cursor-pointer list-none items-center justify-between text-sm font-semibold text-gray-900 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-violet-500 dark:text-white">
+          <span class="inline-flex items-center gap-2">
+            <span>筛选订单</span>
+            <span
+              v-if="activeFilterCount"
+              class="inline-flex items-center rounded-full bg-violet-50 px-2.5 py-0.5 text-xs font-medium text-violet-700 dark:border dark:border-violet-400/25 dark:bg-violet-500/15 dark:text-violet-200"
+            >已选 {{ activeFilterCount }} 项</span>
+          </span>
+          <span class="text-xs font-normal text-gray-400 dark:text-[#858ea3]">展开 / 收起</span>
+        </summary>
+        <div class="mt-4 grid items-end gap-3.5 sm:grid-cols-2 xl:grid-cols-[repeat(4,minmax(0,1fr))_38px]">
+          <div class="min-w-0 space-y-1.5"><p class="text-xs font-medium text-gray-500 dark:text-[#98a1b5]">支付状态</p><Select :aria-label="t('payment.orders.status')" v-model="currentFilter" :options="statusFilters" class="w-full" @change="handleFilterChange" /></div>
+          <div class="min-w-0 space-y-1.5"><p class="text-xs font-medium text-gray-500 dark:text-[#98a1b5]">订单类型</p><Select v-model="orderTypeFilter" :options="[{ value: '', label: '全部订单类型' }, { value: 'manual_shop', label: '商城订单' }, { value: 'balance', label: '余额充值' }, { value: 'subscription', label: '站内订阅' }, { value: 'reset_card', label: '重置卡' }]" aria-label="订单类型" class="w-full" @change="handleFilterChange" /></div>
+          <div class="min-w-0 space-y-1.5"><p class="text-xs font-medium text-gray-500 dark:text-[#98a1b5]">履约状态</p><Select v-model="fulfillmentFilter" :options="fulfillmentOptions" :aria-label="t('payment.orderOps.fulfillmentFilterLabel')" class="w-full" @change="handleFilterChange" /></div>
+          <div class="min-w-0 space-y-1.5"><p class="text-xs font-medium text-gray-500 dark:text-[#98a1b5]">发票状态</p><Select v-model="invoiceFilter" :options="invoiceOptions" :aria-label="t('payment.invoice.currentStatus')" class="w-full" @change="handleFilterChange" /></div>
+          <button type="button" @click="fetchOrders()" :disabled="loading" class="btn btn-secondary h-[38px] w-[38px] rounded-xl p-0" :title="t('common.refresh')" :aria-label="t('common.refresh')">
+            <Icon name="refresh" size="sm" :class="loading ? 'animate-spin' : ''" />
           </button>
         </div>
       </details>
@@ -40,13 +73,13 @@
           </div>
         </template>
         <template #actions="{ row }">
-          <div class="flex flex-wrap items-center gap-2">
-            <button type="button" class="btn btn-secondary btn-sm" @click="openDetails(row)">{{ t('common.view') }}</button>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button type="button" class="btn btn-secondary h-[30px] rounded-lg px-2.5 py-0 text-xs" @click="openDetails(row)">{{ t('common.view') }}</button>
             <template v-if="row.status === 'PENDING'">
               <template v-if="isCancellationPending(row)">
                 <span
                   :data-test="`order-cancellation-pending-${row.id}`"
-                  class="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200"
+                  class="inline-flex h-[30px] items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 text-xs font-medium text-amber-800 dark:border-amber-400/25 dark:bg-amber-500/15 dark:text-amber-200"
                   role="status"
                 >
                   <Icon name="sync" size="xs" />
@@ -55,7 +88,7 @@
                 <button
                   :data-test="`retry-cancel-order-${row.id}`"
                   type="button"
-                  class="btn btn-secondary btn-sm border-red-200 text-red-700 hover:border-red-300 hover:bg-red-50 dark:border-red-900/60 dark:text-red-300 dark:hover:border-red-800 dark:hover:bg-red-950/30"
+                  class="btn btn-secondary h-[30px] rounded-lg border-red-200 px-2.5 py-0 text-xs text-red-700 hover:border-red-300 hover:bg-red-50 dark:border-red-400/25 dark:text-red-300 dark:hover:border-red-400/40 dark:hover:bg-red-500/15"
                   :disabled="cancellingOrderId === row.id"
                   @click="handleCancel(row)"
                 >
@@ -66,7 +99,7 @@
               <span
                 v-else-if="isConfirmationPending(row)"
                 :data-test="`order-confirmation-pending-${row.id}`"
-                class="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-medium text-blue-800 dark:border-blue-900/60 dark:bg-blue-950/30 dark:text-blue-200"
+                class="inline-flex h-[30px] items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-2.5 text-xs font-medium text-sky-800 dark:border-sky-400/25 dark:bg-sky-500/15 dark:text-sky-200"
                 role="status"
               >
                 <Icon name="sync" size="xs" class="animate-spin" />
@@ -75,7 +108,7 @@
               <span
                 v-else-if="isPaymentDeadlineReached(row)"
                 :data-test="`order-expiry-checking-${row.id}`"
-                class="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-gray-50 px-2.5 py-1.5 text-xs font-medium text-gray-700 dark:border-dark-600 dark:bg-dark-800 dark:text-gray-200"
+                class="inline-flex h-[30px] items-center gap-1.5 rounded-lg border border-gray-200 bg-gray-50 px-2.5 text-xs font-medium text-gray-700 dark:border-white/[0.1] dark:bg-white/[0.06] dark:text-[#d5dce8]"
                 role="status"
               >
                 <Icon name="sync" size="xs" class="animate-spin" />
@@ -84,7 +117,7 @@
               <template v-else>
                 <span
                   :data-test="`order-countdown-${row.id}`"
-                  class="inline-flex items-center gap-1 rounded-lg bg-primary-50 px-2.5 py-1.5 text-xs font-semibold tabular-nums text-primary-700 dark:bg-primary-950/30 dark:text-primary-200"
+                  class="inline-flex h-[30px] items-center gap-1 rounded-lg bg-violet-50 px-2.5 text-xs font-semibold tabular-nums text-violet-700 dark:border dark:border-violet-400/25 dark:bg-violet-500/15 dark:text-violet-200"
                   :title="t('payment.orderOps.paymentExpiresIn', { time: paymentCountdown(row) })"
                 >
                   <Icon name="clock" size="xs" />
@@ -93,7 +126,7 @@
                 <button
                   :data-test="`continue-payment-${row.id}`"
                   type="button"
-                  class="btn btn-primary btn-sm"
+                  class="inline-flex h-[30px] items-center justify-center gap-1.5 rounded-lg bg-violet-600 px-3 text-xs font-medium text-white transition-colors hover:bg-violet-500 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-violet-500 dark:text-white dark:hover:bg-violet-400"
                   :disabled="resumingOrderId === row.id"
                   @click="continuePayment(row)"
                 >
@@ -103,7 +136,7 @@
                 <button
                   :data-test="`cancel-order-${row.id}`"
                   type="button"
-                  class="btn btn-secondary btn-sm border-red-200 text-red-700 hover:border-red-300 hover:bg-red-50 dark:border-red-900/60 dark:text-red-300 dark:hover:border-red-800 dark:hover:bg-red-950/30"
+                  class="btn btn-secondary h-[30px] rounded-lg border-red-200 px-2.5 py-0 text-xs text-red-700 hover:border-red-300 hover:bg-red-50 dark:border-red-400/25 dark:text-red-300 dark:hover:border-red-400/40 dark:hover:bg-red-500/15"
                   :disabled="cancellingOrderId === row.id"
                   @click="handleCancel(row)"
                 >
@@ -112,12 +145,12 @@
                 </button>
               </template>
             </template>
-            <button v-if="canRequestRefund(row)" @click="openRefundDialog(row)" class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-purple-600 hover:bg-purple-50 dark:text-purple-400 dark:hover:bg-purple-900/20">
-              <Icon name="dollar" size="sm" />
+            <button v-if="canRequestRefund(row)" @click="openRefundDialog(row)" class="inline-flex h-[30px] items-center gap-1 rounded-lg px-2 text-xs font-medium text-violet-600 transition-colors hover:bg-violet-50 dark:text-violet-300 dark:hover:bg-violet-500/15">
+              <Icon name="dollar" size="xs" />
               <span>{{ t('payment.orders.requestRefund') }}</span>
             </button>
-            <button v-if="canOpenInvoice(row)" @click="openInvoiceDialog(row)" class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-900/20">
-              <Icon :name="row.invoice?.status === 'ISSUED' ? 'mail' : 'document'" size="sm" />
+            <button v-if="canOpenInvoice(row)" @click="openInvoiceDialog(row)" class="inline-flex h-[30px] items-center gap-1 rounded-lg px-2 text-xs font-medium text-sky-600 transition-colors hover:bg-sky-50 dark:text-sky-300 dark:hover:bg-sky-500/15">
+              <Icon :name="row.invoice?.status === 'ISSUED' ? 'mail' : 'document'" size="xs" />
               <span>{{ invoiceActionLabel(row) }}</span>
             </button>
           </div>
@@ -139,18 +172,18 @@
       <div v-if="detailOrder" class="space-y-5">
         <section data-test="order-detail-purchase" class="space-y-3">
           <h3 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('payment.orderOps.purchaseInfo') }}</h3>
-          <dl class="grid grid-cols-1 gap-3 border-b border-gray-100 pb-3 text-sm dark:border-dark-600 sm:grid-cols-2">
+          <dl class="grid grid-cols-1 gap-3 border-b border-gray-100 pb-3.5 text-sm dark:border-white/[0.08] sm:grid-cols-2">
             <div>
-              <dt class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.orderId') }}</dt>
-              <dd class="font-mono text-gray-900 dark:text-white">#{{ detailOrder.id }}</dd>
+              <dt class="text-gray-500 dark:text-[#98a1b5]">{{ t('payment.orders.orderId') }}</dt>
+              <dd class="mt-0.5 font-mono text-gray-900 dark:text-white">#{{ detailOrder.id }}</dd>
             </div>
             <div class="min-w-0 sm:col-span-2">
-              <dt class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.orderNo') }}</dt>
-              <dd class="mt-1 flex min-w-0 items-start justify-between gap-2">
+              <dt class="text-gray-500 dark:text-[#98a1b5]">{{ t('payment.orders.orderNo') }}</dt>
+              <dd class="mt-1.5 flex min-w-0 items-start justify-between gap-2 rounded-xl border border-gray-100 bg-gray-50/90 px-3 py-2 dark:border-white/[0.08] dark:bg-[#131723]/80">
                 <code data-test="detail-order-number" class="min-w-0 break-all font-mono text-xs text-gray-900 dark:text-white">{{ detailOrder.out_trade_no }}</code>
                 <button
                   type="button"
-                  class="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-primary-700 hover:text-primary-800 dark:text-primary-300 dark:hover:text-primary-200"
+                  class="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-violet-600 hover:text-violet-700 dark:text-violet-300 dark:hover:text-violet-200"
                   @click="copyOrderNumber(detailOrder.out_trade_no)"
                 >
                   <Icon name="copy" size="xs" />
@@ -162,63 +195,63 @@
           <OrderPurchaseSnapshot :order="detailOrder" :show-title="false" :show-financials="false" />
         </section>
 
-        <section data-test="order-detail-financials" class="space-y-3 border-t border-gray-100 pt-4 dark:border-dark-600">
+        <section data-test="order-detail-financials" class="space-y-3 border-t border-gray-100 pt-4 dark:border-white/[0.08]">
           <h3 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('payment.orderOps.amountAndDiscount') }}</h3>
           <dl class="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
             <div>
-              <dt class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.payAmount') }}</dt>
+              <dt class="text-gray-500 dark:text-[#98a1b5]">{{ t('payment.orders.payAmount') }}</dt>
               <dd class="font-semibold text-gray-900 dark:text-white">{{ formatOrderAmount(detailOrder.pay_amount, detailOrder.currency) }}</dd>
             </div>
             <div v-if="detailOrder.order_type === 'balance'">
-              <dt class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.creditedAmount') }}</dt>
+              <dt class="text-gray-500 dark:text-[#98a1b5]">{{ t('payment.orders.creditedAmount') }}</dt>
               <dd class="font-semibold text-gray-900 dark:text-white">${{ detailOrder.amount.toFixed(2) }}</dd>
             </div>
             <div v-if="detailOrder.product_snapshot?.price != null">
-              <dt class="text-gray-500 dark:text-gray-400">{{ t(detailOrder.order_type === 'reset_card' ? 'payment.orderOps.resetCardTotalPrice' : 'payment.orderOps.listPrice') }}</dt>
+              <dt class="text-gray-500 dark:text-[#98a1b5]">{{ t(detailOrder.order_type === 'reset_card' ? 'payment.orderOps.resetCardTotalPrice' : 'payment.orderOps.listPrice') }}</dt>
               <dd class="text-gray-900 dark:text-white">{{ formatOrderAmount(detailOrder.product_snapshot.price, detailOrder.product_snapshot.currency || (detailOrder.order_type === 'balance' ? detailOrder.currency : 'USD')) }}</dd>
             </div>
             <template v-if="detailPaymentDiscount">
               <div>
-                <dt class="text-gray-500 dark:text-gray-400">{{ t('payment.orderOps.paymentCoupon') }}</dt>
+                <dt class="text-gray-500 dark:text-[#98a1b5]">{{ t('payment.orderOps.paymentCoupon') }}</dt>
                 <dd><code class="font-mono text-gray-900 dark:text-white">{{ detailPaymentDiscount.code }}</code></dd>
               </div>
               <div>
-                <dt class="text-gray-500 dark:text-gray-400">{{ t('payment.orderOps.originalPayment') }}</dt>
+                <dt class="text-gray-500 dark:text-[#98a1b5]">{{ t('payment.orderOps.originalPayment') }}</dt>
                 <dd class="text-gray-900 dark:text-white">{{ formatOrderAmount(Number(detailPaymentDiscount.original_amount), detailPaymentDiscount.currency) }}</dd>
               </div>
               <div>
-                <dt class="text-gray-500 dark:text-gray-400">{{ t('payment.orderOps.paymentDiscount') }}</dt>
+                <dt class="text-gray-500 dark:text-[#98a1b5]">{{ t('payment.orderOps.paymentDiscount') }}</dt>
                 <dd class="text-emerald-700 dark:text-emerald-300">-{{ formatOrderAmount(Number(detailPaymentDiscount.discount_amount), detailPaymentDiscount.currency) }}</dd>
               </div>
               <div>
-                <dt class="text-gray-500 dark:text-gray-400">{{ t('payment.orderOps.finalPayment') }}</dt>
+                <dt class="text-gray-500 dark:text-[#98a1b5]">{{ t('payment.orderOps.finalPayment') }}</dt>
                 <dd class="font-semibold text-gray-900 dark:text-white">{{ formatOrderAmount(Number(detailPaymentDiscount.pay_amount), detailPaymentDiscount.currency) }}</dd>
               </div>
             </template>
           </dl>
         </section>
 
-        <section data-test="order-detail-status" class="space-y-3 border-t border-gray-100 pt-4 dark:border-dark-600">
+        <section data-test="order-detail-status" class="space-y-3 border-t border-gray-100 pt-4 dark:border-white/[0.08]">
           <h3 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('payment.orderOps.statusAndFulfillment') }}</h3>
           <div class="flex flex-wrap gap-2">
             <OrderStatusBadge :status="detailOrder.status" :cancellation-pending="isCancellationPending(detailOrder)" />
             <OrderLifecycleBadge kind="payment" :value="paymentFact(detailOrder)" />
             <OrderLifecycleBadge kind="fulfillment" :value="fulfillmentFact(detailOrder)" />
           </div>
-          <p v-if="detailOrder.invoice" class="text-sm text-gray-600 dark:text-gray-300">
+          <p v-if="detailOrder.invoice" class="text-sm text-gray-600 dark:text-[#b2b9c9]">
             {{ t('payment.invoice.currentStatus') }}: {{ t(`payment.invoice.status.${detailOrder.invoice.status.toLowerCase()}`) }}
           </p>
           <p v-if="detailOrder.needs_manual_review" class="text-sm text-amber-700 dark:text-amber-300">{{ t('payment.orderOps.reviewRequired') }}</p>
         </section>
 
-        <section data-test="order-detail-timeline" class="space-y-3 border-t border-gray-100 pt-4 dark:border-dark-600">
+        <section data-test="order-detail-timeline" class="space-y-3 border-t border-gray-100 pt-4 dark:border-white/[0.08]">
           <h3 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('payment.orderOps.timeline') }}</h3>
           <dl class="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
-            <div><dt class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.createdAt') }}</dt><dd class="text-gray-900 dark:text-white">{{ formatOrderDateTime(detailOrder.created_at) }}</dd></div>
-            <div v-if="detailOrder.paid_at"><dt class="text-gray-500 dark:text-gray-400">{{ t('payment.admin.paidAt') }}</dt><dd class="text-gray-900 dark:text-white">{{ formatOrderDateTime(detailOrder.paid_at) }}</dd></div>
-            <div v-if="detailOrder.completed_at"><dt class="text-gray-500 dark:text-gray-400">{{ t('payment.orderOps.fulfillment.fulfilled') }}</dt><dd class="text-gray-900 dark:text-white">{{ formatOrderDateTime(detailOrder.completed_at) }}</dd></div>
+            <div><dt class="text-gray-500 dark:text-[#98a1b5]">{{ t('payment.orders.createdAt') }}</dt><dd class="text-gray-900 dark:text-white">{{ formatOrderDateTime(detailOrder.created_at) }}</dd></div>
+            <div v-if="detailOrder.paid_at"><dt class="text-gray-500 dark:text-[#98a1b5]">{{ t('payment.admin.paidAt') }}</dt><dd class="text-gray-900 dark:text-white">{{ formatOrderDateTime(detailOrder.paid_at) }}</dd></div>
+            <div v-if="detailOrder.completed_at"><dt class="text-gray-500 dark:text-[#98a1b5]">{{ t('payment.orderOps.fulfillment.fulfilled') }}</dt><dd class="text-gray-900 dark:text-white">{{ formatOrderDateTime(detailOrder.completed_at) }}</dd></div>
           </dl>
-          <div v-if="canRequestRefund(detailOrder) || canOpenInvoice(detailOrder)" class="flex flex-wrap gap-2 border-t border-gray-100 pt-3 dark:border-dark-600">
+          <div v-if="canRequestRefund(detailOrder) || canOpenInvoice(detailOrder)" class="flex flex-wrap gap-2 border-t border-gray-100 pt-3 dark:border-white/[0.08]">
             <button v-if="canRequestRefund(detailOrder)" type="button" class="btn btn-secondary btn-sm" @click="openRefundFromDetails(detailOrder)">{{ t('payment.orders.requestRefund') }}</button>
             <button v-if="canOpenInvoice(detailOrder)" type="button" class="btn btn-secondary btn-sm" @click="openInvoiceFromDetails(detailOrder)">{{ invoiceActionLabel(detailOrder) }}</button>
           </div>
@@ -236,26 +269,26 @@
       @close="closeCancelDialog"
     >
       <div v-if="cancelTarget" class="space-y-4">
-        <div class="flex items-start gap-3 rounded-lg border border-red-100 bg-red-50/70 p-3 dark:border-red-900/50 dark:bg-red-950/20">
-          <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-red-100 text-red-600 dark:bg-red-900/40 dark:text-red-300">
+        <div class="flex items-start gap-3 rounded-2xl border border-red-100 bg-red-50/70 p-3.5 dark:border-red-400/25 dark:bg-red-500/10">
+          <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-red-100 text-red-600 dark:bg-red-500/20 dark:text-red-300">
             <Icon name="x" size="sm" />
           </span>
           <div class="min-w-0">
             <p class="text-sm font-medium text-gray-900 dark:text-white">{{ t('payment.confirmCancel') }}</p>
-            <p class="mt-1 text-xs leading-5 text-gray-600 dark:text-gray-300">{{ t('payment.orderOps.cancelNotice') }}</p>
+            <p class="mt-1 text-xs leading-5 text-gray-600 dark:text-[#b2b9c9]">{{ t('payment.orderOps.cancelNotice') }}</p>
           </div>
         </div>
-        <dl class="space-y-2 rounded-lg bg-gray-50 p-3 text-sm dark:bg-dark-800">
+        <dl class="space-y-2 rounded-2xl border border-gray-100 bg-gray-50 p-3.5 text-sm dark:border-white/[0.08] dark:bg-[#131723]/80">
           <div class="flex items-start justify-between gap-4">
-            <dt class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.orderNo') }}</dt>
+            <dt class="text-gray-500 dark:text-[#98a1b5]">{{ t('payment.orders.orderNo') }}</dt>
             <dd class="max-w-[65%] break-all text-right font-mono text-xs text-gray-900 dark:text-white">{{ cancelTarget.out_trade_no }}</dd>
           </div>
           <div class="flex items-center justify-between gap-4">
-            <dt class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.payAmount') }}</dt>
+            <dt class="text-gray-500 dark:text-[#98a1b5]">{{ t('payment.orders.payAmount') }}</dt>
             <dd class="font-semibold text-gray-900 dark:text-white">{{ currencySymbol(cancelTarget.currency) }}{{ cancelTarget.pay_amount.toFixed(2) }}</dd>
           </div>
         </dl>
-        <p v-if="cancelError" data-test="cancel-order-error" class="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300" role="alert">
+        <p v-if="cancelError" data-test="cancel-order-error" class="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-400/25 dark:bg-red-500/15 dark:text-red-300" role="alert">
           {{ cancelError }}
         </p>
       </div>
@@ -308,13 +341,13 @@
       @close="closeRefundDialog"
     >
       <div v-if="refundTarget" class="space-y-4">
-        <div class="rounded-xl bg-gray-50 p-4 dark:bg-dark-800">
+        <div class="rounded-2xl border border-gray-100 bg-gray-50 p-4 dark:border-white/[0.08] dark:bg-[#131723]/80">
           <div class="flex justify-between text-sm">
-            <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.orderId') }}</span>
+            <span class="text-gray-500 dark:text-[#98a1b5]">{{ t('payment.orders.orderId') }}</span>
             <span class="font-mono text-gray-900 dark:text-white">#{{ refundTarget.id }}</span>
           </div>
           <div class="mt-2 flex justify-between text-sm">
-            <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.payAmount') }}</span>
+            <span class="text-gray-500 dark:text-[#98a1b5]">{{ t('payment.orders.payAmount') }}</span>
             <span class="text-gray-900 dark:text-white">{{ formatOrderAmount(refundTarget.pay_amount, refundTarget.currency) }}</span>
           </div>
         </div>
@@ -373,7 +406,8 @@ import { isMobileDevice } from '@/utils/device'
 import { formatOrderDateTime } from '@/components/payment/orderUtils'
 import { currencySymbol, formatPaymentAmount } from '@/components/payment/currency'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const isEnLocale = computed(() => String(locale?.value || '').toLowerCase().startsWith('en'))
 const router = useRouter()
 const appStore = useAppStore()
 const canShowShopEntry = computed(() => resolveFeatureFlag(appStore.cachedPublicSettings, FeatureFlags.shopEntry))
@@ -902,6 +936,8 @@ onUnmounted(() => {
 })
 </script>
 <style scoped>
-.user-orders :deep(button) { min-height: 44px; }
-.user-orders summary { min-height: 44px; align-content: center; }
+.user-orders summary {
+  min-height: 32px;
+  align-content: center;
+}
 </style>

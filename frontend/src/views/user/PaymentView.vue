@@ -12,8 +12,8 @@
             <h1 class="text-2xl font-semibold tracking-tight text-gray-900 dark:text-white">{{ t('payment.title') }}</h1>
             <p class="mt-1 text-sm text-gray-500 dark:text-dark-400">{{ t('payment.rechargeSectionHint') }}</p>
           </div>
-          <div class="flex items-center gap-3 rounded-xl border border-gray-200 bg-white px-4 py-2.5 dark:border-dark-700 dark:bg-dark-800">
-            <Icon name="creditCard" size="sm" class="shrink-0 text-primary-500 dark:text-primary-400" />
+          <div class="flex items-center gap-3 rounded-xl border border-gray-200 bg-white px-4 py-2.5 dark:border-white/10 dark:bg-white/[0.04]">
+            <Icon name="creditCard" size="sm" class="shrink-0 text-violet-500 dark:text-violet-300" />
             <div class="min-w-0">
               <p class="text-[11px] uppercase tracking-wider text-gray-400 dark:text-dark-500">{{ t('payment.currentBalance') }}</p>
               <p class="text-sm font-semibold tabular-nums text-gray-900 dark:text-white">{{ formatCreditAmount(user?.balance || 0) }}</p>

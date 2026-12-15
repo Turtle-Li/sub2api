@@ -442,21 +442,21 @@ onBeforeUnmount(() => {
   color: var(--ca-ink);
 }
 
-:global(.dark) .cli-auth-stage {
-  --ca-bg: #070b14;
-  --ca-shell: rgba(15, 23, 40, 0.9);
-  --ca-shell-border: rgba(148, 163, 184, 0.14);
-  --ca-shell-shadow: 0 28px 72px -20px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.07);
-  --ca-subtle-bg: rgba(255, 255, 255, 0.036);
-  --ca-hairline: rgba(148, 163, 184, 0.13);
-  --ca-ink: #f1f5f9;
-  --ca-ink-2: #cbd5e1;
-  --ca-muted: #94a3b8;
-  --ca-accent: #2dd4bf;
-  --ca-cta-bg: linear-gradient(135deg, #5eead4 0%, #2dd4bf 55%, #14b8a6 100%);
-  --ca-cta-hover: linear-gradient(135deg, #99f6e4 0%, #5eead4 55%, #2dd4bf 100%);
-  --ca-cta-ink: #042420;
-  --ca-cta-shadow: 0 8px 24px -6px rgba(45, 212, 191, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+.dark .cli-auth-stage {
+  --ca-bg: #131620;
+  --ca-shell: rgba(27, 32, 46, 0.9);
+  --ca-shell-border: rgba(255, 255, 255, 0.1);
+  --ca-shell-shadow: 0 28px 72px -20px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.075);
+  --ca-subtle-bg: rgba(255, 255, 255, 0.045);
+  --ca-hairline: rgba(255, 255, 255, 0.09);
+  --ca-ink: #f4f6fb;
+  --ca-ink-2: #d5dce8;
+  --ca-muted: #98a1b5;
+  --ca-accent: #a78bfa;
+  --ca-cta-bg: #ffffff;
+  --ca-cta-hover: #edeff5;
+  --ca-cta-ink: #11141d;
+  --ca-cta-shadow: 0 10px 24px -10px rgba(255, 255, 255, 0.28);
   --ca-danger: #fca5a5;
   --ca-danger-soft: rgba(248, 113, 113, 0.12);
   --ca-danger-border: rgba(248, 113, 113, 0.28);
@@ -467,14 +467,15 @@ onBeforeUnmount(() => {
   position: absolute;
   inset: 0;
   background:
-    radial-gradient(ellipse 68% 48% at 50% -6%, rgba(13, 148, 136, 0.13), transparent 68%),
-    radial-gradient(ellipse 46% 36% at 82% 8%, rgba(56, 117, 246, 0.07), transparent 64%);
+    radial-gradient(ellipse 68% 48% at 50% -6%, rgba(124, 58, 237, 0.12), transparent 68%),
+    radial-gradient(ellipse 46% 36% at 82% 8%, rgba(56, 189, 248, 0.09), transparent 64%);
 }
 
-:global(.dark) .cli-auth-ambient {
+.dark .cli-auth-ambient {
   background:
-    radial-gradient(ellipse 68% 48% at 50% -8%, rgba(45, 212, 191, 0.13), transparent 68%),
-    radial-gradient(ellipse 46% 36% at 82% 10%, rgba(56, 117, 246, 0.1), transparent 66%);
+    radial-gradient(ellipse 68% 48% at 44% -8%, rgba(139, 92, 246, 0.22), transparent 68%),
+    radial-gradient(ellipse 48% 38% at 84% 12%, rgba(56, 189, 248, 0.15), transparent 66%),
+    radial-gradient(ellipse 56% 36% at 50% 108%, rgba(99, 102, 241, 0.11), transparent 70%);
 }
 
 .cli-auth-topbar {

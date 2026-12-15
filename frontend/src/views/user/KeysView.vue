@@ -1,34 +1,185 @@
 <template>
   <AppLayout>
-    <TablePageLayout>
-      <template #filters>
-        <div class="flex flex-col gap-3">
-          <div class="flex flex-wrap items-center gap-3">
-            <SearchInput
-              v-model="filterSearch"
-              :placeholder="t('keys.searchPlaceholder')"
-              class="w-full sm:w-64"
-              @search="onFilterChange"
-            />
-            <Select
-              :model-value="filterGroupId"
-              class="w-40"
-              :options="groupFilterOptions"
-              @update:model-value="onGroupFilterChange"
-            />
-            <Select
-              :model-value="filterStatus"
-              class="w-40"
-              :options="statusFilterOptions"
-              @update:model-value="onStatusFilterChange"
-            />
+    <div class="space-y-5">
+      <!-- Style A Header + Actions (03-keys.png) -->
+      <div class="flex flex-wrap items-end justify-between gap-4">
+        <div class="min-w-0">
+          <h1 class="text-2xl font-bold tracking-tight text-gray-900 dark:text-white">{{ t('keys.title') }}</h1>
+          <p class="mt-1 text-sm text-gray-500 dark:text-zinc-400">{{ t('keys.description') }}</p>
+        </div>
+        <div class="flex shrink-0 flex-wrap items-center gap-2.5">
+          <router-link
+            to="/settings/cli"
+            class="inline-flex items-center gap-1.5 rounded-full border border-gray-200 bg-white px-4 py-2 text-xs font-medium text-gray-700 transition-colors hover:border-gray-300 hover:text-gray-900 dark:border-white/12 dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:border-white/25 dark:hover:text-white"
+          >
+            {{ t('cli.headerNavLabel') }}
+          </router-link>
+          <button @click="showCreateModal = true" class="btn btn-primary rounded-full px-4 py-2 text-xs" data-tour="keys-create-btn">
+            <Icon name="plus" size="sm" class="mr-1.5" />
+            {{ t('keys.createKey') }}
+          </button>
+        </div>
+      </div>
+
+      <!-- Unified Endpoint Strip (03-keys.png) -->
+      <div class="relative overflow-hidden rounded-2xl border border-violet-400/20 bg-gradient-to-r from-violet-50/90 via-white to-sky-50/60 px-5 py-3.5 dark:border-violet-400/25 dark:from-[#24203c] dark:via-[#1b202e] dark:to-[#182436]">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex min-w-0 flex-wrap items-center gap-3">
+            <span class="shrink-0 rounded-md border border-violet-400/30 bg-violet-500/15 px-2.5 py-1 text-[11px] font-semibold text-violet-700 dark:text-violet-300">
+              Base URL
+            </span>
+            <code class="truncate font-mono text-xs font-medium text-gray-900 dark:text-zinc-100">
+              {{ primaryEndpointUrl }}
+            </code>
+            <span class="hidden text-xs text-gray-500 dark:text-zinc-400 xl:inline">
+              OpenAI Chat / Responses · Anthropic Messages · Gemini
+            </span>
           </div>
+          <div class="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              class="rounded-full border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 transition-colors hover:border-gray-300 hover:text-gray-900 dark:border-white/12 dark:bg-white/[0.05] dark:text-zinc-200 dark:hover:border-white/25 dark:hover:text-white"
+              @click="copyPrimaryEndpoint"
+            >
+              {{ copiedPrimaryEndpoint ? t('keys.copied') : t('keys.copyToClipboard') }}
+            </button>
+            <router-link
+              to="/settings/cli"
+              class="rounded-full bg-violet-600 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-violet-500"
+            >
+              CLI →
+            </router-link>
+          </div>
+        </div>
+        <div v-if="(publicSettings?.custom_endpoints?.length ?? 0) > 0" class="mt-2.5 border-t border-gray-200/70 pt-2.5 dark:border-white/[0.08]">
           <EndpointPopover
-            v-if="publicSettings?.api_base_url || (publicSettings?.custom_endpoints?.length ?? 0) > 0"
             :api-base-url="publicSettings?.api_base_url || ''"
             :custom-endpoints="publicSettings?.custom_endpoints || []"
           />
-          <div v-if="selectedIds.length" class="flex flex-wrap items-center gap-3 text-sm">
+        </div>
+      </div>
+
+      <!-- 4-Card Summary KPI Row (03-keys.png) -->
+      <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <div class="us-stat-tile p-4 sm:p-5">
+          <p class="text-xs font-medium text-gray-500 dark:text-zinc-400">{{ t('keys.title') }}</p>
+          <p class="mt-2.5 font-mono text-2xl font-bold tabular-nums text-gray-900 dark:text-white">
+            {{ keysSummary.total }}
+          </p>
+          <p class="mt-1.5 text-xs text-gray-500 dark:text-zinc-400">
+            {{ keysSummary.active }} {{ t('common.active') }} · {{ keysSummary.inactive }} {{ t('common.disabled') }}
+          </p>
+        </div>
+
+        <div class="us-stat-tile p-4 sm:p-5">
+          <p class="text-xs font-medium text-gray-500 dark:text-zinc-400">{{ t('keys.today') }}</p>
+          <p class="mt-2.5 font-mono text-2xl font-bold tabular-nums text-gray-900 dark:text-white">
+            ${{ keysSummary.todayCost.toFixed(2) }}
+          </p>
+          <p class="mt-1.5 text-xs text-gray-500 dark:text-zinc-400">
+            {{ t('keys.total') }} ${{ keysSummary.totalCost.toFixed(2) }}
+          </p>
+        </div>
+
+        <div class="us-stat-tile p-4 sm:p-5">
+          <p class="text-xs font-medium text-gray-500 dark:text-zinc-400">{{ t('keys.group') }}</p>
+          <p class="mt-2.5 font-mono text-2xl font-bold tabular-nums text-gray-900 dark:text-white">
+            {{ keysSummary.groupCount }}
+          </p>
+          <p class="mt-1.5 truncate text-xs text-gray-500 dark:text-zinc-400">
+            {{ keysSummary.groupPreview || '—' }}
+          </p>
+        </div>
+
+        <div class="us-stat-tile p-4 sm:p-5">
+          <div class="flex items-center justify-between gap-2">
+            <p class="text-xs font-medium text-gray-500 dark:text-zinc-400">{{ t('keys.quota') }}</p>
+            <span class="rounded-full border border-emerald-500/25 bg-emerald-500/12 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-300">
+              {{ keysSummary.quotaProtectedCount > 0 ? 'Active' : 'Ready' }}
+            </span>
+          </div>
+          <p class="mt-2.5 text-lg font-bold text-gray-900 dark:text-white">
+            {{ keysSummary.quotaProtectedCount }} / {{ keysSummary.total }}
+          </p>
+          <p class="mt-1.5 truncate text-xs text-gray-500 dark:text-zinc-400">
+            {{ t('keys.ipRestrictionEnabled') }}: {{ keysSummary.ipProtectedCount }}
+          </p>
+        </div>
+      </div>
+
+      <TablePageLayout>
+      <template #filters>
+        <div class="us-stat-tile flex flex-col gap-3 p-3.5 sm:px-4">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center gap-2.5">
+              <SearchInput
+                v-model="filterSearch"
+                :placeholder="t('keys.searchPlaceholder')"
+                class="w-full sm:w-64"
+                @search="onFilterChange"
+              />
+              <Select
+                :model-value="filterGroupId"
+                class="w-40"
+                :options="groupFilterOptions"
+                @update:model-value="onGroupFilterChange"
+              />
+              <Select
+                :model-value="filterStatus"
+                class="w-36"
+                :options="statusFilterOptions"
+                @update:model-value="onStatusFilterChange"
+              />
+            </div>
+
+            <div class="flex items-center gap-2">
+              <span class="hidden font-mono text-xs text-gray-400 dark:text-zinc-500 sm:inline">
+                {{ pagination.total }} keys
+              </span>
+              <button
+                @click="loadApiKeys"
+                :disabled="loading"
+                class="btn btn-secondary btn-sm rounded-full"
+                :title="t('common.refresh')"
+              >
+                <Icon name="refresh" size="sm" :class="loading ? 'animate-spin' : ''" />
+              </button>
+              <div class="relative" ref="columnDropdownRef">
+                <button
+                  @click="showColumnDropdown = !showColumnDropdown"
+                  class="btn btn-secondary btn-sm rounded-full px-3"
+                  :title="t('keys.columnSettings')"
+                >
+                  <svg class="h-3.5 w-3.5 md:mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M9 4.5v15m6-15v15m-10.875 0h15.75c.621 0 1.125-.504 1.125-1.125V5.625c0-.621-.504-1.125-1.125-1.125H4.125C3.504 4.5 3 5.004 3 5.625v12.75c0 .621.504 1.125 1.125 1.125z" />
+                  </svg>
+                  <span class="hidden md:inline">{{ t('keys.columnSettings') }}</span>
+                </button>
+                <div
+                  v-if="showColumnDropdown"
+                  class="dropdown right-0 top-full z-50 mt-1 max-h-80 w-48 overflow-y-auto py-1"
+                >
+                  <button
+                    v-for="col in toggleableColumns"
+                    :key="col.key"
+                    @click="toggleColumn(col.key)"
+                    class="dropdown-item w-full justify-between text-left"
+                  >
+                    <span>{{ col.label }}</span>
+                    <Icon
+                      v-if="isColumnVisible(col.key)"
+                      name="check"
+                      size="sm"
+                      class="text-violet-400"
+                      :stroke-width="2"
+                    />
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div v-if="selectedIds.length" class="flex flex-wrap items-center gap-3 border-t border-gray-100 pt-2.5 text-sm dark:border-white/[0.07]">
             <span class="text-gray-600 dark:text-gray-300">
               {{ t('keys.bulkEdit.selectedCount', { count: selectedIds.length }) }}
             </span>
@@ -44,55 +195,6 @@
               {{ t('keys.bulkEdit.clearSelection') }}
             </button>
           </div>
-        </div>
-      </template>
-
-      <template #actions>
-        <div class="flex justify-end gap-3">
-          <button
-            @click="loadApiKeys"
-            :disabled="loading"
-            class="btn btn-secondary"
-            :title="t('common.refresh')"
-          >
-            <Icon name="refresh" size="md" :class="loading ? 'animate-spin' : ''" />
-          </button>
-          <div class="relative" ref="columnDropdownRef">
-            <button
-              @click="showColumnDropdown = !showColumnDropdown"
-              class="btn btn-secondary px-2 md:px-3"
-              :title="t('keys.columnSettings')"
-            >
-              <svg class="h-4 w-4 md:mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M9 4.5v15m6-15v15m-10.875 0h15.75c.621 0 1.125-.504 1.125-1.125V5.625c0-.621-.504-1.125-1.125-1.125H4.125C3.504 4.5 3 5.004 3 5.625v12.75c0 .621.504 1.125 1.125 1.125z" />
-              </svg>
-              <span class="hidden md:inline">{{ t('keys.columnSettings') }}</span>
-            </button>
-            <div
-              v-if="showColumnDropdown"
-              class="absolute right-0 top-full z-50 mt-1 max-h-80 w-48 overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg dark:border-dark-600 dark:bg-dark-800"
-            >
-              <button
-                v-for="col in toggleableColumns"
-                :key="col.key"
-                @click="toggleColumn(col.key)"
-                class="flex w-full items-center justify-between px-4 py-2 text-left text-sm text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-dark-700"
-              >
-                <span>{{ col.label }}</span>
-                <Icon
-                  v-if="isColumnVisible(col.key)"
-                  name="check"
-                  size="sm"
-                  class="text-primary-500"
-                  :stroke-width="2"
-                />
-              </button>
-            </div>
-          </div>
-          <button @click="showCreateModal = true" class="btn btn-primary" data-tour="keys-create-btn">
-            <Icon name="plus" size="md" class="mr-2" />
-            {{ t('keys.createKey') }}
-          </button>
         </div>
       </template>
 
@@ -144,12 +246,12 @@
           <template #cell-name="{ value, row }">
             <div
               class="flex items-center gap-1.5"
-              :class="highlightedKeyId === row.id ? 'rounded-md bg-teal-500/12 px-2 py-0.5 ring-1 ring-teal-500/35 dark:bg-teal-500/20' : ''"
+              :class="highlightedKeyId === row.id ? 'rounded-md bg-violet-500/15 px-2 py-0.5 ring-1 ring-violet-400/40' : ''"
             >
               <span class="font-medium text-gray-900 dark:text-white">{{ value }}</span>
               <span
                 v-if="highlightedKeyId === row.id"
-                class="rounded bg-teal-600 px-1.5 py-0.5 text-[10px] font-semibold text-white"
+                class="rounded bg-violet-500 px-1.5 py-0.5 text-[10px] font-semibold text-white"
               >
                 Playground
               </span>
@@ -268,7 +370,7 @@
                       'h-full rounded-full transition-all',
                       row.quota_used >= row.quota ? 'bg-red-500' :
                       row.quota_used >= row.quota * 0.8 ? 'bg-yellow-500' :
-                      'bg-primary-500'
+                      'bg-violet-500'
                     ]"
                     :style="{ width: Math.min((row.quota_used / row.quota) * 100, 100) + '%' }"
                   />
@@ -491,6 +593,7 @@
         />
       </template>
     </TablePageLayout>
+    </div>
 
     <!-- Create/Edit Modal -->
     <BaseDialog
@@ -534,13 +637,13 @@
                 @change="selectCreateProvider(provider.value)"
               />
               <span
-                class="flex h-full flex-col items-center gap-2 rounded-xl border border-gray-200 bg-white px-2 py-3 text-center transition-colors peer-checked:border-primary-500 peer-checked:bg-primary-50/60 peer-checked:ring-1 peer-checked:ring-primary-500 peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-primary-500 peer-disabled:opacity-40 dark:border-dark-600 dark:bg-dark-800 dark:peer-checked:border-primary-500 dark:peer-checked:bg-primary-500/10"
-                :class="provider.count > 0 && 'hover:border-primary-300 dark:hover:border-primary-700'"
+                class="flex h-full flex-col items-center gap-2 rounded-xl border border-gray-200 bg-white px-2 py-3 text-center transition-colors peer-checked:border-violet-500 peer-checked:bg-violet-50/70 peer-checked:ring-1 peer-checked:ring-violet-500 peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-violet-500 peer-disabled:opacity-40 dark:border-white/10 dark:bg-white/[0.03] dark:peer-checked:border-violet-400/80 dark:peer-checked:bg-violet-500/15 dark:peer-checked:ring-violet-400/50"
+                :class="provider.count > 0 && 'hover:border-violet-300 dark:hover:border-white/25'"
               >
                 <span class="flex h-8 items-center justify-center gap-1.5" aria-hidden="true">
                   <span
                     v-if="provider.value === 'bundle'"
-                    class="flex h-8 w-8 items-center justify-center rounded-lg bg-primary-100 text-primary-600 dark:bg-primary-900/40 dark:text-primary-400"
+                    class="flex h-8 w-8 items-center justify-center rounded-lg bg-violet-100 text-violet-600 dark:bg-violet-500/20 dark:text-violet-300"
                   >
                     <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8">
                       <path stroke-linecap="round" stroke-linejoin="round" d="M12 3L3 7.5 12 12l9-4.5L12 3z" />
@@ -563,7 +666,7 @@
               </span>
               <span
                 v-if="createProvider === provider.value"
-                class="absolute right-1.5 top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-primary-500 text-white"
+                class="absolute right-1.5 top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-gray-900 text-white dark:bg-white dark:text-black"
                 aria-hidden="true"
               >
                 <Icon name="check" size="xs" :stroke-width="3" />
@@ -1482,7 +1585,59 @@ const ccsClientOptions = computed(() => selectingCodexTransport.value
     ] as const)
 const selectedKey = ref<ApiKey | null>(null)
 const copiedKeyId = ref<number | null>(null)
+const copiedPrimaryEndpoint = ref(false)
 const groupSelectorKeyId = ref<number | null>(null)
+
+const primaryEndpointUrl = computed(() => {
+  const configured = publicSettings.value?.api_base_url?.trim()
+  if (configured) {
+    return configured.endsWith('/v1') ? configured : `${configured.replace(/\/+$/, '')}/v1`
+  }
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return `${window.location.origin}/v1`
+  }
+  return '/v1'
+})
+
+const copyPrimaryEndpoint = async () => {
+  const ok = await clipboardCopy(primaryEndpointUrl.value)
+  if (ok) {
+    copiedPrimaryEndpoint.value = true
+    window.setTimeout(() => {
+      copiedPrimaryEndpoint.value = false
+    }, 1800)
+  }
+}
+
+const keysSummary = computed(() => {
+  const list = apiKeys.value || []
+  const total = pagination.value.total || list.length
+  const active = list.filter((k) => k.status === 'active').length
+  const inactive = Math.max(0, list.length - active)
+  let todayCost = 0
+  let totalCost = 0
+  for (const key of list) {
+    const stat = usageStats.value?.[key.id]
+    if (stat) {
+      todayCost += Number(stat.today_actual_cost || 0)
+      totalCost += Number(stat.total_actual_cost || 0)
+    }
+  }
+  const groupNames = [...new Set(list.map((k) => k.group?.name).filter((n): n is string => Boolean(n)))]
+  const quotaProtectedCount = list.filter((k) => Number(k.quota || 0) > 0).length
+  const ipProtectedCount = list.filter((k) => (k.ip_whitelist?.length || 0) > 0 || (k.ip_blacklist?.length || 0) > 0).length
+  return {
+    total,
+    active,
+    inactive,
+    todayCost,
+    totalCost,
+    groupCount: groupNames.length,
+    groupPreview: groupNames.slice(0, 3).join(' · '),
+    quotaProtectedCount,
+    ipProtectedCount,
+  }
+})
 const publicSettings = ref<PublicSettings | null>(null)
 const dropdownRef = ref<HTMLElement | null>(null)
 const columnDropdownRef = ref<HTMLElement | null>(null)

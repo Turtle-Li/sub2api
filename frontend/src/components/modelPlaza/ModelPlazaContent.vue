@@ -1,9 +1,29 @@
 <template>
   <div class="space-y-5">
-    <!-- 页头(独立形态下展示标题;后台形态 AppHeader 已有页面标题) -->
-    <div v-if="!embedded">
-      <h1 class="text-2xl font-bold tracking-tight text-gray-900 dark:text-white sm:text-3xl">{{ t('modelPlaza.title') }}</h1>
-      <p class="mt-1.5 text-sm text-gray-500 dark:text-dark-400">{{ t('modelPlaza.description') }}</p>
+    <!-- 页头与视图切换 -->
+    <div class="flex flex-wrap items-end justify-between gap-4">
+      <div>
+        <h1 class="text-2xl font-bold tracking-tight text-gray-900 dark:text-white sm:text-3xl">{{ t('modelPlaza.title') }}</h1>
+        <p class="mt-1 text-sm text-gray-500 dark:text-zinc-400">{{ t('modelPlaza.description') }}</p>
+      </div>
+      <div class="inline-flex items-center rounded-full border border-gray-200 bg-white p-0.5 text-xs dark:border-white/10 dark:bg-white/[0.04]">
+        <button
+          type="button"
+          class="rounded-full px-3.5 py-1.5 font-medium transition-colors"
+          :class="viewMode === 'cards' ? 'bg-gray-900 text-white dark:bg-white dark:text-zinc-950' : 'text-gray-500 hover:text-gray-900 dark:text-zinc-400 dark:hover:text-white'"
+          @click="viewMode = 'cards'"
+        >
+          {{ isEn ? 'Cards' : '卡片画廊' }}
+        </button>
+        <button
+          type="button"
+          class="rounded-full px-3.5 py-1.5 font-medium transition-colors"
+          :class="viewMode === 'table' ? 'bg-gray-900 text-white dark:bg-white dark:text-zinc-950' : 'text-gray-500 hover:text-gray-900 dark:text-zinc-400 dark:hover:text-white'"
+          @click="viewMode = 'table'"
+        >
+          {{ isEn ? 'Pricing Table' : '完整价目表' }}
+        </button>
+      </div>
     </div>
 
     <!-- 全局价格说明(管理员配置,Markdown) -->
@@ -49,10 +69,13 @@
         @update:search="searchQuery = $event"
       />
 
-      <!-- 分组分节的模型清单(默认按生效倍率升序) -->
-      <div v-if="filteredGroups.length > 0" class="space-y-5">
-        <PlazaGroupSection v-for="g in filteredGroups" :key="g.id" :group="g" />
-      </div>
+      <!-- 默认展示 Style A 3 列现代模型卡片，可一键切回分组价目表 -->
+      <template v-if="filteredGroups.length > 0">
+        <PlazaModelCardGrid v-if="viewMode === 'cards'" :groups="filteredGroups" />
+        <div v-else class="space-y-5">
+          <PlazaGroupSection v-for="g in filteredGroups" :key="g.id" :group="g" />
+        </div>
+      </template>
       <div
         v-else
         class="rounded-2xl border border-dashed border-gray-300 px-5 py-12 text-center text-sm text-gray-500 dark:border-dark-600 dark:text-dark-400"
@@ -65,12 +88,14 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useUserUiVersion } from '@/composables/useUserUiVersion'
 import { useI18n } from 'vue-i18n'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import Icon from '@/components/icons/Icon.vue'
 import PlazaFilterBar from './PlazaFilterBar.vue'
 import PlazaGroupSection from './PlazaGroupSection.vue'
+import PlazaModelCardGrid from './PlazaModelCardGrid.vue'
 import type { ModelPlazaGroup, ModelPlazaResponse } from '@/api/modelPlaza'
 import { useAuthStore } from '@/stores/auth'
 
@@ -82,7 +107,13 @@ const props = defineProps<{
   embedded?: boolean
 }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const { isNextUi } = useUserUiVersion()
+const isEn = computed(() => String(locale?.value || '').toLowerCase().startsWith('en'))
+const viewMode = ref<'cards' | 'table'>(isNextUi.value ? 'cards' : 'table')
+watch(isNextUi, (next) => {
+  viewMode.value = next ? 'cards' : 'table'
+})
 const authStore = useAuthStore()
 const isAuthenticated = computed(() => authStore.isAuthenticated)
 

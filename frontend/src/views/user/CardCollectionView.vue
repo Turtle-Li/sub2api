@@ -4,7 +4,7 @@
       <div class="flex items-center justify-between">
         <router-link
           to="/games"
-          class="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-50 dark:border-dark-700 dark:bg-dark-800 dark:text-dark-300 dark:hover:bg-dark-700"
+          class="inline-flex items-center gap-1 rounded-full border border-gray-200/80 bg-white px-3.5 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-50 dark:border-white/[0.1] dark:bg-[#1b202e]/90 dark:text-[#c7cedd] dark:hover:bg-white/[0.08] dark:hover:text-white"
         >
           ← {{ t('rewards.common.backToHub') }}
         </router-link>

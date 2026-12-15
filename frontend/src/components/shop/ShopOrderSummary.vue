@@ -6,7 +6,7 @@ import { shopBeijingDateTime } from '@/components/shop/shopDateTime'
 withDefaults(defineProps<{ order: ShopOrderDetail; showNotification?: boolean }>(), { showNotification: true })
 </script>
 <template>
-  <section class="rounded-xl border border-gray-200 bg-white p-4 dark:border-gray-800 dark:bg-gray-900 sm:p-5" aria-labelledby="shop-order-summary-title">
+  <section class="rounded-3xl border border-gray-200/80 bg-white p-5 dark:border-white/[0.08] dark:bg-[#1b202e]/90 sm:p-6" aria-labelledby="shop-order-summary-title">
     <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
       <div class="min-w-0">
         <h1 id="shop-order-summary-title" class="break-words text-xl font-semibold leading-tight text-gray-900 dark:text-gray-100">{{ order.product.name }}</h1>

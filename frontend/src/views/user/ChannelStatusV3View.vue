@@ -1,5 +1,5 @@
 <template>
-  <div v-if="publicView" class="min-h-screen bg-gray-50 dark:bg-dark-950">
+  <div v-if="publicView" class="min-h-screen bg-gray-50 dark:bg-[#131620]">
     <PlazaNavBar login-redirect="/monitor" />
     <main class="mx-auto max-w-[1680px] px-4 py-7 sm:px-6 lg:px-8"><GroupStatusDashboard /></main>
   </div>

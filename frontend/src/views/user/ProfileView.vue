@@ -21,17 +21,17 @@
 
       <div
         v-if="contactInfo"
-        class="card border-primary-200 bg-primary-50 p-6 dark:bg-primary-900/20"
+        class="card border-violet-200/80 bg-violet-50/70 p-6 dark:border-violet-400/25 dark:bg-violet-500/15"
       >
         <div class="flex items-center gap-4">
-          <div class="rounded-xl bg-primary-100 p-3 text-primary-600">
+          <div class="rounded-xl bg-violet-100 p-3 text-violet-600 dark:bg-violet-500/20 dark:text-violet-300">
             <Icon name="chat" size="lg" />
           </div>
           <div>
-            <h3 class="font-semibold text-primary-800 dark:text-primary-200">
+            <h3 class="font-semibold text-violet-900 dark:text-violet-200">
               {{ t('common.contactSupport') }}
             </h3>
-            <p class="text-sm font-medium">{{ contactInfo }}</p>
+            <p class="mt-0.5 text-sm font-medium text-gray-700 dark:text-[#d5dce8]">{{ contactInfo }}</p>
           </div>
         </div>
       </div>

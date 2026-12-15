@@ -2,16 +2,16 @@
   <AppLayout>
     <div class="mx-auto max-w-6xl space-y-5 pb-10">
       <!-- Top Bar -->
-      <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <div class="flex items-center gap-2.5">
+          <div class="flex flex-wrap items-center gap-2.5">
             <router-link
               to="/games"
-              class="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-50 dark:border-dark-700 dark:bg-dark-800 dark:text-dark-300 dark:hover:bg-dark-700"
+              class="inline-flex items-center gap-1 rounded-full border border-gray-200/80 bg-white px-3.5 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-50 dark:border-white/[0.1] dark:bg-[#1b202e]/90 dark:text-[#c7cedd] dark:hover:bg-white/[0.08] dark:hover:text-white"
             >
               ← {{ t('rewards.common.backToHub') }}
             </router-link>
-            <h1 class="text-xl font-semibold tracking-tight text-gray-900 dark:text-white">
+            <h1 class="text-2xl font-semibold tracking-tight text-gray-900 dark:text-white sm:text-[26px]">
               {{ t('rewards.games.farm.title') }}
             </h1>
             <span
@@ -22,7 +22,7 @@
               {{ tierSkin.label }}
             </span>
           </div>
-          <p class="mt-1 text-sm text-gray-500 dark:text-dark-400">
+          <p class="mt-1.5 text-sm text-gray-500 dark:text-[#98a1b5]">
             {{ t('rewards.games.farm.subtitle') }}
           </p>
         </div>
@@ -31,7 +31,7 @@
           <!-- Sky Mood Switcher -->
           <button
             type="button"
-            class="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-medium text-gray-700 shadow-sm transition-colors hover:bg-gray-50 dark:border-dark-700 dark:bg-dark-800 dark:text-dark-200 dark:hover:bg-dark-700"
+            class="inline-flex items-center gap-1.5 rounded-full border border-gray-200/80 bg-white px-3.5 py-2 text-xs font-medium text-gray-700 shadow-sm transition-colors hover:bg-gray-50 dark:border-white/[0.1] dark:bg-[#1b202e]/90 dark:text-[#d5dce8] dark:hover:bg-white/[0.08]"
             @click="cycleSkyTheme"
           >
             <span>{{ activeSky.icon }}</span>
@@ -39,20 +39,20 @@
           </button>
 
           <!-- Compact Resource Pill -->
-          <div class="flex items-center gap-3 rounded-xl border border-gray-200 bg-white px-3.5 py-2 text-xs shadow-sm dark:border-dark-700 dark:bg-dark-800">
-            <span class="inline-flex items-center gap-1 font-semibold text-amber-600 dark:text-amber-400">
+          <div class="flex items-center gap-3 rounded-full border border-gray-200/80 bg-white px-4 py-2 text-xs shadow-sm dark:border-white/[0.1] dark:bg-[#1b202e]/90">
+            <span class="inline-flex items-center gap-1 font-semibold tabular-nums text-amber-600 dark:text-amber-300">
               <span>🍊</span>
               <span>{{ farm.wallet.farm_coins }}</span>
               <span class="font-normal opacity-80">{{ t('rewards.common.coinsUnit') }}</span>
             </span>
-            <span class="text-gray-300 dark:text-dark-600">|</span>
-            <span class="inline-flex items-center gap-1 font-semibold text-sky-600 dark:text-sky-400">
+            <span class="text-gray-300 dark:text-white/15">|</span>
+            <span class="inline-flex items-center gap-1 font-semibold tabular-nums text-sky-600 dark:text-sky-300">
               <span>💧</span>
               <span>{{ farm.wallet.water_drops }}</span>
               <span class="font-normal opacity-80">{{ t('rewards.common.dropsUnit') }}</span>
             </span>
-            <span class="text-gray-300 dark:text-dark-600">|</span>
-            <span class="inline-flex items-center gap-1 font-semibold text-emerald-600 dark:text-emerald-400">
+            <span class="text-gray-300 dark:text-white/15">|</span>
+            <span class="inline-flex items-center gap-1 font-semibold tabular-nums text-emerald-600 dark:text-emerald-300">
               <span>🎟️</span>
               <span>{{ farm.wallet.lottery_tickets }}</span>
               <span class="font-normal opacity-80">{{ t('rewards.common.ticketsUnit') }}</span>
@@ -61,14 +61,14 @@
         </div>
       </div>
 
-      <div v-if="loading && !farm" class="h-96 animate-pulse rounded-3xl border border-gray-200 bg-gray-100/70 dark:border-dark-700 dark:bg-dark-800/70" />
+      <div v-if="loading && !farm" class="h-96 animate-pulse rounded-3xl border border-gray-200/80 bg-gray-100/70 dark:border-white/[0.09] dark:bg-[#1b202e]/70" />
 
       <div
         v-else-if="farm && !farm.enabled"
-        class="rounded-2xl border border-gray-200 bg-white p-10 text-center dark:border-dark-700 dark:bg-dark-800"
+        class="rounded-3xl border border-gray-200/80 bg-white/95 p-10 text-center dark:border-white/[0.095] dark:bg-[#1b202e]/90"
       >
         <p class="text-base font-medium text-gray-900 dark:text-white">{{ t('rewards.common.disabledTitle') }}</p>
-        <p class="mt-1 text-sm text-gray-500 dark:text-dark-400">{{ t('rewards.common.disabledDesc') }}</p>
+        <p class="mt-1 text-sm text-gray-500 dark:text-[#98a1b5]">{{ t('rewards.common.disabledDesc') }}</p>
       </div>
 
       <div v-else-if="farm" class="grid gap-6 lg:grid-cols-12">
@@ -189,7 +189,7 @@
                     </span>
                     <span
                       v-if="!plot.unlocked"
-                      class="rounded-full bg-gray-200/90 px-2 py-0.5 text-[10px] font-medium text-gray-600 dark:bg-dark-700 dark:text-dark-400"
+                      class="rounded-full bg-gray-200/90 px-2 py-0.5 text-[10px] font-medium text-gray-600 dark:bg-white/[0.08] dark:text-[#98a1b5]"
                     >
                       {{ t('rewards.games.farm.plotLockedTag') }}
                     </span>
@@ -216,12 +216,12 @@
                   <!-- Center 2.5D Soil Bed & Crop Artwork -->
                   <div class="my-1.5 flex flex-col items-center justify-center">
                     <template v-if="!plot.unlocked">
-                      <div class="flex h-11 w-11 items-center justify-center rounded-2xl bg-gray-200/70 text-gray-400 dark:bg-dark-700/70 dark:text-dark-500">
+                      <div class="flex h-11 w-11 items-center justify-center rounded-2xl bg-gray-200/70 text-gray-400 dark:bg-white/[0.07] dark:text-[#7f889e]">
                         <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.6">
                           <path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" />
                         </svg>
                       </div>
-                      <span class="mt-1.5 text-center text-[11px] text-gray-400 dark:text-dark-500">
+                      <span class="mt-1.5 text-center text-[11px] text-gray-400 dark:text-[#7f889e]">
                         {{ t('rewards.games.farm.plotLocked') }}
                       </span>
                     </template>
@@ -341,7 +341,7 @@
                     <div
                       v-else-if="plot.pest_active"
                       data-test="farm-plot-mature-pest-hint"
-                      class="rounded-lg bg-rose-500/12 px-2 py-1 text-center text-[10px] font-semibold text-rose-700 dark:bg-rose-500/20 dark:text-rose-200"
+                      class="rounded-lg bg-rose-500/15 px-2 py-1 text-center text-[10px] font-semibold text-rose-700 dark:bg-rose-500/20 dark:text-rose-200"
                     >
                       {{ t('rewards.games.farm.plotMatureNeedsPestClear') }}
                     </div>
@@ -379,7 +379,7 @@
             </div>
 
             <!-- 3. Bottom Game HUD Dock (Seeds + One-Tap Batch Actions) -->
-            <div class="border-t border-black/10 bg-white/95 p-4 backdrop-blur-md dark:border-dark-700 dark:bg-dark-900/95">
+            <div class="border-t border-black/10 bg-white/95 p-4 backdrop-blur-md dark:border-white/[0.09] dark:bg-[#1b202e]/95">
               <div
                 v-if="farmNotice"
                 data-test="farm-inline-notice"
@@ -387,10 +387,10 @@
                 class="mb-3 flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-medium"
                 :class="
                   farmNotice.tone === 'error'
-                    ? 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-800/70 dark:bg-rose-950/40 dark:text-rose-200'
+                    ? 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-400/25 dark:bg-rose-500/15 dark:text-rose-200'
                     : farmNotice.tone === 'warning'
-                      ? 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200'
-                      : 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/40 dark:text-emerald-200'
+                      ? 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-400/25 dark:bg-amber-500/15 dark:text-amber-200'
+                      : 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-400/25 dark:bg-emerald-500/15 dark:text-emerald-200'
                 "
               >
                 <span>{{ farmNotice.message }}</span>
@@ -403,13 +403,13 @@
                 </button>
               </div>
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <span class="text-xs font-semibold text-gray-700 dark:text-dark-200">
+                <span class="text-xs font-semibold text-gray-700 dark:text-[#d5dce8]">
                   🌱 {{ t('rewards.games.farm.seedBarTitle') }}
                 </span>
                 <div class="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    class="rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
+                    class="rounded-full bg-gradient-to-r from-emerald-600 to-teal-600 px-4 py-1.5 text-xs font-semibold text-white shadow-sm transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
                     :disabled="readyPlotIndexes.length === 0 || busy"
                     @click="handleHarvest()"
                   >
@@ -418,7 +418,7 @@
                   <button
                     type="button"
                     data-test="farm-plant-all-btn"
-                    class="rounded-xl border border-primary-300 bg-primary-50 px-3.5 py-1.5 text-xs font-semibold text-primary-700 transition-colors hover:bg-primary-100 disabled:cursor-not-allowed disabled:opacity-45 dark:border-primary-700 dark:bg-primary-950/30 dark:text-primary-300"
+                    class="rounded-full border border-violet-300 bg-violet-50 px-4 py-1.5 text-xs font-semibold text-violet-700 transition-colors hover:bg-violet-100 disabled:cursor-not-allowed disabled:opacity-45 dark:border-violet-400/30 dark:bg-violet-500/15 dark:text-violet-200 dark:hover:bg-violet-500/25"
                     :disabled="emptyUnlockedPlotIndexes.length === 0 || !selectedCropKey || busy"
                     @click="handlePlantAllEmpty"
                   >
@@ -440,11 +440,11 @@
                   v-for="crop in enabledCrops"
                   :key="crop.key"
                   type="button"
-                  class="flex flex-col rounded-xl border p-2.5 text-left transition-all"
+                  class="flex flex-col rounded-2xl border p-3 text-left transition-all"
                   :class="
                     selectedCropKey === crop.key
-                      ? 'border-primary-500 bg-primary-50/80 shadow-sm ring-1 ring-primary-400/50 dark:border-primary-400 dark:bg-primary-950/35'
-                      : 'border-gray-200 bg-gray-50/70 hover:border-gray-300 dark:border-dark-700 dark:bg-dark-800/60'
+                      ? 'border-violet-500 bg-violet-50/80 shadow-sm ring-1 ring-violet-400/40 dark:border-violet-400/60 dark:bg-violet-500/15'
+                      : 'border-gray-200 bg-gray-50/70 hover:border-gray-300 dark:border-white/[0.08] dark:bg-[#131723]/75 dark:hover:border-white/[0.18]'
                   "
                   @click="selectedCropKey = crop.key"
                 >
@@ -452,11 +452,11 @@
                     <span class="truncate text-xs font-semibold text-gray-900 dark:text-white">{{ crop.name }}</span>
                     <span class="h-2.5 w-2.5 shrink-0 rounded-full shadow-sm" :style="{ backgroundColor: cropAccent(crop.key) }" />
                   </div>
-                  <div class="mt-1 text-[11px] text-gray-500 dark:text-dark-400">
+                  <div class="mt-1 text-[11px] text-gray-500 dark:text-[#98a1b5]">
                     {{ t('rewards.games.farm.growDuration', { hours: formatHours(crop.grow_minutes) }) }} ·
                     {{ t('rewards.games.farm.harvestYield', { coins: crop.harvest_coins }) }}
                   </div>
-                  <div class="mt-1.5 text-[11px] font-semibold" :class="crop.rare_only ? 'text-fuchsia-600 dark:text-fuchsia-400' : 'text-amber-600 dark:text-amber-400'">
+                  <div class="mt-1.5 text-[11px] font-semibold" :class="crop.rare_only ? 'text-fuchsia-600 dark:text-fuchsia-300' : 'text-amber-600 dark:text-amber-300'">
                     {{
                       crop.rare_only
                         ? t('rewards.games.farm.rareSeedStock', { count: farm.wallet.seed_inventory[crop.key] || 0 })
@@ -471,13 +471,13 @@
 
         <!-- Right 4 Cols: Cozy Farm Exchange Stand -->
         <aside class="space-y-4 lg:col-span-4">
-          <div class="overflow-hidden rounded-3xl border border-amber-200/80 bg-white shadow-sm dark:border-dark-700 dark:bg-dark-800/95">
-            <div class="border-b border-amber-200/60 bg-gradient-to-r from-amber-50 via-orange-50/60 to-emerald-50/60 px-5 py-4 dark:border-dark-700 dark:from-amber-950/30 dark:via-dark-800 dark:to-emerald-950/20">
+          <div class="overflow-hidden rounded-3xl border border-amber-200/80 bg-white/95 shadow-sm dark:border-white/[0.095] dark:bg-[#1b202e]/90 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
+            <div class="border-b border-amber-200/60 bg-gradient-to-r from-amber-50 via-orange-50/60 to-emerald-50/60 px-5 py-4 dark:border-white/[0.08] dark:from-amber-500/15 dark:via-[#1e2435] dark:to-emerald-500/10">
               <h2 class="flex items-center gap-2 text-base font-semibold text-gray-900 dark:text-white">
                 <span>🏡</span>
                 <span>{{ t('rewards.games.farm.exchangeTitle') }}</span>
               </h2>
-              <p class="mt-1 text-xs text-gray-500 dark:text-dark-400">
+              <p class="mt-1 text-xs text-gray-500 dark:text-[#98a1b5]">
                 {{ t('rewards.games.farm.exchangeDesc') }}
               </p>
             </div>
@@ -486,12 +486,12 @@
               <div
                 v-for="item in enabledExchangeItems"
                 :key="item.id"
-                class="rounded-2xl border border-gray-200/80 bg-gray-50/75 p-3.5 transition-colors hover:border-amber-300/70 dark:border-dark-700 dark:bg-dark-900/55"
+                class="rounded-2xl border border-gray-200/80 bg-gray-50/75 p-3.5 transition-colors hover:border-amber-300/70 dark:border-white/[0.08] dark:bg-[#131723]/75 dark:hover:border-white/[0.16]"
               >
                 <div class="flex items-start justify-between gap-2">
                   <div>
                     <div class="text-sm font-semibold text-gray-900 dark:text-white">{{ item.name }}</div>
-                    <div class="mt-0.5 text-[11px] text-gray-500 dark:text-dark-400">
+                    <div class="mt-0.5 text-[11px] text-gray-500 dark:text-[#98a1b5]">
                       {{
                         t('rewards.games.farm.weeklyRemaining', {
                           left: item.remaining_this_week,
@@ -504,10 +504,10 @@
                     class="rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
                     :class="
                       item.target_type === 'bonus_credit'
-                        ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300'
+                        ? 'bg-emerald-100 text-emerald-700 dark:border dark:border-emerald-400/25 dark:bg-emerald-500/15 dark:text-emerald-200'
                         : item.target_type === 'lottery_ticket'
-                          ? 'bg-violet-100 text-violet-700 dark:bg-violet-900/40 dark:text-violet-300'
-                          : 'bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300'
+                          ? 'bg-violet-100 text-violet-700 dark:border dark:border-violet-400/25 dark:bg-violet-500/15 dark:text-violet-200'
+                          : 'bg-sky-100 text-sky-700 dark:border dark:border-sky-400/25 dark:bg-sky-500/15 dark:text-sky-200'
                     "
                   >
                     {{
@@ -520,7 +520,7 @@
 
                 <button
                   type="button"
-                  class="mt-3 w-full rounded-xl bg-gray-900 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-45 dark:bg-primary-600 dark:hover:bg-primary-700"
+                  class="mt-3 w-full rounded-full bg-gray-900 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-45 dark:bg-white dark:text-[#11141d] dark:hover:bg-[#edeff5]"
                   :disabled="busy || item.remaining_this_week <= 0 || farm.wallet.farm_coins < item.cost_coins || !farm.eligible"
                   @click="startExchange(item.id, item.target_type)"
                 >
@@ -682,7 +682,7 @@ const SKY_PRESETS = computed<Record<SkyKey, {
     hillFar: '#86efac',
     hillNear: '#4ade80',
     fenceColor: '#b45309',
-    meadowClass: 'bg-gradient-to-b from-emerald-100/90 via-lime-50/80 to-amber-50/70 dark:from-emerald-950/50 dark:via-dark-800 dark:to-dark-900',
+    meadowClass: 'bg-gradient-to-b from-emerald-100/90 via-lime-50/80 to-amber-50/70 dark:from-emerald-950/45 dark:via-[#1b2131] dark:to-[#141824]',
   },
   day: {
     key: 'day',
@@ -697,7 +697,7 @@ const SKY_PRESETS = computed<Record<SkyKey, {
     hillFar: '#4ade80',
     hillNear: '#22c55e',
     fenceColor: '#92400e',
-    meadowClass: 'bg-gradient-to-b from-emerald-100/80 via-green-50/70 to-amber-50/60 dark:from-emerald-950/45 dark:via-dark-800 dark:to-dark-900',
+    meadowClass: 'bg-gradient-to-b from-emerald-100/80 via-green-50/70 to-amber-50/60 dark:from-emerald-950/40 dark:via-[#1b2131] dark:to-[#141824]',
   },
   dusk: {
     key: 'dusk',
@@ -712,13 +712,13 @@ const SKY_PRESETS = computed<Record<SkyKey, {
     hillFar: '#6d28d9',
     hillNear: '#15803d',
     fenceColor: '#78350f',
-    meadowClass: 'bg-gradient-to-b from-amber-100/70 via-orange-50/50 to-emerald-50/50 dark:from-indigo-950/55 dark:via-dark-800 dark:to-dark-900',
+    meadowClass: 'bg-gradient-to-b from-amber-100/70 via-orange-50/50 to-emerald-50/50 dark:from-indigo-950/50 dark:via-[#1b2131] dark:to-[#141824]',
   },
   night: {
     key: 'night',
     icon: '🌙',
     label: isZh.value ? '深夜星月' : 'Starlight',
-    skyStyle: { background: 'linear-gradient(180deg, #020617 0%, #1e1b4b 58%, #312e81 100%)' },
+    skyStyle: { background: 'linear-gradient(180deg, #0b1024 0%, #1e1b4b 58%, #312e81 100%)' },
     sunX: 684,
     sunY: 44,
     sunCore: '#fef9c3',
@@ -727,7 +727,7 @@ const SKY_PRESETS = computed<Record<SkyKey, {
     hillFar: '#1e3a5f',
     hillNear: '#064e3b',
     fenceColor: '#64748b',
-    meadowClass: 'bg-gradient-to-b from-slate-900/90 via-emerald-950/45 to-slate-950/95 text-slate-100',
+    meadowClass: 'bg-gradient-to-b from-[#1a2033]/95 via-emerald-950/35 to-[#141824] text-slate-100',
   },
 }))
 
@@ -868,20 +868,20 @@ function plotCardClass(plot: FarmPlot): string {
   const isNight = activeSky.value.key === 'night'
   if (!plot.unlocked) {
     return isNight
-      ? 'cursor-not-allowed border-dashed border-slate-700/80 bg-slate-900/50 text-slate-500'
-      : 'cursor-not-allowed border-dashed border-gray-300/80 bg-white/45 text-gray-500 dark:border-dark-700 dark:bg-dark-900/40'
+      ? 'cursor-not-allowed border-dashed border-white/[0.12] bg-[#161b29]/65 text-[#7f889e]'
+      : 'cursor-not-allowed border-dashed border-gray-300/80 bg-white/45 text-gray-500 dark:border-white/[0.1] dark:bg-[#161b29]/60'
   }
   if (plotIsReady(plot)) {
-    return 'cursor-pointer border-amber-400 bg-gradient-to-b from-amber-50/95 to-yellow-100/85 shadow-[0_6px_0_0_rgba(217,119,6,0.35)] hover:-translate-y-0.5 dark:border-amber-500 dark:from-amber-950/60 dark:to-dark-800/95'
+    return 'cursor-pointer border-amber-400 bg-gradient-to-b from-amber-50/95 to-yellow-100/85 shadow-[0_6px_0_0_rgba(217,119,6,0.35)] hover:-translate-y-0.5 dark:border-amber-400/70 dark:from-amber-950/55 dark:to-[#1e2435]'
   }
   if (!plot.crop_key) {
     return isNight
-      ? 'cursor-pointer border-amber-800/60 bg-amber-950/35 shadow-[0_5px_0_0_rgba(69,26,3,0.5)] hover:-translate-y-0.5 hover:border-amber-500'
-      : 'cursor-pointer border-amber-700/30 bg-amber-50/85 shadow-[0_5px_0_0_rgba(146,64,14,0.2)] hover:-translate-y-0.5 hover:border-primary-400 dark:border-amber-800/50 dark:bg-amber-950/25'
+      ? 'cursor-pointer border-amber-700/50 bg-[#231d21]/75 shadow-[0_5px_0_0_rgba(69,26,3,0.45)] hover:-translate-y-0.5 hover:border-amber-400'
+      : 'cursor-pointer border-amber-700/30 bg-amber-50/85 shadow-[0_5px_0_0_rgba(146,64,14,0.2)] hover:-translate-y-0.5 hover:border-violet-400 dark:border-amber-600/40 dark:bg-[#231f27]/70'
   }
   return isNight
-    ? 'border-emerald-700/60 bg-slate-900/80 shadow-[0_5px_0_0_rgba(6,78,59,0.5)]'
-    : 'border-emerald-300/80 bg-white/90 shadow-[0_5px_0_0_rgba(16,185,129,0.2)] dark:border-emerald-800/60 dark:bg-dark-800/90'
+    ? 'border-emerald-600/55 bg-[#1b2232]/90 shadow-[0_5px_0_0_rgba(6,78,59,0.45)]'
+    : 'border-emerald-300/80 bg-white/90 shadow-[0_5px_0_0_rgba(16,185,129,0.2)] dark:border-emerald-500/40 dark:bg-[#1b2232]/90'
 }
 
 function applyFarmSnapshot(fm: FarmOverview) {

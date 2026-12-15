@@ -1009,30 +1009,30 @@ onBeforeUnmount(() => {
   color: var(--cli-text);
 }
 
-:global(.dark) .cli-studio {
-  --cli-canvas: #0b0c0f;
+.dark .cli-studio {
+  --cli-canvas: #131620;
   --cli-dot: rgba(255, 255, 255, 0.065);
-  --cli-card: #13151a;
-  --cli-inset: #1a1d24;
-  --cli-inset-hover: #21252f;
-  --cli-border: rgba(255, 255, 255, 0.075);
-  --cli-border-strong: rgba(255, 255, 255, 0.14);
-  --cli-text: #f5f7fa;
-  --cli-text-secondary: #9ba3b2;
-  --cli-text-muted: #6e7687;
+  --cli-card: rgba(27, 32, 46, 0.90);
+  --cli-inset: rgba(255, 255, 255, 0.048);
+  --cli-inset-hover: rgba(255, 255, 255, 0.085);
+  --cli-border: rgba(255, 255, 255, 0.10);
+  --cli-border-strong: rgba(255, 255, 255, 0.18);
+  --cli-text: #f5f7fb;
+  --cli-text-secondary: #b2b9c9;
+  --cli-text-muted: #858ea3;
   --cli-cta-bg: #ffffff;
-  --cli-cta-fg: #0b0c0f;
+  --cli-cta-fg: #11141d;
   --cli-cta-hover: #e7ebf0;
-  --cli-ghost: rgba(255, 255, 255, 0.06);
-  --cli-ghost-hover: rgba(255, 255, 255, 0.11);
-  --cli-accent: #34d399;
-  --cli-accent-soft: rgba(52, 211, 153, 0.13);
-  --cli-sky-soft: rgba(56, 189, 248, 0.14);
+  --cli-ghost: rgba(255, 255, 255, 0.065);
+  --cli-ghost-hover: rgba(255, 255, 255, 0.12);
+  --cli-accent: #a78bfa;
+  --cli-accent-soft: rgba(139, 92, 246, 0.18);
+  --cli-sky-soft: rgba(56, 189, 248, 0.16);
   --cli-sky-fg: #7dd3fc;
-  --cli-shadow: 0 20px 44px -26px rgba(0, 0, 0, 0.85);
-  --cli-dock-bg: #181b22;
-  --cli-dock-shadow: 0 12px 24px -10px rgba(0, 0, 0, 0.65);
-  --cli-hero-glow: radial-gradient(620px 240px at 50% 0%, rgba(16, 185, 129, 0.16), rgba(56, 189, 248, 0.05) 48%, transparent 78%);
+  --cli-shadow: 0 22px 44px -26px rgba(0, 0, 0, 0.55);
+  --cli-dock-bg: #222738;
+  --cli-dock-shadow: 0 12px 24px -10px rgba(0, 0, 0, 0.45);
+  --cli-hero-glow: radial-gradient(680px 280px at 50% 0%, rgba(139, 92, 246, 0.22), rgba(56, 189, 248, 0.11) 50%, transparent 78%);
 }
 
 /* Editorial Hero */
@@ -1954,7 +1954,7 @@ onBeforeUnmount(() => {
   font-size: 13px;
 }
 
-:global(.dark) .cli-error-banner {
+.dark .cli-error-banner {
   color: #fca5a5;
 }
 
@@ -2107,7 +2107,7 @@ onBeforeUnmount(() => {
   color: #dc2626;
 }
 
-:global(.dark) .cli-status-badge.is-revoked {
+.dark .cli-status-badge.is-revoked {
   color: #fca5a5;
 }
 
@@ -2153,7 +2153,7 @@ onBeforeUnmount(() => {
   background: rgba(220, 38, 38, 0.14);
 }
 
-:global(.dark) .cli-revoke-btn {
+.dark .cli-revoke-btn {
   color: #f87171;
   border-color: rgba(248, 113, 113, 0.28);
   background: rgba(248, 113, 113, 0.08);

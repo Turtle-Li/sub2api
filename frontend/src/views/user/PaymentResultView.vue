@@ -1,54 +1,68 @@
 <template>
-  <div class="flex min-h-screen items-center justify-center bg-gray-50 px-4 dark:bg-dark-900" :class="compactReturn ? 'py-5' : ''" :data-test="compactReturn ? 'compact-payment-result' : undefined">
-    <div class="w-full max-w-md" :class="compactReturn ? 'space-y-3' : 'space-y-6'" aria-live="polite">
+  <div
+    class="relative flex min-h-screen items-center justify-center overflow-hidden bg-gray-50 px-4 dark:bg-[#131620]"
+    :class="compactReturn ? 'py-5' : 'py-10'"
+    :data-test="compactReturn ? 'compact-payment-result' : undefined"
+  >
+    <!-- Soft Charcoal Ambient Glow (Full Page) -->
+    <div v-if="!compactReturn" class="pointer-events-none fixed inset-0 z-0 hidden overflow-hidden dark:block" aria-hidden="true">
+      <div class="absolute -left-24 -top-24 h-[380px] w-[380px] rounded-full bg-violet-500/[0.16] blur-[110px]" />
+      <div class="absolute -bottom-24 -right-20 h-[360px] w-[360px] rounded-full bg-sky-400/[0.12] blur-[110px]" />
+    </div>
+
+    <div
+      class="relative z-10 w-full max-w-md"
+      :class="compactReturn ? 'space-y-3' : 'space-y-6 rounded-3xl border border-gray-200/80 bg-white/95 p-7 shadow-lg shadow-gray-900/[0.04] backdrop-blur-xl dark:border-white/[0.1] dark:bg-[#1b202e]/90 dark:shadow-[0_24px_64px_-24px_rgba(0,0,0,0.6),inset_0_1px_0_rgba(255,255,255,0.07)]'"
+      aria-live="polite"
+    >
       <!-- Loading -->
       <div v-if="loading" class="flex items-center justify-center py-20">
-        <div class="h-8 w-8 animate-spin rounded-full border-4 border-primary-500 border-t-transparent"></div>
+        <div class="h-8 w-8 animate-spin rounded-full border-4 border-violet-500 border-t-transparent"></div>
       </div>
       <template v-else>
         <!-- Status Icon -->
         <div class="text-center">
           <div v-if="isSuccess"
-            class="mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-green-100 dark:bg-green-900/30">
-            <svg class="h-10 w-10 text-green-500" fill="none" viewBox="0 0 24 24" stroke="currentColor"
+            class="mx-auto flex h-20 w-20 items-center justify-center rounded-full border border-emerald-200 bg-emerald-50 dark:border-emerald-400/25 dark:bg-emerald-500/15">
+            <svg class="h-10 w-10 text-emerald-500 dark:text-emerald-300" fill="none" viewBox="0 0 24 24" stroke="currentColor"
               stroke-width="2">
               <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
             </svg>
           </div>
           <div v-else-if="isPending"
-            class="mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-yellow-100 dark:bg-yellow-900/30">
-            <div class="h-10 w-10 animate-spin rounded-full border-4 border-yellow-500 border-t-transparent"></div>
+            class="mx-auto flex h-20 w-20 items-center justify-center rounded-full border border-amber-200 bg-amber-50 dark:border-amber-400/25 dark:bg-amber-500/15">
+            <div class="h-10 w-10 animate-spin rounded-full border-4 border-amber-500 border-t-transparent dark:border-amber-300 dark:border-t-transparent"></div>
           </div>
-          <div v-else-if="isUnknown" class="mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-gray-100 dark:bg-dark-700">
-            <span class="text-3xl font-semibold text-gray-500 dark:text-gray-300">?</span>
+          <div v-else-if="isUnknown" class="mx-auto flex h-20 w-20 items-center justify-center rounded-full border border-gray-200 bg-gray-100 dark:border-white/[0.1] dark:bg-white/[0.06]">
+            <span class="text-3xl font-semibold text-gray-500 dark:text-[#b2b9c9]">?</span>
           </div>
           <div v-else
-            class="mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-red-100 dark:bg-red-900/30">
-            <svg class="h-10 w-10 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            class="mx-auto flex h-20 w-20 items-center justify-center rounded-full border border-rose-200 bg-rose-50 dark:border-rose-400/25 dark:bg-rose-500/15">
+            <svg class="h-10 w-10 text-rose-500 dark:text-rose-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
               <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
             </svg>
           </div>
-          <h2 class="mt-4 font-bold text-gray-900 dark:text-white" :class="compactReturn ? 'text-lg' : 'text-2xl'">
+          <h2 class="mt-4 font-bold tracking-tight text-gray-900 dark:text-white" :class="compactReturn ? 'text-lg' : 'text-2xl'">
             {{ statusTitle }}
           </h2>
-          <p v-if="statusHint" class="mt-2 text-sm text-gray-500 dark:text-gray-400">{{ statusHint }}</p>
+          <p v-if="statusHint" class="mt-2 text-sm text-gray-500 dark:text-[#98a1b5]">{{ statusHint }}</p>
         </div>
         <template v-if="!compactReturn">
         <!-- Order Info -->
-        <div v-if="order" class="rounded-xl bg-white p-5 shadow-sm dark:bg-dark-800">
+        <div v-if="order" class="rounded-2xl border border-gray-100 bg-gray-50/90 p-5 dark:border-white/[0.08] dark:bg-[#131723]/80">
           <div class="space-y-3 text-sm">
             <div v-if="hasOrderId(order)" class="flex items-start justify-between gap-3">
-              <span class="shrink-0 text-gray-500 dark:text-gray-400">{{ t('payment.orders.orderId') }}</span>
+              <span class="shrink-0 text-gray-500 dark:text-[#98a1b5]">{{ t('payment.orders.orderId') }}</span>
               <span class="min-w-0 text-right font-medium text-gray-900 dark:text-white">#{{ order.id }}</span>
             </div>
             <div v-if="order.out_trade_no" class="flex items-start justify-between gap-3">
-              <span class="shrink-0 text-gray-500 dark:text-gray-400">{{ t('payment.orders.orderNo') }}</span>
+              <span class="shrink-0 text-gray-500 dark:text-[#98a1b5]">{{ t('payment.orders.orderNo') }}</span>
               <div class="flex min-w-0 items-start justify-end gap-1">
                 <code data-test="payment-result-page-order-number" class="min-w-0 break-all text-right font-mono text-xs text-gray-900 dark:text-white">{{ order.out_trade_no }}</code>
                 <button
                   data-test="copy-payment-result-page-order"
                   type="button"
-                  class="inline-flex shrink-0 rounded p-1 text-gray-500 hover:bg-gray-100 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-dark-700 dark:hover:text-gray-200"
+                  class="inline-flex shrink-0 rounded-lg p-1 text-gray-500 hover:bg-gray-100 hover:text-gray-700 dark:text-[#98a1b5] dark:hover:bg-white/[0.08] dark:hover:text-white"
                   :aria-label="t('common.copy')"
                   :title="t('common.copy')"
                   @click="copyOrderNumber(order.out_trade_no)"
@@ -58,27 +72,27 @@
               </div>
             </div>
             <div v-if="hasAmountFields(order) && order.order_type === 'balance'" class="flex justify-between">
-              <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.baseAmount') }}</span>
-              <span class="font-medium text-gray-900 dark:text-white">{{ formatGatewayAmount(baseAmount) }}</span>
+              <span class="text-gray-500 dark:text-[#98a1b5]">{{ t('payment.orders.baseAmount') }}</span>
+              <span class="font-medium tabular-nums text-gray-900 dark:text-white">{{ formatGatewayAmount(baseAmount) }}</span>
             </div>
             <div v-if="hasAmountFields(order) && order.order_type === 'balance' && Number(order.fee_rate) > 0" class="flex justify-between">
-              <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.fee') }} ({{ order.fee_rate }}%)</span>
-              <span class="font-medium text-gray-900 dark:text-white">{{ formatGatewayAmount(feeAmount) }}</span>
+              <span class="text-gray-500 dark:text-[#98a1b5]">{{ t('payment.orders.fee') }} ({{ order.fee_rate }}%)</span>
+              <span class="font-medium tabular-nums text-gray-900 dark:text-white">{{ formatGatewayAmount(feeAmount) }}</span>
             </div>
             <div v-if="hasAmountFields(order)" class="flex justify-between">
-              <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.payAmount') }}</span>
-              <span class="font-bold text-primary-600 dark:text-primary-400">{{ formatGatewayAmount(order.pay_amount) }}</span>
+              <span class="text-gray-500 dark:text-[#98a1b5]">{{ t('payment.orders.payAmount') }}</span>
+              <span class="font-bold tabular-nums text-violet-600 dark:text-violet-300">{{ formatGatewayAmount(order.pay_amount) }}</span>
             </div>
             <div v-if="hasAmountFields(order) && order.order_type === 'balance' && order.amount !== order.pay_amount" class="flex justify-between">
-              <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.creditedAmount') }}</span>
-              <span class="font-medium text-gray-900 dark:text-white">${{ order.amount.toFixed(2) }}</span>
+              <span class="text-gray-500 dark:text-[#98a1b5]">{{ t('payment.orders.creditedAmount') }}</span>
+              <span class="font-medium tabular-nums text-gray-900 dark:text-white">${{ order.amount.toFixed(2) }}</span>
             </div>
             <div v-if="hasPaymentType(order)" class="flex justify-between">
-              <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.paymentMethod') }}</span>
+              <span class="text-gray-500 dark:text-[#98a1b5]">{{ t('payment.orders.paymentMethod') }}</span>
               <span class="font-medium text-gray-900 dark:text-white">{{ t(paymentMethodI18nKey(order.payment_type), normalizedOrderPaymentType(order.payment_type)) }}</span>
             </div>
             <div v-if="order.status" class="flex justify-between">
-              <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.status') }}</span>
+              <span class="text-gray-500 dark:text-[#98a1b5]">{{ t('payment.orders.status') }}</span>
               <OrderStatusBadge :status="displayOrderStatus(order.status)" />
             </div>
           </div>
@@ -86,16 +100,16 @@
           <p v-else-if="isManualReview" class="mt-4 text-sm text-amber-700 dark:text-amber-300">{{ t('payment.result.paidManualReview') }}</p>
         </div>
         <!-- EasyPay return info (when no order loaded) -->
-        <div v-else-if="returnInfo" class="rounded-xl bg-white p-5 shadow-sm dark:bg-dark-800">
+        <div v-else-if="returnInfo" class="rounded-2xl border border-gray-100 bg-gray-50/90 p-5 dark:border-white/[0.08] dark:bg-[#131723]/80">
           <div class="space-y-3 text-sm">
             <div v-if="returnInfo.outTradeNo" class="flex items-start justify-between gap-3">
-              <span class="shrink-0 text-gray-500 dark:text-gray-400">{{ t('payment.orders.orderId') }}</span>
+              <span class="shrink-0 text-gray-500 dark:text-[#98a1b5]">{{ t('payment.orders.orderId') }}</span>
               <div class="flex min-w-0 items-start justify-end gap-1">
                 <code data-test="payment-result-page-return-order-number" class="min-w-0 break-all text-right font-mono text-xs text-gray-900 dark:text-white">{{ returnInfo.outTradeNo }}</code>
                 <button
                   data-test="copy-payment-result-page-return-order"
                   type="button"
-                  class="inline-flex shrink-0 rounded p-1 text-gray-500 hover:bg-gray-100 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-dark-700 dark:hover:text-gray-200"
+                  class="inline-flex shrink-0 rounded-lg p-1 text-gray-500 hover:bg-gray-100 hover:text-gray-700 dark:text-[#98a1b5] dark:hover:bg-white/[0.08] dark:hover:text-white"
                   :aria-label="t('common.copy')"
                   :title="t('common.copy')"
                   @click="copyOrderNumber(returnInfo.outTradeNo)"
@@ -105,21 +119,21 @@
               </div>
             </div>
             <div v-if="returnInfo.money" class="flex justify-between">
-              <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.payAmount') }}</span>
-              <span class="font-medium text-gray-900 dark:text-white">{{ formatGatewayAmount(Number(returnInfo.money) || 0) }}</span>
+              <span class="text-gray-500 dark:text-[#98a1b5]">{{ t('payment.orders.payAmount') }}</span>
+              <span class="font-medium tabular-nums text-gray-900 dark:text-white">{{ formatGatewayAmount(Number(returnInfo.money) || 0) }}</span>
             </div>
             <div v-if="returnInfo.type" class="flex justify-between">
-              <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.paymentMethod') }}</span>
+              <span class="text-gray-500 dark:text-[#98a1b5]">{{ t('payment.orders.paymentMethod') }}</span>
               <span class="font-medium text-gray-900 dark:text-white">{{ t(paymentMethodI18nKey(returnInfo.type), normalizedOrderPaymentType(returnInfo.type)) }}</span>
             </div>
           </div>
         </div>
-        <p v-if="isBoundShopSuccess" role="status" class="mt-4 text-center text-sm text-gray-500 dark:text-gray-400">正在进入订单…</p>
+        <p v-if="isBoundShopSuccess" role="status" class="mt-4 text-center text-sm text-gray-500 dark:text-[#98a1b5]">正在进入订单…</p>
         <!-- Actions -->
-        <div v-if="!isBoundShopSuccess" class="flex gap-3">
-          <button class="btn btn-secondary flex-1" @click="router.push('/purchase')">{{ t('payment.result.backToRecharge') }}</button>
-          <button v-if="canRefresh" class="btn btn-secondary flex-1" @click="refreshNow">{{ t('payment.qr.refreshStatus') }}</button>
-          <button class="btn btn-primary flex-1" @click="router.push('/orders')">{{ t('payment.result.viewOrders') }}</button>
+        <div v-if="!isBoundShopSuccess" class="flex flex-wrap gap-3">
+          <button class="btn flex-1 rounded-full border border-gray-200 bg-white text-gray-700 hover:bg-gray-50 dark:border-white/[0.12] dark:bg-white/[0.06] dark:text-[#e2e7f2] dark:hover:bg-white/[0.12]" @click="router.push('/purchase')">{{ t('payment.result.backToRecharge') }}</button>
+          <button v-if="canRefresh" class="btn flex-1 rounded-full border border-gray-200 bg-white text-gray-700 hover:bg-gray-50 dark:border-white/[0.12] dark:bg-white/[0.06] dark:text-[#e2e7f2] dark:hover:bg-white/[0.12]" @click="refreshNow">{{ t('payment.qr.refreshStatus') }}</button>
+          <button class="btn flex-1 rounded-full bg-gray-900 font-semibold text-white hover:bg-gray-800 dark:bg-white dark:text-[#11141d] dark:hover:bg-[#edeff5]" @click="router.push('/orders')">{{ t('payment.result.viewOrders') }}</button>
         </div>
         </template>
       </template>
