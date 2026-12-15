@@ -3,11 +3,186 @@ package service
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 )
+
+type bgmDualPollStore struct {
+	CanvasBGMStore
+	job           BGMJob
+	lease         string
+	first, second *CanvasAudioAsset
+}
+
+func (s *bgmDualPollStore) AcquireBGMPoll(_ context.Context, id, token string) (*BGMJob, error) {
+	if id != s.job.AssetID || s.lease != "" || s.first != nil {
+		return nil, nil
+	}
+	s.lease = token
+	return &s.job, nil
+}
+
+func (s *bgmDualPollStore) DeferBGMPoll(_ context.Context, id, token string) error {
+	if id == s.job.AssetID && token == s.lease {
+		s.lease = ""
+	}
+	return nil
+}
+
+func (s *bgmDualPollStore) FinishBGM(_ context.Context, a, b *CanvasAudioAsset, spare *BGMSpare, token string) (bool, error) {
+	if token == "" || token != s.lease || a.ID != s.job.AssetID || spare != nil || s.first != nil {
+		return false, errors.New("unexpected settlement")
+	}
+	s.first, s.second = a, b
+	return true, nil
+}
+
+func TestManagedBGMDualWaitsForCompleteDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		remaining time.Duration
+		complete  bool
+	}{
+		{"second take arrives", time.Minute, true},
+		{"single take near deadline", 10 * time.Second, false},
+		{"single take until timeout", -time.Minute, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			assets, blobs := newMemAudioAssetStore(), newMemAudioBlobStore()
+			a := &CanvasAudioAsset{ID: "dual", UserID: 42, Status: CanvasAudioStatusProcessing,
+				Metadata: &CanvasAudioMetadata{BGMMode: BGMModeCustomDual, UpstreamTask: "original", TakeLabel: "A"}}
+			require.NoError(t, assets.Create(ctx, a))
+			store := &bgmDualPollStore{job: BGMJob{AssetID: a.ID, UserID: a.UserID, AccountID: 11, Deadline: time.Now().Add(time.Minute)}}
+			polls := 0
+			p := &KieSunoBGMProvider{accounts: bgmMockAccounts{mockKieBGMAccount(11, 1)}}
+			p.api = &http.Client{Transport: bgmRoundTrip(func(r *http.Request) (*http.Response, error) {
+				require.Equal(t, http.MethodGet, r.Method)
+				require.Equal(t, "original", r.URL.Query().Get("taskId"))
+				polls++
+				takes := `{"audioUrl":"https://media.example.com/a"}`
+				if polls > 1 && tc.complete {
+					takes += `,{"audioUrl":"https://media.example.com/b"}`
+				}
+				return bgmMockResponse(r, 200, `{"code":200,"data":{"status":"SUCCESS","response":{"sunoData":[`+takes+`]}}}`), nil
+			})}
+			p.audio = &http.Client{Transport: bgmRoundTrip(func(r *http.Request) (*http.Response, error) {
+				media := make([]byte, 417*2)
+				for _, offset := range []int{0, 417} {
+					copy(media[offset:], []byte{255, 251, 144, 0})
+				}
+				return bgmMockResponse(r, 200, string(media)), nil
+			})}
+			s := &AudioStudioService{store: assets, blobs: blobs, bgmStore: store, bgmPricing: &bgmPricingService{kie: p}}
+			got, err := s.pollManagedBGM(ctx, a)
+			require.NoError(t, err)
+			require.Equal(t, CanvasAudioStatusProcessing, got.Status)
+			require.Empty(t, store.lease)
+			require.Nil(t, store.first)
+			require.Empty(t, blobs.files)
+			store.job.Deadline = time.Now().Add(tc.remaining)
+			got, err = s.pollManagedBGM(ctx, got)
+			require.NoError(t, err)
+			require.Same(t, got, store.first)
+			if tc.remaining < 0 {
+				require.Equal(t, 1, polls)
+			} else {
+				require.Equal(t, 2, polls)
+			}
+			if tc.complete {
+				require.Equal(t, CanvasAudioStatusCompleted, got.Status)
+				require.NotNil(t, store.second)
+				require.Equal(t, store.second.ID, got.Metadata.SiblingAssetID)
+				require.Equal(t, got.ID, store.second.Metadata.SiblingAssetID)
+				require.Equal(t, "B", store.second.Metadata.TakeLabel)
+				require.Len(t, blobs.files, 2)
+			} else {
+				require.Equal(t, CanvasAudioStatusFailed, got.Status)
+				require.Contains(t, got.ErrorMessage, "退回冻结余额")
+				require.Nil(t, store.second)
+				require.Empty(t, blobs.files)
+			}
+		})
+	}
+}
+
+func TestManagedBGMDualHandlesZeroTakesAndPartialDownloadOutage(t *testing.T) {
+	t.Run("zero takes keeps polling until deadline window then refunds", func(t *testing.T) {
+		ctx := t.Context()
+		assets, blobs := newMemAudioAssetStore(), newMemAudioBlobStore()
+		a := &CanvasAudioAsset{ID: "dual-zero", UserID: 42, Status: CanvasAudioStatusProcessing,
+			Metadata: &CanvasAudioMetadata{BGMMode: BGMModeCustomDual, UpstreamTask: "zero-task", TakeLabel: "A"}}
+		require.NoError(t, assets.Create(ctx, a))
+		store := &bgmDualPollStore{job: BGMJob{AssetID: a.ID, UserID: a.UserID, AccountID: 11, Deadline: time.Now().Add(time.Minute)}}
+		polls := 0
+		p := &KieSunoBGMProvider{accounts: bgmMockAccounts{mockKieBGMAccount(11, 1)}}
+		p.api = &http.Client{Transport: bgmRoundTrip(func(r *http.Request) (*http.Response, error) {
+			polls++
+			if polls == 1 {
+				return bgmMockResponse(r, 200, `{"code":200,"data":{"status":"SUCCESS","response":{"sunoData":[]}}}`), nil
+			}
+			return bgmMockResponse(r, 200, `{"code":200,"data":{"status":"SUCCESS","response":{"sunoData":[{"audioUrl":"https://media.example.com/a"},{"audioUrl":"https://media.example.com/b"}]}}}`), nil
+		})}
+		p.audio = &http.Client{Transport: bgmRoundTrip(func(r *http.Request) (*http.Response, error) {
+			media := make([]byte, 417*2)
+			for _, offset := range []int{0, 417} {
+				copy(media[offset:], []byte{255, 251, 144, 0})
+			}
+			return bgmMockResponse(r, 200, string(media)), nil
+		})}
+		s := &AudioStudioService{store: assets, blobs: blobs, bgmStore: store, bgmPricing: &bgmPricingService{kie: p}}
+		got, err := s.pollManagedBGM(ctx, a)
+		require.NoError(t, err)
+		require.Equal(t, CanvasAudioStatusProcessing, got.Status)
+		require.Nil(t, store.first)
+
+		got, err = s.pollManagedBGM(ctx, got)
+		require.NoError(t, err)
+		require.Equal(t, CanvasAudioStatusCompleted, got.Status)
+		require.NotNil(t, store.second)
+		require.Len(t, blobs.files, 2)
+	})
+
+	t.Run("partial 503 near deadline fails and refunds instead of stalling", func(t *testing.T) {
+		ctx := t.Context()
+		assets, blobs := newMemAudioAssetStore(), newMemAudioBlobStore()
+		a := &CanvasAudioAsset{ID: "dual-503", UserID: 42, Status: CanvasAudioStatusProcessing,
+			Metadata: &CanvasAudioMetadata{BGMMode: BGMModeCustomDual, UpstreamTask: "partial-503", TakeLabel: "A"}}
+		require.NoError(t, assets.Create(ctx, a))
+		store := &bgmDualPollStore{job: BGMJob{AssetID: a.ID, UserID: a.UserID, AccountID: 11, Deadline: time.Now().Add(time.Minute)}}
+		p := &KieSunoBGMProvider{accounts: bgmMockAccounts{mockKieBGMAccount(11, 1)}}
+		p.api = &http.Client{Transport: bgmRoundTrip(func(r *http.Request) (*http.Response, error) {
+			return bgmMockResponse(r, 200, `{"code":200,"data":{"status":"SUCCESS","response":{"sunoData":[{"audioUrl":"https://media.example.com/a"},{"audioUrl":"https://media.example.com/b"}]}}}`), nil
+		})}
+		p.audio = &http.Client{Transport: bgmRoundTrip(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == "/b" {
+				return bgmMockResponse(r, 503, "temporarily unavailable"), nil
+			}
+			media := make([]byte, 417*2)
+			for _, offset := range []int{0, 417} {
+				copy(media[offset:], []byte{255, 251, 144, 0})
+			}
+			return bgmMockResponse(r, 200, string(media)), nil
+		})}
+		s := &AudioStudioService{store: assets, blobs: blobs, bgmStore: store, bgmPricing: &bgmPricingService{kie: p}}
+		got, err := s.pollManagedBGM(ctx, a)
+		require.NoError(t, err)
+		require.Equal(t, CanvasAudioStatusProcessing, got.Status)
+		require.Nil(t, store.first)
+
+		store.job.Deadline = time.Now().Add(10 * time.Second)
+		got, err = s.pollManagedBGM(ctx, got)
+		require.NoError(t, err)
+		require.Equal(t, CanvasAudioStatusFailed, got.Status)
+		require.Contains(t, got.ErrorMessage, "退回冻结余额")
+		require.Same(t, got, store.first)
+		require.Nil(t, store.second)
+		require.Empty(t, blobs.files)
+	})
+}
 
 type bgmSparePurgeStore struct {
 	CanvasBGMStore

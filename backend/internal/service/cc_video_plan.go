@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 )
@@ -61,15 +62,18 @@ func (a *Account) ccAllows(sku string) bool {
 
 type ccSKU struct{ Tier, ID string }
 
-var ccSKUs = map[string][]ccSKU{
-	CCVideoModel: {
-		{"480p:nv:second", "cc-sd2.5-nv-480"}, {"480p:av:second", "cc-sd2.5-480"}, {"480p:all:request", "cc-sd2.5-t2-480"},
-		{"720p:nv:second", "cc-sd2.5-nv-720"}, {"720p:av:second", "cc-sd2.5-720"}, {"720p:all:request", "cc-sd2.5-t-720"},
-		{"1080p:all:second", "cc-sd2.5-1080"}, {"1080p:all:request", "cc-sd2.5-t-1080"}},
-	CCVideoPortraitModel: {
-		{"480p:nv:second", "sd-2.5-d2"}, {"480p:all:request", "cc-sd2.5-t2-480"},
-		{"720p:nv:second", "sd-2.5-d3"}, {"720p:all:request", "cc-sd2.5-t-720"}},
-}
+// The admin editor exposes the original eight/four tiers, not live alternatives.
+var ccSKUs = func() map[string][]ccSKU {
+	base := make(map[string][]ccSKU)
+	for model, candidates := range ccCandidates {
+		for _, c := range candidates {
+			if !c.LiveOnly {
+				base[model] = append(base[model], ccSKU{Tier: c.PriceTier, ID: c.ID})
+			}
+		}
+	}
+	return base
+}()
 var ccRatios = []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9"}
 var ccSizes = map[string][]string{
 	"480p":  append(goodPutWan480Sizes[:], "1120x480"),
@@ -118,7 +122,7 @@ func ValidCCReservation(j DurableVideoJob, g *Group, factor float64, accounts []
 }
 
 type ccOffer struct {
-	SKU      ccSKU
+	SKU      ccCandidate
 	Price    float64
 	Accounts []int64
 }
@@ -151,9 +155,29 @@ func ccPriceTable(g *Group, model string, factor float64, accounts []VideoStudio
 			prices[v.TierLabel] = *v.PerRequestPrice
 		}
 	}
-	t.priceRevision = ccHash([]any{"cc-cny-v1", model, prices, factor})
-	for _, sku := range ccSKUs[model] {
-		o := ccOffer{SKU: sku, Price: prices[sku.Tier]}
+	snapshot, cooldown := currentCCVideoCatalog()
+	now := time.Now()
+	effective := make(map[string]float64)
+	for _, sku := range ccCandidates[model] {
+		price := prices[sku.PriceTier]
+		if price <= 0 || now.Before(cooldown[sku.ID]) || (snapshot == nil && sku.LiveOnly) {
+			continue
+		}
+		if snapshot != nil {
+			entry, active := snapshot.Models[sku.ID]
+			if !active {
+				continue
+			}
+			if !entry.SupportsReferenceVideo {
+				sku.VideoScope = "nv"
+			}
+			price = ccLivePrice(price, entry.ModelPrice, snapshot.DefaultGroupRatio, sku.BaseUpstreamPrice)
+			if price <= 0 {
+				continue
+			}
+		}
+		effective[sku.ID] = price
+		o := ccOffer{SKU: sku, Price: price}
 		for i := range accounts {
 			a := &accounts[i]
 			if a.ID > 0 && a.HasAPIKey && a.IsSchedulable() && a.supportsCCVideo() && a.ccAllows(sku.ID) {
@@ -163,8 +187,28 @@ func ccPriceTable(g *Group, model string, factor float64, accounts []VideoStudio
 		slices.Sort(o.Accounts)
 		t.offers = append(t.offers, o)
 	}
+	t.priceRevision = ccHash([]any{"cc-cny-v2", model, effective, factor})
 	t.routeRevision = ccHash([]any{"cc-v1", CCVideoOrigin, g.ID, t.offers})
 	return t
+}
+
+func ccDecimal(n float64) *big.Rat {
+	r, _ := new(big.Rat).SetString(strconv.FormatFloat(n, 'f', -1, 64))
+	return r
+}
+
+// All inputs are validated decimal prices/ratios. Round only the final unit price.
+func ccLivePrice(card, live, ratio, base float64) float64 {
+	if !finitePositiveVideoCost(card) || !finitePositiveVideoCost(live) || !finitePositiveVideoCost(ratio) || !finitePositiveVideoCost(base) {
+		return 0
+	}
+	v := ccDecimal(card)
+	v.Mul(v, ccDecimal(live)).Mul(v, ccDecimal(ratio)).Quo(v, ccDecimal(base))
+	price, err := strconv.ParseFloat(v.FloatString(4), 64)
+	if err != nil || !finitePositiveVideoCost(price) {
+		return 0
+	}
+	return price
 }
 
 // Compute once at the ledger's 8-decimal precision, without a USD conversion.
@@ -174,8 +218,7 @@ func ccAmount(price float64, quantity int, factor float64) (int64, float64) {
 	}
 	v := big.NewRat(int64(quantity)*100000000, 1)
 	for _, n := range []float64{price, factor} {
-		r, _ := new(big.Rat).SetString(strconv.FormatFloat(n, 'f', -1, 64))
-		v.Mul(v, r)
+		v.Mul(v, ccDecimal(n))
 	}
 	v.Add(v, big.NewRat(1, 2))
 	u := new(big.Int).Quo(v.Num(), v.Denom())
@@ -209,9 +252,8 @@ func (t ccTariff) resolve(size string, seconds int, hasVideo bool) (CCVideoPlan,
 	}
 	var lowest int64
 	for _, o := range t.offers {
-		fields := strings.Split(o.SKU.Tier, ":")
-		unit := fields[2]
-		if fields[0] != res || len(o.Accounts) == 0 || fields[1] == "av" && !hasVideo || fields[1] == "nv" && hasVideo {
+		unit := o.SKU.Unit
+		if o.SKU.Resolution != res || len(o.Accounts) == 0 || o.SKU.VideoScope == "av" && !hasVideo || o.SKU.VideoScope == "nv" && hasVideo {
 			continue
 		}
 		qty := seconds

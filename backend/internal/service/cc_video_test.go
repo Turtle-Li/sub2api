@@ -27,6 +27,19 @@ func ccTestCard(model string) (*APIKey, []VideoStudioCatalogueAccount) {
 	g := &Group{ID: 23, Status: StatusActive, Platform: PlatformOpenAI, SubscriptionType: SubscriptionTypeStandard, AllowImageGeneration: true, RateMultiplier: 1, ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{model}}, ModelPricing: []ChannelModelPricing{card}}
 	return &APIKey{UserID: 1, ID: 9, GroupID: &g.ID, Group: g}, []VideoStudioCatalogueAccount{{Account: *ccTestAccount(), HasAPIKey: true}}
 }
+func TestCCVideoAdditionalSKUAdmission(t *testing.T) {
+	for _, model := range []string{CCVideoModel, CCVideoPortraitModel} {
+		k, accounts := ccTestCard(model)
+		a := &accounts[0].Account
+		const sku = "cc-sd2.5-t-480"
+		a.Credentials["model_mapping"] = map[string]any{sku: sku}
+		require.True(t, a.IsModelSupported(model))
+		require.True(t, bundleInventoryAccountSupports(a, BundleEndpoint{Scope: "videos"}, model))
+		_, ok := ResolveCCVideoPlan(k.Group, model, "832x480", 30, false, 1, accounts)
+		require.False(t, ok, "live-only SKU must not participate in static quotes")
+	}
+}
+
 func TestCCVideoBreakpoints(t *testing.T) {
 	for _, tc := range []struct {
 		model, size    string
@@ -199,6 +212,42 @@ func TestCCVideoRejectionDomains(t *testing.T) {
 	for _, body := range []string{`please wait`, `something happened`, `{"taskId":"paid","taskId":null,"message":"denied"}`, `{"error":{"message":"denied","data":{"status":"pEnDiNg"}}}`, `{"error":"invalid"} garbage`, `{"error":"denied","extra":[[[[[[[[[0]]]]]]]]]}`} {
 		_, ok := parseCCExplicitRejection(strings.NewReader(body), 400)
 		require.False(t, ok, body)
+	}
+}
+
+func TestCCVideoExplicitChannelRejection(t *testing.T) {
+	for _, body := range []string{
+		`{"error":{"message":"当前分组 default 下对于模型 cc-sd2.5-nv-720 无可用渠道","type":"new_api_error","code":"model_not_found"}}`,
+		`{"success":false,"error":{"code":"channel_not_found","message":"Unavailable"}}`,
+		`{"code":"model_not_available"}`, `{"message":"模型不存在"}`, `{"detail":"模型未上架"}`,
+		`{"error":"模型 cc-sd2.5-nv-720 尚未上架"}`,
+		`未找到可用渠道`, `No available channel for requested model`,
+	} {
+		r, ok := parseCCExplicitRejection(strings.NewReader(body), 503)
+		require.True(t, ok, body)
+		require.Equal(t, "FAILED", r.Status)
+		require.True(t, r.ChannelUnavailable)
+		require.NotEmpty(t, r.Reason)
+		_, ok = parseCCExplicitRejection(strings.NewReader(body), 502)
+		require.False(t, ok)
+	}
+	for _, body := range []string{
+		``, `not found`, `service unavailable`, `{"status":"FAILED"}`, `{"error":"upstream overloaded"}`,
+		`<html>no available channel</html>`, `{"error":"no available channel","task_id":"native"}`,
+		`{"error":"no available channel","task_id":null}`, `{"error":"no available channel","task_id":"x","task_id":null}`,
+		`{"error":{"code":"model_not_found","message":"queued"}}`, `{"message":"无可用渠道","data":[{"job_id":"native"}]}`,
+		`{"message":"模型不存在","meta":{"note":"\u0071ueued"}}`, `{"error":"模型不存在","success":true}`,
+		`{"error":"模型不存在","error":"模型不存在"}`, `{"message":"无可用渠道"} trailing`, `queued: no available channel`,
+		`{"error":"timeout","code":"model_not_found"}`, `{"error":"no available channel","result":{"status":"accepted"}}`,
+		`{"prompt":"no available channel","message":"gateway failure"}`, `无可用渠道` + strings.Repeat(" ", ccReceiptLimit),
+		`{"error":"无可用渠道","task-id":"native-123"}`, `{"error":"无可用渠道","is_accepted":true}`,
+		`{"error":"无可用渠道","timeout":true}`, `{"message":"No available channel for status lookup; submission outcome unknown"}`,
+		`{"error":"无可用渠道","extra":{"nested":"ok"}}`,
+		`{"error":"无可用渠道","code":"SUBMISSION_OUTCOME_UNKNOWN"}`,
+		`{"error":"无可用渠道","code":"RETRY_LATER"}`,
+	} {
+		_, ok := parseCCExplicitRejection(strings.NewReader(body), 503)
+		require.False(t, ok, body[:min(len(body), 100)])
 	}
 }
 

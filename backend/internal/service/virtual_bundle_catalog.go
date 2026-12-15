@@ -244,7 +244,7 @@ func bundleInventoryAccountSupports(a *Account, ep BundleEndpoint, model string)
 	case "videos":
 		switch {
 		case IsCCVideoModel(model):
-			return a.supportsCCVideo() && slices.ContainsFunc(ccSKUs[model], func(o ccSKU) bool { return a.ccAllows(o.ID) })
+			return a.supportsCCLogicalModel(model)
 		case IsGoodPutVideoModel(model):
 			return a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityGoodPutVideo) || a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityHiAPIVideo) || a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityWorkBuddyVideo)
 		case model == KlingVideoModel:

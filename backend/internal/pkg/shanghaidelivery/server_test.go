@@ -272,9 +272,9 @@ func TestRelayObjectRejectsBadPrefixMIMEAndForeignHost(t *testing.T) {
 		status int
 	}{
 		{
-			name:   "upscaled prefix forbidden on object endpoint",
-			key:    "studio/prod/upscaled/job/00.png",
-			url:    "https://cos.example.com/studio/prod/upscaled/job/00.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=60&X-Amz-Signature=sig",
+			name:   "unknown prefix forbidden on object endpoint",
+			key:    "studio/prod/other/job/00.png",
+			url:    "https://cos.example.com/studio/prod/other/job/00.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=60&X-Amz-Signature=sig",
 			mime:   "image/png",
 			status: http.StatusBadRequest,
 		},
@@ -321,12 +321,41 @@ func TestAllowedObjectKeySubprefixes(t *testing.T) {
 		"studio/prod/canvas-audio/1/asset.mp3",
 		"studio/prod/canvas-bgm-spare/tech-launch/take.mp3",
 		"studio/prod/canvas-exports/1/export.mp4",
+		"studio/prod/upscaled/job/00.png",
 	} {
 		if !AllowedObjectKey("studio/prod", key) {
 			t.Fatalf("expected %q to be allowed", key)
 		}
 	}
-	if AllowedObjectKey("studio/prod", "studio/prod/upscaled/job/00.png") {
-		t.Fatalf("expected upscaled prefix to be rejected")
+	for _, key := range []string{
+		"studio/prod/other/job/00.png",
+		"../upscaled/job/00.png",
+		"other/upscaled/job/00.png",
+		"studio/prod/upscaled-other/job/00.png",
+		"studio/prod/upscaled/../other/job/00.png",
+		"/studio/prod/upscaled/job/00.png",
+		" studio/prod/upscaled/job/00.png",
+		"studio/prod/upscaled/job/00.png ",
+		`studio/prod/upscaled/job\other/00.png`,
+		"studio/prod/upscaled/job/00?.png",
+		"studio/prod/upscaled/job/00\x00.png",
+		"studio/prod/upscaled/",
+		"studio/prod/upscaled//job/00.png",
+	} {
+		if AllowedObjectKey("studio/prod", key) {
+			t.Fatalf("expected %q to be rejected", key)
+		}
+	}
+
+	srv := &Server{COSHost: "cos.example.com", ObjectPrefix: "studio/prod"}
+	for _, rawPath := range []string{
+		"/%20studio/prod/upscaled/job/00.png",
+		"/studio/prod/upscaled/job%5Cother/00.png",
+		"/studio/prod/upscaled/job/00%3F.png",
+	} {
+		rawURL := "https://cos.example.com" + rawPath + "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=60&X-Amz-Signature=sig"
+		if _, ok := srv.objectDestination(rawURL, ObjectID(strings.TrimPrefix(rawPath, "/"))); ok {
+			t.Fatalf("expected objectDestination to reject non-canonical path %q", rawPath)
+		}
 	}
 }

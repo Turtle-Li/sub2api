@@ -671,10 +671,17 @@ func TestBatchImageCOSPutUsesShanghaiRelayForVideoAndCCKeys(t *testing.T) {
 		require.Equal(t, int32(0), directHits.Load())
 	}
 
+	imageKey := "sub2-batch-image/prod/upscaled/job-3/00.png"
+	require.NoError(t, store.Put(t.Context(), imageKey, "image/png", bytes.NewReader(otherBody), int64(len(otherBody))))
+	require.Equal(t, int32(6), relayHits.Load())
+	require.Zero(t, directHits.Load())
+	require.Contains(t, lastPutHeader, "/"+imageKey)
+	require.Equal(t, otherBody, lastRelayBody)
+
 	// Non-media-relay objects stay on direct COS path.
-	otherKey := "sub2-batch-image/prod/upscaled/job-3/00.png"
+	otherKey := "sub2-batch-image/prod/other/job-3/00.png"
 	require.NoError(t, store.Put(t.Context(), otherKey, "image/png", bytes.NewReader(otherBody), int64(len(otherBody))))
-	require.Equal(t, int32(5), relayHits.Load())
+	require.Equal(t, int32(6), relayHits.Load())
 	require.Equal(t, int32(1), directHits.Load())
 }
 
@@ -686,6 +693,7 @@ func TestBatchImageCOSPutFallsBackWhenShanghaiRelayUnsupportedOrUnavailable(t *t
 		wantSecondRelay int32
 	}{
 		{name: "404 backs off and falls back to direct COS", relayStatus: http.StatusNotFound, wantSecondRelay: 1},
+		{name: "400 falls back to direct COS without backoff", relayStatus: http.StatusBadRequest, wantSecondRelay: 2},
 		{name: "502 falls back to direct COS without backoff", relayStatus: http.StatusBadGateway, wantSecondRelay: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -229,10 +229,11 @@ func (r CCVideoRequest) body(ctx context.Context, j DurableVideoJob, store ccInp
 }
 
 type ccReceipt struct {
-	ID     string `json:"task_id"`
-	Status string `json:"status"`
-	URL    string `json:"object"`
-	Reason string `json:"-"`
+	ID                 string `json:"task_id"`
+	Status             string `json:"status"`
+	URL                string `json:"object"`
+	Reason             string `json:"-"`
+	ChannelUnavailable bool   `json:"-"`
 }
 
 const ccReceiptLimit = 256 << 10
@@ -423,9 +424,124 @@ func parseCCExplicitRejection(reader io.Reader, statusCode int) (ccReceipt, bool
 	return ccRejectionBytes(b, statusCode)
 }
 
+var (
+	ccChannelUnavailable = regexp.MustCompile(`(?i)\b(?:no available channels?|channel_not_found|model_not_found|model_not_available|model not found)\b|无可用渠道|未找到可用渠道|模型\s*(?:[a-z0-9_.-]+\s*)?(?:不存在|尚?未上架)`)
+	ccUnsafe503          = regexp.MustCompile(`(?i)[<>]|timeout|timed[ _-]?out|overload|\b(?:task|job)[ _-]?id\b|\b(?:unknown|uncertain|unconfirmed|already|duplicate|retry|try[ _-]?again|later|check|lookup|outcome)\b|超时|过载|未知|不确定|未确认|重复|稍后`)
+)
+
+func normalizeCC503Key(raw string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(raw)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func isAllowedCC503Key(norm string) bool {
+	switch norm {
+	case "error", "message", "msg", "detail", "code", "type", "status", "param", "requestid", "traceid", "success":
+		return true
+	default:
+		return false
+	}
+}
+
+var cc503TokenReplacer = strings.NewReplacer("_", " ", "-", " ", "/", " ", ".", " ", ":", " ")
+
+func ccUnsafe503String(s string) bool {
+	if ccUnsafe503.MatchString(s) || (strings.TrimSpace(s) != "" && isCCAmbiguousOrAcceptedText(s)) {
+		return true
+	}
+	norm := cc503TokenReplacer.Replace(s)
+	return norm != s && (ccUnsafe503.MatchString(norm) || (strings.TrimSpace(norm) != "" && isCCAmbiguousOrAcceptedText(norm)))
+}
+
+// A 503 is normally ambiguous. Allow a refund only on a strictly shaped error
+// envelope whose keys all belong to the known error allowlist and whose values
+// carry no acceptance, partial receipt, timeout, overload, or unknown-outcome cues.
+func ccValid503Object(obj map[string]any, depth int) bool {
+	if obj == nil || depth > 2 {
+		return false
+	}
+	for rawKey, child := range obj {
+		norm := normalizeCC503Key(rawKey)
+		if !isAllowedCC503Key(norm) {
+			return false
+		}
+		switch norm {
+		case "error":
+			switch v := child.(type) {
+			case nil:
+			case string:
+				if ccUnsafe503String(v) {
+					return false
+				}
+			case map[string]any:
+				if depth >= 1 || !ccValid503Object(v, depth+1) {
+					return false
+				}
+			default:
+				return false
+			}
+		case "success":
+			if child != nil && child != false {
+				return false
+			}
+		case "status":
+			switch v := child.(type) {
+			case nil:
+			case float64:
+				if v != http.StatusServiceUnavailable {
+					return false
+				}
+			case string:
+				st := strings.ToLower(strings.TrimSpace(v))
+				if st != "" && st != "error" && st != "failed" {
+					return false
+				}
+			default:
+				return false
+			}
+		default:
+			switch v := child.(type) {
+			case nil:
+			case string:
+				if ccUnsafe503String(v) {
+					return false
+				}
+			case float64:
+			case bool:
+				if v {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func ccChannelRejection(fields map[string]any) (ccReceipt, bool) {
+	if !ccValid503Object(fields, 0) {
+		return ccReceipt{}, false
+	}
+	nested, _ := fields["error"].(map[string]any)
+	for _, obj := range []map[string]any{nested, fields} {
+		for _, key := range []string{"message", "error", "detail", "msg", "code", "type"} {
+			if text, ok := obj[key].(string); ok && ccChannelUnavailable.MatchString(text) && !ccUnsafe503String(text) {
+				return ccReceipt{Status: "FAILED", Reason: sanitizeCCDiagnostic(text), ChannelUnavailable: true}, true
+			}
+		}
+	}
+	return ccReceipt{}, false
+}
+
 func ccRejectionBytes(b []byte, statusCode int) (ccReceipt, bool) {
 	trimmed := bytes.TrimSpace(b)
-	if len(trimmed) == 0 || len(b) > ccReceiptLimit || !utf8.Valid(b) || statusCode < 400 || statusCode >= 500 {
+	if len(trimmed) == 0 || len(b) > ccReceiptLimit || !utf8.Valid(b) || statusCode < 400 || (statusCode >= 500 && statusCode != http.StatusServiceUnavailable) {
 		return ccReceipt{}, false
 	}
 	// If the payload looks like JSON, parse strictly and recursively scan ALL nested
@@ -437,6 +553,9 @@ func ccRejectionBytes(b []byte, statusCode int) (ccReceipt, bool) {
 		}
 		if ambiguousReceiptJSON(gjson.ParseBytes(trimmed), 0) || hasCCConflictEvidence(generic, 0) {
 			return ccReceipt{}, false
+		}
+		if statusCode == http.StatusServiceUnavailable {
+			return ccChannelRejection(generic)
 		}
 		reason := ""
 		explicitFailed := false
@@ -479,6 +598,12 @@ func ccRejectionBytes(b []byte, statusCode int) (ccReceipt, bool) {
 			return ccReceipt{}, false
 		}
 		return ccReceipt{Status: "FAILED", Reason: reason}, true
+	}
+	if statusCode == http.StatusServiceUnavailable {
+		if bytes.ContainsAny(trimmed, `{}[]"`) {
+			return ccReceipt{}, false
+		}
+		return ccChannelRejection(map[string]any{"message": string(trimmed)})
 	}
 	// Plain-text 4xx rejection from reverse proxy / rate limiter: fail closed on any
 	// ambiguous/acceptance-like text.
@@ -587,9 +712,13 @@ func (s *OpenAIGatewayService) sendCC(ctx context.Context, a *Account, native st
 	complete := readErr == nil && len(b) <= ccReceiptLimit
 	if native == "" {
 		switch resp.StatusCode {
+		case http.StatusServiceUnavailable:
+			if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "html") || (resp.ContentLength > 0 && int64(len(b)) != resp.ContentLength) {
+				return unconfirmed("cc_video.upstream_rejected_unconfirmed")
+			}
+			fallthrough
 		case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity, http.StatusTooManyRequests:
-			// A rejection must not carry a conflicting task receipt; standard 4xx error
-			// responses without a task ID are definitive upstream rejections and safe to refund.
+			// Only a complete, conflict-free rejection is safe to refund.
 			if result, ok := ccRejectionBytes(b, resp.StatusCode); complete && ok {
 				logger.L().Warn("cc_video.upstream_rejected",
 					zap.Int64("account_id", a.ID),

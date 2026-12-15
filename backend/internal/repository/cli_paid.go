@@ -3,10 +3,14 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
+
+var _ service.CLIPaidStore = (*cliOAuthRepository)(nil)
+var _ service.CLIResourceStatusReader = (*cliOAuthRepository)(nil)
 
 // Never reclaim an expired row automatically: loss of a receipt cannot prove
 // non-acceptance. A separate SELECT gets a fresh READ COMMITTED snapshot even
@@ -42,6 +46,47 @@ func (r *cliOAuthRepository) FinishCLI(ctx context.Context, k service.CLIPaidKey
 		return errors.New("CLI claim not owned")
 	}
 	return err
+}
+
+// CLIResourceStatus binds a video to the original request fingerprint, not
+// just its client-supplied UUID. Images use the grant-scoped downstream key.
+func (r *cliOAuthRepository) CLIResourceStatus(ctx context.Context, k service.CLIPaidKey, resource string) (string, bool, error) {
+	var status string
+	switch k.Operation {
+	case "video:create":
+		// Mirror VideoStudioJob.Visible's hold check. A missing wallet charge
+		// is unresolved even when the provider reports completion.
+		var review bool
+		err := r.db.QueryRowContext(ctx, `SELECT state, billing_review OR (state='completed' AND charged_amount IS NULL)
+ FROM video_studio_jobs WHERE user_id=$1 AND api_key_id=$2 AND id=$3 AND fingerprint=$4`,
+			k.UserID, service.VideoStudioWalletSlot, resource, k.RequestHash).Scan(&status, &review)
+		return status, review, err
+	case "image:create":
+		err := r.db.QueryRowContext(ctx, `SELECT status FROM batch_image_jobs
+ WHERE user_id=$1 AND api_key_id=$2 AND entry_group_id IS NULL AND batch_id=$3 AND idempotency_key=$4`,
+			k.UserID, service.ImageStudioWalletOwnerSlot, resource, k.OperationID()).Scan(&status)
+		return service.PublicBatchImageStatus(status), false, err
+	default:
+		return "", false, sql.ErrNoRows
+	}
+}
+
+// ReconcileCLI can fill a missing resource discovered by ClaimCLI but never
+// replace a bound one. Only one replay can win; terminal receipts are immutable.
+func (r *cliOAuthRepository) ReconcileCLI(ctx context.Context, k service.CLIPaidKey, v service.CLIPaidReceipt) (bool, error) {
+	if (v.State != "completed" && v.State != "failed") || v.Resource == "" || v.Code < 200 || v.Code >= 600 || !json.Valid(v.Body) {
+		return false, errors.New("invalid CLI reconciliation receipt")
+	}
+	res, err := r.db.ExecContext(ctx, `UPDATE cli_idempotency_keys
+ SET status=$1,resource_id=$2,response_status=$3,response_body=$4,updated_at=CURRENT_TIMESTAMP
+ WHERE user_id=$5 AND grant_id=$6 AND operation=$7 AND key_hash=$8 AND request_hash=$9
+ AND status='pending_reconcile' AND (resource_id='' OR resource_id=$2)`,
+		v.State, v.Resource, v.Code, string(v.Body), k.UserID, k.GrantID, k.Operation, k.KeyHash, k.RequestHash)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // balance already excludes active holds. Ignore expired bonus buckets even

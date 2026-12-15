@@ -27,7 +27,14 @@ type CLIPaidReceipt struct {
 type CLIPaidStore interface {
 	ClaimCLI(context.Context, CLIPaidKey, string) (CLIPaidReceipt, bool, error)
 	FinishCLI(context.Context, CLIPaidKey, CLIPaidReceipt) error
+	ReconcileCLI(context.Context, CLIPaidKey, CLIPaidReceipt) (bool, error)
 	CanFundCLI(context.Context, int64, float64, bool) (bool, error)
+}
+
+// CLIResourceStatusReader is optional. Only read local, owner-bound evidence;
+// never poll a provider, enqueue work or change the resource while replaying.
+type CLIResourceStatusReader interface {
+	CLIResourceStatus(context.Context, CLIPaidKey, string) (status string, billingReview bool, err error)
 }
 
 func (s *CLIOAuthService) PaidStore() CLIPaidStore {

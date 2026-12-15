@@ -18,7 +18,7 @@ import (
 )
 
 // Version is overridden at release build time via -ldflags "-X ...Version=...".
-var Version = "1.2.2"
+var Version = "1.2.3"
 
 // App wires dependencies so commands can be tested in-process without spawning binaries.
 type App struct {
