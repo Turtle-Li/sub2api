@@ -118,8 +118,9 @@ func TestCLIPaidPendingReconcile(t *testing.T) {
 				require.Equal(t, key.OperationID(), body["operation_id"])
 				require.Equal(t, "poll_resource", body["retry_policy"])
 				if tc.operation == "video:create" {
-					require.IsType(t, map[string]any{}, body["data"])
-					body = body["data"].(map[string]any)
+					data, ok := body["data"].(map[string]any)
+					require.True(t, ok)
+					body = data
 				}
 				require.Equal(t, "job-1", body["id"])
 				require.Equal(t, tc.status, body["status"])
