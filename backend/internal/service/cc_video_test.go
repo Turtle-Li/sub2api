@@ -258,13 +258,28 @@ func TestCCVideoTrackableReceipts(t *testing.T) {
 		require.Equal(t, want, r.Status)
 		require.Equal(t, "native", r.ID)
 	}
-	for _, body := range []string{`{"status":"FAILED","video_url":"https://example.org/a"}`, `{"status":"failed: denied","data":{"status":"SUCCEEDED"}}`, `{"status":"FAILED","task_id":"native"}`, `{"status":"FAILED: processing"}`, `{"status":"FAILED","error":{"code":"queued"}}`} {
+	for _, body := range []string{`{"status":"FAILED","video_url":"https://example.org/a"}`, `{"status":"failed: denied","data":{"status":"SUCCEEDED"}}`, `{"status":"FAILED","task_id":"native"}`, `{"status":"FAILED","id":"native","object":"video"}`, `{"status":"FAILED: processing"}`, `{"status":"FAILED","error":{"code":"queued"}}`} {
 		_, err := decodeCCReceipt(strings.NewReader(body), "")
 		require.ErrorIs(t, err, errCCUnconfirmed, body)
 	}
-	r, err := decodeCCReceipt(strings.NewReader(`{"status":"failed: denied","task_id":"native"}`), "native")
-	require.NoError(t, err)
-	require.Equal(t, "FAILED", r.Status)
+	for _, body := range []string{
+		`{"id":"other","object":"video","status":"FAILED"}`,
+		`{"task_id":"native","id":"other","status":"RUNNING"}`,
+		`{"id":"native","object":"https://cdn.example.org/file.mp4","status":"FAILED"}`,
+		`{"id":"native","object":"video","video_url":"https://cdn.example.org/file.mp4","status":"FAILED"}`,
+	} {
+		_, err := decodeCCReceipt(strings.NewReader(body), "native")
+		require.ErrorIs(t, err, errCCUnconfirmed, body)
+	}
+	for _, body := range []string{
+		`{"status":"failed: denied","task_id":"native"}`,
+		`{"id":"native","object":"video","status":"FAILED"}`,
+		`{"id":"native","object":"video","status":"FAILED: upstream rejected","created_at":1797342225,"model":"cc-sd2.5-480"}`,
+	} {
+		r, err := decodeCCReceipt(strings.NewReader(body), "native")
+		require.NoError(t, err, body)
+		require.Equal(t, "FAILED", r.Status)
+	}
 }
 
 func TestCCVideoDiagnosticRedaction(t *testing.T) {

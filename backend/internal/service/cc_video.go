@@ -230,6 +230,7 @@ func (r CCVideoRequest) body(ctx context.Context, j DurableVideoJob, store ccInp
 
 type ccReceipt struct {
 	ID                 string `json:"task_id"`
+	AltID              string `json:"id"`
 	Status             string `json:"status"`
 	URL                string `json:"object"`
 	Reason             string `json:"-"`
@@ -269,7 +270,17 @@ func decodeCCReceipt(reader io.Reader, expected string) (ccReceipt, error) {
 
 func decodeCCReceiptBytes(b []byte, expected string) (ccReceipt, error) {
 	var r ccReceipt
-	if json.Unmarshal(b, &r) != nil || expected != "" && r.ID != "" && r.ID != expected || ambiguousReceiptJSON(gjson.ParseBytes(b), 0) {
+	if json.Unmarshal(b, &r) != nil || ambiguousReceiptJSON(gjson.ParseBytes(b), 0) {
+		return ccReceipt{}, errCCUnconfirmed
+	}
+	if r.ID != "" && r.AltID != "" && r.ID != r.AltID {
+		return ccReceipt{}, errCCUnconfirmed
+	}
+	echoID := r.ID
+	if echoID == "" {
+		echoID = r.AltID
+	}
+	if expected != "" && echoID != "" && echoID != expected {
 		return ccReceipt{}, errCCUnconfirmed
 	}
 	r.Status = strings.TrimSpace(r.Status)
@@ -279,16 +290,37 @@ func decodeCCReceiptBytes(b []byte, expected string) (ccReceipt, error) {
 		if json.Unmarshal(b, &fields) != nil {
 			return ccReceipt{}, errCCUnconfirmed
 		}
-		// A poll may echo the known ID; on create even a FAILED receipt with
-		// a new ID must be reviewed rather than refunded.
-		if expected != "" && r.ID == expected {
-			delete(fields, "task_id")
+		// A poll may echo the known task ID (as "task_id" or OpenAI-style "id")
+		// and a non-URL resource type marker ("object": "video"). On create, even a
+		// FAILED receipt carrying any ID or non-error object must go to review.
+		if expected != "" {
+			if r.ID == expected {
+				delete(fields, "task_id")
+			}
+			if r.AltID == expected {
+				delete(fields, "id")
+			}
+			if obj, ok := fields["object"].(string); ok {
+				switch strings.ToLower(strings.TrimSpace(obj)) {
+				case "", "error", "video", "video.task", "video_task":
+					delete(fields, "object")
+				}
+			}
 		}
 		if hasCCConflictEvidence(fields, 0) {
 			return ccReceipt{}, errCCUnconfirmed
 		}
 		if _, reason, ok := strings.Cut(r.Status, ":"); ok {
 			r.Reason = sanitizeCCDiagnostic(reason)
+		}
+		if r.Reason == "" {
+			if errObj, ok := fields["error"].(map[string]any); ok {
+				if msg, ok := errObj["message"].(string); ok {
+					r.Reason = sanitizeCCDiagnostic(msg)
+				}
+			} else if errStr, ok := fields["error"].(string); ok {
+				r.Reason = sanitizeCCDiagnostic(errStr)
+			}
 		}
 		r.Status = "FAILED"
 		return r, nil
