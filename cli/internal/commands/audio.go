@@ -118,17 +118,21 @@ func (a *App) cmdTTSSubmit(ctx context.Context, api *apiHelper, args []string, f
 	instructions := fs.String("instructions", "", "Optional style/delivery instructions")
 	var (
 		outPath  = new(string)
+		boardID  = new(string)
+		title    = new(string)
 		dryRun   = new(bool)
 		idempKey = new(string)
 	)
 	if !forceDryRun {
 		outPath = fs.String("out", "", "Output audio file path (required for non-dry-run)")
+		boardID = fs.String("board-id", "", "Optional owned canvas ID to save this speech directly as a canvas audio asset")
+		title = fs.String("title", "", "Optional canvas audio asset title when --board-id is set")
 		dryRun = fs.Bool("dry-run", false, "Quote only without synthesizing or debiting balance")
 		idempKey = fs.String("idempotency-key", "", "Explicit Idempotency-Key (auto-generated if omitted)")
 	}
 	usageLine := fmt.Sprintf("sub2 tts %s --model ID --voice VOICE (--text TEXT | --text-file FILE)", sub)
 	if !forceDryRun {
-		usageLine += " --out FILE [--dry-run]"
+		usageLine += " --out FILE [--board-id CANVAS_ID] [--title TEXT] [--dry-run]"
 	}
 	if h, shown, err := parseFlagSet(fs, args, usageLine, "Tip: run `sub2 tts voices --json` to list built-in and custom voices."); shown || err != nil {
 		return h, err
@@ -159,6 +163,12 @@ func (a *App) cmdTTSSubmit(ctx context.Context, api *apiHelper, args []string, f
 	}
 	if inst := strings.TrimSpace(*instructions); inst != "" {
 		payload["instructions"] = inst
+	}
+	if bid := strings.TrimSpace(*boardID); bid != "" {
+		payload["board_id"] = bid
+	}
+	if t := strings.TrimSpace(*title); t != "" {
+		payload["title"] = t
 	}
 	body, _ := json.Marshal(payload)
 
@@ -205,7 +215,7 @@ func (a *App) cmdTTSSubmit(ctx context.Context, api *apiHelper, args []string, f
 	if err := writeBytesAtomic(*outPath, raw); err != nil {
 		return nil, err
 	}
-	return map[string]any{
+	res := map[string]any{
 		"path":            *outPath,
 		"bytes":           len(raw),
 		"content_type":    headers.Get("Content-Type"),
@@ -213,7 +223,11 @@ func (a *App) cmdTTSSubmit(ctx context.Context, api *apiHelper, args []string, f
 		"billed_chars":    headers.Get("X-Sub2-Billed-Chars"),
 		"char_source":     headers.Get("X-Sub2-Char-Source"),
 		"idempotency_key": key,
-	}, nil
+	}
+	if assetID := strings.TrimSpace(headers.Get("X-Sub2-Audio-Asset-Id")); assetID != "" {
+		res["audio_asset_id"] = assetID
+	}
+	return res, nil
 }
 
 func (a *App) cmdVoiceWrite(ctx context.Context, api *apiHelper, subcmd string, args []string) (any, error) {

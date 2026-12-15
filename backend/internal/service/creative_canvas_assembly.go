@@ -97,67 +97,67 @@ func (a *CanvasAssemblySpec) Validate() error {
 	switch a.AspectRatio {
 	case "", "16:9", "9:16", "1:1":
 	default:
-		return ErrCanvasInvalid
+		return canvasInvalidf("assembly.aspect_ratio %q 无效（支持 16:9/9:16/1:1）", a.AspectRatio)
 	}
 	switch a.Resolution {
 	case "", "720p", "1080p":
 	default:
-		return ErrCanvasInvalid
+		return canvasInvalidf("assembly.resolution %q 无效（支持 720p/1080p）", a.Resolution)
 	}
 	switch a.FitMode {
 	case "", "cover", "contain":
 	default:
-		return ErrCanvasInvalid
+		return canvasInvalidf("assembly.fit_mode %q 无效（支持 cover/contain）", a.FitMode)
 	}
 	if len(a.Clips) > CanvasAssemblyMaxClips {
-		return ErrCanvasInvalid
+		return canvasInvalidf("assembly.clips 数量 %d 超过上限 %d", len(a.Clips), CanvasAssemblyMaxClips)
 	}
-	for _, c := range a.Clips {
+	for idx, c := range a.Clips {
 		if c.NodeID != "" && !CanvasID(c.NodeID) {
-			return ErrCanvasInvalid
+			return canvasInvalidf("assembly.clips[%d].node_id %q 必须为合法 UUID", idx, c.NodeID)
 		}
 		if c.TakeID != "" && !CanvasID(c.TakeID) {
-			return ErrCanvasInvalid
+			return canvasInvalidf("assembly.clips[%d].take_id %q 必须为合法 UUID", idx, c.TakeID)
 		}
 		if c.VideoID != "" && !CanvasID(c.VideoID) {
-			return ErrCanvasInvalid
+			return canvasInvalidf("assembly.clips[%d].video_id %q 必须为合法 UUID", idx, c.VideoID)
 		}
 		if c.VoiceoverAudioID != "" && !CanvasID(c.VoiceoverAudioID) {
-			return ErrCanvasInvalid
+			return canvasInvalidf("assembly.clips[%d].voiceover_audio_id %q 必须为合法 UUID", idx, c.VoiceoverAudioID)
 		}
 		if c.TrimStartMS < 0 || c.TrimEndMS < 0 || (c.TrimEndMS > 0 && c.TrimEndMS <= c.TrimStartMS) {
-			return ErrCanvasInvalid
+			return canvasInvalidf("assembly.clips[%d] trim_start_ms/trim_end_ms 区间无效", idx)
 		}
 		if !validCanvasUnitFloat(c.VideoVolume, 0, 2) || !validCanvasUnitFloat(c.VoiceoverVolume, 0, 2) {
-			return ErrCanvasInvalid
+			return canvasInvalidf("assembly.clips[%d] video_volume/voiceover_volume 须在 0–2 之间", idx)
 		}
 		switch c.Transition {
 		case "", "none", "fade":
 		default:
-			return ErrCanvasInvalid
+			return canvasInvalidf("assembly.clips[%d].transition %q 无效（支持 none/fade）", idx, c.Transition)
 		}
 		if c.TransitionMS < 0 || c.TransitionMS > 2000 {
-			return ErrCanvasInvalid
+			return canvasInvalidf("assembly.clips[%d].transition_ms 须在 0–2000 之间", idx)
 		}
 	}
 	if a.ClimaxShotIndex != nil && (*a.ClimaxShotIndex < 0 || *a.ClimaxShotIndex >= CanvasAssemblyMaxClips) {
-		return ErrCanvasInvalid
+		return canvasInvalidf("assembly.climax_shot_index %d 超出范围 (0–%d)", *a.ClimaxShotIndex, CanvasAssemblyMaxClips-1)
 	}
 	if a.BGM != nil {
 		if a.BGM.StartOffsetMS < 0 || a.BGM.StartOffsetMS > 600000 || (a.BGM.PresetTag != "" && !canvasSegment.MatchString(a.BGM.PresetTag)) {
-			return ErrCanvasInvalid
+			return canvasInvalidf("assembly.bgm.start_offset_ms 或 preset_tag 无效")
 		}
 		if a.BGM.AudioID != "" && !CanvasID(a.BGM.AudioID) {
-			return ErrCanvasInvalid
+			return canvasInvalidf("assembly.bgm.audio_id %q 必须为合法 UUID", a.BGM.AudioID)
 		}
 		if a.BGM.PresetID != "" && !canvasSegment.MatchString(a.BGM.PresetID) {
-			return ErrCanvasInvalid
+			return canvasInvalidf("assembly.bgm.preset_id %q 格式无效", a.BGM.PresetID)
 		}
 		if !canvasText(a.BGM.Prompt, 500) {
-			return ErrCanvasInvalid
+			return canvasInvalidf("assembly.bgm.prompt 超过 500 字符或含非法控制字符")
 		}
 		if !validCanvasUnitFloat(a.BGM.Volume, 0, 1.5) || a.BGM.FadeInMS < 0 || a.BGM.FadeInMS > 10000 || a.BGM.FadeOutMS < 0 || a.BGM.FadeOutMS > 10000 {
-			return ErrCanvasInvalid
+			return canvasInvalidf("assembly.bgm.volume (0–1.5) 或 fade_in_ms/fade_out_ms (0–10000) 超出范围")
 		}
 	}
 	if a.Subtitles != nil {

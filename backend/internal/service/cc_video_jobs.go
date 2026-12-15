@@ -195,8 +195,17 @@ func (s *OpenAIGatewayService) reconcileCCVideo(ctx context.Context) {
 	if err != nil || j == nil {
 		return
 	}
-	if j.NativeID == "" || j.RelayOrigin != CCVideoOrigin || time.Since(j.CreatedAt) >= 10*time.Hour {
+	if j.NativeID == "" || j.RelayOrigin != CCVideoOrigin {
+		if j.State != "review" {
+			s.finishDurableVideo(ctx, repo, *j, "review")
+		}
+		return
+	}
+	if j.State != "review" && time.Since(j.CreatedAt) >= 10*time.Hour {
 		s.finishDurableVideo(ctx, repo, *j, "review")
+		return
+	}
+	if j.State == "review" && time.Since(j.CreatedAt) >= 24*time.Hour {
 		return
 	}
 	a, err := s.accountRepo.GetByID(ctx, j.AccountID)
@@ -212,7 +221,7 @@ func (s *OpenAIGatewayService) reconcileCCVideo(ctx context.Context) {
 	if err != nil || !runtimegate.SharedWorkAllowed() {
 		return
 	}
-	if task.Status == "FAILED" && j.State == "pending" {
+	if task.Status == "FAILED" && (j.State == "pending" || (j.State == "review" && j.NativeID != "")) {
 		logger.L().Warn("cc_video.upstream_failed",
 			zap.String("job_id", j.ID),
 			zap.String("public_id", j.PublicID),

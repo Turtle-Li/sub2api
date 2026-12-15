@@ -380,7 +380,84 @@ func (a *App) cmdImageSubmit(ctx context.Context, api *apiHelper, args []string,
 	if err := json.Unmarshal(raw, &receipt); err != nil || receipt.ID == "" {
 		return raw, nil
 	}
-	return a.pollJobUntilTerminal(ctx, api, "/image/jobs/"+url.PathEscape(receipt.ID), *pollInterval)
+	finalRaw, err := a.pollJobUntilTerminal(ctx, api, "/image/jobs/"+url.PathEscape(receipt.ID), *pollInterval)
+	if err != nil {
+		return nil, err
+	}
+	if failErr := inspectImageWaitFailure(ctx, api, receipt.ID, finalRaw); failErr != nil {
+		return nil, failErr
+	}
+	return finalRaw, nil
+}
+
+func inspectImageWaitFailure(ctx context.Context, api *apiHelper, jobID string, finalRaw json.RawMessage) error {
+	var summary struct {
+		ID           string `json:"id"`
+		Status       string `json:"status"`
+		ItemCount    int    `json:"item_count"`
+		SuccessCount int    `json:"success_count"`
+		FailCount    int    `json:"fail_count"`
+		Error        *struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(finalRaw, &summary); err != nil {
+		return nil
+	}
+	if summary.ID != "" {
+		jobID = summary.ID
+	}
+	st := strings.ToLower(strings.TrimSpace(summary.Status))
+	noSuccessfulOutput := summary.SuccessCount == 0 && (summary.FailCount > 0 || summary.ItemCount > 0)
+	isFailedStatus := st == "failed" || st == "cancelled" || st == "canceled" || st == "expired"
+	if !isFailedStatus && !(st == "completed" && noSuccessfulOutput) {
+		return nil
+	}
+
+	errCode := "IMAGE_GENERATION_FAILED"
+	errMsg := fmt.Sprintf("image job %s finished with status %q (success=%d, failed=%d)", jobID, st, summary.SuccessCount, summary.FailCount)
+	if summary.Error != nil {
+		if c := strings.TrimSpace(summary.Error.Code); c != "" {
+			errCode = c
+		}
+		if m := strings.TrimSpace(summary.Error.Message); m != "" {
+			errMsg = m
+		}
+	}
+	if (summary.Error == nil || strings.TrimSpace(summary.Error.Message) == "") && jobID != "" && api != nil {
+		if itemsRaw, itemErr := api.doJSONGet(ctx, "/image/jobs/"+url.PathEscape(jobID)+"/items", nil); itemErr == nil {
+			var itemsResp struct {
+				Data []struct {
+					CustomID string `json:"custom_id"`
+					Status   string `json:"status"`
+					Error    *struct {
+						Code    string `json:"code"`
+						Message string `json:"message"`
+					} `json:"error"`
+				} `json:"data"`
+			}
+			if json.Unmarshal(itemsRaw, &itemsResp) == nil {
+				for _, it := range itemsResp.Data {
+					if it.Error != nil && (strings.TrimSpace(it.Error.Code) != "" || strings.TrimSpace(it.Error.Message) != "") {
+						if c := strings.TrimSpace(it.Error.Code); c != "" {
+							errCode = c
+						}
+						if m := strings.TrimSpace(it.Error.Message); m != "" {
+							errMsg = fmt.Sprintf("image job %s failed (%s: %s)", jobID, errCode, m)
+						}
+						break
+					}
+				}
+			}
+		}
+	}
+	return &client.APIError{
+		Code:        errCode,
+		Message:     errMsg,
+		ResourceID:  jobID,
+		RetryPolicy: "do_not_retry",
+	}
 }
 
 func encodeLocalImageReference(path string) (string, string, error) {
@@ -595,19 +672,33 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 		return nil, err
 	}
 	raw, err := request("/video/jobs", key, payload)
+	var pollJobID string
 	if err != nil {
-		return nil, err
+		var apiErr *client.APIError
+		if *wait && errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusConflict &&
+			strings.EqualFold(strings.TrimSpace(apiErr.RetryPolicy), "poll_only") &&
+			strings.TrimSpace(apiErr.ResourceID) != "" {
+			pollJobID = strings.TrimSpace(apiErr.ResourceID)
+			if a.Stderr != nil {
+				_, _ = fmt.Fprintf(a.Stderr, "sub2 notice: submission returned 409 poll_only; polling existing job %s without resubmitting\n", pollJobID)
+			}
+		} else {
+			return nil, err
+		}
 	}
 	if !*wait {
 		return raw, nil
 	}
-	var receipt struct {
-		ID string `json:"id"`
+	if pollJobID == "" {
+		var receipt struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(raw, &receipt); err != nil || receipt.ID == "" {
+			return raw, nil
+		}
+		pollJobID = receipt.ID
 	}
-	if err := json.Unmarshal(raw, &receipt); err != nil || receipt.ID == "" {
-		return raw, nil
-	}
-	finalRaw, err := a.pollJobUntilTerminal(ctx, api, "/video/jobs/"+url.PathEscape(receipt.ID), *pollInterval)
+	finalRaw, err := a.pollJobUntilTerminal(ctx, api, "/video/jobs/"+url.PathEscape(pollJobID), *pollInterval)
 	if err != nil {
 		return nil, err
 	}
@@ -619,7 +710,7 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 		_ = json.Unmarshal(finalRaw, &statusCheck)
 		st := strings.ToLower(firstNonEmpty(statusCheck.Status, statusCheck.State))
 		if st == "completed" || st == "succeeded" {
-			n, ct, dlErr := api.c.DownloadAuthenticated(ctx, "/video/jobs/"+url.PathEscape(receipt.ID)+"/content", nil, *outPath)
+			n, ct, dlErr := api.c.DownloadAuthenticated(ctx, "/video/jobs/"+url.PathEscape(pollJobID)+"/content", nil, *outPath)
 			if dlErr != nil {
 				return nil, dlErr
 			}

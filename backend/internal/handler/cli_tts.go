@@ -16,6 +16,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/useraccess"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -80,6 +81,10 @@ func (w *cliAudioBuffer) Write(p []byte) (int, error) {
 func (w *cliAudioBuffer) WriteString(p string) (int, error) { return w.Write([]byte(p)) }
 
 func (h *CLIOAuthHandler) CLITTS(gw *OpenAIGatewayHandler, gem *GatewayHandler, quote bool) gin.HandlerFunc {
+	return h.CLITTSWithAudio(gw, gem, nil, quote)
+}
+
+func (h *CLIOAuthHandler) CLITTSWithAudio(gw *OpenAIGatewayHandler, gem *GatewayHandler, audio *AudioStudioHandler, quote bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		o, ok := h.audioOperation(c, "audio:tts", quote)
 		if !ok {
@@ -97,6 +102,8 @@ func (h *CLIOAuthHandler) CLITTS(gw *OpenAIGatewayHandler, gem *GatewayHandler, 
 			Format              string  `json:"response_format"`
 			Speed               float64 `json:"speed"`
 			Instructions        string  `json:"instructions"`
+			BoardID             string  `json:"board_id"`
+			Title               string  `json:"title"`
 		}
 		if e != nil || json.Unmarshal(raw, &q) != nil || q.Model == "" || !service.IsAudioWalletTTSModel(q.Model) || (q.Input != "" && q.Text != "" && q.Input != q.Text) || (q.VoiceID != "" && q.Voice != "" && q.Voice != q.VoiceID) {
 			response.BadRequest(c, "Invalid speech request")
@@ -112,6 +119,29 @@ func (h *CLIOAuthHandler) CLITTS(gw *OpenAIGatewayHandler, gem *GatewayHandler, 
 		}
 		if q.Voice == "" {
 			q.Voice = q.VoiceID
+		}
+		q.BoardID = strings.TrimSpace(q.BoardID)
+		q.Title = strings.TrimSpace(q.Title)
+		if q.BoardID != "" {
+			if !service.CanvasID(q.BoardID) {
+				response.BadRequest(c, "Invalid board_id")
+				return
+			}
+			p := middleware.GetCLIPrincipal(c)
+			if p == nil || p.Grant == nil || !slices.Contains(p.Grant.Scopes, useraccess.CanvasWrite) {
+				middleware.AbortWithError(c, 403, "CLI_SCOPE_REQUIRED", "Saving TTS audio to a canvas requires canvas:write scope")
+				return
+			}
+			if audio == nil || audio.audioService == nil {
+				response.Error(c, http.StatusServiceUnavailable, "Canvas audio storage is unavailable")
+				return
+			}
+			if audio.canvasStore != nil {
+				if _, err := audio.canvasStore.Get(c.Request.Context(), o.user.ID, q.BoardID); err != nil {
+					canvasErr(c, err)
+					return
+				}
+			}
 		}
 		q.VoiceID, q.Text = "", ""
 		canonical, _ := json.Marshal(q)
@@ -251,12 +281,58 @@ func (h *CLIOAuthHandler) CLITTS(gw *OpenAIGatewayHandler, gem *GatewayHandler, 
 			o.finish(c, "pending_reconcile", 503, cliPendingBody("AUDIO_TTS_PENDING_RECONCILE", state.op, ""), "", true)
 			return
 		}
-		o.finish(c, "completed", 200, response.Response{Message: "audio already generated; binary is not replayable", Data: gin.H{"operation_id": state.op, "status": "completed", "audio_replayable": false, "billed_chars": w.header.Get("X-Sub2-Billed-Chars")}}, "", false)
+		var savedAssetID string
+		if q.BoardID != "" && audio != nil && audio.audioService != nil {
+			title := q.Title
+			if title == "" {
+				runes := []rune(q.Input)
+				if len(runes) > 36 {
+					title = string(runes[:36]) + "…"
+				} else {
+					title = q.Input
+				}
+			}
+			boardCopy := q.BoardID
+			billingReqID := "cli-tts:" + state.op
+			saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+			asset, saveErr := audio.audioService.SaveCompletedAudio(
+				saveCtx,
+				o.user.ID,
+				&boardCopy,
+				service.CanvasAudioKindTTS,
+				service.CanvasAudioSourceTTSGenerated,
+				title,
+				w.buf.Bytes(),
+				w.header.Get("Content-Type"),
+				q.Model,
+				q.Voice,
+				&billingReqID,
+				&service.CanvasAudioMetadata{
+					Text:         q.Input,
+					VoiceID:      q.Voice,
+					Model:        q.Model,
+					Speed:        q.Speed,
+					BillableChar: chars,
+				},
+			)
+			saveCancel()
+			if saveErr == nil && asset != nil {
+				savedAssetID = asset.ID
+			}
+		}
+		replayData := gin.H{"operation_id": state.op, "status": "completed", "audio_replayable": false, "billed_chars": w.header.Get("X-Sub2-Billed-Chars")}
+		if savedAssetID != "" {
+			replayData["audio_asset_id"] = savedAssetID
+		}
+		o.finish(c, "completed", 200, response.Response{Message: "audio already generated; binary is not replayable", Data: replayData}, savedAssetID, false)
 		if c.Writer.Written() {
 			return
 		}
 		for _, name := range []string{"X-Sub2-Billed-Chars", "X-Sub2-Char-Source"} {
 			c.Header(name, w.header.Get(name))
+		}
+		if savedAssetID != "" {
+			c.Header("X-Sub2-Audio-Asset-Id", savedAssetID)
 		}
 		c.Data(200, w.header.Get("Content-Type"), w.buf.Bytes())
 	}

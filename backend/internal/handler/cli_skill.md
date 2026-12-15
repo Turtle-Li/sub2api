@@ -3,7 +3,7 @@ name: sub2-creative
 description: 使用本机 sub2 CLI 登录创作工作台、动态拉取实时模型/价格/版本信息、智能选择渠道并按报价生成图片/视频/配音/声纹/配乐与成片剪辑。
 ---
 
-# Sub2 Creative CLI Agent Skill（v1.2 · 动态能力与自更新版）
+# Sub2 Creative CLI Agent Skill（v1.2.1 · 动态能力、全云端配音与自更新版）
 
 > **核心原则**：站点支持的模型、渠道、价格与额度会随后台配置动态变化。**永远不要凭旧记忆猜测可用模型或单价**，每次任务开始前以 `sub2 capabilities --json`（推荐配合 `--module <name> --compact` 控体积防截断）的实时返回为唯一真源。
 
@@ -65,7 +65,10 @@ description: 使用本机 sub2 CLI 登录创作工作台、动态拉取实时模
 
 ### 生图与生视频
 
-> **画幅注意事项**：不同视频模型支持的 `sizes` 各不相同（例如 MiniMax H3 为 `1344x768` 等、Muse 为 `16:9` 等、Seedance 2.5 支持多种 `WxH`）。**请先通过 `sub2 capabilities --module video --compact --json` 查看目标模型的 `sizes` 再传 `--size`**，或直接省略 `--size` 由服务端自动选用该模型默认横屏规格。
+> **画幅与并发注意事项**：
+> - 不同生图模型支持的 `aspect_ratios` 不同（例如 GPT Image 2.6 支持 `1:1 / 3:2 / 2:3 / 4:3 / 3:4 / 4:5 / 5:4` 而非 `16:9`；Gemini / 万相 / Seedream 支持 `16:9`），请以 `sub2 capabilities --module image --compact --json` 返回的 `aspect_ratios` 为准。
+> - 不同视频模型支持的 `sizes` 各不相同（例如 MiniMax H3 为 `1344x768` 等、Muse 为 `16:9` 等、Seedance 2.5 支持多种 `WxH`）。**请先通过 `sub2 capabilities --module video --compact --json` 查看目标模型的 `sizes`、`supports_audio` 与 `max_concurrency` 再传参**，或直接省略 `--size` 由服务端自动选用该模型默认横屏规格。
+> - 当前视频工作室钱包通道默认单并发（`max_concurrency: 1`），**多镜头短片请串行逐镜提交并等待完成**，避免并发触发 429。
 
 ```sh
 sub2 image quote --model "$image_model" --prompt "$prompt" --size 1K --json
@@ -78,8 +81,8 @@ sub2 image cancel "$image_job" --json
 # 省略 --size 使用默认横屏规格，或按 capabilities 中该模型的 sizes 传入 --size <WxH|RATIO>
 sub2 video quote --model "$video_model" --prompt "$prompt" --seconds 5 --json
 sub2 video generate --model "$video_model" --prompt "$prompt" --seconds 5 --wait --out ./clip.mp4 --json
-# 无对白镜头若渠道支持音频开关，可显式传 --audio=false 关闭视频自带声音
-sub2 video quote --model "$video_model" --prompt "$prompt" --seconds 5 --audio=false --json
+# 仅当目标模型 capabilities.supports_audio 为 true（如 wan/wan3.0-video）时传 --audio=false
+sub2 video quote --model "wan/wan3.0-video" --prompt "$prompt" --seconds 5 --audio=false --json
 sub2 video jobs --json
 sub2 video get "$video_job" --json
 sub2 video poster "$video_job" --out ./poster.jpg --json
@@ -95,12 +98,12 @@ Seedance 2.5（`seedance-2.5` / `seedance-2.5-portrait`）支持 5–30 整秒�
 - **TTS 字符计费提醒**：
   - 千问 3.1 TTS（`qwen-audio-3.1-tts-plus` 等 DashScope Qwen 模型）：**每个汉字按 2 字符计费**（`qwen_han2_no_ssml`）。
   - Gemini / 通用 TTS：按 Unicode 字符计 1 字符（`unicode_rune`）。
-- 首次 `tts generate` 务必传 `--out` 保存文件（幂等重放不重传音频字节）。
+- 首次 `tts generate` 务必传 `--out` 保存文件（幂等重放不重传音频字节）；传入 `--board-id <canvas_id>` 可同时直存为画布音频资产并在 JSON 中返回 `audio_asset_id`，便于纯云端导出挂载逐镜旁白。
 
 ```sh
 sub2 tts voices --json
 sub2 tts quote --model "$tts_model" --voice "$voice_id" --text "$text" --json
-sub2 tts generate --model "$tts_model" --voice "$voice_id" --text "$text" --out ./narration.wav --json
+sub2 tts generate --model "$tts_model" --voice "$voice_id" --text "$text" --out ./narration.wav --board-id "$canvas_id" --json
 
 sub2 voice quote --model "$voice_model" --json
 sub2 voice clone --model "$voice_model" --file ./sample.wav --name "旁白" --language zh --json
@@ -121,6 +124,9 @@ sub2 canvas get "$canvas_id" --json
 sub2 canvas storyboard "$canvas_id" --file ./storyboard.json --json
 sub2 canvas patch "$canvas_id" --file ./patch.json --json
 sub2 canvas bind "$canvas_id" --node "$node_id" --request-id "$request_id" --revision "$revision" --json
+sub2 canvas audio-upload --file ./voice_shot1.wav --board-id "$canvas_id" --kind tts --title "镜1旁白" --json
+sub2 canvas audio-list --board-id "$canvas_id" --json
+sub2 canvas audio-delete "$audio_asset_id" --json
 
 sub2 bgm catalog --json
 sub2 bgm quote --preset-tag guofeng-cultural --json
@@ -129,13 +135,47 @@ sub2 bgm get "$asset_id" --json
 sub2 bgm download "$asset_id" --out ./music.mp3 --json
 
 sub2 canvas export "$canvas_id" --bgm-asset-id "$asset_id" --wait --out ./final.mp4 --json
-sub2 canvas export "$canvas_id" --file ./export.json --bgm-asset-id "$asset_id" --climax-shot 2 --align-climax --json
+sub2 canvas export "$canvas_id" --file ./export.json --bgm-asset-id "$asset_id" --climax-shot 1 --align-climax --wait --out ./final.mp4 --json
 sub2 canvas exports "$canvas_id" --json
 sub2 canvas export-get "$canvas_id" "$export_id" --json
 sub2 canvas export-download "$canvas_id" "$export_id" --out ./finished.mp4 --json
 ```
 
+**最小 `storyboard.json` 与 `export.json` 示例**：
+
+```json
+// storyboard.json（按分镜结构一次性落盘画布草稿；graph_version 须 >= 3，含 narration/assembly 时须为 4）
+{
+  "revision": 1,
+  "graph_version": 4,
+  "title": "极简黑色雕塑音箱 15 秒概念广告",
+  "shots": [
+    { "title": "镜1 · 微距纹理", "prompt": "微距推轨掠过哑光黑金属微孔，仅自然环境声，no background music", "narration": "每一道纹理，都为纯粹而生。" },
+    { "title": "镜2 · 静水涟漪", "prompt": "低角度弧轨推进，镜面黑水荡起同心涟漪，仅自然环境声，no background music", "narration": "听见低频，在静水间共振。" }
+  ]
+}
+```
+
+```json
+// export.json（纯云端多镜拼接 + 逐镜 TTS 旁白 + 独享 BGM 高潮对齐）
+{
+  "assembly": {
+    "aspect_ratio": "16:9",
+    "resolution": "720p",
+    "fit_mode": "cover",
+    "align_climax": true,
+    "climax_shot_index": 1,
+    "clips": [
+      { "node_id": "<node1_uuid>", "video_id": "<video1_uuid>", "enabled": true, "video_volume": 0, "voiceover_audio_id": "<tts1_asset_uuid>", "voiceover_volume": 1.0 },
+      { "node_id": "<node2_uuid>", "video_id": "<video2_uuid>", "enabled": true, "video_volume": 0, "voiceover_audio_id": "<tts2_asset_uuid>", "voiceover_volume": 1.0 },
+      { "node_id": "<node3_uuid>", "video_id": "<video3_uuid>", "enabled": true, "video_volume": 0, "voiceover_audio_id": "<tts3_asset_uuid>", "voiceover_volume": 1.0 }
+    ],
+    "bgm": { "audio_id": "<bgm_asset_uuid>", "volume": 0.25, "fade_out_ms": 2000, "loop": true, "ducking": true }
+  }
+}
+```
+
 **多镜头成片音画规范**：
-1. 每个镜头 Prompt 显式注明「仅自然环境声与台词，不要背景音乐（no background music）」，无对白镜头若渠道支持 `audio` 开关默认传 `--audio=false`。
-2. 画外音按镜头逐镜合成 TTS 并绑定到对应镜头。
-3. 全片统一挂载一首纯音乐 BGM（默认 `0:00` 自然起播、结尾 `2.0s` 渐弱，并自动静音镜头原声以避免音轨叠撞，不影响独立 TTS；可用 `--video-volume 0.25` 保留轻微环境声或 `--keep-video-audio` 保留原声；`--climax-shot` 为 `assembly.clips` 的 0 基索引，不可与 `--bgm-start-offset-ms` 同用）。
+1. 每个镜头 Prompt 显式注明「仅自然环境声与台词，不要背景音乐（no background music）」，无对白镜头若渠道支持 `supports_audio: true` 默认传 `--audio=false`。
+2. 画外音按镜头逐镜合成 TTS（推荐直接传 `tts generate --board-id "$canvas_id"`，或用 `canvas audio-upload --file ./voice.wav --board-id "$canvas_id" --kind tts` 上传）并把返回的 `audio_asset_id` 填到节点 `voiceover_audio_id` 或 `export.json` 的 `clips[i].voiceover_audio_id`。
+3. 全片统一挂载一首纯音乐 BGM（默认 `0:00` 自然起播、结尾 `2.0s` 渐弱，自动 `ducking: true` 避让独立 TTS，并自动静音镜头原声以避免音轨叠撞；可用 `--video-volume 0.25` 保留轻微环境声或 `--keep-video-audio` 保留原声；`--climax-shot` 为 `assembly.clips` 的 0 基索引，不可与 `--bgm-start-offset-ms` 同用）。

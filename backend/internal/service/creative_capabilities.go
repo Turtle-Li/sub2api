@@ -44,9 +44,26 @@ type CreativeCapabilityModel struct {
 	BillingStrategy                     string                               `json:"billing_strategy,omitempty"`
 	ID                                  string                               `json:"id"`
 	Sizes                               []string                             `json:"sizes,omitempty"`
+	AspectRatios                        []string                             `json:"aspect_ratios,omitempty"`
+	MaxConcurrency                      int                                  `json:"max_concurrency,omitempty"`
 	MaxReferences                       int                                  `json:"max_references,omitempty"`
 	OfficialPrices                      map[string]MediaStudioOfficialPrice  `json:"official_prices,omitempty"`
 	Delegable                           bool                                 `json:"delegable"`
+}
+
+type creativeBGMModel struct {
+	ID                     string   `json:"id"`
+	Name                   string   `json:"name"`
+	Label                  string   `json:"label,omitempty"`
+	Recommended            bool     `json:"recommended,omitempty"`
+	Tags                   []string `json:"tags,omitempty"`
+	BestFor                string   `json:"best_for,omitempty"`
+	Provider               string   `json:"provider"`
+	PricePerRequest        float64  `json:"price_per_request,omitempty"`
+	UnitPrice              *float64 `json:"unit_price,omitempty"`
+	PriceUnit              string   `json:"price_unit,omitempty"`
+	Currency               string   `json:"currency,omitempty"`
+	SparePoolDiscountRatio float64  `json:"spare_pool_discount_ratio,omitempty"`
 }
 type creativeMediaModule struct {
 	Operations   []string                  `json:"operations"`
@@ -164,15 +181,30 @@ func (s *CreativeCapabilityService) ForUserWithOptions(ctx context.Context, u *U
 	}
 	if want("bgm") {
 		bgm := s.bgm.BGMModelsForUser(ctx, u.ID)
+		bgmModels := make([]creativeBGMModel, 0, len(bgm))
 		for i := range bgm {
 			enrichBGMModelGuide(&bgm[i])
+			bgmModels = append(bgmModels, creativeBGMModel{
+				ID:                     bgm[i].ID,
+				Name:                   bgm[i].Name,
+				Label:                  bgm[i].Label,
+				Recommended:            bgm[i].Recommended,
+				Tags:                   bgm[i].Tags,
+				BestFor:                bgm[i].BestFor,
+				Provider:               bgm[i].Provider,
+				PricePerRequest:        bgm[i].PricePerRequest,
+				UnitPrice:              bgm[i].UnitPrice,
+				PriceUnit:              bgm[i].PriceUnit,
+				Currency:               bgm[i].Currency,
+				SparePoolDiscountRatio: bgm[i].SparePoolDiscountRatio,
+			})
 		}
 		modules["bgm"] = map[string]any{
 			"enabled":          g.CreativeCanvasEnabled && len(bgm) > 0,
 			"delegable":        g.CreativeCanvasEnabled && len(bgm) > 0,
 			"read_only_in_cli": false,
 			"default_model":    selectDefaultBGMModel(bgm),
-			"models":           bgm,
+			"models":           bgmModels,
 			"operations":       []string{"catalog", "quote", "generate", "get", "download"},
 		}
 	}
@@ -288,12 +320,20 @@ func (s *CreativeCapabilityService) imageCapabilities(ctx context.Context, u *Us
 		}
 		if m.Capabilities != nil {
 			p.Sizes = m.Capabilities.ImageSizes
+			if len(m.Capabilities.AspectRatios) > 0 {
+				p.AspectRatios = slices.Clone(m.Capabilities.AspectRatios)
+			}
 			p.MaxReferences = m.Capabilities.MaxReferenceImages
 		} else {
 			for k := range m.Prices {
 				p.Sizes = append(p.Sizes, k)
 			}
 			slices.Sort(p.Sizes)
+		}
+		if len(p.AspectRatios) == 0 {
+			if caps := s.images.ModelCapabilities(m.ID); caps != nil && len(caps.AspectRatios) > 0 {
+				p.AspectRatios = slices.Clone(caps.AspectRatios)
+			}
 		}
 		enrichCapabilityModelGuide(MediaStudioImage, &p)
 		out.Models = append(out.Models, p)
@@ -326,7 +366,7 @@ func (s *CreativeCapabilityService) videoCapabilities(ctx context.Context, u *Us
 			prices[size] = v.MediaStudioOfficialPrice
 		}
 		p := CreativeCapabilityModel{
-			ID: m.ID, Label: m.Label, Sizes: m.Sizes, MaxReferences: m.MaxReferences, OfficialPrices: prices, Delegable: bind, Provider: m.Provider,
+			ID: m.ID, Label: m.Label, Sizes: m.Sizes, MaxConcurrency: 1, MaxReferences: m.MaxReferences, OfficialPrices: prices, Delegable: bind, Provider: m.Provider,
 			Currency: m.Currency, PriceUnit: "per_video", VideoQuotes: m.Quotes, VideoSizeQuotes: m.SizeQuotes, ReferenceVideoSizeQuotes: m.ReferenceVideoSizeQuotes, SupportsAudio: m.SupportsAudio,
 			MinSeconds: m.MinSeconds, MaxSeconds: m.MaxSeconds, DefaultSeconds: m.DefaultSeconds, DurationMode: m.DurationMode,
 			SupportsFrames: m.SupportsFrames, SupportsSeed: m.SupportsSeed, ReferenceKinds: m.ReferenceKinds, BillingStrategy: m.BillingStrategy,

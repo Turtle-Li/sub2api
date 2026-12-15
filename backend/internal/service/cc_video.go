@@ -279,6 +279,69 @@ func decodeCCReceipt(reader io.Reader, expected string) (ccReceipt, error) {
 	}
 	return ccReceipt{}, errCCUnconfirmed
 }
+func parseCCExplicitRejection(reader io.Reader, statusCode int) (ccReceipt, bool) {
+	b, err := io.ReadAll(io.LimitReader(reader, 256<<10+1))
+	if err != nil || len(b) > 256<<10 {
+		return ccReceipt{}, false
+	}
+	var receipt ccReceipt
+	if json.Unmarshal(b, &receipt) == nil {
+		// Never treat a conflicting receipt containing a task ID, active/succeeded
+		// status, or output URL as an explicit rejection.
+		if strings.TrimSpace(receipt.ID) != "" || strings.TrimSpace(receipt.URL) != "" {
+			return ccReceipt{}, false
+		}
+		switch strings.ToUpper(strings.TrimSpace(receipt.Status)) {
+		case "PENDING", "RUNNING", "SUCCEEDED":
+			return ccReceipt{}, false
+		}
+		if receipt.Status == "FAILED" || strings.HasPrefix(receipt.Status, "FAILED:") {
+			reason := ""
+			if strings.HasPrefix(receipt.Status, "FAILED:") {
+				reason = sanitizeCCDiagnostic(strings.TrimPrefix(receipt.Status, "FAILED:"))
+			}
+			if reason == "" {
+				reason = fmt.Sprintf("http %d rejected", statusCode)
+			}
+			return ccReceipt{Status: "FAILED", Reason: reason}, true
+		}
+	}
+	// Extract diagnostic reason from standard JSON error payloads or plain text.
+	reason := ""
+	var generic map[string]any
+	if json.Unmarshal(b, &generic) == nil {
+		if tid, ok := generic["id"].(string); ok && strings.TrimSpace(tid) != "" {
+			// Guard against alternate task receipt shapes carrying an id.
+			if _, hasErr := generic["error"]; !hasErr {
+				return ccReceipt{}, false
+			}
+		}
+		if errObj, ok := generic["error"].(map[string]any); ok {
+			if msg, ok := errObj["message"].(string); ok && strings.TrimSpace(msg) != "" {
+				reason = sanitizeCCDiagnostic(msg)
+			} else if code, ok := errObj["code"].(string); ok && strings.TrimSpace(code) != "" {
+				reason = sanitizeCCDiagnostic(code)
+			}
+		} else if errStr, ok := generic["error"].(string); ok && strings.TrimSpace(errStr) != "" {
+			reason = sanitizeCCDiagnostic(errStr)
+		}
+		if reason == "" {
+			for _, field := range []string{"message", "detail", "msg"} {
+				if v, ok := generic[field].(string); ok && strings.TrimSpace(v) != "" {
+					reason = sanitizeCCDiagnostic(v)
+					break
+				}
+			}
+		}
+	} else if txt := sanitizeCCDiagnostic(string(b)); txt != "" {
+		reason = txt
+	}
+	if reason == "" {
+		reason = fmt.Sprintf("http %d rejected", statusCode)
+	}
+	return ccReceipt{Status: "FAILED", Reason: reason}, true
+}
+
 func (s *OpenAIGatewayService) sendCC(ctx context.Context, a *Account, native string, body []byte) (ccReceipt, error) {
 	if !a.supportsCCVideo() || a.IsShadow() || native != "" && !ccNativeID.MatchString(native) || !runtimegate.SharedWorkAllowed() || ctx.Err() != nil {
 		return ccReceipt{}, errCCNotSent
@@ -322,10 +385,15 @@ func (s *OpenAIGatewayService) sendCC(ctx context.Context, a *Account, native st
 	defer func() { _ = resp.Body.Close() }()
 	if native == "" {
 		switch resp.StatusCode {
-		case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusUnprocessableEntity, http.StatusTooManyRequests:
-			// A rejection must be explicit. A conflicting receipt is not a safe refund.
-			result, decodeErr := decodeCCReceipt(resp.Body, "")
-			if decodeErr == nil && result.Status == "FAILED" && result.ID == "" {
+		case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity, http.StatusTooManyRequests:
+			// A rejection must not carry a conflicting task receipt; standard 4xx error
+			// responses without a task ID are definitive upstream rejections and safe to refund.
+			if result, ok := parseCCExplicitRejection(resp.Body, resp.StatusCode); ok {
+				logger.L().Warn("cc_video.upstream_rejected",
+					zap.Int64("account_id", a.ID),
+					zap.Int("http_status", resp.StatusCode),
+					zap.String("reason", result.Reason),
+				)
 				return result, nil
 			}
 			logger.L().Warn("cc_video.upstream_rejected_unconfirmed",

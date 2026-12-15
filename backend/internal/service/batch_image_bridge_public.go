@@ -58,7 +58,7 @@ func (s *BatchImagePublicService) ModelCapabilities(model string) *BatchImageMod
 		}
 		return &BatchImageModelCapabilities{
 			ImageSizes:         sizes,
-			AspectRatios:       []string{},
+			AspectRatios:       []string{"1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"},
 			DefaultImageSize:   "1K",
 			DefaultAspectRatio: "",
 			MaxReferenceImages: maxBatchImageReferenceImagesForModel(model),
@@ -72,7 +72,7 @@ func (s *BatchImagePublicService) ModelCapabilities(model string) *BatchImageMod
 		}
 		return &BatchImageModelCapabilities{
 			ImageSizes:         sizes,
-			AspectRatios:       []string{},
+			AspectRatios:       []string{"1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4"},
 			DefaultImageSize:   "1K",
 			DefaultAspectRatio: "",
 			MaxReferenceImages: maxBatchImageReferenceImagesForModel(model),

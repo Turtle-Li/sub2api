@@ -18,7 +18,7 @@ import (
 )
 
 // Version is overridden at release build time via -ldflags "-X ...Version=...".
-var Version = "1.2.0"
+var Version = "1.2.1"
 
 // App wires dependencies so commands can be tested in-process without spawning binaries.
 type App struct {
@@ -236,7 +236,7 @@ func (a *App) cmdCanvas(ctx context.Context, profile string, args []string) (any
 		return helpOutput{text: canvasHelpText}, nil
 	}
 	if len(args) == 0 {
-		return nil, errors.New("usage: sub2 canvas <list|get|director|create|update|duplicate|storyboard|patch|bind|delete|export|exports|export-get|export-download>")
+		return nil, errors.New("usage: sub2 canvas <list|get|director|create|update|duplicate|storyboard|patch|bind|delete|audio-upload|audio-list|audio-delete|export|exports|export-get|export-download>")
 	}
 	api := a.api(profile)
 	switch args[0] {
@@ -258,6 +258,8 @@ func (a *App) cmdCanvas(ctx context.Context, profile string, args []string) (any
 			return helpOutput{text: "Usage:\n  sub2 canvas director [--json]\n\nFetch director capabilities for creative canvases.\n"}, nil
 		}
 		return api.doJSONGet(ctx, "/canvases/director/capabilities", nil)
+	case "audio-upload", "audio-list", "audio-delete":
+		return a.cmdCanvasAudio(ctx, api, args[0], args[1:])
 	case "export", "exports", "export-get", "export-download":
 		return a.cmdCanvasExport(ctx, api, args[0], args[1:])
 	default:
@@ -499,6 +501,8 @@ Read & write commands:
   sub2 me
   sub2 capabilities [--module NAME] [--compact]
   sub2 canvas <list|get <id>|director|create|update <id>|duplicate <id>|storyboard <id>|patch <id>|bind <id>|delete <id>>
+  sub2 canvas <audio-upload|audio-list|audio-delete <asset_id>>
+  sub2 canvas <export|exports|export-get|export-download> <canvas_id>
   sub2 image <jobs|get <id>|items <id>|result-files <id>|download <id>|quote|generate|cancel <id>>
   sub2 video <jobs|get <id>|poster <id>|download <id>|quote|generate|create>
   sub2 video <quote|generate|create> (--model ID --prompt TEXT --seconds N [--size WxH|RATIO] [--audio=false] | --file JSON)
@@ -506,7 +510,6 @@ Read & write commands:
       Seedance 2.5 accepts files or public HTTP(S) URLs and can combine frames with references.
       References repeat in order; --ref aliases --ref-image. Create aliases generate; both accept --quote-id ID.
   sub2 bgm <catalog|quote|generate|get <asset_id>|download <asset_id>>
-  sub2 canvas <export|exports|export-get|export-download> <canvas_id>
   sub2 tts <voices|quote|generate>
   sub2 voice <list|get <voice_id>|quote|clone|update <voice_id>|delete <voice_id>>
   sub2 update [--base-url URL] [--check] [--force]

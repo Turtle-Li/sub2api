@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -100,8 +101,15 @@ func canvasDecodeBody(c *gin.Context, v any, optional bool) bool {
 	var large *http.MaxBytesError
 	if errors.As(err, &large) {
 		response.Error(c, http.StatusRequestEntityTooLarge, "画布过大")
+	} else if err != nil {
+		msg := strings.TrimSpace(err.Error())
+		if strings.HasPrefix(msg, "json: ") {
+			canvasErr(c, fmt.Errorf("%w: %s", service.ErrCanvasInvalid, msg))
+		} else {
+			canvasErr(c, fmt.Errorf("%w: 请求体不是合法的 JSON 对象", service.ErrCanvasInvalid))
+		}
 	} else {
-		canvasErr(c, service.ErrCanvasInvalid)
+		canvasErr(c, fmt.Errorf("%w: 请求体包含多余内容", service.ErrCanvasInvalid))
 	}
 	return false
 }
@@ -210,8 +218,12 @@ func (h *CreativeCanvasHandler) Put(c *gin.Context) {
 	if !canvasDecode(c, &q) {
 		return
 	}
-	if q.Revision < 1 || !service.CanvasTitle(q.Title) {
-		canvasErr(c, service.ErrCanvasInvalid)
+	if q.Revision < 1 {
+		canvasErr(c, fmt.Errorf("%w: revision 必须为 >= 1 的正整数", service.ErrCanvasInvalid))
+		return
+	}
+	if !service.CanvasTitle(q.Title) {
+		canvasErr(c, fmt.Errorf("%w: title 不能为空且不超过 %d 字符", service.ErrCanvasInvalid, service.CanvasMaxTitleRunes))
 		return
 	}
 	lineage, e := q.Document.ValidatedLineage()

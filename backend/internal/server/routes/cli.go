@@ -87,8 +87,8 @@ func registerCLIWriteRoutes(g *gin.RouterGroup, h *handler.Handlers, settings *s
 		g.DELETE("/canvases/audio/assets/:id", middleware.RequireCLIScope(useraccess.CanvasDelete), h.AudioStudio.DeleteAsset)
 	}
 	audio := g.Group("/audio/tts", middleware.RequireCLIScope(useraccess.AudioTTS), middleware.RequestBodyLimit(1<<20, budget))
-	audio.POST("/quote", h.CLIOAuth.CLITTS(video, h.Gateway, true))
-	audio.POST("", limiter.CLIPaid(), h.CLIOAuth.CLITTS(video, h.Gateway, false))
+	audio.POST("/quote", h.CLIOAuth.CLITTSWithAudio(video, h.Gateway, h.AudioStudio, true))
+	audio.POST("", limiter.CLIPaid(), h.CLIOAuth.CLITTSWithAudio(video, h.Gateway, h.AudioStudio, false))
 	voices := g.Group("/voices", middleware.RequireCLIScope(useraccess.VoiceEnroll), middleware.RequestBodyLimit(16<<20, budget))
 	voices.POST("/enroll/quote", h.CLIOAuth.CLIEnroll(video, true))
 	voices.POST("", limiter.CLIPaid(), h.CLIOAuth.CLIEnroll(video, false))

@@ -123,17 +123,35 @@ func enrichCapabilityModelGuide(kind MediaStudioKind, m *CreativeCapabilityModel
 				Tags:    []string{"中文理解强", "国风写实", "高性价比"},
 				BestFor: "中文创意海报、国风场景与本土化商业插画",
 			}
+		case strings.Contains(id, "seedream") && strings.Contains(id, "pro"):
+			g = capabilityModelGuide{
+				Label:   "即梦 Seedream Pro",
+				Tags:    []string{"旗舰审美", "写实精修", "中文场景强"},
+				BestFor: "高精度商业海报、人物精修与高质感国风视觉",
+			}
+		case strings.Contains(id, "seedream") && strings.Contains(id, "lite"):
+			g = capabilityModelGuide{
+				Label:   "即梦 Seedream Lite",
+				Tags:    []string{"高性价比", "极速出图", "中文场景强"},
+				BestFor: "日常国风视觉、快速海报出稿与批量电商创意",
+			}
 		case strings.Contains(id, "seedream"):
 			g = capabilityModelGuide{
 				Label:   "即梦 Seedream",
 				Tags:    []string{"审美出众", "中文场景强"},
 				BestFor: "国风视觉、电商海报与人物写实",
 			}
+		case strings.Contains(id, "wan") && strings.Contains(id, "pro"):
+			g = capabilityModelGuide{
+				Label:   "通义万相 Pro",
+				Tags:    []string{"高画质精修", "原生16:9", "中文理解好"},
+				BestFor: "高阶电影概念帧、商业主视觉与精细材质渲染",
+			}
 		case strings.Contains(id, "wan"):
 			g = capabilityModelGuide{
 				Label:   "通义万相",
-				Tags:    []string{"中文理解好", "风格多样"},
-				BestFor: "中文创意插画、电商场景与多风格出图",
+				Tags:    []string{"高性价比", "原生16:9", "中文理解好"},
+				BestFor: "中文创意插画、电商场景与多图参考一致出图",
 			}
 		case strings.Contains(id, "muse"):
 			g = capabilityModelGuide{

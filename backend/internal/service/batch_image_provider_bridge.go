@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net/url"
@@ -169,7 +170,18 @@ func (e *bridgeImageExecutor) Resume(ctx context.Context, a *Account, r OpenAIIm
 }
 func bridgeImageResult(response *bridgeResponse) (*OpenAIImageBatchItemResult, error) {
 	if response.State != "completed" || len(response.Images) != 1 {
-		return nil, errors.New("bridge did not return one confirmed image")
+		details := make([]string, 0, 3)
+		if st := strings.TrimSpace(response.State); st != "" {
+			details = append(details, "state="+st)
+		}
+		if cat := strings.TrimSpace(response.Category); cat != "" {
+			details = append(details, "category="+cat)
+		}
+		if ts := strings.TrimSpace(response.TaskStatus); ts != "" {
+			details = append(details, "task_status="+ts)
+		}
+		details = append(details, fmt.Sprintf("images=%d", len(response.Images)))
+		return nil, fmt.Errorf("bridge did not return one confirmed image (%s)", strings.Join(details, ", "))
 	}
 	result, err := decodeMuseImage(response.Images[0].Base64)
 	if err != nil {

@@ -527,8 +527,11 @@ func (h *AudioStudioHandler) Upload(c *gin.Context) {
 	if kind == "" {
 		kind = service.CanvasAudioKindBGM
 	}
-	if kind != service.CanvasAudioKindBGM && kind != service.CanvasAudioKindSFX && kind != service.CanvasAudioKindUpload {
-		response.BadRequest(c, "音频类型仅支持 bgm、sfx 或 upload")
+	if kind == "voiceover" {
+		kind = service.CanvasAudioKindTTS
+	}
+	if kind != service.CanvasAudioKindTTS && kind != service.CanvasAudioKindBGM && kind != service.CanvasAudioKindSFX && kind != service.CanvasAudioKindUpload {
+		response.BadRequest(c, "音频类型仅支持 tts、bgm、sfx 或 upload")
 		return
 	}
 	boardID := strings.TrimSpace(c.PostForm("board_id"))

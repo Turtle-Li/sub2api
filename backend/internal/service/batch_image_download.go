@@ -1118,7 +1118,8 @@ func extractBatchImageInlineImages(raw any) []BatchImageInlineImage {
 	if !ok {
 		return nil
 	}
-	var images []BatchImageInlineImage
+	var finalImages []BatchImageInlineImage
+	var thoughtImages []BatchImageInlineImage
 	for _, candidateRaw := range candidates {
 		candidate, ok := candidateRaw.(map[string]any)
 		if !ok {
@@ -1142,14 +1143,22 @@ func extractBatchImageInlineImages(raw any) []BatchImageInlineImage {
 			if data == "" || !strings.HasPrefix(strings.ToLower(mime), "image/") {
 				continue
 			}
-			images = append(images, BatchImageInlineImage{
+			img := BatchImageInlineImage{
 				MimeType:   mime,
 				Extension:  batchImageFileExtension(mime),
 				Base64Data: data,
-			})
+			}
+			if isThought, _ := part["thought"].(bool); isThought {
+				thoughtImages = append(thoughtImages, img)
+			} else {
+				finalImages = append(finalImages, img)
+			}
 		}
 	}
-	return images
+	if len(finalImages) > 0 {
+		return finalImages
+	}
+	return thoughtImages
 }
 
 func findBatchImageLineImages(r io.Reader, customID string) (*BatchImageLineImages, error) {

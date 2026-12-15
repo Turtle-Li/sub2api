@@ -225,12 +225,16 @@ func (r videoJobLedger) checkBearerReservation(ctx context.Context, tx *sql.Tx, 
 	}
 	var pending bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM goodput_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')
+		SELECT 1 FROM goodput_video_jobs WHERE api_key_id=$1
+			AND (state IN ('submitting','pending') OR (state='review' AND created_at > NOW() - INTERVAL '5 minutes'))
 			AND NOT ($2 AND state='review' AND review_reason='completed_usage_unverified')
-		UNION ALL SELECT 1 FROM workbuddy_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')
+		UNION ALL SELECT 1 FROM workbuddy_video_jobs WHERE api_key_id=$1
+			AND (state IN ('submitting','pending') OR (state='review' AND created_at > NOW() - INTERVAL '5 minutes'))
 			AND NOT ($2 AND state='review' AND review_reason='completed_usage_unverified')
-		UNION ALL SELECT 1 FROM cc_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')
- UNION ALL SELECT 1 FROM hiapi_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review'))`, job.APIKeyID, meteredVideo).Scan(&pending); err != nil {
+		UNION ALL SELECT 1 FROM cc_video_jobs WHERE api_key_id=$1
+			AND (state IN ('submitting','pending') OR (state='review' AND created_at > NOW() - INTERVAL '5 minutes'))
+		UNION ALL SELECT 1 FROM hiapi_video_jobs WHERE api_key_id=$1
+			AND (state IN ('submitting','pending') OR (state='review' AND created_at > NOW() - INTERVAL '5 minutes')))`, job.APIKeyID, meteredVideo).Scan(&pending); err != nil {
 		return err
 	}
 	if pending {
@@ -376,8 +380,12 @@ func (r videoJobLedger) transitionVideoJob(ctx context.Context, id, state string
 	defer func() { _ = tx.Rollback() }()
 	query := `UPDATE ` + string(r.table) + ` SET state=$2 WHERE id=$1 AND (state='pending' OR (state='submitting' AND $2='failed'))`
 	args := []any{id, state}
-	if r.table == ccVideoTable && state == "review" {
-		query = `UPDATE cc_video_jobs SET state=$2,review_reason=CASE WHEN native_id IS NULL THEN 'submission_unconfirmed' ELSE 'receipt_unconfirmed' END WHERE id=$1 AND state IN ('submitting','pending')`
+	if r.table == ccVideoTable {
+		if state == "review" {
+			query = `UPDATE cc_video_jobs SET state=$2,review_reason=CASE WHEN native_id IS NULL THEN 'submission_unconfirmed' ELSE 'receipt_unconfirmed' END,next_poll_at=CASE WHEN native_id IS NOT NULL THEN clock_timestamp()+INTERVAL '5 minutes' ELSE next_poll_at END WHERE id=$1 AND state IN ('submitting','pending')`
+		} else {
+			query = `UPDATE cc_video_jobs SET state=$2 WHERE id=$1 AND (state='pending' OR (state='submitting' AND $2='failed') OR (state='review' AND native_id IS NOT NULL AND review_reason IN ('','receipt_unconfirmed') AND created_at > NOW()-INTERVAL '24 hours'))`
+		}
 	}
 	if r.table == goodPutVideoTable {
 		// Preserve a review incident for Ops even if reconciliation wins the race
@@ -485,7 +493,11 @@ func (r videoJobLedger) checkStudioReservation(ctx context.Context, tx *sql.Tx, 
 		return service.ErrGoodPutVideoGroup
 	}
 	var pending bool
-	where := ` WHERE user_id=$1 AND group_id=$2 AND api_key_id=0 AND state IN ('submitting','pending','review')`
+	// Active submitting/pending jobs always hold the single Studio lane slot.
+	// Quarantined review rows hold the slot only during a short 5-minute anti-replay
+	// grace window; their funds remain isolated in frozen_balance without permanently
+	// locking the user out of the channel.
+	where := ` WHERE user_id=$1 AND group_id=$2 AND api_key_id=0 AND (state IN ('submitting','pending') OR (state='review' AND created_at > NOW() - INTERVAL '5 minutes'))`
 	query := `SELECT 1 FROM ` + string(r.table) + where
 	if r.table == goodPutVideoTable {
 		query += ` UNION ALL SELECT 1 FROM workbuddy_video_jobs` + where

@@ -125,6 +125,9 @@ Subcommands:
   patch <canvas_id> --file JSON        Apply director patch
   bind <canvas_id> [flags]             Bind a generated job attempt to a canvas node
   delete <canvas_id> --revision N      Delete a canvas
+  audio-upload --file FILE [flags]     Upload a local WAV/MP3 audio asset for clip voiceover or BGM
+  audio-list [--board-id ID]           List uploaded/generated canvas audio assets
+  audio-delete <asset_id>              Delete a canvas audio asset
   export <canvas_id> [flags]           Create (and optionally wait/download) a rendered MP4 export
   exports <canvas_id>                  List exports for a canvas
   export-get <canvas_id> <export_id>   Get export job status
@@ -133,6 +136,7 @@ Subcommands:
 Examples:
   sub2 canvas list --json
   sub2 canvas create --title "Product Promo" --json
+  sub2 canvas audio-upload --file ./voice_shot1.wav --board-id <canvas_id> --kind tts --json
   sub2 canvas export <canvas_id> --bgm-asset-id <asset_id> --wait --out ./final.mp4 --json
 `
 	imageHelpText = `Usage:
@@ -169,8 +173,9 @@ Flags highlight (run 'sub2 video quote --help' or 'sub2 video generate --help' f
   [--first-frame IMAGE [--last-frame IMAGE]] [--ref-image IMAGE] [--ref-audio AUDIO] [--ref-video VIDEO]
 
 Examples:
-  sub2 video quote --model minimax/hailuo-02-fast --prompt "ocean waves at sunrise" --seconds 6 --json
-  sub2 video generate --model seedance-2.5 --prompt "orbit camera" --seconds 5 --audio=false --wait --out ./clip.mp4 --json
+  sub2 video quote --model minimax/h3 --prompt "ocean waves at sunrise" --seconds 5 --json
+  sub2 video generate --model wan/wan3.0-video --prompt "orbit camera" --seconds 5 --size 1280x720 --audio=false --wait --out ./clip.mp4 --json
+  sub2 video generate --model seedance-2.5 --prompt "orbit camera" --seconds 5 --size 1280x720 --wait --out ./clip.mp4 --json
 `
 	bgmHelpText = `Usage:
   sub2 bgm <subcommand> [args...]
@@ -193,12 +198,12 @@ Examples:
 Subcommands:
   voices                                List built-in system voices and your custom cloned voices
   quote [flags]                         Get a zero-charge TTS quote (--model, --voice, --text required)
-  generate [flags]                      Synthesize speech audio to --out FILE
+  generate [flags]                      Synthesize speech audio to --out FILE (optional --board-id saves canvas asset)
 
 Examples:
   sub2 tts voices --json
   sub2 tts quote --model qwen-audio-3.1-tts-plus --voice Cherry --text "欢迎来到未来之城" --json
-  sub2 tts generate --model qwen-audio-3.1-tts-plus --voice Cherry --text "欢迎来到未来之城" --out ./narration.mp3 --json
+  sub2 tts generate --model qwen-audio-3.1-tts-plus --voice Cherry --text "欢迎来到未来之城" --out ./narration.wav --board-id <canvas_id> --json
 `
 	voiceHelpText = `Usage:
   sub2 voice <subcommand> [args...]

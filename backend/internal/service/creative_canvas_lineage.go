@@ -136,7 +136,7 @@ func (g CanvasLineage) RequiredGraphVersionForDraft(id string) int {
 
 func CheckCanvasGraphVersion(version, required int) error {
 	if version < 0 || version > CanvasAudioVersion {
-		return ErrCanvasInvalid
+		return canvasInvalidf("graph_version %d 超出支持范围 (0–%d)", version, CanvasAudioVersion)
 	}
 	if required >= CanvasContinuationVersion && version < required {
 		return ErrCanvasConflict
@@ -153,50 +153,56 @@ func (d CanvasDocument) Lineage() (CanvasLineage, error) {
 		roleRequired: make(map[string]bool),
 	}
 	if len(d.Nodes) > CanvasMaxNodes || len(d.Edges) > CanvasMaxEdges {
-		return g, ErrCanvasInvalid
+		return g, canvasInvalidf("节点或连线数量超出上限")
 	}
 	nodes := make(map[string]CanvasNode, len(d.Nodes))
 	for _, n := range d.Nodes {
 		nodes[n.ID] = n
 	}
 	seen := make(map[[2]string]bool, len(d.Edges))
-	for _, e := range d.Edges {
+	for idx, e := range d.Edges {
 		key := [2]string{e.Source, e.Target}
 		src, okS := nodes[e.Source]
 		dst, okT := nodes[e.Target]
-		if !okS || !okT || e.Source == e.Target || seen[key] {
-			return g, ErrCanvasInvalid
+		if !okS || !okT {
+			return g, canvasInvalidf("edges[%d] 引用了不存在的节点 (source=%q, target=%q)", idx, e.Source, e.Target)
+		}
+		if e.Source == e.Target {
+			return g, canvasInvalidf("edges[%d] 不允许自环连接 (%s)", idx, e.Source)
+		}
+		if seen[key] {
+			return g, canvasInvalidf("edges[%d] 存在重复连线 (%s -> %s)", idx, e.Source, e.Target)
 		}
 		seen[key] = true
 		if src.Kind == "note" && (dst.Kind == "image" || dst.Kind == "video-draft") && e.TakeID == "" && e.Role == "" {
 			continue
 		}
 		if dst.Kind != "video-draft" || (src.Kind != "image" && src.Kind != "video" && src.Kind != "video-draft") {
-			return g, ErrCanvasInvalid
+			return g, canvasInvalidf("edges[%d] 连线类型非法（仅允许 image/video/video-draft 指向 video-draft，当前 %s -> %s）", idx, src.Kind, dst.Kind)
 		}
 		if e.TakeID != "" && (src.Kind != "video-draft" || !CanvasID(e.TakeID)) {
-			return g, ErrCanvasInvalid
+			return g, canvasInvalidf("edges[%d].take_id 仅允许在 source 为 video-draft 时使用且须为合法 UUID", idx)
 		}
 		incoming := g.Incoming[e.Target]
 		if len(incoming) > 0 && (incoming[0].Role == CanvasEdgeRoleReference) != (e.Role == CanvasEdgeRoleReference) {
-			return g, ErrCanvasInvalid
+			return g, canvasInvalidf("edges[%d] 目标节点 %s 不可混用 reference 与首尾帧连线", idx, e.Target)
 		}
 		switch e.Role {
 		case "", CanvasEdgeRoleFirstFrame:
 			if _, exists := g.Parent[e.Target]; exists {
-				return g, ErrCanvasInvalid
+				return g, canvasInvalidf("edges[%d] 目标节点 %s 已有主输入/首帧连线", idx, e.Target)
 			}
 			g.Parent[e.Target] = e
 		case CanvasEdgeRoleLastFrame:
 			if slices.ContainsFunc(incoming, func(e CanvasEdge) bool { return e.Role == CanvasEdgeRoleLastFrame }) {
-				return g, ErrCanvasInvalid
+				return g, canvasInvalidf("edges[%d] 目标节点 %s 已有尾帧连线", idx, e.Target)
 			}
 		case CanvasEdgeRoleReference:
 			if len(incoming) >= CanvasMaxReferences {
-				return g, ErrCanvasInvalid
+				return g, canvasInvalidf("edges[%d] 目标节点 %s 参考连线超过上限 %d", idx, e.Target, CanvasMaxReferences)
 			}
 		default:
-			return g, ErrCanvasInvalid
+			return g, canvasInvalidf("edges[%d].role %q 不受支持（支持 first_frame/last_frame/reference）", idx, e.Role)
 		}
 		g.Incoming[e.Target] = append(incoming, e)
 		if src.Kind != "image" || e.Role != "" {
@@ -217,7 +223,7 @@ func (d CanvasDocument) Lineage() (CanvasLineage, error) {
 			return nil
 		}
 		if visiting[id] {
-			return ErrCanvasInvalid
+			return canvasInvalidf("画布连线存在循环依赖（节点 %s）", id)
 		}
 		visiting[id] = true
 		n := nodes[id]

@@ -259,42 +259,85 @@ func (d CanvasDocument) Validate() error {
 	return err
 }
 
+func canvasInvalidf(format string, args ...any) error {
+	return fmt.Errorf("%w: "+format, append([]any{ErrCanvasInvalid}, args...)...)
+}
+
 func (d CanvasDocument) ValidatedLineage() (CanvasLineage, error) {
-	if d.Nodes == nil || d.Edges == nil || len(d.Nodes) > CanvasMaxNodes || len(d.Edges) > CanvasMaxEdges || !canvasCoord(d.Viewport.X) || !canvasCoord(d.Viewport.Y) || !canvasCoord(d.Viewport.Zoom) || d.Viewport.Zoom < 0.05 || d.Viewport.Zoom > 8 {
-		return CanvasLineage{}, ErrCanvasInvalid
+	if d.Nodes == nil {
+		return CanvasLineage{}, canvasInvalidf("document.nodes 不可为 null")
+	}
+	if d.Edges == nil {
+		return CanvasLineage{}, canvasInvalidf("document.edges 不可为 null")
+	}
+	if len(d.Nodes) > CanvasMaxNodes {
+		return CanvasLineage{}, canvasInvalidf("document.nodes 数量 %d 超过上限 %d", len(d.Nodes), CanvasMaxNodes)
+	}
+	if len(d.Edges) > CanvasMaxEdges {
+		return CanvasLineage{}, canvasInvalidf("document.edges 数量 %d 超过上限 %d", len(d.Edges), CanvasMaxEdges)
+	}
+	if !canvasCoord(d.Viewport.X) || !canvasCoord(d.Viewport.Y) {
+		return CanvasLineage{}, canvasInvalidf("document.viewport 坐标超出允许范围")
+	}
+	if !canvasCoord(d.Viewport.Zoom) || d.Viewport.Zoom < 0.05 || d.Viewport.Zoom > 8 {
+		return CanvasLineage{}, canvasInvalidf("document.viewport.zoom 须在 0.05–8 之间（当前为 %v）", d.Viewport.Zoom)
 	}
 	kinds := make(map[string]string, len(d.Nodes))
-	for _, n := range d.Nodes {
-		if !CanvasID(n.ID) || kinds[n.ID] != "" || !canvasCoord(n.X) || !canvasCoord(n.Y) || !canvasText(n.Title, 120) || !canvasText(n.Prompt, 4000) || !canvasText(n.Narration, CanvasMaxNarrationRunes) || !n.validStyle() {
-			return CanvasLineage{}, ErrCanvasInvalid
+	for idx, n := range d.Nodes {
+		if !CanvasID(n.ID) {
+			return CanvasLineage{}, canvasInvalidf("nodes[%d].id %q 必须为合法 UUID", idx, n.ID)
+		}
+		if kinds[n.ID] != "" {
+			return CanvasLineage{}, canvasInvalidf("nodes[%d].id %q 重复", idx, n.ID)
+		}
+		if !canvasCoord(n.X) || !canvasCoord(n.Y) {
+			return CanvasLineage{}, canvasInvalidf("nodes[%d] (%s) 坐标 x/y 超出允许范围", idx, n.ID)
+		}
+		if !canvasText(n.Title, 120) {
+			return CanvasLineage{}, canvasInvalidf("nodes[%d].title 超过 120 字符或含非法控制字符", idx)
+		}
+		if !canvasText(n.Prompt, 4000) {
+			return CanvasLineage{}, canvasInvalidf("nodes[%d].prompt 超过 4000 字符或含非法控制字符", idx)
+		}
+		if !canvasText(n.Narration, CanvasMaxNarrationRunes) {
+			return CanvasLineage{}, canvasInvalidf("nodes[%d].narration 超过 %d 字符或含非法控制字符", idx, CanvasMaxNarrationRunes)
+		}
+		if !n.validStyle() {
+			return CanvasLineage{}, canvasInvalidf("nodes[%d] (%s, kind=%s) 尺寸或颜色样式字段无效（width/height/color 仅支持 note/group 节点）", idx, n.ID, n.Kind)
 		}
 		if (n.Narration != "" || n.VoiceoverAudioID != "") && n.Kind != "video-draft" && n.Kind != "video" {
-			return CanvasLineage{}, ErrCanvasInvalid
+			return CanvasLineage{}, canvasInvalidf("nodes[%d] (kind=%s) 不支持 narration 或 voiceover_audio_id（仅 video/video-draft 支持）", idx, n.Kind)
 		}
 		if n.VoiceoverAudioID != "" && !CanvasID(n.VoiceoverAudioID) {
-			return CanvasLineage{}, ErrCanvasInvalid
+			return CanvasLineage{}, canvasInvalidf("nodes[%d].voiceover_audio_id %q 必须为合法 UUID", idx, n.VoiceoverAudioID)
 		}
 		kinds[n.ID] = n.Kind
-		if (n.Kind == "image") != (n.Image != nil) || (n.Kind == "video") != (n.VideoID != "") || (n.PinnedID != "" && (n.Kind != "video-draft" || !CanvasID(n.PinnedID))) {
-			return CanvasLineage{}, ErrCanvasInvalid
+		if (n.Kind == "image") != (n.Image != nil) {
+			return CanvasLineage{}, canvasInvalidf("nodes[%d] (kind=%s) image 字段与节点类型不匹配", idx, n.Kind)
+		}
+		if (n.Kind == "video") != (n.VideoID != "") {
+			return CanvasLineage{}, canvasInvalidf("nodes[%d] (kind=%s) video_id 字段与节点类型不匹配", idx, n.Kind)
+		}
+		if n.PinnedID != "" && (n.Kind != "video-draft" || !CanvasID(n.PinnedID)) {
+			return CanvasLineage{}, canvasInvalidf("nodes[%d].pinned_id 仅支持 video-draft 节点且必须为合法 UUID", idx)
 		}
 		switch n.Kind {
 		case "image":
 			i := n.Image
 			if i.Route < 0 || i.Route > 1<<53-1 || i.Index < 0 || i.Index > 4095 || !canvasSegment.MatchString(i.Batch) || !canvasSegment.MatchString(i.Item) {
-				return CanvasLineage{}, ErrCanvasInvalid
+				return CanvasLineage{}, canvasInvalidf("nodes[%d].image 引用字段（batchId/itemId/route/index）无效", idx)
 			}
 		case "video":
 			if !CanvasID(n.VideoID) {
-				return CanvasLineage{}, ErrCanvasInvalid
+				return CanvasLineage{}, canvasInvalidf("nodes[%d].video_id %q 必须为合法 UUID", idx, n.VideoID)
 			}
 		case "video-draft", "note":
 		case CanvasNodeKindGroup:
 			if n.Prompt != "" {
-				return CanvasLineage{}, ErrCanvasInvalid
+				return CanvasLineage{}, canvasInvalidf("nodes[%d] (kind=group) 不允许设置 prompt", idx)
 			}
 		default:
-			return CanvasLineage{}, ErrCanvasInvalid
+			return CanvasLineage{}, canvasInvalidf("nodes[%d].kind %q 不受支持（仅支持 image/video/video-draft/note/group）", idx, n.Kind)
 		}
 	}
 	if d.Assembly != nil {

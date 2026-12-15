@@ -45,9 +45,14 @@ func verifyCCReservation(ctx context.Context, tx *sql.Tx, j service.DurableVideo
 func (r videoJobLedger) claimCC(ctx context.Context) (*service.DurableVideoJob, error) {
 	// A lease is longer than the bounded GET. Overdue submitting rows have no
 	// receipt: the worker quarantines them and can never issue a generation POST.
-	return r.scanJob(r.db.QueryRowContext(ctx, `UPDATE cc_video_jobs SET next_poll_at=clock_timestamp()+INTERVAL '25 seconds'
+	// Review rows with a confirmed upstream native_id are re-checked periodically
+	// within 24h so transient status/archive failures can settle automatically.
+	return r.scanJob(r.db.QueryRowContext(ctx, `UPDATE cc_video_jobs
+ SET next_poll_at=clock_timestamp()+CASE WHEN state='review' THEN INTERVAL '5 minutes' ELSE INTERVAL '25 seconds' END
  WHERE id=(SELECT id FROM cc_video_jobs WHERE next_poll_at<=clock_timestamp() AND
- (state IN ('pending','submitting') OR (state='completed' AND archived_at IS NULL AND created_at>NOW()-INTERVAL '10 hours'))
+ (state IN ('pending','submitting')
+  OR (state='review' AND native_id IS NOT NULL AND review_reason IN ('','receipt_unconfirmed') AND created_at>NOW()-INTERVAL '24 hours')
+  OR (state='completed' AND archived_at IS NULL AND created_at>NOW()-INTERVAL '10 hours'))
  ORDER BY next_poll_at,id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING `+r.jobColumns()))
 }
 func (r videoJobLedger) SaveCCDelivery(ctx context.Context, id, kind string, data []byte) error {

@@ -56,14 +56,22 @@ type CanvasStoryboardCompilation struct {
 
 func (q CanvasStoryboardApplyRequest) validate() error {
 	if q.Revision < 1 {
-		return ErrCanvasInvalid
+		return canvasInvalidf("storyboard.revision 必须为 >= 1 的正整数")
 	}
 	if err := CheckCanvasGraphVersion(q.GraphVersion, CanvasExtensionVersion); err != nil {
 		return err
 	}
-	if !canvasStoryboardTitle(q.Title) || !(CanvasNode{Kind: CanvasNodeKindGroup, Color: q.GroupColor}).validStyle() ||
-		len(q.Anchors) > CanvasStoryboardMaxAnchors || len(q.Shots) < CanvasStoryboardMinShots || len(q.Shots) > CanvasStoryboardMaxShots {
-		return ErrCanvasInvalid
+	if !canvasStoryboardTitle(q.Title) {
+		return canvasInvalidf("storyboard.title 不能为空且须为合法文本")
+	}
+	if !(CanvasNode{Kind: CanvasNodeKindGroup, Color: q.GroupColor}).validStyle() {
+		return canvasInvalidf("storyboard.group_color %q 不受支持", q.GroupColor)
+	}
+	if len(q.Anchors) > CanvasStoryboardMaxAnchors {
+		return canvasInvalidf("storyboard.anchors 数量 %d 超过上限 %d", len(q.Anchors), CanvasStoryboardMaxAnchors)
+	}
+	if len(q.Shots) < CanvasStoryboardMinShots || len(q.Shots) > CanvasStoryboardMaxShots {
+		return canvasInvalidf("storyboard.shots 数量须在 %d–%d 之间（当前 %d）", CanvasStoryboardMinShots, CanvasStoryboardMaxShots, len(q.Shots))
 	}
 	keys := make(map[string]bool, len(q.Anchors))
 	for _, a := range q.Anchors {
