@@ -220,7 +220,12 @@ func Execute(ctx context.Context, workDir string, plan RenderPlan, opts ExecuteO
 			if tMS <= 0 {
 				tMS = 400
 			}
-			transSec = math.Min(float64(tMS)/1000.0, math.Min(durSec*0.4, resolvedClips[i-1].durSec*0.4))
+			candidate := math.Min(float64(tMS)/1000.0, math.Min(durSec*0.4, resolvedClips[i-1].durSec*0.4))
+			// Match the xfade threshold strictly so audio/subtitle/climax timelines never drift
+			// when a tiny transition falls back to straight concat.
+			if candidate > 0.05 {
+				transSec = candidate
+			}
 		}
 		timelineStart := totalTimelineSec
 		if i > 0 {
@@ -279,6 +284,7 @@ func Execute(ctx context.Context, workDir string, plan RenderPlan, opts ExecuteO
 	bgmInputIdx := -1
 	bgmOffsetMS := 0
 	bgmLoopPeriod := 0.0
+	bgmEffectiveSec := fullDurationSec
 	if plan.BGM != nil && strings.TrimSpace(plan.BGM.AudioFile) != "" {
 		rel, err := SafeRelFile(plan.BGM.AudioFile)
 		if err != nil {
@@ -286,20 +292,29 @@ func Execute(ctx context.Context, workDir string, plan RenderPlan, opts ExecuteO
 		}
 		bgmOffsetMS = plan.BGM.StartOffsetMS
 		bgmPath := filepath.Join(workDir, rel)
+		bgmInfo, bgmProbeErr := ProbeMediaFile(runCtx, ffprobeBin, bgmPath)
+		if bgmProbeErr != nil || !bgmInfo.HasAudio || bgmInfo.DurationMS <= 0 {
+			return RenderResult{}, fmt.Errorf("%w: BGM audio stream or duration is unavailable", ErrInvalidPlan)
+		}
 		if plan.BGM.Alignment != nil {
 			a := plan.BGM.Alignment
 			if a.ClimaxShotIndex < 0 || a.ClimaxShotIndex >= len(resolvedClips) || a.AudioClimaxMS < 0 {
 				return RenderResult{}, fmt.Errorf("%w: BGM alignment is invalid", ErrInvalidPlan)
 			}
-			info, e := ProbeMediaFile(runCtx, ffprobeBin, bgmPath)
-			if e != nil || !info.HasAudio || a.AudioClimaxMS >= info.DurationMS {
+			if a.AudioClimaxMS >= bgmInfo.DurationMS {
 				return RenderResult{}, fmt.Errorf("%w: BGM duration or climax is unavailable", ErrInvalidPlan)
 			}
 			totalMS := int(math.Round(fullDurationSec * 1000))
-			bgmOffsetMS = ComputeBGMClimaxStartOffsetMS(info.DurationMS, a.AudioClimaxMS, totalMS, int(math.Round(resolvedClips[a.ClimaxShotIndex].timelineStart*1000)))
+			shotStartMS := int(math.Round(resolvedClips[a.ClimaxShotIndex].timelineStart * 1000))
 			const breathSearchMS = 650
-			bgmOffsetMS = SnapBGMStartToBreathDipMS(a.EnergyCurve, info.DurationMS, bgmOffsetMS, breathSearchMS,
-				min(breathSearchMS, max(0, info.DurationMS-totalMS-bgmOffsetMS)))
+			if plan.BGM.Loop {
+				bgmOffsetMS = ComputeBGMClimaxStartOffsetLoopMS(bgmInfo.DurationMS, a.AudioClimaxMS, shotStartMS)
+				bgmOffsetMS = SnapBGMStartToBreathDipMS(a.EnergyCurve, bgmInfo.DurationMS, bgmOffsetMS, breathSearchMS, breathSearchMS)
+			} else {
+				bgmOffsetMS = ComputeBGMClimaxStartOffsetMS(bgmInfo.DurationMS, a.AudioClimaxMS, totalMS, shotStartMS)
+				bgmOffsetMS = SnapBGMStartToBreathDipMS(a.EnergyCurve, bgmInfo.DurationMS, bgmOffsetMS, breathSearchMS,
+					min(breathSearchMS, max(0, bgmInfo.DurationMS-totalMS-bgmOffsetMS)))
+			}
 		}
 		if bgmOffsetMS < 0 || bgmOffsetMS > 600000 {
 			return RenderResult{}, fmt.Errorf("invalid BGM start offset")
@@ -308,10 +323,16 @@ func Execute(ctx context.Context, workDir string, plan RenderPlan, opts ExecuteO
 		if plan.BGM.Loop {
 			extra = []string{"-stream_loop", "-1"}
 			if bgmOffsetMS > 0 {
-				if info, e := ProbeMediaFile(runCtx, ffprobeBin, bgmPath); e == nil && info.DurationMS > 0 {
-					bgmOffsetMS %= info.DurationMS
-					bgmLoopPeriod = float64(info.DurationMS) / 1000
-				}
+				bgmOffsetMS %= bgmInfo.DurationMS
+				bgmLoopPeriod = float64(bgmInfo.DurationMS) / 1000
+			}
+		} else {
+			if bgmOffsetMS >= bgmInfo.DurationMS {
+				return RenderResult{}, fmt.Errorf("%w: BGM start_offset_ms (%d) exceeds audio duration (%d)", ErrInvalidPlan, bgmOffsetMS, bgmInfo.DurationMS)
+			}
+			availSec := float64(bgmInfo.DurationMS-bgmOffsetMS) / 1000.0
+			if availSec < bgmEffectiveSec {
+				bgmEffectiveSec = availSec
 			}
 		}
 		bgmInputIdx = addInput(bgmPath, extra...)
@@ -512,9 +533,13 @@ func Execute(ctx context.Context, workDir string, plan RenderPlan, opts ExecuteO
 		}
 		delayMS := int(math.Round(rc.timelineStart * 1000))
 		label := fmt.Sprintf("vo%d", i)
+		// Trim per-shot voiceover to the shot's own duration (with a gentle 30ms tail fade)
+		// so an overly long clip never bleeds into the next shot's narration.
+		voTrim := rc.durSec
+		voFade := math.Min(0.03, voTrim*0.1)
 		fg = append(fg, fmt.Sprintf(
-			"[%d:a]aresample=48000,aformat=channel_layouts=stereo,volume=%.3f,adelay=%d|%d,apad=whole_dur=%.3f,atrim=0:%.3f,asetpts=PTS-STARTPTS[%s]",
-			rc.voInputIdx, voVol, delayMS, delayMS, fullDurationSec, fullDurationSec, label,
+			"[%d:a]aresample=48000,aformat=channel_layouts=stereo,atrim=0:%.3f,asetpts=PTS-STARTPTS,afade=t=out:st=%.3f:d=%.3f,volume=%.3f,adelay=%d|%d,apad=whole_dur=%.3f,atrim=0:%.3f,asetpts=PTS-STARTPTS[%s]",
+			rc.voInputIdx, voTrim, math.Max(0, voTrim-voFade), voFade, voVol, delayMS, delayMS, fullDurationSec, fullDurationSec, label,
 		))
 		voLabels = append(voLabels, "["+label+"]")
 	}
@@ -541,16 +566,20 @@ func Execute(ctx context.Context, workDir string, plan RenderPlan, opts ExecuteO
 		}
 		fadeInSec := float64(max(0, plan.BGM.FadeInMS)) / 1000.0
 		fadeOutSec := float64(max(0, plan.BGM.FadeOutMS)) / 1000.0
-		bgmChain := buildBGMInputFilter(bgmInputIdx, bgmOffsetMS, fullDurationSec, bgmVol)
+		bgmChain := buildBGMInputFilter(bgmInputIdx, bgmOffsetMS, bgmEffectiveSec, bgmVol)
 		if bgmLoopPeriod > 0 && float64(bgmOffsetMS)/1000+fullDurationSec > bgmLoopPeriod {
 			bgmChain += bgmSeamEnvelope(bgmOffsetMS, bgmLoopPeriod)
 		}
 		if fadeInSec > 0 {
-			bgmChain += fmt.Sprintf(",afade=t=in:st=0:d=%.3f:curve=qsin", math.Min(fadeInSec, fullDurationSec*0.4))
+			bgmChain += fmt.Sprintf(",afade=t=in:st=0:d=%.3f:curve=qsin", math.Min(fadeInSec, bgmEffectiveSec*0.4))
 		}
 		if fadeOutSec > 0 {
-			fadeStart := math.Max(0, fullDurationSec-math.Min(fadeOutSec, fullDurationSec*0.5))
-			bgmChain += fmt.Sprintf(",afade=t=out:st=%.3f:d=%.3f:curve=qsin", fadeStart, math.Min(fadeOutSec, fullDurationSec*0.5))
+			actualFadeOut := math.Min(fadeOutSec, bgmEffectiveSec*0.5)
+			fadeStart := math.Max(0, bgmEffectiveSec-actualFadeOut)
+			bgmChain += fmt.Sprintf(",afade=t=out:st=%.3f:d=%.3f:curve=qsin", fadeStart, actualFadeOut)
+		}
+		if bgmEffectiveSec < fullDurationSec {
+			bgmChain += fmt.Sprintf(",apad=whole_dur=%.3f,atrim=0:%.3f,asetpts=PTS-STARTPTS", fullDurationSec, fullDurationSec)
 		}
 		if hasVO && plan.BGM.Ducking {
 			fg = append(fg, bgmChain+"[a_bgm_pre]")

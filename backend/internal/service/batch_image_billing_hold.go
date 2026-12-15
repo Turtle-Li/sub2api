@@ -11,10 +11,13 @@ import (
 )
 
 const (
-	batchImageHoldRequestPrefix    = "batch_image_hold:"
-	batchImageCaptureRequestPrefix = "batch_image_capture:"
-	batchImageReleaseRequestPrefix = "batch_image_release:"
+	batchImageHoldRequestPrefix      = "batch_image_hold:"
+	batchImageCaptureRequestPrefix   = "batch_image_capture:"
+	batchImageReleaseRequestPrefix   = "batch_image_release:"
+	batchImageHoldFinalRequestPrefix = "batch_image_hold_final:"
 )
+
+var ErrBatchImageHoldAlreadyFinalized = errors.New("batch image balance hold already finalized")
 
 func BatchImageHoldRequestID(batchID string) string {
 	return batchImageHoldRequestPrefix + strings.TrimSpace(batchID)
@@ -26,6 +29,10 @@ func BatchImageCaptureRequestID(batchID string) string {
 
 func BatchImageReleaseRequestID(batchID string) string {
 	return batchImageReleaseRequestPrefix + strings.TrimSpace(batchID)
+}
+
+func BatchImageHoldFinalRequestID(batchID string) string {
+	return batchImageHoldFinalRequestPrefix + strings.TrimSpace(batchID)
 }
 
 func validBatchImageBillingIdentity(job *BatchImageJob) bool {

@@ -129,9 +129,11 @@ func (s *memExportStore) ListForBoard(_ context.Context, userID int64, boardID s
 func (s *memExportStore) UpdateProgress(_ context.Context, userID int64, exportID, status string, progressPct int, errMsg string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if j, ok := s.jobs[exportID]; ok && j.UserID == userID {
+	if j, ok := s.jobs[exportID]; ok && j.UserID == userID && (j.Status == CanvasExportStatusQueued || j.Status == CanvasExportStatusRunning) {
 		j.Status = status
-		j.ProgressPct = progressPct
+		if progressPct >= 0 {
+			j.ProgressPct = progressPct
+		}
 		j.ErrorMessage = errMsg
 		j.UpdatedAt = time.Now().UTC()
 	}
@@ -141,16 +143,18 @@ func (s *memExportStore) UpdateProgress(_ context.Context, userID int64, exportI
 func (s *memExportStore) Complete(_ context.Context, userID int64, exportID, outputKey string, durationMS int, byteSize int64, completedAt, expiresAt time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if j, ok := s.jobs[exportID]; ok && j.UserID == userID {
-		j.Status = CanvasExportStatusCompleted
-		j.ProgressPct = 100
-		j.OutputStorageKey = outputKey
-		j.DurationMS = durationMS
-		j.ByteSize = byteSize
-		j.CompletedAt = &completedAt
-		j.ExpiresAt = &expiresAt
-		j.UpdatedAt = completedAt
+	j, ok := s.jobs[exportID]
+	if !ok || j.UserID != userID || (j.Status != CanvasExportStatusQueued && j.Status != CanvasExportStatusRunning) {
+		return ErrCanvasExportNotFound
 	}
+	j.Status = CanvasExportStatusCompleted
+	j.ProgressPct = 100
+	j.OutputStorageKey = outputKey
+	j.DurationMS = durationMS
+	j.ByteSize = byteSize
+	j.CompletedAt = &completedAt
+	j.ExpiresAt = &expiresAt
+	j.UpdatedAt = completedAt
 	return nil
 }
 

@@ -155,6 +155,8 @@ func (r *usageBillingRepository) ReleaseBatchImageBalance(ctx context.Context, c
 	return r.applyBatchImageBalanceHold(ctx, cmd, releaseUsageBillingBatchImageBalance)
 }
 
+var errBatchImageReleaseNoop = errors.New("batch image release noop: hold not reserved")
+
 func (r *usageBillingRepository) applyBatchImageBalanceHold(
 	ctx context.Context,
 	cmd *service.BatchImageBalanceHoldCommand,
@@ -197,6 +199,11 @@ func (r *usageBillingRepository) applyBatchImageBalanceHold(
 	}
 
 	result, err := apply(ctx, tx, cmd)
+	if errors.Is(err, errBatchImageReleaseNoop) {
+		// Roll back so an early Release before Reserve commits never persists a
+		// dedup tombstone that would block a subsequent real refund.
+		return &service.BatchImageBalanceHoldResult{Applied: false}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -313,9 +320,77 @@ func readUsageBonusReceipt(ctx context.Context, tx *sql.Tx, cmd *service.UsageBi
 	return err
 }
 
+func claimBatchImageHoldFinal(ctx context.Context, tx *sql.Tx, batchID string, apiKeyID int64, outcome string) error {
+	if strings.TrimSpace(batchID) == "" {
+		return nil
+	}
+	finalReqID := service.BatchImageHoldFinalRequestID(batchID)
+	var id int64
+	err := tx.QueryRowContext(ctx, `
+		INSERT INTO usage_billing_dedup (request_id, api_key_id, request_fingerprint)
+		VALUES ($1, $2, $3)
+		ON CONFLICT (request_id, api_key_id) DO NOTHING
+		RETURNING id
+	`, finalReqID, apiKeyID, outcome).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return service.ErrBatchImageHoldAlreadyFinalized
+	}
+	if err != nil {
+		return err
+	}
+	var archived string
+	err = tx.QueryRowContext(ctx, `
+		SELECT request_fingerprint
+		FROM usage_billing_dedup_archive
+		WHERE request_id = $1 AND api_key_id = $2
+	`, finalReqID, apiKeyID).Scan(&archived)
+	if err == nil {
+		return service.ErrBatchImageHoldAlreadyFinalized
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	// Cross-version guard: legacy captures/releases created before batch_image_hold_final
+	// existed only wrote batch_image_capture:<id> or batch_image_release:<id>. Reject if
+	// the opposite terminal operation was already persisted in main or archive dedup.
+	var oppositeReqID string
+	switch outcome {
+	case "released":
+		oppositeReqID = service.BatchImageCaptureRequestID(batchID)
+	case "captured":
+		oppositeReqID = service.BatchImageReleaseRequestID(batchID)
+	}
+	if oppositeReqID != "" {
+		exists, oppErr := batchImageHoldClaimExists(ctx, tx, oppositeReqID, apiKeyID)
+		if oppErr != nil {
+			return oppErr
+		}
+		if exists {
+			return service.ErrBatchImageHoldAlreadyFinalized
+		}
+	}
+	return nil
+}
+
 func reserveUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *service.BatchImageBalanceHoldCommand) (*service.BatchImageBalanceHoldResult, error) {
 	if err := rejectTeamPrincipalTx(ctx, tx, cmd.UserID); err != nil {
 		return nil, err
+	}
+	// Serialize Reserve against concurrent Cancel on the durable job row (lock order: batch_image_jobs -> users).
+	if strings.TrimSpace(cmd.BatchID) != "" {
+		var jobStatus string
+		statusErr := tx.QueryRowContext(ctx, `
+			SELECT status
+			FROM batch_image_jobs
+			WHERE batch_id = $1 AND user_id = $2
+			FOR UPDATE
+		`, cmd.BatchID, cmd.UserID).Scan(&jobStatus)
+		if statusErr == nil && jobStatus != string(service.BatchImageJobStatusCreated) {
+			return nil, service.ErrBatchImageInvalidTransition
+		}
+		if statusErr != nil && !errors.Is(statusErr, sql.ErrNoRows) {
+			return nil, statusErr
+		}
 	}
 	if decision, ok := service.BundleDecisionFromContext(ctx); ok {
 		var owned bool
@@ -393,6 +468,9 @@ func captureBatchImageWallet(ctx context.Context, tx *sql.Tx, cmd *service.Batch
 	if cmd.ActualAmount-cmd.HoldAmount > 0.00000001 {
 		return nil, service.ErrBatchImageSettlementCostExceedsHold
 	}
+	if err := claimBatchImageHoldFinal(ctx, tx, cmd.BatchID, cmd.APIKeyID, "captured"); err != nil {
+		return nil, err
+	}
 	reserved, used, err := finishBatchImageBonus(ctx, tx, cmd, true)
 	if err != nil {
 		return nil, err
@@ -440,7 +518,10 @@ func releaseUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *
 	}
 	if !held {
 		logger.LegacyPrintf("repository.usage_billing", "[BatchImage] release skipped, hold was never reserved: batch=%s", cmd.BatchID)
-		return &service.BatchImageBalanceHoldResult{}, nil
+		return nil, errBatchImageReleaseNoop
+	}
+	if err := claimBatchImageHoldFinal(ctx, tx, cmd.BatchID, cmd.APIKeyID, "released"); err != nil {
+		return nil, err
 	}
 	reserved, _, err := finishBatchImageBonus(ctx, tx, cmd, false)
 	if err != nil {

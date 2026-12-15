@@ -82,6 +82,9 @@ func (a *App) cmdUpdate(ctx context.Context, profile string, args []string) (any
 	if h, shown, err := parseFlagSet(fs, args, "sub2 update [--base-url URL] [--check] [--force] [--json]"); shown || err != nil {
 		return h, err
 	}
+	if fs.NArg() != 0 {
+		return nil, fmt.Errorf("unexpected positional arguments %v (check flag order so --check is not ignored)", fs.Args())
+	}
 
 	baseURL, err := a.resolvePublicBaseURL(profile, *baseFlag)
 	if err != nil {
@@ -235,6 +238,9 @@ func (a *App) cmdGuide(ctx context.Context, profile string, jsonOut bool, args [
 	outPath := fs.String("out", "", "Optional local file path to save the latest skill guide")
 	if h, shown, err := parseFlagSet(fs, args, "sub2 guide [--base-url URL] [--out FILE] [--json]"); shown || err != nil {
 		return h, err
+	}
+	if fs.NArg() != 0 {
+		return nil, fmt.Errorf("unexpected positional arguments: %v", fs.Args())
 	}
 
 	baseURL, err := a.resolvePublicBaseURL(profile, *baseFlag)

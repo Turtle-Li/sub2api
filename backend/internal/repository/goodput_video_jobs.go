@@ -162,10 +162,16 @@ func (r videoJobLedger) ReserveVideoJob(ctx context.Context, job service.Durable
 	} else if err := r.checkBearerReservation(ctx, tx, job); err != nil {
 		return err
 	}
+	pollGrace := `NOW()+INTERVAL '2 minutes'`
+	if r.table == ccVideoTable {
+		// CC submissions allow up to 120s HTTP dispatch plus pre-upload; give a 3-minute
+		// lease so the background worker does not quarantine an in-flight POST prematurely.
+		pollGrace = `NOW()+INTERVAL '3 minutes'`
+	}
 	insert := `INSERT INTO ` + string(r.table) + `
 		(id,user_id,api_key_id,group_id,account_id,model,seconds,hold_amount,reference_amount,rate_multiplier,currency,
 		account_rate,account_quota_cost,account_quota_daily,account_quota_weekly,account_request_count,resolution,next_poll_at`
-	values := `) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,NOW()+INTERVAL '2 minutes'`
+	values := `) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,` + pollGrace
 	args := []any{job.ID, job.UserID, job.APIKeyID, job.GroupID,
 		job.AccountID, job.Model, job.Seconds, job.HoldAmount, job.ReferenceAmount, job.Multiplier, job.Currency, job.AccountRate, job.AccountQuotaCost,
 		job.AccountQuotaDaily, job.AccountQuotaWeekly, job.AccountRequestCount, job.Resolution}
@@ -205,18 +211,22 @@ func (r videoJobLedger) ReserveVideoJob(ctx context.Context, job service.Durable
 // Ordinary bearer-key quota, rate and outstanding-task limits remain unchanged.
 func (r videoJobLedger) checkBearerReservation(ctx context.Context, tx *sql.Tx, job service.DurableVideoJob) error {
 	var allowance bool
-	// A confirmed completion with unverified usage is not an in-flight job.
-	// Its still-frozen quote must nevertheless count against this key's limits.
+	// Separate budget accounting from concurrency slot locking: EVERY unsettled hold
+	// (submitting, pending, or review across all video ledgers) must continue to count
+	// against the key's quota and 5h/1d/7d rate limits even after the 5-minute replay
+	// guard stops blocking new submissions.
 	meteredVideo := (r.table == goodPutVideoTable || r.table == workBuddyVideoTable) && service.IsGoodPutVideoModel(job.Model)
 	err := tx.QueryRowContext(ctx, `SELECT (quota = 0 OR quota_used + budget.amount <= quota)
 		AND (rate_limit_5h = 0 OR (CASE WHEN window_5h_start + INTERVAL '5 hours' > NOW() THEN usage_5h ELSE 0 END) + budget.amount <= rate_limit_5h)
 		AND (rate_limit_1d = 0 OR (CASE WHEN window_1d_start + INTERVAL '24 hours' > NOW() THEN usage_1d ELSE 0 END) + budget.amount <= rate_limit_1d)
 		AND (rate_limit_7d = 0 OR (CASE WHEN window_7d_start + INTERVAL '7 days' > NOW() THEN usage_7d ELSE 0 END) + budget.amount <= rate_limit_7d)
 		FROM api_keys CROSS JOIN (SELECT $4::numeric + COALESCE(SUM(hold_amount),0) AS amount FROM (
-			SELECT hold_amount FROM goodput_video_jobs WHERE $5 AND api_key_id=$1 AND state='review' AND review_reason='completed_usage_unverified'
-			UNION ALL SELECT hold_amount FROM workbuddy_video_jobs WHERE $5 AND api_key_id=$1 AND state='review' AND review_reason='completed_usage_unverified') frozen) budget
+			SELECT hold_amount FROM goodput_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')
+			UNION ALL SELECT hold_amount FROM workbuddy_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')
+			UNION ALL SELECT hold_amount FROM cc_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')
+			UNION ALL SELECT hold_amount FROM hiapi_video_jobs WHERE api_key_id=$1 AND state IN ('submitting','pending','review')) frozen) budget
 		WHERE id=$1 AND user_id=$2 AND group_id=$3 AND deleted_at IS NULL AND status='active'
-		AND (expires_at IS NULL OR expires_at > NOW()) FOR UPDATE OF api_keys`, job.APIKeyID, job.UserID, videoReservationBindingGroup(job), job.HoldAmount, meteredVideo).Scan(&allowance)
+		AND (expires_at IS NULL OR expires_at > NOW()) FOR UPDATE OF api_keys`, job.APIKeyID, job.UserID, videoReservationBindingGroup(job), job.HoldAmount).Scan(&allowance)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && !allowance) {
 		return service.ErrGoodPutVideoFunds
 	}
@@ -256,7 +266,17 @@ func (r videoJobLedger) AttachVideoReceipt(ctx context.Context, id, publicID, na
  state=CASE WHEN native_id IS NULL THEN 'pending' ELSE state END, next_poll_at=CASE WHEN native_id IS NULL THEN NOW() ELSE next_poll_at END
  WHERE id=$1 AND ((native_id IS NULL AND state IN ('submitting','review')) OR (public_id=$2 AND native_id=$3))`
 	if r.table == ccVideoTable {
-		query = `UPDATE cc_video_jobs SET native_id=$3,state='pending',next_poll_at=clock_timestamp()+INTERVAL '20 seconds' WHERE id=$1 AND public_id=$2 AND native_id IS NULL AND state='submitting'`
+		// Allow late receipt binding if the background worker prematurely quarantined the
+		// in-flight submission as submission_unconfirmed, and confirm idempotently when the
+		// exact same (public_id, native_id) was already persisted.
+		query = `UPDATE cc_video_jobs
+ SET native_id=$3,
+     state=CASE WHEN native_id IS NULL THEN 'pending' ELSE state END,
+     review_reason=CASE WHEN native_id IS NULL THEN '' ELSE review_reason END,
+     next_poll_at=CASE WHEN native_id IS NULL THEN clock_timestamp()+INTERVAL '20 seconds' ELSE next_poll_at END
+ WHERE id=$1 AND public_id=$2
+   AND ((native_id IS NULL AND (state='submitting' OR (state='review' AND review_reason='submission_unconfirmed')))
+        OR native_id=$3)`
 	}
 	if r.table == hiAPIVideoTable {
 		query += " RETURNING id"

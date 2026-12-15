@@ -164,56 +164,56 @@ func (a *CanvasAssemblySpec) Validate() error {
 		switch a.Subtitles.Style {
 		case "", "cinematic", "outline", "pill", "bold_short":
 		default:
-			return ErrCanvasInvalid
+			return canvasInvalidf("assembly.subtitles.style %q 无效（支持 cinematic/outline/pill/bold_short）", a.Subtitles.Style)
 		}
 		if len(a.Subtitles.Cues) > CanvasAssemblyMaxSubtitleCues {
-			return ErrCanvasInvalid
+			return canvasInvalidf("assembly.subtitles.cues 数量 %d 超过上限 %d", len(a.Subtitles.Cues), CanvasAssemblyMaxSubtitleCues)
 		}
-		for _, cue := range a.Subtitles.Cues {
+		for idx, cue := range a.Subtitles.Cues {
 			if cue.StartMS < 0 || cue.EndMS <= cue.StartMS || cue.EndMS > CanvasAssemblyMaxDurationMS+10_000 {
-				return ErrCanvasInvalid
+				return canvasInvalidf("assembly.subtitles.cues[%d] 时间区间 [%d, %d] 无效", idx, cue.StartMS, cue.EndMS)
 			}
 			if !canvasText(cue.Text, 240) {
-				return ErrCanvasInvalid
+				return canvasInvalidf("assembly.subtitles.cues[%d].text 超过 240 字符或含非法控制字符", idx)
 			}
 		}
 	}
 	if len(a.Overlays) > CanvasAssemblyMaxOverlays {
-		return ErrCanvasInvalid
+		return canvasInvalidf("assembly.overlays 数量 %d 超过上限 %d", len(a.Overlays), CanvasAssemblyMaxOverlays)
 	}
-	for _, ov := range a.Overlays {
+	for idx, ov := range a.Overlays {
 		if !CanvasID(ov.OverlayID) {
-			return ErrCanvasInvalid
+			return canvasInvalidf("assembly.overlays[%d].overlay_id %q 必须为合法 UUID", idx, ov.OverlayID)
 		}
 		switch ov.Position {
 		case "top-left", "top-right", "bottom-left", "bottom-right", "center":
 		default:
-			return ErrCanvasInvalid
+			return canvasInvalidf("assembly.overlays[%d].position %q 无效", idx, ov.Position)
 		}
 		if !validCanvasUnitFloat(ov.MarginPct, 0, 20) || !validCanvasUnitFloat(ov.ScalePct, 4, 50) || !validCanvasUnitFloat(ov.Opacity, 0.05, 1.0) {
-			return ErrCanvasInvalid
+			return canvasInvalidf("assembly.overlays[%d] margin_pct/scale_pct/opacity 超出范围", idx)
 		}
 		switch ov.Timing {
 		case "", "all", "intro", "outro", "custom":
 		default:
-			return ErrCanvasInvalid
+			return canvasInvalidf("assembly.overlays[%d].timing %q 无效（支持 all/intro/outro/custom）", idx, ov.Timing)
 		}
 		if ov.StartMS < 0 || ov.EndMS < 0 || ov.DurationMS < 0 || ov.DurationMS > CanvasAssemblyMaxDurationMS {
-			return ErrCanvasInvalid
+			return canvasInvalidf("assembly.overlays[%d] 时间参数超出范围", idx)
 		}
 	}
 	if a.OutroCard != nil {
 		if a.OutroCard.OverlayID != "" && !CanvasID(a.OutroCard.OverlayID) {
-			return ErrCanvasInvalid
+			return canvasInvalidf("assembly.outro_card.overlay_id %q 必须为合法 UUID", a.OutroCard.OverlayID)
 		}
 		if !canvasText(a.OutroCard.Title, 80) || !canvasText(a.OutroCard.Subtitle, 140) {
-			return ErrCanvasInvalid
+			return canvasInvalidf("assembly.outro_card.title/subtitle 超过字数限制或含非法控制字符")
 		}
 		if a.OutroCard.DurationMS < 0 || a.OutroCard.DurationMS > 5000 {
-			return ErrCanvasInvalid
+			return canvasInvalidf("assembly.outro_card.duration_ms 须在 0–5000 之间")
 		}
 		if bg := strings.TrimSpace(a.OutroCard.BgColor); bg != "" && !validHexColor(bg) {
-			return ErrCanvasInvalid
+			return canvasInvalidf("assembly.outro_card.bg_color %q 必须为 #RRGGBB 十六进制颜色", bg)
 		}
 	}
 	return nil

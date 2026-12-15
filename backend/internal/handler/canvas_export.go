@@ -286,7 +286,7 @@ func (h *CanvasExportHandler) ExportContent(c *gin.Context) {
 		canvasExportErr(c, service.ErrAudioStorageUnavailable)
 		return
 	}
-	job, rc, _, err := h.svc.OpenExportContent(c.Request.Context(), userID, strings.TrimSpace(c.Param("id")), strings.TrimSpace(c.Param("export_id")))
+	job, rc, size, err := h.svc.OpenExportContent(c.Request.Context(), userID, strings.TrimSpace(c.Param("id")), strings.TrimSpace(c.Param("export_id")))
 	if err != nil {
 		canvasExportErr(c, err)
 		return
@@ -302,10 +302,13 @@ func (h *CanvasExportHandler) ExportContent(c *gin.Context) {
 		http.ServeContent(c.Writer, c.Request, job.ID+".mp4", job.UpdatedAt, rs)
 		return
 	}
-	data, err := io.ReadAll(io.LimitReader(rc, service.CanvasExportMaxOutputSize+1))
-	if err != nil {
-		response.Error(c, http.StatusBadGateway, "读取成片视频失败")
+	if size <= 0 {
+		size = job.ByteSize
+	}
+	if size > 0 {
+		c.DataFromReader(http.StatusOK, size, "video/mp4", rc, nil)
 		return
 	}
-	http.ServeContent(c.Writer, c.Request, job.ID+".mp4", job.UpdatedAt, bytes.NewReader(data))
+	c.Status(http.StatusOK)
+	_, _ = io.Copy(c.Writer, rc)
 }

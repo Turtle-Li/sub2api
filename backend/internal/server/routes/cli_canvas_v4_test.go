@@ -266,8 +266,13 @@ func (s *cliV4MemExportStore) UpdateProgress(_ context.Context, userID int64, ex
 	if !ok || j.UserID != userID {
 		return service.ErrCanvasExportNotFound
 	}
+	if j.Status != service.CanvasExportStatusQueued && j.Status != service.CanvasExportStatusRunning {
+		return nil
+	}
 	j.Status = status
-	j.ProgressPct = pct
+	if pct >= 0 {
+		j.ProgressPct = pct
+	}
 	j.ErrorMessage = errMsg
 	return nil
 }
@@ -276,7 +281,7 @@ func (s *cliV4MemExportStore) Complete(_ context.Context, userID int64, exportID
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	j, ok := s.items[exportID]
-	if !ok || j.UserID != userID {
+	if !ok || j.UserID != userID || (j.Status != service.CanvasExportStatusQueued && j.Status != service.CanvasExportStatusRunning) {
 		return service.ErrCanvasExportNotFound
 	}
 	j.Status = service.CanvasExportStatusCompleted

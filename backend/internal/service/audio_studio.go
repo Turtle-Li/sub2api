@@ -396,6 +396,12 @@ func (s *AudioStudioService) SaveCompletedAudio(
 	if !ok {
 		return nil, ErrAudioAssetUnsupportedMedia
 	}
+	// Reject video-only MP4/WebM containers masquerading as audio assets before persisting.
+	if mimeType == "audio/mp4" || mimeType == "audio/webm" {
+		if hasAudio, probed := probeHasAudioStreamWithFFprobe(ctx, audioBytes); probed && !hasAudio {
+			return nil, ErrAudioAssetUnsupportedMedia
+		}
+	}
 
 	assetID := uuid.NewString()
 	storageKey := buildCanvasAudioStorageKey(userID, assetID, ext)
@@ -436,13 +442,20 @@ func (s *AudioStudioService) SaveCompletedAudio(
 		ExpiresAt:        &expiresAt,
 	}
 	if err := s.store.Create(ctx, asset); err != nil {
-		_ = s.blobs.Delete(context.WithoutCancel(ctx), storageKey)
-		// Handle concurrent idempotency race on billing_request_id cleanly.
+		// Check whether the DB insert actually committed (e.g. lost ACK) or collided
+		// with an existing billing_request_id BEFORE deleting the newly written blob.
 		if asset.BillingRequestID != nil {
-			if existing, lookupErr := s.store.GetByBillingRequestID(ctx, userID, *asset.BillingRequestID); lookupErr == nil && existing != nil {
+			lookupCtx, lookupCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			existing, lookupErr := s.store.GetByBillingRequestID(lookupCtx, userID, *asset.BillingRequestID)
+			lookupCancel()
+			if lookupErr == nil && existing != nil {
+				if existing.StorageKey != storageKey {
+					_ = s.blobs.Delete(context.WithoutCancel(ctx), storageKey)
+				}
 				return existing, nil
 			}
 		}
+		_ = s.blobs.Delete(context.WithoutCancel(ctx), storageKey)
 		return nil, err
 	}
 	return asset, nil
@@ -602,6 +615,9 @@ func (s *AudioStudioService) OpenAssetContent(ctx context.Context, userID int64,
 		return nil, nil, 0, "", err
 	}
 	if asset.Status != CanvasAudioStatusCompleted || strings.TrimSpace(asset.StorageKey) == "" {
+		return nil, nil, 0, "", ErrAudioAssetNotFound
+	}
+	if asset.ExpiresAt != nil && time.Now().UTC().After(*asset.ExpiresAt) {
 		return nil, nil, 0, "", ErrAudioAssetNotFound
 	}
 	rc, size, contentType, err := s.blobs.Open(ctx, asset.StorageKey)
@@ -873,6 +889,47 @@ func probeDurationWithFFprobe(ctx context.Context, data []byte) int {
 		return 0
 	}
 	return int(math.Round(secs * 1000.0))
+}
+
+// probeHasAudioStreamWithFFprobe verifies that a container payload (such as MP4/WebM)
+// actually carries at least one audio stream. Returns (hasAudio, probeExecuted).
+func probeHasAudioStreamWithFFprobe(ctx context.Context, data []byte) (bool, bool) {
+	binaryPath, err := exec.LookPath("ffprobe")
+	if err != nil {
+		return false, false
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	tmp, err := os.CreateTemp("", "sub2-audio-stream-probe-*")
+	if err != nil {
+		return false, false
+	}
+	tmpName := tmp.Name()
+	defer func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		return false, false
+	}
+	if err := tmp.Close(); err != nil {
+		return false, false
+	}
+	cmd := exec.CommandContext(probeCtx, binaryPath,
+		"-v", "error",
+		"-protocol_whitelist", "file",
+		"-select_streams", "a:0",
+		"-show_entries", "stream=codec_type",
+		"-of", "default=noprint_wrappers=1:nokey=1",
+		tmpName,
+	)
+	cmd.Env = []string{"LC_ALL=C"}
+	out, err := cmd.Output()
+	if err != nil {
+		// Corrupt or unreadable container when ffprobe is present: reject as invalid audio.
+		return false, true
+	}
+	return strings.Contains(strings.ToLower(string(out)), "audio"), true
 }
 
 // IsAudioStudioTTSModel reports whether a catalog model ID is a non-realtime speech synthesis model.

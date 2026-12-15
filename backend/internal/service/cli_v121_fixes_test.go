@@ -66,6 +66,66 @@ func TestParseCCExplicitRejection(t *testing.T) {
 			body:       `{"status":"FAILED","object":"https://cdn.example.com/a.mp4"}`,
 			wantOK:     false,
 		},
+		{
+			name:       "conflicting_task_id_with_nonstring_status_stays_unconfirmed",
+			statusCode: 429,
+			body:       `{"task_id":"accepted_123","status":123,"error":"rate limited"}`,
+			wantOK:     false,
+		},
+		{
+			name:       "conflicting_alt_id_with_error_stays_unconfirmed",
+			statusCode: 400,
+			body:       `{"id":"accepted_123","error":"rate limited"}`,
+			wantOK:     false,
+		},
+		{
+			name:       "empty_json_object_without_reason_stays_unconfirmed",
+			statusCode: 400,
+			body:       `{}`,
+			wantOK:     false,
+		},
+		{
+			name:       "nested_data_task_id_and_running_stays_unconfirmed",
+			statusCode: 400,
+			body:       `{"data":{"task_id":"accepted_123","status":"RUNNING"},"message":"request accepted"}`,
+			wantOK:     false,
+		},
+		{
+			name:       "plain_text_accepted_or_null_stays_unconfirmed",
+			statusCode: 400,
+			body:       `accepted`,
+			wantOK:     false,
+		},
+		{
+			name:       "plain_text_null_stays_unconfirmed",
+			statusCode: 400,
+			body:       `null`,
+			wantOK:     false,
+		},
+		{
+			name:       "json_message_request_accepted_stays_unconfirmed",
+			statusCode: 400,
+			body:       `{"message":"request accepted"}`,
+			wantOK:     false,
+		},
+		{
+			name:       "plain_text_processing_stays_unconfirmed",
+			statusCode: 400,
+			body:       `processing`,
+			wantOK:     false,
+		},
+		{
+			name:       "plain_text_job_id_stays_unconfirmed",
+			statusCode: 400,
+			body:       `job_id=123`,
+			wantOK:     false,
+		},
+		{
+			name:       "deeply_nested_json_over_depth_limit_stays_unconfirmed",
+			statusCode: 400,
+			body:       `{"a":{"b":{"c":{"d":{"e":{"f":{"g":{"h":{"i":{"j":{"task_id":"deep_1"}}}}}}}}}},"error":"bad"}`,
+			wantOK:     false,
+		},
 	}
 
 	for _, tc := range cases {
@@ -212,4 +272,50 @@ func TestCanvasValidationDetailedErrors(t *testing.T) {
 	require.Error(t, err)
 	require.True(t, errors.Is(err, ErrCanvasInvalid))
 	require.Contains(t, err.Error(), "assembly.aspect_ratio")
+}
+
+func TestIsBatchImageSettlementRetryExhaustedSkipsPostCapture(t *testing.T) {
+	t.Parallel()
+
+	finalFail := "SETTLEMENT_FINALIZATION_FAILED"
+	billingFail := "SETTLEMENT_BILLING_FAILED"
+	capturedJob := &BatchImageJob{
+		Status:        BatchImageJobStatusSettling,
+		SuccessCount:  0,
+		RetryCount:    batchImageSettlementMaxRetries,
+		LastErrorCode: &finalFail,
+	}
+	require.False(t, isBatchImageSettlementRetryExhausted(capturedJob),
+		"must never fall back to Release after Capture succeeded")
+
+	preCaptureJob := &BatchImageJob{
+		Status:        BatchImageJobStatusSettling,
+		SuccessCount:  0,
+		RetryCount:    batchImageSettlementMaxRetries,
+		LastErrorCode: &billingFail,
+	}
+	require.True(t, isBatchImageSettlementRetryExhausted(preCaptureJob))
+}
+
+func TestBatchImageIndexParserSkipsThoughtPreviewParts(t *testing.T) {
+	t.Parallel()
+
+	line := `{
+		"key": "img_idx_001",
+		"response": {
+			"candidates": [{
+				"content": {
+					"parts": [
+						{"thought": true, "inlineData": {"mimeType": "image/jpeg", "data": "/9j/4AAQ"}},
+						{"inlineData": {"mimeType": "image/png", "data": "iVBORw0KGgo="}}
+					]
+				}
+			}]
+		}
+	}`
+	parsed, err := ParseBatchImageResultLine([]byte(line), 1)
+	require.NoError(t, err)
+	require.Equal(t, BatchImageParsedStatusSucceeded, parsed.Status)
+	require.Equal(t, 1, parsed.ImageCount)
+	require.Equal(t, "image/png", parsed.MimeType)
 }

@@ -102,8 +102,8 @@ func (h *CLIOAuthHandler) CLITTSWithAudio(gw *OpenAIGatewayHandler, gem *Gateway
 			Format              string  `json:"response_format"`
 			Speed               float64 `json:"speed"`
 			Instructions        string  `json:"instructions"`
-			BoardID             string  `json:"board_id"`
-			Title               string  `json:"title"`
+			BoardID             string  `json:"board_id,omitempty"`
+			Title               string  `json:"title,omitempty"`
 		}
 		if e != nil || json.Unmarshal(raw, &q) != nil || q.Model == "" || !service.IsAudioWalletTTSModel(q.Model) || (q.Input != "" && q.Text != "" && q.Input != q.Text) || (q.VoiceID != "" && q.Voice != "" && q.Voice != q.VoiceID) {
 			response.BadRequest(c, "Invalid speech request")
@@ -282,6 +282,8 @@ func (h *CLIOAuthHandler) CLITTSWithAudio(gw *OpenAIGatewayHandler, gem *Gateway
 			return
 		}
 		var savedAssetID string
+		var assetSaveStatus string
+		var assetSaveError string
 		if q.BoardID != "" && audio != nil && audio.audioService != nil {
 			title := q.Title
 			if title == "" {
@@ -318,11 +320,25 @@ func (h *CLIOAuthHandler) CLITTSWithAudio(gw *OpenAIGatewayHandler, gem *Gateway
 			saveCancel()
 			if saveErr == nil && asset != nil {
 				savedAssetID = asset.ID
+				assetSaveStatus = "completed"
+			} else {
+				assetSaveStatus = "failed"
+				if saveErr != nil {
+					assetSaveError = saveErr.Error()
+				} else {
+					assetSaveError = "failed to save canvas audio asset"
+				}
 			}
 		}
-		replayData := gin.H{"operation_id": state.op, "status": "completed", "audio_replayable": false, "billed_chars": w.header.Get("X-Sub2-Billed-Chars")}
+		replayData := gin.H{"operation_id": state.op, "status": "completed", "generation_status": "completed", "audio_replayable": false, "billed_chars": w.header.Get("X-Sub2-Billed-Chars")}
 		if savedAssetID != "" {
 			replayData["audio_asset_id"] = savedAssetID
+		}
+		if assetSaveStatus != "" {
+			replayData["asset_save_status"] = assetSaveStatus
+		}
+		if assetSaveError != "" {
+			replayData["asset_save_error"] = assetSaveError
 		}
 		o.finish(c, "completed", 200, response.Response{Message: "audio already generated; binary is not replayable", Data: replayData}, savedAssetID, false)
 		if c.Writer.Written() {
@@ -333,6 +349,12 @@ func (h *CLIOAuthHandler) CLITTSWithAudio(gw *OpenAIGatewayHandler, gem *Gateway
 		}
 		if savedAssetID != "" {
 			c.Header("X-Sub2-Audio-Asset-Id", savedAssetID)
+		}
+		if assetSaveStatus != "" {
+			c.Header("X-Sub2-Audio-Asset-Status", assetSaveStatus)
+		}
+		if assetSaveError != "" {
+			c.Header("X-Sub2-Audio-Asset-Error", assetSaveError)
 		}
 		c.Data(200, w.header.Get("Content-Type"), w.buf.Bytes())
 	}

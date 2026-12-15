@@ -157,13 +157,23 @@ func (r *RemoteCanvasExportRenderer) Render(ctx context.Context, workDir string,
 	defer cancel()
 
 	// Stream multipart payload via io.Pipe so large video inputs don't double-buffer in RAM on Core.
+	// Build the HTTP request BEFORE spawning the writer goroutine so malformed URLs never leak the pipe.
 	pr, pw := io.Pipe()
 	mw := multipart.NewWriter(pw)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, pr)
+	if err != nil {
+		_ = pr.Close()
+		_ = pw.Close()
+		return canvasrender.RenderResult{}, err
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	ts, sig := canvasrender.SignPayload(r.Secret, time.Now(), specBytes)
+	req.Header.Set(canvasrender.HeaderTimestamp, ts)
+	req.Header.Set(canvasrender.HeaderSignature, sig)
+
+	writerDone := make(chan struct{})
 	go func() {
-		defer func() {
-			_ = mw.Close()
-			_ = pw.Close()
-		}()
+		defer close(writerDone)
 		if wErr := mw.WriteField("spec", string(specBytes)); wErr != nil {
 			_ = pw.CloseWithError(wErr)
 			return
@@ -187,16 +197,16 @@ func (r *RemoteCanvasExportRenderer) Render(ctx context.Context, workDir string,
 				return
 			}
 		}
+		if closeErr := mw.Close(); closeErr != nil {
+			_ = pw.CloseWithError(closeErr)
+			return
+		}
+		_ = pw.Close()
 	}()
-
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, pr)
-	if err != nil {
-		return canvasrender.RenderResult{}, err
-	}
-	req.Header.Set("Content-Type", mw.FormDataContentType())
-	ts, sig := canvasrender.SignPayload(r.Secret, time.Now(), specBytes)
-	req.Header.Set(canvasrender.HeaderTimestamp, ts)
-	req.Header.Set(canvasrender.HeaderSignature, sig)
+	defer func() {
+		_ = pr.Close()
+		<-writerDone
+	}()
 
 	if onProgress != nil {
 		onProgress(35)
@@ -534,7 +544,7 @@ func (s *CanvasExportService) SubmitExport(ctx context.Context, userID int64, bo
 		return nil, ErrCanvasNotFound
 	}
 	if err := req.Assembly.Validate(); err != nil {
-		return nil, ErrCanvasExportInvalid
+		return nil, fmt.Errorf("%w: %s", ErrCanvasExportInvalid, err.Error())
 	}
 
 	// Verify board ownership.
@@ -543,7 +553,7 @@ func (s *CanvasExportService) SubmitExport(ctx context.Context, userID int64, bo
 		return nil, err
 	}
 
-	// Enforce per-user active export limit = 1.
+	// Enforce per-user active export limit = 1 (also reaps expired leases in repo).
 	active, err := s.exports.CountActiveForUser(ctx, userID)
 	if err != nil {
 		return nil, err
@@ -565,7 +575,7 @@ func (s *CanvasExportService) SubmitExport(ctx context.Context, userID int64, bo
 			vid = strings.TrimSpace(clip.TakeID)
 		}
 		if !CanvasID(vid) {
-			return nil, ErrCanvasExportInvalid
+			return nil, fmt.Errorf("%w: assembly.clips[%d] 缺少合法的 video_id 或 take_id UUID", ErrCanvasExportInvalid, i)
 		}
 		clip.VideoID = vid
 		if req.Assembly.ClimaxShotIndex != nil && i == *req.Assembly.ClimaxShotIndex {
@@ -579,8 +589,15 @@ func (s *CanvasExportService) SubmitExport(ctx context.Context, userID int64, bo
 		return nil, ErrCanvasExportInvalid
 	}
 
-	if req.Assembly.AlignClimax && (climaxShot == nil || req.Assembly.BGM == nil || req.Assembly.BGM.AudioID == "" || req.Assembly.BGM.PresetID != "" || req.Assembly.BGM.StartOffsetMS != 0) {
-		return nil, ErrCanvasExportInvalid
+	if req.Assembly.AlignClimax {
+		switch {
+		case climaxShot == nil:
+			return nil, fmt.Errorf("%w: 开启 align_climax 时 climax_shot_index 必须指向已启用的镜头", ErrCanvasExportInvalid)
+		case req.Assembly.BGM == nil || req.Assembly.BGM.AudioID == "" || req.Assembly.BGM.PresetID != "":
+			return nil, fmt.Errorf("%w: 开启 align_climax 时必须使用带能量分析的自有 BGM audio_id（不支持 preset_id）", ErrCanvasExportInvalid)
+		case req.Assembly.BGM.StartOffsetMS != 0:
+			return nil, fmt.Errorf("%w: align_climax 与显式 bgm.start_offset_ms 不能同时设置", ErrCanvasExportInvalid)
+		}
 	}
 	ownedJobs, err := s.canvasStore.ReadJobs(ctx, userID, videoIDs)
 	if err != nil {
@@ -600,14 +617,14 @@ func (s *CanvasExportService) SubmitExport(ctx context.Context, userID int64, bo
 		}
 	}
 
-	// Verify voiceover audio IDs & custom BGM audio ID belong to userID.
+	// Verify voiceover audio IDs & custom BGM audio ID belong to userID and are not expired.
 	for _, clip := range enabledClips {
 		if clip.VoiceoverAudioID != "" {
 			if s.audioService == nil {
 				return nil, ErrCanvasExportAssetDenied
 			}
 			a, aErr := s.audioService.GetAssetForUser(ctx, userID, clip.VoiceoverAudioID)
-			if aErr != nil || a == nil || a.Status != CanvasAudioStatusCompleted {
+			if aErr != nil || a == nil || a.Status != CanvasAudioStatusCompleted || (a.ExpiresAt != nil && now.After(*a.ExpiresAt)) {
 				return nil, ErrCanvasExportAssetDenied
 			}
 		}
@@ -618,15 +635,15 @@ func (s *CanvasExportService) SubmitExport(ctx context.Context, userID int64, bo
 				return nil, ErrCanvasExportAssetDenied
 			}
 			a, aErr := s.audioService.GetAssetForUser(ctx, userID, req.Assembly.BGM.AudioID)
-			if aErr != nil || a == nil || a.Status != CanvasAudioStatusCompleted {
+			if aErr != nil || a == nil || a.Status != CanvasAudioStatusCompleted || (a.ExpiresAt != nil && now.After(*a.ExpiresAt)) {
 				return nil, ErrCanvasExportAssetDenied
 			}
 			if req.Assembly.AlignClimax && !hasBGMEnergy(a.Metadata) {
-				return nil, ErrCanvasExportInvalid
+				return nil, fmt.Errorf("%w: 所选 BGM 缺少能量曲线分析数据，无法开启 align_climax", ErrCanvasExportInvalid)
 			}
 		} else if req.Assembly.BGM.PresetID != "" {
 			if _, ok := canvasrender.FindPresetBGM(req.Assembly.BGM.PresetID); !ok {
-				return nil, ErrCanvasExportInvalid
+				return nil, fmt.Errorf("%w: 内置 BGM preset_id %q 不存在", ErrCanvasExportInvalid, req.Assembly.BGM.PresetID)
 			}
 		}
 	}
@@ -702,11 +719,49 @@ func (s *CanvasExportService) SubmitExport(ctx context.Context, userID int64, bo
 	return job, nil
 }
 
+type canvasExportLeaseRenewer interface {
+	RenewLease(ctx context.Context, userID int64, exportID string) error
+}
+
 func (s *CanvasExportService) runExportJob(
 	job *CanvasExportJob,
 	videoJobs map[string]VideoStudioJob,
 	overlayAssets map[string]*CanvasOverlayAsset,
 ) {
+	// Keep the DB lease renewed while waiting for the semaphore or rendering so peer
+	// blue/green instances never mistake a live export for an orphaned zombie.
+	// Heartbeat ONLY renews lease_expires_at (never mutates status) and is stopped
+	// synchronously before any terminal state write.
+	hbCtx, hbCancel := context.WithCancel(context.Background())
+	hbDone := make(chan struct{})
+	var stopOnce sync.Once
+	stopHeartbeat := func() {
+		stopOnce.Do(func() {
+			hbCancel()
+			<-hbDone
+		})
+	}
+	if renewer, ok := s.exports.(canvasExportLeaseRenewer); ok {
+		go func() {
+			defer close(hbDone)
+			ticker := time.NewTicker(60 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-hbCtx.Done():
+					return
+				case <-ticker.C:
+					pingCtx, pingCancel := context.WithTimeout(hbCtx, 5*time.Second)
+					_ = renewer.RenewLease(pingCtx, job.UserID, job.ID)
+					pingCancel()
+				}
+			}
+		}()
+	} else {
+		close(hbDone)
+	}
+	defer stopHeartbeat()
+
 	s.sem <- struct{}{}
 	defer func() { <-s.sem }()
 
@@ -724,6 +779,7 @@ func (s *CanvasExportService) runExportJob(
 	defer cancel()
 
 	fail := func(msg string) {
+		stopHeartbeat()
 		_ = s.exports.UpdateProgress(context.Background(), job.UserID, job.ID, CanvasExportStatusFailed, 0, msg)
 	}
 	_ = s.exports.UpdateProgress(ctx, job.UserID, job.ID, CanvasExportStatusRunning, 12, "")
@@ -921,6 +977,10 @@ func (s *CanvasExportService) runExportJob(
 		fail("合成渲染失败：" + err.Error())
 		return
 	}
+	if res.ByteSize <= 0 || res.ByteSize > CanvasExportMaxOutputSize {
+		fail(fmt.Sprintf("成片体积异常（%d 字节，上限 %d MiB）", res.ByteSize, CanvasExportMaxOutputSize>>20))
+		return
+	}
 
 	// 6. Persist final MP4 to private blob store & mark job completed.
 	outputKey := path.Join("canvas-exports", strconv.FormatInt(job.UserID, 10), job.ID+".mp4")
@@ -934,6 +994,7 @@ func (s *CanvasExportService) runExportJob(
 	}
 	completedAt := time.Now().UTC()
 	expiresAt := completedAt.Add(retain)
+	stopHeartbeat()
 	if err := s.exports.Complete(ctx, job.UserID, job.ID, outputKey, res.DurationMS, size, completedAt, expiresAt); err != nil {
 		_ = s.blobs.Delete(context.WithoutCancel(ctx), outputKey)
 		fail("更新导出状态失败")

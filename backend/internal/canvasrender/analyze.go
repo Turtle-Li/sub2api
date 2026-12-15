@@ -151,6 +151,19 @@ func ComputeBGMClimaxStartOffsetMS(bgmDurationMS, bgmClimaxMS, videoTotalMS, vid
 	return min(max(0, bgmClimaxMS-videoClimaxOffsetMS), max(0, bgmDurationMS-videoTotalMS))
 }
 
+// ComputeBGMClimaxStartOffsetLoopMS computes the cyclic in-point when BGM loops,
+// so short tracks can still align their climax with the requested video shot.
+func ComputeBGMClimaxStartOffsetLoopMS(bgmDurationMS, bgmClimaxMS, videoClimaxOffsetMS int) int {
+	if bgmDurationMS <= 0 {
+		return 0
+	}
+	offset := (bgmClimaxMS - videoClimaxOffsetMS) % bgmDurationMS
+	if offset < 0 {
+		offset += bgmDurationMS
+	}
+	return offset
+}
+
 // SnapBGMStartToBreathDipMS uses the centers of equal-width envelope bins.
 // It approximates musical breaths; a flat or monotonic envelope does not move
 // the cut. Keep the natural start when alignment already yields zero.

@@ -128,7 +128,7 @@ func (a *App) cmdCanvasAudio(ctx context.Context, api *apiHelper, subcmd string,
 		if hasAnyHelpArg(args) {
 			return helpOutput{text: "Usage:\n  sub2 canvas audio-delete <asset_id> [--json]\n\nDelete an owned canvas audio asset.\n"}, nil
 		}
-		if len(args) < 1 || strings.TrimSpace(args[0]) == "" {
+		if len(args) != 1 || strings.TrimSpace(args[0]) == "" {
 			return nil, errors.New("usage: sub2 canvas audio-delete <asset_id>")
 		}
 		raw, _, err := api.doJSON(ctx, client.RequestOptions{

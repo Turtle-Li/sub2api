@@ -77,6 +77,9 @@ func (a *App) cmdCanvasWrite(ctx context.Context, api *apiHelper, subcmd string,
 		if h, shown, err := parseFlagSet(fs, args, "sub2 canvas create (--title TEXT | --file JSON) [--json]"); shown || err != nil {
 			return h, err
 		}
+		if fs.NArg() != 0 {
+			return nil, fmt.Errorf("unexpected positional arguments: %v", fs.Args())
+		}
 		var body []byte
 		var err error
 		if strings.TrimSpace(*filePath) != "" {
@@ -110,6 +113,9 @@ func (a *App) cmdCanvasWrite(ctx context.Context, api *apiHelper, subcmd string,
 		if h, shown, err := parseFlagSet(fs, args[1:], "sub2 canvas update <canvas_id> --file <update.json> [--json]"); shown || err != nil {
 			return h, err
 		}
+		if fs.NArg() != 0 {
+			return nil, fmt.Errorf("unexpected positional arguments: %v", fs.Args())
+		}
 		if strings.TrimSpace(*filePath) == "" {
 			return nil, errors.New("--file <update.json> is required")
 		}
@@ -137,6 +143,9 @@ func (a *App) cmdCanvasWrite(ctx context.Context, api *apiHelper, subcmd string,
 		if h, shown, err := parseFlagSet(fs, args[1:], "sub2 canvas duplicate <canvas_id> [--title <title>] [--json]"); shown || err != nil {
 			return h, err
 		}
+		if fs.NArg() != 0 {
+			return nil, fmt.Errorf("unexpected positional arguments: %v", fs.Args())
+		}
 		var body []byte
 		if strings.TrimSpace(*title) != "" {
 			body, _ = json.Marshal(map[string]any{"title": strings.TrimSpace(*title)})
@@ -162,6 +171,9 @@ func (a *App) cmdCanvasWrite(ctx context.Context, api *apiHelper, subcmd string,
 		if h, shown, err := parseFlagSet(fs, args[1:], usageLine); shown || err != nil {
 			return h, err
 		}
+		if fs.NArg() != 0 {
+			return nil, fmt.Errorf("unexpected positional arguments: %v", fs.Args())
+		}
 		if strings.TrimSpace(*filePath) == "" {
 			return nil, errors.New("--file <payload.json> is required")
 		}
@@ -185,7 +197,7 @@ func (a *App) cmdCanvasWrite(ctx context.Context, api *apiHelper, subcmd string,
 		nodeID := fs.String("node", "", "Target canvas node ID")
 		reqID := fs.String("request-id", "", "Attempt request ID to bind")
 		revision := fs.Int64("revision", 0, "Expected canvas revision")
-		graphVersion := fs.Int("graph-version", 0, "Optional graph version")
+		graphVersion := fs.Int("graph-version", 4, "Canvas graph protocol version (default: 4)")
 		usageLine := "sub2 canvas bind <canvas_id> --node <node_id> --request-id <req_id> --revision <N> [--graph-version <V>]"
 		if hasLeadingHelpArg(args) {
 			return formatFlagHelp(fs, usageLine), nil
@@ -196,6 +208,9 @@ func (a *App) cmdCanvasWrite(ctx context.Context, api *apiHelper, subcmd string,
 		canvasID := args[0]
 		if h, shown, err := parseFlagSet(fs, args[1:], usageLine); shown || err != nil {
 			return h, err
+		}
+		if fs.NArg() != 0 {
+			return nil, fmt.Errorf("unexpected positional arguments: %v", fs.Args())
 		}
 		if strings.TrimSpace(*nodeID) == "" || strings.TrimSpace(*reqID) == "" || *revision <= 0 {
 			return nil, errors.New("--node, --request-id, and positive --revision are required")
@@ -228,6 +243,9 @@ func (a *App) cmdCanvasWrite(ctx context.Context, api *apiHelper, subcmd string,
 		canvasID := args[0]
 		if h, shown, err := parseFlagSet(fs, args[1:], usageLine); shown || err != nil {
 			return h, err
+		}
+		if fs.NArg() != 0 {
+			return nil, fmt.Errorf("unexpected positional arguments: %v", fs.Args())
 		}
 		if *revision <= 0 {
 			return nil, errors.New("positive --revision is required")
@@ -300,6 +318,9 @@ func (a *App) cmdImageSubmit(ctx context.Context, api *apiHelper, args []string,
 	usageLine := fmt.Sprintf("sub2 image %s (--model ID --prompt TEXT [--size 1K|2K|4K] [--aspect-ratio RATIO] [--count N] [--ref IMAGE] | --file JSON)", sub)
 	if h, shown, err := parseFlagSet(fs, args, usageLine); shown || err != nil {
 		return h, err
+	}
+	if fs.NArg() != 0 {
+		return nil, fmt.Errorf("unexpected positional arguments %v (put all flags before or without stray args)", fs.Args())
 	}
 
 	isDryRun := forceDryRun || *dryRun
@@ -410,7 +431,7 @@ func inspectImageWaitFailure(ctx context.Context, api *apiHelper, jobID string, 
 	}
 	st := strings.ToLower(strings.TrimSpace(summary.Status))
 	noSuccessfulOutput := summary.SuccessCount == 0 && (summary.FailCount > 0 || summary.ItemCount > 0)
-	isFailedStatus := st == "failed" || st == "cancelled" || st == "canceled" || st == "expired"
+	isFailedStatus := st == "failed" || st == "cancelled" || st == "canceled" || st == "expired" || st == "output_deleted"
 	if !isFailedStatus && !(st == "completed" && noSuccessfulOutput) {
 		return nil
 	}
@@ -702,27 +723,74 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 	if err != nil {
 		return nil, err
 	}
+	if failErr := inspectVideoWaitFailure(pollJobID, finalRaw); failErr != nil {
+		return nil, failErr
+	}
 	if strings.TrimSpace(*outPath) != "" {
-		var statusCheck struct {
-			Status string `json:"status"`
-			State  string `json:"state"`
+		n, ct, dlErr := api.c.DownloadAuthenticated(ctx, "/video/jobs/"+url.PathEscape(pollJobID)+"/content", nil, *outPath)
+		if dlErr != nil {
+			return nil, dlErr
 		}
-		_ = json.Unmarshal(finalRaw, &statusCheck)
-		st := strings.ToLower(firstNonEmpty(statusCheck.Status, statusCheck.State))
-		if st == "completed" || st == "succeeded" {
-			n, ct, dlErr := api.c.DownloadAuthenticated(ctx, "/video/jobs/"+url.PathEscape(pollJobID)+"/content", nil, *outPath)
-			if dlErr != nil {
-				return nil, dlErr
-			}
-			return map[string]any{
-				"job":           finalRaw,
-				"download":      map[string]any{"path": *outPath, "bytes": n, "content_type": ct},
-				"request_id":    resolvedReqID,
-				"pricing_quote": resolvedQuoteID,
-			}, nil
-		}
+		return map[string]any{
+			"job":           finalRaw,
+			"download":      map[string]any{"path": *outPath, "bytes": n, "content_type": ct},
+			"request_id":    resolvedReqID,
+			"pricing_quote": resolvedQuoteID,
+		}, nil
 	}
 	return finalRaw, nil
+}
+
+func inspectVideoWaitFailure(jobID string, finalRaw json.RawMessage) error {
+	var summary struct {
+		ID            string `json:"id"`
+		Status        string `json:"status"`
+		State         string `json:"state"`
+		BillingReview bool   `json:"billing_review"`
+		Error         *struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+		ErrorMessage string `json:"error_message"`
+	}
+	if err := json.Unmarshal(finalRaw, &summary); err != nil {
+		return fmt.Errorf("invalid video job response for %s: %w", jobID, err)
+	}
+	if summary.ID != "" {
+		jobID = summary.ID
+	}
+	st := strings.ToLower(firstNonEmpty(summary.Status, summary.State))
+	switch st {
+	case "completed", "succeeded":
+		return nil
+	case "uncertain", "review":
+		return &client.APIError{
+			StatusCode:  http.StatusConflict,
+			Code:        "VIDEO_JOB_UNCERTAIN",
+			Message:     fmt.Sprintf("video job %s is %s (billing_review=%v); do not resubmit, check status later with `sub2 video get %s --json`", jobID, st, summary.BillingReview, jobID),
+			ResourceID:  jobID,
+			RetryPolicy: "poll_only",
+		}
+	default:
+		code := "VIDEO_GENERATION_FAILED"
+		msg := fmt.Sprintf("video job %s ended with status %q", jobID, st)
+		if summary.Error != nil {
+			if c := strings.TrimSpace(summary.Error.Code); c != "" {
+				code = c
+			}
+			if m := strings.TrimSpace(summary.Error.Message); m != "" {
+				msg = m
+			}
+		} else if m := strings.TrimSpace(summary.ErrorMessage); m != "" {
+			msg = m
+		}
+		return &client.APIError{
+			Code:        code,
+			Message:     msg,
+			ResourceID:  jobID,
+			RetryPolicy: "do_not_retry",
+		}
+	}
 }
 
 func (a *App) pollJobUntilTerminal(ctx context.Context, api *apiHelper, path string, interval time.Duration) (json.RawMessage, error) {
@@ -738,16 +806,22 @@ func (a *App) pollJobUntilTerminal(ctx context.Context, api *apiHelper, path str
 			Status string `json:"status"`
 			State  string `json:"state"`
 		}
-		_ = json.Unmarshal(raw, &state)
+		if err := json.Unmarshal(raw, &state); err != nil {
+			return nil, fmt.Errorf("invalid job status JSON from %s: %w", path, err)
+		}
 		st := strings.ToLower(firstNonEmpty(state.Status, state.State))
 		switch st {
-		case "completed", "succeeded", "failed", "cancelled", "canceled", "expired", "review", "uncertain":
+		case "completed", "succeeded", "failed", "cancelled", "canceled", "expired", "review", "uncertain", "output_deleted":
 			return raw, nil
+		case "":
+			return nil, fmt.Errorf("missing job status in response from %s", path)
 		}
+		timer := time.NewTimer(interval)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return nil, ctx.Err()
-		case <-time.After(interval):
+		case <-timer.C:
 		}
 	}
 }

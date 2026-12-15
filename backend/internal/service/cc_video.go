@@ -279,67 +279,137 @@ func decodeCCReceipt(reader io.Reader, expected string) (ccReceipt, error) {
 	}
 	return ccReceipt{}, errCCUnconfirmed
 }
+func hasCCConflictEvidence(v any, depth int) bool {
+	if v == nil {
+		return false
+	}
+	// Fail closed on deeply nested payloads so hidden task receipts can never slip through.
+	if depth > 8 {
+		return true
+	}
+	switch x := v.(type) {
+	case map[string]any:
+		for _, conflictKey := range []string{"task_id", "id", "job_id", "object", "video_url", "url"} {
+			if rawVal, exists := x[conflictKey]; exists && rawVal != nil {
+				if s, ok := rawVal.(string); !ok || strings.TrimSpace(s) != "" {
+					return true
+				}
+			}
+		}
+		if rawStatus, exists := x["status"]; exists && rawStatus != nil {
+			statusStr, ok := rawStatus.(string)
+			if !ok {
+				return true
+			}
+			st := strings.TrimSpace(statusStr)
+			if st != "" && st != "FAILED" && !strings.HasPrefix(st, "FAILED:") {
+				return true
+			}
+		}
+		for _, child := range x {
+			if hasCCConflictEvidence(child, depth+1) {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range x {
+			if hasCCConflictEvidence(item, depth+1) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isCCAmbiguousOrAcceptedText(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	if lower == "" || lower == "null" || lower == "ok" || lower == "true" || lower == "false" {
+		return true
+	}
+	for _, token := range []string{
+		"task_id", "job_id", "succeeded", "running", "pending",
+		"accepted", "queued", "created", "success", "processing", "in_progress",
+	} {
+		if strings.Contains(lower, token) {
+			return true
+		}
+	}
+	return false
+}
+
 func parseCCExplicitRejection(reader io.Reader, statusCode int) (ccReceipt, bool) {
 	b, err := io.ReadAll(io.LimitReader(reader, 256<<10+1))
 	if err != nil || len(b) > 256<<10 {
 		return ccReceipt{}, false
 	}
-	var receipt ccReceipt
-	if json.Unmarshal(b, &receipt) == nil {
-		// Never treat a conflicting receipt containing a task ID, active/succeeded
-		// status, or output URL as an explicit rejection.
-		if strings.TrimSpace(receipt.ID) != "" || strings.TrimSpace(receipt.URL) != "" {
-			return ccReceipt{}, false
-		}
-		switch strings.ToUpper(strings.TrimSpace(receipt.Status)) {
-		case "PENDING", "RUNNING", "SUCCEEDED":
-			return ccReceipt{}, false
-		}
-		if receipt.Status == "FAILED" || strings.HasPrefix(receipt.Status, "FAILED:") {
-			reason := ""
-			if strings.HasPrefix(receipt.Status, "FAILED:") {
-				reason = sanitizeCCDiagnostic(strings.TrimPrefix(receipt.Status, "FAILED:"))
-			}
-			if reason == "" {
-				reason = fmt.Sprintf("http %d rejected", statusCode)
-			}
-			return ccReceipt{Status: "FAILED", Reason: reason}, true
-		}
+	trimmed := bytes.TrimSpace(b)
+	if len(trimmed) == 0 {
+		return ccReceipt{}, false
 	}
-	// Extract diagnostic reason from standard JSON error payloads or plain text.
-	reason := ""
-	var generic map[string]any
-	if json.Unmarshal(b, &generic) == nil {
-		if tid, ok := generic["id"].(string); ok && strings.TrimSpace(tid) != "" {
-			// Guard against alternate task receipt shapes carrying an id.
-			if _, hasErr := generic["error"]; !hasErr {
-				return ccReceipt{}, false
+	// If the payload looks like JSON, parse strictly and recursively scan ALL nested
+	// objects/arrays for conflicting task receipt evidence before allowing any refund.
+	if trimmed[0] == '{' || trimmed[0] == '[' {
+		var generic map[string]any
+		if json.Unmarshal(trimmed, &generic) != nil || generic == nil {
+			return ccReceipt{}, false
+		}
+		if hasCCConflictEvidence(generic, 0) {
+			return ccReceipt{}, false
+		}
+		reason := ""
+		explicitFailed := false
+		if rawStatus, exists := generic["status"]; exists && rawStatus != nil {
+			if statusStr, ok := rawStatus.(string); ok {
+				st := strings.TrimSpace(statusStr)
+				if st == "FAILED" || strings.HasPrefix(st, "FAILED:") {
+					explicitFailed = true
+					if strings.HasPrefix(st, "FAILED:") {
+						reason = sanitizeCCDiagnostic(strings.TrimPrefix(st, "FAILED:"))
+					}
+				}
 			}
 		}
-		if errObj, ok := generic["error"].(map[string]any); ok {
-			if msg, ok := errObj["message"].(string); ok && strings.TrimSpace(msg) != "" {
-				reason = sanitizeCCDiagnostic(msg)
-			} else if code, ok := errObj["code"].(string); ok && strings.TrimSpace(code) != "" {
-				reason = sanitizeCCDiagnostic(code)
+		// Extract explicit rejection reason from standard error shapes.
+		if reason == "" {
+			if errObj, ok := generic["error"].(map[string]any); ok {
+				if msg, ok := errObj["message"].(string); ok && strings.TrimSpace(msg) != "" {
+					reason = sanitizeCCDiagnostic(msg)
+				} else if code, ok := errObj["code"].(string); ok && strings.TrimSpace(code) != "" {
+					reason = sanitizeCCDiagnostic(code)
+				}
+			} else if errStr, ok := generic["error"].(string); ok && strings.TrimSpace(errStr) != "" {
+				reason = sanitizeCCDiagnostic(errStr)
 			}
-		} else if errStr, ok := generic["error"].(string); ok && strings.TrimSpace(errStr) != "" {
-			reason = sanitizeCCDiagnostic(errStr)
 		}
 		if reason == "" {
 			for _, field := range []string{"message", "detail", "msg"} {
 				if v, ok := generic[field].(string); ok && strings.TrimSpace(v) != "" {
+					if !explicitFailed && isCCAmbiguousOrAcceptedText(v) {
+						return ccReceipt{}, false
+					}
 					reason = sanitizeCCDiagnostic(v)
 					break
 				}
 			}
 		}
-	} else if txt := sanitizeCCDiagnostic(string(b)); txt != "" {
-		reason = txt
+		if reason == "" && explicitFailed {
+			reason = fmt.Sprintf("http %d rejected", statusCode)
+		}
+		if reason == "" {
+			return ccReceipt{}, false
+		}
+		return ccReceipt{Status: "FAILED", Reason: reason}, true
 	}
-	if reason == "" {
-		reason = fmt.Sprintf("http %d rejected", statusCode)
+	// Plain-text 4xx rejection from reverse proxy / rate limiter: fail closed on any
+	// ambiguous/acceptance-like text.
+	if isCCAmbiguousOrAcceptedText(string(trimmed)) {
+		return ccReceipt{}, false
 	}
-	return ccReceipt{Status: "FAILED", Reason: reason}, true
+	txt := sanitizeCCDiagnostic(string(trimmed))
+	if txt == "" {
+		return ccReceipt{}, false
+	}
+	return ccReceipt{Status: "FAILED", Reason: txt}, true
 }
 
 func (s *OpenAIGatewayService) sendCC(ctx context.Context, a *Account, native string, body []byte) (ccReceipt, error) {

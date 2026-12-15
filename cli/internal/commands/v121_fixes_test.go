@@ -328,3 +328,175 @@ func TestVideoHelpAndCanvasAudioHelpV121(t *testing.T) {
 		_ = time.Now()
 	}
 }
+
+func TestVideoGenerateWaitFailsNonZeroOnFailedAndUncertain(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		finalStatus string
+		wantCode    string
+	}{
+		{name: "failed_status", finalStatus: "failed", wantCode: "VIDEO_GENERATION_FAILED"},
+		{name: "uncertain_status", finalStatus: "uncertain", wantCode: "VIDEO_JOB_UNCERTAIN"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/cli/v1/video/jobs":
+					_, _ = w.Write([]byte(`{"code":0,"data":{"id":"vid-term-1","status":"queued"}}`))
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/cli/v1/video/jobs/vid-term-1":
+					_, _ = w.Write([]byte(`{"code":0,"data":{"id":"vid-term-1","status":"` + tc.finalStatus + `","billing_review":true}}`))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			app, stdout, _ := newTestAppWithServer(t, srv.URL)
+			code := app.Execute(context.Background(), []string{
+				"video", "generate",
+				"--model", "seedance-2.5",
+				"--prompt", "test",
+				"--seconds", "5",
+				"--quote-id", "q-1",
+				"--wait",
+				"--poll-interval", "10ms",
+				"--json",
+			})
+			if code == 0 {
+				t.Fatalf("expected non-zero exit for video terminal status %q, got 0 (stdout=%s)", tc.finalStatus, stdout.String())
+			}
+			if !strings.Contains(stdout.String(), tc.wantCode) {
+				t.Fatalf("expected error code %q in output, got %s", tc.wantCode, stdout.String())
+			}
+		})
+	}
+}
+
+func TestWriteCommandsRejectExtraPositionalArgsZeroRequests(t *testing.T) {
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		http.Error(w, "should not be called", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	app, stdout, _ := newTestAppWithServer(t, srv.URL)
+	cases := [][]string{
+		{"image", "generate", "--model", "gemini-3-pro-image", "--prompt", "hi", "EXTRA", "--dry-run", "--json"},
+		{"tts", "generate", "--model", "qwen-audio-3.1-tts-plus", "--voice", "Ethan", "--text", "hi", "--out", "/tmp/x.wav", "EXTRA", "--dry-run", "--json"},
+		{"update", "EXTRA", "--check", "--json"},
+		{"canvas", "audio-delete", "11111111-2222-3333-4444-555555555555", "--dry-run", "--json"},
+	}
+	for _, argv := range cases {
+		stdout.Reset()
+		code := app.Execute(context.Background(), argv)
+		if code == 0 {
+			t.Fatalf("expected non-zero exit for extra positional args %v, got 0 (stdout=%s)", argv, stdout.String())
+		}
+	}
+	if hits != 0 {
+		t.Fatalf("expected 0 HTTP requests on extra positional args, got %d", hits)
+	}
+}
+
+func TestTTSGenerateBoardIDAssetSaveFailureIsSurfaced(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/cli/v1/audio/tts" {
+			w.Header().Set("Content-Type", "audio/wav")
+			w.Header().Set("X-Sub2-Operation-Id", "op-tts-99")
+			w.Header().Set("X-Sub2-Audio-Asset-Status", "failed")
+			w.Header().Set("X-Sub2-Audio-Asset-Error", "blob storage timeout")
+			_, _ = w.Write([]byte("RIFF\x24\x00\x00\x00WAVEfmt "))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	app, stdout, _ := newTestAppWithServer(t, srv.URL)
+	outFile := filepath.Join(t.TempDir(), "saved_locally.wav")
+	code := app.Execute(context.Background(), []string{
+		"tts", "generate",
+		"--model", "qwen-audio-3.1-tts-plus",
+		"--voice", "Ethan",
+		"--text", "hello",
+		"--board-id", "11111111-2222-3333-4444-555555555555",
+		"--out", outFile,
+		"--json",
+	})
+	if code == 0 {
+		t.Fatalf("expected non-zero exit when --board-id save failed, got 0 (stdout=%s)", stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "TTS_CANVAS_ASSET_SAVE_FAILED") || !strings.Contains(stdout.String(), "canvas audio-upload") {
+		t.Fatalf("expected actionable recovery error, got %s", stdout.String())
+	}
+	if _, err := os.Stat(outFile); err != nil {
+		t.Fatalf("expected local audio file to be preserved on disk: %v", err)
+	}
+
+	// Replayed JSON receipt with asset_save_status="failed" must also fail non-zero.
+	replaySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/cli/v1/audio/tts" {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-Idempotency-Replayed", "true")
+			_, _ = w.Write([]byte(`{"code":0,"message":"audio already generated; binary is not replayable","data":{"operation_id":"op-tts-99","status":"completed","generation_status":"completed","audio_replayable":false,"asset_save_status":"failed","asset_save_error":"blob storage timeout"}}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer replaySrv.Close()
+
+	replayApp, replayOut, _ := newTestAppWithServer(t, replaySrv.URL)
+	replayCode := replayApp.Execute(context.Background(), []string{
+		"tts", "generate",
+		"--model", "qwen-audio-3.1-tts-plus",
+		"--voice", "Ethan",
+		"--text", "hello",
+		"--board-id", "11111111-2222-3333-4444-555555555555",
+		"--idempotency-key", "idem-replay-test-1234",
+		"--out", filepath.Join(t.TempDir(), "should_not_exist.wav"),
+		"--json",
+	})
+	if replayCode == 0 {
+		t.Fatalf("expected non-zero exit when replayed --board-id save failed, got 0 (stdout=%s)", replayOut.String())
+	}
+	if !strings.Contains(replayOut.String(), "TTS_CANVAS_ASSET_SAVE_FAILED") || !strings.Contains(replayOut.String(), "do_not_retry") {
+		t.Fatalf("expected TTS_CANVAS_ASSET_SAVE_FAILED + do_not_retry on replay, got %s", replayOut.String())
+	}
+}
+
+func TestImageGenerateWaitTerminatesOnOutputDeleted(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/cli/v1/image/jobs":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"id":"img-del-1","status":"queued"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/cli/v1/image/jobs/img-del-1":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"id":"img-del-1","status":"output_deleted","item_count":1,"success_count":0,"fail_count":0}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/cli/v1/image/jobs/img-del-1/items":
+			_, _ = w.Write([]byte(`{"code":0,"data":[]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	app, stdout, _ := newTestAppWithServer(t, srv.URL)
+	code := app.Execute(ctx, []string{
+		"image", "generate",
+		"--model", "gemini-3-pro-image",
+		"--prompt", "test",
+		"--wait",
+		"--poll-interval", "10ms",
+		"--json",
+	})
+	if code == 0 {
+		t.Fatalf("expected non-zero exit for output_deleted, got 0 (stdout=%s)", stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "output_deleted") {
+		t.Fatalf("expected output_deleted diagnostic, got %s", stdout.String())
+	}
+}

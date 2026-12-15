@@ -178,11 +178,11 @@ func (a *App) cmdCanvasExport(ctx context.Context, api *apiHelper, cmd string, a
 	autoMix := hasBGM && (*file == "" || *bgmID != "")
 	if *fadeIn >= 0 {
 		setJSON(bgm, "fade_in_ms", *fadeIn)
-	} else if autoMix && (len(bgm["fade_in_ms"]) == 0 || *offset >= 0 || *align) {
+	} else if autoMix && (len(bgm["fade_in_ms"]) == 0 || *offset >= 0) {
 		var start int
 		_ = json.Unmarshal(bgm["start_offset_ms"], &start)
 		value := 0
-		if start > 0 {
+		if start > 0 || *align {
 			value = 1200
 		}
 		setJSON(bgm, "fade_in_ms", value)

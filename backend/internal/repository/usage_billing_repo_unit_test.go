@@ -424,6 +424,18 @@ func TestReleaseUsageBillingBatchImageBalance_ReturnsFrozenToAvailable(t *testin
 	mock.ExpectQuery(`SELECT 1\s+FROM usage_billing_dedup\s+WHERE request_id = \$1 AND api_key_id = \$2`).
 		WithArgs(service.BatchImageHoldRequestID("imgbatch_release"), int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"?column?"}).AddRow(1))
+	mock.ExpectQuery(`INSERT INTO usage_billing_dedup`).
+		WithArgs(service.BatchImageHoldFinalRequestID("imgbatch_release"), int64(7), "released").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(99)))
+	mock.ExpectQuery(`SELECT request_fingerprint\s+FROM usage_billing_dedup_archive\s+WHERE request_id = \$1 AND api_key_id = \$2`).
+		WithArgs(service.BatchImageHoldFinalRequestID("imgbatch_release"), int64(7)).
+		WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery(`SELECT 1\s+FROM usage_billing_dedup\s+WHERE request_id = \$1 AND api_key_id = \$2`).
+		WithArgs(service.BatchImageCaptureRequestID("imgbatch_release"), int64(7)).
+		WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery(`SELECT 1\s+FROM usage_billing_dedup_archive\s+WHERE request_id = \$1 AND api_key_id = \$2`).
+		WithArgs(service.BatchImageCaptureRequestID("imgbatch_release"), int64(7)).
+		WillReturnError(sql.ErrNoRows)
 	mock.ExpectQuery(readBatchImageBonusSQL).WithArgs("imgbatch_release", int64(42), int64(7)).WillReturnError(sql.ErrNoRows)
 	mock.ExpectQuery(releaseBatchImageHoldSQL).
 		WithArgs(1.0, int64(42)).
@@ -448,19 +460,120 @@ func TestReleaseUsageBillingBatchImageBalance_SkipsWhenHoldNeverReserved(t *test
 	tx, err := db.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	// dedup 与归档表均无 hold claim：说明该 job 从未成功冻结，
-	// 释放必须跳过，不得从他人冻结资金池中凭空生成余额。
+	// 底层必须返回 errBatchImageReleaseNoop 以触发事务回滚，不写入永久 release 去重死碑。
 	mock.ExpectQuery(`SELECT 1\s+FROM usage_billing_dedup\s+WHERE request_id = \$1 AND api_key_id = \$2`).
 		WithArgs(service.BatchImageHoldRequestID("imgbatch_phantom"), int64(7)).
 		WillReturnError(sql.ErrNoRows)
 	mock.ExpectQuery(`SELECT 1\s+FROM usage_billing_dedup_archive\s+WHERE request_id = \$1 AND api_key_id = \$2`).
 		WithArgs(service.BatchImageHoldRequestID("imgbatch_phantom"), int64(7)).
 		WillReturnError(sql.ErrNoRows)
-	mock.ExpectCommit()
+	mock.ExpectRollback()
 
 	result, err := releaseUsageBillingBatchImageBalance(ctx, tx, &service.BatchImageBalanceHoldCommand{UserID: 42, APIKeyID: 7, BatchID: "imgbatch_phantom", HoldAmount: 1})
-	require.NoError(t, err)
-	require.Nil(t, result.NewBalance)
-	require.Nil(t, result.FrozenBalance)
-	require.NoError(t, tx.Commit())
+	require.ErrorIs(t, err, errBatchImageReleaseNoop)
+	require.Nil(t, result)
+	require.NoError(t, tx.Rollback())
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestReleaseBatchImageBalance_PublicMethodRollsBackNoopWithoutPersistingDedup(t *testing.T) {
+	ctx := context.Background()
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	repo := &usageBillingRepository{db: db}
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`INSERT INTO usage_billing_dedup`).
+		WithArgs(service.BatchImageReleaseRequestID("imgbatch_early_cancel"), int64(7), "fp-early").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
+	mock.ExpectQuery(`SELECT request_fingerprint\s+FROM usage_billing_dedup_archive`).
+		WithArgs(service.BatchImageReleaseRequestID("imgbatch_early_cancel"), int64(7)).
+		WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery(`SELECT 1\s+FROM usage_billing_dedup\s+WHERE request_id = \$1 AND api_key_id = \$2`).
+		WithArgs(service.BatchImageHoldRequestID("imgbatch_early_cancel"), int64(7)).
+		WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery(`SELECT 1\s+FROM usage_billing_dedup_archive\s+WHERE request_id = \$1 AND api_key_id = \$2`).
+		WithArgs(service.BatchImageHoldRequestID("imgbatch_early_cancel"), int64(7)).
+		WillReturnError(sql.ErrNoRows)
+	mock.ExpectRollback()
+
+	res, err := repo.ReleaseBatchImageBalance(ctx, &service.BatchImageBalanceHoldCommand{
+		RequestID:          service.BatchImageReleaseRequestID("imgbatch_early_cancel"),
+		APIKeyID:           7,
+		UserID:             42,
+		BatchID:            "imgbatch_early_cancel",
+		HoldAmount:         1,
+		RequestFingerprint: "fp-early",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	require.False(t, res.Applied)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestBatchImageHoldFinalBlocksLegacyOppositeOperations(t *testing.T) {
+	t.Run("release_blocked_after_legacy_capture", func(t *testing.T) {
+		ctx := context.Background()
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		mock.ExpectBegin()
+		tx, err := db.BeginTx(ctx, nil)
+		require.NoError(t, err)
+		mock.ExpectQuery(`SELECT 1\s+FROM usage_billing_dedup\s+WHERE request_id = \$1 AND api_key_id = \$2`).
+			WithArgs(service.BatchImageHoldRequestID("imgbatch_leg_cap"), int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"?column?"}).AddRow(1))
+		mock.ExpectQuery(`INSERT INTO usage_billing_dedup`).
+			WithArgs(service.BatchImageHoldFinalRequestID("imgbatch_leg_cap"), int64(7), "released").
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(10)))
+		mock.ExpectQuery(`SELECT request_fingerprint\s+FROM usage_billing_dedup_archive`).
+			WithArgs(service.BatchImageHoldFinalRequestID("imgbatch_leg_cap"), int64(7)).
+			WillReturnError(sql.ErrNoRows)
+		// Legacy capture already exists in usage_billing_dedup.
+		mock.ExpectQuery(`SELECT 1\s+FROM usage_billing_dedup\s+WHERE request_id = \$1 AND api_key_id = \$2`).
+			WithArgs(service.BatchImageCaptureRequestID("imgbatch_leg_cap"), int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"?column?"}).AddRow(1))
+		mock.ExpectRollback()
+
+		_, err = releaseUsageBillingBatchImageBalance(ctx, tx, &service.BatchImageBalanceHoldCommand{
+			UserID: 42, APIKeyID: 7, BatchID: "imgbatch_leg_cap", HoldAmount: 10,
+		})
+		require.ErrorIs(t, err, service.ErrBatchImageHoldAlreadyFinalized)
+		require.NoError(t, tx.Rollback())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("capture_blocked_after_legacy_release", func(t *testing.T) {
+		ctx := context.Background()
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		mock.ExpectBegin()
+		tx, err := db.BeginTx(ctx, nil)
+		require.NoError(t, err)
+		mock.ExpectQuery(`INSERT INTO usage_billing_dedup`).
+			WithArgs(service.BatchImageHoldFinalRequestID("imgbatch_leg_rel"), int64(7), "captured").
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(11)))
+		mock.ExpectQuery(`SELECT request_fingerprint\s+FROM usage_billing_dedup_archive`).
+			WithArgs(service.BatchImageHoldFinalRequestID("imgbatch_leg_rel"), int64(7)).
+			WillReturnError(sql.ErrNoRows)
+		// Legacy release already exists in archive.
+		mock.ExpectQuery(`SELECT 1\s+FROM usage_billing_dedup\s+WHERE request_id = \$1 AND api_key_id = \$2`).
+			WithArgs(service.BatchImageReleaseRequestID("imgbatch_leg_rel"), int64(7)).
+			WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(`SELECT 1\s+FROM usage_billing_dedup_archive\s+WHERE request_id = \$1 AND api_key_id = \$2`).
+			WithArgs(service.BatchImageReleaseRequestID("imgbatch_leg_rel"), int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"?column?"}).AddRow(1))
+		mock.ExpectRollback()
+
+		_, err = captureBatchImageWallet(ctx, tx, &service.BatchImageBalanceHoldCommand{
+			UserID: 42, APIKeyID: 7, BatchID: "imgbatch_leg_rel", HoldAmount: 10, ActualAmount: 5,
+		})
+		require.ErrorIs(t, err, service.ErrBatchImageHoldAlreadyFinalized)
+		require.NoError(t, tx.Rollback())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 }

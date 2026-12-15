@@ -110,10 +110,12 @@ func (c *Client) DoRaw(ctx context.Context, opts RequestOptions) ([]byte, http.H
 }
 
 // DownloadAuthenticated downloads a binary artifact from an authenticated CLI API path
-// into outPath. If the server responds with a 302/307 redirect (e.g., short-lived signed COS URL),
-// it fetches the redirect target WITHOUT forwarding any Authorization header and refuses further redirects.
+// into outPath using streaming I/O (never buffering large binaries in memory or silently
+// truncating). If the server responds with a 302/307 redirect (e.g., short-lived signed
+// COS URL), it fetches the redirect target WITHOUT forwarding any Authorization header
+// and refuses further redirects.
 func (c *Client) DownloadAuthenticated(ctx context.Context, path string, query url.Values, outPath string) (int64, string, error) {
-	resp, body, err := c.doAuthenticated(ctx, RequestOptions{
+	resp, err := c.doAuthenticatedStream(ctx, RequestOptions{
 		Method: http.MethodGet,
 		Path:   path,
 		Query:  query,
@@ -121,19 +123,26 @@ func (c *Client) DownloadAuthenticated(ctx context.Context, path string, query u
 	if err != nil {
 		return 0, "", err
 	}
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusFound || resp.StatusCode == http.StatusTemporaryRedirect || resp.StatusCode == http.StatusSeeOther {
 		loc := strings.TrimSpace(resp.Header.Get("Location"))
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		if loc == "" {
 			return 0, "", errors.New("redirect response missing Location header")
 		}
 		return c.DownloadExternalSignedURL(ctx, loc, outPath)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return 0, "", parseAPIError(resp.StatusCode, resp.Header, body)
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		return 0, "", parseAPIError(resp.StatusCode, resp.Header, errBody)
 	}
-	n, err := writeFileAtomic(outPath, bytes.NewReader(body))
+	n, err := writeFileAtomic(outPath, resp.Body)
 	if err != nil {
 		return 0, "", err
+	}
+	if resp.ContentLength > 0 && n != resp.ContentLength {
+		_ = os.Remove(outPath)
+		return 0, "", fmt.Errorf("downloaded file truncated: expected %d bytes, got %d", resp.ContentLength, n)
 	}
 	return n, resp.Header.Get("Content-Type"), nil
 }
@@ -176,26 +185,45 @@ func (c *Client) DownloadExternalSignedURL(ctx context.Context, targetURL string
 }
 
 func (c *Client) doAuthenticated(ctx context.Context, opts RequestOptions) (*http.Response, []byte, error) {
-	creds, err := c.Auth.EnsureAccessToken(ctx, c.Profile, false)
+	resp, err := c.doAuthenticatedStream(ctx, opts)
 	if err != nil {
 		return nil, nil, err
 	}
-	resp, body, err := c.execOnce(ctx, creds, opts)
+	defer func() { _ = resp.Body.Close() }()
+	const maxBufferedBytes = 256 << 20
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBufferedBytes+1))
 	if err != nil {
 		return nil, nil, err
+	}
+	if len(raw) > maxBufferedBytes {
+		return nil, nil, fmt.Errorf("response body exceeds %d MiB buffered limit", maxBufferedBytes>>20)
+	}
+	return resp, raw, nil
+}
+
+func (c *Client) doAuthenticatedStream(ctx context.Context, opts RequestOptions) (*http.Response, error) {
+	creds, err := c.Auth.EnsureAccessToken(ctx, c.Profile, false)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.execStreamOnce(ctx, creds, opts)
+	if err != nil {
+		return nil, err
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		// One serialized force-refresh attempt if the access token expired mid-flight.
 		refreshed, refreshErr := c.Auth.EnsureAccessToken(ctx, c.Profile, true)
 		if refreshErr != nil {
-			return resp, body, nil
+			return resp, nil
 		}
-		return c.execOnce(ctx, refreshed, opts)
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		return c.execStreamOnce(ctx, refreshed, opts)
 	}
-	return resp, body, nil
+	return resp, nil
 }
 
-func (c *Client) execOnce(ctx context.Context, creds auth.ProfileCredentials, opts RequestOptions) (*http.Response, []byte, error) {
+func (c *Client) execStreamOnce(ctx context.Context, creds auth.ProfileCredentials, opts RequestOptions) (*http.Response, error) {
 	method := opts.Method
 	if method == "" {
 		method = http.MethodGet
@@ -210,7 +238,7 @@ func (c *Client) execOnce(ctx context.Context, creds auth.ProfileCredentials, op
 	}
 	req, err := http.NewRequestWithContext(ctx, method, fullURL, bodyReader)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+creds.AccessToken)
 	req.Header.Set("Accept", "application/json")
@@ -228,16 +256,10 @@ func (c *Client) execOnce(ctx context.Context, creds auth.ProfileCredentials, op
 	}
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	defer func() { _ = resp.Body.Close() }()
 	c.maybePrintVersionNotice(resp.Header)
-	// Cap in-memory reads for JSON / direct artifacts at 256 MiB.
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 256<<20))
-	if err != nil {
-		return nil, nil, err
-	}
-	return resp, raw, nil
+	return resp, nil
 }
 
 func (c *Client) maybePrintVersionNotice(header http.Header) {

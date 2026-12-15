@@ -93,3 +93,46 @@ func TestCanvasDecodeUnknownFieldReportsDetail(t *testing.T) {
 	require.Contains(t, w.Body.String(), "unknown field")
 	require.Contains(t, w.Body.String(), "画布内容无效")
 }
+
+func TestCLITTSRequestHashBackwardCompatibility(t *testing.T) {
+	t.Parallel()
+
+	// v1.2.0 TTS canonical struct shape (without board_id/title)
+	var oldShape struct {
+		Model, Voice, Input string
+		VoiceID             string  `json:"voice_id"`
+		Text                string  `json:"text"`
+		Format              string  `json:"response_format"`
+		Speed               float64 `json:"speed"`
+		Instructions        string  `json:"instructions"`
+	}
+	oldShape.Model = "qwen-audio-3.1-tts-plus"
+	oldShape.Voice = "Cherry"
+	oldShape.Input = "你好世界"
+	oldShape.Format = "wav"
+	oldShape.Speed = 1.0
+
+	// v1.2.1 TTS canonical struct shape (with omitempty on optional canvas fields)
+	var newShape struct {
+		Model, Voice, Input string
+		VoiceID             string  `json:"voice_id"`
+		Text                string  `json:"text"`
+		Format              string  `json:"response_format"`
+		Speed               float64 `json:"speed"`
+		Instructions        string  `json:"instructions"`
+		BoardID             string  `json:"board_id,omitempty"`
+		Title               string  `json:"title,omitempty"`
+	}
+	newShape.Model = oldShape.Model
+	newShape.Voice = oldShape.Voice
+	newShape.Input = oldShape.Input
+	newShape.Format = oldShape.Format
+	newShape.Speed = oldShape.Speed
+
+	oldBytes, err := json.Marshal(oldShape)
+	require.NoError(t, err)
+	newBytes, err := json.Marshal(newShape)
+	require.NoError(t, err)
+	require.Equal(t, string(oldBytes), string(newBytes))
+	require.Equal(t, cliHash(oldBytes), cliHash(newBytes))
+}

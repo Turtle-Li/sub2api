@@ -52,7 +52,7 @@ func (r videoJobLedger) claimCC(ctx context.Context) (*service.DurableVideoJob, 
  WHERE id=(SELECT id FROM cc_video_jobs WHERE next_poll_at<=clock_timestamp() AND
  (state IN ('pending','submitting')
   OR (state='review' AND native_id IS NOT NULL AND review_reason IN ('','receipt_unconfirmed') AND created_at>NOW()-INTERVAL '24 hours')
-  OR (state='completed' AND archived_at IS NULL AND created_at>NOW()-INTERVAL '10 hours'))
+  OR (state='completed' AND archived_at IS NULL AND created_at>NOW()-INTERVAL '24 hours'))
  ORDER BY next_poll_at,id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING `+r.jobColumns()))
 }
 func (r videoJobLedger) SaveCCDelivery(ctx context.Context, id, kind string, data []byte) error {

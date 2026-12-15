@@ -137,6 +137,9 @@ func (a *App) cmdTTSSubmit(ctx context.Context, api *apiHelper, args []string, f
 	if h, shown, err := parseFlagSet(fs, args, usageLine, "Tip: run `sub2 tts voices --json` to list built-in and custom voices."); shown || err != nil {
 		return h, err
 	}
+	if fs.NArg() != 0 {
+		return nil, fmt.Errorf("unexpected positional arguments %v (check flag order so --dry-run is not ignored)", fs.Args())
+	}
 
 	spoken := strings.TrimSpace(*text)
 	if spoken == "" && strings.TrimSpace(*textFile) != "" {
@@ -202,6 +205,35 @@ func (a *App) cmdTTSSubmit(ctx context.Context, api *apiHelper, args []string, f
 	// rather than binary audio; never overwrite the output audio file with JSON metadata.
 	contentType := strings.ToLower(strings.TrimSpace(headers.Get("Content-Type")))
 	if strings.EqualFold(headers.Get("X-Idempotency-Replayed"), "true") || strings.HasPrefix(contentType, "application/json") {
+		var env struct {
+			Data struct {
+				OperationID     string `json:"operation_id"`
+				AudioAssetID    string `json:"audio_asset_id"`
+				AssetSaveStatus string `json:"asset_save_status"`
+				AssetSaveError  string `json:"asset_save_error"`
+			} `json:"data"`
+			OperationID     string `json:"operation_id"`
+			AudioAssetID    string `json:"audio_asset_id"`
+			AssetSaveStatus string `json:"asset_save_status"`
+			AssetSaveError  string `json:"asset_save_error"`
+		}
+		if json.Unmarshal(raw, &env) == nil {
+			if bid := strings.TrimSpace(*boardID); bid != "" {
+				saveStatus := firstNonEmpty(env.Data.AssetSaveStatus, env.AssetSaveStatus)
+				assetID := firstNonEmpty(env.Data.AudioAssetID, env.AudioAssetID)
+				if strings.EqualFold(saveStatus, "failed") || assetID == "" {
+					saveErrMsg := firstNonEmpty(env.Data.AssetSaveError, env.AssetSaveError, "canvas audio asset was not saved on original attempt")
+					opID := firstNonEmpty(env.Data.OperationID, env.OperationID, headers.Get("X-Sub2-Operation-Id"))
+					return nil, &client.APIError{
+						StatusCode:  http.StatusPartialContent,
+						Code:        "TTS_CANVAS_ASSET_SAVE_FAILED",
+						Message:     fmt.Sprintf("replayed TTS operation %s was already billed (binary is not replayable), and saving to canvas %s failed (%s). Do NOT regenerate with a new key; upload the original local audio file via `sub2 canvas audio-upload --board-id %s --kind tts --file <path>`", opID, bid, saveErrMsg, bid),
+						OperationID: opID,
+						RetryPolicy: "do_not_retry",
+					}
+				}
+			}
+		}
 		var meta any
 		if json.Unmarshal(raw, &meta) == nil {
 			return map[string]any{
@@ -226,6 +258,19 @@ func (a *App) cmdTTSSubmit(ctx context.Context, api *apiHelper, args []string, f
 	}
 	if assetID := strings.TrimSpace(headers.Get("X-Sub2-Audio-Asset-Id")); assetID != "" {
 		res["audio_asset_id"] = assetID
+		res["asset_save_status"] = "completed"
+	} else if bid := strings.TrimSpace(*boardID); bid != "" {
+		saveErrMsg := strings.TrimSpace(headers.Get("X-Sub2-Audio-Asset-Error"))
+		if saveErrMsg == "" {
+			saveErrMsg = "server did not return audio_asset_id"
+		}
+		return nil, &client.APIError{
+			StatusCode:  http.StatusPartialContent,
+			Code:        "TTS_CANVAS_ASSET_SAVE_FAILED",
+			Message:     fmt.Sprintf("TTS audio was generated and saved locally to %s (operation_id=%s), but saving to canvas %s failed (%s). Do NOT regenerate; upload the local file instead with `sub2 canvas audio-upload --board-id %s --kind tts --file %s`", *outPath, headers.Get("X-Sub2-Operation-Id"), bid, saveErrMsg, bid, *outPath),
+			OperationID: headers.Get("X-Sub2-Operation-Id"),
+			RetryPolicy: "do_not_retry",
+		}
 	}
 	return res, nil
 }
@@ -250,6 +295,9 @@ func (a *App) cmdVoiceWrite(ctx context.Context, api *apiHelper, subcmd string, 
 		voiceID := args[0]
 		if h, shown, err := parseFlagSet(fs, args[1:], usageLine); shown || err != nil {
 			return h, err
+		}
+		if fs.NArg() != 0 {
+			return nil, fmt.Errorf("unexpected positional arguments: %v", fs.Args())
 		}
 		payload := map[string]any{}
 		if v := strings.TrimSpace(*name); v != "" {
@@ -312,6 +360,9 @@ func (a *App) cmdVoiceEnroll(ctx context.Context, api *apiHelper, args []string,
 	}
 	if h, shown, err := parseFlagSet(fs, args, usageLine); shown || err != nil {
 		return h, err
+	}
+	if fs.NArg() != 0 {
+		return nil, fmt.Errorf("unexpected positional arguments %v (check flag order so --dry-run is not ignored)", fs.Args())
 	}
 
 	if strings.TrimSpace(*targetModel) == "" {

@@ -201,11 +201,13 @@ func (s *OpenAIGatewayService) reconcileCCVideo(ctx context.Context) {
 		}
 		return
 	}
-	if j.State != "review" && time.Since(j.CreatedAt) >= 10*time.Hour {
+	// Only quarantine unsettled (submitting/pending) jobs after 10h; already-completed
+	// unarchived jobs remain eligible for archive retry throughout the 24h window.
+	if j.State != "review" && j.State != "completed" && time.Since(j.CreatedAt) >= 10*time.Hour {
 		s.finishDurableVideo(ctx, repo, *j, "review")
 		return
 	}
-	if j.State == "review" && time.Since(j.CreatedAt) >= 24*time.Hour {
+	if (j.State == "review" || j.State == "completed") && time.Since(j.CreatedAt) >= 24*time.Hour {
 		return
 	}
 	a, err := s.accountRepo.GetByID(ctx, j.AccountID)

@@ -201,11 +201,16 @@ func (s *BatchImageSettlementService) settlementFailure(ctx context.Context, job
 }
 
 func isBatchImageSettlementRetryExhausted(job *BatchImageJob) bool {
-	return job != nil &&
-		job.Status == BatchImageJobStatusSettling &&
-		job.SuccessCount <= 0 &&
-		job.RetryCount >= batchImageSettlementMaxRetries &&
-		strings.HasPrefix(batchImageDerefString(job.LastErrorCode), "SETTLEMENT_")
+	if job == nil || job.Status != BatchImageJobStatusSettling || job.SuccessCount > 0 || job.RetryCount < batchImageSettlementMaxRetries {
+		return false
+	}
+	code := batchImageDerefString(job.LastErrorCode)
+	// Never fall back to Release after Capture has already succeeded (SETTLEMENT_FINALIZATION_FAILED),
+	// otherwise a zero-success batch could double-refund held funds.
+	if code == "SETTLEMENT_FINALIZATION_FAILED" {
+		return false
+	}
+	return strings.HasPrefix(code, "SETTLEMENT_")
 }
 
 func (s *BatchImageSettlementService) recordSettlementFailure(ctx context.Context, job *BatchImageJob, code, message string) error {

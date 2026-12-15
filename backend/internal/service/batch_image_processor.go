@@ -901,9 +901,12 @@ func batchImageFindImagePartsInCandidates(raw any) (int, string, *BatchImagePrev
 	if !ok {
 		return 0, "", nil
 	}
-	count := 0
-	firstMime := ""
-	var previewSize *BatchImagePreviewSize
+	finalCount := 0
+	finalMime := ""
+	var finalPreview *BatchImagePreviewSize
+	thoughtCount := 0
+	thoughtMime := ""
+	var thoughtPreview *BatchImagePreviewSize
 	for _, candidateRaw := range candidates {
 		candidate, ok := candidateRaw.(map[string]any)
 		if !ok {
@@ -928,14 +931,25 @@ func batchImageFindImagePartsInCandidates(raw any) (int, string, *BatchImagePrev
 			if data == "" || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(mime)), "image/") {
 				continue
 			}
-			count++
-			if firstMime == "" {
-				firstMime = strings.TrimSpace(mime)
-				previewSize = readBatchImagePreviewSize(base64.NewDecoder(base64.StdEncoding, strings.NewReader(data)))
+			if isThought, _ := part["thought"].(bool); isThought {
+				thoughtCount++
+				if thoughtMime == "" {
+					thoughtMime = strings.TrimSpace(mime)
+					thoughtPreview = readBatchImagePreviewSize(base64.NewDecoder(base64.StdEncoding, strings.NewReader(data)))
+				}
+				continue
+			}
+			finalCount++
+			if finalMime == "" {
+				finalMime = strings.TrimSpace(mime)
+				finalPreview = readBatchImagePreviewSize(base64.NewDecoder(base64.StdEncoding, strings.NewReader(data)))
 			}
 		}
 	}
-	return count, firstMime, previewSize
+	if finalCount > 0 {
+		return finalCount, finalMime, finalPreview
+	}
+	return thoughtCount, thoughtMime, thoughtPreview
 }
 
 func batchImageFailureFromProviderFields(obj map[string]any) (string, string, bool) {

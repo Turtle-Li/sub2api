@@ -167,23 +167,43 @@ func (r *canvasExportRepository) Create(ctx context.Context, job *service.Canvas
 		INSERT INTO canvas_export_jobs (
 			id, user_id, board_id, status, progress_pct, title, aspect_ratio, resolution,
 			renderer_mode, spec_snapshot_json, duration_ms, byte_size, output_storage_key,
-			error_message, created_at, updated_at, completed_at, expires_at
+			error_message, created_at, updated_at, completed_at, expires_at, lease_expires_at
 		) VALUES (
 			$1, $2, $3, $4, $5, $6, $7, $8,
 			$9, $10::jsonb, $11, $12, $13,
-			$14, $15, $16, $17, $18
+			$14, $15, $16, $17, $18, NOW() + INTERVAL '5 minutes'
 		)
 	`,
 		job.ID, job.UserID, job.BoardID, job.Status, job.ProgressPct, job.Title, job.AspectRatio, job.Resolution,
 		job.RendererMode, string(specRaw), job.DurationMS, job.ByteSize, job.OutputStorageKey,
 		job.ErrorMessage, job.CreatedAt, job.UpdatedAt, job.CompletedAt, job.ExpiresAt,
 	)
+	if err != nil && (strings.Contains(err.Error(), "23505") || strings.Contains(err.Error(), "idx_canvas_export_jobs_user_active_uniq")) {
+		return service.ErrCanvasExportBusy
+	}
 	return err
 }
 
 func (r *canvasExportRepository) CountActiveForUser(ctx context.Context, userID int64) (int, error) {
 	if r == nil || r.db == nil {
 		return 0, service.ErrAudioStorageUnavailable
+	}
+	// Reap expired leases for this user without disturbing actively heartbeating jobs
+	// on peer blue/green instances.
+	if _, err := r.db.ExecContext(ctx, `
+		UPDATE canvas_export_jobs
+		SET status = 'failed',
+		    error_message = CASE WHEN error_message = '' THEN '渲染任务已超时中断，请重新提交' ELSE error_message END,
+		    lease_expires_at = NULL,
+		    updated_at = NOW()
+		WHERE user_id = $1
+		  AND status IN ('queued', 'running')
+		  AND (
+		      (lease_expires_at IS NOT NULL AND lease_expires_at < NOW())
+		      OR (lease_expires_at IS NULL AND updated_at < NOW() - INTERVAL '10 minutes')
+		  )
+	`, userID); err != nil {
+		return 0, err
 	}
 	var n int
 	err := r.db.QueryRowContext(ctx, `
@@ -197,6 +217,21 @@ func (r *canvasExportRepository) GetByIDForUser(ctx context.Context, userID int6
 	if r == nil || r.db == nil {
 		return nil, service.ErrAudioStorageUnavailable
 	}
+	// Atomically reap this specific job if its worker lease has expired so status
+	// polling (--wait) converges to failed instead of polling forever after a restart.
+	_, _ = r.db.ExecContext(ctx, `
+		UPDATE canvas_export_jobs
+		SET status = 'failed',
+		    error_message = CASE WHEN error_message = '' THEN '渲染任务已超时中断，请重新提交' ELSE error_message END,
+		    lease_expires_at = NULL,
+		    updated_at = NOW()
+		WHERE user_id = $1 AND board_id = $2 AND id = $3
+		  AND status IN ('queued', 'running')
+		  AND (
+		      (lease_expires_at IS NOT NULL AND lease_expires_at < NOW())
+		      OR (lease_expires_at IS NULL AND updated_at < NOW() - INTERVAL '10 minutes')
+		  )
+	`, userID, boardID, exportID)
 	row := r.db.QueryRowContext(ctx, `
 		SELECT `+canvasExportSelectCols+`
 		FROM canvas_export_jobs
@@ -238,18 +273,42 @@ func (r *canvasExportRepository) ListForBoard(ctx context.Context, userID int64,
 	return out, rows.Err()
 }
 
+// RenewLease extends the lease of an active export job without ever modifying status or progress.
+func (r *canvasExportRepository) RenewLease(ctx context.Context, userID int64, exportID string) error {
+	if r == nil || r.db == nil {
+		return service.ErrAudioStorageUnavailable
+	}
+	now := time.Now().UTC()
+	_, err := r.db.ExecContext(ctx, `
+		UPDATE canvas_export_jobs
+		SET lease_expires_at = $3,
+		    updated_at = $4
+		WHERE user_id = $1 AND id = $2
+		  AND status IN ('queued', 'running')
+	`, userID, exportID, now.Add(5*time.Minute), now)
+	return err
+}
+
 func (r *canvasExportRepository) UpdateProgress(ctx context.Context, userID int64, exportID, status string, progressPct int, errMsg string) error {
 	if r == nil || r.db == nil {
 		return service.ErrAudioStorageUnavailable
 	}
+	now := time.Now().UTC()
+	var lease *time.Time
+	if status == service.CanvasExportStatusQueued || status == service.CanvasExportStatusRunning {
+		exp := now.Add(5 * time.Minute)
+		lease = &exp
+	}
 	_, err := r.db.ExecContext(ctx, `
 		UPDATE canvas_export_jobs
 		SET status = $3,
-		    progress_pct = $4,
-		    error_message = $5,
-		    updated_at = $6
+		    progress_pct = CASE WHEN $4 >= 0 THEN $4 ELSE progress_pct END,
+		    error_message = CASE WHEN $5 <> '' OR $3 IN ('failed', 'canceled') THEN $5 ELSE error_message END,
+		    lease_expires_at = $6,
+		    updated_at = $7
 		WHERE user_id = $1 AND id = $2
-	`, userID, exportID, status, progressPct, errMsg, time.Now().UTC())
+		  AND status IN ('queued', 'running')
+	`, userID, exportID, status, progressPct, errMsg, lease, now)
 	return err
 }
 
@@ -257,7 +316,7 @@ func (r *canvasExportRepository) Complete(ctx context.Context, userID int64, exp
 	if r == nil || r.db == nil {
 		return service.ErrAudioStorageUnavailable
 	}
-	_, err := r.db.ExecContext(ctx, `
+	res, err := r.db.ExecContext(ctx, `
 		UPDATE canvas_export_jobs
 		SET status = 'completed',
 		    progress_pct = 100,
@@ -267,10 +326,18 @@ func (r *canvasExportRepository) Complete(ctx context.Context, userID int64, exp
 		    error_message = '',
 		    completed_at = $6,
 		    expires_at = $7,
+		    lease_expires_at = NULL,
 		    updated_at = $6
 		WHERE user_id = $1 AND id = $2
+		  AND status IN ('queued', 'running')
 	`, userID, exportID, outputKey, durationMS, byteSize, completedAt, expiresAt)
-	return err
+	if err != nil {
+		return err
+	}
+	if n, nErr := res.RowsAffected(); nErr == nil && n == 0 {
+		return service.ErrCanvasExportNotFound
+	}
+	return nil
 }
 
 // =============================================================================
