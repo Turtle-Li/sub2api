@@ -3,7 +3,7 @@ name: sub2-creative
 description: 使用本机 sub2 CLI 登录创作工作台、动态拉取实时模型/价格/版本信息、智能选择渠道并按报价生成图片/视频/配音/声纹/配乐与成片剪辑。
 ---
 
-# Sub2 Creative CLI Agent Skill（v1.2.3 · 动态能力、全云端配音与自更新版）
+# Sub2 Creative CLI Agent Skill（v1.2.4 · 动态能力、全云端配音与自更新版）
 
 > **核心原则**：站点支持的模型、渠道、价格与额度会随后台配置动态变化。**永远不要凭旧记忆猜测可用模型或单价**，每次任务开始前以 `sub2 capabilities --json`（推荐配合 `--module <name> --compact` 控体积防截断）的实时返回为唯一真源。
 

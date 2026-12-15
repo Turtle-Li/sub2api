@@ -967,7 +967,11 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 		return nil, failErr
 	}
 	if strings.TrimSpace(*outPath) != "" {
-		n, ct, dlErr := api.c.DownloadAuthenticated(ctx, "/video/jobs/"+url.PathEscape(pollJobID)+"/content", nil, *outPath)
+		retryWait := 2 * time.Second
+		if *pollInterval > 0 && *pollInterval < retryWait {
+			retryWait = *pollInterval
+		}
+		n, ct, dlErr := downloadVideoContentWhenReady(ctx, api.c, "/video/jobs/"+url.PathEscape(pollJobID)+"/content", *outPath, retryWait, 30)
 		if dlErr != nil {
 			return nil, dlErr
 		}
@@ -979,6 +983,37 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 		}, nil
 	}
 	return finalRaw, nil
+}
+
+func isVideoContentNotReady(err error) bool {
+	var apiErr *client.APIError
+	return errors.As(err, &apiErr) &&
+		apiErr.StatusCode == http.StatusConflict &&
+		strings.EqualFold(strings.TrimSpace(apiErr.Code), "video_not_ready")
+}
+
+// downloadVideoContentWhenReady retries read-only video content downloads when a
+// freshly completed job is still finalizing its COS archive (409 video_not_ready).
+func downloadVideoContentWhenReady(ctx context.Context, c *client.Client, endpoint, outPath string, retryInterval time.Duration, maxAttempts int) (int64, string, error) {
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
+	if retryInterval <= 0 {
+		retryInterval = 2 * time.Second
+	}
+	for attempt := 1; ; attempt++ {
+		n, ct, err := c.DownloadAuthenticated(ctx, endpoint, nil, outPath)
+		if err == nil || attempt >= maxAttempts || !isVideoContentNotReady(err) {
+			return n, ct, err
+		}
+		timer := time.NewTimer(retryInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return 0, "", ctx.Err()
+		case <-timer.C:
+		}
+	}
 }
 
 func inspectVideoWaitFailure(jobID string, finalRaw json.RawMessage) error {

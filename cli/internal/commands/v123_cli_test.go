@@ -346,3 +346,51 @@ func TestV123ImageGenerateOutAndOutDirAndVideoImplicitWait(t *testing.T) {
 		}
 	}
 }
+
+func TestV124VideoGenerateRetriesTransientVideoNotReadyArchiveWindow(t *testing.T) {
+	var contentAttempts int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/cli/v1/video/jobs/quote":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"pricing_revision":"vq_arch"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/cli/v1/video/jobs":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"id":"vid_arch","status":"queued"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/cli/v1/video/jobs/vid_arch":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"id":"vid_arch","status":"completed"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/cli/v1/video/jobs/vid_arch/content":
+			contentAttempts++
+			if contentAttempts < 3 {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"code":"video_not_ready","message":"Video content not available"}`))
+				return
+			}
+			w.Header().Set("Content-Type", "video/mp4")
+			_, _ = w.Write([]byte("MP4-ARCHIVED"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	store := auth.NewStore(filepath.Join(t.TempDir(), "credentials.json"))
+	_ = store.Save(auth.DefaultProfile, auth.ProfileCredentials{
+		BaseURL:         srv.URL,
+		ClientID:        auth.DefaultClient,
+		AccessToken:     "s2cli_at_ok",
+		RefreshToken:    "s2cli_rt_ok",
+		AccessExpiresAt: time.Now().Add(5 * time.Minute),
+	})
+	var out, errBuf bytes.Buffer
+	app := &App{Auth: auth.NewAuthenticator(store), Stdout: &out, Stderr: &errBuf}
+	dest := filepath.Join(t.TempDir(), "ready.mp4")
+	code := app.Execute(context.Background(), []string{
+		"video", "generate", "--model", "seedance-2.5", "--seconds", "5", "--prompt", "waves",
+		"--poll-interval", "5ms", "--out", dest, "--json",
+	})
+	if code != 0 || contentAttempts != 3 {
+		t.Fatalf("expected 3 download attempts to succeed, got code=%d attempts=%d out=%s", code, contentAttempts, out.String())
+	}
+	if b, err := os.ReadFile(dest); err != nil || string(b) != "MP4-ARCHIVED" {
+		t.Fatalf("unexpected downloaded video: %q err=%v", string(b), err)
+	}
+}
