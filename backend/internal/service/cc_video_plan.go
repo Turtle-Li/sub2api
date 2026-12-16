@@ -124,6 +124,37 @@ func IsCCVideoModel(model string) bool {
 	return ok
 }
 
+// CCVideoUsesBasePlusStep reports whether a logical CC model's upstream channels
+// are purely per-request (Seedance 2.0 family) and therefore exposed in admin
+// pricing as a minimum-duration base price plus per-extra-second step price.
+func CCVideoUsesBasePlusStep(model string) bool {
+	switch model {
+	case CCVideo20Model, CCVideo20FastModel, CCVideo20MiniModel:
+		return true
+	default:
+		return false
+	}
+}
+
+// CCVideoAdminPriceTiers returns the site-price editor tier keys for a CC model.
+// Models with upstream per-second channels use one per-second tier per resolution
+// ("480p", "720p", "1080p"); purely per-request models use paired "<res>:base"
+// (covering min_seconds) and "<res>:step" (each additional second) tiers.
+func CCVideoAdminPriceTiers(model string) []string {
+	spec, ok := ccModelSpecFor(model)
+	if !ok {
+		return nil
+	}
+	if !CCVideoUsesBasePlusStep(model) {
+		return slices.Clone(spec.Resolutions)
+	}
+	tiers := make([]string, 0, len(spec.Resolutions)*2)
+	for _, res := range spec.Resolutions {
+		tiers = append(tiers, res+":base", res+":step")
+	}
+	return tiers
+}
+
 func IsCCVideoGroup(g *Group) bool {
 	return isVideoStudioModelOnly(g) && !slices.ContainsFunc(g.ModelAllowlist.Models, func(id string) bool { return !IsCCVideoModel(id) })
 }
@@ -367,6 +398,54 @@ func ccAmount(price float64, quantity int, factor float64) (int64, float64) {
 	return u.Int64(), float64(u.Int64()) / 1e8
 }
 
+// ccBasePlusStepReference computes base + extraSeconds*step at exact 8-decimal
+// ledger precision so base+step quotes stay strictly monotonic without float drift.
+func ccBasePlusStepReference(basePrice, stepPrice float64, extraSeconds int) (int64, float64) {
+	if !finitePositiveVideoCost(basePrice) || !finitePositiveVideoCost(stepPrice) || extraSeconds < 0 {
+		return 0, 0
+	}
+	total := new(big.Rat).Set(ccDecimal(basePrice))
+	if extraSeconds > 0 {
+		extra := new(big.Rat).Mul(ccDecimal(stepPrice), big.NewRat(int64(extraSeconds), 1))
+		total.Add(total, extra)
+	}
+	total.Mul(total, big.NewRat(100000000, 1))
+	total.Add(total, big.NewRat(1, 2))
+	u := new(big.Int).Quo(total.Num(), total.Denom())
+	if !u.IsInt64() || u.Sign() <= 0 {
+		return 0, 0
+	}
+	return u.Int64(), float64(u.Int64()) / 1e8
+}
+
+func (t ccTariff) resolveUserCharge(res string, seconds, minSeconds int, hasVideo bool) (billingUnit string, billingQty int, unitPrice, finalAmount float64, basePlusStep, ok bool) {
+	basePrice := t.userPrices[res+":base"]
+	stepPrice := t.userPrices[res+":step"]
+	if finitePositiveVideoCost(basePrice) && finitePositiveVideoCost(stepPrice) {
+		extra := seconds - minSeconds
+		if extra < 0 {
+			return "", 0, 0, 0, false, false
+		}
+		refUnits, refAmount := ccBasePlusStepReference(basePrice, stepPrice, extra)
+		if refUnits == 0 {
+			return "", 0, 0, 0, false, false
+		}
+		finalUnits, finalAmt := ccAmount(refAmount, 1, t.factor)
+		if finalUnits == 0 {
+			return "", 0, 0, 0, false, false
+		}
+		return "request", 1, refAmount, finalAmt, true, true
+	}
+	// If only one half of a base+step pair is present without a legacy per-second
+	// fallback, fail closed rather than silently charging an unintended curve.
+	perSec := t.userSecondPrice(res, hasVideo)
+	userUnits, finalAmt := ccAmount(perSec, seconds, t.factor)
+	if userUnits == 0 {
+		return "", 0, 0, 0, false, false
+	}
+	return "second", seconds, perSec, finalAmt, false, true
+}
+
 func ResolveCCVideoPlan(g *Group, model, size string, seconds int, hasVideo bool, factor float64, accounts []VideoStudioCatalogueAccount) (CCVideoPlan, bool) {
 	return ccPriceTable(g, model, factor, accounts).resolve(size, seconds, hasVideo)
 }
@@ -395,9 +474,8 @@ func (t ccTariff) resolve(size string, seconds int, hasVideo bool) (CCVideoPlan,
 	if hasVideo && spec.MaxReferenceVideos == 0 {
 		return best, false
 	}
-	unitPrice := t.userSecondPrice(res, hasVideo)
-	userUnits, finalAmount := ccAmount(unitPrice, seconds, t.factor)
-	if userUnits == 0 {
+	billingUnit, billingQty, unitPrice, finalAmount, _, ok := t.resolveUserCharge(res, seconds, spec.MinSeconds, hasVideo)
+	if !ok {
 		return best, false
 	}
 	var lowestUpstream int64
@@ -437,8 +515,8 @@ func (t ccTariff) resolve(size string, seconds int, hasVideo bool) (CCVideoPlan,
 		Ratio:             ratio,
 		Seconds:           seconds,
 		HasReferenceVideo: hasVideo,
-		BillingUnit:       "second",
-		BillingQuantity:   seconds,
+		BillingUnit:       billingUnit,
+		BillingQuantity:   billingQty,
 		UnitPrice:         unitPrice,
 		FinalAmount:       finalAmount,
 		Currency:          PricingCurrencyCNY,
@@ -459,6 +537,7 @@ func (t ccTariff) catalogue(k *APIKey) VideoStudioModel {
 	m.SizeQuotes = map[string]map[int]float64{}
 	m.ReferenceVideoSizeQuotes = map[string]map[int]float64{}
 	var sizes []string
+	var sawBasePlusStep, sawPerSecond bool
 	for _, size := range m.Sizes {
 		for _, video := range []bool{false, true} {
 			if video && spec.MaxReferenceVideos == 0 {
@@ -474,12 +553,20 @@ func (t ccTariff) catalogue(k *APIKey) VideoStudioModel {
 						table[size] = map[int]float64{}
 					}
 					table[size][sec] = plan.FinalAmount
+					if plan.BillingUnit == "request" {
+						sawBasePlusStep = true
+					} else {
+						sawPerSecond = true
+					}
 				}
 			}
 		}
 		if len(m.SizeQuotes[size])+len(m.ReferenceVideoSizeQuotes[size]) > 0 {
 			sizes = append(sizes, size)
 		}
+	}
+	if sawBasePlusStep && !sawPerSecond {
+		m.BillingStrategy = "base_plus_second"
 	}
 	m.Sizes = sizes
 	m.Quotes = m.SizeQuotes[goodPutWanDefaultSize]

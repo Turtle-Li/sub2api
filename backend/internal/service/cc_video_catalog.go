@@ -381,16 +381,18 @@ type MediaStudioCCRoutingTier struct {
 	PerSecondCost       *float64 `json:"per_second_cost,omitempty"`
 	PerRequestCost      *float64 `json:"per_request_cost,omitempty"`
 	RefVideoRequestCost *float64 `json:"ref_video_request_cost,omitempty"`
+	MaxRequestCost      *float64 `json:"max_request_cost,omitempty"`
 	ActiveSKUCount      int      `json:"active_sku_count"`
 }
 
 type MediaStudioCCRoutingStatus struct {
-	Live        bool                                `json:"live"`
-	SyncedAt    string                              `json:"synced_at,omitempty"`
-	MinSeconds  int                                 `json:"min_seconds"`
-	MaxSeconds  int                                 `json:"max_seconds"`
-	Tiers       map[string]MediaStudioCCRoutingTier `json:"tiers"`
-	RemovedSKUs []string                            `json:"removed_skus,omitempty"`
+	Live         bool                                `json:"live"`
+	SyncedAt     string                              `json:"synced_at,omitempty"`
+	PricingModel string                              `json:"pricing_model,omitempty"`
+	MinSeconds   int                                 `json:"min_seconds"`
+	MaxSeconds   int                                 `json:"max_seconds"`
+	Tiers        map[string]MediaStudioCCRoutingTier `json:"tiers"`
+	RemovedSKUs  []string                            `json:"removed_skus,omitempty"`
 }
 
 // CCVideoAdminRoutingStatus projects the currently active upstream SKU costs and
@@ -402,11 +404,16 @@ func CCVideoAdminRoutingStatus(model string) *MediaStudioCCRoutingStatus {
 	}
 	snap, _ := currentCCVideoCatalog()
 	skus := ccActiveSKUs(model)
+	pricingModel := "per_second"
+	if CCVideoUsesBasePlusStep(model) {
+		pricingModel = "base_plus_second"
+	}
 	out := &MediaStudioCCRoutingStatus{
-		Live:       snap != nil,
-		MinSeconds: spec.MinSeconds,
-		MaxSeconds: spec.MaxSeconds,
-		Tiers:      make(map[string]MediaStudioCCRoutingTier, len(spec.Resolutions)),
+		Live:         snap != nil,
+		PricingModel: pricingModel,
+		MinSeconds:   spec.MinSeconds,
+		MaxSeconds:   spec.MaxSeconds,
+		Tiers:        make(map[string]MediaStudioCCRoutingTier, len(spec.Resolutions)),
 	}
 	if snap != nil {
 		out.SyncedAt = snap.SyncedAt.Format(time.RFC3339)
@@ -432,6 +439,10 @@ func CCVideoAdminRoutingStatus(model string) *MediaStudioCCRoutingStatus {
 				if tier.PerRequestCost == nil || c < *tier.PerRequestCost {
 					v := c
 					tier.PerRequestCost = &v
+				}
+				if tier.MaxRequestCost == nil || c > *tier.MaxRequestCost {
+					v := c
+					tier.MaxRequestCost = &v
 				}
 				if sku.Material == "all" && (tier.RefVideoRequestCost == nil || c < *tier.RefVideoRequestCost) {
 					v := c

@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import type { VideoModel } from '../api'
-import { videoQuoteAmount, videoQuoteComparison, videoQuoteId, videoQuoteUnitRate, type VideoOfficialPrice } from '../quote'
+import {
+  isBasePlusSecondVideoModel,
+  videoQuoteAmount,
+  videoQuoteBaseAndStep,
+  videoQuoteComparison,
+  videoQuoteId,
+  videoQuoteUnitRate,
+  type VideoOfficialPrice,
+} from '../quote'
 
 const lowReference: VideoOfficialPrice = {
   amount: .3, currency: 'CNY', unit: 'second', source_name: '官方参考',
@@ -149,5 +157,28 @@ describe('video quotes for the exact request', () => {
     }
     expect(videoQuoteAmount(portrait, '1280x720', 5, true)).toBe(3.25)
     expect(videoQuoteAmount(portrait, '1280x720', 30, true)).toBe(19.5)
+
+    // Base+step Seedance 2.0 exposes exact base (min_seconds) and per-extra-second step
+    const fast20: VideoModel = {
+      ...ccModel,
+      id: 'seedance-2.0-fast',
+      label: 'Seedance 2.0 Fast',
+      billing_strategy: 'base_plus_second',
+      min_seconds: 4,
+      max_seconds: 15,
+      default_seconds: 5,
+      sizes: ['1280x720'],
+      quotes: { 4: 2.8, 5: 3.0, 10: 4.0, 15: 5.0 },
+      size_quotes: {
+        '1280x720': { 4: 2.8, 5: 3.0, 10: 4.0, 15: 5.0 },
+      },
+      reference_video_size_quotes: undefined,
+    }
+    expect(isBasePlusSecondVideoModel(fast20)).toBe(true)
+    expect(videoQuoteBaseAndStep(fast20, '1280x720', false)).toEqual({
+      minSeconds: 4,
+      baseAmount: 2.8,
+      stepAmount: 0.2,
+    })
   })
 })

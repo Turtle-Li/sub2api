@@ -134,5 +134,33 @@ describe('media group price changes', () => {
         expect.objectContaining({ tier_label: '720p', per_request_price: 0.58 }),
       ],
     }))
+
+    // Base+step Seedance 2.0 tiers preserve paired labels while retiring legacy per-second entries.
+    const baseStepTarget: MediaPriceTarget = {
+      id: 'seedance-2.0-fast',
+      kind: 'video',
+      groupId: 50,
+      storage: 'model_pricing',
+      tiers: ['720p:base', '720p:step'],
+    }
+    const legacy20Card: ChannelModelPricing = {
+      ...card,
+      models: ['seedance-2.0-fast'],
+      billing_mode: 'video',
+      currency: 'CNY',
+      intervals: [
+        { ...interval, tier_label: '720p', per_request_price: 0.52 },
+      ],
+    }
+    const baseStepConfig = editable(readMediaGroupPrice({ ...emptyGroup, model_pricing: [legacy20Card] }, baseStepTarget))
+    expect(baseStepConfig.values).toEqual({ '720p:base': null, '720p:step': null })
+    const savedBaseStep = baseStepConfig.buildUpdate({ '720p:base': 2.8, '720p:step': 0.2 })
+    expect(savedBaseStep?.model_pricing?.[0]).toEqual(expect.objectContaining({
+      per_request_price: null,
+      intervals: [
+        expect.objectContaining({ tier_label: '720p:base', per_request_price: 2.8 }),
+        expect.objectContaining({ tier_label: '720p:step', per_request_price: 0.2 }),
+      ],
+    }))
   })
 })

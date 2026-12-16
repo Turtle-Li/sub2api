@@ -102,7 +102,7 @@
               <span v-if="model" class="mp-trigger-price" :title="triggerPriceSub">
                 <span class="mp-trigger-price-main">
                   <strong>{{ triggerUnitRate === null ? '—' : formatPoints(triggerUnitRate) }}</strong>
-                  <span v-if="triggerUnitRate !== null" class="mp-trigger-price-unit">{{ isAutomatic(model) ? '点/次' : '点/秒' }}</span>
+                  <span v-if="triggerUnitRate !== null" class="mp-trigger-price-unit">{{ isAutomatic(model) ? '点/次' : triggerBaseAndStep ? '点起' : '点/秒' }}</span>
                 </span>
               </span>
               <svg class="vs-model-trigger-chevron mp-trigger-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
@@ -320,7 +320,15 @@ import { isH3Video, observeVideoOwner, videoDurationMode, videoFrameRequestMiB, 
 import type { pendingImage } from '@/features/video-studio/source'
 import { clearCachedVideoModels, isSupportedVideoStudioModel, readCachedVideoModels, writeCachedVideoModels } from './catalogueCache'
 import { formatCanvasBindError, type CanvasDraftState } from './canvasDraft'
-import { isAutoOptimalVideoModel, isCCVideoModel, videoQuoteAmount, videoQuoteId, videoQuoteUnitRate } from './quote'
+import {
+  isAutoOptimalVideoModel,
+  isBasePlusSecondVideoModel,
+  isCCVideoModel,
+  videoQuoteAmount,
+  videoQuoteBaseAndStep,
+  videoQuoteId,
+  videoQuoteUnitRate,
+} from './quote'
 import VideoMaterials from './VideoMaterials.vue'
 import VideoModelPicker from './VideoModelPicker.vue'
 import './composer.css'
@@ -574,9 +582,15 @@ const quoteSeconds = (m: VideoModel | null) => !m ? 0 : isAutomatic(m) ? m.defau
 const quoteAmount = (m: VideoModel | null, s: number, selectedSize = size.value, refVideo = hasReferenceVideo.value) =>
   videoQuoteAmount(m, selectedSize, s, refVideo)
 const amount = computed(() => catalogVerified.value && enabled.value && eligible.value && !catalogError.value ? quoteAmount(model.value, quoteSeconds(model.value)) : null)
+const triggerBaseAndStep = computed(() => {
+  const m = model.value
+  if (!m || !catalogVerified.value || !enabled.value || !eligible.value || catalogError.value || !isBasePlusSecondVideoModel(m)) return null
+  return videoQuoteBaseAndStep(m, size.value, hasReferenceVideo.value)
+})
 const triggerUnitRate = computed(() => {
   const m = model.value
   if (!m || !catalogVerified.value || !enabled.value || !eligible.value || catalogError.value) return null
+  if (triggerBaseAndStep.value) return triggerBaseAndStep.value.baseAmount
   return videoQuoteUnitRate(m, size.value, isAutomatic(m) ? m.default_seconds : seconds.value, hasReferenceVideo.value)
 })
 const triggerPriceSub = computed(() => {
@@ -587,6 +601,12 @@ const triggerPriceSub = computed(() => {
   if (triggerUnitRate.value === null) return '当前档位暂无报价'
   if (isAutomatic(m)) return '按次计费'
   const cur = parsedSizes.value.find(item => item.raw === size.value)
+  if (triggerBaseAndStep.value) {
+    const pair = triggerBaseAndStep.value
+    const tierPrefix = cur && cur.tierKey !== 'aspect' && cur.tierKey !== 'default' ? `${cur.tierLabel} · ` : ''
+    const stepText = pair.stepAmount !== null ? ` + 续秒 ${formatPoints(pair.stepAmount)} 点/秒` : ''
+    return `${tierPrefix}起步 ${formatPoints(pair.baseAmount)} 点（含 ${pair.minSeconds} 秒）${stepText}`
+  }
   if (isAutoOptimalVideoModel(m)) {
     return cur && cur.tierKey !== 'aspect' && cur.tierKey !== 'default' ? `${cur.tierLabel} · 自动择优` : '自动择优'
   }

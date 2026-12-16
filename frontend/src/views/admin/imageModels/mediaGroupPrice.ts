@@ -115,6 +115,7 @@ export function readMediaGroupPrice(group: PriceGroup, target: MediaPriceTarget)
   }
 
   const readCCLegacyPerSecond = (tier: string): number | null => {
+    if (tier.includes(':')) return null
     for (const suffix of [':nv:second', ':all:second']) {
       const legacy = intervals.find(interval => interval.tier_label === `${tier}${suffix}`)
       if (legacy?.per_request_price !== undefined && legacy.per_request_price !== null && isPrice(legacy.per_request_price)) {
@@ -140,12 +141,15 @@ export function readMediaGroupPrice(group: PriceGroup, target: MediaPriceTarget)
       if (!entries.length) return null
       const card = { ...(original ?? blankCard(group, target, currency)), models: [target.id], intervals: [...intervals] }
       if (isCCVideo) {
-        // Normalize edited resolution tiers to clean per-second labels and retire
-        // obsolete mixed ":second"/":request" entries for those resolutions.
-        const editedSet = new Set(entries.map(([tier]) => tier))
-        card.intervals = card.intervals.filter(
-          interval => !Array.from(editedSet).some(tier => interval.tier_label.startsWith(`${tier}:`)),
-        )
+        // Normalize edited resolution tiers and retire obsolete mixed/legacy
+        // entries for those resolutions while preserving paired ":base"/":step".
+        const targetTierSet = new Set(target.tiers)
+        const editedResolutions = new Set(entries.map(([tier]) => tier.split(':')[0]))
+        card.intervals = card.intervals.filter(interval => {
+          const res = interval.tier_label.split(':')[0]
+          if (!editedResolutions.has(res)) return true
+          return targetTierSet.has(interval.tier_label)
+        })
         card.per_request_price = null
       }
       for (const [tier, amount] of entries) {

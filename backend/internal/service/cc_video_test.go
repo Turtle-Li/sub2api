@@ -267,6 +267,85 @@ func TestCCVideoQuoteBindsRouteAndPrice(t *testing.T) {
 	require.Equal(t, "cc-sd2.5-t-480", p2.UpstreamModel)
 	require.NotEqual(t, id, next)
 }
+
+func TestCCVideoBasePlusStepPricing(t *testing.T) {
+	require.Equal(t, []string{"480p", "720p", "1080p"}, CCVideoAdminPriceTiers(CCVideoModel))
+	require.Equal(t, []string{"720p:base", "720p:step"}, CCVideoAdminPriceTiers(CCVideo20Model))
+	require.Equal(t, []string{"720p:base", "720p:step"}, CCVideoAdminPriceTiers(CCVideo20FastModel))
+	require.Equal(t, []string{"480p:base", "480p:step", "720p:base", "720p:step"}, CCVideoAdminPriceTiers(CCVideo20MiniModel))
+
+	status := CCVideoAdminRoutingStatus(CCVideo20FastModel)
+	require.NotNil(t, status)
+	require.Equal(t, "base_plus_second", status.PricingModel)
+	require.NotNil(t, status.Tiers["720p"].PerRequestCost)
+	require.InDelta(t, 1.6, *status.Tiers["720p"].PerRequestCost, 1e-8)
+	require.NotNil(t, status.Tiers["720p"].MaxRequestCost)
+	require.InDelta(t, 2.8, *status.Tiers["720p"].MaxRequestCost, 1e-8)
+
+	// Base + step pricing for Seedance 2.0 Fast: base 2.80 (4s) + 0.20 per extra second.
+	k, accounts := ccTestCard(CCVideo20FastModel)
+	base, step := 2.80, 0.20
+	k.Group.ModelPricing[0].Intervals = []PricingInterval{
+		{TierLabel: "720p:base", PerRequestPrice: &base},
+		{TierLabel: "720p:step", PerRequestPrice: &step},
+	}
+
+	cat := ccPriceTable(k.Group, CCVideo20FastModel, 1, accounts).catalogue(k)
+	require.Equal(t, "base_plus_second", cat.BillingStrategy)
+	prev := 0.0
+	for sec := 4; sec <= 15; sec++ {
+		want := 2.80 + float64(sec-4)*0.20
+		require.InDelta(t, want, cat.SizeQuotes["1280x720"][sec], 1e-8)
+		require.Greater(t, cat.SizeQuotes["1280x720"][sec], prev)
+		prev = cat.SizeQuotes["1280x720"][sec]
+	}
+
+	// Reservation validation succeeds at both 1x and non-1x multipliers.
+	for _, factor := range []float64{1, 1.25} {
+		plan, quoteID, ok := ResolveCCVideoQuote(k, CCVideo20FastModel, "1280x720", 15, false, factor, accounts)
+		require.True(t, ok)
+		require.Equal(t, "request", plan.BillingUnit)
+		require.Equal(t, 1, plan.BillingQuantity)
+		require.InDelta(t, 5.0, plan.UnitPrice, 1e-8)
+		require.InDelta(t, 5.0*factor, plan.FinalAmount, 1e-8)
+		require.Equal(t, "cc-sd2-fast-720", plan.UpstreamModel)
+		job := DurableVideoJob{
+			UserID: k.UserID, GroupID: k.Group.ID, Model: plan.LogicalModel,
+			RelayOrigin: CCVideoOrigin, Multiplier: factor, AccountID: plan.AccountID,
+			Resolution: plan.Resolution, Seconds: plan.Seconds, Currency: plan.Currency,
+			HoldAmount: plan.FinalAmount, ReferenceAmount: plan.UnitPrice,
+			CCPlan: plan, CCQuoteID: quoteID,
+		}
+		require.True(t, ValidCCReservation(job, k.Group, factor, accounts))
+	}
+
+	// Half-configured pair (base without step, no legacy per-second fallback) fails closed.
+	k.Group.ModelPricing[0].Intervals = []PricingInterval{
+		{TierLabel: "720p:base", PerRequestPrice: &base},
+	}
+	_, ok := ResolveCCVideoPlan(k.Group, CCVideo20FastModel, "1280x720", 4, false, 1, accounts)
+	require.False(t, ok)
+
+	// Legacy per-second interval still works seamlessly as fallback, and base+step wins when both exist.
+	legacySec := 0.34
+	k.Group.ModelPricing[0].Intervals = []PricingInterval{
+		{TierLabel: "720p", PerRequestPrice: &legacySec},
+	}
+	pLegacy, ok := ResolveCCVideoPlan(k.Group, CCVideo20FastModel, "1280x720", 10, false, 1, accounts)
+	require.True(t, ok)
+	require.Equal(t, "second", pLegacy.BillingUnit)
+	require.InDelta(t, 3.4, pLegacy.FinalAmount, 1e-8)
+
+	k.Group.ModelPricing[0].Intervals = append(k.Group.ModelPricing[0].Intervals,
+		PricingInterval{TierLabel: "720p:base", PerRequestPrice: &base},
+		PricingInterval{TierLabel: "720p:step", PerRequestPrice: &step},
+	)
+	pPair, ok := ResolveCCVideoPlan(k.Group, CCVideo20FastModel, "1280x720", 10, false, 1, accounts)
+	require.True(t, ok)
+	require.Equal(t, "request", pPair.BillingUnit)
+	require.InDelta(t, 4.0, pPair.FinalAmount, 1e-8)
+}
+
 func TestCCVideoReceiptValidation(t *testing.T) {
 	for _, body := range []string{`{"status":"SUCCEEDED"}`, `{"status":"FAILED","object":"https://cdn.example.org/file"}`, `{"status":"RUNNING","task_id":"different"}`, `{"status":"UNKNOWN"}`, `not json`} {
 		_, err := decodeCCReceipt(strings.NewReader(body), "job")

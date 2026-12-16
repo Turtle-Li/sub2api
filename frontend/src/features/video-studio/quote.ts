@@ -18,6 +18,32 @@ export function isAutoOptimalVideoModel(model: Pick<VideoModel, 'id' | 'provider
   return Boolean(model && model.billing_strategy === 'auto_optimal')
 }
 
+export function isBasePlusSecondVideoModel(model: Pick<VideoModel, 'id' | 'provider' | 'billing_strategy'> | null | undefined): boolean {
+  return Boolean(model && model.billing_strategy === 'base_plus_second')
+}
+
+export interface VideoBasePlusStepQuote {
+  readonly minSeconds: number
+  readonly baseAmount: number
+  readonly stepAmount: number | null
+}
+
+export function videoQuoteBaseAndStep(
+  model: VideoModel | null,
+  size: string,
+  hasReferenceVideo = false,
+): VideoBasePlusStepQuote | null {
+  if (!model || !isBasePlusSecondVideoModel(model) || !videoQuoteId(model, hasReferenceVideo)) return null
+  const minSeconds = model.min_seconds
+  if (!Number.isSafeInteger(minSeconds) || minSeconds <= 0) return null
+  const baseAmount = videoQuoteAmount(model, size, minSeconds, hasReferenceVideo)
+  if (baseAmount === null) return null
+  const nextAmount = videoQuoteAmount(model, size, minSeconds + 1, hasReferenceVideo)
+  const rawStep = nextAmount !== null ? Number((nextAmount - baseAmount).toFixed(8)) : null
+  const stepAmount = rawStep !== null && Number.isFinite(rawStep) && rawStep > 0 ? rawStep : null
+  return { minSeconds, baseAmount, stepAmount }
+}
+
 export function videoQuoteId(model: VideoModel | null, hasReferenceVideo = false): string {
   if (!model) return ''
   if (hasReferenceVideo && isCCVideoModel(model)) {

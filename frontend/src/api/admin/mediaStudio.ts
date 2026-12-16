@@ -50,12 +50,14 @@ export interface MediaStudioCCRoutingTier {
   per_second_cost?: number
   per_request_cost?: number
   ref_video_request_cost?: number
+  max_request_cost?: number
   active_sku_count: number
 }
 
 export interface MediaStudioCCRoutingStatus {
   live: boolean
   synced_at?: string
+  pricing_model?: 'per_second' | 'base_plus_second' | string
   min_seconds: number
   max_seconds: number
   tiers: Record<string, MediaStudioCCRoutingTier>

@@ -205,7 +205,15 @@ import {
   type VideoModel,
   type VideoReferenceKind,
 } from './api'
-import { isAutoOptimalVideoModel, isCCVideoModel, isWanVideoModel, videoQuoteComparison, videoQuoteUnitRate } from './quote'
+import {
+  isAutoOptimalVideoModel,
+  isBasePlusSecondVideoModel,
+  isCCVideoModel,
+  isWanVideoModel,
+  videoQuoteBaseAndStep,
+  videoQuoteComparison,
+  videoQuoteUnitRate,
+} from './quote'
 
 const props = defineProps<{
   models: VideoModel[]
@@ -496,14 +504,22 @@ function optionHasRefVideo(model: VideoModel): boolean {
   return Boolean(effectiveActiveModelId.value === model.id && props.hasReferenceVideo)
 }
 
+function optionBaseAndStep(model: VideoModel) {
+  if (resolvedQuoteState.value !== 'verified' || !isBasePlusSecondVideoModel(model)) return null
+  return videoQuoteBaseAndStep(model, optionEffectiveSize(model), optionHasRefVideo(model))
+}
 function optionUnitRate(model: VideoModel): number | null {
   if (resolvedQuoteState.value !== 'verified') return null
+  const pair = optionBaseAndStep(model)
+  if (pair) return pair.baseAmount
   const size = optionEffectiveSize(model)
   const preferredSeconds = effectiveActiveModelId.value === model.id ? props.selectedSeconds : undefined
   return videoQuoteUnitRate(model, size, preferredSeconds, optionHasRefVideo(model))
 }
 function optionUnitLabel(model: VideoModel) {
-  return isAutomatic(model) ? '点/次' : '点/秒'
+  if (isAutomatic(model)) return '点/次'
+  if (optionBaseAndStep(model)) return '点起'
+  return '点/秒'
 }
 function optionComparison(model: VideoModel) {
   if (resolvedQuoteState.value !== 'verified' || isWanVideoModel(model)) return null
@@ -537,6 +553,12 @@ function optionPriceValue(model: VideoModel) {
 }
 function optionPriceMeta(model: VideoModel) {
   if (isAutomatic(model)) return '按次计费'
+  const pair = optionBaseAndStep(model)
+  if (pair) {
+    return pair.stepAmount !== null
+      ? `含${pair.minSeconds}秒 · 续秒+${pointsFormat.format(pair.stepAmount)}点`
+      : `含${pair.minSeconds}秒起步`
+  }
   if (isAutoOptimalVideoModel(model)) return '自动择优'
   return '按秒计费'
 }
@@ -674,9 +696,15 @@ function priceCapability(model: VideoModel) {
     if (resolvedQuoteState.value === 'unavailable') return '暂时无法核对报价，请刷新后确认'
     return '未下发有效报价'
   }
+  const pair = optionBaseAndStep(model)
+  const tier = optionTierLabel(model)
+  if (pair) {
+    const stepText = pair.stepAmount !== null ? `，超出每秒 +${pointsFormat.format(pair.stepAmount)} 点` : ''
+    const scope = tier ? `${tier}，` : ''
+    return `起步 ${pointsFormat.format(pair.baseAmount)} 点（含 ${pair.minSeconds} 秒）${stepText}（${scope}越长单秒越划算，按确认总价结算）`
+  }
   const pts = `${pointsFormat.format(v)} ${optionUnitLabel(model)}`
   if (isAutomatic(model)) return `${pts}（按次计费，以成片为准）`
-  const tier = optionTierLabel(model)
   if (isCCVideoModel(model)) {
     return tier ? `${pts}（${tier}，按所选秒数计费，成功后按确认总价结算）` : `${pts}（按所选秒数计费，成功后按确认总价结算）`
   }

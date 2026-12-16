@@ -151,4 +151,59 @@ describe('admin media site-price editor', () => {
 
     wrapper.unmount()
   })
+
+  it('renders Seedance 2.0 paired base+step inputs with paired validation, one-click suggested pricing, and margin preview', async () => {
+    const fastTarget: MediaPriceTarget = {
+      id: 'seedance-2.0-fast',
+      kind: 'video',
+      groupId: 50,
+      storage: 'model_pricing',
+      tiers: ['720p:base', '720p:step'],
+      upstreamRouting: {
+        live: true,
+        pricing_model: 'base_plus_second',
+        min_seconds: 4,
+        max_seconds: 15,
+        tiers: {
+          '720p': { per_request_cost: 1.6, ref_video_request_cost: 1.8, max_request_cost: 2.8, active_sku_count: 4 },
+        },
+      },
+    }
+    vi.mocked(getById).mockResolvedValueOnce({
+      id: 50,
+      platform: 'openai',
+      name: '生视频',
+      model_pricing: [],
+      updated_at: first,
+    } as unknown as AdminGroup)
+
+    const wrapper = mount(MediaModelPriceEditor, {
+      props: { label: 'Seedance 2.0 Fast', target: fastTarget },
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('720P · 起步价（含最短 4 秒）')
+    expect(wrapper.text()).toContain('720P · 续秒加价（第 5 秒起每秒）')
+    expect(wrapper.get('[data-testid="cc-profit-preview"]').text()).toContain('推荐起步 ¥2.80（含 4s）+ 续秒 ¥0.20/s → 15s 合计 ¥5.00')
+
+    // Filling only base without step blocks save with paired validation error
+    await wrapper.get('input[data-tier="720p:base"]').setValue('2.80')
+    expect(wrapper.text()).toContain('起步价与续秒加价须成对配置')
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+
+    // One-click apply fills both recommended base and step and shows positive margins
+    await wrapper.get('[data-testid="apply-cc-suggested-prices"]').trigger('click')
+    expect((wrapper.get('input[data-tier="720p:base"]').element as HTMLInputElement).value).toBe('2.80')
+    expect((wrapper.get('input[data-tier="720p:step"]').element as HTMLInputElement).value).toBe('0.20')
+    const preview = wrapper.get('[data-testid="cc-profit-preview"]').text()
+    expect(preview).toContain('用户实付 4s ¥2.80 · 10s ¥4.00 · 15s ¥5.00')
+    expect(preview).toContain('常规毛利 ¥1.20 → ¥3.40')
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+
+    // Setting base below upstream per-request cost shows loss warning
+    await wrapper.get('input[data-tier="720p:base"]').setValue('1.20')
+    expect(wrapper.get('[data-testid="cc-profit-preview"]').text()).toContain('短时长会亏损')
+
+    wrapper.unmount()
+  })
 })

@@ -126,7 +126,7 @@ func MediaStudioVideoAdminConfig(cfg *config.Config) MediaStudioAdminVideo {
 				model.GroupID = unified
 			}
 			model.DispatchEnabled = gateway.CCVideoEnabled && model.GroupID > 0
-			model.PriceTiers = mediaStudioVideoOfficialTiers(id)
+			model.PriceTiers = CCVideoAdminPriceTiers(id)
 			model.UpstreamRouting = CCVideoAdminRoutingStatus(id)
 		case MuseVideoModel:
 			model.GroupID = gateway.VideoStudioMuseGroupID

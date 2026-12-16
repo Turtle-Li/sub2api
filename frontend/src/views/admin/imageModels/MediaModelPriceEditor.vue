@@ -69,23 +69,35 @@ const CC_TIER_LABELS: Readonly<Record<string, string>> = {
   '480p': '480P · 按秒售价',
   '720p': '720P · 按秒售价',
   '1080p': '1080P · 按秒售价',
+  '480p:base': '480P · 起步价（含最短 4 秒）',
+  '480p:step': '480P · 续秒加价（第 5 秒起每秒）',
+  '720p:base': '720P · 起步价（含最短 4 秒）',
+  '720p:step': '720P · 续秒加价（第 5 秒起每秒）',
+  '1080p:base': '1080P · 起步价（含最短 4 秒）',
+  '1080p:step': '1080P · 续秒加价（第 5 秒起每秒）',
+}
+
+interface CCUpstreamCostTier {
+  readonly perSecondCost?: number
+  readonly perRequestCost?: number
+  readonly refVideoRequestCost?: number
+  readonly maxRequestCost?: number
+  readonly activeSkuCount?: number
+  readonly note?: string
 }
 
 interface CCUpstreamCostSpec {
   readonly minSeconds: number
   readonly maxSeconds: number
-  readonly tiers: Readonly<Record<string, {
-    readonly perSecondCost?: number
-    readonly perRequestCost?: number
-    readonly refVideoRequestCost?: number
-    readonly note?: string
-  }>>
+  readonly pricingModel: 'per_second' | 'base_plus_second'
+  readonly tiers: Readonly<Record<string, CCUpstreamCostTier>>
 }
 
 const CC_UPSTREAM_COST_SPECS: Readonly<Record<string, CCUpstreamCostSpec>> = {
   'seedance-2.5': {
     minSeconds: 5,
     maxSeconds: 30,
+    pricingModel: 'per_second',
     tiers: {
       '480p': { perSecondCost: 0.18, perRequestCost: 4.4 },
       '720p': { perSecondCost: 0.22, perRequestCost: 4.2 },
@@ -95,6 +107,7 @@ const CC_UPSTREAM_COST_SPECS: Readonly<Record<string, CCUpstreamCostSpec>> = {
   'seedance-2.5-portrait': {
     minSeconds: 5,
     maxSeconds: 30,
+    pricingModel: 'per_second',
     tiers: {
       '480p': { perSecondCost: 0.25, perRequestCost: 4.4 },
       '720p': { perSecondCost: 0.31, perRequestCost: 4.2, refVideoRequestCost: 4.2 },
@@ -103,6 +116,7 @@ const CC_UPSTREAM_COST_SPECS: Readonly<Record<string, CCUpstreamCostSpec>> = {
   'seedance-2.5-flash': {
     minSeconds: 5,
     maxSeconds: 30,
+    pricingModel: 'per_second',
     tiers: {
       '480p': { perSecondCost: 0.14, perRequestCost: 4.0 },
       '720p': { perSecondCost: 0.20, perRequestCost: 4.4 },
@@ -111,26 +125,33 @@ const CC_UPSTREAM_COST_SPECS: Readonly<Record<string, CCUpstreamCostSpec>> = {
   'seedance-2.0': {
     minSeconds: 4,
     maxSeconds: 15,
+    pricingModel: 'base_plus_second',
     tiers: {
-      '720p': { perRequestCost: 2.8, refVideoRequestCost: 3.5 },
+      '720p': { perRequestCost: 2.8, refVideoRequestCost: 3.5, maxRequestCost: 3.5 },
     },
   },
   'seedance-2.0-fast': {
     minSeconds: 4,
     maxSeconds: 15,
+    pricingModel: 'base_plus_second',
     tiers: {
-      '720p': { perRequestCost: 1.6, refVideoRequestCost: 2.8 },
+      '720p': { perRequestCost: 1.6, refVideoRequestCost: 1.8, maxRequestCost: 2.8 },
     },
   },
   'seedance-2.0-mini': {
     minSeconds: 4,
     maxSeconds: 15,
+    pricingModel: 'base_plus_second',
     tiers: {
-      '480p': { perRequestCost: 0.8 },
-      '720p': { perRequestCost: 1.2 },
+      '480p': { perRequestCost: 0.8, maxRequestCost: 0.8 },
+      '720p': { perRequestCost: 1.2, maxRequestCost: 1.2 },
     },
   },
 }
+
+const isCCBasePlusStepTarget = computed(
+  () => isCCVideoTarget.value && tiers.value.some((tier) => tier.endsWith(':base') || tier.endsWith(':step')),
+)
 
 function tierDisplayLabel(tier: string): string {
   return isCCVideoTarget.value ? (CC_TIER_LABELS[tier] ?? tier) : tier
@@ -138,12 +159,15 @@ function tierDisplayLabel(tier: string): string {
 
 function tierUnitLabel(tier: string): string {
   if (props.target.kind === 'image') return '每张'
+  if (tier.endsWith(':base')) return '起（含最短时长）'
+  if (tier.endsWith(':step')) return '每续秒'
   if (tier.endsWith(':request')) return '每次'
   return '每计费秒'
 }
 
 const unitLabel = computed(() => {
   if (props.target.kind === 'image') return '每张'
+  if (isCCBasePlusStepTarget.value) return '起步价 + 续秒加价'
   return '每计费秒'
 })
 
@@ -164,23 +188,20 @@ const ccEffectiveRouting = computed(() => {
   if (!isCCVideoTarget.value) return null
   const live = props.target.upstreamRouting
   if (live && live.tiers) {
-    const tiersMap: Record<string, {
-      readonly perSecondCost?: number
-      readonly perRequestCost?: number
-      readonly refVideoRequestCost?: number
-      readonly activeSkuCount?: number
-    }> = {}
+    const tiersMap: Record<string, CCUpstreamCostTier> = {}
     for (const [tierKey, info] of Object.entries(live.tiers)) {
       tiersMap[tierKey] = {
         perSecondCost: info.per_second_cost,
         perRequestCost: info.per_request_cost,
         refVideoRequestCost: info.ref_video_request_cost,
+        maxRequestCost: info.max_request_cost,
         activeSkuCount: info.active_sku_count,
       }
     }
     return {
       live: live.live,
       syncedAt: live.synced_at,
+      pricingModel: live.pricing_model === 'base_plus_second' ? 'base_plus_second' : 'per_second',
       removedSkus: live.removed_skus ?? [],
       minSeconds: live.min_seconds,
       maxSeconds: live.max_seconds,
@@ -192,15 +213,11 @@ const ccEffectiveRouting = computed(() => {
   return {
     live: false,
     syncedAt: undefined,
+    pricingModel: fallback.pricingModel,
     removedSkus: [] as string[],
     minSeconds: fallback.minSeconds,
     maxSeconds: fallback.maxSeconds,
-    tiers: fallback.tiers as Record<string, {
-      readonly perSecondCost?: number
-      readonly perRequestCost?: number
-      readonly refVideoRequestCost?: number
-      readonly activeSkuCount?: number
-    }>,
+    tiers: fallback.tiers,
   }
 })
 
@@ -208,24 +225,112 @@ function roundUpCent(value: number): number {
   return Math.ceil(value * 100 - 1e-9) / 100
 }
 
+function roundUpTenth(value: number): number {
+  return Math.ceil(value * 10 - 1e-9) / 10
+}
+
+function recommendedBaseAndStep(res: string, up: CCUpstreamCostTier): { base: number; step: number } {
+  const req = up.perRequestCost ?? 0
+  const ref = up.refVideoRequestCost ?? req
+  const worst = Math.max(req, ref, up.maxRequestCost ?? req)
+  const base = roundUpTenth(Math.max(req * 1.5, ref * 1.2, worst))
+  const step = res === '480p' ? 0.12 : (req >= 2.5 ? 0.15 : req >= 1.5 ? 0.2 : 0.15)
+  return { base, step }
+}
+
+const ccSuggestedDrafts = computed<Record<string, number>>(() => {
+  if (!isCCVideoTarget.value || !ccEffectiveRouting.value) return {}
+  const spec = ccEffectiveRouting.value
+  const out: Record<string, number> = {}
+  const resolutions = Array.from(new Set(tiers.value.map((tier) => tier.split(':')[0])))
+  for (const res of resolutions) {
+    const up = spec.tiers[res]
+    if (!up || up.activeSkuCount === 0) continue
+    if (tiers.value.includes(`${res}:base`) && tiers.value.includes(`${res}:step`) && up.perRequestCost !== undefined) {
+      const rec = recommendedBaseAndStep(res, up)
+      out[`${res}:base`] = rec.base
+      out[`${res}:step`] = rec.step
+    } else if (tiers.value.includes(res) && up.perSecondCost !== undefined) {
+      out[res] = roundUpCent(up.perSecondCost * 1.8)
+    }
+  }
+  return out
+})
+
+const hasCCSuggestedDrafts = computed(() => Object.keys(ccSuggestedDrafts.value).length > 0)
+
+function applyCCSuggestedPrices() {
+  for (const [tier, value] of Object.entries(ccSuggestedDrafts.value)) {
+    onTierInput(tier, value.toFixed(2))
+  }
+}
+
 const ccProfitPreviews = computed<CCProfitPreviewRow[]>(() => {
   if (!isCCVideoTarget.value || !editableConfig.value || !ccEffectiveRouting.value) return []
   const spec = ccEffectiveRouting.value
   const symbol = editableConfig.value.currency === 'CNY' ? '¥' : '$'
-  return tiers.value
-    .filter((tier) => Boolean(spec.tiers[tier]))
-    .map((tier) => {
-      const up = spec.tiers[tier]!
+  const resolutions = Array.from(new Set(tiers.value.map((tier) => tier.split(':')[0])))
+  return resolutions
+    .filter((res) => Boolean(spec.tiers[res]))
+    .map((res) => {
+      const up = spec.tiers[res]!
       if (up.activeSkuCount === 0 || (up.perSecondCost === undefined && up.perRequestCost === undefined)) {
         return {
-          key: tier,
-          label: tier.toUpperCase(),
+          key: res,
+          label: res.toUpperCase(),
           routing: '内部调度：当前无在架上游通道',
           summary: '上游通道已全部下架，系统已自动暂停该清晰度报价',
           warning: '该清晰度暂无可用上游通道，请联系渠道确认上架状态。',
         }
       }
-      const userPerSec = parsePositivePrice(draftInputs.value[tier] ?? '')
+      const usesPair = tiers.value.includes(`${res}:base`) && tiers.value.includes(`${res}:step`)
+      if (usesPair && up.perRequestCost !== undefined) {
+        const reqCost = up.perRequestCost
+        const worstCost = Math.max(reqCost, up.refVideoRequestCost ?? reqCost, up.maxRequestCost ?? reqCost)
+        const rec = recommendedBaseAndStep(res, up)
+        const routing = worstCost > reqCost
+          ? `内部调度：${spec.minSeconds}–${spec.maxSeconds}s 按次（常规 ${symbol}${formatPreviewPrice(reqCost)}，含参考视频/全画幅最高 ${symbol}${formatPreviewPrice(worstCost)}）`
+          : `内部调度：${spec.minSeconds}–${spec.maxSeconds}s 统一按次（${symbol}${formatPreviewPrice(reqCost)}/次）`
+        const extraMax = spec.maxSeconds - spec.minSeconds
+        const recMaxTotal = rec.base + extraMax * rec.step
+        const suggestedPrice = `推荐起步 ${symbol}${formatPreviewPrice(rec.base)}（含 ${spec.minSeconds}s）+ 续秒 ${symbol}${formatPreviewPrice(rec.step)}/s → ${spec.maxSeconds}s 合计 ${symbol}${formatPreviewPrice(recMaxTotal)}`
+        const baseInput = parsePositivePrice(draftInputs.value[`${res}:base`] ?? '')
+        const stepInput = parsePositivePrice(draftInputs.value[`${res}:step`] ?? '')
+        if (baseInput === null || stepInput === null) {
+          return {
+            key: res,
+            label: res.toUpperCase(),
+            routing,
+            suggestedPrice,
+            summary: baseInput === null && stepInput === null
+              ? '未配置起步价与续秒加价（该清晰度不可报价）'
+              : '起步价与续秒加价须成对填写后才生效',
+            warning: baseInput !== null || stepInput !== null
+              ? '请同时补全起步价和续秒加价，否则该清晰度不会对用户报价。'
+              : undefined,
+          }
+        }
+        const midSec = Math.min(spec.maxSeconds, Math.max(spec.minSeconds, 10))
+        const midRev = baseInput + (midSec - spec.minSeconds) * stepInput
+        const maxRev = baseInput + extraMax * stepInput
+        const minProfit = baseInput - reqCost
+        const maxProfit = maxRev - reqCost
+        let warning: string | undefined
+        if (baseInput < reqCost) {
+          warning = `${spec.minSeconds}s 起步价 ${symbol}${formatPreviewPrice(baseInput)} 低于上游按次成本 ${symbol}${formatPreviewPrice(reqCost)}，短时长会亏损（建议 ≥ ${symbol}${formatPreviewPrice(rec.base)}）`
+        } else if (baseInput < worstCost) {
+          warning = `含参考视频/非核心画幅最高成本为 ${symbol}${formatPreviewPrice(worstCost)}，当前 ${spec.minSeconds}s 起步价 ${symbol}${formatPreviewPrice(baseInput)} 在该场景会微亏（建议 ≥ ${symbol}${formatPreviewPrice(worstCost)}）`
+        }
+        return {
+          key: res,
+          label: res.toUpperCase(),
+          routing,
+          suggestedPrice,
+          summary: `用户实付 ${spec.minSeconds}s ${symbol}${formatPreviewPrice(baseInput)} · ${midSec}s ${symbol}${formatPreviewPrice(midRev)} · ${spec.maxSeconds}s ${symbol}${formatPreviewPrice(maxRev)} · 常规毛利 ${symbol}${formatPreviewPrice(minProfit)} → ${symbol}${formatPreviewPrice(maxProfit)}`,
+          warning,
+        }
+      }
+      const userPerSec = parsePositivePrice(draftInputs.value[res] ?? '')
       let firstReqSec: number | null = null
       if (up.perSecondCost !== undefined && up.perRequestCost !== undefined) {
         for (let s = spec.minSeconds; s <= spec.maxSeconds; s++) {
@@ -258,8 +363,8 @@ const ccProfitPreviews = computed<CCProfitPreviewRow[]>(() => {
         : `${spec.minSeconds}s 保本 ≥ ${symbol}${formatPreviewPrice(roundUpCent(breakeven))}/s（参考 ${symbol}${formatPreviewPrice(suggested)}/s）`
       if (userPerSec === null) {
         return {
-          key: tier,
-          label: tier.toUpperCase(),
+          key: res,
+          label: res.toUpperCase(),
           routing,
           suggestedPrice,
           summary: '未配置每秒售价（该档位不可报价）',
@@ -273,8 +378,8 @@ const ccProfitPreviews = computed<CCProfitPreviewRow[]>(() => {
         ? `${spec.minSeconds}s 售价 ${symbol}${formatPreviewPrice(minRev)} 低于上游成本 ${symbol}${formatPreviewPrice(minCost)}（建议 ≥ ${symbol}${formatPreviewPrice(roundUpCent(breakeven))}/s）`
         : undefined
       return {
-        key: tier,
-        label: tier.toUpperCase(),
+        key: res,
+        label: res.toUpperCase(),
         routing,
         suggestedPrice,
         summary: `用户实付 ${spec.minSeconds}s ${symbol}${formatPreviewPrice(minRev)} → ${spec.maxSeconds}s ${symbol}${formatPreviewPrice(maxRev)} · 毛利 ${symbol}${formatPreviewPrice(minProfit)} → ${symbol}${formatPreviewPrice(maxProfit)}`,
@@ -342,6 +447,21 @@ const tierValidationErrors = computed<Record<string, string>>(() => {
     }
     if (parsePositivePrice(trimmed) === null) {
       errors[tier] = '请输入大于 0 的有限数字。'
+    }
+  }
+  if (isCCBasePlusStepTarget.value) {
+    const resolutions = Array.from(new Set(tiers.value.map((tier) => tier.split(':')[0])))
+    for (const res of resolutions) {
+      const baseKey = `${res}:base`
+      const stepKey = `${res}:step`
+      if (!tiers.value.includes(baseKey) || !tiers.value.includes(stepKey)) continue
+      const baseFilled = (draftInputs.value[baseKey] ?? '').trim() !== ''
+      const stepFilled = (draftInputs.value[stepKey] ?? '').trim() !== ''
+      if (baseFilled && !stepFilled && !errors[stepKey]) {
+        errors[stepKey] = '起步价与续秒加价须成对配置。'
+      } else if (!baseFilled && stepFilled && !errors[baseKey]) {
+        errors[baseKey] = '起步价与续秒加价须成对配置。'
+      }
     }
   }
   return errors
@@ -701,7 +821,10 @@ onBeforeUnmount(() => {
         <p class="mt-1 text-gray-600 dark:text-gray-400">
           空白表示当前未配置，留空档位不会发送，也不使用默认猜测值；调价仅影响新报价，不影响已冻结或已入账订单。
         </p>
-        <p v-if="isCCVideoTarget" class="mt-1 text-gray-600 dark:text-gray-400">
+        <p v-if="isCCBasePlusStepTarget" class="mt-1 text-gray-600 dark:text-gray-400">
+          用户侧按「起步价（含最短时长）+ 超出秒数 × 续秒加价」线性递增计费，既保证短时长不亏本，又鼓励用户选择更长时长；系统内部自动调度当前最省钱的上游通道。
+        </p>
+        <p v-else-if="isCCVideoTarget" class="mt-1 text-gray-600 dark:text-gray-400">
           用户侧统一按「每秒售价 × 秒数」计费（时长越长越贵，不对用户做按次封顶）；系统内部调度会自动按上游成本在按秒/按次通道间择优路由。
         </p>
       </div>
@@ -713,9 +836,21 @@ onBeforeUnmount(() => {
       >
         <div class="flex flex-wrap items-center justify-between gap-2">
           <p class="font-semibold">内部调度与预估毛利预览（1× 基准，实时随当前输入更新）</p>
-          <span class="rounded bg-emerald-100/90 px-1.5 py-0.5 text-[11px] font-medium text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200">
-            {{ ccEffectiveRouting?.live ? '上游实时巡检已同步' : '内置基准成本（后台每 10 分钟定时巡检）' }}
-          </span>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button
+              v-if="hasCCSuggestedDrafts"
+              type="button"
+              data-testid="apply-cc-suggested-prices"
+              class="rounded border border-emerald-400/80 bg-white/90 px-2 py-0.5 text-[11px] font-medium text-emerald-900 transition hover:bg-emerald-100 dark:border-emerald-700 dark:bg-emerald-900/60 dark:text-emerald-100 dark:hover:bg-emerald-900"
+              :disabled="loading || saving"
+              @click="applyCCSuggestedPrices"
+            >
+              一键填入推荐价
+            </button>
+            <span class="rounded bg-emerald-100/90 px-1.5 py-0.5 text-[11px] font-medium text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200">
+              {{ ccEffectiveRouting?.live ? '上游实时巡检已同步' : '内置基准成本（后台每 5 分钟定时巡检）' }}
+            </span>
+          </div>
         </div>
         <p
           v-if="ccEffectiveRouting && ccEffectiveRouting.removedSkus.length > 0"
