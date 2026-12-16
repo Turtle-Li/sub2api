@@ -222,11 +222,19 @@ func (s *OpenAIWSClientSession) WriteMessage(ctx context.Context, typ coderws.Me
 }
 
 // writeContext bounds a downstream frame write against control cancellation,
-// deadline expiry, and abrupt peer disconnects, without letting a clean
-// WebSocket Close frame abort coder/websocket before it sends its Close ACK.
+// deadline expiry, and abrupt peer disconnects, without letting either a clean
+// WebSocket Close frame or a graceful 1013 control close abort coder/websocket
+// before it finishes flushing the in-flight frame and sends its Close handshake.
 func (s *OpenAIWSClientSession) writeContext(parent context.Context, deadline time.Time) (context.Context, func()) {
-	base, cancelDeadline := context.WithDeadline(parent, deadline)
+	base, cancelDeadline := context.WithDeadline(context.WithoutCancel(parent), deadline)
 	ctx, cancel := context.WithCancelCause(base)
+	if parent.Err() != nil {
+		cancel(context.Cause(parent))
+		return ctx, func() {
+			cancel(nil)
+			cancelDeadline()
+		}
+	}
 	if s.PeerErr() != nil {
 		cancel(ErrOpenAIWSClientGone)
 		return ctx, func() {
@@ -235,13 +243,14 @@ func (s *OpenAIWSClientSession) writeContext(parent context.Context, deadline ti
 		}
 	}
 	var (
-		mu         sync.Mutex
-		stopped    bool
-		graceTimer *time.Timer
+		mu                sync.Mutex
+		stopped           bool
+		graceTimer        *time.Timer
+		controlGraceTimer *time.Timer
 	)
-	done := make(chan struct{})
-	stop := context.AfterFunc(s.peer, func() {
-		defer close(done)
+	peerDone := make(chan struct{})
+	stopPeer := context.AfterFunc(s.peer, func() {
+		defer close(peerDone)
 		s.mu.Lock()
 		allowACK, at := s.peerCloseFrame, s.peerAt
 		s.mu.Unlock()
@@ -263,14 +272,38 @@ func (s *OpenAIWSClientSession) writeContext(parent context.Context, deadline ti
 			cancel(ErrOpenAIWSClientGone)
 		})
 	})
+	parentDone := make(chan struct{})
+	stopParent := context.AfterFunc(parent, func() {
+		defer close(parentDone)
+		cause := context.Cause(parent)
+		gracefulRetryClose := errors.Is(cause, ErrOpenAIWSIngressLeaseLost) || IsOpenAIWSSessionPreemptedError(cause)
+		if !gracefulRetryClose {
+			cancel(cause)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if stopped {
+			return
+		}
+		controlGraceTimer = time.AfterFunc(openAIWSClientCloseGrace, func() {
+			cancel(cause)
+		})
+	})
 	return ctx, func() {
-		if !stop() {
-			<-done
+		if !stopPeer() {
+			<-peerDone
+		}
+		if !stopParent() {
+			<-parentDone
 		}
 		mu.Lock()
 		stopped = true
 		if graceTimer != nil {
 			graceTimer.Stop()
+		}
+		if controlGraceTimer != nil {
+			controlGraceTimer.Stop()
 		}
 		mu.Unlock()
 		cancel(nil)

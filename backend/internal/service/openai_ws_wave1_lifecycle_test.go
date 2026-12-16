@@ -578,4 +578,50 @@ func TestWave1Session_WriteContextPreservesCloseACKHandshake(t *testing.T) {
 		defer stop()
 		require.ErrorIs(t, context.Cause(writeCtx), ErrOpenAIWSClientGone)
 	})
+
+	t.Run("lease_loss_mid_write_waits_for_close_grace", func(t *testing.T) {
+		s := newStubSession()
+		parent, cancelParent := context.WithCancelCause(t.Context())
+		writeCtx, stop := s.writeContext(parent, time.Now().Add(2*time.Second))
+		defer stop()
+
+		cancelParent(ErrOpenAIWSIngressLeaseLost)
+		select {
+		case <-writeCtx.Done():
+			t.Fatalf("graceful 1013 lease loss must not immediately hard-abort an in-flight write: %v", context.Cause(writeCtx))
+		case <-time.After(30 * time.Millisecond):
+		}
+
+		select {
+		case <-writeCtx.Done():
+			require.ErrorIs(t, context.Cause(writeCtx), ErrOpenAIWSIngressLeaseLost)
+		case <-time.After(openAIWSClientCloseGrace + 200*time.Millisecond):
+			t.Fatal("stalled write on lease loss was not bounded by close grace")
+		}
+	})
+
+	t.Run("lease_loss_already_canceled_before_write", func(t *testing.T) {
+		s := newStubSession()
+		parent, cancelParent := context.WithCancelCause(t.Context())
+		cancelParent(ErrOpenAIWSIngressLeaseLost)
+
+		writeCtx, stop := s.writeContext(parent, time.Now().Add(2*time.Second))
+		defer stop()
+		require.ErrorIs(t, context.Cause(writeCtx), ErrOpenAIWSIngressLeaseLost)
+	})
+
+	t.Run("server_shutdown_cancels_immediately", func(t *testing.T) {
+		s := newStubSession()
+		parent, cancelParent := context.WithCancelCause(t.Context())
+		writeCtx, stop := s.writeContext(parent, time.Now().Add(2*time.Second))
+		defer stop()
+
+		cancelParent(ErrOpenAIWSServerShuttingDown)
+		select {
+		case <-writeCtx.Done():
+			require.ErrorIs(t, context.Cause(writeCtx), ErrOpenAIWSServerShuttingDown)
+		case <-time.After(100 * time.Millisecond):
+			t.Fatal("server shutdown should cancel an in-flight write immediately")
+		}
+	})
 }
