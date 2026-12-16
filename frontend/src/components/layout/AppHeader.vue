@@ -1,6 +1,15 @@
 <template>
-  <header class="glass sticky top-0 z-30 border-b border-gray-200/50 dark:border-dark-700/50">
-    <div class="flex h-16 min-w-0 items-center justify-between gap-1.5 px-2 sm:gap-2 sm:px-4 md:px-6">
+  <header
+    :class="
+      isUserShellHeader
+        ? 'us-top-header sticky top-0 z-30 border-b border-white/[0.08]'
+        : 'glass sticky top-0 z-30 border-b border-gray-200/50 dark:border-dark-700/50'
+    "
+  >
+    <div
+      class="flex h-16 min-w-0 items-center justify-between px-2 sm:px-4 md:px-6"
+      :class="isUserShellHeader ? 'mx-auto w-full max-w-[1440px] gap-4 lg:px-8' : 'gap-1.5 sm:gap-2'"
+    >
       <!-- Left: Mobile Menu Toggle + User Top Nav or Page Title -->
       <div class="flex min-w-0 flex-1 items-center gap-2 sm:gap-4">
         <button
@@ -11,16 +20,16 @@
           <Icon name="menu" size="md" />
         </button>
 
-        <!-- Style A Jimeng-style Full-Width Top Navigation (No Desktop Left Sidebar) -->
+        <!-- Studio Dark Full-Width Top Navigation (No Desktop Left Sidebar) -->
         <div v-if="isUserShellHeader" class="hidden min-w-0 flex-1 items-center gap-6 lg:flex">
           <router-link
             to="/dashboard"
-            class="flex shrink-0 items-center gap-2.5 text-[15px] font-bold tracking-tight text-gray-900 transition-opacity hover:opacity-85 dark:text-white"
+            class="flex shrink-0 items-center gap-2.5 text-[15px] font-semibold tracking-tight text-white transition-opacity hover:opacity-90"
           >
-            <span class="flex h-8 w-8 items-center justify-center overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-sm dark:border-white/12 dark:bg-white/[0.06]">
+            <span class="flex h-8 w-8 items-center justify-center overflow-hidden rounded-xl border border-white/14 bg-white/[0.06] shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]">
               <img :src="userShellLogo" alt="Logo" class="h-full w-full object-contain" />
             </span>
-            <span>{{ siteName }}</span>
+            <span class="tracking-[-0.02em]">{{ siteName }}</span>
           </router-link>
 
           <nav class="us-top-nav" aria-label="Workspace sections">
@@ -37,7 +46,7 @@
                 <span>{{ tab.label }}</span>
                 <svg
                   v-if="tab.children?.length"
-                  class="ml-1 h-3 w-3 opacity-60 transition-transform duration-150 group-hover/nav:rotate-180"
+                  class="ml-1 h-3 w-3 opacity-55 transition-transform duration-150 group-hover/nav:rotate-180"
                   fill="none"
                   viewBox="0 0 24 24"
                   stroke="currentColor"
@@ -50,9 +59,9 @@
               <!-- Floating Submenu Panel on Hover -->
               <div
                 v-if="tab.children?.length"
-                class="pointer-events-none invisible absolute left-0 top-full z-50 pt-2 opacity-0 transition-all duration-150 group-hover/nav:pointer-events-auto group-hover/nav:visible group-hover/nav:opacity-100"
+                class="pointer-events-none invisible absolute left-0 top-full z-50 pt-2.5 opacity-0 transition-all duration-150 group-hover/nav:pointer-events-auto group-hover/nav:visible group-hover/nav:opacity-100"
               >
-                <div class="us-top-submenu min-w-[216px] rounded-2xl p-1.5 shadow-2xl">
+                <div class="us-top-submenu min-w-[232px] rounded-2xl p-1.5 shadow-2xl">
                   <router-link
                     v-for="child in tab.children"
                     :key="child.label"
@@ -61,7 +70,7 @@
                     :class="{ 'is-active': route.path === (typeof child.to === 'string' ? child.to : child.to.path) }"
                   >
                     <span class="block text-[12.5px] font-medium">{{ child.label }}</span>
-                    <span v-if="child.desc" class="block text-[10.5px] opacity-60">{{ child.desc }}</span>
+                    <span v-if="child.desc" class="mt-0.5 block text-[11px] text-[#8d96ab]">{{ child.desc }}</span>
                   </router-link>
                 </div>
               </div>
@@ -86,8 +95,405 @@
         </div>
       </div>
 
-        <!-- Right: UI Version Switcher (Classic -> Next) + Announcements + Docs + Language + Subscriptions + Balance + User Dropdown -->
-      <div class="flex shrink-0 items-center gap-1 sm:gap-2 min-[1400px]:gap-3">
+      <!-- Right: Studio Minimal Utility Cluster (Next User Shell) -->
+      <div
+        v-if="isUserShellHeader && user"
+        class="flex shrink-0 items-center gap-2.5"
+        data-test="studio-header-right"
+      >
+        <!-- Subtle Notification Trigger -->
+        <AnnouncementBell class="us-studio-bell shrink-0" />
+
+        <!-- Active Subscription Compact Pill (renders only when user has active subscriptions) -->
+        <SubscriptionProgressMini v-if="subscriptionFeatureEnabled" class="us-studio-sub shrink-0" />
+
+        <!-- Integrated Credit Dock: Spark Balance + Inline Top-Up Action -->
+        <div
+          class="us-credit-dock group relative hidden shrink-0 items-center sm:flex"
+          data-test="header-balance-pill"
+        >
+          <div class="flex items-center gap-2 pl-3 pr-2.5 py-1.5">
+            <!-- Original 4-point Studio Spark Icon (replaces legacy green banknote wallet) -->
+            <svg
+              class="h-3.5 w-3.5 shrink-0 text-violet-300"
+              viewBox="0 0 24 24"
+              fill="currentColor"
+              aria-hidden="true"
+            >
+              <path d="M12 2L14.6 9.4L22 12L14.6 14.6L12 22L9.4 14.6L2 12L9.4 9.4L12 2Z" />
+            </svg>
+            <span
+              class="font-mono text-[13px] font-semibold tracking-[-0.01em] text-[#f4f6fb] tabular-nums"
+              data-test="header-balance-amount"
+            >
+              {{ formatHeaderMoney(availableBalance) }}
+            </span>
+            <span
+              v-if="frozenBalance > 0"
+              class="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.75)]"
+              :title="balanceFrozenLabel"
+            ></span>
+          </div>
+
+          <router-link
+            v-if="paymentFeatureEnabled"
+            to="/purchase"
+            class="us-cta-light mr-1 inline-flex items-center rounded-full px-3 py-1 text-[11.5px] font-semibold transition-all active:scale-[0.97]"
+          >
+            {{ isEnLocale ? 'Top Up' : '充值' }}
+          </router-link>
+
+          <!-- Clean Hover Asset Sheet -->
+          <div
+            class="pointer-events-none invisible absolute right-0 top-full z-40 pt-2.5 opacity-0 transition-all duration-150 group-hover:pointer-events-auto group-hover:visible group-hover:opacity-100"
+          >
+            <div
+              class="us-asset-sheet w-72 whitespace-normal rounded-2xl p-4 text-xs"
+              data-test="header-balance-popover"
+            >
+              <div class="flex items-center justify-between border-b border-white/[0.08] pb-2.5">
+                <span class="text-[12px] font-semibold text-white">
+                  {{ isEnLocale ? 'Account Credits' : '账户算力资产' }}
+                </span>
+                <router-link
+                  to="/redeem"
+                  class="text-[11px] font-medium text-violet-300 transition-colors hover:text-violet-200"
+                >
+                  {{ isEnLocale ? 'Redeem Code' : '兑换码充值' }}
+                </router-link>
+              </div>
+
+              <div class="mt-3 space-y-2">
+                <div v-if="bonusBalance > 0" class="flex items-center justify-between">
+                  <span class="text-[#8d96ab]">{{ balancePermanentText }}</span>
+                  <span class="font-mono font-medium text-white tabular-nums">{{ formatHeaderMoney(permanentBalance) }}</span>
+                </div>
+                <div v-else class="flex items-center justify-between">
+                  <span class="text-[#8d96ab]">{{ balanceAvailableText }}</span>
+                  <span class="font-mono font-medium text-white tabular-nums">{{ formatHeaderMoney(availableBalance) }}</span>
+                </div>
+
+                <div
+                  v-if="bonusBalance > 0"
+                  class="rounded-xl border border-emerald-400/20 bg-emerald-500/[0.08] p-2.5"
+                  data-test="header-bonus-breakdown"
+                >
+                  <div class="flex items-center justify-between">
+                    <span class="font-medium text-emerald-200">{{ balanceBonusText }}</span>
+                    <span class="font-mono font-semibold text-emerald-300 tabular-nums">{{ formatHeaderMoney(bonusBalance) }}</span>
+                  </div>
+                  <p class="mt-1 text-[11px] leading-snug text-emerald-200/75">
+                    {{ balanceBonusScopeHint }}
+                  </p>
+                  <div v-if="activeBonusBuckets.length > 0" class="mt-2 space-y-1.5 border-t border-emerald-400/15 pt-2">
+                    <div
+                      v-for="(bucket, idx) in activeBonusBuckets"
+                      :key="bucket.id || bucket.bucket_key"
+                      class="flex items-center justify-between gap-2 text-[11px]"
+                    >
+                      <div class="flex min-w-0 items-center gap-1.5">
+                        <span class="truncate font-mono text-[#d4dbea]">{{ bucket.bucket_key }}</span>
+                        <span
+                          v-if="idx === 0"
+                          class="shrink-0 rounded bg-emerald-400/15 px-1 py-0.5 text-[10px] font-medium text-emerald-200"
+                        >
+                          {{ balanceBonusPriorityText }}
+                        </span>
+                      </div>
+                      <div class="shrink-0 text-right">
+                        <span class="font-mono font-semibold text-emerald-300 tabular-nums">
+                          {{ formatHeaderMoney(bucket.remaining_amount) }}
+                        </span>
+                        <span class="ml-1.5 text-[10px] text-[#8d96ab]">
+                          {{ formatBucketExpiry(bucket.expires_at) }}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div v-if="frozenBalance > 0" class="flex items-center justify-between">
+                  <span class="inline-flex items-center gap-1.5 text-[#8d96ab]">
+                    <span class="h-1.5 w-1.5 rounded-full bg-amber-400"></span>
+                    <span>{{ balanceFrozenText }}</span>
+                  </span>
+                  <span class="font-mono font-medium text-amber-300 tabular-nums">{{ formatHeaderMoney(frozenBalance) }}</span>
+                </div>
+              </div>
+
+              <div class="mt-3 flex items-center justify-between border-t border-white/[0.08] pt-2.5">
+                <span class="text-[#8d96ab]">{{ balanceTotalText }}</span>
+                <span class="font-mono font-semibold text-white tabular-nums">{{ formatHeaderMoney(totalBalance) }}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Pure Circular Avatar Trigger (No Ornate Frame) + Studio Account Panel -->
+        <div class="relative shrink-0" ref="dropdownRef">
+          <button
+            ref="userMenuButtonRef"
+            type="button"
+            @click="toggleDropdown"
+            @mouseenter="prefetchQuickCheckinOnIntent"
+            @focus="prefetchQuickCheckinOnIntent"
+            class="us-avatar-trigger group relative flex h-9 w-9 items-center justify-center overflow-hidden rounded-full transition-all duration-200"
+            :class="[
+              identity ? 'us-avatar-trigger--tiered' : 'border border-white/[0.16] bg-white/[0.06] hover:border-white/[0.32]',
+              dropdownOpen && 'is-open',
+            ]"
+            :style="pillTierStyle"
+            :aria-label="identity ? `${t('common.userMenu')} · ${identity.displayName}` : t('common.userMenu')"
+            :title="identity ? `${displayName} · ${identity.displayName}` : displayName"
+            :aria-expanded="dropdownOpen"
+            aria-haspopup="menu"
+          >
+            <img
+              v-if="avatarUrl"
+              :src="avatarUrl"
+              :alt="displayName"
+              class="h-full w-full rounded-full object-cover"
+              data-test="header-avatar"
+            />
+            <span
+              v-else
+              class="flex h-full w-full items-center justify-center rounded-full text-[12px] font-semibold tracking-tight"
+              :class="identity ? 'us-avatar-initials--tiered' : 'bg-[#22283a] text-[#e5eaf5]'"
+              data-test="header-avatar-initials"
+            >
+              {{ userInitials }}
+            </span>
+          </button>
+
+          <!-- Studio Account Command Panel (Dark-adapted to Membership Tier Accent) -->
+          <transition name="dropdown">
+            <div
+              v-if="dropdownOpen"
+              class="us-account-panel absolute right-0 z-50 mt-2.5 w-[296px] max-w-[calc(100vw-1rem)] overflow-hidden rounded-2xl"
+              :class="identity && 'us-account-panel--tiered'"
+              :style="pillTierStyle"
+            >
+              <!-- Profile Identity Strip (Tier-tinted subtle dark wash) -->
+              <div
+                class="us-account-head flex items-center gap-3 border-b border-white/[0.08] px-4 py-3.5"
+                data-test="membership-shell-card"
+              >
+                <div
+                  class="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full"
+                  :class="identity ? 'us-avatar-initials--tiered ring-1 ring-white/10' : 'bg-[#22283a] text-[#e5eaf5]'"
+                >
+                  <img
+                    v-if="avatarUrl"
+                    :src="avatarUrl"
+                    :alt="displayName"
+                    class="h-full w-full object-cover"
+                  />
+                  <span v-else class="text-[13px] font-semibold">{{ userInitials }}</span>
+                </div>
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-2">
+                    <span class="truncate text-[14px] font-semibold text-white" data-test="header-username">
+                      {{ displayName }}
+                    </span>
+                    <router-link
+                      v-if="identity"
+                      to="/membership"
+                      @click="closeDropdown"
+                      class="us-tier-badge inline-flex shrink-0 items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-opacity hover:opacity-90"
+                      data-test="dropdown-tier-pill"
+                    >
+                      {{ identity.displayName }}
+                    </router-link>
+                  </div>
+                  <div class="mt-0.5 truncate text-[11.5px] text-[#8d96ab]">{{ user.email }}</div>
+                </div>
+              </div>
+
+              <!-- Mobile Balance Strip -->
+              <div class="flex items-center justify-between border-b border-white/[0.08] px-4 py-2.5 sm:hidden">
+                <div>
+                  <div class="text-[11px] text-[#8d96ab]">{{ balanceAvailableText }}</div>
+                  <div class="font-mono text-sm font-semibold text-white tabular-nums">
+                    {{ formatHeaderMoney(availableBalance) }}
+                  </div>
+                </div>
+                <router-link
+                  v-if="paymentFeatureEnabled"
+                  to="/purchase"
+                  @click="closeDropdown"
+                  class="us-cta-light rounded-full px-3 py-1 text-xs font-semibold"
+                >
+                  {{ isEnLocale ? 'Top Up' : '充值' }}
+                </router-link>
+              </div>
+
+              <!-- Quick Check-in Strip (Direct 1-Click Check-in Action) -->
+              <div
+                v-if="showQuickCheckinRow"
+                class="flex h-[58px] items-center border-b border-white/[0.08] px-4"
+                data-test="dropdown-quick-checkin"
+              >
+                <div class="flex w-full items-center justify-between gap-2.5">
+                  <div class="flex min-w-0 items-center gap-2.5">
+                    <span
+                      class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border"
+                      :class="
+                        quickCheckedIn
+                          ? 'border-emerald-400/25 bg-emerald-500/12 text-emerald-300'
+                          : 'us-checkin-icon'
+                      "
+                    >
+                      <svg v-if="quickCheckedIn" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.4">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M4.5 12.75l6 6 9-13.5" />
+                      </svg>
+                      <svg v-else class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M6.75 3v2.25M17.25 3v2.25M3 18.75V7.5a2.25 2.25 0 012.25-2.25h13.5A2.25 2.25 0 0121 7.5v11.25m-18 0A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75m-18 0v-7.5A2.25 2.25 0 015.25 9h13.5A2.25 2.25 0 0121 11.25v7.5m-9-3.75l1.5 1.5 3-3.75" />
+                      </svg>
+                    </span>
+                    <div class="min-w-0">
+                      <div class="truncate text-[12.5px] font-semibold text-white">
+                        {{ quickCheckedIn ? quickCheckinDoneText : quickCheckinTitleText }}
+                      </div>
+                      <div
+                        class="truncate text-[11px]"
+                        :class="quickCheckinEarned !== null ? 'font-medium text-emerald-300' : 'text-[#8d96ab]'"
+                      >
+                        {{ quickCheckinSubtext }}
+                      </div>
+                    </div>
+                  </div>
+                  <span
+                    v-if="quickLoadingState"
+                    data-test="dropdown-quick-checkin-loading"
+                    class="inline-flex h-7 w-12 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.05] text-violet-300"
+                    aria-busy="true"
+                  >
+                    <svg class="h-3.5 w-3.5 animate-spin" viewBox="0 0 24 24" fill="none">
+                      <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3.5" />
+                      <path class="opacity-85" fill="currentColor" d="M4 12a8 8 0 018-8v3.5a4.5 4.5 0 00-4.5 4.5H4z" />
+                    </svg>
+                  </span>
+                  <button
+                    v-else-if="quickCanCheckin"
+                    type="button"
+                    data-test="dropdown-quick-checkin-btn"
+                    :disabled="quickCheckingIn"
+                    @click.stop="handleQuickCheckin"
+                    class="us-cta-light inline-flex h-7 min-w-[54px] shrink-0 items-center justify-center rounded-full px-3 text-[11.5px] font-semibold disabled:opacity-60"
+                  >
+                    {{ quickCheckingIn ? quickCheckinSubmittingText : quickCheckinActionText }}
+                  </button>
+                  <router-link
+                    v-else
+                    to="/rewards"
+                    data-test="dropdown-quick-checkin-link"
+                    @click="closeDropdown"
+                    class="inline-flex h-7 shrink-0 items-center rounded-full border border-white/12 bg-white/[0.05] px-2.5 text-[11px] font-medium text-[#d5dceb] transition-colors hover:border-white/25 hover:text-white"
+                  >
+                    {{ quickCheckinViewText }}
+                  </router-link>
+                </div>
+              </div>
+
+              <!-- Streamlined Core Account Actions (3 Essential Items Only) -->
+              <div class="grid grid-cols-3 gap-1.5 p-2.5">
+                <router-link to="/profile" @click="closeDropdown" class="us-account-tile us-account-tile--compact">
+                  <Icon name="user" size="xs" class="text-[#9aa3b8]" />
+                  <span>{{ t('nav.profile') }}</span>
+                </router-link>
+                <router-link to="/keys" @click="closeDropdown" class="us-account-tile us-account-tile--compact">
+                  <Icon name="key" size="xs" class="text-[#9aa3b8]" />
+                  <span>{{ isEnLocale ? 'API Keys' : '密钥' }}</span>
+                </router-link>
+                <router-link to="/orders" @click="closeDropdown" class="us-account-tile us-account-tile--compact">
+                  <Icon name="creditCard" size="xs" class="text-[#9aa3b8]" />
+                  <span>{{ isEnLocale ? 'Orders' : '订单' }}</span>
+                </router-link>
+              </div>
+
+              <!-- Admin Console Entry (Admin Only) -->
+              <div v-if="authStore.isAdmin" class="border-t border-white/[0.08] px-2.5 py-2">
+                <router-link
+                  to="/admin/dashboard"
+                  data-test="dropdown-admin-panel-link"
+                  @click="closeDropdown"
+                  class="flex items-center justify-between rounded-xl border border-violet-400/20 bg-violet-500/[0.1] px-3 py-2 text-[12.5px] font-medium text-violet-200 transition-colors hover:border-violet-400/40 hover:bg-violet-500/[0.18] hover:text-white"
+                >
+                  <span class="flex items-center gap-2">
+                    <Icon name="shield" size="sm" />
+                    <span>{{ isEnLocale ? 'Admin Console' : '进入管理后台' }}</span>
+                  </span>
+                  <svg class="h-3.5 w-3.5 opacity-70" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" />
+                  </svg>
+                </router-link>
+              </div>
+
+              <!-- Preferences Row: Clean Text Language Switch + Classic UI Toggle -->
+              <div class="space-y-2 border-t border-white/[0.08] px-3.5 py-3">
+                <div class="flex items-center justify-between">
+                  <span class="text-[11.5px] text-[#8d96ab]">{{ isEnLocale ? 'Language' : '界面语言' }}</span>
+                  <div class="inline-flex rounded-full border border-white/[0.1] bg-white/[0.04] p-0.5">
+                    <button
+                      type="button"
+                      @click="handleStudioLocale('zh')"
+                      class="rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors"
+                      :class="!isEnLocale ? 'bg-white/[0.14] text-white' : 'text-[#8d96ab] hover:text-white'"
+                    >
+                      中文
+                    </button>
+                    <button
+                      type="button"
+                      @click="handleStudioLocale('en')"
+                      class="rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors"
+                      :class="isEnLocale ? 'bg-white/[0.14] text-white' : 'text-[#8d96ab] hover:text-white'"
+                    >
+                      EN
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  v-if="isUserRoute"
+                  type="button"
+                  data-test="dropdown-ui-version-toggle"
+                  @click="handleToggleUiVersion"
+                  class="flex w-full items-center justify-between rounded-xl px-2 py-1.5 text-[12px] text-[#aeb6c8] transition-colors hover:bg-white/[0.06] hover:text-white"
+                >
+                  <span class="flex items-center gap-2">
+                    <Icon name="swap" size="xs" />
+                    <span>{{ isEnLocale ? 'Switch to Classic UI' : '切回经典旧版界面' }}</span>
+                  </span>
+                </button>
+              </div>
+
+              <!-- Footer: Support & Logout -->
+              <div class="border-t border-white/[0.08] px-2.5 py-2">
+                <div v-if="contactInfo" class="px-2 pb-1.5 text-[11px] text-[#7f899f]">
+                  {{ t('common.contactSupport') }}: <span class="text-[#c5cde0]">{{ contactInfo }}</span>
+                </div>
+                <button
+                  type="button"
+                  @click="handleLogout"
+                  class="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-[12.5px] font-medium text-rose-400 transition-colors hover:bg-rose-500/12 hover:text-rose-300"
+                >
+                  <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.6">
+                    <path
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      d="M15.75 9V5.25A2.25 2.25 0 0013.5 3h-6a2.25 2.25 0 00-2.25 2.25v13.5A2.25 2.25 0 007.5 21h6a2.25 2.25 0 002.25-2.25V15M12 9l-3 3m0 0l3 3m-3-3h12.75"
+                    />
+                  </svg>
+                  <span>{{ t('nav.logout') }}</span>
+                </button>
+              </div>
+            </div>
+          </transition>
+        </div>
+      </div>
+
+        <!-- Right: Classic / Admin Header Controls -->
+      <div v-else class="flex shrink-0 items-center gap-1 sm:gap-2 min-[1400px]:gap-3">
         <!-- UI Version Switcher (Classic <-> Next, User Routes Only) -->
         <button
           v-if="user && isUserRoute"
@@ -125,14 +531,18 @@
           rel="noopener noreferrer"
           :title="t('nav.docs')"
           :aria-label="t('nav.docs')"
-          class="hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1.5 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:text-dark-400 dark:hover:bg-dark-800 dark:hover:text-white sm:flex min-[1400px]:px-2.5"
+          :class="
+            isUserShellHeader
+              ? 'hidden h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/[0.08] bg-white/[0.04] text-[#b4bdd1] transition-colors hover:border-white/[0.16] hover:bg-white/[0.09] hover:text-white sm:inline-flex'
+              : 'hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1.5 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:text-dark-400 dark:hover:bg-dark-800 dark:hover:text-white sm:flex min-[1400px]:px-2.5'
+          "
         >
           <Icon name="book" size="sm" />
-          <span class="hidden min-[1400px]:inline">{{ t('nav.docs') }}</span>
+          <span v-if="!isUserShellHeader" class="hidden min-[1400px]:inline">{{ t('nav.docs') }}</span>
         </a>
 
         <router-link
-          v-if="user && channelStatusEnabled"
+          v-if="!isUserShellHeader && user && channelStatusEnabled"
           to="/monitor"
           :title="t('nav.channelStatus')"
           :aria-label="t('nav.channelStatus')"
@@ -140,11 +550,11 @@
           class="hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1.5 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:text-dark-400 dark:hover:bg-dark-800 dark:hover:text-white sm:flex min-[1400px]:px-2.5"
         >
           <Icon name="chart" size="sm" />
-          <span :class="isUserShellHeader ? 'hidden min-[1680px]:inline' : 'hidden min-[1400px]:inline'">{{ t('nav.channelStatus') }}</span>
+          <span class="hidden min-[1400px]:inline">{{ t('nav.channelStatus') }}</span>
         </router-link>
         <!-- Model Plaza Entry (in user menu below sm, icon-only until 1400px) -->
         <router-link
-          v-if="user && modelPlazaEnabled"
+          v-if="!isUserShellHeader && user && modelPlazaEnabled"
           :to="{ path: '/model-plaza', query: { embedded: '1' } }"
           :title="t('nav.modelPlaza')"
           :aria-label="t('nav.modelPlaza')"
@@ -152,12 +562,12 @@
           class="hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1.5 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:text-dark-400 dark:hover:bg-dark-800 dark:hover:text-white sm:flex min-[1400px]:px-2.5"
         >
           <Icon name="grid" size="sm" />
-          <span :class="isUserShellHeader ? 'hidden min-[1680px]:inline' : 'hidden min-[1400px]:inline'">{{ t('nav.modelPlaza') }}</span>
+          <span class="hidden min-[1400px]:inline">{{ t('nav.modelPlaza') }}</span>
         </router-link>
 
         <!-- AI CLI Entry (in user menu below sm, icon-only until 1400px) -->
         <router-link
-          v-if="user"
+          v-if="!isUserShellHeader && user"
           to="/settings/cli"
           :title="t('cli.headerNavLabel')"
           :aria-label="t('cli.headerNavLabel')"
@@ -165,7 +575,7 @@
           class="hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1.5 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:text-dark-400 dark:hover:bg-dark-800 dark:hover:text-white sm:flex min-[1400px]:px-2.5"
         >
           <Icon name="terminal" size="sm" />
-          <span :class="isUserShellHeader ? 'hidden min-[1680px]:inline' : 'hidden min-[1400px]:inline'">{{ t('cli.headerNavLabel') }}</span>
+          <span class="hidden min-[1400px]:inline">{{ t('cli.headerNavLabel') }}</span>
         </router-link>
 
         <!-- Language Switcher -->
@@ -532,10 +942,6 @@
                     <Icon name="creditCard" size="sm" />
                     {{ isEnLocale ? 'My Orders' : '我的订单' }}
                   </router-link>
-                  <button type="button" @click="toggleShellTheme" class="dropdown-item w-full">
-                    <Icon :name="isDarkTheme ? 'sun' : 'moon'" size="sm" />
-                    {{ isDarkTheme ? (isEnLocale ? 'Switch to Light' : '切换浅色模式') : (isEnLocale ? 'Switch to Dark' : '切换暗夜模式') }}
-                  </button>
                 </template>
 
                 <!-- Admin Console Shortcut when viewing User New UI as Admin -->
@@ -675,6 +1081,7 @@
 import { ref, computed, watch, defineAsyncComponent, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { setLocale } from '@/i18n'
 import { useAppStore, useAuthStore, useOnboardingStore } from '@/stores'
 import { useAdminSettingsStore } from '@/stores/adminSettings'
 import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
@@ -717,29 +1124,21 @@ const userShellLogo = computed(() => {
   return custom || BRAND_MEDIA.brandMark
 })
 
-const isDarkTheme = ref(typeof document !== 'undefined' ? document.documentElement.classList.contains('dark') : true)
-function toggleShellTheme() {
-  if (typeof document === 'undefined') return
-  const nextDark = !document.documentElement.classList.contains('dark')
-  document.documentElement.classList.toggle('dark', nextDark)
-  isDarkTheme.value = nextDark
-  try {
-    window.localStorage?.setItem('theme', nextDark ? 'dark' : 'light')
-  } catch {
-    // ignore storage restrictions
-  }
+const paymentFeatureEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.payment))
+
+async function handleStudioLocale(code: 'zh' | 'en') {
+  if (String(locale.value).toLowerCase().startsWith(code)) return
   closeDropdown()
+  await setLocale(code)
+  window.location.reload()
 }
 
 function handleToggleUiVersion() {
   const next = toggleUserUiVersion()
-  if (typeof document !== 'undefined') {
-    isDarkTheme.value = document.documentElement.classList.contains('dark')
-  }
   closeDropdown()
   appStore.showSuccess(
     next === 'next'
-      ? (isEnLocale.value ? 'Switched to the new workspace UI' : '已切换至全新界面，可随时在右上角切回经典旧版')
+      ? (isEnLocale.value ? 'Switched to the new workspace UI' : '已切换至全新暗夜工作台，可随时在右上角切回经典旧版')
       : (isEnLocale.value ? 'Switched back to Classic UI' : '已切回经典旧版，可随时点击顶栏「体验新版」')
   )
 }
@@ -803,16 +1202,22 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
   )
 
   const workspaceChildren: TopNavChild[] = [
-    { label: isEn ? 'Workspace Home' : '聚合工作台', desc: isEn ? 'Quick access & studio hub' : 'CLI 接入与全站工坊入口', to: '/dashboard' },
-    { label: isEn ? 'Team Workspace' : '团队工作区', desc: isEn ? 'Shared pool & seats' : '多人协作与共享配额', to: '/team' },
+    { label: isEn ? 'Workspace Home' : '聚合工作台', desc: isEn ? 'Web studios & developer entry' : '网页工坊与开发者直连入口', to: '/dashboard' },
   ]
+  if (isFeatureFlagEnabled(FeatureFlags.teamWorkspace)) {
+    workspaceChildren.push({
+      label: isEn ? 'Team Workspace' : '团队工作区',
+      desc: isEn ? 'Shared pool & seats' : '多人协作与共享配额',
+      to: '/teams',
+    })
+  }
 
   return [
     {
       key: 'overview',
       label: isEn ? 'Workspace' : '工作台',
       to: '/dashboard',
-      active: p === '/dashboard' || p.startsWith('/team'),
+      active: p === '/dashboard' || p.startsWith('/teams'),
       children: workspaceChildren,
     },
     {

@@ -178,8 +178,9 @@
             <span>{{ isNextUi ? (isEnLocale ? 'Classic UI' : '切回旧版') : (isEnLocale ? 'Try New UI' : '体验新版') }}</span>
           </button>
 
-          <!-- Theme Toggle -->
+          <!-- Theme Toggle (Classic UI only; Next UI uses unified studio dark) -->
           <button
+            v-if="!isNextUi"
             @click="toggleTheme"
             class="rounded-full p-2 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-800 dark:text-slate-400 dark:hover:bg-white/[0.07] dark:hover:text-white"
             :title="isDark ? t('home.switchToLight') : t('home.switchToDark')"
@@ -574,13 +575,12 @@ function handleToggleUiVersion() {
   isDark.value = document.documentElement.classList.contains('dark')
 }
 
-// Initialize theme — Next UI defaults to dark gallery; Classic UI honors saved/system preference
+// Initialize theme — Next UI uses unified studio dark; Classic UI honors saved/system preference
 function initTheme() {
   const savedTheme = localStorage.getItem('theme')
   if (isNextUi.value) {
-    const preferDark = savedTheme !== 'light'
-    isDark.value = preferDark
-    document.documentElement.classList.toggle('dark', preferDark)
+    isDark.value = true
+    document.documentElement.classList.add('dark')
     return
   }
   const preferDark =

@@ -59,17 +59,14 @@ function applyThemeForUiVersion(version: UserUiVersion): void {
     }
   })()
 
-  if (version === 'next') {
-    // New UI defaults to charcoal dark unless user explicitly chose light mode
-    if (savedTheme === 'light') {
-      document.documentElement.classList.remove('dark')
-    } else {
-      document.documentElement.classList.add('dark')
-    }
+  if (version === 'next' && !window.location.pathname.startsWith('/admin')) {
+    // New user workspace UI uses an always-dark studio aesthetic (like Jimeng)
+    // so legacy light-mode preferences from Classic UI never break the dark shell.
+    document.documentElement.classList.add('dark')
     return
   }
 
-  // Classic UI restores the standard user/system light-dark preference
+  // Classic UI & /admin restore the standard user/system light-dark preference
   if (savedTheme === 'dark') {
     document.documentElement.classList.add('dark')
   } else if (savedTheme === 'light') {

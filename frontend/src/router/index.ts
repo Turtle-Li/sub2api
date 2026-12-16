@@ -380,6 +380,10 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true, requiresAdmin: false, title: 'Membership', titleKey: 'membership.center' }
   },
   {
+    path: '/team',
+    redirect: '/teams'
+  },
+  {
     path: '/teams',
     name: 'TeamWorkspace',
     component: () => import('@/views/user/TeamWorkspaceView.vue'),

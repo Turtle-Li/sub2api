@@ -926,7 +926,7 @@ function getRailShortLabel(itemPath: string, fallback: string): string {
   const map: Record<string, [string, string]> = {
     '/dashboard': ['总览', 'Home'],
     '/keys': ['密钥', 'Keys'],
-    '/team': ['团队', 'Team'],
+    '/teams': ['团队', 'Team'],
     '/playground': ['调试', 'Play'],
     '/image-studio': ['生图', 'Image'],
     '/video-studio': ['视频', 'Video'],

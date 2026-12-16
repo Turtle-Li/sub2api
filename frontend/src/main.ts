@@ -23,11 +23,24 @@ function initIOSViewportZoomFix() {
 }
 
 function initThemeClass() {
+  const path = window.location.pathname || ''
+  const uiVersion = (() => {
+    try {
+      const uiParam = new URLSearchParams(window.location.search).get('ui')
+      if (uiParam === 'next' || uiParam === 'classic') return uiParam
+      return localStorage.getItem('tr_user_ui_version')
+    } catch {
+      return null
+    }
+  })()
+  const isNextUserShell = uiVersion === 'next' && !path.startsWith('/admin')
   const savedTheme = localStorage.getItem('theme')
   const shouldUseDark =
+    isNextUserShell ||
     savedTheme === 'dark' ||
     (!savedTheme && window.matchMedia('(prefers-color-scheme: dark)').matches)
   document.documentElement.classList.toggle('dark', shouldUseDark)
+  document.documentElement.style.backgroundColor = ''
 }
 
 async function bootstrap() {

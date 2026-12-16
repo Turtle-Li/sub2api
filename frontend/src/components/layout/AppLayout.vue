@@ -86,7 +86,8 @@ watchEffect(() => {
   const root = document.documentElement
   if (isUserShell.value) {
     root.dataset.activeShell = 'user'
-    root.dataset.activeUserTheme = userTheme.value
+    root.dataset.activeUserTheme = 'dark'
+    root.classList.add('dark')
   } else {
     delete root.dataset.activeShell
     delete root.dataset.activeUserTheme
@@ -120,8 +121,7 @@ onBeforeUnmount(() => {
 
 onMounted(() => {
   onboardingStore.setReplayCallback(replayTour)
-  // Style A user shell defaults to dark theater when no explicit user preference exists
-  if (isUserShell.value && typeof window !== 'undefined' && !window.localStorage?.getItem('theme')) {
+  if (isUserShell.value) {
     document.documentElement.classList.add('dark')
   }
 })

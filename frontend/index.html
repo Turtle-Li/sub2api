@@ -7,6 +7,27 @@
         document.documentElement.hidden = true;
         window.parent.postMessage({ type: 'sub2api:payment-return-ready' }, window.location.origin);
       }
+      (function () {
+        try {
+          var path = window.location.pathname || '';
+          var params = new URLSearchParams(window.location.search);
+          var uiParam = params.get('ui');
+          var uiVer = uiParam === 'next' || uiParam === 'classic'
+            ? uiParam
+            : window.localStorage.getItem('tr_user_ui_version');
+          var isNextUserShell = uiVer === 'next' && !path.startsWith('/admin');
+          var savedTheme = window.localStorage.getItem('theme');
+          var useDark = isNextUserShell ||
+            savedTheme === 'dark' ||
+            (!savedTheme && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          if (useDark) {
+            document.documentElement.classList.add('dark');
+            if (isNextUserShell) {
+              document.documentElement.style.backgroundColor = '#0f121a';
+            }
+          }
+        } catch (e) {}
+      })();
     </script>
     <link rel="icon" type="image/svg+xml" href="/logo.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />

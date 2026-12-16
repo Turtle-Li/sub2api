@@ -49,6 +49,15 @@ describe('useUserUiVersion', () => {
     expect(document.documentElement.classList.contains('dark')).toBe(false)
   })
 
+  it('forces unified dark mode in next UI even if classic saved light, and restores light on classic return', () => {
+    window.localStorage.setItem('theme', 'light')
+    setUserUiVersion('next')
+    expect(document.documentElement.classList.contains('dark')).toBe(true)
+
+    setUserUiVersion('classic')
+    expect(document.documentElement.classList.contains('dark')).toBe(false)
+  })
+
   it('respects explicit saved dark theme when returning to classic UI', () => {
     window.localStorage.setItem('theme', 'dark')
     setUserUiVersion('next')

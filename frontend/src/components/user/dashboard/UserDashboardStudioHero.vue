@@ -1,159 +1,254 @@
 <template>
-  <section class="space-y-6">
-    <!-- Top Immersive Hub Stage: Primary CLI/API Integration + Quick Launch -->
+  <section class="space-y-8">
+    <!-- Unified Studio Hero Banner -->
     <div
-      class="relative overflow-hidden rounded-3xl border border-gray-200/80 bg-white p-6 sm:p-8 dark:border-white/[0.11] dark:bg-[#1b202e]"
+      class="relative overflow-hidden rounded-2xl border border-white/[0.09] bg-[#141824] px-6 py-7 shadow-[inset_0_1px_0_rgba(255,255,255,0.07)] sm:px-8 sm:py-8"
+      data-test="workspace-hero"
     >
-      <!-- Ambient Cinema Poster Backdrop -->
       <img
         :src="BRAND_MEDIA.dashboardHeroBackdrop"
         alt=""
         aria-hidden="true"
-        class="pointer-events-none absolute inset-0 hidden h-full w-full object-cover opacity-35 dark:block"
+        decoding="async"
+        class="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-30"
       />
       <div
-        class="pointer-events-none absolute inset-0 hidden dark:block"
+        class="pointer-events-none absolute inset-0"
         style="
           background:
-            radial-gradient(640px 260px at 18% 0%, rgba(139, 92, 246, 0.24), transparent 64%),
-            radial-gradient(520px 260px at 88% 12%, rgba(56, 189, 248, 0.16), transparent 62%),
-            linear-gradient(180deg, rgba(11, 12, 20, 0.42) 0%, rgba(11, 12, 20, 0.94) 100%);
+            radial-gradient(560px 260px at 14% 0%, rgba(139, 92, 246, 0.22), transparent 64%),
+            radial-gradient(480px 240px at 88% 12%, rgba(56, 189, 248, 0.14), transparent 62%),
+            linear-gradient(100deg, rgba(13, 16, 24, 0.88) 0%, rgba(13, 16, 24, 0.72) 52%, rgba(13, 16, 24, 0.94) 100%);
         "
       ></div>
 
-      <div class="relative z-10 flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
-        <div class="max-w-2xl space-y-3">
-          <div class="inline-flex items-center gap-2 rounded-full border border-violet-400/25 bg-violet-500/10 px-3 py-1 text-[11px] font-medium text-violet-700 dark:text-violet-300">
-            <span class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
-            <span>{{ isEn ? 'Unified AI Routing & Multi-Studio Hub' : '全协议 AI 聚合路由 · CLI 与网页工坊一体工作站' }}</span>
-          </div>
-
-          <h1 class="text-2xl font-bold tracking-tight text-gray-900 sm:text-[32px] sm:leading-[1.15] dark:text-white">
-            {{ isEn ? `Welcome back, ${displayName}` : `${displayName}，全线 AI 能力已就绪` }}
+      <div class="relative z-10 flex flex-col gap-7 lg:flex-row lg:items-center lg:justify-between">
+        <!-- Left: Greeting & Primary Entry Actions -->
+        <div class="max-w-xl space-y-3.5">
+          <h1 class="text-2xl font-semibold tracking-[-0.025em] text-white sm:text-[32px] sm:leading-[1.16]">
+            {{ isEn ? `Welcome back, ${displayName}` : `${displayName}，开始今天的创作与调用` }}
           </h1>
-          <p class="text-sm leading-relaxed text-gray-500 dark:text-zinc-400">
+          <p class="max-w-lg text-[14px] leading-relaxed text-[#aeb6c8]">
             {{
               isEn
-                ? 'Connect Claude Code, Codex or any OpenAI-compatible CLI in seconds, or jump straight into Infinite Canvas, Image and Video Studios below.'
-                : '一套余额直接接入 Claude Code、Codex、Gemini CLI 与任意客户端，下方同步聚合无限画布、生图、视频与模型调试工坊。'
+                ? 'One balance across built-in multimodal studios, native AI CLI workflows, and standard multi-model APIs.'
+                : '同一账户余额直连全站多模态网页工坊、AI CLI 与标准多模型 API，即点即用。'
             }}
           </p>
-        </div>
 
-        <div class="flex shrink-0 flex-wrap items-center gap-2.5">
-          <router-link
-            to="/settings/cli"
-            class="inline-flex items-center gap-2 rounded-full bg-gray-900 px-5 py-2.5 text-xs font-semibold text-white shadow-sm transition-all hover:bg-gray-800 active:scale-[0.98] dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-200"
-          >
-            <span>{{ isEn ? 'One-Click CLI Setup' : 'CLI 一键接入' }}</span>
-            <span aria-hidden="true">→</span>
-          </router-link>
-          <router-link
-            to="/keys"
-            class="inline-flex items-center gap-1.5 rounded-full border border-gray-200 bg-white/90 px-4 py-2.5 text-xs font-medium text-gray-800 transition-colors hover:border-gray-300 hover:bg-gray-50 dark:border-white/14 dark:bg-white/[0.06] dark:text-zinc-100 dark:hover:border-white/28 dark:hover:bg-white/[0.11]"
-          >
-            {{ isEn ? 'Manage API Keys' : '管理 API 密钥' }}
-          </router-link>
-        </div>
-      </div>
-
-      <!-- Interactive Quick CLI / Endpoint Switcher Dock (Primary Business C-Position) -->
-      <div
-        class="relative z-10 mt-6 rounded-2xl border border-gray-200/80 bg-gray-50/90 p-3 sm:px-4 sm:py-3.5 dark:border-white/[0.10] dark:bg-black/40 dark:backdrop-blur-md"
-      >
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <div class="flex flex-wrap items-center gap-1.5">
-            <button
-              v-for="preset in cliPresets"
-              :key="preset.id"
-              type="button"
-              class="rounded-full px-3 py-1 text-[11.5px] font-medium transition-colors"
-              :class="
-                activePresetId === preset.id
-                  ? 'bg-gray-900 text-white dark:bg-white dark:text-zinc-950'
-                  : 'text-gray-500 hover:bg-gray-200/70 hover:text-gray-900 dark:text-zinc-400 dark:hover:bg-white/[0.07] dark:hover:text-white'
-              "
-              @click="activePresetId = preset.id"
+          <div class="flex flex-wrap items-center gap-3 pt-1">
+            <router-link
+              :to="primaryStudioTarget"
+              class="us-cta-light inline-flex items-center gap-2 rounded-full bg-white px-5 py-2.5 text-[13px] font-semibold text-[#0e1118] transition-all active:scale-[0.98]"
             >
-              {{ preset.label }}
-            </button>
+              <span>{{ isEn ? 'Open Studio' : '进入创作工坊' }}</span>
+              <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
+              </svg>
+            </router-link>
+            <router-link
+              to="/settings/cli"
+              data-test="hero-cli-entry"
+              class="inline-flex items-center gap-2 rounded-full border border-white/[0.14] bg-white/[0.06] px-4 py-2.5 text-[13px] font-medium text-[#e7ebf4] transition-colors hover:border-white/[0.26] hover:bg-white/[0.11] hover:text-white"
+            >
+              <Icon name="terminal" size="xs" />
+              <span>{{ isEn ? 'AI CLI Setup' : 'AI CLI 接入' }}</span>
+            </router-link>
+            <router-link
+              to="/keys"
+              class="inline-flex items-center gap-1.5 rounded-full border border-white/[0.1] bg-transparent px-4 py-2.5 text-[13px] font-medium text-[#aeb6c8] transition-colors hover:border-white/[0.2] hover:bg-white/[0.05] hover:text-white"
+            >
+              <Icon name="key" size="xs" />
+              <span>{{ isEn ? 'API Keys' : '密钥管理' }}</span>
+            </router-link>
           </div>
-          <span class="hidden font-mono text-[11px] text-gray-400 dark:text-zinc-500 md:inline">
-            {{ activePreset.hint }}
-          </span>
         </div>
 
-        <div class="mt-2.5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200/80 bg-white px-3.5 py-2.5 dark:border-white/[0.07] dark:bg-white/[0.03]">
-          <code class="min-w-0 flex-1 truncate font-mono text-xs text-gray-800 dark:text-violet-200">
-            {{ activePreset.snippet }}
-          </code>
-          <button
-            type="button"
-            class="shrink-0 rounded-full border border-gray-200 bg-gray-50 px-3 py-1 text-[11px] font-medium text-gray-700 transition-colors hover:border-gray-300 hover:text-gray-900 dark:border-white/14 dark:bg-white/[0.06] dark:text-zinc-200 dark:hover:border-white/30 dark:hover:text-white"
-            @click="copySnippet"
-          >
-            {{ copied ? (isEn ? 'Copied' : '已复制') : (isEn ? 'Copy' : '复制命令') }}
-          </button>
+        <!-- Right: Account Balance & Today Snapshot (No Nested Cards) -->
+        <div
+          class="flex flex-col gap-4 border-t border-white/[0.09] pt-5 lg:min-w-[332px] lg:border-l lg:border-t-0 lg:pl-7 lg:pt-0"
+        >
+          <div class="flex items-end justify-between gap-4">
+            <div>
+              <div class="text-[12px] font-medium text-[#8a94aa]">
+                {{ isEn ? 'Available Balance' : '当前可用余额' }}
+              </div>
+              <div class="mt-1 font-mono text-[28px] font-semibold leading-none tracking-[-0.02em] text-white tabular-nums">
+                {{ formatMoney(availableBalance) }}
+              </div>
+              <div
+                v-if="frozenBalance > 0"
+                class="mt-1.5 inline-flex items-center gap-1.5 text-[11.5px] font-medium text-amber-300"
+              >
+                <span class="h-1.5 w-1.5 rounded-full bg-amber-400"></span>
+                <span>{{ isEn ? 'Frozen' : '冻结中' }} {{ formatMoney(frozenBalance) }}</span>
+              </div>
+            </div>
+
+            <router-link
+              v-if="paymentEnabled"
+              to="/purchase"
+              class="inline-flex shrink-0 items-center gap-1 rounded-full border border-violet-400/30 bg-violet-500/15 px-3.5 py-1.5 text-[12px] font-medium text-violet-200 transition-colors hover:border-violet-400/50 hover:bg-violet-500/25 hover:text-white"
+            >
+              <span>{{ isEn ? 'Top Up' : '充值与套餐' }}</span>
+            </router-link>
+          </div>
+
+          <div class="grid grid-cols-3 gap-4 border-t border-white/[0.08] pt-3.5">
+            <div>
+              <div class="text-[11px] text-[#7f899f]">{{ isEn ? 'Today Calls' : '今日调用' }}</div>
+              <div class="mt-1 font-mono text-[15px] font-semibold text-[#eef1f8] tabular-nums">
+                <span v-if="loadingStats && !stats" class="inline-block h-4 w-10 animate-pulse rounded bg-white/10"></span>
+                <template v-else>{{ formatCompactNumber(stats?.today_requests ?? 0) }}</template>
+              </div>
+            </div>
+            <div>
+              <div class="text-[11px] text-[#7f899f]">{{ isEn ? 'Today Spend' : '今日消耗' }}</div>
+              <div class="mt-1 font-mono text-[15px] font-semibold text-[#eef1f8] tabular-nums">
+                <span v-if="loadingStats && !stats" class="inline-block h-4 w-12 animate-pulse rounded bg-white/10"></span>
+                <template v-else>{{ formatMoney(stats?.today_actual_cost ?? 0) }}</template>
+              </div>
+            </div>
+            <div>
+              <div class="text-[11px] text-[#7f899f]">{{ isEn ? 'Active Keys' : '活跃密钥' }}</div>
+              <div class="mt-1 font-mono text-[15px] font-semibold text-[#eef1f8] tabular-nums">
+                <span v-if="loadingStats && !stats" class="inline-block h-4 w-8 animate-pulse rounded bg-white/10"></span>
+                <template v-else>{{ stats?.active_api_keys ?? 0 }}</template>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </div>
 
-    <!-- Jimeng-style Aggregated Web Studios Visual Poster Row -->
-    <div class="space-y-3">
-      <div class="flex items-center justify-between gap-2">
-        <div class="flex items-center gap-2.5">
-          <h2 class="text-sm font-semibold tracking-tight text-gray-900 dark:text-white">
+    <!-- Aggregated Web Studios Poster Showcase -->
+    <div class="space-y-4">
+      <div class="flex items-end justify-between gap-3">
+        <div>
+          <h2 class="text-[16px] font-semibold tracking-[-0.015em] text-white">
             {{ isEn ? 'Aggregated Web Studios' : '网页聚合工坊' }}
           </h2>
-          <span class="text-xs text-gray-400 dark:text-zinc-500">
-            {{ isEn ? 'All built-in AI workspaces unified under one balance' : '即点即用 · 与 CLI 共享同一账户余额与配额池' }}
-          </span>
+          <p class="mt-0.5 text-[12.5px] text-[#858fa6]">
+            {{ isEn ? 'Multimodal web workspaces sharing your unified balance' : '打开即创作 · 与全站 API / CLI 共享同一余额与配额池' }}
+          </p>
         </div>
         <router-link
+          v-if="modelPlazaEnabled"
           :to="{ path: '/model-plaza', query: { embedded: '1' } }"
-          class="text-xs font-medium text-violet-600 transition-colors hover:text-violet-500 dark:text-violet-300 dark:hover:text-violet-200"
+          class="inline-flex items-center gap-1 text-[12.5px] font-medium text-violet-300 transition-colors hover:text-violet-200"
         >
-          {{ isEn ? 'Browse All Models →' : '浏览全部模型 →' }}
+          <span>{{ isEn ? 'All Models & Rates' : '浏览全站模型与倍率' }}</span>
+          <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" />
+          </svg>
         </router-link>
       </div>
 
       <div
-        class="grid grid-cols-1 gap-3.5 sm:grid-cols-2"
+        class="grid grid-cols-1 gap-4 sm:grid-cols-2"
         :class="studioPosters.length >= 4 ? 'lg:grid-cols-4' : 'lg:grid-cols-3'"
       >
         <router-link
           v-for="item in studioPosters"
           :key="item.key"
           :to="item.to"
-          class="group relative flex h-44 flex-col justify-between overflow-hidden rounded-2xl border border-gray-200/80 bg-zinc-950 p-4 text-left transition-all duration-300 hover:-translate-y-0.5 hover:border-violet-400/50 hover:shadow-[0_18px_42px_rgba(0,0,0,0.45)] dark:border-white/[0.10]"
+          class="group relative flex h-52 flex-col justify-between overflow-hidden rounded-2xl border border-white/[0.1] bg-[#121622] p-4 text-left transition-all duration-300 hover:-translate-y-0.5 hover:border-violet-400/45 hover:shadow-[0_20px_44px_rgba(0,0,0,0.48)] sm:h-56"
         >
           <img
             :src="item.image"
             :alt="item.title"
-            class="absolute inset-0 h-full w-full object-cover opacity-75 transition-transform duration-500 group-hover:scale-105 group-hover:opacity-90"
+            decoding="async"
+            class="absolute inset-0 h-full w-full object-cover opacity-78 transition-transform duration-500 ease-out group-hover:scale-[1.04] group-hover:opacity-92"
           />
           <div
             class="absolute inset-0"
-            style="background: linear-gradient(180deg, rgba(7,8,13,0.18) 0%, rgba(7,8,13,0.45) 45%, rgba(7,8,13,0.94) 100%);"
+            style="
+              background: linear-gradient(
+                180deg,
+                rgba(10, 12, 19, 0.2) 0%,
+                rgba(10, 12, 19, 0.42) 48%,
+                rgba(10, 12, 19, 0.94) 100%
+              );
+            "
           ></div>
 
           <div class="relative z-10 flex items-center justify-between gap-2">
-            <span class="rounded-full border border-white/15 bg-black/45 px-2.5 py-0.5 text-[10.5px] font-medium text-white/90 backdrop-blur-md">
+            <span class="rounded-full border border-white/[0.16] bg-black/45 px-2.5 py-0.5 text-[11px] font-medium text-white/90 backdrop-blur-md">
               {{ item.badge }}
             </span>
-            <span class="flex h-7 w-7 items-center justify-center rounded-full border border-white/15 bg-black/40 text-xs text-white/80 backdrop-blur-md transition-all group-hover:bg-white group-hover:text-zinc-950">
-              ↗
+            <span class="flex h-8 w-8 items-center justify-center rounded-full border border-white/[0.16] bg-black/40 text-white/85 backdrop-blur-md transition-all duration-200 group-hover:border-white group-hover:bg-white group-hover:text-[#0e1118]">
+              <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M4.5 19.5l15-15m0 0H8.25m11.25 0v11.25" />
+              </svg>
             </span>
           </div>
 
           <div class="relative z-10">
-            <h3 class="text-[15px] font-bold tracking-tight text-white">
+            <h3 class="text-[16px] font-semibold tracking-[-0.015em] text-white">
               {{ item.title }}
             </h3>
-            <p class="mt-0.5 line-clamp-1 text-xs text-zinc-300/85">
+            <p class="mt-1 line-clamp-1 text-[12px] text-[#cdd4e4]">
               {{ item.desc }}
             </p>
           </div>
+        </router-link>
+      </div>
+    </div>
+
+    <!-- Compact Developer, CLI & Collaboration Entry Row -->
+    <div class="space-y-4">
+      <div class="flex items-end justify-between gap-3">
+        <div>
+          <h2 class="text-[16px] font-semibold tracking-[-0.015em] text-white">
+            {{ isEn ? 'CLI, API & Workspace' : 'CLI 接入与常用入口' }}
+          </h2>
+          <p class="mt-0.5 text-[12.5px] text-[#858fa6]">
+            {{ isEn ? 'Direct entry points for coding tools, keys, teams and detailed analytics' : '进入对应页面自动完成授权配置，减少手动复制与重复设置' }}
+          </p>
+        </div>
+        <router-link
+          to="/usage"
+          class="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#aeb6c8] transition-colors hover:text-white"
+        >
+          <span>{{ isEn ? 'Full Usage & Trends' : '完整用量与趋势' }}</span>
+          <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" />
+          </svg>
+        </router-link>
+      </div>
+
+      <div class="grid grid-cols-1 gap-3.5 md:grid-cols-3">
+        <router-link
+          v-for="entry in quickEntries"
+          :key="entry.key"
+          :to="entry.to"
+          class="group flex items-center justify-between gap-4 rounded-2xl border border-white/[0.085] bg-[#161a26]/90 px-5 py-4 transition-all duration-200 hover:border-white/[0.18] hover:bg-[#1c2131]"
+        >
+          <div class="flex min-w-0 items-center gap-3.5">
+            <span
+              class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/[0.1] bg-white/[0.05] text-[#d6ddf0] transition-colors group-hover:border-violet-400/35 group-hover:bg-violet-500/15 group-hover:text-violet-200"
+            >
+              <Icon :name="entry.icon" size="sm" />
+            </span>
+            <div class="min-w-0">
+              <div class="truncate text-[14px] font-semibold text-white">
+                {{ entry.title }}
+              </div>
+              <div class="mt-0.5 truncate text-[12px] text-[#8b95ab]">
+                {{ entry.desc }}
+              </div>
+            </div>
+          </div>
+
+          <svg
+            class="h-4 w-4 shrink-0 text-[#6e778d] transition-all duration-200 group-hover:translate-x-0.5 group-hover:text-white"
+            fill="none"
+            viewBox="0 0 24 24"
+            stroke="currentColor"
+            stroke-width="2"
+          >
+            <path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" />
+          </svg>
         </router-link>
       </div>
     </div>
@@ -161,68 +256,42 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useAppStore } from '@/stores/app'
+import Icon from '@/components/icons/Icon.vue'
 import { useAuthStore } from '@/stores/auth'
+import type { UserDashboardStats } from '@/api/usage'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { BRAND_MEDIA } from '@/config/brandMedia'
 
+defineProps<{
+  stats?: UserDashboardStats | null
+  loadingStats?: boolean
+}>()
+
 const { locale } = useI18n()
-const appStore = useAppStore()
 const authStore = useAuthStore()
 
 const isEn = computed(() => String(locale?.value || '').toLowerCase().startsWith('en'))
 const displayName = computed(() => authStore.user?.username || authStore.user?.email?.split('@')[0] || 'Creator')
 
-const baseOrigin = computed(() => {
-  const configured = appStore.cachedPublicSettings?.api_base_url?.trim()
-  if (configured) return configured.replace(/\/+$/, '')
-  if (typeof window !== 'undefined' && window.location?.origin) return window.location.origin
-  return 'https://api.turtleroute.ai'
-})
+const availableBalance = computed(
+  () => Number(authStore.user?.balance || 0) + Math.max(0, Number(authStore.user?.bonus_balance || 0))
+)
+const frozenBalance = computed(() => Number(authStore.user?.frozen_balance || 0))
+const paymentEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.payment))
+const modelPlazaEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.modelPlaza))
 
-const cliPresets = computed(() => [
-  {
-    id: 'claude',
-    label: 'Claude Code',
-    hint: 'Anthropic Messages · Prompt Cache',
-    snippet: `export ANTHROPIC_BASE_URL="${baseOrigin.value}" && export ANTHROPIC_AUTH_TOKEN="sk-..." && claude`,
-  },
-  {
-    id: 'codex',
-    label: 'Codex CLI',
-    hint: 'OpenAI Responses · WebSocket',
-    snippet: `export OPENAI_BASE_URL="${baseOrigin.value}/v1" && export OPENAI_API_KEY="sk-..." && codex`,
-  },
-  {
-    id: 'gemini',
-    label: 'Gemini CLI',
-    hint: 'Gemini Native · 1M Context',
-    snippet: `export GOOGLE_GEMINI_BASE_URL="${baseOrigin.value}" && export GEMINI_API_KEY="sk-..." && gemini`,
-  },
-  {
-    id: 'endpoint',
-    label: 'OpenAI Base URL',
-    hint: 'Cursor · Cherry Studio · SDK',
-    snippet: `${baseOrigin.value}/v1`,
-  },
-])
+function formatMoney(value: number): string {
+  if (!Number.isFinite(value)) return '$0.00'
+  return `$${value.toFixed(2)}`
+}
 
-const activePresetId = ref('claude')
-const activePreset = computed(() => cliPresets.value.find((p) => p.id === activePresetId.value) || cliPresets.value[0])
-const copied = ref(false)
-
-async function copySnippet() {
-  try {
-    await navigator.clipboard.writeText(activePreset.value.snippet)
-    copied.value = true
-    window.setTimeout(() => {
-      copied.value = false
-    }, 1800)
-  } catch {
-    // ignore clipboard errors
-  }
+function formatCompactNumber(value: number): string {
+  if (!Number.isFinite(value)) return '0'
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`
+  if (value >= 10_000) return `${(value / 1_000).toFixed(1)}K`
+  return value.toLocaleString()
 }
 
 const studioPosters = computed(() => {
@@ -240,7 +309,7 @@ const studioPosters = computed(() => {
       key: 'canvas',
       badge: isEn.value ? 'Infinite Canvas' : '无限画布',
       title: isEn.value ? 'Creative Canvas' : '创意无限画布',
-      desc: isEn.value ? 'Node-based multi-modal workflow' : '节点式图文视频串联编排',
+      desc: isEn.value ? 'Node-based multi-modal workflow' : '节点式图文视频与配乐编排',
       image: BRAND_MEDIA.sceneCanvas,
       to: '/creative-canvas',
     })
@@ -287,5 +356,52 @@ const studioPosters = computed(() => {
   }
 
   return cards.slice(0, 4)
+})
+
+const primaryStudioTarget = computed(() => studioPosters.value[0]?.to || '/image-studio')
+
+const quickEntries = computed(() => {
+  const entries: Array<{
+    key: string
+    icon: 'terminal' | 'key' | 'users' | 'chart'
+    title: string
+    desc: string
+    to: string
+  }> = [
+    {
+      key: 'cli',
+      icon: 'terminal',
+      title: isEn.value ? 'AI CLI Launchpad' : 'AI CLI 一键接入',
+      desc: isEn.value ? 'Claude Code · Codex · Gemini CLI' : 'Claude Code · Codex · Gemini CLI 自动授权',
+      to: '/settings/cli',
+    },
+    {
+      key: 'keys',
+      icon: 'key',
+      title: isEn.value ? 'API Keys & Routing' : 'API 密钥与渠道',
+      desc: isEn.value ? 'Manage keys, quotas and endpoints' : '创建专属密钥、分组配额与第三方客户端接入',
+      to: '/keys',
+    },
+  ]
+
+  if (isFeatureFlagEnabled(FeatureFlags.teamWorkspace)) {
+    entries.push({
+      key: 'teams',
+      icon: 'users',
+      title: isEn.value ? 'Team Workspace' : '团队工作区',
+      desc: isEn.value ? 'Shared pool, seats & billing' : '多人协作、共享配额与席位管理',
+      to: '/teams',
+    })
+  } else {
+    entries.push({
+      key: 'usage',
+      icon: 'chart',
+      title: isEn.value ? 'Usage & Analytics' : '使用记录与分析',
+      desc: isEn.value ? 'Cost breakdown, trends & logs' : '查看调用趋势、模型消耗与请求明细',
+      to: '/usage',
+    })
+  }
+
+  return entries
 })
 </script>
