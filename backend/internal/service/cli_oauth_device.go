@@ -166,7 +166,7 @@ func NormalizeCLIDeviceUserCode(raw string) (compact string, formatted string, o
 		if !strings.ContainsRune(cliDeviceUserCodeAlphabet, rune(ch)) {
 			return "", "", false
 		}
-		b.WriteByte(ch)
+		_ = b.WriteByte(ch)
 	}
 	compact = b.String()
 	if len(compact) != CLIOAuthDeviceUserCodeLength {
@@ -209,7 +209,7 @@ func generateCLIDeviceUserCode() (compact string, formatted string, err error) {
 		if randErr != nil {
 			return "", "", randErr
 		}
-		b.WriteByte(cliDeviceUserCodeAlphabet[n.Int64()])
+		_ = b.WriteByte(cliDeviceUserCodeAlphabet[n.Int64()])
 	}
 	compact = b.String()
 	return compact, compact[:5] + "-" + compact[5:], nil

@@ -308,8 +308,10 @@ func TestCLIDeviceFlowEndToEndAndIsolation(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &startResp))
 	require.Equal(t, "https://panel.example/oauth/cli/device", startResp["verification_uri"])
 	require.NotContains(t, startResp, "verification_uri_complete", "phishing protection: must not return URL with embedded code")
-	userCode := startResp["user_code"].(string)
-	deviceCode := startResp["device_code"].(string)
+	userCode, ok := startResp["user_code"].(string)
+	require.True(t, ok)
+	deviceCode, ok := startResp["device_code"].(string)
+	require.True(t, ok)
 
 	// Browser preview.
 	previewBody, _ := json.Marshal(map[string]string{"user_code": userCode})

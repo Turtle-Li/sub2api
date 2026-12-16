@@ -409,8 +409,8 @@ func (r *userRepository) ReleaseUserFrozenHold(ctx context.Context, userID int64
 	var releaseAmount decimal.Decimal
 	var recordID string
 
-	switch {
-	case input.Source == service.FrozenHoldSourceOrphanResidual:
+	switch input.Source {
+	case service.FrozenHoldSourceOrphanResidual:
 		orphan, calcErr := computeOrphanFrozenInTx(ctx, tx, userID, frozenDec, walletFrozenPaidDec)
 		if calcErr != nil {
 			return nil, calcErr
@@ -421,7 +421,7 @@ func (r *userRepository) ReleaseUserFrozenHold(ctx context.Context, userID int64
 		releaseAmount = orphan
 		recordID = ""
 
-	case input.Source == service.FrozenHoldSourceCanvasBGM:
+	case service.FrozenHoldSourceCanvasBGM:
 		amt, bgmErr := transitionCanvasBGMInTx(ctx, tx, userID, input)
 		if bgmErr != nil {
 			return nil, bgmErr
