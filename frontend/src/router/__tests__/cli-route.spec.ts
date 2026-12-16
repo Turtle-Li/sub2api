@@ -37,4 +37,17 @@ describe('CLI OAuth route', () => {
     expect(router.currentRoute.value.path).toBe('/login')
     expect(router.currentRoute.value.query.redirect).toBe(path)
   })
+
+  it('requires login for the remote CLI device verification route', async () => {
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    const { default: router } = await import('@/router')
+    const record = router.getRoutes().find(route => route.name === 'CLIOAuthDevice')
+    expect(record?.path).toBe('/oauth/cli/device')
+    expect(record?.meta.requiresAuth).toBe(true)
+    expect(record?.meta.requiresAdmin).toBe(false)
+
+    await router.push('/oauth/cli/device')
+    expect(router.currentRoute.value.path).toBe('/login')
+    expect(router.currentRoute.value.query.redirect).toBe('/oauth/cli/device')
+  })
 })

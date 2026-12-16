@@ -24,17 +24,18 @@ const (
 
 // Metadata mirrors GET /api/v1/cli/oauth/metadata.
 type Metadata struct {
-	Resource                   string   `json:"resource"`
-	ClientID                   string   `json:"client_id"`
-	AuthorizationEndpoint      string   `json:"authorization_endpoint"`
-	TokenEndpoint              string   `json:"token_endpoint"`
-	RevocationEndpoint         string   `json:"revocation_endpoint"`
-	ResponseTypesSupported     []string `json:"response_types_supported"`
-	GrantTypesSupported        []string `json:"grant_types_supported"`
-	CodeChallengeMethods       []string `json:"code_challenge_methods_supported"`
-	TokenEndpointAuthMethods   []string `json:"token_endpoint_auth_methods_supported"`
-	ScopesSupported            []string `json:"scopes_supported"`
-	SiteName                   string   `json:"site_name,omitempty"`
+	Resource                    string   `json:"resource"`
+	ClientID                    string   `json:"client_id"`
+	AuthorizationEndpoint       string   `json:"authorization_endpoint"`
+	DeviceAuthorizationEndpoint string   `json:"device_authorization_endpoint,omitempty"`
+	TokenEndpoint               string   `json:"token_endpoint"`
+	RevocationEndpoint          string   `json:"revocation_endpoint"`
+	ResponseTypesSupported      []string `json:"response_types_supported"`
+	GrantTypesSupported         []string `json:"grant_types_supported"`
+	CodeChallengeMethods        []string `json:"code_challenge_methods_supported"`
+	TokenEndpointAuthMethods    []string `json:"token_endpoint_auth_methods_supported"`
+	ScopesSupported             []string `json:"scopes_supported"`
+	SiteName                    string   `json:"site_name,omitempty"`
 }
 
 // TokenResponse mirrors POST /api/v1/cli/oauth/token.
@@ -51,6 +52,7 @@ type OAuthError struct {
 	StatusCode  int
 	Code        string `json:"error"`
 	Description string `json:"error_description"`
+	FromJSON    bool   `json:"-"`
 }
 
 func (e *OAuthError) Error() string {
@@ -107,6 +109,17 @@ func (a *Authenticator) httpClient() *http.Client {
 	return &http.Client{Timeout: 30 * time.Second}
 }
 
+// oauthHTTPClient returns an HTTP client that refuses automatic redirects so
+// OAuth tokens and device codes are never silently redirected across origins.
+func (a *Authenticator) oauthHTTPClient() *http.Client {
+	base := a.httpClient()
+	cp := *base
+	cp.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return &cp
+}
+
 func (a *Authenticator) now() time.Time {
 	if a.Now != nil {
 		return a.Now()
@@ -116,16 +129,16 @@ func (a *Authenticator) now() time.Time {
 
 // FetchMetadata queries GET <baseURL>/api/v1/cli/oauth/metadata.
 func (a *Authenticator) FetchMetadata(ctx context.Context, baseURL string) (Metadata, error) {
-	base := NormalizeBaseURL(baseURL)
-	if base == "" {
-		return Metadata{}, errors.New("base URL is required")
+	base, err := ValidateTrustedBaseURL(baseURL)
+	if err != nil {
+		return Metadata{}, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/v1/cli/oauth/metadata", nil)
 	if err != nil {
 		return Metadata{}, err
 	}
 	req.Header.Set("Accept", "application/json")
-	resp, err := a.httpClient().Do(req)
+	resp, err := a.oauthHTTPClient().Do(req)
 	if err != nil {
 		return Metadata{}, fmt.Errorf("fetch cli oauth metadata: %w", err)
 	}
@@ -133,6 +146,9 @@ func (a *Authenticator) FetchMetadata(ctx context.Context, baseURL string) (Meta
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return Metadata{}, fmt.Errorf("read metadata response: %w", err)
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return Metadata{}, fmt.Errorf("unexpected redirect HTTP %d from oauth metadata endpoint", resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return Metadata{}, parseOAuthError(resp.StatusCode, body)
@@ -143,6 +159,12 @@ func (a *Authenticator) FetchMetadata(ctx context.Context, baseURL string) (Meta
 	}
 	if meta.ClientID == "" || meta.AuthorizationEndpoint == "" || meta.TokenEndpoint == "" {
 		return Metadata{}, errors.New("incomplete cli oauth metadata returned by server")
+	}
+	if meta.ClientID != DefaultClient {
+		return Metadata{}, fmt.Errorf("unexpected oauth client_id %q in server metadata", meta.ClientID)
+	}
+	if meta.Resource != "" && meta.Resource != CLIResourceURN {
+		return Metadata{}, fmt.Errorf("unexpected oauth resource %q in server metadata", meta.Resource)
 	}
 	return meta, nil
 }
@@ -329,6 +351,10 @@ func (a *Authenticator) Login(ctx context.Context, opts LoginOptions) (LoginResu
 	}
 	expiresAt := a.now().Add(time.Duration(tokenResp.ExpiresIn) * time.Second)
 	grantedScopes := strings.Fields(tokenResp.Scope)
+	sessionID, err := randomHexID(16)
+	if err != nil {
+		return LoginResult{}, err
+	}
 	creds := ProfileCredentials{
 		BaseURL:         base,
 		ClientID:        meta.ClientID,
@@ -338,9 +364,14 @@ func (a *Authenticator) Login(ctx context.Context, opts LoginOptions) (LoginResu
 		RefreshToken:    tokenResp.RefreshToken,
 		AccessExpiresAt: expiresAt,
 		Scopes:          grantedScopes,
+		SessionID:       sessionID,
 	}
-	if err := a.Store.WithLock(func() error {
-		return a.Store.Save(opts.Profile, creds)
+	if err := a.Store.WithLockContext(ctx, func() error {
+		if err := a.Store.Save(opts.Profile, creds); err != nil {
+			return err
+		}
+		_ = a.Store.BumpProfileGeneration(opts.Profile)
+		return nil
 	}); err != nil {
 		return LoginResult{}, err
 	}
@@ -358,20 +389,58 @@ func (a *Authenticator) Login(ctx context.Context, opts LoginOptions) (LoginResu
 // required refresh rotation under an OS advisory file lock so concurrent CLI
 // invocations never replay a consumed refresh token.
 func (a *Authenticator) EnsureAccessToken(ctx context.Context, profile string, forceRefresh bool) (ProfileCredentials, error) {
+	return a.ensureAccessToken(ctx, profile, forceRefresh, "", "", "")
+}
+
+// EnsureAccessTokenForFailed performs a serialized force-refresh on 401 only if
+// the stored profile still belongs to the same server and login session.
+func (a *Authenticator) EnsureAccessTokenForFailed(ctx context.Context, profile, failedBaseURL, failedSessionID, failedAccessToken string) (ProfileCredentials, error) {
+	return a.ensureAccessToken(ctx, profile, true, failedBaseURL, failedSessionID, failedAccessToken)
+}
+
+func (a *Authenticator) ensureAccessToken(ctx context.Context, profile string, forceRefresh bool, failedBaseURL, failedSessionID, failedAccessToken string) (ProfileCredentials, error) {
 	creds, err := a.Store.Load(profile)
 	if err != nil {
 		return ProfileCredentials{}, err
 	}
-	if !forceRefresh && creds.IsAccessValid(a.now(), defaultRefreshLeeway) {
+	// Only reject already-confirmed uncertain state outside the lock; if another
+	// process currently holds the lock with RefreshInFlight=true, fall through
+	// to acquire the lock and re-read once the active refresh completes.
+	if creds.RefreshUncertain {
+		return ProfileCredentials{}, ErrRefreshUncertain
+	}
+	if !forceRefresh && !creds.RefreshInFlight && creds.IsAccessValid(a.now(), defaultRefreshLeeway) {
 		return creds, nil
 	}
-	previousAccess := creds.AccessToken
+	previousAccess := failedAccessToken
+	if previousAccess == "" {
+		previousAccess = creds.AccessToken
+	}
 	var updated ProfileCredentials
-	err = a.Store.WithLock(func() error {
+	err = a.Store.WithLockContext(ctx, func() error {
 		// Re-read inside the cross-process lock: another process may have already rotated.
 		latest, loadErr := a.Store.Load(profile)
 		if loadErr != nil {
 			return loadErr
+		}
+		if latest.RefreshUncertain {
+			return ErrRefreshUncertain
+		}
+		// Still in-flight AFTER acquiring the exclusive lock means a previous holder crashed mid-refresh.
+		if latest.RefreshInFlight {
+			latest.RefreshInFlight = false
+			latest.RefreshUncertain = true
+			_ = a.Store.Save(profile, latest)
+			return ErrRefreshUncertain
+		}
+		// On 401 retry, verify server and login session continuity before reusing or rotating.
+		if failedBaseURL != "" || failedSessionID != "" {
+			if failedBaseURL != "" && NormalizeBaseURL(latest.BaseURL) != NormalizeBaseURL(failedBaseURL) {
+				return ErrProfileChanged
+			}
+			if (failedSessionID != "" || latest.SessionID != "") && latest.SessionID != failedSessionID {
+				return ErrProfileChanged
+			}
 		}
 		if latest.IsAccessValid(a.now(), defaultRefreshLeeway) && (!forceRefresh || latest.AccessToken != previousAccess) {
 			updated = latest
@@ -380,25 +449,62 @@ func (a *Authenticator) EnsureAccessToken(ctx context.Context, profile string, f
 		if strings.TrimSpace(latest.RefreshToken) == "" {
 			return errors.New("refresh token missing; run `sub2 login` again")
 		}
-		tokenURL := NormalizeBaseURL(latest.BaseURL) + "/api/v1/cli/oauth/token"
+		base, baseErr := ValidateTrustedBaseURL(latest.BaseURL)
+		if baseErr != nil {
+			return baseErr
+		}
+		tokenURL := base + "/api/v1/cli/oauth/token"
 		clientID := latest.ClientID
 		if clientID == "" {
 			clientID = DefaultClient
 		}
-		resp, refreshErr := a.refreshToken(ctx, tokenURL, clientID, latest.Resource, latest.RefreshToken)
+		oldRT := latest.RefreshToken
+		// Mark refresh_in_flight before sending the refresh token so a crash or lost
+		// response never causes a subsequent process to blindly replay a consumed RT.
+		latest.RefreshInFlight = true
+		latest.RefreshStartedAt = a.now()
+		if markErr := a.Store.Save(profile, latest); markErr != nil {
+			return markErr
+		}
+
+		resp, refreshErr := a.refreshToken(ctx, tokenURL, clientID, latest.Resource, oldRT)
 		if refreshErr != nil {
+			var oe *OAuthError
+			if errors.As(refreshErr, &oe) && oe.StatusCode == http.StatusTooManyRequests {
+				// Pre-exchange rate limit: safe to clear in-flight flag for later retry.
+				latest.RefreshInFlight = false
+				_ = a.Store.Save(profile, latest)
+			} else {
+				// Any invalid_grant, 5xx (including proxy 503), non-JSON error, or transport
+				// failure leaves the old RT unusable or uncertain: forbid blind replay.
+				latest.RefreshInFlight = false
+				latest.RefreshUncertain = true
+				_ = a.Store.Save(profile, latest)
+			}
 			// Never blindly retry a refresh token: server revokes the grant family on replay.
 			return fmt.Errorf("refresh cli token (re-run `sub2 login` if revoked): %w", refreshErr)
 		}
-		latest.AccessToken = resp.AccessToken
-		if strings.TrimSpace(resp.RefreshToken) != "" {
-			latest.RefreshToken = resp.RefreshToken
+		// Rotating-RT contract: refresh response MUST carry a fresh, distinct refresh_token.
+		newRT := strings.TrimSpace(resp.RefreshToken)
+		if newRT == "" || newRT == oldRT {
+			latest.RefreshInFlight = false
+			latest.RefreshUncertain = true
+			_ = a.Store.Save(profile, latest)
+			_ = a.revokeToken(ctx, base+"/api/v1/cli/oauth/revoke", clientID, resp.AccessToken)
+			return ErrRefreshUncertain
 		}
+		latest.AccessToken = resp.AccessToken
+		latest.RefreshToken = newRT
 		latest.AccessExpiresAt = a.now().Add(time.Duration(resp.ExpiresIn) * time.Second)
 		if fields := strings.Fields(resp.Scope); len(fields) > 0 {
 			latest.Scopes = fields
 		}
+		latest.RefreshInFlight = false
+		latest.RefreshUncertain = false
+		latest.RefreshStartedAt = time.Time{}
 		if saveErr := a.Store.Save(profile, latest); saveErr != nil {
+			// Best-effort revoke the newly issued token so it is not left orphaned.
+			_ = a.revokeToken(ctx, base+"/api/v1/cli/oauth/revoke", clientID, newRT)
 			return saveErr
 		}
 		updated = latest
@@ -410,9 +516,10 @@ func (a *Authenticator) EnsureAccessToken(ctx context.Context, profile string, f
 	return updated, nil
 }
 
-// Logout revokes the remote grant best-effort and removes local credentials.
+// Logout revokes the remote grant best-effort and removes local credentials and any pending login.
 func (a *Authenticator) Logout(ctx context.Context, profile string) error {
-	return a.Store.WithLock(func() error {
+	return a.Store.WithLockContext(ctx, func() error {
+		_ = a.Store.DeletePending(profile)
 		creds, err := a.Store.Load(profile)
 		if errors.Is(err, ErrNotLoggedIn) {
 			return nil
@@ -429,7 +536,9 @@ func (a *Authenticator) Logout(ctx context.Context, profile string) error {
 			if clientID == "" {
 				clientID = DefaultClient
 			}
-			_ = a.revokeToken(ctx, NormalizeBaseURL(creds.BaseURL)+"/api/v1/cli/oauth/revoke", clientID, token)
+			if base, bErr := ValidateTrustedBaseURL(creds.BaseURL); bErr == nil {
+				_ = a.revokeToken(ctx, base+"/api/v1/cli/oauth/revoke", clientID, token)
+			}
 		}
 		return a.Store.Delete(profile)
 	})
@@ -468,7 +577,7 @@ func (a *Authenticator) postTokenForm(ctx context.Context, endpoint string, form
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	resp, err := a.httpClient().Do(req)
+	resp, err := a.oauthHTTPClient().Do(req)
 	if err != nil {
 		return TokenResponse{}, err
 	}
@@ -477,8 +586,11 @@ func (a *Authenticator) postTokenForm(ctx context.Context, endpoint string, form
 	if err != nil {
 		return TokenResponse{}, err
 	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return TokenResponse{}, fmt.Errorf("unexpected redirect HTTP %d from token endpoint", resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
-		return TokenResponse{}, parseOAuthError(resp.StatusCode, body)
+		return TokenResponse{}, parseOAuthError(resp.StatusCode, body, form.Get("refresh_token"), form.Get("code"), form.Get("code_verifier"), form.Get("device_code"))
 	}
 	var out TokenResponse
 	if err := json.Unmarshal(body, &out); err != nil {
@@ -500,7 +612,7 @@ func (a *Authenticator) revokeToken(ctx context.Context, endpoint, clientID, tok
 		return err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := a.httpClient().Do(req)
+	resp, err := a.oauthHTTPClient().Do(req)
 	if err != nil {
 		return err
 	}
@@ -532,18 +644,153 @@ func buildAuthorizeURL(meta Metadata, redirectURI string, scopes []string, state
 	return u.String(), nil
 }
 
-func parseOAuthError(status int, body []byte) error {
+var knownOAuthErrorMessages = map[string]string{
+	"authorization_pending":  "The authorization request is still pending",
+	"slow_down":              "Polling too frequently; waiting longer before retrying",
+	"access_denied":          "Authorization request was denied",
+	"expired_token":          "Authorization code or device code has expired",
+	"invalid_grant":          "Authorization code, device code, or refresh token is invalid, expired, or already used",
+	"invalid_client":         "Unknown or invalid OAuth client",
+	"invalid_scope":          "Requested scope is unsupported or invalid",
+	"invalid_request":        "Malformed or unsupported OAuth request",
+	"unsupported_grant_type": "Server does not support this OAuth grant type",
+	"temporarily_unavailable": "OAuth service is temporarily unavailable",
+	"server_error":           "Server encountered an OAuth error",
+}
+
+func sanitizeOAuthCode(raw string) string {
+	code := strings.ToLower(strings.TrimSpace(raw))
+	if len(code) > 64 {
+		code = code[:64]
+	}
+	for i := 0; i < len(code); i++ {
+		c := code[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.') {
+			return ""
+		}
+	}
+	return code
+}
+
+func scrubCLISecrets(text string, secrets ...string) string {
+	out := text
+	for _, s := range secrets {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			out = strings.ReplaceAll(out, trimmed, "[REDACTED]")
+		}
+	}
+	for _, prefix := range []string{"s2cli_dc_", "s2cli_at_", "s2cli_rt_", "s2cli_code_"} {
+		for {
+			idx := strings.Index(out, prefix)
+			if idx < 0 {
+				break
+			}
+			end := idx + len(prefix)
+			for end < len(out) {
+				ch := out[end]
+				if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' {
+					end++
+					continue
+				}
+				break
+			}
+			out = out[:idx] + "[REDACTED]" + out[end:]
+		}
+	}
+	if len(out) > 240 {
+		out = out[:240]
+	}
+	return out
+}
+
+func parseOAuthError(status int, body []byte, redactions ...string) error {
 	var oe OAuthError
 	if err := json.Unmarshal(body, &oe); err == nil && (oe.Code != "" || oe.Description != "") {
 		oe.StatusCode = status
+		oe.FromJSON = true
+		oe.Code = sanitizeOAuthCode(oe.Code)
+		if msg, ok := knownOAuthErrorMessages[oe.Code]; ok {
+			oe.Description = msg
+		} else {
+			oe.Description = scrubCLISecrets(strings.TrimSpace(oe.Description), redactions...)
+			if oe.Description == "" {
+				oe.Description = fmt.Sprintf("server returned HTTP %d", status)
+			}
+		}
 		return &oe
 	}
-	return &OAuthError{StatusCode: status, Description: strings.TrimSpace(string(body))}
+	// Never echo arbitrary raw response bodies (e.g. proxy HTML or unexpected payloads).
+	return &OAuthError{StatusCode: status, Description: fmt.Sprintf("server returned HTTP %d", status)}
 }
 
 // NormalizeBaseURL trims trailing slashes and whitespace from a server base URL.
 func NormalizeBaseURL(raw string) string {
 	return strings.TrimRight(strings.TrimSpace(raw), "/")
+}
+
+// ValidateTrustedBaseURL enforces HTTPS for non-loopback servers and rejects
+// userinfo, queries, fragments, or unexpected path segments.
+func ValidateTrustedBaseURL(raw string) (string, error) {
+	trimmed := NormalizeBaseURL(raw)
+	if trimmed == "" {
+		return "", errors.New("base URL is required (use --base-url or SUB2_BASE_URL)")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(trimmed, "#") {
+		return "", fmt.Errorf("invalid server base URL %q", trimmed)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "https" && !(scheme == "http" && isLoopbackHost(u.Hostname())) {
+		return "", fmt.Errorf("server base URL must use https:// (got %q)", trimmed)
+	}
+	if u.Path != "" && u.Path != "/" {
+		return "", fmt.Errorf("server base URL must be an origin without path segments (got %q)", trimmed)
+	}
+	return scheme + "://" + u.Host, nil
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func validateSameOriginEndpoint(baseOrigin, endpoint, expectedPath string) error {
+	b, err := url.Parse(baseOrigin)
+	if err != nil || b.Host == "" {
+		return errors.New("invalid trusted base origin")
+	}
+	e, err := url.Parse(strings.TrimSpace(endpoint))
+	if err != nil || e.Host == "" || e.User != nil || e.RawQuery != "" || e.Fragment != "" {
+		return fmt.Errorf("invalid oauth endpoint %q returned by server", endpoint)
+	}
+	if !strings.EqualFold(b.Scheme, e.Scheme) || !strings.EqualFold(b.Host, e.Host) {
+		return fmt.Errorf("refusing cross-origin oauth endpoint %q (configured base is %s; point --base-url at the canonical API origin)", endpoint, baseOrigin)
+	}
+	if expectedPath != "" && e.Path != expectedPath {
+		return fmt.Errorf("unexpected oauth endpoint path %q (expected %s)", e.Path, expectedPath)
+	}
+	return nil
+}
+
+func validateVerificationURI(authEndpoint, verificationURI string) error {
+	ae, err := url.Parse(strings.TrimSpace(authEndpoint))
+	if err != nil || ae.Host == "" {
+		return errors.New("invalid authorization_endpoint in metadata")
+	}
+	vu, err := url.Parse(strings.TrimSpace(verificationURI))
+	if err != nil || vu.Host == "" || vu.User != nil || vu.RawQuery != "" || vu.Fragment != "" {
+		return errors.New("invalid verification_uri returned by server")
+	}
+	if !strings.EqualFold(ae.Scheme, vu.Scheme) || !strings.EqualFold(ae.Host, vu.Host) {
+		return fmt.Errorf("verification_uri origin mismatch (%q vs %q)", verificationURI, authEndpoint)
+	}
+	if !strings.HasSuffix(vu.Path, "/oauth/cli/device") {
+		return fmt.Errorf("unexpected verification_uri path %q", vu.Path)
+	}
+	return nil
 }
 
 func openSystemBrowser(targetURL string) error {

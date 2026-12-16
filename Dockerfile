@@ -119,7 +119,7 @@ RUN --mount=type=cache,id=sub2api-go-mod,target=/go/pkg/mod,sharing=locked \
     ./cmd/sub2api-vault-agent
 
 # Cross-compile the zero-dependency Sub2 Creative CLI for all supported client
-# platforms and generate a signed-checksum manifest for /cli/install.sh and
+# platforms and generate a SHA-256 checksum manifest for /cli/install.sh and
 # `sub2 update` self-upgrades.
 COPY cli/ /app/cli/
 RUN --mount=type=cache,id=sub2api-go-build,target=/root/.cache/go-build,sharing=locked \

@@ -7,6 +7,7 @@ export interface CLIScopeMetadata {
   description_zh: string
   description_en: string
   read_only: boolean
+  destructive?: boolean
 }
 
 export interface CLIGrant {
@@ -20,6 +21,7 @@ export interface CLIGrant {
   last_used_at: string | null
   revoked_at: string | null
   invalidated: boolean
+  pending_exchange?: boolean
 }
 
 export interface CLIAuthorization {
@@ -49,6 +51,31 @@ export interface CLIAuthorizationDecision {
   scopes: string[]
 }
 
+export interface CLIDevicePreview {
+  client_id: string
+  client_name: string
+  resource: string
+  user_code: string
+  device_name: string
+  requested_scopes: CLIScopeMetadata[]
+  created_at: string
+  expires_at: string
+  preview_token: string
+}
+
+export interface CLIDeviceDecisionInput {
+  user_code: string
+  preview_token: string
+  approved: boolean
+  scopes: string[]
+}
+
+export interface CLIDeviceDecisionResult {
+  approved: boolean
+  grant_id?: string
+  scopes?: string[]
+}
+
 export const cliAPI = {
   async listGrants(): Promise<CLIGrant[]> {
     const { data } = await apiClient.get<CLIGrant[]>('/user/cli/grants')
@@ -64,6 +91,14 @@ export const cliAPI = {
   },
   async authorize(input: CLIAuthorizationDecision): Promise<{ redirect_url: string }> {
     const { data } = await apiClient.post<{ redirect_url: string }>('/user/cli/authorize', input)
+    return data
+  },
+  async previewDeviceAuthorization(userCode: string): Promise<CLIDevicePreview> {
+    const { data } = await apiClient.post<CLIDevicePreview>('/user/cli/device/preview', { user_code: userCode })
+    return data
+  },
+  async decideDeviceAuthorization(input: CLIDeviceDecisionInput): Promise<CLIDeviceDecisionResult> {
+    const { data } = await apiClient.post<CLIDeviceDecisionResult>('/user/cli/device/decide', input)
     return data
   }
 }

@@ -381,6 +381,13 @@
                 />
               </svg>
             </button>
+            <RouterLink
+              data-testid="open-cli-device-authorize"
+              to="/oauth/cli/device"
+              class="cli-secondary-btn"
+            >
+              <span>{{ t('cli.authorizeRemoteDevice') }}</span>
+            </RouterLink>
             <button
               data-testid="refresh-cli-grants"
               type="button"
@@ -424,6 +431,14 @@
               <button
                 type="button"
                 class="cli-os-tab"
+                :class="{ 'is-active': installOS === 'linux-wget' }"
+                @click="installOS = 'linux-wget'"
+              >
+                Linux (wget)
+              </button>
+              <button
+                type="button"
+                class="cli-os-tab"
                 :class="{ 'is-active': installOS === 'win' }"
                 @click="installOS = 'win'"
               >
@@ -431,13 +446,14 @@
               </button>
             </div>
           </div>
-          <div class="cli-manual-cmd-row">
+          <div v-if="manualInstallCmd" class="cli-manual-cmd-row">
             <code class="cli-manual-code">{{ manualInstallCmd }}</code>
             <button type="button" class="cli-secondary-btn shrink-0" @click="handleCopyManualInstall">
               <Icon :name="copiedInstall ? 'check' : 'clipboard'" size="xs" aria-hidden="true" />
               <span>{{ copiedInstall ? t('cli.manualInstallCopied') : t('common.copy') }}</span>
             </button>
           </div>
+          <p v-else class="cli-manual-hint">{{ t('cli.manualInstallMissingOrigin') }}</p>
         </div>
 
         <div class="cli-devices-body" :aria-busy="loading">
@@ -703,7 +719,7 @@ const copiedInstall = ref(false)
 const copiedSceneKey = ref('')
 const activeSceneIndex = ref(0)
 const manualInstallOpen = ref(false)
-const installOS = ref<'unix' | 'win'>('unix')
+const installOS = ref<'unix' | 'linux-wget' | 'win'>('unix')
 
 let pointerStartX: number | null = null
 let unmounted = false
@@ -718,10 +734,15 @@ const handoffPrompt = computed(() =>
   buildCLIAgentPrompt(skillUrl.value, { locale: locale.value, focus: 'all' })
 )
 const manualInstallCmd = computed(() => {
-  const base = baseOrigin.value || 'https://www.turtleligpt.com'
-  return installOS.value === 'unix'
-    ? `curl -fsSL ${base}/cli/install.sh | sh`
-    : `irm ${base}/cli/install.ps1 | iex`
+  const base = baseOrigin.value
+  if (!base) return ''
+  if (installOS.value === 'linux-wget') {
+    return `(f="$(mktemp)" && trap 'rm -f "$f"' EXIT && wget -qO "$f" "${base}/cli/install.sh" && sh "$f")`
+  }
+  if (installOS.value === 'win') {
+    return `irm ${base}/cli/install.ps1 | iex`
+  }
+  return `(f="$(mktemp)" && trap 'rm -f "$f"' EXIT && curl -fsSL "${base}/cli/install.sh" -o "$f" && sh "$f")`
 })
 
 const activeGrants = computed(() => grants.value.filter(grant => isActive(grant)))
@@ -840,12 +861,14 @@ function grantStatus(grant: CLIGrant): string {
   if (grant.revoked_at) return t('cli.revoked')
   if (grant.invalidated) return t('cli.invalidated')
   if (new Date(grant.expires_at).getTime() <= Date.now()) return t('cli.expired')
+  if (grant.pending_exchange) return t('cli.pendingExchange')
   return t('cli.active')
 }
 
 function statusClass(grant: CLIGrant): string {
   if (grant.revoked_at) return 'is-revoked'
   if (grant.invalidated || new Date(grant.expires_at).getTime() <= Date.now()) return 'is-muted'
+  if (grant.pending_exchange) return 'is-pending'
   return 'is-active'
 }
 
@@ -2015,6 +2038,15 @@ onBeforeUnmount(() => {
 .cli-status-badge.is-active {
   background: var(--cli-accent-soft);
   color: var(--cli-accent);
+}
+
+.cli-status-badge.is-pending {
+  background: rgba(245, 158, 11, 0.14);
+  color: #d97706;
+}
+
+.dark .cli-status-badge.is-pending {
+  color: #fbbf24;
 }
 
 .cli-status-badge.is-revoked {

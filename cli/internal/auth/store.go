@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,21 +19,31 @@ const (
 )
 
 var (
-	ErrNotLoggedIn = errors.New("not logged in; run `sub2 login` first")
+	ErrNotLoggedIn      = errors.New("not logged in; run `sub2 login` first")
+	ErrNoPendingLogin   = errors.New("no pending device login found; run `sub2 login --device --no-wait` first")
+	ErrUnsafeStorage    = errors.New("unsafe credential storage permissions or symlink detected")
+	ErrRefreshUncertain = errors.New("previous token refresh outcome was uncertain; run `sub2 login` again to re-authenticate safely")
+	ErrProfileChanged   = errors.New("profile credentials changed by another login; refusing to retry request on a different session or server")
+	ErrLoginConflict    = errors.New("profile state changed concurrently while starting device login; inspect `sub2 auth status` and retry if needed")
 )
 
 // ProfileCredentials stores rotating OAuth tokens for a single named CLI profile.
 // Secrets are kept strictly in local 0600 storage and must never be printed by CLI output.
 type ProfileCredentials struct {
-	BaseURL         string    `json:"base_url"`
-	ClientID        string    `json:"client_id"`
-	Resource        string    `json:"resource"`
-	DeviceName      string    `json:"device_name,omitempty"`
-	AccessToken     string    `json:"access_token"`
-	RefreshToken    string    `json:"refresh_token"`
-	AccessExpiresAt time.Time `json:"access_expires_at"`
-	Scopes          []string  `json:"scopes"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	BaseURL          string    `json:"base_url"`
+	ClientID         string    `json:"client_id"`
+	Resource         string    `json:"resource"`
+	DeviceName       string    `json:"device_name,omitempty"`
+	AccessToken      string    `json:"access_token"`
+	RefreshToken     string    `json:"refresh_token"`
+	AccessExpiresAt  time.Time `json:"access_expires_at"`
+	Scopes           []string  `json:"scopes"`
+	UpdatedAt        time.Time `json:"updated_at"`
+	SessionID        string    `json:"session_id,omitempty"`
+	CompletedLoginID string    `json:"completed_login_id,omitempty"`
+	RefreshInFlight  bool      `json:"refresh_in_flight,omitempty"`
+	RefreshUncertain bool      `json:"refresh_uncertain,omitempty"`
+	RefreshStartedAt time.Time `json:"refresh_started_at,omitempty"`
 }
 
 // IsAccessValid reports whether the access token has more than leeway remaining.
@@ -40,9 +51,37 @@ func (c ProfileCredentials) IsAccessValid(now time.Time, leeway time.Duration) b
 	return strings.TrimSpace(c.AccessToken) != "" && c.AccessExpiresAt.After(now.Add(leeway))
 }
 
+// PendingDeviceLogin persists an in-flight RFC 8628 device login in device-pending.json (0600).
+// DeviceCode is a secret and must never be emitted to stdout, stderr, or JSON envelopes.
+type PendingDeviceLogin struct {
+	LoginID                string    `json:"login_id"`
+	BaseURL                string    `json:"base_url"`
+	TokenEndpoint          string    `json:"token_endpoint"`
+	ClientID               string    `json:"client_id"`
+	Resource               string    `json:"resource"`
+	DeviceName             string    `json:"device_name,omitempty"`
+	RequestedScopes        []string  `json:"requested_scopes"`
+	DeviceCode             string    `json:"device_code"`
+	UserCode               string    `json:"user_code"`
+	VerificationURI        string    `json:"verification_uri"`
+	CreatedAt              time.Time `json:"created_at"`
+	ExpiresAt              time.Time `json:"expires_at"`
+	IntervalSeconds        int64     `json:"interval_seconds"`
+	NextPollAt             time.Time `json:"next_poll_at"`
+	PreviousHadCredentials bool      `json:"previous_had_credentials"`
+	PreviousUpdatedAt      time.Time `json:"previous_updated_at,omitempty"`
+	PreviousSessionID      string    `json:"previous_session_id,omitempty"`
+}
+
 type credentialsFile struct {
 	Version  int                           `json:"version"`
 	Profiles map[string]ProfileCredentials `json:"profiles"`
+}
+
+type pendingDeviceFile struct {
+	Version     int                           `json:"version"`
+	Profiles    map[string]PendingDeviceLogin `json:"profiles"`
+	Generations map[string]int64              `json:"generations,omitempty"`
 }
 
 // Store persists CLI credentials with 0600 permissions and cross-process locking.
@@ -54,13 +93,16 @@ type Store struct {
 // DefaultStorePath resolves $SUB2_CONFIG_DIR/credentials.json or ~/.config/sub2/credentials.json.
 func DefaultStorePath() (string, error) {
 	if custom := strings.TrimSpace(os.Getenv("SUB2_CONFIG_DIR")); custom != "" {
-		return filepath.Join(custom, "credentials.json"), nil
+		if !filepath.IsAbs(custom) {
+			return "", fmt.Errorf("SUB2_CONFIG_DIR must be an absolute path (got %q)", custom)
+		}
+		return filepath.Join(filepath.Clean(custom), "credentials.json"), nil
 	}
 	cfgDir, err := os.UserConfigDir()
 	if err != nil || strings.TrimSpace(cfgDir) == "" {
 		home, homeErr := os.UserHomeDir()
-		if homeErr != nil {
-			return "", fmt.Errorf("resolve config directory: %w", homeErr)
+		if homeErr != nil || strings.TrimSpace(home) == "" {
+			return "", fmt.Errorf("resolve config directory (HOME/XDG_CONFIG_HOME unset; set SUB2_CONFIG_DIR to an absolute writable path): %w", err)
 		}
 		cfgDir = filepath.Join(home, ".config")
 	}
@@ -77,24 +119,45 @@ func (s *Store) Path() string {
 	return s.path
 }
 
+// PendingPath returns the sibling device-pending.json path.
+func (s *Store) PendingPath() string {
+	return filepath.Join(filepath.Dir(s.path), "device-pending.json")
+}
+
 // WithLock acquires both an in-process mutex and an OS advisory file lock to
 // serialize token refreshes across concurrent CLI invocations.
 func (s *Store) WithLock(fn func() error) error {
+	return s.WithLockContext(context.Background(), fn)
+}
+
+// WithLockContext acquires the credential store lock with context cancellation and timeout.
+func (s *Store) WithLockContext(ctx context.Context, fn func() error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create config directory: %w", err)
+	if err := ensurePrivateDir(dir); err != nil {
+		return err
 	}
 	lockPath := s.path + ".lock"
+	if err := rejectSymlink(lockPath); err != nil {
+		return err
+	}
 	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return fmt.Errorf("open lock file: %w", err)
 	}
 	defer func() { _ = f.Close() }()
+	if info, statErr := f.Stat(); statErr == nil {
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%w: lock path %s is not a regular file", ErrUnsafeStorage, lockPath)
+		}
+		if ownerErr := checkUnixOwnerAndMode(lockPath, info, false); ownerErr != nil {
+			return fmt.Errorf("%w: %v", ErrUnsafeStorage, ownerErr)
+		}
+	}
 
-	if err := lockFile(f); err != nil {
+	if err := lockFileContext(ctx, f); err != nil {
 		return err
 	}
 	defer func() { _ = unlockFile(f) }()
@@ -107,6 +170,9 @@ func (s *Store) Load(profile string) (ProfileCredentials, error) {
 	profile = normalizeProfile(profile)
 	cf, err := s.readFile()
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return ProfileCredentials{}, ErrNotLoggedIn
+		}
 		return ProfileCredentials{}, err
 	}
 	creds, ok := cf.Profiles[profile]
@@ -130,7 +196,7 @@ func (s *Store) Save(profile string, creds ProfileCredentials) error {
 	}
 	creds.UpdatedAt = time.Now().UTC()
 	cf.Profiles[profile] = creds
-	return s.writeFileAtomic(cf)
+	return writeJSONAtomic(s.path, cf)
 }
 
 // Delete removes the named profile from local storage.
@@ -144,11 +210,99 @@ func (s *Store) Delete(profile string) error {
 		return err
 	}
 	delete(cf.Profiles, profile)
-	return s.writeFileAtomic(cf)
+	return writeJSONAtomic(s.path, cf)
+}
+
+// LoadPending reads an active pending device login for profile.
+func (s *Store) LoadPending(profile string) (PendingDeviceLogin, error) {
+	profile = normalizeProfile(profile)
+	pf, err := s.readPendingFile()
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return PendingDeviceLogin{}, ErrNoPendingLogin
+		}
+		return PendingDeviceLogin{}, err
+	}
+	rec, ok := pf.Profiles[profile]
+	if !ok || strings.TrimSpace(rec.DeviceCode) == "" {
+		return PendingDeviceLogin{}, ErrNoPendingLogin
+	}
+	return rec, nil
+}
+
+// ProfileGeneration returns the monotonic state generation counter for profile.
+func (s *Store) ProfileGeneration(profile string) (int64, error) {
+	profile = normalizeProfile(profile)
+	pf, err := s.readPendingFile()
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	return pf.Generations[profile], nil
+}
+
+// BumpProfileGeneration increments the state generation for profile so any
+// in-flight concurrent login started earlier detects the change via CAS.
+func (s *Store) BumpProfileGeneration(profile string) error {
+	profile = normalizeProfile(profile)
+	pf, err := s.readPendingFile()
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if pf.Profiles == nil {
+		pf.Version = 1
+		pf.Profiles = make(map[string]PendingDeviceLogin)
+	}
+	if pf.Generations == nil {
+		pf.Generations = make(map[string]int64)
+	}
+	pf.Generations[profile]++
+	return writeJSONAtomic(s.PendingPath(), pf)
+}
+
+// SavePending atomically persists a pending device login in device-pending.json (0600)
+// and advances the profile generation counter.
+func (s *Store) SavePending(profile string, pending PendingDeviceLogin) error {
+	profile = normalizeProfile(profile)
+	pf, err := s.readPendingFile()
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if pf.Profiles == nil {
+		pf.Version = 1
+		pf.Profiles = make(map[string]PendingDeviceLogin)
+	}
+	if pf.Generations == nil {
+		pf.Generations = make(map[string]int64)
+	}
+	pf.Profiles[profile] = pending
+	pf.Generations[profile]++
+	return writeJSONAtomic(s.PendingPath(), pf)
+}
+
+// DeletePending removes a pending device login for profile and advances its generation.
+func (s *Store) DeletePending(profile string) error {
+	profile = normalizeProfile(profile)
+	pf, err := s.readPendingFile()
+	if errors.Is(err, os.ErrNotExist) {
+		// Still advance generation so an in-flight concurrent start sees cancellation/logout.
+		return s.BumpProfileGeneration(profile)
+	}
+	if err != nil {
+		return err
+	}
+	if pf.Generations == nil {
+		pf.Generations = make(map[string]int64)
+	}
+	delete(pf.Profiles, profile)
+	pf.Generations[profile]++
+	return writeJSONAtomic(s.PendingPath(), pf)
 }
 
 func (s *Store) readFile() (credentialsFile, error) {
-	raw, err := os.ReadFile(s.path)
+	raw, err := readPrivateFile(s.path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return credentialsFile{Version: 1, Profiles: map[string]ProfileCredentials{}}, os.ErrNotExist
@@ -168,20 +322,92 @@ func (s *Store) readFile() (credentialsFile, error) {
 	return cf, nil
 }
 
-func (s *Store) writeFileAtomic(cf credentialsFile) error {
-	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create config directory: %w", err)
-	}
-	encoded, err := json.MarshalIndent(cf, "", "  ")
+func (s *Store) readPendingFile() (pendingDeviceFile, error) {
+	raw, err := readPrivateFile(s.PendingPath())
 	if err != nil {
-		return fmt.Errorf("marshal credentials: %w", err)
+		if errors.Is(err, os.ErrNotExist) {
+			return pendingDeviceFile{Version: 1, Profiles: map[string]PendingDeviceLogin{}}, os.ErrNotExist
+		}
+		return pendingDeviceFile{}, fmt.Errorf("read pending device login file: %w", err)
+	}
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return pendingDeviceFile{Version: 1, Profiles: map[string]PendingDeviceLogin{}}, nil
+	}
+	var pf pendingDeviceFile
+	if err := json.Unmarshal(raw, &pf); err != nil {
+		return pendingDeviceFile{}, fmt.Errorf("parse pending device login file: %w", err)
+	}
+	if pf.Profiles == nil {
+		pf.Profiles = map[string]PendingDeviceLogin{}
+	}
+	return pf, nil
+}
+
+func rejectSymlink(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%w: %s is a symlink", ErrUnsafeStorage, path)
+	}
+	return nil
+}
+
+func ensurePrivateDir(dir string) error {
+	info, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		if mkErr := os.MkdirAll(dir, 0o700); mkErr != nil {
+			return fmt.Errorf("create config directory: %w", mkErr)
+		}
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect config directory: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("%w: config directory %s must be a real directory", ErrUnsafeStorage, dir)
+	}
+	if err := checkUnixOwnerAndMode(dir, info, true); err != nil {
+		return fmt.Errorf("%w: %v", ErrUnsafeStorage, err)
+	}
+	return nil
+}
+
+func readPrivateFile(path string) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: %s must be a regular file", ErrUnsafeStorage, path)
+	}
+	if err := checkUnixOwnerAndMode(path, info, false); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnsafeStorage, err)
+	}
+	return os.ReadFile(path)
+}
+
+func writeJSONAtomic(path string, value any) error {
+	dir := filepath.Dir(path)
+	if err := ensurePrivateDir(dir); err != nil {
+		return err
+	}
+	if err := rejectSymlink(path); err != nil {
+		return err
+	}
+	encoded, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal storage file: %w", err)
 	}
 	encoded = append(encoded, '\n')
 
-	tmp, err := os.CreateTemp(dir, ".credentials-*.tmp")
+	tmp, err := os.CreateTemp(dir, ".sub2-store-*.tmp")
 	if err != nil {
-		return fmt.Errorf("create temp credentials file: %w", err)
+		return fmt.Errorf("create temp storage file: %w", err)
 	}
 	tmpPath := tmp.Name()
 	cleanup := true
@@ -193,22 +419,23 @@ func (s *Store) writeFileAtomic(cf credentialsFile) error {
 
 	if err := tmp.Chmod(0o600); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("chmod temp credentials file: %w", err)
+		return fmt.Errorf("chmod temp storage file: %w", err)
 	}
 	if _, err := tmp.Write(encoded); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("write temp credentials file: %w", err)
+		return fmt.Errorf("write temp storage file: %w", err)
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("sync temp credentials file: %w", err)
+		return fmt.Errorf("sync temp storage file: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temp credentials file: %w", err)
+		return fmt.Errorf("close temp storage file: %w", err)
 	}
-	if err := os.Rename(tmpPath, s.path); err != nil {
-		return fmt.Errorf("replace credentials file: %w", err)
+	if err := os.Rename(tmpPath, path); err != nil {
+		return fmt.Errorf("replace storage file: %w", err)
 	}
+	_ = syncDir(dir)
 	cleanup = false
 	return nil
 }

@@ -77,19 +77,20 @@ type CLIOAuthConsent struct {
 }
 
 type CLIOAuthGrant struct {
-	ID           string     `json:"id"`
-	ClientID     string     `json:"client_id"`
-	ClientName   string     `json:"client_name"`
-	Scopes       []string   `json:"scopes"`
-	DeviceName   string     `json:"device_name"`
-	CreatedAt    time.Time  `json:"created_at"`
-	ExpiresAt    time.Time  `json:"expires_at"`
-	LastUsedAt   *time.Time `json:"last_used_at"`
-	RevokedAt    *time.Time `json:"revoked_at"`
-	Invalidated  bool       `json:"invalidated"`
-	UserID       int64      `json:"-"`
-	TokenVersion int64      `json:"-"`
-	Resource     string     `json:"-"`
+	ID              string     `json:"id"`
+	ClientID        string     `json:"client_id"`
+	ClientName      string     `json:"client_name"`
+	Scopes          []string   `json:"scopes"`
+	DeviceName      string     `json:"device_name"`
+	CreatedAt       time.Time  `json:"created_at"`
+	ExpiresAt       time.Time  `json:"expires_at"`
+	LastUsedAt      *time.Time `json:"last_used_at"`
+	RevokedAt       *time.Time `json:"revoked_at"`
+	Invalidated     bool       `json:"invalidated"`
+	PendingExchange bool       `json:"pending_exchange,omitempty"`
+	UserID          int64      `json:"-"`
+	TokenVersion    int64      `json:"-"`
+	Resource        string     `json:"-"`
 }
 
 type CLIPrincipal struct {
@@ -104,6 +105,7 @@ type CLIOAuthTokenInput struct {
 	RedirectURI  string `json:"redirect_uri"`
 	CodeVerifier string `json:"code_verifier"`
 	RefreshToken string `json:"refresh_token"`
+	DeviceCode   string `json:"device_code"`
 	Resource     string `json:"resource"`
 	Scope        string `json:"scope"`
 }
@@ -265,6 +267,12 @@ func (s *CLIOAuthService) Token(ctx context.Context, input CLIOAuthTokenInput) (
 	if input.Scope != "" {
 		return nil, cliOAuthError("invalid_scope", "Scopes are fixed at consent")
 	}
+	if input.GrantType == CLIOAuthDeviceGrantType {
+		return s.exchangeDeviceToken(ctx, input)
+	}
+	if input.DeviceCode != "" {
+		return nil, cliOAuthError("invalid_request", "Unexpected device_code parameter for this grant type")
+	}
 	if input.GrantType != "authorization_code" && input.GrantType != "refresh_token" {
 		return nil, cliOAuthError("unsupported_grant_type", "Unsupported grant type")
 	}
@@ -423,8 +431,17 @@ func (s *CLIOAuthService) ListGrants(ctx context.Context, userID int64) ([]*CLIO
 	if err != nil {
 		return nil, err
 	}
+	var pendingExchange map[string]bool
+	if deviceRepo := s.deviceRepo(); deviceRepo != nil {
+		if m, pendingErr := deviceRepo.ListPendingExchangeGrantIDs(ctx, userID, time.Now().UTC()); pendingErr == nil {
+			pendingExchange = m
+		}
+	}
 	for _, grant := range grants {
 		grant.Invalidated = cliGrantInvalidated(grant, user)
+		if pendingExchange != nil && pendingExchange[grant.ID] && !grant.Invalidated && grant.RevokedAt == nil {
+			grant.PendingExchange = true
+		}
 	}
 	return grants, nil
 }

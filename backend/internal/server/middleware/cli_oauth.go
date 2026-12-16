@@ -3,6 +3,8 @@ package middleware
 import (
 	"context"
 	"errors"
+	"net"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -103,6 +105,67 @@ func (p *PanelRateLimiter) CLI() gin.HandlerFunc {
 }
 func (p *PanelRateLimiter) CLIPaid() gin.HandlerFunc {
 	return p.cliBudget("cli:paid:", 8)
+}
+
+// CLIDevicePreview enforces strict fail-close per-user (5/min) and per-IP (20/min)
+// rate limits on device user_code lookups to prevent brute-force guessing.
+func (p *PanelRateLimiter) CLIDevicePreview() gin.HandlerFunc {
+	return p.cliDeviceBrowserBudget("cli:device:preview:", 5, 20)
+}
+
+// CLIDeviceDecide enforces strict fail-close per-user (10/min) rate limits on
+// device authorization decisions.
+func (p *PanelRateLimiter) CLIDeviceDecide() gin.HandlerFunc {
+	return p.cliDeviceBrowserBudget("cli:device:decide:", 10, 0)
+}
+
+func (p *PanelRateLimiter) cliDeviceBrowserBudget(prefix string, userLimit, ipLimit int) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		subject, ok := GetAuthSubjectFromContext(c)
+		if p == nil || p.limiter == nil || !ok || subject.UserID <= 0 {
+			AbortWithError(c, http.StatusServiceUnavailable, "CLI_LIMIT_UNAVAILABLE", "CLI device authorization rate limiter unavailable")
+			return
+		}
+		res, err := p.limiter.Allow(c.Request.Context(), prefix+"user:"+strconv.FormatInt(subject.UserID, 10), userLimit, panelRateLimitWindow)
+		if err != nil {
+			AbortWithError(c, http.StatusServiceUnavailable, "CLI_LIMIT_UNAVAILABLE", "CLI device authorization rate limiter unavailable")
+			return
+		}
+		if !res.Allowed {
+			abortPanelRateLimited(c, res.RetryAfter)
+			return
+		}
+		if ipLimit > 0 {
+			if ipKey := normalizeCLIDeviceRateLimitIP(SecurityClientIP(c)); ipKey != "" {
+				ipRes, ipErr := p.limiter.Allow(c.Request.Context(), prefix+"ip:"+ipKey, ipLimit, panelRateLimitWindow)
+				if ipErr != nil {
+					AbortWithError(c, http.StatusServiceUnavailable, "CLI_LIMIT_UNAVAILABLE", "CLI device authorization rate limiter unavailable")
+					return
+				}
+				if !ipRes.Allowed {
+					abortPanelRateLimited(c, ipRes.RetryAfter)
+					return
+				}
+			}
+		}
+		c.Next()
+	}
+}
+
+func normalizeCLIDeviceRateLimitIP(clientIP string) string {
+	if !isPubliclyRoutableClientIP(clientIP) {
+		return ""
+	}
+	ip := net.ParseIP(clientIP)
+	if ip == nil {
+		return ""
+	}
+	if v4 := ip.To4(); v4 != nil {
+		return v4.String()
+	}
+	// Group IPv6 addresses into /64 prefixes to prevent rotating host bits.
+	mask := net.CIDRMask(64, 128)
+	return ip.Mask(mask).String() + "/64"
 }
 func (p *PanelRateLimiter) cliBudget(prefix string, limit int) gin.HandlerFunc {
 	return func(c *gin.Context) {

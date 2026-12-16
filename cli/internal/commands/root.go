@@ -18,16 +18,35 @@ import (
 )
 
 // Version is overridden at release build time via -ldflags "-X ...Version=...".
-var Version = "1.2.4"
+var Version = "2.0.0"
 
 // App wires dependencies so commands can be tested in-process without spawning binaries.
 type App struct {
 	Auth           *auth.Authenticator
+	StoreErr       error
+	EnvDetector    func() auth.EnvInfo
 	Stdout         io.Writer
 	Stderr         io.Writer
 	HTTPClient     *http.Client
 	ExecutablePath string
 	Platform       string
+}
+
+func (a *App) detectEnv() auth.EnvInfo {
+	if a.EnvDetector != nil {
+		return a.EnvDetector()
+	}
+	return auth.DetectLoginEnvironment()
+}
+
+func (a *App) requireAuth() error {
+	if a.Auth != nil && a.Auth.Store != nil {
+		return nil
+	}
+	if a.StoreErr != nil {
+		return a.StoreErr
+	}
+	return errors.New("credential storage is unavailable; set SUB2_CONFIG_DIR to an absolute writable directory")
 }
 
 type jsonEnvelope struct {
@@ -79,26 +98,58 @@ func (a *App) Execute(ctx context.Context, args []string) int {
 		}
 	case "auth":
 		data, err = a.cmdAuth(profile, rest[1:])
+	case "doctor":
+		data, err = a.cmdDoctor(ctx, profile, rest[1:])
 	case "me":
 		if hasAnyHelpArg(rest[1:]) {
 			data = helpOutput{text: "Usage:\n  sub2 me [--profile NAME] [--json]\n\nShow current account identity, permanent/bonus balance, currency, and grant scopes.\n"}
+		} else if authErr := a.requireAuth(); authErr != nil {
+			err = authErr
 		} else {
 			data, err = a.api(profile).doJSONGet(ctx, "/me", nil)
 		}
 	case "capabilities":
-		data, err = a.cmdCapabilities(ctx, profile, rest[1:])
+		if authErr := a.requireAuth(); authErr != nil && !hasAnyHelpArg(rest[1:]) {
+			err = authErr
+		} else {
+			data, err = a.cmdCapabilities(ctx, profile, rest[1:])
+		}
 	case "canvas":
-		data, err = a.cmdCanvas(ctx, profile, rest[1:])
+		if authErr := a.requireAuth(); authErr != nil && !hasAnyHelpArg(rest[1:]) && !hasLeadingHelpArg(rest[1:]) {
+			err = authErr
+		} else {
+			data, err = a.cmdCanvas(ctx, profile, rest[1:])
+		}
 	case "image":
-		data, err = a.cmdImage(ctx, profile, rest[1:])
+		if authErr := a.requireAuth(); authErr != nil && !hasAnyHelpArg(rest[1:]) && !hasLeadingHelpArg(rest[1:]) {
+			err = authErr
+		} else {
+			data, err = a.cmdImage(ctx, profile, rest[1:])
+		}
 	case "video":
-		data, err = a.cmdVideo(ctx, profile, rest[1:])
+		if authErr := a.requireAuth(); authErr != nil && !hasAnyHelpArg(rest[1:]) && !hasLeadingHelpArg(rest[1:]) {
+			err = authErr
+		} else {
+			data, err = a.cmdVideo(ctx, profile, rest[1:])
+		}
 	case "bgm":
-		data, err = a.cmdBGM(ctx, profile, rest[1:])
+		if authErr := a.requireAuth(); authErr != nil && !hasAnyHelpArg(rest[1:]) && !hasLeadingHelpArg(rest[1:]) {
+			err = authErr
+		} else {
+			data, err = a.cmdBGM(ctx, profile, rest[1:])
+		}
 	case "tts":
-		data, err = a.cmdTTS(ctx, profile, rest[1:])
+		if authErr := a.requireAuth(); authErr != nil && !hasAnyHelpArg(rest[1:]) && !hasLeadingHelpArg(rest[1:]) {
+			err = authErr
+		} else {
+			data, err = a.cmdTTS(ctx, profile, rest[1:])
+		}
 	case "voice":
-		data, err = a.cmdVoice(ctx, profile, rest[1:])
+		if authErr := a.requireAuth(); authErr != nil && !hasAnyHelpArg(rest[1:]) && !hasLeadingHelpArg(rest[1:]) {
+			err = authErr
+		} else {
+			data, err = a.cmdVoice(ctx, profile, rest[1:])
+		}
 	default:
 		err = fmt.Errorf("unknown command %q (run `sub2 --help`)", rest[0])
 	}
@@ -167,11 +218,68 @@ func (a *App) cmdLogin(ctx context.Context, profile string, args []string) (any,
 	fs := flag.NewFlagSet("login", flag.ContinueOnError)
 	baseURL := fs.String("base-url", os.Getenv("SUB2_BASE_URL"), "Sub2 server base URL")
 	scopesRaw := fs.String("scopes", "", "Comma- or space-separated scopes to request")
+	preset := fs.String("preset", "create", "Device login scope preset when --scopes is omitted (read, create, full)")
 	deviceName := fs.String("device-name", "", "Human-readable device name shown in browser consent")
-	noBrowser := fs.Bool("no-browser", false, "Print authorization URL without launching browser")
-	if h, shown, err := parseFlagSet(fs, args, "sub2 login [--base-url URL] [--scopes s1,s2] [--device-name NAME] [--no-browser]"); shown || err != nil {
+	noBrowser := fs.Bool("no-browser", false, "Print loopback authorization URL without launching browser")
+	useDevice := fs.Bool("device", false, "Use RFC 8628 Device Flow (recommended for remote Linux / SSH / containers)")
+	useLoopback := fs.Bool("loopback", false, "Force local browser loopback OAuth PKCE")
+	noWait := fs.Bool("no-wait", false, "Start device login and exit immediately with verification URI and code (for AI agents)")
+	complete := fs.Bool("complete", false, "Complete a pending device login started with --device --no-wait")
+	waitFlag := fs.Bool("wait", false, "With --complete, poll until authorization finishes instead of checking once")
+	cancelFlag := fs.Bool("cancel", false, "Cancel and remove any local pending device login")
+	loginID := fs.String("login-id", "", "Optional pending login_id to bind --complete")
+	if h, shown, err := parseFlagSet(fs, args,
+		"sub2 login [--base-url URL] [--device | --loopback] [--preset read|create|full] [--scopes s1,s2] [--device-name NAME] [--no-browser] [--no-wait]\n  sub2 login --complete [--login-id ID] [--wait]\n  sub2 login --cancel",
+		"Notes:\n  On remote Linux / SSH / container / headless environments, `sub2 login` automatically selects Device Flow.\n  For AI agents on remote Linux, use two-phase login: `sub2 login --device --no-wait --json` then `sub2 login --complete --json`."); shown || err != nil {
 		return h, err
 	}
+	if fs.NArg() != 0 {
+		return nil, fmt.Errorf("unexpected login argument %q", fs.Arg(0))
+	}
+	if err := a.requireAuth(); err != nil {
+		return nil, err
+	}
+
+	// Mutually exclusive mode checks.
+	if *useDevice && *useLoopback {
+		return nil, errors.New("--device and --loopback cannot be used together")
+	}
+	if *cancelFlag && (*complete || *useDevice || *useLoopback || *noWait || *waitFlag || *noBrowser) {
+		return nil, errors.New("--cancel cannot be combined with other login flags")
+	}
+	if *complete && (*useDevice || *useLoopback || *noWait || *noBrowser || strings.TrimSpace(*scopesRaw) != "" || strings.TrimSpace(*deviceName) != "") {
+		return nil, errors.New("--complete cannot be combined with new login options")
+	}
+	if *waitFlag && !*complete {
+		return nil, errors.New("--wait can only be used with --complete")
+	}
+	if *noWait && (*useLoopback || *noBrowser) {
+		return nil, errors.New("--no-wait is only supported for Device Flow (use --device --no-wait)")
+	}
+	if *noBrowser && *useDevice {
+		return nil, errors.New("--no-browser is for loopback login and cannot be combined with --device")
+	}
+
+	if *cancelFlag {
+		cancelled, err := a.Auth.CancelDeviceLogin(ctx, profile)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"profile":   profile,
+			"cancelled": cancelled,
+			"note":      "Removed local pending device login only; already-approved grants can be revoked in Device Management.",
+		}, nil
+	}
+	if *complete {
+		return a.Auth.CompleteDeviceLogin(ctx, auth.DeviceCompleteOptions{
+			Profile:   profile,
+			LoginID:   strings.TrimSpace(*loginID),
+			Wait:      *waitFlag,
+			StatusOut: a.Stderr,
+		})
+	}
+
 	var scopes []string
 	if raw := strings.TrimSpace(*scopesRaw); raw != "" {
 		for _, tok := range strings.Fields(strings.ReplaceAll(raw, ",", " ")) {
@@ -180,6 +288,48 @@ func (a *App) cmdLogin(ctx context.Context, profile string, args []string) (any,
 			}
 		}
 	}
+
+	mode := "loopback"
+	switch {
+	case *useDevice || *noWait:
+		mode = "device"
+	case *useLoopback || *noBrowser:
+		mode = "loopback"
+	default:
+		env := a.detectEnv()
+		if env.RecommendedMode == "device" {
+			mode = "device"
+		}
+	}
+
+	if mode == "device" {
+		pending, err := a.Auth.StartDeviceLogin(ctx, auth.DeviceLoginOptions{
+			BaseURL:    *baseURL,
+			Profile:    profile,
+			Scopes:     scopes,
+			Preset:     *preset,
+			DeviceName: *deviceName,
+			StatusOut:  a.Stderr,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if a.Stderr != nil {
+			_, _ = fmt.Fprintf(a.Stderr,
+				"Authorize this terminal in your browser:\n  1. Open: %s\n  2. Enter code: %s\n  3. Verify device %q and approve before %s\n",
+				pending.VerificationURI, pending.UserCode, pending.DeviceName, pending.ExpiresAt.Local().Format(time.RFC3339))
+		}
+		if *noWait {
+			return pending, nil
+		}
+		return a.Auth.CompleteDeviceLogin(ctx, auth.DeviceCompleteOptions{
+			Profile:   profile,
+			LoginID:   pending.LoginID,
+			Wait:      true,
+			StatusOut: a.Stderr,
+		})
+	}
+
 	return a.Auth.Login(ctx, auth.LoginOptions{
 		BaseURL:    *baseURL,
 		Profile:    profile,
@@ -191,6 +341,9 @@ func (a *App) cmdLogin(ctx context.Context, profile string, args []string) (any,
 }
 
 func (a *App) cmdLogout(ctx context.Context, profile string) (any, error) {
+	if err := a.requireAuth(); err != nil {
+		return nil, err
+	}
 	if err := a.Auth.Logout(ctx, profile); err != nil {
 		return nil, err
 	}
@@ -205,20 +358,46 @@ func (a *App) cmdAuth(profile string, args []string) (any, error) {
 		return nil, errors.New("usage: sub2 auth status")
 	}
 	if hasAnyHelpArg(args[1:]) {
-		return helpOutput{text: "Usage:\n  sub2 auth status [--profile NAME] [--json]\n\nShow local OAuth login status, scopes, access token validity, and refresh capability.\n"}, nil
+		return helpOutput{text: "Usage:\n  sub2 auth status [--profile NAME] [--json]\n\nShow local OAuth login status, pending device login, scopes, access token validity, and refresh capability.\n"}, nil
 	}
-	creds, err := a.Auth.Store.Load(profile)
-	if errors.Is(err, auth.ErrNotLoggedIn) {
-		return map[string]any{"logged_in": false, "can_refresh": false, "profile": profile}, nil
-	}
-	if err != nil {
+	if err := a.requireAuth(); err != nil {
 		return nil, err
 	}
 	now := time.Now().UTC()
 	if a.Auth.Now != nil {
 		now = a.Auth.Now()
 	}
-	return map[string]any{
+	var pendingSummary map[string]any
+	if pending, pendErr := a.Auth.Store.LoadPending(profile); pendErr == nil && now.Before(pending.ExpiresAt) {
+		pendingSummary = map[string]any{
+			"login_id":         pending.LoginID,
+			"base_url":         pending.BaseURL,
+			"verification_uri": pending.VerificationURI,
+			"user_code":        pending.UserCode,
+			"device_name":      pending.DeviceName,
+			"expires_at":       pending.ExpiresAt,
+		}
+	}
+
+	creds, err := a.Auth.Store.Load(profile)
+	if errors.Is(err, auth.ErrNotLoggedIn) {
+		out := map[string]any{
+			"logged_in":         false,
+			"can_refresh":       false,
+			"server_verified":   false,
+			"refresh_uncertain": false,
+			"profile":           profile,
+		}
+		if pendingSummary != nil {
+			out["pending_login"] = pendingSummary
+		}
+		return out, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	refreshUncertain := creds.RefreshUncertain || creds.RefreshInFlight
+	out := map[string]any{
 		"logged_in":         true,
 		"profile":           profile,
 		"base_url":          creds.BaseURL,
@@ -227,8 +406,14 @@ func (a *App) cmdAuth(profile string, args []string) (any, error) {
 		"scopes":            creds.Scopes,
 		"access_expires_at": creds.AccessExpiresAt,
 		"access_valid":      creds.IsAccessValid(now, 0),
-		"can_refresh":       strings.TrimSpace(creds.RefreshToken) != "",
-	}, nil
+		"can_refresh":       strings.TrimSpace(creds.RefreshToken) != "" && !refreshUncertain,
+		"refresh_uncertain": refreshUncertain,
+		"server_verified":   false,
+	}
+	if pendingSummary != nil {
+		out["pending_login"] = pendingSummary
+	}
+	return out, nil
 }
 
 func (a *App) cmdCanvas(ctx context.Context, profile string, args []string) (any, error) {
@@ -472,9 +657,24 @@ func (a *App) writeError(jsonOut bool, err error) {
 		body.ResourceID = apiErr.ResourceID
 	} else {
 		var oauthErr *auth.OAuthError
-		if errors.As(err, &oauthErr) {
+		switch {
+		case errors.As(err, &oauthErr):
 			body.Code = oauthErr.Code
 			body.StatusCode = oauthErr.StatusCode
+		case errors.Is(err, auth.ErrDeviceFlowUnsupported):
+			body.Code = "DEVICE_FLOW_UNSUPPORTED"
+		case errors.Is(err, auth.ErrRefreshUncertain):
+			body.Code = "REFRESH_UNCERTAIN"
+		case errors.Is(err, auth.ErrUnsafeStorage):
+			body.Code = "UNSAFE_STORAGE"
+		case errors.Is(err, auth.ErrNoPendingLogin):
+			body.Code = "NO_PENDING_LOGIN"
+		case errors.Is(err, auth.ErrPendingMismatch):
+			body.Code = "PENDING_LOGIN_MISMATCH"
+		case errors.Is(err, auth.ErrProfileChanged):
+			body.Code = "PROFILE_CHANGED"
+		case errors.Is(err, auth.ErrLoginConflict):
+			body.Code = "LOGIN_CONFLICT"
 		}
 	}
 	if jsonOut {
@@ -492,10 +692,13 @@ func (a *App) printUsage() {
 Usage:
   sub2 [--profile NAME] [--json] <command> [args...]
 
-Auth commands:
-  sub2 login [--base-url URL] [--scopes s1,s2] [--device-name NAME] [--no-browser]
+Auth & diagnostic commands:
+  sub2 login [--base-url URL] [--device | --loopback] [--preset read|create|full] [--scopes s1,s2] [--device-name NAME] [--no-wait]
+  sub2 login --complete [--login-id ID] [--wait]
+  sub2 login --cancel
   sub2 logout
   sub2 auth status
+  sub2 doctor [--base-url URL] [--offline] [--check-storage]
 
 Read & write commands:
   sub2 me

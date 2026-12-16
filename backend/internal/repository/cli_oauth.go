@@ -4,15 +4,19 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 )
 
-type cliOAuthRepository struct{ db *sql.DB }
+type cliOAuthRepository struct {
+	db            *sql.DB
+	deviceHMACKey atomic.Pointer[[]byte]
+}
 
-func NewCLIOAuthRepository(db *sql.DB) service.CLIOAuthRepository { return &cliOAuthRepository{db} }
+func NewCLIOAuthRepository(db *sql.DB) service.CLIOAuthRepository { return &cliOAuthRepository{db: db} }
 
 func (r *cliOAuthRepository) CreateAuthorization(ctx context.Context, grant *service.CLIOAuthGrant, code *service.CLIOAuthCode, limit int) error {
 	// Grants are the only rows that outlive a request, so each new one performs

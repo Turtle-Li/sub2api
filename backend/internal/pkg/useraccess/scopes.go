@@ -30,22 +30,23 @@ type Scope struct {
 	DescriptionZH string `json:"description_zh"`
 	DescriptionEN string `json:"description_en"`
 	ReadOnly      bool   `json:"read_only"`
+	Destructive   bool   `json:"destructive,omitempty"`
 }
 
 var catalogue = []Scope{
-	{AccountRead, "账号摘要", "Account summary", "查看余额与可用能力", "View balances and available capabilities", true},
-	{CanvasRead, "查看画布", "Read canvases", "查看创意画布列表与详情", "List and inspect creative canvases", true},
-	{ImageRead, "查看图片任务", "Read image jobs", "查看生图任务与下载产物", "View image jobs and download results", true},
-	{VideoRead, "查看视频任务", "Read video jobs", "查看视频任务与下载产物", "View video jobs and download results", true},
-	{VoiceRead, "查看声纹", "Read voices", "查看自定义声纹列表与详情", "List and inspect custom voices", true},
-	{CanvasWrite, "编辑画布", "Edit canvases", "创建和更新画布", "Create and update canvases", false},
-	{CanvasDelete, "删除画布", "Delete canvases", "删除自己的画布", "Delete owned canvases", false},
-	{ImageCreate, "生成图片", "Generate images", "提交付费生图任务", "Submit paid image jobs", false},
-	{VideoCreate, "生成视频", "Generate video", "提交付费视频任务", "Submit paid video jobs", false},
-	{AudioTTS, "语音合成", "Synthesize speech", "生成语音音频", "Generate speech audio", false},
-	{AudioBGM, "生成配乐", "Generate BGM", "提交付费背景音乐生成任务", "Submit paid background music jobs", false},
-	{VoiceEnroll, "注册声纹", "Enroll voices", "创建自定义声纹", "Create a custom voice", false},
-	{VoiceDelete, "删除声纹", "Delete voices", "移除自定义声纹", "Remove a custom voice", false},
+	{AccountRead, "账号摘要", "Account summary", "查看余额与可用能力", "View balances and available capabilities", true, false},
+	{CanvasRead, "查看画布", "Read canvases", "查看创意画布列表与详情", "List and inspect creative canvases", true, false},
+	{ImageRead, "查看图片任务", "Read image jobs", "查看生图任务与下载产物", "View image jobs and download results", true, false},
+	{VideoRead, "查看视频任务", "Read video jobs", "查看视频任务与下载产物", "View video jobs and download results", true, false},
+	{VoiceRead, "查看声纹", "Read voices", "查看自定义声纹列表与详情", "List and inspect custom voices", true, false},
+	{CanvasWrite, "编辑画布", "Edit canvases", "创建和更新画布", "Create and update canvases", false, false},
+	{CanvasDelete, "删除画布", "Delete canvases", "删除自己的画布", "Delete owned canvases", false, true},
+	{ImageCreate, "生成图片", "Generate images", "提交付费生图任务", "Submit paid image jobs", false, false},
+	{VideoCreate, "生成视频", "Generate video", "提交付费视频任务", "Submit paid video jobs", false, false},
+	{AudioTTS, "语音合成", "Synthesize speech", "生成语音音频", "Generate speech audio", false, false},
+	{AudioBGM, "生成配乐", "Generate BGM", "提交付费背景音乐生成任务", "Submit paid background music jobs", false, false},
+	{VoiceEnroll, "注册声纹", "Enroll voices", "创建自定义声纹", "Create a custom voice", false, false},
+	{VoiceDelete, "删除声纹", "Delete voices", "移除自定义声纹", "Remove a custom voice", false, true},
 }
 
 func Metadata(id string) (Scope, bool) {
@@ -61,6 +62,26 @@ func SupportedScopes() []string {
 }
 func Milestone1SupportedScopes() []string {
 	return []string{AccountRead, CanvasRead, ImageRead, VideoRead, VoiceRead}
+}
+
+// DefaultCreateScopes returns the balanced Device Flow default scope set:
+// read-only access plus creative generation/editing, excluding destructive deletes.
+func DefaultCreateScopes() []string {
+	return append(Milestone1SupportedScopes(), CanvasWrite, ImageCreate, VideoCreate, AudioTTS, AudioBGM, VoiceEnroll)
+}
+
+// PresetScopes resolves a CLI permission preset name ("read", "create", "full").
+func PresetScopes(preset string) ([]string, bool) {
+	switch strings.ToLower(strings.TrimSpace(preset)) {
+	case "read":
+		return Milestone1SupportedScopes(), true
+	case "create":
+		return DefaultCreateScopes(), true
+	case "full":
+		return SupportedScopes(), true
+	default:
+		return nil, false
+	}
 }
 func Validate(ids []string) bool {
 	if len(ids) == 0 || len(ids) > len(SupportedScopes()) {

@@ -376,6 +376,17 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/oauth/cli/device',
+    name: 'CLIOAuthDevice',
+    component: () => import('@/views/auth/CLIOAuthDeviceView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'Authorize Remote CLI Device',
+      titleKey: 'cli.deviceTitle'
+    }
+  },
+  {
     path: '/membership', name: 'Membership', component: () => import('@/views/user/MembershipView.vue'),
     meta: { requiresAuth: true, requiresAdmin: false, title: 'Membership', titleKey: 'membership.center' }
   },

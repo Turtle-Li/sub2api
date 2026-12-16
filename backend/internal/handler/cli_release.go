@@ -17,7 +17,7 @@ import (
 
 const (
 	// CLILatestVersionFallback is returned when /app/cli-dist/manifest.json is not present (e.g. local dev).
-	CLILatestVersionFallback = "1.2.4"
+	CLILatestVersionFallback = "2.0.0"
 	// CLIMinSupportedVersion marks the oldest CLI binary still compatible with the current server protocol.
 	CLIMinSupportedVersion = "1.0.0"
 	defaultCLIDistDir      = "/app/cli-dist"
@@ -326,7 +326,15 @@ func renderCLIInstallSH(defaultBase, version string) string {
 set -eu
 
 BASE_URL="${SUB2_BASE_URL:-%s}"
-INSTALL_DIR="${SUB2_INSTALL_DIR:-$HOME/.local/bin}"
+HOME_DIR="${HOME:-}"
+if [ -n "${SUB2_INSTALL_DIR:-}" ]; then
+  INSTALL_DIR="$SUB2_INSTALL_DIR"
+elif [ -n "$HOME_DIR" ]; then
+  INSTALL_DIR="${HOME_DIR}/.local/bin"
+else
+  echo "error: HOME is unset and SUB2_INSTALL_DIR is not specified. Re-run with SUB2_INSTALL_DIR=/path/to/writable/bin (and set SUB2_CONFIG_DIR for credentials)." >&2
+  exit 1
+fi
 EXPECTED_VERSION="%s"
 
 if [ -z "$BASE_URL" ]; then
@@ -334,6 +342,50 @@ if [ -z "$BASE_URL" ]; then
   exit 1
 fi
 BASE_URL="${BASE_URL%%/}"
+
+IS_HTTPS=0
+case "$BASE_URL" in
+  https://*)
+    AUTH="${BASE_URL#https://}"
+    AUTH="${AUTH%%/*}"
+    case "$AUTH" in
+      ""|*@*|*\?*|*\#*)
+        echo "error: invalid HTTPS BASE_URL '$BASE_URL'." >&2
+        exit 1
+        ;;
+    esac
+    IS_HTTPS=1
+    ;;
+  http://*)
+    AUTH="${BASE_URL#http://}"
+    AUTH="${AUTH%%/*}"
+    case "$AUTH" in
+      *@*|*\?*|*\#*)
+        echo "error: invalid loopback BASE_URL '$BASE_URL'." >&2
+        exit 1
+        ;;
+      localhost|127.0.0.1|"[::1]")
+        ;;
+      localhost:*|127.0.0.1:*|"[::1]":*)
+        PORT="${AUTH##*:}"
+        case "$PORT" in
+          ""|*[!0-9]*)
+            echo "error: invalid port in loopback BASE_URL '$BASE_URL'." >&2
+            exit 1
+            ;;
+        esac
+        ;;
+      *)
+        echo "error: refusing insecure BASE_URL '$BASE_URL' (HTTPS is required outside localhost/127.0.0.1/[::1])." >&2
+        exit 1
+        ;;
+    esac
+    ;;
+  *)
+    echo "error: refusing insecure BASE_URL '$BASE_URL' (HTTPS is required)." >&2
+    exit 1
+    ;;
+esac
 
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 case "$OS" in
@@ -354,52 +406,115 @@ case "$ARCH" in
     ;;
 esac
 
+if command -v curl >/dev/null 2>&1; then
+  DOWNLOADER="curl"
+elif command -v wget >/dev/null 2>&1; then
+  if wget --version 2>&1 | grep -qi "GNU Wget"; then
+    DOWNLOADER="gnu-wget"
+  else
+    # BusyBox wget lacks --max-redirect and only verifies TLS reliably when CA certs + TLS helper exist.
+    if [ "$IS_HTTPS" -eq 1 ]; then
+      if [ ! -f /etc/ssl/certs/ca-certificates.crt ] && [ ! -f /etc/ssl/cert.pem ] && [ ! -f /etc/pki/tls/certs/ca-bundle.crt ]; then
+        echo "error: BusyBox wget without system CA certificates cannot safely verify HTTPS. Install curl and ca-certificates first (e.g. apk add --no-cache curl ca-certificates)." >&2
+        exit 1
+      fi
+      if ! command -v ssl_client >/dev/null 2>&1 && ! command -v openssl >/dev/null 2>&1; then
+        echo "error: BusyBox wget requires ssl_client or openssl (or install curl) for verified HTTPS downloads." >&2
+        exit 1
+      fi
+    fi
+    DOWNLOADER="busybox-wget"
+  fi
+else
+  echo "error: neither curl nor wget is available for verified HTTPS download." >&2
+  exit 1
+fi
+
+download_file() {
+  url="$1"
+  dest="$2"
+  case "$DOWNLOADER" in
+    curl)
+      if [ "$IS_HTTPS" -eq 1 ]; then
+        curl -fsS --proto '=https' --max-redirs 3 "$url" -o "$dest"
+      else
+        curl -fsS --proto '=http' --max-redirs 3 "$url" -o "$dest"
+      fi
+      ;;
+    gnu-wget)
+      if [ "$IS_HTTPS" -eq 1 ]; then
+        wget -q --https-only --max-redirect=3 -O "$dest" "$url"
+      else
+        wget -q --max-redirect=3 -O "$dest" "$url"
+      fi
+      ;;
+    busybox-wget)
+      wget -q -O "$dest" "$url"
+      ;;
+  esac
+}
+
+sha256_file() {
+  target="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$target" | awk '{print tolower($1)}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$target" | awk '{print tolower($1)}'
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 "$target" | awk '{print tolower($NF)}'
+  else
+    echo "error: none of sha256sum, shasum, or openssl is available to verify download integrity" >&2
+    exit 1
+  fi
+}
+
+if ! mkdir -p "$INSTALL_DIR" 2>/dev/null || [ ! -w "$INSTALL_DIR" ]; then
+  echo "error: install directory '${INSTALL_DIR}' is not writable. Set SUB2_INSTALL_DIR to a writable directory." >&2
+  exit 1
+fi
+
 ARTIFACT="sub2-${OS}-${ARCH}"
 BIN_URL="${BASE_URL}/cli/downloads/${ARTIFACT}"
 SUM_URL="${BIN_URL}.sha256"
 
-TMP_DIR="$(mktemp -d)"
+# Create temp dir inside INSTALL_DIR so the final mv is guaranteed atomic on the same filesystem.
+TMP_DIR="$(mktemp -d "${INSTALL_DIR}/.sub2-install.XXXXXX")"
 cleanup() { rm -rf "$TMP_DIR"; }
 trap cleanup EXIT INT TERM
 
-echo "Downloading ${ARTIFACT} (${EXPECTED_VERSION}) from ${BASE_URL}..."
-curl -fsSL "$BIN_URL" -o "${TMP_DIR}/${ARTIFACT}"
-curl -fsSL "$SUM_URL" -o "${TMP_DIR}/${ARTIFACT}.sha256"
+echo "Downloading ${ARTIFACT} (${EXPECTED_VERSION}) from ${BASE_URL} via ${DOWNLOADER}..."
+download_file "$BIN_URL" "${TMP_DIR}/${ARTIFACT}"
+download_file "$SUM_URL" "${TMP_DIR}/${ARTIFACT}.sha256"
 
 EXPECTED_SHA="$(awk '{print tolower($1)}' "${TMP_DIR}/${ARTIFACT}.sha256" | head -n 1)"
-if [ -z "$EXPECTED_SHA" ]; then
-  echo "error: empty checksum from ${SUM_URL}" >&2
-  exit 1
-fi
+case "$EXPECTED_SHA" in
+  [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+  *)
+    echo "error: invalid SHA-256 checksum from ${SUM_URL}" >&2
+    exit 1
+    ;;
+esac
 
-if command -v sha256sum >/dev/null 2>&1; then
-  ACTUAL_SHA="$(sha256sum "${TMP_DIR}/${ARTIFACT}" | awk '{print tolower($1)}')"
-elif command -v shasum >/dev/null 2>&1; then
-  ACTUAL_SHA="$(shasum -a 256 "${TMP_DIR}/${ARTIFACT}" | awk '{print tolower($1)}')"
-else
-  echo "error: neither sha256sum nor shasum is available to verify download integrity" >&2
-  exit 1
-fi
-
+ACTUAL_SHA="$(sha256_file "${TMP_DIR}/${ARTIFACT}")"
 if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
   echo "error: SHA-256 mismatch (expected ${EXPECTED_SHA}, got ${ACTUAL_SHA})" >&2
   exit 1
 fi
 
-mkdir -p "$INSTALL_DIR"
 chmod 755 "${TMP_DIR}/${ARTIFACT}"
 mv -f "${TMP_DIR}/${ARTIFACT}" "${INSTALL_DIR}/sub2"
 
-echo "Installed sub2 to ${INSTALL_DIR}/sub2 (SHA-256 verified)."
-case ":${PATH}:" in
+INSTALLED_BIN="${INSTALL_DIR}/sub2"
+echo "Installed sub2 to ${INSTALLED_BIN} (SHA-256 verified)."
+case ":${PATH:-}:" in
   *":${INSTALL_DIR}:"*) ;;
   *)
     echo ""
-    echo "Add ${INSTALL_DIR} to your PATH to run 'sub2' directly:"
+    echo "Add ${INSTALL_DIR} to your PATH to run 'sub2' directly, or invoke '${INSTALLED_BIN}':"
     echo "  export PATH=\"${INSTALL_DIR}:\$PATH\""
     ;;
 esac
-"${INSTALL_DIR}/sub2" version
+"${INSTALLED_BIN}" version
 `, defaultBase, version)
 }
 

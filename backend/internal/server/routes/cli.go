@@ -20,8 +20,16 @@ func RegisterCLIRoutes(r *gin.Engine, v1 *gin.RouterGroup, h *handler.Handlers, 
 		return
 	}
 	publicLimit := func(c *gin.Context) { c.AbortWithStatusJSON(503, gin.H{"error": "temporarily_unavailable"}) }
+	deviceStartMinLimit := publicLimit
+	deviceStartHourLimit := publicLimit
+	tokenLimit := publicLimit
 	if rdb != nil {
-		publicLimit = ratelimit.NewRateLimiter(rdb).LimitWithOptions("cli-oauth", 60, time.Minute, ratelimit.RateLimitOptions{FailureMode: ratelimit.RateLimitFailClose, IPv6PrefixBits: 64})
+		rl := ratelimit.NewRateLimiter(rdb)
+		opts := ratelimit.RateLimitOptions{FailureMode: ratelimit.RateLimitFailClose, IPv6PrefixBits: 64}
+		publicLimit = rl.LimitWithOptions("cli-oauth", 60, time.Minute, opts)
+		deviceStartMinLimit = rl.LimitWithOptions("cli-oauth-device-min", 5, time.Minute, opts)
+		deviceStartHourLimit = rl.LimitWithOptions("cli-oauth-device-hour", 30, time.Hour, opts)
+		tokenLimit = rl.LimitWithOptions("cli-oauth-token", 180, time.Minute, opts)
 	}
 	r.GET("/cli/skill.md", publicLimit, h.CLIOAuth.Skill)
 	v1.GET("/cli/skill.md", publicLimit, h.CLIOAuth.Skill)
@@ -33,10 +41,11 @@ func RegisterCLIRoutes(r *gin.Engine, v1 *gin.RouterGroup, h *handler.Handlers, 
 	v1.GET("/cli/install.ps1", publicLimit, h.CLIOAuth.InstallScriptPS1)
 	r.GET("/cli/downloads/:filename", publicLimit, h.CLIOAuth.DownloadBinary)
 	v1.GET("/cli/downloads/:filename", publicLimit, h.CLIOAuth.DownloadBinary)
-	oauth := v1.Group("/cli/oauth", publicLimit)
-	oauth.GET("/metadata", h.CLIOAuth.Metadata)
-	oauth.POST("/token", h.CLIOAuth.Token)
-	oauth.POST("/revoke", h.CLIOAuth.RevokeToken)
+	oauth := v1.Group("/cli/oauth")
+	oauth.GET("/metadata", publicLimit, h.CLIOAuth.Metadata)
+	oauth.POST("/device", deviceStartMinLimit, deviceStartHourLimit, h.CLIOAuth.DeviceAuthorize)
+	oauth.POST("/token", tokenLimit, h.CLIOAuth.Token)
+	oauth.POST("/revoke", publicLimit, h.CLIOAuth.RevokeToken)
 	var blocked func(context.Context) (bool, error)
 	if settings != nil {
 		blocked = settings.MachineBackendModeEnabled

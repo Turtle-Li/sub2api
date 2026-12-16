@@ -133,13 +133,18 @@ func (h *CLIOAuthHandler) Metadata(c *gin.Context) {
 	origin := a.Scheme + "://" + a.Host
 	f.Path = strings.TrimRight(f.Path, "/") + "/oauth/cli/authorize"
 	f.RawPath = ""
+	grantTypes := []string{"authorization_code", "refresh_token"}
 	payload := gin.H{
 		"resource": service.CLIResource, "client_id": service.CLIClientID,
 		"authorization_endpoint": f.String(), "token_endpoint": origin + "/api/v1/cli/oauth/token",
 		"revocation_endpoint":      origin + "/api/v1/cli/oauth/revoke",
-		"response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"},
+		"response_types_supported": []string{"code"}, "grant_types_supported": grantTypes,
 		"code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none"},
 		"scopes_supported": useraccess.SupportedScopes(),
+	}
+	if deviceEnabled, devErr := h.cliDeviceFlowEnabled(c.Request.Context()); devErr == nil && deviceEnabled {
+		payload["device_authorization_endpoint"] = origin + "/api/v1/cli/oauth/device"
+		payload["grant_types_supported"] = append(grantTypes, service.CLIOAuthDeviceGrantType)
 	}
 	if siteName := h.configuredSiteName(c.Request.Context()); siteName != "" {
 		payload["site_name"] = siteName
@@ -170,7 +175,28 @@ func (h *CLIOAuthHandler) Token(c *gin.Context) {
 	input := service.CLIOAuthTokenInput{
 		GrantType: form.Get("grant_type"), ClientID: form.Get("client_id"), Code: form.Get("code"),
 		RedirectURI: form.Get("redirect_uri"), CodeVerifier: form.Get("code_verifier"),
-		RefreshToken: form.Get("refresh_token"), Resource: form.Get("resource"), Scope: form.Get("scope"),
+		RefreshToken: form.Get("refresh_token"), DeviceCode: form.Get("device_code"),
+		Resource: form.Get("resource"), Scope: form.Get("scope"),
+	}
+	if input.GrantType == service.CLIOAuthDeviceGrantType {
+		// Strict parameter allowlist for RFC 8628 device_code token exchange.
+		for key := range form {
+			switch key {
+			case "grant_type", "client_id", "device_code", "resource":
+			default:
+				mcpOAuthErrorResponse(c, http.StatusBadRequest, "invalid_request", "Unsupported parameter for device_code grant type")
+				return
+			}
+		}
+		enabled, devErr := h.cliDeviceFlowEnabled(c.Request.Context())
+		if devErr != nil {
+			mcpOAuthErrorResponse(c, http.StatusServiceUnavailable, "temporarily_unavailable", "Cannot verify device authorization availability")
+			return
+		}
+		if !enabled {
+			mcpOAuthErrorResponse(c, http.StatusBadRequest, "unsupported_grant_type", "Device authorization is currently disabled")
+			return
+		}
 	}
 	result, err := h.oauth.Token(c.Request.Context(), input)
 	if cliOAuthHandleError(c, err, true) {

@@ -3,25 +3,45 @@ name: sub2-creative
 description: 使用本机 sub2 CLI 登录创作工作台、动态拉取实时模型/价格/版本信息、智能选择渠道并按报价生成图片/视频/配音/声纹/配乐与成片剪辑。
 ---
 
-# Sub2 Creative CLI Agent Skill（v1.2.4 · 动态能力、全云端配音与自更新版）
+# Sub2 Creative CLI Agent Skill（v2.0.0 · 跨平台与 Linux 远程设备流版）
 
 > **核心原则**：站点支持的模型、渠道、价格与额度会随后台配置动态变化。**永远不要凭旧记忆猜测可用模型或单价**，每次任务开始前以 `sub2 capabilities --json`（推荐配合 `--module <name> --compact` 控体积防截断）的实时返回为唯一真源。
 
-## 1. 安装、更新与动态指南
+## 1. 安装、环境自检、登录与动态指南
 
-1. **检查安装**：运行 `command -v sub2`。如未安装，直接执行对应系统的一键安装脚本（内建 SHA-256 校验，无需 Go 环境）：
-   - macOS / Linux：
+1. **检查安装**：运行 `command -v sub2`（若无交互 `PATH`，也可直接检查 `$HOME/.local/bin/sub2`）。如未安装，先确认运行环境属于用户本人且可安全保存凭据，再执行对应系统的一键安装脚本（纯静态二进制、内建 SHA-256 校验，兼容 Debian/Ubuntu/Alpine 与 `curl`/`wget`）：
+   - macOS / Linux（`curl`）：
      ```sh
-     curl -fsSL "<SUB2_BASE_URL>/cli/install.sh" | sh
+     (f="$(mktemp)" && trap 'rm -f "$f"' EXIT && curl -fsSL "<SUB2_BASE_URL>/cli/install.sh" -o "$f" && sh "$f")
+     ```
+   - Linux（仅 `wget` 的精简镜像，如已装 `ca-certificates` 的 Alpine）：
+     ```sh
+     (f="$(mktemp)" && trap 'rm -f "$f"' EXIT && wget -qO "$f" "<SUB2_BASE_URL>/cli/install.sh" && sh "$f")
      ```
    - Windows (PowerShell)：
      ```powershell
      irm "<SUB2_BASE_URL>/cli/install.ps1" | iex
      ```
-2. **检查登录**：运行 `sub2 auth status --json`。若 `logged_in` 为 `false`（或 `access_valid: false` 且 `can_refresh: false`），运行以下命令拉起浏览器让用户本人点击一次同意授权（若 `can_refresh: true`，短效 access token 过期后 CLI 会自动刷新，无需重新 `sub2 login`；若地址仍是占位符，先向用户确认可信站点地址）：
-   ```sh
-   sub2 login --base-url "<SUB2_BASE_URL>"
-   ```
+   - 安装器会打印最终可执行文件绝对路径（默认 `$HOME/.local/bin/sub2`）；若无 `HOME`（如极简容器），可同时指定 `SUB2_INSTALL_DIR` 与绝对路径 `SUB2_CONFIG_DIR`。
+2. **环境诊断与检查登录**：运行 `sub2 doctor --json` 与 `sub2 auth status --json`。
+   - 若 `logged_in` 为 `true` 且 `refresh_uncertain` 为 `false`（`access_valid: true` 或 `can_refresh: true`），可直接调用 `sub2 capabilities --json`（短效 access token 过期后 CLI 会自动安全轮换，无需重新登录）。
+   - 若未登录（或 `refresh_uncertain: true`），先确认可信官方站点地址（不要沿用占位符），再按运行环境选择登录方式：
+     - **远程 Linux / SSH / Docker 容器 / 云端 AI Agent（必用两阶段非阻塞设备码流）**：
+       1. 发起待授权请求（默认 `--preset create` 申请只读与创作生成权限、不含删除权限；如需只读或全权限可传 `--preset read` / `--preset full` 或 `--scopes ...`）：
+          ```sh
+          sub2 login --base-url "<SUB2_BASE_URL>" --device --no-wait --json
+          ```
+       2. 把返回的官方 `verification_uri`、10 位短码 `user_code`、设备名称、权限摘要与过期时间转达给用户，**停止本轮等待用户亲自在浏览器核对站点并手动输入短码批准**（严禁 Agent 自行操作用户浏览器页面，严禁打印或读取 `device-pending.json` / `device_code`）。
+       3. 用户告知已批准后，在同一环境与 `SUB2_CONFIG_DIR` 下执行领取：
+          ```sh
+          sub2 login --complete --login-id "<login_id>" --json
+          ```
+          确认返回 `status: "authenticated"` 后再继续调用 `capabilities`。若返回 `status: "authorization_pending"`，说明尚未批准或需按 `retry_after` 稍后再试。
+     - **本机桌面环境（macOS / Windows / 带桌面浏览器 Linux）**：
+       ```sh
+       sub2 login --base-url "<SUB2_BASE_URL>"
+       ```
+       拉起本机浏览器由用户本人点击一次同意授权即可。
 3. **动态拉取能力与版本检查**：
    ```sh
    sub2 capabilities --json
@@ -55,7 +75,8 @@ description: 使用本机 sub2 CLI 登录创作工作台、动态拉取实时模
 
 ## 3. 安全与计费红线
 
-- **严禁**读取、打印、上传或泄露 `~/.config/sub2/credentials.json` 或任何 `s2cli_at_*` / `s2cli_rt_*` 令牌。
+- **严禁**读取、打印、上传、复制或泄露 `~/.config/sub2/credentials.json`、`device-pending.json` 或任何 `s2cli_at_*` / `s2cli_rt_*` / `s2cli_dc_*` 令牌；严禁把凭据打包进 Docker 镜像或跨多台容器复制同一份 `credentials.json`（多实例请各自独立执行设备码授权，避免触发 Refresh Token 重放吊销）。
+- **严禁**在公开日志、仓库或 Issue 中传播登录短码，严禁使用 API Key 或网页 JWT 替代 CLI OAuth。
 - **严禁**向 COS 或任何外部签名 URL 转发 Bearer / Authorization 头；下载素材一律用 `sub2 ... download` 命令。
 - **资金规则**（以 `funding_policy` 为准）：仅 `llm` 和 `image` 支持赠金；`video`、`audio_tts`、`audio_bgm`、`voice_enroll` 强制使用**永久余额**（`permanent_balance_only`），`sub2 me --json` 返回 `permanent_balance`、`bonus_balance` 与 `currency`。
 - **先报价后扣费**：任何付费生成前必须用相同参数跑 `quote`（或 `--dry-run`），向用户确认费用后再提交（`/quote` 接口零扣费且不消耗付费限流桶，可自由比价）。

@@ -65,6 +65,8 @@ func registerUserPrincipalRoutes(
 			cli := user.Group("/cli")
 			cli.GET("/authorize", h.CLIOAuth.Preview)
 			cli.POST("/authorize", h.CLIOAuth.Decide)
+			cli.POST("/device/preview", panelRateLimiter.CLIDevicePreview(), h.CLIOAuth.PreviewDevice)
+			cli.POST("/device/decide", panelRateLimiter.CLIDeviceDecide(), h.CLIOAuth.DecideDevice)
 			cli.GET("/grants", h.CLIOAuth.ListGrants)
 			cli.DELETE("/grants/:id", h.CLIOAuth.RevokeGrant)
 		}

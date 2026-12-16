@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"os/signal"
 	"syscall"
@@ -12,18 +11,17 @@ import (
 )
 
 func main() {
-	storePath, err := auth.DefaultStorePath()
-	if err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	storePath, storeErr := auth.DefaultStorePath()
 	app := &commands.App{
-		Auth:   auth.NewAuthenticator(auth.NewStore(storePath)),
-		Stdout: os.Stdout,
-		Stderr: os.Stderr,
+		StoreErr: storeErr,
+		Stdout:   os.Stdout,
+		Stderr:   os.Stderr,
+	}
+	if storeErr == nil {
+		app.Auth = auth.NewAuthenticator(auth.NewStore(storePath))
 	}
 	os.Exit(app.Execute(ctx, os.Args[1:]))
 }

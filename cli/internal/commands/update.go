@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -90,6 +89,10 @@ func (a *App) cmdUpdate(ctx context.Context, profile string, args []string) (any
 	if err != nil {
 		return nil, err
 	}
+	baseURL, err = auth.ValidateTrustedBaseURL(baseURL)
+	if err != nil {
+		return nil, err
+	}
 	manifestURL := baseURL + "/cli/manifest.json"
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, manifestURL, nil)
@@ -98,7 +101,7 @@ func (a *App) cmdUpdate(ctx context.Context, profile string, args []string) (any
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("X-Sub2-CLI-Version", Version)
-	resp, err := a.publicHTTPClient().Do(req)
+	resp, err := a.strictPublicHTTPClient().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetch CLI manifest: %w", err)
 	}
@@ -120,12 +123,21 @@ func (a *App) cmdUpdate(ctx context.Context, profile string, args []string) (any
 
 	updateAvailable := false
 	updateRequired := false
-	if cmp, ok := client.CompareSemver(Version, manifest.LatestVersion); ok && cmp < 0 {
-		updateAvailable = true
+	isDowngrade := false
+	latestCmp, latestOK := client.CompareSemver(Version, manifest.LatestVersion)
+	if latestOK {
+		if latestCmp < 0 {
+			updateAvailable = true
+		} else if latestCmp > 0 {
+			isDowngrade = true
+		}
 	}
-	if cmp, ok := client.CompareSemver(Version, manifest.MinVersion); ok && cmp < 0 {
+	minCmp, minOK := client.CompareSemver(Version, manifest.MinVersion)
+	if minOK && minCmp < 0 {
 		updateRequired = true
-		updateAvailable = true
+		if !isDowngrade {
+			updateAvailable = true
+		}
 	}
 
 	if *checkOnly {
@@ -142,6 +154,20 @@ func (a *App) cmdUpdate(ctx context.Context, profile string, args []string) (any
 		}, nil
 	}
 
+	if !latestOK {
+		return nil, fmt.Errorf("manifest returned invalid latest_version %q", manifest.LatestVersion)
+	}
+	if strings.TrimSpace(manifest.MinVersion) != "" {
+		if !minOK {
+			return nil, fmt.Errorf("manifest returned invalid min_version %q", manifest.MinVersion)
+		}
+		if minVsLatest, ok := client.CompareSemver(manifest.MinVersion, manifest.LatestVersion); ok && minVsLatest > 0 {
+			return nil, fmt.Errorf("contradictory manifest: min_version %s exceeds latest_version %s", manifest.MinVersion, manifest.LatestVersion)
+		}
+	}
+	if isDowngrade {
+		return nil, fmt.Errorf("refusing to downgrade sub2 from %s to %s (download manually if a downgrade is truly intended)", Version, manifest.LatestVersion)
+	}
 	if !updateAvailable && !*force {
 		return map[string]any{
 			"updated":         false,
@@ -152,30 +178,14 @@ func (a *App) cmdUpdate(ctx context.Context, profile string, args []string) (any
 		}, nil
 	}
 
-	if !hasArt || strings.TrimSpace(art.SHA256) == "" || strings.TrimSpace(art.URL) == "" {
-		return nil, fmt.Errorf("no downloadable CLI binary available for platform %q at %s", platform, manifestURL)
+	expectedSHA := strings.ToLower(strings.TrimSpace(art.SHA256))
+	if !hasArt || !isValidSHA256Hex(expectedSHA) || strings.TrimSpace(art.URL) == "" {
+		return nil, fmt.Errorf("no valid downloadable CLI binary available for platform %q at %s", platform, manifestURL)
 	}
 
 	downloadURL, err := resolveArtifactURL(baseURL, art.URL)
 	if err != nil {
 		return nil, err
-	}
-	if a.Stderr != nil {
-		_, _ = fmt.Fprintf(a.Stderr, "Downloading sub2 %s (%s) from %s...\n", manifest.LatestVersion, platform, downloadURL)
-	}
-
-	dlReq, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	dlReq.Header.Set("X-Sub2-CLI-Version", Version)
-	dlResp, err := a.publicHTTPClient().Do(dlReq)
-	if err != nil {
-		return nil, fmt.Errorf("download CLI binary: %w", err)
-	}
-	defer func() { _ = dlResp.Body.Close() }()
-	if dlResp.StatusCode < 200 || dlResp.StatusCode >= 300 {
-		return nil, fmt.Errorf("download CLI binary failed with HTTP %d", dlResp.StatusCode)
 	}
 
 	execPath, err := a.resolveExecutablePath()
@@ -185,7 +195,7 @@ func (a *App) cmdUpdate(ctx context.Context, profile string, args []string) (any
 	dir := filepath.Dir(execPath)
 	tmp, err := os.CreateTemp(dir, ".sub2-update-*.tmp")
 	if err != nil {
-		return nil, fmt.Errorf("create temp file in %s: %w", dir, err)
+		return nil, fmt.Errorf("cannot write update in %s (if running in a read-only container or system path, reinstall into a user-writable dir or rebuild image): %w", dir, err)
 	}
 	tmpPath := tmp.Name()
 	cleanupTmp := true
@@ -195,8 +205,30 @@ func (a *App) cmdUpdate(ctx context.Context, profile string, args []string) (any
 		}
 	}()
 
+	if a.Stderr != nil {
+		_, _ = fmt.Fprintf(a.Stderr, "Downloading sub2 %s (%s) from %s...\n", manifest.LatestVersion, platform, downloadURL)
+	}
+
+	dlReq, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
+	if err != nil {
+		_ = tmp.Close()
+		return nil, err
+	}
+	dlReq.Header.Set("X-Sub2-CLI-Version", Version)
+	dlResp, err := a.strictPublicHTTPClient().Do(dlReq)
+	if err != nil {
+		_ = tmp.Close()
+		return nil, fmt.Errorf("download CLI binary: %w", err)
+	}
+	defer func() { _ = dlResp.Body.Close() }()
+	if dlResp.StatusCode < 200 || dlResp.StatusCode >= 300 {
+		_ = tmp.Close()
+		return nil, fmt.Errorf("download CLI binary failed with HTTP %d", dlResp.StatusCode)
+	}
+
+	const maxBinaryBytes = 128 << 20
 	hasher := sha256.New()
-	written, copyErr := io.Copy(io.MultiWriter(tmp, hasher), io.LimitReader(dlResp.Body, 128<<20))
+	written, copyErr := io.Copy(io.MultiWriter(tmp, hasher), io.LimitReader(dlResp.Body, maxBinaryBytes+1))
 	closeErr := tmp.Close()
 	if copyErr != nil {
 		return nil, fmt.Errorf("write downloaded binary: %w", copyErr)
@@ -204,9 +236,14 @@ func (a *App) cmdUpdate(ctx context.Context, profile string, args []string) (any
 	if closeErr != nil {
 		return nil, fmt.Errorf("close downloaded binary: %w", closeErr)
 	}
+	if written > maxBinaryBytes {
+		return nil, fmt.Errorf("downloaded binary exceeds %d MiB safety limit", maxBinaryBytes>>20)
+	}
+	if art.Size > 0 && written != art.Size {
+		return nil, fmt.Errorf("downloaded binary size mismatch: expected %d bytes, got %d", art.Size, written)
+	}
 
 	actualSHA := hex.EncodeToString(hasher.Sum(nil))
-	expectedSHA := strings.ToLower(strings.TrimSpace(art.SHA256))
 	if actualSHA != expectedSHA {
 		return nil, fmt.Errorf("SHA-256 verification failed: expected %s, got %s", expectedSHA, actualSHA)
 	}
@@ -247,6 +284,10 @@ func (a *App) cmdGuide(ctx context.Context, profile string, jsonOut bool, args [
 	if err != nil {
 		return nil, err
 	}
+	baseURL, err = auth.ValidateTrustedBaseURL(baseURL)
+	if err != nil {
+		return nil, err
+	}
 	guideURL := baseURL + "/cli/skill.md"
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, guideURL, nil)
@@ -255,7 +296,7 @@ func (a *App) cmdGuide(ctx context.Context, profile string, jsonOut bool, args [
 	}
 	req.Header.Set("Accept", "text/markdown, text/plain")
 	req.Header.Set("X-Sub2-CLI-Version", Version)
-	resp, err := a.publicHTTPClient().Do(req)
+	resp, err := a.strictPublicHTTPClient().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetch CLI guide: %w", err)
 	}
@@ -311,22 +352,20 @@ func (a *App) resolveExecutablePath() (string, error) {
 }
 
 func resolveArtifactURL(baseURL, rawURL string) (string, error) {
-	raw := strings.TrimSpace(rawURL)
-	if strings.HasPrefix(raw, "/") {
-		return baseURL + raw, nil
+	return validSameOriginDownloadURL(baseURL, rawURL)
+}
+
+func isValidSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
 	}
-	baseParsed, err := url.Parse(baseURL)
-	if err != nil {
-		return "", err
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
 	}
-	artParsed, err := url.Parse(raw)
-	if err != nil || (artParsed.Scheme != "https" && artParsed.Scheme != "http") || artParsed.Host == "" {
-		return "", fmt.Errorf("invalid artifact URL %q", raw)
-	}
-	if !strings.EqualFold(baseParsed.Host, artParsed.Host) {
-		return "", fmt.Errorf("refusing to download CLI binary from untrusted host %q (expected %q)", artParsed.Host, baseParsed.Host)
-	}
-	return artParsed.String(), nil
+	return true
 }
 
 func replaceBinaryAtomically(tmpPath, targetPath string) error {

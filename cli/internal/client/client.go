@@ -211,8 +211,9 @@ func (c *Client) doAuthenticatedStream(ctx context.Context, opts RequestOptions)
 		return nil, err
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
-		// One serialized force-refresh attempt if the access token expired mid-flight.
-		refreshed, refreshErr := c.Auth.EnsureAccessToken(ctx, c.Profile, true)
+		// One serialized force-refresh attempt if the access token expired mid-flight,
+		// strictly verifying server & login session continuity to avoid cross-account retries.
+		refreshed, refreshErr := c.Auth.EnsureAccessTokenForFailed(ctx, c.Profile, creds.BaseURL, creds.SessionID, creds.AccessToken)
 		if refreshErr != nil {
 			return resp, nil
 		}

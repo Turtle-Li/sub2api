@@ -53,6 +53,7 @@ describe('CLIConnectionsView', () => {
         stubs: {
           AppLayout: { template: '<div><slot /></div>' },
           Icon: true,
+          RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
           BaseDialog: {
             props: ['show'],
             template: '<div v-if="show"><slot /><slot name="footer" /></div>'
@@ -93,6 +94,7 @@ describe('CLIConnectionsView', () => {
         stubs: {
           AppLayout: { template: '<div><slot /></div>' },
           Icon: true,
+          RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
           BaseDialog: {
             props: ['show'],
             template: '<div v-if="show"><slot /><slot name="footer" /></div>'
@@ -123,6 +125,7 @@ describe('CLIConnectionsView', () => {
         stubs: {
           AppLayout: { template: '<div><slot /></div>' },
           Icon: true,
+          RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
           BaseDialog: {
             props: ['show'],
             template: '<div v-if="show"><slot /><slot name="footer" /></div>'
