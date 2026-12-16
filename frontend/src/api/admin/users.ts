@@ -435,6 +435,64 @@ export async function resetPlatformQuotaWindow(
   return data
 }
 
+export interface FrozenHoldItem {
+  source: string
+  record_id: string
+  public_id?: string
+  native_id?: string
+  model?: string
+  state: string
+  review_reason?: string
+  hold_amount: number
+  currency?: string
+  created_at: string
+  releasable: boolean
+  block_reason?: string
+}
+
+export interface UserFrozenHoldsReport {
+  user_id: number
+  balance: number
+  frozen_balance: number
+  wallet_frozen_paid: number
+  tracked_hold_total: number
+  orphan_frozen_balance: number
+  items: FrozenHoldItem[]
+}
+
+export interface ReleaseFrozenHoldRequest {
+  source: string
+  record_id?: string
+  action: 'release_to_balance' | 'confirm_captured'
+  reason: string
+}
+
+export interface ReleaseFrozenHoldResponse {
+  user_id: number
+  source: string
+  record_id?: string
+  action: string
+  amount: number
+  balance: number
+  frozen_balance: number
+}
+
+export async function getFrozenHolds(id: number): Promise<UserFrozenHoldsReport> {
+  const { data } = await apiClient.get<UserFrozenHoldsReport>(`/admin/users/${id}/frozen-holds`)
+  return data
+}
+
+export async function releaseFrozenHold(
+  id: number,
+  payload: ReleaseFrozenHoldRequest
+): Promise<ReleaseFrozenHoldResponse> {
+  const { data } = await apiClient.post<ReleaseFrozenHoldResponse>(
+    `/admin/users/${id}/frozen-holds/release`,
+    payload
+  )
+  return data
+}
+
 export const usersAPI = {
   list,
   getById,
@@ -442,6 +500,8 @@ export const usersAPI = {
   update,
   delete: deleteUser,
   updateBalance,
+  getFrozenHolds,
+  releaseFrozenHold,
   updateConcurrency,
   batchUpdateLimits,
   findBlacklistedEmailUsers,

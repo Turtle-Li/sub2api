@@ -480,6 +480,15 @@
               >
                 {{ t('admin.users.deposit') }}
               </button>
+              <button
+                v-if="(row.frozen_balance ?? 0) > 0"
+                type="button"
+                @click.stop="handleFrozenHolds(row)"
+                class="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800 transition-colors hover:bg-amber-200 dark:bg-amber-900/40 dark:text-amber-200 dark:hover:bg-amber-900/60"
+                title="查看并释放冻结金额"
+              >
+                冻结 ${{ (row.frozen_balance ?? 0).toFixed(2) }}
+              </button>
             </div>
           </template>
 
@@ -761,6 +770,15 @@
                 {{ t('admin.users.withdraw') }}
               </button>
 
+              <!-- Frozen Holds Diagnostics & Release -->
+              <button
+                @click="handleFrozenHolds(user); closeActionMenu()"
+                class="flex w-full items-center gap-2 px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-dark-700"
+              >
+                <Icon name="shield" size="sm" class="text-amber-500" :stroke-width="2" />
+                <span>冻结金额核查</span>
+              </button>
+
               <!-- Platform Quotas -->
               <button
                 @click="handlePlatformQuota(user); closeActionMenu()"
@@ -833,6 +851,7 @@
       <MembershipPanel :key="membershipUser.id" :user-id="membershipUser.id" can-edit admin-view @changed="loadUsers" />
     </BaseDialog>
     <UserBalanceModal :show="showBalanceModal" :user="balanceUser" :operation="balanceOperation" @close="closeBalanceModal" @success="loadUsers" />
+    <UserFrozenHoldsModal :show="showFrozenHoldsModal" :user="frozenHoldsUser" @close="closeFrozenHoldsModal" @updated="loadUsers" />
     <UserBalanceHistoryModal :show="showBalanceHistoryModal" :user="balanceHistoryUser" @close="closeBalanceHistoryModal" @deposit="handleDepositFromHistory" @withdraw="handleWithdrawFromHistory" />
     <GroupReplaceModal :show="showGroupReplaceModal" :user="groupReplaceUser" :old-group="groupReplaceOldGroup" :all-groups="allGroups" @close="closeGroupReplaceModal" @success="loadUsers" />
     <UserAttributesConfigModal :show="showAttributesModal" @close="handleAttributesModalClose" />
@@ -881,6 +900,7 @@ import UserPlatformQuotaModal from '@/components/admin/user/UserPlatformQuotaMod
 import UserApiKeysModal from '@/components/admin/user/UserApiKeysModal.vue'
 import UserAllowedGroupsModal from '@/components/admin/user/UserAllowedGroupsModal.vue'
 import UserBalanceModal from '@/components/admin/user/UserBalanceModal.vue'
+import UserFrozenHoldsModal from '@/components/admin/user/UserFrozenHoldsModal.vue'
 import UserBalanceHistoryModal from '@/components/admin/user/UserBalanceHistoryModal.vue'
 import GroupReplaceModal from '@/components/admin/user/GroupReplaceModal.vue'
 
@@ -1884,6 +1904,17 @@ const handleWithdraw = (user: AdminUser) => {
   balanceUser.value = user
   balanceOperation.value = 'subtract'
   showBalanceModal.value = true
+}
+
+const showFrozenHoldsModal = ref(false)
+const frozenHoldsUser = ref<AdminUser | null>(null)
+const handleFrozenHolds = (user: AdminUser) => {
+  frozenHoldsUser.value = user
+  showFrozenHoldsModal.value = true
+}
+const closeFrozenHoldsModal = () => {
+  showFrozenHoldsModal.value = false
+  frozenHoldsUser.value = null
 }
 
 const closeBalanceModal = () => {

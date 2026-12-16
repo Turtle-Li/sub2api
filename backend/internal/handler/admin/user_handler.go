@@ -1030,3 +1030,87 @@ func (h *UserHandler) ResetUserPlatformQuotaWindow(c *gin.Context) {
 	}
 	response.Success(c, map[string]any{"platform_quotas": out})
 }
+
+// ReleaseFrozenHoldRequest represents admin request to release/settle a stuck frozen hold.
+type ReleaseFrozenHoldRequest struct {
+	Source   string `json:"source" binding:"required"`
+	RecordID string `json:"record_id"`
+	Action   string `json:"action" binding:"omitempty,oneof=release_to_balance confirm_captured"`
+	Reason   string `json:"reason" binding:"required,min=2,max=300"`
+}
+
+// GetFrozenHolds inspects user.frozen_balance against every active/review billing ledger.
+// GET /api/v1/admin/users/:id/frozen-holds
+func (h *UserHandler) GetFrozenHolds(c *gin.Context) {
+	if adminaccess.RestrictedFromContext(c.Request.Context()) != nil {
+		response.Forbidden(c, "Restricted admin keys cannot inspect user frozen holds")
+		return
+	}
+	userID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil {
+		response.BadRequest(c, "Invalid user ID")
+		return
+	}
+	svc, ok := h.adminService.(service.AdminFrozenHoldService)
+	if !ok || svc == nil {
+		response.ErrorFrom(c, service.ErrFrozenHoldUnsupported)
+		return
+	}
+	report, err := svc.GetUserFrozenHolds(c.Request.Context(), userID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, report)
+}
+
+// ReleaseFrozenHold safely transitions a stuck frozen hold (or reconciled orphan residual) and updates wallet balance.
+// POST /api/v1/admin/users/:id/frozen-holds/release
+func (h *UserHandler) ReleaseFrozenHold(c *gin.Context) {
+	if adminaccess.RestrictedFromContext(c.Request.Context()) != nil {
+		response.Forbidden(c, "Restricted admin keys cannot release user frozen holds")
+		return
+	}
+	userID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil {
+		response.BadRequest(c, "Invalid user ID")
+		return
+	}
+	var req ReleaseFrozenHoldRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+	svc, ok := h.adminService.(service.AdminFrozenHoldService)
+	if !ok || svc == nil {
+		response.ErrorFrom(c, service.ErrFrozenHoldUnsupported)
+		return
+	}
+	idempotencyPayload := struct {
+		UserID int64                    `json:"user_id"`
+		Body   ReleaseFrozenHoldRequest `json:"body"`
+	}{
+		UserID: userID,
+		Body:   req,
+	}
+	executeAdminIdempotentJSONWithResponse(c, "admin.users.frozen_holds.release", idempotencyPayload, service.DefaultWriteIdempotencyTTL(), func(ctx context.Context) (any, error) {
+		res, execErr := svc.ReleaseUserFrozenHold(ctx, userID, service.ReleaseFrozenHoldInput{
+			Source:   req.Source,
+			RecordID: req.RecordID,
+			Action:   req.Action,
+			Reason:   req.Reason,
+		})
+		if execErr != nil {
+			return nil, execErr
+		}
+		slog.Info("admin.user.frozen_hold.resolved",
+			"actor_admin_id", getAdminIDFromContext(c),
+			"target_user_id", userID,
+			"source", res.Source,
+			"record_id", res.RecordID,
+			"action", res.Action,
+			"amount", res.Amount,
+		)
+		return res, nil
+	}, nil)
+}

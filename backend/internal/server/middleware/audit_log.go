@@ -152,6 +152,7 @@ var auditActionOverrides = map[string]string{
 	"POST /api/v1/admin/prompt-audit/events/batch-delete":     "admin.prompt_audit.events.batch_delete",
 	"POST /api/v1/admin/prompt-audit/events/delete-preview":   "admin.prompt_audit.events.delete_preview",
 	"POST /api/v1/admin/prompt-audit/events/delete-by-filter": "admin.prompt_audit.events.filter_delete",
+	"POST /api/v1/admin/users/:id/frozen-holds/release":       "admin.users.frozen_holds.release",
 	workBuddyVideoReviewAuditRoute:                            "admin.ops.workbuddy_video_review.resolve",
 }
 
