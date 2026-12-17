@@ -622,6 +622,9 @@ func (r *apiKeyRepository) ListByUserID(ctx context.Context, userID int64, param
 	if err := r.attachBundleKeyScopes(ctx, outKeys); err != nil {
 		return nil, nil, err
 	}
+	if err := r.attachTeamWalletBindings(ctx, outKeys); err != nil {
+		return nil, nil, err
+	}
 
 	return outKeys, paginationResultFromTotal(int64(total), params), nil
 }
@@ -640,6 +643,9 @@ func (r *apiKeyRepository) ListAllByUserID(ctx context.Context, userID int64, fi
 		outKeys = append(outKeys, *apiKeyEntityToService(keys[i]))
 	}
 	if err := r.attachLastUsedIPs(ctx, outKeys); err != nil {
+		return nil, err
+	}
+	if err := r.attachTeamWalletBindings(ctx, outKeys); err != nil {
 		return nil, err
 	}
 	return outKeys, nil

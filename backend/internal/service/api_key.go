@@ -45,6 +45,9 @@ type APIKey struct {
 	UpdatedAt           time.Time
 	User                *User
 	Group               *Group
+	TeamID              *int64
+	TeamName            string
+	WalletScope         string
 	Team                *APIKeyTeamSnapshot      `json:"-"`
 	TeamAttribution     *ResolvedTeamAttribution `json:"-"`
 	IsBundleCredential  bool                     `json:"-"`

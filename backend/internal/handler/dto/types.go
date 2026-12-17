@@ -94,6 +94,10 @@ type APIKey struct {
 	Reset1dAt     *time.Time `json:"reset_1d_at,omitempty"`
 	Reset7dAt     *time.Time `json:"reset_7d_at,omitempty"`
 
+	TeamID      *int64 `json:"team_id,omitempty"`
+	TeamName    string `json:"team_name,omitempty"`
+	WalletScope string `json:"wallet_scope,omitempty"`
+
 	User  *User  `json:"user,omitempty"`
 	Group *Group `json:"group,omitempty"`
 }
@@ -706,6 +710,10 @@ type UsageLog struct {
 
 	// BillingMode 计费模式：token/image
 	BillingMode *string `json:"billing_mode,omitempty"`
+
+	TeamID      *int64 `json:"team_id,omitempty"`
+	TeamName    string `json:"team_name,omitempty"`
+	WalletScope string `json:"wallet_scope,omitempty"`
 
 	CreatedAt time.Time `json:"created_at"`
 

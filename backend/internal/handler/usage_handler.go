@@ -190,6 +190,15 @@ func (h *UsageHandler) parseUserUsageFilters(c *gin.Context, requireRange bool) 
 		return nil, false
 	}
 
+	walletScope := strings.ToLower(strings.TrimSpace(c.Query("wallet_scope")))
+	if walletScope == "all" {
+		walletScope = ""
+	}
+	if walletScope != "" && walletScope != "personal" && walletScope != "team" {
+		response.BadRequest(c, "Invalid wallet_scope")
+		return nil, false
+	}
+
 	userTZ := c.Query("timezone")
 	now := timezone.NowInUserLocation(userTZ)
 	var startTime, endTime time.Time
@@ -252,6 +261,7 @@ func (h *UsageHandler) parseUserUsageFilters(c *gin.Context, requireRange bool) 
 			NativeCompactionV2: nativeCompactionV2,
 			BillingType:        billingType,
 			BillingMode:        billingMode,
+			WalletScope:        walletScope,
 			StartTime:          startPtr,
 			EndTime:            endPtr,
 		},

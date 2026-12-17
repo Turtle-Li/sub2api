@@ -126,6 +126,9 @@ func APIKeyFromService(k *service.APIKey) *APIKey {
 		Window5hStart:       k.Window5hStart,
 		Window1dStart:       k.Window1dStart,
 		Window7dStart:       k.Window7dStart,
+		TeamID:              k.TeamID,
+		TeamName:            k.TeamName,
+		WalletScope:         normalizeWalletScope(k.WalletScope, k.TeamID),
 		User:                UserFromServiceShallow(k.User),
 		Group:               GroupFromServiceShallow(k.Group),
 	}
@@ -794,6 +797,9 @@ func usageLogFromServiceUser(l *service.UsageLog) UsageLog {
 		SessionID:                 l.SessionID,
 		CacheTTLOverridden:        l.CacheTTLOverridden,
 		BillingMode:               l.BillingMode,
+		TeamID:                    l.TeamID,
+		TeamName:                  l.TeamName,
+		WalletScope:               normalizeWalletScope(l.WalletScope, l.TeamID),
 		CreatedAt:                 l.CreatedAt,
 		User:                      UserFromServiceShallow(l.User),
 		APIKey:                    APIKeyFromService(l.APIKey),
@@ -1050,5 +1056,19 @@ func PromoCodeUsageFromService(u *service.PromoCodeUsage) *PromoCodeUsage {
 		BonusAmount: u.BonusAmount,
 		UsedAt:      u.UsedAt,
 		User:        UserFromServiceShallow(u.User),
+	}
+}
+
+func normalizeWalletScope(scope string, teamID *int64) string {
+	switch strings.ToLower(strings.TrimSpace(scope)) {
+	case "team":
+		return "team"
+	case "personal":
+		return "personal"
+	default:
+		if teamID != nil && *teamID > 0 {
+			return "team"
+		}
+		return "personal"
 	}
 }

@@ -68,6 +68,9 @@
           </p>
           <p class="mt-1.5 text-xs text-gray-500 dark:text-zinc-400">
             {{ keysSummary.active }} {{ t('common.active') }} · {{ keysSummary.inactive }} {{ t('common.disabled') }}
+            <span v-if="keysSummary.teamCount > 0" class="ml-1 text-violet-600 dark:text-violet-300">
+              · {{ isEn ? `Team ${keysSummary.teamCount}` : `团队 ${keysSummary.teamCount}` }}
+            </span>
           </p>
         </div>
 
@@ -130,6 +133,27 @@
                 :options="statusFilterOptions"
                 @update:model-value="onStatusFilterChange"
               />
+              <div
+                class="inline-flex items-center rounded-full border border-gray-200 bg-white p-0.5 text-xs dark:border-white/10 dark:bg-white/[0.04]"
+                role="group"
+                :aria-label="isEn ? 'Wallet scope filter' : '钱包归属筛选'"
+              >
+                <button
+                  v-for="opt in walletScopeFilterOptions"
+                  :key="opt.value"
+                  type="button"
+                  :data-testid="`keys-wallet-filter-${opt.value}`"
+                  class="rounded-full px-2.5 py-1 font-medium transition-colors"
+                  :class="
+                    filterWalletScope === opt.value
+                      ? 'bg-gray-900 text-white dark:bg-white dark:text-zinc-950'
+                      : 'text-gray-500 hover:text-gray-900 dark:text-zinc-400 dark:hover:text-white'
+                  "
+                  @click="filterWalletScope = opt.value"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
             </div>
 
             <div class="flex items-center gap-2">
@@ -201,7 +225,7 @@
       <template #table>
         <DataTable
           :columns="columns"
-          :data="apiKeys"
+          :data="displayedApiKeys"
           :loading="loading"
           selectable
           row-key="id"
@@ -245,23 +269,33 @@
 
           <template #cell-name="{ value, row }">
             <div
-              class="flex items-center gap-1.5"
+              class="grid w-full min-w-[240px] max-w-[290px] grid-cols-[minmax(0,1fr)_102px] items-center gap-2.5"
               :class="highlightedKeyId === row.id ? 'rounded-md bg-violet-500/15 px-2 py-0.5 ring-1 ring-violet-400/40' : ''"
             >
-              <span class="font-medium text-gray-900 dark:text-white">{{ value }}</span>
-              <span
-                v-if="highlightedKeyId === row.id"
-                class="rounded bg-violet-500 px-1.5 py-0.5 text-[10px] font-semibold text-white"
-              >
-                Playground
-              </span>
-              <Icon
-                v-if="row.ip_whitelist?.length > 0 || row.ip_blacklist?.length > 0"
-                name="shield"
-                size="sm"
-                class="text-blue-500"
-                :title="t('keys.ipRestrictionEnabled')"
-              />
+              <div class="flex min-w-0 items-center gap-1.5">
+                <span class="truncate font-medium text-gray-900 dark:text-white" :title="value">{{ value }}</span>
+                <span
+                  v-if="highlightedKeyId === row.id"
+                  class="shrink-0 rounded bg-violet-500 px-1.5 py-0.5 text-[10px] font-semibold text-white"
+                >
+                  Playground
+                </span>
+                <Icon
+                  v-if="row.ip_whitelist?.length > 0 || row.ip_blacklist?.length > 0"
+                  name="shield"
+                  size="sm"
+                  class="shrink-0 text-blue-500"
+                  :title="t('keys.ipRestrictionEnabled')"
+                />
+              </div>
+              <div class="min-w-0">
+                <WalletScopeBadge
+                  :scope="row.wallet_scope"
+                  :team-id="row.team_id"
+                  :team-name="row.team_name"
+                  size="xs"
+                />
+              </div>
             </div>
           </template>
 
@@ -1356,7 +1390,8 @@
 	import { useClipboard } from '@/composables/useClipboard'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const isEn = computed(() => String(locale?.value || '').toLowerCase().startsWith('en'))
 const currentRoute = inject(routeLocationKey, null)
 const highlightedKeyId = computed<number | null>(() => {
   const raw = Number(currentRoute?.query?.highlight)
@@ -1378,6 +1413,7 @@ import BulkEditKeysModal from '@/components/keys/BulkEditKeysModal.vue'
 	import EndpointPopover from '@/components/keys/EndpointPopover.vue'
 	import GroupBadge from '@/components/common/GroupBadge.vue'
 	import GroupOptionItem from '@/components/common/GroupOptionItem.vue'
+	import WalletScopeBadge from '@/components/common/WalletScopeBadge.vue'
 	import type { ApiKey, Group, PublicSettings, SubscriptionType, GroupPlatform, UpdateApiKeyRequest } from '@/types'
 import type { Column } from '@/components/common/types'
 import type { BatchApiKeyUsageStats } from '@/api/usage'
@@ -1564,6 +1600,22 @@ const sortState = ref({
 const filterSearch = ref('')
 const filterStatus = ref('')
 const filterGroupId = ref<string | number>('')
+const filterWalletScope = ref<'all' | 'personal' | 'team'>('all')
+
+const walletScopeFilterOptions = computed(() => [
+  { value: 'all' as const, label: isEn.value ? 'All Wallets' : '全部钱包' },
+  { value: 'personal' as const, label: isEn.value ? 'Personal' : '个人钱包' },
+  { value: 'team' as const, label: isEn.value ? 'Team' : '团队钱包' },
+])
+
+const displayedApiKeys = computed(() => {
+  const list = apiKeys.value || []
+  if (filterWalletScope.value === 'all') return list
+  return list.filter((k) => {
+    const isTeam = k.wallet_scope === 'team' || (k.team_id != null && k.team_id > 0)
+    return filterWalletScope.value === 'team' ? isTeam : !isTeam
+  })
+})
 
 const showCreateModal = ref(false)
 const showEditModal = ref(false)
@@ -1626,6 +1678,7 @@ const keysSummary = computed(() => {
   const groupNames = [...new Set(list.map((k) => k.group?.name).filter((n): n is string => Boolean(n)))]
   const quotaProtectedCount = list.filter((k) => Number(k.quota || 0) > 0).length
   const ipProtectedCount = list.filter((k) => (k.ip_whitelist?.length || 0) > 0 || (k.ip_blacklist?.length || 0) > 0).length
+  const teamCount = list.filter((k) => k.wallet_scope === 'team' || (k.team_id != null && k.team_id > 0)).length
   return {
     total,
     active,
@@ -1636,6 +1689,7 @@ const keysSummary = computed(() => {
     groupPreview: groupNames.slice(0, 3).join(' · '),
     quotaProtectedCount,
     ipProtectedCount,
+    teamCount,
   }
 })
 const publicSettings = ref<PublicSettings | null>(null)

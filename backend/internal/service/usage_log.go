@@ -222,6 +222,10 @@ type UsageLog struct {
 
 	CreatedAt time.Time
 
+	TeamID      *int64
+	TeamName    string
+	WalletScope string
+
 	User         *User
 	APIKey       *APIKey
 	Account      *Account

@@ -786,10 +786,15 @@ export interface CompositeRouteDecision {
   reason?: string
 }
 
+export type WalletScope = 'personal' | 'team'
+
 export interface ApiKey {
   allowed_capabilities?: string[]
   id: number
   user_id: number
+  team_id?: number | null
+  team_name?: string | null
+  wallet_scope?: WalletScope
   key: string
   name: string
   group_id: number | null
@@ -1361,6 +1366,7 @@ export interface Account {
   cpr_quota_sync?: boolean
   // Extra fields including Codex usage, OpenAI compact capability, and model-level rate limits.
   extra?: (CodexUsageSnapshot & OpenAICompactState & {
+    scheduling_weight?: number
     model_rate_limits?: Record<string, { rate_limited_at: string; rate_limit_reset_at: string }>
     antigravity_credits_overages?: Record<string, { activated_at: string; active_until: string }>
     upstream_billing_probe_enabled?: boolean
@@ -1718,6 +1724,7 @@ export interface UpdateAccountRequest {
   type?: AccountType
   credentials?: Record<string, unknown>
   extra?: Record<string, unknown>
+  replace_extra?: boolean
   proxy_id?: number | null
   concurrency?: number
   load_factor?: number | null
@@ -1919,6 +1926,9 @@ export interface UsageLog {
   currency?: 'USD' | 'CNY'
   id: number
   user_id: number
+  team_id?: number | null
+  team_name?: string | null
+  wallet_scope?: WalletScope
   api_key_id: number
   account_id: number | null
   request_id: string
@@ -2407,6 +2417,7 @@ export interface UsageQueryParams {
   native_compaction_v2?: boolean | null
   billing_type?: number | null
   billing_mode?: string | null
+  wallet_scope?: WalletScope | null
   start_date?: string
   end_date?: string
   timezone?: string

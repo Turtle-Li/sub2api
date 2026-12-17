@@ -285,6 +285,7 @@ type UsageLogFilters struct {
 	NativeCompactionV2    *bool
 	BillingType           *int8
 	BillingMode           string
+	WalletScope           string
 	UpstreamModelMismatch *bool
 	StartTime             *time.Time
 	EndTime               *time.Time

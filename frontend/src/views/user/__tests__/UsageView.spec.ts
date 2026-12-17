@@ -162,6 +162,7 @@ function mountUsageView() {
         UsageStatsCards: { name: 'UsageStatsCards', props: ['stats'], template: '<div />' },
         UsageTable: { ...chartStub, props: ['columns'] },
         UserErrorRequestsTable: { name: 'UserErrorRequestsTable', props: ['rows', 'total', 'loading'], template: '<div />' },
+        MediaActivityPanel: { name: 'MediaActivityPanel', props: ['mode'], template: '<div data-testid="media-panel-stub" />' },
         ModelDistributionChart: chartStub,
         GroupDistributionChart: chartStub,
         EndpointDistributionChart: chartStub,
@@ -706,6 +707,46 @@ describe('UsageView subscription feature flag', () => {
 
     expect(billingTypeSelect(wrapper)).toBeUndefined()
     expect(wrapper.text()).not.toContain('Billing type')
+    wrapper.unmount()
+  })
+
+  it('hides regular API KPI/header controls when switching to CLI & Media tab', async () => {
+    const wrapper = mountUsageView()
+    await flushPromises()
+
+    expect(wrapper.findComponent({ name: 'UsageStatsCards' }).exists()).toBe(true)
+    expect(wrapper.findComponent(DateRangePicker).exists()).toBe(true)
+
+    await wrapper.get('[data-testid="user-usage-tab-media"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="media-panel-stub"]').exists()).toBe(true)
+    expect(wrapper.findComponent({ name: 'UsageStatsCards' }).exists()).toBe(false)
+    expect(wrapper.findComponent(DateRangePicker).exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('propagates wallet_scope filter across logs, stats, model breakdown and trend charts', async () => {
+    const wrapper = mountUsageView()
+    await flushPromises()
+    query.mockClear()
+    getStats.mockClear()
+    getDashboardModels.mockClear()
+    getDashboardSnapshotV2.mockClear()
+
+    await wrapper.get('[data-testid="usage-wallet-scope-team"]').trigger('click')
+    await flushPromises()
+
+    expect(query).toHaveBeenCalledWith(expect.objectContaining({ wallet_scope: 'team' }), expect.anything())
+    expect(getStats).toHaveBeenCalledWith(expect.objectContaining({ wallet_scope: 'team' }))
+    expect(getDashboardModels).toHaveBeenCalledWith(expect.objectContaining({ wallet_scope: 'team' }))
+    expect(getDashboardSnapshotV2).toHaveBeenCalledWith(expect.objectContaining({ wallet_scope: 'team' }))
+
+    query.mockClear()
+    await wrapper.get('[data-testid="usage-wallet-scope-all"]').trigger('click')
+    await flushPromises()
+
+    expect(query.mock.calls[0][0]).not.toHaveProperty('wallet_scope')
     wrapper.unmount()
   })
 })
