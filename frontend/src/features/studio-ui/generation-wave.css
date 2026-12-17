@@ -1,0 +1,101 @@
+/* Shared Gemini-inspired 3D halftone dot-wave generation backdrop (React + Vue) */
+.studio-gen-wave {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+  border-radius: inherit;
+  background: #f8fafc;
+  contain: strict;
+}
+
+.studio-gen-wave[data-surface="dark"],
+.dark .studio-gen-wave[data-surface="auto"] {
+  background: #17181c;
+}
+
+.studio-gen-wave-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* Soft inner edge feathering matching Gemini's velvety vignette */
+.studio-gen-wave-vignette {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow:
+    inset 0 0 22px 9px rgba(248, 250, 252, 0.88),
+    inset 0 0 6px 2px rgba(248, 250, 252, 0.92);
+}
+
+.studio-gen-wave[data-surface="dark"] .studio-gen-wave-vignette,
+.dark .studio-gen-wave[data-surface="auto"] .studio-gen-wave-vignette {
+  box-shadow:
+    inset 0 0 24px 10px rgba(10, 11, 14, 0.9),
+    inset 0 0 8px 3px rgba(10, 11, 14, 0.95);
+}
+
+.studio-gen-wave[data-density="stage"] .studio-gen-wave-vignette {
+  box-shadow:
+    inset 0 0 32px 14px rgba(248, 250, 252, 0.9),
+    inset 0 0 10px 4px rgba(248, 250, 252, 0.94);
+}
+
+.studio-gen-wave[data-density="stage"][data-surface="dark"] .studio-gen-wave-vignette,
+.dark .studio-gen-wave[data-density="stage"][data-surface="auto"] .studio-gen-wave-vignette {
+  box-shadow:
+    inset 0 0 34px 15px rgba(8, 9, 12, 0.94),
+    inset 0 0 10px 4px rgba(8, 9, 12, 0.98);
+}
+
+/* Optional soft radial scrim to keep overlaid generation labels effortless to read */
+.studio-gen-wave-scrim {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(
+    ellipse 64% 48% at 50% 50%,
+    rgba(248, 250, 252, 0.72) 0%,
+    rgba(248, 250, 252, 0.25) 55%,
+    rgba(248, 250, 252, 0) 100%
+  );
+}
+
+.studio-gen-wave[data-surface="dark"] .studio-gen-wave-scrim,
+.dark .studio-gen-wave[data-surface="auto"] .studio-gen-wave-scrim {
+  background: radial-gradient(
+    ellipse 64% 48% at 50% 50%,
+    rgba(12, 14, 19, 0.56) 0%,
+    rgba(12, 14, 19, 0.18) 55%,
+    rgba(12, 14, 19, 0) 100%
+  );
+}
+
+/* Smooth reveal animation when freshly generated image / poster appears */
+@keyframes studio-media-reveal-in {
+  from {
+    opacity: 0;
+    transform: scale(1.028);
+    filter: blur(8px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+    filter: blur(0);
+  }
+}
+
+.studio-media-reveal {
+  animation: studio-media-reveal-in 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .studio-media-reveal {
+    animation: none;
+  }
+}

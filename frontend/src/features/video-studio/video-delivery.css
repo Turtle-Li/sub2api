@@ -506,6 +506,32 @@ dialog.vs-player.vs-delivery-dialog[data-layout="record"] .vs-stage-canvas {
   color: #fcd34d;
 }
 
+.vs-cinema-state.is-wave-stage {
+  position: relative;
+  min-height: 256px;
+  padding: 28px 24px;
+  border: 1px solid #ffffff1c;
+  border-radius: 16px;
+  background: #14161b;
+  overflow: hidden;
+  box-shadow: 0 14px 40px #00000066;
+}
+
+.vs-cinema-state.is-wave-stage > :not(.studio-gen-wave) {
+  position: relative;
+  z-index: 2;
+}
+
+.vs-cinema-state.is-wave-stage strong {
+  color: #f8fafc;
+  text-shadow: 0 1px 12px rgba(0, 0, 0, 0.85);
+}
+
+.vs-cinema-state.is-wave-stage p {
+  color: #cbd5e1;
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.9);
+}
+
 .vs-cinema-state-actions {
   display: flex;
   flex-wrap: wrap;

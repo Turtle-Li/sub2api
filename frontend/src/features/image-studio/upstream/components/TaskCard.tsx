@@ -5,6 +5,7 @@ import { isImageOutputGone, taskDisplay, type StudioTask } from '../../api'
 import type { ThumbnailLoader, ThumbnailPriority } from '../../thumbnailLoader'
 import { useThumbnailPriority } from '../hooks/useNearViewport'
 import { modelBadge } from '../../ModelPicker'
+import GenerationWave from '../../../studio-ui/GenerationWave'
 import ViewportTooltip from './ViewportTooltip'
 function TaskActionButton({
   tooltip,
@@ -118,8 +119,12 @@ export default function TaskCard({ record, previews, measureMissingPreview = fal
  const isExpired = display.status === 'output_deleted'
  const isInterrupted = display.status === 'cancelled'
  const status = isExpired ? 'expired' : isInterrupted ? 'cancelled' : display.status === 'failed' ? 'error' : display.canOpenArchive ? 'archived' : ['succeeded', 'success', 'completed'].includes(display.status) ? 'done' : 'running'
+ const isQueued = status === 'running' && ['pending', 'queued'].includes(display.status)
+ const sawRunningRef = useRef(status === 'running')
+ if (status === 'running') sawRunningRef.current = true
  const badge = modelBadge(record.job.provider, record.job.model)
  const hasPreviewImage = display.canViewOutput && Boolean(thumbSrc)
+ const shouldRevealImage = hasPreviewImage && sawRunningRef.current
  const outputImages = Array.from({ length: record.item.image_count }, (_, i) => `${record.id}/${i}`)
  return <div className="relative rounded-xl">
    <div ref={cardRef} data-status={status} className="studio-source-card relative bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-white/[0.08] overflow-hidden cursor-pointer hover:shadow-lg" role="button" tabIndex={0} aria-label="查看任务详情" onClick={onOpen} onKeyDown={event => { if (event.target !== event.currentTarget) return; if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onOpen() } }}>
@@ -131,28 +136,17 @@ export default function TaskCard({ record, previews, measureMissingPreview = fal
           className="studio-card-preview w-40 min-w-[10rem] h-full bg-gray-100 dark:bg-black/20 relative flex items-center justify-center overflow-hidden flex-shrink-0"
         >
           {status === 'running' && (
-            <div className="flex flex-col items-center gap-2">
-              <svg
-                className="w-8 h-8 text-blue-400 animate-spin"
-                fill="none"
-                viewBox="0 0 24 24"
-              >
-                <circle
-                  className="opacity-25"
-                  cx="12"
-                  cy="12"
-                  r="10"
-                  stroke="currentColor"
-                  strokeWidth="4"
-                />
-                <path
-                  className="opacity-75"
-                  fill="currentColor"
-                  d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"
-                />
-              </svg>
-              <span className="text-xs text-gray-400 dark:text-gray-500">生成中...</span>
-            </div>
+            <>
+              <GenerationWave
+                mode={isQueued ? 'queued' : 'running'}
+                density="normal"
+                seed={record.id}
+              />
+              <div className="studio-card-generating-copy" role="status" aria-live="polite">
+                <strong>{isQueued ? '任务排队中…' : '正在绘制画面…'}</strong>
+                <span>{badge.label}</span>
+              </div>
+            </>
           )}
           {(status === 'error' || isInterrupted || isExpired) && (
             <div className="flex flex-col items-center gap-1 px-2">
@@ -180,7 +174,7 @@ export default function TaskCard({ record, previews, measureMissingPreview = fal
                 src={thumbSrc}
                 data-image-id={outputImages[0]}
                 data-output-image-ids={outputImages.join(',')}
-                className="saveable-image w-full h-auto block object-cover"
+                className={`saveable-image w-full h-auto block object-cover${shouldRevealImage ? ' studio-media-reveal' : ''}`}
                 decoding="sync"
                 alt={record.item.prompt_preview || "生成图片"}
                 onError={onDecodeError}

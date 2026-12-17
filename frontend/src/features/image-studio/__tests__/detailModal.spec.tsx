@@ -289,4 +289,25 @@ describe('DetailModal', () => {
     })
     expect(close).toHaveBeenCalledOnce()
   })
+
+  it('renders the 3D dot-wave generating stage for in-flight image jobs without triggering image fetches', async () => {
+    const api = makeAPI()
+    const running = makeTask({
+      job: { status: 'running', actual_cost: undefined },
+      item: { status: 'running', image_count: 0 },
+    })
+    const { host, root } = mount()
+    await act(async () => {
+      root.render(<DetailModal task={running} api={api} close={vi.fn()} edit={vi.fn()} cancel={vi.fn()} />)
+    })
+
+    const dialog = host.querySelector<HTMLDialogElement>('dialog[aria-label="任务详情"]')!
+    expect(dialog.dataset.layout).toBe('record')
+    const wave = dialog.querySelector<HTMLElement>('.studio-detail-generating-stage [data-generation-wave]')
+    expect(wave).not.toBeNull()
+    expect(wave?.dataset.mode).toBe('running')
+    expect(wave?.dataset.density).toBe('stage')
+    expect(dialog.textContent).toContain('正在绘制画面…')
+    expect(api.image).not.toHaveBeenCalled()
+  })
 })

@@ -662,4 +662,50 @@ describe('VideoDelivery 与画廊真实视频时长', () => {
     wrapper.unmount()
     cache.dispose()
   })
+
+  it('为进行中与排队中的视频卡片和详情舞台渲染 3D 点阵波浪占位，同时保持诚实文案且不自动请求成片', async () => {
+    const runningJob = makeJob({
+      id: '10000000-0000-4000-8000-000000000081',
+      status: 'running',
+      has_poster: false,
+    })
+    const queuedJob = makeJob({
+      id: '10000000-0000-4000-8000-000000000082',
+      status: 'queued',
+      has_poster: false,
+    })
+    video.list.mockResolvedValue({ items: [runningJob, queuedJob] })
+
+    const wrapper = mount(VideoGallery, {
+      props: { outstanding: [], example: '示例', mobile: false },
+      attachTo: document.body,
+    })
+    await flushPromises()
+
+    const cards = wrapper.findAll('.vs-card')
+    expect(cards).toHaveLength(2)
+
+    const runningCardWave = cards[0].find('.vs-poster [data-generation-wave]')
+    expect(runningCardWave.exists()).toBe(true)
+    expect(runningCardWave.attributes('data-mode')).toBe('running')
+    expect(runningCardWave.attributes('data-surface')).toBe('auto')
+    expect(cards[0].text()).toContain('正在生成视频')
+    expect(cards[0].text()).toContain('真实封面将在成片后提供')
+
+    const queuedCardWave = cards[1].find('.vs-poster [data-generation-wave]')
+    expect(queuedCardWave.exists()).toBe(true)
+    expect(queuedCardWave.attributes('data-mode')).toBe('queued')
+
+    // Open details modal on the running job -> cinema stage wave uses dark surface
+    await cards[0].get('.vs-details-button').trigger('click')
+    await flushPromises()
+    const stageWave = wrapper.find('.vs-delivery-dialog .vs-cinema-state.is-wave-stage [data-generation-wave]')
+    expect(stageWave.exists()).toBe(true)
+    expect(stageWave.attributes('data-mode')).toBe('running')
+    expect(stageWave.attributes('data-surface')).toBe('dark')
+    expect(stageWave.attributes('data-density')).toBe('stage')
+    expect(video.content).not.toHaveBeenCalled()
+
+    wrapper.unmount()
+  })
 })

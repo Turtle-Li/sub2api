@@ -97,13 +97,13 @@ it('applies the cancellation response immediately, retaining item pending but st
  const host = document.createElement('div'); document.body.append(host)
  const root = createRoot(host); unmount = () => { act(() => root.unmount()); host.remove(); vi.useRealTimers() }
  await act(async () => root.render(<Studio userId={1} />))
- expect(host.querySelector('.animate-spin')).not.toBeNull()
+ expect(host.querySelector('.studio-source-card [data-generation-wave]')).not.toBeNull()
  await act(async () => (host.querySelector('.studio-source-card') as HTMLElement).click())
  const cancelButton = Array.from(host.querySelectorAll('button')).find(button => button.textContent === '取消此批次')!
  await act(async () => cancelButton.click())
  expect(cancel).toHaveBeenCalledOnce()
  expect(host.textContent).toContain('已取消')
- expect(host.querySelector('.animate-spin')).toBeNull()
+ expect(host.querySelector('.studio-source-card [data-generation-wave]')).toBeNull()
  expect(pending.item.status).toBe('pending')
  await act(async () => { await vi.advanceTimersByTimeAsync(12000) })
  expect(refreshPending).not.toHaveBeenCalled()

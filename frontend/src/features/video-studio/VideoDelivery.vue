@@ -46,7 +46,8 @@
           </template>
 
         <!-- Loading in progress with explicit cancel -->
-        <div v-else-if="loading" class="vs-cinema-state" role="status" aria-live="polite">
+        <div v-else-if="loading" class="vs-cinema-state is-wave-stage" role="status" aria-live="polite">
+          <GenerationWave mode="loading" surface="dark" density="stage" :seed="job.id" />
           <Icon :name="action === 'download' ? 'download' : 'play'" size="lg" aria-hidden="true" />
           <strong>正在读取成片…</strong>
           <p>正在按当前登录授权获取视频文件，可随时取消。</p>
@@ -58,8 +59,15 @@
         <!-- Details preview (poster or honest film-slate placeholder, never auto-loads video) -->
         <template v-else-if="action === 'details'">
           <img v-if="posterUrl" class="vs-details-poster" :src="posterUrl" alt="已生成视频的真实封面帧" @load="onPosterLoad" @error="posterFailed">
-          <div v-else class="vs-cinema-state vs-details-empty" :class="emptyToneClass">
-            <Icon :name="emptyIcon" size="lg" aria-hidden="true" />
+          <div v-else class="vs-cinema-state vs-details-empty" :class="[emptyToneClass, { 'is-wave-stage': isGeneratingJob }]">
+            <GenerationWave
+              v-if="isGeneratingJob"
+              :mode="job.status === 'queued' ? 'queued' : 'running'"
+              surface="dark"
+              density="stage"
+              :seed="job.id"
+            />
+            <Icon v-if="!isGeneratingJob" :name="emptyIcon" size="lg" aria-hidden="true" />
             <strong>{{ emptyTitle }}</strong>
             <p>{{ emptySubtitle }}</p>
             <div v-if="job.status === 'completed'" class="vs-cinema-state-actions">
@@ -292,6 +300,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import Icon from '@/components/icons/Icon.vue'
+import GenerationWave from '@/features/studio-ui/GenerationWave.vue'
 import { formatStorageBytes } from '@/api/mediaCloud'
 import { videoModelDisplayName, videoStudio, VIDEO_CONTENT_MAX_BYTES, type VideoJob, type VideoReferenceKind } from '@/features/video-studio/api'
 import { createWorkspaceDurationStore, durationSecondsToMs, formatVideoDuration, measuredDurationMs, type WorkspaceDurationStore } from './mediaDuration'
@@ -534,6 +543,7 @@ const chargeDescription = computed(() => {
 })
 
 const navigableJobs = computed(() => props.jobs)
+const isGeneratingJob = computed(() => Boolean(job.value && ['submitting', 'queued', 'running'].includes(job.value.status)))
 const currentIndex = computed(() => job.value ? navigableJobs.value.findIndex(item => item.id === job.value!.id) : -1)
 const hasPrev = computed(() => currentIndex.value > 0)
 const hasNext = computed(() => currentIndex.value >= 0 && currentIndex.value < navigableJobs.value.length - 1)

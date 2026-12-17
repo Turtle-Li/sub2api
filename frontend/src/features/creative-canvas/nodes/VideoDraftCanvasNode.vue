@@ -37,7 +37,7 @@
         :aria-label="`在画布内查看「${node.title || '视频草稿'}」v${activeTake?.takeNumber ?? 1} 成片详情`"
         @click.stop="emit('previewJob', activeJob, $event.currentTarget as HTMLElement, node.id)"
       >
-        <VideoPoster :job="activeJob" :cache="posterCache" :revision="posterRevision" />
+        <VideoPoster :job="activeJob" :cache="posterCache" :revision="posterRevision" density="compact" />
         <span class="cc-thumb-play-badge" aria-hidden="true">
           <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><path d="M5.5 3.8 12 8l-6.5 4.2V3.8Z" /></svg>
         </span>
@@ -55,7 +55,7 @@
         @click.stop="emit('inspectDraft', node.id, $event.currentTarget as HTMLElement)"
       >
         <template v-if="activeJob && !activeTake?.unavailable">
-          <VideoPoster :job="activeJob" :cache="posterCache" :revision="posterRevision" />
+          <VideoPoster :job="activeJob" :cache="posterCache" :revision="posterRevision" density="compact" />
           <div class="cc-thumb-overlay">
             <span v-if="durationLabel" class="cc-media-chip">{{ durationLabel }}</span>
             <span v-if="activeJob.size" class="cc-media-chip">{{ activeJob.size }}</span>

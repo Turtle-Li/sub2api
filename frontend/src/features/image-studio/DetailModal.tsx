@@ -7,6 +7,7 @@ import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, DownloadIcon, EditIcon, E
 import { useCloseOnEscape } from './upstream/hooks/useCloseOnEscape'
 import { usePreventBackgroundScroll } from './upstream/hooks/usePreventBackgroundScroll'
 import { dismissAllTooltips } from './upstream/lib/tooltipDismiss'
+import GenerationWave from '../studio-ui/GenerationWave'
 import './detailDialog.css'
 
 type API = ReturnType<typeof workspaceAPI>
@@ -58,11 +59,15 @@ function ImageAsset({ task, api, image, index, measure, onReadable, onFailed }: 
     return () => { active = false; if (url) URL.revokeObjectURL(url) }
   }, [task.id, api, image, index, onReadable, onFailed])
   if (!src) {
-    return <span role={error ? 'alert' : 'status'} className={error ? 'studio-detail-image-error' : 'studio-detail-loading'}>
-      {error || '正在加载原图…'}
-    </span>
+    if (error) {
+      return <span role="alert" className="studio-detail-image-error">{error}</span>
+    }
+    return <>
+      <GenerationWave mode="loading" density="stage" seed={`${task.id}/${index}`} />
+      <span role="status" className="studio-detail-loading">正在加载原图…</span>
+    </>
   }
-  return <img src={src} alt={task.item.prompt_preview || '生成图片'} onLoad={({ currentTarget }) => {
+  return <img src={src} className="studio-media-reveal" alt={task.item.prompt_preview || '生成图片'} onLoad={({ currentTarget }) => {
     const { naturalWidth: width, naturalHeight: height } = currentTarget
     if (width > 0 && height > 0) measure({ width, height })
   }} onError={() => { onReadable?.(null); onFailed?.(index); setSrc(''); setError('无法显示这张图片。') }} />
@@ -260,6 +265,19 @@ export function DetailModal({ task, api, close, edit, cancel, onVideo, onCanvas 
           <ImageAsset key={index} task={task} api={api} image={archive?.images[index]} index={index} measure={next => setSizes(sizes => ({ ...sizes, [index]: next }))} onReadable={setReadableIndex} onFailed={setFailedIndex} />
           <span className="studio-detail-expand" aria-hidden="true"><ExpandIcon /></span>
         </button>
+      </figure>}
+      {!display.canViewOutput && tone === 'running' && <figure className="studio-detail-media studio-detail-generating-stage">
+        <div className="studio-detail-generating-canvas">
+          <GenerationWave
+            mode={['pending', 'queued'].includes(display.status) ? 'queued' : 'running'}
+            density="stage"
+            seed={task.id}
+          />
+          <div className="studio-detail-generating-copy" role="status" aria-live="polite">
+            <strong>{['pending', 'queued'].includes(display.status) ? '任务排队中…' : '正在绘制画面…'}</strong>
+            <span>{task.job.model}</span>
+          </div>
+        </div>
       </figure>}
       <section className="studio-detail-info" aria-label="生成信息">
         {showCallout && <div className="studio-detail-callout" data-tone={calloutTone} role={calloutTone === 'danger' ? 'status' : undefined}>

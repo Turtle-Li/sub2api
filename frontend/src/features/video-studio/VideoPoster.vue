@@ -1,8 +1,9 @@
 <template>
-  <div ref="root" class="vs-poster" :class="{ 'has-frame': url }">
-    <img v-if="url && failure !== 'decode'" :src="url" alt="已生成视频的真实封面帧" @error="decodeFailed">
-    <div v-else class="vs-poster-placeholder" :class="{ 'is-error': failure && failure !== 'empty' }" role="status">
-      <Icon :name="failure && failure !== 'empty' ? 'exclamationCircle' : 'play'" size="lg" aria-hidden="true" />
+  <div ref="root" class="vs-poster" :class="{ 'has-frame': url, 'is-generating': showWave }">
+    <img v-if="url && failure !== 'decode'" :src="url" :class="{ 'studio-media-reveal': shouldRevealPoster }" alt="已生成视频的真实封面帧" @error="decodeFailed">
+    <div v-else class="vs-poster-placeholder" :class="{ 'is-error': failure && failure !== 'empty', 'has-wave': showWave }" role="status">
+      <GenerationWave v-if="showWave" :mode="waveMode" :density="density" :seed="job.id" />
+      <Icon v-if="!showWave" :name="failure && failure !== 'empty' ? 'exclamationCircle' : 'play'" size="lg" aria-hidden="true" />
       <strong>{{ placeholderTitle }}</strong>
       <span>{{ placeholderDetail }}</span>
     </div>
@@ -12,14 +13,24 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Icon from '@/components/icons/Icon.vue'
+import GenerationWave from '@/features/studio-ui/GenerationWave.vue'
+import type { GenerationWaveDensity, GenerationWaveMode } from '@/features/studio-ui/generationWaveEngine'
 import { videoStudio, type VideoJob } from '@/features/video-studio/api'
 import type { VideoPosterCache } from './posterCache'
 
 type Failure = '' | 'decode' | 'unauthorized' | 'expired' | 'empty' | 'error'
-const props = defineProps<{ job: VideoJob; cache: VideoPosterCache; revision: number }>()
+const props = withDefaults(defineProps<{
+  job: VideoJob
+  cache: VideoPosterCache
+  revision: number
+  density?: GenerationWaveDensity
+}>(), {
+  density: 'normal',
+})
 const root = ref<HTMLElement>()
 const failure = ref<Failure>('')
 const loading = ref(false)
+const sawGenerating = ref(['submitting', 'queued', 'running'].includes(props.job.status))
 let observer: IntersectionObserver | undefined
 let controller: AbortController | undefined
 let entered = false
@@ -32,6 +43,14 @@ const expiryValid = computed(() => {
 })
 const available = computed(() => props.job.status === 'completed' && props.job.has_poster === true && expiryValid.value)
 const url = computed(() => props.cache.url(props.job.id))
+const isGeneratingStatus = computed(() => ['submitting', 'queued', 'running'].includes(props.job.status))
+const showWave = computed(() => !url.value && !failure.value && (isGeneratingStatus.value || loading.value))
+const waveMode = computed<GenerationWaveMode>(() => {
+  if (props.job.status === 'queued') return 'queued'
+  if (isGeneratingStatus.value) return 'running'
+  return 'loading'
+})
+const shouldRevealPoster = computed(() => Boolean(url.value) && sawGenerating.value)
 const placeholderTitle = computed(() => {
   if (failure.value === 'unauthorized') return '封面授权不可用'
   if (failure.value === 'expired') return '封面已过期'
@@ -114,7 +133,12 @@ watch(url, (current, previous) => {
 }, { flush: 'post', immediate: true })
 watch(() => [props.job.id, props.job.status, props.job.has_poster, props.job.poster_expires_at] as const, (current, previous) => {
   if (previous && current.every((value, index) => value === previous[index])) return
-  if (previous?.[0] && previous[0] !== current[0]) props.cache.invalidate(previous[0])
+  if (previous?.[0] && previous[0] !== current[0]) {
+    props.cache.invalidate(previous[0])
+    sawGenerating.value = ['submitting', 'queued', 'running'].includes(current[1])
+  } else if (['submitting', 'queued', 'running'].includes(current[1])) {
+    sawGenerating.value = true
+  }
   if (previous && previous[0] === current[0] && previous.slice(1).some((value, index) => value !== current[index + 1])) props.cache.invalidate(current[0])
   resetRead()
   observe()
