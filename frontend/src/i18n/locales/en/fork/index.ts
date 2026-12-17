@@ -6,6 +6,7 @@ import playground from './playground'
 import cli from './cli'
 import channelMonitorV3 from './channelMonitorV3'
 import modelPlazaMedia from './modelPlazaMedia'
+import modelCatalog from './modelCatalog'
 import dispatchMonitor from './admin/dispatchMonitor'
 import bundles from './admin/bundles'
 import imageModels from './admin/imageModels'
@@ -31,6 +32,7 @@ export const forkPureRootModules = {
   cli: { cli },
   channelMonitorV3,
   modelPlazaMedia: { modelPlazaMedia },
+  modelCatalog: { modelCatalog },
 } as const
 
 export const forkOverrideRootModules = {
@@ -66,6 +68,7 @@ export const forkAdditive = {
   cli,
   ...channelMonitorV3,
   modelPlazaMedia,
+  modelCatalog,
   ...overrideCommon,
   ...overrideDashboard,
   ...overrideBatchImage,

@@ -23,6 +23,8 @@ var forkProviderSet = wire.NewSet(
 	ProvideInternalAuthHandler,
 	service.NewModelPlazaMediaService,
 	handler.NewModelPlazaMediaHandler,
+	service.NewForkModelCatalogService,
+	handler.NewForkModelCatalogHandler,
 	repository.NewMediaPublishRepository,
 	service.NewMediaPublishService,
 	handler.NewMediaPublishHandler,
@@ -143,6 +145,7 @@ func provideForkServerDeps(
 	members service.MembershipStore,
 	rates service.UserGroupRateRepository,
 	modelPlazaMedia *handler.ModelPlazaMediaHandler,
+	modelCatalog *handler.ForkModelCatalogHandler,
 	mediaPublish *handler.MediaPublishHandler,
 ) *routes.ForkInternalServerDeps {
 	deps := provideForkInternalServerDeps(cfg, nonces, auth, users, members, rates)
@@ -150,6 +153,7 @@ func provideForkServerDeps(
 		deps = &routes.ForkInternalServerDeps{}
 	}
 	deps.ModelPlazaMedia = modelPlazaMedia
+	deps.ModelCatalog = modelCatalog
 	deps.MediaPublish = mediaPublish
 	return deps
 }

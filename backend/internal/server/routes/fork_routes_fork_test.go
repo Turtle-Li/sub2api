@@ -31,6 +31,7 @@ func TestForkRouteContributorsPreserveScope(t *testing.T) {
 		JWTAuth: pass, OptionalJWTAuth: pass, AdminAuth: pass, AuditLog: pass,
 		InternalDeps: &ForkInternalServerDeps{
 			ModelPlazaMedia: &handler.ModelPlazaMediaHandler{},
+			ModelCatalog:    &handler.ForkModelCatalogHandler{},
 			MediaPublish:    &handler.MediaPublishHandler{},
 		}})
 	registerForkPublicV1Routes(PublicV1Scope{V1: v1, Handlers: h, PanelRateLimiter: limit})
@@ -46,6 +47,7 @@ func TestForkRouteContributorsPreserveScope(t *testing.T) {
 		"GET /api/v1/public/channel-monitor-v3/status", "GET /api/v1/channel-monitor-v3/status", "GET /api/v1/admin/channel-monitor-v3/status",
 		"GET /api/v1/admin/rewards/stats", "GET /api/v1/creative-canvases",
 		"GET /api/v1/model-plaza/media",
+		"GET /api/v1/catalog",
 		"GET /api/v1/admin/media-studio/readiness",
 		"POST /api/v1/admin/media-studio/publish/plan",
 		"POST /api/v1/admin/media-studio/publish/apply",

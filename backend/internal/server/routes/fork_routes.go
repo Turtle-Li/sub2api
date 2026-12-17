@@ -16,6 +16,7 @@ type ForkInternalServerDeps struct {
 	Auth            *handler.InternalAuthHandler
 	ExtBridge       *middleware.ExtBridgeProxy
 	ModelPlazaMedia *handler.ModelPlazaMediaHandler
+	ModelCatalog    *handler.ForkModelCatalogHandler
 	MediaPublish    *handler.MediaPublishHandler
 }
 
@@ -76,6 +77,7 @@ var forkRootRoutes = httproutes.Registry[RootScope]{
 		RegisterShopRoutes(s.V1, s.Handlers.Shop, s.JWTAuth, s.AdminAuth, s.AuditLog, s.SettingService, s.PanelRateLimiter, s.InternalDeps.Bridge())
 	}},
 	{Name: "model_plaza_media", Register: registerModelPlazaMediaRoutes},
+	{Name: "fork_model_catalog", Register: registerForkModelCatalogRoutes},
 	{Name: "media_publish_admin", Register: registerMediaPublishAdminRoutes},
 	{Name: "internal_v1", Register: func(s RootScope) {
 		if s.Cfg == nil || !s.Cfg.InternalAPI.Enabled || s.InternalDeps == nil {
@@ -207,6 +209,21 @@ func registerModelPlazaMediaRoutes(s RootScope) {
 	}
 	media.Use(middleware.BackendModeUserGuard(s.SettingService))
 	media.GET("/media", s.InternalDeps.ModelPlazaMedia.Get)
+}
+
+func registerForkModelCatalogRoutes(s RootScope) {
+	if s.V1 == nil || s.InternalDeps == nil || s.InternalDeps.ModelCatalog == nil {
+		return
+	}
+	catalog := s.V1.Group("/catalog")
+	if s.PanelRateLimiter != nil {
+		catalog.Use(s.PanelRateLimiter.PublicIP())
+	}
+	if s.OptionalJWTAuth != nil {
+		catalog.Use(gin.HandlerFunc(s.OptionalJWTAuth))
+	}
+	catalog.Use(middleware.BackendModeUserGuard(s.SettingService))
+	catalog.GET("", s.InternalDeps.ModelCatalog.Get)
 }
 
 func registerMediaPublishAdminRoutes(s RootScope) {

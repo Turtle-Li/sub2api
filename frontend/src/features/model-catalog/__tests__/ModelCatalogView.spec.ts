@@ -1,0 +1,322 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { mount, flushPromises } from '@vue/test-utils'
+import { createI18n } from 'vue-i18n'
+import { createPinia, setActivePinia } from 'pinia'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import zhCatalog from '@/i18n/locales/zh/fork/modelCatalog'
+import ModelCatalogContent from '../ModelCatalogContent.vue'
+import type { PublicModelCatalog } from '../api'
+
+function makeSampleCatalog(): PublicModelCatalog {
+  return {
+    revision: 'rev-test',
+    description: '',
+    currency: 'CNY',
+    usd_to_cny_rate: 7.2,
+    chat: {
+      models: [
+        {
+          id: 'gpt-5.4',
+          label: 'GPT 5.4',
+          vendor: 'openai',
+          best_input_per_million: 1.5,
+          best_output_per_million: 6.0,
+          best_currency: 'CNY',
+          min_rate_multiplier: 0.6,
+          has_payg: true,
+          has_subscription: true,
+          official_pricing: {
+            input_price: 2.5e-6,
+            output_price: 10e-6,
+            cache_write_price: null,
+            cache_read_price: 0.25e-6,
+          },
+          official_currency: 'USD',
+          channels: [
+            {
+              group_id: 1,
+              group_name: '按量通道',
+              platform: 'openai',
+              subscription_type: 'standard',
+              rate_multiplier: 0.6,
+              display_currency: 'CNY',
+              display_usd_rate: 1,
+              long_context_pricing_enabled: true,
+              effective_input_per_million: 1.5,
+              effective_output_per_million: 6.0,
+              pricing: {
+                billing_mode: 'token',
+                input_price: 2.5e-6,
+                output_price: 10e-6,
+                cache_read_price: 0.25e-6,
+              },
+            },
+            {
+              group_id: 2,
+              group_name: '订阅通道',
+              platform: 'openai',
+              subscription_type: 'subscription',
+              rate_multiplier: 1.0,
+              display_currency: 'USD',
+              display_usd_rate: 7.2,
+              long_context_pricing_enabled: true,
+              effective_input_per_million: 2.5,
+              effective_output_per_million: 10.0,
+              pricing: {
+                billing_mode: 'token',
+                input_price: 2.5e-6,
+                output_price: 10e-6,
+              },
+            },
+          ],
+        },
+        {
+          id: 'claude-opus-4-6',
+          label: 'Claude Opus 4 6',
+          vendor: 'anthropic',
+          best_input_per_million: 18,
+          best_output_per_million: 90,
+          best_currency: 'CNY',
+          min_rate_multiplier: 0.8,
+          has_payg: true,
+          has_subscription: false,
+          channels: [
+            {
+              group_id: 3,
+              group_name: 'Claude 通道',
+              platform: 'anthropic',
+              subscription_type: 'standard',
+              rate_multiplier: 0.8,
+              display_currency: 'CNY',
+              display_usd_rate: 7.2,
+              long_context_pricing_enabled: true,
+              effective_input_per_million: 18,
+              effective_output_per_million: 90,
+              pricing: {
+                billing_mode: 'token',
+                input_price: 5e-6,
+                output_price: 25e-6,
+              },
+            },
+          ],
+        },
+      ],
+    },
+    image: {
+      models: [
+        {
+          id: 'gpt-image-2.6-flare',
+          label: 'GPT Image 2.6 Flare',
+          vendor: 'openai',
+          recommended: true,
+          tags: ['中文文字最强', '指令遵循强'],
+          best_for: '海报、封面与商业改图',
+          currency: 'CNY',
+          min_price: 0.28,
+          tiers: [
+            { label: '1K', min: 0.28, max: 0.28 },
+            { label: '2K', min: 0.42, max: 0.42 },
+            { label: '4K', min: 0.68, max: 0.68 },
+          ],
+          max_reference_images: 4,
+          aspect_ratios: ['1:1', '16:9', '9:16'],
+        },
+      ],
+    },
+    video: {
+      models: [
+        {
+          id: 'seedance-2.5',
+          label: 'Seedance 2.5',
+          vendor: 'bytedance',
+          recommended: true,
+          tags: ['音画同步', '旗舰画质'],
+          best_for: '旗舰剧情短片与音画同步',
+          pricing_mode: 'per_second',
+          currency: 'CNY',
+          min_seconds: 5,
+          max_seconds: 30,
+          default_seconds: 5,
+          supports_audio: true,
+          supports_frames: true,
+          max_reference_images: 3,
+          tiers: [
+            { label: '480p', price_per_second: 0.4 },
+            { label: '1080p', price_per_second: 1.2 },
+          ],
+          example: { resolution: '480p', seconds: 5, amount: 2.0, currency: 'CNY' },
+        },
+        {
+          id: 'kling-4.5-ref',
+          label: '可灵 4.5 多图参考',
+          vendor: 'kling',
+          pricing_mode: 'base_plus_second',
+          currency: 'CNY',
+          min_seconds: 4,
+          max_seconds: 45,
+          default_seconds: 5,
+          max_reference_images: 6,
+          tiers: [
+            { label: '1080p', base_seconds: 4, base_price: 2.4, step_price: 0.6 },
+          ],
+          example: { resolution: '1080p', seconds: 5, amount: 3.0, currency: 'CNY' },
+        },
+      ],
+    },
+    tts: {
+      models: [
+        {
+          id: 'qwen-audio-3.1-tts-plus',
+          label: '千问 Audio 3.1 TTS Plus',
+          vendor: 'qwen',
+          recommended: true,
+          currency: 'CNY',
+          price_per_10k_chars: 0.8,
+          price_per_million_chars: 80,
+          char_counting_rule: 'qwen_han2_no_ssml',
+        },
+      ],
+      voice_clone: {
+        enabled: true,
+        price_per_voice: 9.9,
+        currency: 'CNY',
+        max_voices_per_user: 3,
+        supported_models: ['千问 Audio 3.1 TTS Plus'],
+      },
+    },
+    bgm: {
+      models: [
+        {
+          id: 'suno-v6',
+          label: 'Suno V6',
+          vendor: 'suno',
+          recommended: true,
+          currency: 'CNY',
+          price_per_track: 1.2,
+          spare_pool_price: 0.6,
+          spare_pool_discount_ratio: 0.5,
+        },
+      ],
+      preset_count: 6,
+    },
+  }
+}
+
+async function mountCatalog(initialPath = '/model-plaza') {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const i18n = createI18n({
+    legacy: false,
+    locale: 'zh',
+    messages: { zh: { modelCatalog: zhCatalog } },
+  })
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/model-plaza', component: { template: '<div />' } },
+      { path: '/playground', component: { template: '<div />' } },
+      { path: '/image-studio', component: { template: '<div />' } },
+      { path: '/video-studio', component: { template: '<div />' } },
+      { path: '/creative-canvas', component: { template: '<div />' } },
+    ],
+  })
+  await router.push(initialPath)
+  await router.isReady()
+
+  const wrapper = mount(ModelCatalogContent, {
+    props: {
+      catalog: makeSampleCatalog(),
+      loading: false,
+      loadFailed: false,
+    },
+    global: {
+      plugins: [pinia, i18n, router],
+    },
+  })
+  await flushPromises()
+  return { wrapper, router }
+}
+
+describe('ModelCatalogContent', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('renders 5 capability tabs with counts and never shows aggregate bundle cards', async () => {
+    const { wrapper } = await mountCatalog()
+    expect(wrapper.find('[data-testid="catalog-tab-chat"]').text()).toContain('对话与编程')
+    expect(wrapper.find('[data-testid="catalog-tab-image"]').text()).toContain('AI 生图')
+    expect(wrapper.find('[data-testid="catalog-tab-video"]').text()).toContain('AI 生视频')
+    expect(wrapper.find('[data-testid="catalog-tab-tts"]').text()).toContain('语音合成与克隆')
+    expect(wrapper.find('[data-testid="catalog-tab-bgm"]').text()).toContain('AI 配乐')
+
+    expect(wrapper.findAll('[data-testid="catalog-chat-card"]')).toHaveLength(2)
+    expect(wrapper.text()).not.toContain('聚合分组')
+  })
+
+  it('filters chat models by vendor and switches to pricing table', async () => {
+    const { wrapper } = await mountCatalog()
+    await wrapper.find('[data-testid="catalog-vendor-anthropic"]').trigger('click')
+    expect(wrapper.findAll('[data-testid="catalog-chat-card"]')).toHaveLength(1)
+    expect(wrapper.text()).toContain('claude-opus-4-6')
+
+    await wrapper.find('[data-testid="catalog-view-table"]').trigger('click')
+    expect(wrapper.find('[data-testid="catalog-chat-table"]').exists()).toBe(true)
+  })
+
+  it('shows image 1K/2K/4K effective prices in dedicated Image tab', async () => {
+    const { wrapper } = await mountCatalog('/model-plaza?tab=image')
+    expect(wrapper.findAll('[data-testid="catalog-image-card"]')).toHaveLength(1)
+    const text = wrapper.text()
+    expect(text).toContain('GPT Image 2.6 Flare')
+    expect(text).toContain('¥0.28')
+    expect(text).toContain('¥0.42')
+    expect(text).toContain('¥0.68')
+  })
+
+  it('updates live video cost estimate when switching resolution and duration', async () => {
+    const { wrapper } = await mountCatalog('/model-plaza?tab=video')
+    const estimator = wrapper.find('[data-testid="video-estimator-seedance-2.5"]')
+    expect(wrapper.find('[data-testid="video-estimated-cost-seedance-2.5"]').text()).toContain('¥2.00')
+
+    // Click 1080p button and 10s button -> 1.2 * 10 = 12.00
+    const buttons = estimator.findAll('button')
+    const btn1080 = buttons.find((b) => b.text().trim().toLowerCase() === '1080p')
+    const btn10s = buttons.find((b) => b.text().trim() === '10s')
+    expect(btn1080).toBeTruthy()
+    expect(btn10s).toBeTruthy()
+    await btn1080!.trigger('click')
+    await btn10s!.trigger('click')
+    expect(wrapper.find('[data-testid="video-estimated-cost-seedance-2.5"]').text()).toContain('¥12.00')
+
+    // Verify base_plus_second model renders base + step pricing formula
+    expect(wrapper.text()).toContain('可灵 4.5 多图参考')
+    expect(wrapper.find('[data-testid="video-estimated-cost-kling-4.5-ref"]').text()).toContain('¥3.00')
+  })
+
+  it('renders TTS per-10k pricing, voice clone banner, and BGM track + spare-pool pricing', async () => {
+    const { wrapper } = await mountCatalog('/model-plaza?tab=tts')
+    expect(wrapper.find('[data-testid="catalog-voice-clone-banner"]').text()).toContain('¥9.90')
+    expect(wrapper.find('[data-testid="catalog-tts-card"]').text()).toContain('¥0.80')
+    expect(wrapper.text()).toContain('汉字计 2 字符')
+
+    await wrapper.find('[data-testid="catalog-tab-bgm"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="catalog-bgm-card"]').text()).toContain('¥1.20')
+    expect(wrapper.find('[data-testid="catalog-bgm-card"]').text()).toContain('¥0.60')
+    expect(wrapper.find('[data-testid="catalog-bgm-preset-banner"]').text()).toContain('6')
+  })
+
+  it('offers cross-tab search jump when query matches models in another capability tab', async () => {
+    const { wrapper } = await mountCatalog('/model-plaza?tab=chat')
+    await wrapper.find('[data-testid="catalog-search-input"]').setValue('suno')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="catalog-empty-state"]').exists()).toBe(true)
+    const jumpBtn = wrapper.find('[data-testid="cross-tab-hit-bgm"]')
+    expect(jumpBtn.exists()).toBe(true)
+
+    await jumpBtn.trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="catalog-bgm-card"]')).toHaveLength(1)
+  })
+})
