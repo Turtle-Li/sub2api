@@ -1154,6 +1154,57 @@ func TestHTMLCache(t *testing.T) {
 	})
 }
 
+func TestFrontendServer_SharedAssetCacheFallback(t *testing.T) {
+	cacheDir := filepath.Join(t.TempDir(), "frontend-assets-cache")
+	assetsDir := filepath.Join(cacheDir, "assets")
+	require.NoError(t, os.MkdirAll(assetsDir, 0o755))
+
+	// Seed a fingerprinted chunk belonging to the peer blue/green slot.
+	peerChunkName := "PeerSlotChunk-ABCD1234.js"
+	peerChunkBody := "export const peerSlot = true;\n"
+	require.NoError(t, os.WriteFile(filepath.Join(assetsDir, peerChunkName), []byte(peerChunkBody), 0o644))
+
+	t.Setenv(sharedAssetCacheEnvDir, cacheDir)
+
+	provider := &mockSettingsProvider{settings: map[string]string{"site_name": "TTAI"}}
+	server, err := NewFrontendServer(provider)
+	require.NoError(t, err)
+
+	// Startup sync must also have mirrored current dist/assets files into cacheDir.
+	syncedEntries, err := os.ReadDir(assetsDir)
+	require.NoError(t, err)
+	assert.Greater(t, len(syncedEntries), 1)
+
+	for _, tc := range []struct {
+		name    string
+		handler gin.HandlerFunc
+	}{
+		{name: "frontend_server", handler: server.Middleware()},
+		{name: "legacy", handler: ServeEmbeddedFrontend()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			router := gin.New()
+			router.Use(tc.handler)
+
+			// Missing from local distFS but present in shared blue/green cache -> 200 OK.
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/assets/"+peerChunkName, nil)
+			router.ServeHTTP(w, req)
+
+			assert.Equal(t, http.StatusOK, w.Code)
+			assert.Equal(t, peerChunkBody, w.Body.String())
+			assert.Equal(t, staticAssetsCacheControl, w.Header().Get("Cache-Control"))
+
+			// Completely missing fingerprinted asset still returns 404 (never HTML).
+			wMissing := httptest.NewRecorder()
+			reqMissing := httptest.NewRequest(http.MethodGet, "/assets/DoesNotExist-ZZZZ9999.js", nil)
+			router.ServeHTTP(wMissing, reqMissing)
+
+			assert.Equal(t, http.StatusNotFound, wMissing.Code)
+		})
+	}
+}
+
 // Benchmark tests
 func BenchmarkReplaceNoncePlaceholder(b *testing.B) {
 	html := []byte(`<!DOCTYPE html><html><head><script nonce="__CSP_NONCE_VALUE__">window.__APP_CONFIG__={"test":"data"};</script></head><body></body></html>`)

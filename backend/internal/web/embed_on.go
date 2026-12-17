@@ -36,12 +36,13 @@ type PublicSettingsProvider interface {
 
 // FrontendServer serves the embedded frontend with settings injection
 type FrontendServer struct {
-	distFS      fs.FS
-	fileServer  http.Handler
-	baseHTML    []byte
-	cache       *HTMLCache
-	settings    PublicSettingsProvider
-	overrideDir string // local file override directory
+	distFS       fs.FS
+	fileServer   http.Handler
+	baseHTML     []byte
+	cache        *HTMLCache
+	settings     PublicSettingsProvider
+	overrideDir  string // local file override directory
+	sharedAssets *sharedAssetCache
 }
 
 // NewFrontendServer creates a new frontend server with settings injection
@@ -66,13 +67,19 @@ func NewFrontendServer(settingsProvider PublicSettingsProvider) (*FrontendServer
 	cache := NewHTMLCache()
 	cache.SetBaseHTML(baseHTML)
 
+	sharedAssets := newSharedAssetCache(resolveDefaultSharedAssetCacheDir())
+	if sharedAssets != nil {
+		sharedAssets.SyncFromFS(distFS)
+	}
+
 	return &FrontendServer{
-		distFS:      distFS,
-		fileServer:  http.FileServer(http.FS(distFS)),
-		baseHTML:    baseHTML,
-		cache:       cache,
-		settings:    settingsProvider,
-		overrideDir: filepath.Join("data", "public"),
+		distFS:       distFS,
+		fileServer:   http.FileServer(http.FS(distFS)),
+		baseHTML:     baseHTML,
+		cache:        cache,
+		settings:     settingsProvider,
+		overrideDir:  filepath.Join("data", "public"),
+		sharedAssets: sharedAssets,
 	}, nil
 }
 
@@ -102,6 +109,9 @@ func (s *FrontendServer) Middleware() gin.HandlerFunc {
 		// For index.html or SPA routes, serve with injected settings
 		if cleanPath == "index.html" || !s.fileExists(cleanPath) {
 			if cleanPath != "index.html" && isEmbeddedFrontendAssetPath(cleanPath) {
+				if s.sharedAssets != nil && s.sharedAssets.TryServe(c, cleanPath) {
+					return
+				}
 				http.NotFound(c.Writer, c.Request)
 				c.Abort()
 				return
@@ -321,6 +331,10 @@ func ServeEmbeddedFrontend() gin.HandlerFunc {
 	}
 	fileServer := http.FileServer(http.FS(distFS))
 	overrideDir := filepath.Join("data", "public")
+	sharedAssets := newSharedAssetCache(resolveDefaultSharedAssetCacheDir())
+	if sharedAssets != nil {
+		sharedAssets.SyncFromFS(distFS)
+	}
 
 	return func(c *gin.Context) {
 		path := c.Request.URL.Path
@@ -348,6 +362,9 @@ func ServeEmbeddedFrontend() gin.HandlerFunc {
 		}
 
 		if isEmbeddedFrontendAssetPath(cleanPath) {
+			if sharedAssets != nil && sharedAssets.TryServe(c, cleanPath) {
+				return
+			}
 			http.NotFound(c.Writer, c.Request)
 			c.Abort()
 			return
