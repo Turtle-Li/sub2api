@@ -762,7 +762,7 @@ func (s *APIKeyService) VerifyOwnership(ctx context.Context, userID int64, apiKe
 // GetByID 根据ID获取API Key
 func (s *APIKeyService) GetByID(ctx context.Context, id int64) (*APIKey, error) {
 	apiKey, err := s.apiKeyRepo.GetByID(ctx, id)
-	if apiKey != nil && IsAudioLedgerKey(apiKey.Key) {
+	if apiKey != nil && (IsAudioLedgerKey(apiKey.Key) || IsDirectorLedgerKey(apiKey.Key)) {
 		return nil, ErrAPIKeyNotFound
 	}
 	if err != nil {
@@ -779,7 +779,7 @@ func (s *APIKeyService) GetByID(ctx context.Context, id int64) (*APIKey, error) 
 func (s *APIKeyService) GetByKey(ctx context.Context, key string) (*APIKey, error) {
 	// 非 UTF-8 的 key 不可能存在（生成和自定义的 key 都是 ASCII），且 Postgres 会以
 	// invalid byte sequence 拒绝该参数；直接按不存在处理，避免返回 500。
-	if len(key) == 0 || len(key) > MaxAPIKeyCredentialBytes || !utf8.ValidString(key) || IsStudioAgentLedgerKey(key) || IsAudioLedgerKey(key) || strings.HasPrefix(key, "stm1.") {
+	if len(key) == 0 || len(key) > MaxAPIKeyCredentialBytes || !utf8.ValidString(key) || IsStudioAgentLedgerKey(key) || IsAudioLedgerKey(key) || IsDirectorLedgerKey(key) || strings.HasPrefix(key, "stm1.") {
 		return nil, ErrAPIKeyNotFound
 	}
 	cacheKey := s.authCacheKey(key)
@@ -846,7 +846,7 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 	if apiKey.UserID != userID {
 		return nil, ErrInsufficientPerms
 	}
-	if IsAudioLedgerKey(apiKey.Key) {
+	if IsAudioLedgerKey(apiKey.Key) || IsDirectorLedgerKey(apiKey.Key) {
 		return nil, ErrAPIKeyNotFound
 	}
 	if IsStudioAgentLedgerKey(apiKey.Key) && (req.GroupID != nil && (apiKey.GroupID == nil || *req.GroupID != *apiKey.GroupID) || apiKey.Status == StudioAgentRetired) {
@@ -1007,7 +1007,7 @@ func (s *APIKeyService) Delete(ctx context.Context, id int64, userID int64) erro
 	if ownerID != userID {
 		return ErrInsufficientPerms
 	}
-	if IsStudioAgentLedgerKey(key) || IsAudioLedgerKey(key) {
+	if IsStudioAgentLedgerKey(key) || IsAudioLedgerKey(key) || IsDirectorLedgerKey(key) {
 		return ErrInsufficientPerms
 	} // Revoke the parent; keep billing rows for accepted work.
 

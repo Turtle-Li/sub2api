@@ -79,7 +79,7 @@ type CapabilityQueryOptions struct {
 	Compact bool
 }
 
-var supportedCapabilityModules = []string{"image", "video", "audio_tts", "voice_clone", "bgm", "canvas"}
+var supportedCapabilityModules = []string{"image", "video", "audio_tts", "voice_clone", "bgm", "canvas", "director"}
 
 // NormalizeCapabilityModules parses a comma-separated module filter query into canonical module names.
 func NormalizeCapabilityModules(raw string) ([]string, error) {
@@ -87,8 +87,8 @@ func NormalizeCapabilityModules(raw string) ([]string, error) {
 	if trimmed == "" {
 		return nil, nil
 	}
-	out := make([]string, 0, 6)
-	seen := make(map[string]struct{}, 6)
+	out := make([]string, 0, 7)
+	seen := make(map[string]struct{}, 7)
 	for _, part := range strings.Split(trimmed, ",") {
 		tok := strings.ToLower(strings.TrimSpace(part))
 		if tok == "" {
@@ -99,6 +99,8 @@ func NormalizeCapabilityModules(raw string) ([]string, error) {
 			tok = "audio_tts"
 		case "voice":
 			tok = "voice_clone"
+		case "ai_director", "ai-director", "storyboard_director":
+			tok = "director"
 		}
 		if !slices.Contains(supportedCapabilityModules, tok) {
 			return nil, fmt.Errorf("unknown capability module %q (supported: %s)", part, strings.Join(supportedCapabilityModules, ", "))
@@ -208,6 +210,13 @@ func (s *CreativeCapabilityService) ForUserWithOptions(ctx context.Context, u *U
 			"operations":       []string{"catalog", "quote", "generate", "get", "download"},
 		}
 	}
+	var directorWallet *CanvasDirectorResolvedWallet
+	if want("director") || want("canvas") {
+		directorWallet = s.resolveDirectorWalletSafe(ctx, u)
+	}
+	if want("director") {
+		modules["director"] = s.directorCapabilities(directorWallet)
+	}
 	if want("canvas") {
 		modules["canvas"] = map[string]any{
 			"enabled":          g.CreativeCanvasEnabled,
@@ -219,18 +228,19 @@ func (s *CreativeCapabilityService) ForUserWithOptions(ctx context.Context, u *U
 				"overlays_list", "overlays_upload", "overlays_delete",
 				"export_capabilities", "exports_create", "exports_list", "exports_get", "exports_download",
 			},
-			"node_kinds":           []string{"image", "video", "video-draft", "note", "group"},
-			"director_enabled":     g.CreativeCanvasEnabled && g.PlaygroundEnabled,
-			"export_enabled":       g.CreativeCanvasEnabled && g.CanvasExport.Enabled,
-			"export_renderer_mode": canvasExportRendererMode(g.CanvasExport),
-			"preset_bgm_ids":       builtinPresetBGMIDs(),
+			"node_kinds":              []string{"image", "video", "video-draft", "note", "group"},
+			"director_enabled":        g.CreativeCanvasEnabled && (directorWallet != nil || g.PlaygroundEnabled),
+			"director_wallet_enabled": g.CreativeCanvasEnabled && directorWallet != nil,
+			"export_enabled":          g.CreativeCanvasEnabled && g.CanvasExport.Enabled,
+			"export_renderer_mode":    canvasExportRendererMode(g.CanvasExport),
+			"preset_bgm_ids":          builtinPresetBGMIDs(),
 		}
 	}
 	out := map[string]any{
 		"version": "v1", "generated_at": time.Now().UTC(),
 		"funding_policy": map[string][]string{
 			"bonus_balance_allowed":  {"llm", "image"},
-			"permanent_balance_only": {"video", "audio_tts", "audio_bgm", "voice_enroll"},
+			"permanent_balance_only": {"video", "audio_tts", "audio_bgm", "voice_enroll", "director"},
 		},
 		"modules": modules,
 	}
@@ -395,4 +405,54 @@ func builtinPresetBGMIDs() []string {
 		ids = append(ids, p.ID)
 	}
 	return ids
+}
+
+func (s *CreativeCapabilityService) resolveDirectorWalletSafe(ctx context.Context, u *User) *CanvasDirectorResolvedWallet {
+	if s == nil || s.settings == nil || s.video == nil || s.keys == nil || s.cfg == nil || !s.cfg.Gateway.CreativeCanvasEnabled {
+		return nil
+	}
+	cfg, err := s.settings.CanvasDirectorWalletConfig(ctx)
+	if err != nil || !cfg.Enabled {
+		return nil
+	}
+	wallet, err := s.video.ResolveDirectorWallet(ctx, s.keys, cfg, u)
+	if err != nil {
+		return nil
+	}
+	return wallet
+}
+
+func (s *CreativeCapabilityService) directorCapabilities(wallet *CanvasDirectorResolvedWallet) map[string]any {
+	enabled := s != nil && s.cfg != nil && s.cfg.Gateway.CreativeCanvasEnabled && wallet != nil && len(wallet.Models) > 0
+	out := map[string]any{
+		"enabled":               enabled,
+		"delegable":             enabled,
+		"read_only_in_cli":      false,
+		"funding_source":        "permanent_balance_only",
+		"bonus_balance_allowed": false,
+		"operations":            []string{"capabilities", "quote", "storyboard", "optimize", "assist"},
+		"modes":                 []string{CanvasDirectorModeStoryboard, CanvasDirectorModeOptimize, CanvasDirectorModeAssistant},
+		"presets":               DirectorPresets(),
+		"polish_actions":        DirectorPolishActions(),
+		"max_shots":             CanvasStoryboardMaxShots,
+		"min_shots":             CanvasStoryboardMinShots,
+		"max_anchors":           CanvasStoryboardMaxAnchors,
+		"when_to_use":           "规划多镜头视频短片（直接生成校验通过的 graph_version=4 分镜蓝图、一致性锚点、旁白与 BGM/字幕/片尾包装）、优化/扩写生图或生视频提示词、或结合已有画布上下文做导演诊断与修改建议时，优先调用 ttai director。",
+		"workflow_hint":         "推荐工作流：ttai director quote（零费用预估）-> ttai director storyboard --prompt \"...\" --board-id <id> --apply（一键落盘分镜）-> ttai image/video/tts/bgm 逐镜生产 -> ttai canvas export 合成成片。默认自动选用最新旗舰模型，也支持通过 --model 指定其他模型。",
+		"cli_examples": []string{
+			`ttai director capabilities --json`,
+			`ttai director quote --mode storyboard --prompt "暴雨霓虹夜巷发现发光怀表" --shots 4 --json`,
+			`ttai director storyboard --prompt "暴雨霓虹夜巷发现发光怀表" --preset cinematic --shots 4 --board-id <board_id> --apply --json`,
+			`ttai director optimize --prompt "咖啡杯特写" --action camera --board-id <board_id> --json`,
+			`ttai director assist --prompt "给当前画布第2镜增加情绪转折建议" --board-id <board_id> --json`,
+		},
+		"models": []CanvasDirectorWalletModel{},
+	}
+	if enabled {
+		out["default_model"] = wallet.DefaultModel
+		out["rate_multiplier"] = wallet.EffectiveRateMultiplier
+		out["currency"] = wallet.Currency
+		out["models"] = wallet.Models
+	}
+	return out
 }

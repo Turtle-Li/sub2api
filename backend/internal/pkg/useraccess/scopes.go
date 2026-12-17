@@ -13,8 +13,9 @@ const (
 	ImageRead    = "media:image:read"
 	VideoRead    = "media:video:read"
 	VoiceRead    = "voice:read"
-	CanvasWrite  = "canvas:write"
-	CanvasDelete = "canvas:delete"
+	CanvasWrite    = "canvas:write"
+	CanvasDelete   = "canvas:delete"
+	CanvasDirector = "canvas:director"
 	ImageCreate  = "media:image:create"
 	VideoCreate  = "media:video:create"
 	AudioTTS     = "media:audio:tts"
@@ -41,6 +42,7 @@ var catalogue = []Scope{
 	{VoiceRead, "查看声纹", "Read voices", "查看自定义声纹列表与详情", "List and inspect custom voices", true, false},
 	{CanvasWrite, "编辑画布", "Edit canvases", "创建和更新画布", "Create and update canvases", false, false},
 	{CanvasDelete, "删除画布", "Delete canvases", "删除自己的画布", "Delete owned canvases", false, true},
+	{CanvasDirector, "AI 导演", "AI Director", "调用 AI 导演生成分镜蓝图、优化提示词与画布创作建议（消耗永久余额）", "Run AI Director for storyboards, prompt optimization, and canvas coaching (permanent balance)", false, false},
 	{ImageCreate, "生成图片", "Generate images", "提交付费生图任务", "Submit paid image jobs", false, false},
 	{VideoCreate, "生成视频", "Generate video", "提交付费视频任务", "Submit paid video jobs", false, false},
 	{AudioTTS, "语音合成", "Synthesize speech", "生成语音音频", "Generate speech audio", false, false},
@@ -58,7 +60,7 @@ func Metadata(id string) (Scope, bool) {
 	return Scope{}, false
 }
 func SupportedScopes() []string {
-	return append(Milestone1SupportedScopes(), CanvasWrite, CanvasDelete, ImageCreate, VideoCreate, AudioTTS, AudioBGM, VoiceEnroll, VoiceDelete)
+	return append(Milestone1SupportedScopes(), CanvasWrite, CanvasDelete, CanvasDirector, ImageCreate, VideoCreate, AudioTTS, AudioBGM, VoiceEnroll, VoiceDelete)
 }
 func Milestone1SupportedScopes() []string {
 	return []string{AccountRead, CanvasRead, ImageRead, VideoRead, VoiceRead}
@@ -67,7 +69,7 @@ func Milestone1SupportedScopes() []string {
 // DefaultCreateScopes returns the balanced Device Flow default scope set:
 // read-only access plus creative generation/editing, excluding destructive deletes.
 func DefaultCreateScopes() []string {
-	return append(Milestone1SupportedScopes(), CanvasWrite, ImageCreate, VideoCreate, AudioTTS, AudioBGM, VoiceEnroll)
+	return append(Milestone1SupportedScopes(), CanvasWrite, CanvasDirector, ImageCreate, VideoCreate, AudioTTS, AudioBGM, VoiceEnroll)
 }
 
 // PresetScopes resolves a CLI permission preset name ("read", "create", "full").

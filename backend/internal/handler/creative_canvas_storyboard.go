@@ -12,28 +12,49 @@ import (
 )
 
 func (h *CreativeCanvasHandler) DirectorCapabilities(c *gin.Context) {
-	if h.user(c) == 0 {
+	userID := h.user(c)
+	if userID == 0 {
 		return
 	}
 	playgroundEnabled := h.cfg.Gateway.PlaygroundEnabled
+	walletEnabled := false
+	defaultModel := ""
+	var rateMultiplier float64
+	currency := ""
+	if h.directorSettings != nil && h.directorGateway != nil && h.directorKeys != nil {
+		ctx := c.Request.Context()
+		if wCfg, err := h.directorSettings.CanvasDirectorWalletConfig(ctx); err == nil && wCfg.Enabled {
+			var user *service.User
+			if u, uErr := h.directorKeys.GetActiveUserByID(ctx, userID); uErr == nil {
+				user = u
+			}
+			if wallet, rErr := h.directorGateway.ResolveDirectorWallet(ctx, h.directorKeys, wCfg, user); rErr == nil && wallet != nil && len(wallet.Models) > 0 {
+				walletEnabled = true
+				defaultModel = wallet.DefaultModel
+				rateMultiplier = wallet.EffectiveRateMultiplier
+				currency = wallet.Currency
+			}
+		}
+	}
+	fundingSource := "group_key"
+	if walletEnabled {
+		fundingSource = "permanent_balance_only"
+	}
 	response.Success(c, gin.H{
-		"enabled":             h.cfg.Gateway.CreativeCanvasEnabled && playgroundEnabled,
-		"playground_enabled":  playgroundEnabled,
-		"max_shots":           service.CanvasStoryboardMaxShots,
-		"min_shots":           service.CanvasStoryboardMinShots,
-		"max_anchors":         service.CanvasStoryboardMaxAnchors,
-		"max_nodes_per_board": service.CanvasMaxNodes,
-		"max_edges_per_board": service.CanvasMaxEdges,
-		"presets": []struct {
-			ID           string `json:"id"`
-			Label        string `json:"label"`
-			DefaultShots int    `json:"default_shots"`
-		}{
-			{"cinematic", "电影叙事", 4},
-			{"commercial", "产品短片", 4},
-			{"anime", "动画分镜", 6},
-			{"vlog", "情绪短片", 3},
-		},
+		"enabled":               h.cfg.Gateway.CreativeCanvasEnabled && (walletEnabled || playgroundEnabled),
+		"playground_enabled":    playgroundEnabled,
+		"wallet_enabled":        walletEnabled,
+		"funding_source":        fundingSource,
+		"bonus_balance_allowed": !walletEnabled,
+		"default_model":         defaultModel,
+		"rate_multiplier":       rateMultiplier,
+		"currency":              currency,
+		"max_shots":             service.CanvasStoryboardMaxShots,
+		"min_shots":             service.CanvasStoryboardMinShots,
+		"max_anchors":           service.CanvasStoryboardMaxAnchors,
+		"max_nodes_per_board":   service.CanvasMaxNodes,
+		"max_edges_per_board":   service.CanvasMaxEdges,
+		"presets":               service.DirectorPresets(),
 	})
 }
 
@@ -78,6 +99,10 @@ func (h *CreativeCanvasHandler) loadCanvasDirectorEdit(c *gin.Context, u int64, 
 }
 
 func (h *CreativeCanvasHandler) saveCanvasDirectorEdit(c *gin.Context, u int64, old service.CreativeCanvas, doc service.CanvasDocument, lineage service.CanvasLineage) (service.CreativeCanvas, bool) {
+	return h.saveCanvasDirectorEditForBoard(c, u, c.Param("id"), old, doc, lineage)
+}
+
+func (h *CreativeCanvasHandler) saveCanvasDirectorEditForBoard(c *gin.Context, u int64, boardID string, old service.CreativeCanvas, doc service.CanvasDocument, lineage service.CanvasLineage) (service.CreativeCanvas, bool) {
 	oldLineage, err := old.Document.Lineage()
 	if err != nil {
 		canvasErr(c, err)
@@ -110,7 +135,7 @@ func (h *CreativeCanvasHandler) saveCanvasDirectorEdit(c *gin.Context, u int64, 
 		response.Error(c, http.StatusRequestEntityTooLarge, "画布过大")
 		return service.CreativeCanvas{}, false
 	}
-	if err = h.store.Save(c.Request.Context(), u, c.Param("id"), update); err != nil {
+	if err = h.store.Save(c.Request.Context(), u, boardID, update); err != nil {
 		canvasErr(c, err)
 		return service.CreativeCanvas{}, false
 	}

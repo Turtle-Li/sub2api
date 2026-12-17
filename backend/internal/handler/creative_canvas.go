@@ -33,15 +33,32 @@ type canvasMedia interface {
 	MarkVideoStudioPosters(context.Context, []service.VideoStudioJob)
 }
 type CreativeCanvasHandler struct {
-	store service.CreativeCanvasStore
-	keys  canvasKeys
-	media canvasMedia
-	subs  *service.SubscriptionService
-	cfg   *config.Config
+	store            service.CreativeCanvasStore
+	keys             canvasKeys
+	media            canvasMedia
+	subs             *service.SubscriptionService
+	cfg              *config.Config
+	directorSettings *service.SettingService
+	directorGateway  *service.OpenAIGatewayService
+	directorKeys     *service.APIKeyService
 }
 
 func NewCreativeCanvasHandler(store service.CreativeCanvasStore, keys *service.APIKeyService, media *service.OpenAIGatewayService, subs *service.SubscriptionService, cfg *config.Config) *CreativeCanvasHandler {
-	return &CreativeCanvasHandler{store, keys, media, subs, cfg}
+	return &CreativeCanvasHandler{
+		store:           store,
+		keys:            keys,
+		media:           media,
+		subs:            subs,
+		cfg:             cfg,
+		directorGateway: media,
+		directorKeys:    keys,
+	}
+}
+
+func (h *CreativeCanvasHandler) SetDirectorWalletSettings(settings *service.SettingService) {
+	if h != nil {
+		h.directorSettings = settings
+	}
 }
 func canvasErr(c *gin.Context, err error) {
 	status := 503

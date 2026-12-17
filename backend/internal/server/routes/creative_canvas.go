@@ -1,8 +1,15 @@
 package routes
 
 import (
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
 )
 
 func registerCreativeCanvasRoutes(auth *gin.RouterGroup, h *handler.CreativeCanvasHandler) {
@@ -17,6 +24,69 @@ func registerCreativeCanvasRoutes(auth *gin.RouterGroup, h *handler.CreativeCanv
 	g.PUT("/:id", h.Put)
 	g.DELETE("/:id", h.Delete)
 	g.POST("/:id/nodes/:node/attempts", h.Bind)
+}
+
+// RegisterDirectorWalletRoutes mounts the keyless internal-wallet AI Director
+// endpoints for Web Creative Canvas without requiring PlaygroundEnabled.
+func RegisterDirectorWalletRoutes(
+	v1 *gin.RouterGroup,
+	h *handler.Handlers,
+	jwtAuth middleware.JWTAuthMiddleware,
+	rateLimiter *middleware.PanelRateLimiter,
+	ops *service.OpsService,
+	settings *service.SettingService,
+	cfg *config.Config,
+	redisClient *redis.Client,
+) {
+	if h == nil || h.OpenAIGateway == nil {
+		return
+	}
+	if h.CreativeCanvas != nil && settings != nil {
+		h.CreativeCanvas.SetDirectorWalletSettings(settings)
+	}
+	director := v1.Group("/creative-canvases/director", gin.HandlerFunc(jwtAuth), middleware.BackendModeUserGuard(settings))
+	if rateLimiter != nil {
+		director.GET("/catalog", rateLimiter.Global(), h.OpenAIGateway.WebDirectorCatalog(settings))
+		if h.Usage != nil {
+			director.GET("/usage/:client_request_id", rateLimiter.Global(), h.Usage.PlaygroundUsage(cfg))
+		}
+	} else {
+		director.GET("/catalog", h.OpenAIGateway.WebDirectorCatalog(settings))
+		if h.Usage != nil {
+			director.GET("/usage/:client_request_id", h.Usage.PlaygroundUsage(cfg))
+		}
+	}
+
+	budgetBytes := service.PlaygroundBodyBudgetBytes
+	threshold, maxActive, maxWaiters, wait := service.PlaygroundBodyBytes(cfg)/2, 8, 2, time.Second
+	if cfg != nil {
+		g := cfg.Gateway
+		if g.RequestBodyMemoryBudgetBytes > 0 {
+			budgetBytes = min(budgetBytes, g.RequestBodyMemoryBudgetBytes)
+		}
+		if g.LargeRequestBodyThresholdBytes > 0 {
+			threshold = min(threshold, g.LargeRequestBodyThresholdBytes)
+			maxActive, maxWaiters, wait = g.LargeRequestBodyMaxInFlight, g.LargeRequestBodyMaxWaiters, time.Duration(g.LargeRequestBodyWaitMs)*time.Millisecond
+		}
+	}
+	gate := httputil.NewLargeRequestBodyGate(max(threshold, 1), max(maxActive, 1), maxWaiters, wait)
+	invokeChain := []gin.HandlerFunc{
+		middleware.PlaygroundExposeHeaders(),
+		middleware.PlaygroundBodyLimit(cfg, httputil.NewBodyMemoryBudget(budgetBytes), gate),
+	}
+	if rateLimiter != nil {
+		invokeChain = append(invokeChain, middleware.PlaygroundRateLimit(rateLimiter, service.PlaygroundRatePerMinute, time.Minute))
+	}
+	if redisClient != nil {
+		invokeChain = append(invokeChain, middleware.PlaygroundConcurrencyGuard(redisClient, service.PlaygroundMaxConcurrentRuns, 10*time.Minute))
+	}
+	invokeChain = append(invokeChain,
+		middleware.PlaygroundRequestID(),
+		handler.OpsErrorLoggerMiddleware(ops),
+		handler.InboundEndpointMiddleware(),
+		h.OpenAIGateway.WebDirectorInvoke(settings),
+	)
+	director.POST("/invoke", invokeChain...)
 }
 
 func registerCanvasExportRoutes(auth *gin.RouterGroup, h *handler.CanvasExportHandler) {

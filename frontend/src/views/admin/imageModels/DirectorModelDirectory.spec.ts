@@ -6,6 +6,8 @@ import DirectorModelDirectory from './DirectorModelDirectory.vue'
 vi.mock('@/api/admin/directorModels', () => ({
   getCanvasDirectorModels: vi.fn(),
   updateCanvasDirectorModels: vi.fn(),
+  getAdminDirectorWallet: vi.fn(),
+  updateAdminDirectorWallet: vi.fn(),
 }))
 
 const REV_1 = 'a'.repeat(64)
@@ -43,6 +45,23 @@ function sampleResponse(restricted = false, groups: directorApi.CanvasDirectorGr
 describe('DirectorModelDirectory', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
+    vi.mocked(directorApi.getAdminDirectorWallet).mockResolvedValue({
+      config: { enabled: false, pricing_group_id: 0, account_ids: [], default_model: '', models: [] },
+      pricing_groups: [{ id: 6, name: '按量', platform: 'openai', rate_multiplier: 0.3, is_exclusive: false }],
+      candidate_accounts: [
+        {
+          id: 267,
+          name: '282189765@qq.com - API KEY',
+          priority: 2,
+          status: 'active',
+          schedulable: true,
+          group_ids: [],
+          ungrouped: true,
+          supported_models: ['gpt-5.4', 'gpt-5.4-mini'],
+        },
+      ],
+      resolved_preview: { ready: false, models: [] },
+    })
   })
 
   it('renders available pay-as-you-go groups hierarchically and saves custom selection', async () => {

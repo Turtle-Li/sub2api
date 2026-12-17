@@ -20,17 +20,50 @@ export interface CanvasDirectorPreset {
   readonly id: string
   readonly label: string
   readonly default_shots: number
+  readonly hint?: string
 }
 
 export interface CanvasDirectorCapabilities {
   readonly enabled: boolean
   readonly playground_enabled: boolean
+  readonly wallet_enabled?: boolean
+  readonly funding_source?: string
+  readonly bonus_balance_allowed?: boolean
+  readonly default_model?: string
+  readonly rate_multiplier?: number
+  readonly currency?: string
   readonly max_shots: number
   readonly min_shots: number
   readonly max_anchors: number
   readonly max_nodes_per_board: number
   readonly max_edges_per_board: number
   readonly presets: readonly CanvasDirectorPreset[]
+}
+
+export interface CanvasDirectorWalletModel {
+  readonly id: string
+  readonly label?: string
+  readonly provider?: string
+  readonly recommended?: boolean
+  readonly tags?: readonly string[]
+  readonly best_for?: string
+  readonly input_price_per_1m?: number
+  readonly cached_input_price_per_1m?: number
+  readonly output_price_per_1m?: number
+  readonly currency?: string
+  readonly supports_thinking?: boolean
+}
+
+export interface CanvasDirectorCatalogResponse {
+  readonly mode: 'wallet' | 'playground' | 'disabled'
+  readonly enabled: boolean
+  readonly playground_enabled: boolean
+  readonly default_model?: string
+  readonly rate_multiplier?: number
+  readonly currency?: string
+  readonly funding_source?: string
+  readonly bonus_balance_allowed?: boolean
+  readonly models: readonly CanvasDirectorWalletModel[]
 }
 
 export interface CanvasStoryboardAnchorInput {
@@ -310,6 +343,46 @@ export const creativeCanvasApi = {
       sessionConfig(signal),
     )
     return data
+  },
+
+  async getDirectorCatalog(signal?: AbortSignal): Promise<CanvasDirectorCatalogResponse> {
+    const { data } = await apiClient.get<CanvasDirectorCatalogResponse>(
+      '/creative-canvases/director/catalog',
+      sessionConfig(signal),
+    )
+    return data
+  },
+
+  async getDirectorUsage(
+    clientRequestId: string,
+    responseId?: string,
+    signal?: AbortSignal,
+  ): Promise<{
+    input_tokens: number
+    output_tokens: number
+    actual_cost: number
+    currency?: string
+    duration_ms?: number | null
+  } | null> {
+    try {
+      const { data } = await apiClient.get<{
+        input_tokens: number
+        output_tokens: number
+        actual_cost: number
+        currency?: string
+        duration_ms?: number | null
+      }>(
+        `/creative-canvases/director/usage/${encodeURIComponent(clientRequestId)}`,
+        {
+          ...sessionConfig(signal),
+          params: responseId ? { response_id: responseId } : undefined,
+        },
+      )
+      return data
+    } catch (err) {
+      if (getApiErrorStatus(err) === 404) return null
+      throw err
+    }
   },
 
   async applyStoryboard(

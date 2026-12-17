@@ -63,12 +63,16 @@ func TestCanvasDirectorCapabilitiesRouteAndFlags(t *testing.T) {
 			var result struct{ Data json.RawMessage }
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
 			require.JSONEq(t, fmt.Sprintf(`{
-				"enabled":%t,"playground_enabled":%t,"max_shots":8,"min_shots":1,"max_anchors":6,
+				"enabled":%t,"playground_enabled":%t,"wallet_enabled":false,"funding_source":"group_key",
+				"bonus_balance_allowed":true,"default_model":"","rate_multiplier":0,"currency":"",
+				"max_shots":8,"min_shots":1,"max_anchors":6,
 				"max_nodes_per_board":160,"max_edges_per_board":320,
-				"presets":[{"id":"cinematic","label":"电影叙事","default_shots":4},
-					{"id":"commercial","label":"产品短片","default_shots":4},
-					{"id":"anime","label":"动画分镜","default_shots":6},
-					{"id":"vlog","label":"情绪短片","default_shots":3}]
+				"presets":[
+					{"id":"cinematic","label":"电影叙事","default_shots":4,"hint":"电影宽银幕质感、明确景别切换、流畅运镜与光影氛围"},
+					{"id":"commercial","label":"产品短片","default_shots":4,"hint":"节奏明快、特写与场景交替、高质感商业棚拍布光"},
+					{"id":"anime","label":"动画分镜","default_shots":6,"hint":"二次元/动画电影构图、表现力强、角色服装与发色严格统一"},
+					{"id":"vlog","label":"情绪短片","default_shots":3,"hint":"自然手持氛围、温柔自然光、细腻生活细节与情绪留白"}
+				]
 			}`, tc.canvas && tc.playground, tc.playground), string(result.Data))
 		})
 	}

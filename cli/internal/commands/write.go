@@ -162,14 +162,15 @@ func (a *App) cmdCanvasWrite(ctx context.Context, api *apiHelper, subcmd string,
 		fs := flag.NewFlagSet("canvas "+subcmd, flag.ContinueOnError)
 		filePath := fs.String("file", "", "JSON payload file")
 		usageLine := fmt.Sprintf("ttai canvas %s <canvas_id> --file <payload.json> [--json]", subcmd)
+		directorTip := "Tip: Use `ttai director storyboard --prompt \"...\" --board-id <canvas_id> --apply --json` to let the site's AI Director plan and apply a validated graph_version=4 storyboard automatically."
 		if hasLeadingHelpArg(args) {
-			return formatFlagHelp(fs, usageLine), nil
+			return formatFlagHelp(fs, usageLine, directorTip), nil
 		}
 		if len(args) < 1 || strings.TrimSpace(args[0]) == "" {
 			return nil, fmt.Errorf("usage: ttai canvas %s <canvas_id> --file <payload.json>", subcmd)
 		}
 		canvasID := args[0]
-		if h, shown, err := parseFlagSet(fs, args[1:], usageLine); shown || err != nil {
+		if h, shown, err := parseFlagSet(fs, args[1:], usageLine, directorTip); shown || err != nil {
 			return h, err
 		}
 		if fs.NArg() != 0 {

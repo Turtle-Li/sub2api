@@ -113,6 +113,12 @@ func (a *App) Execute(ctx context.Context, args []string) int {
 		} else {
 			data, err = a.cmdCapabilities(ctx, profile, rest[1:])
 		}
+	case "director":
+		if authErr := a.requireAuth(); authErr != nil && !hasAnyHelpArg(rest[1:]) && !hasLeadingHelpArg(rest[1:]) {
+			err = authErr
+		} else {
+			data, err = a.cmdDirector(ctx, profile, rest[1:])
+		}
 	case "canvas":
 		if authErr := a.requireAuth(); authErr != nil && !hasAnyHelpArg(rest[1:]) && !hasLeadingHelpArg(rest[1:]) {
 			err = authErr
@@ -438,8 +444,11 @@ func (a *App) cmdCanvas(ctx context.Context, profile string, args []string) (any
 		}
 		return api.doJSONGet(ctx, "/canvases/"+url.PathEscape(args[1]), nil)
 	case "director":
+		if len(args) > 1 && !isHelpArg(args[1]) {
+			return a.cmdDirector(ctx, profile, args[1:])
+		}
 		if hasAnyHelpArg(args[1:]) {
-			return helpOutput{text: "Usage:\n  ttai canvas director [--json]\n\nFetch director capabilities for creative canvases.\n"}, nil
+			return helpOutput{text: "Usage:\n  ttai canvas director [--json]\n  ttai director <capabilities|quote|storyboard|optimize|assist> [flags]\n\nFetch canvas director capabilities, or invoke the AI Director directly via `ttai director ...`.\n"}, nil
 		}
 		return api.doJSONGet(ctx, "/canvases/director/capabilities", nil)
 	case "audio-upload", "audio-list", "audio-delete":
@@ -702,6 +711,8 @@ Auth & diagnostic commands:
 Read & write commands:
   ttai me
   ttai capabilities [--module NAME] [--compact]
+  ttai director <capabilities|quote|storyboard|optimize|assist> [flags]
+      Plan graph_version=4 storyboards (--board-id <id> --apply), polish prompts, or get director advice (permanent balance only).
   ttai canvas <list|get <id>|director|create|update <id>|duplicate <id>|storyboard <id>|patch <id>|bind <id>|delete <id>>
   ttai canvas <audio-upload|audio-list|audio-delete <asset_id>>
   ttai canvas <export|exports|export-get|export-download> <canvas_id>

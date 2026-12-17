@@ -59,6 +59,9 @@ func RegisterAdminRoutes(
 			agentGuide := h.OpenAIGateway.AdminMediaStudioAgentGuide(settingService)
 			admin.GET("/media-studio/agent-guide", agentGuide)
 			admin.PUT("/media-studio/agent-guide", agentGuide)
+			directorWallet := h.OpenAIGateway.AdminDirectorWallet(settingService)
+			admin.GET("/media-studio/director-wallet", directorWallet)
+			admin.PUT("/media-studio/director-wallet", directorWallet)
 		}
 		if settingService != nil && h.ModelPlaza != nil {
 			directorModels := h.ModelPlaza.AdminCanvasDirectorModels(settingService)

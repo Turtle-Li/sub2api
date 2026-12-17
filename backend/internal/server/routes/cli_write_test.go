@@ -23,12 +23,14 @@ func TestCLIWriteScopeMatrix(t *testing.T) {
 	h.CLIOAuth = handler.NewCLIOAuthHandler(nil, nil, nil, cfg)
 	a := &cliTestAuthenticator{}
 	registerCLIWriteRoutes(r.Group("/cli/v1", middleware.CLIOAuthAuth(a)), h, nil, nil, cfg)
-	require.Len(t, r.Routes(), 18)
+	require.Len(t, r.Routes(), 20)
 	for _, route := range r.Routes() {
 		want := useraccess.CanvasWrite
 		switch {
 		case strings.Contains(route.Path, "/audio/"):
 			want = useraccess.AudioTTS
+		case strings.HasPrefix(route.Path, "/cli/v1/director/"):
+			want = useraccess.CanvasDirector
 		case strings.Contains(route.Path, "/voices"):
 			want = useraccess.VoiceEnroll
 			if route.Method == "DELETE" {
@@ -61,9 +63,9 @@ func TestCLIM3PaidRoutesFailClosedForAdministrator(t *testing.T) {
 	cfg := &config.Config{}
 	h := mcpRouteHandlers()
 	h.CLIOAuth = handler.NewCLIOAuthHandler(nil, nil, nil, cfg)
-	a := &cliTestAuthenticator{scopes: []string{useraccess.AudioTTS, useraccess.VoiceEnroll, useraccess.VoiceDelete, useraccess.ImageCreate, useraccess.VideoCreate}}
+	a := &cliTestAuthenticator{scopes: []string{useraccess.AudioTTS, useraccess.CanvasDirector, useraccess.VoiceEnroll, useraccess.VoiceDelete, useraccess.ImageCreate, useraccess.VideoCreate}}
 	registerCLIWriteRoutes(r.Group("/cli/v1", middleware.CLIOAuthAuth(a)), h, nil, nil, cfg)
-	for _, call := range [][2]string{{"POST", "audio/tts"}, {"POST", "voices"}, {"PATCH", "voices/cv_test"}, {"DELETE", "voices/cv_test"}, {"POST", "image/jobs"}, {"POST", "video/jobs"}} {
+	for _, call := range [][2]string{{"POST", "audio/tts"}, {"POST", "director/run"}, {"POST", "voices"}, {"PATCH", "voices/cv_test"}, {"DELETE", "voices/cv_test"}, {"POST", "image/jobs"}, {"POST", "video/jobs"}} {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(call[0], "/cli/v1/"+call[1], nil)
 		req.Header.Set("Authorization", "Bearer s2cli_at_test")

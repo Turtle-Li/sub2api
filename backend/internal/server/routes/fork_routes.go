@@ -154,6 +154,9 @@ var forkUserRoutes = httproutes.Registry[UserScope]{
 	{Name: "studio_agent_user", Register: registerForkStudioAgentRoutes},
 	{Name: "creative_canvas", Register: func(s UserScope) {
 		if s.Handlers.CreativeCanvas != nil {
+			if s.SettingService != nil {
+				s.Handlers.CreativeCanvas.SetDirectorWalletSettings(s.SettingService)
+			}
 			registerCreativeCanvasRoutes(s.Authenticated, s.Handlers.CreativeCanvas)
 		}
 		if s.Handlers.CanvasExport != nil {

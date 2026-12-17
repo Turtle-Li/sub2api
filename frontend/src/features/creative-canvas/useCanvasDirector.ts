@@ -21,6 +21,7 @@ import {
   getApiErrorMessage,
   getApiErrorStatus,
   type CanvasDirectorCapabilities,
+  type CanvasDirectorCatalogResponse,
   type CanvasDirectorPatchAppliedSummary,
   type CanvasDirectorPatchRequest,
   type CanvasStoryboardApplyRequest,
@@ -286,10 +287,19 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
   const auth = useAuthStore()
 
   const capabilities = shallowRef<CanvasDirectorCapabilities | null>(null)
+  const walletCatalog = shallowRef<CanvasDirectorCatalogResponse | null>(null)
   const catalog = shallowRef<PlaygroundCatalogResponse | null>(null)
   const loadingCatalog = ref(false)
   const catalogLoaded = ref(false)
   const catalogError = ref('')
+
+  const isWalletMode = computed(
+    () =>
+      walletCatalog.value?.mode === 'wallet' &&
+      walletCatalog.value.enabled === true &&
+      Array.isArray(walletCatalog.value.models) &&
+      walletCatalog.value.models.length > 0,
+  )
 
   const mode = ref<DirectorMode>('storyboard')
   const selectedModelId = ref('')
@@ -352,6 +362,66 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
   const blockedKeyIds = new Set<number>()
 
   const modelGroups = computed<DirectorModelGroupOption[]>(() => {
+    if (isWalletMode.value && walletCatalog.value) {
+      const rate = walletCatalog.value.rate_multiplier ?? 1
+      const currency = walletCatalog.value.currency === 'CNY' ? 'CNY' : 'USD'
+      const synthModels: PlaygroundCatalogModel[] = walletCatalog.value.models.map(m => ({
+        name: m.id,
+        platform: m.provider || 'openai',
+        supported_protocols: ['openai_responses'],
+        default_protocol: 'openai_responses',
+        capabilities: {
+          supports_thinking: Boolean(m.supports_thinking),
+          thinking_mode: m.supports_thinking ? 'openai_effort' : 'none',
+          allows_temperature: !m.supports_thinking,
+          allows_top_p: !m.supports_thinking,
+          forbid_temp_and_top_p_together: false,
+          forbid_sampling_when_thinking: true,
+          supports_prompt_cache: true,
+          prompt_cache_mode: 'auto_observed',
+          min_cache_tokens: 1024,
+          is_coding_featured: false,
+        },
+        pricing: null,
+        official_pricing: null,
+      }))
+      const synthGroup: PlaygroundCatalogGroup = {
+        id: 0,
+        name: 'AI 导演直连通道（永久余额）',
+        description: '站内直连 OpenAI 官方通道（自动同步按量倍率，仅扣永久余额）',
+        platform: 'openai',
+        subscription_type: 'standard',
+        rate_multiplier: rate,
+        user_rate_multiplier: rate,
+        peak_rate_enabled: false,
+        peak_start: '',
+        peak_end: '',
+        peak_rate_multiplier: 1,
+        is_exclusive: false,
+        long_context_pricing_enabled: false,
+        display_currency: currency,
+        has_active_subscription: false,
+        models: synthModels,
+      }
+      const options: DirectorModelOption[] = synthModels.map(model => ({
+        id: `wallet::${model.name}`,
+        groupId: 0,
+        groupName: synthGroup.name,
+        modelName: model.name,
+        group: synthGroup,
+        model,
+      }))
+      return [
+        {
+          groupId: 0,
+          groupName: synthGroup.name,
+          platform: 'openai',
+          rateMultiplier: rate,
+          options,
+        },
+      ]
+    }
+
     const groups = catalog.value?.groups ?? []
     const entries: Array<{
       group: DirectorModelGroupOption
@@ -415,7 +485,10 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
 
   // Fail-closed: require explicit server capability confirmation before allowing text calls.
   const directorEnabled = computed(() =>
-    Boolean(capabilities.value?.enabled === true && capabilities.value?.playground_enabled === true),
+    Boolean(
+      capabilities.value?.enabled === true &&
+        (capabilities.value?.wallet_enabled === true || capabilities.value?.playground_enabled === true),
+    ),
   )
 
   const isRunning = computed(
@@ -516,6 +589,7 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
     loadController?.abort()
     loadController = null
     capabilities.value = null
+    walletCatalog.value = null
     catalog.value = null
     catalogLoaded.value = false
     catalogError.value = ''
@@ -553,11 +627,39 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
       const caps = await creativeCanvasApi.getDirectorCapabilities(controller.signal)
       if (disposed || controller.signal.aborted) return false
       capabilities.value = caps
-      if (!caps.enabled || !caps.playground_enabled) {
+      if (!caps.enabled || (!caps.wallet_enabled && !caps.playground_enabled)) {
+        walletCatalog.value = null
         catalog.value = null
         catalogLoaded.value = true
         catalogError.value = '当前站点尚未开启创作画布 AI 导演或文本模型服务。'
         return false
+      }
+
+      if (caps.wallet_enabled) {
+        const wCat = await creativeCanvasApi.getDirectorCatalog(controller.signal)
+        if (disposed || controller.signal.aborted) return false
+        if (wCat.mode === 'wallet' && wCat.enabled && wCat.models.length > 0) {
+          walletCatalog.value = wCat
+          catalog.value = null
+          catalogLoaded.value = true
+          const saved = readSavedModelPref(uid)
+          const defaultWalletOptionId = wCat.default_model ? `wallet::${wCat.default_model}` : ''
+          const picked = pickInitialModelId(modelOptions.value, saved)
+          selectedModelId.value =
+            saved && modelOptions.value.some(o => o.id === picked)
+              ? picked
+              : defaultWalletOptionId && modelOptions.value.some(o => o.id === defaultWalletOptionId)
+                ? defaultWalletOptionId
+                : picked
+          return true
+        }
+        walletCatalog.value = null
+        if (!caps.playground_enabled) {
+          catalog.value = null
+          catalogLoaded.value = true
+          catalogError.value = 'AI 导演内部钱包通道暂无可用模型，请联系管理员检查配置。'
+          return false
+        }
       }
 
       const cat = await getPlaygroundCatalog({
@@ -566,6 +668,7 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
         scope: 'director',
       })
       if (disposed || controller.signal.aborted) return false
+      walletCatalog.value = null
       catalog.value = cat
       catalogLoaded.value = true
       selectedModelId.value = pickInitialModelId(modelOptions.value, readSavedModelPref(uid))
@@ -577,6 +680,7 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
     } catch (err) {
       if (disposed || isAbortLike(err)) return false
       capabilities.value = null
+      walletCatalog.value = null
       catalog.value = null
       catalogLoaded.value = true
       const httpStatus = getApiErrorStatus(err)
@@ -654,7 +758,9 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
       }
       if (disposed || runToken !== activeRunToken) return
       try {
-        const rec = await getPlaygroundUsage(clientRequestId, responseId, { sessionUserId: uid })
+        const rec = isWalletMode.value
+          ? await creativeCanvasApi.getDirectorUsage(clientRequestId, responseId)
+          : await getPlaygroundUsage(clientRequestId, responseId, { sessionUserId: uid })
         if (disposed || runToken !== activeRunToken) return
         if (rec) {
           usage.value = {
@@ -776,8 +882,9 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
     const tokenCounts = { input: 0, output: 0 }
 
     try {
-      const keyId = await resolveGroupKeyId(option.groupId, controller.signal)
-      resolvedKeyId = keyId
+      const usingWallet = isWalletMode.value
+      const keyId = usingWallet ? 0 : await resolveGroupKeyId(option.groupId, controller.signal)
+      resolvedKeyId = usingWallet ? null : keyId
       if (
         disposed ||
         myRunToken !== activeRunToken ||
@@ -802,15 +909,15 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
       const built = buildProtocolRequest({
         keyId,
         model: option.model,
-        protocol: option.model.default_protocol,
+        protocol: usingWallet ? 'openai_responses' : option.model.default_protocol,
         sessionId,
         turns: [{ role: 'user', content: input.userPrompt }],
         params,
       })
 
       const streamMeta = await streamPlaygroundInvocation({
-        path: built.path,
-        protocol: option.model.default_protocol,
+        path: usingWallet ? '/creative-canvases/director/invoke' : built.path,
+        protocol: usingWallet ? 'openai_responses' : option.model.default_protocol,
         body: built.body,
         sessionUserId: uid,
         signal: controller.signal,
@@ -1302,6 +1409,8 @@ export function useCanvasDirector(deps: UseCanvasDirectorDeps) {
 
   return {
     capabilities,
+    walletCatalog,
+    isWalletMode,
     loadingCatalog,
     catalogLoaded,
     catalogError,

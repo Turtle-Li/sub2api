@@ -117,11 +117,11 @@ Examples:
 Subcommands:
   list                                 List creative canvases
   get <canvas_id>                      Get canvas details and revision
-  director                             Get director capabilities
+  director [subcommand]                Get director capabilities or run 'ttai director <storyboard|optimize|assist>'
   create --title TEXT [--file JSON]    Create a canvas
   update <canvas_id> --file JSON       Replace canvas document
   duplicate <canvas_id> [--title TEXT] Duplicate a canvas
-  storyboard <canvas_id> --file JSON   Apply storyboard layout
+  storyboard <canvas_id> --file JSON   Apply storyboard layout (tip: use 'ttai director storyboard --board-id <id> --apply' to generate automatically)
   patch <canvas_id> --file JSON        Apply director patch
   bind <canvas_id> [flags]             Bind a generated job attempt to a canvas node
   delete <canvas_id> --revision N      Delete a canvas

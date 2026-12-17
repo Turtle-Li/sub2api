@@ -1,5 +1,6 @@
 <template>
   <div class="space-y-4">
+    <DirectorWalletCard />
     <section class="card overflow-hidden" aria-label="AI 导演可用模型目录">
       <div
         class="flex flex-wrap items-center justify-between gap-3 border-b border-gray-200 px-5 py-4 dark:border-dark-600"
@@ -305,6 +306,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import DirectorWalletCard from './DirectorWalletCard.vue'
 import {
   getCanvasDirectorModels,
   updateCanvasDirectorModels,

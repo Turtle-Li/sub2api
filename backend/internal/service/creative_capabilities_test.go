@@ -50,12 +50,22 @@ func TestCreativeCapabilitiesReadOnlyProjection(t *testing.T) {
 	require.Equal(t, false, bgmMod["enabled"])
 	require.Empty(t, bgmMod["models"])
 	require.Contains(t, bgmMod["operations"], "quote")
+	dirMod, ok := mods["director"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, false, dirMod["enabled"])
+	require.Equal(t, "permanent_balance_only", dirMod["funding_source"])
+	require.Equal(t, false, dirMod["bonus_balance_allowed"])
+	require.Contains(t, dirMod["operations"], "storyboard")
+	require.NotEmpty(t, dirMod["when_to_use"])
+	normMods, err := NormalizeCapabilityModules("director,ai_director")
+	require.NoError(t, err)
+	require.Equal(t, []string{"director"}, normMods)
 	raw, e := json.Marshal(caps)
 	require.NoError(t, e)
 	for _, secret := range []string{"account_id", "group_id", "key_id", "api_key", "quote_id", "render.secret.internal", "never-leak-secret"} {
 		require.NotContains(t, string(raw), secret)
 	}
-	require.Contains(t, string(raw), `"permanent_balance_only":["video","audio_tts","audio_bgm","voice_enroll"]`)
+	require.Contains(t, string(raw), `"permanent_balance_only":["video","audio_tts","audio_bgm","voice_enroll","director"]`)
 }
 
 type cliDirectoryStore struct {
