@@ -31,12 +31,12 @@ type doctorCheck struct {
 }
 
 type doctorReport struct {
-	OK           bool          `json:"ok"`
-	Version      string        `json:"version"`
-	Platform     string        `json:"platform"`
-	Profile      string        `json:"profile"`
-	Environment  auth.EnvInfo  `json:"environment"`
-	Checks       []doctorCheck `json:"checks"`
+	OK          bool          `json:"ok"`
+	Version     string        `json:"version"`
+	Platform    string        `json:"platform"`
+	Profile     string        `json:"profile"`
+	Environment auth.EnvInfo  `json:"environment"`
+	Checks      []doctorCheck `json:"checks"`
 }
 
 func (a *App) cmdDoctor(ctx context.Context, profile string, args []string) (any, error) {

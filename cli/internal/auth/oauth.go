@@ -645,17 +645,17 @@ func buildAuthorizeURL(meta Metadata, redirectURI string, scopes []string, state
 }
 
 var knownOAuthErrorMessages = map[string]string{
-	"authorization_pending":  "The authorization request is still pending",
-	"slow_down":              "Polling too frequently; waiting longer before retrying",
-	"access_denied":          "Authorization request was denied",
-	"expired_token":          "Authorization code or device code has expired",
-	"invalid_grant":          "Authorization code, device code, or refresh token is invalid, expired, or already used",
-	"invalid_client":         "Unknown or invalid OAuth client",
-	"invalid_scope":          "Requested scope is unsupported or invalid",
-	"invalid_request":        "Malformed or unsupported OAuth request",
-	"unsupported_grant_type": "Server does not support this OAuth grant type",
+	"authorization_pending":   "The authorization request is still pending",
+	"slow_down":               "Polling too frequently; waiting longer before retrying",
+	"access_denied":           "Authorization request was denied",
+	"expired_token":           "Authorization code or device code has expired",
+	"invalid_grant":           "Authorization code, device code, or refresh token is invalid, expired, or already used",
+	"invalid_client":          "Unknown or invalid OAuth client",
+	"invalid_scope":           "Requested scope is unsupported or invalid",
+	"invalid_request":         "Malformed or unsupported OAuth request",
+	"unsupported_grant_type":  "Server does not support this OAuth grant type",
 	"temporarily_unavailable": "OAuth service is temporarily unavailable",
-	"server_error":           "Server encountered an OAuth error",
+	"server_error":            "Server encountered an OAuth error",
 }
 
 func sanitizeOAuthCode(raw string) string {

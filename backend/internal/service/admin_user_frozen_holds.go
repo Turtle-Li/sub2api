@@ -41,15 +41,15 @@ var (
 
 // FrozenHoldItem describes a single active or review hold across user billing ledgers.
 type FrozenHoldItem struct {
-	Source       string    `json:"source"`
-	RecordID     string    `json:"record_id"`
-	PublicID     string    `json:"public_id,omitempty"`
-	NativeID     string    `json:"native_id,omitempty"`
-	Model        string    `json:"model,omitempty"`
-	State        string    `json:"state"`
-	ReviewReason string    `json:"review_reason,omitempty"`
-	HoldAmount   float64   `json:"hold_amount"`
-	Currency     string    `json:"currency,omitempty"`
+	Source               string    `json:"source"`
+	RecordID             string    `json:"record_id"`
+	PublicID             string    `json:"public_id,omitempty"`
+	NativeID             string    `json:"native_id,omitempty"`
+	Model                string    `json:"model,omitempty"`
+	State                string    `json:"state"`
+	ReviewReason         string    `json:"review_reason,omitempty"`
+	HoldAmount           float64   `json:"hold_amount"`
+	Currency             string    `json:"currency,omitempty"`
 	CreatedAt            time.Time `json:"created_at"`
 	Releasable           bool      `json:"releasable"`
 	AllowConfirmCaptured bool      `json:"allow_confirm_captured,omitempty"`

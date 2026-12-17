@@ -481,5 +481,13 @@ func (h *MediaActivityHandler) loadStatsCached(ctx context.Context, filter servi
 			Degraded:      true,
 		}
 	}
-	return val.(*service.MediaActivityStats)
+	stats, ok := val.(*service.MediaActivityStats)
+	if !ok || stats == nil {
+		return &service.MediaActivityStats{
+			ByOperation:   []service.MediaActivityOpBreakdown{},
+			TopErrorCodes: []service.MediaActivityErrorBucket{},
+			Degraded:      true,
+		}
+	}
+	return stats
 }

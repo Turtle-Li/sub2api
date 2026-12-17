@@ -19,22 +19,22 @@ import (
 )
 
 const (
-	CLIClientID                = "ttai_cli"
-	LegacyCLIClientID          = "sub2_cli"
-	CLIClientName              = "TTAI CLI"
-	CLIResource                = "urn:ttai:cli:v1"
-	LegacyCLIResource          = "urn:sub2api:cli:v1"
-	CLIAccessTokenPrefix       = "ttai_at_"
-	LegacyCLIAccessTokenPrefix = "s2cli_at_"
-	CLIRefreshTokenPrefix      = "ttai_rt_"
+	CLIClientID                 = "ttai_cli"
+	LegacyCLIClientID           = "sub2_cli"
+	CLIClientName               = "TTAI CLI"
+	CLIResource                 = "urn:ttai:cli:v1"
+	LegacyCLIResource           = "urn:sub2api:cli:v1"
+	CLIAccessTokenPrefix        = "ttai_at_"
+	LegacyCLIAccessTokenPrefix  = "s2cli_at_"
+	CLIRefreshTokenPrefix       = "ttai_rt_"
 	LegacyCLIRefreshTokenPrefix = "s2cli_rt_"
-	CLIAuthCodePrefix          = "ttai_code_"
-	LegacyCLIAuthCodePrefix    = "s2cli_code_"
-	AuditAuthMethodCLIOAuth    = "cli_oauth"
-	CLIOAuthGrantLimit         = 20
-	CLIOAuthAccessLifetime     = 10 * time.Minute
-	CLIOAuthCodeLifetime       = 5 * time.Minute
-	CLIOAuthGrantLifetime      = 30 * 24 * time.Hour
+	CLIAuthCodePrefix           = "ttai_code_"
+	LegacyCLIAuthCodePrefix     = "s2cli_code_"
+	AuditAuthMethodCLIOAuth     = "cli_oauth"
+	CLIOAuthGrantLimit          = 20
+	CLIOAuthAccessLifetime      = 10 * time.Minute
+	CLIOAuthCodeLifetime        = 5 * time.Minute
+	CLIOAuthGrantLifetime       = 30 * 24 * time.Hour
 	// last_used_at is advisory; writing it once per interval keeps requests read-only.
 	CLIOAuthTouchInterval = time.Minute
 )

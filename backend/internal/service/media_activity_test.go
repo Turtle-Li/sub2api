@@ -10,11 +10,11 @@ import (
 )
 
 type stubMediaActivityRepo struct {
-	mu       sync.Mutex
-	inserts  []MediaActivityEntry
-	updates  []MediaActivityTerminalUpdate
-	deltas   []MediaActivityHourlyDelta
-	blockCh  chan struct{}
+	mu      sync.Mutex
+	inserts []MediaActivityEntry
+	updates []MediaActivityTerminalUpdate
+	deltas  []MediaActivityHourlyDelta
+	blockCh chan struct{}
 }
 
 func (s *stubMediaActivityRepo) InsertBatch(_ context.Context, entries []MediaActivityEntry) error {

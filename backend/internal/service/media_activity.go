@@ -215,12 +215,12 @@ type MediaActivityListResult struct {
 }
 
 type MediaActivityOpBreakdown struct {
-	Operation   int16   `json:"operation"`
-	Label       string  `json:"label"`
-	Total       int64   `json:"total"`
-	Succeeded   int64   `json:"succeeded"`
-	Failed      int64   `json:"failed"`
-	ChargedSum  float64 `json:"charged_sum"`
+	Operation  int16   `json:"operation"`
+	Label      string  `json:"label"`
+	Total      int64   `json:"total"`
+	Succeeded  int64   `json:"succeeded"`
+	Failed     int64   `json:"failed"`
+	ChargedSum float64 `json:"charged_sum"`
 }
 
 type MediaActivityErrorBucket struct {
@@ -229,18 +229,18 @@ type MediaActivityErrorBucket struct {
 }
 
 type MediaActivityStats struct {
-	TotalRequests    int64                      `json:"total_requests"`
-	SucceededCount   int64                      `json:"succeeded_count"`
-	FailedCount      int64                      `json:"failed_count"`
-	InProgressCount  int64                      `json:"in_progress_count"`
-	ReviewCount      int64                      `json:"review_count"`
-	SuccessRate      float64                    `json:"success_rate"`
-	TotalCharged     float64                    `json:"total_charged"`
-	AvgDurationMs    int64                      `json:"avg_duration_ms"`
-	ByOperation      []MediaActivityOpBreakdown `json:"by_operation"`
-	TopErrorCodes    []MediaActivityErrorBucket `json:"top_error_codes"`
-	Degraded         bool                       `json:"degraded,omitempty"`
-	FromRollup       bool                       `json:"from_rollup,omitempty"`
+	TotalRequests   int64                      `json:"total_requests"`
+	SucceededCount  int64                      `json:"succeeded_count"`
+	FailedCount     int64                      `json:"failed_count"`
+	InProgressCount int64                      `json:"in_progress_count"`
+	ReviewCount     int64                      `json:"review_count"`
+	SuccessRate     float64                    `json:"success_rate"`
+	TotalCharged    float64                    `json:"total_charged"`
+	AvgDurationMs   int64                      `json:"avg_duration_ms"`
+	ByOperation     []MediaActivityOpBreakdown `json:"by_operation"`
+	TopErrorCodes   []MediaActivityErrorBucket `json:"top_error_codes"`
+	Degraded        bool                       `json:"degraded,omitempty"`
+	FromRollup      bool                       `json:"from_rollup,omitempty"`
 }
 
 // MediaActivityRepository is the storage contract for activity logs.

@@ -305,11 +305,11 @@ func (a *Authenticator) StartDeviceLogin(ctx context.Context, opts DeviceLoginOp
 	}
 
 	var (
-		existing       *PendingDeviceLogin
-		startGen       int64
-		prevHadCreds   bool
-		prevUpdated    time.Time
-		prevSessionID  string
+		existing      *PendingDeviceLogin
+		startGen      int64
+		prevHadCreds  bool
+		prevUpdated   time.Time
+		prevSessionID string
 	)
 	now := a.now()
 	if err := a.Store.WithLockContext(ctx, func() error {

@@ -13,11 +13,11 @@ import (
 )
 
 var (
-	ErrTeamVoiceQuotaExhausted       = infraerrors.Conflict("TEAM_VOICE_QUOTA_EXHAUSTED", "团队声纹总配额已满，请先删除闲置团队声纹释放上游槽位，或升级团队会员等级。")
-	ErrTeamVoiceApprovalRequired     = infraerrors.Forbidden("TEAM_VOICE_QUOTA_APPROVAL_REQUIRED", "当前无可用的个人声纹配额；如需使用团队声纹配额，请先在团队工作区向管理员提交申请。")
-	ErrTeamVoiceDeleteForbidden      = infraerrors.Forbidden("TEAM_VOICE_DELETE_FORBIDDEN", "团队共享声纹属于团队资产，仅支持由团队管理员在团队工作区删除。")
-	ErrTeamVoiceRequestLimit         = infraerrors.Conflict("TEAM_VOICE_REQUEST_LIMIT", "您当前待审批的声纹配额申请过多，请等待管理员处理后再提交。")
-	ErrTeamVoiceRequestNotFound      = infraerrors.NotFound("TEAM_VOICE_REQUEST_NOT_FOUND", "声纹配额申请记录不存在。")
+	ErrTeamVoiceQuotaExhausted         = infraerrors.Conflict("TEAM_VOICE_QUOTA_EXHAUSTED", "团队声纹总配额已满，请先删除闲置团队声纹释放上游槽位，或升级团队会员等级。")
+	ErrTeamVoiceApprovalRequired       = infraerrors.Forbidden("TEAM_VOICE_QUOTA_APPROVAL_REQUIRED", "当前无可用的个人声纹配额；如需使用团队声纹配额，请先在团队工作区向管理员提交申请。")
+	ErrTeamVoiceDeleteForbidden        = infraerrors.Forbidden("TEAM_VOICE_DELETE_FORBIDDEN", "团队共享声纹属于团队资产，仅支持由团队管理员在团队工作区删除。")
+	ErrTeamVoiceRequestLimit           = infraerrors.Conflict("TEAM_VOICE_REQUEST_LIMIT", "您当前待审批的声纹配额申请过多，请等待管理员处理后再提交。")
+	ErrTeamVoiceRequestNotFound        = infraerrors.NotFound("TEAM_VOICE_REQUEST_NOT_FOUND", "声纹配额申请记录不存在。")
 	ErrTeamVoiceRequestStateConflict   = infraerrors.Conflict("TEAM_VOICE_REQUEST_STATE_CONFLICT", "当前申请状态不允许执行此操作。")
 	ErrTeamVoiceUpstreamDeleteFailed   = infraerrors.ServiceUnavailable("TEAM_VOICE_UPSTREAM_DELETE_FAILED", "上游声纹删除失败，暂未释放本地与上游槽位，请稍后重试。")
 	ErrVoiceCleanupAccountMissing      = errors.New("bound upstream account missing; cannot confirm upstream voice deletion")

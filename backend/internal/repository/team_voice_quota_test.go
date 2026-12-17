@@ -371,7 +371,8 @@ func TestDeleteDashScopeVoice_ProductionHTTPUpstreamBlocksRedirectToFakeSuccess(
 	}))
 	defer srv.Close()
 
-	prodUpstream := NewHTTPUpstream(&config.Config{}).(*httpUpstreamService)
+	prodUpstream, ok := NewHTTPUpstream(&config.Config{}).(*httpUpstreamService)
+	require.True(t, ok)
 	gwSvc := service.NewOpenAIGatewayService(
 		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
 		&prodRedirectUpstreamAdapter{prod: prodUpstream, client: srv.Client()},

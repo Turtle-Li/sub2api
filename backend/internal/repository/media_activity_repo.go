@@ -83,23 +83,23 @@ func (r *mediaActivityRepository) InsertBatch(ctx context.Context, entries []ser
 	) VALUES `
 
 	var sb strings.Builder
-	sb.WriteString(insertHeader)
+	_, _ = sb.WriteString(insertHeader)
 
 	args := make([]any, 0, len(entries)*cols)
 	for i, e := range entries {
 		if i > 0 {
-			sb.WriteByte(',')
+			_ = sb.WriteByte(',')
 		}
 		base := i * cols
-		sb.WriteByte('(')
+		_ = sb.WriteByte('(')
 		for c := 1; c <= cols; c++ {
 			if c > 1 {
-				sb.WriteByte(',')
+				_ = sb.WriteByte(',')
 			}
-			sb.WriteByte('$')
-			sb.WriteString(strconv.Itoa(base + c))
+			_ = sb.WriteByte('$')
+			_, _ = sb.WriteString(strconv.Itoa(base + c))
 		}
-		sb.WriteByte(')')
+		_ = sb.WriteByte(')')
 		args = append(args, mediaActivityInsertArgs(e)...)
 	}
 	if _, err := r.db.ExecContext(ctx, sb.String(), args...); err == nil {
@@ -259,7 +259,7 @@ func (r *mediaActivityRepository) UpsertHourlyBatch(ctx context.Context, deltas 
 	}
 	const cols = 9
 	var sb strings.Builder
-	sb.WriteString(`INSERT INTO media_activity_hourly (
+	_, _ = sb.WriteString(`INSERT INTO media_activity_hourly (
 		bucket_hour, source, operation, status, error_code,
 		request_count, repeat_sum, charged_sum, duration_ms_sum
 	) VALUES `)
@@ -267,25 +267,25 @@ func (r *mediaActivityRepository) UpsertHourlyBatch(ctx context.Context, deltas 
 	args := make([]any, 0, len(deltas)*cols)
 	for i, d := range deltas {
 		if i > 0 {
-			sb.WriteByte(',')
+			_ = sb.WriteByte(',')
 		}
 		base := i * cols
-		sb.WriteByte('(')
+		_ = sb.WriteByte('(')
 		for c := 1; c <= cols; c++ {
 			if c > 1 {
-				sb.WriteByte(',')
+				_ = sb.WriteByte(',')
 			}
-			sb.WriteByte('$')
-			sb.WriteString(strconv.Itoa(base + c))
+			_ = sb.WriteByte('$')
+			_, _ = sb.WriteString(strconv.Itoa(base + c))
 		}
-		sb.WriteByte(')')
+		_ = sb.WriteByte(')')
 		args = append(args,
 			d.BucketHour.UTC().Truncate(time.Hour),
 			d.Source, d.Operation, d.Status, d.ErrorCode,
 			d.RequestCount, d.RepeatSum, d.ChargedSum, d.DurationMsSum,
 		)
 	}
-	sb.WriteString(` ON CONFLICT (bucket_hour, source, operation, status, error_code) DO UPDATE SET
+	_, _ = sb.WriteString(` ON CONFLICT (bucket_hour, source, operation, status, error_code) DO UPDATE SET
 		request_count = media_activity_hourly.request_count + EXCLUDED.request_count,
 		repeat_sum = media_activity_hourly.repeat_sum + EXCLUDED.repeat_sum,
 		charged_sum = media_activity_hourly.charged_sum + EXCLUDED.charged_sum,
