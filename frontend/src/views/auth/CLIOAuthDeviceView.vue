@@ -41,7 +41,7 @@
           </div>
         </div>
 
-        <!-- Step 2: Preview & Consent -->
+        <!-- Step 2: Preview & One-Click Consent (matches local CLIOAuthAuthorizeView) -->
         <form v-else-if="preview" class="cli-auth-form" @submit.prevent="submitDecision(true)">
           <div class="cli-auth-header">
             <h1 id="cli-device-title" class="cli-auth-title">
@@ -51,69 +51,35 @@
 
             <p class="cli-device-line">
               <span class="cli-device-chip" data-testid="device-name">{{ preview.device_name || t('cli.deviceUnknown') }}</span>
-              <span class="cli-unverified-tag">{{ t('cli.deviceSelfReportedTag') }}</span>
+              <span class="cli-device-copy">{{ deviceRequestText }}</span>
             </p>
           </div>
 
           <div class="cli-meta-strip">
-            <div class="cli-account-row">
-              <span class="cli-account-label">{{ t('cli.deviceCodeDisplay') }}</span>
-              <span data-testid="verified-user-code" class="cli-code-badge">{{ preview.user_code }}</span>
-            </div>
             <div v-if="authStore.user?.email" class="cli-account-row">
               <span class="cli-account-label">{{ t('cli.currentAccount') }}</span>
               <span class="cli-account-email" :title="authStore.user.email">{{ authStore.user.email }}</span>
             </div>
-            <p class="cli-expiry-hint">{{ t('cli.deviceExpiresAt', { date: formatDate(preview.expires_at) }) }}</p>
+            <div class="cli-account-row">
+              <span class="cli-account-label">{{ t('cli.deviceCodeDisplay') }}</span>
+              <span data-testid="verified-user-code" class="cli-code-badge">{{ preview.user_code }}</span>
+            </div>
           </div>
 
           <div class="cli-cap-section">
-            <p class="cli-cap-intro">{{ t('cli.permissionsTitle') }}</p>
-            <p class="cli-cap-hint">{{ t('cli.permissionsHint') }}</p>
-            <ul class="cli-scope-list" data-testid="device-scope-list">
-              <li v-for="scope in preview.requested_scopes" :key="scope.id" class="cli-scope-item">
-                <label class="cli-scope-label">
-                  <input
-                    v-model="selectedScopes"
-                    type="checkbox"
-                    :value="scope.id"
-                    :data-testid="`scope-checkbox-${scope.id}`"
-                    class="cli-checkbox"
-                    :disabled="submitting"
-                  />
-                  <span class="cli-scope-body">
-                    <span class="cli-scope-head">
-                      <span class="cli-cap-title">{{ isZhLocale() ? scope.label_zh : scope.label_en }}</span>
-                      <span
-                        class="cli-scope-badge"
-                        :class="scope.destructive ? 'is-danger' : scope.read_only ? 'is-read' : 'is-write'"
-                      >
-                        {{
-                          scope.destructive
-                            ? t('cli.deviceDestructiveBadge')
-                            : scope.read_only
-                              ? t('cli.readOnlyBadge')
-                              : t('cli.writeBadge')
-                        }}
-                      </span>
-                    </span>
-                    <span class="cli-cap-desc">{{ isZhLocale() ? scope.description_zh : scope.description_en }}</span>
-                  </span>
-                </label>
+            <p class="cli-cap-intro">{{ t('cli.capabilitiesIntro') }}</p>
+            <ul class="cli-cap-list" data-testid="capability-summary">
+              <li v-for="cap in capabilityGroups" :key="cap.key" class="cli-cap-item">
+                <svg class="cli-cap-check h-4 w-4 shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M3.5 8.25L6.5 11.25L12.5 4.75" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <div class="cli-cap-text">
+                  <span class="cli-cap-title">{{ cap.title }}</span>
+                  <span class="cli-cap-desc">{{ cap.description }}</span>
+                </div>
               </li>
             </ul>
           </div>
-
-          <label class="cli-confirm-box">
-            <input
-              v-model="confirmedSelf"
-              data-testid="confirm-self-checkbox"
-              type="checkbox"
-              class="cli-checkbox"
-              :disabled="submitting"
-            />
-            <span>{{ t('cli.deviceConfirmSelf') }}</span>
-          </label>
 
           <p v-if="submitError" role="alert" class="cli-error-callout">
             {{ submitError }}
@@ -126,7 +92,11 @@
               class="cli-btn-primary"
               :disabled="submitting"
             >
-              <span>{{ submitting && pendingAction === 'approve' ? t('cli.deviceApproving') : t('cli.deviceApprove') }}</span>
+              <svg v-if="submitting && pendingAction === 'approve'" class="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3.2" />
+                <path class="opacity-85" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+              </svg>
+              <span>{{ submitting && pendingAction === 'approve' ? t('cli.approving') : t('cli.approve') }}</span>
             </button>
 
             <button
@@ -136,7 +106,7 @@
               :disabled="submitting"
               @click="submitDecision(false)"
             >
-              <span>{{ submitting && pendingAction === 'deny' ? t('cli.deviceDenying') : t('cli.deviceDeny') }}</span>
+              <span>{{ submitting && pendingAction === 'deny' ? t('cli.deviceDenying') : t('cli.deny') }}</span>
             </button>
 
             <button
@@ -152,6 +122,26 @@
 
           <div class="cli-trust-footer">
             <p class="cli-security-note">{{ t('cli.deviceSecuritySummary') }}</p>
+
+            <details class="cli-details" data-testid="connection-details">
+              <summary class="cli-details-summary">
+                <span>{{ t('cli.connectionDetails') }}</span>
+                <svg class="cli-details-chevron h-3.5 w-3.5" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M4.5 6.25L8 9.75L11.5 6.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </summary>
+              <dl class="cli-details-grid">
+                <div class="cli-details-row">
+                  <dt>{{ t('cli.deviceName') }}</dt>
+                  <dd>{{ preview.device_name || t('cli.deviceUnknown') }}</dd>
+                </div>
+                <div class="cli-details-row">
+                  <dt>{{ t('cli.deviceCodeDisplay') }}</dt>
+                  <dd class="cli-mono">{{ preview.user_code }}</dd>
+                </div>
+                <p class="cli-expiry-hint">{{ t('cli.deviceExpiresAt', { date: formatDate(preview.expires_at) }) }}</p>
+              </dl>
+            </details>
           </div>
         </form>
 
@@ -214,12 +204,18 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { cliAPI, type CLIDevicePreview } from '@/api/cli'
+import { cliAPI, type CLIDevicePreview, type CLIScopeMetadata } from '@/api/cli'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { formatDate } from '@/utils/format'
 
 const CODE_ALPHABET = /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{10}$/
+
+interface CapabilityGroup {
+  key: string
+  title: string
+  description: string
+}
 
 const { t, locale } = useI18n()
 const authStore = useAuthStore()
@@ -232,8 +228,6 @@ const pendingAction = ref<'approve' | 'deny' | null>(null)
 const previewError = ref('')
 const submitError = ref('')
 const preview = ref<CLIDevicePreview | null>(null)
-const selectedScopes = ref<string[]>([])
-const confirmedSelf = ref(false)
 const completedState = ref<'approved' | 'denied' | null>(null)
 
 function containsUpstreamBrand(raw: string): boolean {
@@ -256,9 +250,84 @@ const displayClientName = computed(() => {
   return customSiteName.value ? `${customSiteName.value} CLI` : t('cli.defaultClientName')
 })
 
+const deviceRequestText = computed(() =>
+  customSiteName.value
+    ? t('cli.deviceRequestSiteHint', { site: customSiteName.value })
+    : t('cli.deviceRequestHint')
+)
+
 function isZhLocale(): boolean {
   return String(locale.value || '').toLowerCase().startsWith('zh')
 }
+
+const capabilityGroups = computed<CapabilityGroup[]>(() => {
+  const scopes = preview.value?.requested_scopes ?? []
+  const ids = new Set(scopes.map(item => item.id))
+  const consumed = new Set<string>()
+  const groups: CapabilityGroup[] = []
+
+  if (ids.has('account:read')) {
+    consumed.add('account:read')
+    groups.push({
+      key: 'account',
+      title: t('cli.capAccountTitle'),
+      description: t('cli.capAccountDesc')
+    })
+  }
+
+  const canvasIds = ['canvas:read', 'canvas:write', 'canvas:delete'].filter(id => ids.has(id))
+  if (canvasIds.length > 0) {
+    canvasIds.forEach(id => consumed.add(id))
+    const canWrite = ids.has('canvas:write') || ids.has('canvas:delete')
+    groups.push({
+      key: 'canvas',
+      title: t('cli.capCanvasTitle'),
+      description: canWrite ? t('cli.capCanvasFullDesc') : t('cli.capCanvasReadDesc')
+    })
+  }
+
+  const mediaIds = ['media:image:read', 'media:image:create', 'media:video:read', 'media:video:create'].filter(id => ids.has(id))
+  if (mediaIds.length > 0) {
+    mediaIds.forEach(id => consumed.add(id))
+    const canCreateImage = ids.has('media:image:create')
+    const canCreateVideo = ids.has('media:video:create')
+    let description = t('cli.capMediaReadDesc')
+    if (canCreateImage && canCreateVideo) {
+      description = t('cli.capMediaFullDesc')
+    } else if (canCreateImage) {
+      description = t('cli.capMediaImageFullDesc')
+    } else if (canCreateVideo) {
+      description = t('cli.capMediaVideoFullDesc')
+    }
+    groups.push({
+      key: 'media',
+      title: t('cli.capMediaTitle'),
+      description
+    })
+  }
+
+  const audioIds = ['media:audio:tts', 'media:audio:bgm', 'voice:read', 'voice:enroll', 'voice:delete'].filter(id => ids.has(id))
+  if (audioIds.length > 0) {
+    audioIds.forEach(id => consumed.add(id))
+    const canMutateAudio = ids.has('media:audio:tts') || ids.has('media:audio:bgm') || ids.has('voice:enroll') || ids.has('voice:delete')
+    groups.push({
+      key: 'audio',
+      title: t('cli.capAudioTitle'),
+      description: canMutateAudio ? t('cli.capAudioFullDesc') : t('cli.capAudioReadDesc')
+    })
+  }
+
+  const extras: CLIScopeMetadata[] = scopes.filter(item => !consumed.has(item.id))
+  for (const extra of extras) {
+    groups.push({
+      key: `extra-${extra.id}`,
+      title: isZhLocale() ? extra.label_zh : extra.label_en,
+      description: isZhLocale() ? extra.description_zh : extra.description_en
+    })
+  }
+
+  return groups
+})
 
 function normalizeManualCode(input: string): string | null {
   if (/[^\x20-\x7E]/.test(input)) return null
@@ -290,14 +359,7 @@ async function lookupCode(): Promise<void> {
   previewError.value = ''
   submitError.value = ''
   try {
-    const res = await cliAPI.previewDeviceAuthorization(normalized)
-    preview.value = res
-    // Balanced Scheme B: check non-destructive scopes by default; destructive scopes
-    // always start unchecked (even when a request asks only for destructive scopes).
-    selectedScopes.value = res.requested_scopes
-      .filter(sc => !sc.destructive)
-      .map(sc => sc.id)
-    confirmedSelf.value = false
+    preview.value = await cliAPI.previewDeviceAuthorization(normalized)
   } catch (error) {
     previewError.value = errorMessage(error, t('cli.deviceLoadFailed'))
   } finally {
@@ -308,15 +370,10 @@ async function lookupCode(): Promise<void> {
 async function submitDecision(approved: boolean): Promise<void> {
   if (submitting.value || !preview.value) return
   submitError.value = ''
-  if (approved) {
-    if (selectedScopes.value.length === 0) {
-      submitError.value = t('cli.selectAtLeastOne')
-      return
-    }
-    if (!confirmedSelf.value) {
-      submitError.value = t('cli.deviceConfirmRequired')
-      return
-    }
+  const approvedScopes = approved ? preview.value.requested_scopes.map(scope => scope.id) : []
+  if (approved && approvedScopes.length === 0) {
+    submitError.value = t('cli.selectAtLeastOne')
+    return
   }
   submitting.value = true
   pendingAction.value = approved ? 'approve' : 'deny'
@@ -325,7 +382,7 @@ async function submitDecision(approved: boolean): Promise<void> {
       user_code: preview.value.user_code,
       preview_token: preview.value.preview_token,
       approved,
-      scopes: approved ? [...selectedScopes.value] : []
+      scopes: approvedScopes
     })
     completedState.value = result.approved ? 'approved' : 'denied'
     preview.value = null
@@ -341,8 +398,6 @@ function resetToCodeEntry(): void {
   preview.value = null
   previewError.value = ''
   submitError.value = ''
-  selectedScopes.value = []
-  confirmedSelf.value = false
 }
 
 onMounted(() => {
@@ -631,118 +686,132 @@ onMounted(() => {
 }
 
 .cli-cap-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  border-top: 1px solid var(--ca-hairline);
+  padding-top: 18px;
 }
 
 .cli-cap-intro {
-  margin: 0;
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--ca-ink);
-}
-
-.cli-cap-hint {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.45;
+  margin: 0 0 12px;
+  font-size: 12.5px;
+  font-weight: 550;
   color: var(--ca-muted);
 }
 
-.cli-scope-list {
-  margin: 4px 0 0;
+.cli-cap-list {
+  margin: 0;
   padding: 0;
   list-style: none;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  max-height: 260px;
-  overflow-y: auto;
+  gap: 11px;
 }
 
-.cli-scope-item {
-  border-radius: 12px;
-  border: 1px solid var(--ca-hairline);
-  background: var(--ca-subtle-bg);
-  padding: 10px 12px;
-}
-
-.cli-scope-label {
+.cli-cap-item {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  cursor: pointer;
 }
 
-.cli-checkbox {
+.cli-cap-check {
   margin-top: 2px;
-  height: 16px;
-  width: 16px;
-  accent-color: var(--ca-accent);
-  flex-shrink: 0;
+  color: var(--ca-accent);
 }
 
-.cli-scope-body {
+.cli-cap-text {
   display: flex;
+  min-width: 0;
   flex: 1;
   flex-direction: column;
   gap: 2px;
-  min-width: 0;
-}
-
-.cli-scope-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
 }
 
 .cli-cap-title {
   font-size: 13.5px;
   font-weight: 600;
+  line-height: 1.35;
   color: var(--ca-ink);
 }
 
 .cli-cap-desc {
-  font-size: 12px;
+  font-size: 12.5px;
+  line-height: 1.45;
   color: var(--ca-muted);
 }
 
-.cli-scope-badge {
-  border-radius: 999px;
-  padding: 2px 8px;
-  font-size: 11px;
-  font-weight: 600;
-  white-space: nowrap;
+.cli-device-copy {
+  font-size: 13.5px;
+  color: var(--ca-muted);
 }
 
-.cli-scope-badge.is-read {
-  background: rgba(16, 185, 129, 0.14);
-  color: #10b981;
+.cli-details {
+  font-size: 12px;
 }
 
-.cli-scope-badge.is-write {
-  background: rgba(245, 158, 11, 0.16);
-  color: #d97706;
-}
-
-.cli-scope-badge.is-danger {
-  background: var(--ca-danger-soft);
-  color: var(--ca-danger);
-}
-
-.cli-confirm-box {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  border-radius: 12px;
-  border: 1px solid var(--ca-hairline);
-  padding: 10px 12px;
-  font-size: 12.5px;
-  line-height: 1.45;
-  color: var(--ca-ink-2);
+.cli-details-summary {
+  display: inline-flex;
+  list-style: none;
+  align-items: center;
+  gap: 4px;
+  border-radius: 6px;
+  padding: 2px 4px;
+  color: var(--ca-muted);
+  font-weight: 500;
   cursor: pointer;
+  user-select: none;
+  transition: color 0.15s ease;
+}
+
+.cli-details-summary::-webkit-details-marker {
+  display: none;
+}
+
+.cli-details-summary:hover {
+  color: var(--ca-ink);
+}
+
+.cli-details-chevron {
+  transition: transform 0.18s ease;
+}
+
+.cli-details[open] .cli-details-chevron {
+  transform: rotate(180deg);
+}
+
+.cli-details-grid {
+  margin: 10px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--ca-hairline);
+  background: var(--ca-subtle-bg);
+  padding: 11px 12px;
+}
+
+.cli-details-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cli-details-row dt {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  color: var(--ca-muted);
+}
+
+.cli-details-row dd {
+  margin: 0;
+  min-width: 0;
+  text-align: right;
+  word-break: break-all;
+}
+
+.cli-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--ca-ink-2);
 }
 
 .cli-error-callout {

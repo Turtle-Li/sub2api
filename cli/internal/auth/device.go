@@ -251,10 +251,10 @@ type DeviceCompleteResult struct {
 	BaseURL         string    `json:"base_url"`
 	DeviceName      string    `json:"device_name,omitempty"`
 	Scopes          []string  `json:"scopes,omitempty"`
-	AccessExpiresAt time.Time `json:"access_expires_at,omitempty"`
+	AccessExpiresAt time.Time `json:"access_expires_at,omitzero"`
 	VerificationURI string    `json:"verification_uri,omitempty"`
 	UserCode        string    `json:"user_code,omitempty"`
-	ExpiresAt       time.Time `json:"expires_at,omitempty"`
+	ExpiresAt       time.Time `json:"expires_at,omitzero"`
 	Interval        int64     `json:"interval,omitempty"`
 	RetryAfter      int64     `json:"retry_after,omitempty"`
 }

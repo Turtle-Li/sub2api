@@ -511,6 +511,37 @@ func TestCLI2ReviewRegressions(t *testing.T) {
 	})
 }
 
+func TestDeviceCompleteResultJSONOmitsZeroTimes(t *testing.T) {
+	now := time.Date(2026, 12, 17, 8, 26, 14, 0, time.UTC)
+	authenticated := DeviceCompleteResult{
+		Profile:         DefaultProfile,
+		Status:          "authenticated",
+		BaseURL:         "https://api.example.com",
+		AccessExpiresAt: now,
+	}
+	rawAuth, err := json.Marshal(authenticated)
+	if err != nil {
+		t.Fatalf("marshal authenticated: %v", err)
+	}
+	if containsSubstr(string(rawAuth), `"expires_at"`) || containsSubstr(string(rawAuth), "0001-01-01") {
+		t.Fatalf("authenticated result must omit zero expires_at, got %s", rawAuth)
+	}
+
+	pending := DeviceCompleteResult{
+		Profile:   DefaultProfile,
+		Status:    "authorization_pending",
+		BaseURL:   "https://api.example.com",
+		ExpiresAt: now,
+	}
+	rawPending, err := json.Marshal(pending)
+	if err != nil {
+		t.Fatalf("marshal pending: %v", err)
+	}
+	if containsSubstr(string(rawPending), `"access_expires_at"`) || containsSubstr(string(rawPending), "0001-01-01") {
+		t.Fatalf("pending result must omit zero access_expires_at, got %s", rawPending)
+	}
+}
+
 func containsSubstr(s, sub string) bool {
 	return len(sub) > 0 && len(s) >= len(sub) && indexOf(s, sub) >= 0
 }

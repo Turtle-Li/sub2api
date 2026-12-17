@@ -81,7 +81,7 @@ afterEach(() => {
 })
 
 describe('CLIOAuthDeviceView', () => {
-  it('requires manual code entry, defaults non-destructive scopes checked, allows unchecking, requires self-confirmation, and avoids sub2 branding', async () => {
+  it('requires manual code entry, renders grouped capability summary without checkboxes, approves in one click, and avoids sub2 branding', async () => {
     const wrapper = render()
     await flushPromises()
 
@@ -97,25 +97,14 @@ describe('CLIOAuthDeviceView', () => {
     expect(wrapper.get('[data-testid="verified-user-code"]').text()).toBe('ABCDE-FGHJK')
     expect(wrapper.text().toLowerCase()).not.toContain('sub2')
 
-    // Destructive scope is unchecked by default, non-destructive scopes are checked.
-    const accountBox = wrapper.get('[data-testid="scope-checkbox-account:read"]').element as HTMLInputElement
-    const imageBox = wrapper.get('[data-testid="scope-checkbox-media:image:create"]').element as HTMLInputElement
-    const deleteBox = wrapper.get('[data-testid="scope-checkbox-canvas:delete"]').element as HTMLInputElement
-    expect(accountBox.checked).toBe(true)
-    expect(imageBox.checked).toBe(true)
-    expect(deleteBox.checked).toBe(false)
+    // Matches local CLIOAuthAuthorizeView: friendly grouped summary, zero checkboxes.
+    expect(wrapper.findAll('input[type="checkbox"]')).toHaveLength(0)
+    const summary = wrapper.get('[data-testid="capability-summary"]').text()
+    expect(summary).toContain('cli.capAccountTitle')
+    expect(summary).toContain('cli.capMediaTitle')
+    expect(summary).toContain('cli.capCanvasTitle')
 
-    // User unchecks image creation.
-    await wrapper.get('[data-testid="scope-checkbox-media:image:create"]').setValue(false)
-
-    // Attempting to approve without self-confirmation shows error and does not call API.
-    await wrapper.get('form').trigger('submit')
-    await flushPromises()
-    expect(decideDeviceAuthorization).not.toHaveBeenCalled()
-    expect(wrapper.text()).toContain('cli.deviceConfirmRequired')
-
-    // Check self-confirmation and approve.
-    await wrapper.get('[data-testid="confirm-self-checkbox"]').setValue(true)
+    // One-click approval submits the requested scopes directly.
     await wrapper.get('form').trigger('submit')
     await flushPromises()
 
@@ -123,13 +112,13 @@ describe('CLIOAuthDeviceView', () => {
       user_code: 'ABCDE-FGHJK',
       preview_token: 'signed-preview-token',
       approved: true,
-      scopes: ['account:read']
+      scopes: ['account:read', 'media:image:create', 'canvas:delete']
     })
     expect(wrapper.find('[data-testid="device-completed-state"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('cli.deviceApprovedTitle')
   })
 
-  it('supports explicit denial without requiring self-confirmation', async () => {
+  it('supports explicit denial and returning to code entry', async () => {
     decideDeviceAuthorization.mockResolvedValueOnce({ approved: false })
     const wrapper = render()
     await flushPromises()
@@ -150,30 +139,7 @@ describe('CLIOAuthDeviceView', () => {
     expect(wrapper.text()).toContain('cli.deviceDeniedTitle')
   })
 
-  it('leaves destructive-only requests completely unchecked until explicitly selected', async () => {
-    previewDeviceAuthorization.mockResolvedValueOnce({
-      ...mockPreview,
-      requested_scopes: [
-        {
-          id: 'canvas:delete',
-          label_zh: '删除画布',
-          label_en: 'Delete canvases',
-          description_zh: '删除自己的画布',
-          description_en: 'Delete canvases',
-          read_only: false,
-          destructive: true
-        },
-        {
-          id: 'voice:delete',
-          label_zh: '删除声纹',
-          label_en: 'Delete voices',
-          description_zh: '移除自定义声纹',
-          description_en: 'Remove voices',
-          read_only: false,
-          destructive: true
-        }
-      ]
-    })
+  it('allows switching back to code entry from the preview step', async () => {
     const wrapper = render()
     await flushPromises()
 
@@ -181,16 +147,9 @@ describe('CLIOAuthDeviceView', () => {
     await wrapper.get('form').trigger('submit')
     await flushPromises()
 
-    const cBox = wrapper.get('[data-testid="scope-checkbox-canvas:delete"]').element as HTMLInputElement
-    const vBox = wrapper.get('[data-testid="scope-checkbox-voice:delete"]').element as HTMLInputElement
-    expect(cBox.checked).toBe(false)
-    expect(vBox.checked).toBe(false)
-
-    // Even with self-confirmation checked, approving with 0 scopes must be blocked.
-    await wrapper.get('[data-testid="confirm-self-checkbox"]').setValue(true)
-    await wrapper.get('form').trigger('submit')
+    await wrapper.get('[data-testid="change-code"]').trigger('click')
     await flushPromises()
-    expect(decideDeviceAuthorization).not.toHaveBeenCalled()
-    expect(wrapper.text()).toContain('cli.selectAtLeastOne')
+
+    expect(wrapper.find('[data-testid="device-code-input"]').exists()).toBe(true)
   })
 })
