@@ -1,5 +1,8 @@
 export default {
   accounts: {
+    schedulingWeight: "Scheduling weight",
+    schedulingWeightPlaceholder: "Default: 100",
+    schedulingWeightHint: "Splits new sessions among accounts of equal priority. Existing sessions stay put. Enter 1–10000 or leave blank to reset.",
     runtimeUnavailable: "Some live data is unavailable. You can still use the account list.",
     compactView: "Compact View",
     compactViewTip: "Show only Name, Concurrency, Status, and Quota without overwriting your custom columns",

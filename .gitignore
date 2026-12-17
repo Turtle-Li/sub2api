@@ -222,6 +222,7 @@ docs/features/*
 !docs/features/SHOP_DEEPSEEK_KEY_RENEWAL.md
 !docs/features/ACCOUNT_DAILY_REQUEST_LIMIT.md
 !docs/features/ACCOUNT_IDLE_KEEPALIVE.md
+!docs/features/ACCOUNT_SCHEDULING_WEIGHT.md
 !docs/features/MUSE_PUBLIC_VIDEO.md
 !docs/features/VIDEO_STUDIO_20261120.md
 !docs/features/VIDEO_STUDIO_GALLERY_20261121.md

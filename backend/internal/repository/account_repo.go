@@ -3736,7 +3736,7 @@ func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates m
 	if tx != nil {
 		defer func() { _ = tx.Rollback() }()
 	}
-	extraExpression := "COALESCE(extra, '{}'::jsonb) || $1::jsonb"
+	extraExpression := applySchedulingWeightClear("COALESCE(extra, '{}'::jsonb) || $1::jsonb", updates)
 	if clearProbeSnapshot {
 		extraExpression = "(" + extraExpression + ") - 'upstream_billing_probe'"
 	}
@@ -3935,6 +3935,13 @@ func lockAndMatchProbeProxyIdentity(ctx context.Context, client *dbent.Client, a
 		return false, err
 	}
 	return current == proxyProbeIdentityFromService(account.Proxy), rows.Err()
+}
+
+func applySchedulingWeightClear(expression string, updates map[string]any) string {
+	if weight, present := updates[service.AccountExtraSchedulingWeight]; present && weight == nil {
+		return "(" + expression + ") - '" + service.AccountExtraSchedulingWeight + "'"
+	}
+	return expression
 }
 
 func shouldEnqueueSchedulerOutboxForExtraUpdates(updates map[string]any) bool {
@@ -4203,6 +4210,7 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 				return 0, err
 			}
 			extraExpression += " || $" + itoa(idx) + "::jsonb"
+			extraExpression = applySchedulingWeightClear(extraExpression, updates.Extra)
 			args = append(args, payload)
 			idx++
 			if upstreamBillingProbeExplicitlyDisabled(updates.Extra) || upstreamBillingProbeSnapshotClearRequested(updates.Extra) {

@@ -96,7 +96,10 @@ func TestLegacySchedulerDecision_PreviousResponseRouting(t *testing.T) {
 	responseID := "resp_legacy_route"
 
 	t.Run("routes to the account owning the response", func(t *testing.T) {
-		svc := newLegacySchedulerDecisionTestService(newLegacySchedulerDecisionTestAccounts(groupID, true), true, schedulerTestConcurrencyCache{})
+		accounts := newLegacySchedulerDecisionTestAccounts(groupID, true)
+		accounts[0].Extra[AccountExtraSchedulingWeight] = 10000
+		accounts[1].Extra[AccountExtraSchedulingWeight] = 1
+		svc := newLegacySchedulerDecisionTestService(accounts, true, schedulerTestConcurrencyCache{})
 		require.NoError(t, svc.getOpenAIWSStateStore().BindResponseAccount(ctx, groupID, responseID, 38102, time.Hour))
 
 		selection, decision, err := svc.SelectAccountWithSchedulerForCapability(

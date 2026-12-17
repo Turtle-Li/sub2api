@@ -449,6 +449,11 @@
               @updated="handleAccountUpdated"
               @error="(message: string) => appStore.showError(message)"
             />
+            <span
+              v-if="hasCustomSchedulingWeight(row)"
+              class="ml-1 rounded bg-gray-100 px-1 font-mono text-xs text-gray-600 dark:bg-dark-700 dark:text-gray-300"
+              :title="t('admin.accounts.schedulingWeight')"
+            >W:{{ row.extra.scheduling_weight }}</span>
           </template>
           <template #header-scheduler_score="{ column }">
             <div class="flex items-center">
@@ -2316,6 +2321,11 @@ function getAntigravityTierLabel(row: any): string | null {
 // 供名称单元格 v-if/标题/文本三处共用,避免同一回退链在模板里重复三次。
 function accountDisplayEmail(row: any): string {
   return row.extra?.email_address || row.extra?.email || row.credentials?.email || row.parent_email || ''
+}
+
+function hasCustomSchedulingWeight(row: Account): boolean {
+  const weight = row.extra?.scheduling_weight
+  return weight != null && weight !== 100 && Number.isInteger(weight) && weight >= 1 && weight <= 10000
 }
 
 function accountHomepageUrl(row: Account): string {

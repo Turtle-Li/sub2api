@@ -41,7 +41,7 @@ vi.mock('vue-i18n', async () => {
 })
 
 const DataTableStub = {
-  props: ['columns'],
+  props: ['columns', 'data'],
   emits: ['sort'],
   template: `
     <div data-test="data-table">
@@ -49,6 +49,9 @@ const DataTableStub = {
         {{ column.sortable ? 'sortable' : 'fixed' }}
       </span>
       <button data-test="sort-priority" @click="$emit('sort', 'priority', 'desc')" />
+      <div v-for="row in data" :key="row.id" :data-row="row.id">
+        <slot name="cell-priority" :row="row" />
+      </div>
     </div>
   `
 }
@@ -104,6 +107,20 @@ describe('admin AccountsView priority column preferences', () => {
       page_size: 20,
       pages: 0
     })
+  })
+
+  it('shows only non-default weights for regular and reserve accounts', async () => {
+    const items = [undefined, 100, 300, 500].map((weight, id) => ({
+      id, name: `Account ${id}`, priority: 1, platform: 'openai', type: 'apikey',
+      extra: { scheduling_weight: weight, paid_fallback: id === 3 }
+    }))
+    listAccounts.mockResolvedValue({ items, total: items.length, page: 1, page_size: 20, pages: 1 })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.get('[data-row="0"]').text()).not.toContain('W:')
+    expect(wrapper.get('[data-row="1"]').text()).not.toContain('W:')
+    expect(wrapper.get('[data-row="2"]').text()).toContain('W:300')
+    expect(wrapper.get('[data-row="3"]').text()).toContain('W:500')
   })
 
   it('shows priority as a sortable column for fresh preferences', async () => {

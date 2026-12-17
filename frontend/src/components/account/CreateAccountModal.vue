@@ -3393,7 +3393,7 @@
         :type="form.type"
       />
 
-      <div class="grid gap-4" :class="{ 'sm:grid-cols-2': !(paidFallback && supportsPaidFallbackPlatform(form.platform)) }">
+      <div class="grid gap-4 sm:grid-cols-2">
         <div v-if="!(paidFallback && supportsPaidFallbackPlatform(form.platform))">
           <label class="input-label">{{ t('admin.accounts.priority') }}</label>
           <input
@@ -3405,6 +3405,7 @@
           />
           <p class="input-hint">{{ t('admin.accounts.priorityHint') }}</p>
         </div>
+        <SchedulingWeightField v-model="schedulingWeight" />
         <PaidFallbackAccountField v-if="supportsPaidFallbackPlatform(form.platform)" v-model="paidFallback" :can-enable="supportsPaidFallbackPlatform(form.platform)" />
       </div>
 
@@ -4418,6 +4419,7 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Select from '@/components/common/Select.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UpstreamRequestIdHeaderField from '@/components/account/UpstreamRequestIdHeaderField.vue'
+import SchedulingWeightField from '@/components/account/SchedulingWeightField.vue'
 import UpstreamGroupSyncButton from '@/components/account/UpstreamGroupSyncButton.vue'
 import OpenAIImageSizeTiersField from '@/components/account/OpenAIImageSizeTiersField.vue'
 import {
@@ -4528,7 +4530,7 @@ const oauthStepTitle = computed(() => {
   return t('admin.accounts.oauth.title')
 })
 
-// Platform-specific hints for API Key type
+const schedulingWeight = ref<number | ''>('')
 // 上游ID：直接上游声明请求标识的响应头名，留空不记录。
 const upstreamRequestIdHeader = ref('')
 const withUpstreamRequestIdHeader = <T extends Record<string, unknown> | undefined>(extra: T): T | Record<string, unknown> => {
@@ -5893,9 +5895,14 @@ const openMixedChannelDialog = (opts: {
 const withTargetPool = <T extends { pool_id?: number | null }>(payload: T): T =>
   targetPoolId.value != null ? { ...payload, pool_id: targetPoolId.value } : payload
 
-const createAccountInTargetPool = (payload: CreateAccountRequest) =>
-  adminAPI.accounts.create(withTargetPool(paidFallback.value && supportsPaidFallbackPlatform(payload.platform)
-    ? { ...payload, extra: { ...payload.extra, paid_fallback: true } } : payload))
+const withSchedulingWeight = (extra?: Record<string, unknown>) =>
+  schedulingWeight.value === '' ? extra : { ...extra, scheduling_weight: schedulingWeight.value }
+
+const createAccountInTargetPool = (payload: CreateAccountRequest) => {
+  const extra = paidFallback.value && supportsPaidFallbackPlatform(payload.platform)
+    ? { ...payload.extra, paid_fallback: true } : payload.extra
+  return adminAPI.accounts.create(withTargetPool({ ...payload, extra: withSchedulingWeight(extra) }))
+}
 
 const withAntigravityConfirmFlag = (payload: CreateAccountRequest): CreateAccountRequest => {
   if (needsMixedChannelCheck(payload.platform) && antigravityMixedChannelConfirmed.value) {
@@ -6006,6 +6013,7 @@ const resetForm = () => {
   form.concurrency = 10
   form.load_factor = null
   form.priority = 1
+  schedulingWeight.value = ''
   form.rate_multiplier = 1
   paidFallback.value = false
   form.group_ids = []
@@ -6954,6 +6962,7 @@ const handleGrokImportSSO = async (ssoInput: string) => {
 
   try {
     const result = await adminAPI.grok.createFromSSO({
+      extra: withSchedulingWeight(),
       sso_tokens: ssoTokens,
       name: form.name || undefined,
       notes: form.notes || undefined,
@@ -7283,7 +7292,7 @@ const handleOpenAIImportCodexSession = async (content: string) => {
       expires_at: form.expires_at,
       auto_pause_on_expired: autoPauseOnExpired.value,
       credential_extras: Object.keys(credentialExtras).length > 0 ? credentialExtras : undefined,
-      extra: withUpstreamRequestIdHeader(extra),
+      extra: withSchedulingWeight(withUpstreamRequestIdHeader(extra)),
       update_existing: true,
       pool_id: targetPoolId.value ?? undefined
     })
@@ -7362,7 +7371,7 @@ const handleOpenAIImportCodexPAT = async (accessToken: string) => {
       expires_at: form.expires_at,
       auto_pause_on_expired: autoPauseOnExpired.value,
       credential_extras: Object.keys(credentialExtras).length > 0 ? credentialExtras : undefined,
-      extra: withUpstreamRequestIdHeader(extra)
+      extra: withSchedulingWeight(withUpstreamRequestIdHeader(extra))
     })
 
     appStore.showSuccess(t('admin.accounts.accountCreated'))

@@ -209,6 +209,25 @@ async function openCodexImportStep(toggleClicks = 0) {
 }
 
 describe('CreateAccountModal OpenAI long-context billing', () => {
+  it('sends an optional integer scheduling weight alongside account settings', async () => {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    const input = wrapper.get<HTMLInputElement>('[data-testid="scheduling-weight"]')
+    expect(input.element.value).toBe('')
+    expect(input.element.disabled).toBe(false)
+    for (const invalid of ['0', '2.5', '10001']) {
+      await input.setValue(invalid)
+      expect(input.element.checkValidity()).toBe(false)
+    }
+    await input.setValue('300')
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('Weighted')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('test-api-key')
+    await wrapper.get('#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock.mock.calls[0][0].extra).toMatchObject({ scheduling_weight: 300, openai_codex_oauth_relay: false })
+  })
+
   it('defaults Codex relay compatibility off and saves an explicit false', async () => {
     // Given a new OpenAI API-key account with no compatibility selection.
     // When submitting its normal form.

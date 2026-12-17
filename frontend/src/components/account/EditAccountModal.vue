@@ -1973,7 +1973,7 @@
         :type="account.type"
       />
 
-      <div class="grid gap-4" :class="{ 'sm:grid-cols-2': !paidFallback }">
+      <div class="grid gap-4 sm:grid-cols-2">
         <div v-if="!paidFallback">
           <label class="input-label">{{ t('admin.accounts.priority') }}</label>
           <input
@@ -1985,6 +1985,7 @@
           />
           <p class="input-hint">{{ t('admin.accounts.priorityHint') }}</p>
         </div>
+        <SchedulingWeightField v-model="schedulingWeight" />
         <PaidFallbackAccountField v-if="supportsPaidFallbackPlatform(account.platform) || isPaidFallback(account.extra)" v-model="paidFallback" :can-enable="supportsPaidFallbackPlatform(account.platform)" />
       </div>
 
@@ -3586,6 +3587,7 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Select from '@/components/common/Select.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UpstreamRequestIdHeaderField from '@/components/account/UpstreamRequestIdHeaderField.vue'
+import SchedulingWeightField from '@/components/account/SchedulingWeightField.vue'
 import UpstreamGroupSyncButton from '@/components/account/UpstreamGroupSyncButton.vue'
 import OpenAIImageSizeTiersField from '@/components/account/OpenAIImageSizeTiersField.vue'
 import {
@@ -4357,6 +4359,7 @@ const upstreamBillingRateSyncEnabled = ref(false)
 const mixedScheduling = ref(false) // For antigravity accounts: enable mixed scheduling
 // 上游ID：直接上游声明请求标识的响应头名，留空不记录。
 const upstreamRequestIdHeader = ref('')
+const schedulingWeight = ref<number | ''>('')
 const readUpstreamRequestIdHeader = (extra: unknown): string => {
   const value = (extra as Record<string, unknown> | undefined)?.upstream_request_id_header
   return typeof value === 'string' ? value : ''
@@ -4921,6 +4924,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   paidFallback.value = isPaidFallback(newAccount.extra)
   form.load_factor = newAccount.load_factor ?? null
   form.priority = newAccount.priority
+  schedulingWeight.value = newAccount.extra?.scheduling_weight ?? ''
   form.rate_multiplier = newAccount.rate_multiplier ?? 1
   form.status = (newAccount.status === 'active' || newAccount.status === 'inactive' || newAccount.status === 'error')
     ? newAccount.status
@@ -6024,6 +6028,16 @@ const submitUpdateAccount = async (
   try {
     if (props.account && paidFallback.value !== isPaidFallback(props.account.extra)) {
       updatePayload.extra = { ...(props.account.extra || {}), ...(updatePayload.extra as Record<string, unknown> || {}), paid_fallback: paidFallback.value }
+    }
+    if (schedulingWeight.value !== (props.account?.extra?.scheduling_weight ?? '')) {
+      if (updatePayload.extra) updatePayload.replace_extra = true
+      updatePayload.extra = {
+        ...(updatePayload.extra as Record<string, unknown> | undefined),
+        scheduling_weight: schedulingWeight.value === '' ? null : schedulingWeight.value
+      }
+    } else if (updatePayload.extra) {
+      // Do not send a stale weight from a full-form extra snapshot.
+      delete (updatePayload.extra as Record<string, unknown>).scheduling_weight
     }
     let updatedAccount = await adminAPI.accounts.update(accountID, withAntigravityConfirmFlag(updatePayload))
     updatedAccount = await persistGrokMediaEligibility(accountID, updatedAccount)

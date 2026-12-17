@@ -577,6 +577,9 @@ func normalizeOpenAIIgnoreDefaultServiceTierDowngradeExtra(platform, accountType
 // Grok media eligibility helpers live in account_grok_media_eligibility.go.
 
 func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]any) (*Account, error) {
+	if err := NormalizeSchedulingWeight(accountExtra, false); err != nil {
+		return nil, err
+	}
 	if err := ValidateOpenAICodexOAuthRelayExtra(input.Platform, input.Type, accountExtra); err != nil {
 		return nil, err
 	}
@@ -868,6 +871,23 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	prevSchedulable := ollamaCloudSchedulableBySave(account)
 	var normalizedExtra map[string]any
 	if input.Extra != nil {
+		// A weight patch is not a replacement document. The full editor can
+		// still remove optional settings (e.g. quota limits) by omission.
+		if _, provided := input.Extra[AccountExtraSchedulingWeight]; provided {
+			if !input.ReplaceExtra {
+				_, explicitProbe := input.Extra[UpstreamBillingProbeEnabledExtraKey]
+				input.Extra = mergeMap(account.Extra, input.Extra)
+				if !explicitProbe {
+					delete(input.Extra, UpstreamBillingProbeEnabledExtraKey)
+				}
+			}
+			if err := NormalizeSchedulingWeight(input.Extra, false); err != nil {
+				return nil, err
+			}
+		} else if current, exists := account.Extra[AccountExtraSchedulingWeight]; exists {
+			input.Extra = maps.Clone(input.Extra)
+			input.Extra[AccountExtraSchedulingWeight] = current
+		}
 		normalizedExtra, err = normalizeOpenAILongContextBillingUpdateExtra(account, input)
 		if err != nil {
 			return nil, err
@@ -1293,6 +1313,9 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 // （如 model_rate_limits / passive_usage_* 等）。
 func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, updates map[string]any) error {
 	updates = sanitizedCodexFingerprintExtraUpdates(updates)
+	if err := NormalizeSchedulingWeight(updates, true); err != nil {
+		return err
+	}
 	updates = stripOpenAIAutoResetCreditManagedExtra(updates, true)
 	delete(updates, UpstreamBillingProbeEnabledExtraKey)
 	delete(updates, UpstreamBillingRateSyncEnabledExtraKey)
@@ -1383,6 +1406,9 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUpdateAccountsInput) (*BulkUpdateAccountsResult, error) {
 	// Managed probe/session state may only enter through dedicated typed endpoints.
 	input.Extra = sanitizedCodexFingerprintExtraUpdates(input.Extra)
+	if err := NormalizeSchedulingWeight(input.Extra, true); err != nil {
+		return nil, err
+	}
 	input.Extra = stripOpenAIAutoResetCreditManagedExtra(input.Extra, true)
 	delete(input.Extra, "quota_daily_request_used")
 	delete(input.Extra, "quota_daily_request_start")

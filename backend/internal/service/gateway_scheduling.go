@@ -511,6 +511,7 @@ func (s *GatewayService) selectAccountWithLoadAwarenessInPool(ctx context.Contex
 					}
 				})
 				shuffleWithinSortGroups(routingAvailable)
+				orderAccountLoadsBySchedulingWeight(routingAvailable, schedulingWeightPolicy{preferOAuth: preferOAuth}, nil)
 
 				// 4. 尝试获取槽位
 				for _, item := range routingAvailable {
@@ -773,18 +774,26 @@ func (s *GatewayService) selectAccountWithLoadAwarenessInPool(ctx context.Contex
 			}
 		}
 
-		// 分层过滤选择：优先级 →（可选）最早重置 → 负载率 → LRU
+		// Keep the entire weighted permutation across failed attempts. Re-drawing
+		// after a failure could send an equal-weight tail back through LRU.
+		var weighted []accountWithLoad
 		for len(available) > 0 {
-			// 1. 取优先级最小的集合
-			candidates := filterByMinPriority(available)
-			// 2. （可选）use-it-or-lose-it：优先选用会话窗口最早重置的账号
-			if cfg.PreferSoonestReset {
-				candidates = filterBySoonestReset(candidates)
+			var selected *accountWithLoad
+			if len(weighted) == 0 {
+				tier := filterByMinPriority(available)
+				if cfg.PreferSoonestReset {
+					tier = filterBySoonestReset(tier)
+				}
+				tier = preferredSchedulingLoads(tier, preferOAuth)
+				if orderAccountLoadsBySchedulingWeight(tier, schedulingWeightPolicy{}, nil) {
+					weighted = tier
+				} else {
+					selected = selectByLRU(filterByMinLoadRate(tier), preferOAuth)
+				}
 			}
-			// 3. 取负载率最低的集合
-			candidates = filterByMinLoadRate(candidates)
-			// 4. LRU 选择最久未用的账号
-			selected := selectByLRU(candidates, preferOAuth)
+			if len(weighted) > 0 {
+				selected, weighted = &weighted[0], weighted[1:]
+			}
 			if selected == nil {
 				break
 			}
@@ -834,6 +843,7 @@ func (s *GatewayService) selectAccountWithLoadAwarenessInPool(ctx context.Contex
 func (s *GatewayService) tryAcquireByLegacyOrder(ctx context.Context, candidates []*Account, groupID *int64, sessionHash string, preferOAuth bool) (*AccountSelectionResult, bool, error) {
 	ordered := append([]*Account(nil), candidates...)
 	sortAccountsByPriorityAndLastUsed(ordered, preferOAuth)
+	orderAccountsBySchedulingWeight(ordered, schedulingWeightPolicy{preferOAuth: preferOAuth}, nil)
 
 	for _, acc := range ordered {
 		result, err := s.tryAcquireAccountSlot(ctx, acc.ID, acc.Concurrency)

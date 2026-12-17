@@ -378,6 +378,19 @@ function mountModal(
 }
 
 describe('EditAccountModal', () => {
+  it.each([['', null], ['500', 500]] as const)('edits scheduling weight to %s without dropping extra', async (value, expected) => {
+    const account = buildAccount()
+    account.extra = { ...account.extra, scheduling_weight: 300, custom_setting: true }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    const wrapper = mountModal(account)
+    const input = wrapper.get<HTMLInputElement>('[data-testid="scheduling-weight"]')
+    expect(input.element.value).toBe('300')
+    await input.setValue(value)
+    await wrapper.get('#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock.mock.calls[0][1].extra).toMatchObject({ scheduling_weight: expected, custom_setting: true })
+  })
+
   it.each(['oauth', 'setup-token'])('syncs a Claude %s account and saves an account whitelist without Fable', async (type) => {
     const account = {
       ...buildAccount(),

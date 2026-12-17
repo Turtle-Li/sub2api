@@ -1,5 +1,8 @@
 export default {
   accounts: {
+    schedulingWeight: "调度权重",
+    schedulingWeightPlaceholder: "默认 100",
+    schedulingWeightHint: "同优先级的新会话按权重分配，不影响已有会话。可填 1–10000，留空恢复默认。",
     runtimeUnavailable: "部分实时数据暂不可用，账号列表仍可操作。",
     compactView: "精简视角",
     compactViewTip: "仅显示名称、并发、状态与额度（不覆盖自定义列配置）",

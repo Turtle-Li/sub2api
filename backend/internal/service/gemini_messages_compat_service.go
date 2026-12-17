@@ -373,6 +373,7 @@ func (s *GeminiMessagesCompatService) selectBestGeminiAccount(
 	useMixedScheduling bool,
 ) *Account {
 	var selected *Account
+	var tier []*Account
 	precheckResult := s.buildPreCheckUsageResultMap(ctx, accounts, requestedModel)
 
 	for i := range accounts {
@@ -388,17 +389,24 @@ func (s *GeminiMessagesCompatService) selectBestGeminiAccount(
 			continue
 		}
 
-		// 选择最佳账号
-		if selected == nil {
-			selected = acc
+		if selected != nil && acc.Priority > selected.Priority {
 			continue
 		}
-
-		if s.isBetterGeminiAccount(acc, selected) {
+		if selected == nil || acc.Priority < selected.Priority {
+			tier = tier[:0]
+		}
+		tier = append(tier, acc)
+		if selected == nil || s.isBetterGeminiAccount(acc, selected) {
 			selected = acc
 		}
 	}
 
+	if hasSchedulingWeightVariance(tier, func(a *Account) *Account { return a }) {
+		// Establish the existing LRU order for uniform OAuth/non-OAuth subsets.
+		sort.SliceStable(tier, func(i, j int) bool { return s.isBetterGeminiAccount(tier[i], tier[j]) })
+		orderAccountsBySchedulingWeight(tier, schedulingWeightPolicy{preferOAuth: true}, nil)
+		return tier[0]
+	}
 	return selected
 }
 

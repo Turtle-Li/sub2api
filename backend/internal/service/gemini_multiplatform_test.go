@@ -528,6 +528,18 @@ func TestGeminiMessagesCompatService_SelectAccountForModelWithExclusions_NoAvail
 // TestGeminiMessagesCompatService_SelectAccountForModelWithExclusions_StickySession 测试粘性会话
 func TestGeminiMessagesCompatService_SelectAccountForModelWithExclusions_StickySession(t *testing.T) {
 	ctx := context.Background()
+	t.Run("scheduling weight never displaces a sticky account", func(t *testing.T) {
+		a, b := weightedTestAccount(1, 1), weightedTestAccount(2, 10000)
+		a.Platform, b.Platform = PlatformGemini, PlatformGemini
+		svc := &GeminiMessagesCompatService{
+			accountRepo: &mockAccountRepoForGemini{accounts: []Account{*a, *b}, accountsByID: map[int64]*Account{1: a, 2: b}},
+			groupRepo:   &mockGroupRepoForGemini{groups: map[int64]*Group{}},
+			cache:       &mockGatewayCacheForGemini{sessionBindings: map[string]int64{"gemini:weighted": 1}},
+		}
+		acc, err := svc.SelectAccountForModelWithExclusions(ctx, nil, "weighted", "gemini-2.5-flash", nil)
+		require.NoError(t, err)
+		require.Equal(t, a.ID, acc.ID)
+	})
 
 	t.Run("粘性会话命中-同平台", func(t *testing.T) {
 		repo := &mockAccountRepoForGemini{

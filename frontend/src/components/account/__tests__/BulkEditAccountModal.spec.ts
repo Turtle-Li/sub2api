@@ -81,6 +81,17 @@ function mountModal(extraProps: Record<string, unknown> = {}) {
 }
 
 describe('BulkEditAccountModal', () => {
+  it.each([['', null], ['300', 300]] as const)('patches weight only when enabled: %s', async (value, expected) => {
+    const wrapper = mountModal({ selectedPlatforms: ['openai'], selectedTypes: ['apikey'] })
+    const input = wrapper.get<HTMLInputElement>('[data-testid="scheduling-weight"]')
+    expect(input.element.disabled).toBe(true)
+    await wrapper.get('#bulk-edit-scheduling-weight-enabled').setValue(true)
+    await input.setValue(value)
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], { extra: { scheduling_weight: expected } })
+  })
+
   it.each([['paid', true], ['ordinary', false]] as const)('saves the paid fallback %s change by itself', async (mode, enabled) => {
     const wrapper = mountModal({ selectedPlatforms: ['deepseek'], selectedTypes: ['apikey'] })
     await wrapper.get('#bulk-paid-fallback').setValue(mode)
@@ -95,6 +106,7 @@ describe('BulkEditAccountModal', () => {
     await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
     await flushPromises()
     expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledOnce()
+    expect(vi.mocked(adminAPI.accounts.bulkUpdate).mock.calls[0][1].extra).toBeUndefined()
     expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], expect.not.objectContaining({ extra: expect.objectContaining({ paid_fallback: expect.anything() }) }))
   })
 

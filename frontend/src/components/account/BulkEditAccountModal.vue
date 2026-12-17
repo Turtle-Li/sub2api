@@ -902,6 +902,7 @@
           />
           <p class="input-hint">{{ t('admin.accounts.loadFactorHint') }}</p>
         </div>
+        <SchedulingWeightField v-model="schedulingWeight" v-model:enabled="enableSchedulingWeight" />
         <div>
           <div class="mb-3 flex items-center justify-between">
             <label
@@ -1642,6 +1643,7 @@ import { supportsPaidFallbackPlatform } from '@/utils/paidFallback'
 
 const paidFallbackMode = ref<'keep' | 'paid' | 'ordinary'>('keep')
 import ProxySelector from '@/components/common/ProxySelector.vue'
+import SchedulingWeightField from '@/components/account/SchedulingWeightField.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -1819,6 +1821,8 @@ const enableHeaderOverride = ref(false)
 const enableProxy = ref(false)
 const enableConcurrency = ref(false)
 const enableLoadFactor = ref(false)
+const enableSchedulingWeight = ref(false)
+const schedulingWeight = ref<number | ''>('')
 const enablePriority = ref(false)
 const enableRateMultiplier = ref(false)
 const enableStatus = ref(false)
@@ -2132,6 +2136,9 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
     updates.load_factor = (lf != null && !Number.isNaN(lf) && lf > 0) ? lf : 0
   }
 
+  if (enableSchedulingWeight.value) {
+    ensureExtra().scheduling_weight = schedulingWeight.value === '' ? null : schedulingWeight.value
+  }
   if (enablePriority.value) {
     updates.priority = priority.value
   }
@@ -2427,6 +2434,7 @@ const handleSubmit = async () => {
     enableProxy.value ||
     enableConcurrency.value ||
     enableLoadFactor.value ||
+    enableSchedulingWeight.value ||
     enablePriority.value ||
     enableRateMultiplier.value ||
     enableStatus.value ||
@@ -2576,6 +2584,8 @@ watch(
       enableProxy.value = false
       enableConcurrency.value = false
       enableLoadFactor.value = false
+      enableSchedulingWeight.value = false
+      schedulingWeight.value = ''
       enablePriority.value = false
       enableRateMultiplier.value = false
       enableStatus.value = false
