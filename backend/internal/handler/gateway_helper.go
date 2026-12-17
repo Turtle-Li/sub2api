@@ -360,6 +360,14 @@ func (h *ConcurrencyHelper) TryAcquireAccountSlot(ctx context.Context, accountID
 // For streaming requests, sends ping events during the wait.
 // streamStarted is updated if streaming response has begun.
 func (h *ConcurrencyHelper) AcquireUserSlotWithWait(c *gin.Context, userID int64, maxConcurrency int, isStream bool, streamStarted *bool) (func(), error) {
+	return h.AcquireUserSlotWithWaitForOwner(c, c.Request.Context(), userID, maxConcurrency, isStream, streamStarted)
+}
+
+// AcquireUserSlotWithWaitForOwner acquires a user concurrency slot (and any Team
+// request slots) using the cancellable request context for admission waiting, while
+// binding acquired Team slot ownership to ownerCtx so non-stream disconnect drain
+// does not release Team slots prematurely while an upstream request is still running.
+func (h *ConcurrencyHelper) AcquireUserSlotWithWaitForOwner(c *gin.Context, ownerCtx context.Context, userID int64, maxConcurrency int, isStream bool, streamStarted *bool) (func(), error) {
 	waitStream := isStream
 	key, _ := middleware2.GetAPIKeyFromContext(c)
 	if key != nil && key.Team != nil {
@@ -369,7 +377,10 @@ func (h *ConcurrencyHelper) AcquireUserSlotWithWait(c *gin.Context, userID int64
 	if err != nil || key == nil || key.Team == nil {
 		return release, err
 	}
-	teamDone, err := h.concurrencyService.AcquireTeamRequestSlots(c.Request.Context(), key)
+	if ownerCtx == nil {
+		ownerCtx = c.Request.Context()
+	}
+	teamDone, err := h.concurrencyService.AcquireTeamRequestSlotsForOwner(c.Request.Context(), ownerCtx, key)
 	if err != nil {
 		if release != nil {
 			release()

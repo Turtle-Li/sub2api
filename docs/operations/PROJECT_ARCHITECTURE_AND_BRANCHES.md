@@ -78,8 +78,8 @@ sub2api-src/
 ## 三、Git 远程、活跃工作树与分支拓扑
 
 ### 3.1 Remotes
-- `origin`：`https://github.com/Wei-Shaw/sub2api.git`（已合入上游 `v0.2.29` @ `b0d9717614`，见 [合并契约](UPSTREAM_V0229_20261212.md)）
-- `fork`：`Turtle-Li/sub2api`（个人主 fork，生产发布唯一主干；东京 Core 已于 2026-12-12 上线至 `4be72b0c39` / `v0.2.29`，保持 Phase 4 WP4-1B `sub2api-green` `gateway` + `sub2api-worker`，硅谷运行 `sub2-ext:a7356b0c44-amd64` 与 `sub2-media-render:a7356b0c44-amd64`）
+- `origin`：`https://github.com/Wei-Shaw/sub2api.git`（本地 `main` 已于 2026-12-18 合入上游 `v0.2.30` @ `bbdd6de938`，**未推送、未发布**，见 [v0.2.30 合并契约](UPSTREAM_V0230_20261218.md)；前序 `v0.2.29` @ `b0d9717614` 见 [v0.2.29 合并契约](UPSTREAM_V0229_20261212.md)）
+- `fork`：`Turtle-Li/sub2api`（个人主 fork，生产发布唯一主干；东京 Core 线上版本保持 `4be72b0c39` / `v0.2.29` + 后续已发布提交，保持 Phase 4 WP4-1B `sub2api-green` `gateway` + `sub2api-worker`，硅谷运行 `sub2-ext:a7356b0c44-amd64` 与 `sub2-media-render:a7356b0c44-amd64`）
 - `ranxi`：`ranxi2001/Sub2API`（参考源）
 
 ### 3.2 当前活跃本地 Worktrees 与分支

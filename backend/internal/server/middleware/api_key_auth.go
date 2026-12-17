@@ -201,7 +201,8 @@ func admitLoadedAPIKey(c *gin.Context, apiKey *service.APIKey, apiKeyService api
 	usageRead := c.Request.URL.Path == "/v1/usage" || c.FullPath() == "/usage" || c.FullPath() == "/openai/v1/usage" ||
 		(apiKey.Team != nil && c.FullPath() == "/antigravity/v1/usage")
 	skipBilling := scopedMediaRead || usageRead || billingInfoRequest ||
-		isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path) || boundVideoRead
+		isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path) || boundVideoRead ||
+		isStagedFileDelete(c.Request.Method, c.Request.URL.Path)
 
 	// ── 4. SimpleMode → early return ─────────────────────────────
 
@@ -443,6 +444,8 @@ func isOpenAICompatibleAPIKeyRequest(c *gin.Context) bool {
 		"/openai/v1/responses",
 		"/responses",
 		"/backend-api/codex/responses",
+		"/v1/files",
+		"/files",
 	} {
 		if path == root || strings.HasPrefix(path, root+"/") {
 			return true
@@ -500,6 +503,13 @@ func isMuseImageTaskRead(c *gin.Context) bool {
 	default:
 		return false
 	}
+}
+
+func isStagedFileDelete(method, path string) bool {
+	if method != http.MethodDelete {
+		return false
+	}
+	return strings.HasPrefix(path, "/v1/files/") || strings.HasPrefix(path, "/files/")
 }
 
 // GetAPIKeyFromContext 从上下文中获取API key

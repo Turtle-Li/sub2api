@@ -116,7 +116,10 @@ func (s *OpenAIGatewayService) forwardResponsesViaNativeAnthropic(
 		proxyURL = account.Proxy.URL()
 	}
 
-	upstreamCtx, releaseUpstreamCtx := detachStreamUpstreamContext(ctx, reqStream)
+	if nonStreamClientDisconnectedBeforeAttempt(ctx, clientStream) {
+		return nil, ctx.Err()
+	}
+	upstreamCtx, releaseUpstreamCtx := detachCompatibleUpstreamContext(ctx, clientStream, reqStream)
 	upstreamReq, forwardedBody, err := s.buildNativeAnthropicUpstreamRequest(upstreamCtx, c, account, anthropicBody, apiKey, targetURL, body)
 	releaseUpstreamCtx()
 	if err != nil {

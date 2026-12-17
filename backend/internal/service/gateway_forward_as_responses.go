@@ -141,7 +141,10 @@ func (s *GatewayService) ForwardAsResponses(
 	var forwardedBody []byte
 	var resp *http.Response
 	for retriedRotatedToken := false; ; {
-		upstreamCtx, releaseUpstreamCtx := detachStreamUpstreamContext(ctx, reqStream)
+		if nonStreamClientDisconnectedBeforeAttempt(ctx, clientStream) {
+			return nil, ctx.Err()
+		}
+		upstreamCtx, releaseUpstreamCtx := detachCompatibleUpstreamContext(ctx, clientStream, reqStream)
 		upstreamReq, forwardedBody, err = s.buildUpstreamRequest(upstreamCtx, c, account, anthropicBody, token, tokenType, mappedModel, reqStream, shouldMimicClaudeCode)
 		releaseUpstreamCtx()
 		if err != nil {

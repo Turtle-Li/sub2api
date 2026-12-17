@@ -135,6 +135,10 @@ func ApplyForwardAccountServiceTierBillingResolution(account *Account, result *F
 // logServiceTierBillingDecision audits response downgrades and explicit contract
 // exceptions. The observed response tier remains separate from the billing tier.
 func logServiceTierBillingDecision(component string, account *Account, requestID string, resolution ServiceTierBillingResolution) {
+	logServiceTierBillingDecisionForTurn(component, account, requestID, 0, resolution)
+}
+
+func logServiceTierBillingDecisionForTurn(component string, account *Account, requestID string, turnIndex int, resolution ServiceTierBillingResolution) {
 	if !resolution.Downgraded && resolution.PolicyReason == "" {
 		return
 	}
@@ -144,6 +148,9 @@ func logServiceTierBillingDecision(component string, account *Account, requestID
 		"requested_tier", resolution.Requested,
 		"response_tier", resolution.Observed,
 		"billed_tier", resolution.Billing,
+	}
+	if turnIndex > 0 {
+		attrs = append(attrs, "turn_index", turnIndex)
 	}
 	if account != nil {
 		attrs = append(attrs, "platform", account.Platform, "account_id", account.ID)

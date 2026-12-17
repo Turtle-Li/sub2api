@@ -13,6 +13,7 @@ import (
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
+	"github.com/shopspring/decimal"
 )
 
 func (s *GatewayService) getUserGroupRateMultiplier(ctx context.Context, userID, groupID int64, groupDefaultMultiplier float64) float64 {
@@ -622,36 +623,53 @@ func notifyBalanceLow(ctx context.Context, p *postUsageBillingParams, deps *bill
 			slog.Error("panic in notifyBalanceLow", "recover", r)
 		}
 	}()
-	if p.IsSubscriptionBill || p.Cost.ActualCost <= 0 || p.User == nil || deps.balanceNotifyService == nil {
+	walletDebit := p.Cost.ActualCost
+	if result != nil && result.TeamSettlement != nil {
+		walletDebit = result.TeamSettlement.WalletDebited
+	}
+	if p.IsSubscriptionBill || walletDebit <= 0 || p.User == nil || deps.balanceNotifyService == nil {
 		slog.Debug("notifyBalanceLow: skipped",
 			"is_subscription", p.IsSubscriptionBill,
 			"actual_cost", p.Cost.ActualCost,
+			"wallet_debit", walletDebit,
 			"user_nil", p.User == nil,
 			"service_nil", deps.balanceNotifyService == nil,
 		)
 		return
 	}
 
-	oldBalance := resolveOldBalance(p, result)
+	oldBalance, newBalance := resolveBalanceTransition(p, result)
 	slog.Debug("notifyBalanceLow: calling CheckBalanceAfterDeduction",
 		"user_id", p.User.ID,
 		"old_balance", oldBalance,
-		"cost", p.Cost.ActualCost,
+		"new_balance", newBalance,
+		"cost", walletDebit,
 		"notify_enabled", p.User.BalanceNotifyEnabled,
 		"threshold", p.User.BalanceNotifyThreshold,
 		"result_has_new_balance", result != nil && result.NewBalance != nil,
 	)
-	deps.balanceNotifyService.CheckBalanceAfterDeductionWithKey(ctx, p.User, oldBalance, p.Cost.ActualCost, p.DeductionKey)
+	deps.balanceNotifyService.checkBalanceTransitionWithKey(ctx, p.User, oldBalance, newBalance, p.DeductionKey)
 }
 
-// resolveOldBalance returns the pre-deduction balance.
-// Prefers the DB transaction result (newBalance + cost) over snapshot.
-func resolveOldBalance(p *postUsageBillingParams, result *UsageBillingApplyResult) float64 {
+// resolveBalanceTransition returns the balance before and after this deduction.
+// With the DB transaction result, the new balance is the committed value and the
+// old balance adds back the same 8-decimal quantized amount the transaction
+// deducted (UsageBillingCommand.Normalize), in decimal, so old - new equals the
+// real deduction. Re-deriving either side from the unquantized float cost can
+// put a balance that actually crossed the threshold on the wrong side of it.
+func resolveBalanceTransition(p *postUsageBillingParams, result *UsageBillingApplyResult) (oldBalance, newBalance float64) {
+	walletDebit := p.Cost.ActualCost
+	if result != nil && result.TeamSettlement != nil {
+		walletDebit = result.TeamSettlement.WalletDebited
+	}
 	if result != nil && result.NewBalance != nil {
-		return *result.NewBalance + p.Cost.ActualCost
+		newBalance = *result.NewBalance
+		deducted := decimal.NewFromFloat(QuantizeUsageBillingAmount(walletDebit))
+		oldBalance, _ = decimal.NewFromFloat(newBalance).Add(deducted).Round(UsageBillingMonetaryScale).Float64()
+		return oldBalance, newBalance
 	}
 	// Legacy fallback: snapshot balance from request context
-	return p.User.Balance
+	return p.User.Balance, p.User.Balance - walletDebit
 }
 
 // notifyAccountQuota sends account quota threshold notification after increment.
@@ -698,6 +716,15 @@ func detachedBillingContext(ctx context.Context) (context.Context, context.Cance
 	return context.WithTimeout(base, postUsageBillingTimeout)
 }
 
+// nonStreamClientDisconnectedBeforeAttempt reports whether a non-stream request
+// with disconnect drain enabled has already seen the client cancel BEFORE a new
+// upstream attempt is built/sent. In-flight attempts continue draining for usage,
+// but we must never start a fresh billable upstream call (including inline 400
+// rectification retries) after the client has already gone away.
+func nonStreamClientDisconnectedBeforeAttempt(ctx context.Context, stream bool) bool {
+	return !stream && ctx != nil && NonStreamDisconnectDrainFromContext(ctx) != nil && ctx.Err() != nil
+}
+
 func detachStreamUpstreamContext(ctx context.Context, stream bool) (context.Context, context.CancelFunc) {
 	if ctx == nil {
 		return context.Background(), func() {}
@@ -708,9 +735,26 @@ func detachStreamUpstreamContext(ctx context.Context, stream bool) (context.Cont
 		return ctx, func() {}
 	}
 	if !stream {
+		// 非流式默认随客户端取消；入口显式开启后台等待时改为解绑，并用其专属上限。
+		if drain := NonStreamDisconnectDrainFromContext(ctx); drain != nil {
+			detached := context.WithValue(pkghttputil.DetachUpstreamContext(ctx, drain.Timeout), nonStreamDetachedAttemptKey{}, true)
+			return detached, func() {}
+		}
 		return ctx, func() {}
 	}
 	return pkghttputil.DetachUpstreamContext(ctx), func() {}
+}
+
+// detachCompatibleUpstreamContext separates client lifecycle from forced
+// upstream streaming on protocol-conversion paths (e.g. CC/Responses -> Anthropic).
+// When the client is non-stream and the entry enabled non-stream disconnect drain,
+// apply the non-stream drain policy (dedicated timeout + pre-attempt cancel guard);
+// otherwise preserve the existing upstream-stream detach behavior.
+func detachCompatibleUpstreamContext(ctx context.Context, clientStream, upstreamStream bool) (context.Context, context.CancelFunc) {
+	if !clientStream && NonStreamDisconnectDrainFromContext(ctx) != nil {
+		return detachStreamUpstreamContext(ctx, false)
+	}
+	return detachStreamUpstreamContext(ctx, upstreamStream)
 }
 
 func detachUpstreamContext(ctx context.Context, drainTimeout ...time.Duration) (context.Context, context.CancelFunc) {

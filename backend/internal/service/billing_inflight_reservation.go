@@ -11,6 +11,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/google/uuid"
 )
 
@@ -42,13 +43,14 @@ type InflightBalanceReservationRenewer interface {
 }
 
 const (
-	defaultInflightReservationTTL      = 15 * time.Minute
-	defaultInflightDefaultMaxTokens    = 8192
-	inflightReservationReleaseTimeout  = 2 * time.Second
-	inflightReservationReserveTimeout  = 2 * time.Second
-	inflightReservationRenewTimeout    = 2 * time.Second
-	inflightInputBytesPerTokenEstimate = 4
-	inflightUnpricedLogInterval        = time.Minute
+	defaultInflightReservationTTL          = 15 * time.Minute
+	defaultInflightDefaultMaxTokens        = 8192
+	defaultInflightMultiTurnMaxInputTokens = 200000
+	inflightReservationReleaseTimeout      = 2 * time.Second
+	inflightReservationReserveTimeout      = 2 * time.Second
+	inflightReservationRenewTimeout        = 2 * time.Second
+	inflightInputBytesPerTokenEstimate     = 4
+	inflightUnpricedLogInterval            = time.Minute
 )
 
 // InflightReservation 一次请求的在途预留句柄。
@@ -470,6 +472,17 @@ type InflightEstimateRequest struct {
 	MaxTokens int
 	Kind      InflightEstimateKind
 	ImageSize string
+	// Turns 多轮服务端循环（如 video_read）的最大推理轮次数；<=1 表示普通单轮。
+	Turns int
+	// ExtraTurnBodyBytes 后续轮次（turn >= 1）附加的帧/工具上下文预算字节数。
+	ExtraTurnBodyBytes int
+	// ServiceTier 请求声明的服务层级（如 priority / fast），用于在多轮估算中保守计入高阶层倍率。
+	ServiceTier string
+	// ReasoningEffort 请求声明的推理强度，用于保守计入等级倍率。
+	ReasoningEffort string
+	// ReasoningEffortExplicit 标记 ReasoningEffort 是否来自请求体显式参数（而非客户端模型名后缀）。
+	// 为 false 时，多轮服务端 video_read 预留会保守覆盖所配置的所有正向等级倍率，以防账号映射后缀覆写。
+	ReasoningEffortExplicit bool
 	// Units 按次/按张数量（<=0 视为 1）。
 	Units int
 	// SearchCalls 叠加的搜索次数（按分组 search_price_per_1k 计）。
@@ -527,20 +540,31 @@ func inflightAccountMappedModelsFromSnapshot(list inflightSnapshotLister, resolv
 func accountMappedModelsFrom(accounts []Account, model string) []string {
 	var seen map[string]struct{}
 	var out []string
-	for i := range accounts {
-		mapped, matched := accounts[i].ResolveMappedModel(model)
-		mapped = strings.TrimSpace(mapped)
-		if !matched || mapped == "" || mapped == model {
-			continue
+	add := func(candidate string) {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "" || candidate == model {
+			return
 		}
 		if seen == nil {
 			seen = map[string]struct{}{}
 		}
-		if _, dup := seen[mapped]; dup {
+		if _, dup := seen[candidate]; dup {
+			return
+		}
+		seen[candidate] = struct{}{}
+		out = append(out, candidate)
+	}
+	for i := range accounts {
+		mapped, matched := accounts[i].ResolveMappedModel(model)
+		if !matched {
 			continue
 		}
-		seen[mapped] = struct{}{}
-		out = append(out, mapped)
+		add(mapped)
+		if accounts[i].Platform == PlatformOpenAI {
+			if upstream := resolveOpenAIAccountUpstreamModelForRequest(&accounts[i], model, false); upstream != "" && upstream != mapped {
+				add(upstream)
+			}
+		}
 	}
 	return out
 }
@@ -586,7 +610,14 @@ func inflightBillingModelCandidates(ctx context.Context, deps inflightEstimateDe
 	return primary, fallbacks, upstreamInput
 }
 
-func (d inflightEstimateDeps) rates(ctx context.Context, apiKey *APIKey) (text, image float64) {
+func inflightPricingAt(ctx context.Context) time.Time {
+	if ts := RequestPricingAtFromContext(ctx); !ts.IsZero() {
+		return ts
+	}
+	return timezone.Now()
+}
+
+func (d inflightEstimateDeps) rates(ctx context.Context, apiKey *APIKey, pricingAt time.Time) (text, image float64) {
 	rate := 1.0
 	if d.cfg != nil && d.cfg.Default.RateMultiplier > 0 {
 		rate = d.cfg.Default.RateMultiplier
@@ -597,7 +628,7 @@ func (d inflightEstimateDeps) rates(ctx context.Context, apiKey *APIKey) (text, 
 			rate = d.userGroupRate(ctx, apiKey.User.ID, *apiKey.GroupID, rate)
 		}
 	}
-	return computePeakAwareMultipliers(apiKey, rate, RequestPricingAtFromContext(ctx))
+	return computePeakAwareMultipliers(apiKey, rate, pricingAt)
 }
 
 func tokenCounts(cfg config.InflightReservationConfig, bodyBytes, maxTokens int) (int, int) {
@@ -634,7 +665,89 @@ func maxPerRequestPrice(resolved *ResolvedPricing) float64 {
 	return p
 }
 
+func satAddInt(a, b int) int {
+	if a <= 0 {
+		return b
+	}
+	if b <= 0 {
+		return a
+	}
+	if a > math.MaxInt-b {
+		return math.MaxInt
+	}
+	return a + b
+}
+
+func satMulInt(a, b int) int {
+	if a <= 0 || b <= 0 {
+		return 0
+	}
+	if a > math.MaxInt/b {
+		return math.MaxInt
+	}
+	return a * b
+}
+
 func validCost(v float64) bool { return v > 0 && !math.IsNaN(v) && !math.IsInf(v, 0) }
+
+// inflightReasoningEffortCandidates expands a requested reasoning effort into
+// the set of normalized effort labels that upstream dispatch may emit and bill
+// (e.g. max -> xhigh on legacy models, minimal -> none on Codex/video_read,
+// none -> "" when an account strips unsupported none effort).
+func inflightReasoningEffortCandidates(effort string) []string {
+	effort = strings.TrimSpace(effort)
+	candidates := []string{effort}
+	switch strings.ToLower(effort) {
+	case "max":
+		candidates = append(candidates, "xhigh")
+	case "minimal":
+		candidates = append(candidates, "none", "")
+	case "none":
+		candidates = append(candidates, "")
+	}
+	return candidates
+}
+
+// inflightEffortCandidatesForModel builds the conservative reasoning-effort
+// candidate set for a model being estimated:
+//  1. expanded req.ReasoningEffort (covers minimal/none, max/xhigh),
+//  2. expanded effort derived from a mapped model's suffix (e.g. gpt-5.4-high),
+//  3. for multi-turn video_read requests without an explicit client effort
+//     (where the winning account's model_mapping is not yet known at reservation
+//     time), all positive configured effort multipliers on the resolved pricing.
+func inflightEffortCandidatesForModel(req InflightEstimateRequest, model string, pricing *ModelPricing, resolved *ResolvedPricing) []string {
+	seen := make(map[string]struct{}, 8)
+	var out []string
+	addExpanded := func(effort string) {
+		for _, c := range inflightReasoningEffortCandidates(effort) {
+			if _, ok := seen[c]; !ok {
+				seen[c] = struct{}{}
+				out = append(out, c)
+			}
+		}
+	}
+	addExpanded(req.ReasoningEffort)
+	if suffixEffort := canonicalReasoningEffortFromModelSuffix(model); suffixEffort != "" {
+		addExpanded(suffixEffort)
+	}
+	isMultiTurnVideo := req.Turns > 1 || req.ExtraTurnBodyBytes > 0
+	if isMultiTurnVideo && !req.ReasoningEffortExplicit {
+		addMap := func(m map[string]float64) {
+			for k, v := range m {
+				if v > 0 && !math.IsNaN(v) && !math.IsInf(v, 0) {
+					addExpanded(k)
+				}
+			}
+		}
+		if pricing != nil {
+			addMap(pricing.ReasoningEffortMultipliers)
+		}
+		if resolved != nil && resolved.channelPricing != nil {
+			addMap(resolved.channelPricing.ReasoningEffortMultipliers)
+		}
+	}
+	return out
+}
 
 // walletCostFromUSD converts a raw USD estimate into the same unit that the
 // final billing path will debit from the user's wallet. In CNY settlement mode
@@ -695,27 +808,130 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 	}
 
 	inputTokens, outputTokens := tokenCounts(cfg, req.BodyBytes, req.MaxTokens)
-	tokenCost := func() float64 {
+	effectiveTier := ""
+	switch normalizeBillingServiceTier(req.ServiceTier) {
+	case "ultrafast":
+		effectiveTier = "ultrafast"
+	case "priority", "fast":
+		if apiKey == nil || apiKey.Group == nil || !apiKey.Group.FreeOpenAIFast {
+			effectiveTier = "priority"
+		}
+	}
+	if (req.Turns > 1 || req.ExtraTurnBodyBytes > 0) && apiKey != nil && apiKey.Group != nil {
+		if apiKey.Group.ForceOpenAIUltrafast && openAIModelSupportsUltrafast(model) {
+			effectiveTier = "ultrafast"
+		} else if effectiveTier == "" && apiKey.Group.ForceOpenAIFast && !apiKey.Group.FreeOpenAIFast {
+			effectiveTier = "priority"
+		}
+	}
+	useUnifiedTurnPricing := req.Turns > 1 || req.ExtraTurnBodyBytes > 0 || effectiveTier != "" || req.ReasoningEffort != ""
+	pricingAt := inflightPricingAt(ctx)
+	tokenCostForTurn := func(inTok, outTok int) float64 {
+		var baseCost float64
 		var pricing *ModelPricing
 		if resolved != nil && (resolved.Mode == BillingModeToken || resolved.Mode == "") && d.resolver != nil {
-			pricing = d.resolver.GetIntervalPricing(resolved, inputTokens)
+			pricing = d.resolver.GetIntervalPricing(resolved, inTok)
 		}
 		if pricing == nil && d.billing != nil {
-			pricing, _ = d.billing.getModelPricingAt(model, RequestPricingAtFromContext(ctx))
+			pricing, _ = d.billing.getModelPricingAt(model, pricingAt)
 		}
-		if pricing == nil {
-			return 0
+		if pricing != nil {
+			rawUSD := (float64(inTok)*pricing.InputPricePerToken + float64(outTok)*pricing.OutputPricePerToken) * textRate * resolvedChannelTimeMultiplier(resolved, pricingAt)
+			baseCost = d.walletCostFromUSD(apiKey, rawUSD)
 		}
-		rawUSD := (float64(inputTokens)*pricing.InputPricePerToken + float64(outputTokens)*pricing.OutputPricePerToken) * textRate
-		return d.walletCostFromUSD(apiKey, rawUSD)
+		if useUnifiedTurnPricing && d.billing != nil {
+			best := baseCost
+			evalEffort := func(effort string) {
+				costInput := CostInput{
+					Ctx:             ctx,
+					Model:           model,
+					Tokens:          UsageTokens{InputTokens: inTok, OutputTokens: outTok},
+					RequestCount:    1,
+					RateMultiplier:  textRate,
+					PricingAt:       pricingAt,
+					ServiceTier:     effectiveTier,
+					ReasoningEffort: effort,
+					Resolver:        d.resolver,
+					Resolved:        resolved,
+				}
+				if apiKey != nil && apiKey.Group != nil {
+					costInput.GroupID = &apiKey.Group.ID
+					costInput.Group = apiKey.Group
+				}
+				if b, err := d.billing.CalculateCostUnified(costInput); err == nil && b != nil {
+					if candidate := walletCostFromBreakdown(apiKey, b); validCost(candidate) && candidate > best {
+						best = candidate
+					}
+				}
+			}
+			for _, candidateEffort := range inflightEffortCandidatesForModel(req, model, pricing, resolved) {
+				evalEffort(candidateEffort)
+			}
+			return best
+		}
+		return baseCost
+	}
+	tokenCost := func() float64 {
+		if req.Turns <= 1 && req.ExtraTurnBodyBytes <= 0 {
+			return tokenCostForTurn(inputTokens, outputTokens)
+		}
+		turns := req.Turns
+		if turns <= 1 {
+			turns = 1
+		}
+		extra := req.ExtraTurnBodyBytes
+		if extra < 0 {
+			extra = 0
+		}
+		extraTokens := min(extra/inflightInputBytesPerTokenEstimate, defaultInflightMultiTurnMaxInputTokens)
+		var sum float64
+		for turn := 0; turn < turns; turn++ {
+			if turn > 0 {
+				replayTokens := satMulInt(turn, outputTokens)
+				tIn := satAddInt(inputTokens, satAddInt(extraTokens, replayTokens))
+				sum += tokenCostForTurn(tIn, outputTokens)
+				continue
+			}
+			sum += tokenCostForTurn(inputTokens, outputTokens)
+		}
+		return sum
 	}
 
 	var cost float64
 	perRequestMode := resolved != nil && (resolved.Mode == BillingModePerRequest || resolved.Mode == BillingModeImage || resolved.Mode == BillingModeVideo)
+	perRequestWalletCost := func(rawAmount float64) float64 {
+		if !validCost(rawAmount) {
+			return 0
+		}
+		effortMult := 1.0
+		if resolved != nil && resolved.channelPricing != nil && len(resolved.channelPricing.ReasoningEffortMultipliers) > 0 {
+			effortMult = 0
+			for _, candidateEffort := range inflightEffortCandidatesForModel(req, model, nil, resolved) {
+				if mult := reasoningEffortBillingMultiplier(candidateEffort, resolved.channelPricing.ReasoningEffortMultipliers); mult > effortMult {
+					effortMult = mult
+				}
+			}
+			if effortMult <= 0 {
+				effortMult = 1.0
+			}
+		}
+		authoredInCNY := resolved != nil && resolved.authoredInCNY && (resolved.Mode == BillingModeImage || resolved.Mode == BillingModePerRequest)
+		bd := &CostBreakdown{
+			TotalCost:     rawAmount,
+			ActualCost:    rawAmount,
+			authoredInCNY: authoredInCNY,
+		}
+		applyCostBreakdownMultiplier(bd, effortMult)
+		if d.billing != nil {
+			d.billing.applyOpenAIConsumptionMultiplier(model, bd)
+			d.billing.settleCost(bd)
+		}
+		return walletCostFromBreakdown(apiKey, bd)
+	}
 	switch req.Kind {
 	case InflightEstimateImage:
 		if perRequestMode {
-			cost = d.walletCostFromResolved(apiKey, resolved, maxPerRequestPrice(resolved)*float64(units)*imageRate)
+			cost = perRequestWalletCost(maxPerRequestPrice(resolved) * float64(units) * imageRate)
 		}
 		if d.billing != nil {
 			cfgImg := imagePriceConfigFromAPIKey(apiKey)
@@ -730,7 +946,7 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 		}
 	case InflightEstimateVideo:
 		if perRequestMode {
-			cost = d.walletCostFromResolved(apiKey, resolved, maxPerRequestPrice(resolved)*float64(units)*math.Max(textRate, imageRate))
+			cost = perRequestWalletCost(maxPerRequestPrice(resolved) * float64(units) * math.Max(textRate, imageRate))
 		}
 		if d.billing != nil {
 			if candidate := walletCostFromBreakdown(apiKey, d.billing.CalculateVideoCost(model, req.VideoResolution, units, req.VideoDurationSeconds, videoPriceConfigFromAPIKey(apiKey), math.Max(textRate, imageRate))); candidate > cost {
@@ -743,7 +959,7 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 			if u <= 0 {
 				u = 1
 			}
-			cost = d.walletCostFromResolved(apiKey, resolved, maxPerRequestPrice(resolved)*u*textRate)
+			cost = perRequestWalletCost(maxPerRequestPrice(resolved) * u * textRate)
 		}
 		if d.billing != nil && req.AudioUnits > 0 {
 			if candidate := walletCostFromBreakdown(apiKey, d.billing.CalculateAudioCost(req.AudioMode, req.AudioUnits, groupAudioPriceConfigFromAPIKey(apiKey), textRate)); candidate > cost {
@@ -756,7 +972,7 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 			if resolved.Mode == BillingModeImage {
 				rate = imageRate
 			}
-			cost = d.walletCostFromResolved(apiKey, resolved, maxPerRequestPrice(resolved)*float64(units)*rate)
+			cost = perRequestWalletCost(maxPerRequestPrice(resolved) * float64(units) * rate)
 		} else if req.Kind != InflightEstimatePerRequest {
 			cost = tokenCost()
 		}
@@ -786,7 +1002,8 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 	if RequestPricingAtFromContext(ctx).IsZero() {
 		ctx, _ = WithGatewayTokenRequestPricing(ctx)
 	}
-	textRate, imageRate := d.rates(ctx, apiKey)
+	pricingAt := inflightPricingAt(ctx)
+	textRate, imageRate := d.rates(ctx, apiKey, pricingAt)
 	if textRate <= 0 && imageRate <= 0 {
 		// 免费分组：不计费，也无需预留。
 		return 0, true
@@ -833,15 +1050,17 @@ func (d inflightEstimateDeps) estimateForContext(ctx context.Context, apiKey *AP
 		return best
 	}
 	best := bestOf(primary)
+	isMultiTurnVideo := req.Turns > 1 || req.ExtraTurnBodyBytes > 0
 	// composite 分组：计费侧除非别名有显式渠道价，否则按实际转发的具体模型计费；
 	// 别名本身可能命中家族模糊价（低估），因此与候选具体模型一起取最高。
-	if best <= 0 || composite {
+	// 多轮 video_read 同样在预留时尚未选定账号，需纳入映射模型以覆盖模型价格与后缀推理等级。
+	if best <= 0 || composite || isMultiTurnVideo {
 		// 与 billableModelWithFallback 同口径：首选模型无价时回退到实际转发模型。
 		if c := bestOf(fallbacks); c > best {
 			best = c
 		}
-		// 账号级映射候选（读调度器快照）仅在仍无法定价或 composite 时才查，已定价模型不触发。
-		if (best <= 0 || composite) && d.accountMappedModels != nil {
+		// 账号级映射候选（读调度器快照）仅在仍无法定价、composite 或多轮 video_read 时查询，普通已定价请求不触发。
+		if (best <= 0 || composite || isMultiTurnVideo) && d.accountMappedModels != nil {
 			if c := bestOf(d.accountMappedModels(ctx, apiKey, upstreamInput)); c > best {
 				best = c
 			}

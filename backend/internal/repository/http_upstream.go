@@ -304,16 +304,25 @@ func (s *httpUpstreamService) upstreamDrainTimeout() time.Duration {
 	return pkghttputil.DefaultUpstreamDrainTimeout
 }
 
+var beginPaidFallbackHTTPAttempt = service.BeginPaidFallbackHTTPAttempt
+
 // doUpstreamRequest owns cancellation for one attempt, without cancelling the
 // caller's context (which may be detached for billing or reused for retries).
 func doUpstreamRequest(client *http.Client, req *http.Request, drainTimeout time.Duration, accountIDs ...int64) (*http.Response, error) {
+	if err := service.NonStreamDisconnectBeforeAttemptErr(req.Context()); err != nil {
+		return nil, err
+	}
 	accountID := int64(0)
 	if len(accountIDs) > 0 {
 		accountID = accountIDs[0]
 	}
-	finishPaidAttempt, admissionErr := service.BeginPaidFallbackHTTPAttempt(req.Context(), accountID)
+	finishPaidAttempt, admissionErr := beginPaidFallbackHTTPAttempt(req.Context(), accountID)
 	if admissionErr != nil {
 		return nil, admissionErr
+	}
+	if err := service.NonStreamDisconnectBeforeAttemptErr(req.Context()); err != nil {
+		finishPaidAttempt(0, service.ErrPaidFallbackAbortedBeforeSend)
+		return nil, err
 	}
 	ctx, cancel := pkghttputil.NewUpstreamAttemptContext(req.Context(), drainTimeout)
 	resp, err := servertiming.Do(client, req.WithContext(ctx))

@@ -65,12 +65,20 @@ func BeginPaidFallbackWSSend(ctx context.Context, accountID int64, turn int, pub
 	return beginPaidFallbackSend(ctx, accountID, turn, publicModel, upstreamModel, transport)
 }
 
+// ErrPaidFallbackAbortedBeforeSend signals to the attempt finisher that an
+// admitted paid-fallback attempt was cancelled before any upstream request was
+// dispatched, so it must be audited as "not_sent" rather than "unknown".
+var ErrPaidFallbackAbortedBeforeSend = errors.New("paid fallback attempt aborted before send")
+
 func beginPaidFallbackSend(ctx context.Context, accountID int64, turn int, publicModel, upstreamModel, transport string) (func(int, error), error) {
 	permit, _ := ctx.Value(paidFallbackPermitKey{}).(*paidFallbackPermit)
 	if permit == nil {
 		return func(int, error) {}, nil
 	}
 	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := NonStreamDisconnectBeforeAttemptErr(ctx); err != nil {
 		return nil, err
 	}
 	if permit.accountID != accountID {
@@ -110,6 +118,10 @@ func beginPaidFallbackSend(ctx context.Context, accountID int64, turn int, publi
 		finishUnsentPaidFallbackAttempt(store, id)
 		return nil, err
 	}
+	if err := NonStreamDisconnectBeforeAttemptErr(ctx); err != nil {
+		finishUnsentPaidFallbackAttempt(store, id)
+		return nil, err
+	}
 	if !permit.settings.paidFallbackAllowed(WithPaidFallbackAPIKey(ctx, permit.apiKeyID), &permit.groupID) {
 		finishUnsentPaidFallbackAttempt(store, id)
 		return nil, fmt.Errorf("%w: paid fallback admission revoked", ErrPaidFallbackSendBlocked)
@@ -118,10 +130,18 @@ func beginPaidFallbackSend(ctx context.Context, accountID int64, turn int, publi
 		finishUnsentPaidFallbackAttempt(store, id)
 		return nil, paidFallbackRestartError(transport)
 	}
+	if err := NonStreamDisconnectBeforeAttemptErr(ctx); err != nil {
+		finishUnsentPaidFallbackAttempt(store, id)
+		return nil, err
+	}
 	slog.WarnContext(ctx, "paid_fallback_upstream_attempt", "group_id", permit.groupID, "api_key_id", permit.apiKeyID, "account_id", accountID, "attempt_id", id, "transport", transport, "cost_known", false)
 	var once sync.Once
 	return func(status int, sendErr error) {
 		once.Do(func() {
+			if errors.Is(sendErr, ErrPaidFallbackAbortedBeforeSend) {
+				finishUnsentPaidFallbackAttempt(store, id)
+				return
+			}
 			slog.WarnContext(ctx, "paid_fallback_upstream_result", "group_id", permit.groupID, "account_id", accountID, "attempt_id", id, "status", status, "transport_failed", sendErr != nil, "cost_known", false)
 			outcome := "http_headers"
 			if strings.HasPrefix(transport, "ws_") && transport != "ws_http_bridge" {

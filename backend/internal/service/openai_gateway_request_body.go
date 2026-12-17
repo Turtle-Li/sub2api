@@ -1155,6 +1155,10 @@ func getOpenAIReasoningEffortFromReqBody(reqBody map[string]any, requestedModel 
 		return "", false
 	}
 
+	if effort := latestResponsesInputEffortFromMap(reqBody, recognizedResponsesEffort(requestedModel)); effort != "" {
+		return normalizeOpenAIReasoningEffortForModel(effort, requestedModel), true
+	}
+
 	// Primary: reasoning.effort
 	if reasoning, ok := reqBody["reasoning"].(map[string]any); ok {
 		if effort, ok := reasoning["effort"].(string); ok {
@@ -1915,11 +1919,11 @@ func normalizeOpenAIResponseFormatSchemasBody(body []byte) ([]byte, bool, error)
 }
 
 func normalizeOpenAIResponsesWebSocketCompatibilityBody(body []byte, account *Account, responsesLite bool) ([]byte, bool, error) {
-	return normalizeOpenAIResponsesCompatibilityBodyWithOptions(body, account, openAIResponsesCompatibilityOptions{ResponsesLite: responsesLite})
+	return normalizeOpenAIResponsesCompatibilityBodyWithOptions(body, account, openAIResponsesCompatibilityOptions{ResponsesLite: responsesLite, WebSocket: true})
 }
 
 func normalizeOpenAIResponsesWebSocketCompatibilityBodyWithConfig(cfg *config.Config, body []byte, account *Account, responsesLite bool) ([]byte, bool, error) {
-	return normalizeOpenAIResponsesCompatibilityBodyWithOptions(body, account, openAIResponsesCompatibilityOptions{Config: cfg, ResponsesLite: responsesLite})
+	return normalizeOpenAIResponsesCompatibilityBodyWithOptions(body, account, openAIResponsesCompatibilityOptions{Config: cfg, ResponsesLite: responsesLite, WebSocket: true})
 }
 
 type openAIResponsesCompatibilityOptions struct {
@@ -1928,6 +1932,13 @@ type openAIResponsesCompatibilityOptions struct {
 	// Compact marks the /responses/compact wire shape, which is left as-is
 	// by request-shape compatibility rewrites such as web_search history.
 	Compact bool
+	// WebSocket marks a response.create frame forwarded on an upstream
+	// Responses WebSocket. additional_tools declaration ids are kept exactly as
+	// the client sent them there: after a generate:false prewarm on the same
+	// socket, the upstream closes the turn whose ids were compacted. Frames the
+	// HTTP bridge sends over HTTP get the HTTP compaction again (see
+	// compactOpenAIWSHTTPBridgeAdditionalToolsIDs).
+	WebSocket bool
 }
 
 func normalizeOpenAIResponsesCompatibilityBodyWithOptions(body []byte, account *Account, opts openAIResponsesCompatibilityOptions) ([]byte, bool, error) {
@@ -1943,11 +1954,13 @@ func normalizeOpenAIResponsesCompatibilityBodyWithOptions(body []byte, account *
 		if err != nil {
 			return body, false, err
 		}
-		if next, idsChanged, err := normalizeCodexAdditionalToolsIDsBody(normalized); err != nil {
-			return body, false, err
-		} else if idsChanged {
-			normalized = next
-			changed = true
+		if !opts.WebSocket {
+			if next, idsChanged, err := normalizeCodexAdditionalToolsIDsBody(normalized); err != nil {
+				return body, false, err
+			} else if idsChanged {
+				normalized = next
+				changed = true
+			}
 		}
 	}
 	if next, normalizedReasoningContent, err := normalizeOpenAIResponsesReasoningContentReplay(normalized); err != nil {
@@ -2252,69 +2265,69 @@ func extractOpenAIReasoningEffortFromBody(body []byte, modelCandidates ...string
 
 const responsesConfigurationUpdate = "configuration_update"
 
+// The policy and forwarded usage must select the same turn. A trailing unknown
+// update cannot hide a recognized effort. Requested usage keeps the raw choice.
+func recognizedResponsesEffort(model string) func(string) bool {
+	return func(effort string) bool {
+		return normalizeReasoningEffortMappingSource(effort) != "" || isGPT63PersistentEffort(model, effort)
+	}
+}
+
 // latestActiveConfigurationUpdateEffort returns the last recognized active
 // reasoning.effort from input[] configuration_update items, matching
 // applyReasoningEffortPolicy and validateGPT61RawEffort. Trailing empty,
 // non-string, or unrecognized values do not shadow an earlier recognized entry.
 func latestActiveConfigurationUpdateEffort(body []byte, model string) (string, bool) {
-	if len(body) == 0 || (!bytes.Contains(body, []byte(responsesConfigurationUpdate)) && !JSONMayEscapePlainASCII(body)) {
+	if len(body) == 0 {
 		return "", false
 	}
-	return latestActiveConfigurationUpdateEffortFromInput(parseRawJSONView(body).Get("input"), model)
+	idx, effort := latestResponsesInputEffort(body, recognizedResponsesEffort(model))
+	if idx < 0 || effort == "" {
+		return "", false
+	}
+	return effort, true
 }
 
 func latestActiveConfigurationUpdateEffortFromInput(input gjson.Result, model string) (string, bool) {
-	if !input.IsArray() {
+	idx, effort := latestResponsesInputEffortFromInput(input, recognizedResponsesEffort(model))
+	if idx < 0 || effort == "" {
 		return "", false
 	}
-	lastEffort := ""
-	input.ForEach(func(_, item gjson.Result) bool {
-		if item.Get("type").Str != responsesConfigurationUpdate {
-			return true
-		}
-		field := item.Get("reasoning.effort")
-		if !field.Exists() || field.Type != gjson.String {
-			return true
-		}
-		effort := strings.TrimSpace(field.String())
-		if effort == "" {
-			return true
-		}
-		if normalizeReasoningEffortMappingSource(effort) != "" || isGPT63PersistentEffort(model, effort) {
-			lastEffort = effort
-		}
-		return true
-	})
-	if lastEffort == "" {
-		return "", false
-	}
-	return lastEffort, true
+	return effort, true
 }
 
-// Responses clients can keep the top-level effort fixed for prompt caching.
-// Each input update takes effect from its position until another sets effort.
-func latestResponsesInputEffort(body []byte) string {
+// Responses clients can pin the top-level effort for prompt caching. Return the
+// index as well so policy only rewrites the active update, leaving history intact.
+func latestResponsesInputEffort(body []byte, accept func(string) bool) (int, string) {
 	if !bytes.Contains(body, []byte(responsesConfigurationUpdate)) && !JSONMayEscapePlainASCII(body) {
-		return ""
+		return -1, ""
 	}
-	input := parseRawJSONView(body).Get("input")
+	return latestResponsesInputEffortFromInput(parseRawJSONView(body).Get("input"), accept)
+}
+
+func latestResponsesInputEffortFromInput(input gjson.Result, accept func(string) bool) (int, string) {
 	if !input.IsArray() {
-		return ""
+		return -1, ""
 	}
+	idx, lastIdx := 0, -1
 	var latest string
 	input.ForEach(func(_, item gjson.Result) bool {
 		if item.Get("type").Str == responsesConfigurationUpdate {
-			if effort := strings.TrimSpace(item.Get("reasoning.effort").Str); effort != "" {
-				latest = effort
+			field := item.Get("reasoning.effort")
+			if field.Exists() && field.Type == gjson.String {
+				if effort := strings.TrimSpace(field.Str); effort != "" && (accept == nil || accept(effort)) {
+					lastIdx, latest = idx, effort
+				}
 			}
 		}
+		idx++
 		return true
 	})
-	return latest
+	return lastIdx, latest
 }
 
 func explicitRequestedReasoningEffortFromBody(body []byte) string {
-	if latest := latestResponsesInputEffort(body); latest != "" {
+	if _, latest := latestResponsesInputEffort(body, nil); latest != "" {
 		return latest
 	}
 	if !bytes.Contains(body, []byte("reasoning")) && !bytes.Contains(body, []byte("output_config")) && !JSONMayEscapePlainASCII(body) {
@@ -2374,7 +2387,7 @@ func explicitRequestedReasoningEffortFromBody(body []byte) string {
 // CanonicalRequestedReasoningEffortWithFields 与 CanonicalRequestedReasoningEffort 语义一致，
 // 直接消费入口单次扫描已提取的顶层 effort 字段与模型名，避免对大请求体重复扫描。
 func CanonicalRequestedReasoningEffortWithFields(body []byte, reasoningEffort, reasoningEffortTop, outputConfigEffort string, modelCandidates ...string) *string {
-	raw := latestResponsesInputEffort(body)
+	_, raw := latestResponsesInputEffort(body, nil)
 	if raw == "" {
 		raw = strings.TrimSpace(reasoningEffort)
 	}
@@ -2414,6 +2427,31 @@ func CanonicalRequestedReasoningEffort(body []byte, modelCandidates ...string) *
 		}
 	}
 	return nil
+}
+
+// VideoReadInflightReasoningEffort extracts the reasoning effort used for
+// inflight reservation on server-side video_read requests, reusing the same
+// reasoning.mode normalization (e.g. mode=pro -> max on legacy models) while
+// preserving minimal so reservation candidates cover both minimal and none.
+// The second return value reports whether the effort came explicitly from the
+// request body (true) rather than being inferred solely from a client model
+// suffix (false, which an account model_mapping suffix can later supersede).
+func VideoReadInflightReasoningEffort(body []byte, model string) (string, bool) {
+	working := body
+	if len(working) > 0 {
+		if normalized, changed, err := normalizeOpenAIResponsesReasoningMode(working, model); err == nil && changed {
+			working = normalized
+		}
+	}
+	if raw := explicitRequestedReasoningEffortFromBody(working); raw != "" {
+		if normalized := optionalTrimmedStringPtr(normalizeReasoningEffortMappingSource(raw)); normalized != nil {
+			return *normalized, true
+		}
+	}
+	if effort := CanonicalRequestedReasoningEffort(nil, model, strings.TrimSpace(gjson.GetBytes(working, "model").String())); effort != nil {
+		return *effort, false
+	}
+	return "", false
 }
 
 func canonicalReasoningEffortFromModelSuffix(model string) string {
@@ -3359,21 +3397,29 @@ func CanonicalRequestedReasoningEffortFromReqBody(reqBody map[string]any, modelC
 			raw = strings.TrimSpace(effort)
 		}
 	}
-	items, _ := reqBody["input"].([]any)
-	for i := len(items) - 1; i >= 0; i-- {
-		item, _ := items[i].(map[string]any)
-		if item["type"] == responsesConfigurationUpdate {
-			reasoning, _ := item["reasoning"].(map[string]any)
-			if effort, _ := reasoning["effort"].(string); strings.TrimSpace(effort) != "" {
-				raw = effort
-				break
-			}
-		}
+	if latest := latestResponsesInputEffortFromMap(reqBody, nil); latest != "" {
+		raw = latest
 	}
 	if raw != "" {
 		return optionalTrimmedStringPtr(normalizeReasoningEffortMappingSource(raw))
 	}
 	return CanonicalRequestedReasoningEffort(nil, modelCandidates...)
+}
+
+func latestResponsesInputEffortFromMap(reqBody map[string]any, accept func(string) bool) string {
+	items, _ := reqBody["input"].([]any)
+	for i := len(items) - 1; i >= 0; i-- {
+		item, _ := items[i].(map[string]any)
+		if item["type"] != responsesConfigurationUpdate {
+			continue
+		}
+		reasoning, _ := item["reasoning"].(map[string]any)
+		raw, _ := reasoning["effort"].(string)
+		if effort := strings.TrimSpace(raw); effort != "" && (accept == nil || accept(effort)) {
+			return effort
+		}
+	}
+	return ""
 }
 
 func normalizeOpenAIReasoningEffortForModel(raw, model string) string {

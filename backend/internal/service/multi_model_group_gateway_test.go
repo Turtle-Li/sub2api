@@ -189,7 +189,7 @@ func TestMultiModelGroupOpenAILegacyHydrationRechecksMappedFamily(t *testing.T) 
 						require.ErrorIs(t, err, ErrNoAvailableAccounts)
 						require.Nil(t, account)
 					} else {
-						result, err := svc.selectAccountWithLoadAwareness(context.Background(), &gid, groupPlatform, "", "alias", nil, false, "", false)
+						result, err := svc.selectAccountWithLoadAwareness(context.Background(), &gid, groupPlatform, "", "alias", nil, false, "", "", false, OpenAIUpstreamTransportAny)
 						require.ErrorIs(t, err, ErrNoAvailableAccounts)
 						require.Nil(t, result)
 						if mode == "batch" {
