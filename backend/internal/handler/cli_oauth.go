@@ -383,5 +383,6 @@ func (h *CLIOAuthHandler) Capabilities(c *gin.Context) {
 	latest, _ := release["latest_version"].(string)
 	sv, _ := skill["version"].(string)
 	setCLIVersionResponseHeaders(c, latest, CLIMinSupportedVersion, sv)
+	c.Header("Cache-Control", "no-store")
 	response.Success(c, caps)
 }

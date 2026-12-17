@@ -15,12 +15,21 @@ type capabilityModelGuide struct {
 
 var (
 	imageDefaultPriority = []string{
-		"gemini-2.5-flash-image",
+		"gemini-3.1-flash-image",
 		"gemini-3.1-flash-image-preview",
 		"gpt-image-2.6-flare",
-		"gpt-image-2.5-flare",
-		"gpt-image-1.5",
+		"gpt-image-2.6-sunburst",
+		"gemini-3-pro-image",
+		"wan2.7-image",
+		"wan2.7-image-pro",
+		"doubao-seedream-5-0-pro-260628",
+		"doubao-seedream-5-0-lite-260128",
 		"doubao-seedream-5.0",
+		"gemini-2.5-flash-image",
+		"gpt-image-2.5-flare",
+		"gpt-image-2.5-sunburst",
+		"gpt-image-2",
+		"gpt-image-1.5",
 		"wan2.6-image",
 	}
 	videoDefaultPriority = []string{
@@ -65,7 +74,7 @@ func enrichCapabilityModelGuide(kind MediaStudioKind, m *CreativeCapabilityModel
 		case strings.Contains(id, "gpt-image-2.6") && strings.Contains(id, "sunburst"):
 			g = capabilityModelGuide{
 				Label:   "GPT Image 2.6 Sunburst",
-				Tags:    []string{"高亮明快", "广告视觉", "中文文字强"},
+				Tags:    []string{"最新代", "高亮明快", "广告视觉", "中文文字强"},
 				BestFor: "明亮清新风海报、电商主图与高饱和商业创意",
 			}
 		case strings.Contains(id, "gpt-image-2.6"):
@@ -75,7 +84,7 @@ func enrichCapabilityModelGuide(kind MediaStudioKind, m *CreativeCapabilityModel
 			}
 			g = capabilityModelGuide{
 				Label:       label,
-				Tags:        []string{"中文文字最强", "均衡质感", "指令遵循强"},
+				Tags:        []string{"最新代", "中文文字最强", "均衡质感", "指令遵循强"},
 				BestFor:     "海报、封面、含中文排版与精细商业改图",
 				Recommended: true,
 			}
@@ -112,16 +121,16 @@ func enrichCapabilityModelGuide(kind MediaStudioKind, m *CreativeCapabilityModel
 			}
 		case strings.Contains(id, "gemini-3.1-flash"):
 			g = capabilityModelGuide{
-				Label:   "Gemini 3.1 Flash 生图",
-				Tags:    []string{"新版增强", "画质升级", "高性价比"},
-				BestFor: "进阶配图、细腻材质与多轮迭代出图",
+				Label:       "Gemini 3.1 Flash 生图",
+				Tags:        []string{"最新代", "日常默认", "画质升级", "高性价比"},
+				BestFor:     "日常配图、批量分镜与细腻材质多轮迭代出图",
+				Recommended: true,
 			}
 		case strings.Contains(id, "gemini-2.5-flash"):
 			g = capabilityModelGuide{
-				Label:       "Gemini 2.5 Flash 生图",
-				Tags:        []string{"日常默认", "高性价比", "极速出图"},
-				BestFor:     "日常配图、批量分镜与稳定快速试稿",
-				Recommended: true,
+				Label:   "Gemini 2.5 Flash 生图",
+				Tags:    []string{"高性价比", "极速出图"},
+				BestFor: "日常配图、批量分镜与稳定快速试稿",
 			}
 		case strings.Contains(id, "hunyuan"):
 			g = capabilityModelGuide{
@@ -232,7 +241,20 @@ func enrichCapabilityModelGuide(kind MediaStudioKind, m *CreativeCapabilityModel
 				BestFor: "轻量镜头生成与快速创意试拍",
 			}
 		default:
-			if strings.Contains(id, "wan") {
+			switch {
+			case strings.HasPrefix(id, "seedance-"):
+				g = capabilityModelGuide{
+					Label:   strings.TrimSpace(m.ID),
+					Tags:    []string{"音画同步", "多模态参考"},
+					BestFor: "Seedance 系列视频生成与多镜头创作",
+				}
+			case strings.HasPrefix(id, "kling"):
+				g = capabilityModelGuide{
+					Label:   strings.TrimSpace(m.ID),
+					Tags:    []string{"物理写实", "镜头控制"},
+					BestFor: "写实物理运动与长镜头叙事",
+				}
+			case strings.Contains(id, "wan"):
 				g = capabilityModelGuide{
 					Label:   "通义万相视频",
 					Tags:    []string{"中文场景", "动态稳定"},

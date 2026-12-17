@@ -24,7 +24,7 @@ ttai tts generate --model "$tts_model" --voice "$voice_id" --text "$text" --out 
 
 ## 自定义声纹
 
-先查 `max_voices`、`used_voices`、`remaining_voices`。无剩余额度时停止，不自动删除已有声纹。
+先查 `max_voices`、`used_voices`、`remaining_voices`。CLI 支持用 `ttai voice delete` 删除自己的个人声纹并同步请求上游清理槽位（团队声纹不可经 CLI 删除）。无剩余额度时先停止并告知用户，不自动删除已有声纹。
 仅在用户明确确认拥有声音样本使用及克隆授权后，按目标模型的样本要求操作。
 
 ```sh

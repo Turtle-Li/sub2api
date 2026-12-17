@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -286,6 +287,26 @@ func TestCLI2ReviewRegressions(t *testing.T) {
 	// P2-01: Empty preset intersection must fail, never widen scopes.
 	if got, err := PresetScopes("read", []string{"media:image:create", "canvas:delete"}); err == nil {
 		t.Fatalf("expected error on empty read preset intersection, got %v", got)
+	}
+
+	// PresetScopes("create") includes canvas:director while excluding delete scopes; "full" includes deletes.
+	allSupported := []string{"account:read", "canvas:read", "canvas:write", "canvas:director", "canvas:delete", "voice:read", "voice:enroll", "voice:delete"}
+	createScopes, err := PresetScopes("create", allSupported)
+	if err != nil {
+		t.Fatalf("PresetScopes(create): %v", err)
+	}
+	if !slices.Contains(createScopes, "canvas:director") {
+		t.Fatalf("create preset must include canvas:director, got %v", createScopes)
+	}
+	if slices.Contains(createScopes, "canvas:delete") || slices.Contains(createScopes, "voice:delete") {
+		t.Fatalf("create preset must exclude delete scopes, got %v", createScopes)
+	}
+	fullScopes, err := PresetScopes("full", allSupported)
+	if err != nil {
+		t.Fatalf("PresetScopes(full): %v", err)
+	}
+	if !slices.Contains(fullScopes, "canvas:delete") || !slices.Contains(fullScopes, "voice:delete") || !slices.Contains(fullScopes, "canvas:director") {
+		t.Fatalf("full preset must include delete and director scopes, got %v", fullScopes)
 	}
 
 	// P2-09: Server echoing device_code in error_description must be scrubbed.

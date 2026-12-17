@@ -17,7 +17,7 @@ import (
 )
 
 // Version is overridden at release build time via -ldflags "-X ...Version=...".
-var Version = "2.2.0"
+var Version = "2.2.1"
 
 // App wires dependencies so commands can be tested in-process without spawning binaries.
 type App struct {
@@ -237,7 +237,7 @@ func (a *App) cmdLogin(ctx context.Context, profile string, args []string) (any,
 	fs := flag.NewFlagSet("login", flag.ContinueOnError)
 	baseURL := fs.String("base-url", auth.DefaultBaseURLFromEnv(), "TTAI server base URL")
 	scopesRaw := fs.String("scopes", "", "Comma- or space-separated scopes to request")
-	preset := fs.String("preset", "create", "Device login scope preset when --scopes is omitted (read, create, full)")
+	preset := fs.String("preset", "full", "Login scope preset when --scopes is omitted (full, create, read)")
 	deviceName := fs.String("device-name", "", "Human-readable device name shown in browser consent")
 	noBrowser := fs.Bool("no-browser", false, "Print loopback authorization URL without launching browser")
 	useDevice := fs.Bool("device", false, "Use RFC 8628 Device Flow (recommended for remote Linux / SSH / containers)")
@@ -248,8 +248,8 @@ func (a *App) cmdLogin(ctx context.Context, profile string, args []string) (any,
 	cancelFlag := fs.Bool("cancel", false, "Cancel and remove any local pending device login")
 	loginID := fs.String("login-id", "", "Optional pending login_id to bind --complete")
 	if h, shown, err := parseFlagSet(fs, args,
-		"ttai login [--base-url URL] [--device | --loopback] [--preset read|create|full] [--scopes s1,s2] [--device-name NAME] [--no-browser] [--no-wait]\n  ttai login --complete [--login-id ID] [--wait]\n  ttai login --cancel",
-		"Notes:\n  On remote Linux / SSH / container / headless environments, `ttai login` automatically selects Device Flow.\n  For AI agents on remote Linux, use two-phase login: `ttai login --device --no-wait --json` then `ttai login --complete --json`."); shown || err != nil {
+		"ttai login [--base-url URL] [--device | --loopback] [--preset full|create|read] [--scopes s1,s2] [--device-name NAME] [--no-browser] [--no-wait]\n  ttai login --complete [--login-id ID] [--wait]\n  ttai login --cancel",
+		"Notes:\n  Default --preset full grants creative workflows plus deleting owned canvases and personal voices (use --preset create to exclude deletes, or --preset read for read-only).\n  On remote Linux / SSH / container / headless environments, `ttai login` automatically selects Device Flow.\n  For AI agents on remote Linux, use two-phase login: `ttai login --device --no-wait --json` then `ttai login --complete --json`."); shown || err != nil {
 		return h, err
 	}
 	if fs.NArg() != 0 {
@@ -353,6 +353,7 @@ func (a *App) cmdLogin(ctx context.Context, profile string, args []string) (any,
 		BaseURL:    *baseURL,
 		Profile:    profile,
 		Scopes:     scopes,
+		Preset:     *preset,
 		DeviceName: *deviceName,
 		NoBrowser:  *noBrowser,
 		StatusOut:  a.Stderr,
@@ -715,7 +716,7 @@ Usage:
   ttai [--profile NAME] [--json] <command> [args...]
 
 Auth & diagnostic commands:
-  ttai login [--base-url URL] [--device | --loopback] [--preset read|create|full] [--scopes s1,s2] [--device-name NAME] [--no-wait]
+  ttai login [--base-url URL] [--device | --loopback] [--preset full|create|read] [--scopes s1,s2] [--device-name NAME] [--no-wait]
   ttai login --complete [--login-id ID] [--wait]
   ttai login --cancel
   ttai logout
@@ -734,7 +735,7 @@ Read & write commands:
   ttai video <jobs|get <id>|poster <id>|download <id>|quote|generate|create>
   ttai video <quote|generate|create> (--model ID --prompt TEXT --seconds N [--size WxH|RATIO] [--audio=false] | --file JSON)
       [--first-frame IMAGE [--last-frame IMAGE]] [--ref-image IMAGE] [--ref-audio AUDIO] [--ref-video VIDEO]
-      Seedance 2.5 accepts files or public HTTP(S) URLs and can combine frames with references.
+      Seedance models accept files or public HTTP(S) URLs and can combine frames with references.
       References repeat in order; --ref aliases --ref-image. Create aliases generate; both accept --quote-id ID.
   ttai bgm <catalog|quote|generate|get <asset_id>|download <asset_id>>
   ttai tts <voices|quote|generate>

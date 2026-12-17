@@ -139,7 +139,7 @@ func TestGuideTopics(t *testing.T) {
 			fmt.Fprint(w, "legacy-main-doc-without-revision-header")
 			return
 		}
-		w.Header().Set("X-TTAI-Skill-Revision", "3")
+		w.Header().Set("X-TTAI-Skill-Revision", "4")
 		fmt.Fprint(w, "live-"+r.URL.Query().Get("topic"))
 	}))
 	defer srv.Close()
@@ -205,8 +205,8 @@ func TestBusinessHintsAndPostOutputSync(t *testing.T) {
 				case "/api/v1/cli/v1/capabilities", "/api/v1/cli/v1/me":
 					w.Header().Set("X-TTAI-CLI-Min-Version", "8.0.0")
 					w.Header().Set("X-TTAI-CLI-Latest", "9.0.0")
-					w.Header().Set("X-TTAI-Skill-Revision", "4")
-					w.Header().Set("X-TTAI-Skill-Min-Revision", "4")
+					w.Header().Set("X-TTAI-Skill-Revision", "5")
+					w.Header().Set("X-TTAI-Skill-Min-Revision", "5")
 					if scenario == "business error" {
 						w.WriteHeader(403)
 						fmt.Fprint(w, `{"error":"forbidden"}`)
@@ -223,7 +223,7 @@ func TestBusinessHintsAndPostOutputSync(t *testing.T) {
 						return
 					}
 					b := strings.ReplaceAll(string(ttaiskill.SkillMD), "<TTAI_BASE_URL>", "https://studio.example.com")
-					b = strings.Replace(b, `skill_revision: "3"`, `skill_revision: "4"`, 1)
+					b = strings.Replace(b, `skill_revision: "4"`, `skill_revision: "5"`, 1)
 					if scenario == "approval" {
 						b = strings.Replace(b, "name: ttai-creative", "name: renamed", 1)
 					}
@@ -252,7 +252,7 @@ func TestBusinessHintsAndPostOutputSync(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			if scenario == "success" && s.MinRevision() != 4 || scenario == "failure" && s.Remote.FailCount != 1 {
+			if scenario == "success" && s.MinRevision() != 5 || scenario == "failure" && s.Remote.FailCount != 1 {
 				t.Fatal(s)
 			}
 			if scenario == "approval" {
@@ -339,7 +339,7 @@ func TestSkillSyncBindsOfflineInstallExplicitly(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		b := strings.ReplaceAll(string(ttaiskill.SkillMD), "<TTAI_BASE_URL>", "https://studio.example.com")
-		fmt.Fprint(w, strings.Replace(b, `skill_revision: "3"`, `skill_revision: "4"`, 1))
+		fmt.Fprint(w, strings.Replace(b, `skill_revision: "4"`, `skill_revision: "5"`, 1))
 	}))
 	defer srv.Close()
 	t.Setenv("TTAI_BASE_URL", srv.URL)
@@ -352,7 +352,7 @@ func TestSkillSyncBindsOfflineInstallExplicitly(t *testing.T) {
 		t.Fatal(out)
 	}
 	out, _ = runSkillCLI(t, a, 0, "skill", "sync", "--base-url", srv.URL, "--json")
-	if !strings.Contains(out, `"revision": 4`) {
+	if !strings.Contains(out, `"revision": 5`) {
 		t.Fatal(out)
 	}
 	t.Setenv("TTAI_BASE_URL", "https://ignored.invalid")
@@ -364,7 +364,7 @@ func TestSkillSyncBindsOfflineInstallExplicitly(t *testing.T) {
 
 func TestOfflineInstallEmitsSyncNoticeOnBusinessCall(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-TTAI-Skill-Revision", "4")
+		w.Header().Set("X-TTAI-Skill-Revision", "5")
 		w.Header().Set("X-TTAI-Skill-Min-Revision", "1")
 		fmt.Fprint(w, `{"code":0,"data":{"ok":true}}`)
 	}))

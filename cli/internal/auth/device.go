@@ -174,6 +174,7 @@ func PresetScopes(preset string, supported []string) ([]string, error) {
 	}
 	createWrite := []string{
 		"canvas:write",
+		"canvas:director",
 		"media:image:create",
 		"media:video:create",
 		"media:audio:tts",

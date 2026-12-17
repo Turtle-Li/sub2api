@@ -153,8 +153,8 @@ Subcommands:
   cancel <job_id>                               Cancel an in-flight image job
 
 Examples:
-  ttai image quote --model gemini-2.5-flash-image --prompt "minimalist studio lamp" --size 1K --json
-  ttai image generate --model gemini-2.5-flash-image --prompt "minimalist studio lamp" --size 1K --out ./lamp.png --json
+  ttai image quote --model gpt-image-2.6-flare --prompt "minimalist studio lamp" --size 1K --json
+  ttai image generate --model gpt-image-2.6-flare --prompt "minimalist studio lamp" --size 1K --out ./lamp.png --json
 `
 	videoHelpText = `Usage:
   ttai video <subcommand> [args...]

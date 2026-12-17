@@ -12,7 +12,7 @@ ttai canvas get "$canvas_id" --json
 ttai canvas patch "$canvas_id" --file ./patch.json --json
 ```
 
-删除画布用 `ttai canvas delete`，先查 `--help`，核实权限、目标和影响并等用户明确确认。音频资产删除也需单独确认。
+CLI 支持删除自己的画布（`ttai canvas delete`，仅删画布本身，不删原图片与视频作品）及画布音频资产（`ttai canvas audio-delete`）。执行前先查 `--help`，核实目标与影响并等用户明确确认。
 
 ## 分镜草稿：storyboard.json
 

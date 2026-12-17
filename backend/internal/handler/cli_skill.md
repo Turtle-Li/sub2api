@@ -2,7 +2,7 @@
 name: ttai-creative
 description: 使用本机 ttai CLI 登录 TTAI 创作工作台、动态拉取实时模型/价格/策略、调用 AI 导演与全链路生图/生视频/配音/声纹/配乐与成片剪辑。
 metadata:
-  skill_revision: "3"
+  skill_revision: "4"
   min_cli_version: "2.2.0"
 ---
 
@@ -40,7 +40,7 @@ ttai auth status --json
 ## 2. 由用户本人授权
 
 `logged_in: true`、`refresh_uncertain: false` 且 `access_valid` 或 `can_refresh` 为真时直接继续。
-未登录或刷新状态不明时，按运行环境登录。默认 `--preset create` 不含删除权限；只读用 `--preset read`。
+未登录或刷新状态不明时，按运行环境登录。默认 `--preset full` 包含创作与删除自己的画布/个人声纹权限（删除前须先向用户确认；团队声纹不可经 CLI 删除）；限制删除用 `--preset create`，只读用 `--preset read`。
 
 **本机桌面**：运行 `ttai login --base-url "<TTAI_BASE_URL>"`，由用户在本机浏览器确认。
 
@@ -77,11 +77,11 @@ ttai capabilities --module video --compact --json
 ttai me --json
 ```
 
-推荐 `--module <name> --compact` 按需查询，避免截断。检查 `enabled`、`delegable`、`funding_policy` 和币种。
+推荐 `--module <name> --compact` 按需实时查询最新模型与售价，避免截断。检查 `enabled`、`delegable`、`funding_policy` 和币种。
 
 1. **用户明确指定**：核实模型与渠道可用，按指定参数报价；不可用时说明原因，不静默换档。
-2. **常规单次、未指定**：结合 `default_model`、`recommended`、`tags`、`best_for` 和价格推荐一档，说明理由、报价及可切换选项。
-3. **高价、批量或档位差异大**：先列 2–3 档对比，写清渠道、特点、单价和预计总价。用户选定后精确报价。
+2. **常规单次、未指定**：结合 `default_model`、`recommended`、`tags`、`best_for` 和实时售价，优先推荐同系列最新版本（例如价格相同时优先 2.6 而非 2.5），说明理由、报价及可切换选项。
+3. **高价、批量或档位差异大**：先列 2–3 档对比（优先展示最新主力版本），写清渠道、特点、实时单价和预计总价。用户选定后精确报价。
 
 ## 5. 安全与资金红线
 

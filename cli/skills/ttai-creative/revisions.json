@@ -18,6 +18,12 @@
       "template_sha256": "a95b9f8804c533c5cc52fc16cd6d00981242979b55b9e559e8bf0e83d9cdfc27",
       "summary": "精简 Thin Skill，新增托管同步命令 ttai skill 与按主题查阅 ttai guide --topic",
       "breaking": false
+    },
+    {
+      "revision": 4,
+      "template_sha256": "3b0fb1af31ca03735c5e611c39a9475b03bca19234f63a2242a1c14baba47815",
+      "summary": "推荐优先选用最新代模型，统一默认登录权限支持画布与个人声纹删除",
+      "breaking": false
     }
   ]
 }

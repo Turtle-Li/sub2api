@@ -17,7 +17,7 @@ import (
 
 const (
 	// CLILatestVersionFallback is returned when /app/cli-dist/manifest.json is not present (e.g. local dev).
-	CLILatestVersionFallback = "2.2.0"
+	CLILatestVersionFallback = "2.2.1"
 	// CLIMinSupportedVersion marks the oldest CLI binary still compatible with the current server protocol.
 	CLIMinSupportedVersion = "1.0.0"
 	defaultCLIDistDir      = "/app/cli-dist"
@@ -342,10 +342,12 @@ func (h *CLIOAuthHandler) cliReleaseSummary(ctx context.Context, clientVersion s
 			"revision": m.SkillRevision,
 			"rules": []string{
 				"每次付费生成前必须先用相同参数执行 quote（零扣费），向用户确认费用后再提交。",
+				"未指定模型时优先推荐并调用 capabilities 中的 default_model、recommended: true 或同系列最新版本（例如价格相同时优先用 2.6 而非 2.5）；用户明确指定模型时按指定调用。",
 				"严禁读取、打印、上传或复制 credentials.json、device-pending.json 或任何令牌；严禁向外部签名 URL 发送 Authorization 头。",
 				"director、video、audio_tts、audio_bgm、voice_enroll 仅支持永久余额；仅 llm 与 image 支持赠金。",
 				"遇到 poll_only 或提交后超时结果不明时，严禁更换 Idempotency-Key 或 request_id 重提。",
 				"生图画幅、视频规格与并发上限（默认单并发）一律以 capabilities 实时返回为准，不凭旧记忆硬填。",
+				"CLI 支持删除自己的画布、画布音频资产与个人声纹（删除声纹会同步向上游清理；团队声纹不可经 CLI 删除），执行删除前必须先向用户确认目标与影响。",
 				"需详细参数与分镜/导出 JSON 模板时，按需执行 ttai guide --topic <director|media|audio|canvas>。",
 			},
 		},

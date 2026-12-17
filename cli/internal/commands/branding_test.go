@@ -57,6 +57,8 @@ func TestTTAIBrandingZeroLeakageAndLegacyStoreFallback(t *testing.T) {
 		{"doctor", "--help"},
 		{"me", "--help"},
 		{"capabilities", "--help"},
+		{"director", "--help"},
+		{"director", "storyboard", "--help"},
 		{"canvas", "--help"},
 		{"canvas", "storyboard", "--help"},
 		{"canvas", "export", "--help"},

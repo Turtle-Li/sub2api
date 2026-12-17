@@ -112,11 +112,31 @@ func TestEnrichCapabilityModelGuideAndDefaultSelection(t *testing.T) {
 			require.NotEmpty(t, m.Tags, m.ID)
 			require.NotEmpty(t, m.BestFor, m.ID)
 		}
-		require.True(t, g25.Recommended)
-		require.False(t, g31.Recommended)
+		require.False(t, g25.Recommended)
+		require.True(t, g31.Recommended)
 		require.False(t, g31Lite.Recommended)
 		require.True(t, gptFlare.Recommended)
 		require.False(t, gptSunburst.Recommended)
 		require.Equal(t, "混元图像", hunyuan.Label)
+	})
+}
+
+func TestImageDefaultPriorityPrefersLatestModels(t *testing.T) {
+	t.Run("prefers gemini-3.1 over gemini-2.5 and gpt-image-2.6 over 2.5", func(t *testing.T) {
+		models := []CreativeCapabilityModel{
+			{ID: "gemini-2.5-flash-image", Provider: "gemini", Delegable: true},
+			{ID: "gemini-3.1-flash-image", Provider: "gemini", Delegable: true},
+			{ID: "gpt-image-2.5-flare", Provider: "openai", Delegable: true},
+			{ID: "gpt-image-2.6-flare", Provider: "openai", Delegable: true},
+		}
+		for i := range models {
+			enrichCapabilityModelGuide(MediaStudioImage, &models[i])
+		}
+		require.False(t, models[0].Recommended)
+		require.True(t, models[1].Recommended)
+		require.False(t, models[2].Recommended)
+		require.True(t, models[3].Recommended)
+		require.Equal(t, "gemini-3.1-flash-image", selectDefaultCapabilityModel(models, imageDefaultPriority))
+		require.Equal(t, "gpt-image-2.6-flare", selectDefaultCapabilityModel(models[2:], imageDefaultPriority))
 	})
 }

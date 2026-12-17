@@ -118,6 +118,9 @@ func TestCLI2LinuxTwoPhaseLoginAndAuthStatus(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &startEnv); err != nil || !startEnv.OK || startEnv.Data.UserCode != "KLMNP-QRSTV" {
 		t.Fatalf("unexpected start envelope: %v %s", err, stdout)
 	}
+	if !strings.Contains(stdout, `"canvas:delete"`) {
+		t.Fatalf("default login (--preset full) should request canvas:delete when supported: %s", stdout)
+	}
 
 	// 3. auth status shows pending_login summary without device_code.
 	code, stdout, _ = run("auth", "status", "--json")

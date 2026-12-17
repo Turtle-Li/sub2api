@@ -70,6 +70,7 @@ type LoginOptions struct {
 	BaseURL     string
 	Profile     string
 	Scopes      []string
+	Preset      string
 	DeviceName  string
 	NoBrowser   bool
 	Timeout     time.Duration
@@ -181,7 +182,14 @@ func (a *Authenticator) Login(ctx context.Context, opts LoginOptions) (LoginResu
 	}
 	scopes := opts.Scopes
 	if len(scopes) == 0 {
-		scopes = meta.ScopesSupported
+		if strings.TrimSpace(opts.Preset) != "" {
+			scopes, err = PresetScopes(opts.Preset, meta.ScopesSupported)
+			if err != nil {
+				return LoginResult{}, err
+			}
+		} else {
+			scopes = meta.ScopesSupported
+		}
 	}
 	if len(scopes) == 0 {
 		return LoginResult{}, errors.New("no scopes available from server metadata")

@@ -62,7 +62,11 @@ func TestCreativeCapabilitiesReadOnlyProjection(t *testing.T) {
 	require.Equal(t, []string{"director"}, normMods)
 	raw, e := json.Marshal(caps)
 	require.NoError(t, e)
-	for _, secret := range []string{"account_id", "group_id", "key_id", "api_key", "quote_id", "render.secret.internal", "never-leak-secret"} {
+	for _, secret := range []string{
+		"account_id", "group_id", "key_id", "api_key", "quote_id",
+		"render.secret.internal", "never-leak-secret",
+		"upstream_cost", "account_cost", "provider_cost", "cost_price", "base_cost", "wholesale", "margin",
+	} {
 		require.NotContains(t, string(raw), secret)
 	}
 	require.Contains(t, string(raw), `"permanent_balance_only":["video","audio_tts","audio_bgm","voice_enroll","director"]`)
