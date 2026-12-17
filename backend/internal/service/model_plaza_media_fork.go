@@ -602,7 +602,11 @@ func (s *ModelPlazaMediaService) loadBaseCatalog(ctx context.Context, projCfg Mo
 	if err != nil {
 		return nil, err
 	}
-	return v.(*cachedMediaPlazaBase), nil
+	base, ok := v.(*cachedMediaPlazaBase)
+	if !ok {
+		return nil, fmt.Errorf("unexpected media plaza cache payload: %T", v)
+	}
+	return base, nil
 }
 
 func computeMediaPlazaRevision(inputs []any) string {

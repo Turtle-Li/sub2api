@@ -215,7 +215,7 @@ func stripDirectorControlChars(s string) string {
 	b.Grow(len(s))
 	for _, r := range s {
 		if r == '\n' || r == '\t' || !unicode.IsControl(r) {
-			b.WriteRune(r)
+			_, _ = b.WriteRune(r)
 		}
 	}
 	return strings.TrimSpace(b.String())
@@ -900,7 +900,7 @@ func normalizeDirectorAnchorKey(raw string) string {
 	var b strings.Builder
 	for _, r := range raw {
 		if !unicode.IsControl(r) && !unicode.IsSpace(r) {
-			b.WriteRune(r)
+			_, _ = b.WriteRune(r)
 		}
 	}
 	return b.String()
@@ -1070,10 +1070,10 @@ func extractResponsesSSEText(data []byte) (string, string, error) {
 		}
 		switch evt.Type {
 		case "response.output_text.delta":
-			deltas.WriteString(evt.Delta)
+			_, _ = deltas.WriteString(evt.Delta)
 		case "response.output_text.done":
 			if deltas.Len() == 0 && evt.Text != "" {
-				deltas.WriteString(evt.Text)
+				_, _ = deltas.WriteString(evt.Text)
 			}
 		case "response.completed", "response.created":
 			if len(evt.Response) > 0 {

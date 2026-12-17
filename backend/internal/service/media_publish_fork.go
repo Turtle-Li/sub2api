@@ -761,17 +761,19 @@ func (s *MediaPublishService) diagnoseTarget(
 	if g == nil {
 		blockers = append(blockers, "GROUP_NOT_FOUND")
 	}
-	if pricingCheck.Status == "missing" {
+	switch pricingCheck.Status {
+	case "missing":
 		blockers = append(blockers, "PRICING_MISSING")
-	} else if pricingCheck.Status == "invalid" {
+	case "invalid":
 		blockers = append(blockers, "PRICING_INVALID")
 	}
 	if !allowCheck.InAllowlist {
 		blockers = append(blockers, "ALLOWLIST_MISSING")
 	}
-	if upstreamCheck.Status == "missing" {
+	switch upstreamCheck.Status {
+	case "missing":
 		blockers = append(blockers, "UPSTREAM_UNAVAILABLE")
-	} else if upstreamCheck.Status == "partial" {
+	case "partial":
 		warnings = append(warnings, "UPSTREAM_SKUS_PARTIAL")
 	}
 	for _, a := range upstreamCheck.Accounts {
@@ -780,9 +782,10 @@ func (s *MediaPublishService) diagnoseTarget(
 			break
 		}
 	}
-	if marginCheck.Status == "warn" {
+	switch marginCheck.Status {
+	case "warn":
 		warnings = append(warnings, "NEGATIVE_MARGIN")
-	} else if marginCheck.Status == "blocker" {
+	case "blocker":
 		blockers = append(blockers, "NEGATIVE_MARGIN_AUTO_ALL")
 	}
 	if !plazaCfg.Enabled {
@@ -1872,9 +1875,10 @@ func (s *MediaPublishService) computePlan(ctx context.Context, req MediaPublishP
 	// Guard 2: Pricing guard AFTER simulated write (mandatory for stage/live).
 	pricingCheck := s.evaluatePricingCheck(kind, model, groupAfter)
 	if phase != MediaPublishPhaseUnlist {
-		if pricingCheck.Status == "missing" {
+		switch pricingCheck.Status {
+		case "missing":
 			blockers = append(blockers, "PRICING_MISSING")
-		} else if pricingCheck.Status == "invalid" {
+		case "invalid":
 			blockers = append(blockers, "PRICING_INVALID")
 		}
 	}
@@ -2027,9 +2031,10 @@ func (s *MediaPublishService) computePlan(ctx context.Context, req MediaPublishP
 		minUserRate, _ = s.repo.MinUserGroupRate(ctx, groupBefore.ID)
 	}
 	marginCheck := s.evaluateMarginCheck(kind, model, groupAfter, simulatedAccounts, minUserRate, autoAllMode)
-	if marginCheck.Status == "warn" {
+	switch marginCheck.Status {
+	case "warn":
 		warnings = append(warnings, "NEGATIVE_MARGIN")
-	} else if marginCheck.Status == "blocker" {
+	case "blocker":
 		blockers = append(blockers, "NEGATIVE_MARGIN_AUTO_ALL")
 	}
 
