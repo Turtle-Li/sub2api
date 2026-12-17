@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -63,6 +64,8 @@ func TestCLIReleaseManifestDownloadAndInstallScripts(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Server.FrontendURL = "https://www.example.com"
 	h := NewCLIOAuthHandler(nil, nil, nil, cfg)
+	skillSum := sha256.Sum256([]byte(strings.ReplaceAll(cliSkillMarkdown, "<TTAI_BASE_URL>", cfg.Server.FrontendURL)))
+	wantSkillVersion := hex.EncodeToString(skillSum[:6])
 
 	r := gin.New()
 	r.GET("/cli/manifest.json", h.Manifest)
@@ -78,7 +81,7 @@ func TestCLIReleaseManifestDownloadAndInstallScripts(t *testing.T) {
 
 		require.Equal(t, http.StatusOK, w.Code)
 		require.Equal(t, "1.2.0", w.Header().Get("X-TTAI-CLI-Latest"))
-		require.Equal(t, CLISkillVersion(), w.Header().Get("X-TTAI-Skill-Version"))
+		require.Equal(t, wantSkillVersion, w.Header().Get("X-TTAI-Skill-Version"))
 		require.Empty(t, w.Header().Get("X-Sub2-CLI-Latest"))
 		require.Empty(t, w.Header().Get("X-Sub2-Skill-Version"))
 
@@ -106,7 +109,7 @@ func TestCLIReleaseManifestDownloadAndInstallScripts(t *testing.T) {
 		require.Equal(t, http.StatusOK, w.Code)
 		require.Equal(t, "1.2.0", w.Header().Get("X-TTAI-CLI-Latest"))
 		require.Equal(t, "1.2.0", w.Header().Get("X-Sub2-CLI-Latest"))
-		require.Equal(t, CLISkillVersion(), w.Header().Get("X-Sub2-Skill-Version"))
+		require.Equal(t, wantSkillVersion, w.Header().Get("X-Sub2-Skill-Version"))
 	})
 
 	t.Run("binary and sha256 download honor allowlist and legacy aliases", func(t *testing.T) {
@@ -164,7 +167,7 @@ func TestCLIReleaseManifestDownloadAndInstallScripts(t *testing.T) {
 		require.Equal(t, "1.2.0", rel["latest_version"])
 		require.Equal(t, "ttai update", rel["update_command"])
 		require.Equal(t, "ttai guide", skill["guide_command"])
-		require.Equal(t, CLISkillVersion(), skill["version"])
+		require.Equal(t, wantSkillVersion, skill["version"])
 
 		relCurrent, _ := h.cliReleaseSummary(t.Context(), "1.2.0")
 		require.Equal(t, false, relCurrent["update_available"])

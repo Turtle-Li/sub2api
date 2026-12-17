@@ -131,6 +131,12 @@ func TestCLIPublicProtocol(t *testing.T) {
 		r.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 		require.Equal(t, 429, w.Code, "both public aliases must share the OAuth IP budget")
 	}
+	// Unauthenticated /api/v1/cli/v1 requests must fail auth before CLIVersionHeaders runs.
+	unauth := httptest.NewRecorder()
+	r.ServeHTTP(unauth, httptest.NewRequest("GET", "/api/v1/cli/v1/me", nil))
+	require.Equal(t, 401, unauth.Code)
+	require.Empty(t, unauth.Header().Get("X-TTAI-Skill-Version"))
+	require.Empty(t, unauth.Header().Get("X-TTAI-CLI-Latest"))
 }
 
 func TestCLISkillBootstrap(t *testing.T) {
@@ -162,7 +168,7 @@ func TestCLISkillBootstrap(t *testing.T) {
 				r.ServeHTTP(w, req)
 				require.Equal(t, 200, w.Code)
 				require.Equal(t, "text/markdown; charset=utf-8", w.Header().Get("Content-Type"))
-				require.Equal(t, "public, max-age=300", w.Header().Get("Cache-Control"))
+				require.Equal(t, "public, max-age=60", w.Header().Get("Cache-Control"))
 				body := w.Body.String()
 				for _, want := range []string{`ttai login --base-url "` + tc.want + `"`, "command -v ttai", "ttai auth status --json", "ttai capabilities --json", "ttai me --json", "ttai canvas create", "ttai image generate", "ttai video generate", "ttai tts generate", "ttai voice clone", "credentials.json", "COS", "Bearer", "--dry-run", `retry_policy: "poll_only"`, "Idempotency-Key", "`llm`", "`image`", "`video`", "`audio_tts`", "`voice_enroll`", "permanent_balance_only"} {
 					require.Contains(t, body, want)

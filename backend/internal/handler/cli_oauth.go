@@ -17,10 +17,11 @@ import (
 )
 
 type CLIOAuthHandler struct {
-	oauth    *service.CLIOAuthService
-	caps     *service.CreativeCapabilityService
-	settings *service.SettingService
-	cfg      *config.Config
+	oauth      *service.CLIOAuthService
+	caps       *service.CreativeCapabilityService
+	settings   *service.SettingService
+	cfg        *config.Config
+	skillCache cliSkillSiteCache
 }
 
 func NewCLIOAuthHandler(o *service.CLIOAuthService, caps *service.CreativeCapabilityService, settings *service.SettingService, cfg *config.Config) *CLIOAuthHandler {
@@ -29,7 +30,7 @@ func NewCLIOAuthHandler(o *service.CLIOAuthService, caps *service.CreativeCapabi
 			caps.SetVoiceStore(vs)
 		}
 	}
-	return &CLIOAuthHandler{o, caps, settings, cfg}
+	return &CLIOAuthHandler{oauth: o, caps: caps, settings: settings, cfg: cfg}
 }
 func (h *CLIOAuthHandler) Service() *service.CLIOAuthService { return h.oauth }
 
@@ -90,7 +91,11 @@ func (h *CLIOAuthHandler) configuredSiteName(ctx context.Context) string {
 	if err != nil {
 		return ""
 	}
-	rawName := strings.TrimSpace(values[service.SettingKeySiteName])
+	return cliSiteName(values[service.SettingKeySiteName])
+}
+
+func cliSiteName(value string) string {
+	rawName := strings.TrimSpace(value)
 	if rawName == "" || strings.Contains(strings.ToLower(rawName), "sub2") {
 		return ""
 	}

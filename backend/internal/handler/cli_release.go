@@ -2,22 +2,22 @@ package handler
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/gin-gonic/gin"
 )
 
 const (
 	// CLILatestVersionFallback is returned when /app/cli-dist/manifest.json is not present (e.g. local dev).
-	CLILatestVersionFallback = "2.0.0"
+	CLILatestVersionFallback = "2.2.0"
 	// CLIMinSupportedVersion marks the oldest CLI binary still compatible with the current server protocol.
 	CLIMinSupportedVersion = "1.0.0"
 	defaultCLIDistDir      = "/app/cli-dist"
@@ -64,21 +64,19 @@ type cliPublicBinary struct {
 }
 
 type cliPublicManifest struct {
-	LatestVersion  string                     `json:"latest_version"`
-	MinVersion     string                     `json:"min_version"`
-	Commit         string                     `json:"commit,omitempty"`
-	BuiltAt        string                     `json:"built_at,omitempty"`
-	SkillVersion   string                     `json:"skill_version"`
-	SkillURL       string                     `json:"skill_url"`
-	InstallScripts map[string]string          `json:"install_scripts"`
-	Binaries       map[string]cliPublicBinary `json:"binaries"`
-	Available      bool                       `json:"available"`
-}
-
-// CLISkillVersion returns a deterministic 12-hex-char fingerprint of the embedded CLI skill document.
-func CLISkillVersion() string {
-	sum := sha256.Sum256([]byte(cliSkillMarkdown))
-	return hex.EncodeToString(sum[:6])
+	LatestVersion    string                     `json:"latest_version"`
+	MinVersion       string                     `json:"min_version"`
+	Commit           string                     `json:"commit,omitempty"`
+	BuiltAt          string                     `json:"built_at,omitempty"`
+	SkillVersion     string                     `json:"skill_version"`
+	SkillRevision    int                        `json:"skill_revision"`
+	SkillMinRevision int                        `json:"skill_min_revision"`
+	SkillSummary     string                     `json:"skill_summary"`
+	SkillTopics      []string                   `json:"skill_topics"`
+	SkillURL         string                     `json:"skill_url"`
+	InstallScripts   map[string]string          `json:"install_scripts"`
+	Binaries         map[string]cliPublicBinary `json:"binaries"`
+	Available        bool                       `json:"available"`
 }
 
 func isLegacySub2CLIClient(c *gin.Context) bool {
@@ -124,6 +122,8 @@ func setCLIVersionResponseHeaders(c *gin.Context, latest, minVer, skillVer strin
 	}
 	if skillVer != "" {
 		c.Header("X-TTAI-Skill-Version", skillVer)
+		c.Header("X-TTAI-Skill-Revision", strconv.Itoa(latestCLISkill.Revision))
+		c.Header("X-TTAI-Skill-Min-Revision", strconv.Itoa(cliSkillHistory.MinRevision))
 		if legacy {
 			c.Header("X-Sub2-Skill-Version", skillVer)
 		}
@@ -168,6 +168,10 @@ func (h *CLIOAuthHandler) cliPublicBaseURL(ctx context.Context) (string, bool) {
 	if api == "" {
 		api = front
 	}
+	return cliPublicOrigin(api)
+}
+
+func cliPublicOrigin(api string) (string, bool) {
 	// A publicly cacheable command or manifest must not vary with request headers.
 	// Restrict the authority to characters safe inside shell/PowerShell scripts.
 	u, ok := cliBase(api)
@@ -177,9 +181,28 @@ func (h *CLIOAuthHandler) cliPublicBaseURL(ctx context.Context) (string, bool) {
 	return u.Scheme + "://" + u.Host, true
 }
 
+// There is one active distribution directory. Keep only its last immutable snapshot.
+var cliDistCache struct {
+	sync.Mutex
+	dir      string
+	info     os.FileInfo
+	manifest *cliDistManifestFile
+}
+
 func readCLIDistManifest(distDir string) *cliDistManifestFile {
+	path := filepath.Join(distDir, "manifest.json")
+	cliDistCache.Lock()
+	defer cliDistCache.Unlock()
+	info, err := os.Stat(path)
+	if err != nil {
+		cliDistCache.info = nil
+		return nil
+	}
+	if prev := cliDistCache.info; prev != nil && cliDistCache.dir == distDir && prev.Size() == info.Size() && prev.ModTime().Equal(info.ModTime()) && os.SameFile(prev, info) {
+		return cliDistCache.manifest
+	}
 	// #nosec G304 -- path is joined with a fixed filename inside the configured CLI dist directory.
-	raw, err := os.ReadFile(filepath.Join(distDir, "manifest.json"))
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil
 	}
@@ -187,14 +210,23 @@ func readCLIDistManifest(distDir string) *cliDistManifestFile {
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return nil
 	}
-	return &parsed
+	cliDistCache.dir, cliDistCache.info, cliDistCache.manifest = distDir, info, &parsed
+	return cliDistCache.manifest
 }
 
 func (h *CLIOAuthHandler) buildPublicManifest(ctx context.Context) cliPublicManifest {
-	base, ok := h.cliPublicBaseURL(ctx)
-	prefix := ""
-	if ok {
-		prefix = base
+	snap, err := h.resolveSkillSnapshot(ctx)
+	prefix := snap.site.baseURL
+	skillVersion := snap.mainVersion
+	skillRevision := latestCLISkill.Revision
+	skillMinRevision := cliSkillHistory.MinRevision
+	if err != nil {
+		skillVersion = ""
+		skillRevision = 0
+		skillMinRevision = 0
+		if h.cfg != nil {
+			prefix, _ = cliPublicOrigin(h.cfg.Server.FrontendURL)
+		}
 	}
 	distDir := cliReleaseDistDir()
 	disk := readCLIDistManifest(distDir)
@@ -232,12 +264,16 @@ func (h *CLIOAuthHandler) buildPublicManifest(ctx context.Context) cliPublicMani
 	}
 
 	return cliPublicManifest{
-		LatestVersion: latest,
-		MinVersion:    CLIMinSupportedVersion,
-		Commit:        commit,
-		BuiltAt:       builtAt,
-		SkillVersion:  CLISkillVersion(),
-		SkillURL:      prefix + "/cli/skill.md",
+		LatestVersion:    latest,
+		MinVersion:       CLIMinSupportedVersion,
+		Commit:           commit,
+		BuiltAt:          builtAt,
+		SkillVersion:     skillVersion,
+		SkillRevision:    skillRevision,
+		SkillMinRevision: skillMinRevision,
+		SkillSummary:     latestCLISkill.Summary,
+		SkillTopics:      slices.Clone(cliSkillTopics),
+		SkillURL:         prefix + "/cli/skill.md",
 		InstallScripts: map[string]string{
 			"sh":  prefix + "/cli/install.sh",
 			"ps1": prefix + "/cli/install.ps1",
@@ -260,7 +296,11 @@ func (h *CLIOAuthHandler) latestCLIVersion() string {
 // so older clients can emit a non-intrusive stderr update notice without extra requests.
 func (h *CLIOAuthHandler) CLIVersionHeaders() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		setCLIVersionResponseHeaders(c, h.latestCLIVersion(), CLIMinSupportedVersion, CLISkillVersion())
+		skillVer := ""
+		if snap, err := h.resolveSkillSnapshot(c.Request.Context()); err == nil {
+			skillVer = snap.mainVersion
+		}
+		setCLIVersionResponseHeaders(c, h.latestCLIVersion(), CLIMinSupportedVersion, skillVer)
 		c.Next()
 	}
 }
@@ -279,10 +319,7 @@ func (h *CLIOAuthHandler) cliReleaseSummary(ctx context.Context, clientVersion s
 			updateAvailable = true
 		}
 	}
-	prefix := ""
-	if base, ok := h.cliPublicBaseURL(ctx); ok {
-		prefix = base
-	}
+	prefix := strings.TrimSuffix(m.SkillURL, "/cli/skill.md")
 	release := map[string]any{
 		"latest_version":   m.LatestVersion,
 		"min_version":      m.MinVersion,
@@ -296,7 +333,23 @@ func (h *CLIOAuthHandler) cliReleaseSummary(ctx context.Context, clientVersion s
 		"binaries_ready":   m.Available,
 	}
 	skill := map[string]any{
-		"version":       m.SkillVersion,
+		"version":      m.SkillVersion,
+		"revision":     m.SkillRevision,
+		"min_revision": m.SkillMinRevision,
+		"summary":      m.SkillSummary,
+		"topics":       m.SkillTopics,
+		"agent_policy": gin.H{
+			"revision": m.SkillRevision,
+			"rules": []string{
+				"每次付费生成前必须先用相同参数执行 quote（零扣费），向用户确认费用后再提交。",
+				"严禁读取、打印、上传或复制 credentials.json、device-pending.json 或任何令牌；严禁向外部签名 URL 发送 Authorization 头。",
+				"director、video、audio_tts、audio_bgm、voice_enroll 仅支持永久余额；仅 llm 与 image 支持赠金。",
+				"遇到 poll_only 或提交后超时结果不明时，严禁更换 Idempotency-Key 或 request_id 重提。",
+				"生图画幅、视频规格与并发上限（默认单并发）一律以 capabilities 实时返回为准，不凭旧记忆硬填。",
+				"需详细参数与分镜/导出 JSON 模板时，按需执行 ttai guide --topic <director|media|audio|canvas>。",
+			},
+		},
+		"notices":       []any{},
 		"url":           m.SkillURL,
 		"guide_command": "ttai guide",
 	}

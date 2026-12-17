@@ -2,6 +2,8 @@ package handler
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -112,7 +114,8 @@ func TestCLIOAuthMetadataBranding(t *testing.T) {
 		require.Contains(t, wSkill.Body.String(), "# TTAI Creative CLI Agent Skill")
 		require.NotContains(t, wSkill.Body.String(), "sub2")
 		require.NotContains(t, wSkill.Body.String(), "Sub2")
-		require.NotEmpty(t, wSkill.Header().Get("X-TTAI-Skill-Version"))
+		sum := sha256.Sum256(wSkill.Body.Bytes())
+		require.Equal(t, hex.EncodeToString(sum[:6]), wSkill.Header().Get("X-TTAI-Skill-Version"))
 		require.Empty(t, wSkill.Header().Get("X-Sub2-Skill-Version"))
 	})
 
@@ -133,5 +136,7 @@ func TestCLIOAuthMetadataBranding(t *testing.T) {
 		require.Equal(t, http.StatusOK, w.Code)
 		require.Contains(t, w.Body.String(), "# My Studio Creative CLI Agent Skill")
 		require.Contains(t, w.Body.String(), "登录 My Studio 创作工作台")
+		sum := sha256.Sum256(w.Body.Bytes())
+		require.Equal(t, hex.EncodeToString(sum[:6]), w.Header().Get("X-TTAI-Skill-Version"))
 	})
 }

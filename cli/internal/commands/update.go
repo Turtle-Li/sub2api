@@ -11,16 +11,20 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/cli/internal/auth"
 	"github.com/Wei-Shaw/sub2api/cli/internal/client"
+	"github.com/Wei-Shaw/sub2api/cli/internal/skill"
 )
 
 type cliReleaseManifest struct {
+	SkillRevision  int                           `json:"skill_revision"`
 	LatestVersion  string                        `json:"latest_version"`
 	MinVersion     string                        `json:"min_version"`
 	Commit         string                        `json:"commit,omitempty"`
@@ -73,12 +77,13 @@ func (a *App) targetPlatform() string {
 	return runtime.GOOS + "-" + runtime.GOARCH
 }
 
-func (a *App) cmdUpdate(ctx context.Context, profile string, args []string) (any, error) {
+func (a *App) cmdUpdate(ctx context.Context, profile string, jsonOut bool, args []string) (any, error) {
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
 	baseFlag := fs.String("base-url", "", "TTAI server base URL (defaults to logged-in profile or TTAI_BASE_URL)")
+	noSkillSync := fs.Bool("no-skill-sync", false, "Do not run skill sync with the newly installed binary")
 	checkOnly := fs.Bool("check", false, "Only check for updates without modifying the binary")
 	force := fs.Bool("force", false, "Re-download and replace even if already on the latest version")
-	if h, shown, err := parseFlagSet(fs, args, "ttai update [--base-url URL] [--check] [--force] [--json]"); shown || err != nil {
+	if h, shown, err := parseFlagSet(fs, args, "ttai update [--base-url URL] [--check] [--force] [--no-skill-sync] [--json]"); shown || err != nil {
 		return h, err
 	}
 	if fs.NArg() != 0 {
@@ -205,7 +210,7 @@ func (a *App) cmdUpdate(ctx context.Context, profile string, args []string) (any
 		}
 	}()
 
-	if a.Stderr != nil {
+	if !jsonOut && a.Stderr != nil {
 		_, _ = fmt.Fprintf(a.Stderr, "Downloading ttai %s (%s) from %s...\n", manifest.LatestVersion, platform, downloadURL)
 	}
 
@@ -258,7 +263,7 @@ func (a *App) cmdUpdate(ctx context.Context, profile string, args []string) (any
 	}
 	cleanupTmp = false
 
-	return map[string]any{
+	result := map[string]any{
 		"updated":          true,
 		"previous_version": Version,
 		"latest_version":   manifest.LatestVersion,
@@ -266,52 +271,94 @@ func (a *App) cmdUpdate(ctx context.Context, profile string, args []string) (any
 		"binary_path":      execPath,
 		"sha256":           actualSHA,
 		"bytes":            written,
-	}, nil
+	}
+	if !*noSkillSync {
+		if state, e := a.skills(profile).Load(); e == nil && len(state.Installs) > 0 && state.Owner.Profile == profile {
+			result["skill_sync"] = a.syncAfterUpdate(ctx, execPath, profile)
+		}
+	}
+	return result, nil
+}
+
+func (a *App) syncAfterUpdate(ctx context.Context, path, profile string) any {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	run := a.ExecSyncHook
+	if run == nil {
+		run = func(ctx context.Context, path string, args ...string) ([]byte, error) {
+			return exec.CommandContext(ctx, path, args...).Output()
+		}
+	}
+	b, err := run(ctx, path, "--profile", profile, "skill", "sync", "--preserve-identity", "--json")
+	var reply struct {
+		OK *bool `json:"ok"`
+	}
+	if json.Unmarshal(b, &reply) == nil && reply.OK != nil && (err == nil || !*reply.OK) {
+		return json.RawMessage(b)
+	}
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	if err == nil {
+		err = errors.New("invalid skill sync response")
+	}
+	return map[string]any{"ok": false, "error": err.Error()}
 }
 
 func (a *App) cmdGuide(ctx context.Context, profile string, jsonOut bool, args []string) (any, error) {
 	fs := flag.NewFlagSet("guide", flag.ContinueOnError)
 	baseFlag := fs.String("base-url", "", "TTAI server base URL (defaults to logged-in profile or TTAI_BASE_URL)")
+	topic := fs.String("topic", "", "Topic: director, media, audio, canvas")
+	list := fs.Bool("list-topics", false, "List available offline topics")
+	offline := fs.Bool("offline", false, "Use only the embedded copy")
 	outPath := fs.String("out", "", "Optional local file path to save the latest skill guide")
-	if h, shown, err := parseFlagSet(fs, args, "ttai guide [--base-url URL] [--out FILE] [--json]"); shown || err != nil {
+	if h, shown, err := parseFlagSet(fs, args, "ttai guide [--topic NAME | --list-topics] [--offline] [--base-url URL] [--out FILE] [--json]"); shown || err != nil {
 		return h, err
 	}
 	if fs.NArg() != 0 {
 		return nil, fmt.Errorf("unexpected positional arguments: %v", fs.Args())
 	}
 
-	baseURL, err := a.resolvePublicBaseURL(profile, *baseFlag)
-	if err != nil {
-		return nil, err
+	if *list {
+		if *topic != "" || *outPath != "" {
+			return nil, errors.New("--list-topics cannot be combined with --topic or --out")
+		}
+		return map[string]any{"topics": skill.Topics}, nil
 	}
-	baseURL, err = auth.ValidateTrustedBaseURL(baseURL)
-	if err != nil {
-		return nil, err
+	if *topic != "" && !slices.Contains(skill.Topics, *topic) {
+		return nil, fmt.Errorf("invalid topic %q; choose %s", *topic, strings.Join(skill.Topics, ", "))
 	}
-	guideURL := baseURL + "/cli/skill.md"
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, guideURL, nil)
-	if err != nil {
-		return nil, err
+	baseURL, _ := a.resolvePublicBaseURL(profile, *baseFlag)
+	var doc skill.Document
+	var err error
+	if baseURL != "" {
+		validated, valErr := auth.ValidateTrustedBaseURL(baseURL)
+		if valErr != nil {
+			if !*offline || strings.TrimSpace(*baseFlag) != "" {
+				return nil, valErr
+			}
+			baseURL = ""
+		} else {
+			baseURL = validated
+			if !*offline {
+				doc, err = a.skills(profile).Fetch(ctx, baseURL, *topic, "")
+				// Old servers that ignore ?topic return the main guide without X-TTAI-Skill-Revision.
+				if err == nil && *topic != "" && doc.Hints.SkillRevision == 0 {
+					err = errors.New("server does not advertise topic-capable skill revision")
+				}
+				if err != nil && *topic == "" {
+					return nil, err
+				}
+			}
+		}
 	}
-	req.Header.Set("Accept", "text/markdown, text/plain")
-	req.Header.Set("X-TTAI-CLI-Version", Version)
-	resp, err := a.strictPublicHTTPClient().Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("fetch CLI guide: %w", err)
+	if *offline || baseURL == "" || err != nil {
+		doc, err = skill.Embedded(*topic, baseURL)
+		if err != nil {
+			return nil, err
+		}
 	}
-	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return nil, fmt.Errorf("read CLI guide: %w", err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("guide request failed with HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-
-	skillVersion := firstNonEmpty(strings.TrimSpace(resp.Header.Get("X-TTAI-Skill-Version")), strings.TrimSpace(resp.Header.Get("X-Sub2-Skill-Version")))
-	latestCLI := firstNonEmpty(strings.TrimSpace(resp.Header.Get("X-TTAI-CLI-Latest")), strings.TrimSpace(resp.Header.Get("X-Sub2-CLI-Latest")))
-
+	body, guideURL, skillVersion, latestCLI := doc.Bytes, doc.URL, doc.Hints.SkillVersion, doc.Hints.Latest
 	if target := strings.TrimSpace(*outPath); target != "" {
 		if err := writeTextAtomic(target, body); err != nil {
 			return nil, err

@@ -43,6 +43,7 @@ type Client struct {
 	HTTPClient    *http.Client
 	ClientVersion string
 	NoticeOut     io.Writer
+	OnHints       func(ServerHints)
 	noticePrinted bool
 }
 
@@ -258,6 +259,9 @@ func (c *Client) execStreamOnce(ctx context.Context, creds auth.ProfileCredentia
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
 		return nil, err
+	}
+	if c.OnHints != nil {
+		c.OnHints(ParseHints(req.URL.Scheme+"://"+req.URL.Host, resp.Header))
 	}
 	c.maybePrintVersionNotice(resp.Header)
 	return resp, nil

@@ -19,14 +19,55 @@ import (
 func TestCLISkillDocsByteIdentical(t *testing.T) {
 	t.Parallel()
 
+	cliSkillRoot := filepath.Join("..", "..", "..", "cli", "skills", "ttai-creative")
+	assertNoLegacyBranding := func(name string, raw []byte) {
+		t.Helper()
+		require.NotContains(t, string(raw), "sub2", "%s must not expose sub2 branding", name)
+		require.NotContains(t, string(raw), "Sub2", "%s must not expose Sub2 branding", name)
+		require.NotContains(t, string(raw), "SUB2", "%s must not expose SUB2 branding", name)
+	}
+
 	backendSkill, err := os.ReadFile(filepath.Join("cli_skill.md"))
 	require.NoError(t, err)
-	cliSkill, err := os.ReadFile(filepath.Join("..", "..", "..", "cli", "skills", "ttai-creative", "SKILL.md"))
+	cliSkill, err := os.ReadFile(filepath.Join(cliSkillRoot, "SKILL.md"))
 	require.NoError(t, err)
 	require.Equal(t, string(backendSkill), string(cliSkill), "backend/internal/handler/cli_skill.md and cli/skills/ttai-creative/SKILL.md must stay byte-identical")
-	require.NotContains(t, string(backendSkill), "sub2", "CLI skill doc must not expose sub2 branding")
-	require.NotContains(t, string(backendSkill), "Sub2", "CLI skill doc must not expose Sub2 branding")
-	require.NotContains(t, string(backendSkill), "SUB2", "CLI skill doc must not expose SUB2 branding")
+	assertNoLegacyBranding("cli_skill.md", backendSkill)
+
+	backendLedger, err := os.ReadFile(filepath.Join("cli_skill_revisions.json"))
+	require.NoError(t, err)
+	cliLedger, err := os.ReadFile(filepath.Join(cliSkillRoot, "revisions.json"))
+	require.NoError(t, err)
+	require.Equal(t, string(backendLedger), string(cliLedger), "backend/internal/handler/cli_skill_revisions.json and cli/skills/ttai-creative/revisions.json must stay byte-identical")
+
+	backendTopicDir := filepath.Join("cli_skill_topics")
+	cliTopicDir := filepath.Join(cliSkillRoot, "topics")
+	backendEntries, err := os.ReadDir(backendTopicDir)
+	require.NoError(t, err)
+	cliEntries, err := os.ReadDir(cliTopicDir)
+	require.NoError(t, err)
+
+	backendNames := make([]string, 0, len(backendEntries))
+	for _, entry := range backendEntries {
+		if !entry.IsDir() {
+			backendNames = append(backendNames, entry.Name())
+		}
+	}
+	cliNames := make([]string, 0, len(cliEntries))
+	for _, entry := range cliEntries {
+		if !entry.IsDir() {
+			cliNames = append(cliNames, entry.Name())
+		}
+	}
+	require.Equal(t, backendNames, cliNames, "backend and CLI skill topic file sets must match")
+	for _, name := range backendNames {
+		bTopic, readErr := os.ReadFile(filepath.Join(backendTopicDir, name))
+		require.NoError(t, readErr)
+		cTopic, readErr := os.ReadFile(filepath.Join(cliTopicDir, name))
+		require.NoError(t, readErr)
+		require.Equal(t, string(bTopic), string(cTopic), "topic %s must stay byte-identical between backend and CLI", name)
+		assertNoLegacyBranding("cli_skill_topics/"+name, bTopic)
+	}
 }
 
 func TestAudioStudioUploadAcceptsTTSAndVoiceoverKind(t *testing.T) {

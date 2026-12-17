@@ -53,7 +53,7 @@ func RegisterCLIRoutes(r *gin.Engine, v1 *gin.RouterGroup, h *handler.Handlers, 
 	if rdb == nil {
 		limiter = nil
 	}
-	g := v1.Group("/cli/v1", h.CLIOAuth.CLIVersionHeaders(), middleware.CLIOAuthAuth(h.CLIOAuth.Service()), handler.CLIMediaActivityMiddleware(), middleware.CLIBackendMode(blocked), limiter.CLI(), gin.HandlerFunc(audit))
+	g := v1.Group("/cli/v1", middleware.CLIOAuthAuth(h.CLIOAuth.Service()), handler.CLIMediaActivityMiddleware(), middleware.CLIBackendMode(blocked), limiter.CLI(), h.CLIOAuth.CLIVersionHeaders(), gin.HandlerFunc(audit))
 	registerCLIReadRoutes(g, h, settings, keys, subs, cfg)
 	registerCLIWriteRoutes(g, h, settings, limiter, cfg)
 }

@@ -8,20 +8,20 @@ import (
 )
 
 const (
-	AccountRead  = "account:read"
-	CanvasRead   = "canvas:read"
-	ImageRead    = "media:image:read"
-	VideoRead    = "media:video:read"
-	VoiceRead    = "voice:read"
+	AccountRead    = "account:read"
+	CanvasRead     = "canvas:read"
+	ImageRead      = "media:image:read"
+	VideoRead      = "media:video:read"
+	VoiceRead      = "voice:read"
 	CanvasWrite    = "canvas:write"
 	CanvasDelete   = "canvas:delete"
 	CanvasDirector = "canvas:director"
-	ImageCreate  = "media:image:create"
-	VideoCreate  = "media:video:create"
-	AudioTTS     = "media:audio:tts"
-	AudioBGM     = "media:audio:bgm"
-	VoiceEnroll  = "voice:enroll"
-	VoiceDelete  = "voice:delete"
+	ImageCreate    = "media:image:create"
+	VideoCreate    = "media:video:create"
+	AudioTTS       = "media:audio:tts"
+	AudioBGM       = "media:audio:bgm"
+	VoiceEnroll    = "voice:enroll"
+	VoiceDelete    = "voice:delete"
 )
 
 type Scope struct {

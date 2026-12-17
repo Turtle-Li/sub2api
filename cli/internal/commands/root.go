@@ -17,7 +17,7 @@ import (
 )
 
 // Version is overridden at release build time via -ldflags "-X ...Version=...".
-var Version = "2.0.0"
+var Version = "2.2.0"
 
 // App wires dependencies so commands can be tested in-process without spawning binaries.
 type App struct {
@@ -29,6 +29,9 @@ type App struct {
 	HTTPClient     *http.Client
 	ExecutablePath string
 	Platform       string
+	ExecSyncHook   func(context.Context, string, ...string) ([]byte, error)
+	hints          client.ServerHints
+	meta           *responseMeta
 }
 
 func (a *App) detectEnv() auth.EnvInfo {
@@ -49,9 +52,10 @@ func (a *App) requireAuth() error {
 }
 
 type jsonEnvelope struct {
-	OK    bool       `json:"ok"`
-	Data  any        `json:"data,omitempty"`
-	Error *errorBody `json:"error,omitempty"`
+	OK    bool          `json:"ok"`
+	Data  any           `json:"data,omitempty"`
+	Error *errorBody    `json:"error,omitempty"`
+	Meta  *responseMeta `json:"meta,omitempty"`
 }
 
 type errorBody struct {
@@ -65,7 +69,7 @@ type errorBody struct {
 }
 
 // Execute parses args and runs the selected subcommand, returning a process exit code.
-func (a *App) Execute(ctx context.Context, args []string) int {
+func (a App) Execute(ctx context.Context, args []string) int {
 	profile, jsonOut, rest := extractGlobalFlags(args)
 	if len(rest) == 0 || rest[0] == "-h" || rest[0] == "--help" || rest[0] == "help" {
 		a.printUsage()
@@ -83,8 +87,10 @@ func (a *App) Execute(ctx context.Context, args []string) int {
 		} else {
 			data = map[string]string{"version": Version}
 		}
+	case "skill":
+		data, err = a.cmdSkill(ctx, profile, rest[1:])
 	case "update":
-		data, err = a.cmdUpdate(ctx, profile, rest[1:])
+		data, err = a.cmdUpdate(ctx, profile, jsonOut, rest[1:])
 	case "guide":
 		data, err = a.cmdGuide(ctx, profile, jsonOut, rest[1:])
 	case "login":
@@ -159,6 +165,14 @@ func (a *App) Execute(ctx context.Context, args []string) int {
 		err = fmt.Errorf("unknown command %q (run `ttai --help`)", rest[0])
 	}
 
+	a.collectNotices(ctx, profile, jsonOut)
+	switch rest[0] {
+	case "doctor", "version", "auth", "logout", "login", "skill", "update", "guide":
+	default:
+		if a.hints.SkillRevision > 0 {
+			defer a.skills(profile).AutoSync(ctx, a.hints)
+		}
+	}
 	if err != nil {
 		a.writeError(jsonOut, err)
 		return 1
@@ -174,7 +188,7 @@ func (a *App) Execute(ctx context.Context, args []string) int {
 func (a *App) api(profile string) *apiHelper {
 	c := client.New(a.Auth, profile)
 	c.ClientVersion = Version
-	c.NoticeOut = a.Stderr
+	c.OnHints = a.observe
 	return &apiHelper{c: c}
 }
 
@@ -638,7 +652,7 @@ func (a *App) writeSuccess(jsonOut bool, data any) {
 		if !compact {
 			enc.SetIndent("", "  ")
 		}
-		_ = enc.Encode(jsonEnvelope{OK: true, Data: data})
+		_ = enc.Encode(jsonEnvelope{Meta: a.meta, OK: true, Data: data})
 		return
 	}
 	if p, ok := data.(plainTextOutput); ok {
@@ -688,7 +702,7 @@ func (a *App) writeError(jsonOut bool, err error) {
 	if jsonOut {
 		enc := json.NewEncoder(a.Stdout)
 		enc.SetIndent("", "  ")
-		_ = enc.Encode(jsonEnvelope{OK: false, Error: body})
+		_ = enc.Encode(jsonEnvelope{Meta: a.meta, OK: false, Error: body})
 		return
 	}
 	_, _ = fmt.Fprintf(a.Stderr, "Error: %s\n", err.Error())
@@ -725,8 +739,9 @@ Read & write commands:
   ttai bgm <catalog|quote|generate|get <asset_id>|download <asset_id>>
   ttai tts <voices|quote|generate>
   ttai voice <list|get <voice_id>|quote|clone|update <voice_id>|delete <voice_id>>
-  ttai update [--base-url URL] [--check] [--force]
-  ttai guide [--base-url URL] [--out FILE]
+  ttai skill <install|sync|status|uninstall> [--host NAME | --path PATH] [flags]
+  ttai update [--base-url URL] [--check] [--force] [--no-skill-sync]
+  ttai guide [--topic director|media|audio|canvas | --list-topics] [--offline] [--base-url URL] [--out FILE]
   ttai version
 
 Run 'ttai <command> --help' or 'ttai <command> <subcommand> --help' for detailed flags.

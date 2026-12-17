@@ -89,6 +89,7 @@ func (a *App) cmdDoctor(ctx context.Context, profile string, args []string) (any
 	// 6. Helper CLI tools check
 	addCheck(doctorToolsCheck())
 
+	var latestSkill int
 	// 7. Server discovery & release manifest check
 	if *offline {
 		addCheck(doctorCheck{
@@ -113,10 +114,32 @@ func (a *App) cmdDoctor(ctx context.Context, profile string, args []string) (any
 				Message: "No server URL configured yet; pass --base-url <URL> or set TTAI_BASE_URL to test connectivity",
 			})
 		} else {
-			addCheck(a.doctorServerCheck(ctx, baseURL))
+			server := a.doctorServerCheck(ctx, baseURL)
+			addCheck(server)
+			if details, ok := server.Details.(map[string]any); ok {
+				latestSkill, _ = details["skill_revision"].(int)
+			}
 		}
 	}
 
+	// Reuse the manifest probe; never create a skill state, lock or probe file.
+	report, skillErr := a.skills(profile).Status(ctx, storedBaseURL, true, latestSkill)
+	sc := doctorCheck{Name: "skill", Status: "pass", Code: "SKILL_OK", Message: fmt.Sprintf("%d managed creative skill copies", len(report.Installs)), Details: report}
+	if skillErr != nil {
+		sc.Status, sc.Code, sc.Message = "warn", "SKILL_UNAVAILABLE", "Cannot inspect local skill state"
+		sc.Details = nil
+	} else {
+		needsReview := report.Outdated || report.Duplicate || len(report.Unmanaged) > 0
+		for _, i := range report.Installs {
+			if i.Status != "managed" {
+				needsReview = true
+			}
+		}
+		if needsReview {
+			sc.Status, sc.Code, sc.Hint = "warn", "SKILL_REVIEW", "ttai skill status --offline"
+		}
+	}
+	addCheck(sc)
 	return doctorReport{
 		OK:          !hasFail,
 		Version:     Version,
@@ -499,6 +522,7 @@ func (a *App) doctorServerCheck(ctx context.Context, rawBaseURL string) doctorCh
 				mBody, _ := io.ReadAll(io.LimitReader(mResp.Body, 2<<20))
 				var manifest cliReleaseManifest
 				if json.Unmarshal(mBody, &manifest) == nil {
+					details["skill_revision"] = manifest.SkillRevision
 					details["latest_version"] = manifest.LatestVersion
 					details["min_version"] = manifest.MinVersion
 					if cmp, ok := client.CompareSemver(Version, manifest.LatestVersion); ok {

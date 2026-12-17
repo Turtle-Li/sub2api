@@ -100,7 +100,7 @@ func TestUpdateAndGuideCommands(t *testing.T) {
 		}, &out, &errBuf
 	}
 
-	t.Run("me sends version header and prints stderr update notice without polluting json stdout", func(t *testing.T) {
+	t.Run("me sends version header and includes update notice in clean JSON", func(t *testing.T) {
 		app, out, errBuf := newApp()
 		code := app.Execute(context.Background(), []string{"me", "--json"})
 		if code != 0 {
@@ -110,8 +110,8 @@ func TestUpdateAndGuideCommands(t *testing.T) {
 		if err := json.Unmarshal(out.Bytes(), &env); err != nil || !env.OK {
 			t.Fatalf("expected clean JSON envelope on stdout, got: %s", out.String())
 		}
-		if !bytes.Contains(errBuf.Bytes(), []byte("ttai update")) {
-			t.Fatalf("expected update notice on stderr, got: %q", errBuf.String())
+		if errBuf.Len() != 0 || env.Meta == nil || len(env.Meta.Notices) != 1 || env.Meta.Notices[0].Code != "CLI_UPDATE_AVAILABLE" || env.Meta.Notices[0].Action != "ttai update" {
+			t.Fatalf("expected only a JSON update notice: %s stderr: %q", out, errBuf.String())
 		}
 	})
 
