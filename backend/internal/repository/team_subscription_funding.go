@@ -31,6 +31,149 @@ type teamFundingState struct {
 
 type teamFundingSplit struct{ Seat, Pool, Wallet decimal.Decimal }
 
+// ValidateAndStampTeamBalanceAdmission executes the authoritative final admission gate
+// for a balance-mode team API key under the same FOR NO KEY UPDATE OF teams lock used by
+// CLI reservations. Because the caller has already written both its Redis wallet lease and
+// Redis budget leases BEFORE acquiring this team lock, validating PG + Redis inflight here
+// strictly serializes CLI vs balance-mode API key admission for both wallet balance and
+// daily/monthly budgets (preventing any cross-store double allocation).
+func (r *apiKeyRepository) ValidateAndStampTeamBalanceAdmission(
+	ctx context.Context,
+	key *service.APIKey,
+	estimate float64,
+	dims []service.TeamBudgetDimension,
+) (time.Time, error) {
+	if r == nil || r.sql == nil || key == nil || key.Team == nil {
+		return time.Time{}, service.ErrTeamBillingUnavailable
+	}
+	db, ok := r.sql.(*sql.DB)
+	if !ok || db == nil {
+		return r.StampTeamBalanceAdmission(ctx, key)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	teamID := key.Team.TeamID
+	var at time.Time
+	err = tx.QueryRowContext(ctx, `WITH eligible AS MATERIALIZED (
+		SELECT t.id FROM teams t
+		JOIN team_api_key_bindings b ON b.api_key_id=$2 AND b.team_id=t.id AND b.status='active'
+		JOIN api_keys k ON k.id=b.api_key_id AND k.user_id=t.principal_user_id AND k.deleted_at IS NULL AND k.status='active'
+		WHERE t.id=$1 AND t.principal_user_id=$3 AND t.billing_mode='balance' AND t.status='active' AND t.deleted_at IS NULL
+		FOR NO KEY UPDATE OF t
+	) SELECT clock_timestamp() FROM eligible`, teamID, key.ID, key.UserID).Scan(&at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, service.ErrTeamBillingUnavailable
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+
+	// Lock principal user row in canonical lock order (teams -> users) and verify unified
+	// available cash balance = balance - frozen_balance - reserved_wallet - redisWalletInflight >= 0.
+	// Note: this request's own estimate is ALREADY recorded in redisWalletInflight when estimate > 0.
+	var balance, frozen, bonus decimal.Decimal
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(u.balance, 0), COALESCE(u.frozen_balance, 0), COALESCE(u.bonus_balance, 0)
+		FROM users u
+		WHERE u.id = $1 AND u.status = 'active' AND u.deleted_at IS NULL
+		FOR NO KEY UPDATE OF u`, key.UserID).Scan(&balance, &frozen, &bonus)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, service.ErrTeamBillingUnavailable
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	if !bonus.IsZero() {
+		return time.Time{}, service.ErrTeamSettlementUnavailable
+	}
+
+	var reservedWallet decimal.Decimal
+	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(reserved_wallet), 0)
+		FROM team_subscription_funding_holds
+		WHERE team_id = $1 AND status = 'held' AND lease_expires_at > $2`, teamID, at).Scan(&reservedWallet); err != nil {
+		return time.Time{}, err
+	}
+
+	redisWalletInflight, err := service.ReadCLITeamRedisWalletInflight(ctx, key.UserID)
+	if err != nil {
+		return time.Time{}, err
+	}
+	eps := decimal.New(1, -8)
+	// When estimate > 0, reserveInflight has already added estimate into redisWalletInflight.
+	// Requiring remaining >= -eps guarantees balance - frozen - reservedWallet - sum(all inflight incl. self) >= 0.
+	remaining := balance.Sub(frozen).Sub(reservedWallet).Sub(redisWalletInflight)
+	if estimate <= 0 && !remaining.IsPositive() {
+		return time.Time{}, service.ErrTeamInsufficientBalance
+	}
+	if estimate > 0 && remaining.Add(eps).IsNegative() {
+		return time.Time{}, service.ErrTeamInsufficientBalance
+	}
+
+	// Authoritative cross-store budget cap re-verification under the same team lock.
+	// dims contains ALL applicable dimensions (including those where the stale auth snapshot
+	// had Cap <= 0). If PG now has a positive cap on a dimension that was NOT leased in Redis
+	// (d.Cap <= 0 && estimate > 0), fail closed so the caller releases its leases and re-admits
+	// with a fresh auth snapshot that registers the Redis budget lease for that dimension.
+	if len(dims) > 0 {
+		dimsJSON, err := json.Marshal(dims)
+		if err != nil {
+			return time.Time{}, err
+		}
+		caps, err := readTeamReservationBudgetCaps(ctx, tx, teamID, dimsJSON, len(dims))
+		if err != nil {
+			return time.Time{}, err
+		}
+		activeDims := make([]service.TeamBudgetDimension, 0, len(dims))
+		activeCaps := make([]decimal.Decimal, 0, len(dims))
+		for i, d := range dims {
+			capVal := caps[i]
+			if !capVal.IsPositive() {
+				continue
+			}
+			if d.Cap <= 0 && estimate > 0 {
+				return time.Time{}, service.ErrTeamBillingUnavailable
+			}
+			activeDims = append(activeDims, d)
+			activeCaps = append(activeCaps, capVal)
+		}
+		if len(activeDims) > 0 {
+			redisBudgets, err := service.ReadCLITeamRedisBudgetInflightForDims(ctx, teamID, activeDims)
+			if err != nil {
+				return time.Time{}, err
+			}
+			for i, d := range activeDims {
+				capVal := activeCaps[i]
+				dimJSON, err := json.Marshal([]map[string]any{{"Scope": d.Scope, "ID": d.ID, "Period": d.Period, "Key": d.Key}})
+				if err != nil {
+					return time.Time{}, err
+				}
+				var pgPending decimal.Decimal
+				if err = tx.QueryRowContext(ctx, `SELECT
+					COALESCE((SELECT spent_amount FROM team_budget_counters WHERE team_id=$1 AND scope_type=$2 AND scope_id=$3 AND period_type=$4 AND period_key=$5), 0)
+					+ COALESCE((SELECT SUM(estimate_amount) FROM team_subscription_funding_holds WHERE team_id=$1 AND status='held' AND lease_expires_at>$6 AND budget_dimensions @> $7::jsonb), 0)
+					+ COALESCE((SELECT SUM(held_amount) FROM cli_team_budget_holds WHERE team_id=$1 AND status='held'
+						AND (($2='team' AND $3=$1) OR ($2='member' AND member_user_id=$3))
+						AND (($4='daily' AND daily_key=$5) OR ($4='monthly' AND monthly_key=$5))), 0)`,
+					teamID, d.Scope, d.ID, d.Period, d.Key, at, string(dimJSON)).Scan(&pgPending); err != nil {
+					return time.Time{}, err
+				}
+				total := pgPending.Add(redisBudgets[i])
+				if total.GreaterThan(capVal.Add(eps)) {
+					return time.Time{}, service.TeamBudgetExceeded(d)
+				}
+			}
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return time.Time{}, err
+	}
+	return at, nil
+}
+
 // Serialize a legacy admission with first subscription activation. A queued
 // balance bill can later prove it was admitted before the cutover, while a
 // stale balance-mode auth snapshot cannot authorize a new post-cutover send.
@@ -254,7 +397,10 @@ func (r *apiKeyRepository) ReserveTeamSubscriptionFunding(ctx context.Context, k
 				return err
 			}
 			if err = tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT spent_amount FROM team_budget_counters WHERE team_id=$1 AND scope_type=$2 AND scope_id=$3 AND period_type=$4 AND period_key=$5),0)
-    + COALESCE((SELECT SUM(estimate_amount) FROM team_subscription_funding_holds WHERE team_id=$1 AND status='held' AND lease_expires_at>$6 AND budget_dimensions @> $7::jsonb),0)`,
+    + COALESCE((SELECT SUM(estimate_amount) FROM team_subscription_funding_holds WHERE team_id=$1 AND status='held' AND lease_expires_at>$6 AND budget_dimensions @> $7::jsonb),0)
+    + COALESCE((SELECT SUM(held_amount) FROM cli_team_budget_holds WHERE team_id=$1 AND status='held'
+        AND (($2='team' AND $3=$1) OR ($2='member' AND member_user_id=$3))
+        AND (($4='daily' AND daily_key=$5) OR ($4='monthly' AND monthly_key=$5))),0)`,
 				teamID, d.Scope, d.ID, d.Period, d.Key, now, string(dim)).Scan(&pending); err != nil {
 				return err
 			}

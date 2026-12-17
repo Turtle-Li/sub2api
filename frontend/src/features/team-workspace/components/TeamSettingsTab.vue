@@ -57,22 +57,45 @@
           </div>
         </div>
 
-        <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <div>
-            <label class="input-label">团队并发上限</label>
-            <input v-model.number="form.concurrency" :disabled="!canEdit" type="number" min="1" class="input mt-1 w-full" />
+        <!-- Platform-Governed Team Quotas (Read-only for team owner; managed via membership tier or platform admin) -->
+        <div class="rounded-xl border border-gray-200/80 bg-gray-50/70 p-4 dark:border-dark-700 dark:bg-dark-900/40">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h4 class="text-xs font-semibold text-gray-800 dark:text-gray-200">平台核定配额（只读）</h4>
+            <span class="text-[11px] text-gray-500 dark:text-gray-400">
+              由团队累计充值会员等级（Lv.{{ team.membership_level ?? 0 }}）或平台管理员核定，成员限额请在「成员」页分配
+            </span>
           </div>
-          <div>
-            <label class="input-label">团队 RPM 上限（0=不限）</label>
-            <input v-model.number="form.rpm_limit" :disabled="!canEdit" type="number" min="0" class="input mt-1 w-full" />
-          </div>
-          <div>
-            <label class="input-label">最大成员数</label>
-            <input v-model.number="form.max_members" :disabled="!canEdit" type="number" min="1" max="1000" class="input mt-1 w-full" />
-          </div>
-          <div>
-            <label class="input-label">团队最大 Key 数</label>
-            <input v-model.number="form.max_api_keys" :disabled="!canEdit" type="number" min="1" max="5000" class="input mt-1 w-full" />
+          <div class="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <div class="rounded-lg bg-white px-3 py-2 dark:bg-dark-800">
+              <div class="text-[11px] text-gray-500 dark:text-gray-400">团队有效并发</div>
+              <div class="mt-0.5 font-mono text-sm font-semibold tabular-nums text-gray-900 dark:text-white">
+                {{ team.effective_concurrency ?? team.concurrency ?? 5 }}
+              </div>
+            </div>
+            <div class="rounded-lg bg-white px-3 py-2 dark:bg-dark-800">
+              <div class="text-[11px] text-gray-500 dark:text-gray-400">团队 RPM 上限</div>
+              <div class="mt-0.5 font-mono text-sm font-semibold tabular-nums text-gray-900 dark:text-white">
+                {{ team.rpm_limit ? team.rpm_limit : t('team.common.unlimited') }}
+              </div>
+            </div>
+            <div class="rounded-lg bg-white px-3 py-2 dark:bg-dark-800">
+              <div class="text-[11px] text-gray-500 dark:text-gray-400">最大成员数</div>
+              <div class="mt-0.5 font-mono text-sm font-semibold tabular-nums text-gray-900 dark:text-white">
+                {{ team.max_members ?? 50 }}
+              </div>
+            </div>
+            <div class="rounded-lg bg-white px-3 py-2 dark:bg-dark-800">
+              <div class="text-[11px] text-gray-500 dark:text-gray-400">团队最大 Key 数</div>
+              <div class="mt-0.5 font-mono text-sm font-semibold tabular-nums text-gray-900 dark:text-white">
+                {{ team.max_api_keys ?? 200 }}
+              </div>
+            </div>
+            <div class="rounded-lg bg-white px-3 py-2 dark:bg-dark-800">
+              <div class="text-[11px] text-gray-500 dark:text-gray-400">团队声纹配额</div>
+              <div class="mt-0.5 font-mono text-sm font-semibold tabular-nums text-gray-900 dark:text-white">
+                {{ team.membership_max_custom_voices ?? 0 }} 个
+              </div>
+            </div>
           </div>
         </div>
 
@@ -348,10 +371,6 @@ async function submitSettings() {
       monthly_budget_cap: Number(form.monthly_budget_cap) || 0,
       alert_threshold_pct: Number(form.alert_threshold_pct) || 0,
       low_balance_alert_threshold: Number(form.low_balance_alert_threshold) || 0,
-      concurrency: Number(form.concurrency) || 1,
-      rpm_limit: Number(form.rpm_limit) || 0,
-      max_members: Number(form.max_members) || 1,
-      max_api_keys: Number(form.max_api_keys) || 1,
       allow_member_create_key: form.allow_member_create_key,
       allowed_models: parseCsvTokens(form.allowed_models_text),
       invoice_profile: hasInvoiceProfile

@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,6 +33,57 @@ type cliTTSDispatch struct {
 	mapping               service.ChannelMappingResult
 	chars                 int
 	billed                bool
+	dispatched            bool
+	confirmedRejected     bool
+	uncertain             bool
+}
+
+func (s *cliTTSDispatch) markDispatched(c *gin.Context) {
+	if s != nil {
+		s.dispatched = true
+	}
+	service.ClearUpstreamRawRejection(c)
+}
+
+func (s *cliTTSDispatch) markUncertain() {
+	if s != nil {
+		s.uncertain = true
+		s.confirmedRejected = false
+	}
+}
+
+// markConfirmedUpstreamRejection records whether a RAW upstream HTTP error proves the request
+// was cleanly rejected without execution/billing. Ambiguous statuses (408/499/5xx), empty raw
+// error bodies, or non-JSON raw error bodies (even if an adapter wraps them into synthetic JSON)
+// are forced into uncertain so the pre-reserved team hold stays frozen for reconciliation.
+func (s *cliTTSDispatch) markConfirmedUpstreamRejection(status int, rawBody []byte) {
+	if s == nil {
+		return
+	}
+	trimmed := bytes.TrimSpace(rawBody)
+	if status >= 400 && status < 500 &&
+		status != http.StatusRequestTimeout &&
+		status != 499 &&
+		len(trimmed) > 0 &&
+		json.Valid(trimmed) {
+		s.confirmedRejected = true
+		return
+	}
+	s.uncertain = true
+	s.confirmedRejected = false
+}
+
+func shouldReleaseCLITTSHold(state *cliTTSDispatch, w *cliAudioBuffer) bool {
+	if state == nil || w == nil {
+		return false
+	}
+	return !state.billed &&
+		!state.uncertain &&
+		(!state.dispatched || state.confirmedRejected) &&
+		w.status >= 400 && w.status < 500 &&
+		w.status != http.StatusRequestTimeout &&
+		w.status != 499 &&
+		!w.overflow && json.Valid(w.buf.Bytes())
 }
 
 func cliSpeech(c *gin.Context) *cliTTSDispatch {
@@ -219,25 +271,85 @@ func (h *CLIOAuthHandler) CLITTSWithAudio(gw *OpenAIGatewayHandler, gem *Gateway
 		}
 		priceModel := a.GetMappedModel(mapped)
 		price, currency, e := gw.gatewayService.AudioCharQuote(ctx, o.user, g, a, q.Model, priceModel, mapping, chars)
+		var decision service.CLITeamBillingDecision
 		if e == nil {
 			price = math.Round(price*1e6) / 1e6
-			e = o.fund(ctx, price)
+			decision, e = o.fund(c, price, q.Model)
 		}
 		if e != nil {
 			o.reject(c, e)
 			return
 		}
+		ctx = c.Request.Context()
 		if o.quote {
 			response.Success(c, gin.H{"model": q.Model, "voice": q.Voice, "estimated_chars": chars, "char_counting_rule": rule, "estimated_max_cost": price, "currency": currency, "pricing_revision": cliHash([]byte(fmt.Sprintf("%s:%d:%s:%s:%s:%.12g", rev, g.ID, q.Model, priceModel, currency, price*1e6/float64(chars)))), "funding_source": "permanent_balance_only", "bonus_balance_allowed": false, "dry_run": true})
 			return
 		}
+		if decision.IsTeam() {
+			var concSvc *service.ConcurrencyService
+			if gw != nil && gw.concurrencyHelper != nil {
+				concSvc = gw.concurrencyHelper.concurrencyService
+			}
+			var billCache *service.BillingCacheService
+			if gw != nil {
+				billCache = gw.billingCacheService
+			}
+			releaseTeamGuard, guardErr := service.AcquireCLITeamRequestGuard(ctx, decision, concSvc, billCache)
+			if guardErr != nil {
+				o.reject(c, guardErr)
+				return
+			}
+			defer releaseTeamGuard()
+		}
+		var ttsHoldStore service.CLITeamHoldStore
+		var ttsHoldRef string
+		var ttsHoldAmount float64
+		var ttsHoldReserved bool
+		if decision.IsTeam() && price > 0 {
+			if hs, ok := o.store.(service.CLITeamHoldStore); ok {
+				ttsHoldRef = "tts:" + o.key.OperationID()
+				ttsHoldAmount = price
+				if holdErr := hs.ReserveCLITeamHold(ctx, *decision.TeamID, decision.EffectiveBillingUserID(), o.user.ID, ttsHoldRef, ttsHoldAmount, q.Model); holdErr != nil {
+					o.reject(c, holdErr)
+					return
+				}
+				ttsHoldStore = hs
+				ttsHoldReserved = true
+				decision.HoldRef = ttsHoldRef
+				decision.HoldAmount = ttsHoldAmount
+				ctx = service.WithCLIBillingDecision(ctx, decision)
+				c.Request = c.Request.WithContext(ctx)
+			}
+		}
+		var state *cliTTSDispatch
+		var w *cliAudioBuffer
+		// Explicit settlement state gate: ONLY release the pre-reserved team hold when we have
+		// authoritative proof that the request was never sent upstream OR upstream explicitly
+		// rejected it with a clean 4xx error. All pending_reconcile / uncertain / panic paths
+		// MUST keep the hold frozen for persistent/admin reconciliation.
+		releaseTTSHoldOnExit := false
+		defer func() {
+			if !ttsHoldReserved || ttsHoldStore == nil || !releaseTTSHoldOnExit {
+				return
+			}
+			if state != nil && state.billed {
+				return
+			}
+			relCtx, relCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer relCancel()
+			if relErr := ttsHoldStore.ReleaseCLITeamHold(relCtx, *decision.TeamID, decision.EffectiveBillingUserID(), o.user.ID, ttsHoldRef, ttsHoldAmount); relErr != nil {
+				fmt.Printf("[WARN] cli tts team hold release failed; queued for reconciler hold_ref=%s team_id=%d err=%v\n", ttsHoldRef, *decision.TeamID, relErr)
+			}
+		}()
 		key, e := gw.apiKeyService.AudioWalletIdentity(ctx, o.user, g)
 		if e != nil {
+			// Request was never dispatched to upstream; safe to release pre-reserved team hold.
+			releaseTTSHoldOnExit = true
 			o.reject(c, e)
 			return
 		}
 		middleware.BindVideoStudioWallet(c, key)
-		state := &cliTTSDispatch{gw: gw, key: key, account: a, op: o.key.OperationID(), model: q.Model, priceModel: priceModel, mapping: mapping, chars: chars}
+		state = &cliTTSDispatch{gw: gw, key: key, account: a, op: o.key.OperationID(), model: q.Model, priceModel: priceModel, mapping: mapping, chars: chars}
 		c.Set("cli_wallet_tts", state)
 		body := map[string]any{"model": q.Model, "input": q.Input}
 		if q.Voice != "" {
@@ -258,7 +370,7 @@ func (h *CLIOAuthHandler) CLITTSWithAudio(gw *OpenAIGatewayHandler, gem *Gateway
 		b, _ := json.Marshal(body)
 		requestmodel.ResetRequestBody(c.Request, b)
 		old := c.Writer
-		w := &cliAudioBuffer{studioBuffer: studioBuffer{ResponseWriter: old, header: make(http.Header), status: 200}, ctx: ctx}
+		w = &cliAudioBuffer{studioBuffer: studioBuffer{ResponseWriter: old, header: make(http.Header), status: 200}, ctx: ctx}
 		w.header.Set("X-Sub2-Billed-Chars", strconv.Itoa(chars))
 		w.header.Set("X-Sub2-Char-Source", "local")
 		func() {
@@ -274,10 +386,23 @@ func (h *CLIOAuthHandler) CLITTSWithAudio(gw *OpenAIGatewayHandler, gem *Gateway
 			}
 		}()
 		if !state.billed || w.status != 200 || w.overflow || w.buf.Len() == 0 {
-			if w.status >= 400 && w.status < 500 && !w.overflow && json.Valid(w.buf.Bytes()) {
+			SetCLIActivityMeta(c, func(m *CLIActivityMeta) {
+				m.Model = q.Model
+				m.OperationID = state.op
+				m.Currency = currency
+				if w.status == 200 && !state.billed {
+					m.Status = service.MediaActivityStatusReview
+					m.ErrorCode = "TTS_BILLING_UNCONFIRMED"
+				}
+			})
+			if shouldReleaseCLITTSHold(state, w) {
+				// Confirmed pre-dispatch or clean non-timeout upstream 4xx rejection without billing
+				// -> mark explicit failure and release hold.
+				releaseTTSHoldOnExit = true
 				o.finish(c, "failed", w.status, json.RawMessage(w.buf.Bytes()), "", true)
 				return
 			}
+			// Uncertain / 408 / empty-upstream-body / 5xx / overflow / unconfirmed-billing path: keep hold frozen!
 			o.finish(c, "pending_reconcile", 503, cliPendingBody("AUDIO_TTS_PENDING_RECONCILE", state.op, ""), "", true)
 			return
 		}
@@ -331,6 +456,17 @@ func (h *CLIOAuthHandler) CLITTSWithAudio(gw *OpenAIGatewayHandler, gem *Gateway
 			}
 		}
 		replayData := gin.H{"operation_id": state.op, "status": "completed", "generation_status": "completed", "audio_replayable": false, "billed_chars": w.header.Get("X-Sub2-Billed-Chars")}
+		SetCLIActivityMeta(c, func(m *CLIActivityMeta) {
+			m.Model = q.Model
+			m.OperationID = state.op
+			if savedAssetID != "" {
+				m.ResourceID = savedAssetID
+			}
+			charged := price
+			m.ChargedAmount = &charged
+			m.Currency = currency
+			m.Status = service.MediaActivityStatusSucceeded
+		})
 		if savedAssetID != "" {
 			replayData["audio_asset_id"] = savedAssetID
 		}

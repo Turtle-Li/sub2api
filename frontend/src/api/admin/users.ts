@@ -447,6 +447,7 @@ export interface FrozenHoldItem {
   currency?: string
   created_at: string
   releasable: boolean
+  allow_confirm_captured?: boolean
   block_reason?: string
 }
 

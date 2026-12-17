@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -294,7 +295,15 @@ func (h *OpenAIGatewayHandler) CustomVoicesCreate(c *gin.Context) {
 				h.errorResponse(c, http.StatusInternalServerError, "api_error", "Failed to verify existing custom voices")
 				return
 			}
-			if len(existing) >= limit {
+			// Only count voices owned directly by authSubject.UserID (do not count shared team voices
+			// against a regular member's personal custom voice quota).
+			ownedCount := 0
+			for _, item := range existing {
+				if item != nil && item.UserID == authSubject.UserID {
+					ownedCount++
+				}
+			}
+			if ownedCount >= limit {
 				h.errorResponse(c, http.StatusUnprocessableEntity, "voice_quota_exceeded", "Active voice quota exceeded")
 				return
 			}
@@ -419,6 +428,45 @@ func (h *OpenAIGatewayHandler) createDashScopeIsolatedCustomVoice(
 			enrollRes = res
 			break
 		}
+		// If CosyVoice created an upstream voice before deployment failed and immediate upstream
+		// deletion could not be confirmed, persist a disabled_locally record so VoiceUpstreamReaper
+		// reclaims the 1000-slot upstream quota and keeps local slot accounting accurate.
+		if errors.Is(err, service.ErrVoiceDeployFailedUpstreamLeaked) && res != nil && strings.TrimSpace(res.UpstreamVoiceID) != "" && h.customVoiceService != nil {
+			apiKeyID := apiKey.ID
+			var groupID *int64
+			if apiKey.GroupID != nil && *apiKey.GroupID > 0 {
+				g := *apiKey.GroupID
+				groupID = &g
+			}
+			leakRec := &service.UserCustomVoice{
+				PublicID:        service.GenerateCustomVoicePublicID(),
+				UserID:          userID,
+				APIKeyID:        &apiKeyID,
+				GroupID:         groupID,
+				AccountID:       account.ID,
+				Provider:        service.CustomVoiceProviderDashScope,
+				Platform:        account.Platform,
+				TargetModel:     res.TargetModel,
+				PreferredName:   displayName,
+				Description:     parsed.Description,
+				Language:        parsed.Language,
+				UpstreamVoiceID: res.UpstreamVoiceID,
+				Status:          "disabled_locally",
+				Metadata: map[string]any{
+					"upstream_request_id": res.RequestID,
+					"cleanup_reason":      "deploy_failed_upstream_leaked",
+				},
+			}
+			saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 10*time.Second)
+			if persistErr := h.customVoiceService.CreateRecord(saveCtx, leakRec); persistErr != nil {
+				reqLog.Error("custom_voices.persist_leaked_cleanup_failed",
+					zap.Int64("account_id", account.ID),
+					zap.String("upstream_voice_id", res.UpstreamVoiceID),
+					zap.Error(persistErr),
+				)
+			}
+			saveCancel()
+		}
 		lastStatus = status
 		lastBody = respBody
 		lastErr = err
@@ -470,8 +518,28 @@ func (h *OpenAIGatewayHandler) createDashScopeIsolatedCustomVoice(
 		},
 	}
 	if err := h.customVoiceService.CreateRecord(c.Request.Context(), record); err != nil {
-		// Best-effort cleanup so failed DB persistence never leaks an orphan upstream voice.
-		_ = h.gatewayService.DeleteDashScopeVoice(context.Background(), selectedAccount, enrollRes.UpstreamVoiceID)
+		// Compensate immediately with its own bounded context; if deletion times out or fails,
+		// persist the disabled_locally tombstone with a FRESH bounded context so deletion timeout
+		// can never starve tombstone persistence.
+		delCtx, delCancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 10*time.Second)
+		delErr := h.gatewayService.DeleteDashScopeVoice(delCtx, selectedAccount, enrollRes.UpstreamVoiceID)
+		delCancel()
+		if delErr != nil {
+			fbCtx, fbCancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 10*time.Second)
+			fallbackRec := *record
+			fallbackRec.PublicID = service.GenerateCustomVoicePublicID()
+			fallbackRec.Status = "disabled_locally"
+			fallbackRec.Metadata = map[string]any{"cleanup_reason": "persist_failed_cleanup_unconfirmed"}
+			if fbErr := h.customVoiceService.CreateRecord(fbCtx, &fallbackRec); fbErr != nil {
+				reqLog.Error("custom_voices.persist_and_cleanup_failed",
+					zap.Int64("account_id", selectedAccount.ID),
+					zap.String("upstream_voice_id", enrollRes.UpstreamVoiceID),
+					zap.Error(delErr),
+					zap.NamedError("fallback_persist_err", fbErr),
+				)
+			}
+			fbCancel()
+		}
 		reqLog.Error("custom_voices.persist_failed", zap.Error(err))
 		h.errorResponse(c, http.StatusInternalServerError, "server_error", "Failed to save custom voice profile")
 		return
@@ -704,6 +772,11 @@ func (h *OpenAIGatewayHandler) CustomVoicesUpdate(c *gin.Context) {
 		h.errorResponse(c, http.StatusInternalServerError, "server_error", "Failed to load custom voice")
 		return
 	}
+	// Separate shared-read access from write ownership before triggering any upstream mutation.
+	if voice.TeamID != nil && *voice.TeamID > 0 && voice.UserID != authSubject.UserID {
+		h.errorResponse(c, http.StatusForbidden, "permission_error", service.ErrTeamVoiceDeleteForbidden.Message)
+		return
+	}
 
 	if voice.Provider == service.CustomVoiceProviderGrok && h.gatewayService != nil {
 		if acc, accErr := h.gatewayService.GetAccountByID(c.Request.Context(), voice.AccountID); accErr == nil && acc != nil {
@@ -818,6 +891,9 @@ func (h *OpenAIGatewayHandler) deleteOwnedCustomVoice(ctx context.Context, userI
 		return nil, http.StatusInternalServerError, "Failed to load custom voice"
 	}
 
+	if voice.TeamID != nil && *voice.TeamID > 0 && voice.UserID != userID {
+		return nil, http.StatusForbidden, service.ErrTeamVoiceDeleteForbidden.Message
+	}
 	if voice.Status != "ready" {
 		return nil, http.StatusConflict, "Voice enrollment has not settled"
 	}
@@ -952,6 +1028,10 @@ func (h *OpenAIGatewayHandler) UserUpdateCustomVoice(c *gin.Context) {
 			return
 		}
 		response.InternalError(c, "Failed to load custom voice")
+		return
+	}
+	if voice.TeamID != nil && *voice.TeamID > 0 && voice.UserID != subject.UserID {
+		response.ErrorFrom(c, service.ErrTeamVoiceDeleteForbidden)
 		return
 	}
 	if voice.Provider == service.CustomVoiceProviderGrok && h.gatewayService != nil {

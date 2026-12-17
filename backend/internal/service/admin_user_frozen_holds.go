@@ -21,6 +21,7 @@ const (
 	FrozenHoldSourceMuseVideo      = "muse_studio_video_jobs"
 	FrozenHoldSourceBatchImage     = "batch_image_jobs"
 	FrozenHoldSourceCanvasBGM      = "canvas_bgm_jobs"
+	FrozenHoldSourceCLITeamSync    = "cli_team_sync"
 	FrozenHoldSourceRefundFunding  = "payment_wallet_fundings"
 	FrozenHoldSourceOrphanResidual = "orphan_residual"
 )
@@ -49,9 +50,10 @@ type FrozenHoldItem struct {
 	ReviewReason string    `json:"review_reason,omitempty"`
 	HoldAmount   float64   `json:"hold_amount"`
 	Currency     string    `json:"currency,omitempty"`
-	CreatedAt    time.Time `json:"created_at"`
-	Releasable   bool      `json:"releasable"`
-	BlockReason  string    `json:"block_reason,omitempty"`
+	CreatedAt            time.Time `json:"created_at"`
+	Releasable           bool      `json:"releasable"`
+	AllowConfirmCaptured bool      `json:"allow_confirm_captured,omitempty"`
+	BlockReason          string    `json:"block_reason,omitempty"`
 }
 
 // UserFrozenHoldsReport aggregates user.frozen_balance against every ledger holding funds.
@@ -120,7 +122,8 @@ func (in *ReleaseFrozenHoldInput) NormalizeAndValidate() error {
 		FrozenHoldSourceWorkBuddyVideo,
 		FrozenHoldSourceHiAPIVideo,
 		FrozenHoldSourceMuseVideo,
-		FrozenHoldSourceCanvasBGM:
+		FrozenHoldSourceCanvasBGM,
+		FrozenHoldSourceCLITeamSync:
 		if in.RecordID == "" {
 			return infraerrors.New(http.StatusBadRequest, "FROZEN_HOLD_RECORD_REQUIRED", "record_id is required for this source")
 		}

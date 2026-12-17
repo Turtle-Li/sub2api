@@ -109,7 +109,8 @@ func (s *OpenAIGatewayService) SubmitCCVideoJob(ctx context.Context, key *APIKey
 	}
 	defer slot.ReleaseFunc()
 	_, reference := ccAmount(p.UnitPrice, p.BillingQuantity, 1)
-	j := DurableVideoJob{ID: uuid.NewString(), PublicID: "ccv_" + strings.ReplaceAll(uuid.NewString(), "-", ""), Model: r.Model, UserID: k.UserID, APIKeyID: k.ID, GroupID: *k.GroupID, AccountID: a.ID, CCPlan: p, CCQuoteID: quote, RelayOrigin: CCVideoOrigin, State: "submitting", CreatedAt: time.Now(), Seconds: p.Seconds, Resolution: p.Resolution, Multiplier: factor, Currency: p.Currency, HoldAmount: p.FinalAmount, ReferenceAmount: reference, AccountRate: a.BillingRateMultiplier(), StudioGroupShared: k.ID == 0 && studioSharedGroup(s.cfg, k.Group), StudioRequestID: studio.requestID}
+	billingUID, teamID := EffectiveCLIBillingUserID(ctx, k.UserID)
+	j := DurableVideoJob{ID: uuid.NewString(), PublicID: "ccv_" + strings.ReplaceAll(uuid.NewString(), "-", ""), Model: r.Model, UserID: k.UserID, BillingUserID: billingUID, TeamID: teamID, APIKeyID: k.ID, GroupID: *k.GroupID, AccountID: a.ID, CCPlan: p, CCQuoteID: quote, RelayOrigin: CCVideoOrigin, State: "submitting", CreatedAt: time.Now(), Seconds: p.Seconds, Resolution: p.Resolution, Multiplier: factor, Currency: p.Currency, HoldAmount: p.FinalAmount, ReferenceAmount: reference, AccountRate: a.BillingRateMultiplier(), StudioGroupShared: k.ID == 0 && studioSharedGroup(s.cfg, k.Group), StudioRequestID: studio.requestID}
 	j.CCInputCount = inputCount
 	if a.SupportsAccountQuota() && a.HasAnyQuotaLimit() {
 		j.AccountQuotaCost = QuantizeUsageBillingAmount(reference * j.AccountRate)
@@ -122,7 +123,7 @@ func (s *OpenAIGatewayService) SubmitCCVideoJob(ctx context.Context, key *APIKey
 	if err := repo.ReserveVideoJob(ctx, j, true); err != nil {
 		return nil, err
 	}
-	s.invalidateGoodPutWallet(ctx, j.UserID)
+	s.invalidateGoodPutWallet(ctx, j.EffectiveBillingUserID())
 	return s.dispatchCC(ctx, repo, a, r, j)
 }
 

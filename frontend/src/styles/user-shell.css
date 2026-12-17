@@ -781,6 +781,51 @@ html[data-active-shell='user']:not([data-active-user-theme='light']) .toast {
   background: linear-gradient(90deg, #a78bfa 0%, #38bdf8 100%);
 }
 
+/* Prominent Studio Header CLI Direct Entry */
+.us-cli-cta {
+  border: 1px solid rgba(52, 211, 153, 0.34);
+  background: linear-gradient(180deg, rgba(16, 185, 129, 0.16) 0%, rgba(16, 185, 129, 0.08) 100%);
+  color: #d1fae5;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 0 18px rgba(16, 185, 129, 0.12);
+}
+
+.us-cli-cta:hover {
+  border-color: rgba(52, 211, 153, 0.62);
+  background: linear-gradient(180deg, rgba(16, 185, 129, 0.25) 0%, rgba(16, 185, 129, 0.14) 100%);
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 0 22px rgba(16, 185, 129, 0.22);
+}
+
+.us-cli-cta.is-active {
+  border-color: rgba(52, 211, 153, 0.78);
+  background: linear-gradient(180deg, rgba(16, 185, 129, 0.3) 0%, rgba(16, 185, 129, 0.18) 100%);
+  color: #ffffff;
+}
+
+.us-cli-cta-dot {
+  background-color: #34d399;
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.85);
+}
+
+[data-ui-shell='user'][data-user-theme='light'] .us-cli-cta {
+  border-color: rgba(5, 150, 105, 0.32);
+  background: linear-gradient(180deg, rgba(16, 185, 129, 0.14) 0%, rgba(16, 185, 129, 0.06) 100%);
+  color: #065f46;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75);
+}
+
+[data-ui-shell='user'][data-user-theme='light'] .us-cli-cta:hover,
+[data-ui-shell='user'][data-user-theme='light'] .us-cli-cta.is-active {
+  border-color: rgba(5, 150, 105, 0.55);
+  background: linear-gradient(180deg, rgba(16, 185, 129, 0.22) 0%, rgba(16, 185, 129, 0.12) 100%);
+  color: #064e3b;
+}
+
+[data-ui-shell='user'][data-user-theme='light'] .us-cli-cta-dot {
+  background-color: #059669;
+  box-shadow: 0 0 6px rgba(5, 150, 105, 0.45);
+}
+
 /* Integrated Credit Dock (Studio Spark Balance + Inline Top-Up) */
 .us-credit-dock {
   border-radius: 999px;
@@ -908,11 +953,10 @@ html[data-active-shell='user']:not([data-active-user-theme='light']) .toast {
   color: #ffffff;
 }
 
-/* Keep user desktop header ultra-clean: redundant secondary links live in top nav submenus */
+/* Keep user desktop header ultra-clean: secondary links live in top nav submenus (CLI stays prominent in top-right) */
 @media (min-width: 1024px) {
   [data-ui-shell='user'] header [data-test='header-channel-status'],
-  [data-ui-shell='user'] header [data-test='header-model-plaza'],
-  [data-ui-shell='user'] header [data-test='header-ai-cli'] {
+  [data-ui-shell='user'] header [data-test='header-model-plaza'] {
     display: none !important;
   }
 }

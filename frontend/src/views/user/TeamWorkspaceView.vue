@@ -240,6 +240,12 @@
           :writes-enabled="writesEnabled"
         />
 
+        <TeamVoicesTab
+          v-else-if="activeTab === 'voices'"
+          :team="activeTeam"
+          :writes-enabled="writesEnabled"
+        />
+
         <TeamProjectsReportsTab
           v-else-if="activeTab === 'reports'"
           :team="activeTeam"
@@ -357,6 +363,7 @@ import TeamSwitcherDropdown from '@/features/team-workspace/components/TeamSwitc
 import TeamOverviewTab from '@/features/team-workspace/components/TeamOverviewTab.vue'
 import TeamMembersTab from '@/features/team-workspace/components/TeamMembersTab.vue'
 import TeamKeysTab from '@/features/team-workspace/components/TeamKeysTab.vue'
+import TeamVoicesTab from '@/features/team-workspace/components/TeamVoicesTab.vue'
 import TeamProjectsReportsTab from '@/features/team-workspace/components/TeamProjectsReportsTab.vue'
 import TeamBillingTab from '@/features/team-workspace/components/TeamBillingTab.vue'
 import TeamSettingsTab from '@/features/team-workspace/components/TeamSettingsTab.vue'
@@ -365,7 +372,7 @@ import { extractTeamErrorMessage, isTeamManagerRole } from '@/features/team-work
 
 const PENDING_TEAM_REDEEM_STORAGE_KEY = 'sub2_pending_team_redeem_code'
 
-type TabId = 'overview' | 'members' | 'keys' | 'reports' | 'billing' | 'settings'
+type TabId = 'overview' | 'members' | 'keys' | 'voices' | 'reports' | 'billing' | 'settings'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -421,6 +428,7 @@ const visibleTabs = computed(() => {
     { id: 'overview', label: t('team.tabs.overview') },
     { id: 'members', label: t('team.tabs.members') },
     { id: 'keys', label: t('team.tabs.keys') },
+    { id: 'voices', label: '声纹资产' },
     { id: 'reports', label: t('team.tabs.reports') },
   ]
   if (isManager.value) {

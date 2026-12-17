@@ -196,7 +196,7 @@
             :class="{ 'is-active': activeSceneIndex === idx }"
             @click="selectScene(idx)"
           >
-            <img :src="scene.image" alt="" class="cli-scene-thumb" loading="lazy" />
+            <img :src="scene.image" alt="" class="cli-scene-thumb" loading="lazy" decoding="async" />
             <span>{{ t(scene.tabKey) }}</span>
           </button>
         </div>
@@ -238,7 +238,14 @@
               :class="slidePositionClass(idx)"
               @click="handleSlideClick(idx)"
             >
-              <img :src="scene.image" :alt="t(scene.titleKey)" class="cli-slide-bg" loading="eager" />
+              <img
+                :src="scene.image"
+                :alt="t(scene.titleKey)"
+                class="cli-slide-bg"
+                :loading="idx === activeSceneIndex || idx === (activeSceneIndex + 1) % showcaseScenes.length ? 'eager' : 'lazy'"
+                :fetchpriority="idx === activeSceneIndex ? 'high' : 'auto'"
+                decoding="async"
+              />
               <div class="cli-slide-scrim" aria-hidden="true" />
 
               <div class="cli-slide-content">
@@ -645,6 +652,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import { Icon } from '@/components/icons'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import { useClipboard } from '@/composables/useClipboard'
+import { BRAND_MEDIA } from '@/config/brandMedia'
 import { useAppStore } from '@/stores/app'
 import { buildCLIAgentPrompt, getCLISkillUrl } from '@/utils/cliBootstrap'
 import { formatDate } from '@/utils/format'
@@ -663,7 +671,7 @@ interface ShowcaseScene {
 const showcaseScenes: ShowcaseScene[] = [
   {
     key: 'video',
-    image: '/cli-showcase/scene-video.webp',
+    image: BRAND_MEDIA.sceneVideo,
     tabKey: 'cli.sceneVideoTab',
     kickerKey: 'cli.sceneVideoKicker',
     titleKey: 'cli.sceneVideoTitle',
@@ -673,7 +681,7 @@ const showcaseScenes: ShowcaseScene[] = [
   },
   {
     key: 'image',
-    image: '/cli-showcase/scene-image.webp',
+    image: BRAND_MEDIA.sceneImage,
     tabKey: 'cli.sceneImageTab',
     kickerKey: 'cli.sceneImageKicker',
     titleKey: 'cli.sceneImageTitle',
@@ -683,7 +691,7 @@ const showcaseScenes: ShowcaseScene[] = [
   },
   {
     key: 'audio',
-    image: '/cli-showcase/scene-audio.webp',
+    image: BRAND_MEDIA.sceneAudio,
     tabKey: 'cli.sceneAudioTab',
     kickerKey: 'cli.sceneAudioKicker',
     titleKey: 'cli.sceneAudioTitle',
@@ -693,7 +701,7 @@ const showcaseScenes: ShowcaseScene[] = [
   },
   {
     key: 'canvas',
-    image: '/cli-showcase/scene-canvas.webp',
+    image: BRAND_MEDIA.sceneCanvas,
     tabKey: 'cli.sceneCanvasTab',
     kickerKey: 'cli.sceneCanvasKicker',
     titleKey: 'cli.sceneCanvasTitle',
@@ -1398,41 +1406,37 @@ onBeforeUnmount(() => {
   border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow: 0 28px 56px -24px rgba(0, 0, 0, 0.65);
   will-change: transform, opacity;
+  contain: layout paint style;
   transition:
-    transform 0.56s cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 0.45s ease,
-    filter 0.45s ease,
-    border-color 0.3s ease;
+    transform 0.48s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.36s ease,
+    border-color 0.24s ease;
 }
 
 .cli-slide-card.is-active {
   z-index: 3;
   opacity: 1;
   transform: translate3d(-50%, 0, 0) scale(1);
-  filter: brightness(1);
   pointer-events: auto;
 }
 
 .cli-slide-card.is-prev {
   z-index: 2;
-  opacity: 0.54;
+  opacity: 0.44;
   transform: translate3d(calc(-50% - 88%), 0, 0) scale(0.9);
-  filter: brightness(0.68) saturate(0.85);
   cursor: pointer;
 }
 
 .cli-slide-card.is-next {
   z-index: 2;
-  opacity: 0.54;
+  opacity: 0.44;
   transform: translate3d(calc(-50% + 88%), 0, 0) scale(0.9);
-  filter: brightness(0.68) saturate(0.85);
   cursor: pointer;
 }
 
 .cli-slide-card.is-prev:hover,
 .cli-slide-card.is-next:hover {
-  opacity: 0.78;
-  filter: brightness(0.84) saturate(0.95);
+  opacity: 0.72;
 }
 
 .cli-slide-card.is-hidden {
@@ -1490,9 +1494,8 @@ onBeforeUnmount(() => {
   align-items: center;
   padding: 4px 11px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.12);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  backdrop-filter: blur(10px);
+  background: rgba(10, 14, 22, 0.76);
+  border: 1px solid rgba(255, 255, 255, 0.18);
   color: #a7f3d0;
   font-size: 11.5px;
   font-weight: 600;
@@ -1557,8 +1560,7 @@ onBeforeUnmount(() => {
   padding: 10px 18px;
   border-radius: 10px;
   border: 1px solid rgba(255, 255, 255, 0.3);
-  background: rgba(255, 255, 255, 0.1);
-  backdrop-filter: blur(10px);
+  background: rgba(12, 16, 26, 0.72);
   color: #ffffff;
   font-size: 13px;
   font-weight: 550;
@@ -1567,7 +1569,7 @@ onBeforeUnmount(() => {
 }
 
 .cli-stage-btn-ghost:hover {
-  background: rgba(255, 255, 255, 0.18);
+  background: rgba(20, 26, 40, 0.86);
   border-color: rgba(255, 255, 255, 0.45);
 }
 
@@ -1577,9 +1579,8 @@ onBeforeUnmount(() => {
   gap: 8px;
   padding: 7px 13px;
   border-radius: 10px;
-  background: rgba(10, 14, 22, 0.62);
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  backdrop-filter: blur(12px);
+  background: rgba(10, 14, 22, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   font-size: 12px;
 }
 
@@ -1601,8 +1602,7 @@ onBeforeUnmount(() => {
   height: 40px;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.22);
-  background: rgba(12, 15, 22, 0.62);
-  backdrop-filter: blur(10px);
+  background: rgba(12, 15, 22, 0.82);
   color: #ffffff;
   display: inline-flex;
   align-items: center;

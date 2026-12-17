@@ -49,6 +49,8 @@ import type {
   TeamSubscriptionSeat,
   TeamSubscriptionView,
   TeamTransferInRequest,
+  TeamVoiceQuotaRequest,
+  TeamVoiceWorkspaceView,
   TeamWallet,
 } from '@/types/team'
 
@@ -308,6 +310,94 @@ export const teamAPI = {
   },
 
   // ===== Audit & Reports =====
+  async getMyPreferences(teamId: number): Promise<{ team_id: number; user_id: number; cli_personal_fallback: boolean }> {
+    const { data } = await apiClient.get<{ team_id: number; user_id: number; cli_personal_fallback: boolean }>(
+      `/teams/${teamId}/my-preferences`
+    )
+    return data
+  },
+
+  async updateMyPreferences(
+    teamId: number,
+    payload: { cli_personal_fallback: boolean }
+  ): Promise<{ team_id: number; user_id: number; cli_personal_fallback: boolean }> {
+    const { data } = await apiClient.patch<{ team_id: number; user_id: number; cli_personal_fallback: boolean }>(
+      `/teams/${teamId}/my-preferences`,
+      payload
+    )
+    return data
+  },
+
+  async getTeamVoices(teamId: number): Promise<TeamVoiceWorkspaceView> {
+    const { data } = await apiClient.get<TeamVoiceWorkspaceView>(`/teams/${teamId}/voices`)
+    return {
+      summary: data.summary,
+      voices: data.voices || [],
+      requests: data.requests || [],
+    }
+  },
+
+  async createVoiceQuotaRequest(
+    teamId: number,
+    payload: { requested_count: number; purpose: string }
+  ): Promise<TeamVoiceQuotaRequest> {
+    const { data } = await apiClient.post<TeamVoiceQuotaRequest>(
+      `/teams/${teamId}/voice-quota-requests`,
+      payload
+    )
+    return data
+  },
+
+  async reviewVoiceQuotaRequest(
+    teamId: number,
+    requestId: number,
+    payload: { action: 'approve' | 'reject'; approved_count?: number; review_note?: string }
+  ): Promise<TeamVoiceQuotaRequest> {
+    const { data } = await apiClient.post<TeamVoiceQuotaRequest>(
+      `/teams/${teamId}/voice-quota-requests/${requestId}/review`,
+      payload
+    )
+    return data
+  },
+
+  async revokeVoiceQuotaRequest(
+    teamId: number,
+    requestId: number,
+    review_note?: string
+  ): Promise<TeamVoiceQuotaRequest> {
+    const { data } = await apiClient.post<TeamVoiceQuotaRequest>(
+      `/teams/${teamId}/voice-quota-requests/${requestId}/revoke`,
+      review_note ? { review_note } : {}
+    )
+    return data
+  },
+
+  async deleteTeamVoice(
+    teamId: number,
+    voiceId: string
+  ): Promise<{ id: string; deleted: boolean; upstream_erased: boolean; status: string }> {
+    const { data } = await apiClient.delete<{
+      id: string
+      deleted: boolean
+      upstream_erased: boolean
+      status: string
+    }>(`/teams/${teamId}/voices/${encodeURIComponent(voiceId)}`)
+    return data
+  },
+
+  async retryTeamVoiceUpstreamDelete(
+    teamId: number,
+    voiceId: string
+  ): Promise<{ id: string; deleted: boolean; upstream_erased: boolean; status: string }> {
+    const { data } = await apiClient.post<{
+      id: string
+      deleted: boolean
+      upstream_erased: boolean
+      status: string
+    }>(`/teams/${teamId}/voices/${encodeURIComponent(voiceId)}/retry-upstream-delete`)
+    return data
+  },
+
   async listAuditLogs(teamId: number, params?: CursorPageParams): Promise<TeamAuditEntry[]> {
     const { data } = await apiClient.get<TeamItemsResponse<TeamAuditEntry>>(`/teams/${teamId}/audit-logs`, {
       params: cleanParams(params),
@@ -475,6 +565,21 @@ export const adminTeamAPI = {
     payload: { billing_mode: 'balance' | 'seat_subscription'; reason?: string }
   ): Promise<Team> {
     const { data } = await apiClient.patch<Team>(`/admin/teams/${teamId}/billing-mode`, payload, {
+      skipAuthReplay: true,
+    })
+    return data
+  },
+
+  async updateQuotas(
+    teamId: number,
+    payload: {
+      concurrency?: number
+      rpm_limit?: number
+      max_members?: number
+      max_api_keys?: number
+    }
+  ): Promise<Team> {
+    const { data } = await apiClient.patch<Team>(`/admin/teams/${teamId}/quotas`, payload, {
       skipAuthReplay: true,
     })
     return data

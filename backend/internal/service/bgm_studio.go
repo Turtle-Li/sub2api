@@ -40,11 +40,13 @@ type CanvasBGMStore interface {
 }
 
 type BGMReservation struct {
-	RequestHash string
-	GroupID     int64
-	FullCost    float64
-	PoolCost    float64
-	Currency    string
+	RequestHash   string
+	GroupID       int64
+	BillingUserID int64
+	TeamID        *int64
+	FullCost      float64
+	PoolCost      float64
+	Currency      string
 }
 
 type BGMJob struct {
@@ -165,7 +167,8 @@ func (p *bgmPricingService) price(ctx context.Context, userID int64, model strin
 	if math.IsNaN(actual) || math.IsInf(actual, 0) || actual < 0 || actual > 1e6 {
 		return nil, out, nil, ErrAudioStorageUnavailable
 	}
-	out = BGMReservation{GroupID: group.ID, FullCost: actual, PoolCost: actual, Currency: policy.SettlementCurrency}
+	billingUID, teamID := EffectiveCLIBillingUserID(ctx, userID)
+	out = BGMReservation{GroupID: group.ID, BillingUserID: billingUID, TeamID: teamID, FullCost: actual, PoolCost: actual, Currency: policy.SettlementCurrency}
 	return user, out, ids, nil
 }
 
@@ -258,14 +261,18 @@ func (s *AudioStudioService) submitManagedBGM(ctx context.Context, userID int64,
 		a.Metadata.BatchID = uuid.NewString()
 		a.Metadata.TakeLabel = "A"
 	}
+	invalidateUID := userID
+	if res.BillingUserID > 0 {
+		invalidateUID = res.BillingUserID
+	}
 	a, dispatch, err := s.bgmStore.ReserveBGM(ctx, a, res)
 	if err != nil || !dispatch {
 		if err == nil {
-			s.bgmInvalidate(ctx, userID)
+			s.bgmInvalidate(ctx, invalidateUID)
 		}
 		return a, err
 	}
-	s.bgmInvalidate(ctx, userID)
+	s.bgmInvalidate(ctx, invalidateUID)
 	r.UserID = userID
 	r.assetID = a.ID
 	r.accounts = ids
@@ -292,7 +299,7 @@ func (s *AudioStudioService) submitManagedBGM(ctx context.Context, userID int64,
 		if _, e := s.bgmStore.FinishBGM(saveCtx, a, nil, nil, ""); e != nil {
 			return nil, e
 		}
-		s.bgmInvalidate(saveCtx, userID)
+		s.bgmInvalidate(saveCtx, invalidateUID)
 		return a, nil
 	}
 	_, task, _ := strings.Cut(ref, ":")
@@ -426,6 +433,18 @@ func (s *AudioStudioService) pollManagedBGM(ctx context.Context, a *CanvasAudioA
 				return s.store.GetByIDForUser(ctx, j.UserID, j.AssetID)
 			}
 			s.bgmInvalidate(ctx, a.UserID)
+			if rec := GlobalMediaActivityRecorder(); rec != nil {
+				rec.RecordTerminal(MediaActivityTerminalUpdate{
+					ResourceID:  a.ID,
+					Operation:   MediaActivityOpBGM,
+					Source:      MediaActivitySourceCLI,
+					UserID:      a.UserID,
+					CreatedHint: a.CreatedAt,
+					Status:      MediaActivityStatusSucceeded,
+					RefundState: MediaActivityRefundNone,
+					FinishedAt:  time.Now().UTC(),
+				})
+			}
 			return a, nil
 		} else {
 			return a, nil
@@ -439,6 +458,28 @@ func (s *AudioStudioService) pollManagedBGM(ctx context.Context, a *CanvasAudioA
 		return s.store.GetByIDForUser(ctx, j.UserID, j.AssetID)
 	}
 	s.bgmInvalidate(ctx, a.UserID)
+	if rec := GlobalMediaActivityRecorder(); rec != nil {
+		st := MediaActivityStatusFailed
+		refund := MediaActivityRefundFull
+		errCode := "JOB_FAILED"
+		if a.Status == CanvasAudioStatusCompleted {
+			st = MediaActivityStatusSucceeded
+			refund = MediaActivityRefundNone
+			errCode = ""
+		}
+		rec.RecordTerminal(MediaActivityTerminalUpdate{
+			ResourceID:  a.ID,
+			Operation:   MediaActivityOpBGM,
+			Source:      MediaActivitySourceCLI,
+			UserID:      a.UserID,
+			CreatedHint: a.CreatedAt,
+			Status:      st,
+			ErrorCode:   errCode,
+			ErrorDetail: a.ErrorMessage,
+			RefundState: refund,
+			FinishedAt:  time.Now().UTC(),
+		})
+	}
 	return a, nil
 }
 

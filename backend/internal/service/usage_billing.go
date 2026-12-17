@@ -42,6 +42,10 @@ type UsageBillingCommand struct {
 
 	DisallowBonusBalance bool // Media billed against permanent credit only; not part of request identity.
 	TeamBilling          *TeamUsageBilling
+	CLITeamBillingUserID int64
+	CLITeamID            *int64
+	CLITeamHoldRef       string
+	CLITeamHoldAmount    float64
 	BalanceCost          float64
 	SubscriptionCost     float64
 	APIKeyQuotaCost      float64
@@ -209,11 +213,24 @@ type BatchImageBalanceHoldCommand struct {
 	RequestFingerprint  string
 	RequestPayloadHash  string
 	UserID              int64
+	BillingUserID       int64
+	TeamID              *int64
 	BatchID             string
+	Model               string
 	HoldAmount          float64
 	ActualAmount        float64
 	AccountID           int64
 	AccountRequestCount int
+}
+
+func (c *BatchImageBalanceHoldCommand) EffectiveBillingUserID() int64 {
+	if c == nil {
+		return 0
+	}
+	if c.BillingUserID > 0 {
+		return c.BillingUserID
+	}
+	return c.UserID
 }
 
 func (c *BatchImageBalanceHoldCommand) Normalize() {

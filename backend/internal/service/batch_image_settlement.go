@@ -163,7 +163,7 @@ func (s *BatchImageSettlementService) Settle(ctx context.Context, batchID string
 	if err != nil {
 		return nil, s.settlementFailure(ctx, job, "SETTLEMENT_BILLING_FAILED", err.Error(), err)
 	}
-	s.invalidateAuthCache(ctx, job.UserID)
+	s.invalidateAuthCache(ctx, job.EffectiveBillingUserID())
 
 	now := time.Now()
 	isWebStudio := job.APIKeyID == nil || *job.APIKeyID <= 0
@@ -193,6 +193,44 @@ func (s *BatchImageSettlementService) Settle(ctx context.Context, batchID string
 		return nil, s.settlementFailure(ctx, job, "SETTLEMENT_FINALIZATION_FAILED", "settlement state write failed", err)
 	}
 	s.recordUsageLog(ctx, job, actualCost, bonusCost, result.RequestID, now)
+	if rec := GlobalMediaActivityRecorder(); rec != nil && job != nil {
+		st := MediaActivityStatusSucceeded
+		refund := MediaActivityRefundNone
+		errCode, errDetail := "", ""
+		if job.SuccessCount == 0 && job.FailCount > 0 {
+			st = MediaActivityStatusFailed
+			refund = MediaActivityRefundFull
+			errCode = "JOB_FAILED"
+			if job.LastErrorCode != nil && *job.LastErrorCode != "" {
+				errCode = *job.LastErrorCode
+			}
+			if job.LastErrorMessage != nil {
+				errDetail = *job.LastErrorMessage
+			}
+		} else if job.FailCount > 0 {
+			refund = MediaActivityRefundPartial
+		}
+		var opID string
+		if job.IdempotencyKey != nil {
+			opID = *job.IdempotencyKey
+		}
+		charged := actualCost
+		rec.RecordTerminal(MediaActivityTerminalUpdate{
+			OperationID:   opID,
+			ResourceID:    job.BatchID,
+			Operation:     MediaActivityOpImage,
+			Source:        MediaActivitySourceCLI,
+			UserID:        job.UserID,
+			CreatedHint:   job.CreatedAt,
+			Status:        st,
+			ErrorCode:     errCode,
+			ErrorDetail:   errDetail,
+			ChargedAmount: &charged,
+			Currency:      job.Currency,
+			RefundState:   refund,
+			FinishedAt:    now,
+		})
+	}
 	if isWebStudio && s.MediaCloud != nil && job.SuccessCount > 0 {
 		s.MediaCloud.ScheduleUserQuotaSweep(job.UserID, job.BatchID)
 	}
@@ -290,7 +328,7 @@ func (s *BatchImageSettlementService) failExhaustedSettlement(ctx context.Contex
 		}
 		return ErrBatchImageSettlementBillingFailed.WithCause(err)
 	}
-	s.invalidateAuthCache(ctx, job.UserID)
+	s.invalidateAuthCache(ctx, job.EffectiveBillingUserID())
 	msg := strings.TrimSpace(message)
 	if msg == "" {
 		msg = "settlement billing retry limit reached"

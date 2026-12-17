@@ -110,7 +110,7 @@ func (s *OpenAIGatewayService) SubmitWorkBuddyVideoJob(ctx context.Context, key 
 		}
 	}
 	cacheCtx, stopCache := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-	s.invalidateGoodPutWallet(cacheCtx, job.UserID)
+	s.invalidateGoodPutWallet(cacheCtx, job.EffectiveBillingUserID())
 	stopCache()
 
 	var receipt workBuddyVideoReceipt

@@ -1064,6 +1064,8 @@ var ProviderSet = wire.NewSet(
 	NewUserService,
 	NewMCPOAuthService,
 	NewCLIOAuthService,
+	NewMediaActivityRecorder,
+	ProvideVoiceUpstreamReaper,
 	ProvideCreativeCapabilityService,
 	ProvideAPIKeyService,
 	ProvideAPIKeyAuthCacheInvalidator,
@@ -1431,4 +1433,12 @@ func ProvideRewardsService(db *sql.DB, auth *AuthService, settings *SettingServi
 	}
 	s.startExpiryLoop()
 	return s, nil
+}
+
+func ProvideVoiceUpstreamReaper(voiceRepo UserCustomVoiceRepository, gateway *OpenAIGatewayService) *VoiceUpstreamReaper {
+	store, ok := voiceRepo.(VoiceUpstreamCleanupStore)
+	if !ok || gateway == nil {
+		return nil
+	}
+	return NewVoiceUpstreamReaper(store, gateway)
 }

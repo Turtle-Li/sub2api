@@ -66,5 +66,8 @@ func (r *TeamWorkspaceRepository) SetBillingMode(ctx context.Context, teamID, ac
 		doc, err = teamDocument(ctx, tx, teamID, access.role)
 		return err
 	})
+	if err == nil {
+		service.InvalidateAllCLITeamBillingCache()
+	}
 	return doc, err
 }

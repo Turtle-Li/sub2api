@@ -86,7 +86,7 @@ func (s *OpenAIGatewayService) SubmitHiAPIVideoJob(ctx context.Context, key *API
 		}
 	}
 	cacheCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-	s.invalidateGoodPutWallet(cacheCtx, job.UserID)
+	s.invalidateGoodPutWallet(cacheCtx, job.EffectiveBillingUserID())
 	stop()
 	var receipt hiAPIVideoReceipt
 	if ctx.Err() != nil || !runtimegate.SharedWorkAllowed() {
@@ -104,7 +104,7 @@ func (s *OpenAIGatewayService) SubmitHiAPIVideoJob(ctx context.Context, key *API
 			if _, finishErr := repo.FinishVideoJob(save, job.ID, "failed"); finishErr != nil {
 				return nil, finishErr
 			}
-			s.invalidateGoodPutWallet(save, job.UserID)
+			s.invalidateGoodPutWallet(save, job.EffectiveBillingUserID())
 		} else {
 			slog.Warn("hiapi video submission uncertain", "reservation_id", job.ID)
 		}

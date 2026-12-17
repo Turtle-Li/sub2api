@@ -18,11 +18,11 @@ func TestFinishBGMIncompleteDualRefundsHoldOnce(t *testing.T) {
 	const held = 0.06
 	for _, first := range []bool{true, false} {
 		mock.ExpectBegin()
-		rows := sqlmock.NewRows([]string{"hold_amount"})
+		rows := sqlmock.NewRows([]string{"hold_amount", "billing_user_id", "team_id"})
 		if first {
-			rows.AddRow(held)
+			rows.AddRow(held, a.UserID, nil)
 		}
-		mock.ExpectQuery(`UPDATE canvas_bgm_jobs SET state=\$3,actual_amount=CASE WHEN \$3='completed' THEN hold_amount ELSE 0 END,.*poll_token::text=\$4.*RETURNING hold_amount`).
+		mock.ExpectQuery(`UPDATE canvas_bgm_jobs SET state=\$3,actual_amount=CASE WHEN \$3='completed' THEN hold_amount ELSE 0 END,.*poll_token::text=\$4.*RETURNING hold_amount, COALESCE\(billing_user_id, user_id\), team_id`).
 			WithArgs(a.ID, a.UserID, a.Status, "lease").WillReturnRows(rows)
 		if first {
 			mock.ExpectExec(`UPDATE users SET balance=balance\+\$3,frozen_balance=COALESCE\(frozen_balance,0\)-\$2`).

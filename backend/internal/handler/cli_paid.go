@@ -41,12 +41,35 @@ func validCLIKey(s string) bool {
 	return true
 }
 
-func cliFunding(c *gin.Context, user int64, amount float64, bonus bool) bool {
+func cliFunding(c *gin.Context, user int64, amount float64, bonus bool, model string) bool {
 	v, _ := c.Get(cliWallet)
 	store, _ := v.(service.CLIPaidStore)
 	if store == nil || amount <= 0 || math.IsInf(amount, 0) || math.IsNaN(amount) {
 		middleware.AbortWithError(c, 503, "CLI_QUOTE_UNAVAILABLE", "Cannot confirm quote")
 		return false
+	}
+	if teamStore, ok := store.(service.CLITeamBillingStore); ok {
+		decision, err := service.ResolveCLIBillingDecisionWithModel(c.Request.Context(), teamStore, user, amount, bonus, model)
+		if err != nil {
+			switch {
+			case errors.Is(err, service.ErrCLITeamModelForbidden):
+				middleware.AbortWithError(c, 403, "TEAM_MODEL_FORBIDDEN", service.ErrCLITeamModelForbidden.Message)
+			case errors.Is(err, service.ErrCLITeamBalanceInsufficient):
+				middleware.AbortWithError(c, 402, "TEAM_BALANCE_INSUFFICIENT", service.ErrCLITeamBalanceInsufficient.Message)
+			case errors.Is(err, service.ErrCLITeamBudgetExceeded):
+				middleware.AbortWithError(c, 402, "TEAM_BUDGET_EXCEEDED", service.ErrCLITeamBudgetExceeded.Message)
+			case errors.Is(err, service.ErrInsufficientBalance):
+				middleware.AbortWithError(c, 402, "INSUFFICIENT_BALANCE", "Insufficient eligible funds")
+			default:
+				middleware.AbortWithError(c, 503, "CLI_FUNDING_UNAVAILABLE", "Cannot confirm available balance")
+			}
+			return false
+		}
+		c.Request = c.Request.WithContext(service.WithCLIBillingDecision(c.Request.Context(), decision))
+		SetCLIActivityMeta(c, func(m *CLIActivityMeta) {
+			m.TeamID = decision.TeamID
+		})
+		return true
 	}
 	ok, err := store.CanFundCLI(c.Request.Context(), user, amount, bonus)
 	if err != nil {
@@ -260,6 +283,12 @@ func cliDispatchReceipt(c *gin.Context, w *studioBuffer, k service.CLIPaidKey, r
 		}
 		rec.Code = 409
 		body = cliPendingBody("IDEMPOTENCY_IN_PROGRESS", opID, rec.Resource)
+		SetCLIActivityMeta(c, func(m *CLIActivityMeta) {
+			m.OperationID = opID
+			m.ResourceID = rec.Resource
+			m.Status = service.MediaActivityStatusPendingReconcile
+			m.ErrorCode = "PENDING_RECONCILE"
+		})
 	} else {
 		policy := "poll_resource"
 		if rec.State == "failed" {
@@ -331,7 +360,7 @@ func (h *BatchImageHandler) CLIImagePreflight(c *gin.Context) {
 		return
 	}
 	cost := max(price.EstimatedCost, price.HoldAmount)
-	if !cliFunding(c, p.User.ID, cost, true) {
+	if !cliFunding(c, p.User.ID, cost, true, model) {
 		return
 	}
 	if c.GetBool(cliQuoteOnly) {

@@ -139,7 +139,10 @@
                     </span>
                   </div>
                   <div class="mt-1 text-[11px] tabular-nums text-gray-400">
-                    并发 {{ team.concurrency || '—' }} · RPM {{ team.rpm_limit || t('team.common.unlimited') }}
+                    并发 {{ team.effective_concurrency ?? team.concurrency ?? '—' }}
+                    <span v-if="team.membership_level"> (Lv.{{ team.membership_level }})</span>
+                    · RPM {{ team.rpm_limit || t('team.common.unlimited') }}
+                    · 声纹 {{ team.membership_max_custom_voices ?? 0 }}
                   </div>
                 </td>
                 <td class="px-5 py-3.5 text-right">
@@ -151,6 +154,15 @@
                       @click="subscriptionTeam = team"
                     >
                       {{ t('team.admin.subscriptionBtn') }}
+                    </button>
+                    <button
+                      v-if="team.status !== 'archived'"
+                      type="button"
+                      class="btn btn-secondary btn-xs"
+                      :data-test="`admin-team-quotas-btn-${team.id}`"
+                      @click="openQuotasModal(team)"
+                    >
+                      配额/并发
                     </button>
                     <button
                       v-if="team.status !== 'archived'"
@@ -537,6 +549,49 @@
         </template>
       </BaseDialog>
 
+      <!-- Admin Team Quotas & Concurrency Modal -->
+      <BaseDialog :show="!!quotasTeam" title="调整团队配额与并发" width="normal" @close="quotasTeam = null">
+        <form v-if="quotasTeam" id="admin-team-quotas-form" class="space-y-4" @submit.prevent="submitQuotas">
+          <div class="rounded-lg bg-gray-50 p-3 text-xs text-gray-600 dark:bg-dark-900/60 dark:text-gray-300">
+            <div class="font-medium text-gray-900 dark:text-white">{{ quotasTeam.name }} (#{{ quotasTeam.id }})</div>
+            <div class="mt-1 text-[11px] text-gray-500 dark:text-gray-400">
+              当前会员等级 Lv.{{ quotasTeam.membership_level ?? 0 }} · 有效并发 {{ quotasTeam.effective_concurrency ?? quotasTeam.concurrency ?? 5 }}
+              <span v-if="quotasTeam.membership_concurrency">（会员保底 {{ quotasTeam.membership_concurrency }}）</span>
+              · 声纹配额 {{ quotasTeam.membership_max_custom_voices ?? 0 }}
+            </div>
+          </div>
+          <div class="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label class="input-label">团队基础并发上限（1–10000）</label>
+              <input v-model.number="quotasForm.concurrency" type="number" min="1" max="10000" required class="input mt-1 w-full" />
+            </div>
+            <div>
+              <label class="input-label">团队 RPM 上限（0=不限）</label>
+              <input v-model.number="quotasForm.rpm_limit" type="number" min="0" max="1000000" required class="input mt-1 w-full" />
+            </div>
+            <div>
+              <label class="input-label">最大成员数（1–1000）</label>
+              <input v-model.number="quotasForm.max_members" type="number" min="1" max="1000" required class="input mt-1 w-full" />
+            </div>
+            <div>
+              <label class="input-label">最大 API Key 数（1–5000）</label>
+              <input v-model.number="quotasForm.max_api_keys" type="number" min="1" max="5000" required class="input mt-1 w-full" />
+            </div>
+          </div>
+          <p class="text-[11px] text-gray-500 dark:text-gray-400">
+            注：团队实际生效并发取「基础并发」与「会员等级保底并发」两者较高值；普通团队管理员无法自行调高上述配额。
+          </p>
+        </form>
+        <template #footer>
+          <div class="flex justify-end gap-2">
+            <button type="button" class="btn btn-secondary" @click="quotasTeam = null">{{ t('team.common.cancel') }}</button>
+            <button type="submit" form="admin-team-quotas-form" class="btn btn-primary" :disabled="submittingQuotas">
+              {{ submittingQuotas ? t('team.common.saving') : t('team.common.save') }}
+            </button>
+          </div>
+        </template>
+      </BaseDialog>
+
       <!-- Confirm Delete Empty Team Modal -->
       <BaseDialog :show="!!deleteTeamTarget" :title="t('team.admin.deleteTitle')" width="normal" @close="deleteTeamTarget = null">
         <p v-if="deleteTeamTarget" class="text-sm text-gray-700 dark:text-gray-200">
@@ -659,6 +714,15 @@ const globalRateFactorInput = ref('')
 const groupRateInputs = reactive<Record<number, string>>({})
 const selectedExclusiveIds = ref<number[]>([])
 const submittingGroups = ref(false)
+
+const quotasTeam = ref<Team | null>(null)
+const submittingQuotas = ref(false)
+const quotasForm = reactive({
+  concurrency: 5,
+  rpm_limit: 0,
+  max_members: 50,
+  max_api_keys: 200,
+})
 
 const parsedGlobalRateFactor = computed<number | null>(() => {
   const raw = globalRateFactorInput.value.trim()
@@ -852,6 +916,38 @@ async function submitAllowedGroups() {
     }
   } finally {
     submittingGroups.value = false
+  }
+}
+
+function openQuotasModal(team: Team) {
+  quotasTeam.value = team
+  quotasForm.concurrency = team.concurrency ?? 5
+  quotasForm.rpm_limit = team.rpm_limit ?? 0
+  quotasForm.max_members = team.max_members ?? 50
+  quotasForm.max_api_keys = team.max_api_keys ?? 200
+}
+
+async function submitQuotas() {
+  if (!quotasTeam.value) return
+  submittingQuotas.value = true
+  try {
+    await stepUp.run(() =>
+      adminTeamAPI.updateQuotas(quotasTeam.value!.id, {
+        concurrency: Number(quotasForm.concurrency) || 1,
+        rpm_limit: Number(quotasForm.rpm_limit) || 0,
+        max_members: Number(quotasForm.max_members) || 1,
+        max_api_keys: Number(quotasForm.max_api_keys) || 1,
+      })
+    )
+    appStore.showSuccess(t('team.common.save'))
+    quotasTeam.value = null
+    await loadTeams()
+  } catch (err) {
+    if ((err as { code?: string })?.code !== 'STEP_UP_CANCELLED') {
+      appStore.showError(extractTeamErrorMessage(err))
+    }
+  } finally {
+    submittingQuotas.value = false
   }
 }
 

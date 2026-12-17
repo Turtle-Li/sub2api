@@ -351,9 +351,16 @@ func (s *BatchImagePublicService) Submit(ctx context.Context, owner BatchImageOw
 	accountID := account.ID
 	holdID := BatchImageHoldRequestID(batchID)
 	holdAmount := pricingSnapshot.HoldAmount
+	var billingUserIDPtr, teamIDPtr *int64
+	if bUID, tid := EffectiveCLIBillingUserID(ctx, owner.UserID); tid != nil && *tid > 0 && bUID > 0 {
+		billingUserIDPtr = &bUID
+		teamIDPtr = tid
+	}
 	job, err := s.Repo.CreateBatchImageJob(ctx, CreateBatchImageJobParams{
 		BatchID:                 batchID,
 		UserID:                  owner.UserID,
+		BillingUserID:           billingUserIDPtr,
+		TeamID:                  teamIDPtr,
 		APIKeyID:                &apiKeyID,
 		StudioGroupID:           studioGroupID,
 		EntryGroupID:            entryGroupID,

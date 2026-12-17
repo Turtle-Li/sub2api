@@ -38,6 +38,8 @@ type DurableVideoJob struct {
 	ID, PublicID, NativeID, Model, Currency string
 	Resolution, State                       string
 	UserID, APIKeyID, GroupID, AccountID    int64
+	BillingUserID                           int64
+	TeamID                                  *int64
 	Seconds, BilledSeconds                  int
 	HoldAmount, ReferenceAmount, Multiplier float64
 	AccountRate, AccountQuotaCost           float64
@@ -45,6 +47,13 @@ type DurableVideoJob struct {
 	AccountRequestCount                     int
 	ContentFailed                           bool
 	CreatedAt                               time.Time
+}
+
+func (j DurableVideoJob) EffectiveBillingUserID() int64 {
+	if j.BillingUserID > 0 {
+		return j.BillingUserID
+	}
+	return j.UserID
 }
 
 type DurableVideoJobRepository interface {
@@ -151,7 +160,7 @@ func (s *OpenAIGatewayService) SubmitGoodPutVideoJob(ctx context.Context, key *A
 	// Keep the account slot and submission cancellation bound to the original
 	// request. Receipt writes use a separate bounded context after dispatch.
 	cacheCtx, stopCache := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-	s.invalidateGoodPutWallet(cacheCtx, job.UserID)
+	s.invalidateGoodPutWallet(cacheCtx, job.EffectiveBillingUserID())
 	stopCache()
 	var task GoodPutVideoTask
 	if ctx.Err() != nil || !runtimegate.SharedWorkAllowed() {
@@ -169,7 +178,7 @@ func (s *OpenAIGatewayService) SubmitGoodPutVideoJob(ctx context.Context, key *A
 			if _, finishErr := repo.FinishVideoJob(save, job.ID, "failed"); finishErr != nil {
 				return GoodPutVideoTask{}, finishErr
 			}
-			s.invalidateGoodPutWallet(save, job.UserID)
+			s.invalidateGoodPutWallet(save, job.EffectiveBillingUserID())
 		} else {
 			slog.Warn("goodput video submission uncertain", "reservation_id", job.ID)
 			return GoodPutVideoTask{}, &GoodPutVideoError{Status: http.StatusBadGateway, Code: "goodput_video_outcome_unconfirmed", Message: "GoodPut submission could not be confirmed; do not resubmit"}
@@ -207,7 +216,8 @@ func (s *OpenAIGatewayService) quoteDurableVideoJob(ctx context.Context, key *AP
 	if !finitePositiveVideoCost(amount) || !finitePositiveVideoCost(reference) || !finitePositiveVideoCost(factor) {
 		return DurableVideoJob{}, errors.New("video requires a positive wallet quote")
 	}
-	job := DurableVideoJob{StudioGroupShared: key.ID == VideoStudioWalletSlot && studioSharedGroup(s.cfg, key.Group), ID: uuid.NewString(), UserID: key.UserID, APIKeyID: key.ID, GroupID: *key.GroupID,
+	billingUID, teamID := EffectiveCLIBillingUserID(ctx, key.UserID)
+	job := DurableVideoJob{StudioGroupShared: key.ID == VideoStudioWalletSlot && studioSharedGroup(s.cfg, key.Group), ID: uuid.NewString(), UserID: key.UserID, BillingUserID: billingUID, TeamID: teamID, APIKeyID: key.ID, GroupID: *key.GroupID,
 		AccountID: account.ID, Model: info.Model, Seconds: info.DurationSeconds, Resolution: info.Resolution, HoldAmount: amount,
 		ReferenceAmount: reference, Multiplier: factor, Currency: costCurrency(cost), AccountRate: account.BillingRateMultiplier()}
 	if q, ok := ctx.Value(videoStudioQuoteKey{}).(videoStudioQuote); ok && key.ID == VideoStudioWalletSlot {
@@ -302,7 +312,7 @@ func (s *OpenAIGatewayService) afterDurableVideoFinish(ctx context.Context, job 
 		slog.Warn("video settlement requires attention", "task_id", job.PublicID, "state", state)
 	}
 	if applied && s.billingCacheService != nil {
-		s.invalidateGoodPutWallet(ctx, job.UserID)
+		s.invalidateGoodPutWallet(ctx, job.EffectiveBillingUserID())
 		if job.APIKeyID == VideoStudioWalletSlot {
 			return
 		}

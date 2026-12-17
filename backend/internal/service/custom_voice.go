@@ -38,9 +38,10 @@ const (
 var dashScopeCosyVoicePollInterval = 2 * time.Second
 
 var (
-	ErrCustomVoiceNotFound       = errors.New("custom voice not found")
-	ErrCustomVoiceExists         = errors.New("custom voice already exists")
-	ErrCustomVoiceInvalidRequest = errors.New("invalid custom voice request")
+	ErrCustomVoiceNotFound             = errors.New("custom voice not found")
+	ErrCustomVoiceExists               = errors.New("custom voice already exists")
+	ErrCustomVoiceInvalidRequest       = errors.New("invalid custom voice request")
+	ErrVoiceDeployFailedUpstreamLeaked = errors.New("upstream voice deployment failed and cleanup did not confirm deletion")
 )
 
 // UserCustomVoice persists a user-owned cloned voice bound both to the Sub2API
@@ -52,6 +53,10 @@ type UserCustomVoice struct {
 	PublicID         string         `json:"id"`
 	VoiceID          string         `json:"voice_id"`
 	UserID           int64          `json:"user_id"`
+	TeamID           *int64         `json:"team_id,omitempty"`
+	CreatedByUserID  *int64         `json:"created_by_user_id,omitempty"`
+	TeamVoiceGrantID *int64         `json:"team_voice_grant_id,omitempty"`
+	OwnerScope       string         `json:"owner_scope,omitempty"` // "team" or "personal"
 	APIKeyID         *int64         `json:"api_key_id,omitempty"`
 	GroupID          *int64         `json:"group_id,omitempty"`
 	AccountID        int64          `json:"-"`
@@ -516,6 +521,8 @@ func (s *OpenAIGatewayService) EnrollDashScopeVoice(
 
 	upstreamCtx, release := detachUpstreamContext(ctx)
 	defer release()
+	// Production HTTP upstream client MUST NOT follow 3xx redirects during voice enrollment/deletion.
+	upstreamCtx = WithHTTPUpstreamRedirectsDisabled(upstreamCtx)
 	httpReq, err := http.NewRequestWithContext(upstreamCtx, http.MethodPost, targetURL, bytes.NewReader(payloadBytes))
 	if err != nil {
 		return nil, http.StatusInternalServerError, nil, err
@@ -563,7 +570,15 @@ func (s *OpenAIGatewayService) EnrollDashScopeVoice(
 	}
 	if useCosyVoice31 {
 		if waitErr := s.waitDashScopeCosyVoiceReady(upstreamCtx, account, proxyURL, targetURL, token, voiceID); waitErr != nil {
-			_ = s.DeleteDashScopeVoice(upstreamCtx, account, voiceID)
+			if delErr := s.DeleteDashScopeVoice(upstreamCtx, account, voiceID); delErr != nil {
+				// Preserve the created upstream voice ID so the caller can persist it in disabled_locally
+				// for VoiceUpstreamReaper to reclaim the upstream slot instead of leaking it permanently.
+				return &DashScopeVoiceEnrollResult{
+					UpstreamVoiceID: voiceID,
+					RequestID:       firstNonEmptyString(strings.TrimSpace(gjson.GetBytes(respBody, "request_id").String()), resp.Header.Get("x-request-id")),
+					TargetModel:     targetModel,
+				}, http.StatusUnprocessableEntity, respBody, fmt.Errorf("%w: %v (cleanup: %v)", ErrVoiceDeployFailedUpstreamLeaked, waitErr, delErr)
+			}
 			return nil, http.StatusUnprocessableEntity, respBody, waitErr
 		}
 	}
@@ -680,6 +695,8 @@ func (s *OpenAIGatewayService) DeleteDashScopeVoice(
 
 	upstreamCtx, release := detachUpstreamContext(ctx)
 	defer release()
+	// Production HTTP upstream client MUST NOT follow 3xx redirects during voice enrollment/deletion.
+	upstreamCtx = WithHTTPUpstreamRedirectsDisabled(upstreamCtx)
 	httpReq, err := http.NewRequestWithContext(upstreamCtx, http.MethodPost, targetURL, bytes.NewReader(payloadBytes))
 	if err != nil {
 		return err
@@ -698,17 +715,137 @@ func (s *OpenAIGatewayService) DeleteDashScopeVoice(
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode == http.StatusNotFound {
-		return nil
+	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if readErr != nil {
+		return fmt.Errorf("failed to read upstream voice delete response: %w", readErr)
 	}
-	if resp.StatusCode >= 400 {
-		// Treat upstream "voice not found" errors as idempotent deletes.
-		lower := strings.ToLower(string(respBody))
-		if strings.Contains(lower, "not found") || strings.Contains(lower, "not exist") || strings.Contains(lower, "invalid voice") {
-			return nil
+	// Strict allowlist for proving the specific voice resource no longer exists upstream.
+	// Never treat generic HTTP 404, model-not-found (e.g. "voice model not found"),
+	// route/endpoint errors, nested error objects, or empty/malformed responses as confirmed deletion.
+	isDashScopeVoiceNotFound := func(code, msg string) bool {
+		c := strings.ToLower(strings.TrimSpace(code))
+		m := strings.ToLower(strings.TrimSpace(msg))
+		switch c {
+		case "voice.notfound",
+			"voice_not_found",
+			"invalidparameter.voicenotfound",
+			"invalidparameter.voice_not_found",
+			"customvoice.notfound",
+			"voice.doesnotexist",
+			"voice_does_not_exist":
+			return true
+		case "resourcenotfound", "invalidparameter", "invalid_parameter", "datanotfound":
+			// Exclude model / endpoint / route / deployment errors even if the message mentions "voice".
+			if strings.Contains(m, "model") || strings.Contains(m, "endpoint") || strings.Contains(m, "route") || strings.Contains(m, "deployment") {
+				return false
+			}
+			for _, phrase := range []string{
+				"voice not found",
+				"voice does not exist",
+				"voice_id not found",
+				"voice_id does not exist",
+				"custom voice not found",
+				"target voice does not exist",
+				"音色不存在",
+				"声纹不存在",
+			} {
+				if strings.Contains(m, phrase) {
+					return true
+				}
+			}
+			return false
+		default:
+			return false
+		}
+	}
+	isFailureStatus := func(raw string) bool {
+		switch strings.ToUpper(strings.TrimSpace(raw)) {
+		case "FAILED", "ERROR", "FAILURE", "CANCELED", "CANCELLED":
+			return true
+		default:
+			return false
+		}
+	}
+	extractNestedError := func(parsed gjson.Result) (string, string, bool) {
+		if c := strings.TrimSpace(parsed.Get("code").String()); c != "" {
+			return c, strings.TrimSpace(parsed.Get("message").String()), true
+		}
+		if c := strings.TrimSpace(parsed.Get("error_code").String()); c != "" {
+			return c, strings.TrimSpace(parsed.Get("message").String()), true
+		}
+		if errNode := parsed.Get("error"); errNode.Exists() && errNode.Type != gjson.Null {
+			if errNode.IsObject() {
+				c := firstNonEmptyString(strings.TrimSpace(errNode.Get("code").String()), strings.TrimSpace(errNode.Get("type").String()), "upstream_error")
+				m := strings.TrimSpace(errNode.Get("message").String())
+				return c, m, true
+			}
+			if s := strings.TrimSpace(errNode.String()); s != "" {
+				return "upstream_error", s, true
+			}
+		}
+		if st := strings.TrimSpace(parsed.Get("status").String()); isFailureStatus(st) {
+			return "upstream_status_" + strings.ToLower(st), strings.TrimSpace(parsed.Get("message").String()), true
+		}
+		if st := strings.TrimSpace(parsed.Get("task_status").String()); isFailureStatus(st) {
+			return "upstream_task_status_" + strings.ToLower(st), strings.TrimSpace(parsed.Get("message").String()), true
+		}
+		if out := parsed.Get("output"); out.Exists() && out.IsObject() {
+			if c := strings.TrimSpace(out.Get("code").String()); c != "" {
+				return c, strings.TrimSpace(out.Get("message").String()), true
+			}
+			if c := strings.TrimSpace(out.Get("error_code").String()); c != "" {
+				return c, strings.TrimSpace(out.Get("message").String()), true
+			}
+			if errNode := out.Get("error"); errNode.Exists() && errNode.Type != gjson.Null {
+				c := firstNonEmptyString(strings.TrimSpace(errNode.Get("code").String()), "upstream_output_error")
+				m := firstNonEmptyString(strings.TrimSpace(errNode.Get("message").String()), strings.TrimSpace(errNode.String()))
+				return c, m, true
+			}
+			if st := strings.TrimSpace(out.Get("status").String()); isFailureStatus(st) {
+				return "upstream_status_" + strings.ToLower(st), strings.TrimSpace(out.Get("message").String()), true
+			}
+			if st := strings.TrimSpace(out.Get("task_status").String()); isFailureStatus(st) {
+				return "upstream_task_status_" + strings.ToLower(st), strings.TrimSpace(out.Get("message").String()), true
+			}
+		}
+		return "", "", false
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		// Only 4xx responses with an explicit target-voice NotFound code/phrase may prove absence upstream.
+		// Never treat 3xx redirects or 5xx server errors as confirmed deletion.
+		if resp.StatusCode >= 400 && resp.StatusCode < 500 && gjson.ValidBytes(respBody) {
+			parsed := gjson.ParseBytes(respBody)
+			if parsed.IsObject() {
+				if code, msg, hasErr := extractNestedError(parsed); hasErr && isDashScopeVoiceNotFound(code, msg) {
+					return nil
+				}
+			}
 		}
 		return fmt.Errorf("upstream voice delete returned status %d: %s", resp.StatusCode, sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage(respBody)))
+	}
+	trimmedBody := strings.TrimSpace(string(respBody))
+	if trimmedBody == "" {
+		return errors.New("upstream voice delete returned empty response body; cannot confirm deletion")
+	}
+	if !gjson.ValidBytes(respBody) {
+		return errors.New("upstream voice delete returned non-JSON response")
+	}
+	parsedResp := gjson.ParseBytes(respBody)
+	if !parsedResp.IsObject() {
+		return errors.New("upstream voice delete returned non-object JSON response")
+	}
+	if errCode, msg, hasErr := extractNestedError(parsedResp); hasErr {
+		if isDashScopeVoiceNotFound(errCode, msg) {
+			return nil
+		}
+		if msg == "" {
+			msg = errCode
+		}
+		return fmt.Errorf("upstream voice delete error (%s): %s", errCode, sanitizeUpstreamErrorMessage(msg))
+	}
+	// Require canonical DashScope acknowledgment field (output object or request_id) on 2xx success.
+	if (!parsedResp.Get("output").Exists() || !parsedResp.Get("output").IsObject()) && strings.TrimSpace(parsedResp.Get("request_id").String()) == "" {
+		return errors.New("upstream voice delete response missing confirmation fields (output/request_id)")
 	}
 	return nil
 }

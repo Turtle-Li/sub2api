@@ -356,7 +356,7 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 			return
 		}
 		if middleware.GetCLIPrincipal(c) != nil {
-			if !cliFunding(c, user, price, false) {
+			if !cliFunding(c, user, price, false, q.Model) {
 				return
 			}
 			if quoteOnly {

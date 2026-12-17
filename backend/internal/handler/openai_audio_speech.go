@@ -257,8 +257,14 @@ func (h *OpenAIGatewayHandler) AudioSpeech(c *gin.Context) {
 				return
 			}
 			if lastFailoverErr != nil {
+				if wallet := cliSpeech(c); wallet != nil {
+					wallet.markConfirmedUpstreamRejection(lastFailoverErr.StatusCode, lastFailoverErr.ResponseBody)
+				}
 				h.handleFailoverExhausted(c, lastFailoverErr, false)
 			} else {
+				if wallet := cliSpeech(c); wallet != nil {
+					wallet.markUncertain()
+				}
 				h.errorResponse(c, http.StatusBadGateway, "api_error", "Upstream request failed")
 			}
 			return
@@ -297,6 +303,9 @@ func (h *OpenAIGatewayHandler) AudioSpeech(c *gin.Context) {
 			forwardBody = h.gatewayService.ReplaceModelInBody(body, channelMapping.MappedModel)
 		}
 		writerSizeBeforeForward := c.Writer.Size()
+		if wallet := cliSpeech(c); wallet != nil {
+			wallet.markDispatched(c)
+		}
 		result, err := func() (*service.OpenAIForwardResult, error) {
 			defer func() {
 				if accountReleaseFunc != nil {
@@ -318,17 +327,26 @@ func (h *OpenAIGatewayHandler) AudioSpeech(c *gin.Context) {
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
 				if c.Writer.Size() != writerSizeBeforeForward {
+					if wallet := cliSpeech(c); wallet != nil {
+						wallet.markUncertain()
+					}
 					h.handleFailoverExhausted(c, failoverErr, true)
 					return
 				}
 				h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, reqModel, false, result), false, nil, err)
 				if failoverClientGone(c) {
+					if wallet := cliSpeech(c); wallet != nil {
+						wallet.markUncertain()
+					}
 					return
 				}
 				h.gatewayService.RecordOpenAIAccountSwitch()
 				failedAccountIDs[account.ID] = struct{}{}
 				lastFailoverErr = failoverErr
 				if switchCount >= maxAccountSwitches {
+					if wallet := cliSpeech(c); wallet != nil {
+						wallet.markConfirmedUpstreamRejection(failoverErr.StatusCode, failoverErr.ResponseBody)
+					}
 					h.handleFailoverExhausted(c, failoverErr, false)
 					return
 				}
@@ -337,7 +355,17 @@ func (h *OpenAIGatewayHandler) AudioSpeech(c *gin.Context) {
 			}
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, reqModel, false, result), false, nil, err)
 			if c.Writer.Size() == writerSizeBeforeForward {
+				if wallet := cliSpeech(c); wallet != nil {
+					wallet.markUncertain()
+				}
 				h.errorResponse(c, http.StatusBadGateway, "upstream_error", "Upstream request failed")
+			} else if wallet := cliSpeech(c); wallet != nil {
+				// Never infer rejection from the rewritten client buffer; rely strictly on raw upstream evidence.
+				if rej, ok := service.GetUpstreamRawRejection(c); ok {
+					wallet.markConfirmedUpstreamRejection(rej.StatusCode, rej.RawBody)
+				} else {
+					wallet.markUncertain()
+				}
 			}
 			reqLog.Warn("openai_audio_speech.forward_failed",
 				zap.Int64("account_id", account.ID),

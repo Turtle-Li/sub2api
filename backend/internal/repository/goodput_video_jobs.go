@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
@@ -144,16 +145,24 @@ func (r videoJobLedger) ReserveVideoJob(ctx context.Context, job service.Durable
 	if err := rejectTeamPrincipalTx(ctx, tx, job.UserID); err != nil {
 		return err
 	}
-	// Wallet first, then API key, matching normal usage billing lock order.
-	result, err := tx.ExecContext(ctx, `UPDATE users SET balance=balance-$2, frozen_balance=frozen_balance+$2, updated_at=NOW()
-		WHERE id=$1 AND status='active' AND deleted_at IS NULL AND balance >= $2`, job.UserID, job.HoldAmount)
-	if err != nil {
-		return err
-	}
-	if rows, err := result.RowsAffected(); err != nil {
-		return err
-	} else if rows != 1 {
-		return service.ErrGoodPutVideoFunds
+	billingUID := job.EffectiveBillingUserID()
+	if job.TeamID != nil && *job.TeamID > 0 && billingUID != job.UserID {
+		holdRef := fmt.Sprintf("video:%s:%s", r.table, job.ID)
+		if _, _, err := cliTeamReserveHoldTx(ctx, tx, *job.TeamID, billingUID, job.UserID, holdRef, job.HoldAmount, job.Model); err != nil {
+			return err
+		}
+	} else {
+		// Wallet first, then API key, matching normal usage billing lock order.
+		result, err := tx.ExecContext(ctx, `UPDATE users SET balance=balance-$2, frozen_balance=frozen_balance+$2, updated_at=NOW()
+			WHERE id=$1 AND status='active' AND deleted_at IS NULL AND balance >= $2`, billingUID, job.HoldAmount)
+		if err != nil {
+			return err
+		}
+		if rows, err := result.RowsAffected(); err != nil {
+			return err
+		} else if rows != 1 {
+			return service.ErrGoodPutVideoFunds
+		}
 	}
 	if job.APIKeyID == service.VideoStudioWalletSlot {
 		if err := r.checkStudioReservation(ctx, tx, job); err != nil {
@@ -195,6 +204,11 @@ func (r videoJobLedger) ReserveVideoJob(ctx context.Context, job service.Durable
 		values += fmt.Sprintf(",$%d", len(args)+1)
 		args = append(args, job.EntryGroupID)
 	}
+	if job.TeamID != nil && *job.TeamID > 0 && billingUID != job.UserID {
+		insert += ",billing_user_id,team_id"
+		values += fmt.Sprintf(",$%d,$%d", len(args)+1, len(args)+2)
+		args = append(args, billingUID, *job.TeamID)
+	}
 	if _, err := tx.ExecContext(ctx, insert+values+")", args...); err != nil {
 		return err
 	}
@@ -203,6 +217,11 @@ func (r videoJobLedger) ReserveVideoJob(ctx context.Context, job service.Durable
 		var linked string
 		if err := tx.QueryRowContext(ctx, `UPDATE `+string(r.table)+` d SET studio_request_id=j.id FROM video_studio_jobs j WHERE d.id=$1 AND j.user_id=d.user_id AND j.group_id=d.group_id AND j.api_key_id=0 AND j.model=d.model AND j.seconds=d.seconds AND j.state='submitting' AND j.id=$2 RETURNING j.id`, job.ID, job.StudioRequestID).Scan(&linked); err != nil {
 			return err
+		}
+		if job.TeamID != nil && *job.TeamID > 0 {
+			if _, err := tx.ExecContext(ctx, `UPDATE video_studio_jobs SET team_id=$3 WHERE user_id=$1 AND id=$2 AND api_key_id=0`, job.UserID, job.StudioRequestID, *job.TeamID); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()
@@ -288,7 +307,7 @@ func (r videoJobLedger) AttachVideoReceipt(ctx context.Context, id, publicID, na
 	return r.db.QueryRowContext(ctx, query, id, publicID, nativeID).Scan(&attached)
 }
 
-const durableVideoJobColumns = `id,COALESCE(public_id,''),COALESCE(native_id,''),user_id,api_key_id,group_id,account_id,
+const durableVideoJobColumns = `id,COALESCE(public_id,''),COALESCE(native_id,''),user_id,COALESCE(billing_user_id,user_id),team_id,api_key_id,group_id,account_id,
 	model,seconds,hold_amount,reference_amount,rate_multiplier,currency,account_rate,account_quota_cost,account_quota_daily,
 	account_quota_weekly,account_request_count,created_at,resolution,state,entry_group_id`
 
@@ -310,7 +329,7 @@ func (r videoJobLedger) jobColumns() string {
 
 func (r videoJobLedger) scanJob(row *sql.Row) (*service.DurableVideoJob, error) {
 	var job service.DurableVideoJob
-	cols := []any{&job.ID, &job.PublicID, &job.NativeID, &job.UserID, &job.APIKeyID, &job.GroupID, &job.AccountID,
+	cols := []any{&job.ID, &job.PublicID, &job.NativeID, &job.UserID, &job.BillingUserID, &job.TeamID, &job.APIKeyID, &job.GroupID, &job.AccountID,
 		&job.Model, &job.Seconds, &job.HoldAmount, &job.ReferenceAmount, &job.Multiplier, &job.Currency, &job.AccountRate, &job.AccountQuotaCost,
 		&job.AccountQuotaDaily, &job.AccountQuotaWeekly, &job.AccountRequestCount, &job.CreatedAt, &job.Resolution, &job.State, &job.EntryGroupID, &job.BilledSeconds, &job.ContentFailed, &job.StudioRequestID, &job.RelayOrigin, &job.ReviewReason}
 	p := &job.CCPlan
@@ -454,6 +473,46 @@ func (r videoJobLedger) transitionVideoJob(ctx context.Context, id, state string
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
+	if rec := service.GlobalMediaActivityRecorder(); rec != nil && job != nil {
+		resID := job.StudioRequestID
+		if resID == "" {
+			resID = job.PublicID
+		}
+		if resID != "" {
+			st := service.MediaActivityStatusSucceeded
+			refund := service.MediaActivityRefundNone
+			errCode := ""
+			var charged *float64
+			switch state {
+			case "completed":
+				v := job.HoldAmount
+				if r.table != ccVideoTable && job.BilledSeconds > 0 && job.Seconds > 0 {
+					v = service.QuantizeUsageBillingAmount(job.HoldAmount * float64(job.BilledSeconds) / float64(job.Seconds))
+				}
+				charged = &v
+			case "failed":
+				st = service.MediaActivityStatusFailed
+				refund = service.MediaActivityRefundFull
+				errCode = "JOB_FAILED"
+			case "review":
+				st = service.MediaActivityStatusReview
+				errCode = "BILLING_REVIEW"
+			}
+			rec.RecordTerminal(service.MediaActivityTerminalUpdate{
+				ResourceID:    resID,
+				Operation:     service.MediaActivityOpVideo,
+				Source:        service.MediaActivitySourceCLI,
+				UserID:        job.UserID,
+				CreatedHint:   job.CreatedAt,
+				Status:        st,
+				ErrorCode:     errCode,
+				ChargedAmount: charged,
+				Currency:      job.Currency,
+				RefundState:   refund,
+				FinishedAt:    time.Now().UTC(),
+			})
+		}
+	}
 	return true, nil
 }
 
@@ -473,10 +532,24 @@ func (r videoJobLedger) applyVideoJobSettlement(ctx context.Context, tx *sql.Tx,
 	if job.State == "failed" {
 		debit = 0
 	}
-	var ownerID int64
-	if err := tx.QueryRowContext(ctx, `UPDATE users SET frozen_balance=frozen_balance-$2, balance=balance+($2-$3), updated_at=NOW()
-		WHERE id=$1 AND frozen_balance >= $2 RETURNING id`, job.UserID, job.HoldAmount, debit).Scan(&ownerID); err != nil {
-		return err
+	billingUID := job.EffectiveBillingUserID()
+	if job.TeamID != nil && *job.TeamID > 0 && billingUID != job.UserID {
+		holdRef := fmt.Sprintf("video:%s:%s", r.table, job.ID)
+		if job.State == "failed" {
+			if _, _, err := cliTeamReleaseHoldTx(ctx, tx, *job.TeamID, billingUID, job.UserID, holdRef, job.HoldAmount); err != nil {
+				return err
+			}
+		} else {
+			if _, _, err := cliTeamCaptureHoldTx(ctx, tx, *job.TeamID, billingUID, job.UserID, holdRef, job.HoldAmount, debit, "cli_video", job.ID); err != nil {
+				return err
+			}
+		}
+	} else {
+		var ownerID int64
+		if err := tx.QueryRowContext(ctx, `UPDATE users SET frozen_balance=frozen_balance-$2, balance=balance+($2-$3), updated_at=NOW()
+			WHERE id=$1 AND frozen_balance >= $2 RETURNING id`, billingUID, job.HoldAmount, debit).Scan(&ownerID); err != nil {
+			return err
+		}
 	}
 	if job.APIKeyID == service.VideoStudioWalletSlot && updateStudio {
 		// The studio index is a private display snapshot, not a separate ledger.

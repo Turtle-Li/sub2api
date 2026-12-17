@@ -77,7 +77,7 @@ func (s *OpenAIGatewayService) SubmitMuseStudioJob(ctx context.Context, c *gin.C
 	if err := r.ReserveVideoJob(ctx, j, s.cfg != nil && (s.cfg.Gateway.VideoStudioMuseGroupID == j.GroupID || s.cfg.Gateway.VideoStudioUnifiedGroupID == j.GroupID)); err != nil {
 		return nil, err
 	}
-	s.invalidateGoodPutWallet(ctx, j.UserID)
+	s.invalidateGoodPutWallet(ctx, j.EffectiveBillingUserID())
 	result, receipt, err := s.forwardMuseVideo(ctx, c, a, MuseVideoCreate, "", body, route)
 	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()

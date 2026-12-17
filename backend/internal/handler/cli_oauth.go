@@ -329,7 +329,7 @@ func cliOAuthHandleError(c *gin.Context, err error, protocol bool) bool {
 func (h *CLIOAuthHandler) Me(c *gin.Context) {
 	p := middleware.GetCLIPrincipal(c)
 	u, g := p.User, p.Grant
-	response.Success(c, gin.H{
+	payload := gin.H{
 		"user_id":           u.ID,
 		"email_masked":      service.MaskEmail(u.Email),
 		"username":          u.Username,
@@ -341,7 +341,17 @@ func (h *CLIOAuthHandler) Me(c *gin.Context) {
 		"device_name":       g.DeviceName,
 		"scopes":            g.Scopes,
 		"expires_at":        g.ExpiresAt,
-	})
+		"billing_mode":      "personal",
+	}
+	if teamStore, ok := h.oauth.PaidStore().(service.CLITeamBillingStore); ok {
+		if team, err := service.PeekActiveCLITeamProfile(c.Request.Context(), teamStore, u.ID); err == nil && team != nil {
+			payload["billing_mode"] = "team"
+			payload["team_id"] = team.TeamID
+			payload["team_name"] = team.TeamName
+			payload["cli_personal_fallback"] = team.PersonalFallback
+		}
+	}
+	response.Success(c, payload)
 }
 func (h *CLIOAuthHandler) Capabilities(c *gin.Context) {
 	modules, err := service.NormalizeCapabilityModules(c.Query("module"))

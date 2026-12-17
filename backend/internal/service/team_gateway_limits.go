@@ -437,3 +437,128 @@ func startTeamLeaseRenewal(renew func(context.Context) (bool, error)) func() {
 	}()
 	return func() { cancel(); <-done }
 }
+
+// AcquireCLITeamRequestGuard enforces the team's shared RPM and concurrency slots
+// (team principal total RPM via IncrementUserRPM + member RPM via CheckTeamRPM +
+// team principal total concurrency + member concurrency) for synchronous team-billed
+// CLI operations (TTS, voice enrollment), using the exact same Redis keys as team API keys.
+// Whenever a limit is configured (> 0), missing/failing enforcement fails closed.
+func AcquireCLITeamRequestGuard(
+	ctx context.Context,
+	d CLITeamBillingDecision,
+	concurrency *ConcurrencyService,
+	billingCache *BillingCacheService,
+) (func(), error) {
+	if !d.IsTeam() {
+		return noopRelease, nil
+	}
+	teamID := *d.TeamID
+
+	// 1a. Enforce team principal total RPM using the EXACT same user RPM counter as team API keys.
+	if d.TeamRPMLimit > 0 {
+		if billingCache == nil || billingCache.userRPMCache == nil {
+			return nil, ErrTeamBillingUnavailable
+		}
+		count, err := billingCache.userRPMCache.IncrementUserRPM(ctx, d.EffectiveBillingUserID())
+		if err != nil {
+			return nil, ErrTeamBillingUnavailable.WithCause(err)
+		}
+		if count > d.TeamRPMLimit {
+			return nil, ErrTeamRPMExceeded
+		}
+	}
+
+	// 1b. Enforce member-level team RPM cap (shared with member's team API keys).
+	if d.MemberRPMLimit > 0 && d.ActorUserID > 0 {
+		if billingCache == nil || billingCache.cache == nil {
+			return nil, ErrTeamBillingUnavailable
+		}
+		cache, ok := billingCache.cache.(teamBudgetCache)
+		if !ok {
+			return nil, ErrTeamBillingUnavailable
+		}
+		scopes := []TeamRequestScope{{Scope: "member", ID: d.ActorUserID, Limit: d.MemberRPMLimit}}
+		allowed, err := cache.CheckTeamRPM(ctx, teamID, scopes)
+		if err != nil {
+			return nil, ErrTeamBillingUnavailable.WithCause(err)
+		}
+		if !allowed {
+			return nil, ErrTeamRPMExceeded
+		}
+	}
+
+	// 2. Acquire team principal total concurrency slot (shared with team API keys).
+	var principalRelease func()
+	if d.TeamEffectiveConcurrency > 0 {
+		if concurrency == nil {
+			return nil, ErrTeamBillingUnavailable
+		}
+		res, err := concurrency.AcquireUserSlot(ctx, d.EffectiveBillingUserID(), d.TeamEffectiveConcurrency)
+		if err != nil {
+			return nil, ErrTeamBillingUnavailable.WithCause(err)
+		}
+		if res == nil || !res.Acquired {
+			return nil, ErrTeamConcurrencyExceeded
+		}
+		principalRelease = res.ReleaseFunc
+	}
+
+	// 3. Acquire member-level team concurrency slot (shared with member's team API keys).
+	var memberRelease func()
+	if d.MemberConcurrencyLimit > 0 && d.ActorUserID > 0 {
+		if concurrency == nil || concurrency.cache == nil {
+			if principalRelease != nil {
+				principalRelease()
+			}
+			return nil, ErrTeamBillingUnavailable
+		}
+		cache, ok := concurrency.cache.(teamConcurrencyCache)
+		if !ok {
+			if principalRelease != nil {
+				principalRelease()
+			}
+			return nil, ErrTeamBillingUnavailable
+		}
+		scopes := []TeamRequestScope{{Scope: "member", ID: d.ActorUserID, Limit: d.MemberConcurrencyLimit}}
+		token := uuid.NewString()
+		allowed, err := cache.AcquireTeamSlots(ctx, teamID, scopes, token)
+		if err != nil {
+			if principalRelease != nil {
+				principalRelease()
+			}
+			return nil, ErrTeamBillingUnavailable.WithCause(err)
+		}
+		if !allowed {
+			if principalRelease != nil {
+				principalRelease()
+			}
+			return nil, ErrTeamConcurrencyExceeded
+		}
+		stopRenewal := startTeamLeaseRenewal(func(rctx context.Context) (bool, error) {
+			return cache.RenewTeamSlots(rctx, teamID, scopes, token)
+		})
+		var memberOnce sync.Once
+		memberRelease = func() {
+			memberOnce.Do(func() {
+				stopRenewal()
+				rctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				_ = cache.ReleaseTeamSlots(rctx, teamID, scopes, token)
+			})
+		}
+	}
+
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			if memberRelease != nil {
+				memberRelease()
+			}
+			if principalRelease != nil {
+				principalRelease()
+			}
+		})
+	}
+	stop := context.AfterFunc(ctx, release)
+	return func() { stop(); release() }, nil
+}

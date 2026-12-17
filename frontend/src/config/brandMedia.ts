@@ -1,28 +1,42 @@
 /**
- * Centralized brand media URLs with optional CDN base override.
+ * Centralized brand media URLs with Vite content-hashed asset imports by default
+ * and optional external CDN base override.
  *
- * Local preview serves files directly from `public/brand-media` and `public/cli-showcase`.
- * For production CDN offloading, upload those directories to your CDN/COS/R2 bucket and set:
+ * Bundling through `src/assets/` emits `/assets/<name>-<hash>.<ext>` (and inlines
+ * tiny SVGs), automatically hitting the backend/Caddy/Cloudflare 1-year immutable
+ * cache without manual cache purges. To offload to a separate bucket, set:
  *   VITE_MEDIA_CDN_BASE=https://cdn.example.com/turtleroute
  */
+
+import brandMarkAsset from '@/assets/brand-media/brand-mark.svg'
+import authAmbientVideoAsset from '@/assets/brand-media/auth-ambient.mp4'
+import authAmbientPosterAsset from '@/assets/brand-media/auth-ambient-poster.webp'
+import dashboardHeroBackdropAsset from '@/assets/brand-media/dashboard-hero-bg.webp'
+import sceneImageAsset from '@/assets/cli-showcase/scene-image.webp'
+import sceneVideoAsset from '@/assets/cli-showcase/scene-video.webp'
+import sceneCanvasAsset from '@/assets/cli-showcase/scene-canvas.webp'
+import sceneAudioAsset from '@/assets/cli-showcase/scene-audio.webp'
 
 const rawCdnBase = (import.meta.env.VITE_MEDIA_CDN_BASE as string | undefined)?.trim() || ''
 const normalizedCdnBase = rawCdnBase.replace(/\/+$/, '')
 
-export function resolveBrandMediaUrl(relativePath: string): string {
+export function resolveBrandMediaUrl(relativePath: string, bundledAssetUrl?: string): string {
   const cleanPath = relativePath.replace(/^\/+/, '')
-  return normalizedCdnBase ? `${normalizedCdnBase}/${cleanPath}` : `/${cleanPath}`
+  if (normalizedCdnBase) {
+    return `${normalizedCdnBase}/${cleanPath}`
+  }
+  return bundledAssetUrl || `/${cleanPath}`
 }
 
 export const BRAND_MEDIA = {
-  brandMark: resolveBrandMediaUrl('brand-media/brand-mark.svg'),
-  authAmbientVideo: resolveBrandMediaUrl('brand-media/auth-ambient.mp4'),
-  authAmbientPoster: resolveBrandMediaUrl('brand-media/auth-ambient-poster.webp'),
-  dashboardHeroBackdrop: resolveBrandMediaUrl('brand-media/dashboard-hero-bg.webp'),
-  sceneImage: resolveBrandMediaUrl('cli-showcase/scene-image.webp'),
-  sceneVideo: resolveBrandMediaUrl('cli-showcase/scene-video.webp'),
-  sceneCanvas: resolveBrandMediaUrl('cli-showcase/scene-canvas.webp'),
-  sceneAudio: resolveBrandMediaUrl('cli-showcase/scene-audio.webp'),
+  brandMark: resolveBrandMediaUrl('brand-media/brand-mark.svg', brandMarkAsset),
+  authAmbientVideo: resolveBrandMediaUrl('brand-media/auth-ambient.mp4', authAmbientVideoAsset),
+  authAmbientPoster: resolveBrandMediaUrl('brand-media/auth-ambient-poster.webp', authAmbientPosterAsset),
+  dashboardHeroBackdrop: resolveBrandMediaUrl('brand-media/dashboard-hero-bg.webp', dashboardHeroBackdropAsset),
+  sceneImage: resolveBrandMediaUrl('cli-showcase/scene-image.webp', sceneImageAsset),
+  sceneVideo: resolveBrandMediaUrl('cli-showcase/scene-video.webp', sceneVideoAsset),
+  sceneCanvas: resolveBrandMediaUrl('cli-showcase/scene-canvas.webp', sceneCanvasAsset),
+  sceneAudio: resolveBrandMediaUrl('cli-showcase/scene-audio.webp', sceneAudioAsset),
 } as const
 
 export interface AuthShowcaseSlide {

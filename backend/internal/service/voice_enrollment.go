@@ -8,11 +8,19 @@ import (
 
 type VoiceSlot struct {
 	MaxCustomVoices                            int // effective user entitlement at admission, not the wallet fallback
-	UserID, LedgerID                           int64
+	UserID, BillingUserID, LedgerID            int64
+	TeamID                                     *int64
 	Wallet                                     AudioStudioWalletConfig
 	Operation, PublicID, Model, Name, Language string
 	EligibleIDs                                []int64
 	SettlementCost                             float64
+}
+
+func (v VoiceSlot) EffectiveBillingUserID() int64 {
+	if v.BillingUserID > 0 {
+		return v.BillingUserID
+	}
+	return v.UserID
 }
 
 func (s *CreativeCapabilityService) MaxCustomVoices(ctx context.Context, userID int64, w AudioStudioWalletConfig) (int, error) {
@@ -36,11 +44,43 @@ func (s *CreativeCapabilityService) MaxCustomVoices(ctx context.Context, userID 
 	return 0, errors.New("current membership tier unavailable")
 }
 
+type MemberTeamVoiceStatus struct {
+	InActiveTeam      bool
+	TeamID            int64
+	TeamRole          string
+	TeamMaxVoices     int
+	TeamUsedVoices    int
+	TeamReservedCount int
+	ApprovedRemaining int
+}
+
+func (s *MemberTeamVoiceStatus) CanEnrollForTeam() bool {
+	if s == nil || !s.InActiveTeam {
+		return false
+	}
+	if s.ApprovedRemaining > 0 {
+		return true
+	}
+	return (s.TeamRole == "owner" || s.TeamRole == "admin") && (s.TeamUsedVoices+s.TeamReservedCount < s.TeamMaxVoices)
+}
+
 type VoiceEnrollmentStore interface {
 	VoiceCounts(context.Context, int64, []int64) (int, map[int64]int, error)
 	ReserveVoice(context.Context, VoiceSlot) (int64, error)
 	TransitionVoice(context.Context, int64, string, string, string, string) error
 	DisableVoice(context.Context, int64, string, bool) error
+}
+
+// TeamVoiceEnrollmentLookup is an optional extension on VoiceEnrollmentStore for
+// checking a member's active team voice quota & approved grant status.
+type TeamVoiceEnrollmentLookup interface {
+	TeamVoiceGrantStatus(ctx context.Context, userID int64) (*MemberTeamVoiceStatus, error)
+}
+
+// VoiceTransitionStatusStore is an optional extension on VoiceEnrollmentStore returning
+// the actual persisted status (e.g. "disabled_locally" if the team was archived mid-flight).
+type VoiceTransitionStatusStore interface {
+	TransitionVoiceReturningStatus(ctx context.Context, user int64, op, from, to, upstream string) (string, error)
 }
 
 func (s *APIKeyService) AudioWalletIdentity(ctx context.Context, u *User, g *Group) (*APIKey, error) {

@@ -1080,7 +1080,7 @@ INSERT INTO batch_image_jobs (
     batch_discount_multiplier, hold_multiplier, billable_unit_price, hold_unit_price,
     pricing_snapshot_version,
     currency, hold_id,
-    idempotency_key, request_hash, manifest_hash, retry_count, session_id, output_expires_at, studio_group_id, entry_group_id, execution_group_id
+    idempotency_key, request_hash, manifest_hash, retry_count, session_id, output_expires_at, studio_group_id, entry_group_id, execution_group_id, billing_user_id, team_id
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
     $11, $12, $13, $14, $15,
@@ -1090,7 +1090,7 @@ INSERT INTO batch_image_jobs (
     $26, $27, $28, $29,
     $30,
     $31, $32,
-    $33, $34, $35, $36, $37, $38, $39, $40, $41
+    $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43
 )
 RETURNING `+batchImageJobColumns,
 		params.BatchID, params.UserID, params.APIKeyID, params.AccountID, params.Provider, params.Model, params.ImageSize, params.TaskName, params.ParentBatchID, params.Status,
@@ -1101,7 +1101,7 @@ RETURNING `+batchImageJobColumns,
 		params.BatchDiscountMultiplier, params.HoldMultiplier, params.BillableUnitPrice, params.HoldUnitPrice,
 		params.PricingSnapshotVersion,
 		params.Currency, params.HoldID,
-		params.IdempotencyKey, params.RequestHash, params.ManifestHash, params.RetryCount, params.SessionID, params.OutputExpiresAt, params.StudioGroupID, params.EntryGroupID, params.ExecutionGroupID,
+		params.IdempotencyKey, params.RequestHash, params.ManifestHash, params.RetryCount, params.SessionID, params.OutputExpiresAt, params.StudioGroupID, params.EntryGroupID, params.ExecutionGroupID, params.BillingUserID, params.TeamID,
 	))
 }
 
@@ -1162,13 +1162,13 @@ currency, hold_id,
 idempotency_key, request_hash, manifest_hash,
 retry_count, version, session_id, output_expires_at, input_deleted_at, output_deleted_at, downloaded_at, user_deleted_at,
 last_error_code, last_error_message,
-created_at, updated_at, submitted_at, started_at, finished_at, settled_at, studio_group_id, entry_group_id, execution_group_id`
+created_at, updated_at, submitted_at, started_at, finished_at, settled_at, studio_group_id, entry_group_id, execution_group_id, billing_user_id, team_id`
 
 const batchImageJobSelectSQL = `SELECT ` + batchImageJobColumns + ` FROM batch_image_jobs`
 
 func scanBatchImageJob(row rowScanner) (*service.BatchImageJob, error) {
 	var job service.BatchImageJob
-	var apiKeyID, accountID, studioGroupID, entryGroupID, executionGroupID sql.NullInt64
+	var apiKeyID, accountID, studioGroupID, entryGroupID, executionGroupID, billingUserID, teamID sql.NullInt64
 	var providerJobName, providerInputRef, providerOutputRef, gcsInputURI, gcsOutputURI sql.NullString
 	var parentBatchID sql.NullString
 	var holdAmount, actualCost sql.NullFloat64
@@ -1190,13 +1190,15 @@ func scanBatchImageJob(row rowScanner) (*service.BatchImageJob, error) {
 		&idempotencyKey, &requestHash, &manifestHash,
 		&job.RetryCount, &job.Version, &sessionID, &outputExpiresAt, &inputDeletedAt, &outputDeletedAt, &downloadedAt, &userDeletedAt,
 		&lastErrorCode, &lastErrorMessage,
-		&job.CreatedAt, &job.UpdatedAt, &submittedAt, &startedAt, &finishedAt, &settledAt, &studioGroupID, &entryGroupID, &executionGroupID,
+		&job.CreatedAt, &job.UpdatedAt, &submittedAt, &startedAt, &finishedAt, &settledAt, &studioGroupID, &entryGroupID, &executionGroupID, &billingUserID, &teamID,
 	)
 	if err != nil {
 		return nil, err
 	}
 
 	job.APIKeyID = batchImageNullInt64Ptr(apiKeyID)
+	job.BillingUserID = batchImageNullInt64Ptr(billingUserID)
+	job.TeamID = batchImageNullInt64Ptr(teamID)
 	job.StudioGroupID = batchImageNullInt64Ptr(studioGroupID)
 	job.EntryGroupID = batchImageNullInt64Ptr(entryGroupID)
 	job.ExecutionGroupID = batchImageNullInt64Ptr(executionGroupID)

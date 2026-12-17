@@ -128,15 +128,29 @@ func (o audioOperation) wallet(c *gin.Context, h *CLIOAuthHandler, gw *OpenAIGat
 	pool := gw.gatewayService.AudioModelPool(ctx, g, as, model, kind)
 	return g, pool, snap.Revision, nil
 }
-func (o audioOperation) fund(ctx context.Context, amount float64) error {
+func (o audioOperation) fund(c *gin.Context, amount float64, model string) (service.CLITeamBillingDecision, error) {
+	ctx := c.Request.Context()
+	personal := service.CLITeamBillingDecision{ActorUserID: o.user.ID, BillingUserID: o.user.ID}
 	if amount < 0 || math.IsNaN(amount) || math.IsInf(amount, 0) {
-		return service.ErrAudioWalletUnavailable
+		return personal, service.ErrAudioWalletUnavailable
 	}
-	ok, err := o.store.CanFundCLI(ctx, o.user.ID, math.Max(amount, 1e-8), false)
+	need := math.Max(amount, 1e-8)
+	if teamStore, ok := o.store.(service.CLITeamBillingStore); ok {
+		decision, err := service.ResolveCLIBillingDecisionWithModel(ctx, teamStore, o.user.ID, need, false, model)
+		if err != nil {
+			return personal, err
+		}
+		c.Request = c.Request.WithContext(service.WithCLIBillingDecision(ctx, decision))
+		SetCLIActivityMeta(c, func(m *CLIActivityMeta) {
+			m.TeamID = decision.TeamID
+		})
+		return decision, nil
+	}
+	ok, err := o.store.CanFundCLI(ctx, o.user.ID, need, false)
 	if err == nil && !ok {
-		return service.ErrInsufficientBalance
+		return personal, service.ErrInsufficientBalance
 	}
-	return err
+	return personal, err
 }
 
 func (h *CLIOAuthHandler) CLIEnroll(gw *OpenAIGatewayHandler, quote bool) gin.HandlerFunc {
@@ -177,11 +191,42 @@ func (h *CLIOAuthHandler) CLIEnroll(gw *OpenAIGatewayHandler, quote bool) gin.Ha
 			o.reject(c, err)
 			return
 		}
-		showQuote := func(used int) {
-			response.Success(c, gin.H{"target_model": v.Model, "enrollment_price": w.VoiceEnrollmentPrice, "currency": w.VoiceEnrollmentCurrency, "used_voices": used, "max_voices": limit, "funding_source": "permanent_balance_only", "bonus_balance_allowed": false, "dry_run": true})
+		var teamVoiceStatus *service.MemberTeamVoiceStatus
+		if lookup, ok := o.voices.(service.TeamVoiceEnrollmentLookup); ok {
+			teamVoiceStatus, err = lookup.TeamVoiceGrantStatus(ctx, o.user.ID)
+			if err != nil {
+				o.reject(c, err)
+				return
+			}
 		}
-		if limit == 0 {
+		useTeamQuota := teamVoiceStatus != nil && teamVoiceStatus.CanEnrollForTeam()
+		showQuote := func(used, maxCap int, scope string) {
+			resp := gin.H{
+				"target_model":          v.Model,
+				"enrollment_price":      w.VoiceEnrollmentPrice,
+				"currency":              w.VoiceEnrollmentCurrency,
+				"used_voices":           used,
+				"max_voices":            maxCap,
+				"owner_scope":           scope,
+				"funding_source":        "permanent_balance_only",
+				"bonus_balance_allowed": false,
+				"dry_run":               true,
+			}
+			if teamVoiceStatus != nil && teamVoiceStatus.InActiveTeam {
+				resp["team_approved_grants"] = teamVoiceStatus.ApprovedRemaining
+			}
+			response.Success(c, resp)
+		}
+		if !useTeamQuota && limit == 0 {
 			if !o.quote {
+				if teamVoiceStatus != nil && teamVoiceStatus.InActiveTeam {
+					if teamVoiceStatus.TeamRole == "owner" || teamVoiceStatus.TeamRole == "admin" {
+						o.reject(c, service.ErrTeamVoiceQuotaExhausted)
+					} else {
+						o.reject(c, service.ErrTeamVoiceApprovalRequired)
+					}
+					return
+				}
 				o.reject(c, service.ErrVoiceQuota)
 				return
 			}
@@ -190,7 +235,7 @@ func (h *CLIOAuthHandler) CLIEnroll(gw *OpenAIGatewayHandler, quote bool) gin.Ha
 				o.reject(c, err)
 				return
 			}
-			showQuote(used)
+			showQuote(used, limit, "personal")
 			return
 		}
 		g, pool, _, err := o.wallet(c, h, gw, w, v.Model, service.MediaStudioVoiceClone)
@@ -199,13 +244,34 @@ func (h *CLIOAuthHandler) CLIEnroll(gw *OpenAIGatewayHandler, quote bool) gin.Ha
 			return
 		}
 		amt, currency, err := gw.gatewayService.EnrollmentSettlement(w)
+		var decision service.CLITeamBillingDecision
 		if err == nil {
-			err = o.fund(ctx, amt)
+			if useTeamQuota {
+				decision, err = o.fund(c, amt, v.Model)
+				if err == nil && !decision.IsTeam() {
+					// Team wallet fell back to personal wallet; downgrade to personal voice quota so
+					// team shared voice slots are never mixed with personal billing.
+					useTeamQuota = false
+				}
+			} else {
+				// Personal voice quota: strictly fund from member's own wallet (never debit team wallet for a private voice).
+				if amt > 0 {
+					okFund, fundErr := o.store.CanFundCLI(ctx, o.user.ID, amt, false)
+					if fundErr != nil {
+						err = service.ErrAudioWalletUnavailable
+					} else if !okFund {
+						err = service.ErrInsufficientBalance
+					}
+				}
+				decision = service.CLITeamBillingDecision{ActorUserID: o.user.ID, BillingUserID: o.user.ID}
+				c.Request = c.Request.WithContext(service.WithCLIBillingDecision(c.Request.Context(), decision))
+			}
 		}
 		if err != nil {
 			o.reject(c, err)
 			return
 		}
+		ctx = c.Request.Context()
 		var ids []int64
 		for _, a := range pool {
 			ids = append(ids, a.ID)
@@ -215,7 +281,15 @@ func (h *CLIOAuthHandler) CLIEnroll(gw *OpenAIGatewayHandler, quote bool) gin.Ha
 			o.reject(c, err)
 			return
 		}
-		if used >= limit {
+		if !useTeamQuota && used >= limit {
+			if teamVoiceStatus != nil && teamVoiceStatus.InActiveTeam {
+				if teamVoiceStatus.TeamRole == "owner" || teamVoiceStatus.TeamRole == "admin" {
+					o.reject(c, service.ErrTeamVoiceQuotaExhausted)
+				} else {
+					o.reject(c, service.ErrTeamVoiceApprovalRequired)
+				}
+				return
+			}
 			o.reject(c, service.ErrVoiceQuota)
 			return
 		}
@@ -224,7 +298,11 @@ func (h *CLIOAuthHandler) CLIEnroll(gw *OpenAIGatewayHandler, quote bool) gin.Ha
 			return
 		}
 		if o.quote {
-			showQuote(used)
+			if useTeamQuota {
+				showQuote(teamVoiceStatus.TeamUsedVoices, teamVoiceStatus.TeamMaxVoices, "team")
+			} else {
+				showQuote(used, limit, "personal")
+			}
 			return
 		}
 		key, err := gw.apiKeyService.AudioWalletIdentity(ctx, o.user, g)
@@ -233,7 +311,35 @@ func (h *CLIOAuthHandler) CLIEnroll(gw *OpenAIGatewayHandler, quote bool) gin.Ha
 			return
 		}
 		op := o.key.OperationID()
-		aid, err := o.voices.ReserveVoice(ctx, service.VoiceSlot{UserID: o.user.ID, LedgerID: key.ID, Wallet: w, MaxCustomVoices: limit, Operation: op, PublicID: public, Model: v.Model, Name: v.Name, Language: v.Language, EligibleIDs: ids, SettlementCost: amt})
+		var teamIDForSlot *int64
+		billingUIDForSlot := o.user.ID
+		if useTeamQuota && decision.IsTeam() {
+			teamIDForSlot = decision.TeamID
+			billingUIDForSlot = decision.EffectiveBillingUserID()
+			if amt > 0 {
+				// ReserveVoice pre-reserves "voice:"+op in cli_team_budget_holds; pass it into
+				// the billing decision so BillVoiceEnrollment captures (instead of double-debiting) the hold.
+				decision.HoldRef = "voice:" + op
+				decision.HoldAmount = amt
+				ctx = service.WithCLIBillingDecision(ctx, decision)
+				c.Request = c.Request.WithContext(ctx)
+			}
+			var concSvc *service.ConcurrencyService
+			if gw != nil && gw.concurrencyHelper != nil {
+				concSvc = gw.concurrencyHelper.concurrencyService
+			}
+			var billCache *service.BillingCacheService
+			if gw != nil {
+				billCache = gw.billingCacheService
+			}
+			releaseTeamGuard, guardErr := service.AcquireCLITeamRequestGuard(ctx, decision, concSvc, billCache)
+			if guardErr != nil {
+				o.reject(c, guardErr)
+				return
+			}
+			defer releaseTeamGuard()
+		}
+		aid, err := o.voices.ReserveVoice(ctx, service.VoiceSlot{UserID: o.user.ID, BillingUserID: billingUIDForSlot, TeamID: teamIDForSlot, LedgerID: key.ID, Wallet: w, MaxCustomVoices: limit, Operation: op, PublicID: public, Model: v.Model, Name: v.Name, Language: v.Language, EligibleIDs: ids, SettlementCost: amt})
 		if err != nil {
 			o.reject(c, err)
 			return
@@ -248,24 +354,70 @@ func (h *CLIOAuthHandler) CLIEnroll(gw *OpenAIGatewayHandler, quote bool) gin.Ha
 		finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 		defer cancel()
 		if err != nil && status >= 400 && status < 500 && status != 408 {
-			if e := o.voices.TransitionVoice(finish, o.user.ID, op, "pending", "failed", ""); e == nil {
+			// If CosyVoice created an upstream voice before deployment failed and immediate upstream
+			// deletion did not confirm erasure, keep the upstream voice ID in disabled_locally so
+			// VoiceUpstreamReaper reclaims the 1000-slot cap while still refunding user grant/hold.
+			if errors.Is(err, service.ErrVoiceDeployFailedUpstreamLeaked) && result != nil && result.UpstreamVoiceID != "" {
+				if e := o.voices.TransitionVoice(finish, o.user.ID, op, "pending", "disabled_locally", result.UpstreamVoiceID); e == nil {
+					o.reject(c, infra.New(422, "VOICE_ENROLL_REJECTED", "Provider rejected enrollment"))
+					return
+				}
+			} else if e := o.voices.TransitionVoice(finish, o.user.ID, op, "pending", "failed", ""); e == nil {
 				o.reject(c, infra.New(422, "VOICE_ENROLL_REJECTED", "Provider rejected enrollment"))
 				return
 			}
 		}
 		upstream := ""
-		if err == nil && result != nil {
+		if result != nil && result.UpstreamVoiceID != "" {
 			upstream = result.UpstreamVoiceID
 		}
-		if e := o.voices.TransitionVoice(finish, o.user.ID, op, "pending", "pending_reconcile", upstream); e != nil || upstream == "" {
+		if e := o.voices.TransitionVoice(finish, o.user.ID, op, "pending", "pending_reconcile", upstream); e != nil || err != nil || upstream == "" {
 			o.pendingVoice(c, public)
 			return
 		}
-		if gw.gatewayService.BillVoiceEnrollment(finish, key, a, op, amt, currency) != nil || o.voices.TransitionVoice(finish, o.user.ID, op, "pending_reconcile", "ready", upstream) != nil {
+		if gw.gatewayService.BillVoiceEnrollment(finish, key, a, op, amt, currency) != nil {
 			o.pendingVoice(c, public)
 			return
 		}
-		o.finish(c, "completed", 201, response.Response{Message: "success", Data: gin.H{"voice_id": public, "public_id": public, "name": v.Name, "target_model": v.Model, "status": "ready", "operation_id": op, "enrollment_cost": w.VoiceEnrollmentPrice, "enrollment_currency": w.VoiceEnrollmentCurrency}}, public, true)
+		persistedStatus := "ready"
+		var trErr error
+		if statusStore, ok := o.voices.(service.VoiceTransitionStatusStore); ok {
+			persistedStatus, trErr = statusStore.TransitionVoiceReturningStatus(finish, o.user.ID, op, "pending_reconcile", "ready", upstream)
+		} else {
+			trErr = o.voices.TransitionVoice(finish, o.user.ID, op, "pending_reconcile", "ready", upstream)
+		}
+		if trErr != nil {
+			o.pendingVoice(c, public)
+			return
+		}
+		ownerScope := "personal"
+		data := gin.H{
+			"voice_id":            public,
+			"public_id":           public,
+			"name":                v.Name,
+			"target_model":        v.Model,
+			"status":              persistedStatus,
+			"operation_id":        op,
+			"enrollment_cost":     w.VoiceEnrollmentPrice,
+			"enrollment_currency": w.VoiceEnrollmentCurrency,
+			"owner_scope":         ownerScope,
+		}
+		if teamIDForSlot != nil && *teamIDForSlot > 0 {
+			data["owner_scope"] = "team"
+			data["team_id"] = *teamIDForSlot
+		}
+		respCode := 201
+		respMsg := "success"
+		if persistedStatus == "disabled_locally" {
+			// Team was archived/suspended while enrollment was in-flight: billing settled,
+			// local access disabled immediately, upstream slot queued for VoiceUpstreamReaper.
+			respCode = 200
+			respMsg = "voice enrollment settled, but team is no longer active; voice disabled and queued for upstream cleanup"
+			data["team_archived"] = true
+			data["upstream_cleanup_pending"] = true
+			data["billed"] = true
+		}
+		o.finish(c, "completed", respCode, response.Response{Message: respMsg, Data: data}, public, true)
 	}
 }
 
@@ -284,6 +436,10 @@ func (h *CLIOAuthHandler) CLIDeleteVoice(gw *OpenAIGatewayHandler) gin.HandlerFu
 			return
 		}
 		if response.ErrorFrom(c, e) {
+			return
+		}
+		if v.TeamID != nil && *v.TeamID > 0 {
+			response.ErrorFrom(c, service.ErrTeamVoiceDeleteForbidden)
 			return
 		}
 		if v.Status != "ready" {

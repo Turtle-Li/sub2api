@@ -253,12 +253,14 @@ func ProvideHandlers(
 	membership *MembershipHandler,
 	rewards *RewardsHandler,
 	teamWorkspace *TeamWorkspaceHandler,
+	mediaActivity *MediaActivityHandler,
 	_ *service.IdempotencyCoordinator,
 	_ *service.IdempotencyCleanupService,
 	_ *service.OpenAIQuotaAutoResetService,
 ) *Handlers {
 	return &Handlers{
 		TeamWorkspace:    teamWorkspace,
+		MediaActivity:    mediaActivity,
 		Membership:       membership,
 		Rewards:          rewards,
 		Auth:             authHandler,
@@ -305,6 +307,7 @@ var ProviderSet = wire.NewSet(
 	NewUserHandler,
 	NewMCPOAuthHandler,
 	NewCLIOAuthHandler,
+	NewMediaActivityHandler,
 	NewAPIKeyHandler,
 	NewUsageHandler,
 	NewRedeemHandler,

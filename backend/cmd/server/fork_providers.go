@@ -34,6 +34,8 @@ func provideForkWorkers(
 	feishuPaymentIncidents *service.FeishuPaymentIncidentService,
 	paidFallbackOps *service.PaidFallbackOpsService,
 	channelMonitorV3GroupProber *service.ChannelMonitorV3GroupProber,
+	mediaActivityRecorder *service.MediaActivityRecorder,
+	voiceUpstreamReaper *service.VoiceUpstreamReaper,
 ) *forkext.WorkerRegistry {
 	r := forkext.NewWorkerRegistry()
 	forkext.RegisterStopper(r, "SubscriptionCacheInvalidationWorker", forkext.StageParallel, subscriptionCacheInvalidation)
@@ -48,6 +50,10 @@ func provideForkWorkers(
 	forkext.RegisterStopper(r, "FeishuPaymentIncidentService", forkext.StageParallel, feishuPaymentIncidents)
 	forkext.RegisterStopper(r, "PaidFallbackOpsService", forkext.StageParallel, paidFallbackOps)
 	forkext.RegisterStopper(r, "ChannelMonitorV3GroupProber", forkext.StageParallel, channelMonitorV3GroupProber)
+	forkext.RegisterStopper(r, "VoiceUpstreamReaper", forkext.StageParallel, voiceUpstreamReaper)
+	if mediaActivityRecorder != nil {
+		r.Register("MediaActivityRecorder", forkext.StagePreInfra, mediaActivityRecorder.Stop)
+	}
 	if rewards != nil {
 		// Phase 1: stop reward background polling/expiry loops alongside other producers.
 		r.Register("RewardsServiceLoops", forkext.StageParallel, func(context.Context) error {

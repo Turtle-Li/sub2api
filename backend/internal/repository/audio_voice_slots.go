@@ -16,7 +16,7 @@ func (r *cliOAuthRepository) AudioVoiceSlots(ctx context.Context, poolIDs, legac
 		counts[id] = 0
 	}
 	rows, err := r.db.QueryContext(ctx, `WITH voices AS (
-		SELECT account_id, count(*) FILTER (WHERE `+occupiedVoice+`) AS used,
+		SELECT account_id, count(*) FILTER (WHERE `+occupiedUpstreamSlot+`) AS used,
 		       bool_or(provider='dashscope') AS has_dashscope
 		FROM user_custom_voices GROUP BY account_id)
 		SELECT a.id,a.name,a.platform,a.status,a.schedulable,a.type,

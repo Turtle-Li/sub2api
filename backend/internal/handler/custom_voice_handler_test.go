@@ -464,3 +464,294 @@ func TestCustomVoiceEndToEndMultiUserIsolationAndAccountBinding(t *testing.T) {
 	require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
 	require.Contains(t, rec.Body.String(), "voice_quota_exceeded")
 }
+
+func TestCustomVoiceHandler_TeamVoiceWriteProtectionAndPersonalQuotaExclusion(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	var upstreamPatchCalls int
+	var upstreamCreateCalls int
+	upstream := customVoiceHTTPStub{
+		handler: func(req *http.Request) (*http.Response, error) {
+			switch {
+			case req.Method == http.MethodPatch:
+				upstreamPatchCalls++
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
+				}, nil
+			case strings.Contains(req.URL.Path, "/customization"):
+				raw, _ := io.ReadAll(req.Body)
+				var body map[string]any
+				_ = json.Unmarshal(raw, &body)
+				in, _ := body["input"].(map[string]any)
+				if in["action"] == "query_voice" {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"request_id":"ds-q-1","output":{"voice_id":"qwen-audio-3.1-tts-plus-u101-personal","status":"OK"}}`)),
+					}, nil
+				}
+				upstreamCreateCalls++
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"request_id":"ds-personal-1","output":{"voice":"qwen-audio-3.1-tts-plus-u101-personal"}}`)),
+				}, nil
+			default:
+				return &http.Response{
+					StatusCode: http.StatusNotFound,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"error":"not found"}`)),
+				}, nil
+			}
+		},
+	}
+
+	groupID := int64(50)
+	acc := &service.Account{
+		ID:          265,
+		Name:        "DashScope-265",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Concurrency: 10,
+		GroupIDs:    []int64{groupID},
+		Credentials: map[string]any{
+			"api_key":       "sk-qwen-265",
+			"base_url":      "https://maas.qianwenaiapi.com/compatible-mode/v1",
+			"model_mapping": map[string]any{"qwen-audio-3.1-tts-plus": "qwen-audio-3.1-tts-plus"},
+		},
+	}
+	ttsGroup := &service.Group{ID: groupID, Name: "TTS", Platform: service.PlatformComposite, SubscriptionType: service.SubscriptionTypeStandard}
+	memberKey := &service.APIKey{
+		ID:      301,
+		UserID:  101,
+		GroupID: &groupID,
+		Group:   ttsGroup,
+		User:    &service.User{ID: 101, Balance: 100, Status: service.StatusActive},
+	}
+
+	// Custom repo stub that returns a team-owned shared voice in GetForUser / ListForUser for member 101.
+	teamID := int64(7)
+	repo := newCustomVoiceHandlerRepoStub()
+	repo.records = append(repo.records, &service.UserCustomVoice{
+		ID:              1,
+		PublicID:        "cv_team_shared_1",
+		UserID:          900, // team principal
+		TeamID:          &teamID,
+		AccountID:       265,
+		Provider:        service.CustomVoiceProviderGrok,
+		Platform:        service.PlatformGrok,
+		TargetModel:     "grok-voice",
+		PreferredName:   "Team Voice",
+		UpstreamVoiceID: "up_team_1",
+		Status:          "ready",
+	})
+	sharedRepo := &teamSharingCustomVoiceRepoStub{customVoiceHandlerRepoStub: repo, memberUID: 101}
+	cvSvc := service.NewCustomVoiceService(sharedRepo)
+
+	cfg := &config.Config{RunMode: config.RunModeStandard}
+	accRepo := &customVoiceAccountRepoStub{accounts: map[int64]*service.Account{265: acc}}
+	gwSvc := service.NewOpenAIGatewayService(accRepo, nil, nil, nil, nil, nil, nil, cfg, nil, nil, nil, nil, nil, upstream, nil, nil, nil, nil, nil, nil, nil, nil)
+	billingCache := service.NewBillingCacheService(nil, &customVoiceUserRepoStub{}, nil, nil, nil, nil, cfg, nil)
+	h := NewOpenAIGatewayHandler(gwSvc, service.NewConcurrencyService(&customVoiceConcurrencyCacheStub{}), billingCache, &service.APIKeyService{}, nil, nil, nil, nil, cfg)
+	h.SetCustomVoiceService(cvSvc)
+	// Member 101 has personal voice quota = 1.
+	h.SetVoiceQuotaResolver(func(context.Context, int64) (int, error) { return 1, nil })
+
+	// 1. Member trying to PATCH a shared team voice via API MUST be rejected 403 BEFORE any upstream PATCH!
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPatch, "/v1/custom-voices/cv_team_shared_1", strings.NewReader(`{"name":"Hijacked"}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Params = gin.Params{{Key: "voice_id", Value: "cv_team_shared_1"}}
+	c.Set(string(middleware2.ContextKeyAPIKey), memberKey)
+	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 101, Concurrency: 5})
+	h.CustomVoicesUpdate(c)
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	require.Equal(t, 0, upstreamPatchCalls, "upstream Grok PATCH must never be invoked for a team voice")
+
+	// 2. Shared team voice in ListForUser MUST NOT count against member 101's personal quota of 1.
+	rec = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/custom-voices", strings.NewReader(`{"model":"qwen-audio-3.1-tts-plus","name":"My Personal","audio":"data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAACJWAAACABAAZGF0YQAAAAA="}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set(string(middleware2.ContextKeyAPIKey), memberKey)
+	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 101, Concurrency: 5})
+	h.CustomVoicesCreate(c)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	require.Equal(t, 1, upstreamCreateCalls)
+}
+
+type teamSharingCustomVoiceRepoStub struct {
+	*customVoiceHandlerRepoStub
+	memberUID int64
+}
+
+func (s *teamSharingCustomVoiceRepoStub) GetForUser(ctx context.Context, userID int64, voiceID string) (*service.UserCustomVoice, error) {
+	if v, err := s.customVoiceHandlerRepoStub.GetForUser(ctx, userID, voiceID); err == nil {
+		return v, nil
+	}
+	if userID == s.memberUID {
+		for _, rec := range s.records {
+			if rec.TeamID != nil && (rec.PublicID == voiceID || rec.UpstreamVoiceID == voiceID) {
+				cp := *rec
+				return &cp, nil
+			}
+		}
+	}
+	return nil, service.ErrCustomVoiceNotFound
+}
+
+func (s *teamSharingCustomVoiceRepoStub) ListForUser(ctx context.Context, userID int64, filter service.CustomVoiceListFilter) ([]*service.UserCustomVoice, error) {
+	own, err := s.customVoiceHandlerRepoStub.ListForUser(ctx, userID, filter)
+	if err != nil {
+		return nil, err
+	}
+	if userID == s.memberUID {
+		for _, rec := range s.records {
+			if rec.TeamID != nil {
+				cp := *rec
+				own = append(own, &cp)
+			}
+		}
+	}
+	return own, nil
+}
+
+func TestCustomVoiceHandler_CosyVoiceDeployFailedPersistsDisabledLocallyForReaper(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	upstream := customVoiceHTTPStub{
+		handler: func(req *http.Request) (*http.Response, error) {
+			raw, _ := io.ReadAll(req.Body)
+			var body map[string]any
+			_ = json.Unmarshal(raw, &body)
+			in, _ := body["input"].(map[string]any)
+			switch in["action"] {
+			case "create_voice", "create":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"request_id":"ds-c-1","output":{"voice_id":"cosyvoice-v3.5-plus-leaked-1"}}`)),
+				}, nil
+			case "query_voice":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"request_id":"ds-q-1","output":{"voice_id":"cosyvoice-v3.5-plus-leaked-1","status":"FAILED"}}`)),
+				}, nil
+			case "delete_voice", "delete":
+				// Immediate cleanup fails with 503 -> must persist disabled_locally for VoiceUpstreamReaper!
+				return &http.Response{
+					StatusCode: http.StatusServiceUnavailable,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"code":"ServiceUnavailable","message":"try later"}`)),
+				}, nil
+			default:
+				return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+			}
+		},
+	}
+
+	groupID := int64(50)
+	acc := &service.Account{
+		ID:          265,
+		Name:        "DashScope-265",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Concurrency: 10,
+		GroupIDs:    []int64{groupID},
+		Credentials: map[string]any{
+			"api_key":       "sk-qwen-265",
+			"base_url":      "https://maas.qianwenaiapi.com/compatible-mode/v1",
+			"model_mapping": map[string]any{"qwen-audio-3.1-tts-plus": "qwen-audio-3.1-tts-plus"},
+		},
+	}
+	ttsGroup := &service.Group{ID: groupID, Name: "TTS", Platform: service.PlatformComposite, SubscriptionType: service.SubscriptionTypeStandard}
+	userKey := &service.APIKey{
+		ID:      301,
+		UserID:  101,
+		GroupID: &groupID,
+		Group:   ttsGroup,
+		User:    &service.User{ID: 101, Balance: 100, Status: service.StatusActive},
+	}
+
+	repo := newCustomVoiceHandlerRepoStub()
+	cvSvc := service.NewCustomVoiceService(repo)
+	cfg := &config.Config{RunMode: config.RunModeStandard}
+	accRepo := &customVoiceAccountRepoStub{accounts: map[int64]*service.Account{265: acc}}
+	gwSvc := service.NewOpenAIGatewayService(accRepo, nil, nil, nil, nil, nil, nil, cfg, nil, nil, nil, nil, nil, upstream, nil, nil, nil, nil, nil, nil, nil, nil)
+	billingCache := service.NewBillingCacheService(nil, &customVoiceUserRepoStub{}, nil, nil, nil, nil, cfg, nil)
+	h := NewOpenAIGatewayHandler(gwSvc, service.NewConcurrencyService(&customVoiceConcurrencyCacheStub{}), billingCache, &service.APIKeyService{}, nil, nil, nil, nil, cfg)
+	h.SetCustomVoiceService(cvSvc)
+	h.SetVoiceQuotaResolver(func(context.Context, int64) (int, error) { return 5, nil })
+
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/custom-voices", strings.NewReader(`{"model":"qwen-audio-3.1-tts-plus","name":"DeployFail","audio":"data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAACJWAAACABAAZGF0YQAAAAA="}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set(string(middleware2.ContextKeyAPIKey), userKey)
+	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 101, Concurrency: 5})
+	h.CustomVoicesCreate(c)
+
+	require.Equal(t, http.StatusUnprocessableEntity, rec.Code)
+	require.Len(t, repo.records, 1, "leaked upstream voice ID must be persisted for VoiceUpstreamReaper")
+	require.Equal(t, "disabled_locally", repo.records[0].Status)
+	require.Equal(t, "cosyvoice-v3.5-plus-leaked-1", repo.records[0].UpstreamVoiceID)
+}
+
+type stubTeamVoiceQuotaAdminRepo struct {
+	service.TeamWorkspaceStore
+	voice         *service.TeamVoiceAsset
+	finalizeCalls int
+}
+
+func (s *stubTeamVoiceQuotaAdminRepo) GetTeamVoiceWorkspace(context.Context, int64, int64) (*service.TeamVoiceWorkspaceView, error) {
+	return nil, nil
+}
+func (s *stubTeamVoiceQuotaAdminRepo) CreateTeamVoiceQuotaRequest(context.Context, int64, int64, service.TeamVoiceQuotaRequestCreate) (*service.TeamVoiceQuotaRequest, error) {
+	return nil, nil
+}
+func (s *stubTeamVoiceQuotaAdminRepo) ReviewTeamVoiceQuotaRequest(context.Context, int64, int64, int64, service.TeamVoiceQuotaRequestReview) (*service.TeamVoiceQuotaRequest, error) {
+	return nil, nil
+}
+func (s *stubTeamVoiceQuotaAdminRepo) RevokeTeamVoiceQuotaRequest(context.Context, int64, int64, int64, string) (*service.TeamVoiceQuotaRequest, error) {
+	return nil, nil
+}
+func (s *stubTeamVoiceQuotaAdminRepo) GetTeamVoiceForAdminAction(context.Context, int64, int64, string) (*service.TeamVoiceAsset, error) {
+	return s.voice, nil
+}
+func (s *stubTeamVoiceQuotaAdminRepo) FinalizeTeamVoiceDeletion(context.Context, int64, int64, string, string, bool) error {
+	s.finalizeCalls++
+	return nil
+}
+
+func TestTeamVoiceQuotaHandler_RetryUpstreamDeleteRejectsPendingReconcile(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	stub := &stubTeamVoiceQuotaAdminRepo{
+		voice: &service.TeamVoiceAsset{
+			PublicID:        "cv_reconciling_1",
+			TeamID:          7,
+			AccountID:       265,
+			UpstreamVoiceID: "up_voice_1",
+			Status:          "pending_reconcile",
+		},
+	}
+	h := &TeamWorkspaceHandler{repo: stub}
+
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/teams/7/voices/cv_reconciling_1/retry-upstream-delete", nil)
+	c.Params = gin.Params{{Key: "team_id", Value: "7"}, {Key: "voice_id", Value: "cv_reconciling_1"}}
+	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 10})
+	h.RetryTeamVoiceUpstreamDelete(nil)(c)
+
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	require.Equal(t, 0, stub.finalizeCalls, "pending_reconcile voice must never be finalized or deleted via retry-upstream-delete")
+}

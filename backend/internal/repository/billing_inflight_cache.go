@@ -8,6 +8,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/redis/go-redis/v9"
+	"github.com/shopspring/decimal"
 )
 
 // 余额在途预留：
@@ -100,6 +101,23 @@ var (
 		return 1
 	`)
 
+	// KEYS: [1]=zset [2]=hash  ARGV: [1]=now_ms
+	// 清理已过期租约并返回当前仍在途的钱包预留精确合计（字符串）。
+	readInflightBalanceScript = redis.NewScript(`
+		local now = tonumber(ARGV[1])
+		local expired = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', now)
+		if #expired > 0 then
+			redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+			redis.call('HDEL', KEYS[2], unpack(expired))
+		end
+		local vals = redis.call('HVALS', KEYS[2])
+		local sum = 0
+		for i = 1, #vals do
+			sum = sum + (tonumber(vals[i]) or 0)
+		end
+		return string.format('%.8f', sum)
+	`)
+
 	// KEYS: [1]=zset [2]=hash
 	// ARGV: [1]=now_ms [2]=expire_at_ms [3]=member [4]=amount [5]=key_ttl_ms
 	// 先清理已过期成员，再登记本次预留；返回登记前其他在途预留的合计（string），是否放行由调用方按权威用量判定。
@@ -151,6 +169,30 @@ func (c *billingCache) ReserveInflightBalance(ctx context.Context, userID int64,
 		sum, _ = strconv.ParseFloat(s, 64)
 	}
 	return allowed == 1, sum, nil
+}
+
+// ReadInflightBalance returns the live sum of active Redis wallet inflight reservations
+// for a user (used to unify team principal wallet availability across CLI and API keys).
+func (c *billingCache) ReadInflightBalance(ctx context.Context, userID int64) (decimal.Decimal, error) {
+	if c == nil || c.rdb == nil {
+		return decimal.Zero, fmt.Errorf("inflight balance cache unavailable")
+	}
+	if userID <= 0 {
+		return decimal.Zero, nil
+	}
+	zkey, hkey := billingInflightKeys(userID)
+	raw, err := readInflightBalanceScript.Run(ctx, c.rdb, []string{zkey, hkey}, time.Now().UnixMilli()).Text()
+	if err != nil {
+		return decimal.Zero, err
+	}
+	d, err := decimal.NewFromString(raw)
+	if err != nil {
+		return decimal.Zero, err
+	}
+	if d.IsNegative() {
+		return decimal.Zero, nil
+	}
+	return d.Round(service.UsageBillingMonetaryScale), nil
 }
 
 // ReleaseInflightBalance 实现 service.InflightBalanceReservationCache。

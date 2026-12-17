@@ -157,7 +157,11 @@
                       {{ submittingKey === `${item.source}:${item.record_id}:release_to_balance` ? '释放中...' : '退回余额' }}
                     </button>
                     <button
-                      v-if="item.native_id || item.source === 'canvas_bgm_jobs'"
+                      v-if="
+                        item.allow_confirm_captured ||
+                        (item.source !== 'cli_team_sync' &&
+                          (item.native_id || item.source === 'canvas_bgm_jobs'))
+                      "
                       type="button"
                       class="rounded-lg border border-gray-300 px-2.5 py-1 text-[11px] font-medium text-gray-700 transition-colors hover:bg-gray-100 disabled:opacity-50 dark:border-dark-600 dark:text-gray-200 dark:hover:bg-dark-700"
                       :disabled="submittingKey !== null"

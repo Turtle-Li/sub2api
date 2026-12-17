@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -18,7 +19,10 @@ import (
 var _ service.UserFrozenHoldRepository = (*userRepository)(nil)
 
 // stuckPendingVideoGrace protects in-flight video jobs from premature manual release.
-const stuckPendingVideoGrace = 30 * time.Minute
+const (
+	stuckPendingVideoGrace    = 30 * time.Minute
+	stuckCLITeamSyncHoldGrace = 10 * time.Minute
+)
 
 type frozenVideoTableSpec struct {
 	source         string
@@ -133,6 +137,16 @@ func (r *userRepository) GetUserFrozenHolds(ctx context.Context, userID int64) (
 		return nil, qErr
 	}
 
+	// 3b. Synchronous CLI team holds (TTS / voice enrollment) — keeps display aggregation
+	// 100% consistent with computeOrphanFrozenInTx and exposes stuck sync holds for reconciliation.
+	if syncItems, syncSum, qErr := queryCLITeamSyncFrozenHoldItems(ctx, r.sql, userID, now); qErr == nil {
+		items = append(items, syncItems...)
+		trackedNonRefund = trackedNonRefund.Add(syncSum)
+		trackedTotal = trackedTotal.Add(syncSum)
+	} else if !isUndefinedTableErr(qErr) {
+		return nil, qErr
+	}
+
 	// 4. Payment refund reservations (read-only protected)
 	refundReserved := decimal.Zero
 	if refItems, refSum, qErr := queryPaymentRefundFrozenHolds(ctx, r.sql, userID); qErr == nil {
@@ -185,7 +199,7 @@ func queryVideoFrozenHolds(ctx context.Context, exec interface {
 		       COALESCE(currency, ''),
 		       created_at
 		FROM %s
-		WHERE user_id = $1 AND state IN ('submitting', 'pending', 'review')
+		WHERE COALESCE(billing_user_id, user_id) = $1 AND state IN ('submitting', 'pending', 'review')
 		ORDER BY created_at DESC
 	`, reviewExpr, spec.table)
 
@@ -242,7 +256,7 @@ func queryBatchImageFrozenHolds(ctx context.Context, exec interface {
 		       COALESCE(currency, ''),
 		       created_at
 		FROM batch_image_jobs
-		WHERE user_id = $1
+		WHERE COALESCE(billing_user_id, user_id) = $1
 		  AND status NOT IN ('completed', 'failed', 'cancelled', 'output_deleted')
 		  AND COALESCE(hold_amount, 0) > 0
 		ORDER BY created_at DESC
@@ -287,7 +301,7 @@ func queryCanvasBGMFrozenHolds(ctx context.Context, exec interface {
 		       created_at,
 		       deadline_at
 		FROM canvas_bgm_jobs
-		WHERE user_id = $1
+		WHERE COALESCE(billing_user_id, user_id) = $1
 		  AND state IN ('submitting', 'processing', 'unknown')
 		  AND hold_amount > 0
 		ORDER BY created_at DESC
@@ -381,36 +395,48 @@ func (r *userRepository) ReleaseUserFrozenHold(ctx context.Context, userID int64
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var balanceStr, frozenStr, walletFrozenPaidStr string
-	err = tx.QueryRowContext(ctx, `
-		SELECT COALESCE(balance, 0)::text,
-		       COALESCE(frozen_balance, 0)::text,
-		       COALESCE(wallet_frozen_paid, 0)::text
-		FROM users
-		WHERE id = $1 AND deleted_at IS NULL
-		FOR UPDATE
-	`, userID).Scan(&balanceStr, &frozenStr, &walletFrozenPaidStr)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, service.ErrUserNotFound
+	type frozenTransition struct {
+		amount      decimal.Decimal
+		actorUserID int64
+		teamID      int64
+		isTeam      bool
+		holdRef     string
+		refType     string
+		refID       string
 	}
-	if err != nil {
-		return nil, err
-	}
-
-	frozenDec, err := decimal.NewFromString(frozenStr)
-	if err != nil {
-		return nil, err
-	}
-	walletFrozenPaidDec, err := decimal.NewFromString(walletFrozenPaidStr)
-	if err != nil {
-		return nil, err
-	}
-
-	var releaseAmount decimal.Decimal
+	var tr frozenTransition
 	var recordID string
+	var isTeamPrincipal bool
 
+	// Lock order MUST match automatic media settlement to prevent circular deadlocks:
+	//   - Specific video/BGM hold: media job row -> cli_team_budget_holds -> users -> team_budget_counters
+	//   - Orphan residual only: users -> read-only aggregate scans (no FOR UPDATE on jobs) -> users
 	switch input.Source {
 	case service.FrozenHoldSourceOrphanResidual:
+		var balanceStr, frozenStr, walletFrozenPaidStr string
+		err = tx.QueryRowContext(ctx, `
+			SELECT COALESCE(u.balance, 0)::text,
+			       COALESCE(u.frozen_balance, 0)::text,
+			       COALESCE(u.wallet_frozen_paid, 0)::text,
+			       EXISTS(SELECT 1 FROM team_principals tp WHERE tp.user_id = u.id)
+			FROM users u
+			WHERE u.id = $1 AND u.deleted_at IS NULL
+			FOR UPDATE OF u
+		`, userID).Scan(&balanceStr, &frozenStr, &walletFrozenPaidStr, &isTeamPrincipal)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrUserNotFound
+		}
+		if err != nil {
+			return nil, err
+		}
+		frozenDec, parseErr := decimal.NewFromString(frozenStr)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		walletFrozenPaidDec, parseErr := decimal.NewFromString(walletFrozenPaidStr)
+		if parseErr != nil {
+			return nil, parseErr
+		}
 		orphan, calcErr := computeOrphanFrozenInTx(ctx, tx, userID, frozenDec, walletFrozenPaidDec)
 		if calcErr != nil {
 			return nil, calcErr
@@ -418,37 +444,104 @@ func (r *userRepository) ReleaseUserFrozenHold(ctx context.Context, userID int64
 		if orphan.LessThanOrEqual(decimal.NewFromFloat(1e-8)) {
 			return nil, infraerrors.New(http.StatusConflict, "FROZEN_HOLD_NO_ORPHAN", "当前不存在可释放的历史残留差额（全部冻结金额均有对应任务或退款保护）")
 		}
-		releaseAmount = orphan
+		tr.amount = orphan
 		recordID = ""
 
 	case service.FrozenHoldSourceCanvasBGM:
-		amt, bgmErr := transitionCanvasBGMInTx(ctx, tx, userID, input)
+		res, bgmErr := transitionCanvasBGMInTx(ctx, tx, userID, input)
 		if bgmErr != nil {
 			return nil, bgmErr
 		}
-		releaseAmount = amt
-		recordID = input.RecordID
+		recordID = res.canonicalID
+		if recordID == "" {
+			recordID = input.RecordID
+		}
+		tr = frozenTransition{
+			amount:      res.amount,
+			actorUserID: res.actorUserID,
+			teamID:      res.teamID,
+			isTeam:      res.isTeam,
+			holdRef:     res.holdRef,
+			refType:     "cli_bgm",
+			refID:       recordID,
+		}
+
+	case service.FrozenHoldSourceCLITeamSync:
+		res, syncErr := releaseCLITeamSyncHoldInTx(ctx, tx, userID, input)
+		if syncErr != nil {
+			return nil, syncErr
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		return res, nil
 
 	default:
 		spec, ok := frozenVideoSpecBySource(input.Source)
 		if !ok {
 			return nil, service.ErrFrozenHoldInvalid
 		}
-		amt, vidErr := transitionVideoHoldInTx(ctx, tx, spec, userID, input)
+		res, vidErr := transitionVideoHoldInTx(ctx, tx, spec, userID, input)
 		if vidErr != nil {
 			return nil, vidErr
 		}
-		releaseAmount = amt
-		recordID = input.RecordID
+		recordID = res.canonicalID
+		if recordID == "" {
+			recordID = input.RecordID
+		}
+		tr = frozenTransition{
+			amount:      res.amount,
+			actorUserID: res.actorUserID,
+			teamID:      res.teamID,
+			isTeam:      res.isTeam,
+			holdRef:     res.holdRef,
+			refType:     "cli_video",
+			refID:       recordID,
+		}
 	}
 
-	refundToBalance := decimal.Zero
-	if input.Action == service.FrozenHoldActionReleaseToBalance {
-		refundToBalance = releaseAmount
-	}
-
-	var newBalanceStr, newFrozenStr string
-	err = tx.QueryRowContext(ctx, `
+	releaseAmount := tr.amount
+	var newBalFloat, newFrozenFloat float64
+	if tr.isTeam {
+		// Team principal wallet semantics: frozen_balance is a subset of balance.
+		// Release only decrements frozen_balance (and marks cli_team_budget_holds released);
+		// ConfirmCaptured decrements both balance and frozen_balance and records counters/ledger.
+		if input.Action == service.FrozenHoldActionConfirmCaptured {
+			newBalFloat, newFrozenFloat, err = cliTeamCaptureHoldTx(
+				ctx, tx, tr.teamID, userID, tr.actorUserID, tr.holdRef,
+				releaseAmount.InexactFloat64(), releaseAmount.InexactFloat64(),
+				tr.refType, tr.refID,
+			)
+		} else {
+			newBalFloat, newFrozenFloat, err = cliTeamReleaseHoldTx(
+				ctx, tx, tr.teamID, userID, tr.actorUserID, tr.holdRef, releaseAmount.InexactFloat64(),
+			)
+		}
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		if input.Source != service.FrozenHoldSourceOrphanResidual {
+			err = tx.QueryRowContext(ctx, `
+				SELECT EXISTS(SELECT 1 FROM team_principals tp WHERE tp.user_id = u.id)
+				FROM users u
+				WHERE u.id = $1 AND u.deleted_at IS NULL
+				FOR UPDATE OF u
+			`, userID).Scan(&isTeamPrincipal)
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, service.ErrUserNotFound
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		refundToBalance := decimal.Zero
+		if input.Action == service.FrozenHoldActionReleaseToBalance && !isTeamPrincipal {
+			refundToBalance = releaseAmount
+		}
+		// Team principal orphan release only lowers frozen_balance (never inflates gross balance).
+		var newBalanceStr, newFrozenStr string
+		err = tx.QueryRowContext(ctx, `
 		UPDATE users
 		SET balance = balance + $2::numeric,
 		    frozen_balance = COALESCE(frozen_balance, 0) - $3::numeric,
@@ -458,23 +551,25 @@ func (r *userRepository) ReleaseUserFrozenHold(ctx context.Context, userID int64
 		  AND COALESCE(frozen_balance, 0) >= $3::numeric
 		RETURNING COALESCE(balance, 0)::text, COALESCE(frozen_balance, 0)::text
 	`, userID, refundToBalance.String(), releaseAmount.String()).Scan(&newBalanceStr, &newFrozenStr)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, infraerrors.New(http.StatusConflict, "FROZEN_BALANCE_INSUFFICIENT", "用户冻结余额不足，无法完成释放")
-	}
-	if err != nil {
-		return nil, err
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, infraerrors.New(http.StatusConflict, "FROZEN_BALANCE_INSUFFICIENT", "用户冻结余额不足，无法完成释放")
+		}
+		if err != nil {
+			return nil, err
+		}
+		newBalDec, parseErr := decimal.NewFromString(newBalanceStr)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		newFrozenDec, parseErr := decimal.NewFromString(newFrozenStr)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		newBalFloat = quantizeFrozenMoney(newBalDec)
+		newFrozenFloat = quantizeFrozenMoney(newFrozenDec)
 	}
 
 	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-
-	newBalDec, err := decimal.NewFromString(newBalanceStr)
-	if err != nil {
-		return nil, err
-	}
-	newFrozenDec, err := decimal.NewFromString(newFrozenStr)
-	if err != nil {
 		return nil, err
 	}
 
@@ -484,18 +579,28 @@ func (r *userRepository) ReleaseUserFrozenHold(ctx context.Context, userID int64
 		RecordID:      recordID,
 		Action:        input.Action,
 		Amount:        quantizeFrozenMoney(releaseAmount),
-		Balance:       quantizeFrozenMoney(newBalDec),
-		FrozenBalance: quantizeFrozenMoney(newFrozenDec),
+		Balance:       newBalFloat,
+		FrozenBalance: newFrozenFloat,
 	}, nil
 }
 
-func transitionVideoHoldInTx(ctx context.Context, tx *sql.Tx, spec frozenVideoTableSpec, userID int64, input service.ReleaseFrozenHoldInput) (decimal.Decimal, error) {
+type frozenHoldTransitionMeta struct {
+	canonicalID string
+	amount      decimal.Decimal
+	actorUserID int64
+	teamID      int64
+	isTeam      bool
+	holdRef     string
+}
+
+func transitionVideoHoldInTx(ctx context.Context, tx *sql.Tx, spec frozenVideoTableSpec, billingUserID int64, input service.ReleaseFrozenHoldInput) (frozenHoldTransitionMeta, error) {
 	studioExpr := "''"
 	if spec.hasStudioReqID {
 		studioExpr = "COALESCE(studio_request_id::text, '')"
 	}
 	query := fmt.Sprintf(`
-		SELECT state,
+		SELECT id::text,
+		       state,
 		       COALESCE(public_id, ''),
 		       COALESCE(native_id, ''),
 		       hold_amount::text,
@@ -504,55 +609,57 @@ func transitionVideoHoldInTx(ctx context.Context, tx *sql.Tx, spec frozenVideoTa
 		       group_id,
 		       COALESCE(model, ''),
 		       %s,
-		       created_at
+		       created_at,
+		       user_id,
+		       COALESCE(team_id, 0)
 		FROM %s
-		WHERE id = $1::uuid AND user_id = $2
+		WHERE id = $1::uuid AND COALESCE(billing_user_id, user_id) = $2
 		FOR UPDATE
 	`, studioExpr, spec.table)
 
-	var state, publicID, nativeID, holdStr, currency, model, studioReqID string
-	var apiKeyID, groupID int64
+	var canonicalID, state, publicID, nativeID, holdStr, currency, model, studioReqID string
+	var apiKeyID, groupID, actorUID, teamID int64
 	var createdAt time.Time
-	err := tx.QueryRowContext(ctx, query, input.RecordID, userID).Scan(
-		&state, &publicID, &nativeID, &holdStr, &currency, &apiKeyID, &groupID, &model, &studioReqID, &createdAt,
+	err := tx.QueryRowContext(ctx, query, input.RecordID, billingUserID).Scan(
+		&canonicalID, &state, &publicID, &nativeID, &holdStr, &currency, &apiKeyID, &groupID, &model, &studioReqID, &createdAt, &actorUID, &teamID,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
-		return decimal.Zero, service.ErrFrozenHoldNotFound
+		return frozenHoldTransitionMeta{}, service.ErrFrozenHoldNotFound
 	}
 	if err != nil {
-		return decimal.Zero, err
+		return frozenHoldTransitionMeta{}, err
 	}
 
 	if state != "review" && state != "submitting" && state != "pending" {
-		return decimal.Zero, infraerrors.New(http.StatusConflict, "FROZEN_HOLD_ALREADY_SETTLED", fmt.Sprintf("任务当前状态为 %s，已结算无需重复释放", state))
+		return frozenHoldTransitionMeta{}, infraerrors.New(http.StatusConflict, "FROZEN_HOLD_ALREADY_SETTLED", fmt.Sprintf("任务当前状态为 %s，已结算无需重复释放", state))
 	}
 	if state != "review" && time.Since(createdAt) < stuckPendingVideoGrace {
-		return decimal.Zero, infraerrors.New(http.StatusConflict, "FROZEN_HOLD_STILL_ACTIVE", "任务仍在 30 分钟正常处理保护窗口内，暂不允许手动释放")
+		return frozenHoldTransitionMeta{}, infraerrors.New(http.StatusConflict, "FROZEN_HOLD_STILL_ACTIVE", "任务仍在 30 分钟正常处理保护窗口内，暂不允许手动释放")
 	}
 
 	targetState := "failed"
 	if input.Action == service.FrozenHoldActionConfirmCaptured {
 		if nativeID == "" {
-			return decimal.Zero, infraerrors.New(http.StatusConflict, "FROZEN_HOLD_NO_NATIVE_RECEIPT", "该任务缺少上游回执（native_id 为空），无法确认已消费，仅允许释放退回余额")
+			return frozenHoldTransitionMeta{}, infraerrors.New(http.StatusConflict, "FROZEN_HOLD_NO_NATIVE_RECEIPT", "该任务缺少上游回执（native_id 为空），无法确认已消费，仅允许释放退回余额")
 		}
 		targetState = "completed"
 	}
 
 	holdDec, err := decimal.NewFromString(holdStr)
 	if err != nil || holdDec.LessThanOrEqual(decimal.Zero) {
-		return decimal.Zero, service.ErrFrozenHoldConflict
+		return frozenHoldTransitionMeta{}, service.ErrFrozenHoldConflict
 	}
 
-	updateSQL := fmt.Sprintf(`UPDATE %s SET state = $2 WHERE id = $1::uuid AND user_id = $3 AND state = $4`, spec.table)
-	res, err := tx.ExecContext(ctx, updateSQL, input.RecordID, targetState, userID, state)
+	updateSQL := fmt.Sprintf(`UPDATE %s SET state = $2 WHERE id = $1::uuid AND COALESCE(billing_user_id, user_id) = $3 AND state = $4`, spec.table)
+	res, err := tx.ExecContext(ctx, updateSQL, input.RecordID, targetState, billingUserID, state)
 	if err != nil {
-		return decimal.Zero, err
+		return frozenHoldTransitionMeta{}, err
 	}
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
-		return decimal.Zero, service.ErrFrozenHoldConflict
+		return frozenHoldTransitionMeta{}, service.ErrFrozenHoldConflict
 	}
 
-	// Sync studio display snapshot if this was a Web Studio wallet task
+	// Sync studio display snapshot if this was a Web Studio wallet task (owned by actorUID).
 	if apiKeyID == service.VideoStudioWalletSlot && studioReqID != "" {
 		if targetState == "completed" {
 			_, err = tx.ExecContext(ctx, `
@@ -562,7 +669,7 @@ func transitionVideoHoldInTx(ctx context.Context, tx *sql.Tx, spec frozenVideoTa
 				    charged_amount = $4::numeric,
 				    charged_currency = NULLIF($5, '')
 				WHERE user_id = $1 AND id = $2::uuid AND group_id = $3 AND api_key_id = 0 AND model = $6
-			`, userID, studioReqID, groupID, holdDec.String(), currency, model)
+			`, actorUID, studioReqID, groupID, holdDec.String(), currency, model)
 		} else {
 			_, err = tx.ExecContext(ctx, `
 				UPDATE video_studio_jobs
@@ -571,10 +678,10 @@ func transitionVideoHoldInTx(ctx context.Context, tx *sql.Tx, spec frozenVideoTa
 				    charged_amount = NULL,
 				    charged_currency = NULL
 				WHERE user_id = $1 AND id = $2::uuid AND group_id = $3 AND api_key_id = 0 AND model = $4
-			`, userID, studioReqID, groupID, model)
+			`, actorUID, studioReqID, groupID, model)
 		}
 		if err != nil && !isUndefinedTableErr(err) {
-			return decimal.Zero, err
+			return frozenHoldTransitionMeta{}, err
 		}
 	}
 
@@ -582,39 +689,50 @@ func transitionVideoHoldInTx(ctx context.Context, tx *sql.Tx, spec frozenVideoTa
 	if spec.alertJobColumn != "" {
 		alertSQL := fmt.Sprintf(`UPDATE ops_alert_events SET status = 'resolved', resolved_at = NOW() WHERE %s = $1::uuid AND status = 'firing'`, spec.alertJobColumn)
 		if _, alertErr := tx.ExecContext(ctx, alertSQL, input.RecordID); alertErr != nil && !isUndefinedTableErr(alertErr) {
-			return decimal.Zero, alertErr
+			return frozenHoldTransitionMeta{}, alertErr
 		}
 	}
 
 	_ = publicID
-	return holdDec, nil
+	if canonicalID == "" {
+		canonicalID = input.RecordID
+	}
+	return frozenHoldTransitionMeta{
+		canonicalID: canonicalID,
+		amount:      holdDec,
+		actorUserID: actorUID,
+		teamID:      teamID,
+		isTeam:      teamID > 0 && billingUserID != actorUID,
+		holdRef:     fmt.Sprintf("video:%s:%s", spec.table, canonicalID),
+	}, nil
 }
 
-func transitionCanvasBGMInTx(ctx context.Context, tx *sql.Tx, userID int64, input service.ReleaseFrozenHoldInput) (decimal.Decimal, error) {
-	var state, holdStr string
+func transitionCanvasBGMInTx(ctx context.Context, tx *sql.Tx, billingUserID int64, input service.ReleaseFrozenHoldInput) (frozenHoldTransitionMeta, error) {
+	var canonicalID, state, holdStr string
 	var deadline time.Time
+	var actorUID, teamID int64
 	err := tx.QueryRowContext(ctx, `
-		SELECT state, hold_amount::text, deadline_at
+		SELECT asset_id::text, state, hold_amount::text, deadline_at, user_id, COALESCE(team_id, 0)
 		FROM canvas_bgm_jobs
-		WHERE asset_id = $1::uuid AND user_id = $2
+		WHERE asset_id = $1::uuid AND COALESCE(billing_user_id, user_id) = $2
 		FOR UPDATE
-	`, input.RecordID, userID).Scan(&state, &holdStr, &deadline)
+	`, input.RecordID, billingUserID).Scan(&canonicalID, &state, &holdStr, &deadline, &actorUID, &teamID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return decimal.Zero, service.ErrFrozenHoldNotFound
+		return frozenHoldTransitionMeta{}, service.ErrFrozenHoldNotFound
 	}
 	if err != nil {
-		return decimal.Zero, err
+		return frozenHoldTransitionMeta{}, err
 	}
 	if state != "submitting" && state != "processing" && state != "unknown" {
-		return decimal.Zero, infraerrors.New(http.StatusConflict, "FROZEN_HOLD_ALREADY_SETTLED", fmt.Sprintf("BGM 任务状态为 %s，已结算无需重复释放", state))
+		return frozenHoldTransitionMeta{}, infraerrors.New(http.StatusConflict, "FROZEN_HOLD_ALREADY_SETTLED", fmt.Sprintf("BGM 任务状态为 %s，已结算无需重复释放", state))
 	}
 	if deadline.After(time.Now()) {
-		return decimal.Zero, infraerrors.New(http.StatusConflict, "FROZEN_HOLD_STILL_ACTIVE", "BGM 任务尚未超过截止时间，暂不允许手动释放")
+		return frozenHoldTransitionMeta{}, infraerrors.New(http.StatusConflict, "FROZEN_HOLD_STILL_ACTIVE", "BGM 任务尚未超过截止时间，暂不允许手动释放")
 	}
 
 	holdDec, err := decimal.NewFromString(holdStr)
 	if err != nil || holdDec.LessThanOrEqual(decimal.Zero) {
-		return decimal.Zero, service.ErrFrozenHoldConflict
+		return frozenHoldTransitionMeta{}, service.ErrFrozenHoldConflict
 	}
 
 	targetState := "failed"
@@ -627,13 +745,13 @@ func transitionCanvasBGMInTx(ctx context.Context, tx *sql.Tx, userID int64, inpu
 	res, err := tx.ExecContext(ctx, `
 		UPDATE canvas_bgm_jobs
 		SET state = $3, actual_amount = $4::numeric, poll_token = NULL, updated_at = NOW()
-		WHERE asset_id = $1::uuid AND user_id = $2 AND state = $5
-	`, input.RecordID, userID, targetState, actualAmount, state)
+		WHERE asset_id = $1::uuid AND COALESCE(billing_user_id, user_id) = $2 AND state = $5
+	`, input.RecordID, billingUserID, targetState, actualAmount, state)
 	if err != nil {
-		return decimal.Zero, err
+		return frozenHoldTransitionMeta{}, err
 	}
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
-		return decimal.Zero, service.ErrFrozenHoldConflict
+		return frozenHoldTransitionMeta{}, service.ErrFrozenHoldConflict
 	}
 
 	if targetState == "failed" {
@@ -643,12 +761,475 @@ func transitionCanvasBGMInTx(ctx context.Context, tx *sql.Tx, userID int64, inpu
 			    error_message = COALESCE(NULLIF(error_message, ''), '管理员已手动释放超时冻结余额'),
 			    updated_at = NOW()
 			WHERE id = $1::uuid AND user_id = $2 AND status = 'processing'
-		`, input.RecordID, userID); err != nil && !isUndefinedTableErr(err) {
-			return decimal.Zero, err
+		`, input.RecordID, actorUID); err != nil && !isUndefinedTableErr(err) {
+			return frozenHoldTransitionMeta{}, err
 		}
 	}
 
-	return holdDec, nil
+	if canonicalID == "" {
+		canonicalID = input.RecordID
+	}
+	return frozenHoldTransitionMeta{
+		canonicalID: canonicalID,
+		amount:      holdDec,
+		actorUserID: actorUID,
+		teamID:      teamID,
+		isTeam:      teamID > 0 && billingUserID != actorUID,
+		holdRef:     "bgm:" + canonicalID,
+	}, nil
+}
+
+func queryCLITeamSyncFrozenHoldItems(ctx context.Context, exec interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}, principalUserID int64, now time.Time) ([]service.FrozenHoldItem, decimal.Decimal, error) {
+	rows, err := exec.QueryContext(ctx, `
+		SELECT h.hold_ref,
+		       h.held_amount::text,
+		       h.created_at,
+		       (
+		           EXISTS(
+		               SELECT 1 FROM usage_billing_dedup ud
+		               WHERE ud.request_id = CASE
+		                   WHEN h.hold_ref LIKE 'tts:%' THEN substring(h.hold_ref FROM 5)
+		                   WHEN h.hold_ref LIKE 'voice:%' THEN substring(h.hold_ref FROM 7)
+		                   ELSE ''
+		               END
+		                 AND (COALESCE(lv.api_key_id, 0) <= 0 OR ud.api_key_id = lv.api_key_id)
+		           )
+		           OR EXISTS(
+		               SELECT 1 FROM usage_billing_dedup_archive uda
+		               WHERE uda.request_id = CASE
+		                   WHEN h.hold_ref LIKE 'tts:%' THEN substring(h.hold_ref FROM 5)
+		                   WHEN h.hold_ref LIKE 'voice:%' THEN substring(h.hold_ref FROM 7)
+		                   ELSE ''
+		               END
+		                 AND (COALESCE(lv.api_key_id, 0) <= 0 OR uda.api_key_id = lv.api_key_id)
+		           )
+		       ) AS billed,
+		       COALESCE(lv.status, '') AS voice_status,
+		       COALESCE((
+		           SELECT ik.status FROM cli_idempotency_keys ik
+		           WHERE h.hold_ref LIKE 'tts:%'
+		             AND ik.user_id = h.member_user_id
+		             AND ik.operation = 'audio:tts'
+		             AND encode(sha256((ik.grant_id || ':' || ik.operation || ':' || ik.key_hash)::bytea), 'hex') = substring(h.hold_ref FROM 5)
+		           ORDER BY ik.updated_at DESC LIMIT 1
+		       ), '') AS tts_idem_status,
+		       COALESCE((
+		           SELECT ik.status FROM cli_idempotency_keys ik
+		           WHERE h.hold_ref LIKE 'voice:%'
+		             AND ik.user_id = h.member_user_id
+		             AND ik.operation = 'voice:enroll'
+		             AND encode(sha256((ik.grant_id || ':' || ik.operation || ':' || ik.key_hash)::bytea), 'hex') = substring(h.hold_ref FROM 7)
+		           ORDER BY ik.updated_at DESC LIMIT 1
+		       ), '') AS voice_idem_status
+		FROM cli_team_budget_holds h
+		JOIN teams t ON t.id = h.team_id
+		LEFT JOIN LATERAL (
+		    SELECT v.status, COALESCE(v.api_key_id, 0) AS api_key_id
+		    FROM user_custom_voices v
+		    WHERE h.hold_ref LIKE 'voice:%'
+		      AND v.enrollment_operation_id = substring(h.hold_ref FROM 7)
+		    ORDER BY v.id DESC LIMIT 1
+		) lv ON true
+		WHERE t.principal_user_id = $1
+		  AND h.status = 'held'
+		  AND (h.hold_ref LIKE 'tts:%' OR h.hold_ref LIKE 'voice:%')
+		ORDER BY h.created_at DESC
+	`, principalUserID)
+	if err != nil {
+		return nil, decimal.Zero, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	items := make([]service.FrozenHoldItem, 0)
+	total := decimal.Zero
+	for rows.Next() {
+		var holdRef, amtStr, voiceStatus, ttsStatus, voiceIdemStatus string
+		var createdAt time.Time
+		var billed bool
+		if err := rows.Scan(&holdRef, &amtStr, &createdAt, &billed, &voiceStatus, &ttsStatus, &voiceIdemStatus); err != nil {
+			return nil, decimal.Zero, err
+		}
+		amt, err := decimal.NewFromString(amtStr)
+		if err != nil {
+			return nil, decimal.Zero, err
+		}
+		item := service.FrozenHoldItem{
+			Source:     service.FrozenHoldSourceCLITeamSync,
+			RecordID:   holdRef,
+			HoldAmount: quantizeFrozenMoney(amt),
+			CreatedAt:  createdAt,
+		}
+		isVoice := strings.HasPrefix(holdRef, "voice:")
+		if isVoice {
+			item.Model = "voice_enroll"
+		} else {
+			item.Model = "cli_tts"
+		}
+		age := now.Sub(createdAt)
+		explicitVoiceFailed := voiceStatus == "failed" || voiceStatus == "disabled_locally" || (voiceStatus == "" && voiceIdemStatus == "failed")
+		switch {
+		case billed:
+			item.State = "billed_hold_residual"
+			item.ReviewReason = "账务已确认扣款但同步冻结残留，仅允许释放多余冻结（禁止重复扣款）"
+			item.Releasable = true
+			item.AllowConfirmCaptured = false
+		case (!isVoice && ttsStatus == "failed") || (isVoice && explicitVoiceFailed):
+			item.State = "failed_pending_release"
+			item.ReviewReason = "调用已明确失败，仅允许释放冻结（禁止确认扣款）"
+			item.Releasable = true
+			item.AllowConfirmCaptured = false
+		case (!isVoice && ttsStatus == "pending_reconcile") || (isVoice && voiceStatus == "pending_reconcile"):
+			item.State = "pending_reconcile"
+			if age >= stuckCLITeamSyncHoldGrace {
+				item.ReviewReason = "上游结果待核实（无自动退款），请核对上游后选择确认扣款或释放冻结"
+				item.Releasable = true
+				item.AllowConfirmCaptured = true
+			} else {
+				item.Releasable = false
+				item.AllowConfirmCaptured = false
+				item.BlockReason = "任务处于正常结算/对账保护窗口（10 分钟内），暂不允许手动干预"
+			}
+		case age >= stuckCLITeamSyncHoldGrace:
+			item.State = "stale_in_progress"
+			item.ReviewReason = "同步任务超时未完结（疑似进程中断），请核对上游后选择确认扣款或释放冻结"
+			item.Releasable = true
+			item.AllowConfirmCaptured = true
+		default:
+			item.State = "in_progress"
+			item.Releasable = false
+			item.AllowConfirmCaptured = false
+			item.BlockReason = "同步调用仍在 10 分钟处理保护窗口内，暂不允许手动释放"
+		}
+		items = append(items, item)
+		total = total.Add(amt)
+	}
+	return items, total, rows.Err()
+}
+
+func releaseCLITeamSyncHoldInTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	principalUserID int64,
+	input service.ReleaseFrozenHoldInput,
+) (*service.ReleaseFrozenHoldResult, error) {
+	holdRef := strings.TrimSpace(input.RecordID)
+	isVoice := strings.HasPrefix(holdRef, "voice:")
+	isTTS := strings.HasPrefix(holdRef, "tts:")
+	if !isVoice && !isTTS {
+		return nil, service.ErrFrozenHoldInvalid
+	}
+	op := strings.TrimPrefix(holdRef, "tts:")
+	if isVoice {
+		op = strings.TrimPrefix(holdRef, "voice:")
+	}
+	if op == "" {
+		return nil, service.ErrFrozenHoldInvalid
+	}
+
+	// Step 1: Peek immutable routing keys (team_id, principal_user_id) only so we acquire locks
+	// in canonical order: teams (if voice) -> user_custom_voices (if voice) -> cli_team_budget_holds (FOR UPDATE)
+	// -> users -> team_budget_counters. All mutable state checks run AFTER acquiring row locks!
+	var teamID, heldPrincipalUID int64
+	err := tx.QueryRowContext(ctx, `
+		SELECT h.team_id, t.principal_user_id
+		FROM cli_team_budget_holds h
+		JOIN teams t ON t.id = h.team_id
+		WHERE h.hold_ref = $1
+	`, holdRef).Scan(&teamID, &heldPrincipalUID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrFrozenHoldNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if heldPrincipalUID != principalUserID {
+		return nil, service.ErrFrozenHoldNotFound
+	}
+
+	// Step 2: Acquire canonical locks before reading/mutating any state.
+	var teamActive bool
+	var voiceRowID, voiceAPIKeyID int64
+	var voicePublicID, voiceStatus, voiceUpstream string
+	var voiceGrantID sql.NullInt64
+	hasVoiceRow := false
+	if isVoice {
+		var tStatus string
+		var tDeleted sql.NullTime
+		if err := tx.QueryRowContext(ctx, `SELECT status, deleted_at FROM teams WHERE id = $1 FOR NO KEY UPDATE`, teamID).Scan(&tStatus, &tDeleted); err != nil {
+			return nil, err
+		}
+		teamActive = tStatus == "active" && !tDeleted.Valid
+
+		vErr := tx.QueryRowContext(ctx, `SELECT id, COALESCE(public_id, ''), status, COALESCE(upstream_voice_id, ''), team_voice_grant_id, COALESCE(api_key_id, 0)
+			FROM user_custom_voices
+			WHERE enrollment_operation_id = $1
+			ORDER BY id DESC LIMIT 1
+			FOR UPDATE`, op).Scan(&voiceRowID, &voicePublicID, &voiceStatus, &voiceUpstream, &voiceGrantID, &voiceAPIKeyID)
+		if vErr == nil {
+			hasVoiceRow = true
+		} else if !errors.Is(vErr, sql.ErrNoRows) {
+			return nil, vErr
+		}
+	}
+
+	// Step 3: Lock the authoritative hold row BEFORE evaluating hold status, billing dedup, or grace window.
+	var memberUID int64
+	var holdStatus, heldStr string
+	var createdAt time.Time
+	err = tx.QueryRowContext(ctx, `
+		SELECT h.member_user_id, h.status, h.held_amount::text, h.created_at
+		FROM cli_team_budget_holds h
+		WHERE h.hold_ref = $1
+		FOR UPDATE OF h
+	`, holdRef).Scan(&memberUID, &holdStatus, &heldStr, &createdAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrFrozenHoldNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if holdStatus != "held" {
+		return nil, infraerrors.New(http.StatusConflict, "FROZEN_HOLD_ALREADY_SETTLED", fmt.Sprintf("该同步冻结当前状态为 %s，无需重复处置", holdStatus))
+	}
+	heldDec, parseErr := decimal.NewFromString(heldStr)
+	if parseErr != nil || !heldDec.IsPositive() {
+		return nil, service.ErrFrozenHoldConflict
+	}
+
+	// Step 4: Under the authoritative hold lock, re-check BOTH hot and archived billing dedup
+	// tables (matching api_key_id when available) and enforce the strict state-action matrix.
+	var billed bool
+	if err := tx.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM usage_billing_dedup WHERE request_id = $1 AND ($2 <= 0 OR api_key_id = $2))
+		OR EXISTS(SELECT 1 FROM usage_billing_dedup_archive WHERE request_id = $1 AND ($2 <= 0 OR api_key_id = $2))`,
+		op, voiceAPIKeyID).Scan(&billed); err != nil {
+		return nil, err
+	}
+	if billed && input.Action == service.FrozenHoldActionConfirmCaptured {
+		return nil, infraerrors.New(http.StatusConflict, "FROZEN_HOLD_ALREADY_BILLED", "该操作已存在账务扣费去重记录，禁止重复确认扣款；如需清理多余冻结请选择释放冻结")
+	}
+
+	var opState string
+	if isVoice {
+		opState = voiceStatus
+		if !hasVoiceRow {
+			// Voice row is not inserted until upstream enrollment returns; only allow immediate
+			// release before the 10-minute grace window if the idempotency record is explicitly 'failed'.
+			var ikStatus string
+			ikErr := tx.QueryRowContext(ctx, `SELECT status FROM cli_idempotency_keys
+				WHERE user_id = $1 AND operation = 'voice:enroll'
+				  AND encode(sha256((grant_id || ':' || operation || ':' || key_hash)::bytea), 'hex') = $2
+				ORDER BY updated_at DESC LIMIT 1`, memberUID, op).Scan(&ikStatus)
+			if ikErr != nil && !errors.Is(ikErr, sql.ErrNoRows) {
+				return nil, ikErr
+			}
+			opState = ikStatus
+		}
+	} else {
+		var ikStatus string
+		ikErr := tx.QueryRowContext(ctx, `SELECT status FROM cli_idempotency_keys
+			WHERE user_id = $1 AND operation = 'audio:tts'
+			  AND encode(sha256((grant_id || ':' || operation || ':' || key_hash)::bytea), 'hex') = $2
+			ORDER BY updated_at DESC LIMIT 1`, memberUID, op).Scan(&ikStatus)
+		if ikErr != nil && !errors.Is(ikErr, sql.ErrNoRows) {
+			return nil, ikErr
+		}
+		opState = ikStatus
+	}
+
+	// Strict state-action matrix:
+	// 1) Already billed: ConfirmCaptured blocked above; ReleaseToBalance cleans residual hold while preserving paid outcome.
+	// 2) Explicitly failed/disabled_locally (and unbilled): ONLY ReleaseToBalance is permitted; ConfirmCaptured is forbidden.
+	// 3) Uncertain / in-flight: must pass the 10-minute grace window before either action is permitted.
+	explicitFailed := !billed && (opState == "failed" || opState == "disabled_locally")
+	if explicitFailed && input.Action == service.FrozenHoldActionConfirmCaptured {
+		return nil, infraerrors.New(http.StatusConflict, "FROZEN_HOLD_ALREADY_FAILED", "该业务已明确失败，仅允许释放冻结，禁止确认扣款")
+	}
+	allowImmediate := billed || explicitFailed
+	if !allowImmediate && time.Since(createdAt) < stuckCLITeamSyncHoldGrace {
+		return nil, infraerrors.New(http.StatusConflict, "FROZEN_HOLD_STILL_ACTIVE", "同步调用仍在 10 分钟处理/结算保护窗口内，暂不允许手动释放")
+	}
+
+	// Step 5: Execute the authoritative hold state transition FIRST. If anything conflicts, the
+	// entire transaction rolls back and no voice state, grant refund, or receipt mutation commits.
+	var newBal, newFrozen float64
+	if input.Action == service.FrozenHoldActionConfirmCaptured {
+		refType := "cli_tts_reconcile"
+		if isVoice {
+			refType = "cli_voice_reconcile"
+		}
+		newBal, newFrozen, err = cliTeamCaptureHoldTx(
+			ctx, tx, teamID, principalUserID, memberUID, holdRef,
+			heldDec.InexactFloat64(), heldDec.InexactFloat64(),
+			refType, op,
+		)
+	} else {
+		newBal, newFrozen, err = cliTeamReleaseHoldTx(
+			ctx, tx, teamID, principalUserID, memberUID, holdRef, heldDec.InexactFloat64(),
+		)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	// Step 6: Hold transition succeeded (held -> settled/released). Synchronize voice status, grant,
+	// and complete idempotency receipts (status + response_status + response_body + resource_id).
+	// When billed==true and admin is releasing a residual hold, treat the business outcome as PAID
+	// so active-team voices recover to 'ready' (never destroyed) and TTS receipts become 'completed'.
+	effectivePaid := billed || input.Action == service.FrozenHoldActionConfirmCaptured
+	finalVoiceStatus := voiceStatus
+	if isVoice && hasVoiceRow && (voiceStatus == "pending" || voiceStatus == "pending_reconcile") {
+		nextVoiceStatus := "failed"
+		markDeleted := true
+		if effectivePaid {
+			if voiceUpstream != "" && teamActive {
+				nextVoiceStatus = "ready"
+				markDeleted = false
+			} else if voiceUpstream != "" {
+				nextVoiceStatus = "disabled_locally"
+				markDeleted = true
+			}
+		} else if voiceUpstream != "" {
+			// Unbilled release path with a known upstream voice ID MUST enter disabled_locally so VoiceUpstreamReaper deletes it.
+			nextVoiceStatus = "disabled_locally"
+			markDeleted = true
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE user_custom_voices
+			SET status = $2,
+			    deleted_at = CASE WHEN $3::boolean THEN COALESCE(deleted_at, NOW()) ELSE NULL END,
+			    updated_at = NOW()
+			WHERE id = $1`, voiceRowID, nextVoiceStatus, markDeleted); err != nil {
+			return nil, err
+		}
+		finalVoiceStatus = nextVoiceStatus
+	}
+
+	// When releasing a voice enrollment hold (only when not already billed), reconcile the team voice grant
+	// under the same lock without ever reviving a revoked or inactive-member grant.
+	if isVoice && !billed && input.Action == service.FrozenHoldActionReleaseToBalance && voiceGrantID.Valid && voiceGrantID.Int64 > 0 {
+		var gStatus string
+		var gApproved, gConsumed int
+		var gRevokedAt sql.NullTime
+		var gRequester int64
+		gErr := tx.QueryRowContext(ctx, `SELECT requester_user_id, status, approved_count, consumed_count, revoked_at
+			FROM team_voice_quota_requests WHERE id = $1 FOR UPDATE`, voiceGrantID.Int64).Scan(&gRequester, &gStatus, &gApproved, &gConsumed, &gRevokedAt)
+		if gErr == nil {
+			memberActive := false
+			if teamActive {
+				_ = tx.QueryRowContext(ctx, `SELECT EXISTS(
+					SELECT 1 FROM team_members m
+					JOIN users u ON u.id = m.user_id
+					WHERE m.team_id = $1 AND m.user_id = $2 AND m.status = 'active'
+					  AND u.status = 'active' AND u.deleted_at IS NULL
+				)`, teamID, gRequester).Scan(&memberActive)
+			}
+			nextConsumed := gConsumed - 1
+			if nextConsumed < 0 {
+				nextConsumed = 0
+			}
+			if !gRevokedAt.Valid && teamActive && memberActive && (gStatus == "approved" || gStatus == "consumed") && gApproved > nextConsumed {
+				if _, err := tx.ExecContext(ctx, `UPDATE team_voice_quota_requests
+					SET consumed_count = $2, status = 'approved', updated_at = NOW()
+					WHERE id = $1`, voiceGrantID.Int64, nextConsumed); err != nil {
+					return nil, err
+				}
+			} else if gStatus == "approved" || gStatus == "consumed" {
+				nextApproved := gApproved
+				if nextApproved > nextConsumed {
+					nextApproved = nextConsumed
+				}
+				nextGrantStatus := "revoked"
+				if nextConsumed > 0 {
+					nextGrantStatus = "consumed"
+				}
+				if _, err := tx.ExecContext(ctx, `UPDATE team_voice_quota_requests
+					SET consumed_count = $2, approved_count = $3, status = $4,
+					    revoked_at = COALESCE(revoked_at, NOW()), updated_at = NOW()
+					WHERE id = $1`, voiceGrantID.Int64, nextConsumed, nextApproved, nextGrantStatus); err != nil {
+					return nil, err
+				}
+			}
+		} else if !errors.Is(gErr, sql.ErrNoRows) {
+			return nil, gErr
+		}
+	}
+
+	// Atomically reconcile cli_idempotency_keys (status + response_status + response_body + resource_id)
+	// so replaying the Idempotency-Key never replays a stale 503 or re-executes the operation.
+	if isTTS {
+		finalIdemStatus := "failed"
+		respCode := http.StatusUnprocessableEntity
+		respBody := fmt.Sprintf(`{"code":"TTS_RECONCILED_FAILED","message":"TTS hold released after reconciliation","operation_id":%q,"reconciled_by_admin":true}`, op)
+		if effectivePaid {
+			finalIdemStatus = "completed"
+			respCode = http.StatusOK
+			respBody = fmt.Sprintf(`{"message":"audio billing confirmed after reconciliation; binary is not replayable","data":{"operation_id":%q,"status":"completed","audio_replayable":false,"reconciled_by_admin":true}}`, op)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE cli_idempotency_keys
+			SET status = $3,
+			    resource_id = COALESCE(resource_id, ''),
+			    response_status = $4,
+			    response_body = $5::jsonb,
+			    updated_at = NOW()
+			WHERE user_id = $1 AND operation = 'audio:tts'
+			  AND status IN ('in_progress', 'pending_reconcile')
+			  AND encode(sha256((grant_id || ':' || operation || ':' || key_hash)::bytea), 'hex') = $2`,
+			memberUID, op, finalIdemStatus, respCode, respBody); err != nil && !isUndefinedTableErr(err) {
+			return nil, err
+		}
+	} else if isVoice {
+		finalIdemStatus := "failed"
+		respCode := http.StatusUnprocessableEntity
+		respBody := fmt.Sprintf(`{"code":"VOICE_RECONCILED_FAILED","message":"Voice enrollment hold released after reconciliation","operation_id":%q,"status":%q,"reconciled_by_admin":true}`, op, finalVoiceStatus)
+		if effectivePaid {
+			finalIdemStatus = "completed"
+			respCode = http.StatusOK
+			if finalVoiceStatus == "ready" {
+				respCode = http.StatusCreated
+			}
+			respBody = fmt.Sprintf(`{"message":"voice enrollment reconciled","data":{"voice_id":%q,"public_id":%q,"operation_id":%q,"status":%q,"reconciled_by_admin":true}}`, voicePublicID, voicePublicID, op, finalVoiceStatus)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE cli_idempotency_keys
+			SET status = $3,
+			    resource_id = CASE WHEN $4 <> '' THEN $4 ELSE resource_id END,
+			    response_status = $5,
+			    response_body = $6::jsonb,
+			    updated_at = NOW()
+			WHERE user_id = $1 AND operation = 'voice:enroll'
+			  AND status IN ('in_progress', 'pending_reconcile')
+			  AND encode(sha256((grant_id || ':' || operation || ':' || key_hash)::bytea), 'hex') = $2`,
+			memberUID, op, finalIdemStatus, voicePublicID, respCode, respBody); err != nil && !isUndefinedTableErr(err) {
+			return nil, err
+		}
+	}
+
+	return &service.ReleaseFrozenHoldResult{
+		UserID:        principalUserID,
+		Source:        service.FrozenHoldSourceCLITeamSync,
+		RecordID:      holdRef,
+		Action:        input.Action,
+		Amount:        quantizeFrozenMoney(heldDec),
+		Balance:       newBal,
+		FrozenBalance: newFrozen,
+	}, nil
+}
+
+func queryCLITeamSyncFrozenHolds(ctx context.Context, tx *sql.Tx, principalUserID int64) (decimal.Decimal, error) {
+	var sumStr string
+	err := tx.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(h.held_amount), 0)::text
+		FROM cli_team_budget_holds h
+		JOIN teams t ON t.id = h.team_id
+		WHERE t.principal_user_id = $1
+		  AND h.status = 'held'
+		  AND (h.hold_ref LIKE 'tts:%' OR h.hold_ref LIKE 'voice:%')
+	`, principalUserID).Scan(&sumStr)
+	if err != nil {
+		return decimal.Zero, err
+	}
+	return decimal.NewFromString(sumStr)
 }
 
 func computeOrphanFrozenInTx(ctx context.Context, tx *sql.Tx, userID int64, frozenDec, walletFrozenPaidDec decimal.Decimal) (decimal.Decimal, error) {
@@ -671,6 +1252,11 @@ func computeOrphanFrozenInTx(ctx context.Context, tx *sql.Tx, userID int64, froz
 		return decimal.Zero, err
 	}
 	if _, sum, err := queryCanvasBGMFrozenHolds(ctx, tx, userID, now); err == nil {
+		trackedNonRefund = trackedNonRefund.Add(sum)
+	} else if !isUndefinedTableErr(err) {
+		return decimal.Zero, err
+	}
+	if sum, err := queryCLITeamSyncFrozenHolds(ctx, tx, userID); err == nil {
 		trackedNonRefund = trackedNonRefund.Add(sum)
 	} else if !isUndefinedTableErr(err) {
 		return decimal.Zero, err

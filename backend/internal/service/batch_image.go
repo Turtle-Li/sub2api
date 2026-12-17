@@ -130,6 +130,8 @@ type BatchImageJob struct {
 	ID                int64
 	BatchID           string
 	UserID            int64
+	BillingUserID     *int64
+	TeamID            *int64
 	APIKeyID          *int64
 	StudioGroupID     *int64
 	EntryGroupID      *int64
@@ -191,9 +193,21 @@ type BatchImageJob struct {
 	SettledAt   *time.Time
 }
 
+func (j *BatchImageJob) EffectiveBillingUserID() int64 {
+	if j == nil {
+		return 0
+	}
+	if j.BillingUserID != nil && *j.BillingUserID > 0 {
+		return *j.BillingUserID
+	}
+	return j.UserID
+}
+
 type CreateBatchImageJobParams struct {
 	BatchID           string
 	UserID            int64
+	BillingUserID     *int64
+	TeamID            *int64
 	APIKeyID          *int64
 	StudioGroupID     *int64
 	EntryGroupID      *int64

@@ -877,6 +877,14 @@ func registerUsageRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		usage.POST("/cleanup-tasks", h.Admin.Usage.CreateCleanupTask)
 		usage.POST("/cleanup-tasks/:id/cancel", h.Admin.Usage.CancelCleanupTask)
 	}
+	if h.MediaActivity != nil {
+		ma := admin.Group("/media-activity")
+		{
+			ma.GET("", h.MediaActivity.AdminList)
+			ma.GET("/stats", h.MediaActivity.AdminStats)
+			ma.GET("/:id", h.MediaActivity.AdminDetail)
+		}
+	}
 }
 
 func registerUserAttributeRoutes(admin *gin.RouterGroup, h *handler.Handlers) {

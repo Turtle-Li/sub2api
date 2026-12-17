@@ -196,6 +196,9 @@ func NewBillingCacheService(
 	}
 	svc.circuitBreaker = newBillingCircuitBreaker(cfg.Billing.CircuitBreaker)
 	svc.startCacheWriteWorkers()
+	if cache != nil {
+		RegisterCLITeamInflightBudgetReader(svc)
+	}
 	return svc
 }
 
@@ -1017,6 +1020,16 @@ func (s *BillingCacheService) CheckFundingEligibility(
 	if len(keys) > 0 && keys[0].IsSeatSubscriptionKey() {
 		return s.CheckTeamSubscriptionFunding(ctx, keys[0])
 	}
+	// Resolve CLI team principal override when a team-first CLI decision is bound on ctx.
+	effectiveUserID := int64(0)
+	isCLITeam := false
+	if user != nil {
+		effectiveUserID = user.ID
+		if d, ok := CLIBillingDecisionFromContext(ctx); ok && d.TeamID != nil && *d.TeamID > 0 && d.BillingUserID > 0 && d.BillingUserID != user.ID {
+			effectiveUserID = d.BillingUserID
+			isCLITeam = true
+		}
+	}
 	// 简易模式：跳过所有计费检查。API key 额度窗口的显式开关在
 	// CheckRequestLimitsAfterFunding 里执行，那里才拿得到 apiKey。
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
@@ -1024,9 +1037,15 @@ func (s *BillingCacheService) CheckFundingEligibility(
 		// account still cannot use its promotional credit to qualify for media.
 		if RequiresPermanentMeteredBalance(ctx) && user != nil {
 			if s.userRepo != nil {
-				return s.checkBalanceEligibility(ctx, user.ID)
+				if err := s.checkBalanceEligibility(ctx, effectiveUserID); err != nil {
+					if isCLITeam && errors.Is(err, ErrInsufficientBalance) {
+						return ErrCLITeamBalanceInsufficient
+					}
+					return err
+				}
+				return nil
 			}
-			if user.BonusBalance > 0 && user.Balance <= 0 {
+			if !isCLITeam && user.BonusBalance > 0 && user.Balance <= 0 {
 				return ErrInsufficientBalance
 			}
 		}
@@ -1036,11 +1055,17 @@ func (s *BillingCacheService) CheckFundingEligibility(
 		return ErrBillingServiceUnavailable
 	}
 
-	isSubscriptionMode := group != nil && group.IsSubscriptionType() && subscription != nil
+	isSubscriptionMode := !isCLITeam && group != nil && group.IsSubscriptionType() && subscription != nil
 	if isSubscriptionMode {
 		return s.checkSubscriptionEligibility(ctx, user.ID, group, subscription)
 	}
-	return s.checkBalanceEligibility(ctx, user.ID)
+	if err := s.checkBalanceEligibility(ctx, effectiveUserID); err != nil {
+		if isCLITeam && errors.Is(err, ErrInsufficientBalance) {
+			return ErrCLITeamBalanceInsufficient
+		}
+		return err
+	}
+	return nil
 }
 
 // CheckBillingEligibility 检查用户是否有资格发起请求

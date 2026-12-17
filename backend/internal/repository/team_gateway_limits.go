@@ -19,7 +19,17 @@ func (r *apiKeyRepository) ReadTeamBudgetCounters(ctx context.Context, teamID in
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.sql.QueryContext(ctx, `SELECT COALESCE(c.spent_amount, 0)::numeric(20,8)::text, COALESCE(c.request_count, 0)
+	rows, err := r.sql.QueryContext(ctx, `SELECT (
+			COALESCE(c.spent_amount, 0) + COALESCE((
+				SELECT SUM(h.held_amount)
+				FROM cli_team_budget_holds h
+				WHERE h.team_id = $1 AND h.status = 'held'
+				  AND ((d.value->>'Scope' = 'team' AND (d.value->>'ID')::bigint = $1)
+				    OR (d.value->>'Scope' = 'member' AND h.member_user_id = (d.value->>'ID')::bigint))
+				  AND ((d.value->>'Period' = 'daily' AND h.daily_key = d.value->>'Key')
+				    OR (d.value->>'Period' = 'monthly' AND h.monthly_key = d.value->>'Key'))
+			), 0)
+		)::numeric(20,8)::text, COALESCE(c.request_count, 0)
 		FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS d(value, ord)
 		LEFT JOIN team_budget_counters c ON c.team_id=$1 AND c.scope_type=d.value->>'Scope'
 		  AND c.scope_id=(d.value->>'ID')::bigint AND c.period_type=d.value->>'Period' AND c.period_key=d.value->>'Key'
@@ -159,6 +169,58 @@ func (c *billingCache) RenewTeamBudget(ctx context.Context, teamID int64, dims [
 func (c *billingCache) ReleaseTeamBudget(ctx context.Context, teamID int64, dims []service.TeamBudgetDimension, counters []service.TeamBudgetCounter, id string, estimate float64) error {
 	keys, args := teamBudgetArgs(teamID, dims, counters, "release", id, estimate)
 	return teamBudgetScript.Run(ctx, c.rdb, keys, args...).Err()
+}
+
+var teamBudgetInflightReadScript = redis.NewScript(`
+local time = redis.call('TIME')
+local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
+local out = {}
+for i, key in ipairs(KEYS) do
+  redis.call('ZREMRANGEBYSCORE', key, '-inf', now)
+  local whole, frac = 0, 0
+  for _, lease in ipairs(redis.call('ZRANGE', key, 0, -1)) do
+    local amt = string.match(lease, ':([^:]+)$')
+    if amt then
+      local w, f = string.match(amt, '^(%d+)%.(%d%d%d%d%d%d%d%d)$')
+      if w and f then
+        whole = whole + tonumber(w)
+        frac = frac + tonumber(f)
+      end
+    end
+  end
+  whole = whole + math.floor(frac / 100000000)
+  frac = frac % 100000000
+  out[i] = string.format('%d.%08d', whole, frac)
+end
+return out`)
+
+func (c *billingCache) ReadTeamBudgetInflight(ctx context.Context, teamID int64, dims []service.TeamBudgetDimension) ([]decimal.Decimal, error) {
+	if len(dims) == 0 {
+		return nil, nil
+	}
+	keys := make([]string, len(dims))
+	for i, d := range dims {
+		keys[i] = teamRuntimeKey(teamID, "budget_v1", d.Scope, d.ID) + ":" + d.Period + ":" + d.Key + ":inflight"
+	}
+	raw, err := teamBudgetInflightReadScript.Run(ctx, c.rdb, keys).StringSlice()
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) != len(dims) {
+		return nil, fmt.Errorf("redis team budget inflight length mismatch: got %d want %d", len(raw), len(dims))
+	}
+	out := make([]decimal.Decimal, len(dims))
+	for i := range dims {
+		if raw[i] == "" {
+			return nil, fmt.Errorf("redis team budget inflight missing entry at index %d", i)
+		}
+		d, parseErr := decimal.NewFromString(raw[i])
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		out[i] = d
+	}
+	return out, nil
 }
 
 var teamRPMScript = redis.NewScript(`

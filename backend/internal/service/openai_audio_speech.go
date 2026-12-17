@@ -320,6 +320,44 @@ func audioContentTypeForFormat(format string) string {
 // or /v1/tts) to any OpenAI-gateway-family account. For Alibaba Cloud DashScope /
 // Qianwen MaaS accounts serving Qwen TTS models, it automatically adapts to the
 // native multimodal-generation/generation protocol and returns standard binary audio.
+const upstreamRawRejectionContextKey = "sub2api_upstream_raw_rejection"
+
+// UpstreamRawRejection preserves the raw HTTP status and body returned by an upstream
+// provider before any gateway error adapter wraps or rewrites the client response.
+type UpstreamRawRejection struct {
+	StatusCode int
+	RawBody    []byte
+}
+
+func RecordUpstreamRawRejection(c *gin.Context, statusCode int, rawBody []byte) {
+	if c == nil {
+		return
+	}
+	c.Set(upstreamRawRejectionContextKey, UpstreamRawRejection{
+		StatusCode: statusCode,
+		RawBody:    append([]byte(nil), rawBody...),
+	})
+}
+
+func ClearUpstreamRawRejection(c *gin.Context) {
+	if c == nil || c.Keys == nil {
+		return
+	}
+	delete(c.Keys, upstreamRawRejectionContextKey)
+}
+
+func GetUpstreamRawRejection(c *gin.Context) (UpstreamRawRejection, bool) {
+	if c == nil {
+		return UpstreamRawRejection{}, false
+	}
+	v, ok := c.Get(upstreamRawRejectionContextKey)
+	if !ok {
+		return UpstreamRawRejection{}, false
+	}
+	rej, ok := v.(UpstreamRawRejection)
+	return rej, ok
+}
+
 func (s *OpenAIGatewayService) ForwardOpenAIAudioSpeech(
 	ctx context.Context,
 	c *gin.Context,
@@ -443,6 +481,7 @@ func (s *OpenAIGatewayService) ForwardOpenAIAudioSpeech(
 
 	if resp.StatusCode >= 400 {
 		respBody := s.readUpstreamErrorBody(resp)
+		RecordUpstreamRawRejection(c, resp.StatusCode, respBody)
 		_ = resp.Body.Close()
 		resp.Body = io.NopCloser(bytes.NewReader(respBody))
 		if failure := newHiddenUpstreamBalanceFailure(ctx, c, s.rateLimitService, account, resp.StatusCode, resp.Header, respBody, upstreamModel); failure != nil {

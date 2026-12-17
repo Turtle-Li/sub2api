@@ -101,6 +101,21 @@
         class="flex shrink-0 items-center gap-2.5"
         data-test="studio-header-right"
       >
+        <!-- Prominent Direct AI CLI Entry -->
+        <router-link
+          to="/settings/cli"
+          :title="isEnLocale ? 'Connect AI CLI' : '接入 CLI'"
+          :aria-label="isEnLocale ? 'Connect AI CLI' : '接入 CLI'"
+          data-test="header-ai-cli"
+          class="us-cli-cta inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-[12px] font-semibold transition-all active:scale-[0.98]"
+          :class="{ 'is-active': route.path.startsWith('/settings/cli') }"
+        >
+          <span class="us-cli-cta-dot h-1.5 w-1.5 shrink-0 rounded-full" aria-hidden="true"></span>
+          <Icon name="terminal" size="xs" class="shrink-0" aria-hidden="true" />
+          <span class="hidden sm:inline">{{ isEnLocale ? 'Connect CLI' : '接入 CLI' }}</span>
+          <span class="sm:hidden">CLI</span>
+        </router-link>
+
         <!-- Subtle Notification Trigger -->
         <AnnouncementBell class="us-studio-bell shrink-0" />
 

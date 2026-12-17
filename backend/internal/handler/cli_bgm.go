@@ -37,6 +37,15 @@ func (h *CLIOAuthHandler) CLIBGM(audio *AudioStudioHandler, quote bool) gin.Hand
 		if !op.claim(c, cliHash(body), "") {
 			return
 		}
+		q, qErr := audio.audioService.QuoteBGM(c.Request.Context(), op.user.ID, r.generationRequest())
+		if qErr != nil {
+			op.reject(c, qErr)
+			return
+		}
+		if _, fErr := op.fund(c, q.EstimatedCost, q.Model); fErr != nil {
+			op.reject(c, fErr)
+			return
+		}
 		r.RequestID = "cli-bgm:" + op.key.OperationID()
 		a, err := audio.audioService.SubmitBGM(c.Request.Context(), op.user.ID, board, r.Title, r.generationRequest())
 		if err != nil {

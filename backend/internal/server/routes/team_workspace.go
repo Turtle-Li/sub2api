@@ -7,7 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func registerTeamUserRoutes(v1 *gin.RouterGroup, h *handler.TeamWorkspaceHandler, stepUp middleware.StepUpAuthMiddleware) {
+func registerTeamUserRoutes(v1 *gin.RouterGroup, h *handler.TeamWorkspaceHandler, gw *handler.OpenAIGatewayHandler, stepUp middleware.StepUpAuthMiddleware) {
 	if h == nil {
 		return
 	}
@@ -31,6 +31,14 @@ func registerTeamUserRoutes(v1 *gin.RouterGroup, h *handler.TeamWorkspaceHandler
 	t.POST("/subscription/seats/:seat_id/assign", handler.TeamSubscriptionInteractiveSession, h.TeamSubscriptionAssignSeat)
 	t.GET("/groups", h.AvailableGroups)
 	t.GET("/members", h.ListMembers)
+	t.GET("/my-preferences", h.GetMyPreferences)
+	t.PATCH("/my-preferences", h.UpdateMyPreferences)
+	t.GET("/voices", h.GetTeamVoices)
+	t.POST("/voice-quota-requests", h.CreateTeamVoiceQuotaRequest)
+	t.POST("/voice-quota-requests/:request_id/review", h.ReviewTeamVoiceQuotaRequest)
+	t.POST("/voice-quota-requests/:request_id/revoke", h.RevokeTeamVoiceQuotaRequest)
+	t.DELETE("/voices/:voice_id", h.DeleteTeamVoice(gw))
+	t.POST("/voices/:voice_id/retry-upstream-delete", h.RetryTeamVoiceUpstreamDelete(gw))
 	t.PATCH("/members/:user_id", h.UpdateMember)
 	t.POST("/members/:user_id/freeze", h.MemberStatus("suspended"))
 	t.POST("/members/:user_id/unfreeze", h.MemberStatus("active"))
@@ -78,6 +86,7 @@ func registerTeamAdminRoutes(admin *gin.RouterGroup, h *handler.TeamWorkspaceHan
 	t.DELETE("/:team_id", gin.HandlerFunc(stepUp), h.Delete(true))
 	t.PATCH("/:team_id/status", gin.HandlerFunc(stepUp), h.Status(true))
 	t.PATCH("/:team_id/billing-mode", gin.HandlerFunc(stepUp), h.SetBillingMode)
+	t.PATCH("/:team_id/quotas", gin.HandlerFunc(stepUp), h.AdminUpdateQuotas)
 	t.GET("/:team_id/wallet", h.Wallet(true))
 	t.GET("/:team_id/wallet/ledger", h.WalletLedger(true))
 	t.POST("/:team_id/wallet/adjust", gin.HandlerFunc(stepUp), h.MutateWallet(true))

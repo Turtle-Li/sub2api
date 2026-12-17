@@ -335,6 +335,9 @@ func (h *GatewayHandler) executeGeminiInteraction(
 			requestCtx = service.WithAccountSwitchCount(requestCtx, fs.SwitchCount, h.metadataBridgeEnabled())
 		}
 
+		if wallet := cliSpeech(c); wallet != nil {
+			wallet.markDispatched(c)
+		}
 		res, err := h.geminiCompatService.ForwardInteraction(requestCtx, c, account, modelName, interactionBody, nativePassthrough)
 		if accountReleaseFunc != nil {
 			accountReleaseFunc()
@@ -342,7 +345,8 @@ func (h *GatewayHandler) executeGeminiInteraction(
 		if err != nil {
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
-				if cliSpeech(c) != nil {
+				if wallet := cliSpeech(c); wallet != nil {
+					wallet.markConfirmedUpstreamRejection(failoverErr.StatusCode, failoverErr.ResponseBody)
 					writeOpenAISpeechFailoverError(c, failoverErr)
 					return
 				}
@@ -363,10 +367,16 @@ func (h *GatewayHandler) executeGeminiInteraction(
 			}
 			var clientErr *service.GeminiInteractionClientError
 			if errors.As(err, &clientErr) {
+				if wallet := cliSpeech(c); wallet != nil {
+					wallet.markConfirmedUpstreamRejection(clientErr.StatusCode, clientErr.Body)
+				}
 				if !nativePassthrough {
 					writeOpenAISpeechError(c, clientErr.StatusCode, "invalid_request_error", extractGeminiTTSUpstreamErrorMessage(clientErr.Body))
 				}
 				return
+			}
+			if wallet := cliSpeech(c); wallet != nil {
+				wallet.markUncertain()
 			}
 			reqLog.Error("gemini.interactions.forward_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			return

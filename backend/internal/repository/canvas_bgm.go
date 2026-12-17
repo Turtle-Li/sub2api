@@ -103,8 +103,17 @@ func (r *canvasAudioAssetRepository) ReserveBGM(ctx context.Context, a *service.
 	if err = rejectTeamPrincipalTx(ctx, tx, a.UserID); err != nil {
 		return nil, false, err
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO canvas_bgm_jobs(asset_id,user_id,request_id,request_hash,group_id,hold_amount,currency,state,deadline_at)
- VALUES ($1,$2,$3,$4,$5,$6,$7,'submitting',NOW()+INTERVAL '2 minutes') ON CONFLICT(user_id,request_id) DO NOTHING`, a.ID, a.UserID, *a.BillingRequestID, p.RequestHash, p.GroupID, p.FullCost, p.Currency)
+	billingUID := a.UserID
+	isTeam := false
+	var billingUIDArg, teamIDArg any
+	if p.TeamID != nil && *p.TeamID > 0 && p.BillingUserID > 0 && p.BillingUserID != a.UserID {
+		isTeam = true
+		billingUID = p.BillingUserID
+		billingUIDArg = billingUID
+		teamIDArg = *p.TeamID
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO canvas_bgm_jobs(asset_id,user_id,billing_user_id,team_id,request_id,request_hash,group_id,hold_amount,currency,state,deadline_at)
+ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'submitting',NOW()+INTERVAL '2 minutes') ON CONFLICT(user_id,request_id) DO NOTHING`, a.ID, a.UserID, billingUIDArg, teamIDArg, *a.BillingRequestID, p.RequestHash, p.GroupID, p.FullCost, p.Currency)
 	if err != nil {
 		return nil, false, err
 	}
@@ -129,21 +138,33 @@ func (r *canvasAudioAssetRepository) ReserveBGM(ctx context.Context, a *service.
 			return nil, false, err
 		}
 	}
-	freeze := cost
-	if a.Metadata.FromSparePool {
-		freeze = 0
-	}
-	updated, err := tx.ExecContext(ctx, `UPDATE users SET balance=balance-$2,frozen_balance=COALESCE(frozen_balance,0)+$3,updated_at=NOW()
- WHERE id=$1 AND deleted_at IS NULL AND balance >= $2::numeric`, a.UserID, cost, freeze)
-	if err != nil {
-		return nil, false, err
-	}
-	n, err := updated.RowsAffected()
-	if err != nil {
-		return nil, false, err
-	}
-	if n != 1 {
-		return nil, false, service.ErrInsufficientBalance
+	if isTeam {
+		if a.Metadata.FromSparePool {
+			if _, _, err = cliTeamDirectDebitTx(ctx, tx, *p.TeamID, billingUID, a.UserID, cost, false, true, "cli_bgm", a.ID, "cli:bgm:"+a.ID, a.Model); err != nil {
+				return nil, false, err
+			}
+		} else {
+			if _, _, err = cliTeamReserveHoldTx(ctx, tx, *p.TeamID, billingUID, a.UserID, "bgm:"+a.ID, cost, a.Model); err != nil {
+				return nil, false, err
+			}
+		}
+	} else {
+		freeze := cost
+		if a.Metadata.FromSparePool {
+			freeze = 0
+		}
+		updated, err := tx.ExecContext(ctx, `UPDATE users SET balance=balance-$2,frozen_balance=COALESCE(frozen_balance,0)+$3,updated_at=NOW()
+ WHERE id=$1 AND deleted_at IS NULL AND balance >= $2::numeric`, billingUID, cost, freeze)
+		if err != nil {
+			return nil, false, err
+		}
+		n, err := updated.RowsAffected()
+		if err != nil {
+			return nil, false, err
+		}
+		if n != 1 {
+			return nil, false, service.ErrInsufficientBalance
+		}
 	}
 	if err = createCanvasAudioAsset(ctx, tx, a); err != nil {
 		return nil, false, err
@@ -297,31 +318,45 @@ func (r *canvasAudioAssetRepository) FinishBGM(ctx context.Context, a, b *servic
 	if token == "" && a.Status != service.CanvasAudioStatusFailed {
 		return false, service.ErrAudioAssetInvalid
 	}
+	var billingUID int64
+	var teamID sql.NullInt64
 	err = tx.QueryRowContext(ctx, `UPDATE canvas_bgm_jobs SET state=$3,actual_amount=CASE WHEN $3='completed' THEN hold_amount ELSE 0 END,
  poll_token=NULL,updated_at=NOW() WHERE asset_id=$1 AND user_id=$2 AND
  (($4='' AND state='submitting' AND poll_token IS NULL) OR ($4<>'' AND poll_token::text=$4 AND state IN ('submitting','processing','unknown')))
- RETURNING hold_amount`, a.ID, a.UserID, a.Status, token).Scan(&held)
+ RETURNING hold_amount, COALESCE(billing_user_id, user_id), team_id`, a.ID, a.UserID, a.Status, token).Scan(&held, &billingUID, &teamID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	refund := held
-	if a.Status == service.CanvasAudioStatusCompleted {
-		refund = 0
-	}
-	res, err := tx.ExecContext(ctx, `UPDATE users SET balance=balance+$3,frozen_balance=COALESCE(frozen_balance,0)-$2,updated_at=NOW()
- WHERE id=$1 AND COALESCE(frozen_balance,0)>=$2::numeric`, a.UserID, held, refund)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	if n != 1 {
-		return false, fmt.Errorf("BGM wallet hold is unavailable")
+	if teamID.Valid && teamID.Int64 > 0 && billingUID != a.UserID {
+		if a.Status == service.CanvasAudioStatusCompleted {
+			if _, _, err = cliTeamCaptureHoldTx(ctx, tx, teamID.Int64, billingUID, a.UserID, "bgm:"+a.ID, held, held, "cli_bgm", a.ID); err != nil {
+				return false, err
+			}
+		} else {
+			if _, _, err = cliTeamReleaseHoldTx(ctx, tx, teamID.Int64, billingUID, a.UserID, "bgm:"+a.ID, held); err != nil {
+				return false, err
+			}
+		}
+	} else {
+		refund := held
+		if a.Status == service.CanvasAudioStatusCompleted {
+			refund = 0
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE users SET balance=balance+$3,frozen_balance=COALESCE(frozen_balance,0)-$2,updated_at=NOW()
+ WHERE id=$1 AND COALESCE(frozen_balance,0)>=$2::numeric`, billingUID, held, refund)
+		if err != nil {
+			return false, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return false, err
+		}
+		if n != 1 {
+			return false, fmt.Errorf("BGM wallet hold is unavailable")
+		}
 	}
 	if b != nil {
 		if err = createCanvasAudioAsset(ctx, tx, b); err != nil {

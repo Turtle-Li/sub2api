@@ -94,7 +94,9 @@ type postUsageBillingParams struct {
 	// notification dedup. It is set from the billing command so replays of the
 	// same deduction keep one notification key, while a later deduction that
 	// crosses the threshold again gets its own key.
-	DeductionKey string
+	DeductionKey         string
+	CLITeamBillingUserID int64
+	CLITeamID            *int64
 }
 
 var ErrSimpleModeKeyRateLimitBillingUnavailable = errors.New("simple mode api key rate-limit billing unavailable")
@@ -417,6 +419,21 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	if cmd != nil && RequiresPermanentMeteredBalance(ctx) {
 		cmd.DisallowBonusBalance = true
 	}
+	isCLITeamBill := false
+	if p.User != nil {
+		if d, ok := CLIBillingDecisionFromContext(ctx); ok && d.IsTeam() {
+			isCLITeamBill = true
+			p.CLITeamBillingUserID = d.EffectiveBillingUserID()
+			p.CLITeamID = d.TeamID
+			if cmd != nil {
+				cmd.CLITeamBillingUserID = d.EffectiveBillingUserID()
+				cmd.CLITeamID = d.TeamID
+				cmd.CLITeamHoldRef = d.HoldRef
+				cmd.CLITeamHoldAmount = d.HoldAmount
+				cmd.DisallowBonusBalance = true
+			}
+		}
+	}
 	if cmd != nil && cmd.TeamBilling != nil {
 		if reservation := InflightReservationFromContext(ctx); reservation != nil {
 			cmd.TeamBilling.HoldToken = reservation.TeamFundingToken()
@@ -424,6 +441,9 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 		}
 	}
 	if teamUsageCommand(p) && (cmd == nil || cmd.TeamBilling == nil || cmd.RequestID == "" || repo == nil || p.SimpleModeKeyRateLimitOnly || p.IsSubscriptionBill) {
+		return false, ErrTeamSettlementUnavailable
+	}
+	if isCLITeamBill && (cmd == nil || cmd.RequestID == "" || repo == nil || p.SimpleModeKeyRateLimitOnly || p.IsSubscriptionBill) {
 		return false, ErrTeamSettlementUnavailable
 	}
 	if cmd == nil || cmd.RequestID == "" || repo == nil {
@@ -471,7 +491,7 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	}
 
 	finalizePostUsageBilling(billingCtx, p, deps, result)
-	if deps.cardDrops != nil && !teamUsageCommand(p) && !p.IsSubscriptionBill && !p.SimpleModeKeyRateLimitOnly && cmd.BalanceCost > 0 && cmd.VideoCount == 0 {
+	if deps.cardDrops != nil && !teamUsageCommand(p) && !isCLITeamBill && !p.IsSubscriptionBill && !p.SimpleModeKeyRateLimitOnly && cmd.BalanceCost > 0 && cmd.VideoCount == 0 {
 		// ActualCost is already finalized in wallet credits (including any bonus
 		// portion). Settlement currency is compatibility metadata, not another FX.
 		deps.cardDrops.OfferUsage(CardUsageEvent{UserID: cmd.UserID, Amount: cmd.BalanceCost, Image: cmd.ImageCount > 0,
@@ -517,7 +537,8 @@ func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, de
 	// charge. Without the batch flusher, persist inline with the usage task (in a
 	// worker or its synchronous overflow caller), without spawning detached work.
 	// Synchronous overflow remains backpressure, not a global DB concurrency cap.
-	if !p.IsSubscriptionBill && p.Platform != "" && p.Cost.ActualCost > 0 && p.User != nil && deps.userPlatformQuotaRepo != nil && deps.billingCacheService != nil {
+	isCLITeam := p.CLITeamID != nil && *p.CLITeamID > 0 && p.CLITeamBillingUserID > 0 && p.User != nil && p.CLITeamBillingUserID != p.User.ID
+	if !isCLITeam && !p.IsSubscriptionBill && p.Platform != "" && p.Cost.ActualCost > 0 && p.User != nil && deps.userPlatformQuotaRepo != nil && deps.billingCacheService != nil {
 		if deps.billingCacheService.HasUserPlatformQuotaLimit(ctx, p.User.ID, p.Platform) {
 			deps.billingCacheService.IncrementUserPlatformQuotaUsage(p.User.ID, p.Platform, p.Cost.ActualCost)
 			if deps.cfg == nil || !deps.cfg.Database.UserPlatformQuotaFlusherEnabled {
@@ -526,7 +547,7 @@ func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, de
 		}
 	}
 
-	if deps.balanceNotifyService != nil {
+	if deps.balanceNotifyService != nil && !isCLITeam {
 		deps.balanceNotifyService.submitUsageNotifications(p, deps, result)
 	}
 }
@@ -557,6 +578,10 @@ func syncBalanceCacheAfterDeduction(ctx context.Context, p *postUsageBillingPara
 	if p == nil || p.Cost == nil || p.User == nil || deps == nil || deps.billingCacheService == nil {
 		return
 	}
+	targetUID := p.User.ID
+	if p.CLITeamID != nil && *p.CLITeamID > 0 && p.CLITeamBillingUserID > 0 {
+		targetUID = p.CLITeamBillingUserID
+	}
 	walletDebit := p.Cost.ActualCost
 	if result != nil && result.TeamSettlement != nil {
 		walletDebit = result.TeamSettlement.WalletDebited
@@ -565,9 +590,9 @@ func syncBalanceCacheAfterDeduction(ctx context.Context, p *postUsageBillingPara
 		}
 	}
 	if result != nil && result.NewBalance != nil && (result.BonusBalanceChanged || deps.billingCacheService.balanceBelowEligibilityThreshold(*result.NewBalance)) {
-		if err := deps.billingCacheService.InvalidateUserBalanceWithFence(ctx, p.User.ID); err != nil {
+		if err := deps.billingCacheService.InvalidateUserBalanceWithFence(ctx, targetUID); err != nil {
 			slog.Warn("invalidate balance cache after deduction failed",
-				"user_id", p.User.ID,
+				"user_id", targetUID,
 				"new_balance", *result.NewBalance,
 				"balance_overdrafted", result.BalanceOverdrafted,
 				"error", err,
@@ -579,13 +604,13 @@ func syncBalanceCacheAfterDeduction(ctx context.Context, p *postUsageBillingPara
 		// 在途预留开启时同步扣减余额缓存：计费任务结束后才会释放预留，
 		// 必须保证此时准入读取的缓存余额已反映本次扣费，否则释放与扣减之间
 		// 仍存在「在途=0 且余额未扣」的窗口。本函数运行在计费 worker 中，不在请求热路径。
-		err := deps.billingCacheService.DeductBalanceCache(ctx, p.User.ID, walletDebit)
+		err := deps.billingCacheService.DeductBalanceCache(ctx, targetUID, walletDebit)
 		if err == nil {
 			return
 		}
-		logger.LegacyPrintf("service.gateway", "Warning: sync deduct balance cache failed for user %d, falling back to queue: %v", p.User.ID, err)
+		logger.LegacyPrintf("service.gateway", "Warning: sync deduct balance cache failed for user %d, falling back to queue: %v", targetUID, err)
 	}
-	deps.billingCacheService.QueueDeductBalance(p.User.ID, walletDebit)
+	deps.billingCacheService.QueueDeductBalance(targetUID, walletDebit)
 }
 
 // notifyBalanceLow sends balance low notification after deduction.

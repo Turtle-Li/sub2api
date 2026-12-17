@@ -290,6 +290,31 @@ func (s *BillingCacheService) ReserveGatewayInflight(ctx context.Context, key *A
 	if err != nil || key.Team == nil || key.Team.BillingMode != TeamBillingBalance {
 		return res, err
 	}
+	if validator, ok := s.apiKeyRateLimitLoader.(interface {
+		ValidateAndStampTeamBalanceAdmission(context.Context, *APIKey, float64, []TeamBudgetDimension) (time.Time, error)
+	}); ok {
+		// Pass the FULL reservation dimension list (including dimensions where the cached auth
+		// snapshot had Cap <= 0) so newly enabled team/member/key/project caps are never bypassed.
+		dims, dimErr := key.teamBudgetDimensionsForReservation()
+		if dimErr != nil {
+			res.Release()
+			return nil, dimErr
+		}
+		at, err := validator.ValidateAndStampTeamBalanceAdmission(ctx, key, estimate, dims)
+		if err != nil {
+			res.Release()
+			if TeamBillingReason(err) != "" {
+				return nil, err
+			}
+			return nil, ErrTeamBillingUnavailable.WithCause(err)
+		}
+		if res == nil {
+			res = &InflightReservation{}
+			res.refs.Store(1)
+		}
+		res.teamBalanceAt = at
+		return res, nil
+	}
 	reader, ok := s.apiKeyRateLimitLoader.(interface {
 		StampTeamBalanceAdmission(context.Context, *APIKey) (time.Time, error)
 	})

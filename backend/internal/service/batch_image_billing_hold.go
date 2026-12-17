@@ -66,7 +66,10 @@ func buildBatchImageHoldCommand(job *BatchImageJob, requestID string, actualAmou
 		RequestID:          requestID,
 		APIKeyID:           *job.APIKeyID,
 		UserID:             job.UserID,
+		BillingUserID:      job.EffectiveBillingUserID(),
+		TeamID:             job.TeamID,
 		BatchID:            job.BatchID,
+		Model:              job.Model,
 		HoldAmount:         holdAmount,
 		ActualAmount:       actualAmount,
 		RequestPayloadHash: strings.TrimSpace(payloadHash),
@@ -85,8 +88,12 @@ func reserveBatchImageBalanceHold(ctx context.Context, repo UsageBillingReposito
 		return nil
 	}
 	if _, err := repo.ReserveBatchImageBalance(ctx, cmd); err != nil {
-		if errors.Is(err, ErrBatchImageInsufficientBalance) {
-			return ErrBatchImageInsufficientBalance
+		if errors.Is(err, ErrBatchImageInsufficientBalance) ||
+			errors.Is(err, ErrCLITeamBalanceInsufficient) ||
+			errors.Is(err, ErrCLITeamBudgetExceeded) ||
+			errors.Is(err, ErrCLITeamModelForbidden) ||
+			errors.Is(err, ErrTeamForbidden) {
+			return err
 		}
 		return ErrBatchImageBillingHoldFailed.WithCause(err)
 	}
@@ -112,7 +119,7 @@ func captureBatchImageBalanceHold(ctx context.Context, repo UsageBillingReposito
 	if result == nil {
 		return 0, nil
 	}
-	if cards != nil && result.Applied && cmd.ActualAmount > 0 {
+	if cards != nil && result.Applied && cmd.ActualAmount > 0 && (cmd.TeamID == nil || *cmd.TeamID <= 0) {
 		cards.OfferUsage(CardUsageEvent{UserID: cmd.UserID, Amount: cmd.ActualAmount, Image: true, IdemKey: "img:" + job.BatchID, Detail: job.Model, At: time.Now()})
 	}
 	return result.BonusDeducted, nil

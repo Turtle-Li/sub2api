@@ -1,0 +1,1513 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
+)
+
+type mediaActivityRepository struct {
+	db *sql.DB
+}
+
+func NewMediaActivityRepository(db *sql.DB) service.MediaActivityRepository {
+	if db == nil {
+		return nil
+	}
+	return &mediaActivityRepository{db: db}
+}
+
+func mediaActivityInsertArgs(e service.MediaActivityEntry) []any {
+	var teamID sql.NullInt64
+	if e.TeamID != nil && *e.TeamID > 0 {
+		teamID = sql.NullInt64{Int64: *e.TeamID, Valid: true}
+	}
+	var finishedAt sql.NullTime
+	if e.FinishedAt != nil && !e.FinishedAt.IsZero() {
+		finishedAt = sql.NullTime{Time: e.FinishedAt.UTC(), Valid: true}
+	}
+	var holdAmt sql.NullFloat64
+	if e.HoldAmount != nil {
+		holdAmt = sql.NullFloat64{Float64: *e.HoldAmount, Valid: true}
+	}
+	var chargedAmt sql.NullFloat64
+	if e.ChargedAmount != nil {
+		chargedAmt = sql.NullFloat64{Float64: *e.ChargedAmount, Valid: true}
+	}
+	created := e.CreatedAt.UTC()
+	if created.IsZero() {
+		created = time.Now().UTC()
+	}
+	updated := e.UpdatedAt.UTC()
+	if updated.IsZero() {
+		updated = created
+	}
+	repeat := e.RepeatCount
+	if repeat <= 0 {
+		repeat = 1
+	}
+	metaJSON := "{}"
+	if e.Meta != nil && !e.Meta.IsEmpty() {
+		if b, err := json.Marshal(e.Meta); err == nil && len(b) > 0 {
+			metaJSON = string(b)
+		}
+	}
+	return []any{
+		created, updated, finishedAt, e.UserID, teamID,
+		e.Source, e.Operation, e.GrantID, e.OperationID, e.ResourceID,
+		e.Model, e.Status, e.HTTPStatus, e.ErrorCode, e.ErrorDetail,
+		holdAmt, chargedAmt, e.Currency, e.RefundState, e.DurationMs, repeat, metaJSON,
+	}
+}
+
+func (r *mediaActivityRepository) InsertBatch(ctx context.Context, entries []service.MediaActivityEntry) error {
+	if r == nil || r.db == nil || len(entries) == 0 {
+		return nil
+	}
+	const cols = 22
+	const insertHeader = `INSERT INTO media_activity_logs (
+		created_at, updated_at, finished_at, user_id, team_id,
+		source, operation, grant_id, operation_id, resource_id,
+		model, status, http_status, error_code, error_detail,
+		hold_amount, charged_amount, currency, refund_state, duration_ms, repeat_count, meta
+	) VALUES `
+
+	var sb strings.Builder
+	sb.WriteString(insertHeader)
+
+	args := make([]any, 0, len(entries)*cols)
+	for i, e := range entries {
+		if i > 0 {
+			sb.WriteByte(',')
+		}
+		base := i * cols
+		sb.WriteByte('(')
+		for c := 1; c <= cols; c++ {
+			if c > 1 {
+				sb.WriteByte(',')
+			}
+			sb.WriteByte('$')
+			sb.WriteString(strconv.Itoa(base + c))
+		}
+		sb.WriteByte(')')
+		args = append(args, mediaActivityInsertArgs(e)...)
+	}
+	if _, err := r.db.ExecContext(ctx, sb.String(), args...); err == nil {
+		return nil
+	} else if len(entries) == 1 || ctx.Err() != nil {
+		return err
+	} else {
+		// Isolate poison rows so one malformed entry never drops the whole batch.
+		slog.Warn("media_activity_batch_insert_fallback_single_row", "rows", len(entries), "error", err)
+	}
+
+	const singleInsert = insertHeader + `($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)`
+	var lastErr error
+	for _, e := range entries {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if _, rowErr := r.db.ExecContext(ctx, singleInsert, mediaActivityInsertArgs(e)...); rowErr != nil {
+			lastErr = rowErr
+			slog.Warn("media_activity_single_row_insert_failed", "user_id", e.UserID, "op", e.Operation, "error", rowErr)
+		}
+	}
+	return lastErr
+}
+
+const mediaActivitySafeDurationExpr = `CASE WHEN $9 > 0 THEN $9 ELSE LEAST(2147483647, GREATEST(duration_ms, (EXTRACT(EPOCH FROM ($8 - created_at)) * 1000)::BIGINT))::INT END`
+
+func (r *mediaActivityRepository) UpdateTerminalBatch(ctx context.Context, updates []service.MediaActivityTerminalUpdate) ([]service.MediaActivityHourlyDelta, error) {
+	if r == nil || r.db == nil || len(updates) == 0 {
+		return nil, nil
+	}
+	deltas := make([]service.MediaActivityHourlyDelta, 0, len(updates))
+	var lastErr error
+
+	scanReturning := func(rows *sql.Rows, fallbackTime time.Time) (int, error) {
+		defer func() { _ = rows.Close() }()
+		matched := 0
+		for rows.Next() {
+			var src, op, st int16
+			var errCode string
+			var charged float64
+			var durMs int32
+			var finAt sql.NullTime
+			if err := rows.Scan(&src, &op, &st, &errCode, &charged, &durMs, &finAt); err != nil {
+				return matched, err
+			}
+			matched++
+			ts := fallbackTime
+			if finAt.Valid {
+				ts = finAt.Time.UTC()
+			}
+			deltas = append(deltas, service.MediaActivityHourlyDelta{
+				BucketHour:    ts.Truncate(time.Hour),
+				Source:        src,
+				Operation:     op,
+				Status:        st,
+				ErrorCode:     errCode,
+				RequestCount:  1,
+				RepeatSum:     1,
+				ChargedSum:    charged,
+				DurationMsSum: max(0, int64(durMs)),
+			})
+		}
+		return matched, rows.Err()
+	}
+
+	for _, u := range updates {
+		if ctx.Err() != nil {
+			return deltas, ctx.Err()
+		}
+		since := u.CreatedHint.UTC()
+		if since.IsZero() {
+			since = time.Now().UTC().Add(-24 * time.Hour)
+		} else {
+			since = since.Add(-15 * time.Minute)
+		}
+		finished := u.FinishedAt.UTC()
+		if finished.IsZero() {
+			finished = time.Now().UTC()
+		}
+		var charged sql.NullFloat64
+		if u.ChargedAmount != nil {
+			charged = sql.NullFloat64{Float64: *u.ChargedAmount, Valid: true}
+		}
+
+		matched := 0
+		if u.OperationID != "" {
+			rows, err := r.db.QueryContext(ctx, `UPDATE media_activity_logs
+				SET status=$1,
+				    http_status=CASE WHEN $2 > 0 THEN $2 ELSE http_status END,
+				    error_code=CASE WHEN $3 <> '' THEN $3 ELSE error_code END,
+				    error_detail=CASE WHEN $4 <> '' THEN $4 ELSE error_detail END,
+				    charged_amount=COALESCE($5, charged_amount),
+				    currency=CASE WHEN $6 <> '' THEN $6 ELSE currency END,
+				    refund_state=$7,
+				    finished_at=$8,
+				    duration_ms=`+mediaActivitySafeDurationExpr+`,
+				    updated_at=NOW()
+				WHERE operation_id=$10
+				  AND ($12::bigint = 0 OR user_id=$12)
+				  AND created_at >= $11
+				  AND status IN (1, 4)
+				RETURNING source, operation, status, error_code, COALESCE(charged_amount, 0)::double precision, duration_ms, finished_at`,
+				u.Status, u.HTTPStatus, u.ErrorCode, u.ErrorDetail,
+				charged, u.Currency, u.RefundState, finished, u.DurationMs,
+				u.OperationID, since, u.UserID)
+			if err != nil {
+				lastErr = err
+				slog.Warn("media_activity_terminal_update_op_failed", "operation_id", u.OperationID, "error", err)
+				continue
+			}
+			n, scanErr := scanReturning(rows, finished)
+			if scanErr != nil {
+				lastErr = scanErr
+				continue
+			}
+			matched = n
+		}
+		if matched == 0 && u.ResourceID != "" {
+			rows, err := r.db.QueryContext(ctx, `UPDATE media_activity_logs
+				SET status=$1,
+				    http_status=CASE WHEN $2 > 0 THEN $2 ELSE http_status END,
+				    error_code=CASE WHEN $3 <> '' THEN $3 ELSE error_code END,
+				    error_detail=CASE WHEN $4 <> '' THEN $4 ELSE error_detail END,
+				    charged_amount=COALESCE($5, charged_amount),
+				    currency=CASE WHEN $6 <> '' THEN $6 ELSE currency END,
+				    refund_state=$7,
+				    finished_at=$8,
+				    duration_ms=`+mediaActivitySafeDurationExpr+`,
+				    updated_at=NOW()
+				WHERE resource_id=$10
+				  AND operation=$11
+				  AND ($13::bigint = 0 OR user_id=$13)
+				  AND created_at >= $12
+				  AND status IN (1, 4)
+				RETURNING source, operation, status, error_code, COALESCE(charged_amount, 0)::double precision, duration_ms, finished_at`,
+				u.Status, u.HTTPStatus, u.ErrorCode, u.ErrorDetail,
+				charged, u.Currency, u.RefundState, finished, u.DurationMs,
+				u.ResourceID, u.Operation, since, u.UserID)
+			if err != nil {
+				lastErr = err
+				slog.Warn("media_activity_terminal_update_res_failed", "resource_id", u.ResourceID, "error", err)
+				continue
+			}
+			if _, scanErr := scanReturning(rows, finished); scanErr != nil {
+				lastErr = scanErr
+				continue
+			}
+		}
+	}
+	return deltas, lastErr
+}
+
+func (r *mediaActivityRepository) UpsertHourlyBatch(ctx context.Context, deltas []service.MediaActivityHourlyDelta) error {
+	if r == nil || r.db == nil || len(deltas) == 0 {
+		return nil
+	}
+	const cols = 9
+	var sb strings.Builder
+	sb.WriteString(`INSERT INTO media_activity_hourly (
+		bucket_hour, source, operation, status, error_code,
+		request_count, repeat_sum, charged_sum, duration_ms_sum
+	) VALUES `)
+
+	args := make([]any, 0, len(deltas)*cols)
+	for i, d := range deltas {
+		if i > 0 {
+			sb.WriteByte(',')
+		}
+		base := i * cols
+		sb.WriteByte('(')
+		for c := 1; c <= cols; c++ {
+			if c > 1 {
+				sb.WriteByte(',')
+			}
+			sb.WriteByte('$')
+			sb.WriteString(strconv.Itoa(base + c))
+		}
+		sb.WriteByte(')')
+		args = append(args,
+			d.BucketHour.UTC().Truncate(time.Hour),
+			d.Source, d.Operation, d.Status, d.ErrorCode,
+			d.RequestCount, d.RepeatSum, d.ChargedSum, d.DurationMsSum,
+		)
+	}
+	sb.WriteString(` ON CONFLICT (bucket_hour, source, operation, status, error_code) DO UPDATE SET
+		request_count = media_activity_hourly.request_count + EXCLUDED.request_count,
+		repeat_sum = media_activity_hourly.repeat_sum + EXCLUDED.repeat_sum,
+		charged_sum = media_activity_hourly.charged_sum + EXCLUDED.charged_sum,
+		duration_ms_sum = media_activity_hourly.duration_ms_sum + EXCLUDED.duration_ms_sum,
+		updated_at = NOW()`)
+
+	_, err := r.db.ExecContext(ctx, sb.String(), args...)
+	return err
+}
+
+func (r *mediaActivityRepository) beginReadOnlyTx(ctx context.Context) (*sql.Tx, error) {
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `SET LOCAL statement_timeout = '2000ms'`); err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	return tx, nil
+}
+
+func buildMediaActivityWhere(filter service.MediaActivityListFilter, startIdx int) (string, []any) {
+	clauses := []string{
+		fmt.Sprintf("created_at >= $%d", startIdx),
+		fmt.Sprintf("created_at <= $%d", startIdx+1),
+	}
+	args := []any{filter.StartTime.UTC(), filter.EndTime.UTC()}
+	next := startIdx + 2
+
+	if filter.UserID != nil && *filter.UserID > 0 {
+		clauses = append(clauses, fmt.Sprintf("user_id = $%d", next))
+		args = append(args, *filter.UserID)
+		next++
+	}
+	if filter.TeamID != nil && *filter.TeamID > 0 {
+		clauses = append(clauses, fmt.Sprintf("team_id = $%d", next))
+		args = append(args, *filter.TeamID)
+		next++
+	}
+	switch strings.ToLower(strings.TrimSpace(filter.WalletScope)) {
+	case "team":
+		clauses = append(clauses, "team_id IS NOT NULL AND team_id > 0")
+	case "personal":
+		clauses = append(clauses, "(team_id IS NULL OR team_id <= 0)")
+	}
+	if filter.Source != nil && *filter.Source > 0 {
+		clauses = append(clauses, fmt.Sprintf("source = $%d", next))
+		args = append(args, *filter.Source)
+		next++
+	}
+	if filter.Operation != nil && *filter.Operation > 0 {
+		clauses = append(clauses, fmt.Sprintf("operation = $%d", next))
+		args = append(args, *filter.Operation)
+		next++
+	}
+	if filter.FailuresOnly {
+		clauses = append(clauses, "status IN (3, 4, 5)")
+	} else if filter.Status != nil && *filter.Status > 0 {
+		clauses = append(clauses, fmt.Sprintf("status = $%d", next))
+		args = append(args, *filter.Status)
+		next++
+	}
+	if code := strings.TrimSpace(filter.ErrorCode); code != "" {
+		clauses = append(clauses, fmt.Sprintf("error_code = $%d", next))
+		args = append(args, code)
+		next++
+	}
+	if gid := strings.TrimSpace(filter.GrantID); gid != "" {
+		clauses = append(clauses, fmt.Sprintf("grant_id = $%d", next))
+		args = append(args, gid)
+		next++
+	}
+	if rid := strings.TrimSpace(filter.ResourceID); rid != "" {
+		clauses = append(clauses, fmt.Sprintf("resource_id = $%d", next))
+		args = append(args, rid)
+		next++
+	}
+	if filter.Cursor != nil {
+		clauses = append(clauses, fmt.Sprintf("(created_at, id) < ($%d, $%d)", next, next+1))
+		args = append(args, filter.Cursor.CreatedAt.UTC(), filter.Cursor.ID)
+	}
+	return strings.Join(clauses, " AND "), args
+}
+
+func (r *mediaActivityRepository) List(ctx context.Context, filter service.MediaActivityListFilter) (*service.MediaActivityListResult, error) {
+	if r == nil || r.db == nil {
+		return &service.MediaActivityListResult{Items: []service.MediaActivityEntry{}}, nil
+	}
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 30
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	tx, err := r.beginReadOnlyTx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	where, args := buildMediaActivityWhere(filter, 1)
+	args = append(args, limit+1)
+	query := fmt.Sprintf(`SELECT
+		id, created_at, updated_at, finished_at, user_id, team_id,
+		source, operation, grant_id, operation_id, resource_id,
+		model, status, http_status, error_code, error_detail,
+		hold_amount, charged_amount, currency, refund_state, duration_ms, repeat_count,
+		COALESCE(meta, '{}'::jsonb)
+	FROM media_activity_logs
+	WHERE %s
+	ORDER BY created_at DESC, id DESC
+	LIMIT $%d`, where, len(args))
+
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	items := make([]service.MediaActivityEntry, 0, limit+1)
+	for rows.Next() {
+		entry, err := scanMediaActivityRow(rows, filter.AdminView)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, entry)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	hasMore := len(items) > limit
+	if hasMore {
+		items = items[:limit]
+	}
+
+	if len(items) > 0 {
+		r.hydrateDisplayMetadata(ctx, tx, items, filter.AdminView)
+	}
+
+	res := &service.MediaActivityListResult{
+		Items:   items,
+		HasMore: hasMore,
+	}
+	if hasMore && len(items) > 0 {
+		last := items[len(items)-1]
+		res.NextCursor = service.EncodeMediaActivityCursor(last.CreatedAt, last.ID)
+	}
+	return res, nil
+}
+
+func (r *mediaActivityRepository) hydrateDisplayMetadata(ctx context.Context, tx *sql.Tx, items []service.MediaActivityEntry, adminView bool) {
+	grantSet := make(map[string]struct{})
+	grantIDs := make([]string, 0)
+	userSet := make(map[int64]struct{})
+	userIDs := make([]int64, 0)
+	teamSet := make(map[int64]struct{})
+	teamIDs := make([]int64, 0)
+
+	for _, it := range items {
+		if it.GrantID != "" {
+			if _, ok := grantSet[it.GrantID]; !ok {
+				grantSet[it.GrantID] = struct{}{}
+				grantIDs = append(grantIDs, it.GrantID)
+			}
+		}
+		if it.TeamID != nil && *it.TeamID > 0 {
+			if _, ok := teamSet[*it.TeamID]; !ok {
+				teamSet[*it.TeamID] = struct{}{}
+				teamIDs = append(teamIDs, *it.TeamID)
+			}
+		}
+		if adminView && it.UserID > 0 {
+			if _, ok := userSet[it.UserID]; !ok {
+				userSet[it.UserID] = struct{}{}
+				userIDs = append(userIDs, it.UserID)
+			}
+		}
+	}
+
+	if len(teamIDs) > 0 {
+		teamNames := make(map[int64]string, len(teamIDs))
+		rows, err := tx.QueryContext(ctx, `SELECT id, COALESCE(name, '') FROM teams WHERE id = ANY($1)`, pq.Array(teamIDs))
+		if err == nil {
+			for rows.Next() {
+				var id int64
+				var name string
+				if rows.Scan(&id, &name) == nil && strings.TrimSpace(name) != "" {
+					teamNames[id] = strings.TrimSpace(name)
+				}
+			}
+			_ = rows.Close()
+		}
+		for i := range items {
+			if items[i].TeamID != nil {
+				if name, ok := teamNames[*items[i].TeamID]; ok {
+					items[i].TeamName = name
+				}
+			}
+		}
+	}
+
+	if len(grantIDs) > 0 {
+		grantNames := make(map[string]string, len(grantIDs))
+		rows, err := tx.QueryContext(ctx, `SELECT id, device_name FROM cli_oauth_grants WHERE id = ANY($1)`, pq.Array(grantIDs))
+		if err == nil {
+			for rows.Next() {
+				var id, name string
+				if rows.Scan(&id, &name) == nil {
+					grantNames[id] = name
+				}
+			}
+			_ = rows.Close()
+		}
+		for i := range items {
+			if name, ok := grantNames[items[i].GrantID]; ok {
+				items[i].DeviceName = name
+			}
+		}
+	}
+
+	if adminView && len(userIDs) > 0 {
+		type userInfo struct{ email, username string }
+		users := make(map[int64]userInfo, len(userIDs))
+		rows, err := tx.QueryContext(ctx, `SELECT id, COALESCE(email,''), COALESCE(username,'') FROM users WHERE id = ANY($1)`, pq.Array(userIDs))
+		if err == nil {
+			for rows.Next() {
+				var id int64
+				var email, username string
+				if rows.Scan(&id, &email, &username) == nil {
+					users[id] = userInfo{email: email, username: username}
+				}
+			}
+			_ = rows.Close()
+		}
+		for i := range items {
+			if info, ok := users[items[i].UserID]; ok {
+				items[i].UserEmail = info.email
+				items[i].Username = info.username
+			}
+		}
+	}
+
+	if !adminView {
+		// Enforce strict end-user field allowlist AFTER hydrating TeamName & DeviceName
+		// so device lookup uses the full GrantID while internal ops identifiers never leak.
+		for i := range items {
+			items[i].ErrorDetail = ""
+			items[i].ErrorCode = ""
+			items[i].HTTPStatus = 0
+			items[i].OperationID = ""
+			items[i].GrantID = ""
+			items[i].TeamID = nil
+		}
+	}
+}
+
+func (r *mediaActivityRepository) Stats(ctx context.Context, filter service.MediaActivityListFilter) (*service.MediaActivityStats, error) {
+	if r == nil || r.db == nil {
+		return &service.MediaActivityStats{ByOperation: []service.MediaActivityOpBreakdown{}, TopErrorCodes: []service.MediaActivityErrorBucket{}}, nil
+	}
+
+	tx, err := r.beginReadOnlyTx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// Use compact hourly rollup when querying global admin ranges >= 6h without per-user/grant/resource filters.
+	useRollup := filter.AdminView &&
+		filter.UserID == nil &&
+		filter.TeamID == nil &&
+		strings.TrimSpace(filter.WalletScope) == "" &&
+		filter.GrantID == "" &&
+		filter.ResourceID == "" &&
+		filter.EndTime.Sub(filter.StartTime) >= 6*time.Hour
+
+	if useRollup {
+		stats, err := r.statsFromRollup(ctx, tx, filter)
+		if err == nil && stats != nil {
+			return stats, nil
+		}
+	}
+
+	return r.statsFromRaw(ctx, tx, filter)
+}
+
+func (r *mediaActivityRepository) statsFromRollup(ctx context.Context, tx *sql.Tx, filter service.MediaActivityListFilter) (*service.MediaActivityStats, error) {
+	clauses := []string{"bucket_hour >= $1", "bucket_hour <= $2"}
+	args := []any{filter.StartTime.UTC().Truncate(time.Hour), filter.EndTime.UTC().Truncate(time.Hour)}
+	next := 3
+	if filter.Source != nil && *filter.Source > 0 {
+		clauses = append(clauses, fmt.Sprintf("source = $%d", next))
+		args = append(args, *filter.Source)
+		next++
+	}
+	if filter.Operation != nil && *filter.Operation > 0 {
+		clauses = append(clauses, fmt.Sprintf("operation = $%d", next))
+		args = append(args, *filter.Operation)
+		next++
+	}
+	if filter.FailuresOnly {
+		clauses = append(clauses, "status IN (3, 4, 5)")
+	} else if filter.Status != nil && *filter.Status > 0 {
+		clauses = append(clauses, fmt.Sprintf("status = $%d", next))
+		args = append(args, *filter.Status)
+		next++
+	}
+	if code := strings.TrimSpace(filter.ErrorCode); code != "" {
+		clauses = append(clauses, fmt.Sprintf("error_code = $%d", next))
+		args = append(args, code)
+	}
+	where := strings.Join(clauses, " AND ")
+
+	stats := &service.MediaActivityStats{
+		ByOperation:   []service.MediaActivityOpBreakdown{},
+		TopErrorCodes: []service.MediaActivityErrorBucket{},
+		FromRollup:    true,
+	}
+
+	var totalDurMs int64
+	rows, err := tx.QueryContext(ctx, fmt.Sprintf(`SELECT
+		operation,
+		COALESCE(SUM(request_count), 0),
+		COALESCE(SUM(CASE WHEN status = 2 THEN request_count ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN status = 3 THEN repeat_sum ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN status IN (1, 4) THEN request_count ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN status = 5 THEN request_count ELSE 0 END), 0),
+		COALESCE(SUM(charged_sum), 0)::double precision,
+		COALESCE(SUM(duration_ms_sum), 0)
+	FROM media_activity_hourly
+	WHERE %s
+	GROUP BY operation
+	ORDER BY operation`, where), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		var op int16
+		var tot, succ, fail, inProg, rev, dur int64
+		var charged float64
+		if err := rows.Scan(&op, &tot, &succ, &fail, &inProg, &rev, &charged, &dur); err != nil {
+			return nil, err
+		}
+		stats.TotalRequests += tot
+		stats.SucceededCount += succ
+		stats.FailedCount += fail
+		stats.InProgressCount += inProg
+		stats.ReviewCount += rev
+		stats.TotalCharged += charged
+		totalDurMs += dur
+		stats.ByOperation = append(stats.ByOperation, service.MediaActivityOpBreakdown{
+			Operation:  op,
+			Label:      service.MediaActivityOpName(op),
+			Total:      tot,
+			Succeeded:  succ,
+			Failed:     fail,
+			ChargedSum: charged,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if denom := stats.SucceededCount + stats.FailedCount; denom > 0 {
+		stats.SuccessRate = float64(stats.SucceededCount) * 100.0 / float64(denom)
+	}
+	if stats.TotalRequests > 0 {
+		stats.AvgDurationMs = totalDurMs / stats.TotalRequests
+	}
+
+	errRows, err := tx.QueryContext(ctx, fmt.Sprintf(`SELECT error_code, COALESCE(SUM(repeat_sum), 0) AS cnt
+	FROM media_activity_hourly
+	WHERE %s AND error_code <> ''
+	GROUP BY error_code
+	ORDER BY cnt DESC
+	LIMIT 8`, where), args...)
+	if err == nil {
+		for errRows.Next() {
+			var b service.MediaActivityErrorBucket
+			if errRows.Scan(&b.ErrorCode, &b.Count) == nil {
+				stats.TopErrorCodes = append(stats.TopErrorCodes, b)
+			}
+		}
+		_ = errRows.Close()
+	}
+	return stats, nil
+}
+
+func (r *mediaActivityRepository) statsFromRaw(ctx context.Context, tx *sql.Tx, filter service.MediaActivityListFilter) (*service.MediaActivityStats, error) {
+	f := filter
+	f.Cursor = nil
+	where, args := buildMediaActivityWhere(f, 1)
+
+	stats := &service.MediaActivityStats{
+		ByOperation:   []service.MediaActivityOpBreakdown{},
+		TopErrorCodes: []service.MediaActivityErrorBucket{},
+	}
+
+	var totalDurMs int64
+	rows, err := tx.QueryContext(ctx, fmt.Sprintf(`SELECT
+		operation,
+		COUNT(*),
+		COUNT(*) FILTER (WHERE status = 2),
+		COALESCE(SUM(repeat_count) FILTER (WHERE status = 3), 0),
+		COUNT(*) FILTER (WHERE status IN (1, 4)),
+		COUNT(*) FILTER (WHERE status = 5),
+		COALESCE(SUM(COALESCE(charged_amount, 0)), 0)::double precision,
+		COALESCE(SUM(duration_ms), 0)
+	FROM media_activity_logs
+	WHERE %s
+	GROUP BY operation
+	ORDER BY operation`, where), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		var op int16
+		var tot, succ, fail, inProg, rev, dur int64
+		var charged float64
+		if err := rows.Scan(&op, &tot, &succ, &fail, &inProg, &rev, &charged, &dur); err != nil {
+			return nil, err
+		}
+		stats.TotalRequests += tot
+		stats.SucceededCount += succ
+		stats.FailedCount += fail
+		stats.InProgressCount += inProg
+		stats.ReviewCount += rev
+		stats.TotalCharged += charged
+		totalDurMs += dur
+		stats.ByOperation = append(stats.ByOperation, service.MediaActivityOpBreakdown{
+			Operation:  op,
+			Label:      service.MediaActivityOpName(op),
+			Total:      tot,
+			Succeeded:  succ,
+			Failed:     fail,
+			ChargedSum: charged,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if denom := stats.SucceededCount + stats.FailedCount; denom > 0 {
+		stats.SuccessRate = float64(stats.SucceededCount) * 100.0 / float64(denom)
+	}
+	if stats.TotalRequests > 0 {
+		stats.AvgDurationMs = totalDurMs / stats.TotalRequests
+	}
+
+	errRows, err := tx.QueryContext(ctx, fmt.Sprintf(`SELECT error_code, COALESCE(SUM(repeat_count), 0) AS cnt
+	FROM media_activity_logs
+	WHERE %s AND error_code <> ''
+	GROUP BY error_code
+	ORDER BY cnt DESC
+	LIMIT 8`, where), args...)
+	if err == nil {
+		for errRows.Next() {
+			var b service.MediaActivityErrorBucket
+			if errRows.Scan(&b.ErrorCode, &b.Count) == nil {
+				stats.TopErrorCodes = append(stats.TopErrorCodes, b)
+			}
+		}
+		_ = errRows.Close()
+	}
+	return stats, nil
+}
+
+func (r *mediaActivityRepository) GetDetail(ctx context.Context, createdAt time.Time, id int64, userID *int64, adminView bool) (*service.MediaActivityEntry, error) {
+	if r == nil || r.db == nil || id <= 0 {
+		return nil, sql.ErrNoRows
+	}
+	tx, err := r.beginReadOnlyTx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var row *sql.Row
+	if !createdAt.IsZero() {
+		if userID != nil && *userID > 0 {
+			row = tx.QueryRowContext(ctx, `SELECT
+				id, created_at, updated_at, finished_at, user_id, team_id,
+				source, operation, grant_id, operation_id, resource_id,
+				model, status, http_status, error_code, error_detail,
+				hold_amount, charged_amount, currency, refund_state, duration_ms, repeat_count,
+				COALESCE(meta, '{}'::jsonb)
+			FROM media_activity_logs WHERE created_at=$1 AND id=$2 AND user_id=$3`, createdAt.UTC(), id, *userID)
+		} else {
+			row = tx.QueryRowContext(ctx, `SELECT
+				id, created_at, updated_at, finished_at, user_id, team_id,
+				source, operation, grant_id, operation_id, resource_id,
+				model, status, http_status, error_code, error_detail,
+				hold_amount, charged_amount, currency, refund_state, duration_ms, repeat_count,
+				COALESCE(meta, '{}'::jsonb)
+			FROM media_activity_logs WHERE created_at=$1 AND id=$2`, createdAt.UTC(), id)
+		}
+	} else {
+		since := time.Now().UTC().Add(-30 * 24 * time.Hour)
+		if userID != nil && *userID > 0 {
+			row = tx.QueryRowContext(ctx, `SELECT
+				id, created_at, updated_at, finished_at, user_id, team_id,
+				source, operation, grant_id, operation_id, resource_id,
+				model, status, http_status, error_code, error_detail,
+				hold_amount, charged_amount, currency, refund_state, duration_ms, repeat_count,
+				COALESCE(meta, '{}'::jsonb)
+			FROM media_activity_logs WHERE created_at >= $1 AND id=$2 AND user_id=$3 LIMIT 1`, since, id, *userID)
+		} else {
+			row = tx.QueryRowContext(ctx, `SELECT
+				id, created_at, updated_at, finished_at, user_id, team_id,
+				source, operation, grant_id, operation_id, resource_id,
+				model, status, http_status, error_code, error_detail,
+				hold_amount, charged_amount, currency, refund_state, duration_ms, repeat_count,
+				COALESCE(meta, '{}'::jsonb)
+			FROM media_activity_logs WHERE created_at >= $1 AND id=$2 LIMIT 1`, since, id)
+		}
+	}
+
+	entry, err := scanMediaActivityRow(row, adminView)
+	if err != nil {
+		return nil, err
+	}
+	slice := []service.MediaActivityEntry{entry}
+	r.hydrateDisplayMetadata(ctx, tx, slice, adminView)
+	return &slice[0], nil
+}
+
+type mediaActivityRowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanMediaActivityRow(scanner mediaActivityRowScanner, adminView bool) (service.MediaActivityEntry, error) {
+	var e service.MediaActivityEntry
+	var finishedAt sql.NullTime
+	var teamID sql.NullInt64
+	var holdAmt, chargedAmt sql.NullFloat64
+	var metaRaw []byte
+
+	err := scanner.Scan(
+		&e.ID, &e.CreatedAt, &e.UpdatedAt, &finishedAt, &e.UserID, &teamID,
+		&e.Source, &e.Operation, &e.GrantID, &e.OperationID, &e.ResourceID,
+		&e.Model, &e.Status, &e.HTTPStatus, &e.ErrorCode, &e.ErrorDetail,
+		&holdAmt, &chargedAmt, &e.Currency, &e.RefundState, &e.DurationMs, &e.RepeatCount,
+		&metaRaw,
+	)
+	if err != nil {
+		return e, err
+	}
+	if finishedAt.Valid {
+		t := finishedAt.Time.UTC()
+		e.FinishedAt = &t
+	}
+	if teamID.Valid && teamID.Int64 > 0 {
+		v := teamID.Int64
+		e.TeamID = &v
+		e.WalletScope = "team"
+	} else {
+		e.WalletScope = "personal"
+	}
+	if holdAmt.Valid {
+		v := holdAmt.Float64
+		e.HoldAmount = &v
+	}
+	if chargedAmt.Valid {
+		v := chargedAmt.Float64
+		e.ChargedAmount = &v
+	}
+	if len(metaRaw) > 0 {
+		var parsed service.MediaActivityMeta
+		if json.Unmarshal(metaRaw, &parsed) == nil && !parsed.IsEmpty() {
+			e.Meta = &parsed
+		}
+	}
+	e.SourceLabel = service.MediaActivitySourceName(e.Source)
+	e.OpLabel = service.MediaActivityOpName(e.Operation)
+	e.StatusLabel = service.MediaActivityStatusName(e.Status)
+	e.RefundLabel = service.MediaActivityRefundName(e.RefundState)
+	e.UserErrorHint = service.UserSafeMediaActivityError(e.ErrorCode, e.HTTPStatus)
+	if !adminView {
+		// Strip raw internal error detail early; GrantID/TeamID/ops fields are stripped
+		// in hydrateDisplayMetadata right after DeviceName & TeamName lookup completes.
+		e.ErrorDetail = ""
+	}
+	return e, nil
+}
+
+// ReconcileOpenBatch scans only the tiny partial index idx_media_activity_open
+// and synchronizes terminal states from authoritative media source tables.
+func (r *mediaActivityRepository) ReconcileOpenBatch(ctx context.Context, olderThan time.Duration, limit int) (int, error) {
+	if r == nil || r.db == nil {
+		return 0, nil
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	cutoff := time.Now().UTC().Add(-olderThan)
+	staleCutoff := time.Now().UTC().Add(-24 * time.Hour)
+	// Restrict scan to async operations backed by authoritative job tables so sync/unmapped
+	// operations can never clog the bounded 100-row reconciliation window.
+	rows, err := r.db.QueryContext(ctx, `SELECT id, created_at, user_id, source, operation, resource_id
+		FROM media_activity_logs
+		WHERE status IN (1, 4)
+		  AND operation IN (1, 2, 4)
+		  AND created_at <= $1
+		  AND resource_id <> ''
+		ORDER BY created_at ASC
+		LIMIT $2`, cutoff, limit)
+	if err != nil {
+		return 0, err
+	}
+	type openRow struct {
+		id         int64
+		createdAt  time.Time
+		userID     int64
+		source     int16
+		operation  int16
+		resourceID string
+	}
+	open := make([]openRow, 0, limit)
+	for rows.Next() {
+		var o openRow
+		if err := rows.Scan(&o.id, &o.createdAt, &o.userID, &o.source, &o.operation, &o.resourceID); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		open = append(open, o)
+	}
+	_ = rows.Close()
+
+	updated := 0
+	for _, o := range open {
+		var status int16
+		var errCode, errDetail, currency string
+		var charged sql.NullFloat64
+		var refund int16
+		var matched bool
+
+		switch o.operation {
+		case service.MediaActivityOpImage:
+			var st, errMsg string
+			var cost sql.NullFloat64
+			var cur sql.NullString
+			err := r.db.QueryRowContext(ctx, `SELECT status, COALESCE(last_error_message,''), actual_cost, COALESCE(currency,'')
+				FROM batch_image_jobs WHERE user_id=$1 AND batch_id=$2 ORDER BY id DESC LIMIT 1`, o.userID, o.resourceID).Scan(&st, &errMsg, &cost, &cur)
+			if err == nil {
+				switch service.PublicBatchImageStatus(st) {
+				case "completed":
+					status, charged, currency, matched = service.MediaActivityStatusSucceeded, cost, cur.String, true
+				case "failed", "cancelled", "expired":
+					status, errCode, errDetail, refund, matched = service.MediaActivityStatusFailed, "JOB_FAILED", service.SanitizeMediaActivityErrorDetail(errMsg), service.MediaActivityRefundFull, true
+				}
+			}
+		case service.MediaActivityOpVideo:
+			var st string
+			var review bool
+			var cost sql.NullFloat64
+			var cur sql.NullString
+			err := r.db.QueryRowContext(ctx, `SELECT state, billing_review, charged_amount, COALESCE(charged_currency,'')
+				FROM video_studio_jobs WHERE user_id=$1 AND id::text=$2 LIMIT 1`, o.userID, o.resourceID).Scan(&st, &review, &cost, &cur)
+			if err == nil {
+				switch {
+				case review || st == "uncertain":
+					status, errCode, matched = service.MediaActivityStatusReview, "BILLING_REVIEW", true
+				case st == "completed":
+					status, charged, currency, matched = service.MediaActivityStatusSucceeded, cost, cur.String, true
+				case st == "failed", st == "expired":
+					status, errCode, refund, matched = service.MediaActivityStatusFailed, "JOB_FAILED", service.MediaActivityRefundFull, true
+				}
+			}
+		case service.MediaActivityOpBGM:
+			var st string
+			var holdAmt, actualAmt float64
+			var cur string
+			err := r.db.QueryRowContext(ctx, `SELECT state, hold_amount, actual_amount, currency
+				FROM canvas_bgm_jobs WHERE user_id=$1 AND asset_id::text=$2 LIMIT 1`, o.userID, o.resourceID).Scan(&st, &holdAmt, &actualAmt, &cur)
+			if err == nil {
+				switch st {
+				case "completed":
+					status, charged, currency, matched = service.MediaActivityStatusSucceeded, sql.NullFloat64{Float64: actualAmt, Valid: true}, cur, true
+				case "failed":
+					status, errCode, refund, matched = service.MediaActivityStatusFailed, "JOB_FAILED", service.MediaActivityRefundFull, true
+				case "unknown":
+					status, errCode, matched = service.MediaActivityStatusReview, "BGM_REVIEW", true
+				}
+			}
+		}
+
+		if !matched {
+			// Escalate rows older than 24h with no matching terminal source record into review
+			// so orphaned rows never permanently stall the reconciler window.
+			if o.createdAt.Before(staleCutoff) {
+				status = service.MediaActivityStatusReview
+				errCode = "RECONCILE_STALE"
+				matched = true
+			} else {
+				continue
+			}
+		}
+		now := time.Now().UTC()
+		res, err := r.db.ExecContext(ctx, `UPDATE media_activity_logs
+			SET status=$1, error_code=CASE WHEN $2<>'' THEN $2 ELSE error_code END,
+			    error_detail=CASE WHEN $3<>'' THEN $3 ELSE error_detail END,
+			    charged_amount=COALESCE($4, charged_amount),
+			    currency=CASE WHEN $5<>'' THEN $5 ELSE currency END,
+			    refund_state=$6, finished_at=$7,
+			    duration_ms=LEAST(2147483647, GREATEST(duration_ms, (EXTRACT(EPOCH FROM ($7 - created_at)) * 1000)::BIGINT))::INT,
+			    updated_at=NOW()
+			WHERE created_at=$8 AND id=$9 AND status IN (1, 4)`,
+			status, errCode, errDetail, charged, currency, refund, now, o.createdAt, o.id)
+		if err == nil {
+			if n, _ := res.RowsAffected(); n > 0 {
+				updated++
+				var ch float64
+				if charged.Valid {
+					ch = charged.Float64
+				}
+				if hErr := r.UpsertHourlyBatch(ctx, []service.MediaActivityHourlyDelta{{
+					BucketHour:    now.Truncate(time.Hour),
+					Source:        o.source,
+					Operation:     o.operation,
+					Status:        status,
+					ErrorCode:     errCode,
+					RequestCount:  1,
+					RepeatSum:     1,
+					ChargedSum:    ch,
+					DurationMsSum: max(0, now.Sub(o.createdAt).Milliseconds()),
+				}}); hErr != nil {
+					slog.Warn("media_activity_reconcile_hourly_upsert_failed", "activity_id", o.id, "error", hErr)
+				}
+			}
+		}
+	}
+	if syncReleased, syncErr := r.reconcileStaleCLITeamSyncHolds(ctx, olderThan, limit); syncErr != nil {
+		slog.Warn("reconcile_stale_cli_team_sync_holds_failed", "error", syncErr)
+	} else {
+		updated += syncReleased
+	}
+	if voicesRecovered, voiceErr := r.reconcileBilledPendingVoices(ctx, olderThan, limit); voiceErr != nil {
+		slog.Warn("reconcile_billed_pending_voices_failed", "error", voiceErr)
+	} else {
+		updated += voicesRecovered
+	}
+	return updated, nil
+}
+
+// reconcileStaleCLITeamSyncHolds safely recovers synchronous CLI team holds (tts:/voice:)
+// left behind by transient release failures or process crashes.
+// Starvation-free: filters directly in SQL for rows with ZERO usage_billing_dedup proof AND
+// authoritative local failure/rollback evidence, so oldest uncertain/pending_reconcile rows
+// awaiting admin review can NEVER starve newer definitely-failed rows.
+func (r *mediaActivityRepository) reconcileStaleCLITeamSyncHolds(ctx context.Context, olderThan time.Duration, limit int) (int, error) {
+	if r == nil || r.db == nil {
+		return 0, nil
+	}
+	if olderThan <= 0 {
+		olderThan = 2 * time.Minute
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	cutoff := time.Now().UTC().Add(-olderThan)
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT h.hold_ref, h.team_id, t.principal_user_id, h.member_user_id, h.held_amount::double precision
+		FROM cli_team_budget_holds h
+		JOIN teams t ON t.id = h.team_id
+		LEFT JOIN LATERAL (
+		    SELECT v.status, COALESCE(v.api_key_id, 0) AS api_key_id
+		    FROM user_custom_voices v
+		    WHERE h.hold_ref LIKE 'voice:%'
+		      AND v.enrollment_operation_id = substring(h.hold_ref FROM 7)
+		    ORDER BY v.id DESC LIMIT 1
+		) lv ON true
+		WHERE h.status = 'held'
+		  AND (h.hold_ref LIKE 'tts:%' OR h.hold_ref LIKE 'voice:%')
+		  AND h.updated_at < $1
+		  AND NOT EXISTS (
+		      SELECT 1 FROM usage_billing_dedup ud
+		      WHERE ud.request_id = CASE
+		          WHEN h.hold_ref LIKE 'tts:%' THEN substring(h.hold_ref FROM 5)
+		          WHEN h.hold_ref LIKE 'voice:%' THEN substring(h.hold_ref FROM 7)
+		          ELSE ''
+		      END
+		        AND (COALESCE(lv.api_key_id, 0) <= 0 OR ud.api_key_id = lv.api_key_id)
+		  )
+		  AND NOT EXISTS (
+		      SELECT 1 FROM usage_billing_dedup_archive uda
+		      WHERE uda.request_id = CASE
+		          WHEN h.hold_ref LIKE 'tts:%' THEN substring(h.hold_ref FROM 5)
+		          WHEN h.hold_ref LIKE 'voice:%' THEN substring(h.hold_ref FROM 7)
+		          ELSE ''
+		      END
+		        AND (COALESCE(lv.api_key_id, 0) <= 0 OR uda.api_key_id = lv.api_key_id)
+		  )
+		  AND (
+		      (h.hold_ref LIKE 'tts:%' AND EXISTS (
+		          SELECT 1 FROM cli_idempotency_keys ik
+		          WHERE ik.user_id = h.member_user_id
+		            AND ik.operation = 'audio:tts'
+		            AND ik.status = 'failed'
+		            AND encode(sha256((ik.grant_id || ':' || ik.operation || ':' || ik.key_hash)::bytea), 'hex') = substring(h.hold_ref FROM 5)
+		      ))
+		      OR
+		      (h.hold_ref LIKE 'voice:%' AND (
+		          lv.status IN ('failed', 'disabled_locally')
+		          OR (
+		              lv.status IS NULL
+		              AND EXISTS (
+		                  SELECT 1 FROM cli_idempotency_keys ik
+		                  WHERE ik.user_id = h.member_user_id
+		                    AND ik.operation = 'voice:enroll'
+		                    AND ik.status = 'failed'
+		                    AND encode(sha256((ik.grant_id || ':' || ik.operation || ':' || ik.key_hash)::bytea), 'hex') = substring(h.hold_ref FROM 7)
+		              )
+		          )
+		      ))
+		  )
+		ORDER BY h.updated_at ASC
+		LIMIT $2
+	`, cutoff, limit)
+	if err != nil {
+		if isUndefinedTableErr(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	type staleSyncHold struct {
+		holdRef      string
+		teamID       int64
+		principalUID int64
+		memberUID    int64
+		heldAmount   float64
+	}
+	var candidates []staleSyncHold
+	for rows.Next() {
+		var c staleSyncHold
+		if scanErr := rows.Scan(&c.holdRef, &c.teamID, &c.principalUID, &c.memberUID, &c.heldAmount); scanErr == nil {
+			candidates = append(candidates, c)
+		}
+	}
+	rowsErr := rows.Err()
+	_ = rows.Close()
+	if rowsErr != nil {
+		return 0, rowsErr
+	}
+
+	released := 0
+	var lastErr error
+	for _, c := range candidates {
+		isVoice := strings.HasPrefix(c.holdRef, "voice:")
+		op := strings.TrimPrefix(c.holdRef, "tts:")
+		if isVoice {
+			op = strings.TrimPrefix(c.holdRef, "voice:")
+		}
+		if op == "" {
+			continue
+		}
+		tx, err := r.db.BeginTx(ctx, nil)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		// Re-verify business status (retrieving voice api_key_id when present) and billing proof
+		// against BOTH hot and archived dedup tables under transaction before releasing.
+		confirmedFailed := false
+		var voiceAPIKeyID int64
+		if isVoice {
+			var vStatus string
+			vErr := tx.QueryRowContext(ctx, `SELECT status, COALESCE(api_key_id, 0) FROM user_custom_voices WHERE enrollment_operation_id = $1 ORDER BY id DESC LIMIT 1`, op).Scan(&vStatus, &voiceAPIKeyID)
+			if vErr == nil && (vStatus == "failed" || vStatus == "disabled_locally") {
+				confirmedFailed = true
+			} else if errors.Is(vErr, sql.ErrNoRows) {
+				var ikStatus string
+				ikErr := tx.QueryRowContext(ctx, `SELECT status FROM cli_idempotency_keys
+					WHERE user_id = $1 AND operation = 'voice:enroll'
+					  AND encode(sha256((grant_id || ':' || operation || ':' || key_hash)::bytea), 'hex') = $2
+					ORDER BY updated_at DESC LIMIT 1`, c.memberUID, op).Scan(&ikStatus)
+				if ikErr == nil && ikStatus == "failed" {
+					confirmedFailed = true
+				}
+			}
+		} else {
+			var ikStatus string
+			ikErr := tx.QueryRowContext(ctx, `SELECT status FROM cli_idempotency_keys
+				WHERE user_id = $1 AND operation = 'audio:tts'
+				  AND encode(sha256((grant_id || ':' || operation || ':' || key_hash)::bytea), 'hex') = $2
+				ORDER BY updated_at DESC LIMIT 1`, c.memberUID, op).Scan(&ikStatus)
+			if ikErr == nil && ikStatus == "failed" {
+				confirmedFailed = true
+			}
+		}
+
+		var billed bool
+		if err := tx.QueryRowContext(ctx, `SELECT
+			EXISTS(SELECT 1 FROM usage_billing_dedup WHERE request_id = $1 AND ($2 <= 0 OR api_key_id = $2))
+			OR EXISTS(SELECT 1 FROM usage_billing_dedup_archive WHERE request_id = $1 AND ($2 <= 0 OR api_key_id = $2))`, op, voiceAPIKeyID).Scan(&billed); err != nil {
+			lastErr = err
+			_ = tx.Rollback()
+			continue
+		}
+		if billed {
+			slog.Warn("cli_team_sync_hold_already_billed_residual", "hold_ref", c.holdRef, "team_id", c.teamID)
+			_ = tx.Rollback()
+			continue
+		}
+
+		if !confirmedFailed {
+			_ = tx.Rollback()
+			continue
+		}
+
+		if _, _, relErr := cliTeamReleaseHoldTx(ctx, tx, c.teamID, c.principalUID, c.memberUID, c.holdRef, c.heldAmount); relErr != nil {
+			slog.Warn("cli_team_sync_hold_auto_release_failed", "hold_ref", c.holdRef, "team_id", c.teamID, "error", relErr)
+			lastErr = relErr
+			_ = tx.Rollback()
+			continue
+		}
+		if err := tx.Commit(); err != nil {
+			lastErr = err
+			continue
+		}
+		released++
+	}
+	return released, lastErr
+}
+
+// reconcileBilledPendingVoices recovers custom voice enrollments where billing already
+// committed (usage_billing_dedup exists and no unsettled hold remains) but the process crashed
+// or failed before transitioning user_custom_voices from 'pending_reconcile' to 'ready' /
+// 'disabled_locally' and updating the idempotency receipt.
+func (r *mediaActivityRepository) reconcileBilledPendingVoices(ctx context.Context, olderThan time.Duration, limit int) (int, error) {
+	if r == nil || r.db == nil {
+		return 0, nil
+	}
+	if olderThan <= 0 {
+		olderThan = 2 * time.Minute
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	cutoff := time.Now().UTC().Add(-olderThan)
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT v.id, v.public_id, v.user_id, COALESCE(v.created_by_user_id, v.user_id), v.team_id,
+		       COALESCE(v.api_key_id, 0), v.enrollment_operation_id, v.upstream_voice_id, v.preferred_name, v.target_model
+		FROM user_custom_voices v
+		WHERE v.status = 'pending_reconcile'
+		  AND v.deleted_at IS NULL
+		  AND v.enrollment_operation_id IS NOT NULL
+		  AND v.enrollment_operation_id <> ''
+		  AND v.upstream_voice_id <> ''
+		  AND v.updated_at < $1
+		  AND (
+		      EXISTS (
+		          SELECT 1 FROM usage_billing_dedup ud
+		          WHERE ud.request_id = v.enrollment_operation_id
+		            AND (COALESCE(v.api_key_id, 0) <= 0 OR ud.api_key_id = v.api_key_id)
+		      )
+		      OR EXISTS (
+		          SELECT 1 FROM usage_billing_dedup_archive uda
+		          WHERE uda.request_id = v.enrollment_operation_id
+		            AND (COALESCE(v.api_key_id, 0) <= 0 OR uda.api_key_id = v.api_key_id)
+		      )
+		  )
+		  AND NOT EXISTS (
+		      SELECT 1 FROM cli_team_budget_holds h
+		      WHERE h.hold_ref = 'voice:' || v.enrollment_operation_id
+		        AND h.status = 'held'
+		  )
+		ORDER BY v.updated_at ASC
+		LIMIT $2
+	`, cutoff, limit)
+	if err != nil {
+		if isUndefinedTableErr(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	type billedPendingVoice struct {
+		id         int64
+		publicID   string
+		ownerUID   int64
+		actorUID   int64
+		teamID     sql.NullInt64
+		apiKeyID   int64
+		opID       string
+		upstreamID string
+		name       string
+		model      string
+	}
+	var items []billedPendingVoice
+	for rows.Next() {
+		var it billedPendingVoice
+		if scanErr := rows.Scan(&it.id, &it.publicID, &it.ownerUID, &it.actorUID, &it.teamID, &it.apiKeyID, &it.opID, &it.upstreamID, &it.name, &it.model); scanErr == nil {
+			items = append(items, it)
+		}
+	}
+	rowsErr := rows.Err()
+	_ = rows.Close()
+	if rowsErr != nil {
+		return 0, rowsErr
+	}
+
+	recovered := 0
+	var lastErr error
+	for _, it := range items {
+		tx, err := r.db.BeginTx(ctx, nil)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		// Canonical lock order: teams (if team voice) -> user_custom_voices (FOR UPDATE).
+		teamActive := true
+		if it.teamID.Valid && it.teamID.Int64 > 0 {
+			var tStatus string
+			var tDeleted sql.NullTime
+			if err := tx.QueryRowContext(ctx, `SELECT status, deleted_at FROM teams WHERE id = $1 FOR NO KEY UPDATE`, it.teamID.Int64).Scan(&tStatus, &tDeleted); err != nil {
+				lastErr = err
+				_ = tx.Rollback()
+				continue
+			}
+			teamActive = tStatus == "active" && !tDeleted.Valid
+		}
+
+		// Re-verify billing proof (hot + archive, matching api_key_id when present) and absence of an active hold under transaction.
+		var stillBilled bool
+		var hasActiveHold bool
+		if err := tx.QueryRowContext(ctx, `
+			SELECT
+				EXISTS(SELECT 1 FROM usage_billing_dedup WHERE request_id = $1 AND ($2 <= 0 OR api_key_id = $2))
+					OR EXISTS(SELECT 1 FROM usage_billing_dedup_archive WHERE request_id = $1 AND ($2 <= 0 OR api_key_id = $2)),
+				EXISTS(SELECT 1 FROM cli_team_budget_holds WHERE hold_ref = 'voice:' || $1 AND status = 'held')
+		`, it.opID, it.apiKeyID).Scan(&stillBilled, &hasActiveHold); err != nil {
+			lastErr = err
+			_ = tx.Rollback()
+			continue
+		}
+		if !stillBilled || hasActiveHold {
+			_ = tx.Rollback()
+			continue
+		}
+
+		finalStatus := "ready"
+		markDeleted := false
+		if it.teamID.Valid && it.teamID.Int64 > 0 && !teamActive {
+			finalStatus = "disabled_locally"
+			markDeleted = true
+		}
+
+		res, err := tx.ExecContext(ctx, `UPDATE user_custom_voices
+			SET status = $2,
+			    deleted_at = CASE WHEN $3::boolean THEN COALESCE(deleted_at, NOW()) ELSE NULL END,
+			    updated_at = NOW()
+			WHERE id = $1 AND status = 'pending_reconcile' AND deleted_at IS NULL`,
+			it.id, finalStatus, markDeleted)
+		if err != nil {
+			lastErr = err
+			_ = tx.Rollback()
+			continue
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			_ = tx.Rollback()
+			continue
+		}
+
+		// Sync idempotency receipt so replay returns the finalized status and never re-enrolls or re-bills.
+		respCode := 201
+		respMsg := "success"
+		ownerScope := "personal"
+		if it.teamID.Valid && it.teamID.Int64 > 0 {
+			ownerScope = "team"
+		}
+		payload := map[string]any{
+			"voice_id":     it.publicID,
+			"public_id":    it.publicID,
+			"name":         it.name,
+			"target_model": it.model,
+			"status":       finalStatus,
+			"operation_id": it.opID,
+			"owner_scope":  ownerScope,
+			"reconciled":   true,
+			"billed":       true,
+		}
+		if it.teamID.Valid && it.teamID.Int64 > 0 {
+			payload["team_id"] = it.teamID.Int64
+		}
+		if finalStatus == "disabled_locally" {
+			respCode = 200
+			respMsg = "voice enrollment settled, but team is no longer active; voice disabled and queued for upstream cleanup"
+			payload["team_archived"] = true
+			payload["upstream_cleanup_pending"] = true
+		}
+		bodyBytes, _ := json.Marshal(map[string]any{"message": respMsg, "data": payload})
+		if _, err := tx.ExecContext(ctx, `UPDATE cli_idempotency_keys
+			SET status = 'completed',
+			    resource_id = $3,
+			    response_status = $4,
+			    response_body = $5::jsonb,
+			    updated_at = NOW()
+			WHERE user_id = $1 AND operation = 'voice:enroll'
+			  AND status IN ('in_progress', 'pending_reconcile')
+			  AND encode(sha256((grant_id || ':' || operation || ':' || key_hash)::bytea), 'hex') = $2`,
+			it.actorUID, it.opID, it.publicID, respCode, string(bodyBytes)); err != nil && !isUndefinedTableErr(err) {
+			lastErr = err
+			_ = tx.Rollback()
+			continue
+		}
+
+		if err := tx.Commit(); err != nil {
+			lastErr = err
+			continue
+		}
+		recovered++
+	}
+	return recovered, lastErr
+}
+
+var validMonthlyPartitionNameRe = regexp.MustCompile(`^media_activity_logs_\d{6}$`)
+
+func (r *mediaActivityRepository) execPartitionDDL(ctx context.Context, stmt string) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `SET LOCAL lock_timeout = '1000ms'`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, stmt); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// MaintainPartitions pre-creates the next 4 monthly partitions, drops monthly
+// partitions completely older than keepDays (default 90d) via detach+drop, and
+// prunes expired media_activity_hourly rollup buckets.
+func (r *mediaActivityRepository) MaintainPartitions(ctx context.Context, now time.Time, keepDays int) error {
+	if r == nil || r.db == nil {
+		return nil
+	}
+	if keepDays <= 0 {
+		keepDays = 90
+	}
+	var lastErr error
+	baseMonth := time.Date(now.UTC().Year(), now.UTC().Month(), 1, 0, 0, 0, 0, time.UTC)
+	for m := 0; m <= 4; m++ {
+		start := baseMonth.AddDate(0, m, 0)
+		end := start.AddDate(0, 1, 0)
+		name := "media_activity_logs_" + start.Format("200601")
+		if !validMonthlyPartitionNameRe.MatchString(name) {
+			continue
+		}
+		stmt := fmt.Sprintf(
+			`CREATE TABLE IF NOT EXISTS %s PARTITION OF media_activity_logs FOR VALUES FROM ('%s') TO ('%s')`,
+			name, start.Format(time.RFC3339), end.Format(time.RFC3339),
+		)
+		if err := r.execPartitionDDL(ctx, stmt); err != nil {
+			if errors.Is(err, context.Canceled) {
+				return err
+			}
+			lower := strings.ToLower(err.Error())
+			if !strings.Contains(lower, "already exists") && !strings.Contains(lower, "overlap") {
+				lastErr = err
+				slog.Warn("media_activity_create_partition_failed", "partition", name, "error", err)
+			}
+		}
+	}
+
+	cutoff := now.UTC().AddDate(0, 0, -keepDays)
+	rows, err := r.db.QueryContext(ctx, `SELECT c.relname
+		FROM pg_inherits i
+		JOIN pg_class p ON p.oid = i.inhparent
+		JOIN pg_class c ON c.oid = i.inhrelid
+		WHERE p.relname = 'media_activity_logs'`)
+	if err != nil {
+		return err
+	}
+	var toDrop []string
+	for rows.Next() {
+		var name string
+		if rows.Scan(&name) != nil || !validMonthlyPartitionNameRe.MatchString(name) {
+			continue
+		}
+		ym := strings.TrimPrefix(name, "media_activity_logs_")
+		partStart, parseErr := time.Parse("200601", ym)
+		if parseErr != nil {
+			continue
+		}
+		partEnd := partStart.AddDate(0, 1, 0)
+		if partEnd.Before(cutoff) {
+			toDrop = append(toDrop, name)
+		}
+	}
+	_ = rows.Close()
+
+	for _, name := range toDrop {
+		if !validMonthlyPartitionNameRe.MatchString(name) {
+			continue
+		}
+		// Detach first under bounded lock_timeout, then drop so no long-lived table DELETE or WAL bloat occurs.
+		if err := r.execPartitionDDL(ctx, fmt.Sprintf(`ALTER TABLE media_activity_logs DETACH PARTITION %s`, name)); err != nil {
+			if errors.Is(err, context.Canceled) {
+				return err
+			}
+			lastErr = err
+			slog.Warn("media_activity_detach_partition_failed", "partition", name, "error", err)
+			continue
+		}
+		if err := r.execPartitionDDL(ctx, fmt.Sprintf(`DROP TABLE IF EXISTS %s`, name)); err != nil {
+			lastErr = err
+			slog.Warn("media_activity_drop_partition_failed", "partition", name, "error", err)
+		}
+	}
+
+	// Prune expired hourly rollup rows matching the partition retention horizon.
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM media_activity_hourly WHERE bucket_hour < $1`, cutoff); err != nil {
+		lastErr = err
+		slog.Warn("media_activity_prune_hourly_failed", "error", err)
+	}
+	return lastErr
+}

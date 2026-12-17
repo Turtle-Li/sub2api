@@ -427,5 +427,8 @@ func (r *TeamWorkspaceRepository) CreateTeamViaRedeemCode(ctx context.Context, a
 		}
 		return markTeamRedeemUsed(ctx, tx, row.id, teamID, actor, stored, now)
 	})
+	if err == nil {
+		service.InvalidateCLITeamBillingCache(actor)
+	}
 	return
 }

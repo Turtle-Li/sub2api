@@ -172,6 +172,24 @@ func (h *TeamWorkspaceHandler) Update(c *gin.Context) {
 	teamResult(c, doc, err, false)
 }
 
+func (h *TeamWorkspaceHandler) AdminUpdateQuotas(c *gin.Context) {
+	team, actor, ok := teamRefs(c)
+	if !ok {
+		return
+	}
+	in, ok := teamBody[service.TeamAdminQuotasUpdate](c)
+	if !ok {
+		return
+	}
+	store, ok := h.repo.(service.TeamAdminQuotaStore)
+	if !ok {
+		response.ErrorFrom(c, service.ErrTeamDisabled)
+		return
+	}
+	doc, err := store.AdminUpdateQuotas(c.Request.Context(), team, actor, in)
+	teamResult(c, doc, err, false)
+}
+
 func (h *TeamWorkspaceHandler) Status(siteAdmin bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		team, actor, ok := teamRefs(c)
@@ -552,4 +570,43 @@ func (h *TeamWorkspaceHandler) Report(view string) gin.HandlerFunc {
 		doc, err := h.repo.Report(c.Request.Context(), team, actor, filter)
 		teamResult(c, doc, err, false)
 	}
+}
+
+func (h *TeamWorkspaceHandler) GetMyPreferences(c *gin.Context) {
+	team, actor, ok := teamRefs(c)
+	if !ok {
+		return
+	}
+	store, ok := h.repo.(service.TeamMemberPreferenceStore)
+	if !ok {
+		response.ErrorFrom(c, service.ErrTeamNotFound)
+		return
+	}
+	prefs, err := store.GetMyMemberPreferences(c.Request.Context(), team, actor)
+	if response.ErrorFrom(c, err) {
+		return
+	}
+	response.Success(c, prefs)
+}
+
+func (h *TeamWorkspaceHandler) UpdateMyPreferences(c *gin.Context) {
+	team, actor, ok := teamRefs(c)
+	if !ok {
+		return
+	}
+	in, ok := teamBody[service.TeamMemberPreferencesUpdate](c)
+	if !ok {
+		return
+	}
+	store, ok := h.repo.(service.TeamMemberPreferenceStore)
+	if !ok {
+		response.ErrorFrom(c, service.ErrTeamNotFound)
+		return
+	}
+	prefs, err := store.UpdateMyMemberPreferences(c.Request.Context(), team, actor, in)
+	if response.ErrorFrom(c, err) {
+		return
+	}
+	middleware.SetAuditAction(c, "team.member.preferences.update")
+	response.Success(c, prefs)
 }

@@ -84,7 +84,56 @@ var (
 	ErrTeamWalletInsufficient       = infraerrors.Conflict("INSUFFICIENT_BALANCE", "There is not enough permanent balance")
 	ErrTeamIdempotencyConflict      = infraerrors.Conflict("TEAM_IDEMPOTENCY_CONFLICT", "This idempotency key was used with different input")
 	ErrTeamDeleteNotEmpty           = infraerrors.Conflict("TEAM_DELETE_NOT_EMPTY", "Only empty teams with no other members, zero balance, and no billing or usage history can be deleted")
+	ErrUserAlreadyInTeam            = infraerrors.Conflict("TEAM_SINGLE_MEMBERSHIP_ONLY", "每个账号最多只能加入一个团队，请先退出当前团队后再创建或加入新团队。")
+	ErrTeamQuotaElevationForbidden  = infraerrors.Forbidden("TEAM_QUOTA_ELEVATION_FORBIDDEN", "团队总并发、RPM、成员数与 Key 上限由会员等级或平台管理员核定，无法自助调高。")
 )
+
+type TeamAdminQuotasUpdate struct {
+	Concurrency *int `json:"concurrency"`
+	RPMLimit    *int `json:"rpm_limit"`
+	MaxMembers  *int `json:"max_members"`
+	MaxAPIKeys  *int `json:"max_api_keys"`
+}
+
+func (in *TeamAdminQuotasUpdate) Validate() error {
+	if in == nil {
+		return ErrTeamInvalid
+	}
+	if in.Concurrency == nil && in.RPMLimit == nil && in.MaxMembers == nil && in.MaxAPIKeys == nil {
+		return ErrTeamInvalid
+	}
+	if (in.Concurrency != nil && (*in.Concurrency < 1 || *in.Concurrency > 10000)) ||
+		(in.RPMLimit != nil && (*in.RPMLimit < 0 || *in.RPMLimit > 1000000)) ||
+		(in.MaxMembers != nil && (*in.MaxMembers < 1 || *in.MaxMembers > 1000)) ||
+		(in.MaxAPIKeys != nil && (*in.MaxAPIKeys < 1 || *in.MaxAPIKeys > 5000)) {
+		return ErrTeamInvalid
+	}
+	return nil
+}
+
+// TeamAdminQuotaStore is an optional extension implemented by TeamWorkspaceRepository
+// for site admins to update platform-governed team concurrency and quota limits.
+type TeamAdminQuotaStore interface {
+	AdminUpdateQuotas(ctx context.Context, teamID, actor int64, input TeamAdminQuotasUpdate) (json.RawMessage, error)
+}
+
+// TeamMemberPreferences holds per-member self-service billing settings within their team.
+type TeamMemberPreferences struct {
+	TeamID              int64 `json:"team_id"`
+	UserID              int64 `json:"user_id"`
+	CLIPersonalFallback bool  `json:"cli_personal_fallback"`
+}
+
+type TeamMemberPreferencesUpdate struct {
+	CLIPersonalFallback bool `json:"cli_personal_fallback"`
+}
+
+// TeamMemberPreferenceStore is an optional extension implemented by TeamWorkspaceRepository
+// for reading/updating a member's own CLI fallback preferences without breaking existing store mocks.
+type TeamMemberPreferenceStore interface {
+	GetMyMemberPreferences(ctx context.Context, teamID, actor int64) (*TeamMemberPreferences, error)
+	UpdateMyMemberPreferences(ctx context.Context, teamID, actor int64, input TeamMemberPreferencesUpdate) (*TeamMemberPreferences, error)
+}
 
 var teamCodePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 

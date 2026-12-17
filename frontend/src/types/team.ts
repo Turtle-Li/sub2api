@@ -48,6 +48,10 @@ export interface Team {
   max_members?: number
   max_api_keys?: number
   concurrency?: number
+  effective_concurrency?: number
+  membership_level?: number
+  membership_concurrency?: number | null
+  membership_max_custom_voices?: number
   rpm_limit?: number
   balance?: number
   frozen_balance?: number
@@ -622,4 +626,65 @@ export interface TeamAdminAllowedGroupsOptions {
 export interface TeamAdminBillingModeRequest {
   billing_mode: TeamBillingMode
   reason?: string
+}
+
+export interface TeamVoiceQuotaSummary {
+  team_id: number
+  membership_level: number
+  max_voices: number
+  used_voices: number
+  reserved_grants: number
+  available_voices: number
+  pending_requests: number
+  pending_upstream_deletes: number
+  my_available_grants: number
+  can_manage: boolean
+}
+
+export interface TeamVoiceAsset {
+  id: string
+  voice_id: string
+  team_id: number
+  provider: string
+  platform: string
+  target_model: string
+  name: string
+  description?: string
+  language?: string
+  status: 'ready' | 'pending' | 'pending_reconcile' | 'disabled_locally' | string
+  created_by_user_id?: number | null
+  created_by_name?: string
+  team_voice_grant_id?: number | null
+  created_at: string
+  updated_at: string
+}
+
+export type TeamVoiceQuotaRequestStatus = 'pending' | 'approved' | 'rejected' | 'revoked' | 'consumed'
+
+export interface TeamVoiceQuotaRequest {
+  id: number
+  team_id: number
+  requester_user_id: number
+  requester_name?: string
+  requester_email?: string
+  requested_count: number
+  approved_count: number
+  consumed_count: number
+  remaining_count: number
+  status: TeamVoiceQuotaRequestStatus
+  purpose: string
+  review_note?: string
+  reviewed_by?: number | null
+  reviewer_name?: string
+  reviewed_at?: string | null
+  revoked_at?: string | null
+  can_revoke?: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface TeamVoiceWorkspaceView {
+  summary: TeamVoiceQuotaSummary
+  voices: TeamVoiceAsset[]
+  requests: TeamVoiceQuotaRequest[]
 }

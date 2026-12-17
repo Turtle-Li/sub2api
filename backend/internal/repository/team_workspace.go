@@ -70,6 +70,9 @@ func readTeamAccess(ctx context.Context, q teamQueryer, teamID, actor int64, sit
 func translateTeamError(err error) error {
 	var pg *pq.Error
 	if errors.As(err, &pg) && pg.Code == "23505" {
+		if pg.Constraint == "idx_team_members_single_active_user" {
+			return service.ErrUserAlreadyInTeam
+		}
 		return service.ErrTeamConflict
 	}
 	if errors.As(err, &pg) && pg.Constraint == "team_principal_protected" {
@@ -104,6 +107,7 @@ const teamEmptyPredicate = `(
 	AND NOT EXISTS (SELECT 1 FROM payment_orders po WHERE po.user_id = t.principal_user_id)
 	AND NOT EXISTS (SELECT 1 FROM wallet_principal_events wpe WHERE wpe.user_id = t.principal_user_id)
 	AND NOT EXISTS (SELECT 1 FROM team_usage_attributions tua WHERE tua.team_id = t.id)
+	AND NOT EXISTS (SELECT 1 FROM cli_team_budget_holds bh WHERE bh.team_id = t.id)
 	AND NOT EXISTS (SELECT 1 FROM team_subscription_cycles c WHERE c.team_id=t.id)
  AND NOT EXISTS (SELECT 1 FROM team_redeem_codes c WHERE c.used_by_team_id=t.id OR c.bind_team_id=t.id)
  AND NOT EXISTS (SELECT 1 FROM usage_logs ul WHERE ul.user_id = t.principal_user_id)
@@ -117,6 +121,10 @@ var teamView = `jsonb_build_object('id',t.id,'slug',t.slug,'name',t.name,'descri
 	'daily_budget_cap',t.daily_budget_cap,'monthly_budget_cap',t.monthly_budget_cap,'alert_threshold_pct',t.alert_threshold_pct,
 	'low_balance_alert_threshold',t.low_balance_alert_threshold,'allow_member_create_key',t.allow_member_create_key,
 	'max_members',t.max_members,'max_api_keys',t.max_api_keys,'concurrency',u.concurrency,'rpm_limit',u.rpm_limit,
+	'effective_concurrency',CASE WHEN u.concurrency<=0 THEN 0 ELSE GREATEST(u.concurrency,COALESCE((SELECT mt.reference_concurrency FROM user_membership_status ums JOIN membership_tiers mt ON mt.level=ums.level WHERE ums.user_id=t.principal_user_id),u.concurrency)) END,
+	'membership_level',COALESCE((SELECT ums.level FROM user_membership_status ums WHERE ums.user_id=t.principal_user_id),0),
+	'membership_concurrency',(SELECT mt.reference_concurrency FROM user_membership_status ums JOIN membership_tiers mt ON mt.level=ums.level WHERE ums.user_id=t.principal_user_id),
+	'membership_max_custom_voices',COALESCE((SELECT COALESCE(mt.max_custom_voices,ums.level) FROM user_membership_status ums JOIN membership_tiers mt ON mt.level=ums.level WHERE ums.user_id=t.principal_user_id),0),
 	'balance',u.balance,'frozen_balance',u.frozen_balance,
 	'allowed_group_ids',t.allowed_group_ids,
 	'group_rate_factor',t.group_rate_factor,
@@ -162,10 +170,42 @@ func (r *TeamWorkspaceRepository) Create(ctx context.Context, actor int64, input
 		doc, err = teamDocument(ctx, tx, teamID, "owner")
 		return err
 	})
+	if err == nil {
+		service.InvalidateCLITeamBillingCache(actor)
+	}
 	return doc, err
 }
 
+func requireSingleTeamMembershipTx(ctx context.Context, tx *sql.Tx, userID, excludeTeamID int64) error {
+	var lockedID int64
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 AND status='active' AND deleted_at IS NULL FOR UPDATE`, userID).Scan(&lockedID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return service.ErrTeamForbidden
+		}
+		return err
+	}
+	var exists bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM team_members m
+		JOIN teams t ON t.id = m.team_id
+		WHERE m.user_id = $1
+		  AND m.status <> 'removed'
+		  AND t.status <> 'archived'
+		  AND ($2 <= 0 OR m.team_id <> $2)
+	)`, userID, excludeTeamID).Scan(&exists)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return service.ErrUserAlreadyInTeam
+	}
+	return nil
+}
+
 func createTeamWorkspaceTx(ctx context.Context, tx *sql.Tx, actor int64, input service.TeamCreate, timezone, mode string) (int64, error) {
+	if err := requireSingleTeamMembershipTx(ctx, tx, actor, 0); err != nil {
+		return 0, err
+	}
 	var teamID, principal int64
 	if err := tx.QueryRowContext(ctx, `SELECT nextval(pg_get_serial_sequence('teams','id'))`).Scan(&teamID); err != nil {
 		return 0, err
@@ -244,6 +284,36 @@ func (r *TeamWorkspaceRepository) Update(ctx context.Context, teamID, actor int6
 		if a.status != "active" {
 			return service.ErrTeamInactive
 		}
+		// Security guard: platform-governed team quotas (concurrency, rpm_limit, max_members, max_api_keys)
+		// cannot be self-elevated by a team owner. Downward tightening or keeping the same value remains allowed;
+		// raising quotas requires membership tier upgrades or site-admin approval via AdminUpdateQuotas.
+		var curMaxMembers, curMaxAPIKeys, curConcurrency, curRPMLimit int
+		if err = tx.QueryRowContext(ctx, `SELECT t.max_members, t.max_api_keys, u.concurrency, u.rpm_limit
+			FROM teams t JOIN users u ON u.id = t.principal_user_id
+			WHERE t.id = $1`, teamID).Scan(&curMaxMembers, &curMaxAPIKeys, &curConcurrency, &curRPMLimit); err != nil {
+			return err
+		}
+		if input.MaxMembers != nil && *input.MaxMembers > curMaxMembers {
+			return service.ErrTeamQuotaElevationForbidden
+		}
+		if input.MaxAPIKeys != nil && *input.MaxAPIKeys > curMaxAPIKeys {
+			return service.ErrTeamQuotaElevationForbidden
+		}
+		if input.Concurrency != nil && curConcurrency > 0 && *input.Concurrency > curConcurrency {
+			return service.ErrTeamQuotaElevationForbidden
+		}
+		if input.RPMLimit != nil && curRPMLimit > 0 && (*input.RPMLimit == 0 || *input.RPMLimit > curRPMLimit) {
+			return service.ErrTeamQuotaElevationForbidden
+		}
+		// Skip redundant writes on users if values are unchanged.
+		effectiveConcurrencyInput := input.Concurrency
+		if effectiveConcurrencyInput != nil && *effectiveConcurrencyInput == curConcurrency {
+			effectiveConcurrencyInput = nil
+		}
+		effectiveRPMInput := input.RPMLimit
+		if effectiveRPMInput != nil && *effectiveRPMInput == curRPMLimit {
+			effectiveRPMInput = nil
+		}
 		if input.MaxMembers != nil {
 			now, err := teamSubscriptionNow(ctx, tx)
 			if err != nil {
@@ -292,12 +362,12 @@ func (r *TeamWorkspaceRepository) Update(ctx context.Context, teamID, actor int6
 				return err
 			}
 		}
-		if input.Concurrency != nil || input.RPMLimit != nil {
+		if effectiveConcurrencyInput != nil || effectiveRPMInput != nil {
 			var locked int64
 			if err = tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE`, a.principalID).Scan(&locked); err != nil {
 				return err
 			}
-			if input.Concurrency != nil {
+			if effectiveConcurrencyInput != nil && r.concurrency != nil {
 				fence, err = r.concurrency.BeginUserConcurrencyAuthorizationFenceMutation(ctx, locked)
 				if err != nil {
 					return err
@@ -306,12 +376,12 @@ func (r *TeamWorkspaceRepository) Update(ctx context.Context, teamID, actor int6
 			if _, err = tx.ExecContext(ctx, `SELECT set_config('sub2api.team_workspace_mutation','team_settings',true)`); err != nil {
 				return err
 			}
-			if input.Concurrency != nil {
-				if _, err = tx.ExecContext(ctx, `SELECT set_config('sub2api.concurrency_event_kind','SET',true),set_config('sub2api.concurrency_event_target',$1::int::text,true)`, *input.Concurrency); err != nil {
+			if effectiveConcurrencyInput != nil {
+				if _, err = tx.ExecContext(ctx, `SELECT set_config('sub2api.concurrency_event_kind','SET',true),set_config('sub2api.concurrency_event_target',$1::int::text,true)`, *effectiveConcurrencyInput); err != nil {
 					return err
 				}
 			}
-			if _, err = tx.ExecContext(ctx, `UPDATE users SET concurrency=COALESCE($2,concurrency),rpm_limit=COALESCE($3,rpm_limit),updated_at=NOW() WHERE id=$1`, locked, input.Concurrency, input.RPMLimit); err != nil {
+			if _, err = tx.ExecContext(ctx, `UPDATE users SET concurrency=COALESCE($2,concurrency),rpm_limit=COALESCE($3,rpm_limit),updated_at=NOW() WHERE id=$1`, locked, effectiveConcurrencyInput, effectiveRPMInput); err != nil {
 				return err
 			}
 			if _, err = tx.ExecContext(ctx, `SELECT enqueue_auth_cache_invalidation(key) FROM api_keys WHERE user_id=$1 AND deleted_at IS NULL`, locked); err != nil {
@@ -333,6 +403,100 @@ func (r *TeamWorkspaceRepository) Update(ctx context.Context, teamID, actor int6
 			slog.Error("team concurrency authorization fence synchronization failed", "team_id", teamID, "error", fenceErr)
 		}
 	}
+	if err == nil {
+		service.InvalidateAllCLITeamBillingCache()
+	}
+	return doc, err
+}
+
+func (r *TeamWorkspaceRepository) AdminUpdateQuotas(ctx context.Context, teamID, actor int64, input service.TeamAdminQuotasUpdate) (json.RawMessage, error) {
+	if err := input.Validate(); err != nil {
+		return nil, err
+	}
+	var doc json.RawMessage
+	var fence *service.UserConcurrencyAuthorizationFenceMutation
+	err := r.write(ctx, func(tx *sql.Tx) error {
+		a, err := readTeamAccess(ctx, tx, teamID, actor, true, true)
+		if err != nil {
+			return err
+		}
+		if a.role != "site_admin" {
+			return service.ErrTeamForbidden
+		}
+		if a.status == "archived" {
+			return service.ErrTeamInactive
+		}
+		if input.MaxMembers != nil {
+			now, err := teamSubscriptionNow(ctx, tx)
+			if err != nil {
+				return err
+			}
+			active, err := AdvanceTeamSubscriptionCyclesTx(ctx, tx, teamID, now)
+			if err != nil {
+				return err
+			}
+			var minimum int
+			if err = tx.QueryRowContext(ctx, `SELECT GREATEST(COALESCE((SELECT seat_count FROM team_subscription_cycles WHERE id=$2),0),
+    (SELECT COUNT(*) FROM team_members WHERE team_id=$1 AND status<>'removed'))`, teamID, active).Scan(&minimum); err != nil {
+				return err
+			}
+			if *input.MaxMembers < minimum {
+				return service.ErrTeamSeatLimit
+			}
+		}
+		if input.MaxMembers != nil || input.MaxAPIKeys != nil {
+			if _, err = tx.ExecContext(ctx, `UPDATE teams SET
+				max_members=COALESCE($2,max_members),
+				max_api_keys=COALESCE($3,max_api_keys),
+				updated_at=NOW()
+				WHERE id=$1`, teamID, input.MaxMembers, input.MaxAPIKeys); err != nil {
+				return err
+			}
+		}
+		if input.Concurrency != nil || input.RPMLimit != nil {
+			var locked int64
+			if err = tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE`, a.principalID).Scan(&locked); err != nil {
+				return err
+			}
+			if input.Concurrency != nil && r.concurrency != nil {
+				fence, err = r.concurrency.BeginUserConcurrencyAuthorizationFenceMutation(ctx, locked)
+				if err != nil {
+					return err
+				}
+			}
+			if _, err = tx.ExecContext(ctx, `SELECT set_config('sub2api.team_workspace_mutation','team_settings',true)`); err != nil {
+				return err
+			}
+			if input.Concurrency != nil {
+				if _, err = tx.ExecContext(ctx, `SELECT set_config('sub2api.concurrency_event_kind','SET',true),set_config('sub2api.concurrency_event_target',$1::int::text,true)`, *input.Concurrency); err != nil {
+					return err
+				}
+			}
+			if _, err = tx.ExecContext(ctx, `UPDATE users SET concurrency=COALESCE($2,concurrency),rpm_limit=COALESCE($3,rpm_limit),updated_at=NOW() WHERE id=$1`, locked, input.Concurrency, input.RPMLimit); err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(ctx, `SELECT enqueue_auth_cache_invalidation(key) FROM api_keys WHERE user_id=$1 AND deleted_at IS NULL`, locked); err != nil {
+				return err
+			}
+		}
+		if err = teamAudit(ctx, tx, teamID, actor, "team.admin.quotas", "team", teamID); err != nil {
+			return err
+		}
+		doc, err = teamDocument(ctx, tx, teamID, "site_admin")
+		return err
+	})
+	if fence != nil {
+		finish := fence.Committed
+		if err != nil {
+			finish = fence.RolledBack
+		}
+		if fenceErr := finish(ctx); fenceErr != nil {
+			slog.Error("team admin quota concurrency fence synchronization failed", "team_id", teamID, "error", fenceErr)
+		}
+	}
+	if err == nil {
+		service.InvalidateAllCLITeamBillingCache()
+	}
 	return doc, err
 }
 
@@ -340,7 +504,7 @@ func (r *TeamWorkspaceRepository) SetStatus(ctx context.Context, teamID, actor i
 	if status != "archived" && (!siteAdmin || (status != "active" && status != "suspended")) {
 		return service.ErrTeamInvalid
 	}
-	return r.write(ctx, func(tx *sql.Tx) error {
+	err := r.write(ctx, func(tx *sql.Tx) error {
 		a, err := readTeamAccess(ctx, tx, teamID, actor, siteAdmin, true)
 		if err != nil {
 			return err
@@ -357,6 +521,34 @@ func (r *TeamWorkspaceRepository) SetStatus(ctx context.Context, teamID, actor i
 		if _, err = tx.ExecContext(ctx, `UPDATE teams SET status=$2::text,deleted_at=CASE WHEN $2::text='archived' THEN NOW() ELSE NULL END,updated_at=NOW() WHERE id=$1`, teamID, status); err != nil {
 			return err
 		}
+		if status == "archived" {
+			// Release single-team partial unique constraint so former members of an archived team can join/create another team.
+			if _, err = tx.ExecContext(ctx, `UPDATE team_members SET status='removed',removed_at=COALESCE(removed_at,NOW()),updated_at=NOW() WHERE team_id=$1 AND status<>'removed'`, teamID); err != nil {
+				return err
+			}
+			// Revoke unconsumed voice quota grants, stamp revoked_at on consumed grants (preventing 4xx
+			// in-flight refunds from reactivating them), and reject pending requests on team archive.
+			if _, err = tx.ExecContext(ctx, `UPDATE team_voice_quota_requests
+				SET status = CASE WHEN status = 'pending' THEN 'rejected' WHEN consumed_count > 0 THEN 'consumed' ELSE 'revoked' END,
+				    approved_count = CASE WHEN status = 'pending' THEN 0 ELSE consumed_count END,
+				    revoked_at = COALESCE(revoked_at, NOW()),
+				    review_note = CASE WHEN review_note = '' THEN '团队已归档，系统自动关闭申请/撤销未使用许可' ELSE review_note END,
+				    reviewed_at = COALESCE(reviewed_at, NOW()),
+				    updated_at = NOW()
+				WHERE team_id = $1 AND revoked_at IS NULL AND status IN ('pending', 'approved', 'consumed')`, teamID); err != nil {
+				return err
+			}
+			// Queue already-settled ready team voices for upstream slot reclamation via VoiceUpstreamReaper.
+			// Do NOT destroy in-flight pending/pending_reconcile rows here: TransitionVoice will persist
+			// their upstream ID, settle billing, and immediately mark them disabled_locally for the reaper.
+			if _, err = tx.ExecContext(ctx, `UPDATE user_custom_voices
+				SET status = CASE WHEN upstream_voice_id <> '' THEN 'disabled_locally' ELSE 'deleted' END,
+				    deleted_at = COALESCE(deleted_at, NOW()),
+				    updated_at = NOW()
+				WHERE team_id = $1 AND deleted_at IS NULL AND status = 'ready'`, teamID); err != nil {
+				return err
+			}
+		}
 		if _, err = tx.ExecContext(ctx, `SELECT set_config('sub2api.team_workspace_mutation','team_settings',true)`); err != nil {
 			return err
 		}
@@ -365,6 +557,10 @@ func (r *TeamWorkspaceRepository) SetStatus(ctx context.Context, teamID, actor i
 		}
 		return teamAudit(ctx, tx, teamID, actor, "team."+status, "team", teamID)
 	})
+	if err == nil {
+		service.InvalidateAllCLITeamBillingCache()
+	}
+	return err
 }
 
 func (r *TeamWorkspaceRepository) Delete(ctx context.Context, teamID, actor int64, siteAdmin bool) error {
@@ -396,6 +592,9 @@ func (r *TeamWorkspaceRepository) Delete(ctx context.Context, teamID, actor int6
 			query string
 			arg   int64
 		}{
+			{`UPDATE user_custom_voices SET team_id=NULL WHERE team_id=$1 AND status='deleted'`, teamID},
+			{`DELETE FROM team_voice_quota_requests WHERE team_id=$1`, teamID},
+			{`DELETE FROM cli_team_budget_holds WHERE team_id=$1`, teamID},
 			{`DELETE FROM team_budget_alert_outbox WHERE team_id=$1`, teamID},
 			{`DELETE FROM team_budget_counters WHERE team_id=$1`, teamID},
 			{`DELETE FROM team_audit_logs WHERE team_id=$1`, teamID},
@@ -418,6 +617,7 @@ func (r *TeamWorkspaceRepository) Delete(ctx context.Context, teamID, actor int6
 	})
 	if err == nil && principalID > 0 {
 		r.invalidateWallet(ctx, principalID)
+		service.InvalidateAllCLITeamBillingCache()
 	}
 	return err
 }

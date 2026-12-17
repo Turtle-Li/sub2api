@@ -603,4 +603,28 @@ describe('AppHeader dropdown quick check-in', () => {
     await flushPromises()
     expect(simpleWrapper.find('[data-test="dropdown-quick-checkin"]').exists()).toBe(false)
   })
+
+  it('renders a prominent direct Connect CLI button in the top-right studio header utility bar', async () => {
+    const { setUserUiVersion } = await import('@/composables/useUserUiVersion')
+    setUserUiVersion('next')
+    try {
+      routeState.path = '/dashboard'
+      const wrapper = mountHeader('zh')
+      const rightCluster = wrapper.get('[data-test="studio-header-right"]')
+      const cliLink = rightCluster.getComponent(RouterLinkStub)
+      expect(cliLink.attributes('data-test')).toBe('header-ai-cli')
+      expect(cliLink.props('to')).toBe('/settings/cli')
+      expect(cliLink.text()).toContain('接入 CLI')
+      expect(cliLink.classes()).not.toContain('is-active')
+
+      routeState.path = '/settings/cli'
+      const activeWrapper = mountHeader('en')
+      const activeCliLink = activeWrapper.get('[data-test="studio-header-right"] [data-test="header-ai-cli"]')
+      expect(activeCliLink.text()).toContain('Connect CLI')
+      expect(activeCliLink.classes()).toContain('is-active')
+    } finally {
+      setUserUiVersion('classic')
+      routeState.path = '/dashboard'
+    }
+  })
 })

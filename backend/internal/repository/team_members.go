@@ -69,7 +69,7 @@ func (r *TeamWorkspaceRepository) UpdateMember(ctx context.Context, teamID, acto
 		}
 		models, _ = json.Marshal(*input.AllowedModels)
 	}
-	return r.write(ctx, func(tx *sql.Tx) error {
+	err := r.write(ctx, func(tx *sql.Tx) error {
 		_, role, _, err := teamMemberWriteAccess(ctx, tx, teamID, actor, target)
 		if err != nil {
 			return err
@@ -87,6 +87,10 @@ func (r *TeamWorkspaceRepository) UpdateMember(ctx context.Context, teamID, acto
 		}
 		return teamAudit(ctx, tx, teamID, actor, "member.update", "user", target)
 	})
+	if err == nil {
+		service.InvalidateCLITeamBillingCache(target)
+	}
+	return err
 }
 
 func nullableTeamJSON(v []byte) any {
@@ -125,7 +129,7 @@ func (r *TeamWorkspaceRepository) SetMemberStatus(ctx context.Context, teamID, a
 	if status != "active" && status != "suspended" && status != "removed" {
 		return service.ErrTeamInvalid
 	}
-	return r.write(ctx, func(tx *sql.Tx) error {
+	err := r.write(ctx, func(tx *sql.Tx) error {
 		before, _, _, err := teamMemberWriteAccess(ctx, tx, teamID, actor, target)
 		if err != nil {
 			return err
@@ -134,12 +138,8 @@ func (r *TeamWorkspaceRepository) SetMemberStatus(ctx context.Context, teamID, a
 			return nil
 		}
 		if status == "active" {
-			var active bool
-			if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE id=$1 AND status='active' AND deleted_at IS NULL)`, target).Scan(&active); err != nil {
+			if err = requireSingleTeamMembershipTx(ctx, tx, target, teamID); err != nil {
 				return err
-			}
-			if !active {
-				return service.ErrTeamForbidden
 			}
 		}
 		var active int64
@@ -179,8 +179,21 @@ func (r *TeamWorkspaceRepository) SetMemberStatus(ctx context.Context, teamID, a
 			FROM updated WHERE k.id=updated.api_key_id AND k.deleted_at IS NULL`, teamID, target, status, actor); err != nil {
 			return err
 		}
+		if status == "suspended" || status == "removed" {
+			reason := "成员已被冻结，系统自动撤销未使用的声纹许可"
+			if status == "removed" {
+				reason = "成员已移出团队，系统自动撤销未使用的声纹许可"
+			}
+			if err = revokeMemberTeamVoiceGrantsTx(ctx, tx, teamID, target, reason); err != nil {
+				return err
+			}
+		}
 		return teamAudit(ctx, tx, teamID, actor, "member."+status, "user", target)
 	})
+	if err == nil {
+		service.InvalidateCLITeamBillingCache(target)
+	}
+	return err
 }
 
 func (r *TeamWorkspaceRepository) Invitations(ctx context.Context, teamID, actor, after int64, limit int) ([]json.RawMessage, error) {
@@ -348,6 +361,9 @@ func (r *TeamWorkspaceRepository) AcceptInvite(ctx context.Context, actor int64,
 		if status == "suspended" {
 			return service.ErrTeamInviteInvalid
 		}
+		if err = requireSingleTeamMembershipTx(ctx, tx, actor, teamID); err != nil {
+			return err
+		}
 		var daily, monthly float64
 		err = tx.QueryRowContext(ctx, `UPDATE team_invitations i SET used_count=used_count+1,updated_at=NOW(),
 			status=CASE WHEN i.used_count+1>=i.max_uses THEN 'exhausted' ELSE i.status END FROM users u
@@ -392,5 +408,67 @@ func (r *TeamWorkspaceRepository) AcceptInvite(ctx context.Context, actor int64,
 		doc, err = teamDocument(ctx, tx, teamID, role)
 		return err
 	})
+	if err == nil {
+		service.InvalidateCLITeamBillingCache(actor)
+	}
 	return doc, err
+}
+
+var _ service.TeamMemberPreferenceStore = (*TeamWorkspaceRepository)(nil)
+
+func (r *TeamWorkspaceRepository) GetMyMemberPreferences(ctx context.Context, teamID, actor int64) (*service.TeamMemberPreferences, error) {
+	if teamID <= 0 || actor <= 0 {
+		return nil, service.ErrTeamInvalid
+	}
+	var out service.TeamMemberPreferences
+	out.TeamID = teamID
+	out.UserID = actor
+	err := r.db.QueryRowContext(ctx, `SELECT COALESCE(m.cli_personal_fallback, FALSE)
+		FROM team_members m
+		JOIN teams t ON t.id = m.team_id
+		WHERE m.team_id = $1 AND m.user_id = $2 AND m.status = 'active' AND t.status <> 'archived'`,
+		teamID, actor).Scan(&out.CLIPersonalFallback)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrTeamNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (r *TeamWorkspaceRepository) UpdateMyMemberPreferences(ctx context.Context, teamID, actor int64, input service.TeamMemberPreferencesUpdate) (*service.TeamMemberPreferences, error) {
+	if teamID <= 0 || actor <= 0 {
+		return nil, service.ErrTeamInvalid
+	}
+	var out service.TeamMemberPreferences
+	err := r.write(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE team_members m
+			SET cli_personal_fallback = $3, updated_at = NOW()
+			FROM teams t
+			WHERE m.team_id = $1 AND m.user_id = $2 AND m.status = 'active'
+			  AND t.id = m.team_id AND t.status = 'active'`,
+			teamID, actor, input.CLIPersonalFallback)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return service.ErrTeamNotFound
+		}
+		out = service.TeamMemberPreferences{
+			TeamID:              teamID,
+			UserID:              actor,
+			CLIPersonalFallback: input.CLIPersonalFallback,
+		}
+		return teamAudit(ctx, tx, teamID, actor, "member.preferences.update", "user", actor)
+	})
+	if err != nil {
+		return nil, err
+	}
+	service.InvalidateCLITeamBillingCache(actor)
+	return &out, nil
 }

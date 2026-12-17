@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"math"
 	"sort"
 	"strings"
@@ -373,7 +374,49 @@ func applyUsageBillingBatchSubscriptions(ctx context.Context, tx *sql.Tx, cmds [
 }
 
 func applyUsageBillingBatchBalance(ctx context.Context, tx *sql.Tx, userID int64, cmds []*service.UsageBillingCommand, applied []bool, outcomes []service.UsageBillingBatchOutcome) error {
+	// Defensive guard: any CLI team-billed commands that reach ApplyBatch directly
+	// must debit/capture the team principal via cliTeamCaptureHoldTx / cliTeamDirectDebitTx,
+	// never the member's wallet.
+	for i, cmd := range cmds {
+		if !applied[i] || cmd == nil || (cmd.BalanceCost <= 0 && cmd.CLITeamHoldRef == "") {
+			continue
+		}
+		if cmd.CLITeamID != nil && *cmd.CLITeamID > 0 && cmd.CLITeamBillingUserID > 0 && cmd.CLITeamBillingUserID != cmd.UserID {
+			var afterBal float64
+			var overdrafted bool
+			var err error
+			if cmd.CLITeamHoldRef != "" {
+				afterBal, _, err = cliTeamCaptureHoldTx(
+					ctx, tx, *cmd.CLITeamID, cmd.CLITeamBillingUserID, cmd.UserID,
+					cmd.CLITeamHoldRef, cmd.CLITeamHoldAmount, cmd.BalanceCost,
+					"cli_gateway", cmd.RequestID,
+				)
+				overdrafted = afterBal < 0
+			} else if cmd.BalanceCost > 0 {
+				idemKey := fmt.Sprintf("cli_gw:%s:%d", cmd.RequestID, cmd.APIKeyID)
+				afterBal, overdrafted, err = cliTeamDirectDebitTx(
+					ctx, tx, *cmd.CLITeamID, cmd.CLITeamBillingUserID, cmd.UserID,
+					cmd.BalanceCost, true, false, "cli_gateway", cmd.RequestID, idemKey, cmd.Model,
+				)
+			} else {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			bal := afterBal
+			outcomes[i].Result.NewBalance = &bal
+			outcomes[i].Result.BalanceOverdrafted = overdrafted
+			if err := storeUsageBonusReceipt(ctx, tx, cmd.RequestID, cmd.APIKeyID, decimal.Zero); err != nil {
+				return err
+			}
+		}
+	}
+
 	groups, _ := groupUsageBillingAmounts(cmds, applied, func(cmd *service.UsageBillingCommand) (int64, float64, bool) {
+		if cmd.CLITeamID != nil && *cmd.CLITeamID > 0 && cmd.CLITeamBillingUserID > 0 && cmd.CLITeamBillingUserID != cmd.UserID {
+			return 0, 0, false
+		}
 		return userID, cmd.BalanceCost, true
 	})
 	group := groups[userID]

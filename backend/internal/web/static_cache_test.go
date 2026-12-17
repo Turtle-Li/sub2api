@@ -54,6 +54,8 @@ func TestIsEmbeddedFrontendAssetPath(t *testing.T) {
 		{name: "nested_asset_file", path: "/assets/vendor/chunk.js", want: true},
 		{name: "asset_directory", path: "assets", want: true},
 		{name: "asset_directory_with_slash", path: "/assets/", want: true},
+		{name: "legacy_brand_media_path", path: "brand-media/dashboard-hero-bg.webp", want: true},
+		{name: "legacy_cli_showcase_path", path: "/cli-showcase/scene-video.webp", want: true},
 		{name: "spa_route", path: "subscriptions", want: false},
 		{name: "similar_prefix", path: "assets-backup/chunk.js", want: false},
 		{name: "empty", path: "", want: false},
@@ -76,6 +78,24 @@ func TestApplyStaticAssetCacheHeaders(t *testing.T) {
 		header := make(http.Header)
 		applyStaticAssetCacheHeaders(header, "assets/index-AbCd1234.js")
 		assert.Equal(t, staticAssetsCacheControl, header.Get("Cache-Control"))
+	})
+
+	t.Run("sets_immutable_cache_for_fingerprinted_media", func(t *testing.T) {
+		t.Parallel()
+		for _, path := range []string{"assets/scene-video-AbCd1234.webp", "assets/auth-ambient-a1B2c3D4.mp4", "assets/brand-mark-9zY8x7W6.svg"} {
+			header := make(http.Header)
+			applyStaticAssetCacheHeaders(header, path)
+			assert.Equal(t, staticAssetsCacheControl, header.Get("Cache-Control"), path)
+		}
+	})
+
+	t.Run("sets_medium_ttl_cache_for_public_static_media", func(t *testing.T) {
+		t.Parallel()
+		for _, path := range []string{"logo.svg", "/logo.svg", "cli-showcase/scene-video.webp", "brand-media/dashboard-hero-bg.webp"} {
+			header := make(http.Header)
+			applyStaticAssetCacheHeaders(header, path)
+			assert.Equal(t, publicStaticMediaCacheControl, header.Get("Cache-Control"), path)
+		}
 	})
 
 	for _, path := range []string{"assets/index.js", "logo.png", "favicon.ico", "index.html"} {

@@ -371,8 +371,14 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 		}
 		if selectErr != nil || selection == nil || selection.Account == nil {
 			if last != nil {
+				if wallet := cliSpeech(c); wallet != nil {
+					wallet.markConfirmedUpstreamRejection(last.StatusCode, last.ResponseBody)
+				}
 				h.handleFailoverExhausted(c, last, false)
 			} else {
+				if wallet := cliSpeech(c); wallet != nil && wallet.dispatched {
+					wallet.markUncertain()
+				}
 				h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "No available Grok accounts")
 			}
 			return
@@ -396,6 +402,9 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 			failed[account.ID] = struct{}{}
 			continue
 		}
+		if wallet := cliSpeech(c); wallet != nil {
+			wallet.markDispatched(c)
+		}
 		result, forwardErr := func() (*service.OpenAIForwardResult, error) {
 			defer release()
 			return h.gatewayService.ForwardGrokVoice(c.Request.Context(), c, account, endpoint, body, contentType)
@@ -414,10 +423,21 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 			last = failoverErr
 			continue
 		}
-		// Non-failover errors: handleGrokMediaErrorResponse / transport already wrote response.
+		// Non-failover errors: evaluate strictly from raw upstream evidence recorded before
+		// writeGrokMediaErrorResponse wrapped/rewrote the client body.
+		if wallet := cliSpeech(c); wallet != nil {
+			if rej, ok := service.GetUpstreamRawRejection(c); ok {
+				wallet.markConfirmedUpstreamRejection(rej.StatusCode, rej.RawBody)
+			} else {
+				wallet.markUncertain()
+			}
+		}
 		return
 	}
 	if last != nil {
+		if wallet := cliSpeech(c); wallet != nil {
+			wallet.markConfirmedUpstreamRejection(last.StatusCode, last.ResponseBody)
+		}
 		h.handleFailoverExhausted(c, last, false)
 	}
 }

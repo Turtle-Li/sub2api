@@ -302,6 +302,65 @@
       </div>
     </div>
 
+    <!-- Personal CLI Team Billing & Fallback Preference Card (Visible to all team members) -->
+    <div
+      data-test="team-cli-billing-preferences"
+      class="rounded-xl border border-emerald-200/80 bg-gradient-to-r from-emerald-50/60 via-white to-white p-5 dark:border-emerald-500/25 dark:from-emerald-950/25 dark:via-dark-800 dark:to-dark-800"
+    >
+      <div class="flex flex-wrap items-center justify-between gap-4">
+        <div class="min-w-0 flex-1 space-y-1">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="inline-flex rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+              {{ isEnLocale ? 'CLI Billing Priority' : 'CLI 优先扣团队' }}
+            </span>
+            <h3 class="text-sm font-semibold text-gray-900 dark:text-white">
+              {{ isEnLocale ? 'CLI Team Billing & Personal Fallback' : 'CLI 团队扣费与个人余额回退' }}
+            </h3>
+          </div>
+          <p class="text-xs leading-relaxed text-gray-600 dark:text-gray-300">
+            {{
+              isEnLocale
+                ? 'Your CLI calls automatically charge this team balance first. By default, requests fail with an error when team balance or budget is insufficient instead of silently charging your personal wallet.'
+                : '加入团队后，你的 CLI 调用默认自动优先从本团队余额扣费。默认关闭自动回退，团队余额或预算不足时会直接提示错误，不会在未告知情况下扣个人钱包。'
+            }}
+          </p>
+          <p v-if="cliPrefMessage" class="text-xs font-medium" :class="cliPrefError ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'">
+            {{ cliPrefMessage }}
+          </p>
+        </div>
+
+        <div class="flex shrink-0 flex-wrap items-center gap-3">
+          <label class="inline-flex cursor-pointer items-center gap-2.5 select-none">
+            <span class="text-xs font-medium text-gray-700 dark:text-gray-200">
+              {{ isEnLocale ? 'Fallback to personal wallet' : '团队余额不足时自动扣个人钱包' }}
+            </span>
+            <button
+              type="button"
+              role="switch"
+              :aria-checked="cliPersonalFallback"
+              :disabled="cliPrefLoading || cliPrefLoadFailed || cliPrefSaving || team.status !== 'active'"
+              data-test="team-cli-personal-fallback-toggle"
+              class="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-emerald-500/50 disabled:cursor-not-allowed disabled:opacity-50"
+              :class="cliPersonalFallback ? 'bg-emerald-500' : 'bg-gray-300 dark:bg-dark-600'"
+              @click="toggleCliPersonalFallback"
+            >
+              <span
+                class="inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform"
+                :class="cliPersonalFallback ? 'translate-x-6' : 'translate-x-1'"
+              />
+            </button>
+          </label>
+
+          <router-link
+            to="/settings/cli"
+            class="rounded-lg border border-gray-200 px-3 py-1.5 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100 dark:border-dark-600 dark:text-gray-200 dark:hover:bg-dark-700"
+          >
+            {{ isEnLocale ? 'CLI Setup' : '前往 CLI 配置' }}
+          </router-link>
+        </div>
+      </div>
+    </div>
+
     <!-- Top Members & Top Projects -->
     <div v-if="isManager" class="grid gap-4 lg:grid-cols-2">
       <div class="rounded-xl border border-gray-200 bg-white p-5 dark:border-dark-700 dark:bg-dark-800">
@@ -401,6 +460,12 @@ const emit = defineEmits<{
 }>()
 
 const { t, locale } = useI18n()
+const isEnLocale = computed(() => String(locale?.value || '').toLowerCase().startsWith('en'))
+
+const cliPersonalFallback = ref(false)
+const cliPrefSaving = ref(false)
+const cliPrefMessage = ref('')
+const cliPrefError = ref(false)
 
 const trendDays = ref<7 | 30>(7)
 const loadingTrend = ref(false)
@@ -477,10 +542,71 @@ function changeDays(days: 7 | 30) {
   void loadAnalytics()
 }
 
+const cliPrefLoading = ref(false)
+const cliPrefLoadFailed = ref(false)
+let cliPrefGen = 0
+
+async function loadCliPreferences() {
+  if (typeof teamAPI.getMyPreferences !== 'function') return
+  const teamId = props.team.id
+  const gen = ++cliPrefGen
+  cliPrefLoading.value = true
+  cliPrefLoadFailed.value = false
+  cliPrefMessage.value = ''
+  cliPrefError.value = false
+  try {
+    const prefs = await teamAPI.getMyPreferences(teamId)
+    if (gen !== cliPrefGen || props.team.id !== teamId) return
+    cliPersonalFallback.value = Boolean(prefs?.cli_personal_fallback)
+  } catch {
+    if (gen !== cliPrefGen || props.team.id !== teamId) return
+    cliPrefLoadFailed.value = true
+    cliPrefError.value = true
+    cliPrefMessage.value = isEnLocale.value
+      ? 'Unable to load CLI fallback preference. Please refresh.'
+      : '无法加载 CLI 偏好设置，请刷新重试。'
+  } finally {
+    if (gen === cliPrefGen) {
+      cliPrefLoading.value = false
+    }
+  }
+}
+
+async function toggleCliPersonalFallback() {
+  if (cliPrefLoading.value || cliPrefLoadFailed.value || cliPrefSaving.value || typeof teamAPI.updateMyPreferences !== 'function') return
+  const teamId = props.team.id
+  const gen = ++cliPrefGen
+  const nextVal = !cliPersonalFallback.value
+  cliPrefSaving.value = true
+  cliPrefMessage.value = ''
+  cliPrefError.value = false
+  try {
+    const res = await teamAPI.updateMyPreferences(teamId, { cli_personal_fallback: nextVal })
+    if (gen !== cliPrefGen || props.team.id !== teamId) return
+    cliPersonalFallback.value = Boolean(res?.cli_personal_fallback)
+    cliPrefMessage.value = cliPersonalFallback.value
+      ? (isEnLocale.value
+          ? 'Saved: CLI will fall back to your personal wallet when team funds are insufficient.'
+          : '已开启：团队余额或预算不足时，CLI 将自动改用个人钱包扣费。')
+      : (isEnLocale.value
+          ? 'Saved: CLI will block instead of charging your personal wallet when team funds run low.'
+          : '已关闭：团队余额或预算不足时直接提示错误，不会自动扣个人钱包。')
+  } catch {
+    if (gen !== cliPrefGen || props.team.id !== teamId) return
+    cliPrefError.value = true
+    cliPrefMessage.value = isEnLocale.value ? 'Failed to update preference. Please retry.' : '保存偏好失败，请稍后重试。'
+  } finally {
+    if (gen === cliPrefGen) {
+      cliPrefSaving.value = false
+    }
+  }
+}
+
 watch(
   () => [props.team.id, props.team.role],
   () => {
     void loadAnalytics()
+    void loadCliPreferences()
   },
   { immediate: true }
 )
