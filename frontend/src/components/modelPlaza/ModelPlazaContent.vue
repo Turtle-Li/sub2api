@@ -83,6 +83,13 @@
         {{ searchActive ? t('modelPlaza.noSearchResult') : t('modelPlaza.empty') }}
       </div>
     </template>
+
+    <!-- Fork isolated media & published bundle projection -->
+    <PlazaMediaSection
+      :search="searchQuery"
+      :chat-groups="response?.groups"
+      @select-group="selectedGroupId = $event"
+    />
   </div>
 </template>
 
@@ -96,6 +103,7 @@ import Icon from '@/components/icons/Icon.vue'
 import PlazaFilterBar from './PlazaFilterBar.vue'
 import PlazaGroupSection from './PlazaGroupSection.vue'
 import PlazaModelCardGrid from './PlazaModelCardGrid.vue'
+import PlazaMediaSection from './media/PlazaMediaSection.vue'
 import type { ModelPlazaGroup, ModelPlazaResponse } from '@/api/modelPlaza'
 import { useAuthStore } from '@/stores/auth'
 

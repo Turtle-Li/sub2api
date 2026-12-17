@@ -181,7 +181,7 @@ func registerRoutes(
 	routes.RegisterCLIRoutes(r, v1, h, auditLog, settingService, panelRateLimiter, apiKeyService, subscriptionService, cfg, redisClient)
 	routes.RegisterGatewayRoutes(r, h, apiKeyAuth, apiKeyService, subscriptionService, opsService, settingService, compositeResolver, cfg)
 	routes.RegisterPaymentRoutes(v1, h.Payment, h.PaymentWebhook, h.Admin.Payment, jwtAuth, adminAuth, auditLog, settingService, panelRateLimiter, redisClient)
-	routes.RegisterForkRootRoutes(routes.RootScope{Engine: r, V1: v1, Handlers: h, JWTAuth: jwtAuth, AdminAuth: adminAuth,
+	routes.RegisterForkRootRoutes(routes.RootScope{Engine: r, V1: v1, Handlers: h, JWTAuth: jwtAuth, OptionalJWTAuth: optionalJWTAuth, AdminAuth: adminAuth,
 		AuditLog: auditLog, SettingService: settingService, PanelRateLimiter: panelRateLimiter, Cfg: cfg, InternalDeps: internalDeps})
 
 	handler.RegisterPageRoutes(v1, cfg.Pricing.DataDir, gin.HandlerFunc(jwtAuth), gin.HandlerFunc(adminAuth), settingService)

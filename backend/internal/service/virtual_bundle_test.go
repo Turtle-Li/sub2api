@@ -156,3 +156,45 @@ func TestVirtualBundleProfilesDoNotMatchOrdinarySDKAndETagsAreIsolated(t *testin
 	require.NotEqual(t, baseline, tag(1, "a", "b", "c", []string{"image"}, ordinary))
 	require.NotEqual(t, baseline, tag(1, "a", "b", "c", nil, forced))
 }
+
+func TestVirtualBundleBlocksDisabledTTSModels(t *testing.T) {
+	policy := MediaStudioPolicy{
+		Audio: map[string]MediaStudioModelPolicy{
+			"speech-2.8-hd":    {Disabled: true},
+			"speech-2.8-turbo": {Disabled: false},
+		},
+	}
+	ep := bundleEndpoints["audio_speech"]
+	require.False(t, BundleAllowsModel(nil, policy, ep, "speech-2.8-hd"))
+	require.False(t, BundleAllowsModel(nil, policy, ep, "Speech-2.8-HD"))
+	require.True(t, BundleAllowsModel(nil, policy, ep, "speech-2.8-turbo"))
+	require.True(t, BundleAllowsModel(nil, policy, ep, "tts-1"))
+
+	g := BundleGraph{
+		Enabled:  true,
+		MaxDepth: 2,
+		Groups: map[int64]*Group{
+			1: bundleTestGroup(1),
+			2: bundleTestGroup(2),
+		},
+		Bundles: map[int64]*VirtualBundle{
+			1: {
+				GroupID: 1,
+				State:   "published",
+				Published: []BundleRoute{
+					{ID: 11, TargetID: 2, Capability: "tts", Endpoint: "audio_speech", MatchType: "any", Enabled: true},
+				},
+			},
+		},
+	}
+	source := func(_ context.Context, _ *Group, ep BundleEndpoint) ([]string, error) {
+		if ep.Scope == "audio_speech" {
+			return []string{"speech-2.8-hd", "speech-2.8-turbo"}, nil
+		}
+		return nil, nil
+	}
+	models, err := g.Catalog(t.Context(), 1, nil, nil, policy, false, false, source)
+	require.NoError(t, err)
+	require.Len(t, models, 1)
+	require.Equal(t, "speech-2.8-turbo", models[0].ID)
+}

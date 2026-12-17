@@ -372,6 +372,8 @@ func BundleAllowsModel(key *APIKey, policy MediaStudioPolicy, ep BundleEndpoint,
 	switch ep.Capability {
 	case "image", "video":
 		return !policy.Model(MediaStudioKind(ep.Capability), model).Disabled
+	case "tts":
+		return !policy.Model(MediaStudioAudio, model).Disabled
 	}
 	return true
 }

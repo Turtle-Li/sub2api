@@ -405,6 +405,19 @@ func (s *OpenAIGatewayService) videoStudioModels(ctx context.Context, wallets []
 	return out, nil
 }
 
+// quoteVideoTierAmount computes a single non-CC video tier quote at ledger 8-decimal precision.
+// Shared by priceVideoStudioModel and Model Plaza media projection so quotes stay single-sourced.
+func quoteVideoTierAmount(rawRate float64, seconds int, factor, consumption float64, policy PricingCurrencySettings, k *APIKey) (float64, string) {
+	if !finitePositiveVideoCost(rawRate) || !finitePositiveVideoCost(factor) || seconds <= 0 {
+		return 0, ""
+	}
+	cost := mediaUnitCost(rawRate*float64(seconds), factor)
+	applyConsumptionMultiplier(cost, consumption)
+	settleCostWithPolicy(cost, policy)
+	finalizeUsageCurrency(cost, k, false)
+	return QuantizeUsageBillingAmount(cost.ActualCost), costCurrency(cost)
+}
+
 func (s *OpenAIGatewayService) priceVideoStudioModel(ctx context.Context, k *APIKey, m *VideoStudioModel, factor float64) bool {
 	if !finitePositiveVideoCost(factor) {
 		return false
@@ -434,11 +447,7 @@ func (s *OpenAIGatewayService) priceVideoStudioModel(ctx context.Context, k *API
 		}
 		quotes := make(map[int]float64, m.MaxSeconds-m.MinSeconds+1)
 		for n := m.MinSeconds; n <= m.MaxSeconds; n++ {
-			cost := mediaUnitCost(rate*float64(n), factor)
-			applyConsumptionMultiplier(cost, consumption)
-			settleCostWithPolicy(cost, policy)
-			finalizeUsageCurrency(cost, k, false)
-			amount, unit := QuantizeUsageBillingAmount(cost.ActualCost), costCurrency(cost)
+			amount, unit := quoteVideoTierAmount(rate, n, factor, consumption, policy, k)
 			if !finitePositiveVideoCost(amount) || (m.Currency != "" && m.Currency != unit) {
 				return nil, false
 			}

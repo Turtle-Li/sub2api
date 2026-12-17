@@ -43,9 +43,17 @@ func (r bundleMiddlewareGroupRepo) GetByIDLite(context.Context, int64) (*service
 	return r.leaf, nil
 }
 
-type bundleMiddlewareSettingRepo struct{ service.SettingRepository }
+type bundleMiddlewareSettingRepo struct {
+	service.SettingRepository
+	values map[string]string
+}
 
-func (bundleMiddlewareSettingRepo) GetValue(_ context.Context, key string) (string, error) {
+func (r bundleMiddlewareSettingRepo) GetValue(_ context.Context, key string) (string, error) {
+	if r.values != nil {
+		if v, ok := r.values[key]; ok {
+			return v, nil
+		}
+	}
 	if key == service.SettingKeyTeamWorkspaceEnabled {
 		return "true", nil
 	}
@@ -139,4 +147,73 @@ func TestVirtualBundleMiddlewareListsOnlyCurrentBatchRoutes(t *testing.T) {
 	response := httptest.NewRecorder()
 	server.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/images/batches", nil))
 	require.Equal(t, http.StatusNoContent, response.Code, response.Body.String())
+}
+
+// P0 middleware-level regression: BundleGateway must reject a TTS model disabled in
+// media_studio_model_policy on POST /v1/audio/speech while allowing enabled TTS models.
+func TestVirtualBundleMiddlewareBlocksDisabledTTSModel(t *testing.T) {
+	entry := &service.Group{ID: 12, Name: "audio-suite", Platform: service.PlatformComposite, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard}
+	leaf := &service.Group{
+		ID:               25,
+		Name:             "tts-leaf",
+		Platform:         service.PlatformOpenAI,
+		Status:           service.StatusActive,
+		SubscriptionType: service.SubscriptionTypeStandard,
+		ModelAllowlist:   service.GroupModelAllowlist{Enabled: true, Models: []string{"tts-1", "tts-1-hd"}},
+	}
+	key := &service.APIKey{
+		ID: 9, UserID: 2, Status: service.StatusActive, Key: "sk-tts-bundle",
+		GroupID: &entry.ID, Group: entry, IsBundleCredential: true,
+		User: &service.User{ID: 2, Status: service.StatusActive},
+	}
+	repo := &bundleMiddlewareKeyRepo{
+		live: key,
+		graph: service.BundleGraph{
+			Enabled:  true,
+			MaxDepth: 2,
+			Groups:   map[int64]*service.Group{entry.ID: entry, leaf.ID: leaf},
+			Bundles: map[int64]*service.VirtualBundle{
+				entry.ID: {
+					GroupID:  entry.ID,
+					State:    "published",
+					Revision: 1,
+					Published: []service.BundleRoute{
+						{ID: 7, Capability: "tts", Endpoint: "audio_speech", MatchType: "any", Enabled: true, TargetID: leaf.ID},
+					},
+				},
+			},
+		},
+	}
+	settings := service.NewSettingService(bundleMiddlewareSettingRepo{
+		values: map[string]string{
+			"media_studio_model_policy": `{"audio":{"tts-1-hd":{"disabled":true}}}`,
+		},
+	}, nil)
+	keys := service.ProvideAPIKeyService(repo, nil, bundleMiddlewareGroupRepo{leaf: leaf}, nil, nil, nil, nil, nil, nil, nil, settings)
+
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Set(string(ContextKeyAPIKey), key)
+		c.Next()
+	}, BundleGateway(keys, settings, nil, nil))
+	r.POST("/v1/audio/speech", func(c *gin.Context) {
+		projected, ok := GetAPIKeyFromContext(c)
+		require.True(t, ok)
+		require.Equal(t, leaf.ID, *projected.GroupID)
+		c.Status(http.StatusNoContent)
+	})
+
+	call := func(model string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/v1/audio/speech", strings.NewReader(`{"model":"`+model+`","input":"hello"}`))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+
+	blocked := call("tts-1-hd")
+	require.Equal(t, http.StatusNotFound, blocked.Code, blocked.Body.String())
+
+	allowed := call("tts-1")
+	require.Equal(t, http.StatusNoContent, allowed.Code, allowed.Body.String())
 }

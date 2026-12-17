@@ -51,7 +51,7 @@
           v-for="row in rows"
           :key="row.key"
           class="flex flex-col gap-3 px-5 py-4 transition-colors sm:flex-row sm:items-center sm:justify-between"
-          :class="activePolicyRow?.key === row.key || activePriceRow?.key === row.key
+          :class="activePolicyRow?.key === row.key || activePriceRow?.key === row.key || activePublishRow?.key === row.key
             ? 'bg-primary-50/50 ring-1 ring-inset ring-primary-200/70 dark:bg-primary-950/20 dark:ring-primary-800/40'
             : 'hover:bg-gray-50/70 dark:hover:bg-dark-800/40'"
         >
@@ -64,8 +64,25 @@
             >
               {{ row.status }}
             </span>
+            <MediaPublishReadiness
+              v-if="readinessForRow(row)"
+              :item="readinessForRow(row)!"
+            />
           </div>
           <div class="flex flex-wrap items-center gap-2 sm:shrink-0 sm:justify-end">
+            <button
+              v-if="readinessForRow(row)"
+              type="button"
+              class="btn btn-sm"
+              :class="activePublishRow?.key === row.key ? 'btn-primary' : 'btn-secondary'"
+              :disabled="refreshPending && activePublishRow?.key !== row.key"
+              :aria-expanded="activePublishRow?.key === row.key"
+              :aria-label="`发布台：${row.label}`"
+              :data-testid="`open-publish-drawer-${row.id}`"
+              @click="togglePublishDrawer(row)"
+            >
+              发布台
+            </button>
             <button
               :ref="(el) => setTriggerRef(policyTriggerRefs, row.key, el)"
               type="button"
@@ -108,7 +125,7 @@
     </section>
 
     <div
-      v-if="(activePolicyRow && policySnapshot) || activePriceRow?.priceTarget"
+      v-if="(activePolicyRow && policySnapshot) || activePriceRow?.priceTarget || (activePublishRow && activePublishReadiness)"
       class="fixed inset-0 z-50 flex justify-end bg-slate-950/35 backdrop-blur-sm transition-opacity dark:bg-slate-950/60"
       @click.self="closeActiveDrawer"
       @keydown.esc.prevent="closeActiveDrawer"
@@ -193,6 +210,43 @@
           />
         </div>
       </aside>
+
+      <aside
+        v-else-if="activePublishRow && activePublishReadiness"
+        :aria-label="`一站式发布台：${activePublishRow.label}`"
+        role="region"
+        tabindex="-1"
+        class="media-glass-drawer flex h-full w-full max-w-[640px] flex-col border-l border-white/60 bg-white/95 shadow-2xl outline-none backdrop-blur-2xl dark:border-white/10 dark:bg-dark-900/95"
+      >
+        <div class="flex items-center justify-between gap-3 border-b border-gray-200/80 px-5 py-4 dark:border-dark-700/80">
+          <div class="min-w-0">
+            <span class="inline-flex items-center rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300">
+              一站式五端发布台
+            </span>
+            <h3 class="mt-1 truncate text-base font-semibold text-gray-900 dark:text-gray-100">
+              {{ activePublishRow.label }}
+            </h3>
+          </div>
+          <button
+            type="button"
+            class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-gray-200/80 bg-white/70 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:border-dark-600 dark:bg-dark-800/70 dark:text-gray-400 dark:hover:bg-dark-700 dark:hover:text-gray-100"
+            aria-label="关闭发布台抽屉"
+            @click="closePublishDrawer"
+          >
+            ✕
+          </button>
+        </div>
+        <div class="flex-1 overflow-y-auto p-5">
+          <MediaPublishDrawer
+            :key="activePublishRow.key"
+            ref="publishDrawerRef"
+            :item="activePublishReadiness"
+            :write-enabled="publishWriteEnabled"
+            @applied="onPublishApplied"
+            @cancel="closePublishDrawer"
+          />
+        </div>
+      </aside>
     </div>
   </div>
 </template>
@@ -217,6 +271,13 @@ import type { AdminGroup } from '@/types'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import MediaModelPolicyEditor from './MediaModelPolicyEditor.vue'
 import MediaModelPriceEditor from './MediaModelPriceEditor.vue'
+import MediaPublishReadiness from './MediaPublishReadiness.vue'
+import MediaPublishDrawer from './MediaPublishDrawer.vue'
+import {
+  getMediaPublishReadiness,
+  type MediaPublishApplyResponse,
+  type MediaPublishReadinessItem,
+} from '@/api/admin/mediaPublish'
 import type { MediaPriceTarget } from './mediaGroupPrice'
 
 type PolicyResponse = Awaited<ReturnType<typeof getMediaStudioModelPolicy>>
@@ -265,8 +326,14 @@ const activePolicyRowKey = ref<string | null>(null)
 const policyEditorRegionRef = ref<HTMLElement | null>(null)
 const policyEditorRef = ref<InstanceType<typeof MediaModelPolicyEditor> | null>(null)
 const policyTriggerRefs = new Map<string, HTMLButtonElement>()
+const activePublishRowKey = ref<string | null>(null)
+const publishDrawerRef = ref<InstanceType<typeof MediaPublishDrawer> | null>(null)
+const readinessByKey = ref<Record<string, MediaPublishReadinessItem>>({})
+const publishWriteEnabled = ref(false)
 const refreshPending = ref(false)
-const hasOpenEditors = computed(() => Boolean(activePriceRowKey.value || activePolicyRowKey.value))
+const hasOpenEditors = computed(() =>
+  Boolean(activePriceRowKey.value || activePolicyRowKey.value || activePublishRowKey.value)
+)
 let loadSeq = 0
 
 const isImage = computed(() => props.kind === 'image')
@@ -497,11 +564,19 @@ function canClosePriceEditor(): boolean {
 }
 
 function canLeave(): boolean {
-  return (policyEditorRef.value?.canClose() ?? true) && canClosePriceEditor()
+  return (
+    (policyEditorRef.value?.canClose() ?? true) &&
+    canClosePriceEditor() &&
+    (publishDrawerRef.value?.canClose() ?? true)
+  )
 }
 
 function hasDraft(): boolean {
-  return Boolean(policyEditorRef.value?.hasDraft() || priceEditorRef.value?.hasDraft())
+  return Boolean(
+    policyEditorRef.value?.hasDraft() ||
+      priceEditorRef.value?.hasDraft() ||
+      publishDrawerRef.value?.hasDraft()
+  )
 }
 
 async function focusEditor(region: Readonly<{ value: HTMLElement | null }>) {
@@ -510,6 +585,10 @@ async function focusEditor(region: Readonly<{ value: HTMLElement | null }>) {
 }
 
 async function closeActiveDrawer() {
+  if (activePublishRowKey.value) {
+    closePublishDrawer()
+    return
+  }
   if (activePolicyRowKey.value) {
     if (policyEditorRef.value?.canClose() === false) return
     await closePolicyEditor()
@@ -533,6 +612,7 @@ async function togglePriceEditor(row: MediaModelDirectoryRow) {
     return
   }
   priceSavedNotice.value = ''
+  activePublishRowKey.value = null
   activePriceRowKey.value = row.key
   await focusEditor(priceEditorRegionRef)
 }
@@ -562,6 +642,7 @@ async function togglePolicyEditor(row: MediaModelDirectoryRow) {
     await closePolicyEditor()
     return
   }
+  activePublishRowKey.value = null
   activePolicyRowKey.value = row.key
   await focusEditor(policyEditorRegionRef)
 }
@@ -582,6 +663,66 @@ function onPolicySnapshot(snapshot: MediaStudioModelPolicySnapshot) {
 function applyPolicySnapshot(snapshot: MediaStudioModelPolicySnapshot) {
   if (data.value && !loading.value) {
     data.value = { ...data.value, policy: snapshot }
+  }
+}
+
+function readinessKey(kind: string, model: string): string {
+  const normalizedKind = kind === 'audio' ? 'tts' : kind
+  return `${normalizedKind}:${model}`
+}
+
+function readinessForRow(row: MediaModelDirectoryRow): MediaPublishReadinessItem | null {
+  return readinessByKey.value[readinessKey(row.kind, row.id)] ?? null
+}
+
+const activePublishRow = computed<MediaModelDirectoryRow | null>(
+  () => rows.value.find((row) => row.key === activePublishRowKey.value) ?? null
+)
+const activePublishReadiness = computed<MediaPublishReadinessItem | null>(() => {
+  const row = activePublishRow.value
+  return row ? readinessForRow(row) : null
+})
+
+function togglePublishDrawer(row: MediaModelDirectoryRow) {
+  if (activePolicyRowKey.value && policyEditorRef.value?.canClose() === false) return
+  if (activePriceRowKey.value && !canClosePriceEditor()) return
+  if (activePublishRowKey.value && activePublishRowKey.value !== row.key && publishDrawerRef.value?.canClose() === false) return
+  if (activePublishRowKey.value === row.key) {
+    closePublishDrawer()
+    return
+  }
+  activePolicyRowKey.value = null
+  activePriceRowKey.value = null
+  activePublishRowKey.value = row.key
+}
+
+function closePublishDrawer() {
+  if (publishDrawerRef.value?.canClose() === false) return
+  activePublishRowKey.value = null
+}
+
+function onPublishApplied(res: MediaPublishApplyResponse) {
+  activePublishRowKey.value = null
+  priceSavedNotice.value = res.noop
+    ? `「${res.model}」已是最新目标状态，无需重复写入。`
+    : `已完成「${res.model}」单事务发布同步（phase=${res.phase}，分组 #${res.group_id}）。`
+  void fetchDirectory(true)
+}
+
+async function fetchReadinessSilently(seq: number, targetKind: MediaStudioModelKind) {
+  try {
+    const res = await getMediaPublishReadiness(targetKind)
+    if (seq !== loadSeq || !res) return
+    publishWriteEnabled.value = Boolean(res.write_enabled)
+    const map: Record<string, MediaPublishReadinessItem> = {}
+    for (const item of res.items ?? []) {
+      map[readinessKey(item.kind, item.model)] = item
+    }
+    readinessByKey.value = map
+  } catch {
+    if (seq !== loadSeq) return
+    readinessByKey.value = {}
+    publishWriteEnabled.value = false
   }
 }
 
@@ -615,6 +756,7 @@ async function fetchDirectory(force = false) {
       walletGroup.value = null
       imageCatalogue.value = null
     }
+    void fetchReadinessSilently(seq, targetKind)
   } catch (err) {
     if (seq !== loadSeq) return
     error.value = extractApiErrorMessage(
@@ -632,6 +774,7 @@ function load() {
   if (loading.value || !canLeave()) return false
   activePriceRowKey.value = null
   activePolicyRowKey.value = null
+  activePublishRowKey.value = null
   priceSavedNotice.value = ''
   refreshPending.value = false
   void fetchDirectory()

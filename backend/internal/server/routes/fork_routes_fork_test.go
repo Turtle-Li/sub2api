@@ -28,7 +28,11 @@ func TestForkRouteContributorsPreserveScope(t *testing.T) {
 	v1 := r.Group("/api/v1")
 	pass := func(c *gin.Context) { c.Next() }
 	RegisterForkRootRoutes(RootScope{Engine: r, V1: v1, Handlers: h, PanelRateLimiter: limit, Cfg: cfg,
-		JWTAuth: pass, AdminAuth: pass, AuditLog: pass})
+		JWTAuth: pass, OptionalJWTAuth: pass, AdminAuth: pass, AuditLog: pass,
+		InternalDeps: &ForkInternalServerDeps{
+			ModelPlazaMedia: &handler.ModelPlazaMediaHandler{},
+			MediaPublish:    &handler.MediaPublishHandler{},
+		}})
 	registerForkPublicV1Routes(PublicV1Scope{V1: v1, Handlers: h, PanelRateLimiter: limit})
 	registerForkUserRoutes(UserScope{Authenticated: v1, Handlers: h, Cfg: cfg, PanelRateLimiter: limit})
 	registerForkAdminRoutes(AdminScope{Admin: v1.Group("/admin"), Handlers: h})
@@ -41,6 +45,10 @@ func TestForkRouteContributorsPreserveScope(t *testing.T) {
 		"GET /api/v1/studio-agent/:kind/settings", "POST /api/v1/studio-agent/:kind/keys", "DELETE /api/v1/studio-agent/:kind/keys/:id",
 		"GET /api/v1/public/channel-monitor-v3/status", "GET /api/v1/channel-monitor-v3/status", "GET /api/v1/admin/channel-monitor-v3/status",
 		"GET /api/v1/admin/rewards/stats", "GET /api/v1/creative-canvases",
+		"GET /api/v1/model-plaza/media",
+		"GET /api/v1/admin/media-studio/readiness",
+		"POST /api/v1/admin/media-studio/publish/plan",
+		"POST /api/v1/admin/media-studio/publish/apply",
 	} {
 		require.True(t, got[path], path)
 	}

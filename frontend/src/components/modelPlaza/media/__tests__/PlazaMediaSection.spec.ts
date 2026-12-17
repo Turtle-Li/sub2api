@@ -1,0 +1,262 @@
+import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import PlazaMediaSection from '../PlazaMediaSection.vue'
+import PlazaMediaPriceCell from '../PlazaMediaPriceCell.vue'
+import PlazaBundleCard from '../PlazaBundleCard.vue'
+import type { MediaPlazaCatalog } from '@/api/modelPlazaMedia'
+
+const getModelPlazaMediaMock = vi.fn()
+
+vi.mock('@/api/modelPlazaMedia', () => ({
+  getModelPlazaMedia: () => getModelPlazaMediaMock(),
+}))
+
+vi.mock('vue-i18n', async () => {
+  const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
+  return {
+    ...actual,
+    useI18n: () => ({
+      t: (key: string, params?: Record<string, unknown>) => {
+        if (!params) return key
+        return `${key}:${JSON.stringify(params)}`
+      },
+    }),
+  }
+})
+
+function sampleCatalog(): MediaPlazaCatalog {
+  return {
+    revision: 'rev-1',
+    groups: [
+      {
+        id: 45,
+        name: 'Image Wallet',
+        description: 'Image generation group',
+        kind: 'image',
+        is_exclusive: true,
+        via_bundle_only: true,
+        rate: { group: 1.5, user: null, media_independent: 0.8, effective: 0.8 },
+        models: [
+          {
+            id: 'gpt-image-2',
+            label: 'GPT Image 2',
+            provider: 'openai',
+            pricing: {
+              mode: 'per_image',
+              currency: 'CNY',
+              tiers: [{ label: '1K', min: 0.25, max: 0.375 }],
+            },
+            example: { size: '1K', count: 1, amount: 0.2, amount_max: 0.3, currency: 'CNY' },
+            limits: { image_sizes: ['1K'], max_reference_images: 4 },
+            official: [
+              {
+                tier: '1K',
+                amount: 0.3,
+                currency: 'CNY',
+                unit: 'image',
+                source_name: 'OpenAI',
+                source_url: 'https://openai.com/pricing',
+                verified_on: '2026-12-01',
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: 50,
+        name: 'Unified Video',
+        description: 'Video models',
+        kind: 'video',
+        is_exclusive: false,
+        via_bundle_only: false,
+        rate: { group: 1.0, user: 0.9, media_independent: null, effective: 0.9 },
+        models: [
+          {
+            id: 'seedance-2.5',
+            label: 'Seedance 2.5',
+            provider: 'cc',
+            pricing: {
+              mode: 'per_second',
+              currency: 'CNY',
+              tiers: [{ label: '480p', price_per_second: 0.36 }],
+            },
+            example: { resolution: '480p', seconds: 5, amount: 1.62, currency: 'CNY' },
+            limits: { min_seconds: 4, max_seconds: 15, resolutions: ['480p'] },
+          },
+          {
+            id: 'seedance-2.0',
+            label: 'Seedance 2.0',
+            provider: 'cc',
+            pricing: {
+              mode: 'base_plus_second',
+              currency: 'CNY',
+              tiers: [{ label: '720p', base_seconds: 4, base_price: 3.2, step_price: 0.8 }],
+            },
+            example: { resolution: '720p', seconds: 5, amount: 3.6, currency: 'CNY' },
+            limits: { min_seconds: 4, max_seconds: 15, resolutions: ['720p'] },
+          },
+          {
+            id: 'muse-video',
+            label: 'Muse',
+            provider: 'muse',
+            pricing: {
+              mode: 'per_video',
+              currency: 'CNY',
+              tiers: [{ label: 'default', price_per_video: 1.5 }],
+            },
+            example: { resolution: 'default', seconds: 5, amount: 1.35, currency: 'CNY' },
+          },
+        ],
+      },
+      {
+        id: 51,
+        name: 'Audio Wallet',
+        description: 'TTS models',
+        kind: 'tts',
+        is_exclusive: false,
+        via_bundle_only: false,
+        rate: { group: 1.0, user: null, media_independent: null, effective: 1.0 },
+        models: [
+          {
+            id: 'qwen3-tts-flash',
+            label: 'qwen3-tts-flash',
+            provider: 'openai',
+            pricing: {
+              mode: 'per_million_chars',
+              currency: 'CNY',
+              price_per_million_chars: 150,
+              display_per_10k_chars: 1.5,
+            },
+            example: { chars: 10000, amount: 1.5, currency: 'CNY' },
+            limits: { char_counting_rule: 'qwen_han2_no_ssml' },
+          },
+        ],
+      },
+    ],
+    bundles: [
+      {
+        id: 52,
+        name: 'Video Suite',
+        description: 'All-in-one suite',
+        tier: 'scenario_l2',
+        is_exclusive: true,
+        revision: 7,
+        billing: 'leaf',
+        slots: [
+          {
+            capability: 'video',
+            endpoint: 'videos',
+            match: 'any',
+            leaf_group_id: 50,
+            leaf_group_name: 'Unified Video',
+            leaf_kind: 'video',
+            model_count: 3,
+            model_preview: ['seedance-2.5', 'seedance-2.0'],
+          },
+          {
+            capability: 'chat',
+            endpoint: 'responses',
+            match: 'any',
+            leaf_group_id: 10,
+            leaf_group_name: 'Chat Main',
+            leaf_kind: 'chat',
+            model_count: 2,
+            model_preview: ['gpt-5'],
+          },
+        ],
+      },
+    ],
+  }
+}
+
+describe('PlazaMediaSection', () => {
+  beforeEach(() => {
+    getModelPlazaMediaMock.mockReset()
+  })
+
+  it('renders all 5 pricing modes, bundle leaf-billing card, and omits monitor status badges', async () => {
+    getModelPlazaMediaMock.mockResolvedValue(sampleCatalog())
+
+    const wrapper = mount(PlazaMediaSection, {
+      props: { search: '', chatGroups: [{ id: 10 }] },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="plaza-media-section"]').exists()).toBe(true)
+
+    const cells = wrapper.findAllComponents(PlazaMediaPriceCell)
+    const renderedModes = cells.map((c) => c.attributes('data-pricing-mode'))
+    expect(renderedModes).toEqual([
+      'per_image',
+      'per_second',
+      'base_plus_second',
+      'per_video',
+      'per_million_chars',
+    ])
+
+    // Verify per_image range, base_plus_second formula, and per_million_chars display.
+    expect(wrapper.text()).toContain('¥0.25–¥0.375')
+    expect(wrapper.text()).toContain('¥3.2 + ¥0.8')
+    expect(wrapper.text()).toContain('¥1.5')
+    expect(wrapper.find('[data-testid="via-bundle-only-badge"]').exists()).toBe(true)
+
+    // Bundle card shows fixed leaf-billing badge and never renders monitor availability badges.
+    const bundleCard = wrapper.findComponent(PlazaBundleCard)
+    expect(bundleCard.exists()).toBe(true)
+    expect(bundleCard.find('[data-testid="bundle-leaf-billing-badge"]').text()).toBe(
+      'modelPlazaMedia.badges.leafBilling'
+    )
+    expect(wrapper.findAll('[data-testid="plaza-group-status"]')).toHaveLength(0)
+
+    // Clicking chat leaf slot emits select-group with leaf group ID.
+    await bundleCard.find('[data-testid="bundle-slot-jump-10"]').trigger('click')
+    expect(wrapper.emitted('select-group')).toEqual([[10]])
+  })
+
+  it('silently hides when the media projection endpoint returns 404 or fails', async () => {
+    getModelPlazaMediaMock.mockRejectedValue(new Error('404 Not Found'))
+
+    const wrapper = mount(PlazaMediaSection, { props: { search: '' } })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="plaza-media-section"]').exists()).toBe(false)
+  })
+
+  it('filters media groups by capability chip and search query', async () => {
+    getModelPlazaMediaMock.mockResolvedValue(sampleCatalog())
+
+    const wrapper = mount(PlazaMediaSection, { props: { search: '' } })
+    await flushPromises()
+
+    await wrapper.find('[data-testid="media-filter-video"]').trigger('click')
+    expect(wrapper.find('[data-testid="plaza-media-group-50"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="plaza-media-group-45"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="plaza-media-group-51"]').exists()).toBe(false)
+
+    await wrapper.find('[data-testid="media-filter-all"]').trigger('click')
+    await wrapper.setProps({ search: 'qwen3-tts' })
+    expect(wrapper.find('[data-testid="plaza-media-group-51"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="plaza-media-group-50"]').exists()).toBe(false)
+  })
+
+  it('resets active capability filter when jumping to a hidden media leaf and preserves 8-decimal prices (L5)', async () => {
+    const cat = sampleCatalog()
+    cat.groups[1].models[0].pricing.tiers = [{ label: '480p', price_per_second: 0.00012345 }]
+    getModelPlazaMediaMock.mockResolvedValue(cat)
+
+    const wrapper = mount(PlazaMediaSection, {
+      props: { search: '', chatGroups: [{ id: 10 }] },
+    })
+    await flushPromises()
+
+    // Switch to bundle-only view where media groups are hidden.
+    await wrapper.find('[data-testid="media-filter-bundle"]').trigger('click')
+    expect(wrapper.find('[data-testid="plaza-media-group-50"]').exists()).toBe(false)
+
+    // Clicking video leaf slot inside the bundle card resets the filter so group 50 renders.
+    await wrapper.find('[data-testid="bundle-slot-jump-50"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="plaza-media-group-50"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('¥0.00012345')
+  })
+})

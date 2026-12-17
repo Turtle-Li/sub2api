@@ -90,8 +90,23 @@ func (s *OpenAIGatewayService) AudioCharQuote(ctx context.Context, user *User, g
 	if s == nil || s.billingService == nil || g == nil || user == nil || chars <= 0 {
 		return 0, "", ErrAudioWalletUnavailable
 	}
-	key := &APIKey{User: user, UserID: user.ID, Group: g, GroupID: &g.ID}
 	rate := s.ResolveUserGroupRateMultiplier(ctx, user.ID, g.ID, g.RateMultiplier)
+	amount, currency, err := s.audioCharQuoteAtRate(ctx, user, g, account, model, upstream, mapping, chars, rate)
+	if err != nil {
+		return 0, "", err
+	}
+	return math.Round(amount*1e6) / 1e6, currency, nil
+}
+
+func (s *OpenAIGatewayService) audioCharQuoteAtRate(ctx context.Context, user *User, g *Group, account *Account, model, upstream string, mapping ChannelMappingResult, chars int, rate float64) (float64, string, error) {
+	if s == nil || s.billingService == nil || g == nil || chars <= 0 {
+		return 0, "", ErrAudioWalletUnavailable
+	}
+	key := &APIKey{Group: g, GroupID: &g.ID}
+	if user != nil {
+		key.User = user
+		key.UserID = user.ID
+	}
 	result := &OpenAIForwardResult{Model: model, UpstreamModel: upstream, AudioUsage: &AudioUsage{Mode: "tts", DurationOrUnits: float64(chars) / 1e6}}
 	models := s.openAIUsagePricingModels(ctx, &OpenAIRecordUsageInput{Result: result, APIKey: key, Account: account, ChannelUsageFields: mapping.ToUsageFields(model, upstream)})
 	cost, err := s.calculateOpenAIRecordUsageCost(ctx, result, key, models, rate, rate, rate, rate, UsageTokens{}, "", nil, false, time.Now())
@@ -101,7 +116,7 @@ func (s *OpenAIGatewayService) AudioCharQuote(ctx context.Context, user *User, g
 	if cost == nil {
 		return 0, "", ErrAudioWalletUnavailable
 	}
-	return math.Round(cost.ActualCost*1e6) / 1e6, s.billingService.SettlementCurrency(), nil
+	return cost.ActualCost, s.billingService.SettlementCurrency(), nil
 }
 func (s *CreativeCapabilityService) audioCapabilities(ctx context.Context, u *User, policy MediaStudioPolicy) (map[string]any, map[string]any, error) {
 	w, err := s.settings.AudioStudioWalletConfig(ctx)

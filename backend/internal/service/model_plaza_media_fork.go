@@ -1,0 +1,1383 @@
+package service
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"golang.org/x/sync/singleflight"
+)
+
+const (
+	modelPlazaMediaProjectionSetting = "model_plaza_media_projection"
+	mediaPlazaCacheTTL               = 60 * time.Second
+	mediaPlazaRevisionMemoTTL        = 3 * time.Second
+	mediaPlazaSingleflightTimeout    = 15 * time.Second
+)
+
+const (
+	MediaPlazaKindImage = "image"
+	MediaPlazaKindVideo = "video"
+	MediaPlazaKindTTS   = "tts"
+
+	MediaPlazaPricingModePerImage        = "per_image"
+	MediaPlazaPricingModePerSecond       = "per_second"
+	MediaPlazaPricingModeBasePlusSecond  = "base_plus_second"
+	MediaPlazaPricingModePerVideo        = "per_video"
+	MediaPlazaPricingModePerMillionChars = "per_million_chars"
+)
+
+// ModelPlazaMediaProjectionConfig controls read-only media/bundle projection on Model Plaza.
+// Stored under settings.model_plaza_media_projection; disabled by default (fail-closed).
+type ModelPlazaMediaProjectionConfig struct {
+	Enabled                 bool    `json:"enabled"`
+	GroupIDs                []int64 `json:"group_ids"`
+	IncludePublishedBundles bool    `json:"include_published_bundles"`
+}
+
+func defaultModelPlazaMediaProjectionConfig() ModelPlazaMediaProjectionConfig {
+	return ModelPlazaMediaProjectionConfig{
+		Enabled:                 false,
+		GroupIDs:                []int64{},
+		IncludePublishedBundles: true,
+	}
+}
+
+func (c *ModelPlazaMediaProjectionConfig) UnmarshalJSON(data []byte) error {
+	type alias ModelPlazaMediaProjectionConfig
+	out := alias(defaultModelPlazaMediaProjectionConfig())
+	if err := json.Unmarshal(data, &out); err != nil {
+		return err
+	}
+	*c = ModelPlazaMediaProjectionConfig(out)
+	if c.GroupIDs == nil {
+		c.GroupIDs = []int64{}
+	}
+	return nil
+}
+
+// ModelPlazaMediaProjectionConfig reads the Model Plaza media projection feature flag.
+// Errors or malformed JSON fail closed with Enabled=false.
+func (s *SettingService) ModelPlazaMediaProjectionConfig(ctx context.Context) ModelPlazaMediaProjectionConfig {
+	cfg := defaultModelPlazaMediaProjectionConfig()
+	if s == nil || s.settingRepo == nil {
+		return cfg
+	}
+	raw, err := s.settingRepo.GetValue(ctx, modelPlazaMediaProjectionSetting)
+	if err != nil || strings.TrimSpace(raw) == "" {
+		return cfg
+	}
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return defaultModelPlazaMediaProjectionConfig()
+	}
+	return cfg
+}
+
+type MediaPlazaCatalog struct {
+	Revision string             `json:"revision"`
+	Groups   []MediaPlazaGroup  `json:"groups"`
+	Bundles  []MediaPlazaBundle `json:"bundles"`
+}
+
+type MediaPlazaRate struct {
+	Group            float64  `json:"group"`
+	User             *float64 `json:"user"`
+	MediaIndependent *float64 `json:"media_independent"`
+	Effective        float64  `json:"effective"`
+}
+
+type MediaPlazaGroup struct {
+	ID            int64             `json:"id"`
+	Name          string            `json:"name"`
+	Description   string            `json:"description"`
+	I18n          GroupI18n         `json:"-"`
+	Kind          string            `json:"kind"` // image | video | tts
+	IsExclusive   bool              `json:"is_exclusive"`
+	ViaBundleOnly bool              `json:"via_bundle_only"`
+	Rate          MediaPlazaRate    `json:"rate"`
+	Models        []MediaPlazaModel `json:"models"`
+}
+
+type MediaPlazaPricingTier struct {
+	Label          string   `json:"label"`
+	Min            *float64 `json:"min,omitempty"`
+	Max            *float64 `json:"max,omitempty"`
+	PricePerSecond *float64 `json:"price_per_second,omitempty"`
+	BaseSeconds    *int     `json:"base_seconds,omitempty"`
+	BasePrice      *float64 `json:"base_price,omitempty"`
+	StepPrice      *float64 `json:"step_price,omitempty"`
+	PricePerVideo  *float64 `json:"price_per_video,omitempty"`
+}
+
+type MediaPlazaPricing struct {
+	Mode                 string                  `json:"mode"`
+	Currency             string                  `json:"currency"`
+	Tiers                []MediaPlazaPricingTier `json:"tiers,omitempty"`
+	PricePerMillionChars *float64                `json:"price_per_million_chars,omitempty"`
+	DisplayPer10KChars   *float64                `json:"display_per_10k_chars,omitempty"`
+}
+
+type MediaPlazaExample struct {
+	Resolution string   `json:"resolution,omitempty"`
+	Seconds    int      `json:"seconds,omitempty"`
+	Size       string   `json:"size,omitempty"`
+	Count      int      `json:"count,omitempty"`
+	Chars      int      `json:"chars,omitempty"`
+	Amount     float64  `json:"amount"`
+	AmountMax  *float64 `json:"amount_max,omitempty"`
+	Currency   string   `json:"currency"`
+}
+
+type MediaPlazaLimits struct {
+	MinSeconds         int      `json:"min_seconds,omitempty"`
+	MaxSeconds         int      `json:"max_seconds,omitempty"`
+	DefaultSeconds     int      `json:"default_seconds,omitempty"`
+	Resolutions        []string `json:"resolutions,omitempty"`
+	ImageSizes         []string `json:"image_sizes,omitempty"`
+	MaxReferenceImages int      `json:"max_reference_images,omitempty"`
+	MaxReferenceAudios int      `json:"max_reference_audios,omitempty"`
+	MaxReferenceVideos int      `json:"max_reference_videos,omitempty"`
+	CharCountingRule   string   `json:"char_counting_rule,omitempty"`
+}
+
+type MediaPlazaOfficialPrice struct {
+	Tier       string  `json:"tier"`
+	Amount     float64 `json:"amount"`
+	Currency   string  `json:"currency"`
+	Unit       string  `json:"unit"`
+	SourceName string  `json:"source_name"`
+	SourceURL  string  `json:"source_url"`
+	VerifiedOn string  `json:"verified_on"`
+}
+
+type MediaPlazaModel struct {
+	ID       string                    `json:"id"`
+	Label    string                    `json:"label"`
+	Provider string                    `json:"provider"`
+	Pricing  MediaPlazaPricing         `json:"pricing"`
+	Example  *MediaPlazaExample        `json:"example,omitempty"`
+	Limits   *MediaPlazaLimits         `json:"limits,omitempty"`
+	Official []MediaPlazaOfficialPrice `json:"official,omitempty"`
+}
+
+type MediaPlazaBundleSlot struct {
+	Capability    string   `json:"capability"`
+	Endpoint      string   `json:"endpoint"`
+	Match         string   `json:"match"`
+	Pattern       string   `json:"pattern,omitempty"`
+	LeafGroupID   int64    `json:"leaf_group_id"`
+	LeafGroupName string   `json:"leaf_group_name,omitempty"`
+	LeafKind      string   `json:"leaf_kind"`
+	ModelCount    int      `json:"model_count"`
+	ModelPreview  []string `json:"model_preview"`
+}
+
+type MediaPlazaBundle struct {
+	ID          int64                  `json:"id"`
+	Name        string                 `json:"name"`
+	Description string                 `json:"description"`
+	I18n        GroupI18n              `json:"-"`
+	Tier        string                 `json:"tier"`
+	IsExclusive bool                   `json:"is_exclusive"`
+	Revision    int64                  `json:"revision"`
+	Billing     string                 `json:"billing"` // always "leaf"
+	Slots       []MediaPlazaBundleSlot `json:"slots"`
+}
+
+// cachedMediaPlazaModel preserves pre-rate pricing inputs so per-user effective
+// multipliers can compute exact 8-decimal example quotes without re-querying DB.
+type cachedMediaPlazaModel struct {
+	model MediaPlazaModel
+
+	// Video parity metadata (only set for video models).
+	videoIsCC         bool
+	videoBasePlusStep bool
+	videoBaseSeconds  int
+	videoBasePrice    float64
+	videoStepPrice    float64
+	videoPerSecond    float64
+	videoRawRate      float64
+	videoConsumption  float64
+	videoPolicy       PricingCurrencySettings
+	videoExampleRes   string
+	videoExampleSecs  int
+
+	// Image example metadata.
+	imageExampleSize string
+	imageMinPreRate  float64
+	imageMaxPreRate  float64
+
+	// TTS example metadata (exact quote for 10,000 chars at rate=1).
+	ttsPer10KPreRate float64
+}
+
+type cachedMediaPlazaGroup struct {
+	group  *Group
+	kind   string
+	models []cachedMediaPlazaModel
+}
+
+type cachedMediaPlazaBase struct {
+	revision   string
+	expiresAt  time.Time
+	policy     MediaStudioPolicySnapshot
+	groupsByID map[int64]*cachedMediaPlazaGroup
+	groupOrder []int64
+	graph      BundleGraph
+	hasGraph   bool
+	chatModels map[int64][]string
+}
+
+// ModelPlazaMediaService projects read-only media groups and published bundles for Model Plaza.
+// It deliberately does not touch ModelPlazaService.ListGroups() to keep Playground, Audio Studio,
+// and Canvas Director isolated from media and bundle groups.
+type ModelPlazaMediaService struct {
+	groupRepo      GroupRepository
+	settingService *SettingService
+	openAIGateway  *OpenAIGatewayService
+	batchImage     *BatchImagePublicService
+	apiKeyService  *APIKeyService
+	plazaService   *ModelPlazaService
+	billingService *BillingService
+	cfg            *config.Config
+
+	cacheMu      sync.RWMutex
+	cached       *cachedMediaPlazaBase
+	cacheEpoch   uint64
+	revMemoUntil time.Time
+	revMemoKey   string
+	sf           singleflight.Group
+}
+
+// InvalidateCache clears the short-lived revision memo and cached base projection
+// (invoked by MediaPublishService after a database commit so updates appear immediately).
+func (s *ModelPlazaMediaService) InvalidateCache() {
+	if s == nil {
+		return
+	}
+	s.cacheMu.Lock()
+	s.cacheEpoch++
+	s.cached = nil
+	s.revMemoUntil = time.Time{}
+	s.revMemoKey = ""
+	s.cacheMu.Unlock()
+}
+
+func NewModelPlazaMediaService(
+	groupRepo GroupRepository,
+	settingService *SettingService,
+	openAIGateway *OpenAIGatewayService,
+	batchImage *BatchImagePublicService,
+	apiKeyService *APIKeyService,
+	plazaService *ModelPlazaService,
+	billingService *BillingService,
+	cfg *config.Config,
+) *ModelPlazaMediaService {
+	return &ModelPlazaMediaService{
+		groupRepo:      groupRepo,
+		settingService: settingService,
+		openAIGateway:  openAIGateway,
+		batchImage:     batchImage,
+		apiKeyService:  apiKeyService,
+		plazaService:   plazaService,
+		billingService: billingService,
+		cfg:            cfg,
+	}
+}
+
+// Project computes the user-scoped Model Plaza media & bundle projection.
+// allowedGroups == nil represents an anonymous caller.
+func (s *ModelPlazaMediaService) Project(
+	ctx context.Context,
+	allowedGroups map[int64]struct{},
+	restrictPublicGroups bool,
+	userRates map[int64]float64,
+) (*MediaPlazaCatalog, error) {
+	if s == nil || s.settingService == nil || s.groupRepo == nil {
+		return &MediaPlazaCatalog{Groups: []MediaPlazaGroup{}, Bundles: []MediaPlazaBundle{}}, nil
+	}
+	projCfg := s.settingService.ModelPlazaMediaProjectionConfig(ctx)
+	base, err := s.loadBaseCatalog(ctx, projCfg)
+	if err != nil {
+		return nil, err
+	}
+
+	directVisible := make(map[int64]bool, len(base.groupOrder))
+	for _, gid := range base.groupOrder {
+		cg := base.groupsByID[gid]
+		if cg == nil || cg.group == nil {
+			continue
+		}
+		if plazaGroupVisible(cg.group.ID, cg.group.IsExclusive, allowedGroups, restrictPublicGroups) {
+			directVisible[gid] = true
+		}
+	}
+
+	bundles, bundleLeafMediaIDs := s.projectVisibleBundles(base, projCfg, allowedGroups, restrictPublicGroups)
+
+	outGroups := make([]MediaPlazaGroup, 0, len(base.groupOrder))
+	seen := make(map[int64]struct{}, len(base.groupOrder))
+	appendGroup := func(gid int64, viaBundleOnly bool) {
+		if _, dup := seen[gid]; dup {
+			return
+		}
+		cg := base.groupsByID[gid]
+		if cg == nil || cg.group == nil || len(cg.models) == 0 {
+			return
+		}
+		mat := materializeMediaPlazaGroup(cg, viaBundleOnly, userRates)
+		if len(mat.Models) == 0 {
+			return
+		}
+		seen[gid] = struct{}{}
+		outGroups = append(outGroups, mat)
+	}
+
+	for _, gid := range base.groupOrder {
+		if directVisible[gid] {
+			appendGroup(gid, false)
+		}
+	}
+	// Append any exclusive/restricted media leaf groups surfaced exclusively via visible bundles.
+	extraLeafIDs := make([]int64, 0, len(bundleLeafMediaIDs))
+	for gid := range bundleLeafMediaIDs {
+		if !directVisible[gid] {
+			extraLeafIDs = append(extraLeafIDs, gid)
+		}
+	}
+	slices.Sort(extraLeafIDs)
+	for _, gid := range extraLeafIDs {
+		appendGroup(gid, true)
+	}
+
+	return &MediaPlazaCatalog{
+		Revision: base.revision,
+		Groups:   outGroups,
+		Bundles:  bundles,
+	}, nil
+}
+
+func plazaGroupVisible(groupID int64, isExclusive bool, allowedGroups map[int64]struct{}, restrictPublicGroups bool) bool {
+	if isExclusive || (restrictPublicGroups && allowedGroups != nil) {
+		if allowedGroups == nil {
+			return false
+		}
+		_, ok := allowedGroups[groupID]
+		return ok
+	}
+	return true
+}
+
+func (s *ModelPlazaMediaService) loadBaseCatalog(ctx context.Context, projCfg ModelPlazaMediaProjectionConfig) (*cachedMediaPlazaBase, error) {
+	// M7: Short-lived revision memo shields anonymous requests from repeated DB/CTE probes.
+	cfgKey := computeMediaPlazaRevision([]any{projCfg})
+	now := time.Now()
+	s.cacheMu.RLock()
+	if s.cached != nil && s.revMemoKey == cfgKey && now.Before(s.revMemoUntil) && now.Before(s.cached.expiresAt) {
+		hit := s.cached
+		s.cacheMu.RUnlock()
+		return hit, nil
+	}
+	s.cacheMu.RUnlock()
+
+	policy, err := s.settingService.CurrentMediaCatalogueDisplay(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read media studio policy: %w", err)
+	}
+	imageWallet, err := s.settingService.ImageStudioWalletConfig(ctx)
+	if err != nil {
+		imageWallet = ImageStudioWalletConfig{}
+	}
+	audioWallet, err := s.settingService.AudioStudioWalletConfig(ctx)
+	if err != nil {
+		audioWallet = DefaultAudioWallet()
+	}
+
+	var graph BundleGraph
+	var hasGraph bool
+	if projCfg.IncludePublishedBundles && s.apiKeyService != nil {
+		if store := s.apiKeyService.VirtualBundles(); store != nil {
+			g, gErr := store.ReadBundleGraph(ctx, 0, false)
+			if gErr != nil {
+				return nil, fmt.Errorf("read bundle graph: %w", gErr)
+			}
+			graph = g
+			hasGraph = true
+		}
+	}
+
+	// Build explicit target group set: image wallet + unified video + audio wallet + extra settings + published bundle leaves.
+	targetKinds := make(map[int64]string)
+	targetOrder := make([]int64, 0, 8)
+	addTarget := func(gid int64, kind string) {
+		if gid <= 0 {
+			return
+		}
+		if _, exists := targetKinds[gid]; !exists {
+			targetKinds[gid] = kind
+			targetOrder = append(targetOrder, gid)
+		} else if targetKinds[gid] == "" && kind != "" {
+			targetKinds[gid] = kind
+		}
+	}
+
+	if imageWallet.GroupID > 0 {
+		addTarget(imageWallet.GroupID, MediaPlazaKindImage)
+	}
+	if s.cfg != nil && s.cfg.Gateway.VideoStudioUnifiedGroupID > 0 {
+		addTarget(s.cfg.Gateway.VideoStudioUnifiedGroupID, MediaPlazaKindVideo)
+	}
+	if audioWallet.GroupID > 0 {
+		addTarget(audioWallet.GroupID, MediaPlazaKindTTS)
+	}
+	for _, gid := range projCfg.GroupIDs {
+		addTarget(gid, "")
+	}
+	if hasGraph && graph.Enabled {
+		for _, b := range graph.Bundles {
+			if b == nil || b.State != "published" {
+				continue
+			}
+			for _, r := range b.Published {
+				if !r.Enabled || graph.Bundles[r.TargetID] != nil {
+					continue
+				}
+				switch r.Capability {
+				case "image":
+					addTarget(r.TargetID, MediaPlazaKindImage)
+				case "video":
+					addTarget(r.TargetID, MediaPlazaKindVideo)
+				case "tts":
+					addTarget(r.TargetID, MediaPlazaKindTTS)
+				}
+			}
+		}
+	}
+
+	// Fetch target groups once to compute the revision key before checking cache.
+	loadedGroups := make(map[int64]*Group, len(targetOrder))
+	revInputs := make([]any, 0, 8)
+	revInputs = append(revInputs, policy.Revision, imageWallet, audioWallet, projCfg)
+	if hasGraph {
+		revInputs = append(revInputs, graph.RevisionDigest())
+	}
+	if snap, _ := currentCCVideoCatalog(); snap != nil {
+		revInputs = append(revInputs, snap.SyncedAt.UTC().UnixNano())
+	}
+	if s.billingService != nil {
+		revInputs = append(revInputs, s.billingService.currentCurrencyPolicy())
+	}
+
+	groupRevSlice := make([]any, 0, len(targetOrder))
+	for _, gid := range targetOrder {
+		// M7: Use GetByIDLite to skip loadAccountCounts aggregate queries on every probe.
+		g, err := s.groupRepo.GetByIDLite(ctx, gid)
+		if err != nil {
+			if errors.Is(err, ErrGroupNotFound) {
+				continue
+			}
+			return nil, fmt.Errorf("load group %d: %w", gid, err)
+		}
+		if g == nil || !g.IsActive() || g.IsSubscriptionType() {
+			continue
+		}
+		loadedGroups[gid] = g
+		groupRevSlice = append(groupRevSlice, []any{gid, g.UpdatedAt.UTC().UnixNano(), g.IsExclusive, g.RateMultiplier, g.ImageRateIndependent, g.ImageRateMultiplier, g.VideoRateIndependent, g.VideoRateMultiplier, g.ModelAllowlist, g.ModelPricing, g.VideoModelPrices, g.ImagePrice1K, g.ImagePrice2K, g.ImagePrice4K, g.AudioTTSPricePerMillionChars})
+	}
+	revInputs = append(revInputs, groupRevSlice)
+	revision := computeMediaPlazaRevision(revInputs)
+
+	now = time.Now()
+	s.cacheMu.RLock()
+	if s.cached != nil && s.cached.revision == revision && now.Before(s.cached.expiresAt) {
+		hit := s.cached
+		s.cacheMu.RUnlock()
+		s.cacheMu.Lock()
+		if s.cached == hit {
+			s.revMemoKey = cfgKey
+			s.revMemoUntil = time.Now().Add(mediaPlazaRevisionMemoTTL)
+		}
+		s.cacheMu.Unlock()
+		return hit, nil
+	}
+	s.cacheMu.RUnlock()
+
+	v, err, _ := s.sf.Do(revision, func() (any, error) {
+		// M8: Detach singleflight work from the first caller's cancel signal so one disconnect
+		// does not fail all coalesced waiters; bound execution with an explicit timeout.
+		sfCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mediaPlazaSingleflightTimeout)
+		defer cancel()
+
+		s.cacheMu.RLock()
+		epoch := s.cacheEpoch
+		if s.cached != nil && s.cached.revision == revision && time.Now().Before(s.cached.expiresAt) {
+			hit := s.cached
+			s.cacheMu.RUnlock()
+			return hit, nil
+		}
+		s.cacheMu.RUnlock()
+
+		base := &cachedMediaPlazaBase{
+			revision:   revision,
+			expiresAt:  time.Now().Add(mediaPlazaCacheTTL),
+			policy:     policy,
+			groupsByID: make(map[int64]*cachedMediaPlazaGroup, len(loadedGroups)),
+			groupOrder: make([]int64, 0, len(targetOrder)),
+			graph:      graph,
+			hasGraph:   hasGraph,
+			chatModels: make(map[int64][]string),
+		}
+
+		for _, gid := range targetOrder {
+			g := loadedGroups[gid]
+			if g == nil {
+				continue
+			}
+			kind := targetKinds[gid]
+			if kind == "" {
+				kind = inferMediaPlazaGroupKind(s.cfg, g, imageWallet, audioWallet)
+			}
+			if kind == "" {
+				continue
+			}
+			var models []cachedMediaPlazaModel
+			var projErr error
+			switch kind {
+			case MediaPlazaKindVideo:
+				models, projErr = s.projectVideoGroup(sfCtx, g, policy.Models)
+			case MediaPlazaKindImage:
+				models, projErr = s.projectImageGroup(sfCtx, g, imageWallet, policy.Models)
+			case MediaPlazaKindTTS:
+				models, projErr = s.projectTTSGroup(sfCtx, g, audioWallet, policy.Models)
+			}
+			if projErr != nil {
+				return nil, fmt.Errorf("project %s group %d: %w", kind, gid, projErr)
+			}
+			if len(models) == 0 {
+				continue
+			}
+			base.groupsByID[gid] = &cachedMediaPlazaGroup{
+				group:  g,
+				kind:   kind,
+				models: models,
+			}
+			base.groupOrder = append(base.groupOrder, gid)
+		}
+
+		// Populate chat/general leaf group models for bundle slot previews if bundles are enabled.
+		if hasGraph && graph.Enabled && s.plazaService != nil {
+			if plazaGroups, lgErr := s.plazaService.ListGroups(sfCtx); lgErr == nil {
+				for _, pg := range plazaGroups {
+					names := make([]string, 0, len(pg.Models))
+					for _, m := range pg.Models {
+						names = append(names, m.Name)
+					}
+					slices.Sort(names)
+					base.chatModels[pg.ID] = slices.Compact(names)
+				}
+			}
+		}
+
+		s.cacheMu.Lock()
+		// Only publish into cache if InvalidateCache() was not invoked while this rebuild was in flight.
+		if s.cacheEpoch == epoch {
+			s.cached = base
+			s.revMemoKey = cfgKey
+			s.revMemoUntil = time.Now().Add(mediaPlazaRevisionMemoTTL)
+		}
+		s.cacheMu.Unlock()
+		return base, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return v.(*cachedMediaPlazaBase), nil
+}
+
+func computeMediaPlazaRevision(inputs []any) string {
+	b, _ := json.Marshal(inputs)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func inferMediaPlazaGroupKind(cfg *config.Config, g *Group, imageWallet ImageStudioWalletConfig, audioWallet AudioStudioWalletConfig) string {
+	if g == nil {
+		return ""
+	}
+	if imageWallet.GroupID > 0 && g.ID == imageWallet.GroupID {
+		return MediaPlazaKindImage
+	}
+	if cfg != nil && cfg.Gateway.VideoStudioUnifiedGroupID > 0 && g.ID == cfg.Gateway.VideoStudioUnifiedGroupID {
+		return MediaPlazaKindVideo
+	}
+	if audioWallet.GroupID > 0 && g.ID == audioWallet.GroupID {
+		return MediaPlazaKindTTS
+	}
+	if isVideoStudioModelOnly(g) || IsUnifiedVideoGroup(g) || IsGoodPutVideoGroup(g) || IsGoodPutWanVideoGroup(g) || IsKlingVideoGroup(g) {
+		return MediaPlazaKindVideo
+	}
+	if len(g.ModelAllowlist.Models) > 0 {
+		allTTS := true
+		allImage := true
+		for _, m := range g.ModelAllowlist.Models {
+			if !IsAudioWalletTTSModel(m) {
+				allTTS = false
+			}
+			if _, ok := batchImageModelPlatform(m); !ok {
+				allImage = false
+			}
+		}
+		if allTTS {
+			return MediaPlazaKindTTS
+		}
+		if allImage && (g.AllowImageGeneration || g.AllowBatchImageGeneration) {
+			return MediaPlazaKindImage
+		}
+	}
+	if g.AllowBatchImageGeneration {
+		return MediaPlazaKindImage
+	}
+	return ""
+}
+
+// projectVideoGroup invokes OpenAIGatewayService.videoStudioModels at factor=1 so
+// admission, limits, and tariffs stay single-sourced with Video Studio.
+func (s *ModelPlazaMediaService) projectVideoGroup(ctx context.Context, g *Group, policy MediaStudioPolicy) ([]cachedMediaPlazaModel, error) {
+	if s.openAIGateway == nil || g == nil || !g.IsActive() || g.IsSubscriptionType() || !GroupAllowsImageGeneration(g) {
+		return nil, nil
+	}
+	key := &APIKey{Group: g, GroupID: &g.ID}
+	wallets := []videoCatalogueWallet{{key: key, factor: 1}}
+	studioModels, err := s.openAIGateway.videoStudioModels(ctx, wallets)
+	if err != nil {
+		return nil, err
+	}
+	visible := policy.VideoCatalogue(studioModels)
+	if len(visible) == 0 {
+		return nil, nil
+	}
+	accountsByGroup, err := s.openAIGateway.videoCatalogueAccounts(ctx, wallets)
+	if err != nil {
+		return nil, err
+	}
+	var currencyPolicy PricingCurrencySettings
+	if s.openAIGateway.billingService != nil {
+		currencyPolicy = s.openAIGateway.billingService.currentCurrencyPolicy()
+	} else if s.billingService != nil {
+		currencyPolicy = s.billingService.currentCurrencyPolicy()
+	} else {
+		currencyPolicy = PricingCurrencySettings{SettlementCurrency: PricingCurrencyCNY, USDToCNYRate: 1}
+	}
+
+	out := make([]cachedMediaPlazaModel, 0, len(visible))
+	for _, m := range visible {
+		item, ok := s.buildCachedVideoModel(ctx, g, key, m, accountsByGroup[g.ID], policy, currencyPolicy)
+		if ok {
+			out = append(out, item)
+		}
+	}
+	return out, nil
+}
+
+func (s *ModelPlazaMediaService) buildCachedVideoModel(
+	ctx context.Context,
+	g *Group,
+	key *APIKey,
+	m VideoStudioModel,
+	accounts []VideoStudioCatalogueAccount,
+	policy MediaStudioPolicy,
+	currencyPolicy PricingCurrencySettings,
+) (cachedMediaPlazaModel, bool) {
+	currency := m.Currency
+	if currency == "" {
+		currency = PricingCurrencyCNY
+	}
+	official := collectMediaOfficialPrices(policy.Model(MediaStudioVideo, m.ID).OfficialPrices, mediaStudioVideoOfficialTiers(m.ID))
+	resolutions := videoModelResolutions(m)
+	limits := &MediaPlazaLimits{
+		MinSeconds:         m.MinSeconds,
+		MaxSeconds:         m.MaxSeconds,
+		DefaultSeconds:     m.DefaultSeconds,
+		Resolutions:        resolutions,
+		MaxReferenceImages: m.MaxReferenceImages,
+		MaxReferenceAudios: m.MaxReferenceAudios,
+		MaxReferenceVideos: m.MaxReferenceVideos,
+	}
+
+	if IsCCVideoModel(m.ID) {
+		tariff := ccPriceTable(g, m.ID, 1, accounts)
+		spec, _ := ccModelSpecFor(m.ID)
+		basePlus := m.BillingStrategy == "base_plus_second"
+		tiers := make([]MediaPlazaPricingTier, 0, len(resolutions))
+		for _, res := range resolutions {
+			if basePlus {
+				bp := tariff.userPrices[res+":base"]
+				sp := tariff.userPrices[res+":step"]
+				if finitePositiveVideoCost(bp) && finitePositiveVideoCost(sp) {
+					minSec := spec.MinSeconds
+					bpVal, spVal := bp, sp
+					tiers = append(tiers, MediaPlazaPricingTier{
+						Label:       res,
+						BaseSeconds: &minSec,
+						BasePrice:   &bpVal,
+						StepPrice:   &spVal,
+					})
+				}
+			} else {
+				perSec := tariff.userSecondPrice(res, false)
+				if finitePositiveVideoCost(perSec) {
+					psVal := perSec
+					tiers = append(tiers, MediaPlazaPricingTier{
+						Label:          res,
+						PricePerSecond: &psVal,
+					})
+				}
+			}
+		}
+		if len(tiers) == 0 {
+			return cachedMediaPlazaModel{}, false
+		}
+		mode := MediaPlazaPricingModePerSecond
+		if basePlus {
+			mode = MediaPlazaPricingModeBasePlusSecond
+		}
+		exSize := ccDefaultSize(m.ID)
+		if !slices.Contains(m.Sizes, exSize) && len(m.Sizes) > 0 {
+			exSize = m.Sizes[0]
+		}
+		exRes, _ := ccCanvas(m.ID, exSize)
+		if exRes == "" {
+			exRes = tiers[0].Label
+		}
+		exSecs := m.DefaultSeconds
+		if _, quoted := m.QuoteFor(exSize, exSecs); !quoted {
+			exSecs = m.MinSeconds
+		}
+		cm := cachedMediaPlazaModel{
+			model: MediaPlazaModel{
+				ID:       m.ID,
+				Label:    m.Label,
+				Provider: m.Provider,
+				Pricing: MediaPlazaPricing{
+					Mode:     mode,
+					Currency: currency,
+					Tiers:    tiers,
+				},
+				Limits:   limits,
+				Official: official,
+			},
+			videoIsCC:         true,
+			videoBasePlusStep: basePlus,
+			videoBaseSeconds:  spec.MinSeconds,
+			videoExampleRes:   exRes,
+			videoExampleSecs:  exSecs,
+		}
+		if basePlus {
+			cm.videoBasePrice = tariff.userPrices[exRes+":base"]
+			cm.videoStepPrice = tariff.userPrices[exRes+":step"]
+		} else {
+			cm.videoPerSecond = tariff.userSecondPrice(exRes, false)
+		}
+		return cm, true
+	}
+
+	// Non-CC video models (Muse, H3, Kling v3, Wan): derive exact pre-rate parameters matching priceVideoStudioModel.
+	var card *ResolvedPricing
+	consumption := 1.0
+	if !IsGoodPutWanVideoModel(m.ID) && s.openAIGateway.resolver != nil && matchGroupModelPricing(g, m.ID) != nil {
+		r := s.openAIGateway.resolveOpenAIChannelPricing(ctx, m.ID, key)
+		if r != nil && r.Source == PricingSourceGroup && r.Mode == BillingModeVideo {
+			card = r
+			consumption = s.openAIGateway.billingService.modelConsumptionMultiplier(m.ID)
+		}
+	}
+	resolveRawTierRate := func(tier string) float64 {
+		if card != nil {
+			return resolvedRequestUnitPrice(card, CostInput{SizeTier: tier, Resolver: s.openAIGateway.resolver})
+		}
+		if v := g.GetVideoPriceForModel(m.ID, tier); v != nil {
+			return *v
+		}
+		return 0
+	}
+	preRateAmount := func(rawRate float64, secs int) float64 {
+		amt, _ := quoteVideoTierAmount(rawRate, secs, 1, consumption, currencyPolicy, key)
+		return amt
+	}
+
+	if m.ID == MuseVideoModel {
+		rawRate := resolveRawTierRate(VideoBillingResolution720P)
+		if !finitePositiveVideoCost(rawRate) {
+			return cachedMediaPlazaModel{}, false
+		}
+		perVideo := preRateAmount(rawRate, m.DefaultSeconds)
+		if !finitePositiveVideoCost(perVideo) {
+			return cachedMediaPlazaModel{}, false
+		}
+		pv := perVideo
+		return cachedMediaPlazaModel{
+			model: MediaPlazaModel{
+				ID:       m.ID,
+				Label:    m.Label,
+				Provider: m.Provider,
+				Pricing: MediaPlazaPricing{
+					Mode:     MediaPlazaPricingModePerVideo,
+					Currency: currency,
+					Tiers:    []MediaPlazaPricingTier{{Label: "default", PricePerVideo: &pv}},
+				},
+				Limits:   limits,
+				Official: official,
+			},
+			videoRawRate:     rawRate,
+			videoConsumption: consumption,
+			videoPolicy:      currencyPolicy,
+			videoExampleRes:  "default",
+			videoExampleSecs: m.DefaultSeconds,
+		}, true
+	}
+
+	if spec, ok := goodPutWanSpec(m.ID); ok {
+		tiers := make([]MediaPlazaPricingTier, 0, len(spec.tiers))
+		var exRawRate float64
+		exRes := goodPutWanVideoResolutionForModel(m.ID, spec.defaultSize)
+		for _, tier := range spec.tiers {
+			rawRate := resolveRawTierRate(tier.resolution)
+			if !finitePositiveVideoCost(rawRate) {
+				continue
+			}
+			perSec := preRateAmount(rawRate, 1)
+			ps := perSec
+			tiers = append(tiers, MediaPlazaPricingTier{Label: tier.resolution, PricePerSecond: &ps})
+			if tier.resolution == exRes || exRawRate == 0 {
+				exRawRate = rawRate
+				if exRes == "" {
+					exRes = tier.resolution
+				}
+			}
+		}
+		if len(tiers) == 0 || !finitePositiveVideoCost(exRawRate) {
+			return cachedMediaPlazaModel{}, false
+		}
+		return cachedMediaPlazaModel{
+			model: MediaPlazaModel{
+				ID:       m.ID,
+				Label:    m.Label,
+				Provider: m.Provider,
+				Pricing: MediaPlazaPricing{
+					Mode:     MediaPlazaPricingModePerSecond,
+					Currency: currency,
+					Tiers:    tiers,
+				},
+				Limits:   limits,
+				Official: official,
+			},
+			videoRawRate:     exRawRate,
+			videoConsumption: consumption,
+			videoPolicy:      currencyPolicy,
+			videoExampleRes:  exRes,
+			videoExampleSecs: m.DefaultSeconds,
+		}, true
+	}
+
+	// H3 / Kling v3: single tier (768p display for H3, 720p for Kling).
+	rawRate := resolveRawTierRate(VideoBillingResolution720P)
+	if !finitePositiveVideoCost(rawRate) {
+		return cachedMediaPlazaModel{}, false
+	}
+	perSec := preRateAmount(rawRate, 1)
+	tierLabel := VideoBillingResolution720P
+	if m.ID == GoodPutH3Model {
+		tierLabel = mediaStudioH3OfficialTier
+	}
+	ps := perSec
+	return cachedMediaPlazaModel{
+		model: MediaPlazaModel{
+			ID:       m.ID,
+			Label:    m.Label,
+			Provider: m.Provider,
+			Pricing: MediaPlazaPricing{
+				Mode:     MediaPlazaPricingModePerSecond,
+				Currency: currency,
+				Tiers:    []MediaPlazaPricingTier{{Label: tierLabel, PricePerSecond: &ps}},
+			},
+			Limits:   limits,
+			Official: official,
+		},
+		videoRawRate:     rawRate,
+		videoConsumption: consumption,
+		videoPolicy:      currencyPolicy,
+		videoExampleRes:  tierLabel,
+		videoExampleSecs: m.DefaultSeconds,
+	}, true
+}
+
+func videoModelResolutions(m VideoStudioModel) []string {
+	if IsCCVideoModel(m.ID) {
+		seen := map[string]bool{}
+		out := []string{}
+		for _, size := range m.Sizes {
+			res, _ := ccCanvas(m.ID, size)
+			if res != "" && !seen[res] {
+				seen[res] = true
+				out = append(out, res)
+			}
+		}
+		return out
+	}
+	if spec, ok := goodPutWanSpec(m.ID); ok {
+		out := make([]string, 0, len(spec.tiers))
+		for _, t := range spec.tiers {
+			out = append(out, t.resolution)
+		}
+		return out
+	}
+	switch m.ID {
+	case GoodPutH3Model:
+		return []string{mediaStudioH3OfficialTier}
+	case KlingVideoModel:
+		return []string{VideoBillingResolution720P}
+	case MuseVideoModel:
+		return []string{"default"}
+	}
+	return nil
+}
+
+// factorOneImageGroupRepo wraps BatchImageGroupPricingRepository to return a clone
+// of the target group with RateMultiplier=1 and ImageRateIndependent=false so
+// BatchImagePublicService.ListModels computes exact pre-rate prices (including account rates).
+type factorOneImageGroupRepo struct {
+	base BatchImageGroupPricingRepository
+}
+
+func (r factorOneImageGroupRepo) GetByIDLite(ctx context.Context, id int64) (*Group, error) {
+	g, err := r.base.GetByIDLite(ctx, id)
+	if err != nil || g == nil {
+		return g, err
+	}
+	clone := *g
+	clone.RateMultiplier = 1
+	clone.ImageRateIndependent = false
+	clone.ImageRateMultiplier = 1
+	return &clone, nil
+}
+
+func (s *ModelPlazaMediaService) projectImageGroup(
+	ctx context.Context,
+	g *Group,
+	walletCfg ImageStudioWalletConfig,
+	policy MediaStudioPolicy,
+) ([]cachedMediaPlazaModel, error) {
+	if s.batchImage == nil || g == nil || !g.IsActive() || g.IsSubscriptionType() {
+		return nil, nil
+	}
+	svc := *s.batchImage
+	if svc.GroupRepo != nil {
+		svc.GroupRepo = factorOneImageGroupRepo{base: svc.GroupRepo}
+	}
+	svc.UserGroupRateRepo = nil
+
+	gid := g.ID
+	owner := BatchImageOwner{
+		APIKeyID: ImageStudioWalletOwnerSlot,
+		GroupID:  &gid,
+	}
+	if walletCfg.GroupID == g.ID && len(walletCfg.AccountIDs) > 0 {
+		owner.StudioWallet = true
+		owner.StudioAccountIDs = slices.Clone(walletCfg.AccountIDs)
+	} else if !g.AllowBatchImageGeneration {
+		return nil, nil
+	}
+
+	resp, err := svc.ListModels(ctx, owner)
+	if err != nil {
+		if errors.Is(err, ErrImageStudioWalletUnavailable) || errors.Is(err, ErrBatchImageGroupDisabled) || errors.Is(err, ErrBatchImageDisabled) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if resp == nil || len(resp.Data) == 0 {
+		return nil, nil
+	}
+	visible := policy.ImageCatalogue(resp.Data)
+	if len(visible) == 0 {
+		return nil, nil
+	}
+
+	currency := PricingCurrencyCNY
+	if s.billingService != nil {
+		if c := s.billingService.SettlementCurrency(); c != "" {
+			currency = c
+		}
+	}
+
+	// Deduplicate by model ID (merging price ranges across providers if any).
+	type agg struct {
+		model  BatchImagePublicModel
+		prices map[string]BatchImageModelPriceRange
+	}
+	order := make([]string, 0, len(visible))
+	byID := make(map[string]*agg, len(visible))
+	for _, m := range visible {
+		entry := byID[m.ID]
+		if entry == nil {
+			copied := make(map[string]BatchImageModelPriceRange, len(m.Prices))
+			for k, v := range m.Prices {
+				copied[k] = v
+			}
+			byID[m.ID] = &agg{model: m, prices: copied}
+			order = append(order, m.ID)
+		} else {
+			mergeBatchImagePrices(entry.prices, m.Prices)
+		}
+	}
+	slices.Sort(order)
+
+	out := make([]cachedMediaPlazaModel, 0, len(order))
+	for _, id := range order {
+		entry := byID[id]
+		sizeOrder := sortedImageSizeTiers(entry.prices)
+		if len(sizeOrder) == 0 {
+			continue
+		}
+		tiers := make([]MediaPlazaPricingTier, 0, len(sizeOrder))
+		for _, sz := range sizeOrder {
+			pr := entry.prices[sz]
+			minVal := QuantizeUsageBillingAmount(pr.Min)
+			maxVal := QuantizeUsageBillingAmount(pr.Max)
+			tiers = append(tiers, MediaPlazaPricingTier{
+				Label: sz,
+				Min:   &minVal,
+				Max:   &maxVal,
+			})
+		}
+		exSize := sizeOrder[0]
+		if _, ok := entry.prices["1K"]; ok {
+			exSize = "1K"
+		}
+		exRange := entry.prices[exSize]
+		official := collectMediaOfficialPrices(entry.model.OfficialPrices, []string{"1K", "2K", "4K"})
+		var capsSizes []string
+		if entry.model.Capabilities != nil && len(entry.model.Capabilities.ImageSizes) > 0 {
+			capsSizes = slices.Clone(entry.model.Capabilities.ImageSizes)
+		} else {
+			capsSizes = sizeOrder
+		}
+		var maxRef int
+		if entry.model.Capabilities != nil {
+			maxRef = entry.model.Capabilities.MaxReferenceImages
+		}
+		out = append(out, cachedMediaPlazaModel{
+			model: MediaPlazaModel{
+				ID:       id,
+				Label:    id,
+				Provider: entry.model.Provider,
+				Pricing: MediaPlazaPricing{
+					Mode:     MediaPlazaPricingModePerImage,
+					Currency: currency,
+					Tiers:    tiers,
+				},
+				Limits: &MediaPlazaLimits{
+					ImageSizes:         capsSizes,
+					MaxReferenceImages: maxRef,
+				},
+				Official: official,
+			},
+			imageExampleSize: exSize,
+			imageMinPreRate:  exRange.Min,
+			imageMaxPreRate:  exRange.Max,
+		})
+	}
+	return out, nil
+}
+
+func sortedImageSizeTiers(prices map[string]BatchImageModelPriceRange) []string {
+	canonical := []string{"1K", "2K", "4K"}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(prices))
+	for _, sz := range canonical {
+		if _, ok := prices[sz]; ok {
+			out = append(out, sz)
+			seen[sz] = true
+		}
+	}
+	var rest []string
+	for sz := range prices {
+		if !seen[sz] {
+			rest = append(rest, sz)
+		}
+	}
+	sort.Strings(rest)
+	return append(out, rest...)
+}
+
+func (s *ModelPlazaMediaService) projectTTSGroup(
+	ctx context.Context,
+	g *Group,
+	walletCfg AudioStudioWalletConfig,
+	policy MediaStudioPolicy,
+) ([]cachedMediaPlazaModel, error) {
+	if s.openAIGateway == nil || s.apiKeyService == nil || g == nil || !g.IsActive() || g.IsSubscriptionType() {
+		return nil, nil
+	}
+	effectiveCfg := AudioStudioWalletConfig{GroupID: g.ID}
+	if walletCfg.GroupID == g.ID {
+		effectiveCfg = walletCfg
+	}
+	loadedGroup, pool, err := s.openAIGateway.AudioWalletPool(ctx, s.apiKeyService, effectiveCfg)
+	if err != nil {
+		if errors.Is(err, ErrAudioWalletConfig) || errors.Is(err, ErrAudioWalletUnavailable) || errors.Is(err, ErrGroupNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if loadedGroup == nil || len(pool) == 0 {
+		return nil, nil
+	}
+	ids := make([]string, 0, 8)
+	for _, a := range pool {
+		ids = append(ids, audioWalletModelIDs(loadedGroup, a)...)
+	}
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+
+	out := make([]cachedMediaPlazaModel, 0, len(ids))
+	for _, id := range ids {
+		p := policy.Model(MediaStudioAudio, id)
+		if p.Disabled {
+			continue
+		}
+		matched := s.openAIGateway.AudioModelPool(ctx, loadedGroup, pool, id, MediaStudioAudio)
+		if len(matched) == 0 {
+			continue
+		}
+		upstream := strings.TrimSpace(matched[0].GetMappedModel(id))
+		if upstream == "" {
+			upstream = id
+		}
+		mapping, _ := s.openAIGateway.ResolveChannelMappingAndRestrict(ctx, &loadedGroup.ID, id)
+		perMillionRaw, currency, qErr := s.openAIGateway.audioCharQuoteAtRate(ctx, nil, loadedGroup, matched[0], id, upstream, mapping, 1_000_000, 1.0)
+		if qErr != nil || !finitePositiveVideoCost(perMillionRaw) {
+			continue
+		}
+		per10KRaw, _, _ := s.openAIGateway.audioCharQuoteAtRate(ctx, nil, loadedGroup, matched[0], id, upstream, mapping, 10_000, 1.0)
+		if !finitePositiveVideoCost(per10KRaw) {
+			per10KRaw = perMillionRaw / 100.0
+		}
+		charRule := "unicode_rune"
+		if IsDashScopeTTSAccount(matched[0], upstream) {
+			charRule = "qwen_han2_no_ssml"
+		}
+		pm := QuantizeUsageBillingAmount(perMillionRaw)
+		p10k := QuantizeUsageBillingAmount(per10KRaw)
+		official := collectMediaOfficialPrices(p.OfficialPrices, []string{"default"})
+		out = append(out, cachedMediaPlazaModel{
+			model: MediaPlazaModel{
+				ID:       id,
+				Label:    id,
+				Provider: matched[0].Platform,
+				Pricing: MediaPlazaPricing{
+					Mode:                 MediaPlazaPricingModePerMillionChars,
+					Currency:             currency,
+					PricePerMillionChars: &pm,
+					DisplayPer10KChars:   &p10k,
+				},
+				Limits: &MediaPlazaLimits{
+					CharCountingRule: charRule,
+				},
+				Official: official,
+			},
+			// L2: Store unquantized pre-rate cost so per-user example quantizes only once.
+			ttsPer10KPreRate: per10KRaw,
+		})
+	}
+	return out, nil
+}
+
+func collectMediaOfficialPrices(prices map[string]MediaStudioOfficialPrice, tierOrder []string) []MediaPlazaOfficialPrice {
+	if len(prices) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	keys := make([]string, 0, len(prices))
+	for _, t := range tierOrder {
+		if _, ok := prices[t]; ok {
+			keys = append(keys, t)
+			seen[t] = true
+		}
+	}
+	var extra []string
+	for t := range prices {
+		if !seen[t] {
+			extra = append(extra, t)
+		}
+	}
+	sort.Strings(extra)
+	keys = append(keys, extra...)
+
+	out := make([]MediaPlazaOfficialPrice, 0, len(keys))
+	for _, t := range keys {
+		ref := prices[t]
+		if !finitePositiveVideoCost(ref.Amount) {
+			continue
+		}
+		out = append(out, MediaPlazaOfficialPrice{
+			Tier:       t,
+			Amount:     ref.Amount,
+			Currency:   ref.Currency,
+			Unit:       string(ref.Unit),
+			SourceName: ref.SourceName,
+			SourceURL:  ref.SourceURL,
+			VerifiedOn: ref.VerifiedOn,
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func materializeMediaPlazaGroup(cg *cachedMediaPlazaGroup, viaBundleOnly bool, userRates map[int64]float64) MediaPlazaGroup {
+	g := cg.group
+	rate := resolveMediaPlazaRate(g, cg.kind, userRates)
+	models := make([]MediaPlazaModel, 0, len(cg.models))
+	// L7: Video Studio hides models when effective video rate is non-positive; match Studio parity.
+	if cg.kind == MediaPlazaKindVideo && !finitePositiveVideoCost(rate.Effective) {
+		return MediaPlazaGroup{
+			ID:            g.ID,
+			Name:          g.Name,
+			Description:   g.Description,
+			I18n:          g.I18n,
+			Kind:          cg.kind,
+			IsExclusive:   g.IsExclusive,
+			ViaBundleOnly: viaBundleOnly,
+			Rate:          rate,
+			Models:        models,
+		}
+	}
+	for i := range cg.models {
+		models = append(models, materializeMediaPlazaModel(g, cg.kind, &cg.models[i], rate.Effective))
+	}
+	return MediaPlazaGroup{
+		ID:            g.ID,
+		Name:          g.Name,
+		Description:   g.Description,
+		I18n:          g.I18n,
+		Kind:          cg.kind,
+		IsExclusive:   g.IsExclusive,
+		ViaBundleOnly: viaBundleOnly,
+		Rate:          rate,
+		Models:        models,
+	}
+}
+
+func resolveMediaPlazaRate(g *Group, kind string, userRates map[int64]float64) MediaPlazaRate {
+	groupRate := math.Max(0, g.RateMultiplier)
+	base := groupRate
+	var userPtr *float64
+	if userRates != nil {
+		if ur, ok := userRates[g.ID]; ok {
+			u := math.Max(0, ur)
+			userPtr = &u
+			base = u
+		}
+	}
+	var mediaInd *float64
+	effective := base
+	key := &APIKey{Group: g}
+	switch kind {
+	case MediaPlazaKindImage:
+		if g.ImageRateIndependent {
+			v := math.Max(0, g.ImageRateMultiplier)
+			mediaInd = &v
+		}
+		effective = resolveImageRateMultiplier(key, base)
+	case MediaPlazaKindVideo:
+		if g.VideoRateIndependent {
+			v := math.Max(0, g.VideoRateMultiplier)
+			mediaInd = &v
+		}
+		effective = resolveVideoRateMultiplier(key, base)
+	}
+	return MediaPlazaRate{
+		Group:            groupRate,
+		User:             userPtr,
+		MediaIndependent: mediaInd,
+		Effective:        effective,
+	}
+}
+
+func materializeMediaPlazaModel(g *Group, kind string, cm *cachedMediaPlazaModel, effective float64) MediaPlazaModel {
+	out := cm.model
+	if len(cm.model.Pricing.Tiers) > 0 {
+		out.Pricing.Tiers = slices.Clone(cm.model.Pricing.Tiers)
+	}
+	if len(cm.model.Official) > 0 {
+		out.Official = slices.Clone(cm.model.Official)
+	}
+
+	switch kind {
+	case MediaPlazaKindVideo:
+		var amount float64
+		if cm.videoIsCC {
+			if cm.videoBasePlusStep {
+				extra := cm.videoExampleSecs - cm.videoBaseSeconds
+				if extra < 0 {
+					extra = 0
+				}
+				_, refAmount := ccBasePlusStepReference(cm.videoBasePrice, cm.videoStepPrice, extra)
+				_, amount = ccAmount(refAmount, 1, effective)
+			} else {
+				_, amount = ccAmount(cm.videoPerSecond, cm.videoExampleSecs, effective)
+			}
+		} else {
+			key := &APIKey{Group: g, GroupID: &g.ID}
+			amount, _ = quoteVideoTierAmount(cm.videoRawRate, cm.videoExampleSecs, effective, cm.videoConsumption, cm.videoPolicy, key)
+		}
+		out.Example = &MediaPlazaExample{
+			Resolution: cm.videoExampleRes,
+			Seconds:    cm.videoExampleSecs,
+			Amount:     amount,
+			Currency:   out.Pricing.Currency,
+		}
+	case MediaPlazaKindImage:
+		amtMin := QuantizeUsageBillingAmount(cm.imageMinPreRate * effective)
+		amtMax := QuantizeUsageBillingAmount(cm.imageMaxPreRate * effective)
+		ex := &MediaPlazaExample{
+			Size:     cm.imageExampleSize,
+			Count:    1,
+			Amount:   amtMin,
+			Currency: out.Pricing.Currency,
+		}
+		if amtMax > amtMin {
+			ex.AmountMax = &amtMax
+		}
+		out.Example = ex
+	case MediaPlazaKindTTS:
+		out.Example = &MediaPlazaExample{
+			Chars:    10_000,
+			Amount:   QuantizeUsageBillingAmount(cm.ttsPer10KPreRate * effective),
+			Currency: out.Pricing.Currency,
+		}
+	}
+	return out
+}
+
+func sortMediaPlazaBundles(bundles []MediaPlazaBundle) {
+	slices.SortFunc(bundles, func(a, b MediaPlazaBundle) int {
+		if c := cmp.Compare(a.ID, b.ID); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Name, b.Name)
+	})
+}

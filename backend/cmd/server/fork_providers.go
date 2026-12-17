@@ -17,7 +17,17 @@ import (
 )
 
 //nolint:unused // The wireinject build consumes this set when generating wire_gen.go.
-var forkProviderSet = wire.NewSet(provideForkWorkers, NewRedisInternalNonceStore, ProvideInternalAuthHandler, provideForkInternalServerDeps)
+var forkProviderSet = wire.NewSet(
+	provideForkWorkers,
+	NewRedisInternalNonceStore,
+	ProvideInternalAuthHandler,
+	service.NewModelPlazaMediaService,
+	handler.NewModelPlazaMediaHandler,
+	repository.NewMediaPublishRepository,
+	service.NewMediaPublishService,
+	handler.NewMediaPublishHandler,
+	provideForkServerDeps,
+)
 
 // Inputs retain the relative order of the generated fork worker constructors.
 func provideForkWorkers(
@@ -122,5 +132,24 @@ func provideForkInternalServerDeps(cfg *config.Config, nonces middleware.Interna
 	if cfg.ExtBridge.Enabled {
 		deps.ExtBridge = middleware.NewExtBridgeProxy(cfg.ExtBridge, users, members, rates)
 	}
+	return deps
+}
+
+func provideForkServerDeps(
+	cfg *config.Config,
+	nonces middleware.InternalNonceStore,
+	auth *handler.InternalAuthHandler,
+	users *service.UserService,
+	members service.MembershipStore,
+	rates service.UserGroupRateRepository,
+	modelPlazaMedia *handler.ModelPlazaMediaHandler,
+	mediaPublish *handler.MediaPublishHandler,
+) *routes.ForkInternalServerDeps {
+	deps := provideForkInternalServerDeps(cfg, nonces, auth, users, members, rates)
+	if deps == nil {
+		deps = &routes.ForkInternalServerDeps{}
+	}
+	deps.ModelPlazaMedia = modelPlazaMedia
+	deps.MediaPublish = mediaPublish
 	return deps
 }

@@ -12,9 +12,11 @@ import (
 )
 
 type ForkInternalServerDeps struct {
-	HMAC      *middleware.InternalHMAC
-	Auth      *handler.InternalAuthHandler
-	ExtBridge *middleware.ExtBridgeProxy
+	HMAC            *middleware.InternalHMAC
+	Auth            *handler.InternalAuthHandler
+	ExtBridge       *middleware.ExtBridgeProxy
+	ModelPlazaMedia *handler.ModelPlazaMediaHandler
+	MediaPublish    *handler.MediaPublishHandler
 }
 
 type RootScope struct {
@@ -22,6 +24,7 @@ type RootScope struct {
 	V1               *gin.RouterGroup
 	Handlers         *handler.Handlers
 	JWTAuth          middleware.JWTAuthMiddleware
+	OptionalJWTAuth  middleware.OptionalJWTAuthMiddleware
 	AdminAuth        middleware.AdminAuthMiddleware
 	AuditLog         middleware.AuditLogMiddleware
 	SettingService   *service.SettingService
@@ -72,6 +75,8 @@ var forkRootRoutes = httproutes.Registry[RootScope]{
 	{Name: "shop", Register: func(s RootScope) {
 		RegisterShopRoutes(s.V1, s.Handlers.Shop, s.JWTAuth, s.AdminAuth, s.AuditLog, s.SettingService, s.PanelRateLimiter, s.InternalDeps.Bridge())
 	}},
+	{Name: "model_plaza_media", Register: registerModelPlazaMediaRoutes},
+	{Name: "media_publish_admin", Register: registerMediaPublishAdminRoutes},
 	{Name: "internal_v1", Register: func(s RootScope) {
 		if s.Cfg == nil || !s.Cfg.InternalAPI.Enabled || s.InternalDeps == nil {
 			return
@@ -184,4 +189,40 @@ func registerForkStudioAgentRoutes(s UserScope) {
 	a.POST("/plain-key", s.Handlers.APIKey.StudioAgentEnsurePlainKey)
 	a.POST("/keys", s.Handlers.APIKey.StudioAgentManage)
 	a.DELETE("/keys/:id", s.Handlers.APIKey.StudioAgentManage)
+}
+
+func registerModelPlazaMediaRoutes(s RootScope) {
+	if s.V1 == nil || s.InternalDeps == nil || s.InternalDeps.ModelPlazaMedia == nil {
+		return
+	}
+	media := s.V1.Group("/model-plaza")
+	if s.PanelRateLimiter != nil {
+		media.Use(s.PanelRateLimiter.PublicIP())
+	}
+	if s.OptionalJWTAuth != nil {
+		media.Use(gin.HandlerFunc(s.OptionalJWTAuth))
+	}
+	media.Use(middleware.BackendModeUserGuard(s.SettingService))
+	media.GET("/media", s.InternalDeps.ModelPlazaMedia.Get)
+}
+
+func registerMediaPublishAdminRoutes(s RootScope) {
+	if s.V1 == nil || s.AdminAuth == nil || s.InternalDeps == nil || s.InternalDeps.MediaPublish == nil {
+		return
+	}
+	mediaAdmin := s.V1.Group("/admin/media-studio")
+	mediaAdmin.Use(gin.HandlerFunc(s.AdminAuth))
+	if s.PanelRateLimiter != nil {
+		mediaAdmin.Use(s.PanelRateLimiter.Global())
+	}
+	if s.AuditLog != nil {
+		mediaAdmin.Use(gin.HandlerFunc(s.AuditLog))
+	}
+	mediaAdmin.Use(middleware.AdminComplianceGuard(s.SettingService))
+	if s.Handlers != nil && s.Handlers.Admin != nil && s.Handlers.Admin.Account != nil {
+		mediaAdmin.Use(s.Handlers.Admin.Account.ScopedAdminKeyAccounts)
+	}
+	mediaAdmin.GET("/readiness", s.InternalDeps.MediaPublish.Readiness)
+	mediaAdmin.POST("/publish/plan", s.InternalDeps.MediaPublish.Plan)
+	mediaAdmin.POST("/publish/apply", s.InternalDeps.MediaPublish.Apply)
 }
