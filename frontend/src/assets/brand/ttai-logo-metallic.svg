@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none">
+  <defs>
+    <linearGradient id="ttm-top-l" x1="36" y1="24" x2="132" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="56%" stop-color="#e3e9f2"/>
+      <stop offset="100%" stop-color="#bcc5d4"/>
+    </linearGradient>
+    <linearGradient id="ttm-top-r" x1="128" y1="26" x2="218" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f6f8fc"/>
+      <stop offset="54%" stop-color="#cfd6e3"/>
+      <stop offset="100%" stop-color="#9ca7b9"/>
+    </linearGradient>
+    <linearGradient id="ttm-left-bar" x1="42" y1="74" x2="122" y2="140" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f2f5fa"/>
+      <stop offset="100%" stop-color="#c3ccd9"/>
+    </linearGradient>
+    <linearGradient id="ttm-left-stem" x1="94" y1="112" x2="124" y2="224" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="58%" stop-color="#d8dfea"/>
+      <stop offset="100%" stop-color="#aeb8c8"/>
+    </linearGradient>
+    <linearGradient id="ttm-left-sub" x1="42" y1="110" x2="102" y2="218" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#edf1f8"/>
+      <stop offset="62%" stop-color="#c3ccd9"/>
+      <stop offset="100%" stop-color="#9ca6b8"/>
+    </linearGradient>
+    <linearGradient id="ttm-right-bar" x1="214" y1="76" x2="134" y2="140" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e8edf5"/>
+      <stop offset="52%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#c6cfdd"/>
+    </linearGradient>
+    <linearGradient id="ttm-right-stem" x1="132" y1="112" x2="164" y2="224" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f5f8fc"/>
+      <stop offset="56%" stop-color="#cad2e0"/>
+      <stop offset="100%" stop-color="#9da7b8"/>
+    </linearGradient>
+    <linearGradient id="ttm-right-sub" x1="214" y1="114" x2="152" y2="218" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e2e8f2"/>
+      <stop offset="58%" stop-color="#b8c2d2"/>
+      <stop offset="100%" stop-color="#dce3ee"/>
+    </linearGradient>
+  </defs>
+  <polygon points="128.00,30.00 52.04,73.86 70.71,84.63 128.00,51.56" fill="url(#ttm-top-l)"/>
+  <polygon points="128.00,30.00 128.00,51.56 185.29,84.63 203.96,73.86" fill="url(#ttm-top-r)"/>
+  <polygon points="128.00,63.81 81.32,90.76 99.57,101.30 128.00,84.88" fill="url(#ttm-top-l)"/>
+  <polygon points="128.00,63.81 128.00,84.88 156.43,101.30 174.68,90.76" fill="url(#ttm-top-r)"/>
+  <polygon points="43.13,79.00 122.74,124.96 104.24,135.64 43.13,100.36" fill="url(#ttm-left-bar)"/>
+  <polygon points="122.74,124.96 122.74,222.96 104.24,212.28 104.24,135.64" fill="url(#ttm-left-stem)"/>
+  <polygon points="43.13,113.30 61.63,123.98 61.63,166.61 43.13,177.00" fill="url(#ttm-left-sub)"/>
+  <polygon points="43.13,177.00 61.63,166.61 93.03,184.74 93.03,205.81" fill="url(#ttm-left-bar)"/>
+  <polygon points="72.83,134.86 93.03,146.52 93.03,171.81 72.83,160.14" fill="url(#ttm-left-stem)"/>
+  <polygon points="212.87,79.00 133.26,124.96 151.76,135.64 212.87,100.36" fill="url(#ttm-right-bar)"/>
+  <polygon points="133.26,124.96 133.26,222.96 151.76,212.28 151.76,135.64" fill="url(#ttm-right-stem)"/>
+  <polygon points="212.87,113.30 194.37,123.98 194.37,166.61 212.87,177.00" fill="url(#ttm-right-sub)"/>
+  <polygon points="212.87,177.00 194.37,166.61 162.97,184.74 162.97,205.81" fill="url(#ttm-right-bar)"/>
+  <polygon points="183.17,134.86 162.97,146.52 162.97,171.81 183.17,160.14" fill="url(#ttm-right-stem)"/>
+</svg>

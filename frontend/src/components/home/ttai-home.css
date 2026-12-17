@@ -1,0 +1,284 @@
+/*
+ * TTAI Homepage — Unified Liquid-Glass Workbench & Atmospheric Mesh Gradient System
+ * Seamless visual continuity from the 29s cinematic hero through CLI, Team, Models & Final CTA.
+ * Strictly scoped under `.tt-home-root`.
+ */
+
+.tt-home-root {
+  --tt-bg: #0b0f18;
+  --tt-bg-elevated: #121826;
+  --tt-header-bg: rgba(11, 15, 24, 0.46);
+  --tt-header-bg-scrolled: rgba(11, 15, 24, 0.72);
+  --tt-surface: rgba(17, 23, 37, 0.72);
+  --tt-surface-solid: #121928;
+  --tt-surface-subtle: rgba(255, 255, 255, 0.045);
+  --tt-surface-hover: rgba(255, 255, 255, 0.08);
+  --tt-bezel-bg: rgba(255, 255, 255, 0.04);
+  --tt-bezel-border: rgba(255, 255, 255, 0.12);
+  --tt-glass-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.065) 0%, rgba(255, 255, 255, 0.025) 100%);
+  --tt-glass-border: rgba(255, 255, 255, 0.11);
+  --tt-glass-border-hover: rgba(255, 255, 255, 0.24);
+  --tt-line: rgba(255, 255, 255, 0.09);
+  --tt-line-soft: rgba(255, 255, 255, 0.06);
+  --tt-line-strong: rgba(255, 255, 255, 0.22);
+  --tt-ink: #f5f7fc;
+  --tt-ink-muted: #b3bdd0;
+  --tt-ink-faint: #8693ac;
+  --tt-btn-bg: #ffffff;
+  --tt-btn-fg: #0b0f17;
+  --tt-btn-hover: #eef2fa;
+  --tt-accent: #7dd3fc;
+  --tt-accent-mint: #34d399;
+  position: relative;
+  background-color: var(--tt-bg);
+  color: var(--tt-ink);
+  min-height: 100vh;
+}
+
+.tt-home-root.tt-home-light {
+  --tt-bg: #f4f7fc;
+  --tt-bg-elevated: #ffffff;
+  --tt-header-bg: rgba(15, 21, 34, 0.48);
+  --tt-header-bg-scrolled: rgba(244, 247, 252, 0.86);
+  --tt-surface: rgba(255, 255, 255, 0.82);
+  --tt-surface-solid: #ffffff;
+  --tt-surface-subtle: rgba(15, 23, 42, 0.035);
+  --tt-surface-hover: rgba(15, 23, 42, 0.065);
+  --tt-bezel-bg: rgba(15, 23, 42, 0.035);
+  --tt-bezel-border: rgba(15, 23, 42, 0.1);
+  --tt-glass-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(255, 255, 255, 0.72) 100%);
+  --tt-glass-border: rgba(15, 23, 42, 0.09);
+  --tt-glass-border-hover: rgba(15, 23, 42, 0.2);
+  --tt-line: rgba(15, 23, 42, 0.09);
+  --tt-line-soft: rgba(15, 23, 42, 0.06);
+  --tt-line-strong: rgba(15, 23, 42, 0.2);
+  --tt-ink: #0f141f;
+  --tt-ink-muted: #4b5568;
+  --tt-ink-faint: #6f7a90;
+  --tt-btn-bg: #111622;
+  --tt-btn-fg: #ffffff;
+  --tt-btn-hover: #21293d;
+  --tt-accent: #0284c7;
+  --tt-accent-mint: #059669;
+}
+
+/* Rich Multi-Band Atmospheric Gradient Canvas for Below-the-Fold Continuity (Never flat solid dark) */
+.tt-home-root .tt-workbench-canvas {
+  position: relative;
+  background-color: var(--tt-bg);
+  background-image:
+    radial-gradient(64% 24% at 14% 12%, rgba(56, 189, 248, 0.14), transparent 64%),
+    radial-gradient(58% 26% at 86% 28%, rgba(52, 211, 153, 0.12), transparent 64%),
+    radial-gradient(66% 26% at 20% 56%, rgba(129, 140, 248, 0.16), transparent 66%),
+    radial-gradient(60% 24% at 82% 76%, rgba(56, 189, 248, 0.13), transparent 66%),
+    radial-gradient(54% 22% at 50% 96%, rgba(99, 102, 241, 0.14), transparent 70%),
+    radial-gradient(rgba(255, 255, 255, 0.075) 1px, transparent 1px);
+  background-size:
+    100% 100%,
+    100% 100%,
+    100% 100%,
+    100% 100%,
+    100% 100%,
+    28px 28px;
+  background-position: 0 0;
+}
+
+.tt-home-root.tt-home-light .tt-workbench-canvas {
+  background-image:
+    radial-gradient(64% 24% at 14% 12%, rgba(14, 165, 233, 0.08), transparent 64%),
+    radial-gradient(58% 26% at 86% 28%, rgba(16, 185, 129, 0.07), transparent 64%),
+    radial-gradient(66% 26% at 20% 56%, rgba(99, 102, 241, 0.09), transparent 66%),
+    radial-gradient(60% 24% at 82% 76%, rgba(14, 165, 233, 0.08), transparent 66%),
+    radial-gradient(rgba(15, 23, 42, 0.08) 1px, transparent 1px);
+  background-size:
+    100% 100%,
+    100% 100%,
+    100% 100%,
+    100% 100%,
+    28px 28px;
+}
+
+/* Shared Glass Panel Primitives (Crisp layered translucency without excessive compositor overhead) */
+.tt-home-root .tt-glass-card {
+  position: relative;
+  border-radius: 18px;
+  border: 1px solid var(--tt-glass-border);
+  background: var(--tt-glass-bg);
+  box-shadow:
+    0 20px 54px -26px rgba(0, 0, 0, 0.58),
+    inset 0 1px 0 rgba(255, 255, 255, 0.11);
+  transition: border-color 0.22s ease, transform 0.22s ease, box-shadow 0.22s ease;
+}
+
+.tt-home-root .tt-glass-card:hover {
+  border-color: var(--tt-glass-border-hover);
+}
+
+.tt-home-root.tt-home-light .tt-glass-card {
+  box-shadow:
+    0 16px 40px -24px rgba(15, 23, 42, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+/* Edge-to-edge full-width shell for header & footer */
+.tt-home-root .tt-full-bar {
+  width: 100%;
+  padding-left: 20px;
+  padding-right: 20px;
+}
+
+@media (min-width: 768px) {
+  .tt-home-root .tt-full-bar {
+    padding-left: 32px;
+    padding-right: 32px;
+  }
+}
+
+@media (min-width: 1280px) {
+  .tt-home-root .tt-full-bar {
+    padding-left: 44px;
+    padding-right: 44px;
+  }
+}
+
+/* Balanced content container for workbench sections */
+.tt-home-root .tt-container {
+  width: 100%;
+  max-width: 1280px;
+  margin-left: auto;
+  margin-right: auto;
+  padding-left: 20px;
+  padding-right: 20px;
+}
+
+@media (min-width: 768px) {
+  .tt-home-root .tt-container {
+    padding-left: 32px;
+    padding-right: 32px;
+  }
+}
+
+@media (min-width: 1280px) {
+  .tt-home-root .tt-container {
+    padding-left: 40px;
+    padding-right: 40px;
+  }
+}
+
+.tt-home-root .tt-section {
+  position: relative;
+  padding-top: 76px;
+  padding-bottom: 76px;
+  border-top: 1px solid var(--tt-line-soft);
+}
+
+@media (min-width: 1024px) {
+  .tt-home-root .tt-section {
+    padding-top: 96px;
+    padding-bottom: 96px;
+  }
+}
+
+.tt-home-root .tt-eyebrow {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--tt-ink-faint);
+}
+
+.tt-home-root .tt-h2 {
+  font-size: clamp(24px, 2.7vw, 34px);
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.028em;
+  color: var(--tt-ink);
+  text-wrap: balance;
+}
+
+.tt-home-root .tt-h3 {
+  font-size: 15.5px;
+  font-weight: 600;
+  line-height: 1.38;
+  letter-spacing: -0.015em;
+  color: var(--tt-ink);
+}
+
+.tt-home-root .tt-lead {
+  font-size: 14.5px;
+  line-height: 1.7;
+  color: var(--tt-ink-muted);
+}
+
+.tt-home-root .tt-body {
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--tt-ink-muted);
+}
+
+.tt-home-root .tt-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 41px;
+  padding: 0 21px;
+  border-radius: 999px;
+  background-color: var(--tt-btn-bg);
+  color: var(--tt-btn-fg);
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+  transition: opacity 0.18s ease, transform 0.18s ease, background-color 0.18s ease;
+}
+
+.tt-home-root .tt-btn-primary:hover {
+  background-color: var(--tt-btn-hover);
+  transform: translateY(-1px);
+}
+
+.tt-home-root .tt-btn-primary:active {
+  transform: scale(0.985);
+}
+
+.tt-home-root .tt-btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 41px;
+  padding: 0 19px;
+  border-radius: 999px;
+  border: 1px solid var(--tt-line-strong);
+  background: var(--tt-surface-subtle);
+  color: var(--tt-ink);
+  font-size: 13.5px;
+  font-weight: 500;
+  transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
+}
+
+.tt-home-root .tt-btn-ghost:hover {
+  background-color: var(--tt-surface-hover);
+  border-color: rgba(255, 255, 255, 0.34);
+  transform: translateY(-1px);
+}
+
+.tt-home-root.tt-home-light .tt-btn-ghost:hover {
+  border-color: rgba(15, 23, 42, 0.34);
+}
+
+.tt-home-root .tt-link-subtle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--tt-ink-muted);
+  transition: color 0.18s ease;
+}
+
+.tt-home-root .tt-link-subtle:hover {
+  color: var(--tt-ink);
+}

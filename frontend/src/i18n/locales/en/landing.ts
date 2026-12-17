@@ -111,6 +111,269 @@ export default {
     },
     footer: {
       allRightsReserved: 'All rights reserved.'
+    },
+    ttai: {
+      nav: {
+        studios: 'Studios',
+        cli: 'AI CLI',
+        team: 'Teams',
+        models: 'Models',
+        keyUsage: 'Key Usage',
+        toggleUiNext: 'Try New UI',
+        toggleUiClassic: 'Classic UI'
+      },
+      hero: {
+        kicker: 'TTAI · UNIFIED AI WORKBENCH',
+        titleLine1: 'All-in-One AI Studio & CLI Workbench',
+        titleLine2: 'Web Studios · Native CLI · Team Wallets',
+        subtitle: 'One unified balance across Infinite Canvas, Video & Image Studios, Voice & BGM, TTAI CLI, and Teams',
+        cliCta: 'Connect AI CLI',
+        secondaryCta: 'Explore Model Plaza',
+        statusCta: 'Live Node Status',
+        dockAria: 'Switch showcase video cases',
+        filmstripAria: 'Switch core capability previews',
+        showcaseBadge: 'Seedance 2.5 · Showcase Reel',
+        caseProductTitle: 'Acoustic Tech Commercial',
+        caseProductSub: 'Seedance 2.5 · Smoked glass & brushed titanium orbit',
+        caseCinemaTitle: 'Coastal Architecture Film',
+        caseCinemaSub: 'Infinite Canvas · AI Director golden-hour aerial',
+        caseLuxuryTitle: 'Luxury Caustic TVC',
+        caseLuxurySub: 'Image-to-Video · Amber glass & water ripples',
+        caseAutoTitle: 'Salt-Flat Concept Coupe',
+        caseAutoSub: 'TTAI CLI · One-prompt automated batch render'
+      },
+      scenes: {
+        cli: {
+          tab: 'AI CLI Workbench',
+          title: 'TTAI CLI Agent Workbench',
+          subtitle: 'Local assets · Live quotes · Batch production',
+          prompt: '"Tell Claude Code, Codex, or Cursor: use TTAI CLI to read local files, quote Seedance 2.5 + TTS rates first, then render 3 clips and export MP4"',
+          hint: 'One-click browser or Linux device-code auth with zero static API keys, supporting personal and team wallets',
+          cta: 'Set Up AI CLI'
+        },
+        canvas: {
+          tab: 'Infinite Canvas',
+          title: 'Infinite Canvas & AI Director',
+          subtitle: 'Node workflow from script to cloud MP4 export',
+          prompt: '"Golden-hour coastal concrete pavilion and infinity mirror pool, low aerial push-in with warm cinema grade and score"',
+          hint: 'Orchestrate visuals, narration, and music on a single node graph with cloud timeline rendering',
+          cta: 'Open Infinite Canvas'
+        },
+        video: {
+          tab: 'AI Video',
+          title: 'Cinematic Video Studio',
+          subtitle: 'First/last-frame locking & session storyboard control',
+          prompt: '"Brushed titanium headphones floating in a sunlit architectural glass atrium, soft rim light and slow commercial orbit"',
+          hint: 'Iterate shot-by-shot in the web studio, or let TTAI CLI quote live 720p/1080p rates before batch rendering',
+          cta: 'Open Video Studio'
+        },
+        image: {
+          tab: 'Multi-Model Image',
+          title: 'Image Studio & Upscale',
+          subtitle: 'Batch storyboards, crisp posters & iterative edits',
+          prompt: '"Macro amber glass perfume flacon with golden water caustics and slow-motion droplet ripples in commercial studio light"',
+          hint: 'Unifies GPT Image 2.6, Gemini Image, Seedream, and Wanx with multi-model comparison and HD upscaling',
+          cta: 'Open Image Studio'
+        },
+        audio: {
+          tab: 'Voice & BGM',
+          title: 'Voice Cloning & Original AI BGM',
+          subtitle: 'Shot-level narration & shared team voice library',
+          prompt: '"Clone a narrator voice from local audio, synthesize 3 scene voiceovers, and score a bespoke minimalist cinematic BGM track"',
+          hint: 'Powered by Qwen 3.1 TTS, Gemini TTS, and Suno AI BGM with shared voice quotas across your team',
+          cta: 'Explore Audio Studio'
+        }
+      },
+      studios: {
+        eyebrow: 'Aggregated Web Studios',
+        title: 'From Concept to Final Cut on One Shared Credit Pool',
+        desc: 'Stop juggling disconnected subscriptions and re-uploading files across tabs. Launch multimodal web studios on the exact same balance that powers your APIs and CLI.',
+        exploreAll: 'Browse all models & rates',
+        canvas: {
+          badge: 'Flagship Workflow · AI Director',
+          title: 'Infinite Creative Canvas & Cloud Export',
+          desc: 'Connect script breakdown, reference stills, video shots, voiceover narration, and AI BGM in one node canvas, then align beats and export cloud-rendered MP4s.',
+          cta: 'Launch Infinite Canvas',
+          step1: '01 Storyboard',
+          step2: '02 Visual Stills',
+          step3: '03 Video Shots',
+          step4: '04 Voiceover',
+          step5: '05 AI BGM',
+          step6: '06 Cloud MP4'
+        },
+        video: {
+          title: 'AI Video Studio',
+          desc: 'Access Seedance 2.5, Kling, MiniMax H3, and Wan for text-to-video, frame-locked motion, and multi-turn shot iteration.'
+        },
+        image: {
+          title: 'Image Studio & Batch Generation',
+          desc: 'Produce typography-rich posters, multi-model concept comparisons, iterative image edits, and high-res upscales.'
+        },
+        audio: {
+          title: 'TTS, Voice Cloning & AI Music',
+          desc: 'Transparent per-character quoting, custom voice cloning from local samples, shared team voices, and bespoke BGM.'
+        }
+      },
+      cli: {
+        eyebrow: 'Flagship Feature · TTAI CLI Unified Workbench',
+        title: 'Bring Full Multimodal Creation & Dev Models Into Your AI Agent',
+        desc: 'Stop re-uploading local assets across separate web tools. Send one prompt to Claude Code, Codex, Cursor, or OpenClaw so TTAI CLI reads local files, syncs live model rates, confirms quotes before spend, and settles cleanly to personal or team wallets.',
+        ecosystemLabel: 'Works natively with:',
+        primaryCta: 'Set Up AI CLI',
+        secondaryCta: 'API Keys & MCP',
+        terminalAria: 'Switch CLI showcase scenarios',
+        copyCmd: 'Copy command',
+        copied: 'Copied',
+        securityTitle: 'Zero Static API Keys · Scoped Permissions',
+        securityDesc: 'Short-lived rotating credentials with per-module read/write scopes. Terminals can never change passwords, manage API keys, or access admin pages, and can be revoked in one click.',
+        securityFoot: 'Short-lived local tokens · No password or admin access · One-click revoke',
+        steps: {
+          s1Title: 'Send One Prompt to Your Agent',
+          s1Desc: 'Copy the guided handoff prompt from AI CLI settings into Claude Code, Codex, or Cursor — your Agent automatically installs, updates, and loads the live catalog.',
+          s2Title: 'Approve via Browser or Linux Short Code',
+          s2Desc: 'Desktop terminals authorize over localhost loopback; Linux and remote servers use RFC 8628 10-character verified device codes with zero plaintext API keys.',
+          s3Title: 'Read Local Assets & Quote Before Spend',
+          s3Desc: 'Reference local images, scripts, and audio clips directly. TTAI CLI pulls real-time pricing for confirmation before billing personal or team wallets.'
+        },
+        tabs: {
+          director: 'Batch Video',
+          image: 'Image & Compare',
+          audio: 'Voice & BGM',
+          auth: 'Device Auth & /v1'
+        },
+        captions: {
+          director: 'Read local storyboards & audio · Live quote before MP4 export',
+          image: 'Live catalog pricing · Multi-model parallel comparison',
+          audio: 'Clone voice from local sample · Shared team voice pool',
+          auth: 'RFC 8628 zero-key auth · Seamless POST /v1 compatibility'
+        },
+        output: {
+          directorQuote: 'Synced live rates, displaying quote breakdown and confirming team wallet billing...',
+          directorDone: '3 video clips, scene voiceovers & peak-aligned BGM exported -> ./dist/final.mp4',
+          imageQuote: 'Fetched live image routes and rates, applying bonus credit eligibility...',
+          imageDone: '2K hero poster + 3 layout comparison renders saved to ./renders/',
+          audioQuote: 'Checked shared team voice quota, cloning voice from ./narrator.wav...',
+          audioDone: 'Shared voice team-narrator saved; 3 scene tracks exported to ./audio/',
+          devicePrompt: 'Verify 10-character code ABCDE-FGHJK in your browser and select scopes',
+          deviceApproved: 'Rotating OAuth credentials & /v1 gateway active · 0 static keys on disk'
+        },
+        summary: {
+          mModel: 'Models',
+          mBilling: 'Billing',
+          mOutput: 'Deliverable',
+          mAuth: 'Authorization',
+          mGateway: 'Protocols',
+          mControl: 'Governance',
+          directorTitle: 'End-to-End Automated Pipeline',
+          directorBadge: 'Quote First',
+          directorModel: 'Seedance 2.5 + Qwen + Suno',
+          directorBilling: 'Team Wallet / Personal',
+          directorOutput: 'Cloud-rendered final.mp4',
+          imageTitle: 'Live Multi-Channel Image Compare',
+          imageBadge: 'Bonus Eligible',
+          imageModel: 'GPT Image 2.6 + Seedream',
+          imageBilling: 'Live per-image rate',
+          imageOutput: '2K final + 3 drafts',
+          audioTitle: 'Voice Cloning & Batch Narration',
+          audioBadge: 'Team Shared Pool',
+          audioModel: 'Qwen 3.1 TTS + Gemini TTS',
+          audioBilling: 'Live per-char quote',
+          audioOutput: 'Voice profile + audio clips',
+          authTitle: 'Terminal Security & Gateway Parity',
+          authBadge: 'One-Click Revoke',
+          authMode: 'Loopback / 10-char code',
+          authGateway: 'CLI · POST /v1 · MCP',
+          authControl: 'Scoped · 0 static keys'
+        },
+        pillars: {
+          p1Title: 'All Modalities in One CLI',
+          p1Desc: 'Chain coding, multi-model images, cinematic video, cloned voiceover, AI BGM, and canvas MP4 export from one tool.',
+          p2Title: 'Live Catalog & Upfront Quotes',
+          p2Desc: 'New models and route rates sync automatically so your Agent always quotes exact cost before spending.',
+          p3Title: 'Zero Static Keys & Scoped Control',
+          p3Desc: 'Grant only the canvas, media, or audio scopes needed and revoke any authorized device in one click.',
+          p4Title: 'Personal & Team Wallet Parity',
+          p4Desc: 'CLI executions settle to personal or shared team wallets with full usage logs and project cost attribution.'
+        }
+      },
+      team: {
+        eyebrow: 'Team Workspace · Cost & Asset Governance',
+        title: 'Shared Team Wallet with Clear Budgets & Attribution',
+        desc: 'Designed for AI engineering squads, creative studios, and organizations. Centralize team balance, member budgets, API & CLI billing, corporate invoices, and shared voice assets.',
+        primaryCta: 'Open Team Workspace',
+        secondaryCta: 'Join with Invite Code',
+        features: {
+          walletTitle: 'Unified Team Wallet & Corporate Invoicing',
+          walletDesc: 'Top up a single shared balance with reusable corporate invoice profiles so members never juggle personal reimbursements.',
+          attributionTitle: 'Member, Key & Project Attribution',
+          attributionDesc: 'Set daily or monthly budget caps across API keys and TTAI CLI calls, review spend per project, and export CSV statements.',
+          voicesTitle: 'Shared Voice Library & Ready-to-Use Groups',
+          voicesDesc: 'Public pay-as-you-go groups work out of the box, while cloned brand voices and quotas stay shared across the workspace.',
+          seatsTitle: 'Invite Links & Enterprise Seat Plans',
+          seatsDesc: 'Onboard teammates via one-time invite codes or activate enterprise seat plans with clean role-based permissions.'
+        },
+        preview: {
+          workspaceName: 'Starlight AI Creative & Eng',
+          workspaceMeta: 'Team Wallet · Unified API & CLI Billing',
+          sampleTag: 'Illustrative UI',
+          walletLabel: 'Team Balance Pool',
+          walletValue: 'Shared Credits',
+          invoiceReady: 'Invoices Ready',
+          billingLaneLabel: 'Unified Settlement',
+          billingLaneValue: 'Web / API / CLI',
+          attributionTitle: 'Budget & Project Governance',
+          exportHint: 'CSV export ready',
+          row1Name: 'Visual & Film Squad',
+          row1Scope: 'Canvas · Seedance 2.5 · GPT Image 2.6',
+          row1Cap: 'Monthly Cap',
+          row2Name: 'Agent Engineering Squad',
+          row2Scope: 'TTAI CLI · Claude / Codex · MCP',
+          row2Cap: 'Daily Cap',
+          row3Name: 'Audio & Brand Director',
+          row3Scope: 'Shared Voices · Qwen 3.1 TTS · Suno',
+          row3Cap: 'Shared Pool',
+          voicePoolTitle: 'Shared Team Voice Library',
+          voicePoolDesc: 'Reuse approved cloned voices directly in Canvas and TTAI CLI'
+        }
+      },
+      models: {
+        eyebrow: 'Frontier Model Matrix',
+        title: 'Chat, Image, Video & Audio — Synced in One Place',
+        desc: 'Skip maintaining separate vendor accounts. One TTAI workspace unifies top multimodal and coding models and syncs new releases across web studios and CLI.',
+        plazaBtn: 'Explore Model Plaza & Rates',
+        statusBtn: 'Check Live Node Status',
+        chat: {
+          title: 'Chat & Coding',
+          desc: 'Long-context reasoning, software engineering & agent orchestration'
+        },
+        image: {
+          title: 'Image & Upscale',
+          desc: 'Typography posters, commercial stills, iterative edits & batch jobs'
+        },
+        video: {
+          title: 'Cinematic Video',
+          desc: 'Text-to-video, first/last-frame control & multi-shot production'
+        },
+        audio: {
+          title: 'Voice, Cloning & Music',
+          desc: 'Expressive narration, custom voice cloning & original AI BGM'
+        },
+        infra: {
+          unifiedTitle: 'Unified Pool & Smart Failover',
+          unifiedDesc: 'Web studios, /v1 APIs, and CLI draw from one balance backed by multi-account routing',
+          sessionTitle: 'Sticky Sessions & Live Telemetry',
+          sessionDesc: 'Stable context affinity for coding sessions plus public real-time node health monitoring',
+          billingTitle: 'Pay-As-You-Go & Flexible Plans',
+          billingDesc: 'Mix usage-based billing, monthly plans, voucher codes, and shared team wallets'
+        }
+      },
+      finalCta: {
+        title: 'Start Creating and Building on TTAI',
+        desc: 'Sign in to access Infinite Canvas, Video & Image Studios, one-click TTAI CLI authorization, and Team Workspaces.',
+        primaryGuest: 'Sign In / Get Started',
+        primaryAuthed: 'Open Workspace',
+        secondaryCli: 'Explore AI CLI Setup'
+      }
     }
   },
 

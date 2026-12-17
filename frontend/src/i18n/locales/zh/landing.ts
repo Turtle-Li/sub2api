@@ -111,6 +111,269 @@ export default {
     },
     footer: {
       allRightsReserved: '保留所有权利。'
+    },
+    ttai: {
+      nav: {
+        studios: '聚合工坊',
+        cli: 'AI CLI',
+        team: '团队协作',
+        models: '模型矩阵',
+        keyUsage: 'Key 用量查询',
+        toggleUiNext: '体验新版',
+        toggleUiClassic: '切回旧版'
+      },
+      hero: {
+        kicker: 'TTAI · 全聚合 AI 工作台',
+        titleLine1: '全模态 AI 创作与终端工作台',
+        titleLine2: '网页工坊 · 原生 TTAI CLI · 团队公账',
+        subtitle: '一套余额直连无限画布、影视视频、多模型生图、声纹配乐、原生 TTAI CLI 与团队协作',
+        cliCta: '接入 AI CLI',
+        secondaryCta: '浏览模型广场',
+        statusCta: '实时节点状态',
+        dockAria: '切换精选视频案例',
+        filmstripAria: '切换核心场景预览',
+        showcaseBadge: 'Seedance 2.5 · 实测案例',
+        caseProductTitle: '声学科技产品广告',
+        caseProductSub: 'Seedance 2.5 · 光学玻璃与拉丝钛金属运镜',
+        caseCinemaTitle: '海滨建筑影视短片',
+        caseCinemaSub: '无限画布 · AI 导演分镜与黄金时刻调色',
+        caseLuxuryTitle: '奢品微距波光 TVC',
+        caseLuxurySub: '多模型生图与图生视频 · 焦散水波与慢动作',
+        caseAutoTitle: '天空之镜概念跑车',
+        caseAutoSub: 'TTAI CLI · 终端一句指令驱动批量成片'
+      },
+      scenes: {
+        cli: {
+          tab: 'AI CLI 工作台',
+          title: 'TTAI CLI 全聚合工作台',
+          subtitle: '直读本机素材 · 实时报价 · 批量成片',
+          prompt: '「发给 Claude Code / Codex / Cursor：用 TTAI CLI 读取本机素材，先报 Seedance 2.5 与配音实时价格，确认后生成 3 镜短片并导出 MP4」',
+          hint: '浏览器或 Linux 短码一次授权，零静态 API Key，支持个人与团队公账结算，随时一键撤销',
+          cta: '配置 AI CLI'
+        },
+        canvas: {
+          tab: '无限画布',
+          title: '无限创意画布与 AI 导演',
+          subtitle: '剧本分镜到云端 MP4 一体化编排',
+          prompt: '「黄金时刻海滨清水混凝土建筑与无边镜面水池，低空缓推运镜，电影暖光调色并配乐成片」',
+          hint: '节点式编排让画面、声纹与配乐在同一画布协作，网页精细调整与云端导出无缝衔接',
+          cta: '打开无限画布'
+        },
+        video: {
+          tab: 'AI 视频',
+          title: '影视级视频工作台',
+          subtitle: '首尾帧绑定与会话级镜头管理',
+          prompt: '「银色拉丝钛金属耳机悬浮于阳光玻璃中庭，柔光逆光漫反射，慢速环绕商业电影运镜」',
+          hint: '支持网页会话连续调整镜头，或经 TTAI CLI 先看 720p / 1080p 实时报价再批量出片',
+          cta: '进入视频工坊'
+        },
+        image: {
+          tab: '多模型生图',
+          title: '多模型生图与高清超分',
+          subtitle: '批量分镜、中文海报与连续改图',
+          prompt: '「琥珀色玻璃香水瓶微距静物，水面焦散光斑缓慢流动，清澈水滴慢动作坠落，奢品商业光影」',
+          hint: '聚合 GPT Image 2.6、Gemini Image、Seedream 与万相，支持高清超分与批量分镜任务',
+          cta: '进入生图工坊'
+        },
+        audio: {
+          tab: '配音与配乐',
+          title: '声纹克隆与独享 AI 配乐',
+          subtitle: '逐镜合成旁白与团队音色库共享',
+          prompt: '「复刻品牌旁白声纹，为 3 段广告词分别合成中文配音，再配一首极简电影感纯音乐 BGM」',
+          hint: '内置 Qwen 3.1 TTS、Gemini TTS 与 Suno AI 配乐，个人与团队可共享自定义声纹配额',
+          cta: '体验视听编排'
+        }
+      },
+      studios: {
+        eyebrow: '全聚合网页工坊',
+        title: '网页即工坊 全模态无缝衔接',
+        desc: '告别在多个订阅站之间反复搬运素材。登录 TTAI 即可在网页打开专业工坊，并与 API / CLI 共用同一余额与配额体系。',
+        exploreAll: '查看全部模型与倍率',
+        canvas: {
+          badge: '旗舰工作流 · AI 导演',
+          title: '无限创意画布与云端剪辑导出',
+          desc: '在一个节点画布里串联剧本拆解、多模型生图、镜头视频、声纹旁白与 AI BGM，直接对齐高潮点渲染并下载成片。',
+          cta: '立即打开画布',
+          step1: '01 剧本分镜',
+          step2: '02 图像定妆',
+          step3: '03 视频镜头',
+          step4: '04 声纹配音',
+          step5: '05 AI 配乐',
+          step6: '06 云端 MP4'
+        },
+        video: {
+          title: 'AI 视频工作台',
+          desc: '聚合 Seedance 2.5、Kling、MiniMax H3 与 Wan，覆盖文生、首尾帧图生视频与会话级镜头演进。'
+        },
+        image: {
+          title: '多模型生图与超分',
+          desc: '覆盖中文海报排版、多渠道对比出图、连续改图与批量生图任务，兼顾画面质感与成本效率。'
+        },
+        audio: {
+          title: 'AI 配音、声纹与配乐',
+          desc: '按字符实时透明报价，支持本机音频复刻专属声纹、团队声纹共享与独享 AI 背景音乐。'
+        }
+      },
+      cli: {
+        eyebrow: '核心特色 · TTAI CLI 全聚合终端工作台',
+        title: '把全站创作与开发能力装进你的 AI Agent',
+        desc: '告别在多个网页间反复上传素材与切账号。复制一句话发给 Claude Code、Codex、Cursor 或 OpenClaw，即可经 TTAI CLI 直读本机文件、实时同步全站模型与单价、先报价确认再批量出片，并无缝打通标准 /v1 网关与团队公账。',
+        ecosystemLabel: '原生兼容：',
+        primaryCta: '前往 AI CLI 配置',
+        secondaryCta: 'API 密钥与 MCP',
+        terminalAria: '切换 CLI 实景演示场景',
+        copyCmd: '复制命令',
+        copied: '已复制',
+        securityTitle: '零静态 API Key · 权限边界可控',
+        securityDesc: '凭证采用短期轮换机制，支持按模块勾选只读或写入权限；终端绝无法改密、管理 API Key 或进入管理后台，随时可在设备管理页一键断开。',
+        securityFoot: '本机短期轮换凭证 · 不可改密或进后台 · 随时一键撤销',
+        steps: {
+          s1Title: '复制一句指令发给你的 Agent',
+          s1Desc: '在 AI CLI 页一键复制引导指令发给 Claude Code、Codex 或 Cursor，Agent 自动完成 ttai 安装、升级与最新模型目录加载。',
+          s2Title: '浏览器或 Linux 短码安全授权',
+          s2Desc: '本机终端自动走回环回调一次确认；Linux 与远程服务器支持 RFC 8628 10 位人工核对短码，杜绝钓鱼且免存明文 Key。',
+          s3Title: '直读本机素材，先报价确认再成片',
+          s3Desc: '直接读取本地参考图、分镜稿与声纹样本；执行前自动拉取实时单价清单，确认后再从个人或团队公账扣费。'
+        },
+        tabs: {
+          director: '批量成片',
+          image: '生图与比价',
+          audio: '声纹与配乐',
+          auth: '短码授权 & /v1'
+        },
+        captions: {
+          director: '直读本机分镜与声纹 · 先报价后云端导出 MP4',
+          image: '同步最新渠道单价 · 多模型并发出图对比',
+          audio: '本机样本复刻声纹 · 支持团队声纹库共享',
+          auth: 'RFC 8628 短码零 Key 授权 · 无缝兼容 POST /v1'
+        },
+        output: {
+          directorQuote: '已同步实时单价，展示报价清单并确认走团队公账结算...',
+          directorDone: '3 镜视频、逐镜旁白与高潮点对齐 BGM 已合成 → ./dist/final.mp4',
+          imageQuote: '已拉取全站生图渠道实时单价，优先匹配限时赠金与主视觉模型...',
+          imageDone: '主视觉 2K 海报 + 3 组对比构图已下载至 ./renders/ 目录',
+          audioQuote: '已校验团队共享声纹配额，正在上传 ./narrator.wav 复刻专属声纹...',
+          audioDone: '团队声纹 team-narrator 已入库，3 段逐镜旁白保存至 ./audio/',
+          devicePrompt: '请在浏览器核对 10 位短码 ABCDE-FGHJK 并勾选授权范围',
+          deviceApproved: '短期轮换凭证与 /v1 网关均就绪 · 0 个明文静态 Key 落盘'
+        },
+        summary: {
+          mModel: '调度模型',
+          mBilling: '计费方式',
+          mOutput: '交付产物',
+          mAuth: '授权机制',
+          mGateway: '兼容协议',
+          mControl: '安全治理',
+          directorTitle: '全链路自动化成片清单',
+          directorBadge: '先报价 · 后扣费',
+          directorModel: 'Seedance 2.5 + Qwen + Suno',
+          directorBilling: '团队公账 / 个人余额',
+          directorOutput: '云端渲染 final.mp4',
+          imageTitle: '多渠道生图实时比价',
+          imageBadge: '支持限时赠金',
+          imageModel: 'GPT Image 2.6 + Seedream',
+          imageBilling: '按张透明实时单价',
+          imageOutput: '2K 成品 + 多构图草稿',
+          audioTitle: '声纹复刻与批量配音',
+          audioBadge: '团队声纹共享',
+          audioModel: 'Qwen 3.1 TTS + Gemini TTS',
+          audioBilling: '按字符实时报价',
+          audioOutput: '专属声纹 + 逐镜音频',
+          authTitle: '终端安全与开发直连',
+          authBadge: '随时一键撤销',
+          authMode: '本机回环 / 10位短码',
+          authGateway: 'CLI · POST /v1 · MCP',
+          authControl: '分模块权限 · 零明文Key'
+        },
+        pillars: {
+          p1Title: '全模态一条龙调度',
+          p1Desc: '对话编程、多模型生图、影视视频、声纹配音、独享 BGM 与画布导出，一套 CLI 全部串联。',
+          p2Title: '实时目录与透明报价',
+          p2Desc: '全站新模型与单价实时同步到终端，执行前清晰展示费用清单，确认后再扣费。',
+          p3Title: '零静态 Key 与分权撤销',
+          p3Desc: '细粒度勾选账号、画布、图文视频或语音权限，随时在已授权设备列表一键断开。',
+          p4Title: '个人与团队公账统付',
+          p4Desc: 'CLI 调用自动适配个人钱包或团队公账，完整归档至使用记录与项目成本报表。'
+        }
+      },
+      team: {
+        eyebrow: '团队工作区 · 多维成本治理',
+        title: '团队公账协作 成本清晰可控',
+        desc: '专为 AI 研发小组、内容工作室与企业团队打造。一个团队工作区统一承载公账余额、成员配额、API/CLI 统付、对公发票与共享声纹资产。',
+        primaryCta: '进入团队工作区',
+        secondaryCta: '用邀请码加入团队',
+        features: {
+          walletTitle: '统一团队钱包与对公发票',
+          walletDesc: '支持公账在线直充与企业对公发票抬头模板，成员共用额度，彻底告别分散垫付与反复报销。',
+          attributionTitle: '成员 / Key / 项目多维归因',
+          attributionDesc: '灵活配置日/月预算上限，API 网关与 CLI 团队调用统一入账，清晰追踪消耗并一键导出对账 CSV。',
+          voicesTitle: '共享声纹库与公开分组即用',
+          voicesDesc: '建队即用全部公开按量分组；团队专属自定义声纹与配额全员共享，保障品牌视听风格统一。',
+          seatsTitle: '邀请链接建团与企业席位订阅',
+          seatsDesc: '通过一次性邀请码快速拉齐成员，也支持企业席位订阅制与兑换码激活，按角色精细控权。'
+        },
+        preview: {
+          workspaceName: '星海 AI 创作研发组',
+          workspaceMeta: '团队公账 · API 与 CLI 统付已启用',
+          sampleTag: '工作区示意',
+          walletLabel: '团队统一公账',
+          walletValue: '共享额度池',
+          invoiceReady: '支持对公发票',
+          billingLaneLabel: '多端统一结算',
+          billingLaneValue: '网页 / 网关 / CLI',
+          attributionTitle: '预算与项目归因治理',
+          exportHint: '支持 CSV 导出',
+          row1Name: '短片与视觉创作组',
+          row1Scope: '无限画布 · Seedance 2.5 · GPT Image 2.6',
+          row1Cap: '月预算可控',
+          row2Name: 'Agent 研发工程组',
+          row2Scope: 'TTAI CLI · Claude / Codex · MCP',
+          row2Cap: '日预算可控',
+          row3Name: '品牌音频与导演组',
+          row3Scope: '团队共享声纹 · Qwen 3.1 TTS · Suno',
+          row3Cap: '资产共享',
+          voicePoolTitle: '团队共享声纹库',
+          voicePoolDesc: '成员在画布与 CLI 中可直接复用团队已克隆音色'
+        }
+      },
+      models: {
+        eyebrow: '全线前沿模型矩阵',
+        title: '全线前沿模型 一站实时同步',
+        desc: '无需分别折腾十几个平台账号与订阅。一个 TTAI 账号打通主流闭源与多模态模型，新模型上线后网页与 CLI 自动同步。',
+        plazaBtn: '查看模型广场与实时定价',
+        statusBtn: '查看通道健康状态',
+        chat: {
+          title: '对话与编程',
+          desc: '长上下文推理、代码工程与 Agent 调度'
+        },
+        image: {
+          title: '图像创作与超分',
+          desc: '中文海报、商业摄影、连续改图与批量出图'
+        },
+        video: {
+          title: '影视与视频生成',
+          desc: '文生视频、首尾帧运镜与多镜头成片'
+        },
+        audio: {
+          title: '语音、声纹与配乐',
+          desc: '高表现力旁白、自定义声纹复刻与 AI BGM'
+        },
+        infra: {
+          unifiedTitle: '统一余额与多账号调度',
+          unifiedDesc: '网页工坊、API 与 CLI 共用余额，多账号池自动容灾与负载均衡',
+          sessionTitle: '黏性会话与透明监控',
+          sessionDesc: '编程与长对话稳定保持上下文，节点延迟与健康状态公开可查',
+          billingTitle: '按量付费与灵活套餐',
+          billingDesc: '支持按量透明扣费、周期订阅套餐、兑换码充值与团队公账'
+        }
+      },
+      finalCta: {
+        title: '在 TTAI 开启下一代创作与开发',
+        desc: '同一账户余额，直连无限画布、视频与生图工坊、TTAI CLI 以及团队工作区。',
+        primaryGuest: '立即登录 / 注册',
+        primaryAuthed: '进入我的工作台',
+        secondaryCli: '探索 AI CLI 接入'
+      }
     }
   },
 

@@ -1,5 +1,5 @@
 <template>
-  <!-- Custom Home Content: Full Page Mode -->
+  <!-- Custom Home Content: Full Page Mode (Admin-configured highest priority) -->
   <div v-if="hasHomeContent" class="min-h-screen">
     <!-- iframe mode -->
     <iframe
@@ -16,32 +16,22 @@
   <div
     v-else-if="compactHomeEnabled"
     data-testid="compact-home"
-    class="relative flex min-h-screen flex-col overflow-hidden bg-gray-50 text-gray-900 dark:bg-[#131620] dark:text-white"
+    class="relative flex min-h-screen flex-col overflow-hidden bg-gray-50 text-gray-900 dark:bg-[#0c1018] dark:text-white"
   >
-    <div
-      aria-hidden="true"
-      class="pointer-events-none absolute left-1/2 top-0 h-[420px] w-[760px] -translate-x-1/2 rounded-full opacity-0 blur-3xl dark:opacity-100"
-      style="background: radial-gradient(circle, rgba(139, 92, 246, 0.2), rgba(56, 189, 248, 0.08) 55%, transparent 75%)"
-    ></div>
-
-    <header class="relative z-20 border-b border-gray-200/80 bg-white/80 px-4 py-4 backdrop-blur-md sm:px-6 dark:border-white/[0.08] dark:bg-[#131620]/75">
+    <header class="relative z-20 border-b border-gray-200/80 bg-white/80 px-4 py-4 backdrop-blur-md sm:px-6 dark:border-white/10 dark:bg-[#0c1018]/80">
       <nav class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 sm:gap-4">
         <div class="flex min-w-0 flex-1 items-center gap-3">
-          <img
-            :src="siteLogo || BRAND_MEDIA.brandMark"
-            alt="Logo"
-            class="h-9 w-9 shrink-0 rounded-xl object-contain"
-          />
+          <TtaiBrandMark :src="siteLogo" :alt="siteName" size="md" />
           <span class="min-w-0 truncate text-base font-semibold tracking-tight">{{ siteName }}</span>
         </div>
         <div class="flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2">
-          <LocaleSwitcher />
+          <LocaleSwitcher :reload-on-change="false" />
           <a
             v-if="docUrl"
             :href="docUrl"
             target="_blank"
             rel="noopener noreferrer"
-            class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-gray-500 transition-colors hover:bg-gray-100 dark:text-slate-400 dark:hover:bg-white/[0.06] dark:hover:text-white"
+            class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-gray-500 transition-colors hover:bg-gray-100 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-white"
             :title="t('home.viewDocs')"
           >
             <Icon name="book" size="md" />
@@ -49,15 +39,21 @@
           <router-link
             v-if="showModelPlazaEntry"
             to="/model-plaza"
-            class="flex h-10 shrink-0 items-center gap-1.5 rounded-xl px-3 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:text-slate-300 dark:hover:bg-white/[0.06] dark:hover:text-white"
+            class="flex h-10 shrink-0 items-center gap-1.5 rounded-xl px-3 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:text-slate-300 dark:hover:bg-white/10 dark:hover:text-white"
             :title="t('nav.modelPlaza')"
           >
             <Icon name="grid" size="md" />
             <span class="hidden sm:inline">{{ t('nav.modelPlaza') }}</span>
           </router-link>
-          <router-link to="/status" class="flex h-10 shrink-0 items-center rounded-xl px-3 text-sm text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:text-slate-300 dark:hover:bg-white/[0.06] dark:hover:text-white">{{ t('nav.channelStatus') }}</router-link>
+          <router-link
+            to="/status"
+            class="flex h-10 shrink-0 items-center rounded-xl px-3 text-sm text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:text-slate-300 dark:hover:bg-white/10 dark:hover:text-white"
+          >
+            {{ t('nav.channelStatus') }}
+          </router-link>
           <button
-            class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-gray-500 transition-colors hover:bg-gray-100 dark:text-slate-400 dark:hover:bg-white/[0.06] dark:hover:text-white"
+            type="button"
+            class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-gray-500 transition-colors hover:bg-gray-100 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-white"
             :title="isDark ? t('home.switchToLight') : t('home.switchToDark')"
             @click="toggleTheme"
           >
@@ -66,7 +62,7 @@
           </button>
           <router-link
             :to="isAuthenticated ? dashboardPath : '/login'"
-            class="inline-flex min-h-10 shrink-0 items-center justify-center rounded-full bg-gray-900 px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-gray-800 dark:bg-white dark:text-[#07080c] dark:hover:bg-slate-200"
+            class="inline-flex min-h-10 shrink-0 items-center justify-center rounded-full bg-gray-900 px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-gray-800 dark:bg-white dark:text-[#0b0f17] dark:hover:bg-slate-200"
           >
             {{ isAuthenticated ? t('home.dashboard') : t('home.login') }}
           </router-link>
@@ -76,18 +72,16 @@
 
     <main class="relative z-10 flex min-w-0 flex-1 items-center justify-center px-4 py-16 sm:px-6">
       <div class="min-w-0 max-w-2xl text-center">
-        <div class="mx-auto mb-7 flex h-20 w-20 items-center justify-center rounded-3xl border border-gray-200/80 bg-white p-3 shadow-lg dark:border-white/[0.1] dark:bg-white/[0.04]">
-          <img
-            :src="siteLogo || BRAND_MEDIA.brandMark"
-            alt="Logo"
-            class="h-full w-full object-contain"
-          />
+        <div class="mx-auto mb-7 flex justify-center">
+          <TtaiBrandMark :src="siteLogo" :alt="siteName" size="lg" />
         </div>
         <h1 class="[overflow-wrap:anywhere] text-4xl font-bold tracking-tight md:text-5xl">{{ siteName }}</h1>
-        <p class="mt-4 whitespace-pre-wrap [overflow-wrap:anywhere] text-base leading-relaxed text-gray-600 dark:text-slate-400">{{ siteSubtitle }}</p>
+        <p class="mt-4 whitespace-pre-wrap [overflow-wrap:anywhere] text-base leading-relaxed text-gray-600 dark:text-slate-400">
+          {{ siteSubtitle }}
+        </p>
         <router-link
           :to="isAuthenticated ? dashboardPath : '/login'"
-          class="mt-8 inline-flex min-h-11 items-center justify-center gap-2 rounded-full bg-gray-900 px-7 py-3 text-sm font-semibold text-white transition-colors hover:bg-gray-800 dark:bg-white dark:text-[#07080c] dark:hover:bg-slate-200"
+          class="mt-8 inline-flex min-h-11 items-center justify-center gap-2 rounded-full bg-gray-900 px-7 py-3 text-sm font-semibold text-white transition-colors hover:bg-gray-800 dark:bg-white dark:text-[#0b0f17] dark:hover:bg-slate-200"
         >
           <span>{{ isAuthenticated ? t('home.goToDashboard') : t('home.login') }}</span>
           <Icon name="arrowRight" size="sm" />
@@ -95,408 +89,434 @@
       </div>
     </main>
 
-    <footer class="relative z-10 min-w-0 border-t border-gray-200/80 px-4 py-5 text-center text-sm text-gray-500 [overflow-wrap:anywhere] sm:px-6 dark:border-white/[0.08] dark:text-slate-500">
+    <footer class="relative z-10 min-w-0 border-t border-gray-200/80 px-4 py-5 text-center text-sm text-gray-500 [overflow-wrap:anywhere] sm:px-6 dark:border-white/10 dark:text-slate-500">
       &copy; {{ currentYear }} {{ siteName }}
     </footer>
   </div>
 
-  <!-- Default Home Page -->
+  <!-- Default Home Page: Dedicated 29s Cinematic Backdrop + Floating Console + Raised 4-Case Feed -->
   <div
     v-else
-    class="relative flex min-h-screen flex-col overflow-hidden bg-gray-50 text-gray-900 dark:bg-[#131620] dark:text-white"
+    data-testid="ttai-home"
+    class="tt-home-root flex flex-col overflow-x-clip"
+    :class="{ 'tt-home-light': !isDark }"
   >
-    <!-- Ambient Gallery Backdrop -->
-    <div class="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
-      <img
-        :src="BRAND_MEDIA.dashboardHeroBackdrop"
-        alt=""
-        class="h-[640px] w-full object-cover opacity-0 transition-opacity duration-700 dark:opacity-30"
-      />
-      <div class="absolute inset-0 hidden bg-gradient-to-b from-[#131620]/25 via-[#131620]/75 to-[#131620] dark:block"></div>
-      <div
-        class="absolute -right-32 -top-36 h-[460px] w-[460px] rounded-full blur-3xl"
-        style="background: radial-gradient(circle, rgba(139, 92, 246, 0.22), transparent 70%)"
-      ></div>
-      <div
-        class="absolute -left-32 top-1/3 h-[420px] w-[420px] rounded-full blur-3xl"
-        style="background: radial-gradient(circle, rgba(56, 189, 248, 0.14), transparent 70%)"
-      ></div>
-    </div>
-
-    <!-- Floating Glass Header -->
-    <header class="relative z-20 px-4 py-4 sm:px-6">
-      <nav class="mx-auto flex max-w-6xl items-center justify-between rounded-full border border-gray-200/80 bg-white/80 px-4 py-2.5 shadow-sm backdrop-blur-xl dark:border-white/[0.09] dark:bg-[#1a1f2d]/80">
-        <!-- Logo -->
-        <div class="flex items-center gap-2.5">
-          <div class="flex h-9 w-9 items-center justify-center overflow-hidden rounded-xl border border-gray-200/80 bg-white p-1 dark:border-white/[0.1] dark:bg-white/[0.05]">
-            <img :src="siteLogo || BRAND_MEDIA.brandMark" alt="Logo" class="h-full w-full object-contain" />
-          </div>
-          <span class="hidden text-sm font-semibold tracking-tight text-gray-900 dark:text-white sm:inline">{{ siteName }}</span>
-        </div>
-
-        <!-- Nav Actions -->
-        <div class="flex items-center gap-1.5 sm:gap-2">
-          <!-- Model Plaza Link -->
-          <router-link
-            v-if="showModelPlazaEntry"
-            to="/model-plaza"
-            class="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:text-slate-300 dark:hover:bg-white/[0.07] dark:hover:text-white"
-            :title="t('nav.modelPlaza')"
-          >
-            <Icon name="grid" size="sm" />
-            <span class="hidden sm:inline">{{ t('nav.modelPlaza') }}</span>
-          </router-link>
-
-          <!-- Doc Link -->
-          <a
-            v-if="docUrl"
-            :href="docUrl"
-            target="_blank"
-            rel="noopener noreferrer"
-            class="rounded-full p-2 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-800 dark:text-slate-400 dark:hover:bg-white/[0.07] dark:hover:text-white"
-            :title="t('home.viewDocs')"
-          >
-            <Icon name="book" size="sm" />
+    <!-- Floating Translucent Edge-to-Edge Header -->
+    <header class="tt-header fixed inset-x-0 top-0 z-50" :class="{ 'is-scrolled': isScrolled }">
+      <nav aria-label="Primary" class="tt-full-bar flex h-[60px] items-center justify-between gap-6">
+        <div class="flex min-w-0 items-center gap-8">
+          <a href="#top" class="flex shrink-0 items-center gap-2.5 transition-opacity hover:opacity-85">
+            <TtaiBrandMark :src="siteLogo" :alt="siteName" size="sm" />
+            <span class="text-[15.5px] font-semibold tracking-[-0.025em] text-white">
+              {{ siteName }}
+            </span>
           </a>
 
-          <!-- Language Switcher -->
-          <LocaleSwitcher />
+          <div class="hidden items-center gap-6 md:flex">
+            <a href="#studios" class="tt-hero-nav-link">{{ t('home.ttai.nav.studios') }}</a>
+            <a href="#cli-workbench" class="tt-hero-nav-link">{{ t('home.ttai.nav.cli') }}</a>
+            <a href="#team-workspace" class="tt-hero-nav-link">{{ t('home.ttai.nav.team') }}</a>
+            <router-link v-if="showModelPlazaEntry" to="/model-plaza" class="tt-hero-nav-link">
+              {{ t('nav.modelPlaza') }}
+            </router-link>
+            <router-link to="/status" class="tt-hero-nav-link">{{ t('nav.channelStatus') }}</router-link>
+          </div>
+        </div>
 
-          <!-- UI Version Toggle (Classic <-> Next) -->
-          <button
-            type="button"
-            data-test="home-ui-version-toggle"
-            @click="handleToggleUiVersion"
-            class="hidden items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors sm:inline-flex"
-            :class="
-              isNextUi
-                ? 'border-gray-200 bg-white/80 text-gray-700 hover:bg-gray-100 dark:border-white/[0.12] dark:bg-white/[0.06] dark:text-[#d5dce8] dark:hover:bg-white/[0.12] dark:hover:text-white'
-                : 'border-violet-500/30 bg-violet-50 text-violet-700 hover:bg-violet-100 dark:border-violet-400/35 dark:bg-violet-500/15 dark:text-violet-200 dark:hover:bg-violet-500/25'
-            "
-          >
-            <span v-if="!isNextUi" class="h-1.5 w-1.5 rounded-full bg-violet-500 dark:bg-violet-300" />
-            <span>{{ isNextUi ? (isEnLocale ? 'Classic UI' : '切回旧版') : (isEnLocale ? 'Try New UI' : '体验新版') }}</span>
-          </button>
+        <div class="flex shrink-0 items-center gap-3.5">
+          <LocaleSwitcher :reload-on-change="false" />
 
-          <!-- Theme Toggle (Classic UI only; Next UI uses unified studio dark) -->
-          <button
-            v-if="!isNextUi"
-            @click="toggleTheme"
-            class="rounded-full p-2 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-800 dark:text-slate-400 dark:hover:bg-white/[0.07] dark:hover:text-white"
-            :title="isDark ? t('home.switchToLight') : t('home.switchToDark')"
-          >
-            <Icon v-if="isDark" name="sun" size="sm" />
-            <Icon v-else name="moon" size="sm" />
-          </button>
-
-          <!-- Login / Dashboard Button -->
-          <router-link
-            v-if="isAuthenticated"
-            :to="dashboardPath"
-            class="inline-flex items-center gap-1.5 rounded-full bg-gray-900 py-1.5 pl-1.5 pr-3.5 text-xs font-semibold text-white transition-colors hover:bg-gray-800 dark:bg-white dark:text-[#07080c] dark:hover:bg-slate-200"
-          >
-            <span
-              class="flex h-5 w-5 items-center justify-center rounded-full bg-gradient-to-br from-violet-500 to-sky-500 text-[10px] font-semibold text-white"
-            >
-              {{ userInitial }}
-            </span>
+          <router-link v-if="isAuthenticated" :to="dashboardPath" class="tt-nav-cta">
             <span>{{ t('home.dashboard') }}</span>
-            <svg
-              class="h-3 w-3 opacity-70"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-              stroke-width="2"
-            >
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                d="M4.5 19.5l15-15m0 0H8.25m11.25 0v11.25"
-              />
-            </svg>
+            <Icon name="arrowRight" size="xs" />
           </router-link>
-          <router-link
-            v-else
-            to="/login"
-            class="inline-flex items-center rounded-full bg-gray-900 px-4 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-gray-800 dark:bg-white dark:text-[#07080c] dark:hover:bg-slate-200"
-          >
-            {{ t('home.login') }}
-          </router-link>
+          <template v-else>
+            <router-link to="/login" class="tt-hero-nav-link hidden sm:inline">
+              {{ t('home.login') }}
+            </router-link>
+            <router-link to="/login" class="tt-nav-cta">
+              <span>{{ t('home.getStarted') }}</span>
+            </router-link>
+          </template>
         </div>
       </nav>
     </header>
 
-    <!-- Main Content -->
-    <main class="relative z-10 flex-1 px-6 pb-20 pt-12 sm:pt-16">
-      <div class="mx-auto max-w-6xl">
-        <!-- Hero Section -->
-        <div class="mb-16 flex flex-col items-center justify-between gap-12 lg:flex-row lg:gap-16">
-          <!-- Left: Editorial Copy -->
-          <div class="flex-1 text-center lg:text-left">
-            <div class="mb-5 inline-flex items-center gap-2 rounded-full border border-violet-500/25 bg-violet-500/10 px-3.5 py-1 text-xs font-medium text-violet-700 dark:text-violet-300">
-              <span class="h-1.5 w-1.5 rounded-full bg-violet-400"></span>
-              <span>Claude · OpenAI · Gemini · CLI</span>
-            </div>
+    <!-- ACT 1: Compact-Height 29s Multi-Scene Cinematic Hero Backdrop + Floating Command Console -->
+    <section id="top" class="tt-ambient-hero">
+      <!-- Dedicated 29s 6-Scene Continuous Ambient Background Film (Decoupled from 4 cards below) -->
+      <div class="tt-ambient-bg" aria-hidden="true">
+        <img
+          :src="HERO_AMBIENT_REEL.poster"
+          :alt="siteName"
+          decoding="async"
+          class="h-full w-full object-cover object-center"
+        />
+        <video
+          v-if="allowVideoPlayback"
+          :src="HERO_AMBIENT_REEL.video"
+          :poster="HERO_AMBIENT_REEL.poster"
+          autoplay
+          muted
+          loop
+          playsinline
+          preload="auto"
+          class="absolute inset-0 h-full w-full object-cover object-center"
+        />
 
-            <h1
-              class="mb-5 text-4xl font-bold tracking-tight text-gray-900 dark:text-white md:text-5xl lg:text-[56px] lg:leading-[1.08]"
-            >
-              {{ siteName }}
-            </h1>
-            <p class="mx-auto mb-8 max-w-xl text-balance text-base leading-relaxed text-gray-600 dark:text-slate-300 md:text-lg lg:mx-0">
-              {{ siteSubtitle }}
-            </p>
+        <!-- Subtle Infinite-Canvas Coordinate Dot Overlay + Cinematic Spatial Feathering -->
+        <div class="tt-ambient-grid"></div>
+        <div class="tt-ambient-scrim"></div>
+      </div>
 
-            <!-- CTA Actions -->
-            <div class="flex flex-wrap items-center justify-center gap-3 lg:justify-start">
-              <router-link
-                :to="isAuthenticated ? dashboardPath : '/login'"
-                class="inline-flex items-center gap-2 rounded-full bg-gray-900 px-7 py-3.5 text-sm font-semibold text-white transition-all hover:bg-gray-800 dark:bg-white dark:text-[#07080c] dark:hover:bg-slate-200"
-              >
-                <span>{{ isAuthenticated ? t('home.goToDashboard') : t('home.getStarted') }}</span>
-                <Icon name="arrowRight" size="sm" :stroke-width="2" />
-              </router-link>
-
-              <router-link
-                v-if="showModelPlazaEntry"
-                to="/model-plaza"
-                class="inline-flex items-center gap-2 rounded-full border border-gray-300 bg-white/80 px-6 py-3.5 text-sm font-medium text-gray-800 backdrop-blur-sm transition-colors hover:bg-gray-100 dark:border-white/[0.14] dark:bg-white/[0.04] dark:text-slate-100 dark:hover:bg-white/[0.09]"
-              >
-                <Icon name="grid" size="sm" />
-                <span>{{ t('nav.modelPlaza') }}</span>
-              </router-link>
-            </div>
-
-            <!-- Subtle Capability Pills -->
-            <div class="mt-9 flex flex-wrap items-center justify-center gap-2.5 lg:justify-start">
-              <div
-                class="inline-flex items-center gap-2 rounded-full border border-gray-200/80 bg-white/80 px-3.5 py-1.5 text-xs font-medium text-gray-700 backdrop-blur-sm dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-slate-300"
-              >
-                <Icon name="swap" size="xs" class="text-violet-500 dark:text-violet-400" />
-                <span>{{ t('home.tags.subscriptionToApi') }}</span>
-              </div>
-              <div
-                class="inline-flex items-center gap-2 rounded-full border border-gray-200/80 bg-white/80 px-3.5 py-1.5 text-xs font-medium text-gray-700 backdrop-blur-sm dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-slate-300"
-              >
-                <Icon name="shield" size="xs" class="text-sky-500 dark:text-sky-400" />
-                <span>{{ t('home.tags.stickySession') }}</span>
-              </div>
-              <div
-                class="inline-flex items-center gap-2 rounded-full border border-gray-200/80 bg-white/80 px-3.5 py-1.5 text-xs font-medium text-gray-700 backdrop-blur-sm dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-slate-300"
-              >
-                <Icon name="chart" size="xs" class="text-emerald-500 dark:text-emerald-400" />
-                <span>{{ t('home.tags.realtimeBilling') }}</span>
-              </div>
-            </div>
-          </div>
-
-          <!-- Right: Terminal Stage -->
-          <div class="flex flex-1 justify-center lg:justify-end">
-            <div class="terminal-container">
-              <div class="terminal-window">
-                <!-- Window header -->
-                <div class="terminal-header">
-                  <div class="terminal-buttons">
-                    <span class="btn-close"></span>
-                    <span class="btn-minimize"></span>
-                    <span class="btn-maximize"></span>
-                  </div>
-                  <span class="terminal-title">api-gateway · live</span>
-                </div>
-                <!-- Terminal content -->
-                <div class="terminal-body">
-                  <div class="code-line line-1">
-                    <span class="code-prompt">$</span>
-                    <span class="code-cmd">curl</span>
-                    <span class="code-flag">-X POST</span>
-                    <span class="code-url">/v1/messages</span>
-                  </div>
-                  <div class="code-line line-2">
-                    <span class="code-comment"># Routing to upstream...</span>
-                  </div>
-                  <div class="code-line line-3">
-                    <span class="code-success">200 OK</span>
-                    <span class="code-response">{ "content": "Hello!" }</span>
-                  </div>
-                  <div class="code-line line-4">
-                    <span class="code-prompt">$</span>
-                    <span class="cursor"></span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Features Bento Grid -->
-        <div class="mb-20 grid gap-5 md:grid-cols-3">
-          <!-- Feature 1: Unified Gateway -->
-          <div
-            class="group rounded-3xl border border-gray-200/80 bg-white/90 p-7 backdrop-blur-md transition-all duration-300 hover:-translate-y-0.5 hover:border-gray-300 dark:border-white/[0.08] dark:bg-[#1b202e]/85 dark:hover:border-white/[0.16]"
-          >
-            <div
-              class="mb-5 flex h-11 w-11 items-center justify-center rounded-2xl border border-sky-500/20 bg-sky-500/10 text-sky-600 dark:text-sky-300"
-            >
-              <Icon name="server" size="md" />
-            </div>
-            <h3 class="mb-2 text-lg font-semibold tracking-tight text-gray-900 dark:text-white">
-              {{ t('home.features.unifiedGateway') }}
-            </h3>
-            <p class="text-sm leading-relaxed text-gray-600 dark:text-slate-400">
-              {{ t('home.features.unifiedGatewayDesc') }}
-            </p>
-          </div>
-
-          <!-- Feature 2: Account Pool -->
-          <div
-            class="group rounded-3xl border border-gray-200/80 bg-white/90 p-7 backdrop-blur-md transition-all duration-300 hover:-translate-y-0.5 hover:border-gray-300 dark:border-white/[0.08] dark:bg-[#1b202e]/85 dark:hover:border-white/[0.16]"
-          >
-            <div
-              class="mb-5 flex h-11 w-11 items-center justify-center rounded-2xl border border-violet-500/20 bg-violet-500/10 text-violet-600 dark:text-violet-300"
-            >
-              <svg
-                class="h-5 w-5"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-                stroke-width="1.6"
-              >
-                <path
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  d="M18 18.72a9.094 9.094 0 003.741-.479 3 3 0 00-4.682-2.72m.94 3.198l.001.031c0 .225-.012.447-.037.666A11.944 11.944 0 0112 21c-2.17 0-4.207-.576-5.963-1.584A6.062 6.062 0 016 18.719m12 0a5.971 5.971 0 00-.941-3.197m0 0A5.995 5.995 0 0012 12.75a5.995 5.995 0 00-5.058 2.772m0 0a3 3 0 00-4.681 2.72 8.986 8.986 0 003.74.477m.94-3.197a5.971 5.971 0 00-.94 3.197M15 6.75a3 3 0 11-6 0 3 3 0 016 0zm6 3a2.25 2.25 0 11-4.5 0 2.25 2.25 0 014.5 0zm-13.5 0a2.25 2.25 0 11-4.5 0 2.25 2.25 0 014.5 0z"
-                />
-              </svg>
-            </div>
-            <h3 class="mb-2 text-lg font-semibold tracking-tight text-gray-900 dark:text-white">
-              {{ t('home.features.multiAccount') }}
-            </h3>
-            <p class="text-sm leading-relaxed text-gray-600 dark:text-slate-400">
-              {{ t('home.features.multiAccountDesc') }}
-            </p>
-          </div>
-
-          <!-- Feature 3: Billing & Quota -->
-          <div
-            class="group rounded-3xl border border-gray-200/80 bg-white/90 p-7 backdrop-blur-md transition-all duration-300 hover:-translate-y-0.5 hover:border-gray-300 dark:border-white/[0.08] dark:bg-[#1b202e]/85 dark:hover:border-white/[0.16]"
-          >
-            <div
-              class="mb-5 flex h-11 w-11 items-center justify-center rounded-2xl border border-emerald-500/20 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300"
-            >
-              <svg
-                class="h-5 w-5"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-                stroke-width="1.6"
-              >
-                <path
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  d="M2.25 18.75a60.07 60.07 0 0115.797 2.101c.727.198 1.453-.342 1.453-1.096V18.75M3.75 4.5v.75A.75.75 0 013 6h-.75m0 0v-.375c0-.621.504-1.125 1.125-1.125H20.25M2.25 6v9m18-10.5v.75c0 .414.336.75.75.75h.75m-1.5-1.5h.375c.621 0 1.125.504 1.125 1.125v9.75c0 .621-.504 1.125-1.125 1.125h-.375m1.5-1.5H21a.75.75 0 00-.75.75v.75m0 0H3.75m0 0h-.375a1.125 1.125 0 01-1.125-1.125V15m1.5 1.5v-.75A.75.75 0 003 15h-.75M15 10.5a3 3 0 11-6 0 3 3 0 016 0zm3 0h.008v.008H18V10.5zm-12 0h.008v.008H6V10.5z"
-                />
-              </svg>
-            </div>
-            <h3 class="mb-2 text-lg font-semibold tracking-tight text-gray-900 dark:text-white">
-              {{ t('home.features.balanceQuota') }}
-            </h3>
-            <p class="text-sm leading-relaxed text-gray-600 dark:text-slate-400">
-              {{ t('home.features.balanceQuotaDesc') }}
-            </p>
-          </div>
-        </div>
-
-        <!-- Supported Providers -->
-        <div class="mb-8 text-center">
-          <h2 class="mb-2.5 text-2xl font-semibold tracking-tight text-gray-900 dark:text-white sm:text-3xl">
-            {{ t('home.providers.title') }}
-          </h2>
-          <p class="text-sm text-gray-600 dark:text-slate-400">
-            {{ t('home.providers.description') }}
+      <!-- Foreground: Compact Poised Title + Floating Unified Command Bar -->
+      <div class="tt-ambient-inner tt-container">
+        <div class="mx-auto flex w-full max-w-[820px] flex-col items-center text-center">
+          <h1 class="tt-stage-h1">
+            {{ t('home.ttai.hero.titleLine1') }}
+          </h1>
+          <p class="tt-stage-sub mt-2.5">
+            {{ heroSubtitleDisplay }}
           </p>
-        </div>
 
-        <div class="mb-10 flex flex-wrap items-center justify-center gap-3.5">
-          <!-- Claude -->
+          <!-- Pause auto-rotation ONLY while user deliberately hovers the console itself -->
           <div
-            class="flex items-center gap-2.5 rounded-2xl border border-gray-200/80 bg-white/90 px-5 py-3 backdrop-blur-sm dark:border-white/[0.09] dark:bg-[#1b202e]/90"
+            class="tt-command-dock mt-7 w-full text-left"
+            @mouseenter="dockPaused = true"
+            @mouseleave="dockPaused = false"
           >
-            <div class="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-orange-400 to-amber-500">
-              <span class="text-xs font-bold text-white">C</span>
+            <!-- Top Row: 4 Live Mode Tabs (Continuously rotates & highlights matching gallery card below) -->
+            <div class="tt-dock-head">
+              <div
+                class="flex flex-wrap items-center gap-1"
+                role="tablist"
+                :aria-label="t('home.ttai.hero.dockAria')"
+              >
+                <button
+                  v-for="item in HERO_SHOWCASE_CASES"
+                  :key="item.id"
+                  type="button"
+                  role="tab"
+                  data-test="hero-mode-tab"
+                  :aria-selected="item.id === activeSceneId"
+                  class="tt-dock-tab"
+                  :class="{ 'is-active': item.id === activeSceneId }"
+                  @click="selectScene(item.id)"
+                >
+                  {{ t(item.tabKey) }}
+                </button>
+              </div>
+
+              <span class="hidden font-mono text-[11px] text-white/60 sm:inline">
+                {{ activeCase.badge }}
+              </span>
             </div>
-            <span class="text-sm font-medium text-gray-800 dark:text-slate-100">{{ t('home.providers.claude') }}</span>
-            <span class="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-300">{{ t('home.providers.supported') }}</span>
-          </div>
-          <!-- GPT -->
-          <div
-            class="flex items-center gap-2.5 rounded-2xl border border-gray-200/80 bg-white/90 px-5 py-3 backdrop-blur-sm dark:border-white/[0.09] dark:bg-[#1b202e]/90"
-          >
-            <div class="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600">
-              <span class="text-xs font-bold text-white">G</span>
+
+            <!-- Middle Row: Live Prompt or Native CLI Command + Direct Studio Launch -->
+            <div class="tt-dock-body">
+              <div class="min-w-0 flex-1">
+                <div v-if="activeCase.cliSnippet" class="flex items-start gap-2.5 font-mono text-[13px] leading-relaxed text-white/95">
+                  <span class="select-none font-semibold text-[#34d399]">$</span>
+                  <code class="break-all">{{ activeCase.cliSnippet }}</code>
+                </div>
+                <p v-else class="text-[14px] leading-relaxed text-white/90">
+                  {{ t(activeCase.promptKey) }}
+                </p>
+              </div>
+
+              <div class="flex shrink-0 items-center gap-2">
+                <button
+                  v-if="activeCase.cliSnippet"
+                  type="button"
+                  class="tt-dock-copy"
+                  @click="copyHeroCli"
+                >
+                  <Icon :name="heroCliCopied ? 'check' : 'copy'" size="xs" />
+                  <span>{{ heroCliCopied ? t('home.ttai.cli.copied') : t('home.ttai.cli.copyCmd') }}</span>
+                </button>
+
+                <router-link :to="resolveEntryTarget(activeCase.targetRoute)" class="tt-dock-launch">
+                  <span>{{ t(activeCase.ctaKey) }}</span>
+                  <Icon name="arrowRight" size="xs" />
+                </router-link>
+              </div>
             </div>
-            <span class="text-sm font-medium text-gray-800 dark:text-slate-100">GPT</span>
-            <span class="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-300">{{ t('home.providers.supported') }}</span>
-          </div>
-          <!-- Gemini -->
-          <div
-            class="flex items-center gap-2.5 rounded-2xl border border-gray-200/80 bg-white/90 px-5 py-3 backdrop-blur-sm dark:border-white/[0.09] dark:bg-[#1b202e]/90"
-          >
-            <div class="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-sky-500 to-indigo-600">
-              <span class="text-xs font-bold text-white">G</span>
+
+            <!-- Bottom Row: Current Mode Context + Quiet Shortcuts + Rotation Progress Hairline -->
+            <div class="tt-dock-foot relative">
+              <div class="flex min-w-0 items-center gap-2 text-[12px] text-white/72">
+                <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-[#34d399]"></span>
+                <span class="truncate font-medium text-white/88">{{ t(activeCase.titleKey) }}</span>
+                <span class="hidden text-white/35 sm:inline">·</span>
+                <span class="hidden truncate text-white/60 sm:inline">{{ t(activeCase.subtitleKey) }}</span>
+              </div>
+
+              <div class="flex shrink-0 items-center gap-4 text-[12px]">
+                <a href="#cli-workbench" class="tt-dock-quick">
+                  <span>{{ t('home.ttai.hero.cliCta') }}</span>
+                </a>
+                <router-link :to="resolveEntryTarget('/teams')" class="tt-dock-quick">
+                  <span>{{ t('home.ttai.nav.team') }}</span>
+                </router-link>
+                <router-link v-if="showModelPlazaEntry" to="/model-plaza" class="tt-dock-quick hidden sm:inline">
+                  <span>{{ t('nav.modelPlaza') }}</span>
+                </router-link>
+              </div>
             </div>
-            <span class="text-sm font-medium text-gray-800 dark:text-slate-100">{{ t('home.providers.gemini') }}</span>
-            <span class="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-300">{{ t('home.providers.supported') }}</span>
-          </div>
-          <!-- Antigravity -->
-          <div
-            class="flex items-center gap-2.5 rounded-2xl border border-gray-200/80 bg-white/90 px-5 py-3 backdrop-blur-sm dark:border-white/[0.09] dark:bg-[#1b202e]/90"
-          >
-            <div class="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-violet-500 to-fuchsia-600">
-              <span class="text-xs font-bold text-white">A</span>
-            </div>
-            <span class="text-sm font-medium text-gray-800 dark:text-slate-100">{{ t('home.providers.antigravity') }}</span>
-            <span class="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-300">{{ t('home.providers.supported') }}</span>
-          </div>
-          <!-- More -->
-          <div
-            class="flex items-center gap-2.5 rounded-2xl border border-dashed border-gray-300/80 bg-white/50 px-5 py-3 opacity-75 backdrop-blur-sm dark:border-white/[0.12] dark:bg-white/[0.02]"
-          >
-            <div class="flex h-8 w-8 items-center justify-center rounded-xl bg-gray-200 text-gray-600 dark:bg-white/[0.08] dark:text-slate-300">
-              <span class="text-xs font-bold">+</span>
-            </div>
-            <span class="text-sm font-medium text-gray-700 dark:text-slate-300">{{ t('home.providers.more') }}</span>
-            <span class="rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-medium text-gray-500 dark:bg-white/[0.06] dark:text-slate-400">{{ t('home.providers.soon') }}</span>
           </div>
         </div>
       </div>
+    </section>
+
+    <!-- Below-the-Fold Workbench Space (Raised directly into the lower half of the first screen) -->
+    <main class="tt-workbench-canvas flex-1">
+      <!-- ACT 2: Independent 4-Case Commercial Video Feed (Visible immediately above the fold) -->
+      <section id="studios" class="tt-gallery-section scroll-mt-20">
+        <div class="tt-container">
+          <div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
+            <div class="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+              <h2 class="text-[20px] font-semibold tracking-[-0.022em] text-[var(--tt-ink)] sm:text-[22px]">
+                {{ t('home.ttai.studios.title') }}
+              </h2>
+              <span class="font-mono text-[11.5px] text-[var(--tt-ink-faint)]">
+                {{ t('home.ttai.hero.showcaseBadge') }}
+              </span>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-5">
+              <router-link :to="resolveEntryTarget('/creative-canvas')" class="tt-link-subtle">
+                <span>{{ t('home.ttai.scenes.canvas.cta') }}</span>
+                <Icon name="arrowRight" size="xs" />
+              </router-link>
+              <router-link v-if="showModelPlazaEntry" to="/model-plaza" class="tt-link-subtle">
+                <span>{{ t('home.ttai.studios.exploreAll') }}</span>
+                <Icon name="arrowRight" size="xs" />
+              </router-link>
+            </div>
+          </div>
+
+          <!-- 4 Independent Commercial Showcase Tiles (Active tile auto-plays in rotation; hover previews any tile) -->
+          <div class="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <router-link
+              v-for="item in HERO_SHOWCASE_CASES"
+              :key="item.id"
+              :to="resolveEntryTarget(item.targetRoute)"
+              class="tt-gallery-card group"
+              :class="{ 'is-featured': item.id === activeSceneId }"
+              @mouseenter="handleCardHover(item.id, $event)"
+              @mouseleave="handleCardLeave(item.id, $event)"
+            >
+              <img
+                :src="item.poster"
+                :alt="t(item.titleKey)"
+                decoding="async"
+                class="tt-gallery-img"
+              />
+              <video
+                v-if="allowVideoPlayback"
+                :ref="(el) => setCardVideoRef(item.id, el)"
+                :src="item.video"
+                :poster="item.poster"
+                :autoplay="item.id === activeSceneId"
+                muted
+                loop
+                playsinline
+                preload="metadata"
+                class="tt-gallery-video"
+                :class="{ 'is-playing': item.id === activeSceneId || hoveredCardId === item.id }"
+              />
+              <div class="tt-gallery-scrim" aria-hidden="true"></div>
+
+              <div class="relative z-10 flex h-full flex-col justify-between p-4">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/40 px-2.5 py-0.5 font-mono text-[10px] text-white/92 backdrop-blur-md">
+                    <span
+                      v-if="item.id === activeSceneId"
+                      class="h-1.5 w-1.5 rounded-full bg-[#34d399]"
+                    ></span>
+                    <span>{{ t(item.tabKey) }}</span>
+                  </span>
+                  <span class="tt-gallery-arrow">
+                    <Icon name="arrowRight" size="xs" />
+                  </span>
+                </div>
+
+                <div>
+                  <div class="truncate text-[14.5px] font-semibold tracking-tight text-white">
+                    {{ t(item.titleKey) }}
+                  </div>
+                  <div class="mt-0.5 truncate text-[11.5px] text-white/76">
+                    {{ t(item.subtitleKey) }}
+                  </div>
+                </div>
+              </div>
+
+              <div v-if="item.id === activeSceneId" class="tt-card-progress-track" aria-hidden="true">
+                <div
+                  :key="`card-${activeSceneId}-${progressKey}`"
+                  class="tt-stage-progress h-full w-full bg-white/90"
+                  :class="{ 'is-paused': dockPaused || prefersReducedMotion }"
+                ></div>
+              </div>
+            </router-link>
+          </div>
+        </div>
+      </section>
+
+      <!-- ACT 3: TTAI CLI Flagship Editorial Workbench -->
+      <HomeCliWorkbench :is-authenticated="isAuthenticated" />
+
+      <!-- ACT 4: Team Workspace Editorial Spec List -->
+      <HomeTeamShowcase :is-authenticated="isAuthenticated" />
+
+      <!-- ACT 5: Unboxed Minimal Model Directory & Final CTA -->
+      <section id="models" class="tt-section scroll-mt-20">
+        <div class="tt-container">
+          <div class="flex flex-col justify-between gap-5 sm:flex-row sm:items-end">
+            <div class="max-w-xl">
+              <p class="tt-eyebrow">{{ t('home.ttai.models.eyebrow') }}</p>
+              <h2 class="tt-h2 mt-3">{{ t('home.ttai.models.title') }}</h2>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-6">
+              <router-link v-if="showModelPlazaEntry" to="/model-plaza" class="tt-link-subtle">
+                <span>{{ t('home.ttai.models.plazaBtn') }}</span>
+                <Icon name="arrowRight" size="xs" />
+              </router-link>
+              <router-link to="/status" class="tt-link-subtle">
+                <span>{{ t('home.ttai.models.statusBtn') }}</span>
+                <Icon name="arrowRight" size="xs" />
+              </router-link>
+            </div>
+          </div>
+
+          <div class="mt-9 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div
+              v-for="(cat, idx) in MODEL_MATRIX_CATEGORIES"
+              :key="cat.id"
+              class="tt-model-card group"
+              :class="`tt-model-tone-${cat.id}`"
+            >
+              <!-- Custom Visual Cover for Instant Modality Recognition -->
+              <div class="tt-model-media">
+                <img
+                  :src="cat.image"
+                  :alt="t(cat.titleKey)"
+                  class="tt-model-img"
+                />
+                <div class="tt-model-media-scrim" aria-hidden="true"></div>
+                <div class="absolute inset-x-3 top-3 z-10 flex items-center justify-between">
+                  <span class="rounded-full border border-white/15 bg-black/45 px-2 py-0.5 font-mono text-[10px] text-white/85 backdrop-blur-md">
+                    0{{ idx + 1 }}
+                  </span>
+                  <span class="tt-model-dot" aria-hidden="true"></span>
+                </div>
+              </div>
+
+              <!-- Concise Glass Body -->
+              <div class="p-4 pt-3.5">
+                <h3 class="tt-h3">{{ t(cat.titleKey) }}</h3>
+                <p class="mt-1 text-xs leading-relaxed text-[var(--tt-ink-muted)]">
+                  {{ t(cat.descKey) }}
+                </p>
+                <div class="mt-3.5 flex flex-wrap gap-1.5">
+                  <span v-for="model in cat.models" :key="model" class="tt-model-chip">
+                    {{ model }}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Cinematic Echo Final CTA Banner (Soft-blurred ambient backdrop echoing the hero stage) -->
+      <section class="tt-cta-section">
+        <div class="tt-container">
+          <div class="tt-cta-banner">
+            <img
+              :src="HERO_AMBIENT_REEL.poster"
+              alt=""
+              aria-hidden="true"
+              decoding="async"
+              class="tt-cta-bg-img"
+            />
+            <div class="tt-cta-scrim" aria-hidden="true"></div>
+
+            <div class="relative z-10 flex flex-col items-start justify-between gap-6 lg:flex-row lg:items-center">
+              <div class="max-w-2xl">
+                <p class="font-mono text-[11px] uppercase tracking-[0.16em] text-white/65">
+                  TTAI · Studio &amp; CLI
+                </p>
+                <h2 class="mt-2.5 text-[24px] font-semibold tracking-[-0.028em] text-white sm:text-[32px]">
+                  {{ t('home.ttai.finalCta.title') }}
+                </h2>
+                <p class="mt-2.5 text-[14.5px] leading-relaxed text-white/80">
+                  {{ t('home.ttai.finalCta.desc') }}
+                </p>
+              </div>
+              <div class="flex flex-wrap items-center gap-3.5">
+                <router-link :to="isAuthenticated ? dashboardPath : '/login'" class="tt-cta-primary">
+                  <span>{{ isAuthenticated ? t('home.ttai.finalCta.primaryAuthed') : t('home.ttai.finalCta.primaryGuest') }}</span>
+                  <Icon name="arrowRight" size="xs" />
+                </router-link>
+                <router-link :to="resolveEntryTarget('/settings/cli')" class="tt-cta-ghost">
+                  <span>{{ t('home.ttai.finalCta.secondaryCli') }}</span>
+                </router-link>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
     </main>
 
-    <!-- Footer -->
-    <footer class="relative z-10 border-t border-gray-200/70 px-6 py-7 dark:border-white/[0.07]">
-      <div
-        class="mx-auto flex max-w-6xl flex-col items-center justify-between gap-4 text-center sm:flex-row sm:text-left"
-      >
-        <p class="text-xs text-gray-500 dark:text-slate-500">
-          &copy; {{ currentYear }} {{ siteName }}. {{ t('home.footer.allRightsReserved') }}
-        </p>
-        <div class="flex items-center gap-5">
+    <!-- Edge-to-Edge Full-Width Footer -->
+    <footer class="tt-footer">
+      <div class="tt-full-bar flex flex-col items-center justify-between gap-4 py-7 sm:flex-row">
+        <div class="flex items-center gap-2.5">
+          <TtaiBrandMark :src="siteLogo" :alt="siteName" size="sm" />
+          <span class="text-xs text-[var(--tt-ink-faint)]">
+            &copy; {{ currentYear }} {{ siteName }}. {{ t('home.footer.allRightsReserved') }}
+          </span>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-center gap-5 text-xs">
+          <router-link v-if="showModelPlazaEntry" to="/model-plaza" class="tt-foot-link">
+            {{ t('nav.modelPlaza') }}
+          </router-link>
+          <router-link to="/status" class="tt-foot-link">
+            {{ t('nav.channelStatus') }}
+          </router-link>
+          <router-link to="/key-usage" class="tt-foot-link">
+            {{ t('home.ttai.nav.keyUsage') }}
+          </router-link>
           <a
             v-if="docUrl"
             :href="docUrl"
             target="_blank"
             rel="noopener noreferrer"
-            class="text-xs text-gray-500 transition-colors hover:text-gray-800 dark:text-slate-400 dark:hover:text-white"
+            class="tt-foot-link"
           >
             {{ t('home.docs') }}
           </a>
-          <a
-            :href="githubUrl"
-            target="_blank"
-            rel="noopener noreferrer"
-            class="text-xs text-gray-500 transition-colors hover:text-gray-800 dark:text-slate-400 dark:hover:text-white"
+          <button
+            type="button"
+            data-test="home-ui-version-toggle"
+            class="tt-foot-link cursor-pointer border-0 bg-transparent p-0"
+            @click="handleToggleUiVersion"
           >
-            GitHub
-          </a>
+            {{ isNextUi ? t('home.ttai.nav.toggleUiClassic') : t('home.ttai.nav.toggleUiNext') }}
+          </button>
+          <button
+            v-if="!isNextUi"
+            type="button"
+            class="tt-foot-link inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0"
+            :title="isDark ? t('home.switchToLight') : t('home.switchToDark')"
+            @click="toggleTheme"
+          >
+            <Icon v-if="isDark" name="sun" size="xs" />
+            <Icon v-else name="moon" size="xs" />
+          </button>
         </div>
       </div>
     </footer>
@@ -504,46 +524,70 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import '@/components/home/ttai-home.css'
+import { ref, computed, watch, onMounted, onBeforeUnmount, type ComponentPublicInstance } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore, useAppStore } from '@/stores'
 import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
 import Icon from '@/components/icons/Icon.vue'
+import TtaiBrandMark from '@/components/home/TtaiBrandMark.vue'
+import HomeCliWorkbench from '@/components/home/HomeCliWorkbench.vue'
+import HomeTeamShowcase from '@/components/home/HomeTeamShowcase.vue'
+import {
+  HERO_AMBIENT_REEL,
+  HERO_SHOWCASE_CASES,
+  MODEL_MATRIX_CATEGORIES,
+  type HeroSceneId,
+} from '@/components/home/homeShowcaseData'
 import { sanitizeUrl } from '@/utils/url'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
-import { BRAND_MEDIA } from '@/config/brandMedia'
 import { useUserUiVersion } from '@/composables/useUserUiVersion'
 
-const { t, locale } = useI18n()
+const SCENE_ROTATE_MS = 5500
+const LEGACY_SITE_NAMES = new Set(['Sub2API'])
+const LEGACY_SUBTITLES = new Set(['AI API Gateway Platform', 'Sub2API'])
+
+const { t } = useI18n()
 const { isNextUi, toggleUserUiVersion } = useUserUiVersion()
-const isEnLocale = computed(() => String(locale?.value || '').toLowerCase().startsWith('en'))
 
 const authStore = useAuthStore()
 const appStore = useAppStore()
 
-// Site settings - directly from appStore (already initialized from injected config)
-const siteName = computed(() => appStore.cachedPublicSettings?.site_name || appStore.siteName || 'Sub2API')
-const siteLogo = computed(() => sanitizeUrl(appStore.cachedPublicSettings?.site_logo || appStore.siteLogo || '', { allowRelative: true, allowDataUrl: true }))
-const siteSubtitle = computed(() => appStore.cachedPublicSettings?.site_subtitle || 'AI API Gateway Platform')
+const siteName = computed(() => {
+  const raw = (appStore.cachedPublicSettings?.site_name || appStore.siteName || '').trim()
+  if (!raw || LEGACY_SITE_NAMES.has(raw)) {
+    return 'TTAI'
+  }
+  return raw
+})
+const siteLogo = computed(() =>
+  sanitizeUrl(appStore.cachedPublicSettings?.site_logo || appStore.siteLogo || '', {
+    allowRelative: true,
+    allowDataUrl: true,
+  }),
+)
+const siteSubtitle = computed(() => appStore.cachedPublicSettings?.site_subtitle || t('home.ttai.hero.subtitle'))
+const heroSubtitleDisplay = computed(() => {
+  const custom = (appStore.cachedPublicSettings?.site_subtitle || '').trim()
+  if (custom && !LEGACY_SUBTITLES.has(custom)) {
+    return custom
+  }
+  return t('home.ttai.hero.subtitle')
+})
 const docUrl = computed(() => sanitizeUrl(appStore.cachedPublicSettings?.doc_url || appStore.docUrl || ''))
 const homeContent = computed(() => appStore.cachedPublicSettings?.home_content || '')
 const hasHomeContent = computed(() => homeContent.value.trim().length > 0)
 const compactHomeEnabled = computed(() => appStore.cachedPublicSettings?.compact_home_enabled === true)
 const modelPlazaEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.modelPlaza))
 
-// Check if homeContent is a URL (for iframe display)
 const isHomeContentUrl = computed(() => {
   const content = homeContent.value.trim()
   return content.startsWith('http://') || content.startsWith('https://')
 })
 
-// Theme
-const isDark = ref(document.documentElement.classList.contains('dark'))
+const isDark = ref(true)
+const isScrolled = ref(false)
 
-// GitHub URL
-const githubUrl = 'https://github.com/Wei-Shaw/sub2api'
-
-// Auth state
 const isAuthenticated = computed(() => authStore.isAuthenticated)
 const modelPlazaRequiresAuth = computed(
   () => appStore.cachedPublicSettings?.model_plaza_require_auth === true,
@@ -552,30 +596,152 @@ const showModelPlazaEntry = computed(
   () => modelPlazaEnabled.value && (isAuthenticated.value || !modelPlazaRequiresAuth.value),
 )
 const isAdmin = computed(() => authStore.isAdmin)
-const dashboardPath = computed(() => isAdmin.value ? '/admin/dashboard' : '/dashboard')
-const userInitial = computed(() => {
-  const user = authStore.user
-  if (!user || !user.email) return ''
-  return user.email.charAt(0).toUpperCase()
-})
-
-// Current year for footer
+const dashboardPath = computed(() => (isAdmin.value ? '/admin/dashboard' : '/dashboard'))
 const currentYear = computed(() => new Date().getFullYear())
 
-// Toggle theme
+function resolveEntryTarget(routePath: string) {
+  if (isAuthenticated.value) {
+    return routePath
+  }
+  return { path: '/login', query: { redirect: routePath } }
+}
+
+const activeSceneId = ref<HeroSceneId>('product')
+const hoveredCardId = ref<HeroSceneId | null>(null)
+const progressKey = ref(0)
+const dockPaused = ref(false)
+const prefersReducedMotion = ref(false)
+const allowVideoPlayback = ref(true)
+const heroCliCopied = ref(false)
+const cardVideoRefs = new Map<HeroSceneId, HTMLVideoElement>()
+let rotateTimer: number | undefined
+let copyTimer: number | undefined
+
+const activeCase = computed(
+  () => HERO_SHOWCASE_CASES.find((item) => item.id === activeSceneId.value) || HERO_SHOWCASE_CASES[0],
+)
+
+function setCardVideoRef(id: HeroSceneId, el: Element | ComponentPublicInstance | null) {
+  if (el instanceof HTMLVideoElement) {
+    cardVideoRefs.set(id, el)
+  } else {
+    cardVideoRefs.delete(id)
+  }
+}
+
+function safePlayVideo(video: HTMLVideoElement | null | undefined) {
+  if (!video || typeof video.play !== 'function') {
+    return
+  }
+  try {
+    const res = video.play()
+    if (res && typeof res.catch === 'function') {
+      void res.catch(() => {})
+    }
+  } catch {
+    // Ignore autoplay or headless test environment restrictions
+  }
+}
+
+function safePauseVideo(video: HTMLVideoElement | null | undefined) {
+  if (!video || typeof video.pause !== 'function') {
+    return
+  }
+  try {
+    video.pause()
+  } catch {
+    // Ignore headless test environment restrictions
+  }
+}
+
+function syncCardVideos() {
+  if (!allowVideoPlayback.value) {
+    return
+  }
+  for (const [id, video] of cardVideoRefs.entries()) {
+    const shouldPlay = id === activeSceneId.value || id === hoveredCardId.value
+    if (shouldPlay) {
+      safePlayVideo(video)
+    } else {
+      safePauseVideo(video)
+    }
+  }
+}
+
+watch(activeSceneId, () => {
+  syncCardVideos()
+})
+
+function selectScene(id: HeroSceneId) {
+  activeSceneId.value = id
+  progressKey.value += 1
+}
+
+function advanceScene() {
+  if (dockPaused.value || prefersReducedMotion.value || document.hidden) {
+    return
+  }
+  const currentIdx = HERO_SHOWCASE_CASES.findIndex((item) => item.id === activeSceneId.value)
+  const next = HERO_SHOWCASE_CASES[(currentIdx + 1) % HERO_SHOWCASE_CASES.length]
+  if (next) {
+    activeSceneId.value = next.id
+    progressKey.value += 1
+  }
+}
+
+async function copyHeroCli() {
+  const snippet = activeCase.value.cliSnippet
+  if (!snippet) {
+    return
+  }
+  try {
+    if (navigator?.clipboard?.writeText) {
+      await navigator.clipboard.writeText(snippet)
+    }
+    heroCliCopied.value = true
+    window.clearTimeout(copyTimer)
+    copyTimer = window.setTimeout(() => {
+      heroCliCopied.value = false
+    }, 1800)
+  } catch {
+    heroCliCopied.value = false
+  }
+}
+
+function handleCardHover(id: HeroSceneId, event: MouseEvent) {
+  hoveredCardId.value = id
+  const target = event.currentTarget as HTMLElement | null
+  const video = target?.querySelector('video')
+  if (allowVideoPlayback.value) {
+    safePlayVideo(video)
+  }
+}
+
+function handleCardLeave(id: HeroSceneId, event: MouseEvent) {
+  if (hoveredCardId.value === id) {
+    hoveredCardId.value = null
+  }
+  if (id !== activeSceneId.value) {
+    const target = event.currentTarget as HTMLElement | null
+    safePauseVideo(target?.querySelector('video'))
+  }
+}
+
+function handleScroll() {
+  isScrolled.value = window.scrollY > 40
+}
+
 function toggleTheme() {
   isDark.value = !isDark.value
   document.documentElement.classList.toggle('dark', isDark.value)
   localStorage.setItem('theme', isDark.value ? 'dark' : 'light')
 }
 
-// Toggle UI version and sync dark mode indicator
 function handleToggleUiVersion() {
   toggleUserUiVersion()
   isDark.value = document.documentElement.classList.contains('dark')
 }
 
-// Initialize theme — Next UI uses unified studio dark; Classic UI honors saved/system preference
 function initTheme() {
   const savedTheme = localStorage.getItem('theme')
   if (isNextUi.value) {
@@ -583,191 +749,626 @@ function initTheme() {
     document.documentElement.classList.add('dark')
     return
   }
-  const preferDark =
-    savedTheme === 'dark' ||
-    (!savedTheme && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+  const preferDark = savedTheme !== 'light'
   isDark.value = preferDark
   document.documentElement.classList.toggle('dark', preferDark)
 }
 
 onMounted(() => {
   initTheme()
+  if (siteName.value === 'TTAI' && (!document.title || document.title.includes('Sub2API'))) {
+    document.title = 'TTAI'
+  }
+  prefersReducedMotion.value =
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  const nav = navigator as Navigator & { connection?: { saveData?: boolean } }
+  allowVideoPlayback.value = !prefersReducedMotion.value && !nav.connection?.saveData
 
-  // Check auth state
+  window.addEventListener('scroll', handleScroll, { passive: true })
+  handleScroll()
+
   authStore.checkAuth()
 
-  // Ensure public settings are loaded (will use cache if already loaded from injected config)
   if (!appStore.publicSettingsLoaded) {
     appStore.fetchPublicSettings()
+  }
+
+  if (!prefersReducedMotion.value) {
+    rotateTimer = window.setInterval(advanceScene, SCENE_ROTATE_MS)
+  }
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('scroll', handleScroll)
+  window.clearTimeout(copyTimer)
+  if (rotateTimer !== undefined) {
+    window.clearInterval(rotateTimer)
+    rotateTimer = undefined
   }
 })
 </script>
 
 <style scoped>
-/* Terminal Container */
-.terminal-container {
+/* Always-Frosted Edge-to-Edge Translucent Header (Zero abrupt jump on scroll) */
+.tt-header {
+  background: var(--tt-header-bg);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(20px) saturate(145%);
+  -webkit-backdrop-filter: blur(20px) saturate(145%);
+  transition: background-color 0.3s ease, border-color 0.3s ease, box-shadow 0.3s ease;
+}
+
+.tt-header.is-scrolled {
+  background: var(--tt-header-bg-scrolled);
+  border-bottom-color: rgba(255, 255, 255, 0.11);
+  box-shadow: 0 10px 30px -18px rgba(0, 0, 0, 0.55);
+}
+
+.tt-hero-nav-link {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.8);
+  transition: color 0.18s ease;
+}
+
+.tt-hero-nav-link:hover {
+  color: #ffffff;
+}
+
+.tt-nav-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 16px;
+  border-radius: 999px;
+  background-color: #ffffff;
+  color: #0b0f17;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.24);
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.tt-nav-cta:hover {
+  opacity: 0.92;
+  transform: translateY(-0.5px);
+}
+
+/* ACT 1: Compact-Height 29s Multi-Scene Cinematic Hero Backdrop (Leaves room for the gallery below above the fold) */
+.tt-ambient-hero {
   position: relative;
-  display: inline-block;
-}
-
-/* Terminal Window */
-.terminal-window {
-  width: 440px;
-  max-width: 100%;
-  background: linear-gradient(160deg, rgba(31, 37, 54, 0.96) 0%, rgba(21, 25, 37, 0.98) 100%);
-  border-radius: 22px;
-  box-shadow:
-    0 28px 60px -20px rgba(0, 0, 0, 0.72),
-    0 0 0 1px rgba(255, 255, 255, 0.1),
-    0 0 48px -12px rgba(139, 92, 246, 0.25),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  min-height: 490px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
   overflow: hidden;
-  transition: transform 0.3s ease, box-shadow 0.3s ease;
+  background-color: #0c1018;
 }
 
-.terminal-window:hover {
-  transform: translateY(-3px);
+@media (min-width: 1024px) {
+  .tt-ambient-hero {
+    min-height: 550px;
+  }
+}
+
+.tt-ambient-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+}
+
+/* Subtle Infinite-Canvas Coordinate Dot Overlay Over Film */
+.tt-ambient-grid {
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.15) 1px, transparent 1px);
+  background-size: 32px 32px;
+  opacity: 0.22;
+  mask-image: radial-gradient(74% 68% at 50% 42%, rgba(0, 0, 0, 0.14) 0%, rgba(0, 0, 0, 0.9) 100%);
+  -webkit-mask-image: radial-gradient(74% 68% at 50% 42%, rgba(0, 0, 0, 0.14) 0%, rgba(0, 0, 0, 0.9) 100%);
+}
+
+/* Cinematic Spatial Feathering — keeps the 29s epic film luminous and seamlessly blends into the gallery below */
+.tt-ambient-scrim {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(66% 56% at 50% 44%, rgba(10, 14, 22, 0.14) 0%, rgba(10, 14, 22, 0.52) 100%),
+    linear-gradient(
+      180deg,
+      rgba(10, 14, 22, 0.56) 0%,
+      rgba(10, 14, 22, 0.2) 28%,
+      rgba(10, 14, 22, 0.34) 64%,
+      rgba(12, 16, 24, 0.88) 88%,
+      #0c1018 100%
+    );
+}
+
+.tt-ambient-inner {
+  position: relative;
+  z-index: 10;
+  padding-top: 96px;
+  padding-bottom: 52px;
+}
+
+@media (min-width: 1024px) {
+  .tt-ambient-inner {
+    padding-top: 112px;
+    padding-bottom: 62px;
+  }
+}
+
+.tt-stage-h1 {
+  font-size: clamp(30px, 3.8vw, 48px);
+  font-weight: 600;
+  line-height: 1.14;
+  letter-spacing: -0.032em;
+  color: #ffffff;
+  text-shadow: 0 10px 36px rgba(0, 0, 0, 0.48);
+}
+
+.tt-stage-sub {
+  max-width: 640px;
+  font-size: clamp(13.5px, 1.25vw, 15px);
+  line-height: 1.62;
+  color: rgba(240, 244, 252, 0.86);
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.5);
+}
+
+/* Floating Liquid-Glass Unified Workbench Command Bar */
+.tt-command-dock {
+  border-radius: 20px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(12, 17, 28, 0.66);
+  backdrop-filter: blur(28px) saturate(145%);
+  -webkit-backdrop-filter: blur(28px) saturate(145%);
   box-shadow:
-    0 32px 64px -20px rgba(0, 0, 0, 0.8),
-    0 0 0 1px rgba(167, 139, 250, 0.28),
-    0 0 56px -10px rgba(139, 92, 246, 0.32),
-    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    0 26px 76px -24px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  overflow: hidden;
 }
 
-/* Terminal Header */
-.terminal-header {
+.tt-dock-head {
   display: flex;
   align-items: center;
-  padding: 13px 18px;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
   background: rgba(255, 255, 255, 0.03);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
 }
 
-.terminal-buttons {
+.tt-dock-tab {
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.72);
+  cursor: pointer;
+  transition: background-color 0.18s ease, color 0.18s ease, border-color 0.18s ease;
+}
+
+.tt-dock-tab:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.tt-dock-tab.is-active {
+  background: rgba(255, 255, 255, 0.15);
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #ffffff;
+}
+
+.tt-dock-body {
   display: flex;
-  gap: 8px;
+  flex-direction: column;
+  gap: 14px;
+  padding: 17px 18px;
 }
 
-.terminal-buttons span {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
+@media (min-width: 640px) {
+  .tt-dock-body {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 20px;
+    padding: 18px 20px;
+  }
 }
 
-.btn-close {
-  background: #ef4444;
-}
-.btn-minimize {
-  background: #eab308;
-}
-.btn-maximize {
-  background: #22c55e;
-}
-
-.terminal-title {
-  flex: 1;
-  text-align: center;
-  font-size: 12px;
-  font-family: ui-monospace, monospace;
-  color: #64748b;
-  margin-right: 52px;
-}
-
-/* Terminal Body */
-.terminal-body {
-  padding: 20px 24px;
-  font-family: ui-monospace, 'Fira Code', monospace;
-  font-size: 14px;
-  line-height: 2;
-}
-
-.code-line {
-  display: flex;
+.tt-dock-copy {
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  height: 38px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.18s ease, border-color 0.18s ease;
+}
+
+.tt-dock-copy:hover {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.34);
+}
+
+.tt-dock-launch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 38px;
+  padding: 0 19px;
+  border-radius: 999px;
+  background: #ffffff;
+  color: #0b0f17;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.tt-dock-launch:hover {
+  opacity: 0.92;
+  transform: translateY(-1px);
+}
+
+.tt-dock-foot {
+  display: flex;
   flex-wrap: wrap;
-  opacity: 0;
-  animation: line-appear 0.5s ease forwards;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 10px 18px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.025);
 }
 
-.line-1 {
-  animation-delay: 0.3s;
-}
-.line-2 {
-  animation-delay: 1s;
-}
-.line-3 {
-  animation-delay: 1.8s;
-}
-.line-4 {
-  animation-delay: 2.5s;
+.tt-dock-quick {
+  color: rgba(255, 255, 255, 0.72);
+  transition: color 0.18s ease;
 }
 
-@keyframes line-appear {
+.tt-dock-quick:hover {
+  color: #ffffff;
+}
+
+.tt-card-progress-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.tt-stage-progress {
+  transform-origin: left center;
+  animation: tt-stage-fill 5.5s linear forwards;
+}
+
+.tt-stage-progress.is-paused {
+  animation-play-state: paused;
+}
+
+@keyframes tt-stage-fill {
   from {
-    opacity: 0;
-    transform: translateY(5px);
+    transform: scaleX(0);
   }
   to {
-    opacity: 1;
-    transform: translateY(0);
+    transform: scaleX(1);
   }
 }
 
-.code-prompt {
-  color: #22c55e;
-  font-weight: bold;
-}
-.code-cmd {
-  color: #38bdf8;
-}
-.code-flag {
-  color: #a78bfa;
-}
-.code-url {
-  color: #14b8a6;
-}
-.code-comment {
-  color: #64748b;
-  font-style: italic;
-}
-.code-success {
-  color: #22c55e;
-  background: rgba(34, 197, 94, 0.15);
-  padding: 2px 8px;
-  border-radius: 4px;
-  font-weight: 600;
-}
-.code-response {
-  color: #fbbf24;
+/* ACT 2: Raised Independent 4-Case Commercial Feed (Visible inside the initial viewport!) */
+.tt-gallery-section {
+  position: relative;
+  z-index: 15;
+  margin-top: -14px;
+  padding-top: 10px;
+  padding-bottom: 68px;
 }
 
-/* Blinking Cursor */
-.cursor {
-  display: inline-block;
-  width: 8px;
-  height: 16px;
-  background: #22c55e;
-  animation: blink 1s step-end infinite;
-}
-
-@keyframes blink {
-  0%,
-  50% {
-    opacity: 1;
-  }
-  51%,
-  100% {
-    opacity: 0;
+@media (min-width: 1024px) {
+  .tt-gallery-section {
+    padding-bottom: 84px;
   }
 }
 
-/* Dark mode adjustments */
-:deep(.dark) .terminal-window {
+.tt-gallery-card {
+  position: relative;
+  display: block;
+  aspect-ratio: 16 / 10;
+  border-radius: 15px;
+  overflow: hidden;
+  border: 1px solid var(--tt-bezel-border);
+  background-color: #131a27;
+  transition: border-color 0.25s ease, transform 0.22s ease, box-shadow 0.25s ease;
+}
+
+.tt-gallery-card:hover {
+  border-color: rgba(255, 255, 255, 0.36);
+  transform: translateY(-2px);
+  box-shadow: 0 20px 44px -20px rgba(0, 0, 0, 0.65);
+}
+
+.tt-gallery-card.is-featured {
+  border-color: rgba(255, 255, 255, 0.42);
+  box-shadow: 0 18px 42px -18px rgba(0, 0, 0, 0.68);
+}
+
+.tt-gallery-img,
+.tt-gallery-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.35s ease;
+}
+
+.tt-gallery-video {
+  opacity: 0;
+}
+
+.tt-gallery-video.is-playing,
+.tt-gallery-card:hover .tt-gallery-video {
+  opacity: 1;
+}
+
+.tt-gallery-card:hover .tt-gallery-img {
+  transform: scale(1.04);
+}
+
+.tt-gallery-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(12, 16, 24, 0.14) 0%,
+    rgba(12, 16, 24, 0.06) 44%,
+    rgba(12, 16, 24, 0.84) 100%
+  );
+}
+
+.tt-gallery-arrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(12, 16, 24, 0.45);
+  color: rgba(255, 255, 255, 0.85);
+  backdrop-filter: blur(8px);
+  transition: transform 0.2s ease, background-color 0.2s ease;
+}
+
+.tt-gallery-card:hover .tt-gallery-arrow {
+  background: #ffffff;
+  color: #0b0f17;
+  transform: translateX(2px);
+}
+
+/* Visual-Led Model Matrix Bento Cards (No heavy backdrop-filter to keep 60fps & crisp decoding) */
+.tt-model-card {
+  position: relative;
+  padding: 0;
+  border-radius: 18px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--tt-glass-border);
+  background: linear-gradient(180deg, rgba(22, 29, 45, 0.92) 0%, rgba(14, 19, 31, 0.96) 100%);
   box-shadow:
-    0 28px 60px -20px rgba(0, 0, 0, 0.78),
-    0 0 0 1px rgba(167, 139, 250, 0.22),
-    0 0 54px -10px rgba(139, 92, 246, 0.28),
-    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    0 20px 54px -26px rgba(0, 0, 0, 0.62),
+    inset 0 1px 0 rgba(255, 255, 255, 0.11);
+  transition: border-color 0.22s ease, transform 0.22s ease;
+}
+
+.tt-home-light .tt-model-card {
+  background: #ffffff;
+  box-shadow: 0 16px 40px -24px rgba(15, 23, 42, 0.12);
+}
+
+.tt-model-card:hover {
+  border-color: var(--tt-glass-border-hover);
+  transform: translateY(-2px);
+}
+
+.tt-model-media {
+  position: relative;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  background-color: #101624;
+}
+
+.tt-model-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  transition: transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tt-model-card:hover .tt-model-img {
+  transform: scale(1.05);
+}
+
+.tt-model-media-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(10, 14, 24, 0.12) 0%,
+    rgba(10, 14, 24, 0.02) 55%,
+    rgba(13, 19, 31, 0.62) 100%
+  );
+}
+
+.tt-model-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.35);
+}
+
+.tt-model-tone-chat .tt-model-dot {
+  background: #818cf8;
+  box-shadow: 0 0 10px rgba(129, 140, 248, 0.7);
+}
+
+.tt-model-tone-image .tt-model-dot {
+  background: #fbbf24;
+  box-shadow: 0 0 10px rgba(251, 191, 36, 0.65);
+}
+
+.tt-model-tone-video .tt-model-dot {
+  background: #38bdf8;
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.7);
+}
+
+.tt-model-tone-audio .tt-model-dot {
+  background: #34d399;
+  box-shadow: 0 0 10px rgba(52, 211, 153, 0.7);
+}
+
+.tt-model-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--tt-line);
+  background: var(--tt-surface-subtle);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  color: var(--tt-ink-muted);
+}
+
+/* Cinematic Echo Final CTA Banner */
+.tt-cta-section {
+  padding-top: 24px;
+  padding-bottom: 84px;
+}
+
+.tt-cta-banner {
+  position: relative;
+  padding: 36px 28px;
+  border-radius: 24px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background-color: #101625;
+  box-shadow:
+    0 28px 72px -28px rgba(0, 0, 0, 0.7),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+@media (min-width: 1024px) {
+  .tt-cta-banner {
+    padding: 46px 48px;
+  }
+}
+
+.tt-cta-bg-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 35%;
+  opacity: 0.42;
+  filter: blur(2px) saturate(115%);
+  transform: scale(1.04);
+  pointer-events: none;
+}
+
+.tt-cta-scrim {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(60% 90% at 85% 20%, rgba(56, 189, 248, 0.22), transparent 70%),
+    linear-gradient(96deg, rgba(10, 14, 24, 0.92) 0%, rgba(12, 18, 30, 0.74) 55%, rgba(12, 18, 30, 0.56) 100%);
+  pointer-events: none;
+}
+
+.tt-cta-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 42px;
+  padding: 0 22px;
+  border-radius: 999px;
+  background: #ffffff;
+  color: #0b0f17;
+  font-size: 13.5px;
+  font-weight: 600;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.tt-cta-primary:hover {
+  opacity: 0.92;
+  transform: translateY(-1px);
+}
+
+.tt-cta-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 42px;
+  padding: 0 20px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+  font-size: 13.5px;
+  font-weight: 500;
+  backdrop-filter: blur(12px);
+  transition: background-color 0.18s ease, border-color 0.18s ease;
+}
+
+.tt-cta-ghost:hover {
+  background: rgba(255, 255, 255, 0.15);
+  border-color: rgba(255, 255, 255, 0.42);
+}
+
+/* Full-Width Footer */
+.tt-footer {
+  border-top: 1px solid var(--tt-line-soft);
+  background-color: var(--tt-bg);
+}
+
+.tt-foot-link {
+  color: var(--tt-ink-faint);
+  transition: color 0.18s ease;
+}
+
+.tt-foot-link:hover {
+  color: var(--tt-ink);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tt-stage-progress {
+    animation: none;
+    transform: scaleX(1);
+  }
+  .tt-gallery-img,
+  .tt-gallery-video {
+    transition: none;
+  }
 }
 </style>

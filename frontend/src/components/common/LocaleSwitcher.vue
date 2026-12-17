@@ -47,6 +47,15 @@ import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import { setLocale, availableLocales } from '@/i18n'
 
+const props = withDefaults(
+  defineProps<{
+    reloadOnChange?: boolean
+  }>(),
+  {
+    reloadOnChange: true,
+  },
+)
+
 const { locale } = useI18n()
 
 const isOpen = ref(false)
@@ -69,8 +78,10 @@ async function selectLocale(code: string) {
   try {
     await setLocale(code)
     isOpen.value = false
-    // 分组名称等内容由后端按请求语言返回，整页刷新让已加载的数据换成新语言
-    window.location.reload()
+    if (props.reloadOnChange) {
+      // 分组名称等内容由后端按请求语言返回，业务页通过整页刷新拉取新语言数据
+      window.location.reload()
+    }
   } finally {
     switching.value = false
   }
