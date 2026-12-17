@@ -103,13 +103,6 @@ www.turtleligpt.com {
 	tls /etc/sub2api-certs/www/current/fullchain.pem /etc/sub2api-certs/www/current/privkey.pem
 	encode zstd gzip
 	header Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
-	@homepage path /
-	handle @homepage {
-		root * /data/sub2-web/home
-		rewrite * /index.html
-		header Cache-Control "no-cache"
-		file_server
-	}
 	@helpcenter path /helpcenter /helpcenter/
 	handle @helpcenter {
 		root * /data/sub2-web/help
