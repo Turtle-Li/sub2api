@@ -47,13 +47,13 @@ func CLIOAuthAuth(auth cliAuthenticator) gin.HandlerFunc {
 		vals := c.Request.Header.Values("Authorization")
 		if len(vals) == 1 {
 			kind, raw, _ := strings.Cut(vals[0], " ")
-			if strings.EqualFold(kind, "Bearer") && strings.HasPrefix(raw, "s2cli_at_") {
+			if strings.EqualFold(kind, "Bearer") && service.HasCLIAccessTokenPrefix(raw) {
 				p, err := auth.Authenticate(c.Request.Context(), raw)
 				if err != nil && !errors.Is(err, service.ErrCLIOAuthInvalidToken) {
 					AbortWithError(c, 503, "CLI_AUTH_UNAVAILABLE", "CLI authentication unavailable")
 					return
 				}
-				if err == nil && p != nil && p.User != nil && p.Grant != nil && p.Grant.Resource == service.CLIResource {
+				if err == nil && p != nil && p.User != nil && p.Grant != nil && service.IsSupportedCLIResource(p.Grant.Resource) {
 					u, g := p.User, p.Grant
 					c.Set(cliPrincipalKey, p)
 					c.Set(string(ContextKeyUser), AuthSubject{UserID: u.ID, Concurrency: u.EffectiveConcurrency(), AllowedGroups: u.AllowedGroups, RestrictPublicGroups: u.RestrictPublicGroups})

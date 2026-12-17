@@ -22,12 +22,13 @@ func TestRenderCLIInstallSHV2HardeningAndPOSIXSyntax(t *testing.T) {
 		`DOWNLOADER="busybox-wget"`,
 		`DOWNLOADER="gnu-wget"`,
 		`openssl dgst -sha256`,
-		`mktemp -d "${INSTALL_DIR}/.sub2-install.XXXXXX"`,
+		`mktemp -d "${INSTALL_DIR}/.ttai-install.XXXXXX"`,
 		`refusing insecure BASE_URL`,
-		`INSTALLED_BIN="${INSTALL_DIR}/sub2"`,
+		`INSTALLED_BIN="${INSTALL_DIR}/ttai"`,
 	} {
 		require.Contains(t, script, want)
 	}
+	require.NotContains(t, strings.ToLower(script), "sub2")
 	require.NotContains(t, script, "--no-check-certificate")
 	require.NotContains(t, script, "curl -k")
 
@@ -52,15 +53,15 @@ func TestRenderCLIInstallSHV2HardeningAndPOSIXSyntax(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		return
 	}
-	payload := []byte("#!/bin/sh\necho 'sub2 2.0.0'\n")
+	payload := []byte("#!/bin/sh\necho 'ttai 2.0.0'\n")
 	sum := sha256.Sum256(payload)
 	sumHex := hex.EncodeToString(sum[:])
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, ".sha256"):
-			_, _ = w.Write([]byte(sumHex + "  sub2\n"))
-		case strings.Contains(r.URL.Path, "/cli/downloads/sub2-"):
+			_, _ = w.Write([]byte(sumHex + "  ttai\n"))
+		case strings.Contains(r.URL.Path, "/cli/downloads/ttai-"):
 			_, _ = w.Write(payload)
 		default:
 			http.NotFound(w, r)
@@ -104,11 +105,11 @@ func TestRenderCLIInstallSHV2HardeningAndPOSIXSyntax(t *testing.T) {
 	bbCmd.Stdin = strings.NewReader(renderCLIInstallSH(srv.URL, "2.0.0"))
 	bbCmd.Env = []string{
 		"PATH=" + shimDir,
-		"SUB2_INSTALL_DIR=" + installDir,
+		"TTAI_INSTALL_DIR=" + installDir,
 		// Deliberately unset HOME to test no-HOME container install too!
 	}
 	bbOut, bbErr := bbCmd.CombinedOutput()
 	require.NoError(t, bbErr, "BusyBox-wget + no-HOME install failed: %s", string(bbOut))
 	require.Contains(t, string(bbOut), "via busybox-wget")
-	require.Contains(t, string(bbOut), "sub2 2.0.0")
+	require.Contains(t, string(bbOut), "ttai 2.0.0")
 }

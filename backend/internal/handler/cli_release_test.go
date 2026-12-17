@@ -39,18 +39,18 @@ func TestCLIReleaseManifestDownloadAndInstallScripts(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	distDir := t.TempDir()
-	binPayload := []byte("fake-sub2-darwin-arm64-binary-payload")
+	binPayload := []byte("fake-ttai-darwin-arm64-binary-payload")
 	sum := sha256.Sum256(binPayload)
 	sumHex := hex.EncodeToString(sum[:])
 
-	require.NoError(t, os.WriteFile(filepath.Join(distDir, "sub2-darwin-arm64"), binPayload, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(distDir, "ttai-darwin-arm64"), binPayload, 0o600))
 	manifestBytes, err := json.Marshal(cliDistManifestFile{
 		Version: "1.2.0",
 		Commit:  "abc12345",
 		BuiltAt: "2026-12-14T12:00:00Z",
 		Artifacts: map[string]cliDistArtifactRec{
 			"darwin-arm64": {
-				Filename: "sub2-darwin-arm64",
+				Filename: "ttai-darwin-arm64",
 				SHA256:   sumHex,
 				Size:     int64(len(binPayload)),
 			},
@@ -58,7 +58,7 @@ func TestCLIReleaseManifestDownloadAndInstallScripts(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(distDir, "manifest.json"), manifestBytes, 0o600))
-	t.Setenv("SUB2_CLI_DIST_DIR", distDir)
+	t.Setenv("TTAI_CLI_DIST_DIR", distDir)
 
 	cfg := &config.Config{}
 	cfg.Server.FrontendURL = "https://www.example.com"
@@ -70,15 +70,17 @@ func TestCLIReleaseManifestDownloadAndInstallScripts(t *testing.T) {
 	r.GET("/cli/install.ps1", h.InstallScriptPS1)
 	r.GET("/cli/downloads/:filename", h.DownloadBinary)
 
-	t.Run("manifest reflects dist artifacts and skill fingerprint", func(t *testing.T) {
+	t.Run("manifest reflects dist artifacts and skill fingerprint without sub2 headers", func(t *testing.T) {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/cli/manifest.json", nil)
 		req.Host = "evil.invalid"
 		r.ServeHTTP(w, req)
 
 		require.Equal(t, http.StatusOK, w.Code)
-		require.Equal(t, "1.2.0", w.Header().Get("X-Sub2-CLI-Latest"))
-		require.Equal(t, CLISkillVersion(), w.Header().Get("X-Sub2-Skill-Version"))
+		require.Equal(t, "1.2.0", w.Header().Get("X-TTAI-CLI-Latest"))
+		require.Equal(t, CLISkillVersion(), w.Header().Get("X-TTAI-Skill-Version"))
+		require.Empty(t, w.Header().Get("X-Sub2-CLI-Latest"))
+		require.Empty(t, w.Header().Get("X-Sub2-Skill-Version"))
 
 		var got cliPublicManifest
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
@@ -89,40 +91,70 @@ func TestCLIReleaseManifestDownloadAndInstallScripts(t *testing.T) {
 		bin, ok := got.Binaries["darwin-arm64"]
 		require.True(t, ok)
 		require.Equal(t, sumHex, bin.SHA256)
-		require.Equal(t, "/cli/downloads/sub2-darwin-arm64", bin.URL)
-		require.Equal(t, "/cli/downloads/sub2-darwin-arm64.sha256", bin.SHA256URL)
+		require.Equal(t, "/cli/downloads/ttai-darwin-arm64", bin.URL)
+		require.Equal(t, "/cli/downloads/ttai-darwin-arm64.sha256", bin.SHA256URL)
 		require.NotContains(t, w.Body.String(), "evil.invalid")
+		require.NotContains(t, w.Body.String(), "sub2")
 	})
 
-	t.Run("binary and sha256 download honor allowlist", func(t *testing.T) {
+	t.Run("manifest emits legacy headers only for legacy sub2 clients", func(t *testing.T) {
 		w := httptest.NewRecorder()
-		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/cli/downloads/sub2-darwin-arm64", nil))
+		req := httptest.NewRequest(http.MethodGet, "/cli/manifest.json", nil)
+		req.Header.Set("X-Sub2-CLI-Version", "1.0.0")
+		r.ServeHTTP(w, req)
+
+		require.Equal(t, http.StatusOK, w.Code)
+		require.Equal(t, "1.2.0", w.Header().Get("X-TTAI-CLI-Latest"))
+		require.Equal(t, "1.2.0", w.Header().Get("X-Sub2-CLI-Latest"))
+		require.Equal(t, CLISkillVersion(), w.Header().Get("X-Sub2-Skill-Version"))
+	})
+
+	t.Run("binary and sha256 download honor allowlist and legacy aliases", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/cli/downloads/ttai-darwin-arm64", nil))
 		require.Equal(t, http.StatusOK, w.Code)
 		require.Equal(t, binPayload, w.Body.Bytes())
-		require.Equal(t, sumHex, w.Header().Get("X-Sub2-SHA256"))
+		require.Equal(t, sumHex, w.Header().Get("X-TTAI-SHA256"))
+		require.Empty(t, w.Header().Get("X-Sub2-SHA256"))
 
 		wSum := httptest.NewRecorder()
-		r.ServeHTTP(wSum, httptest.NewRequest(http.MethodGet, "/cli/downloads/sub2-darwin-arm64.sha256", nil))
+		r.ServeHTTP(wSum, httptest.NewRequest(http.MethodGet, "/cli/downloads/ttai-darwin-arm64.sha256", nil))
 		require.Equal(t, http.StatusOK, wSum.Code)
-		require.Contains(t, wSum.Body.String(), sumHex+"  sub2-darwin-arm64")
+		require.Contains(t, wSum.Body.String(), sumHex+"  ttai-darwin-arm64")
+
+		// Legacy download alias seamlessly serves the new TTAI binary for old installers/clients.
+		wLegacy := httptest.NewRecorder()
+		r.ServeHTTP(wLegacy, httptest.NewRequest(http.MethodGet, "/cli/downloads/sub2-darwin-arm64", nil))
+		require.Equal(t, http.StatusOK, wLegacy.Code)
+		require.Equal(t, binPayload, wLegacy.Body.Bytes())
+		require.Equal(t, sumHex, wLegacy.Header().Get("X-Sub2-SHA256"))
+
+		wLegacySum := httptest.NewRecorder()
+		r.ServeHTTP(wLegacySum, httptest.NewRequest(http.MethodGet, "/cli/downloads/sub2-darwin-arm64.sha256", nil))
+		require.Equal(t, http.StatusOK, wLegacySum.Code)
+		require.Contains(t, wLegacySum.Body.String(), sumHex+"  sub2-darwin-arm64")
 
 		wBad := httptest.NewRecorder()
 		r.ServeHTTP(wBad, httptest.NewRequest(http.MethodGet, "/cli/downloads/manifest.json", nil))
 		require.Equal(t, http.StatusNotFound, wBad.Code)
 	})
 
-	t.Run("install scripts embed trusted base URL and sha256 verification", func(t *testing.T) {
+	t.Run("install scripts embed trusted base URL, sha256 verification, and zero sub2 text", func(t *testing.T) {
 		wSH := httptest.NewRecorder()
 		r.ServeHTTP(wSH, httptest.NewRequest(http.MethodGet, "/cli/install.sh", nil))
 		require.Equal(t, http.StatusOK, wSH.Code)
 		require.Contains(t, wSH.Body.String(), "https://www.example.com")
 		require.Contains(t, wSH.Body.String(), "SHA-256 mismatch")
+		require.NotContains(t, wSH.Body.String(), "sub2")
+		require.NotContains(t, wSH.Body.String(), "SUB2")
 
 		wPS1 := httptest.NewRecorder()
 		r.ServeHTTP(wPS1, httptest.NewRequest(http.MethodGet, "/cli/install.ps1", nil))
 		require.Equal(t, http.StatusOK, wPS1.Code)
 		require.Contains(t, wPS1.Body.String(), "https://www.example.com")
 		require.Contains(t, wPS1.Body.String(), "Get-FileHash")
+		require.NotContains(t, wPS1.Body.String(), "sub2")
+		require.NotContains(t, wPS1.Body.String(), "SUB2")
 	})
 
 	t.Run("cliReleaseSummary flags update when client is behind", func(t *testing.T) {
@@ -130,6 +162,8 @@ func TestCLIReleaseManifestDownloadAndInstallScripts(t *testing.T) {
 		require.Equal(t, true, rel["update_available"])
 		require.Equal(t, false, rel["update_required"])
 		require.Equal(t, "1.2.0", rel["latest_version"])
+		require.Equal(t, "ttai update", rel["update_command"])
+		require.Equal(t, "ttai guide", skill["guide_command"])
 		require.Equal(t, CLISkillVersion(), skill["version"])
 
 		relCurrent, _ := h.cliReleaseSummary(t.Context(), "1.2.0")

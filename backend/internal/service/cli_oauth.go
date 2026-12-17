@@ -19,17 +19,59 @@ import (
 )
 
 const (
-	CLIClientID             = "sub2_cli"
-	CLIClientName           = "Creative CLI"
-	CLIResource             = "urn:sub2api:cli:v1"
-	AuditAuthMethodCLIOAuth = "cli_oauth"
-	CLIOAuthGrantLimit      = 20
-	CLIOAuthAccessLifetime  = 10 * time.Minute
-	CLIOAuthCodeLifetime    = 5 * time.Minute
-	CLIOAuthGrantLifetime   = 30 * 24 * time.Hour
+	CLIClientID                = "ttai_cli"
+	LegacyCLIClientID          = "sub2_cli"
+	CLIClientName              = "TTAI CLI"
+	CLIResource                = "urn:ttai:cli:v1"
+	LegacyCLIResource          = "urn:sub2api:cli:v1"
+	CLIAccessTokenPrefix       = "ttai_at_"
+	LegacyCLIAccessTokenPrefix = "s2cli_at_"
+	CLIRefreshTokenPrefix      = "ttai_rt_"
+	LegacyCLIRefreshTokenPrefix = "s2cli_rt_"
+	CLIAuthCodePrefix          = "ttai_code_"
+	LegacyCLIAuthCodePrefix    = "s2cli_code_"
+	AuditAuthMethodCLIOAuth    = "cli_oauth"
+	CLIOAuthGrantLimit         = 20
+	CLIOAuthAccessLifetime     = 10 * time.Minute
+	CLIOAuthCodeLifetime       = 5 * time.Minute
+	CLIOAuthGrantLifetime      = 30 * 24 * time.Hour
 	// last_used_at is advisory; writing it once per interval keeps requests read-only.
 	CLIOAuthTouchInterval = time.Minute
 )
+
+func IsSupportedCLIClientID(id string) bool {
+	return id == CLIClientID || id == LegacyCLIClientID
+}
+
+func IsSupportedCLIResource(res string) bool {
+	return res == CLIResource || res == LegacyCLIResource
+}
+
+func HasCLIAccessTokenPrefix(raw string) bool {
+	return strings.HasPrefix(raw, CLIAccessTokenPrefix) || strings.HasPrefix(raw, LegacyCLIAccessTokenPrefix)
+}
+
+func IsValidCLIAccessToken(raw string) bool {
+	return validMCPOAuthSecret(raw, CLIAccessTokenPrefix) || validMCPOAuthSecret(raw, LegacyCLIAccessTokenPrefix)
+}
+
+func IsValidCLIRefreshToken(raw string) bool {
+	return validMCPOAuthSecret(raw, CLIRefreshTokenPrefix) || validMCPOAuthSecret(raw, LegacyCLIRefreshTokenPrefix)
+}
+
+func IsValidCLIAuthCode(raw string) bool {
+	return validMCPOAuthSecret(raw, CLIAuthCodePrefix) || validMCPOAuthSecret(raw, LegacyCLIAuthCodePrefix)
+}
+
+func resolveCLIResource(clientID, requested string) string {
+	if requested != "" {
+		return requested
+	}
+	if clientID == LegacyCLIClientID {
+		return LegacyCLIResource
+	}
+	return CLIResource
+}
 
 var (
 	ErrCLIOAuthInvalidToken  = infraerrors.Unauthorized("INVALID_CLI_TOKEN", "CLI access token is invalid or expired")
@@ -171,7 +213,7 @@ func validCLIRedirectURI(raw string) bool {
 	return raw == "http://"+host+":"+u.Port()+"/callback"
 }
 func (s *CLIOAuthService) validateAuthorization(ctx context.Context, userID int64, input CLIOAuthAuthorizeInput) (*CLIOAuthConsent, *User, error) {
-	if input.ClientID != CLIClientID {
+	if !IsSupportedCLIClientID(input.ClientID) {
 		return nil, nil, cliOAuthError("invalid_client", "Unknown client")
 	}
 	if !validCLIRedirectURI(input.RedirectURI) {
@@ -180,7 +222,7 @@ func (s *CLIOAuthService) validateAuthorization(ctx context.Context, userID int6
 	if input.ResponseType != "code" {
 		return nil, nil, cliOAuthError("unsupported_response_type", "Expected response_type=code")
 	}
-	if input.Resource != "" && input.Resource != CLIResource {
+	if input.Resource != "" && !IsSupportedCLIResource(input.Resource) {
 		return nil, nil, cliOAuthError("invalid_target", "Invalid CLI resource")
 	}
 	if input.State == "" || len(input.State) > 2048 || utf8.RuneCountInString(input.DeviceName) > 120 || strings.IndexFunc(input.DeviceName, unicode.IsControl) >= 0 {
@@ -200,7 +242,8 @@ func (s *CLIOAuthService) validateAuthorization(ctx context.Context, userID int6
 	if err != nil {
 		return nil, nil, err
 	}
-	consent := &CLIOAuthConsent{ClientID: CLIClientID, ClientName: CLIClientName, Resource: CLIResource, RedirectURI: input.RedirectURI, DeviceName: input.DeviceName}
+	resolvedResource := resolveCLIResource(input.ClientID, input.Resource)
+	consent := &CLIOAuthConsent{ClientID: input.ClientID, ClientName: CLIClientName, Resource: resolvedResource, RedirectURI: input.RedirectURI, DeviceName: input.DeviceName}
 	for _, id := range ids {
 		v, _ := useraccess.Metadata(id)
 		consent.RequestedScopes = append(consent.RequestedScopes, v)
@@ -238,16 +281,16 @@ func (s *CLIOAuthService) Decide(ctx context.Context, uid int64, input CLIOAuthC
 	if err != nil {
 		return "", err
 	}
-	rawCode, err := mcpOAuthSecret("s2cli_code_")
+	rawCode, err := mcpOAuthSecret(CLIAuthCodePrefix)
 	if err != nil {
 		return "", err
 	}
 	now := time.Now().UTC()
 	grant := &CLIOAuthGrant{ID: id, ClientID: input.Authorization.ClientID, ClientName: CLIClientName,
-		UserID: user.ID, TokenVersion: resolvedTokenVersion(user), Resource: CLIResource,
+		UserID: user.ID, TokenVersion: resolvedTokenVersion(user), Resource: consent.Resource,
 		Scopes: slices.Clone(input.Scopes), DeviceName: consent.DeviceName, CreatedAt: now, ExpiresAt: now.Add(CLIOAuthGrantLifetime)}
 	code := &CLIOAuthCode{Hash: hashMCPOAuthSecret(rawCode), GrantID: grant.ID, ClientID: grant.ClientID,
-		RedirectURI: input.Authorization.RedirectURI, Resource: CLIResource, CodeChallenge: input.Authorization.CodeChallenge,
+		RedirectURI: input.Authorization.RedirectURI, Resource: consent.Resource, CodeChallenge: input.Authorization.CodeChallenge,
 		ExpiresAt: now.Add(CLIOAuthCodeLifetime)}
 	if err := s.repo.CreateAuthorization(ctx, grant, code, CLIOAuthGrantLimit); err != nil {
 		return "", err
@@ -258,10 +301,10 @@ func (s *CLIOAuthService) Decide(ctx context.Context, uid int64, input CLIOAuthC
 }
 
 func (s *CLIOAuthService) Token(ctx context.Context, input CLIOAuthTokenInput) (*CLIOAuthTokenResponse, error) {
-	if input.ClientID != CLIClientID {
+	if !IsSupportedCLIClientID(input.ClientID) {
 		return nil, cliOAuthError("invalid_client", "Unknown client")
 	}
-	if input.Resource != "" && input.Resource != CLIResource {
+	if input.Resource != "" && !IsSupportedCLIResource(input.Resource) {
 		return nil, cliOAuthError("invalid_target", "Invalid CLI resource")
 	}
 	if input.Scope != "" {
@@ -278,7 +321,7 @@ func (s *CLIOAuthService) Token(ctx context.Context, input CLIOAuthTokenInput) (
 	}
 	var grantID, credentialHash string
 	if input.GrantType == "authorization_code" {
-		if !validMCPOAuthSecret(input.Code, "s2cli_code_") || !validMCPCodeVerifier(input.CodeVerifier) {
+		if !IsValidCLIAuthCode(input.Code) || !validMCPCodeVerifier(input.CodeVerifier) {
 			return nil, cliOAuthError("invalid_grant", "Invalid authorization code or verifier")
 		}
 		credentialHash = hashMCPOAuthSecret(input.Code)
@@ -291,12 +334,12 @@ func (s *CLIOAuthService) Token(ctx context.Context, input CLIOAuthTokenInput) (
 		}
 		sum := sha256.Sum256([]byte(input.CodeVerifier))
 		challenge := base64.RawURLEncoding.EncodeToString(sum[:])
-		if code.ClientID != input.ClientID || code.RedirectURI != input.RedirectURI || code.Resource != CLIResource || subtle.ConstantTimeCompare([]byte(challenge), []byte(code.CodeChallenge)) != 1 {
+		if code.ClientID != input.ClientID || code.RedirectURI != input.RedirectURI || !IsSupportedCLIResource(code.Resource) || (input.Resource != "" && code.Resource != input.Resource) || subtle.ConstantTimeCompare([]byte(challenge), []byte(code.CodeChallenge)) != 1 {
 			return nil, cliOAuthError("invalid_grant", "Authorization code binding or PKCE verification failed")
 		}
 		grantID = code.GrantID
 	} else {
-		if !validMCPOAuthSecret(input.RefreshToken, "s2cli_rt_") {
+		if !IsValidCLIRefreshToken(input.RefreshToken) {
 			return nil, cliOAuthError("invalid_grant", "Invalid refresh token")
 		}
 		credentialHash = hashMCPOAuthSecret(input.RefreshToken)
@@ -316,7 +359,7 @@ func (s *CLIOAuthService) Token(ctx context.Context, input CLIOAuthTokenInput) (
 	if err != nil {
 		return nil, err
 	}
-	if grant.ClientID != input.ClientID || grant.Resource != CLIResource || (input.Resource != "" && input.Resource != grant.Resource) {
+	if grant.ClientID != input.ClientID || !IsSupportedCLIResource(grant.Resource) || (input.Resource != "" && input.Resource != grant.Resource) {
 		return nil, cliOAuthError("invalid_grant", "Token is not bound to this client and resource")
 	}
 	if _, err := s.validateGrant(ctx, grant); err != nil {
@@ -345,7 +388,7 @@ func (s *CLIOAuthService) Token(ctx context.Context, input CLIOAuthTokenInput) (
 }
 
 func newCLIOAuthTokens(grant *CLIOAuthGrant, now time.Time) (*CLIOAuthTokenResponse, *CLIOAuthCredential, *CLIOAuthCredential, error) {
-	access, err := mcpOAuthSecret("s2cli_at_")
+	access, err := mcpOAuthSecret(CLIAccessTokenPrefix)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -355,7 +398,7 @@ func newCLIOAuthTokens(grant *CLIOAuthGrant, now time.Time) (*CLIOAuthTokenRespo
 	}
 	result := &CLIOAuthTokenResponse{AccessToken: access, TokenType: "Bearer", ExpiresIn: int64(expiresAt.Sub(now) / time.Second), Scope: strings.Join(grant.Scopes, " ")}
 	accessRecord := &CLIOAuthCredential{Hash: hashMCPOAuthSecret(access), GrantID: grant.ID, Kind: "access", ExpiresAt: expiresAt}
-	refresh, err := mcpOAuthSecret("s2cli_rt_")
+	refresh, err := mcpOAuthSecret(CLIRefreshTokenPrefix)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -365,7 +408,7 @@ func newCLIOAuthTokens(grant *CLIOAuthGrant, now time.Time) (*CLIOAuthTokenRespo
 }
 
 func (s *CLIOAuthService) validateGrant(ctx context.Context, grant *CLIOAuthGrant) (*User, error) {
-	if grant == nil || grant.RevokedAt != nil || !time.Now().Before(grant.ExpiresAt) || (grant.Resource != CLIResource || grant.ClientID != CLIClientID || !useraccess.Validate(grant.Scopes)) {
+	if grant == nil || grant.RevokedAt != nil || !time.Now().Before(grant.ExpiresAt) || (!IsSupportedCLIResource(grant.Resource) || !IsSupportedCLIClientID(grant.ClientID) || !useraccess.Validate(grant.Scopes)) {
 		return nil, ErrCLIOAuthInvalidToken
 	}
 	user, err := s.users.GetByID(ctx, grant.UserID)
@@ -386,7 +429,7 @@ func cliGrantInvalidated(grant *CLIOAuthGrant, user *User) bool {
 }
 
 func (s *CLIOAuthService) Authenticate(ctx context.Context, raw string) (*CLIPrincipal, error) {
-	if !validMCPOAuthSecret(raw, "s2cli_at_") {
+	if !IsValidCLIAccessToken(raw) {
 		return nil, ErrCLIOAuthInvalidToken
 	}
 	credential, err := s.repo.GetCredential(ctx, hashMCPOAuthSecret(raw))
@@ -455,13 +498,13 @@ func (s *CLIOAuthService) RevokeGrant(ctx context.Context, userID int64, id stri
 }
 
 func (s *CLIOAuthService) RevokeToken(ctx context.Context, clientID, raw string) error {
-	if clientID != CLIClientID {
+	if !IsSupportedCLIClientID(clientID) {
 		return cliOAuthError("invalid_client", "Unknown client")
 	}
 	if raw == "" {
 		return cliOAuthError("invalid_request", "Missing token")
 	}
-	if !validMCPOAuthSecret(raw, "s2cli_at_") && !validMCPOAuthSecret(raw, "s2cli_rt_") {
+	if !IsValidCLIAccessToken(raw) && !IsValidCLIRefreshToken(raw) {
 		return nil
 	}
 	credential, err := s.repo.GetCredential(ctx, hashMCPOAuthSecret(raw))

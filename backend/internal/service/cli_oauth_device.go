@@ -21,18 +21,23 @@ import (
 )
 
 const (
-	CLIOAuthDeviceGrantType       = "urn:ietf:params:oauth:grant-type:device_code"
-	CLIOAuthDeviceCodePrefix      = "s2cli_dc_"
-	CLIOAuthDeviceLifetime        = 10 * time.Minute
-	CLIOAuthDevicePollInterval    = 5 * time.Second
-	CLIOAuthDeviceSlowDownStep    = 5 * time.Second
-	CLIOAuthDeviceMaxPollInterval = 300 * time.Second
-	CLIOAuthDeviceRetentionGrace  = time.Hour
-	CLIOAuthDevicePreviewLifetime = 5 * time.Minute
-	CLIOAuthDeviceUserCodeLength  = 10
-	cliDeviceUserCodeAlphabet     = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" // 32 unambiguous chars (50-bit entropy)
-	cliDeviceUserCodeMaxRetries   = 5
+	CLIOAuthDeviceGrantType        = "urn:ietf:params:oauth:grant-type:device_code"
+	CLIOAuthDeviceCodePrefix       = "ttai_dc_"
+	LegacyCLIOAuthDeviceCodePrefix = "s2cli_dc_"
+	CLIOAuthDeviceLifetime         = 10 * time.Minute
+	CLIOAuthDevicePollInterval     = 5 * time.Second
+	CLIOAuthDeviceSlowDownStep     = 5 * time.Second
+	CLIOAuthDeviceMaxPollInterval  = 300 * time.Second
+	CLIOAuthDeviceRetentionGrace   = time.Hour
+	CLIOAuthDevicePreviewLifetime  = 5 * time.Minute
+	CLIOAuthDeviceUserCodeLength   = 10
+	cliDeviceUserCodeAlphabet      = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" // 32 unambiguous chars (50-bit entropy)
+	cliDeviceUserCodeMaxRetries    = 5
 )
+
+func IsValidCLIDeviceCode(raw string) bool {
+	return validMCPOAuthSecret(raw, CLIOAuthDeviceCodePrefix) || validMCPOAuthSecret(raw, LegacyCLIOAuthDeviceCodePrefix)
+}
 
 var (
 	ErrCLIOAuthDeviceCollision      = errors.New("CLI OAuth device user code collision")
@@ -295,12 +300,13 @@ func (s *CLIOAuthService) StartDeviceAuthorization(ctx context.Context, input CL
 	if deviceRepo == nil {
 		return nil, cliOAuthError("unsupported_grant_type", "Device authorization is not enabled")
 	}
-	if input.ClientID != CLIClientID {
+	if !IsSupportedCLIClientID(input.ClientID) {
 		return nil, cliOAuthError("invalid_client", "Unknown client")
 	}
-	if input.Resource != "" && input.Resource != CLIResource {
+	if input.Resource != "" && !IsSupportedCLIResource(input.Resource) {
 		return nil, cliOAuthError("invalid_target", "Invalid CLI resource")
 	}
+	resolvedResource := resolveCLIResource(input.ClientID, input.Resource)
 	deviceName := strings.TrimSpace(input.DeviceName)
 	if !validCLIDeviceName(deviceName) {
 		return nil, cliOAuthError("invalid_request", "Invalid device name")
@@ -328,8 +334,8 @@ func (s *CLIOAuthService) StartDeviceAuthorization(ctx context.Context, input CL
 	intervalSec := int(CLIOAuthDevicePollInterval / time.Second)
 	record := &CLIOAuthDeviceAuthorization{
 		DeviceCodeHash:  hashMCPOAuthSecret(rawDeviceCode),
-		ClientID:        CLIClientID,
-		Resource:        CLIResource,
+		ClientID:        input.ClientID,
+		Resource:        resolvedResource,
 		DeviceName:      deviceName,
 		RequestedScopes: scopes,
 		Status:          CLIDeviceStatusPending,
@@ -398,7 +404,7 @@ func (s *CLIOAuthService) PreviewDeviceAuthorization(ctx context.Context, userID
 	if record.Status != CLIDeviceStatusPending {
 		return nil, cliOAuthError("already_decided", "Device verification code has already been processed")
 	}
-	if record.ClientID != CLIClientID || record.Resource != CLIResource || !useraccess.Validate(record.RequestedScopes) {
+	if !IsSupportedCLIClientID(record.ClientID) || !IsSupportedCLIResource(record.Resource) || !useraccess.Validate(record.RequestedScopes) {
 		return nil, cliOAuthError("invalid_request", "Device authorization binding is invalid")
 	}
 	previewExp := now.Add(CLIOAuthDevicePreviewLifetime)
@@ -423,9 +429,9 @@ func (s *CLIOAuthService) PreviewDeviceAuthorization(ctx context.Context, userID
 		}
 	}
 	return &CLIOAuthDevicePreview{
-		ClientID:        CLIClientID,
+		ClientID:        record.ClientID,
 		ClientName:      CLIClientName,
-		Resource:        CLIResource,
+		Resource:        record.Resource,
 		UserCode:        formatted,
 		DeviceName:      record.DeviceName,
 		RequestedScopes: requestedScopes,
@@ -544,7 +550,7 @@ func (s *CLIOAuthService) exchangeDeviceToken(ctx context.Context, input CLIOAut
 	if input.Code != "" || input.RedirectURI != "" || input.CodeVerifier != "" || input.RefreshToken != "" {
 		return nil, cliOAuthError("invalid_request", "Unexpected parameters for device_code grant type")
 	}
-	if !validMCPOAuthSecret(input.DeviceCode, CLIOAuthDeviceCodePrefix) {
+	if !IsValidCLIDeviceCode(input.DeviceCode) {
 		return nil, cliOAuthError("invalid_grant", "Invalid device code")
 	}
 	codeHash := hashMCPOAuthSecret(input.DeviceCode)
@@ -555,7 +561,7 @@ func (s *CLIOAuthService) exchangeDeviceToken(ctx context.Context, input CLIOAut
 	if err != nil {
 		return nil, err
 	}
-	if record.ClientID != input.ClientID || record.Resource != CLIResource || (input.Resource != "" && input.Resource != record.Resource) {
+	if record.ClientID != input.ClientID || !IsSupportedCLIResource(record.Resource) || (input.Resource != "" && input.Resource != record.Resource) {
 		return nil, cliOAuthError("invalid_grant", "Device code is not bound to this client and resource")
 	}
 	now := time.Now().UTC()
@@ -604,7 +610,7 @@ func (s *CLIOAuthService) exchangeDeviceToken(ctx context.Context, input CLIOAut
 	if err != nil {
 		return nil, err
 	}
-	if grant.ClientID != input.ClientID || grant.Resource != CLIResource {
+	if grant.ClientID != input.ClientID || !IsSupportedCLIResource(grant.Resource) {
 		return nil, cliOAuthError("invalid_grant", "Authorization is not bound to this client and resource")
 	}
 	if grant.RevokedAt != nil {
@@ -630,7 +636,7 @@ func (s *CLIOAuthService) exchangeDeviceToken(ctx context.Context, input CLIOAut
 		if lockedUser == nil || lockedGrant == nil {
 			return false
 		}
-		if lockedGrant.ClientID != input.ClientID || lockedGrant.Resource != CLIResource || !useraccess.Validate(lockedGrant.Scopes) {
+		if lockedGrant.ClientID != input.ClientID || !IsSupportedCLIResource(lockedGrant.Resource) || !useraccess.Validate(lockedGrant.Scopes) {
 			return false
 		}
 		return !cliGrantInvalidated(lockedGrant, lockedUser)

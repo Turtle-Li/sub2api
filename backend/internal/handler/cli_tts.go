@@ -344,17 +344,16 @@ func (h *CLIOAuthHandler) CLITTSWithAudio(gw *OpenAIGatewayHandler, gem *Gateway
 		if c.Writer.Written() {
 			return
 		}
-		for _, name := range []string{"X-Sub2-Billed-Chars", "X-Sub2-Char-Source"} {
-			c.Header(name, w.header.Get(name))
-		}
+		setCLITTSHeader(c, "Billed-Chars", w.header.Get("X-Sub2-Billed-Chars"))
+		setCLITTSHeader(c, "Char-Source", w.header.Get("X-Sub2-Char-Source"))
 		if savedAssetID != "" {
-			c.Header("X-Sub2-Audio-Asset-Id", savedAssetID)
+			setCLITTSHeader(c, "Audio-Asset-Id", savedAssetID)
 		}
 		if assetSaveStatus != "" {
-			c.Header("X-Sub2-Audio-Asset-Status", assetSaveStatus)
+			setCLITTSHeader(c, "Audio-Asset-Status", assetSaveStatus)
 		}
 		if assetSaveError != "" {
-			c.Header("X-Sub2-Audio-Asset-Error", assetSaveError)
+			setCLITTSHeader(c, "Audio-Asset-Error", assetSaveError)
 		}
 		c.Data(200, w.header.Get("Content-Type"), w.buf.Bytes())
 	}

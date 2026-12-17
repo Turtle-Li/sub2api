@@ -348,7 +348,7 @@ func validateCCMedia(media []any, lim ccCLILimits) error {
 func videoRequestError(err error) error {
 	var apiErr *client.APIError
 	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusConflict && !strings.HasPrefix(apiErr.Code, "IDEMPOTENCY_") {
-		apiErr.Message += "; not retried. Check the original job first; run `sub2 video quote` and confirm a fresh quote before any new submission"
+		apiErr.Message += "; not retried. Check the original job first; run `ttai video quote` and confirm a fresh quote before any new submission"
 	}
 	return err
 }

@@ -44,25 +44,25 @@ func TestUpdateAndGuideCommands(t *testing.T) {
 						"platform": "darwin-arm64",
 						"goos":     "darwin",
 						"goarch":   "arm64",
-						"filename": "sub2-darwin-arm64",
-						"url":      "/cli/downloads/sub2-darwin-arm64",
+						"filename": "ttai-darwin-arm64",
+						"url":      "/cli/downloads/ttai-darwin-arm64",
 						"sha256":   sha,
 						"size":     len(newBinary),
 					},
 				},
 			})
-		case "/cli/downloads/sub2-darwin-arm64":
+		case "/cli/downloads/ttai-darwin-arm64":
 			_, _ = w.Write(newBinary)
 		case "/cli/skill.md":
-			w.Header().Set("X-Sub2-Skill-Version", "abcdef123456")
-			w.Header().Set("X-Sub2-CLI-Latest", "1.2.0")
+			w.Header().Set("X-TTAI-Skill-Version", "abcdef123456")
+			w.Header().Set("X-TTAI-CLI-Latest", "1.2.0")
 			_, _ = w.Write([]byte("# Live Dynamic Skill Guide\n"))
 		case "/api/v1/cli/v1/me":
-			if r.Header.Get("X-Sub2-CLI-Version") != "1.0.0" {
-				t.Errorf("expected X-Sub2-CLI-Version=1.0.0, got %q", r.Header.Get("X-Sub2-CLI-Version"))
+			if r.Header.Get("X-TTAI-CLI-Version") != "1.0.0" {
+				t.Errorf("expected X-TTAI-CLI-Version=1.0.0, got %q", r.Header.Get("X-TTAI-CLI-Version"))
 			}
-			w.Header().Set("X-Sub2-CLI-Latest", "1.2.0")
-			w.Header().Set("X-Sub2-CLI-Min-Version", "1.0.0")
+			w.Header().Set("X-TTAI-CLI-Latest", "1.2.0")
+			w.Header().Set("X-TTAI-CLI-Min-Version", "1.0.0")
 			_, _ = w.Write([]byte(`{"code":0,"data":{"user_id":42}}`))
 		default:
 			http.NotFound(w, r)
@@ -83,7 +83,7 @@ func TestUpdateAndGuideCommands(t *testing.T) {
 	authenticator := auth.NewAuthenticator(store)
 	authenticator.HTTPClient = srv.Client()
 
-	fakeBin := filepath.Join(t.TempDir(), "sub2")
+	fakeBin := filepath.Join(t.TempDir(), "ttai")
 	if err := os.WriteFile(fakeBin, []byte("old-binary"), 0o755); err != nil {
 		t.Fatalf("write old binary: %v", err)
 	}
@@ -110,7 +110,7 @@ func TestUpdateAndGuideCommands(t *testing.T) {
 		if err := json.Unmarshal(out.Bytes(), &env); err != nil || !env.OK {
 			t.Fatalf("expected clean JSON envelope on stdout, got: %s", out.String())
 		}
-		if !bytes.Contains(errBuf.Bytes(), []byte("sub2 update")) {
+		if !bytes.Contains(errBuf.Bytes(), []byte("ttai update")) {
 			t.Fatalf("expected update notice on stderr, got: %q", errBuf.String())
 		}
 	})

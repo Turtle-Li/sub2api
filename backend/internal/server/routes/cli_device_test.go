@@ -353,7 +353,7 @@ func TestCLIDeviceFlowEndToEndAndIsolation(t *testing.T) {
 	require.Equal(t, 200, w.Code)
 	var tokResp service.CLIOAuthTokenResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &tokResp))
-	require.True(t, strings.HasPrefix(tokResp.AccessToken, "s2cli_at_"))
+	require.True(t, strings.HasPrefix(tokResp.AccessToken, service.CLIAccessTokenPrefix))
 
 	// Access /api/v1/cli/v1/me with the exchanged token.
 	meReq := httptest.NewRequest("GET", "/api/v1/cli/v1/me", nil)

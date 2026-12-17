@@ -21,9 +21,12 @@ func TestCLISkillDocsByteIdentical(t *testing.T) {
 
 	backendSkill, err := os.ReadFile(filepath.Join("cli_skill.md"))
 	require.NoError(t, err)
-	cliSkill, err := os.ReadFile(filepath.Join("..", "..", "..", "cli", "skills", "sub2-creative", "SKILL.md"))
+	cliSkill, err := os.ReadFile(filepath.Join("..", "..", "..", "cli", "skills", "ttai-creative", "SKILL.md"))
 	require.NoError(t, err)
-	require.Equal(t, string(backendSkill), string(cliSkill), "backend/internal/handler/cli_skill.md and cli/skills/sub2-creative/SKILL.md must stay byte-identical")
+	require.Equal(t, string(backendSkill), string(cliSkill), "backend/internal/handler/cli_skill.md and cli/skills/ttai-creative/SKILL.md must stay byte-identical")
+	require.NotContains(t, string(backendSkill), "sub2", "CLI skill doc must not expose sub2 branding")
+	require.NotContains(t, string(backendSkill), "Sub2", "CLI skill doc must not expose Sub2 branding")
+	require.NotContains(t, string(backendSkill), "SUB2", "CLI skill doc must not expose SUB2 branding")
 }
 
 func TestAudioStudioUploadAcceptsTTSAndVoiceoverKind(t *testing.T) {

@@ -80,6 +80,8 @@ func (h *CLIOAuthHandler) configuredURLs(ctx context.Context) (front, api string
 	return front, api, nil
 }
 
+const defaultCLIBrandName = "TTAI"
+
 func (h *CLIOAuthHandler) configuredSiteName(ctx context.Context) string {
 	if h.settings == nil {
 		return ""
@@ -93,6 +95,13 @@ func (h *CLIOAuthHandler) configuredSiteName(ctx context.Context) string {
 		return ""
 	}
 	return rawName
+}
+
+func (h *CLIOAuthHandler) cliBrandName(ctx context.Context) string {
+	if siteName := h.configuredSiteName(ctx); siteName != "" {
+		return siteName
+	}
+	return defaultCLIBrandName
 }
 
 func (h *CLIOAuthHandler) Metadata(c *gin.Context) {
@@ -146,9 +155,7 @@ func (h *CLIOAuthHandler) Metadata(c *gin.Context) {
 		payload["device_authorization_endpoint"] = origin + "/api/v1/cli/oauth/device"
 		payload["grant_types_supported"] = append(grantTypes, service.CLIOAuthDeviceGrantType)
 	}
-	if siteName := h.configuredSiteName(c.Request.Context()); siteName != "" {
-		payload["site_name"] = siteName
-	}
+	payload["site_name"] = h.cliBrandName(c.Request.Context())
 	c.JSON(200, payload)
 }
 func cliPublicForm(c *gin.Context) (url.Values, bool) {
@@ -243,9 +250,7 @@ func (h *CLIOAuthHandler) Preview(c *gin.Context) {
 	if cliOAuthHandleError(c, err, false) {
 		return
 	}
-	if siteName := h.configuredSiteName(c.Request.Context()); siteName != "" {
-		consent.ClientName = siteName + " CLI"
-	}
+	consent.ClientName = h.cliBrandName(c.Request.Context()) + " CLI"
 	response.Success(c, consent)
 }
 
@@ -278,6 +283,12 @@ func (h *CLIOAuthHandler) ListGrants(c *gin.Context) {
 	grants, err := h.oauth.ListGrants(c.Request.Context(), subject.UserID)
 	if response.ErrorFrom(c, err) {
 		return
+	}
+	brandClient := h.cliBrandName(c.Request.Context()) + " CLI"
+	for _, g := range grants {
+		if g != nil && (strings.TrimSpace(g.ClientName) == "" || strings.Contains(strings.ToLower(g.ClientName), "sub2")) {
+			g.ClientName = brandClient
+		}
 	}
 	response.Success(c, grants)
 }
@@ -351,15 +362,11 @@ func (h *CLIOAuthHandler) Capabilities(c *gin.Context) {
 		response.ErrorWithDetails(c, 503, "Creative capabilities are temporarily unavailable", "CLI_CAPABILITIES_UNAVAILABLE", nil)
 		return
 	}
-	release, skill := h.cliReleaseSummary(c.Request.Context(), c.GetHeader("X-Sub2-CLI-Version"))
+	release, skill := h.cliReleaseSummary(c.Request.Context(), cliRequestVersion(c))
 	caps["cli_release"] = release
 	caps["skill"] = skill
-	if latest, ok := release["latest_version"].(string); ok && latest != "" {
-		c.Header("X-Sub2-CLI-Latest", latest)
-	}
-	c.Header("X-Sub2-CLI-Min-Version", CLIMinSupportedVersion)
-	if sv, ok := skill["version"].(string); ok && sv != "" {
-		c.Header("X-Sub2-Skill-Version", sv)
-	}
+	latest, _ := release["latest_version"].(string)
+	sv, _ := skill["version"].(string)
+	setCLIVersionResponseHeaders(c, latest, CLIMinSupportedVersion, sv)
 	response.Success(c, caps)
 }

@@ -47,7 +47,7 @@ func (a *App) resolvePublicBaseURL(profile, flagValue string) (string, error) {
 	if v := strings.TrimSpace(flagValue); v != "" {
 		return auth.NormalizeBaseURL(v), nil
 	}
-	if v := strings.TrimSpace(os.Getenv("SUB2_BASE_URL")); v != "" {
+	if v := auth.DefaultBaseURLFromEnv(); v != "" {
 		return auth.NormalizeBaseURL(v), nil
 	}
 	if a.Auth != nil && a.Auth.Store != nil {
@@ -56,7 +56,7 @@ func (a *App) resolvePublicBaseURL(profile, flagValue string) (string, error) {
 			return auth.NormalizeBaseURL(creds.BaseURL), nil
 		}
 	}
-	return "", errors.New("missing server base URL: pass --base-url <URL>, set SUB2_BASE_URL, or run `sub2 login` first")
+	return "", errors.New("missing server base URL: pass --base-url <URL>, set TTAI_BASE_URL, or run `ttai login` first")
 }
 
 func (a *App) publicHTTPClient() *http.Client {
@@ -75,10 +75,10 @@ func (a *App) targetPlatform() string {
 
 func (a *App) cmdUpdate(ctx context.Context, profile string, args []string) (any, error) {
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
-	baseFlag := fs.String("base-url", "", "Sub2 server base URL (defaults to logged-in profile or SUB2_BASE_URL)")
+	baseFlag := fs.String("base-url", "", "TTAI server base URL (defaults to logged-in profile or TTAI_BASE_URL)")
 	checkOnly := fs.Bool("check", false, "Only check for updates without modifying the binary")
 	force := fs.Bool("force", false, "Re-download and replace even if already on the latest version")
-	if h, shown, err := parseFlagSet(fs, args, "sub2 update [--base-url URL] [--check] [--force] [--json]"); shown || err != nil {
+	if h, shown, err := parseFlagSet(fs, args, "ttai update [--base-url URL] [--check] [--force] [--json]"); shown || err != nil {
 		return h, err
 	}
 	if fs.NArg() != 0 {
@@ -100,7 +100,7 @@ func (a *App) cmdUpdate(ctx context.Context, profile string, args []string) (any
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("X-Sub2-CLI-Version", Version)
+	req.Header.Set("X-TTAI-CLI-Version", Version)
 	resp, err := a.strictPublicHTTPClient().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetch CLI manifest: %w", err)
@@ -166,7 +166,7 @@ func (a *App) cmdUpdate(ctx context.Context, profile string, args []string) (any
 		}
 	}
 	if isDowngrade {
-		return nil, fmt.Errorf("refusing to downgrade sub2 from %s to %s (download manually if a downgrade is truly intended)", Version, manifest.LatestVersion)
+		return nil, fmt.Errorf("refusing to downgrade ttai from %s to %s (download manually if a downgrade is truly intended)", Version, manifest.LatestVersion)
 	}
 	if !updateAvailable && !*force {
 		return map[string]any{
@@ -193,7 +193,7 @@ func (a *App) cmdUpdate(ctx context.Context, profile string, args []string) (any
 		return nil, err
 	}
 	dir := filepath.Dir(execPath)
-	tmp, err := os.CreateTemp(dir, ".sub2-update-*.tmp")
+	tmp, err := os.CreateTemp(dir, ".ttai-update-*.tmp")
 	if err != nil {
 		return nil, fmt.Errorf("cannot write update in %s (if running in a read-only container or system path, reinstall into a user-writable dir or rebuild image): %w", dir, err)
 	}
@@ -206,7 +206,7 @@ func (a *App) cmdUpdate(ctx context.Context, profile string, args []string) (any
 	}()
 
 	if a.Stderr != nil {
-		_, _ = fmt.Fprintf(a.Stderr, "Downloading sub2 %s (%s) from %s...\n", manifest.LatestVersion, platform, downloadURL)
+		_, _ = fmt.Fprintf(a.Stderr, "Downloading ttai %s (%s) from %s...\n", manifest.LatestVersion, platform, downloadURL)
 	}
 
 	dlReq, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
@@ -214,7 +214,7 @@ func (a *App) cmdUpdate(ctx context.Context, profile string, args []string) (any
 		_ = tmp.Close()
 		return nil, err
 	}
-	dlReq.Header.Set("X-Sub2-CLI-Version", Version)
+	dlReq.Header.Set("X-TTAI-CLI-Version", Version)
 	dlResp, err := a.strictPublicHTTPClient().Do(dlReq)
 	if err != nil {
 		_ = tmp.Close()
@@ -271,9 +271,9 @@ func (a *App) cmdUpdate(ctx context.Context, profile string, args []string) (any
 
 func (a *App) cmdGuide(ctx context.Context, profile string, jsonOut bool, args []string) (any, error) {
 	fs := flag.NewFlagSet("guide", flag.ContinueOnError)
-	baseFlag := fs.String("base-url", "", "Sub2 server base URL (defaults to logged-in profile or SUB2_BASE_URL)")
+	baseFlag := fs.String("base-url", "", "TTAI server base URL (defaults to logged-in profile or TTAI_BASE_URL)")
 	outPath := fs.String("out", "", "Optional local file path to save the latest skill guide")
-	if h, shown, err := parseFlagSet(fs, args, "sub2 guide [--base-url URL] [--out FILE] [--json]"); shown || err != nil {
+	if h, shown, err := parseFlagSet(fs, args, "ttai guide [--base-url URL] [--out FILE] [--json]"); shown || err != nil {
 		return h, err
 	}
 	if fs.NArg() != 0 {
@@ -295,7 +295,7 @@ func (a *App) cmdGuide(ctx context.Context, profile string, jsonOut bool, args [
 		return nil, err
 	}
 	req.Header.Set("Accept", "text/markdown, text/plain")
-	req.Header.Set("X-Sub2-CLI-Version", Version)
+	req.Header.Set("X-TTAI-CLI-Version", Version)
 	resp, err := a.strictPublicHTTPClient().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetch CLI guide: %w", err)
@@ -309,8 +309,8 @@ func (a *App) cmdGuide(ctx context.Context, profile string, jsonOut bool, args [
 		return nil, fmt.Errorf("guide request failed with HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
-	skillVersion := strings.TrimSpace(resp.Header.Get("X-Sub2-Skill-Version"))
-	latestCLI := strings.TrimSpace(resp.Header.Get("X-Sub2-CLI-Latest"))
+	skillVersion := firstNonEmpty(strings.TrimSpace(resp.Header.Get("X-TTAI-Skill-Version")), strings.TrimSpace(resp.Header.Get("X-Sub2-Skill-Version")))
+	latestCLI := firstNonEmpty(strings.TrimSpace(resp.Header.Get("X-TTAI-CLI-Latest")), strings.TrimSpace(resp.Header.Get("X-Sub2-CLI-Latest")))
 
 	if target := strings.TrimSpace(*outPath); target != "" {
 		if err := writeTextAtomic(target, body); err != nil {
@@ -343,7 +343,7 @@ func (a *App) resolveExecutablePath() (string, error) {
 	}
 	exe, err := os.Executable()
 	if err != nil {
-		return "", fmt.Errorf("locate current sub2 binary: %w", err)
+		return "", fmt.Errorf("locate current ttai binary: %w", err)
 	}
 	if resolved, err := filepath.EvalSymlinks(exe); err == nil && resolved != "" {
 		return resolved, nil
@@ -392,7 +392,7 @@ func writeTextAtomic(targetPath string, content []byte) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create directory %s: %w", dir, err)
 	}
-	tmp, err := os.CreateTemp(dir, ".sub2-guide-*.tmp")
+	tmp, err := os.CreateTemp(dir, ".ttai-guide-*.tmp")
 	if err != nil {
 		return err
 	}

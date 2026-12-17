@@ -103,16 +103,16 @@ func (b *optionalBoolFlag) IsBoolFlag() bool { return true }
 
 const (
 	authHelpText = `Usage:
-  sub2 auth <subcommand> [flags]
+  ttai auth <subcommand> [flags]
 
 Subcommands:
   status    Show login status, scopes, expiry, and whether the token can auto-refresh
 
 Examples:
-  sub2 auth status --json
+  ttai auth status --json
 `
 	canvasHelpText = `Usage:
-  sub2 canvas <subcommand> [args...]
+  ttai canvas <subcommand> [args...]
 
 Subcommands:
   list                                 List creative canvases
@@ -134,13 +134,13 @@ Subcommands:
   export-download <canvas_id> <export_id> --out FILE
 
 Examples:
-  sub2 canvas list --json
-  sub2 canvas create --title "Product Promo" --json
-  sub2 canvas audio-upload --file ./voice_shot1.wav --board-id <canvas_id> --kind tts --json
-  sub2 canvas export <canvas_id> --bgm-asset-id <asset_id> --wait --out ./final.mp4 --json
+  ttai canvas list --json
+  ttai canvas create --title "Product Promo" --json
+  ttai canvas audio-upload --file ./voice_shot1.wav --board-id <canvas_id> --kind tts --json
+  ttai canvas export <canvas_id> --bgm-asset-id <asset_id> --wait --out ./final.mp4 --json
 `
 	imageHelpText = `Usage:
-  sub2 image <subcommand> [args...]
+  ttai image <subcommand> [args...]
 
 Subcommands:
   quote [flags]                                 Get a zero-charge price quote before submitting
@@ -153,11 +153,11 @@ Subcommands:
   cancel <job_id>                               Cancel an in-flight image job
 
 Examples:
-  sub2 image quote --model gemini-2.5-flash-image --prompt "minimalist studio lamp" --size 1K --json
-  sub2 image generate --model gemini-2.5-flash-image --prompt "minimalist studio lamp" --size 1K --out ./lamp.png --json
+  ttai image quote --model gemini-2.5-flash-image --prompt "minimalist studio lamp" --size 1K --json
+  ttai image generate --model gemini-2.5-flash-image --prompt "minimalist studio lamp" --size 1K --out ./lamp.png --json
 `
 	videoHelpText = `Usage:
-  sub2 video <subcommand> [args...]
+  ttai video <subcommand> [args...]
 
 Subcommands:
   quote [flags]                         Get a zero-charge video price quote (returns pricing_revision)
@@ -168,17 +168,17 @@ Subcommands:
   poster <job_id> --out FILE            Download poster frame image
   download <job_id> --out FILE          Download completed video MP4
 
-Flags highlight (run 'sub2 video quote --help' or 'sub2 video generate --help' for full list):
+Flags highlight (run 'ttai video quote --help' or 'ttai video generate --help' for full list):
   --model ID --prompt TEXT --seconds N [--size WxH|RATIO] [--audio=false]
   [--first-frame IMAGE [--last-frame IMAGE]] [--ref-image IMAGE] [--ref-audio AUDIO] [--ref-video VIDEO]
 
 Examples:
-  sub2 video quote --model minimax/h3 --prompt "ocean waves at sunrise" --seconds 5 --json
-  sub2 video generate --model wan/wan3.0-video --prompt "orbit camera" --seconds 5 --size 1280x720 --audio=false --wait --out ./clip.mp4 --json
-  sub2 video generate --model seedance-2.5 --prompt "orbit camera" --seconds 5 --size 1280x720 --wait --out ./clip.mp4 --json
+  ttai video quote --model minimax/h3 --prompt "ocean waves at sunrise" --seconds 5 --json
+  ttai video generate --model wan/wan3.0-video --prompt "orbit camera" --seconds 5 --size 1280x720 --audio=false --wait --out ./clip.mp4 --json
+  ttai video generate --model seedance-2.5 --prompt "orbit camera" --seconds 5 --size 1280x720 --wait --out ./clip.mp4 --json
 `
 	bgmHelpText = `Usage:
-  sub2 bgm <subcommand> [args...]
+  ttai bgm <subcommand> [args...]
 
 Subcommands:
   catalog                               List BGM models, preset tags, TTS models, and system voices
@@ -188,12 +188,12 @@ Subcommands:
   download <asset_id> --out FILE        Download completed BGM audio file
 
 Examples:
-  sub2 bgm catalog --json
-  sub2 bgm quote --preset-tag tech-launch --json
-  sub2 bgm generate --preset-tag tech-launch --wait --out ./bgm.mp3 --json
+  ttai bgm catalog --json
+  ttai bgm quote --preset-tag tech-launch --json
+  ttai bgm generate --preset-tag tech-launch --wait --out ./bgm.mp3 --json
 `
 	ttsHelpText = `Usage:
-  sub2 tts <subcommand> [args...]
+  ttai tts <subcommand> [args...]
 
 Subcommands:
   voices                                List built-in system voices and your custom cloned voices
@@ -201,12 +201,12 @@ Subcommands:
   generate [flags]                      Synthesize speech audio to --out FILE (optional --board-id saves canvas asset)
 
 Examples:
-  sub2 tts voices --json
-  sub2 tts quote --model qwen-audio-3.1-tts-plus --voice Cherry --text "欢迎来到未来之城" --json
-  sub2 tts generate --model qwen-audio-3.1-tts-plus --voice Cherry --text "欢迎来到未来之城" --out ./narration.wav --board-id <canvas_id> --json
+  ttai tts voices --json
+  ttai tts quote --model qwen-audio-3.1-tts-plus --voice Cherry --text "欢迎来到未来之城" --json
+  ttai tts generate --model qwen-audio-3.1-tts-plus --voice Cherry --text "欢迎来到未来之城" --out ./narration.wav --board-id <canvas_id> --json
 `
 	voiceHelpText = `Usage:
-  sub2 voice <subcommand> [args...]
+  ttai voice <subcommand> [args...]
 
 Subcommands:
   list                                  List your enrolled custom voices
@@ -217,8 +217,8 @@ Subcommands:
   delete <voice_id>                     Delete / disable a custom voice
 
 Examples:
-  sub2 voice quote --model qwen-audio-3.1-tts-plus --json
-  sub2 voice clone --model qwen-audio-3.1-tts-plus --file ./sample.wav --name "Narrator" --language zh --json
-  sub2 voice list --json
+  ttai voice quote --model qwen-audio-3.1-tts-plus --json
+  ttai voice clone --model qwen-audio-3.1-tts-plus --file ./sample.wav --name "Narrator" --language zh --json
+  ttai voice list --json
 `
 )

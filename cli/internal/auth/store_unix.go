@@ -34,7 +34,7 @@ func lockFileContext(ctx context.Context, f *os.File) error {
 		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
 			select {
 			case <-ctx.Done():
-				return fmt.Errorf("acquire credential lock timed out after waiting for another sub2 process: %w", ctx.Err())
+				return fmt.Errorf("acquire credential lock timed out after waiting for another ttai process: %w", ctx.Err())
 			case <-time.After(backoff):
 				if backoff < 200*time.Millisecond {
 					backoff *= 2
@@ -44,11 +44,11 @@ func lockFileContext(ctx context.Context, f *os.File) error {
 		}
 		switch {
 		case errors.Is(err, syscall.ENOSYS), errors.Is(err, syscall.ENOTSUP), errors.Is(err, syscall.EOPNOTSUPP):
-			return fmt.Errorf("filesystem does not support flock advisory locking (set SUB2_CONFIG_DIR to a local writable directory): %w", err)
+			return fmt.Errorf("filesystem does not support flock advisory locking (set TTAI_CONFIG_DIR to a local writable directory): %w", err)
 		case errors.Is(err, syscall.ENOLCK):
 			return fmt.Errorf("no file locks available on credential storage filesystem: %w", err)
 		case errors.Is(err, syscall.EROFS):
-			return fmt.Errorf("credential storage filesystem is read-only (mount a writable SUB2_CONFIG_DIR): %w", err)
+			return fmt.Errorf("credential storage filesystem is read-only (mount a writable TTAI_CONFIG_DIR): %w", err)
 		case errors.Is(err, syscall.EACCES), errors.Is(err, syscall.EPERM):
 			return fmt.Errorf("permission denied acquiring credential lock: %w", err)
 		default:

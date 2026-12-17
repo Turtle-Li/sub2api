@@ -388,8 +388,8 @@ func TestCLIOAuthDeviceFlowLifecycleAndConcurrentExchange(t *testing.T) {
 	wg.Wait()
 	require.Equal(t, int32(1), successCount.Load())
 	require.NotNil(t, winningToken)
-	require.True(t, strings.HasPrefix(winningToken.AccessToken, "s2cli_at_"))
-	require.True(t, strings.HasPrefix(winningToken.RefreshToken, "s2cli_rt_"))
+	require.True(t, strings.HasPrefix(winningToken.AccessToken, CLIAccessTokenPrefix))
+	require.True(t, strings.HasPrefix(winningToken.RefreshToken, CLIRefreshTokenPrefix))
 
 	// After exchange, grant is extended to 30 days, PendingExchange is false, and AT authenticates.
 	grants, err = svc.ListGrants(ctx, 42)
@@ -402,6 +402,36 @@ func TestCLIOAuthDeviceFlowLifecycleAndConcurrentExchange(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(42), principal.User.ID)
 	require.Equal(t, approvedScopes, principal.Grant.Scopes)
+
+	// Legacy sub2_cli + urn:sub2api:cli:v1 clients remain silently compatible for smooth upgrades.
+	legacyStart, err := svc.StartDeviceAuthorization(ctx, CLIOAuthDeviceStartInput{
+		ClientID:   LegacyCLIClientID,
+		Resource:   LegacyCLIResource,
+		Scope:      "account:read",
+		DeviceName: "legacy-linux",
+	})
+	require.NoError(t, err)
+	legacyPreview, err := svc.PreviewDeviceAuthorization(ctx, 42, legacyStart.UserCode)
+	require.NoError(t, err)
+	require.Equal(t, LegacyCLIClientID, legacyPreview.ClientID)
+	require.Equal(t, LegacyCLIResource, legacyPreview.Resource)
+	_, err = svc.DecideDeviceAuthorization(ctx, 42, CLIOAuthDeviceDecisionInput{
+		UserCode:     legacyStart.UserCode,
+		PreviewToken: legacyPreview.PreviewToken,
+		Approved:     true,
+		Scopes:       []string{"account:read"},
+	})
+	require.NoError(t, err)
+	legacyTok, err := svc.Token(ctx, CLIOAuthTokenInput{
+		GrantType:  CLIOAuthDeviceGrantType,
+		ClientID:   LegacyCLIClientID,
+		DeviceCode: legacyStart.DeviceCode,
+		Resource:   LegacyCLIResource,
+	})
+	require.NoError(t, err)
+	legacyPrincipal, err := svc.Authenticate(ctx, legacyTok.AccessToken)
+	require.NoError(t, err)
+	require.Equal(t, int64(42), legacyPrincipal.User.ID)
 }
 
 func TestCLIOAuthDeviceFlowSecurityGuards(t *testing.T) {

@@ -134,7 +134,7 @@ func TestCLIPublicProtocol(t *testing.T) {
 }
 
 func TestCLISkillBootstrap(t *testing.T) {
-	const placeholder = "<SUB2_BASE_URL>"
+	const placeholder = "<TTAI_BASE_URL>"
 	for _, tc := range []struct{ name, front, api, want string }{
 		{"api wins", "https://panel.example/ui", "https://api.example:8443/v1", "https://api.example:8443"},
 		{"frontend only", "https://panel.example/ui", "", "https://panel.example"},
@@ -164,9 +164,12 @@ func TestCLISkillBootstrap(t *testing.T) {
 				require.Equal(t, "text/markdown; charset=utf-8", w.Header().Get("Content-Type"))
 				require.Equal(t, "public, max-age=300", w.Header().Get("Cache-Control"))
 				body := w.Body.String()
-				for _, want := range []string{`sub2 login --base-url "` + tc.want + `"`, "command -v sub2", "sub2 auth status --json", "sub2 capabilities --json", "sub2 me --json", "sub2 canvas create", "sub2 image generate", "sub2 video generate", "sub2 tts generate", "sub2 voice clone", "credentials.json", "COS", "Bearer", "--dry-run", `retry_policy: "poll_only"`, "Idempotency-Key", "`llm`", "`image`", "`video`", "`audio_tts`", "`voice_enroll`", "permanent_balance_only"} {
+				for _, want := range []string{`ttai login --base-url "` + tc.want + `"`, "command -v ttai", "ttai auth status --json", "ttai capabilities --json", "ttai me --json", "ttai canvas create", "ttai image generate", "ttai video generate", "ttai tts generate", "ttai voice clone", "credentials.json", "COS", "Bearer", "--dry-run", `retry_policy: "poll_only"`, "Idempotency-Key", "`llm`", "`image`", "`video`", "`audio_tts`", "`voice_enroll`", "permanent_balance_only"} {
 					require.Contains(t, body, want)
 				}
+				require.NotContains(t, body, "sub2")
+				require.NotContains(t, body, "Sub2")
+				require.NotContains(t, body, "SUB2")
 				for _, untrusted := range []string{"forged.example", "origin.example", "forwarded.example"} {
 					require.NotContains(t, body, untrusted)
 				}

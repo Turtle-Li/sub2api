@@ -131,6 +131,31 @@ describe('CLIOAuthAuthorizeView', () => {
     expect(assign).toHaveBeenCalledWith(redirectURL)
   })
 
+  it('accepts primary ttai_cli and urn:ttai:cli:v1 authorization requests', async () => {
+    const ttaiRequest: CLIAuthorization = {
+      ...request,
+      client_id: 'ttai_cli',
+      resource: 'urn:ttai:cli:v1'
+    }
+    routeState.current = reactive({
+      fullPath: '/oauth/cli/authorize?req=ttai',
+      query: { ...ttaiRequest }
+    })
+    previewAuthorization.mockResolvedValue({
+      ...preview,
+      client_id: 'ttai_cli',
+      client_name: 'TTAI CLI',
+      resource: 'urn:ttai:cli:v1'
+    })
+
+    const wrapper = render()
+    await flushPromises()
+
+    expect(previewAuthorization).toHaveBeenCalledWith(ttaiRequest)
+    expect(wrapper.get('[data-testid="client-name"]').text()).toBe('TTAI CLI')
+    expect(wrapper.text().toLowerCase()).not.toContain('sub2')
+  })
+
   it('strips upstream Sub2API defaults cleanly even when site settings are unset', async () => {
     app.siteName = 'Sub2API'
     app.siteLogo = '/logo.svg'

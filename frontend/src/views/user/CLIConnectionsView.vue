@@ -731,7 +731,11 @@ const baseOrigin = computed(() => {
   return url.endsWith('/cli/skill.md') ? url.slice(0, -'/cli/skill.md'.length) : ''
 })
 const handoffPrompt = computed(() =>
-  buildCLIAgentPrompt(skillUrl.value, { locale: locale.value, focus: 'all' })
+  buildCLIAgentPrompt(skillUrl.value, {
+    locale: locale.value,
+    focus: 'all',
+    siteName: appStore?.cachedPublicSettings?.site_name || appStore?.siteName || ''
+  })
 )
 const manualInstallCmd = computed(() => {
   const base = baseOrigin.value

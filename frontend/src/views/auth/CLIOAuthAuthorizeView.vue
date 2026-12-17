@@ -126,8 +126,8 @@ import { cliAPI, type CLIAuthorization, type CLIConsentPreview, type CLIScopeMet
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 
-const CLI_CLIENT_ID = 'sub2_cli'
-const CLI_RESOURCE = 'urn:sub2api:cli:v1'
+const ALLOWED_CLI_CLIENT_IDS = new Set(['ttai_cli', 'sub2_cli'])
+const ALLOWED_CLI_RESOURCES = new Set(['urn:ttai:cli:v1', 'urn:sub2api:cli:v1'])
 
 interface CapabilityGroup {
   key: string
@@ -294,10 +294,10 @@ function parseAuthorization(): CLIAuthorization {
   if (
     required.some(key => !values[key]) ||
     values.response_type !== 'code' ||
-    values.client_id !== CLI_CLIENT_ID ||
+    !ALLOWED_CLI_CLIENT_IDS.has(values.client_id) ||
     values.code_challenge_method !== 'S256' ||
     !/^[A-Za-z0-9_-]{43}$/.test(values.code_challenge) ||
-    (values.resource && values.resource !== CLI_RESOURCE)
+    (values.resource && !ALLOWED_CLI_RESOURCES.has(values.resource))
   ) {
     throw new Error(t('cli.invalidRequest'))
   }
@@ -309,7 +309,8 @@ function validatePreview(result: CLIConsentPreview, request: CLIAuthorization): 
   if (
     result.client_id !== request.client_id ||
     result.redirect_uri !== request.redirect_uri ||
-    result.resource !== CLI_RESOURCE ||
+    !ALLOWED_CLI_RESOURCES.has(result.resource) ||
+    (request.resource && result.resource !== request.resource) ||
     typeof result.client_name !== 'string' ||
     !Array.isArray(result.requested_scopes) ||
     result.requested_scopes.length === 0

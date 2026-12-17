@@ -12,13 +12,17 @@ import (
 var cliSkillMarkdown string
 
 func (h *CLIOAuthHandler) Skill(c *gin.Context) {
-	const placeholder = "<SUB2_BASE_URL>"
+	const placeholder = "<TTAI_BASE_URL>"
 	base := placeholder
 	if resolved, ok := h.cliPublicBaseURL(c.Request.Context()); ok {
 		base = resolved
 	}
+	rendered := strings.ReplaceAll(cliSkillMarkdown, placeholder, base)
+	if brand := h.cliBrandName(c.Request.Context()); brand != "" && brand != defaultCLIBrandName {
+		rendered = strings.Replace(rendered, "# TTAI Creative CLI Agent Skill", "# "+brand+" Creative CLI Agent Skill", 1)
+		rendered = strings.Replace(rendered, "登录 TTAI 创作工作台", "登录 "+brand+" 创作工作台", 1)
+	}
 	c.Header("Cache-Control", "public, max-age=300")
-	c.Header("X-Sub2-Skill-Version", CLISkillVersion())
-	c.Header("X-Sub2-CLI-Latest", h.latestCLIVersion())
-	c.Data(http.StatusOK, "text/markdown; charset=utf-8", []byte(strings.ReplaceAll(cliSkillMarkdown, placeholder, base)))
+	setCLIVersionResponseHeaders(c, h.latestCLIVersion(), "", CLISkillVersion())
+	c.Data(http.StatusOK, "text/markdown; charset=utf-8", []byte(rendered))
 }

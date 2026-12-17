@@ -66,6 +66,8 @@ describe('CLIConnectionsView', () => {
     const expectedSkillUrl = `${window.location.origin}/cli/skill.md`
     const promptEl = wrapper.get('[data-testid="cli-handoff-prompt"]')
     expect(promptEl.text()).toContain(expectedSkillUrl)
+    expect(promptEl.text()).toContain('TTAI CLI')
+    expect(promptEl.text().toLowerCase()).not.toContain('sub2')
     expect(wrapper.findAll('.cli-launch-card')).toHaveLength(1)
     expect(wrapper.findAll('[data-testid="copy-cli-handoff"]')).toHaveLength(1)
     expect(wrapper.find('[data-testid="copy-cli-studio-handoff"]').exists()).toBe(false)

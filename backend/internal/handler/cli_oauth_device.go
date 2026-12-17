@@ -18,8 +18,13 @@ func (h *CLIOAuthHandler) cliDeviceFlowEnabled(ctx context.Context) (bool, error
 	if h == nil || h.oauth == nil || !h.oauth.DeviceFlowSupported() {
 		return false, nil
 	}
-	if raw := strings.ToLower(strings.TrimSpace(os.Getenv("SUB2API_CLI_DEVICE_FLOW_ENABLED"))); raw == "false" || raw == "0" || raw == "off" {
-		return false, nil
+	for _, envKey := range []string{"TTAI_CLI_DEVICE_FLOW_ENABLED", "SUB2API_CLI_DEVICE_FLOW_ENABLED"} {
+		if raw := strings.ToLower(strings.TrimSpace(os.Getenv(envKey))); raw != "" {
+			if raw == "false" || raw == "0" || raw == "off" {
+				return false, nil
+			}
+			break
+		}
 	}
 	if h.settings != nil {
 		values, err := h.settings.GetSettingsValues(ctx, []string{settingKeyCLIDeviceFlowEnabled})
@@ -129,9 +134,7 @@ func (h *CLIOAuthHandler) PreviewDevice(c *gin.Context) {
 	if cliOAuthHandleError(c, err, false) {
 		return
 	}
-	if siteName := h.configuredSiteName(c.Request.Context()); siteName != "" {
-		preview.ClientName = siteName + " CLI"
-	}
+	preview.ClientName = h.cliBrandName(c.Request.Context()) + " CLI"
 	response.Success(c, preview)
 }
 

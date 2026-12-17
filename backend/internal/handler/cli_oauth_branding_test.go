@@ -81,7 +81,7 @@ func TestCLIOAuthMetadataBranding(t *testing.T) {
 		require.NotContains(t, payload, "site_logo")
 	})
 
-	t.Run("strips upstream Sub2API name", func(t *testing.T) {
+	t.Run("replaces upstream Sub2API name with default TTAI branding", func(t *testing.T) {
 		cfg := &config.Config{}
 		cfg.Server.FrontendURL = "https://studio.example.com"
 		settings := service.NewSettingService(&cliBrandingSettingRepoStub{
@@ -93,12 +93,45 @@ func TestCLIOAuthMetadataBranding(t *testing.T) {
 
 		r := gin.New()
 		r.GET("/api/v1/cli/oauth/metadata", h.Metadata)
+		r.GET("/cli/skill.md", h.Skill)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/cli/oauth/metadata", nil))
 
 		require.Equal(t, http.StatusOK, w.Code)
 		var payload map[string]any
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &payload))
-		require.NotContains(t, payload, "site_name")
+		require.Equal(t, "TTAI", payload["site_name"])
+		require.Equal(t, "ttai_cli", payload["client_id"])
+		require.Equal(t, "urn:ttai:cli:v1", payload["resource"])
+		require.NotContains(t, w.Body.String(), "sub2")
+		require.NotContains(t, w.Body.String(), "Sub2")
+
+		wSkill := httptest.NewRecorder()
+		r.ServeHTTP(wSkill, httptest.NewRequest(http.MethodGet, "/cli/skill.md", nil))
+		require.Equal(t, http.StatusOK, wSkill.Code)
+		require.Contains(t, wSkill.Body.String(), "# TTAI Creative CLI Agent Skill")
+		require.NotContains(t, wSkill.Body.String(), "sub2")
+		require.NotContains(t, wSkill.Body.String(), "Sub2")
+		require.NotEmpty(t, wSkill.Header().Get("X-TTAI-Skill-Version"))
+		require.Empty(t, wSkill.Header().Get("X-Sub2-Skill-Version"))
+	})
+
+	t.Run("renders custom configured site name in skill document", func(t *testing.T) {
+		cfg := &config.Config{}
+		cfg.Server.FrontendURL = "https://studio.example.com"
+		settings := service.NewSettingService(&cliBrandingSettingRepoStub{
+			values: map[string]string{
+				service.SettingKeySiteName: "My Studio",
+			},
+		}, cfg)
+		h := NewCLIOAuthHandler(nil, nil, settings, cfg)
+
+		r := gin.New()
+		r.GET("/cli/skill.md", h.Skill)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/cli/skill.md", nil))
+		require.Equal(t, http.StatusOK, w.Code)
+		require.Contains(t, w.Body.String(), "# My Studio Creative CLI Agent Skill")
+		require.Contains(t, w.Body.String(), "登录 My Studio 创作工作台")
 	})
 }

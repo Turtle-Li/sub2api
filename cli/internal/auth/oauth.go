@@ -160,10 +160,10 @@ func (a *Authenticator) FetchMetadata(ctx context.Context, baseURL string) (Meta
 	if meta.ClientID == "" || meta.AuthorizationEndpoint == "" || meta.TokenEndpoint == "" {
 		return Metadata{}, errors.New("incomplete cli oauth metadata returned by server")
 	}
-	if meta.ClientID != DefaultClient {
+	if !IsSupportedClientID(meta.ClientID) {
 		return Metadata{}, fmt.Errorf("unexpected oauth client_id %q in server metadata", meta.ClientID)
 	}
-	if meta.Resource != "" && meta.Resource != CLIResourceURN {
+	if meta.Resource != "" && !IsSupportedResourceURN(meta.Resource) {
 		return Metadata{}, fmt.Errorf("unexpected oauth resource %q in server metadata", meta.Resource)
 	}
 	return meta, nil
@@ -173,7 +173,7 @@ func (a *Authenticator) FetchMetadata(ctx context.Context, baseURL string) (Meta
 func (a *Authenticator) Login(ctx context.Context, opts LoginOptions) (LoginResult, error) {
 	base := NormalizeBaseURL(opts.BaseURL)
 	if base == "" {
-		return LoginResult{}, errors.New("base URL is required (use --base-url or SUB2_BASE_URL)")
+		return LoginResult{}, errors.New("base URL is required (use --base-url or TTAI_BASE_URL)")
 	}
 	meta, err := a.FetchMetadata(ctx, base)
 	if err != nil {
@@ -315,7 +315,7 @@ func (a *Authenticator) Login(ctx context.Context, opts LoginOptions) (LoginResu
 	}()
 
 	if opts.StatusOut != nil {
-		_, _ = fmt.Fprintf(opts.StatusOut, "Open this URL in your browser to authorize Sub2 CLI:\n%s\n", authURL)
+		_, _ = fmt.Fprintf(opts.StatusOut, "Open this URL in your browser to authorize TTAI CLI:\n%s\n", authURL)
 	}
 	if !opts.NoBrowser {
 		opener := opts.OpenBrowser
@@ -447,7 +447,7 @@ func (a *Authenticator) ensureAccessToken(ctx context.Context, profile string, f
 			return nil
 		}
 		if strings.TrimSpace(latest.RefreshToken) == "" {
-			return errors.New("refresh token missing; run `sub2 login` again")
+			return errors.New("refresh token missing; run `ttai login` again")
 		}
 		base, baseErr := ValidateTrustedBaseURL(latest.BaseURL)
 		if baseErr != nil {
@@ -482,7 +482,7 @@ func (a *Authenticator) ensureAccessToken(ctx context.Context, profile string, f
 				_ = a.Store.Save(profile, latest)
 			}
 			// Never blindly retry a refresh token: server revokes the grant family on replay.
-			return fmt.Errorf("refresh cli token (re-run `sub2 login` if revoked): %w", refreshErr)
+			return fmt.Errorf("refresh cli token (re-run `ttai login` if revoked): %w", refreshErr)
 		}
 		// Rotating-RT contract: refresh response MUST carry a fresh, distinct refresh_token.
 		newRT := strings.TrimSpace(resp.RefreshToken)
@@ -733,7 +733,7 @@ func NormalizeBaseURL(raw string) string {
 func ValidateTrustedBaseURL(raw string) (string, error) {
 	trimmed := NormalizeBaseURL(raw)
 	if trimmed == "" {
-		return "", errors.New("base URL is required (use --base-url or SUB2_BASE_URL)")
+		return "", errors.New("base URL is required (use --base-url or TTAI_BASE_URL)")
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(trimmed, "#") {

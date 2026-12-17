@@ -62,7 +62,7 @@ func (o *audioOperation) claim(c *gin.Context, hash, public string) bool {
 	}
 	o.key.RequestHash = hash
 	id := o.key.OperationID()
-	c.Header("X-Sub2-Operation-Id", id)
+	setCLIOperationHeader(c, id)
 	r, owned, e := o.store.ClaimCLI(c.Request.Context(), o.key, public)
 	if e != nil {
 		cliPending(c, 503, "CLI_IDEMPOTENCY_UNAVAILABLE", id, "")

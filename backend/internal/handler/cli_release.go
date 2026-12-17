@@ -24,18 +24,19 @@ const (
 )
 
 type cliBinarySpec struct {
-	Platform string
-	GOOS     string
-	GOARCH   string
-	Filename string
+	Platform       string
+	GOOS           string
+	GOARCH         string
+	Filename       string
+	LegacyFilename string
 }
 
 var cliReleaseBinarySpecs = []cliBinarySpec{
-	{Platform: "darwin-arm64", GOOS: "darwin", GOARCH: "arm64", Filename: "sub2-darwin-arm64"},
-	{Platform: "darwin-amd64", GOOS: "darwin", GOARCH: "amd64", Filename: "sub2-darwin-amd64"},
-	{Platform: "linux-amd64", GOOS: "linux", GOARCH: "amd64", Filename: "sub2-linux-amd64"},
-	{Platform: "linux-arm64", GOOS: "linux", GOARCH: "arm64", Filename: "sub2-linux-arm64"},
-	{Platform: "windows-amd64", GOOS: "windows", GOARCH: "amd64", Filename: "sub2-windows-amd64.exe"},
+	{Platform: "darwin-arm64", GOOS: "darwin", GOARCH: "arm64", Filename: "ttai-darwin-arm64", LegacyFilename: "sub2-darwin-arm64"},
+	{Platform: "darwin-amd64", GOOS: "darwin", GOARCH: "amd64", Filename: "ttai-darwin-amd64", LegacyFilename: "sub2-darwin-amd64"},
+	{Platform: "linux-amd64", GOOS: "linux", GOARCH: "amd64", Filename: "ttai-linux-amd64", LegacyFilename: "sub2-linux-amd64"},
+	{Platform: "linux-arm64", GOOS: "linux", GOARCH: "arm64", Filename: "ttai-linux-arm64", LegacyFilename: "sub2-linux-arm64"},
+	{Platform: "windows-amd64", GOOS: "windows", GOARCH: "amd64", Filename: "ttai-windows-amd64.exe", LegacyFilename: "sub2-windows-amd64.exe"},
 }
 
 type cliDistManifestFile struct {
@@ -80,7 +81,79 @@ func CLISkillVersion() string {
 	return hex.EncodeToString(sum[:6])
 }
 
+func isLegacySub2CLIClient(c *gin.Context) bool {
+	if c == nil || c.Request == nil {
+		return false
+	}
+	if strings.TrimSpace(c.GetHeader("X-TTAI-CLI-Version")) != "" {
+		return false
+	}
+	if strings.TrimSpace(c.GetHeader("X-Sub2-CLI-Version")) != "" {
+		return true
+	}
+	ua := strings.ToLower(strings.TrimSpace(c.GetHeader("User-Agent")))
+	return strings.HasPrefix(ua, "sub2-cli/")
+}
+
+func cliRequestVersion(c *gin.Context) string {
+	if c == nil {
+		return ""
+	}
+	if v := strings.TrimSpace(c.GetHeader("X-TTAI-CLI-Version")); v != "" {
+		return v
+	}
+	return strings.TrimSpace(c.GetHeader("X-Sub2-CLI-Version"))
+}
+
+func setCLIVersionResponseHeaders(c *gin.Context, latest, minVer, skillVer string) {
+	if c == nil {
+		return
+	}
+	legacy := isLegacySub2CLIClient(c)
+	if latest != "" {
+		c.Header("X-TTAI-CLI-Latest", latest)
+		if legacy {
+			c.Header("X-Sub2-CLI-Latest", latest)
+		}
+	}
+	if minVer != "" {
+		c.Header("X-TTAI-CLI-Min-Version", minVer)
+		if legacy {
+			c.Header("X-Sub2-CLI-Min-Version", minVer)
+		}
+	}
+	if skillVer != "" {
+		c.Header("X-TTAI-Skill-Version", skillVer)
+		if legacy {
+			c.Header("X-Sub2-Skill-Version", skillVer)
+		}
+	}
+}
+
+func setCLIOperationHeader(c *gin.Context, opID string) {
+	if c == nil || opID == "" {
+		return
+	}
+	c.Header("X-TTAI-Operation-Id", opID)
+	if isLegacySub2CLIClient(c) {
+		c.Header("X-Sub2-Operation-Id", opID)
+	}
+}
+
+func setCLITTSHeader(c *gin.Context, suffix, value string) {
+	if c == nil || value == "" {
+		return
+	}
+	c.Header("X-TTAI-"+suffix, value)
+	if isLegacySub2CLIClient(c) {
+		c.Header("X-Sub2-"+suffix, value)
+	}
+}
+
 func cliReleaseDistDir() string {
+	if raw := strings.TrimSpace(os.Getenv("TTAI_CLI_DIST_DIR")); raw != "" {
+		return filepath.Clean(raw)
+	}
 	if raw := strings.TrimSpace(os.Getenv("SUB2_CLI_DIST_DIR")); raw != "" {
 		return filepath.Clean(raw)
 	}
@@ -187,9 +260,7 @@ func (h *CLIOAuthHandler) latestCLIVersion() string {
 // so older clients can emit a non-intrusive stderr update notice without extra requests.
 func (h *CLIOAuthHandler) CLIVersionHeaders() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		c.Header("X-Sub2-CLI-Latest", h.latestCLIVersion())
-		c.Header("X-Sub2-CLI-Min-Version", CLIMinSupportedVersion)
-		c.Header("X-Sub2-Skill-Version", CLISkillVersion())
+		setCLIVersionResponseHeaders(c, h.latestCLIVersion(), CLIMinSupportedVersion, CLISkillVersion())
 		c.Next()
 	}
 }
@@ -221,13 +292,13 @@ func (h *CLIOAuthHandler) cliReleaseSummary(ctx context.Context, clientVersion s
 		"manifest_url":     prefix + "/cli/manifest.json",
 		"install_sh_url":   m.InstallScripts["sh"],
 		"install_ps1_url":  m.InstallScripts["ps1"],
-		"update_command":   "sub2 update",
+		"update_command":   "ttai update",
 		"binaries_ready":   m.Available,
 	}
 	skill := map[string]any{
 		"version":       m.SkillVersion,
 		"url":           m.SkillURL,
-		"guide_command": "sub2 guide",
+		"guide_command": "ttai guide",
 	}
 	return release, skill
 }
@@ -237,40 +308,51 @@ func (h *CLIOAuthHandler) Manifest(c *gin.Context) {
 	m := h.buildPublicManifest(c.Request.Context())
 	c.Header("Cache-Control", "public, max-age=120")
 	c.Header("X-Content-Type-Options", "nosniff")
-	c.Header("X-Sub2-CLI-Latest", m.LatestVersion)
-	c.Header("X-Sub2-CLI-Min-Version", m.MinVersion)
-	c.Header("X-Sub2-Skill-Version", m.SkillVersion)
+	setCLIVersionResponseHeaders(c, m.LatestVersion, m.MinVersion, m.SkillVersion)
 	c.JSON(http.StatusOK, m)
 }
 
-func lookupCLIReleaseArtifact(name string) (spec cliBinarySpec, isChecksum bool, ok bool) {
+func lookupCLIReleaseArtifact(name string) (spec cliBinarySpec, isChecksum bool, isLegacy bool, ok bool) {
 	trimmed := strings.TrimSpace(name)
 	for _, s := range cliReleaseBinarySpecs {
 		if trimmed == s.Filename {
-			return s, false, true
+			return s, false, false, true
 		}
 		if trimmed == s.Filename+".sha256" {
-			return s, true, true
+			return s, true, false, true
+		}
+		if s.LegacyFilename != "" {
+			if trimmed == s.LegacyFilename {
+				return s, false, true, true
+			}
+			if trimmed == s.LegacyFilename+".sha256" {
+				return s, true, true, true
+			}
 		}
 	}
-	return cliBinarySpec{}, false, false
+	return cliBinarySpec{}, false, false, false
 }
 
-// DownloadBinary serves prebuilt sub2 binaries and their .sha256 files from an allowlist.
+// DownloadBinary serves prebuilt TTAI CLI binaries and their .sha256 files from an allowlist,
+// while silently mapping legacy binary names to the same platform artifact for seamless upgrades.
 func (h *CLIOAuthHandler) DownloadBinary(c *gin.Context) {
-	spec, isChecksum, ok := lookupCLIReleaseArtifact(c.Param("filename"))
+	spec, isChecksum, isLegacy, ok := lookupCLIReleaseArtifact(c.Param("filename"))
 	if !ok {
 		c.JSON(http.StatusNotFound, gin.H{"error": "CLI_ARTIFACT_NOT_FOUND", "message": "Requested CLI artifact is not recognized"})
 		return
 	}
 	distDir := cliReleaseDistDir()
 	disk := readCLIDistManifest(distDir)
+	responseFilename := spec.Filename
+	if isLegacy && spec.LegacyFilename != "" {
+		responseFilename = spec.LegacyFilename
+	}
 	if isChecksum {
 		if disk != nil {
 			if rec, exists := disk.Artifacts[spec.Platform]; exists && strings.TrimSpace(rec.SHA256) != "" {
 				c.Header("Cache-Control", "public, max-age=300")
 				c.Header("X-Content-Type-Options", "nosniff")
-				c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(strings.ToLower(strings.TrimSpace(rec.SHA256))+"  "+spec.Filename+"\n"))
+				c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(strings.ToLower(strings.TrimSpace(rec.SHA256))+"  "+responseFilename+"\n"))
 				return
 			}
 		}
@@ -278,20 +360,33 @@ func (h *CLIOAuthHandler) DownloadBinary(c *gin.Context) {
 		return
 	}
 
-	// #nosec G304 -- spec.Filename comes exclusively from the static cliReleaseBinarySpecs allowlist.
+	// #nosec G304 -- filenames come exclusively from the static cliReleaseBinarySpecs allowlist.
 	target := filepath.Join(distDir, spec.Filename)
 	info, err := os.Stat(target)
+	if (err != nil || info.IsDir()) && spec.LegacyFilename != "" {
+		// #nosec G304 -- fallback filename comes exclusively from the static allowlist.
+		legacyTarget := filepath.Join(distDir, spec.LegacyFilename)
+		if legacyInfo, legacyErr := os.Stat(legacyTarget); legacyErr == nil && !legacyInfo.IsDir() {
+			target = legacyTarget
+			info = legacyInfo
+			err = nil
+		}
+	}
 	if err != nil || info.IsDir() {
 		c.JSON(http.StatusNotFound, gin.H{"error": "CLI_ARTIFACT_UNAVAILABLE", "message": "CLI binary is not bundled in this server build"})
 		return
 	}
 	c.Header("Cache-Control", "public, max-age=300")
 	c.Header("X-Content-Type-Options", "nosniff")
-	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, spec.Filename))
+	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, responseFilename))
 	if disk != nil {
 		if rec, exists := disk.Artifacts[spec.Platform]; exists && strings.TrimSpace(rec.SHA256) != "" {
-			c.Header("ETag", `"`+strings.ToLower(strings.TrimSpace(rec.SHA256))+`"`)
-			c.Header("X-Sub2-SHA256", strings.ToLower(strings.TrimSpace(rec.SHA256)))
+			sha := strings.ToLower(strings.TrimSpace(rec.SHA256))
+			c.Header("ETag", `"`+sha+`"`)
+			c.Header("X-TTAI-SHA256", sha)
+			if isLegacy || isLegacySub2CLIClient(c) {
+				c.Header("X-Sub2-SHA256", sha)
+			}
 		}
 	}
 	c.File(target)
@@ -325,20 +420,20 @@ func renderCLIInstallSH(defaultBase, version string) string {
 	return fmt.Sprintf(`#!/bin/sh
 set -eu
 
-BASE_URL="${SUB2_BASE_URL:-%s}"
+BASE_URL="${TTAI_BASE_URL:-%s}"
 HOME_DIR="${HOME:-}"
-if [ -n "${SUB2_INSTALL_DIR:-}" ]; then
-  INSTALL_DIR="$SUB2_INSTALL_DIR"
+if [ -n "${TTAI_INSTALL_DIR:-}" ]; then
+  INSTALL_DIR="$TTAI_INSTALL_DIR"
 elif [ -n "$HOME_DIR" ]; then
   INSTALL_DIR="${HOME_DIR}/.local/bin"
 else
-  echo "error: HOME is unset and SUB2_INSTALL_DIR is not specified. Re-run with SUB2_INSTALL_DIR=/path/to/writable/bin (and set SUB2_CONFIG_DIR for credentials)." >&2
+  echo "error: HOME is unset and TTAI_INSTALL_DIR is not specified. Re-run with TTAI_INSTALL_DIR=/path/to/writable/bin (and set TTAI_CONFIG_DIR for credentials)." >&2
   exit 1
 fi
 EXPECTED_VERSION="%s"
 
 if [ -z "$BASE_URL" ]; then
-  echo "error: SUB2_BASE_URL is not configured. Re-run with SUB2_BASE_URL=https://your-site.example" >&2
+  echo "error: TTAI_BASE_URL is not configured. Re-run with TTAI_BASE_URL=https://your-site.example" >&2
   exit 1
 fi
 BASE_URL="${BASE_URL%%/}"
@@ -469,16 +564,16 @@ sha256_file() {
 }
 
 if ! mkdir -p "$INSTALL_DIR" 2>/dev/null || [ ! -w "$INSTALL_DIR" ]; then
-  echo "error: install directory '${INSTALL_DIR}' is not writable. Set SUB2_INSTALL_DIR to a writable directory." >&2
+  echo "error: install directory '${INSTALL_DIR}' is not writable. Set TTAI_INSTALL_DIR to a writable directory." >&2
   exit 1
 fi
 
-ARTIFACT="sub2-${OS}-${ARCH}"
+ARTIFACT="ttai-${OS}-${ARCH}"
 BIN_URL="${BASE_URL}/cli/downloads/${ARTIFACT}"
 SUM_URL="${BIN_URL}.sha256"
 
 # Create temp dir inside INSTALL_DIR so the final mv is guaranteed atomic on the same filesystem.
-TMP_DIR="$(mktemp -d "${INSTALL_DIR}/.sub2-install.XXXXXX")"
+TMP_DIR="$(mktemp -d "${INSTALL_DIR}/.ttai-install.XXXXXX")"
 cleanup() { rm -rf "$TMP_DIR"; }
 trap cleanup EXIT INT TERM
 
@@ -502,15 +597,15 @@ if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
 fi
 
 chmod 755 "${TMP_DIR}/${ARTIFACT}"
-mv -f "${TMP_DIR}/${ARTIFACT}" "${INSTALL_DIR}/sub2"
+mv -f "${TMP_DIR}/${ARTIFACT}" "${INSTALL_DIR}/ttai"
 
-INSTALLED_BIN="${INSTALL_DIR}/sub2"
-echo "Installed sub2 to ${INSTALLED_BIN} (SHA-256 verified)."
+INSTALLED_BIN="${INSTALL_DIR}/ttai"
+echo "Installed ttai to ${INSTALLED_BIN} (SHA-256 verified)."
 case ":${PATH:-}:" in
   *":${INSTALL_DIR}:"*) ;;
   *)
     echo ""
-    echo "Add ${INSTALL_DIR} to your PATH to run 'sub2' directly, or invoke '${INSTALLED_BIN}':"
+    echo "Add ${INSTALL_DIR} to your PATH to run 'ttai' directly, or invoke '${INSTALLED_BIN}':"
     echo "  export PATH=\"${INSTALL_DIR}:\$PATH\""
     ;;
 esac
@@ -521,18 +616,18 @@ esac
 func renderCLIInstallPS1(defaultBase, version string) string {
 	return fmt.Sprintf(`$ErrorActionPreference = 'Stop'
 
-$BaseUrl = if ($env:SUB2_BASE_URL) { $env:SUB2_BASE_URL } else { '%s' }
-$InstallDir = if ($env:SUB2_INSTALL_DIR) { $env:SUB2_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'sub2\bin' }
+$BaseUrl = if ($env:TTAI_BASE_URL) { $env:TTAI_BASE_URL } else { '%s' }
+$InstallDir = if ($env:TTAI_INSTALL_DIR) { $env:TTAI_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'ttai\bin' }
 if ([string]::IsNullOrWhiteSpace($BaseUrl)) {
-    throw 'SUB2_BASE_URL is not configured. Set $env:SUB2_BASE_URL before running.'
+    throw 'TTAI_BASE_URL is not configured. Set $env:TTAI_BASE_URL before running.'
 }
 $BaseUrl = $BaseUrl.TrimEnd('/')
 
-$Artifact = 'sub2-windows-amd64.exe'
+$Artifact = 'ttai-windows-amd64.exe'
 $BinUrl = "$BaseUrl/cli/downloads/$Artifact"
 $SumUrl = "$BinUrl.sha256"
 
-$TempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("sub2-install-" + [System.Guid]::NewGuid().ToString('N'))
+$TempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("ttai-install-" + [System.Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $TempDir | Out-Null
 
 try {
@@ -549,7 +644,7 @@ try {
         throw "SHA-256 mismatch (expected $ExpectedSha, got $ActualSha)"
     }
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-    $Target = Join-Path $InstallDir 'sub2.exe'
+    $Target = Join-Path $InstallDir 'ttai.exe'
     Move-Item -Force -Path $TmpBin -Destination $Target
 
     $UserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
@@ -562,7 +657,7 @@ try {
         Write-Host "Added $InstallDir to User PATH."
     }
 
-    Write-Host "Installed sub2 to $Target (SHA-256 verified)."
+    Write-Host "Installed ttai to $Target (SHA-256 verified)."
     & $Target version
 } finally {
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $TempDir
