@@ -206,4 +206,84 @@ describe('admin media site-price editor', () => {
 
     wrapper.unmount()
   })
+
+  it('renders Kling 4.5 (per-second with 19s/11s internal switchover) and Kling 4.5 Ref (480p/1080p base+step) recommendations accurately', async () => {
+    const kling45Target: MediaPriceTarget = {
+      id: 'kling-4.5',
+      kind: 'video',
+      groupId: 50,
+      storage: 'model_pricing',
+      tiers: ['480p', '1080p'],
+      upstreamRouting: {
+        live: true,
+        pricing_model: 'per_second',
+        min_seconds: 4,
+        max_seconds: 45,
+        tiers: {
+          '480p': { per_second_cost: 0.16, per_request_cost: 2.9, active_sku_count: 2 },
+          '1080p': { per_second_cost: 0.45, per_request_cost: 4.6, active_sku_count: 2 },
+        },
+      },
+    }
+    vi.mocked(getById).mockResolvedValueOnce({
+      id: 50,
+      platform: 'openai',
+      name: '生视频',
+      model_pricing: [],
+      updated_at: first,
+    } as unknown as AdminGroup)
+
+    const w1 = mount(MediaModelPriceEditor, {
+      props: { label: '可灵 4.5', target: kling45Target },
+    })
+    await flushPromises()
+    await w1.get('[data-testid="apply-cc-suggested-prices"]').trigger('click')
+    expect((w1.get('input[data-tier="480p"]').element as HTMLInputElement).value).toBe('0.29')
+    expect((w1.get('input[data-tier="1080p"]').element as HTMLInputElement).value).toBe('0.81')
+    const p1 = w1.get('[data-testid="cc-profit-preview"]').text()
+    expect(p1).toContain('4–18s 按秒(¥0.16/s)，19–45s 切按次(¥2.90)')
+    expect(p1).toContain('4–10s 按秒(¥0.45/s)，11–45s 切按次(¥4.60)')
+    w1.unmount()
+
+    const kling45RefTarget: MediaPriceTarget = {
+      id: 'kling-4.5-ref',
+      kind: 'video',
+      groupId: 50,
+      storage: 'model_pricing',
+      tiers: ['480p:base', '480p:step', '1080p:base', '1080p:step'],
+      upstreamRouting: {
+        live: true,
+        pricing_model: 'base_plus_second',
+        min_seconds: 4,
+        max_seconds: 45,
+        tiers: {
+          '480p': { per_request_cost: 2.9, max_request_cost: 2.9, active_sku_count: 1 },
+          '1080p': { per_request_cost: 4.6, max_request_cost: 4.6, active_sku_count: 1 },
+        },
+      },
+    }
+    vi.mocked(getById).mockResolvedValueOnce({
+      id: 50,
+      platform: 'openai',
+      name: '生视频',
+      model_pricing: [],
+      updated_at: first,
+    } as unknown as AdminGroup)
+
+    const w2 = mount(MediaModelPriceEditor, {
+      props: { label: '可灵 4.5 多图参考', target: kling45RefTarget },
+    })
+    await flushPromises()
+    await w2.get('[data-testid="apply-cc-suggested-prices"]').trigger('click')
+    expect((w2.get('input[data-tier="480p:base"]').element as HTMLInputElement).value).toBe('4.40')
+    expect((w2.get('input[data-tier="480p:step"]').element as HTMLInputElement).value).toBe('0.18')
+    expect((w2.get('input[data-tier="1080p:base"]').element as HTMLInputElement).value).toBe('6.90')
+    expect((w2.get('input[data-tier="1080p:step"]').element as HTMLInputElement).value).toBe('0.30')
+    const p2 = w2.get('[data-testid="cc-profit-preview"]').text()
+    expect(p2).toContain('480P')
+    expect(p2).toContain('1080P')
+    expect(p2).toContain('45s ¥11.78')
+    expect(p2).toContain('45s ¥19.20')
+    w2.unmount()
+  })
 })

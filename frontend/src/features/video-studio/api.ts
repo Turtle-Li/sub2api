@@ -67,6 +67,8 @@ export const CC_VIDEO_MODEL_IDS = [
   'seedance-2.0',
   'seedance-2.0-fast',
   'seedance-2.0-mini',
+  'kling-4.5',
+  'kling-4.5-ref',
 ] as const
 
 export function isCCVideoId(id: string): boolean {
@@ -76,7 +78,10 @@ export function isCCVideoId(id: string): boolean {
 export function supportsCombinedVideoMaterials(
   model: Pick<VideoModel, 'id' | 'provider' | 'supports_combined_frames_and_references'>,
 ): boolean {
-  return model.supports_combined_frames_and_references === true || model.provider === 'cc' || isCCVideoId(model.id)
+  if (model.supports_combined_frames_and_references !== undefined) {
+    return model.supports_combined_frames_and_references
+  }
+  return (model.provider === 'cc' || isCCVideoId(model.id)) && !model.id.startsWith('kling-')
 }
 
 export function videoPromptLimit(
@@ -118,6 +123,8 @@ const canonicalVideoModelLabels: Readonly<Record<string, string>> = {
   'seedance-2.0': 'Seedance 2.0',
   'seedance-2.0-fast': 'Seedance 2.0 Fast',
   'seedance-2.0-mini': 'Seedance 2.0 Mini',
+  'kling-4.5': '可灵 4.5',
+  'kling-4.5-ref': '可灵 4.5 多图参考',
 }
 
 /** Single public display-name resolver across picker, trigger, gallery, detail, and canvas. */

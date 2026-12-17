@@ -51,7 +51,7 @@ type ccCatalogSnapshot struct {
 
 func isSeedanceCatalogName(name string) bool {
 	low := strings.ToLower(strings.TrimSpace(name))
-	return strings.Contains(low, "sd2") || strings.Contains(low, "sd-2") || strings.Contains(low, "seedance")
+	return strings.Contains(low, "sd2") || strings.Contains(low, "sd-2") || strings.Contains(low, "seedance") || strings.Contains(low, "kling")
 }
 
 func ccLiveUpstreamCost(price, ratio float64) float64 {

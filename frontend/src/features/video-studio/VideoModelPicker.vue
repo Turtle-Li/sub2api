@@ -251,8 +251,8 @@ let opener: HTMLElement | undefined
 function videoModelBrand(model: Pick<VideoModel, 'id' | 'provider'>): string {
   const p = model.provider.trim().toLowerCase()
   const m = model.id.trim().toLowerCase()
-  if (m.includes('seedance') || m.includes('seedream') || p === 'cc') return '豆包 Seedance'
   if (m.includes('kling') || p === 'kling') return '可灵 Kling'
+  if (m.includes('seedance') || m.includes('seedream') || p === 'cc') return '豆包 Seedance'
   if (m.includes('wan') || p === 'wan') return '通义万相'
   if (m.includes('muse') || p === 'muse') return 'Muse'
   if (m.includes('minimax') || m.includes('h3') || p === 'h3' || p === 'goodput') return 'MiniMax'
@@ -577,6 +577,10 @@ function optionCapabilitySummary(model: VideoModel) {
       return `${durationBadge(model)} · 2.0 快速出片 · 真人不卡脸`
     case 'seedance-2.0-mini':
       return `${durationBadge(model)} · 轻量低价 · 真人不卡脸`
+    case 'kling-4.5':
+      return `${durationBadge(model)} · 文生/首尾帧 · 最高 1080P`
+    case 'kling-4.5-ref':
+      return `${durationBadge(model)} · 最多 6 图参考 · 最高 1080P`
   }
   const parts = [durationBadge(model)]
   if (model.supports_frames && model.max_references > 0) parts.push('首尾帧 · 全参多模态')
@@ -604,6 +608,10 @@ function modelDescription(model: VideoModel): string {
       return 'MiniMax 海螺 H3，性价比高、动态自然流畅，适合日常短视频镜头与快速批量出片。'
     case 'kling-video-v3':
       return '可灵 3.0，擅长写实物理运动与首尾帧过渡控制，适合影视镜头与商业短片。'
+    case 'kling-4.5':
+      return '可灵 4.5 新一代旗舰模型，支持 4–45 秒超长镜头、480P / 1080P 六种画幅与文生 / 首尾帧（最多 2 张图），物理写实与运镜连贯性大幅提升。'
+    case 'kling-4.5-ref':
+      return '可灵 4.5 多图参考专版，支持 4–45 秒长镜头与最多 6 张有序参考图锁定角色、场景与服装一致性（480P / 1080P，起步价含 4 秒、越长单秒越划算）。'
     case 'muse-video':
       return 'Muse 影视风格视频模型，支持多模态参考与自然语言画质/比例意图，时长由模型自动决定。'
     case 'wan/wan3.0-video':
@@ -653,6 +661,7 @@ function sizeCapability(model: VideoModel) {
     return '480P · 720P（6 种画幅）'
   }
   if (model.id === 'seedance-2.0' || model.id === 'seedance-2.0-fast') return '720P（6 种画幅）'
+  if (model.id === 'kling-4.5' || model.id === 'kling-4.5-ref') return '480P · 1080P（6 种画幅）'
   if (model.id === 'wan/wan3.0-video') return '480P · 720P · 1080P（多画幅）'
   if (model.id === 'kling-video-v3') return '720P（16:9 · 9:16 · 1:1）'
   if (model.id === 'minimax/h3' || model.id === 'minimax/h3-fast') return '720P（16:9 · 9:16 · 1:1 · 4:3 · 21:9）'

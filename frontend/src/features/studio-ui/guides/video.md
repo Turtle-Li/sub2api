@@ -50,7 +50,9 @@ printf '%s\n' "$CATALOG" | jq '.data[].id'
 | `seedance-2.5-flash`（Seedance 2.5 Flash） | `seconds`/`duration`（5–30 整数）、`size`（480P / 720P 六种画幅）；按分辨率每秒单价计费 | 2.5 极速高性价比版，原生真人不卡脸：支持首尾帧与最多 10 图 + 5 音频 + 5 视频同传（其中参考视频仅支持 480P）、15,000 字脚本 |
 | `seedance-2.0`（Seedance 2.0） | `seconds`/`duration`（4–15 整数）、`size`（720P 六种画幅）；按秒计费 | 经典 2.0 满血版，原生真人不卡脸：支持首尾帧与最多 9 图 + 3 音频 + 3 视频同传、15,000 字脚本 |
 | `seedance-2.0-fast`（Seedance 2.0 Fast） | `seconds`/`duration`（4–15 整数）、`size`（720P 六种画幅）；按秒计费 | 2.0 快速版，原生真人不卡脸：支持首尾帧与最多 9 图 + 3 音频 + 3 视频同传、15,000 字脚本 |
-| `seedance-2.0-mini`（Seedance 2.0 Mini） | `seconds`/`duration`（4–15 整数）、`size`（480P / 720P 六种画幅）；按分辨率每秒单价计费 | 2.0 轻量入门版，原生真人不卡脸：支持首尾帧与最多 9 图 + 3 音频同传（不含参考视频）、15,000 字脚本 |
+| `seedance-2.0-mini`（Seedance 2.0 Mini） | `seconds`/`duration`（4–15 整数）、`size`（480P / 720P 六种画幅）；起步价（含 4 秒）+ 续秒加价 | 2.0 轻量入门版，原生真人不卡脸：支持首尾帧与最多 9 图 + 3 音频同传（不含参考视频）、15,000 字脚本 |
+| `kling-4.5`（可灵 4.5） | `seconds`/`duration`（4–45 整数）、`size`（480P / 1080P 六种画幅）或 `resolution`+`ratio`/`aspect_ratio`（省略默认 `832x480`）；按分辨率每秒单价计费 | 新一代可灵 4.5：支持文生与首尾帧（最多 2 张图，`first_frame`/`last_frame` 或 1–2 张 `reference_image`，不支持音频/视频参考），支持公网 `http(s)://` URL 或 Base64 |
+| `kling-4.5-ref`（可灵 4.5 多图参考） | `seconds`/`duration`（4–45 整数）、`size`（480P / 1080P 六种画幅，省略默认 `832x480`）；起步价（含 4 秒）+ 续秒加价 | 可灵 4.5 多图参考专版：支持上传最多 6 张有序 `reference_image` 锁定角色与场景一致性（不支持首尾帧、音频或视频参考），支持公网 `http(s)://` URL 或 Base64 |
 
 - 参考素材统一使用 `data:<MIME>;base64,<本地文件 Base64>`，不要填本机路径、网盘地址或上游 URL；单个素材不超过 8 MiB，`last_frame` 必须与 `first_frame` 配对。
 

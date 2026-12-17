@@ -173,6 +173,21 @@ func TestVideoInvalidLocalInputsNeverDispatch(t *testing.T) {
 	for _, flags := range [][]string{{"--seconds", "4"}, {"--seconds", "31"}, {"--last-frame", p}, {"--first-frame", p, "--first-frame", p}, {"--ref-audio", p}, {"--ref-video", p}, {"--ref-image", oversize}, {"--ref-video", videoTestFile(t, "fake.mp4", "not video")}, {"--ref", videoTestFile(t, "empty.jpg", "")}, strings.Fields(strings.Repeat("--ref x ", 51)), {"--ref-video", "https://127.0.0.1/private"}, {"--ref-audio", "http://[::1]/x"}, {"--first-frame", "https://localhost./x"}, {"--ref-image", "https://a:b@public.example.org"}} {
 		runVideoCLI(t, app, false, append([]string{"video", "generate", "--model", "seedance-2.5", "--prompt", "x", "--seconds", "5"}, flags...)...)
 	}
+	for _, tc := range []struct {
+		model string
+		flags []string
+	}{
+		{"seedance-2.0-fast", []string{"--seconds", "3"}},
+		{"seedance-2.0-fast", []string{"--seconds", "16"}},
+		{"kling-4.5", []string{"--seconds", "3"}},
+		{"kling-4.5", []string{"--seconds", "46"}},
+		{"kling-4.5", []string{"--seconds", "5", "--ref-image", "https://cdn.example.org/a.png"}},
+		{"kling-4.5-ref", []string{"--seconds", "3"}},
+		{"kling-4.5-ref", []string{"--seconds", "46"}},
+		{"kling-4.5-ref", []string{"--seconds", "5", "--first-frame", "https://cdn.example.org/a.png"}},
+	} {
+		runVideoCLI(t, app, false, append([]string{"video", "generate", "--model", tc.model, "--prompt", "x"}, tc.flags...)...)
+	}
 	runVideoCLI(t, app, false, "video", "quote", "--model", "h3", "--prompt", "x", "--seconds", "5", "--first-frame", p, "--ref", p)
 }
 
@@ -272,5 +287,91 @@ func TestCCVideoMediaLimits(t *testing.T) {
 	img := videoTestFile(t, "photo.jpg", jpgBuf.String())
 	if err := addVideoMedia(payload(1), img, img, []videoReference{{"image", img}}); err != nil {
 		t.Fatal(err)
+	}
+
+	// kling-4.5: supports first/last frame (max 2) via flags OR 1-2 reference_image aliases via typed media, no mixing, no audio/video.
+	k45 := func() map[string]any { return map[string]any{"model": "kling-4.5", "prompt": "waves"} }
+	if err := addVideoMedia(k45(), cdn, cdn, nil); err != nil {
+		t.Fatalf("kling-4.5 frames rejected: %v", err)
+	}
+	if addVideoMedia(k45(), "", "", []videoReference{{"image", cdn}}) == nil {
+		t.Error("kling-4.5 accepted --ref-image flag (must use --first-frame/--last-frame or kling-4.5-ref)")
+	}
+	k45Alias := map[string]any{
+		"model":  "kling-4.5",
+		"prompt": "waves",
+		"media": []any{
+			map[string]any{"type": "reference_image", "url": cdn},
+			map[string]any{"type": "reference_image", "url": cdn},
+		},
+	}
+	if err := addVideoMedia(k45Alias, "", "", nil); err != nil {
+		t.Fatalf("kling-4.5 2 typed reference_image aliases rejected: %v", err)
+	}
+	k45Mixed := map[string]any{
+		"model":  "kling-4.5",
+		"prompt": "waves",
+		"media": []any{
+			map[string]any{"type": "first_frame", "url": cdn},
+			map[string]any{"type": "reference_image", "url": cdn},
+		},
+	}
+	if addVideoMedia(k45Mixed, "", "", nil) == nil {
+		t.Error("kling-4.5 accepted mixed frame + reference_image")
+	}
+	k45Three := map[string]any{
+		"model":  "kling-4.5",
+		"prompt": "waves",
+		"media": []any{
+			map[string]any{"type": "reference_image", "url": cdn},
+			map[string]any{"type": "reference_image", "url": cdn},
+			map[string]any{"type": "reference_image", "url": cdn},
+		},
+	}
+	if addVideoMedia(k45Three, "", "", nil) == nil {
+		t.Error("kling-4.5 accepted 3 images")
+	}
+	if addVideoMedia(k45(), "", "", []videoReference{{"audio", cdn}}) == nil {
+		t.Error("kling-4.5 accepted audio")
+	}
+	if addVideoMedia(k45(), "", "", []videoReference{{"video", cdn}}) == nil {
+		t.Error("kling-4.5 accepted video")
+	}
+
+	// kling-4.5-ref: no frames, up to 6 reference images, no audio/video.
+	k45Ref := func() map[string]any { return map[string]any{"model": "kling-4.5-ref", "prompt": "waves"} }
+	six := make([]videoReference, 6)
+	for i := range six {
+		six[i] = videoReference{"image", cdn}
+	}
+	pRef := k45Ref()
+	if err := addVideoMedia(pRef, "", "", six); err != nil || len(pRef["media"].([]any)) != 6 {
+		t.Fatalf("kling-4.5-ref 6 images failed: %v", err)
+	}
+	if addVideoMedia(k45Ref(), "", "", append(six, videoReference{"image", cdn})) == nil {
+		t.Error("kling-4.5-ref accepted 7 images")
+	}
+	if addVideoMedia(k45Ref(), cdn, "", nil) == nil {
+		t.Error("kling-4.5-ref accepted first_frame")
+	}
+	if addVideoMedia(k45Ref(), "", "", []videoReference{{"audio", cdn}}) == nil {
+		t.Error("kling-4.5-ref accepted audio")
+	}
+	if addVideoMedia(k45Ref(), "", "", []videoReference{{"video", cdn}}) == nil {
+		t.Error("kling-4.5-ref accepted video")
+	}
+
+	// Verify 4s and 45s quote dispatches succeed on kling-4.5 / kling-4.5-ref.
+	for _, tc := range []struct {
+		model, seconds string
+	}{
+		{"kling-4.5", "4"},
+		{"kling-4.5", "45"},
+		{"kling-4.5-ref", "45"},
+	} {
+		app := newCanvasExportTestApp(t, func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, `{"code":0,"data":{"quote_id":"ok"}}`)
+		})
+		runVideoCLI(t, app, true, "video", "quote", "--model", tc.model, "--prompt", "waves", "--seconds", tc.seconds)
 	}
 }

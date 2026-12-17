@@ -52,6 +52,11 @@ export function videoQuoteId(model: VideoModel | null, hasReferenceVideo = false
   return model.quote_id?.trim() || ''
 }
 
+function defaultCCQuoteSize(model: VideoModel): string {
+  if (model.sizes?.includes('1280x720')) return '1280x720'
+  return model.sizes?.[0] || '1280x720'
+}
+
 function resolveQuoteTable(
   model: VideoModel,
   size: string,
@@ -60,11 +65,11 @@ function resolveQuoteTable(
   if (hasReferenceVideo && isCCVideoModel(model)) {
     const refTable = model.reference_video_size_quotes
     if (!refTable) return undefined
-    const effectiveSize = size || '1280x720'
+    const effectiveSize = size || defaultCCQuoteSize(model)
     return refTable[effectiveSize]
   }
   if (isCCVideoModel(model)) {
-    const effectiveSize = size || '1280x720'
+    const effectiveSize = size || defaultCCQuoteSize(model)
     if (model.size_quotes !== undefined) return model.size_quotes[effectiveSize]
     return model.quotes
   }

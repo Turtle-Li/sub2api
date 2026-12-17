@@ -630,3 +630,96 @@ func TestCCVideoArchiveFollowsSafeHTTPSRedirectAndBlocksUnsafeTargets(t *testing
 		require.Equal(t, ccArchiveMaxRedirects+1, calls)
 	})
 }
+
+func TestCCVideoLongUpstreamHangWaitsNeverResubmitsAndRefundsOnTerminalFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		age       time.Duration
+		finalPoll string
+	}{
+		{"hung_185m_then_failed", 185 * time.Minute, `{"task_id":"native_hang","status":"FAILED: upstream timeout auto-refund"}`},
+		{"hung_185m_then_timeout", 185 * time.Minute, `{"task_id":"native_hang","status":"TIMEOUT"}`},
+		{"hung_185m_then_cancelled", 185 * time.Minute, `{"task_id":"native_hang","status":"CANCELLED"}`},
+		{"hung_12h_review_then_expired", 12 * time.Hour, `{"task_id":"native_hang","status":"EXPIRED"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			k, _ := ccTestCard(CCVideoModel)
+			repo := &ccTestLedger{}
+			posts, polls := 0, 0
+			phase := "running"
+			gw := ccTestGateway(repo, goodPutReconcileTransport{call: func(req *http.Request, _ int64) (*http.Response, error) {
+				if req.Method == http.MethodPost {
+					posts++
+					return ccTestHTTP(`{"task_id":"native_hang","status":"PENDING"}`), nil
+				}
+				polls++
+				switch phase {
+				case "running":
+					return ccTestHTTP(`{"task_id":"native_hang","status":"RUNNING"}`), nil
+				case "transient_503":
+					resp := ccTestHTTP(`{"error":"upstream overloaded"}`)
+					resp.StatusCode = http.StatusServiceUnavailable
+					return resp, nil
+				default:
+					return ccTestHTTP(tc.finalPoll), nil
+				}
+			}})
+
+			job, err := gw.SubmitCCVideoJob(ctx, k, &CCVideoRequest{Prompt: "ocean", Size: "1280x720", Seconds: 5, Model: CCVideoModel})
+			require.NoError(t, err)
+			require.Equal(t, "pending", job.State)
+			require.Equal(t, 1, posts)
+			require.Equal(t, 1, repo.reservations)
+
+			// Simulate long upstream hang (e.g. 185 minutes) with RUNNING + transient 503:
+			// job stays pending (or review past 10h), NEVER re-POSTs, NEVER refunds early.
+			repo.job.CreatedAt = time.Now().Add(-tc.age)
+			gw.reconcileCCVideo(ctx)
+			if tc.age >= 10*time.Hour {
+				require.Equal(t, "review", repo.job.State)
+				require.Zero(t, repo.refunded)
+				// Allow test ledger to claim review row with confirmed native_id (matching claimCC SQL).
+				repo.job.State = "review"
+				// Manually invoke the review re-poll via a small wrapper ledger behavior:
+				reviewRepo := &ccReviewClaimLedger{ccTestLedger: repo}
+				gw.usageBillingRepo = reviewRepo
+				phase = "failed"
+				gw.reconcileCCVideo(ctx)
+				require.Equal(t, "failed", repo.job.State)
+				require.InDelta(t, repo.job.HoldAmount, repo.refunded, 1e-8)
+				require.Equal(t, 1, posts, "must never re-submit or switch channel")
+				return
+			}
+
+			require.Equal(t, "pending", repo.job.State)
+			require.Zero(t, repo.refunded)
+
+			phase = "transient_503"
+			gw.reconcileCCVideo(ctx)
+			require.Equal(t, "pending", repo.job.State)
+			require.Zero(t, repo.refunded)
+
+			// Upstream finally fails/times out after 180+ minutes -> atomically marks failed & refunds 100%.
+			phase = "failed"
+			gw.reconcileCCVideo(ctx)
+			require.Equal(t, "failed", repo.job.State)
+			require.InDelta(t, repo.job.HoldAmount, repo.refunded, 1e-8)
+			require.Equal(t, 1, posts, "must never re-submit or switch channel")
+			require.Equal(t, 3, polls)
+		})
+	}
+}
+
+type ccReviewClaimLedger struct {
+	*ccTestLedger
+}
+
+func (r *ccReviewClaimLedger) CCVideoJobs() CCVideoJobRepository { return r }
+func (r *ccReviewClaimLedger) ClaimVideoJob(context.Context) (*DurableVideoJob, error) {
+	if r.job.State != "pending" && r.job.State != "review" {
+		return nil, nil
+	}
+	j := r.job
+	return &j, nil
+}

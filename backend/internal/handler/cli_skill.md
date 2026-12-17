@@ -112,7 +112,7 @@ sub2 video poster "$video_job" --out ./poster.jpg --json
 sub2 video download "$video_job" --out ./clip.mp4 --json
 ```
 
-Seedance 系列支持 2.5（`seedance-2.5` / `seedance-2.5-portrait` 真人人脸免审 / `seedance-2.5-flash`，5–30 整秒）与 2.0（`seedance-2.0` / `seedance-2.0-fast` / `seedance-2.0-mini`，4–15 整秒），统一按所选清晰度与秒数线性计费；支持首尾帧（`--first-frame` / `--last-frame`）及参考素材（`--ref-image` / `--ref-audio` / `--ref-video`，可传本地文件或公网 URL，提交前请带完整素材 `quote` 并传 `--quote-id <pricing_revision>`；站点自动动态巡检上游在架规格并优先调度最优通道，若单次渠道失败并自动退款且重试仍不可用，请重新查看 `capabilities --module video --compact --json` 切换其他可用视频模型）。
+Seedance 系列支持 2.5（`seedance-2.5` / `seedance-2.5-portrait` 真人人脸免审 / `seedance-2.5-flash`，5–30 整秒，按秒计费）与 2.0（`seedance-2.0` / `seedance-2.0-fast` / `seedance-2.0-mini`，4–15 整秒，起步价含 4 秒 + 续秒加价）；可灵 4.5 系列支持 `kling-4.5`（4–45 整秒，480P/1080P，按秒计费，文生或首尾帧最多 2 图）与 `kling-4.5-ref`（4–45 整秒，480P/1080P，起步价含 4 秒 + 续秒加价，支持最多 6 张参考图 `--ref-image`）。上述 CC 渠道模型均支持本地文件或公网 URL，提交前请带完整素材 `quote` 并传 `--quote-id <pricing_revision>`；站点自动动态巡检上游在架规格并优先调度最优通道，若单次渠道失败并自动退款且重试仍不可用，请重新查看 `capabilities --module video --compact --json` 切换其他可用视频模型。
 
 ### AI 配音与自定义声纹
 

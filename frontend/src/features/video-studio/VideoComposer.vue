@@ -470,6 +470,9 @@ const priceHint = computed(() => {
   const m = model.value
   if (!m) return '以当前账号的可用报价为准。'
   if (isCCVideoModel(m)) {
+    if (isBasePlusSecondVideoModel(m)) {
+      return '起步价含最短时长、超出按续秒加价（越长单秒越划算），生成成功后按提交前确认的总价结算；失败自动退还冻结。'
+    }
     return '按所选清晰度与秒数计费，生成成功后按提交前确认的总价结算；失败自动退还冻结。'
   }
   if (isWanVideo(m)) return '按核实的实际秒数与分辨率档位结算，多余冻结将释放。'
@@ -662,9 +665,11 @@ const durationMarks = computed(() => {
   if (!b) return [] as Array<{ value: number; pct: number }>
   const span = Math.max(1, b.max - b.min)
   const mid = Math.round((b.min + b.max) / 2)
-  const raw = b.max >= 20
-    ? [b.min, Math.min(10, mid), mid, b.max]
-    : [b.min, mid, b.max]
+  const raw = b.max >= 40
+    ? [b.min, 15, 30, b.max]
+    : b.max >= 20
+      ? [b.min, Math.min(10, mid), mid, b.max]
+      : [b.min, mid, b.max]
   const unique = [...new Set(raw.filter(n => n >= b.min && n <= b.max))].sort((a, z) => a - z)
   return unique.map(value => ({ value, pct: ((value - b.min) / span) * 100 }))
 })

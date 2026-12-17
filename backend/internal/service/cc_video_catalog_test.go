@@ -41,6 +41,10 @@ const ccPricingFixture = `{"success":true,"pricing_version":"v1","group_ratio":{
 {"model_name":"sd-2-c7","model_price":2.8,"enable_groups":["default"]},
 {"model_name":"cc-sd2-mini-480","model_price":0.8,"enable_groups":["default"]},
 {"model_name":"cc-sd2-mini-720","model_price":1.2,"enable_groups":["default"]},
+{"model_name":"cc-kling-4.5-480","model_price":0.16,"enable_groups":["default"],"description":"kling-4.5-preview ，只支持文生和首尾帧，即2图，按参考图传参第一张为首帧，第二张为尾帧。480p，4-45s"},
+{"model_name":"cc-kling-4.5-t-480","model_price":2.9,"enable_groups":["default"],"description":"kling-4.5-preview ，最多6图，480p，4-45s"},
+{"model_name":"cc-kling-4.5-1080","model_price":0.45,"enable_groups":["default"],"description":"kling-4.5-preview ，只支持文生和首尾帧，即2图，按参考图传参第一张为首帧，第二张为尾帧。1080p，4-45s"},
+{"model_name":"cc-kling-4.5-t-1080","model_price":4.6,"enable_groups":["default"],"description":"kling-4.5-preview ，最多6图，1080p，4-45s"},
 {"model_name":"cc-sd2.5-ultra-future","model_price":0.99,"enable_groups":["default"]}]}`
 
 func resetCCVideoCatalogForTest(t *testing.T) {
@@ -70,7 +74,7 @@ func TestCCVideoLiveRoutingAndPerSecondUserPrice(t *testing.T) {
 	resetCCVideoCatalogForTest(t)
 	setCCVideoCatalogSnapshotForTest(t, ccPricingFixture)
 	snap, _ := currentCCVideoCatalog()
-	require.Len(t, snap.Models, 23)
+	require.Len(t, snap.Models, 27)
 	require.Equal(t, []string{"cc-sd2.5-ultra-future"}, snap.NewSeedance)
 
 	// User-facing pricing stays strictly linear per second (admin configured),
@@ -96,6 +100,11 @@ func TestCCVideoLiveRoutingAndPerSecondUserPrice(t *testing.T) {
 		{CCVideoFlashModel, "832x480", 5, false, "cc-sd2.5-flash-480", .28, 1.4},
 		{CCVideoFlashModel, "832x480", 30, false, "cc-sd2.5-flash-t-480", .28, 8.4},
 		{CCVideo20MiniModel, "832x480", 10, false, "cc-sd2-mini-480", .25, 2.5},
+		{CCVideoKling45Model, "832x480", 18, false, "cc-kling-4.5-480", .29, 5.22},
+		{CCVideoKling45Model, "832x480", 19, false, "cc-kling-4.5-t-480", .29, 5.51},
+		{CCVideoKling45Model, "1920x1080", 10, false, "cc-kling-4.5-1080", .81, 8.1},
+		{CCVideoKling45Model, "1920x1080", 11, false, "cc-kling-4.5-t-1080", .81, 8.91},
+		{CCVideoKling45RefModel, "1920x1080", 4, false, "cc-kling-4.5-t-1080", .81, 3.24},
 	} {
 		k, accounts := ccTestCard(tc.model)
 		p, ok := ResolveCCVideoPlan(k.Group, tc.model, tc.size, tc.seconds, tc.video, 1, accounts)

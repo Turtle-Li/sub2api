@@ -119,8 +119,7 @@ func MediaStudioVideoAdminConfig(cfg *config.Config) MediaStudioAdminVideo {
 			OfficialPriceTiers: mediaStudioVideoOfficialTiers(id),
 		}
 		unified := gateway.VideoStudioUnifiedGroupID
-		switch id {
-		case CCVideoModel, CCVideoPortraitModel, CCVideoFlashModel, CCVideo20Model, CCVideo20FastModel, CCVideo20MiniModel:
+		if IsCCVideoModel(id) {
 			model.GroupID = gateway.CCVideoGroupID
 			if unified > 0 {
 				model.GroupID = unified
@@ -128,33 +127,36 @@ func MediaStudioVideoAdminConfig(cfg *config.Config) MediaStudioAdminVideo {
 			model.DispatchEnabled = gateway.CCVideoEnabled && model.GroupID > 0
 			model.PriceTiers = CCVideoAdminPriceTiers(id)
 			model.UpstreamRouting = CCVideoAdminRoutingStatus(id)
-		case MuseVideoModel:
-			model.GroupID = gateway.VideoStudioMuseGroupID
-			if unified > 0 {
-				model.GroupID = unified
-			}
-			model.DispatchEnabled = true // An eligible exclusive Muse group can also be selected per user.
-		case GoodPutH3Model:
-			model.GroupID = gateway.GoodPutVideoPublicGroupID
-			if unified > 0 {
-				model.GroupID = unified
-			}
-			model.DispatchEnabled = model.GroupID > 0 && (unified > 0 || gateway.VideoStudioH3GroupID == 0 || model.GroupID == gateway.VideoStudioH3GroupID)
-		case KlingVideoModel:
-			model.GroupID = gateway.VideoStudioKlingGroupID
-			if unified > 0 {
-				model.GroupID = unified
-			}
-			model.DispatchEnabled = model.GroupID > 0 && gateway.WorkBuddyVideoKlingEnabled && config.WorkBuddyVideoOrigin(gateway.WorkBuddyVideoBaseURL) != ""
-		default:
-			if _, ok := goodPutWanSpec(id); ok {
-				model.GroupID = gateway.GoodPutVideoWanGroupID
+		} else {
+			switch id {
+			case MuseVideoModel:
+				model.GroupID = gateway.VideoStudioMuseGroupID
 				if unified > 0 {
 					model.GroupID = unified
 				}
-				model.DispatchEnabled = model.GroupID > 0 && gateway.GoodPutVideoWanEnabled
-				model.PriceStorage = "video_model_prices"
-				model.PriceTiers = mediaStudioVideoOfficialTiers(id)
+				model.DispatchEnabled = true // An eligible exclusive Muse group can also be selected per user.
+			case GoodPutH3Model:
+				model.GroupID = gateway.GoodPutVideoPublicGroupID
+				if unified > 0 {
+					model.GroupID = unified
+				}
+				model.DispatchEnabled = model.GroupID > 0 && (unified > 0 || gateway.VideoStudioH3GroupID == 0 || model.GroupID == gateway.VideoStudioH3GroupID)
+			case KlingVideoModel:
+				model.GroupID = gateway.VideoStudioKlingGroupID
+				if unified > 0 {
+					model.GroupID = unified
+				}
+				model.DispatchEnabled = model.GroupID > 0 && gateway.WorkBuddyVideoKlingEnabled && config.WorkBuddyVideoOrigin(gateway.WorkBuddyVideoBaseURL) != ""
+			default:
+				if _, ok := goodPutWanSpec(id); ok {
+					model.GroupID = gateway.GoodPutVideoWanGroupID
+					if unified > 0 {
+						model.GroupID = unified
+					}
+					model.DispatchEnabled = model.GroupID > 0 && gateway.GoodPutVideoWanEnabled
+					model.PriceStorage = "video_model_prices"
+					model.PriceTiers = mediaStudioVideoOfficialTiers(id)
+				}
 			}
 		}
 		result.Models = append(result.Models, model)

@@ -227,6 +227,19 @@ func (r CCVideoRequest) body(ctx context.Context, j DurableVideoJob, store ccInp
 	}
 	input := map[string]any{"prompt": r.Prompt}
 	if len(media) > 0 {
+		if strings.HasPrefix(p.UpstreamModel, "cc-kling-4.5") {
+			// Upstream Kling 4.5 accepts images via type "reference_image", treating
+			// the first item as first_frame and the second item as last_frame.
+			normalized := make(CCMediaList, 0, len(media))
+			for _, role := range []string{"first_frame", "last_frame", "reference_image"} {
+				for _, m := range media {
+					if m.Type == role {
+						normalized = append(normalized, CCVideoMedia{Type: "reference_image", URL: m.URL})
+					}
+				}
+			}
+			media = normalized
+		}
 		input["media"] = media
 	}
 	return json.Marshal(map[string]any{"model": p.UpstreamModel, "input": input, "parameters": map[string]any{"duration": p.Seconds, "ratio": p.Ratio, "resolution": p.Resolution}})
@@ -272,6 +285,16 @@ func decodeCCReceipt(reader io.Reader, expected string) (ccReceipt, error) {
 	return decodeCCReceiptBytes(b, expected)
 }
 
+func isCCPollTerminalFailureStatus(upperStatus string) bool {
+	base, _, _ := strings.Cut(upperStatus, ":")
+	switch strings.TrimSpace(base) {
+	case "FAILED", "FAILURE", "CANCELLED", "CANCELED", "EXPIRED", "TIMEOUT", "TIMED_OUT":
+		return true
+	default:
+		return false
+	}
+}
+
 func decodeCCReceiptBytes(b []byte, expected string) (ccReceipt, error) {
 	var r ccReceipt
 	if json.Unmarshal(b, &r) != nil || ambiguousReceiptJSON(gjson.ParseBytes(b), 0) {
@@ -289,7 +312,8 @@ func decodeCCReceiptBytes(b []byte, expected string) (ccReceipt, error) {
 	}
 	r.Status = strings.TrimSpace(r.Status)
 	status := strings.ToUpper(r.Status)
-	if status == "FAILED" || strings.HasPrefix(status, "FAILED:") {
+	isExplicitFailure := status == "FAILED" || strings.HasPrefix(status, "FAILED:") || (expected != "" && isCCPollTerminalFailureStatus(status))
+	if isExplicitFailure {
 		var fields map[string]any
 		if json.Unmarshal(b, &fields) != nil {
 			return ccReceipt{}, errCCUnconfirmed
@@ -310,6 +334,16 @@ func decodeCCReceiptBytes(b []byte, expected string) (ccReceipt, error) {
 					delete(fields, "object")
 				}
 			}
+			// Normalize recognized poll-only terminal failure statuses (e.g. TIMEOUT,
+			// CANCELLED, EXPIRED, FAILURE) to FAILED while preserving any ": reason"
+			// suffix so conflict-evidence scanning still rejects ambiguous text.
+			if rawStatus, ok := fields["status"].(string); ok {
+				if _, suffix, hasSuffix := strings.Cut(strings.TrimSpace(rawStatus), ":"); hasSuffix {
+					fields["status"] = "FAILED:" + suffix
+				} else {
+					fields["status"] = "FAILED"
+				}
+			}
 		}
 		if hasCCConflictEvidence(fields, 0) {
 			return ccReceipt{}, errCCUnconfirmed
@@ -325,6 +359,9 @@ func decodeCCReceiptBytes(b []byte, expected string) (ccReceipt, error) {
 			} else if errStr, ok := fields["error"].(string); ok {
 				r.Reason = sanitizeCCDiagnostic(errStr)
 			}
+		}
+		if r.Reason == "" && expected != "" && status != "FAILED" {
+			r.Reason = sanitizeCCDiagnostic(strings.ToLower(r.Status))
 		}
 		r.Status = "FAILED"
 		return r, nil

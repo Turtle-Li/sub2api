@@ -29,6 +29,8 @@ func ccTestCard(model string) (*APIKey, []VideoStudioCatalogueAccount) {
 		tierPrices = map[string]float64{"720p": 0.48}
 	case CCVideo20MiniModel:
 		tierPrices = map[string]float64{"480p": 0.25, "720p": 0.36}
+	case CCVideoKling45Model, CCVideoKling45RefModel:
+		tierPrices = map[string]float64{"480p": 0.29, "1080p": 0.81}
 	}
 	card := ChannelModelPricing{Platform: PlatformOpenAI, Models: []string{model}, BillingMode: BillingModeVideo, Currency: PricingCurrencyCNY}
 	for _, res := range spec.Resolutions {
@@ -83,6 +85,10 @@ func TestCCVideoBreakpoints(t *testing.T) {
 		{CCVideo20FastModel, "960x720", true, 0, "", "sd-2-c7"},
 		{CCVideo20MiniModel, "832x480", false, 0, "", "cc-sd2-mini-480"},
 		{CCVideo20MiniModel, "1280x720", false, 0, "", "cc-sd2-mini-720"},
+		{CCVideoKling45Model, "832x480", false, 18, "cc-kling-4.5-480", "cc-kling-4.5-t-480"},
+		{CCVideoKling45Model, "1920x1080", false, 10, "cc-kling-4.5-1080", "cc-kling-4.5-t-1080"},
+		{CCVideoKling45RefModel, "832x480", false, 0, "", "cc-kling-4.5-t-480"},
+		{CCVideoKling45RefModel, "1920x1080", false, 0, "", "cc-kling-4.5-t-1080"},
 	} {
 		t.Run(tc.model+"_"+tc.size+"_"+fmt.Sprint(tc.video), func(t *testing.T) {
 			spec, ok := ccModelSpecFor(tc.model)
@@ -128,7 +134,7 @@ func TestCCVideoBreakpoints(t *testing.T) {
 }
 
 func TestCCVideoCatalogueAndIsolation(t *testing.T) {
-	allModels := []string{CCVideoModel, CCVideoPortraitModel, CCVideoFlashModel, CCVideo20Model, CCVideo20FastModel, CCVideo20MiniModel}
+	allModels := []string{CCVideoModel, CCVideoPortraitModel, CCVideoFlashModel, CCVideo20Model, CCVideo20FastModel, CCVideo20MiniModel, CCVideoKling45Model, CCVideoKling45RefModel}
 	for _, model := range allModels {
 		spec, ok := ccModelSpecFor(model)
 		require.True(t, ok)
@@ -140,22 +146,27 @@ func TestCCVideoCatalogueAndIsolation(t *testing.T) {
 		require.Equal(t, spec.MinSeconds, m.MinSeconds)
 		require.Equal(t, spec.MaxSeconds, m.MaxSeconds)
 		require.Equal(t, spec.MaxReferenceImages+spec.MaxReferenceAudios+spec.MaxReferenceVideos, m.MaxReferences)
-		require.True(t, m.SupportsCombinedFramesAndReferences)
+		require.Equal(t, spec.SupportsCombinedFramesAndReferences, m.SupportsCombinedFramesAndReferences)
 		require.Equal(t, spec.MaxReferenceImages, m.MaxReferenceImages)
 		require.Equal(t, spec.MaxReferenceAudios, m.MaxReferenceAudios)
 		require.Equal(t, spec.MaxReferenceVideos, m.MaxReferenceVideos)
 		require.Equal(t, 15000, m.MaxPromptChars)
-		require.True(t, m.SupportsFrames)
+		require.Equal(t, spec.SupportsFrames, m.SupportsFrames)
 		require.False(t, m.SupportsSeed)
 		if spec.MaxReferenceVideos > 0 {
 			require.Equal(t, []string{"image", "audio", "video"}, m.ReferenceKinds)
 			require.NotEqual(t, m.QuoteID, m.ReferenceVideoQuoteID)
-		} else {
+		} else if spec.MaxReferenceAudios > 0 {
 			require.Equal(t, []string{"image", "audio"}, m.ReferenceKinds)
+			require.Empty(t, m.ReferenceVideoQuoteID)
+			require.Empty(t, m.ReferenceVideoSizeQuotes)
+		} else {
+			require.Equal(t, []string{"image"}, m.ReferenceKinds)
 			require.Empty(t, m.ReferenceVideoQuoteID)
 			require.Empty(t, m.ReferenceVideoSizeQuotes)
 		}
 		require.Len(t, m.Sizes, len(mediaStudioVideoOfficialTiers(model))*6)
+		require.NotEmpty(t, m.Quotes, "default quotes table must be populated even without 720p")
 		expectedDurationCount := spec.MaxSeconds - spec.MinSeconds + 1
 		for _, size := range m.Sizes {
 			require.Len(t, m.SizeQuotes[size], expectedDurationCount)
@@ -170,6 +181,7 @@ func TestCCVideoCatalogueAndIsolation(t *testing.T) {
 		require.NoError(t, err)
 		require.NotContains(t, string(data), "cc-sd2")
 		require.NotContains(t, string(data), "sd-2-")
+		require.NotContains(t, string(data), "cc-kling-")
 		require.NotContains(t, string(data), "route_revision")
 		for _, size := range []string{"3840x2160", "480p", "4K"} {
 			_, ok := ResolveCCVideoPlan(k.Group, model, size, spec.MinSeconds, false, 1, a)
@@ -442,10 +454,38 @@ func TestCCVideoTrackableReceipts(t *testing.T) {
 		`{"status":"failed: denied","task_id":"native"}`,
 		`{"id":"native","object":"video","status":"FAILED"}`,
 		`{"id":"native","object":"video","status":"FAILED: upstream rejected","created_at":1797342225,"model":"cc-sd2.5-480"}`,
+		`{"task_id":"native","status":"FAILURE"}`,
+		`{"task_id":"native","status":"TIMEOUT"}`,
+		`{"task_id":"native","status":"TIMED_OUT: auto refunded after 180m"}`,
+		`{"task_id":"native","object":"video","status":"CANCELLED"}`,
+		`{"task_id":"native","status":"CANCELED"}`,
+		`{"task_id":"native","status":"EXPIRED","error":{"message":"task expired"}}`,
 	} {
 		r, err := decodeCCReceipt(strings.NewReader(body), "native")
 		require.NoError(t, err, body)
 		require.Equal(t, "FAILED", r.Status)
+	}
+	// Poll-only terminal failure statuses must NEVER trigger refund on create (expected==""),
+	// and must still fail closed on poll when carrying conflicting acceptance or media evidence.
+	for _, body := range []string{
+		`{"status":"FAILURE"}`,
+		`{"status":"TIMEOUT"}`,
+		`{"status":"TIMED_OUT"}`,
+		`{"status":"CANCELLED"}`,
+		`{"status":"CANCELED"}`,
+		`{"status":"EXPIRED"}`,
+	} {
+		_, err := decodeCCReceipt(strings.NewReader(body), "")
+		require.ErrorIs(t, err, errCCUnconfirmed, body)
+	}
+	for _, body := range []string{
+		`{"task_id":"native","status":"TIMEOUT: processing"}`,
+		`{"task_id":"native","status":"CANCELLED","video_url":"https://cdn.example.org/out.mp4"}`,
+		`{"task_id":"native","status":"EXPIRED","data":{"status":"SUCCEEDED"}}`,
+		`{"task_id":"other","status":"TIMEOUT"}`,
+	} {
+		_, err := decodeCCReceipt(strings.NewReader(body), "native")
+		require.ErrorIs(t, err, errCCUnconfirmed, body)
 	}
 }
 
@@ -617,4 +657,104 @@ func TestCCVideoRequestLimits(t *testing.T) {
 			require.Error(t, check(tc.minSec, append(part, item)), tc.model+":"+role+"+1")
 		}
 	}
+}
+
+func TestCCVideoKling45PayloadValidationAndPricing(t *testing.T) {
+	// Default canvas without 720p falls back to 480p (832x480); 720p is rejected.
+	req, err := ParseCCVideoRequest("application/json", []byte(`{"model":"kling-4.5","prompt":"ocean tide","seconds":5}`))
+	require.NoError(t, err)
+	require.Equal(t, "832x480", req.Size)
+	_, err = ParseCCVideoRequest("application/json", []byte(`{"model":"kling-4.5","prompt":"ocean tide","seconds":5,"resolution":"720p"}`))
+	require.Error(t, err)
+	_, err = ParseCCVideoRequest("application/json", []byte(`{"model":"kling-4.5","prompt":"ocean tide","seconds":5,"size":"1280x720"}`))
+	require.Error(t, err)
+
+	// kling-4.5 allows first/last frame or 1-2 reference_image aliases, forbids mixing and forbids audio/video or >2 images.
+	reqFrames, err := ParseCCVideoRequest("application/json", []byte(`{"model":"kling-4.5","prompt":"pan","seconds":10,"size":"1920x1080","media":[{"type":"last_frame","url":"https://cdn.example.org/end.png"},{"type":"first_frame","url":"https://cdn.example.org/start.png"}]}`))
+	require.NoError(t, err)
+	_, err = ParseCCVideoRequest("application/json", []byte(`{"model":"kling-4.5","prompt":"pan","seconds":10,"size":"1920x1080","media":[{"type":"reference_image","url":"https://cdn.example.org/a.png"},{"type":"reference_image","url":"https://cdn.example.org/b.png"}]}`))
+	require.NoError(t, err)
+	for _, bad := range []string{
+		`{"model":"kling-4.5","prompt":"pan","seconds":10,"media":[{"type":"reference_image","url":"https://cdn.example.org/1.png"},{"type":"reference_image","url":"https://cdn.example.org/2.png"},{"type":"reference_image","url":"https://cdn.example.org/3.png"}]}`,
+		`{"model":"kling-4.5","prompt":"pan","seconds":10,"media":[{"type":"first_frame","url":"https://cdn.example.org/1.png"},{"type":"reference_image","url":"https://cdn.example.org/2.png"}]}`,
+		`{"model":"kling-4.5","prompt":"pan","seconds":10,"media":[{"type":"reference_voice","url":"https://cdn.example.org/a.mp3"}]}`,
+		`{"model":"kling-4.5","prompt":"pan","seconds":10,"media":[{"type":"reference_video","url":"https://cdn.example.org/a.mp4"}]}`,
+	} {
+		_, err := ParseCCVideoRequest("application/json", []byte(bad))
+		require.Error(t, err, bad)
+	}
+
+	// Upstream wire payload for cc-kling-4.5-* normalizes [first_frame, last_frame] -> [reference_image #1, reference_image #2].
+	klingBody, err := reqFrames.body(t.Context(), DurableVideoJob{
+		ID: "job-kling-1",
+		CCPlan: CCVideoPlan{
+			LogicalModel:  CCVideoKling45Model,
+			UpstreamModel: "cc-kling-4.5-1080",
+			Resolution:    "1080p",
+			Ratio:         "16:9",
+			Seconds:       10,
+		},
+	}, nil, "")
+	require.NoError(t, err)
+	require.JSONEq(t, `{
+		"model":"cc-kling-4.5-1080",
+		"input":{"prompt":"pan","media":[
+			{"type":"reference_image","url":"https://cdn.example.org/start.png"},
+			{"type":"reference_image","url":"https://cdn.example.org/end.png"}
+		]},
+		"parameters":{"duration":10,"ratio":"16:9","resolution":"1080p"}
+	}`, string(klingBody))
+
+	// Seedance wire payload keeps native first_frame / last_frame untouched.
+	sdBody, err := reqFrames.body(t.Context(), DurableVideoJob{
+		ID: "job-sd-1",
+		CCPlan: CCVideoPlan{
+			LogicalModel:  CCVideoModel,
+			UpstreamModel: "cc-sd2.5-1080",
+			Resolution:    "1080p",
+			Ratio:         "16:9",
+			Seconds:       10,
+		},
+	}, nil, "")
+	require.NoError(t, err)
+	require.Contains(t, string(sdBody), `"type":"first_frame"`)
+	require.Contains(t, string(sdBody), `"type":"last_frame"`)
+
+	// kling-4.5-ref supports 1-6 reference_image items, rejects frames, >6 images, audio, and video.
+	sixImgs := make(CCMediaList, 6)
+	for i := range sixImgs {
+		sixImgs[i] = CCVideoMedia{Type: "reference_image", URL: fmt.Sprintf("https://cdn.example.org/%d.png", i+1)}
+	}
+	b6, err := json.Marshal(CCVideoRequest{Model: CCVideoKling45RefModel, Prompt: "story", Seconds: 45, Size: "1920x1080", Media: sixImgs})
+	require.NoError(t, err)
+	_, err = ParseCCVideoRequest("application/json", b6)
+	require.NoError(t, err)
+	b7, err := json.Marshal(CCVideoRequest{Model: CCVideoKling45RefModel, Prompt: "story", Seconds: 45, Size: "1920x1080", Media: append(sixImgs, CCVideoMedia{Type: "reference_image", URL: "https://cdn.example.org/7.png"})})
+	require.NoError(t, err)
+	_, err = ParseCCVideoRequest("application/json", b7)
+	require.Error(t, err)
+	_, err = ParseCCVideoRequest("application/json", []byte(`{"model":"kling-4.5-ref","prompt":"story","seconds":5,"media":[{"type":"first_frame","url":"https://cdn.example.org/1.png"}]}`))
+	require.Error(t, err)
+
+	// kling-4.5-ref uses base_plus_second admin tiers and quotes cleanly across 4-45s.
+	require.False(t, CCVideoUsesBasePlusStep(CCVideoKling45Model))
+	require.Equal(t, []string{"480p", "1080p"}, CCVideoAdminPriceTiers(CCVideoKling45Model))
+	require.True(t, CCVideoUsesBasePlusStep(CCVideoKling45RefModel))
+	require.Equal(t, []string{"480p:base", "480p:step", "1080p:base", "1080p:step"}, CCVideoAdminPriceTiers(CCVideoKling45RefModel))
+
+	base480, step480, base1080, step1080 := 4.40, 0.18, 6.90, 0.30
+	k, accounts := ccTestCard(CCVideoKling45RefModel)
+	k.Group.ModelPricing[0].Intervals = []PricingInterval{
+		{TierLabel: "480p:base", PerRequestPrice: &base480},
+		{TierLabel: "480p:step", PerRequestPrice: &step480},
+		{TierLabel: "1080p:base", PerRequestPrice: &base1080},
+		{TierLabel: "1080p:step", PerRequestPrice: &step1080},
+	}
+	cat := ccPriceTable(k.Group, CCVideoKling45RefModel, 1, accounts).catalogue(k)
+	require.Equal(t, "base_plus_second", cat.BillingStrategy)
+	require.InDelta(t, 4.40, cat.SizeQuotes["832x480"][4], 1e-8)
+	require.InDelta(t, 11.78, cat.SizeQuotes["832x480"][45], 1e-8)
+	require.InDelta(t, 6.90, cat.SizeQuotes["1920x1080"][4], 1e-8)
+	require.InDelta(t, 19.20, cat.SizeQuotes["1920x1080"][45], 1e-8)
+	require.InDelta(t, 4.40, cat.Quotes[4], 1e-8, "default quotes table should point to 832x480 when 720p does not exist")
 }

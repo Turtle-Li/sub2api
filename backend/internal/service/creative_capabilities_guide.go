@@ -27,6 +27,8 @@ var (
 		GoodPutH3Model,
 		MuseVideoModel,
 		CCVideoModel,
+		CCVideoKling45Model,
+		CCVideoKling45RefModel,
 		CCVideoPortraitModel,
 		CCVideoFlashModel,
 		CCVideo20Model,
@@ -202,6 +204,19 @@ func enrichCapabilityModelGuide(kind MediaStudioKind, m *CreativeCapabilityModel
 				Label:   "Seedance 2.0 Mini",
 				Tags:    []string{"轻量低价", "真人不卡脸", "4-15秒"},
 				BestFor: "2.0 轻量入门版，单价更低且支持真人人脸参考（不含参考视频），适合低预算草稿预览（480P/720P）",
+			}
+		case CCVideoKling45Model:
+			g = capabilityModelGuide{
+				Label:       "可灵 4.5",
+				Tags:        []string{"物理写实", "4-45秒长镜头", "最高1080P"},
+				BestFor:     "写实物理运动、长镜头叙事与首尾帧过渡控制，支持文生与首尾帧（最多 2 张图），480P/1080P 可选 4-45 秒",
+				Recommended: true,
+			}
+		case CCVideoKling45RefModel:
+			g = capabilityModelGuide{
+				Label:   "可灵 4.5 多图参考",
+				Tags:    []string{"最多6图参考", "4-45秒长镜头", "最高1080P"},
+				BestFor: "支持上传最多 6 张参考图锁定多角色、场景与服装一致性，适合连续分镜与商业广告长片（480P/1080P，4-45 秒）",
 			}
 		case GoodPutH3Model:
 			g = capabilityModelGuide{

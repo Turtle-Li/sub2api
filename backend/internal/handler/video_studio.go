@@ -433,7 +433,15 @@ func (h *OpenAIGatewayHandler) VideoStudioBind(legacy gin.HandlerFunc) gin.Handl
 			studioStop(c, 503, "无法核对视频授权")
 			return
 		}
-		if len(grants) != 1 || !h.gatewayService.StudioModelGroup(grants[0].Group, p.job.Model) {
+		groupAllowed := false
+		if len(grants) == 1 {
+			if c.Request.Method == http.MethodPost {
+				groupAllowed = h.gatewayService.StudioModelGroup(grants[0].Group, p.job.Model)
+			} else {
+				groupAllowed = h.gatewayService.StudioModelGroupForRead(grants[0].Group, p.job.Model)
+			}
+		}
+		if !groupAllowed {
 			studioStop(c, 404, "视频任务或原授权不可用")
 			return
 		}

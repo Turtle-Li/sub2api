@@ -13,6 +13,8 @@ const CC_VIDEO_MODEL_IDS = new Set([
   'seedance-2.0',
   'seedance-2.0-fast',
   'seedance-2.0-mini',
+  'kling-4.5',
+  'kling-4.5-ref',
 ])
 
 export function isCCVideoModelId(id: string): boolean {

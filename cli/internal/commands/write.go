@@ -835,10 +835,10 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 		if payload == nil {
 			return nil, errors.New("video payload must be a JSON object")
 		}
-		if ccVideo(payload["model"]) {
+		if ccLim, ok := ccVideoLimits(payload["model"]); ok {
 			n, ok := payload["seconds"].(float64)
-			if !ok || n < 5 || n > 30 || n != float64(int(n)) {
-				return nil, errors.New("Seedance 2.5 requires 5–30 whole seconds")
+			if !ok || n < float64(ccLim.minSeconds) || n > float64(ccLim.maxSeconds) || n != float64(int(n)) {
+				return nil, fmt.Errorf("%s requires %d–%d whole seconds", payload["model"], ccLim.minSeconds, ccLim.maxSeconds)
 			}
 		}
 	} else {
@@ -847,9 +847,9 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 		}
 		payload["model"] = strings.TrimSpace(*model)
 		payload["prompt"] = strings.TrimSpace(*prompt)
-		if ccVideo(payload["model"]) {
-			if *seconds < 5 || *seconds > 30 {
-				return nil, errors.New("Seedance 2.5 requires --seconds between 5 and 30")
+		if ccLim, ok := ccVideoLimits(payload["model"]); ok {
+			if *seconds < ccLim.minSeconds || *seconds > ccLim.maxSeconds {
+				return nil, fmt.Errorf("%s requires --seconds between %d and %d", payload["model"], ccLim.minSeconds, ccLim.maxSeconds)
 			}
 		}
 		if *seconds > 0 {

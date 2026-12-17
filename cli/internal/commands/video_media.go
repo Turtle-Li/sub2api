@@ -26,16 +26,21 @@ import (
 type videoReference struct{ kind, path string }
 
 type ccCLILimits struct {
-	images, audios, videos int
+	supportsFrames, supportsCombined bool
+	minSeconds, maxSeconds           int
+	images, audios, videos           int
+	mediaImageAliasMax               int
 }
 
 var ccCLIModelLimits = map[string]ccCLILimits{
-	"seedance-2.5":          {images: 30, audios: 10, videos: 10},
-	"seedance-2.5-portrait": {images: 30, audios: 10, videos: 10},
-	"seedance-2.5-flash":    {images: 10, audios: 5, videos: 5},
-	"seedance-2.0":          {images: 9, audios: 3, videos: 3},
-	"seedance-2.0-fast":     {images: 9, audios: 3, videos: 3},
-	"seedance-2.0-mini":     {images: 9, audios: 3, videos: 0},
+	"seedance-2.5":          {supportsFrames: true, supportsCombined: true, minSeconds: 5, maxSeconds: 30, images: 30, audios: 10, videos: 10},
+	"seedance-2.5-portrait": {supportsFrames: true, supportsCombined: true, minSeconds: 5, maxSeconds: 30, images: 30, audios: 10, videos: 10},
+	"seedance-2.5-flash":    {supportsFrames: true, supportsCombined: true, minSeconds: 5, maxSeconds: 30, images: 10, audios: 5, videos: 5},
+	"seedance-2.0":          {supportsFrames: true, supportsCombined: true, minSeconds: 4, maxSeconds: 15, images: 9, audios: 3, videos: 3},
+	"seedance-2.0-fast":     {supportsFrames: true, supportsCombined: true, minSeconds: 4, maxSeconds: 15, images: 9, audios: 3, videos: 3},
+	"seedance-2.0-mini":     {supportsFrames: true, supportsCombined: true, minSeconds: 4, maxSeconds: 15, images: 9, audios: 3, videos: 0},
+	"kling-4.5":             {supportsFrames: true, supportsCombined: false, minSeconds: 4, maxSeconds: 45, images: 0, audios: 0, videos: 0, mediaImageAliasMax: 2},
+	"kling-4.5-ref":         {supportsFrames: false, supportsCombined: false, minSeconds: 4, maxSeconds: 45, images: 6, audios: 0, videos: 0},
 }
 
 func ccVideoLimits(model any) (ccCLILimits, bool) {
@@ -74,7 +79,7 @@ func publicVideoURL(value string) bool {
 func (r videoReference) input(cc bool) (string, error) {
 	if strings.Contains(r.path, "://") {
 		if !cc || !publicVideoURL(r.path) {
-			return "", errors.New("expected a public HTTP(S) URL for Seedance 2.5 or a local media file")
+			return "", errors.New("expected a public HTTP(S) URL for CC video models or a local media file")
 		}
 		return r.path, nil
 	}
@@ -197,13 +202,13 @@ func addVideoMedia(payload map[string]any, first, last string, refs []videoRefer
 	if cc {
 		prompt, _ := payload["prompt"].(string)
 		if strings.TrimSpace(prompt) == "" || !utf8.ValidString(prompt) || len(prompt) > 60000 || utf8.RuneCountInString(prompt) > 15000 {
-			return errors.New("Seedance requires a prompt of 1–15000 characters")
+			return errors.New("CC video models require a prompt of 1–15000 characters")
 		}
 	}
 	if raw, exists := payload["media"]; exists {
 		media, ok := raw.([]any)
 		if !cc || !ok || first != "" || last != "" || len(refs) != 0 {
-			return errors.New("media requires a Seedance model and cannot be combined with media flags")
+			return errors.New("media requires a CC video model and cannot be combined with media flags")
 		}
 		for _, key := range []string{"first_frame", "last_frame", "references"} {
 			if _, exists := payload[key]; exists {
@@ -234,6 +239,9 @@ func addVideoMedia(payload map[string]any, first, last string, refs []videoRefer
 		limit = ccLim.images + ccLim.audios + ccLim.videos
 	}
 	if len(materials)+len(refs) > limit {
+		if cc && limit == 0 && ccLim.supportsFrames {
+			return errors.New("this model only supports --first-frame/--last-frame (use kling-4.5-ref for multi-image references)")
+		}
 		return fmt.Errorf("at most %d video references are allowed", limit)
 	}
 	start, _ := payload["first_frame"].(string)
@@ -241,7 +249,10 @@ func addVideoMedia(payload map[string]any, first, last string, refs []videoRefer
 	if start == "" && end != "" {
 		return errors.New("--last-frame requires --first-frame")
 	}
-	if !cc && start != "" && len(materials)+len(refs) > 0 {
+	if cc && !ccLim.supportsFrames && (start != "" || end != "") {
+		return errors.New("this model does not support --first-frame or --last-frame; use --ref-image instead")
+	}
+	if (!cc || !ccLim.supportsCombined) && start != "" && len(materials)+len(refs) > 0 {
 		return errors.New("cannot mix frames with references")
 	}
 	var media []any
@@ -297,7 +308,16 @@ func addVideoMedia(payload map[string]any, first, last string, refs []videoRefer
 }
 
 func validateCCMedia(media []any, lim ccCLILimits) error {
-	limits := map[string]int{"first_frame": 1, "last_frame": 1, "reference_image": lim.images, "reference_voice": lim.audios, "reference_video": lim.videos}
+	frameCap := 0
+	if lim.supportsFrames {
+		frameCap = 1
+	}
+	imageCap := lim.images
+	if lim.mediaImageAliasMax > imageCap {
+		imageCap = lim.mediaImageAliasMax
+	}
+	limits := map[string]int{"first_frame": frameCap, "last_frame": frameCap, "reference_image": imageCap, "reference_voice": lim.audios, "reference_video": lim.videos}
+	framesUsed, refsUsed := 0, 0
 	for _, item := range media {
 		m, _ := item.(map[string]any)
 		role, _ := m["type"].(string)
@@ -307,12 +327,20 @@ func validateCCMedia(media []any, lim ccCLILimits) error {
 			m["type"] = role
 		}
 		if len(m) != 2 || limits[role] == 0 || (!strings.HasPrefix(value, "data:") && !publicVideoURL(value)) {
-			return fmt.Errorf("invalid Seedance media: use public URLs or data URLs, at most two distinct frames, %d images, %d audios and %d videos", lim.images, lim.audios, lim.videos)
+			return fmt.Errorf("invalid CC video media: use public URLs or data URLs, at most %d images, %d audios and %d videos", imageCap, lim.audios, lim.videos)
 		}
 		limits[role]--
+		if role == "first_frame" || role == "last_frame" {
+			framesUsed++
+		} else {
+			refsUsed++
+		}
 	}
 	if limits["last_frame"] < limits["first_frame"] {
 		return errors.New("last_frame requires first_frame")
+	}
+	if !lim.supportsCombined && framesUsed > 0 && refsUsed > 0 {
+		return errors.New("cannot mix frames with references for this model")
 	}
 	return nil
 }

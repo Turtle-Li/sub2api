@@ -85,6 +85,18 @@ func (s *OpenAIGatewayService) StudioModelGroup(g *Group, model string) bool {
 	return pinned == 0 || pinned == g.ID
 }
 
+// StudioModelGroupForRead authorizes status polling and result download for an
+// already-recorded Video Studio job, even after new WorkBuddy Kling submissions
+// have been retired via WorkBuddyVideoKlingEnabled=false.
+func (s *OpenAIGatewayService) StudioModelGroupForRead(g *Group, model string) bool {
+	if s.StudioModelGroup(g, model) {
+		return true
+	}
+	return model == KlingVideoModel && s != nil && g != nil &&
+		slices.Contains(g.ModelAllowlist.Models, model) &&
+		isConfiguredKlingVideoGroup(s.cfg, g)
+}
+
 func studioWalletAccess(cfg *config.Config, user *User, g *Group) bool {
 	return user.CanBindGroup(g.ID, g.IsExclusive) || (!user.RestrictPublicGroups && studioSharedGroup(cfg, g))
 }

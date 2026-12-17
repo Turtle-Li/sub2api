@@ -212,6 +212,8 @@ var videoStudioCatalogueModels = [...]string{
 	CCVideo20Model,
 	CCVideo20FastModel,
 	CCVideo20MiniModel,
+	CCVideoKling45Model,
+	CCVideoKling45RefModel,
 }
 
 func isVideoStudioCatalogueModel(id string) bool {
@@ -220,29 +222,36 @@ func isVideoStudioCatalogueModel(id string) bool {
 
 func studioModel(id string) VideoStudioModel {
 	m := VideoStudioModel{ID: id, DurationMode: VideoStudioDurationSelectable, MaxReferences: VideoStudioMaxReferences, ReferenceKinds: []string{"image", "video", "audio"}, MaxSeconds: 15, DefaultSeconds: 5}
-	switch id {
-	case CCVideoModel, CCVideoPortraitModel, CCVideoFlashModel, CCVideo20Model, CCVideo20FastModel, CCVideo20MiniModel:
-		spec, _ := ccModelSpecFor(id)
+	if spec, ok := ccModelSpecFor(id); ok {
 		m.Label = spec.Label
 		m.Provider = "cc"
 		m.MinSeconds = spec.MinSeconds
 		m.MaxSeconds = spec.MaxSeconds
 		m.DefaultSeconds = spec.DefaultSeconds
-		m.SupportsFrames = true
-		m.SupportsCombinedFramesAndReferences = true
+		m.SupportsFrames = spec.SupportsFrames
+		m.SupportsCombinedFramesAndReferences = spec.SupportsCombinedFramesAndReferences
 		m.MaxReferenceImages = spec.MaxReferenceImages
 		m.MaxReferenceAudios = spec.MaxReferenceAudios
 		m.MaxReferenceVideos = spec.MaxReferenceVideos
 		m.MaxReferences = spec.MaxReferenceImages + spec.MaxReferenceAudios + spec.MaxReferenceVideos
 		m.MaxPromptChars = spec.MaxPromptChars
-		if spec.MaxReferenceVideos > 0 {
-			m.ReferenceKinds = []string{"image", "audio", "video"}
-		} else {
-			m.ReferenceKinds = []string{"image", "audio"}
+		var kinds []string
+		if spec.MaxReferenceImages > 0 || spec.SupportsFrames {
+			kinds = append(kinds, "image")
 		}
+		if spec.MaxReferenceAudios > 0 {
+			kinds = append(kinds, "audio")
+		}
+		if spec.MaxReferenceVideos > 0 {
+			kinds = append(kinds, "video")
+		}
+		m.ReferenceKinds = kinds
 		for _, tier := range spec.Resolutions {
 			m.Sizes = append(m.Sizes, ccSizes[tier]...)
 		}
+		return m
+	}
+	switch id {
 	case MuseVideoModel:
 		m.Provider = "muse"
 		m.ReferenceKinds = append(m.ReferenceKinds, "file")

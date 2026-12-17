@@ -45,7 +45,14 @@ const isWanVideoId = (id: string): boolean =>
   id === 'wan/wan2.7-i2v' ||
   id === 'wan/wan2.7-r2v'
 const isCCVideoId = (id: string): boolean =>
-  id === 'seedance-2.5' || id === 'seedance-2.5-portrait'
+  id === 'seedance-2.5' ||
+  id === 'seedance-2.5-portrait' ||
+  id === 'seedance-2.5-flash' ||
+  id === 'seedance-2.0' ||
+  id === 'seedance-2.0-fast' ||
+  id === 'seedance-2.0-mini' ||
+  id === 'kling-4.5' ||
+  id === 'kling-4.5-ref'
 
 export function isSupportedVideoStudioModel(model: Pick<VideoModel, 'id' | 'provider'>): boolean {
   return (

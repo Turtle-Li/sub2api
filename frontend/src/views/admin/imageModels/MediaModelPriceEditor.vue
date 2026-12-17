@@ -147,6 +147,24 @@ const CC_UPSTREAM_COST_SPECS: Readonly<Record<string, CCUpstreamCostSpec>> = {
       '720p': { perRequestCost: 1.2, maxRequestCost: 1.2 },
     },
   },
+  'kling-4.5': {
+    minSeconds: 4,
+    maxSeconds: 45,
+    pricingModel: 'per_second',
+    tiers: {
+      '480p': { perSecondCost: 0.16, perRequestCost: 2.9 },
+      '1080p': { perSecondCost: 0.45, perRequestCost: 4.6 },
+    },
+  },
+  'kling-4.5-ref': {
+    minSeconds: 4,
+    maxSeconds: 45,
+    pricingModel: 'base_plus_second',
+    tiers: {
+      '480p': { perRequestCost: 2.9, maxRequestCost: 2.9 },
+      '1080p': { perRequestCost: 4.6, maxRequestCost: 4.6 },
+    },
+  },
 }
 
 const isCCBasePlusStepTarget = computed(
@@ -234,7 +252,11 @@ function recommendedBaseAndStep(res: string, up: CCUpstreamCostTier): { base: nu
   const ref = up.refVideoRequestCost ?? req
   const worst = Math.max(req, ref, up.maxRequestCost ?? req)
   const base = roundUpTenth(Math.max(req * 1.5, ref * 1.2, worst))
-  const step = res === '480p' ? 0.12 : (req >= 2.5 ? 0.15 : req >= 1.5 ? 0.2 : 0.15)
+  const step = res === '1080p'
+    ? 0.3
+    : res === '480p'
+      ? (req >= 2.0 ? 0.18 : 0.12)
+      : (req >= 2.5 ? 0.15 : req >= 1.5 ? 0.2 : 0.15)
   return { base, step }
 }
 

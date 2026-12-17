@@ -79,7 +79,9 @@ func TestEnrichCapabilityModelGuideAndDefaultSelection(t *testing.T) {
 		cc20 := CreativeCapabilityModel{ID: CCVideo20Model}
 		cc20Fast := CreativeCapabilityModel{ID: CCVideo20FastModel}
 		cc20Mini := CreativeCapabilityModel{ID: CCVideo20MiniModel}
-		for _, m := range []*CreativeCapabilityModel{&cc, &ccPortrait, &ccFlash, &cc20, &cc20Fast, &cc20Mini} {
+		kling45 := CreativeCapabilityModel{ID: CCVideoKling45Model}
+		kling45Ref := CreativeCapabilityModel{ID: CCVideoKling45RefModel}
+		for _, m := range []*CreativeCapabilityModel{&cc, &ccPortrait, &ccFlash, &cc20, &cc20Fast, &cc20Mini, &kling45, &kling45Ref} {
 			enrichCapabilityModelGuide(MediaStudioVideo, m)
 			require.NotEmpty(t, m.Label, m.ID)
 			require.NotEmpty(t, m.Tags, m.ID)
@@ -94,6 +96,9 @@ func TestEnrichCapabilityModelGuideAndDefaultSelection(t *testing.T) {
 		require.Equal(t, "Seedance 2.0", cc20.Label)
 		require.Equal(t, "Seedance 2.0 Fast", cc20Fast.Label)
 		require.Equal(t, "Seedance 2.0 Mini", cc20Mini.Label)
+		require.Equal(t, "可灵 4.5", kling45.Label)
+		require.True(t, kling45.Recommended)
+		require.Equal(t, "可灵 4.5 多图参考", kling45Ref.Label)
 
 		g25 := CreativeCapabilityModel{ID: "gemini-2.5-flash-image"}
 		g31 := CreativeCapabilityModel{ID: "gemini-3.1-flash-image"}

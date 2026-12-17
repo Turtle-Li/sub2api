@@ -329,7 +329,7 @@ const studioPosters = computed(() => {
       key: 'video',
       badge: isEn.value ? 'Cinema Shots' : '视频导演',
       title: isEn.value ? 'Video Studio' : '视频工作台',
-      desc: 'Seedance 2.5 · Kling 4.0',
+      desc: 'Seedance 2.5 · Kling 4.5',
       image: BRAND_MEDIA.sceneVideo,
       to: '/video-studio',
     })

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { VideoModel } from '../api'
+import { supportsCombinedVideoMaterials, type VideoModel } from '../api'
 import {
   isBasePlusSecondVideoModel,
   videoQuoteAmount,
@@ -179,6 +179,73 @@ describe('video quotes for the exact request', () => {
       minSeconds: 4,
       baseAmount: 2.8,
       stepAmount: 0.2,
+    })
+  })
+
+  it('quotes CC Kling 4.5 (480p/1080p only, no 720p) linearly and Kling 4.5 Ref as base_plus_second without combined materials', () => {
+    const kling45: VideoModel = {
+      id: 'kling-4.5',
+      label: '可灵 4.5',
+      provider: 'cc',
+      duration_mode: 'selectable',
+      billing_strategy: 'per_second',
+      min_seconds: 4,
+      max_seconds: 45,
+      default_seconds: 5,
+      sizes: ['832x480', '1920x1080'],
+      supports_frames: true,
+      supports_combined_frames_and_references: false,
+      supports_seed: false,
+      max_references: 0,
+      currency: 'CNY',
+      quote_id: 'e'.repeat(64),
+      quotes: { 4: 1.16, 5: 1.45, 45: 13.05 },
+      size_quotes: {
+        '832x480': { 4: 1.16, 5: 1.45, 45: 13.05 },
+        '1920x1080': { 4: 3.24, 5: 4.05, 45: 36.45 },
+      },
+    }
+    const kling45Ref: VideoModel = {
+      ...kling45,
+      id: 'kling-4.5-ref',
+      label: '可灵 4.5 多图参考',
+      billing_strategy: 'base_plus_second',
+      supports_frames: false,
+      max_references: 6,
+      max_reference_images: 6,
+      reference_kinds: ['image'],
+      quote_id: 'f'.repeat(64),
+      quotes: { 4: 4.4, 5: 4.58, 15: 6.38, 45: 11.78 },
+      size_quotes: {
+        '832x480': { 4: 4.4, 5: 4.58, 15: 6.38, 45: 11.78 },
+        '1920x1080': { 4: 6.9, 5: 7.2, 15: 10.2, 45: 19.2 },
+      },
+    }
+
+    expect(supportsCombinedVideoMaterials(kling45)).toBe(false)
+    expect(supportsCombinedVideoMaterials(kling45Ref)).toBe(false)
+    expect(supportsCombinedVideoMaterials({ id: 'kling-4.5', provider: 'cc' })).toBe(false)
+    expect(supportsCombinedVideoMaterials({ id: 'seedance-2.5', provider: 'cc' })).toBe(true)
+
+    // Auto size ('') resolves cleanly to the first available CC size (832x480) instead of failing on absent 1280x720
+    expect(videoQuoteAmount(kling45, '', 5)).toBe(1.45)
+    expect(videoQuoteUnitRate(kling45, '', 5)).toBe(0.29)
+    expect(videoQuoteAmount(kling45, '1920x1080', 45)).toBe(36.45)
+    expect(videoQuoteUnitRate(kling45, '1920x1080', 45)).toBe(0.81)
+    expect(videoQuoteAmount(kling45, '1280x720', 5)).toBeNull()
+
+    expect(isBasePlusSecondVideoModel(kling45Ref)).toBe(true)
+    expect(videoQuoteAmount(kling45Ref, '', 4)).toBe(4.4)
+    expect(videoQuoteAmount(kling45Ref, '1920x1080', 45)).toBe(19.2)
+    expect(videoQuoteBaseAndStep(kling45Ref, '', false)).toEqual({
+      minSeconds: 4,
+      baseAmount: 4.4,
+      stepAmount: 0.18,
+    })
+    expect(videoQuoteBaseAndStep(kling45Ref, '1920x1080', false)).toEqual({
+      minSeconds: 4,
+      baseAmount: 6.9,
+      stepAmount: 0.3,
     })
   })
 })

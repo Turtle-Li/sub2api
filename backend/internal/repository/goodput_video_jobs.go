@@ -127,7 +127,7 @@ func (r videoJobLedger) ReserveVideoJob(ctx context.Context, job service.Durable
 		  AND (models_list_config->'models'=jsonb_build_array($2::text)
 		       OR (models_list_config->'models' ? $2::text
 		           AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(models_list_config->'models') AS m(val)
-		                           WHERE m.val NOT IN ('seedance-2.5','seedance-2.5-portrait','seedance-2.5-flash','seedance-2.0','seedance-2.0-fast','seedance-2.0-mini','muse-video','minimax/h3','minimax/h3-fast','wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v','kling-video-v3')))))) FOR SHARE`, job.GroupID, job.Model).Scan(&exclusive); errors.Is(err, sql.ErrNoRows) {
+		                           WHERE m.val NOT IN ('seedance-2.5','seedance-2.5-portrait','seedance-2.5-flash','seedance-2.0','seedance-2.0-fast','seedance-2.0-mini','kling-4.5','kling-4.5-ref','muse-video','minimax/h3','minimax/h3-fast','wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v','kling-video-v3')))))) FOR SHARE`, job.GroupID, job.Model).Scan(&exclusive); errors.Is(err, sql.ErrNoRows) {
 		return service.ErrGoodPutVideoGroup
 	} else if err != nil {
 		return err
@@ -505,7 +505,7 @@ func (r videoJobLedger) checkStudioReservation(ctx context.Context, tx *sql.Tx, 
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM groups g JOIN users u ON u.id=$1 WHERE g.id=$2 AND g.deleted_at IS NULL AND g.status='active' AND g.subscription_type='standard' AND g.platform='openai' AND g.allow_image_generation AND COALESCE((g.models_list_config->>'enabled')::boolean,false) AND (g.models_list_config->'models') ? $3
 		 AND NOT (g.models_list_config->'models' = '["seedance-2.0-mini"]'::jsonb)
 		 AND (NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(g.models_list_config->'models') AS model_id WHERE NOT (CASE WHEN $3='muse-video' THEN model_id IN ('muse-video','muse-image','muse-spark') WHEN $3='kling-video-v3' THEN model_id=$3 WHEN $3 IN ('wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v') THEN model_id IN ('wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v') ELSE model_id IN ('minimax/h3','minimax/h3-fast') END))
-		      OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(g.models_list_config->'models') AS model_id WHERE model_id NOT IN ('seedance-2.5','seedance-2.5-portrait','seedance-2.5-flash','seedance-2.0','seedance-2.0-fast','seedance-2.0-mini','muse-video','minimax/h3','minimax/h3-fast','kling-video-v3','wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v')))
+		      OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(g.models_list_config->'models') AS model_id WHERE model_id NOT IN ('seedance-2.5','seedance-2.5-portrait','seedance-2.5-flash','seedance-2.0','seedance-2.0-fast','seedance-2.0-mini','kling-4.5','kling-4.5-ref','muse-video','minimax/h3','minimax/h3-fast','kling-video-v3','wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v')))
 		 AND ((NOT g.is_exclusive OR $4) AND NOT u.restrict_public_groups OR EXISTS(SELECT 1 FROM user_allowed_groups a WHERE a.user_id=u.id AND a.group_id=g.id)))`, job.UserID, job.GroupID, job.Model, job.StudioGroupShared).Scan(&allowed)
 	if err != nil {
 		return err

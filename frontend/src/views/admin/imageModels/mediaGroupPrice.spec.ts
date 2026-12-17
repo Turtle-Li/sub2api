@@ -162,5 +162,46 @@ describe('media group price changes', () => {
         expect.objectContaining({ tier_label: '720p:step', per_request_price: 0.2 }),
       ],
     }))
+
+    // Kling 4.5 and Kling 4.5 Ref default to CNY, block USD cards, and persist 480p/1080p tiers cleanly
+    const kling45Target: MediaPriceTarget = {
+      id: 'kling-4.5',
+      kind: 'video',
+      groupId: 50,
+      storage: 'model_pricing',
+      tiers: ['480p', '1080p'],
+    }
+    const kling45Fresh = editable(readMediaGroupPrice(emptyGroup, kling45Target))
+    expect(kling45Fresh.currency).toBe('CNY')
+    expect(kling45Fresh.buildUpdate({ '480p': 0.29, '1080p': 0.81 })?.model_pricing?.[0]).toEqual(expect.objectContaining({
+      models: ['kling-4.5'],
+      currency: 'CNY',
+      intervals: [
+        expect.objectContaining({ tier_label: '480p', per_request_price: 0.29 }),
+        expect.objectContaining({ tier_label: '1080p', per_request_price: 0.81 }),
+      ],
+    }))
+
+    const kling45RefTarget: MediaPriceTarget = {
+      id: 'kling-4.5-ref',
+      kind: 'video',
+      groupId: 50,
+      storage: 'model_pricing',
+      tiers: ['480p:base', '480p:step', '1080p:base', '1080p:step'],
+    }
+    const kling45RefFresh = editable(readMediaGroupPrice(emptyGroup, kling45RefTarget))
+    expect(kling45RefFresh.currency).toBe('CNY')
+    expect(kling45RefFresh.buildUpdate({ '480p:base': 4.4, '480p:step': 0.18, '1080p:base': 6.9, '1080p:step': 0.3 })?.model_pricing?.[0]).toEqual(expect.objectContaining({
+      models: ['kling-4.5-ref'],
+      currency: 'CNY',
+      intervals: [
+        expect.objectContaining({ tier_label: '480p:base', per_request_price: 4.4 }),
+        expect.objectContaining({ tier_label: '480p:step', per_request_price: 0.18 }),
+        expect.objectContaining({ tier_label: '1080p:base', per_request_price: 6.9 }),
+        expect.objectContaining({ tier_label: '1080p:step', per_request_price: 0.3 }),
+      ],
+    }))
+    expect(readMediaGroupPrice({ ...emptyGroup, model_pricing: [{ ...card, models: ['kling-4.5'], currency: 'USD' }] }, kling45Target).editable).toBe(false)
+    expect(readMediaGroupPrice({ ...emptyGroup, model_pricing: [{ ...card, models: ['kling-4.5-ref'], currency: 'USD' }] }, kling45RefTarget).editable).toBe(false)
   })
 })

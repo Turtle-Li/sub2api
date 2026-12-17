@@ -16,7 +16,7 @@ func (r *apiKeyRepository) VideoStudioGroupIDs(ctx context.Context, user int64) 
  WHERE g.deleted_at IS NULL AND g.status='active' AND g.platform='openai' AND g.subscription_type='standard' AND g.allow_image_generation
  AND ((NOT g.is_exclusive AND NOT u.restrict_public_groups) OR EXISTS (SELECT 1 FROM user_allowed_groups a WHERE a.user_id=u.id AND a.group_id=g.id))
  AND NOT (COALESCE((g.models_list_config->>'enabled')::boolean, false) AND g.models_list_config->'models' = '["seedance-2.0-mini"]'::jsonb)
- AND g.models_list_config->'models' ?| ARRAY['muse-video','minimax/h3','kling-video-v3','wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v','seedance-2.5','seedance-2.5-portrait','seedance-2.5-flash','seedance-2.0','seedance-2.0-fast','seedance-2.0-mini'] ORDER BY g.sort_order,g.id`, user)
+ AND g.models_list_config->'models' ?| ARRAY['muse-video','minimax/h3','kling-video-v3','wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v','seedance-2.5','seedance-2.5-portrait','seedance-2.5-flash','seedance-2.0','seedance-2.0-fast','seedance-2.0-mini','kling-4.5','kling-4.5-ref'] ORDER BY g.sort_order,g.id`, user)
 	if err != nil {
 		return nil, err
 	}

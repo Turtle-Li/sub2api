@@ -6,6 +6,7 @@ import VideoStudioView from '@/views/user/VideoStudioView.vue'
 import type { VideoJob, VideoModel, VideoSubmission } from '@/features/video-studio/api'
 import {
   clearCachedVideoModels,
+  isSupportedVideoStudioModel,
   readCachedVideoModels,
   writeCachedVideoModels,
 } from '@/features/video-studio/catalogueCache'
@@ -291,6 +292,92 @@ describe('video-studio catalogueCache safety bounds', () => {
     expect('reference_video_quote_id' in record).toBe(false)
     expect(videoQuoteAmount(restored![0], '1280x720', 5, false)).toBeNull()
     expect(videoQuoteAmount(restored![0], '1280x720', 5, true)).toBeNull()
+  })
+
+  it('recognizes all 8 CC models (Seedance 2.5/2.0 + Kling 4.5) as supported and round-trips Kling 4.5 cache metadata', () => {
+    const ccIds = [
+      'seedance-2.5',
+      'seedance-2.5-portrait',
+      'seedance-2.5-flash',
+      'seedance-2.0',
+      'seedance-2.0-fast',
+      'seedance-2.0-mini',
+      'kling-4.5',
+      'kling-4.5-ref',
+    ] as const
+    for (const id of ccIds) {
+      expect(isSupportedVideoStudioModel({ id, provider: 'cc' })).toBe(true)
+    }
+    expect(isSupportedVideoStudioModel({ id: 'unknown-cc-model', provider: 'cc' })).toBe(false)
+
+    const kling45: VideoModel = {
+      id: 'kling-4.5',
+      label: '可灵 4.5',
+      provider: 'cc',
+      duration_mode: 'selectable',
+      billing_strategy: 'per_second',
+      min_seconds: 4,
+      max_seconds: 45,
+      default_seconds: 5,
+      sizes: ['832x480', '1920x1080'],
+      supports_frames: true,
+      supports_combined_frames_and_references: false,
+      supports_seed: false,
+      max_references: 0,
+      max_prompt_chars: 15000,
+      quotes: { 5: 1.45 },
+      size_quotes: { '832x480': { 5: 1.45 }, '1920x1080': { 5: 4.05 } },
+      currency: 'CNY',
+      quote_id: 'e'.repeat(64),
+    }
+    const kling45Ref: VideoModel = {
+      id: 'kling-4.5-ref',
+      label: '可灵 4.5 多图参考',
+      provider: 'cc',
+      duration_mode: 'selectable',
+      billing_strategy: 'base_plus_second',
+      min_seconds: 4,
+      max_seconds: 45,
+      default_seconds: 5,
+      sizes: ['832x480', '1920x1080'],
+      supports_frames: false,
+      supports_combined_frames_and_references: false,
+      supports_seed: false,
+      max_references: 6,
+      max_reference_images: 6,
+      max_prompt_chars: 15000,
+      reference_kinds: ['image'],
+      quotes: { 4: 4.4, 5: 4.58 },
+      size_quotes: { '832x480': { 4: 4.4, 5: 4.58 }, '1920x1080': { 4: 6.9, 5: 7.2 } },
+      currency: 'CNY',
+      quote_id: 'f'.repeat(64),
+    }
+
+    writeCachedVideoModels(11, [kling45, kling45Ref])
+    const restored = readCachedVideoModels(11)
+    expect(restored).toHaveLength(2)
+    expect(restored![0]).toMatchObject({
+      id: 'kling-4.5',
+      provider: 'cc',
+      billing_strategy: 'per_second',
+      supports_frames: true,
+      supports_combined_frames_and_references: false,
+      max_references: 0,
+      quote_id: '',
+      quotes: {},
+    })
+    expect(restored![1]).toMatchObject({
+      id: 'kling-4.5-ref',
+      provider: 'cc',
+      billing_strategy: 'base_plus_second',
+      supports_frames: false,
+      supports_combined_frames_and_references: false,
+      max_references: 6,
+      max_reference_images: 6,
+      reference_kinds: ['image'],
+      quote_id: '',
+      quotes: {},
+    })
   })
 })
 
@@ -852,5 +939,84 @@ describe('VideoComposer warm-open catalogue and authority separation', () => {
     expect(payload.references).toHaveLength(2)
     expect(payload.references?.[0]).toMatch(/^data:audio\/mpeg;base64,/)
     expect(payload.references?.[1]).toMatch(/^data:video\/mp4;base64,/)
+  })
+
+  it('groups CC Kling 4.5 models under 可灵 Kling (not Seedance) and keeps frames-only vs 6-image-ref material modes isolated', async () => {
+    const kling45: VideoModel = {
+      id: 'kling-4.5',
+      label: '可灵 4.5',
+      provider: 'cc',
+      duration_mode: 'selectable',
+      billing_strategy: 'per_second',
+      min_seconds: 4,
+      max_seconds: 45,
+      default_seconds: 5,
+      sizes: ['832x480', '1920x1080'],
+      supports_frames: true,
+      supports_combined_frames_and_references: false,
+      supports_seed: false,
+      max_references: 0,
+      max_prompt_chars: 15000,
+      quotes: { 4: 1.16, 5: 1.45, 45: 13.05 },
+      size_quotes: {
+        '832x480': { 4: 1.16, 5: 1.45, 45: 13.05 },
+        '1920x1080': { 4: 3.24, 5: 4.05, 45: 36.45 },
+      },
+      currency: 'CNY',
+      quote_id: 'a'.repeat(64),
+    }
+    const kling45Ref: VideoModel = {
+      id: 'kling-4.5-ref',
+      label: '可灵 4.5 多图参考',
+      provider: 'cc',
+      duration_mode: 'selectable',
+      billing_strategy: 'base_plus_second',
+      min_seconds: 4,
+      max_seconds: 45,
+      default_seconds: 5,
+      sizes: ['832x480', '1920x1080'],
+      supports_frames: false,
+      supports_combined_frames_and_references: false,
+      supports_seed: false,
+      max_references: 6,
+      max_reference_images: 6,
+      max_prompt_chars: 15000,
+      reference_kinds: ['image'],
+      quotes: { 4: 4.4, 5: 4.58, 45: 11.78 },
+      size_quotes: {
+        '832x480': { 4: 4.4, 5: 4.58, 45: 11.78 },
+        '1920x1080': { 4: 6.9, 5: 7.2, 45: 19.2 },
+      },
+      currency: 'CNY',
+      quote_id: 'b'.repeat(64),
+    }
+
+    video.models.mockResolvedValue({ enabled: true, items: [kling45, kling45Ref] })
+    mountPage()
+    await flushPromises()
+
+    // Defaults to 832x480 (no 720p tier) and renders frames-only UI (not Seedance combined mode)
+    expect(current!.get('[aria-label="选择视频模型"]').text()).toContain('可灵 4.5')
+    expect(current!.get('.vs-price strong').text()).toBe('1.45 点')
+    expect(current!.find('[data-testid="vs-combined-frames"]').exists()).toBe(false)
+    expect(current!.find('input[aria-label="上传首帧"]').exists()).toBe(true)
+
+    // Picker groups both CC Kling 4.5 models under 可灵 Kling (never 豆包 Seedance)
+    await current!.get('[aria-label="选择视频模型"]').trigger('click')
+    await nextTick()
+    const familyNames = [...document.body.querySelectorAll('.vs-model-dialog .mp-family-name')]
+      .map(el => el.textContent?.trim())
+    expect(familyNames).toEqual(['可灵 Kling'])
+    const refOption = [...document.body.querySelectorAll<HTMLButtonElement>('.vs-model-dialog [role="option"]')]
+      .find(el => el.querySelector('strong')?.textContent?.trim() === '可灵 4.5 多图参考')
+    expect(refOption).toBeTruthy()
+    refOption!.click()
+    await nextTick()
+
+    // Switching to kling-4.5-ref shows base_plus_second price (4.58 点 for 5s 480P) and image-only reference slots
+    expect(current!.get('[aria-label="选择视频模型"]').text()).toContain('可灵 4.5 多图参考')
+    expect(current!.get('.vs-price strong').text()).toBe('4.58 点')
+    expect(current!.find('input[aria-label="上传首帧"]').exists()).toBe(false)
+    expect(current!.find('input[aria-label="上传参考图 1"]').exists()).toBe(true)
   })
 })

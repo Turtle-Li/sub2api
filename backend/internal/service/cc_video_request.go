@@ -86,7 +86,7 @@ func parseCCFields(body []byte) (*CCVideoRequest, error) {
 	if raw := input.take("media"); raw != nil && json.Unmarshal(raw, &r.Media) != nil {
 		return nil, errCCInvalid
 	}
-	resolution, ratio := "720p", "16:9"
+	resolution, ratio := ccDefaultResolution(r.Model), "16:9"
 	hasRes, hasRatio := params["resolution"] != nil, params["ratio"] != nil || params["aspect_ratio"] != nil
 	if !ccScalar(params, &r.Size, "size") || !ccScalar(params, &resolution, "resolution") || !ccScalar(params, &ratio, "ratio", "aspect_ratio") || len(input) != 0 || len(params) != 0 {
 		return nil, errCCInvalid
@@ -189,15 +189,27 @@ func (media CCMediaList) Validate() error {
 }
 
 func (media CCMediaList) ValidateForModel(model string) error {
+	supportsFrames, supportsCombined := true, true
 	maxImages, maxAudios, maxVideos := CCMaxReferenceImages, CCMaxReferenceAudios, CCMaxReferenceVideos
 	if spec, ok := ccModelSpecFor(model); ok {
+		supportsFrames = spec.SupportsFrames
+		supportsCombined = spec.SupportsCombinedFramesAndReferences
 		maxImages, maxAudios, maxVideos = spec.MaxReferenceImages, spec.MaxReferenceAudios, spec.MaxReferenceVideos
+	}
+	// Upstream cc-kling-4.5-* documents passing first/last frames as 1-2 reference_image items;
+	// accept that direct API spelling on kling-4.5 while strictly capping total images at 2
+	// and forbidding mixed frames + references.
+	if model == CCVideoKling45Model {
+		maxImages = 2
 	}
 	counts := map[string]int{}
 	for i, m := range media {
 		kind, limit := "image", 1
 		switch m.Type {
 		case "first_frame", "last_frame":
+			if !supportsFrames {
+				return errCCInvalid
+			}
 		case "reference_video":
 			kind, limit = "video", maxVideos
 		case "reference_audio", "reference_voice":
@@ -221,6 +233,11 @@ func (media CCMediaList) ValidateForModel(model string) error {
 		}
 	}
 	if counts["last_frame"] > counts["first_frame"] {
+		return errCCInvalid
+	}
+	frameCount := counts["first_frame"] + counts["last_frame"]
+	refCount := counts["reference_image"] + counts["reference_voice"] + counts["reference_video"]
+	if !supportsCombined && frameCount > 0 && refCount > 0 {
 		return errCCInvalid
 	}
 	return nil

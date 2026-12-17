@@ -72,11 +72,17 @@ func TestVideoStudioUnifiedGroup_PredicatesAndAdmission(t *testing.T) {
 
 	adminCfg := MediaStudioVideoAdminConfig(cfg)
 	require.True(t, adminCfg.Enabled)
-	require.Len(t, adminCfg.Models, 14)
+	require.Len(t, adminCfg.Models, 16)
 	for _, m := range adminCfg.Models {
 		require.Equal(t, int64(50), m.GroupID, "model %s should point to unified group", m.ID)
 		require.True(t, m.DispatchEnabled, "model %s should be dispatch-enabled", m.ID)
 	}
+
+	// Retiring WorkBuddy Kling blocks new submissions while keeping historical reads authorized.
+	cfg.Gateway.WorkBuddyVideoKlingEnabled = false
+	require.False(t, gw.CanSubmitKlingVideo(unified))
+	require.False(t, gw.StudioModelGroup(unified, KlingVideoModel))
+	require.True(t, gw.StudioModelGroupForRead(unified, KlingVideoModel))
 }
 
 func TestAggregatedImageWallet_AllowsRegularAPIKeyAcrossPlatformsAndPrices(t *testing.T) {

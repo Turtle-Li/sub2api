@@ -638,7 +638,7 @@ async function inspectAndAssign(
             : '单个素材超过 8 MiB，请压缩后再选择（更大素材可通过 API Key / CLI 传公网链接）。',
       )
     }
-    const maxReqMiB = requestMiB.value ?? (combinedMode.value ? 24 : null)
+    const maxReqMiB = requestMiB.value ?? (props.model.provider === 'cc' || combinedMode.value ? 24 : null)
     const encodedSize = (a: Asset | null | undefined) => (a && 'file' in a ? 4 * Math.ceil(a.file.size / 3) : 0)
     const existingSlotsBytes = slots.value.reduce(
       (n, a, index) => n + ((bucket === 'combined-refs' || index !== i) ? encodedSize(a) : 0),
@@ -767,6 +767,14 @@ onBeforeUnmount(() => {
   lifetime.abort()
   slots.value.forEach(a => dispose(a, false))
   extraRefs.value.forEach(a => dispose(a, false))
+})
+watch(() => props.model, (next) => {
+  if (isCombinedModel(next) || assets.value.length > 0) return
+  if (mode.value === 'frames' && !canFrame(next) && refLimit(next) > 0) {
+    mode.value = 'refs'
+  } else if (mode.value === 'refs' && refLimit(next) === 0 && canFrame(next)) {
+    mode.value = 'frames'
+  }
 })
 watch(() => props.source, (nextSource, prevSource) => {
   if (nextSource === prevSource) return

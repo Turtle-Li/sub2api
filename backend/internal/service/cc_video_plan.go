@@ -20,6 +20,8 @@ const (
 	CCVideo20Model                                           = "seedance-2.0"
 	CCVideo20FastModel                                       = "seedance-2.0-fast"
 	CCVideo20MiniModel                                       = "seedance-2.0-mini"
+	CCVideoKling45Model                                      = "kling-4.5"
+	CCVideoKling45RefModel                                   = "kling-4.5-ref"
 	CCVideoOrigin                                            = "https://api.meaicc.com"
 	OpenAIEndpointCapabilityCCVideo OpenAIEndpointCapability = "cc_video"
 )
@@ -27,90 +29,132 @@ const (
 var ErrCCQuoteChanged = errors.New("CC video quote or route changed; refresh and confirm again")
 
 type ccModelSpec struct {
-	ID                 string
-	Label              string
-	MinSeconds         int
-	MaxSeconds         int
-	DefaultSeconds     int
-	Resolutions        []string
-	MaxReferenceImages int
-	MaxReferenceAudios int
-	MaxReferenceVideos int
-	MaxPromptChars     int
+	ID                                  string
+	Label                               string
+	MinSeconds                          int
+	MaxSeconds                          int
+	DefaultSeconds                      int
+	Resolutions                         []string
+	SupportsFrames                      bool
+	SupportsCombinedFramesAndReferences bool
+	MaxReferenceImages                  int
+	MaxReferenceAudios                  int
+	MaxReferenceVideos                  int
+	MaxPromptChars                      int
 }
 
 var ccModelSpecs = map[string]ccModelSpec{
 	CCVideoModel: {
-		ID:                 CCVideoModel,
-		Label:              "Seedance 2.5",
-		MinSeconds:         5,
-		MaxSeconds:         30,
-		DefaultSeconds:     5,
-		Resolutions:        []string{"480p", "720p", "1080p"},
-		MaxReferenceImages: CCMaxReferenceImages,
-		MaxReferenceAudios: CCMaxReferenceAudios,
-		MaxReferenceVideos: CCMaxReferenceVideos,
-		MaxPromptChars:     CCMaxPromptChars,
+		ID:                                  CCVideoModel,
+		Label:                               "Seedance 2.5",
+		MinSeconds:                          5,
+		MaxSeconds:                          30,
+		DefaultSeconds:                      5,
+		Resolutions:                         []string{"480p", "720p", "1080p"},
+		SupportsFrames:                      true,
+		SupportsCombinedFramesAndReferences: true,
+		MaxReferenceImages:                  CCMaxReferenceImages,
+		MaxReferenceAudios:                  CCMaxReferenceAudios,
+		MaxReferenceVideos:                  CCMaxReferenceVideos,
+		MaxPromptChars:                      CCMaxPromptChars,
 	},
 	CCVideoPortraitModel: {
-		ID:                 CCVideoPortraitModel,
-		Label:              "Seedance 2.5（真人人脸免审）",
-		MinSeconds:         5,
-		MaxSeconds:         30,
-		DefaultSeconds:     5,
-		Resolutions:        []string{"480p", "720p"},
-		MaxReferenceImages: CCMaxReferenceImages,
-		MaxReferenceAudios: CCMaxReferenceAudios,
-		MaxReferenceVideos: CCMaxReferenceVideos,
-		MaxPromptChars:     CCMaxPromptChars,
+		ID:                                  CCVideoPortraitModel,
+		Label:                               "Seedance 2.5（真人人脸免审）",
+		MinSeconds:                          5,
+		MaxSeconds:                          30,
+		DefaultSeconds:                      5,
+		Resolutions:                         []string{"480p", "720p"},
+		SupportsFrames:                      true,
+		SupportsCombinedFramesAndReferences: true,
+		MaxReferenceImages:                  CCMaxReferenceImages,
+		MaxReferenceAudios:                  CCMaxReferenceAudios,
+		MaxReferenceVideos:                  CCMaxReferenceVideos,
+		MaxPromptChars:                      CCMaxPromptChars,
 	},
 	CCVideoFlashModel: {
-		ID:                 CCVideoFlashModel,
-		Label:              "Seedance 2.5 Flash",
-		MinSeconds:         5,
-		MaxSeconds:         30,
-		DefaultSeconds:     5,
-		Resolutions:        []string{"480p", "720p"},
-		MaxReferenceImages: 10,
-		MaxReferenceAudios: 5,
-		MaxReferenceVideos: 5,
-		MaxPromptChars:     CCMaxPromptChars,
+		ID:                                  CCVideoFlashModel,
+		Label:                               "Seedance 2.5 Flash",
+		MinSeconds:                          5,
+		MaxSeconds:                          30,
+		DefaultSeconds:                      5,
+		Resolutions:                         []string{"480p", "720p"},
+		SupportsFrames:                      true,
+		SupportsCombinedFramesAndReferences: true,
+		MaxReferenceImages:                  10,
+		MaxReferenceAudios:                  5,
+		MaxReferenceVideos:                  5,
+		MaxPromptChars:                      CCMaxPromptChars,
 	},
 	CCVideo20Model: {
-		ID:                 CCVideo20Model,
-		Label:              "Seedance 2.0",
-		MinSeconds:         4,
-		MaxSeconds:         15,
-		DefaultSeconds:     5,
-		Resolutions:        []string{"720p"},
-		MaxReferenceImages: 9,
-		MaxReferenceAudios: 3,
-		MaxReferenceVideos: 3,
-		MaxPromptChars:     CCMaxPromptChars,
+		ID:                                  CCVideo20Model,
+		Label:                               "Seedance 2.0",
+		MinSeconds:                          4,
+		MaxSeconds:                          15,
+		DefaultSeconds:                      5,
+		Resolutions:                         []string{"720p"},
+		SupportsFrames:                      true,
+		SupportsCombinedFramesAndReferences: true,
+		MaxReferenceImages:                  9,
+		MaxReferenceAudios:                  3,
+		MaxReferenceVideos:                  3,
+		MaxPromptChars:                      CCMaxPromptChars,
 	},
 	CCVideo20FastModel: {
-		ID:                 CCVideo20FastModel,
-		Label:              "Seedance 2.0 Fast",
-		MinSeconds:         4,
-		MaxSeconds:         15,
-		DefaultSeconds:     5,
-		Resolutions:        []string{"720p"},
-		MaxReferenceImages: 9,
-		MaxReferenceAudios: 3,
-		MaxReferenceVideos: 3,
-		MaxPromptChars:     CCMaxPromptChars,
+		ID:                                  CCVideo20FastModel,
+		Label:                               "Seedance 2.0 Fast",
+		MinSeconds:                          4,
+		MaxSeconds:                          15,
+		DefaultSeconds:                      5,
+		Resolutions:                         []string{"720p"},
+		SupportsFrames:                      true,
+		SupportsCombinedFramesAndReferences: true,
+		MaxReferenceImages:                  9,
+		MaxReferenceAudios:                  3,
+		MaxReferenceVideos:                  3,
+		MaxPromptChars:                      CCMaxPromptChars,
 	},
 	CCVideo20MiniModel: {
-		ID:                 CCVideo20MiniModel,
-		Label:              "Seedance 2.0 Mini",
-		MinSeconds:         4,
-		MaxSeconds:         15,
-		DefaultSeconds:     5,
-		Resolutions:        []string{"480p", "720p"},
-		MaxReferenceImages: 9,
-		MaxReferenceAudios: 3,
-		MaxReferenceVideos: 0,
-		MaxPromptChars:     CCMaxPromptChars,
+		ID:                                  CCVideo20MiniModel,
+		Label:                               "Seedance 2.0 Mini",
+		MinSeconds:                          4,
+		MaxSeconds:                          15,
+		DefaultSeconds:                      5,
+		Resolutions:                         []string{"480p", "720p"},
+		SupportsFrames:                      true,
+		SupportsCombinedFramesAndReferences: true,
+		MaxReferenceImages:                  9,
+		MaxReferenceAudios:                  3,
+		MaxReferenceVideos:                  0,
+		MaxPromptChars:                      CCMaxPromptChars,
+	},
+	CCVideoKling45Model: {
+		ID:                                  CCVideoKling45Model,
+		Label:                               "可灵 4.5",
+		MinSeconds:                          4,
+		MaxSeconds:                          45,
+		DefaultSeconds:                      5,
+		Resolutions:                         []string{"480p", "1080p"},
+		SupportsFrames:                      true,
+		SupportsCombinedFramesAndReferences: false,
+		MaxReferenceImages:                  0,
+		MaxReferenceAudios:                  0,
+		MaxReferenceVideos:                  0,
+		MaxPromptChars:                      CCMaxPromptChars,
+	},
+	CCVideoKling45RefModel: {
+		ID:                                  CCVideoKling45RefModel,
+		Label:                               "可灵 4.5 多图参考",
+		MinSeconds:                          4,
+		MaxSeconds:                          45,
+		DefaultSeconds:                      5,
+		Resolutions:                         []string{"480p", "1080p"},
+		SupportsFrames:                      false,
+		SupportsCombinedFramesAndReferences: false,
+		MaxReferenceImages:                  6,
+		MaxReferenceAudios:                  0,
+		MaxReferenceVideos:                  0,
+		MaxPromptChars:                      CCMaxPromptChars,
 	},
 }
 
@@ -124,12 +168,32 @@ func IsCCVideoModel(model string) bool {
 	return ok
 }
 
+func ccDefaultResolution(model string) string {
+	spec, ok := ccModelSpecFor(model)
+	if !ok || len(spec.Resolutions) == 0 {
+		return "720p"
+	}
+	if slices.Contains(spec.Resolutions, "720p") {
+		return "720p"
+	}
+	return spec.Resolutions[0]
+}
+
+func ccDefaultSize(model string) string {
+	res := ccDefaultResolution(model)
+	if sizes := ccSizes[res]; len(sizes) > 0 {
+		return sizes[0]
+	}
+	return goodPutWanDefaultSize
+}
+
 // CCVideoUsesBasePlusStep reports whether a logical CC model's upstream channels
-// are purely per-request (Seedance 2.0 family) and therefore exposed in admin
-// pricing as a minimum-duration base price plus per-extra-second step price.
+// are purely per-request (Seedance 2.0 family and Kling 4.5 multi-image reference)
+// and therefore exposed in admin pricing as a minimum-duration base price plus
+// per-extra-second step price.
 func CCVideoUsesBasePlusStep(model string) bool {
 	switch model {
-	case CCVideo20Model, CCVideo20FastModel, CCVideo20MiniModel:
+	case CCVideo20Model, CCVideo20FastModel, CCVideo20MiniModel, CCVideoKling45RefModel:
 		return true
 	default:
 		return false
@@ -246,6 +310,16 @@ var ccSKUs = map[string][]ccSKU{
 		{Resolution: "480p", Material: "nv", UpstreamUnit: "request", UpstreamCost: 0.80, ID: "cc-sd2-mini-480"},
 		{Resolution: "720p", Material: "nv", UpstreamUnit: "request", UpstreamCost: 1.20, ID: "cc-sd2-mini-720"},
 	},
+	CCVideoKling45Model: {
+		{Resolution: "480p", Material: "nv", UpstreamUnit: "second", UpstreamCost: 0.16, ID: "cc-kling-4.5-480"},
+		{Resolution: "480p", Material: "nv", UpstreamUnit: "request", UpstreamCost: 2.90, ID: "cc-kling-4.5-t-480"},
+		{Resolution: "1080p", Material: "nv", UpstreamUnit: "second", UpstreamCost: 0.45, ID: "cc-kling-4.5-1080"},
+		{Resolution: "1080p", Material: "nv", UpstreamUnit: "request", UpstreamCost: 4.60, ID: "cc-kling-4.5-t-1080"},
+	},
+	CCVideoKling45RefModel: {
+		{Resolution: "480p", Material: "nv", UpstreamUnit: "request", UpstreamCost: 2.90, ID: "cc-kling-4.5-t-480"},
+		{Resolution: "1080p", Material: "nv", UpstreamUnit: "request", UpstreamCost: 4.60, ID: "cc-kling-4.5-t-1080"},
+	},
 }
 var ccRatios = []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9"}
 var ccSizes = map[string][]string{
@@ -260,7 +334,7 @@ func ccCanvas(model, size string) (string, string) {
 		return "", ""
 	}
 	if size == "" {
-		size = goodPutWanDefaultSize
+		size = ccDefaultSize(model)
 	}
 	for _, tier := range spec.Resolutions {
 		if i := slices.Index(ccSizes[tier], size); i >= 0 {
@@ -569,7 +643,7 @@ func (t ccTariff) catalogue(k *APIKey) VideoStudioModel {
 		m.BillingStrategy = "base_plus_second"
 	}
 	m.Sizes = sizes
-	m.Quotes = m.SizeQuotes[goodPutWanDefaultSize]
+	m.Quotes = m.SizeQuotes[ccDefaultSize(t.model)]
 	if m.Quotes == nil && len(sizes) > 0 {
 		m.Quotes = m.SizeQuotes[sizes[0]]
 	}
@@ -596,7 +670,7 @@ func (m VideoStudioModel) ForReferenceVideo(video bool) VideoStudioModel {
 	if video && IsCCVideoModel(m.ID) {
 		m.SizeQuotes = m.ReferenceVideoSizeQuotes
 		m.QuoteID = m.ReferenceVideoQuoteID
-		m.Quotes = m.SizeQuotes[goodPutWanDefaultSize]
+		m.Quotes = m.SizeQuotes[ccDefaultSize(m.ID)]
 		if m.Quotes == nil {
 			for _, size := range m.Sizes {
 				if row := m.SizeQuotes[size]; len(row) > 0 {

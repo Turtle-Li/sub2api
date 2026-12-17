@@ -260,7 +260,7 @@ func (q studioSubmission) providerBody(ctx context.Context, m service.VideoStudi
 	if q.Media != nil && (!cc || q.First != "" || q.Last != "" || len(q.References) != 0) {
 		return nil, errors.New("media 仅适用于 CC 模型，且不可混用其他素材字段")
 	}
-	if len(q.References) > m.MaxReferences || q.Last != "" && q.First == "" || (q.First != "" || q.Last != "") && (!m.SupportsFrames || len(q.References) > 0 && !cc) {
+	if len(q.References) > m.MaxReferences || q.Last != "" && q.First == "" || (q.First != "" || q.Last != "") && (!m.SupportsFrames || len(q.References) > 0 && !m.SupportsCombinedFramesAndReferences) {
 		return nil, errors.New("请使用首帧和可选尾帧，或单独使用参考素材；两种模式不能混用")
 	}
 	if err := service.ValidateGoodPutVideoIntent(q.Model, q.Size, int64(q.Seconds), q.First != "" || len(q.References) > 0); err != nil {
@@ -342,6 +342,12 @@ func (q studioSubmission) providerBody(ctx context.Context, m service.VideoStudi
 		}
 		if cc {
 			if q.Media == nil && media.ValidateForModel(q.Model) != nil {
+				if m.MaxReferenceAudios == 0 && m.MaxReferenceVideos == 0 {
+					if m.SupportsFrames && m.MaxReferenceImages == 0 {
+						return nil, fmt.Errorf("请检查 %s 首尾帧图片（最多 2 张图片，不支持音频/视频参考）", m.Label)
+					}
+					return nil, fmt.Errorf("请检查 %s 参考图片数量（最多 %d 张图片，不支持音频/视频参考）", m.Label, m.MaxReferenceImages)
+				}
 				return nil, fmt.Errorf("请检查 %s 首尾帧与参考素材数量（最多 %d 图 / %d 音频 / %d 视频）", m.Label, m.MaxReferenceImages, m.MaxReferenceAudios, m.MaxReferenceVideos)
 			}
 			for _, v := range media {
