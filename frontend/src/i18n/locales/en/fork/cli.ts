@@ -32,7 +32,7 @@ export default {
   capAudioTitle: 'Voice, BGM & Cloning',
   capAudioFullDesc: 'Generate speech, AI BGM, and manage custom voices',
   capAudioReadDesc: 'List and inspect your custom voices',
-  securitySummary: 'Localhost callback only · No password, API key, or admin access · Revoke anytime',
+  securitySummary: 'Only for this computer · No password, API key, or admin access · Revoke anytime',
   connectionDetails: 'Connection details',
   requestedScopesLabel: 'Scopes',
   approving: 'Authorizing and returning to terminal...',

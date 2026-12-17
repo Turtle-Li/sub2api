@@ -32,7 +32,7 @@ export default {
   capAudioTitle: '语音、配乐与声纹',
   capAudioFullDesc: '生成 AI 配音、背景音乐并管理自定义声纹',
   capAudioReadDesc: '查看已创建的自定义声纹列表与详情',
-  securitySummary: '凭证仅回传本机端口 · 不可改密、管 Key 或进后台 · 随时可撤销',
+  securitySummary: '仅限当前电脑终端使用 · 不可改密、管 Key 或进后台 · 随时可撤销',
   connectionDetails: '查看连接详情',
   requestedScopesLabel: '授权范围',
   approving: '正在完成授权并跳回终端...',

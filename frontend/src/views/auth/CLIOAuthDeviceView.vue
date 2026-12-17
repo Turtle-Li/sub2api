@@ -122,26 +122,6 @@
 
           <div class="cli-trust-footer">
             <p class="cli-security-note">{{ t('cli.deviceSecuritySummary') }}</p>
-
-            <details class="cli-details" data-testid="connection-details">
-              <summary class="cli-details-summary">
-                <span>{{ t('cli.connectionDetails') }}</span>
-                <svg class="cli-details-chevron h-3.5 w-3.5" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                  <path d="M4.5 6.25L8 9.75L11.5 6.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-                </svg>
-              </summary>
-              <dl class="cli-details-grid">
-                <div class="cli-details-row">
-                  <dt>{{ t('cli.deviceName') }}</dt>
-                  <dd>{{ preview.device_name || t('cli.deviceUnknown') }}</dd>
-                </div>
-                <div class="cli-details-row">
-                  <dt>{{ t('cli.deviceCodeDisplay') }}</dt>
-                  <dd class="cli-mono">{{ preview.user_code }}</dd>
-                </div>
-                <p class="cli-expiry-hint">{{ t('cli.deviceExpiresAt', { date: formatDate(preview.expires_at) }) }}</p>
-              </dl>
-            </details>
           </div>
         </form>
 
@@ -207,7 +187,6 @@ import { useI18n } from 'vue-i18n'
 import { cliAPI, type CLIDevicePreview, type CLIScopeMetadata } from '@/api/cli'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
-import { formatDate } from '@/utils/format'
 
 const CODE_ALPHABET = /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{10}$/
 

@@ -111,25 +111,6 @@
 
           <div class="cli-trust-footer">
             <p class="cli-security-note">{{ t('cli.securitySummary') }}</p>
-
-            <details class="cli-details" data-testid="connection-details">
-              <summary class="cli-details-summary">
-                <span>{{ t('cli.connectionDetails') }}</span>
-                <svg class="cli-details-chevron h-3.5 w-3.5" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                  <path d="M4.5 6.25L8 9.75L11.5 6.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-                </svg>
-              </summary>
-              <dl class="cli-details-grid">
-                <div class="cli-details-row">
-                  <dt>{{ t('cli.deviceName') }}</dt>
-                  <dd>{{ consent.device_name || t('cli.deviceUnknown') }}</dd>
-                </div>
-                <div class="cli-details-row">
-                  <dt>{{ t('cli.returnAddress') }}</dt>
-                  <dd data-testid="redirect-uri" class="cli-mono">{{ consent.redirect_uri }}</dd>
-                </div>
-              </dl>
-            </details>
           </div>
         </form>
       </section>
