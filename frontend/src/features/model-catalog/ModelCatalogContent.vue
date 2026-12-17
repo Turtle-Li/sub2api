@@ -281,6 +281,8 @@ const activeRawVendors = computed<string[]>(() => {
       return (c.tts?.models ?? []).map((m) => m.vendor)
     case 'bgm':
       return (c.bgm?.models ?? []).map((m) => m.vendor)
+    default:
+      return []
   }
 })
 

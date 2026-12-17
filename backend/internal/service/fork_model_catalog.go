@@ -27,15 +27,15 @@ const (
 // backing GET /api/v1/catalog. It never includes exclusive user channels,
 // per-user custom rates, composite aggregation groups, or virtual bundles.
 type PublicModelCatalog struct {
-	Revision     string               `json:"revision"`
-	Description  string               `json:"description,omitempty"`
-	Currency     string               `json:"currency"`
-	USDToCNYRate float64              `json:"usd_to_cny_rate"`
-	Chat         PublicCatalogChat    `json:"chat"`
-	Image        PublicCatalogImage   `json:"image"`
-	Video        PublicCatalogVideo   `json:"video"`
-	TTS          PublicCatalogTTS     `json:"tts"`
-	BGM          PublicCatalogBGM     `json:"bgm"`
+	Revision     string             `json:"revision"`
+	Description  string             `json:"description,omitempty"`
+	Currency     string             `json:"currency"`
+	USDToCNYRate float64            `json:"usd_to_cny_rate"`
+	Chat         PublicCatalogChat  `json:"chat"`
+	Image        PublicCatalogImage `json:"image"`
+	Video        PublicCatalogVideo `json:"video"`
+	TTS          PublicCatalogTTS   `json:"tts"`
+	BGM          PublicCatalogBGM   `json:"bgm"`
 }
 
 type PublicCatalogChat struct {
@@ -43,18 +43,18 @@ type PublicCatalogChat struct {
 }
 
 type PublicChatModel struct {
-	ID                     string                `json:"id"`
-	Label                  string                `json:"label"`
-	Vendor                 string                `json:"vendor"`
-	OfficialPricing        *PlazaOfficialPricing `json:"official_pricing,omitempty"`
-	OfficialCurrency       string                `json:"official_currency,omitempty"`
-	BestInputPerMillion    *float64              `json:"best_input_per_million,omitempty"`
-	BestOutputPerMillion   *float64              `json:"best_output_per_million,omitempty"`
-	BestCurrency           string                `json:"best_currency,omitempty"`
-	MinRateMultiplier      float64               `json:"min_rate_multiplier"`
-	HasPayg                bool                  `json:"has_payg"`
-	HasSubscription        bool                  `json:"has_subscription"`
-	Channels               []PublicChatChannel   `json:"channels"`
+	ID                   string                `json:"id"`
+	Label                string                `json:"label"`
+	Vendor               string                `json:"vendor"`
+	OfficialPricing      *PlazaOfficialPricing `json:"official_pricing,omitempty"`
+	OfficialCurrency     string                `json:"official_currency,omitempty"`
+	BestInputPerMillion  *float64              `json:"best_input_per_million,omitempty"`
+	BestOutputPerMillion *float64              `json:"best_output_per_million,omitempty"`
+	BestCurrency         string                `json:"best_currency,omitempty"`
+	MinRateMultiplier    float64               `json:"min_rate_multiplier"`
+	HasPayg              bool                  `json:"has_payg"`
+	HasSubscription      bool                  `json:"has_subscription"`
+	Channels             []PublicChatChannel   `json:"channels"`
 }
 
 type PublicChatChannel struct {
@@ -144,7 +144,7 @@ type PublicVideoPriceTier struct {
 }
 
 type PublicCatalogTTS struct {
-	Models     []PublicTTSModel        `json:"models"`
+	Models     []PublicTTSModel         `json:"models"`
 	VoiceClone *PublicCatalogVoiceClone `json:"voice_clone,omitempty"`
 }
 
@@ -164,11 +164,11 @@ type PublicTTSModel struct {
 }
 
 type PublicCatalogVoiceClone struct {
-	Enabled         bool     `json:"enabled"`
-	PricePerVoice   float64  `json:"price_per_voice"`
-	Currency        string   `json:"currency"`
-	MaxVoicesPerUser int     `json:"max_voices_per_user,omitempty"`
-	SupportedModels []string `json:"supported_models,omitempty"`
+	Enabled          bool     `json:"enabled"`
+	PricePerVoice    float64  `json:"price_per_voice"`
+	Currency         string   `json:"currency"`
+	MaxVoicesPerUser int      `json:"max_voices_per_user,omitempty"`
+	SupportedModels  []string `json:"supported_models,omitempty"`
 }
 
 type PublicCatalogBGM struct {
