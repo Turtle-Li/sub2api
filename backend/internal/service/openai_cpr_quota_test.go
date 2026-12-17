@@ -40,6 +40,11 @@ type cprTestServer struct {
 
 func newCPRTestServer(t *testing.T, keys []map[string]any, reveal map[string]string, quota map[string]any) *cprTestServer {
 	t.Helper()
+	return newCPRTestServerWithAccount(t, keys, reveal, map[string]any{"id": "acct_1", "provider": "openai", "quota": quota})
+}
+
+func newCPRTestServerWithAccount(t *testing.T, keys []map[string]any, reveal map[string]string, account map[string]any) *cprTestServer {
+	t.Helper()
 	srv := &cprTestServer{}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/admin/client-keys", func(w http.ResponseWriter, r *http.Request) {
@@ -58,7 +63,7 @@ func newCPRTestServer(t *testing.T, keys []map[string]any, reveal map[string]str
 	mux.HandleFunc("/api/admin/accounts/quota", func(w http.ResponseWriter, r *http.Request) {
 		srv.quotaCalls.Add(1)
 		require.Equal(t, "acct_1", r.URL.Query().Get("accountId"))
-		writeCPREnvelope(w, map[string]any{"account": map[string]any{"id": "acct_1", "provider": "openai", "quota": quota}})
+		writeCPREnvelope(w, map[string]any{"account": account})
 	})
 	srv.Server = httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -315,4 +320,239 @@ func TestRateLimitService_Handle429_CPRPoolExhaustedFallsBackTo60sCooldown(t *te
 
 	require.True(t, isCPRPoolQuotaExhaustedBody(body))
 	require.False(t, isCPRPoolQuotaExhaustedBody([]byte(`{"type":"response.output_text.delta","delta":"No eligible gateway account has quota"}`)), "non-error payload text must not match CPR pool exhaustion")
+}
+
+func cprBoolPtr(v bool) *bool { return &v }
+
+func cprStrPtr(v string) *string { return &v }
+
+func TestBuildCPRQuotaSyncResultForAccount_CreditsContinuation(t *testing.T) {
+	now := time.Date(2026, 12, 17, 0, 21, 50, 0, time.UTC) // 08:21:50 +08:00
+	refreshed := "2026-12-17T08:21:48+08:00"
+	expectedWeekReset := time.Date(2026, 12, 21, 22, 28, 45, 0, time.UTC) // 2026-12-22 06:28:45 +08:00
+
+	makeBaseAccount := func(status string, autoUse *bool, quotaLimitReached bool, credits *cprAdminQuotaCredits) cprAdminAccount {
+		limitID := "codex"
+		weekSeconds := int64(604800)
+		weekUsed := 100.0
+		return cprAdminAccount{
+			ID:                  "acct_1",
+			Provider:            "openai",
+			Status:              status,
+			AutoUseQuotaCredits: autoUse,
+			Quota: cprAdminQuota{
+				RefreshedAt:  &refreshed,
+				LimitReached: quotaLimitReached,
+				Windows: []cprAdminQuotaWindow{
+					{
+						Key:            "codex:604800s",
+						LimitID:        &limitID,
+						WindowSeconds:  &weekSeconds,
+						UsedPercent:    &weekUsed,
+						LimitReached:   true,
+						ResetAtDisplay: "2026-12-22 06:28:45",
+					},
+				},
+				Credits: credits,
+			},
+		}
+	}
+
+	tests := []struct {
+		name            string
+		account         cprAdminAccount
+		expectExhausted bool
+	}{
+		{
+			name: "auto_use_enabled_with_positive_credits_allows_continuation",
+			account: makeBaseAccount("normal", cprBoolPtr(true), false, &cprAdminQuotaCredits{
+				HasCredits: true,
+				Balance:    cprStrPtr("62295.6797800000"),
+			}),
+			expectExhausted: false,
+		},
+		{
+			name: "auto_use_enabled_with_unlimited_credits_allows_continuation",
+			account: makeBaseAccount("normal", cprBoolPtr(true), false, &cprAdminQuotaCredits{
+				Unlimited: true,
+			}),
+			expectExhausted: false,
+		},
+		{
+			name: "auto_use_enabled_with_hidden_balance_allows_continuation",
+			account: makeBaseAccount("normal", cprBoolPtr(true), false, &cprAdminQuotaCredits{
+				HasCredits: true,
+				Balance:    nil,
+			}),
+			expectExhausted: false,
+		},
+		{
+			name: "auto_use_disabled_still_marks_exhausted_even_with_credits",
+			account: makeBaseAccount("normal", cprBoolPtr(false), false, &cprAdminQuotaCredits{
+				HasCredits: true,
+				Balance:    cprStrPtr("62295.6797800000"),
+			}),
+			expectExhausted: true,
+		},
+		{
+			name: "authoritative_quota_limit_reached_still_marks_exhausted",
+			account: makeBaseAccount("normal", cprBoolPtr(true), true, &cprAdminQuotaCredits{
+				HasCredits: true,
+				Balance:    cprStrPtr("62295.6797800000"),
+			}),
+			expectExhausted: true,
+		},
+		{
+			name: "authoritative_status_quota_exhausted_still_marks_exhausted",
+			account: makeBaseAccount("quota_exhausted", cprBoolPtr(true), false, &cprAdminQuotaCredits{
+				HasCredits: true,
+				Balance:    cprStrPtr("62295.6797800000"),
+			}),
+			expectExhausted: true,
+		},
+		{
+			name: "overage_limit_reached_marks_exhausted",
+			account: makeBaseAccount("normal", cprBoolPtr(true), false, &cprAdminQuotaCredits{
+				HasCredits:          true,
+				Balance:             cprStrPtr("62295.6797800000"),
+				OverageLimitReached: true,
+			}),
+			expectExhausted: true,
+		},
+		{
+			name: "zero_credit_balance_marks_exhausted",
+			account: makeBaseAccount("normal", cprBoolPtr(true), false, &cprAdminQuotaCredits{
+				HasCredits: true,
+				Balance:    cprStrPtr("0.00"),
+			}),
+			expectExhausted: true,
+		},
+		{
+			name: "invalid_credit_balance_fails_closed",
+			account: makeBaseAccount("normal", cprBoolPtr(true), false, &cprAdminQuotaCredits{
+				HasCredits: true,
+				Balance:    cprStrPtr("not-a-number"),
+			}),
+			expectExhausted: true,
+		},
+		{
+			name: "no_credits_marks_exhausted",
+			account: makeBaseAccount("normal", cprBoolPtr(true), false, &cprAdminQuotaCredits{
+				HasCredits: false,
+				Balance:    cprStrPtr("0"),
+			}),
+			expectExhausted: true,
+		},
+		{
+			name: "omitted_auto_use_trusts_non_exhausted_cpr_with_credits",
+			account: makeBaseAccount("normal", nil, false, &cprAdminQuotaCredits{
+				HasCredits: true,
+				Balance:    cprStrPtr("100"),
+			}),
+			expectExhausted: false,
+		},
+		{
+			name: "omitted_auto_use_still_locks_when_cpr_limit_reached",
+			account: makeBaseAccount("quota_exhausted", nil, true, &cprAdminQuotaCredits{
+				HasCredits: true,
+				Balance:    cprStrPtr("100"),
+			}),
+			expectExhausted: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			result := buildCPRQuotaSyncResultForAccount(tc.account, now)
+			require.InDelta(t, 100.0, result.updates["codex_7d_used_percent"], 0.001, "display snapshot must still update")
+			require.Equal(t, expectedWeekReset.Format(time.RFC3339), result.updates["codex_7d_reset_at"])
+			if tc.expectExhausted {
+				require.NotNil(t, result.exhaustedUntil)
+				require.True(t, result.exhaustedUntil.Equal(expectedWeekReset))
+			} else {
+				require.Nil(t, result.exhaustedUntil)
+			}
+		})
+	}
+}
+
+func TestRateLimitService_Handle429_CPRCreditsContinuationProtectsAgainstTransient429LongLock(t *testing.T) {
+	keys := []map[string]any{{"id": "key_1", "prefix": "sk-cpr-tri", "groups": []map[string]any{{"id": "grp_1"}}}}
+	cst := time.FixedZone("CST", 8*3600)
+	refreshed := time.Now().Add(-10 * time.Second).In(cst)
+	weekReset := time.Now().Add(5 * 24 * time.Hour).In(cst)
+
+	cprAccount := map[string]any{
+		"id":                  "acct_1",
+		"provider":            "openai",
+		"status":              "normal",
+		"autoUseQuotaCredits": true,
+		"quota": map[string]any{
+			"refreshedAt":      refreshed.Format(time.RFC3339),
+			"limitReached":     false,
+			"rateLimitedUntil": nil,
+			"windows": []map[string]any{
+				{
+					"key":            "codex:604800s",
+					"limitId":        "codex",
+					"windowSeconds":  604800,
+					"usedPercent":    100.0,
+					"limitReached":   true,
+					"resetAtDisplay": weekReset.Format("2006-01-02 15:04:05"),
+				},
+			},
+			"credits": map[string]any{
+				"hasCredits": true,
+				"unlimited":  false,
+				"balance":    "62295.6797800000",
+			},
+		},
+	}
+
+	srv := newCPRTestServerWithAccount(t, keys, nil, cprAccount)
+	useCPRQuotaSettings(t, srv.URL, cprTestAdminKey)
+
+	t.Run("transient concurrency_queue_timeout uses short fallback cooldown instead of 5d lock", func(t *testing.T) {
+		account := newCPRTestAccount(9106, srv.URL)
+		resetCPRQuotaState(account.ID)
+		t.Cleanup(func() { resetCPRQuotaState(account.ID) })
+
+		repo := &accountUsageCodexProbeRepo{updateExtraCh: make(chan map[string]any, 4), rateLimitCh: make(chan time.Time, 1)}
+		rlSvc := &RateLimitService{accountRepo: repo}
+		queueTimeoutBody := []byte(`{"response":{"error":{"code":"concurrency_queue_timeout","message":"The request timed out in the gateway queue.","type":"rate_limit_error"},"status":"failed"},"type":"response.failed"}`)
+
+		before := time.Now()
+		rlSvc.handle429(context.Background(), account, nil, queueTimeoutBody)
+
+		select {
+		case resetAt := <-repo.rateLimitCh:
+			cooldown := resetAt.Sub(before)
+			require.Less(t, cooldown, time.Minute, "must NOT lock account until 5-day weekly reset while continuing on credits")
+		case <-time.After(2 * time.Second):
+			t.Fatal("expected fallback short cooldown SetRateLimited call")
+		}
+		require.InDelta(t, 100.0, account.Extra["codex_7d_used_percent"], 0.001)
+	})
+
+	t.Run("pool exhausted body still triggers 60s safety cooldown even if snapshot lags", func(t *testing.T) {
+		account := newCPRTestAccount(9107, srv.URL)
+		resetCPRQuotaState(account.ID)
+		t.Cleanup(func() { resetCPRQuotaState(account.ID) })
+
+		repo := &accountUsageCodexProbeRepo{updateExtraCh: make(chan map[string]any, 4), rateLimitCh: make(chan time.Time, 1)}
+		rlSvc := &RateLimitService{accountRepo: repo}
+		exhaustedBody := []byte(`{"error":{"code":"usage_limit_reached","message":"No eligible gateway account has quota for this request.","type":"usage_limit_reached"}}`)
+
+		before := time.Now()
+		rlSvc.handle429(context.Background(), account, nil, exhaustedBody)
+
+		select {
+		case resetAt := <-repo.rateLimitCh:
+			cooldown := resetAt.Sub(before)
+			require.GreaterOrEqual(t, cooldown, 55*time.Second)
+			require.Less(t, cooldown, 2*time.Minute)
+		case <-time.After(2 * time.Second):
+			t.Fatal("expected 60s cpr_pool_exhausted cooldown")
+		}
+	})
 }

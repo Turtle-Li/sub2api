@@ -14,6 +14,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -213,9 +214,10 @@ type cprAdminQuotaWindow struct {
 }
 
 type cprAdminQuotaCredits struct {
-	HasCredits bool    `json:"hasCredits"`
-	Unlimited  bool    `json:"unlimited"`
-	Balance    *string `json:"balance"`
+	HasCredits          bool    `json:"hasCredits"`
+	Unlimited           bool    `json:"unlimited"`
+	Balance             *string `json:"balance"`
+	OverageLimitReached bool    `json:"overageLimitReached"`
 }
 
 type cprAdminQuota struct {
@@ -227,13 +229,15 @@ type cprAdminQuota struct {
 }
 
 type cprAdminAccount struct {
-	ID        string        `json:"id"`
-	Provider  string        `json:"provider"`
-	Email     *string       `json:"email"`
-	AccountID *string       `json:"accountId"`
-	UserID    *string       `json:"userId"`
-	PlanType  *string       `json:"planType"`
-	Quota     cprAdminQuota `json:"quota"`
+	ID                  string        `json:"id"`
+	Provider            string        `json:"provider"`
+	Email               *string       `json:"email"`
+	AccountID           *string       `json:"accountId"`
+	UserID              *string       `json:"userId"`
+	PlanType            *string       `json:"planType"`
+	Status              string        `json:"status"`
+	AutoUseQuotaCredits *bool         `json:"autoUseQuotaCredits"`
+	Quota               cprAdminQuota `json:"quota"`
 }
 
 type cprAdminGroupRef struct {
@@ -426,11 +430,17 @@ func fetchCPRQuota(ctx context.Context, account *Account, now time.Time) (*cprQu
 		forgetCPRAccountOnNotFound(account.ID, err)
 		return nil, cprID, err
 	}
-	return buildCPRQuotaSyncResult(data.Account.Quota, now), cprID, nil
+	return buildCPRQuotaSyncResultForAccount(data.Account, now), cprID, nil
 }
 
 func buildCPRQuotaSyncResult(quota cprAdminQuota, now time.Time) *cprQuotaSyncResult {
+	return buildCPRQuotaSyncResultForAccount(cprAdminAccount{Quota: quota}, now)
+}
+
+func buildCPRQuotaSyncResultForAccount(account cprAdminAccount, now time.Time) *cprQuotaSyncResult {
+	quota := account.Quota
 	result := &cprQuotaSyncResult{}
+	creditsAllowContinuation := cprQuotaCreditsAllowContinuation(account)
 
 	loc := time.Local
 	base := now
@@ -468,7 +478,7 @@ func buildCPRQuotaSyncResult(quota cprAdminQuota, now time.Time) *cprQuotaSyncRe
 		if resetAt, ok := parseCPRDisplayTime(window.ResetAtDisplay, loc); ok {
 			seconds := int(math.Max(0, resetAt.Sub(base).Seconds()))
 			*resetAfter = &seconds
-			if window.LimitReached && resetAt.After(now) && (result.exhaustedUntil == nil || resetAt.After(*result.exhaustedUntil)) {
+			if !creditsAllowContinuation && window.LimitReached && resetAt.After(now) && (result.exhaustedUntil == nil || resetAt.After(*result.exhaustedUntil)) {
 				resetCopy := resetAt
 				result.exhaustedUntil = &resetCopy
 			}
@@ -477,7 +487,7 @@ func buildCPRQuotaSyncResult(quota cprAdminQuota, now time.Time) *cprQuotaSyncRe
 	apply(short, &snapshot.PrimaryUsedPercent, &snapshot.PrimaryResetAfterSeconds, &snapshot.PrimaryWindowMinutes)
 	apply(long, &snapshot.SecondaryUsedPercent, &snapshot.SecondaryResetAfterSeconds, &snapshot.SecondaryWindowMinutes)
 
-	if result.exhaustedUntil == nil && quota.LimitReached && quota.RateLimitedUntil != nil {
+	if !creditsAllowContinuation && result.exhaustedUntil == nil && quota.LimitReached && quota.RateLimitedUntil != nil {
 		if until, err := time.Parse(time.RFC3339, *quota.RateLimitedUntil); err == nil && until.After(now) {
 			result.exhaustedUntil = &until
 		}
@@ -487,6 +497,42 @@ func buildCPRQuotaSyncResult(quota cprAdminQuota, now time.Time) *cprQuotaSyncRe
 		result.updates = buildCodexUsageExtraUpdates(snapshot, now)
 	}
 	return result
+}
+
+// cprQuotaCreditsAllowContinuation 判断 cpr 账号在 5h/7d 周期窗口触顶时，
+// 是否仍由账户点数（credits）继续承接请求，从而避免瞬时/队列 429 将账号误锁至周期重置。
+func cprQuotaCreditsAllowContinuation(account cprAdminAccount) bool {
+	if account.Quota.LimitReached || strings.EqualFold(strings.TrimSpace(account.Status), "quota_exhausted") {
+		return false
+	}
+	if account.AutoUseQuotaCredits != nil && !*account.AutoUseQuotaCredits {
+		return false
+	}
+	return cprCreditsUsable(account.Quota.Credits)
+}
+
+func cprCreditsUsable(credits *cprAdminQuotaCredits) bool {
+	if credits == nil || credits.OverageLimitReached {
+		return false
+	}
+	if credits.Unlimited {
+		return true
+	}
+	if !credits.HasCredits {
+		return false
+	}
+	if credits.Balance == nil {
+		return true
+	}
+	trimmed := strings.TrimSpace(*credits.Balance)
+	if trimmed == "" {
+		return true
+	}
+	val, err := strconv.ParseFloat(trimmed, 64)
+	if err != nil || math.IsNaN(val) || math.IsInf(val, 0) {
+		return false
+	}
+	return val > 0
 }
 
 func isCPRMainCodexWindow(window *cprAdminQuotaWindow) bool {
