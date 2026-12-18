@@ -330,19 +330,6 @@ func (s *OpenAIGatewayService) reconcileCCCleanup(ctx context.Context) {
 	}
 }
 
-func (s *OpenAIGatewayService) reconcileCCVideo(ctx context.Context) {
-	repo := s.ccVideoJobs()
-	if repo == nil || !runtimegate.SharedWorkAllowed() {
-		return
-	}
-	// 1. Prioritize crash-recovery settlement for jobs already archived on disk/COS.
-	s.reconcileCCSettle(ctx)
-	s.reconcileCCCleanup(ctx)
-
-	// 2. Poll one job still awaiting upstream generation status.
-	s.reconcileCCStatusOnly(ctx)
-}
-
 func (s *OpenAIGatewayService) reconcileCCStatusOnly(ctx context.Context) {
 	repo := s.ccVideoJobs()
 	if repo == nil || !runtimegate.SharedWorkAllowed() {
@@ -742,7 +729,7 @@ func (s *OpenAIGatewayService) verifyCCObject(ctx context.Context, key string, e
 	if err != nil {
 		return err
 	}
-	defer body.Close()
+	defer func() { _ = body.Close() }()
 	if expected <= 0 || size != expected {
 		return errors.New("CC archive size mismatch")
 	}
@@ -804,7 +791,7 @@ func (s *OpenAIGatewayService) archiveCCPreSettlement(ctx context.Context, repo 
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	if !s.MediaCloudArchiveEnabled() {
 		b, err := file.dbBytes(VideoArchiveMaxBytes)
 		if err != nil {
@@ -891,7 +878,7 @@ func (s *OpenAIGatewayService) archiveCC(ctx context.Context, repo CCVideoJobRep
 	if err != nil {
 		return
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	if !s.MediaCloudArchiveEnabled() {
 		if b, err := f.dbBytes(VideoArchiveMaxBytes); err == nil {
 			_ = repo.SaveCCDelivery(ctx, j.ID, f.contentType, b)

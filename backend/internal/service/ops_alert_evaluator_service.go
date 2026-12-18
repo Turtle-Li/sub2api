@@ -422,8 +422,10 @@ func (s *OpsAlertEvaluatorService) evaluateVideoIncidentAlerts(ctx context.Conte
 		}
 		if rule.MetricType == OpsAlertMetricCCVideoIncident {
 			event.DeliveryPlan = s.planOpsAlertDeliveries(ctx, cfg, rule, event)
-			if err := s.opsRepo.(opsCCVideoAlertRepository).QueueCCVideoAlert(ctx, event); err != nil {
-				logger.LegacyPrintf("service.ops_alert_evaluator", "CC incident queue failed: %v", err)
+			if ccRepo, ok := s.opsRepo.(opsCCVideoAlertRepository); ok {
+				if err := ccRepo.QueueCCVideoAlert(ctx, event); err != nil {
+					logger.LegacyPrintf("service.ops_alert_evaluator", "CC incident queue failed: %v", err)
+				}
 			}
 			continue
 		}

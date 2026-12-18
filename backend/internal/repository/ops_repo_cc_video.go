@@ -13,7 +13,7 @@ func (r *opsRepository) SyncCCVideoAlerts(ctx context.Context, rule *service.Ops
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	_, err = tx.ExecContext(ctx, `
  INSERT INTO ops_alert_events(rule_id,severity,status,title,description,metric_value,threshold_value,
  dimensions,fired_at,cc_video_job_id,cc_video_incident)
@@ -46,7 +46,7 @@ func (r *opsRepository) SyncCCVideoAlerts(ctx context.Context, rule *service.Ops
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var events []*service.OpsAlertEvent
 	for rows.Next() {
 		event, err := scanOpsAlertEvent(rows)
@@ -71,7 +71,7 @@ func (r *opsRepository) QueueCCVideoAlert(ctx context.Context, event *service.Op
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	res, err := tx.ExecContext(ctx, `UPDATE ops_alert_events SET dimensions=dimensions || '{"`+opsAlertDeliveryPlanKey+`":true}'::jsonb
  WHERE id=$1 AND cc_video_job_id IS NOT NULL AND status='firing' AND NOT (dimensions ? '`+opsAlertDeliveryPlanKey+`')`, event.ID)
 	if err != nil {

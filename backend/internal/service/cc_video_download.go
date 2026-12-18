@@ -70,13 +70,13 @@ func downloadCCVideo(ctx context.Context, open func(context.Context) (*http.Resp
 		return nil, err
 	}
 	if err = os.Remove(f.Name()); err != nil {
-		f.Close()
+		_ = f.Close()
 		return nil, err
 	}
 	ok := false
 	defer func() {
 		if !ok {
-			f.Close()
+			_ = f.Close()
 		}
 	}()
 	timer := time.AfterFunc(idle, func() { cancel(); closeBody() })

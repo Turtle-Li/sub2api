@@ -1085,3 +1085,12 @@ func TestCCVideoContradictoryStatusStaysHeld(t *testing.T) {
 		require.Equal(t, false, out["resubmit_allowed"])
 	}
 }
+
+func (s *OpenAIGatewayService) reconcileCCVideo(ctx context.Context) {
+	if s.ccVideoJobs() == nil {
+		return
+	}
+	s.reconcileCCSettle(ctx)
+	s.reconcileCCCleanup(ctx)
+	s.reconcileCCStatusOnly(ctx)
+}

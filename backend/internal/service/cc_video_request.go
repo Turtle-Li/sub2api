@@ -184,7 +184,7 @@ func (media *CCMediaList) UnmarshalJSON(raw []byte) error {
 	return ccArray(raw, CCMaxReferences+2, (*[]CCVideoMedia)(media))
 }
 
-var ErrCCFramesAndReferencesConflict = errors.New("Seedance: first_frame/last_frame cannot be combined with reference_image/reference_voice/reference_video (including reference_audio). Use frames only to lock the opening and ending, or references only and suggest the opening in the prompt, e.g. 图1作为开场画面")
+var ErrCCFramesAndReferencesConflict = errors.New("first_frame/last_frame cannot be combined with reference_image/reference_voice/reference_video (including reference_audio) on Seedance; use frames only to lock the opening and ending, or references only and suggest the opening in the prompt, e.g. 图1作为开场画面")
 
 // Check roles before decoding media or reserving funds, including Studio's legacy fields.
 func (media CCMediaList) FramesAndReferencesConflict(model string, hasFrames, hasRefs bool) bool {
