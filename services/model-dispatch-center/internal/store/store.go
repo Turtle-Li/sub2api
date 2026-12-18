@@ -1,0 +1,260 @@
+package store
+
+import (
+	"database/sql"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"path/filepath"
+	"strconv"
+	"time"
+
+	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/mainclient"
+	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugin"
+	_ "modernc.org/sqlite"
+)
+
+//go:embed schema.sql
+var schema string
+
+type Store struct{ *sql.DB }
+
+var Conflict = errors.New("state conflict or expired")
+
+func Open(path string) (*Store, error) {
+	abs, e := filepath.Abs(path)
+	if e != nil {
+		return nil, e
+	}
+	u := url.URL{Scheme: "file", Path: abs}
+	db, e := sql.Open("sqlite", u.String()+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_txlock=immediate")
+	if e != nil {
+		return nil, e
+	}
+	db.SetMaxOpenConns(1)
+	var mode string
+	if e = db.QueryRow("PRAGMA journal_mode").Scan(&mode); e != nil || mode != "wal" {
+		db.Close()
+		return nil, fmt.Errorf("WAL unavailable: %v", e)
+	}
+	if _, e = db.Exec(schema); e != nil {
+		db.Close()
+		return nil, e
+	}
+	return &Store{db}, nil
+}
+
+func (s *Store) Meta(key string) (string, error) {
+	var v string
+	e := s.QueryRow("SELECT value FROM meta WHERE key=?", key).Scan(&v)
+	if errors.Is(e, sql.ErrNoRows) {
+		e = nil
+	}
+	return v, e
+}
+
+func (s *Store) Set(k, v string) error {
+	_, e := s.Exec("INSERT OR REPLACE INTO meta VALUES(?,?)", k, v)
+	return e
+}
+
+func (s *Store) Anchor(id, expected string) error {
+	if id == "" || expected != "" && id != expected {
+		return mainclient.ErrPaused
+	}
+	if _, e := s.Exec("INSERT OR IGNORE INTO meta VALUES('site_instance_id',?)", id); e != nil {
+		return e
+	}
+	saved, e := s.Meta("site_instance_id")
+	if e != nil || saved != id {
+		return mainclient.ErrPaused
+	}
+	return nil
+}
+
+func (s *Store) Mirror(p mainclient.Probe, r mainclient.ProbeResult) error {
+	_, e := s.Exec("INSERT OR REPLACE INTO probe_budget_mirror VALUES(?,?,unixepoch(),?)", r.ID, p.Proposal, plugin.JSON(r))
+	return e
+}
+
+func (s *Store) ObserveL2(now time.Time) error {
+	_, e := s.Exec("INSERT OR IGNORE INTO meta VALUES('l2_since',?)", now.Unix())
+	return e
+}
+
+// Continuity is checked before each poll, so a dormant database cannot unlock L1 on restart.
+func (s *Store) CheckContinuity(now time.Time, interval time.Duration) error {
+	last, e := s.Meta("last_video_poll")
+	if e != nil {
+		return e
+	}
+	n, e := strconv.ParseInt(last, 10, 64)
+	if e != nil || now.Unix() < n || now.Sub(time.Unix(n, 0)) > 2*interval+time.Minute {
+		_, e = s.Exec("DELETE FROM meta WHERE key='l2_since'")
+		return e
+	}
+	return nil
+}
+
+func (s *Store) Automatic(domain string, now time.Time) bool {
+	start, e := s.Meta("l2_since")
+	n, err := strconv.ParseInt(start, 10, 64)
+	f, fe := s.Meta("freeze:" + domain)
+	if e != nil || err != nil || n <= 0 || now.Unix()-n < 14*86400 || fe != nil || f != "" {
+		return false
+	}
+	var sampled bool
+	return s.QueryRow("SELECT EXISTS(SELECT 1 FROM shadow_reconcile_samples WHERE source=? AND at>=? AND drift=0)", domain, n).Scan(&sampled) == nil && sampled
+}
+
+func (s *Store) Freeze(source string) error { return s.Set("freeze:"+source, "l2") }
+func (s *Store) Transaction(fn func(*sql.Tx) error) error {
+	tx, e := s.Begin()
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	if e = fn(tx); e != nil {
+		return e
+	}
+	return tx.Commit()
+}
+
+func (s *Store) Expire(now time.Time) error {
+	_, e := s.Exec("UPDATE proposals SET status='expired' WHERE status IN ('draft','planned','pending_approval') AND expires<=?", now.Unix())
+	return e
+}
+
+func (s *Store) Draft(p plugin.Proposal, now time.Time) error {
+	if len(p.Observations) == 0 {
+		return Conflict
+	}
+	return s.Transaction(func(tx *sql.Tx) error {
+		day := now.UTC().Format(time.DateOnly)
+		model := p.Observations[0].Model
+		for _, o := range p.Observations {
+			if o.Model != model {
+				return Conflict
+			}
+			if o.Lower {
+				var cooling bool
+				if e := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sku_stability_state WHERE source=? AND tier=? AND (last_change>? OR (sku=? AND last_drop>?)))", p.Domain, o.Tier, now.Unix()-86400, o.SKU, now.Unix()-7*86400).Scan(&cooling); e != nil {
+					return e
+				}
+				if cooling {
+					return Conflict
+				}
+			}
+			if o.NewModel {
+				if _, e := tx.Exec("INSERT OR IGNORE INTO daily_models VALUES(?,?,?)", p.Domain, day, model); e != nil {
+					return e
+				}
+				var count int
+				if e := tx.QueryRow("SELECT count(*) FROM daily_models WHERE source=? AND day=?", p.Domain, day).Scan(&count); e != nil {
+					return e
+				}
+				if count > 2 {
+					return Conflict
+				}
+			}
+		}
+		r, e := tx.Exec("INSERT OR IGNORE INTO proposals(id,source,model,status,created,expires,body) VALUES(?,?,?,'draft',?,?,?)", p.ID, p.Domain, model, now.Unix(), now.Add(15*time.Minute).Unix(), plugin.JSON(p))
+		return one(r, e)
+	})
+}
+
+func one(r sql.Result, e error) error {
+	if e != nil {
+		return e
+	}
+	n, e := r.RowsAffected()
+	if e != nil || n != 1 {
+		return Conflict
+	}
+	return nil
+}
+
+func (s *Store) Planned(id string, p plugin.Plan) error {
+	return one(s.Exec("UPDATE proposals SET status='planned',plan=?,plan_id=?,expires=min(expires,?) WHERE id=? AND status='draft'", plugin.JSON(p), p.ID, p.Expires.Unix(), id))
+}
+
+// Move handles transitions that do not require an additional ledger row. Draft,
+// Planned, Decide and Verified enforce their own state predicates transactionally.
+func (s *Store) Move(id, from, to string) error {
+	allowed := false
+	switch from {
+	case "draft":
+		allowed = to == "quarantined"
+	case "planned":
+		allowed = to == "pending_approval" || to == "applied" || to == "expired" || to == "quarantined"
+	case "approved":
+		allowed = to == "applied" || to == "expired" || to == "quarantined"
+	case "applied":
+		allowed = to == "rolled_back" || to == "quarantined"
+	}
+	if !allowed {
+		return Conflict
+	}
+	return one(s.Exec("UPDATE proposals SET status=? WHERE id=? AND status=?", to, id, from))
+}
+
+func (s *Store) Pending(id string) (p plugin.Proposal, v plugin.Plan, e error) {
+	var b, q []byte
+	e = s.QueryRow("SELECT body,plan FROM proposals WHERE plan_id=? AND status='pending_approval' AND expires>unixepoch()", id).Scan(&b, &q)
+	if e == nil {
+		e = json.Unmarshal(b, &p)
+	}
+	if e == nil {
+		e = json.Unmarshal(q, &v)
+	}
+	return
+}
+
+func (s *Store) Decide(id string, a plugin.Approval, reject bool) error {
+	return s.Transaction(func(tx *sql.Tx) error {
+		state := "approved"
+		if reject {
+			state = "rejected"
+		}
+		if e := one(tx.Exec("UPDATE proposals SET status=? WHERE id=? AND status='pending_approval' AND expires>unixepoch()", state, id)); e != nil {
+			return e
+		}
+		_, e := tx.Exec("INSERT INTO approval_actions VALUES(?,?,?,?,?)", a.ID, id, a.Who, state, a.At.Unix())
+		return e
+	})
+}
+
+func (s *Store) Verified(p plugin.Proposal, rev string, now time.Time) error {
+	return s.Transaction(func(tx *sql.Tx) error {
+		if e := one(tx.Exec("UPDATE proposals SET status='verified' WHERE id=? AND status='applied'", p.ID)); e != nil {
+			return e
+		}
+		for _, o := range p.Observations {
+			if _, e := tx.Exec("UPDATE sku_stability_state SET last_change=?,last_drop=CASE WHEN ? AND sku=? THEN ? ELSE last_drop END WHERE source=? AND tier=?", now.Unix(), o.Lower, o.SKU, now.Unix(), p.Domain, o.Tier); e != nil {
+				return e
+			}
+		}
+		_, e := tx.Exec("INSERT OR REPLACE INTO meta VALUES('last_registry_revision',?)", rev)
+		return e
+	})
+}
+
+func (s *Store) List() ([]map[string]any, error) {
+	rows, e := s.Query("SELECT id,source,model,status,created,expires,coalesce(plan_id,'') FROM proposals ORDER BY rowid DESC LIMIT 100")
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, source, model, status, plan string
+		var created, expires int64
+		if e = rows.Scan(&id, &source, &model, &status, &created, &expires, &plan); e != nil {
+			return nil, e
+		}
+		out = append(out, map[string]any{"proposal_id": id, "domain": source, "model": model, "status": status, "created": created, "expires": expires, "plan_id": plan})
+	}
+	return out, rows.Err()
+}

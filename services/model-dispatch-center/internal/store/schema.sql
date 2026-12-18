@@ -1,0 +1,11 @@
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS upstream_snapshots(id INTEGER PRIMARY KEY,source TEXT NOT NULL,fetched_at INTEGER NOT NULL,sha256 TEXT NOT NULL,observations BLOB NOT NULL);
+CREATE INDEX IF NOT EXISTS snapshot_source ON upstream_snapshots(source,id);
+CREATE TABLE IF NOT EXISTS sku_stability_state(source TEXT,sku TEXT,tier TEXT, fingerprint TEXT,streak INTEGER,first_stable INTEGER,last_seen INTEGER,last_change INTEGER DEFAULT 0,last_drop INTEGER DEFAULT 0,quarantined INTEGER DEFAULT 0,PRIMARY KEY(source,sku));
+CREATE TABLE IF NOT EXISTS daily_models(source TEXT,day TEXT,model TEXT,PRIMARY KEY(source,day,model));
+CREATE TABLE IF NOT EXISTS evidence_records(source_url TEXT,canonical_domain TEXT,sha256 TEXT,fetched_at INTEGER,summary TEXT,PRIMARY KEY(source_url,sha256,summary));
+CREATE TABLE IF NOT EXISTS proposals(id TEXT PRIMARY KEY,source TEXT,model TEXT,status TEXT CHECK(status IN ('draft','pending_approval','approved','planned','applied','verified','rolled_back','rejected','expired','quarantined')),created INTEGER,expires INTEGER,body BLOB,plan BLOB,plan_id TEXT UNIQUE);
+CREATE UNIQUE INDEX IF NOT EXISTS active_proposal ON proposals(source,model) WHERE status IN ('draft','planned','pending_approval','approved','applied','quarantined');
+CREATE TABLE IF NOT EXISTS approval_actions(id TEXT PRIMARY KEY,proposal_id TEXT NOT NULL REFERENCES proposals(id),approver TEXT,action TEXT,at INTEGER);
+CREATE TABLE IF NOT EXISTS shadow_reconcile_samples(id TEXT PRIMARY KEY,source TEXT,model TEXT,book TEXT,actual TEXT,at INTEGER,drift INTEGER);
+CREATE TABLE IF NOT EXISTS probe_budget_mirror(id TEXT PRIMARY KEY,proposal_id TEXT,at INTEGER,result BLOB);

@@ -1,0 +1,175 @@
+package config
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugin"
+	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugins/videocc"
+)
+
+type Config struct {
+	Main, Key, Secret, Expected  string
+	Mode, Proxy                  string
+	Token, Signing, Webhook      string
+	SQLite, Listen, Ref, Samples string
+	Allowed                      map[string]bool
+	TTL, Poll                    time.Duration
+	Analyzer                     videocc.Analyzer
+	Vendors                      map[string]string
+	Rules                        videocc.Rules
+	Names                        *regexp.Regexp
+}
+
+func file(path string) (map[string]string, error) {
+	m := map[string]string{}
+	if path == "" {
+		return m, nil
+	}
+	info, e := os.Lstat(path)
+	if e != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+		return nil, errors.New("env must be regular mode 0600")
+	}
+	f, e := os.Open(path)
+	if e != nil {
+		return nil, e
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		_, dup := m[k]
+		if !ok || dup || !regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`).MatchString(k) {
+			return nil, errors.New("invalid or duplicate env entry")
+		}
+		if len(v) > 1 && v[0] == '\'' && v[len(v)-1] == '\'' {
+			v = v[1 : len(v)-1]
+		}
+		m[k] = v
+	}
+	return m, sc.Err()
+}
+
+func endpoint(s string) (*url.URL, bool) {
+	u, e := url.Parse(s)
+	return u, e == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Fragment == "" && u.RawQuery == "" && !u.ForceQuery && u.RawPath == ""
+}
+
+func Load(path string) (c Config, err error) {
+	m, e := file(path)
+	if e != nil {
+		return c, e
+	}
+	get := func(k string) string {
+		v, ok := os.LookupEnv(k)
+		if !ok {
+			v = m[k]
+		}
+		delete(m, k)
+		return strings.TrimSpace(v)
+	}
+	c.Main = strings.TrimRight(get("MAIN_SITE_BASE_URL"), "/")
+	c.Key = get("DISPATCH_API_KEY")
+	c.Secret = get("DISPATCH_HMAC_SECRET")
+	c.Expected = get("EXPECTED_SITE_INSTANCE_ID")
+	c.Mode = get("EXECUTION_MODE")
+	if c.Mode == "" {
+		c.Mode = "l2"
+	}
+	c.Proxy = get("OUTBOUND_HTTP_PROXY")
+	c.Analyzer = videocc.Analyzer{Base: strings.TrimRight(get("AI_ANALYZER_BASE_URL"), "/"), Key: get("AI_ANALYZER_USER_API_KEY"), Model: get("AI_ANALYZER_MODEL")}
+	c.Token = get("FEISHU_APP_VERIFICATION_TOKEN")
+	c.Signing = get("FEISHU_SIGNING_SECRET")
+	c.Webhook = get("FEISHU_WEBHOOK_URL")
+	c.SQLite = get("SQLITE_PATH")
+	c.Listen = get("HTTP_LISTEN_ADDR")
+	c.Ref = get("LLM_ACCOUNT_REF")
+	c.Samples = get("SHADOW_SAMPLES_PATH")
+	c.Allowed = map[string]bool{}
+	for _, s := range strings.Split(get("FEISHU_APPROVER_ALLOWLIST"), ",") {
+		s = strings.TrimSpace(s)
+		if !regexp.MustCompile(`^ou_[A-Za-z0-9_-]+$`).MatchString(s) {
+			return c, errors.New("invalid approver")
+		}
+		c.Allowed[s] = true
+	}
+	u, ok := endpoint(c.Main)
+	if !ok || u.Path != "" || !strings.HasPrefix(c.Key, "adm_sc_") || len(c.Key) < 16 || len(c.Secret) < 32 || c.Mode != "l2" && c.Mode != "l1" {
+		return c, errors.New("invalid dispatch settings")
+	}
+	ai, ok := endpoint(c.Analyzer.Base)
+	if !ok || ai.Host != u.Host || ai.Path != "/v1" || !strings.HasPrefix(c.Analyzer.Key, "sk-") || len(c.Analyzer.Key) < 16 || c.Analyzer.Model == "" {
+		return c, errors.New("analyzer requires a quota-limited site user key at same-origin /v1")
+	}
+	if _, ok = endpoint(c.Webhook); !ok || len(c.Token) < 8 || len(c.Signing) < 32 || c.Signing == c.Secret {
+		return c, errors.New("invalid Feishu settings")
+	}
+	if c.Proxy != "" {
+		p, e := url.Parse(c.Proxy)
+		if e != nil || p.Hostname() == "" || p.Scheme != "http" && p.Scheme != "https" || p.RawQuery != "" || p.Fragment != "" || p.Path != "" {
+			return c, errors.New("invalid public proxy")
+		}
+	}
+	host, port, e := net.SplitHostPort(c.Listen)
+	n, pe := strconv.Atoi(port)
+	if e != nil || pe != nil || n < 1 || n > 65535 || !net.ParseIP(host).IsLoopback() || !filepath.IsAbs(c.SQLite) || c.Samples != "" && !filepath.IsAbs(c.Samples) {
+		return c, errors.New("require loopback listener and absolute paths")
+	}
+	c.TTL = 30 * time.Second
+	if v := get("LEASE_TTL_SECONDS"); v != "" {
+		n, e = strconv.Atoi(v)
+		if e != nil || n < 6 || n > 300 {
+			return c, errors.New("bad lease TTL")
+		}
+		c.TTL = time.Duration(n) * time.Second
+	}
+	c.Poll = 10 * time.Minute
+	if v := get("POLL_INTERVAL"); v != "" {
+		c.Poll, e = time.ParseDuration(v)
+		if e != nil || c.Poll < time.Second || c.Poll > 24*time.Hour {
+			return c, errors.New("bad poll interval")
+		}
+	}
+	if v := get("LLM_VENDOR_FEEDS"); v != "" {
+		if plugin.Strict([]byte(v), &c.Vendors) != nil {
+			return c, errors.New("invalid vendor feeds")
+		}
+		for owner, x := range c.Vendors {
+			if _, ok = endpoint(x); !ok || owner == "" {
+				return c, errors.New("invalid vendor URL")
+			}
+		}
+	}
+	c.Rules.Lambda = videocc.N(get("VIDEO_STEP_LAMBDA"))
+	if v := get("VIDEO_PRICE_BANDS"); v != "" && plugin.Strict([]byte(v), &c.Rules.Bands) != nil {
+		return c, errors.New("invalid pricing rules")
+	}
+	if e = c.Rules.Validate(); e != nil {
+		return c, e
+	}
+	if v := get("VIDEO_SKU_PATTERN"); v != "" {
+		c.Names, e = regexp.Compile("^(?:" + v + ")$")
+		if e != nil {
+			return c, errors.New("invalid SKU regex")
+		}
+	}
+	for k := range m {
+		if !strings.HasPrefix(k, "LITESTREAM_") {
+			return c, fmt.Errorf("unknown config key %s", k)
+		}
+	}
+	return c, nil
+}

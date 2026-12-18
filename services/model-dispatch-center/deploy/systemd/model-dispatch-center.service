@@ -1,0 +1,39 @@
+[Unit]
+Description=Model Dispatch Center (independent control plane)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=model-dispatch
+Group=model-dispatch
+StateDirectory=model-dispatch-center
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/model-dispatch-center
+UMask=0077
+Environment=GOMEMLIMIT=512MiB GOMAXPROCS=2
+EnvironmentFile=/etc/model-dispatch-center/dispatch.env
+ExecStartPre=/bin/sh -ec 'test ! -L /etc/model-dispatch-center/dispatch.env && test "$$(stat -c %%a:%%u /etc/model-dispatch-center/dispatch.env)" = 600:0'
+ExecStart=/usr/local/bin/dispatch-center
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=120s
+MemoryHigh=640M
+MemoryMax=768M
+CPUQuota=150%
+TasksMax=128
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+LockPersonality=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target

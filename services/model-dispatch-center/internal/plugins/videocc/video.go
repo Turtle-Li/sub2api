@@ -1,0 +1,383 @@
+package videocc
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/mainclient"
+	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugin"
+)
+
+type Plugin struct {
+	HTTP  *http.Client
+	Main  *mainclient.Client
+	AI    Analyzer
+	Rules Rules
+	Names *regexp.Regexp
+}
+
+func (*Plugin) Domain() string { return "video.cc" }
+func (*Plugin) Classify(p plugin.Proposal) plugin.RiskLevel {
+	if p.Action != "update_price" {
+		return max(plugin.L2, p.Risk)
+	}
+	return max(plugin.L1, p.Risk)
+}
+
+func (*Plugin) PlanRequest(p plugin.Proposal, id string) (string, []byte, error) {
+	return p.Request(id)
+}
+
+func (v *Plugin) Fetch(ctx context.Context, c plugin.MainCatalog) (plugin.UpstreamSnapshot, error) {
+	const endpoint = origin + "/api/pricing"
+	b, e := plugin.Fetch(ctx, v.HTTP, endpoint)
+	return plugin.UpstreamSnapshot{Raw: b, Catalog: c, Evidence: []plugin.Evidence{{URL: endpoint, Domain: "meaicc.com", Hash: plugin.Hash(b), Summary: "CC public pricing"}}}, e
+}
+
+var Names = regexp.MustCompile(`^cc-(sd|kling-?)[0-9]+(\.[0-9]+)?(-[a-z0-9]+)*-(480|720|1080|2160|4k)p?$`)
+var suffix = regexp.MustCompile(`-(480|720|1080|2160|4k)p?$`)
+
+type detail struct {
+	SKU         SKU
+	Description string
+	Family      string
+}
+
+func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, error) {
+	var feed struct {
+		Data []struct {
+			Name        string          `json:"model_name"`
+			Price       N               `json:"model_price"`
+			Description string          `json:"description"`
+			ID          json.RawMessage `json:"id"`
+			Cost        N               `json:"upstream_cost"`
+		}
+	}
+	var reg Registry
+	if json.Unmarshal(s.Raw, &feed) != nil || len(feed.Data) == 0 || json.Unmarshal(s.Catalog.Registry, &reg) != nil {
+		return nil, errors.New("invalid CC catalog")
+	}
+	skus := map[string]SKU{}
+	models := map[string]Spec{}
+	for _, x := range reg.SKUs {
+		skus[x.ID] = x
+	}
+	for _, x := range reg.Models {
+		models[x.ID] = x
+	}
+	var out []plugin.Observation
+	names := v.Names
+	if names == nil {
+		names = Names
+	}
+	ignored := 0
+	for _, row := range feed.Data {
+		id := row.Name
+		if id == "" {
+			_ = json.Unmarshal(row.ID, &id)
+		}
+		if len(id) > 128 || !names.MatchString(id) {
+			ignored++
+			continue
+		}
+		cost := row.Price
+		if cost == "" {
+			cost = row.Cost
+		}
+		if !plugin.Positive(cost) {
+			continue
+		}
+		x, known := skus[id]
+		var prev []N
+		if known {
+			if x.Status != "active" && x.Status != "canary" {
+				continue
+			}
+			prev = []N{x.Cost}
+		} else {
+			parts := suffix.FindStringSubmatch(id)
+			if len(parts) == 0 {
+				continue
+			}
+			res := parts[1] + "p"
+			if res == "4kp" || res == "2160p" {
+				res = "4k"
+			}
+			stem := suffix.ReplaceAllString(id, "")
+			unit := "second"
+			if strings.HasSuffix(stem, "-t") {
+				unit = "request"
+				stem = strings.TrimSuffix(stem, "-t")
+			}
+			model := strings.Replace(stem, "cc-sd", "seedance-", 1)
+			if strings.HasPrefix(stem, "cc-kling") {
+				model = "kling-" + strings.TrimPrefix(strings.TrimPrefix(stem, "cc-kling"), "-")
+			}
+			x = SKU{ID: id, Model: model, Res: res, Material: "all", Unit: unit, Status: "canary", Ratios: []string{}}
+		}
+		x.Cost = cost
+		m, exists := models[x.Model]
+		if exists && m.Status != "active" && m.Status != "canary" {
+			continue
+		}
+		family := m.Family
+		if family == "" {
+			family, _, _ = strings.Cut(x.Model, "-")
+		}
+		risk := plugin.L1
+		if unfamiliar(row.Description) {
+			risk = plugin.L3
+		}
+		out = append(out, plugin.Observation{SKU: id, Model: x.Model, Tier: x.Model + ":" + x.Res, NewModel: !exists, Previous: prev, Costs: []N{cost}, Risk: risk, Detail: plugin.JSON(detail{x, row.Description, family})})
+	}
+	if ignored > 0 {
+		log.Printf("CC: ignored %d non-allowlisted names", ignored)
+	}
+	return out, nil
+}
+
+type Card struct {
+	Model    string       `json:"model_id"`
+	Owner    string       `json:"managed_by"`
+	Revision int64        `json:"pricing_revision"`
+	Lock     *time.Time   `json:"locked_until"`
+	Tiers    map[string]N `json:"tiers"`
+	Mode     string       `json:"pricing_mode"`
+	Currency string       `json:"currency"`
+}
+
+type Group struct {
+	ID      int64    `json:"group_id"`
+	Managed bool     `json:"dispatch_managed"`
+	Canary  bool     `json:"dispatch_canary"`
+	Factor  N        `json:"min_effective_factor"`
+	Cards   []Card   `json:"price_cards"`
+	Allow   []string `json:"allowlist_models"`
+}
+
+type Update struct {
+	ID       int64        `json:"group_id"`
+	Allow    string       `json:"allowlist_action"`
+	Revision int64        `json:"expected_pricing_revision"`
+	Tiers    map[string]N `json:"tiers"`
+	Owner    string       `json:"target_managed_by"`
+}
+
+type Payload struct {
+	Model   Spec     `json:"model_spec"`
+	SKUs    []SKU    `json:"skus"`
+	Updates []Update `json:"group_updates"`
+	Dry     bool     `json:"dry_run_probe"`
+}
+
+func (v *Plugin) Propose(ctx context.Context, obs []plugin.Observation, c plugin.MainCatalog) ([]plugin.Proposal, error) {
+	var reg Registry
+	var groups []Group
+	if json.Unmarshal(c.Registry, &reg) != nil || json.Unmarshal(c.Groups, &groups) != nil {
+		return nil, errors.New("invalid video catalog")
+	}
+	caps, e := v.Main.GetCapabilities(ctx)
+	if e != nil {
+		return nil, e
+	}
+	by := map[string][]plugin.Observation{}
+	for _, o := range obs {
+		by[o.Model] = append(by[o.Model], o)
+	}
+	var out []plugin.Proposal
+	for id, list := range by {
+		p := plugin.Proposal{Domain: v.Domain(), Action: "update_price", Risk: plugin.L1, Observations: list}
+		payload := Payload{Dry: true}
+		var text strings.Builder
+		var family string
+		changed := map[string]SKU{}
+		tiers := map[string]bool{}
+		for _, o := range list {
+			var d detail
+			if e = json.Unmarshal(o.Detail, &d); e != nil {
+				return nil, e
+			}
+			p.Risk = max(p.Risk, o.Risk)
+			family = d.Family
+			changed[o.SKU] = d.SKU
+			tiers[d.SKU.Res] = true
+			if len(o.Previous) == 0 {
+				p.Action = "upsert_model"
+				p.Risk = max(p.Risk, plugin.L2)
+			}
+			fmt.Fprintf(&text, "%s: %s\n", o.SKU, d.Description)
+		}
+		var template Spec
+		var exceeded bool
+		for _, m := range reg.Models {
+			if m.ID == id {
+				payload.Model = m
+			}
+			if m.Family == family && m.Status == "active" && m.Max > template.Max {
+				template = m
+			}
+		}
+		for _, x := range reg.SKUs {
+			if x.Model == id {
+				if y, ok := changed[x.ID]; ok {
+					x = y
+					delete(changed, x.ID)
+				}
+				payload.SKUs = append(payload.SKUs, x)
+			}
+		}
+		if len(changed) > 0 && p.Risk != plugin.L3 {
+			if payload.Model.ID != "" {
+				template = payload.Model
+			}
+			x, err := v.AI.extract(ctx, text.String(), template, caps)
+			if err != nil || template.ID == "" {
+				p.Risk = plugin.L3
+			} else {
+				exceeded = exceedsTemplate(x, template)
+				if payload.Model.ID == "" {
+					m := x.Spec
+					m.ID = id
+					m.Family = family
+					m.Origin = origin
+					m.Label = id
+					m.Status = "canary"
+					m.Tags = []string{}
+					m.Mode = "base_plus_second"
+					for _, sku := range changed {
+						if sku.Unit == "second" {
+							m.Mode = "per_second"
+						}
+					}
+					m.Hash = plugin.Hash(plugin.JSON(m))
+					payload.Model = m
+				} else if x.Min != template.Min || x.Max != template.Max {
+					p.Risk = plugin.L3
+				}
+				for _, sku := range changed {
+					sku.Min = x.Min
+					sku.Max = x.Max
+					sku.Granularity = x.Granularity
+					if sku.Unit == "request" {
+						sku.Granularity = "per_request"
+					} else if x.Granularity != "per_second" {
+						p.Risk = plugin.L3
+					}
+					if !slices.Contains(payload.Model.Res, sku.Res) || !slices.Contains(caps.Video.Materials, sku.Material) {
+						p.Risk = plugin.L3
+					}
+					payload.SKUs = append(payload.SKUs, sku)
+				}
+			}
+		}
+		if p.Risk == plugin.L3 || !slices.Contains(caps.Video.Adapters, payload.Model.Adapter) {
+			p.Risk = plugin.L3
+			p.Summary = "协议或新参数需人工审查"
+			out = append(out, p)
+			continue
+		}
+		slices.SortFunc(payload.SKUs, func(a, b SKU) int { return strings.Compare(a.ID, b.ID) })
+		m := payload.Model
+		var summary strings.Builder
+		fmt.Fprintf(&summary, "%s %s %d–%ds %s\n", id, m.Adapter, m.Min, m.Max, m.Mode)
+		if exceeded {
+			summary.WriteString("超出同家族模板上限：请核实能力证据后再批准。\n")
+		}
+		if p.Action == "upsert_model" {
+			fmt.Fprintf(&summary, "人工确认 AI 规格：分辨率 %v · 参考图/音/视频 %d/%d/%d · 画幅 %v\n", m.Res, m.Images, m.Audios, m.Videos, m.Ratios)
+			for _, item := range payload.SKUs {
+				fmt.Fprintf(&summary, "%s %d–%ds 计费粒度 %s\n", item.ID, item.Min, item.Max, item.Granularity)
+			}
+		}
+		for _, g := range groups {
+			if !g.Managed || m.Status == "canary" && !g.Canary {
+				continue
+			}
+			u := Update{ID: g.ID, Owner: "dispatch", Allow: "keep", Tiers: map[string]N{}}
+			var card Card
+			for _, a := range g.Cards {
+				if a.Model == id {
+					card = a
+					break
+				}
+			}
+			if card.Lock != nil && card.Lock.After(time.Now()) {
+				continue
+			}
+			if card.Model == "" {
+				if !g.Canary {
+					continue
+				}
+				u.Allow = "add"
+				p.Risk = max(p.Risk, plugin.L2)
+			} else {
+				if card.Owner != "dispatch" {
+					p.Risk = max(p.Risk, plugin.L2)
+				}
+				u.Revision = card.Revision
+				for k, x := range card.Tiers {
+					u.Tiers[k] = x
+				}
+			}
+			for res := range tiers {
+				primary, ok := primarySKU(payload, res)
+				if !ok {
+					p.Risk = plugin.L3
+					break
+				}
+				price, er := v.Rules.Price(primary.Cost, m.Mode, res, m.Min, m.Max)
+				if er != nil {
+					p.Risk = plugin.L3
+					break
+				}
+				if price.Step != "" {
+					u.Tiers[res+":base"] = price.Base
+					u.Tiers[res+":step"] = price.Step
+				} else {
+					u.Tiers[res] = price.Base
+				}
+				fmt.Fprintf(&summary, "组 %d %s 主 SKU %s %s/%s · %s\n", g.ID, res, primary.ID, primary.Cost, primary.Unit, primary.Granularity)
+				for _, s := range []int{max(m.Min, min(5, m.Max)), max(m.Min, min(15, m.Max))} {
+					fmt.Fprintf(&summary, "%ds %s\n", s, plugin.Example(price.At(s), primary.at(s)))
+				}
+				for _, sku := range payload.SKUs {
+					if sku.Res == res && sku.ID != primary.ID {
+						fmt.Fprintf(&summary, "兜底 %s 可盈利区间 %s\n", sku.ID, window(sku, price, g.Factor))
+					}
+				}
+			}
+			for k, value := range u.Tiers {
+				if old, ok := card.Tiers[k]; !ok || rat(value).Cmp(rat(old)) < 0 {
+					if ok {
+						for i, o := range p.Observations {
+							res, _, _ := strings.Cut(k, ":")
+							if o.Tier == id+":"+res {
+								p.Observations[i].Lower = true
+							}
+						}
+					}
+					p.Risk = max(p.Risk, plugin.L2)
+				}
+			}
+			if !check(payload, u, g.Factor) {
+				p.Risk = plugin.L3
+			}
+			payload.Updates = append(payload.Updates, u)
+		}
+		if len(payload.Updates) == 0 {
+			p.Risk = plugin.L3
+		}
+		p.Video = plugin.JSON(payload)
+		p.Summary = summary.String()
+		out = append(out, p)
+	}
+	return out, nil
+}

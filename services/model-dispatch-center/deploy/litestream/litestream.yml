@@ -1,0 +1,9 @@
+dbs:
+  - path: "${SQLITE_PATH}"
+    replica:
+      type: s3
+      bucket: "${LITESTREAM_BUCKET}"
+      path: "${LITESTREAM_PREFIX}"
+      region: "${LITESTREAM_REGION}"
+      endpoint: "${LITESTREAM_ENDPOINT}"
+      sync-interval: 10s

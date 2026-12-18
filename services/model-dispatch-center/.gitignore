@@ -1,0 +1,10 @@
+/.build-cache/
+!/deploy/scripts/
+!/deploy/scripts/backup-verify.sh
+/dispatch-center
+*.db
+*.db-*
+*.sqlite*
+*.env
+.env*
+*.jsonl

@@ -1,0 +1,40 @@
+# Model Dispatch Center · 独立控制面
+
+**部署前置门禁：在国内 4C4G 节点落地前，必须按 `infra-credential-registry` 复核项目登记、目标主机、系统用户、已共存业务、端口、网络出口、备份权限与回滚控制路径。未有该服务的项目级授权与脱敏记录时停止。严禁改动已有服务、复用未经批准的凭据或直接部署工作分支。** 此目录仅提供离线构建与安装模板，不包含目标主机、生产路径映射或上线授权。
+
+## 构建与运行
+
+在本模块根目录使用 Go 1.27。无需 C 编译器即可构建 Linux 程序；本机竞态检测另需支持 race 的工具链。
+
+```sh
+go mod verify
+go test -race ./...
+go vet ./...
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./cmd/dispatch-center
+file dispatch-center
+```
+
+- `cmd/dispatch-center` 只启动本地 HTTP 服务、续约和 Watcher。`internal/mainclient` 负责全部九条冻结 API；`internal/store` 单连接 WAL 镜像。`internal/kernel` 做稳定窗口、风险门、审批发布及影子对账，不解析价格卡。`internal/plugins` 负责 CC 与 LLM 语义、计算和回读比对。协议以主仓冻结的 `MODEL_DISPATCH_CENTER_CONTRACTS.md` 为准。
+- 选择一种运行方式。systemd：仅在获批目标上创建无登录用户/组 `model-dispatch`，安装二进制至 `/usr/local/bin/dispatch-center`（root 拥有，0755），复制 `deploy/systemd/model-dispatch-center.service` 至管理员 unit 目录。创建 root 拥有、服务用户可穿越的 `/etc/model-dispatch-center`；`install -m 0600 deploy/config/env.example /etc/model-dispatch-center/dispatch.env` 后由获准的秘密注入流程填充。Git 不保存 0600，必须在目标重新设定；单元会检查属主和权限。状态目录由 systemd 建立，限额见 unit。核验 `systemd-analyze verify` 后才可由运维按审批执行 daemon-reload 和 enable --now。回退先关主站写、停本服务，再换回兼容二进制，不回退主站数据库。
+- 容器：`docker build --platform linux/amd64 -f deploy/Dockerfile -t model-dispatch-center:local .`。持久卷挂到 `/state`，给镜像内 dispatch 用户独占读写，覆盖 `SQLITE_PATH=/state/dispatch.db`。按独立节点限制 CPU 和内存，根文件系统只读；仅使用受保护的运行时注入，禁止将含密钥的 env 打入镜像。健康检查从进程环境读取 `HTTP_LISTEN_ADDR`。监听强制 loopback，反代需要同网络命名空间或获准的本机网络方案，不能靠端口映射对外开放。
+- 非 systemd 可执行 `dispatch-center -env /受控路径/dispatch.env`，仅接受常规 0600 文件，每行 KEY=VALUE，环境优先；不执行 shell。不要把真实配置放进仓库。路径默认值以模板为准，必填项留空时启动失败。
+
+## 配置和信任边界
+
+1. `MAIN_SITE_BASE_URL` 只能是 HTTPS 主站源，不附路径、查询或用户信息。`DISPATCH_API_KEY` 使用专属 adm_sc_ Scoped Key，显式授予 catalog.read、plan、apply.video、apply.llm_observe、probe.run 对应 dispatch 权限并限制来源 IP；禁止 FullAccess。`DISPATCH_HMAC_SECRET` 与飞书签名密钥不同且至少 32 字符，保持时钟同步。主站与 AI 请求直连、不继承系统代理、不跟随重定向。仅 `OUTBOUND_HTTP_PROXY` 作用于公有定价目录和厂商源。
+2. `AI_ANALYZER_BASE_URL` 为同一主站源加 `/v1`，只填带额度限制、限定 `AI_ANALYZER_MODEL` 的普通站点用户 Key。程序限制前缀和目标源；Key 归属、额度和 model ACL 必须由主站签发审核，不能仅靠字符串辨别。禁止存放上游 Key、主站 PG 连接或账户请求头。`RunProbe` 只允许固定结构发往 Broker；本服务不自动启动真实付费探针，不重试未确认的付费调用。预算、幂等与真实生效状态均以主站为准。
+3. `HTTP_LISTEN_ADDR` 填已核准数字回环地址和空闲端口。`LEASE_TTL_SECONDS=30`，每 TTL/3 核身份并续约；`POLL_INTERVAL=10m`。在本机用 `curl -fsS "http://$HTTP_LISTEN_ADDR/healthz"` 检查存活；`/readyz` 仅持租、可写、数据库可用时成功。`/api/status` 给出锚点和 L1 可用性，`/api/proposals` 为最近 100 条脱敏记录。仅将 POST `/webhooks/feishu/card` 经授权 TLS 入口转发，保留原始字节及签名头；不得暴露观测 API。
+4. 飞书必须使用能产生应用回调的机器人/消息投递网关，`FEISHU_WEBHOOK_URL` 接收 interactive/text 消息并返回 code=0；普通只进不出的群 webhook 不能完成审批。配置 verification token、`FEISHU_APPROVER_ALLOWLIST`（逗号分隔 open_id）。原生 v2 加密卡片回调以 Encrypt Key 作为 `FEISHU_SIGNING_SECRET`，核验 X-Lark-Signature 后解密，或由受信应用网关验证飞书后转发明文 v2，使用 X-Lark-Request-Timestamp（Unix 秒）、X-Lark-Request-Nonce（16–128 字符）、X-Lark-Signature（HMAC-SHA256 小写 hex，输入为时间戳、换行、nonce、换行、原始 body）。只接受签名事件，窗口 60 秒。卡片只允许批准/拒绝，不支持表单或就地改价；任何改价都必须重新计算地板、生成新 Plan 和卡片。审批入库后异步发布，回调成功不代表已生效。以 verified 和主站目录为准。
+5. `VIDEO_SKU_PATTERN` 可收窄命名白名单；默认识别 CC 的 sd / kling 家族带分辨率后缀。定价面按 data[].model_name、model_price、description 解析，已知 SKU 的单位和模式取自主站；混合模型保持按秒，不为高价兜底抬价。新家族无模板、未知协议或新角色等进入 L3。新规格仅建 canary，人工确认时长、能力和计费粒度。`VIDEO_STEP_LAMBDA` 范围 [0.5,1]。`VIDEO_PRICE_BANDS` 为 JSON 数组，例如 `[{"min_cost":0.2,"max_cost":0.5,"resolution":"720p","min_seconds":5,"max_seconds":15,"markup_rate":0.85}]`；成本左闭右开，时长两端含，每秒取首条命中，同一固定档位取全时段最高需求。未命中按秒 +80% 向上到分，纯按次 base +50% 向上到角，step 向上到分。最低倍率下每秒检查 +20% 地板。主站 Plan 的主 SKU、版本、能力门、dry-run 及阻断项均不可绕过。
+6. `LLM_ACCOUNT_REF` 填主站签发的 opaque ref，未配置则仅运行视频。`LLM_VENDOR_FEEDS` 为 owned_by 到已核验厂商官方公开 HTTPS JSON 价目表的映射；每个地址应返回数组，元素含 model、input_price_per_mtok、output_price_per_mtok（USD/百万 tokens）。公开目录按原始 source_url 主域去重，未注明原始出处的聚合报价仅供交叉检查，不计独立源；无官方证据、来源不足或冲突不自动放行。仅形成基准和 suggested_markup_rate，永不发送利润门字段。模板化接口不能直接解析任意官网 HTML，接入前须核对实际源格式。
+7. 冻结 API 没有真实账单查询端点。`SHADOW_SAMPLES_PATH` 指向获准流程以原子替换方式提供的本地只读、脱敏 JSONL 文件。每行如 `{"id":"sample-a","domain":"video.cc","model":"canary-a","book_cost":1.00,"actual_cost":1.08}`；两者必须同币种同一订单，ID 全局唯一。只从受信的账单导出接收，禁止直接访问主站数据库。重复 ID 幂等，单条偏差绝对值 >10% 即锁定该域 L2 并告警；配置后文件缺失或非法时暂停该轮。按日轮换输入，保留 SQLite 事实。
+
+## 灰度、故障处置与迁移
+
+- 默认 `EXECUTION_MODE=l2`。确定主站身份后由 JWT 管理员开放 writes，保持主站 L1 关闭。首次成功视频轮询开始计时；间断超过两倍轮询周期加一分钟会重置观察期。先跑满 14 天，核实同家族测试模型完整链路、零误报、无未处理回滚、影子偏差 <10%。人工签字后才由负责人启用主站 L1 并将此服务改为 l1 重启；缺少影子样本或被冻结时不能自动执行。第一阶段只允许已有受管视频涨价申请自动发布，依然要求 Plan 同意；新模型、降价、人工价格卡、LLM 不自动放权。公共白名单和 canary 转正不在本阶段自动化范围。
+- 日新增按 UTC 日和上游计数。批量熔断及影子异常写入 meta 的 freeze:<domain>，暴涨 SKU 在 sku_stability_state 隔离。人为解除前先关写、停服务，备份并核主站最新版本、财务样本和根因，由负责人复核后仅处理对应本地冻结记录，重新从 L2 开始。禁止删库重置身份。已批准或已应用但未确认的记录不可自动重放，按 proposal_id 与主站幂等记录人工对账。CAS 冲突旧计划失效，下一轮重算。视频回读不符且没有后续版本时请求回滚；检测到并发新版本、身份变化、不可回读或 LLM 异常则隔离告警，不能拿视频指针回滚 LLM。
+- AWS 迁移：预填已复核 `EXPECTED_SITE_INSTANCE_ID`，留空仅首次握手自动锚定。管理员关 L1 及 writes，确认 readiness 退出，记录最后版本并排空在途发布。迁移主站真相源及持久身份/租约账本，旧主站保持只读；仅切换主站地址、同源 AI 地址或 DNS。对比 identity、注册表与价格卡；新站恢复 writes，调度中心自动按 last_registry_revision 增量对账、重获租约，再全量读取。身份不符一律拒发。回退时先冻结新站写并确认唯一权威，再按同一流程反向切换；不得同时打开两个站点写权限。
+
+## SQLite 连续备份与恢复演练
+
+使用 Litestream 0.5 的单 replica 配置。把 `deploy/litestream/litestream.yml` 安装至独立受控配置目录；给 Litestream 独立注入 SQLITE_PATH、LITESTREAM_BUCKET/PREFIX/REGION/ENDPOINT，COS 采用获批 S3 兼容端点。存储凭据只给备份进程，不能共享控制面 env。以能访问状态目录的独立受控进程运行 `litestream replicate -config "$LITESTREAM_CONFIG"`。监控复制延迟和留存，定期在有 sqlite3、可信 EXPECTED_SITE_INSTANCE_ID 的恢复环境执行 `deploy/scripts/backup-verify.sh`。只恢复至新临时目录并检查完整性、外键、身份及审批表，不覆盖在线库。正式恢复另需审批：冻结主站写入，停服务和备份，保全原 DB/WAL/SHM，恢复为新文件并校验权限与锚点；从 L2 对账，禁止盲目重放审批。

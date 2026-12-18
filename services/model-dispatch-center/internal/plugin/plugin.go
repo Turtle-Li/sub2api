@@ -1,0 +1,158 @@
+// Package plugin holds the wire-neutral part of the control plane.
+package plugin
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"math/big"
+	"regexp"
+	"time"
+)
+
+const PlanPath = "/api/v1/admin/dispatch/plan"
+
+type DomainPlugin interface {
+	Domain() string
+	Normalize(raw UpstreamSnapshot) ([]Observation, error)
+	Propose(ctx context.Context, obs []Observation, cur MainCatalog) ([]Proposal, error)
+	Classify(p Proposal) RiskLevel
+	PlanRequest(p Proposal, siteInstanceID string) (path string, body []byte, err error)
+}
+
+// Source and verification are domain-owned: the kernel compares only opaque identities and relative deltas.
+type Source interface {
+	DomainPlugin
+	Fetch(context.Context, MainCatalog) (UpstreamSnapshot, error)
+	Verify(Proposal, MainCatalog, map[string]int64) bool
+	CheckPlan(Proposal, json.Number) error
+}
+
+type RiskLevel int
+
+const (
+	L1 RiskLevel = iota + 1
+	L2
+	L3
+)
+
+type MainCatalog struct {
+	Site     string          `json:"site_instance_id"`
+	Revision string          `json:"registry_revision_id"`
+	Pointer  int64           `json:"pointer_version"`
+	Changed  bool            `json:"changed"`
+	Registry json.RawMessage `json:"registry"`
+	Groups   json.RawMessage `json:"video_groups"`
+	Defaults json.RawMessage `json:"llm_pricing_defaults"`
+}
+
+type UpstreamSnapshot struct {
+	Raw      json.RawMessage
+	Catalog  MainCatalog
+	Evidence []Evidence
+}
+
+type Evidence struct {
+	URL, Domain, Hash, Summary string
+	Official                   bool
+}
+
+type Observation struct {
+	SKU, Model, Tier string
+	NewModel         bool
+	Costs, Previous  []json.Number
+	Detail           json.RawMessage
+	Risk             RiskLevel
+	Lower            bool
+}
+
+type Proposal struct {
+	ID, Domain, Action, Mode string
+	Observations             []Observation
+	Risk                     RiskLevel
+	Summary                  string
+	Video                    json.RawMessage `json:"video_payload,omitempty"`
+	LLM                      json.RawMessage `json:"llm_payload,omitempty"`
+}
+
+func (p Proposal) Request(site string) (string, []byte, error) {
+	m := map[string]any{"proposal_id": p.ID, "site_instance_id": site, "domain": p.Domain, "action": p.Action, "requested_mode": p.Mode, "required_capability": 1}
+	switch p.Domain {
+	case "video.cc":
+		m["video_payload"] = p.Video
+	case "llm":
+		m["llm_payload"] = p.LLM
+	default:
+		return "", nil, errors.New("unsupported domain")
+	}
+	b, e := json.Marshal(m)
+	return PlanPath, b, e
+}
+
+type Plan struct {
+	ID       string    `json:"plan_id"`
+	Site     string    `json:"site_instance_id"`
+	Domain   string    `json:"domain"`
+	Hash     string    `json:"plan_hash"`
+	Expires  time.Time `json:"expires_at"`
+	Eligible bool      `json:"l1_eligible"`
+	Risk     string    `json:"effective_risk_level"`
+	Gate     struct {
+		OK bool `json:"ok"`
+	} `json:"capability_gate"`
+	Revisions json.RawMessage   `json:"revisions"`
+	Factor    json.Number       `json:"min_effective_factor"`
+	Dry       bool              `json:"dry_run_ok"`
+	Blockers  []json.RawMessage `json:"blockers"`
+	Errors    []json.RawMessage `json:"dry_run_errors"`
+	Margin    json.RawMessage   `json:"margin_summary"`
+}
+
+type Approval struct {
+	Channel string    `json:"channel"`
+	Who     string    `json:"approver_id"`
+	At      time.Time `json:"approved_at"`
+	ID      string    `json:"card_action_id"`
+}
+
+func ID() string              { var b [16]byte; rand.Read(b[:]); return hex.EncodeToString(b[:]) }
+func Hash(data []byte) string { s := sha256.Sum256(data); return hex.EncodeToString(s[:]) }
+func JSON(v any) json.RawMessage {
+	b, e := json.Marshal(v)
+	if e != nil {
+		return nil
+	}
+	return b
+}
+
+func Strict(b []byte, out any) error {
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields()
+	if e := d.Decode(out); e != nil {
+		return e
+	}
+	if d.Decode(new(any)) != io.EOF {
+		return errors.New("trailing data")
+	}
+	return nil
+}
+
+var decimal = regexp.MustCompile(`^(0|[1-9][0-9]{0,11})(\.[0-9]{1,18})?$`)
+
+// Invalid or negative inputs map to zero; monetary inputs must separately be positive.
+func Rat(n json.Number) *big.Rat {
+	if decimal.MatchString(string(n)) {
+		r, ok := new(big.Rat).SetString(string(n))
+		if ok {
+			return r
+		}
+	}
+	return new(big.Rat)
+}
+
+func Positive(n json.Number) bool { return Rat(n).Sign() > 0 }
