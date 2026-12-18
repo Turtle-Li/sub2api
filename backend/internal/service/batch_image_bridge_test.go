@@ -73,8 +73,14 @@ func TestImageBridgeSequentialRecovery(t *testing.T) {
 				job.ProviderInputRef = &accepted.ProviderInputRef
 				for range 4 {
 					e := p.executor.(*bridgeImageExecutor)
-					recovered := *e
-					replacement := NewOpenAIImagesBatchProvider(p.store, &recovered, p.objectPrefix)
+					recovered := &bridgeImageExecutor{
+						store:    e.store,
+						gateway:  e.gateway,
+						runner:   e.runner,
+						provider: e.provider,
+						models:   e.models,
+					}
+					replacement := NewOpenAIImagesBatchProvider(p.store, recovered, p.objectPrefix)
 					replacement.providerName = p.Name()
 					p = replacement
 					_, err = p.Advance(t.Context(), job, a)
