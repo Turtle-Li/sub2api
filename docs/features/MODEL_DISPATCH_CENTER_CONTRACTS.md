@@ -1,0 +1,421 @@
+# 独立 AI 模型调度中心 — 阶段 1 / 阶段 2 共享接口与架构契约（已冻结）
+
+> **基线**：基于阶段 0 本地 commit `915a73a9f3`（`feat/model-dispatch-center`）
+> **权威依据**：
+> - `/Users/lijiayu/auto_work/sub2 api/docs/model-dispatch-center-design-20261218.md`
+> - `/Users/lijiayu/auto_work/sub2 api/docs/model-dispatch-center-claude-review-20261218.md`
+> **约束**：主站后端（`backend/`）、前端（`frontend/`）、CLI（`cli/`）与独立调度中心（`services/model-dispatch-center/`）必须 100% 严格遵循本文档的路由、签名、字段、错误码与定价公式；任何单边偏离视为契约缺陷。
+
+---
+
+## 1. 安全鉴权、HMAC 防重放与急停契约（P0-7）
+
+### 1.1 专用权限目录（`backend/internal/pkg/adminaccess/catalog.go`）
+全部新增路由位于 `/api/v1/admin/dispatch/*`，全部登记为 `scope = "global"`：
+
+| 权限 ID | 允许路由（方法 + 完整路径） | 说明 |
+|---|---|---|
+| `dispatch.catalog.read` | `GET /dispatch/identity`, `GET /dispatch/capabilities`, `GET /dispatch/catalog`, `GET /dispatch/upstream-models`, `POST /dispatch/lease` | 读取站点锚定身份、能力矩阵、注册表与定价目录、只读上游模型列表及租约续期 |
+| `dispatch.plan` | `POST /dispatch/plan` | 执行视频/LLM 领域发布前检查与方案生成（含 `l1_eligible` 裁决与 `min_effective_factor`） |
+| `dispatch.apply.video` | `POST /dispatch/apply`, `POST /dispatch/rollback`（仅当 `domain == "video.cc"`） | 执行视频动态注册表快照激活、受管分组价格/白名单发布与一键回滚 |
+| `dispatch.apply.llm_observe` | `POST /dispatch/apply`（仅当 `domain == "llm"` 且 `mode == "observe_or_l2_approved"`，一期禁止 L1） | 执行经 L2 审批确认的 LLM 定价提案应用或观测写入 |
+| `dispatch.probe.run` | `POST /dispatch/probes` | 通过主站 Probe Broker 执行受控探针 |
+
+**强制隔离规则**：
+1. **禁止 `FullAccess` 密钥调用 `/api/v1/admin/dispatch/*`**：即使调用方使用 `FullAccess` Scoped Key 或旧式全局 Admin API Key，dispatch 中间件必须拒绝（返回 `403 DISPATCH_FULL_ACCESS_FORBIDDEN`）；仅允许拥有上述显式 `dispatch.*` 权限的专用 Scoped Key（且必须通过 HMAC 验签），或人工 JWT 管理员（用于人工运维查看/急停配置）。
+2. **人工急停开关（仅 JWT 管理员可写）**：
+   - `settings.dispatch_writes_enabled`：默认 `false`（关闭时所有 `apply`/`rollback`/`probes` 写操作返回 `403 DISPATCH_WRITES_DISABLED`，`plan` 与只读接口照常）。
+   - `settings.dispatch_l1_enabled`：默认 `false`（关闭时 `plan` 永远返回 `l1_eligible=false`，`apply` 拒绝 `execution_mode="l1"` 返回 `403 DISPATCH_L1_DISABLED`）。
+   - `settings.dispatch_hmac_secret`（或环境变量 `DISPATCH_HMAC_SECRET`，不落明文日志；仅 JWT 管理员或运维配置可写，Scoped Key 与 Dispatch Key 均无权读写）。
+   - `settings.dispatch_site_instance_id`（首次启动生成 ULID/UUID 持久化，迁移保留，永不自动重置）。
+
+### 1.2 HMAC-SHA256 签名与防重放规范
+所有使用 Scoped Key 调用 `/api/v1/admin/dispatch/*` 的请求，必须携带：
+- `x-api-key`: `adm_sc_...`（带对应 `dispatch.*` 权限，且受 IP 白名单约束）
+- `X-Dispatch-Timestamp`: Unix 秒级时间戳十进制字符串（例如 `"1797600000"`），主站校验 `|now - ts| <= 60s`，超窗返回 `401 DISPATCH_SIGNATURE_EXPIRED`
+- `X-Dispatch-Nonce`: 16~64 字符唯一随机串（`^[A-Za-z0-9_-]{16,64}$`），主站使用 Redis `SETNX dispatch:nonce:<nonce> 1 EX 300`（无 Redis 时使用有界 TTL 内存去重表）防重放，重复返回 `401 DISPATCH_NONCE_REPLAY`
+- `X-Dispatch-Signature`: `hex(HMAC-SHA256(secret, signingString))`（小写 hex，常量时间比对 `hmac.Equal`）
+
+**规范签名串 `signingString`（精确 `\n` 分隔，共 5 行）**：
+```text
+<UPPERCASE_HTTP_METHOD>
+<CANONICAL_REQUEST_PATH_WITH_QUERY>
+<X-Dispatch-Timestamp>
+<X-Dispatch-Nonce>
+<LOWERCASE_HEX_SHA256_OF_RAW_BODY>
+```
+说明：
+- `<CANONICAL_REQUEST_PATH_WITH_QUERY>` 为 `req.URL.RequestURI()`（例如 `/api/v1/admin/dispatch/catalog?since=01J...`；无 query 时为 `/api/v1/admin/dispatch/plan`）；
+- 无请求体（如 `GET`）时 `<LOWERCASE_HEX_SHA256_OF_RAW_BODY>` 为空字节 SHA256：`e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`。
+
+---
+
+## 2. 主站 `/api/v1/admin/dispatch/*` 完整 API 契约
+
+所有成功响应统一遵循主站 JSON 规范（或直接返回 `data` 字段包裹，保持与 `/api/v1/admin/media-studio/*` 一致：使用主站 `response.Success(c, payload)` 即 `{"code":0,"message":"success","data":{...}}`；错误返回标准 `{"code":...,"message":...,"reason":"<ERROR_CODE>"}`）。
+
+### 2.1 `GET /api/v1/admin/dispatch/identity`
+```json
+{
+  "site_instance_id": "01K...",
+  "writes_enabled": false,
+  "l1_enabled": false,
+  "active_registry_revision": "01K...",
+  "pointer_version": 12,
+  "server_time_unix": 1797600000
+}
+```
+
+### 2.2 `GET /api/v1/admin/dispatch/capabilities`
+```json
+{
+  "registry_capability_version": 1,
+  "min_online_capability_version": 1,
+  "online_processes": [
+    {"process_id": "green-1", "slot": "green", "binary_version": "v1.0.0", "registry_capability_version": 1, "last_seen": "2026-12-18T12:00:00Z"}
+  ],
+  "video_cc": {
+    "protocol_adapters": ["cc_seedance_v1", "cc_kling_v1"],
+    "resolutions": ["480p", "720p", "1080p"],
+    "ratios": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    "materials": ["nv", "all"],
+    "origins": ["https://api.meaicc.com"],
+    "min_seconds_bound": 1,
+    "max_seconds_bound": 120,
+    "margin_floor_markup": 0.20,
+    "margin_floor_version": "floor-markup-20pct-v1"
+  },
+  "llm": {
+    "l1_allowed": false,
+    "mode": "observe_and_l2_only"
+  }
+}
+```
+
+### 2.3 `GET /api/v1/admin/dispatch/catalog?since=<revision_id>`
+返回主站唯一真相源（SSOT）视图：
+```json
+{
+  "site_instance_id": "01K...",
+  "registry_revision_id": "01K...",
+  "pointer_version": 12,
+  "changed": true,
+  "registry": { /* VideoModelRegistryPayload 见第 3 节 */ },
+  "video_groups": [
+    {
+      "group_id": 50,
+      "name": "生视频",
+      "dispatch_managed": true,
+      "dispatch_canary": false,
+      "rate_multiplier": 1.0,
+      "video_rate_independent": false,
+      "video_rate_multiplier": 1.0,
+      "min_effective_factor": 0.85,
+      "allowlist_enabled": true,
+      "allowlist_models": ["seedance-2.5", "kling-4.5"],
+      "price_cards": [
+        {
+          "model_id": "seedance-2.5",
+          "currency": "CNY",
+          "pricing_mode": "per_second",
+          "managed_by": "manual",
+          "pricing_revision": 3,
+          "locked_until": null,
+          "tiers": {"480p": 0.33, "720p": 0.40, "1080p": 0.51}
+        }
+      ]
+    }
+  ],
+  "llm_pricing_defaults": [
+    {
+      "model": "gpt-6.3",
+      "input_price_per_mtok": 2.5,
+      "output_price_per_mtok": 10.0,
+      "updated_at": "2026-12-18T12:00:00Z"
+    }
+  ]
+}
+```
+
+### 2.4 `POST /api/v1/admin/dispatch/lease`
+单实例控制面抢占/续约租约（防双开）：
+- Request: `{"lease_key": "dispatch_leader", "holder_id": "mdc-cn4c4g-1", "ttl_seconds": 30}`
+- Response (`200`): `{"acquired": true, "lease_key": "dispatch_leader", "holder_id": "mdc-cn4c4g-1", "expires_at": "2026-12-18T12:00:30Z", "fencing_token": 42}`
+- 已被其他活跃实例持有时返回 `200` 且 `acquired: false`（并给出当前 `holder_id` 和 `expires_at`）。
+
+### 2.5 `GET /api/v1/admin/dispatch/upstream-models?domain=<llm|video.cc>&account_ref=<opaque>`
+主站只读代理拉取需要鉴权的上游 `/v1/models`（绝不返回上游密钥、URL 或原始 Header，带缓存与限速）：
+```json
+{
+  "domain": "llm",
+  "account_ref": "acct_sha256_prefix",
+  "cached": true,
+  "fetched_at": "2026-12-18T12:00:00Z",
+  "models": [{"id": "gpt-6.3", "owned_by": "openai"}]
+}
+```
+
+### 2.6 `POST /api/v1/admin/dispatch/plan`（复用泛化 `MediaPublishService`）
+- Request:
+```json
+{
+  "proposal_id": "prop_01K...",
+  "site_instance_id": "01K...",
+  "domain": "video.cc",
+  "action": "upsert_model | update_price | delist_model | restore_model | update_llm_default_price",
+  "requested_mode": "l1 | l2",
+  "required_capability": 1,
+  "video_payload": {
+    "model_spec": { /* DynamicCCModelSpec */ },
+    "skus": [ /* []DynamicCCSKU */ ],
+    "group_updates": [
+      {
+        "group_id": 50,
+        "allowlist_action": "add | keep | remove",
+        "expected_pricing_revision": 3,
+        "tiers": {"480p": 0.33, "720p": 0.40, "1080p": 0.51},
+        "target_managed_by": "dispatch"
+      }
+    ],
+    "dry_run_probe": true
+  },
+  "llm_payload": {
+    "model": "gpt-6.3",
+    "input_price_per_mtok": 2.5,
+    "output_price_per_mtok": 10.0,
+    "suggested_markup_rate": 0.80,
+    "group_profit_updates": []
+  }
+}
+```
+- Response:
+```json
+{
+  "plan_id": "plan_01K...",
+  "site_instance_id": "01K...",
+  "domain": "video.cc",
+  "plan_hash": "sha256...",
+  "expires_at": "2026-12-18T12:15:00Z",
+  "l1_eligible": false,
+  "l1_denial_reasons": ["dispatch_l1_enabled_false", "new_logical_model_requires_l2"],
+  "effective_risk_level": "L2",
+  "capability_gate": {"ok": true, "required": 1, "min_online": 1, "lagging_processes": []},
+  "revisions": {
+    "registry_revision_id": "01K...",
+    "pointer_version": 12,
+    "group_pricing_revisions": {"50:seedance-2.5": 3},
+    "media_publish": { /* MediaPublishRevisions */ }
+  },
+  "min_effective_factor": 0.85,
+  "dry_run_ok": true,
+  "dry_run_errors": [],
+  "margin_summary": {
+    "floor_markup_rate": 0.20,
+    "floor_gross_margin": 0.1667,
+    "primary_checks": [
+      {"resolution": "720p", "has_video": false, "primary_sku": "cc-sd2.5-720", "user_price": 0.40, "upstream_cost": 0.22, "markup_rate": 0.8182, "gross_margin": 0.45, "min_factor_markup_rate": 0.5455, "ok": true}
+    ],
+    "fallback_windows": [
+      {"resolution": "720p", "has_video": false, "sku": "cc-sd2.5-t-720", "rate": 0.85, "min_profitable_seconds": 15, "max_profitable_seconds": 30, "always_blocked": false}
+    ]
+  },
+  "blockers": [],
+  "warnings": []
+}
+```
+**服务端硬校验规则**：
+1. `manual` 卡保护：若目标 `(group_id, model_id)` 当前 `managed_by == "manual"` 且 `requested_mode == "l1"`，强制 `l1_eligible = false`（只允许 L2 审批确认或 `force_override_manual=true` 的 L2 审批）；
+2. LLM 利润门换算：凡写入 `profit_min_margin` 时，请求侧只传 `suggested_markup_rate`，主站服务端自动换算 `g = m / (1 + m)` 并校验 `g + buffer < 1`，一期 LLM 永远返回 `l1_eligible = false`；
+3. 能力矩阵越界（未知 `protocol_adapter` / 分辨率 / 画幅 / 材质 / 源站）：`effective_risk_level = "L3"`、`l1_eligible = false` 并写入 `blockers`。
+
+### 2.7 `POST /api/v1/admin/dispatch/apply` & `POST /api/v1/admin/dispatch/rollback`
+- Apply Request:
+```json
+{
+  "idempotency_key": "apply_01K...",
+  "site_instance_id": "01K...",
+  "proposal_id": "prop_01K...",
+  "plan_id": "plan_01K...",
+  "plan_hash": "sha256...",
+  "domain": "video.cc",
+  "execution_mode": "l1 | l2_approved",
+  "approval_ref": {
+    "channel": "feishu",
+    "approver_id": "ou_xxx",
+    "approved_at": "2026-12-18T12:05:00Z",
+    "card_action_id": "act_xxx"
+  },
+  "expected_revisions": {
+    "registry_revision_id": "01K...",
+    "pointer_version": 12,
+    "group_pricing_revisions": {"50:seedance-2.5": 3}
+  },
+  "video_payload": { /* 同 plan */ },
+  "llm_payload": { /* 同 plan */ }
+}
+```
+- Apply 必须原子/有序执行：
+  1. 验急停开关 `dispatch_writes_enabled`（及 L1 时的 `dispatch_l1_enabled`）、`site_instance_id`、幂等键；
+  2. 验能力版本门（不满足返回 `409 CAPABILITY_GATE_BLOCKED`）；
+  3. 校验 CAS（`pointer_version` 与 `group_pricing_revisions`，冲突返回 `409 REVISION_CONFLICT`）；
+  4. 校验 `manual` 卡防覆盖（L1 不得覆盖 `manual` 卡，返回 `409 MANUAL_OWNED_CARD`；L1 仅允许操作 `dispatch_managed == true` 分组）；
+  5. **顺序保证（防毒丸）**：先写入 `video_model_registry_revisions` + 更新 `video_model_registry_models` + 移动 `video_model_registry_pointer` + 广播 Redis `video_registry_changed` → 再更新目标分组价格卡（递增 `pricing_revision`）与白名单；
+  6. **回读自检**：事务提交后从 DB 回读新指针、新价格卡并预览路由/利润门阈值；若自检失败自动执行回滚并返回 `500 APPLY_VERIFY_ROLLBACK`。
+- Apply Response:
+```json
+{
+  "applied": true,
+  "idempotent": false,
+  "new_registry_revision_id": "01K...",
+  "previous_registry_revision_id": "01K...",
+  "new_pointer_version": 13,
+  "new_group_pricing_revisions": {"50:seedance-2.5": 4},
+  "readback_verified": true
+}
+```
+- Rollback Request:
+```json
+{
+  "idempotency_key": "rb_01K...",
+  "site_instance_id": "01K...",
+  "domain": "video.cc",
+  "target_registry_revision_id": "01K...",
+  "reason": "shadow_reconcile_drift"
+}
+```
+
+### 2.8 `POST /api/v1/admin/dispatch/probes`（Probe Broker，P0-9）
+**防 SSRF 铁律**：严禁接收 `url`、`account_id`、`headers`、`raw_body` 等任意透传字段（出现未知字段直接 `DisallowUnknownFields` 返回 `400`）。
+- Request:
+```json
+{
+  "proposal_id": "prop_01K...",
+  "domain": "video.cc | llm",
+  "model_id": "seedance-2.6",
+  "sku_id": "cc-sd2.6-480",
+  "spec_hash": "sha256...",
+  "probe_kind": "zero_cost_quote | llm_1token | video_smoke",
+  "budget_cap_cny": 1.0,
+  "idempotency_key": "probe_01K..."
+}
+```
+- 主站预算账本强锁（`dispatch_probe_ledger`，事务 `SELECT ... FOR UPDATE`）：
+  - 全站日上限：`¥10.00 / 天`
+  - 单家族日上限：`¥3.00 / 天`
+  - 单模型日上限：`¥1.50 / 天`
+  - 去重：同一 `(model_id, sku_id, spec_hash)` 24h 内只允许真实探针 1 次（返回缓存/幂等结果）；
+  - 冷却：同一家族连续 2 次真实探针失败冷却 24h；
+  - `video_smoke` 仅允许使用 `min_seconds` + 最低分辨率 + 无参考素材构造；
+  - 超额返回 `429 PROBE_BUDGET_EXCEEDED`。
+- Response（严格脱敏，绝不返原始响应体、Header 或上游 URL）：
+```json
+{
+  "probe_id": "prb_01K...",
+  "idempotent": false,
+  "status": "passed | failed | dry_run_ok",
+  "http_status": 200,
+  "latency_ms": 420,
+  "actual_cost_cny": 0.90,
+  "parsed_fields": ["task_id", "status"],
+  "archive_readable": true,
+  "budget_remaining_cny": {"daily": 9.10, "family": 2.10, "model": 0.60},
+  "error_code": ""
+}
+```
+
+---
+
+## 3. 动态视频模型注册表快照与 `/video/models` 下发契约（P0-3 / P0-6）
+
+### 3.1 `VideoModelRegistryPayload`（存储于 `video_model_registry_revisions.payload`）
+```json
+{
+  "schema_version": 1,
+  "required_capability": 1,
+  "models": [
+    {
+      "id": "seedance-2.5",
+      "family": "seedance",
+      "protocol_adapter": "cc_seedance_v1",
+      "origin": "https://api.meaicc.com",
+      "status": "active",
+      "pricing_mode": "per_second",
+      "label": "Seedance 2.5",
+      "tags": ["音画同步", "参考视频"],
+      "best_for": "综合质量与音画一致性",
+      "display_priority": 10,
+      "min_seconds": 5,
+      "max_seconds": 30,
+      "default_seconds": 5,
+      "resolutions": ["480p", "720p", "1080p"],
+      "ratios": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+      "supports_frames": true,
+      "supports_combined_frames_and_references": false,
+      "supports_media": true,
+      "max_reference_images": 30,
+      "max_reference_audios": 10,
+      "max_reference_videos": 10,
+      "max_prompt_chars": 15000,
+      "frame_ref_exclusive": true,
+      "spec_sha256": "..."
+    }
+  ],
+  "skus": [
+    {
+      "id": "cc-sd2.5-720",
+      "logical_model": "seedance-2.5",
+      "resolution": "720p",
+      "material": "all",
+      "upstream_unit": "second",
+      "upstream_cost": 0.22,
+      "min_seconds": 5,
+      "max_seconds": 30,
+      "billing_granularity": "per_second",
+      "ratios": [],
+      "baseline_cost_min": 0.05,
+      "baseline_cost_max": 1.00,
+      "status": "active"
+    }
+  ]
+}
+```
+状态机：`draft | canary | active | delisted | archived`（永不物理删除；仅 `active`/`canary` 可下单，`delisted`/`archived` 仍可查、可轮询、可下载、可结算）。
+
+### 3.2 `/video/models` 与 `CCVideoAdminRoutingStatus` 动态下发字段（供前端与 CLI 消费）
+`VideoStudioModel`（`/video/models` 单项 JSON）必须完整包含以下动态能力字段，使前端（`VideoComposer.vue`、`catalogueCache.ts`、`api.ts`、`VideoModelPicker.vue`）和 CLI（`video_media.go`）无需任何模型 ID 硬编码：
+- `id`, `provider`（`"cc"` / `"wan"` / `"muse"` / `"h3"` / `"kling"`）, `family`, `label`, `tags`, `best_for`
+- `min_seconds`, `max_seconds`, `default_seconds`, `resolutions`, `sizes`, `ratios`
+- `billing_strategy`（`"per_second"` | `"base_plus_second"`）, `currency`（`"CNY"` | `"USD"`）, `price_tiers`（如 `["480p","720p"]` 或 `["720p:base","720p:step"]`）
+- `supports_frames`, `supports_combined_frames_and_references`, `supports_media`, `frame_ref_exclusive`
+- `max_reference_images`, `max_reference_audios`, `max_reference_videos`, `max_prompt_chars`
+- `registry_revision_id`（顶层或模型级携带）
+
+---
+
+## 4. 独立调度中心规则定价与插件契约（阶段 2）
+
+### 4.1 `DomainPlugin` 接口（`services/model-dispatch-center/internal/plugin/plugin.go`）
+```go
+type DomainPlugin interface {
+    Domain() string // "video.cc" | "llm"
+    Normalize(raw UpstreamSnapshot) ([]Observation, error)
+    Propose(ctx context.Context, obs []Observation, cur MainCatalog) ([]Proposal, error)
+    Classify(p Proposal) RiskLevel // 仅允许调高风险；主站 Plan 拥有 L1 最终裁决权
+    PlanRequest(p Proposal, siteInstanceID string) (path string, body []byte, err error)
+}
+```
+
+### 4.2 确定性视频定价规则（零 AI 算数，负责人已拍板）
+- **按秒计费（`pricing_mode = "per_second"`）**：
+  - 默认加价率：`markup_rate = 0.80`（即 `成本 × 1.80`，向上取整到分 `ceil_0.01`，对应会计毛利率 `44.44%`；不翻倍）
+  - 支持梯度规则按成本区间/分辨率/时长覆盖 `markup_rate`
+- **纯按次 `base+step`（`pricing_mode = "base_plus_second"`）**：
+  - 默认 `base` 加价率：`markup_rate = 0.50`（即 `B = ceil_0.10(成本 × 1.50)`，向上取整到角）
+  - `step = ceil_0.01(λ * B / Smin)`，默认 `λ = 0.65`（可配置 `λ ∈ [0.5, 1.0]`），强制 `step >= 0.01`
+- **底线校验**：在 `min_effective_factor` 下，主 SKU 必须满足运行时地板 `+20% markup`（`gross_margin >= 16.67%`），否则不允许提交发布。
+- **防震荡与防污染**：
+  - 批量熔断：单次 Diff 新增 `>3 SKU` 或 `>1 逻辑模型` → 整上游冻结 L2
+  - 稳定窗口：同一 SKU 连续 `≥6` 次轮询且 `≥1h` 存在且价格稳定才建提案
+  - 迟滞带：成本变动 `<5%` 不调价；变化需持续 `≥2` 次且 `≥1h`；涨价可申请 L1，降价强制 L2 且 7 天最多 1 次；同档位 24h 最多变更 1 次；暴涨 `≥50%` 不跟涨、隔离 SKU + P0 告警
+  - 每日新增上限：`≤2` 个新逻辑模型/上游/天
+- **默认放权**：服务启动默认全量 **L2 模式**（所有提案生成飞书交互审批卡片，含 `上游成本`、`markup`、`gross_margin` 算例，绑定 `plan_id + revisions`，15 分钟过期，审批回调强验签名+审批人白名单+改价不得破 +20% 地板）。
