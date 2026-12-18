@@ -19,27 +19,27 @@ import (
 )
 
 const (
-	CLIClientID                     = "ttapi_cli"
-	LegacyTTAIClientID              = "ttai_cli"
-	LegacyCLIClientID               = "sub2_cli"
-	CLIClientName                   = "TTAPI CLI"
-	CLIResource                     = "urn:ttapi:cli:v1"
-	LegacyTTAIResource              = "urn:ttai:cli:v1"
-	LegacyCLIResource               = "urn:sub2api:cli:v1"
-	CLIAccessTokenPrefix            = "ttapi_at_"
-	LegacyTTAIAccessTokenPrefix     = "ttai_at_"
-	LegacyCLIAccessTokenPrefix      = "s2cli_at_"
-	CLIRefreshTokenPrefix           = "ttapi_rt_"
-	LegacyTTAIRefreshTokenPrefix    = "ttai_rt_"
-	LegacyCLIRefreshTokenPrefix     = "s2cli_rt_"
-	CLIAuthCodePrefix               = "ttapi_code_"
-	LegacyTTAIAuthCodePrefix        = "ttai_code_"
-	LegacyCLIAuthCodePrefix         = "s2cli_code_"
-	AuditAuthMethodCLIOAuth         = "cli_oauth"
-	CLIOAuthGrantLimit              = 20
-	CLIOAuthAccessLifetime          = 10 * time.Minute
-	CLIOAuthCodeLifetime            = 5 * time.Minute
-	CLIOAuthGrantLifetime           = 30 * 24 * time.Hour
+	CLIClientID                  = "ttapi_cli"
+	LegacyTTAIClientID           = "ttai_cli"
+	LegacyCLIClientID            = "sub2_cli"
+	CLIClientName                = "TTAPI CLI"
+	CLIResource                  = "urn:ttapi:cli:v1"
+	LegacyTTAIResource           = "urn:ttai:cli:v1"
+	LegacyCLIResource            = "urn:sub2api:cli:v1"
+	CLIAccessTokenPrefix         = "ttapi_at_"
+	LegacyTTAIAccessTokenPrefix  = "ttai_at_"
+	LegacyCLIAccessTokenPrefix   = "s2cli_at_"
+	CLIRefreshTokenPrefix        = "ttapi_rt_"
+	LegacyTTAIRefreshTokenPrefix = "ttai_rt_"
+	LegacyCLIRefreshTokenPrefix  = "s2cli_rt_"
+	CLIAuthCodePrefix            = "ttapi_code_"
+	LegacyTTAIAuthCodePrefix     = "ttai_code_"
+	LegacyCLIAuthCodePrefix      = "s2cli_code_"
+	AuditAuthMethodCLIOAuth      = "cli_oauth"
+	CLIOAuthGrantLimit           = 20
+	CLIOAuthAccessLifetime       = 10 * time.Minute
+	CLIOAuthCodeLifetime         = 5 * time.Minute
+	CLIOAuthGrantLifetime        = 30 * 24 * time.Hour
 	// last_used_at is advisory; writing it once per interval keeps requests read-only.
 	CLIOAuthTouchInterval = time.Minute
 )

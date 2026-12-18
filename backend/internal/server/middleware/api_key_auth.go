@@ -205,7 +205,6 @@ func admitLoadedAPIKey(c *gin.Context, apiKey *service.APIKey, apiKeyService api
 	}
 	// Restrict /antigravity/v1/usage skipBilling to team credentials as before.
 	if c.FullPath() == "/antigravity/v1/usage" && apiKey.Team == nil {
-		usageRead = false
 		skipBilling = scopedMediaRead || billingInfoRequest ||
 			isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path) || boundVideoRead ||
 			isStagedFileDelete(c.Request.Method, c.Request.URL.Path)

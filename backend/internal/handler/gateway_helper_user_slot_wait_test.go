@@ -121,10 +121,11 @@ func TestAcquireUserSlotForAPIKeyWithWait_ReleasesPartialSlotAndRetriesTeamScope
 	const teamID, userID, keyID = 5, 7, 42
 	member := int64(userID)
 	key := &service.APIKey{ID: keyID, Team: &service.APIKeyTeamSnapshot{
-		TeamID:       teamID,
-		MemberUserID: &member,
-		Member:       service.TeamScopeLimits{ConcurrencyLimit: 2},
-		Binding:      service.TeamScopeLimits{ConcurrencyLimit: 1},
+		TeamID:                    teamID,
+		MemberUserID:              &member,
+		MemberPersonalConcurrency: 1,
+		Member:                    service.TeamScopeLimits{ConcurrencyLimit: 2},
+		Binding:                   service.TeamScopeLimits{ConcurrencyLimit: 1},
 	}}
 	var attempts int
 	var admittedToken string

@@ -87,7 +87,7 @@ func TestTeamWorkspaceGatewayBudgetLuaAndScopes(t *testing.T) {
 	concurrencyService := service.NewConcurrencyService(concurrency)
 	memberID := member.ID
 	apiKey := &service.APIKey{ID: keyA.ID, Team: &service.APIKeyTeamSnapshot{TeamID: teamID, MemberUserID: &memberID,
-		Member: service.TeamScopeLimits{ConcurrencyLimit: 1}, Binding: service.TeamScopeLimits{ConcurrencyLimit: 1}}}
+		MemberPersonalConcurrency: 1, Member: service.TeamScopeLimits{ConcurrencyLimit: 1}, Binding: service.TeamScopeLimits{ConcurrencyLimit: 1}}}
 	requestCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done, err := concurrencyService.AcquireTeamRequestSlots(requestCtx, apiKey)

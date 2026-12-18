@@ -21,20 +21,20 @@ var (
 // ActiveCLITeamProfile holds the cacheable membership & policy metadata for a user's
 // single active team. Balances are NEVER cached here; admission checks live DB funds.
 type ActiveCLITeamProfile struct {
-	UserID                   int64
-	TeamID                   int64
-	TeamName                 string
-	PrincipalUserID          int64
-	BillingTimezone          string
-	BillingMode              string
-	OveragePolicy            string
-	PersonalFallback         bool
-	MemberDailyCap           float64
-	MemberMonthlyCap         float64
-	TeamDailyCap             float64
-	TeamMonthlyCap           float64
-	TeamAllowedModels        []string
-	MemberAllowedModels      []string
+	UserID                    int64
+	TeamID                    int64
+	TeamName                  string
+	PrincipalUserID           int64
+	BillingTimezone           string
+	BillingMode               string
+	OveragePolicy             string
+	PersonalFallback          bool
+	MemberDailyCap            float64
+	MemberMonthlyCap          float64
+	TeamDailyCap              float64
+	TeamMonthlyCap            float64
+	TeamAllowedModels         []string
+	MemberAllowedModels       []string
 	TeamEffectiveConcurrency  int
 	TeamRPMLimit              int
 	MemberConcurrencyLimit    int
@@ -94,13 +94,13 @@ type CLITeamLiveSpendSnapshot struct {
 
 // CLITeamBillingDecision is the immutable per-request billing target chosen before dispatch.
 type CLITeamBillingDecision struct {
-	ActorUserID              int64
-	BillingUserID            int64
-	TeamID                   *int64
-	TeamName                 string
-	FellBackToPersonal       bool
-	HoldRef                  string
-	HoldAmount               float64
+	ActorUserID               int64
+	BillingUserID             int64
+	TeamID                    *int64
+	TeamName                  string
+	FellBackToPersonal        bool
+	HoldRef                   string
+	HoldAmount                float64
 	TeamEffectiveConcurrency  int
 	TeamRPMLimit              int
 	MemberConcurrencyLimit    int

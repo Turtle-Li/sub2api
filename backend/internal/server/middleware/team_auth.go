@@ -70,6 +70,9 @@ func (teamGatewayGate) ResolveAPIKey(
 	mode := key.EffectiveWalletBillingMode()
 
 	if !legacyTeam && mode == service.WalletBillingModePersonal {
+		if key.Team == nil && key.TeamAttribution == nil && key.OwnerUser == nil && (key.OwnerUserID == 0 || key.OwnerUserID == key.UserID) {
+			return key, true
+		}
 		return key.CloneForPersonalBilling(), true
 	}
 
