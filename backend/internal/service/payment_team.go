@@ -87,6 +87,9 @@ func validateTeamRechargeOption(cfg *PaymentConfig, amount float64) error {
 	if cfg.RechargeOptionsInvalid {
 		return ErrPurchaseRulesUnavailable
 	}
+	if len(EnabledRechargeOptionsForCheckout(cfg.RechargeOptions)) == 0 {
+		return nil
+	}
 	option, found := rechargeOptionForAmount(cfg.RechargeOptions, amount)
 	if !found {
 		return infraerrors.BadRequest("INVALID_RECHARGE_OPTION", "team recharge requires an enabled public recharge option")

@@ -79,6 +79,11 @@ export function extractTeamErrorMessage(err: unknown, fallback = '操作失败')
     if (reason === 'TEAM_SEAT_ALREADY_ASSIGNED') return '该成员在当前周期已绑定其他席位，同一成员单期仅可持有 1 个席位。'
     if (reason === 'TEAM_SEAT_LIMIT_EXCEEDED') return '增购后总席位数超过上限（1000）。'
     if (reason === 'TEAM_SEAT_SUBSCRIPTION_DISABLED') return '站点尚未开启企业席位订阅写入开关，请联系站长开启。'
+    if (reason === 'TEAM_RECHARGE_METHOD_UNSUPPORTED') return '当前环境不支持个人微信内授权支付，请改选支付宝或在桌面浏览器扫码支付。'
+    if (reason === 'INVALID_RECHARGE_OPTION') return '请选择页面中可用的公开充值档位后重试。'
+    if (reason === 'PAYMENT_DISABLED' || reason === 'BALANCE_PAYMENT_DISABLED') return '站点暂未开启在线余额充值。'
+    if (reason === 'TEAM_WALLET_INSUFFICIENT') return '当前个人永久余额不足，请调整划转金额后重试。'
+    if (reason === 'CANCEL_RATE_LIMITED') return '近期取消订单次数过多，请稍后再试。'
     if (msg) return msg
   }
   return fallback

@@ -396,6 +396,7 @@ func (h *TeamWorkspaceHandler) RechargeOrder(c *gin.Context) {
 		PaymentType    string  `json:"payment_type"`
 		PaymentSource  string  `json:"payment_source"`
 		ReturnURL      string  `json:"return_url"`
+		IsMobile       *bool   `json:"is_mobile,omitempty"`
 		CouponCode     string  `json:"coupon_code"`
 		CouponRevision string  `json:"coupon_revision"`
 		OpenID         string  `json:"openid"`
@@ -404,11 +405,15 @@ func (h *TeamWorkspaceHandler) RechargeOrder(c *gin.Context) {
 	if !ok {
 		return
 	}
+	mobile := isMobile(c)
+	if req.IsMobile != nil {
+		mobile = *req.IsMobile
+	}
 	result, err := h.payment.CreateTeamRechargeOrder(c.Request.Context(), team, actor, service.CreateOrderRequest{
 		Amount: req.Amount, PaymentType: req.PaymentType, PaymentSource: req.PaymentSource, ReturnURL: req.ReturnURL,
 		CouponCode: req.CouponCode, CouponRevision: req.CouponRevision, OpenID: req.OpenID,
 		ClientIP: c.ClientIP(), SrcHost: c.Request.Host, SrcURL: c.Request.Referer(),
-		IsMobile: isMobile(c), IsWeChatBrowser: isWeChatBrowser(c), Locale: c.GetHeader("Accept-Language"),
+		IsMobile: mobile, IsWeChatBrowser: isWeChatBrowser(c), Locale: c.GetHeader("Accept-Language"),
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)

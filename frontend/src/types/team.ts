@@ -335,6 +335,7 @@ export interface TeamRechargeCreateRequest {
   payment_type: string
   payment_source?: string
   return_url?: string
+  is_mobile?: boolean
 }
 
 export interface TeamAuditEntry {
