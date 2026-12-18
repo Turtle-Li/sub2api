@@ -373,17 +373,11 @@ func (s *ForkModelCatalogService) buildCatalog(ctx context.Context) (*PublicMode
 		systemMediaGroupIDs[audioWallet.GroupID] = MediaPlazaKindTTS
 	}
 
-	// Track all groups treated as dedicated media sources so they do not duplicate into Chat.
-	mediaGroupIDs := map[int64]bool{}
-	for gid := range systemMediaGroupIDs {
-		mediaGroupIDs[gid] = true
-	}
-
 	imageGroups, videoGroups, ttsGroups := s.resolveMediaGroups(
-		ctx, activeGroups, bundleGroupIDs, systemMediaGroupIDs, imageWallet, audioWallet, projCfg, mediaGroupIDs,
+		ctx, activeGroups, bundleGroupIDs, systemMediaGroupIDs, imageWallet, audioWallet, projCfg,
 	)
 
-	// 1. Chat (LLM): strictly non-exclusive, non-composite, non-bundle, non-pure-media groups.
+	// 1. Chat (LLM): model-level split across all public non-exclusive, non-composite, non-bundle groups.
 	var plazaGroups []PlazaGroup
 	if s.plazaService != nil {
 		if pgs, err := s.plazaService.ListGroups(ctx); err == nil {
@@ -392,7 +386,7 @@ func (s *ForkModelCatalogService) buildCatalog(ctx context.Context) (*PublicMode
 			slog.Warn("fork_catalog_list_plaza_groups_failed", "error", err)
 		}
 	}
-	out.Chat.Models = buildPublicChatModels(plazaGroups, bundleGroupIDs, mediaGroupIDs, currencyPolicy)
+	out.Chat.Models = buildPublicChatModels(plazaGroups, bundleGroupIDs, currencyPolicy)
 
 	// 2. Image: Studio wallet groups + public image groups + fallback public GPT/Muse image models.
 	out.Image.Models = s.buildPublicImageModels(ctx, imageGroups, plazaGroups, bundleGroupIDs, imageWallet, policy.Models, currencyPolicy)
@@ -449,7 +443,6 @@ func (s *ForkModelCatalogService) resolveMediaGroups(
 	imageWallet ImageStudioWalletConfig,
 	audioWallet AudioStudioWalletConfig,
 	projCfg ModelPlazaMediaProjectionConfig,
-	mediaGroupIDs map[int64]bool,
 ) (imageGroups []*Group, videoGroups []*Group, ttsGroups []*Group) {
 	byID := make(map[int64]*Group, len(activeGroups))
 	for i := range activeGroups {
@@ -488,7 +481,6 @@ func (s *ForkModelCatalogService) resolveMediaGroups(
 			return
 		}
 		seen[kind][g.ID] = true
-		mediaGroupIDs[g.ID] = true
 		switch kind {
 		case MediaPlazaKindImage:
 			imageGroups = append(imageGroups, g)
@@ -540,7 +532,6 @@ func (s *ForkModelCatalogService) resolveMediaGroups(
 func buildPublicChatModels(
 	groups []PlazaGroup,
 	bundleGroupIDs map[int64]bool,
-	mediaGroupIDs map[int64]bool,
 	sitePolicy PricingCurrencySettings,
 ) []PublicChatModel {
 	if len(groups) == 0 {
@@ -556,8 +547,9 @@ func buildPublicChatModels(
 
 	for i := range groups {
 		g := &groups[i]
-		// Strictly exclude exclusive groups, composite aggregation groups, virtual bundles, and pure media groups.
-		if g.IsExclusive || g.Platform == PlatformComposite || bundleGroupIDs[g.ID] || mediaGroupIDs[g.ID] {
+		// Exclude only exclusive groups, composite aggregation groups, and virtual bundles.
+		// All remaining public groups split strictly by each model's own capability in isChatCatalogModel.
+		if g.IsExclusive || g.Platform == PlatformComposite || bundleGroupIDs[g.ID] {
 			continue
 		}
 		if g.SourceGroup != nil && g.SourceGroup.IsBundle {
@@ -716,7 +708,11 @@ func isChatCatalogModel(m *PlazaModel) bool {
 	if m.GPTImage || m.UnitPricing != nil {
 		return false
 	}
-	if IsGPTImageGenerationModel(m.Name) || isImageGenerationModel(m.Name) || IsMuseMediaModel(m.Name) || IsAudioWalletTTSModel(m.Name) {
+	if IsGPTImageGenerationModel(m.Name) ||
+		isImageGenerationModel(m.Name) ||
+		isVideoCatalogModel(m.Name) ||
+		IsMuseMediaModel(m.Name) ||
+		IsAudioWalletTTSModel(m.Name) {
 		return false
 	}
 	if m.Pricing != nil {
@@ -724,8 +720,32 @@ func isChatCatalogModel(m *PlazaModel) bool {
 		case BillingModeImage, BillingModeVideo:
 			return false
 		}
+		if m.Pricing.ImageOutputPrice != nil && m.Pricing.InputPrice == nil && m.Pricing.OutputPrice == nil {
+			return false
+		}
 	}
 	return true
+}
+
+func isVideoCatalogModel(model string) bool {
+	lower := strings.ToLower(strings.TrimSpace(model))
+	if lower == "" {
+		return false
+	}
+	if strings.Contains(lower, "seedance") ||
+		strings.Contains(lower, "kling") ||
+		strings.Contains(lower, "minimax/h3") ||
+		strings.Contains(lower, "minimax-h3") ||
+		strings.HasPrefix(lower, "sora") ||
+		strings.HasPrefix(lower, "veo") ||
+		strings.HasSuffix(lower, "-video") ||
+		strings.Contains(lower, "-video-") {
+		return true
+	}
+	if strings.Contains(lower, "wan") && (strings.Contains(lower, "t2v") || strings.Contains(lower, "i2v") || strings.Contains(lower, "r2v") || strings.Contains(lower, "video")) {
+		return true
+	}
+	return false
 }
 
 func computeDisplayPerMillion(usdPerToken, rate float64, currency string, usdRate float64) float64 {
@@ -1008,13 +1028,7 @@ func (s *ForkModelCatalogService) buildPublicVideoModels(
 
 			guide := CreativeCapabilityModel{ID: sm.ID, Provider: sm.Provider}
 			enrichCapabilityModelGuide(MediaStudioVideo, &guide)
-			label := guide.Label
-			if label == "" {
-				label = sm.Label
-			}
-			if label == "" {
-				label = formatChatModelLabel(sm.ID)
-			}
+			label := formatCatalogVideoLabel(sm.ID, guide.Label, sm.Label)
 
 			var minSec, maxSec, defSec, maxRefImg, maxRefAud, maxRefVid int
 			var resolutions []string
@@ -1545,4 +1559,26 @@ func isShortVersionDigits(s string) bool {
 		}
 	}
 	return true
+}
+
+func formatCatalogVideoLabel(id, guideLabel, studioLabel string) string {
+	switch strings.ToLower(strings.TrimSpace(id)) {
+	case "wan/wan2.7-t2v":
+		return "通义万相 2.7 文生视频"
+	case "wan/wan2.7-i2v":
+		return "通义万相 2.7 图生视频"
+	case "wan/wan2.7-r2v":
+		return "通义万相 2.7 参考生视频"
+	case "wan/wan3.0-video":
+		return "通义万相 3.0"
+	case "wan/wan3.0-video-prime":
+		return "通义万相 3.0 Prime"
+	}
+	if strings.TrimSpace(guideLabel) != "" {
+		return guideLabel
+	}
+	if strings.TrimSpace(studioLabel) != "" {
+		return studioLabel
+	}
+	return formatChatModelLabel(id)
 }
