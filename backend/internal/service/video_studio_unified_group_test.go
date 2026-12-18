@@ -10,6 +10,60 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestVideoStudioFutureIDsDoNotGrantOrPoison(t *testing.T) {
+	k, _ := ccTestCard(CCVideoModel)
+	g := k.Group
+	for _, future := range []string{"seedance-2.6", "seedance-3.0", "vidu-2.0", "kling-5.0", "veo-3.0", "sora-2.0", "hailuo-2.0", "wan/wan3.5-video", "minimax/h4", "vidu-3.0/image-to-video"} {
+		g.ModelAllowlist.Models = []string{future}
+		require.False(t, isVideoStudioModelOnly(g), future)
+		require.False(t, IsCCVideoGroup(g), future)
+		g.ModelAllowlist.Models = []string{CCVideoModel, future}
+		require.True(t, isVideoStudioModelOnly(g), future)
+		require.True(t, IsCCVideoGroup(g), future)
+		require.False(t, IsUnifiedVideoGroup(g), future)
+		g.ModelAllowlist.Models = []string{CCVideoModel, CCVideoKling45Model, GoodPutWanVideoModel, future}
+		require.True(t, IsUnifiedVideoGroup(g), future)
+		require.False(t, IsCCVideoGroup(g), future)
+		g.ModelAllowlist.Models = []string{KlingVideoModel, future}
+		require.True(t, IsKlingVideoGroup(g), future)
+		g.ModelAllowlist.Models = []string{GoodPutWanVideoModel, future}
+		require.True(t, IsGoodPutWanVideoGroup(g), future)
+		g.ModelAllowlist.Models = []string{GoodPutH3Model, future}
+		require.True(t, IsGoodPutVideoGroup(g), future)
+	}
+	for _, bad := range []string{
+		"gpt-5.4", "gpt-image-2", "doubao-seedream-5-0-lite-260128", "wan2.7-image-pro", "wan/wan2.7-image-pro",
+		"muse-image", "muse-spark", "gemini-3-pro-image", "claude-sonnet-4",
+		"kimi-k2", "glm-4.6", "glm-5.2", "moonshot", "mistral", "MiniMax-M2", "minimax/abab",
+		"ernie", "hunyuan", "grok-beta", "nano-banana", "recraft", "sdxl", "suno", "doubao-seed",
+		"kling-image", "seedance-t2i", "future-unknown-chat", "*", "",
+	} {
+		g.ModelAllowlist.Models = []string{CCVideoModel, bad}
+		require.False(t, IsCCVideoGroup(g), bad)
+		require.False(t, isVideoStudioModelOnly(g), bad)
+		g.ModelAllowlist.Models = append(g.ModelAllowlist.Models, GoodPutWanVideoModel)
+		require.False(t, IsUnifiedVideoGroup(g), bad)
+	}
+	// HiAPI dedicated group stays isolated even if a future video ID appears in its allowlist.
+	g.ModelAllowlist.Models = []string{HiAPISeedanceMiniModel}
+	require.True(t, IsHiAPIVideoGroup(g))
+	require.False(t, isVideoStudioModelOnly(g))
+	g.ModelAllowlist.Models = []string{HiAPISeedanceMiniModel, "seedance-2.6"}
+	require.True(t, IsHiAPIVideoGroup(g))
+	require.False(t, IsCCVideoGroup(g))
+	require.False(t, isVideoStudioModelOnly(g))
+	g.ModelAllowlist.Models = []string{HiAPISeedanceMiniModel, CCVideoModel}
+	require.False(t, IsHiAPIVideoGroup(g))
+	require.True(t, IsCCVideoGroup(g))
+	// Muse dedicated group tolerates future video IDs while rejecting non-video LLM IDs.
+	g.ModelAllowlist.Models = []string{MuseVideoModel, MuseImageModel, "vidu-2.0"}
+	require.True(t, g.IsMuseMediaOnly())
+	g.ModelAllowlist.Models = []string{MuseVideoModel, MuseImageModel, "kimi-k2"}
+	require.False(t, g.IsMuseMediaOnly())
+	g.ModelAllowlist.Models = []string{"vidu-2.0"}
+	require.False(t, g.IsMuseMediaOnly())
+}
+
 func TestVideoStudioUnifiedGroup_PredicatesAndAdmission(t *testing.T) {
 	unified := &Group{
 		ID:                   50,

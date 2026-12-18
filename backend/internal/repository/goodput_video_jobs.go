@@ -125,10 +125,10 @@ func (r videoJobLedger) ReserveVideoJob(ctx context.Context, job service.Durable
 	if err := tx.QueryRowContext(ctx, `SELECT is_exclusive FROM groups WHERE id=$1 AND deleted_at IS NULL AND status='active'
 		AND (is_exclusive OR $2::text NOT IN ('wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v','kling-video-v3') OR
 		 (platform='openai' AND subscription_type='standard' AND allow_image_generation AND models_list_config @> '{"enabled":true}'::jsonb
-		  AND (models_list_config->'models'=jsonb_build_array($2::text)
-		       OR (models_list_config->'models' ? $2::text
-		           AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(models_list_config->'models') AS m(val)
-		                           WHERE m.val NOT IN ('seedance-2.5','seedance-2.5-portrait','seedance-2.5-flash','seedance-2.0','seedance-2.0-fast','seedance-2.0-mini','kling-4.5','kling-4.5-ref','muse-video','minimax/h3','minimax/h3-fast','wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v','kling-video-v3')))))) FOR SHARE`, job.GroupID, job.Model).Scan(&exclusive); errors.Is(err, sql.ErrNoRows) {
+		  AND models_list_config->'models' ? $2::text
+		  AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(models_list_config->'models') AS m(val)
+		                  WHERE NOT (lower(btrim(m.val)) IN (`+videoStudioKnownModelsSQL+`)
+		                             OR (lower(btrim(m.val)) ~ $3 AND lower(btrim(m.val)) !~ $4))))) FOR SHARE`, job.GroupID, job.Model, service.VideoStudioUnknownVideoPattern, service.VideoStudioNonVideoMarkerPattern).Scan(&exclusive); errors.Is(err, sql.ErrNoRows) {
 		return service.ErrGoodPutVideoGroup
 	} else if err != nil {
 		return err
@@ -348,6 +348,7 @@ func (r videoJobLedger) scanJob(row *sql.Row) (*service.DurableVideoJob, error) 
 	}
 	err := row.Scan(cols...)
 	if r.table == ccVideoTable {
+		job.Lane = service.VideoLaneCC
 		p.AccountID = job.AccountID
 		p.LogicalModel = job.Model
 		p.FinalAmount = job.HoldAmount
@@ -599,7 +600,8 @@ func (r videoJobLedger) applyVideoJobSettlement(ctx context.Context, tx *sql.Tx,
 // The user row is already locked. A wallet slot is unique only within (user,group),
 // never a shared per-key quota. Recheck the live entitlement in the hold transaction.
 func (r videoJobLedger) checkStudioReservation(ctx context.Context, tx *sql.Tx, job service.DurableVideoJob) error {
-	allowedLane := (r.table == ccVideoTable && service.IsCCVideoModel(job.Model)) || (r.table == museStudioVideoTable && job.Model == service.MuseVideoModel) ||
+	// verifyCCReservation already validated the live offer and model for a new hold.
+	allowedLane := (r.table == ccVideoTable && job.IsCCLane()) || (r.table == museStudioVideoTable && job.Model == service.MuseVideoModel) ||
 		(r.table == goodPutVideoTable && service.IsGoodPutVideoModel(job.Model)) ||
 		(r.table == workBuddyVideoTable && (job.Model == service.GoodPutH3Model || job.Model == service.KlingVideoModel))
 	if !allowedLane {
@@ -607,10 +609,14 @@ func (r videoJobLedger) checkStudioReservation(ctx context.Context, tx *sql.Tx, 
 	}
 	var allowed bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM groups g JOIN users u ON u.id=$1 WHERE g.id=$2 AND g.deleted_at IS NULL AND g.status='active' AND g.subscription_type='standard' AND g.platform='openai' AND g.allow_image_generation AND COALESCE((g.models_list_config->>'enabled')::boolean,false) AND (g.models_list_config->'models') ? $3
-		 AND NOT (g.models_list_config->'models' = '["seedance-2.0-mini"]'::jsonb)
-		 AND (NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(g.models_list_config->'models') AS model_id WHERE NOT (CASE WHEN $3='muse-video' THEN model_id IN ('muse-video','muse-image','muse-spark') WHEN $3='kling-video-v3' THEN model_id=$3 WHEN $3 IN ('wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v') THEN model_id IN ('wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v') ELSE model_id IN ('minimax/h3','minimax/h3-fast') END))
-		      OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(g.models_list_config->'models') AS model_id WHERE model_id NOT IN ('seedance-2.5','seedance-2.5-portrait','seedance-2.5-flash','seedance-2.0','seedance-2.0-fast','seedance-2.0-mini','kling-4.5','kling-4.5-ref','muse-video','minimax/h3','minimax/h3-fast','kling-video-v3','wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v')))
-		 AND ((NOT g.is_exclusive OR $4) AND NOT u.restrict_public_groups OR EXISTS(SELECT 1 FROM user_allowed_groups a WHERE a.user_id=u.id AND a.group_id=g.id)))`, job.UserID, job.GroupID, job.Model, job.StudioGroupShared).Scan(&allowed)
+		 AND NOT ((g.models_list_config->'models') ? 'seedance-2.0-mini' AND NOT ((g.models_list_config->'models') ?| ARRAY[`+videoStudioNonHiAPISQL+`]))
+		 AND (($3='muse-video' AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(g.models_list_config->'models') AS m(val)
+		                                      WHERE NOT (lower(btrim(m.val)) IN ('muse-video','muse-image','muse-spark')
+		                                                 OR (lower(btrim(m.val)) ~ $5 AND lower(btrim(m.val)) !~ $6))))
+		      OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(g.models_list_config->'models') AS m(val)
+		                    WHERE NOT (lower(btrim(m.val)) IN (`+videoStudioKnownModelsSQL+`)
+		                               OR (lower(btrim(m.val)) ~ $5 AND lower(btrim(m.val)) !~ $6))))
+		 AND ((NOT g.is_exclusive OR $4) AND NOT u.restrict_public_groups OR EXISTS(SELECT 1 FROM user_allowed_groups a WHERE a.user_id=u.id AND a.group_id=g.id)))`, job.UserID, job.GroupID, job.Model, job.StudioGroupShared, service.VideoStudioUnknownVideoPattern, service.VideoStudioNonVideoMarkerPattern).Scan(&allowed)
 	if err != nil {
 		return err
 	}

@@ -14,13 +14,18 @@ func (g *Group) IsMuseMediaOnly() bool {
 	if g == nil || g.Platform != PlatformOpenAI || !g.ModelAllowlistEnabled() || len(g.ModelAllowlist.Models) == 0 {
 		return false
 	}
+	hasMuse := false
 	for _, model := range g.ModelAllowlist.Models {
 		model = strings.ToLower(strings.TrimSpace(model))
-		if model != legacyMuseTextModel && !IsMuseMediaModel(model) {
+		if model == legacyMuseTextModel || IsMuseMediaModel(model) {
+			hasMuse = true
+			continue
+		}
+		if !isToleratedUnknownVideoModel(model) {
 			return false
 		}
 	}
-	return true
+	return hasMuse
 }
 
 // IsMuseMediaOnly uses the same explicit identity mappings as native media

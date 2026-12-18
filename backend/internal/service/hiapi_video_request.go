@@ -34,8 +34,22 @@ func (e GrokMediaEndpoint) IsHiAPIVideo() bool {
 }
 
 func IsHiAPIVideoGroup(group *Group) bool {
-	return group != nil && group.Platform == PlatformOpenAI && !group.IsSubscriptionType() &&
-		group.ModelAllowlist.Enabled && len(group.ModelAllowlist.Models) == 1 && group.ModelAllowlist.Models[0] == HiAPISeedanceMiniModel
+	if group == nil || group.Platform != PlatformOpenAI || group.IsSubscriptionType() ||
+		!group.ModelAllowlist.Enabled || len(group.ModelAllowlist.Models) == 0 {
+		return false
+	}
+	hasMini := false
+	for _, model := range group.ModelAllowlist.Models {
+		normalized := strings.ToLower(strings.TrimSpace(model))
+		if normalized == HiAPISeedanceMiniModel {
+			hasMini = true
+			continue
+		}
+		if !isToleratedUnknownVideoModel(normalized) {
+			return false
+		}
+	}
+	return hasMini
 }
 
 func (a *Account) supportsHiAPIVideo() bool {

@@ -52,7 +52,7 @@ func (canvasStoryboardVideoGrant) GetByID(context.Context, int64) (*service.APIK
 	return nil, service.ErrAPIKeyNotFound
 }
 
-func (k canvasStoryboardVideoGrant) VideoStudioWalletGrants(_ context.Context, user int64, groups []int64) ([]*service.APIKey, error) {
+func (k canvasStoryboardVideoGrant) VideoStudioReadWalletGrants(_ context.Context, user int64, groups []int64, _ map[int64]bool) ([]*service.APIKey, error) {
 	if k.grant != nil && user == k.grant.UserID && slices.Contains(groups, *k.grant.GroupID) {
 		return []*service.APIKey{k.grant}, nil
 	}
@@ -75,6 +75,11 @@ func TestCanvasStoryboardVerifiesVideoReceiptAndWalletGrant(t *testing.T) {
 		status int
 	}{
 		{name: "available", status: http.StatusOK},
+		{name: "owned CC receipt after delisting", edit: func(j *service.VideoStudioJob, k *canvasStoryboardVideoGrant) {
+			j.Model, j.Receipt = "seedance-legacy-delisted", "ccv_0123456789abcdef0123456789abcdef"
+			j.CreatedAt = time.Now()
+			k.grant.Group.ModelAllowlist = service.GroupModelAllowlist{}
+		}, status: http.StatusOK},
 		{name: "expired", edit: func(j *service.VideoStudioJob, _ *canvasStoryboardVideoGrant) {
 			past := time.Now().Add(-time.Hour)
 			j.MediaExpiresAt = &past

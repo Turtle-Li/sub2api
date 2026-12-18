@@ -243,6 +243,10 @@ func (s *APIKeyService) StudioAgentDirectory(ctx context.Context, kind, raw stri
 	if e != nil {
 		return nil, e
 	}
+	if kind == "video" && ctx.Value(videoStudioHistoryKey{}) == true && len(k.Channels) == 1 {
+		// Direct single-channel reads still pass ResolveStudioAgentBinding.
+		return k.Channels, nil
+	}
 	available, e := s.StudioAgentChannels(ctx, k.UserID, kind)
 	if e != nil {
 		return nil, e
@@ -255,6 +259,35 @@ func (s *APIKeyService) StudioAgentDirectory(ctx context.Context, kind, raw stri
 	}
 	return out, nil
 }
+
+type videoStudioHistoryKey struct{}
+
+// Only the read-only jobs endpoints may use a retired channel. The exact
+// (user, key, group) binding is checked again when loading the requested row.
+func WithVideoStudioHistoryRead(ctx context.Context) context.Context {
+	return context.WithValue(ctx, videoStudioHistoryKey{}, true)
+}
+
+func (s *APIKeyService) authorizeStudioChannel(ctx context.Context, kind string, k *APIKey) error {
+	if eligibleStudioAgentChannel(s.cfg, kind, k.Group) {
+		return nil
+	}
+	r, ok := s.apiKeyRepo.(interface {
+		HasBoundCCVideoHistory(context.Context, int64, int64, int64) (bool, error)
+	})
+	if !ok || kind != "video" || ctx.Value(videoStudioHistoryKey{}) != true || !k.Group.IsActive() || k.Group.Platform != PlatformOpenAI || k.Group.IsSubscriptionType() || !GroupAllowsImageGeneration(k.Group) {
+		return ErrStudioAgentInvalid
+	}
+	found, err := r.HasBoundCCVideoHistory(ctx, k.UserID, k.ID, k.Group.ID)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return ErrStudioAgentInvalid
+	}
+	return nil
+}
+
 func (s *APIKeyService) ResolveStudioAgentBinding(ctx context.Context, kind, raw string, group int64) (*APIKey, error) {
 	h, e := studioAgentDigest(kind, raw)
 	if e != nil {
@@ -275,8 +308,11 @@ func (s *APIKeyService) ResolveStudioAgentBinding(ctx context.Context, kind, raw
 	if e != nil {
 		return nil, e
 	}
-	if k == nil || !IsStudioAgentLedgerKey(k.Key) || k.ID != id || k.UserID != user || k.User == nil || k.User.ID != user || !k.User.IsActive() || k.GroupID == nil || *k.GroupID != group || k.Group == nil || k.Group.ID != group || !eligibleStudioAgentChannel(s.cfg, kind, k.Group) || !k.User.CanBindGroup(group, k.Group.IsExclusive) {
+	if k == nil || !IsStudioAgentLedgerKey(k.Key) || k.ID != id || k.UserID != user || k.User == nil || k.User.ID != user || !k.User.IsActive() || k.GroupID == nil || *k.GroupID != group || k.Group == nil || k.Group.ID != group || !k.User.CanBindGroup(group, k.Group.IsExclusive) {
 		return nil, ErrStudioAgentInvalid
+	}
+	if err := s.authorizeStudioChannel(ctx, kind, k); err != nil {
+		return nil, err
 	}
 	return k, nil
 }
@@ -300,8 +336,11 @@ func (s *APIKeyService) ResolvePlainStudioAgentKey(ctx context.Context, kind, ra
 	if requiredGroup > 0 && *k.GroupID != requiredGroup {
 		return nil, ErrStudioAgentInvalid
 	}
-	if !eligibleStudioAgentChannel(s.cfg, kind, k.Group) || !k.User.CanBindGroup(*k.GroupID, k.Group.IsExclusive) {
+	if !k.User.CanBindGroup(*k.GroupID, k.Group.IsExclusive) {
 		return nil, ErrStudioAgentInvalid
+	}
+	if err := s.authorizeStudioChannel(ctx, kind, k); err != nil {
+		return nil, err
 	}
 	return k, nil
 }

@@ -59,6 +59,16 @@ func TestCCVideoAdditionalSKUAdmission(t *testing.T) {
 	}
 }
 
+// Keep all durations profitable in the routing-only matrix, including
+// reference-only request SKUs. The floor tests use the unmodified cards.
+func ccFullDurationCard(model string) (*APIKey, []VideoStudioCatalogueAccount) {
+	k, a := ccTestCard(model)
+	for _, tier := range k.Group.ModelPricing[0].Intervals {
+		*tier.PerRequestPrice = 1.5
+	}
+	return k, a
+}
+
 func TestCCVideoBreakpoints(t *testing.T) {
 	for _, tc := range []struct {
 		model, size    string
@@ -93,7 +103,7 @@ func TestCCVideoBreakpoints(t *testing.T) {
 		t.Run(tc.model+"_"+tc.size+"_"+fmt.Sprint(tc.video), func(t *testing.T) {
 			spec, ok := ccModelSpecFor(tc.model)
 			require.True(t, ok)
-			k, a := ccTestCard(tc.model)
+			k, a := ccFullDurationCard(tc.model)
 			checkSecs := []int{spec.MinSeconds - 1, spec.MinSeconds, spec.MaxSeconds, spec.MaxSeconds + 1}
 			if tc.cut >= spec.MinSeconds && tc.cut < spec.MaxSeconds {
 				checkSecs = append(checkSecs, tc.cut, tc.cut+1)
@@ -138,7 +148,7 @@ func TestCCVideoCatalogueAndIsolation(t *testing.T) {
 	for _, model := range allModels {
 		spec, ok := ccModelSpecFor(model)
 		require.True(t, ok)
-		k, a := ccTestCard(model)
+		k, a := ccFullDurationCard(model)
 		m := ccPriceTable(k.Group, model, 1, a).catalogue(k)
 		require.Regexp(t, "^[0-9a-f]{64}$", m.QuoteID)
 		require.Equal(t, "per_second", m.BillingStrategy)

@@ -24,7 +24,7 @@ func TestVideoStudioBooleanParametersJSONBRoundTrip(t *testing.T) {
 		Parameters: &service.VideoStudioParameters{MaterialMode: "text", Audio: &audio, Watermark: &watermark, PromptExtend: &promptExtend}}
 	const stored = `{"material_mode":"text","reference_count":0,"audio":false,"watermark":true,"prompt_extend":false}`
 	mock.ExpectExec(`INSERT INTO video_studio_jobs`).
-		WithArgs(j.UserID, j.ID, j.KeyID, j.GroupID, j.Model, j.Seconds, j.Size, j.Fingerprint, stored).
+		WithArgs(j.UserID, j.ID, j.KeyID, j.GroupID, j.Model, j.Seconds, j.Size, j.Fingerprint, stored, j.Lane).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	won, err := store.ClaimVideoStudioJob(t.Context(), j)
 	require.NoError(t, err)
@@ -34,10 +34,10 @@ func TestVideoStudioBooleanParametersJSONBRoundTrip(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "api_key_id", "group_id", "model", "seconds", "size", "fingerprint",
 			"receipt", "state", "billing_review", "created_at", "parameters", "charged_amount", "charged_currency", "actual_duration_ms",
 			"media_object_key", "media_content_type", "media_size_bytes", "poster_object_key",
-			"media_archived_at", "media_expires_at", "media_deleted_at", "media_delete_reason", "phase"}).
+			"media_archived_at", "media_expires_at", "media_deleted_at", "media_delete_reason", "phase", "lane"}).
 			AddRow(j.ID, j.UserID, j.KeyID, j.GroupID, j.Model, j.Seconds, j.Size, j.Fingerprint,
 				"private-receipt", "queued", false, time.Now(), stored, nil, nil, 0,
-				"", "", 0, "", nil, nil, nil, "", ""))
+				"", "", 0, "", nil, nil, nil, "", "", ""))
 	read, err := store.FindVideoStudioJob(t.Context(), j.UserID, j.ID)
 	require.NoError(t, err)
 	require.Equal(t, j.Parameters, read.Parameters)

@@ -220,6 +220,7 @@ func TestCCVideoDispatchOnceAndArchive(t *testing.T) {
 	}{
 		{"sync", `{"status":"SUCCEEDED","task_id":"native"}`, `{"status":"SUCCEEDED","object":"https://cdn.example.org/result.mp4"}`, "completed", false},
 		{"success", `{"status":"RUNNING","task_id":"native"}`, `{"status":"SUCCEEDED","usage":{"duration_seconds":5},"object":"https://cdn.example.org/result.mp4?sig=private"}`, "completed", false},
+		{"delisted", `{"status":"RUNNING","task_id":"native"}`, `{"status":"SUCCEEDED","object":"https://cdn.example.org/result.mp4"}`, "completed", false},
 		{"cos", `{"status":"PENDING","task_id":"native"}`, `{"status":"SUCCEEDED","object":"https://cdn.example.org/result.mp4?sig=private"}`, "completed", false},
 		{"failure", `{"status":"PENDING","task_id":"native"}`, `{"status":"FAILED: rejected"}`, "failed", false},
 		{"rejected", `{"status":"FAILED: bad parameters","task_id":""}`, "", "failed", false},
@@ -273,6 +274,12 @@ func TestCCVideoDispatchOnceAndArchive(t *testing.T) {
 			require.True(t, IsCCVideoTaskID(job.PublicID))
 			require.Equal(t, 1, repo.reservations)
 			require.InDelta(t, 10.8, repo.job.HoldAmount, 1e-8)
+			if tc.name == "delisted" {
+				repo.job.Model = "seedance-legacy-delisted"
+				k.Group.ModelAllowlist = GroupModelAllowlist{}
+				require.Equal(t, VideoLaneCC, repo.job.Lane)
+				require.False(t, gw.StudioModelGroup(k.Group, repo.job.Model))
+			}
 			for range 3 {
 				found, err := gw.FindCCVideoJob(ctx, k, job.PublicID)
 				require.NoError(t, err)
@@ -525,7 +532,8 @@ func TestCCVideo503SettlementAndCooldown(t *testing.T) {
 			cos := &ccMemoryStore{}
 			gw.mediaCloud = &MediaCloudService{objectStore: cos}
 			frame := "data:image/png;base64," + base64.StdEncoding.EncodeToString(batchImageUpscaleTestPNG(16, 16))
-			req := &CCVideoRequest{Prompt: "waves", Model: CCVideoModel, Size: "1280x720", Seconds: 5, Media: CCMediaList{{Type: "first_frame", URL: frame}}}
+			// A profitable fallback keeps the stale-quote recheck observable.
+			req := &CCVideoRequest{Prompt: "waves", Model: CCVideoModel, Size: "1280x720", Seconds: 13, Media: CCMediaList{{Type: "first_frame", URL: frame}}}
 			before, id, ok := ResolveCCVideoQuote(k, req.Model, req.Size, req.Seconds, false, 1, accounts)
 			require.True(t, ok)
 			require.Equal(t, "cc-sd2.5-720", before.UpstreamModel)

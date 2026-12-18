@@ -42,6 +42,8 @@ func (h *OpenAIGatewayHandler) forwardCCVideo(c *gin.Context, key *service.APIKe
 		videoError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 	case errors.Is(err, service.ErrCCQuoteChanged):
 		videoError(c, 409, "video_quote_changed", err.Error())
+	case errors.Is(err, service.ErrCCMarginFloorBlocked):
+		videoError(c, http.StatusServiceUnavailable, "video_tier_temporarily_unavailable", err.Error())
 	case errors.Is(err, service.ErrCCInputUnavailable):
 		videoError(c, 422, "video_input_unavailable", err.Error())
 	case errors.Is(err, service.ErrGoodPutVideoFunds):

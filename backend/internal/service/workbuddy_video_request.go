@@ -28,7 +28,7 @@ func (e GrokMediaEndpoint) IsWorkBuddyVideo() bool {
 
 func IsKlingVideoGroup(group *Group) bool {
 	return group != nil && group.Platform == PlatformOpenAI && !group.IsSubscriptionType() &&
-		group.ModelAllowlist.Enabled && len(group.ModelAllowlist.Models) == 1 && group.ModelAllowlist.Models[0] == KlingVideoModel
+		group.ModelAllowlist.Enabled && onlyVideoFamily(group.ModelAllowlist.Models, "kling")
 }
 
 func IsStudioFrameVideoModel(model string) bool {

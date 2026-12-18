@@ -30,9 +30,13 @@ const (
 	// submit multiple Seedance / Kling 4.5 shots concurrently while keeping
 	// per-job wallet holds isolated and bounded.
 	CCVideoUserMaxConcurrency = 5
+	CCVideoMinMarkupFloor     = 0.20 // cost markup, equivalent to 1/6 gross margin
+	CCVideoFallbackWarnMarkup = 0.40
+	CCVideoMarginFloorVersion = "floor-markup-20pct-v1"
 )
 
 var ErrCCQuoteChanged = errors.New("视频报价或通道已变化，本次未扣费，请刷新后重新确认")
+var ErrCCMarginFloorBlocked = errors.New("该视频档位或时长暂不可用，本次未扣费，请稍后重新查询报价或选择其他档位")
 
 type ccModelSpec struct {
 	ID                                  string
@@ -226,7 +230,7 @@ func CCVideoAdminPriceTiers(model string) []string {
 }
 
 func IsCCVideoGroup(g *Group) bool {
-	return isVideoStudioModelOnly(g) && !slices.ContainsFunc(g.ModelAllowlist.Models, func(id string) bool { return !IsCCVideoModel(id) })
+	return isVideoStudioModelOnly(g) && onlyVideoFamily(g.ModelAllowlist.Models, VideoLaneCC)
 }
 
 func configuredCCGroup(cfg *config.Config, g *Group) bool {
@@ -422,7 +426,7 @@ func ccPriceTableForSKUs(g *Group, model string, factor float64, accounts []Vide
 		prices[spec.Resolutions[0]] = *card.PerRequestPrice
 	}
 	t.userPrices = prices
-	t.priceRevision = ccHash([]any{"cc-cny-v2", model, prices, factor})
+	t.priceRevision = ccHash([]any{"cc-cny-v2", model, prices, factor, CCVideoMarginFloorVersion, CCVideoMinMarkupFloor})
 	for _, sku := range skus {
 		o := ccOffer{SKU: sku}
 		for i := range accounts {
@@ -474,6 +478,10 @@ func ccAmount(price float64, quantity int, factor float64) (int64, float64) {
 	for _, n := range []float64{price, factor} {
 		v.Mul(v, ccDecimal(n))
 	}
+	return ccRoundLedgerUnits(v)
+}
+
+func ccRoundLedgerUnits(v *big.Rat) (int64, float64) {
 	v.Add(v, big.NewRat(1, 2))
 	u := new(big.Int).Quo(v.Num(), v.Denom())
 	if !u.IsInt64() {
@@ -494,40 +502,35 @@ func ccBasePlusStepReference(basePrice, stepPrice float64, extraSeconds int) (in
 		total.Add(total, extra)
 	}
 	total.Mul(total, big.NewRat(100000000, 1))
-	total.Add(total, big.NewRat(1, 2))
-	u := new(big.Int).Quo(total.Num(), total.Denom())
-	if !u.IsInt64() || u.Sign() <= 0 {
-		return 0, 0
-	}
-	return u.Int64(), float64(u.Int64()) / 1e8
+	return ccRoundLedgerUnits(total)
 }
 
-func (t ccTariff) resolveUserCharge(res string, seconds, minSeconds int, hasVideo bool) (billingUnit string, billingQty int, unitPrice, finalAmount float64, basePlusStep, ok bool) {
+func (t ccTariff) resolveUserCharge(res string, seconds, minSeconds int, hasVideo bool) (billingUnit string, billingQty int, unitPrice, finalAmount float64, finalUnits int64, ok bool) {
 	basePrice := t.userPrices[res+":base"]
 	stepPrice := t.userPrices[res+":step"]
 	if finitePositiveVideoCost(basePrice) && finitePositiveVideoCost(stepPrice) {
 		extra := seconds - minSeconds
 		if extra < 0 {
-			return "", 0, 0, 0, false, false
+			return "", 0, 0, 0, 0, false
 		}
 		refUnits, refAmount := ccBasePlusStepReference(basePrice, stepPrice, extra)
-		if refUnits == 0 {
-			return "", 0, 0, 0, false, false
+		if refUnits == 0 || !finitePositiveVideoCost(t.factor) {
+			return "", 0, 0, 0, 0, false
 		}
-		finalUnits, finalAmt := ccAmount(refAmount, 1, t.factor)
+		finalUnits, finalAmt := ccRoundLedgerUnits(new(big.Rat).Mul(big.NewRat(refUnits, 1), ccDecimal(t.factor)))
 		if finalUnits == 0 {
-			return "", 0, 0, 0, false, false
+			return "", 0, 0, 0, 0, false
 		}
-		return "request", 1, refAmount, finalAmt, true, true
+		return "request", 1, refAmount, finalAmt, finalUnits, true
 	}
 	// If only one half of a base+step pair is present without a legacy per-second
 	// fallback, fail closed rather than silently charging an unintended curve.
 	perSec := t.userSecondPrice(res, hasVideo)
 	userUnits, finalAmt := ccAmount(perSec, seconds, t.factor)
 	if userUnits == 0 {
-		return "", 0, 0, 0, false, false
+		return "", 0, 0, 0, 0, false
 	}
-	return "second", seconds, perSec, finalAmt, false, true
+	return "second", seconds, perSec, finalAmt, userUnits, true
 }
 
 func ResolveCCVideoPlan(g *Group, model, size string, seconds int, hasVideo bool, factor float64, accounts []VideoStudioCatalogueAccount) (CCVideoPlan, bool) {
@@ -540,47 +543,136 @@ func ResolveCCVideoQuote(k *APIKey, model, size string, seconds int, hasVideo bo
 	if k == nil || k.Group == nil {
 		return CCVideoPlan{}, "", false
 	}
-	t := ccPriceTable(k.Group, model, factor, accounts)
-	p, ok := t.resolve(size, seconds, hasVideo)
-	if !ok {
-		return CCVideoPlan{}, "", false
+	d, quote := ccPriceTable(k.Group, model, factor, accounts).quote(k, size, seconds, hasVideo)
+	return d.Plan, quote, d.OK
+}
+
+func (t ccTariff) quote(k *APIKey, size string, seconds int, hasVideo bool) (ccRouteDecision, string) {
+	d := t.resolveWithDecision(size, seconds, hasVideo)
+	if !d.OK {
+		return d, ""
 	}
-	return p, t.catalogue(k).ForReferenceVideo(hasVideo).QuoteID, true
+	return d, t.catalogue(k).ForReferenceVideo(hasVideo).QuoteID
 }
 
 func (t ccTariff) resolve(size string, seconds int, hasVideo bool) (CCVideoPlan, bool) {
-	var best CCVideoPlan
+	d := t.selectOffer(size, seconds, hasVideo)
+	return d.Plan, d.OK
+}
+
+type ccRouteDecision struct {
+	Plan                 CCVideoPlan
+	OK                   bool
+	BlockedByMarginFloor bool
+	FallbackLowMargin    bool
+	WorstBlockedSKU      ccSKU // cheapest eligible candidate rejected by the floor
+	BlockedUpCostUnits   int64
+	FinalUnits           int64
+	SelectedUpCostUnits  int64
+	PrimaryUpCostUnits   int64
+	PrimarySKUID         string
+}
+
+func meetsCCMarginFloor(upCostUnits, finalUnits int64, minMarkup float64) bool {
+	if upCostUnits <= 0 || finalUnits <= 0 || minMarkup < 0 {
+		return false
+	}
+	// Compare the surplus to the cost without rounding a fractional ledger unit.
+	if minMarkup == 0.20 {
+		return finalUnits >= upCostUnits && finalUnits-upCostUnits >= (upCostUnits-1)/5+1
+	}
+	if minMarkup == 0.40 {
+		return finalUnits >= upCostUnits && finalUnits-upCostUnits >= upCostUnits/5*2+(upCostUnits%5*2+4)/5
+	}
+	m := ccDecimal(minMarkup)
+	return m != nil && big.NewRat(finalUnits-upCostUnits, upCostUnits).Cmp(m) >= 0
+}
+
+func ccMarkupAndGrossMargin(cost, final int64) (markup, grossMargin float64) {
+	if cost <= 0 || final <= 0 {
+		return 0, 0
+	}
+	return float64(final-cost) / float64(cost), float64(final-cost) / float64(final)
+}
+
+func (sku ccSKU) matchesMaterial(res string, video bool) bool {
+	return sku.Resolution == res && !(sku.Material == "nv" && video) && !(sku.Material == "av" && !video)
+}
+
+func (sku ccSKU) matchesCanvas(res, ratio string, video bool) bool {
+	return sku.matchesMaterial(res, video) && (len(sku.Ratios) == 0 || slices.Contains(sku.Ratios, ratio))
+}
+
+func (sku ccSKU) costUnits(seconds int) int64 {
+	if sku.UpstreamUnit == "request" {
+		seconds = 1
+	}
+	u, _ := ccAmount(sku.UpstreamCost, seconds, 1)
+	return u
+}
+
+func (t ccTariff) resolveWithDecision(size string, seconds int, hasVideo bool) (d ccRouteDecision) {
+	d = t.selectOffer(size, seconds, hasVideo)
+	if !d.OK && !d.BlockedByMarginFloor {
+		return d
+	}
+	// Compare against the live catalog baseline (ignoring cooldown and account
+	// filters) so routine upstream price drift on the primary SKU itself does not
+	// false-alarm as a fallback route.
+	res, ratio := ccCanvas(t.model, size)
+	baselineSKUs := ccCatalogSKUs(t.model)
+	if len(baselineSKUs) == 0 {
+		baselineSKUs = ccSKUs[t.model]
+	}
+	var primarySKU ccSKU
+	for _, sku := range baselineSKUs {
+		if !sku.matchesCanvas(res, ratio, hasVideo) {
+			continue
+		}
+		cost := sku.costUnits(seconds)
+		if cost <= 0 {
+			continue
+		}
+		if d.PrimaryUpCostUnits == 0 || cost < d.PrimaryUpCostUnits ||
+			(cost == d.PrimaryUpCostUnits && ((sku.UpstreamUnit == "second" && primarySKU.UpstreamUnit != "second") || (sku.UpstreamUnit == primarySKU.UpstreamUnit && sku.ID < primarySKU.ID))) {
+			primarySKU = sku
+			d.PrimarySKUID, d.PrimaryUpCostUnits = sku.ID, cost
+		}
+	}
+	fallbackRouted := d.PrimarySKUID != "" && d.Plan.UpstreamModel != d.PrimarySKUID && d.SelectedUpCostUnits > d.PrimaryUpCostUnits
+	d.FallbackLowMargin = d.OK && (fallbackRouted || !meetsCCMarginFloor(d.SelectedUpCostUnits, d.FinalUnits, CCVideoFallbackWarnMarkup))
+	return d
+}
+
+func (t ccTariff) selectOffer(size string, seconds int, hasVideo bool) (d ccRouteDecision) {
 	spec, known := ccModelSpecFor(t.model)
 	res, ratio := ccCanvas(t.model, size)
 	if !known || res == "" || seconds < spec.MinSeconds || seconds > spec.MaxSeconds {
-		return best, false
+		return d
 	}
 	if hasVideo && spec.MaxReferenceVideos == 0 {
-		return best, false
+		return d
 	}
-	billingUnit, billingQty, unitPrice, finalAmount, _, ok := t.resolveUserCharge(res, seconds, spec.MinSeconds, hasVideo)
+	billingUnit, billingQty, unitPrice, finalAmount, units, ok := t.resolveUserCharge(res, seconds, spec.MinSeconds, hasVideo)
 	if !ok {
-		return best, false
+		return d
 	}
+	d.FinalUnits = units
 	var lowestUpstream int64
 	var bestOffer *ccOffer
 	for i := range t.offers {
 		o := &t.offers[i]
-		if o.SKU.Resolution != res || len(o.Accounts) == 0 {
+		if len(o.Accounts) == 0 || !o.SKU.matchesCanvas(res, ratio, hasVideo) {
 			continue
 		}
-		if o.SKU.Material == "nv" && hasVideo {
-			continue
-		}
-		if len(o.SKU.Ratios) > 0 && !slices.Contains(o.SKU.Ratios, ratio) {
-			continue
-		}
-		upQty := seconds
-		if o.SKU.UpstreamUnit == "request" {
-			upQty = 1
-		}
-		upCost, _ := ccAmount(o.SKU.UpstreamCost, upQty, 1)
+		upCost := o.SKU.costUnits(seconds)
 		if upCost == 0 {
+			continue
+		}
+		if !meetsCCMarginFloor(upCost, units, CCVideoMinMarkupFloor) {
+			if d.BlockedUpCostUnits == 0 || upCost < d.BlockedUpCostUnits {
+				d.WorstBlockedSKU, d.BlockedUpCostUnits = o.SKU, upCost
+			}
 			continue
 		}
 		if lowestUpstream > 0 && (upCost > lowestUpstream || (upCost == lowestUpstream && ((bestOffer.SKU.UpstreamUnit == "second" && o.SKU.UpstreamUnit != "second") || (bestOffer.SKU.UpstreamUnit == o.SKU.UpstreamUnit && bestOffer.SKU.ID <= o.SKU.ID)))) {
@@ -590,9 +682,11 @@ func (t ccTariff) resolve(size string, seconds int, hasVideo bool) (CCVideoPlan,
 		bestOffer = o
 	}
 	if bestOffer == nil {
-		return best, false
+		d.BlockedByMarginFloor = d.BlockedUpCostUnits > 0
+		return d
 	}
-	best = CCVideoPlan{
+	d.OK, d.SelectedUpCostUnits = true, lowestUpstream
+	d.Plan = CCVideoPlan{
 		LogicalModel:      t.model,
 		UpstreamModel:     bestOffer.SKU.ID,
 		Resolution:        res,
@@ -608,7 +702,7 @@ func (t ccTariff) resolve(size string, seconds int, hasVideo bool) (CCVideoPlan,
 		RouteRevision:     t.routeRevision,
 		AccountID:         bestOffer.Accounts[0],
 	}
-	return best, true
+	return d
 }
 
 func (t ccTariff) catalogue(k *APIKey) VideoStudioModel {

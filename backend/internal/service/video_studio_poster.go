@@ -113,7 +113,7 @@ func (j VideoStudioJob) posterTTL(now time.Time) time.Duration {
 		lifetime = workBuddyVideoReceiptWindow
 	}
 	start := j.CreatedAt
-	if IsCCVideoModel(j.Model) && j.MediaArchivedAt != nil {
+	if j.IsCCLane() && j.MediaArchivedAt != nil {
 		start = *j.MediaArchivedAt
 	}
 	ttl := start.Add(lifetime).Sub(now)
@@ -490,7 +490,7 @@ func (s *OpenAIGatewayService) ReadVideoStudioPoster(ctx context.Context, j Vide
 	if !ok {
 		return nil, ErrVideoStudioNotFound
 	}
-	if IsCCVideoModel(j.Model) {
+	if j.IsCCLane() {
 		job, err := s.FindCCVideoJob(ctx, k, j.Receipt)
 		if err != nil {
 			return nil, err

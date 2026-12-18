@@ -1,6 +1,7 @@
 package service
 
 import (
+	"regexp"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -26,20 +27,60 @@ func videoStudioModelFamily(model string) string {
 	}
 }
 
-// isVideoStudioModelOnly reports whether group is an active-style standard OpenAI
-// media group whose explicit allowlist contains only supported Video Studio models.
+// Shared by Go admission and PostgreSQL reservation checks. Only unknown IDs in
+// recognized video model namespaces (and without non-video markers) are ignored
+// so mixed LLM/image groups such as ["seedance-2.5", "kimi-k2"] are never
+// misclassified as pure video groups.
+const (
+	VideoStudioUnknownVideoPattern   = `^((seedance|kling|vidu|veo|sora|hailuo|luma|runway|pika|pixverse|jimeng|wanx)[-_.]|(wan/|minimax/h))`
+	VideoStudioNonVideoMarkerPattern = `(^$|[*]|(^|[-_/.:])(t2i|i2i|chat|embedding|tts|whisper|audio)([-_/.:]|$)|(^|[-_/.:])images?($|[-_.:]([0-9]|pro|edit|alpha|gen)))`
+)
+
+var (
+	toleratedUnknownVideoModel = regexp.MustCompile(VideoStudioUnknownVideoPattern)
+	nonVideoStudioMarker       = regexp.MustCompile(VideoStudioNonVideoMarkerPattern)
+)
+
+func isToleratedUnknownVideoModel(id string) bool {
+	id = strings.ToLower(strings.TrimSpace(id))
+	if id == "" || videoStudioModelFamily(id) != "" || IsBatchImageModel(id) {
+		return false
+	}
+	return toleratedUnknownVideoModel.MatchString(id) && !nonVideoStudioMarker.MatchString(id)
+}
+
+// Unknown future video IDs contribute neither authorization nor a family.
+// Preserve legacy single-provider group constraints at their respective callers.
+func onlyVideoFamily(models []string, family string) bool {
+	known := false
+	for _, model := range models {
+		f := videoStudioModelFamily(model)
+		if f == "" && isToleratedUnknownVideoModel(model) {
+			continue
+		}
+		if f != family {
+			return false
+		}
+		known = true
+	}
+	return known
+}
+
 func isVideoStudioModelOnly(group *Group) bool {
 	if group == nil || group.Platform != PlatformOpenAI || group.IsSubscriptionType() ||
 		!GroupAllowsImageGeneration(group) || !group.ModelAllowlist.Enabled || len(group.ModelAllowlist.Models) == 0 ||
 		IsHiAPIVideoGroup(group) {
 		return false
 	}
+	known := false
 	for _, model := range group.ModelAllowlist.Models {
-		if videoStudioModelFamily(model) == "" {
+		if videoStudioModelFamily(model) != "" {
+			known = true
+		} else if !isToleratedUnknownVideoModel(model) {
 			return false
 		}
 	}
-	return true
+	return known
 }
 
 // IsUnifiedVideoGroup identifies a pure multi-provider video group whose explicit
@@ -51,7 +92,9 @@ func IsUnifiedVideoGroup(group *Group) bool {
 	}
 	families := make(map[string]struct{}, 4)
 	for _, model := range group.ModelAllowlist.Models {
-		families[videoStudioModelFamily(model)] = struct{}{}
+		if f := videoStudioModelFamily(model); f != "" {
+			families[f] = struct{}{}
+		}
 	}
 	return len(families) >= 2
 }

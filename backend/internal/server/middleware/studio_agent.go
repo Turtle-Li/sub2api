@@ -58,6 +58,9 @@ func studioAgentAuthWithMode(keys *service.APIKeyService, cfg *config.Config, ki
 }
 
 func serveStudioAgent(c *gin.Context, keys studioAgentReader, cfg *config.Config, kind string, mode studioAgentAuthMode, invalid func()) {
+	if kind == "video" && c.Request.Method == http.MethodGet && (strings.HasSuffix(c.FullPath(), "/jobs") || strings.Contains(c.FullPath(), "/jobs/:id")) {
+		c.Request = c.Request.WithContext(service.WithVideoStudioHistoryRead(c.Request.Context()))
+	}
 	c.Header("Cache-Control", "private, no-store")
 	deny := func() {
 		invalid()

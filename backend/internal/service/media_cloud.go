@@ -236,7 +236,7 @@ func (s *MediaCloudService) ArchiveVideo(
 		return nil, ErrMediaCloudUnavailable
 	}
 	limit := int64(VideoArchiveMaxBytes)
-	if IsCCVideoModel(j.Model) {
+	if j.IsCCLane() {
 		limit = CCVideoArchiveMaxBytes
 	}
 	if j.UserID <= 0 || j.ID == "" || videoFile == nil || videoSize <= 0 || videoSize > limit {
@@ -259,7 +259,7 @@ func (s *MediaCloudService) ArchiveVideo(
 		return nil, fmt.Errorf("seek video archive file: %w", err)
 	}
 	if err := s.objectStore.Put(ctx, mediaKey, ct, videoFile, videoSize); err != nil {
-		if IsCCVideoModel(j.Model) {
+		if j.IsCCLane() {
 			return nil, ccArchiveError{"cos_put_failed", "video object upload failed", false}
 		}
 		return nil, fmt.Errorf("upload video archive to COS: %w", err)

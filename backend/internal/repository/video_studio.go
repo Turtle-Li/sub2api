@@ -11,12 +11,30 @@ import (
 
 var _ service.VideoStudioStore = (*apiKeyRepository)(nil)
 
+func (r *apiKeyRepository) HasBoundCCVideoHistory(ctx context.Context, user, key, group int64) (bool, error) {
+	var found bool
+	err := scanSingleRow(ctx, r.sql, `SELECT EXISTS(SELECT 1 FROM video_studio_jobs WHERE user_id=$1 AND api_key_id=$2 AND group_id=$3 AND (lane='cc' OR receipt LIKE 'ccv\_%' ESCAPE '\'))`, []any{user, key, group}, &found)
+	return found, err
+}
+
+const (
+	videoStudioKnownModelsSQL = `'muse-video','minimax/h3','minimax/h3-fast','kling-video-v3','wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v','seedance-2.5','seedance-2.5-portrait','seedance-2.5-flash','seedance-2.0','seedance-2.0-fast','seedance-2.0-mini','kling-4.5','kling-4.5-ref'`
+	videoStudioNonHiAPISQL    = `'muse-video','minimax/h3','minimax/h3-fast','kling-video-v3','wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v','seedance-2.5','seedance-2.5-portrait','seedance-2.5-flash','seedance-2.0','seedance-2.0-fast','kling-4.5','kling-4.5-ref'`
+)
+
 func (r *apiKeyRepository) VideoStudioGroupIDs(ctx context.Context, user int64) ([]int64, error) {
 	rows, err := r.sql.QueryContext(ctx, `SELECT g.id FROM groups g JOIN users u ON u.id=$1 AND u.status='active' AND u.deleted_at IS NULL
  WHERE g.deleted_at IS NULL AND g.status='active' AND g.platform='openai' AND g.subscription_type='standard' AND g.allow_image_generation
  AND ((NOT g.is_exclusive AND NOT u.restrict_public_groups) OR EXISTS (SELECT 1 FROM user_allowed_groups a WHERE a.user_id=u.id AND a.group_id=g.id))
- AND NOT (COALESCE((g.models_list_config->>'enabled')::boolean, false) AND g.models_list_config->'models' = '["seedance-2.0-mini"]'::jsonb)
- AND g.models_list_config->'models' ?| ARRAY['muse-video','minimax/h3','kling-video-v3','wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v','seedance-2.5','seedance-2.5-portrait','seedance-2.5-flash','seedance-2.0','seedance-2.0-fast','seedance-2.0-mini','kling-4.5','kling-4.5-ref'] ORDER BY g.sort_order,g.id`, user)
+ AND g.models_list_config @> '{"enabled":true}'::jsonb
+ AND NOT ((g.models_list_config->'models') ? 'seedance-2.0-mini' AND NOT ((g.models_list_config->'models') ?| ARRAY[`+videoStudioNonHiAPISQL+`]))
+ AND (NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(g.models_list_config->'models') AS m(val)
+                WHERE NOT (lower(btrim(m.val)) IN ('muse-video','muse-image','muse-spark')
+                           OR (lower(btrim(m.val)) ~ $2 AND lower(btrim(m.val)) !~ $3)))
+ OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(g.models_list_config->'models') AS m(val)
+               WHERE NOT (lower(btrim(m.val)) IN (`+videoStudioKnownModelsSQL+`)
+                          OR (lower(btrim(m.val)) ~ $2 AND lower(btrim(m.val)) !~ $3))))
+ AND g.models_list_config->'models' ?| ARRAY[`+videoStudioKnownModelsSQL+`] ORDER BY g.sort_order,g.id`, user, service.VideoStudioUnknownVideoPattern, service.VideoStudioNonVideoMarkerPattern)
 	if err != nil {
 		return nil, err
 	}
@@ -40,7 +58,7 @@ func (r *apiKeyRepository) ClaimVideoStudioJob(ctx context.Context, j service.Vi
 		}
 		params = string(data)
 	}
-	res, err := r.sql.ExecContext(ctx, `INSERT INTO video_studio_jobs(user_id,id,api_key_id,group_id,model,seconds,size,fingerprint,parameters) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb) ON CONFLICT(user_id,id) DO NOTHING`, j.UserID, j.ID, j.KeyID, j.GroupID, j.Model, j.Seconds, j.Size, j.Fingerprint, params)
+	res, err := r.sql.ExecContext(ctx, `INSERT INTO video_studio_jobs(user_id,id,api_key_id,group_id,model,seconds,size,fingerprint,parameters,lane) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10) ON CONFLICT(user_id,id) DO NOTHING`, j.UserID, j.ID, j.KeyID, j.GroupID, j.Model, j.Seconds, j.Size, j.Fingerprint, params, j.Lane)
 	if err != nil {
 		return false, err
 	}
@@ -57,7 +75,8 @@ const studioJobSelect = `SELECT j.id::text,j.user_id,j.api_key_id,j.group_id,j.m
  CASE WHEN j.api_key_id > 0 THEN COALESCE(u.currency, j.charged_currency) ELSE j.charged_currency END,COALESCE(j.actual_duration_ms,0),
  COALESCE(j.media_object_key,''),COALESCE(j.media_content_type,''),COALESCE(j.media_size_bytes,0),COALESCE(j.poster_object_key,''),
  COALESCE(j.media_archived_at,cc.archived_at),j.media_expires_at,j.media_deleted_at,COALESCE(j.media_delete_reason,''),
- CASE WHEN cc.state='review' AND cc.review_reason='archive_stalled' THEN 'delivery_delayed' ELSE '' END
+ CASE WHEN cc.state='review' AND cc.review_reason='archive_stalled' THEN 'delivery_delayed' ELSE '' END,
+ CASE WHEN cc.id IS NOT NULL OR j.receipt LIKE 'ccv\_%' ESCAPE '\' THEN 'cc' ELSE j.lane END
  FROM video_studio_jobs j
  LEFT JOIN usage_logs u ON j.api_key_id > 0 AND u.api_key_id=j.api_key_id AND u.request_id='grok-video:'||j.receipt
  AND u.user_id=j.user_id AND u.group_id=j.group_id AND u.model=j.model
@@ -75,7 +94,7 @@ func scanStudioJob(row studioScanner) (service.VideoStudioJob, error) {
 		&j.ID, &j.UserID, &j.KeyID, &j.GroupID, &j.Model, &j.Seconds, &j.Size, &j.Fingerprint,
 		&j.Receipt, &j.Status, &j.BillingReview, &j.CreatedAt, &params, &j.ChargedAmount, &j.ChargedCurrency, &j.ActualDurationMS,
 		&j.MediaObjectKey, &j.MediaContentType, &j.MediaSizeBytes, &j.PosterObjectKey,
-		&j.MediaArchivedAt, &j.MediaExpiresAt, &j.MediaDeletedAt, &j.MediaDeleteReason, &j.Phase,
+		&j.MediaArchivedAt, &j.MediaExpiresAt, &j.MediaDeletedAt, &j.MediaDeleteReason, &j.Phase, &j.Lane,
 	)
 	if err == nil && len(params) > 0 {
 		err = json.Unmarshal(params, &j.Parameters)

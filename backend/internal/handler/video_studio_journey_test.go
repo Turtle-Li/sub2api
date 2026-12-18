@@ -153,6 +153,10 @@ func TestCCVideoCLIJourney(t *testing.T) {
 			k, repo, _, studio := studioJourney(t, h, model)
 			k.User.Balance = 100
 			p480, p720 := 0.36, 0.55
+			if model == service.CCVideoPortraitModel {
+				// This model's reference-video path only offers the ¥4.20 flat SKU.
+				p720 = 1.05
+			}
 			k.Group.ModelPricing = []service.ChannelModelPricing{{Models: []string{model}, Platform: service.PlatformOpenAI, BillingMode: service.BillingModeVideo, Currency: "CNY", Intervals: []service.PricingInterval{{TierLabel: "480p", PerRequestPrice: &p480}, {TierLabel: "720p", PerRequestPrice: &p720}}}}
 			cli := &ccJourneyCLI{user: k.User}
 			settings := service.NewSettingService(ccJourneySettings{}, cfg)
@@ -222,6 +226,30 @@ func TestCCVideoCLIJourney(t *testing.T) {
 			}
 			// 720p supports reference videos on both seedance-2.5 and seedance-2.5-portrait.
 			q := studioSubmission{Model: model, Prompt: "waves", Size: "1280x720"}
+			if model == service.CCVideoPortraitModel {
+				blocked := q
+				blocked.Seconds, blocked.ID, blocked.Quote = 5, uuid.NewString(), strings.Repeat("a", 64)
+				blocked.References = studioReferences{"data:video/mp4;base64," + base64.StdEncoding.EncodeToString([]byte("0000ftypisomtest"))}
+				p720 = .55
+				body, err := json.Marshal(blocked)
+				require.NoError(t, err)
+				w := studio("POST", "jobs", body)
+				require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+				require.Contains(t, w.Body.String(), service.ErrCCMarginFloorBlocked.Error())
+				api := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(api)
+				c.Request = httptest.NewRequest("POST", "/v1/videos", nil)
+				h.forwardCCVideo(c, k, &service.CCVideoRequest{Model: model, Size: q.Size, Seconds: 5,
+					Media: service.CCMediaList{{Type: "reference_video", URL: "https://cdn.example.org/motion"}}})
+				require.Equal(t, http.StatusServiceUnavailable, api.Code, api.Body.String())
+				require.Contains(t, api.Body.String(), "video_tier_temporarily_unavailable")
+				require.Contains(t, api.Body.String(), service.ErrCCMarginFloorBlocked.Error())
+				require.Empty(t, ledger.job.ID)
+				require.Empty(t, repo.rows)
+				require.Zero(t, inputs.puts.Load())
+				require.Zero(t, upstream.calls)
+				p720 = 1.05
+			}
 			for _, q.Seconds = range []int{4, 31} {
 				run("POST", "video/jobs/quote", q, 400)
 			}

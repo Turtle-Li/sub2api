@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"math/big"
 	"slices"
 	"sort"
 	"strconv"
@@ -195,17 +197,34 @@ type MediaPublishPolicyCheck struct {
 }
 
 type MediaPublishMarginWorst struct {
-	Model       string  `json:"model,omitempty"`
-	Tier        string  `json:"tier"`
-	Seconds     int     `json:"seconds"`
-	Rate        float64 `json:"rate"`
-	User        float64 `json:"user"`
-	UpstreamMax float64 `json:"upstream_max"`
+	Model             string  `json:"model,omitempty"`
+	Tier              string  `json:"tier"`
+	Seconds           int     `json:"seconds"`
+	Rate              float64 `json:"rate"`
+	User              float64 `json:"user"`
+	UpstreamMax       float64 `json:"upstream_max"`
+	HasVideo          bool    `json:"has_video"`
+	PrimarySKU        string  `json:"primary_sku"`
+	ActualMarkup      float64 `json:"actual_markup"`
+	ActualGrossMargin float64 `json:"actual_gross_margin"`
+}
+
+type MediaPublishFallbackWindow struct {
+	Model                string  `json:"model"`
+	Tier                 string  `json:"tier"`
+	HasVideo             bool    `json:"has_video"`
+	SKU                  string  `json:"sku"`
+	Rate                 float64 `json:"rate"`
+	MinProfitableSeconds int     `json:"min_profitable_seconds,omitempty"`
+	MaxProfitableSeconds int     `json:"max_profitable_seconds,omitempty"`
+	AlwaysBlocked        bool    `json:"always_blocked"`
 }
 
 type MediaPublishMarginCheck struct {
-	Status string                   `json:"status"` // ok | warn | blocker | n/a
-	Worst  *MediaPublishMarginWorst `json:"worst,omitempty"`
+	Status          string                       `json:"status"` // ok | blocker | n/a
+	Worst           *MediaPublishMarginWorst     `json:"worst,omitempty"`
+	FloorMarkup     float64                      `json:"floor_markup,omitempty"`
+	FallbackWindows []MediaPublishFallbackWindow `json:"fallback_windows,omitempty"`
 }
 
 type MediaPublishBundleSurface struct {
@@ -782,11 +801,8 @@ func (s *MediaPublishService) diagnoseTarget(
 			break
 		}
 	}
-	switch marginCheck.Status {
-	case "warn":
-		warnings = append(warnings, "NEGATIVE_MARGIN")
-	case "blocker":
-		blockers = append(blockers, "NEGATIVE_MARGIN_AUTO_ALL")
+	if marginCheck.Status == "blocker" {
+		blockers = append(blockers, "NEGATIVE_MARGIN")
 	}
 	if !plazaCfg.Enabled {
 		warnings = append(warnings, "PLAZA_PROJECTION_DISABLED")
@@ -1346,8 +1362,8 @@ func evaluatePolicyCheck(kind, model string, policy MediaStudioPolicy) MediaPubl
 	}
 }
 
-// evaluateMarginCheck checks whether user revenue at group default rate or lowest
-// custom user rate drops below worst-case upstream CC procurement cost.
+// Audit the primary across every duration. A fallback's availability is a
+// runtime decision, not a requirement to price every duration for that SKU.
 // When autoAllMode is true, every CC model configured in the group (plus target) is audited
 // because clearing model_mapping enables all code SKUs across every CC model (M2).
 func (s *MediaPublishService) evaluateMarginCheck(
@@ -1384,78 +1400,103 @@ func (s *MediaPublishService) evaluateMarginCheck(
 		rates = append(rates, *minUserRate)
 	}
 
-	var worst *MediaPublishMarginWorst
-	worstDeficit := 0.0
-	for _, targetModel := range modelsToCheck {
-		spec, known := ccModelSpecFor(targetModel)
+	check := MediaPublishMarginCheck{Status: "ok", FloorMarkup: CCVideoMinMarkupFloor}
+	var worstDeficit big.Rat
+	// A temporary cooldown must not redefine the primary at publish time.
+	snapshot, _ := currentCCVideoCatalog()
+	for _, target := range modelsToCheck {
+		spec, known := ccModelSpecFor(target)
 		if !known {
 			continue
 		}
-		skus := ccActiveSKUs(targetModel)
-		if len(skus) == 0 {
-			skus = ccSKUs[targetModel]
+		skus := ccSKUs[target]
+		if snapshot != nil && len(snapshot.ActiveSKUs[target]) > 0 {
+			skus = snapshot.ActiveSKUs[target]
 		}
-		for _, rate := range rates {
-			tariff := ccPriceTable(g, targetModel, rate, nil)
+		if !autoAllMode && len(accounts) > 0 {
+			skus = slices.DeleteFunc(slices.Clone(skus), func(sku ccSKU) bool {
+				return !slices.ContainsFunc(accounts, func(a *Account) bool {
+					return a.supportsCCVideo() && a.IsSchedulable() && a.ccAllows(sku.ID)
+				})
+			})
+		}
+		for i, rate := range rates {
+			tariff := ccPriceTableForSKUs(g, target, rate, nil, nil)
 			for _, res := range spec.Resolutions {
-				for _, sec := range []int{spec.MinSeconds, spec.MaxSeconds} {
-					_, _, _, userAmt, _, ok := tariff.resolveUserCharge(res, sec, spec.MinSeconds, false)
-					if !ok || !finitePositiveVideoCost(userAmt) {
+				for _, video := range []bool{false, true} {
+					if video && spec.MaxReferenceVideos == 0 {
 						continue
 					}
-					maxUp := 0.0
-					for _, sku := range skus {
-						if sku.Resolution != res {
-							continue
-						}
-						if !autoAllMode && len(accounts) > 0 {
-							allowedByAny := false
-							for _, a := range accounts {
-								if a.supportsCCVideo() && a.IsSchedulable() && a.ccAllows(sku.ID) {
-									allowedByAny = true
-									break
-								}
-							}
-							if !allowedByAny {
-								continue
-							}
-						}
-						qty := sec
-						if sku.UpstreamUnit == "request" {
-							qty = 1
-						}
-						_, upAmt := ccAmount(sku.UpstreamCost, qty, 1)
-						if upAmt > maxUp {
-							maxUp = upAmt
-						}
-					}
-					if maxUp > 0 && userAmt < maxUp {
-						deficit := maxUp - userAmt
-						if worst == nil || deficit > worstDeficit {
-							worstDeficit = deficit
-							worst = &MediaPublishMarginWorst{
-								Model:       targetModel,
-								Tier:        res,
-								Seconds:     sec,
-								Rate:        rate,
-								User:        userAmt,
-								UpstreamMax: maxUp,
-							}
-						}
-					}
+					check.auditCCTier(tariff, spec, res, video, skus, i == len(rates)-1, &worstDeficit)
 				}
 			}
 		}
 	}
+	return check
+}
 
-	if worst == nil {
-		return MediaPublishMarginCheck{Status: "ok"}
+// Audit the per-second primary even when a flat offer becomes cheaper for a
+// long shot. Fallback windows are reported only at the lowest effective rate.
+func (check *MediaPublishMarginCheck) auditCCTier(t ccTariff, spec ccModelSpec, res string, video bool, skus []ccSKU, reportWindows bool, worstDeficit *big.Rat) {
+	var candidates []ccSKU
+	for _, sku := range skus {
+		if sku.matchesMaterial(res, video) {
+			candidates = append(candidates, sku)
+		}
 	}
-	status := "warn"
-	if autoAllMode {
-		status = "blocker"
+	if len(candidates) == 0 {
+		return
 	}
-	return MediaPublishMarginCheck{Status: status, Worst: worst}
+	slices.SortStableFunc(candidates, func(a, b ccSKU) int {
+		if a.UpstreamUnit != b.UpstreamUnit {
+			if a.UpstreamUnit == "second" {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a.UpstreamCost, b.UpstreamCost)
+	})
+	primary := candidates[0]
+	var windows []MediaPublishFallbackWindow
+	if reportWindows {
+		for _, sku := range candidates[1:] {
+			windows = append(windows, MediaPublishFallbackWindow{Model: t.model, Tier: res, HasVideo: video, SKU: sku.ID, Rate: t.factor, AlwaysBlocked: true})
+		}
+	}
+	priced := false
+	for sec := spec.MinSeconds; sec <= spec.MaxSeconds; sec++ {
+		_, _, _, amt, units, ok := t.resolveUserCharge(res, sec, spec.MinSeconds, video)
+		if !ok {
+			continue // Missing tariffs are handled by the pricing checks.
+		}
+		priced = true
+		cost := primary.costUnits(sec)
+		if !meetsCCMarginFloor(cost, units, CCVideoMinMarkupFloor) {
+			deficit := new(big.Rat).Mul(big.NewRat(cost, 1), ccDecimal(CCVideoMinMarkupFloor))
+			deficit.Add(deficit, big.NewRat(cost-units, 1))
+			if check.Worst == nil || deficit.Cmp(worstDeficit) > 0 {
+				worstDeficit.Set(deficit)
+				markup, gross := ccMarkupAndGrossMargin(cost, units)
+				check.Status = "blocker"
+				check.Worst = &MediaPublishMarginWorst{Model: t.model, Tier: res, Seconds: sec, Rate: t.factor,
+					User: amt, UpstreamMax: float64(cost) / 1e8, HasVideo: video, PrimarySKU: primary.ID,
+					ActualMarkup: markup, ActualGrossMargin: gross}
+			}
+		}
+		for j := range windows {
+			if !meetsCCMarginFloor(candidates[j+1].costUnits(sec), units, CCVideoMinMarkupFloor) {
+				continue
+			}
+			w := &windows[j]
+			if w.AlwaysBlocked {
+				w.MinProfitableSeconds, w.AlwaysBlocked = sec, false
+			}
+			w.MaxProfitableSeconds = sec
+		}
+	}
+	if priced {
+		check.FallbackWindows = append(check.FallbackWindows, windows...)
+	}
 }
 
 func (s *MediaPublishService) evaluateSurfaces(
@@ -2031,11 +2072,12 @@ func (s *MediaPublishService) computePlan(ctx context.Context, req MediaPublishP
 		minUserRate, _ = s.repo.MinUserGroupRate(ctx, groupBefore.ID)
 	}
 	marginCheck := s.evaluateMarginCheck(kind, model, groupAfter, simulatedAccounts, minUserRate, autoAllMode)
-	switch marginCheck.Status {
-	case "warn":
-		warnings = append(warnings, "NEGATIVE_MARGIN")
-	case "blocker":
-		blockers = append(blockers, "NEGATIVE_MARGIN_AUTO_ALL")
+	if marginCheck.Status == "blocker" {
+		code := "NEGATIVE_MARGIN"
+		if autoAllMode {
+			code = "NEGATIVE_MARGIN_AUTO_ALL"
+		}
+		blockers = append(blockers, code)
 	}
 
 	// Read-only display clone with defaults for surfaces check only.

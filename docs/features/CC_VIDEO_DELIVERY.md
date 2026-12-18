@@ -1,5 +1,33 @@
 # CC 视频交付与冻结处置（2026-12-18，本地待发布）
 
+## 调度中心阶段 0：报价、预留与历史读取
+
+- 新报价和预留使用 `floor-markup-20pct-v1`。按 8 位小数账本单位检查实际售价（含用户倍率）≥ 上游成本 × 1.20；成本加价率 +20% 对应会计毛利率 16.67%。目录静默隐藏不达标组合；真实提交无合规候选时返回 503，不扣费、不发生成请求。已失效但仍有合规候选的报价仍返回 409。
+- 发布检查按分辨率和是否有视频分别核对全部时长，优先检查最低成本按秒 SKU，无按秒时检查最低成本按次 SKU。主 SKU 不达标阻断发布；其余 SKU 只列最低有效倍率下的合规时长。例：720p 售价 ¥0.40/s、按次成本 ¥4.20 时，5–12 秒不可走该兜底，13 秒起可走。
+- 真实拦单写入 `margin_floor_blocked`（按规则默认 P0 级推送）；上游派发确认（非 `failed`）后，若实际成本高于实时目录基准主 SKU（忽略冷却）或加价率低于 40%，写入 `fallback_low_margin`（P1 级推送）。每个模型/档位/SKU 首次异步写入，后续 10 秒合并，写库瞬时失败保留计数最多重试 3 次；样本只含内部 SKU、时长、金额和比率。Ops 规则经既有飞书投递队列发送，活跃满 30 分钟且有新命中才滚动提醒，15 分钟无命中在下次扫描时解决。进程意外退出可能丢失未刷新的内存计数；信号不是账本。
+- 未知 ID 容忍采用视频命名空间白名单（Go 与 PostgreSQL 共用 `VideoStudioUnknownVideoPattern` / `VideoStudioNonVideoMarkerPattern`）：仅忽略已知视频家族命名空间内的未知 ID（如 `seedance-2.6`/`vidu-2.0`/`kling-5.0`），不授予能力、不毒丸同组已有视频模型，且严格拒绝混入任何 LLM/图片模型（如 `kimi-k2`/`glm-4.6`/`grok-beta`）的分组；HiAPI 与 Muse 专组同步容忍未知视频 ID，避免误路由。新单仍须模型在售、目标在白名单且原有授权有效。已存 CC 任务用账本、内部 `lane` 或 `ccv_` 回执识别，读取仍核对用户、Key、分组及现有访问权限，不重新检查在售状态。下架不取消归档、结算、清理或已有保留期限。
+- 先应用 `fork_202612181900_cc_video_margin_alerts.sql` 和 `fork_202612181901_video_studio_lane.sql`，只增带默认值的列；旧写入可省略新字段。回滚二进制保留新增列。旧二进制不执行地板且不识别新告警语义（回滚后 15 分钟内残留毛利信号会被旧版 `syncCCHealth` 归类到 `ELSE` 文案），混跑期间不能假设所有请求已受保护；后续阶段回滚应以本阶段为底线。
+
+<details>
+<summary>阶段 0 改动清单与本地验收入口</summary>
+
+- `backend/internal/handler`：[cc_video.go](../../backend/internal/handler/cc_video.go)、[creative_canvas.go](../../backend/internal/handler/creative_canvas.go)、[creative_canvas_storyboard_media_test.go](../../backend/internal/handler/creative_canvas_storyboard_media_test.go)、[video_studio.go](../../backend/internal/handler/video_studio.go)、[video_studio_direct_test.go](../../backend/internal/handler/video_studio_direct_test.go)、[video_studio_journey_test.go](../../backend/internal/handler/video_studio_journey_test.go)。
+- `backend/internal/repository`：[cc_video_jobs_integration_test.go](../../backend/internal/repository/cc_video_jobs_integration_test.go)、[cc_video_margin_test.go](../../backend/internal/repository/cc_video_margin_test.go)、[goodput_video_jobs.go](../../backend/internal/repository/goodput_video_jobs.go)、[ops_repo_video_incidents.go](../../backend/internal/repository/ops_repo_video_incidents.go)、[ops_repo_video_incidents_integration_test.go](../../backend/internal/repository/ops_repo_video_incidents_integration_test.go)、[public_video_wallets_integration_test.go](../../backend/internal/repository/public_video_wallets_integration_test.go)、[video_studio.go](../../backend/internal/repository/video_studio.go)、[video_studio_test.go](../../backend/internal/repository/video_studio_test.go)。
+- `backend/internal/server/middleware`：[api_key_auth.go](../../backend/internal/server/middleware/api_key_auth.go)、[api_key_auth_cc_video_test.go](../../backend/internal/server/middleware/api_key_auth_cc_video_test.go)、[studio_agent.go](../../backend/internal/server/middleware/studio_agent.go)。
+- `backend/internal/service`：[cc_video_catalog_test.go](../../backend/internal/service/cc_video_catalog_test.go)、[cc_video_health.go](../../backend/internal/service/cc_video_health.go)、[cc_video_jobs.go](../../backend/internal/service/cc_video_jobs.go)、[cc_video_jobs_test.go](../../backend/internal/service/cc_video_jobs_test.go)、[cc_video_lane_test.go](../../backend/internal/service/cc_video_lane_test.go)、[cc_video_margin_test.go](../../backend/internal/service/cc_video_margin_test.go)、[cc_video_plan.go](../../backend/internal/service/cc_video_plan.go)、[cc_video_test.go](../../backend/internal/service/cc_video_test.go)、[goodput_video_jobs.go](../../backend/internal/service/goodput_video_jobs.go)、[goodput_video_request.go](../../backend/internal/service/goodput_video_request.go)、[goodput_wan_video.go](../../backend/internal/service/goodput_wan_video.go)、[media_cloud.go](../../backend/internal/service/media_cloud.go)、[media_publish_fork.go](../../backend/internal/service/media_publish_fork.go)、[media_publish_fork_test.go](../../backend/internal/service/media_publish_fork_test.go)、[openai_gateway_service.go](../../backend/internal/service/openai_gateway_service.go)、[studio_agent.go](../../backend/internal/service/studio_agent.go)、[video_studio.go](../../backend/internal/service/video_studio.go)、[video_studio_poster.go](../../backend/internal/service/video_studio_poster.go)、[video_studio_unified_group.go](../../backend/internal/service/video_studio_unified_group.go)、[video_studio_unified_group_test.go](../../backend/internal/service/video_studio_unified_group_test.go)、[video_studio_wallet.go](../../backend/internal/service/video_studio_wallet.go)、[workbuddy_video_request.go](../../backend/internal/service/workbuddy_video_request.go)。
+- `backend/migrations`：[fork_202612181900_cc_video_margin_alerts.sql](../../backend/migrations/fork_202612181900_cc_video_margin_alerts.sql)、[fork_202612181901_video_studio_lane.sql](../../backend/migrations/fork_202612181901_video_studio_lane.sql)。
+- 文档：本页。仅针对阶段 0，不包含动态注册表或客户端改造。
+
+在 `backend` 目录执行（集成测试需要可用的本机 Docker，使用隔离的 PostgreSQL 和 Redis）：
+
+```sh
+go test -race -timeout 30m ./internal/service/... ./internal/handler/... ./internal/repository/... ./internal/server/middleware ./internal/server/routes ./migrations
+go test -race -tags unit -timeout 30m ./internal/service/... ./internal/handler/... ./internal/repository/... ./internal/server/middleware ./internal/server/routes -run 'Test(CCVideo|VideoStudio|CreativeCanvas|CanvasStoryboard|GoodPut.*Video|MediaPublish|StudioAgent|ServeStudioAgent|KlingVideo|HiAPIVideo|MediaCloud|OpsAlert.*(Feishu|Video)|GatewayGroupModelAllowlist_UnifiedVideoGroup)'
+go test -race -tags integration -v ./internal/repository -run 'Test(CCVideoMarginHealthRollup|VideoIncidentHealthTransitions|CCVideoReservationSnapshotAndPollLease|PublishedVideoWalletsReserveWithoutPerUserGrants|VideoStudioFutureModelsAllowOnlyExistingTargets|VideoStudioReceiptIsSingleWriterOwnerBoundAndRestartSafe)$'
+```
+
+</details>
+
 ## 提交前：Seedance 素材模式
 
 - 六个 CC Seedance 2.0 / 2.5 型号只接受纯文本、首帧（可加尾帧）或纯参考。首尾帧不能与图、音频、视频参考混用；不自动丢弃或重解释素材。纯参考模式可用「图1作为开场画面」弱引导，不保证锁帧。各型号原参考上限和计价规则不变。

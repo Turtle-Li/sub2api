@@ -66,11 +66,11 @@ func (s *OpenAIGatewayService) ccVideoJobs() CCVideoJobRepository {
 }
 func (s *OpenAIGatewayService) FindCCVideoJob(ctx context.Context, key *APIKey, id string) (*DurableVideoJob, error) {
 	repo := s.ccVideoJobs()
-	if repo == nil || key == nil || key.GroupID == nil || !IsCCVideoTaskID(id) || !isVideoStudioModelOnly(key.Group) {
+	if repo == nil || key == nil || key.GroupID == nil || key.Group == nil || key.Group.ID != *key.GroupID || !IsCCVideoTaskID(id) {
 		return nil, nil
 	}
 	job, err := repo.FindVideoJob(ctx, id, key.UserID, key.ID, *key.GroupID)
-	if err != nil || job == nil || !IsCCVideoModel(job.Model) || !key.Group.ModelAllowlist.Allows(job.Model) {
+	if err != nil || job == nil || job.PublicID != id || job.UserID != key.UserID || job.APIKeyID != key.ID || job.GroupID != *key.GroupID {
 		return nil, err
 	}
 	return job, nil
@@ -152,9 +152,14 @@ func (s *OpenAIGatewayService) SubmitCCVideoJob(ctx context.Context, key *APIKey
 	if err != nil {
 		return nil, errCCNotSent
 	}
-	p, quote, ok := ResolveCCVideoQuote(&k, r.Model, r.Size, r.Seconds, r.hasVideo(), factor, byGroup[k.Group.ID])
+	d, quote := ccPriceTable(k.Group, r.Model, factor, byGroup[k.Group.ID]).quote(&k, r.Size, r.Seconds, r.hasVideo())
+	if d.BlockedByMarginFloor {
+		s.noteCCMargin(r.Model, r.Seconds, d)
+		return nil, ErrCCMarginFloorBlocked
+	}
+	p := d.Plan
 	studio, isStudio := ctx.Value(videoStudioQuoteKey{}).(videoStudioQuote)
-	if !ok || ((isStudio || r.QuoteID != "") && r.QuoteID != quote) || !acceptsStudioQuote(ctx, p.FinalAmount, p.Currency) {
+	if !d.OK || ((isStudio || r.QuoteID != "") && r.QuoteID != quote) || !acceptsStudioQuote(ctx, p.FinalAmount, p.Currency) {
 		return nil, ErrCCQuoteChanged
 	}
 	inputCount := 0
@@ -178,6 +183,7 @@ func (s *OpenAIGatewayService) SubmitCCVideoJob(ctx context.Context, key *APIKey
 	_, reference := ccAmount(p.UnitPrice, p.BillingQuantity, 1)
 	billingUID, teamID := EffectiveCLIBillingUserID(ctx, k.UserID)
 	j := DurableVideoJob{ID: uuid.NewString(), PublicID: "ccv_" + strings.ReplaceAll(uuid.NewString(), "-", ""), Model: r.Model, UserID: k.UserID, BillingUserID: billingUID, TeamID: teamID, APIKeyID: k.ID, GroupID: *k.GroupID, AccountID: a.ID, CCPlan: p, CCQuoteID: quote, RelayOrigin: CCVideoOrigin, State: "submitting", CreatedAt: time.Now(), Seconds: p.Seconds, Resolution: p.Resolution, Multiplier: factor, Currency: p.Currency, HoldAmount: p.FinalAmount, ReferenceAmount: reference, AccountRate: a.BillingRateMultiplier(), StudioGroupShared: k.ID == 0 && studioSharedGroup(s.cfg, k.Group), StudioRequestID: studio.requestID}
+	j.Lane = VideoLaneCC
 	j.CCInputCount = inputCount
 	if a.SupportsAccountQuota() && a.HasAnyQuotaLimit() {
 		j.AccountQuotaCost = QuantizeUsageBillingAmount(reference * j.AccountRate)
@@ -191,7 +197,11 @@ func (s *OpenAIGatewayService) SubmitCCVideoJob(ctx context.Context, key *APIKey
 		return nil, err
 	}
 	s.invalidateGoodPutWallet(ctx, j.EffectiveBillingUserID())
-	return s.dispatchCC(ctx, repo, a, r, j)
+	dispatched, err := s.dispatchCC(ctx, repo, a, r, j)
+	if err == nil && dispatched != nil && dispatched.State != "failed" && d.FallbackLowMargin {
+		s.noteCCMargin(r.Model, r.Seconds, d)
+	}
+	return dispatched, err
 }
 
 // Only the caller that committed this reservation may enter dispatch. Neither

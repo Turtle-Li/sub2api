@@ -32,6 +32,7 @@ type VideoStudioParameters struct {
 
 // VideoStudioJob is a private history index, not a provider job or a second billing ledger.
 type VideoStudioJob struct {
+	Lane              string                 `json:"-"`
 	GenerationStatus  string                 `json:"generation_status,omitempty"`
 	BillingStatus     string                 `json:"billing_status,omitempty"`
 	Charged           *bool                  `json:"charged,omitempty"`
@@ -75,12 +76,14 @@ type VideoStudioJobError struct {
 	Message string `json:"message"`
 }
 
+func (j VideoStudioJob) IsCCLane() bool { return j.Lane == VideoLaneCC || IsCCVideoTaskID(j.Receipt) }
+
 func (j VideoStudioJob) Visible(now time.Time) VideoStudioJob {
 	j.MediaArchived = false
 	if j.Status == "uncertain" || j.Status == "review" {
 		j.RetryPolicy, j.ResubmitAllowed = "poll_only", new(bool)
 		j.Message = "提交结果待核实，请查询原任务状态，切勿重复生成"
-		if j.Receipt != "" && IsCCVideoModel(j.Model) {
+		if j.Receipt != "" && j.IsCCLane() {
 			j.Message = VideoReviewMessage
 			j.BillingStatus = "held"
 			j.Charged = new(bool)
@@ -91,7 +94,7 @@ func (j VideoStudioJob) Visible(now time.Time) VideoStudioJob {
 		j.Charged = new(bool)
 		j.Message = j.Error.Message
 	}
-	if j.Phase == "delivery_delayed" && IsCCVideoModel(j.Model) && j.Status != "completed" && j.Status != "failed" {
+	if j.Phase == "delivery_delayed" && j.IsCCLane() && j.Status != "completed" && j.Status != "failed" {
 		j.GenerationStatus = "succeeded"
 		j.BillingStatus = "held"
 		j.Charged = new(bool)
@@ -103,7 +106,7 @@ func (j VideoStudioJob) Visible(now time.Time) VideoStudioJob {
 		j.BillingReview = true
 	}
 	switch {
-	case IsCCVideoModel(j.Model) && j.Status != "completed" && j.Status != "failed":
+	case j.IsCCLane() && j.Status != "completed" && j.Status != "failed":
 		// A held receipt never expires on the generation clock, even if staging failed.
 		j.ExpiresAt = nil
 	case j.MediaDeletedAt != nil:
@@ -123,13 +126,13 @@ func (j VideoStudioJob) Visible(now time.Time) VideoStudioJob {
 				}
 			}
 		}
-	case IsStudioFrameVideoModel(j.Model) || (j.Model == MuseVideoModel && j.KeyID == VideoStudioWalletSlot):
+	case j.IsCCLane() || IsGoodPutVideoModel(j.Model) || j.Model == KlingVideoModel || (j.Model == MuseVideoModel && j.KeyID == VideoStudioWalletSlot):
 		window := goodPutVideoReceiptWindow
 		if IsWorkBuddyVideoTaskID(j.Receipt) {
 			window = workBuddyVideoReceiptWindow
 		}
 		start := j.CreatedAt
-		if IsCCVideoModel(j.Model) && j.MediaArchivedAt != nil {
+		if j.IsCCLane() && j.MediaArchivedAt != nil {
 			start = *j.MediaArchivedAt
 		}
 		expiry := start.Add(window)
@@ -413,6 +416,12 @@ func (s *OpenAIGatewayService) videoStudioModelsWithAvailability(ctx context.Con
 			if IsCCVideoModel(id) {
 				t := ccPriceTable(g, id, w.factor, accountsByGroup[g.ID])
 				m := t.catalogue(k)
+				if probe, _ := ctx.Value(ccSubmissionKey{}).(*ccSubmissionProbe); probe != nil && probe.model == id {
+					d := t.resolveWithDecision(probe.size, probe.seconds, probe.video)
+					if len(m.Sizes) > 0 || d.BlockedByMarginFloor {
+						probe.decision = d
+					}
+				}
 				if len(m.Sizes) > 0 {
 					out = append(out, m)
 					seen[id] = true

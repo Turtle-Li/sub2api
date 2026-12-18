@@ -10,6 +10,83 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestCCVideoMarginHealthRollup(t *testing.T) {
+	ctx := t.Context()
+	ops := &opsRepository{db: integrationDB}
+	ledger := videoJobLedger{&usageBillingRepository{db: integrationDB}, ccVideoTable}
+	rule := &service.OpsAlertRule{MetricType: service.OpsAlertMetricCCVideoHealth, Severity: "P0", Name: "CC 视频渠道健康"}
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT id FROM ops_alert_rules WHERE enabled AND notify_feishu AND metric_type=$1`, rule.MetricType).Scan(&rule.ID))
+	for _, kind := range []string{"margin_floor_blocked", "fallback_low_margin"} {
+		t.Run(kind, func(t *testing.T) {
+			dimension := "seedance-2.5/720p/cc-sd2.5-t-720"
+			key := kind + ":" + dimension
+			t.Cleanup(func() {
+				_, _ = integrationDB.Exec(`DELETE FROM cc_video_health_signals WHERE kind=$1 AND dimension=$2`, kind, dimension)
+				_, _ = integrationDB.Exec(`DELETE FROM ops_alert_events WHERE rule_id=$1 AND cc_video_health_key=$2`, rule.ID, key)
+			})
+			exec := func(q string, args ...any) {
+				t.Helper()
+				_, err := integrationDB.ExecContext(ctx, q, args...)
+				require.NoError(t, err)
+			}
+			scan := func() []*service.OpsAlertEvent {
+				t.Helper()
+				events, err := ops.SyncAdditionalVideoAlerts(ctx, rule, nil)
+				require.NoError(t, err)
+				return events
+			}
+			queue := func(event *service.OpsAlertEvent) {
+				t.Helper()
+				event.DeliveryPlan = []service.OpsAlertDeliveryTarget{{Channel: service.OpsAlertDeliveryFeishu, Target: service.OpsAlertFeishuTarget}}
+				require.NoError(t, ops.QueueCCVideoAlert(ctx, event))
+				require.NoError(t, ops.QueueCCVideoAlert(ctx, event))
+				var deliveries int
+				require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT count(*) FROM ops_alert_deliveries WHERE event_id=$1 AND channel='feishu'`, event.ID).Scan(&deliveries))
+				require.Equal(t, 1, deliveries)
+			}
+			hit := service.CCHealthSignal{Kind: kind, Dimension: dimension, HitCount: 1, Detail: "样本 12s，markup 14.29%"}
+			require.NoError(t, ledger.RecordCCHealthHit(ctx, hit))
+			require.NoError(t, ledger.SaveCCHealth(ctx, "catalog", nil))
+			events := scan()
+			require.Len(t, events, 1)
+			first := events[0]
+			require.Contains(t, first.Description, hit.Detail)
+			queue(first)
+			hit.HitCount = 7
+			hit.Detail = "样本 13s，markup 23.81%，gross_margin 19.23%"
+			require.NoError(t, ledger.RecordCCHealthHit(ctx, hit))
+			require.Empty(t, scan())
+			exec(`UPDATE ops_alert_events SET fired_at=NOW()-INTERVAL '31 minutes' WHERE id=$1`, first.ID)
+			exec(`UPDATE cc_video_health_signals SET updated_at=NOW()-INTERVAL '32 minutes' WHERE kind=$1 AND dimension=$2`, kind, dimension)
+			require.Empty(t, scan(), "elapsed time alone is not a new hit")
+			hit.HitCount = 1
+			require.NoError(t, ledger.RecordCCHealthHit(ctx, hit))
+			events = scan()
+			require.Len(t, events, 1)
+			next := events[0]
+			require.NotEqual(t, first.ID, next.ID)
+			require.Contains(t, next.Description, "累计命中 9 次")
+			require.Contains(t, next.Description, hit.Detail)
+			require.Equal(t, kind, next.Dimensions["incident"])
+			require.Equal(t, dimension, next.Dimensions["dimension"])
+			require.EqualValues(t, 9, next.Dimensions["hit_count"])
+			old, err := ops.GetAlertEventByID(ctx, first.ID)
+			require.NoError(t, err)
+			require.Equal(t, "resolved", old.Status)
+			queue(next)
+			require.Empty(t, scan())
+			exec(`UPDATE cc_video_health_signals SET expires_at=NOW()-INTERVAL '1 second' WHERE kind=$1 AND dimension=$2`, kind, dimension)
+			require.Empty(t, scan())
+			old, err = ops.GetAlertEventByID(ctx, next.ID)
+			require.NoError(t, err)
+			require.Equal(t, "resolved", old.Status)
+			var n int
+			require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT count(*) FROM cc_video_health_signals WHERE kind=$1 AND dimension=$2`, kind, dimension).Scan(&n))
+			require.Zero(t, n)
+		})
+	}
+}
+
 func TestVideoIncidentHealthTransitions(t *testing.T) {
 	ctx := t.Context()
 	ops := &opsRepository{db: integrationDB}

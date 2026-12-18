@@ -148,16 +148,16 @@ func TestCCVideoReservationSnapshotAndPollLease(t *testing.T) {
 	}
 	exec(`UPDATE accounts SET credentials='{"api_key":"test-only","base_url":"https://api.meaicc.com"}',extra='{"openai_cc_video_supported":true}',schedulable=true WHERE id=$1`, account.ID)
 	exec(`INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, account.ID, group.ID)
-	price := 0.1
+	price := 0.30
 	g := &service.Group{ID: group.ID, Platform: service.PlatformOpenAI, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, AllowImageGeneration: true, RateMultiplier: 1, ModelAllowlist: service.GroupModelAllowlist{Enabled: true, Models: []string{service.CCVideoModel, service.MuseVideoModel}}, ModelPricing: []service.ChannelModelPricing{{Models: []string{service.CCVideoModel}, Platform: service.PlatformOpenAI, Currency: service.PricingCurrencyCNY, BillingMode: service.BillingModeVideo, Intervals: []service.PricingInterval{{TierLabel: "480p", PerRequestPrice: &price}}}}}
 	setPrice := func(n float64) {
 		t.Helper()
 		price = n
 		b, err := json.Marshal(g.ModelPricing)
 		require.NoError(t, err)
-		exec(`UPDATE groups SET is_exclusive=false,allow_image_generation=true,rate_multiplier=1,video_rate_independent=false,models_list_config='{"enabled":true,"models":["seedance-2.5","muse-video"]}',model_pricing=$1::jsonb WHERE id=$2`, string(b), g.ID)
+		exec(`UPDATE groups SET is_exclusive=false,allow_image_generation=true,rate_multiplier=1,video_rate_independent=false,models_list_config='{"enabled":true,"models":["seedance-2.5","muse-video","seedance-2.6"]}',model_pricing=$1::jsonb WHERE id=$2`, string(b), g.ID)
 	}
-	setPrice(0.1)
+	setPrice(0.30)
 	accounts, err := videoCatalogueAccounts(ctx, integrationDB, []int64{g.ID}, false)
 	require.NoError(t, err)
 	require.Len(t, accounts[g.ID], 1)
@@ -171,18 +171,22 @@ func TestCCVideoReservationSnapshotAndPollLease(t *testing.T) {
 	}
 	makeJob := func() service.DurableVideoJob {
 		t.Helper()
-		plan, quote, ok := service.ResolveCCVideoQuote(&service.APIKey{UserID: user.ID, Group: g}, service.CCVideoModel, "832x480", 30, true, 1, accounts[g.ID])
+		plan, quote, ok := service.ResolveCCVideoQuote(&service.APIKey{UserID: user.ID, Group: g}, service.CCVideoModel, "832x480", 10, true, 1, accounts[g.ID])
 		require.True(t, ok)
-		return service.DurableVideoJob{ID: uuid.NewString(), PublicID: "ccv_" + strings.ReplaceAll(uuid.NewString(), "-", ""), CCPlan: plan, CCQuoteID: quote, Model: plan.LogicalModel, UserID: user.ID, APIKeyID: key.ID, GroupID: g.ID, AccountID: account.ID, RelayOrigin: service.CCVideoOrigin, Resolution: plan.Resolution, Seconds: 30, Multiplier: 1, Currency: plan.Currency, HoldAmount: plan.FinalAmount, ReferenceAmount: plan.FinalAmount, AccountRate: 1}
+		return service.DurableVideoJob{ID: uuid.NewString(), PublicID: "ccv_" + strings.ReplaceAll(uuid.NewString(), "-", ""), CCPlan: plan, CCQuoteID: quote, Model: plan.LogicalModel, UserID: user.ID, APIKeyID: key.ID, GroupID: g.ID, AccountID: account.ID, RelayOrigin: service.CCVideoOrigin, Resolution: plan.Resolution, Seconds: plan.Seconds, Multiplier: 1, Currency: plan.Currency, HoldAmount: plan.FinalAmount, ReferenceAmount: plan.FinalAmount, AccountRate: 1}
 	}
 	studio := &apiKeyRepository{sql: integrationDB}
 	makeStudio := func() service.DurableVideoJob {
 		j := makeJob()
 		j.APIKeyID = 0
 		j.StudioRequestID = uuid.NewString()
-		ok, e := studio.ClaimVideoStudioJob(ctx, service.VideoStudioJob{ID: j.StudioRequestID, UserID: j.UserID, GroupID: g.ID, Model: j.Model, Seconds: j.Seconds, Size: "832x480", Fingerprint: "test"})
+		ok, e := studio.ClaimVideoStudioJob(ctx, service.VideoStudioJob{ID: j.StudioRequestID, Lane: service.VideoLaneCC, UserID: j.UserID, GroupID: g.ID, Model: j.Model, Seconds: j.Seconds, Size: "832x480", Fingerprint: "test"})
 		require.NoError(t, e)
 		require.True(t, ok)
+		pending, e := studio.FindVideoStudioJob(ctx, j.UserID, j.StudioRequestID)
+		require.NoError(t, e)
+		require.Empty(t, pending.Receipt)
+		require.Equal(t, service.VideoLaneCC, pending.Lane)
 		return j
 	}
 	for _, makeReservation := range []func() service.DurableVideoJob{makeJob, makeStudio} {
@@ -339,13 +343,13 @@ func TestCCVideoReservationSnapshotAndPollLease(t *testing.T) {
 		wallet(20, 0)
 	}
 	job := makeJob()
-	setPrice(0.15)
+	setPrice(0.35)
 	require.ErrorIs(t, repo.ReserveVideoJob(ctx, job, true), service.ErrCCQuoteChanged)
 	wallet(20, 0)
-	setPrice(0.1)
+	setPrice(0.30)
 	exec("UPDATE groups SET rate_multiplier=2 WHERE id=$1", g.ID)
 	require.ErrorIs(t, repo.ReserveVideoJob(ctx, job, true), service.ErrCCQuoteChanged)
-	setPrice(0.1)
+	setPrice(0.30)
 	exec("UPDATE accounts SET extra='{}' WHERE id=$1", account.ID)
 	require.ErrorIs(t, repo.ReserveVideoJob(ctx, job, true), service.ErrCCQuoteChanged)
 	wallet(20, 0)
@@ -368,8 +372,19 @@ func TestCCVideoReservationSnapshotAndPollLease(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
 	require.Equal(t, job.CCPlan, claimed.CCPlan)
+	require.Equal(t, service.VideoLaneCC, claimed.Lane)
 	checkDelay()
 	setPrice(0.5)
+	exec(`UPDATE groups SET models_list_config='{"enabled":true,"models":["seedance-2.6"]}' WHERE id=$1`, g.ID)
+	found, err := repo.FindVideoJob(ctx, job.PublicID, user.ID, key.ID, g.ID)
+	require.NoError(t, err)
+	require.NotNil(t, found)
+	require.True(t, found.IsCCLane())
+	for _, other := range [][3]int64{{user.ID + 1, key.ID, g.ID}, {user.ID, key.ID + 1, g.ID}, {user.ID, key.ID, g.ID + 1}} {
+		otherJob, e := repo.FindVideoJob(ctx, job.PublicID, other[0], other[1], other[2])
+		require.NoError(t, e)
+		require.Nil(t, otherJob)
+	}
 	applied, err := repo.FinishVideoJob(ctx, job.ID, "completed")
 	require.NoError(t, err)
 	require.False(t, applied)
@@ -425,7 +440,7 @@ func TestCCVideoReservationSnapshotAndPollLease(t *testing.T) {
 	data, err := repo.ReadCCDelivery(ctx, job.ID)
 	require.NoError(t, err)
 	require.Equal(t, "movie", string(data))
-	setPrice(0.1)
+	setPrice(0.30)
 	// A successful Studio archive must not cancel an outstanding deletion
 	// retry for its signed inputs. The archive itself belongs to MediaCloud.
 	archived := makeStudio()
@@ -515,6 +530,7 @@ func TestCCVideoReservationSnapshotAndPollLease(t *testing.T) {
 	wallet(8, 3)
 	visible, e := repo.CCStudioJob(ctx, user.ID, held.StudioRequestID)
 	require.NoError(t, e)
+	require.Equal(t, service.VideoLaneCC, visible.Lane)
 	require.Equal(t, "completed", visible.Visible(time.Now()).Status)
 	require.NotNil(t, visible.ChargedAmount)
 	require.Equal(t, 3.0, *visible.ChargedAmount)

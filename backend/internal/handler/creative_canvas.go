@@ -26,7 +26,7 @@ type canvasTitleRequest struct {
 
 type canvasKeys interface {
 	GetByID(context.Context, int64) (*service.APIKey, error)
-	VideoStudioWalletGrants(context.Context, int64, []int64) ([]*service.APIKey, error)
+	VideoStudioReadWalletGrants(context.Context, int64, []int64, map[int64]bool) ([]*service.APIKey, error)
 }
 type canvasMedia interface {
 	StudioModelGroup(*service.Group, string) bool
@@ -536,7 +536,7 @@ func (h *CreativeCanvasHandler) resolveMedia(c *gin.Context, u int64, inputs []s
 	groups := map[int64]bool{}
 	for _, j := range jobs {
 		if j.KeyID == service.VideoStudioWalletSlot && j.UserID == u {
-			groups[j.GroupID] = true
+			groups[j.GroupID] = groups[j.GroupID] || j.IsCCLane()
 		}
 	}
 	wallet := map[int64]*service.APIKey{}
@@ -545,7 +545,7 @@ func (h *CreativeCanvasHandler) resolveMedia(c *gin.Context, u int64, inputs []s
 		for id := range groups {
 			groupIDs = append(groupIDs, id)
 		}
-		keys, err := h.keys.VideoStudioWalletGrants(ctx, u, groupIDs)
+		keys, err := h.keys.VideoStudioReadWalletGrants(ctx, u, groupIDs, groups)
 		if err != nil {
 			return result, err
 		}
@@ -563,7 +563,7 @@ func (h *CreativeCanvasHandler) resolveMedia(c *gin.Context, u int64, inputs []s
 		var k *service.APIKey
 		if j.KeyID == service.VideoStudioWalletSlot {
 			k = wallet[j.GroupID]
-			if k == nil || !h.media.StudioModelGroup(k.Group, j.Model) {
+			if k == nil || (!j.IsCCLane() && !h.media.StudioModelGroup(k.Group, j.Model)) {
 				continue
 			}
 		} else {
@@ -572,7 +572,7 @@ func (h *CreativeCanvasHandler) resolveMedia(c *gin.Context, u int64, inputs []s
 				return result, e
 			}
 		}
-		if matchesStudioGrant(k, j) {
+		if matchesStudioReadGrant(k, j) {
 			visible = append(visible, j.Visible(time.Now()))
 		}
 	}

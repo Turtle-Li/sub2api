@@ -13,6 +13,16 @@ import (
 const VideoStudioWalletSlot int64 = 0
 
 func (s *APIKeyService) VideoStudioWalletGrants(ctx context.Context, userID int64, groups []int64) ([]*APIKey, error) {
+	return s.videoStudioWalletGrants(ctx, userID, groups, nil)
+}
+
+// ccHistory is derived exclusively from owned, stored jobs. A retired model
+// needs no current sales grant, but revoking membership/sharing still wins.
+func (s *APIKeyService) VideoStudioReadWalletGrants(ctx context.Context, userID int64, groups []int64, ccHistory map[int64]bool) ([]*APIKey, error) {
+	return s.videoStudioWalletGrants(ctx, userID, groups, ccHistory)
+}
+
+func (s *APIKeyService) videoStudioWalletGrants(ctx context.Context, userID int64, groups []int64, ccHistory map[int64]bool) ([]*APIKey, error) {
 	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
 		return nil, err
@@ -33,7 +43,13 @@ func (s *APIKeyService) VideoStudioWalletGrants(ctx context.Context, userID int6
 			continue
 		}
 		videoGroup := configuredCCGroup(s.cfg, g) || isConfiguredUnifiedVideoGroup(s.cfg, g) || g.IsMuseMediaOnly() || IsGoodPutVideoGroup(g) || (IsKlingVideoGroup(g) && (g.IsExclusive || isConfiguredKlingVideoGroup(s.cfg, g)))
-		if !videoGroup || !studioWalletAccess(s.cfg, user, g) {
+		allowed := videoGroup && studioWalletAccess(s.cfg, user, g)
+		if ccHistory[id] && g.Platform == PlatformOpenAI {
+			shared := s.cfg != nil && s.cfg.Gateway.VideoStudioShareConfiguredGroups && !user.RestrictPublicGroups &&
+				(id == s.cfg.Gateway.CCVideoGroupID || id == s.cfg.Gateway.VideoStudioUnifiedGroupID)
+			allowed = allowed || user.CanBindGroup(id, g.IsExclusive) || shared
+		}
+		if !allowed {
 			continue
 		}
 		grants = append(grants, &APIKey{ID: VideoStudioWalletSlot, UserID: user.ID, User: user, GroupID: &g.ID, Group: g, Status: StatusActive})

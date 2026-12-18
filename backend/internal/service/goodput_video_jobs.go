@@ -25,7 +25,12 @@ var (
 	ErrGoodPutVideoGroup = errors.New("当前分组未开通此视频模型")
 )
 
+const VideoLaneCC = "cc"
+
+func (j DurableVideoJob) IsCCLane() bool { return j.Lane == VideoLaneCC || IsCCVideoTaskID(j.PublicID) }
+
 type DurableVideoJob struct {
+	Lane                                    string `json:"-"`
 	CCPlan                                  CCVideoPlan
 	CCQuoteID                               string
 	CCInputCount                            int

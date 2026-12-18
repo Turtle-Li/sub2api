@@ -140,12 +140,7 @@ func IsGoodPutWanVideoGroup(group *Group) bool {
 	if !isGoodPutWalletGroup(group) || group.SubscriptionType != SubscriptionTypeStandard {
 		return false
 	}
-	for _, model := range group.ModelAllowlist.Models {
-		if !IsGoodPutWanVideoModel(model) {
-			return false
-		}
-	}
-	return true
+	return onlyVideoFamily(group.ModelAllowlist.Models, "wan")
 }
 
 func isConfiguredGoodPutWanVideoGroup(cfg *config.Config, group *Group) bool {

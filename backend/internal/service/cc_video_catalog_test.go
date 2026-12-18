@@ -105,7 +105,7 @@ func TestCCVideoLiveRoutingAndPerSecondUserPrice(t *testing.T) {
 		{CCVideoKling45Model, "832x480", 19, false, "cc-kling-4.5-t-480", .29, 5.51},
 		{CCVideoKling45Model, "1920x1080", 10, false, "cc-kling-4.5-1080", .81, 8.1},
 		{CCVideoKling45Model, "1920x1080", 11, false, "cc-kling-4.5-t-1080", .81, 8.91},
-		{CCVideoKling45RefModel, "1920x1080", 4, false, "cc-kling-4.5-t-1080", .81, 3.24},
+		{CCVideoKling45RefModel, "1920x1080", 7, false, "cc-kling-4.5-t-1080", .81, 5.67},
 	} {
 		k, accounts := ccTestCard(tc.model)
 		p, ok := ResolveCCVideoPlan(k.Group, tc.model, tc.size, tc.seconds, tc.video, 1, accounts)
@@ -141,11 +141,14 @@ func TestCCVideoDelistingAndAdminRoutingStatus(t *testing.T) {
 	setCCVideoCatalogSnapshotForTest(t, mutated)
 
 	k, accounts := ccTestCard(CCVideoModel)
-	// 720p 5s automatically fails over to per-request cc-sd2.5-t-720, while user still pays per-second.
+	// 720p can only fail over when the per-second revenue covers the floor.
 	p720, ok := ResolveCCVideoPlan(k.Group, CCVideoModel, "1280x720", 5, false, 1, accounts)
+	require.False(t, ok)
+	require.Empty(t, p720)
+	p720, ok = ResolveCCVideoPlan(k.Group, CCVideoModel, "1280x720", 10, false, 1, accounts)
 	require.True(t, ok)
 	require.Equal(t, "cc-sd2.5-t-720", p720.UpstreamModel)
-	require.Equal(t, 2.75, p720.FinalAmount)
+	require.Equal(t, 5.50, p720.FinalAmount)
 
 	// 480p 11s now crosses the new 1.80 per-request breakpoint.
 	p480, ok := ResolveCCVideoPlan(k.Group, CCVideoModel, "832x480", 11, false, 1, accounts)
@@ -322,7 +325,7 @@ func TestCCVideoCooldownExpires(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		k, a := ccTestCard(CCVideoModel)
 		winner := func() string {
-			p, ok := ResolveCCVideoPlan(k.Group, CCVideoModel, "1280x720", 5, false, 1, a)
+			p, ok := ResolveCCVideoPlan(k.Group, CCVideoModel, "1280x720", 13, false, 1, a)
 			require.True(t, ok)
 			return p.UpstreamModel
 		}

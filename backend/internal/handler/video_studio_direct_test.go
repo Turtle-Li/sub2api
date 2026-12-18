@@ -333,11 +333,34 @@ func TestCCVideoContentOptInRedirectAndDefaultStream(t *testing.T) {
 	k, repo, _, _ := studioJourney(t, h, service.CCVideoModel)
 	jid := uuid.NewString()
 	ledger.ccJob.APIKeyID = 0
-	row := service.VideoStudioJob{ID: jid, UserID: k.UserID, KeyID: 0, GroupID: *k.GroupID, Model: service.CCVideoModel, Status: "running", Phase: "delivery_delayed", Receipt: ccPublicID, CreatedAt: ledger.ccJob.CreatedAt}
+	ledger.ccJob.UserID, ledger.ccJob.GroupID = k.UserID, *k.GroupID
+	ledger.ccJob.Model = "seedance-legacy-delisted"
+	k.Group.ModelAllowlist = service.GroupModelAllowlist{}
+	row := service.VideoStudioJob{ID: jid, UserID: k.UserID, KeyID: 0, GroupID: *k.GroupID, Model: ledger.ccJob.Model, Status: "running", Phase: "delivery_delayed", Receipt: ccPublicID, CreatedAt: ledger.ccJob.CreatedAt}
+	wallet := *k
+	wallet.ID = 0
+	require.True(t, matchesStudioReadGrant(&wallet, row))
+	require.False(t, matchesStudioGrant(&wallet, row))
+	r := studioResult{status: 200}
+	r.payload.ID = ccPublicID
+	r.payload.Status = "in_progress"
+	state, review := studioReceiptState(row.Model, ccPublicID, r)
+	require.Equal(t, "running", state)
+	require.False(t, review)
 	auth := func(c *gin.Context) {
 		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: k.UserID, Concurrency: 5})
 	}
 	bind := h.VideoStudioBind(middleware.OwnedSessionKeyAuth(h.apiKeyService, nil, h.cfg, VideoStudioKeyID))
+	router.GET("/history/:id", auth, h.PrepareVideoStudioRead, bind, h.VideoStudioGet)
+	repo.rows[jid] = row
+	ledger.ccJob.State, ledger.ccJob.DeliveryPhase = "review", "delivery_failed"
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest("GET", "/history/"+jid, nil))
+	require.Equal(t, 200, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "delivery_delayed")
+	require.Contains(t, w.Body.String(), "poll_only")
+	require.NotContains(t, w.Body.String(), ccPublicID)
+	ledger.ccJob.State, ledger.ccJob.DeliveryPhase = "completed", "archived"
 	for path, fn := range map[string]gin.HandlerFunc{"/web/": h.VideoStudioContent, "/cli/": h.CLIVideoStudioContent} {
 		router.GET(path+":id/content", auth, h.PrepareVideoStudioRead, bind, fn)
 		request := func() *httptest.ResponseRecorder {

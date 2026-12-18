@@ -761,7 +761,7 @@ func TestMediaPublish_AllFiveMandatoryGuards(t *testing.T) {
 		require.Contains(t, plan.Blockers, "MIGRATION_MISSING")
 	})
 
-	t.Run("negative_margin_warns_on_explicit_and_blocks_on_auto_all", func(t *testing.T) {
+	t.Run("negative_margin_blocks_explicit_and_auto_all", func(t *testing.T) {
 		h := newPublishHarness(t)
 		lowPriceReq := MediaPublishPlanRequest{
 			Kind:    "video",
@@ -774,12 +774,12 @@ func TestMediaPublish_AllFiveMandatoryGuards(t *testing.T) {
 				Mode:       MediaPublishUpstreamSyncExplicit,
 			},
 		}
-		warnPlan, err := h.svc.Plan(t.Context(), lowPriceReq)
+		explicit, err := h.svc.Plan(t.Context(), lowPriceReq)
 		require.NoError(t, err)
-		require.Equal(t, "warn", warnPlan.Margin.Status)
-		require.NotNil(t, warnPlan.Margin.Worst)
-		require.Contains(t, warnPlan.Warnings, "NEGATIVE_MARGIN")
-		require.NotContains(t, warnPlan.Blockers, "NEGATIVE_MARGIN_AUTO_ALL")
+		require.Equal(t, "blocker", explicit.Margin.Status)
+		require.NotNil(t, explicit.Margin.Worst)
+		require.NotContains(t, explicit.Warnings, "NEGATIVE_MARGIN")
+		require.Contains(t, explicit.Blockers, "NEGATIVE_MARGIN")
 
 		lowPriceReq.Upstream.Mode = MediaPublishUpstreamAutoAll
 		blockPlan, err := h.svc.Plan(t.Context(), lowPriceReq)

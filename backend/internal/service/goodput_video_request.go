@@ -50,12 +50,7 @@ func IsGoodPutVideoGroup(group *Group) bool {
 	if !isGoodPutWalletGroup(group) {
 		return false
 	}
-	for _, model := range group.ModelAllowlist.Models {
-		if !isGoodPutH3VideoModel(model) {
-			return false
-		}
-	}
-	return true
+	return onlyVideoFamily(group.ModelAllowlist.Models, "h3")
 }
 
 func (a *Account) supportsGoodPutVideo() bool {

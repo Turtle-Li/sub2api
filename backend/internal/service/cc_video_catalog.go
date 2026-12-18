@@ -190,6 +190,16 @@ func markCCUpstreamModelCooldown(id string, duration time.Duration) {
 	ccVideoCatalog.cooldownUntil[id] = time.Now().Add(duration)
 }
 
+// ccCatalogSKUs returns the current live-catalog SKU set (or static baseline when
+// no live snapshot is loaded yet) without applying cooldown or account filters.
+func ccCatalogSKUs(model string) []ccSKU {
+	snapshot, _ := currentCCVideoCatalog()
+	if snapshot != nil {
+		return snapshot.ActiveSKUs[model]
+	}
+	return ccSKUs[model]
+}
+
 // ccActiveSKUs returns the currently schedulable upstream SKUs for a logical CC model,
 // applying any active live catalog snapshot and excluding SKUs under 503 cooldown.
 func ccActiveSKUs(model string) []ccSKU {
