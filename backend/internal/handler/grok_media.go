@@ -212,7 +212,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
 			message := err.Error()
 			if endpoint.IsMuseVideo() {
-				message = "当前通道不支持该视频模型"
+				message = "Videos API is not supported for this platform"
 			}
 			h.errorResponse(c, http.StatusNotFound, "not_found_error", message)
 			return
