@@ -15,10 +15,7 @@ const goodPutVideoCatalogURL = "https://goodputai.cn/api/v1/public/models"
 var goodPutDecimalPrice = regexp.MustCompile(`^[0-9]{1,6}(\.[0-9]{1,18})?$`)
 
 func (s *OpenAIGatewayService) checkGoodPutVideoCatalogPrice(ctx context.Context, account *Account, model string) error {
-	paused := &GoodPutVideoError{Status: 503, Code: "goodput_video_price_unavailable", Message: "GoodPut H3 is paused: its CNY promotion price could not be verified at or below 0.09 per second"}
-	if IsGoodPutWanVideoModel(model) {
-		paused.Message = "GoodPut Wan video is paused: its CNY resolution-tiered prices could not be verified within the configured cost ceilings"
-	}
+	paused := &GoodPutVideoError{Status: 503, Code: "goodput_video_price_unavailable", Message: VideoPriceMessage}
 	if _, err := s.validateUpstreamBaseURL(goodPutVideoCatalogURL); err != nil {
 		return paused
 	}

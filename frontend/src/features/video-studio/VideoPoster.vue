@@ -43,7 +43,9 @@ const expiryValid = computed(() => {
 })
 const available = computed(() => props.job.status === 'completed' && props.job.has_poster === true && expiryValid.value)
 const url = computed(() => props.cache.url(props.job.id))
-const isGeneratingStatus = computed(() => ['submitting', 'queued', 'running'].includes(props.job.status))
+const isDeliveryDelayed = computed(() => props.job.status !== 'completed' && props.job.status !== 'failed' && props.job.phase === 'delivery_delayed')
+const isArchiving = computed(() => props.job.status === 'running' && (props.job.phase === 'archiving' || props.job.phase === 'archived'))
+const isGeneratingStatus = computed(() => ['submitting', 'queued', 'running'].includes(props.job.status) && !isDeliveryDelayed.value)
 const showWave = computed(() => !url.value && !failure.value && (isGeneratingStatus.value || loading.value))
 const waveMode = computed<GenerationWaveMode>(() => {
   if (props.job.status === 'queued') return 'queued'
@@ -60,6 +62,8 @@ const placeholderTitle = computed(() => {
   if (url.value) return ''
   if (loading.value) return '正在读取封面帧…'
   if (props.job.status === 'completed') return '历史成片暂无封面'
+  if (isDeliveryDelayed.value) return '成片归档延迟（未扣款）'
+  if (isArchiving.value) return '视频已生成，正在归档'
   return ({ submitting: '正在提交，等待服务端确认', queued: '任务正在排队', running: '正在生成视频', failed: '本次未生成成片', uncertain: '提交结果待核实', expired: '成片已经过期' } as Partial<Record<VideoJob['status'], string>>)[props.job.status] || '暂无封面帧'
 })
 const placeholderDetail = computed(() => {
@@ -67,6 +71,8 @@ const placeholderDetail = computed(() => {
   if (failure.value === 'expired') return '封面有效期已结束，可手动尝试播放'
   if (failure.value === 'decode' || failure.value === 'error') return '可手动刷新重试，不会自动重复请求'
   if (props.job.status === 'completed') return '仍可手动加载播放'
+  if (isDeliveryDelayed.value) return '已生成待恢复，请稍后查询原任务，切勿重发'
+  if (isArchiving.value) return '正在保存成片至云端，请稍候，切勿重发'
   if (props.job.status === 'submitting') return '请勿重发，正在等待服务端回执'
   if (['queued', 'running'].includes(props.job.status)) return '真实封面将在成片后提供'
   if (props.job.status === 'uncertain') return '未收到服务端回执，请核对原任务，不要重发'

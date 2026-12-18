@@ -3,6 +3,8 @@ package repository
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -69,17 +71,18 @@ func (batchImageCOSForbidOverwriteMiddleware) HandleBuild(
 }
 
 type batchImageCOSDeliveryStore struct {
-	client                   *s3.Client
-	presign                  *s3.PresignClient
-	cdnSigner                *batchImageCDNSigner
-	bucket                   string
-	deliveryPrefix           string
-	shanghaiRelayURL         string
-	shanghaiHTTP             *http.Client
-	shanghaiUnsupportedUntil atomic.Int64
-	multipartPartSize        int64
-	multipartDenied          atomic.Bool
-	initErr                  error
+	client                        *s3.Client
+	presign                       *s3.PresignClient
+	cdnSigner                     *batchImageCDNSigner
+	bucket                        string
+	deliveryPrefix                string
+	shanghaiRelayURL              string
+	shanghaiHTTP                  *http.Client
+	shanghaiUnsupportedUntil      atomic.Int64
+	shanghaiFetchUnsupportedUntil atomic.Int64
+	multipartPartSize             int64
+	multipartDenied               atomic.Bool
+	initErr                       error
 }
 
 func newShanghaiObjectRelayClient() *http.Client {
@@ -94,7 +97,7 @@ func newShanghaiObjectRelayClient() *http.Client {
 	}
 	transport.Proxy = nil
 	transport.DialContext = (&net.Dialer{Timeout: 5 * time.Second}).DialContext
-	transport.ResponseHeaderTimeout = batchImageCOSShanghaiRelayTimeout
+	transport.ResponseHeaderTimeout = 270 * time.Second
 	return &http.Client{
 		Transport: transport,
 		Timeout:   batchImageCOSShanghaiRelayTimeout,
@@ -393,6 +396,10 @@ func (s *batchImageCOSDeliveryStore) putViaShanghaiRelay(
 		return err
 	}
 	endpoint := s.shanghaiRelayURL + "/v1/objects/" + shanghaidelivery.ObjectID(key)
+	digest := sha256.New()
+	if _, err = io.CopyN(digest, io.NewSectionReader(ra, 0, size), size); err != nil {
+		return err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint, io.NewSectionReader(ra, 0, size))
 	if err != nil {
 		return err
@@ -410,7 +417,11 @@ func (s *batchImageCOSDeliveryStore) putViaShanghaiRelay(
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
 	}()
-	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNoContent {
+	if resp.StatusCode == http.StatusOK {
+		var receipt shanghaidelivery.ObjectReceipt
+		if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&receipt) != nil || receipt.Bytes != size || receipt.SHA256 != hex.EncodeToString(digest.Sum(nil)) {
+			return errors.New("shanghai object receipt mismatch")
+		}
 		return nil
 	}
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {

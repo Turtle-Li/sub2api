@@ -65,23 +65,30 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 	}
 	if endpoint.IsGoodPutVideo() {
 		platform = service.PlatformOpenAI
-		noAccountCode, noAccountMessage = "goodput_video_no_eligible_account", "Video generation is temporarily unavailable"
+		noAccountCode, noAccountMessage = "goodput_video_no_eligible_account", service.VideoUnavailableMessage
 	}
 	if endpoint.IsWorkBuddyVideo() {
 		platform = service.PlatformOpenAI
-		noAccountCode, noAccountMessage = "video_no_eligible_account", "Video generation is temporarily unavailable"
+		noAccountCode, noAccountMessage = "video_no_eligible_account", service.VideoUnavailableMessage
 	}
 	if endpoint.IsHiAPIVideo() {
 		platform = service.PlatformOpenAI
-		noAccountCode, noAccountMessage = "hiapi_video_no_eligible_account", "No eligible HiAPI video account"
+		noAccountCode, noAccountMessage = "hiapi_video_no_eligible_account", service.VideoUnavailableMessage
 	}
 	if endpoint.IsMuseVideo() {
 		platform = service.PlatformOpenAI
-		noAccountCode, noAccountMessage = "muse_video_no_eligible_account", "No eligible Muse video accounts"
+		noAccountCode, noAccountMessage = "muse_video_no_eligible_account", service.VideoUnavailableMessage
 	}
 	if endpoint.IsMuseImage() {
 		platform = service.PlatformOpenAI
 		noAccountCode, noAccountMessage = "muse_image_no_eligible_account", "No eligible Muse image accounts"
+	}
+	noAccount := func() {
+		if noAccountMessage == service.VideoUnavailableMessage {
+			videoError(c, http.StatusServiceUnavailable, noAccountCode, noAccountMessage)
+			return
+		}
+		h.errorResponse(c, http.StatusServiceUnavailable, noAccountCode, noAccountMessage)
 	}
 	streamStarted := false
 	defer h.recoverResponsesPanic(c, &streamStarted)
@@ -93,27 +100,27 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		return
 	}
 	if endpoint.IsGoodPutVideo() && !service.IsGoodPutVideoGroup(apiKey.Group) && !service.IsUnifiedVideoGroup(apiKey.Group) {
-		h.errorResponse(c, http.StatusNotFound, "not_found_error", "GoodPut video is not available for this group")
+		h.errorResponse(c, http.StatusNotFound, "not_found_error", "当前分组未开通此视频模型")
 		return
 	}
 	if endpoint == service.GoodPutVideoCreate && !h.gatewayService.CanSubmitGoodPutVideo(apiKey.Group) {
-		h.errorResponse(c, http.StatusForbidden, "goodput_video_group_not_enabled", "GoodPut video submissions are not enabled for this group")
+		h.errorResponse(c, http.StatusForbidden, "goodput_video_group_not_enabled", "当前分组未开通此视频模型")
 		return
 	}
 	if endpoint == service.KlingVideoCreate && !h.gatewayService.CanSubmitKlingVideo(apiKey.Group) {
-		h.errorResponse(c, http.StatusForbidden, "video_group_not_enabled", "Kling 3.0 is not enabled for this group")
+		h.errorResponse(c, http.StatusForbidden, "video_group_not_enabled", "当前分组未开通此视频模型")
 		return
 	}
 	if endpoint.IsHiAPIVideo() && !service.IsHiAPIVideoGroup(apiKey.Group) {
-		h.errorResponse(c, http.StatusNotFound, "not_found_error", "HiAPI video is not available for this group")
+		h.errorResponse(c, http.StatusNotFound, "not_found_error", "当前分组未开通此视频模型")
 		return
 	}
 	if endpoint == service.HiAPIVideoCreate && !apiKey.Group.IsExclusive {
-		h.errorResponse(c, http.StatusForbidden, "hiapi_video_group_not_enabled", "HiAPI video requires an exclusive wallet group")
+		h.errorResponse(c, http.StatusForbidden, "hiapi_video_group_not_enabled", "当前分组未开通此视频模型")
 		return
 	}
 	if endpoint.IsMuseMedia() && (apiKey.Group == nil || apiKey.Group.Platform != service.PlatformOpenAI || apiKey.Group.IsSubscriptionType()) {
-		h.errorResponse(c, http.StatusNotFound, "not_found_error", "Muse media requires an OpenAI wallet group")
+		h.errorResponse(c, http.StatusNotFound, "not_found_error", "当前分组不支持此媒体模型")
 		return
 	}
 	var body []byte
@@ -157,7 +164,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		}
 		requestInfo = ccRequest.Info()
 		if !h.gatewayService.StudioModelGroup(apiKey.Group, requestInfo.Model) {
-			h.errorResponse(c, 403, "video_group_not_enabled", "CC video is not enabled for this group")
+			h.errorResponse(c, 403, "video_group_not_enabled", "当前分组未开通此视频模型")
 			return
 		}
 	case endpoint == service.HiAPIVideoCreate:
@@ -179,7 +186,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		}
 		requestInfo = goodPutRequest.Info()
 		if !apiKey.Group.ModelAllowlist.Allows(requestInfo.Model) {
-			h.errorResponse(c, http.StatusNotFound, "not_found_error", "This video model is not available for this group")
+			h.errorResponse(c, http.StatusNotFound, "not_found_error", "当前分组未开通此视频模型")
 			return
 		}
 		if endpoint == service.KlingVideoCreate || (requestInfo.Model == service.GoodPutH3Model && h.gatewayService.PreferWorkBuddyVideoH3(apiKey.Group)) {
@@ -205,19 +212,23 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
 			message := err.Error()
 			if endpoint.IsMuseVideo() {
-				message = "Videos API is not supported for this platform"
+				message = "当前通道不支持该视频模型"
 			}
 			h.errorResponse(c, http.StatusNotFound, "not_found_error", message)
 			return
 		}
 		if err != nil {
+			if endpoint.IsMuseVideo() {
+				videoError(c, http.StatusBadRequest, "invalid_request_error", museVideoInputMessage(err))
+				return
+			}
 			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 			return
 		}
 		requestInfo = museRequest.Info()
 		if !apiKey.Group.ModelAllowlist.Allows(requestInfo.Model) {
 			service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
-			h.errorResponse(c, http.StatusNotFound, "not_found_error", "Muse model is not available for this group")
+			h.errorResponse(c, http.StatusNotFound, "not_found_error", "当前分组不支持此媒体模型")
 			return
 		}
 		if endpoint.IsMuseImage() {
@@ -254,11 +265,11 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 	if walletMuse && endpoint.IsTaskLookupRequest() {
 		museWalletJob, err = h.gatewayService.FindMuseStudioJob(c.Request.Context(), apiKey, requestID)
 		if err != nil {
-			h.errorResponse(c, 503, "upstream_error", "Could not verify video receipt")
+			h.errorResponse(c, 503, "upstream_error", service.VideoPollMessage)
 			return
 		}
 		if museWalletJob == nil {
-			h.errorResponse(c, 404, "not_found_error", "Video task not found")
+			h.errorResponse(c, 404, "not_found_error", "未找到该视频任务")
 			return
 		}
 	}
@@ -274,7 +285,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		}
 		if err != nil || goodPutPending == nil || !service.IsGoodPutVideoModel(goodPutPending.Model) || !apiKey.Group.ModelAllowlist.Allows(goodPutPending.Model) ||
 			(service.IsGoodPutWanVideoModel(goodPutPending.Model) && !service.IsGoodPutWanVideoGroup(apiKey.Group) && !service.IsUnifiedVideoGroup(apiKey.Group)) {
-			h.errorResponse(c, http.StatusNotFound, "not_found_error", "GoodPut video task not found")
+			h.errorResponse(c, http.StatusNotFound, "not_found_error", "未找到该视频任务")
 			return
 		}
 		requestInfo.Model = goodPutPending.Model
@@ -282,11 +293,11 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 	if endpoint.IsHiAPIVideo() && endpoint.IsTaskLookupRequest() {
 		hiAPIJob, err = h.gatewayService.FindHiAPIVideoJob(c.Request.Context(), apiKey, requestID)
 		if err != nil {
-			h.errorResponse(c, http.StatusServiceUnavailable, "upstream_error", "HiAPI video status is unavailable")
+			h.errorResponse(c, http.StatusServiceUnavailable, "upstream_error", service.VideoPollMessage)
 			return
 		}
 		if hiAPIJob == nil || hiAPIJob.Model != service.HiAPISeedanceMiniModel {
-			h.errorResponse(c, http.StatusNotFound, "not_found_error", "HiAPI video task not found")
+			h.errorResponse(c, http.StatusNotFound, "not_found_error", "未找到该视频任务")
 			return
 		}
 		requestInfo.Model = hiAPIJob.Model
@@ -294,11 +305,11 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 	if endpoint.IsWorkBuddyVideo() && endpoint.IsTaskLookupRequest() {
 		workBuddyJob, err = h.gatewayService.FindWorkBuddyVideoJob(c.Request.Context(), apiKey, requestID)
 		if err != nil {
-			h.errorResponse(c, http.StatusServiceUnavailable, "upstream_error", "Video task is temporarily unavailable")
+			h.errorResponse(c, http.StatusServiceUnavailable, "upstream_error", service.VideoPollMessage)
 			return
 		}
 		if workBuddyJob == nil || !service.GroupAllowsImageGeneration(apiKey.Group) {
-			h.errorResponse(c, http.StatusNotFound, "not_found_error", "Video task not found")
+			h.errorResponse(c, http.StatusNotFound, "not_found_error", "未找到该视频任务")
 			return
 		}
 		requestInfo.Model = workBuddyJob.Model
@@ -339,19 +350,19 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			return
 		}
 		if endpoint == service.GoodPutVideoCreate && !h.gatewayService.HasGoodPutVideoPrice(c.Request.Context(), apiKey, requestModel) {
-			h.errorResponse(c, http.StatusServiceUnavailable, "goodput_video_price_unavailable", "GoodPut video pricing is not configured for this group")
+			h.errorResponse(c, http.StatusServiceUnavailable, "goodput_video_price_unavailable", service.VideoPriceMessage)
 			return
 		}
 		if endpoint == service.KlingVideoCreate && !h.gatewayService.HasKlingVideoPrice(c.Request.Context(), apiKey) {
-			h.errorResponse(c, http.StatusServiceUnavailable, "video_price_unavailable", "Kling 3.0 pricing is not configured for this group")
+			h.errorResponse(c, http.StatusServiceUnavailable, "video_price_unavailable", service.VideoPriceMessage)
 			return
 		}
 		if endpoint == service.MuseVideoCreate && !h.gatewayService.HasMuseVideoPrice(c.Request.Context(), apiKey) {
-			h.errorResponse(c, http.StatusServiceUnavailable, "muse_video_price_unavailable", "Muse video pricing is not configured for this group")
+			h.errorResponse(c, http.StatusServiceUnavailable, "muse_video_price_unavailable", service.VideoPriceMessage)
 			return
 		}
 		if endpoint == service.MuseVideoCreate && !h.gatewayService.StudioMuseQuoteMatches(c.Request.Context(), apiKey, requestInfo.DurationSeconds) {
-			h.errorResponse(c, http.StatusConflict, "studio_quote_changed", "Video studio quote changed; confirm the new price")
+			h.errorResponse(c, http.StatusConflict, "studio_quote_changed", "报价已变化，请重新确认")
 			return
 		}
 		if endpoint.IsMuseImage() && !h.gatewayService.HasMuseImagePrice(c.Request.Context(), apiKey, requestInfo.SizeTier) {
@@ -431,6 +442,10 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 	if museRequest != nil {
 		release, slotErr := museRequest.AcquireLargeMediaSlot(c.Request.Context(), len(body))
 		if slotErr != nil {
+			if endpoint.IsMuseVideo() {
+				videoError(c, http.StatusTooManyRequests, "rate_limit_error", service.VideoBusyMessage)
+				return
+			}
 			h.errorResponse(c, http.StatusTooManyRequests, "rate_limit_error", slotErr.Error())
 			return
 		}
@@ -441,6 +456,10 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		}
 		body, err = json.Marshal(museRequest)
 		if err != nil {
+			if endpoint.IsMuseVideo() {
+				videoError(c, http.StatusInternalServerError, "api_error", service.VideoPreparationMessage)
+				return
+			}
 			h.errorResponse(c, http.StatusInternalServerError, "api_error", "Could not encode the Muse media request")
 			return
 		}
@@ -476,6 +495,10 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		}
 		if err != nil || boundLookupAccountID <= 0 {
 			reqLog.Info("grok_media.video_lookup_owner_binding_missing", zap.Error(err))
+			if endpoint.IsMuseVideo() {
+				videoError(c, http.StatusNotFound, "not_found_error", "未找到该视频任务")
+				return
+			}
 			h.errorResponse(c, http.StatusNotFound, "not_found_error", "Media task not found")
 			return
 		}
@@ -589,7 +612,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			if endpoint.IsGenerationRequest() && errors.Is(err, service.ErrNoAvailableAccounts) &&
 				(len(failedAccountIDs) == 0 || (mediaEligibilityRejected && lastFailoverErr == nil)) {
 				markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
-				h.errorResponse(c, http.StatusServiceUnavailable, noAccountCode, noAccountMessage)
+				noAccount()
 				return
 			}
 			if len(failedAccountIDs) == 0 {
@@ -610,7 +633,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		if selection == nil || selection.Account == nil {
 			if endpoint.IsGenerationRequest() {
 				markOpsRoutingCapacityLimited(c)
-				h.errorResponse(c, http.StatusServiceUnavailable, noAccountCode, noAccountMessage)
+				noAccount()
 				return
 			}
 			cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, requestModel, routingModel, platform)
@@ -704,7 +727,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 					continue
 				}
 				markOpsRoutingCapacityLimited(c)
-				h.errorResponse(c, http.StatusServiceUnavailable, noAccountCode, noAccountMessage)
+				noAccount()
 				return
 			}
 			if submitErr != nil {
@@ -833,7 +856,11 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			}
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, grokMediaScheduleModel(account, routingModel, nil), false, nil)
 			if !service.IsResponseCommitted(c) && c.Writer.Size() == writerSizeBeforeForward {
-				h.errorResponse(c, http.StatusBadGateway, "upstream_error", "Upstream request failed")
+				if endpoint.IsMuseVideo() {
+					videoError(c, http.StatusBadGateway, "upstream_error", "提交结果待核实，请查询原任务状态，切勿重复生成")
+				} else {
+					h.errorResponse(c, http.StatusBadGateway, "upstream_error", "Upstream request failed")
+				}
 			}
 			reqLog.Warn("grok_media.forward_failed",
 				zap.Int64("account_id", account.ID),

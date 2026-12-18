@@ -708,4 +708,40 @@ describe('VideoDelivery 与画廊真实视频时长', () => {
 
     wrapper.unmount()
   })
+
+  it('展示 Seedance delivery_delayed 专属告警态与冻结未扣费提示，不渲染生成波纹', async () => {
+    const cache = createVideoPosterCache()
+    const delayed = makeJob({
+      id: 'job-delayed',
+      model: 'seedance-2.5',
+      status: 'running',
+      phase: 'delivery_delayed',
+      generation_status: 'succeeded',
+      billing_status: 'held',
+      charged: false,
+      retry_policy: 'poll_only',
+      resubmit_allowed: false,
+      message: '视频已生成，但暂时无法获取成片（费用仍在冻结中，尚未扣款）。请稍后查询原任务，切勿重新生成。',
+      has_poster: false,
+    })
+
+    const wrapper = mount(VideoDelivery, {
+      props: { mobile: false, cache, jobs: [delayed] },
+      attachTo: document.body,
+    })
+    const opener = document.createElement('button')
+    document.body.appendChild(opener)
+
+    await (wrapper.vm as InstanceType<typeof VideoDelivery>).open(delayed, 'details', opener)
+    await flushPromises()
+
+    expect(wrapper.get('.vs-status').text()).toContain('归档延迟')
+    expect(wrapper.find('.vs-cinema-state.is-wave-stage').exists()).toBe(false)
+    expect(wrapper.text()).toContain('成片归档延迟（已生成，未扣款）')
+    expect(wrapper.text()).toContain('费用冻结中（尚未实际扣款）')
+    expect(wrapper.text()).toContain('切勿重新生成')
+
+    wrapper.unmount()
+    cache.dispose()
+  })
 })

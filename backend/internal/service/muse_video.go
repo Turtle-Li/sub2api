@@ -131,12 +131,12 @@ func (t museNativeVideoTask) public(id string) gin.H {
 		out["elapsed"] = *t.Elapsed
 	}
 	if t.Status == "failed" {
-		failure := gin.H{"code": "generation_failed", "message": "Muse could not generate this video"}
+		failure := gin.H{"code": "generation_failed", "message": VideoFailedMessage}
 		var cause string
 		// Unknown native errors can contain prompts, account details or media URLs.
 		if json.Unmarshal(t.Error, &cause) == nil && cause == "等待生成超时，未出现新的生成结果" {
 			failure["reason"] = museOutputTimeoutReason
-			failure["message"] = "Muse did not return a playable video before the generation timeout"
+			failure["message"] = "生成超时，未能取得可播放的视频，请先查询原任务"
 		}
 		out["error"] = failure
 	}
@@ -186,6 +186,16 @@ func (s *OpenAIGatewayService) forwardMuseVideo(ctx context.Context, c *gin.Cont
 				return nil, nil, errors.New("muse submission receipt is uncertain")
 			}
 		}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			if endpoint.IsVideoLookupRequest() {
+				writeMuseVideoPollError(c, resp.StatusCode, "rate_limit_error")
+				return nil, nil, errors.New("video lookup rate limited")
+			}
+			if c != nil && c.Writer != nil && !c.Writer.Written() {
+				c.JSON(resp.StatusCode, gin.H{"error": gin.H{"type": "rate_limit_error", "message": VideoBusyMessage}, "charged": false, "retry_policy": "retry_after_delay"})
+			}
+			return nil, nil, &museRejected{resp.StatusCode}
+		}
 		return nil, nil, museUpstreamError(c, resp.StatusCode, endpoint.IsVideoLookupRequest())
 	}
 	raw, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
@@ -215,7 +225,7 @@ func (s *OpenAIGatewayService) forwardMuseVideo(ctx context.Context, c *gin.Cont
 	c.Header("Cache-Control", "private, no-store")
 	if endpoint == MuseVideoContent {
 		if !completed {
-			writeGrokMediaErrorResponse(c, http.StatusConflict, "invalid_request_error", "Video content is not ready", "")
+			writeMuseVideoPollError(c, http.StatusConflict, "invalid_request_error")
 			return nil, nil, errors.New("video output from Muse is not ready")
 		}
 		if err := s.writeMuseVideoContent(ctx, c, account, base, proxy, task.Result.Filename); err != nil {
@@ -287,16 +297,22 @@ func validMuseTaskStatus(status string) bool {
 	return status == "queued" || status == "processing" || status == "failed" || status == "completed"
 }
 
+func writeMuseVideoPollError(c *gin.Context, status int, code string) {
+	if c != nil && c.Writer != nil && !c.Writer.Written() {
+		c.JSON(status, gin.H{"error": gin.H{"type": code, "message": VideoPollMessage}, "retry_policy": "poll_only", "resubmit_allowed": false})
+	}
+}
+
 func museUpstreamError(c *gin.Context, status int, lookup bool) error {
 	switch {
 	case status == http.StatusNotFound && lookup:
-		writeGrokMediaErrorResponse(c, status, "not_found_error", "Muse task not found", "")
+		writeGrokMediaErrorResponse(c, status, "not_found_error", "未找到该任务", "")
 	case status == http.StatusBadRequest || status == http.StatusUnprocessableEntity:
-		writeGrokMediaErrorResponse(c, status, "invalid_request_error", "Muse rejected the media parameters or references; check format, size and reference video duration", "")
+		writeGrokMediaErrorResponse(c, status, "invalid_request_error", "参数或素材不符合要求，请检查格式、大小和时长", "")
 	case status == http.StatusConflict:
-		writeGrokMediaErrorResponse(c, status, "invalid_request_error", "Muse Idempotency-Key was reused with a different request", "")
+		writeGrokMediaErrorResponse(c, status, "invalid_request_error", "该提交标识已用于其他请求，请先核对原任务", "")
 	case status == http.StatusTooManyRequests:
-		writeGrokMediaErrorResponse(c, status, "rate_limit_error", "Muse is temporarily rate limited", "")
+		writeGrokMediaErrorResponse(c, status, "rate_limit_error", "上游通道繁忙，请稍后重试", "")
 	}
 	if !lookup && (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity || status == http.StatusTooManyRequests) {
 		return &museRejected{status}

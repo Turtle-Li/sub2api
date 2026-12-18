@@ -660,6 +660,16 @@ assert_contains "$(state_path sub2api-green)/env" 'BATCH_IMAGE_SHANGHAI_DELIVERY
 assert_contains "$(state_path sub2api-green)/env" 'BATCH_IMAGE_SHANGHAI_DELIVERY_ALL_USERS=true'
 assert_contains "$(state_path sub2api-green)/env" 'IMAGE_UPSCALE_ALIYUN_AGENT_SOCKET=/run/sub2api-upscale-vault/aliyun/public.sock'
 
+rm -rf "$(state_path sub2api-green)"
+if BATCH_IMAGE_SHANGHAI_VIDEO_FETCH_ENABLED=true BATCH_IMAGE_SHANGHAI_VIDEO_FETCH_CANARY_USER_ID=7 \
+  shanghai_release 'http://100.70.0.1:18486' 0 true >"$OUTPUT" 2>&1; then
+  fail 'accepted conflicting Shanghai video fetch admission profiles'
+fi
+BATCH_IMAGE_SHANGHAI_VIDEO_FETCH_ENABLED=true BATCH_IMAGE_SHANGHAI_VIDEO_FETCH_CANARY_USER_ID=0 \
+  shanghai_release 'http://100.70.0.1:18486' 0 true >"$OUTPUT" 2>&1
+assert_contains "$(state_path sub2api-green)/env" 'BATCH_IMAGE_SHANGHAI_VIDEO_FETCH_ENABLED=true'
+assert_contains "$(state_path sub2api-green)/env" 'BATCH_IMAGE_SHANGHAI_VIDEO_FETCH_CANARY_USER_ID=0'
+
 # Revalidate the original off profile instead of forcing the failed rollout's
 # used-to-be-forward flags onto a historical rollback target.
 : >"$UPSCALE_HELPER_CALLS"

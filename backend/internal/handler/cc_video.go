@@ -39,17 +39,17 @@ func (h *OpenAIGatewayHandler) forwardCCVideo(c *gin.Context, key *service.APIKe
 	job, err := h.gatewayService.SubmitCCVideoJob(c.Request.Context(), key, r)
 	switch {
 	case errors.Is(err, service.ErrCCFramesAndReferencesConflict):
-		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		videoError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 	case errors.Is(err, service.ErrCCQuoteChanged):
-		h.errorResponse(c, 409, "video_quote_changed", err.Error())
+		videoError(c, 409, "video_quote_changed", err.Error())
 	case errors.Is(err, service.ErrCCInputUnavailable):
-		h.errorResponse(c, 422, "video_input_unavailable", err.Error())
+		videoError(c, 422, "video_input_unavailable", err.Error())
 	case errors.Is(err, service.ErrGoodPutVideoFunds):
-		h.errorResponse(c, 402, "insufficient_balance", "余额不足，本次未提交")
+		videoError(c, 402, "insufficient_balance", "余额不足，本次未提交")
 	case errors.Is(err, service.ErrGoodPutVideoLimit):
-		h.errorResponse(c, 429, "video_limit", ccVideoLimitMessage)
+		videoError(c, 429, "video_limit", ccVideoLimitMessage)
 	case err != nil:
-		h.errorResponse(c, 503, "video_unavailable", "CC video is unavailable")
+		videoError(c, 503, "video_unavailable", service.VideoUnavailableMessage)
 	default:
 		c.Header("Cache-Control", "private, no-store")
 		c.JSON(http.StatusAccepted, service.CCVideoPublic(job))
@@ -66,11 +66,11 @@ func (h *OpenAIGatewayHandler) readCCVideo(c *gin.Context, id string, content bo
 	ctx := c.Request.Context()
 	job, err := h.gatewayService.FindCCVideoJob(ctx, key, id)
 	if err != nil {
-		h.errorResponse(c, 503, "video_unavailable", "Video storage unavailable")
+		videoError(c, 503, "video_unavailable", service.VideoPollMessage)
 		return
 	}
 	if job == nil {
-		h.errorResponse(c, 404, "not_found_error", "Video task not found")
+		videoError(c, 404, "not_found_error", "未找到该视频任务")
 		return
 	}
 	c.Header("Cache-Control", "private, no-store")
@@ -97,7 +97,7 @@ func (h *OpenAIGatewayHandler) readCCVideo(c *gin.Context, id string, content bo
 	body, n, ct, err := h.gatewayService.OpenCCVideo(ctx, job)
 	if err != nil {
 		c.Header("Retry-After", "5")
-		h.errorResponse(c, 409, "video_not_ready", "视频正在归档，请稍后重试下载，请勿重复生成")
+		videoError(c, 409, "video_not_ready", "视频正在归档，请稍后重试下载，请勿重复生成")
 		return
 	}
 	defer func() { _ = body.Close() }()

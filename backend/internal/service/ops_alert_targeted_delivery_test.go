@@ -335,15 +335,28 @@ func (r *ccOpsTestRepo) QueueCCVideoAlert(_ context.Context, event *OpsAlertEven
 	r.queued = event
 	return nil
 }
+func (r *ccOpsTestRepo) SyncGoodPutVideoAlerts(ctx context.Context, rule *OpsAlertRule, group *int64) ([]*OpsAlertEvent, error) {
+	return r.SyncCCVideoAlerts(ctx, rule, group)
+}
+func (r *ccOpsTestRepo) SyncWorkBuddyVideoAlerts(ctx context.Context, rule *OpsAlertRule, group *int64) ([]*OpsAlertEvent, error) {
+	return r.SyncCCVideoAlerts(ctx, rule, group)
+}
+func (r *ccOpsTestRepo) SyncAdditionalVideoAlerts(ctx context.Context, rule *OpsAlertRule, group *int64) ([]*OpsAlertEvent, error) {
+	return r.SyncCCVideoAlerts(ctx, rule, group)
+}
 func TestCCVideoOpsAlertPlansBothChannels(t *testing.T) {
 	t.Setenv(runtimegate.StateFileEnv, "")
-	rule := &OpsAlertRule{ID: 7, Name: "CC", Enabled: true, Severity: "P0", MetricType: OpsAlertMetricCCVideoIncident, NotifyEmail: true, NotifyFeishu: true, WindowMinutes: 15, SustainedMinutes: 1, Operator: ">"}
-	repo := &ccOpsTestRepo{targetedAlertTestRepo: &targetedAlertTestRepo{rule: rule}}
-	ops := &OpsService{opsRepo: repo, settingRepo: targetedAlertPlanningSettingRepo{}}
-	evaluator := NewOpsAlertEvaluatorService(ops, repo, &EmailService{}, nil, nil, nil, &targetedAlertTestSender{})
-	evaluator.evaluateOnce(time.Minute)
-	require.NotNil(t, repo.queued)
-	repo.queued.Description = "任务 ccv_a12…，归档尝试 2。上游成本已发生，切勿重发或未经核实退款。"
-	require.Contains(t, buildOpsAlertFeishuText(rule, repo.queued), repo.queued.Description)
-	require.ElementsMatch(t, []OpsAlertDeliveryTarget{{Channel: OpsAlertDeliveryEmail, Target: "ops@example.invalid"}, {Channel: OpsAlertDeliveryFeishu, Target: OpsAlertFeishuTarget}}, repo.queued.DeliveryPlan)
+	for _, metric := range []string{OpsAlertMetricCCVideoIncident, OpsAlertMetricGoodPutVideoIncident, OpsAlertMetricWorkBuddyVideoIncident, OpsAlertMetricHiAPIVideoIncident, OpsAlertMetricMuseVideoIncident, OpsAlertMetricCCVideoHealth} {
+		t.Run(metric, func(t *testing.T) {
+			rule := &OpsAlertRule{ID: 7, Name: metric, Enabled: true, Severity: "P0", MetricType: metric, NotifyEmail: true, NotifyFeishu: true, WindowMinutes: 15, SustainedMinutes: 1, Operator: ">"}
+			repo := &ccOpsTestRepo{targetedAlertTestRepo: &targetedAlertTestRepo{rule: rule}}
+			ops := &OpsService{opsRepo: repo, settingRepo: targetedAlertPlanningSettingRepo{}}
+			evaluator := NewOpsAlertEvaluatorService(ops, repo, &EmailService{}, nil, nil, nil, &targetedAlertTestSender{})
+			evaluator.evaluateOnce(time.Minute)
+			require.NotNil(t, repo.queued)
+			repo.queued.Description = "任务 ccv_a12…，归档尝试 2。上游成本已发生，切勿重发或未经核实退款。"
+			require.Contains(t, buildOpsAlertFeishuText(rule, repo.queued), repo.queued.Description)
+			require.ElementsMatch(t, []OpsAlertDeliveryTarget{{Channel: OpsAlertDeliveryEmail, Target: "ops@example.invalid"}, {Channel: OpsAlertDeliveryFeishu, Target: OpsAlertFeishuTarget}}, repo.queued.DeliveryPlan)
+		})
+	}
 }

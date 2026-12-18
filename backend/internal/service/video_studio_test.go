@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -29,7 +30,7 @@ func TestVideoStudioDurationCapabilities(t *testing.T) {
 
 func TestVideoStudioMusePricingModesPerRequestAndPerSecond(t *testing.T) {
 	newGateway := func(g *Group) (*OpenAIGatewayService, *APIKey) {
-		bs := newTestBillingService()
+		bs := NewBillingService(&config.Config{}, nil)
 		bs.currencyPolicy.Store(PricingCurrencySettings{SettlementCurrency: "CNY", USDToCNYRate: 6.75})
 		resolver := NewModelPricingResolver(nil, bs)
 		svc := &OpenAIGatewayService{billingService: bs, resolver: resolver}
@@ -44,7 +45,7 @@ func TestVideoStudioMusePricingModesPerRequestAndPerSecond(t *testing.T) {
 			ModelPricing: []ChannelModelPricing{{
 				Platform: PlatformOpenAI, Models: []string{MuseVideoModel},
 				BillingMode: BillingModePerRequest, Currency: PricingCurrencyCNY,
-				PerRequestPrice: testPtrFloat64(0.80),
+				PerRequestPrice: new(0.80),
 			}},
 		}
 		svc, key := newGateway(g)
@@ -67,7 +68,7 @@ func TestVideoStudioMusePricingModesPerRequestAndPerSecond(t *testing.T) {
 			ModelPricing: []ChannelModelPricing{{
 				Platform: PlatformOpenAI, Models: []string{MuseVideoModel},
 				BillingMode: BillingModeVideo, Currency: PricingCurrencyUSD,
-				PerRequestPrice: testPtrFloat64(0.10),
+				PerRequestPrice: new(0.10),
 			}},
 		}
 		svc, key := newGateway(g)

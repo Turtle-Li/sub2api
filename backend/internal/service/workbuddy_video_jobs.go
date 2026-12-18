@@ -77,22 +77,22 @@ func (s *OpenAIGatewayService) HasKlingVideoPrice(ctx context.Context, key *APIK
 func (s *OpenAIGatewayService) SubmitWorkBuddyVideoJob(ctx context.Context, key *APIKey, account *Account, info GrokMediaRequestInfo, body []byte) (*DurableVideoJob, error) {
 	repo := s.workBuddyVideoJobs()
 	if repo == nil || key == nil || key.GroupID == nil || !runtimegate.SharedWorkAllowed() {
-		return nil, &GoodPutVideoError{Status: 503, Code: "video_unavailable", Message: "Video billing is unavailable"}
+		return nil, &GoodPutVideoError{Status: 503, Code: "video_unavailable", Message: VideoUnavailableMessage}
 	}
 	key = s.apiKeyWithFreshGroupMediaPricing(ctx, key)
 	h3 := info.Model == GoodPutH3Model
 	if (h3 && !s.PreferWorkBuddyVideoH3(key.Group)) || (!h3 && !s.CanSubmitKlingVideo(key.Group)) || !belongsToWorkBuddyVideoGroup(key.Group, info.Model) {
-		return nil, &GoodPutVideoError{Status: 403, Code: "video_group_not_enabled", Message: "This video model is not enabled for this group"}
+		return nil, &GoodPutVideoError{Status: 403, Code: "video_group_not_enabled", Message: "当前分组未开通此视频模型"}
 	}
 	if (h3 && !s.hasGoodPutVideoPrice(ctx, key, info.Model)) || (!h3 && !s.hasKlingVideoPrice(ctx, key)) {
-		return nil, &GoodPutVideoError{Status: 503, Code: "video_price_unavailable", Message: "Video pricing is not configured for this model"}
+		return nil, &GoodPutVideoError{Status: 503, Code: "video_price_unavailable", Message: VideoPriceMessage}
 	}
 	job, err := s.quoteDurableVideoJob(ctx, key, account, info)
 	if err != nil {
-		return nil, &GoodPutVideoError{Status: 503, Code: "video_price_unavailable", Message: "Video generation requires a positive wallet quote"}
+		return nil, &GoodPutVideoError{Status: 503, Code: "video_price_unavailable", Message: VideoPriceMessage}
 	}
 	if !acceptsStudioQuote(ctx, job.HoldAmount, job.Currency) {
-		return nil, &GoodPutVideoError{Status: 409, Code: "studio_quote_changed", Message: "Video studio quote changed; confirm the new price"}
+		return nil, &GoodPutVideoError{Status: 409, Code: "studio_quote_changed", Message: "报价已变化，请重新确认"}
 	}
 	job.RelayOrigin = s.workBuddyVideoOrigin()
 	if !s.WorkBuddyVideoAccountMatches(account, info.Model) {
@@ -104,7 +104,7 @@ func (s *OpenAIGatewayService) SubmitWorkBuddyVideoJob(ctx context.Context, key 
 		case errors.Is(err, ErrGoodPutVideoFunds), errors.Is(err, ErrGoodPutVideoLimit):
 			return nil, &GoodPutVideoError{Status: 429, Code: "video_limit", Message: err.Error()}
 		case errors.Is(err, ErrGoodPutVideoGroup):
-			return nil, &GoodPutVideoError{Status: 403, Code: "video_group_not_enabled", Message: "This video model is not enabled for this group"}
+			return nil, &GoodPutVideoError{Status: 403, Code: "video_group_not_enabled", Message: "当前分组未开通此视频模型"}
 		default:
 			return nil, err
 		}
@@ -129,7 +129,7 @@ func (s *OpenAIGatewayService) SubmitWorkBuddyVideoJob(ctx context.Context, key 
 
 	save, stopSave := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stopSave()
-	uncertain := &GoodPutVideoError{Status: 502, Code: "video_outcome_unconfirmed", Message: "Submission could not be confirmed; do not resubmit"}
+	uncertain := &GoodPutVideoError{Status: 502, Code: "video_outcome_unconfirmed", Message: VideoReviewMessage}
 	if errors.Is(err, ErrWorkBuddyVideoNotAccepted) {
 		fallback := h3 && ctx.Err() == nil && runtimegate.SharedWorkAllowed()
 		var released bool

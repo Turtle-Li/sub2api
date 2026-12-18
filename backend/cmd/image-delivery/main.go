@@ -56,7 +56,12 @@ func main() {
 	transport.DialContext = (&net.Dialer{Timeout: 4 * time.Second}).DialContext
 	transport.TLSHandshakeTimeout = 4 * time.Second
 	transport.ResponseHeaderTimeout = 12 * time.Second
+	hosts, err := shanghaidelivery.ParseFetchAllowedHosts(os.Getenv("IMAGE_DELIVERY_FETCH_ALLOWED_HOSTS"))
+	if err != nil {
+		log.Fatal("invalid video fetch host list")
+	}
 	transfer := &shanghaidelivery.Server{Root: root, Controller: controller, IngressURL: ingress, COSHost: host, ObjectPrefix: prefix,
+		FetchAllowedHosts: hosts, FetchHTTP: shanghaidelivery.NewFetchHTTP(),
 		HTTP: &http.Client{Transport: transport, Timeout: shanghaidelivery.PutTimeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	control := server(net.JoinHostPort(listen.String(), shanghaidelivery.ControlPort), transfer.Control())
@@ -66,6 +71,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go transfer.ReapFetchObjects(ctx)
 	fail := make(chan error, len(servers))
 	for _, srv := range servers {
 		ln, err := net.Listen("tcp4", srv.Addr)
@@ -89,6 +95,6 @@ func main() {
 
 func server(addr string, handler http.Handler) *http.Server {
 	return &http.Server{Addr: addr, Handler: handler, MaxHeaderBytes: 16 << 10,
-		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 180 * time.Second, WriteTimeout: 240 * time.Second,
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 180 * time.Second, WriteTimeout: 300 * time.Second,
 		IdleTimeout: 15 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
 }

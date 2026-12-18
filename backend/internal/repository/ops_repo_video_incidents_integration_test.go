@@ -1,0 +1,87 @@
+//go:build integration
+
+package repository
+
+import (
+	"testing"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+)
+
+func TestVideoIncidentHealthTransitions(t *testing.T) {
+	ctx := t.Context()
+	ops := &opsRepository{db: integrationDB}
+	ledger := videoJobLedger{&usageBillingRepository{db: integrationDB}, ccVideoTable}
+	for _, metric := range []string{service.OpsAlertMetricHiAPIVideoIncident, service.OpsAlertMetricMuseVideoIncident, service.OpsAlertMetricCCVideoHealth} {
+		r := &service.OpsAlertRule{MetricType: metric, WindowMinutes: 30, Severity: "P0", Name: "test-video"}
+		require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT id FROM ops_alert_rules WHERE enabled AND notify_email AND notify_feishu AND metric_type=$1`, metric).Scan(&r.ID))
+		scan := func() []*service.OpsAlertEvent {
+			t.Helper()
+			events, err := ops.SyncAdditionalVideoAlerts(ctx, r, nil)
+			require.NoError(t, err)
+			return events
+		}
+		if metric != service.OpsAlertMetricCCVideoHealth {
+			table, state := "hiapi_video_jobs", "pending"
+			if metric == service.OpsAlertMetricMuseVideoIncident {
+				table, state = "muse_studio_video_jobs", "review"
+			}
+			id := uuid.NewString()
+			t.Cleanup(func() {
+				_, _ = integrationDB.Exec(`DELETE FROM ops_alert_events WHERE rule_id=$1 AND dimensions->>'task_id'=$2`, r.ID, id)
+				_, _ = integrationDB.Exec(`DELETE FROM `+table+` WHERE id=$1`, id)
+			})
+			_, err := integrationDB.ExecContext(ctx, `INSERT INTO `+table+`(id,public_id,native_id,user_id,api_key_id,group_id,account_id,model,seconds,hold_amount,reference_amount,rate_multiplier,currency,account_rate,account_quota_cost,account_quota_daily,account_quota_weekly,account_request_count,state,created_at)
+ VALUES ($1,$2,'https://invalid.test/?signature=secret',1,0,987654,1,'muse-video',5,1,1,1,'USD',1,0,false,false,0,$3,NOW()-interval '31 minutes')`, id, "private_"+id, state)
+			require.NoError(t, err)
+			events := scan()
+			require.Len(t, events, 1)
+			e := events[0]
+			require.Equal(t, id, e.Dimensions["task_id"])
+			require.NotContains(t, e.Description, "secret")
+			require.NotContains(t, e.Description, "private_")
+			require.Equal(t, e.ID, scan()[0].ID)
+			e.DeliveryPlan = []service.OpsAlertDeliveryTarget{{Channel: service.OpsAlertDeliveryFeishu, Target: service.OpsAlertFeishuTarget}}
+			require.NoError(t, ops.QueueCCVideoAlert(ctx, e))
+			require.Empty(t, scan())
+			_, err = integrationDB.ExecContext(ctx, `UPDATE `+table+` SET state='failed' WHERE id=$1`, id)
+			require.NoError(t, err)
+			require.Empty(t, scan())
+			resolved, err := ops.GetAlertEventByID(ctx, e.ID)
+			require.NoError(t, err)
+			require.Equal(t, service.OpsAlertStatusResolved, resolved.Status)
+			continue
+		}
+		t.Cleanup(func() {
+			_, _ = integrationDB.Exec(`DELETE FROM cc_video_health_signals WHERE dimension='example.test'`)
+			_, _ = integrationDB.Exec(`DELETE FROM ops_alert_events WHERE rule_id=$1 AND cc_video_health_key='shanghai_host_not_allowed:example.test'`, r.ID)
+		})
+		signal := service.CCHealthSignal{Kind: "shanghai_host_not_allowed", Dimension: "example.test"}
+		scope := signal.Kind + ":" + signal.Dimension
+		var prev int64
+		for range 2 {
+			require.NoError(t, ledger.SaveCCHealth(ctx, scope, []service.CCHealthSignal{signal}))
+			events := scan()
+			require.Len(t, events, 1)
+			e := events[0]
+			require.NotEqual(t, prev, e.ID)
+			prev = e.ID
+			require.Contains(t, e.Description, "example.test")
+			require.Equal(t, e.ID, scan()[0].ID)
+			e.DeliveryPlan = []service.OpsAlertDeliveryTarget{{Channel: service.OpsAlertDeliveryEmail, Target: "ops@example.invalid"}, {Channel: service.OpsAlertDeliveryFeishu, Target: service.OpsAlertFeishuTarget}}
+			require.NoError(t, ops.QueueCCVideoAlert(ctx, e))
+			require.NoError(t, ops.QueueCCVideoAlert(ctx, e))
+			require.Empty(t, scan())
+			var n int
+			require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT count(*) FROM ops_alert_deliveries WHERE event_id=$1`, e.ID).Scan(&n))
+			require.Equal(t, 2, n)
+			require.NoError(t, ledger.SaveCCHealth(ctx, scope, nil))
+			require.Empty(t, scan())
+			event, err := ops.GetAlertEventByID(ctx, e.ID)
+			require.NoError(t, err)
+			require.Equal(t, "resolved", event.Status)
+		}
+	}
+}

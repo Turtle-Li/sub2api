@@ -68,7 +68,7 @@ type HiAPIVideoRequest struct {
 func ParseHiAPIVideoRequest(contentType string, body []byte) (*HiAPIVideoRequest, error) {
 	mediaType, _, err := mime.ParseMediaType(contentType)
 	if err != nil || mediaType != "application/json" || len(body) > HiAPIVideoRequestMaxBytes {
-		return nil, errors.New("HiAPI video requires a JSON body of at most 32 KiB")
+		return nil, errors.New("请使用不超过 32 KiB 的 JSON 提交视频参数")
 	}
 	var wire struct {
 		Model string `json:"model"`
@@ -77,7 +77,7 @@ func ParseHiAPIVideoRequest(contentType string, body []byte) (*HiAPIVideoRequest
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&wire); err != nil || decoder.Decode(new(json.RawMessage)) != io.EOF {
-		return nil, errors.New("invalid HiAPI video parameters; reference media, alternate routes, callbacks and storage overrides are not supported")
+		return nil, errors.New("视频参数无效，不支持参考素材、回调或自定义存储")
 	}
 	if promptLength := utf8.RuneCountInString(strings.TrimSpace(wire.Prompt)); wire.Model != HiAPISeedanceMiniModel || promptLength < 3 || promptLength > 20000 {
 		return nil, errors.New("model must be seedance-2.0-mini and prompt must be 3 to 20000 characters")

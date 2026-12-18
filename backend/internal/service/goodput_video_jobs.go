@@ -20,9 +20,9 @@ const (
 )
 
 var (
-	ErrGoodPutVideoFunds = errors.New("insufficient balance or API key allowance for this video")
-	ErrGoodPutVideoLimit = errors.New("a previous video submission is still running or unconfirmed; check the original task instead of resubmitting")
-	ErrGoodPutVideoGroup = errors.New("GoodPut H3 submissions are not enabled for this group")
+	ErrGoodPutVideoFunds = errors.New("余额或可用额度不足，本次未扣费")
+	ErrGoodPutVideoLimit = errors.New("已有任务正在处理或待确认，请查询原任务，切勿重复生成")
+	ErrGoodPutVideoGroup = errors.New("当前分组未开通此视频模型")
 )
 
 type DurableVideoJob struct {
@@ -132,7 +132,7 @@ func (s *OpenAIGatewayService) RecordGoodPutContentOutcome(ctx context.Context, 
 func (s *OpenAIGatewayService) SubmitGoodPutVideoJob(ctx context.Context, key *APIKey, account *Account, req *GoodPutVideoRequest) (GoodPutVideoTask, error) {
 	repo := s.goodPutVideoJobs()
 	if repo == nil || key.GroupID == nil || !s.CanSubmitGoodPutVideo(key.Group) || !runtimegate.SharedWorkAllowed() {
-		return GoodPutVideoTask{}, &GoodPutVideoError{Status: 503, Code: "goodput_video_unavailable", Message: "GoodPut durable billing is unavailable"}
+		return GoodPutVideoTask{}, &GoodPutVideoError{Status: 503, Code: "goodput_video_unavailable", Message: VideoUnavailableMessage}
 	}
 	body, err := s.prepareGoodPutVideoSubmission(ctx, account, req)
 	if err != nil {
@@ -145,21 +145,21 @@ func (s *OpenAIGatewayService) SubmitGoodPutVideoJob(ctx context.Context, key *A
 		modelAllowed = isConfiguredGoodPutWanVideoGroup(s.cfg, key.Group) && s.cfg != nil && s.cfg.Gateway.GoodPutVideoWanEnabled
 	}
 	if !modelAllowed || !s.hasGoodPutVideoPrice(ctx, key, info.Model) {
-		return GoodPutVideoTask{}, &GoodPutVideoError{Status: 503, Code: "goodput_video_price_unavailable", Message: "GoodPut video pricing is not configured for this group"}
+		return GoodPutVideoTask{}, &GoodPutVideoError{Status: 503, Code: "goodput_video_price_unavailable", Message: VideoPriceMessage}
 	}
 	job, err := s.quoteDurableVideoJob(ctx, key, account, info)
 	if err != nil {
-		return GoodPutVideoTask{}, &GoodPutVideoError{Status: 503, Code: "goodput_video_price_unavailable", Message: "GoodPut video requires a positive wallet quote"}
+		return GoodPutVideoTask{}, &GoodPutVideoError{Status: 503, Code: "goodput_video_price_unavailable", Message: VideoPriceMessage}
 	}
 	if !acceptsStudioQuote(ctx, job.HoldAmount, job.Currency) {
-		return GoodPutVideoTask{}, &GoodPutVideoError{Status: 409, Code: "studio_quote_changed", Message: "Video studio quote changed; confirm the new price"}
+		return GoodPutVideoTask{}, &GoodPutVideoError{Status: 409, Code: "studio_quote_changed", Message: "报价已变化，请重新确认"}
 	}
 	if err := repo.ReserveVideoJob(ctx, job, s.goodPutPublicGroup(key.Group) || isConfiguredGoodPutWanVideoGroup(s.cfg, key.Group)); err != nil {
 		if errors.Is(err, ErrGoodPutVideoGroup) {
 			return GoodPutVideoTask{}, &GoodPutVideoError{Status: 403, Code: "goodput_video_group_not_enabled", Message: err.Error()}
 		}
 		if job.StudioRequestID != "" && errors.Is(err, ErrGoodPutVideoFunds) {
-			return GoodPutVideoTask{}, &GoodPutVideoError{Status: 402, Code: "insufficient_balance", Message: "Insufficient available video wallet balance"}
+			return GoodPutVideoTask{}, &GoodPutVideoError{Status: 402, Code: "insufficient_balance", Message: "余额或可用额度不足，本次未扣费"}
 		}
 		if errors.Is(err, ErrGoodPutVideoFunds) || errors.Is(err, ErrGoodPutVideoLimit) {
 			return GoodPutVideoTask{}, &GoodPutVideoError{Status: 429, Code: "goodput_video_limit", Message: err.Error()}
@@ -184,13 +184,18 @@ func (s *OpenAIGatewayService) SubmitGoodPutVideoJob(ctx context.Context, key *A
 	if err != nil {
 		var rejected *GoodPutVideoError
 		if errors.Is(err, errGoodPutVideoNotDispatched) || (errors.As(err, &rejected) && rejected.submissionRejected) {
-			if _, finishErr := repo.FinishVideoJob(save, job.ID, "failed"); finishErr != nil {
+			if released, finishErr := repo.FinishVideoJob(save, job.ID, "failed"); finishErr != nil {
 				return GoodPutVideoTask{}, finishErr
+			} else if !released {
+				return GoodPutVideoTask{}, &GoodPutVideoError{Status: 502, Code: "upstream_error", Message: VideoReviewMessage}
 			}
 			s.invalidateGoodPutWallet(save, job.EffectiveBillingUserID())
+			if errors.Is(err, errGoodPutVideoNotDispatched) {
+				return GoodPutVideoTask{}, &GoodPutVideoError{Status: 502, Code: "upstream_error", Message: VideoPreparationMessage}
+			}
 		} else {
 			slog.Warn("goodput video submission uncertain", "reservation_id", job.ID)
-			return GoodPutVideoTask{}, &GoodPutVideoError{Status: http.StatusBadGateway, Code: "goodput_video_outcome_unconfirmed", Message: "GoodPut submission could not be confirmed; do not resubmit"}
+			return GoodPutVideoTask{}, &GoodPutVideoError{Status: http.StatusBadGateway, Code: "goodput_video_outcome_unconfirmed", Message: VideoReviewMessage}
 		}
 		return GoodPutVideoTask{}, err
 	}
@@ -200,7 +205,7 @@ func (s *OpenAIGatewayService) SubmitGoodPutVideoJob(ctx context.Context, key *A
 			return task, nil
 		}
 		slog.Error("goodput video receipt persistence failed", "reservation_id", job.ID, "task_id", task.ID())
-		return GoodPutVideoTask{}, &GoodPutVideoError{Status: 502, Code: "goodput_video_receipt_unavailable", Message: "GoodPut accepted the task but its receipt could not be saved; do not resubmit"}
+		return GoodPutVideoTask{}, &GoodPutVideoError{Status: 502, Code: "goodput_video_receipt_unavailable", Message: VideoReviewMessage}
 	}
 	return task, nil
 }

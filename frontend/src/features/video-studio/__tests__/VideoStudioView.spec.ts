@@ -847,10 +847,10 @@ describe('作品、跟踪、取片与移动端', () => {
   it('超出预览预算只允许受控下载；超出读取预算不创建 Blob URL', async () => {
     video.list.mockResolvedValue({ items: [job({ status: 'completed' })] })
     const mockSize = (size: number) => { const blob = new Blob(['\u0000\u0000\u0000\u0018ftypisom'], { type: 'video/mp4' }); Object.defineProperty(blob, 'size', { value: size }); return blob }
-    video.content.mockResolvedValueOnce(mockSize(51_000_000)).mockResolvedValueOnce(mockSize(100_000_001))
+    video.content.mockResolvedValueOnce(mockSize(51_000_000)).mockResolvedValueOnce(mockSize(300_000_001))
     mountPage(); await flushPromises(); await click('加载播放'); await vi.waitFor(() => expect(current!.text()).toContain('文件较大'))
     expect(current!.find('video').exists()).toBe(false); expect(current!.find('a[download]').exists()).toBe(true); await get('[aria-label="收起审片"]').trigger('click')
-    await click('加载播放'); expect(current!.text()).toContain('100 MB 读取上限'); expect(createdUrl).toHaveBeenCalledTimes(1); expect(revokedUrl).toHaveBeenCalledTimes(1)
+    await click('加载播放'); expect(current!.text()).toContain('300 MB 读取上限'); expect(createdUrl).toHaveBeenCalledTimes(1); expect(revokedUrl).toHaveBeenCalledTimes(1)
   })
   it('换号后中止旧媒体响应，不显示或留存前一用户的成片', async () => {
     video.list.mockResolvedValueOnce({ items: [job({ status: 'completed' })] }); let finish!: (b: Blob) => void

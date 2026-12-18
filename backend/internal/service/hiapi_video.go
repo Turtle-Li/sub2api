@@ -114,7 +114,7 @@ func (s *OpenAIGatewayService) sendHiAPIVideo(ctx context.Context, account *Acco
 	}
 	resp, err := s.httpUpstream.Do(req, proxy, account.ID, account.Concurrency)
 	if err != nil {
-		return hiAPIVideoReceipt{}, errors.New("HiAPI video connection failed; do not resubmit an uncertain attempt")
+		return hiAPIVideoReceipt{}, errors.New("视频请求中断，请先核实原任务，切勿重复生成")
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
@@ -126,23 +126,23 @@ func (s *OpenAIGatewayService) sendHiAPIVideo(ctx context.Context, account *Acco
 func classifyHiAPIVideoError(status int) error {
 	switch status {
 	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType:
-		return &HiAPIVideoError{Status: http.StatusBadRequest, Code: "invalid_request_error", Message: "HiAPI rejected the video parameters or frame URLs", rejected: true}
+		return &HiAPIVideoError{Status: http.StatusBadRequest, Code: "invalid_request_error", Message: "视频参数或素材不符合要求，请检查格式、大小和时长", rejected: true}
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return &HiAPIVideoError{Status: http.StatusBadGateway, Code: "upstream_access_rejected", Message: "HiAPI rejected access for the upstream account", rejected: true}
+		return &HiAPIVideoError{Status: http.StatusBadGateway, Code: "upstream_access_rejected", Message: "视频通道暂不可用，请稍后重试", rejected: true}
 	case http.StatusPaymentRequired:
-		return &HiAPIVideoError{Status: http.StatusServiceUnavailable, Code: "upstream_balance_exhausted", Message: "The HiAPI account has insufficient balance", rejected: true}
+		return &HiAPIVideoError{Status: http.StatusServiceUnavailable, Code: "upstream_balance_exhausted", Message: "视频通道暂不可用，请稍后重试", rejected: true}
 	case http.StatusNotFound:
-		return &HiAPIVideoError{Status: http.StatusNotFound, Code: "not_found_error", Message: "HiAPI video model or task is unavailable", rejected: true}
+		return &HiAPIVideoError{Status: http.StatusNotFound, Code: "not_found_error", Message: "视频任务或模型不可用，请核对后再查询", rejected: true}
 	case http.StatusTooManyRequests:
-		return &HiAPIVideoError{Status: http.StatusTooManyRequests, Code: "rate_limit_error", Message: "The HiAPI account is rate limited", rejected: true}
+		return &HiAPIVideoError{Status: http.StatusTooManyRequests, Code: "rate_limit_error", Message: "上游通道繁忙，请稍后重试", rejected: true}
 	default:
-		return errors.New("HiAPI video outcome is uncertain; do not resubmit automatically")
+		return errors.New("视频请求结果待核实，请查询原任务，切勿重复生成")
 	}
 }
 
 func (s *OpenAIGatewayService) WriteHiAPIVideoContent(ctx context.Context, c *gin.Context, account *Account, job *DurableVideoJob) error {
 	if job.State != "completed" || !hiAPINativeVideoID.MatchString(job.NativeID) {
-		return &HiAPIVideoError{Status: http.StatusConflict, Code: "video_not_ready", Message: "The HiAPI video is not available for download"}
+		return &HiAPIVideoError{Status: http.StatusConflict, Code: "video_not_ready", Message: VideoPollMessage}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()

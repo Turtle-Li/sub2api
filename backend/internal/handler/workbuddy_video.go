@@ -27,12 +27,12 @@ func (h *OpenAIGatewayHandler) WorkBuddyVideoContent(c *gin.Context) {
 
 func (h *OpenAIGatewayHandler) forwardWorkBuddyVideoContent(ctx context.Context, c *gin.Context, account *service.Account, job *service.DurableVideoJob, log *zap.Logger) {
 	if !h.gatewayService.WorkBuddyVideoAccountMatches(account, job.Model) {
-		h.errorResponse(c, http.StatusNotFound, "not_found_error", "Bound video account is unavailable")
+		videoError(c, http.StatusNotFound, "not_found_error", service.VideoPollMessage)
 		return
 	}
 	c.Header("Cache-Control", "private, no-store")
 	if job.State != "completed" && job.ReviewReason != service.GoodPutReviewUsageUnverified {
-		h.errorResponse(c, http.StatusConflict, "video_not_ready", "The video is not available for download")
+		videoError(c, http.StatusConflict, "video_not_ready", service.VideoPollMessage)
 		return
 	}
 	if err := h.gatewayService.WriteWorkBuddyVideoContent(ctx, c, account, job); err != nil {
@@ -41,14 +41,14 @@ func (h *OpenAIGatewayHandler) forwardWorkBuddyVideoContent(ctx context.Context,
 }
 
 func (h *OpenAIGatewayHandler) writeWorkBuddyVideoError(c *gin.Context, log *zap.Logger, err error) {
-	log.Warn("video_relay.request_failed", zap.Error(err))
+	log.Warn("video_relay.request_failed")
 	if c.Writer.Written() {
 		return
 	}
 	var videoErr *service.GoodPutVideoError
 	if errors.As(err, &videoErr) {
-		h.errorResponse(c, videoErr.Status, videoErr.Code, videoErr.Message)
+		videoError(c, videoErr.Status, videoErr.Code, videoErr.Message)
 		return
 	}
-	h.errorResponse(c, http.StatusBadGateway, "upstream_error", "The video request could not be completed")
+	videoError(c, http.StatusBadGateway, "upstream_error", "提交结果待核实，请查询原任务状态，切勿重复生成")
 }

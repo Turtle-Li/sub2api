@@ -152,9 +152,9 @@ func WorkBuddyVideoPublic(job *DurableVideoJob) gin.H {
 			out["usage"] = gin.H{"duration_seconds": job.BilledSeconds}
 		}
 	case "failed":
-		out["error"] = gin.H{"code": "video_failed", "message": "Video generation failed"}
+		out["error"] = gin.H{"code": "video_failed", "message": VideoFailedMessage}
 	case "review":
-		out["error"] = gin.H{"code": "outcome_unconfirmed", "message": "Video outcome is being reviewed; do not resubmit"}
+		videoReview(out)
 	}
 	return out
 }

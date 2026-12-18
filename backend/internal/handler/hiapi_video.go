@@ -44,7 +44,7 @@ func (h *OpenAIGatewayHandler) forwardHiAPIVideo(ctx context.Context, c *gin.Con
 			return
 		}
 	default:
-		h.errorResponse(c, http.StatusNotFound, "not_found_error", "Unknown HiAPI video operation")
+		videoError(c, http.StatusNotFound, "not_found_error", "请检查视频操作类型")
 		return
 	}
 	if c.Writer.Written() {
@@ -54,13 +54,13 @@ func (h *OpenAIGatewayHandler) forwardHiAPIVideo(ctx context.Context, c *gin.Con
 	}
 	var providerError *service.HiAPIVideoError
 	if errors.As(err, &providerError) {
-		h.errorResponse(c, providerError.Status, providerError.Code, providerError.Message)
+		videoError(c, providerError.Status, providerError.Code, providerError.Message)
 		return
 	}
 	log.Warn("hiapi_video.request_failed", zap.Bool("create", endpoint == service.HiAPIVideoCreate))
-	message := "HiAPI video is unavailable"
+	message := service.VideoPollMessage
 	if endpoint == service.HiAPIVideoCreate {
-		message = "HiAPI submission outcome is unconfirmed; do not resubmit automatically"
+		message = service.VideoReviewMessage
 	}
-	h.errorResponse(c, http.StatusBadGateway, "upstream_error", message)
+	videoError(c, http.StatusBadGateway, "upstream_error", message)
 }

@@ -61,7 +61,7 @@ func (h *OpenAIGatewayHandler) forwardGoodPutVideo(ctx context.Context, c *gin.C
 		return
 	}
 	if task.ID() != opts.id {
-		h.errorResponse(c, http.StatusBadGateway, "upstream_error", "GoodPut returned a mismatched video task")
+		videoError(c, http.StatusBadGateway, "upstream_error", service.VideoPollMessage)
 		return
 	}
 	billedSeconds := task.BillableSeconds(pending.Model, pending.VideoDurationSeconds, pending.VideoResolution)
@@ -86,7 +86,7 @@ func (h *OpenAIGatewayHandler) forwardGoodPutVideo(ctx context.Context, c *gin.C
 	c.Header("Cache-Control", "private, no-store")
 	if opts.endpoint == service.GoodPutVideoContent {
 		if !task.Completed() {
-			h.errorResponse(c, http.StatusConflict, "video_not_ready", "The GoodPut video is not available for download")
+			videoError(c, http.StatusConflict, "video_not_ready", service.VideoPollMessage)
 			return
 		}
 		err := h.gatewayService.WriteGoodPutVideoContent(ctx, c, opts.account, task)
@@ -101,14 +101,14 @@ func (h *OpenAIGatewayHandler) forwardGoodPutVideo(ctx context.Context, c *gin.C
 }
 
 func (h *OpenAIGatewayHandler) writeGoodPutVideoError(c *gin.Context, log *zap.Logger, err error) {
-	log.Warn("goodput_video.request_failed", zap.Error(err))
+	log.Warn("goodput_video.request_failed")
 	if c.Writer.Written() {
 		return
 	}
 	var upstream *service.GoodPutVideoError
 	if errors.As(err, &upstream) {
-		h.errorResponse(c, upstream.Status, upstream.Code, upstream.Message)
+		videoError(c, upstream.Status, upstream.Code, upstream.Message)
 		return
 	}
-	h.errorResponse(c, http.StatusBadGateway, "upstream_error", "GoodPut video upstream request failed")
+	videoError(c, http.StatusBadGateway, "upstream_error", "提交结果待核实，请查询原任务状态，切勿重复生成")
 }

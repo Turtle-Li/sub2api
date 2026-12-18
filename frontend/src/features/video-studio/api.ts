@@ -187,6 +187,13 @@ export interface VideoJob {
   readonly id: string
   readonly model: string
   readonly status: 'submitting' | 'queued' | 'running' | 'completed' | 'failed' | 'uncertain' | 'expired'
+  readonly phase?: 'archiving' | 'archived' | 'delivery_delayed' | string
+  readonly message?: string
+  readonly generation_status?: string
+  readonly billing_status?: string
+  readonly charged?: boolean
+  readonly retry_policy?: string
+  readonly resubmit_allowed?: boolean
   readonly seconds: number
   readonly actual_duration_ms?: number
   readonly size: string
@@ -204,7 +211,7 @@ export interface VideoJob {
 }
 
 const base = '/video-studio'
-export const VIDEO_CONTENT_MAX_BYTES = 100_000_000 // Both provider download adapters use this decimal limit.
+export const VIDEO_CONTENT_MAX_BYTES = 300_000_000 // Matches CC video archive ceiling (300 MB decimal).
 export const VIDEO_IMAGE_MAX_BYTES = 8 * 1024 * 1024
 export const VIDEO_POSTER_MAX_BYTES = 128 * 1024
 const videoTypes = new Set(['video/mp4', 'video/quicktime', 'video/webm', 'video/3gpp'])
@@ -359,7 +366,7 @@ export const videoStudio = {
           ...config, ...boundedBlobConfig(VIDEO_CONTENT_MAX_BYTES), signal: controller.signal, timeout: 120_000,
         })
         controller.signal.throwIfAborted()
-        if (data?.size > VIDEO_CONTENT_MAX_BYTES) throw new RangeError('视频超过 100 MB 读取上限。')
+        if (data?.size > VIDEO_CONTENT_MAX_BYTES) throw new RangeError('视频超过 300 MB 读取上限。')
         if (!(data?.size > 0) || !videoTypes.has(data.type)) throw new TypeError('未收到可用的视频文件。')
         return data
       }
@@ -389,7 +396,7 @@ export const videoStudio = {
         timeoutMs: 120_000,
       })
       controller.signal.throwIfAborted()
-      if (blob.size > VIDEO_CONTENT_MAX_BYTES) throw new RangeError('视频超过 100 MB 读取上限。')
+      if (blob.size > VIDEO_CONTENT_MAX_BYTES) throw new RangeError('视频超过 300 MB 读取上限。')
       if (!(blob.size > 0) || !videoTypes.has(blob.type)) throw new TypeError('未收到可用的视频文件。')
       return blob
     } finally {

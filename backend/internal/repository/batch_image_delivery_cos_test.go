@@ -5,6 +5,7 @@ package repository
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -635,7 +636,7 @@ func TestBatchImageCOSPutUsesShanghaiRelayForVideoAndCCKeys(t *testing.T) {
 		lastRelayBody = b
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, `{"bytes":29}`)
+		_, _ = fmt.Fprintf(w, `{"bytes":%d,"sha256":"%x"}`, len(b), sha256.Sum256(b))
 	}))
 	t.Cleanup(relayServer.Close)
 
@@ -696,6 +697,7 @@ func TestBatchImageCOSPutFallsBackWhenShanghaiRelayUnsupportedOrUnavailable(t *t
 		{name: "404 backs off and falls back to direct COS", relayStatus: http.StatusNotFound, wantSecondRelay: 1},
 		{name: "400 falls back to direct COS without backoff", relayStatus: http.StatusBadRequest, wantSecondRelay: 2},
 		{name: "502 falls back to direct COS without backoff", relayStatus: http.StatusBadGateway, wantSecondRelay: 2},
+		{name: "200 with mismatched SHA falls back to direct COS", relayStatus: http.StatusOK, wantSecondRelay: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var (
@@ -716,6 +718,9 @@ func TestBatchImageCOSPutFallsBackWhenShanghaiRelayUnsupportedOrUnavailable(t *t
 				relayHits.Add(1)
 				_, _ = io.Copy(io.Discard, r.Body)
 				w.WriteHeader(tc.relayStatus)
+				if tc.relayStatus == http.StatusOK {
+					_, _ = fmt.Fprintf(w, `{"bytes":%d,"sha256":"%x"}`, len(payload), sha256.Sum256([]byte("other content")))
+				}
 			}))
 			t.Cleanup(relayServer.Close)
 

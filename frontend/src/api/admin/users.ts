@@ -443,6 +443,11 @@ export interface FrozenHoldItem {
   model?: string
   state: string
   review_reason?: string
+  delivery_phase?: string
+  failure_code?: string
+  archive_attempts?: number
+  upstream_succeeded_at?: string
+  allow_retry_archive?: boolean
   hold_amount: number
   currency?: string
   created_at: string
@@ -466,6 +471,7 @@ export interface ReleaseFrozenHoldRequest {
   record_id?: string
   action: 'release_to_balance' | 'confirm_captured'
   reason: string
+  confirm_unrecoverable?: boolean
 }
 
 export interface ReleaseFrozenHoldResponse {
@@ -476,6 +482,17 @@ export interface ReleaseFrozenHoldResponse {
   amount: number
   balance: number
   frozen_balance: number
+}
+
+export interface RetryFrozenHoldArchiveRequest {
+  source: 'cc_video' | 'cc_video_jobs'
+  record_id: string
+  reason?: string
+}
+
+export interface RetryFrozenHoldArchiveResponse {
+  record_id: string
+  accepted: boolean
 }
 
 export async function getFrozenHolds(id: number): Promise<UserFrozenHoldsReport> {
@@ -494,6 +511,17 @@ export async function releaseFrozenHold(
   return data
 }
 
+export async function retryFrozenHoldArchive(
+  id: number,
+  payload: RetryFrozenHoldArchiveRequest
+): Promise<RetryFrozenHoldArchiveResponse> {
+  const { data } = await apiClient.post<RetryFrozenHoldArchiveResponse>(
+    `/admin/users/${id}/frozen-holds/retry-archive`,
+    payload
+  )
+  return data
+}
+
 export const usersAPI = {
   list,
   getById,
@@ -503,6 +531,7 @@ export const usersAPI = {
   updateBalance,
   getFrozenHolds,
   releaseFrozenHold,
+  retryFrozenHoldArchive,
   updateConcurrency,
   batchUpdateLimits,
   findBlacklistedEmailUsers,

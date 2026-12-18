@@ -213,6 +213,10 @@ SHANGHAI_DELIVERY_ENV_KEYS=(
   BATCH_IMAGE_SHANGHAI_DELIVERY_URL BATCH_IMAGE_SHANGHAI_DELIVERY_CANARY_USER_ID BATCH_IMAGE_SHANGHAI_DELIVERY_ALL_USERS
 )
 SHANGHAI_DELIVERY_OVERRIDE=false
+SHANGHAI_VIDEO_FETCH_ENV_KEYS=(
+  BATCH_IMAGE_SHANGHAI_VIDEO_FETCH_ENABLED BATCH_IMAGE_SHANGHAI_VIDEO_FETCH_CANARY_USER_ID
+)
+SHANGHAI_VIDEO_FETCH_OVERRIDE=false
 URL_ALLOWLIST_ENV_KEYS=(
   SECURITY_URL_ALLOWLIST_ENABLED
   SECURITY_URL_ALLOWLIST_ALLOW_INSECURE_HTTP
@@ -602,7 +606,7 @@ resolve_image_delivery_rollback_profile() {
   local key value inspect_env
   inspect_env="$(docker inspect "$NEW_CONTAINER" --format '{{range .Config.Env}}{{println .}}{{end}}')" \
     || die "rollback image delivery target environment is unavailable"
-  for key in IMAGE_UPSCALE_ALIYUN_ENABLED IMAGE_UPSCALE_ALIYUN_AGENT_SOCKET "${IMAGE_UPSCALE_COLAB_ENV_KEYS[@]}" "${SHANGHAI_DELIVERY_ENV_KEYS[@]}"; do
+  for key in IMAGE_UPSCALE_ALIYUN_ENABLED IMAGE_UPSCALE_ALIYUN_AGENT_SOCKET "${IMAGE_UPSCALE_COLAB_ENV_KEYS[@]}" "${SHANGHAI_DELIVERY_ENV_KEYS[@]}" "${SHANGHAI_VIDEO_FETCH_ENV_KEYS[@]}"; do
     if ! value="$(printf '%s\n' "$inspect_env" | awk -v key="$key" '
       index($0, key "=") == 1 { value = substr($0, length(key) + 2); count++ }
       END { if (count > 1) exit 1; if (count == 1) print "present:" value }
@@ -632,16 +636,19 @@ resolve_image_delivery_rollback_profile() {
 }
 
 validate_shanghai_delivery_runtime() {
-  local key count=0
+  local key count=0 video_count=0
   for key in "${SHANGHAI_DELIVERY_ENV_KEYS[@]}"; do
     if [ "${!key+x}" = x ]; then count=$((count + 1)); fi
   done
-  [ "$count" -ne 0 ] || return 0
-  [ "$count" -eq "${#SHANGHAI_DELIVERY_ENV_KEYS[@]}" ] || die "incomplete Shanghai image delivery profile"
-  SHANGHAI_DELIVERY_OVERRIDE=true
-  require_bool BATCH_IMAGE_SHANGHAI_DELIVERY_ALL_USERS "$BATCH_IMAGE_SHANGHAI_DELIVERY_ALL_USERS"
-  python3 - "$BATCH_IMAGE_SHANGHAI_DELIVERY_URL" "$BATCH_IMAGE_SHANGHAI_DELIVERY_CANARY_USER_ID" \
-    "$BATCH_IMAGE_SHANGHAI_DELIVERY_ALL_USERS" "${IMAGE_UPSCALE_ALIYUN_ENABLED}" <<'PY' || die "invalid Shanghai image delivery profile"
+  for key in "${SHANGHAI_VIDEO_FETCH_ENV_KEYS[@]}"; do
+    if [ "${!key+x}" = x ]; then video_count=$((video_count + 1)); fi
+  done
+  if [ "$count" -ne 0 ]; then
+    [ "$count" -eq "${#SHANGHAI_DELIVERY_ENV_KEYS[@]}" ] || die "incomplete Shanghai image delivery profile"
+    SHANGHAI_DELIVERY_OVERRIDE=true
+    require_bool BATCH_IMAGE_SHANGHAI_DELIVERY_ALL_USERS "$BATCH_IMAGE_SHANGHAI_DELIVERY_ALL_USERS"
+    python3 - "$BATCH_IMAGE_SHANGHAI_DELIVERY_URL" "$BATCH_IMAGE_SHANGHAI_DELIVERY_CANARY_USER_ID" \
+      "$BATCH_IMAGE_SHANGHAI_DELIVERY_ALL_USERS" "${IMAGE_UPSCALE_ALIYUN_ENABLED}" <<'PY' || die "invalid Shanghai image delivery profile"
 import ipaddress
 import re
 import sys
@@ -657,6 +664,31 @@ try:
 except ValueError:
     allowed = False
 sys.exit(0 if allowed and aliyun == "true" and (all_users == "false" or canary == "0") else 1)
+PY
+  fi
+  [ "$video_count" -ne 0 ] || return 0
+  [ "$video_count" -eq "${#SHANGHAI_VIDEO_FETCH_ENV_KEYS[@]}" ] || die "incomplete Shanghai video fetch profile"
+  SHANGHAI_VIDEO_FETCH_OVERRIDE=true
+  require_bool BATCH_IMAGE_SHANGHAI_VIDEO_FETCH_ENABLED "$BATCH_IMAGE_SHANGHAI_VIDEO_FETCH_ENABLED"
+  python3 - "${BATCH_IMAGE_SHANGHAI_DELIVERY_URL:-}" "$BATCH_IMAGE_SHANGHAI_VIDEO_FETCH_ENABLED" \
+    "$BATCH_IMAGE_SHANGHAI_VIDEO_FETCH_CANARY_USER_ID" <<'PY' || die "invalid Shanghai video fetch profile"
+import ipaddress
+import re
+import sys
+
+url, enabled, canary = sys.argv[1:]
+if not re.fullmatch(r"0|[1-9][0-9]{0,18}", canary) or int(canary) > 2**63 - 1:
+    sys.exit(1)
+if enabled == "true" and canary != "0":
+    sys.exit(1)
+if enabled == "false" and canary == "0":
+    sys.exit(0)
+match = re.fullmatch(r"http://(100\.[0-9]+\.[0-9]+\.[0-9]+):18486", url)
+try:
+    allowed = match and ipaddress.IPv4Address(match[1]) in ipaddress.IPv4Network("100.64.0.0/10")
+except ValueError:
+    allowed = False
+sys.exit(0 if allowed else 1)
 PY
 }
 
@@ -868,14 +900,24 @@ container_matches_image_upscale_env() {
 
 container_matches_shanghai_delivery_env() {
   local inspect_env="$1" key actual_value
-  [ "$SHANGHAI_DELIVERY_OVERRIDE" = true ] || return 0
-  for key in "${SHANGHAI_DELIVERY_ENV_KEYS[@]}"; do
-    actual_value="$(awk -v key="$key" '
-      index($0, key "=") == 1 { value = substr($0, length(key) + 2); count++ }
-      END { if (count != 1) exit 1; print value }
-    ' "$inspect_env")" || return 1
-    [ "$actual_value" = "${!key}" ] || return 1
-  done
+  if [ "$SHANGHAI_DELIVERY_OVERRIDE" = true ]; then
+    for key in "${SHANGHAI_DELIVERY_ENV_KEYS[@]}"; do
+      actual_value="$(awk -v key="$key" '
+        index($0, key "=") == 1 { value = substr($0, length(key) + 2); count++ }
+        END { if (count != 1) exit 1; print value }
+      ' "$inspect_env")" || return 1
+      [ "$actual_value" = "${!key}" ] || return 1
+    done
+  fi
+  if [ "$SHANGHAI_VIDEO_FETCH_OVERRIDE" = true ]; then
+    for key in "${SHANGHAI_VIDEO_FETCH_ENV_KEYS[@]}"; do
+      actual_value="$(awk -v key="$key" '
+        index($0, key "=") == 1 { value = substr($0, length(key) + 2); count++ }
+        END { if (count != 1) exit 1; print value }
+      ' "$inspect_env")" || return 1
+      [ "$actual_value" = "${!key}" ] || return 1
+    done
+  fi
 }
 
 container_matches_fixed_egress_compatibility_env() {
@@ -1253,6 +1295,9 @@ make_runtime_env_file() {
 	  BATCH_IMAGE_SHANGHAI_DELIVERY_URL|BATCH_IMAGE_SHANGHAI_DELIVERY_CANARY_USER_ID|BATCH_IMAGE_SHANGHAI_DELIVERY_ALL_USERS)
 		[ "$SHANGHAI_DELIVERY_OVERRIDE" = false ] || continue
 		;;
+	  BATCH_IMAGE_SHANGHAI_VIDEO_FETCH_ENABLED|BATCH_IMAGE_SHANGHAI_VIDEO_FETCH_CANARY_USER_ID)
+		[ "$SHANGHAI_VIDEO_FETCH_OVERRIDE" = false ] || continue
+		;;
 	  BATCH_IMAGE_DELIVERY_COS_ACCESS_KEY_VAULT_REF|BATCH_IMAGE_DELIVERY_COS_SECRET_ACCESS_KEY_VAULT_REF|BATCH_IMAGE_DELIVERY_COS_VAULT_AGENT_SOCKET)
 		continue
 		;;
@@ -1306,6 +1351,11 @@ make_runtime_env_file() {
 	write_image_upscale_overrides "$output_file"
 	if [ "$SHANGHAI_DELIVERY_OVERRIDE" = true ]; then
 	  for key in "${SHANGHAI_DELIVERY_ENV_KEYS[@]}"; do
+		printf '%s=%s\n' "$key" "${!key}" >>"$output_file"
+	  done
+	fi
+	if [ "$SHANGHAI_VIDEO_FETCH_OVERRIDE" = true ]; then
+	  for key in "${SHANGHAI_VIDEO_FETCH_ENV_KEYS[@]}"; do
 		printf '%s=%s\n' "$key" "${!key}" >>"$output_file"
 	  done
 	fi

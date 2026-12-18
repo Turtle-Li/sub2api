@@ -127,6 +127,29 @@
                       · {{ item.review_reason }}
                     </span>
                   </div>
+                  <div
+                    v-if="item.delivery_phase || item.failure_code || (item.archive_attempts ?? 0) > 0 || item.upstream_succeeded_at"
+                    class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-gray-500 dark:text-dark-400"
+                  >
+                    <span
+                      v-if="item.delivery_phase"
+                      class="rounded bg-blue-50 px-1.5 py-0.5 font-medium text-blue-700 dark:bg-blue-950/40 dark:text-blue-300"
+                    >
+                      {{ formatDeliveryPhase(item.delivery_phase) }}
+                    </span>
+                    <span v-if="item.failure_code" class="font-mono text-rose-600 dark:text-rose-300">
+                      {{ item.failure_code }}
+                    </span>
+                    <span v-if="(item.archive_attempts ?? 0) > 0">
+                      归档尝试 {{ item.archive_attempts }} 次
+                    </span>
+                    <span
+                      v-if="item.upstream_succeeded_at"
+                      :class="isSourceExpiringSoon(item.upstream_succeeded_at) ? 'font-medium text-rose-600 dark:text-rose-300' : ''"
+                    >
+                      上游成功 {{ formatDateTime(item.upstream_succeeded_at) }}{{ isSourceExpiringSoon(item.upstream_succeeded_at) ? '（临近源片过期）' : '' }}
+                    </span>
+                  </div>
                 </td>
                 <td class="whitespace-nowrap px-3.5 py-3">
                   <span
@@ -147,25 +170,47 @@
                   {{ formatDateTime(item.created_at) }}
                 </td>
                 <td class="whitespace-nowrap px-3.5 py-3 text-right">
-                  <div v-if="item.releasable" class="inline-flex items-center gap-1.5">
+                  <div v-if="item.allow_retry_archive || item.releasable" class="inline-flex flex-wrap items-center justify-end gap-1.5">
                     <button
+                      v-if="item.allow_retry_archive"
                       type="button"
-                      class="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-emerald-700 disabled:opacity-50"
+                      class="rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
                       :disabled="submittingKey !== null"
-                      @click="handleRelease(item.source, item.record_id, 'release_to_balance', item.hold_amount)"
+                      @click="handleRetryArchive(item)"
                     >
-                      {{ submittingKey === `${item.source}:${item.record_id}:release_to_balance` ? '释放中...' : '退回余额' }}
+                      {{ submittingKey === `${item.source}:${item.record_id}:retry_archive` ? '入队中...' : '重新归档' }}
+                    </button>
+                    <button
+                      v-if="item.releasable"
+                      type="button"
+                      class="rounded-lg px-2.5 py-1 text-[11px] font-medium text-white transition-colors disabled:opacity-50"
+                      :class="
+                        requiresUnrecoverableConfirm(item)
+                          ? 'bg-rose-600 hover:bg-rose-700'
+                          : 'bg-emerald-600 hover:bg-emerald-700'
+                      "
+                      :disabled="submittingKey !== null"
+                      @click="handleRelease(item.source, item.record_id, 'release_to_balance', item.hold_amount, item)"
+                    >
+                      {{
+                        submittingKey === `${item.source}:${item.record_id}:release_to_balance`
+                          ? '释放中...'
+                          : requiresUnrecoverableConfirm(item)
+                            ? '确认丢失并退款'
+                            : '退回余额'
+                      }}
                     </button>
                     <button
                       v-if="
-                        item.allow_confirm_captured ||
-                        (item.source !== 'cli_team_sync' &&
-                          (item.native_id || item.source === 'canvas_bgm_jobs'))
+                        item.releasable &&
+                        (item.allow_confirm_captured ||
+                          (item.source !== 'cli_team_sync' &&
+                            (item.native_id || item.source === 'canvas_bgm_jobs')))
                       "
                       type="button"
                       class="rounded-lg border border-gray-300 px-2.5 py-1 text-[11px] font-medium text-gray-700 transition-colors hover:bg-gray-100 disabled:opacity-50 dark:border-dark-600 dark:text-gray-200 dark:hover:bg-dark-700"
                       :disabled="submittingKey !== null"
-                      @click="handleRelease(item.source, item.record_id, 'confirm_captured', item.hold_amount)"
+                      @click="handleRelease(item.source, item.record_id, 'confirm_captured', item.hold_amount, item)"
                     >
                       {{ submittingKey === `${item.source}:${item.record_id}:confirm_captured` ? '处理中...' : '确认已扣' }}
                     </button>
@@ -198,7 +243,7 @@
 import { computed, ref, watch } from 'vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import { adminAPI } from '@/api/admin'
-import type { UserFrozenHoldsReport } from '@/api/admin/users'
+import type { FrozenHoldItem, UserFrozenHoldsReport } from '@/api/admin/users'
 import type { AdminUser } from '@/types'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
@@ -260,11 +305,59 @@ async function loadReport() {
   }
 }
 
+function formatDeliveryPhase(phase: string): string {
+  const labels: Record<string, string> = {
+    archiving: '归档中',
+    archived: '已归档待结算',
+    delivery_failed: '归档挂起',
+  }
+  return labels[phase] || phase
+}
+
+function isSourceExpiringSoon(succeededAt?: string): boolean {
+  if (!succeededAt) return false
+  const ts = Date.parse(succeededAt)
+  return Number.isFinite(ts) && Date.now() - ts >= 18 * 60 * 60 * 1000
+}
+
+function requiresUnrecoverableConfirm(item?: FrozenHoldItem): boolean {
+  return Boolean(item && item.source === 'cc_video_jobs' && item.upstream_succeeded_at)
+}
+
+async function handleRetryArchive(item: FrozenHoldItem) {
+  if (!props.user) return
+  if (
+    !window.confirm(
+      `确认将任务 ${item.public_id || item.record_id} 重新入队归档（不重新生成、不扣款）？`
+    )
+  ) {
+    return
+  }
+  const key = `${item.source}:${item.record_id}:retry_archive`
+  submittingKey.value = key
+  try {
+    await adminAPI.users.retryFrozenHoldArchive(props.user.id, {
+      source: 'cc_video',
+      record_id: item.record_id,
+      reason: reason.value.trim() || undefined,
+    })
+    appStore.showSuccess('已重新入队归档（202），后台正在拉取或结算，请稍后刷新查看状态')
+    await loadReport()
+    emit('updated')
+  } catch (err: any) {
+    appStore.showError(err?.response?.data?.message || err?.message || '重新入队归档失败，请先刷新状态')
+    await loadReport()
+  } finally {
+    submittingKey.value = null
+  }
+}
+
 async function handleRelease(
   source: string,
   recordId: string,
   action: 'release_to_balance' | 'confirm_captured',
-  amount: number
+  amount: number,
+  item?: FrozenHoldItem
 ) {
   if (!props.user) return
   const trimmedReason = reason.value.trim()
@@ -272,8 +365,12 @@ async function handleRelease(
     appStore.showError('请先填写至少 2 个字的操作说明')
     return
   }
+  const confirmUnrecoverable = action === 'release_to_balance' && requiresUnrecoverableConfirm(item)
   const actionLabel = action === 'release_to_balance' ? '释放冻结并退回可用余额' : '确认已消费并核销冻结金额'
-  if (!window.confirm(`确认对 ${props.user.email} 执行「${actionLabel}」（${formatMoney(amount)}）？此操作将写入审计日志。`)) {
+  const promptText = confirmUnrecoverable
+    ? `【高风险：上游已生成成功，成本已发生】\n确认已人工核实任务 ${item?.public_id || recordId} 的成片永久丢失且无法通过「重新归档」恢复，需退回冻结金额 ${formatMoney(amount)} 至 ${props.user.email} 可用余额？\n此操作将携带不可恢复确认标记写入审计日志。`
+    : `确认对 ${props.user.email} 执行「${actionLabel}」（${formatMoney(amount)}）？此操作将写入审计日志。`
+  if (!window.confirm(promptText)) {
     return
   }
 
@@ -285,6 +382,7 @@ async function handleRelease(
       record_id: recordId || undefined,
       action,
       reason: trimmedReason,
+      ...(confirmUnrecoverable ? { confirm_unrecoverable: true } : {}),
     })
     appStore.showSuccess(`已处理 ${formatMoney(res.amount)}，当前冻结余额 ${formatMoney(res.frozen_balance)}`)
     await loadReport()

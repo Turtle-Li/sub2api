@@ -124,10 +124,13 @@ func (s *OpsAlertEvaluatorService) dispatchAlertDelivery(ctx context.Context, de
 	if err != nil {
 		return deferPolicy("rule_unavailable")
 	}
-	if rule != nil && rule.MetricType == OpsAlertMetricCCVideoIncident && event.Status != "firing" {
-		return s.finishAlertDelivery(ctx, delivery, OpsAlertDeliverySkipped, now, "incident_resolved")
+	if rule != nil && IsVideoIncidentMetric(rule.MetricType) && event.Status != OpsAlertStatusFiring {
+		notifyRecovered := rule.MetricType == OpsAlertMetricGoodPutVideoIncident || rule.MetricType == OpsAlertMetricWorkBuddyVideoIncident
+		if !notifyRecovered || event.Status != "resolved" || !now.Before(event.FiredAt.Add(30*time.Minute)) {
+			return s.finishAlertDelivery(ctx, delivery, OpsAlertDeliverySkipped, now, "incident_resolved")
+		}
 	}
-	if rule == nil || !rule.Enabled || rule.MetricType == OpsAlertMetricGoodPutVideoIncident {
+	if rule == nil || !rule.Enabled {
 		return s.finishAlertDelivery(ctx, delivery, OpsAlertDeliverySkipped, now, "rule_disabled")
 	}
 	silenced, err := s.opsAlertDeliverySilenced(ctx, rule, event, now)

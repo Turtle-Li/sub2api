@@ -30,8 +30,8 @@ const CCVideoCreate GrokMediaEndpoint = "cc_video_create"
 var (
 	ccNativeID            = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 	ccPublicID            = regexp.MustCompile(`^ccv_[a-f0-9]{32}$`)
-	ErrCCInputUnavailable = errors.New("inline CC media inputs require private COS storage")
-	errCCInvalid          = errors.New("invalid CC video model, duration, canvas or media")
+	ErrCCInputUnavailable = errors.New("暂时无法保存视频参考素材，本次未扣费，请稍后重试")
+	errCCInvalid          = errors.New("视频参数无效，请检查模型、时长、画幅和参考素材")
 	errCCUnconfirmed      = errors.New("CC video outcome unconfirmed; do not resubmit")
 	errCCNotSent          = errors.New("CC video not dispatched")
 )
@@ -258,6 +258,7 @@ type ccReceipt struct {
 	URL                string `json:"-"`
 	Reason             string `json:"-"`
 	ChannelUnavailable bool   `json:"-"`
+	RateLimited        bool   `json:"-"`
 }
 
 const ccReceiptLimit = 256 << 10
@@ -809,6 +810,7 @@ func (s *OpenAIGatewayService) sendCC(ctx context.Context, a *Account, native st
 		case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity, http.StatusTooManyRequests:
 			// Only a complete, conflict-free rejection is safe to refund.
 			if result, ok := ccRejectionBytes(b, resp.StatusCode); complete && ok {
+				result.RateLimited = resp.StatusCode == http.StatusTooManyRequests
 				logger.L().Warn("cc_video.upstream_rejected",
 					zap.Int64("account_id", a.ID),
 					zap.Int("http_status", resp.StatusCode),

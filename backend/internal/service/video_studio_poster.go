@@ -357,6 +357,40 @@ func (s *OpenAIGatewayService) previewCCStudioFile(ctx context.Context, j VideoS
 	}
 }
 
+var ccPreviewSlots = make(chan struct{}, 2)
+
+func (s *OpenAIGatewayService) previewCCStudioObject(j VideoStudioJob) {
+	select {
+	case ccPreviewSlots <- struct{}{}:
+	default:
+		return
+	}
+	go func() {
+		defer func() { <-ccPreviewSlots }()
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		if !runtimegate.SharedWorkAllowed() {
+			return
+		}
+		file, err := downloadCCVideo(ctx, func(ctx context.Context) (*http.Response, error) {
+			body, size, _, err := s.mediaCloud.OpenArchivedVideo(ctx, j.MediaObjectKey)
+			if err != nil {
+				return nil, err
+			}
+			if size != j.MediaSizeBytes {
+				_ = body.Close()
+				return nil, errors.New("archive size mismatch")
+			}
+			return &http.Response{Body: body, ContentLength: size, StatusCode: http.StatusOK}, nil
+		}, 15*time.Second)
+		if err != nil {
+			return
+		}
+		defer func() { _ = file.Close() }()
+		s.previewCCStudioFile(ctx, j, file)
+	}()
+}
+
 func (s *OpenAIGatewayService) studioMediaWriter() VideoStudioDurationWriter {
 	repo := s.usageBillingRepo
 	if c, ok := repo.(*UsageBillingLaneCombiner); ok && c != nil {

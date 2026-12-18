@@ -57,6 +57,10 @@ func (h *OpenAIGatewayHandler) prepareMuseMedia(c *gin.Context, log *zap.Logger,
 	}
 	images, err := req.PrepareReferences(c.Request.Context())
 	if err != nil {
+		if info.Model == service.MuseVideoModel {
+			videoError(c, http.StatusBadRequest, "invalid_request_error", "参考素材准备失败，本次未扣费，请检查素材后重试")
+			return false
+		}
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return false
 	}

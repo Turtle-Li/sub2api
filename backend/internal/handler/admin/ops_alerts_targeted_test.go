@@ -109,3 +109,13 @@ func TestOpsTargetedAlertHandlerValidationAndClearing(t *testing.T) {
 	require.Equal(t, http.StatusOK, res.Code, res.Body.String())
 	require.Equal(t, &service.OpsAlertNotificationUpdate{}, repo.writes[len(repo.writes)-1].NotificationUpdate)
 }
+
+func TestOpsAlertVideoIncidentDefaultWindows(t *testing.T) {
+	for _, metric := range []string{service.OpsAlertMetricHiAPIVideoIncident, service.OpsAlertMetricMuseVideoIncident} {
+		var raw map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal([]byte(fmt.Sprintf(`{"name":"video rule","metric_type":%q,"operator":">","threshold":0,"window_minutes":30}`, metric)), &raw))
+		rule, err := validateOpsAlertRulePayload(raw)
+		require.NoError(t, err)
+		require.Equal(t, 30, rule.WindowMinutes)
+	}
+}

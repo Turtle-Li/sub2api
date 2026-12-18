@@ -14,7 +14,7 @@ func (h *OpenAIGatewayHandler) forwardStudioWalletMuse(c *gin.Context, ctx conte
 		if err == nil {
 			h.gatewayService.ObserveMuseStudioJob(ctx, j, r)
 		} else if !c.Writer.Written() && !service.IsResponseCommitted(c) {
-			h.errorResponse(c, 502, "upstream_error", "Could not read Muse receipt")
+			videoError(c, 502, "upstream_error", service.VideoPollMessage)
 		}
 		return
 	}
@@ -28,16 +28,16 @@ func (h *OpenAIGatewayHandler) forwardStudioWalletMuse(c *gin.Context, ctx conte
 	}
 	switch {
 	case errors.Is(err, service.ErrVideoStudioWalletUnavailable):
-		h.errorResponse(c, 503, "studio_wallet_unavailable", "Video wallet unavailable before submission")
+		videoError(c, 503, "studio_wallet_unavailable", service.VideoUnavailableMessage)
 	case errors.Is(err, service.ErrGoodPutVideoFunds):
-		h.errorResponse(c, 402, "insufficient_balance", "Insufficient available wallet balance")
+		videoError(c, 402, "insufficient_balance", "余额或可用额度不足，本次未扣费")
 	case errors.Is(err, service.ErrGoodPutVideoLimit):
-		h.errorResponse(c, 429, "video_wallet_limit", "A video is already awaiting settlement")
+		videoError(c, 429, "video_wallet_limit", "已有任务正在处理或待确认，请查询原任务，切勿重复生成")
 	case errors.Is(err, service.ErrGoodPutVideoGroup):
-		h.errorResponse(c, 403, "group_unavailable", "Video wallet group unavailable")
+		videoError(c, 403, "group_unavailable", "当前分组未开通此视频模型")
 	case errors.Is(err, service.ErrVideoStudioQuoteChanged):
-		h.errorResponse(c, 409, "studio_quote_changed", "Confirm the updated video quote")
+		videoError(c, 409, "studio_quote_changed", "报价已变化，请重新确认")
 	default:
-		h.errorResponse(c, 502, "studio_receipt_uncertain", "Could not confirm the Muse submission; do not submit again")
+		videoError(c, 502, "studio_receipt_uncertain", service.VideoReviewMessage)
 	}
 }

@@ -400,6 +400,8 @@ type BatchImageConfig struct {
 	ShanghaiDeliveryURL            string `mapstructure:"shanghai_delivery_url"`
 	ShanghaiDeliveryCanaryUserID   int64  `mapstructure:"shanghai_delivery_canary_user_id"`
 	ShanghaiDeliveryAllUsers       bool   `mapstructure:"shanghai_delivery_all_users"`
+	ShanghaiVideoFetchEnabled      bool   `mapstructure:"shanghai_video_fetch_enabled"`
+	ShanghaiVideoFetchCanaryUserID int64  `mapstructure:"shanghai_video_fetch_canary_user_id"`
 	// DirectCheckpointDelivery routes OpenAI-provider-backed batch jobs through
 	// DB source checkpoints and per-item COS delivery (with Shanghai jumpbox
 	// acceleration when enabled) instead of combined results.jsonl round-trips.
@@ -2838,6 +2840,8 @@ func setDefaults() {
 	viper.SetDefault("batch_image.shanghai_delivery_url", "")
 	viper.SetDefault("batch_image.shanghai_delivery_canary_user_id", 0)
 	viper.SetDefault("batch_image.shanghai_delivery_all_users", false)
+	viper.SetDefault("batch_image.shanghai_video_fetch_enabled", false)
+	viper.SetDefault("batch_image.shanghai_video_fetch_canary_user_id", 0)
 	viper.SetDefault("batch_image.direct_checkpoint_delivery", true)
 	viper.SetDefault("batch_image.delivery_cos_force_path_style", false)
 	viper.SetDefault("batch_image.delivery_cdn_base_url", "")
@@ -3965,6 +3969,9 @@ func (c *Config) Validate() error {
 	}
 	if c.BatchImage.ShanghaiDeliveryAllUsers && (c.BatchImage.ShanghaiDeliveryURL == "" || c.BatchImage.ShanghaiDeliveryCanaryUserID != 0) {
 		return fmt.Errorf("batch_image.shanghai_delivery_all_users requires the private controller URL and no canary user ID")
+	}
+	if id := c.BatchImage.ShanghaiVideoFetchCanaryUserID; id < 0 || c.BatchImage.ShanghaiVideoFetchEnabled && id != 0 || (id > 0 || c.BatchImage.ShanghaiVideoFetchEnabled) && c.BatchImage.ShanghaiDeliveryURL == "" {
+		return fmt.Errorf("batch_image.shanghai_video_fetch requires a controller and either all users or a positive canary ID")
 	}
 	if c.BatchImage.ShanghaiDeliveryURL != "" {
 		if err := shanghaidelivery.ValidateControlURL(c.BatchImage.ShanghaiDeliveryURL); err != nil {

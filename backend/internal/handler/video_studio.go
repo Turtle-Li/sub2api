@@ -283,7 +283,7 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 	if err == nil {
 		if middleware.GetCLIPrincipal(c) != nil {
 			c.Set(cliPollOnly, true)
-			middleware.AbortWithError(c, 409, "VIDEO_REQUEST_ID_EXISTS", "Query the original request_id; do not resubmit")
+			middleware.AbortWithError(c, 409, "VIDEO_REQUEST_ID_EXISTS", "提交结果待核实，请查询原任务状态，切勿重复生成")
 			return
 		}
 		if !studioAgentOwnsJob(c, existing) {
@@ -583,6 +583,14 @@ func (h *OpenAIGatewayHandler) VideoStudioSubmit(c *gin.Context) {
 			studioStop(c, 429, ccVideoLimitMessage)
 			return
 		}
+		if code := r.errorKind(); code == "video_unavailable" || code == "rate_limit_error" || strings.HasSuffix(code, "_video_no_eligible_account") || code == "video_no_eligible_account" {
+			msg := service.VideoUnavailableMessage
+			if code == "rate_limit_error" {
+				msg = service.VideoBusyMessage
+			}
+			c.AbortWithStatusJSON(r.status, gin.H{"code": r.status, "reason": code, "message": msg, "retry_policy": "retry_after_delay", "charged": false})
+			return
+		}
 		studioStop(c, r.status, studioFailureMessage(r.status, r.errorKind()))
 		return
 	}
@@ -763,7 +771,7 @@ func studioContentPending(c *gin.Context, id string, cli bool) {
 	const message = "视频尚未就绪，请勿重复生成，请稍后重试下载原任务"
 	c.Header("Retry-After", "5")
 	if cli {
-		c.AbortWithStatusJSON(409, gin.H{"code": 409, "reason": "video_not_ready", "resource_id": id, "retry_policy": "poll_only", "message": message})
+		c.AbortWithStatusJSON(409, gin.H{"code": 409, "reason": "video_not_ready", "resource_id": id, "retry_policy": "poll_only", "resubmit_allowed": false, "message": message})
 		return
 	}
 	studioStop(c, 409, message)

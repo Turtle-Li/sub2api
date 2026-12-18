@@ -141,14 +141,14 @@ func (t GoodPutVideoTask) Public(model string, billedSeconds int) gin.H {
 		}
 		out["video_url"] = "/v1/videos/" + t.ID() + "/content"
 	case "failed":
-		out["error"] = gin.H{"code": "generation_failed", "message": "GoodPut did not generate this video"}
+		out["error"] = gin.H{"code": "generation_failed", "message": VideoFailedMessage}
 	}
 	return out
 }
 
 func (s *OpenAIGatewayService) GetGoodPutVideoTask(ctx context.Context, account *Account, nativeID string) (GoodPutVideoTask, error) {
 	if !goodPutNativeVideoID.MatchString(nativeID) {
-		return GoodPutVideoTask{}, &GoodPutVideoError{Status: 404, Code: "not_found_error", Message: "Video task not found"}
+		return GoodPutVideoTask{}, &GoodPutVideoError{Status: 404, Code: "not_found_error", Message: "未找到该视频任务"}
 	}
 	return s.sendGoodPutVideo(ctx, account, http.MethodGet, goodPutVideoOrigin+"/v1/videos/"+nativeID, nativeID, nil)
 }
@@ -299,21 +299,21 @@ func (s *OpenAIGatewayService) doGoodPutVideoRequest(ctx context.Context, accoun
 func classifyGoodPutVideoError(resp *http.Response) error {
 	switch resp.StatusCode {
 	case http.StatusBadRequest, http.StatusUnprocessableEntity:
-		return &GoodPutVideoError{Status: resp.StatusCode, Code: "invalid_request_error", Message: "GoodPut rejected the video parameters or references", submissionRejected: true}
+		return &GoodPutVideoError{Status: resp.StatusCode, Code: "invalid_request_error", Message: "视频参数或素材不符合要求，请检查格式、大小和时长", submissionRejected: true}
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return &GoodPutVideoError{Status: 502, Code: "upstream_error", Message: "GoodPut rejected account access", submissionRejected: true}
+		return &GoodPutVideoError{Status: 502, Code: "upstream_error", Message: "视频通道暂不可用，请稍后重试", submissionRejected: true}
 	case http.StatusRequestEntityTooLarge:
-		return &GoodPutVideoError{Status: 413, Code: "invalid_request_error", Message: "GoodPut rejected the video request size", submissionRejected: true}
+		return &GoodPutVideoError{Status: 413, Code: "invalid_request_error", Message: "视频请求过大，请压缩素材后重试", submissionRejected: true}
 	case http.StatusNotFound:
-		return &GoodPutVideoError{Status: 404, Code: "not_found_error", Message: "The task or model is unavailable from GoodPut", submissionRejected: true}
+		return &GoodPutVideoError{Status: 404, Code: "not_found_error", Message: "视频任务或模型不可用，请核对后再查询", submissionRejected: true}
 	case http.StatusTooManyRequests:
 		var payload struct {
 			Error struct{ Code string } `json:"error"`
 		}
 		if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&payload); err == nil && payload.Error.Code == "credit_balance_exhausted" {
-			return &GoodPutVideoError{Status: 429, Code: "credit_balance_exhausted", Message: "The GoodPut account has insufficient balance", submissionRejected: true}
+			return &GoodPutVideoError{Status: 429, Code: "credit_balance_exhausted", Message: "视频通道暂不可用，请稍后重试", submissionRejected: true}
 		}
-		return &GoodPutVideoError{Status: 429, Code: "rate_limit_error", Message: "The GoodPut account is rate limited or has reached its quota", submissionRejected: true}
+		return &GoodPutVideoError{Status: 429, Code: "rate_limit_error", Message: "上游通道繁忙，请稍后重试", submissionRejected: true}
 	default:
 		return errors.New("GoodPut video upstream did not accept the request")
 	}

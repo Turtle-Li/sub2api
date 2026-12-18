@@ -128,7 +128,7 @@ func skillRequest(r http.Handler, path string, tags ...string) *httptest.Respons
 
 func checkSkillHeaders(t *testing.T, w *httptest.ResponseRecorder, version string) {
 	t.Helper()
-	require.Equal(t, "2.2.1", w.Header().Get("X-TTAI-CLI-Latest"))
+	require.Equal(t, "2.2.2", w.Header().Get("X-TTAI-CLI-Latest"))
 	require.Equal(t, version, w.Header().Get("X-TTAI-Skill-Version"))
 	require.Equal(t, "4", w.Header().Get("X-TTAI-Skill-Revision"))
 	require.Equal(t, "1", w.Header().Get("X-TTAI-Skill-Min-Revision"))
@@ -260,7 +260,7 @@ func TestCLISkillTopicAndConditionalGET(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	require.Equal(t, version, w.Header().Get("X-Sub2-Skill-Version"))
-	require.Equal(t, "2.2.1", w.Header().Get("X-Sub2-CLI-Latest"))
+	require.Equal(t, "2.2.2", w.Header().Get("X-Sub2-CLI-Latest"))
 }
 
 func TestCLIDistManifestCache(t *testing.T) {
@@ -329,7 +329,7 @@ func TestCLISkillSiteCacheAndDBFailure(t *testing.T) {
 
 		probe := skillRequest(r, "/api/v1/cli/v1/probe")
 		require.Equal(t, http.StatusNoContent, probe.Code)
-		require.Equal(t, "2.2.1", probe.Header().Get("X-TTAI-CLI-Latest"))
+		require.Equal(t, "2.2.2", probe.Header().Get("X-TTAI-CLI-Latest"))
 		require.Empty(t, probe.Header().Get("X-TTAI-Skill-Version"))
 		require.Empty(t, probe.Header().Get("X-TTAI-Skill-Revision"))
 	})

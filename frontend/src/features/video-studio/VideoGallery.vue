@@ -5,8 +5,8 @@
       <div v-for="id in outstanding" :key="id" class="vs-lookup-row"><code>{{ id }}</code><button type="button" class="vs-button" :disabled="checking && tracked === id" @click="lookup(id)">查询原任务</button></div>
     </div>
     <div v-if="tracked" ref="trackingPanel" class="vs-follow" tabindex="-1" aria-live="polite">
-      <div role="status"><strong>{{ auto ? '正在跟踪' : '原任务' }}</strong><span> · {{ trackedJob ? states[trackedJob.status] : '核对提交结果' }}</span>
-        <code>{{ tracked }}</code><p v-if="checkError" class="vs-error">{{ checkError }}</p></div>
+      <div role="status"><strong>{{ auto ? '正在跟踪' : '原任务' }}</strong><span> · {{ trackedJob ? jobStatusLabel(trackedJob) : '核对提交结果' }}</span>
+        <code>{{ tracked }}</code><p v-if="checkError" class="vs-error">{{ checkError }}</p><p v-else-if="trackedJob?.phase === 'delivery_delayed' && trackedJob.message" class="vs-billing">{{ trackedJob.message }}</p></div>
       <button type="button" class="vs-text" :disabled="checking" @click="readTracked">{{ checking ? '查询中…' : '更新状态' }}</button>
       <button type="button" class="vs-icon" aria-label="关闭任务跟踪" @click="stopTracking"><Icon name="x" size="xs" aria-hidden="true" /></button>
     </div>
@@ -38,10 +38,10 @@
       <p class="vs-hint mt-2">已过期成片不占默认列表，可在<button type="button" class="vs-text" @click="selectFilter('expired')">已过期</button>中查看历史参数。</p>
     </div>
     <ul v-else-if="visibleJobs.length" ref="cards" class="vs-cards">
-      <li v-for="job in visibleJobs" :key="job.id" :id="`vs-job-${job.id}`" tabindex="-1" :aria-label="`${modelLabel(job.model)}，${states[job.status]}`" class="vs-card" :class="{ 'is-tracked': tracked === job.id, 'is-failed': job.status === 'failed' }">
+      <li v-for="job in visibleJobs" :key="job.id" :id="`vs-job-${job.id}`" tabindex="-1" :aria-label="`${modelLabel(job.model)}，${jobStatusLabel(job)}`" class="vs-card" :class="{ 'is-tracked': tracked === job.id, 'is-failed': job.status === 'failed' }">
         <button type="button" class="vs-card-stage" :class="stageClass(job.size)" :aria-label="job.status === 'completed' ? '加载播放' : `查看 ${modelLabel(job.model)} 作品详情`" @click="delivery?.open(job, job.status === 'completed' ? 'play' : 'details', $event.currentTarget as HTMLElement)">
           <VideoPoster :job="job" :cache="posterCache" :revision="posterRevision" />
-          <span class="vs-stage-top"><span class="vs-status" :data-state="job.status"><i aria-hidden="true"></i>{{ states[job.status] }}</span></span>
+          <span class="vs-stage-top"><span class="vs-status" :data-state="jobStatusState(job)"><i aria-hidden="true"></i>{{ jobStatusLabel(job) }}</span></span>
           <span v-if="job.status === 'completed'" class="vs-stage-play" aria-hidden="true"><Icon name="play" size="sm" /></span>
           <span class="vs-stage-bottom"><span v-if="durationBadge(job)">{{ durationBadge(job) }}</span><span>{{ aspectLabel(job.size) }}</span></span>
         </button>
@@ -53,12 +53,12 @@
               <button v-if="canvasEnabled && job.status === 'completed'" type="button" class="vs-icon vs-canvas-button" aria-label="加入画布" title="加入画布" @click.stop="emit('canvas', job)"><Icon name="grid" size="xs" aria-hidden="true" /></button>
               <button v-if="job.status === 'completed'" type="button" class="vs-icon" aria-label="下载" title="下载" @click.stop="delivery?.open(job, 'download', $event.currentTarget as HTMLElement)"><Icon name="download" size="xs" aria-hidden="true" /></button>
               <button type="button" class="vs-icon vs-details-button" aria-label="详情" title="详情" @click.stop="delivery?.open(job, 'details', $event.currentTarget as HTMLElement)"><Icon name="infoCircle" size="xs" aria-hidden="true" /></button>
-              <button v-if="!['completed', 'expired', 'failed'].includes(job.status) && !isLocalInFlight(job.id)" type="button" class="vs-text vs-query-button" :disabled="checking && tracked === job.id" @click.stop="lookup(job.id)">{{ job.status === 'uncertain' ? '核对原任务' : '查询状态' }}</button>
+              <button v-if="!['completed', 'expired', 'failed'].includes(job.status) && !isLocalInFlight(job.id)" type="button" class="vs-text vs-query-button" :disabled="checking && tracked === job.id" @click.stop="lookup(job.id)">{{ job.status === 'uncertain' || isDeliveryDelayedJob(job) ? '核对原任务' : '查询状态' }}</button>
               <span v-else-if="isLocalInFlight(job.id)" class="vs-inflight-tag">等待确认</span>
             </div>
           </div>
-          <div v-if="job.parameters?.material_mode === 'references' || job.billing_review" class="vs-card-flags">
-            <span v-if="job.parameters?.material_mode === 'references'">{{ referenceFlag(job) }}</span><span v-if="job.billing_review" class="vs-billing-tag">账务待核对</span>
+          <div v-if="job.parameters?.material_mode === 'references' || job.billing_review || isDeliveryDelayedJob(job)" class="vs-card-flags">
+            <span v-if="job.parameters?.material_mode === 'references'">{{ referenceFlag(job) }}</span><span v-if="isDeliveryDelayedJob(job)" class="vs-billing-tag">费用冻结未扣</span><span v-if="job.billing_review" class="vs-billing-tag">账务待核对</span>
           </div>
         </div>
       </li>
@@ -105,6 +105,15 @@ function refreshAll() {
 }
 const emit = defineEmits<{ resolved: [job: VideoJob]; example: [opener: HTMLElement]; reuse: [job: VideoJob, opener?: HTMLElement]; canvas: [job: VideoJob]; openAiGuide: [] }>()
 const states: Record<VideoJob['status'], string> = { submitting: '提交中', queued: '排队中', running: '生成中', completed: '已完成', failed: '生成失败', uncertain: '状态待核实', expired: '已过期' }
+const isDeliveryDelayedJob = (job: VideoJob) => job.status !== 'completed' && job.status !== 'failed' && job.phase === 'delivery_delayed'
+function jobStatusState(job: VideoJob): VideoJob['status'] {
+  return isDeliveryDelayedJob(job) ? 'uncertain' : job.status
+}
+function jobStatusLabel(job: VideoJob): string {
+  if (isDeliveryDelayedJob(job)) return '归档延迟'
+  if (job.status === 'running' && (job.phase === 'archiving' || job.phase === 'archived')) return '正在归档'
+  return states[job.status]
+}
 const modelLabel = (id: string) => videoModelDisplayName(id, props.modelLabels)
 const measuredDurations = createWorkspaceDurationStore()
 function durationBadge(job: VideoJob) {
@@ -254,7 +263,7 @@ let scopeController = new AbortController()
 let loadSeq = 0
 let lookupController: AbortController | undefined
 let timer: ReturnType<typeof setTimeout> | undefined
-const pending = (j: VideoJob) => ['submitting', 'queued', 'running'].includes(j.status)
+const pending = (j: VideoJob) => ['submitting', 'queued', 'running'].includes(j.status) && !isDeliveryDelayedJob(j)
 const localPendingIds = ref<string[]>([])
 const hasLocalPending = (id: string) => localPendingIds.value.includes(id)
 const addLocalPending = (id: string) => {

@@ -19,6 +19,9 @@ import (
 
 const (
 	OpsAlertMetricCCVideoIncident        = "cc_video_incident"
+	OpsAlertMetricHiAPIVideoIncident     = "hiapi_video_incident"
+	OpsAlertMetricMuseVideoIncident      = "muse_video_incident"
+	OpsAlertMetricCCVideoHealth          = "cc_video_health"
 	OpsAlertMetricGoodPutVideoIncident   = "goodput_video_incident"
 	OpsAlertMetricWorkBuddyVideoIncident = "workbuddy_video_incident"
 
@@ -29,6 +32,14 @@ const (
 	opsAlertEvaluatorLeaderLockTTL   = 90 * time.Second
 	opsAlertEvaluatorSkipLogInterval = 1 * time.Minute
 )
+
+func IsVideoIncidentMetric(metric string) bool {
+	switch metric {
+	case OpsAlertMetricCCVideoIncident, OpsAlertMetricGoodPutVideoIncident, OpsAlertMetricWorkBuddyVideoIncident, OpsAlertMetricHiAPIVideoIncident, OpsAlertMetricMuseVideoIncident, OpsAlertMetricCCVideoHealth:
+		return true
+	}
+	return false
+}
 
 type opsCCVideoAlertRepository interface {
 	SyncCCVideoAlerts(context.Context, *OpsAlertRule, *int64) ([]*OpsAlertEvent, error)
@@ -233,7 +244,7 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 	rulesEvaluated := 0
 	eventsCreated := 0
 	eventsResolved := 0
-	emailsSent := 0
+	videoEventsPlanned := 0
 
 	now := time.Now().UTC()
 	safeEnd := now.Truncate(time.Minute)
@@ -256,9 +267,9 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 		rulesEnabled++
 
 		scopePlatform, scopeGroupID, scopeRegion := parseOpsAlertRuleScope(rule.Filters)
-		if rule.MetricType == OpsAlertMetricCCVideoIncident || rule.MetricType == OpsAlertMetricGoodPutVideoIncident || rule.MetricType == OpsAlertMetricWorkBuddyVideoIncident {
+		if IsVideoIncidentMetric(rule.MetricType) {
 			if scopePlatform == "" || scopePlatform == PlatformOpenAI {
-				emailsSent += s.evaluateVideoIncidentAlerts(ctx, runtimeCfg, rule, scopeGroupID)
+				videoEventsPlanned += s.evaluateVideoIncidentAlerts(ctx, runtimeCfg, rule, scopeGroupID)
 				rulesEvaluated++
 			}
 			continue
@@ -384,7 +395,7 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 		}
 	}
 
-	result := truncateString(fmt.Sprintf("rules=%d enabled=%d evaluated=%d created=%d resolved=%d emails_sent=%d", rulesTotal, rulesEnabled, rulesEvaluated, eventsCreated, eventsResolved, emailsSent), 2048)
+	result := truncateString(fmt.Sprintf("rules=%d enabled=%d evaluated=%d created=%d resolved=%d video_events_planned=%d", rulesTotal, rulesEnabled, rulesEvaluated, eventsCreated, eventsResolved, videoEventsPlanned), 2048)
 	s.recordHeartbeatSuccess(runAt, time.Since(startedAt), result)
 }
 
@@ -394,6 +405,12 @@ func (s *OpsAlertEvaluatorService) evaluateVideoIncidentAlerts(ctx context.Conte
 	}
 	var syncAlerts func(context.Context, *OpsAlertRule, *int64) ([]*OpsAlertEvent, error)
 	switch rule.MetricType {
+	case OpsAlertMetricHiAPIVideoIncident, OpsAlertMetricMuseVideoIncident, OpsAlertMetricCCVideoHealth:
+		if repo, ok := s.opsRepo.(interface {
+			SyncAdditionalVideoAlerts(context.Context, *OpsAlertRule, *int64) ([]*OpsAlertEvent, error)
+		}); ok {
+			syncAlerts = repo.SyncAdditionalVideoAlerts
+		}
 	case OpsAlertMetricCCVideoIncident:
 		if repo, ok := s.opsRepo.(opsCCVideoAlertRepository); ok {
 			syncAlerts = repo.SyncCCVideoAlerts
@@ -415,25 +432,25 @@ func (s *OpsAlertEvaluatorService) evaluateVideoIncidentAlerts(ctx context.Conte
 		logger.LegacyPrintf("service.ops_alert_evaluator", "[OpsAlertEvaluator] %s incident scan failed: %v", rule.MetricType, err)
 		return 0
 	}
-	sent := 0
+	queue, ok := s.opsRepo.(interface {
+		QueueCCVideoAlert(context.Context, *OpsAlertEvent) error
+	})
+	if !ok {
+		return 0
+	}
+	planned := 0
 	for _, event := range unsent {
 		if !runtimegate.SharedWorkAllowed() {
 			break
 		}
-		if rule.MetricType == OpsAlertMetricCCVideoIncident {
-			event.DeliveryPlan = s.planOpsAlertDeliveries(ctx, cfg, rule, event)
-			if ccRepo, ok := s.opsRepo.(opsCCVideoAlertRepository); ok {
-				if err := ccRepo.QueueCCVideoAlert(ctx, event); err != nil {
-					logger.LegacyPrintf("service.ops_alert_evaluator", "CC incident queue failed: %v", err)
-				}
-			}
+		event.DeliveryPlan = s.planOpsAlertDeliveries(ctx, cfg, rule, event)
+		if err := queue.QueueCCVideoAlert(ctx, event); err != nil {
+			logger.LegacyPrintf("service.ops_alert_evaluator", "video incident queue failed: %v", err)
 			continue
 		}
-		if s.maybeSendAlertEmail(ctx, cfg, rule, event) {
-			sent++
-		}
+		planned++
 	}
-	return sent
+	return planned
 }
 
 func (s *OpsAlertEvaluatorService) pruneRuleStates(rules []*OpsAlertRule) {
@@ -806,41 +823,6 @@ func buildOpsAlertDescription(rule *OpsAlertRule, value float64, windowMinutes i
 		description += "\n" + custom
 	}
 	return description
-}
-
-func (s *OpsAlertEvaluatorService) maybeSendAlertEmail(ctx context.Context, runtimeCfg *OpsAlertRuntimeSettings, rule *OpsAlertRule, event *OpsAlertEvent) bool {
-	if s == nil || s.emailService == nil || s.opsService == nil || event == nil || rule == nil {
-		return false
-	}
-	if event.EmailSent {
-		return false
-	}
-	if !rule.NotifyEmail {
-		return false
-	}
-
-	emailCfg, err := s.opsService.GetEmailNotificationConfig(ctx)
-	if err != nil || emailCfg == nil || !emailCfg.Alert.Enabled {
-		return false
-	}
-
-	if runtimeCfg != nil && isOpsAlertSilenced(time.Now().UTC(), rule, event, runtimeCfg.Silencing) {
-		return false
-	}
-
-	// GoodPut keeps its pre-existing direct resend policy; it shares only the
-	// channel policy and transport with the tracked alerts.
-	anySent := false
-	for _, address := range opsAlertEmailRecipients(emailCfg, rule, event.Severity) {
-		allowed, err := s.allowOpsAlertDelivery(ctx, OpsAlertDeliveryEmail, emailCfg.Alert.RateLimitPerHour, time.Now().UTC())
-		if err == nil && allowed && s.sendOpsAlertEmail(ctx, rule, event, address) == nil {
-			anySent = true
-		}
-	}
-	if anySent {
-		_ = s.opsRepo.UpdateAlertEventEmailSent(context.Background(), event.ID, true)
-	}
-	return anySent
 }
 
 func (s *OpsAlertEvaluatorService) sendOpsAlertEmail(ctx context.Context, rule *OpsAlertRule, event *OpsAlertEvent, address string) error {

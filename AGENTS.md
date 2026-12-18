@@ -42,7 +42,7 @@
 
 - Core 目标按 `deploy/AWS_CANDIDATE_20260923.md`、`deploy/AWS_MIGRATION_RUNBOOK.md`、当前台账和实机只读证据复核。生产工作流的历史环境名 `aws-candidate`、模式 `activate`；运维别名 `sub2api-aws-candidate` 与 Actions 受限 `sub2api-github-deploy` 不得混用。不硬编码主机、端口、密钥；变更前复核节点。Azure `sub2api-candidate` 已删，过期 `sub2api-new` 不是目标；绝不碰 Turtle's GPT 的资源，隔离部署、Compose、容器、卷、端口、代理、备份和回滚。
 - 发布/Caddy 先读 `O/WWW_ORIGIN_RECOVERY_20260912.md`；保留 www、自动 HTTP-01 和静态文件，禁用 API 示例覆盖线上 Caddyfile。TLS/代理改动先读 `deploy/API_CERT_AUTORENEW_20261108.md`、`deploy/API_PROXY_INGRESS_20261108.md`；保 Caddy 持久数据，核新证书和同站别名。
-- 台湾入口先读 `deploy/gcp-taiwan-line/README.md`。固定地址仅 HAProxy TCP 80/443 传输，不承接 SSH、服务账号、凭据、应用、数据、Worker 或 OAuth 出口；未过切换及 Vault/Registry 门禁不得加协议、扩入口、释放地址或改 DNS。上海节点读 `deploy/shanghai-image-delivery/README.md`，保其他负载、私域、COS 回执与写栅栏，不作发布或视频源。
+- 台湾入口先读 `deploy/gcp-taiwan-line/README.md`。固定地址仅 HAProxy TCP 80/443 传输，不承接 SSH、服务账号、凭据、应用、数据、Worker 或 OAuth 出口；未过切换及 Vault/Registry 门禁不得加协议、扩入口、释放地址或改 DNS。上海节点读 `deploy/shanghai-image-delivery/README.md`，保其他负载、私域、COS 回执与写栅栏；经老板授权仅扩展至白名单受控视频直拉并暂存发布到指定 COS，不作应用发布、视频源站或账本，不留上游 URL。
 - Windows 只经 `turtle-windows` 做获准的 HTTP/WS/附件金丝雀，独立临时目录，不动无关软件文件。不复制地址、端口、凭据、中继信息，不打印 Codex/API 凭据。沿用客户端配置，仅报数字 Sub2 ID 和脱敏字节、数量、缓存、时间、状态、传输指标。
 
 ## 业务主题路由（原文分项必读）

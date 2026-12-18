@@ -145,7 +145,7 @@ func parseFrameVideoRequest(contentType string, body []byte, kling bool) (*GoodP
 		return nil, errors.New("model must be kling-video-v3")
 	}
 	if !kling && !IsGoodPutVideoModel(req.Model) {
-		return nil, errors.New("model must be a supported GoodPut video model (minimax/h3, minimax/h3-fast, wan/wan3.0-video, wan/wan3.0-video-prime, wan/wan2.7-t2v, wan/wan2.7-i2v, or wan/wan2.7-r2v)")
+		return nil, errors.New("请选择支持的视频模型")
 	}
 	req.Prompt = strings.TrimSpace(req.Prompt)
 	if req.Prompt == "" {
@@ -195,7 +195,7 @@ func parseFrameVideoRequest(contentType string, body []byte, kling bool) (*GoodP
 		return nil, errors.New("size does not match a supported Kling 3.0 canvas")
 	}
 	if !kling && !goodPutVideoCanvasAllowed(req.Size, fast) {
-		return nil, errors.New("size does not match a supported GoodPut H3 canvas for this model")
+		return nil, errors.New("当前模型不支持此画面尺寸")
 	}
 	images, err := goodPutVideoReferenceImages(req)
 	if err != nil {
@@ -248,7 +248,7 @@ func goodPutVideoReferenceImages(req goodPutVideoPayload) ([]string, error) {
 			kind = strings.TrimPrefix(media.Type, "reference_")
 			references++
 		default:
-			return nil, errors.New("unsupported GoodPut H3 media type")
+			return nil, errors.New("不支持此参考素材类型")
 		}
 		if !goodPutVideoMediaURL(media.URL, kind) {
 			return nil, errors.New("media requires a public URL or a matching inline data URL")

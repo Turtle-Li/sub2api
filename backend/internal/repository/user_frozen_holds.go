@@ -36,8 +36,8 @@ var frozenVideoTables = []frozenVideoTableSpec{
 	{source: service.FrozenHoldSourceCCVideo, table: "cc_video_jobs", alertJobColumn: "cc_video_job_id", hasReviewCol: true, hasStudioReqID: true},
 	{source: service.FrozenHoldSourceGoodPutVideo, table: "goodput_video_jobs", hasReviewCol: true, hasStudioReqID: true, alertJobColumn: "goodput_video_job_id"},
 	{source: service.FrozenHoldSourceWorkBuddyVideo, table: "workbuddy_video_jobs", hasReviewCol: true, hasStudioReqID: true, alertJobColumn: "workbuddy_video_job_id"},
-	{source: service.FrozenHoldSourceHiAPIVideo, table: "hiapi_video_jobs", hasReviewCol: false, hasStudioReqID: false},
-	{source: service.FrozenHoldSourceMuseVideo, table: "muse_studio_video_jobs", hasReviewCol: false, hasStudioReqID: true},
+	{source: service.FrozenHoldSourceHiAPIVideo, table: "hiapi_video_jobs", alertJobColumn: "hiapi_video_job_id", hasReviewCol: false, hasStudioReqID: false},
+	{source: service.FrozenHoldSourceMuseVideo, table: "muse_studio_video_jobs", alertJobColumn: "muse_video_job_id", hasReviewCol: false, hasStudioReqID: true},
 }
 
 func frozenVideoSpecBySource(source string) (frozenVideoTableSpec, bool) {

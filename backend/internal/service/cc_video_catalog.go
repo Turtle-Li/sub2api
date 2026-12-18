@@ -47,6 +47,9 @@ type ccCatalogSnapshot struct {
 	RemovedSKUs       map[string][]string
 	NewSeedance       []string
 	RawItemCount      int
+	// Preserve the last non-anomalous cost so an unchanged abnormal price
+	// does not appear recovered on the very next refresh.
+	priceAlerts map[string]float64
 }
 
 func isSeedanceCatalogName(name string) bool {
@@ -333,9 +336,7 @@ func applyCCVideoCatalogSnapshot(next *ccCatalogSnapshot) {
 					zap.Float64("old_cost", oldPrice),
 					zap.Float64("new_cost", sku.UpstreamCost),
 				}
-				anomaly := math.Abs(sku.UpstreamCost-oldPrice)/oldPrice >= 0.5 ||
-					(sku.UpstreamUnit == "second" && sku.UpstreamCost >= 2.0) ||
-					(sku.UpstreamUnit == "request" && sku.UpstreamCost < 0.5)
+				anomaly := ccPriceAnomaly(sku, oldPrice)
 				if anomaly {
 					logger.L().Warn("cc_video.upstream_sku_price_anomaly", fields...)
 				} else {
@@ -393,7 +394,12 @@ func (s *OpenAIGatewayService) refreshCCVideoCatalog(ctx context.Context, client
 	if err != nil {
 		return err
 	}
+	prev, _ := currentCCVideoCatalog()
+	snapshot.priceAlerts = ccPriceAlerts(prev, snapshot)
 	applyCCVideoCatalogSnapshot(snapshot)
+	if accepted, _ := currentCCVideoCatalog(); accepted == snapshot {
+		s.saveCCHealth(ctx, "catalog", ccCatalogHealth(snapshot)...)
+	}
 	return nil
 }
 
@@ -409,6 +415,7 @@ func (s *OpenAIGatewayService) startCCVideoCatalogSync() func() {
 }
 
 func (s *OpenAIGatewayService) runCCVideoCatalogSync(ctx context.Context, client *http.Client, refresh <-chan struct{}) {
+	failures := 0
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	var earliest time.Time
@@ -433,8 +440,14 @@ func (s *OpenAIGatewayService) runCCVideoCatalogSync(ctx context.Context, client
 		earliest = time.Now().Add(5 * time.Second)
 		if err := s.refreshCCVideoCatalog(ctx, client); err == nil {
 			loaded = true
+			failures = 0
+			s.saveCCHealth(ctx, "catalog_sync_failed:pricing")
 		} else if ctx.Err() == nil {
-			slog.Warn("CC video catalog refresh failed; retaining last snapshot", "error", err)
+			failures++
+			if failures >= 3 {
+				s.saveCCHealth(ctx, "catalog_sync_failed:pricing", CCHealthSignal{Kind: "catalog_sync_failed", Dimension: "pricing"})
+			}
+			slog.Warn("CC video catalog refresh failed; retaining last snapshot", "consecutive_failures", failures)
 		}
 		if loaded {
 			timer.Reset(time.Minute)

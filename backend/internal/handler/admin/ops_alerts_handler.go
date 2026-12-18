@@ -29,6 +29,9 @@ var validOpsAlertMetricTypes = []string{
 	"network_bandwidth_utilization_percent",
 	"concurrency_queue_depth",
 	service.OpsAlertMetricCCVideoIncident,
+	service.OpsAlertMetricHiAPIVideoIncident,
+	service.OpsAlertMetricMuseVideoIncident,
+	service.OpsAlertMetricCCVideoHealth,
 	service.OpsAlertMetricGoodPutVideoIncident,
 	service.OpsAlertMetricAccountUpstreamError,
 	service.OpsAlertMetricWorkBuddyVideoIncident,
@@ -254,18 +257,19 @@ func validateOpsAlertRulePayload(raw map[string]json.RawMessage) (*opsAlertRuleV
 	validated.Filters = normalizedFilters
 
 	allow15MinuteWindow := metricType == service.OpsAlertMetricCCVideoIncident || metricType == service.OpsAlertMetricGoodPutVideoIncident || metricType == service.OpsAlertMetricAccountUpstreamError
+	allow30MinuteWindow := metricType == service.OpsAlertMetricHiAPIVideoIncident || metricType == service.OpsAlertMetricMuseVideoIncident
 	if v, ok := raw["window_minutes"]; ok {
 		validated.WindowProvided = true
 		if err := json.Unmarshal(v, &validated.WindowMinutes); err != nil {
 			return nil, fmt.Errorf("window_minutes must be an integer")
 		}
-		switch validated.WindowMinutes {
-		case 1, 5, 60:
-		case 15:
-			if !allow15MinuteWindow {
-				return nil, fmt.Errorf("window_minutes must be one of: 1, 5, 60")
-			}
+		switch {
+		case validated.WindowMinutes == 1, validated.WindowMinutes == 5, validated.WindowMinutes == 60:
+		case allow15MinuteWindow && validated.WindowMinutes == 15, allow30MinuteWindow && validated.WindowMinutes == 30:
 		default:
+			if allow30MinuteWindow {
+				return nil, fmt.Errorf("window_minutes must be one of: 1, 5, 30, 60")
+			}
 			if allow15MinuteWindow {
 				return nil, fmt.Errorf("window_minutes must be one of: 1, 5, 15, 60")
 			}

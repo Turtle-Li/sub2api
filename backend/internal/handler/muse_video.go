@@ -34,12 +34,12 @@ func (h *OpenAIGatewayHandler) completeMuseVideoCreate(c *gin.Context, key *serv
 	}
 	if err := h.gatewayService.StoreGrokVideoPendingBilling(ctx, id, subject.UserID, key.ID, pending); err != nil {
 		log.Error("muse_video.store_billing_failed", zap.Error(err), zap.String("task_id", id))
-		h.errorResponse(c, http.StatusBadGateway, "upstream_error", "Muse accepted the task but its receipt could not be saved")
+		videoError(c, http.StatusBadGateway, "upstream_error", "提交结果待核实，请查询原任务状态，切勿重复生成")
 		return
 	}
 	if err := h.gatewayService.BindGrokMediaVideoRequestAccount(ctx, key.GroupID, id, subject.UserID, key.ID, accountID); err != nil {
 		log.Error("muse_video.store_owner_failed", zap.Error(err), zap.String("task_id", id))
-		h.errorResponse(c, http.StatusBadGateway, "upstream_error", "Muse accepted the task but its receipt could not be saved")
+		videoError(c, http.StatusBadGateway, "upstream_error", "提交结果待核实，请查询原任务状态，切勿重复生成")
 		return
 	}
 	c.Header("Cache-Control", "private, no-store")

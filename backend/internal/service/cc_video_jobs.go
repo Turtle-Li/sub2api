@@ -113,11 +113,15 @@ func CCVideoPublic(j *DurableVideoJob) gin.H {
 		}
 		msg := j.FailureMessage
 		if msg == "" {
-			msg = "Video generation failed"
+			msg = VideoFailedMessage
 		}
 		out["error"] = gin.H{"code": code, "message": msg}
+		if code == "upstream_rate_limited" || code == "submission_not_sent" {
+			out["retry_policy"] = "retry_after_delay"
+			out["charged"] = false
+		}
 	case "review":
-		out["error"] = gin.H{"code": "outcome_unconfirmed", "message": "Video outcome is being reviewed; do not resubmit"}
+		videoReview(out)
 	}
 	return out
 }
@@ -230,7 +234,14 @@ func (s *OpenAIGatewayService) dispatchCC(ctx context.Context, repo CCVideoJobRe
 	}
 	if receipt.Status == "FAILED" && receipt.ChannelUnavailable {
 		markCCUpstreamModelCooldown(j.CCPlan.UpstreamModel, 5*time.Minute)
+		s.noteCCCooldown(save, j.CCPlan.UpstreamModel)
 		triggerCCVideoCatalogRefresh()
+	}
+	if receipt.RateLimited {
+		j.FailureCode, j.FailureMessage = "upstream_rate_limited", VideoBusyMessage
+	} else if errors.Is(err, errCCNotSent) {
+		j.FailureCode, j.FailureMessage = "submission_not_sent", VideoPreparationMessage
+	} else if receipt.Status == "FAILED" && receipt.ChannelUnavailable {
 		j.FailureCode = "model_unavailable_upstream"
 		j.FailureMessage = fmt.Sprintf("模型 %s 当前上游渠道暂不可用或已下架，本次已自动退回未扣费，请刷新模型列表后换用其他可用模型", j.Model)
 	}
@@ -257,7 +268,10 @@ func (s *OpenAIGatewayService) dispatchCC(ctx context.Context, repo CCVideoJobRe
 		j.FailureCode = ""
 		j.FailureMessage = ""
 	}
-	if state == "failed" && j.FailureCode != "" {
+	if state == "review" && applied && finishErr == nil {
+		j.FailureCode, j.FailureMessage = "outcome_unconfirmed", VideoReviewMessage
+	}
+	if j.FailureCode != "" {
 		_ = repo.RecordCCFailureDetail(save, j.ID, j.FailureCode, j.FailureMessage)
 	}
 	j.State = state
@@ -744,6 +758,7 @@ func (s *OpenAIGatewayService) archiveCCPreSettlement(ctx context.Context, repo 
 	defer cancel()
 	var row VideoStudioJob
 	var file *ccVideoFile
+	var relay ccShanghaiFetcher
 	save := func(kind, key string, b []byte) error {
 		saveCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer stop()
@@ -757,13 +772,22 @@ func (s *OpenAIGatewayService) archiveCCPreSettlement(ctx context.Context, repo 
 			}
 			return errors.New("archive lease lost")
 		}
-		if s.settleCCArchivedJob(ctx, repo, j) && j.APIKeyID == 0 && file != nil {
+		if s.settleCCArchivedJob(ctx, repo, j) && j.APIKeyID == 0 {
 			row.Status = "completed"
 			if row.MediaArchivedAt == nil {
 				now := time.Now()
 				row.MediaArchivedAt = &now
 			}
-			s.previewCCStudioFile(ctx, row, file)
+			if file != nil {
+				s.previewCCStudioFile(ctx, row, file)
+			} else if kind == "studio" {
+				s.previewCCStudioObject(row)
+			}
+		}
+		if relay != nil {
+			ackCtx, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer done()
+			_ = relay.AckShanghaiFetchObject(ackCtx, key)
 		}
 		return nil
 	}
@@ -787,6 +811,22 @@ func (s *OpenAIGatewayService) archiveCCPreSettlement(ctx context.Context, repo 
 		}
 	}
 	var err error
+	if candidate := s.ccShanghaiFetcher(j.UserID); candidate != nil && target != "" {
+		if err = s.validateCCArchiveTarget(target); err != nil {
+			return err
+		}
+		key, fetchErr := s.fetchCCArchive(ctx, candidate, j, &row, target)
+		if fetchErr != nil {
+			return fetchErr
+		}
+		if key != "" {
+			relay = candidate
+			if j.APIKeyID == 0 {
+				return save("studio", key, nil)
+			}
+			return save("cos", key, nil)
+		}
+	}
 	file, err = s.downloadCCArchive(ctx, j, a, target)
 	if err != nil {
 		return err
@@ -837,15 +877,22 @@ func (s *OpenAIGatewayService) archiveCCPreSettlement(ctx context.Context, repo 
 	return nil
 }
 
-func (s *OpenAIGatewayService) downloadCCArchive(ctx context.Context, j DurableVideoJob, a *Account, target string) (*ccVideoFile, error) {
+func (s *OpenAIGatewayService) validateCCArchiveTarget(target string) error {
 	if target == "" {
-		return nil, ccArchiveError{"upstream_temporary", "missing signed media URL", false}
+		return ccArchiveError{"upstream_temporary", "missing signed media URL", false}
 	}
 	if !strings.HasPrefix(target, "https://") || !goodPutVideoMediaURL(target, "video") {
-		return nil, ccArchiveError{"invalid_url", "invalid upstream media URL", true}
+		return ccArchiveError{"invalid_url", "invalid upstream media URL", true}
 	}
 	if _, err := s.validateOutboundURL(target); err != nil {
-		return nil, ccArchiveError{"invalid_url", "blocked upstream media URL", true}
+		return ccArchiveError{"invalid_url", "blocked upstream media URL", true}
+	}
+	return nil
+}
+
+func (s *OpenAIGatewayService) downloadCCArchive(ctx context.Context, j DurableVideoJob, a *Account, target string) (*ccVideoFile, error) {
+	if err := s.validateCCArchiveTarget(target); err != nil {
+		return nil, err
 	}
 	proxy, err := ResolveAccountProxyURL(a)
 	if err != nil {

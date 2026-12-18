@@ -36,15 +36,19 @@ const (
 )
 
 type Server struct {
-	Root         string
-	Controller   netip.Addr
-	IngressURL   string
-	COSHost      string
-	ObjectPrefix string
-	HTTP         *http.Client
-	locks        [64]sync.Mutex
-	capacity     sync.Mutex
-	thumbnail    sync.Mutex
+	Root              string
+	Controller        netip.Addr
+	IngressURL        string
+	COSHost           string
+	ObjectPrefix      string
+	HTTP              *http.Client
+	FetchHTTP         *http.Client
+	FetchAllowedHosts []string
+	fetchLocks        [256]sync.Mutex
+	fetchActive       int
+	locks             [64]sync.Mutex
+	capacity          sync.Mutex
+	thumbnail         sync.Mutex
 }
 
 type ticket struct {
@@ -69,6 +73,11 @@ func (s *Server) Control() http.Handler {
 	mux.HandleFunc("GET /v1/slots/{id}/thumbnail", s.preview)
 	mux.HandleFunc("DELETE /v1/slots/{id}", s.acknowledge)
 	mux.HandleFunc("PUT /v1/objects/{id}", s.relayObject)
+	if len(s.FetchAllowedHosts) > 0 {
+		mux.HandleFunc("POST /v1/fetch-objects/{id}", s.withFetch(s.stageFetch))
+		mux.HandleFunc("POST /v1/fetch-objects/{id}/publish", s.withFetch(s.publishFetch))
+		mux.HandleFunc("DELETE /v1/fetch-objects/{id}", s.withFetch(s.deleteFetch))
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host, _, _ := net.SplitHostPort(r.RemoteAddr)
 		peer, err := netip.ParseAddr(host)
@@ -274,23 +283,17 @@ func (s *Server) reserveLocked(dir string, size int64) bool {
 	if err != nil {
 		return false
 	}
-	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) && len(entries) >= maxSlots { //nolint:gosec // G703: slot path, see withSlot
+	slots := 0
+	for _, entry := range entries {
+		if entry.IsDir() && validID(entry.Name()) {
+			slots++
+		}
+	}
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) && slots >= maxSlots { //nolint:gosec // G703: slot path, see withSlot
 		return false
 	}
-	for _, entry := range entries {
-		if !entry.IsDir() || !validID(entry.Name()) {
-			continue
-		}
-		// Reserve one maximum-sized input for another writer that is still streaming.
-		if file, err := os.Stat(filepath.Join(s.Root, entry.Name(), "image.writing")); err == nil && file.Mode().IsRegular() {
-			size += MaxImage
-		}
-		if file, err := os.Stat(filepath.Join(s.Root, entry.Name(), "image")); err == nil && file.Mode().IsRegular() {
-			size += file.Size()
-		}
-		if size > maxPendingBytes {
-			return false
-		}
+	if !s.reserveObjectLocked(size) {
+		return false
 	}
 	return os.Mkdir(dir, 0700) == nil || isDirectory(dir) //nolint:gosec // G703: slot path, see withSlot
 }
@@ -527,7 +530,10 @@ func (s *Server) reserveObjectLocked(size int64) bool {
 	if err != nil {
 		return false
 	}
-	total := size
+	total := size + s.fetchUsageLocked()
+	if total > maxPendingBytes {
+		return false
+	}
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() && validID(name) {

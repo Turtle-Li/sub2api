@@ -186,7 +186,7 @@ func TestWorkBuddyVideoH3PriorityAndFallbackFence(t *testing.T) {
 			require.NotContains(t, w.Body.String(), "secret upstream text")
 			require.NotContains(t, w.Body.String(), "WandVideo")
 			if w.Code == http.StatusBadGateway {
-				require.Contains(t, w.Body.String(), "do not resubmit")
+				require.Contains(t, w.Body.String(), "切勿重复生成")
 			}
 			slots.assertReleased(t)
 		})

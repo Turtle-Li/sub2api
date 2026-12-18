@@ -6,7 +6,8 @@ the already-pinned operator identity in the Registry and the former site's
 `deploy/tencent-cloud-image-migration.md`. AWS remains the application and sole
 task/billing authority. Do not use a different CVM or the game server. Do not
 restart or reconfigure the colocated VSO, Daypass, database, tracking, or Nginx
-services. The video workspace and upstream Video URL retention are out of scope.
+services. The owner-approved video extension is limited to controlled CC
+fetch-and-put. Hosting the video workspace or retaining source URLs is forbidden.
 
 ## Runtime boundary
 
@@ -43,7 +44,47 @@ services. The video workspace and upstream Video URL retention are out of scope.
   the node, and AWS must hold its existing indexing write permit while issuing
   a publish. Pending bytes must not be manually deleted or recycled on timeout.
 
-## Admission contract
+## CC video fetch-and-put (independent, default off)
+
+Only the configured AWS Tailnet peer on the control listener may call these
+routes. Never expose them via Mini ingress. In the local mode-0600 config set
+`IMAGE_DELIVERY_FETCH_ALLOWED_HOSTS=plcdn.meaicc.com` **only after verifying**
+the current CDN. Empty disables the routes (404). Separate exact DNS names
+with commas. A leading dot such as `.meaicc.com` matches subdomains only and
+widens trust; never use an IP, wildcard, scheme, port or path. Invalid entries
+fail startup. The controller cannot change this list.
+
+1. `POST /v1/fetch-objects/{id}` receives `source_url` and `max_bytes` only.
+   SHA-256 of the exact COS key identifies the slot. Each HTTPS hop (443,
+   at most three redirects) requires an allowed name and all-public DNS answers;
+   a separate proxy-free transport dials a checked IP. Only a complete HTTP 200
+   video is streamed to `fetch/<id>` and synced. No signed URL is persisted.
+   Budget: 240 s total, 45 s idle, 300,000,000 bytes per file, three concurrent
+   fetches, 1 GiB video and 2 GiB combined spool. Keep `MemoryMax=256M`.
+2. Only after the receipt does AWS issue 180 s PUT and HEAD signatures for
+   the same private `video-studio/` or `cc-private/` key under the configured
+   prefix. `POST /v1/fetch-objects/{id}/publish` accepts `put_url` and `head_url`.
+   HEAD reconciles an existing object; only a 404 permits a single no-overwrite
+   PUT with Content-MD5 and SHA-256 metadata. HEAD must match size, type and
+   digest, including after a lost acknowledgement. Publishing is bounded to 180 s.
+3. AWS verifies private reads and keeps sole responsibility for receipt and
+   settlement. `DELETE /v1/fetch-objects/{id}` is idempotent. A minute timer
+   removes idle video directories after 30 minutes, never image slots.
+
+AWS `/etc/sub2api-autodeploy.env` uses the existing
+`BATCH_IMAGE_SHANGHAI_DELIVERY_URL=http://<verified-Shanghai-Tailnet-IPv4>:18486`.
+Start with `BATCH_IMAGE_SHANGHAI_VIDEO_FETCH_ENABLED=false` and
+`BATCH_IMAGE_SHANGHAI_VIDEO_FETCH_CANARY_USER_ID=0`. For a canary use false
+and one approved positive ID; for all users use true and 0. These are not
+the image admission flags. Before enabling, verify the blue/green release
+allowlist, validation and container forwarding include both new names; editing
+the env file alone is insufficient. Keep existing Mini/Aliyun and COS prerequisites.
+After approval, check the canary's private read, single settlement, notification
+delivery and spool cleanup without logging URLs. Roll back to false/0 first,
+drain in-flight requests, then clear the local allowlist. Do not delete pending
+objects or change image admission. See `docs/features/CC_VIDEO_DELIVERY.md`.
+
+## Image admission contract
 
 - The Shanghai lane is for a session-wallet job with one image, exact Image
   2.6 Flare or Sunburst, and 2K. Admission is off by default. An approved
@@ -103,6 +144,7 @@ services. The video workspace and upstream Video URL retention are out of scope.
    IMAGE_DELIVERY_COS_HOST=<current private bucket virtual-host name>
    IMAGE_DELIVERY_COS_PREFIX=<current prefix without leading or trailing slash>
    IMAGE_DELIVERY_INGRESS_URL=
+   IMAGE_DELIVERY_FETCH_ALLOWED_HOSTS=
    ```
 
 4. Start the service without enabling it on boot. Confirm the isolated

@@ -50,6 +50,19 @@ func TestBatchImageRetentionDefaultsAndOverride(t *testing.T) {
 	})
 }
 
+func TestShanghaiVideoFetchAdmission(t *testing.T) {
+	for _, tt := range []struct{ enabled, id, url string }{{"true", "0", ""}, {"false", "1", ""}, {"true", "42", "http://100.64.0.3:18486"}, {"false", "-1", ""}} {
+		t.Run(tt.enabled+tt.id, func(t *testing.T) {
+			resetViperWithJWTSecret(t)
+			t.Setenv("BATCH_IMAGE_SHANGHAI_VIDEO_FETCH_ENABLED", tt.enabled)
+			t.Setenv("BATCH_IMAGE_SHANGHAI_VIDEO_FETCH_CANARY_USER_ID", tt.id)
+			t.Setenv("BATCH_IMAGE_SHANGHAI_DELIVERY_URL", tt.url)
+			_, err := Load()
+			require.ErrorContains(t, err, "batch_image.shanghai_video_fetch")
+		})
+	}
+}
+
 func TestShanghaiDeliveryAllUsersRequiresController(t *testing.T) {
 	resetViperWithJWTSecret(t)
 	t.Setenv("BATCH_IMAGE_SHANGHAI_DELIVERY_ALL_USERS", "true")

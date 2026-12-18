@@ -44,9 +44,9 @@ func HiAPIVideoPublic(job *DurableVideoJob) gin.H {
 		out["usage"] = gin.H{"duration_seconds": job.Seconds}
 		out["video_url"] = HiAPIVideoTaskPath + job.PublicID + "/content"
 	case "failed":
-		out["error"] = gin.H{"code": "generation_failed", "message": "HiAPI did not generate this video"}
+		out["error"] = gin.H{"code": "generation_failed", "message": VideoFailedMessage}
 	case "review":
-		out["error"] = gin.H{"code": "outcome_unconfirmed", "message": "Video outcome is being reviewed; do not resubmit"}
+		videoReview(out)
 	}
 	return out
 }
@@ -57,17 +57,17 @@ func (s *OpenAIGatewayService) SubmitHiAPIVideoJob(ctx context.Context, key *API
 	if repo == nil || key.GroupID == nil || !runtimegate.SharedWorkAllowed() ||
 		!IsHiAPIVideoGroup(key.Group) || !key.Group.IsExclusive || !key.Group.AllowImageGeneration ||
 		!account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityHiAPIVideo) {
-		return nil, &HiAPIVideoError{Status: 503, Code: "hiapi_video_unavailable", Message: "HiAPI video is not enabled for this wallet group"}
+		return nil, &HiAPIVideoError{Status: 503, Code: "hiapi_video_unavailable", Message: "当前分组未开通此视频模型"}
 	}
 	info := request.Info()
 	// Require an explicit positive per-second price for the requested tier.
 	price := key.Group.GetVideoPriceForModel(info.Model, info.Resolution)
 	if price == nil || !finitePositiveVideoCost(*price) {
-		return nil, &HiAPIVideoError{Status: 503, Code: "hiapi_video_price_unavailable", Message: "HiAPI video pricing is not configured for this resolution"}
+		return nil, &HiAPIVideoError{Status: 503, Code: "hiapi_video_price_unavailable", Message: VideoPriceMessage}
 	}
 	job, err := s.quoteDurableVideoJob(ctx, key, account, info)
 	if err != nil {
-		return nil, &HiAPIVideoError{Status: 503, Code: "hiapi_video_price_unavailable", Message: "HiAPI video requires a positive wallet quote"}
+		return nil, &HiAPIVideoError{Status: 503, Code: "hiapi_video_price_unavailable", Message: VideoPriceMessage}
 	}
 	body, err := request.marshal()
 	if err != nil {
@@ -78,9 +78,9 @@ func (s *OpenAIGatewayService) SubmitHiAPIVideoJob(ctx context.Context, key *API
 		case errors.Is(err, ErrGoodPutVideoFunds):
 			return nil, &HiAPIVideoError{Status: 429, Code: "hiapi_video_limit", Message: err.Error()}
 		case errors.Is(err, ErrGoodPutVideoLimit):
-			return nil, &HiAPIVideoError{Status: 429, Code: "hiapi_video_limit", Message: "This API key already has an unsettled video task"}
+			return nil, &HiAPIVideoError{Status: 429, Code: "hiapi_video_limit", Message: "已有任务正在处理或待确认，请查询原任务，切勿重复生成"}
 		case errors.Is(err, ErrGoodPutVideoGroup):
-			return nil, &HiAPIVideoError{Status: 403, Code: "hiapi_video_group_not_enabled", Message: "HiAPI video requires an exclusive wallet group"}
+			return nil, &HiAPIVideoError{Status: 403, Code: "hiapi_video_group_not_enabled", Message: "当前分组未开通此视频模型"}
 		default:
 			return nil, err
 		}
@@ -101,10 +101,15 @@ func (s *OpenAIGatewayService) SubmitHiAPIVideoJob(ctx context.Context, key *API
 	if err != nil {
 		var rejected *HiAPIVideoError
 		if errors.Is(err, errHiAPIVideoNotDispatched) || (errors.As(err, &rejected) && rejected.rejected) {
-			if _, finishErr := repo.FinishVideoJob(save, job.ID, "failed"); finishErr != nil {
+			if released, finishErr := repo.FinishVideoJob(save, job.ID, "failed"); finishErr != nil {
 				return nil, finishErr
+			} else if !released {
+				return nil, &HiAPIVideoError{Status: 502, Code: "upstream_error", Message: VideoReviewMessage}
 			}
 			s.invalidateGoodPutWallet(save, job.EffectiveBillingUserID())
+			if errors.Is(err, errHiAPIVideoNotDispatched) {
+				return nil, &HiAPIVideoError{Status: 502, Code: "upstream_error", Message: VideoPreparationMessage}
+			}
 		} else {
 			slog.Warn("hiapi video submission uncertain", "reservation_id", job.ID)
 		}
@@ -114,7 +119,7 @@ func (s *OpenAIGatewayService) SubmitHiAPIVideoJob(ctx context.Context, key *API
 	if err := repo.AttachVideoReceipt(save, job.ID, job.PublicID, job.NativeID); err != nil {
 		if err := repo.AttachVideoReceipt(save, job.ID, job.PublicID, job.NativeID); err != nil {
 			slog.Error("hiapi video receipt persistence failed", "reservation_id", job.ID, "task_id", job.PublicID)
-			return nil, &HiAPIVideoError{Status: http.StatusBadGateway, Code: "hiapi_video_receipt_unavailable", Message: "HiAPI accepted the task but its receipt could not be saved; do not resubmit"}
+			return nil, &HiAPIVideoError{Status: http.StatusBadGateway, Code: "hiapi_video_receipt_unavailable", Message: VideoReviewMessage}
 		}
 	}
 	return &job, nil

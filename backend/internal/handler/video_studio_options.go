@@ -41,7 +41,7 @@ func (q studioSubmission) validateMuseOptions(m service.VideoStudioModel) error 
 	}
 	if q.VideoMode != "" {
 		if q.VideoMode != "edit" && q.VideoMode != "extend" {
-			return errors.New("Muse 参考视频模式仅支持 edit（编辑）或 extend（续拍）")
+			return errors.New("video_mode 仅支持 edit（编辑）或 extend（续拍）")
 		}
 		hasVideo := false
 		for _, ref := range q.References {

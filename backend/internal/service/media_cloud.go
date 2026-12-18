@@ -276,6 +276,12 @@ func (s *MediaCloudService) ArchiveVideo(
 		}
 	}
 
+	return s.recordVideoArchive(ctx, j, mediaKey, ct, videoSize, posterKey, uploadedKeys)
+}
+
+// Both upload paths use the same CAS, retention and race-loser cleanup. Never
+// remove the candidate when the database commit result is ambiguous.
+func (s *MediaCloudService) recordVideoArchive(ctx context.Context, j VideoStudioJob, mediaKey, ct string, videoSize int64, posterKey string, uploadedKeys []string) (*VideoStudioArchiveMetadata, error) {
 	policy, err := s.GetUserPolicy(ctx, j.UserID)
 	if err != nil {
 		policy = defaultMediaCloudPolicy(0)

@@ -32,7 +32,7 @@ const (
 	CCVideoUserMaxConcurrency = 5
 )
 
-var ErrCCQuoteChanged = errors.New("CC video quote or route changed; refresh and confirm again")
+var ErrCCQuoteChanged = errors.New("视频报价或通道已变化，本次未扣费，请刷新后重新确认")
 
 type ccModelSpec struct {
 	ID                                  string

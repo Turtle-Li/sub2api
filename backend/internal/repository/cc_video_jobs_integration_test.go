@@ -245,7 +245,12 @@ func TestCCVideoReservationSnapshotAndPollLease(t *testing.T) {
 		require.Len(t, events, n)
 		for _, ev := range events {
 			require.NotContains(t, ev.Description, "private")
-			require.Contains(t, ev.Description, "上游成本已发生")
+			if ev.Dimensions["incident"] == "submit_review" || ev.Dimensions["incident"] == "generation_stalled" {
+				require.Contains(t, ev.Description, "提交或生成待核实")
+				require.NotContains(t, ev.Description, "上游成本已发生")
+			} else {
+				require.Contains(t, ev.Description, "上游成本已发生")
+			}
 			ev.DeliveryPlan = []service.OpsAlertDeliveryTarget{{Channel: service.OpsAlertDeliveryFeishu, Target: service.OpsAlertFeishuTarget}, {Channel: service.OpsAlertDeliveryEmail, Target: "test@example.invalid"}}
 			require.NoError(t, ops.QueueCCVideoAlert(ctx, ev))
 			require.NoError(t, ops.QueueCCVideoAlert(ctx, ev))
@@ -462,6 +467,10 @@ func TestCCVideoReservationSnapshotAndPollLease(t *testing.T) {
 			wallet(14, 0)
 		} else {
 			wallet(11, 3)
+			scan(1)
+			var incident string
+			require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT cc_video_incident FROM ops_alert_events WHERE cc_video_job_id=$1 AND status='firing'`, j.ID).Scan(&incident))
+			require.Equal(t, "submit_review", incident)
 		}
 	}
 
@@ -487,10 +496,18 @@ func TestCCVideoReservationSnapshotAndPollLease(t *testing.T) {
 	require.True(t, ok)
 	scan(0)
 	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT count(*) FROM ops_alert_events WHERE cc_video_job_id=$1 AND status='firing'`, held.ID).Scan(&count))
-	require.Zero(t, count)
+	require.Equal(t, 1, count, "archiving alone cannot resolve a held job")
+	exec(`UPDATE cc_video_jobs SET archived_at=NOW()-INTERVAL '4 minutes' WHERE id=$1`, held.ID)
+	scan(1)
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT count(*) FROM ops_alert_events WHERE cc_video_job_id=$1 AND status='firing' AND cc_video_incident='settle_stalled'`, held.ID).Scan(&count))
+	require.Equal(t, 1, count)
+	exec(`UPDATE cc_video_jobs SET archived_at=NOW() WHERE id=$1`, held.ID)
 	capture := service.ReleaseFrozenHoldInput{Source: service.FrozenHoldSourceCCVideo, RecordID: held.ID, Action: service.FrozenHoldActionConfirmCaptured, Reason: "verified"}
 	_, err = admin.ReleaseUserFrozenHold(ctx, user.ID, capture)
 	require.NoError(t, err)
+	scan(0)
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT count(*) FROM ops_alert_events WHERE cc_video_job_id=$1 AND status='firing'`, held.ID).Scan(&count))
+	require.Zero(t, count)
 	wallet(8, 3)
 	applied, err = repo.FinishVideoJob(ctx, held.ID, "completed")
 	require.NoError(t, err)

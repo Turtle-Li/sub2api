@@ -110,6 +110,6 @@ func TestHiAPIVideoTransportPostsOnceAndNeverDelegatesAccountToOtherCapabilities
 		return nil, io.ErrUnexpectedEOF
 	}}}
 	_, err := svc.sendHiAPIVideo(t.Context(), account, "", "test-reservation", []byte(`{}`))
-	require.ErrorContains(t, err, "do not resubmit")
+	require.ErrorContains(t, err, "切勿重复生成")
 	require.Equal(t, 1, count)
 }

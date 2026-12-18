@@ -20,10 +20,11 @@ func (r *opsRepository) SyncGoodPutVideoAlerts(ctx context.Context, rule *servic
 INSERT INTO ops_alert_events (rule_id,severity,status,title,description,metric_value,threshold_value,
 	dimensions,fired_at,resolved_at,goodput_video_job_id,goodput_video_incident)
 SELECT $1,$2,CASE WHEN incident.recovered THEN 'resolved' ELSE 'firing' END,$3,
-	concat(incident.reason, ' 模型 ', job.model, '，分组 #', job.group_id, '，任务 ', COALESCE(job.public_id, job.id::text), '。'),
-	1,0,jsonb_build_object('platform','openai','group_id',job.group_id,'task_id',COALESCE(job.public_id,job.id::text)),
+	concat(incident.reason, ' 分组 #', job.group_id, '，任务 ', ref.task_id, '。'),
+	1,0,jsonb_build_object('platform','openai','group_id',job.group_id,'task_id',ref.task_id),
 	NOW(),CASE WHEN incident.recovered THEN NOW() END,job.id,incident.kind
 FROM goodput_video_jobs job
+CROSS JOIN LATERAL (SELECT CASE WHEN job.public_id ~ '^gpv_([a-f0-9]{32}|[a-f0-9-]{36})$' THEN job.public_id ELSE job.id::text END AS task_id) ref
 CROSS JOIN LATERAL (
 	SELECT 'settlement' AS kind, job.state IN ('completed','failed') AS recovered,
 		CASE
@@ -45,7 +46,7 @@ WHERE ($4::bigint IS NULL OR job.group_id=$4)
 	WHERE e.rule_id=$1 AND e.goodput_video_job_id=job.id AND e.goodput_video_incident=incident.kind)
 ORDER BY job.created_at,job.id LIMIT 32
 ON CONFLICT (rule_id,goodput_video_job_id,goodput_video_incident) WHERE goodput_video_job_id IS NOT NULL DO NOTHING`,
-		rule.ID, rule.Severity, rule.Name, opsNullInt64(groupID), max(1, rule.WindowMinutes))
+		rule.ID, rule.Severity, service.OpsAlertSafeNotificationText(rule.Name, 100), opsNullInt64(groupID), max(1, rule.WindowMinutes))
 	if err != nil {
 		return nil, err
 	}
@@ -68,8 +69,9 @@ func pendingVideoIncidentNotifications(ctx context.Context, tx *sql.Tx, ruleID i
 	// events a short delivery window without sending a second recovery email.
 	rows, err := tx.QueryContext(ctx, opsAlertEventRead+`
 WHERE rule_id=$1 AND `+jobColumn+` IS NOT NULL AND NOT email_sent
-  AND (status='firing' OR (status='resolved' AND fired_at > NOW()-INTERVAL '30 minutes'))
-ORDER BY fired_at DESC,id DESC LIMIT 16`, ruleID)
+	AND NOT (dimensions ? '`+opsAlertDeliveryPlanKey+`')
+  AND (status='firing' OR ($2 AND status='resolved' AND fired_at > NOW()-INTERVAL '30 minutes'))
+ORDER BY fired_at DESC,id DESC LIMIT 16`, ruleID, jobColumn == "goodput_video_job_id" || jobColumn == "workbuddy_video_job_id")
 	if err != nil {
 		return nil, err
 	}

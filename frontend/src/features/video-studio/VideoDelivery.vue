@@ -5,7 +5,7 @@
     <header class="vs-player-head">
       <div class="vs-inspector-title-group">
         <h2 id="vs-player-title" tabindex="-1">{{ displayModelName }}</h2>
-        <span class="vs-status" :data-state="job.status"><i aria-hidden="true"></i>{{ states[job.status] }}</span>
+        <span class="vs-status" :data-state="jobBadgeState(job)"><i aria-hidden="true"></i>{{ jobBadgeLabel(job) }}</span>
       </div>
       <div class="vs-inspector-nav">
         <button
@@ -194,7 +194,7 @@
             </div>
           </dl>
 
-          <p v-if="job.detail" class="vs-detail vs-delivery-alert" :class="{ 'vs-error': job.status === 'failed', 'vs-billing': job.status === 'uncertain' }">{{ job.detail }}</p>
+          <p v-if="deliveryNotice" class="vs-detail vs-delivery-alert" :class="{ 'vs-error': job.status === 'failed', 'vs-billing': job.status === 'uncertain' || isDeliveryDelayed }">{{ deliveryNotice }}</p>
           <p v-if="job.billing_review" class="vs-billing vs-delivery-alert">账务待核对{{ job.status === 'completed' ? '，成片已就绪，不影响播放与下载。' : '。' }}</p>
 
           <dl class="vs-lifecycle-list">
@@ -458,16 +458,33 @@ const stageMetaLabel = computed(() => {
   return parts.join(' · ')
 })
 
+const isDeliveryDelayed = computed(() => Boolean(job.value && job.value.status !== 'completed' && job.value.status !== 'failed' && job.value.phase === 'delivery_delayed'))
+const isArchivingPhase = computed(() => Boolean(job.value && job.value.status === 'running' && (job.value.phase === 'archiving' || job.value.phase === 'archived')))
+const deliveryNotice = computed(() => job.value?.message || job.value?.detail || '')
+
+function jobBadgeState(item: VideoJob): VideoJob['status'] {
+  if (item.status !== 'completed' && item.status !== 'failed' && item.phase === 'delivery_delayed') return 'uncertain'
+  return item.status
+}
+
+function jobBadgeLabel(item: VideoJob): string {
+  if (item.status !== 'completed' && item.status !== 'failed') {
+    if (item.phase === 'delivery_delayed') return '归档延迟'
+    if (item.status === 'running' && (item.phase === 'archiving' || item.phase === 'archived')) return '正在归档'
+  }
+  return states[item.status]
+}
+
 const emptyToneClass = computed(() => {
   const status = job.value?.status
   if (status === 'failed') return 'is-error'
-  if (status === 'expired' || status === 'uncertain') return 'is-warn'
+  if (isDeliveryDelayed.value || status === 'expired' || status === 'uncertain') return 'is-warn'
   return ''
 })
 
 const emptyIcon = computed(() => {
   const status = job.value?.status
-  if (status === 'failed' || status === 'expired' || status === 'uncertain') return 'exclamationCircle'
+  if (isDeliveryDelayed.value || status === 'failed' || status === 'expired' || status === 'uncertain') return 'exclamationCircle'
   return 'play'
 })
 
@@ -476,6 +493,8 @@ const emptyTitle = computed(() => {
   if (status === 'completed') return '历史成片暂无封面'
   if (status === 'expired') return '成片已过期'
   if (status === 'failed') return '本次未生成成片'
+  if (isDeliveryDelayed.value) return '成片归档延迟（已生成，未扣款）'
+  if (isArchivingPhase.value) return '视频已生成，正在归档成片'
   if (status === 'uncertain') return '提交结果待核实'
   if (status === 'running') return '正在生成视频'
   if (status === 'queued') return '任务正在排队'
@@ -488,6 +507,8 @@ const emptySubtitle = computed(() => {
   if (status === 'completed') return '仍可手动加载播放，不会使用参考图或虚构封面。'
   if (status === 'expired') return '保留有效期已过，无法加载播放或下载原文件。'
   if (status === 'failed') return '本次未产出成片，可复用已记录参数重新创作。'
+  if (isDeliveryDelayed.value) return job.value?.message || '视频已生成，但暂时无法获取成片（费用仍在冻结中，尚未扣款）。系统已通知处理并正在恢复，请稍后查询原任务或重试下载，切勿重新生成新视频。'
+  if (isArchivingPhase.value) return '上游已生成完成，正在保存至云端存储，请勿重复生成。'
   if (status === 'submitting') return '请求已发出，正在等待服务端回执，请勿重复提交。'
   if (status === 'uncertain') return '原任务号已保留，请返回画廊核对原任务，不要重发。'
   return '详情页不自动轮询上游；完成后将提供真实封面与成片。'
@@ -543,11 +564,14 @@ const chargeDescription = computed(() => {
   if (typeof amount === 'number' && Number.isFinite(amount) && currency) {
     return `${formatAmount(amount)} ${currency} · 已结算`
   }
+  if (current.billing_status === 'held' && current.charged === false) {
+    return '费用冻结中（尚未实际扣款）'
+  }
   return '未知（未返回真实结算）'
 })
 
 const navigableJobs = computed(() => props.jobs)
-const isGeneratingJob = computed(() => Boolean(job.value && ['submitting', 'queued', 'running'].includes(job.value.status)))
+const isGeneratingJob = computed(() => Boolean(job.value && ['submitting', 'queued', 'running'].includes(job.value.status) && !isDeliveryDelayed.value))
 const currentIndex = computed(() => job.value ? navigableJobs.value.findIndex(item => item.id === job.value!.id) : -1)
 const hasPrev = computed(() => currentIndex.value > 0)
 const hasNext = computed(() => currentIndex.value >= 0 && currentIndex.value < navigableJobs.value.length - 1)
@@ -861,7 +885,7 @@ async function loadContent(kind: 'play' | 'download') {
   try {
     const blob = await videoStudio.content(item.id, read.signal)
     read.signal.throwIfAborted()
-    if (blob.size > VIDEO_CONTENT_MAX_BYTES) throw new RangeError('成片超过 100 MB 读取上限。')
+    if (blob.size > VIDEO_CONTENT_MAX_BYTES) throw new RangeError('成片超过 300 MB 读取上限。')
     const type = await container(blob)
     read.signal.throwIfAborted()
     if (job.value?.id !== item.id) return
@@ -893,7 +917,7 @@ async function loadContent(kind: 'play' | 'download') {
     else if (status === 401 || status === 403) error.value = '当前登录或原任务授权已失效，无法读取此视频。'
     else if (status === 404) error.value = '找不到这个视频文件，请核对原任务。'
     else if (status === 409) error.value = '成片尚不可读取，请查询原任务状态。'
-    else if (e instanceof RangeError || /maxContentLength|100 MB|超过.*上限/i.test(err?.message || '')) error.value = '成片超过 100 MB 读取上限，未载入浏览器。'
+    else if (e instanceof RangeError || /maxContentLength|(?:100|300) MB|超过.*上限/i.test(err?.message || '')) error.value = '成片超过 300 MB 读取上限，未载入浏览器。'
     else error.value = '无法读取有效的视频文件，请稍后再打开。'
   } finally {
     if (!read.signal.aborted) loading.value = false
