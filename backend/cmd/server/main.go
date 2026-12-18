@@ -221,6 +221,7 @@ func runWorkerServer(cfg *config.Config) {
 		log.Fatalf("Failed to initialize worker application: %v", err)
 	}
 
+	defer app.Dispatch.Start(buildInfo.Version, "worker")()
 	// Bind the loopback health listener synchronously BEFORE starting any shared
 	// background workers so port conflicts fail fast before claiming leases (H-2).
 	healthAddr := app.HealthServer.Addr
@@ -342,6 +343,7 @@ func runConfiguredServer(cfg *config.Config) {
 	if err != nil {
 		log.Fatalf("Failed to initialize application: %v", err)
 	}
+	defer app.Dispatch.Start(buildInfo.Version, string(cfg.EffectiveProcessMode()))()
 	cleaned := false
 	defer func() {
 		if !cleaned {

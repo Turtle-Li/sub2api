@@ -27,9 +27,15 @@ var forkProviderSet = wire.NewSet(
 	handler.NewForkModelCatalogHandler,
 	repository.NewMediaPublishRepository,
 	service.NewMediaPublishService,
-	handler.NewMediaPublishHandler,
+	service.NewDispatchRuntime, provideDispatchHandler,
 	provideForkServerDeps,
 )
+
+func provideDispatchHandler(s *service.MediaPublishService, r *service.DispatchRuntime) *handler.MediaPublishHandler {
+	h := handler.NewMediaPublishHandler(s)
+	h.Dispatch = r
+	return h
+}
 
 // Inputs retain the relative order of the generated fork worker constructors.
 func provideForkWorkers(

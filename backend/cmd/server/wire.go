@@ -25,6 +25,7 @@ import (
 )
 
 type Application struct {
+	Dispatch      *service.DispatchRuntime
 	Server        *http.Server
 	Health        *server.HealthService
 	OpenAIHandler *handler.OpenAIGatewayHandler
@@ -59,7 +60,7 @@ func initializeApplication(cfg *config.Config, buildInfo handler.BuildInfo) (*Ap
 		provideCleanup,
 
 		// Application struct
-		wire.Struct(new(Application), "Server", "Health", "OpenAIHandler", "PromptAudit", "PluginManager", "Cleanup"),
+		wire.Struct(new(Application), "Dispatch", "Server", "Health", "OpenAIHandler", "PromptAudit", "PluginManager", "Cleanup"),
 	)
 	return nil, nil
 }

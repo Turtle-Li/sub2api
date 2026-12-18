@@ -199,8 +199,8 @@ func ValidVideoStudioPrompt(model, prompt string) bool {
 	if !utf8.ValidString(prompt) || strings.TrimSpace(prompt) == "" {
 		return false
 	}
-	if IsCCVideoModel(model) {
-		return len(prompt) <= utf8.UTFMax*CCMaxPromptChars && utf8.RuneCountInString(prompt) <= CCMaxPromptChars
+	if spec, ok := ccModelSpecFor(model); ok {
+		return len(prompt) <= utf8.UTFMax*spec.MaxPromptChars && utf8.RuneCountInString(prompt) <= spec.MaxPromptChars
 	}
 	return len(prompt) <= 8192
 }
@@ -213,6 +213,17 @@ const (
 )
 
 type VideoStudioModel struct {
+	Family                              string   `json:"family"`
+	Tags                                []string `json:"tags"`
+	BestFor                             string   `json:"best_for"`
+	DisplayPriority                     int      `json:"display_priority"`
+	Resolutions                         []string `json:"resolutions"`
+	Ratios                              []string `json:"ratios"`
+	PriceTiers                          []string `json:"price_tiers"`
+	SupportsMedia                       bool     `json:"supports_media"`
+	FrameRefExclusive                   bool     `json:"frame_ref_exclusive"`
+	RegistryRevisionID                  string   `json:"registry_revision_id"`
+	quoteBinding                        *ccQuoteBinding
 	ReferenceVideoSizeQuotes            map[string]map[int]float64               `json:"reference_video_size_quotes,omitempty"`
 	ReferenceVideoQuoteID               string                                   `json:"reference_video_quote_id,omitempty"`
 	BillingStrategy                     string                                   `json:"billing_strategy,omitempty"`
@@ -229,10 +240,10 @@ type VideoStudioModel struct {
 	Sizes                               []string                                 `json:"sizes"`
 	SupportsFrames                      bool                                     `json:"supports_frames"`
 	SupportsCombinedFramesAndReferences bool                                     `json:"supports_combined_frames_and_references"`
-	MaxReferenceImages                  int                                      `json:"max_reference_images,omitempty"`
-	MaxReferenceAudios                  int                                      `json:"max_reference_audios,omitempty"`
-	MaxReferenceVideos                  int                                      `json:"max_reference_videos,omitempty"`
-	MaxPromptChars                      int                                      `json:"max_prompt_chars,omitempty"`
+	MaxReferenceImages                  int                                      `json:"max_reference_images"`
+	MaxReferenceAudios                  int                                      `json:"max_reference_audios"`
+	MaxReferenceVideos                  int                                      `json:"max_reference_videos"`
+	MaxPromptChars                      int                                      `json:"max_prompt_chars"`
 	SupportsSeed                        bool                                     `json:"supports_seed"`
 	SupportsAudio                       bool                                     `json:"supports_audio"`
 	SupportsWatermark                   bool                                     `json:"supports_watermark"`
@@ -246,7 +257,7 @@ type VideoStudioModel struct {
 	GroupID                             int64                                    `json:"-"`
 }
 
-var videoStudioCatalogueModels = [...]string{
+var legacyVideoCatalogue = [...]string{
 	MuseVideoModel,
 	GoodPutH3Model,
 	KlingVideoModel,
@@ -255,25 +266,22 @@ var videoStudioCatalogueModels = [...]string{
 	GoodPutWan27T2VModel,
 	GoodPutWan27I2VModel,
 	GoodPutWan27R2VModel,
-	CCVideoModel,
-	CCVideoPortraitModel,
-	CCVideoFlashModel,
-	CCVideo20Model,
-	CCVideo20FastModel,
-	CCVideo20MiniModel,
-	CCVideoKling45Model,
-	CCVideoKling45RefModel,
 }
 
 func isVideoStudioCatalogueModel(id string) bool {
-	return slices.Contains(videoStudioCatalogueModels[:], id)
+	return slices.Contains(studioCatalogue(), id)
 }
 
-func studioModel(id string) VideoStudioModel {
+func studioModel(id string) VideoStudioModel { return currentRegistry().studioModel(id) }
+func (registry *registrySnapshot) studioModel(id string) VideoStudioModel {
 	m := VideoStudioModel{ID: id, DurationMode: VideoStudioDurationSelectable, MaxReferences: VideoStudioMaxReferences, ReferenceKinds: []string{"image", "video", "audio"}, MaxSeconds: 15, DefaultSeconds: 5}
-	if spec, ok := ccModelSpecFor(id); ok {
+	if spec, ok := registry.models[id]; ok {
 		m.Label = spec.Label
 		m.Provider = "cc"
+		m.Family, m.Tags, m.BestFor, m.DisplayPriority = spec.Family, slices.Clone(spec.Tags), spec.BestFor, spec.DisplayPriority
+		m.Resolutions, m.Ratios = slices.Clone(spec.Resolutions), slices.Clone(spec.Ratios)
+		m.PriceTiers, m.BillingStrategy = spec.priceTiers(), spec.PricingMode
+		m.SupportsMedia, m.FrameRefExclusive, m.RegistryRevisionID = spec.SupportsMedia, spec.FrameRefExclusive, registry.id
 		m.MinSeconds = spec.MinSeconds
 		m.MaxSeconds = spec.MaxSeconds
 		m.DefaultSeconds = spec.DefaultSeconds
@@ -296,7 +304,9 @@ func studioModel(id string) VideoStudioModel {
 		}
 		m.ReferenceKinds = kinds
 		for _, tier := range spec.Resolutions {
-			m.Sizes = append(m.Sizes, ccSizes[tier]...)
+			for _, ratio := range spec.Ratios {
+				m.Sizes = append(m.Sizes, ccSizes[tier][slices.Index(ccRatios, ratio)])
+			}
 		}
 		return m
 	}
@@ -408,7 +418,7 @@ func (s *OpenAIGatewayService) videoStudioModelsWithAvailability(ctx context.Con
 	for _, w := range wallets {
 		k := w.key
 		g := k.Group
-		for _, id := range videoStudioCatalogueModels {
+		for _, id := range studioCatalogue() {
 			if seen[id] || !s.StudioModelGroup(g, id) || (id == KlingVideoModel && !s.CanSubmitKlingVideo(g)) ||
 				(IsGoodPutWanVideoModel(id) && !s.CanSubmitGoodPutVideo(g)) {
 				continue
@@ -429,7 +439,7 @@ func (s *OpenAIGatewayService) videoStudioModelsWithAvailability(ctx context.Con
 					// Only diagnose an outage if the same delegated wallet, account
 					// mapping and tariff could actually serve a baseline SKU.
 					delisted, cooling := CCVideoUpstreamStatus(id)
-					if (delisted || cooling) && len(ccPriceTableForSKUs(g, id, w.factor, accountsByGroup[g.ID], ccSKUs[id]).catalogue(k).Sizes) > 0 {
+					if (delisted || cooling) && len(ccPriceTableForSKUs(g, id, w.factor, accountsByGroup[g.ID], currentRegistry().skus[id]).catalogue(k).Sizes) > 0 {
 						reason := "upstream_delisted"
 						if cooling {
 							reason = "upstream_cooling"
@@ -475,7 +485,7 @@ func (s *OpenAIGatewayService) videoStudioModelsWithAvailability(ctx context.Con
 			out = append(out, m)
 			seen[id] = true
 		}
-		if len(out) == len(videoStudioCatalogueModels) {
+		if len(out) == len(studioCatalogue()) {
 			break
 		}
 	}

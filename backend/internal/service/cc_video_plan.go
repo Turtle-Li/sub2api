@@ -38,19 +38,32 @@ const (
 var ErrCCQuoteChanged = errors.New("视频报价或通道已变化，本次未扣费，请刷新后重新确认")
 var ErrCCMarginFloorBlocked = errors.New("该视频档位或时长暂不可用，本次未扣费，请稍后重新查询报价或选择其他档位")
 
+type DynamicCCModelSpec = ccModelSpec
 type ccModelSpec struct {
-	ID                                  string
-	Label                               string
-	MinSeconds                          int
-	MaxSeconds                          int
-	DefaultSeconds                      int
-	Resolutions                         []string
-	SupportsFrames                      bool
-	SupportsCombinedFramesAndReferences bool
-	MaxReferenceImages                  int
-	MaxReferenceAudios                  int
-	MaxReferenceVideos                  int
-	MaxPromptChars                      int
+	ID                                  string   `json:"id"`
+	Family                              string   `json:"family"`
+	ProtocolAdapter                     string   `json:"protocol_adapter"`
+	Origin                              string   `json:"origin"`
+	Status                              string   `json:"status"`
+	PricingMode                         string   `json:"pricing_mode"`
+	Label                               string   `json:"label"`
+	Tags                                []string `json:"tags"`
+	BestFor                             string   `json:"best_for"`
+	DisplayPriority                     int      `json:"display_priority"`
+	MinSeconds                          int      `json:"min_seconds"`
+	MaxSeconds                          int      `json:"max_seconds"`
+	DefaultSeconds                      int      `json:"default_seconds"`
+	Resolutions                         []string `json:"resolutions"`
+	Ratios                              []string `json:"ratios"`
+	SupportsFrames                      bool     `json:"supports_frames"`
+	SupportsCombinedFramesAndReferences bool     `json:"supports_combined_frames_and_references"`
+	SupportsMedia                       bool     `json:"supports_media"`
+	MaxReferenceImages                  int      `json:"max_reference_images"`
+	MaxReferenceAudios                  int      `json:"max_reference_audios"`
+	MaxReferenceVideos                  int      `json:"max_reference_videos"`
+	MaxPromptChars                      int      `json:"max_prompt_chars"`
+	FrameRefExclusive                   bool     `json:"frame_ref_exclusive"`
+	SpecSHA256                          string   `json:"spec_sha256"`
 }
 
 var ccModelSpecs = map[string]ccModelSpec{
@@ -169,12 +182,12 @@ var ccModelSpecs = map[string]ccModelSpec{
 }
 
 func ccModelSpecFor(model string) (ccModelSpec, bool) {
-	spec, ok := ccModelSpecs[model]
-	return spec, ok
+	spec, ok := currentRegistry().models[model]
+	return spec, ok && spec.orderable()
 }
 
 func IsCCVideoModel(model string) bool {
-	_, ok := ccModelSpecs[model]
+	_, ok := ccModelSpecFor(model)
 	return ok
 }
 
@@ -190,11 +203,21 @@ func ccDefaultResolution(model string) string {
 }
 
 func ccDefaultSize(model string) string {
-	res := ccDefaultResolution(model)
-	if sizes := ccSizes[res]; len(sizes) > 0 {
-		return sizes[0]
+	if spec, ok := ccModelSpecFor(model); ok {
+		return spec.defaultSize()
 	}
 	return goodPutWanDefaultSize
+}
+
+func (spec ccModelSpec) defaultSize() string {
+	if len(spec.Resolutions) == 0 || len(spec.Ratios) == 0 {
+		return ""
+	}
+	tier := spec.Resolutions[0]
+	if slices.Contains(spec.Resolutions, "720p") {
+		tier = "720p"
+	}
+	return ccSizes[tier][slices.Index(ccRatios, spec.Ratios[0])]
 }
 
 // CCVideoUsesBasePlusStep reports whether a logical CC model's upstream channels
@@ -202,12 +225,7 @@ func ccDefaultSize(model string) string {
 // and therefore exposed in admin pricing as a minimum-duration base price plus
 // per-extra-second step price.
 func CCVideoUsesBasePlusStep(model string) bool {
-	switch model {
-	case CCVideo20Model, CCVideo20FastModel, CCVideo20MiniModel, CCVideoKling45RefModel:
-		return true
-	default:
-		return false
-	}
+	return currentRegistry().models[model].PricingMode == "base_plus_second"
 }
 
 // CCVideoAdminPriceTiers returns the site-price editor tier keys for a CC model.
@@ -219,7 +237,10 @@ func CCVideoAdminPriceTiers(model string) []string {
 	if !ok {
 		return nil
 	}
-	if !CCVideoUsesBasePlusStep(model) {
+	return spec.priceTiers()
+}
+func (spec ccModelSpec) priceTiers() []string {
+	if spec.PricingMode != "base_plus_second" {
 		return slices.Clone(spec.Resolutions)
 	}
 	tiers := make([]string, 0, len(spec.Resolutions)*2)
@@ -271,13 +292,21 @@ func (a *Account) ccAllows(sku string) bool {
 // ccSKU describes an upstream CC routing target and its internal procurement cost.
 // UpstreamCost is strictly used for internal least-cost routing (per-second vs
 // per-request) and never caps or replaces the user-facing per-second tariff.
+type DynamicCCSKU = ccSKU
 type ccSKU struct {
-	Resolution   string
-	Material     string // "nv" (no reference video) or "all" (with or without reference video)
-	UpstreamUnit string // "second" or "request"
-	UpstreamCost float64
-	Ratios       []string // nil means all 6 canonical ratios are supported
-	ID           string
+	ID                 string   `json:"id"`
+	LogicalModel       string   `json:"logical_model"`
+	Resolution         string   `json:"resolution"`
+	Material           string   `json:"material"`
+	UpstreamUnit       string   `json:"upstream_unit"`
+	UpstreamCost       float64  `json:"upstream_cost"`
+	MinSeconds         int      `json:"min_seconds"`
+	MaxSeconds         int      `json:"max_seconds"`
+	BillingGranularity string   `json:"billing_granularity"`
+	Ratios             []string `json:"ratios"`
+	BaselineCostMin    float64  `json:"baseline_cost_min"`
+	BaselineCostMax    float64  `json:"baseline_cost_max"`
+	Status             string   `json:"status"`
 }
 
 var ccCoreRatios = []string{"16:9", "9:16", "1:1"}
@@ -343,11 +372,14 @@ func ccCanvas(model, size string) (string, string) {
 	if !ok {
 		return "", ""
 	}
+	return spec.canvas(size)
+}
+func (spec ccModelSpec) canvas(size string) (string, string) {
 	if size == "" {
-		size = ccDefaultSize(model)
+		size = spec.defaultSize()
 	}
 	for _, tier := range spec.Resolutions {
-		if i := slices.Index(ccSizes[tier], size); i >= 0 {
+		if i := slices.Index(ccSizes[tier], size); i >= 0 && slices.Contains(spec.Ratios, ccRatios[i]) {
 			return tier, ccRatios[i]
 		}
 	}
@@ -355,14 +387,15 @@ func ccCanvas(model, size string) (string, string) {
 }
 
 type CCVideoPlan struct {
-	LogicalModel, UpstreamModel, Resolution, Ratio string
-	Seconds                                        int
-	HasReferenceVideo                              bool
-	BillingUnit                                    string
-	BillingQuantity                                int
-	UnitPrice, FinalAmount                         float64
-	Currency, PriceRevision, RouteRevision         string
-	AccountID                                      int64
+	RegistryRevision, SpecSHA256, ProtocolAdapter, SpecSnapshot string
+	LogicalModel, UpstreamModel, Resolution, Ratio              string
+	Seconds                                                     int
+	HasReferenceVideo                                           bool
+	BillingUnit                                                 string
+	BillingQuantity                                             int
+	UnitPrice, FinalAmount                                      float64
+	Currency, PriceRevision, RouteRevision                      string
+	AccountID                                                   int64
 }
 
 func ValidCCReservation(j DurableVideoJob, g *Group, factor float64, accounts []VideoStudioCatalogueAccount) bool {
@@ -374,7 +407,14 @@ func ValidCCReservation(j DurableVideoJob, g *Group, factor float64, accounts []
 	if idx < 0 || len(ccSizes[j.Resolution]) <= idx {
 		return false
 	}
-	plan, quote, ok := ResolveCCVideoQuote(&APIKey{UserID: j.UserID, Group: g}, j.Model, ccSizes[j.Resolution][idx], j.Seconds, p.HasReferenceVideo, factor, accounts)
+	return validCCReservationFor(currentRegistry(), j, g, factor, accounts, idx)
+}
+func validCCReservationFor(r *registrySnapshot, j DurableVideoJob, g *Group, factor float64, accounts []VideoStudioCatalogueAccount, idx int) bool {
+	p := j.CCPlan
+	t := r.priceTable(g, j.Model, factor, accounts, r.available(j.Model, true))
+	d, quote := t.quote(&APIKey{UserID: j.UserID, Group: g}, ccSizes[j.Resolution][idx], j.Seconds, p.HasReferenceVideo)
+	plan, ok := d.Plan, d.OK
+	plan.SpecSnapshot = p.SpecSnapshot
 	_, reference := ccAmount(plan.UnitPrice, plan.BillingQuantity, 1)
 	return ok && quote == j.CCQuoteID && reference == j.ReferenceAmount && plan == p && plan.AccountID == j.AccountID && plan.FinalAmount == j.HoldAmount && plan.Currency == j.Currency
 }
@@ -385,6 +425,8 @@ type ccOffer struct {
 }
 
 type ccTariff struct {
+	registry                            *registrySnapshot
+	spec                                ccModelSpec
 	model, priceRevision, routeRevision string
 	factor                              float64
 	userPrices                          map[string]float64
@@ -401,12 +443,17 @@ func ccHash(v any) string {
 }
 
 func ccPriceTable(g *Group, model string, factor float64, accounts []VideoStudioCatalogueAccount) ccTariff {
-	return ccPriceTableForSKUs(g, model, factor, accounts, ccActiveSKUs(model))
+	r := currentRegistry()
+	return r.priceTable(g, model, factor, accounts, r.available(model, true))
 }
 
 func ccPriceTableForSKUs(g *Group, model string, factor float64, accounts []VideoStudioCatalogueAccount, skus []ccSKU) ccTariff {
-	t := ccTariff{model: model, factor: factor}
-	spec, known := ccModelSpecFor(model)
+	return currentRegistry().priceTable(g, model, factor, accounts, skus)
+}
+func (r *registrySnapshot) priceTable(g *Group, model string, factor float64, accounts []VideoStudioCatalogueAccount, skus []ccSKU) ccTariff {
+	spec, known := r.models[model]
+	known = known && spec.orderable()
+	t := ccTariff{model: model, factor: factor, registry: r, spec: spec}
 	card := matchGroupModelPricing(g, model)
 	if !known || !finitePositiveVideoCost(factor) || card == nil || card.BillingMode != BillingModeVideo || card.Currency != PricingCurrencyCNY || !slices.Equal(card.Models, []string{model}) {
 		return t
@@ -426,7 +473,7 @@ func ccPriceTableForSKUs(g *Group, model string, factor float64, accounts []Vide
 		prices[spec.Resolutions[0]] = *card.PerRequestPrice
 	}
 	t.userPrices = prices
-	t.priceRevision = ccHash([]any{"cc-cny-v2", model, prices, factor, CCVideoMarginFloorVersion, CCVideoMinMarkupFloor})
+	t.priceRevision = ccPriceRevision(model, prices, factor, r.id)
 	for _, sku := range skus {
 		o := ccOffer{SKU: sku}
 		for i := range accounts {
@@ -438,7 +485,14 @@ func ccPriceTableForSKUs(g *Group, model string, factor float64, accounts []Vide
 		slices.Sort(o.Accounts)
 		t.offers = append(t.offers, o)
 	}
-	t.routeRevision = ccHash([]any{"cc-route-v2", CCVideoOrigin, g.ID, t.offers})
+	var ids []string
+	for _, o := range t.offers {
+		if len(o.Accounts) > 0 {
+			ids = append(ids, o.SKU.ID)
+		}
+	}
+	slices.Sort(ids)
+	t.routeRevision = ccHash([]any{"cc-route-v3", spec.Origin, g.ID, ids})
 	return t
 }
 
@@ -552,6 +606,18 @@ func (t ccTariff) quote(k *APIKey, size string, seconds int, hasVideo bool) (ccR
 	if !d.OK {
 		return d, ""
 	}
+	for _, o := range t.offers {
+		if o.SKU.ID == d.Plan.UpstreamModel {
+			raw, _ := json.Marshal(struct {
+				Spec      ccModelSpec `json:"model_spec"`
+				SKU       ccSKU       `json:"sku"`
+				Seconds   int         `json:"seconds"`
+				UnitPrice float64     `json:"unit_price"`
+			}{t.spec, o.SKU, seconds, d.Plan.UnitPrice})
+			d.Plan.SpecSnapshot = string(raw)
+			break
+		}
+	}
 	return d, t.catalogue(k).ForReferenceVideo(hasVideo).QuoteID
 }
 
@@ -604,6 +670,9 @@ func (sku ccSKU) matchesCanvas(res, ratio string, video bool) bool {
 }
 
 func (sku ccSKU) costUnits(seconds int) int64 {
+	if seconds < sku.MinSeconds || sku.MaxSeconds > 0 && seconds > sku.MaxSeconds {
+		return 0
+	}
 	if sku.UpstreamUnit == "request" {
 		seconds = 1
 	}
@@ -619,10 +688,10 @@ func (t ccTariff) resolveWithDecision(size string, seconds int, hasVideo bool) (
 	// Compare against the live catalog baseline (ignoring cooldown and account
 	// filters) so routine upstream price drift on the primary SKU itself does not
 	// false-alarm as a fallback route.
-	res, ratio := ccCanvas(t.model, size)
+	res, ratio := t.spec.canvas(size)
 	baselineSKUs := ccCatalogSKUs(t.model)
 	if len(baselineSKUs) == 0 {
-		baselineSKUs = ccSKUs[t.model]
+		baselineSKUs = t.registry.skus[t.model]
 	}
 	var primarySKU ccSKU
 	for _, sku := range baselineSKUs {
@@ -645,9 +714,9 @@ func (t ccTariff) resolveWithDecision(size string, seconds int, hasVideo bool) (
 }
 
 func (t ccTariff) selectOffer(size string, seconds int, hasVideo bool) (d ccRouteDecision) {
-	spec, known := ccModelSpecFor(t.model)
-	res, ratio := ccCanvas(t.model, size)
-	if !known || res == "" || seconds < spec.MinSeconds || seconds > spec.MaxSeconds {
+	spec, known := t.spec, t.spec.orderable()
+	res, ratio := t.spec.canvas(size)
+	if !known || !slices.Contains(spec.Ratios, ratio) || res == "" || seconds < spec.MinSeconds || seconds > spec.MaxSeconds {
 		return d
 	}
 	if hasVideo && spec.MaxReferenceVideos == 0 {
@@ -687,7 +756,7 @@ func (t ccTariff) selectOffer(size string, seconds int, hasVideo bool) (d ccRout
 	}
 	d.OK, d.SelectedUpCostUnits = true, lowestUpstream
 	d.Plan = CCVideoPlan{
-		LogicalModel:      t.model,
+		RegistryRevision: t.registry.id, SpecSHA256: spec.SpecSHA256, ProtocolAdapter: spec.ProtocolAdapter, LogicalModel: t.model,
 		UpstreamModel:     bestOffer.SKU.ID,
 		Resolution:        res,
 		Ratio:             ratio,
@@ -706,8 +775,8 @@ func (t ccTariff) selectOffer(size string, seconds int, hasVideo bool) (d ccRout
 }
 
 func (t ccTariff) catalogue(k *APIKey) VideoStudioModel {
-	m := studioModel(t.model)
-	spec, _ := ccModelSpecFor(t.model)
+	m := t.registry.studioModel(t.model)
+	spec := t.spec
 	m.GroupID = k.Group.ID
 	m.KeyID = k.ID
 	m.Currency = PricingCurrencyCNY
@@ -747,18 +816,16 @@ func (t ccTariff) catalogue(k *APIKey) VideoStudioModel {
 		m.BillingStrategy = "base_plus_second"
 	}
 	m.Sizes = sizes
-	m.Quotes = m.SizeQuotes[ccDefaultSize(t.model)]
+	m.Quotes = m.SizeQuotes[t.spec.defaultSize()]
 	if m.Quotes == nil && len(sizes) > 0 {
 		m.Quotes = m.SizeQuotes[sizes[0]]
 	}
 	if m.Quotes == nil {
 		m.Quotes = map[int]float64{}
 	}
-	// Commit to the full user price table and hidden upstream routing snapshot so any
-	// account, SKU, or tariff change invalidates stale quotes before funds are held.
-	digest := func(video bool, quotes map[string]map[int]float64) string {
-		return ccHash([]any{"cc-per-second-v2", k.UserID, m.GroupID, m.ID, video, t.priceRevision, t.routeRevision, ccRatios, ccSizes, quotes})
-	}
+	m.RegistryRevisionID = t.registry.id
+	m.quoteBinding = &ccQuoteBinding{k.UserID, t.userPrices, t.factor, t.routeRevision, t.spec.SpecSHA256}
+	digest := func(video bool, _ map[string]map[int]float64) string { return m.quoteDigest(video, t.registry.id) }
 	if len(m.SizeQuotes) > 0 {
 		m.QuoteID = digest(false, m.SizeQuotes)
 	}
@@ -771,7 +838,7 @@ func (t ccTariff) catalogue(k *APIKey) VideoStudioModel {
 }
 
 func (m VideoStudioModel) ForReferenceVideo(video bool) VideoStudioModel {
-	if video && IsCCVideoModel(m.ID) {
+	if video && (m.Provider == "cc" || IsCCVideoModel(m.ID)) {
 		m.SizeQuotes = m.ReferenceVideoSizeQuotes
 		m.QuoteID = m.ReferenceVideoQuoteID
 		m.Quotes = m.SizeQuotes[ccDefaultSize(m.ID)]

@@ -15,7 +15,7 @@ import (
 func TestVideoStudioDirectoryMatchesPerJobBilling(t *testing.T) {
 	for _, wallet := range []string{"CNY", "USD"} {
 		for _, source := range []string{"flat", "per-model", "CNY", "USD"} {
-			for _, id := range videoStudioCatalogueModels {
+			for _, id := range studioCatalogue() {
 				t.Run(wallet+"/"+source+"/"+id, func(t *testing.T) {
 					bill := NewBillingService(&config.Config{}, nil)
 					bill.currencyPolicy.Store(PricingCurrencySettings{SettlementCurrency: wallet, USDToCNYRate: 7.12345})

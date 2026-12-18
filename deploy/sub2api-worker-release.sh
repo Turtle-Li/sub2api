@@ -119,7 +119,30 @@ wait_ready() {
   return 1
 }
 
+# The release operator supplies the target binary's reviewed capability. A
+# read-only PG service can replace a freshly attested active requirement.
+# Enforcement activates once DISPATCH_CAPABILITY_GATE_ENFORCED=true or any
+# dispatch capability variable is configured so routine rollbacks before
+# enabling dynamic dispatch are never blocked unexpectedly.
+guard_registry_rollback() {
+  local enforced="${DISPATCH_CAPABILITY_GATE_ENFORCED:-false}"
+  local target="${DISPATCH_ROLLBACK_CAPABILITY:-}" required="${DISPATCH_ACTIVE_REQUIRED_CAPABILITY:-}"
+  if [ "$enforced" != "true" ] && [ -z "${DISPATCH_PG_SERVICE:-}" ] && [ -z "$target" ] && [ -z "$required" ]; then
+    log "INFO: registry capability rollback gate not configured; skipping (set DISPATCH_CAPABILITY_GATE_ENFORCED=true once dynamic dispatch is enabled)" >&2
+    return 0
+  fi
+  if [ -n "${DISPATCH_PG_SERVICE:-}" ]; then
+    required="$(PGSERVICE="$DISPATCH_PG_SERVICE" PGCONNECT_TIMEOUT=5 PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000' \
+      psql -X -qAt -v ON_ERROR_STOP=1 -c 'SELECT COALESCE((SELECT r.required_capability FROM video_model_registry_pointer p JOIN video_model_registry_revisions r ON r.id=p.active_revision_id WHERE p.singleton), 0)')" || return 1
+  fi
+  if [[ ! "$required" =~ ^[0-9]{1,9}$ || ! "$target" =~ ^[0-9]{1,9}$ ]] || (( 10#$target < 10#$required )); then
+    log "CAPABILITY_GATE_BLOCKED: missing or incompatible registry rollback evidence (target=${target:-unset}, required=${required:-unset})" >&2
+    return 1
+  fi
+}
+
 restore_previous_worker() {
+  if [ -n "$old_id" ]; then guard_registry_rollback || return 1; fi
   local names current_id backup_owner
   names="$(container_names)" || return 1
   if grep -qxF "$WORKER_CONTAINER" <<<"$names"; then

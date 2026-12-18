@@ -732,7 +732,7 @@ func isVideoCatalogModel(model string) bool {
 	if lower == "" {
 		return false
 	}
-	if strings.Contains(lower, "seedance") ||
+	if IsCCVideoServable(lower) || strings.Contains(lower, "seedance") ||
 		strings.Contains(lower, "kling") ||
 		strings.Contains(lower, "minimax/h3") ||
 		strings.Contains(lower, "minimax-h3") ||
@@ -1430,6 +1430,8 @@ func inferCatalogVendor(modelID, platform string) string {
 		return "openai"
 	case strings.Contains(id, "gemini") || strings.Contains(id, "imagen") || strings.Contains(id, "veo") || strings.Contains(id, "lyria") || strings.Contains(id, "nano-banana"):
 		return "google"
+	case IsCCVideoServable(id) && currentRegistry().models[id].Family != "seedance":
+		return currentRegistry().models[id].Family
 	case strings.Contains(id, "seedance") || strings.Contains(id, "seedream") || strings.Contains(id, "doubao"):
 		return "bytedance"
 	case strings.Contains(id, "kling"):

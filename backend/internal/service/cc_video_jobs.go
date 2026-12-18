@@ -152,14 +152,15 @@ func (s *OpenAIGatewayService) SubmitCCVideoJob(ctx context.Context, key *APIKey
 	if err != nil {
 		return nil, errCCNotSent
 	}
-	d, quote := ccPriceTable(k.Group, r.Model, factor, byGroup[k.Group.ID]).quote(&k, r.Size, r.Seconds, r.hasVideo())
+	table := ccPriceTable(k.Group, r.Model, factor, byGroup[k.Group.ID])
+	d, quote := table.quote(&k, r.Size, r.Seconds, r.hasVideo())
 	if d.BlockedByMarginFloor {
 		s.noteCCMargin(r.Model, r.Seconds, d)
 		return nil, ErrCCMarginFloorBlocked
 	}
 	p := d.Plan
 	studio, isStudio := ctx.Value(videoStudioQuoteKey{}).(videoStudioQuote)
-	if !d.OK || ((isStudio || r.QuoteID != "") && r.QuoteID != quote) || !acceptsStudioQuote(ctx, p.FinalAmount, p.Currency) {
+	if !d.OK || ((isStudio || r.QuoteID != "") && r.QuoteID != quote && !table.catalogue(&k).ForReferenceVideo(r.hasVideo()).AcceptsQuote(r.QuoteID, r.hasVideo())) || !acceptsStudioQuote(ctx, p.FinalAmount, p.Currency) {
 		return nil, ErrCCQuoteChanged
 	}
 	inputCount := 0
@@ -182,7 +183,7 @@ func (s *OpenAIGatewayService) SubmitCCVideoJob(ctx context.Context, key *APIKey
 	defer slot.ReleaseFunc()
 	_, reference := ccAmount(p.UnitPrice, p.BillingQuantity, 1)
 	billingUID, teamID := EffectiveCLIBillingUserID(ctx, k.UserID)
-	j := DurableVideoJob{ID: uuid.NewString(), PublicID: "ccv_" + strings.ReplaceAll(uuid.NewString(), "-", ""), Model: r.Model, UserID: k.UserID, BillingUserID: billingUID, TeamID: teamID, APIKeyID: k.ID, GroupID: *k.GroupID, AccountID: a.ID, CCPlan: p, CCQuoteID: quote, RelayOrigin: CCVideoOrigin, State: "submitting", CreatedAt: time.Now(), Seconds: p.Seconds, Resolution: p.Resolution, Multiplier: factor, Currency: p.Currency, HoldAmount: p.FinalAmount, ReferenceAmount: reference, AccountRate: a.BillingRateMultiplier(), StudioGroupShared: k.ID == 0 && studioSharedGroup(s.cfg, k.Group), StudioRequestID: studio.requestID}
+	j := DurableVideoJob{ID: uuid.NewString(), PublicID: "ccv_" + strings.ReplaceAll(uuid.NewString(), "-", ""), Model: r.Model, UserID: k.UserID, BillingUserID: billingUID, TeamID: teamID, APIKeyID: k.ID, GroupID: *k.GroupID, AccountID: a.ID, CCPlan: p, RegistryRevision: p.RegistryRevision, SpecSnapshot: []byte(p.SpecSnapshot), CCQuoteID: quote, RelayOrigin: CCVideoOrigin, State: "submitting", CreatedAt: time.Now(), Seconds: p.Seconds, Resolution: p.Resolution, Multiplier: factor, Currency: p.Currency, HoldAmount: p.FinalAmount, ReferenceAmount: reference, AccountRate: a.BillingRateMultiplier(), StudioGroupShared: k.ID == 0 && studioSharedGroup(s.cfg, k.Group), StudioRequestID: studio.requestID}
 	j.Lane = VideoLaneCC
 	j.CCInputCount = inputCount
 	if a.SupportsAccountQuota() && a.HasAnyQuotaLimit() {

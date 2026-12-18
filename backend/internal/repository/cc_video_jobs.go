@@ -34,7 +34,11 @@ const ccDeliveryProofSQL = `COALESCE((delivery_phase='archived' AND archived_at 
 
 // Recheck the live group, user override, and eligible accounts in the same
 // transaction as the permanent hold. No account secrets leave the projection.
-func verifyCCReservation(ctx context.Context, tx *sql.Tx, j service.DurableVideoJob) error {
+func verifyCCReservation(ctx context.Context, tx *sql.Tx, j *service.DurableVideoJob) error {
+	var id string
+	if err := tx.QueryRowContext(ctx, `SELECT active_revision_id FROM video_model_registry_pointer WHERE singleton FOR SHARE`).Scan(&id); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
 	var raw []byte
 	var row dbent.Group
 	if err := tx.QueryRowContext(ctx, `SELECT video_studio_directory_card(g) FROM groups g WHERE id=$1 FOR SHARE`, j.GroupID).Scan(&raw); err != nil {
@@ -54,10 +58,7 @@ func verifyCCReservation(ctx context.Context, tx *sql.Tx, j service.DurableVideo
 	if err != nil {
 		return err
 	}
-	if !service.ValidCCReservation(j, g, factor, accounts[j.GroupID]) {
-		return service.ErrCCQuoteChanged
-	}
-	return nil
+	return service.VerifyRegistryReservation(ctx, tx, id, j, g, factor, accounts[j.GroupID])
 }
 
 func (r videoJobLedger) claimCC(ctx context.Context) (*service.DurableVideoJob, error) {

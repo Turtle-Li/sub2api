@@ -262,6 +262,9 @@ func (s *SettingService) saveCustomModelPricingMap(ctx context.Context, entries 
 		return fmt.Errorf("save custom model pricing defaults: %w", err)
 	}
 	s.applyCustomModelPricingToPricingService(ctx, entries)
+	if s.broadcastPricing != nil {
+		s.broadcastPricing(ctx)
+	}
 	return nil
 }
 

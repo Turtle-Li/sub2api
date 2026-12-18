@@ -134,10 +134,10 @@ func TestCCVideoLiveRoutingAndPerSecondUserPrice(t *testing.T) {
 
 func TestCCVideoDelistingAndAdminRoutingStatus(t *testing.T) {
 	resetCCVideoCatalogForTest(t)
-	// Remove cc-sd2.5-720 (per-second) and reprice cc-sd2.5-t-480 down to 1.80 so
-	// 480p breakpoint drops to 10s (0.18*10 = 1.80, 0.18*11 = 1.98 > 1.80).
+	// Remove cc-sd2.5-720 (per-second) and reprice cc-sd2.5-t-480 down to 2.40 so
+	// 480p switches after 13s (0.18*13 = 2.34, 0.18*14 = 2.52 > 2.40).
 	mutated := strings.Replace(ccPricingFixture, `"model_name":"cc-sd2.5-720"`, `"model_name":"retired-720"`, 1)
-	mutated = strings.Replace(mutated, `"model_name":"cc-sd2.5-t-480","model_price":4.4`, `"model_name":"cc-sd2.5-t-480","model_price":1.8`, 1)
+	mutated = strings.Replace(mutated, `"model_name":"cc-sd2.5-t-480","model_price":4.4`, `"model_name":"cc-sd2.5-t-480","model_price":2.4`, 1)
 	setCCVideoCatalogSnapshotForTest(t, mutated)
 
 	k, accounts := ccTestCard(CCVideoModel)
@@ -150,11 +150,11 @@ func TestCCVideoDelistingAndAdminRoutingStatus(t *testing.T) {
 	require.Equal(t, "cc-sd2.5-t-720", p720.UpstreamModel)
 	require.Equal(t, 5.50, p720.FinalAmount)
 
-	// 480p 11s now crosses the new 1.80 per-request breakpoint.
-	p480, ok := ResolveCCVideoPlan(k.Group, CCVideoModel, "832x480", 11, false, 1, accounts)
+	// 480p 14s now crosses the new 2.40 per-request breakpoint.
+	p480, ok := ResolveCCVideoPlan(k.Group, CCVideoModel, "832x480", 14, false, 1, accounts)
 	require.True(t, ok)
 	require.Equal(t, "cc-sd2.5-t-480", p480.UpstreamModel)
-	require.Equal(t, 3.96, p480.FinalAmount)
+	require.Equal(t, 5.04, p480.FinalAmount)
 
 	// Admin routing status reflects live sync, delisted SKU, and updated costs.
 	status := CCVideoAdminRoutingStatus(CCVideoModel)
@@ -166,7 +166,7 @@ func TestCCVideoDelistingAndAdminRoutingStatus(t *testing.T) {
 	require.NotNil(t, status.Tiers["720p"].PerRequestCost)
 	require.InDelta(t, 4.2, *status.Tiers["720p"].PerRequestCost, 1e-6)
 	require.NotNil(t, status.Tiers["480p"].PerRequestCost)
-	require.InDelta(t, 1.8, *status.Tiers["480p"].PerRequestCost, 1e-6)
+	require.InDelta(t, 2.4, *status.Tiers["480p"].PerRequestCost, 1e-6)
 }
 
 func TestCCVideoRouteRevisionAndCostPrecision(t *testing.T) {
@@ -183,15 +183,15 @@ func TestCCVideoRouteRevisionAndCostPrecision(t *testing.T) {
 	p, id := quote(ccPricingFixture)
 	j := DurableVideoJob{UserID: k.UserID, GroupID: k.Group.ID, Model: p.LogicalModel, RelayOrigin: CCVideoOrigin, Multiplier: 1, AccountID: p.AccountID, Resolution: p.Resolution, Seconds: p.Seconds, Currency: p.Currency, HoldAmount: p.FinalAmount, ReferenceAmount: p.FinalAmount, CCPlan: p, CCQuoteID: id}
 	require.True(t, ValidCCReservation(j, k.Group, 1, accounts))
-	for _, body := range []string{
+	for i, body := range []string{
 		strings.Replace(ccPricingFixture, "0.22", "0.24", 1),
 		strings.Replace(ccPricingFixture, "cc-sd2.5-t-480", "removed", 1),
 		strings.Replace(ccPricingFixture, `"default":1`, `"default":1.25`, 1),
 	} {
 		next, newID := quote(body)
-		require.NotEqual(t, p.RouteRevision, next.RouteRevision)
-		require.NotEqual(t, id, newID)
-		require.False(t, ValidCCReservation(j, k.Group, 1, accounts))
+		require.Equal(t, i == 1, p.RouteRevision != next.RouteRevision)
+		require.Equal(t, i == 1, id != newID)
+		require.Equal(t, i != 1, ValidCCReservation(j, k.Group, 1, accounts))
 		// User-facing unit price stays stable at admin's configured 0.55 CNY/s.
 		require.Equal(t, 0.55, next.UnitPrice)
 	}

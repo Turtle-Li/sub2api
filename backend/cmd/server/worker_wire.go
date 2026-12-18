@@ -44,7 +44,7 @@ func initializeWorkerApplication(cfg *config.Config, buildInfo handler.BuildInfo
 		provideWorkerHealth,
 		provideWorkerHealthServer,
 
-		wire.Struct(new(WorkerApplication), "Health", "HealthServer", "Runtime"),
+		service.NewWorkerDispatchRuntime, wire.Struct(new(WorkerApplication), "Dispatch", "Health", "HealthServer", "Runtime"),
 	)
 	return nil, nil
 }

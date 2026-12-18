@@ -508,6 +508,33 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
 	}
+	switches := map[string]bool{}
+	for key, b := range sentFields {
+		if !strings.HasPrefix(key, "dispatch_") {
+			continue
+		}
+		if c.GetString("auth_method") != "jwt" {
+			response.Error(c, 403, "JWT administrator required")
+			return
+		}
+		if (key != "dispatch_writes_enabled" && key != "dispatch_l1_enabled") || (string(b) != "true" && string(b) != "false") {
+			response.BadRequest(c, "Invalid dispatch switch")
+			return
+		}
+		switches[key] = string(b) == "true"
+	}
+	if len(switches) > 0 {
+		if len(switches) != len(sentFields) {
+			response.BadRequest(c, "Update dispatch switches separately")
+			return
+		}
+		if err := h.settingService.SetDispatchSwitches(ctx, switches); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		response.Success(c, switches)
+		return
+	}
 	var req UpdateSettingsRequest
 	if err := c.ShouldBindBodyWith(&req, binding.JSON); err != nil {
 		response.BadRequest(c, "Invalid request: "+err.Error())

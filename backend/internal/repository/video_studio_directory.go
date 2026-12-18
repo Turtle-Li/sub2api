@@ -59,6 +59,14 @@ const videoCredentialSpace = "\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2
 func (r *accountRepository) VideoStudioCatalogueAccounts(ctx context.Context, groups []int64) (out map[int64][]service.VideoStudioCatalogueAccount, retErr error) {
 	return videoCatalogueAccounts(ctx, r.sql, groups, false)
 }
+
+// Dispatch uses the same read projection and account locks as a CC reservation.
+func (r *accountRepository) DispatchCatalogueAccounts(ctx context.Context, tx *sql.Tx, ids []int64) (map[int64][]service.VideoStudioCatalogueAccount, error) {
+	if tx != nil {
+		return videoCatalogueAccounts(ctx, tx, ids, true)
+	}
+	return r.VideoStudioCatalogueAccounts(ctx, ids)
+}
 func videoCatalogueAccounts(ctx context.Context, db sqlQueryer, groups []int64, lock bool) (out map[int64][]service.VideoStudioCatalogueAccount, retErr error) {
 	query := `SELECT ag.group_id,a.id,a.parent_account_id,jsonb_build_object('base_url',
       CASE WHEN jsonb_typeof(a.credentials->'base_url') IN ('string','number') THEN a.credentials->'base_url' END,

@@ -350,7 +350,7 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 			return
 		}
 		m = m.ForReferenceVideo(hasVideo)
-		if !quoteOnly && q.Quote != m.QuoteID {
+		if !quoteOnly && !m.AcceptsQuote(q.Quote, hasVideo) {
 			if middleware.GetCLIPrincipal(c) != nil {
 				middleware.AbortWithError(c, 409, "VIDEO_QUOTE_CHANGED", "Refresh the quote and confirm again")
 				return

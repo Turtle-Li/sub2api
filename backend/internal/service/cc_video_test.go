@@ -280,7 +280,7 @@ func TestCCVideoQuoteBindsRouteAndPrice(t *testing.T) {
 	*k.Group.ModelPricing[0].Intervals[1].PerRequestPrice = .55
 	a[0].ID++
 	_, next = quote(1)
-	require.NotEqual(t, id, next)
+	require.Equal(t, id, next, "account rotation does not change the SKU set")
 	a[0].ID--
 	a[0].Credentials["model_mapping"] = map[string]any{"cc-sd2.5-t-480": "cc-sd2.5-t-480"}
 	p2, next := quote(1)

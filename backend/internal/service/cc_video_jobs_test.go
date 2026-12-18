@@ -334,7 +334,7 @@ func TestCCVideoDispatchOnceAndArchive(t *testing.T) {
 		})
 	}
 }
-func TestCCVideoSubmitRejectsStaleLivePrice(t *testing.T) {
+func TestCCVideoSubmitRejectsStaleUserPriceNotLiveCost(t *testing.T) {
 	resetCCVideoCatalogForTest(t)
 	setCCVideoCatalogSnapshotForTest(t, ccPricingFixture)
 	k, accounts := ccTestCard(CCVideoModel)
@@ -352,11 +352,14 @@ func TestCCVideoSubmitRejectsStaleLivePrice(t *testing.T) {
 		return ccTestHTTP(`{"status":"PENDING","task_id":"native"}`), nil
 	}})
 	req := &CCVideoRequest{Model: CCVideoModel, Prompt: "waves", Size: "1280x720", Seconds: 5, QuoteID: old}
+	*k.Group.ModelPricing[0].Intervals[1].PerRequestPrice = .47
 	_, err := gw.SubmitCCVideoJob(t.Context(), k, req)
 	require.ErrorIs(t, err, ErrCCQuoteChanged)
 	require.Zero(t, ledger.reservations)
 	require.Zero(t, posts)
+	*k.Group.ModelPricing[0].Intervals[1].PerRequestPrice = .46
 	_, req.QuoteID, ok = ResolveCCVideoQuote(k, CCVideoModel, req.Size, req.Seconds, false, 1, accounts)
+	require.Equal(t, old, req.QuoteID)
 	require.True(t, ok)
 	job, err := gw.SubmitCCVideoJob(t.Context(), k, req)
 	require.NoError(t, err)

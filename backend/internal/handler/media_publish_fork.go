@@ -13,6 +13,7 @@ import (
 //   - POST /api/v1/admin/media-studio/publish/plan
 //   - POST /api/v1/admin/media-studio/publish/apply (gated by settings.media_publish_console_enabled)
 type MediaPublishHandler struct {
+	Dispatch       *service.DispatchRuntime
 	publishService *service.MediaPublishService
 }
 

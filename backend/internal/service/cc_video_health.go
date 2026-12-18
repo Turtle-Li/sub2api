@@ -151,7 +151,7 @@ func (s *OpenAIGatewayService) noteCCHost(ctx context.Context, host string, bloc
 }
 
 func (s *OpenAIGatewayService) noteCCCooldown(ctx context.Context, id string) {
-	for _, skus := range ccSKUs {
+	for _, skus := range currentRegistry().skus {
 		for _, sku := range skus {
 			if sku.ID == id {
 				expiry := time.Now().Add(5 * time.Minute)
@@ -163,7 +163,7 @@ func (s *OpenAIGatewayService) noteCCCooldown(ctx context.Context, id string) {
 }
 
 func ccPriceAnomaly(sku ccSKU, base float64) bool {
-	return base > 0 && (math.Abs(sku.UpstreamCost-base)/base >= 0.5 || sku.UpstreamUnit == "second" && sku.UpstreamCost >= 2 || sku.UpstreamUnit == "request" && sku.UpstreamCost < 0.5)
+	return (base > 0 && math.Abs(sku.UpstreamCost-base)/base >= 0.5) || (sku.BaselineCostMin > 0 && sku.UpstreamCost < sku.BaselineCostMin) || (sku.BaselineCostMax > 0 && sku.UpstreamCost > sku.BaselineCostMax)
 }
 
 func ccPriceAlerts(prev, next *ccCatalogSnapshot) map[string]float64 {
@@ -179,7 +179,7 @@ func ccPriceAlerts(prev, next *ccCatalogSnapshot) map[string]float64 {
 		}
 	}
 	alerts := make(map[string]float64)
-	for model, list := range ccSKUs {
+	for model, list := range currentRegistry().skus {
 		for _, local := range list {
 			base := baseline[local.ID]
 			if base == 0 {
@@ -198,7 +198,7 @@ func ccPriceAlerts(prev, next *ccCatalogSnapshot) map[string]float64 {
 // Dimension values always come from local model definitions, not remote text.
 func ccCatalogHealth(next *ccCatalogSnapshot) []CCHealthSignal {
 	var signals []CCHealthSignal
-	for model, spec := range ccModelSpecs {
+	for model, spec := range currentRegistry().models {
 		active := next.ActiveSKUs[model]
 		if len(active) == 0 {
 			signals = append(signals, CCHealthSignal{Kind: "model_delisted", Dimension: model})

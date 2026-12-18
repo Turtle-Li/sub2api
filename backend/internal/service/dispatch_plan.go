@@ -1,0 +1,574 @@
+package service
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"math"
+	"math/big"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+type dispatchUpdate struct {
+	Group    int64              `json:"group_id"`
+	Action   string             `json:"allowlist_action"`
+	Expected int64              `json:"expected_pricing_revision"`
+	Tiers    map[string]float64 `json:"tiers"`
+	Owner    string             `json:"target_managed_by"`
+}
+type dispatchVideo struct {
+	Model   ccModelSpec      `json:"model_spec"`
+	SKUs    []ccSKU          `json:"skus"`
+	Updates []dispatchUpdate `json:"group_updates"`
+	Dry     bool             `json:"dry_run_probe"`
+}
+type dispatchProfit struct {
+	Group  int64   `json:"group_id"`
+	Buffer float64 `json:"buffer"`
+}
+type dispatchLLM struct {
+	Model  string           `json:"model"`
+	Input  float64          `json:"input_price_per_mtok"`
+	Output float64          `json:"output_price_per_mtok"`
+	Markup float64          `json:"suggested_markup_rate"`
+	Groups []dispatchProfit `json:"group_profit_updates"`
+}
+type dispatchProposal struct {
+	Proposal  string         `json:"proposal_id"`
+	Site      string         `json:"site_instance_id"`
+	Domain    string         `json:"domain"`
+	Action    string         `json:"action"`
+	Requested string         `json:"requested_mode"`
+	Required  int            `json:"required_capability"`
+	Video     *dispatchVideo `json:"video_payload,omitempty"`
+	LLM       *dispatchLLM   `json:"llm_payload,omitempty"`
+}
+type dispatchRevisions struct {
+	ID      string                `json:"registry_revision_id"`
+	Version int64                 `json:"pointer_version"`
+	Groups  map[string]int64      `json:"group_pricing_revisions"`
+	Media   MediaPublishRevisions `json:"media_publish"`
+}
+type dispatchPlan struct {
+	ID        string            `json:"plan_id"`
+	Site      string            `json:"site_instance_id"`
+	Domain    string            `json:"domain"`
+	Hash      string            `json:"plan_hash"`
+	SpecHash  string            `json:"spec_hash,omitempty"`
+	Expires   time.Time         `json:"expires_at"`
+	Eligible  bool              `json:"l1_eligible"`
+	Denials   []string          `json:"l1_denial_reasons"`
+	Risk      string            `json:"effective_risk_level"`
+	Gate      dispatchGate      `json:"capability_gate"`
+	Revisions dispatchRevisions `json:"revisions"`
+	Factor    float64           `json:"min_effective_factor"`
+	Dry       bool              `json:"dry_run_ok"`
+	Errors    []string          `json:"dry_run_errors"`
+	Margin    dispatchMap       `json:"margin_summary"`
+	Blockers  []string          `json:"blockers"`
+	Warnings  []string          `json:"warnings"`
+}
+type savedDispatchPlan struct {
+	Proposal dispatchProposal
+	Plan     dispatchPlan
+}
+
+func (p *dispatchPlan) deny(s string) {
+	if !slices.Contains(p.Denials, s) {
+		p.Denials = append(p.Denials, s)
+	}
+}
+func (p *dispatchPlan) block(s string)   { p.Blockers = append(p.Blockers, s); p.deny(s) }
+func (p *dispatchPlan) failDry(s string) { p.Errors = append(p.Errors, s); p.block(s) }
+
+func (d *DispatchRuntime) plan(ctx context.Context, i dispatchIdentity, body []byte) (any, error) {
+	var b dispatchProposal
+	if decodeDispatch(body, &b) != nil || b.Site != i.Site || b.Proposal == "" || b.Required < 1 || (b.Requested != "l1" && b.Requested != "l2") {
+		return nil, invalidDispatch()
+	}
+	current, err := readRegistry(ctx, d.db, i.Revision, i.Version)
+	if err != nil {
+		return nil, err
+	}
+	groups, err := dispatchGroups(ctx, d.db, false)
+	if err != nil {
+		return nil, err
+	}
+	p, _, err := d.publish.dispatchPlan(ctx, d.db, i, current, b, groups)
+	if err != nil {
+		return nil, err
+	}
+	p.ID = "plan_" + uuid.NewString()
+	p.Expires = time.Now().UTC().Add(15 * time.Minute)
+	p.Hash = ccHash([]any{p, b})
+	raw, err := json.Marshal(savedDispatchPlan{b, p})
+	if err != nil {
+		return nil, err
+	}
+	_, err = d.db.ExecContext(ctx, `INSERT INTO dispatch_idempotency(idempotency_key,domain,request_hash,response_json) VALUES($1,'plan',$2,$3::jsonb)`, p.ID, p.Hash, string(raw))
+	return p, err
+}
+func profitMargin(markup, buffer float64) (float64, bool) {
+	g := markup / (1 + markup)
+	return g, markup >= 0 && buffer >= 0 && g+buffer < 1 && math.Round(g*1e4)/1e4+math.Round(buffer*1e4)/1e4 < 1
+}
+func (p *dispatchPlan) checkLLM(b dispatchProposal) {
+	p.deny("llm_requires_l2")
+	l := b.LLM
+	if l == nil || b.Video != nil || b.Action != "update_llm_default_price" || !dispatchID.MatchString(l.Model) || !finitePositiveVideoCost(l.Input) || !finitePositiveVideoCost(l.Output) {
+		p.block("invalid_llm_payload")
+		return
+	}
+	g, ok := profitMargin(l.Markup, 0)
+	if !ok {
+		p.block("invalid_profit_min_margin")
+		return
+	}
+	p.Margin["profit_min_margin"] = g
+	for _, u := range l.Groups {
+		if _, valid := profitMargin(l.Markup, u.Buffer); !valid || u.Group <= 0 || ValidateProfitControlConfig(PlatformOpenAI, true, g, u.Buffer) != nil {
+			p.block("invalid_profit_min_margin")
+		}
+	}
+}
+func candidateRegistry(current *registrySnapshot, b dispatchProposal) (*registrySnapshot, error) {
+	v := b.Video
+	if v == nil || b.LLM != nil {
+		return nil, invalidDispatch()
+	}
+	m := v.Model
+	old, exists := current.models[m.ID]
+	p := current.payload
+	p.RequiredCapability = max(b.Required, p.RequiredCapability)
+	p.Models = slices.Clone(p.Models)
+	p.SKUs = slices.Clone(p.SKUs)
+	switch b.Action {
+	case "delist_model", "restore_model":
+		if !exists || len(v.SKUs) > 0 {
+			return nil, invalidDispatch()
+		}
+		m = old
+		m.Status = "delisted"
+		if b.Action == "restore_model" {
+			m.Status = "active"
+		}
+	case "update_price":
+		if !exists {
+			return nil, invalidDispatch()
+		}
+		if m.Family == "" {
+			m = old
+		}
+		a, c := m, old
+		a.SpecSHA256 = ""
+		c.SpecSHA256 = ""
+		if ccHash(a) != ccHash(c) {
+			return nil, invalidDispatch()
+		}
+	case "upsert_model":
+		if exists && (old.Family != m.Family || old.ProtocolAdapter != m.ProtocolAdapter || old.Origin != m.Origin) {
+			return nil, invalidDispatch()
+		}
+	default:
+		return nil, invalidDispatch()
+	}
+	if exists {
+		for j, x := range p.Models {
+			if x.ID == m.ID {
+				p.Models[j] = m
+			}
+		}
+	} else {
+		p.Models = append(p.Models, m)
+	}
+	if len(v.SKUs) > 0 {
+		p.SKUs = slices.DeleteFunc(p.SKUs, func(s ccSKU) bool { return s.LogicalModel == m.ID })
+		for _, s := range v.SKUs {
+			if s.LogicalModel != m.ID {
+				return nil, invalidDispatch()
+			}
+			p.SKUs = append(p.SKUs, s)
+		}
+	}
+	return compileRegistry(uuid.NewString(), current.version+1, p)
+}
+
+// Plan and Apply share the exact same validator, including the existing media
+// publisher's fixed-point margin audit; no client-provided risk decision is trusted.
+func (s *MediaPublishService) dispatchPlan(ctx context.Context, q dispatchDB, i dispatchIdentity, current *registrySnapshot, b dispatchProposal, groups map[int64]dispatchGroup) (dispatchPlan, *registrySnapshot, error) {
+	p := dispatchPlan{Site: i.Site, Domain: b.Domain, Risk: "L2", Factor: 1, Denials: []string{}, Errors: []string{}, Blockers: []string{}, Warnings: []string{}, Revisions: dispatchRevisions{ID: i.Revision, Version: i.Version, Groups: map[string]int64{}}, Margin: dispatchMap{"floor_markup_rate": CCVideoMinMarkupFloor, "floor_gross_margin": .1667, "primary_checks": []dispatchMap{}, "fallback_windows": []dispatchMap{}}}
+	p.Revisions.Media.RegistryRevision = i.Revision
+	all, err := processes(ctx, q)
+	if err != nil {
+		return p, nil, err
+	}
+	p.Gate = gateFor(all, max(b.Required, current.payload.RequiredCapability))
+	if !p.Gate.OK {
+		p.block("CAPABILITY_GATE_BLOCKED")
+	}
+	if !i.Writes {
+		p.deny("dispatch_writes_enabled_false")
+	}
+	if !i.L1 {
+		p.deny("dispatch_l1_enabled_false")
+	}
+	if b.Domain == "llm" {
+		p.checkLLM(b)
+		p.Dry = len(p.Blockers) == 0
+		return p, current, nil
+	}
+	if b.Domain != "video.cc" {
+		return p, nil, invalidDispatch()
+	}
+	r, err := candidateRegistry(current, b)
+	if err != nil {
+		p.Risk = "L3"
+		p.failDry("capability_matrix_exceeded")
+		return p, nil, nil
+	}
+	v := b.Video
+	m := r.models[v.Model.ID]
+	p.SpecHash = m.SpecSHA256
+	old, exists := current.models[m.ID]
+	if !exists {
+		var count int
+		if err = q.QueryRowContext(ctx, `SELECT count(*) FROM video_model_registry_revisions r, jsonb_array_elements(r.payload->'models') m WHERE r.parent_id IS NOT NULL AND r.created_at>=CURRENT_DATE AND m->>'origin'=$1 AND NOT EXISTS(SELECT 1 FROM video_model_registry_revisions parent,jsonb_array_elements(parent.payload->'models') x WHERE parent.id=r.parent_id AND x->>'id'=m->>'id')`, m.Origin).Scan(&count); err != nil {
+			return p, nil, err
+		}
+		if count >= 2 {
+			p.block("new_model_daily_limit")
+		}
+		p.deny("new_logical_model_requires_l2")
+	}
+	if !withinDispatchFamily(m) {
+		p.deny("family_template_exceeded")
+	}
+	if b.Action == "upsert_model" {
+		p.deny("spec_change_requires_l2")
+	}
+	if len(v.Updates) > 64 || len(v.SKUs) > 128 {
+		return p, nil, invalidDispatch()
+	}
+	if !v.Dry {
+		p.deny("dry_run_not_requested")
+	}
+	if len(v.Updates) == 0 {
+		p.block("missing_group_updates")
+	}
+	if b.Action == "restore_model" && old.Status != "delisted" {
+		p.deny("restore_requires_l2")
+	}
+	if !m.orderable() && b.Action != "delist_model" {
+		p.deny("not_orderable")
+	}
+	var n int
+	var recent bool
+	err = q.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE domain='video.cc:l1' AND created_at>=CURRENT_DATE),COALESCE(bool_or(domain='rollback'),false) FROM dispatch_idempotency WHERE created_at>=now()-interval '24 hours'`).Scan(&n, &recent)
+	if err != nil {
+		return p, nil, err
+	}
+	if n >= 10 || recent {
+		p.deny("l1_circuit_open")
+	}
+	skus := r.available(m.ID, false)
+	if !m.orderable() {
+		// A delisting must not hide a channel still present on the billing surface.
+		snap, _ := currentCCVideoCatalog()
+		if snap == nil || time.Since(snap.SyncedAt) > 30*time.Minute || len(snap.ActiveSKUs[m.ID]) != 0 {
+			p.deny("delisting_not_confirmed")
+		}
+	}
+	accounts, err := s.dispatchAccounts(ctx, q, v.Updates)
+	if err != nil {
+		return p, nil, err
+	}
+	for _, u := range v.Updates {
+		if m.orderable() && s.cfg != nil && (!s.cfg.Gateway.CCVideoEnabled || (u.Group != s.cfg.Gateway.CCVideoGroupID && u.Group != s.cfg.Gateway.VideoStudioUnifiedGroupID)) {
+			p.failDry("group_not_configured_for_cc")
+		}
+		if m.orderable() && !dispatchRouteOK(ctx, r, m, groups[u.Group], u, accounts[u.Group]) {
+			p.failDry("account_route_unavailable")
+		}
+	}
+	for _, g := range groups {
+		if !slices.Contains(g.Allow.Models, m.ID) {
+			continue
+		}
+		if m.Status == "canary" && !g.Canary {
+			p.block("canary_group_required")
+		}
+		if (!m.orderable() || b.Action == "upsert_model") && !slices.ContainsFunc(v.Updates, func(u dispatchUpdate) bool { return u.Group == g.ID }) {
+			p.block("unreviewed_group_impact")
+		}
+	}
+	if m.orderable() && len(skus) == 0 {
+		p.failDry("no_active_sku")
+	}
+	for _, sku := range skus {
+		var stable bool
+		if err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM dispatch_price_observations WHERE sku_id=$1 AND cost=$2 AND samples>=2 AND last_seen-first_seen>=interval '1 hour' AND last_seen>now()-interval '30 minutes')`, sku.ID, sku.UpstreamCost).Scan(&stable); err != nil {
+			return p, nil, err
+		}
+		if !stable {
+			p.deny("upstream_price_not_stable")
+		}
+		if !slices.ContainsFunc(current.skus[m.ID], func(x ccSKU) bool { return x.ID == sku.ID }) {
+			var probed bool
+			if err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM dispatch_probe_ledger WHERE model_id=$1 AND sku_id=$2 AND spec_hash=$3 AND status='passed' AND probe_kind='video_smoke' AND finished_at>now()-interval '24 hours')`, m.ID, sku.ID, m.SpecSHA256).Scan(&probed); err != nil {
+				return p, nil, err
+			}
+			if !probed {
+				p.deny("new_sku_requires_probe")
+			}
+			p.deny("new_sku_requires_l2")
+		}
+	}
+	if len(v.SKUs) > 0 && ccHash(v.SKUs) != ccHash(current.skus[m.ID]) {
+		p.deny("sku_change_requires_l2")
+	}
+	seen := map[int64]bool{}
+	raised := false
+	for _, u := range v.Updates {
+		g, ok := groups[u.Group]
+		if !ok || seen[u.Group] || !g.Allow.Enabled || !finitePositiveVideoCost(g.Factor) || u.Owner != "dispatch" || !slices.Contains([]string{"add", "keep", "remove"}, u.Action) {
+			p.block("invalid_group_update")
+			continue
+		}
+		seen[u.Group] = true
+		if len(seen) == 1 || g.Factor < p.Factor {
+			p.Factor = g.Factor
+		}
+		p.Revisions.Groups[g.key(m.ID)] = g.Revision
+		p.Revisions.Media.PricingRevision = g.Revision
+		p.Revisions.Media.GroupUpdatedAt = g.Updated.UTC().Format(time.RFC3339Nano)
+		if g.Revision != u.Expected {
+			p.block("REVISION_CONFLICT")
+		}
+		if !g.Managed {
+			p.deny("group_not_dispatch_managed")
+		}
+		if m.Status == "canary" && !g.Canary {
+			p.block("canary_group_required")
+		}
+		c := g.card(m.ID)
+		if c != nil {
+			if c.ManagedBy != "dispatch" {
+				p.deny("MANUAL_OWNED_CARD")
+			}
+			if !slices.Equal(c.Models, []string{m.ID}) {
+				p.block("shared_card")
+			}
+			if c.LockedUntil != nil && time.Now().Before(*c.LockedUntil) {
+				p.block("card_locked")
+			}
+		} else {
+			p.deny("new_card_requires_l2")
+		}
+		if b.Action == "update_price" && u.Action != "keep" || b.Action == "delist_model" && u.Action != "remove" || b.Action == "restore_model" && u.Action != "add" {
+			p.deny("allowlist_change_requires_l2")
+		}
+		if !m.orderable() {
+			if !g.Canary {
+				p.deny("public_allowlist_change")
+			}
+			if u.Action != "remove" {
+				p.block("expected_allowlist_removal")
+			}
+			continue
+		}
+		if u.Action == "add" && !g.Canary {
+			p.deny("public_allowlist_change")
+		}
+		if u.Action == "remove" || u.Action == "keep" && !slices.Contains(g.Allow.Models, m.ID) {
+			p.block("invalid_allowlist_action")
+		}
+		prices := tiersOf(c)
+		if len(u.Tiers) == 0 && b.Action == "restore_model" {
+			u.Tiers = prices
+		}
+		for k, v := range u.Tiers {
+			if !finitePositiveVideoCost(v) || v > 1e6 {
+				p.block("invalid_price")
+			}
+			if v != prices[k] && prices[k] > 0 {
+				var recentChange, recentCut bool
+				if err = q.QueryRowContext(ctx, `SELECT COALESCE(bool_or(created_at>now()-interval '24 hours'),false),COALESCE(bool_or(decrease),false) FROM dispatch_price_changes WHERE group_id=$1 AND model_id=$2 AND tier=$3 AND created_at>now()-interval '7 days'`, g.ID, m.ID, k).Scan(&recentChange, &recentCut); err != nil {
+					return p, nil, err
+				}
+				if recentChange {
+					p.deny("price_change_cooldown")
+				}
+				if v < prices[k] && recentCut {
+					p.block("price_decrease_cooldown")
+				}
+				if b.Action == "update_price" && v < prices[k]*1.05 {
+					p.deny("price_hysteresis")
+				}
+			}
+			if v < prices[k] {
+				p.deny("price_decrease_requires_l2")
+			}
+			if v > prices[k] {
+				raised = true
+				if b.Action != "update_price" {
+					p.deny("price_change_requires_l2")
+				}
+			}
+		}
+		p.auditDispatchTariff(m, skus, u.Tiers, g.Factor)
+	}
+	if b.Action == "update_price" && !raised {
+		p.deny("not_price_increase")
+	}
+	p.Dry = len(p.Errors) == 0 && len(p.Blockers) == 0
+	p.Eligible = p.Dry && len(p.Denials) == 0
+	if p.Eligible {
+		p.Risk = "L1"
+	}
+	return p, r, nil
+}
+
+func (p *dispatchPlan) auditDispatchTariff(m ccModelSpec, skus []ccSKU, prices map[string]float64, factor float64) {
+	expected := len(m.Resolutions)
+	if m.PricingMode == "base_plus_second" {
+		expected *= 2
+	}
+	if len(prices) != expected {
+		p.failDry("incomplete_tariff")
+		return
+	}
+	t := ccTariff{model: m.ID, spec: m, userPrices: prices, factor: factor}
+	var check MediaPublishMarginCheck
+	var deficit big.Rat
+	for _, res := range m.Resolutions {
+		if m.PricingMode == "base_plus_second" && (prices[res+":base"] <= 0 || prices[res+":step"] < .01) || m.PricingMode == "per_second" && prices[res] <= 0 {
+			p.failDry("incomplete_tariff")
+			continue
+		}
+		for _, video := range []bool{false, true} {
+			if video && m.MaxReferenceVideos == 0 {
+				continue
+			}
+			candidates := slices.DeleteFunc(slices.Clone(skus), func(s ccSKU) bool { return !s.matchesMaterial(res, video) })
+			if len(candidates) == 0 {
+				p.failDry("no_route:" + res)
+				continue
+			}
+			slices.SortStableFunc(candidates, func(a, b ccSKU) int {
+				if a.UpstreamUnit != b.UpstreamUnit {
+					if a.UpstreamUnit == "second" {
+						return -1
+					}
+					return 1
+				}
+				return cmp.Compare(a.UpstreamCost, b.UpstreamCost)
+			})
+			check.auditCCTier(t, m, res, video, candidates, true, &deficit)
+			primary := candidates[0]
+			cost := primary.costUnits(m.MinSeconds)
+			_, _, _, amt, units, ok := t.resolveUserCharge(res, m.MinSeconds, m.MinSeconds, video)
+			if !ok || cost <= 0 {
+				p.failDry("invalid_primary:" + res)
+				continue
+			}
+			markup, _ := ccMarkupAndGrossMargin(cost, units)
+			price := amt / factor
+			up := float64(cost) / 1e8
+			target := .8
+			if m.PricingMode == "base_plus_second" {
+				target = .5
+			}
+			if price+1e-9 < up*(1+target) {
+				p.deny("below_target_markup")
+			}
+			p.Margin["primary_checks"] = append(p.Margin["primary_checks"].([]dispatchMap), dispatchMap{"resolution": res, "has_video": video, "primary_sku": primary.ID, "user_price": price, "upstream_cost": up, "markup_rate": price/up - 1, "gross_margin": 1 - up/price, "min_factor_markup_rate": markup, "ok": meetsCCMarginFloor(cost, units, CCVideoMinMarkupFloor)})
+			for _, ratio := range m.Ratios {
+				for sec := m.MinSeconds; sec <= m.MaxSeconds; sec++ {
+					_, _, _, charged, total, valid := t.resolveUserCharge(res, sec, m.MinSeconds, video)
+					if c := primary.costUnits(sec); c > 0 && charged/factor+1e-9 < float64(c)/1e8*(1+target) {
+						p.deny("below_target_markup")
+					}
+					if !valid || !slices.ContainsFunc(candidates, func(x ccSKU) bool {
+						return x.matchesCanvas(res, ratio, video) && meetsCCMarginFloor(x.costUnits(sec), total, CCVideoMinMarkupFloor)
+					}) {
+						p.failDry(fmt.Sprintf("no_profitable_route:%s:%s:%d", res, ratio, sec))
+						break
+					}
+				}
+			}
+		}
+	}
+	if check.Status == "blocker" {
+		p.block("primary_margin_floor")
+	}
+	for _, w := range check.FallbackWindows {
+		p.Margin["fallback_windows"] = append(p.Margin["fallback_windows"].([]dispatchMap), dispatchMap{"resolution": w.Tier, "has_video": w.HasVideo, "sku": w.SKU, "rate": w.Rate, "min_profitable_seconds": w.MinProfitableSeconds, "max_profitable_seconds": w.MaxProfitableSeconds, "always_blocked": w.AlwaysBlocked})
+	}
+}
+
+// Bound new specs by capabilities already exercised by a compiled family.
+// A larger but protocol-compatible template must go through manual review.
+func withinDispatchFamily(m ccModelSpec) bool {
+	for _, seed := range compiledSeed.payload.Models {
+		if seed.Family == m.Family && seed.ProtocolAdapter == m.ProtocolAdapter && seed.MaxSeconds >= m.MaxSeconds && m.MinSeconds >= seed.MinSeconds && subset(m.Resolutions, seed.Resolutions) && m.MaxReferenceImages <= seed.MaxReferenceImages && m.MaxReferenceVideos <= seed.MaxReferenceVideos && m.MaxReferenceAudios <= seed.MaxReferenceAudios && (!m.SupportsFrames || seed.SupportsFrames) && (!m.SupportsCombinedFramesAndReferences || seed.SupportsCombinedFramesAndReferences) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *MediaPublishService) dispatchAccounts(ctx context.Context, q dispatchDB, updates []dispatchUpdate) (map[int64][]VideoStudioCatalogueAccount, error) {
+	ids := make([]int64, 0, len(updates))
+	for _, u := range updates {
+		ids = append(ids, u.Group)
+	}
+	repo, ok := s.accountRepo.(interface {
+		DispatchCatalogueAccounts(context.Context, *sql.Tx, []int64) (map[int64][]VideoStudioCatalogueAccount, error)
+	})
+	if !ok {
+		return nil, reject(503, "DISPATCH_UNAVAILABLE")
+	}
+	tx, _ := q.(*sql.Tx)
+	return repo.DispatchCatalogueAccounts(ctx, tx, ids)
+}
+
+// Exercise the actual pricing, account-mapping and request encoder without a hold,
+// upload or network request. Inspect all advertised canvases and durations.
+func dispatchRouteOK(ctx context.Context, r *registrySnapshot, m ccModelSpec, g dispatchGroup, u dispatchUpdate, accounts []VideoStudioCatalogueAccount) bool {
+	g = patchDispatchGroup(g, m, u)
+	group := &Group{ID: g.ID, Platform: PlatformOpenAI, Status: StatusActive, SubscriptionType: SubscriptionTypeStandard, AllowImageGeneration: true, ModelAllowlist: g.Allow, ModelPricing: g.Cards}
+	if !slices.Contains(g.Allow.Models, m.ID) || IsHiAPIVideoGroup(group) {
+		return false
+	}
+	for _, id := range g.Allow.Models {
+		if _, ok := r.models[id]; !ok && videoStudioModelFamily(id) == "" && !isToleratedUnknownVideoModel(id) {
+			return false
+		}
+	}
+	table := r.priceTable(group, m.ID, g.Factor, accounts, r.available(m.ID, true))
+	for _, size := range r.studioModel(m.ID).Sizes {
+		for _, ref := range []bool{false, true} {
+			if ref && m.MaxReferenceVideos == 0 {
+				continue
+			}
+			for sec := m.MinSeconds; sec <= m.MaxSeconds; sec++ {
+				plan, ok := table.resolve(size, sec, ref)
+				if !ok {
+					return false
+				}
+				if sec == m.MinSeconds && !ref {
+					data, err := (CCVideoRequest{Model: m.ID, Prompt: "A still blue sky", Seconds: sec}).body(ctx, DurableVideoJob{CCPlan: plan}, nil, "")
+					if err != nil || !json.Valid(data) {
+						return false
+					}
+				}
+			}
+		}
+	}
+	return true
+}

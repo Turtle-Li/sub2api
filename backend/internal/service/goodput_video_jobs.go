@@ -30,6 +30,8 @@ const VideoLaneCC = "cc"
 func (j DurableVideoJob) IsCCLane() bool { return j.Lane == VideoLaneCC || IsCCVideoTaskID(j.PublicID) }
 
 type DurableVideoJob struct {
+	RegistryRevision                        string
+	SpecSnapshot                            []byte
 	Lane                                    string `json:"-"`
 	CCPlan                                  CCVideoPlan
 	CCQuoteID                               string

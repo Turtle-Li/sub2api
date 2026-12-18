@@ -112,7 +112,7 @@ func MediaStudioVideoAdminConfig(cfg *config.Config) MediaStudioAdminVideo {
 		gateway = cfg.Gateway
 	}
 	result := MediaStudioAdminVideo{Enabled: gateway.VideoStudioEnabled}
-	for _, id := range videoStudioCatalogueModels {
+	for _, id := range studioCatalogue() {
 		model := MediaStudioAdminVideoModel{
 			ID: id, Label: studioModel(id).Label,
 			PriceStorage: "model_pricing", PriceTiers: []string{VideoBillingResolution720P},

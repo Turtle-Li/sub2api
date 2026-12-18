@@ -87,7 +87,11 @@ func parseCCFields(body []byte) (*CCVideoRequest, error) {
 	if raw := input.take("media"); raw != nil && json.Unmarshal(raw, &r.Media) != nil {
 		return nil, errCCInvalid
 	}
-	resolution, ratio := ccDefaultResolution(r.Model), "16:9"
+	spec, ok := ccModelSpecFor(r.Model)
+	if !ok {
+		return nil, errCCInvalid
+	}
+	resolution, ratio := spec.canvas("")
 	hasRes, hasRatio := params["resolution"] != nil, params["ratio"] != nil || params["aspect_ratio"] != nil
 	if !ccScalar(params, &r.Size, "size") || !ccScalar(params, &resolution, "resolution") || !ccScalar(params, &ratio, "ratio", "aspect_ratio") || len(input) != 0 || len(params) != 0 {
 		return nil, errCCInvalid
@@ -99,7 +103,7 @@ func parseCCFields(body []byte) (*CCVideoRequest, error) {
 		}
 		r.Size = ccSizes[resolution][i]
 	}
-	res, aspect := ccCanvas(r.Model, r.Size)
+	res, aspect := spec.canvas(r.Size)
 	if res == "" || hasRes && res != resolution || hasRatio && aspect != ratio {
 		return nil, errCCInvalid
 	}
@@ -189,7 +193,7 @@ var ErrCCFramesAndReferencesConflict = errors.New("first_frame/last_frame cannot
 // Check roles before decoding media or reserving funds, including Studio's legacy fields.
 func (media CCMediaList) FramesAndReferencesConflict(model string, hasFrames, hasRefs bool) bool {
 	spec, ok := ccModelSpecFor(model)
-	if !ok || spec.SupportsCombinedFramesAndReferences || !strings.HasPrefix(model, "seedance-") {
+	if !ok || !spec.FrameRefExclusive {
 		return false
 	}
 	for _, m := range media {
@@ -212,19 +216,12 @@ func (media CCMediaList) ValidateForModel(model string) error {
 	if media.FramesAndReferencesConflict(model, false, false) {
 		return ErrCCFramesAndReferencesConflict
 	}
-	supportsFrames, supportsCombined := true, true
-	maxImages, maxAudios, maxVideos := CCMaxReferenceImages, CCMaxReferenceAudios, CCMaxReferenceVideos
-	if spec, ok := ccModelSpecFor(model); ok {
-		supportsFrames = spec.SupportsFrames
-		supportsCombined = spec.SupportsCombinedFramesAndReferences
-		maxImages, maxAudios, maxVideos = spec.MaxReferenceImages, spec.MaxReferenceAudios, spec.MaxReferenceVideos
+	spec, ok := ccModelSpecFor(model)
+	if !ok || (!spec.SupportsMedia && len(media) > 0) {
+		return errCCInvalid
 	}
-	// Upstream cc-kling-4.5-* documents passing first/last frames as 1-2 reference_image items;
-	// accept that direct API spelling on kling-4.5 while strictly capping total images at 2
-	// and forbidding mixed frames + references.
-	if model == CCVideoKling45Model {
-		maxImages = 2
-	}
+	supportsFrames, supportsCombined := spec.SupportsFrames, spec.SupportsCombinedFramesAndReferences
+	maxImages, maxAudios, maxVideos := spec.MaxReferenceImages, spec.MaxReferenceAudios, spec.MaxReferenceVideos
 	counts := map[string]int{}
 	for i, m := range media {
 		kind, limit := "image", 1

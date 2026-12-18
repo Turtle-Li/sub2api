@@ -119,6 +119,7 @@ type WebSearchManagerBuilder func(cfg *WebSearchEmulationConfig, proxyURLs map[i
 
 // SettingService 系统设置服务
 type SettingService struct {
+	broadcastPricing            func(context.Context)
 	mediaCatalogueMu            sync.Mutex
 	mediaCatalogueDisplay       MediaStudioPolicySnapshot
 	mediaCatalogueUntil         time.Time

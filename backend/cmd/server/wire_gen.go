@@ -425,7 +425,8 @@ func initializeApplication(cfg *config.Config, buildInfo handler.BuildInfo) (*Ap
 	forkModelCatalogHandler := handler.NewForkModelCatalogHandler(forkModelCatalogService, settingService)
 	mediaPublishRepository := repository.NewMediaPublishRepository(client, db)
 	mediaPublishService := service.NewMediaPublishService(mediaPublishRepository, groupRepository, accountRepository, settingService, apiKeyService, openAIGatewayService, batchImagePublicService, apiKeyAuthCacheInvalidator, schedulerCache, modelPlazaMediaService, cfg)
-	mediaPublishHandler := handler.NewMediaPublishHandler(mediaPublishService)
+	dispatchRuntime := service.NewDispatchRuntime(db, redisClient, settingService, mediaPublishService)
+	mediaPublishHandler := provideDispatchHandler(mediaPublishService, dispatchRuntime)
 	forkInternalServerDeps := provideForkServerDeps(cfg, internalNonceStore, internalAuthHandler, userService, membershipStore, userGroupRateRepository, modelPlazaMediaHandler, forkModelCatalogHandler, mediaPublishHandler)
 	engine := server.ProvideRouter(cfg, handlers, jwtAuthMiddleware, optionalJWTAuthMiddleware, adminAuthMiddleware, apiKeyAuthMiddleware, auditLogMiddleware, stepUpAuthMiddleware, apiKeyService, subscriptionService, opsService, settingService, compositeRouteResolver, redisClient, healthService, forkInternalServerDeps)
 	httpServer := server.ProvideHTTPServer(cfg, engine)
@@ -461,7 +462,7 @@ func initializeApplication(cfg *config.Config, buildInfo handler.BuildInfo) (*Ap
 	channelMonitorV2Aggregator := service.ProvideChannelMonitorV2Aggregator(channelMonitorV2Repository, db, settingService)
 	userPlatformQuotaUsageFlusher := service.ProvideUserPlatformQuotaUsageFlusher(cfg, billingCache, serviceUserPlatformQuotaRepository, timingWheelService)
 	v := provideCleanup(client, redisClient, opsMetricsCollector, opsAggregationService, opsAlertEvaluatorService, opsCleanupService, opsScheduledReportService, opsSystemLogSink, opsService, opsIngressRejectAggregator, apiKeyService, authCacheInvalidationWorker, schedulerSnapshotService, tokenRefreshService, accountExpiryService, cnProviderBalanceCheckService, openAICodexVersionSyncService, claudeCodeVersionSyncService, proxyExpiryService, workerRegistry, subscriptionExpiryService, usageCleanupService, idempotencyCleanupService, geminiCachedContentService, batchImageCleanupService, batchImageWorkerRuntime, pricingService, emailQueueService, billingCacheService, usageRecordWorkerPool, usageBillingLaneCombiner, balanceNotifyService, digestSessionStore, subscriptionService, oAuthService, openAIOAuthService, geminiOAuthService, antigravityOAuthService, grokOAuthService, openAIGatewayService, scheduledTestRunnerService, backupService, paymentOrderExpiryService, channelMonitorRunner, channelMonitorV2Aggregator, userPlatformQuotaUsageFlusher, upstreamBillingProbeService, ollamaCloudUsageService, openCodeGoUsageService, auditLogService, openAIQuotaAutoResetService, promptService, pluginManager, concurrencyService, userMessageQueueService, deferredService, timingWheelService, audioStudioService)
-	application := &Application{
+	application := &Application{Dispatch: dispatchRuntime,
 		Server:        httpServer,
 		Health:        healthService,
 		OpenAIHandler: openAIGatewayHandler,
@@ -510,7 +511,7 @@ func initializeWorkerApplication(cfg *config.Config, buildInfo handler.BuildInfo
 	}
 	workerHealth := provideWorkerHealth(db, redisClient, backgroundRuntime, buildInfo)
 	httpServer := provideWorkerHealthServer(cfg, workerHealth)
-	workerApplication := &WorkerApplication{
+	workerApplication := &WorkerApplication{Dispatch: service.NewWorkerDispatchRuntime(db, redisClient),
 		Health:       workerHealth,
 		HealthServer: httpServer,
 		Runtime:      backgroundRuntime,
@@ -521,6 +522,7 @@ func initializeWorkerApplication(cfg *config.Config, buildInfo handler.BuildInfo
 // wire.go:
 
 type Application struct {
+	Dispatch      *service.DispatchRuntime
 	Server        *http.Server
 	Health        *server.HealthService
 	OpenAIHandler *handler.OpenAIGatewayHandler

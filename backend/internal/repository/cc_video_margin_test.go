@@ -45,7 +45,7 @@ func TestVideoStudioReservationSQLRequiresTargetNotClosedList(t *testing.T) {
 	defer db.Close()
 	ctx := t.Context()
 	store := &apiKeyRepository{sql: db}
-	mock.ExpectQuery(`FROM groups g JOIN users.*lower\(btrim\(m.val\)\) ~ \$2 AND lower\(btrim\(m.val\)\) !~ \$3.*\?\| ARRAY.*seedance-2.5`).WithArgs(7, service.VideoStudioUnknownVideoPattern, service.VideoStudioNonVideoMarkerPattern).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(9))
+	mock.ExpectQuery(`FROM groups g JOIN users.*lower\(btrim\(m.val\)\) ~ \$2 AND lower\(btrim\(m.val\)\) !~ \$3.*\?\| ARRAY.*video_model_registry_models`).WithArgs(7, service.VideoStudioUnknownVideoPattern, service.VideoStudioNonVideoMarkerPattern).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(9))
 	ids, err := store.VideoStudioGroupIDs(ctx, 7)
 	require.NoError(t, err)
 	require.Equal(t, []int64{9}, ids)

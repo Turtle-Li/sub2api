@@ -339,6 +339,7 @@ type LiteLLMRawEntry struct {
 
 // PricingService 动态价格服务
 type PricingService struct {
+	tableRevision       uint64
 	cfg                 *config.Config
 	remoteClient        PricingRemoteClient
 	mu                  sync.RWMutex
@@ -411,6 +412,7 @@ func (s *PricingService) SetDynamicPricingOverrides(entries map[string]CustomMod
 	merged := make(map[string]*LiteLLMModelPricing, len(s.basePricingData)+len(s.dynamicOverrides))
 	maps.Copy(merged, s.basePricingData)
 	maps.Copy(merged, s.dynamicOverrides)
+	s.tableRevision++
 	s.pricingData = merged
 }
 
@@ -752,6 +754,7 @@ func (s *PricingService) reloadCustomPricingLayers() error {
 	s.mu.Lock()
 	effectiveData := s.applyDynamicOverridesLocked(data)
 	warnDroppedLongContextLadders(s.pricingData, effectiveData)
+	s.tableRevision++
 	s.pricingData = effectiveData
 	s.customFilesHash = fingerprint
 	s.mu.Unlock()
@@ -820,6 +823,7 @@ func (s *PricingService) downloadPricingData() error {
 	s.mu.Lock()
 	effectiveData := s.applyDynamicOverridesLocked(data)
 	warnDroppedLongContextLadders(s.pricingData, effectiveData)
+	s.tableRevision++
 	s.pricingData = effectiveData
 	s.lastUpdated = time.Now()
 	s.localHash = syncHash
@@ -1268,6 +1272,7 @@ func (s *PricingService) loadPricingData(filePath string) error {
 	s.mu.Lock()
 	effectiveData := s.applyDynamicOverridesLocked(pricingData)
 	warnDroppedLongContextLadders(s.pricingData, effectiveData)
+	s.tableRevision++
 	s.pricingData = effectiveData
 	s.localHash = hashStr
 	s.customFilesHash = customFilesHash

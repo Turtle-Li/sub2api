@@ -230,6 +230,17 @@ func registerMediaPublishAdminRoutes(s RootScope) {
 	if s.V1 == nil || s.AdminAuth == nil || s.InternalDeps == nil || s.InternalDeps.MediaPublish == nil {
 		return
 	}
+	dispatch := s.V1.Group("/admin/dispatch", gin.HandlerFunc(s.AdminAuth))
+	if s.PanelRateLimiter != nil {
+		dispatch.Use(s.PanelRateLimiter.Global())
+	}
+	dispatch.Use(middleware.AdminComplianceGuard(s.SettingService), middleware.DispatchAuth(s.InternalDeps.MediaPublish.Dispatch))
+	for _, path := range []string{"identity", "capabilities", "catalog", "upstream-models"} {
+		dispatch.GET("/"+path, s.InternalDeps.MediaPublish.HandleDispatch)
+	}
+	for _, path := range []string{"lease", "plan", "apply", "rollback", "probes"} {
+		dispatch.POST("/"+path, s.InternalDeps.MediaPublish.HandleDispatch)
+	}
 	mediaAdmin := s.V1.Group("/admin/media-studio")
 	mediaAdmin.Use(gin.HandlerFunc(s.AdminAuth))
 	if s.PanelRateLimiter != nil {

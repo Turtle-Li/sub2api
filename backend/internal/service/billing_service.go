@@ -1764,19 +1764,22 @@ func (s *BillingService) CacheStoragePricePerTokenHour(model string) float64 {
 // 兜底：剥掉 tag 的名字（如 gpt-oss:latest → gpt-oss）会被家族/OpenAI 末端
 // catch-all 猜成无关模型的价格，并让计费门禁误判为已定价。
 func (s *BillingService) getModelPricingAt(model string, pricingAt time.Time) (*ModelPricing, error) {
+	return s.modelPricingFrom(s.pricingService, model, pricingAt)
+}
+func (s *BillingService) modelPricingFrom(table *PricingService, model string, pricingAt time.Time) (*ModelPricing, error) {
 	if stripped, ok := normalizePricingModelNameForLookup(model); ok {
 		// 带 ":tag" 模型：先做字面确定性识别（保证 "foo:0" 与 bedrock "...-v1:0" 优先于剥后名），
 		// 再做剥 ":tag" 正价确定性识别（防止第一轮家族/OpenAI catch-all 在生产目录含 gpt-5.4 时把
 		// "gpt-4o-mini:free" / "claude-haiku-4-5:latest" 短路成错价，同时避免目录中的 $0 家族基名占位
 		// 遮蔽 "gpt-oss:120b-cloud" 的内置正价），最后回退字面完整链。
-		if pricing, err := s.getModelPricingAtOnce(model, pricingAt, true); err == nil {
+		if pricing, err := s.getModelPricingAtOnce(table, model, pricingAt, true); err == nil {
 			return pricing, nil
 		}
-		retry, retryErr := s.getModelPricingAtOnce(stripped, pricingAt, true)
+		retry, retryErr := s.getModelPricingAtOnce(table, stripped, pricingAt, true)
 		if retryErr == nil && (retry.InputPricePerToken > 0 || retry.OutputPricePerToken > 0) {
 			return retry, nil
 		}
-		if pricing, err := s.getModelPricingAtOnce(model, pricingAt, false); err == nil {
+		if pricing, err := s.getModelPricingAtOnce(table, model, pricingAt, false); err == nil {
 			return pricing, nil
 		}
 		if retryErr == nil {
@@ -1784,21 +1787,21 @@ func (s *BillingService) getModelPricingAt(model string, pricingAt time.Time) (*
 		}
 		return nil, ErrModelPricingUnavailable
 	}
-	return s.getModelPricingAtOnce(model, pricingAt, false)
+	return s.getModelPricingAtOnce(table, model, pricingAt, false)
 }
 
 // getModelPricingAtOnce 跑一遍查找链；identifiedOnly 时只接受确定性命中。
-func (s *BillingService) getModelPricingAtOnce(model string, pricingAt time.Time, identifiedOnly bool) (*ModelPricing, error) {
+func (s *BillingService) getModelPricingAtOnce(table *PricingService, model string, pricingAt time.Time, identifiedOnly bool) (*ModelPricing, error) {
 	// 标准化模型名称（转小写）
 	model = strings.ToLower(model)
 
 	// 1. 优先从动态价格服务获取
-	if s.pricingService != nil {
+	if table != nil {
 		var litellmPricing *LiteLLMModelPricing
 		if identifiedOnly {
-			litellmPricing = s.pricingService.GetIdentifiedModelPricing(model)
+			litellmPricing = table.GetIdentifiedModelPricing(model)
 		} else {
-			litellmPricing = s.pricingService.GetModelPricing(model)
+			litellmPricing = table.GetModelPricing(model)
 		}
 		// 仅有图片价、无 token 价的条目（如 LiteLLM 的 imagen 类模型）不能用于
 		// token 计费：直接返回会把 token 流量按 $0 计费。跳过后走 fallback，
@@ -1975,7 +1978,7 @@ func (s *BillingService) CalculateCostUnified(input CostInput) (result *CostBrea
 		if input.LongContextBillingEnabled != nil {
 			applyLongContextBilling = *input.LongContextBillingEnabled
 		}
-		pricing, err := s.getModelPricingAt(input.Model, input.PricingAt)
+		pricing, err := s.modelPricingFrom(s.requestTable(input.Ctx), input.Model, input.PricingAt)
 		if err != nil {
 			return nil, err
 		}

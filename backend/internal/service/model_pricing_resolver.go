@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"maps"
 	"strings"
+	"time"
 )
 
 // PricingSource 定价来源标识
@@ -206,9 +207,9 @@ func (r *ModelPricingResolver) resolveBasePricing(ctx context.Context, model str
 	var pricing *ModelPricing
 	var err error
 	if at := RequestPricingAtFromContext(ctx); !at.IsZero() {
-		pricing, err = r.billingService.getModelPricingAt(model, at)
+		pricing, err = r.billingService.modelPricingFrom(r.billingService.requestTable(ctx), model, at)
 	} else {
-		pricing, err = r.billingService.GetModelPricing(model)
+		pricing, err = r.billingService.modelPricingFrom(r.billingService.requestTable(ctx), model, time.Now())
 	}
 	if err != nil {
 		slog.Debug("failed to get model pricing from LiteLLM, using fallback",

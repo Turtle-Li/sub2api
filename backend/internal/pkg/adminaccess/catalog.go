@@ -20,6 +20,11 @@ type permissionDefinition struct {
 // 接口按方法和 Gin 完整路径精确登记；新增接口不会继承同目录权限。
 // 全站权限与账户规则独立，选中分组绝不会隐式授予全站操作。
 var definitions = []permissionDefinition{
+	{Permission{"dispatch.catalog.read", "读取调度目录及获取租约", "调度中心", "global"}, []string{"GET /dispatch/identity", "GET /dispatch/catalog", "GET /dispatch/capabilities", "GET /dispatch/upstream-models", "POST /dispatch/lease"}},
+	{Permission{"dispatch.plan", "检查调度提案", "调度中心", "global"}, []string{"POST /dispatch/plan"}},
+	{Permission{"dispatch.apply.video", "发布或回滚视频规格", "调度中心", "global"}, []string{"POST /dispatch/apply", "POST /dispatch/rollback"}},
+	{Permission{"dispatch.apply.llm_observe", "应用经审批的语言模型提案", "调度中心", "global"}, []string{"POST /dispatch/apply"}},
+	{Permission{"dispatch.probe.run", "执行受控探针", "调度中心", "global"}, []string{"POST /dispatch/probes"}},
 	{Permission{"accounts.identity.read", "读取账户邮箱、套餐及创建时间（不含令牌）", "账户", "account"}, []string{"GET /accounts/:id"}},
 	{Permission{"accounts.usage.read", "读取及主动刷新授权账户额度与快照", "账户", "account"}, []string{"GET /accounts/:id/usage", "POST /accounts/usage/batch"}},
 	{Permission{"accounts.stats.read", "读取账户用量与费用统计", "账户", "account"}, []string{"GET /accounts/:id/today-stats", "POST /accounts/today-stats/batch", "GET /accounts/:id/stats"}},
@@ -93,6 +98,9 @@ func PermissionCatalog() []Permission {
 // RouteAllowed 只检查动作准入；账户资源及字段必须再由专用处理器检查。
 func RouteAllowed(policy Policy, method, path string) bool {
 	if policy.FullAccess {
+		if strings.HasPrefix(path, "/api/v1/admin/dispatch/") {
+			return false
+		}
 		return strings.HasPrefix(path, "/api/v1/admin/") && !strings.HasPrefix(path, "/api/v1/admin/settings/admin-api-key")
 	}
 	target := method + " " + path

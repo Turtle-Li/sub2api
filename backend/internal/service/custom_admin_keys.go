@@ -68,6 +68,11 @@ func validateScopedAdminKeyInput(in *ScopedAdminKeyInput) error {
 			}
 		}
 	}
+	for _, permission := range in.Policy.GlobalPermissions {
+		if strings.HasPrefix(permission, "dispatch.") && (len(in.AllowedIPs) == 0 || in.Policy.FullAccess) {
+			return infraerrors.BadRequest("INVALID_ADMIN_KEY_POLICY", "Dispatch keys require explicit IP restrictions and scoped permissions")
+		}
+	}
 	if in.AllowedIPs == nil {
 		in.AllowedIPs = []string{}
 	}

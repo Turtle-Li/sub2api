@@ -194,6 +194,11 @@ func TestCCVideoReservationSnapshotAndPollLease(t *testing.T) {
 		for range 5 {
 			j := makeReservation()
 			require.NoError(t, repo.ReserveVideoJob(ctx, j, true))
+			var revision, sku string
+			require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT registry_revision,spec_snapshot->'sku'->>'id' FROM cc_video_jobs WHERE id=$1`, j.ID).Scan(&revision, &sku))
+			require.NotEmpty(t, revision)
+			require.Equal(t, j.CCPlan.RegistryRevision, revision)
+			require.Equal(t, j.CCPlan.UpstreamModel, sku)
 			held = append(held, j.ID)
 		}
 		require.ErrorIs(t, repo.ReserveVideoJob(ctx, makeReservation(), true), service.ErrGoodPutVideoLimit)

@@ -35,6 +35,11 @@ func (r *mediaPublishRepository) CheckVideoDBConstraints(ctx context.Context, mo
 	if r == nil || r.sqlDB == nil {
 		return service.MediaPublishDBConstraintCheck{Supported: true, VideoJobsOK: true, CCJobsOK: true, Detail: "no_sql_db"}, nil
 	}
+	if service.IsCCVideoServable(model) {
+		var ok bool
+		err := r.sqlDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM video_model_registry_models WHERE model_id=$1) AND EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='cc_video_jobs'::regclass AND conname='cc_video_jobs_model_fk' AND convalidated) AND EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='video_studio_jobs'::regclass AND conname='video_studio_jobs_seconds_check' AND convalidated)`, model).Scan(&ok)
+		return service.MediaPublishDBConstraintCheck{Supported: ok, CCJobsOK: ok, VideoJobsOK: ok}, err
+	}
 	quoted := "'" + strings.ReplaceAll(model, "'", "''") + "'"
 	checkTable := func(table, conName string) (bool, error) {
 		var def sql.NullString

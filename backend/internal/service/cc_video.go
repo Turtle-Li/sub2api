@@ -230,7 +230,7 @@ func (r CCVideoRequest) body(ctx context.Context, j DurableVideoJob, store ccInp
 	}
 	input := map[string]any{"prompt": r.Prompt}
 	if len(media) > 0 {
-		if strings.HasPrefix(p.UpstreamModel, "cc-kling-4.5") {
+		if p.ProtocolAdapter == "cc_kling_v1" || (p.ProtocolAdapter == "" && currentRegistry().models[p.LogicalModel].ProtocolAdapter == "cc_kling_v1") {
 			// Upstream Kling 4.5 accepts images via type "reference_image", treating
 			// the first item as first_frame and the second item as last_frame.
 			normalized := make(CCMediaList, 0, len(media))

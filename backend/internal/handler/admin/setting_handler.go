@@ -455,7 +455,13 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 	payload.OpenAIFastPolicySettings = openaiFastPolicySettingsToDTO(h.settingService.ParseOpenAIFastPolicySettingsFromMap(rawSettings))
 	payload.DefaultPlatformQuotas = h.settingService.ParseDefaultPlatformQuotasFromMap(rawSettings)
 
-	response.Success(c, systemSettingsResponseData(payload, authSourceDefaults))
+	out := systemSettingsResponseData(payload, authSourceDefaults)
+	if c.GetString("auth_method") == "jwt" {
+		for _, k := range []string{"dispatch_writes_enabled", "dispatch_l1_enabled"} {
+			out[k] = rawSettings[k] == "true"
+		}
+	}
+	response.Success(c, out)
 }
 
 // openaiFastPolicySettingsToDTO converts service -> dto for OpenAI fast policy.

@@ -18,8 +18,9 @@ func (r *apiKeyRepository) HasBoundCCVideoHistory(ctx context.Context, user, key
 }
 
 const (
-	videoStudioKnownModelsSQL = `'muse-video','minimax/h3','minimax/h3-fast','kling-video-v3','wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v','seedance-2.5','seedance-2.5-portrait','seedance-2.5-flash','seedance-2.0','seedance-2.0-fast','seedance-2.0-mini','kling-4.5','kling-4.5-ref'`
-	videoStudioNonHiAPISQL    = `'muse-video','minimax/h3','minimax/h3-fast','kling-video-v3','wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v','seedance-2.5','seedance-2.5-portrait','seedance-2.5-flash','seedance-2.0','seedance-2.0-fast','kling-4.5','kling-4.5-ref'`
+	videoStudioLegacySQL      = `'muse-video','minimax/h3','minimax/h3-fast','kling-video-v3','wan/wan3.0-video','wan/wan3.0-video-prime','wan/wan2.7-t2v','wan/wan2.7-i2v','wan/wan2.7-r2v'`
+	videoStudioKnownModelsSQL = `SELECT unnest(ARRAY[` + videoStudioLegacySQL + `]) UNION ALL SELECT model_id FROM video_model_registry_models WHERE status IN ('active','canary')`
+	videoStudioNonHiAPISQL    = videoStudioKnownModelsSQL + ` AND model_id<>'seedance-2.0-mini'`
 )
 
 func (r *apiKeyRepository) VideoStudioGroupIDs(ctx context.Context, user int64) ([]int64, error) {
@@ -27,14 +28,14 @@ func (r *apiKeyRepository) VideoStudioGroupIDs(ctx context.Context, user int64) 
  WHERE g.deleted_at IS NULL AND g.status='active' AND g.platform='openai' AND g.subscription_type='standard' AND g.allow_image_generation
  AND ((NOT g.is_exclusive AND NOT u.restrict_public_groups) OR EXISTS (SELECT 1 FROM user_allowed_groups a WHERE a.user_id=u.id AND a.group_id=g.id))
  AND g.models_list_config @> '{"enabled":true}'::jsonb
- AND NOT ((g.models_list_config->'models') ? 'seedance-2.0-mini' AND NOT ((g.models_list_config->'models') ?| ARRAY[`+videoStudioNonHiAPISQL+`]))
+ AND NOT ((g.models_list_config->'models') ? 'seedance-2.0-mini' AND NOT ((g.models_list_config->'models') ?| ARRAY(`+videoStudioNonHiAPISQL+`)))
  AND (NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(g.models_list_config->'models') AS m(val)
                 WHERE NOT (lower(btrim(m.val)) IN ('muse-video','muse-image','muse-spark')
                            OR (lower(btrim(m.val)) ~ $2 AND lower(btrim(m.val)) !~ $3)))
  OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(g.models_list_config->'models') AS m(val)
                WHERE NOT (lower(btrim(m.val)) IN (`+videoStudioKnownModelsSQL+`)
                           OR (lower(btrim(m.val)) ~ $2 AND lower(btrim(m.val)) !~ $3))))
- AND g.models_list_config->'models' ?| ARRAY[`+videoStudioKnownModelsSQL+`] ORDER BY g.sort_order,g.id`, user, service.VideoStudioUnknownVideoPattern, service.VideoStudioNonVideoMarkerPattern)
+ AND g.models_list_config->'models' ?| ARRAY(`+videoStudioKnownModelsSQL+`) ORDER BY g.sort_order,g.id`, user, service.VideoStudioUnknownVideoPattern, service.VideoStudioNonVideoMarkerPattern)
 	if err != nil {
 		return nil, err
 	}

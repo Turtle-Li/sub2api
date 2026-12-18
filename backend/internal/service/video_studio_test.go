@@ -95,7 +95,7 @@ func TestVideoStudioQuoteBindsBothPriceAndWalletCurrency(t *testing.T) {
 }
 
 func TestVideoStudioBooleanCapabilitiesJSON(t *testing.T) {
-	for _, id := range videoStudioCatalogueModels {
+	for _, id := range studioCatalogue() {
 		t.Run(id, func(t *testing.T) {
 			body, err := json.Marshal(studioModel(id))
 			require.NoError(t, err)

@@ -34,7 +34,7 @@ func TestCCVideoMarginExactFloorAndRevision(t *testing.T) {
 	k, accounts := ccTestCard(CCVideoModel)
 	*k.Group.ModelPricing[0].Intervals[1].PerRequestPrice = .40
 	table := ccPriceTable(k.Group, CCVideoModel, 1, accounts)
-	require.Equal(t, ccHash([]any{"cc-cny-v2", CCVideoModel, table.userPrices, 1, "floor-markup-20pct-v1", .20}), table.priceRevision)
+	require.Equal(t, ccHash([]any{"cc-cny-v2", CCVideoModel, table.userPrices, 1, "floor-markup-20pct-v1", .20, currentRegistry().id}), table.priceRevision)
 	for _, v := range []any{[]any{"cc-cny-v2", CCVideoModel, table.userPrices, 1}, []any{"cc-cny-v2", CCVideoModel, table.userPrices, 1, "v2", .2}, []any{"cc-cny-v2", CCVideoModel, table.userPrices, 1, CCVideoMarginFloorVersion, .21}} {
 		require.NotEqual(t, ccHash(v), table.priceRevision)
 	}

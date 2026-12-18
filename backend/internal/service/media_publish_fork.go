@@ -141,9 +141,11 @@ type MediaPublishRepository interface {
 // --- Readiness DTOs ---
 
 type MediaPublishRevisions struct {
-	Policy         string            `json:"policy"`
-	GroupUpdatedAt string            `json:"group_updated_at"`
-	Accounts       map[string]string `json:"accounts"`
+	RegistryRevision string            `json:"registry_revision,omitempty"`
+	PricingRevision  int64             `json:"pricing_revision,omitempty"`
+	Policy           string            `json:"policy"`
+	GroupUpdatedAt   string            `json:"group_updated_at"`
+	Accounts         map[string]string `json:"accounts"`
 }
 
 type MediaPublishCodeCheck struct {
@@ -1383,7 +1385,7 @@ func (s *MediaPublishService) evaluateMarginCheck(
 	modelsToCheck := []string{model}
 	if autoAllMode {
 		seen := map[string]bool{model: true}
-		for _, id := range videoStudioCatalogueModels {
+		for _, id := range studioCatalogue() {
 			if !IsCCVideoModel(id) || seen[id] {
 				continue
 			}
@@ -1409,7 +1411,7 @@ func (s *MediaPublishService) evaluateMarginCheck(
 		if !known {
 			continue
 		}
-		skus := ccSKUs[target]
+		skus := currentRegistry().skus[target]
 		if snapshot != nil && len(snapshot.ActiveSKUs[target]) > 0 {
 			skus = snapshot.ActiveSKUs[target]
 		}
@@ -2539,7 +2541,7 @@ func buildMinimalAccountMappingPatch(
 			// Explicit conversion: seed ALL currently active SKUs across ALL CC logical models
 			// so existing Seedance / Kling models on this account keep routing seamlessly.
 			nextMap := map[string]any{}
-			for _, ccModel := range videoStudioCatalogueModels {
+			for _, ccModel := range studioCatalogue() {
 				if !IsCCVideoModel(ccModel) {
 					continue
 				}
@@ -2567,7 +2569,7 @@ func buildMinimalAccountMappingPatch(
 		}
 
 		nextMap := maps.Clone(rawBefore)
-		for _, sku := range ccSKUs[model] {
+		for _, sku := range currentRegistry().skus[model] {
 			if removedSet[sku.ID] {
 				delete(nextMap, sku.ID)
 			}

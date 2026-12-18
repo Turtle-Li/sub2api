@@ -110,6 +110,12 @@ func (r videoJobLedger) ReserveVideoJob(ctx context.Context, job service.Durable
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Lock the registry pointer before any group or bundle locks, as Apply does.
+	if r.table == ccVideoTable {
+		if err := verifyCCReservation(ctx, tx, &job); err != nil {
+			return err
+		}
+	}
 	if decision, ok := service.BundleDecisionFromContext(ctx); ok {
 		if job.GroupID != decision.LeafGroupID || job.Model != decision.Model || job.APIKeyID <= 0 {
 			return service.ErrBundleNoRoute
@@ -136,11 +142,6 @@ func (r videoJobLedger) ReserveVideoJob(ctx context.Context, job service.Durable
 	if !exclusive && (!publicEnabled || r.table == hiAPIVideoTable ||
 		(job.Model == service.KlingVideoModel && r.table != workBuddyVideoTable) || (service.IsGoodPutWanVideoModel(job.Model) && r.table != goodPutVideoTable)) {
 		return service.ErrGoodPutVideoGroup
-	}
-	if r.table == ccVideoTable {
-		if err := verifyCCReservation(ctx, tx, job); err != nil {
-			return err
-		}
 	}
 	if err := rejectTeamPrincipalTx(ctx, tx, job.UserID); err != nil {
 		return err
@@ -195,9 +196,9 @@ func (r videoJobLedger) ReserveVideoJob(ctx context.Context, job service.Durable
 		if p.HasReferenceVideo {
 			material = "av"
 		}
-		insert += ",public_id,upstream_model,billing_unit,billing_quantity,unit_price,quote_id,route_revision,price_revision,aspect_ratio,material_class,origin,input_count,cleanup_at"
-		values += ",$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,NOW()+INTERVAL '2 hours'"
-		args = append(args, job.PublicID, p.UpstreamModel, p.BillingUnit, p.BillingQuantity, p.UnitPrice, job.CCQuoteID, p.RouteRevision, p.PriceRevision, p.Ratio, material, job.RelayOrigin, job.CCInputCount)
+		insert += ",public_id,upstream_model,billing_unit,billing_quantity,unit_price,quote_id,route_revision,price_revision,aspect_ratio,material_class,origin,input_count,cleanup_at,registry_revision,spec_snapshot"
+		values += ",$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,NOW()+INTERVAL '2 hours',$30,$31::jsonb"
+		args = append(args, job.PublicID, p.UpstreamModel, p.BillingUnit, p.BillingQuantity, p.UnitPrice, job.CCQuoteID, p.RouteRevision, p.PriceRevision, p.Ratio, material, job.RelayOrigin, job.CCInputCount, job.RegistryRevision, string(job.SpecSnapshot))
 	}
 	if job.EntryGroupID != nil {
 		insert += ",entry_group_id"
@@ -323,7 +324,7 @@ const durableVideoJobColumns = `id,COALESCE(public_id,''),COALESCE(native_id,'')
 
 func (r videoJobLedger) jobColumns() string {
 	if r.table == ccVideoTable {
-		return durableVideoJobColumns + `,0,false,COALESCE(studio_request_id::text,''),origin,review_reason,upstream_model,billing_unit,billing_quantity,unit_price,quote_id,route_revision,price_revision,aspect_ratio,material_class='av',input_count,COALESCE(delivery_type,''),COALESCE(delivery_object_key,''),COALESCE(delivery_phase,''),upstream_succeeded_at,archive_deadline_at,archive_attempts,COALESCE(archive_lease_token,''),COALESCE(failure_code,''),COALESCE(failure_message,''),archived_at`
+		return durableVideoJobColumns + `,0,false,COALESCE(studio_request_id::text,''),origin,review_reason,upstream_model,billing_unit,billing_quantity,unit_price,quote_id,route_revision,price_revision,aspect_ratio,material_class='av',input_count,COALESCE(delivery_type,''),COALESCE(delivery_object_key,''),COALESCE(delivery_phase,''),upstream_succeeded_at,archive_deadline_at,archive_attempts,COALESCE(archive_lease_token,''),COALESCE(failure_code,''),COALESCE(failure_message,''),archived_at,registry_revision,spec_snapshot`
 	}
 	if r.table == goodPutVideoTable {
 		return durableVideoJobColumns + `,COALESCE(billed_seconds,0),content_failure_at IS NOT NULL,COALESCE(studio_request_id::text,''),'',review_reason`
@@ -344,7 +345,7 @@ func (r videoJobLedger) scanJob(row *sql.Row) (*service.DurableVideoJob, error) 
 		&job.AccountQuotaDaily, &job.AccountQuotaWeekly, &job.AccountRequestCount, &job.CreatedAt, &job.Resolution, &job.State, &job.EntryGroupID, &job.BilledSeconds, &job.ContentFailed, &job.StudioRequestID, &job.RelayOrigin, &job.ReviewReason}
 	p := &job.CCPlan
 	if r.table == ccVideoTable {
-		cols = append(cols, &p.UpstreamModel, &p.BillingUnit, &p.BillingQuantity, &p.UnitPrice, &job.CCQuoteID, &p.RouteRevision, &p.PriceRevision, &p.Ratio, &p.HasReferenceVideo, &job.CCInputCount, &job.CCDeliveryType, &job.CCDeliveryObjectKey, &job.DeliveryPhase, &job.UpstreamSucceededAt, &job.ArchiveDeadlineAt, &job.ArchiveAttempts, &job.ArchiveLeaseToken, &job.FailureCode, &job.FailureMessage, &job.ArchivedAt)
+		cols = append(cols, &p.UpstreamModel, &p.BillingUnit, &p.BillingQuantity, &p.UnitPrice, &job.CCQuoteID, &p.RouteRevision, &p.PriceRevision, &p.Ratio, &p.HasReferenceVideo, &job.CCInputCount, &job.CCDeliveryType, &job.CCDeliveryObjectKey, &job.DeliveryPhase, &job.UpstreamSucceededAt, &job.ArchiveDeadlineAt, &job.ArchiveAttempts, &job.ArchiveLeaseToken, &job.FailureCode, &job.FailureMessage, &job.ArchivedAt, &job.RegistryRevision, &job.SpecSnapshot)
 	}
 	err := row.Scan(cols...)
 	if r.table == ccVideoTable {
@@ -609,7 +610,7 @@ func (r videoJobLedger) checkStudioReservation(ctx context.Context, tx *sql.Tx, 
 	}
 	var allowed bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM groups g JOIN users u ON u.id=$1 WHERE g.id=$2 AND g.deleted_at IS NULL AND g.status='active' AND g.subscription_type='standard' AND g.platform='openai' AND g.allow_image_generation AND COALESCE((g.models_list_config->>'enabled')::boolean,false) AND (g.models_list_config->'models') ? $3
-		 AND NOT ((g.models_list_config->'models') ? 'seedance-2.0-mini' AND NOT ((g.models_list_config->'models') ?| ARRAY[`+videoStudioNonHiAPISQL+`]))
+		 AND NOT ((g.models_list_config->'models') ? 'seedance-2.0-mini' AND NOT ((g.models_list_config->'models') ?| ARRAY(`+videoStudioNonHiAPISQL+`)))
 		 AND (($3='muse-video' AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(g.models_list_config->'models') AS m(val)
 		                                      WHERE NOT (lower(btrim(m.val)) IN ('muse-video','muse-image','muse-spark')
 		                                                 OR (lower(btrim(m.val)) ~ $5 AND lower(btrim(m.val)) !~ $6))))

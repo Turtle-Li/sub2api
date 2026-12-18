@@ -60,6 +60,10 @@ func adminAuth(
 				return
 			}
 
+			if strings.HasPrefix(c.FullPath(), "/api/v1/admin/dispatch/") {
+				abortDispatch(c, 403, "DISPATCH_FULL_ACCESS_FORBIDDEN", "Dedicated dispatch key required")
+				return
+			}
 			if !validateAdminAPIKey(c, apiKey, settingService, userService) {
 				return
 			}
@@ -255,6 +259,16 @@ func authenticateScopedAdminRequest(c *gin.Context, key string, settings *servic
 	c.Set(ContextKeyAuthEmail, user.Email)
 	c.Set("auth_method", service.AuditAuthMethodAdminAPIKey)
 	c.Set(auditCtxKeySkip, true)
+	if strings.HasPrefix(c.FullPath(), "/api/v1/admin/dispatch/") {
+		if item.Policy.FullAccess {
+			abortDispatch(c, 403, "DISPATCH_FULL_ACCESS_FORBIDDEN", "Dedicated dispatch key required")
+			return
+		}
+		if len(item.AllowedIPs) == 0 {
+			AbortWithError(c, 403, "FORBIDDEN", "Dispatch IP allowlist required")
+			return
+		}
+	}
 	if strings.Contains(c.FullPath(), "/settings/admin-api-key") || !adminaccess.RouteAllowed(item.Policy, c.Request.Method, c.FullPath()) {
 		c.Set("admin_key_denial_reason", "permission_denied")
 		AbortWithError(c, 403, "FORBIDDEN", "管理密钥未获此操作权限")

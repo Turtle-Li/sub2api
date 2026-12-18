@@ -15,6 +15,14 @@ import (
 // Public projections use an allowlist. Never marshal a wallet, group, account,
 // quote identifier or routing record into a delegated response.
 type CreativeCapabilityModel struct {
+	Family                              string                               `json:"family,omitempty"`
+	RegistryRevisionID                  string                               `json:"registry_revision_id,omitempty"`
+	Resolutions                         []string                             `json:"resolutions,omitempty"`
+	Ratios                              []string                             `json:"ratios,omitempty"`
+	PriceTiers                          []string                             `json:"price_tiers,omitempty"`
+	DisplayPriority                     int                                  `json:"display_priority,omitempty"`
+	SupportsMedia                       *bool                                `json:"supports_media,omitempty"`
+	FrameRefExclusive                   *bool                                `json:"frame_ref_exclusive,omitempty"`
 	Provider                            string                               `json:"provider,omitempty"`
 	Label                               string                               `json:"label,omitempty"`
 	Recommended                         bool                                 `json:"recommended,omitempty"`
@@ -403,14 +411,17 @@ func (s *CreativeCapabilityService) videoCapabilities(ctx context.Context, u *Us
 			SupportsCombinedFramesAndReferences: m.SupportsCombinedFramesAndReferences, MaxPromptChars: m.MaxPromptChars,
 			MaxReferenceImages: m.MaxReferenceImages, MaxReferenceAudios: m.MaxReferenceAudios, MaxReferenceVideos: m.MaxReferenceVideos,
 		}
-		if IsCCVideoModel(m.ID) {
+		if m.Provider == "cc" {
+			p.Family, p.RegistryRevisionID = m.Family, m.RegistryRevisionID
+			p.Resolutions, p.Ratios, p.PriceTiers = m.Resolutions, m.Ratios, m.PriceTiers
+			p.DisplayPriority, p.SupportsMedia, p.FrameRefExclusive = m.DisplayPriority, &m.SupportsMedia, &m.FrameRefExclusive
 			p.ConcurrencyScope = "group"
 		}
 		enrichCapabilityModelGuide(MediaStudioVideo, &p)
 		out.Models = append(out.Models, p)
 		out.Delegable = out.Delegable || bind
 	}
-	out.DefaultModel = selectDefaultCapabilityModel(out.Models, videoDefaultPriority)
+	out.DefaultModel = selectDefaultCapabilityModel(out.Models, videoPriority())
 	return out, nil
 }
 

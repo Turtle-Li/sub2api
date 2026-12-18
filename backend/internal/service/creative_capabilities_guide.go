@@ -292,6 +292,11 @@ func enrichCapabilityModelGuide(kind MediaStudioKind, m *CreativeCapabilityModel
 			}
 		}
 	}
+	if kind == MediaStudioVideo && currentRegistry() != nil {
+		if spec, ok := currentRegistry().models[id]; ok {
+			g.Label, g.Tags, g.BestFor = spec.Label, spec.Tags, spec.BestFor
+		}
+	}
 	if m.Label == "" && g.Label != "" {
 		m.Label = g.Label
 	}
@@ -300,7 +305,7 @@ func enrichCapabilityModelGuide(kind MediaStudioKind, m *CreativeCapabilityModel
 	}
 	if m.BestFor == "" && g.BestFor != "" {
 		m.BestFor = g.BestFor
-		if kind == MediaStudioVideo && IsCCVideoModel(id) && strings.HasPrefix(id, "seedance-") {
+		if kind == MediaStudioVideo && currentRegistry() != nil && currentRegistry().models[id].FrameRefExclusive && currentRegistry().models[id].Family == "seedance" {
 			m.BestFor += "。首尾帧与参考素材互斥：锁定画面仅传首帧和可选尾帧；多素材仅传参考，提示词可用「图1作为开场画面」弱引导。"
 		}
 	}
