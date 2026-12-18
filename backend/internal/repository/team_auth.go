@@ -88,6 +88,12 @@ func (r *apiKeyRepository) attachTeamSnapshot(ctx context.Context, key *service.
 	if err := rows.Scan(&principalTeam, &bindingTeam, &snapshot); err != nil {
 		return err
 	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
 	// Legacy principal-owned team key path.
 	if principalTeam.Valid || (key.User != nil && service.IsTeamPrincipalEmail(key.User.Email)) {
 		if !principalTeam.Valid || !bindingTeam.Valid || principalTeam.Int64 != bindingTeam.Int64 || len(snapshot) == 0 {
