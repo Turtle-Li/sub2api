@@ -230,7 +230,7 @@ func TestModelPlazaMedia_VideoExampleMatchesVideoStudioQuoteFor(t *testing.T) {
 			{
 				Platform: PlatformOpenAI, Models: []string{CCVideo20Model}, BillingMode: BillingModeVideo, Currency: PricingCurrencyCNY,
 				Intervals: []PricingInterval{
-					{TierLabel: "720p:base", PerRequestPrice: ptrF64(3.20)},
+					{TierLabel: "720p:base", PerRequestPrice: ptrF64(4.80)},
 					{TierLabel: "720p:step", PerRequestPrice: ptrF64(0.80)},
 				},
 			},
@@ -244,9 +244,9 @@ func TestModelPlazaMedia_VideoExampleMatchesVideoStudioQuoteFor(t *testing.T) {
 			{
 				Platform: PlatformOpenAI, Models: []string{CCVideoKling45RefModel}, BillingMode: BillingModeVideo, Currency: PricingCurrencyCNY,
 				Intervals: []PricingInterval{
-					{TierLabel: "480p:base", PerRequestPrice: ptrF64(2.10)},
-					{TierLabel: "480p:step", PerRequestPrice: ptrF64(0.55)},
-					{TierLabel: "1080p:base", PerRequestPrice: ptrF64(4.40)},
+					{TierLabel: "480p:base", PerRequestPrice: ptrF64(5.00)},
+					{TierLabel: "480p:step", PerRequestPrice: ptrF64(0.60)},
+					{TierLabel: "1080p:base", PerRequestPrice: ptrF64(7.80)},
 					{TierLabel: "1080p:step", PerRequestPrice: ptrF64(1.10)},
 				},
 			},
