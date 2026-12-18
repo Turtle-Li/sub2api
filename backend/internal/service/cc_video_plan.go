@@ -662,7 +662,7 @@ func ccMarkupAndGrossMargin(cost, final int64) (markup, grossMargin float64) {
 }
 
 func (sku ccSKU) matchesMaterial(res string, video bool) bool {
-	return sku.Resolution == res && !(sku.Material == "nv" && video) && !(sku.Material == "av" && !video)
+	return sku.Resolution == res && (sku.Material != "nv" || !video) && (sku.Material != "av" || video)
 }
 
 func (sku ccSKU) matchesCanvas(res, ratio string, video bool) bool {
