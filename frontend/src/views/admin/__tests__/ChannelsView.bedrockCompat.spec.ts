@@ -178,11 +178,14 @@ describe('ChannelsView channel feature configuration', () => {
     wrapper.unmount()
   })
 
-  it('previews GPT display changes on click and saves only the display snapshot', async () => {
+  it('opens an unchecked picker on sync, lets user pick specific models, and saves only the confirmed subset', async () => {
     const channel = makeChannel({ gpt_display_models_by_group: { '22': ['gpt-6.1-sol'] }, future_feature: { enabled: true } })
     channel.model_mapping = { openai: { 'gpt-6-sol': 'gpt-6-sol' } }
     stored = [channel]
-    previewPlatformDisplayModels.mockResolvedValue({ previous_models_by_group: { '22': ['gpt-6.1-sol'] }, models_by_group: { '22': ['gpt-6.2-astra', 'gpt-6.2-sol'] } })
+    previewPlatformDisplayModels.mockResolvedValue({
+      previous_models_by_group: { '22': ['gpt-6.1-sol'] },
+      models_by_group: { '22': ['gpt-3.5-turbo-legacy', 'gpt-6.2-astra', 'gpt-6.2-sol'] }
+    })
     const wrapper = mountView()
     await flushPromises()
     await clickButton(wrapper, 'common.edit')
@@ -193,6 +196,17 @@ describe('ChannelsView channel feature configuration', () => {
     expect(previewPlatformDisplayModels.mock.calls[0][0]).toBe('openai')
     expect(previewPlatformDisplayModels.mock.calls[0][1]).toMatchObject({ channel_id: 1, group_ids: [22], model_mapping: channel.model_mapping })
     expect(updateChannel).not.toHaveBeenCalled()
+
+    // Picker dialog opens with nothing selected by default
+    const picker = wrapper.get('[data-testid="display-models-picker"]')
+    expect(picker.findAll<HTMLInputElement>('input[type="checkbox"]').every(box => !box.element.checked)).toBe(true)
+
+    // Pick only gpt-6.2-astra and gpt-6.2-sol, intentionally leaving gpt-3.5-turbo-legacy unchecked
+    await picker.get('[data-testid="picker-item-gpt-6.2-astra"] input[type="checkbox"]').trigger('change')
+    await picker.get('[data-testid="picker-item-gpt-6.2-sol"] input[type="checkbox"]').trigger('change')
+    await wrapper.get('[data-testid="picker-confirm"]').trigger('click')
+    await flushPromises()
+
     const preview = wrapper.get('details')
     expect(preview.text()).toContain('OpenAI group')
     expect(preview.text()).toContain('gptDisplayAdded gpt-6.2-astra, gpt-6.2-sol')
@@ -205,6 +219,27 @@ describe('ChannelsView channel feature configuration', () => {
     expect(payload.features_config.future_feature).toEqual({ enabled: true })
     expect(payload.model_pricing).toEqual([])
     expect(payload.model_mapping).toEqual(channel.model_mapping)
+    wrapper.unmount()
+  })
+
+  it('does not write display_model_updates if the picker dialog is cancelled', async () => {
+    stored = [makeChannel({ openai_account_display_models_by_group: { '22': ['gpt-6.1-sol'] } })]
+    previewPlatformDisplayModels.mockResolvedValue({
+      previous_models_by_group: { '22': ['gpt-6.1-sol'] },
+      models_by_group: { '22': ['gpt-6.1-sol', 'gpt-6.3-astra'] }
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    await clickButton(wrapper, 'common.edit')
+    await clickButton(wrapper, 'admin.groups.platforms.openai')
+    await clickButton(wrapper, 'admin.channels.form.accountDisplaySync')
+    expect(wrapper.find('[data-testid="display-models-picker"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="picker-cancel"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="display-models-picker"]').exists()).toBe(false)
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+    expect(updateChannel.mock.calls[0][1]).not.toHaveProperty('display_model_updates')
     wrapper.unmount()
   })
 
@@ -221,6 +256,11 @@ describe('ChannelsView channel feature configuration', () => {
       previewPlatformDisplayModels.mockResolvedValueOnce({ previous_models_by_group: { [id]: ['retired'] }, models_by_group: { [id]: models } })
       await clickButton(wrapper, 'admin.channels.form.accountDisplaySync')
       expect(previewPlatformDisplayModels).toHaveBeenLastCalledWith(platform, expect.objectContaining({ channel_id: 1, group_ids: [id] }), expect.any(AbortSignal))
+      for (const m of models) {
+        await wrapper.get(`[data-testid="picker-item-${m}"] input[type="checkbox"]`).trigger('change')
+      }
+      await wrapper.get('[data-testid="picker-confirm"]').trigger('click')
+      await flushPromises()
       expect(wrapper.get('details').text()).toContain('retired')
     }
     expect(updateChannel).not.toHaveBeenCalled()
@@ -243,6 +283,9 @@ describe('ChannelsView channel feature configuration', () => {
     await clickButton(wrapper, 'common.edit')
     await clickButton(wrapper, 'admin.groups.platforms.openai')
     await clickButton(wrapper, 'admin.channels.form.accountDisplaySync')
+    await wrapper.get('[data-testid="picker-item-gpt-6.2-sol"] input[type="checkbox"]').trigger('change')
+    await wrapper.get('[data-testid="picker-confirm"]').trigger('click')
+    await flushPromises()
     await clickButton(wrapper, 'admin.channels.form.basicSettings')
     await wrapper.get('textarea[placeholder="admin.channels.form.plazaHiddenModelsPlaceholder"]').setValue('gpt-6.2-sol')
     await clickButton(wrapper, 'admin.groups.platforms.openai')
@@ -291,6 +334,9 @@ describe('ChannelsView channel feature configuration', () => {
     expect(previewPlatformDisplayModels.mock.calls[0][1]).toMatchObject({
       channel_id: 1, group_ids: [11], model_mapping: channel.model_mapping
     })
+    // Confirm with nothing selected to explicitly clear group 11
+    await wrapper.get('[data-testid="picker-confirm"]').trigger('click')
+    await flushPromises()
     expect(wrapper.get('details').text()).toContain('Anthropic group')
     expect(wrapper.get('details').text()).toContain('gptDisplayRemoved my-old-alias')
     expect(updateChannel).not.toHaveBeenCalled()
@@ -316,6 +362,8 @@ describe('ChannelsView channel feature configuration', () => {
     await clickButton(wrapper, 'common.edit')
     await clickButton(wrapper, 'admin.groups.platforms.anthropic')
     await clickButton(wrapper, 'admin.channels.form.accountDisplaySync')
+    await wrapper.get('[data-testid="picker-confirm"]').trigger('click')
+    await flushPromises()
     await clickButton(wrapper, 'admin.channels.form.basicSettings')
     await wrapper.get('textarea[placeholder="admin.channels.form.plazaHiddenModelsPlaceholder"]').setValue('claude-sonnet-4-6')
     await clickButton(wrapper, 'admin.groups.platforms.anthropic')

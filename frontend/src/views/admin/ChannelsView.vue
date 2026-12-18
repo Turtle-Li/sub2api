@@ -355,24 +355,39 @@
                     {{ t(form.restrict_models ? 'admin.channels.form.accountDisplayRestricted' : 'admin.channels.form.accountDisplayHint') }}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  class="btn btn-secondary px-3 py-1.5 text-xs"
-                  :disabled="submitting || displayPreview.loading || form.restrict_models || !section.group_ids.length"
-                  :aria-busy="displayPreview.loading"
-                  @click="displayPreview.load"
-                >
-                  {{ t(displayPreview.loading ? 'admin.channels.form.gptDisplaySyncing' : 'admin.channels.form.accountDisplaySync') }}
-                </button>
+                <div class="flex flex-wrap items-center gap-2">
+                  <button
+                    v-if="displayPreview.canReopen"
+                    type="button"
+                    data-testid="account-display-reopen"
+                    class="btn btn-secondary px-3 py-1.5 text-xs"
+                    :disabled="submitting || displayPreview.loading || form.restrict_models"
+                    @click="displayPreview.reopenPicker"
+                  >
+                    {{ t('admin.channels.form.accountDisplayEditSelection') }}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-secondary px-3 py-1.5 text-xs"
+                    :disabled="submitting || displayPreview.loading || form.restrict_models || !section.group_ids.length"
+                    :aria-busy="displayPreview.loading"
+                    @click="displayPreview.load"
+                  >
+                    {{ t(displayPreview.loading ? 'admin.channels.form.gptDisplaySyncing' : 'admin.channels.form.accountDisplaySync') }}
+                  </button>
+                </div>
               </div>
               <p v-if="displayPreview.error" role="alert" class="text-xs text-red-700 dark:text-red-300">{{ displayPreview.error }}</p>
               <p v-else-if="displayPreview.stale" role="status" class="text-xs text-amber-800 dark:text-amber-200">
                 {{ t('admin.channels.form.gptDisplayStale') }}
               </p>
-              <p v-else-if="displayPreview.ready && !displayPreview.changes.length" role="status" class="text-xs text-gray-600 dark:text-gray-300">
-                {{ t(displayPreview.models ? 'admin.channels.form.accountDisplayUnchanged' : 'admin.channels.form.accountDisplayNoGroups') }}
+              <p v-else-if="displayPreview.noGroups" role="status" class="text-xs text-gray-600 dark:text-gray-300">
+                {{ t('admin.channels.form.accountDisplayNoGroups') }}
               </p>
-              <details v-else-if="displayPreview.changes.length" open class="rounded-md bg-gray-50 px-3 py-2 text-xs dark:bg-dark-800">
+              <p v-else-if="displayPreview.ready && !displayPreview.changes.length" role="status" class="text-xs text-gray-600 dark:text-gray-300">
+                {{ t('admin.channels.form.accountDisplayUnchanged') }}
+              </p>
+              <details v-else-if="displayPreview.ready && displayPreview.changes.length" open class="rounded-md bg-gray-50 px-3 py-2 text-xs dark:bg-dark-800">
                 <summary class="cursor-pointer font-medium text-gray-900 dark:text-gray-100">
                   <span role="status">{{ t('admin.channels.form.gptDisplaySummary', displayPreview.totals) }}</span>
                 </summary>
@@ -385,7 +400,7 @@
                 </ul>
               </details>
               <UnpricedModelsLookupPanel
-                v-if="displayPreview.ready && displayPreview.unpricedModels.length"
+                v-if="displayPreview.unpricedModels.length"
                 :models="displayPreview.unpricedModels"
                 :platform="section.platform"
                 :disabled="submitting"
@@ -704,6 +719,16 @@
       </template>
     </BaseDialog>
 
+    <!-- Account Display Models Picker Dialog -->
+    <DisplayModelsPickerDialog
+      :show="Boolean(displayPreview?.pickerOpen)"
+      :platform-label="activeDisplayPlatformLabel"
+      :groups="displayPreview?.pickerGroups ?? []"
+      :initial-selection="displayPreview?.pickerInitialSelection ?? null"
+      @close="displayPreview?.closePicker()"
+      @confirm="displayPreview?.applySelection($event)"
+    />
+
     <!-- Delete Confirmation -->
     <ConfirmDialog
       :show="showDeleteDialog"
@@ -744,6 +769,7 @@ import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import PricingEntryCard from '@/components/admin/channel/PricingEntryCard.vue'
 import UnpricedModelsLookupPanel from '@/components/admin/channel/UnpricedModelsLookupPanel.vue'
+import DisplayModelsPickerDialog, { type DisplayPickerGroup } from '@/components/admin/channel/DisplayModelsPickerDialog.vue'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useKeyedDebouncedSearch } from '@/composables/useKeyedDebouncedSearch'
 
@@ -887,7 +913,10 @@ function platformDisplayFeature(platform: string) {
 }
 
 function createDisplayPreview(platform: string) {
-  const preview = shallowRef<{ signature: string; models: DisplayModelsByGroup; previous: DisplayModelsByGroup; unpriced: string[] } | null>(null)
+  const scanned = shallowRef<{ signature: string; discovered: DisplayModelsByGroup; previous: DisplayModelsByGroup; unpriced: string[] } | null>(null)
+  const confirmed = shallowRef<{ signature: string; selected: DisplayModelsByGroup } | null>(null)
+  const pickerOpen = ref(false)
+  const pickerInitialSelection = shallowRef<DisplayModelsByGroup | null>(null)
   const inFlight = shallowRef<AbortController | null>(null)
   const loading = computed(() => inFlight.value !== null)
   const error = ref('')
@@ -904,15 +933,37 @@ function createDisplayPreview(platform: string) {
     }
   })
   const signature = computed(() => JSON.stringify(input.value))
-  const stale = computed(() => preview.value !== null && preview.value.signature !== signature.value)
-  const ready = computed(() => preview.value !== null && !stale.value)
+  const stale = computed(() =>
+    (confirmed.value !== null && confirmed.value.signature !== signature.value) ||
+    (scanned.value !== null && scanned.value.signature !== signature.value)
+  )
+  watch(stale, isStale => {
+    if (isStale) pickerOpen.value = false
+  })
+
+  const pickerGroups = computed<DisplayPickerGroup[]>(() => {
+    if (!scanned.value || stale.value) return []
+    const { discovered, previous } = scanned.value
+    const groupIds = [...new Set([...Object.keys(discovered), ...Object.keys(previous)])]
+    return groupIds.map(id => ({
+      id,
+      name: allGroups.value.find(item => item.id === Number(id))?.name ?? `#${id}`,
+      discovered: discovered[id] ?? [],
+      previous: previous[id] ?? []
+    }))
+  })
+
+  const noGroups = computed(() => scanned.value !== null && !stale.value && pickerGroups.value.length === 0)
+  const canReopen = computed(() => scanned.value !== null && !stale.value && pickerGroups.value.length > 0)
+  const ready = computed(() => confirmed.value !== null && scanned.value !== null && !stale.value)
 
   const changes = computed(() => {
-    if (!preview.value || stale.value) return []
-    const { previous, models } = preview.value
-    return [...new Set([...Object.keys(previous), ...Object.keys(models)])].flatMap(id => {
+    if (!ready.value || !scanned.value || !confirmed.value) return []
+    const { previous } = scanned.value
+    const selected = confirmed.value.selected
+    return [...new Set([...Object.keys(previous), ...Object.keys(selected)])].flatMap(id => {
       const before = new Set(previous[id] ?? [])
-      const after = new Set(models[id] ?? [])
+      const after = new Set(selected[id] ?? [])
       const added = [...after].filter(model => !before.has(model))
       const removed = [...before].filter(model => !after.has(model))
       if (!added.length && !removed.length) return []
@@ -928,8 +979,27 @@ function createDisplayPreview(platform: string) {
   function clear() {
     inFlight.value?.abort()
     inFlight.value = null
-    preview.value = null
+    scanned.value = null
+    confirmed.value = null
+    pickerOpen.value = false
+    pickerInitialSelection.value = null
     error.value = ''
+  }
+
+  function closePicker() {
+    pickerOpen.value = false
+  }
+
+  function reopenPicker() {
+    if (!canReopen.value) return
+    pickerInitialSelection.value = confirmed.value?.selected ?? null
+    pickerOpen.value = true
+  }
+
+  function applySelection(selected: DisplayModelsByGroup) {
+    if (!scanned.value || stale.value) return
+    confirmed.value = { signature: scanned.value.signature, selected }
+    pickerOpen.value = false
   }
 
   async function load() {
@@ -941,11 +1011,19 @@ function createDisplayPreview(platform: string) {
     try {
       const result = await adminAPI.channels.previewPlatformDisplayModels(platform, { ...input.value, channel_id: editingChannel.value?.id }, controller.signal)
       if (!controller.signal.aborted) {
-        preview.value = {
+        const discovered = result.models_by_group ?? {}
+        const previous = result.previous_models_by_group ?? {}
+        scanned.value = {
           signature: requestedSignature,
-          models: result.models_by_group,
-          previous: result.previous_models_by_group ?? {},
+          discovered,
+          previous,
           unpriced: result.unpriced_models ?? []
+        }
+        const hasGroups = Object.keys(discovered).length > 0 || Object.keys(previous).length > 0
+        if (hasGroups) {
+          // Always open with nothing pre-selected on fresh sync so users pick explicitly.
+          pickerInitialSelection.value = null
+          pickerOpen.value = true
         }
       }
     } catch (cause: unknown) {
@@ -956,17 +1034,36 @@ function createDisplayPreview(platform: string) {
   }
 
   const unpricedModels = computed(() => {
-    if (!preview.value || stale.value || !preview.value.unpriced.length) return []
+    if (!scanned.value || stale.value || !scanned.value.unpriced.length) return []
     const section = form.platforms.find(item => item.enabled && item.platform === platform)
     const configured = new Set<string>()
     for (const entry of section?.model_pricing ?? []) {
       for (const m of entry.models) configured.add(m.trim().toLowerCase())
     }
-    return preview.value.unpriced.filter(m => !configured.has(m.trim().toLowerCase()))
+    return scanned.value.unpriced.filter(m => !configured.has(m.trim().toLowerCase()))
   })
 
-  const models = computed(() => ready.value && preview.value && Object.keys(preview.value.models).length ? preview.value.models : undefined)
-  return reactive({ loading, ready, stale, error, changes, totals, models, unpricedModels, load, clear })
+  const models = computed(() => ready.value && confirmed.value && Object.keys(confirmed.value.selected).length ? confirmed.value.selected : undefined)
+  return reactive({
+    loading,
+    ready,
+    stale,
+    noGroups,
+    canReopen,
+    error,
+    changes,
+    totals,
+    models,
+    unpricedModels,
+    pickerOpen,
+    pickerGroups,
+    pickerInitialSelection,
+    load,
+    clear,
+    closePicker,
+    reopenPicker,
+    applySelection
+  })
 }
 
 const displayPreviews = shallowReactive<Record<string, ReturnType<typeof createDisplayPreview>>>({})
@@ -980,6 +1077,10 @@ watch(listPlatformIds, platforms => {
   }
 }, { immediate: true })
 const displayPreview = computed(() => displayPreviews[activeTab.value])
+const activeDisplayPlatformLabel = computed(() => {
+  if (activeTab.value === 'basic') return ''
+  return t(`admin.groups.platforms.${activeTab.value}`, catalogPlatformLabel(activeTab.value))
+})
 const displayPreviewLoading = computed(() => Object.values(displayPreviews).some(preview => preview.loading))
 
 function clearDisplayPreviews() {
