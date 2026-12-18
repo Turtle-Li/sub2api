@@ -356,7 +356,9 @@ function getPolicyEntry(
 function resolveVideoPriceTiers(item: VideoModel): string[] {
   const seen = new Set<string>()
   const tiers: string[] = []
-  for (const raw of item.price_tiers ?? []) {
+  const route = item.upstream_routing
+  const source = item.price_tiers?.length ? item.price_tiers : route?.price_tiers?.length ? route.price_tiers : Object.keys(route?.tiers ?? {})
+  for (const raw of source) {
     const tier = raw.trim()
     if (tier && !seen.has(tier)) {
       seen.add(tier)
@@ -404,6 +406,13 @@ function buildVideoPriceState(item: VideoModel): {
       storage: item.price_storage,
       tiers,
       upstreamRouting: item.upstream_routing,
+      price_tiers: item.price_storage === 'model_pricing' ? tiers : undefined,
+      provider: item.provider,
+      currency: item.currency,
+      pricing_mode: item.pricing_mode,
+      billing_strategy: item.billing_strategy,
+      min_seconds: item.min_seconds,
+      managed_by: item.managed_by,
     },
     reason: '',
   }

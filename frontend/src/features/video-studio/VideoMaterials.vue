@@ -43,10 +43,8 @@
 
       <div class="vs-combined-section" data-testid="vs-combined-refs">
         <div class="vs-combined-head">
-          <strong>多模态参考素材（图 / 音频 / 视频）</strong>
-          <span class="vs-combined-counts">
-            图 {{ refCounts.image }}/{{ kindLimit('image') }} · 音频 {{ refCounts.audio }}/{{ kindLimit('audio') }} · 视频 {{ refCounts.video }}/{{ kindLimit('video') }}
-          </span>
+          <strong>多模态参考素材</strong>
+          <span class="vs-combined-counts">{{ referenceCountsLabel }}</span>
         </div>
         <div v-if="showRefVideoBar" class="vs-ref-video-bar" :class="{ 'is-active': hasReferenceVideo }">
           <div class="vs-ref-video-head">
@@ -129,8 +127,8 @@
         <button v-for="choice in modes" :key="choice.value" type="button" :aria-pressed="mode === choice.value"
           :disabled="!!change || inspecting" @click="requestChange(model, choice.value)">{{ choice.label }}</button>
       </div>
-      <p v-if="isCCSeedance(model.id)" class="vs-hint">
-        即梦 / Seedance 官方限制：首尾帧与参考素材互斥，不可同次混用。锁定首尾画面选「首尾帧」，多图或{{ referenceKinds.includes('video') ? '音视频' : '音频' }}参考选「参考素材」。
+      <p v-if="model.supports_frames && refLimit(model) > 0 && !combinedMode && (model.frame_ref_exclusive || isCCSeedance(model))" class="vs-hint">
+        {{ isCCSeedance(model) ? '即梦 / Seedance 官方限制' : model.label }}：首尾帧与参考素材互斥，不可同次混用。锁定首尾画面选「首尾帧」，需要参考其他素材时选「{{ refNoun() }}」。
         <template v-if="mode === 'refs'">提示词可用「图1作为开场画面」引导，不保证锁帧。</template>
       </p>
       <p v-else-if="model.id === 'muse-video'" class="vs-hint">
@@ -200,9 +198,8 @@
       <button v-if="mode === 'refs' && assets.length === 2" type="button" class="vs-text" :disabled="!!change || inspecting" @click="swap">
         <Icon name="swap" size="xs" aria-hidden="true" /> 交换{{ refNoun() }}顺序
       </button>
-      <p v-if="isCCSeedance(model.id) && mode === 'refs'" class="vs-hint">
-        图 {{ refCounts.image }}/{{ kindLimit('image') }} · 音频 {{ refCounts.audio }}/{{ kindLimit('audio') }}
-        <template v-if="referenceKinds.includes('video')"> · 视频 {{ refCounts.video }}/{{ kindLimit('video') }}</template>
+      <p v-if="hasVideoReferenceLimits(model) && mode === 'refs'" class="vs-hint">
+        {{ referenceCountsLabel }}
       </p>
       <p class="vs-hint">{{ formatHint }}，最多 {{ mode === 'frames' ? 2 : refLimit(model) }} 个。<template v-if="requestMiB">编码后的整份请求限 {{ requestMiB }} MiB。</template><template v-else>每个不超过 8 MiB。</template></p>
     </template>
@@ -227,6 +224,9 @@ import Icon from '@/components/icons/Icon.vue'
 import { clearImage, readImage, pendingImage } from '@/features/video-studio/source'
 import {
   isCCSeedance,
+  hasVideoReferenceLimits,
+  videoReferenceLimit as refLimit,
+  videoReferenceKinds as modelRefKinds,
   supportsCombinedVideoMaterials,
   validateVideoImage,
   validateVideoReference,
@@ -250,20 +250,9 @@ const props = withDefaults(defineProps<{ model: VideoModel; userId: number; sour
 const emit = defineEmits<{ choose: [model: VideoModel]; detachCanvasDraft: [] }>()
 const canFrame = (m: VideoModel) => m.supports_frames
 const requestMiB = computed(() => videoFrameRequestMiB(props.model))
-const hasCCReferenceLimits = (m: VideoModel) => isCCSeedance(m.id) || supportsCombinedVideoMaterials(m)
-const refLimit = (m: VideoModel) => {
-  const cap = hasCCReferenceLimits(m) ? 50 : 10
-  return Math.max(0, Math.min(cap, m.max_references))
-}
-const kindLimit = (kind: VideoReferenceKind, m: VideoModel = props.model): number => {
-  if (kind === 'image') return m.max_reference_images ?? (hasCCReferenceLimits(m) ? 30 : refLimit(m))
-  if (kind === 'audio') return m.max_reference_audios ?? (hasCCReferenceLimits(m) ? 10 : refLimit(m))
-  if (kind === 'video') return m.max_reference_videos ?? (hasCCReferenceLimits(m) ? 10 : refLimit(m))
-  return refLimit(m)
-}
+const kindLimit = (kind: VideoReferenceKind, m: VideoModel = props.model) => refLimit(m, kind)
 const isCombinedModel = (m: VideoModel) => supportsCombinedVideoMaterials(m) && canFrame(m) && refLimit(m) > 0
 const combinedMode = computed(() => isCombinedModel(props.model))
-const modelRefKinds = (m: VideoModel): VideoReferenceKind[] => m.reference_kinds?.length ? [...new Set(m.reference_kinds)] : ['image']
 const refNoun = (m: VideoModel = props.model) => {
   const kinds = modelRefKinds(m)
   return kinds.length === 1 && kinds[0] === 'image' ? '参考图' : '参考素材'
@@ -301,6 +290,10 @@ const refCounts = computed(() => {
   const refs = combinedMode.value ? extraRefs.value : mode.value === 'refs' ? assets.value : []
   for (const item of refs) counts[item.kind] += 1
   return counts
+})
+const referenceCountsLabel = computed(() => {
+  const labels = { image: '图', audio: '音频', video: '视频', file: 'PDF' }
+  return referenceKinds.value.map(kind => `${labels[kind]} ${refCounts.value[kind]}/${kindLimit(kind)}`).join(' · ')
 })
 const slotCount = computed(() => mode.value === 'frames' ? 2 : Math.max(Math.min(2, refLimit(props.model)), Math.min(refLimit(props.model), assets.value.length + 1)))
 const combinedRefSlotCount = computed(() =>

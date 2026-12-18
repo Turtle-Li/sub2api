@@ -20,6 +20,10 @@ func TestVideoRecoveryNeverReposts(t *testing.T) {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			var posts, gets atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && r.URL.Path == videoModelsPath {
+					http.NotFound(w, r)
+					return
+				}
 				if r.Method == http.MethodPost {
 					posts.Add(1)
 					w.WriteHeader(status)
@@ -72,6 +76,10 @@ func TestVideoArchivePendingRetainsOriginalJob(t *testing.T) {
 func TestVideoModelUnavailableCarriesAlternativesWithoutResubmit(t *testing.T) {
 	var posts atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == videoModelsPath {
+			http.NotFound(w, r)
+			return
+		}
 		posts.Add(1)
 		w.WriteHeader(503)
 		_, _ = w.Write([]byte(`{"code":503,"reason":"VIDEO_MODEL_UNAVAILABLE_UPSTREAM","retry_policy":"do_not_retry","alternatives":["seedance-2.5-flash"],"available_sizes":["480p"]}`))
@@ -92,6 +100,10 @@ func TestVideoModelUnavailableCarriesAlternativesWithoutResubmit(t *testing.T) {
 func TestVideoDeliveryDelayedStopsAndRecoversOriginal(t *testing.T) {
 	var posts, gets atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == videoModelsPath {
+			http.NotFound(w, r)
+			return
+		}
 		if r.Method == "POST" {
 			posts.Add(1)
 			_, _ = w.Write([]byte(`{"id":"original"}`))

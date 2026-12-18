@@ -29,6 +29,24 @@ const snapshot: MediaStudioModelPolicyResponse = {
 beforeEach(() => vi.resetAllMocks())
 
 describe('video model admin directory', () => {
+  it('passes the live CC routing projection through to the price editor', async () => {
+    const upstream_routing = {
+      provider: 'cc', live: true, min_seconds: 5, max_seconds: 25, pricing_model: 'base_plus_second',
+      tiers: { '720p': { active_sku_count: 2, per_request_cost: 3.17 } },
+    }
+    vi.mocked(getMediaStudioModelPolicy).mockResolvedValue({ ...snapshot, video: { enabled: true, models: [
+      video('seedance-2.6', '新模型', { price_tiers: [], upstream_routing }),
+    ] } })
+    vi.mocked(getById).mockImplementation(() => new Promise(() => undefined))
+    const wrapper = mount(MediaModelDirectory)
+    await flushPromises()
+    await wrapper.get('[aria-label="编辑本站价：新模型"]').trigger('click')
+    expect(wrapper.getComponent(MediaModelPriceEditor).props('target')).toMatchObject({
+      id: 'seedance-2.6', tiers: ['720p'], upstreamRouting: upstream_routing,
+    })
+    wrapper.unmount()
+  })
+
   it('retains disabled and unbound rows without calling a route ready or exposing an H3 channel', async () => {
     vi.mocked(getMediaStudioModelPolicy).mockResolvedValue(snapshot)
     const wrapper = mount(MediaModelDirectory)

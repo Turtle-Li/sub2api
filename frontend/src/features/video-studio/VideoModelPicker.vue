@@ -199,7 +199,9 @@ import '@/styles/model-picker.css'
 import { getModelThemeMeta, resolveVideoModelTheme, type ModelThemeKey } from '@/features/studio-ui/modelThemes'
 import { mediaPriceBasis } from '@/utils/mediaPrice'
 import {
-  isCCSeedance,
+  hasVideoReferenceLimits,
+  videoReferenceLimit,
+  videoReferenceKinds,
   supportsCombinedVideoMaterials,
   videoDurationMode,
   videoModelDisplayName,
@@ -250,7 +252,11 @@ const query = ref('')
 const selectedBrand = ref('')
 let opener: HTMLElement | undefined
 
-function videoModelBrand(model: Pick<VideoModel, 'id' | 'provider'>): string {
+function videoModelBrand(model: Pick<VideoModel, 'id' | 'provider' | 'family'>): string {
+  if (model.family?.trim()) {
+    const family = model.family.trim()
+    return family.toLowerCase() === 'seedance' ? '豆包 Seedance' : family.toLowerCase() === 'kling' ? '可灵 Kling' : family
+  }
   const p = model.provider.trim().toLowerCase()
   const m = model.id.trim().toLowerCase()
   if (m.includes('kling') || p === 'kling') return '可灵 Kling'
@@ -567,6 +573,12 @@ function optionPriceMeta(model: VideoModel) {
 }
 
 function optionCapabilitySummary(model: VideoModel) {
+  if (model.tags?.length || model.best_for || model.family || model.frame_ref_exclusive != null) {
+    const parts = [durationBadge(model), ...(model.tags ?? []), model.best_for]
+    if (videoReferenceLimit(model) > 0) parts.push(`最多 ${videoReferenceLimit(model)} 个参考素材`)
+    else parts.push(model.supports_frames ? '首尾帧' : '纯文字')
+    return parts.filter(Boolean).join(' · ')
+  }
   switch (model.id) {
     case 'seedance-2.5':
       return `${durationBadge(model)} · 旗舰满血 · 最高 1080P`
@@ -590,12 +602,13 @@ function optionCapabilitySummary(model: VideoModel) {
   const parts = [durationBadge(model)]
   if (model.supports_frames && model.max_references > 0) parts.push('首尾帧 · 全参多模态')
   else if (model.supports_frames) parts.push('首尾帧')
-  else if (model.max_references > 0) parts.push(`最多 ${Math.min(10, model.max_references)} 个多模态素材`)
+  else if (model.max_references > 0) parts.push(`最多 ${model.max_references} 个多模态素材`)
   else parts.push('纯文字')
   return parts.join(' · ')
 }
 
 function modelDescription(model: VideoModel): string {
+  if (model.best_for || model.tags?.length || model.family) return model.best_for || model.tags?.join(' · ') || ''
   switch (model.id) {
     case 'seedance-2.5':
       return '旗舰满血版，画质与运镜表现最佳，最高支持 1080P 与 5–30 秒长视频；注意普通通道上传真人人脸照片可能触发审核拦截，若需上传真人照片请选用「真人人脸免审」或「2.5 Flash」。'
@@ -637,7 +650,7 @@ function detailSubtitle(model: VideoModel) {
     parts.push('首尾帧 + 参考素材可同传')
   } else {
     if (model.supports_frames) parts.push('支持首尾帧')
-    if (model.max_references > 0) parts.push(`最多 ${Math.min(50, model.max_references)} 个参考素材`)
+    if (model.max_references > 0) parts.push(`最多 ${model.max_references} 个参考素材`)
   }
   if (model.supports_seed) parts.push('支持 Seed')
   return parts.join(' · ')
@@ -660,6 +673,10 @@ function durationCapability(model: VideoModel) {
 }
 
 function sizeCapability(model: VideoModel) {
+  if (model.resolutions?.length) {
+    const ratios = model.ratios?.length ? `（${model.ratios.join(' · ')}）` : ''
+    return model.resolutions.join(' · ').toUpperCase() + ratios
+  }
   if (!model.sizes?.length) return '自动'
   if (model.id === 'seedance-2.5') return '480P · 720P · 1080P（6 种画幅）'
   if (model.id === 'seedance-2.5-portrait' || model.id === 'seedance-2.5-flash' || model.id === 'seedance-2.0-mini') {
@@ -675,22 +692,18 @@ function sizeCapability(model: VideoModel) {
 }
 
 function materialCapability(model: VideoModel) {
-  if (isCCSeedance(model.id) || supportsCombinedVideoMaterials(model)) {
-    const imgs = model.max_reference_images ?? 30
-    const audios = model.max_reference_audios ?? 10
-    const videos = model.max_reference_videos ?? (model.reference_kinds?.includes('video') ? 10 : 0)
-    const modes = isCCSeedance(model.id) ? '首尾帧与参考素材二选一' : '支持首尾帧与参考素材同传'
-    if (videos > 0) {
-      return `${modes}（最多 ${imgs} 图 / ${audios} 音频 / ${videos} 视频）`
-    }
-    return `${modes}（最多 ${imgs} 图 / ${audios} 音频，不含参考视频）`
+  if (hasVideoReferenceLimits(model) && videoReferenceLimit(model) > 0) {
+    const names = { image: '图', video: '视频', audio: '音频', file: 'PDF' }
+    const limits = videoReferenceKinds(model).map(kind => `${videoReferenceLimit(model, kind)} ${names[kind]}`)
+    const modes = !model.supports_frames ? '参考素材' : supportsCombinedVideoMaterials(model) ? '支持首尾帧与参考素材同传' : '首尾帧与参考素材二选一'
+    return `${modes}（最多 ${limits.join(' / ')}）`
   }
   const caps: string[] = []
   if (model.supports_frames) caps.push('首帧 / 尾帧（图片）')
   if (model.max_references > 0) {
     const kinds: readonly VideoReferenceKind[] = model.reference_kinds?.length ? model.reference_kinds : ['image']
     const names: Record<VideoReferenceKind, string> = { image: '图片', video: '视频', audio: '音频', file: 'PDF' }
-    caps.push(`有序参考（${kinds.map(k => names[k]).join('/')}，最多 ${Math.min(10, model.max_references)} 个）`)
+    caps.push(`有序参考（${kinds.map(k => names[k]).join('/')}，最多 ${model.max_references} 个）`)
   }
   return caps.join('；') || '纯文字生成'
 }
@@ -738,7 +751,7 @@ const filteredModels = computed(() => {
   const q = query.value.trim().toLowerCase()
   if (!q) return props.models
   return props.models.filter(item =>
-    [videoModelBrand(item), displayLabel(item), item.id, durationBadge(item), modelDescription(item), materialCapability(item), optionCapability(item)]
+    [videoModelBrand(item), displayLabel(item), item.id, ...(item.tags ?? []), durationBadge(item), modelDescription(item), materialCapability(item), optionCapability(item)]
       .join(' ').toLowerCase().includes(q),
   )
 })

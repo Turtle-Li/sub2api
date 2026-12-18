@@ -1,7 +1,8 @@
 import type { VideoDurationMode, VideoModel, VideoReferenceKind } from './api'
+import { isCCVideoId } from './legacyCC'
 
 // Display-only catalogue metadata partitioned by authenticated user in sessionStorage.
-// Zero runtime imports so auth store can safely clear cached entries without pulling video API code.
+// Keep runtime imports free of API and auth dependencies.
 // Never stores or restores quote_id, quotes, size_quotes, official_prices, authorization flags, API keys, prompts, or media.
 const prefix = 'video-studio:directory:v1:'
 const maxAge = 10 * 60 * 1000
@@ -12,7 +13,8 @@ const validProviders = new Set<VideoModel['provider']>(['muse', 'h3', 'kling', '
 const validDurationModes = new Set<VideoDurationMode>(['automatic', 'selectable'])
 const validReferenceKinds = new Set<VideoReferenceKind>(['image', 'video', 'audio', 'file'])
 
-interface CachedVideoModelDisplay {
+interface CachedVideoModelDisplay extends Pick<VideoModel,
+  'family' | 'tags' | 'best_for' | 'resolutions' | 'ratios' | 'price_tiers' | 'supports_media' | 'frame_ref_exclusive' | 'registry_revision_id'> {
   readonly id: string
   readonly label: string
   readonly provider: VideoModel['provider']
@@ -44,24 +46,23 @@ const isWanVideoId = (id: string): boolean =>
   id === 'wan/wan2.7-t2v' ||
   id === 'wan/wan2.7-i2v' ||
   id === 'wan/wan2.7-r2v'
-const isCCVideoId = (id: string): boolean =>
-  id === 'seedance-2.5' ||
-  id === 'seedance-2.5-portrait' ||
-  id === 'seedance-2.5-flash' ||
-  id === 'seedance-2.0' ||
-  id === 'seedance-2.0-fast' ||
-  id === 'seedance-2.0-mini' ||
-  id === 'kling-4.5' ||
-  id === 'kling-4.5-ref'
 
-export function isSupportedVideoStudioModel(model: Pick<VideoModel, 'id' | 'provider'>): boolean {
+export function isSupportedVideoStudioModel(
+  model: Pick<VideoModel, 'id' | 'provider'> & Partial<Pick<VideoModel, 'sizes' | 'min_seconds' | 'max_seconds'>>,
+): boolean {
+  if (!model || typeof model.id !== 'string' || !model.id.trim()) return false
+  if (model.provider === 'cc') {
+    const { sizes, min_seconds: min, max_seconds: max } = model
+    if (sizes == null && min == null && max == null) return isCCVideoId(model.id)
+    return Array.isArray(sizes) && sizes.length > 0 && sizes.every(s => typeof s === 'string' && s.trim()) &&
+      isBoundedInt(min, 1, 600) && isBoundedInt(max, min, 600)
+  }
   return (
     (model.provider === 'muse' && model.id === 'muse-video') ||
     (model.provider === 'h3' && model.id === 'minimax/h3') ||
     (model.provider === 'goodput' && isH3VideoId(model.id)) ||
     (model.provider === 'kling' && model.id === 'kling-video-v3') ||
-    (model.provider === 'wan' && isWanVideoId(model.id)) ||
-    (model.provider === 'cc' && isCCVideoId(model.id))
+    (model.provider === 'wan' && isWanVideoId(model.id))
   )
 }
 
@@ -95,11 +96,19 @@ function validCachedModel(value: unknown): value is CachedVideoModelDisplay {
   if (typeof value.id !== 'string' || !value.id || value.id.length > 128) return false
   if (typeof value.label !== 'string' || value.label.length > 128) return false
   if (typeof value.provider !== 'string' || !validProviders.has(value.provider as VideoModel['provider'])) return false
-  if (!isSupportedVideoStudioModel({ id: value.id, provider: value.provider as VideoModel['provider'] })) return false
+  for (const field of [value.family, value.best_for, value.registry_revision_id]) {
+    if (field !== undefined && (typeof field !== 'string' || field.length > 1024)) return false
+  }
+  for (const list of [value.tags, value.resolutions, value.ratios, value.price_tiers]) {
+    if (list !== undefined && (!Array.isArray(list) || list.length > 64 || !list.every(s => typeof s === 'string' && s.length <= 128))) return false
+  }
+  if (value.frame_ref_exclusive !== undefined && typeof value.frame_ref_exclusive !== 'boolean') return false
+  if (value.supports_media !== undefined && typeof value.supports_media !== 'boolean') return false
   if (value.duration_mode !== undefined && (typeof value.duration_mode !== 'string' || !validDurationModes.has(value.duration_mode as VideoDurationMode))) return false
   if (!isBoundedInt(value.min_seconds, 0, 600) || !isBoundedInt(value.max_seconds, 0, 600) || !isBoundedInt(value.default_seconds, 0, 600)) return false
   if (value.max_seconds < value.min_seconds) return false
   if (!Array.isArray(value.sizes) || value.sizes.length > 64 || !value.sizes.every(s => typeof s === 'string' && s.length > 0 && s.length <= 64)) return false
+  if (!isSupportedVideoStudioModel({ id: value.id, provider: value.provider as VideoModel['provider'], sizes: value.sizes, min_seconds: value.min_seconds, max_seconds: value.max_seconds })) return false
   if (typeof value.supports_frames !== 'boolean' || typeof value.supports_seed !== 'boolean') return false
   if (value.supports_combined_frames_and_references !== undefined && typeof value.supports_combined_frames_and_references !== 'boolean') return false
   if (value.supports_audio !== undefined && typeof value.supports_audio !== 'boolean') return false
@@ -109,7 +118,7 @@ function validCachedModel(value: unknown): value is CachedVideoModelDisplay {
   if (value.max_reference_images !== undefined && !isBoundedInt(value.max_reference_images, 0, 64)) return false
   if (value.max_reference_audios !== undefined && !isBoundedInt(value.max_reference_audios, 0, 64)) return false
   if (value.max_reference_videos !== undefined && !isBoundedInt(value.max_reference_videos, 0, 64)) return false
-  if (value.max_prompt_chars !== undefined && !isBoundedInt(value.max_prompt_chars, 1, 100000)) return false
+  if (value.max_prompt_chars !== undefined && !isBoundedInt(value.max_prompt_chars, 0, 100000)) return false
   if (
     value.reference_kinds !== undefined &&
     (!Array.isArray(value.reference_kinds) ||
@@ -128,6 +137,15 @@ function projectDisplayModel(model: CachedVideoModelDisplay): CachedVideoModelDi
     id: model.id,
     label: model.label,
     provider: model.provider,
+    family: model.family,
+    tags: model.tags ?? undefined,
+    best_for: model.best_for,
+    resolutions: model.resolutions ?? undefined,
+    ratios: model.ratios ?? undefined,
+    price_tiers: model.price_tiers ?? undefined,
+    supports_media: model.supports_media,
+    frame_ref_exclusive: model.frame_ref_exclusive,
+    registry_revision_id: model.registry_revision_id,
     ...(model.duration_mode ? { duration_mode: model.duration_mode } : {}),
     min_seconds: model.min_seconds,
     max_seconds: model.max_seconds,
@@ -163,32 +181,8 @@ function projectDisplayModel(model: CachedVideoModelDisplay): CachedVideoModelDi
 }
 
 function toDisplayVideoModel(item: CachedVideoModelDisplay): VideoModel {
-  const projected = projectDisplayModel(item)
   return {
-    id: projected.id,
-    label: projected.label,
-    provider: projected.provider,
-    ...(projected.duration_mode ? { duration_mode: projected.duration_mode } : {}),
-    min_seconds: projected.min_seconds,
-    max_seconds: projected.max_seconds,
-    default_seconds: projected.default_seconds,
-    sizes: projected.sizes,
-    supports_frames: projected.supports_frames,
-    ...(projected.supports_combined_frames_and_references !== undefined
-      ? { supports_combined_frames_and_references: projected.supports_combined_frames_and_references }
-      : {}),
-    supports_seed: projected.supports_seed,
-    ...(projected.supports_audio !== undefined ? { supports_audio: projected.supports_audio } : {}),
-    ...(projected.supports_watermark !== undefined ? { supports_watermark: projected.supports_watermark } : {}),
-    ...(projected.supports_prompt_extend !== undefined ? { supports_prompt_extend: projected.supports_prompt_extend } : {}),
-    max_references: projected.max_references,
-    ...(projected.max_reference_images !== undefined ? { max_reference_images: projected.max_reference_images } : {}),
-    ...(projected.max_reference_audios !== undefined ? { max_reference_audios: projected.max_reference_audios } : {}),
-    ...(projected.max_reference_videos !== undefined ? { max_reference_videos: projected.max_reference_videos } : {}),
-    ...(projected.max_prompt_chars !== undefined ? { max_prompt_chars: projected.max_prompt_chars } : {}),
-    ...(projected.reference_kinds ? { reference_kinds: projected.reference_kinds } : {}),
-    ...(projected.billing_strategy ? { billing_strategy: projected.billing_strategy } : {}),
-    ...(projected.muse_options ? { muse_options: projected.muse_options } : {}),
+    ...projectDisplayModel(item),
     // Display cache deliberately strips quotes, size_quotes, reference_video_size_quotes, official_prices, and quote IDs;
     // submission always requires fresh authoritative discovery.
     quotes: {},

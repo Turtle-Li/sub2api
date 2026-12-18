@@ -4,7 +4,8 @@ import { getById, update } from '@/api/admin/groups'
 import type { AdminGroup } from '@/types'
 import { extractApiErrorCode, extractApiErrorMessage } from '@/utils/apiError'
 import {
-  isCCVideoModelId,
+  isCCVideoTarget as isCCPriceTarget,
+  priceTargetTiers,
   isMuseVideoModelId,
   readMediaGroupPrice,
   type MediaGroupPrice,
@@ -47,7 +48,7 @@ const targetKey = computed(() =>
     props.target.kind,
     props.target.id,
     props.target.storage,
-    props.target.tiers.join('\0'),
+    priceTargetTiers(props.target).join('\0'),
   ].join('\u001f'),
 )
 
@@ -66,7 +67,7 @@ const tiers = computed<readonly string[]>(() =>
 )
 
 const isCCVideoTarget = computed(
-  () => props.target.kind === 'video' && isCCVideoModelId(props.target.id),
+  () => isCCPriceTarget(props.target),
 )
 
 const isMuseVideoTarget = computed(
@@ -81,106 +82,12 @@ const effectiveCurrency = computed(() => {
   return config.billingMode === 'per_second' ? config.currency : 'USD'
 })
 
-const CC_TIER_LABELS: Readonly<Record<string, string>> = {
-  '480p': '480P · 按秒售价',
-  '720p': '720P · 按秒售价',
-  '1080p': '1080P · 按秒售价',
-  '480p:base': '480P · 起步价（含最短 4 秒）',
-  '480p:step': '480P · 续秒加价（第 5 秒起每秒）',
-  '720p:base': '720P · 起步价（含最短 4 秒）',
-  '720p:step': '720P · 续秒加价（第 5 秒起每秒）',
-  '1080p:base': '1080P · 起步价（含最短 4 秒）',
-  '1080p:step': '1080P · 续秒加价（第 5 秒起每秒）',
-}
-
 interface CCUpstreamCostTier {
   readonly perSecondCost?: number
   readonly perRequestCost?: number
   readonly refVideoRequestCost?: number
   readonly maxRequestCost?: number
   readonly activeSkuCount?: number
-  readonly note?: string
-}
-
-interface CCUpstreamCostSpec {
-  readonly minSeconds: number
-  readonly maxSeconds: number
-  readonly pricingModel: 'per_second' | 'base_plus_second'
-  readonly tiers: Readonly<Record<string, CCUpstreamCostTier>>
-}
-
-const CC_UPSTREAM_COST_SPECS: Readonly<Record<string, CCUpstreamCostSpec>> = {
-  'seedance-2.5': {
-    minSeconds: 5,
-    maxSeconds: 30,
-    pricingModel: 'per_second',
-    tiers: {
-      '480p': { perSecondCost: 0.18, perRequestCost: 4.4 },
-      '720p': { perSecondCost: 0.22, perRequestCost: 4.2 },
-      '1080p': { perSecondCost: 0.28, perRequestCost: 7.4 },
-    },
-  },
-  'seedance-2.5-portrait': {
-    minSeconds: 5,
-    maxSeconds: 30,
-    pricingModel: 'per_second',
-    tiers: {
-      '480p': { perSecondCost: 0.25, perRequestCost: 4.4 },
-      '720p': { perSecondCost: 0.31, perRequestCost: 4.2, refVideoRequestCost: 4.2 },
-    },
-  },
-  'seedance-2.5-flash': {
-    minSeconds: 5,
-    maxSeconds: 30,
-    pricingModel: 'per_second',
-    tiers: {
-      '480p': { perSecondCost: 0.14, perRequestCost: 4.0 },
-      '720p': { perSecondCost: 0.20, perRequestCost: 4.4 },
-    },
-  },
-  'seedance-2.0': {
-    minSeconds: 4,
-    maxSeconds: 15,
-    pricingModel: 'base_plus_second',
-    tiers: {
-      '720p': { perRequestCost: 2.8, refVideoRequestCost: 3.5, maxRequestCost: 3.5 },
-    },
-  },
-  'seedance-2.0-fast': {
-    minSeconds: 4,
-    maxSeconds: 15,
-    pricingModel: 'base_plus_second',
-    tiers: {
-      '720p': { perRequestCost: 1.6, refVideoRequestCost: 1.8, maxRequestCost: 2.8 },
-    },
-  },
-  'seedance-2.0-mini': {
-    minSeconds: 4,
-    maxSeconds: 15,
-    pricingModel: 'base_plus_second',
-    tiers: {
-      '480p': { perRequestCost: 0.8, maxRequestCost: 0.8 },
-      '720p': { perRequestCost: 1.2, maxRequestCost: 1.2 },
-    },
-  },
-  'kling-4.5': {
-    minSeconds: 4,
-    maxSeconds: 45,
-    pricingModel: 'per_second',
-    tiers: {
-      '480p': { perSecondCost: 0.16, perRequestCost: 2.9 },
-      '1080p': { perSecondCost: 0.45, perRequestCost: 4.6 },
-    },
-  },
-  'kling-4.5-ref': {
-    minSeconds: 4,
-    maxSeconds: 45,
-    pricingModel: 'base_plus_second',
-    tiers: {
-      '480p': { perRequestCost: 2.9, maxRequestCost: 2.9 },
-      '1080p': { perRequestCost: 4.6, maxRequestCost: 4.6 },
-    },
-  },
 }
 
 const isCCBasePlusStepTarget = computed(
@@ -191,7 +98,13 @@ function tierDisplayLabel(tier: string): string {
   if (isMuseVideoTarget.value) {
     return museBillingMode.value === 'per_request' ? 'Muse · 按次售价（4–30s 同价）' : 'Muse · 720P 按秒售价（4–30s）'
   }
-  return isCCVideoTarget.value ? (CC_TIER_LABELS[tier] ?? tier) : tier
+  if (!isCCVideoTarget.value) return tier
+  const [resolution, kind] = tier.split(':')
+  const min = props.target.upstreamRouting?.min_seconds || props.target.min_seconds
+  const label = resolution.toUpperCase()
+  if (kind === 'base') return `${label} · 起步价（${min ? `含最短 ${min} 秒` : '含最短时长'}）`
+  if (kind === 'step') return `${label} · 续秒加价（${min ? `第 ${min + 1} 秒起每秒` : '超出最短时长后每秒'}）`
+  return kind ? tier : `${label} · 按秒售价`
 }
 
 function tierUnitLabel(tier: string): string {
@@ -242,9 +155,13 @@ interface CCProfitPreviewRow {
 const ccEffectiveRouting = computed(() => {
   if (!isCCVideoTarget.value) return null
   const live = props.target.upstreamRouting
-  if (live && live.tiers) {
+  if (live?.live && live.tiers && Number.isSafeInteger(live.min_seconds) && Number.isSafeInteger(live.max_seconds) &&
+      live.min_seconds > 0 && live.max_seconds >= live.min_seconds && live.max_seconds <= 600) {
     const tiersMap: Record<string, CCUpstreamCostTier> = {}
     for (const [tierKey, info] of Object.entries(live.tiers)) {
+      if (!info || !(info.active_sku_count >= 0)) continue
+      const costs = [info.per_second_cost, info.per_request_cost, info.ref_video_request_cost, info.max_request_cost]
+      if (costs.some(cost => cost !== undefined && (!Number.isFinite(cost) || cost <= 0))) continue
       tiersMap[tierKey] = {
         perSecondCost: info.per_second_cost,
         perRequestCost: info.per_request_cost,
@@ -254,26 +171,13 @@ const ccEffectiveRouting = computed(() => {
       }
     }
     return {
-      live: live.live,
-      syncedAt: live.synced_at,
-      pricingModel: live.pricing_model === 'base_plus_second' ? 'base_plus_second' : 'per_second',
       removedSkus: live.removed_skus ?? [],
       minSeconds: live.min_seconds,
       maxSeconds: live.max_seconds,
       tiers: tiersMap,
     }
   }
-  const fallback = CC_UPSTREAM_COST_SPECS[props.target.id.trim().toLowerCase()]
-  if (!fallback) return null
-  return {
-    live: false,
-    syncedAt: undefined,
-    pricingModel: fallback.pricingModel,
-    removedSkus: [] as string[],
-    minSeconds: fallback.minSeconds,
-    maxSeconds: fallback.maxSeconds,
-    tiers: fallback.tiers,
-  }
+  return null
 })
 
 function roundUpCent(value: number): number {
@@ -330,10 +234,13 @@ const ccProfitPreviews = computed<CCProfitPreviewRow[]>(() => {
   const symbol = editableConfig.value.currency === 'CNY' ? '¥' : '$'
   const resolutions = Array.from(new Set(tiers.value.map((tier) => tier.split(':')[0])))
   return resolutions
-    .filter((res) => Boolean(spec.tiers[res]))
     .map((res) => {
-      const up = spec.tiers[res]!
-      if (up.activeSkuCount === 0 || (up.perSecondCost === undefined && up.perRequestCost === undefined)) {
+      const up = spec.tiers[res]
+      const usesPair = tiers.value.includes(`${res}:base`) && tiers.value.includes(`${res}:step`)
+      if (!up || (up.activeSkuCount !== 0 && up.perRequestCost === undefined && (usesPair || up.perSecondCost === undefined))) {
+        return { key: res, label: res.toUpperCase(), routing: '暂无实时成本', summary: '无法估算该档位的毛利。' }
+      }
+      if (up.activeSkuCount === 0) {
         return {
           key: res,
           label: res.toUpperCase(),
@@ -342,7 +249,6 @@ const ccProfitPreviews = computed<CCProfitPreviewRow[]>(() => {
           warning: '该清晰度暂无可用上游通道，请联系渠道确认上架状态。',
         }
       }
-      const usesPair = tiers.value.includes(`${res}:base`) && tiers.value.includes(`${res}:step`)
       if (usesPair && up.perRequestCost !== undefined) {
         const reqCost = up.perRequestCost
         const worstCost = Math.max(reqCost, up.refVideoRequestCost ?? reqCost, up.maxRequestCost ?? reqCost)
@@ -554,7 +460,7 @@ const hasPendingEdits = computed(
 
 const preservedDraftEntries = computed(() => {
   if (!hasPendingEdits.value) return []
-  return props.target.tiers
+  return priceTargetTiers(props.target)
     .filter(
       (tier) =>
         editedTiers.value.has(tier) &&
@@ -584,7 +490,7 @@ function applyLoadedGroup(group: AdminGroup, preserveEdited: boolean): MediaGrou
     if (canPreserve) {
       const preservedDrafts: Record<string, string> = {}
       const preservedEdited = new Set<string>()
-      for (const tier of props.target.tiers) {
+      for (const tier of priceTargetTiers(props.target)) {
         if (
           editedTiers.value.has(tier) &&
           Object.prototype.hasOwnProperty.call(draftInputs.value, tier)
@@ -902,6 +808,7 @@ onBeforeUnmount(() => {
       >
         <p>
           价卡单位：<strong class="font-semibold">{{ effectiveCurrency }}</strong>（{{ unitLabel }}）。
+          <span v-if="editableConfig.managedBy">管理方式：{{ editableConfig.managedBy === 'dispatch' ? '调度中心' : '手动' }}（{{ editableConfig.managedBy }}）。</span>
           此处币种仅表示分组价卡单位；分组倍率、用户折扣、回退价与结算规则会影响最终报价，不承诺用户实付金额。
         </p>
         <p class="mt-1 text-gray-600 dark:text-gray-400">
@@ -955,6 +862,7 @@ onBeforeUnmount(() => {
         </p>
       </div>
 
+      <p v-if="isCCVideoTarget && !ccProfitPreviews.length" class="text-xs text-gray-500">暂无实时成本</p>
       <div
         v-if="ccProfitPreviews.length > 0"
         data-testid="cc-profit-preview"
@@ -974,7 +882,7 @@ onBeforeUnmount(() => {
               一键填入推荐价
             </button>
             <span class="rounded bg-emerald-100/90 px-1.5 py-0.5 text-[11px] font-medium text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200">
-              {{ ccEffectiveRouting?.live ? '上游实时巡检已同步' : '内置基准成本（后台每 5 分钟定时巡检）' }}
+              上游实时巡检已同步
             </span>
           </div>
         </div>

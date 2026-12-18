@@ -43,20 +43,6 @@ var ccCLIModelLimits = map[string]ccCLILimits{
 	"kling-4.5-ref":         {supportsFrames: false, supportsCombined: false, minSeconds: 4, maxSeconds: 45, images: 6, audios: 0, videos: 0},
 }
 
-func ccVideoLimits(model any) (ccCLILimits, bool) {
-	id, ok := model.(string)
-	if !ok {
-		return ccCLILimits{}, false
-	}
-	lim, exists := ccCLIModelLimits[id]
-	return lim, exists
-}
-
-func ccVideo(model any) bool {
-	_, ok := ccVideoLimits(model)
-	return ok
-}
-
 var numericVideoHost = regexp.MustCompile(`(?i)^(0x[0-9a-f]+|[0-9]+)(\.(0x[0-9a-f]+|[0-9]+))*$`)
 
 // Do not fetch remote media or infer a role from a signed URL's extension.
@@ -76,10 +62,10 @@ func publicVideoURL(value string) bool {
 	return !numericVideoHost.MatchString(host)
 }
 
-func (r videoReference) input(cc bool) (string, error) {
+func (r videoReference) input(supportsMedia bool) (string, error) {
 	if strings.Contains(r.path, "://") {
-		if !cc || !publicVideoURL(r.path) {
-			return "", errors.New("expected a public HTTP(S) URL for CC video models or a local media file")
+		if !supportsMedia || !publicVideoURL(r.path) {
+			return "", errors.New("expected a public HTTP(S) URL for a model supporting typed media or a local media file")
 		}
 		return r.path, nil
 	}
@@ -200,7 +186,7 @@ func (r videoReference) dataURL() (string, error) {
 }
 
 // Check the requested roles before reading local files or creating a quote.
-func mixedSeedanceMedia(payload map[string]any, first, last string, refs []videoReference) bool {
+func mixedVideoMedia(payload map[string]any, first, last string, refs []videoReference) bool {
 	start, _ := payload["first_frame"].(string)
 	end, _ := payload["last_frame"].(string)
 	materials, _ := payload["references"].([]any)
@@ -219,11 +205,10 @@ func mixedSeedanceMedia(payload map[string]any, first, last string, refs []video
 	return hasFrames && hasRefs
 }
 
-func addVideoMedia(payload map[string]any, first, last string, refs []videoReference) error {
+func (lim videoLimits) addVideoMedia(payload map[string]any, first, last string, refs []videoReference) error {
 	modelName, _ := payload["model"].(string)
 	isMuse := modelName == "muse-video"
-	ccLim, cc := ccVideoLimits(payload["model"])
-	if isMuse && (first != "" || last != "" || payload["first_frame"] != nil || payload["last_frame"] != nil) {
+	if isMuse && !lim.supportsFrames && (first != "" || last != "" || payload["first_frame"] != nil || payload["last_frame"] != nil) {
 		return errors.New("muse-video does not support --first-frame/--last-frame; use --ref-image (first image guides opening frame) or --ref-video with --video-mode extend")
 	}
 	if !isMuse {
@@ -233,27 +218,29 @@ func addVideoMedia(payload map[string]any, first, last string, refs []videoRefer
 			}
 		}
 	}
-	if cc {
-		model, _ := payload["model"].(string)
-		if !ccLim.supportsCombined && strings.HasPrefix(model, "seedance-") && mixedSeedanceMedia(payload, first, last, refs) {
+	if !lim.supportsCombined && mixedVideoMedia(payload, first, last, refs) {
+		if _, known := ccCLIModelLimits[modelName]; known && strings.HasPrefix(modelName, "seedance-") {
 			return errors.New("即梦 / Seedance 官方不支持首尾帧与参考素材混用。锁定首尾画面请只传 --first-frame 和可选的 --last-frame；多图/音视频参考请只传 --ref-image、--ref-audio 或 --ref-video，可在 --prompt 中用「图1作为开场画面」弱引导。")
 		}
+		return errors.New("cannot mix frames with references for this model")
+	}
+	if lim.maxPromptChars > 0 {
 		prompt, _ := payload["prompt"].(string)
-		if strings.TrimSpace(prompt) == "" || !utf8.ValidString(prompt) || len(prompt) > 60000 || utf8.RuneCountInString(prompt) > 15000 {
-			return errors.New("CC video models require a prompt of 1–15000 characters")
+		if strings.TrimSpace(prompt) == "" || !utf8.ValidString(prompt) || utf8.RuneCountInString(prompt) > lim.maxPromptChars {
+			return fmt.Errorf("%s requires a prompt of 1–%d characters", modelName, lim.maxPromptChars)
 		}
 	}
 	if raw, exists := payload["media"]; exists {
 		media, ok := raw.([]any)
-		if !cc || !ok || first != "" || last != "" || len(refs) != 0 {
-			return errors.New("media requires a CC video model and cannot be combined with media flags")
+		if !lim.supportsMedia || !ok || first != "" || last != "" || len(refs) != 0 {
+			return errors.New("media requires a model supporting typed media and cannot be combined with media flags")
 		}
 		for _, key := range []string{"first_frame", "last_frame", "references"} {
 			if _, exists := payload[key]; exists {
 				return errors.New("media cannot be combined with legacy media fields")
 			}
 		}
-		return validateCCMedia(media, ccLim)
+		return validateCCMedia(media, lim)
 	}
 	for key, path := range map[string]string{"first_frame": first, "last_frame": last} {
 		if path == "" {
@@ -262,7 +249,7 @@ func addVideoMedia(payload map[string]any, first, last string, refs []videoRefer
 		if _, exists := payload[key]; exists {
 			return fmt.Errorf("%s already specified by --file", key)
 		}
-		url, err := (videoReference{"image", path}).input(cc)
+		url, err := (videoReference{"image", path}).input(lim.supportsMedia)
 		if err != nil {
 			return err
 		}
@@ -272,13 +259,10 @@ func addVideoMedia(payload map[string]any, first, last string, refs []videoRefer
 	if !ok && payload["references"] != nil {
 		return errors.New("references must be a JSON array")
 	}
-	limit := 10
-	if cc {
-		limit = ccLim.images + ccLim.audios + ccLim.videos
-	}
+	limit := lim.maxReferences
 	if len(materials)+len(refs) > limit {
-		if cc && limit == 0 && ccLim.supportsFrames {
-			return errors.New("this model only supports --first-frame/--last-frame (use kling-4.5-ref for multi-image references)")
+		if limit == 0 && lim.supportsFrames {
+			return errors.New("this model only supports --first-frame/--last-frame")
 		}
 		return fmt.Errorf("at most %d video references are allowed", limit)
 	}
@@ -287,11 +271,8 @@ func addVideoMedia(payload map[string]any, first, last string, refs []videoRefer
 	if start == "" && end != "" {
 		return errors.New("--last-frame requires --first-frame")
 	}
-	if cc && !ccLim.supportsFrames && (start != "" || end != "") {
+	if !lim.supportsFrames && (start != "" || end != "") {
 		return errors.New("this model does not support --first-frame or --last-frame; use --ref-image instead")
-	}
-	if (!cc || !ccLim.supportsCombined) && start != "" && len(materials)+len(refs) > 0 {
-		return errors.New("cannot mix frames with references")
 	}
 	var media []any
 	remote, total := false, 0
@@ -300,7 +281,7 @@ func addVideoMedia(payload map[string]any, first, last string, refs []videoRefer
 		total += len(value)
 		media = append(media, map[string]any{"type": role, "url": value})
 	}
-	if cc {
+	if lim.supportsMedia || lim.perKind {
 		if start != "" {
 			add("first_frame", start)
 		}
@@ -317,11 +298,11 @@ func addVideoMedia(payload map[string]any, first, last string, refs []videoRefer
 		}
 	}
 	for _, ref := range refs {
-		url, err := ref.input(cc)
+		url, err := ref.input(lim.supportsMedia)
 		if err != nil {
 			return err
 		}
-		if cc {
+		if lim.supportsMedia || lim.perKind {
 			add("reference_"+ref.kind, url)
 			if total > 24<<20 {
 				return errors.New("video payload exceeds the 24 MiB Studio request limit")
@@ -329,12 +310,12 @@ func addVideoMedia(payload map[string]any, first, last string, refs []videoRefer
 		}
 		materials = append(materials, url)
 	}
-	if cc {
-		if err := validateCCMedia(media, ccLim); err != nil {
+	if lim.supportsMedia || lim.perKind {
+		if err := validateCCMedia(media, lim); err != nil {
 			return err
 		}
 	}
-	if remote {
+	if remote && lim.supportsMedia {
 		delete(payload, "first_frame")
 		delete(payload, "last_frame")
 		delete(payload, "references")
@@ -373,7 +354,7 @@ func addVideoMedia(payload map[string]any, first, last string, refs []videoRefer
 	return nil
 }
 
-func validateCCMedia(media []any, lim ccCLILimits) error {
+func validateCCMedia(media []any, lim videoLimits) error {
 	frameCap := 0
 	if lim.supportsFrames {
 		frameCap = 1
@@ -401,6 +382,9 @@ func validateCCMedia(media []any, lim ccCLILimits) error {
 		} else {
 			refsUsed++
 		}
+	}
+	if refsUsed > max(lim.maxReferences, lim.mediaImageAliasMax) {
+		return fmt.Errorf("at most %d video references are allowed", lim.maxReferences)
 	}
 	if limits["last_frame"] < limits["first_frame"] {
 		return errors.New("last_frame requires first_frame")

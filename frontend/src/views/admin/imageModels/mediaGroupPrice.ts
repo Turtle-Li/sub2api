@@ -3,23 +3,10 @@ import type {
   MediaStudioCCRoutingStatus,
   MediaStudioModelKind,
   MediaStudioVideoPriceStorage,
+  VideoPriceMetadata,
 } from '@/api/admin/mediaStudio'
+import { isCCVideoId } from '@/features/video-studio/legacyCC'
 import type { AdminGroup, UpdateGroupRequest } from '@/types'
-
-const CC_VIDEO_MODEL_IDS = new Set([
-  'seedance-2.5',
-  'seedance-2.5-portrait',
-  'seedance-2.5-flash',
-  'seedance-2.0',
-  'seedance-2.0-fast',
-  'seedance-2.0-mini',
-  'kling-4.5',
-  'kling-4.5-ref',
-])
-
-export function isCCVideoModelId(id: string): boolean {
-  return CC_VIDEO_MODEL_IDS.has(id.trim().toLowerCase())
-}
 
 export type MuseVideoBillingMode = 'per_second' | 'per_request'
 
@@ -27,13 +14,36 @@ export function isMuseVideoModelId(id: string): boolean {
   return id.trim().toLowerCase() === 'muse-video'
 }
 
-export interface MediaPriceTarget {
+export interface MediaPriceTarget extends VideoPriceMetadata {
   readonly kind: MediaStudioModelKind
   readonly id: string
   readonly groupId: number
   readonly storage: MediaStudioVideoPriceStorage
   readonly tiers: readonly string[]
   readonly upstreamRouting?: MediaStudioCCRoutingStatus
+}
+
+export function isCCVideoTarget(target: MediaPriceTarget): boolean {
+  if (target.kind !== 'video' || target.storage !== 'model_pricing' || isMuseVideoModelId(target.id)) return false
+  const provider = target.provider || target.upstreamRouting?.provider
+  if (provider) return provider === 'cc'
+  if (target.upstreamRouting || target.currency === 'CNY') return true
+  const mode = target.pricing_mode || target.billing_strategy
+  const tiers = target.price_tiers ?? target.tiers
+  if (mode === 'base_plus_second' || tiers.some(t => /:(base|step)$/.test(t))) return true
+  if (!target.currency && mode === 'per_second' && target.price_tiers?.some(t => /^\d+p$/.test(t))) return true
+  return !target.currency && isCCVideoId(normalizeModel(target.id))
+}
+
+export function priceTargetTiers(target: MediaPriceTarget): readonly string[] {
+  if (!isCCVideoTarget(target)) return target.tiers
+  const route = target.upstreamRouting
+  const mode = target.pricing_mode || target.billing_strategy || route?.pricing_mode || route?.pricing_model || route?.billing_strategy
+  const raw = target.price_tiers?.length ? target.price_tiers : target.tiers.length ? target.tiers : route?.price_tiers ?? Object.keys(route?.tiers ?? {})
+  const tiers = raw.map(t => t.trim()).filter(Boolean)
+  if (mode !== 'base_plus_second' && mode !== 'per_second') return [...new Set(tiers)]
+  const resolutions = [...new Set(tiers.map(t => t.replace(/:(base|step)$/, '')))]
+  return mode === 'base_plus_second' ? resolutions.flatMap(r => [`${r}:base`, `${r}:step`]) : resolutions
 }
 
 type PriceGroup = Pick<AdminGroup, 'id' | 'platform' | 'updated_at' | 'model_pricing' | 'video_model_prices'>
@@ -47,6 +57,7 @@ export type MediaGroupPrice =
   | {
     readonly editable: true
     readonly currency: 'CNY' | 'USD'
+    readonly managedBy?: 'manual' | 'dispatch'
     readonly billingMode?: MuseVideoBillingMode
     readonly values: Readonly<Record<string, number | null>>
     readonly buildUpdate: (
@@ -77,7 +88,8 @@ function priceInterval(tier: string, amount: number, sortOrder: number): Pricing
 }
 
 /** Read and update only the bound group's precise billing fields. Never use fallback rates as authored amounts. */
-export function readMediaGroupPrice(group: PriceGroup, target: MediaPriceTarget): MediaGroupPrice {
+export function readMediaGroupPrice(group: PriceGroup, input: MediaPriceTarget): MediaGroupPrice {
+  const target = { ...input, tiers: priceTargetTiers(input) }
   if (target.groupId <= 0 || group.id !== target.groupId || !group.updated_at || !target.tiers.length) {
     return { editable: false, reason: '未取得固定分组或可编辑档位，无法保存本站价。' }
   }
@@ -106,7 +118,7 @@ export function readMediaGroupPrice(group: PriceGroup, target: MediaPriceTarget)
 
   const cards = group.model_pricing ?? []
   const id = normalizeModel(target.id)
-  const isCCVideo = target.kind === 'video' && isCCVideoModelId(target.id)
+  const isCCVideo = isCCVideoTarget(target)
   const isMuseVideo = target.kind === 'video' && isMuseVideoModelId(target.id)
   const matches = cards.filter(card => card.models.some(name => normalizeModel(name) === id))
   const original = matches[0]
@@ -115,7 +127,7 @@ export function readMediaGroupPrice(group: PriceGroup, target: MediaPriceTarget)
     : undefined
   const currency = original
     ? (original.currency || 'USD')
-    : (target.kind === 'image' || isCCVideo ? 'CNY' : 'USD')
+    : (target.kind === 'image' || isCCVideo ? 'CNY' : target.currency || 'USD')
   const compatible = !original || (target.kind === 'image'
     ? currency === 'CNY' && (original.billing_mode === 'image' || original.billing_mode === 'per_request')
     : isCCVideo
@@ -158,6 +170,7 @@ export function readMediaGroupPrice(group: PriceGroup, target: MediaPriceTarget)
   })
   return {
     editable: true, currency, billingMode: serverBillingMode, values,
+    managedBy: original?.managed_by ?? target.managed_by ?? target.upstreamRouting?.managed_by,
     buildUpdate(edits, options) {
       const entries = changed(values, edits)
       const targetMuseMode = isMuseVideo ? (options?.billingMode ?? serverBillingMode ?? 'per_second') : undefined

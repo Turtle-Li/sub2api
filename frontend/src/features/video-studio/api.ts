@@ -5,12 +5,22 @@ import { useAuthStore } from '@/stores/auth'
 import { hasRasterSignature } from '@/utils/batchImageArchive'
 import { fetchDirectVideoBlob, type BatchImageContentURLCapability } from '@/utils/batchImageDirect'
 import type { VideoOfficialPrice } from './quote'
+import { isCCVideoId } from './legacyCC'
 
 export type VideoReferenceKind = 'image' | 'video' | 'audio' | 'file'
 export type VideoDurationMode = 'automatic' | 'selectable'
 
 export interface VideoModel {
   readonly id: string
+  readonly family?: string
+  readonly tags?: string[]
+  readonly best_for?: string
+  readonly resolutions?: string[]
+  readonly ratios?: string[]
+  readonly price_tiers?: string[]
+  readonly supports_media?: boolean
+  readonly frame_ref_exclusive?: boolean
+  readonly registry_revision_id?: string
   readonly label: string
   readonly provider: 'muse' | 'h3' | 'kling' | 'wan' | 'cc' | 'goodput' // 'goodput' only for the previous server version.
   readonly duration_mode?: VideoDurationMode
@@ -61,44 +71,59 @@ export function isWanVideoId(id: string): boolean {
   )
 }
 
-export const CC_VIDEO_MODEL_IDS = [
-  'seedance-2.5',
-  'seedance-2.5-portrait',
-  'seedance-2.5-flash',
-  'seedance-2.0',
-  'seedance-2.0-fast',
-  'seedance-2.0-mini',
-  'kling-4.5',
-  'kling-4.5-ref',
-] as const
+export { CC_VIDEO_MODEL_IDS, isCCVideoId } from './legacyCC'
+export type VideoStudioModel = VideoModel
 
-export function isCCVideoId(id: string): boolean {
-  return (CC_VIDEO_MODEL_IDS as readonly string[]).includes(id)
+type MaterialModel = Pick<VideoModel, 'id' | 'provider' | 'family' | 'supports_media' | 'frame_ref_exclusive' | 'supports_combined_frames_and_references' | 'registry_revision_id'>
+
+export function isCCSeedance(model: MaterialModel | string): boolean {
+  if (typeof model === 'string') return isCCVideoId(model) && model.startsWith('seedance-')
+  if (model.provider && model.provider !== 'cc') return false
+  if (model.family) return model.family.trim().toLowerCase() === 'seedance'
+  return model.provider === 'cc' ? model.id.startsWith('seedance-') : isCCSeedance(model.id)
 }
 
-export function isCCSeedance(id: string): boolean {
-  return isCCVideoId(id) && id.startsWith('seedance-')
+export function supportsCombinedVideoMaterials(model: MaterialModel): boolean {
+  if (model.frame_ref_exclusive === true) return false
+  // Before the registry, stale Seedance catalogues incorrectly advertised combined inputs.
+  if (model.frame_ref_exclusive == null && !model.registry_revision_id && model.supports_media == null && isCCSeedance(model.id)) return false
+  return model.supports_combined_frames_and_references ?? (model.frame_ref_exclusive === false)
 }
 
-export function supportsCombinedVideoMaterials(
-  model: Pick<VideoModel, 'id' | 'provider' | 'supports_combined_frames_and_references'>,
-): boolean {
-  // Old session catalogues advertised combined Seedance inputs. Never revive that mode.
-  return !isCCSeedance(model.id) && model.supports_combined_frames_and_references === true
+export function hasVideoReferenceLimits(model: VideoModel): boolean {
+  return model.provider === 'cc' || model.supports_media === true || supportsCombinedVideoMaterials(model) ||
+    Boolean(model.max_reference_images || model.max_reference_audios || model.max_reference_videos)
+}
+
+export function videoReferenceLimit(model: VideoModel, kind?: VideoReferenceKind): number {
+  const total = (model.max_reference_images ?? 0) + (model.max_reference_audios ?? 0) + (model.max_reference_videos ?? 0)
+  const limit = Math.max(0, model.max_references ?? total)
+  if (!kind || !hasVideoReferenceLimits(model)) return limit
+  if (kind === 'image') return model.max_reference_images ?? Math.min(limit, 30)
+  if (kind === 'audio') return model.max_reference_audios ?? Math.min(limit, 10)
+  if (kind === 'video') return model.max_reference_videos ?? Math.min(limit, 10)
+  return limit
+}
+
+export function videoReferenceKinds(model: VideoModel): VideoReferenceKind[] {
+  const kinds: VideoReferenceKind[] = model.reference_kinds?.length ? [...new Set(model.reference_kinds)] : ['image']
+  if (!model.reference_kinds?.length && model.max_reference_audios) kinds.push('audio')
+  if (!model.reference_kinds?.length && model.max_reference_videos) kinds.push('video')
+  return kinds.filter(kind => videoReferenceLimit(model, kind) > 0)
 }
 
 export function videoPromptLimit(
   model: Pick<VideoModel, 'id' | 'provider' | 'max_prompt_chars'> | null,
 ): { readonly unit: 'chars' | 'bytes'; readonly max: number; readonly maxBytes: number } {
-  if (model && (model.max_prompt_chars || model.provider === 'cc' || isCCVideoId(model.id))) {
+  if (model && (model.max_prompt_chars || model.provider === 'cc' || (!model.provider && isCCVideoId(model.id)))) {
     const max = model.max_prompt_chars && model.max_prompt_chars > 0 ? model.max_prompt_chars : 15000
     return { unit: 'chars', max, maxBytes: Math.max(60000, max * 4) }
   }
   return { unit: 'bytes', max: 8192, maxBytes: 8192 }
 }
 
-export function videoModelLabel(id: string): string {
-  return canonicalVideoModelLabels[id] || id
+export function videoModelLabel(model: Pick<VideoModel, 'id' | 'label'> | string): string {
+  return videoModelDisplayName(model)
 }
 
 export function videoFrameRequestMiB(model: Pick<VideoModel, 'id'>): number | null {
@@ -298,7 +323,7 @@ export type VideoListScope = 'all' | 'wallet'
 
 export const videoStudio = {
   async models(signal?: AbortSignal) {
-    return (await apiClient.get<{ enabled: boolean; items: VideoModel[] }>(`${base}/models`, session(signal))).data
+    return (await apiClient.get<{ enabled: boolean; items: VideoModel[]; registry_revision_id?: string }>(`${base}/models`, session(signal))).data
   },
   async list(cursor?: string, signal?: AbortSignal, status?: VideoListStatus, scope?: VideoListScope) {
     const params: Record<string, string | undefined> = { cursor }

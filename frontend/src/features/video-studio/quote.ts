@@ -11,7 +11,7 @@ export function isWanVideoModel(model: Pick<VideoModel, 'id' | 'provider'> | nul
 }
 
 export function isCCVideoModel(model: Pick<VideoModel, 'id' | 'provider'> | null | undefined): boolean {
-  return Boolean(model && (model.provider === 'cc' || isCCVideoId(model.id)))
+  return Boolean(model && (model.provider ? model.provider === 'cc' : isCCVideoId(model.id)))
 }
 
 export function isAutoOptimalVideoModel(model: Pick<VideoModel, 'id' | 'provider' | 'billing_strategy'> | null | undefined): boolean {

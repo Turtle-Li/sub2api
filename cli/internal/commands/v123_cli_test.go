@@ -50,7 +50,7 @@ func TestV123LightweightQuotePayloadsAndLocalValidation(t *testing.T) {
 		gotQuoteBody  map[string]any
 		gotSubmitLen  int
 	)
-	app := newCanvasExportTestApp(t, func(w http.ResponseWriter, r *http.Request) {
+	app := newLegacyVideoTestApp(t, func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		switch r.URL.Path {
 		case "/api/v1/cli/v1/video/jobs/quote":
@@ -210,6 +210,8 @@ func TestV123ImageGenerateOutAndOutDirAndVideoImplicitWait(t *testing.T) {
 			w.Header().Set("Content-Type", "image/png")
 			item := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/cli/v1/image/jobs/imgbatch_multi/items/"), "/content")
 			_, _ = w.Write(append(append([]byte(nil), pngBytes...), []byte(item)...))
+		case r.Method == http.MethodGet && r.URL.Path == videoModelsPath:
+			http.NotFound(w, r)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/cli/v1/video/jobs/quote":
 			_, _ = w.Write([]byte(`{"code":0,"data":{"pricing_revision":"vq_implicit"}}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/cli/v1/video/jobs":

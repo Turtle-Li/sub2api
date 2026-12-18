@@ -54,7 +54,17 @@ export interface MediaStudioCCRoutingTier {
   active_sku_count: number
 }
 
-export interface MediaStudioCCRoutingStatus {
+export interface VideoPriceMetadata {
+  provider?: string
+  currency?: 'CNY' | 'USD'
+  billing_strategy?: string
+  pricing_mode?: string
+  min_seconds?: number
+  price_tiers?: readonly string[]
+  managed_by?: 'manual' | 'dispatch'
+}
+
+export interface MediaStudioCCRoutingStatus extends VideoPriceMetadata {
   live: boolean
   synced_at?: string
   pricing_model?: 'per_second' | 'base_plus_second' | string
@@ -64,7 +74,7 @@ export interface MediaStudioCCRoutingStatus {
   removed_skus?: string[]
 }
 
-export interface MediaStudioVideoModel {
+export interface MediaStudioVideoModel extends VideoPriceMetadata {
   id: string
   label: string
   group_id: number

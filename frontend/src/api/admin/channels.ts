@@ -41,6 +41,7 @@ export interface ChannelTimePricing {
 }
 
 export interface ChannelModelPricing {
+  managed_by?: 'manual' | 'dispatch'
   id?: number
   platform: string
   models: string[]

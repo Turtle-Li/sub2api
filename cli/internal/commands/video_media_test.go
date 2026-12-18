@@ -15,6 +15,23 @@ import (
 	"testing"
 )
 
+// Legacy servers do not implement discovery. Keep the original strict checks
+// on every quote, generation, poll, download and other request.
+func newLegacyVideoTestApp(t *testing.T, h http.HandlerFunc) *App {
+	t.Helper()
+	return newCanvasExportTestApp(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.RequestURI() == videoModelsPath && r.ContentLength == 0 {
+			http.NotFound(w, r)
+			return
+		}
+		h(w, r)
+	})
+}
+
+func addVideoMedia(payload map[string]any, first, last string, refs []videoReference) error {
+	return legacyVideoLimits(payload["model"].(string)).addVideoMedia(payload, first, last, refs)
+}
+
 func runVideoCLI(t *testing.T, app *App, success bool, args ...string) string {
 	t.Helper()
 	var out bytes.Buffer
@@ -88,7 +105,7 @@ func TestVideoMaterialsAndQuoteIdentity(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var quotes, submits int
 			var quoted map[string]any
-			app := newCanvasExportTestApp(t, func(w http.ResponseWriter, r *http.Request) {
+			app := newLegacyVideoTestApp(t, func(w http.ResponseWriter, r *http.Request) {
 				var body map[string]any
 				if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&body) != nil {
 					t.Error("invalid video POST")
@@ -149,7 +166,7 @@ func TestVideoMaterialsAndQuoteIdentity(t *testing.T) {
 
 func TestVideoQuoteConflictDoesNotReplay(t *testing.T) {
 	calls := 0
-	app := newCanvasExportTestApp(t, func(w http.ResponseWriter, r *http.Request) {
+	app := newLegacyVideoTestApp(t, func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		if r.URL.Path != "/api/v1/cli/v1/video/jobs" {
 			t.Error("explicit quote must not re-quote")
@@ -164,7 +181,7 @@ func TestVideoQuoteConflictDoesNotReplay(t *testing.T) {
 }
 
 func TestVideoInvalidLocalInputsNeverDispatch(t *testing.T) {
-	app := newCanvasExportTestApp(t, func(w http.ResponseWriter, r *http.Request) {
+	app := newLegacyVideoTestApp(t, func(w http.ResponseWriter, r *http.Request) {
 		t.Error("invalid inputs sent to API")
 		w.WriteHeader(400)
 	})
@@ -192,7 +209,7 @@ func TestVideoInvalidLocalInputsNeverDispatch(t *testing.T) {
 }
 
 func TestSeedanceMixedModesNeverDispatch(t *testing.T) {
-	app := newCanvasExportTestApp(t, func(w http.ResponseWriter, r *http.Request) {
+	app := newLegacyVideoTestApp(t, func(w http.ResponseWriter, r *http.Request) {
 		t.Error("mixed media reached API")
 		w.WriteHeader(400)
 	})
@@ -224,7 +241,7 @@ func TestCCVideoPublicMediaQuoteCreate(t *testing.T) {
 	for _, model := range []string{"seedance-2.5", "seedance-2.5-portrait"} {
 		var quotes, creates int
 		var quoted map[string]any
-		app := newCanvasExportTestApp(t, func(w http.ResponseWriter, r *http.Request) {
+		app := newLegacyVideoTestApp(t, func(w http.ResponseWriter, r *http.Request) {
 			var body map[string]any
 			if json.NewDecoder(r.Body).Decode(&body) != nil || body["references"] != nil || body["first_frame"] != nil || body["last_frame"] != nil {
 				t.Error("bad typed envelope")
@@ -392,7 +409,7 @@ func TestCCVideoMediaLimits(t *testing.T) {
 		{"kling-4.5", "45"},
 		{"kling-4.5-ref", "45"},
 	} {
-		app := newCanvasExportTestApp(t, func(w http.ResponseWriter, r *http.Request) {
+		app := newLegacyVideoTestApp(t, func(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprint(w, `{"code":0,"data":{"quote_id":"ok"}}`)
 		})
 		runVideoCLI(t, app, true, "video", "quote", "--model", tc.model, "--prompt", "waves", "--seconds", tc.seconds)
@@ -410,7 +427,7 @@ func TestMuseVideoCLIMultimodalAndVideoMode(t *testing.T) {
 	pdf := videoTestFile(t, "muse.pdf", "%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n")
 
 	var quoteBody, createBody map[string]any
-	app := newCanvasExportTestApp(t, func(w http.ResponseWriter, r *http.Request) {
+	app := newLegacyVideoTestApp(t, func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Fatalf("decode %s: %v", r.URL.Path, err)
@@ -459,7 +476,7 @@ func TestMuseVideoCLIMultimodalAndVideoMode(t *testing.T) {
 	}
 
 	// Reject invalid Muse CLI invocations before hitting the API.
-	failApp := newCanvasExportTestApp(t, func(w http.ResponseWriter, r *http.Request) {
+	failApp := newLegacyVideoTestApp(t, func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("invalid Muse request reached API: %s", r.URL.Path)
 		w.WriteHeader(400)
 	})

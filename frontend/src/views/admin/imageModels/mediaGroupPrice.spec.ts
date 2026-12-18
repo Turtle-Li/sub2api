@@ -26,6 +26,16 @@ function editable(config: ReturnType<typeof readMediaGroupPrice>) {
 }
 
 describe('media group price changes', () => {
+  it.each(['per_second', 'base_plus_second'] as const)('writes registry CC %s intervals in CNY', billing_strategy => {
+    const target = { ...h3, id: 'seedance-2.6', provider: 'cc', billing_strategy, price_tiers: ['480p', '720p', '1080p'] }
+    const config = editable(readMediaGroupPrice(group, target))
+    const names = billing_strategy === 'per_second' ? target.price_tiers : target.price_tiers.flatMap(r => [`${r}:base`, `${r}:step`])
+    expect(Object.keys(config.values)).toEqual(names)
+    const created = config.buildUpdate(Object.fromEntries(names.map(name => [name, 1])))?.model_pricing?.[1]
+    expect(created).toMatchObject({ currency: 'CNY', billing_mode: 'video', per_request_price: null })
+    expect(created?.intervals?.map(i => i.tier_label)).toEqual(names)
+  })
+
   it('splits exactly H3 from the shared card, preserving Fast, other entries, and original timestamp', () => {
     const other = { ...card, models: ['unrelated'], per_request_price: .2 }
     const shared = { ...card, flex_multiplier: .5 }

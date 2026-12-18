@@ -21,6 +21,27 @@ const group = (updated_at: string, secondTier = .6, firstTier = .3) => ({
 beforeEach(() => vi.resetAllMocks())
 
 describe('admin media site-price editor', () => {
+  it('uses registry duration, ownership and live costs only', async () => {
+    vi.mocked(getById).mockResolvedValue(group(first))
+    const dynamic: MediaPriceTarget = {
+      ...target, id: 'seedance-2.6', storage: 'model_pricing', tiers: ['720p:base', '720p:step'],
+      provider: 'cc', managed_by: 'dispatch', min_seconds: 5,
+      upstreamRouting: { live: true, pricing_model: 'base_plus_second', min_seconds: 5, max_seconds: 25,
+        tiers: { '720p': { active_sku_count: 1, per_request_cost: 3.27 } } },
+    }
+    const wrapper = mount(MediaModelPriceEditor, { props: { label: '新模型', target: dynamic } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('含最短 5 秒')
+    expect(wrapper.text()).toContain('第 6 秒起每秒')
+    expect(wrapper.text()).toContain('dispatch')
+    expect(wrapper.get('[data-testid="cc-profit-preview"]').text()).toContain('¥3.27')
+    await wrapper.setProps({ target: { ...dynamic, id: 'seedance-2.0', upstreamRouting: undefined } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('暂无实时成本')
+    expect(wrapper.find('[data-testid="cc-profit-preview"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('retains the amended tier on conflict, reads other current values, and waits for a second save', async () => {
     vi.mocked(getById).mockResolvedValueOnce(group(first)).mockResolvedValueOnce(group(second, .65))
     vi.mocked(update).mockRejectedValueOnce({ status: 409, reason: 'GROUP_CHANGED' }).mockResolvedValueOnce(group(second, .65, .24))

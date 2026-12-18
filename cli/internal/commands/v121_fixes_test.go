@@ -43,6 +43,8 @@ func TestVideoGenerateWaitHandles409PollOnly(t *testing.T) {
 	var getCount atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.Method == http.MethodGet && r.URL.Path == videoModelsPath:
+			http.NotFound(w, r)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/cli/v1/video/jobs":
 			postCount.Add(1)
 			w.Header().Set("Content-Type", "application/json")

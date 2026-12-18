@@ -172,7 +172,8 @@ Flags highlight (run 'ttapi video quote --help' or 'ttapi video generate --help'
   --model ID --prompt TEXT --seconds N [--size WxH|RATIO] [--audio=false]
   Frames:      --first-frame IMAGE [--last-frame IMAGE]
   References:  [--ref-image IMAGE] [--ref-audio AUDIO] [--ref-video VIDEO]
-  Seedance: choose frames OR references, never both (also applies to --file media).
+  Frame/reference mixing, typed media, duration and prompt limits follow the server catalogue.
+  Capabilities are cached for 5 minutes per server and profile. Legacy limits apply offline.
 
 Examples:
   ttapi video quote --model minimax/h3 --prompt "ocean waves at sunrise" --seconds 5 --json

@@ -328,7 +328,7 @@ import { useAuthStore } from '@/stores/auth'
 import { creativeCanvasApi } from '@/features/creative-canvas/api'
 import { getModelThemeMeta, resolveVideoModelTheme } from '@/features/studio-ui/modelThemes'
 import LiquidSelect, { type LiquidSelectOption } from '@/features/studio-ui/LiquidSelect.vue'
-import { isH3Video, observeVideoOwner, videoDurationMode, videoFrameRequestMiB, videoModelDisplayName, videoPromptLimit, videoReferenceKind, videoStudio, type VideoModel, type VideoJob, type VideoReferenceKind, type VideoSubmission } from '@/features/video-studio/api'
+import { isH3Video, observeVideoOwner, videoDurationMode, videoFrameRequestMiB, videoModelDisplayName, videoPromptLimit, videoReferenceKind, videoReferenceLimit, videoStudio, type VideoModel, type VideoJob, type VideoReferenceKind, type VideoSubmission } from '@/features/video-studio/api'
 import type { pendingImage } from '@/features/video-studio/source'
 import { clearCachedVideoModels, isSupportedVideoStudioModel, readCachedVideoModels, writeCachedVideoModels } from './catalogueCache'
 import { formatCanvasBindError, type CanvasDraftState } from './canvasDraft'
@@ -558,7 +558,7 @@ const hasMuseVideoModes = computed(() => Boolean(model.value?.muse_options?.vide
 const hasAdvancedOptions = computed(() =>
   hasSeed.value || hasAudioOption.value || hasWatermarkOption.value || hasPromptExtendOption.value || !!model.value?.muse_options,
 )
-const supportsMaterials = computed(() => !!model.value && (model.value.supports_frames || model.value.max_references > 0))
+const supportsMaterials = computed(() => !!model.value && (model.value.supports_frames || videoReferenceLimit(model.value) > 0))
 const rawSeed = computed(() => String(seed.value ?? '').trim())
 const rawTimeout = computed(() => String(timeout.value ?? '').trim())
 const seedValid = computed(() => !hasSeed.value || rawSeed.value === '' || (/^\d+$/.test(rawSeed.value) && Number(rawSeed.value) <= 2147483647))
@@ -872,7 +872,11 @@ function clearCatalogState(authStatus: 0 | 401 | 403 = 0) {
 
 function directory(result: Awaited<ReturnType<typeof videoStudio.models>>) {
   enabled.value = result.enabled
-  models.value = (result.items || []).filter(isSupportedVideoStudioModel)
+  models.value = (result.items || []).filter(isSupportedVideoStudioModel).map(item => ({
+    ...item,
+    registry_revision_id: item.registry_revision_id || result.registry_revision_id,
+    max_references: videoReferenceLimit(item),
+  }))
   catalogVerified.value = true
   usingCachedCatalog.value = false
   catalogError.value = false
@@ -938,6 +942,8 @@ function snapshot(m: VideoModel) {
     m.id, videoQuoteId(m, refVideo), refVideo, m.currency, videoDurationMode(m), quoteAmount(m, qSec, size.value, refVideo), qSec, size.value,
     m.supports_frames, m.supports_seed, m.supports_audio === true, m.supports_watermark === true, m.supports_prompt_extend === true,
     m.max_references, m.reference_kinds || null, m.muse_options || null,
+    m.registry_revision_id, m.supports_media, m.frame_ref_exclusive, m.supports_combined_frames_and_references,
+    m.max_reference_images, m.max_reference_audios, m.max_reference_videos, m.max_prompt_chars,
     rawSeed.value, audioChoice.value, watermarkChoice.value, promptExtendChoice.value,
     nativeSize.value.trim(), resolution.value.trim(), rawTimeout.value, extra.value.trim(), museVideoMode.value,
   ])

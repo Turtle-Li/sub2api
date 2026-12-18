@@ -11,6 +11,7 @@ import {
   writeCachedVideoModels,
 } from '@/features/video-studio/catalogueCache'
 import { videoQuoteAmount } from '@/features/video-studio/quote'
+import { isCCSeedance, supportsCombinedVideoMaterials, videoModelLabel, videoReferenceLimit } from '../api'
 
 const { video, sources } = vi.hoisted(() => ({
   video: { models: vi.fn(), list: vi.fn(), get: vi.fn(), content: vi.fn(), poster: vi.fn(), create: vi.fn() },
@@ -777,6 +778,45 @@ describe('VideoComposer warm-open catalogue and authority separation', () => {
     await nextTick()
     expect(document.body.querySelector('.mp-detail-popover')?.textContent).toContain('暂时无法核对报价')
     expect(document.body.querySelector('.mp-detail-popover')?.textContent).not.toMatch(/0\.67|0\.60|¥|官网参考/)
+  })
+
+  it('keeps a registry-only CC model in the cache, picker, quote and submission', async () => {
+    const model: VideoModel = {
+      ...h3, id: 'seedance-2.6', provider: 'cc', family: 'seedance', label: '即梦新版本',
+      tags: ['多镜头'], best_for: '运动跟拍', supports_media: true, frame_ref_exclusive: true,
+      supports_combined_frames_and_references: true, min_seconds: 5, max_seconds: 25,
+      max_reference_images: 20, max_reference_audios: 2, max_reference_videos: 1, max_references: 23,
+      max_prompt_chars: 450, sizes: ['1280x720'], resolutions: ['720p'], ratios: ['16:9'],
+      registry_revision_id: 'rev26', currency: 'CNY', price_tiers: ['720p'], size_quotes: { '1280x720': { 5: 3.5 } },
+    }
+    expect(isSupportedVideoStudioModel(model)).toBe(true)
+    expect(isSupportedVideoStudioModel({ ...model, sizes: [] })).toBe(false)
+    expect(isSupportedVideoStudioModel({ ...model, min_seconds: 26 })).toBe(false)
+    expect(isCCSeedance(model)).toBe(true)
+    expect(videoModelLabel(model)).toBe(model.label)
+    expect(supportsCombinedVideoMaterials(model)).toBe(false)
+    expect(supportsCombinedVideoMaterials({ ...model, frame_ref_exclusive: false })).toBe(true)
+    expect(videoReferenceLimit(model, 'image')).toBe(20)
+    video.models.mockResolvedValue({ enabled: true, items: [model] })
+    mountPage()
+    await flushPromises()
+    expect(readCachedVideoModels(11)?.[0]).toMatchObject({ id: model.id, tags: model.tags, frame_ref_exclusive: true, quote_id: '', registry_revision_id: 'rev26' })
+    expect(current!.get('[aria-label="选择视频模型"]').text()).toContain(model.label)
+    await current!.get('[aria-label="选择视频模型"]').trigger('click')
+    await nextTick()
+    const option = document.body.querySelector<HTMLElement>('.vs-model-dialog [role="option"]')!
+    expect(option.textContent).toContain('5–25 秒 · 多镜头 · 运动跟拍')
+    option.querySelector<HTMLButtonElement>('.mp-info-btn')!.click()
+    await nextTick()
+    expect(document.body.querySelector('.mp-detail-popover')?.textContent).toContain('最多 20 图 / 2 音频 / 1 视频')
+    option.click()
+    await nextTick()
+    expect(current!.text()).toContain('首尾帧与参考素材互斥')
+    expect(current!.get('.vs-price strong').text()).toBe('3.5 点')
+    await current!.get('textarea').setValue('山间穿行')
+    await current!.get('.vs-form').trigger('submit')
+    await vi.waitFor(() => expect(video.create).toHaveBeenCalledTimes(1))
+    expect(video.create.mock.calls[0][0]).toMatchObject({ model: model.id, seconds: 5, quote_id: model.quote_id })
   })
 
   it('switches CC Seedance 2.5 quote and submitted quote_id when attaching a reference video and strips reference_video quotes on 5xx', async () => {

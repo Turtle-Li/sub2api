@@ -762,7 +762,7 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 	filePath := fs.String("file", "", "VideoStudio JSON payload file")
 	var first, last string
 	for name, dst := range map[string]*string{"first-frame": &first, "last-frame": &last} {
-		fs.Func(name, "Frame image file or public HTTP(S) URL (Seedance: do not mix with --ref, --ref-image, --ref-audio or --ref-video)", func(value string) error {
+		fs.Func(name, "Frame image file or public HTTP(S) URL (mixing with references depends on model capabilities)", func(value string) error {
 			if *dst != "" || value == "" {
 				return fmt.Errorf("--%s requires one nonempty image", name)
 			}
@@ -837,24 +837,14 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 		if payload == nil {
 			return nil, errors.New("video payload must be a JSON object")
 		}
-		if ccLim, ok := ccVideoLimits(payload["model"]); ok {
-			n, ok := payload["seconds"].(float64)
-			if !ok || n < float64(ccLim.minSeconds) || n > float64(ccLim.maxSeconds) || n != float64(int(n)) {
-				return nil, fmt.Errorf("%s requires %d–%d whole seconds", payload["model"], ccLim.minSeconds, ccLim.maxSeconds)
-			}
-		}
 	} else {
 		if strings.TrimSpace(*model) == "" || strings.TrimSpace(*prompt) == "" {
 			return nil, errors.New("either --file <json> or both --model and --prompt are required")
 		}
 		payload["model"] = strings.TrimSpace(*model)
 		payload["prompt"] = strings.TrimSpace(*prompt)
-		if ccLim, ok := ccVideoLimits(payload["model"]); ok {
-			if *seconds < ccLim.minSeconds || *seconds > ccLim.maxSeconds {
-				return nil, fmt.Errorf("%s requires --seconds between %d and %d", payload["model"], ccLim.minSeconds, ccLim.maxSeconds)
-			}
-		} else if payload["model"] == "muse-video" && *seconds != 0 && (*seconds < 4 || *seconds > 30) {
-			return nil, errors.New("muse-video requires --seconds between 4 and 30 (or omit for default 6s)")
+		if *seconds < 0 {
+			return nil, errors.New("--seconds cannot be negative")
 		}
 		if *seconds > 0 {
 			payload["seconds"] = *seconds
@@ -873,7 +863,12 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 		payload["audio"] = audioFlag.value
 	}
 
-	if err := addVideoMedia(payload, first, last, refs); err != nil {
+	modelID, _ := payload["model"].(string)
+	limits := api.videoLimits(ctx, modelID)
+	if err := limits.validateDuration(payload, strings.TrimSpace(*filePath) != ""); err != nil {
+		return nil, err
+	}
+	if err := limits.addVideoMedia(payload, first, last, refs); err != nil {
 		return nil, err
 	}
 	request := func(path, key string, data map[string]any) (json.RawMessage, error) {
