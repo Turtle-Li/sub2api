@@ -334,18 +334,28 @@ func (k *APIKey) teamRequestScopes(rpm bool) []TeamRequestScope {
 	if k == nil || k.Team == nil {
 		return nil
 	}
-	limit := func(s TeamScopeLimits) int {
-		if rpm {
-			return s.RPMLimit
+	if rpm {
+		var result []TeamRequestScope
+		if member := k.Team.MemberUserID; member != nil && k.Team.Member.RPMLimit > 0 {
+			result = append(result, TeamRequestScope{"member", *member, k.Team.Member.RPMLimit})
 		}
-		return s.ConcurrencyLimit
+		if k.Team.Binding.RPMLimit > 0 {
+			result = append(result, TeamRequestScope{"api_key", k.ID, k.Team.Binding.RPMLimit})
+		}
+		return result
 	}
 	var result []TeamRequestScope
-	if member := k.Team.MemberUserID; member != nil && limit(k.Team.Member) > 0 {
-		result = append(result, TeamRequestScope{"member", *member, limit(k.Team.Member)})
+	if member := k.Team.MemberUserID; member != nil && *member > 0 {
+		// Always track member in-flight concurrency (limit=0 tracks without rejecting)
+		// so admin user lists can observe live team concurrency per user.
+		effectiveLimit := ResolveEffectiveTeamMemberConcurrency(
+			k.Team.Member.ConcurrencyLimit,
+			k.Team.MemberPersonalConcurrency,
+		)
+		result = append(result, TeamRequestScope{"member", *member, effectiveLimit})
 	}
-	if limit(k.Team.Binding) > 0 {
-		result = append(result, TeamRequestScope{"api_key", k.ID, limit(k.Team.Binding)})
+	if k.Team.Binding.ConcurrencyLimit > 0 {
+		result = append(result, TeamRequestScope{"api_key", k.ID, k.Team.Binding.ConcurrencyLimit})
 	}
 	return result
 }
@@ -386,14 +396,33 @@ func (s *ConcurrencyService) AcquireTeamRequestSlotsForOwner(ctx, ownerCtx conte
 	if len(scopes) == 0 {
 		return noopRelease, nil
 	}
+	hasHardLimit := false
+	for _, sc := range scopes {
+		if sc.Limit > 0 {
+			hasHardLimit = true
+			break
+		}
+	}
+	if s == nil || s.cache == nil {
+		if hasHardLimit {
+			return nil, ErrTeamBillingUnavailable
+		}
+		return noopRelease, nil
+	}
 	cache, ok := s.cache.(teamConcurrencyCache)
 	if !ok {
-		return nil, ErrTeamBillingUnavailable
+		if hasHardLimit {
+			return nil, ErrTeamBillingUnavailable
+		}
+		return noopRelease, nil
 	}
 	token := uuid.NewString()
 	allowed, err := cache.AcquireTeamSlots(ctx, key.Team.TeamID, scopes, token)
 	if err != nil {
-		return nil, ErrTeamBillingUnavailable.WithCause(err)
+		if hasHardLimit {
+			return nil, ErrTeamBillingUnavailable.WithCause(err)
+		}
+		return noopRelease, nil
 	}
 	if !allowed {
 		return nil, ErrTeamConcurrencyExceeded
@@ -503,48 +532,58 @@ func AcquireCLITeamRequestGuard(
 		principalRelease = res.ReleaseFunc
 	}
 
-	// 3. Acquire member-level team concurrency slot (shared with member's team API keys).
+	// 3. Acquire/track member-level team concurrency slot (shared with member's team API keys).
 	var memberRelease func()
-	if d.MemberConcurrencyLimit > 0 && d.ActorUserID > 0 {
-		if concurrency == nil || concurrency.cache == nil {
+	effectiveMemberConc := ResolveEffectiveTeamMemberConcurrency(d.MemberConcurrencyLimit, d.MemberPersonalConcurrency)
+	if d.ActorUserID > 0 && (effectiveMemberConc > 0 || (concurrency != nil && concurrency.cache != nil)) {
+		if effectiveMemberConc > 0 && (concurrency == nil || concurrency.cache == nil) {
 			if principalRelease != nil {
 				principalRelease()
 			}
 			return nil, ErrTeamBillingUnavailable
 		}
-		cache, ok := concurrency.cache.(teamConcurrencyCache)
+		var cache teamConcurrencyCache
+		var ok bool
+		if concurrency != nil && concurrency.cache != nil {
+			cache, ok = concurrency.cache.(teamConcurrencyCache)
+		}
 		if !ok {
-			if principalRelease != nil {
-				principalRelease()
+			if effectiveMemberConc > 0 {
+				if principalRelease != nil {
+					principalRelease()
+				}
+				return nil, ErrTeamBillingUnavailable
 			}
-			return nil, ErrTeamBillingUnavailable
-		}
-		scopes := []TeamRequestScope{{Scope: "member", ID: d.ActorUserID, Limit: d.MemberConcurrencyLimit}}
-		token := uuid.NewString()
-		allowed, err := cache.AcquireTeamSlots(ctx, teamID, scopes, token)
-		if err != nil {
-			if principalRelease != nil {
-				principalRelease()
+		} else {
+			scopes := []TeamRequestScope{{Scope: "member", ID: d.ActorUserID, Limit: effectiveMemberConc}}
+			token := uuid.NewString()
+			allowed, err := cache.AcquireTeamSlots(ctx, teamID, scopes, token)
+			if err != nil {
+				if effectiveMemberConc > 0 {
+					if principalRelease != nil {
+						principalRelease()
+					}
+					return nil, ErrTeamBillingUnavailable.WithCause(err)
+				}
+			} else if !allowed {
+				if principalRelease != nil {
+					principalRelease()
+				}
+				return nil, ErrTeamConcurrencyExceeded
+			} else {
+				stopRenewal := startTeamLeaseRenewal(func(rctx context.Context) (bool, error) {
+					return cache.RenewTeamSlots(rctx, teamID, scopes, token)
+				})
+				var memberOnce sync.Once
+				memberRelease = func() {
+					memberOnce.Do(func() {
+						stopRenewal()
+						rctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+						defer cancel()
+						_ = cache.ReleaseTeamSlots(rctx, teamID, scopes, token)
+					})
+				}
 			}
-			return nil, ErrTeamBillingUnavailable.WithCause(err)
-		}
-		if !allowed {
-			if principalRelease != nil {
-				principalRelease()
-			}
-			return nil, ErrTeamConcurrencyExceeded
-		}
-		stopRenewal := startTeamLeaseRenewal(func(rctx context.Context) (bool, error) {
-			return cache.RenewTeamSlots(rctx, teamID, scopes, token)
-		})
-		var memberOnce sync.Once
-		memberRelease = func() {
-			memberOnce.Do(func() {
-				stopRenewal()
-				rctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-				defer cancel()
-				_ = cache.ReleaseTeamSlots(rctx, teamID, scopes, token)
-			})
 		}
 	}
 

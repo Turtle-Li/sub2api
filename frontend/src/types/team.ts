@@ -30,6 +30,10 @@ export interface Team {
   name: string
   description: string
   owner_user_id: number
+  owner_email?: string
+  owner_username?: string
+  member_count?: number
+  current_concurrency?: number
   status: TeamStatus
   role: TeamRole
   created_at: string
@@ -123,6 +127,8 @@ export interface TeamMember {
   monthly_budget_cap: number
   alert_threshold_pct: number
   concurrency_limit: number
+  personal_effective_concurrency?: number
+  effective_team_concurrency?: number
   rpm_limit: number
   allowed_group_ids: number[]
   allowed_models: string[]
@@ -254,6 +260,8 @@ export interface TeamKey {
   expires_at: string | null
   last_used_at: string | null
   credential_hint: string
+  is_unified_key?: boolean
+  wallet_billing_mode?: 'personal' | 'team' | 'team_then_personal'
 }
 
 export interface TeamKeyPatchRequest {

@@ -12,11 +12,18 @@
         <path stroke-linecap="round" stroke-linejoin="round" d="M20 19v-1.1a3 3 0 0 0-2.1-2.85M15.8 5.7a3 3 0 0 1 0 5.6" />
       </svg>
       <span class="min-w-0 truncate">{{ teamLabel }}</span>
+      <span
+        v-if="isTeamThenPersonal"
+        class="ml-0.5 shrink-0 rounded bg-amber-500/20 px-1 py-px text-[9px] font-semibold leading-tight text-amber-700 dark:bg-amber-400/20 dark:text-amber-300"
+        data-testid="wallet-scope-badge-auto-fallback"
+      >
+        {{ isEn ? 'Auto' : '兜底' }}
+      </span>
     </span>
     <span
       v-else-if="showPersonal"
       :class="personalBadgeClass"
-      :title="isEn ? 'Billed to Personal Wallet' : '个人钱包扣费'"
+      :title="isEn ? 'Billed to Personal Wallet (Personal concurrency only)' : '仅个人钱包扣费（团队并发不参与）'"
       data-testid="wallet-scope-badge-personal"
     >
       <svg class="h-3 w-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
@@ -46,6 +53,7 @@ import { useI18n } from 'vue-i18n'
 const props = withDefaults(
   defineProps<{
     scope?: 'personal' | 'team' | string | null
+    billingMode?: 'personal' | 'team' | 'team_then_personal' | string | null
     teamId?: number | null
     teamName?: string | null
     fallback?: boolean
@@ -54,6 +62,7 @@ const props = withDefaults(
   }>(),
   {
     scope: null,
+    billingMode: null,
     teamId: null,
     teamName: null,
     fallback: false,
@@ -65,7 +74,14 @@ const props = withDefaults(
 const { locale } = useI18n()
 const isEn = computed(() => String(locale?.value || '').toLowerCase().startsWith('en'))
 
-const isTeam = computed(() => props.scope === 'team' || (props.teamId != null && props.teamId > 0))
+const isTeamThenPersonal = computed(() => props.billingMode === 'team_then_personal')
+const isTeam = computed(
+  () =>
+    props.billingMode === 'team' ||
+    props.billingMode === 'team_then_personal' ||
+    props.scope === 'team' ||
+    (props.teamId != null && props.teamId > 0)
+)
 
 const teamLabel = computed(() => {
   const name = props.teamName?.trim()
@@ -75,10 +91,20 @@ const teamLabel = computed(() => {
 
 const teamTooltip = computed(() => {
   const name = props.teamName?.trim()
-  if (isEn.value) {
-    return name ? `Team Wallet · ${name}` : 'Team Wallet'
+  if (isTeamThenPersonal.value) {
+    if (isEn.value) {
+      return name
+        ? `Team First (${name}) · Falls back to personal wallet if team balance/budget is insufficient`
+        : 'Team First · Falls back to personal wallet if insufficient'
+    }
+    return name
+      ? `优先扣团队钱包（${name}），余额或预算不足时自动回退个人钱包`
+      : '优先团队钱包，余额或预算不足时自动回退个人钱包'
   }
-  return name ? `团队钱包 · ${name}` : '团队钱包扣费'
+  if (isEn.value) {
+    return name ? `Team Wallet Only · ${name}` : 'Team Wallet Only'
+  }
+  return name ? `仅团队钱包扣费 · ${name}` : '仅团队钱包扣费'
 })
 
 const sizeClasses = computed(() =>
@@ -86,7 +112,10 @@ const sizeClasses = computed(() =>
 )
 
 const teamBadgeClass = computed(() => [
-  'inline-flex max-w-full min-w-0 items-center rounded-md font-medium bg-violet-500/12 text-violet-700 ring-1 ring-inset ring-violet-500/20 dark:bg-violet-500/15 dark:text-violet-300 dark:ring-violet-400/25',
+  'inline-flex max-w-full min-w-0 items-center rounded-md font-medium ring-1 ring-inset',
+  isTeamThenPersonal.value
+    ? 'bg-indigo-500/12 text-indigo-700 ring-indigo-500/25 dark:bg-indigo-500/15 dark:text-indigo-300 dark:ring-indigo-400/30'
+    : 'bg-violet-500/12 text-violet-700 ring-violet-500/20 dark:bg-violet-500/15 dark:text-violet-300 dark:ring-violet-400/25',
   sizeClasses.value,
 ])
 

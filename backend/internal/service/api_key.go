@@ -43,17 +43,23 @@ type APIKey struct {
 	LastUsedIP          *string
 	CreatedAt           time.Time
 	UpdatedAt           time.Time
-	User                *User
-	Group               *Group
-	TeamID              *int64
-	TeamName            string
-	WalletScope         string
-	Team                *APIKeyTeamSnapshot      `json:"-"`
-	TeamAttribution     *ResolvedTeamAttribution `json:"-"`
-	IsBundleCredential  bool                     `json:"-"`
-	BundleDecision      *ResolvedBundleDecision  `json:"-"`
-	AllowedCapabilities []string
-	CurrentConcurrency  int
+	User                 *User
+	Group                *Group
+	TeamID               *int64
+	TeamName             string
+	WalletScope          string
+	WalletBillingMode    string
+	TeamDefaultProjectID *int64
+	TeamBindingStatus    string
+	OwnerUserID          int64                    `json:"-"`
+	OwnerUser            *User                    `json:"-"`
+	TeamPrincipalUser    *User                    `json:"-"`
+	Team                 *APIKeyTeamSnapshot      `json:"-"`
+	TeamAttribution      *ResolvedTeamAttribution `json:"-"`
+	IsBundleCredential   bool                     `json:"-"`
+	BundleDecision       *ResolvedBundleDecision  `json:"-"`
+	AllowedCapabilities  []string
+	CurrentConcurrency   int
 
 	// Quota fields
 	Quota     float64    // Quota limit in USD (0 = unlimited)
@@ -74,6 +80,81 @@ type APIKey struct {
 
 func (k *APIKey) IsActive() bool {
 	return k.Status == StatusActive
+}
+
+// EffectiveWalletBillingMode returns the normalized billing mode for this API key.
+// Legacy principal-owned sk-team- credentials always resolve to WalletBillingModeTeam.
+func (k *APIKey) EffectiveWalletBillingMode() string {
+	if k == nil {
+		return WalletBillingModePersonal
+	}
+	if k.IsLegacyPrincipalTeamKey() {
+		return WalletBillingModeTeam
+	}
+	return NormalizeWalletBillingMode(k.WalletBillingMode)
+}
+
+// IsLegacyPrincipalTeamKey reports whether this credential is a legacy team-principal-owned key
+// (api_keys.user_id belongs to team_principals / sk-team- prefix) rather than a user-owned unified key.
+func (k *APIKey) IsLegacyPrincipalTeamKey() bool {
+	if k == nil {
+		return false
+	}
+	if k.Team != nil {
+		return !k.Team.IsUnifiedKey
+	}
+	if k.OwnerUserID > 0 {
+		return false
+	}
+	return IsTeamKeyCredential(k.Key) || (k.User != nil && IsTeamPrincipalEmail(k.User.Email))
+}
+
+// EffectiveOwnerUserID returns the real user ID that owns this key (or UserID for personal/legacy keys).
+func (k *APIKey) EffectiveOwnerUserID() int64 {
+	if k == nil {
+		return 0
+	}
+	if k.OwnerUserID > 0 {
+		return k.OwnerUserID
+	}
+	return k.UserID
+}
+
+// CloneForTeamBilling returns a shallow clone configured to bill and rate-limit against the team principal.
+func (k *APIKey) CloneForTeamBilling() *APIKey {
+	if k == nil {
+		return nil
+	}
+	clone := *k
+	if clone.OwnerUserID <= 0 && !k.IsLegacyPrincipalTeamKey() {
+		clone.OwnerUserID = k.UserID
+	}
+	if clone.OwnerUser == nil && !k.IsLegacyPrincipalTeamKey() {
+		clone.OwnerUser = k.User
+	}
+	if k.TeamPrincipalUser != nil {
+		clone.UserID = k.TeamPrincipalUser.ID
+		clone.User = k.TeamPrincipalUser
+	}
+	return &clone
+}
+
+// CloneForPersonalBilling returns a shallow clone stripped of team runtime state so the request
+// executes strictly under the owner's personal wallet, personal concurrency, and personal group rates.
+func (k *APIKey) CloneForPersonalBilling() *APIKey {
+	if k == nil {
+		return nil
+	}
+	clone := *k
+	if k.OwnerUser != nil {
+		clone.UserID = k.OwnerUser.ID
+		clone.User = k.OwnerUser
+	} else if k.OwnerUserID > 0 {
+		clone.UserID = k.OwnerUserID
+	}
+	clone.Team = nil
+	clone.TeamAttribution = nil
+	return &clone
 }
 
 // HasRateLimits returns true if any rate limit window is configured

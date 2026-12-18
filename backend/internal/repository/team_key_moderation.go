@@ -32,7 +32,13 @@ func (r *contentModerationRepository) SuspendFlaggedTeamKey(ctx context.Context,
 			return err
 		}
 		var id int64
-		err = tx.QueryRowContext(ctx, `SELECT id FROM api_keys WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR NO KEY UPDATE`, keyID, principal).Scan(&id)
+		var isUnified bool
+		err = tx.QueryRowContext(ctx, `SELECT k.id, (k.user_id <> $2)
+			FROM api_keys k
+			JOIN team_api_key_bindings b ON b.api_key_id = k.id AND b.team_id = $3
+			WHERE k.id = $1 AND k.deleted_at IS NULL
+			  AND (k.user_id = $2 OR (b.key_scope = 'member' AND k.user_id = b.member_user_id))
+			FOR NO KEY UPDATE OF k`, keyID, principal, teamID).Scan(&id, &isUnified)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -50,8 +56,10 @@ func (r *contentModerationRepository) SuspendFlaggedTeamKey(ctx context.Context,
 		if err != nil || n == 0 {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE api_keys SET status='disabled',updated_at=NOW() WHERE id=$1`, id); err != nil {
-			return err
+		if !isUnified {
+			if _, err = tx.ExecContext(ctx, `UPDATE api_keys SET status='disabled',updated_at=NOW() WHERE id=$1`, id); err != nil {
+				return err
+			}
 		}
 		changed = true
 		return teamAudit(ctx, tx, teamID, 0, "key.moderation_suspend", "api_key", id)

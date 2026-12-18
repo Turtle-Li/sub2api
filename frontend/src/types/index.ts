@@ -118,6 +118,14 @@ export interface AdminUser extends User {
   restrict_public_groups?: boolean
   // 当前并发数（仅管理员列表接口返回）
   current_concurrency?: number
+  // 活跃团队并发联动摘要（仅管理员列表接口返回）
+  team_id?: number | null
+  team_name?: string
+  team_role?: string
+  team_member_concurrency_limit?: number
+  team_effective_member_concurrency?: number
+  team_total_concurrency?: number
+  team_current_concurrency?: number
 }
 
 export interface LoginRequest {
@@ -787,6 +795,7 @@ export interface CompositeRouteDecision {
 }
 
 export type WalletScope = 'personal' | 'team'
+export type WalletBillingMode = 'personal' | 'team' | 'team_then_personal'
 
 export interface ApiKey {
   allowed_capabilities?: string[]
@@ -795,6 +804,9 @@ export interface ApiKey {
   team_id?: number | null
   team_name?: string | null
   wallet_scope?: WalletScope
+  wallet_billing_mode?: WalletBillingMode
+  team_default_project_id?: number | null
+  team_binding_status?: string | null
   key: string
   name: string
   group_id: number | null
@@ -838,6 +850,8 @@ export interface CreateApiKeyRequest {
   rate_limit_1d?: number
   rate_limit_7d?: number
   allowed_capabilities?: string[]
+  wallet_billing_mode?: WalletBillingMode
+  team_default_project_id?: number | null
 }
 
 export interface UpdateApiKeyRequest {
@@ -854,6 +868,8 @@ export interface UpdateApiKeyRequest {
   rate_limit_7d?: number
   reset_rate_limit_usage?: boolean
   allowed_capabilities?: string[]
+  wallet_billing_mode?: WalletBillingMode
+  team_default_project_id?: number | null
 }
 
 export interface CreateGroupRequest {

@@ -80,10 +80,12 @@ func (r *cliOAuthRepository) FindActiveCLITeam(ctx context.Context, userID int64
 		CASE WHEN pu.concurrency <= 0 THEN 0 ELSE GREATEST(pu.concurrency, COALESCE((SELECT mt.reference_concurrency FROM user_membership_status ums JOIN membership_tiers mt ON mt.level = ums.level WHERE ums.user_id = pu.id), pu.concurrency)) END,
 		COALESCE(pu.rpm_limit, 0),
 		COALESCE(m.concurrency_limit, 0),
+		CASE WHEN mu.concurrency <= 0 THEN 0 ELSE GREATEST(mu.concurrency, COALESCE((SELECT mt.reference_concurrency FROM user_membership_status ums JOIN membership_tiers mt ON mt.level = ums.level WHERE ums.user_id = mu.id), mu.concurrency)) END,
 		COALESCE(m.rpm_limit, 0)
 	FROM team_members m
 	JOIN teams t ON t.id = m.team_id
 	JOIN users pu ON pu.id = t.principal_user_id AND pu.status = 'active' AND pu.deleted_at IS NULL
+	JOIN users mu ON mu.id = m.user_id AND mu.status = 'active' AND mu.deleted_at IS NULL
 	WHERE m.user_id = $1
 	  AND m.status = 'active'
 	  AND t.status = 'active'
@@ -98,7 +100,7 @@ func (r *cliOAuthRepository) FindActiveCLITeam(ctx context.Context, userID int64
 		&p.TeamDailyCap, &p.TeamMonthlyCap,
 		&teamModelsJSON, &memberModelsJSON,
 		&p.TeamEffectiveConcurrency, &p.TeamRPMLimit,
-		&p.MemberConcurrencyLimit, &p.MemberRPMLimit,
+		&p.MemberConcurrencyLimit, &p.MemberPersonalConcurrency, &p.MemberRPMLimit,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

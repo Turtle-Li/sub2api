@@ -30,7 +30,12 @@ func validateTeamBillingOwnershipTx(ctx context.Context, tx *sql.Tx, cmds []*ser
 	}
 	var team bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM team_principals WHERE user_id=$1)
-	 OR EXISTS(SELECT 1 FROM team_api_key_bindings WHERE api_key_id=ANY($2::bigint[]))`, userID, pq.Array(unclassifiedKeys)).Scan(&team)
+	 OR EXISTS(
+		SELECT 1
+		FROM api_keys k
+		JOIN team_principals p ON p.user_id = k.user_id
+		WHERE k.id = ANY($2::bigint[])
+	 )`, userID, pq.Array(unclassifiedKeys)).Scan(&team)
 	if err != nil {
 		return err
 	}
@@ -96,7 +101,9 @@ func applyTeamBillingPostDeductTx(ctx context.Context, tx *sql.Tx, cmds []*servi
 		b := c.TeamBilling
 		var exists bool
 		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM team_api_key_bindings b JOIN api_keys k ON k.id=b.api_key_id
-			WHERE b.api_key_id=$1 AND b.team_id=$2 AND k.user_id=$3 AND b.member_user_id IS NOT DISTINCT FROM $4::bigint)`, c.APIKeyID, teamID, userID, b.Policy.MemberUserID).Scan(&exists); err != nil {
+			WHERE b.api_key_id=$1 AND b.team_id=$2
+			  AND (k.user_id=$3 OR (b.key_scope='member' AND k.user_id=b.member_user_id))
+			  AND b.member_user_id IS NOT DISTINCT FROM $4::bigint)`, c.APIKeyID, teamID, userID, b.Policy.MemberUserID).Scan(&exists); err != nil {
 			return err
 		}
 		if !exists {

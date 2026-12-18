@@ -141,6 +141,10 @@ type apiKeyAllByUserIDLister interface {
 	ListAllByUserID(ctx context.Context, userID int64, filters APIKeyListFilters) ([]APIKey, error)
 }
 
+type apiKeyWalletPolicySyncer interface {
+	SyncUnifiedAPIKeyWalletPolicy(ctx context.Context, userID, keyID int64, groupID *int64, billingMode string, defaultProjectID *int64) error
+}
+
 // APIKeyRateLimitData holds rate limit usage and window state for an API key.
 type APIKeyRateLimitData struct {
 	// QuotaUsed 是总额度已用量（quota_used）。
@@ -242,6 +246,10 @@ type CreateAPIKeyRequest struct {
 	RateLimit5h float64 `json:"rate_limit_5h"`
 	RateLimit1d float64 `json:"rate_limit_1d"`
 	RateLimit7d float64 `json:"rate_limit_7d"`
+
+	// Unified wallet billing routing ("personal" | "team" | "team_then_personal")
+	WalletBillingMode    string `json:"wallet_billing_mode"`
+	TeamDefaultProjectID *int64 `json:"team_default_project_id"`
 }
 
 // UpdateAPIKeyRequest 更新API Key请求
@@ -264,6 +272,10 @@ type UpdateAPIKeyRequest struct {
 	RateLimit1d         *float64 `json:"rate_limit_1d"`
 	RateLimit7d         *float64 `json:"rate_limit_7d"`
 	ResetRateLimitUsage *bool    `json:"reset_rate_limit_usage"` // Reset all usage counters to 0
+
+	// Unified wallet billing routing (nil = no change)
+	WalletBillingMode    *string `json:"wallet_billing_mode"`
+	TeamDefaultProjectID *int64  `json:"team_default_project_id"`
 }
 
 func validateAPIKeyLimit(v float64) error {
@@ -282,6 +294,9 @@ func validateCreateAPIKeyRequest(req CreateAPIKeyRequest) error {
 	if req.ExpiresInDays != nil && *req.ExpiresInDays <= 0 {
 		return infraerrors.BadRequest("API_KEY_EXPIRY_INVALID", "expires_in_days must be greater than zero")
 	}
+	if !ValidWalletBillingMode(req.WalletBillingMode) {
+		return infraerrors.BadRequest("INVALID_WALLET_BILLING_MODE", "invalid wallet_billing_mode")
+	}
 	return nil
 }
 
@@ -292,6 +307,9 @@ func validateUpdateAPIKeyRequest(req UpdateAPIKeyRequest) error {
 				return err
 			}
 		}
+	}
+	if req.WalletBillingMode != nil && !ValidWalletBillingMode(*req.WalletBillingMode) {
+		return infraerrors.BadRequest("INVALID_WALLET_BILLING_MODE", "invalid wallet_billing_mode")
 	}
 	return nil
 }
@@ -621,6 +639,13 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 		apiKey.ExpiresAt = &expiresAt
 	}
 
+	walletMode := NormalizeWalletBillingMode(req.WalletBillingMode)
+	if walletMode != WalletBillingModePersonal {
+		if s.teamSettings == nil || !s.teamSettings.IsTeamWorkspaceEnabled(ctx) {
+			return nil, ErrTeamDisabled
+		}
+	}
+
 	if err := s.apiKeyRepo.Create(ctx, apiKey); err != nil {
 		// 并发创建可能在校验之后抢到同一个 Key（唯一约束冲突），
 		// 对外仍返回同一个通用错误，避免泄露存在性。
@@ -630,6 +655,28 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 			return nil, ErrAPIKeyUnavailable
 		}
 		return nil, fmt.Errorf("create api key: %w", err)
+	}
+
+	if walletMode != WalletBillingModePersonal {
+		if syncer, ok := s.apiKeyRepo.(apiKeyWalletPolicySyncer); ok {
+			if err := syncer.SyncUnifiedAPIKeyWalletPolicy(ctx, userID, apiKey.ID, apiKey.GroupID, walletMode, req.TeamDefaultProjectID); err != nil {
+				_ = s.apiKeyRepo.DeleteWithAudit(ctx, apiKey.ID)
+				return nil, err
+			}
+		}
+		if refreshed, err := s.apiKeyRepo.GetByID(ctx, apiKey.ID); err == nil && refreshed != nil {
+			apiKey.WalletBillingMode = refreshed.WalletBillingMode
+			apiKey.WalletScope = refreshed.WalletScope
+			apiKey.TeamID = refreshed.TeamID
+			apiKey.TeamName = refreshed.TeamName
+			apiKey.TeamDefaultProjectID = refreshed.TeamDefaultProjectID
+			apiKey.TeamBindingStatus = refreshed.TeamBindingStatus
+		} else {
+			apiKey.WalletBillingMode = walletMode
+		}
+	} else {
+		apiKey.WalletBillingMode = WalletBillingModePersonal
+		apiKey.WalletScope = WalletBillingModePersonal
 	}
 
 	s.InvalidateAuthCacheByKey(ctx, apiKey.Key)
@@ -981,8 +1028,37 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		fields.Status = true
 	}
 
+	walletPolicyRequested := req.WalletBillingMode != nil || req.TeamDefaultProjectID != nil
+	targetWalletMode := apiKey.EffectiveWalletBillingMode()
+	if req.WalletBillingMode != nil {
+		targetWalletMode = NormalizeWalletBillingMode(*req.WalletBillingMode)
+	}
+	if walletPolicyRequested && targetWalletMode != WalletBillingModePersonal {
+		if s.teamSettings == nil || !s.teamSettings.IsTeamWorkspaceEnabled(ctx) {
+			return nil, ErrTeamDisabled
+		}
+	}
+
 	if err := s.apiKeyRepo.Update(ctx, apiKey, fields); err != nil {
 		return nil, fmt.Errorf("update api key: %w", err)
+	}
+
+	if walletPolicyRequested || (fields.GroupID && targetWalletMode != WalletBillingModePersonal) {
+		if syncer, ok := s.apiKeyRepo.(apiKeyWalletPolicySyncer); ok {
+			if err := syncer.SyncUnifiedAPIKeyWalletPolicy(ctx, userID, apiKey.ID, apiKey.GroupID, targetWalletMode, req.TeamDefaultProjectID); err != nil {
+				return nil, err
+			}
+		}
+		if refreshed, err := s.apiKeyRepo.GetByID(ctx, apiKey.ID); err == nil && refreshed != nil {
+			apiKey.WalletBillingMode = refreshed.WalletBillingMode
+			apiKey.WalletScope = refreshed.WalletScope
+			apiKey.TeamID = refreshed.TeamID
+			apiKey.TeamName = refreshed.TeamName
+			apiKey.TeamDefaultProjectID = refreshed.TeamDefaultProjectID
+			apiKey.TeamBindingStatus = refreshed.TeamBindingStatus
+		} else {
+			apiKey.WalletBillingMode = targetWalletMode
+		}
 	}
 
 	s.InvalidateAuthCacheByKey(ctx, apiKey.Key)

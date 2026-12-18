@@ -120,8 +120,17 @@ func (s *APIKeyService) ReloadTeamGatewayKey(ctx context.Context, previous *APIK
 	if err != nil {
 		return nil, err
 	}
-	if latest == nil || latest.ID != previous.ID || latest.UserID != previous.UserID || latest.Group == nil ||
+	if latest == nil || latest.ID != previous.ID || latest.Group == nil ||
 		latest.Group.ID != previous.Group.ID || latest.Group.Platform != previous.Group.Platform {
+		return nil, ErrTeamGatewayPolicy
+	}
+	if !latest.IsLegacyPrincipalTeamKey() {
+		if latest.EffectiveWalletBillingMode() == WalletBillingModePersonal || latest.Team == nil || latest.TeamPrincipalUser == nil {
+			return nil, ErrTeamGatewayPolicy
+		}
+		latest = latest.CloneForTeamBilling()
+	}
+	if latest.UserID != previous.UserID {
 		return nil, ErrTeamGatewayPolicy
 	}
 	return s.AuthorizeTeamGatewayKey(ctx, latest, previous.TeamAttribution.projectHeaders)
@@ -176,6 +185,55 @@ func (k *APIKey) AllowsTeamModel(model string) bool {
 const TeamPrincipalEmailDomain = "@team.sub2api.invalid"
 const TeamBillingReasonHeader = "X-Sub2-Billing-Reason"
 
+const (
+	// DefaultTeamConcurrency is the default shared concurrency pool for newly created teams.
+	DefaultTeamConcurrency = 50
+	// DefaultTeamMemberConcurrency is the default per-member team concurrency limit for new members.
+	DefaultTeamMemberConcurrency = 5
+
+	WalletBillingModePersonal         = "personal"
+	WalletBillingModeTeam             = "team"
+	WalletBillingModeTeamThenPersonal = "team_then_personal"
+)
+
+func NormalizeWalletBillingMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case WalletBillingModeTeam:
+		return WalletBillingModeTeam
+	case WalletBillingModeTeamThenPersonal:
+		return WalletBillingModeTeamThenPersonal
+	default:
+		return WalletBillingModePersonal
+	}
+}
+
+func ValidWalletBillingMode(mode string) bool {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", WalletBillingModePersonal, WalletBillingModeTeam, WalletBillingModeTeamThenPersonal:
+		return true
+	default:
+		return false
+	}
+}
+
+// ResolveEffectiveTeamMemberConcurrency applies the floor-only personal concurrency policy
+// on top of a team's per-member limit for team-billed requests:
+//   - memberTeamLimit <= 0 means no separate per-member limit (shares the team pool).
+//   - memberPersonalConcurrency <= 0 means the user has unlimited personal concurrency.
+//   - Otherwise returns max(memberTeamLimit, memberPersonalConcurrency).
+func ResolveEffectiveTeamMemberConcurrency(memberTeamLimit int, memberPersonalConcurrency int) int {
+	if memberTeamLimit <= 0 {
+		return 0
+	}
+	if memberPersonalConcurrency <= 0 {
+		return 0
+	}
+	if memberPersonalConcurrency > memberTeamLimit {
+		return memberPersonalConcurrency
+	}
+	return memberTeamLimit
+}
+
 func IsTeamPrincipalEmail(email string) bool {
 	email = strings.ToLower(strings.TrimSpace(email))
 	return strings.HasPrefix(email, "team-principal-") && strings.HasSuffix(email, TeamPrincipalEmailDomain)
@@ -228,6 +286,7 @@ type APIKeyTeamSnapshot struct {
 	HadExpiredSeat             bool                          `json:"had_expired_seat"`
 	SubscriptionCurrency       string                        `json:"subscription_currency"`
 	TeamID                     int64                         `json:"team_id"`
+	PrincipalUserID            int64                         `json:"principal_user_id,omitempty"`
 	TeamStatus                 string                        `json:"team_status"`
 	BillingTimezone            string                        `json:"billing_timezone"`
 	PendingBillingTimezone     string                        `json:"pending_billing_timezone"`
@@ -237,6 +296,8 @@ type APIKeyTeamSnapshot struct {
 	MemberUserStatus           string                        `json:"member_user_status"`
 	MemberStatus               string                        `json:"member_status"`
 	MemberRole                 string                        `json:"member_role"`
+	MemberPersonalConcurrency  int                           `json:"member_personal_concurrency,omitempty"`
+	IsUnifiedKey               bool                          `json:"is_unified_key,omitempty"`
 	KeyScope                   string                        `json:"key_scope"`
 	BindingStatus              string                        `json:"binding_status"`
 	DefaultProjectID           *int64                        `json:"default_project_id"`

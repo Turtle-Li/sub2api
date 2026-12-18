@@ -76,8 +76,19 @@ type User struct {
 	APIKeys       []APIKey
 	Subscriptions []UserSubscription
 
-	MembershipLevel       int  `json:"-"` // resolved effective membership level
-	MembershipConcurrency *int `json:"-"` // floor concurrency from active membership tier, nil when unset/unloaded
+	MembershipLevel       int                         `json:"-"` // resolved effective membership level
+	MembershipConcurrency *int                        `json:"-"` // floor concurrency from active membership tier, nil when unset/unloaded
+	TeamConcurrency       *UserTeamConcurrencySummary `json:"-"` // active team concurrency summary for admin listing
+}
+
+// UserTeamConcurrencySummary summarizes a user's active team concurrency posture for admin views.
+type UserTeamConcurrencySummary struct {
+	TeamID                     int64
+	TeamName                   string
+	TeamRole                   string
+	MemberConcurrencyLimit     int
+	EffectiveMemberConcurrency int
+	TeamTotalConcurrency       int
 }
 
 // EffectiveConcurrency returns the active request concurrency cap for this user,

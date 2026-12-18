@@ -2,9 +2,11 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 
+	"entgo.io/ent/dialect"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 )
@@ -169,8 +171,17 @@ func (r *usageLogRepository) hydrateUsageLogTeamWallets(ctx context.Context, log
 	return nil
 }
 
-// attachTeamWalletBindings enriches user API keys with team-wallet ownership metadata
-// from team_api_key_bindings in a single batch query.
+type teamKeyWalletSummary struct {
+	TeamID           *int64
+	TeamName         string
+	BillingMode      string
+	DefaultProjectID *int64
+	BindingStatus    string
+	HasActiveBinding bool
+}
+
+// attachTeamWalletBindings enriches user API keys with wallet routing mode and team-wallet metadata
+// from api_key_wallet_policies + team_api_key_bindings in a single batch query.
 func (r *apiKeyRepository) attachTeamWalletBindings(ctx context.Context, keys []service.APIKey) error {
 	if len(keys) == 0 {
 		return nil
@@ -178,12 +189,89 @@ func (r *apiKeyRepository) attachTeamWalletBindings(ctx context.Context, keys []
 	apiKeyIDs := make([]int64, 0, len(keys))
 	for i := range keys {
 		keys[i].WalletScope = walletScopePersonal
+		if keys[i].WalletBillingMode == "" {
+			keys[i].WalletBillingMode = service.WalletBillingModePersonal
+		}
 		apiKeyIDs = append(apiKeyIDs, keys[i].ID)
 	}
-	if r.sql == nil {
+	if r.sql == nil || r.client == nil || r.client.Driver().Dialect() != dialect.Postgres {
 		return nil
 	}
 
+	rows, err := r.sql.QueryContext(ctx, `
+		SELECT
+			k.id,
+			COALESCE(wp.billing_mode, CASE WHEN b.api_key_id IS NOT NULL AND tp.user_id IS NOT NULL THEN 'team' ELSE 'personal' END),
+			b.team_id,
+			COALESCE(t.name, ''),
+			b.default_project_id,
+			COALESCE(b.status, '')
+		FROM unnest($1::bigint[]) AS ids(id)
+		JOIN api_keys k ON k.id = ids.id
+		LEFT JOIN team_principals tp ON tp.user_id = k.user_id
+		LEFT JOIN api_key_wallet_policies wp ON wp.api_key_id = k.id
+		LEFT JOIN team_api_key_bindings b ON b.api_key_id = k.id AND b.status <> 'revoked'
+		LEFT JOIN teams t ON t.id = b.team_id AND t.status <> 'archived' AND t.deleted_at IS NULL`, pq.Array(apiKeyIDs))
+	if err != nil {
+		if isUndefinedTableDBError(err) {
+			// Fallback for stripped-down schemas before api_key_wallet_policies exists.
+			return r.attachLegacyTeamWalletBindings(ctx, keys, apiKeyIDs)
+		}
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+
+	summaries := make(map[int64]teamKeyWalletSummary, len(keys))
+	for rows.Next() {
+		var keyID int64
+		var mode, tname, bstatus string
+		var tid, projID sql.NullInt64
+		if scanErr := rows.Scan(&keyID, &mode, &tid, &tname, &projID, &bstatus); scanErr != nil {
+			return scanErr
+		}
+		s := teamKeyWalletSummary{
+			BillingMode:      service.NormalizeWalletBillingMode(mode),
+			TeamName:         tname,
+			BindingStatus:    bstatus,
+			HasActiveBinding: tid.Valid && bstatus != "",
+		}
+		if tid.Valid {
+			v := tid.Int64
+			s.TeamID = &v
+		}
+		if projID.Valid {
+			v := projID.Int64
+			s.DefaultProjectID = &v
+		}
+		summaries[keyID] = s
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	for i := range keys {
+		info, ok := summaries[keys[i].ID]
+		if !ok {
+			continue
+		}
+		keys[i].WalletBillingMode = info.BillingMode
+		keys[i].TeamDefaultProjectID = info.DefaultProjectID
+		keys[i].TeamBindingStatus = info.BindingStatus
+		if info.BillingMode != service.WalletBillingModePersonal && info.TeamID != nil {
+			tid := *info.TeamID
+			keys[i].TeamID = &tid
+			keys[i].TeamName = info.TeamName
+			keys[i].WalletScope = walletScopeTeam
+		} else {
+			keys[i].TeamID = nil
+			keys[i].TeamName = ""
+			keys[i].WalletScope = walletScopePersonal
+		}
+	}
+	return nil
+}
+
+func (r *apiKeyRepository) attachLegacyTeamWalletBindings(ctx context.Context, keys []service.APIKey, apiKeyIDs []int64) error {
 	rows, err := r.sql.QueryContext(ctx, `
 		SELECT b.api_key_id, b.team_id, COALESCE(t.name, '')
 		FROM team_api_key_bindings b
@@ -216,6 +304,7 @@ func (r *apiKeyRepository) attachTeamWalletBindings(ctx context.Context, keys []
 			keys[i].TeamID = &tid
 			keys[i].TeamName = info.TeamName
 			keys[i].WalletScope = walletScopeTeam
+			keys[i].WalletBillingMode = service.WalletBillingModeTeam
 		}
 	}
 	return nil

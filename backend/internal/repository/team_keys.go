@@ -15,11 +15,14 @@ import (
 
 var teamKeyProjection = `(to_jsonb(b)-'suspension_reason')||jsonb_build_object(
 	'id',k.id,'name',k.name,'group_id',k.group_id,'key_status',k.status,'expires_at',k.expires_at,
+	'is_unified_key',(k.user_id <> t.principal_user_id),
+	'wallet_billing_mode',COALESCE((SELECT wp.billing_mode FROM api_key_wallet_policies wp WHERE wp.api_key_id=k.id), CASE WHEN k.user_id=t.principal_user_id THEN 'team' ELSE 'personal' END),
 	'allowed_capabilities',COALESCE((SELECT allowed_capabilities FROM api_key_capability_scopes WHERE api_key_id=k.id),'[]'::jsonb),
-	'last_used_at',k.last_used_at,'credential_hint','sk-team-…'||right(k.key,4)) || ` + teamBudgetProjection("api_key", "k.id")
+	'last_used_at',k.last_used_at,
+	'credential_hint',CASE WHEN k.user_id=t.principal_user_id THEN 'sk-team-…'||right(k.key,4) ELSE left(k.key,7)||'…'||right(k.key,4) END) || ` + teamBudgetProjection("api_key", "k.id")
 
 const teamKeyFrom = ` FROM team_api_key_bindings b JOIN api_keys k ON k.id=b.api_key_id
-	JOIN teams t ON t.id=b.team_id AND k.user_id=t.principal_user_id `
+	JOIN teams t ON t.id=b.team_id AND (k.user_id=t.principal_user_id OR (b.key_scope='member' AND k.user_id=b.member_user_id)) `
 
 func (r *TeamWorkspaceRepository) Keys(ctx context.Context, teamID, actor, after int64, limit int) ([]json.RawMessage, error) {
 	a, err := readTeamAccess(ctx, r.db, teamID, actor, false, false)
@@ -86,6 +89,7 @@ func (r *TeamWorkspaceRepository) WriteKey(ctx context.Context, teamID, actor, k
 			return service.ErrTeamInactive
 		}
 		var member sql.NullInt64
+		var isUnified bool
 		scope := in.KeyScope
 		status := "active"
 		if create {
@@ -101,9 +105,9 @@ func (r *TeamWorkspaceRepository) WriteKey(ctx context.Context, teamID, actor, k
 				return service.ErrTeamInvalid
 			}
 		} else {
-			err = tx.QueryRowContext(ctx, `SELECT b.key_scope,b.member_user_id,b.status`+teamKeyFrom+`
+			err = tx.QueryRowContext(ctx, `SELECT b.key_scope,b.member_user_id,b.status,(k.user_id<>t.principal_user_id)`+teamKeyFrom+`
 			 WHERE b.team_id=$1 AND b.api_key_id=$2 AND ($3 OR b.member_user_id=$4) AND k.deleted_at IS NULL FOR NO KEY UPDATE OF k`,
-				teamID, keyID, a.manager(), actor).Scan(&scope, &member, &status)
+				teamID, keyID, a.manager(), actor).Scan(&scope, &member, &status, &isUnified)
 			if errors.Is(err, sql.ErrNoRows) {
 				return service.ErrTeamNotFound
 			}
@@ -195,18 +199,23 @@ func (r *TeamWorkspaceRepository) WriteKey(ctx context.Context, teamID, actor, k
 				return err
 			}
 		case service.TeamKeyUpdate:
-			_, err = tx.ExecContext(ctx, `UPDATE api_keys SET name=COALESCE($2,name),group_id=COALESCE($3,group_id),expires_at=COALESCE($4,expires_at),
-			 status=CASE WHEN $4::timestamptz IS NOT NULL AND status='expired' THEN 'active' ELSE status END,updated_at=NOW() WHERE id=$1`, keyID, in.Name, in.GroupID, in.ExpiresAt)
-			if err != nil {
-				if mapped := bundleBindingError(err); mapped != nil {
-					return mapped
+			if !isUnified {
+				_, err = tx.ExecContext(ctx, `UPDATE api_keys SET name=COALESCE($2,name),group_id=COALESCE($3,group_id),expires_at=COALESCE($4,expires_at),
+				 status=CASE WHEN $4::timestamptz IS NOT NULL AND status='expired' THEN 'active' ELSE status END,updated_at=NOW() WHERE id=$1`, keyID, in.Name, in.GroupID, in.ExpiresAt)
+				if err != nil {
+					if mapped := bundleBindingError(err); mapped != nil {
+						return mapped
+					}
+					return err
 				}
-				return err
 			}
 			if err = setTeamKeyPolicy(ctx, tx, keyID, in); err != nil {
 				return err
 			}
 		case service.TeamKeyRotate:
+			if isUnified {
+				return service.ErrTeamForbidden
+			}
 			if _, err = tx.ExecContext(ctx, `UPDATE api_keys SET key=$2,updated_at=NOW() WHERE id=$1`, keyID, out.Key); err != nil {
 				if mapped := bundleBindingError(err); mapped != nil {
 					return mapped
@@ -214,6 +223,23 @@ func (r *TeamWorkspaceRepository) WriteKey(ctx context.Context, teamID, actor, k
 				return err
 			}
 		case service.TeamKeyRevoke:
+			if isUnified {
+				// Detach unified user-owned key from team billing and revert it smoothly to personal wallet
+				// without disabling the member's own API key.
+				out.APIKey, err = teamKeyDocument(ctx, tx, teamID, actor, keyID, a.manager())
+				if err != nil {
+					return err
+				}
+				if _, err = tx.ExecContext(ctx, `INSERT INTO api_key_wallet_policies(api_key_id, billing_mode, updated_at)
+					VALUES($1, 'personal', NOW())
+					ON CONFLICT (api_key_id) DO UPDATE SET billing_mode = 'personal', updated_at = NOW()`, keyID); err != nil {
+					return err
+				}
+				if _, err = tx.ExecContext(ctx, `DELETE FROM team_api_key_bindings WHERE api_key_id=$1 AND team_id=$2`, keyID, teamID); err != nil {
+					return err
+				}
+				return teamAudit(ctx, tx, teamID, actor, "key.detach", "api_key", keyID)
+			}
 			if status != "revoked" {
 				if _, err = tx.ExecContext(ctx, `UPDATE api_keys SET status='disabled',updated_at=NOW() WHERE id=$1`, keyID); err != nil {
 					return err

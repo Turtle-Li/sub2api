@@ -130,7 +130,17 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 
 // admitLoadedAPIKey shares authorization and billing admission across key and session credentials.
 func admitLoadedAPIKey(c *gin.Context, apiKey *service.APIKey, apiKeyService apiKeyLastUsedToucher, subscriptionService *service.SubscriptionService, cfg *config.Config) {
-	apiKey, admitted := teamGate.AdmitAPIKey(c, apiKey, apiKeyService)
+	billingInfoRequest := c.Request.URL.Path == "/v1/sub2api/billing"
+	boundVideoRead := isBoundOpenAIVideoTaskRead(c, apiKey)
+	museImageRead := isMuseImageTaskRead(c)
+	scopedMediaRead := c.Request.Method == http.MethodGet && c.GetString(StudioAgentKindKey) != ""
+	usageRead := c.Request.URL.Path == "/v1/usage" || c.FullPath() == "/usage" || c.FullPath() == "/openai/v1/usage" ||
+		c.FullPath() == "/antigravity/v1/usage"
+	skipBilling := scopedMediaRead || usageRead || billingInfoRequest ||
+		isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path) || boundVideoRead ||
+		isStagedFileDelete(c.Request.Method, c.Request.URL.Path)
+
+	apiKey, admitted := teamGate.ResolveAPIKey(c, apiKey, apiKeyService, cfg, skipBilling, false)
 	if !admitted {
 		return
 	}
@@ -187,22 +197,19 @@ func admitLoadedAPIKey(c *gin.Context, apiKey *service.APIKey, apiKeyService api
 	// 请求头覆写变量（{{user_id}} 等）的取值来源：只在此处由已认证的 Key 建立。
 	ctx = service.WithHeaderOverrideRequestScope(ctx, apiKey.User.ID, apiKey.ID, apiKey.GroupID)
 	c.Request = c.Request.WithContext(ctx)
-	billingInfoRequest := c.Request.URL.Path == "/v1/sub2api/billing"
 	// A completed task can consume the last of the key's quota or balance.
 	// Reads still require an authenticated, bound key; expired keys stay denied.
-	boundVideoRead := isBoundOpenAIVideoTaskRead(c, apiKey)
-	museImageRead := isMuseImageTaskRead(c)
 	if (boundVideoRead || museImageRead) && (apiKey.Status == service.StatusAPIKeyExpired || apiKey.IsExpired()) {
 		AbortWithError(c, 403, "API_KEY_EXPIRED", "API key 已过期")
 		return
 	}
-	// All registered GETs on this closed media-only router are non-submitting.
-	scopedMediaRead := c.Request.Method == http.MethodGet && c.GetString(StudioAgentKindKey) != ""
-	usageRead := c.Request.URL.Path == "/v1/usage" || c.FullPath() == "/usage" || c.FullPath() == "/openai/v1/usage" ||
-		(apiKey.Team != nil && c.FullPath() == "/antigravity/v1/usage")
-	skipBilling := scopedMediaRead || usageRead || billingInfoRequest ||
-		isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path) || boundVideoRead ||
-		isStagedFileDelete(c.Request.Method, c.Request.URL.Path)
+	// Restrict /antigravity/v1/usage skipBilling to team credentials as before.
+	if c.FullPath() == "/antigravity/v1/usage" && apiKey.Team == nil {
+		usageRead = false
+		skipBilling = scopedMediaRead || billingInfoRequest ||
+			isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path) || boundVideoRead ||
+			isStagedFileDelete(c.Request.Method, c.Request.URL.Path)
+	}
 
 	// ── 4. SimpleMode → early return ─────────────────────────────
 

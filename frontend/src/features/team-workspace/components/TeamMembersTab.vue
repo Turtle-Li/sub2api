@@ -1,12 +1,13 @@
 <template>
   <div class="space-y-6">
     <!-- Members Card -->
-    <div class="rounded-xl border border-gray-200 bg-white dark:border-dark-700 dark:bg-dark-800">
+    <div class="overflow-hidden rounded-2xl border border-gray-200/80 bg-white shadow-sm dark:border-dark-700 dark:bg-dark-800">
       <div class="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 px-5 py-4 dark:border-dark-700">
         <div>
           <h3 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('team.members.title') }}</h3>
           <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
-            {{ members.length }} {{ t('team.roles.member') }}
+            {{ members.length }} {{ t('team.roles.member') }} ·
+            {{ isEnLocale ? `Team Pool ${teamEffectiveConcurrency || '∞'} · New Member Default 5` : `团队总池 ${teamEffectiveConcurrency || '不限'} · 新成员默认 5 并发` }}
           </p>
         </div>
         <div class="flex items-center gap-2">
@@ -69,18 +70,32 @@
                 {{ t('team.common.noData') }}
               </td>
             </tr>
-            <tr v-for="m in members" :key="m.user_id" class="hover:bg-gray-50/60 dark:hover:bg-dark-700/30">
-              <td class="px-5 py-3.5">
-                <p class="font-medium text-gray-900 dark:text-white">{{ m.username || `#${m.user_id}` }}</p>
-                <p class="text-xs text-gray-500 dark:text-gray-400">{{ m.email || `UID ${m.user_id}` }}</p>
+            <tr v-for="m in members" :key="m.user_id" class="transition-colors hover:bg-gray-50/70 dark:hover:bg-dark-700/30">
+              <td class="whitespace-nowrap px-5 py-3.5">
+                <div class="flex items-center gap-3">
+                  <div
+                    class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-xs font-semibold"
+                    :class="m.role === 'owner'
+                      ? 'bg-violet-100 text-violet-700 dark:bg-violet-500/20 dark:text-violet-300'
+                      : m.role === 'admin'
+                        ? 'bg-sky-100 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300'
+                        : 'bg-gray-100 text-gray-700 dark:bg-dark-700 dark:text-gray-200'"
+                  >
+                    {{ memberAvatarLetter(m) }}
+                  </div>
+                  <div class="min-w-0">
+                    <p class="font-medium text-gray-900 dark:text-white">{{ m.username || `#${m.user_id}` }}</p>
+                    <p class="text-xs text-gray-500 dark:text-gray-400">{{ m.email || `UID ${m.user_id}` }}</p>
+                  </div>
+                </div>
               </td>
-              <td class="px-4 py-3.5">
-                <span class="inline-flex rounded-full px-2 py-0.5 text-xs font-medium" :class="roleBadgeClass(m.role)">
+              <td class="whitespace-nowrap px-4 py-3.5">
+                <span class="inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium" :class="roleBadgeClass(m.role)">
                   {{ t(`team.roles.${m.role}`) }}
                 </span>
               </td>
-              <td class="px-4 py-3.5">
-                <span class="inline-flex rounded-full px-2 py-0.5 text-xs font-medium" :class="statusBadgeClass(m.status)">
+              <td class="whitespace-nowrap px-4 py-3.5">
+                <span class="inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium" :class="statusBadgeClass(m.status)">
                   {{ t(`team.status.${m.status}`) }}
                 </span>
               </td>
@@ -119,12 +134,33 @@
                   :alert-threshold-pct="m.alert_threshold_pct"
                 />
               </td>
-              <td class="px-4 py-3.5 text-xs text-gray-600 tabular-nums dark:text-gray-300">
-                <div>{{ m.concurrency_limit || t('team.common.unlimited') }} / {{ m.rpm_limit || t('team.common.unlimited') }}</div>
-                <div class="mt-0.5 text-gray-400">Max Keys: {{ m.max_api_keys || t('team.common.unlimited') }}</div>
+              <td class="whitespace-nowrap px-4 py-3.5 text-xs text-gray-600 tabular-nums dark:text-gray-300">
+                <div class="flex items-center gap-1.5">
+                  <span class="font-semibold text-gray-900 dark:text-white">
+                    {{
+                      memberEffectiveConcurrency(m) > 0
+                        ? (isEnLocale ? `Eff ${memberEffectiveConcurrency(m)}` : `生效并发 ${memberEffectiveConcurrency(m)}`)
+                        : (isEnLocale ? 'Shared Pool' : '共享团队总池')
+                    }}
+                  </span>
+                  <span
+                    v-if="isPersonalFloorBoosting(m)"
+                    class="rounded-full bg-violet-50 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:bg-violet-500/20 dark:text-violet-300"
+                    :title="isEnLocale ? 'Personal concurrency is higher than team allocation' : '个人有效并发高于团队配额，已按较高值生效'"
+                  >
+                    {{ isEnLocale ? 'Personal Floor' : '按个人较高值' }}
+                  </span>
+                </div>
+                <div class="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">
+                  {{ isEnLocale ? 'Team' : '团队配额' }} {{ m.concurrency_limit > 0 ? m.concurrency_limit : (isEnLocale ? 'Pool' : '共享池') }}
+                  · {{ isEnLocale ? 'Personal' : '个人' }} {{ m.personal_effective_concurrency || '—' }}
+                </div>
+                <div class="mt-0.5 text-[11px] text-gray-400">
+                  RPM {{ m.rpm_limit || t('team.common.unlimited') }} · Keys {{ m.max_api_keys || t('team.common.unlimited') }}
+                </div>
               </td>
-              <td v-if="isManager" class="px-5 py-3.5 text-right">
-                <div v-if="canManageMember(m)" class="inline-flex flex-wrap justify-end gap-1.5">
+              <td v-if="isManager" class="whitespace-nowrap px-5 py-3.5 text-right">
+                <div v-if="canManageMember(m)" class="inline-flex items-center justify-end gap-1.5">
                   <button
                     type="button"
                     class="btn btn-secondary btn-xs"
@@ -261,17 +297,50 @@
         </div>
         <div class="grid gap-4 sm:grid-cols-3">
           <div>
-            <label class="input-label">并发上限（0=不限）</label>
+            <label class="input-label">
+              {{ isEnLocale ? 'Team Concurrency Cap (0 = Shared Pool)' : '团队并发上限（0=共享总池）' }}
+            </label>
             <input v-model.number="policyForm.concurrency_limit" type="number" min="0" class="input mt-1 w-full" />
           </div>
           <div>
-            <label class="input-label">RPM 上限（0=不限）</label>
+            <label class="input-label">{{ isEnLocale ? 'RPM Limit (0 = Unlimited)' : 'RPM 上限（0=不限）' }}</label>
             <input v-model.number="policyForm.rpm_limit" type="number" min="0" class="input mt-1 w-full" />
           </div>
           <div v-if="!isOwner">
             <label class="input-label">{{ t('team.members.maxKeys') }}</label>
             <input v-model.number="policyForm.max_api_keys" type="number" min="0" class="input mt-1 w-full" />
           </div>
+        </div>
+        <div
+          data-test="member-concurrency-preview"
+          class="rounded-xl border border-violet-200/70 bg-violet-50/60 px-3.5 py-2.5 text-xs text-violet-900 dark:border-violet-500/25 dark:bg-violet-500/10 dark:text-violet-200"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="font-medium">
+              {{ isEnLocale ? 'Effective Team Concurrency Preview' : '团队计费生效并发预览' }}：
+              <strong class="tabular-nums">
+                {{
+                  previewEffectiveConcurrency > 0
+                    ? previewEffectiveConcurrency
+                    : (isEnLocale ? 'Shared Team Pool' : '共享团队总池')
+                }}
+              </strong>
+            </span>
+            <span class="text-[11px] opacity-85 tabular-nums">
+              {{
+                isEnLocale
+                  ? `max(Allocation ${policyForm.concurrency_limit || 'Pool'}, Personal ${editingMember.personal_effective_concurrency || '—'}) · Team Pool ${teamEffectiveConcurrency || '∞'}`
+                  : `max(团队配额 ${policyForm.concurrency_limit || '共享池'}, 个人有效并发 ${editingMember.personal_effective_concurrency || '—'}) · 总池 ${teamEffectiveConcurrency || '不限'}`
+              }}
+            </span>
+          </div>
+          <p class="mt-1 text-[11px] opacity-80">
+            {{
+              isEnLocale
+                ? 'New members default to 5. Requests billed to the member’s personal wallet never consume team concurrency.'
+                : '新成员默认分配 5 并发，可按需调高或设为 0 共享总池；成员使用个人钱包时，团队并发不参与计算。'
+            }}
+          </p>
         </div>
         <div v-if="availableGroups.length > 0">
           <label class="input-label">{{ t('team.members.allowedGroupsHint') }}</label>
@@ -562,10 +631,12 @@ const emit = defineEmits<{
 }>()
 
 const { t, locale } = useI18n()
+const isEnLocale = computed(() => String(locale?.value || '').toLowerCase().startsWith('en'))
 const appStore = useAppStore()
 
 const isManager = computed(() => isTeamManagerRole(props.team.role))
 const isOwner = computed(() => isTeamOwnerRole(props.team.role))
+const teamEffectiveConcurrency = computed(() => props.team.effective_concurrency ?? props.team.concurrency ?? 0)
 const canCreateInvite = computed(() => isManager.value && props.writesEnabled && props.team.status === 'active')
 const isSeatMode = computed(
   () => (props.subscription?.billing_mode || props.team.billing_mode) === 'seat_subscription'
@@ -585,6 +656,21 @@ const seatByUserId = computed(() => {
 
 function memberSeat(m: TeamMember): TeamSubscriptionSeat | null {
   return m.seat || seatByUserId.value.get(m.user_id) || null
+}
+
+function memberAvatarLetter(m: TeamMember): string {
+  const src = (m.username || m.email || String(m.user_id)).trim()
+  return src ? src.charAt(0).toUpperCase() : '#'
+}
+
+function memberEffectiveConcurrency(m: TeamMember): number {
+  if (typeof m.effective_team_concurrency === 'number') return m.effective_team_concurrency
+  if (m.concurrency_limit <= 0) return 0
+  return Math.max(m.concurrency_limit, m.personal_effective_concurrency || 0)
+}
+
+function isPersonalFloorBoosting(m: TeamMember): boolean {
+  return m.concurrency_limit > 0 && (m.personal_effective_concurrency || 0) > m.concurrency_limit
 }
 
 const invitations = ref<TeamInvitation[]>([])
@@ -608,6 +694,13 @@ const policyForm = reactive({
   max_api_keys: 10,
   allowed_group_ids: [] as number[],
   allowed_models_text: '',
+})
+
+const previewEffectiveConcurrency = computed(() => {
+  const allocated = Number(policyForm.concurrency_limit) || 0
+  if (allocated <= 0) return 0
+  const personal = editingMember.value?.personal_effective_concurrency || 0
+  return Math.max(allocated, personal)
 })
 
 const inviteForm = reactive({

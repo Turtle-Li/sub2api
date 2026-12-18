@@ -66,7 +66,11 @@ export async function create(
   quota?: number,
   expiresInDays?: number,
   rateLimitData?: { rate_limit_5h?: number; rate_limit_1d?: number; rate_limit_7d?: number },
-  allowedCapabilities?: string[]
+  allowedCapabilities?: string[],
+  walletOptions?: {
+    wallet_billing_mode?: 'personal' | 'team' | 'team_then_personal'
+    team_default_project_id?: number | null
+  }
 ): Promise<ApiKey> {
   const payload: CreateApiKeyRequest = { name }
   if (groupId !== undefined) {
@@ -98,6 +102,12 @@ export async function create(
   }
   if (allowedCapabilities && allowedCapabilities.length > 0) {
     payload.allowed_capabilities = allowedCapabilities
+  }
+  if (walletOptions?.wallet_billing_mode) {
+    payload.wallet_billing_mode = walletOptions.wallet_billing_mode
+  }
+  if (walletOptions?.team_default_project_id !== undefined && walletOptions.team_default_project_id !== null && walletOptions.team_default_project_id > 0) {
+    payload.team_default_project_id = walletOptions.team_default_project_id
   }
 
   const { data } = await apiClient.post<ApiKey>('/keys', payload)

@@ -23,8 +23,15 @@ import (
 // UserWithConcurrency wraps AdminUser with current concurrency info
 type UserWithConcurrency struct {
 	dto.AdminUser
-	MembershipLevel    int `json:"membership_level"`
-	CurrentConcurrency int `json:"current_concurrency"`
+	MembershipLevel                int    `json:"membership_level"`
+	CurrentConcurrency             int    `json:"current_concurrency"`
+	TeamID                         *int64 `json:"team_id,omitempty"`
+	TeamName                       string `json:"team_name,omitempty"`
+	TeamRole                       string `json:"team_role,omitempty"`
+	TeamMemberConcurrencyLimit     int    `json:"team_member_concurrency_limit,omitempty"`
+	TeamEffectiveMemberConcurrency int    `json:"team_effective_member_concurrency,omitempty"`
+	TeamTotalConcurrency           int    `json:"team_total_concurrency,omitempty"`
+	TeamCurrentConcurrency         int    `json:"team_current_concurrency,omitempty"`
 }
 
 // UserHandler handles admin user management
@@ -192,15 +199,26 @@ func (h *UserHandler) List(c *gin.Context) {
 
 	// Batch get current concurrency (nil map if unavailable)
 	var loadInfo map[int64]*service.UserLoadInfo
+	var teamMemberLoad map[int64]int
 	if len(users) > 0 && h.concurrencyService != nil {
 		usersConcurrency := make([]service.UserWithConcurrency, len(users))
+		teamMembers := make([]service.TeamMemberConcurrencyKey, 0)
 		for i := range users {
 			usersConcurrency[i] = service.UserWithConcurrency{
 				ID:             users[i].ID,
 				MaxConcurrency: users[i].EffectiveConcurrency(),
 			}
+			if users[i].TeamConcurrency != nil && users[i].TeamConcurrency.TeamID > 0 {
+				teamMembers = append(teamMembers, service.TeamMemberConcurrencyKey{
+					TeamID: users[i].TeamConcurrency.TeamID,
+					UserID: users[i].ID,
+				})
+			}
 		}
 		loadInfo, _ = h.concurrencyService.GetUsersLoadBatch(c.Request.Context(), usersConcurrency)
+		if len(teamMembers) > 0 {
+			teamMemberLoad, _ = h.concurrencyService.GetTeamMemberConcurrencyBatch(c.Request.Context(), teamMembers)
+		}
 	}
 
 	// Build response with concurrency info
@@ -212,6 +230,16 @@ func (h *UserHandler) List(c *gin.Context) {
 		}
 		if info := loadInfo[users[i].ID]; info != nil {
 			out[i].CurrentConcurrency = info.CurrentConcurrency
+		}
+		if tc := users[i].TeamConcurrency; tc != nil && tc.TeamID > 0 {
+			tid := tc.TeamID
+			out[i].TeamID = &tid
+			out[i].TeamName = tc.TeamName
+			out[i].TeamRole = tc.TeamRole
+			out[i].TeamMemberConcurrencyLimit = tc.MemberConcurrencyLimit
+			out[i].TeamEffectiveMemberConcurrency = tc.EffectiveMemberConcurrency
+			out[i].TeamTotalConcurrency = tc.TeamTotalConcurrency
+			out[i].TeamCurrentConcurrency = teamMemberLoad[users[i].ID]
 		}
 	}
 

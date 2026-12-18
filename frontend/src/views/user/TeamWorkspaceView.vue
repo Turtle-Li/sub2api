@@ -2,7 +2,10 @@
   <AppLayout>
     <div class="mx-auto max-w-7xl space-y-6">
       <!-- Top Team Switcher & Actions -->
-      <div v-if="teams.length > 0" class="flex flex-wrap items-center justify-between gap-4">
+      <div
+        v-if="teams.length > 0"
+        class="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-gray-200/80 bg-white/90 px-4 py-3 shadow-sm backdrop-blur-sm dark:border-white/[0.08] dark:bg-[#1b202e]/80"
+      >
         <TeamSwitcherDropdown
           v-model="selectedTeamId"
           :teams="teams"
@@ -12,13 +15,22 @@
         />
 
         <div class="flex flex-wrap items-center gap-2">
-          <RouterLink to="/teams/join" class="btn btn-secondary btn-sm">
+          <RouterLink
+            to="/keys"
+            class="inline-flex items-center gap-1.5 rounded-xl border border-violet-200/80 bg-violet-50/70 px-3 py-1.5 text-xs font-medium text-violet-700 transition hover:bg-violet-100/80 dark:border-violet-500/30 dark:bg-violet-500/15 dark:text-violet-300 dark:hover:bg-violet-500/25"
+          >
+            <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
+            </svg>
+            {{ t('team.tabs.keys') }}
+          </RouterLink>
+          <RouterLink to="/teams/join" class="btn btn-secondary btn-sm !rounded-xl">
             {{ t('team.empty.joinBtn') }}
           </RouterLink>
           <button
             v-if="subscriptionWritesEnabled"
             type="button"
-            class="btn btn-secondary btn-sm"
+            class="btn btn-secondary btn-sm !rounded-xl"
             data-test="header-redeem-create-team-btn"
             @click="openRedeemCreateModal()"
           >
@@ -31,7 +43,7 @@
           >
             <button
               type="button"
-              class="btn btn-sm"
+              class="btn btn-sm !rounded-xl"
               :class="createTeamButtonClass"
               :disabled="createTeamDisabled"
               data-test="header-create-team-btn"
@@ -189,16 +201,16 @@
 
       <!-- Active Team Tabs -->
       <template v-else-if="activeTeam">
-        <div class="border-b border-gray-200 dark:border-white/[0.08]">
-          <nav class="-mb-px flex flex-wrap gap-1" aria-label="Team Workspace Tabs">
+        <div class="overflow-x-auto rounded-2xl border border-gray-200/80 bg-gray-50/80 p-1.5 dark:border-white/[0.08] dark:bg-[#141824]/90">
+          <nav class="flex min-w-max items-center gap-1" aria-label="Team Workspace Tabs">
             <button
               v-for="tab in visibleTabs"
               :key="tab.id"
               type="button"
-              class="border-b-2 px-4 py-2.5 text-sm font-medium transition"
+              class="whitespace-nowrap rounded-xl px-4 py-2 text-sm font-medium transition-all"
               :class="activeTab === tab.id
-                ? 'border-gray-900 text-gray-900 dark:border-white dark:text-white'
-                : 'border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700 dark:text-slate-400 dark:hover:border-white/20 dark:hover:text-slate-200'"
+                ? 'bg-white text-gray-900 shadow-sm ring-1 ring-gray-900/5 dark:bg-[#23293a] dark:text-white dark:ring-white/10'
+                : 'text-gray-500 hover:bg-white/60 hover:text-gray-800 dark:text-slate-400 dark:hover:bg-white/[0.05] dark:hover:text-slate-200'"
               @click="activeTab = tab.id"
             >
               {{ tab.label }}

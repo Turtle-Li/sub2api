@@ -79,7 +79,8 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 			return
 		}
 
-		apiKey, admitted := teamGate.AdmitAPIKey(c, apiKey, apiKeyService)
+		googleSkipBilling := c.Request.Method == http.MethodGet
+		apiKey, admitted := teamGate.ResolveAPIKey(c, apiKey, apiKeyService, cfg, googleSkipBilling, false)
 		if !admitted {
 			return
 		}

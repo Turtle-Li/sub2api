@@ -20,8 +20,12 @@ func (r *TeamWorkspaceRepository) Members(ctx context.Context, teamID, actor, af
 	if err != nil {
 		return nil, err
 	}
+	const memberPersonalEffSQL = `CASE WHEN u.id IS NULL THEN 0 WHEN u.concurrency<=0 THEN 0 ELSE GREATEST(u.concurrency,COALESCE((SELECT mt.reference_concurrency FROM user_membership_status ums JOIN membership_tiers mt ON mt.level=ums.level WHERE ums.user_id=u.id),u.concurrency)) END`
 	return teamJSONRows(ctx, r.db, `SELECT (to_jsonb(m)-'invited_by_user_id') || jsonb_build_object(
-		'email',COALESCE(u.email,''),'username',COALESCE(u.username,''),'seat',(SELECT `+teamSubscriptionSeatView+` FROM team_subscription_seats s JOIN team_subscription_cycles c ON c.id=s.cycle_id
+		'email',COALESCE(u.email,''),'username',COALESCE(u.username,''),
+		'personal_effective_concurrency',`+memberPersonalEffSQL+`,
+		'effective_team_concurrency',CASE WHEN m.concurrency_limit<=0 THEN 0 WHEN (`+memberPersonalEffSQL+`)<=0 THEN 0 ELSE GREATEST(m.concurrency_limit,`+memberPersonalEffSQL+`) END,
+		'seat',(SELECT `+teamSubscriptionSeatView+` FROM team_subscription_seats s JOIN team_subscription_cycles c ON c.id=s.cycle_id
    LEFT JOIN users u ON u.id=s.assigned_user_id WHERE s.team_id=m.team_id AND s.assigned_user_id=m.user_id AND `+teamSubscriptionCurrent+`)) || `+teamBudgetProjection("member", "m.user_id")+` FROM team_members m
 		JOIN teams t ON t.id=m.team_id LEFT JOIN users u ON u.id=m.user_id AND u.deleted_at IS NULL
 		JOIN team_members caller ON caller.team_id=m.team_id AND caller.user_id=$2 AND caller.status='active'
@@ -163,21 +167,90 @@ func (r *TeamWorkspaceRepository) SetMemberStatus(ctx context.Context, teamID, a
 				return err
 			}
 		}
-		// Locks are acquired by API key ID before updating either table. Only
-		// suspensions introduced by member freeze are eligible for thaw.
+		// Locks are acquired by API key ID before updating either table.
+		// Legacy principal-owned member keys are disabled/revoked as before; unified user-owned
+		// keys are NEVER disabled on member freeze/removal — on removal they smoothly revert to
+		// personal wallet billing so the user keeps working without replacing credentials.
 		if _, err = tx.ExecContext(ctx, `WITH locked AS MATERIALIZED (
-			SELECT k.id FROM api_keys k JOIN team_api_key_bindings b ON b.api_key_id=k.id
-			WHERE b.team_id=$1 AND b.member_user_id=$2 AND b.key_scope='member' AND b.status<>'revoked'
-			ORDER BY k.id FOR NO KEY UPDATE OF k), updated AS (
-			UPDATE team_api_key_bindings b SET status=CASE WHEN $3::text='removed' THEN 'revoked' ELSE $3::text END,
-			suspension_reason=CASE WHEN $3='suspended' THEN 'member_suspended' ELSE '' END,
-			revoked_by_user_id=CASE WHEN $3='removed' THEN $4::bigint END,revoked_at=CASE WHEN $3='removed' THEN NOW() END,updated_at=NOW()
-			FROM locked WHERE b.api_key_id=locked.id AND ($3='removed' OR ($3='suspended' AND b.status='active') OR ($3='active' AND b.suspension_reason='member_suspended'))
-			RETURNING b.api_key_id)
-			UPDATE api_keys k SET status=CASE WHEN $3<>'active' THEN 'disabled' WHEN expires_at<=NOW() THEN 'expired'
-			WHEN quota>0 AND quota_used>=quota THEN 'quota_exhausted' ELSE 'active' END,updated_at=NOW()
-			FROM updated WHERE k.id=updated.api_key_id AND k.deleted_at IS NULL`, teamID, target, status, actor); err != nil {
+			SELECT k.id, (k.user_id = t.principal_user_id) AS is_legacy_principal
+			FROM api_keys k
+			JOIN team_api_key_bindings b ON b.api_key_id = k.id
+			JOIN teams t ON t.id = b.team_id
+			WHERE b.team_id = $1 AND b.member_user_id = $2 AND b.key_scope = 'member' AND b.status <> 'revoked'
+			ORDER BY k.id FOR NO KEY UPDATE OF k
+		), updated_legacy AS (
+			UPDATE team_api_key_bindings b
+			SET status = CASE WHEN $3::text = 'removed' THEN 'revoked' ELSE $3::text END,
+			    suspension_reason = CASE WHEN $3 = 'suspended' THEN 'member_suspended' ELSE '' END,
+			    revoked_by_user_id = CASE WHEN $3 = 'removed' THEN $4::bigint END,
+			    revoked_at = CASE WHEN $3 = 'removed' THEN NOW() END,
+			    updated_at = NOW()
+			FROM locked
+			WHERE b.api_key_id = locked.id
+			  AND locked.is_legacy_principal
+			  AND ($3 = 'removed' OR ($3 = 'suspended' AND b.status = 'active') OR ($3 = 'active' AND b.suspension_reason = 'member_suspended'))
+			RETURNING b.api_key_id
+		)
+		UPDATE api_keys k
+		SET status = CASE
+				WHEN $3 <> 'active' THEN 'disabled'
+				WHEN expires_at <= NOW() THEN 'expired'
+				WHEN quota > 0 AND quota_used >= quota THEN 'quota_exhausted'
+				ELSE 'active'
+			END,
+			updated_at = NOW()
+		FROM updated_legacy
+		WHERE k.id = updated_legacy.api_key_id AND k.deleted_at IS NULL`, teamID, target, status, actor); err != nil {
 			return err
+		}
+		switch status {
+		case "removed":
+			// Revert all unified user-owned keys back to personal wallet billing and detach team bindings.
+			if _, err = tx.ExecContext(ctx, `UPDATE api_key_wallet_policies wp
+				SET billing_mode = 'personal', updated_at = NOW()
+				FROM api_keys k
+				WHERE wp.api_key_id = k.id
+				  AND k.user_id = $1
+				  AND wp.billing_mode <> 'personal'`, target); err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(ctx, `DELETE FROM team_api_key_bindings b
+				USING api_keys k
+				WHERE b.api_key_id = k.id
+				  AND b.team_id = $1
+				  AND b.member_user_id = $2
+				  AND b.key_scope = 'member'
+				  AND k.user_id = $2`, teamID, target); err != nil {
+				return err
+			}
+		case "suspended":
+			// Suspend unified bindings (never disabling api_keys) so team-only keys fail closed
+			// while team_then_personal keys may continue using the user's personal wallet.
+			if _, err = tx.ExecContext(ctx, `UPDATE team_api_key_bindings b
+				SET status = 'suspended', suspension_reason = 'member_suspended', updated_at = NOW()
+				FROM api_keys k
+				WHERE b.api_key_id = k.id
+				  AND b.team_id = $1
+				  AND b.member_user_id = $2
+				  AND b.key_scope = 'member'
+				  AND k.user_id = $2
+				  AND b.status = 'active'`, teamID, target); err != nil {
+				return err
+			}
+		case "active":
+			if _, err = tx.ExecContext(ctx, `UPDATE team_api_key_bindings b
+				SET status = 'active', suspension_reason = '', updated_at = NOW()
+				FROM api_keys k
+				LEFT JOIN api_key_wallet_policies wp ON wp.api_key_id = k.id
+				WHERE b.api_key_id = k.id
+				  AND b.team_id = $1
+				  AND b.member_user_id = $2
+				  AND b.key_scope = 'member'
+				  AND k.user_id = $2
+				  AND b.suspension_reason = 'member_suspended'
+				  AND COALESCE(wp.billing_mode, 'personal') <> 'personal'`, teamID, target); err != nil {
+				return err
+			}
 		}
 		if status == "suspended" || status == "removed" {
 			reason := "成员已被冻结，系统自动撤销未使用的声纹许可"
@@ -391,10 +464,12 @@ func (r *TeamWorkspaceRepository) AcceptInvite(ctx context.Context, actor int64,
 		if members >= maxMembers {
 			return service.ErrTeamConflict
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO team_members(team_id,user_id,role,daily_budget_cap,monthly_budget_cap,joined_at)
-			VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(team_id,user_id) DO UPDATE SET role=EXCLUDED.role,status='active',
-			daily_budget_cap=EXCLUDED.daily_budget_cap,monthly_budget_cap=EXCLUDED.monthly_budget_cap,joined_at=EXCLUDED.joined_at,
-			removed_at=NULL,suspended_at=NULL,updated_at=EXCLUDED.joined_at WHERE team_members.status='removed'`, teamID, actor, role, daily, monthly, now); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO team_members(team_id,user_id,role,daily_budget_cap,monthly_budget_cap,concurrency_limit,joined_at)
+			VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(team_id,user_id) DO UPDATE SET role=EXCLUDED.role,status='active',
+			daily_budget_cap=EXCLUDED.daily_budget_cap,monthly_budget_cap=EXCLUDED.monthly_budget_cap,
+			concurrency_limit=EXCLUDED.concurrency_limit,joined_at=EXCLUDED.joined_at,
+			removed_at=NULL,suspended_at=NULL,updated_at=EXCLUDED.joined_at WHERE team_members.status='removed'`,
+			teamID, actor, role, daily, monthly, service.DefaultTeamMemberConcurrency, now); err != nil {
 			return err
 		}
 		if active != 0 {

@@ -269,7 +269,7 @@
 
           <template #cell-name="{ value, row }">
             <div
-              class="grid w-full min-w-[240px] max-w-[290px] grid-cols-[minmax(0,1fr)_102px] items-center gap-2.5"
+              class="grid w-full min-w-[260px] max-w-[360px] grid-cols-[minmax(0,1fr)_auto] items-center gap-2.5"
               :class="highlightedKeyId === row.id ? 'rounded-md bg-violet-500/15 px-2 py-0.5 ring-1 ring-violet-400/40' : ''"
             >
               <div class="flex min-w-0 items-center gap-1.5">
@@ -289,8 +289,35 @@
                 />
               </div>
               <div class="min-w-0">
+                <button
+                  v-if="canSwitchTeamWallet"
+                  type="button"
+                  :data-testid="`key-wallet-switch-btn-${row.id}`"
+                  class="group/wbtn inline-flex max-w-full items-center gap-1 rounded-md transition hover:opacity-90 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/40"
+                  :title="isEn ? 'Click to switch billing wallet' : '点击切换此密钥的扣费钱包'"
+                  @click.stop="openWalletModeMenu(row, $event)"
+                >
+                  <WalletScopeBadge
+                    :scope="row.wallet_scope"
+                    :billing-mode="row.wallet_billing_mode"
+                    :team-id="row.team_id"
+                    :team-name="row.team_name"
+                    size="xs"
+                  />
+                  <svg
+                    class="h-3 w-3 shrink-0 text-gray-400 transition group-hover/wbtn:text-gray-700 dark:text-zinc-500 dark:group-hover/wbtn:text-zinc-200"
+                    fill="none"
+                    viewBox="0 0 24 24"
+                    stroke="currentColor"
+                    stroke-width="2"
+                  >
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
+                  </svg>
+                </button>
                 <WalletScopeBadge
+                  v-else
                   :scope="row.wallet_scope"
+                  :billing-mode="row.wallet_billing_mode"
                   :team-id="row.team_id"
                   :team-name="row.team_name"
                   size="xs"
@@ -629,6 +656,52 @@
     </TablePageLayout>
     </div>
 
+    <!-- Teleported Quick Wallet Switcher Popover -->
+    <Teleport to="body">
+      <div
+        v-if="walletMenuKey && walletMenuPosition"
+        ref="walletMenuRef"
+        :style="{ top: `${walletMenuPosition.top}px`, left: `${walletMenuPosition.left}px` }"
+        class="fixed z-[70] w-64 rounded-xl border border-gray-200/90 bg-white p-1.5 shadow-xl shadow-gray-900/10 ring-1 ring-black/5 dark:border-white/12 dark:bg-dark-800 dark:shadow-black/40"
+      >
+        <div class="border-b border-gray-100 px-2.5 py-1.5 text-[11px] font-medium text-gray-400 dark:border-white/[0.07] dark:text-zinc-500">
+          {{ isEn ? 'Switch Billing Wallet' : '切换扣费钱包（不改变密钥）' }}
+        </div>
+        <div class="mt-1 space-y-0.5">
+          <button
+            v-for="opt in walletBillingModeOptions"
+            :key="opt.value"
+            type="button"
+            :disabled="opt.disabled || switchingWalletKeyId === walletMenuKey.id"
+            :data-testid="`quick-wallet-mode-${opt.value}`"
+            class="flex w-full items-start justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-45 dark:hover:bg-white/[0.07]"
+            :class="(walletMenuKey.wallet_billing_mode || (walletMenuKey.wallet_scope === 'team' ? 'team' : 'personal')) === opt.value ? 'bg-violet-50/70 dark:bg-violet-500/15' : ''"
+            @click="switchKeyWalletMode(walletMenuKey, opt.value)"
+          >
+            <div class="min-w-0">
+              <div class="flex items-center gap-1.5 text-xs font-semibold text-gray-900 dark:text-white">
+                <span>{{ opt.title }}</span>
+                <span
+                  v-if="opt.badge"
+                  class="rounded bg-indigo-100 px-1 py-px text-[9px] font-semibold text-indigo-700 dark:bg-indigo-500/25 dark:text-indigo-200"
+                >
+                  {{ opt.badge }}
+                </span>
+              </div>
+              <p class="mt-0.5 text-[10.5px] leading-4 text-gray-500 dark:text-zinc-400">{{ opt.desc }}</p>
+            </div>
+            <Icon
+              v-if="(walletMenuKey.wallet_billing_mode || (walletMenuKey.wallet_scope === 'team' ? 'team' : 'personal')) === opt.value"
+              name="check"
+              size="sm"
+              class="mt-0.5 shrink-0 text-violet-600 dark:text-violet-300"
+              :stroke-width="2.5"
+            />
+          </button>
+        </div>
+      </div>
+    </Teleport>
+
     <!-- Create/Edit Modal -->
     <BaseDialog
       :show="showCreateModal || showEditModal"
@@ -768,6 +841,91 @@
               />
             </template>
           </Select>
+        </div>
+
+        <!-- Unified Billing Wallet Policy (shown when user belongs to an active team or key currently uses team policy) -->
+        <div
+          v-if="showWalletPolicySection"
+          data-testid="key-form-wallet-policy"
+          class="space-y-3 rounded-2xl border border-violet-200/80 bg-gradient-to-br from-violet-50/50 via-white to-indigo-50/30 p-4 dark:border-violet-400/20 dark:from-violet-950/20 dark:via-[#1b202e] dark:to-indigo-950/15"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <label class="text-xs font-semibold text-gray-900 dark:text-white">
+                {{ isEn ? 'Billing Wallet & Concurrency Policy' : '计费钱包与并发策略' }}
+              </label>
+              <p class="mt-0.5 text-[11px] text-gray-500 dark:text-zinc-400">
+                {{
+                  activeTeam
+                    ? (isEn
+                        ? `Current team: ${activeTeam.name}. Leaving the team reverts this key to personal automatically.`
+                        : `当前所属团队：${activeTeam.name}。退团或被移出后将自动切回个人钱包，无需更换密钥。`)
+                    : (isEn
+                        ? 'You are not in an active team. Switch back to personal wallet.'
+                        : '当前暂无活跃团队，仅支持使用个人钱包。')
+                }}
+              </p>
+            </div>
+          </div>
+
+          <div class="grid gap-2 sm:grid-cols-3">
+            <button
+              v-for="opt in walletBillingModeOptions"
+              :key="opt.value"
+              type="button"
+              :disabled="opt.disabled"
+              :data-testid="`key-wallet-mode-opt-${opt.value}`"
+              class="relative flex flex-col items-start rounded-xl border p-2.5 text-left transition-all disabled:cursor-not-allowed disabled:opacity-45"
+              :class="
+                formData.wallet_billing_mode === opt.value
+                  ? 'border-violet-500 bg-white shadow-xs ring-1 ring-violet-500/40 dark:border-violet-400 dark:bg-violet-500/15 dark:ring-violet-400/35'
+                  : 'border-gray-200/90 bg-white/80 hover:border-violet-300 dark:border-white/10 dark:bg-white/[0.03] dark:hover:border-white/25'
+              "
+              @click="formData.wallet_billing_mode = opt.value"
+            >
+              <div class="flex w-full items-center justify-between gap-1">
+                <span class="text-xs font-semibold text-gray-900 dark:text-white">{{ opt.title }}</span>
+                <span
+                  v-if="opt.badge"
+                  class="rounded bg-indigo-100 px-1.5 py-0.5 text-[9.5px] font-semibold text-indigo-700 dark:bg-indigo-500/25 dark:text-indigo-200"
+                >
+                  {{ opt.badge }}
+                </span>
+              </div>
+              <p class="mt-1 text-[11px] leading-4 text-gray-500 dark:text-zinc-400">
+                {{ opt.desc }}
+              </p>
+            </button>
+          </div>
+
+          <div
+            v-if="formData.wallet_billing_mode !== 'personal' && !canUseTeamWalletForKeys && activeTeam"
+            class="rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-[11px] text-amber-800 dark:border-amber-500/30 dark:bg-amber-950/30 dark:text-amber-200"
+          >
+            {{
+              isEn
+                ? 'Your team currently restricts regular members from enabling team billing on keys. Ask a team admin to allow member keys.'
+                : '当前团队未向普通成员开放团队密钥权限，请联系团队管理员在「设置」中开启成员密钥权限。'
+            }}
+          </div>
+
+          <div
+            v-if="formData.wallet_billing_mode !== 'personal' && activeTeamProjects.length > 0"
+            class="pt-1"
+          >
+            <label class="input-label !text-xs">
+              {{ isEn ? 'Team Default Project (Optional)' : '团队默认归因项目（可选）' }}
+            </label>
+            <select
+              v-model.number="formData.team_default_project_id"
+              class="input !py-1.5 !text-xs mt-1 w-full"
+            >
+              <option :value="0">{{ isEn ? 'No default project' : '不指定默认项目' }}</option>
+              <option v-for="proj in activeTeamProjects" :key="proj.id" :value="proj.id">
+                {{ proj.name }} ({{ proj.code }})
+              </option>
+            </select>
+          </div>
         </div>
 
         <!-- Custom Key Section (only for create) -->
@@ -1414,7 +1572,9 @@ import BulkEditKeysModal from '@/components/keys/BulkEditKeysModal.vue'
 	import GroupBadge from '@/components/common/GroupBadge.vue'
 	import GroupOptionItem from '@/components/common/GroupOptionItem.vue'
 	import WalletScopeBadge from '@/components/common/WalletScopeBadge.vue'
-	import type { ApiKey, Group, PublicSettings, SubscriptionType, GroupPlatform, UpdateApiKeyRequest } from '@/types'
+	import { teamAPI } from '@/api/team'
+	import type { ApiKey, Group, PublicSettings, SubscriptionType, GroupPlatform, UpdateApiKeyRequest, WalletBillingMode } from '@/types'
+	import type { Team, TeamProject } from '@/types/team'
 import type { Column } from '@/components/common/types'
 import type { BatchApiKeyUsageStats } from '@/api/usage'
 import { formatDateTime } from '@/utils/format'
@@ -1608,11 +1768,17 @@ const walletScopeFilterOptions = computed(() => [
   { value: 'team' as const, label: isEn.value ? 'Team' : '团队钱包' },
 ])
 
+const isTeamBilledKey = (k: ApiKey) =>
+  k.wallet_billing_mode === 'team' ||
+  k.wallet_billing_mode === 'team_then_personal' ||
+  k.wallet_scope === 'team' ||
+  (k.team_id != null && k.team_id > 0)
+
 const displayedApiKeys = computed(() => {
   const list = apiKeys.value || []
   if (filterWalletScope.value === 'all') return list
   return list.filter((k) => {
-    const isTeam = k.wallet_scope === 'team' || (k.team_id != null && k.team_id > 0)
+    const isTeam = isTeamBilledKey(k)
     return filterWalletScope.value === 'team' ? isTeam : !isTeam
   })
 })
@@ -1690,7 +1856,7 @@ const keysSummary = computed(() => {
   const groupNames = [...new Set(list.map((k) => k.group?.name).filter((n): n is string => Boolean(n)))]
   const quotaProtectedCount = list.filter((k) => Number(k.quota || 0) > 0).length
   const ipProtectedCount = list.filter((k) => (k.ip_whitelist?.length || 0) > 0 || (k.ip_blacklist?.length || 0) > 0).length
-  const teamCount = list.filter((k) => k.wallet_scope === 'team' || (k.team_id != null && k.team_id > 0)).length
+  const teamCount = list.filter((k) => isTeamBilledKey(k)).length
   return {
     total,
     active,
@@ -1762,6 +1928,8 @@ const formData = ref({
   name: '',
   group_id: null as number | null,
   status: 'active' as 'active' | 'inactive',
+  wallet_billing_mode: 'personal' as WalletBillingMode,
+  team_default_project_id: 0,
   use_custom_key: false,
   custom_key: '',
   enable_ip_restriction: false,
@@ -2059,14 +2227,140 @@ const handleSort = (key: string, order: 'asc' | 'desc') => {
   loadApiKeys()
 }
 
+const activeTeam = ref<Team | null>(null)
+const teamProjects = ref<TeamProject[]>([])
+const walletMenuKey = ref<ApiKey | null>(null)
+const walletMenuPosition = ref<{ top: number; left: number } | null>(null)
+const walletMenuRef = ref<HTMLElement | null>(null)
+const switchingWalletKeyId = ref<number | null>(null)
+
+const teamWorkspaceWritesEnabled = computed(() =>
+  Boolean((publicSettings.value ?? appStore.cachedPublicSettings)?.team_workspace_enabled)
+)
+
+const activeTeamProjects = computed(() =>
+  teamProjects.value.filter((p) => p.status === 'active')
+)
+
+const canUseTeamWalletForKeys = computed(() => {
+  const team = activeTeam.value
+  if (!team || team.status !== 'active') return false
+  if (!teamWorkspaceWritesEnabled.value) return false
+  if (team.role === 'owner' || team.role === 'admin' || team.role === 'site_admin') return true
+  return Boolean(team.allow_member_create_key)
+})
+
+const canSwitchTeamWallet = computed(() => Boolean(activeTeam.value && activeTeam.value.status === 'active' && teamWorkspaceWritesEnabled.value))
+
+const showWalletPolicySection = computed(() => {
+  if (activeTeam.value && activeTeam.value.status === 'active' && teamWorkspaceWritesEnabled.value) {
+    return true
+  }
+  return showEditModal.value && (formData.value.wallet_billing_mode !== 'personal' || Boolean(selectedKey.value?.team_id))
+})
+
+const walletBillingModeOptions = computed(() => {
+  const teamDisabled = !canUseTeamWalletForKeys.value
+  return [
+    {
+      value: 'personal' as WalletBillingMode,
+      title: isEn.value ? 'Personal Wallet' : '仅个人钱包',
+      badge: '',
+      desc: isEn.value
+        ? 'Personal balance & personal concurrency only.'
+        : '仅扣个人余额，仅走个人并发（团队并发不参与）。',
+      disabled: false,
+    },
+    {
+      value: 'team_then_personal' as WalletBillingMode,
+      title: isEn.value ? 'Team First' : '优先团队 · 个人兜底',
+      badge: isEn.value ? 'Rec' : '推荐',
+      desc: isEn.value
+        ? 'Charges team first; falls back to personal wallet if exhausted.'
+        : '优先扣团队并享团队并发，不足或离团自动转个人。',
+      disabled: teamDisabled,
+    },
+    {
+      value: 'team' as WalletBillingMode,
+      title: isEn.value ? 'Team Only' : '仅团队钱包',
+      badge: '',
+      desc: isEn.value
+        ? 'Strict team wallet; errors out if team funds/budget run out.'
+        : '严格扣团队钱包与并发，余额或预算不足不扣个人钱。',
+      disabled: teamDisabled,
+    },
+  ]
+})
+
+const loadActiveTeamContext = async () => {
+  if (typeof teamAPI?.listTeams !== 'function') return
+  try {
+    const list = await teamAPI.listTeams({ limit: 10 })
+    const found = (list || []).find((item) => item.status === 'active') || null
+    activeTeam.value = found
+    if (found) {
+      teamProjects.value = await teamAPI.listProjects(found.id, { limit: 100 }).catch(() => [])
+    } else {
+      teamProjects.value = []
+    }
+  } catch {
+    activeTeam.value = null
+    teamProjects.value = []
+  }
+}
+
+const openWalletModeMenu = (key: ApiKey, event: MouseEvent) => {
+  if (walletMenuKey.value?.id === key.id) {
+    walletMenuKey.value = null
+    walletMenuPosition.value = null
+    return
+  }
+  const btn = event.currentTarget as HTMLElement | null
+  if (!btn) return
+  const rect = btn.getBoundingClientRect()
+  const menuWidth = 256
+  const estHeight = 230
+  const left = Math.max(8, Math.min(rect.left, window.innerWidth - menuWidth - 8))
+  const top =
+    rect.bottom + estHeight + 8 > window.innerHeight && rect.top > estHeight
+      ? Math.max(8, rect.top - estHeight - 6)
+      : rect.bottom + 6
+  walletMenuKey.value = key
+  walletMenuPosition.value = { top, left }
+}
+
+const switchKeyWalletMode = async (key: ApiKey, mode: WalletBillingMode) => {
+  const currentMode = key.wallet_billing_mode || (key.wallet_scope === 'team' ? 'team' : 'personal')
+  walletMenuKey.value = null
+  walletMenuPosition.value = null
+  if (currentMode === mode) return
+  switchingWalletKeyId.value = key.id
+  try {
+    await keysAPI.update(key.id, { wallet_billing_mode: mode })
+    appStore.showSuccess(
+      isEn.value ? 'Billing wallet updated' : '扣费钱包策略已切换，立即生效'
+    )
+    await loadApiKeys()
+  } catch (error: any) {
+    const msg = error?.response?.data?.message || error?.message || t('keys.failedToSave')
+    appStore.showError(msg)
+  } finally {
+    switchingWalletKeyId.value = null
+  }
+}
+
 const editKey = (key: ApiKey) => {
   selectedKey.value = key
   const hasIPRestriction = (key.ip_whitelist?.length > 0) || (key.ip_blacklist?.length > 0)
   const hasExpiration = !!key.expires_at
+  const resolvedMode: WalletBillingMode =
+    key.wallet_billing_mode || (key.wallet_scope === 'team' || (key.team_id != null && key.team_id > 0) ? 'team' : 'personal')
   formData.value = {
     name: key.name,
     group_id: key.group_id,
     status: key.status === 'quota_exhausted' || key.status === 'expired' ? 'inactive' : key.status,
+    wallet_billing_mode: resolvedMode,
+    team_default_project_id: key.team_default_project_id ?? 0,
     use_custom_key: false,
     custom_key: '',
     enable_ip_restriction: hasIPRestriction,
@@ -2156,6 +2450,10 @@ const closeGroupSelector = (event: MouseEvent) => {
   if (columnDropdownRef.value && !columnDropdownRef.value.contains(target)) {
     showColumnDropdown.value = false
   }
+  if (walletMenuRef.value && !walletMenuRef.value.contains(target)) {
+    walletMenuKey.value = null
+    walletMenuPosition.value = null
+  }
 }
 
 const confirmDelete = (key: ApiKey) => {
@@ -2231,6 +2529,12 @@ const handleSubmit = async () => {
         rate_limit_1d: rateLimitData.rate_limit_1d,
         rate_limit_7d: rateLimitData.rate_limit_7d,
       }
+      if (showWalletPolicySection.value) {
+        updates.wallet_billing_mode = formData.value.wallet_billing_mode
+        if (formData.value.wallet_billing_mode !== 'personal') {
+          updates.team_default_project_id = formData.value.team_default_project_id || 0
+        }
+      }
       if (shouldSubmitEditStatus(selectedKey.value, formData.value.status)) {
         updates.status = formData.value.status
       }
@@ -2238,6 +2542,13 @@ const handleSubmit = async () => {
       appStore.showSuccess(t('keys.keyUpdatedSuccess'))
     } else {
       const customKey = formData.value.use_custom_key ? formData.value.custom_key : undefined
+      const walletOptions =
+        showWalletPolicySection.value && formData.value.wallet_billing_mode !== 'personal'
+          ? {
+              wallet_billing_mode: formData.value.wallet_billing_mode,
+              team_default_project_id: formData.value.team_default_project_id || null,
+            }
+          : undefined
       await keysAPI.create(
         formData.value.name,
         formData.value.group_id,
@@ -2246,7 +2557,9 @@ const handleSubmit = async () => {
         ipBlacklist,
         quota,
         expiresInDays,
-        rateLimitData
+        rateLimitData,
+        undefined,
+        walletOptions
       )
       appStore.showSuccess(t('keys.keyCreatedSuccess'))
       // Only advance tour if active, on submit step, and creation succeeded
@@ -2257,7 +2570,7 @@ const handleSubmit = async () => {
     closeModals()
     loadApiKeys()
   } catch (error: any) {
-    const errorMsg = error.response?.data?.detail || t('keys.failedToSave')
+    const errorMsg = error.response?.data?.detail || error.response?.data?.message || t('keys.failedToSave')
     appStore.showError(errorMsg)
     // Don't advance tour on error
   } finally {
@@ -2293,6 +2606,8 @@ const closeModals = () => {
     name: '',
     group_id: null,
     status: 'active',
+    wallet_billing_mode: 'personal',
+    team_default_project_id: 0,
     use_custom_key: false,
     custom_key: '',
     enable_ip_restriction: false,
@@ -2444,6 +2759,18 @@ onMounted(() => {
   loadGroups()
   loadUserGroupRates()
   loadPublicSettings()
+  void loadActiveTeamContext().then(() => {
+    if (typeof window === 'undefined') return
+    const params = new URLSearchParams(window.location.search)
+    const qCreate = params.get('create')
+    const qWallet = params.get('wallet') || ''
+    if (qCreate === '1' || qCreate === 'true') {
+      if ((qWallet === 'team' || qWallet === 'team_then_personal') && canUseTeamWalletForKeys.value) {
+        formData.value.wallet_billing_mode = qWallet
+      }
+      showCreateModal.value = true
+    }
+  })
   document.addEventListener('click', closeGroupSelector)
   resetTimer = setInterval(() => { now.value = new Date() }, 60000)
 })

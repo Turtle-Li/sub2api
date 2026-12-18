@@ -177,6 +177,9 @@ func (r *apiKeyRepository) GetByID(ctx context.Context, id int64) (*service.APIK
 	if err := r.attachBundleKeyScopes(ctx, keys); err != nil {
 		return nil, err
 	}
+	if err := r.attachTeamWalletBindings(ctx, keys); err != nil {
+		return nil, err
+	}
 	return &keys[0], nil
 }
 
@@ -341,13 +344,13 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 		return nil, err
 	}
 	apiKey := apiKeyEntityToService(m)
-	if err := r.attachTeamSnapshot(ctx, apiKey); err != nil {
-		return nil, err
-	}
-	if apiKey.User != nil && apiKey.Team == nil && !service.IsTeamPrincipalEmail(apiKey.User.Email) {
+	if apiKey.User != nil {
 		if err := loadUsersMembershipStatus(ctx, r.client, r.sql, []int64{apiKey.User.ID}, map[int64]*service.User{apiKey.User.ID: apiKey.User}); err != nil {
 			return nil, err
 		}
+	}
+	if err := r.attachTeamSnapshot(ctx, apiKey); err != nil {
+		return nil, err
 	}
 	if db, ok := r.sql.(*sql.DB); ok && db != nil && apiKey.GroupID != nil {
 		if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM group_bundles WHERE group_id=$1)`, *apiKey.GroupID).Scan(&apiKey.IsBundleCredential); err != nil {
@@ -533,6 +536,13 @@ func (r *apiKeyRepository) DeleteWithAudit(ctx context.Context, id int64) error 
 
 	if err := r.deleteWithTombstone(ctx, exec, id, tombstoneKey); err != nil {
 		return err
+	}
+	if exec.Driver().Dialect() == dialect.Postgres {
+		_, _ = exec.ExecContext(ctx, `DELETE FROM api_key_wallet_policies WHERE api_key_id = $1`, id)
+		_, _ = exec.ExecContext(ctx, `
+			DELETE FROM team_api_key_bindings b
+			USING api_keys k
+			WHERE b.api_key_id = $1 AND k.id = b.api_key_id AND b.key_scope = 'member' AND k.user_id = b.member_user_id`, id)
 	}
 
 	if tx != nil {

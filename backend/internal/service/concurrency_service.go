@@ -1072,12 +1072,34 @@ func cloneAccountLoadMap(loadMap map[int64]*AccountLoadInfo) map[int64]*AccountL
 	return clone
 }
 
+// TeamMemberConcurrencyKey identifies a member's in-flight team concurrency counter.
+type TeamMemberConcurrencyKey struct {
+	TeamID int64
+	UserID int64
+}
+
+type teamMemberConcurrencyBatchReader interface {
+	GetTeamMemberConcurrencyBatch(ctx context.Context, members []TeamMemberConcurrencyKey) (map[int64]int, error)
+}
+
 // GetUsersLoadBatch returns load info for multiple users.
 func (s *ConcurrencyService) GetUsersLoadBatch(ctx context.Context, users []UserWithConcurrency) (map[int64]*UserLoadInfo, error) {
 	if s.cache == nil {
 		return map[int64]*UserLoadInfo{}, nil
 	}
 	return s.cache.GetUsersLoadBatch(ctx, users)
+}
+
+// GetTeamMemberConcurrencyBatch returns live team-channel in-flight concurrency counts keyed by user ID.
+func (s *ConcurrencyService) GetTeamMemberConcurrencyBatch(ctx context.Context, members []TeamMemberConcurrencyKey) (map[int64]int, error) {
+	if s == nil || s.cache == nil || len(members) == 0 {
+		return map[int64]int{}, nil
+	}
+	reader, ok := s.cache.(teamMemberConcurrencyBatchReader)
+	if !ok {
+		return map[int64]int{}, nil
+	}
+	return reader.GetTeamMemberConcurrencyBatch(ctx, members)
 }
 
 // CleanupExpiredAccountSlots removes expired slots for one account (background task).

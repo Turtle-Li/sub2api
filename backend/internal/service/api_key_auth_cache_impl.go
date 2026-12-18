@@ -14,7 +14,7 @@ import (
 	"github.com/dgraph-io/ristretto"
 )
 
-const apiKeyAuthSnapshotVersion = 1032
+const apiKeyAuthSnapshotVersion = 1033
 
 type apiKeyAuthCacheConfig struct {
 	l1Size        int
@@ -364,6 +364,56 @@ func (s *APIKeyService) applyAuthCacheEntry(key string, entry *APIKeyAuthCacheEn
 	return s.snapshotToAPIKey(key, entry.Snapshot), true, nil
 }
 
+func buildAuthUserSnapshot(ctx context.Context, user *User, groupID *int64, rateRepo UserGroupRateRepository) APIKeyAuthUserSnapshot {
+	snap := APIKeyAuthUserSnapshot{
+		ID:                         user.ID,
+		Status:                     user.Status,
+		Role:                       user.Role,
+		Balance:                    user.Balance,
+		Concurrency:                user.EffectiveConcurrency(),
+		AllowedGroups:              user.AllowedGroups,
+		Email:                      user.Email,
+		Username:                   user.Username,
+		BalanceNotifyEnabled:       user.BalanceNotifyEnabled,
+		RestrictPublicGroups:       user.RestrictPublicGroups,
+		BalanceNotifyThresholdType: user.BalanceNotifyThresholdType,
+		BalanceNotifyThreshold:     user.BalanceNotifyThreshold,
+		BalanceNotifyExtraEmails:   user.BalanceNotifyExtraEmails,
+		TotalRecharged:             user.TotalRecharged,
+		RPMLimit:                   user.RPMLimit,
+	}
+	if groupID != nil && *groupID > 0 && rateRepo != nil {
+		override, err := rateRepo.GetRPMOverrideByUserAndGroup(ctx, user.ID, *groupID)
+		if err == nil {
+			snap.UserGroupRPMOverride = override
+			snap.UserGroupRPMOverrideGroupID = *groupID
+		}
+	}
+	return snap
+}
+
+func userFromAuthUserSnapshot(snap APIKeyAuthUserSnapshot) *User {
+	return &User{
+		ID:                          snap.ID,
+		Status:                      snap.Status,
+		Role:                        snap.Role,
+		Balance:                     snap.Balance,
+		Concurrency:                 snap.Concurrency,
+		AllowedGroups:               snap.AllowedGroups,
+		Email:                       snap.Email,
+		Username:                    snap.Username,
+		BalanceNotifyEnabled:        snap.BalanceNotifyEnabled,
+		RestrictPublicGroups:        snap.RestrictPublicGroups,
+		BalanceNotifyThresholdType:  snap.BalanceNotifyThresholdType,
+		BalanceNotifyThreshold:      snap.BalanceNotifyThreshold,
+		BalanceNotifyExtraEmails:    snap.BalanceNotifyExtraEmails,
+		TotalRecharged:              snap.TotalRecharged,
+		RPMLimit:                    snap.RPMLimit,
+		UserGroupRPMOverride:        snap.UserGroupRPMOverride,
+		UserGroupRPMOverrideGroupID: snap.UserGroupRPMOverrideGroupID,
+	}
+}
+
 func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) *APIKeyAuthSnapshot {
 	if apiKey == nil || apiKey.User == nil {
 		return nil
@@ -375,12 +425,19 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 		if err := s.concurrencyService.SynchronizeUserConcurrencyAuthorizationFence(ctx, apiKey.User.ID); err != nil {
 			slog.Warn("synchronize user concurrency authorization fence from auth snapshot failed", "user_id", apiKey.User.ID, "err", err)
 		}
+		if apiKey.TeamPrincipalUser != nil && apiKey.TeamPrincipalUser.ID > 0 && apiKey.TeamPrincipalUser.ID != apiKey.User.ID {
+			if err := s.concurrencyService.SynchronizeUserConcurrencyAuthorizationFence(ctx, apiKey.TeamPrincipalUser.ID); err != nil {
+				slog.Warn("synchronize team principal concurrency authorization fence from auth snapshot failed", "user_id", apiKey.TeamPrincipalUser.ID, "err", err)
+			}
+		}
 	}
 	snapshot := &APIKeyAuthSnapshot{
 		Version:            apiKeyAuthSnapshotVersion,
 		APIKeyID:           apiKey.ID,
 		UserID:             apiKey.UserID,
 		GroupID:            apiKey.GroupID,
+		WalletBillingMode:  apiKey.WalletBillingMode,
+		OwnerUserID:        apiKey.OwnerUserID,
 		Team:               apiKey.Team,
 		IsBundleCredential: apiKey.IsBundleCredential,
 		Name:               apiKey.Name,
@@ -393,33 +450,15 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 		RateLimit5h:        apiKey.RateLimit5h,
 		RateLimit1d:        apiKey.RateLimit1d,
 		RateLimit7d:        apiKey.RateLimit7d,
-		User: APIKeyAuthUserSnapshot{
-			ID:                         apiKey.User.ID,
-			Status:                     apiKey.User.Status,
-			Role:                       apiKey.User.Role,
-			Balance:                    apiKey.User.Balance,
-			Concurrency:                apiKey.User.EffectiveConcurrency(),
-			AllowedGroups:              apiKey.User.AllowedGroups,
-			Email:                      apiKey.User.Email,
-			Username:                   apiKey.User.Username,
-			BalanceNotifyEnabled:       apiKey.User.BalanceNotifyEnabled,
-			RestrictPublicGroups:       apiKey.User.RestrictPublicGroups,
-			BalanceNotifyThresholdType: apiKey.User.BalanceNotifyThresholdType,
-			BalanceNotifyThreshold:     apiKey.User.BalanceNotifyThreshold,
-			BalanceNotifyExtraEmails:   apiKey.User.BalanceNotifyExtraEmails,
-			TotalRecharged:             apiKey.User.TotalRecharged,
-			RPMLimit:                   apiKey.User.RPMLimit,
-		},
+		User:               buildAuthUserSnapshot(ctx, apiKey.User, apiKey.GroupID, s.userGroupRateRepo),
 	}
-
-	// 填充 (user, group) RPM override —— snapshot 构建时查一次 DB，后续请求零 DB 往返。
-	if apiKey.GroupID != nil && *apiKey.GroupID > 0 && s.userGroupRateRepo != nil {
-		override, err := s.userGroupRateRepo.GetRPMOverrideByUserAndGroup(ctx, apiKey.UserID, *apiKey.GroupID)
-		if err == nil {
-			snapshot.User.UserGroupRPMOverride = override
-			snapshot.User.UserGroupRPMOverrideGroupID = *apiKey.GroupID
-		}
-		// 查询失败时不记录分组，checkRPM 会回退到 DB 查询
+	if apiKey.OwnerUser != nil && apiKey.OwnerUser.ID != apiKey.User.ID {
+		ownerSnap := buildAuthUserSnapshot(ctx, apiKey.OwnerUser, apiKey.GroupID, s.userGroupRateRepo)
+		snapshot.OwnerUser = &ownerSnap
+	}
+	if apiKey.TeamPrincipalUser != nil {
+		principalSnap := buildAuthUserSnapshot(ctx, apiKey.TeamPrincipalUser, apiKey.GroupID, s.userGroupRateRepo)
+		snapshot.TeamPrincipalUser = &principalSnap
 	}
 	if apiKey.Group != nil {
 		snapshot.Group = &APIKeyAuthGroupSnapshot{
@@ -495,6 +534,8 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 		ID:                 snapshot.APIKeyID,
 		UserID:             snapshot.UserID,
 		GroupID:            snapshot.GroupID,
+		WalletBillingMode:  snapshot.WalletBillingMode,
+		OwnerUserID:        snapshot.OwnerUserID,
 		Team:               snapshot.Team,
 		IsBundleCredential: snapshot.IsBundleCredential,
 		Key:                key,
@@ -508,25 +549,15 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 		RateLimit5h:        snapshot.RateLimit5h,
 		RateLimit1d:        snapshot.RateLimit1d,
 		RateLimit7d:        snapshot.RateLimit7d,
-		User: &User{
-			ID:                          snapshot.User.ID,
-			Status:                      snapshot.User.Status,
-			Role:                        snapshot.User.Role,
-			Balance:                     snapshot.User.Balance,
-			Concurrency:                 snapshot.User.Concurrency,
-			AllowedGroups:               snapshot.User.AllowedGroups,
-			Email:                       snapshot.User.Email,
-			Username:                    snapshot.User.Username,
-			BalanceNotifyEnabled:        snapshot.User.BalanceNotifyEnabled,
-			RestrictPublicGroups:        snapshot.User.RestrictPublicGroups,
-			BalanceNotifyThresholdType:  snapshot.User.BalanceNotifyThresholdType,
-			BalanceNotifyThreshold:      snapshot.User.BalanceNotifyThreshold,
-			BalanceNotifyExtraEmails:    snapshot.User.BalanceNotifyExtraEmails,
-			TotalRecharged:              snapshot.User.TotalRecharged,
-			RPMLimit:                    snapshot.User.RPMLimit,
-			UserGroupRPMOverride:        snapshot.User.UserGroupRPMOverride,
-			UserGroupRPMOverrideGroupID: snapshot.User.UserGroupRPMOverrideGroupID,
-		},
+		User:               userFromAuthUserSnapshot(snapshot.User),
+	}
+	if snapshot.OwnerUser != nil {
+		apiKey.OwnerUser = userFromAuthUserSnapshot(*snapshot.OwnerUser)
+	} else if snapshot.OwnerUserID > 0 && snapshot.OwnerUserID == snapshot.User.ID {
+		apiKey.OwnerUser = apiKey.User
+	}
+	if snapshot.TeamPrincipalUser != nil {
+		apiKey.TeamPrincipalUser = userFromAuthUserSnapshot(*snapshot.TeamPrincipalUser)
 	}
 	if snapshot.Group != nil {
 		apiKey.Group = &Group{

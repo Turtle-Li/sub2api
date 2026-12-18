@@ -115,7 +115,7 @@
     <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
       <div
         v-if="isManager"
-        class="rounded-xl border border-gray-200 bg-white p-5 dark:border-dark-700 dark:bg-dark-800"
+        class="rounded-2xl border border-gray-200/80 bg-white p-5 shadow-sm dark:border-dark-700 dark:bg-dark-800"
       >
         <div class="flex items-start justify-between gap-2">
           <div>
@@ -125,10 +125,10 @@
             </p>
           </div>
           <span
-            class="inline-flex rounded-full px-2 py-0.5 text-xs font-medium"
+            class="inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium"
             :class="team.status === 'active'
-              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
-              : 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300'"
+              ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-500/20 dark:bg-emerald-950/40 dark:text-emerald-300'
+              : 'bg-amber-50 text-amber-700 ring-1 ring-amber-500/20 dark:bg-amber-950/40 dark:text-amber-300'"
           >
             {{ t(`team.status.${team.status}`) }}
           </span>
@@ -138,13 +138,13 @@
           <span>{{ t('team.overview.refundablePaid') }}: {{ formatCredit(wallet?.wallet_available_paid) }}</span>
         </div>
         <div v-if="writesEnabled && team.status === 'active'" class="mt-4 flex flex-wrap gap-2">
-          <button type="button" class="btn btn-primary btn-xs" @click="emit('navigate-billing', 'recharge')">
+          <button type="button" class="btn btn-primary btn-xs !rounded-lg" @click="emit('navigate-billing', 'recharge')">
             {{ t('team.overview.quickRecharge') }}
           </button>
           <button
             v-if="isOwner"
             type="button"
-            class="btn btn-secondary btn-xs"
+            class="btn btn-secondary btn-xs !rounded-lg"
             @click="emit('navigate-billing', 'transfer')"
           >
             {{ t('team.overview.quickTransfer') }}
@@ -152,7 +152,7 @@
         </div>
       </div>
 
-      <div class="rounded-xl border border-gray-200 bg-white p-5 dark:border-dark-700 dark:bg-dark-800">
+      <div class="rounded-2xl border border-gray-200/80 bg-white p-5 shadow-sm dark:border-dark-700 dark:bg-dark-800">
         <p class="text-xs font-medium text-gray-500 dark:text-gray-400">
           {{ t('team.overview.periodSpend', { days: trendDays }) }}
         </p>
@@ -164,7 +164,7 @@
         </p>
       </div>
 
-      <div class="rounded-xl border border-gray-200 bg-white p-5 dark:border-dark-700 dark:bg-dark-800">
+      <div class="rounded-2xl border border-gray-200/80 bg-white p-5 shadow-sm dark:border-dark-700 dark:bg-dark-800">
         <p class="text-xs font-medium text-gray-500 dark:text-gray-400">
           {{ t('team.overview.periodRequests', { days: trendDays }) }}
         </p>
@@ -176,7 +176,7 @@
         </p>
       </div>
 
-      <div class="rounded-xl border border-gray-200 bg-white p-5 dark:border-dark-700 dark:bg-dark-800">
+      <div class="rounded-2xl border border-gray-200/80 bg-white p-5 shadow-sm dark:border-dark-700 dark:bg-dark-800">
         <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('team.overview.cacheHitRate') }}</p>
         <p class="mt-2 text-2xl font-semibold tracking-tight text-gray-900 tabular-nums dark:text-white">
           {{ formatCacheHitRate(overview?.cache_hit_rate) }}
@@ -189,7 +189,7 @@
 
     <!-- Team / Self Budget Watermarks & Quick Policy Meta -->
     <div class="grid gap-4 lg:grid-cols-3">
-      <div class="rounded-xl border border-gray-200 bg-white p-5 lg:col-span-2 dark:border-dark-700 dark:bg-dark-800">
+      <div class="rounded-2xl border border-gray-200/80 bg-white p-5 shadow-sm lg:col-span-2 dark:border-dark-700 dark:bg-dark-800">
         <div class="mb-4 flex items-center justify-between">
           <h3 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('team.overview.budgetTitle') }}</h3>
           <div class="inline-flex rounded-lg border border-gray-200 p-0.5 text-xs dark:border-dark-600">
@@ -259,45 +259,68 @@
       </div>
 
       <!-- Governance Meta -->
-      <div class="rounded-xl border border-gray-200 bg-white p-5 dark:border-dark-700 dark:bg-dark-800">
-        <h3 class="text-sm font-semibold text-gray-900 dark:text-white">{{ team.name }}</h3>
-        <p v-if="team.description || team.slug" class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ team.description || team.slug }}</p>
-        <dl class="mt-4 space-y-3 border-t border-gray-100 pt-4 text-xs dark:border-dark-700">
-          <div class="flex items-center justify-between">
-            <dt class="text-gray-500 dark:text-gray-400">{{ t('team.common.role') }}</dt>
-            <dd class="font-medium text-gray-900 dark:text-white">{{ t(`team.roles.${team.role}`) }}</dd>
+      <div class="rounded-2xl border border-gray-200/80 bg-white p-5 shadow-sm dark:border-dark-700 dark:bg-dark-800">
+        <div class="flex items-start justify-between gap-2">
+          <div class="min-w-0">
+            <h3 class="truncate text-sm font-semibold text-gray-900 dark:text-white">{{ team.name }}</h3>
+            <p v-if="team.description || team.slug" class="mt-1 truncate text-xs text-gray-500 dark:text-gray-400">{{ team.description || team.slug }}</p>
           </div>
-          <div v-if="isManager" class="flex items-center justify-between">
-            <dt class="text-gray-500 dark:text-gray-400">{{ t('team.overview.concurrencyRpm') }}</dt>
-            <dd class="font-medium tabular-nums text-gray-900 dark:text-white">
-              {{ team.concurrency || t('team.common.unlimited') }} / {{ team.rpm_limit || t('team.common.unlimited') }}
+          <span class="shrink-0 rounded-full bg-violet-50 px-2 py-0.5 text-[11px] font-medium text-violet-700 dark:bg-violet-500/15 dark:text-violet-300">
+            {{ t(`team.roles.${team.role}`) }}
+          </span>
+        </div>
+        <dl class="mt-4 space-y-3 border-t border-gray-100 pt-4 text-xs dark:border-dark-700">
+          <div v-if="isManager" class="flex items-center justify-between gap-2">
+            <dt class="text-gray-500 dark:text-gray-400">{{ isEnLocale ? 'Team Concurrency Pool / RPM' : '团队并发总池 / RPM' }}</dt>
+            <dd class="font-semibold tabular-nums text-gray-900 dark:text-white">
+              {{ (team.effective_concurrency ?? team.concurrency) || t('team.common.unlimited') }} / {{ team.rpm_limit || t('team.common.unlimited') }}
             </dd>
           </div>
-          <div v-if="isManager" class="flex items-center justify-between">
+          <div v-if="isManager" class="flex items-center justify-between gap-2">
             <dt class="text-gray-500 dark:text-gray-400">{{ t('team.overview.allowedGroups') }}</dt>
             <dd class="font-medium tabular-nums text-gray-900 dark:text-white">
               {{ availableGroups.length > 0 ? `${availableGroups.length}` : t('team.overview.publicGroupsDefault') }}
             </dd>
           </div>
-          <div v-if="!isManager && selfMember" class="flex items-center justify-between">
-            <dt class="text-gray-500 dark:text-gray-400">{{ t('team.overview.concurrencyRpm') }}</dt>
-            <dd class="font-medium tabular-nums text-gray-900 dark:text-white">
-              {{ selfMember.concurrency_limit || t('team.common.unlimited') }} / {{ selfMember.rpm_limit || t('team.common.unlimited') }}
+          <div v-if="!isManager && selfMember" class="flex items-center justify-between gap-2">
+            <dt class="text-gray-500 dark:text-gray-400">{{ isEnLocale ? 'My Team Effective Concurrency' : '我的团队生效并发' }}</dt>
+            <dd class="font-semibold tabular-nums text-gray-900 dark:text-white">
+              {{ selfMemberEffectiveConcurrency || t('team.common.unlimited') }}
+              <span v-if="selfMember.rpm_limit" class="font-normal text-gray-400"> / RPM {{ selfMember.rpm_limit }}</span>
+            </dd>
+          </div>
+          <div v-if="!isManager && selfMember" class="flex items-center justify-between gap-2 text-[11px] text-gray-500 dark:text-gray-400">
+            <dt>{{ isEnLocale ? 'Allocation vs Personal' : '团队配额 / 个人并发' }}</dt>
+            <dd class="tabular-nums">
+              {{ selfMember.concurrency_limit > 0 ? selfMember.concurrency_limit : (isEnLocale ? 'Pool' : '共享池') }}
+              · {{ isEnLocale ? 'Personal' : '个人' }} {{ selfMember.personal_effective_concurrency || '—' }}
             </dd>
           </div>
         </dl>
-        <div
-          v-if="isManager && writesEnabled && team.status === 'active'"
-          class="mt-4 border-t border-gray-100 pt-4 dark:border-dark-700"
-        >
+        <p class="mt-3 rounded-xl bg-gray-50/90 px-3 py-2 text-[11px] leading-4 text-gray-500 dark:bg-dark-900/60 dark:text-gray-400">
+          {{
+            isEnLocale
+              ? 'Team traffic uses max(member allocation, personal concurrency) capped by the team pool. Personal wallet requests never use team concurrency.'
+              : '团队请求按「成员配额与个人并发取较高值」生效并受团队总池约束；走个人钱包时仅按个人并发计算。'
+          }}
+        </p>
+        <div class="mt-4 space-y-2 border-t border-gray-100 pt-4 dark:border-dark-700">
           <button
+            v-if="isManager && writesEnabled && team.status === 'active'"
             type="button"
-            class="btn btn-primary btn-sm w-full"
+            class="btn btn-primary btn-sm w-full !rounded-xl"
             data-test="overview-quick-invite-btn"
             @click="emit('navigate-invite')"
           >
             {{ t('team.overview.quickInvite') }}
           </button>
+          <router-link
+            to="/keys"
+            class="btn btn-secondary btn-sm flex w-full items-center justify-center gap-1.5 !rounded-xl"
+          >
+            <span>{{ isEnLocale ? 'Manage Unified API Keys' : '前往统一管理我的 API 密钥' }}</span>
+            <span aria-hidden="true">→</span>
+          </router-link>
         </div>
       </div>
     </div>
@@ -477,6 +500,13 @@ const topProjects = ref<TeamReportBreakdownItem[]>([])
 const isManager = computed(() => isTeamManagerRole(props.team.role))
 const isOwner = computed(() => isTeamOwnerRole(props.team.role))
 const selfMember = computed(() => props.members[0] || null)
+const selfMemberEffectiveConcurrency = computed(() => {
+  const m = selfMember.value
+  if (!m) return 0
+  if (typeof m.effective_team_concurrency === 'number') return m.effective_team_concurrency
+  if (m.concurrency_limit <= 0) return 0
+  return Math.max(m.concurrency_limit, m.personal_effective_concurrency || 0)
+})
 const isSeatMode = computed(
   () => (props.subscription?.billing_mode || props.team.billing_mode) === 'seat_subscription'
 )

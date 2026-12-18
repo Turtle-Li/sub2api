@@ -63,6 +63,10 @@ type CreateAPIKeyRequest struct {
 	RateLimit5h *float64 `json:"rate_limit_5h"`
 	RateLimit1d *float64 `json:"rate_limit_1d"`
 	RateLimit7d *float64 `json:"rate_limit_7d"`
+
+	// Unified wallet billing routing
+	WalletBillingMode    string `json:"wallet_billing_mode"`
+	TeamDefaultProjectID *int64 `json:"team_default_project_id"`
 }
 
 // UpdateAPIKeyRequest represents the update API key request payload
@@ -82,6 +86,10 @@ type UpdateAPIKeyRequest struct {
 	RateLimit1d         *float64 `json:"rate_limit_1d"`
 	RateLimit7d         *float64 `json:"rate_limit_7d"`
 	ResetRateLimitUsage *bool    `json:"reset_rate_limit_usage"` // 重置限速用量
+
+	// Unified wallet billing routing (nil = no change)
+	WalletBillingMode    *string `json:"wallet_billing_mode"`
+	TeamDefaultProjectID *int64  `json:"team_default_project_id"`
 }
 
 func validAPIKeyLimit(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 }
@@ -217,13 +225,15 @@ func (h *APIKeyHandler) Create(c *gin.Context) {
 	}
 
 	svcReq := service.CreateAPIKeyRequest{
-		AllowedCapabilities: req.AllowedCapabilities,
-		Name:                req.Name,
-		GroupID:             req.GroupID,
-		CustomKey:           req.CustomKey,
-		IPWhitelist:         req.IPWhitelist,
-		IPBlacklist:         req.IPBlacklist,
-		ExpiresInDays:       req.ExpiresInDays,
+		AllowedCapabilities:  req.AllowedCapabilities,
+		Name:                 req.Name,
+		GroupID:              req.GroupID,
+		CustomKey:            req.CustomKey,
+		IPWhitelist:          req.IPWhitelist,
+		IPBlacklist:          req.IPBlacklist,
+		ExpiresInDays:        req.ExpiresInDays,
+		WalletBillingMode:    req.WalletBillingMode,
+		TeamDefaultProjectID: req.TeamDefaultProjectID,
 	}
 	if req.Quota != nil {
 		svcReq.Quota = *req.Quota
@@ -273,15 +283,17 @@ func (h *APIKeyHandler) Update(c *gin.Context) {
 	}
 
 	svcReq := service.UpdateAPIKeyRequest{
-		AllowedCapabilities: req.AllowedCapabilities,
-		IPWhitelist:         req.IPWhitelist,
-		IPBlacklist:         req.IPBlacklist,
-		Quota:               req.Quota,
-		ResetQuota:          req.ResetQuota,
-		RateLimit5h:         req.RateLimit5h,
-		RateLimit1d:         req.RateLimit1d,
-		RateLimit7d:         req.RateLimit7d,
-		ResetRateLimitUsage: req.ResetRateLimitUsage,
+		AllowedCapabilities:  req.AllowedCapabilities,
+		IPWhitelist:          req.IPWhitelist,
+		IPBlacklist:          req.IPBlacklist,
+		Quota:                req.Quota,
+		ResetQuota:           req.ResetQuota,
+		RateLimit5h:          req.RateLimit5h,
+		RateLimit1d:          req.RateLimit1d,
+		RateLimit7d:          req.RateLimit7d,
+		ResetRateLimitUsage:  req.ResetRateLimitUsage,
+		WalletBillingMode:    req.WalletBillingMode,
+		TeamDefaultProjectID: req.TeamDefaultProjectID,
 	}
 	if req.Name != "" {
 		svcReq.Name = &req.Name

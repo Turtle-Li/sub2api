@@ -114,7 +114,10 @@ const teamEmptyPredicate = `(
 )`
 
 var teamView = `jsonb_build_object('id',t.id,'slug',t.slug,'name',t.name,'description',t.description,
-	'owner_user_id',t.owner_user_id,'status',t.status,'role',$2::text,'created_at',t.created_at,'updated_at',t.updated_at)
+	'owner_user_id',t.owner_user_id,'status',t.status,'role',$2::text,'created_at',t.created_at,'updated_at',t.updated_at,
+	'owner_email',COALESCE((SELECT ou.email FROM users ou WHERE ou.id=t.owner_user_id AND ou.deleted_at IS NULL),''),
+	'owner_username',COALESCE((SELECT ou.username FROM users ou WHERE ou.id=t.owner_user_id AND ou.deleted_at IS NULL),''),
+	'member_count',(SELECT COUNT(*) FROM team_members tm WHERE tm.team_id=t.id AND tm.status='active'))
 	|| ` + teamSubscriptionSummary("$2::text") + `
 	|| CASE WHEN $2::text IN ('owner','admin','site_admin') THEN jsonb_build_object(
 	'billing_timezone',t.billing_timezone,'pending_billing_timezone',t.pending_billing_timezone,'timezone_effective_at',t.timezone_effective_at,
@@ -212,7 +215,7 @@ func createTeamWorkspaceTx(ctx context.Context, tx *sql.Tx, actor int64, input s
 	}
 	email := fmt.Sprintf("team-principal-%d%s", teamID, service.TeamPrincipalEmailDomain)
 	if err := tx.QueryRowContext(ctx, `INSERT INTO users(email,password_hash,role,status,balance,bonus_balance,concurrency,rpm_limit,balance_notify_enabled,restrict_public_groups)
-		VALUES($1,'!TEAM_PRINCIPAL_NO_LOGIN!','user','active',0,0,5,0,FALSE,FALSE) RETURNING id`, email).Scan(&principal); err != nil {
+		VALUES($1,'!TEAM_PRINCIPAL_NO_LOGIN!','user','active',0,0,$2,0,FALSE,FALSE) RETURNING id`, email, service.DefaultTeamConcurrency).Scan(&principal); err != nil {
 		return 0, err
 	}
 	for _, statement := range []struct {
@@ -221,7 +224,7 @@ func createTeamWorkspaceTx(ctx context.Context, tx *sql.Tx, actor int64, input s
 	}{
 		{`INSERT INTO teams(id,slug,name,description,owner_user_id,principal_user_id,billing_timezone,billing_mode,overage_policy) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'block')`, []any{teamID, input.Slug, input.Name, input.Description, actor, principal, timezone, mode}},
 		{`INSERT INTO team_principals(user_id,team_id) VALUES($1,$2)`, []any{principal, teamID}},
-		{`INSERT INTO team_members(team_id,user_id,role) VALUES($1,$2,'owner')`, []any{teamID, actor}},
+		{`INSERT INTO team_members(team_id,user_id,role,concurrency_limit) VALUES($1,$2,'owner',0)`, []any{teamID, actor}},
 	} {
 		if _, err := tx.ExecContext(ctx, statement.query, statement.args...); err != nil {
 			return 0, err
@@ -252,11 +255,51 @@ func teamJSONRows(ctx context.Context, q teamQueryer, query string, args ...any)
 
 func (r *TeamWorkspaceRepository) List(ctx context.Context, actor int64, siteAdmin bool, after int64, limit int) ([]json.RawMessage, error) {
 	const roleView = `CASE WHEN $2::boolean THEN 'site_admin' ELSE m.role END`
-	return teamJSONRows(ctx, r.db, `SELECT `+strings.ReplaceAll(teamView, "$2::text", "("+roleView+")")+` FROM teams t
+	rows, err := r.db.QueryContext(ctx, `SELECT t.principal_user_id, `+strings.ReplaceAll(teamView, "$2::text", "("+roleView+")")+` FROM teams t
 		JOIN users u ON u.id=t.principal_user_id JOIN users actor ON actor.id=$1 AND actor.status='active' AND actor.deleted_at IS NULL
 		LEFT JOIN team_members m ON m.team_id=t.id AND m.user_id=actor.id AND m.status='active'
 		WHERE t.id>$3 AND (($2::boolean AND actor.role='admin') OR (NOT $2::boolean AND m.role IS NOT NULL AND t.status<>'archived' AND t.deleted_at IS NULL))
 		ORDER BY t.id LIMIT $4`, actor, siteAdmin, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	result := []json.RawMessage{}
+	principals := []int64{}
+	for rows.Next() {
+		var principalID int64
+		var doc json.RawMessage
+		if err = rows.Scan(&principalID, &doc); err != nil {
+			return nil, err
+		}
+		principals = append(principals, principalID)
+		result = append(result, doc)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	if siteAdmin && len(result) > 0 && r.concurrency != nil {
+		batch := make([]service.UserWithConcurrency, len(principals))
+		for i, pid := range principals {
+			batch[i] = service.UserWithConcurrency{ID: pid, MaxConcurrency: 1}
+		}
+		if loadMap, loadErr := r.concurrency.GetUsersLoadBatch(ctx, batch); loadErr == nil {
+			for i, pid := range principals {
+				current := 0
+				if info := loadMap[pid]; info != nil {
+					current = info.CurrentConcurrency
+				}
+				var obj map[string]any
+				if err := json.Unmarshal(result[i], &obj); err == nil {
+					obj["current_concurrency"] = current
+					if patched, err := json.Marshal(obj); err == nil {
+						result[i] = patched
+					}
+				}
+			}
+		}
+	}
+	return result, nil
 }
 
 func (r *TeamWorkspaceRepository) Get(ctx context.Context, teamID, actor int64, siteAdmin bool) (json.RawMessage, error) {
@@ -522,6 +565,23 @@ func (r *TeamWorkspaceRepository) SetStatus(ctx context.Context, teamID, actor i
 			return err
 		}
 		if status == "archived" {
+			// Revert all unified user-owned keys for this team's members back to personal wallet billing.
+			if _, err = tx.ExecContext(ctx, `UPDATE api_key_wallet_policies wp
+				SET billing_mode = 'personal', updated_at = NOW()
+				FROM api_keys k
+				JOIN team_members tm ON tm.user_id = k.user_id AND tm.team_id = $1
+				WHERE wp.api_key_id = k.id
+				  AND wp.billing_mode <> 'personal'`, teamID); err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(ctx, `DELETE FROM team_api_key_bindings b
+				USING api_keys k
+				WHERE b.api_key_id = k.id
+				  AND b.team_id = $1
+				  AND b.key_scope = 'member'
+				  AND k.user_id = b.member_user_id`, teamID); err != nil {
+				return err
+			}
 			// Release single-team partial unique constraint so former members of an archived team can join/create another team.
 			if _, err = tx.ExecContext(ctx, `UPDATE team_members SET status='removed',removed_at=COALESCE(removed_at,NOW()),updated_at=NOW() WHERE team_id=$1 AND status<>'removed'`, teamID); err != nil {
 				return err

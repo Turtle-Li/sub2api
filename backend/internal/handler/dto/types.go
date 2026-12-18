@@ -94,9 +94,12 @@ type APIKey struct {
 	Reset1dAt     *time.Time `json:"reset_1d_at,omitempty"`
 	Reset7dAt     *time.Time `json:"reset_7d_at,omitempty"`
 
-	TeamID      *int64 `json:"team_id,omitempty"`
-	TeamName    string `json:"team_name,omitempty"`
-	WalletScope string `json:"wallet_scope,omitempty"`
+	TeamID               *int64 `json:"team_id,omitempty"`
+	TeamName             string `json:"team_name,omitempty"`
+	WalletScope          string `json:"wallet_scope,omitempty"`
+	WalletBillingMode    string `json:"wallet_billing_mode,omitempty"`
+	TeamDefaultProjectID *int64 `json:"team_default_project_id,omitempty"`
+	TeamBindingStatus    string `json:"team_binding_status,omitempty"`
 
 	User  *User  `json:"user,omitempty"`
 	Group *Group `json:"group,omitempty"`

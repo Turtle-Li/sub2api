@@ -1,7 +1,7 @@
 <template>
   <div class="space-y-6">
     <!-- Owner Governance Settings -->
-    <div class="rounded-xl border border-gray-200 bg-white p-5 dark:border-dark-700 dark:bg-dark-800">
+    <div class="rounded-2xl border border-gray-200/80 bg-white p-5 shadow-sm dark:border-dark-700 dark:bg-dark-800">
       <div class="mb-4 flex items-center justify-between">
         <h3 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('team.settings.generalTitle') }}</h3>
         <span v-if="!isOwner" class="text-xs text-gray-400">仅所有者可修改</span>
@@ -58,39 +58,39 @@
         </div>
 
         <!-- Platform-Governed Team Quotas (Read-only for team owner; managed via membership tier or platform admin) -->
-        <div class="rounded-xl border border-gray-200/80 bg-gray-50/70 p-4 dark:border-dark-700 dark:bg-dark-900/40">
+        <div class="rounded-2xl border border-gray-200/80 bg-gray-50/70 p-4 dark:border-dark-700 dark:bg-dark-900/40">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <h4 class="text-xs font-semibold text-gray-800 dark:text-gray-200">平台核定配额（只读）</h4>
             <span class="text-[11px] text-gray-500 dark:text-gray-400">
-              由团队累计充值会员等级（Lv.{{ team.membership_level ?? 0 }}）或平台管理员核定，成员限额请在「成员」页分配
+              默认团队总池 50 并发、新成员默认 5 并发（取成员配额与个人并发较高值）；由团队等级 Lv.{{ team.membership_level ?? 0 }} 或平台管理员核定
             </span>
           </div>
           <div class="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-            <div class="rounded-lg bg-white px-3 py-2 dark:bg-dark-800">
-              <div class="text-[11px] text-gray-500 dark:text-gray-400">团队有效并发</div>
+            <div class="rounded-xl border border-gray-100 bg-white px-3 py-2.5 dark:border-dark-700/70 dark:bg-dark-800">
+              <div class="text-[11px] text-gray-500 dark:text-gray-400">团队并发总池</div>
               <div class="mt-0.5 font-mono text-sm font-semibold tabular-nums text-gray-900 dark:text-white">
-                {{ team.effective_concurrency ?? team.concurrency ?? 5 }}
+                {{ team.effective_concurrency ?? team.concurrency ?? 50 }}
               </div>
             </div>
-            <div class="rounded-lg bg-white px-3 py-2 dark:bg-dark-800">
+            <div class="rounded-xl border border-gray-100 bg-white px-3 py-2.5 dark:border-dark-700/70 dark:bg-dark-800">
               <div class="text-[11px] text-gray-500 dark:text-gray-400">团队 RPM 上限</div>
               <div class="mt-0.5 font-mono text-sm font-semibold tabular-nums text-gray-900 dark:text-white">
                 {{ team.rpm_limit ? team.rpm_limit : t('team.common.unlimited') }}
               </div>
             </div>
-            <div class="rounded-lg bg-white px-3 py-2 dark:bg-dark-800">
+            <div class="rounded-xl border border-gray-100 bg-white px-3 py-2.5 dark:border-dark-700/70 dark:bg-dark-800">
               <div class="text-[11px] text-gray-500 dark:text-gray-400">最大成员数</div>
               <div class="mt-0.5 font-mono text-sm font-semibold tabular-nums text-gray-900 dark:text-white">
                 {{ team.max_members ?? 50 }}
               </div>
             </div>
-            <div class="rounded-lg bg-white px-3 py-2 dark:bg-dark-800">
+            <div class="rounded-xl border border-gray-100 bg-white px-3 py-2.5 dark:border-dark-700/70 dark:bg-dark-800">
               <div class="text-[11px] text-gray-500 dark:text-gray-400">团队最大 Key 数</div>
               <div class="mt-0.5 font-mono text-sm font-semibold tabular-nums text-gray-900 dark:text-white">
                 {{ team.max_api_keys ?? 200 }}
               </div>
             </div>
-            <div class="rounded-lg bg-white px-3 py-2 dark:bg-dark-800">
+            <div class="rounded-xl border border-gray-100 bg-white px-3 py-2.5 dark:border-dark-700/70 dark:bg-dark-800">
               <div class="text-[11px] text-gray-500 dark:text-gray-400">团队声纹配额</div>
               <div class="mt-0.5 font-mono text-sm font-semibold tabular-nums text-gray-900 dark:text-white">
                 {{ team.membership_max_custom_voices ?? 0 }} 个

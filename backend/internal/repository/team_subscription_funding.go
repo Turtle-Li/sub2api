@@ -61,7 +61,7 @@ func (r *apiKeyRepository) ValidateAndStampTeamBalanceAdmission(
 	err = tx.QueryRowContext(ctx, `WITH eligible AS MATERIALIZED (
 		SELECT t.id FROM teams t
 		JOIN team_api_key_bindings b ON b.api_key_id=$2 AND b.team_id=t.id AND b.status='active'
-		JOIN api_keys k ON k.id=b.api_key_id AND k.user_id=t.principal_user_id AND k.deleted_at IS NULL AND k.status='active'
+		JOIN api_keys k ON k.id=b.api_key_id AND (k.user_id=t.principal_user_id OR (b.key_scope='member' AND k.user_id=b.member_user_id)) AND k.deleted_at IS NULL AND k.status='active'
 		WHERE t.id=$1 AND t.principal_user_id=$3 AND t.billing_mode='balance' AND t.status='active' AND t.deleted_at IS NULL
 		FOR NO KEY UPDATE OF t
 	) SELECT clock_timestamp() FROM eligible`, teamID, key.ID, key.UserID).Scan(&at)
@@ -185,7 +185,7 @@ func (r *apiKeyRepository) StampTeamBalanceAdmission(ctx context.Context, key *s
 	var at time.Time
 	err := q.QueryRowContext(ctx, `WITH eligible AS MATERIALIZED (
   SELECT t.id FROM teams t JOIN team_api_key_bindings b ON b.api_key_id=$2 AND b.team_id=t.id AND b.status='active'
-  JOIN api_keys k ON k.id=b.api_key_id AND k.user_id=t.principal_user_id AND k.deleted_at IS NULL AND k.status='active'
+  JOIN api_keys k ON k.id=b.api_key_id AND (k.user_id=t.principal_user_id OR (b.key_scope='member' AND k.user_id=b.member_user_id)) AND k.deleted_at IS NULL AND k.status='active'
   WHERE t.id=$1 AND t.principal_user_id=$3 AND t.billing_mode='balance' AND t.status='active' AND t.deleted_at IS NULL
   FOR NO KEY UPDATE OF t
  ) SELECT clock_timestamp() FROM eligible`, key.Team.TeamID, key.ID, key.UserID).Scan(&at)
@@ -263,7 +263,7 @@ func teamFundingRead(ctx context.Context, q teamQueryer, key *service.APIKey, no
  FROM teams t CROSS JOIN (SELECT COALESCE($4::timestamptz,statement_timestamp()) AS at) admission
  JOIN users u ON u.id=t.principal_user_id AND u.status='active' AND u.deleted_at IS NULL AND u.bonus_balance=0
  JOIN team_api_key_bindings b ON b.team_id=t.id AND b.api_key_id=$2 AND b.status='active'
- JOIN api_keys k ON k.id=b.api_key_id AND k.user_id=u.id AND k.deleted_at IS NULL AND k.status='active'
+ JOIN api_keys k ON k.id=b.api_key_id AND (k.user_id=u.id OR (b.key_scope='member' AND k.user_id=b.member_user_id)) AND k.deleted_at IS NULL AND k.status='active'
   AND (k.expires_at IS NULL OR k.expires_at>admission.at) AND (k.quota<=0 OR k.quota_used<k.quota)
  JOIN groups g ON g.id=COALESCE($6::bigint,k.group_id) AND g.status='active' AND g.deleted_at IS NULL AND g.subscription_type<>'subscription'
  LEFT JOIN team_members m ON m.team_id=t.id AND m.user_id=b.member_user_id

@@ -126,11 +126,14 @@ func APIKeyFromService(k *service.APIKey) *APIKey {
 		Window5hStart:       k.Window5hStart,
 		Window1dStart:       k.Window1dStart,
 		Window7dStart:       k.Window7dStart,
-		TeamID:              k.TeamID,
-		TeamName:            k.TeamName,
-		WalletScope:         normalizeWalletScope(k.WalletScope, k.TeamID),
-		User:                UserFromServiceShallow(k.User),
-		Group:               GroupFromServiceShallow(k.Group),
+		TeamID:               k.TeamID,
+		TeamName:             k.TeamName,
+		WalletScope:          normalizeWalletScope(k.WalletScope, k.TeamID),
+		WalletBillingMode:    k.EffectiveWalletBillingMode(),
+		TeamDefaultProjectID: k.TeamDefaultProjectID,
+		TeamBindingStatus:    k.TeamBindingStatus,
+		User:                 UserFromServiceShallow(k.User),
+		Group:                GroupFromServiceShallow(k.Group),
 	}
 	if k.Window5hStart != nil && !service.IsWindowExpired(k.Window5hStart, service.RateLimitWindow5h) {
 		t := k.Window5hStart.Add(service.RateLimitWindow5h)

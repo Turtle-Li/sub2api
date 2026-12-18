@@ -38,3 +38,57 @@ func (r *userRepository) DashboardTeamPrincipalCounts(ctx context.Context, now t
 		[]any{day, day.AddDate(0, 0, 1), hour, hour.Add(time.Hour), liveActivity}, &out.Total, &out.Today, &out.ActiveToday, &out.ActiveHour)
 	return out, err
 }
+
+func (r *userRepository) loadUsersTeamConcurrencySummaries(ctx context.Context, ids []int64, users map[int64]*service.User) error {
+	if len(ids) == 0 || r.client == nil || r.client.Driver().Dialect() != dialect.Postgres || r.sql == nil {
+		return nil
+	}
+	rows, err := r.sql.QueryContext(ctx, `SELECT
+		m.user_id,
+		t.id,
+		t.name,
+		m.role,
+		COALESCE(m.concurrency_limit, 0),
+		CASE WHEN pu.concurrency <= 0 THEN 0 ELSE GREATEST(pu.concurrency, COALESCE((SELECT mt.reference_concurrency FROM user_membership_status ums JOIN membership_tiers mt ON mt.level = ums.level WHERE ums.user_id = pu.id), pu.concurrency)) END
+		FROM team_members m
+		JOIN teams t ON t.id = m.team_id
+		JOIN users pu ON pu.id = t.principal_user_id AND pu.deleted_at IS NULL
+		WHERE m.user_id = ANY($1::bigint[])
+		  AND m.status = 'active'
+		  AND t.status = 'active'
+		  AND t.deleted_at IS NULL`, pq.Array(ids))
+	if err != nil {
+		if isUndefinedTableDBError(err) {
+			return nil
+		}
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var uid, teamID int64
+		var teamName, teamRole string
+		var memberLimit, teamTotal int
+		if err := rows.Scan(&uid, &teamID, &teamName, &teamRole, &memberLimit, &teamTotal); err != nil {
+			return err
+		}
+		u := users[uid]
+		if u == nil {
+			continue
+		}
+		effectiveMember := service.ResolveEffectiveTeamMemberConcurrency(memberLimit, u.EffectiveConcurrency())
+		if effectiveMember <= 0 {
+			effectiveMember = teamTotal
+		} else if teamTotal > 0 && effectiveMember > teamTotal {
+			effectiveMember = teamTotal
+		}
+		u.TeamConcurrency = &service.UserTeamConcurrencySummary{
+			TeamID:                     teamID,
+			TeamName:                   teamName,
+			TeamRole:                   teamRole,
+			MemberConcurrencyLimit:     memberLimit,
+			EffectiveMemberConcurrency: effectiveMember,
+			TeamTotalConcurrency:       teamTotal,
+		}
+	}
+	return rows.Err()
+}

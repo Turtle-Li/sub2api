@@ -1,13 +1,46 @@
 <template>
   <div class="space-y-4">
+    <!-- Unified API Key Entry Guidance Banner -->
+    <div
+      data-test="team-keys-unified-banner"
+      class="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-violet-200/80 bg-gradient-to-r from-violet-50/80 via-white to-white px-5 py-4 shadow-sm dark:border-violet-500/25 dark:from-violet-950/25 dark:via-dark-800 dark:to-dark-800"
+    >
+      <div class="min-w-0 flex-1 space-y-1">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="inline-flex rounded-full bg-violet-100 px-2.5 py-0.5 text-[11px] font-semibold text-violet-700 dark:bg-violet-500/20 dark:text-violet-300">
+            {{ isEnLocale ? 'Unified API Keys' : '统一密钥入口' }}
+          </span>
+          <h4 class="text-sm font-semibold text-gray-900 dark:text-white">
+            {{ isEnLocale ? 'Create & Switch Team / Personal Keys in One Place' : '成员密钥已统一在「我的 API 密钥」创建与随时切换钱包' }}
+          </h4>
+        </div>
+        <p class="text-xs leading-5 text-gray-600 dark:text-gray-300">
+          {{
+            isEnLocale
+              ? 'Members can create keys in /keys and choose Personal, Team First (personal fallback), or Team Only anytime without replacing the key string. If a member leaves the team, their unified keys smoothly revert to personal billing. This tab governs team-billed keys and shared CI/Bot service keys.'
+              : '无需区分个人与团队入口：在「我的 API 密钥」中即可创建密钥并随时切换为「仅个人 / 优先团队·个人兜底 / 仅团队」；退出或被移出团队后，原密钥自动平滑切回个人钱包，无需逐处更换。本页用于团队侧治理（预算、项目归因、移出团队计费）及公用服务密钥管理。'
+          }}
+        </p>
+      </div>
+      <div class="flex shrink-0 flex-wrap items-center gap-2">
+        <RouterLink
+          to="/keys?create=1&wallet=team_then_personal"
+          data-test="team-keys-goto-unified-create"
+          class="btn btn-primary btn-sm !rounded-xl"
+        >
+          {{ isEnLocale ? 'Create / Switch in My Keys →' : '前往我的 API 密钥创建/切换 →' }}
+        </RouterLink>
+      </div>
+    </div>
+
     <div
       v-if="selectableGroups.length === 0"
-      class="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200"
+      class="rounded-2xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200"
     >
       {{ t('team.keys.noAuthorizedGroups') }}
     </div>
 
-    <div class="rounded-xl border border-gray-200 bg-white dark:border-dark-700 dark:bg-dark-800">
+    <div class="overflow-hidden rounded-2xl border border-gray-200/80 bg-white shadow-sm dark:border-dark-700 dark:bg-dark-800">
       <div class="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 px-5 py-4 dark:border-dark-700">
         <div class="flex flex-wrap items-center gap-2">
           <h3 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('team.keys.title') }}</h3>
@@ -30,17 +63,18 @@
           </select>
         </div>
         <div class="flex items-center gap-2">
-          <button type="button" class="btn btn-secondary btn-sm" @click="loadKeys">
+          <button type="button" class="btn btn-secondary btn-sm !rounded-xl" @click="loadKeys">
             {{ t('team.common.refresh') }}
           </button>
           <button
-            v-if="canCreateKey && writesEnabled && team.status === 'active'"
+            v-if="isManager && writesEnabled && team.status === 'active'"
             type="button"
-            class="btn btn-primary btn-sm"
+            data-test="team-keys-create-service-btn"
+            class="btn btn-secondary btn-sm !rounded-xl"
             :disabled="selectableGroups.length === 0"
-            @click="openCreateModal"
+            @click="openCreateModal('service')"
           >
-            {{ t('team.keys.createBtn') }}
+            {{ isEnLocale ? 'Create Service Key' : '创建公用服务密钥' }}
           </button>
         </div>
       </div>
@@ -61,9 +95,41 @@
             <tr v-if="filteredKeys.length === 0">
               <td colspan="6" class="px-5 py-8 text-center text-xs text-gray-400">{{ t('team.common.noData') }}</td>
             </tr>
-            <tr v-for="k in filteredKeys" :key="k.id" class="hover:bg-gray-50/60 dark:hover:bg-dark-700/30">
+            <tr v-for="k in filteredKeys" :key="k.id" class="transition-colors hover:bg-gray-50/70 dark:hover:bg-dark-700/30">
               <td class="px-5 py-3.5">
-                <p class="font-medium text-gray-900 dark:text-white">{{ k.name }}</p>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <p class="font-medium text-gray-900 dark:text-white">{{ k.name }}</p>
+                  <span
+                    v-if="k.is_unified_key"
+                    class="inline-flex rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-semibold text-violet-700 ring-1 ring-violet-500/20 dark:bg-violet-500/15 dark:text-violet-300"
+                  >
+                    {{ isEnLocale ? 'Unified' : '统一密钥' }}
+                  </span>
+                  <span
+                    v-else-if="k.key_scope === 'service'"
+                    class="inline-flex rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-700 ring-1 ring-sky-500/20 dark:bg-sky-500/15 dark:text-sky-300"
+                  >
+                    {{ isEnLocale ? 'Service' : '服务密钥' }}
+                  </span>
+                  <span
+                    v-else
+                    class="inline-flex rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-medium text-gray-600 dark:bg-dark-700 dark:text-gray-300"
+                  >
+                    {{ isEnLocale ? 'Legacy' : '历史团队密钥' }}
+                  </span>
+                  <span
+                    v-if="k.is_unified_key && k.wallet_billing_mode === 'team_then_personal'"
+                    class="inline-flex rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300"
+                  >
+                    {{ isEnLocale ? 'Team → Personal' : '优先团队·个人兜底' }}
+                  </span>
+                  <span
+                    v-else-if="k.is_unified_key"
+                    class="inline-flex rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-500/15 dark:text-amber-300"
+                  >
+                    {{ isEnLocale ? 'Team Only' : '仅团队钱包' }}
+                  </span>
+                </div>
                 <p class="mt-0.5 font-mono text-xs text-gray-500 dark:text-gray-400">{{ k.credential_hint }}</p>
               </td>
               <td class="px-4 py-3.5 text-xs">
@@ -110,8 +176,8 @@
                   {{ formatDateTime(k.expires_at) }}
                 </p>
               </td>
-              <td class="px-5 py-3.5 text-right">
-                <div v-if="k.status !== 'revoked'" class="inline-flex flex-wrap justify-end gap-1.5">
+              <td class="whitespace-nowrap px-5 py-3.5 text-right">
+                <div v-if="k.status !== 'revoked'" class="inline-flex items-center justify-end gap-1.5">
                   <button
                     type="button"
                     class="btn btn-secondary btn-xs"
@@ -121,7 +187,9 @@
                     {{ t('team.keys.edit') }}
                   </button>
                   <button
+                    v-if="!k.is_unified_key"
                     type="button"
+                    data-test="team-key-rotate-btn"
                     class="btn btn-secondary btn-xs"
                     :disabled="!writesEnabled"
                     @click="confirmKeyAction = { type: 'rotate', key: k }"
@@ -130,11 +198,15 @@
                   </button>
                   <button
                     type="button"
-                    class="btn btn-xs border border-red-300 bg-red-50 text-red-700 hover:bg-red-100 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
+                    :data-test="k.is_unified_key ? 'team-key-detach-btn' : 'team-key-revoke-btn'"
+                    class="btn btn-xs border"
+                    :class="k.is_unified_key
+                      ? 'border-amber-300 bg-amber-50 text-amber-700 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
+                      : 'border-red-300 bg-red-50 text-red-700 hover:bg-red-100 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300'"
                     :disabled="!writesEnabled"
                     @click="confirmKeyAction = { type: 'revoke', key: k }"
                   >
-                    {{ t('team.keys.revoke') }}
+                    {{ k.is_unified_key ? (isEnLocale ? 'Detach to Personal' : '移出团队计费') : t('team.keys.revoke') }}
                   </button>
                 </div>
                 <span v-else class="text-xs text-gray-400">—</span>
@@ -153,14 +225,36 @@
       @close="showKeyModal = false"
     >
       <form id="team-key-form" class="space-y-4" @submit.prevent="submitKeyForm">
+        <div
+          v-if="editingKey?.is_unified_key"
+          class="rounded-xl border border-violet-200/80 bg-violet-50/70 px-3.5 py-2.5 text-xs text-violet-800 dark:border-violet-500/30 dark:bg-violet-500/10 dark:text-violet-200"
+        >
+          {{
+            isEnLocale
+              ? 'This is a unified user API key. Name and group are managed in the user’s My API Keys page; here you can configure team budget, project attribution, concurrency/RPM, and model restrictions.'
+              : '该密钥为成员的统一 API 密钥，名称与分组由成员在「我的 API 密钥」页管理；本弹窗仅调整团队侧预算、默认项目、并发/RPM 与允许模型策略。'
+          }}
+        </div>
         <div class="grid gap-4 sm:grid-cols-2">
           <div>
             <label class="input-label">{{ t('team.keys.name') }}</label>
-            <input v-model.trim="keyForm.name" required maxlength="100" class="input mt-1 w-full" placeholder="例如：研发部-Claude-Code" />
+            <input
+              v-model.trim="keyForm.name"
+              :required="!editingKey?.is_unified_key"
+              :disabled="Boolean(editingKey?.is_unified_key)"
+              maxlength="100"
+              class="input mt-1 w-full disabled:cursor-not-allowed disabled:opacity-60"
+              placeholder="例如：研发部-CI-Bot"
+            />
           </div>
           <div>
             <label class="input-label">{{ t('team.keys.group') }}</label>
-            <select v-model.number="keyForm.group_id" required class="input mt-1 w-full">
+            <select
+              v-model.number="keyForm.group_id"
+              :required="!editingKey?.is_unified_key"
+              :disabled="Boolean(editingKey?.is_unified_key)"
+              class="input mt-1 w-full disabled:cursor-not-allowed disabled:opacity-60"
+            >
               <option :value="0" disabled>请选择分组</option>
               <template v-if="bundleSelectableGroups.length > 0">
                 <optgroup :label="t('admin.bundles.userKey.standardGroupsOptgroup')">
@@ -320,12 +414,27 @@
     </BaseDialog>
 
     <!-- Confirm Rotate / Revoke Modal -->
-    <BaseDialog :show="!!confirmKeyAction" :title="confirmKeyAction?.type === 'rotate' ? t('team.keys.rotate') : t('team.keys.revoke')" width="normal" @close="confirmKeyAction = null">
+    <BaseDialog
+      :show="!!confirmKeyAction"
+      :title="
+        confirmKeyAction?.type === 'rotate'
+          ? t('team.keys.rotate')
+          : confirmKeyAction?.key.is_unified_key
+            ? (isEnLocale ? 'Detach from Team Billing' : '移出团队计费')
+            : t('team.keys.revoke')
+      "
+      width="normal"
+      @close="confirmKeyAction = null"
+    >
       <p v-if="confirmKeyAction" class="text-sm text-gray-700 dark:text-gray-200">
         {{
           confirmKeyAction.type === 'rotate'
             ? t('team.keys.rotateConfirm', { name: confirmKeyAction.key.name })
-            : t('team.keys.revokeConfirm', { name: confirmKeyAction.key.name })
+            : confirmKeyAction.key.is_unified_key
+              ? (isEnLocale
+                  ? `Detach unified key "${confirmKeyAction.key.name}" from team billing? The key itself stays active and immediately reverts to the member’s personal wallet.`
+                  : `确定将统一密钥「${confirmKeyAction.key.name}」移出团队计费吗？移出后该密钥不会被停用，将立即自动切回成员的个人钱包继续使用。`)
+              : t('team.keys.revokeConfirm', { name: confirmKeyAction.key.name })
         }}
       </p>
       <template #footer>
@@ -334,7 +443,13 @@
           <button
             type="button"
             class="btn"
-            :class="confirmKeyAction?.type === 'revoke' ? 'bg-red-600 text-white hover:bg-red-700' : 'btn-primary'"
+            :class="
+              confirmKeyAction?.type === 'revoke'
+                ? confirmKeyAction.key.is_unified_key
+                  ? 'bg-amber-600 text-white hover:bg-amber-700'
+                  : 'bg-red-600 text-white hover:bg-red-700'
+                : 'btn-primary'
+            "
             :disabled="processingKeyAction"
             @click="executeKeyAction"
           >
@@ -375,12 +490,12 @@ const props = defineProps<{
   writesEnabled: boolean
 }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const isEnLocale = computed(() => String(locale?.value || '').toLowerCase().startsWith('en'))
 const appStore = useAppStore()
 const authStore = useAuthStore()
 
 const isManager = computed(() => isTeamManagerRole(props.team.role))
-const canCreateKey = computed(() => isManager.value || Boolean(props.team.allow_member_create_key))
 const activeMembers = computed(() => props.members.filter((m) => m.status === 'active'))
 const activeProjects = computed(() => props.projects.filter((p) => p.status === 'active'))
 
@@ -467,11 +582,11 @@ async function loadKeys() {
   }
 }
 
-function openCreateModal() {
+function openCreateModal(defaultScope: 'member' | 'service' = 'service') {
   editingKey.value = null
   keyForm.name = ''
   keyForm.group_id = selectableGroupIds.value[0] || 0
-  keyForm.key_scope = 'member'
+  keyForm.key_scope = defaultScope
   keyForm.member_user_id = authStore.user?.id || activeMembers.value[0]?.user_id || 0
   keyForm.default_project_id = 0
   keyForm.allow_header_project_override = false
@@ -525,7 +640,21 @@ async function submitKeyForm() {
     }
 
     if (editingKey.value) {
-      await teamAPI.updateKey(props.team.id, editingKey.value.id, common)
+      const patch: TeamKeyPatchRequest = editingKey.value.is_unified_key
+        ? {
+            default_project_id: common.default_project_id,
+            allow_header_project_override: common.allow_header_project_override,
+            allowed_project_ids: common.allowed_project_ids,
+            daily_budget_cap: common.daily_budget_cap,
+            monthly_budget_cap: common.monthly_budget_cap,
+            alert_threshold_pct: common.alert_threshold_pct,
+            concurrency_limit: common.concurrency_limit,
+            rpm_limit: common.rpm_limit,
+            allowed_models: common.allowed_models,
+            ...(expiresIso ? { expires_at: expiresIso } : {}),
+          }
+        : common
+      await teamAPI.updateKey(props.team.id, editingKey.value.id, patch)
       appStore.showSuccess(t('team.common.save'))
       showKeyModal.value = false
     } else {
@@ -559,9 +688,14 @@ async function executeKeyAction() {
       confirmKeyAction.value = null
       createdSecret.value = res
     } else {
+      const isUnified = Boolean(confirmKeyAction.value.key.is_unified_key)
       await teamAPI.revokeKey(props.team.id, confirmKeyAction.value.key.id)
       confirmKeyAction.value = null
-      appStore.showSuccess(t('team.status.revoked'))
+      appStore.showSuccess(
+        isUnified
+          ? (isEnLocale.value ? 'Detached from team billing (reverted to personal wallet)' : '已移出团队计费并切回个人钱包')
+          : t('team.status.revoked')
+      )
     }
     await loadKeys()
   } catch (err) {

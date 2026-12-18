@@ -14,6 +14,10 @@ type APIKeyAuthSnapshot struct {
 	IPBlacklist        []string                 `json:"ip_blacklist,omitempty"`
 	User               APIKeyAuthUserSnapshot   `json:"user"`
 	Group              *APIKeyAuthGroupSnapshot `json:"group,omitempty"`
+	WalletBillingMode  string                   `json:"wallet_billing_mode,omitempty"`
+	OwnerUserID        int64                    `json:"owner_user_id,omitempty"`
+	OwnerUser          *APIKeyAuthUserSnapshot  `json:"owner_user,omitempty"`
+	TeamPrincipalUser  *APIKeyAuthUserSnapshot  `json:"team_principal_user,omitempty"`
 	Team               *APIKeyTeamSnapshot      `json:"team,omitempty"`
 	IsBundleCredential bool                     `json:"is_bundle_credential,omitempty"`
 

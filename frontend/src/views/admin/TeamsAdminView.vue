@@ -1,217 +1,523 @@
 <template>
   <AppLayout>
-    <div class="mx-auto max-w-7xl space-y-6">
+    <div class="mx-auto max-w-7xl space-y-5">
+      <!-- Page Header & Segmented Sub-Navigation -->
       <div class="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 class="text-xl font-semibold text-gray-900 dark:text-white">{{ t('team.admin.title') }}</h1>
-          <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ t('team.admin.subtitle') }}</p>
+        <div class="min-w-0">
+          <div class="flex items-center gap-2.5">
+            <h1 class="text-2xl font-bold tracking-tight text-gray-900 dark:text-white">
+              {{ t('team.admin.title') }}
+            </h1>
+            <span
+              v-if="adminTab === 'teams' && !loading"
+              class="inline-flex items-center rounded-full bg-gray-100 px-2.5 py-0.5 text-xs font-medium tabular-nums text-gray-600 dark:bg-white/[0.08] dark:text-zinc-300"
+            >
+              {{ teams.length }}
+            </span>
+          </div>
+          <p class="mt-1 text-sm text-gray-500 dark:text-zinc-400">
+            {{ t('team.admin.subtitle') }}
+          </p>
         </div>
-        <button
-          v-if="adminTab === 'teams'"
-          type="button"
-          class="btn btn-secondary btn-sm"
-          :disabled="loading"
-          @click="loadTeams"
-        >
-          {{ t('team.common.refresh') }}
-        </button>
-      </div>
 
-      <!-- Admin Sub-Navigation Tabs -->
-      <div class="border-b border-gray-200 dark:border-dark-700">
-        <nav class="-mb-px flex gap-2" aria-label="Team Admin Tabs">
-          <button
-            type="button"
-            class="border-b-2 px-4 py-2.5 text-sm font-medium transition"
-            :class="adminTab === 'teams'
-              ? 'border-primary-600 text-primary-600 dark:border-primary-400 dark:text-primary-400'
-              : 'border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'"
-            data-test="admin-tab-teams"
-            @click="adminTab = 'teams'"
+        <div class="flex shrink-0 flex-wrap items-center gap-2.5">
+          <!-- Segmented Tab Switcher -->
+          <div
+            class="inline-flex items-center rounded-full border border-gray-200/90 bg-gray-100/80 p-1 dark:border-white/10 dark:bg-white/[0.05]"
+            role="tablist"
+            aria-label="Team Admin Tabs"
           >
-            {{ t('team.admin.tabTeams') }}
-          </button>
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="adminTab === 'teams'"
+              data-test="admin-tab-teams"
+              class="rounded-full px-4 py-1.5 text-xs font-medium transition-all"
+              :class="adminTab === 'teams'
+                ? 'bg-white text-gray-900 shadow-sm dark:bg-white dark:text-zinc-950'
+                : 'text-gray-500 hover:text-gray-800 dark:text-zinc-400 dark:hover:text-white'"
+              @click="adminTab = 'teams'"
+            >
+              {{ t('team.admin.tabTeams') }}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="adminTab === 'redeem_codes'"
+              data-test="admin-tab-redeem-codes"
+              class="rounded-full px-4 py-1.5 text-xs font-medium transition-all"
+              :class="adminTab === 'redeem_codes'
+                ? 'bg-white text-gray-900 shadow-sm dark:bg-white dark:text-zinc-950'
+                : 'text-gray-500 hover:text-gray-800 dark:text-zinc-400 dark:hover:text-white'"
+              @click="adminTab = 'redeem_codes'"
+            >
+              {{ t('team.admin.tabRedeemCodes') }}
+            </button>
+          </div>
+
           <button
+            v-if="adminTab === 'teams'"
             type="button"
-            class="border-b-2 px-4 py-2.5 text-sm font-medium transition"
-            :class="adminTab === 'redeem_codes'
-              ? 'border-primary-600 text-primary-600 dark:border-primary-400 dark:text-primary-400'
-              : 'border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'"
-            data-test="admin-tab-redeem-codes"
-            @click="adminTab = 'redeem_codes'"
+            class="inline-flex items-center gap-1.5 rounded-full border border-gray-200 bg-white px-3.5 py-2 text-xs font-medium text-gray-700 transition hover:border-gray-300 hover:bg-gray-50 disabled:opacity-50 dark:border-white/12 dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:border-white/25 dark:hover:bg-white/[0.08]"
+            :disabled="loading"
+            @click="loadTeams"
           >
-            {{ t('team.admin.tabRedeemCodes') }}
+            <svg
+              class="h-3.5 w-3.5"
+              :class="loading ? 'animate-spin' : ''"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+              stroke-width="2"
+            >
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+            <span>{{ t('team.common.refresh') }}</span>
           </button>
-        </nav>
+        </div>
       </div>
 
       <!-- Enterprise Redeem Codes Panel -->
       <AdminTeamRedeemCodesPanel v-if="adminTab === 'redeem_codes'" />
 
-      <!-- Teams Table -->
-      <div v-else class="rounded-xl border border-gray-200 bg-white dark:border-dark-700 dark:bg-dark-800">
-        <div class="overflow-x-auto">
-          <table class="min-w-full divide-y divide-gray-100 text-sm dark:divide-dark-700">
-            <thead class="bg-gray-50/70 text-left text-xs font-medium text-gray-500 dark:bg-dark-900/40 dark:text-gray-400">
-              <tr>
-                <th class="px-5 py-3">团队</th>
-                <th class="px-4 py-3">Owner UID</th>
-                <th class="px-4 py-3">{{ t('team.common.status') }}</th>
-                <th class="px-4 py-3">{{ t('team.admin.billingModeCol') }}</th>
-                <th class="px-4 py-3">钱包余额</th>
-                <th class="px-4 py-3">分组与倍率</th>
-                <th class="px-5 py-3 text-right">{{ t('team.common.actions') }}</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-gray-100 dark:divide-dark-700">
-              <tr v-if="loading">
-                <td colspan="7" class="px-5 py-8 text-center text-xs text-gray-400">{{ t('common.loading') }}</td>
-              </tr>
-              <tr v-else-if="teams.length === 0">
-                <td colspan="7" class="px-5 py-8 text-center text-xs text-gray-400">{{ t('team.admin.teamListEmpty') }}</td>
-              </tr>
-              <tr v-for="team in teams" :key="team.id" class="hover:bg-gray-50/60 dark:hover:bg-dark-700/30">
-                <td class="px-5 py-3.5">
-                  <p class="font-medium text-gray-900 dark:text-white">{{ team.name }}</p>
-                  <p class="text-xs font-mono text-gray-500 dark:text-gray-400">#{{ team.id }}<template v-if="team.slug"> · {{ team.slug }}</template></p>
-                </td>
-                <td class="px-4 py-3.5 font-mono text-xs text-gray-600 dark:text-gray-300">#{{ team.owner_user_id }}</td>
-                <td class="px-4 py-3.5">
-                  <span
-                    class="inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium"
-                    :class="team.status === 'active'
-                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
-                      : team.status === 'suspended'
-                        ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
-                        : 'bg-gray-100 text-gray-500 dark:bg-dark-700 dark:text-gray-400'"
-                  >
-                    {{ t(`team.status.${team.status}`) }}
-                  </span>
-                </td>
-                <td class="px-4 py-3.5 text-xs">
-                  <span
-                    class="inline-flex whitespace-nowrap rounded-md px-2 py-0.5 font-medium"
-                    :class="team.billing_mode === 'seat_subscription'
-                      ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300'
-                      : 'bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-gray-300'"
-                  >
-                    {{ team.billing_mode === 'seat_subscription' ? t('team.subscription.badgeSeatMode') : t('team.subscription.badgeBalanceMode') }}
-                  </span>
-                  <div v-if="team.subscription_summary?.active_cycle_id" class="mt-1 text-[11px] tabular-nums text-gray-500 dark:text-gray-400">
-                    {{ team.subscription_summary.assigned_seat_count }}/{{ team.subscription_summary.seat_count }} 席 ·
-                    {{ t('team.subscription.expiresPrefix') }} {{ formatDateTime(team.subscription_summary.expires_at) }}
-                  </div>
-                  <div v-else-if="team.billing_mode === 'seat_subscription'" class="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
-                    {{ t('team.subscription.pendingActivationTitle') }}
-                  </div>
-                </td>
-                <td class="px-4 py-3.5 text-xs tabular-nums">
-                  <div class="font-semibold text-gray-900 dark:text-white">
-                    ${{ formatCredit(team.balance) }}
-                  </div>
-                  <div v-if="(team.frozen_balance ?? 0) > 0" class="mt-0.5 text-gray-400">
-                    冻结: ${{ formatCredit(team.frozen_balance) }}
-                  </div>
-                </td>
-                <td class="px-4 py-3.5 text-xs">
-                  <div class="flex flex-wrap items-center gap-1.5">
-                    <span class="inline-flex whitespace-nowrap rounded-md bg-emerald-50 px-2 py-0.5 font-medium text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
-                      {{ t('team.admin.publicGroupsOpenTag') }}
-                    </span>
-                    <span
-                      v-if="team.group_rate_factor != null"
-                      :data-test="`team-global-factor-badge-${team.id}`"
-                      class="inline-flex whitespace-nowrap rounded-md bg-indigo-50 px-2 py-0.5 font-medium text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300"
-                    >
-                      {{ t('team.admin.globalFactorBadge', { factor: team.group_rate_factor }) }}
-                    </span>
-                    <span
-                      v-if="customRateCount(team) > 0"
-                      class="inline-flex whitespace-nowrap rounded-md bg-primary-50 px-2 py-0.5 font-medium text-primary-700 dark:bg-primary-950/40 dark:text-primary-300"
-                    >
-                      {{ t('team.admin.customRateCount', { count: customRateCount(team) }) }}
-                    </span>
-                    <span
-                      v-if="(team.exclusive_group_ids?.length ?? 0) > 0"
-                      class="inline-flex whitespace-nowrap rounded-md bg-purple-50 px-2 py-0.5 font-medium text-purple-700 dark:bg-purple-950/40 dark:text-purple-300"
-                    >
-                      {{ t('team.admin.exclusiveGroupCount', { count: team.exclusive_group_ids?.length ?? 0 }) }}
-                    </span>
-                  </div>
-                  <div class="mt-1 text-[11px] tabular-nums text-gray-400">
-                    并发 {{ team.effective_concurrency ?? team.concurrency ?? '—' }}
-                    <span v-if="team.membership_level"> (Lv.{{ team.membership_level }})</span>
-                    · RPM {{ team.rpm_limit || t('team.common.unlimited') }}
-                    · 声纹 {{ team.membership_max_custom_voices ?? 0 }}
-                  </div>
-                </td>
-                <td class="px-5 py-3.5 text-right">
-                  <div class="inline-flex flex-wrap justify-end gap-1.5">
-                    <button
-                      type="button"
-                      class="btn btn-secondary btn-xs"
-                      :data-test="`admin-team-sub-btn-${team.id}`"
-                      @click="subscriptionTeam = team"
-                    >
-                      {{ t('team.admin.subscriptionBtn') }}
-                    </button>
-                    <button
-                      v-if="team.status !== 'archived'"
-                      type="button"
-                      class="btn btn-secondary btn-xs"
-                      :data-test="`admin-team-quotas-btn-${team.id}`"
-                      @click="openQuotasModal(team)"
-                    >
-                      配额/并发
-                    </button>
-                    <button
-                      v-if="team.status !== 'archived'"
-                      type="button"
-                      class="btn btn-primary btn-xs"
-                      @click="openAdjustModal(team)"
-                    >
-                      {{ t('team.admin.adjustWalletBtn') }}
-                    </button>
-                    <button
-                      v-if="team.status !== 'archived'"
-                      type="button"
-                      class="btn btn-secondary btn-xs"
-                      @click="openGroupsModal(team)"
-                    >
-                      {{ t('team.admin.allowedGroupsBtn') }}
-                    </button>
-                    <button type="button" class="btn btn-secondary btn-xs" @click="openWalletDrawer(team)">
-                      流水
-                    </button>
-                    <button
-                      v-if="team.status !== 'archived'"
-                      type="button"
-                      class="btn btn-secondary btn-xs"
-                      @click="openStatusModal(team)"
-                    >
-                      {{ t('team.admin.statusBtn') }}
-                    </button>
-                    <button
-                      v-if="team.can_delete"
-                      type="button"
-                      class="btn btn-xs border border-red-300 bg-red-50 text-red-700 hover:bg-red-100 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
-                      @click="deleteTeamTarget = team"
-                    >
-                      {{ t('team.admin.deleteBtn') }}
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
+      <!-- Teams Overview & Table -->
+      <template v-else>
+        <!-- 4-Card Summary KPI Strip -->
+        <div class="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
+          <div class="rounded-2xl border border-gray-200/80 bg-white p-4 shadow-sm shadow-gray-900/[0.02] dark:border-white/[0.08] dark:bg-dark-800">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-medium text-gray-500 dark:text-zinc-400">团队总数</span>
+              <span class="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400">
+                <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" />
+                </svg>
+              </span>
+            </div>
+            <p class="mt-2.5 font-mono text-2xl font-bold tabular-nums text-gray-900 dark:text-white">
+              {{ teamStats.total }}
+            </p>
+            <p class="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-gray-500 dark:text-zinc-400">
+              <span class="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+                <span class="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                正常 {{ teamStats.active }}
+              </span>
+              <span v-if="teamStats.suspended > 0" class="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
+                <span class="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                冻结 {{ teamStats.suspended }}
+              </span>
+              <span v-if="teamStats.archived > 0" class="text-gray-400 dark:text-zinc-500">
+                归档 {{ teamStats.archived }}
+              </span>
+            </p>
+          </div>
 
-      <!-- Team Balance Deposit / Deduct Modal (Aligned with UserBalanceModal) -->
+          <div class="rounded-2xl border border-gray-200/80 bg-white p-4 shadow-sm shadow-gray-900/[0.02] dark:border-white/[0.08] dark:bg-dark-800">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-medium text-gray-500 dark:text-zinc-400">团队钱包总余额</span>
+              <span class="flex h-7 w-7 items-center justify-center rounded-lg bg-sky-50 text-sky-600 dark:bg-sky-500/15 dark:text-sky-400">
+                <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" />
+                </svg>
+              </span>
+            </div>
+            <p class="mt-2.5 font-mono text-2xl font-bold tabular-nums text-gray-900 dark:text-white">
+              ${{ formatCredit(teamStats.totalBalance) }}
+            </p>
+            <p class="mt-1.5 text-[11px] tabular-nums text-gray-500 dark:text-zinc-400">
+              <template v-if="teamStats.totalFrozen > 0">
+                冻结中 ${{ formatCredit(teamStats.totalFrozen) }}
+              </template>
+              <template v-else>
+                无异常冻结资金
+              </template>
+            </p>
+          </div>
+
+          <div class="rounded-2xl border border-gray-200/80 bg-white p-4 shadow-sm shadow-gray-900/[0.02] dark:border-white/[0.08] dark:bg-dark-800">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-medium text-gray-500 dark:text-zinc-400">团队实时并发负载</span>
+              <span class="flex h-7 w-7 items-center justify-center rounded-lg bg-violet-50 text-violet-600 dark:bg-violet-500/15 dark:text-violet-300">
+                <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
+                </svg>
+              </span>
+            </div>
+            <p class="mt-2.5 font-mono text-2xl font-bold tabular-nums text-gray-900 dark:text-white">
+              {{ teamStats.currentConcurrency }}
+              <span class="text-sm font-medium text-gray-400 dark:text-zinc-500">
+                / {{ teamStats.totalConcurrencyCap }}
+              </span>
+            </p>
+            <p class="mt-1.5 text-[11px] text-gray-500 dark:text-zinc-400">
+              新建团队默认总并发池 50 · 成员默认 5（与个人取高）
+            </p>
+          </div>
+
+          <div class="rounded-2xl border border-gray-200/80 bg-white p-4 shadow-sm shadow-gray-900/[0.02] dark:border-white/[0.08] dark:bg-dark-800">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-medium text-gray-500 dark:text-zinc-400">成员与订阅概况</span>
+              <span class="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300">
+                <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+              </span>
+            </div>
+            <p class="mt-2.5 font-mono text-2xl font-bold tabular-nums text-gray-900 dark:text-white">
+              {{ teamStats.totalMembers }}
+              <span class="text-xs font-normal text-gray-400 dark:text-zinc-500">位活跃成员</span>
+            </p>
+            <p class="mt-1.5 text-[11px] text-gray-500 dark:text-zinc-400">
+              席位订阅团队 {{ teamStats.seatModeCount }} 个 · 余额模式 {{ teamStats.balanceModeCount }} 个
+            </p>
+          </div>
+        </div>
+
+        <!-- Filter & Search Bar + Teams Table Card -->
+        <div class="overflow-hidden rounded-2xl border border-gray-200/90 bg-white shadow-sm shadow-gray-900/[0.02] dark:border-white/[0.08] dark:bg-dark-800">
+          <div class="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 px-5 py-3.5 dark:border-white/[0.07]">
+            <div class="flex flex-wrap items-center gap-2.5">
+              <div class="relative w-full sm:w-64">
+                <svg
+                  class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400"
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  stroke="currentColor"
+                  stroke-width="2"
+                >
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+                </svg>
+                <input
+                  v-model.trim="searchQuery"
+                  type="text"
+                  placeholder="搜索团队名、#ID、Slug 或 Owner..."
+                  class="input !rounded-full !py-1.5 !pl-9 !pr-3 !text-xs w-full"
+                />
+              </div>
+
+              <!-- Status Filter Pills -->
+              <div class="inline-flex items-center rounded-full border border-gray-200 bg-gray-50/80 p-0.5 text-xs dark:border-white/10 dark:bg-white/[0.04]">
+                <button
+                  v-for="opt in statusFilterOptions"
+                  :key="opt.value"
+                  type="button"
+                  class="rounded-full px-2.5 py-1 font-medium transition-colors"
+                  :class="statusFilter === opt.value
+                    ? 'bg-gray-900 text-white shadow-xs dark:bg-white dark:text-zinc-950'
+                    : 'text-gray-500 hover:text-gray-900 dark:text-zinc-400 dark:hover:text-white'"
+                  @click="statusFilter = opt.value"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+
+              <!-- Billing Mode Filter -->
+              <select
+                v-model="billingModeFilter"
+                class="input !w-auto !rounded-full !py-1.5 !pl-3 !pr-7 !text-xs"
+              >
+                <option value="all">全部计费模式</option>
+                <option value="balance">余额模式</option>
+                <option value="seat_subscription">席位订阅制</option>
+              </select>
+            </div>
+
+            <span class="font-mono text-xs tabular-nums text-gray-400 dark:text-zinc-500">
+              显示 {{ filteredTeams.length }} / {{ teams.length }} 个团队
+            </span>
+          </div>
+
+          <div class="overflow-x-auto">
+            <table class="min-w-full divide-y divide-gray-100 text-sm dark:divide-white/[0.06]">
+              <thead class="bg-gray-50/80 text-left text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:bg-dark-900/50 dark:text-zinc-400">
+                <tr>
+                  <th class="whitespace-nowrap px-5 py-3">团队与所有者</th>
+                  <th class="whitespace-nowrap px-4 py-3">状态 / 模式</th>
+                  <th class="whitespace-nowrap px-4 py-3 text-right">钱包余额</th>
+                  <th class="whitespace-nowrap px-4 py-3">并发与配额</th>
+                  <th class="whitespace-nowrap px-4 py-3">分组与倍率</th>
+                  <th class="whitespace-nowrap px-5 py-3 text-right">{{ t('team.common.actions') }}</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-gray-100 dark:divide-white/[0.06]">
+                <tr v-if="loading">
+                  <td colspan="6" class="px-5 py-12 text-center text-xs text-gray-400">
+                    {{ t('common.loading') }}
+                  </td>
+                </tr>
+                <tr v-else-if="filteredTeams.length === 0">
+                  <td colspan="6" class="px-5 py-12 text-center text-xs text-gray-400">
+                    {{ teams.length === 0 ? t('team.admin.teamListEmpty') : '没有符合当前筛选条件的团队' }}
+                  </td>
+                </tr>
+                <tr
+                  v-for="team in filteredTeams"
+                  :key="team.id"
+                  class="group transition-colors hover:bg-gray-50/70 dark:hover:bg-white/[0.025]"
+                >
+                  <!-- Column 1: Team Identity & Owner -->
+                  <td class="px-5 py-4">
+                    <div class="flex items-center gap-3">
+                      <div
+                        class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-sm font-bold shadow-xs"
+                        :class="teamAvatarClass(team)"
+                      >
+                        {{ Array.from(team.name)[0]?.toUpperCase() || 'T' }}
+                      </div>
+                      <div class="min-w-0">
+                        <div class="flex items-center gap-2">
+                          <span class="whitespace-nowrap font-semibold text-gray-900 dark:text-white">
+                            {{ team.name }}
+                          </span>
+                          <span class="shrink-0 rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-gray-500 dark:bg-white/[0.07] dark:text-zinc-400">
+                            #{{ team.id }}
+                          </span>
+                        </div>
+                        <div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-gray-500 dark:text-zinc-400">
+                          <span class="whitespace-nowrap">
+                            Owner:
+                            <span class="font-medium text-gray-700 dark:text-zinc-300">
+                              {{ team.owner_username || team.owner_email || `#${team.owner_user_id}` }}
+                            </span>
+                            <span v-if="team.owner_username || team.owner_email" class="ml-1 font-mono text-[11px] text-gray-400">
+                              #{{ team.owner_user_id }}
+                            </span>
+                          </span>
+                          <span v-if="team.slug" class="font-mono text-[11px] text-gray-400">
+                            · {{ team.slug }}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </td>
+
+                  <!-- Column 2: Status & Billing Mode -->
+                  <td class="whitespace-nowrap px-4 py-4">
+                    <div class="flex items-center gap-1.5">
+                      <span
+                        class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium"
+                        :class="team.status === 'active'
+                          ? 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-500/20 dark:bg-emerald-500/15 dark:text-emerald-300'
+                          : team.status === 'suspended'
+                            ? 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-500/20 dark:bg-amber-500/15 dark:text-amber-300'
+                            : 'bg-gray-100 text-gray-500 ring-1 ring-inset ring-gray-300/60 dark:bg-white/[0.06] dark:text-zinc-400'"
+                      >
+                        <span
+                          class="h-1.5 w-1.5 rounded-full"
+                          :class="team.status === 'active' ? 'bg-emerald-500' : team.status === 'suspended' ? 'bg-amber-500' : 'bg-gray-400'"
+                        />
+                        {{ t(`team.status.${team.status}`) }}
+                      </span>
+
+                      <span
+                        class="inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-medium"
+                        :class="team.billing_mode === 'seat_subscription'
+                          ? 'bg-indigo-50 text-indigo-700 ring-1 ring-inset ring-indigo-500/20 dark:bg-indigo-500/15 dark:text-indigo-300'
+                          : 'bg-slate-100 text-slate-600 dark:bg-white/[0.06] dark:text-zinc-300'"
+                      >
+                        {{ team.billing_mode === 'seat_subscription' ? t('team.subscription.badgeSeatMode') : t('team.subscription.badgeBalanceMode') }}
+                      </span>
+                    </div>
+                    <div
+                      v-if="team.subscription_summary?.active_cycle_id"
+                      class="mt-1.5 text-[11px] tabular-nums text-gray-500 dark:text-zinc-400"
+                    >
+                      {{ team.subscription_summary.assigned_seat_count }}/{{ team.subscription_summary.seat_count }} 席 ·
+                      {{ t('team.subscription.expiresPrefix') }} {{ formatDateTime(team.subscription_summary.expires_at) }}
+                    </div>
+                    <div
+                      v-else-if="team.billing_mode === 'seat_subscription'"
+                      class="mt-1.5 text-[11px] text-amber-600 dark:text-amber-400"
+                    >
+                      {{ t('team.subscription.pendingActivationTitle') }}
+                    </div>
+                  </td>
+
+                  <!-- Column 3: Wallet Balance -->
+                  <td class="whitespace-nowrap px-4 py-4 text-right tabular-nums">
+                    <div class="font-mono text-sm font-semibold text-gray-900 dark:text-white">
+                      ${{ formatCredit(team.balance) }}
+                    </div>
+                    <div v-if="(team.frozen_balance ?? 0) > 0" class="mt-0.5 text-[11px] text-amber-600 dark:text-amber-400">
+                      冻结 ${{ formatCredit(team.frozen_balance) }}
+                    </div>
+                  </td>
+
+                  <!-- Column 4: Live Concurrency & Quotas -->
+                  <td class="whitespace-nowrap px-4 py-4">
+                    <div class="flex items-center gap-1.5">
+                      <span
+                        class="inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-mono text-xs font-semibold tabular-nums ring-1 ring-inset"
+                        :class="teamConcurrencyBadgeClass(team)"
+                        :title="`团队实时在途 ${team.current_concurrency ?? 0} / 有效总并发池 ${team.effective_concurrency ?? team.concurrency ?? 50}（基础 ${team.concurrency ?? 50}）`"
+                      >
+                        <svg class="h-3 w-3 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                          <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
+                        </svg>
+                        <span>{{ team.current_concurrency ?? 0 }}</span>
+                        <span class="opacity-45">/</span>
+                        <span>{{ team.effective_concurrency ?? team.concurrency ?? 50 }}</span>
+                      </span>
+                      <span
+                        v-if="team.membership_level"
+                        class="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 ring-1 ring-inset ring-amber-500/20 dark:bg-amber-500/15 dark:text-amber-300"
+                      >
+                        Lv.{{ team.membership_level }}
+                      </span>
+                    </div>
+                    <div class="mt-1.5 flex items-center gap-2 text-[11px] tabular-nums text-gray-500 dark:text-zinc-400">
+                      <span>成员 {{ team.member_count ?? 1 }}/{{ team.max_members ?? 50 }}</span>
+                      <span class="text-gray-300 dark:text-zinc-600">·</span>
+                      <span>RPM {{ team.rpm_limit || t('team.common.unlimited') }}</span>
+                      <span class="text-gray-300 dark:text-zinc-600">·</span>
+                      <span>声纹 {{ team.membership_max_custom_voices ?? 0 }}</span>
+                    </div>
+                  </td>
+
+                  <!-- Column 5: Groups & Rate Multipliers -->
+                  <td class="px-4 py-4">
+                    <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span class="inline-flex whitespace-nowrap rounded-md bg-emerald-50 px-2 py-0.5 font-medium text-emerald-700 ring-1 ring-inset ring-emerald-500/20 dark:bg-emerald-500/15 dark:text-emerald-300">
+                        {{ t('team.admin.publicGroupsOpenTag') }}
+                      </span>
+                      <span
+                        v-if="team.group_rate_factor != null"
+                        :data-test="`team-global-factor-badge-${team.id}`"
+                        class="inline-flex whitespace-nowrap rounded-md bg-indigo-50 px-2 py-0.5 font-medium text-indigo-700 ring-1 ring-inset ring-indigo-500/20 dark:bg-indigo-500/15 dark:text-indigo-300"
+                      >
+                        {{ t('team.admin.globalFactorBadge', { factor: team.group_rate_factor }) }}
+                      </span>
+                      <span
+                        v-if="customRateCount(team) > 0"
+                        class="inline-flex whitespace-nowrap rounded-md bg-primary-50 px-2 py-0.5 font-medium text-primary-700 ring-1 ring-inset ring-primary-500/20 dark:bg-primary-500/15 dark:text-primary-300"
+                      >
+                        {{ t('team.admin.customRateCount', { count: customRateCount(team) }) }}
+                      </span>
+                      <span
+                        v-if="(team.exclusive_group_ids?.length ?? 0) > 0"
+                        class="inline-flex whitespace-nowrap rounded-md bg-purple-50 px-2 py-0.5 font-medium text-purple-700 ring-1 ring-inset ring-purple-500/20 dark:bg-purple-500/15 dark:text-purple-300"
+                      >
+                        {{ t('team.admin.exclusiveGroupCount', { count: team.exclusive_group_ids?.length ?? 0 }) }}
+                      </span>
+                    </div>
+                  </td>
+
+                  <!-- Column 6: Clean Primary Actions + Overflow Menu -->
+                  <td class="whitespace-nowrap px-5 py-4 text-right">
+                    <div class="inline-flex items-center justify-end gap-1.5">
+                      <button
+                        v-if="team.status !== 'archived'"
+                        type="button"
+                        class="inline-flex items-center rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-medium text-white shadow-xs transition hover:bg-emerald-700 dark:bg-emerald-500 dark:hover:bg-emerald-400"
+                        @click="openAdjustModal(team)"
+                      >
+                        {{ t('team.admin.adjustWalletBtn') }}
+                      </button>
+                      <button
+                        v-if="team.status !== 'archived'"
+                        type="button"
+                        :data-test="`admin-team-quotas-btn-${team.id}`"
+                        class="inline-flex items-center rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 transition hover:border-gray-300 hover:bg-gray-50 dark:border-white/12 dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/[0.08]"
+                        @click="openQuotasModal(team)"
+                      >
+                        配额
+                      </button>
+                      <button
+                        type="button"
+                        :data-test="`admin-team-more-btn-${team.id}`"
+                        class="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-500 transition hover:border-gray-300 hover:bg-gray-50 hover:text-gray-800 dark:border-white/12 dark:bg-white/[0.04] dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-white"
+                        title="更多操作"
+                        @click.stop="toggleActionMenu(team, $event)"
+                      >
+                        <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                          <path stroke-linecap="round" stroke-linejoin="round" d="M12 6.75a.75.75 0 110-1.5.75.75 0 010 1.5zM12 12.75a.75.75 0 110-1.5.75.75 0 010 1.5zM12 18.75a.75.75 0 110-1.5.75.75 0 010 1.5z" />
+                        </svg>
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </template>
+
+      <!-- Teleported Overflow Action Menu (never clipped by table scroll container) -->
+      <Teleport to="body">
+        <div
+          v-if="openMenuTeam && menuPosition"
+          ref="actionMenuRef"
+          :style="{ top: `${menuPosition.top}px`, left: `${menuPosition.left}px` }"
+          class="fixed z-[70] w-48 rounded-xl border border-gray-200/90 bg-white p-1.5 shadow-xl shadow-gray-900/10 ring-1 ring-black/5 dark:border-white/12 dark:bg-dark-800 dark:shadow-black/40"
+        >
+          <div class="border-b border-gray-100 px-2.5 py-1.5 text-[11px] font-medium text-gray-400 dark:border-white/[0.07] dark:text-zinc-500">
+            {{ openMenuTeam.name }} (#{{ openMenuTeam.id }})
+          </div>
+          <div class="mt-1 space-y-0.5 text-xs">
+            <button
+              type="button"
+              :data-test="`admin-team-sub-btn-${openMenuTeam.id}`"
+              class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-gray-700 transition hover:bg-gray-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
+              @click="triggerMenuAction(() => { subscriptionTeam = openMenuTeam })"
+            >
+              <svg class="h-3.5 w-3.5 text-indigo-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M15 5v2m0 4v2m0 4v2M5 5a2 2 0 00-2 2v3a2 2 0 110 4v3a2 2 0 002 2h14a2 2 0 002-2v-3a2 2 0 110-4V7a2 2 0 00-2-2H5z" />
+              </svg>
+              <span>{{ t('team.admin.subscriptionBtn') }}</span>
+            </button>
+            <button
+              v-if="openMenuTeam.status !== 'archived'"
+              type="button"
+              class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-gray-700 transition hover:bg-gray-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
+              @click="triggerMenuAction(() => openGroupsModal(openMenuTeam!))"
+            >
+              <svg class="h-3.5 w-3.5 text-emerald-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" />
+              </svg>
+              <span>{{ t('team.admin.allowedGroupsBtn') }}</span>
+            </button>
+            <button
+              type="button"
+              class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-gray-700 transition hover:bg-gray-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
+              @click="triggerMenuAction(() => openWalletDrawer(openMenuTeam!))"
+            >
+              <svg class="h-3.5 w-3.5 text-sky-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
+              </svg>
+              <span>查看钱包流水</span>
+            </button>
+            <button
+              v-if="openMenuTeam.status !== 'archived'"
+              type="button"
+              class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-gray-700 transition hover:bg-gray-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
+              @click="triggerMenuAction(() => openStatusModal(openMenuTeam!))"
+            >
+              <svg class="h-3.5 w-3.5 text-amber-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+              <span>{{ t('team.admin.statusBtn') }}</span>
+            </button>
+            <template v-if="openMenuTeam.can_delete">
+              <div class="my-1 border-t border-gray-100 dark:border-white/[0.07]" />
+              <button
+                type="button"
+                class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-red-600 transition hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-500/15"
+                @click="triggerMenuAction(() => { deleteTeamTarget = openMenuTeam })"
+              >
+                <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                </svg>
+                <span>{{ t('team.admin.deleteBtn') }}</span>
+              </button>
+            </template>
+          </div>
+        </div>
+      </Teleport>
+
+      <!-- Team Balance Deposit / Deduct Modal -->
       <BaseDialog :show="!!adjustTeam" :title="t('team.admin.adjustTitle')" width="normal" @close="adjustTeam = null">
         <form v-if="adjustTeam" id="admin-team-adjust-form" class="space-y-4" @submit.prevent="submitAdjust">
           <div class="flex items-center gap-3 rounded-xl bg-gray-50 p-4 dark:bg-dark-900/60">
-            <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary-100 text-base font-semibold text-primary-700 dark:bg-primary-950/60 dark:text-primary-300">
+            <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-100 text-base font-semibold text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
               {{ Array.from(adjustTeam.name)[0]?.toUpperCase() || 'T' }}
             </div>
             <div class="min-w-0 flex-1">
@@ -225,7 +531,6 @@
             </div>
           </div>
 
-          <!-- Deposit / Deduct Switch -->
           <div class="inline-flex rounded-lg border border-gray-200 bg-gray-50 p-0.5 text-xs dark:border-dark-600 dark:bg-dark-900/60">
             <button
               type="button"
@@ -249,13 +554,12 @@
             </button>
           </div>
 
-          <!-- Quick Presets (Deposit only) -->
           <div v-if="adjustForm.mode === 'deposit'" class="flex flex-wrap gap-1.5">
             <button
               v-for="preset in [500, 1000, 2000, 5000]"
               :key="preset"
               type="button"
-              class="rounded-lg border border-gray-200 px-2.5 py-1 text-xs font-medium tabular-nums transition hover:border-primary-500 hover:text-primary-600 dark:border-dark-600"
+              class="rounded-lg border border-gray-200 px-2.5 py-1 text-xs font-medium tabular-nums transition hover:border-emerald-500 hover:text-emerald-600 dark:border-dark-600"
               @click="applyAdjustPreset(preset)"
             >
               +${{ preset }}
@@ -335,7 +639,7 @@
         </template>
       </BaseDialog>
 
-      <!-- Group Rate Multipliers & Optional Exclusive Grants Modal (Aligned with UserAllowedGroupsModal) -->
+      <!-- Group Rate Multipliers & Optional Exclusive Grants Modal -->
       <BaseDialog :show="!!groupsTeam" :title="t('team.admin.allowedGroupsTitle')" width="wide" @close="groupsTeam = null">
         <div v-if="groupsTeam" class="space-y-5">
           <div class="flex items-center gap-3 rounded-xl bg-gradient-to-r from-primary-50 to-indigo-50 p-4 dark:from-primary-950/30 dark:to-indigo-950/20">
@@ -348,7 +652,6 @@
             </div>
           </div>
 
-          <!-- Global Group Rate Factor (applies to all non-overridden groups, including future groups) -->
           <div class="rounded-xl border border-indigo-200/80 bg-indigo-50/40 p-4 dark:border-indigo-900/60 dark:bg-indigo-950/20">
             <div class="flex flex-wrap items-start justify-between gap-3">
               <div class="min-w-0 flex-1">
@@ -389,7 +692,6 @@
           </div>
 
           <div class="max-h-[420px] space-y-5 overflow-y-auto pr-1">
-            <!-- Public Standard Groups (Always Open) -->
             <div v-if="publicStandardGroups.length > 0" class="space-y-2.5">
               <div class="flex items-center gap-2">
                 <span class="h-2 w-2 rounded-full bg-emerald-500" />
@@ -447,7 +749,6 @@
               </div>
             </div>
 
-            <!-- Exclusive Standard Groups (Optional Grants) -->
             <div v-if="exclusiveStandardGroups.length > 0" class="space-y-2.5">
               <div class="flex items-center gap-2">
                 <span class="h-2 w-2 rounded-full bg-purple-500" />
@@ -532,7 +833,12 @@
       <!-- Status Update Modal -->
       <BaseDialog :show="!!statusTeam" :title="t('team.admin.statusTitle')" width="normal" @close="statusTeam = null">
         <div v-if="statusTeam" class="space-y-4">
-          <p class="text-xs text-gray-500 dark:text-gray-400">{{ statusTeam.name }} (#{{ statusTeam.id }})</p>
+          <div class="rounded-xl bg-gray-50 p-3.5 text-xs text-gray-600 dark:bg-dark-900/60 dark:text-zinc-300">
+            <p class="font-semibold text-gray-900 dark:text-white">{{ statusTeam.name }} (#{{ statusTeam.id }})</p>
+            <p class="mt-1 text-[11px] text-gray-500 dark:text-zinc-400">
+              归档团队后，成员名下的统一 API Key 将自动切回个人钱包，不会导致成员密钥失效。
+            </p>
+          </div>
           <select v-model="nextStatus" class="input w-full">
             <option value="active">{{ t('team.status.active') }}</option>
             <option value="suspended">{{ t('team.status.suspended') }}</option>
@@ -552,34 +858,40 @@
       <!-- Admin Team Quotas & Concurrency Modal -->
       <BaseDialog :show="!!quotasTeam" title="调整团队配额与并发" width="normal" @close="quotasTeam = null">
         <form v-if="quotasTeam" id="admin-team-quotas-form" class="space-y-4" @submit.prevent="submitQuotas">
-          <div class="rounded-lg bg-gray-50 p-3 text-xs text-gray-600 dark:bg-dark-900/60 dark:text-gray-300">
-            <div class="font-medium text-gray-900 dark:text-white">{{ quotasTeam.name }} (#{{ quotasTeam.id }})</div>
-            <div class="mt-1 text-[11px] text-gray-500 dark:text-gray-400">
-              当前会员等级 Lv.{{ quotasTeam.membership_level ?? 0 }} · 有效并发 {{ quotasTeam.effective_concurrency ?? quotasTeam.concurrency ?? 5 }}
-              <span v-if="quotasTeam.membership_concurrency">（会员保底 {{ quotasTeam.membership_concurrency }}）</span>
+          <div class="rounded-xl border border-violet-200/70 bg-violet-50/50 p-3.5 text-xs dark:border-violet-500/20 dark:bg-violet-500/10">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-semibold text-gray-900 dark:text-white">{{ quotasTeam.name }} (#{{ quotasTeam.id }})</span>
+              <span class="rounded-full bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-violet-700 shadow-2xs dark:bg-dark-800 dark:text-violet-300">
+                实时 {{ quotasTeam.current_concurrency ?? 0 }} / {{ quotasTeam.effective_concurrency ?? quotasTeam.concurrency ?? 50 }}
+              </span>
+            </div>
+            <div class="mt-1.5 text-[11px] text-gray-600 dark:text-zinc-300">
+              团队会员等级 Lv.{{ quotasTeam.membership_level ?? 0 }}
+              <span v-if="quotasTeam.membership_concurrency"> · 会员保底并发 {{ quotasTeam.membership_concurrency }}</span>
               · 声纹配额 {{ quotasTeam.membership_max_custom_voices ?? 0 }}
             </div>
           </div>
+
           <div class="grid gap-4 sm:grid-cols-2">
             <div>
-              <label class="input-label">团队基础并发上限（1–10000）</label>
-              <input v-model.number="quotasForm.concurrency" type="number" min="1" max="10000" required class="input mt-1 w-full" />
+              <label class="input-label">团队总并发池（默认 50，1–10000）</label>
+              <input v-model.number="quotasForm.concurrency" type="number" min="1" max="10000" required class="input mt-1 w-full font-mono" />
             </div>
             <div>
               <label class="input-label">团队 RPM 上限（0=不限）</label>
-              <input v-model.number="quotasForm.rpm_limit" type="number" min="0" max="1000000" required class="input mt-1 w-full" />
+              <input v-model.number="quotasForm.rpm_limit" type="number" min="0" max="1000000" required class="input mt-1 w-full font-mono" />
             </div>
             <div>
               <label class="input-label">最大成员数（1–1000）</label>
-              <input v-model.number="quotasForm.max_members" type="number" min="1" max="1000" required class="input mt-1 w-full" />
+              <input v-model.number="quotasForm.max_members" type="number" min="1" max="1000" required class="input mt-1 w-full font-mono" />
             </div>
             <div>
               <label class="input-label">最大 API Key 数（1–5000）</label>
-              <input v-model.number="quotasForm.max_api_keys" type="number" min="1" max="5000" required class="input mt-1 w-full" />
+              <input v-model.number="quotasForm.max_api_keys" type="number" min="1" max="5000" required class="input mt-1 w-full font-mono" />
             </div>
           </div>
-          <p class="text-[11px] text-gray-500 dark:text-gray-400">
-            注：团队实际生效并发取「基础并发」与「会员等级保底并发」两者较高值；普通团队管理员无法自行调高上述配额。
+          <p class="rounded-lg bg-gray-50 px-3 py-2 text-[11px] leading-5 text-gray-500 dark:bg-dark-900/60 dark:text-zinc-400">
+            团队总并发池取「基础并发」与「团队会员等级保底并发」较高值；新成员默认单人团队上限为 5，且员工走团队钱包时自动按 <strong class="font-medium text-gray-700 dark:text-zinc-200">max(成员团队分配, 个人有效并发)</strong> 生效；走个人钱包时团队并发不参与计算。
           </p>
         </form>
         <template #footer>
@@ -615,10 +927,10 @@
       <!-- Wallet & Ledger Inspection Modal -->
       <BaseDialog :show="!!ledgerTeam" :title="ledgerTeam ? `${ledgerTeam.name} · 钱包与流水` : ''" width="wide" @close="ledgerTeam = null">
         <div v-if="ledgerTeam" class="space-y-4">
-          <div v-if="ledgerWallet" class="grid gap-3 rounded-lg bg-gray-50 p-3 text-xs sm:grid-cols-3 dark:bg-dark-900/60">
-            <div>余额: <strong class="tabular-nums">${{ formatCredit(ledgerWallet.balance) }}</strong></div>
-            <div>冻结: <strong class="tabular-nums">${{ formatCredit(ledgerWallet.frozen_balance) }}</strong></div>
-            <div>可退实付: <strong class="tabular-nums">${{ formatCredit(ledgerWallet.wallet_available_paid) }}</strong></div>
+          <div v-if="ledgerWallet" class="grid gap-3 rounded-xl bg-gray-50 p-3.5 text-xs sm:grid-cols-3 dark:bg-dark-900/60">
+            <div>余额: <strong class="font-mono tabular-nums">${{ formatCredit(ledgerWallet.balance) }}</strong></div>
+            <div>冻结: <strong class="font-mono tabular-nums">${{ formatCredit(ledgerWallet.frozen_balance) }}</strong></div>
+            <div>可退实付: <strong class="font-mono tabular-nums">${{ formatCredit(ledgerWallet.wallet_available_paid) }}</strong></div>
           </div>
           <div class="max-h-96 overflow-y-auto">
             <table class="min-w-full divide-y divide-gray-100 text-xs dark:divide-dark-700">
@@ -638,10 +950,10 @@
                 <tr v-for="entry in ledgerEntries" :key="`${entry.source}:${entry.id}`">
                   <td class="py-2 pr-3 text-gray-500 tabular-nums">{{ formatDateTime(entry.created_at) }}</td>
                   <td class="py-2 pr-3">{{ entry.entry_type }}</td>
-                  <td class="py-2 pr-3 text-right font-semibold tabular-nums" :class="entry.amount >= 0 ? 'text-emerald-600' : 'text-red-600'">
+                  <td class="py-2 pr-3 text-right font-mono font-semibold tabular-nums" :class="entry.amount >= 0 ? 'text-emerald-600' : 'text-red-600'">
                     {{ entry.amount >= 0 ? '+' : '' }}{{ formatCredit(entry.amount) }}
                   </td>
-                  <td class="py-2 pr-3 text-right tabular-nums">{{ formatCredit(entry.balance_after) }}</td>
+                  <td class="py-2 pr-3 text-right font-mono tabular-nums">{{ formatCredit(entry.balance_after) }}</td>
                   <td class="py-2 text-gray-500">{{ entry.metadata?.reason || entry.ref_id || '—' }}</td>
                 </tr>
               </tbody>
@@ -665,7 +977,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -697,6 +1009,157 @@ const loading = ref(false)
 const teams = ref<Team[]>([])
 const adminGroups = ref<AdminGroup[]>([])
 
+const searchQuery = ref('')
+const statusFilter = ref<'all' | TeamStatus>('all')
+const billingModeFilter = ref<'all' | 'balance' | 'seat_subscription'>('all')
+
+const statusFilterOptions: Array<{ value: 'all' | TeamStatus; label: string }> = [
+  { value: 'all', label: '全部' },
+  { value: 'active', label: '正常' },
+  { value: 'suspended', label: '已冻结' },
+  { value: 'archived', label: '已归档' },
+]
+
+const openMenuTeam = ref<Team | null>(null)
+const menuPosition = ref<{ top: number; left: number } | null>(null)
+const actionMenuRef = ref<HTMLElement | null>(null)
+
+const teamStats = computed(() => {
+  let active = 0
+  let suspended = 0
+  let archived = 0
+  let totalBalance = 0
+  let totalFrozen = 0
+  let currentConcurrency = 0
+  let totalConcurrencyCap = 0
+  let totalMembers = 0
+  let seatModeCount = 0
+  let balanceModeCount = 0
+
+  for (const item of teams.value) {
+    if (item.status === 'active') active++
+    else if (item.status === 'suspended') suspended++
+    else archived++
+
+    totalBalance += Number(item.balance || 0)
+    totalFrozen += Number(item.frozen_balance || 0)
+    currentConcurrency += Number(item.current_concurrency || 0)
+    if (item.status !== 'archived') {
+      totalConcurrencyCap += Number(item.effective_concurrency ?? item.concurrency ?? 50)
+      totalMembers += Number(item.member_count ?? 1)
+    }
+    if (item.billing_mode === 'seat_subscription') seatModeCount++
+    else balanceModeCount++
+  }
+
+  return {
+    total: teams.value.length,
+    active,
+    suspended,
+    archived,
+    totalBalance,
+    totalFrozen,
+    currentConcurrency,
+    totalConcurrencyCap,
+    totalMembers,
+    seatModeCount,
+    balanceModeCount,
+  }
+})
+
+const filteredTeams = computed(() => {
+  const q = searchQuery.value.toLowerCase()
+  return teams.value.filter((team) => {
+    if (statusFilter.value !== 'all' && team.status !== statusFilter.value) {
+      return false
+    }
+    const mode = team.billing_mode === 'seat_subscription' ? 'seat_subscription' : 'balance'
+    if (billingModeFilter.value !== 'all' && mode !== billingModeFilter.value) {
+      return false
+    }
+    if (!q) return true
+    const haystack = [
+      team.name,
+      team.slug,
+      `#${team.id}`,
+      String(team.id),
+      `#${team.owner_user_id}`,
+      String(team.owner_user_id),
+      team.owner_username || '',
+      team.owner_email || '',
+    ]
+      .join(' ')
+      .toLowerCase()
+    return haystack.includes(q)
+  })
+})
+
+function teamAvatarClass(team: Team): string {
+  if (team.status === 'archived') {
+    return 'bg-gray-100 text-gray-500 dark:bg-white/[0.06] dark:text-zinc-400'
+  }
+  if (team.billing_mode === 'seat_subscription') {
+    return 'bg-gradient-to-br from-indigo-500 to-violet-600 text-white'
+  }
+  return 'bg-gradient-to-br from-emerald-500 to-teal-600 text-white'
+}
+
+function teamConcurrencyBadgeClass(team: Team): string {
+  const cur = team.current_concurrency ?? 0
+  const cap = team.effective_concurrency ?? team.concurrency ?? 50
+  if (cap > 0 && cur >= cap) {
+    return 'bg-red-50 text-red-700 ring-red-500/25 dark:bg-red-500/15 dark:text-red-300'
+  }
+  if (cur > 0) {
+    return 'bg-amber-50 text-amber-700 ring-amber-500/25 dark:bg-amber-500/15 dark:text-amber-300'
+  }
+  return 'bg-violet-50 text-violet-700 ring-violet-500/20 dark:bg-violet-500/15 dark:text-violet-300'
+}
+
+function toggleActionMenu(team: Team, event: MouseEvent) {
+  if (openMenuTeam.value?.id === team.id) {
+    closeActionMenu()
+    return
+  }
+  const btn = event.currentTarget as HTMLElement | null
+  if (!btn) return
+  const rect = btn.getBoundingClientRect()
+  const menuWidth = 192
+  const estHeight = 230
+  const left = Math.max(12, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 12))
+  const top =
+    rect.bottom + estHeight + 12 > window.innerHeight && rect.top > estHeight
+      ? Math.max(12, rect.top - estHeight - 6)
+      : rect.bottom + 6
+  openMenuTeam.value = team
+  menuPosition.value = { top, left }
+}
+
+function closeActionMenu() {
+  openMenuTeam.value = null
+  menuPosition.value = null
+}
+
+function triggerMenuAction(fn: () => void) {
+  fn()
+  closeActionMenu()
+}
+
+function handleGlobalClick(e: MouseEvent) {
+  if (!openMenuTeam.value) return
+  const target = e.target as Node | null
+  if (actionMenuRef.value && target && actionMenuRef.value.contains(target)) {
+    return
+  }
+  closeActionMenu()
+}
+
+function handleGlobalKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && openMenuTeam.value) {
+    closeActionMenu()
+  }
+}
+
 const adjustTeam = ref<Team | null>(null)
 const adjustWalletSnapshot = ref<TeamWallet | null>(null)
 const submittingAdjust = ref(false)
@@ -718,7 +1181,7 @@ const submittingGroups = ref(false)
 const quotasTeam = ref<Team | null>(null)
 const submittingQuotas = ref(false)
 const quotasForm = reactive({
-  concurrency: 5,
+  concurrency: 50,
   rpm_limit: 0,
   max_members: 50,
   max_api_keys: 200,
@@ -921,7 +1384,7 @@ async function submitAllowedGroups() {
 
 function openQuotasModal(team: Team) {
   quotasTeam.value = team
-  quotasForm.concurrency = team.concurrency ?? 5
+  quotasForm.concurrency = team.concurrency ?? 50
   quotasForm.rpm_limit = team.rpm_limit ?? 0
   quotasForm.max_members = team.max_members ?? 50
   quotasForm.max_api_keys = team.max_api_keys ?? 200
@@ -1008,5 +1471,14 @@ async function openWalletDrawer(team: Team) {
 
 onMounted(() => {
   void loadTeams()
+  window.addEventListener('click', handleGlobalClick)
+  window.addEventListener('keydown', handleGlobalKeydown)
+  window.addEventListener('scroll', closeActionMenu, true)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('click', handleGlobalClick)
+  window.removeEventListener('keydown', handleGlobalKeydown)
+  window.removeEventListener('scroll', closeActionMenu, true)
 })
 </script>

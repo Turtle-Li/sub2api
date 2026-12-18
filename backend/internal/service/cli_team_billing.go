@@ -35,10 +35,11 @@ type ActiveCLITeamProfile struct {
 	TeamMonthlyCap           float64
 	TeamAllowedModels        []string
 	MemberAllowedModels      []string
-	TeamEffectiveConcurrency int
-	TeamRPMLimit             int
-	MemberConcurrencyLimit   int
-	MemberRPMLimit           int
+	TeamEffectiveConcurrency  int
+	TeamRPMLimit              int
+	MemberConcurrencyLimit    int
+	MemberPersonalConcurrency int
+	MemberRPMLimit            int
 }
 
 // AllowsWalletCLI reports whether the team's billing mode permits wallet-funded CLI calls.
@@ -100,10 +101,11 @@ type CLITeamBillingDecision struct {
 	FellBackToPersonal       bool
 	HoldRef                  string
 	HoldAmount               float64
-	TeamEffectiveConcurrency int
-	TeamRPMLimit             int
-	MemberConcurrencyLimit   int
-	MemberRPMLimit           int
+	TeamEffectiveConcurrency  int
+	TeamRPMLimit              int
+	MemberConcurrencyLimit    int
+	MemberPersonalConcurrency int
+	MemberRPMLimit            int
 }
 
 // CLITeamHoldStore is an optional extension implemented by cliOAuthRepository
@@ -491,14 +493,15 @@ func ResolveCLIBillingDecisionWithModel(
 	if !budgetExceeded && !balanceInsufficient {
 		tid := profile.TeamID
 		return CLITeamBillingDecision{
-			ActorUserID:              actorUserID,
-			BillingUserID:            profile.PrincipalUserID,
-			TeamID:                   &tid,
-			TeamName:                 profile.TeamName,
-			TeamEffectiveConcurrency: profile.TeamEffectiveConcurrency,
-			TeamRPMLimit:             profile.TeamRPMLimit,
-			MemberConcurrencyLimit:   profile.MemberConcurrencyLimit,
-			MemberRPMLimit:           profile.MemberRPMLimit,
+			ActorUserID:               actorUserID,
+			BillingUserID:             profile.PrincipalUserID,
+			TeamID:                    &tid,
+			TeamName:                  profile.TeamName,
+			TeamEffectiveConcurrency:  profile.TeamEffectiveConcurrency,
+			TeamRPMLimit:              profile.TeamRPMLimit,
+			MemberConcurrencyLimit:    profile.MemberConcurrencyLimit,
+			MemberPersonalConcurrency: profile.MemberPersonalConcurrency,
+			MemberRPMLimit:            profile.MemberRPMLimit,
 		}, nil
 	}
 

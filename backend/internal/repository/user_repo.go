@@ -711,6 +711,9 @@ func (r *userRepository) ListWithFilters(ctx context.Context, params pagination.
 			return nil, nil, err
 		}
 	}
+	if err := r.loadUsersTeamConcurrencySummaries(ctx, userIDs, userMap); err != nil {
+		return nil, nil, err
+	}
 	if shouldLoadSubscriptions {
 		// Batch load active subscriptions with groups to avoid N+1.
 		subs, err := r.client.UserSubscription.Query().

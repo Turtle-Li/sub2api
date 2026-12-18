@@ -623,6 +623,11 @@
               <UserConcurrencyCell
                 :current="row.current_concurrency ?? 0"
                 :max="row.effective_concurrency ?? row.concurrency"
+                :team-name="row.team_name"
+                :team-current="row.team_current_concurrency ?? 0"
+                :team-effective-max="row.team_effective_member_concurrency ?? 0"
+                :team-member-limit="row.team_member_concurrency_limit ?? 0"
+                :team-total-max="row.team_total_concurrency ?? 0"
               />
             </div>
           </template>

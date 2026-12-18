@@ -245,7 +245,8 @@ local token, renew = ARGV[1], ARGV[2] == "renew"
 for i,key in ipairs(KEYS) do
   redis.call('ZREMRANGEBYSCORE', key, '-inf', now)
   local present = redis.call('ZSCORE', key, token)
-  if (renew and not present) or (not renew and not present and redis.call('ZCARD', key) >= tonumber(ARGV[i+2])) then return 0 end
+  local limit = tonumber(ARGV[i+2]) or 0
+  if (renew and not present) or (not renew and not present and limit > 0 and redis.call('ZCARD', key) >= limit) then return 0 end
 end
 for _,key in ipairs(KEYS) do
   redis.call('ZADD', key, now+ttl, token)
@@ -284,4 +285,45 @@ func (c *concurrencyCache) RenewTeamSlots(ctx context.Context, teamID int64, sco
 func (c *concurrencyCache) ReleaseTeamSlots(ctx context.Context, teamID int64, scopes []service.TeamRequestScope, token string) error {
 	keys, _ := teamRequestArgs(teamID, "concurrency", scopes)
 	return releaseTeamConcurrencyScript.Run(ctx, c.rdb, keys, token).Err()
+}
+
+var teamMemberConcurrencyReadScript = redis.NewScript(`
+local time = redis.call('TIME')
+local now = tonumber(time[1])*1000 + math.floor(tonumber(time[2])/1000)
+local out = {}
+for i,key in ipairs(KEYS) do
+  redis.call('ZREMRANGEBYSCORE', key, '-inf', now)
+  out[i] = redis.call('ZCARD', key)
+end
+return out`)
+
+func (c *concurrencyCache) GetTeamMemberConcurrencyBatch(ctx context.Context, members []service.TeamMemberConcurrencyKey) (map[int64]int, error) {
+	result := make(map[int64]int, len(members))
+	if len(members) == 0 || c == nil || c.rdb == nil {
+		return result, nil
+	}
+	// Group by teamID so all keys in each Lua invocation share a Redis cluster hash tag.
+	byTeam := make(map[int64][]int64)
+	for _, m := range members {
+		if m.TeamID <= 0 || m.UserID <= 0 {
+			continue
+		}
+		byTeam[m.TeamID] = append(byTeam[m.TeamID], m.UserID)
+	}
+	for teamID, userIDs := range byTeam {
+		keys := make([]string, len(userIDs))
+		for i, uid := range userIDs {
+			keys[i] = teamRuntimeKey(teamID, "concurrency", "member", uid)
+		}
+		counts, err := teamMemberConcurrencyReadScript.Run(ctx, c.rdb, keys).Int64Slice()
+		if err != nil {
+			return nil, err
+		}
+		for i, uid := range userIDs {
+			if i < len(counts) {
+				result[uid] = int(counts[i])
+			}
+		}
+	}
+	return result, nil
 }
