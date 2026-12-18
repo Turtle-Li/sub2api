@@ -143,9 +143,8 @@ func TestBuildPublicChatModels_ExcludesExclusiveCompositeBundlesAndMedia(t *test
 	}
 
 	bundleIDs := map[int64]bool{6: true}
-	mediaIDs := map[int64]bool{}
 
-	models := buildPublicChatModels(groups, bundleIDs, mediaIDs, sitePolicy)
+	models := buildPublicChatModels(groups, bundleIDs, sitePolicy)
 	require.Len(t, models, 2)
 
 	// Sorted by vendor rank: openai before anthropic.
@@ -276,4 +275,58 @@ func (s catalogStubBGMProvider) Submit(context.Context, BGMGenerationRequest) (s
 }
 func (s catalogStubBGMProvider) Poll(context.Context, string) (BGMTaskStatus, error) {
 	return BGMTaskStatus{}, nil
+}
+
+func TestBuildPublicChatModels_SplitsByModelCapabilityRegardlessOfGroupMix(t *testing.T) {
+	plazaGroups := []PlazaGroup{
+		{
+			ID:               6,
+			Name:             "按量",
+			Platform:         PlatformOpenAI,
+			SubscriptionType: SubscriptionTypeStandard,
+			RateMultiplier:   0.6,
+			DisplayCurrency:  PricingCurrencyCNY,
+			DisplayUSDRate:   1,
+			Models: []PlazaModel{
+				{Name: "gpt-6-astra", Platform: PlatformOpenAI, Pricing: &ChannelModelPricing{BillingMode: BillingModeToken, InputPrice: catalogFloatPtr(10e-6), OutputPrice: catalogFloatPtr(50e-6)}},
+				{Name: "gpt-6.1-sol", Platform: PlatformOpenAI, Pricing: &ChannelModelPricing{BillingMode: BillingModeToken, InputPrice: catalogFloatPtr(2e-6), OutputPrice: catalogFloatPtr(10e-6)}},
+				{Name: "gpt-image-2.6-flare", Platform: PlatformOpenAI, GPTImage: true, Pricing: &ChannelModelPricing{BillingMode: BillingModeImage}},
+				{Name: "seedance-2.5", Platform: PlatformOpenAI},
+				{Name: "kling-4.5", Platform: PlatformOpenAI},
+				{Name: "minimax/h3", Platform: PlatformOpenAI},
+				{Name: "wan/wan2.7-t2v", Platform: PlatformOpenAI},
+			},
+		},
+		{
+			ID:               7,
+			Name:             "按量-GEMINI",
+			Platform:         PlatformGemini,
+			SubscriptionType: SubscriptionTypeStandard,
+			RateMultiplier:   0.5,
+			DisplayCurrency:  PricingCurrencyCNY,
+			DisplayUSDRate:   1,
+			Models: []PlazaModel{
+				{Name: "gemini-3.1-pro-preview", Platform: PlatformGemini, Pricing: &ChannelModelPricing{BillingMode: BillingModeToken, InputPrice: catalogFloatPtr(2e-6), OutputPrice: catalogFloatPtr(12e-6)}},
+				{Name: "gemini-3.5-flash", Platform: PlatformGemini, Pricing: &ChannelModelPricing{BillingMode: BillingModeToken, InputPrice: catalogFloatPtr(1.5e-6), OutputPrice: catalogFloatPtr(9e-6)}},
+				{Name: "gemini-3-pro-image", Platform: PlatformGemini, Pricing: &ChannelModelPricing{BillingMode: BillingModeImage}},
+				{Name: "gemini-3.8-flash-tts", Platform: PlatformGemini, Pricing: &ChannelModelPricing{BillingMode: BillingModeToken, InputPrice: catalogFloatPtr(1e-6), OutputPrice: catalogFloatPtr(18e-6)}},
+			},
+		},
+	}
+
+	chatModels := buildPublicChatModels(plazaGroups, map[int64]bool{}, PricingCurrencySettings{SettlementCurrency: PricingCurrencyCNY, USDToCNYRate: 7})
+	var ids []string
+	for _, m := range chatModels {
+		ids = append(ids, m.ID)
+	}
+	require.ElementsMatch(t, []string{"gpt-6-astra", "gpt-6.1-sol", "gemini-3.1-pro-preview", "gemini-3.5-flash"}, ids)
+}
+
+func TestFormatCatalogVideoLabel_DistinguishesWanVariants(t *testing.T) {
+	require.Equal(t, "通义万相 2.7 文生视频", formatCatalogVideoLabel("wan/wan2.7-t2v", "通义万相视频", ""))
+	require.Equal(t, "通义万相 2.7 图生视频", formatCatalogVideoLabel("wan/wan2.7-i2v", "通义万相视频", ""))
+	require.Equal(t, "通义万相 2.7 参考生视频", formatCatalogVideoLabel("wan/wan2.7-r2v", "通义万相视频", ""))
+	require.Equal(t, "通义万相 3.0", formatCatalogVideoLabel("wan/wan3.0-video", "通义万相视频", ""))
+	require.Equal(t, "通义万相 3.0 Prime", formatCatalogVideoLabel("wan/wan3.0-video-prime", "通义万相视频", ""))
+	require.Equal(t, "可灵 4.5", formatCatalogVideoLabel("kling-4.5", "可灵 4.5", ""))
 }

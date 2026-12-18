@@ -149,8 +149,8 @@ func TestVideoStudioZeroKeyJWTPostgresJourney(t *testing.T) {
 	cfg.Gateway.VideoStudioShareConfiguredGroups = true
 	models := catalog()
 	require.Len(t, models, 1)
-	require.Equal(t, service.VideoStudioDurationAutomatic, models[0].DurationMode)
-	require.Len(t, models[0].Quotes, 1)
+	require.Equal(t, service.VideoStudioDurationSelectable, models[0].DurationMode)
+	require.Len(t, models[0].Quotes, service.MuseVideoMaxSeconds-service.MuseVideoMinSeconds+1)
 	require.InDelta(t, .9, models[0].Quotes[service.MuseVideoDefaultSeconds], 1e-8)
 	require.NotNil(t, models[0].MuseOptions)
 	id := uuid.NewString()
@@ -190,9 +190,9 @@ func TestVideoStudioZeroKeyJWTPostgresJourney(t *testing.T) {
 	payload["group_id"] = g.ID
 	require.Equal(t, 400, submit().Code)
 	delete(payload, "group_id")
-	for _, invalid := range []any{0, 5, 10, 15, nil} {
+	for _, invalid := range []any{0, 3, 31, nil} {
 		payload["seconds"] = invalid
-		require.Equal(t, 400, submit().Code, "no custom Muse duration is sold")
+		require.Equal(t, 400, submit().Code, "out-of-range Muse duration is rejected")
 	}
 	delete(payload, "seconds")
 	var indexed int
@@ -216,7 +216,7 @@ func TestVideoStudioZeroKeyJWTPostgresJourney(t *testing.T) {
 	// Leave the tab closed: only the real reconciliation worker may observe and capture now.
 	require.Eventually(t, func() bool {
 		var completed bool
-		return db.QueryRowContext(ctx, `SELECT state='completed' AND seconds=6 AND parameters->>'duration_mode'='automatic' AND charged_amount=.9 FROM video_studio_jobs WHERE user_id=$1 AND id=$2`, u.ID, id).Scan(&completed) == nil && completed
+		return db.QueryRowContext(ctx, `SELECT state='completed' AND seconds=6 AND parameters->>'duration_mode'='selectable' AND charged_amount=.9 FROM video_studio_jobs WHERE user_id=$1 AND id=$2`, u.ID, id).Scan(&completed) == nil && completed
 	}, 12*time.Second, 100*time.Millisecond)
 	for range 2 {
 		w = request("GET", "jobs/"+id, session, nil)
