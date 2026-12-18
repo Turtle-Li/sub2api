@@ -129,11 +129,16 @@ export const useAuthStore = defineStore('auth', () => {
     pendingAuthSession.value = getPersistedPendingAuthSession()
 
     if (savedToken && savedUser) {
+      const parsedExpiresAt = savedExpiresAt ? parseInt(savedExpiresAt, 10) : null
+      if (parsedExpiresAt !== null && Number.isFinite(parsedExpiresAt) && parsedExpiresAt <= Date.now() && !savedRefreshToken) {
+        clearAuth({ preservePendingAuthSession: true })
+        return
+      }
       try {
         token.value = savedToken
         user.value = JSON.parse(savedUser)
         refreshTokenValue.value = savedRefreshToken
-        tokenExpiresAt.value = savedExpiresAt ? parseInt(savedExpiresAt, 10) : null
+        tokenExpiresAt.value = parsedExpiresAt
 
         // Immediately refresh user data from backend (async, don't block)
         refreshUser().catch((error) => {

@@ -123,6 +123,7 @@ import InvoiceStatusBadge from '@/components/payment/InvoiceStatusBadge.vue'
 import { formatOrderDateTime } from '@/components/payment/orderUtils'
 import { compactOrderNumber } from '@/components/payment/orderPresentation'
 import { useAppStore } from '@/stores/app'
+import { tryUseReminderStore } from '@/stores/reminders'
 import type { Column } from '@/components/common/types'
 import type { AdminUpdateInvoiceRequest, PaymentOrder } from '@/types/payment'
 import { extractI18nErrorMessage } from '@/utils/apiError'
@@ -130,6 +131,7 @@ import { extractI18nErrorMessage } from '@/utils/apiError'
 const { t, locale } = useI18n()
 const route = useRoute()
 const appStore = useAppStore()
+const reminderStore = tryUseReminderStore()
 
 const routeStatus = typeof route.query.invoice_status === 'string' ? route.query.invoice_status.toUpperCase() : ''
 const status = ref(['PENDING', 'PROCESSING', 'ISSUED', 'REJECTED'].includes(routeStatus) ? routeStatus : 'HAS_INVOICE')
@@ -231,6 +233,7 @@ async function handleUpdate(payload: AdminUpdateInvoiceRequest) {
     if (invoiceTarget.value === target) invoiceTarget.value = null
     appStore.showSuccess(t('payment.invoice.admin.updated'))
     await loadApplications()
+    void reminderStore?.fetchSummary(true)
   } catch (err: unknown) {
     appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
   } finally {

@@ -21,15 +21,28 @@ func (r *TeamWorkspaceRepository) Members(ctx context.Context, teamID, actor, af
 		return nil, err
 	}
 	const memberPersonalEffSQL = `CASE WHEN u.id IS NULL THEN 0 WHEN u.concurrency<=0 THEN 0 ELSE GREATEST(u.concurrency,COALESCE((SELECT mt.reference_concurrency FROM user_membership_status ums JOIN membership_tiers mt ON mt.level=ums.level WHERE ums.user_id=u.id),u.concurrency)) END`
-	return teamJSONRows(ctx, r.db, `SELECT (to_jsonb(m)-'invited_by_user_id') || jsonb_build_object(
+	fullMemberRowSQL := `(to_jsonb(m)-'invited_by_user_id') || jsonb_build_object(
 		'email',COALESCE(u.email,''),'username',COALESCE(u.username,''),
-		'personal_effective_concurrency',`+memberPersonalEffSQL+`,
-		'effective_team_concurrency',CASE WHEN m.concurrency_limit<=0 THEN 0 WHEN (`+memberPersonalEffSQL+`)<=0 THEN 0 ELSE GREATEST(m.concurrency_limit,`+memberPersonalEffSQL+`) END,
-		'seat',(SELECT `+teamSubscriptionSeatView+` FROM team_subscription_seats s JOIN team_subscription_cycles c ON c.id=s.cycle_id
-   LEFT JOIN users u ON u.id=s.assigned_user_id WHERE s.team_id=m.team_id AND s.assigned_user_id=m.user_id AND `+teamSubscriptionCurrent+`)) || `+teamBudgetProjection("member", "m.user_id")+` FROM team_members m
+		'details_redacted',FALSE,
+		'personal_effective_concurrency',` + memberPersonalEffSQL + `,
+		'effective_team_concurrency',CASE WHEN m.concurrency_limit<=0 THEN 0 WHEN (` + memberPersonalEffSQL + `)<=0 THEN 0 ELSE GREATEST(m.concurrency_limit,` + memberPersonalEffSQL + `) END,
+		'seat',(SELECT ` + teamSubscriptionSeatView + ` FROM team_subscription_seats s JOIN team_subscription_cycles c ON c.id=s.cycle_id
+   LEFT JOIN users u ON u.id=s.assigned_user_id WHERE s.team_id=m.team_id AND s.assigned_user_id=m.user_id AND ` + teamSubscriptionCurrent + `)) || ` + teamBudgetProjection("member", "m.user_id")
+	const peerMemberRowSQL = `jsonb_build_object(
+		'team_id',m.team_id,'user_id',m.user_id,'role',m.role,'status',m.status,
+		'email',COALESCE(u.email,''),'username',COALESCE(u.username,''),
+		'details_redacted',TRUE,
+		'daily_budget_cap',0,'monthly_budget_cap',0,'daily_spent',0,'monthly_spent',0,'alert_threshold_pct',0,
+		'concurrency_limit',0,'personal_effective_concurrency',0,'effective_team_concurrency',0,
+		'rpm_limit',0,'max_api_keys',0,'allowed_group_ids','[]'::jsonb,'allowed_models','[]'::jsonb,
+		'seat',NULL,'joined_at',m.joined_at,'created_at',m.created_at,'updated_at',m.updated_at)`
+	return teamJSONRows(ctx, r.db, `SELECT CASE
+		WHEN ($3 AND caller.role IN ('owner','admin')) OR m.user_id=$2 THEN `+fullMemberRowSQL+`
+		ELSE `+peerMemberRowSQL+`
+		END FROM team_members m
 		JOIN teams t ON t.id=m.team_id LEFT JOIN users u ON u.id=m.user_id AND u.deleted_at IS NULL
 		JOIN team_members caller ON caller.team_id=m.team_id AND caller.user_id=$2 AND caller.status='active'
-		WHERE m.team_id=$1 AND ($3 AND caller.role IN ('owner','admin') OR m.user_id=$2) AND m.user_id>$4
+		WHERE m.team_id=$1 AND (($3 AND caller.role IN ('owner','admin')) OR m.status<>'removed') AND m.user_id>$4
 		ORDER BY m.user_id LIMIT $5`, teamID, actor, a.manager(), after, limit)
 }
 
@@ -391,7 +404,9 @@ func (r *TeamWorkspaceRepository) PreviewInvite(ctx context.Context, actor int64
 		'team_id',t.id,'team_slug',t.slug,'team_name',t.name,'team_description',t.description,
 		'role',i.role,'invite_type',i.invite_type,'expires_at',i.expires_at,
 		'max_uses',i.max_uses,'remaining_uses',GREATEST(i.max_uses-i.used_count,0),
-		'already_member',EXISTS(SELECT 1 FROM team_members m WHERE m.team_id=t.id AND m.user_id=u.id AND m.status='active'))
+		'already_member',EXISTS(SELECT 1 FROM team_members m WHERE m.team_id=t.id AND m.user_id=u.id AND m.status='active'),
+		'already_in_other_team',EXISTS(SELECT 1 FROM team_members m JOIN teams ot ON ot.id=m.team_id WHERE m.user_id=u.id AND m.status<>'removed' AND ot.status<>'archived' AND m.team_id<>t.id),
+		'current_team_name',COALESCE((SELECT ot.name FROM team_members m JOIN teams ot ON ot.id=m.team_id WHERE m.user_id=u.id AND m.status<>'removed' AND ot.status<>'archived' AND m.team_id<>t.id ORDER BY m.team_id ASC LIMIT 1),''))
 		FROM team_invitations i JOIN teams t ON t.id=i.team_id AND t.status='active'
 		JOIN users u ON u.id=$2 AND u.status='active' AND u.deleted_at IS NULL
 		WHERE i.token_hash=$1 AND i.status='active' AND i.expires_at>NOW() AND i.used_count<i.max_uses

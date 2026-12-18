@@ -386,6 +386,7 @@ import { onMounted, reactive, ref, watch } from 'vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import { teamAPI } from '@/api/team'
 import { useAppStore } from '@/stores/app'
+import { tryUseReminderStore } from '@/stores/reminders'
 import type {
   Team,
   TeamVoiceAsset,
@@ -399,7 +400,12 @@ const props = defineProps<{
   writesEnabled: boolean
 }>()
 
+const emit = defineEmits<{
+  (event: 'reminders-changed', pendingCount: number): void
+}>()
+
 const appStore = useAppStore()
+const reminderStore = tryUseReminderStore()
 
 const loading = ref(false)
 const summary = ref<TeamVoiceQuotaSummary | null>(null)
@@ -477,6 +483,8 @@ async function submitRequest() {
     appStore.showSuccess('已提交声纹配额申请，请等待团队管理员审批')
     showRequestModal.value = false
     await loadVoices()
+    emit('reminders-changed', summary.value?.pending_requests ?? 0)
+    void reminderStore?.fetchSummary(true)
   } catch (err) {
     if (!isSameTeamContext(teamId, switchGen)) return
     appStore.showError(extractTeamErrorMessage(err))
@@ -511,6 +519,8 @@ async function submitReview() {
     appStore.showSuccess(action === 'approve' ? '已批准该成员的团队声纹配额' : '已驳回该申请')
     reviewTarget.value = null
     await loadVoices()
+    emit('reminders-changed', summary.value?.pending_requests ?? 0)
+    void reminderStore?.fetchSummary(true)
   } catch (err) {
     if (!isSameTeamContext(teamId, switchGen)) return
     appStore.showError(extractTeamErrorMessage(err))
@@ -539,6 +549,8 @@ async function revokeRequest(req: TeamVoiceQuotaRequest) {
         : '已撤销未使用的声纹许可，名额已退回团队总池'
     )
     await loadVoices()
+    emit('reminders-changed', summary.value?.pending_requests ?? 0)
+    void reminderStore?.fetchSummary(true)
   } catch (err) {
     if (!isSameTeamContext(teamId, switchGen)) return
     appStore.showError(extractTeamErrorMessage(err))

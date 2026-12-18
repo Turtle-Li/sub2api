@@ -70,7 +70,7 @@
                 {{ t('team.common.noData') }}
               </td>
             </tr>
-            <tr v-for="m in members" :key="m.user_id" class="transition-colors hover:bg-gray-50/70 dark:hover:bg-dark-700/30">
+            <tr v-for="m in sortedMembers" :key="m.user_id" class="transition-colors hover:bg-gray-50/70 dark:hover:bg-dark-700/30">
               <td class="whitespace-nowrap px-5 py-3.5">
                 <div class="flex items-center gap-3">
                   <div
@@ -84,7 +84,16 @@
                     {{ memberAvatarLetter(m) }}
                   </div>
                   <div class="min-w-0">
-                    <p class="font-medium text-gray-900 dark:text-white">{{ m.username || `#${m.user_id}` }}</p>
+                    <div class="flex items-center gap-1.5">
+                      <p class="font-medium text-gray-900 dark:text-white">{{ m.username || `#${m.user_id}` }}</p>
+                      <span
+                        v-if="currentUserId && m.user_id === currentUserId"
+                        data-test="member-self-badge"
+                        class="inline-flex rounded-md bg-violet-50 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:bg-violet-500/20 dark:text-violet-300"
+                      >
+                        {{ isEnLocale ? 'You' : '我' }}
+                      </span>
+                    </div>
                     <p class="text-xs text-gray-500 dark:text-gray-400">{{ m.email || `UID ${m.user_id}` }}</p>
                   </div>
                 </div>
@@ -100,7 +109,10 @@
                 </span>
               </td>
               <td v-if="isSeatMode" class="px-4 py-3.5 text-xs tabular-nums">
-                <template v-if="memberSeat(m)">
+                <span v-if="isPeerRedacted(m)" class="text-xs text-gray-400 dark:text-gray-500">
+                  {{ isEnLocale ? 'Private' : '仅本人/管理员可见' }}
+                </span>
+                <template v-else-if="memberSeat(m)">
                   <div class="flex items-center gap-1.5">
                     <span class="inline-flex rounded-md bg-indigo-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300">
                       #{{ memberSeat(m)!.seat_no }}
@@ -121,43 +133,53 @@
                 </span>
               </td>
               <td class="px-4 py-3.5 space-y-2">
-                <BudgetProgressBar
-                  :label="t('team.common.daily')"
-                  :spent="m.daily_spent"
-                  :cap="m.daily_budget_cap"
-                  :alert-threshold-pct="m.alert_threshold_pct"
-                />
-                <BudgetProgressBar
-                  :label="t('team.common.monthly')"
-                  :spent="m.monthly_spent"
-                  :cap="m.monthly_budget_cap"
-                  :alert-threshold-pct="m.alert_threshold_pct"
-                />
+                <span v-if="isPeerRedacted(m)" class="text-xs text-gray-400 dark:text-gray-500">
+                  {{ isEnLocale ? 'Private' : '仅本人/管理员可见' }}
+                </span>
+                <template v-else>
+                  <BudgetProgressBar
+                    :label="t('team.common.daily')"
+                    :spent="m.daily_spent"
+                    :cap="m.daily_budget_cap"
+                    :alert-threshold-pct="m.alert_threshold_pct"
+                  />
+                  <BudgetProgressBar
+                    :label="t('team.common.monthly')"
+                    :spent="m.monthly_spent"
+                    :cap="m.monthly_budget_cap"
+                    :alert-threshold-pct="m.alert_threshold_pct"
+                  />
+                </template>
               </td>
               <td class="whitespace-nowrap px-4 py-3.5 text-xs text-gray-600 tabular-nums dark:text-gray-300">
-                <div class="flex items-center gap-1.5">
-                  <span class="font-semibold text-gray-900 dark:text-white">
-                    {{
-                      memberEffectiveConcurrency(m) > 0
-                        ? (isEnLocale ? `Eff ${memberEffectiveConcurrency(m)}` : `生效并发 ${memberEffectiveConcurrency(m)}`)
-                        : (isEnLocale ? 'Shared Pool' : '共享团队总池')
-                    }}
-                  </span>
-                  <span
-                    v-if="isPersonalFloorBoosting(m)"
-                    class="rounded-full bg-violet-50 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:bg-violet-500/20 dark:text-violet-300"
-                    :title="isEnLocale ? 'Personal concurrency is higher than team allocation' : '个人有效并发高于团队配额，已按较高值生效'"
-                  >
-                    {{ isEnLocale ? 'Personal Floor' : '按个人较高值' }}
-                  </span>
-                </div>
-                <div class="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">
-                  {{ isEnLocale ? 'Team' : '团队配额' }} {{ m.concurrency_limit > 0 ? m.concurrency_limit : (isEnLocale ? 'Pool' : '共享池') }}
-                  · {{ isEnLocale ? 'Personal' : '个人' }} {{ m.personal_effective_concurrency || '—' }}
-                </div>
-                <div class="mt-0.5 text-[11px] text-gray-400">
-                  RPM {{ m.rpm_limit || t('team.common.unlimited') }} · Keys {{ m.max_api_keys || t('team.common.unlimited') }}
-                </div>
+                <span v-if="isPeerRedacted(m)" class="text-xs text-gray-400 dark:text-gray-500">
+                  {{ isEnLocale ? 'Private' : '仅本人/管理员可见' }}
+                </span>
+                <template v-else>
+                  <div class="flex items-center gap-1.5">
+                    <span class="font-semibold text-gray-900 dark:text-white">
+                      {{
+                        memberEffectiveConcurrency(m) > 0
+                          ? (isEnLocale ? `Eff ${memberEffectiveConcurrency(m)}` : `生效并发 ${memberEffectiveConcurrency(m)}`)
+                          : (isEnLocale ? 'Shared Pool' : '共享团队总池')
+                      }}
+                    </span>
+                    <span
+                      v-if="isPersonalFloorBoosting(m)"
+                      class="rounded-full bg-violet-50 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:bg-violet-500/20 dark:text-violet-300"
+                      :title="isEnLocale ? 'Personal concurrency is higher than team allocation' : '个人有效并发高于团队配额，已按较高值生效'"
+                    >
+                      {{ isEnLocale ? 'Personal Floor' : '按个人较高值' }}
+                    </span>
+                  </div>
+                  <div class="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">
+                    {{ isEnLocale ? 'Team' : '团队配额' }} {{ m.concurrency_limit > 0 ? m.concurrency_limit : (isEnLocale ? 'Pool' : '共享池') }}
+                    · {{ isEnLocale ? 'Personal' : '个人' }} {{ m.personal_effective_concurrency || '—' }}
+                  </div>
+                  <div class="mt-0.5 text-[11px] text-gray-400">
+                    RPM {{ m.rpm_limit || t('team.common.unlimited') }} · Keys {{ m.max_api_keys || t('team.common.unlimited') }}
+                  </div>
+                </template>
               </td>
               <td v-if="isManager" class="whitespace-nowrap px-5 py-3.5 text-right">
                 <div v-if="canManageMember(m)" class="inline-flex items-center justify-end gap-1.5">
@@ -619,6 +641,7 @@ const EXPIRES_PRESETS = [
 const props = defineProps<{
   team: Team
   members: TeamMember[]
+  currentUserId?: number
   availableGroups: TeamAvailableGroup[]
   subscription?: TeamSubscriptionView | null
   writesEnabled: boolean
@@ -636,6 +659,21 @@ const appStore = useAppStore()
 
 const isManager = computed(() => isTeamManagerRole(props.team.role))
 const isOwner = computed(() => isTeamOwnerRole(props.team.role))
+
+const ROLE_DISPLAY_ORDER: Record<string, number> = { owner: 0, admin: 1, member: 2 }
+const sortedMembers = computed(() =>
+  [...props.members].sort((a, b) => {
+    const rankDiff = (ROLE_DISPLAY_ORDER[a.role] ?? 9) - (ROLE_DISPLAY_ORDER[b.role] ?? 9)
+    if (rankDiff !== 0) return rankDiff
+    return a.user_id - b.user_id
+  })
+)
+
+function isPeerRedacted(m: TeamMember): boolean {
+  if (isManager.value) return false
+  if (m.details_redacted === true) return true
+  return Boolean(props.currentUserId && m.user_id !== props.currentUserId)
+}
 const teamEffectiveConcurrency = computed(() => props.team.effective_concurrency ?? props.team.concurrency ?? 0)
 const canCreateInvite = computed(() => isManager.value && props.writesEnabled && props.team.status === 'active')
 const isSeatMode = computed(

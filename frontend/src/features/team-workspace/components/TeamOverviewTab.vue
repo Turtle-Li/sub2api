@@ -1,5 +1,40 @@
 <template>
   <div class="space-y-6">
+    <!-- Pending Approval Reminders Banner (Managers) -->
+    <div
+      v-if="isManager && (pendingVoiceRequests ?? 0) > 0"
+      data-test="overview-pending-voice-reminder"
+      class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200/90 bg-gradient-to-r from-rose-50/90 via-amber-50/40 to-white px-4 py-3.5 shadow-sm dark:border-rose-500/30 dark:from-rose-500/15 dark:via-amber-500/10 dark:to-dark-800"
+    >
+      <div class="flex items-center gap-3">
+        <span class="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-rose-500/15 text-rose-600 dark:bg-rose-500/20 dark:text-rose-300">
+          <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M14.857 17.082a23.848 23.848 0 005.454-1.31A8.967 8.967 0 0118 9.75v-.7V9A6 6 0 006 9v.75a8.967 8.967 0 01-2.312 6.022c1.733.64 3.56 1.085 5.455 1.31m5.714 0a24.255 24.255 0 01-5.714 0m5.714 0a3 3 0 11-5.714 0" />
+          </svg>
+          <span class="absolute -right-0.5 -top-0.5 flex h-2.5 w-2.5">
+            <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400 opacity-75" />
+            <span class="relative inline-flex h-2.5 w-2.5 rounded-full bg-rose-500" />
+          </span>
+        </span>
+        <div class="min-w-0">
+          <p class="text-sm font-semibold text-gray-900 dark:text-white">
+            {{ isEnLocale ? `${pendingVoiceRequests} pending voice asset approval request(s)` : `有 ${pendingVoiceRequests} 条声纹资产配额申请待审批` }}
+          </p>
+          <p class="mt-0.5 text-xs text-gray-600 dark:text-gray-300">
+            {{ isEnLocale ? 'Review member requests in the Voice Assets tab so they can start cloning.' : '请及时前往「声纹资产」审批成员提交的配额申请。' }}
+          </p>
+        </div>
+      </div>
+      <button
+        type="button"
+        data-test="overview-go-voices-approval-btn"
+        class="btn btn-primary btn-sm !rounded-xl"
+        @click="emit('navigate-voices')"
+      >
+        {{ isEnLocale ? 'Review Now' : '立即审批' }}
+      </button>
+    </div>
+
     <!-- Member scoped notice -->
     <div
       v-if="!isManager"
@@ -471,6 +506,8 @@ const props = defineProps<{
   team: Team
   wallet: TeamWallet | null
   members: TeamMember[]
+  currentUserId?: number
+  pendingVoiceRequests?: number
   availableGroups: TeamAvailableGroup[]
   subscription?: TeamSubscriptionView | null
   writesEnabled: boolean
@@ -480,6 +517,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (event: 'navigate-billing', action: 'recharge' | 'transfer' | 'redeem'): void
   (event: 'navigate-invite'): void
+  (event: 'navigate-voices'): void
 }>()
 
 const { t, locale } = useI18n()
@@ -499,7 +537,13 @@ const topProjects = ref<TeamReportBreakdownItem[]>([])
 
 const isManager = computed(() => isTeamManagerRole(props.team.role))
 const isOwner = computed(() => isTeamOwnerRole(props.team.role))
-const selfMember = computed(() => props.members[0] || null)
+const selfMember = computed(() => {
+  if (props.currentUserId) {
+    const exact = props.members.find((m) => m.user_id === props.currentUserId)
+    if (exact) return exact
+  }
+  return props.members.find((m) => !m.details_redacted) || props.members[0] || null
+})
 const selfMemberEffectiveConcurrency = computed(() => {
   const m = selfMember.value
   if (!m) return 0

@@ -14,7 +14,27 @@ import {
 } from './adminUIRequest'
 import { getStoredUserID, refreshAuthTokens } from './tokenRefresh'
 import { getAPIBaseURL } from './url'
+import { captureTeamInviteTokenFromLocation, sanitizeInternalRedirectPath } from '@/features/team-workspace/utils'
 export { buildApiUrl, buildGatewayUrl } from './url'
+
+function buildLoginRedirectOnUnauthorized(): string {
+  if (typeof window === 'undefined') return '/login'
+  const pathname = window.location.pathname || ''
+  if (pathname === '/teams/join') {
+    const queryToken = new URLSearchParams(window.location.search).get('token')
+    captureTeamInviteTokenFromLocation(window.location.hash, queryToken)
+    return `/login?redirect=${encodeURIComponent('/teams/join')}`
+  }
+  const authPaths = ['/login', '/register', '/email-verify', '/auth/']
+  if (authPaths.some((prefix) => pathname === prefix || pathname.startsWith(prefix))) {
+    return '/login'
+  }
+  const safePath = sanitizeInternalRedirectPath(`${pathname}${window.location.search || ''}`)
+  if (!safePath || safePath === '/') {
+    return '/login'
+  }
+  return `/login?redirect=${encodeURIComponent(safePath)}`
+}
 
 declare module 'axios' {
   interface AxiosRequestConfig {
@@ -258,7 +278,7 @@ apiClient.interceptors.response.use(
             sessionStorage.setItem('auth_expired', '1')
 
             if (!window.location.pathname.includes('/login')) {
-              window.location.href = '/login'
+              window.location.href = buildLoginRedirectOnUnauthorized()
             }
 
             return Promise.reject({
@@ -289,7 +309,7 @@ apiClient.interceptors.response.use(
         }
         // Only redirect if not already on login page
         if (!window.location.pathname.includes('/login')) {
-          window.location.href = '/login'
+          window.location.href = buildLoginRedirectOnUnauthorized()
         }
       }
 

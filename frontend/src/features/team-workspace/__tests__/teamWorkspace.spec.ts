@@ -16,6 +16,7 @@ import {
 import BudgetProgressBar from '../components/BudgetProgressBar.vue'
 import TeamSwitcherDropdown from '../components/TeamSwitcherDropdown.vue'
 import TeamMembersTab from '../components/TeamMembersTab.vue'
+import TeamOverviewTab from '../components/TeamOverviewTab.vue'
 import TeamWorkspaceView from '@/views/user/TeamWorkspaceView.vue'
 import TeamInviteJoinView from '@/views/user/TeamInviteJoinView.vue'
 
@@ -321,6 +322,32 @@ describe('TeamSwitcherDropdown component', () => {
     expect(option.text()).toContain('No Slug Team')
     expect(option.text()).toContain(zhTeam.status.active)
   })
+
+  it('hides create/join actions and disables dropdown for single team when allowCreateOrJoin is false', () => {
+    const i18n = createI18n({ legacy: false, locale: 'zh', messages: { zh: { team: zhTeam } } })
+    const teams = [
+      {
+        id: 1,
+        slug: 'alpha',
+        name: 'Alpha Studio',
+        description: '',
+        owner_user_id: 10,
+        status: 'active' as const,
+        role: 'owner' as const,
+        created_at: '',
+        updated_at: '',
+      },
+    ]
+    const wrapper = mount(TeamSwitcherDropdown, {
+      props: { teams, modelValue: 1, writesEnabled: true, canCreateTeam: true, allowCreateOrJoin: false },
+      global: {
+        plugins: [i18n],
+        stubs: { RouterLink: { template: '<a><slot /></a>' } },
+      },
+    })
+    expect(wrapper.find('button[aria-haspopup="listbox"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="switcher-create-or-join-actions"]').exists()).toBe(false)
+  })
 })
 
 describe('TeamWorkspaceView header, description balance, and creation permission', () => {
@@ -419,6 +446,32 @@ describe('TeamWorkspaceView header, description balance, and creation permission
       name: 'No Slug Studio',
     })
   })
+
+  it('hides join-by-invite and create-team header buttons once the user belongs to a team', async () => {
+    authStoreMock.user = { id: 10, role: 'user', can_create_team: true }
+    const ownedTeam = {
+      id: 2,
+      slug: 'acme',
+      name: 'Acme Enterprise',
+      description: '',
+      owner_user_id: 10,
+      status: 'active',
+      role: 'owner',
+      created_at: '',
+      updated_at: '',
+    }
+    apiClientMock.get.mockImplementation((url: string) => {
+      if (url === '/teams') return Promise.resolve({ data: { items: [ownedTeam] } })
+      if (url === '/teams/2') return Promise.resolve({ data: ownedTeam })
+      return Promise.resolve({ data: { items: [] } })
+    })
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain(zhTeam.empty.joinBtn)
+    expect(wrapper.find('[data-test="header-create-team-btn"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="header-redeem-create-team-btn"]').exists()).toBe(false)
+  })
 })
 
 describe('TeamInviteJoinView seamless auth handoff and confirmation card', () => {
@@ -452,20 +505,49 @@ describe('TeamInviteJoinView seamless auth handoff and confirmation card', () =>
     })
   }
 
-  it('saves hash token for unauthenticated guests and offers register/login links back to /teams/join', async () => {
+  it('saves hash token and redirects unauthenticated guests straight to /login without rendering invite content', async () => {
     authStoreMock.isAuthenticated = false
     window.history.replaceState(null, '', '/teams/join#token=guest-token-64')
 
     const wrapper = mountJoinView()
     await flushPromises()
 
-    expect(wrapper.find('[data-test="auth-layout"]').exists()).toBe(true)
-    expect(wrapper.find('[data-test="guest-token-saved-banner"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="app-layout"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="invite-guest-redirecting"]').exists()).toBe(true)
     expect(loadPendingTeamInviteToken()).toBe('guest-token-64')
     expect(window.location.hash).toBe('')
-    expect(wrapper.get('[data-test="guest-register-link"]').attributes('data-to')).toContain('/register')
-    expect(wrapper.get('[data-test="guest-register-link"]').attributes('data-to')).toContain('/teams/join')
-    expect(wrapper.get('[data-test="guest-login-link"]').attributes('data-to')).toContain('/login')
+    expect(routerReplaceMock).toHaveBeenCalledWith({
+      path: '/login',
+      query: { redirect: '/teams/join' },
+    })
+  })
+
+  it('preserves saved invite token on 401 preview error and shows single-team conflict state when already in another team', async () => {
+    savePendingTeamInviteToken('resume-401-token')
+    apiClientMock.post.mockRejectedValueOnce({ status: 401, message: 'Unauthorized' })
+
+    mountJoinView()
+    await flushPromises()
+    expect(loadPendingTeamInviteToken()).toBe('resume-401-token')
+
+    apiClientMock.post.mockResolvedValueOnce({
+      data: {
+        team_id: 88,
+        team_slug: 'other-team',
+        team_name: '其他团队',
+        role: 'member',
+        invite_type: 'link',
+        expires_at: '2026-12-20T00:00:00Z',
+        already_member: false,
+        already_in_other_team: true,
+        current_team_name: '我的企业团队',
+      },
+    })
+    const wrapper2 = mountJoinView()
+    await flushPromises()
+    expect(wrapper2.find('[data-test="invite-already-in-other-team"]').exists()).toBe(true)
+    expect(wrapper2.text()).toContain('我的企业团队')
+    expect(wrapper2.find('[data-test="confirm-join-btn"]').exists()).toBe(false)
   })
 
   it('auto-resumes saved invite token after login, renders team details, and redirects to the joined team', async () => {
@@ -567,5 +649,126 @@ describe('TeamMembersTab invitation defaults and presets', () => {
       max_uses: 10,
       expires_in_hours: 168,
     }))
+  })
+
+  it('shows team owner first to regular members and redacts peer financial/limit columns', () => {
+    const i18n = createI18n({ legacy: false, locale: 'zh', messages: { zh: { team: zhTeam } } })
+    const wrapper = mount(TeamMembersTab, {
+      props: {
+        team: {
+          id: 2,
+          slug: 'acme',
+          name: 'Acme',
+          description: '',
+          owner_user_id: 10,
+          status: 'active',
+          role: 'member',
+          created_at: '',
+          updated_at: '',
+        },
+        currentUserId: 42,
+        members: [
+          {
+            id: 2,
+            team_id: 2,
+            user_id: 42,
+            email: 'member@example.com',
+            username: 'Alice',
+            details_redacted: false,
+            daily_spent: 1.5,
+            monthly_spent: 10,
+            role: 'member',
+            status: 'active',
+            daily_budget_cap: 20,
+            monthly_budget_cap: 200,
+            alert_threshold_pct: 80,
+            concurrency_limit: 5,
+            personal_effective_concurrency: 5,
+            effective_team_concurrency: 5,
+            rpm_limit: 0,
+            allowed_group_ids: [],
+            allowed_models: [],
+            max_api_keys: 10,
+            joined_at: '',
+            suspended_at: null,
+            removed_at: null,
+            created_at: '',
+            updated_at: '',
+          },
+          {
+            id: 1,
+            team_id: 2,
+            user_id: 10,
+            email: 'owner@example.com',
+            username: 'Boss',
+            details_redacted: true,
+            daily_spent: 0,
+            monthly_spent: 0,
+            role: 'owner',
+            status: 'active',
+            daily_budget_cap: 0,
+            monthly_budget_cap: 0,
+            alert_threshold_pct: 0,
+            concurrency_limit: 0,
+            rpm_limit: 0,
+            allowed_group_ids: [],
+            allowed_models: [],
+            max_api_keys: 0,
+            joined_at: '',
+            suspended_at: null,
+            removed_at: null,
+            created_at: '',
+            updated_at: '',
+          },
+        ],
+        availableGroups: [],
+        writesEnabled: true,
+      },
+      global: { plugins: [i18n] },
+    })
+
+    const rows = wrapper.findAll('tbody tr')
+    expect(rows).toHaveLength(2)
+    expect(rows[0].text()).toContain('Boss')
+    expect(rows[0].text()).toContain('owner@example.com')
+    expect(rows[0].text()).toContain('仅本人/管理员可见')
+    expect(rows[1].text()).toContain('Alice')
+    expect(rows[1].find('[data-test="member-self-badge"]').exists()).toBe(true)
+  })
+})
+
+describe('TeamOverviewTab pending voice approval reminder banner', () => {
+  it('renders pending voice reminder banner for managers and navigates to voices tab on click', async () => {
+    const i18n = createI18n({ legacy: false, locale: 'zh', messages: { zh: { team: zhTeam } } })
+    const wrapper = mount(TeamOverviewTab, {
+      props: {
+        team: {
+          id: 2,
+          slug: 'acme',
+          name: 'Acme',
+          description: '',
+          owner_user_id: 10,
+          status: 'active',
+          role: 'owner',
+          created_at: '',
+          updated_at: '',
+        },
+        wallet: null,
+        members: [],
+        currentUserId: 10,
+        pendingVoiceRequests: 3,
+        availableGroups: [],
+        writesEnabled: true,
+      },
+      global: {
+        plugins: [i18n],
+        stubs: { 'router-link': { template: '<a><slot /></a>' } },
+      },
+    })
+
+    const banner = wrapper.get('[data-test="overview-pending-voice-reminder"]')
+    expect(banner.text()).toContain('3')
+    await wrapper.get('[data-test="overview-go-voices-approval-btn"]').trigger('click')
+    expect(wrapper.emitted('navigate-voices')).toHaveLength(1)
   })
 })

@@ -31,6 +31,30 @@ func NewTeamWorkspaceHandler(repo service.TeamWorkspaceStore, settings *service.
 	return &TeamWorkspaceHandler{repo: repo, settings: settings, inviteLimiter: inviteLimiter, payment: payment}
 }
 
+// PendingRemindersSummary returns an extensible summary of pending approval/action reminders
+// across team workspace (e.g. voice quota requests) and admin workflows (e.g. invoice requests).
+func (h *TeamWorkspaceHandler) PendingRemindersSummary(c *gin.Context) {
+	actor, ok := teamActor(c)
+	if !ok {
+		return
+	}
+	store, ok := h.repo.(service.PendingReminderStore)
+	if !ok {
+		response.Success(c, service.NewEmptyPendingRemindersSummary())
+		return
+	}
+	role, hasRole := middleware.GetUserRoleFromContext(c)
+	isSiteAdmin := hasRole && role == service.RoleAdmin
+	includeTeam := h.settings == nil || h.settings.IsTeamWorkspaceEnabled(c.Request.Context())
+
+	summary, err := store.PendingReminders(c.Request.Context(), actor, isSiteAdmin, includeTeam)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, summary)
+}
+
 func (h *TeamWorkspaceHandler) Guard(c *gin.Context) {
 	if c.Request.Method != http.MethodGet && !h.settings.IsTeamWorkspaceEnabled(c.Request.Context()) {
 		response.ErrorFrom(c, service.ErrTeamDisabled)

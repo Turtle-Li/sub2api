@@ -11,6 +11,7 @@
           :teams="teams"
           :writes-enabled="writesEnabled"
           :can-create-team="canCreateTeam"
+          :allow-create-or-join="false"
           @create="openCreateModal"
         />
 
@@ -24,43 +25,6 @@
             </svg>
             {{ t('team.tabs.keys') }}
           </RouterLink>
-          <RouterLink to="/teams/join" class="btn btn-secondary btn-sm !rounded-xl">
-            {{ t('team.empty.joinBtn') }}
-          </RouterLink>
-          <button
-            v-if="subscriptionWritesEnabled"
-            type="button"
-            class="btn btn-secondary btn-sm !rounded-xl"
-            data-test="header-redeem-create-team-btn"
-            @click="openRedeemCreateModal()"
-          >
-            {{ t('team.subscription.redeemCreateBtn') }}
-          </button>
-          <div
-            class="group/create relative inline-flex"
-            :class="{ 'cursor-not-allowed': createTeamDisabled }"
-            :tabindex="showCreatePermissionTooltip ? 0 : undefined"
-          >
-            <button
-              type="button"
-              class="btn btn-sm !rounded-xl"
-              :class="createTeamButtonClass"
-              :disabled="createTeamDisabled"
-              data-test="header-create-team-btn"
-              @click="openCreateModal"
-            >
-              {{ t('team.empty.createBtn') }}
-            </button>
-            <div
-              v-if="showCreatePermissionTooltip"
-              role="tooltip"
-              data-test="header-create-team-tooltip"
-              class="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 -translate-x-1/2 whitespace-nowrap rounded-lg bg-gray-900 px-2.5 py-1.5 text-xs font-medium text-white opacity-0 shadow-lg transition-opacity duration-150 group-hover/create:opacity-100 group-focus-within/create:opacity-100 dark:bg-dark-600"
-            >
-              {{ t('team.empty.createPermissionTooltip') }}
-              <div class="absolute left-1/2 top-full -translate-x-1/2 border-4 border-transparent border-t-gray-900 dark:border-t-dark-600" />
-            </div>
-          </div>
         </div>
       </div>
 
@@ -207,13 +171,15 @@
               v-for="tab in visibleTabs"
               :key="tab.id"
               type="button"
-              class="whitespace-nowrap rounded-xl px-4 py-2 text-sm font-medium transition-all"
+              :data-test="`team-tab-${tab.id}`"
+              class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-4 py-2 text-sm font-medium transition-all"
               :class="activeTab === tab.id
                 ? 'bg-white text-gray-900 shadow-sm ring-1 ring-gray-900/5 dark:bg-[#23293a] dark:text-white dark:ring-white/10'
                 : 'text-gray-500 hover:bg-white/60 hover:text-gray-800 dark:text-slate-400 dark:hover:bg-white/[0.05] dark:hover:text-slate-200'"
               @click="activeTab = tab.id"
             >
-              {{ tab.label }}
+              <span>{{ tab.label }}</span>
+              <ReminderBadge v-if="tab.badgeCount && tab.badgeCount > 0" :count="tab.badgeCount" />
             </button>
           </nav>
         </div>
@@ -223,18 +189,22 @@
           :team="activeTeam"
           :wallet="wallet"
           :members="members"
+          :current-user-id="authStore.user?.id"
+          :pending-voice-requests="isManager ? activeTeamPendingVoiceCount : 0"
           :available-groups="availableGroups"
           :subscription="subscription"
           :writes-enabled="writesEnabled"
           :subscription-writes-enabled="subscriptionWritesEnabled"
           @navigate-billing="handleNavigateBilling"
           @navigate-invite="handleNavigateInvite"
+          @navigate-voices="activeTab = 'voices'"
         />
 
         <TeamMembersTab
           v-else-if="activeTab === 'members'"
           :team="activeTeam"
           :members="members"
+          :current-user-id="authStore.user?.id"
           :available-groups="availableGroups"
           :subscription="subscription"
           :writes-enabled="writesEnabled"
@@ -256,6 +226,7 @@
           v-else-if="activeTab === 'voices'"
           :team="activeTeam"
           :writes-enabled="writesEnabled"
+          @reminders-changed="handleVoiceRemindersChanged"
         />
 
         <TeamProjectsReportsTab
@@ -359,9 +330,11 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import ReminderBadge from '@/components/common/ReminderBadge.vue'
 import { teamAPI } from '@/api/team'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
+import { tryUseReminderStore } from '@/stores/reminders'
 import type {
   Team,
   TeamAvailableGroup,
@@ -391,6 +364,8 @@ const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()
 const authStore = useAuthStore()
+const reminderStore = tryUseReminderStore()
+const voicePendingOverride = ref<number | null>(null)
 
 const writesEnabled = computed(() => appStore.cachedPublicSettings?.team_workspace_enabled === true)
 const subscriptionWritesEnabled = computed(
@@ -434,13 +409,20 @@ const pendingCreateRedeemCode = ref('')
 const pendingTeamRedeemCode = ref('')
 
 const isManager = computed(() => isTeamManagerRole(activeTeam.value?.role))
+const activeTeamPendingVoiceCount = computed(() => {
+  if (!isManager.value || !activeTeam.value) return 0
+  if (voicePendingOverride.value !== null) {
+    return voicePendingOverride.value
+  }
+  return reminderStore?.getTeamVoicePendingCount(activeTeam.value.id) ?? 0
+})
 
 const visibleTabs = computed(() => {
-  const base: Array<{ id: TabId; label: string }> = [
+  const base: Array<{ id: TabId; label: string; badgeCount?: number }> = [
     { id: 'overview', label: t('team.tabs.overview') },
     { id: 'members', label: t('team.tabs.members') },
     { id: 'keys', label: t('team.tabs.keys') },
-    { id: 'voices', label: '声纹资产' },
+    { id: 'voices', label: '声纹资产', badgeCount: activeTeamPendingVoiceCount.value },
     { id: 'reports', label: t('team.tabs.reports') },
   ]
   if (isManager.value) {
@@ -451,6 +433,17 @@ const visibleTabs = computed(() => {
   }
   return base
 })
+
+function handleVoiceRemindersChanged(pendingCount?: number) {
+  if (typeof pendingCount === 'number') {
+    voicePendingOverride.value = Math.max(0, pendingCount)
+  }
+  if (reminderStore) {
+    void reminderStore.fetchSummary(true).then(() => {
+      voicePendingOverride.value = null
+    })
+  }
+}
 
 function handleNavigateBilling(action: 'recharge' | 'transfer' | 'redeem') {
   billingInitialAction.value = action
@@ -578,6 +571,7 @@ async function refreshAll() {
 
 watch(selectedTeamId, (next, prev) => {
   if (next && next !== prev) {
+    voicePendingOverride.value = null
     void refreshActiveTeam()
   }
 })
@@ -585,10 +579,16 @@ watch(selectedTeamId, (next, prev) => {
 onMounted(async () => {
   const rawTeamQuery = Number(route?.query?.team)
   const preferTeamId = Number.isInteger(rawTeamQuery) && rawTeamQuery > 0 ? rawTeamQuery : undefined
+  const rawTabQuery = typeof route?.query?.tab === 'string' ? route.query.tab : ''
+  const validTabs: TabId[] = ['overview', 'members', 'keys', 'voices', 'reports', 'billing', 'settings']
+  if (validTabs.includes(rawTabQuery as TabId)) {
+    activeTab.value = rawTabQuery as TabId
+  }
   await Promise.all([
     !appStore.publicSettingsLoaded ? appStore.fetchPublicSettings().catch(() => {}) : Promise.resolve(),
     authStore.refreshUser().catch(() => {}),
     loadTeams(preferTeamId),
+    reminderStore ? reminderStore.fetchSummary(true).catch(() => {}) : Promise.resolve(),
   ])
   if (preferTeamId && route?.query?.team && router?.replace) {
     const nextQuery = { ...route.query }

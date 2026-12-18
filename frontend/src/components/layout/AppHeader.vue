@@ -45,6 +45,11 @@
                 :class="{ 'is-active': tab.active }"
               >
                 <span>{{ tab.label }}</span>
+                <ReminderBadge
+                  v-if="topNavTabReminderCount(tab) > 0"
+                  :count="topNavTabReminderCount(tab)"
+                  class="ml-1"
+                />
                 <svg
                   v-if="tab.children?.length"
                   class="ml-1 h-3 w-3 opacity-55 transition-transform duration-150 group-hover/nav:rotate-180"
@@ -70,7 +75,13 @@
                     class="us-top-submenu-item"
                     :class="{ 'is-active': route.path === (typeof child.to === 'string' ? child.to : child.to.path) }"
                   >
-                    <span class="block text-[12.5px] font-medium">{{ child.label }}</span>
+                    <span class="flex items-center justify-between gap-2 text-[12.5px] font-medium">
+                      <span class="truncate">{{ child.label }}</span>
+                      <ReminderBadge
+                        v-if="topNavChildReminderCount(child) > 0"
+                        :count="topNavChildReminderCount(child)"
+                      />
+                    </span>
                     <span v-if="child.desc" class="mt-0.5 block text-[11px] text-[#8d96ab]">{{ child.desc }}</span>
                   </router-link>
                 </div>
@@ -1098,9 +1109,11 @@ import { useI18n } from 'vue-i18n'
 import { setLocale } from '@/i18n'
 import { useAppStore, useAuthStore, useOnboardingStore } from '@/stores'
 import { useAdminSettingsStore } from '@/stores/adminSettings'
+import { tryUseReminderStore } from '@/stores/reminders'
 import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
 import SubscriptionProgressMini from '@/components/common/SubscriptionProgressMini.vue'
 import AnnouncementBell from '@/components/common/AnnouncementBell.vue'
+import ReminderBadge from '@/components/common/ReminderBadge.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { sanitizeUrl } from '@/utils/url'
 import { BRAND_MEDIA } from '@/config/brandMedia'
@@ -1124,6 +1137,44 @@ const appStore = useAppStore()
 const authStore = useAuthStore()
 const adminSettingsStore = useAdminSettingsStore()
 const onboardingStore = useOnboardingStore()
+const reminderStore = tryUseReminderStore()
+
+function topNavPathOf(to: string | { path: string; query?: Record<string, string> }): string {
+  return typeof to === 'string' ? to : to.path
+}
+
+function topNavChildReminderCount(child: TopNavChild): number {
+  if (!reminderStore) return 0
+  return reminderStore.getPathCount(topNavPathOf(child.to))
+}
+
+function topNavTabReminderCount(tab: TopNavTab): number {
+  if (!reminderStore) return 0
+  let total = reminderStore.getPathCount(topNavPathOf(tab.to))
+  if (tab.children?.length) {
+    const seen = new Set<string>([topNavPathOf(tab.to)])
+    for (const child of tab.children) {
+      const p = topNavPathOf(child.to)
+      if (seen.has(p)) continue
+      seen.add(p)
+      total += reminderStore.getPathCount(p)
+    }
+  }
+  return total
+}
+
+watch(
+  () => authStore.isAuthenticated,
+  (authed) => {
+    if (!reminderStore) return
+    if (authed) {
+      void reminderStore.fetchSummary()
+    } else {
+      reminderStore.reset()
+    }
+  },
+  { immediate: true }
+)
 
 const { isNextUi, toggleUserUiVersion } = useUserUiVersion()
 const isUserRoute = computed(() => !route.path.startsWith('/admin'))

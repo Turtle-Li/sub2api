@@ -119,6 +119,7 @@ export interface TeamMember {
   user_id: number
   email: string
   username: string
+  details_redacted?: boolean
   daily_spent: number
   monthly_spent: number
   role: TeamMemberRole
@@ -197,6 +198,8 @@ export interface TeamInvitePreview {
   max_uses?: number
   remaining_uses?: number
   already_member?: boolean
+  already_in_other_team?: boolean
+  current_team_name?: string
 }
 
 export interface TeamProjectSummary {

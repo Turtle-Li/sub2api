@@ -40,7 +40,7 @@
             <template v-if="item.children?.length">
               <button
                 type="button"
-                class="sidebar-link mb-1 w-full"
+                class="sidebar-link relative mb-1 w-full"
                 :class="{
                   'sidebar-link-active': isGroupActive(item) && !isGroupExpanded(item),
                   'sidebar-link-collapsed': sidebarCollapsed
@@ -48,17 +48,31 @@
                 :title="sidebarCollapsed ? item.label : undefined"
                 @click="handleGroupClick(item)"
               >
-                <component :is="item.icon" class="h-5 w-5 flex-shrink-0" />
+                <span class="relative flex flex-shrink-0 items-center justify-center">
+                  <component :is="item.icon" class="h-5 w-5 flex-shrink-0" />
+                  <ReminderBadge
+                    v-if="sidebarCollapsed && navItemReminderCount(item) > 0"
+                    :count="navItemReminderCount(item)"
+                    dot
+                    class="absolute -right-0.5 -top-0.5"
+                  />
+                </span>
                 <span
-                  class="sidebar-label sidebar-label-flex"
+                  class="sidebar-label sidebar-label-flex flex-1"
                   :class="{ 'sidebar-label-collapsed': sidebarCollapsed }"
                   :aria-hidden="sidebarCollapsed ? 'true' : 'false'"
                 >
                   <span class="min-w-0 truncate">{{ item.label }}</span>
-                  <ChevronDownIcon
-                    class="h-4 w-4 flex-shrink-0 transition-transform duration-200"
-                    :class="isGroupExpanded(item) ? 'rotate-180' : ''"
-                  />
+                  <span class="flex flex-shrink-0 items-center gap-1.5">
+                    <ReminderBadge
+                      v-if="!sidebarCollapsed && navItemReminderCount(item) > 0"
+                      :count="navItemReminderCount(item)"
+                    />
+                    <ChevronDownIcon
+                      class="h-4 w-4 flex-shrink-0 transition-transform duration-200"
+                      :class="isGroupExpanded(item) ? 'rotate-180' : ''"
+                    />
+                  </span>
                 </span>
               </button>
               <!-- Children -->
@@ -72,7 +86,8 @@
                   @click="handleMenuItemClick(child.path)"
                 >
                   <component :is="child.icon" class="h-4 w-4 flex-shrink-0" />
-                  <span>{{ child.label }}</span>
+                  <span class="min-w-0 flex-1 truncate">{{ child.label }}</span>
+                  <ReminderBadge v-if="navItemReminderCount(child) > 0" :count="navItemReminderCount(child)" />
                 </router-link>
               </div>
             </template>
@@ -80,7 +95,7 @@
             <router-link
               v-else
               :to="item.path"
-              class="sidebar-link mb-1"
+              class="sidebar-link relative mb-1"
               :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed }"
               :title="sidebarCollapsed ? item.label : undefined"
               :id="
@@ -94,9 +109,18 @@
               "
               @click="handleMenuItemClick(item.path)"
             >
-              <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
-              <component v-else :is="item.icon" class="h-5 w-5 flex-shrink-0" />
-              <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
+              <span class="relative flex flex-shrink-0 items-center justify-center">
+                <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
+                <component v-else :is="item.icon" class="h-5 w-5 flex-shrink-0" />
+                <ReminderBadge
+                  v-if="sidebarCollapsed && navItemReminderCount(item) > 0"
+                  :count="navItemReminderCount(item)"
+                  dot
+                  class="absolute -right-0.5 -top-0.5"
+                />
+              </span>
+              <span class="sidebar-label flex-1" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
+              <ReminderBadge v-if="!sidebarCollapsed && navItemReminderCount(item) > 0" :count="navItemReminderCount(item)" />
             </router-link>
           </template>
         </div>
@@ -113,15 +137,24 @@
             v-for="item in personalNavItems"
             :key="item.path"
             :to="item.path"
-            class="sidebar-link mb-1"
+            class="sidebar-link relative mb-1"
             :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed }"
             :title="sidebarCollapsed ? item.label : undefined"
             :data-tour="item.path === '/keys' ? 'sidebar-my-keys' : undefined"
             @click="handleMenuItemClick(item.path)"
           >
-            <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
-            <component v-else :is="item.icon" class="h-5 w-5 flex-shrink-0" />
-            <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
+            <span class="relative flex flex-shrink-0 items-center justify-center">
+              <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
+              <component v-else :is="item.icon" class="h-5 w-5 flex-shrink-0" />
+              <ReminderBadge
+                v-if="sidebarCollapsed && navItemReminderCount(item) > 0"
+                :count="navItemReminderCount(item)"
+                dot
+                class="absolute -right-0.5 -top-0.5"
+              />
+            </span>
+            <span class="sidebar-label flex-1" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
+            <ReminderBadge v-if="!sidebarCollapsed && navItemReminderCount(item) > 0" :count="navItemReminderCount(item)" />
           </router-link>
         </div>
       </template>
@@ -140,7 +173,7 @@
             </div>
             <router-link
               :to="item.path"
-              class="sidebar-link mb-1"
+              class="sidebar-link relative mb-1"
               :class="{
                 'sidebar-link-active': isActive(item.path),
                 'sidebar-link-collapsed': !isUserRail && sidebarCollapsed,
@@ -150,20 +183,32 @@
               :data-tour="item.path === '/keys' ? 'sidebar-my-keys' : undefined"
               @click="handleMenuItemClick(item.path)"
             >
-              <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
-              <component v-else :is="item.icon" class="h-[18px] w-[18px] flex-shrink-0" />
+              <span class="relative flex flex-shrink-0 items-center justify-center">
+                <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
+                <component v-else :is="item.icon" class="h-[18px] w-[18px] flex-shrink-0" />
+                <ReminderBadge
+                  v-if="(sidebarCollapsed || isUserRail) && navItemReminderCount(item) > 0"
+                  :count="navItemReminderCount(item)"
+                  dot
+                  class="absolute -right-0.5 -top-0.5"
+                />
+              </span>
               <span
                 v-if="isUserRail"
                 class="us-rail-short-label hidden lg:block"
               >{{ getRailShortLabel(item.path, item.label) }}</span>
               <span
-                class="sidebar-label"
+                class="sidebar-label flex-1"
                 :class="{
                   'sidebar-label-collapsed': !isUserRail && sidebarCollapsed,
                   'lg:hidden': isUserRail
                 }"
                 :aria-hidden="(!isUserRail && sidebarCollapsed) ? 'true' : 'false'"
               >{{ item.label }}</span>
+              <ReminderBadge
+                v-if="!sidebarCollapsed && !isUserRail && navItemReminderCount(item) > 0"
+                :count="navItemReminderCount(item)"
+              />
             </router-link>
           </template>
         </div>
@@ -223,7 +268,9 @@ import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'v
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAdminSettingsStore, useAppStore, useAuthStore, useOnboardingStore } from '@/stores'
+import { tryUseReminderStore } from '@/stores/reminders'
 import VersionBadge from '@/components/common/VersionBadge.vue'
+import ReminderBadge from '@/components/common/ReminderBadge.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { sanitizeSvg } from '@/utils/sanitize'
 import { sanitizeUrl } from '@/utils/url'
@@ -277,7 +324,17 @@ const appStore = useAppStore()
 const authStore = useAuthStore()
 const onboardingStore = useOnboardingStore()
 const adminSettingsStore = useAdminSettingsStore()
+const reminderStore = tryUseReminderStore()
 const { canUseBatchImage, refreshBatchImageAccess } = useBatchImageAccess()
+
+function navItemReminderCount(item: NavItem): number {
+  if (!reminderStore) return 0
+  const direct = reminderStore.getPathCount(item.path)
+  if (direct > 0 || !item.children?.length) {
+    return direct
+  }
+  return item.children.reduce((acc, child) => acc + navItemReminderCount(child), 0)
+}
 
 const sidebarCollapsed = computed(() => appStore.sidebarCollapsed)
 const mobileOpen = computed(() => appStore.mobileOpen)
@@ -1175,10 +1232,35 @@ watch(
   { immediate: true }
 )
 
+function handleReminderWindowFocus() {
+  if (authStore.isAuthenticated && reminderStore) {
+    void reminderStore.fetchSummary()
+  }
+}
+
+watch(
+  () => authStore.isAuthenticated,
+  (authed) => {
+    if (!reminderStore) return
+    if (authed) {
+      void reminderStore.fetchSummary()
+    } else {
+      reminderStore.reset()
+    }
+  },
+  { immediate: true }
+)
+
 onMounted(() => {
   void refreshBatchImageAccess()
   if (isAdmin.value) {
     adminSettingsStore.fetch()
+  }
+  if (authStore.isAuthenticated && reminderStore) {
+    void reminderStore.fetchSummary()
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('focus', handleReminderWindowFocus)
   }
   // Restore sidebar scroll position after route change re-mounts the component
   if (appStore.sidebarScrollTop > 0 && sidebarNavRef.value) {
@@ -1191,6 +1273,9 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('focus', handleReminderWindowFocus)
+  }
   if (sidebarNavRef.value) {
     appStore.sidebarScrollTop = sidebarNavRef.value.scrollTop
   }
