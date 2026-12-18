@@ -1,0 +1,29 @@
+{
+  "min_revision": 1,
+  "revisions": [
+    {
+      "revision": 1,
+      "template_sha256": "b7fae0a644316e97d458a266d171d38ad89ca2ba992c00733f21b02dd3e4b650",
+      "summary": "v2.0.0 跨平台与 Linux 远程设备流指南",
+      "breaking": false
+    },
+    {
+      "revision": 2,
+      "template_sha256": "569324de93357b794e189a513bd2396c61ca15005eea710bc4db8b0f24f13212",
+      "summary": "v2.1.0 AI 导演与全链路创作指南",
+      "breaking": false
+    },
+    {
+      "revision": 3,
+      "template_sha256": "a95b9f8804c533c5cc52fc16cd6d00981242979b55b9e559e8bf0e83d9cdfc27",
+      "summary": "精简 Thin Skill，新增托管同步命令 ttai skill 与按主题查阅 ttai guide --topic",
+      "breaking": false
+    },
+    {
+      "revision": 4,
+      "template_sha256": "3b0fb1af31ca03735c5e611c39a9475b03bca19234f63a2242a1c14baba47815",
+      "summary": "推荐优先选用最新代模型，统一默认登录权限支持画布与个人声纹删除",
+      "breaking": false
+    }
+  ]
+}
