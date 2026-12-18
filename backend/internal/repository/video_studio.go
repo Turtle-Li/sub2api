@@ -56,10 +56,13 @@ const studioJobSelect = `SELECT j.id::text,j.user_id,j.api_key_id,j.group_id,j.m
  CASE WHEN j.api_key_id > 0 THEN COALESCE(u.actual_cost, j.charged_amount) ELSE j.charged_amount END,
  CASE WHEN j.api_key_id > 0 THEN COALESCE(u.currency, j.charged_currency) ELSE j.charged_currency END,COALESCE(j.actual_duration_ms,0),
  COALESCE(j.media_object_key,''),COALESCE(j.media_content_type,''),COALESCE(j.media_size_bytes,0),COALESCE(j.poster_object_key,''),
- j.media_archived_at,j.media_expires_at,j.media_deleted_at,COALESCE(j.media_delete_reason,'')
+ COALESCE(j.media_archived_at,cc.archived_at),j.media_expires_at,j.media_deleted_at,COALESCE(j.media_delete_reason,''),
+ CASE WHEN cc.state='review' AND cc.review_reason='archive_stalled' THEN 'delivery_delayed' ELSE '' END
  FROM video_studio_jobs j
  LEFT JOIN usage_logs u ON j.api_key_id > 0 AND u.api_key_id=j.api_key_id AND u.request_id='grok-video:'||j.receipt
- AND u.user_id=j.user_id AND u.group_id=j.group_id AND u.model=j.model WHERE j.user_id=$1 `
+ AND u.user_id=j.user_id AND u.group_id=j.group_id AND u.model=j.model
+ LEFT JOIN cc_video_jobs cc ON cc.public_id=j.receipt AND cc.user_id=j.user_id AND cc.group_id=j.group_id AND cc.api_key_id=j.api_key_id
+ WHERE j.user_id=$1 `
 
 const studioAgentJobSelect = studioJobSelect + `AND j.api_key_id=$2 AND j.group_id=$3 `
 
@@ -72,7 +75,7 @@ func scanStudioJob(row studioScanner) (service.VideoStudioJob, error) {
 		&j.ID, &j.UserID, &j.KeyID, &j.GroupID, &j.Model, &j.Seconds, &j.Size, &j.Fingerprint,
 		&j.Receipt, &j.Status, &j.BillingReview, &j.CreatedAt, &params, &j.ChargedAmount, &j.ChargedCurrency, &j.ActualDurationMS,
 		&j.MediaObjectKey, &j.MediaContentType, &j.MediaSizeBytes, &j.PosterObjectKey,
-		&j.MediaArchivedAt, &j.MediaExpiresAt, &j.MediaDeletedAt, &j.MediaDeleteReason,
+		&j.MediaArchivedAt, &j.MediaExpiresAt, &j.MediaDeletedAt, &j.MediaDeleteReason, &j.Phase,
 	)
 	if err == nil && len(params) > 0 {
 		err = json.Unmarshal(params, &j.Parameters)
@@ -152,7 +155,7 @@ func recordStudioDuration(ctx context.Context, db sqlExecutor, j service.VideoSt
 	}
 	_, err := db.ExecContext(ctx, `UPDATE video_studio_jobs SET actual_duration_ms=$7
  WHERE user_id=$1 AND id=$2 AND api_key_id=$3 AND group_id=$4 AND model=$5 AND receipt=$6
- AND state='completed' AND actual_duration_ms IS NULL`, j.UserID, j.ID, j.KeyID, j.GroupID, j.Model, j.Receipt, ms)
+ AND state NOT IN ('failed','expired') AND actual_duration_ms IS NULL`, j.UserID, j.ID, j.KeyID, j.GroupID, j.Model, j.Receipt, ms)
 	return err
 }
 func (r *apiKeyRepository) RecordVideoStudioDuration(ctx context.Context, j service.VideoStudioJob, ms int64) error {

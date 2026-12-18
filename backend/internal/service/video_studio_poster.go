@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -23,12 +24,19 @@ type VideoStudioPosterCache interface {
 	StudioPosterBytes(context.Context, string) ([]byte, error)
 }
 
+// videoStudioPosterLeaseReleaser is an optional extension implemented by Redis
+// poster caches so failed COS archive attempts release their dedup lease
+// immediately instead of blocking background retries for the full lease TTL.
+type videoStudioPosterLeaseReleaser interface {
+	ReleaseStudioPoster(context.Context, string, string) error
+}
+
 const (
 	studioPosterLifetime = 24 * time.Hour
 	StudioPosterMaxBytes = 128 << 10
 )
 
-var studioPosterSlots = make(chan struct{}, 2)
+var studioPosterSlots = make(chan struct{}, 4)
 
 func (s *OpenAIGatewayService) SetMediaCloud(mc *MediaCloudService) {
 	if s == nil {
@@ -42,7 +50,7 @@ func (s *OpenAIGatewayService) MediaCloudArchiveEnabled() bool {
 }
 
 func (s *OpenAIGatewayService) OpenArchivedVideoStudioContent(ctx context.Context, j VideoStudioJob) (io.ReadCloser, int64, string, error) {
-	if !s.MediaCloudArchiveEnabled() || j.MediaObjectKey == "" || j.MediaDeletedAt != nil {
+	if j.Status != "completed" || !s.MediaCloudArchiveEnabled() || j.MediaObjectKey == "" || j.MediaDeletedAt != nil {
 		return nil, 0, "", ErrMediaCloudUnavailable
 	}
 	return s.mediaCloud.OpenArchivedVideo(ctx, j.MediaObjectKey)
@@ -63,7 +71,7 @@ func (s *OpenAIGatewayService) PresignArchivedVideoStudioContent(
 	j VideoStudioJob,
 	credentialExpiresAt *time.Time,
 ) (*VideoStudioContentURLResult, error) {
-	if !s.MediaCloudArchiveEnabled() || j.MediaObjectKey == "" || j.MediaDeletedAt != nil {
+	if j.Status != "completed" || !s.MediaCloudArchiveEnabled() || j.MediaObjectKey == "" || j.MediaDeletedAt != nil {
 		return &VideoStudioContentURLResult{Direct: false}, nil
 	}
 	now := time.Now()
@@ -104,7 +112,11 @@ func (j VideoStudioJob) posterTTL(now time.Time) time.Duration {
 	if IsWorkBuddyVideoTaskID(j.Receipt) {
 		lifetime = workBuddyVideoReceiptWindow
 	}
-	ttl := j.CreatedAt.Add(lifetime).Sub(now)
+	start := j.CreatedAt
+	if IsCCVideoModel(j.Model) && j.MediaArchivedAt != nil {
+		start = *j.MediaArchivedAt
+	}
+	ttl := start.Add(lifetime).Sub(now)
 	if ttl <= 0 {
 		return 0
 	}
@@ -195,12 +207,12 @@ func (s *OpenAIGatewayService) CaptureVideoStudioMedia(ctx context.Context, j *V
 	}
 	timeout := 6 * time.Second
 	if wantArchive {
-		timeout = 90 * time.Second
+		timeout = 180 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	var key, lease string
+	var key, lease, archiveClaimKey string
 	if hasCache && ttl > 0 {
 		key, lease = j.posterKey(), uuid.NewString()
 		claimKey := key
@@ -221,6 +233,22 @@ func (s *OpenAIGatewayService) CaptureVideoStudioMedia(ctx context.Context, j *V
 			hasCache = false
 		} else if !got {
 			return 0
+		} else if wantArchive {
+			archiveClaimKey = claimKey
+		}
+	}
+	if archiveClaimKey != "" {
+		if releaser, ok := cache.(videoStudioPosterLeaseReleaser); ok {
+			defer func() {
+				if j.MediaObjectKey != "" || j.MediaDeletedAt != nil {
+					return
+				}
+				relCtx, relCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+				defer relCancel()
+				if err := releaser.ReleaseStudioPoster(relCtx, archiveClaimKey, lease); err != nil {
+					slog.Warn("video studio archive lease release failed", "job_id", j.ID, "error", err)
+				}
+			}()
 		}
 	}
 
@@ -281,7 +309,54 @@ func (s *OpenAIGatewayService) CaptureVideoStudioMedia(ctx context.Context, j *V
 	return preview.durationMS
 }
 
-// Reconciliation runs after the existing settlement. Its optional metadata write is not a ledger operation.
+// Archive the already verified file first. No decoder shares the transfer budget.
+func (s *OpenAIGatewayService) archiveCCStudioFile(ctx context.Context, j *VideoStudioJob, file *ccVideoFile) error {
+	if !runtimegate.SharedWorkAllowed() || !s.MediaCloudArchiveEnabled() {
+		return ErrMediaCloudUnavailable
+	}
+	meta, err := s.mediaCloud.ArchiveVideo(ctx, *j, file.File, file.size, file.contentType, nil)
+	if err != nil {
+		return err
+	}
+	if meta == nil {
+		return ErrMediaCloudUnavailable
+	}
+	j.MediaObjectKey = meta.MediaObjectKey
+	j.MediaContentType = meta.MediaContentType
+	j.MediaSizeBytes = meta.MediaSizeBytes
+	j.MediaArchivedAt = &meta.ArchivedAt
+	j.MediaExpiresAt = &meta.ExpiresAt
+	return nil
+}
+
+// Called only after committing the receipt and attempting settlement. The same
+// anonymous file is still open, so no extra upstream fetch is necessary.
+func (s *OpenAIGatewayService) previewCCStudioFile(ctx context.Context, j VideoStudioJob, file *ccVideoFile) {
+	ctx, stop := context.WithTimeout(ctx, 20*time.Second)
+	defer stop()
+	format := "mov"
+	if file.contentType == "video/webm" {
+		format = "matroska"
+	}
+	binary, lookupErr := exec.LookPath("ffmpeg")
+	frame, err := encodeStudioFrame(ctx, file.File, format, binary, lookupErr)
+	if err == nil {
+		if cache, ok := s.cache.(VideoStudioPosterCache); ok {
+			if ttl := j.posterTTL(time.Now()); ttl > 0 {
+				key, lease := j.posterKey(), uuid.NewString()
+				if claimed, _ := cache.ClaimStudioPoster(ctx, key, lease, min(ttl, 2*time.Minute)); claimed {
+					_ = cache.SaveStudioPoster(ctx, key, lease, frame, ttl)
+				}
+			}
+		}
+	}
+	if ms := studioFileDurationMS(ctx, file.File, format); ms > 0 {
+		if writer := s.studioMediaWriter(); writer != nil {
+			_ = writer.RecordVideoStudioDuration(ctx, j, ms)
+		}
+	}
+}
+
 func (s *OpenAIGatewayService) studioMediaWriter() VideoStudioDurationWriter {
 	repo := s.usageBillingRepo
 	if c, ok := repo.(*UsageBillingLaneCombiner); ok && c != nil {
@@ -380,6 +455,20 @@ func (s *OpenAIGatewayService) ReadVideoStudioPoster(ctx context.Context, j Vide
 	cache, ok := s.cache.(VideoStudioPosterCache)
 	if !ok {
 		return nil, ErrVideoStudioNotFound
+	}
+	if IsCCVideoModel(j.Model) {
+		job, err := s.FindCCVideoJob(ctx, k, j.Receipt)
+		if err != nil {
+			return nil, err
+		}
+		if job == nil || job.State != "completed" || job.Model != j.Model || job.PublicID != j.Receipt || job.StudioRequestID != j.ID || j.MediaDeletedAt != nil {
+			return nil, ErrVideoStudioNotFound
+		}
+		b, err := cache.StudioPosterBytes(ctx, j.posterKey())
+		if err != nil || !validStudioJPEG(b) {
+			return nil, ErrVideoStudioNotFound
+		}
+		return b, nil
 	}
 	var accountID int64
 	var err error

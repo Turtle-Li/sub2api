@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/url"
@@ -183,12 +184,34 @@ func (media *CCMediaList) UnmarshalJSON(raw []byte) error {
 	return ccArray(raw, CCMaxReferences+2, (*[]CCVideoMedia)(media))
 }
 
+var ErrCCFramesAndReferencesConflict = errors.New("Seedance: first_frame/last_frame cannot be combined with reference_image/reference_voice/reference_video (including reference_audio). Use frames only to lock the opening and ending, or references only and suggest the opening in the prompt, e.g. 图1作为开场画面")
+
+// Check roles before decoding media or reserving funds, including Studio's legacy fields.
+func (media CCMediaList) FramesAndReferencesConflict(model string, hasFrames, hasRefs bool) bool {
+	spec, ok := ccModelSpecFor(model)
+	if !ok || spec.SupportsCombinedFramesAndReferences || !strings.HasPrefix(model, "seedance-") {
+		return false
+	}
+	for _, m := range media {
+		switch m.Type {
+		case "first_frame", "last_frame":
+			hasFrames = true
+		case "reference_image", "reference_voice", "reference_audio", "reference_video":
+			hasRefs = true
+		}
+	}
+	return hasFrames && hasRefs
+}
+
 // Normalise audio before counting: the two spellings share one allowance.
 func (media CCMediaList) Validate() error {
 	return media.ValidateForModel(CCVideoModel)
 }
 
 func (media CCMediaList) ValidateForModel(model string) error {
+	if media.FramesAndReferencesConflict(model, false, false) {
+		return ErrCCFramesAndReferencesConflict
+	}
 	supportsFrames, supportsCombined := true, true
 	maxImages, maxAudios, maxVideos := CCMaxReferenceImages, CCMaxReferenceAudios, CCMaxReferenceVideos
 	if spec, ok := ccModelSpecFor(model); ok {

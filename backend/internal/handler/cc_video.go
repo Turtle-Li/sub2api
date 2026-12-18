@@ -10,18 +10,44 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+func ccTierUnavailable(c *gin.Context, model string, models []service.VideoStudioModel, tier string, sizes []string) {
+	c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{
+		"code": 400, "reason": "VIDEO_TIER_UNAVAILABLE_UPSTREAM", "retry_policy": "do_not_retry",
+		"message":         tier + " 档位在上游不可用，未扣费，请切换可用分辨率或模型",
+		"available_sizes": sizes, "alternatives": service.CCVideoSuggestedAlternatives(model, models),
+	})
+}
+
+func ccModelUnavailable(c *gin.Context, model string, models []service.VideoStudioModel, cooling bool) {
+	body := gin.H{
+		"code": 503, "reason": "VIDEO_MODEL_UNAVAILABLE_UPSTREAM", "retry_policy": "do_not_retry",
+		"message":      "该模型已在上游下架，未扣费，请勿重复生成，请切换其他可用模型",
+		"alternatives": service.CCVideoSuggestedAlternatives(model, models),
+	}
+	if cooling {
+		c.Header("Retry-After", "300")
+		body["reason"], body["message"] = "VIDEO_UPSTREAM_TEMPORARILY_UNAVAILABLE", "上游渠道暂不可用，未扣费，请稍后重新查询报价或切换可用模型"
+		body["retry_after"], body["retry_policy"] = 300, "retry_after_delay"
+	}
+	c.AbortWithStatusJSON(http.StatusServiceUnavailable, body)
+}
+
 func (h *OpenAIGatewayHandler) CCVideoGeneration(c *gin.Context) {
 	h.handleGrokMedia(c, service.CCVideoCreate, "")
 }
 func (h *OpenAIGatewayHandler) forwardCCVideo(c *gin.Context, key *service.APIKey, r *service.CCVideoRequest) {
 	job, err := h.gatewayService.SubmitCCVideoJob(c.Request.Context(), key, r)
 	switch {
+	case errors.Is(err, service.ErrCCFramesAndReferencesConflict):
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 	case errors.Is(err, service.ErrCCQuoteChanged):
 		h.errorResponse(c, 409, "video_quote_changed", err.Error())
 	case errors.Is(err, service.ErrCCInputUnavailable):
 		h.errorResponse(c, 422, "video_input_unavailable", err.Error())
-	case errors.Is(err, service.ErrGoodPutVideoLimit), errors.Is(err, service.ErrGoodPutVideoFunds):
-		h.errorResponse(c, 429, "video_limit", err.Error())
+	case errors.Is(err, service.ErrGoodPutVideoFunds):
+		h.errorResponse(c, 402, "insufficient_balance", "余额不足，本次未提交")
+	case errors.Is(err, service.ErrGoodPutVideoLimit):
+		h.errorResponse(c, 429, "video_limit", ccVideoLimitMessage)
 	case err != nil:
 		h.errorResponse(c, 503, "video_unavailable", "CC video is unavailable")
 	default:
@@ -52,6 +78,10 @@ func (h *OpenAIGatewayHandler) readCCVideo(c *gin.Context, id string, content bo
 		c.JSON(http.StatusOK, service.CCVideoPublic(job))
 		return
 	}
+	if job.CCDeliveryDelayed() {
+		videoDeliveryDelayed(c, id)
+		return
+	}
 	if redirect := c.Query("redirect"); redirect == "1" || redirect == "true" {
 		var expiry *time.Time
 		if key != nil && key.ExpiresAt != nil {
@@ -66,9 +96,16 @@ func (h *OpenAIGatewayHandler) readCCVideo(c *gin.Context, id string, content bo
 	}
 	body, n, ct, err := h.gatewayService.OpenCCVideo(ctx, job)
 	if err != nil {
-		h.errorResponse(c, 409, "video_not_ready", "Video content not available")
+		c.Header("Retry-After", "5")
+		h.errorResponse(c, 409, "video_not_ready", "视频正在归档，请稍后重试下载，请勿重复生成")
 		return
 	}
 	defer func() { _ = body.Close() }()
 	c.DataFromReader(200, n, ct, body, map[string]string{"X-Content-Type-Options": "nosniff"})
+}
+
+func videoDeliveryDelayed(c *gin.Context, id string) {
+	c.Header("Retry-After", "300")
+	c.Header("Cache-Control", "private, no-store")
+	c.AbortWithStatusJSON(http.StatusConflict, gin.H{"code": 409, "reason": "video_delivery_delayed", "resource_id": id, "retry_policy": "poll_only", "resubmit_allowed": false, "phase": "delivery_delayed", "generation_status": "succeeded", "billing_status": "held", "charged": false, "message": service.CCVideoDelayedMessage, "error": gin.H{"type": "video_delivery_delayed", "code": "video_delivery_delayed", "message": service.CCVideoDelayedMessage}})
 }

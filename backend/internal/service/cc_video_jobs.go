@@ -4,10 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -17,6 +18,28 @@ import (
 	"go.uber.org/zap"
 )
 
+const (
+	// Escalate to manual review; never expire a generated hold or its proof.
+	ccArchiveDeliveryDeadline = 20 * time.Minute
+	ccArchiveLeaseTTL         = 10 * time.Minute
+	ccArchiveMaxAttempts      = 6
+)
+
+func ccArchiveBackoff(attempt int) time.Duration {
+	switch {
+	case attempt <= 1:
+		return 10 * time.Second
+	case attempt == 2:
+		return 30 * time.Second
+	case attempt == 3:
+		return time.Minute
+	case attempt == 4:
+		return 2 * time.Minute
+	default:
+		return 5 * time.Minute
+	}
+}
+
 type CCVideoJobRepository interface {
 	DurableVideoJobRepository
 	CCStudioJob(context.Context, int64, string) (VideoStudioJob, error)
@@ -24,6 +47,14 @@ type CCVideoJobRepository interface {
 	ReadCCDelivery(context.Context, string) ([]byte, error)
 	ClaimCCCleanup(context.Context) (*DurableVideoJob, error)
 	FinishCCCleanup(context.Context, string) error
+	AttachCCGeneratedReceipt(ctx context.Context, id, publicID, nativeID string, deadline time.Time) (bool, error)
+	MarkCCUpstreamSucceeded(ctx context.Context, id string, deadline time.Time) (bool, error)
+	ClaimCCArchiveJob(ctx context.Context, leaseToken string, leaseTTL time.Duration) (*DurableVideoJob, error)
+	ClaimCCSettleJob(ctx context.Context) (*DurableVideoJob, error)
+	MarkCCArchiveRetry(ctx context.Context, id, leaseToken string, nextAttempt time.Time, code, message string) error
+	SaveCCPreSettlementDelivery(ctx context.Context, id, leaseToken, kind, objectKey string, data []byte) (bool, error)
+	ParkCCDelivery(ctx context.Context, id, leaseToken, code, message string) (bool, error)
+	RecordCCFailureDetail(ctx context.Context, id, code, message string) error
 }
 type ccVideoLedgerProvider interface{ CCVideoJobs() CCVideoJobRepository }
 
@@ -44,24 +75,56 @@ func (s *OpenAIGatewayService) FindCCVideoJob(ctx context.Context, key *APIKey, 
 	}
 	return job, nil
 }
+
+const CCVideoDelayedMessage = "视频已生成，但暂时无法获取成片（费用仍在冻结中，尚未扣款）。系统已通知处理并正在恢复，请稍后查询原任务或重试下载，切勿重新生成新视频。"
+
+func (j *DurableVideoJob) CCDeliveryDelayed() bool {
+	return j != nil && j.State == "review" && j.ReviewReason == "archive_stalled"
+}
+
 func CCVideoPublic(j *DurableVideoJob) gin.H {
 	status := j.State
-	if status == "pending" || status == "submitting" {
+	if status == "pending" || status == "submitting" || (status == "review" && (j.DeliveryPhase == "archiving" || j.DeliveryPhase == "archived")) {
 		status = "in_progress"
 	}
 	out := gin.H{"id": j.PublicID, "object": "video", "model": j.Model, "status": status, "created_at": j.CreatedAt.Unix(), "seconds": j.Seconds, "resolution": j.Resolution}
+	if j.CCDeliveryDelayed() {
+		out["status"] = "in_progress"
+		out["phase"] = "delivery_delayed"
+		out["generation_status"] = "succeeded"
+		out["billing_status"] = "held"
+		out["charged"] = false
+		out["retry_policy"] = "poll_only"
+		out["resubmit_allowed"] = false
+		out["message"] = CCVideoDelayedMessage
+		return out
+	}
+	if status == "in_progress" && (j.DeliveryPhase == "archiving" || j.DeliveryPhase == "archived") {
+		out["phase"] = j.DeliveryPhase
+	}
 	switch status {
 	case "completed":
 		out["usage"] = gin.H{"duration_seconds": j.Seconds}
 		out["video_url"] = "/v1/videos/" + j.PublicID + "/content"
 	case "failed":
-		out["error"] = gin.H{"code": "generation_failed", "message": "Video generation failed"}
+		code := j.FailureCode
+		if code == "" {
+			code = "generation_failed"
+		}
+		msg := j.FailureMessage
+		if msg == "" {
+			msg = "Video generation failed"
+		}
+		out["error"] = gin.H{"code": code, "message": msg}
 	case "review":
 		out["error"] = gin.H{"code": "outcome_unconfirmed", "message": "Video outcome is being reviewed; do not resubmit"}
 	}
 	return out
 }
 func (s *OpenAIGatewayService) SubmitCCVideoJob(ctx context.Context, key *APIKey, r *CCVideoRequest) (*DurableVideoJob, error) {
+	if r != nil && r.Media.FramesAndReferencesConflict(r.Model, false, false) {
+		return nil, ErrCCFramesAndReferencesConflict
+	}
 	repo := s.ccVideoJobs()
 	if repo == nil || key == nil || key.GroupID == nil || r == nil || s.concurrencyService == nil || !runtimegate.SharedWorkAllowed() || !s.StudioModelGroup(key.Group, r.Model) {
 		return nil, errCCNotSent
@@ -147,7 +210,13 @@ func (s *OpenAIGatewayService) dispatchCC(ctx context.Context, repo CCVideoJobRe
 	save, stop := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
 	defer stop()
 	if err == nil && receipt.Status != "FAILED" {
-		if repo.AttachVideoReceipt(save, j.ID, j.PublicID, receipt.ID) == nil {
+		if receipt.Status == "SUCCEEDED" {
+			if ok, attachErr := repo.AttachCCGeneratedReceipt(save, j.ID, j.PublicID, receipt.ID, time.Now().Add(ccArchiveDeliveryDeadline)); ok && attachErr == nil {
+				j.NativeID, j.State, j.DeliveryPhase = receipt.ID, "pending", "archiving"
+				signalCCArchiveWork()
+				return &j, nil
+			}
+		} else if repo.AttachVideoReceipt(save, j.ID, j.PublicID, receipt.ID) == nil {
 			j.NativeID = receipt.ID
 			j.State = "pending"
 			return &j, nil
@@ -162,6 +231,8 @@ func (s *OpenAIGatewayService) dispatchCC(ctx context.Context, repo CCVideoJobRe
 	if receipt.Status == "FAILED" && receipt.ChannelUnavailable {
 		markCCUpstreamModelCooldown(j.CCPlan.UpstreamModel, 5*time.Minute)
 		triggerCCVideoCatalogRefresh()
+		j.FailureCode = "model_unavailable_upstream"
+		j.FailureMessage = fmt.Sprintf("模型 %s 当前上游渠道暂不可用或已下架，本次已自动退回未扣费，请刷新模型列表后换用其他可用模型", j.Model)
 	}
 	reason := receipt.Reason
 	if reason == "" && bodyErr != nil {
@@ -183,6 +254,11 @@ func (s *OpenAIGatewayService) dispatchCC(ctx context.Context, repo CCVideoJobRe
 	s.afterDurableVideoFinish(save, j, state, applied, finishErr)
 	if !applied || finishErr != nil {
 		state = "review"
+		j.FailureCode = ""
+		j.FailureMessage = ""
+	}
+	if state == "failed" && j.FailureCode != "" {
+		_ = repo.RecordCCFailureDetail(save, j.ID, j.FailureCode, j.FailureMessage)
 	}
 	j.State = state
 	if state == "failed" {
@@ -190,7 +266,61 @@ func (s *OpenAIGatewayService) dispatchCC(ctx context.Context, repo CCVideoJobRe
 	}
 	return &j, nil
 }
-func (s *OpenAIGatewayService) reconcileCCVideo(ctx context.Context) {
+
+var ccArchiveWake = make(chan struct{}, 1)
+
+func signalCCArchiveWork() {
+	select {
+	case ccArchiveWake <- struct{}{}:
+	default:
+	}
+}
+
+// settleCCArchivedJob completes settlement for a job whose deliverable archive
+// has already been durably persisted in PostgreSQL/COS. Because this path never
+// contacts upstream, it safely recovers crashes between archive commit and wallet capture.
+func (s *OpenAIGatewayService) settleCCArchivedJob(ctx context.Context, repo CCVideoJobRepository, j DurableVideoJob) bool {
+	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	applied, err := repo.FinishVideoJob(settleCtx, j.ID, "completed")
+	s.afterDurableVideoFinish(settleCtx, j, "completed", applied, err)
+	if err != nil {
+		logger.L().Warn("cc_video.settle_after_archive_failed",
+			zap.String("job_id", j.ID),
+			zap.String("public_id", j.PublicID),
+			zap.Error(err),
+		)
+		return false
+	}
+	if applied {
+		if j.APIKeyID == 0 && j.StudioRequestID != "" && s.MediaCloudArchiveEnabled() {
+			s.mediaCloud.ScheduleUserQuotaSweep(j.UserID, j.StudioRequestID)
+		}
+		_ = cleanupCCInputs(settleCtx, s.ccStore(), s.ccObjectPrefix(), j)
+	}
+	return applied
+}
+
+// reconcileCCSettle drains already-archived jobs waiting for wallet settlement
+// without contacting upstream or re-downloading media.
+func (s *OpenAIGatewayService) reconcileCCSettle(ctx context.Context) bool {
+	repo := s.ccVideoJobs()
+	if repo == nil || !runtimegate.SharedWorkAllowed() {
+		return false
+	}
+	j, err := repo.ClaimCCSettleJob(ctx)
+	if err != nil || j == nil {
+		return false
+	}
+	if j.DeliveryPhase == "archiving" {
+		s.parkCCArchive(ctx, repo, *j, "", "", "")
+		return true
+	}
+	s.settleCCArchivedJob(ctx, repo, *j)
+	return true
+}
+
+func (s *OpenAIGatewayService) reconcileCCCleanup(ctx context.Context) {
 	repo := s.ccVideoJobs()
 	if repo == nil || !runtimegate.SharedWorkAllowed() {
 		return
@@ -198,8 +328,31 @@ func (s *OpenAIGatewayService) reconcileCCVideo(ctx context.Context) {
 	if j, err := repo.ClaimCCCleanup(ctx); err == nil && j != nil {
 		s.cleanupCC(ctx, repo, *j)
 	}
+}
+
+func (s *OpenAIGatewayService) reconcileCCVideo(ctx context.Context) {
+	repo := s.ccVideoJobs()
+	if repo == nil || !runtimegate.SharedWorkAllowed() {
+		return
+	}
+	// 1. Prioritize crash-recovery settlement for jobs already archived on disk/COS.
+	s.reconcileCCSettle(ctx)
+	s.reconcileCCCleanup(ctx)
+
+	// 2. Poll one job still awaiting upstream generation status.
+	s.reconcileCCStatusOnly(ctx)
+}
+
+func (s *OpenAIGatewayService) reconcileCCStatusOnly(ctx context.Context) {
+	repo := s.ccVideoJobs()
+	if repo == nil || !runtimegate.SharedWorkAllowed() {
+		return
+	}
 	j, err := repo.ClaimVideoJob(ctx)
 	if err != nil || j == nil {
+		return
+	}
+	if j.UpstreamSucceededAt != nil || j.DeliveryPhase != "" {
 		return
 	}
 	if j.NativeID == "" || j.RelayOrigin != CCVideoOrigin {
@@ -208,25 +361,19 @@ func (s *OpenAIGatewayService) reconcileCCVideo(ctx context.Context) {
 		}
 		return
 	}
-	// Only quarantine unsettled (submitting/pending) jobs after 10h; already-completed
-	// unarchived jobs remain eligible for archive retry throughout the 24h window.
-	if j.State != "review" && j.State != "completed" && time.Since(j.CreatedAt) >= 10*time.Hour {
+	// Only quarantine unsettled generation-phase jobs after 10h.
+	if j.State != "review" && time.Since(j.CreatedAt) >= 10*time.Hour {
 		s.finishDurableVideo(ctx, repo, *j, "review")
 		return
 	}
-	if (j.State == "review" || j.State == "completed") && time.Since(j.CreatedAt) >= 24*time.Hour {
+	if j.State == "review" && time.Since(j.CreatedAt) >= 24*time.Hour {
 		return
 	}
 	a, err := s.accountRepo.GetByID(ctx, j.AccountID)
 	if err != nil || !a.supportsCCVideo() || a.ID != j.AccountID {
 		return
 	}
-	slot, err := s.concurrencyService.AcquireAccountSlot(ctx, a.ID, a.Concurrency)
-	if err != nil || !slot.Acquired {
-		return
-	}
-	defer slot.ReleaseFunc()
-	task, err := s.sendCC(ctx, a, j.NativeID, nil)
+	task, err := s.pollCCUpstreamStatus(ctx, a, j.NativeID)
 	if err != nil || !runtimegate.SharedWorkAllowed() {
 		return
 	}
@@ -238,23 +385,253 @@ func (s *OpenAIGatewayService) reconcileCCVideo(ctx context.Context) {
 			zap.String("upstream_model", j.CCPlan.UpstreamModel),
 			zap.String("reason", task.Reason),
 		)
-		s.finishDurableVideo(ctx, repo, *j, "failed")
-		_ = cleanupCCInputs(ctx, s.ccStore(), s.ccObjectPrefix(), *j)
+		if task.Reason != "" {
+			_ = repo.RecordCCFailureDetail(ctx, j.ID, "generation_failed", task.Reason)
+		}
+		applied, finishErr := repo.FinishVideoJob(ctx, j.ID, "failed")
+		s.afterDurableVideoFinish(ctx, *j, "failed", applied, finishErr)
+		if applied && finishErr == nil {
+			_ = cleanupCCInputs(ctx, s.ccStore(), s.ccObjectPrefix(), *j)
+		}
 		return
 	}
 	if task.Status != "SUCCEEDED" {
 		return
 	}
-	if j.State != "completed" {
-		applied, err := repo.FinishVideoJob(ctx, j.ID, "completed")
-		s.afterDurableVideoFinish(ctx, *j, "completed", applied, err)
-		if !applied || err != nil {
-			return
-		}
-		j.State = "completed"
-	}
-	s.archiveCC(ctx, repo, *j, a, task.URL)
+	// Upstream generation succeeded: transition into pre-settlement 'archiving'
+	// phase WITHOUT capturing funds yet. Wallet stays frozen until the deliverable
+	// video is durably stored and verified.
+	s.markCCGenerated(ctx, repo, j)
 }
+
+func (s *OpenAIGatewayService) markCCGenerated(ctx context.Context, repo CCVideoJobRepository, j *DurableVideoJob) {
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
+	defer cancel()
+	marked, markErr := repo.MarkCCUpstreamSucceeded(save, j.ID, time.Now().Add(ccArchiveDeliveryDeadline))
+	if markErr != nil {
+		logger.L().Warn("cc_video.mark_archiving_failed",
+			zap.String("job_id", j.ID),
+			zap.String("public_id", j.PublicID),
+			zap.Error(markErr),
+		)
+		return
+	}
+	if marked {
+		j.DeliveryPhase = "archiving"
+		signalCCArchiveWork()
+	}
+}
+
+const (
+	ccStatusPollWorkers  = 4
+	ccArchivePoolWorkers = 4
+)
+
+// startCCVideoReconciliation separates fast upstream status polling and crash-recovery
+// settlement from slow multi-minute media downloads/COS uploads so an archiving stall
+// can never head-of-line block other users' generation polling.
+func (s *OpenAIGatewayService) startCCVideoReconciliation() func() {
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+
+	// 1. Status polling + crash-recovery settlement loop.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				for i := 0; i < 8; i++ {
+					settleCtx, stop := context.WithTimeout(ctx, 15*time.Second)
+					did := s.reconcileCCSettle(settleCtx)
+					stop()
+					if !did || ctx.Err() != nil {
+						break
+					}
+				}
+				var pollWG sync.WaitGroup
+				for i := 0; i < ccStatusPollWorkers; i++ {
+					pollWG.Add(1)
+					go func() {
+						defer pollWG.Done()
+						pass, stop := context.WithTimeout(ctx, 12*time.Second)
+						s.reconcileCCStatusOnly(pass)
+						stop()
+					}()
+				}
+				pollWG.Wait()
+			}
+		}
+	}()
+
+	// 2. Decoupled bounded asynchronous archive worker pool.
+	for i := 0; i < ccArchivePoolWorkers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ticker := time.NewTicker(3 * time.Second)
+			defer ticker.Stop()
+			drain := func() {
+				for ctx.Err() == nil {
+					if !s.reconcileCCArchive(ctx) {
+						return
+					}
+				}
+			}
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ccArchiveWake:
+					drain()
+				case <-ticker.C:
+					drain()
+				}
+			}
+		}()
+	}
+
+	// 3. Expired COS/input cleanup loop.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(10 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				cleanCtx, stop := context.WithTimeout(ctx, 15*time.Second)
+				s.reconcileCCCleanup(cleanCtx)
+				stop()
+			}
+		}
+	}()
+
+	return func() {
+		cancel()
+		wg.Wait()
+	}
+}
+
+func (s *OpenAIGatewayService) pollCCUpstreamStatus(ctx context.Context, a *Account, nativeID string) (ccReceipt, error) {
+	slot, err := s.concurrencyService.AcquireAccountSlot(ctx, a.ID, a.Concurrency)
+	if err != nil || !slot.Acquired {
+		return ccReceipt{}, errCCNotSent
+	}
+	defer slot.ReleaseFunc()
+	return s.sendCC(ctx, a, nativeID, nil)
+}
+
+func (s *OpenAIGatewayService) reconcileLegacyCompletedCCArchive(ctx context.Context, repo CCVideoJobRepository, j DurableVideoJob) {
+	a, err := s.accountRepo.GetByID(ctx, j.AccountID)
+	if err != nil || !a.supportsCCVideo() || a.ID != j.AccountID {
+		return
+	}
+	task, err := s.pollCCUpstreamStatus(ctx, a, j.NativeID)
+	if err != nil || task.Status != "SUCCEEDED" || !runtimegate.SharedWorkAllowed() {
+		return
+	}
+	s.archiveCC(ctx, repo, j, a, task.URL)
+}
+
+// reconcileCCArchive runs inside the bounded asynchronous archive worker pool
+// (completely decoupled from upstream status polling) so a slow download never
+// causes head-of-line blocking. Funds stay frozen until durable storage succeeds;
+// exhausted hot retries become low-frequency, read-only recovery probes.
+func (s *OpenAIGatewayService) reconcileCCArchive(ctx context.Context) bool {
+	repo := s.ccVideoJobs()
+	if repo == nil || !runtimegate.SharedWorkAllowed() {
+		return false
+	}
+	leaseToken := uuid.NewString()
+	j, err := repo.ClaimCCArchiveJob(ctx, leaseToken, ccArchiveLeaseTTL)
+	if err != nil || j == nil {
+		return false
+	}
+	// Legacy captures are already paid: recover media only, never settle again.
+	if j.State == "completed" {
+		if j.RelayOrigin == CCVideoOrigin && time.Since(j.CreatedAt) < 24*time.Hour {
+			s.reconcileLegacyCompletedCCArchive(ctx, repo, *j)
+		}
+		return true
+	}
+	deadline := j.CreatedAt.Add(ccArchiveDeliveryDeadline)
+	if j.UpstreamSucceededAt != nil {
+		deadline = j.UpstreamSucceededAt.Add(ccArchiveDeliveryDeadline)
+	}
+	if j.ArchiveDeadlineAt != nil {
+		deadline = *j.ArchiveDeadlineAt
+	}
+	if j.DeliveryPhase == "archiving" && !time.Now().Before(deadline) {
+		s.parkCCArchive(ctx, repo, *j, leaseToken, "", "")
+		return true
+	}
+	if j.RelayOrigin != CCVideoOrigin {
+		s.parkCCArchive(ctx, repo, *j, leaseToken, "origin_invalid", "invalid archive origin")
+		return true
+	}
+	a, err := s.accountRepo.GetByID(ctx, j.AccountID)
+	if err != nil || !a.supportsCCVideo() || a.ID != j.AccountID {
+		s.retryOrParkCCArchive(ctx, repo, *j, leaseToken, deadline, ccArchiveError{"upstream_temporary", "account unavailable for archive", false})
+		return true
+	}
+	pollCtx, pollCancel := context.WithTimeout(ctx, 20*time.Second)
+	task, pollErr := s.pollCCUpstreamStatus(pollCtx, a, j.NativeID)
+	pollCancel()
+	if pollErr != nil || !runtimegate.SharedWorkAllowed() {
+		s.retryOrParkCCArchive(ctx, repo, *j, leaseToken, deadline, ccArchiveError{"upstream_temporary", "upstream status refresh failed during archive", false})
+		return true
+	}
+	if task.Status != "SUCCEEDED" {
+		// Upstream previously confirmed SUCCEEDED; do not blindly refund on a
+		// single transient/contradictory poll, retry until deadline.
+		s.retryOrParkCCArchive(ctx, repo, *j, leaseToken, deadline, ccArchiveError{"upstream_temporary", "upstream status not SUCCEEDED during archive", false})
+		return true
+	}
+	if err := s.archiveCCPreSettlement(ctx, repo, *j, a, task.URL, leaseToken); err != nil {
+		s.retryOrParkCCArchive(ctx, repo, *j, leaseToken, deadline, err)
+	}
+	return true
+}
+
+func (s *OpenAIGatewayService) retryOrParkCCArchive(ctx context.Context, repo CCVideoJobRepository, j DurableVideoJob, token string, deadline time.Time, err error) {
+	failure := ccArchiveError{"archive_temporary", "archive temporarily unavailable", false}
+	errors.As(err, &failure)
+	now := time.Now()
+	if failure.hard || j.CCDeliveryDelayed() || j.ArchiveAttempts >= ccArchiveMaxAttempts || !now.Before(deadline) {
+		s.parkCCArchive(ctx, repo, j, token, failure.code, failure.message)
+		return
+	}
+	next := now.Add(ccArchiveBackoff(j.ArchiveAttempts))
+	if next.After(deadline) {
+		next = deadline
+	}
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := repo.MarkCCArchiveRetry(save, j.ID, token, next, failure.code, failure.message); err != nil {
+		logger.L().Warn("cc_video.archive_retry_failed", zap.String("job_id", j.ID))
+	}
+}
+
+func (s *OpenAIGatewayService) parkCCArchive(ctx context.Context, repo CCVideoJobRepository, j DurableVideoJob, token, code, message string) {
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	applied, err := repo.ParkCCDelivery(save, j.ID, token, code, message)
+	if err != nil {
+		logger.L().Error("cc_video.park_failed", zap.String("job_id", j.ID))
+		return
+	}
+	if applied {
+		logger.L().Warn("cc_video.archive_stalled", zap.String("job_id", j.ID), zap.String("code", code), zap.Int("attempts", j.ArchiveAttempts))
+	}
+}
+
 func ccDeliveryKey(prefix, id string) string {
 	prefix = strings.Trim(strings.TrimSpace(prefix), "/")
 	if prefix == "" {
@@ -262,13 +639,21 @@ func ccDeliveryKey(prefix, id string) string {
 	}
 	return prefix + "/results/" + id
 }
+
+func ccDeliveryObjectKey(prefix string, j DurableVideoJob) string {
+	if strings.TrimSpace(j.CCDeliveryObjectKey) != "" {
+		return strings.TrimSpace(j.CCDeliveryObjectKey)
+	}
+	return ccDeliveryKey(prefix, j.ID)
+}
+
 func (s *OpenAIGatewayService) cleanupCC(ctx context.Context, repo CCVideoJobRepository, j DurableVideoJob) {
 	prefix := s.ccObjectPrefix()
 	if cleanupCCInputs(ctx, s.ccStore(), prefix, j) != nil {
 		return
 	}
 	if j.CCDeliveryType == "cos" {
-		if s.ccStore() == nil || s.ccStore().Delete(ctx, []string{ccDeliveryKey(prefix, j.ID)}) != nil {
+		if s.ccStore() == nil || s.ccStore().Delete(ctx, []string{ccDeliveryObjectKey(prefix, j)}) != nil {
 			return
 		}
 	}
@@ -299,6 +684,7 @@ func (s *OpenAIGatewayService) openCCArchiveMedia(reqCtx context.Context, j Dura
 			return nil, err
 		}
 		if !isCCRedirectStatus(resp.StatusCode) {
+
 			return resp, nil
 		}
 		loc := strings.TrimSpace(resp.Header.Get("Location"))
@@ -311,7 +697,7 @@ func (s *OpenAIGatewayService) openCCArchiveMedia(reqCtx context.Context, j Dura
 				zap.String("job_id", j.ID),
 				zap.String("public_id", j.PublicID),
 			)
-			return nil, errors.New("cc archive exceeded max redirects")
+			return nil, ccArchiveError{"invalid_url", "cc archive exceeded max redirects", true}
 		}
 		next, err := req.URL.Parse(loc)
 		if err != nil {
@@ -320,7 +706,7 @@ func (s *OpenAIGatewayService) openCCArchiveMedia(reqCtx context.Context, j Dura
 				zap.String("public_id", j.PublicID),
 				zap.String("reason", "invalid redirect location"),
 			)
-			return nil, errors.New("invalid cc archive redirect location")
+			return nil, ccArchiveError{"invalid_url", "invalid cc archive redirect location", true}
 		}
 		nextURL := next.String()
 		if !strings.HasPrefix(nextURL, "https://") || !goodPutVideoMediaURL(nextURL, "video") {
@@ -329,7 +715,7 @@ func (s *OpenAIGatewayService) openCCArchiveMedia(reqCtx context.Context, j Dura
 				zap.String("public_id", j.PublicID),
 				zap.String("reason", "non-https or blocked redirect target"),
 			)
-			return nil, errors.New("blocked cc archive redirect target")
+			return nil, ccArchiveError{"invalid_url", "blocked cc archive redirect target", true}
 		}
 		if _, err := s.validateOutboundURL(nextURL); err != nil {
 			logger.L().Warn("cc_video.archive_blocked_redirect",
@@ -337,89 +723,206 @@ func (s *OpenAIGatewayService) openCCArchiveMedia(reqCtx context.Context, j Dura
 				zap.String("public_id", j.PublicID),
 				zap.String("reason", sanitizeCCDiagnostic(err.Error())),
 			)
-			return nil, err
+			return nil, ccArchiveError{"invalid_url", "blocked archive redirect", true}
 		}
 		cur = nextURL
 	}
-	return nil, errors.New("cc archive exceeded max redirects")
+	return nil, ccArchiveError{"invalid_url", "cc archive exceeded max redirects", true}
 }
 
-func (s *OpenAIGatewayService) archiveCC(ctx context.Context, repo CCVideoJobRepository, j DurableVideoJob, a *Account, target string) {
+// Verify the same private read path used for downloads, including after recovery
+// of a previous attempt whose Studio metadata commit outcome was unknown.
+func (s *OpenAIGatewayService) verifyCCObject(ctx context.Context, key string, expected int64) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	body, size, _, err := s.mediaCloud.OpenArchivedVideo(ctx, key)
+	if errors.Is(err, ErrStudioThumbnailObjectMissing) {
+		return ccArchiveError{"object_missing", "archived video object missing", true}
+	}
+	if err != nil {
+		return err
+	}
+	defer body.Close()
+	if expected <= 0 || size != expected {
+		return errors.New("CC archive size mismatch")
+	}
+	_, err = io.CopyN(io.Discard, body, min(expected, 512))
+	return err
+}
+
+// The lease fences the receipt, not the hot retry deadline. An ambiguous
+// metadata commit is never replaced by a DB fallback or a destructive delete.
+func (s *OpenAIGatewayService) archiveCCPreSettlement(ctx context.Context, repo CCVideoJobRepository, j DurableVideoJob, a *Account, target, token string) error {
+	ctx, cancel := context.WithTimeout(ctx, 9*time.Minute)
+	defer cancel()
+	var row VideoStudioJob
+	var file *ccVideoFile
+	save := func(kind, key string, b []byte) error {
+		saveCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer stop()
+		saved, err := repo.SaveCCPreSettlementDelivery(saveCtx, j.ID, token, kind, key, b)
+		if err != nil {
+			return err
+		}
+		if !saved {
+			if kind == "cos" {
+				_ = s.mediaCloud.objectStore.Delete(saveCtx, []string{key})
+			}
+			return errors.New("archive lease lost")
+		}
+		if s.settleCCArchivedJob(ctx, repo, j) && j.APIKeyID == 0 && file != nil {
+			row.Status = "completed"
+			if row.MediaArchivedAt == nil {
+				now := time.Now()
+				row.MediaArchivedAt = &now
+			}
+			s.previewCCStudioFile(ctx, row, file)
+		}
+		return nil
+	}
+	if j.APIKeyID == 0 {
+		var err error
+		row, err = repo.CCStudioJob(ctx, j.UserID, j.StudioRequestID)
+		if err != nil {
+			return err
+		}
+		if row.Receipt != j.PublicID || row.MediaDeletedAt != nil {
+			return ccArchiveError{"studio_unavailable", "studio receipt mismatch or deleted media", true}
+		}
+		if row.MediaObjectKey != "" {
+			if !s.MediaCloudArchiveEnabled() {
+				return ErrMediaCloudUnavailable
+			}
+			if err := s.verifyCCObject(ctx, row.MediaObjectKey, row.MediaSizeBytes); err != nil {
+				return err
+			}
+			return save("studio", row.MediaObjectKey, nil)
+		}
+	}
+	var err error
+	file, err = s.downloadCCArchive(ctx, j, a, target)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	if !s.MediaCloudArchiveEnabled() {
+		b, err := file.dbBytes(VideoArchiveMaxBytes)
+		if err != nil {
+			return err
+		}
+		return save(file.contentType, "", b)
+	}
+	putCtx, stop := context.WithTimeout(ctx, 240*time.Second)
+	defer stop()
+	if j.APIKeyID == 0 {
+		err = s.archiveCCStudioFile(putCtx, &row, file)
+		if err == nil {
+			if err = s.verifyCCObject(ctx, row.MediaObjectKey, file.size); err != nil {
+				return err
+			}
+			return save("studio", row.MediaObjectKey, nil)
+		}
+		var failure ccArchiveError
+		if !errors.As(err, &failure) || failure.code != "cos_put_failed" {
+			return err
+		}
+	} else {
+		key := ccDeliveryKey(s.ccObjectPrefix(), j.ID) + "-" + uuid.NewString()
+		if err = s.mediaCloud.objectStore.Put(putCtx, key, file.contentType, file.File, file.size); err == nil {
+			if err = s.verifyCCObject(ctx, key, file.size); err != nil {
+				_ = s.mediaCloud.objectStore.Delete(ctx, []string{key})
+				return err
+			}
+			return save("cos", key, nil)
+		}
+	}
+	if file.size > ccVideoDBFallbackMaxBytes {
+		return ccArchiveError{"cos_put_failed", "video object upload failed", false}
+	}
+	b, err := file.dbBytes(ccVideoDBFallbackMaxBytes)
+	if err != nil {
+		return err
+	}
+	if err = save(file.contentType, "", b); err != nil {
+		return err
+	}
+	logger.L().Warn("cc_video.archive_cos_fallback_db", zap.String("job_id", j.ID), zap.Int64("bytes", file.size))
+	return nil
+}
+
+func (s *OpenAIGatewayService) downloadCCArchive(ctx context.Context, j DurableVideoJob, a *Account, target string) (*ccVideoFile, error) {
+	if target == "" {
+		return nil, ccArchiveError{"upstream_temporary", "missing signed media URL", false}
+	}
 	if !strings.HasPrefix(target, "https://") || !goodPutVideoMediaURL(target, "video") {
-		logger.L().Warn("cc_video.archive_invalid_target",
-			zap.String("job_id", j.ID),
-			zap.String("public_id", j.PublicID),
-		)
-		return
+		return nil, ccArchiveError{"invalid_url", "invalid upstream media URL", true}
 	}
 	if _, err := s.validateOutboundURL(target); err != nil {
-		logger.L().Warn("cc_video.archive_blocked_target",
-			zap.String("job_id", j.ID),
-			zap.String("public_id", j.PublicID),
-			zap.String("reason", sanitizeCCDiagnostic(err.Error())),
-		)
-		return
+		return nil, ccArchiveError{"invalid_url", "blocked upstream media URL", true}
 	}
 	proxy, err := ResolveAccountProxyURL(a)
 	if err != nil {
-		return
+		return nil, err
 	}
-	// Detach from the short reconciliation poll tick so 20-30s videos (25-60 MB)
-	// have sufficient budget to download, extract a poster, and archive to COS.
-	archiveCtx, archiveStop := context.WithTimeout(context.WithoutCancel(ctx), 6*time.Minute)
-	defer archiveStop()
-	open := func(reqCtx context.Context) (*http.Response, error) {
+	return downloadCCVideo(ctx, func(reqCtx context.Context) (*http.Response, error) {
 		return s.openCCArchiveMedia(reqCtx, j, a, proxy, target)
-	}
+	}, 45*time.Second)
+}
+
+// Legacy jobs were already charged. Restore media without settling again.
+func (s *OpenAIGatewayService) archiveCC(ctx context.Context, repo CCVideoJobRepository, j DurableVideoJob, a *Account, target string) {
+	ctx, cancel := context.WithTimeout(ctx, 9*time.Minute)
+	defer cancel()
 	prefix := s.ccObjectPrefix()
-	// Input cleanup is retried independently; a COS deletion failure must not lose the movie.
-	_ = cleanupCCInputs(archiveCtx, s.ccStore(), prefix, j)
+	_ = cleanupCCInputs(ctx, s.ccStore(), prefix, j)
+	var row VideoStudioJob
 	if j.APIKeyID == 0 && s.MediaCloudArchiveEnabled() {
-		row, err := repo.CCStudioJob(archiveCtx, j.UserID, j.StudioRequestID)
+		var err error
+		row, err = repo.CCStudioJob(ctx, j.UserID, j.StudioRequestID)
 		if err != nil || row.Receipt != j.PublicID {
 			return
 		}
-		if row.MediaObjectKey == "" && row.MediaDeletedAt == nil {
-			s.CaptureVideoStudioMedia(archiveCtx, &row, &StudioPosterSource{receipt: j.PublicID, open: open}, s.studioMediaWriter())
-		}
 		if row.MediaObjectKey != "" || row.MediaDeletedAt != nil {
-			_ = repo.SaveCCDelivery(archiveCtx, j.ID, "studio", nil)
-		} else {
-			logger.L().Warn("cc_video.archive_studio_incomplete",
-				zap.String("job_id", j.ID),
-				zap.String("public_id", j.PublicID),
-				zap.String("studio_request_id", j.StudioRequestID),
-			)
+			_ = repo.SaveCCDelivery(ctx, j.ID, "studio", nil)
+			return
+		}
+	}
+	f, err := s.downloadCCArchive(ctx, j, a, target)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	if !s.MediaCloudArchiveEnabled() {
+		if b, err := f.dbBytes(VideoArchiveMaxBytes); err == nil {
+			_ = repo.SaveCCDelivery(ctx, j.ID, f.contentType, b)
 		}
 		return
 	}
-	// Bearer deliveries are private, expire after 24h and never consume Studio quota.
-	dlCtx, dlStop := context.WithTimeout(archiveCtx, 90*time.Second)
-	defer dlStop()
-	_, _ = decodeStudioVideoMedia(dlCtx, open, func(f *os.File, n int64, ct string, _ []byte) {
-		if _, err := f.Seek(0, io.SeekStart); err != nil {
-			return
+	if j.APIKeyID == 0 {
+		if s.archiveCCStudioFile(ctx, &row, f) == nil {
+			_ = repo.SaveCCDelivery(ctx, j.ID, "studio", nil)
+			s.previewCCStudioFile(ctx, row, f)
 		}
-		if s.MediaCloudArchiveEnabled() {
-			putCtx, putStop := context.WithTimeout(archiveCtx, 240*time.Second)
-			defer putStop()
-			if s.mediaCloud.objectStore.Put(putCtx, ccDeliveryKey(prefix, j.ID), ct, f, n) == nil {
-				_ = repo.SaveCCDelivery(archiveCtx, j.ID, "cos", nil)
-			}
-			return
-		}
-		// No signed result URL is ever persisted, even on text-only installations.
-		if b, err := io.ReadAll(io.LimitReader(f, VideoArchiveMaxBytes+1)); err == nil && int64(len(b)) == n {
-			_ = repo.SaveCCDelivery(archiveCtx, j.ID, ct, b)
-		}
-	})
+		return
+	}
+	if s.mediaCloud.objectStore.Put(ctx, ccDeliveryKey(prefix, j.ID), f.contentType, f.File, f.size) == nil {
+		_ = repo.SaveCCDelivery(ctx, j.ID, "cos", nil)
+	}
 }
+
+func (j *DurableVideoJob) ccDeliveryExpiry() time.Time {
+	if j.ArchivedAt != nil {
+		return j.ArchivedAt.Add(24 * time.Hour)
+	}
+	return j.CreatedAt.Add(24 * time.Hour)
+}
+
 func (s *OpenAIGatewayService) OpenCCVideo(ctx context.Context, j *DurableVideoJob) (io.ReadCloser, int64, string, error) {
-	if j == nil || j.State != "completed" || !IsCCVideoTaskID(j.PublicID) || time.Since(j.CreatedAt) >= 24*time.Hour {
+	if j == nil || j.State != "completed" || !IsCCVideoTaskID(j.PublicID) || !time.Now().Before(j.ccDeliveryExpiry()) {
 		return nil, 0, "", ErrMediaCloudUnavailable
 	}
 	if j.CCDeliveryType == "cos" && s.MediaCloudArchiveEnabled() {
-		return s.mediaCloud.OpenArchivedVideo(ctx, ccDeliveryKey(s.ccObjectPrefix(), j.ID))
+		return s.mediaCloud.OpenArchivedVideo(ctx, ccDeliveryObjectKey(s.ccObjectPrefix(), *j))
 	}
 	if strings.HasPrefix(j.CCDeliveryType, "video/") {
 		b, err := s.ccVideoJobs().ReadCCDelivery(ctx, j.ID)
@@ -440,7 +943,7 @@ func (s *OpenAIGatewayService) PresignCCVideoURL(
 	}
 	now := time.Now()
 	expiresAt := now.Add(videoStudioDirectMaxTTL)
-	hardExpiry := j.CreatedAt.Add(24 * time.Hour)
+	hardExpiry := j.ccDeliveryExpiry()
 	if hardExpiry.Before(expiresAt) {
 		expiresAt = hardExpiry
 	}
@@ -452,7 +955,7 @@ func (s *OpenAIGatewayService) PresignCCVideoURL(
 		return &VideoStudioContentURLResult{Direct: false}, nil
 	}
 	filename := "video-" + j.PublicID + ".mp4"
-	signed, err := s.mediaCloud.PresignArchivedVideo(ctx, ccDeliveryKey(s.ccObjectPrefix(), j.ID), filename, ttl)
+	signed, err := s.mediaCloud.PresignArchivedVideo(ctx, ccDeliveryObjectKey(s.ccObjectPrefix(), *j), filename, ttl)
 	if err != nil {
 		return &VideoStudioContentURLResult{Direct: false}, nil
 	}

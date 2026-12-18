@@ -55,6 +55,9 @@ describe.each(['image', 'video'] as const)('%s agent handout', kind => {
       expect(doc).toContain('wan/wan2.7-r2v')
       expect(doc).toContain('seedance-2.5')
       expect(doc).toContain('seedance-2.5-portrait')
+      expect(doc).toContain('首尾帧与参考素材互斥')
+      expect(doc).toContain('图1作为开场画面')
+      expect(doc).not.toMatch(/seedance-2\.[05].*同传/i)
     }
     expect(doc).not.toContain(kind === 'image' ? '$TURTLE_VIDEO_API_KEY' : '$TURTLE_IMAGE_API_KEY')
   })

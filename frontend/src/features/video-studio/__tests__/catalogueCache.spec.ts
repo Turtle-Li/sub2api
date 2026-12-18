@@ -248,7 +248,7 @@ describe('video-studio catalogueCache safety bounds', () => {
       default_seconds: 5,
       sizes: ['832x480', '1280x720', '1920x1080'],
       supports_frames: true,
-      supports_combined_frames_and_references: true,
+      supports_combined_frames_and_references: false,
       supports_seed: false,
       max_references: 50,
       max_reference_images: 30,
@@ -278,7 +278,7 @@ describe('video-studio catalogueCache safety bounds', () => {
       id: 'seedance-2.5',
       provider: 'cc',
       billing_strategy: 'auto_optimal',
-      supports_combined_frames_and_references: true,
+      supports_combined_frames_and_references: false,
       max_references: 50,
       max_reference_images: 30,
       max_reference_audios: 10,
@@ -791,7 +791,7 @@ describe('VideoComposer warm-open catalogue and authority separation', () => {
       default_seconds: 5,
       sizes: ['832x480', '1280x720', '1920x1080'],
       supports_frames: true,
-      supports_combined_frames_and_references: true,
+      supports_combined_frames_and_references: false,
       supports_seed: false,
       max_references: 50,
       max_reference_images: 30,
@@ -847,7 +847,7 @@ describe('VideoComposer warm-open catalogue and authority separation', () => {
     })
   })
 
-  it('supports combined first_frame + reference audio + reference video and 10,000-char Chinese prompts on CC Seedance 2.5', async () => {
+  it.each(['frames', 'references'])('submits only %s after choosing a Seedance 2.5 material mode', async (mode) => {
     const ccModel: VideoModel = {
       id: 'seedance-2.5',
       label: 'Seedance 2.5 满血',
@@ -859,7 +859,7 @@ describe('VideoComposer warm-open catalogue and authority separation', () => {
       default_seconds: 5,
       sizes: ['832x480', '1280x720', '1920x1080'],
       supports_frames: true,
-      supports_combined_frames_and_references: true,
+      supports_combined_frames_and_references: false,
       supports_seed: false,
       max_references: 50,
       max_reference_images: 30,
@@ -879,9 +879,11 @@ describe('VideoComposer warm-open catalogue and authority separation', () => {
     mountPage()
     await flushPromises()
 
-    // Both frame section and reference section are visible simultaneously
-    expect(current!.find('[data-testid="vs-combined-frames"]').exists()).toBe(true)
-    expect(current!.find('[data-testid="vs-combined-refs"]').exists()).toBe(true)
+    expect(current!.find('[data-testid="vs-combined-frames"]').exists()).toBe(false)
+    expect(current!.find('[data-testid="vs-combined-refs"]').exists()).toBe(false)
+    expect(current!.get('.vs-materials').text()).toContain('首尾帧与参考素材互斥')
+    expect(current!.get('.vs-materials').text()).not.toContain('同传')
+    expect(current!.find('input[aria-label="上传参考素材 1"]').exists()).toBe(false)
 
     // 10,000 Chinese chars (30,000 UTF-8 bytes) is valid; 15,001 chars is rejected
     const longPrompt = '漫'.repeat(10000)
@@ -903,8 +905,28 @@ describe('VideoComposer warm-open catalogue and authority separation', () => {
     const frameInput = current!.get('input[aria-label="上传首帧"]')
     Object.defineProperty(frameInput.element, 'files', { configurable: true, value: [pngFile] })
     await frameInput.trigger('change')
-    await vi.waitFor(() => expect(current!.find('[data-testid="vs-combined-frames"]').text()).toContain('已选 1 / 2'))
+    await vi.waitFor(() => expect(current!.find('input[aria-label="替换首帧"]').exists()).toBe(true))
     expect(current!.get('.vs-price strong').text()).toBe('1.9 点')
+    await current!.get('[aria-label="素材用途"] button:last-child').trigger('click')
+    if (mode === 'frames') {
+      await current!.get('[aria-label="确认更改素材用途"] .vs-text').trigger('click')
+      const tailInput = current!.get('input[aria-label="上传尾帧"]')
+      Object.defineProperty(tailInput.element, 'files', { configurable: true, value: [pngFile] })
+      await tailInput.trigger('change')
+      await vi.waitFor(() => expect(current!.find('input[aria-label="替换尾帧"]').exists()).toBe(true))
+      await current!.get('.vs-form').trigger('submit')
+      await vi.waitFor(() => expect(video.create).toHaveBeenCalledTimes(1))
+      const payload = video.create.mock.calls[0][0] as VideoSubmission
+      expect(payload.quote_id).toBe(ccModel.quote_id)
+      expect(payload.first_frame).toMatch(/^data:image\/png;base64,/)
+      expect(payload.last_frame).toMatch(/^data:image\/png;base64,/)
+      expect(payload.references).toBeUndefined()
+      return
+    }
+    await current!.get('[aria-label="确认更改素材用途"] .vs-button').trigger('click')
+    expect(current!.find('input[aria-label="替换首帧"]').exists()).toBe(false)
+    expect(current!.get('.vs-materials').text()).toContain('最多 50 个')
+    expect(current!.get('.vs-materials').text()).toContain('图1作为开场画面')
 
     // Add reference MP3 audio -> still stays on no-video low quote (1.9 点)
     const mp3File = new File(
@@ -912,13 +934,13 @@ describe('VideoComposer warm-open catalogue and authority separation', () => {
       'voice.mp3',
       { type: 'audio/mpeg' },
     )
-    const refInput = current!.get('input[aria-label="上传参考素材 1"]')
+    const refInput = current!.get('input[aria-label="上传参考素材 2"]')
     Object.defineProperty(refInput.element, 'files', { configurable: true, value: [mp3File] })
     await refInput.trigger('change')
-    await vi.waitFor(() => expect(current!.find('[data-testid="vs-combined-refs"]').text()).toContain('音频 1/10'))
+    await vi.waitFor(() => expect(current!.get('.vs-materials').text()).toContain('音频 1/10'))
     expect(current!.get('.vs-price strong').text()).toBe('1.9 点')
 
-    // Add reference MP4 video -> switches to reference-video quote (2.3 点) while preserving first frame & audio
+    // The former first frame now has only the reference image role.
     const mp4File = new File(
       [new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0, 0, 0, 1])],
       'motion.mp4',
@@ -929,16 +951,18 @@ describe('VideoComposer warm-open catalogue and authority separation', () => {
     await refVideoInput.trigger('change')
     await vi.waitFor(() => expect(current!.get('.vs-price strong').text()).toBe('2.3 点'))
 
-    // Submit sends first_frame AND both references (audio + video) with reference_video_quote_id
+    // Submit only references with the reference-video quote.
     await current!.get('.vs-form').trigger('submit')
     await vi.waitFor(() => expect(video.create).toHaveBeenCalledTimes(1))
     const payload = video.create.mock.calls[0][0] as VideoSubmission
     expect(payload.model).toBe('seedance-2.5')
     expect(payload.quote_id).toBe(ccModel.reference_video_quote_id)
-    expect(payload.first_frame).toMatch(/^data:image\/png;base64,/)
-    expect(payload.references).toHaveLength(2)
-    expect(payload.references?.[0]).toMatch(/^data:audio\/mpeg;base64,/)
-    expect(payload.references?.[1]).toMatch(/^data:video\/mp4;base64,/)
+    expect(payload.first_frame).toBeUndefined()
+    expect(payload.last_frame).toBeUndefined()
+    expect(payload.references).toHaveLength(3)
+    expect(payload.references?.[0]).toMatch(/^data:image\/png;base64,/)
+    expect(payload.references?.[1]).toMatch(/^data:audio\/mpeg;base64,/)
+    expect(payload.references?.[2]).toMatch(/^data:video\/mp4;base64,/)
   })
 
   it('groups CC Kling 4.5 models under 可灵 Kling (not Seedance) and keeps frames-only vs 6-image-ref material modes isolated', async () => {
@@ -995,7 +1019,7 @@ describe('VideoComposer warm-open catalogue and authority separation', () => {
     mountPage()
     await flushPromises()
 
-    // Defaults to 832x480 (no 720p tier) and renders frames-only UI (not Seedance combined mode)
+    // Defaults to 832x480 (no 720p tier) and renders frames-only UI.
     expect(current!.get('[aria-label="选择视频模型"]').text()).toContain('可灵 4.5')
     expect(current!.get('.vs-price strong').text()).toBe('1.45 点')
     expect(current!.find('[data-testid="vs-combined-frames"]').exists()).toBe(false)

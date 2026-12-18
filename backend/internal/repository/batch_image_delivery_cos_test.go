@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -734,4 +735,47 @@ func TestBatchImageCOSPutFallsBackWhenShanghaiRelayUnsupportedOrUnavailable(t *t
 			require.Equal(t, int32(2), directHits.Load())
 		})
 	}
+}
+
+func TestCCVideoLargeUploadBypassesShanghaiAndUsesMultipart(t *testing.T) {
+	const size = int64(service.VideoArchiveMaxBytes + 1)
+	require.LessOrEqual(t, size, int64(service.CCVideoArchiveMaxBytes))
+	require.Equal(t, 300*time.Second, batchImageCOSShanghaiPresignTTL)
+	f, err := os.CreateTemp(t.TempDir(), "movie")
+	require.NoError(t, err)
+	defer f.Close()
+	require.NoError(t, f.Truncate(size))
+	var bytesSent, parts atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		w.Header().Set("Content-Type", "application/xml")
+		switch {
+		case q.Has("uploads") && r.Method == "POST":
+			_, _ = io.WriteString(w, `<InitiateMultipartUploadResult><UploadId>cc-large</UploadId></InitiateMultipartUploadResult>`)
+		case q.Get("uploadId") == "cc-large" && r.Method == "PUT":
+			n, e := io.Copy(io.Discard, r.Body)
+			if e != nil {
+				t.Error(e)
+			}
+			bytesSent.Add(n)
+			parts.Add(1)
+			w.Header().Set("ETag", `"part"`)
+		case q.Get("uploadId") == "cc-large" && r.Method == "POST":
+			_, _ = io.WriteString(w, `<CompleteMultipartUploadResult><ETag>"ok"</ETag></CompleteMultipartUploadResult>`)
+		default:
+			t.Errorf("unexpected direct or relay request %s", r.Method)
+			w.WriteHeader(400)
+		}
+	}))
+	defer server.Close()
+	store := testBatchImageCOSStore(t, server.URL)
+	store.deliveryPrefix = "sub2-batch-image/prod"
+	store.shanghaiRelayURL = server.URL
+	store.shanghaiHTTP = server.Client()
+	key := "sub2-batch-image/prod/video-studio/u1/job-1/video.mp4"
+	_, relay := store.shouldUseShanghaiRelay(key, "video/mp4", size)
+	require.False(t, relay)
+	require.NoError(t, store.Put(t.Context(), key, "video/mp4", f, size))
+	require.Greater(t, parts.Load(), int64(1))
+	require.Equal(t, size, bytesSent.Load())
 }

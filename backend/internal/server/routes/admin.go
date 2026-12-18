@@ -406,6 +406,7 @@ func registerUserManagementRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		users.POST("/:id/balance", h.Admin.User.UpdateBalance)
 		users.GET("/:id/frozen-holds", h.Admin.User.GetFrozenHolds)
 		users.POST("/:id/frozen-holds/release", h.Admin.User.ReleaseFrozenHold)
+		users.POST("/:id/frozen-holds/retry-archive", h.Admin.User.RetryCCArchive)
 		users.GET("/:id/api-keys", h.Admin.User.GetUserAPIKeys)
 		users.GET("/:id/usage", h.Admin.User.GetUserUsage)
 		users.GET("/:id/balance-history", h.Admin.User.GetBalanceHistory)

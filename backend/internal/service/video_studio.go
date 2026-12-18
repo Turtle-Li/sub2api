@@ -31,6 +31,12 @@ type VideoStudioParameters struct {
 
 // VideoStudioJob is a private history index, not a provider job or a second billing ledger.
 type VideoStudioJob struct {
+	GenerationStatus  string                 `json:"generation_status,omitempty"`
+	BillingStatus     string                 `json:"billing_status,omitempty"`
+	Charged           *bool                  `json:"charged,omitempty"`
+	RetryPolicy       string                 `json:"retry_policy,omitempty"`
+	ResubmitAllowed   *bool                  `json:"resubmit_allowed,omitempty"`
+	Message           string                 `json:"message,omitempty"`
 	ChargedAmount     *float64               `json:"charged_amount,omitempty"`
 	ChargedCurrency   *string                `json:"charged_currency,omitempty"`
 	ID                string                 `json:"id"`
@@ -42,6 +48,8 @@ type VideoStudioJob struct {
 	CreatedAt         time.Time              `json:"created_at"`
 	ExpiresAt         *time.Time             `json:"expires_at,omitempty"`
 	BillingReview     bool                   `json:"billing_review,omitempty"`
+	Error             *VideoStudioJobError   `json:"error,omitempty"`
+	Phase             string                 `json:"phase,omitempty"`
 	UserID            int64                  `json:"-"`
 	KeyID             int64                  `json:"-"`
 	GroupID           int64                  `json:"-"`
@@ -61,25 +69,43 @@ type VideoStudioJob struct {
 	MediaDeleteReason string                 `json:"-"`
 }
 
+type VideoStudioJobError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
 func (j VideoStudioJob) Visible(now time.Time) VideoStudioJob {
+	j.MediaArchived = false
+	if j.Phase == "delivery_delayed" && IsCCVideoModel(j.Model) && j.Status != "completed" && j.Status != "failed" {
+		j.GenerationStatus = "succeeded"
+		j.BillingStatus = "held"
+		j.Charged = new(bool)
+		j.RetryPolicy = "poll_only"
+		j.ResubmitAllowed = new(bool)
+		j.Message = CCVideoDelayedMessage
+	}
 	if j.KeyID == VideoStudioWalletSlot && j.Status == "completed" && j.ChargedAmount == nil {
 		j.BillingReview = true
 	}
 	switch {
+	case IsCCVideoModel(j.Model) && j.Status != "completed" && j.Status != "failed":
+		// A held receipt never expires on the generation clock, even if staging failed.
+		j.ExpiresAt = nil
 	case j.MediaDeletedAt != nil:
-		j.MediaArchived = false
 		deletedAt := *j.MediaDeletedAt
 		j.ExpiresAt = &deletedAt
 		if j.Status != "failed" {
 			j.Status = "expired"
 		}
 	case j.MediaObjectKey != "":
-		j.MediaArchived = true
-		if j.MediaExpiresAt != nil {
-			expiry := *j.MediaExpiresAt
-			j.ExpiresAt = &expiry
-			if !now.Before(expiry) && j.Status != "failed" {
-				j.Status = "expired"
+		if j.Status == "completed" {
+			j.MediaArchived = true
+			if j.MediaExpiresAt != nil {
+				expiry := *j.MediaExpiresAt
+				j.ExpiresAt = &expiry
+				if !now.Before(expiry) {
+					j.Status = "expired"
+				}
 			}
 		}
 	case IsStudioFrameVideoModel(j.Model) || (j.Model == MuseVideoModel && j.KeyID == VideoStudioWalletSlot):
@@ -87,7 +113,11 @@ func (j VideoStudioJob) Visible(now time.Time) VideoStudioJob {
 		if IsWorkBuddyVideoTaskID(j.Receipt) {
 			window = workBuddyVideoReceiptWindow
 		}
-		expiry := j.CreatedAt.Add(window)
+		start := j.CreatedAt
+		if IsCCVideoModel(j.Model) && j.MediaArchivedAt != nil {
+			start = *j.MediaArchivedAt
+		}
+		expiry := start.Add(window)
 		j.ExpiresAt = &expiry
 		if !now.Before(expiry) && j.Receipt != "" && j.Status != "failed" {
 			j.Status = "expired"
@@ -179,7 +209,7 @@ type VideoStudioModel struct {
 	DefaultSeconds                      int                                      `json:"default_seconds"`
 	Sizes                               []string                                 `json:"sizes"`
 	SupportsFrames                      bool                                     `json:"supports_frames"`
-	SupportsCombinedFramesAndReferences bool                                     `json:"supports_combined_frames_and_references,omitempty"`
+	SupportsCombinedFramesAndReferences bool                                     `json:"supports_combined_frames_and_references"`
 	MaxReferenceImages                  int                                      `json:"max_reference_images,omitempty"`
 	MaxReferenceAudios                  int                                      `json:"max_reference_audios,omitempty"`
 	MaxReferenceVideos                  int                                      `json:"max_reference_videos,omitempty"`
@@ -340,6 +370,10 @@ func (s *OpenAIGatewayService) VideoStudioModels(ctx context.Context, keys []*AP
 }
 
 func (s *OpenAIGatewayService) videoStudioModels(ctx context.Context, wallets []videoCatalogueWallet) ([]VideoStudioModel, error) {
+	return s.videoStudioModelsWithAvailability(ctx, wallets, nil)
+}
+
+func (s *OpenAIGatewayService) videoStudioModelsWithAvailability(ctx context.Context, wallets []videoCatalogueWallet, unavailable *[]CreativeUnavailableModel) ([]VideoStudioModel, error) {
 	out := []VideoStudioModel{}
 	seen := map[string]bool{}
 	accountsByGroup, err := s.videoCatalogueAccounts(ctx, wallets)
@@ -360,6 +394,18 @@ func (s *OpenAIGatewayService) videoStudioModels(ctx context.Context, wallets []
 				if len(m.Sizes) > 0 {
 					out = append(out, m)
 					seen[id] = true
+				} else if unavailable != nil {
+					// Only diagnose an outage if the same delegated wallet, account
+					// mapping and tariff could actually serve a baseline SKU.
+					delisted, cooling := CCVideoUpstreamStatus(id)
+					if (delisted || cooling) && len(ccPriceTableForSKUs(g, id, w.factor, accountsByGroup[g.ID], ccSKUs[id]).catalogue(k).Sizes) > 0 {
+						reason := "upstream_delisted"
+						if cooling {
+							reason = "upstream_cooling"
+						}
+						*unavailable = append(*unavailable, CreativeUnavailableModel{ID: id, Reason: reason})
+						seen[id] = true
+					}
 				}
 				continue
 			}

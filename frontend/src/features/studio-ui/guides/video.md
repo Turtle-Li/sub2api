@@ -45,16 +45,17 @@ printf '%s\n' "$CATALOG" | jq '.data[].id'
 | `wan/wan2.7-t2v`（万相 2.7 文生） | `seconds`（2–15 整数）、`size`（720P / 1080P 对应尺寸） | 纯文生视频，不支持参考图/首尾帧 |
 | `wan/wan2.7-i2v`（万相 2.7 图生） | `seconds`（2–15 整数）、`size`（720P / 1080P 对应尺寸） | 必传首帧（可选尾帧）`media` |
 | `wan/wan2.7-r2v`（万相 2.7 参考生） | `seconds`（2–15 整数）、`size`（720P / 1080P 对应尺寸） | 传参考图 / 参考视频 `media`（最多 5 项） |
-| `seedance-2.5`（Seedance 2.5） | `seconds`/`duration`（5–30 整数）、`size`（480P / 720P / 1080P 六种画幅）或 `resolution`+`ratio`/`aspect_ratio`（省略默认 `1280x720`）；按分辨率每秒单价计费 | 旗舰满血全参多模态：支持首尾帧与参考素材**同传**（最多 30 图 + 10 音频 + 10 视频，提示词最高 15,000 字），支持公网 `http(s)://` URL 或 Base64；如需上传真人人脸参考图建议改选 `seedance-2.5-portrait` 或 `seedance-2.5-flash` |
-| `seedance-2.5-portrait`（Seedance 2.5（真人人脸免审）） | `seconds`/`duration`（5–30 整数）、`size`（480P / 720P 六种画幅）或 `resolution`+`ratio`/`aspect_ratio`（省略默认 `1280x720`）；按分辨率每秒单价计费 | 真人照片/人脸参考免审核拦截：支持首尾帧与最多 30 图 + 10 音频 + 10 视频同传（其中参考视频仅支持 720P）、15,000 字脚本、公网 URL 与 CC/OpenAI 兼容格式 |
-| `seedance-2.5-flash`（Seedance 2.5 Flash） | `seconds`/`duration`（5–30 整数）、`size`（480P / 720P 六种画幅）；按分辨率每秒单价计费 | 2.5 极速高性价比版，原生真人不卡脸：支持首尾帧与最多 10 图 + 5 音频 + 5 视频同传（其中参考视频仅支持 480P）、15,000 字脚本 |
-| `seedance-2.0`（Seedance 2.0） | `seconds`/`duration`（4–15 整数）、`size`（720P 六种画幅）；按秒计费 | 经典 2.0 满血版，原生真人不卡脸：支持首尾帧与最多 9 图 + 3 音频 + 3 视频同传、15,000 字脚本 |
-| `seedance-2.0-fast`（Seedance 2.0 Fast） | `seconds`/`duration`（4–15 整数）、`size`（720P 六种画幅）；按秒计费 | 2.0 快速版，原生真人不卡脸：支持首尾帧与最多 9 图 + 3 音频 + 3 视频同传、15,000 字脚本 |
-| `seedance-2.0-mini`（Seedance 2.0 Mini） | `seconds`/`duration`（4–15 整数）、`size`（480P / 720P 六种画幅）；起步价（含 4 秒）+ 续秒加价 | 2.0 轻量入门版，原生真人不卡脸：支持首尾帧与最多 9 图 + 3 音频同传（不含参考视频）、15,000 字脚本 |
+| `seedance-2.5`（Seedance 2.5） | `seconds`/`duration`（5–30 整数）、`size`（480P / 720P / 1080P 六种画幅）或 `resolution`+`ratio`/`aspect_ratio`（省略默认 `1280x720`）；按分辨率每秒单价计费 | 旗舰满血全参多模态：首尾帧或参考素材二选一。参考上限为 30 图 + 10 音频 + 10 视频，提示词最高 15,000 字，支持公网 `http(s)://` URL 或 Base64；如需上传真人人脸参考图建议改选 `seedance-2.5-portrait` 或 `seedance-2.5-flash` |
+| `seedance-2.5-portrait`（Seedance 2.5（真人人脸免审）） | `seconds`/`duration`（5–30 整数）、`size`（480P / 720P 六种画幅）或 `resolution`+`ratio`/`aspect_ratio`（省略默认 `1280x720`）；按分辨率每秒单价计费 | 真人照片/人脸参考免审核拦截：首尾帧或参考素材二选一。参考上限为 30 图 + 10 音频 + 10 视频（其中参考视频仅支持 720P），提示词最高 15,000 字、公网 URL 与 CC/OpenAI 兼容格式 |
+| `seedance-2.5-flash`（Seedance 2.5 Flash） | `seconds`/`duration`（5–30 整数）、`size`（480P / 720P 六种画幅）；按分辨率每秒单价计费 | 2.5 极速高性价比版，原生真人不卡脸：首尾帧或参考素材二选一。参考上限为 10 图 + 5 音频 + 5 视频（其中参考视频仅支持 480P），提示词最高 15,000 字 |
+| `seedance-2.0`（Seedance 2.0） | `seconds`/`duration`（4–15 整数）、`size`（720P 六种画幅）；按秒计费 | 经典 2.0 满血版，原生真人不卡脸：首尾帧或参考素材二选一。参考上限为 9 图 + 3 音频 + 3 视频，提示词最高 15,000 字 |
+| `seedance-2.0-fast`（Seedance 2.0 Fast） | `seconds`/`duration`（4–15 整数）、`size`（720P 六种画幅）；按秒计费 | 2.0 快速版，原生真人不卡脸：首尾帧或参考素材二选一。参考上限为 9 图 + 3 音频 + 3 视频，提示词最高 15,000 字 |
+| `seedance-2.0-mini`（Seedance 2.0 Mini） | `seconds`/`duration`（4–15 整数）、`size`（480P / 720P 六种画幅）；起步价（含 4 秒）+ 续秒加价 | 2.0 轻量入门版，原生真人不卡脸：首尾帧或参考素材二选一。参考上限为 9 图 + 3 音频（不含参考视频），提示词最高 15,000 字 |
 | `kling-4.5`（可灵 4.5） | `seconds`/`duration`（4–45 整数）、`size`（480P / 1080P 六种画幅）或 `resolution`+`ratio`/`aspect_ratio`（省略默认 `832x480`）；按分辨率每秒单价计费 | 新一代可灵 4.5：支持文生与首尾帧（最多 2 张图，`first_frame`/`last_frame` 或 1–2 张 `reference_image`，不支持音频/视频参考），支持公网 `http(s)://` URL 或 Base64 |
 | `kling-4.5-ref`（可灵 4.5 多图参考） | `seconds`/`duration`（4–45 整数）、`size`（480P / 1080P 六种画幅，省略默认 `832x480`）；起步价（含 4 秒）+ 续秒加价 | 可灵 4.5 多图参考专版：支持上传最多 6 张有序 `reference_image` 锁定角色与场景一致性（不支持首尾帧、音频或视频参考），支持公网 `http(s)://` URL 或 Base64 |
 
-- 参考素材统一使用 `data:<MIME>;base64,<本地文件 Base64>`，不要填本机路径、网盘地址或上游 URL；单个素材不超过 8 MiB，`last_frame` 必须与 `first_frame` 配对。
+- **即梦 / Seedance 2.0、2.5 全系列：首尾帧与参考素材互斥。** 锁定首尾画面和机位时只传 `first_frame` 和可选的 `last_frame`。多图或音视频参考只传模型支持的 `reference_image`、`reference_voice`、`reference_video`，可在提示词中用「图1作为开场画面」弱引导，不保证锁帧。扁平字段、`media` 和 `input.media` 均遵守此规则；混用返回 HTTP 400，不冻结、不扣费。
+- 本地素材使用 `data:<MIME>;base64,<本地文件 Base64>`，不要填本机路径、网盘地址或上游 URL；单个素材不超过 8 MiB，`last_frame` 必须与 `first_frame` 配对。
 
 ---
 

@@ -41,19 +41,24 @@ var (
 
 // FrozenHoldItem describes a single active or review hold across user billing ledgers.
 type FrozenHoldItem struct {
-	Source               string    `json:"source"`
-	RecordID             string    `json:"record_id"`
-	PublicID             string    `json:"public_id,omitempty"`
-	NativeID             string    `json:"native_id,omitempty"`
-	Model                string    `json:"model,omitempty"`
-	State                string    `json:"state"`
-	ReviewReason         string    `json:"review_reason,omitempty"`
-	HoldAmount           float64   `json:"hold_amount"`
-	Currency             string    `json:"currency,omitempty"`
-	CreatedAt            time.Time `json:"created_at"`
-	Releasable           bool      `json:"releasable"`
-	AllowConfirmCaptured bool      `json:"allow_confirm_captured,omitempty"`
-	BlockReason          string    `json:"block_reason,omitempty"`
+	DeliveryPhase        string     `json:"delivery_phase,omitempty"`
+	FailureCode          string     `json:"failure_code,omitempty"`
+	ArchiveAttempts      int        `json:"archive_attempts"`
+	UpstreamSucceededAt  *time.Time `json:"upstream_succeeded_at,omitempty"`
+	AllowRetryArchive    bool       `json:"allow_retry_archive"`
+	Source               string     `json:"source"`
+	RecordID             string     `json:"record_id"`
+	PublicID             string     `json:"public_id,omitempty"`
+	NativeID             string     `json:"native_id,omitempty"`
+	Model                string     `json:"model,omitempty"`
+	State                string     `json:"state"`
+	ReviewReason         string     `json:"review_reason,omitempty"`
+	HoldAmount           float64    `json:"hold_amount"`
+	Currency             string     `json:"currency,omitempty"`
+	CreatedAt            time.Time  `json:"created_at"`
+	Releasable           bool       `json:"releasable"`
+	AllowConfirmCaptured bool       `json:"allow_confirm_captured,omitempty"`
+	BlockReason          string     `json:"block_reason,omitempty"`
 }
 
 // UserFrozenHoldsReport aggregates user.frozen_balance against every ledger holding funds.
@@ -69,10 +74,11 @@ type UserFrozenHoldsReport struct {
 
 // ReleaseFrozenHoldInput specifies a targeted, audited frozen-balance settlement action.
 type ReleaseFrozenHoldInput struct {
-	Source   string `json:"source"`
-	RecordID string `json:"record_id"`
-	Action   string `json:"action"`
-	Reason   string `json:"reason"`
+	ConfirmUnrecoverable bool   `json:"confirm_unrecoverable"`
+	Source               string `json:"source"`
+	RecordID             string `json:"record_id"`
+	Action               string `json:"action"`
+	Reason               string `json:"reason"`
 }
 
 // ReleaseFrozenHoldResult returns the post-settlement wallet snapshot.
@@ -103,6 +109,9 @@ func (in *ReleaseFrozenHoldInput) NormalizeAndValidate() error {
 		return ErrFrozenHoldInvalid
 	}
 	in.Source = strings.TrimSpace(in.Source)
+	if in.Source == "cc_video" {
+		in.Source = FrozenHoldSourceCCVideo
+	}
 	in.RecordID = strings.TrimSpace(in.RecordID)
 	in.Action = strings.TrimSpace(in.Action)
 	in.Reason = strings.TrimSpace(in.Reason)
@@ -191,4 +200,21 @@ func (s *adminServiceImpl) ReleaseUserFrozenHold(ctx context.Context, userID int
 		s.authCacheInvalidator.InvalidateAuthCacheByUserID(cacheCtx, userID)
 	}
 	return res, nil
+}
+
+// AdminCCArchiveRecovery is intentionally separate from generic wallet release.
+type AdminCCArchiveRecovery interface {
+	RequeueCCArchive(context.Context, int64, string) error
+}
+
+func (s *adminServiceImpl) RequeueCCArchive(ctx context.Context, userID int64, id string) error {
+	repo, ok := s.userRepo.(AdminCCArchiveRecovery)
+	if !ok {
+		return ErrFrozenHoldUnsupported
+	}
+	if err := repo.RequeueCCArchive(ctx, userID, id); err != nil {
+		return err
+	}
+	signalCCArchiveWork()
+	return nil
 }

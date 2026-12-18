@@ -22,8 +22,8 @@ func TestVideoStudioCCMediaLimitsAndLegacyIsolation(t *testing.T) {
 	const audio = "data:audio/wav;base64,UklGRjAwMDBXQVZF"
 	const video = "data:video/mp4;base64,MDAwMGZ0eXBpc29tdGVzdA=="
 	for _, id := range []string{service.CCVideoModel, service.CCVideoPortraitModel} {
-		m := service.VideoStudioModel{ID: id, SupportsFrames: true, SupportsCombinedFramesAndReferences: true, MaxReferences: 50, ReferenceKinds: []string{"image", "audio", "video"}, MinSeconds: 5, MaxSeconds: 30}
-		q := studioSubmission{Model: id, Prompt: strings.Repeat("镜", 15000), Seconds: 5, First: testStudioPNG, Last: testStudioPNG}
+		m := service.VideoStudioModel{ID: id, SupportsFrames: true, MaxReferences: 50, ReferenceKinds: []string{"image", "audio", "video"}, MinSeconds: 5, MaxSeconds: 30}
+		q := studioSubmission{Model: id, Prompt: strings.Repeat("镜", 15000), Seconds: 5}
 		for value, n := range map[string]int{testStudioPNG: 30, audio: 10, video: 10} {
 			var refs studioReferences
 			for range n {
@@ -41,7 +41,7 @@ func TestVideoStudioCCMediaLimitsAndLegacyIsolation(t *testing.T) {
 		require.NoError(t, err)
 		r, err := service.ParseCCVideoRequest("application/json", body)
 		require.NoError(t, err)
-		require.Len(t, r.Media, 52)
+		require.Len(t, r.Media, 50)
 		require.True(t, r.Media.HasVideo())
 		q.Prompt += "字"
 		_, err = decode(q)

@@ -72,8 +72,11 @@ func ParseCCVideoRequest(contentType string, body []byte) (*CCVideoRequest, erro
 		return nil, errCCInvalid
 	}
 	spec, ok := ccModelSpecFor(r.Model)
-	if !ok || r.Seconds < spec.MinSeconds || r.Seconds > spec.MaxSeconds || r.Media.ValidateForModel(r.Model) != nil {
+	if !ok || r.Seconds < spec.MinSeconds || r.Seconds > spec.MaxSeconds {
 		return nil, errCCInvalid
+	}
+	if err := r.Media.ValidateForModel(r.Model); err != nil {
+		return nil, err
 	}
 	return r, nil
 }
@@ -242,14 +245,17 @@ func (r CCVideoRequest) body(ctx context.Context, j DurableVideoJob, store ccInp
 		}
 		input["media"] = media
 	}
-	return json.Marshal(map[string]any{"model": p.UpstreamModel, "input": input, "parameters": map[string]any{"duration": p.Seconds, "ratio": p.Ratio, "resolution": p.Resolution}})
+	return json.Marshal(map[string]any{"model": p.UpstreamModel, "input": input, "parameters": map[string]any{
+		"duration": p.Seconds, "ratio": p.Ratio, "resolution": p.Resolution,
+		"prompt_extend": false, "watermark": false,
+	}})
 }
 
 type ccReceipt struct {
 	ID                 string `json:"task_id"`
 	AltID              string `json:"id"`
 	Status             string `json:"status"`
-	URL                string `json:"object"`
+	URL                string `json:"-"`
 	Reason             string `json:"-"`
 	ChannelUnavailable bool   `json:"-"`
 }
@@ -372,8 +378,9 @@ func decodeCCReceiptBytes(b []byte, expected string) (ccReceipt, error) {
 	r.Status = status
 	switch status {
 	case "SUCCEEDED":
-		if expected != "" && (!strings.HasPrefix(r.URL, "https://") || !goodPutVideoMediaURL(r.URL, "video")) {
-			return ccReceipt{}, errCCUnconfirmed
+		// A missing or unusable signed URL does not negate an authenticated success.
+		if object := gjson.GetBytes(b, "object"); object.Type == gjson.String {
+			r.URL = object.Str
 		}
 		return r, nil
 	case "PENDING", "QUEUED", "ACCEPTED":
@@ -498,7 +505,7 @@ func parseCCExplicitRejection(reader io.Reader, statusCode int) (ccReceipt, bool
 }
 
 var (
-	ccChannelUnavailable = regexp.MustCompile(`(?i)\b(?:no available channels?|channel_not_found|model_not_found|model_not_available|model not found)\b|无可用渠道|未找到可用渠道|模型\s*(?:[a-z0-9_.-]+\s*)?(?:不存在|尚?未上架)`)
+	ccChannelUnavailable = regexp.MustCompile(`(?i)\b(?:no available channels?|channel unavailable|channel_not_found|model_not_found|model_not_available|model not found)\b|已下架|暂不可用|无可用渠道|未找到可用渠道|模型\s*(?:[a-z0-9_.-]+\s*)?(?:不存在|尚?未上架)`)
 	ccUnsafe503          = regexp.MustCompile(`(?i)[<>]|timeout|timed[ _-]?out|overload|\b(?:task|job)[ _-]?id\b|\b(?:unknown|uncertain|unconfirmed|already|duplicate|retry|try[ _-]?again|later|check|lookup|outcome)\b|超时|过载|未知|不确定|未确认|重复|稍后`)
 )
 
@@ -664,13 +671,22 @@ func ccRejectionBytes(b []byte, statusCode int) (ccReceipt, bool) {
 				}
 			}
 		}
+		code, _ := generic["code"].(string)
+		if reason == "" && ccChannelUnavailable.MatchString(code) {
+			reason = sanitizeCCDiagnostic(code)
+		}
 		if reason == "" && explicitFailed {
 			reason = fmt.Sprintf("http %d rejected", statusCode)
 		}
 		if reason == "" {
 			return ccReceipt{}, false
 		}
-		return ccReceipt{Status: "FAILED", Reason: reason}, true
+		unavailable := ccChannelUnavailable.MatchString(reason) || ccChannelUnavailable.MatchString(code)
+		if obj, ok := generic["error"].(map[string]any); ok {
+			code, _ := obj["code"].(string)
+			unavailable = unavailable || ccChannelUnavailable.MatchString(code)
+		}
+		return ccReceipt{Status: "FAILED", Reason: reason, ChannelUnavailable: unavailable}, true
 	}
 	if statusCode == http.StatusServiceUnavailable {
 		if bytes.ContainsAny(trimmed, `{}[]"`) {
@@ -680,14 +696,14 @@ func ccRejectionBytes(b []byte, statusCode int) (ccReceipt, bool) {
 	}
 	// Plain-text 4xx rejection from reverse proxy / rate limiter: fail closed on any
 	// ambiguous/acceptance-like text.
-	if isCCAmbiguousOrAcceptedText(string(trimmed)) || !ccRejectionPattern.Match(trimmed) {
+	if isCCAmbiguousOrAcceptedText(string(trimmed)) || (!ccRejectionPattern.Match(trimmed) && !ccChannelUnavailable.Match(trimmed)) {
 		return ccReceipt{}, false
 	}
 	txt := sanitizeCCDiagnostic(string(trimmed))
 	if txt == "" {
 		return ccReceipt{}, false
 	}
-	return ccReceipt{Status: "FAILED", Reason: txt}, true
+	return ccReceipt{Status: "FAILED", Reason: txt, ChannelUnavailable: ccChannelUnavailable.MatchString(txt)}, true
 }
 
 // Only log known field names and diagnostic vocabulary. Even an error message

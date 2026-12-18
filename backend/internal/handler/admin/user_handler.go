@@ -1033,10 +1033,11 @@ func (h *UserHandler) ResetUserPlatformQuotaWindow(c *gin.Context) {
 
 // ReleaseFrozenHoldRequest represents admin request to release/settle a stuck frozen hold.
 type ReleaseFrozenHoldRequest struct {
-	Source   string `json:"source" binding:"required"`
-	RecordID string `json:"record_id"`
-	Action   string `json:"action" binding:"omitempty,oneof=release_to_balance confirm_captured"`
-	Reason   string `json:"reason" binding:"required,min=2,max=300"`
+	ConfirmUnrecoverable bool   `json:"confirm_unrecoverable"`
+	Source               string `json:"source" binding:"required"`
+	RecordID             string `json:"record_id"`
+	Action               string `json:"action" binding:"omitempty,oneof=release_to_balance confirm_captured"`
+	Reason               string `json:"reason" binding:"required,min=2,max=300"`
 }
 
 // GetFrozenHolds inspects user.frozen_balance against every active/review billing ledger.
@@ -1098,7 +1099,7 @@ func (h *UserHandler) ReleaseFrozenHold(c *gin.Context) {
 			Source:   req.Source,
 			RecordID: req.RecordID,
 			Action:   req.Action,
-			Reason:   req.Reason,
+			Reason:   req.Reason, ConfirmUnrecoverable: req.ConfirmUnrecoverable,
 		})
 		if execErr != nil {
 			return nil, execErr
@@ -1108,9 +1109,46 @@ func (h *UserHandler) ReleaseFrozenHold(c *gin.Context) {
 			"target_user_id", userID,
 			"source", res.Source,
 			"record_id", res.RecordID,
-			"action", res.Action,
+			"action", res.Action, "confirm_unrecoverable", req.ConfirmUnrecoverable,
 			"amount", res.Amount,
 		)
 		return res, nil
 	}, nil)
+}
+
+func (h *UserHandler) RetryCCArchive(c *gin.Context) {
+	if adminaccess.RestrictedFromContext(c.Request.Context()) != nil {
+		response.Forbidden(c, "Restricted admin keys cannot retry video archives")
+		return
+	}
+	uid, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	var req struct {
+		Source   string `json:"source" binding:"required,oneof=cc_video cc_video_jobs"`
+		RecordID string `json:"record_id" binding:"required,uuid"`
+		Reason   string `json:"reason" binding:"max=300"`
+	}
+	if err != nil || uid <= 0 || c.ShouldBindJSON(&req) != nil {
+		response.BadRequest(c, "Invalid user or CC archive request")
+		return
+	}
+	svc, ok := h.adminService.(service.AdminCCArchiveRecovery)
+	if !ok {
+		response.ErrorFrom(c, service.ErrFrozenHoldUnsupported)
+		return
+	}
+	res, err := executeAdminIdempotent(c, "admin.users.frozen_holds.retry_archive", gin.H{"user_id": uid, "body": req}, service.DefaultWriteIdempotencyTTL(), func(ctx context.Context) (any, error) {
+		if err := svc.RequeueCCArchive(ctx, uid, req.RecordID); err != nil {
+			return nil, err
+		}
+		slog.Info("admin.user.frozen_hold.retry_archive", "actor_admin_id", getAdminIDFromContext(c), "target_user_id", uid, "record_id", req.RecordID, "source", req.Source, "reason_provided", strings.TrimSpace(req.Reason) != "")
+		return gin.H{"record_id": req.RecordID, "accepted": true}, nil
+	})
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	if res.Replayed {
+		c.Header("X-Idempotency-Replayed", "true")
+	}
+	response.Accepted(c, res.Data)
 }

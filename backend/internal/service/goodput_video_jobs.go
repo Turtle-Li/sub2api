@@ -30,6 +30,15 @@ type DurableVideoJob struct {
 	CCQuoteID                               string
 	CCInputCount                            int
 	CCDeliveryType                          string
+	CCDeliveryObjectKey                     string
+	DeliveryPhase                           string
+	ArchivedAt                              *time.Time
+	UpstreamSucceededAt                     *time.Time
+	ArchiveDeadlineAt                       *time.Time
+	ArchiveAttempts                         int
+	ArchiveLeaseToken                       string
+	FailureCode                             string
+	FailureMessage                          string
 	EntryGroupID                            *int64
 	StudioRequestID                         string
 	StudioGroupShared                       bool   // Transaction input only, never restored or inherited from a receipt.
@@ -337,7 +346,7 @@ func (s *OpenAIGatewayService) startDurableVideoReconciliation() {
 		stops = append(stops, startVideoReconciliation(s.reconcileWorkBuddyVideo))
 	}
 	if s.ccVideoJobs() != nil {
-		stops = append(stops, startVideoReconciliation(s.reconcileCCVideo))
+		stops = append(stops, s.startCCVideoReconciliation())
 		if s.cfg != nil && s.cfg.Gateway.CCVideoEnabled {
 			stops = append(stops, s.startCCVideoCatalogSync())
 		}

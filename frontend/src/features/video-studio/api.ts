@@ -75,13 +75,15 @@ export function isCCVideoId(id: string): boolean {
   return (CC_VIDEO_MODEL_IDS as readonly string[]).includes(id)
 }
 
+export function isCCSeedance(id: string): boolean {
+  return isCCVideoId(id) && id.startsWith('seedance-')
+}
+
 export function supportsCombinedVideoMaterials(
   model: Pick<VideoModel, 'id' | 'provider' | 'supports_combined_frames_and_references'>,
 ): boolean {
-  if (model.supports_combined_frames_and_references !== undefined) {
-    return model.supports_combined_frames_and_references
-  }
-  return (model.provider === 'cc' || isCCVideoId(model.id)) && !model.id.startsWith('kling-')
+  // Old session catalogues advertised combined Seedance inputs. Never revive that mode.
+  return !isCCSeedance(model.id) && model.supports_combined_frames_and_references === true
 }
 
 export function videoPromptLimit(

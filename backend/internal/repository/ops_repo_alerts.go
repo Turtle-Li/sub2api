@@ -369,12 +369,8 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
 	if err != nil {
 		return nil, err
 	}
-	for _, target := range event.DeliveryPlan {
-		if _, err := tx.ExecContext(ctx, `
-INSERT INTO ops_alert_deliveries (event_id, channel, target) VALUES ($1,$2,$3)
-ON CONFLICT (event_id, channel, target) DO NOTHING`, id, target.Channel, target.Target); err != nil {
-			return nil, err
-		}
+	if err := insertOpsAlertDeliveries(ctx, tx, id, event.DeliveryPlan); err != nil {
+		return nil, err
 	}
 	created, err := scanOpsAlertEvent(tx.QueryRowContext(ctx, opsAlertEventRead+`WHERE id = $1`, id))
 	if err != nil {
@@ -662,4 +658,15 @@ func opsNullJSONMap(v map[string]any) (any, error) {
 		return sql.NullString{}, nil
 	}
 	return sql.NullString{String: string(b), Valid: true}, nil
+}
+
+func insertOpsAlertDeliveries(ctx context.Context, tx *sql.Tx, id int64, plan []service.OpsAlertDeliveryTarget) error {
+	for _, target := range plan {
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO ops_alert_deliveries (event_id, channel, target) VALUES ($1,$2,$3)
+ON CONFLICT (event_id, channel, target) DO NOTHING`, id, target.Channel, target.Target); err != nil {
+			return err
+		}
+	}
+	return nil
 }

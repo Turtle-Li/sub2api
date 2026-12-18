@@ -107,6 +107,19 @@ describe('buildBatchTopologyPlan & computeBatchQuoteSummary', () => {
     expect(q3.modelBlockedReasons[SHOT1_ID]).toContain('4 秒 + 1344×768')
   })
 
+  it('blocks a Seedance shot with both frame and reference edges before batch submission', () => {
+    const original = makeDoc()
+    const doc: CanvasDocument = {
+      ...original,
+      nodes: [...original.nodes, { id: IMG_ID, kind: 'image', x: 0, y: 0, title: '参考图', image: { route: 0, batchId: 'b1', itemId: 'i1', index: 0 } }],
+      edges: [...original.edges, { source: IMG_ID, target: SHOT2_ID, role: 'reference' }],
+    }
+    const plan = buildBatchTopologyPlan(doc, makeBoard(doc), [SHOT2_ID])
+    const model = makeModel({ id: 'seedance-2.5', provider: 'cc', supports_frames: true, max_references: 50, supports_combined_frames_and_references: false })
+    expect(plan[0].blockedReason).toContain('参考图')
+    expect(computeBatchQuoteSummary(plan, { model, size: '1280x720', seconds: 5 }).valid).toBe(false)
+  })
+
   it('resolves direct image source when asset is available', () => {
     const doc: CanvasDocument = {
       viewport: { x: 0, y: 0, zoom: 1 },

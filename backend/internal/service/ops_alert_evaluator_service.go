@@ -18,6 +18,7 @@ import (
 )
 
 const (
+	OpsAlertMetricCCVideoIncident        = "cc_video_incident"
 	OpsAlertMetricGoodPutVideoIncident   = "goodput_video_incident"
 	OpsAlertMetricWorkBuddyVideoIncident = "workbuddy_video_incident"
 
@@ -29,6 +30,10 @@ const (
 	opsAlertEvaluatorSkipLogInterval = 1 * time.Minute
 )
 
+type opsCCVideoAlertRepository interface {
+	SyncCCVideoAlerts(context.Context, *OpsAlertRule, *int64) ([]*OpsAlertEvent, error)
+	QueueCCVideoAlert(context.Context, *OpsAlertEvent) error
+}
 type opsGoodPutVideoAlertRepository interface {
 	SyncGoodPutVideoAlerts(context.Context, *OpsAlertRule, *int64) ([]*OpsAlertEvent, error)
 }
@@ -251,7 +256,7 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 		rulesEnabled++
 
 		scopePlatform, scopeGroupID, scopeRegion := parseOpsAlertRuleScope(rule.Filters)
-		if rule.MetricType == OpsAlertMetricGoodPutVideoIncident || rule.MetricType == OpsAlertMetricWorkBuddyVideoIncident {
+		if rule.MetricType == OpsAlertMetricCCVideoIncident || rule.MetricType == OpsAlertMetricGoodPutVideoIncident || rule.MetricType == OpsAlertMetricWorkBuddyVideoIncident {
 			if scopePlatform == "" || scopePlatform == PlatformOpenAI {
 				emailsSent += s.evaluateVideoIncidentAlerts(ctx, runtimeCfg, rule, scopeGroupID)
 				rulesEvaluated++
@@ -389,6 +394,10 @@ func (s *OpsAlertEvaluatorService) evaluateVideoIncidentAlerts(ctx context.Conte
 	}
 	var syncAlerts func(context.Context, *OpsAlertRule, *int64) ([]*OpsAlertEvent, error)
 	switch rule.MetricType {
+	case OpsAlertMetricCCVideoIncident:
+		if repo, ok := s.opsRepo.(opsCCVideoAlertRepository); ok {
+			syncAlerts = repo.SyncCCVideoAlerts
+		}
 	case OpsAlertMetricGoodPutVideoIncident:
 		if repo, ok := s.opsRepo.(opsGoodPutVideoAlertRepository); ok {
 			syncAlerts = repo.SyncGoodPutVideoAlerts
@@ -410,6 +419,13 @@ func (s *OpsAlertEvaluatorService) evaluateVideoIncidentAlerts(ctx context.Conte
 	for _, event := range unsent {
 		if !runtimegate.SharedWorkAllowed() {
 			break
+		}
+		if rule.MetricType == OpsAlertMetricCCVideoIncident {
+			event.DeliveryPlan = s.planOpsAlertDeliveries(ctx, cfg, rule, event)
+			if err := s.opsRepo.(opsCCVideoAlertRepository).QueueCCVideoAlert(ctx, event); err != nil {
+				logger.LegacyPrintf("service.ops_alert_evaluator", "CC incident queue failed: %v", err)
+			}
+			continue
 		}
 		if s.maybeSendAlertEmail(ctx, cfg, rule, event) {
 			sent++

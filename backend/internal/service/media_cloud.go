@@ -15,10 +15,12 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/runtimegate"
+	"github.com/google/uuid"
 )
 
 const (
 	VideoArchiveMaxBytes               = 100_000_000
+	CCVideoArchiveMaxBytes             = 300_000_000
 	defaultMediaCloudCleanupInterval   = 30 * time.Minute
 	defaultMediaCloudCleanupBatchSize  = 100
 	defaultMediaCloudOverQuotaUsers    = 50
@@ -233,7 +235,11 @@ func (s *MediaCloudService) ArchiveVideo(
 	if !s.ArchiveEnabled() {
 		return nil, ErrMediaCloudUnavailable
 	}
-	if j.UserID <= 0 || j.ID == "" || videoFile == nil || videoSize <= 0 || videoSize > VideoArchiveMaxBytes {
+	limit := int64(VideoArchiveMaxBytes)
+	if IsCCVideoModel(j.Model) {
+		limit = CCVideoArchiveMaxBytes
+	}
+	if j.UserID <= 0 || j.ID == "" || videoFile == nil || videoSize <= 0 || videoSize > limit {
 		return nil, errors.New("invalid video archive input")
 	}
 	ct := strings.TrimSpace(strings.Split(contentType, ";")[0])
@@ -242,7 +248,10 @@ func (s *MediaCloudService) ArchiveVideo(
 	}
 	ext := videoExtensionForContentType(ct)
 	baseDir := path.Join(s.cosPrefix(), fmt.Sprintf("u%d/%s", j.UserID, j.ID))
-	mediaKey := path.Join(baseDir, "video"+ext)
+	// Use a unique per-attempt object key so concurrent archive workers never
+	// overwrite or delete a winner's persisted COS object on race loss.
+	attemptID := strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	mediaKey := path.Join(baseDir, "video-"+attemptID+ext)
 	var posterKey string
 	var uploadedKeys []string
 
@@ -250,12 +259,15 @@ func (s *MediaCloudService) ArchiveVideo(
 		return nil, fmt.Errorf("seek video archive file: %w", err)
 	}
 	if err := s.objectStore.Put(ctx, mediaKey, ct, videoFile, videoSize); err != nil {
+		if IsCCVideoModel(j.Model) {
+			return nil, ccArchiveError{"cos_put_failed", "video object upload failed", false}
+		}
 		return nil, fmt.Errorf("upload video archive to COS: %w", err)
 	}
 	uploadedKeys = append(uploadedKeys, mediaKey)
 
 	if validStudioJPEG(posterJPEG) {
-		pk := path.Join(baseDir, "poster.jpg")
+		pk := path.Join(baseDir, "poster-"+attemptID+".jpg")
 		if err := s.objectStore.Put(ctx, pk, "image/jpeg", bytes.NewReader(posterJPEG), int64(len(posterJPEG))); err != nil {
 			slog.Warn("video studio poster COS upload failed; video archive kept", "job_id", j.ID, "error", err)
 		} else {
@@ -281,20 +293,24 @@ func (s *MediaCloudService) ArchiveVideo(
 	}
 	saved, err := s.store.SaveVideoStudioArchive(ctx, meta)
 	if err != nil {
-		// Clean up orphan objects on DB failure.
-		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		_ = s.objectStore.Delete(cleanCtx, uploadedKeys)
-		cancel()
+		// On uncertain DB error, do NOT delete the uploaded object immediately:
+		// the commit may have succeeded on the server before the transport error.
+		slog.Warn("video studio archive metadata persist uncertain; retaining uploaded object", "job_id", j.ID, "media_key", mediaKey, "error", err)
 		return nil, fmt.Errorf("persist video archive metadata: %w", err)
 	}
 	if !saved {
-		// Another worker already archived or deleted this job; remove our redundant upload.
+		// Another worker won with its own distinct object key; safely remove only
+		// this attempt's unreferenced objects.
 		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		_ = s.objectStore.Delete(cleanCtx, uploadedKeys)
 		cancel()
 		return nil, nil
 	}
-	s.ScheduleUserQuotaSweep(j.UserID, j.ID)
+	// Only sweep user quota for already-completed jobs; pre-settlement staged
+	// archives trigger quota sweep after settlement commits.
+	if j.Status == "completed" {
+		s.ScheduleUserQuotaSweep(j.UserID, j.ID)
+	}
 	return &meta, nil
 }
 

@@ -20,6 +20,17 @@ func (c *gatewayCache) ClaimStudioPoster(ctx context.Context, key, lease string,
 	return c.rdb.SetNX(ctx, studioPosterPrefix+key, lease, ttl).Result()
 }
 
+var releaseStudioPoster = redis.NewScript(`
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+return redis.call('DEL', KEYS[1])`)
+
+func (c *gatewayCache) ReleaseStudioPoster(ctx context.Context, key, lease string) error {
+	if key == "" || lease == "" {
+		return nil
+	}
+	return releaseStudioPoster.Run(ctx, c.rdb, []string{studioPosterPrefix + key}, lease).Err()
+}
+
 var saveStudioPoster = redis.NewScript(`
 if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
 return redis.call('PSETEX', KEYS[1], ARGV[3], ARGV[2])`)

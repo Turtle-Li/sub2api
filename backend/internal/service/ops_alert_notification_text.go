@@ -87,6 +87,10 @@ func buildOpsAlertFeishuText(rule *OpsAlertRule, event *OpsAlertEvent) string {
 	} else {
 		text = append(text, "指标："+metric)
 	}
+	if rule.MetricType == OpsAlertMetricCCVideoIncident {
+		// Only CC's bounded, locally generated incident description is allowed here.
+		text = append(text, OpsAlertSafeNotificationText(event.Title, 140), OpsAlertSafeNotificationText(event.Description, 500))
+	}
 	if id := opsAlertDimensionInt(event.Dimensions["latest_account_id"]); id > 0 {
 		name, _ := event.Dimensions["latest_account_name"].(string)
 		if name = OpsAlertSafeNotificationText(name, 80); name != "" {

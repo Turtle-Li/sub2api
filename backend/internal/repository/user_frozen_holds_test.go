@@ -26,8 +26,8 @@ func TestUserRepository_GetUserFrozenHolds_ComputesTrackedAndOrphan(t *testing.T
 	// cc_video_jobs: 1 stuck review hold of 3.50
 	mock.ExpectQuery(`FROM cc_video_jobs`).
 		WithArgs(int64(42)).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "public_id", "native_id", "model", "state", "review_reason", "hold_amount", "currency", "created_at"}).
-			AddRow("11111111-1111-1111-1111-111111111111", "ccv_abc", "", "seedance-2.5", "review", "submission_unconfirmed", "3.50", "CNY", created))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "public_id", "native_id", "model", "state", "review_reason", "hold_amount", "currency", "created_at", "phase", "code", "attempts", "success_at", "retry"}).
+			AddRow("11111111-1111-1111-1111-111111111111", "ccv_abc", "", "seedance-2.5", "review", "submission_unconfirmed", "3.50", "CNY", created, "", "", 0, nil, false))
 
 	// Other video tables empty
 	for _, tbl := range []string{"goodput_video_jobs", "workbuddy_video_jobs", "hiapi_video_jobs", "muse_studio_video_jobs"} {
@@ -82,11 +82,12 @@ func TestUserRepository_ReleaseUserFrozenHold_CCVideoReviewRefundsBalance(t *tes
 		WillReturnRows(sqlmock.NewRows([]string{"id", "state", "public_id", "native_id", "hold_amount", "currency", "api_key_id", "group_id", "model", "studio_request_id", "created_at", "user_id", "team_id"}).
 			AddRow(jobID, "review", "ccv_abc", "", "3.50", "CNY", int64(0), int64(7), "seedance-2.5", studioID, time.Now().Add(-2*time.Hour), int64(42), int64(0)))
 	mock.ExpectExec(`UPDATE cc_video_jobs SET state = \$2`).
-		WithArgs(jobID, "failed", int64(42), "review").
+		WithArgs(jobID, "failed", int64(42), "review", false).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`UPDATE video_studio_jobs`).
 		WithArgs(int64(42), studioID, int64(7), "seedance-2.5").
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`UPDATE ops_alert_events.*cc_video_job_id`).WithArgs(jobID).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(`SELECT EXISTS\(SELECT 1 FROM team_principals.*FOR UPDATE OF u`).
 		WithArgs(int64(42)).
 		WillReturnRows(sqlmock.NewRows([]string{"is_team_principal"}).AddRow(false))
@@ -200,9 +201,9 @@ func TestUserRepository_ReleaseUserFrozenHold_TeamVideoReleasesTeamHoldWithoutIn
 		WithArgs(rawInputID, principalID).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "state", "public_id", "native_id", "hold_amount", "currency", "api_key_id", "group_id", "model", "studio_request_id", "created_at", "user_id", "team_id"}).
 			AddRow(canonicalID, "review", "ccv_team", "", "3.50", "CNY", int64(0), int64(7), "seedance-2.5", "", time.Now().Add(-2*time.Hour), memberID, teamID))
-	mock.ExpectExec(`UPDATE cc_video_jobs SET state = \$2 WHERE id = \$1::uuid AND COALESCE\(billing_user_id, user_id\) = \$3 AND state = \$4`).
-		WithArgs(rawInputID, "failed", principalID, "review").
+	mock.ExpectExec(`UPDATE cc_video_jobs SET state = \$2,archive_lease_token=''.*WHERE id=\$1::uuid AND COALESCE\(billing_user_id,user_id\)=\$3 AND state=\$4.*upstream_succeeded_at IS NULL.*archive_stalled`).WithArgs(rawInputID, "failed", principalID, "review", false).
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`UPDATE ops_alert_events.*cc_video_job_id`).WithArgs(rawInputID).WillReturnResult(sqlmock.NewResult(0, 1))
 	// Team hold release uses canonical lowercase UUID, validates team ownership, lowers ONLY frozen_balance, marks hold released, and bumps generation.
 	mock.ExpectQuery(`SELECT h\.status, h\.team_id, t\.principal_user_id, h\.member_user_id, h\.daily_key, h\.monthly_key, h\.held_amount\s+FROM cli_team_budget_holds h\s+JOIN teams t ON t\.id = h\.team_id\s+WHERE h\.hold_ref = \$1\s+FOR UPDATE OF h`).
 		WithArgs(holdRef).

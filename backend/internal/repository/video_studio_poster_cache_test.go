@@ -25,6 +25,17 @@ func TestVideoStudioPosterCacheLeaseAndExpiry(t *testing.T) {
 	won, err = c.ClaimStudioPoster(ctx, "one", "leaseB", time.Minute)
 	require.NoError(t, err)
 	require.False(t, won)
+	releaser := c.(interface {
+		ReleaseStudioPoster(context.Context, string, string) error
+	})
+	require.NoError(t, releaser.ReleaseStudioPoster(ctx, "one", "leaseB"))
+	got, err := c.StudioPosterBytes(ctx, "one")
+	require.NoError(t, err)
+	require.Equal(t, "leaseA", string(got))
+	require.NoError(t, releaser.ReleaseStudioPoster(ctx, "one", "leaseA"))
+	won, err = c.ClaimStudioPoster(ctx, "one", "leaseA", time.Minute)
+	require.NoError(t, err)
+	require.True(t, won)
 	p := bytes.Repeat([]byte{9}, 512)
 	require.NoError(t, c.SaveStudioPoster(ctx, "one", "leaseB", p, time.Hour))
 	s, err := c.StudioPosterSizes(ctx, []string{"one", "other"})

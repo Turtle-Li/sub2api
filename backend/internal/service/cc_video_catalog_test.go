@@ -52,6 +52,7 @@ func resetCCVideoCatalogForTest(t *testing.T) {
 	reset := func() {
 		ccVideoCatalog.Lock()
 		ccVideoCatalog.snapshot = nil
+		ccVideoCatalog.pendingLoss = nil
 		ccVideoCatalog.cooldownUntil = make(map[string]time.Time)
 		ccVideoCatalog.Unlock()
 		select {
@@ -217,6 +218,39 @@ func TestCCVideoInvalidCatalogKeepsSnapshot(t *testing.T) {
 	}
 }
 
+func TestCCVideoCatalogPartialSnapshotAndAvailability(t *testing.T) {
+	resetCCVideoCatalogForTest(t)
+	d, c := CCVideoUpstreamStatus(CCVideoModel)
+	require.False(t, d)
+	require.False(t, c)
+	require.Equal(t, []string{CCVideoFlashModel, CCVideoKling45Model, MuseVideoModel}, CCVideoSuggestedAlternatives(CCVideoModel, []VideoStudioModel{{ID: CCVideoKling45Model}, {ID: CCVideoModel}, {ID: MuseVideoModel}, {ID: CCVideoFlashModel}, {ID: CCVideoFlashModel}}))
+	setCCVideoCatalogSnapshotForTest(t, ccPricingFixture)
+	prev, _ := currentCCVideoCatalog()
+	partial := `{"success":true,"data":[{"model_name":"cc-sd2.5-480","model_price":0.18,"enable_groups":["default"]}]}`
+	setCCVideoCatalogSnapshotForTest(t, partial)
+	now, _ := currentCCVideoCatalog()
+	require.Same(t, prev, now)
+	setCCVideoCatalogSnapshotForTest(t, ccPricingFixture)
+	setCCVideoCatalogSnapshotForTest(t, partial)
+	now, _ = currentCCVideoCatalog()
+	require.Len(t, now.Models, len(prev.Models))
+	setCCVideoCatalogSnapshotForTest(t, partial)
+	d, c = CCVideoUpstreamStatus(CCVideoFlashModel)
+	require.True(t, d)
+	require.False(t, c)
+	tier, available, down := CCVideoTierUpstreamDelisted(CCVideoModel, "1280x720")
+	require.Equal(t, "720p", tier)
+	require.Equal(t, []string{"480p"}, available)
+	require.True(t, down)
+	_, _, down = CCVideoTierUpstreamDelisted(CCVideoModel, "bad-size")
+	require.False(t, down)
+	markCCUpstreamModelCooldown("cc-sd2.5-480", time.Minute)
+	d, c = CCVideoUpstreamStatus(CCVideoModel)
+	require.False(t, d)
+	require.True(t, c)
+	require.Equal(t, []string{MuseVideoModel}, CCVideoSuggestedAlternatives(CCVideoKling45Model, []VideoStudioModel{{ID: CCVideoModel}, {ID: CCVideoFlashModel}, {ID: MuseVideoModel}}))
+}
+
 func TestCCVideoCatalogTimers(t *testing.T) {
 	resetCCVideoCatalogForTest(t)
 	synctest.Test(t, func(t *testing.T) {
@@ -244,9 +278,10 @@ func TestCCVideoCatalogTimers(t *testing.T) {
 		require.NotNil(t, snapshot)
 		refresh <- struct{}{}
 		refresh <- struct{}{}
-		check(14*time.Second, 2)
+		check(4*time.Second, 2)
 		check(time.Second, 3)
-		check(5*time.Minute, 4)
+		check(59*time.Second, 3)
+		check(time.Second, 4)
 		cancel()
 		synctest.Wait()
 		check(5*time.Minute, 4)

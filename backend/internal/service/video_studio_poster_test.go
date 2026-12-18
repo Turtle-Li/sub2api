@@ -69,6 +69,34 @@ func (c *stubPosterCache) StudioPosterBytes(_ context.Context, key string) ([]by
 	return c.values[key], nil
 }
 
+func (c *stubPosterCache) ReleaseStudioPoster(_ context.Context, key, token string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if string(c.values[key]) == token {
+		delete(c.values, key)
+		delete(c.ttls, key)
+	}
+	return nil
+}
+
+func TestCCVideoArchiveWithoutFFmpeg(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	gw := &OpenAIGatewayService{cfg: &config.Config{}}
+	gw.SetMediaCloud(NewMediaCloudService(&fakeMediaCloudStore{saveResult: true}, newFakeMediaCloudObjectStore(), nil, gw.cfg))
+	j := VideoStudioJob{ID: "stage", UserID: 1, Model: CCVideoModel, Status: "running"}
+	file, err := downloadCCVideo(t.Context(), func(context.Context) (*http.Response, error) { return ccTestHTTP("0000ftypisomtestvideo"), nil }, 45*time.Second)
+	require.NoError(t, err)
+	defer file.Close()
+	require.NoError(t, gw.archiveCCStudioFile(t.Context(), &j, file))
+	require.NotEmpty(t, j.MediaObjectKey)
+	require.Empty(t, j.PosterObjectKey)
+	require.False(t, j.Visible(time.Now()).MediaArchived)
+	_, _, _, err = gw.OpenArchivedVideoStudioContent(t.Context(), j)
+	require.ErrorIs(t, err, ErrMediaCloudUnavailable)
+	j.Status = "completed"
+	require.True(t, j.Visible(time.Now()).MediaArchived)
+}
+
 func TestCaptureVideoStudioMediaArchiveNotBlockedByCachedPoster(t *testing.T) {
 	const movie = "\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isommp41"
 	cache := newStubPosterCache()
@@ -107,6 +135,8 @@ func TestCaptureVideoStudioMediaArchiveNotBlockedByCachedPoster(t *testing.T) {
 		},
 	}
 
+	gw.CaptureVideoStudioMedia(t.Context(), &job, &StudioPosterSource{receipt: job.Receipt, open: func(context.Context) (*http.Response, error) { return nil, io.ErrUnexpectedEOF }}, nil)
+	require.NotContains(t, cache.values, job.posterKey()+":archive")
 	gw.CaptureVideoStudioMedia(t.Context(), &job, src, nil)
 	require.Equal(t, 1, downloads)
 	require.NotEmpty(t, job.MediaObjectKey)

@@ -182,6 +182,14 @@ describe('video quotes for the exact request', () => {
     })
   })
 
+  it('keeps Seedance modes exclusive even with missing or stale catalogue flags', () => {
+    for (const id of ['seedance-2.5', 'seedance-2.5-portrait', 'seedance-2.5-flash', 'seedance-2.0', 'seedance-2.0-fast', 'seedance-2.0-mini']) {
+      for (const flag of [undefined, false, true]) {
+        expect(supportsCombinedVideoMaterials({ id, provider: 'cc', supports_combined_frames_and_references: flag })).toBe(false)
+      }
+    }
+  })
+
   it('quotes CC Kling 4.5 (480p/1080p only, no 720p) linearly and Kling 4.5 Ref as base_plus_second without combined materials', () => {
     const kling45: VideoModel = {
       id: 'kling-4.5',
@@ -225,7 +233,6 @@ describe('video quotes for the exact request', () => {
     expect(supportsCombinedVideoMaterials(kling45)).toBe(false)
     expect(supportsCombinedVideoMaterials(kling45Ref)).toBe(false)
     expect(supportsCombinedVideoMaterials({ id: 'kling-4.5', provider: 'cc' })).toBe(false)
-    expect(supportsCombinedVideoMaterials({ id: 'seedance-2.5', provider: 'cc' })).toBe(true)
 
     // Auto size ('') resolves cleanly to the first available CC size (832x480) instead of failing on absent 1280x720
     expect(videoQuoteAmount(kling45, '', 5)).toBe(1.45)

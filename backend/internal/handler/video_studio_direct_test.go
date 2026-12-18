@@ -56,7 +56,9 @@ func (s *videoDirectTestObjectStore) PresignGet(context.Context, string, string,
 
 type videoDirectCCLedger struct {
 	goodPutVideoTestJobs
-	ccJob *service.DurableVideoJob
+	ccTestDelivery
+	ccJob  *service.DurableVideoJob
+	inline []byte
 }
 
 func (l *videoDirectCCLedger) CCVideoJobs() service.CCVideoJobRepository { return l }
@@ -73,7 +75,10 @@ func (*videoDirectCCLedger) CCStudioJob(context.Context, int64, string) (service
 func (*videoDirectCCLedger) SaveCCDelivery(context.Context, string, string, []byte) error {
 	return nil
 }
-func (*videoDirectCCLedger) ReadCCDelivery(context.Context, string) ([]byte, error) {
+func (l *videoDirectCCLedger) ReadCCDelivery(context.Context, string) ([]byte, error) {
+	if len(l.inline) > 0 {
+		return l.inline, nil
+	}
 	return nil, errors.New("inline delivery unavailable")
 }
 
@@ -151,6 +156,7 @@ func TestVideoStudioDirectContentURLAndCLIRedirect(t *testing.T) {
 	bind := h.VideoStudioBind(middleware.OwnedSessionKeyAuth(h.apiKeyService, nil, h.cfg, VideoStudioKeyID))
 	router.GET("/api/v1/video-studio/jobs/:id/direct", authMW, h.PrepareVideoStudioRead, bind, h.VideoStudioContentURL)
 	router.GET("/api/v1/cli/v1/video/jobs/:id/content", authMW, h.PrepareVideoStudioRead, bind, h.CLIVideoStudioContent)
+	router.GET("/api/v1/video-studio/jobs/:id/content", authMW, h.PrepareVideoStudioRead, bind, h.VideoStudioContent)
 
 	doReq := func(path string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
@@ -182,6 +188,23 @@ func TestVideoStudioDirectContentURLAndCLIRedirect(t *testing.T) {
 	// 3. Running -> 409, Expired -> 410.
 	require.Equal(t, http.StatusConflict, doReq("/api/v1/video-studio/jobs/"+runningID+"/direct").Code)
 	require.Equal(t, http.StatusGone, doReq("/api/v1/video-studio/jobs/"+expiredID+"/direct").Code)
+	for _, state := range []string{"submitting", "queued", "running", "uncertain", "failed"} {
+		j := repo.rows[runningID]
+		j.Status = state
+		j.MediaObjectKey = "private/staged.mp4"
+		repo.rows[runningID] = j
+		w = doReq("/api/v1/cli/v1/video/jobs/" + runningID + "/content")
+		require.Equal(t, 409, w.Code)
+		require.Empty(t, w.Header().Get("Location"))
+		require.Equal(t, "5", w.Header().Get("Retry-After"))
+		var detail map[string]any
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &detail))
+		require.Equal(t, "poll_only", detail["retry_policy"])
+		require.Equal(t, runningID, detail["resource_id"])
+		require.Equal(t, "video_not_ready", detail["reason"])
+		require.Equal(t, 409, doReq("/api/v1/video-studio/jobs/"+runningID+"/content").Code)
+		require.Zero(t, objStore.openCalls)
+	}
 
 	// 4. CLI content endpoint issues 302 to domestic CDN without calling COS Open.
 	w = doReq("/api/v1/cli/v1/video/jobs/" + archivedID + "/content")
@@ -265,4 +288,74 @@ func TestCCVideoContentOptInRedirectAndDefaultStream(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Equal(t, "CC-DIRECT-STREAM-MP4", w.Body.String())
 	require.Equal(t, 1, objStore.openCalls)
+	for _, state := range []string{"pending", "review", "failed"} {
+		ledger.ccJob.State, ledger.ccJob.DeliveryPhase = state, "archived"
+		w = httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/videos/"+ccPublicID+"/content?redirect=1", nil))
+		require.Equal(t, http.StatusConflict, w.Code)
+		require.Empty(t, w.Header().Get("Location"))
+		require.Equal(t, "5", w.Header().Get("Retry-After"))
+		require.Contains(t, w.Body.String(), "video_not_ready")
+		require.Equal(t, 1, objStore.openCalls)
+	}
+
+	ledger.ccJob.State = "review"
+	ledger.ccJob.ReviewReason = "archive_stalled"
+	ledger.ccJob.DeliveryPhase = "delivery_failed"
+	checkDelayed := func(w *httptest.ResponseRecorder, id string) {
+		t.Helper()
+		require.Equal(t, 409, w.Code, w.Body.String())
+		require.Equal(t, "300", w.Header().Get("Retry-After"))
+		var body map[string]any
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+		require.Equal(t, id, body["resource_id"])
+		require.Equal(t, "video_delivery_delayed", body["reason"])
+		require.Equal(t, "poll_only", body["retry_policy"])
+		require.Equal(t, service.CCVideoDelayedMessage, body["message"])
+	}
+	bearer := func() *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("GET", "/v1/videos/"+ccPublicID+"/content?redirect=1", nil))
+		return w
+	}
+	checkDelayed(bearer(), ccPublicID)
+	ledger.inline = []byte("0000ftypisomwhole-file")
+	now := time.Now()
+	ledger.ccJob.CreatedAt = now.Add(-29 * time.Hour)
+	ledger.ccJob.ArchivedAt = &now
+	ledger.ccJob.State = "completed"
+	ledger.ccJob.CCDeliveryType = "video/mp4"
+	ledger.ccJob.DeliveryPhase = "archived"
+	w = bearer()
+	require.Equal(t, 200, w.Code)
+	require.Equal(t, ledger.inline, w.Body.Bytes())
+	h.cfg.Gateway.CCVideoEnabled = true
+	k, repo, _, _ := studioJourney(t, h, service.CCVideoModel)
+	jid := uuid.NewString()
+	ledger.ccJob.APIKeyID = 0
+	row := service.VideoStudioJob{ID: jid, UserID: k.UserID, KeyID: 0, GroupID: *k.GroupID, Model: service.CCVideoModel, Status: "running", Phase: "delivery_delayed", Receipt: ccPublicID, CreatedAt: ledger.ccJob.CreatedAt}
+	auth := func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: k.UserID, Concurrency: 5})
+	}
+	bind := h.VideoStudioBind(middleware.OwnedSessionKeyAuth(h.apiKeyService, nil, h.cfg, VideoStudioKeyID))
+	for path, fn := range map[string]gin.HandlerFunc{"/web/": h.VideoStudioContent, "/cli/": h.CLIVideoStudioContent} {
+		router.GET(path+":id/content", auth, h.PrepareVideoStudioRead, bind, fn)
+		request := func() *httptest.ResponseRecorder {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest("GET", path+jid+"/content", nil))
+			return w
+		}
+		repo.rows[jid] = row
+		checkDelayed(request(), jid)
+		done := row
+		done.Status = "completed"
+		done.Phase = ""
+		done.MediaArchivedAt = &now
+		paid := 3.0
+		done.ChargedAmount = &paid
+		repo.rows[jid] = done
+		w = request()
+		require.Equal(t, 200, w.Code, w.Body.String())
+		require.Equal(t, ledger.inline, w.Body.Bytes())
+	}
 }

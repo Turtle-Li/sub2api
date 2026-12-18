@@ -67,6 +67,10 @@ func (s *OpenAIGatewayService) VideoStudioDirectory(ctx context.Context, store V
 // A delegated directory excludes web-only groups before choosing the best quote
 // for each model; filtering the winning web quotes could hide a bindable route.
 func (s *OpenAIGatewayService) videoStudioDirectory(ctx context.Context, store VideoStudioStore, userID int64, agent *APIKey, delegate *User) ([]VideoStudioModel, error) {
+	return s.videoStudioDirectoryWithAvailability(ctx, store, userID, agent, delegate, nil)
+}
+
+func (s *OpenAIGatewayService) videoStudioDirectoryWithAvailability(ctx context.Context, store VideoStudioStore, userID int64, agent *APIKey, delegate *User, unavailable *[]CreativeUnavailableModel) ([]VideoStudioModel, error) {
 	var keyID, bound int64
 	if agent != nil {
 		if agent.ID <= 0 || agent.GroupID == nil || *agent.GroupID <= 0 || agent.Group == nil || agent.Group.ID != *agent.GroupID || agent.UserID != userID || agent.User == nil || agent.User.ID != userID || !agent.User.IsActive() || !agent.IsActive() || agent.IsExpired() || agent.IsQuotaExhausted() {
@@ -116,7 +120,7 @@ func (s *OpenAIGatewayService) videoStudioDirectory(ctx context.Context, store V
 			return 1
 		})
 	}
-	return s.videoStudioModels(ctx, wallets)
+	return s.videoStudioModelsWithAvailability(ctx, wallets, unavailable)
 }
 
 func (s *OpenAIGatewayService) videoCatalogueAccounts(ctx context.Context, wallets []videoCatalogueWallet) (map[int64][]VideoStudioCatalogueAccount, error) {

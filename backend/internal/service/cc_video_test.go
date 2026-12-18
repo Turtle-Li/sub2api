@@ -359,7 +359,12 @@ func TestCCVideoBasePlusStepPricing(t *testing.T) {
 }
 
 func TestCCVideoReceiptValidation(t *testing.T) {
-	for _, body := range []string{`{"status":"SUCCEEDED"}`, `{"status":"FAILED","object":"https://cdn.example.org/file"}`, `{"status":"RUNNING","task_id":"different"}`, `{"status":"UNKNOWN"}`, `not json`} {
+	for _, body := range []string{`{"status":"SUCCEEDED"}`, `{"status":"SUCCEEDED","task_id":"job","object":{}}`, `{"status":"SUCCEEDED","object":"http://bad"}`} {
+		r, err := decodeCCReceipt(strings.NewReader(body), "job")
+		require.NoError(t, err)
+		require.Equal(t, "SUCCEEDED", r.Status)
+	}
+	for _, body := range []string{`{"status":"SUCCEEDED","task_id":"different"}`, `{"status":"FAILED","object":"https://cdn.example.org/file"}`, `{"status":"RUNNING","task_id":"different"}`, `{"status":"UNKNOWN"}`, `not json`} {
 		_, err := decodeCCReceipt(strings.NewReader(body), "job")
 		require.ErrorIs(t, err, errCCUnconfirmed)
 	}
@@ -508,15 +513,34 @@ func TestCCVideoDiagnosticRedaction(t *testing.T) {
 	require.Len(t, []rune(sanitizeCCDiagnostic(strings.Repeat("测", 300))), 200)
 }
 
+func TestCCVideoSeedanceExclusiveModes(t *testing.T) {
+	for _, model := range []string{CCVideoModel, CCVideoPortraitModel, CCVideoFlashModel, CCVideo20Model, CCVideo20FastModel, CCVideo20MiniModel} {
+		spec, ok := ccModelSpecFor(model)
+		require.True(t, ok)
+		require.False(t, spec.SupportsCombinedFramesAndReferences)
+		for _, frame := range []string{"first_frame", "last_frame"} {
+			for _, ref := range []string{"reference_image", "reference_audio", "reference_voice", "reference_video"} {
+				media := CCMediaList{{Type: ref, URL: "https://cdn.example.org/ref"}, {Type: frame, URL: "https://cdn.example.org/frame"}}
+				require.ErrorIs(t, media.ValidateForModel(model), ErrCCFramesAndReferencesConflict, model, frame, ref)
+			}
+		}
+		frames := fmt.Sprintf(`{"model":%q,"prompt":"pan","seconds":5,"first_frame_url":"https://cdn.example.org/f","end_frame_url":"https://cdn.example.org/l"}`, model)
+		r, err := ParseCCVideoRequest("application/json", []byte(frames))
+		require.NoError(t, err)
+		require.Len(t, r.Media, 2)
+		require.Equal(t, "last_frame", r.Media[1].Type)
+	}
+}
+
 func TestCCVideoRequestEnvelopes(t *testing.T) {
-	const media = `[{"type":"first_frame","url":"https://cdn.example.org/f"},{"type":"last_frame","url":"https://cdn.example.org/l"},{"type":"reference_image","url":"https://cdn.example.org/i"},{"type":"reference_audio","url":"http://cdn.example.org/a"},{"type":"reference_video","url":"https://cdn.example.org/v"}]`
+	const media = `[{"type":"reference_image","url":"https://cdn.example.org/i"},{"type":"reference_audio","url":"http://cdn.example.org/a"},{"type":"reference_video","url":"https://cdn.example.org/v"}]`
 	for _, model := range []string{CCVideoModel, CCVideoPortraitModel} {
 		var want *CCVideoRequest
 		for _, fields := range []string{
 			`"prompt":"pan","size":"720x1280","seconds":8,"media":` + media,
 			`"input":{"prompt":"pan","media":` + media + `},"parameters":{"duration":8,"resolution":"720p","ratio":"9:16"}`,
 			`"input":{"prompt":"pan","media":` + media + `},"parameters":{"seconds":8,"aspect_ratio":"9:16","size":"720x1280"}`,
-			`"prompt":"pan","duration":8,"seconds":8,"aspect_ratio":"9:16","first_frame_url":"https://cdn.example.org/f","end_frame_url":"https://cdn.example.org/l","images":["https://cdn.example.org/i"],"reference_voice":"http://cdn.example.org/a","videoUrls":["https://cdn.example.org/v"]`,
+			`"prompt":"pan","duration":8,"seconds":8,"aspect_ratio":"9:16","images":["https://cdn.example.org/i"],"reference_voice":"http://cdn.example.org/a","videoUrls":["https://cdn.example.org/v"]`,
 		} {
 			r, err := ParseCCVideoRequest("application/json; charset=utf-8", []byte(fmt.Sprintf(`{"model":%q,"quote_id":"revision",%s}`, model, fields)))
 			require.NoError(t, err, fields)
@@ -525,10 +549,10 @@ func TestCCVideoRequestEnvelopes(t *testing.T) {
 			}
 			require.Equal(t, want, r)
 			require.True(t, r.Media.HasVideo())
-			require.Equal(t, "reference_voice", r.Media[3].Type)
+			require.Equal(t, "reference_voice", r.Media[1].Type)
 			require.Equal(t, "revision", r.QuoteID)
 			require.Equal(t, "9:16", r.Info().AspectRatio)
-			require.Len(t, r.Info().InputImageURLs, 3)
+			require.Len(t, r.Info().InputImageURLs, 1)
 		}
 	}
 	for _, group := range ccMediaAliases {
@@ -607,7 +631,9 @@ func TestCCVideoRequestLimits(t *testing.T) {
 			for range limit {
 				part = append(part, item)
 			}
-			all = append(all, part...)
+			if strings.HasPrefix(role, "reference_") {
+				all = append(all, part...)
+			}
 			if role == "reference_voice" {
 				item.Type = "reference_audio"
 			}
@@ -617,7 +643,8 @@ func TestCCVideoRequestLimits(t *testing.T) {
 			require.NoError(t, check(part, "x"))
 			require.Error(t, check(append(part, item), "x"), role)
 		}
-		require.Len(t, all, 52)
+		require.Len(t, all, 50)
+		require.ErrorIs(t, check(append(all, CCVideoMedia{Type: "first_frame", URL: "https://cdn.example.org/f"}), "x"), ErrCCFramesAndReferencesConflict)
 		for _, ch := range []string{"镜", "🎬"} {
 			require.NoError(t, check(all, strings.Repeat(ch, 15000)))
 			require.Error(t, check(nil, strings.Repeat(ch, 15001)))
@@ -702,7 +729,7 @@ func TestCCVideoKling45PayloadValidationAndPricing(t *testing.T) {
 			{"type":"reference_image","url":"https://cdn.example.org/start.png"},
 			{"type":"reference_image","url":"https://cdn.example.org/end.png"}
 		]},
-		"parameters":{"duration":10,"ratio":"16:9","resolution":"1080p"}
+		"parameters":{"duration":10,"ratio":"16:9","resolution":"1080p","prompt_extend":false,"watermark":false}
 	}`, string(klingBody))
 
 	// Seedance wire payload keeps native first_frame / last_frame untouched.
@@ -719,6 +746,8 @@ func TestCCVideoKling45PayloadValidationAndPricing(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(sdBody), `"type":"first_frame"`)
 	require.Contains(t, string(sdBody), `"type":"last_frame"`)
+	require.Contains(t, string(sdBody), `"prompt_extend":false`)
+	require.Contains(t, string(sdBody), `"watermark":false`)
 
 	// kling-4.5-ref supports 1-6 reference_image items, rejects frames, >6 images, audio, and video.
 	sixImgs := make(CCMediaList, 6)

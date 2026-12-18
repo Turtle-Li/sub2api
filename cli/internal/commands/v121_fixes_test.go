@@ -337,6 +337,7 @@ func TestVideoGenerateWaitFailsNonZeroOnFailedAndUncertain(t *testing.T) {
 	}{
 		{name: "failed_status", finalStatus: "failed", wantCode: "VIDEO_GENERATION_FAILED"},
 		{name: "uncertain_status", finalStatus: "uncertain", wantCode: "VIDEO_JOB_UNCERTAIN"},
+		{name: "completed_billing_review", finalStatus: "completed", wantCode: "VIDEO_JOB_UNCERTAIN"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -368,6 +369,9 @@ func TestVideoGenerateWaitFailsNonZeroOnFailedAndUncertain(t *testing.T) {
 			}
 			if !strings.Contains(stdout.String(), tc.wantCode) {
 				t.Fatalf("expected error code %q in output, got %s", tc.wantCode, stdout.String())
+			}
+			if tc.finalStatus == "completed" && (!strings.Contains(stdout.String(), "poll_only") || !strings.Contains(stdout.String(), "vid-term-1") || !strings.Contains(stdout.String(), "billing_review=true")) {
+				t.Fatalf("billing review lost its recovery instructions: %s", stdout.String())
 			}
 		})
 	}

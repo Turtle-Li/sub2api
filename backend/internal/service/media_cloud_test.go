@@ -190,8 +190,8 @@ func TestMediaCloudArchiveVideoSuccessAndOrphanCleanup(t *testing.T) {
 	meta, err := svc.ArchiveVideo(t.Context(), job, tmpFile, int64(len(payload)), "video/mp4", poster)
 	require.NoError(t, err)
 	require.NotNil(t, meta)
-	require.Equal(t, "prod-media/video-studio/u42/job-001/video.mp4", meta.MediaObjectKey)
-	require.Equal(t, "prod-media/video-studio/u42/job-001/poster.jpg", meta.PosterObjectKey)
+	require.Regexp(t, `^prod-media/video-studio/u42/job-001/video-[a-f0-9]{12}\.mp4$`, meta.MediaObjectKey)
+	require.Regexp(t, `^prod-media/video-studio/u42/job-001/poster-[a-f0-9]{12}\.jpg$`, meta.PosterObjectKey)
 	require.Equal(t, int64(len(payload)), meta.MediaSizeBytes)
 	require.InDelta(t, (30 * 24 * time.Hour).Seconds(), meta.ExpiresAt.Sub(meta.ArchivedAt).Seconds(), 2)
 
@@ -209,24 +209,23 @@ func TestMediaCloudArchiveVideoSuccessAndOrphanCleanup(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, poster, gotPoster)
 
-	// When DB save fails, uploaded COS objects must be cleaned up so no orphans remain.
+	// The commit outcome is unknown; preserve both objects until reconciled.
 	store.saveErr = errors.New("db write failed")
 	job2 := VideoStudioJob{ID: "job-002", UserID: 42, Status: "completed"}
 	meta2, err := svc.ArchiveVideo(t.Context(), job2, tmpFile, int64(len(payload)), "video/mp4", poster)
 	require.Error(t, err)
 	require.Nil(t, meta2)
-	require.NotContains(t, objStore.objects, "prod-media/video-studio/u42/job-002/video.mp4")
-	require.NotContains(t, objStore.objects, "prod-media/video-studio/u42/job-002/poster.jpg")
+	require.Len(t, objStore.objects, 4)
 
 	// When DB save returns saved=false (already archived/deleted concurrently), redundant COS objects must also be deleted.
 	store.saveErr = nil
 	store.saveResult = false
-	job3 := VideoStudioJob{ID: "job-003", UserID: 42, Status: "completed"}
-	meta3, err := svc.ArchiveVideo(t.Context(), job3, tmpFile, int64(len(payload)), "video/mp4", poster)
+	meta3, err := svc.ArchiveVideo(t.Context(), job, tmpFile, int64(len(payload)), "video/mp4", poster)
 	require.NoError(t, err)
 	require.Nil(t, meta3)
-	require.NotContains(t, objStore.objects, "prod-media/video-studio/u42/job-003/video.mp4")
-	require.NotContains(t, objStore.objects, "prod-media/video-studio/u42/job-003/poster.jpg")
+	require.Len(t, objStore.objects, 4)
+	require.Contains(t, objStore.objects, meta.MediaObjectKey)
+	require.Contains(t, objStore.objects, meta.PosterObjectKey)
 }
 
 func TestMediaCloudEnforceUserQuotaMixedFIFOAndProtection(t *testing.T) {
@@ -406,4 +405,50 @@ func TestBatchImageSettlementUsesMembershipRetention(t *testing.T) {
 	// Without MediaCloud, falls back to config default.
 	fallback := &BatchImageSettlementService{Config: &config.Config{}}
 	require.Equal(t, config.DefaultBatchImageOutputRetentionHours*time.Hour, fallback.outputRetentionAfterTerminalForUser(t.Context(), 99))
+}
+
+type competingCCArchiveStore struct {
+	*fakeMediaCloudStore
+	arrived sync.WaitGroup
+}
+
+func (s *competingCCArchiveStore) SaveVideoStudioArchive(_ context.Context, meta VideoStudioArchiveMetadata) (bool, error) {
+	s.arrived.Done()
+	s.arrived.Wait()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.savedMeta = append(s.savedMeta, meta)
+	return len(s.savedMeta) == 1, nil
+}
+
+func TestCCVideoConcurrentArchiveKeepsOnlyWinner(t *testing.T) {
+	store := &competingCCArchiveStore{fakeMediaCloudStore: &fakeMediaCloudStore{policy: MediaCloudPolicy{RetentionDays: 30}}}
+	store.arrived.Add(2)
+	obj := newFakeMediaCloudObjectStore()
+	svc := NewMediaCloudService(store, obj, nil, &config.Config{})
+	poster := validTestPosterJPEG(t)
+	job := VideoStudioJob{ID: "same-job", UserID: 42, Status: "running"}
+	payload := []byte("0000ftypisom-mock-video")
+	var workers sync.WaitGroup
+	for range 2 {
+		f, err := os.CreateTemp(t.TempDir(), "*.mp4")
+		require.NoError(t, err)
+		_, err = f.Write(payload)
+		require.NoError(t, err)
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			defer f.Close()
+			if _, err := svc.ArchiveVideo(t.Context(), job, f, int64(len(payload)), "video/mp4", poster); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	workers.Wait()
+	require.Len(t, store.savedMeta, 2)
+	winner, loser := store.savedMeta[0], store.savedMeta[1]
+	require.NotEqual(t, winner.MediaObjectKey, loser.MediaObjectKey)
+	require.NotEqual(t, winner.PosterObjectKey, loser.PosterObjectKey)
+	require.Equal(t, map[string][]byte{winner.MediaObjectKey: payload, winner.PosterObjectKey: poster}, obj.objects)
+	require.ElementsMatch(t, []string{loser.MediaObjectKey, loser.PosterObjectKey}, obj.deleted)
 }

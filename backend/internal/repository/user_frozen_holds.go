@@ -33,7 +33,7 @@ type frozenVideoTableSpec struct {
 }
 
 var frozenVideoTables = []frozenVideoTableSpec{
-	{source: service.FrozenHoldSourceCCVideo, table: "cc_video_jobs", hasReviewCol: true, hasStudioReqID: true},
+	{source: service.FrozenHoldSourceCCVideo, table: "cc_video_jobs", alertJobColumn: "cc_video_job_id", hasReviewCol: true, hasStudioReqID: true},
 	{source: service.FrozenHoldSourceGoodPutVideo, table: "goodput_video_jobs", hasReviewCol: true, hasStudioReqID: true, alertJobColumn: "goodput_video_job_id"},
 	{source: service.FrozenHoldSourceWorkBuddyVideo, table: "workbuddy_video_jobs", hasReviewCol: true, hasStudioReqID: true, alertJobColumn: "workbuddy_video_job_id"},
 	{source: service.FrozenHoldSourceHiAPIVideo, table: "hiapi_video_jobs", hasReviewCol: false, hasStudioReqID: false},
@@ -188,6 +188,10 @@ func queryVideoFrozenHolds(ctx context.Context, exec interface {
 	if spec.hasReviewCol {
 		reviewExpr = "COALESCE(review_reason, '')"
 	}
+	diagnostics := `'', '', 0, NULL::timestamptz, false`
+	if spec.source == service.FrozenHoldSourceCCVideo {
+		diagnostics = `delivery_phase,failure_code,archive_attempts,upstream_succeeded_at,(` + ccRequeueEligible + `)`
+	}
 	query := fmt.Sprintf(`
 		SELECT id::text,
 		       COALESCE(public_id, ''),
@@ -197,11 +201,11 @@ func queryVideoFrozenHolds(ctx context.Context, exec interface {
 		       %s,
 		       hold_amount::text,
 		       COALESCE(currency, ''),
-		       created_at
+		       created_at, %s
 		FROM %s
 		WHERE COALESCE(billing_user_id, user_id) = $1 AND state IN ('submitting', 'pending', 'review')
 		ORDER BY created_at DESC
-	`, reviewExpr, spec.table)
+	`, reviewExpr, diagnostics, spec.table)
 
 	rows, err := exec.QueryContext(ctx, query, userID)
 	if err != nil {
@@ -223,7 +227,7 @@ func queryVideoFrozenHolds(ctx context.Context, exec interface {
 			&item.ReviewReason,
 			&holdStr,
 			&item.Currency,
-			&item.CreatedAt,
+			&item.CreatedAt, &item.DeliveryPhase, &item.FailureCode, &item.ArchiveAttempts, &item.UpstreamSucceededAt, &item.AllowRetryArchive,
 		); err != nil {
 			return nil, decimal.Zero, err
 		}
@@ -238,6 +242,10 @@ func queryVideoFrozenHolds(ctx context.Context, exec interface {
 		} else {
 			item.Releasable = false
 			item.BlockReason = "任务仍在 30 分钟正常处理保护窗口内"
+		}
+		if item.UpstreamSucceededAt != nil {
+			item.Releasable = false
+			item.BlockReason = "上游成本已发生，禁止普通退款；请先重试归档"
 		}
 		items = append(items, item)
 		total = total.Add(amt)
@@ -395,6 +403,9 @@ func (r *userRepository) ReleaseUserFrozenHold(ctx context.Context, userID int64
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if input.Source == service.FrozenHoldSourceCCVideo && input.Action == service.FrozenHoldActionConfirmCaptured {
+		return captureCCFrozenHold(ctx, db, tx, userID, input)
+	}
 	type frozenTransition struct {
 		amount      decimal.Decimal
 		actorUserID int64
@@ -642,6 +653,9 @@ func transitionVideoHoldInTx(ctx context.Context, tx *sql.Tx, spec frozenVideoTa
 		if nativeID == "" {
 			return frozenHoldTransitionMeta{}, infraerrors.New(http.StatusConflict, "FROZEN_HOLD_NO_NATIVE_RECEIPT", "该任务缺少上游回执（native_id 为空），无法确认已消费，仅允许释放退回余额")
 		}
+		if spec.table == "cc_video_jobs" {
+			return frozenHoldTransitionMeta{}, service.ErrFrozenHoldConflict
+		}
 		targetState = "completed"
 	}
 
@@ -651,7 +665,18 @@ func transitionVideoHoldInTx(ctx context.Context, tx *sql.Tx, spec frozenVideoTa
 	}
 
 	updateSQL := fmt.Sprintf(`UPDATE %s SET state = $2 WHERE id = $1::uuid AND COALESCE(billing_user_id, user_id) = $3 AND state = $4`, spec.table)
-	res, err := tx.ExecContext(ctx, updateSQL, input.RecordID, targetState, billingUserID, state)
+	args := []any{input.RecordID, targetState, billingUserID, state}
+	if spec.table == "cc_video_jobs" {
+		updateSQL = `UPDATE cc_video_jobs SET state = $2,archive_lease_token='',archive_lease_until=NULL,
+ delivery_phase='delivery_failed',failure_code='admin_released',failure_message='管理员核实后已释放冻结金额'
+ WHERE id=$1::uuid AND COALESCE(billing_user_id,user_id)=$3 AND state=$4 AND archived_at IS NULL
+ AND (archive_lease_until IS NULL OR archive_lease_until<=clock_timestamp())
+ AND ((upstream_succeeded_at IS NULL AND delivery_phase='') OR
+      (upstream_succeeded_at IS NOT NULL AND state='review' AND review_reason='archive_stalled'
+       AND delivery_phase='delivery_failed' AND $5::boolean))`
+		args = append(args, input.Action == service.FrozenHoldActionReleaseToBalance && input.ConfirmUnrecoverable && strings.TrimSpace(input.Reason) != "")
+	}
+	res, err := tx.ExecContext(ctx, updateSQL, args...)
 	if err != nil {
 		return frozenHoldTransitionMeta{}, err
 	}
@@ -1278,4 +1303,53 @@ func computeOrphanFrozenInTx(ctx context.Context, tx *sql.Tx, userID int64, froz
 		return decimal.Zero, nil
 	}
 	return orphan, nil
+}
+
+const ccRequeueEligible = `upstream_succeeded_at IS NOT NULL AND native_id IS NOT NULL
+ AND (archive_lease_until IS NULL OR archive_lease_until<=clock_timestamp())
+ AND ((state='review' AND review_reason='archive_stalled' AND delivery_phase='delivery_failed' AND archived_at IS NULL)
+      OR (state IN ('pending','review') AND ` + ccDeliveryProofSQL + `))`
+
+// UPDATE locks and rechecks ownership and lease atomically. A receipt only needs settlement.
+func (r *userRepository) RequeueCCArchive(ctx context.Context, userID int64, id string) error {
+	res, err := r.sql.ExecContext(ctx, `UPDATE cc_video_jobs SET state='pending',review_reason='',
+ delivery_phase=CASE WHEN delivery_phase='archived' THEN 'archived' ELSE 'archiving' END,
+ archive_attempts=CASE WHEN delivery_phase='archived' THEN archive_attempts ELSE 0 END,
+ archive_deadline_at=NOW()+INTERVAL '20 minutes',archive_next_attempt_at=NOW(),next_poll_at=NOW(),
+ archive_lease_token='',archive_lease_until=NULL
+ WHERE id=$1::uuid AND COALESCE(billing_user_id,user_id)=$2 AND `+ccRequeueEligible, id, userID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return service.ErrFrozenHoldConflict
+	}
+	return nil
+}
+
+func captureCCFrozenHold(ctx context.Context, db *sql.DB, tx *sql.Tx, userID int64, input service.ReleaseFrozenHoldInput) (*service.ReleaseFrozenHoldResult, error) {
+	ledger := videoJobLedger{&usageBillingRepository{db: db}, ccVideoTable}
+	job, err := ledger.scanJob(tx.QueryRowContext(ctx, `UPDATE cc_video_jobs SET state='completed',review_reason='',archive_lease_token='',archive_lease_until=NULL
+ WHERE id=$1::uuid AND COALESCE(billing_user_id,user_id)=$2 AND native_id IS NOT NULL
+ AND (state='review' OR (state='pending' AND created_at<=NOW()-INTERVAL '30 minutes')) AND `+ccDeliveryProofSQL+` RETURNING `+ledger.jobColumns(), input.RecordID, userID))
+	if err != nil {
+		return nil, err
+	}
+	if job == nil {
+		return nil, infraerrors.New(http.StatusConflict, "FROZEN_HOLD_NO_DELIVERY_ARCHIVE", "任务不能确认扣款，请核实可交付归档与结算状态")
+	}
+	if err := ledger.applyVideoJobSettlement(ctx, tx, *job, true); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE ops_alert_events SET status='resolved',resolved_at=NOW() WHERE cc_video_job_id=$1 AND status='firing'`, job.ID); err != nil {
+		return nil, err
+	}
+	result := &service.ReleaseFrozenHoldResult{UserID: userID, Source: input.Source, RecordID: job.ID, Action: input.Action, Amount: job.HoldAmount}
+	if err := tx.QueryRowContext(ctx, `SELECT balance,frozen_balance FROM users WHERE id=$1`, userID).Scan(&result.Balance, &result.FrozenBalance); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return result, nil
 }

@@ -79,19 +79,21 @@ func TestV123LightweightQuotePayloadsAndLocalValidation(t *testing.T) {
 
 	// Video quote + generate with 512KiB PNG and 512KiB MP4: quote must stay < 2KiB,
 	// while actual generate must transmit the full original payloads (> 1MiB base64).
-	runVideoCLI(t, app, true, "video", "generate", "--model", "seedance-2.5", "--seconds", "5", "--size", "832x480", "--prompt", "waves", "--first-frame", largePNG, "--ref-video", largeMP4)
+	runVideoCLI(t, app, true, "video", "generate", "--model", "seedance-2.5", "--seconds", "5", "--size", "832x480", "--prompt", "waves", "--ref-image", largePNG, "--ref-video", largeMP4)
 	if videoQuoteLen == 0 || videoQuoteLen >= 2048 {
 		t.Fatalf("expected lightweight video quote body < 2048 bytes, got %d", videoQuoteLen)
 	}
 	if gotSubmitLen < 1<<20 {
 		t.Fatalf("expected actual video submit body > 1MiB, got %d", gotSubmitLen)
 	}
-	if gotQuoteBody["first_frame"] != "data:image/png;base64,"+minimalQuotePNGBase64 {
-		t.Fatalf("expected minimal PNG placeholder for first_frame, got %v", gotQuoteBody["first_frame"])
-	}
 	refs, _ := gotQuoteBody["references"].([]any)
-	if len(refs) != 1 || refs[0] != "data:video/mp4;base64,"+minimalQuoteMP4Base64 {
-		t.Fatalf("expected minimal MP4 placeholder for ref-video, got %v", gotQuoteBody["references"])
+	if len(refs) != 2 || refs[0] != "data:image/png;base64,"+minimalQuotePNGBase64 || refs[1] != "data:video/mp4;base64,"+minimalQuoteMP4Base64 {
+		t.Fatalf("expected ordered PNG and MP4 placeholders, got %v", gotQuoteBody["references"])
+	}
+	gotQuoteBody = nil
+	runVideoCLI(t, app, true, "video", "quote", "--model", "seedance-2.5", "--seconds", "5", "--prompt", "waves", "--first-frame", largePNG)
+	if gotQuoteBody["first_frame"] != "data:image/png;base64,"+minimalQuotePNGBase64 || gotQuoteBody["references"] != nil {
+		t.Fatal("expected only the minimal PNG placeholder for first_frame")
 	}
 
 	// Verify placeholder PNG actually decodes with image/png (matches backend image.DecodeConfig check).

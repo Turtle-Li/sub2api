@@ -69,10 +69,12 @@ func (r *mediaCloudRepository) UserMediaCloudUsage(ctx context.Context, userID i
 		SELECT
 			(SELECT COUNT(*) FROM video_studio_jobs v
 			 WHERE v.user_id = $1 AND COALESCE(v.api_key_id, 0) = 0
+			   AND v.state = 'completed'
 			   AND v.media_object_key IS NOT NULL AND v.media_deleted_at IS NULL
 			   AND (v.media_expires_at IS NULL OR v.media_expires_at > $2)),
 			(SELECT COALESCE(SUM(v.media_size_bytes), 0) FROM video_studio_jobs v
 			 WHERE v.user_id = $1 AND COALESCE(v.api_key_id, 0) = 0
+			   AND v.state = 'completed'
 			   AND v.media_object_key IS NOT NULL AND v.media_deleted_at IS NULL
 			   AND (v.media_expires_at IS NULL OR v.media_expires_at > $2)),
 			(SELECT COUNT(DISTINCT j.batch_id) FROM batch_image_jobs j
@@ -105,7 +107,7 @@ func (r *mediaCloudRepository) SaveVideoStudioArchive(ctx context.Context, meta 
 		WHERE user_id = $1 AND id = $2
 		  AND media_object_key IS NULL
 		  AND media_deleted_at IS NULL
-		  AND state <> 'failed'
+		  AND state NOT IN ('failed', 'expired')
 	`, meta.UserID, meta.JobID, meta.MediaObjectKey, meta.MediaContentType, meta.MediaSizeBytes, meta.PosterObjectKey, meta.ArchivedAt, meta.ExpiresAt)
 	if err != nil {
 		return false, err
@@ -123,7 +125,8 @@ func (r *mediaCloudRepository) ListExpiredVideoArchives(ctx context.Context, now
 		       COALESCE(media_object_key, ''), COALESCE(poster_object_key, '')
 		FROM video_studio_jobs
 		WHERE media_object_key IS NOT NULL
-		  AND media_deleted_at IS NULL
+ AND NOT EXISTS (SELECT 1 FROM cc_video_jobs cc WHERE cc.user_id=video_studio_jobs.user_id AND cc.studio_request_id=video_studio_jobs.id AND cc.state IN ('pending','review'))
+ AND media_deleted_at IS NULL
 		  AND media_expires_at IS NOT NULL
 		  AND media_expires_at <= $1
 		ORDER BY media_expires_at ASC
@@ -164,6 +167,7 @@ func (r *mediaCloudRepository) ListOverQuotaUserIDs(ctx context.Context, now tim
 			SELECT user_id, COALESCE(SUM(media_size_bytes), 0) AS bytes
 			FROM video_studio_jobs
 			WHERE COALESCE(api_key_id, 0) = 0
+			  AND state = 'completed'
 			  AND media_object_key IS NOT NULL
 			  AND media_deleted_at IS NULL
 			  AND (media_expires_at IS NULL OR media_expires_at > $1)
@@ -242,6 +246,7 @@ func (r *mediaCloudRepository) ListUserEvictableMediaAssets(ctx context.Context,
 			FROM video_studio_jobs v
 			WHERE v.user_id = $1
 			  AND COALESCE(v.api_key_id, 0) = 0
+			  AND v.state = 'completed'
 			  AND v.media_object_key IS NOT NULL
 			  AND v.media_deleted_at IS NULL
 			  AND v.media_size_bytes > 0

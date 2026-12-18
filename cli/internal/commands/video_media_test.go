@@ -191,6 +191,29 @@ func TestVideoInvalidLocalInputsNeverDispatch(t *testing.T) {
 	runVideoCLI(t, app, false, "video", "quote", "--model", "h3", "--prompt", "x", "--seconds", "5", "--first-frame", p, "--ref", p)
 }
 
+func TestSeedanceMixedModesNeverDispatch(t *testing.T) {
+	app := newCanvasExportTestApp(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("mixed media reached API")
+		w.WriteHeader(400)
+	})
+	check := func(args ...string) {
+		t.Helper()
+		out := runVideoCLI(t, app, false, args...)
+		for _, hint := range []string{"Seedance", "--first-frame", "--ref-image", "图1作为开场画面"} {
+			if !strings.Contains(out, hint) {
+				t.Fatalf("missing %s: %s", hint, out)
+			}
+		}
+	}
+	for _, model := range []string{"seedance-2.5", "seedance-2.5-portrait", "seedance-2.5-flash", "seedance-2.0", "seedance-2.0-fast", "seedance-2.0-mini"} {
+		for _, flag := range []string{"--ref", "--ref-image", "--ref-audio", "--ref-video"} {
+			check("video", "quote", "--model", model, "--seconds", "5", "--prompt", "x", "--first-frame", "start.png", flag, "ref")
+		}
+		file := videoTestFile(t, "mixed.json", fmt.Sprintf(`{"model":%q,"seconds":5,"prompt":"x","media":[{"type":"reference_voice","url":"https://cdn.example.org/a"},{"type":"last_frame","url":"https://cdn.example.org/l"}]}`, model))
+		check("video", "generate", "--file", file)
+	}
+}
+
 func TestCCVideoPublicMediaQuoteCreate(t *testing.T) {
 	const cdn = "https://cdn.example.org/asset?token=opaque&v=1"
 	pngBytes, err := base64.StdEncoding.DecodeString(minimalQuotePNGBase64)
@@ -207,7 +230,7 @@ func TestCCVideoPublicMediaQuoteCreate(t *testing.T) {
 				t.Error("bad typed envelope")
 			}
 			media, _ := body["media"].([]any)
-			roles := []string{"first_frame", "last_frame", "reference_image", "reference_voice"}
+			roles := []string{"reference_image", "reference_image", "reference_voice"}
 			if quotes > 0 {
 				roles = append(roles, "reference_video")
 			}
@@ -229,11 +252,11 @@ func TestCCVideoPublicMediaQuoteCreate(t *testing.T) {
 				fmt.Fprintf(w, `{"code":0,"data":{"pricing_revision":"roles-%d"}}`, len(media))
 			case "/api/v1/cli/v1/video/jobs":
 				creates++
-				if body["quote_id"] != "roles-5" {
+				if body["quote_id"] != "roles-4" {
 					t.Error("wrong quote variant")
 				}
 				if first := media[0].(map[string]any)["url"].(string); first != "data:image/png;base64,"+minimalQuotePNGBase64 {
-					t.Errorf("submit did not preserve original first_frame: %s", first)
+					t.Errorf("submit did not preserve original reference image: %s", first)
 				}
 				slimBody, slimErr := lightweightVideoQuotePayload(body)
 				if slimErr != nil || !reflect.DeepEqual(slimBody, quoted) {
@@ -244,7 +267,7 @@ func TestCCVideoPublicMediaQuoteCreate(t *testing.T) {
 				t.Errorf("unexpected %s", r.URL.Path)
 			}
 		})
-		args := []string{"--model", model, "--seconds", "5", "--prompt", "waves", "--first-frame", img, "--last-frame", cdn, "--ref-image", cdn, "--ref-audio", cdn}
+		args := []string{"--model", model, "--seconds", "5", "--prompt", "waves", "--ref-image", img, "--ref-image", cdn, "--ref-audio", cdn}
 		runVideoCLI(t, app, true, append([]string{"video", "quote"}, args...)...)
 		args = append(args, "--ref-video", cdn)
 		runVideoCLI(t, app, true, append([]string{"video", "create"}, args...)...)
@@ -271,7 +294,7 @@ func TestCCVideoMediaLimits(t *testing.T) {
 		}
 	}
 	p := payload(15000)
-	if err := addVideoMedia(p, cdn, cdn, all); err != nil || len(p["media"].([]any)) != 52 {
+	if err := addVideoMedia(p, "", "", all); err != nil || len(p["media"].([]any)) != 50 {
 		t.Fatal(err)
 	}
 	if addVideoMedia(payload(15001), "", "", nil) == nil {
@@ -285,7 +308,7 @@ func TestCCVideoMediaLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	img := videoTestFile(t, "photo.jpg", jpgBuf.String())
-	if err := addVideoMedia(payload(1), img, img, []videoReference{{"image", img}}); err != nil {
+	if err := addVideoMedia(payload(1), img, img, nil); err != nil {
 		t.Fatal(err)
 	}
 

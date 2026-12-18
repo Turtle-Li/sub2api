@@ -170,7 +170,9 @@ Subcommands:
 
 Flags highlight (run 'ttai video quote --help' or 'ttai video generate --help' for full list):
   --model ID --prompt TEXT --seconds N [--size WxH|RATIO] [--audio=false]
-  [--first-frame IMAGE [--last-frame IMAGE]] [--ref-image IMAGE] [--ref-audio AUDIO] [--ref-video VIDEO]
+  Frames:      --first-frame IMAGE [--last-frame IMAGE]
+  References:  [--ref-image IMAGE] [--ref-audio AUDIO] [--ref-video VIDEO]
+  Seedance: choose frames OR references, never both (also applies to --file media).
 
 Examples:
   ttai video quote --model minimax/h3 --prompt "ocean waves at sunrise" --seconds 5 --json

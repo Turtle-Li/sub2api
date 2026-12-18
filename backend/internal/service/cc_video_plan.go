@@ -24,6 +24,12 @@ const (
 	CCVideoKling45RefModel                                   = "kling-4.5-ref"
 	CCVideoOrigin                                            = "https://api.meaicc.com"
 	OpenAIEndpointCapabilityCCVideo OpenAIEndpointCapability = "cc_video"
+	// CCVideoUserMaxConcurrency caps simultaneous in-flight CC video jobs per
+	// (user, group) wallet lane or per API key. CC accounts support high upstream
+	// concurrency and do not share WorkBuddy/GoodPut fallback lanes, so users can
+	// submit multiple Seedance / Kling 4.5 shots concurrently while keeping
+	// per-job wallet holds isolated and bounded.
+	CCVideoUserMaxConcurrency = 5
 )
 
 var ErrCCQuoteChanged = errors.New("CC video quote or route changed; refresh and confirm again")
@@ -52,7 +58,7 @@ var ccModelSpecs = map[string]ccModelSpec{
 		DefaultSeconds:                      5,
 		Resolutions:                         []string{"480p", "720p", "1080p"},
 		SupportsFrames:                      true,
-		SupportsCombinedFramesAndReferences: true,
+		SupportsCombinedFramesAndReferences: false,
 		MaxReferenceImages:                  CCMaxReferenceImages,
 		MaxReferenceAudios:                  CCMaxReferenceAudios,
 		MaxReferenceVideos:                  CCMaxReferenceVideos,
@@ -66,7 +72,7 @@ var ccModelSpecs = map[string]ccModelSpec{
 		DefaultSeconds:                      5,
 		Resolutions:                         []string{"480p", "720p"},
 		SupportsFrames:                      true,
-		SupportsCombinedFramesAndReferences: true,
+		SupportsCombinedFramesAndReferences: false,
 		MaxReferenceImages:                  CCMaxReferenceImages,
 		MaxReferenceAudios:                  CCMaxReferenceAudios,
 		MaxReferenceVideos:                  CCMaxReferenceVideos,
@@ -80,7 +86,7 @@ var ccModelSpecs = map[string]ccModelSpec{
 		DefaultSeconds:                      5,
 		Resolutions:                         []string{"480p", "720p"},
 		SupportsFrames:                      true,
-		SupportsCombinedFramesAndReferences: true,
+		SupportsCombinedFramesAndReferences: false,
 		MaxReferenceImages:                  10,
 		MaxReferenceAudios:                  5,
 		MaxReferenceVideos:                  5,
@@ -94,7 +100,7 @@ var ccModelSpecs = map[string]ccModelSpec{
 		DefaultSeconds:                      5,
 		Resolutions:                         []string{"720p"},
 		SupportsFrames:                      true,
-		SupportsCombinedFramesAndReferences: true,
+		SupportsCombinedFramesAndReferences: false,
 		MaxReferenceImages:                  9,
 		MaxReferenceAudios:                  3,
 		MaxReferenceVideos:                  3,
@@ -108,7 +114,7 @@ var ccModelSpecs = map[string]ccModelSpec{
 		DefaultSeconds:                      5,
 		Resolutions:                         []string{"720p"},
 		SupportsFrames:                      true,
-		SupportsCombinedFramesAndReferences: true,
+		SupportsCombinedFramesAndReferences: false,
 		MaxReferenceImages:                  9,
 		MaxReferenceAudios:                  3,
 		MaxReferenceVideos:                  3,
@@ -122,7 +128,7 @@ var ccModelSpecs = map[string]ccModelSpec{
 		DefaultSeconds:                      5,
 		Resolutions:                         []string{"480p", "720p"},
 		SupportsFrames:                      true,
-		SupportsCombinedFramesAndReferences: true,
+		SupportsCombinedFramesAndReferences: false,
 		MaxReferenceImages:                  9,
 		MaxReferenceAudios:                  3,
 		MaxReferenceVideos:                  0,
@@ -391,6 +397,10 @@ func ccHash(v any) string {
 }
 
 func ccPriceTable(g *Group, model string, factor float64, accounts []VideoStudioCatalogueAccount) ccTariff {
+	return ccPriceTableForSKUs(g, model, factor, accounts, ccActiveSKUs(model))
+}
+
+func ccPriceTableForSKUs(g *Group, model string, factor float64, accounts []VideoStudioCatalogueAccount, skus []ccSKU) ccTariff {
 	t := ccTariff{model: model, factor: factor}
 	spec, known := ccModelSpecFor(model)
 	card := matchGroupModelPricing(g, model)
@@ -413,7 +423,7 @@ func ccPriceTable(g *Group, model string, factor float64, accounts []VideoStudio
 	}
 	t.userPrices = prices
 	t.priceRevision = ccHash([]any{"cc-cny-v2", model, prices, factor})
-	for _, sku := range ccActiveSKUs(model) {
+	for _, sku := range skus {
 		o := ccOffer{SKU: sku}
 		for i := range accounts {
 			a := &accounts[i]

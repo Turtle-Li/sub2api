@@ -32,6 +32,7 @@ ttai image cancel "$image_job" --json
 多镜头默认串行提交并等完成，只有实时并发上限允许时才并发。按 `video_quotes`、`video_size_quotes` 和 `reference_video_size_quotes` 区分基础价、规格价与参考视频价。
 
 - 文生视频不传参考素材；图生视频先区分首帧、首尾帧和参考图模式，不能把尾帧当成第二张风格参考图。
+- 即梦 / Seedance 2.0、2.5 全系列：首尾帧与参考素材互斥。锁定画面和机位只传 `--first-frame` 和可选的 `--last-frame`；多图/音视频参考只用 `--ref-image`、`--ref-audio`、`--ref-video`（以模型能力为准）。`--file` 中的 `media` 同样不能混用两类角色。纯参考模式可在提示词中用「图1作为开场画面」弱引导，不保证锁帧。
 - 参考图用 `--ref-image`；首尾帧、参考视频和参考音频的具体参数先查 `ttai video quote --help` 与 `ttai video generate --help`。核对能否混用、数量、格式和总时长。
 - 使用已获授权的本地文件或渠道支持的公网 URL。图像与视频报价会先在本地校验参考素材，再传轻量占位信息；正式提交仍需原素材。
 - 渠道返回 `pricing_revision` 时，提交必须带 `--quote-id <pricing_revision>`，不要用任务 ID 代替。参数、素材或报价版本变化后重新报价确认。

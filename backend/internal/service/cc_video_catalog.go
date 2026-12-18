@@ -171,6 +171,7 @@ func parseCCVideoPricingResponse(r io.Reader) (*ccCatalogSnapshot, error) {
 var ccVideoCatalog = struct {
 	sync.RWMutex
 	snapshot      *ccCatalogSnapshot
+	pendingLoss   map[string]bool
 	cooldownUntil map[string]time.Time
 }{cooldownUntil: make(map[string]time.Time)}
 
@@ -210,12 +211,80 @@ func ccActiveSKUs(model string) []ccSKU {
 	return active
 }
 
+func CCVideoUpstreamStatus(model string) (delisted, coolingDown bool) {
+	if !IsCCVideoModel(model) {
+		return false, false
+	}
+	snap, cooldown := currentCCVideoCatalog()
+	list := ccSKUs[model]
+	if snap != nil {
+		list = snap.ActiveSKUs[model]
+		if len(list) == 0 {
+			return true, false
+		}
+	}
+	now := time.Now()
+	return false, len(list) > 0 && !slices.ContainsFunc(list, func(s ccSKU) bool { return !now.Before(cooldown[s.ID]) })
+}
+
+func CCVideoTierUpstreamDelisted(model, size string) (resolution string, availableResolutions []string, delisted bool) {
+	resolution, _ = ccCanvas(model, size)
+	if resolution == "" {
+		return "", nil, false
+	}
+	active := ccActiveSKUs(model)
+	for _, tier := range ccModelSpecs[model].Resolutions {
+		if slices.ContainsFunc(active, func(s ccSKU) bool { return s.Resolution == tier }) {
+			availableResolutions = append(availableResolutions, tier)
+		}
+	}
+	return resolution, availableResolutions, !slices.Contains(availableResolutions, resolution)
+}
+
+func CCVideoSuggestedAlternatives(requestedModel string, available []VideoStudioModel) []string {
+	family, _, _ := strings.Cut(requestedModel, "-")
+	preferred, other := []string{}, []string{}
+	seen := map[string]bool{requestedModel: true, "": true}
+	for _, m := range available {
+		if seen[m.ID] {
+			continue
+		}
+		seen[m.ID] = true
+		if IsCCVideoModel(m.ID) {
+			if len(ccActiveSKUs(m.ID)) == 0 {
+				continue
+			}
+			if strings.HasPrefix(m.ID, family+"-") {
+				preferred = append(preferred, m.ID)
+				continue
+			}
+		}
+		other = append(other, m.ID)
+	}
+	return append(preferred, other...)
+}
+
 func applyCCVideoCatalogSnapshot(next *ccCatalogSnapshot) {
 	if next == nil {
 		return
 	}
 	ccVideoCatalog.Lock()
 	prev := ccVideoCatalog.snapshot
+	if prev != nil {
+		lost := make(map[string]bool)
+		for id := range prev.Models {
+			if _, ok := next.Models[id]; !ok {
+				lost[id] = true
+			}
+		}
+		if 2*len(lost) > len(prev.Models) && !maps.Equal(lost, ccVideoCatalog.pendingLoss) {
+			ccVideoCatalog.pendingLoss = lost
+			ccVideoCatalog.Unlock()
+			slog.Warn("CC video pricing snapshot incomplete; waiting for confirmation", "lost", len(lost), "previous", len(prev.Models))
+			return
+		}
+	}
+	ccVideoCatalog.pendingLoss = nil
 	ccVideoCatalog.snapshot = next
 	ccVideoCatalog.Unlock()
 
@@ -361,14 +430,14 @@ func (s *OpenAIGatewayService) runCCVideoCatalogSync(ctx context.Context, client
 			timer.Reset(30 * time.Second)
 			continue
 		}
-		earliest = time.Now().Add(15 * time.Second)
+		earliest = time.Now().Add(5 * time.Second)
 		if err := s.refreshCCVideoCatalog(ctx, client); err == nil {
 			loaded = true
 		} else if ctx.Err() == nil {
 			slog.Warn("CC video catalog refresh failed; retaining last snapshot", "error", err)
 		}
 		if loaded {
-			timer.Reset(5 * time.Minute)
+			timer.Reset(time.Minute)
 		} else {
 			timer.Reset(30 * time.Second)
 		}

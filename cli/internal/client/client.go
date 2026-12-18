@@ -20,13 +20,15 @@ import (
 
 // APIError captures structured errors returned by TTAI CLI endpoints.
 type APIError struct {
-	StatusCode  int    `json:"status_code"`
-	Code        string `json:"code,omitempty"`
-	Message     string `json:"message"`
-	RetryAfter  int    `json:"retry_after,omitempty"`
-	RetryPolicy string `json:"retry_policy,omitempty"`
-	OperationID string `json:"operation_id,omitempty"`
-	ResourceID  string `json:"resource_id,omitempty"`
+	StatusCode     int      `json:"status_code"`
+	Code           string   `json:"code,omitempty"`
+	Message        string   `json:"message"`
+	RetryAfter     int      `json:"retry_after,omitempty"`
+	RetryPolicy    string   `json:"retry_policy,omitempty"`
+	OperationID    string   `json:"operation_id,omitempty"`
+	ResourceID     string   `json:"resource_id,omitempty"`
+	Alternatives   []string `json:"alternatives,omitempty"`
+	AvailableSizes []string `json:"available_sizes,omitempty"`
 }
 
 func (e *APIError) Error() string {
@@ -359,10 +361,23 @@ func parseAPIError(status int, header http.Header, body []byte) *APIError {
 	if ra := strings.TrimSpace(header.Get("Retry-After")); ra != "" {
 		if secs, err := strconv.Atoi(ra); err == nil && secs > 0 {
 			apiErr.RetryAfter = secs
+		} else if until, err := http.ParseTime(ra); err == nil && until.After(time.Now()) {
+			apiErr.RetryAfter = int(time.Until(until)/time.Second) + 1
 		}
 	}
 	var parsed map[string]any
 	if err := json.Unmarshal(body, &parsed); err == nil {
+		for key, dst := range map[string]*[]string{"alternatives": &apiErr.Alternatives, "available_sizes": &apiErr.AvailableSizes} {
+			items, _ := parsed[key].([]any)
+			for _, item := range items {
+				if value, ok := item.(string); ok {
+					*dst = append(*dst, value)
+				}
+			}
+		}
+		if seconds, ok := parsed["retry_after"].(float64); ok && apiErr.RetryAfter == 0 && seconds > 0 {
+			apiErr.RetryAfter = int(seconds)
+		}
 		if code, ok := parsed["reason"].(string); ok && code != "" {
 			apiErr.Code = code
 		} else if code, ok := parsed["code"].(string); ok && code != "" {
@@ -417,6 +432,8 @@ func parseAPIError(status int, header http.Header, body []byte) *APIError {
 	}
 	if apiErr.RetryPolicy == "" {
 		switch {
+		case (status == http.StatusConflict || status == http.StatusServiceUnavailable) && strings.TrimSpace(apiErr.ResourceID) != "":
+			apiErr.RetryPolicy = "poll_only"
 		case status == http.StatusTooManyRequests:
 			apiErr.RetryPolicy = "retry_after_delay"
 		case status == http.StatusConflict:

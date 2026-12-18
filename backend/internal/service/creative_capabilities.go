@@ -34,7 +34,7 @@ type CreativeCapabilityModel struct {
 	DefaultSeconds                      int                                  `json:"default_seconds,omitempty"`
 	DurationMode                        VideoStudioDurationMode              `json:"duration_mode,omitempty"`
 	SupportsFrames                      bool                                 `json:"supports_frames,omitempty"`
-	SupportsCombinedFramesAndReferences bool                                 `json:"supports_combined_frames_and_references,omitempty"`
+	SupportsCombinedFramesAndReferences bool                                 `json:"supports_combined_frames_and_references"`
 	MaxReferenceImages                  int                                  `json:"max_reference_images,omitempty"`
 	MaxReferenceAudios                  int                                  `json:"max_reference_audios,omitempty"`
 	MaxReferenceVideos                  int                                  `json:"max_reference_videos,omitempty"`
@@ -46,6 +46,7 @@ type CreativeCapabilityModel struct {
 	Sizes                               []string                             `json:"sizes,omitempty"`
 	AspectRatios                        []string                             `json:"aspect_ratios,omitempty"`
 	MaxConcurrency                      int                                  `json:"max_concurrency,omitempty"`
+	ConcurrencyScope                    string                               `json:"concurrency_scope,omitempty"`
 	MaxReferences                       int                                  `json:"max_references,omitempty"`
 	OfficialPrices                      map[string]MediaStudioOfficialPrice  `json:"official_prices,omitempty"`
 	Delegable                           bool                                 `json:"delegable"`
@@ -65,13 +66,20 @@ type creativeBGMModel struct {
 	Currency               string   `json:"currency,omitempty"`
 	SparePoolDiscountRatio float64  `json:"spare_pool_discount_ratio,omitempty"`
 }
+type CreativeUnavailableModel struct {
+	ID                    string   `json:"id"`
+	Reason                string   `json:"reason"`
+	SuggestedAlternatives []string `json:"suggested_alternatives"`
+}
+
 type creativeMediaModule struct {
-	Operations   []string                  `json:"operations"`
-	Enabled      bool                      `json:"enabled"`
-	Delegable    bool                      `json:"delegable"`
-	ReadOnly     bool                      `json:"read_only_in_cli"`
-	DefaultModel string                    `json:"default_model,omitempty"`
-	Models       []CreativeCapabilityModel `json:"models"`
+	UnavailableModels []CreativeUnavailableModel `json:"unavailable_models,omitempty"`
+	Operations        []string                   `json:"operations"`
+	Enabled           bool                       `json:"enabled"`
+	Delegable         bool                       `json:"delegable"`
+	ReadOnly          bool                       `json:"read_only_in_cli"`
+	DefaultModel      string                     `json:"default_model,omitempty"`
+	Models            []CreativeCapabilityModel  `json:"models"`
 }
 
 type CapabilityQueryOptions struct {
@@ -365,9 +373,17 @@ func (s *CreativeCapabilityService) videoCapabilities(ctx context.Context, u *Us
 	if err != nil {
 		return out, err
 	}
-	delegated, err := s.video.videoStudioDirectory(ctx, store, u.ID, nil, u)
+	var unavailable []CreativeUnavailableModel
+	delegated, err := s.video.videoStudioDirectoryWithAvailability(ctx, store, u.ID, nil, u, &unavailable)
 	if err != nil {
 		return out, err
+	}
+	delegated = policy.VideoCatalogue(delegated)
+	for _, item := range unavailable {
+		if !policy.Model(MediaStudioVideo, item.ID).Disabled {
+			item.SuggestedAlternatives = CCVideoSuggestedAlternatives(item.ID, delegated)
+			out.UnavailableModels = append(out.UnavailableModels, item)
+		}
 	}
 	for _, m := range policy.VideoCatalogue(models) {
 		bind := slices.ContainsFunc(delegated, func(v VideoStudioModel) bool { return v.ID == m.ID })
@@ -375,13 +391,20 @@ func (s *CreativeCapabilityService) videoCapabilities(ctx context.Context, u *Us
 		for size, v := range m.OfficialPrices {
 			prices[size] = v.MediaStudioOfficialPrice
 		}
+		maxConc := 1
+		if IsCCVideoModel(m.ID) {
+			maxConc = CCVideoUserMaxConcurrency
+		}
 		p := CreativeCapabilityModel{
-			ID: m.ID, Label: m.Label, Sizes: m.Sizes, MaxConcurrency: 1, MaxReferences: m.MaxReferences, OfficialPrices: prices, Delegable: bind, Provider: m.Provider,
+			ID: m.ID, Label: m.Label, Sizes: m.Sizes, MaxConcurrency: maxConc, MaxReferences: m.MaxReferences, OfficialPrices: prices, Delegable: bind, Provider: m.Provider,
 			Currency: m.Currency, PriceUnit: "per_video", VideoQuotes: m.Quotes, VideoSizeQuotes: m.SizeQuotes, ReferenceVideoSizeQuotes: m.ReferenceVideoSizeQuotes, SupportsAudio: m.SupportsAudio,
 			MinSeconds: m.MinSeconds, MaxSeconds: m.MaxSeconds, DefaultSeconds: m.DefaultSeconds, DurationMode: m.DurationMode,
 			SupportsFrames: m.SupportsFrames, SupportsSeed: m.SupportsSeed, ReferenceKinds: m.ReferenceKinds, BillingStrategy: m.BillingStrategy,
 			SupportsCombinedFramesAndReferences: m.SupportsCombinedFramesAndReferences, MaxPromptChars: m.MaxPromptChars,
 			MaxReferenceImages: m.MaxReferenceImages, MaxReferenceAudios: m.MaxReferenceAudios, MaxReferenceVideos: m.MaxReferenceVideos,
+		}
+		if IsCCVideoModel(m.ID) {
+			p.ConcurrencyScope = "group"
 		}
 		enrichCapabilityModelGuide(MediaStudioVideo, &p)
 		out.Models = append(out.Models, p)

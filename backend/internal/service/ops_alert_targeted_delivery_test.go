@@ -322,3 +322,28 @@ func TestBuildOpsAlertFeishuTextTransportErrorWithoutHTTPStatus(t *testing.T) {
 	require.Contains(t, text, "AIAPI (#248)")
 	require.Contains(t, text, "上游状态：传输/连接错误（无 HTTP 状态码）")
 }
+
+type ccOpsTestRepo struct {
+	*targetedAlertTestRepo
+	queued *OpsAlertEvent
+}
+
+func (r *ccOpsTestRepo) SyncCCVideoAlerts(context.Context, *OpsAlertRule, *int64) ([]*OpsAlertEvent, error) {
+	return []*OpsAlertEvent{{ID: 17, RuleID: 7, Status: OpsAlertStatusFiring, Severity: "P0"}}, nil
+}
+func (r *ccOpsTestRepo) QueueCCVideoAlert(_ context.Context, event *OpsAlertEvent) error {
+	r.queued = event
+	return nil
+}
+func TestCCVideoOpsAlertPlansBothChannels(t *testing.T) {
+	t.Setenv(runtimegate.StateFileEnv, "")
+	rule := &OpsAlertRule{ID: 7, Name: "CC", Enabled: true, Severity: "P0", MetricType: OpsAlertMetricCCVideoIncident, NotifyEmail: true, NotifyFeishu: true, WindowMinutes: 15, SustainedMinutes: 1, Operator: ">"}
+	repo := &ccOpsTestRepo{targetedAlertTestRepo: &targetedAlertTestRepo{rule: rule}}
+	ops := &OpsService{opsRepo: repo, settingRepo: targetedAlertPlanningSettingRepo{}}
+	evaluator := NewOpsAlertEvaluatorService(ops, repo, &EmailService{}, nil, nil, nil, &targetedAlertTestSender{})
+	evaluator.evaluateOnce(time.Minute)
+	require.NotNil(t, repo.queued)
+	repo.queued.Description = "任务 ccv_a12…，归档尝试 2。上游成本已发生，切勿重发或未经核实退款。"
+	require.Contains(t, buildOpsAlertFeishuText(rule, repo.queued), repo.queued.Description)
+	require.ElementsMatch(t, []OpsAlertDeliveryTarget{{Channel: OpsAlertDeliveryEmail, Target: "ops@example.invalid"}, {Channel: OpsAlertDeliveryFeishu, Target: OpsAlertFeishuTarget}}, repo.queued.DeliveryPlan)
+}

@@ -28,6 +28,7 @@ var validOpsAlertMetricTypes = []string{
 	"bandwidth_utilization",
 	"network_bandwidth_utilization_percent",
 	"concurrency_queue_depth",
+	service.OpsAlertMetricCCVideoIncident,
 	service.OpsAlertMetricGoodPutVideoIncident,
 	service.OpsAlertMetricAccountUpstreamError,
 	service.OpsAlertMetricWorkBuddyVideoIncident,
@@ -252,7 +253,7 @@ func validateOpsAlertRulePayload(raw map[string]json.RawMessage) (*opsAlertRuleV
 	}
 	validated.Filters = normalizedFilters
 
-	allow15MinuteWindow := metricType == service.OpsAlertMetricGoodPutVideoIncident || metricType == service.OpsAlertMetricAccountUpstreamError
+	allow15MinuteWindow := metricType == service.OpsAlertMetricCCVideoIncident || metricType == service.OpsAlertMetricGoodPutVideoIncident || metricType == service.OpsAlertMetricAccountUpstreamError
 	if v, ok := raw["window_minutes"]; ok {
 		validated.WindowProvided = true
 		if err := json.Unmarshal(v, &validated.WindowMinutes); err != nil {

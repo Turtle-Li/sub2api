@@ -20,6 +20,7 @@ import (
 )
 
 const studioPreparedKey = "video_studio_dispatch"
+const ccVideoLimitMessage = "CC 模型每组或每个 API Key 最多同时生成 5 个视频，请等待已有任务完成"
 
 type studioDispatch struct {
 	job       service.VideoStudioJob
@@ -332,6 +333,10 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 		if m.ID != q.Model {
 			continue
 		}
+		if tier, sizes, unavailable := service.CCVideoTierUpstreamDelisted(q.Model, q.Size); unavailable {
+			ccTierUnavailable(c, q.Model, models, tier, sizes)
+			return
+		}
 		m = m.ForReferenceVideo(q.Media.HasVideo() || slices.ContainsFunc(q.References, func(value string) bool { return studioMediaKind(value) == "video" }))
 		if !quoteOnly && q.Quote != m.QuoteID {
 			if middleware.GetCLIPrincipal(c) != nil {
@@ -374,6 +379,10 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 		}
 		j := service.VideoStudioJob{ID: q.ID, UserID: user, KeyID: m.KeyID, GroupID: m.GroupID, Model: q.Model, Seconds: q.Seconds, Size: q.Size, Fingerprint: fingerprint, Parameters: q.parameters()}
 		c.Set(studioPreparedKey, studioDispatch{job: j, body: body, price: price, currency: m.Currency})
+		return
+	}
+	if delisted, cooling := service.CCVideoUpstreamStatus(q.Model); delisted || cooling {
+		ccModelUnavailable(c, q.Model, models, cooling)
 		return
 	}
 	if !quoteOnly && service.IsCCVideoModel(q.Model) {
@@ -570,9 +579,14 @@ func (h *OpenAIGatewayHandler) VideoStudioSubmit(c *gin.Context) {
 		if middleware.GetCLIPrincipal(c) != nil && !review {
 			c.Set(cliRejected, true)
 		}
+		if r.status == 429 && service.IsCCVideoModel(p.job.Model) && r.errorKind() == "video_limit" {
+			studioStop(c, 429, ccVideoLimitMessage)
+			return
+		}
 		studioStop(c, r.status, studioFailureMessage(r.status, r.errorKind()))
 		return
 	}
+	applyCCReceiptDetail(&j, r)
 	h.gatewayService.CaptureVideoStudioMedia(ctx, &j, source, store)
 	response.Accepted(c, h.studioView(c, j))
 }
@@ -600,6 +614,12 @@ func (h *OpenAIGatewayHandler) VideoStudioGet(c *gin.Context) {
 		return
 	}
 	j := p.job.Visible(time.Now())
+	if j.Status == "failed" && j.Receipt != "" && service.IsCCVideoModel(j.Model) {
+		key, _ := middleware.GetAPIKeyFromContext(c)
+		if job, err := h.gatewayService.FindCCVideoJob(c.Request.Context(), key, j.Receipt); err == nil && job != nil && job.State == "failed" && job.FailureCode != "" {
+			j.Error = &service.VideoStudioJobError{Code: job.FailureCode, Message: job.FailureMessage}
+		}
+	}
 	if j.Receipt == "" || j.Status == "expired" || j.Status == "failed" || (j.Status == "completed" && !j.BillingReview && (j.Model != service.MuseVideoModel || j.MediaObjectKey != "")) {
 		response.Success(c, h.studioView(c, j))
 		return
@@ -622,7 +642,7 @@ func (h *OpenAIGatewayHandler) VideoStudioGet(c *gin.Context) {
 	})
 	state, review := studioReceiptState(j.Model, j.Receipt, r)
 	if state == "" {
-		if r.status == 404 && time.Since(j.CreatedAt) >= 24*time.Hour {
+		if r.status == 404 && !service.IsCCVideoModel(j.Model) && time.Since(j.CreatedAt) >= 24*time.Hour {
 			state = "expired"
 		} else {
 			if r.status < 400 {
@@ -642,6 +662,7 @@ func (h *OpenAIGatewayHandler) VideoStudioGet(c *gin.Context) {
 		studioStop(c, 503, "暂时无法读取视频记录")
 		return
 	}
+	applyCCReceiptDetail(&current, r)
 	h.gatewayService.CaptureVideoStudioMedia(c.Request.Context(), &current, source, store)
 	response.Success(c, h.studioView(c, current))
 }
@@ -675,6 +696,10 @@ func (h *OpenAIGatewayHandler) VideoStudioContentURL(c *gin.Context) {
 		return
 	}
 	if j.Status != "completed" {
+		if h.ccStudioDelayed(c, j) {
+			videoDeliveryDelayed(c, j.ID)
+			return
+		}
 		studioStop(c, 409, "视频尚不可读取")
 		return
 	}
@@ -700,6 +725,14 @@ func (h *OpenAIGatewayHandler) CLIVideoStudioContent(c *gin.Context) {
 		studioStop(c, 410, "视频已过期")
 		return
 	}
+	if j.Status != "completed" {
+		if h.ccStudioDelayed(c, j) {
+			videoDeliveryDelayed(c, j.ID)
+			return
+		}
+		studioContentPending(c, j.ID, true)
+		return
+	}
 	if j.MediaObjectKey != "" && j.MediaDeletedAt == nil && h.gatewayService.MediaCloudArchiveEnabled() {
 		if result, err := h.gatewayService.PresignArchivedVideoStudioContent(c.Request.Context(), j, videoStudioCredentialExpiry(c, j)); err == nil && result != nil && result.Direct && result.URL != "" {
 			c.Header("Cache-Control", "private, no-store")
@@ -708,7 +741,32 @@ func (h *OpenAIGatewayHandler) CLIVideoStudioContent(c *gin.Context) {
 			return
 		}
 	}
-	h.VideoStudioContent(c)
+	h.videoStudioContent(c, j, true)
+}
+
+func (h *OpenAIGatewayHandler) ccStudioDelayed(c *gin.Context, j service.VideoStudioJob) bool {
+	if !service.IsCCVideoModel(j.Model) {
+		return false
+	}
+	if j.Phase == "delivery_delayed" {
+		return true
+	}
+	if h.gatewayService == nil || j.Receipt == "" {
+		return false
+	}
+	key, _ := middleware.GetAPIKeyFromContext(c)
+	job, _ := h.gatewayService.FindCCVideoJob(c.Request.Context(), key, j.Receipt)
+	return job.CCDeliveryDelayed()
+}
+
+func studioContentPending(c *gin.Context, id string, cli bool) {
+	const message = "视频尚未就绪，请勿重复生成，请稍后重试下载原任务"
+	c.Header("Retry-After", "5")
+	if cli {
+		c.AbortWithStatusJSON(409, gin.H{"code": 409, "reason": "video_not_ready", "resource_id": id, "retry_policy": "poll_only", "message": message})
+		return
+	}
+	studioStop(c, 409, message)
 }
 
 func (h *OpenAIGatewayHandler) VideoStudioContent(c *gin.Context) {
@@ -716,10 +774,20 @@ func (h *OpenAIGatewayHandler) VideoStudioContent(c *gin.Context) {
 	if !ok {
 		return
 	}
-	now := time.Now()
-	j := p.job.Visible(now)
+	h.videoStudioContent(c, p.job.Visible(time.Now()), false)
+}
+
+func (h *OpenAIGatewayHandler) videoStudioContent(c *gin.Context, j service.VideoStudioJob, cli bool) {
 	if j.Status == "expired" {
 		studioStop(c, 410, "视频已过期")
+		return
+	}
+	if j.Status != "completed" {
+		if h.ccStudioDelayed(c, j) {
+			videoDeliveryDelayed(c, j.ID)
+			return
+		}
+		studioContentPending(c, j.ID, cli)
 		return
 	}
 	if j.MediaObjectKey != "" && j.MediaDeletedAt == nil && h.gatewayService.MediaCloudArchiveEnabled() {
@@ -746,19 +814,32 @@ func (h *OpenAIGatewayHandler) VideoStudioContent(c *gin.Context) {
 			return
 		}
 		// Archived object was removed externally; only fall back to upstream if still inside its window.
-		fallbackJob := p.job
+		fallbackJob := j
 		fallbackJob.MediaObjectKey = ""
-		if fallbackJob.Visible(now).Status == "expired" {
+		if fallbackJob.Visible(time.Now()).Status == "expired" {
 			studioStop(c, 410, "视频已过期")
 			return
 		}
 	}
-	if j.Receipt == "" {
-		studioStop(c, 409, "视频尚不可读取")
+	if service.IsCCVideoModel(j.Model) {
+		// Non-COS installations may have a durable DB delivery instead.
+		key, _ := middleware.GetAPIKeyFromContext(c)
+		job, err := h.gatewayService.FindCCVideoJob(c.Request.Context(), key, j.Receipt)
+		if err != nil {
+			studioStop(c, 503, "视频暂时无法读取")
+			return
+		}
+		body, n, ct, err := h.gatewayService.OpenCCVideo(c.Request.Context(), job)
+		if err != nil {
+			studioContentPending(c, j.ID, cli)
+			return
+		}
+		defer func() { _ = body.Close() }()
+		c.DataFromReader(200, n, ct, body, map[string]string{"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"})
 		return
 	}
-	if service.IsCCVideoModel(j.Model) {
-		h.readCCVideo(c, j.Receipt, true)
+	if j.Receipt == "" {
+		studioContentPending(c, j.ID, cli)
 		return
 	}
 	ep := service.MuseVideoContent
@@ -801,13 +882,27 @@ type studioResult struct {
 	payload struct {
 		ID     string `json:"id"`
 		Status string `json:"status"`
+		Phase  string `json:"phase"`
 		Usage  struct {
 			Seconds int `json:"duration_seconds"`
 		} `json:"usage"`
 		Error struct {
-			Type string `json:"type"`
-			Code string `json:"code"`
+			Type    string `json:"type"`
+			Code    string `json:"code"`
+			Message string `json:"message"`
 		} `json:"error"`
+	}
+}
+
+func applyCCReceiptDetail(j *service.VideoStudioJob, r studioResult) {
+	if !service.IsCCVideoModel(j.Model) {
+		return
+	}
+	if j.Status == "running" {
+		j.Phase = r.payload.Phase
+	}
+	if j.Status == "failed" && r.payload.Error.Code != "" {
+		j.Error = &service.VideoStudioJobError{Code: r.payload.Error.Code, Message: r.payload.Error.Message}
 	}
 }
 

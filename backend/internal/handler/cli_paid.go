@@ -208,6 +208,9 @@ func runClaimedCLI(c *gin.Context, store service.CLIPaidStore, k service.CLIPaid
 		cliPending(c, 503, "CLI_IDEMPOTENCY_UNAVAILABLE", opID, rec.Resource)
 		return
 	}
+	if delay := w.Header().Get("Retry-After"); delay != "" && rec.Code == w.status {
+		c.Header("Retry-After", delay)
+	}
 	c.Data(rec.Code, "application/json", rec.Body)
 	c.Abort()
 }
@@ -294,7 +297,9 @@ func cliDispatchReceipt(c *gin.Context, w *studioBuffer, k service.CLIPaidKey, r
 		if rec.State == "failed" {
 			policy = "fix_then_new_key"
 		}
-		body["retry_policy"], _ = json.Marshal(policy)
+		if len(body["retry_policy"]) == 0 {
+			body["retry_policy"], _ = json.Marshal(policy)
+		}
 		body["operation_id"], _ = json.Marshal(opID)
 	}
 	rec.Body, _ = json.Marshal(body)

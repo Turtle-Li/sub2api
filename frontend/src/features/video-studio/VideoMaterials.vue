@@ -45,7 +45,7 @@
         <div class="vs-combined-head">
           <strong>多模态参考素材（图 / 音频 / 视频）</strong>
           <span class="vs-combined-counts">
-            图 {{ extraRefCounts.image }}/{{ kindLimit('image') }} · 音频 {{ extraRefCounts.audio }}/{{ kindLimit('audio') }} · 视频 {{ extraRefCounts.video }}/{{ kindLimit('video') }}
+            图 {{ refCounts.image }}/{{ kindLimit('image') }} · 音频 {{ refCounts.audio }}/{{ kindLimit('audio') }} · 视频 {{ refCounts.video }}/{{ kindLimit('video') }}
           </span>
         </div>
         <div v-if="showRefVideoBar" class="vs-ref-video-bar" :class="{ 'is-active': hasReferenceVideo }">
@@ -129,7 +129,11 @@
         <button v-for="choice in modes" :key="choice.value" type="button" :aria-pressed="mode === choice.value"
           :disabled="!!change || inspecting" @click="requestChange(model, choice.value)">{{ choice.label }}</button>
       </div>
-      <p class="vs-hint">{{ mode === 'frames' ? '用首帧确定开场；想指定结尾时，再加尾帧。' : '按当前顺序参考素材内容，不锁定首帧或尾帧。' }}</p>
+      <p v-if="isCCSeedance(model.id)" class="vs-hint">
+        即梦 / Seedance 官方限制：首尾帧与参考素材互斥，不可同次混用。锁定首尾画面选「首尾帧」，多图或{{ referenceKinds.includes('video') ? '音视频' : '音频' }}参考选「参考素材」。
+        <template v-if="mode === 'refs'">提示词可用「图1作为开场画面」引导，不保证锁帧。</template>
+      </p>
+      <p v-else class="vs-hint">{{ mode === 'frames' ? '用首帧确定开场；想指定结尾时，再加尾帧。' : '按当前顺序参考素材内容，不锁定首帧或尾帧。' }}</p>
       <div v-if="showRefVideoBar" class="vs-ref-video-bar" :class="{ 'is-active': hasReferenceVideo }">
         <div class="vs-ref-video-head">
           <button
@@ -193,6 +197,10 @@
       <button v-if="mode === 'refs' && assets.length === 2" type="button" class="vs-text" :disabled="!!change || inspecting" @click="swap">
         <Icon name="swap" size="xs" aria-hidden="true" /> 交换{{ refNoun() }}顺序
       </button>
+      <p v-if="isCCSeedance(model.id) && mode === 'refs'" class="vs-hint">
+        图 {{ refCounts.image }}/{{ kindLimit('image') }} · 音频 {{ refCounts.audio }}/{{ kindLimit('audio') }}
+        <template v-if="referenceKinds.includes('video')"> · 视频 {{ refCounts.video }}/{{ kindLimit('video') }}</template>
+      </p>
       <p class="vs-hint">{{ formatHint }}，最多 {{ mode === 'frames' ? 2 : refLimit(model) }} 个。<template v-if="requestMiB">编码后的整份请求限 {{ requestMiB }} MiB。</template><template v-else>每个不超过 8 MiB。</template></p>
     </template>
 
@@ -215,6 +223,7 @@ import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue
 import Icon from '@/components/icons/Icon.vue'
 import { clearImage, readImage, pendingImage } from '@/features/video-studio/source'
 import {
+  isCCSeedance,
   supportsCombinedVideoMaterials,
   validateVideoImage,
   validateVideoReference,
@@ -238,14 +247,15 @@ const props = withDefaults(defineProps<{ model: VideoModel; userId: number; sour
 const emit = defineEmits<{ choose: [model: VideoModel]; detachCanvasDraft: [] }>()
 const canFrame = (m: VideoModel) => m.supports_frames
 const requestMiB = computed(() => videoFrameRequestMiB(props.model))
+const hasCCReferenceLimits = (m: VideoModel) => isCCSeedance(m.id) || supportsCombinedVideoMaterials(m)
 const refLimit = (m: VideoModel) => {
-  const cap = supportsCombinedVideoMaterials(m) ? 50 : 10
+  const cap = hasCCReferenceLimits(m) ? 50 : 10
   return Math.max(0, Math.min(cap, m.max_references))
 }
 const kindLimit = (kind: VideoReferenceKind, m: VideoModel = props.model): number => {
-  if (kind === 'image') return m.max_reference_images !== undefined ? m.max_reference_images : (supportsCombinedVideoMaterials(m) ? 30 : refLimit(m))
-  if (kind === 'audio') return m.max_reference_audios !== undefined ? m.max_reference_audios : (supportsCombinedVideoMaterials(m) ? 10 : refLimit(m))
-  if (kind === 'video') return m.max_reference_videos !== undefined ? m.max_reference_videos : (supportsCombinedVideoMaterials(m) ? 10 : refLimit(m))
+  if (kind === 'image') return m.max_reference_images ?? (hasCCReferenceLimits(m) ? 30 : refLimit(m))
+  if (kind === 'audio') return m.max_reference_audios ?? (hasCCReferenceLimits(m) ? 10 : refLimit(m))
+  if (kind === 'video') return m.max_reference_videos ?? (hasCCReferenceLimits(m) ? 10 : refLimit(m))
   return refLimit(m)
 }
 const isCombinedModel = (m: VideoModel) => supportsCombinedVideoMaterials(m) && canFrame(m) && refLimit(m) > 0
@@ -266,8 +276,8 @@ const showRefVideoBar = computed(() => isStandardH3VideoRef.value || isCCVideoRe
 const refVideoBarNote = computed(() => {
   if (isCCVideoRef.value) {
     return hasReferenceVideo.value
-      ? '已添加参考视频：支持与首尾帧、参考图及音频同传，按所选清晰度与秒数计费。'
-      : '支持与首尾帧及参考图/音频同传，可上传本地 MP4/WebM 作为动作或节奏参考。'
+      ? '已添加参考视频，可继续添加参考图或音频。请核对当前分辨率和报价。'
+      : '可上传本地 MP4/WebM 作为动作或节奏参考，上传后将使用参考素材模式。'
   }
   return hasReferenceVideo.value
     ? '已添加参考视频：本次将走支持视频参考的渠道，按槽位顺序本地提交。'
@@ -283,9 +293,10 @@ const slots = shallowRef<(Asset | null)[]>(props.source?.userId === props.userId
 const extraRefs = shallowRef<Asset[]>([])
 const assets = computed(() => slots.value.filter((x): x is Asset => x !== null))
 const frameAssets = computed(() => slots.value.slice(0, 2).filter((x): x is Asset => x !== null))
-const extraRefCounts = computed(() => {
+const refCounts = computed(() => {
   const counts = { image: 0, audio: 0, video: 0, file: 0 }
-  for (const item of extraRefs.value) counts[item.kind] += 1
+  const refs = combinedMode.value ? extraRefs.value : mode.value === 'refs' ? assets.value : []
+  for (const item of refs) counts[item.kind] += 1
   return counts
 })
 const slotCount = computed(() => mode.value === 'frames' ? 2 : Math.max(Math.min(2, refLimit(props.model)), Math.min(refLimit(props.model), assets.value.length + 1)))
@@ -309,10 +320,8 @@ const needsFrameSwitchForVideo = computed(() =>
 )
 const canPickReferenceVideo = computed(() => {
   if (props.disabled || change.value || inspecting.value) return false
-  if (combinedMode.value) {
-    return extraRefs.value.length < refLimit(props.model) && extraRefCounts.value.video < kindLimit('video')
-  }
-  return assets.value.length < refLimit(props.model)
+  const refs = combinedMode.value ? extraRefs.value : assets.value
+  return refs.length < refLimit(props.model) && refCounts.value.video < kindLimit('video')
 })
 
 const invalidRoles = computed(() => {
@@ -323,13 +332,15 @@ const invalidRoles = computed(() => {
       ? '固定成片的尾帧授权已结束或提取未成功。请返回画布重新确认或替换图片，本次不会无图生成。'
       : '原图授权已结束。请替换或移除这张图，或回到生图工作台重新带入。'
   }
+  if (combinedMode.value || mode.value === 'refs') {
+    if (refCounts.value.image > kindLimit('image')) return `参考图片最多 ${kindLimit('image')} 张，请先移除多余图片。`
+    if (refCounts.value.audio > kindLimit('audio')) return `参考音频最多 ${kindLimit('audio')} 个，请先移除多余音频。`
+    if (refCounts.value.video > kindLimit('video')) return `参考视频最多 ${kindLimit('video')} 个，请先移除多余视频。`
+  }
   if (combinedMode.value) {
     if (slots.value[1] && !slots.value[0]) return '尾帧需要搭配首帧，请补上首帧或移除尾帧。'
     if (frameAssets.value.some(a => a.kind !== 'image')) return '首尾帧仅支持图片，请移除非图片素材。'
     if (extraRefs.value.length > refLimit(props.model)) return '参考素材超过当前模型上限，请先移除多余素材。'
-    if (extraRefCounts.value.image > kindLimit('image')) return `参考图片最多 ${kindLimit('image')} 张，请先移除多余图片。`
-    if (extraRefCounts.value.audio > kindLimit('audio')) return `参考音频最多 ${kindLimit('audio')} 个，请先移除多余音频。`
-    if (extraRefCounts.value.video > kindLimit('video')) return `参考视频最多 ${kindLimit('video')} 个，请先移除多余视频。`
     if (extraRefs.value.some(asset => !referenceKinds.value.includes(asset.kind))) return '当前模型不支持其中一种素材类型，请移除后再提交。'
     return ''
   }
@@ -666,14 +677,16 @@ async function inspectAndAssign(
         ? 'image'
         : referenceKinds.value.find(item => videoReferenceTypes[item].includes(file.type))
     if (!kind) throw new Error('当前模型不支持这种素材类型。')
-    if (bucket === 'combined-refs') {
-      const replacing = extraRefs.value[i]
-      const currentKindCount = extraRefCounts.value[kind] - (replacing?.kind === kind ? 1 : 0)
+    if (effectiveMode === 'refs') {
+      const replacing = bucket === 'combined-refs' ? extraRefs.value[i] : slots.value[i]
+      const currentKindCount = refCounts.value[kind] - (replacing?.kind === kind ? 1 : 0)
       const limit = kindLimit(kind)
       if (currentKindCount + 1 > limit) {
         const label = ({ image: '参考图片', audio: '参考音频', video: '参考视频', file: '参考文档' } as const)[kind]
         throw new Error(`${label}最多支持 ${limit} 个。`)
       }
+    }
+    if (bucket === 'combined-refs') {
       const next = [...extraRefs.value]
       const asset: Asset = { label: file.name, file, preview: kind === 'image' ? URL.createObjectURL(file) : '', kind }
       dispose(next[i], true)

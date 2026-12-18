@@ -300,6 +300,9 @@ func enrichCapabilityModelGuide(kind MediaStudioKind, m *CreativeCapabilityModel
 	}
 	if m.BestFor == "" && g.BestFor != "" {
 		m.BestFor = g.BestFor
+		if kind == MediaStudioVideo && IsCCVideoModel(id) && strings.HasPrefix(id, "seedance-") {
+			m.BestFor += "。首尾帧与参考素材互斥：锁定画面仅传首帧和可选尾帧；多素材仅传参考，提示词可用「图1作为开场画面」弱引导。"
+		}
 	}
 	if g.Recommended {
 		m.Recommended = true

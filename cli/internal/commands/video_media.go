@@ -33,12 +33,12 @@ type ccCLILimits struct {
 }
 
 var ccCLIModelLimits = map[string]ccCLILimits{
-	"seedance-2.5":          {supportsFrames: true, supportsCombined: true, minSeconds: 5, maxSeconds: 30, images: 30, audios: 10, videos: 10},
-	"seedance-2.5-portrait": {supportsFrames: true, supportsCombined: true, minSeconds: 5, maxSeconds: 30, images: 30, audios: 10, videos: 10},
-	"seedance-2.5-flash":    {supportsFrames: true, supportsCombined: true, minSeconds: 5, maxSeconds: 30, images: 10, audios: 5, videos: 5},
-	"seedance-2.0":          {supportsFrames: true, supportsCombined: true, minSeconds: 4, maxSeconds: 15, images: 9, audios: 3, videos: 3},
-	"seedance-2.0-fast":     {supportsFrames: true, supportsCombined: true, minSeconds: 4, maxSeconds: 15, images: 9, audios: 3, videos: 3},
-	"seedance-2.0-mini":     {supportsFrames: true, supportsCombined: true, minSeconds: 4, maxSeconds: 15, images: 9, audios: 3, videos: 0},
+	"seedance-2.5":          {supportsFrames: true, supportsCombined: false, minSeconds: 5, maxSeconds: 30, images: 30, audios: 10, videos: 10},
+	"seedance-2.5-portrait": {supportsFrames: true, supportsCombined: false, minSeconds: 5, maxSeconds: 30, images: 30, audios: 10, videos: 10},
+	"seedance-2.5-flash":    {supportsFrames: true, supportsCombined: false, minSeconds: 5, maxSeconds: 30, images: 10, audios: 5, videos: 5},
+	"seedance-2.0":          {supportsFrames: true, supportsCombined: false, minSeconds: 4, maxSeconds: 15, images: 9, audios: 3, videos: 3},
+	"seedance-2.0-fast":     {supportsFrames: true, supportsCombined: false, minSeconds: 4, maxSeconds: 15, images: 9, audios: 3, videos: 3},
+	"seedance-2.0-mini":     {supportsFrames: true, supportsCombined: false, minSeconds: 4, maxSeconds: 15, images: 9, audios: 3, videos: 0},
 	"kling-4.5":             {supportsFrames: true, supportsCombined: false, minSeconds: 4, maxSeconds: 45, images: 0, audios: 0, videos: 0, mediaImageAliasMax: 2},
 	"kling-4.5-ref":         {supportsFrames: false, supportsCombined: false, minSeconds: 4, maxSeconds: 45, images: 6, audios: 0, videos: 0},
 }
@@ -197,9 +197,33 @@ func (r videoReference) dataURL() (string, error) {
 	return "", fmt.Errorf("unsupported %s reference %q (detected %s)", r.kind, r.path, ct)
 }
 
+// Check the requested roles before reading local files or creating a quote.
+func mixedSeedanceMedia(payload map[string]any, first, last string, refs []videoReference) bool {
+	start, _ := payload["first_frame"].(string)
+	end, _ := payload["last_frame"].(string)
+	materials, _ := payload["references"].([]any)
+	hasFrames := first != "" || last != "" || start != "" || end != ""
+	hasRefs := len(refs)+len(materials) > 0
+	media, _ := payload["media"].([]any)
+	for _, item := range media {
+		m, _ := item.(map[string]any)
+		switch m["type"] {
+		case "first_frame", "last_frame":
+			hasFrames = true
+		case "reference_image", "reference_audio", "reference_voice", "reference_video":
+			hasRefs = true
+		}
+	}
+	return hasFrames && hasRefs
+}
+
 func addVideoMedia(payload map[string]any, first, last string, refs []videoReference) error {
 	ccLim, cc := ccVideoLimits(payload["model"])
 	if cc {
+		model, _ := payload["model"].(string)
+		if !ccLim.supportsCombined && strings.HasPrefix(model, "seedance-") && mixedSeedanceMedia(payload, first, last, refs) {
+			return errors.New("即梦 / Seedance 官方不支持首尾帧与参考素材混用。锁定首尾画面请只传 --first-frame 和可选的 --last-frame；多图/音视频参考请只传 --ref-image、--ref-audio 或 --ref-video，可在 --prompt 中用「图1作为开场画面」弱引导。")
+		}
 		prompt, _ := payload["prompt"].(string)
 		if strings.TrimSpace(prompt) == "" || !utf8.ValidString(prompt) || len(prompt) > 60000 || utf8.RuneCountInString(prompt) > 15000 {
 			return errors.New("CC video models require a prompt of 1–15000 characters")
@@ -347,7 +371,7 @@ func validateCCMedia(media []any, lim ccCLILimits) error {
 
 func videoRequestError(err error) error {
 	var apiErr *client.APIError
-	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusConflict && !strings.HasPrefix(apiErr.Code, "IDEMPOTENCY_") {
+	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusConflict && apiErr.RetryPolicy != "poll_only" && !strings.HasPrefix(apiErr.Code, "IDEMPOTENCY_") {
 		apiErr.Message += "; not retried. Check the original job first; run `ttai video quote` and confirm a fresh quote before any new submission"
 	}
 	return err

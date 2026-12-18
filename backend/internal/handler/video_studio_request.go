@@ -128,6 +128,13 @@ func validStudioID(id string) bool {
 func decodeStudioSubmission(raw []byte) (studioSubmission, error) {
 	return decodeStudioSubmissionMode(raw, false)
 }
+
+var errStudioSeedanceConflict = errors.New("即梦 / Seedance 官方不支持在同一次请求中混用「首尾帧」与「参考图/音频/视频」：如需严格锁定首尾画面与机位，请仅上传首帧/尾帧；如需多图/音视频角色参考，请改用纯参考模式（勿传首尾帧），可在提示词中用「图1作为开场画面」弱引导。")
+
+func (q studioSubmission) seedanceConflict() bool {
+	return q.Media.FramesAndReferencesConflict(q.Model, q.First != "" || q.Last != "", len(q.References) > 0)
+}
+
 func decodeStudioSubmissionMode(raw []byte, quoteOnly bool) (studioSubmission, error) {
 	var q studioSubmission
 	bad := errors.New("视频请求字段无效或重复")
@@ -151,6 +158,9 @@ func decodeStudioSubmissionMode(raw []byte, quoteOnly bool) (studioSubmission, e
 	}{studioSubmission: &q}
 	if err := d.Decode(&input); err != nil || d.Decode(new(json.RawMessage)) != io.EOF {
 		return q, bad
+	}
+	if q.seedanceConflict() {
+		return q, errStudioSeedanceConflict
 	}
 	if !service.IsCCVideoModel(q.Model) && (q.Media != nil || len(q.References) > service.VideoStudioMaxReferences) {
 		return q, bad
@@ -250,6 +260,9 @@ func formatVideoModelConstraintError(m service.VideoStudioModel, seconds int, si
 }
 
 func (q studioSubmission) providerBody(ctx context.Context, m service.VideoStudioModel) ([]byte, error) {
+	if q.seedanceConflict() {
+		return nil, errStudioSeedanceConflict
+	}
 	if q.Model == service.MuseVideoModel && q.Seconds != service.MuseVideoDefaultSeconds {
 		return nil, errors.New("成片时长由 Muse 渠道决定，不能自定义秒数")
 	}

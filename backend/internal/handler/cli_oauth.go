@@ -339,6 +339,8 @@ func (h *CLIOAuthHandler) Me(c *gin.Context) {
 		"email_masked":      service.MaskEmail(u.Email),
 		"username":          u.Username,
 		"balance":           u.Balance,
+		"frozen_balance":    u.FrozenBalance,
+		"balance_scope":     "personal",
 		"permanent_balance": u.Balance,
 		"bonus_balance":     u.BonusBalance,
 		"currency":          service.PricingCurrencyCNY,

@@ -199,6 +199,7 @@ import '@/styles/model-picker.css'
 import { getModelThemeMeta, resolveVideoModelTheme, type ModelThemeKey } from '@/features/studio-ui/modelThemes'
 import { mediaPriceBasis } from '@/utils/mediaPrice'
 import {
+  isCCSeedance,
   supportsCombinedVideoMaterials,
   videoDurationMode,
   videoModelDisplayName,
@@ -669,14 +670,15 @@ function sizeCapability(model: VideoModel) {
 }
 
 function materialCapability(model: VideoModel) {
-  if (supportsCombinedVideoMaterials(model)) {
+  if (isCCSeedance(model.id) || supportsCombinedVideoMaterials(model)) {
     const imgs = model.max_reference_images ?? 30
     const audios = model.max_reference_audios ?? 10
-    const videos = model.max_reference_videos ?? 10
+    const videos = model.max_reference_videos ?? (model.reference_kinds?.includes('video') ? 10 : 0)
+    const modes = isCCSeedance(model.id) ? '首尾帧与参考素材二选一' : '支持首尾帧与参考素材同传'
     if (videos > 0) {
-      return `支持首尾帧与多模态参考同传（最多 ${imgs} 图 / ${audios} 音频 / ${videos} 视频）`
+      return `${modes}（最多 ${imgs} 图 / ${audios} 音频 / ${videos} 视频）`
     }
-    return `支持首尾帧与参考素材同传（最多 ${imgs} 图 / ${audios} 音频，不含参考视频）`
+    return `${modes}（最多 ${imgs} 图 / ${audios} 音频，不含参考视频）`
   }
   const caps: string[] = []
   if (model.supports_frames) caps.push('首帧 / 尾帧（图片）')

@@ -43,7 +43,7 @@ const (
 	batchImageCOSMultipartPartTimeout    = 75 * time.Second
 	batchImageCOSMultipartPartMaxRetries = 2
 	batchImageCOSMultipartMaxParts       = 10000
-	batchImageCOSShanghaiPresignTTL      = 180 * time.Second
+	batchImageCOSShanghaiPresignTTL      = 300 * time.Second
 	batchImageCOSShanghaiRelayTimeout    = 210 * time.Second
 	batchImageCOSShanghaiNotFoundBackoff = 5 * time.Minute
 )

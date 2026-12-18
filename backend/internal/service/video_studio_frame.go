@@ -80,31 +80,7 @@ func decodeStudioVideoMedia(
 		return nil, errStudioFrameUnavailable
 	}
 	encode := func() ([]byte, error) {
-		if ffmpegErr != nil {
-			return nil, ffmpegErr
-		}
-		if _, err := file.Seek(0, io.SeekStart); err != nil {
-			return nil, err
-		}
-		cmd := exec.CommandContext(ctx, binary,
-			"-hide_banner", "-loglevel", "error", "-nostdin", "-xerror",
-			"-max_alloc", "67108864", "-cpucount", "1", "-threads", "1", "-filter_threads", "1", "-max_pixels", "16777216",
-			"-protocol_whitelist", "fd", "-f", format, "-i", "fd:",
-			"-map", "0:V:0", "-an", "-sn", "-dn", "-frames:v", "1",
-			"-vf", "scale=w='min(512,iw)':h='min(512,ih)':force_original_aspect_ratio=decrease,setsar=1",
-			"-threads", "1", "-c:v", "mjpeg", "-q:v", "5", "-f", "image2pipe", "pipe:1",
-		)
-		cmd.Env = []string{"LC_ALL=C"}
-		cmd.Stdin = file
-		out := &studioFrameBuffer{}
-		cmd.Stdout = out
-		if err := cmd.Run(); err != nil {
-			return nil, err
-		}
-		if !validStudioJPEG(out.Bytes()) {
-			return nil, errStudioFrameUnavailable
-		}
-		return out.Bytes(), nil
+		return encodeStudioFrame(ctx, file, format, binary, ffmpegErr)
 	}
 	// Never let ffprobe estimate from a truncated fragment. A complete ordinary MOV header can stand alone.
 	preview := func(jpeg []byte, complete bool) *studioVideoPreview {
@@ -204,4 +180,32 @@ func (b *studioFrameBuffer) Write(p []byte) (int, error) {
 		return 0, errStudioFrameUnavailable
 	}
 	return b.data.Write(p)
+}
+
+func encodeStudioFrame(ctx context.Context, file *os.File, format, binary string, ffmpegErr error) ([]byte, error) {
+	if ffmpegErr != nil {
+		return nil, ffmpegErr
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, binary,
+		"-hide_banner", "-loglevel", "error", "-nostdin", "-xerror",
+		"-max_alloc", "67108864", "-cpucount", "1", "-threads", "1", "-filter_threads", "1", "-max_pixels", "16777216",
+		"-protocol_whitelist", "fd", "-f", format, "-i", "fd:",
+		"-map", "0:V:0", "-an", "-sn", "-dn", "-frames:v", "1",
+		"-vf", "scale=w='min(512,iw)':h='min(512,ih)':force_original_aspect_ratio=decrease,setsar=1",
+		"-threads", "1", "-c:v", "mjpeg", "-q:v", "5", "-f", "image2pipe", "pipe:1",
+	)
+	cmd.Env = []string{"LC_ALL=C"}
+	cmd.Stdin = file
+	out := &studioFrameBuffer{}
+	cmd.Stdout = out
+	if err := cmd.Run(); err != nil {
+		return nil, err
+	}
+	if !validStudioJPEG(out.Bytes()) {
+		return nil, errStudioFrameUnavailable
+	}
+	return out.Bytes(), nil
 }

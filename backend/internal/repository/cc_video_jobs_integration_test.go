@@ -14,6 +14,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/server/routes"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -91,7 +92,7 @@ func TestCCVideoCLIPaidHTTP(t *testing.T) {
 	for i, id := range []string{service.CCVideoModel, service.CCVideoPortraitModel} {
 		require.Contains(t, gjson.Get(w.Body.String(), "data.modules.video.models.#.id").String(), `"`+id+`"`)
 		card := gjson.Get(w.Body.String(), `data.modules.video.models.#(id=="`+id+`")`)
-		require.True(t, card.Get("supports_combined_frames_and_references").Bool())
+		require.Equal(t, "false", card.Get("supports_combined_frames_and_references").Raw)
 		for field, limit := range map[string]int64{"max_references": 50, "max_reference_images": 30, "max_reference_audios": 10, "max_reference_videos": 10, "max_prompt_chars": 15000} {
 			require.Equal(t, limit, card.Get(field).Int(), field)
 		}
@@ -111,6 +112,10 @@ func TestCCVideoCLIPaidHTTP(t *testing.T) {
 			rec := m2Call(r, "POST", root+path, token, key, string(b))
 			require.Equal(t, code, rec.Code, rec.Body.String())
 			return rec.Body.String()
+		}
+		if i == 1 {
+			require.Contains(t, call("video/jobs/quote", "", 400), "首尾帧")
+			payload["media"] = payload["media"].(service.CCMediaList)[2:]
 		}
 		quote := call("video/jobs/quote", "", 200)
 		require.Zero(t, up.puts.Load())
@@ -170,6 +175,164 @@ func TestCCVideoReservationSnapshotAndPollLease(t *testing.T) {
 		require.True(t, ok)
 		return service.DurableVideoJob{ID: uuid.NewString(), PublicID: "ccv_" + strings.ReplaceAll(uuid.NewString(), "-", ""), CCPlan: plan, CCQuoteID: quote, Model: plan.LogicalModel, UserID: user.ID, APIKeyID: key.ID, GroupID: g.ID, AccountID: account.ID, RelayOrigin: service.CCVideoOrigin, Resolution: plan.Resolution, Seconds: 30, Multiplier: 1, Currency: plan.Currency, HoldAmount: plan.FinalAmount, ReferenceAmount: plan.FinalAmount, AccountRate: 1}
 	}
+	studio := &apiKeyRepository{sql: integrationDB}
+	makeStudio := func() service.DurableVideoJob {
+		j := makeJob()
+		j.APIKeyID = 0
+		j.StudioRequestID = uuid.NewString()
+		ok, e := studio.ClaimVideoStudioJob(ctx, service.VideoStudioJob{ID: j.StudioRequestID, UserID: j.UserID, GroupID: g.ID, Model: j.Model, Seconds: j.Seconds, Size: "832x480", Fingerprint: "test"})
+		require.NoError(t, e)
+		require.True(t, ok)
+		return j
+	}
+	for _, makeReservation := range []func() service.DurableVideoJob{makeJob, makeStudio} {
+		var held []string
+		for range 5 {
+			j := makeReservation()
+			require.NoError(t, repo.ReserveVideoJob(ctx, j, true))
+			held = append(held, j.ID)
+		}
+		require.ErrorIs(t, repo.ReserveVideoJob(ctx, makeReservation(), true), service.ErrGoodPutVideoLimit)
+		wallet(5, 15)
+		for _, id := range held {
+			ok, e := repo.FinishVideoJob(ctx, id, "failed")
+			require.NoError(t, e)
+			require.True(t, ok)
+		}
+		wallet(20, 0)
+	}
+	archive := func(j service.DurableVideoJob) string {
+		t.Helper()
+		ok, e := repo.MarkCCUpstreamSucceeded(ctx, j.ID, time.Now().Add(2*time.Hour))
+		require.NoError(t, e)
+		require.True(t, ok)
+		token := uuid.NewString()
+		claimed, e := repo.ClaimCCArchiveJob(ctx, token, time.Minute)
+		require.NoError(t, e)
+		require.NotNil(t, claimed)
+		require.Equal(t, j.ID, claimed.ID)
+		return token
+	}
+	timedOut := makeJob()
+	require.NoError(t, repo.ReserveVideoJob(ctx, timedOut, true))
+	require.NoError(t, repo.AttachVideoReceipt(ctx, timedOut.ID, timedOut.PublicID, "native-timeout"))
+	lease := archive(timedOut)
+	exec(`UPDATE cc_video_jobs SET archive_deadline_at=NOW()-INTERVAL '1 second' WHERE id=$1`, timedOut.ID)
+	// Even the escalation scanner cannot steal a live lease or discard a generated hold.
+	admin := &userRepository{sql: integrationDB}
+	due, err := repo.ClaimCCSettleJob(ctx)
+	require.NoError(t, err)
+	require.Nil(t, due)
+	ok, err := repo.ParkCCDelivery(ctx, timedOut.ID, "", "", "")
+	require.NoError(t, err)
+	require.False(t, ok)
+	ok, err = repo.FinishVideoJob(ctx, timedOut.ID, "failed")
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.ErrorIs(t, admin.RequeueCCArchive(ctx, user.ID, timedOut.ID), service.ErrFrozenHoldConflict)
+	exec(`UPDATE cc_video_jobs SET created_at=NOW()-INTERVAL '25 hours',archive_attempts=2,archive_lease_until=NOW()-INTERVAL '1 second',archive_lease_token='',failure_message='https://redacted.invalid/?sig=private' WHERE id=$1`, timedOut.ID)
+	t.Cleanup(func() {
+		_, err := integrationDB.Exec("DELETE FROM ops_alert_events WHERE cc_video_job_id IN (SELECT id FROM cc_video_jobs WHERE user_id=$1)", user.ID)
+		require.NoError(t, err)
+	})
+	ops := &opsRepository{db: integrationDB}
+	rule := &service.OpsAlertRule{Severity: "P0", Name: "CC Video"}
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT id FROM ops_alert_rules WHERE metric_type='cc_video_incident' AND notify_email AND notify_feishu`).Scan(&rule.ID))
+	scan := func(n int) {
+		t.Helper()
+		events, e := ops.SyncCCVideoAlerts(ctx, rule, &g.ID)
+		require.NoError(t, e)
+		require.Len(t, events, n)
+		for _, ev := range events {
+			require.NotContains(t, ev.Description, "private")
+			require.Contains(t, ev.Description, "上游成本已发生")
+			ev.DeliveryPlan = []service.OpsAlertDeliveryTarget{{Channel: service.OpsAlertDeliveryFeishu, Target: service.OpsAlertFeishuTarget}, {Channel: service.OpsAlertDeliveryEmail, Target: "test@example.invalid"}}
+			require.NoError(t, ops.QueueCCVideoAlert(ctx, ev))
+			require.NoError(t, ops.QueueCCVideoAlert(ctx, ev))
+		}
+	}
+	scan(1)
+	scan(0)
+	due, err = repo.ClaimCCSettleJob(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, due)
+	require.Equal(t, timedOut.ID, due.ID)
+	ok, err = repo.ParkCCDelivery(ctx, timedOut.ID, "", "download_incomplete", "media transfer interrupted")
+	require.NoError(t, err)
+	require.True(t, ok)
+	wallet(17, 3)
+	scan(2)
+	scan(0)
+	var count int
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT count(*) FROM ops_alert_deliveries d JOIN ops_alert_events e ON e.id=d.event_id WHERE e.cc_video_job_id=$1`, timedOut.ID).Scan(&count))
+	require.Equal(t, 6, count)
+	delayed, err := repo.FindVideoJob(ctx, timedOut.PublicID, user.ID, key.ID, g.ID)
+	require.NoError(t, err)
+	require.True(t, delayed.CCDeliveryDelayed())
+	report, e := admin.GetUserFrozenHolds(ctx, user.ID)
+	require.NoError(t, e)
+	require.NotEmpty(t, report.Items)
+	require.True(t, report.Items[0].AllowRetryArchive)
+	require.False(t, report.Items[0].Releasable)
+	require.Equal(t, 2, report.Items[0].ArchiveAttempts)
+	release := service.ReleaseFrozenHoldInput{Source: service.FrozenHoldSourceCCVideo, RecordID: timedOut.ID, Action: service.FrozenHoldActionReleaseToBalance, Reason: "permanent loss verified"}
+	_, err = admin.ReleaseUserFrozenHold(ctx, user.ID, release)
+	require.ErrorIs(t, err, service.ErrFrozenHoldConflict)
+	release.ConfirmUnrecoverable = true
+	cold, err := repo.ClaimCCArchiveJob(ctx, "early", time.Minute)
+	require.NoError(t, err)
+	require.Nil(t, cold)
+	exec(`UPDATE cc_video_jobs SET archive_next_attempt_at=NOW() WHERE id=$1`, timedOut.ID)
+	cold, err = repo.ClaimCCArchiveJob(ctx, "cold", time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, cold)
+	require.True(t, cold.CCDeliveryDelayed())
+	_, err = admin.ReleaseUserFrozenHold(ctx, user.ID, release)
+	require.ErrorIs(t, err, service.ErrFrozenHoldConflict)
+	ok, err = repo.ParkCCDelivery(ctx, timedOut.ID, "cold", "not_video", "not a video")
+	require.NoError(t, err)
+	require.True(t, ok)
+	_, err = admin.ReleaseUserFrozenHold(ctx, user.ID, release)
+	require.NoError(t, err)
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT count(*) FROM ops_alert_events WHERE cc_video_job_id=$1 AND status='firing'`, timedOut.ID).Scan(&count))
+	require.Zero(t, count)
+	wallet(20, 0)
+	// Generated holds reserve real funds, not generation slots. Repeat for both lanes.
+	for _, makeHeld := range []func() service.DurableVideoJob{makeJob, makeStudio} {
+		var ids []string
+		for range 5 {
+			j := makeHeld()
+			require.NoError(t, repo.ReserveVideoJob(ctx, j, true))
+			marked, e := repo.AttachCCGeneratedReceipt(ctx, j.ID, j.PublicID, uuid.NewString(), time.Now().Add(20*time.Minute))
+			require.NoError(t, e)
+			require.True(t, marked)
+			tok := uuid.NewString()
+			claimed, e := repo.ClaimCCArchiveJob(ctx, tok, time.Minute)
+			require.NoError(t, e)
+			require.NotNil(t, claimed)
+			require.Equal(t, j.ID, claimed.ID)
+			require.NotNil(t, claimed.UpstreamSucceededAt)
+			parked, e := repo.ParkCCDelivery(ctx, j.ID, tok, "not_video", "invalid video")
+			require.NoError(t, e)
+			require.True(t, parked)
+			ids = append(ids, j.ID)
+		}
+		wallet(5, 15)
+		extra := makeHeld()
+		require.NoError(t, repo.ReserveVideoJob(ctx, extra, true))
+		wallet(2, 18)
+		require.Error(t, repo.ReserveVideoJob(ctx, makeHeld(), true))
+		wallet(2, 18)
+		applied, e := repo.FinishVideoJob(ctx, extra.ID, "failed")
+		require.NoError(t, e)
+		require.True(t, applied)
+		for _, id := range ids {
+			release.RecordID = id
+			_, e = admin.ReleaseUserFrozenHold(ctx, user.ID, release)
+			require.NoError(t, e)
+		}
+		wallet(20, 0)
+	}
 	job := makeJob()
 	setPrice(0.15)
 	require.ErrorIs(t, repo.ReserveVideoJob(ctx, job, true), service.ErrCCQuoteChanged)
@@ -204,30 +367,81 @@ func TestCCVideoReservationSnapshotAndPollLease(t *testing.T) {
 	setPrice(0.5)
 	applied, err := repo.FinishVideoJob(ctx, job.ID, "completed")
 	require.NoError(t, err)
+	require.False(t, applied)
+	wallet(17, 3)
+	exec(`UPDATE cc_video_jobs SET created_at=NOW()-INTERVAL '1 hour' WHERE id=$1`, job.ID)
+	_, err = (&userRepository{sql: integrationDB}).ReleaseUserFrozenHold(ctx, user.ID, service.ReleaseFrozenHoldInput{Source: service.FrozenHoldSourceCCVideo, RecordID: job.ID, Action: service.FrozenHoldActionConfirmCaptured, Reason: "delivery verification"})
+	require.Equal(t, 409, infraerrors.Code(err))
+	require.Contains(t, err.Error(), "FROZEN_HOLD_NO_DELIVERY_ARCHIVE")
+	lease = archive(job)
+	ok, err = repo.ParkCCDelivery(ctx, job.ID, lease, "upstream_temporary", "missing signed media URL")
+	require.NoError(t, err)
+	require.True(t, ok)
+	exec(`UPDATE cc_video_jobs SET created_at=NOW()-INTERVAL '30 hours',upstream_succeeded_at=NOW()-INTERVAL '29 hours' WHERE id=$1`, job.ID)
+	require.ErrorIs(t, admin.RequeueCCArchive(ctx, user.ID+1, job.ID), service.ErrFrozenHoldConflict)
+	require.NoError(t, admin.RequeueCCArchive(ctx, user.ID, job.ID))
+	require.ErrorIs(t, admin.RequeueCCArchive(ctx, user.ID, job.ID), service.ErrFrozenHoldConflict)
+	lease = uuid.NewString()
+	retry, e := repo.ClaimCCArchiveJob(ctx, lease, time.Minute)
+	require.NoError(t, e)
+	require.NotNil(t, retry)
+	require.Equal(t, 1, retry.ArchiveAttempts)
+	require.Greater(t, time.Since(*retry.UpstreamSucceededAt), 24*time.Hour)
+	exec(`UPDATE cc_video_jobs SET archive_deadline_at=NOW()-INTERVAL '1 hour' WHERE id=$1`, job.ID)
+	ok, err = repo.SaveCCPreSettlementDelivery(ctx, job.ID, "wrong-lease", "video/mp4", "", []byte("movie"))
+	require.NoError(t, err)
+	require.False(t, ok)
+	ok, err = repo.SaveCCPreSettlementDelivery(ctx, job.ID, lease, "video/mp4", "", []byte("movie"))
+	require.NoError(t, err)
+	require.True(t, ok)
+	wallet(17, 3)
+	exec(`UPDATE cc_video_jobs SET cleanup_at=NOW() WHERE id=$1`, job.ID)
+	pendingCleanup, err := repo.ClaimCCCleanup(ctx)
+	require.NoError(t, err)
+	require.Nil(t, pendingCleanup)
+	require.NoError(t, repo.FinishCCCleanup(ctx, job.ID))
+	require.NoError(t, admin.RequeueCCArchive(ctx, user.ID, job.ID))
+	exec(`UPDATE cc_video_jobs SET archive_deadline_at=NOW()-INTERVAL '1 hour' WHERE id=$1`, job.ID)
+	applied, err = repo.FinishVideoJob(ctx, job.ID, "completed")
+	require.NoError(t, err)
 	require.True(t, applied)
 	wallet(17, 0)
 	applied, err = repo.FinishVideoJob(ctx, job.ID, "failed")
 	require.NoError(t, err)
 	require.False(t, applied)
 	wallet(17, 0)
-	require.NoError(t, repo.SaveCCDelivery(ctx, job.ID, "video/mp4", []byte("movie")))
+	recovered, err := repo.FindVideoJob(ctx, job.PublicID, user.ID, key.ID, g.ID)
+	require.NoError(t, err)
+	require.NotNil(t, recovered)
+	require.NotNil(t, recovered.ArchivedAt)
+	applied, err = repo.FinishVideoJob(ctx, job.ID, "completed")
+	require.NoError(t, err)
+	require.False(t, applied)
 	data, err := repo.ReadCCDelivery(ctx, job.ID)
 	require.NoError(t, err)
 	require.Equal(t, "movie", string(data))
 	setPrice(0.1)
 	// A successful Studio archive must not cancel an outstanding deletion
 	// retry for its signed inputs. The archive itself belongs to MediaCloud.
-	archived := makeJob()
+	archived := makeStudio()
 	archived.CCInputCount = 52
 	require.NoError(t, repo.ReserveVideoJob(ctx, archived, true))
 	_, err = integrationDB.ExecContext(ctx, `UPDATE cc_video_jobs SET input_count=53 WHERE id=$1`, archived.ID)
 	require.ErrorContains(t, err, "cc_video_jobs_input_count_check")
 	require.NoError(t, repo.AttachVideoReceipt(ctx, archived.ID, archived.PublicID, "native-cleanup"))
+	lease = archive(archived)
+	ok, err = repo.SaveCCPreSettlementDelivery(ctx, archived.ID, lease, "studio", "result-key", nil)
+	require.NoError(t, err)
+	require.True(t, ok)
+	applied, err = repo.FinishVideoJob(ctx, archived.ID, "completed")
+	require.NoError(t, err)
+	require.False(t, applied)
+	wallet(14, 3)
+	exec(`UPDATE video_studio_jobs SET media_object_key='result-key',media_size_bytes=100,media_archived_at=NOW(),media_expires_at=NOW()+INTERVAL '1 day' WHERE id=$1`, archived.StudioRequestID)
 	applied, err = repo.FinishVideoJob(ctx, archived.ID, "completed")
 	require.NoError(t, err)
 	require.True(t, applied)
 	exec(`UPDATE cc_video_jobs SET cleanup_at=NOW() WHERE id=$1`, archived.ID)
-	require.NoError(t, repo.SaveCCDelivery(ctx, archived.ID, "studio", nil))
 	cleanup, err := repo.ClaimCCCleanup(ctx)
 	require.NoError(t, err)
 	require.NotNil(t, cleanup)
@@ -250,4 +464,41 @@ func TestCCVideoReservationSnapshotAndPollLease(t *testing.T) {
 			wallet(11, 3)
 		}
 	}
+
+	// A cold Studio probe succeeds after a full day. Its byte receipt and billing
+	// projection survive the original creation window, with no second charge.
+	held := makeStudio()
+	require.NoError(t, repo.ReserveVideoJob(ctx, held, true))
+	require.NoError(t, repo.AttachVideoReceipt(ctx, held.ID, held.PublicID, "cold-studio"))
+	lease = archive(held)
+	exec(`UPDATE cc_video_jobs SET upstream_succeeded_at=NOW()-INTERVAL '4 minutes' WHERE id=$1`, held.ID)
+	scan(1)
+	ok, err = repo.ParkCCDelivery(ctx, held.ID, lease, "upstream_temporary", "media unavailable")
+	require.NoError(t, err)
+	require.True(t, ok)
+	exec(`UPDATE cc_video_jobs SET created_at=NOW()-INTERVAL '27 hours',upstream_succeeded_at=NOW()-INTERVAL '26 hours',archive_next_attempt_at=NOW(),archive_deadline_at=NOW()-INTERVAL '25 hours' WHERE id=$1`, held.ID)
+	exec(`UPDATE video_studio_jobs SET created_at=NOW()-INTERVAL '27 hours' WHERE id=$1`, held.StudioRequestID)
+	cold, err = repo.ClaimCCArchiveJob(ctx, "cold-studio-lease", time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, cold)
+	require.Equal(t, held.ID, cold.ID)
+	ok, err = repo.SaveCCPreSettlementDelivery(ctx, held.ID, "cold-studio-lease", "video/mp4", "", []byte("movie"))
+	require.NoError(t, err)
+	require.True(t, ok)
+	scan(0)
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT count(*) FROM ops_alert_events WHERE cc_video_job_id=$1 AND status='firing'`, held.ID).Scan(&count))
+	require.Zero(t, count)
+	capture := service.ReleaseFrozenHoldInput{Source: service.FrozenHoldSourceCCVideo, RecordID: held.ID, Action: service.FrozenHoldActionConfirmCaptured, Reason: "verified"}
+	_, err = admin.ReleaseUserFrozenHold(ctx, user.ID, capture)
+	require.NoError(t, err)
+	wallet(8, 3)
+	applied, err = repo.FinishVideoJob(ctx, held.ID, "completed")
+	require.NoError(t, err)
+	require.False(t, applied)
+	wallet(8, 3)
+	visible, e := repo.CCStudioJob(ctx, user.ID, held.StudioRequestID)
+	require.NoError(t, e)
+	require.Equal(t, "completed", visible.Visible(time.Now()).Status)
+	require.NotNil(t, visible.ChargedAmount)
+	require.Equal(t, 3.0, *visible.ChargedAmount)
 }

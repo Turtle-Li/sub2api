@@ -762,7 +762,7 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 	filePath := fs.String("file", "", "VideoStudio JSON payload file")
 	var first, last string
 	for name, dst := range map[string]*string{"first-frame": &first, "last-frame": &last} {
-		fs.Func(name, "Frame image file or public HTTP(S) URL", func(value string) error {
+		fs.Func(name, "Frame image file or public HTTP(S) URL (Seedance: do not mix with --ref, --ref-image, --ref-audio or --ref-video)", func(value string) error {
 			if *dst != "" || value == "" {
 				return fmt.Errorf("--%s requires one nonempty image", name)
 			}
@@ -937,42 +937,57 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 	var pollJobID string
 	if err != nil {
 		var apiErr *client.APIError
-		if *wait && errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusConflict &&
+		if !errors.As(err, &apiErr) && (transientJobRead(err) || ctx.Err() != nil) {
+			return nil, videoPollError(resolvedReqID)
+		}
+		if apiErr != nil && apiErr.RetryPolicy == "poll_only" && apiErr.ResourceID == "" {
+			apiErr.ResourceID = resolvedReqID
+			return nil, apiErr
+		}
+		if *wait && errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusConflict || apiErr.StatusCode == http.StatusServiceUnavailable) &&
 			strings.EqualFold(strings.TrimSpace(apiErr.RetryPolicy), "poll_only") &&
 			strings.TrimSpace(apiErr.ResourceID) != "" {
 			pollJobID = strings.TrimSpace(apiErr.ResourceID)
 			if a.Stderr != nil {
-				_, _ = fmt.Fprintf(a.Stderr, "ttai notice: submission returned 409 poll_only; polling existing job %s without resubmitting\n", pollJobID)
+				_, _ = fmt.Fprintf(a.Stderr, "ttai notice: submission returned %d poll_only; polling existing job %s without resubmitting\n", apiErr.StatusCode, pollJobID)
 			}
 		} else {
 			return nil, err
 		}
-	}
-	if !*wait {
-		return raw, nil
 	}
 	if pollJobID == "" {
 		var receipt struct {
 			ID string `json:"id"`
 		}
 		if err := json.Unmarshal(raw, &receipt); err != nil || receipt.ID == "" {
-			return raw, nil
+			return nil, videoPollError(resolvedReqID)
 		}
 		pollJobID = receipt.ID
 	}
+	if !*wait {
+		return raw, nil
+	}
+	if a.Stderr != nil {
+		_, _ = fmt.Fprintf(a.Stderr, "ttai video job_id=%s\n", pollJobID)
+	}
 	finalRaw, err := a.pollJobUntilTerminal(ctx, api, "/video/jobs/"+url.PathEscape(pollJobID), *pollInterval)
 	if err != nil {
-		return nil, err
+		var apiErr *client.APIError
+		if errors.As(err, &apiErr) {
+			apiErr.ResourceID, apiErr.RetryPolicy = pollJobID, "poll_only"
+			return nil, apiErr
+		}
+		return nil, videoPollError(pollJobID)
 	}
 	if failErr := inspectVideoWaitFailure(pollJobID, finalRaw); failErr != nil {
 		return nil, failErr
 	}
 	if strings.TrimSpace(*outPath) != "" {
-		retryWait := 2 * time.Second
+		retryWait := 5 * time.Second
 		if *pollInterval > 0 && *pollInterval < retryWait {
 			retryWait = *pollInterval
 		}
-		n, ct, dlErr := downloadVideoContentWhenReady(ctx, api.c, "/video/jobs/"+url.PathEscape(pollJobID)+"/content", *outPath, retryWait, 30)
+		n, ct, dlErr := a.downloadVideoContentWhenReady(ctx, api.c, pollJobID, *outPath, retryWait, 60)
 		if dlErr != nil {
 			return nil, dlErr
 		}
@@ -995,7 +1010,11 @@ func isVideoContentNotReady(err error) bool {
 
 // downloadVideoContentWhenReady retries read-only video content downloads when a
 // freshly completed job is still finalizing its COS archive (409 video_not_ready).
-func downloadVideoContentWhenReady(ctx context.Context, c *client.Client, endpoint, outPath string, retryInterval time.Duration, maxAttempts int) (int64, string, error) {
+func (a *App) downloadVideoContentWhenReady(ctx context.Context, c *client.Client, jobID, outPath string, retryInterval time.Duration, maxAttempts int) (int64, string, error) {
+	endpoint := "/video/jobs/" + url.PathEscape(jobID) + "/content"
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	pending := &client.APIError{StatusCode: 409, Code: "VIDEO_ARCHIVE_PENDING", ResourceID: jobID, RetryPolicy: "poll_only", Message: fmt.Sprintf("请勿重复生成，请运行 ttai video download %s --out %q", jobID, outPath)}
 	if maxAttempts < 1 {
 		maxAttempts = 1
 	}
@@ -1004,17 +1023,59 @@ func downloadVideoContentWhenReady(ctx context.Context, c *client.Client, endpoi
 	}
 	for attempt := 1; ; attempt++ {
 		n, ct, err := c.DownloadAuthenticated(ctx, endpoint, nil, outPath)
-		if err == nil || attempt >= maxAttempts || !isVideoContentNotReady(err) {
-			return n, ct, err
+		if err == nil {
+			return n, ct, nil
 		}
-		timer := time.NewTimer(retryInterval)
+		var apiErr *client.APIError
+		if errors.As(err, &apiErr) && strings.EqualFold(apiErr.Code, "video_delivery_delayed") {
+			return 0, "", videoDelayedError(jobID)
+		}
+		if !isVideoContentNotReady(err) && !transientJobRead(err) {
+			if errors.As(err, &apiErr) {
+				apiErr.ResourceID, apiErr.RetryPolicy = jobID, "poll_only"
+				if apiErr.Code == "EXTERNAL_DOWNLOAD_FAILED" {
+					apiErr.Message = "视频存储暂时无法下载"
+				}
+				apiErr.Message += "；" + pending.Message
+				return 0, "", apiErr
+			}
+			return 0, "", &client.APIError{Code: "VIDEO_DOWNLOAD_FAILED", ResourceID: jobID, RetryPolicy: "poll_only", Message: "视频下载失败，请检查网络与输出路径；" + pending.Message}
+		}
+		if a.Stderr != nil && isVideoContentNotReady(err) {
+			_, _ = fmt.Fprintf(a.Stderr, "视频 %s 正在归档，请勿重复生成（%d/%d）\n", jobID, attempt, maxAttempts)
+		}
+		if attempt >= maxAttempts {
+			return 0, "", pending
+		}
+		delay := min(retryInterval*time.Duration(attempt), 5*time.Second)
+		if errors.As(err, &apiErr) && apiErr.RetryAfter > 0 {
+			delay = time.Duration(min(apiErr.RetryAfter, 300)) * time.Second
+		}
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return 0, "", ctx.Err()
+			return 0, "", pending
 		case <-timer.C:
 		}
 	}
+}
+
+func transientJobRead(err error) bool {
+	var apiErr *client.APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.StatusCode == 408 || apiErr.StatusCode == 429 || apiErr.StatusCode >= 500
+	}
+	var transport *url.Error
+	return errors.As(err, &transport) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) || errors.Is(err, context.DeadlineExceeded)
+}
+
+func videoDelayedError(id string) *client.APIError {
+	return &client.APIError{StatusCode: 409, Code: "video_delivery_delayed", ResourceID: id, RetryPolicy: "poll_only", RetryAfter: 300, Message: fmt.Sprintf("视频已生成，费用冻结中，尚未扣款。切勿重新生成。请稍后运行 ttai video get %s 或 ttai video download %s --out <path>", id, id)}
+}
+
+func videoPollError(id string) *client.APIError {
+	return &client.APIError{StatusCode: 409, Code: "VIDEO_JOB_UNCERTAIN", ResourceID: id, RetryPolicy: "poll_only", Message: fmt.Sprintf("任务状态待核对，请勿重复生成，请运行 ttai video get %s --json", id)}
 }
 
 func inspectVideoWaitFailure(jobID string, finalRaw json.RawMessage) error {
@@ -1038,6 +1099,9 @@ func inspectVideoWaitFailure(jobID string, finalRaw json.RawMessage) error {
 	st := strings.ToLower(firstNonEmpty(summary.Status, summary.State))
 	switch st {
 	case "completed", "succeeded":
+		if summary.BillingReview {
+			return videoBillingReviewError(jobID)
+		}
 		return nil
 	case "uncertain", "review":
 		return &client.APIError{
@@ -1069,23 +1133,50 @@ func inspectVideoWaitFailure(jobID string, finalRaw json.RawMessage) error {
 	}
 }
 
+func videoBillingReviewError(jobID string) *client.APIError {
+	err := videoPollError(jobID)
+	err.Message = "视频结算待核对（billing_review=true）；" + err.Message
+	return err
+}
+
 func (a *App) pollJobUntilTerminal(ctx context.Context, api *apiHelper, path string, interval time.Duration) (json.RawMessage, error) {
 	if interval <= 0 {
 		interval = 10 * time.Second
 	}
+	failures := 0
 	for {
 		raw, err := api.doJSONGet(ctx, path, nil)
 		if err != nil {
-			return nil, err
+			if !strings.HasPrefix(path, "/video/jobs/") || ctx.Err() != nil || !transientJobRead(err) || failures >= 5 {
+				return nil, err
+			}
+			failures++
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(min(interval<<(failures-1), 15*time.Second)):
+				continue
+			}
 		}
+		failures = 0
 		var state struct {
-			Status string `json:"status"`
-			State  string `json:"state"`
+			Phase         string `json:"phase"`
+			ReviewReason  string `json:"review_reason"`
+			Status        string `json:"status"`
+			State         string `json:"state"`
+			BillingReview bool   `json:"billing_review"`
 		}
 		if err := json.Unmarshal(raw, &state); err != nil {
 			return nil, fmt.Errorf("invalid job status JSON from %s: %w", path, err)
 		}
 		st := strings.ToLower(firstNonEmpty(state.Status, state.State))
+		if strings.HasPrefix(path, "/video/jobs/") && (state.Phase == "delivery_delayed" || state.ReviewReason == "archive_stalled" || st == "archive_stalled") {
+			id, _ := url.PathUnescape(strings.TrimPrefix(path, "/video/jobs/"))
+			return nil, videoDelayedError(id)
+		}
+		if state.BillingReview && strings.HasPrefix(path, "/video/jobs/") && (st == "completed" || st == "succeeded") {
+			return nil, videoBillingReviewError(strings.TrimPrefix(path, "/video/jobs/"))
+		}
 		switch st {
 		case "completed", "succeeded", "failed", "cancelled", "canceled", "expired", "review", "uncertain", "output_deleted":
 			return raw, nil

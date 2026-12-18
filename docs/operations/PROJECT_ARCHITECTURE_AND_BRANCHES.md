@@ -8,6 +8,8 @@
 
 ## 一、仓库与目录结构总览
 
+Core 待发布迁移（2026-12-18）：`backend/migrations/fork_202612181140_cc_video_delivery_and_concurrency.sql` 增加交付凭证、租约及并发索引；`fork_202612181230_cc_video_ops_alerts.sql` 增加逐任务告警、部分唯一索引与冷抢救索引。
+
 仓库根路径（本地工作树内均为 `sub2api-src/`）：
 
 ```text
@@ -87,7 +89,7 @@ sub2api-src/
 | 分支 | 位置 | 当前 HEAD | 用途与状态 |
 | --- | --- | --- | --- |
 | `t3/weighted-account-scheduling` | 隔离 T3 工作树 `sub2api-src/` | 已合入本地 `main` | 同优先级账号级无放回加权随机调度；已独立复核并合入本地 `main`，未推送、未发布 |
-| `main` | `/Users/lijiayu/auto_work/sub2 api/sub2api-src` | 与 `fork/main` 实时同步 | 主工作区主分支（线上正式发布主干） |
+| `main` | `/Users/lijiayu/auto_work/sub2 api/sub2api-src` | 本地 `ccb4ca01f5`，另有未提交变更 | 主工作区；2026-12-18 CC 视频交付 P0 与 Seedance 素材互斥尚未提交、推送或发布 |
 | `t3/merge-upstream-v0.2.28` | 独立 T3 工作树（`sub2api-src/`） | 已同步 `fork/main` | 上游 `v0.2.28`（`aa5d53fe81`）双父合并及 CI/竞态收口；CI `#48012879832` **6/6 全绿**，已于 2026-12-08 完成东京生产蓝绿（`sub2api-blue`）+ `sub2api-worker` 上线验收 |
 | `t3/sub2api-phase4-modular-split` | 独立 T3 工作树（`sub2api-src/`） | 已同步 `fork/main` | WP4-1A/B 进程拆分与蓝绿发布适配代码（`3de4c59910`）已推送 `fork/main`、CI `#47805726520` 6/6 全绿，并已完成东京生产 **WP4-1A (`all`) → WP4-1B (`gateway + sub2api-worker`)** 切流与长稳验收 |
 | `t3/ws-ingress-slot-leak-wave1` | 独立 T3 工作树（`sub2api-src/`） | 已同步 `fork/main` | Responses WebSocket 入站生命周期 Wave 1（`abc16e2d2a`）；已完成独立逐行复核与全套 `-race` 验收，并随 `5f07a14638` 于 2026-12-08 完成东京生产上线 |
@@ -162,6 +164,7 @@ sub2api-src/
 
 | 模块 | 归属阶段 | 数据表（迁出 / 留 Core） | 独立服务状态 | 迁移与 E2E 验证 | 生产切流状态 | Core 原代码精简状态 |
 | --- | --- | --- | --- | --- | --- | --- |
+| CC 视频交付与冻结处置 | 留 Core | `cc_video_jobs`、`video_studio_jobs`、`ops_alert_events`、`ops_alert_deliveries` | Core 归档与结算 worker，配套 CLI | [隔离 PG/Redis 测试](../../backend/internal/repository/cc_video_jobs_integration_test.go)、[处置与验证](../features/CC_VIDEO_DELIVERY.md) | 未发布 | Seedance 首尾帧与参考素材混用在冻结前拒绝；禁止上游成功后自动退款；归档凭证先于扣款 |
 | 账号调度权重 | 留 Core | `accounts.extra.scheduling_weight` | 不拆分 | [本地单测](../features/ACCOUNT_SCHEDULING_WEIGHT.md)，无迁移 | 未发布 | 不改变粘性、并发及付费池边界 |
 | **`ext_bridge` + `sub2-ext` 底座（含 `echo`）** | Phase 1a | `ext_internal_nonces`, `ext_outbox_jobs`（硅谷独占） | ✅ 已完成 | ✅ 双 PG/Redis 双进程 `-race` 零跳过 | ✅ **已切流 `ext`**（公网 `/api/v1/ext-echo/public` 200 OK） | 不适用（底座长期留存） |
 | **`rewards`（含 75 卡藏卡）** | Phase 1b / Phase 3 | 迁出 12 表（165 行）+ 挑战码表 / 留 Core 5 张钱包账本表 | ✅ 已完成 | ✅ 12 表正反向迁移 + 丢 200 重放 + 409 撤销 E2E 全绿 | ✅ **已切流 `ext`**（12 表 165 行双次 SHA-256 校验通过；`policy-sync` & `users/lookup` 200 OK） | ✅ **Phase 3 WP3-2 已完成**（净减 6,646 行，移除 `CardCollectionService` Worker；仅留账本 3 管理路由 + 6 内部接口 + `RemoteCardDropSink`） |
@@ -185,6 +188,7 @@ sub2api-src/
 
 ## 五、后续路线图与阶段门禁
 
+- CC 视频交付：两条新迁移须按顺序先于新 worker；上线前另行授权验证真实 COS、上游及飞书/邮件。同步检查自定义视频 AI 指南是否仍推荐混传（内置指南已更新）。回滚前隔离旧轮询、退款和清理逻辑，核对已生成未结算冻结单，禁止旧版本接管这些任务。
 - 账号调度权重：已完成独立代码审查、后端 `-race` 测试与前端账号/i18n 复测并合入本地 `main`，暂未推送 `fork/main` 或发布。冻结词典测试与现行词典有既存差异，保持 Phase 0 基线不动。
 
 1. **Phase 2（✅ 已完成本地开发、迁移与双进程 E2E 验收）：`shop` 自营商城独立迁入 `services/sub2-ext/`**
@@ -219,6 +223,7 @@ sub2api-src/
 
 | 你要改的内容 | 线上实际运行位置 | 必须修改的代码目录 | 发布目标 |
 | --- | --- | --- | --- |
+| CC 视频归档、冻结处置和告警 | Core（本轮仅本地） | `backend/internal/{service,repository}/cc_video_jobs.go`、`repository/ops_repo_cc_video.go`、`cli/internal/commands/` | Core 与 CLI 分别验收 |
 | **自营商城（`shop`）后端业务**：商品/SKU/价格、履约单状态机、买家信息加解密、自动发卡/Daypass 客户端、邮件/飞书通知编排、4 张 `shop_*` 表 | 硅谷 `sub2-ext`（`ykkk-sv`） | `services/sub2-ext/internal/shop/`、`services/sub2-ext/internal/shopaction/`、`services/sub2-ext/internal/migrations/` | **必须发布硅谷 `sub2-ext`**（若同步改了内部契约，再发东京 Core） |
 | **自营商城（`shop`）前端 / 支付 / 退款 / 鉴权 / 内部窄接口**：商城页面 UI、支付宝/微信/统一支付下单与回调、退款、`payment_orders`、Step-Up 合规守卫、`POST /api/v1/shop/orders`、`/internal/v1/shop/*` | 东京 Core（`sub2api-aws-candidate`） | `frontend/`、`backend/internal/server/routes/shop.go`、`backend/internal/handler/internal_shop_handler.go`、`backend/internal/service/payment_shop.go`、`shop_ext_*.go` | **必须发布东京 Core** |
 | **互动奖励（`rewards`）后端业务**：签到、农场、转盘、小游戏、75 卡藏卡、开包、掉落已读状态、12 张奖励/藏卡表 | 硅谷 `sub2-ext`（`ykkk-sv`） | `services/sub2-ext/internal/rewards/`、`services/sub2-ext/internal/migrations/` | **必须发布硅谷 `sub2-ext`** |

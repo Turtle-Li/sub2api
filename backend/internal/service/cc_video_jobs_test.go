@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -114,11 +115,72 @@ func (r *ccTestLedger) AttachVideoReceipt(_ context.Context, _, _, native string
 func (r *ccTestLedger) ClaimCCCleanup(context.Context) (*DurableVideoJob, error) { return nil, nil }
 func (r *ccTestLedger) FinishCCCleanup(context.Context, string) error            { return nil }
 func (r *ccTestLedger) ClaimVideoJob(context.Context) (*DurableVideoJob, error) {
-	if r.job.State != "pending" {
+	if r.job.State != "pending" || r.job.DeliveryPhase != "" {
 		return nil, nil
 	}
 	j := r.job
 	return &j, nil
+}
+func (r *ccTestLedger) AttachCCGeneratedReceipt(ctx context.Context, id, publicID, native string, deadline time.Time) (bool, error) {
+	if err := r.AttachVideoReceipt(ctx, id, publicID, native); err != nil {
+		return false, err
+	}
+	return r.MarkCCUpstreamSucceeded(ctx, id, deadline)
+}
+func (r *ccTestLedger) MarkCCUpstreamSucceeded(_ context.Context, id string, end time.Time) (bool, error) {
+	if r.job.ID != id || r.job.DeliveryPhase != "" {
+		return false, nil
+	}
+	r.job.DeliveryPhase, r.job.ArchiveDeadlineAt = "archiving", &end
+	return true, nil
+}
+func (r *ccTestLedger) ClaimCCArchiveJob(_ context.Context, token string, _ time.Duration) (*DurableVideoJob, error) {
+	if r.job.DeliveryPhase != "archiving" || r.job.ArchiveLeaseToken != "" {
+		return nil, nil
+	}
+	r.job.ArchiveAttempts++
+	r.job.ArchiveLeaseToken = token
+	j := r.job
+	return &j, nil
+}
+func (r *ccTestLedger) ClaimCCSettleJob(context.Context) (*DurableVideoJob, error) {
+	if r.job.DeliveryPhase != "archived" || r.job.State == "completed" {
+		return nil, nil
+	}
+	j := r.job
+	return &j, nil
+}
+func (r *ccTestLedger) MarkCCArchiveRetry(_ context.Context, id, token string, _ time.Time, code, msg string) error {
+	if r.job.ID == id && r.job.ArchiveLeaseToken == token {
+		r.job.ArchiveLeaseToken = ""
+		r.job.FailureCode = code
+		r.job.FailureMessage = msg
+	}
+	return nil
+}
+func (r *ccTestLedger) SaveCCPreSettlementDelivery(_ context.Context, id, token, kind, key string, b []byte) (bool, error) {
+	if r.job.ID != id || r.job.ArchiveLeaseToken != token || r.job.DeliveryPhase != "archiving" {
+		return false, nil
+	}
+	r.job.DeliveryPhase, r.job.CCDeliveryType, r.job.CCDeliveryObjectKey, r.data = "archived", kind, key, b
+	return true, nil
+}
+func (r *ccTestLedger) RecordCCFailureDetail(_ context.Context, _, code, msg string) error {
+	r.job.FailureCode, r.job.FailureMessage = code, msg
+	return nil
+}
+func (r *ccTestLedger) ParkCCDelivery(ctx context.Context, id, token, code, msg string) (bool, error) {
+	expired := r.job.ArchiveDeadlineAt != nil && !time.Now().Before(*r.job.ArchiveDeadlineAt)
+	owned := token != "" && r.job.ArchiveLeaseToken == token && r.job.DeliveryPhase == "archiving"
+	if r.job.ID != id || (!owned && !expired) || (r.job.State != "pending" && r.job.State != "review") {
+		return false, nil
+	}
+	r.job.DeliveryPhase = "delivery_failed"
+	_ = r.RecordCCFailureDetail(ctx, id, code, msg)
+	r.job.State = "review"
+	r.job.ReviewReason = "archive_stalled"
+	r.job.ArchiveLeaseToken = ""
+	return true, nil
 }
 func (r *ccTestLedger) FinishVideoJob(_ context.Context, _, state string) (bool, error) {
 	r.finishes++
@@ -156,6 +218,7 @@ func TestCCVideoDispatchOnceAndArchive(t *testing.T) {
 		name, create, poll, want string
 		lost                     bool
 	}{
+		{"sync", `{"status":"SUCCEEDED","task_id":"native"}`, `{"status":"SUCCEEDED","object":"https://cdn.example.org/result.mp4"}`, "completed", false},
 		{"success", `{"status":"RUNNING","task_id":"native"}`, `{"status":"SUCCEEDED","usage":{"duration_seconds":5},"object":"https://cdn.example.org/result.mp4?sig=private"}`, "completed", false},
 		{"cos", `{"status":"PENDING","task_id":"native"}`, `{"status":"SUCCEEDED","object":"https://cdn.example.org/result.mp4?sig=private"}`, "completed", false},
 		{"failure", `{"status":"PENDING","task_id":"native"}`, `{"status":"FAILED: rejected"}`, "failed", false},
@@ -188,7 +251,7 @@ func TestCCVideoDispatchOnceAndArchive(t *testing.T) {
 					require.Equal(t, "/v1/videos", req.URL.Path)
 					data, err := io.ReadAll(req.Body)
 					require.NoError(t, err)
-					require.JSONEq(t, `{"model":"cc-sd2.5-t-480","input":{"prompt":"waves"},"parameters":{"resolution":"480p","ratio":"16:9","duration":30}}`, string(data))
+					require.JSONEq(t, `{"model":"cc-sd2.5-t-480","input":{"prompt":"waves"},"parameters":{"resolution":"480p","ratio":"16:9","duration":30,"prompt_extend":false,"watermark":false}}`, string(data))
 					if tc.name == "disconnect" {
 						return nil, io.ErrUnexpectedEOF
 					}
@@ -217,13 +280,24 @@ func TestCCVideoDispatchOnceAndArchive(t *testing.T) {
 				require.NotContains(t, CCVideoPublic(found), "task_id")
 			}
 			require.Zero(t, polls)
+			if tc.name == "sync" {
+				require.Equal(t, "archiving", job.DeliveryPhase)
+			}
 			gw.reconcileCCVideo(ctx)
+			if tc.want == "completed" {
+				require.Equal(t, "archiving", repo.job.DeliveryPhase)
+				require.Zero(t, repo.finishes)
+				require.True(t, gw.reconcileCCArchive(ctx))
+				require.Equal(t, "archived", repo.job.DeliveryPhase)
+			}
 			gw.reconcileCCVideo(ctx)
 			require.Equal(t, 1, posts)
 			require.Equal(t, 1, repo.finishes)
 			require.Equal(t, tc.want, repo.job.State)
 			if tc.poll == "" {
 				require.Zero(t, polls)
+			} else if tc.want == "completed" && tc.name != "sync" {
+				require.Equal(t, 2, polls)
 			} else {
 				require.Equal(t, 1, polls)
 			}
@@ -284,6 +358,132 @@ func TestCCVideoSubmitRejectsStaleLivePrice(t *testing.T) {
 	require.Equal(t, 2.3, ledger.job.HoldAmount)
 	require.True(t, ValidCCReservation(ledger.job, k.Group, 1, accounts))
 	require.Equal(t, 1, posts)
+}
+
+func TestCCVideo4xxSettlementAndCooldown(t *testing.T) {
+	for code, body := range map[int]string{400: `{"error":{"code":"model_not_found","message":"Invalid model"}}`, 403: "无可用渠道", 404: `{"message":"channel unavailable"}`} {
+		resetCCVideoCatalogForTest(t)
+		k, _ := ccTestCard(CCVideoModel)
+		r := &ccTestLedger{}
+		gw := ccTestGateway(r, goodPutReconcileTransport{call: func(req *http.Request, _ int64) (*http.Response, error) {
+			require.Equal(t, "POST", req.Method)
+			resp := ccTestHTTP(body)
+			resp.StatusCode = code
+			return resp, nil
+		}})
+		j, err := gw.SubmitCCVideoJob(t.Context(), k, &CCVideoRequest{Prompt: "waves", Size: "832x480", Seconds: 5, Model: CCVideoModel})
+		require.NoError(t, err)
+		require.Equal(t, "failed", j.State)
+		require.Equal(t, "model_unavailable_upstream", j.FailureCode)
+		require.Equal(t, j.HoldAmount, r.refunded)
+		require.Len(t, ccCatalogRefresh, 1)
+		_, cool := currentCCVideoCatalog()
+		require.True(t, cool[j.CCPlan.UpstreamModel].After(time.Now()))
+	}
+	rejection, ok := ccRejectionBytes([]byte(`{"code":"model_not_found"}`), 404)
+	require.True(t, ok && rejection.ChannelUnavailable)
+	_, ok = ccRejectionBytes([]byte(`{"error":"model_not_found","data":{"task_id":"accepted"}}`), 404)
+	require.False(t, ok)
+}
+
+type ccSlowArchiveLedger struct {
+	*ccTestLedger
+	entered, release, polled chan struct{}
+	once                     sync.Once
+}
+
+func (r *ccSlowArchiveLedger) CCVideoJobs() CCVideoJobRepository { return r }
+func (r *ccSlowArchiveLedger) ClaimCCArchiveJob(ctx context.Context, _ string, _ time.Duration) (*DurableVideoJob, error) {
+	r.once.Do(func() { close(r.entered) })
+	select {
+	case <-r.release:
+	case <-ctx.Done():
+	}
+	return nil, nil
+}
+func (r *ccSlowArchiveLedger) ClaimVideoJob(context.Context) (*DurableVideoJob, error) {
+	select {
+	case <-r.entered:
+		select {
+		case r.polled <- struct{}{}:
+		default:
+		}
+	default:
+	}
+	return nil, nil
+}
+
+func TestCCVideoSlowArchiveDoesNotBlockStatus(t *testing.T) {
+	r := &ccSlowArchiveLedger{ccTestLedger: &ccTestLedger{}, entered: make(chan struct{}), release: make(chan struct{}), polled: make(chan struct{}, 1)}
+	gw := ccTestGateway(r.ccTestLedger, goodPutReconcileTransport{})
+	gw.usageBillingRepo = r
+	stop := gw.startCCVideoReconciliation()
+	defer stop()
+	defer close(r.release)
+	signalCCArchiveWork()
+	select {
+	case <-r.polled:
+	case <-time.After(7 * time.Second):
+		t.Fatal("status worker blocked behind archive")
+	}
+}
+
+func TestCCVideoArchiveRecoveryAndPark(t *testing.T) {
+	for _, mode := range []string{"recovery", "deadline", "settlement-deadline", "permanent", "transient"} {
+		t.Run(mode, func(t *testing.T) {
+			deadline := time.Now().Add(ccArchiveDeliveryDeadline)
+			r := &ccTestLedger{job: DurableVideoJob{ID: "test", NativeID: "native", RelayOrigin: CCVideoOrigin, State: "pending", AccountID: 17, APIKeyID: 9, HoldAmount: 6, DeliveryPhase: "archiving", ArchiveDeadlineAt: &deadline, CreatedAt: time.Now()}}
+			gw := ccTestGateway(r, goodPutReconcileTransport{call: func(req *http.Request, _ int64) (*http.Response, error) {
+				require.NotContains(t, []string{"deadline", "settlement-deadline", "recovery"}, mode)
+				require.Equal(t, "GET", req.Method)
+				if req.URL.Host == "cdn.example.org" {
+					res := ccTestHTTP("not a video file")
+					if mode == "transient" {
+						res.StatusCode = 503
+					}
+					return res, nil
+				}
+				return ccTestHTTP(`{"status":"SUCCEEDED","object":"https://cdn.example.org/movie.mp4"}`), nil
+			}})
+			switch mode {
+			case "recovery":
+				r.job.DeliveryPhase = "archived"
+				r.job.CCDeliveryType = "video/mp4"
+				r.data = []byte("movie")
+				require.True(t, gw.reconcileCCSettle(t.Context()))
+				require.False(t, gw.reconcileCCSettle(t.Context()))
+				require.Equal(t, "completed", r.job.State)
+				require.Equal(t, 1, r.finishes)
+				require.Zero(t, r.refunded)
+				return
+			case "settlement-deadline":
+				r.job.DeliveryPhase = "archived"
+				deadline = time.Now().Add(-time.Second)
+				require.True(t, gw.reconcileCCSettle(t.Context()))
+				require.Equal(t, "completed", r.job.State)
+				require.Equal(t, 1, r.finishes)
+				require.Zero(t, r.refunded)
+				return
+			case "deadline":
+				deadline = time.Now().Add(-time.Second)
+				require.True(t, gw.reconcileCCArchive(t.Context()))
+			default:
+				if mode == "transient" {
+					for range ccArchiveMaxAttempts - 1 {
+						require.True(t, gw.reconcileCCArchive(t.Context()))
+						require.Equal(t, "pending", r.job.State)
+						require.Zero(t, r.finishes)
+					}
+				}
+				require.True(t, gw.reconcileCCArchive(t.Context()))
+			}
+			require.Equal(t, "review", r.job.State)
+			require.Equal(t, "archive_stalled", r.job.ReviewReason)
+			require.Zero(t, r.finishes)
+			require.Zero(t, r.refunded)
+			require.False(t, gw.reconcileCCArchive(t.Context()))
+		})
+	}
 }
 
 func TestCCVideo503SettlementAndCooldown(t *testing.T) {
@@ -491,10 +691,12 @@ func TestCCVideoObjectKeysRespectDeliveryCOSPrefix(t *testing.T) {
 	require.Contains(t, sentBody, "https://cos.example.org/"+prefix+"cc-private/inputs/"+job.ID+"/0?sig=private")
 
 	gw.reconcileCCVideo(ctx)
+	require.True(t, gw.reconcileCCArchive(ctx))
 	require.Equal(t, "completed", ledger.job.State)
 	require.Equal(t, "cos", ledger.job.CCDeliveryType)
 	require.Contains(t, cos.puts, prefix+"cc-private/inputs/"+job.ID+"/0")
-	require.Contains(t, cos.puts, prefix+"cc-private/results/"+job.ID)
+	require.True(t, strings.HasPrefix(ledger.job.CCDeliveryObjectKey, prefix+"cc-private/results/"+job.ID+"-"))
+	require.Contains(t, cos.puts, ledger.job.CCDeliveryObjectKey)
 	require.Contains(t, cos.deleted, prefix+"cc-private/inputs/"+job.ID+"/0")
 
 	rc, _, ct, err := gw.OpenCCVideo(ctx, &ledger.job)
@@ -506,7 +708,7 @@ func TestCCVideoObjectKeysRespectDeliveryCOSPrefix(t *testing.T) {
 	require.Equal(t, "video/mp4", ct)
 
 	gw.cleanupCC(ctx, ledger, ledger.job)
-	require.Contains(t, cos.deleted, prefix+"cc-private/results/"+job.ID)
+	require.Contains(t, cos.deleted, ledger.job.CCDeliveryObjectKey)
 }
 
 func TestCCVideoConcurrentInlineUploadPreservesOrder(t *testing.T) {
@@ -582,6 +784,7 @@ func TestCCVideoArchiveFollowsSafeHTTPSRedirectAndBlocksUnsafeTargets(t *testing
 		_, err = gw.SubmitCCVideoJob(ctx, k, req)
 		require.NoError(t, err)
 		gw.reconcileCCVideo(ctx)
+		require.True(t, gw.reconcileCCArchive(ctx))
 		require.Equal(t, "completed", ledger.job.State)
 		require.Equal(t, "cos", ledger.job.CCDeliveryType)
 		require.Equal(t, []string{"plcdn.meaicc.com", "bucket.r2.cloudflarestorage.com"}, visited)
@@ -722,4 +925,163 @@ func (r *ccReviewClaimLedger) ClaimVideoJob(context.Context) (*DurableVideoJob, 
 	}
 	j := r.job
 	return &j, nil
+}
+
+func TestCCVideoUnavailableModelUsesWalletGrants(t *testing.T) {
+	resetCCVideoCatalogForTest(t)
+	for _, sku := range ccSKUs[CCVideoModel] {
+		markCCUpstreamModelCooldown(sku.ID, time.Minute)
+	}
+	k, _ := ccTestCard(CCVideoModel)
+	gw := ccTestGateway(&ccTestLedger{}, goodPutReconcileTransport{})
+	var unavailable []CreativeUnavailableModel
+	models, err := gw.videoStudioModelsWithAvailability(t.Context(), []videoCatalogueWallet{{key: k, factor: 1}}, &unavailable)
+	require.NoError(t, err)
+	require.Empty(t, models)
+	require.Len(t, unavailable, 1)
+	require.Equal(t, "upstream_cooling", unavailable[0].Reason)
+	require.Equal(t, CCVideoModel, unavailable[0].ID)
+}
+
+func TestCCVideoUnreadableArchiveDoesNotSettle(t *testing.T) {
+	deadline := time.Now().Add(time.Hour)
+	r := &ccTestLedger{job: DurableVideoJob{ID: "job", NativeID: "native", RelayOrigin: CCVideoOrigin, State: "pending", AccountID: 17, APIKeyID: 9, HoldAmount: 6, DeliveryPhase: "archiving", ArchiveDeadlineAt: &deadline, CreatedAt: time.Now()}}
+	gw := ccTestGateway(r, goodPutReconcileTransport{call: func(req *http.Request, _ int64) (*http.Response, error) {
+		require.Equal(t, "GET", req.Method)
+		if req.URL.Host == "cdn.example.org" {
+			return ccTestHTTP("0000ftypisomtestvideo"), nil
+		}
+		return ccTestHTTP(`{"status":"SUCCEEDED","object":"https://cdn.example.org/m.mp4"}`), nil
+	}})
+	obj := &ccUnreadableObject{newFakeMediaCloudObjectStore()}
+	gw.SetMediaCloud(NewMediaCloudService(&fakeMediaCloudStore{}, obj, nil, gw.cfg))
+	require.True(t, gw.reconcileCCArchive(t.Context()))
+	require.Equal(t, "archiving", r.job.DeliveryPhase)
+	require.Zero(t, r.finishes)
+	require.Empty(t, obj.objects)
+	require.Len(t, obj.deleted, 1)
+}
+
+type ccUnreadableObject struct{ *fakeMediaCloudObjectStore }
+
+func (*ccUnreadableObject) Open(context.Context, string) (io.ReadCloser, int64, string, error) {
+	return nil, 0, "", errors.New("object not readable")
+}
+
+func (r *ccTestLedger) CCStudioJob(context.Context, int64, string) (VideoStudioJob, error) {
+	return VideoStudioJob{ID: r.job.StudioRequestID, Receipt: r.job.PublicID, UserID: r.job.UserID, GroupID: r.job.GroupID, Model: r.job.Model, CreatedAt: r.job.CreatedAt, Status: "running"}, nil
+}
+
+type ccFailedPut struct{ *fakeMediaCloudObjectStore }
+
+func (*ccFailedPut) Put(context.Context, string, string, io.Reader, int64) error {
+	return errors.New("COS unavailable")
+}
+
+func TestCCVideoDBFallbackAndSlowDownload(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	const movie = "0000ftypisomcomplete-movie"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		for _, chunk := range []string{movie[:12], movie[12:]} {
+			_, _ = io.WriteString(w, chunk)
+			w.(http.Flusher).Flush()
+			time.Sleep(10 * time.Millisecond)
+		}
+	}))
+	defer server.Close()
+	for _, key := range []int64{0, 9} {
+		for _, fail := range []bool{true, false} {
+			deadline := time.Now().Add(20 * time.Minute)
+			r := &ccTestLedger{job: DurableVideoJob{ID: "job", StudioRequestID: "studio", Model: CCVideoModel, PublicID: "ccv_0123456789abcdef0123456789abcdef", NativeID: "native", RelayOrigin: CCVideoOrigin, State: "pending", UserID: 7, GroupID: 23, AccountID: 17, APIKeyID: key, HoldAmount: 6, DeliveryPhase: "archiving", ArchiveDeadlineAt: &deadline, CreatedAt: time.Now()}}
+			gw := ccTestGateway(r, goodPutReconcileTransport{call: func(req *http.Request, _ int64) (*http.Response, error) {
+				require.Equal(t, "GET", req.Method)
+				if req.URL.Host == "cdn.example.org" {
+					local, err := http.NewRequestWithContext(req.Context(), "GET", server.URL, nil)
+					require.NoError(t, err)
+					return server.Client().Do(local)
+				}
+				return ccTestHTTP(`{"status":"SUCCEEDED","object":"https://cdn.example.org/file.mp4"}`), nil
+			}})
+			obj := newFakeMediaCloudObjectStore()
+			var store BatchImageUpscaleObjectStore = obj
+			if fail {
+				store = &ccFailedPut{obj}
+			}
+			gw.SetMediaCloud(NewMediaCloudService(&fakeMediaCloudStore{saveResult: true}, store, nil, gw.cfg))
+			require.True(t, gw.reconcileCCArchive(t.Context()))
+			require.Equal(t, "completed", r.job.State)
+			require.Equal(t, 1, r.finishes)
+			require.Zero(t, r.refunded)
+			if fail {
+				require.Equal(t, "video/mp4", r.job.CCDeliveryType)
+				body, n, ct, err := gw.OpenCCVideo(t.Context(), &r.job)
+				require.NoError(t, err)
+				b, err := io.ReadAll(body)
+				body.Close()
+				require.NoError(t, err)
+				require.Equal(t, movie, string(b))
+				require.EqualValues(t, len(movie), n)
+				require.Equal(t, "video/mp4", ct)
+			} else {
+				require.NotEmpty(t, r.job.CCDeliveryObjectKey)
+			}
+		}
+	}
+}
+
+func TestCCVideoDownloadErrorsAndIdle(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		size   int64
+		code   string
+		hard   bool
+	}{{403, 20, "upstream_http_4xx", false}, {404, 20, "upstream_http_4xx", false}, {401, 20, "upstream_http_4xx", true}, {503, 0, "upstream_temporary", false}, {200, 100, "download_incomplete", false}, {200, CCVideoArchiveMaxBytes + 1, "too_large", true}} {
+		_, err := downloadCCVideo(t.Context(), func(context.Context) (*http.Response, error) {
+			resp := ccTestHTTP("0000ftypisomtestvideo")
+			resp.StatusCode = tc.status
+			resp.ContentLength = tc.size
+			return resp, nil
+		}, time.Second)
+		var failure ccArchiveError
+		require.ErrorAs(t, err, &failure)
+		require.Equal(t, tc.code, failure.code)
+		require.Equal(t, tc.hard, failure.hard)
+	}
+	reader, writer := io.Pipe()
+	defer writer.Close()
+	_, err := downloadCCVideo(t.Context(), func(context.Context) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, ContentLength: -1, Body: reader}, nil
+	}, 30*time.Millisecond)
+	var failure ccArchiveError
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, "download_incomplete", failure.code)
+	_, err = downloadCCVideo(t.Context(), func(context.Context) (*http.Response, error) {
+		res := ccTestHTTP("0000ftypisomtestvideo")
+		res.ContentLength = -1
+		res.Body = io.NopCloser(io.MultiReader(res.Body, iotest.ErrReader(io.ErrUnexpectedEOF)))
+		return res, nil
+	}, time.Second)
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, "download_incomplete", failure.code)
+}
+
+func TestCCVideoContradictoryStatusStaysHeld(t *testing.T) {
+	for _, status := range []string{"FAILED", "EXPIRED"} {
+		deadline := time.Now().Add(time.Minute)
+		r := &ccTestLedger{job: DurableVideoJob{ID: "job", NativeID: "native", State: "pending", AccountID: 17, RelayOrigin: CCVideoOrigin, DeliveryPhase: "archiving", ArchiveDeadlineAt: &deadline, ArchiveAttempts: 5, HoldAmount: 5}}
+		gw := ccTestGateway(r, goodPutReconcileTransport{call: func(req *http.Request, _ int64) (*http.Response, error) {
+			require.Equal(t, "GET", req.Method)
+			return ccTestHTTP(`{"status":"` + status + `"}`), nil
+		}})
+		require.True(t, gw.reconcileCCArchive(t.Context()))
+		require.Zero(t, r.finishes)
+		require.Zero(t, r.refunded)
+		out := CCVideoPublic(&r.job)
+		require.Equal(t, "delivery_delayed", out["phase"])
+		require.Equal(t, "succeeded", out["generation_status"])
+		require.Equal(t, "held", out["billing_status"])
+		require.Equal(t, false, out["charged"])
+		require.Equal(t, "poll_only", out["retry_policy"])
+		require.Equal(t, false, out["resubmit_allowed"])
+	}
 }

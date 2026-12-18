@@ -59,13 +59,16 @@ type jsonEnvelope struct {
 }
 
 type errorBody struct {
-	Code        string `json:"code,omitempty"`
-	Message     string `json:"message"`
-	StatusCode  int    `json:"status_code,omitempty"`
-	RetryAfter  int    `json:"retry_after,omitempty"`
-	RetryPolicy string `json:"retry_policy,omitempty"`
-	OperationID string `json:"operation_id,omitempty"`
-	ResourceID  string `json:"resource_id,omitempty"`
+	JobID          string   `json:"job_id,omitempty"`
+	Code           string   `json:"code,omitempty"`
+	Message        string   `json:"message"`
+	StatusCode     int      `json:"status_code,omitempty"`
+	RetryAfter     int      `json:"retry_after,omitempty"`
+	RetryPolicy    string   `json:"retry_policy,omitempty"`
+	OperationID    string   `json:"operation_id,omitempty"`
+	ResourceID     string   `json:"resource_id,omitempty"`
+	Alternatives   []string `json:"alternatives,omitempty"`
+	AvailableSizes []string `json:"available_sizes,omitempty"`
 }
 
 // Execute parses args and runs the selected subcommand, returning a process exit code.
@@ -597,11 +600,14 @@ func (a *App) cmdVideo(ctx context.Context, profile string, args []string) (any,
 		if strings.TrimSpace(*outPath) == "" {
 			return nil, errors.New("--out <file> is required")
 		}
-		suffix := "/content"
+		var n int64
+		var ct string
+		var err error
 		if args[0] == "poster" {
-			suffix = "/poster"
+			n, ct, err = api.c.DownloadAuthenticated(ctx, "/video/jobs/"+url.PathEscape(jobID)+"/poster", nil, *outPath)
+		} else {
+			n, ct, err = a.downloadVideoContentWhenReady(ctx, api.c, jobID, *outPath, 5*time.Second, 20)
 		}
-		n, ct, err := downloadVideoContentWhenReady(ctx, api.c, "/video/jobs/"+url.PathEscape(jobID)+suffix, *outPath, 2*time.Second, 6)
 		if err != nil {
 			return nil, err
 		}
@@ -678,6 +684,10 @@ func (a *App) writeError(jsonOut bool, err error) {
 		body.RetryPolicy = apiErr.RetryPolicy
 		body.OperationID = apiErr.OperationID
 		body.ResourceID = apiErr.ResourceID
+		if strings.EqualFold(apiErr.Code, "video_delivery_delayed") {
+			body.JobID = apiErr.ResourceID
+		}
+		body.Alternatives, body.AvailableSizes = apiErr.Alternatives, apiErr.AvailableSizes
 	} else {
 		var oauthErr *auth.OAuthError
 		switch {
@@ -734,8 +744,8 @@ Read & write commands:
   ttai image <jobs|get <id>|items <id>|result-files <id>|download <id>|quote|generate|cancel <id>>
   ttai video <jobs|get <id>|poster <id>|download <id>|quote|generate|create>
   ttai video <quote|generate|create> (--model ID --prompt TEXT --seconds N [--size WxH|RATIO] [--audio=false] | --file JSON)
-      [--first-frame IMAGE [--last-frame IMAGE]] [--ref-image IMAGE] [--ref-audio AUDIO] [--ref-video VIDEO]
-      Seedance models accept files or public HTTP(S) URLs and can combine frames with references.
+      [--first-frame IMAGE [--last-frame IMAGE]] OR [--ref-image IMAGE] [--ref-audio AUDIO] [--ref-video VIDEO]
+      Seedance accepts files or public HTTP(S) URLs. Use frames OR references, never both (including --file media).
       References repeat in order; --ref aliases --ref-image. Create aliases generate; both accept --quote-id ID.
   ttai bgm <catalog|quote|generate|get <asset_id>|download <asset_id>>
   ttai tts <voices|quote|generate>
