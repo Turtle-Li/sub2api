@@ -1596,6 +1596,7 @@ import {
 import {
   buildCcSwitchImportDeeplink,
   buildCcSwitchUsageScript,
+  resolveCcSwitchProviderName,
   type CcSwitchClientType
 } from '@/utils/ccswitchImport'
 
@@ -2705,7 +2706,9 @@ const executeCcsImport = (row: ApiKey, clientType: CcSwitchClientType) => {
   const baseUrl = publicSettings.value?.api_base_url || window.location.origin
   const platform = row.group?.platform || 'anthropic'
   const usageScript = buildCcSwitchUsageScript(pricingCurrencyForKey(row))
-  const providerName = (publicSettings.value?.site_name || 'sub2api').trim() || 'sub2api'
+  const providerName = resolveCcSwitchProviderName(
+    publicSettings.value?.site_name ?? appStore.cachedPublicSettings?.site_name
+  )
   const deeplink = buildCcSwitchImportDeeplink({
     baseUrl,
     platform,

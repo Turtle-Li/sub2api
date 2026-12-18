@@ -21,22 +21,25 @@ import (
 )
 
 const (
-	CLIOAuthDeviceGrantType        = "urn:ietf:params:oauth:grant-type:device_code"
-	CLIOAuthDeviceCodePrefix       = "ttai_dc_"
-	LegacyCLIOAuthDeviceCodePrefix = "s2cli_dc_"
-	CLIOAuthDeviceLifetime         = 10 * time.Minute
-	CLIOAuthDevicePollInterval     = 5 * time.Second
-	CLIOAuthDeviceSlowDownStep     = 5 * time.Second
-	CLIOAuthDeviceMaxPollInterval  = 300 * time.Second
-	CLIOAuthDeviceRetentionGrace   = time.Hour
-	CLIOAuthDevicePreviewLifetime  = 5 * time.Minute
-	CLIOAuthDeviceUserCodeLength   = 10
-	cliDeviceUserCodeAlphabet      = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" // 32 unambiguous chars (50-bit entropy)
-	cliDeviceUserCodeMaxRetries    = 5
+	CLIOAuthDeviceGrantType            = "urn:ietf:params:oauth:grant-type:device_code"
+	CLIOAuthDeviceCodePrefix           = "ttapi_dc_"
+	LegacyTTAICLIOAuthDeviceCodePrefix = "ttai_dc_"
+	LegacyCLIOAuthDeviceCodePrefix     = "s2cli_dc_"
+	CLIOAuthDeviceLifetime             = 10 * time.Minute
+	CLIOAuthDevicePollInterval         = 5 * time.Second
+	CLIOAuthDeviceSlowDownStep         = 5 * time.Second
+	CLIOAuthDeviceMaxPollInterval      = 300 * time.Second
+	CLIOAuthDeviceRetentionGrace       = time.Hour
+	CLIOAuthDevicePreviewLifetime      = 5 * time.Minute
+	CLIOAuthDeviceUserCodeLength       = 10
+	cliDeviceUserCodeAlphabet          = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" // 32 unambiguous chars (50-bit entropy)
+	cliDeviceUserCodeMaxRetries        = 5
 )
 
 func IsValidCLIDeviceCode(raw string) bool {
-	return validMCPOAuthSecret(raw, CLIOAuthDeviceCodePrefix) || validMCPOAuthSecret(raw, LegacyCLIOAuthDeviceCodePrefix)
+	return validMCPOAuthSecret(raw, CLIOAuthDeviceCodePrefix) ||
+		validMCPOAuthSecret(raw, LegacyTTAICLIOAuthDeviceCodePrefix) ||
+		validMCPOAuthSecret(raw, LegacyCLIOAuthDeviceCodePrefix)
 }
 
 var (

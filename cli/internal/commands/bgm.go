@@ -32,38 +32,38 @@ func (a *App) cmdBGM(ctx context.Context, profile string, args []string) (any, e
 		return helpOutput{text: bgmHelpText}, nil
 	}
 	if len(args) == 0 {
-		return nil, errors.New("usage: ttai bgm <catalog|quote|generate|get|download>")
+		return nil, errors.New("usage: ttapi bgm <catalog|quote|generate|get|download>")
 	}
 	api := a.api(profile)
 	switch args[0] {
 	case "catalog":
 		if hasAnyHelpArg(args[1:]) {
-			return helpOutput{text: "Usage:\n  ttai bgm catalog [--json]\n\nList available BGM models, preset tags, TTS models, and system voices.\n"}, nil
+			return helpOutput{text: "Usage:\n  ttapi bgm catalog [--json]\n\nList available BGM models, preset tags, TTS models, and system voices.\n"}, nil
 		}
 		if len(args) != 1 {
-			return nil, errors.New("usage: ttai bgm catalog")
+			return nil, errors.New("usage: ttapi bgm catalog")
 		}
 		return api.doJSONGet(ctx, "/canvases/audio/catalog", nil)
 	case "quote", "generate":
 		return a.cmdBGMSubmit(ctx, api, args[0], args[1:])
 	case "get":
 		if hasAnyHelpArg(args[1:]) {
-			return helpOutput{text: "Usage:\n  ttai bgm get <asset_id> [--json]\n\nGet BGM asset generation status and energy curve analysis.\n"}, nil
+			return helpOutput{text: "Usage:\n  ttapi bgm get <asset_id> [--json]\n\nGet BGM asset generation status and energy curve analysis.\n"}, nil
 		}
 		if len(args) != 2 || strings.TrimSpace(args[1]) == "" {
-			return nil, errors.New("usage: ttai bgm get <asset_id>")
+			return nil, errors.New("usage: ttapi bgm get <asset_id>")
 		}
 		return api.doJSONGet(ctx, bgmAssetsPath+url.PathEscape(args[1]), nil)
 	case "download":
 		if hasLeadingHelpArg(args[1:]) {
-			return helpOutput{text: "Usage:\n  ttai bgm download <asset_id> --out <file> [--json]\n\nFlags:\n  -out string\n    \tLocal output file\n"}, nil
+			return helpOutput{text: "Usage:\n  ttapi bgm download <asset_id> --out <file> [--json]\n\nFlags:\n  -out string\n    \tLocal output file\n"}, nil
 		}
 		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
-			return nil, errors.New("usage: ttai bgm download <asset_id> --out <file>")
+			return nil, errors.New("usage: ttapi bgm download <asset_id> --out <file>")
 		}
 		return a.canvasDownload(ctx, api, "bgm download", bgmAssetsPath+url.PathEscape(args[1])+"/content", args[2:])
 	default:
-		return nil, fmt.Errorf("unknown bgm subcommand %q (run `ttai bgm --help`)", args[0])
+		return nil, fmt.Errorf("unknown bgm subcommand %q (run `ttapi bgm --help`)", args[0])
 	}
 }
 
@@ -95,7 +95,7 @@ func (a *App) cmdBGMSubmit(ctx context.Context, api *apiHelper, sub string, args
 		out = f.String("out", "", "Download the completed first take to this path (implies --wait)")
 		keyFlag = f.String("idempotency-key", "", "Reuse the same key for retries of the same request")
 	}
-	usageLine := fmt.Sprintf("ttai bgm %s (--preset-tag TAG | --prompt TEXT) [--model ID] [--mode auto|preset_pool|custom_dual]", sub)
+	usageLine := fmt.Sprintf("ttapi bgm %s (--preset-tag TAG | --prompt TEXT) [--model ID] [--mode auto|preset_pool|custom_dual]", sub)
 	if h, shown, err := parseFlagSet(f, args, usageLine); shown || err != nil {
 		return h, err
 	}

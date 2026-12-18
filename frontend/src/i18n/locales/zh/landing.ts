@@ -123,10 +123,10 @@ export default {
         toggleUiClassic: '切回旧版'
       },
       hero: {
-        kicker: 'TTAI · 全聚合 AI 工作台',
+        kicker: 'TTAPI · 全聚合 AI 工作台',
         titleLine1: '全模态 AI 创作与终端工作台',
-        titleLine2: '网页工坊 · 原生 TTAI CLI · 团队公账',
-        subtitle: '一套余额直连无限画布、影视视频、多模型生图、声纹配乐、原生 TTAI CLI 与团队协作',
+        titleLine2: '网页工坊 · 原生 TTAPI CLI · 团队公账',
+        subtitle: '一套余额直连无限画布、影视视频、多模型生图、声纹配乐、原生 TTAPI CLI 与团队协作',
         cliCta: '接入 AI CLI',
         secondaryCta: '浏览模型广场',
         statusCta: '实时节点状态',
@@ -140,14 +140,14 @@ export default {
         caseLuxuryTitle: '奢品微距波光 TVC',
         caseLuxurySub: '多模型生图与图生视频 · 焦散水波与慢动作',
         caseAutoTitle: '天空之镜概念跑车',
-        caseAutoSub: 'TTAI CLI · 终端一句指令驱动批量成片'
+        caseAutoSub: 'TTAPI CLI · 终端一句指令驱动批量成片'
       },
       scenes: {
         cli: {
           tab: 'AI CLI 工作台',
-          title: 'TTAI CLI 全聚合工作台',
+          title: 'TTAPI CLI 全聚合工作台',
           subtitle: '直读本机素材 · 实时报价 · 批量成片',
-          prompt: '「发给 Claude Code / Codex / Cursor：用 TTAI CLI 读取本机素材，先报 Seedance 2.5 与配音实时价格，确认后生成 3 镜短片并导出 MP4」',
+          prompt: '「发给 Claude Code / Codex / Cursor：用 TTAPI CLI 读取本机素材，先报 Seedance 2.5 与配音实时价格，确认后生成 3 镜短片并导出 MP4」',
           hint: '浏览器或 Linux 短码一次授权，零静态 API Key，支持个人与团队公账结算，随时一键撤销',
           cta: '配置 AI CLI'
         },
@@ -164,7 +164,7 @@ export default {
           title: '影视级视频工作台',
           subtitle: '首尾帧绑定与会话级镜头管理',
           prompt: '「银色拉丝钛金属耳机悬浮于阳光玻璃中庭，柔光逆光漫反射，慢速环绕商业电影运镜」',
-          hint: '支持网页会话连续调整镜头，或经 TTAI CLI 先看 720p / 1080p 实时报价再批量出片',
+          hint: '支持网页会话连续调整镜头，或经 TTAPI CLI 先看 720p / 1080p 实时报价再批量出片',
           cta: '进入视频工坊'
         },
         image: {
@@ -187,7 +187,7 @@ export default {
       studios: {
         eyebrow: '全聚合网页工坊',
         title: '网页即工坊 全模态无缝衔接',
-        desc: '告别在多个订阅站之间反复搬运素材。登录 TTAI 即可在网页打开专业工坊，并与 API / CLI 共用同一余额与配额体系。',
+        desc: '告别在多个订阅站之间反复搬运素材。登录 TTAPI 即可在网页打开专业工坊，并与 API / CLI 共用同一余额与配额体系。',
         exploreAll: '查看全部模型与倍率',
         canvas: {
           badge: '旗舰工作流 · AI 导演',
@@ -215,9 +215,9 @@ export default {
         }
       },
       cli: {
-        eyebrow: '核心特色 · TTAI CLI 全聚合终端工作台',
+        eyebrow: '核心特色 · TTAPI CLI 全聚合终端工作台',
         title: '把全站创作与开发能力装进你的 AI Agent',
-        desc: '告别在多个网页间反复上传素材与切账号。复制一句话发给 Claude Code、Codex、Cursor 或 OpenClaw，即可经 TTAI CLI 直读本机文件、实时同步全站模型与单价、先报价确认再批量出片，并无缝打通标准 /v1 网关与团队公账。',
+        desc: '告别在多个网页间反复上传素材与切账号。复制一句话发给 Claude Code、Codex、Cursor 或 OpenClaw，即可经 TTAPI CLI 直读本机文件、实时同步全站模型与单价、先报价确认再批量出片，并无缝打通标准 /v1 网关与团队公账。',
         ecosystemLabel: '原生兼容：',
         primaryCta: '前往 AI CLI 配置',
         secondaryCta: 'API 密钥与 MCP',
@@ -229,7 +229,7 @@ export default {
         securityFoot: '本机短期轮换凭证 · 不可改密或进后台 · 随时一键撤销',
         steps: {
           s1Title: '复制一句指令发给你的 Agent',
-          s1Desc: '在 AI CLI 页一键复制引导指令发给 Claude Code、Codex 或 Cursor，Agent 自动完成 ttai 安装、升级与最新模型目录加载。',
+          s1Desc: '在 AI CLI 页一键复制引导指令发给 Claude Code、Codex 或 Cursor，Agent 自动完成 ttapi 安装、升级与最新模型目录加载。',
           s2Title: '浏览器或 Linux 短码安全授权',
           s2Desc: '本机终端自动走回环回调一次确认；Linux 与远程服务器支持 RFC 8628 10 位人工核对短码，杜绝钓鱼且免存明文 Key。',
           s3Title: '直读本机素材，先报价确认再成片',
@@ -327,7 +327,7 @@ export default {
           row1Scope: '无限画布 · Seedance 2.5 · GPT Image 2.6',
           row1Cap: '月预算可控',
           row2Name: 'Agent 研发工程组',
-          row2Scope: 'TTAI CLI · Claude / Codex · MCP',
+          row2Scope: 'TTAPI CLI · Claude / Codex · MCP',
           row2Cap: '日预算可控',
           row3Name: '品牌音频与导演组',
           row3Scope: '团队共享声纹 · Qwen 3.1 TTS · Suno',
@@ -339,7 +339,7 @@ export default {
       models: {
         eyebrow: '全线前沿模型矩阵',
         title: '全线前沿模型 一站实时同步',
-        desc: '无需分别折腾十几个平台账号与订阅。一个 TTAI 账号打通主流闭源与多模态模型，新模型上线后网页与 CLI 自动同步。',
+        desc: '无需分别折腾十几个平台账号与订阅。一个 TTAPI 账号打通主流闭源与多模态模型，新模型上线后网页与 CLI 自动同步。',
         plazaBtn: '查看模型广场与实时定价',
         statusBtn: '查看通道健康状态',
         chat: {
@@ -368,8 +368,8 @@ export default {
         }
       },
       finalCta: {
-        title: '在 TTAI 开启下一代创作与开发',
-        desc: '同一账户余额，直连无限画布、视频与生图工坊、TTAI CLI 以及团队工作区。',
+        title: '在 TTAPI 开启下一代创作与开发',
+        desc: '同一账户余额，直连无限画布、视频与生图工坊、TTAPI CLI 以及团队工作区。',
         primaryGuest: '立即登录 / 注册',
         primaryAuthed: '进入我的工作台',
         secondaryCli: '探索 AI CLI 接入'

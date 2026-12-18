@@ -131,7 +131,32 @@ describe('CLIOAuthAuthorizeView', () => {
     expect(assign).toHaveBeenCalledWith(redirectURL)
   })
 
-  it('accepts primary ttai_cli and urn:ttai:cli:v1 authorization requests', async () => {
+  it('accepts primary ttapi_cli and urn:ttapi:cli:v1 authorization requests', async () => {
+    const ttapiRequest: CLIAuthorization = {
+      ...request,
+      client_id: 'ttapi_cli',
+      resource: 'urn:ttapi:cli:v1'
+    }
+    routeState.current = reactive({
+      fullPath: '/oauth/cli/authorize?req=ttapi',
+      query: { ...ttapiRequest }
+    })
+    previewAuthorization.mockResolvedValue({
+      ...preview,
+      client_id: 'ttapi_cli',
+      client_name: 'TTAPI CLI',
+      resource: 'urn:ttapi:cli:v1'
+    })
+
+    const wrapper = render()
+    await flushPromises()
+
+    expect(previewAuthorization).toHaveBeenCalledWith(ttapiRequest)
+    expect(wrapper.get('[data-testid="client-name"]').text()).toBe('TTAPI CLI')
+    expect(wrapper.text().toLowerCase()).not.toContain('sub2')
+  })
+
+  it('keeps legacy ttai_cli and urn:ttai:cli:v1 authorization requests working', async () => {
     const ttaiRequest: CLIAuthorization = {
       ...request,
       client_id: 'ttai_cli',
@@ -144,7 +169,7 @@ describe('CLIOAuthAuthorizeView', () => {
     previewAuthorization.mockResolvedValue({
       ...preview,
       client_id: 'ttai_cli',
-      client_name: 'TTAI CLI',
+      client_name: 'TTAPI CLI',
       resource: 'urn:ttai:cli:v1'
     })
 
@@ -152,7 +177,7 @@ describe('CLIOAuthAuthorizeView', () => {
     await flushPromises()
 
     expect(previewAuthorization).toHaveBeenCalledWith(ttaiRequest)
-    expect(wrapper.get('[data-testid="client-name"]').text()).toBe('TTAI CLI')
+    expect(wrapper.get('[data-testid="client-name"]').text()).toBe('TTAPI CLI')
     expect(wrapper.text().toLowerCase()).not.toContain('sub2')
   })
 

@@ -103,25 +103,25 @@ func (b *optionalBoolFlag) IsBoolFlag() bool { return true }
 
 const (
 	authHelpText = `Usage:
-  ttai auth <subcommand> [flags]
+  ttapi auth <subcommand> [flags]
 
 Subcommands:
   status    Show login status, scopes, expiry, and whether the token can auto-refresh
 
 Examples:
-  ttai auth status --json
+  ttapi auth status --json
 `
 	canvasHelpText = `Usage:
-  ttai canvas <subcommand> [args...]
+  ttapi canvas <subcommand> [args...]
 
 Subcommands:
   list                                 List creative canvases
   get <canvas_id>                      Get canvas details and revision
-  director [subcommand]                Get director capabilities or run 'ttai director <storyboard|optimize|assist>'
+  director [subcommand]                Get director capabilities or run 'ttapi director <storyboard|optimize|assist>'
   create --title TEXT [--file JSON]    Create a canvas
   update <canvas_id> --file JSON       Replace canvas document
   duplicate <canvas_id> [--title TEXT] Duplicate a canvas
-  storyboard <canvas_id> --file JSON   Apply storyboard layout (tip: use 'ttai director storyboard --board-id <id> --apply' to generate automatically)
+  storyboard <canvas_id> --file JSON   Apply storyboard layout (tip: use 'ttapi director storyboard --board-id <id> --apply' to generate automatically)
   patch <canvas_id> --file JSON        Apply director patch
   bind <canvas_id> [flags]             Bind a generated job attempt to a canvas node
   delete <canvas_id> --revision N      Delete a canvas
@@ -134,13 +134,13 @@ Subcommands:
   export-download <canvas_id> <export_id> --out FILE
 
 Examples:
-  ttai canvas list --json
-  ttai canvas create --title "Product Promo" --json
-  ttai canvas audio-upload --file ./voice_shot1.wav --board-id <canvas_id> --kind tts --json
-  ttai canvas export <canvas_id> --bgm-asset-id <asset_id> --wait --out ./final.mp4 --json
+  ttapi canvas list --json
+  ttapi canvas create --title "Product Promo" --json
+  ttapi canvas audio-upload --file ./voice_shot1.wav --board-id <canvas_id> --kind tts --json
+  ttapi canvas export <canvas_id> --bgm-asset-id <asset_id> --wait --out ./final.mp4 --json
 `
 	imageHelpText = `Usage:
-  ttai image <subcommand> [args...]
+  ttapi image <subcommand> [args...]
 
 Subcommands:
   quote [flags]                                 Get a zero-charge price quote before submitting
@@ -153,11 +153,11 @@ Subcommands:
   cancel <job_id>                               Cancel an in-flight image job
 
 Examples:
-  ttai image quote --model gpt-image-2.6-flare --prompt "minimalist studio lamp" --size 1K --json
-  ttai image generate --model gpt-image-2.6-flare --prompt "minimalist studio lamp" --size 1K --out ./lamp.png --json
+  ttapi image quote --model gpt-image-2.6-flare --prompt "minimalist studio lamp" --size 1K --json
+  ttapi image generate --model gpt-image-2.6-flare --prompt "minimalist studio lamp" --size 1K --out ./lamp.png --json
 `
 	videoHelpText = `Usage:
-  ttai video <subcommand> [args...]
+  ttapi video <subcommand> [args...]
 
 Subcommands:
   quote [flags]                         Get a zero-charge video price quote (returns pricing_revision)
@@ -168,19 +168,19 @@ Subcommands:
   poster <job_id> --out FILE            Download poster frame image
   download <job_id> --out FILE          Download completed video MP4
 
-Flags highlight (run 'ttai video quote --help' or 'ttai video generate --help' for full list):
+Flags highlight (run 'ttapi video quote --help' or 'ttapi video generate --help' for full list):
   --model ID --prompt TEXT --seconds N [--size WxH|RATIO] [--audio=false]
   Frames:      --first-frame IMAGE [--last-frame IMAGE]
   References:  [--ref-image IMAGE] [--ref-audio AUDIO] [--ref-video VIDEO]
   Seedance: choose frames OR references, never both (also applies to --file media).
 
 Examples:
-  ttai video quote --model minimax/h3 --prompt "ocean waves at sunrise" --seconds 5 --json
-  ttai video generate --model wan/wan3.0-video --prompt "orbit camera" --seconds 5 --size 1280x720 --audio=false --wait --out ./clip.mp4 --json
-  ttai video generate --model seedance-2.5 --prompt "orbit camera" --seconds 5 --size 1280x720 --wait --out ./clip.mp4 --json
+  ttapi video quote --model minimax/h3 --prompt "ocean waves at sunrise" --seconds 5 --json
+  ttapi video generate --model wan/wan3.0-video --prompt "orbit camera" --seconds 5 --size 1280x720 --audio=false --wait --out ./clip.mp4 --json
+  ttapi video generate --model seedance-2.5 --prompt "orbit camera" --seconds 5 --size 1280x720 --wait --out ./clip.mp4 --json
 `
 	bgmHelpText = `Usage:
-  ttai bgm <subcommand> [args...]
+  ttapi bgm <subcommand> [args...]
 
 Subcommands:
   catalog                               List BGM models, preset tags, TTS models, and system voices
@@ -190,12 +190,12 @@ Subcommands:
   download <asset_id> --out FILE        Download completed BGM audio file
 
 Examples:
-  ttai bgm catalog --json
-  ttai bgm quote --preset-tag tech-launch --json
-  ttai bgm generate --preset-tag tech-launch --wait --out ./bgm.mp3 --json
+  ttapi bgm catalog --json
+  ttapi bgm quote --preset-tag tech-launch --json
+  ttapi bgm generate --preset-tag tech-launch --wait --out ./bgm.mp3 --json
 `
 	ttsHelpText = `Usage:
-  ttai tts <subcommand> [args...]
+  ttapi tts <subcommand> [args...]
 
 Subcommands:
   voices                                List built-in system voices and your custom cloned voices
@@ -203,12 +203,12 @@ Subcommands:
   generate [flags]                      Synthesize speech audio to --out FILE (optional --board-id saves canvas asset)
 
 Examples:
-  ttai tts voices --json
-  ttai tts quote --model qwen-audio-3.1-tts-plus --voice Cherry --text "欢迎来到未来之城" --json
-  ttai tts generate --model qwen-audio-3.1-tts-plus --voice Cherry --text "欢迎来到未来之城" --out ./narration.wav --board-id <canvas_id> --json
+  ttapi tts voices --json
+  ttapi tts quote --model qwen-audio-3.1-tts-plus --voice Cherry --text "欢迎来到未来之城" --json
+  ttapi tts generate --model qwen-audio-3.1-tts-plus --voice Cherry --text "欢迎来到未来之城" --out ./narration.wav --board-id <canvas_id> --json
 `
 	voiceHelpText = `Usage:
-  ttai voice <subcommand> [args...]
+  ttapi voice <subcommand> [args...]
 
 Subcommands:
   list                                  List your enrolled custom voices
@@ -219,8 +219,8 @@ Subcommands:
   delete <voice_id>                     Delete / disable a custom voice
 
 Examples:
-  ttai voice quote --model qwen-audio-3.1-tts-plus --json
-  ttai voice clone --model qwen-audio-3.1-tts-plus --file ./sample.wav --name "Narrator" --language zh --json
-  ttai voice list --json
+  ttapi voice quote --model qwen-audio-3.1-tts-plus --json
+  ttapi voice clone --model qwen-audio-3.1-tts-plus --file ./sample.wav --name "Narrator" --language zh --json
+  ttapi voice list --json
 `
 )

@@ -103,7 +103,7 @@ export const HERO_SHOWCASE_CASES: HeroShowcaseCase[] = [
   },
   {
     id: 'auto',
-    badge: 'TTAI CLI · Batch Pipeline',
+    badge: 'TTAPI CLI · Batch Pipeline',
     tabKey: 'home.ttai.scenes.cli.tab',
     titleKey: 'home.ttai.hero.caseAutoTitle',
     subtitleKey: 'home.ttai.hero.caseAutoSub',
@@ -112,7 +112,7 @@ export const HERO_SHOWCASE_CASES: HeroShowcaseCase[] = [
     targetRoute: '/settings/cli',
     poster: resolveHomeShowcaseAsset('home-showcase/case-auto-poster.webp', caseAutoPoster),
     video: resolveHomeShowcaseAsset('home-showcase/case-auto.mp4', caseAutoVideo),
-    cliSnippet: 'ttai director run --storyboard ./coupe-ad.md --model seedance-2.5 --export ./final.mp4',
+    cliSnippet: 'ttapi director run --storyboard ./coupe-ad.md --model seedance-2.5 --export ./final.mp4',
   },
 ]
 

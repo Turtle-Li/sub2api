@@ -18,7 +18,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/cli/internal/auth"
 )
 
-// APIError captures structured errors returned by TTAI CLI endpoints.
+// APIError captures structured errors returned by TTAPI CLI endpoints.
 type APIError struct {
 	StatusCode     int      `json:"status_code"`
 	Code           string   `json:"code,omitempty"`
@@ -151,7 +151,7 @@ func (c *Client) DownloadAuthenticated(ctx context.Context, path string, query u
 }
 
 // DownloadExternalSignedURL downloads a signed object URL (such as private COS)
-// without sending any TTAI Authorization header and rejecting HTTP redirects.
+// without sending any TTAPI Authorization header and rejecting HTTP redirects.
 func (c *Client) DownloadExternalSignedURL(ctx context.Context, targetURL string, outPath string) (int64, string, error) {
 	parsed, err := url.Parse(strings.TrimSpace(targetURL))
 	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
@@ -247,8 +247,8 @@ func (c *Client) execStreamOnce(ctx context.Context, creds auth.ProfileCredentia
 	req.Header.Set("Authorization", "Bearer "+creds.AccessToken)
 	req.Header.Set("Accept", "application/json")
 	if v := strings.TrimSpace(c.ClientVersion); v != "" {
-		req.Header.Set("X-TTAI-CLI-Version", v)
-		req.Header.Set("User-Agent", "ttai-cli/"+v)
+		req.Header.Set("X-TTAPI-CLI-Version", v)
+		req.Header.Set("User-Agent", "ttapi-cli/"+v)
 	}
 	if opts.ContentType != "" {
 		req.Header.Set("Content-Type", opts.ContentType)
@@ -282,17 +282,17 @@ func (c *Client) maybePrintVersionNotice(header http.Header) {
 	if c.noticePrinted || c.NoticeOut == nil || strings.TrimSpace(c.ClientVersion) == "" {
 		return
 	}
-	if minVer := firstHeaderValue(header, "X-TTAI-CLI-Min-Version", "X-Sub2-CLI-Min-Version"); minVer != "" {
+	if minVer := firstHeaderValue(header, "X-TTAPI-CLI-Min-Version", "X-TTAI-CLI-Min-Version", "X-Sub2-CLI-Min-Version"); minVer != "" {
 		if cmp, ok := CompareSemver(c.ClientVersion, minVer); ok && cmp < 0 {
 			c.noticePrinted = true
-			_, _ = fmt.Fprintf(c.NoticeOut, "Warning: ttai CLI %s is below server minimum %s. Run 'ttai update' to upgrade.\n", c.ClientVersion, minVer)
+			_, _ = fmt.Fprintf(c.NoticeOut, "Warning: ttapi CLI %s is below server minimum %s. Run 'ttapi update' to upgrade.\n", c.ClientVersion, minVer)
 			return
 		}
 	}
-	if latest := firstHeaderValue(header, "X-TTAI-CLI-Latest", "X-Sub2-CLI-Latest"); latest != "" {
+	if latest := firstHeaderValue(header, "X-TTAPI-CLI-Latest", "X-TTAI-CLI-Latest", "X-Sub2-CLI-Latest"); latest != "" {
 		if cmp, ok := CompareSemver(c.ClientVersion, latest); ok && cmp < 0 {
 			c.noticePrinted = true
-			_, _ = fmt.Fprintf(c.NoticeOut, "Notice: a newer ttai CLI (%s) is available (current: %s). Run 'ttai update' to upgrade.\n", latest, c.ClientVersion)
+			_, _ = fmt.Fprintf(c.NoticeOut, "Notice: a newer ttapi CLI (%s) is available (current: %s). Run 'ttapi update' to upgrade.\n", latest, c.ClientVersion)
 		}
 	}
 }
@@ -452,7 +452,7 @@ func writeFileAtomic(outPath string, r io.Reader) (int64, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return 0, fmt.Errorf("create output directory: %w", err)
 	}
-	tmp, err := os.CreateTemp(dir, ".ttai-dl-*.tmp")
+	tmp, err := os.CreateTemp(dir, ".ttapi-dl-*.tmp")
 	if err != nil {
 		return 0, fmt.Errorf("create temp download file: %w", err)
 	}

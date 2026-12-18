@@ -53,7 +53,7 @@ func ensureIdempotencyKey(provided string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("generate idempotency key: %w", err)
 	}
-	return "ttai-" + id, nil
+	return "ttapi-" + id, nil
 }
 
 func readJSONFile(path string) ([]byte, error) {
@@ -75,7 +75,7 @@ func (a *App) cmdCanvasWrite(ctx context.Context, api *apiHelper, subcmd string,
 		fs := flag.NewFlagSet("canvas create", flag.ContinueOnError)
 		title := fs.String("title", "", "Canvas title")
 		filePath := fs.String("file", "", "Optional JSON file containing CanvasCreate payload")
-		if h, shown, err := parseFlagSet(fs, args, "ttai canvas create (--title TEXT | --file JSON) [--json]"); shown || err != nil {
+		if h, shown, err := parseFlagSet(fs, args, "ttapi canvas create (--title TEXT | --file JSON) [--json]"); shown || err != nil {
 			return h, err
 		}
 		if fs.NArg() != 0 {
@@ -90,7 +90,7 @@ func (a *App) cmdCanvasWrite(ctx context.Context, api *apiHelper, subcmd string,
 			}
 		} else {
 			if strings.TrimSpace(*title) == "" {
-				return nil, errors.New("usage: ttai canvas create --title <title> [--file <json>]")
+				return nil, errors.New("usage: ttapi canvas create --title <title> [--file <json>]")
 			}
 			body, _ = json.Marshal(map[string]any{"title": strings.TrimSpace(*title)})
 		}
@@ -105,13 +105,13 @@ func (a *App) cmdCanvasWrite(ctx context.Context, api *apiHelper, subcmd string,
 		fs := flag.NewFlagSet("canvas update", flag.ContinueOnError)
 		filePath := fs.String("file", "", "JSON file containing CanvasUpdate payload")
 		if hasLeadingHelpArg(args) {
-			return formatFlagHelp(fs, "ttai canvas update <canvas_id> --file <update.json> [--json]"), nil
+			return formatFlagHelp(fs, "ttapi canvas update <canvas_id> --file <update.json> [--json]"), nil
 		}
 		if len(args) < 1 || strings.TrimSpace(args[0]) == "" {
-			return nil, errors.New("usage: ttai canvas update <canvas_id> --file <update.json>")
+			return nil, errors.New("usage: ttapi canvas update <canvas_id> --file <update.json>")
 		}
 		canvasID := args[0]
-		if h, shown, err := parseFlagSet(fs, args[1:], "ttai canvas update <canvas_id> --file <update.json> [--json]"); shown || err != nil {
+		if h, shown, err := parseFlagSet(fs, args[1:], "ttapi canvas update <canvas_id> --file <update.json> [--json]"); shown || err != nil {
 			return h, err
 		}
 		if fs.NArg() != 0 {
@@ -135,13 +135,13 @@ func (a *App) cmdCanvasWrite(ctx context.Context, api *apiHelper, subcmd string,
 		fs := flag.NewFlagSet("canvas duplicate", flag.ContinueOnError)
 		title := fs.String("title", "", "Optional title for duplicated canvas")
 		if hasLeadingHelpArg(args) {
-			return formatFlagHelp(fs, "ttai canvas duplicate <canvas_id> [--title <title>] [--json]"), nil
+			return formatFlagHelp(fs, "ttapi canvas duplicate <canvas_id> [--title <title>] [--json]"), nil
 		}
 		if len(args) < 1 || strings.TrimSpace(args[0]) == "" {
-			return nil, errors.New("usage: ttai canvas duplicate <canvas_id> [--title <title>]")
+			return nil, errors.New("usage: ttapi canvas duplicate <canvas_id> [--title <title>]")
 		}
 		canvasID := args[0]
-		if h, shown, err := parseFlagSet(fs, args[1:], "ttai canvas duplicate <canvas_id> [--title <title>] [--json]"); shown || err != nil {
+		if h, shown, err := parseFlagSet(fs, args[1:], "ttapi canvas duplicate <canvas_id> [--title <title>] [--json]"); shown || err != nil {
 			return h, err
 		}
 		if fs.NArg() != 0 {
@@ -161,13 +161,13 @@ func (a *App) cmdCanvasWrite(ctx context.Context, api *apiHelper, subcmd string,
 	case "storyboard", "patch":
 		fs := flag.NewFlagSet("canvas "+subcmd, flag.ContinueOnError)
 		filePath := fs.String("file", "", "JSON payload file")
-		usageLine := fmt.Sprintf("ttai canvas %s <canvas_id> --file <payload.json> [--json]", subcmd)
-		directorTip := "Tip: Use `ttai director storyboard --prompt \"...\" --board-id <canvas_id> --apply --json` to let the site's AI Director plan and apply a validated graph_version=4 storyboard automatically."
+		usageLine := fmt.Sprintf("ttapi canvas %s <canvas_id> --file <payload.json> [--json]", subcmd)
+		directorTip := "Tip: Use `ttapi director storyboard --prompt \"...\" --board-id <canvas_id> --apply --json` to let the site's AI Director plan and apply a validated graph_version=4 storyboard automatically."
 		if hasLeadingHelpArg(args) {
 			return formatFlagHelp(fs, usageLine, directorTip), nil
 		}
 		if len(args) < 1 || strings.TrimSpace(args[0]) == "" {
-			return nil, fmt.Errorf("usage: ttai canvas %s <canvas_id> --file <payload.json>", subcmd)
+			return nil, fmt.Errorf("usage: ttapi canvas %s <canvas_id> --file <payload.json>", subcmd)
 		}
 		canvasID := args[0]
 		if h, shown, err := parseFlagSet(fs, args[1:], usageLine, directorTip); shown || err != nil {
@@ -200,7 +200,7 @@ func (a *App) cmdCanvasWrite(ctx context.Context, api *apiHelper, subcmd string,
 		reqID := fs.String("request-id", "", "Attempt request ID to bind")
 		revision := fs.Int64("revision", 0, "Expected canvas revision")
 		graphVersion := fs.Int("graph-version", 4, "Canvas graph protocol version (default: 4)")
-		usageLine := "ttai canvas bind <canvas_id> --node <node_id> --request-id <req_id> --revision <N> [--graph-version <V>]"
+		usageLine := "ttapi canvas bind <canvas_id> --node <node_id> --request-id <req_id> --revision <N> [--graph-version <V>]"
 		if hasLeadingHelpArg(args) {
 			return formatFlagHelp(fs, usageLine), nil
 		}
@@ -235,12 +235,12 @@ func (a *App) cmdCanvasWrite(ctx context.Context, api *apiHelper, subcmd string,
 	case "delete":
 		fs := flag.NewFlagSet("canvas delete", flag.ContinueOnError)
 		revision := fs.Int64("revision", 0, "Expected canvas revision")
-		usageLine := "ttai canvas delete <canvas_id> --revision <N> [--json]"
+		usageLine := "ttapi canvas delete <canvas_id> --revision <N> [--json]"
 		if hasLeadingHelpArg(args) {
 			return formatFlagHelp(fs, usageLine), nil
 		}
 		if len(args) < 1 || strings.TrimSpace(args[0]) == "" {
-			return nil, errors.New("usage: ttai canvas delete <canvas_id> --revision <N>")
+			return nil, errors.New("usage: ttapi canvas delete <canvas_id> --revision <N>")
 		}
 		canvasID := args[0]
 		if h, shown, err := parseFlagSet(fs, args[1:], usageLine); shown || err != nil {
@@ -260,7 +260,7 @@ func (a *App) cmdCanvasWrite(ctx context.Context, api *apiHelper, subcmd string,
 		return raw, err
 
 	default:
-		return nil, fmt.Errorf("unknown canvas subcommand %q (run `ttai canvas --help`)", subcmd)
+		return nil, fmt.Errorf("unknown canvas subcommand %q (run `ttapi canvas --help`)", subcmd)
 	}
 }
 
@@ -274,10 +274,10 @@ func (a *App) cmdImageWrite(ctx context.Context, api *apiHelper, subcmd string, 
 		return a.cmdImageSubmit(ctx, api, args, false)
 	case "cancel":
 		if hasAnyHelpArg(args) {
-			return helpOutput{text: "Usage:\n  ttai image cancel <job_id> [--json]\n\nCancel an in-flight image job.\n"}, nil
+			return helpOutput{text: "Usage:\n  ttapi image cancel <job_id> [--json]\n\nCancel an in-flight image job.\n"}, nil
 		}
 		if len(args) < 1 || strings.TrimSpace(args[0]) == "" {
-			return nil, errors.New("usage: ttai image cancel <job_id>")
+			return nil, errors.New("usage: ttapi image cancel <job_id>")
 		}
 		raw, _, err := api.doJSON(ctx, client.RequestOptions{
 			Method: http.MethodPost,
@@ -285,7 +285,7 @@ func (a *App) cmdImageWrite(ctx context.Context, api *apiHelper, subcmd string, 
 		})
 		return raw, err
 	default:
-		return nil, fmt.Errorf("unknown image subcommand %q (run `ttai image --help`)", subcmd)
+		return nil, fmt.Errorf("unknown image subcommand %q (run `ttapi image --help`)", subcmd)
 	}
 }
 
@@ -321,7 +321,7 @@ func (a *App) cmdImageSubmit(ctx context.Context, api *apiHelper, args []string,
 		outDir = fs.String("out-dir", "", "Download all generated images into this directory (implies --wait)")
 		pollInterval = fs.Duration("poll-interval", 15*time.Second, "Polling interval when --wait is enabled")
 	}
-	usageLine := fmt.Sprintf("ttai image %s (--model ID --prompt TEXT [--size 1K|2K|4K] [--aspect-ratio RATIO] [--count N] [--ref IMAGE] [--out FILE | --out-dir DIR] | --file JSON)", sub)
+	usageLine := fmt.Sprintf("ttapi image %s (--model ID --prompt TEXT [--size 1K|2K|4K] [--aspect-ratio RATIO] [--count N] [--ref IMAGE] [--out FILE | --out-dir DIR] | --file JSON)", sub)
 	if h, shown, err := parseFlagSet(fs, args, usageLine); shown || err != nil {
 		return h, err
 	}
@@ -612,7 +612,7 @@ func publishExclusiveFile(src, dest string) error {
 }
 
 func downloadSingleImageItemExclusive(ctx context.Context, c *client.Client, jobID, itemID, outDir, base, ext string, used map[string]struct{}) (string, int64, string, error) {
-	tmpFile, err := os.CreateTemp(outDir, ".ttai-img-*")
+	tmpFile, err := os.CreateTemp(outDir, ".ttapi-img-*")
 	if err != nil {
 		return "", 0, "", err
 	}
@@ -753,7 +753,7 @@ func (a *App) cmdVideoWrite(ctx context.Context, api *apiHelper, subcmd string, 
 	case "generate", "create":
 		return a.cmdVideoSubmit(ctx, api, subcmd, args, false)
 	default:
-		return nil, fmt.Errorf("unknown video subcommand %q (run `ttai video --help`)", subcmd)
+		return nil, fmt.Errorf("unknown video subcommand %q (run `ttapi video --help`)", subcmd)
 	}
 }
 
@@ -807,7 +807,7 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 		outPath = fs.String("out", "", "Download completed video to this path (implies --wait)")
 		pollInterval = fs.Duration("poll-interval", 15*time.Second, "Polling interval when --wait is enabled")
 	}
-	usageLine := fmt.Sprintf("ttai video %s (--model ID --prompt TEXT [--seconds N] [--size WxH|RATIO] [--audio=false] | --file JSON)", subcmd)
+	usageLine := fmt.Sprintf("ttapi video %s (--model ID --prompt TEXT [--seconds N] [--size WxH|RATIO] [--audio=false] | --file JSON)", subcmd)
 	if h, shown, err := parseFlagSet(fs, args, usageLine); shown || err != nil {
 		return h, err
 	}
@@ -958,7 +958,7 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 			strings.TrimSpace(apiErr.ResourceID) != "" {
 			pollJobID = strings.TrimSpace(apiErr.ResourceID)
 			if a.Stderr != nil {
-				_, _ = fmt.Fprintf(a.Stderr, "ttai notice: submission returned %d poll_only; polling existing job %s without resubmitting\n", apiErr.StatusCode, pollJobID)
+				_, _ = fmt.Fprintf(a.Stderr, "ttapi notice: submission returned %d poll_only; polling existing job %s without resubmitting\n", apiErr.StatusCode, pollJobID)
 			}
 		} else {
 			return nil, err
@@ -977,7 +977,7 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 		return raw, nil
 	}
 	if a.Stderr != nil {
-		_, _ = fmt.Fprintf(a.Stderr, "ttai video job_id=%s\n", pollJobID)
+		_, _ = fmt.Fprintf(a.Stderr, "ttapi video job_id=%s\n", pollJobID)
 	}
 	finalRaw, err := a.pollJobUntilTerminal(ctx, api, "/video/jobs/"+url.PathEscape(pollJobID), *pollInterval)
 	if err != nil {
@@ -1023,7 +1023,7 @@ func (a *App) downloadVideoContentWhenReady(ctx context.Context, c *client.Clien
 	endpoint := "/video/jobs/" + url.PathEscape(jobID) + "/content"
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	pending := &client.APIError{StatusCode: 409, Code: "VIDEO_ARCHIVE_PENDING", ResourceID: jobID, RetryPolicy: "poll_only", Message: fmt.Sprintf("请勿重复生成，请运行 ttai video download %s --out %q", jobID, outPath)}
+	pending := &client.APIError{StatusCode: 409, Code: "VIDEO_ARCHIVE_PENDING", ResourceID: jobID, RetryPolicy: "poll_only", Message: fmt.Sprintf("请勿重复生成，请运行 ttapi video download %s --out %q", jobID, outPath)}
 	if maxAttempts < 1 {
 		maxAttempts = 1
 	}
@@ -1080,11 +1080,11 @@ func transientJobRead(err error) bool {
 }
 
 func videoDelayedError(id string) *client.APIError {
-	return &client.APIError{StatusCode: 409, Code: "video_delivery_delayed", ResourceID: id, RetryPolicy: "poll_only", RetryAfter: 300, Message: fmt.Sprintf("视频已生成，费用冻结中，尚未扣款。切勿重新生成。请稍后运行 ttai video get %s 或 ttai video download %s --out <path>", id, id)}
+	return &client.APIError{StatusCode: 409, Code: "video_delivery_delayed", ResourceID: id, RetryPolicy: "poll_only", RetryAfter: 300, Message: fmt.Sprintf("视频已生成，费用冻结中，尚未扣款。切勿重新生成。请稍后运行 ttapi video get %s 或 ttapi video download %s --out <path>", id, id)}
 }
 
 func videoPollError(id string) *client.APIError {
-	return &client.APIError{StatusCode: 409, Code: "VIDEO_JOB_UNCERTAIN", ResourceID: id, RetryPolicy: "poll_only", Message: fmt.Sprintf("任务状态待核对，请勿重复生成，请运行 ttai video get %s --json", id)}
+	return &client.APIError{StatusCode: 409, Code: "VIDEO_JOB_UNCERTAIN", ResourceID: id, RetryPolicy: "poll_only", Message: fmt.Sprintf("任务状态待核对，请勿重复生成，请运行 ttapi video get %s --json", id)}
 }
 
 func inspectVideoWaitFailure(jobID string, finalRaw json.RawMessage) error {
@@ -1116,7 +1116,7 @@ func inspectVideoWaitFailure(jobID string, finalRaw json.RawMessage) error {
 		return &client.APIError{
 			StatusCode:  http.StatusConflict,
 			Code:        "VIDEO_JOB_UNCERTAIN",
-			Message:     fmt.Sprintf("video job %s is %s (billing_review=%v); do not resubmit, check status later with `ttai video get %s --json`", jobID, st, summary.BillingReview, jobID),
+			Message:     fmt.Sprintf("video job %s is %s (billing_review=%v); do not resubmit, check status later with `ttapi video get %s --json`", jobID, st, summary.BillingReview, jobID),
 			ResourceID:  jobID,
 			RetryPolicy: "poll_only",
 		}

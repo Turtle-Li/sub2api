@@ -377,7 +377,7 @@ func TestInvoiceDeliveryReclaimsStaleClaimsAndKeepsFeishuPayloadPrivate(t *testi
 	} {
 		require.NotContains(t, message, forbidden)
 	}
-	require.Contains(t, message, "https://www.turtleligpt.com/admin/orders/invoices?invoice_status=PENDING")
+	require.Contains(t, message, "https://ttapi.cloud/admin/orders/invoices?invoice_status=PENDING")
 	require.Contains(t, message, fmt.Sprintf("订单：%d", order.ID))
 }
 

@@ -21,7 +21,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/cli/internal/auth"
 	"github.com/Wei-Shaw/sub2api/cli/internal/client"
 	"github.com/Wei-Shaw/sub2api/cli/internal/skill"
-	ttaiskill "github.com/Wei-Shaw/sub2api/cli/skills/ttai-creative"
+	ttapiskill "github.com/Wei-Shaw/sub2api/cli/skills/ttapi-creative"
 )
 
 func skillApp(t *testing.T, origin string) (*App, string) {
@@ -32,16 +32,17 @@ func skillApp(t *testing.T, origin string) (*App, string) {
 	}
 	t.Setenv("HOME", root)
 	t.Setenv("USERPROFILE", root)
+	t.Setenv("TTAPI_BASE_URL", "")
 	t.Setenv("TTAI_BASE_URL", "")
 	t.Setenv("SUB2_BASE_URL", "")
-	t.Setenv("TTAI_SKILL_AUTOSYNC", "1")
+	t.Setenv("TTAPI_SKILL_AUTOSYNC", "1")
 	store := auth.NewStore(filepath.Join(root, "cfg", "credentials.json"))
 	if origin != "" {
 		if err = store.Save("default", auth.ProfileCredentials{BaseURL: origin, ClientID: auth.DefaultClient, AccessToken: "local-access-only", AccessExpiresAt: time.Now().Add(time.Hour)}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return &App{Auth: auth.NewAuthenticator(store), ExecutablePath: filepath.Join(root, "ttai"), Platform: "darwin-arm64"}, root
+	return &App{Auth: auth.NewAuthenticator(store), ExecutablePath: filepath.Join(root, "ttapi"), Platform: "darwin-arm64"}, root
 }
 
 func runSkillCLI(t *testing.T, a *App, expected int, args ...string) (string, string) {
@@ -98,7 +99,7 @@ func TestSkillCommandsAndReadOnlyDoctor(t *testing.T) {
 	if e = os.MkdirAll(filepath.Dir(p), 0755); e != nil {
 		t.Fatal(e)
 	}
-	if e = os.WriteFile(p, ttaiskill.SkillMD, 0644); e != nil {
+	if e = os.WriteFile(p, ttapiskill.SkillMD, 0644); e != nil {
 		t.Fatal(e)
 	}
 	out, _ = runSkillCLI(t, a, 0, "skill", "status", "--offline", "--json")
@@ -135,11 +136,11 @@ func TestGuideTopics(t *testing.T) {
 			return
 		}
 		if r.URL.Query().Get("topic") == "director" {
-			// Simulate legacy server ignoring ?topic and omitting X-TTAI-Skill-Revision.
+			// Simulate legacy server ignoring ?topic and omitting X-TTAPI-Skill-Revision.
 			fmt.Fprint(w, "legacy-main-doc-without-revision-header")
 			return
 		}
-		w.Header().Set("X-TTAI-Skill-Revision", "4")
+		w.Header().Set("X-TTAPI-Skill-Revision", "5")
 		fmt.Fprint(w, "live-"+r.URL.Query().Get("topic"))
 	}))
 	defer srv.Close()
@@ -153,12 +154,12 @@ func TestGuideTopics(t *testing.T) {
 		t.Fatal(out)
 	}
 	out, _ = runSkillCLI(t, a, 0, "guide", "--topic", "media", "--base-url", srv.URL)
-	if !strings.Contains(out, "ttai video") {
+	if !strings.Contains(out, "ttapi video") {
 		t.Fatal(out)
 	}
-	// Legacy server without X-TTAI-Skill-Revision must fall back to embedded topic doc.
+	// Legacy server without X-TTAPI-Skill-Revision must fall back to embedded topic doc.
 	out, _ = runSkillCLI(t, a, 0, "guide", "--topic", "director", "--base-url", srv.URL)
-	if !strings.Contains(out, "ttai director") || strings.Contains(out, "legacy-main-doc") {
+	if !strings.Contains(out, "ttapi director") || strings.Contains(out, "legacy-main-doc") {
 		t.Fatal(out)
 	}
 	out, _ = runSkillCLI(t, a, 0, "guide", "--offline", "--topic", "canvas", "--base-url", srv.URL)
@@ -166,16 +167,16 @@ func TestGuideTopics(t *testing.T) {
 		t.Fatal(out)
 	}
 	out, _ = runSkillCLI(t, a, 0, "guide", "--topic", "director")
-	if !strings.Contains(out, "ttai director") {
+	if !strings.Contains(out, "ttapi director") {
 		t.Fatal(out)
 	}
-	// Offline guide must ignore invalid TTAI_BASE_URL from environment.
-	t.Setenv("TTAI_BASE_URL", "http://insecure.invalid")
+	// Offline guide must ignore invalid TTAPI_BASE_URL from environment.
+	t.Setenv("TTAPI_BASE_URL", "http://insecure.invalid")
 	out, _ = runSkillCLI(t, a, 0, "guide", "--offline")
-	if out != string(ttaiskill.SkillMD) {
+	if out != string(ttapiskill.SkillMD) {
 		t.Fatal("offline main guide mismatch")
 	}
-	t.Setenv("TTAI_BASE_URL", "")
+	t.Setenv("TTAPI_BASE_URL", "")
 	runSkillCLI(t, a, 1, "guide", "--topic", "../bad", "--base-url", srv.URL, "--json")
 	if calls.Load() != 3 {
 		t.Fatal(calls.Load())
@@ -203,10 +204,10 @@ func TestBusinessHintsAndPostOutputSync(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/v1/cli/v1/capabilities", "/api/v1/cli/v1/me":
-					w.Header().Set("X-TTAI-CLI-Min-Version", "8.0.0")
-					w.Header().Set("X-TTAI-CLI-Latest", "9.0.0")
-					w.Header().Set("X-TTAI-Skill-Revision", "5")
-					w.Header().Set("X-TTAI-Skill-Min-Revision", "5")
+					w.Header().Set("X-TTAPI-CLI-Min-Version", "8.0.0")
+					w.Header().Set("X-TTAPI-CLI-Latest", "9.0.0")
+					w.Header().Set("X-TTAPI-Skill-Revision", "6")
+					w.Header().Set("X-TTAPI-Skill-Min-Revision", "6")
 					if scenario == "business error" {
 						w.WriteHeader(403)
 						fmt.Fprint(w, `{"error":"forbidden"}`)
@@ -222,10 +223,10 @@ func TestBusinessHintsAndPostOutputSync(t *testing.T) {
 						http.Error(w, "oops", 500)
 						return
 					}
-					b := strings.ReplaceAll(string(ttaiskill.SkillMD), "<TTAI_BASE_URL>", "https://studio.example.com")
-					b = strings.Replace(b, `skill_revision: "4"`, `skill_revision: "5"`, 1)
+					b := strings.ReplaceAll(string(ttapiskill.SkillMD), "<TTAPI_BASE_URL>", "https://studio.example.com")
+					b = strings.Replace(b, `skill_revision: "5"`, `skill_revision: "6"`, 1)
 					if scenario == "approval" {
-						b = strings.Replace(b, "name: ttai-creative", "name: renamed", 1)
+						b = strings.Replace(b, "name: ttapi-creative", "name: renamed", 1)
 					}
 					fmt.Fprint(w, b)
 				default:
@@ -236,7 +237,7 @@ func TestBusinessHintsAndPostOutputSync(t *testing.T) {
 			defer srv.Close()
 			a, _ := skillApp(t, srv.URL)
 			runSkillCLI(t, a, 0, "skill", "install", "--offline", "--host", "codex", "--json")
-			t.Setenv("TTAI_BASE_URL", "https://ignored.invalid")
+			t.Setenv("TTAPI_BASE_URL", "https://ignored.invalid")
 			var stderr bytes.Buffer
 			a.Stdout = &stdout
 			a.Stderr = &stderr
@@ -252,7 +253,7 @@ func TestBusinessHintsAndPostOutputSync(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			if scenario == "success" && s.MinRevision() != 5 || scenario == "failure" && s.Remote.FailCount != 1 {
+			if scenario == "success" && s.MinRevision() != 6 || scenario == "failure" && s.Remote.FailCount != 1 {
 				t.Fatal(s)
 			}
 			if scenario == "approval" {
@@ -263,7 +264,7 @@ func TestBusinessHintsAndPostOutputSync(t *testing.T) {
 			}
 			if scenario == "success" {
 				out, errout := runSkillCLI(t, a, 0, "me")
-				if strings.Contains(out, "CLI_UPDATE") || !strings.Contains(errout, "ttai update") {
+				if strings.Contains(out, "CLI_UPDATE") || !strings.Contains(errout, "ttapi update") {
 					t.Fatal(out, errout)
 				}
 			}
@@ -294,7 +295,7 @@ func TestUpdateExecutesOnlyReplacedBinary(t *testing.T) {
 	content := "new binary"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/cli/manifest.json" {
-			fmt.Fprintf(w, `{"latest_version":"9.0.0","available":true,"binaries":{"darwin-arm64":{"url":"/cli/downloads/ttai-darwin-arm64","sha256":"%x","size":%d}}}`, sha256.Sum256([]byte(content)), len(content))
+			fmt.Fprintf(w, `{"latest_version":"9.0.0","available":true,"binaries":{"darwin-arm64":{"url":"/cli/downloads/ttapi-darwin-arm64","sha256":"%x","size":%d}}}`, sha256.Sum256([]byte(content)), len(content))
 			return
 		}
 		fmt.Fprint(w, content)
@@ -338,11 +339,11 @@ func TestSkillSyncBindsOfflineInstallExplicitly(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		b := strings.ReplaceAll(string(ttaiskill.SkillMD), "<TTAI_BASE_URL>", "https://studio.example.com")
-		fmt.Fprint(w, strings.Replace(b, `skill_revision: "4"`, `skill_revision: "5"`, 1))
+		b := strings.ReplaceAll(string(ttapiskill.SkillMD), "<TTAPI_BASE_URL>", "https://studio.example.com")
+		fmt.Fprint(w, strings.Replace(b, `skill_revision: "5"`, `skill_revision: "6"`, 1))
 	}))
 	defer srv.Close()
-	t.Setenv("TTAI_BASE_URL", srv.URL)
+	t.Setenv("TTAPI_BASE_URL", srv.URL)
 	runSkillCLI(t, a, 1, "skill", "sync", "--json")
 	if calls.Load() != 0 {
 		t.Fatal("inherited environment bound site")
@@ -352,10 +353,10 @@ func TestSkillSyncBindsOfflineInstallExplicitly(t *testing.T) {
 		t.Fatal(out)
 	}
 	out, _ = runSkillCLI(t, a, 0, "skill", "sync", "--base-url", srv.URL, "--json")
-	if !strings.Contains(out, `"revision": 5`) {
+	if !strings.Contains(out, `"revision": 6`) {
 		t.Fatal(out)
 	}
-	t.Setenv("TTAI_BASE_URL", "https://ignored.invalid")
+	t.Setenv("TTAPI_BASE_URL", "https://ignored.invalid")
 	runSkillCLI(t, a, 0, "skill", "sync", "--json")
 	if calls.Load() != 3 {
 		t.Fatal(calls.Load())
@@ -364,8 +365,8 @@ func TestSkillSyncBindsOfflineInstallExplicitly(t *testing.T) {
 
 func TestOfflineInstallEmitsSyncNoticeOnBusinessCall(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-TTAI-Skill-Revision", "5")
-		w.Header().Set("X-TTAI-Skill-Min-Revision", "1")
+		w.Header().Set("X-TTAPI-Skill-Revision", "6")
+		w.Header().Set("X-TTAPI-Skill-Min-Revision", "1")
 		fmt.Fprint(w, `{"code":0,"data":{"ok":true}}`)
 	}))
 	defer srv.Close()
@@ -373,7 +374,7 @@ func TestOfflineInstallEmitsSyncNoticeOnBusinessCall(t *testing.T) {
 	// Step 1: offline install before login -> owner.origin is empty.
 	a, _ := skillApp(t, "")
 	runSkillCLI(t, a, 0, "skill", "install", "--host", "codex", "--offline", "--json")
-	// Step 2: user later logs in and runs a normal command -> must get SKILL_UPDATED with action "ttai skill sync".
+	// Step 2: user later logs in and runs a normal command -> must get SKILL_UPDATED with action "ttapi skill sync".
 	if err := a.Auth.Store.Save("default", auth.ProfileCredentials{
 		BaseURL:         srv.URL,
 		ClientID:        auth.DefaultClient,
@@ -383,7 +384,7 @@ func TestOfflineInstallEmitsSyncNoticeOnBusinessCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, _ := runSkillCLI(t, a, 0, "me", "--json")
-	if !strings.Contains(out, `"code": "SKILL_UPDATED"`) || !strings.Contains(out, `"action": "ttai skill sync"`) {
+	if !strings.Contains(out, `"code": "SKILL_UPDATED"`) || !strings.Contains(out, `"action": "ttapi skill sync"`) {
 		t.Fatalf("expected unbound offline install to emit sync notice, got: %s", out)
 	}
 }

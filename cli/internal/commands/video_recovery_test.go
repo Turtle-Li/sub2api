@@ -64,7 +64,7 @@ func TestVideoArchivePendingRetainsOriginalJob(t *testing.T) {
 	start := time.Now()
 	_, _, err := app.downloadVideoContentWhenReady(context.Background(), client.New(app.Auth, auth.DefaultProfile), "original", filepath.Join(t.TempDir(), "movie.mp4"), time.Millisecond, 2)
 	var e *client.APIError
-	if !errors.As(err, &e) || e.StatusCode != 409 || e.ResourceID != "original" || e.RetryPolicy != "poll_only" || e.Code != "VIDEO_ARCHIVE_PENDING" || !strings.Contains(e.Message, "ttai video download original --out") || !strings.Contains(stderr.String(), "请勿重复生成") || calls.Load() != 2 || time.Since(start) < time.Second {
+	if !errors.As(err, &e) || e.StatusCode != 409 || e.ResourceID != "original" || e.RetryPolicy != "poll_only" || e.Code != "VIDEO_ARCHIVE_PENDING" || !strings.Contains(e.Message, "ttapi video download original --out") || !strings.Contains(stderr.String(), "请勿重复生成") || calls.Load() != 2 || time.Since(start) < time.Second {
 		t.Fatalf("invalid recovery: %+v %s", err, stderr)
 	}
 }
@@ -110,7 +110,7 @@ func TestVideoDeliveryDelayedStopsAndRecoversOriginal(t *testing.T) {
 	if exit == 0 || posts.Load() != 1 || gets.Load() != 1 {
 		t.Fatalf("unexpected exit or requests: %d %s %s", exit, out, stderr)
 	}
-	for _, want := range []string{"video_delivery_delayed", "job_id", "poll_only", "ttai video get original", "ttai video download original --out", "切勿重新生成"} {
+	for _, want := range []string{"video_delivery_delayed", "job_id", "poll_only", "ttapi video get original", "ttapi video download original --out", "切勿重新生成"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("missing %q in %s", want, out)
 		}

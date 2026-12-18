@@ -41,11 +41,11 @@ type doctorReport struct {
 
 func (a *App) cmdDoctor(ctx context.Context, profile string, args []string) (any, error) {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
-	baseFlag := fs.String("base-url", "", "TTAI server base URL to probe (defaults to logged-in profile or TTAI_BASE_URL)")
+	baseFlag := fs.String("base-url", "", "TTAPI server base URL to probe (defaults to logged-in profile or TTAPI_BASE_URL)")
 	offline := fs.Bool("offline", false, "Skip remote server metadata and manifest network probes")
 	checkStorage := fs.Bool("check-storage", false, "Create and remove an isolated probe file in the config directory to verify flock and atomic rename")
 	if h, shown, err := parseFlagSet(fs, args,
-		"ttai doctor [--base-url URL] [--offline] [--check-storage] [--json]",
+		"ttapi doctor [--base-url URL] [--offline] [--check-storage] [--json]",
 		"Notes:\n  Read-only by default: never refreshes tokens, creates grants, or modifies credentials.\n  Pass --check-storage to explicitly test advisory file locking and atomic write permissions."); shown || err != nil {
 		return h, err
 	}
@@ -111,7 +111,7 @@ func (a *App) cmdDoctor(ctx context.Context, profile string, args []string) (any
 				Name:    "server",
 				Status:  "skipped",
 				Code:    "NO_BASE_URL",
-				Message: "No server URL configured yet; pass --base-url <URL> or set TTAI_BASE_URL to test connectivity",
+				Message: "No server URL configured yet; pass --base-url <URL> or set TTAPI_BASE_URL to test connectivity",
 			})
 		} else {
 			server := a.doctorServerCheck(ctx, baseURL)
@@ -136,7 +136,7 @@ func (a *App) cmdDoctor(ctx context.Context, profile string, args []string) (any
 			}
 		}
 		if needsReview {
-			sc.Status, sc.Code, sc.Hint = "warn", "SKILL_REVIEW", "ttai skill status --offline"
+			sc.Status, sc.Code, sc.Hint = "warn", "SKILL_REVIEW", "ttapi skill status --offline"
 		}
 	}
 	addCheck(sc)
@@ -152,7 +152,7 @@ func (a *App) cmdDoctor(ctx context.Context, profile string, args []string) (any
 
 func (a *App) doctorInstallCheck() doctorCheck {
 	execPath, err := a.resolveExecutablePath()
-	inPathPath, pathErr := exec.LookPath("ttai")
+	inPathPath, pathErr := exec.LookPath("ttapi")
 	details := map[string]any{
 		"executable": execPath,
 		"in_path":    pathErr == nil,
@@ -174,7 +174,7 @@ func (a *App) doctorInstallCheck() doctorCheck {
 			Name:    "install",
 			Status:  "warn",
 			Code:    "NOT_ON_PATH",
-			Message: fmt.Sprintf("Running from %s, but `ttai` is not currently in PATH", execPath),
+			Message: fmt.Sprintf("Running from %s, but `ttapi` is not currently in PATH", execPath),
 			Hint:    fmt.Sprintf("Add %s to PATH or invoke %s directly.", filepath.Dir(execPath), execPath),
 			Details: details,
 		}
@@ -186,8 +186,8 @@ func (a *App) doctorInstallCheck() doctorCheck {
 			Name:    "install",
 			Status:  "warn",
 			Code:    "PATH_SHADOWED",
-			Message: fmt.Sprintf("PATH resolves `ttai` to %s while current binary is %s", inPathPath, execPath),
-			Hint:    "Remove the stale binary or adjust PATH order so both point to the same ttai binary.",
+			Message: fmt.Sprintf("PATH resolves `ttapi` to %s while current binary is %s", inPathPath, execPath),
+			Hint:    "Remove the stale binary or adjust PATH order so both point to the same ttapi binary.",
 			Details: details,
 		}
 	}
@@ -211,7 +211,7 @@ func (a *App) doctorStorageCheck(ctx context.Context, probeWrite bool) doctorChe
 			Status:  "fail",
 			Code:    "STORAGE_UNRESOLVED",
 			Message: msg,
-			Hint:    "Set TTAI_CONFIG_DIR to an absolute writable private directory (e.g. export TTAI_CONFIG_DIR=/var/lib/ttai).",
+			Hint:    "Set TTAPI_CONFIG_DIR to an absolute writable private directory (e.g. export TTAPI_CONFIG_DIR=/var/lib/ttapi).",
 		}
 	}
 	storePath := a.Auth.Store.Path()
@@ -263,7 +263,7 @@ func (a *App) doctorStorageCheck(ctx context.Context, probeWrite bool) doctorChe
 
 	// Explicit --check-storage probe: test lock acquisition + atomic write + cleanup.
 	err := a.Auth.Store.WithLockContext(ctx, func() error {
-		tmp, tmpErr := os.CreateTemp(dir, ".ttai-doctor-probe-*.tmp")
+		tmp, tmpErr := os.CreateTemp(dir, ".ttapi-doctor-probe-*.tmp")
 		if tmpErr != nil {
 			return tmpErr
 		}
@@ -284,7 +284,7 @@ func (a *App) doctorStorageCheck(ctx context.Context, probeWrite bool) doctorChe
 		if err := tmp.Close(); err != nil {
 			return err
 		}
-		target := filepath.Join(dir, ".ttai-doctor-probe.target")
+		target := filepath.Join(dir, ".ttapi-doctor-probe.target")
 		if err := os.Rename(tmpName, target); err != nil {
 			return err
 		}
@@ -296,7 +296,7 @@ func (a *App) doctorStorageCheck(ctx context.Context, probeWrite bool) doctorChe
 			Status:  "fail",
 			Code:    "STORAGE_PROBE_FAILED",
 			Message: fmt.Sprintf("Storage lock/write probe failed in %s: %v", dir, err),
-			Hint:    "Mount a writable local filesystem volume and set TTAI_CONFIG_DIR to it.",
+			Hint:    "Mount a writable local filesystem volume and set TTAPI_CONFIG_DIR to it.",
 			Details: details,
 		}
 	}
@@ -332,7 +332,7 @@ func (a *App) doctorAuthCheck(profile string) (doctorCheck, string) {
 				Status:  "warn",
 				Code:    "AUTH_PENDING_DEVICE",
 				Message: fmt.Sprintf("Pending device login %s waiting for browser approval before %s", pending.UserCode, pending.ExpiresAt.Format(time.RFC3339)),
-				Hint:    "Approve the code in your browser and run `ttai login --complete --json`.",
+				Hint:    "Approve the code in your browser and run `ttapi login --complete --json`.",
 				Details: map[string]any{
 					"logged_in":       false,
 					"server_verified": false,
@@ -350,7 +350,7 @@ func (a *App) doctorAuthCheck(profile string) (doctorCheck, string) {
 			Status:  "warn",
 			Code:    "AUTH_NOT_LOGGED_IN",
 			Message: "Not logged in yet",
-			Hint:    "Run `ttai login --base-url <URL>` (or `ttai login --device --no-wait --json` for remote AI agents).",
+			Hint:    "Run `ttapi login --base-url <URL>` (or `ttapi login --device --no-wait --json` for remote AI agents).",
 			Details: map[string]any{"logged_in": false, "server_verified": false},
 		}, ""
 	}
@@ -378,7 +378,7 @@ func (a *App) doctorAuthCheck(profile string) (doctorCheck, string) {
 			Status:  "fail",
 			Code:    "REFRESH_UNCERTAIN",
 			Message: "Previous token refresh ended in an uncertain state; automatic refresh is paused to prevent family revocation",
-			Hint:    "Run `ttai login` to establish a fresh authorization safely.",
+			Hint:    "Run `ttapi login` to establish a fresh authorization safely.",
 			Details: details,
 		}, creds.BaseURL
 	}
@@ -386,7 +386,7 @@ func (a *App) doctorAuthCheck(profile string) (doctorCheck, string) {
 		Name:    "auth",
 		Status:  "pass",
 		Code:    "AUTH_PRESENT",
-		Message: fmt.Sprintf("Local credentials present for %s (server_verified=false; run `ttai me --json` to verify remotely)", creds.BaseURL),
+		Message: fmt.Sprintf("Local credentials present for %s (server_verified=false; run `ttapi me --json` to verify remotely)", creds.BaseURL),
 		Details: details,
 	}, creds.BaseURL
 }
@@ -436,7 +436,7 @@ func doctorToolsCheck() doctorCheck {
 			Name:    "tools",
 			Status:  "warn",
 			Code:    "NO_SHELL_DOWNLOADER",
-			Message: "Neither curl nor wget found on PATH (built-in `ttai update` still works directly via Go HTTP client)",
+			Message: "Neither curl nor wget found on PATH (built-in `ttapi update` still works directly via Go HTTP client)",
 			Details: details,
 		}
 	}
@@ -445,7 +445,7 @@ func doctorToolsCheck() doctorCheck {
 			Name:    "tools",
 			Status:  "warn",
 			Code:    "NO_SHELL_SHA256",
-			Message: "None of sha256sum/shasum/openssl found (built-in `ttai update` still verifies SHA-256 natively)",
+			Message: "None of sha256sum/shasum/openssl found (built-in `ttapi update` still verifies SHA-256 natively)",
 			Details: details,
 		}
 	}
@@ -515,7 +515,7 @@ func (a *App) doctorServerCheck(ctx context.Context, rawBaseURL string) doctorCh
 	// Best-effort manifest probe for version & update status.
 	if mReq, mErr := http.NewRequestWithContext(ctx, http.MethodGet, base+"/cli/manifest.json", nil); mErr == nil {
 		mReq.Header.Set("Accept", "application/json")
-		mReq.Header.Set("X-TTAI-CLI-Version", Version)
+		mReq.Header.Set("X-TTAPI-CLI-Version", Version)
 		if mResp, doErr := probeClient.Do(mReq); doErr == nil {
 			defer func() { _ = mResp.Body.Close() }()
 			if mResp.StatusCode == http.StatusOK {
@@ -542,7 +542,7 @@ func (a *App) doctorServerCheck(ctx context.Context, rawBaseURL string) doctorCh
 			Status:  "warn",
 			Code:    "DEVICE_FLOW_UNSUPPORTED",
 			Message: fmt.Sprintf("Connected to %s, but server does not advertise RFC 8628 Device Flow yet", base),
-			Hint:    "Upgrade the server for headless Linux device login, or use `ttai login --loopback` on a desktop.",
+			Hint:    "Upgrade the server for headless Linux device login, or use `ttapi login --loopback` on a desktop.",
 			Details: details,
 		}
 	}

@@ -178,7 +178,7 @@ func CLIMediaActivityMiddleware() gin.HandlerFunc {
 			Source:      service.MediaActivitySourceCLI,
 			Operation:   op,
 			Model:       peekedModel,
-			OperationID: firstNonEmpty(parsed.operationID, c.Writer.Header().Get("X-TTAI-Operation-Id"), c.Writer.Header().Get("X-Sub2-Operation-Id")),
+			OperationID: firstNonEmpty(parsed.operationID, c.Writer.Header().Get("X-TTAPI-Operation-Id"), c.Writer.Header().Get("X-TTAI-Operation-Id"), c.Writer.Header().Get("X-Sub2-Operation-Id")),
 			ResourceID:  parsed.resourceID,
 			HTTPStatus:  int16(httpStatus),
 			DurationMs:  int32(max(0, time.Since(start).Milliseconds())),
@@ -269,6 +269,7 @@ func CLIMediaActivityMiddleware() gin.HandlerFunc {
 		// Prefer authoritative billed character header when emitted by TTS handlers.
 		if op == service.MediaActivityOpTTS {
 			rawChars := firstNonEmpty(
+				strings.TrimSpace(c.Writer.Header().Get("X-TTAPI-Billed-Chars")),
 				strings.TrimSpace(c.Writer.Header().Get("X-TTAI-Billed-Chars")),
 				strings.TrimSpace(c.Writer.Header().Get("X-Sub2-Billed-Chars")),
 			)

@@ -60,7 +60,7 @@ func (a *App) resolvePublicBaseURL(profile, flagValue string) (string, error) {
 			return auth.NormalizeBaseURL(creds.BaseURL), nil
 		}
 	}
-	return "", errors.New("missing server base URL: pass --base-url <URL>, set TTAI_BASE_URL, or run `ttai login` first")
+	return "", errors.New("missing server base URL: pass --base-url <URL>, set TTAPI_BASE_URL, or run `ttapi login` first")
 }
 
 func (a *App) publicHTTPClient() *http.Client {
@@ -79,11 +79,11 @@ func (a *App) targetPlatform() string {
 
 func (a *App) cmdUpdate(ctx context.Context, profile string, jsonOut bool, args []string) (any, error) {
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
-	baseFlag := fs.String("base-url", "", "TTAI server base URL (defaults to logged-in profile or TTAI_BASE_URL)")
+	baseFlag := fs.String("base-url", "", "TTAPI server base URL (defaults to logged-in profile or TTAPI_BASE_URL)")
 	noSkillSync := fs.Bool("no-skill-sync", false, "Do not run skill sync with the newly installed binary")
 	checkOnly := fs.Bool("check", false, "Only check for updates without modifying the binary")
 	force := fs.Bool("force", false, "Re-download and replace even if already on the latest version")
-	if h, shown, err := parseFlagSet(fs, args, "ttai update [--base-url URL] [--check] [--force] [--no-skill-sync] [--json]"); shown || err != nil {
+	if h, shown, err := parseFlagSet(fs, args, "ttapi update [--base-url URL] [--check] [--force] [--no-skill-sync] [--json]"); shown || err != nil {
 		return h, err
 	}
 	if fs.NArg() != 0 {
@@ -105,7 +105,7 @@ func (a *App) cmdUpdate(ctx context.Context, profile string, jsonOut bool, args 
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("X-TTAI-CLI-Version", Version)
+	req.Header.Set("X-TTAPI-CLI-Version", Version)
 	resp, err := a.strictPublicHTTPClient().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetch CLI manifest: %w", err)
@@ -171,7 +171,7 @@ func (a *App) cmdUpdate(ctx context.Context, profile string, jsonOut bool, args 
 		}
 	}
 	if isDowngrade {
-		return nil, fmt.Errorf("refusing to downgrade ttai from %s to %s (download manually if a downgrade is truly intended)", Version, manifest.LatestVersion)
+		return nil, fmt.Errorf("refusing to downgrade ttapi from %s to %s (download manually if a downgrade is truly intended)", Version, manifest.LatestVersion)
 	}
 	if !updateAvailable && !*force {
 		return map[string]any{
@@ -198,7 +198,7 @@ func (a *App) cmdUpdate(ctx context.Context, profile string, jsonOut bool, args 
 		return nil, err
 	}
 	dir := filepath.Dir(execPath)
-	tmp, err := os.CreateTemp(dir, ".ttai-update-*.tmp")
+	tmp, err := os.CreateTemp(dir, ".ttapi-update-*.tmp")
 	if err != nil {
 		return nil, fmt.Errorf("cannot write update in %s (if running in a read-only container or system path, reinstall into a user-writable dir or rebuild image): %w", dir, err)
 	}
@@ -211,7 +211,7 @@ func (a *App) cmdUpdate(ctx context.Context, profile string, jsonOut bool, args 
 	}()
 
 	if !jsonOut && a.Stderr != nil {
-		_, _ = fmt.Fprintf(a.Stderr, "Downloading ttai %s (%s) from %s...\n", manifest.LatestVersion, platform, downloadURL)
+		_, _ = fmt.Fprintf(a.Stderr, "Downloading ttapi %s (%s) from %s...\n", manifest.LatestVersion, platform, downloadURL)
 	}
 
 	dlReq, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
@@ -219,7 +219,7 @@ func (a *App) cmdUpdate(ctx context.Context, profile string, jsonOut bool, args 
 		_ = tmp.Close()
 		return nil, err
 	}
-	dlReq.Header.Set("X-TTAI-CLI-Version", Version)
+	dlReq.Header.Set("X-TTAPI-CLI-Version", Version)
 	dlResp, err := a.strictPublicHTTPClient().Do(dlReq)
 	if err != nil {
 		_ = tmp.Close()
@@ -307,12 +307,12 @@ func (a *App) syncAfterUpdate(ctx context.Context, path, profile string) any {
 
 func (a *App) cmdGuide(ctx context.Context, profile string, jsonOut bool, args []string) (any, error) {
 	fs := flag.NewFlagSet("guide", flag.ContinueOnError)
-	baseFlag := fs.String("base-url", "", "TTAI server base URL (defaults to logged-in profile or TTAI_BASE_URL)")
+	baseFlag := fs.String("base-url", "", "TTAPI server base URL (defaults to logged-in profile or TTAPI_BASE_URL)")
 	topic := fs.String("topic", "", "Topic: director, media, audio, canvas")
 	list := fs.Bool("list-topics", false, "List available offline topics")
 	offline := fs.Bool("offline", false, "Use only the embedded copy")
 	outPath := fs.String("out", "", "Optional local file path to save the latest skill guide")
-	if h, shown, err := parseFlagSet(fs, args, "ttai guide [--topic NAME | --list-topics] [--offline] [--base-url URL] [--out FILE] [--json]"); shown || err != nil {
+	if h, shown, err := parseFlagSet(fs, args, "ttapi guide [--topic NAME | --list-topics] [--offline] [--base-url URL] [--out FILE] [--json]"); shown || err != nil {
 		return h, err
 	}
 	if fs.NArg() != 0 {
@@ -342,7 +342,7 @@ func (a *App) cmdGuide(ctx context.Context, profile string, jsonOut bool, args [
 			baseURL = validated
 			if !*offline {
 				doc, err = a.skills(profile).Fetch(ctx, baseURL, *topic, "")
-				// Old servers that ignore ?topic return the main guide without X-TTAI-Skill-Revision.
+				// Old servers that ignore ?topic return the main guide without X-TTAPI-Skill-Revision.
 				if err == nil && *topic != "" && doc.Hints.SkillRevision == 0 {
 					err = errors.New("server does not advertise topic-capable skill revision")
 				}
@@ -390,7 +390,7 @@ func (a *App) resolveExecutablePath() (string, error) {
 	}
 	exe, err := os.Executable()
 	if err != nil {
-		return "", fmt.Errorf("locate current ttai binary: %w", err)
+		return "", fmt.Errorf("locate current ttapi binary: %w", err)
 	}
 	if resolved, err := filepath.EvalSymlinks(exe); err == nil && resolved != "" {
 		return resolved, nil
@@ -439,7 +439,7 @@ func writeTextAtomic(targetPath string, content []byte) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create directory %s: %w", dir, err)
 	}
-	tmp, err := os.CreateTemp(dir, ".ttai-guide-*.tmp")
+	tmp, err := os.CreateTemp(dir, ".ttapi-guide-*.tmp")
 	if err != nil {
 		return err
 	}

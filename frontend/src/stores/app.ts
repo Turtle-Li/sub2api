@@ -26,7 +26,15 @@ export const useAppStore = defineStore('app', () => {
   // Public settings cache state
   const publicSettingsLoaded = ref<boolean>(false)
   const publicSettingsLoading = ref<boolean>(false)
-  const siteName = ref<string>('Sub2API')
+  const LEGACY_SITE_BRAND_NAMES = new Set(['sub2api', 'ttai'])
+  const normalizeSiteBrandName = (value?: string | null): string => {
+    const trimmed = (value || '').trim()
+    if (!trimmed || LEGACY_SITE_BRAND_NAMES.has(trimmed.toLowerCase())) {
+      return 'TTAPI'
+    }
+    return trimmed
+  }
+  const siteName = ref<string>('TTAPI')
   const siteLogo = ref<string>('')
   const siteVersion = ref<string>('')
   const contactInfo = ref<string>('')
@@ -294,7 +302,7 @@ export const useAppStore = defineStore('app', () => {
       window.__APP_CONFIG__ = { ...config }
     }
     cachedPublicSettings.value = config
-    siteName.value = config.site_name || 'Sub2API'
+    siteName.value = normalizeSiteBrandName(config.site_name)
     siteLogo.value = config.site_logo || ''
     siteVersion.value = config.version || ''
     contactInfo.value = config.contact_info || ''

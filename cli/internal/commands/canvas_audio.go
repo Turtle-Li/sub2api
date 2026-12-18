@@ -30,7 +30,7 @@ func (a *App) cmdCanvasAudio(ctx context.Context, api *apiHelper, subcmd string,
 		kind := fs.String("kind", "tts", "Audio asset kind: tts, bgm, sfx, or upload")
 		title := fs.String("title", "", "Optional display title (defaults to filename)")
 		mood := fs.String("mood", "", "Optional mood hint")
-		usageLine := "ttai canvas audio-upload --file <audio.wav|mp3> [--board-id CANVAS_ID] [--kind tts|bgm|sfx|upload] [--title TEXT] [--mood TEXT] [--json]"
+		usageLine := "ttapi canvas audio-upload --file <audio.wav|mp3> [--board-id CANVAS_ID] [--kind tts|bgm|sfx|upload] [--title TEXT] [--mood TEXT] [--json]"
 		if h, shown, err := parseFlagSet(fs, args, usageLine,
 			"Uploads a local audio file into your private canvas audio library and returns its asset id for clip voiceover_audio_id or BGM binding."); shown || err != nil {
 			return h, err
@@ -103,7 +103,7 @@ func (a *App) cmdCanvasAudio(ctx context.Context, api *apiHelper, subcmd string,
 		kind := fs.String("kind", "", "Optional kind filter (tts, bgm, sfx, upload)")
 		limit := fs.Int("limit", 0, "Optional page limit")
 		offset := fs.Int("offset", 0, "Optional page offset")
-		if h, shown, err := parseFlagSet(fs, args, "ttai canvas audio-list [--board-id CANVAS_ID] [--kind tts|bgm|sfx|upload] [--limit N] [--offset N] [--json]"); shown || err != nil {
+		if h, shown, err := parseFlagSet(fs, args, "ttapi canvas audio-list [--board-id CANVAS_ID] [--kind tts|bgm|sfx|upload] [--limit N] [--offset N] [--json]"); shown || err != nil {
 			return h, err
 		}
 		if fs.NArg() != 0 {
@@ -126,10 +126,10 @@ func (a *App) cmdCanvasAudio(ctx context.Context, api *apiHelper, subcmd string,
 
 	case "audio-delete":
 		if hasAnyHelpArg(args) {
-			return helpOutput{text: "Usage:\n  ttai canvas audio-delete <asset_id> [--json]\n\nDelete an owned canvas audio asset.\n"}, nil
+			return helpOutput{text: "Usage:\n  ttapi canvas audio-delete <asset_id> [--json]\n\nDelete an owned canvas audio asset.\n"}, nil
 		}
 		if len(args) != 1 || strings.TrimSpace(args[0]) == "" {
-			return nil, errors.New("usage: ttai canvas audio-delete <asset_id>")
+			return nil, errors.New("usage: ttapi canvas audio-delete <asset_id>")
 		}
 		raw, _, err := api.doJSON(ctx, client.RequestOptions{
 			Method: http.MethodDelete,
@@ -138,7 +138,7 @@ func (a *App) cmdCanvasAudio(ctx context.Context, api *apiHelper, subcmd string,
 		return raw, err
 
 	default:
-		return nil, fmt.Errorf("unknown canvas audio subcommand %q (run `ttai canvas --help`)", subcmd)
+		return nil, fmt.Errorf("unknown canvas audio subcommand %q (run `ttapi canvas --help`)", subcmd)
 	}
 }
 

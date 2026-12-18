@@ -24,8 +24,8 @@ const (
 )
 
 var (
-	ErrDeviceFlowUnsupported = errors.New("server does not support device authorization flow (upgrade server or run `ttai login --loopback`)")
-	ErrPendingMismatch       = errors.New("an active pending device login exists for another server or scope; run `ttai login --cancel` first")
+	ErrDeviceFlowUnsupported = errors.New("server does not support device authorization flow (upgrade server or run `ttapi login --loopback`)")
+	ErrPendingMismatch       = errors.New("an active pending device login exists for another server or scope; run `ttapi login --cancel` first")
 )
 
 // EnvInfo summarizes detected host environment properties that drive automatic login mode selection.
@@ -220,7 +220,7 @@ type DeviceLoginOptions struct {
 	StatusOut  io.Writer
 }
 
-// DevicePendingResult is the safe, non-secret status output returned by `ttai login --device --no-wait`.
+// DevicePendingResult is the safe, non-secret status output returned by `ttapi login --device --no-wait`.
 // DeviceCode is intentionally absent from this struct.
 type DevicePendingResult struct {
 	Profile         string    `json:"profile"`
@@ -495,7 +495,7 @@ func (a *Authenticator) CompleteDeviceLogin(ctx context.Context, opts DeviceComp
 			now := a.now()
 			if !now.Before(pending.ExpiresAt) {
 				_ = a.Store.DeletePending(profile)
-				return &OAuthError{StatusCode: http.StatusBadRequest, Code: "expired_token", Description: "Device login expired; run `ttai login --device` again"}
+				return &OAuthError{StatusCode: http.StatusBadRequest, Code: "expired_token", Description: "Device login expired; run `ttapi login --device` again"}
 			}
 			// Guard against silently overwriting credentials created or replaced by another process.
 			creds, cErr := a.Store.Load(profile)
@@ -515,11 +515,11 @@ func (a *Authenticator) CompleteDeviceLogin(ctx context.Context, opts DeviceComp
 					return nil
 				}
 				if !pending.PreviousHadCredentials {
-					return errors.New("credentials were created by another login since this device login started; run `ttai login --cancel` and inspect `ttai auth status`")
+					return errors.New("credentials were created by another login since this device login started; run `ttapi login --cancel` and inspect `ttapi auth status`")
 				}
 				if (pending.PreviousSessionID != "" && creds.SessionID != pending.PreviousSessionID) ||
 					(!pending.PreviousUpdatedAt.IsZero() && creds.UpdatedAt.After(pending.PreviousUpdatedAt)) {
-					return errors.New("profile credentials were updated by another process since login started; run `ttai login --cancel` and verify `ttai auth status`")
+					return errors.New("profile credentials were updated by another process since login started; run `ttapi login --cancel` and verify `ttapi auth status`")
 				}
 			} else if !errors.Is(cErr, ErrNotLoggedIn) {
 				return cErr

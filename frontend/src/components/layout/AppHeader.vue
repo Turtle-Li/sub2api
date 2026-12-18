@@ -1130,7 +1130,7 @@ const { isNextUi, toggleUserUiVersion } = useUserUiVersion()
 const isUserRoute = computed(() => !route.path.startsWith('/admin'))
 const isUserShellHeader = computed(() => isUserRoute.value && isNextUi.value)
 const isEnLocale = computed(() => String(locale?.value || '').toLowerCase().startsWith('en'))
-const siteName = computed(() => appStore.siteName || appStore.cachedPublicSettings?.site_name || 'Sub2API')
+const siteName = computed(() => appStore.siteName || appStore.cachedPublicSettings?.site_name || 'TTAPI')
 const userShellLogo = computed(() => {
   const custom = sanitizeUrl(appStore.siteLogo || appStore.cachedPublicSettings?.site_logo || '', {
     allowRelative: true,

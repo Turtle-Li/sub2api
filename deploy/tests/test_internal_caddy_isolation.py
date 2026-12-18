@@ -12,7 +12,13 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 DEPLOY = ROOT / "deploy"
 AWS = DEPLOY / "aws-candidate"
-HOSTS = ("api.turtleligpt.com", "aws-test.turtleligpt.com", "www.turtleligpt.com")
+HOSTS = ("api.turtleligpt.com", "api.ttapi.cloud", "api-proxy.ttapi.cloud", "www.turtleligpt.com", "ttapi.cloud")
+SITE_LABELS = (
+    "api.turtleligpt.com, api-proxy.turtleligpt.com",
+    "api.ttapi.cloud, api-proxy.ttapi.cloud",
+    "www.turtleligpt.com",
+    "ttapi.cloud",
+)
 ANCHOR = "# sub2api: preserve host-managed exact-path proxies\n"
 INDEPENDENT = "\thandle /mcp {\n\t\treverse_proxy mcp-fixture:9000\n\t}\n"
 # Fixed-digest Caddy + production caddy_json_proxy_facts applied to e93ad5030's
@@ -61,7 +67,7 @@ class InternalCaddyIsolationTest(unittest.TestCase):
         general = (DEPLOY / "Caddyfile").read_text()
         self.assertNotRegex(general, r"(?m)^\s*import\s")
         self.assertEqual(len(re.findall(r"(?m)^\s*encode\s*\{", general)), 1)
-        for body in (api, site(aws, HOSTS[1]), site(aws, HOSTS[2]), site(general, "api.sub2api.com")):
+        for body in (*[site(aws, label) for label in SITE_LABELS], site(general, "api.sub2api.com")):
             self.assertIn(DENY_MATCHER, body)
             self.assertRegex(body, r"handle @internal_v1_denied \{\s+respond 404\s+\}")
             self.assertRegex(body, r"\n\thandle \{[\s\S]*(?:reverse_proxy localhost:8080|import sub2_proxy)")
@@ -121,7 +127,7 @@ class InternalCaddyIsolationTest(unittest.TestCase):
                                      input=adapted.stdout, capture_output=True, text=True, timeout=30)
         self.assertEqual(receipt.returncode, 0, receipt.stderr)
         self.assertEqual(receipt.stdout.split(), ["blue", BASELINE_FINGERPRINT])
-        for host in HOSTS[:2]:
+        for host in HOSTS[:3]:
             verify = subprocess.run([sys.executable, str(DEPLOY / "verify_image_route_contract.py"),
                                      "--host", host, "--disallow-localhost"], input=adapted.stdout,
                                     capture_output=True, text=True, timeout=30)

@@ -1,6 +1,6 @@
-# TTAI AI 导演：从创意到分镜
+# TTAPI AI 导演：从创意到分镜
 
-先查 `ttai capabilities --module director --compact --json` 和 `skill.agent_policy`。
+先查 `ttapi capabilities --module director --compact --json` 和 `skill.agent_policy`。
 导演仅用永久余额。输入、缓存、输出的每百万 token 价格和倍率以实时返回为准，报价是估算区间。
 以下示例按任务选用，不要整段执行。每次生成、润色或咨询前先按相同参数 `quote` 或 `--dry-run`，用户确认费用后再提交。
 
@@ -10,26 +10,26 @@
 先核对可用模型、风格预设和镜头数限制。省略 `--model` 使用当前默认模型；要切换模型，在报价和执行时都指定同一个可用 ID。
 
 ```sh
-ttai director capabilities --json
+ttapi director capabilities --json
 prompt='暴雨霓虹夜巷，黑风衣侦探发现发光怀表'
-ttai director quote --mode storyboard --prompt "$prompt" --preset cinematic --shots 4 --board-id "$canvas_id" --json
+ttapi director quote --mode storyboard --prompt "$prompt" --preset cinematic --shots 4 --board-id "$canvas_id" --json
 ```
 
 用户确认费用和目标画布后，用 `--board-id` 配合 `--apply` 原子写入已有画布：
 
 ```sh
-ttai director storyboard --prompt "$prompt" --preset cinematic --shots 4 --board-id "$canvas_id" --apply --json
+ttapi director storyboard --prompt "$prompt" --preset cinematic --shots 4 --board-id "$canvas_id" --apply --json
 ```
 
 如需先审阅，改用本地输出，不要再生成一遍。以下为指定模型的另一项任务：
 
 ```sh
-ttai director quote --mode storyboard --model "$director_model" --prompt '极简陶瓷咖啡杯清晨拉花广告' --preset commercial --shots 3 --json
+ttapi director quote --mode storyboard --model "$director_model" --prompt '极简陶瓷咖啡杯清晨拉花广告' --preset commercial --shots 3 --json
 # 确认后执行
-ttai director storyboard --model "$director_model" --prompt '极简陶瓷咖啡杯清晨拉花广告' --preset commercial --shots 3 --out ./storyboard.json --json
+ttapi director storyboard --model "$director_model" --prompt '极简陶瓷咖啡杯清晨拉花广告' --preset commercial --shots 3 --out ./storyboard.json --json
 ```
 
-检查服务端校验后的 `graph_version: 4` 蓝图和 `storyboard_request`。手动落盘、绑定素材和成片模板见 `ttai guide --topic canvas`。
+检查服务端校验后的 `graph_version: 4` 蓝图和 `storyboard_request`。手动落盘、绑定素材和成片模板见 `ttapi guide --topic canvas`。
 
 ## 优化提示词与诊断画布
 
@@ -37,9 +37,9 @@ ttai director storyboard --model "$director_model" --prompt '极简陶瓷咖啡�
 `assist` 适合向导演询问节奏、转场或具体修改建议。每条命令独立报价，先加 `--dry-run` 预估，再经用户批准去掉该参数。
 
 ```sh
-ttai director optimize --prompt '咖啡杯特写' --action camera --board-id "$canvas_id" --dry-run --json
-ttai director optimize --board-id "$canvas_id" --node "$node_id" --action style --instruction '冷青电影色调' --dry-run --json
-ttai director assist --prompt '给当前画布第 2 镜增加情绪转折与运镜衔接建议' --board-id "$canvas_id" --dry-run --json
+ttapi director optimize --prompt '咖啡杯特写' --action camera --board-id "$canvas_id" --dry-run --json
+ttapi director optimize --board-id "$canvas_id" --node "$node_id" --action style --instruction '冷青电影色调' --dry-run --json
+ttapi director assist --prompt '给当前画布第 2 镜增加情绪转折与运镜衔接建议' --board-id "$canvas_id" --dry-run --json
 ```
 
 导演蓝图不代表已生成素材。生图、生视频、配音和配乐分别查能力、报价、确认后再提交。

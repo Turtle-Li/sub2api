@@ -23,7 +23,7 @@ const props = withDefaults(
   }>(),
   {
     src: '',
-    alt: 'TTAI',
+    alt: 'TTAPI',
     size: 'md',
   },
 )

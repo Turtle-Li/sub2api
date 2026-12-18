@@ -19,53 +19,61 @@ import (
 )
 
 const (
-	CLIClientID                 = "ttai_cli"
-	LegacyCLIClientID           = "sub2_cli"
-	CLIClientName               = "TTAI CLI"
-	CLIResource                 = "urn:ttai:cli:v1"
-	LegacyCLIResource           = "urn:sub2api:cli:v1"
-	CLIAccessTokenPrefix        = "ttai_at_"
-	LegacyCLIAccessTokenPrefix  = "s2cli_at_"
-	CLIRefreshTokenPrefix       = "ttai_rt_"
-	LegacyCLIRefreshTokenPrefix = "s2cli_rt_"
-	CLIAuthCodePrefix           = "ttai_code_"
-	LegacyCLIAuthCodePrefix     = "s2cli_code_"
-	AuditAuthMethodCLIOAuth     = "cli_oauth"
-	CLIOAuthGrantLimit          = 20
-	CLIOAuthAccessLifetime      = 10 * time.Minute
-	CLIOAuthCodeLifetime        = 5 * time.Minute
-	CLIOAuthGrantLifetime       = 30 * 24 * time.Hour
+	CLIClientID                     = "ttapi_cli"
+	LegacyTTAIClientID              = "ttai_cli"
+	LegacyCLIClientID               = "sub2_cli"
+	CLIClientName                   = "TTAPI CLI"
+	CLIResource                     = "urn:ttapi:cli:v1"
+	LegacyTTAIResource              = "urn:ttai:cli:v1"
+	LegacyCLIResource               = "urn:sub2api:cli:v1"
+	CLIAccessTokenPrefix            = "ttapi_at_"
+	LegacyTTAIAccessTokenPrefix     = "ttai_at_"
+	LegacyCLIAccessTokenPrefix      = "s2cli_at_"
+	CLIRefreshTokenPrefix           = "ttapi_rt_"
+	LegacyTTAIRefreshTokenPrefix    = "ttai_rt_"
+	LegacyCLIRefreshTokenPrefix     = "s2cli_rt_"
+	CLIAuthCodePrefix               = "ttapi_code_"
+	LegacyTTAIAuthCodePrefix        = "ttai_code_"
+	LegacyCLIAuthCodePrefix         = "s2cli_code_"
+	AuditAuthMethodCLIOAuth         = "cli_oauth"
+	CLIOAuthGrantLimit              = 20
+	CLIOAuthAccessLifetime          = 10 * time.Minute
+	CLIOAuthCodeLifetime            = 5 * time.Minute
+	CLIOAuthGrantLifetime           = 30 * 24 * time.Hour
 	// last_used_at is advisory; writing it once per interval keeps requests read-only.
 	CLIOAuthTouchInterval = time.Minute
 )
 
 func IsSupportedCLIClientID(id string) bool {
-	return id == CLIClientID || id == LegacyCLIClientID
+	return id == CLIClientID || id == LegacyTTAIClientID || id == LegacyCLIClientID
 }
 
 func IsSupportedCLIResource(res string) bool {
-	return res == CLIResource || res == LegacyCLIResource
+	return res == CLIResource || res == LegacyTTAIResource || res == LegacyCLIResource
 }
 
 func HasCLIAccessTokenPrefix(raw string) bool {
-	return strings.HasPrefix(raw, CLIAccessTokenPrefix) || strings.HasPrefix(raw, LegacyCLIAccessTokenPrefix)
+	return strings.HasPrefix(raw, CLIAccessTokenPrefix) || strings.HasPrefix(raw, LegacyTTAIAccessTokenPrefix) || strings.HasPrefix(raw, LegacyCLIAccessTokenPrefix)
 }
 
 func IsValidCLIAccessToken(raw string) bool {
-	return validMCPOAuthSecret(raw, CLIAccessTokenPrefix) || validMCPOAuthSecret(raw, LegacyCLIAccessTokenPrefix)
+	return validMCPOAuthSecret(raw, CLIAccessTokenPrefix) || validMCPOAuthSecret(raw, LegacyTTAIAccessTokenPrefix) || validMCPOAuthSecret(raw, LegacyCLIAccessTokenPrefix)
 }
 
 func IsValidCLIRefreshToken(raw string) bool {
-	return validMCPOAuthSecret(raw, CLIRefreshTokenPrefix) || validMCPOAuthSecret(raw, LegacyCLIRefreshTokenPrefix)
+	return validMCPOAuthSecret(raw, CLIRefreshTokenPrefix) || validMCPOAuthSecret(raw, LegacyTTAIRefreshTokenPrefix) || validMCPOAuthSecret(raw, LegacyCLIRefreshTokenPrefix)
 }
 
 func IsValidCLIAuthCode(raw string) bool {
-	return validMCPOAuthSecret(raw, CLIAuthCodePrefix) || validMCPOAuthSecret(raw, LegacyCLIAuthCodePrefix)
+	return validMCPOAuthSecret(raw, CLIAuthCodePrefix) || validMCPOAuthSecret(raw, LegacyTTAIAuthCodePrefix) || validMCPOAuthSecret(raw, LegacyCLIAuthCodePrefix)
 }
 
 func resolveCLIResource(clientID, requested string) string {
 	if requested != "" {
 		return requested
+	}
+	if clientID == LegacyTTAIClientID {
+		return LegacyTTAIResource
 	}
 	if clientID == LegacyCLIClientID {
 		return LegacyCLIResource

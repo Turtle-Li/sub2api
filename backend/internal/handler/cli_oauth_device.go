@@ -18,7 +18,7 @@ func (h *CLIOAuthHandler) cliDeviceFlowEnabled(ctx context.Context) (bool, error
 	if h == nil || h.oauth == nil || !h.oauth.DeviceFlowSupported() {
 		return false, nil
 	}
-	for _, envKey := range []string{"TTAI_CLI_DEVICE_FLOW_ENABLED", "SUB2API_CLI_DEVICE_FLOW_ENABLED"} {
+	for _, envKey := range []string{"TTAPI_CLI_DEVICE_FLOW_ENABLED", "TTAI_CLI_DEVICE_FLOW_ENABLED", "SUB2API_CLI_DEVICE_FLOW_ENABLED"} {
 		if raw := strings.ToLower(strings.TrimSpace(os.Getenv(envKey))); raw != "" {
 			if raw == "false" || raw == "0" || raw == "off" {
 				return false, nil

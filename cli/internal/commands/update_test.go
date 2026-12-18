@@ -44,25 +44,25 @@ func TestUpdateAndGuideCommands(t *testing.T) {
 						"platform": "darwin-arm64",
 						"goos":     "darwin",
 						"goarch":   "arm64",
-						"filename": "ttai-darwin-arm64",
-						"url":      "/cli/downloads/ttai-darwin-arm64",
+						"filename": "ttapi-darwin-arm64",
+						"url":      "/cli/downloads/ttapi-darwin-arm64",
 						"sha256":   sha,
 						"size":     len(newBinary),
 					},
 				},
 			})
-		case "/cli/downloads/ttai-darwin-arm64":
+		case "/cli/downloads/ttapi-darwin-arm64":
 			_, _ = w.Write(newBinary)
 		case "/cli/skill.md":
-			w.Header().Set("X-TTAI-Skill-Version", "abcdef123456")
-			w.Header().Set("X-TTAI-CLI-Latest", "1.2.0")
+			w.Header().Set("X-TTAPI-Skill-Version", "abcdef123456")
+			w.Header().Set("X-TTAPI-CLI-Latest", "1.2.0")
 			_, _ = w.Write([]byte("# Live Dynamic Skill Guide\n"))
 		case "/api/v1/cli/v1/me":
-			if r.Header.Get("X-TTAI-CLI-Version") != "1.0.0" {
-				t.Errorf("expected X-TTAI-CLI-Version=1.0.0, got %q", r.Header.Get("X-TTAI-CLI-Version"))
+			if r.Header.Get("X-TTAPI-CLI-Version") != "1.0.0" {
+				t.Errorf("expected X-TTAPI-CLI-Version=1.0.0, got %q", r.Header.Get("X-TTAPI-CLI-Version"))
 			}
-			w.Header().Set("X-TTAI-CLI-Latest", "1.2.0")
-			w.Header().Set("X-TTAI-CLI-Min-Version", "1.0.0")
+			w.Header().Set("X-TTAPI-CLI-Latest", "1.2.0")
+			w.Header().Set("X-TTAPI-CLI-Min-Version", "1.0.0")
 			_, _ = w.Write([]byte(`{"code":0,"data":{"user_id":42}}`))
 		default:
 			http.NotFound(w, r)
@@ -83,7 +83,7 @@ func TestUpdateAndGuideCommands(t *testing.T) {
 	authenticator := auth.NewAuthenticator(store)
 	authenticator.HTTPClient = srv.Client()
 
-	fakeBin := filepath.Join(t.TempDir(), "ttai")
+	fakeBin := filepath.Join(t.TempDir(), "ttapi")
 	if err := os.WriteFile(fakeBin, []byte("old-binary"), 0o755); err != nil {
 		t.Fatalf("write old binary: %v", err)
 	}
@@ -110,7 +110,7 @@ func TestUpdateAndGuideCommands(t *testing.T) {
 		if err := json.Unmarshal(out.Bytes(), &env); err != nil || !env.OK {
 			t.Fatalf("expected clean JSON envelope on stdout, got: %s", out.String())
 		}
-		if errBuf.Len() != 0 || env.Meta == nil || len(env.Meta.Notices) != 1 || env.Meta.Notices[0].Code != "CLI_UPDATE_AVAILABLE" || env.Meta.Notices[0].Action != "ttai update" {
+		if errBuf.Len() != 0 || env.Meta == nil || len(env.Meta.Notices) != 1 || env.Meta.Notices[0].Code != "CLI_UPDATE_AVAILABLE" || env.Meta.Notices[0].Action != "ttapi update" {
 			t.Fatalf("expected only a JSON update notice: %s stderr: %q", out, errBuf.String())
 		}
 	})

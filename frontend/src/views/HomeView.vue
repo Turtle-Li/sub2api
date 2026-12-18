@@ -446,7 +446,7 @@
             <div class="relative z-10 flex flex-col items-start justify-between gap-6 lg:flex-row lg:items-center">
               <div class="max-w-2xl">
                 <p class="font-mono text-[11px] uppercase tracking-[0.16em] text-white/65">
-                  TTAI · Studio &amp; CLI
+                  TTAPI · Studio &amp; CLI
                 </p>
                 <h2 class="mt-2.5 text-[24px] font-semibold tracking-[-0.028em] text-white sm:text-[32px]">
                   {{ t('home.ttai.finalCta.title') }}
@@ -544,8 +544,8 @@ import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { useUserUiVersion } from '@/composables/useUserUiVersion'
 
 const SCENE_ROTATE_MS = 5500
-const LEGACY_SITE_NAMES = new Set(['Sub2API'])
-const LEGACY_SUBTITLES = new Set(['AI API Gateway Platform', 'Sub2API'])
+const LEGACY_SITE_NAMES = new Set(['Sub2API', 'TTAI'])
+const LEGACY_SUBTITLES = new Set(['AI API Gateway Platform', 'Sub2API', 'TTAI'])
 
 const { t } = useI18n()
 const { isNextUi, toggleUserUiVersion } = useUserUiVersion()
@@ -556,7 +556,7 @@ const appStore = useAppStore()
 const siteName = computed(() => {
   const raw = (appStore.cachedPublicSettings?.site_name || appStore.siteName || '').trim()
   if (!raw || LEGACY_SITE_NAMES.has(raw)) {
-    return 'TTAI'
+    return 'TTAPI'
   }
   return raw
 })
@@ -756,8 +756,8 @@ function initTheme() {
 
 onMounted(() => {
   initTheme()
-  if (siteName.value === 'TTAI' && (!document.title || document.title.includes('Sub2API'))) {
-    document.title = 'TTAI'
+  if (siteName.value === 'TTAPI' && (!document.title || document.title.includes('Sub2API') || document.title === 'TTAI')) {
+    document.title = 'TTAPI'
   }
   prefersReducedMotion.value =
     typeof window.matchMedia === 'function' &&

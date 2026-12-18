@@ -83,7 +83,7 @@ func TestCLIOAuthMetadataBranding(t *testing.T) {
 		require.NotContains(t, payload, "site_logo")
 	})
 
-	t.Run("replaces upstream Sub2API name with default TTAI branding", func(t *testing.T) {
+	t.Run("replaces upstream Sub2API name with default TTAPI branding", func(t *testing.T) {
 		cfg := &config.Config{}
 		cfg.Server.FrontendURL = "https://studio.example.com"
 		settings := service.NewSettingService(&cliBrandingSettingRepoStub{
@@ -102,21 +102,42 @@ func TestCLIOAuthMetadataBranding(t *testing.T) {
 		require.Equal(t, http.StatusOK, w.Code)
 		var payload map[string]any
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &payload))
-		require.Equal(t, "TTAI", payload["site_name"])
-		require.Equal(t, "ttai_cli", payload["client_id"])
-		require.Equal(t, "urn:ttai:cli:v1", payload["resource"])
+		require.Equal(t, "TTAPI", payload["site_name"])
+		require.Equal(t, "ttapi_cli", payload["client_id"])
+		require.Equal(t, "urn:ttapi:cli:v1", payload["resource"])
 		require.NotContains(t, w.Body.String(), "sub2")
 		require.NotContains(t, w.Body.String(), "Sub2")
 
 		wSkill := httptest.NewRecorder()
 		r.ServeHTTP(wSkill, httptest.NewRequest(http.MethodGet, "/cli/skill.md", nil))
 		require.Equal(t, http.StatusOK, wSkill.Code)
-		require.Contains(t, wSkill.Body.String(), "# TTAI Creative CLI Agent Skill")
+		require.Contains(t, wSkill.Body.String(), "# TTAPI Creative CLI Agent Skill")
 		require.NotContains(t, wSkill.Body.String(), "sub2")
 		require.NotContains(t, wSkill.Body.String(), "Sub2")
 		sum := sha256.Sum256(wSkill.Body.Bytes())
-		require.Equal(t, hex.EncodeToString(sum[:6]), wSkill.Header().Get("X-TTAI-Skill-Version"))
+		require.Equal(t, hex.EncodeToString(sum[:6]), wSkill.Header().Get("X-TTAPI-Skill-Version"))
 		require.Empty(t, wSkill.Header().Get("X-Sub2-Skill-Version"))
+	})
+
+	t.Run("replaces legacy TTAI site name with default TTAPI branding", func(t *testing.T) {
+		cfg := &config.Config{}
+		cfg.Server.FrontendURL = "https://ttapi.cloud"
+		settings := service.NewSettingService(&cliBrandingSettingRepoStub{
+			values: map[string]string{
+				service.SettingKeySiteName: "TTAI",
+			},
+		}, cfg)
+		h := NewCLIOAuthHandler(nil, nil, settings, cfg)
+
+		r := gin.New()
+		r.GET("/api/v1/cli/oauth/metadata", h.Metadata)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/cli/oauth/metadata", nil))
+
+		require.Equal(t, http.StatusOK, w.Code)
+		var payload map[string]any
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &payload))
+		require.Equal(t, "TTAPI", payload["site_name"])
 	})
 
 	t.Run("renders custom configured site name in skill document", func(t *testing.T) {
@@ -137,6 +158,6 @@ func TestCLIOAuthMetadataBranding(t *testing.T) {
 		require.Contains(t, w.Body.String(), "# My Studio Creative CLI Agent Skill")
 		require.Contains(t, w.Body.String(), "登录 My Studio 创作工作台")
 		sum := sha256.Sum256(w.Body.Bytes())
-		require.Equal(t, hex.EncodeToString(sum[:6]), w.Header().Get("X-TTAI-Skill-Version"))
+		require.Equal(t, hex.EncodeToString(sum[:6]), w.Header().Get("X-TTAPI-Skill-Version"))
 	})
 }

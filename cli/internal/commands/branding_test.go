@@ -12,21 +12,21 @@ import (
 	"github.com/Wei-Shaw/sub2api/cli/internal/auth"
 )
 
-func TestTTAIBrandingZeroLeakageAndLegacyStoreFallback(t *testing.T) {
+func TestTTAPIBrandingZeroLeakageAndLegacyStoreFallback(t *testing.T) {
 	cfgRoot := t.TempDir()
-	legacyDir := filepath.Join(cfgRoot, "sub2")
-	newDir := filepath.Join(cfgRoot, "ttai")
+	legacyDir := filepath.Join(cfgRoot, "ttai")
+	newDir := filepath.Join(cfgRoot, "ttapi")
 	if err := os.MkdirAll(legacyDir, 0o700); err != nil {
 		t.Fatalf("mkdir legacy: %v", err)
 	}
 	legacyStore := auth.NewStore(filepath.Join(legacyDir, "credentials.json"))
 	if err := legacyStore.Save(auth.DefaultProfile, auth.ProfileCredentials{
 		BaseURL:         "https://studio.example.com",
-		ClientID:        auth.LegacyClient,
-		Resource:        auth.LegacyCLIResourceURN,
+		ClientID:        auth.LegacyTTAIClient,
+		Resource:        auth.LegacyTTAIResourceURN,
 		DeviceName:      "dev-box",
-		AccessToken:     "s2cli_at_legacy",
-		RefreshToken:    "s2cli_rt_legacy",
+		AccessToken:     "ttai_at_legacy",
+		RefreshToken:    "ttai_rt_legacy",
 		AccessExpiresAt: time.Now().Add(time.Hour),
 		Scopes:          []string{"account:read"},
 	}); err != nil {
@@ -40,13 +40,13 @@ func TestTTAIBrandingZeroLeakageAndLegacyStoreFallback(t *testing.T) {
 			Auth:           auth.NewAuthenticator(store),
 			Stdout:         &out,
 			Stderr:         &errBuf,
-			ExecutablePath: filepath.Join(cfgRoot, "ttai"),
+			ExecutablePath: filepath.Join(cfgRoot, "ttapi"),
 		}
 		code := app.Execute(context.Background(), args)
 		return code, out.String(), errBuf.String()
 	}
 
-	// 1. All help outputs must use TTAI / ttai and never mention sub2.
+	// 1. All help outputs must use TTAPI / ttapi and never mention sub2 or ttai.
 	helpCases := [][]string{
 		{"--help"},
 		{"version", "--help"},
@@ -78,33 +78,33 @@ func TestTTAIBrandingZeroLeakageAndLegacyStoreFallback(t *testing.T) {
 			t.Fatalf("help %v exited %d: err=%s", args, code, errOut)
 		}
 		combined := strings.ToLower(out + "\n" + errOut)
-		if strings.Contains(combined, "sub2") {
-			t.Fatalf("help %v leaked sub2 branding:\nstdout=%s\nstderr=%s", args, out, errOut)
+		if strings.Contains(combined, "sub2") || strings.Contains(combined, "ttai") {
+			t.Fatalf("help %v leaked legacy branding:\nstdout=%s\nstderr=%s", args, out, errOut)
 		}
 	}
 
-	// 2. auth status reads legacy credentials silently without writing new dir and masks legacy client_id.
+	// 2. auth status reads legacy ttai credentials silently without writing new dir and masks legacy client_id.
 	code, out, errOut := run("auth", "status", "--json")
 	if code != 0 {
 		t.Fatalf("auth status failed: code=%d err=%s", code, errOut)
 	}
-	if !strings.Contains(out, `"logged_in": true`) || !strings.Contains(out, `"client_id": "ttai_cli"`) {
-		t.Fatalf("expected seamless legacy login with ttai_cli display, got: %s", out)
+	if !strings.Contains(out, `"logged_in": true`) || !strings.Contains(out, `"client_id": "ttapi_cli"`) {
+		t.Fatalf("expected seamless legacy login with ttapi_cli display, got: %s", out)
 	}
-	if strings.Contains(strings.ToLower(out+errOut), "sub2") {
-		t.Fatalf("auth status leaked sub2 branding: %s", out)
+	if strings.Contains(strings.ToLower(out+errOut), "sub2") || strings.Contains(strings.ToLower(out+errOut), "ttai") {
+		t.Fatalf("auth status leaked legacy branding: %s", out)
 	}
 	if _, err := os.Stat(filepath.Join(newDir, "credentials.json")); !os.IsNotExist(err) {
 		t.Fatalf("read-only auth status must not create new credentials file")
 	}
 
-	// 3. doctor --offline reports ~/.config/ttai path and never leaks sub2.
+	// 3. doctor --offline reports ~/.config/ttapi path and never leaks legacy brand.
 	code, out, errOut = run("doctor", "--offline", "--json")
 	if code != 0 {
 		t.Fatalf("doctor --offline failed: code=%d out=%s err=%s", code, out, errOut)
 	}
-	if strings.Contains(strings.ToLower(out+errOut), "sub2") {
-		t.Fatalf("doctor --offline leaked sub2 branding: %s", out)
+	if strings.Contains(strings.ToLower(out+errOut), "sub2") || strings.Contains(strings.ToLower(out+errOut), "ttai") {
+		t.Fatalf("doctor --offline leaked legacy branding: %s", out)
 	}
 	if !strings.Contains(out, `"logged_in": true`) {
 		t.Fatalf("doctor should detect legacy credentials silently, got: %s", out)
@@ -119,6 +119,28 @@ func TestTTAIBrandingZeroLeakageAndLegacyStoreFallback(t *testing.T) {
 		t.Fatalf("save migrated creds: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(newDir, "credentials.json")); err != nil {
-		t.Fatalf("expected migrated credentials in ttai dir: %v", err)
+		t.Fatalf("expected migrated credentials in ttapi dir: %v", err)
+	}
+
+	// 5. Legacy sub2 dir fallback still works when neither ttapi nor ttai dir exists.
+	sub2Root := t.TempDir()
+	sub2Dir := filepath.Join(sub2Root, "sub2")
+	if err := os.MkdirAll(sub2Dir, 0o700); err != nil {
+		t.Fatalf("mkdir sub2: %v", err)
+	}
+	if err := auth.NewStore(filepath.Join(sub2Dir, "credentials.json")).Save(auth.DefaultProfile, auth.ProfileCredentials{
+		BaseURL:         "https://studio.example.com",
+		ClientID:        auth.LegacyClient,
+		Resource:        auth.LegacyCLIResourceURN,
+		AccessToken:     "s2cli_at_legacy",
+		RefreshToken:    "s2cli_rt_legacy",
+		AccessExpiresAt: time.Now().Add(time.Hour),
+		Scopes:          []string{"account:read"},
+	}); err != nil {
+		t.Fatalf("seed sub2 store: %v", err)
+	}
+	sub2Creds, err := auth.NewStore(filepath.Join(sub2Root, "ttapi", "credentials.json")).Load(auth.DefaultProfile)
+	if err != nil || sub2Creds.AccessToken != "s2cli_at_legacy" {
+		t.Fatalf("expected seamless sub2 fallback, got creds=%+v err=%v", sub2Creds, err)
 	}
 }

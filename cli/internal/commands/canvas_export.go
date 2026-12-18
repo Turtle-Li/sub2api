@@ -34,19 +34,19 @@ func (a *App) cmdCanvasExport(ctx context.Context, api *apiHelper, cmd string, a
 	switch cmd {
 	case "exports":
 		if hasAnyHelpArg(args) {
-			return helpOutput{text: "Usage:\n  ttai canvas exports <canvas_id> [--json]\n\nList render exports for a canvas.\n"}, nil
+			return helpOutput{text: "Usage:\n  ttapi canvas exports <canvas_id> [--json]\n\nList render exports for a canvas.\n"}, nil
 		}
 	case "export-get":
 		if hasAnyHelpArg(args) {
-			return helpOutput{text: "Usage:\n  ttai canvas export-get <canvas_id> <export_id> [--json]\n\nGet status of a canvas export job.\n"}, nil
+			return helpOutput{text: "Usage:\n  ttapi canvas export-get <canvas_id> <export_id> [--json]\n\nGet status of a canvas export job.\n"}, nil
 		}
 	case "export-download":
 		if hasLeadingHelpArg(args) {
-			return helpOutput{text: "Usage:\n  ttai canvas export-download <canvas_id> <export_id> --out <file.mp4> [--json]\n\nFlags:\n  -out string\n    \tLocal output file\n"}, nil
+			return helpOutput{text: "Usage:\n  ttapi canvas export-download <canvas_id> <export_id> --out <file.mp4> [--json]\n\nFlags:\n  -out string\n    \tLocal output file\n"}, nil
 		}
 	default:
 		if hasLeadingHelpArg(args) {
-			return formatFlagHelp(f, "ttai canvas export <canvas_id> [--file <spec.json>] [--bgm-asset-id ID] [--wait] [--out <file.mp4>]"), nil
+			return formatFlagHelp(f, "ttapi canvas export <canvas_id> [--file <spec.json>] [--bgm-asset-id ID] [--wait] [--out <file.mp4>]"), nil
 		}
 	}
 
@@ -58,7 +58,7 @@ func (a *App) cmdCanvasExport(ctx context.Context, api *apiHelper, cmd string, a
 	switch cmd {
 	case "exports":
 		if len(args) != 1 {
-			return nil, errors.New("usage: ttai canvas exports <canvas_id>")
+			return nil, errors.New("usage: ttapi canvas exports <canvas_id>")
 		}
 		return api.doJSONGet(ctx, path, nil)
 	case "export-get", "export-download":
@@ -68,17 +68,17 @@ func (a *App) cmdCanvasExport(ctx context.Context, api *apiHelper, cmd string, a
 		path += "/" + url.PathEscape(args[1])
 		if cmd == "export-get" {
 			if len(args) != 2 {
-				return nil, errors.New("usage: ttai canvas export-get <canvas_id> <export_id>")
+				return nil, errors.New("usage: ttapi canvas export-get <canvas_id> <export_id>")
 			}
 			return api.doJSONGet(ctx, path, nil)
 		}
 		return a.canvasDownload(ctx, api, "canvas export-download", path+"/content", args[2:])
 	}
-	if h, shown, err := parseFlagSet(f, args[1:], "ttai canvas export <canvas_id> [--file <spec.json>] [--bgm-asset-id ID] [--wait] [--out <file.mp4>]"); shown || err != nil {
+	if h, shown, err := parseFlagSet(f, args[1:], "ttapi canvas export <canvas_id> [--file <spec.json>] [--bgm-asset-id ID] [--wait] [--out <file.mp4>]"); shown || err != nil {
 		return h, err
 	}
 	if f.NArg() != 0 {
-		return nil, errors.New("usage: ttai canvas export <canvas_id> [--file <spec.json>] [--wait] [--out <file.mp4>]")
+		return nil, errors.New("usage: ttapi canvas export <canvas_id> [--file <spec.json>] [--wait] [--out <file.mp4>]")
 	}
 	if *offset < -1 || *offset > 600000 || *shot < -1 || (*align && *offset >= 0) {
 		return nil, errors.New("invalid offset or shot; choose explicit offset or --align-climax")
@@ -288,7 +288,7 @@ func setJSON(m map[string]json.RawMessage, key string, value any) { m[key], _ = 
 func (a *App) canvasDownload(ctx context.Context, api *apiHelper, label, path string, args []string) (any, error) {
 	f := flag.NewFlagSet(label, flag.ContinueOnError)
 	out := f.String("out", "", "Local output file")
-	if h, shown, err := parseFlagSet(f, args, "ttai "+label+" <id> --out <file>"); shown || err != nil {
+	if h, shown, err := parseFlagSet(f, args, "ttapi "+label+" <id> --out <file>"); shown || err != nil {
 		return h, err
 	}
 	if f.NArg() != 0 || strings.TrimSpace(*out) == "" {

@@ -118,9 +118,9 @@ RUN --mount=type=cache,id=sub2api-go-mod,target=/go/pkg/mod,sharing=locked \
     -o /app/sub2api-vault-agent \
     ./cmd/sub2api-vault-agent
 
-# Cross-compile the zero-dependency TTAI Creative CLI for all supported client
+# Cross-compile the zero-dependency TTAPI Creative CLI for all supported client
 # platforms and generate a SHA-256 checksum manifest for /cli/install.sh and
-# `ttai update` self-upgrades.
+# `ttapi update` self-upgrades.
 COPY cli/ /app/cli/
 RUN --mount=type=cache,id=sub2api-go-build,target=/root/.cache/go-build,sharing=locked \
     set -eu && \
@@ -135,22 +135,22 @@ RUN --mount=type=cache,id=sub2api-go-build,target=/root/.cache/go-build,sharing=
         -ldflags="-s -w -X github.com/Wei-Shaw/sub2api/cli/internal/commands.Version=${CLI_VERSION}" \
         -trimpath \
         -o "/app/cli-dist/${fname}" \
-        ./cmd/ttai; \
+        ./cmd/ttapi; \
     } && \
-    build_cli darwin arm64 ttai-darwin-arm64 && \
-    build_cli darwin amd64 ttai-darwin-amd64 && \
-    build_cli linux amd64 ttai-linux-amd64 && \
-    build_cli linux arm64 ttai-linux-arm64 && \
-    build_cli windows amd64 ttai-windows-amd64.exe && \
+    build_cli darwin arm64 ttapi-darwin-arm64 && \
+    build_cli darwin amd64 ttapi-darwin-amd64 && \
+    build_cli linux amd64 ttapi-linux-amd64 && \
+    build_cli linux arm64 ttapi-linux-arm64 && \
+    build_cli windows amd64 ttapi-windows-amd64.exe && \
     { \
       printf '{\n  "version": "%s",\n  "commit": "%s",\n  "built_at": "%s",\n  "artifacts": {\n' "${CLI_VERSION}" "${COMMIT}" "${BUILT_AT}"; \
       first=1; \
       for entry in \
-        "darwin-arm64:ttai-darwin-arm64" \
-        "darwin-amd64:ttai-darwin-amd64" \
-        "linux-amd64:ttai-linux-amd64" \
-        "linux-arm64:ttai-linux-arm64" \
-        "windows-amd64:ttai-windows-amd64.exe"; do \
+        "darwin-arm64:ttapi-darwin-arm64" \
+        "darwin-amd64:ttapi-darwin-amd64" \
+        "linux-amd64:ttapi-linux-amd64" \
+        "linux-arm64:ttapi-linux-arm64" \
+        "windows-amd64:ttapi-windows-amd64.exe"; do \
         plat="${entry%%:*}"; fname="${entry#*:}"; \
         sha="$(sha256sum "/app/cli-dist/${fname}" | awk '{print $1}')"; \
         sz="$(wc -c < "/app/cli-dist/${fname}" | tr -d ' ')"; \

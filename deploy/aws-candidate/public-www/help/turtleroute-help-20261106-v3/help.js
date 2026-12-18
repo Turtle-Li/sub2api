@@ -37,7 +37,7 @@
         });
       }
       window.addEventListener("message", function(event) {
-        if (event.source !== window.parent || ![location.origin, "https://www.turtleligpt.com", "https://api.turtleligpt.com"].includes(event.origin)) return;
+        if (event.source !== window.parent || ![location.origin, "https://ttapi.cloud", "https://api.ttapi.cloud", "https://www.turtleligpt.com", "https://api.turtleligpt.com"].includes(event.origin)) return;
         var data = event.data || {};
         var theme = typeof data === "string" ? data : (data.theme || data.appearance);
         if (valid[theme]) applyTheme(theme);

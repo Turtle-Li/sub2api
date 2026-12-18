@@ -338,8 +338,9 @@ func (m Manager) Uninstall(o Options) (State, error) {
 				failures = append(failures, fmt.Errorf("%s: %s", i.Path, i.Status))
 			default:
 				if err = os.Remove(i.Path); err == nil {
-					// Clean up empty ttai-creative directory without touching non-empty custom dirs.
-					if filepath.Base(filepath.Dir(i.Path)) == "ttai-creative" {
+					// Clean up empty ttapi-creative / legacy ttai-creative directory without touching non-empty custom dirs.
+					base := filepath.Base(filepath.Dir(i.Path))
+					if base == "ttapi-creative" || base == "ttai-creative" {
 						_ = os.Remove(filepath.Dir(i.Path))
 					}
 					continue

@@ -26,7 +26,7 @@ func (m Manager) SyncWithOptions(ctx context.Context, o Options) (State, error) 
 		return s, err
 	}
 	if s.Owner.Origin == "" {
-		return s, errors.New("missing server base URL for managed skill sync: log in with `ttai login` or pass --base-url")
+		return s, errors.New("missing server base URL for managed skill sync: log in with `ttapi login` or pass --base-url")
 	}
 	return m.refresh(ctx, s, 0, o.Force, o.PreserveIdentity)
 }
@@ -34,7 +34,7 @@ func (m Manager) SyncWithOptions(ctx context.Context, o Options) (State, error) 
 // AutoSync runs only after the command's output is complete. It never waits on
 // another updater and cannot change the command's result or append to stdout.
 func (m Manager) AutoSync(ctx context.Context, h client.ServerHints) {
-	if os.Getenv("TTAI_SKILL_AUTOSYNC") == "0" || h.SkillRevision <= 0 || ctx.Err() != nil {
+	if os.Getenv("TTAPI_SKILL_AUTOSYNC") == "0" || os.Getenv("TTAI_SKILL_AUTOSYNC") == "0" || h.SkillRevision <= 0 || ctx.Err() != nil {
 		return
 	}
 	origin, err := auth.ValidateTrustedBaseURL(h.Origin)

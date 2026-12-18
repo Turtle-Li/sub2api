@@ -64,9 +64,9 @@ func resolveDisplaySiteName(siteName, serverHost string, chinese bool) string {
 		}
 	}
 	if chinese {
-		return "TTAI"
+		return "TTAPI"
 	}
-	return "TTAI"
+	return "TTAPI"
 }
 
 func preferChinese(acceptLanguage string) bool {

@@ -1,9 +1,9 @@
-# Turtle 生图 API 使用指南（AI Skill）
+# TTAPI 生图 API 使用指南（AI Skill）
 
-你可以通过 Turtle 标准 HTTP API 替用户调用全部生图模型（GPT Image、Gemini、万相 Wan、即梦 Seedream、Muse、混元等），支持 **全平台批量异步出图 / 2K·4K 自动超分** 与 **单张实时出图**。
+你可以通过 TTAPI 标准 HTTP API 替用户调用全部生图模型（GPT Image、Gemini、万相 Wan、即梦 Seedream、Muse、混元等），支持 **全平台批量异步出图 / 2K·4K 自动超分** 与 **单张实时出图**。
 
 - **主接口地址（推荐）**：`{{GATEWAY_V1}}`
-- **备用代理地址**：`https://api-proxy.turtleligpt.com/v1`
+- **备用代理地址**：`https://api-proxy.ttapi.cloud/v1`
 - **鉴权方式**：请求头携带 `Authorization: Bearer <API Key>`
 
 > **使用说明**
@@ -16,10 +16,10 @@
 
 如果当前还没有用户的 API Key，请直接引导用户完成以下两步，然后把 Key 提供给你：
 
-1. 在 Turtle 面板「生图工作台」顶栏点击 **「接入 AI」**，直接点击复制 API Key（尚未创建时会自动创建一把绑定 **`生图` 聚合分组** 的通用 API Key，一把 Key 即可调用所有生图平台模型；也可在左侧 **「API 密钥」** 页面管理）。
+1. 在 TTAPI 面板「生图工作台」顶栏点击 **「接入 AI」**，直接点击复制 API Key（尚未创建时会自动创建一把绑定 **`生图` 聚合分组** 的通用 API Key，一把 Key 即可调用所有生图平台模型；也可在左侧 **「API 密钥」** 页面管理）。
 2. 让用户按自己习惯的方式提供 Key（直接发在对话框里、填入工具配置或通过环境变量读取均可，无需强迫用户手动操作命令行）。
 
-> **安全约定**：用户的 API Key 仅用于向上述 Turtle 网关地址发起请求；切勿把 Key 写入代码仓库、公开文档或转发给第三方服务，也不要向用户索取网页登录密码或 Cookie。以下示例用 `$TURTLE_API_BASE` 和 `$TURTLE_IMAGE_API_KEY` 表示网关地址与密钥，实际调用时直接带入即可。
+> **安全约定**：用户的 API Key 仅用于向上述 TTAPI 网关地址发起请求；切勿把 Key 写入代码仓库、公开文档或转发给第三方服务，也不要向用户索取网页登录密码或 Cookie。以下示例用 `$TTAPI_API_BASE` 和 `$TTAPI_IMAGE_API_KEY` 表示网关地址与密钥，实际调用时直接带入即可。
 
 ---
 
@@ -48,11 +48,11 @@
 ### 1. 查询可用模型、规格与实时报价（免费）
 
 ```sh
-TURTLE_API_BASE='{{GATEWAY_V1}}'
-: "${TURTLE_IMAGE_API_KEY:?请先提供 Turtle 生图 API Key}"
+TTAPI_API_BASE='{{GATEWAY_V1}}'
+: "${TTAPI_IMAGE_API_KEY:?请先提供 TTAPI 生图 API Key}"
 
-curl --fail-with-body -sS "$TURTLE_API_BASE/images/batches/models" \
-  -H "Authorization: Bearer $TURTLE_IMAGE_API_KEY"
+curl --fail-with-body -sS "$TTAPI_API_BASE/images/batches/models" \
+  -H "Authorization: Bearer $TTAPI_IMAGE_API_KEY"
 ```
 
 ### 2. 提交生图任务（支持 1 张或多张）
@@ -60,8 +60,8 @@ curl --fail-with-body -sS "$TURTLE_API_BASE/images/batches/models" \
 ```sh
 REQUEST_ID="req-$(date +%s)-001"
 
-curl --fail-with-body -sS "$TURTLE_API_BASE/images/batches" \
-  -H "Authorization: Bearer $TURTLE_IMAGE_API_KEY" \
+curl --fail-with-body -sS "$TTAPI_API_BASE/images/batches" \
+  -H "Authorization: Bearer $TTAPI_IMAGE_API_KEY" \
   -H "Content-Type: application/json" \
   -H "Idempotency-Key: $REQUEST_ID" \
   -d '{
@@ -101,24 +101,24 @@ curl --fail-with-body -sS "$TURTLE_API_BASE/images/batches" \
 JOB_ID="imgbatch_替换为返回的ID"
 
 # 1) 查询任务进度（等待 status 变为 completed）
-curl --fail-with-body -sS "$TURTLE_API_BASE/images/batches/$JOB_ID" \
-  -H "Authorization: Bearer $TURTLE_IMAGE_API_KEY"
+curl --fail-with-body -sS "$TTAPI_API_BASE/images/batches/$JOB_ID" \
+  -H "Authorization: Bearer $TTAPI_IMAGE_API_KEY"
 
 # 2) 查看每张图的明细与状态
-curl --fail-with-body -sS "$TURTLE_API_BASE/images/batches/$JOB_ID/items" \
-  -H "Authorization: Bearer $TURTLE_IMAGE_API_KEY"
+curl --fail-with-body -sS "$TTAPI_API_BASE/images/batches/$JOB_ID/items" \
+  -H "Authorization: Bearer $TTAPI_IMAGE_API_KEY"
 
 # 3) 获取单图直连下载链接并下载到本地（当 /items 中条目 status 为 "succeeded" 时使用）
-DIRECT_URL=$(curl --fail-with-body -sS "$TURTLE_API_BASE/images/batches/$JOB_ID/items/shot-01/direct" \
-  -H "Authorization: Bearer $TURTLE_IMAGE_API_KEY" \
+DIRECT_URL=$(curl --fail-with-body -sS "$TTAPI_API_BASE/images/batches/$JOB_ID/items/shot-01/direct" \
+  -H "Authorization: Bearer $TTAPI_IMAGE_API_KEY" \
   | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("url",""))')
 
 # 切勿给对象存储直链携带 Authorization 请求头，直接下载到本地（国内直连）
 curl --fail -sS "$DIRECT_URL" -o shot-01.png
 
 # 4) 获取归档结果文件链接（当 /items 中条目 status 为 "result_available"，或 /direct 返回 409 BATCH_IMAGE_ARCHIVE_CLIENT_REQUIRED 时必须使用）
-curl --fail-with-body -sS "$TURTLE_API_BASE/images/batches/$JOB_ID/result-files" \
-  -H "Authorization: Bearer $TURTLE_IMAGE_API_KEY"
+curl --fail-with-body -sS "$TTAPI_API_BASE/images/batches/$JOB_ID/result-files" \
+  -H "Authorization: Bearer $TTAPI_IMAGE_API_KEY"
 ```
 
 #### 结果下载的两种模式（务必按条目 `status` 区分）
@@ -173,8 +173,8 @@ for line in raw_lines:
 ### 1. 文生图：`POST /v1/images/generations`
 
 ```sh
-curl --fail-with-body -sS "$TURTLE_API_BASE/images/generations" \
-  -H "Authorization: Bearer $TURTLE_IMAGE_API_KEY" \
+curl --fail-with-body -sS "$TTAPI_API_BASE/images/generations" \
+  -H "Authorization: Bearer $TTAPI_IMAGE_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
     "model": "gpt-image-2.6-sunburst",
@@ -190,8 +190,8 @@ curl --fail-with-body -sS "$TURTLE_API_BASE/images/generations" \
 支持单张或**多张参考图（按传入顺序生效）**，并支持通过 `image_size`（`"1K"` / `"2K"` / `"4K"`）和 `aspect_ratio`（如 `"1:1"`、`"3:4"`、`"16:9"`）显式指定输出规格。Gemini 生图模型（如 `gemini-3-pro-image`）调用此接口会**实时同步返回 `b64_json`**（无需等待批量队列与解包 JSONL）：
 
 ```sh
-curl --fail-with-body -sS "$TURTLE_API_BASE/images/edits" \
-  -H "Authorization: Bearer $TURTLE_IMAGE_API_KEY" \
+curl --fail-with-body -sS "$TTAPI_API_BASE/images/edits" \
+  -H "Authorization: Bearer $TTAPI_IMAGE_API_KEY" \
   -F "model=gemini-3-pro-image" \
   -F "prompt=结合图 1 主体与图 2 风格进行精修，保持主体细节不变" \
   -F "image=@./ref1.png" \
@@ -211,7 +211,7 @@ from openai import OpenAI
 
 client = OpenAI(
     base_url="{{GATEWAY_V1}}",
-    api_key=os.environ["TURTLE_IMAGE_API_KEY"],
+    api_key=os.environ["TTAPI_IMAGE_API_KEY"],
 )
 
 resp = client.images.generate(
@@ -238,4 +238,4 @@ with open("output.png", "wb") as f:
 | `400 Bad Request` | 检查 `model` 名称是否与 `/v1/images/batches/models` 返回一致，以及 `image_size` / `aspect_ratio` 是否在该模型支持范围内。若报 `API key group platform is not gemini`，说明拿 `生图` 聚合分组 Key 调了 `/v1beta/models/...:generateContent`，改用 `/v1/images/edits`、`/v1/images/generations` 或 `/v1/images/batches` 即可。 |
 | `409 BATCH_IMAGE_ARCHIVE_CLIENT_REQUIRED` | 任务已完成且结果以 JSONL 归档在对象存储（条目 `status` 为 `result_available`），**无需重跑**；改调 `GET /v1/images/batches/{id}/result-files` 获取签名链接，无 `Authorization` 头下载 `.jsonl` 后按上文示例 Base64 解码即可。 |
 | 批量单超时或网络中断 | **不要换 `Idempotency-Key` 重新下单**，先调用 `GET /v1/images/batches/{id}` 查询原任务进度即可。 |
-| 面板查账单 | 登录 Turtle 面板「用量」页，可按创建的 API Key 名称查看每笔明细扣费。 |
+| 面板查账单 | 登录 TTAPI 面板「用量」页，可按创建的 API Key 名称查看每笔明细扣费。 |

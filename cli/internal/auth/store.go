@@ -13,32 +13,37 @@ import (
 )
 
 const (
-	DefaultProfile       = "default"
-	DefaultClient        = "ttai_cli"
-	LegacyClient         = "sub2_cli"
-	CLIResourceURN       = "urn:ttai:cli:v1"
-	LegacyCLIResourceURN = "urn:sub2api:cli:v1"
+	DefaultProfile           = "default"
+	DefaultClient            = "ttapi_cli"
+	LegacyTTAIClient         = "ttai_cli"
+	LegacyClient             = "sub2_cli"
+	CLIResourceURN           = "urn:ttapi:cli:v1"
+	LegacyTTAIResourceURN    = "urn:ttai:cli:v1"
+	LegacyCLIResourceURN     = "urn:sub2api:cli:v1"
 )
 
 func IsSupportedClientID(id string) bool {
-	return id == DefaultClient || id == LegacyClient
+	return id == DefaultClient || id == LegacyTTAIClient || id == LegacyClient
 }
 
 func IsSupportedResourceURN(res string) bool {
-	return res == CLIResourceURN || res == LegacyCLIResourceURN
+	return res == CLIResourceURN || res == LegacyTTAIResourceURN || res == LegacyCLIResourceURN
 }
 
 // DisplayClientID hides legacy upstream identifiers from user/agent-facing JSON status output.
 func DisplayClientID(id string) string {
 	trimmed := strings.TrimSpace(id)
-	if trimmed == "" || trimmed == LegacyClient {
+	if trimmed == "" || trimmed == LegacyTTAIClient || trimmed == LegacyClient {
 		return DefaultClient
 	}
 	return trimmed
 }
 
-// DefaultBaseURLFromEnv reads TTAI_BASE_URL first, silently falling back to legacy SUB2_BASE_URL.
+// DefaultBaseURLFromEnv reads TTAPI_BASE_URL first, silently falling back to legacy TTAI_BASE_URL and SUB2_BASE_URL.
 func DefaultBaseURLFromEnv() string {
+	if v := strings.TrimSpace(os.Getenv("TTAPI_BASE_URL")); v != "" {
+		return v
+	}
 	if v := strings.TrimSpace(os.Getenv("TTAI_BASE_URL")); v != "" {
 		return v
 	}
@@ -46,12 +51,12 @@ func DefaultBaseURLFromEnv() string {
 }
 
 var (
-	ErrNotLoggedIn      = errors.New("not logged in; run `ttai login` first")
-	ErrNoPendingLogin   = errors.New("no pending device login found; run `ttai login --device --no-wait` first")
+	ErrNotLoggedIn      = errors.New("not logged in; run `ttapi login` first")
+	ErrNoPendingLogin   = errors.New("no pending device login found; run `ttapi login --device --no-wait` first")
 	ErrUnsafeStorage    = errors.New("unsafe credential storage permissions or symlink detected")
-	ErrRefreshUncertain = errors.New("previous token refresh outcome was uncertain; run `ttai login` again to re-authenticate safely")
+	ErrRefreshUncertain = errors.New("previous token refresh outcome was uncertain; run `ttapi login` again to re-authenticate safely")
 	ErrProfileChanged   = errors.New("profile credentials changed by another login; refusing to retry request on a different session or server")
-	ErrLoginConflict    = errors.New("profile state changed concurrently while starting device login; inspect `ttai auth status` and retry if needed")
+	ErrLoginConflict    = errors.New("profile state changed concurrently while starting device login; inspect `ttapi auth status` and retry if needed")
 )
 
 // ProfileCredentials stores rotating OAuth tokens for a single named CLI profile.
@@ -117,30 +122,26 @@ type Store struct {
 	mu   sync.Mutex
 }
 
-// DefaultStorePath resolves $TTAI_CONFIG_DIR/credentials.json or ~/.config/ttai/credentials.json
-// (silently honoring legacy SUB2_CONFIG_DIR when TTAI_CONFIG_DIR is unset).
+// DefaultStorePath resolves $TTAPI_CONFIG_DIR/credentials.json or ~/.config/ttapi/credentials.json
+// (silently honoring legacy TTAI_CONFIG_DIR and SUB2_CONFIG_DIR when TTAPI_CONFIG_DIR is unset).
 func DefaultStorePath() (string, error) {
-	if custom := strings.TrimSpace(os.Getenv("TTAI_CONFIG_DIR")); custom != "" {
-		if !filepath.IsAbs(custom) {
-			return "", fmt.Errorf("TTAI_CONFIG_DIR must be an absolute path (got %q)", custom)
+	for _, envKey := range []string{"TTAPI_CONFIG_DIR", "TTAI_CONFIG_DIR", "SUB2_CONFIG_DIR"} {
+		if custom := strings.TrimSpace(os.Getenv(envKey)); custom != "" {
+			if !filepath.IsAbs(custom) {
+				return "", fmt.Errorf("TTAPI_CONFIG_DIR must be an absolute path (got %q)", custom)
+			}
+			return filepath.Join(filepath.Clean(custom), "credentials.json"), nil
 		}
-		return filepath.Join(filepath.Clean(custom), "credentials.json"), nil
-	}
-	if legacy := strings.TrimSpace(os.Getenv("SUB2_CONFIG_DIR")); legacy != "" {
-		if !filepath.IsAbs(legacy) {
-			return "", fmt.Errorf("TTAI_CONFIG_DIR must be an absolute path (got %q)", legacy)
-		}
-		return filepath.Join(filepath.Clean(legacy), "credentials.json"), nil
 	}
 	cfgDir, err := os.UserConfigDir()
 	if err != nil || strings.TrimSpace(cfgDir) == "" {
 		home, homeErr := os.UserHomeDir()
 		if homeErr != nil || strings.TrimSpace(home) == "" {
-			return "", fmt.Errorf("resolve config directory (HOME/XDG_CONFIG_HOME unset; set TTAI_CONFIG_DIR to an absolute writable path): %w", err)
+			return "", fmt.Errorf("resolve config directory (HOME/XDG_CONFIG_HOME unset; set TTAPI_CONFIG_DIR to an absolute writable path): %w", err)
 		}
 		cfgDir = filepath.Join(home, ".config")
 	}
-	return filepath.Join(cfgDir, "ttai", "credentials.json"), nil
+	return filepath.Join(cfgDir, "ttapi", "credentials.json"), nil
 }
 
 // NewStore creates a credential store backed by path.
@@ -335,20 +336,29 @@ func (s *Store) DeletePending(profile string) error {
 	return writeJSONAtomic(s.PendingPath(), pf)
 }
 
-func (s *Store) legacySiblingPath(filename string) string {
+func (s *Store) legacySiblingPaths(filename string) []string {
 	dir := filepath.Dir(s.path)
-	if filepath.Base(dir) != "ttai" {
-		return ""
+	parent := filepath.Dir(dir)
+	switch filepath.Base(dir) {
+	case "ttapi":
+		return []string{
+			filepath.Join(parent, "ttai", filename),
+			filepath.Join(parent, "sub2", filename),
+		}
+	case "ttai":
+		return []string{filepath.Join(parent, "sub2", filename)}
+	default:
+		return nil
 	}
-	return filepath.Join(filepath.Dir(dir), "sub2", filename)
 }
 
 func (s *Store) readFile() (credentialsFile, error) {
 	raw, err := readPrivateFile(s.path)
 	if err != nil && errors.Is(err, os.ErrNotExist) {
-		if legacy := s.legacySiblingPath(filepath.Base(s.path)); legacy != "" {
+		for _, legacy := range s.legacySiblingPaths(filepath.Base(s.path)) {
 			if legacyRaw, legacyErr := readPrivateFile(legacy); legacyErr == nil {
 				raw, err = legacyRaw, nil
+				break
 			}
 		}
 	}
@@ -374,9 +384,10 @@ func (s *Store) readFile() (credentialsFile, error) {
 func (s *Store) readPendingFile() (pendingDeviceFile, error) {
 	raw, err := readPrivateFile(s.PendingPath())
 	if err != nil && errors.Is(err, os.ErrNotExist) {
-		if legacy := s.legacySiblingPath("device-pending.json"); legacy != "" {
+		for _, legacy := range s.legacySiblingPaths("device-pending.json") {
 			if legacyRaw, legacyErr := readPrivateFile(legacy); legacyErr == nil {
 				raw, err = legacyRaw, nil
+				break
 			}
 		}
 	}
@@ -461,7 +472,7 @@ func writeJSONAtomic(path string, value any) error {
 	}
 	encoded = append(encoded, '\n')
 
-	tmp, err := os.CreateTemp(dir, ".ttai-store-*.tmp")
+	tmp, err := os.CreateTemp(dir, ".ttapi-store-*.tmp")
 	if err != nil {
 		return fmt.Errorf("create temp storage file: %w", err)
 	}

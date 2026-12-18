@@ -197,13 +197,14 @@ func (h *CLIOAuthHandler) loadSkillSite(ctx context.Context, cfgFrontend string)
 
 func (site cliSkillSite) render(template string) ([]byte, string) {
 	if site.baseURL != "" {
+		template = strings.ReplaceAll(template, "<TTAPI_BASE_URL>", site.baseURL)
 		template = strings.ReplaceAll(template, "<TTAI_BASE_URL>", site.baseURL)
 	}
 	if site.brand != defaultCLIBrandName {
-		template = strings.Replace(template, "# TTAI ", "# "+site.brand+" ", 1)
+		template = strings.Replace(template, "# TTAPI ", "# "+site.brand+" ", 1)
 		if before, rest, ok := strings.Cut(template, "\ndescription: "); ok {
 			desc, after, _ := strings.Cut(rest, "\n")
-			desc = strings.Replace(desc, "登录 TTAI 创作工作台", "登录 "+site.brand+" 创作工作台", 1)
+			desc = strings.Replace(desc, "登录 TTAPI 创作工作台", "登录 "+site.brand+" 创作工作台", 1)
 			// A colon or comment in a site name must not change the YAML structure.
 			if strings.Contains(desc, ": ") || strings.Contains(desc, " #") {
 				desc = strconv.Quote(desc)

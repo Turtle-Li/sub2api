@@ -1,5 +1,5 @@
-// Package ttaiskill bundles the offline creative guide and its revision ledger.
-package ttaiskill
+// Package ttapiskill bundles the offline creative guide and its revision ledger.
+package ttapiskill
 
 import "embed"
 

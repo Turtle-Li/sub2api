@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
   CC_SWITCH_USAGE_SCRIPT,
+  DEFAULT_CC_SWITCH_PROVIDER_NAME,
   GROK_CC_SWITCH_MODEL,
   OPENAI_CC_SWITCH_CODEX_MODEL,
   buildCcSwitchImportDeeplink,
-  buildCcSwitchUsageScript
+  buildCcSwitchUsageScript,
+  resolveCcSwitchProviderName
 } from '@/utils/ccswitchImport'
 import type { GroupPlatform } from '@/types'
 
@@ -26,6 +28,28 @@ describe('ccswitchImport utils', () => {
 
   it('defaults Grok Build imports to the current Grok model', () => {
     expect(GROK_CC_SWITCH_MODEL).toBe('grok-4.5')
+  })
+
+  it('normalizes legacy and blank site names to TTAPI for CC Switch imports', () => {
+    expect(DEFAULT_CC_SWITCH_PROVIDER_NAME).toBe('TTAPI')
+    expect(resolveCcSwitchProviderName(undefined)).toBe('TTAPI')
+    expect(resolveCcSwitchProviderName('   ')).toBe('TTAPI')
+    expect(resolveCcSwitchProviderName('sub2api')).toBe('TTAPI')
+    expect(resolveCcSwitchProviderName('Sub2API')).toBe('TTAPI')
+    expect(resolveCcSwitchProviderName('TTAI')).toBe('TTAPI')
+    expect(resolveCcSwitchProviderName('ttai')).toBe('TTAPI')
+    expect(resolveCcSwitchProviderName('TTAPI')).toBe('TTAPI')
+    expect(resolveCcSwitchProviderName('My Custom Studio')).toBe('My Custom Studio')
+
+    const params = paramsFromDeeplink(buildCcSwitchImportDeeplink({
+      ...baseInput,
+      providerName: '  ',
+      platform: 'openai',
+      clientType: 'codex-http'
+    }))
+    expect(params.get('name')).toBe('TTAPI')
+    const payload = JSON.parse(decodeBase64Utf8(params.get('config') || ''))
+    expect(payload.config).toContain('name = "TTAPI"')
   })
 
   const baseInput = {

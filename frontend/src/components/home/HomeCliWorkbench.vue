@@ -121,7 +121,7 @@
                   <!-- Quiet Status Footer -->
                   <div class="tt-terminal-foot">
                     <span>{{ t('home.ttai.cli.securityFoot') }}</span>
-                    <span class="font-mono">ttai · /v1 · MCP</span>
+                    <span class="font-mono">ttapi · /v1 · MCP</span>
                   </div>
                 </div>
               </div>
@@ -242,13 +242,13 @@ const terminalModes = computed<TerminalModeSpec[]>(() => [
     num: '01',
     tabKey: 'home.ttai.cli.tabs.director',
     captionKey: 'home.ttai.cli.captions.director',
-    meta: 'ttai director · batch pipeline',
-    copyText: 'ttai director run --storyboard ./brief.md --voice team-brand --export ./dist/final.mp4',
+    meta: 'ttapi director · batch pipeline',
+    copyText: 'ttapi director run --storyboard ./brief.md --voice team-brand --export ./dist/final.mp4',
     lines: [
       {
         prefix: '$',
         prefixClass: 'text-[#34d399]',
-        text: 'ttai director run --storyboard ./brief.md --voice team-brand',
+        text: 'ttapi director run --storyboard ./brief.md --voice team-brand',
         textClass: 'text-[#f3f5f9]',
       },
       {
@@ -275,13 +275,13 @@ const terminalModes = computed<TerminalModeSpec[]>(() => [
     num: '02',
     tabKey: 'home.ttai.cli.tabs.image',
     captionKey: 'home.ttai.cli.captions.image',
-    meta: 'ttai image · live pricing',
-    copyText: 'ttai image generate --model gpt-image-2.6 --ref ./product.png --variants 3 --quote-first',
+    meta: 'ttapi image · live pricing',
+    copyText: 'ttapi image generate --model gpt-image-2.6 --ref ./product.png --variants 3 --quote-first',
     lines: [
       {
         prefix: '$',
         prefixClass: 'text-[#34d399]',
-        text: 'ttai image generate --model gpt-image-2.6 --ref ./product.png --variants 3',
+        text: 'ttapi image generate --model gpt-image-2.6 --ref ./product.png --variants 3',
         textClass: 'text-[#f3f5f9]',
       },
       {
@@ -308,13 +308,13 @@ const terminalModes = computed<TerminalModeSpec[]>(() => [
     num: '03',
     tabKey: 'home.ttai.cli.tabs.audio',
     captionKey: 'home.ttai.cli.captions.audio',
-    meta: 'ttai voice · team shared library',
-    copyText: 'ttai voice clone ./narrator.wav --share team && ttai tts batch ./lines.json --out ./audio/',
+    meta: 'ttapi voice · team shared library',
+    copyText: 'ttapi voice clone ./narrator.wav --share team && ttapi tts batch ./lines.json --out ./audio/',
     lines: [
       {
         prefix: '$',
         prefixClass: 'text-[#34d399]',
-        text: 'ttai voice clone ./narrator.wav --share team',
+        text: 'ttapi voice clone ./narrator.wav --share team',
         textClass: 'text-[#f3f5f9]',
       },
       {
@@ -342,12 +342,12 @@ const terminalModes = computed<TerminalModeSpec[]>(() => [
     tabKey: 'home.ttai.cli.tabs.auth',
     captionKey: 'home.ttai.cli.captions.auth',
     meta: 'RFC 8628 · POST /v1',
-    copyText: 'ttai login --device && ttai doctor',
+    copyText: 'ttapi login --device && ttapi doctor',
     lines: [
       {
         prefix: '$',
         prefixClass: 'text-[#34d399]',
-        text: 'ttai login --device',
+        text: 'ttapi login --device',
         textClass: 'text-[#f3f5f9]',
       },
       {
@@ -359,7 +359,7 @@ const terminalModes = computed<TerminalModeSpec[]>(() => [
       {
         prefix: '$',
         prefixClass: 'text-[#34d399]',
-        text: 'curl -X POST /v1/messages -H "x-api-key: $TTAI_KEY"',
+        text: 'curl -X POST /v1/messages -H "x-api-key: $TTAPI_KEY"',
         textClass: 'text-[#f3f5f9]',
       },
       {

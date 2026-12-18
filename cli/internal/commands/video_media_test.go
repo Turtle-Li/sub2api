@@ -158,7 +158,7 @@ func TestVideoQuoteConflictDoesNotReplay(t *testing.T) {
 		fmt.Fprint(w, `{"code":409,"reason":"VIDEO_QUOTE_CHANGED","message":"stale"}`)
 	})
 	out := runVideoCLI(t, app, false, "video", "generate", "--model", "seedance-2.5", "--prompt", "x", "--size", "832x480", "--seconds", "30", "--quote-id", "old")
-	if calls != 1 || !strings.Contains(out, "VIDEO_QUOTE_CHANGED") || !strings.Contains(out, "ttai video quote") || !strings.Contains(out, "409") {
+	if calls != 1 || !strings.Contains(out, "VIDEO_QUOTE_CHANGED") || !strings.Contains(out, "ttapi video quote") || !strings.Contains(out, "409") {
 		t.Fatalf("calls=%d: %s", calls, out)
 	}
 }

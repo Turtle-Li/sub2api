@@ -67,7 +67,7 @@ func TestFeishuPaymentSenderAcceptsCurrentAndLegacySuccess(t *testing.T) {
 			require.Contains(t, body, "订单：42")
 			require.Contains(t, body, "持续时间：23m0s")
 			require.Contains(t, body, "【Sub2】支付事件告警")
-			require.Contains(t, body, "https://www.turtleligpt.com/admin/orders")
+			require.Contains(t, body, "https://ttapi.cloud/admin/orders")
 			require.NotContains(t, body, "@")
 		})
 	}

@@ -312,7 +312,7 @@ let slideTimer: ReturnType<typeof setInterval> | null = null
 
 const activeSlide = computed(() => AUTH_SHOWCASE_SLIDES[activeSlideIndex.value] ?? AUTH_SHOWCASE_SLIDES[0])
 
-const siteName = computed(() => appStore.siteName || 'Sub2API')
+const siteName = computed(() => appStore.siteName || 'TTAPI')
 const siteLogo = computed(() => sanitizeUrl(appStore.siteLogo || '', { allowRelative: true, allowDataUrl: true }))
 const resolvedBrandLogo = computed(() => siteLogo.value || BRAND_MEDIA.brandMark)
 const customSubtitle = computed(() => {

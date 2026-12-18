@@ -57,9 +57,9 @@ api.turtleligpt.com, api-proxy.turtleligpt.com {
 	}
 }
 
-# DNS-only cutover rehearsal host. It has no imported certificate directive,
-# so it continues to exercise automatic ACME issuance and renewal on AWS.
-aws-test.turtleligpt.com {
+# New primary API and Cloudflare-proxied API domains (Scheme A).
+# Managed automatically by Caddy ACME HTTP-01 alongside legacy turtleligpt.com.
+api.ttapi.cloud, api-proxy.ttapi.cloud {
 	@internal_v1_denied path /internal /internal/v1 /internal/v1/*
 	handle @internal_v1_denied {
 		respond 404
@@ -103,6 +103,42 @@ www.turtleligpt.com {
 	tls /etc/sub2api-certs/www/current/fullchain.pem /etc/sub2api-certs/www/current/privkey.pem
 	encode zstd gzip
 	header Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+	@helpcenter path /helpcenter /helpcenter/
+	handle @helpcenter {
+		root * /data/sub2-web/help
+		rewrite * /help-center.html
+		header Cache-Control "no-cache"
+		file_server
+	}
+	handle_path /helpcenter/* {
+		root * /data/sub2-web/help
+		file_server
+	}
+	@site_static path /logo.png /favicon.ico
+	handle @site_static {
+		root * /data/sub2-web/home
+		file_server
+	}
+	@hashed_assets path /assets/* /fonts/*
+	handle @hashed_assets {
+		import sub2_proxy
+	}
+	handle {
+		header Cache-Control "no-store"
+		import sub2_proxy
+	}
+}
+
+# New primary Web origin (Scheme A: www.ttapi.cloud 301-redirects to ttapi.cloud at Cloudflare edge).
+# Uses Caddy automatic ACME HTTP-01 without includeSubDomains/preload HSTS to keep future subdomains flexible.
+ttapi.cloud {
+	@internal_v1_denied path /internal /internal/v1 /internal/v1/*
+	handle @internal_v1_denied {
+		respond 404
+	}
+
+	encode zstd gzip
+	header Strict-Transport-Security "max-age=31536000"
 	@helpcenter path /helpcenter /helpcenter/
 	handle @helpcenter {
 		root * /data/sub2-web/help

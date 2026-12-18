@@ -48,7 +48,7 @@ func (a *App) requireAuth() error {
 	if a.StoreErr != nil {
 		return a.StoreErr
 	}
-	return errors.New("credential storage is unavailable; set TTAI_CONFIG_DIR to an absolute writable directory")
+	return errors.New("credential storage is unavailable; set TTAPI_CONFIG_DIR to an absolute writable directory")
 }
 
 type jsonEnvelope struct {
@@ -86,7 +86,7 @@ func (a App) Execute(ctx context.Context, args []string) int {
 	switch rest[0] {
 	case "version":
 		if hasAnyHelpArg(rest[1:]) {
-			data = helpOutput{text: "Usage:\n  ttai version [--json]\n\nPrint the local TTAI CLI version.\n"}
+			data = helpOutput{text: "Usage:\n  ttapi version [--json]\n\nPrint the local TTAPI CLI version.\n"}
 		} else {
 			data = map[string]string{"version": Version}
 		}
@@ -100,7 +100,7 @@ func (a App) Execute(ctx context.Context, args []string) int {
 		data, err = a.cmdLogin(ctx, profile, rest[1:])
 	case "logout":
 		if hasAnyHelpArg(rest[1:]) {
-			data = helpOutput{text: "Usage:\n  ttai logout [--profile NAME] [--json]\n\nRevoke and remove stored local CLI credentials.\n"}
+			data = helpOutput{text: "Usage:\n  ttapi logout [--profile NAME] [--json]\n\nRevoke and remove stored local CLI credentials.\n"}
 		} else {
 			data, err = a.cmdLogout(ctx, profile)
 		}
@@ -110,7 +110,7 @@ func (a App) Execute(ctx context.Context, args []string) int {
 		data, err = a.cmdDoctor(ctx, profile, rest[1:])
 	case "me":
 		if hasAnyHelpArg(rest[1:]) {
-			data = helpOutput{text: "Usage:\n  ttai me [--profile NAME] [--json]\n\nShow current account identity, permanent/bonus balance, currency, and grant scopes.\n"}
+			data = helpOutput{text: "Usage:\n  ttapi me [--profile NAME] [--json]\n\nShow current account identity, permanent/bonus balance, currency, and grant scopes.\n"}
 		} else if authErr := a.requireAuth(); authErr != nil {
 			err = authErr
 		} else {
@@ -165,7 +165,7 @@ func (a App) Execute(ctx context.Context, args []string) int {
 			data, err = a.cmdVoice(ctx, profile, rest[1:])
 		}
 	default:
-		err = fmt.Errorf("unknown command %q (run `ttai --help`)", rest[0])
+		err = fmt.Errorf("unknown command %q (run `ttapi --help`)", rest[0])
 	}
 
 	a.collectNotices(ctx, profile, jsonOut)
@@ -212,8 +212,8 @@ func (a *App) cmdCapabilities(ctx context.Context, profile string, args []string
 	fs := flag.NewFlagSet("capabilities", flag.ContinueOnError)
 	module := fs.String("module", "", "Filter to one or more comma-separated modules (image,video,audio_tts,voice_clone,bgm,canvas)")
 	compact := fs.Bool("compact", false, "Request compact video pricing grid and emit single-line compact JSON")
-	if h, shown, err := parseFlagSet(fs, args, "ttai capabilities [--module NAME[,NAME...]] [--compact] [--json]",
-		"Examples:\n  ttai capabilities --module video --compact --json\n  ttai capabilities --module audio_tts,voice_clone --json"); shown || err != nil {
+	if h, shown, err := parseFlagSet(fs, args, "ttapi capabilities [--module NAME[,NAME...]] [--compact] [--json]",
+		"Examples:\n  ttapi capabilities --module video --compact --json\n  ttapi capabilities --module audio_tts,voice_clone --json"); shown || err != nil {
 		return h, err
 	}
 	if fs.NArg() != 0 {
@@ -238,7 +238,7 @@ func (a *App) cmdCapabilities(ctx context.Context, profile string, args []string
 
 func (a *App) cmdLogin(ctx context.Context, profile string, args []string) (any, error) {
 	fs := flag.NewFlagSet("login", flag.ContinueOnError)
-	baseURL := fs.String("base-url", auth.DefaultBaseURLFromEnv(), "TTAI server base URL")
+	baseURL := fs.String("base-url", auth.DefaultBaseURLFromEnv(), "TTAPI server base URL")
 	scopesRaw := fs.String("scopes", "", "Comma- or space-separated scopes to request")
 	preset := fs.String("preset", "full", "Login scope preset when --scopes is omitted (full, create, read)")
 	deviceName := fs.String("device-name", "", "Human-readable device name shown in browser consent")
@@ -251,8 +251,8 @@ func (a *App) cmdLogin(ctx context.Context, profile string, args []string) (any,
 	cancelFlag := fs.Bool("cancel", false, "Cancel and remove any local pending device login")
 	loginID := fs.String("login-id", "", "Optional pending login_id to bind --complete")
 	if h, shown, err := parseFlagSet(fs, args,
-		"ttai login [--base-url URL] [--device | --loopback] [--preset full|create|read] [--scopes s1,s2] [--device-name NAME] [--no-browser] [--no-wait]\n  ttai login --complete [--login-id ID] [--wait]\n  ttai login --cancel",
-		"Notes:\n  Default --preset full grants creative workflows plus deleting owned canvases and personal voices (use --preset create to exclude deletes, or --preset read for read-only).\n  On remote Linux / SSH / container / headless environments, `ttai login` automatically selects Device Flow.\n  For AI agents on remote Linux, use two-phase login: `ttai login --device --no-wait --json` then `ttai login --complete --json`."); shown || err != nil {
+		"ttapi login [--base-url URL] [--device | --loopback] [--preset full|create|read] [--scopes s1,s2] [--device-name NAME] [--no-browser] [--no-wait]\n  ttapi login --complete [--login-id ID] [--wait]\n  ttapi login --cancel",
+		"Notes:\n  Default --preset full grants creative workflows plus deleting owned canvases and personal voices (use --preset create to exclude deletes, or --preset read for read-only).\n  On remote Linux / SSH / container / headless environments, `ttapi login` automatically selects Device Flow.\n  For AI agents on remote Linux, use two-phase login: `ttapi login --device --no-wait --json` then `ttapi login --complete --json`."); shown || err != nil {
 		return h, err
 	}
 	if fs.NArg() != 0 {
@@ -378,10 +378,10 @@ func (a *App) cmdAuth(profile string, args []string) (any, error) {
 		return helpOutput{text: authHelpText}, nil
 	}
 	if len(args) == 0 || args[0] != "status" {
-		return nil, errors.New("usage: ttai auth status")
+		return nil, errors.New("usage: ttapi auth status")
 	}
 	if hasAnyHelpArg(args[1:]) {
-		return helpOutput{text: "Usage:\n  ttai auth status [--profile NAME] [--json]\n\nShow local OAuth login status, pending device login, scopes, access token validity, and refresh capability.\n"}, nil
+		return helpOutput{text: "Usage:\n  ttapi auth status [--profile NAME] [--json]\n\nShow local OAuth login status, pending device login, scopes, access token validity, and refresh capability.\n"}, nil
 	}
 	if err := a.requireAuth(); err != nil {
 		return nil, err
@@ -444,21 +444,21 @@ func (a *App) cmdCanvas(ctx context.Context, profile string, args []string) (any
 		return helpOutput{text: canvasHelpText}, nil
 	}
 	if len(args) == 0 {
-		return nil, errors.New("usage: ttai canvas <list|get|director|create|update|duplicate|storyboard|patch|bind|delete|audio-upload|audio-list|audio-delete|export|exports|export-get|export-download>")
+		return nil, errors.New("usage: ttapi canvas <list|get|director|create|update|duplicate|storyboard|patch|bind|delete|audio-upload|audio-list|audio-delete|export|exports|export-get|export-download>")
 	}
 	api := a.api(profile)
 	switch args[0] {
 	case "list":
 		if hasAnyHelpArg(args[1:]) {
-			return helpOutput{text: "Usage:\n  ttai canvas list [--json]\n\nList owned creative canvases.\n"}, nil
+			return helpOutput{text: "Usage:\n  ttapi canvas list [--json]\n\nList owned creative canvases.\n"}, nil
 		}
 		return api.doJSONGet(ctx, "/canvases", nil)
 	case "get":
 		if hasAnyHelpArg(args[1:]) {
-			return helpOutput{text: "Usage:\n  ttai canvas get <canvas_id> [--json]\n\nFetch canvas document and latest revision.\n"}, nil
+			return helpOutput{text: "Usage:\n  ttapi canvas get <canvas_id> [--json]\n\nFetch canvas document and latest revision.\n"}, nil
 		}
 		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
-			return nil, errors.New("usage: ttai canvas get <canvas_id>")
+			return nil, errors.New("usage: ttapi canvas get <canvas_id>")
 		}
 		return api.doJSONGet(ctx, "/canvases/"+url.PathEscape(args[1]), nil)
 	case "director":
@@ -466,7 +466,7 @@ func (a *App) cmdCanvas(ctx context.Context, profile string, args []string) (any
 			return a.cmdDirector(ctx, profile, args[1:])
 		}
 		if hasAnyHelpArg(args[1:]) {
-			return helpOutput{text: "Usage:\n  ttai canvas director [--json]\n  ttai director <capabilities|quote|storyboard|optimize|assist> [flags]\n\nFetch canvas director capabilities, or invoke the AI Director directly via `ttai director ...`.\n"}, nil
+			return helpOutput{text: "Usage:\n  ttapi canvas director [--json]\n  ttapi director <capabilities|quote|storyboard|optimize|assist> [flags]\n\nFetch canvas director capabilities, or invoke the AI Director directly via `ttapi director ...`.\n"}, nil
 		}
 		return api.doJSONGet(ctx, "/canvases/director/capabilities", nil)
 	case "audio-upload", "audio-list", "audio-delete":
@@ -483,14 +483,14 @@ func (a *App) cmdImage(ctx context.Context, profile string, args []string) (any,
 		return helpOutput{text: imageHelpText}, nil
 	}
 	if len(args) == 0 {
-		return nil, errors.New("usage: ttai image <jobs|get|items|result-files|download|quote|generate|cancel>")
+		return nil, errors.New("usage: ttapi image <jobs|get|items|result-files|download|quote|generate|cancel>")
 	}
 	api := a.api(profile)
 	switch args[0] {
 	case "jobs":
 		fs := flag.NewFlagSet("image jobs", flag.ContinueOnError)
 		limit := fs.Int("limit", 0, "Max jobs to return")
-		if h, shown, err := parseFlagSet(fs, args[1:], "ttai image jobs [--limit N] [--json]"); shown || err != nil {
+		if h, shown, err := parseFlagSet(fs, args[1:], "ttapi image jobs [--limit N] [--json]"); shown || err != nil {
 			return h, err
 		}
 		q := url.Values{}
@@ -500,26 +500,26 @@ func (a *App) cmdImage(ctx context.Context, profile string, args []string) (any,
 		return api.doJSONGet(ctx, "/image/jobs", q)
 	case "get":
 		if hasAnyHelpArg(args[1:]) {
-			return helpOutput{text: "Usage:\n  ttai image get <job_id> [--json]\n\nFetch status and metadata for an image job.\n"}, nil
+			return helpOutput{text: "Usage:\n  ttapi image get <job_id> [--json]\n\nFetch status and metadata for an image job.\n"}, nil
 		}
 		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
-			return nil, errors.New("usage: ttai image get <job_id>")
+			return nil, errors.New("usage: ttapi image get <job_id>")
 		}
 		return api.doJSONGet(ctx, "/image/jobs/"+url.PathEscape(args[1]), nil)
 	case "items":
 		if hasAnyHelpArg(args[1:]) {
-			return helpOutput{text: "Usage:\n  ttai image items <job_id> [--json]\n\nList individual output items of an image job.\n"}, nil
+			return helpOutput{text: "Usage:\n  ttapi image items <job_id> [--json]\n\nList individual output items of an image job.\n"}, nil
 		}
 		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
-			return nil, errors.New("usage: ttai image items <job_id>")
+			return nil, errors.New("usage: ttapi image items <job_id>")
 		}
 		return api.doJSONGet(ctx, "/image/jobs/"+url.PathEscape(args[1])+"/items", nil)
 	case "result-files":
 		if hasAnyHelpArg(args[1:]) {
-			return helpOutput{text: "Usage:\n  ttai image result-files <job_id> [--json]\n\nList downloadable result archive files for an image job.\n"}, nil
+			return helpOutput{text: "Usage:\n  ttapi image result-files <job_id> [--json]\n\nList downloadable result archive files for an image job.\n"}, nil
 		}
 		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
-			return nil, errors.New("usage: ttai image result-files <job_id>")
+			return nil, errors.New("usage: ttapi image result-files <job_id>")
 		}
 		return api.doJSONGet(ctx, "/image/jobs/"+url.PathEscape(args[1])+"/result-files", nil)
 	case "download":
@@ -528,13 +528,13 @@ func (a *App) cmdImage(ctx context.Context, profile string, args []string) (any,
 		thumb := fs.Bool("thumbnail", false, "Download thumbnail instead of full image")
 		outPath := fs.String("out", "", "Destination file path")
 		if hasLeadingHelpArg(args[1:]) {
-			return formatFlagHelp(fs, "ttai image download <job_id> [--item <custom_id>] [--thumbnail] --out <file>"), nil
+			return formatFlagHelp(fs, "ttapi image download <job_id> [--item <custom_id>] [--thumbnail] --out <file>"), nil
 		}
 		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
-			return nil, errors.New("usage: ttai image download <job_id> [--item <custom_id>] --out <file>")
+			return nil, errors.New("usage: ttapi image download <job_id> [--item <custom_id>] --out <file>")
 		}
 		jobID := args[1]
-		if h, shown, err := parseFlagSet(fs, args[2:], "ttai image download <job_id> [--item <custom_id>] [--thumbnail] --out <file>"); shown || err != nil {
+		if h, shown, err := parseFlagSet(fs, args[2:], "ttapi image download <job_id> [--item <custom_id>] [--thumbnail] --out <file>"); shown || err != nil {
 			return h, err
 		}
 		if strings.TrimSpace(*outPath) == "" {
@@ -566,27 +566,27 @@ func (a *App) cmdVideo(ctx context.Context, profile string, args []string) (any,
 		return helpOutput{text: videoHelpText}, nil
 	}
 	if len(args) == 0 {
-		return nil, errors.New("usage: ttai video <jobs|get|poster|download|quote|generate|create>")
+		return nil, errors.New("usage: ttapi video <jobs|get|poster|download|quote|generate|create>")
 	}
 	api := a.api(profile)
 	switch args[0] {
 	case "jobs":
 		if hasAnyHelpArg(args[1:]) {
-			return helpOutput{text: "Usage:\n  ttai video jobs [--json]\n\nList recent video generation jobs.\n"}, nil
+			return helpOutput{text: "Usage:\n  ttapi video jobs [--json]\n\nList recent video generation jobs.\n"}, nil
 		}
 		return api.doJSONGet(ctx, "/video/jobs", nil)
 	case "get":
 		if hasAnyHelpArg(args[1:]) {
-			return helpOutput{text: "Usage:\n  ttai video get <job_id> [--json]\n\nFetch video job status and details.\n"}, nil
+			return helpOutput{text: "Usage:\n  ttapi video get <job_id> [--json]\n\nFetch video job status and details.\n"}, nil
 		}
 		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
-			return nil, errors.New("usage: ttai video get <job_id>")
+			return nil, errors.New("usage: ttapi video get <job_id>")
 		}
 		return api.doJSONGet(ctx, "/video/jobs/"+url.PathEscape(args[1]), nil)
 	case "poster", "download":
 		fs := flag.NewFlagSet("video "+args[0], flag.ContinueOnError)
 		outPath := fs.String("out", "", "Destination file path")
-		usageLine := fmt.Sprintf("ttai video %s <job_id> --out <file>", args[0])
+		usageLine := fmt.Sprintf("ttapi video %s <job_id> --out <file>", args[0])
 		if hasLeadingHelpArg(args[1:]) {
 			return formatFlagHelp(fs, usageLine), nil
 		}
@@ -622,21 +622,21 @@ func (a *App) cmdVoice(ctx context.Context, profile string, args []string) (any,
 		return helpOutput{text: voiceHelpText}, nil
 	}
 	if len(args) == 0 {
-		return nil, errors.New("usage: ttai voice <list|get|quote|clone|update|delete>")
+		return nil, errors.New("usage: ttapi voice <list|get|quote|clone|update|delete>")
 	}
 	api := a.api(profile)
 	switch args[0] {
 	case "list":
 		if hasAnyHelpArg(args[1:]) {
-			return helpOutput{text: "Usage:\n  ttai voice list [--json]\n\nList your enrolled custom voices.\n"}, nil
+			return helpOutput{text: "Usage:\n  ttapi voice list [--json]\n\nList your enrolled custom voices.\n"}, nil
 		}
 		return api.doJSONGet(ctx, "/voices", nil)
 	case "get":
 		if hasAnyHelpArg(args[1:]) {
-			return helpOutput{text: "Usage:\n  ttai voice get <voice_id> [--json]\n\nFetch details for a custom voice.\n"}, nil
+			return helpOutput{text: "Usage:\n  ttapi voice get <voice_id> [--json]\n\nFetch details for a custom voice.\n"}, nil
 		}
 		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
-			return nil, errors.New("usage: ttai voice get <voice_id>")
+			return nil, errors.New("usage: ttapi voice get <voice_id>")
 		}
 		return api.doJSONGet(ctx, "/voices/"+url.PathEscape(args[1]), nil)
 	default:
@@ -720,47 +720,47 @@ func (a *App) writeError(jsonOut bool, err error) {
 }
 
 func (a *App) printUsage() {
-	_, _ = io.WriteString(a.Stdout, `TTAI Creative CLI (`+Version+`)
+	_, _ = io.WriteString(a.Stdout, `TTAPI Creative CLI (`+Version+`)
 
 Usage:
-  ttai [--profile NAME] [--json] <command> [args...]
+  ttapi [--profile NAME] [--json] <command> [args...]
 
 Auth & diagnostic commands:
-  ttai login [--base-url URL] [--device | --loopback] [--preset full|create|read] [--scopes s1,s2] [--device-name NAME] [--no-wait]
-  ttai login --complete [--login-id ID] [--wait]
-  ttai login --cancel
-  ttai logout
-  ttai auth status
-  ttai doctor [--base-url URL] [--offline] [--check-storage]
+  ttapi login [--base-url URL] [--device | --loopback] [--preset full|create|read] [--scopes s1,s2] [--device-name NAME] [--no-wait]
+  ttapi login --complete [--login-id ID] [--wait]
+  ttapi login --cancel
+  ttapi logout
+  ttapi auth status
+  ttapi doctor [--base-url URL] [--offline] [--check-storage]
 
 Read & write commands:
-  ttai me
-  ttai capabilities [--module NAME] [--compact]
-  ttai director <capabilities|quote|storyboard|optimize|assist> [flags]
+  ttapi me
+  ttapi capabilities [--module NAME] [--compact]
+  ttapi director <capabilities|quote|storyboard|optimize|assist> [flags]
       Plan graph_version=4 storyboards (--board-id <id> --apply), polish prompts, or get director advice (permanent balance only).
-  ttai canvas <list|get <id>|director|create|update <id>|duplicate <id>|storyboard <id>|patch <id>|bind <id>|delete <id>>
-  ttai canvas <audio-upload|audio-list|audio-delete <asset_id>>
-  ttai canvas <export|exports|export-get|export-download> <canvas_id>
-  ttai image <jobs|get <id>|items <id>|result-files <id>|download <id>|quote|generate|cancel <id>>
-  ttai video <jobs|get <id>|poster <id>|download <id>|quote|generate|create>
-  ttai video <quote|generate|create> (--model ID --prompt TEXT --seconds N [--size WxH|RATIO] [--audio=false] | --file JSON)
+  ttapi canvas <list|get <id>|director|create|update <id>|duplicate <id>|storyboard <id>|patch <id>|bind <id>|delete <id>>
+  ttapi canvas <audio-upload|audio-list|audio-delete <asset_id>>
+  ttapi canvas <export|exports|export-get|export-download> <canvas_id>
+  ttapi image <jobs|get <id>|items <id>|result-files <id>|download <id>|quote|generate|cancel <id>>
+  ttapi video <jobs|get <id>|poster <id>|download <id>|quote|generate|create>
+  ttapi video <quote|generate|create> (--model ID --prompt TEXT --seconds N [--size WxH|RATIO] [--audio=false] | --file JSON)
       [--first-frame IMAGE [--last-frame IMAGE]] OR [--ref-image IMAGE] [--ref-audio AUDIO] [--ref-video VIDEO]
       Seedance accepts files or public HTTP(S) URLs. Use frames OR references, never both (including --file media).
       References repeat in order; --ref aliases --ref-image. Create aliases generate; both accept --quote-id ID.
-  ttai bgm <catalog|quote|generate|get <asset_id>|download <asset_id>>
-  ttai tts <voices|quote|generate>
-  ttai voice <list|get <voice_id>|quote|clone|update <voice_id>|delete <voice_id>>
-  ttai skill <install|sync|status|uninstall> [--host NAME | --path PATH] [flags]
-  ttai update [--base-url URL] [--check] [--force] [--no-skill-sync]
-  ttai guide [--topic director|media|audio|canvas | --list-topics] [--offline] [--base-url URL] [--out FILE]
-  ttai version
+  ttapi bgm <catalog|quote|generate|get <asset_id>|download <asset_id>>
+  ttapi tts <voices|quote|generate>
+  ttapi voice <list|get <voice_id>|quote|clone|update <voice_id>|delete <voice_id>>
+  ttapi skill <install|sync|status|uninstall> [--host NAME | --path PATH] [flags]
+  ttapi update [--base-url URL] [--check] [--force] [--no-skill-sync]
+  ttapi guide [--topic director|media|audio|canvas | --list-topics] [--offline] [--base-url URL] [--out FILE]
+  ttapi version
 
-Run 'ttai <command> --help' or 'ttai <command> <subcommand> --help' for detailed flags.
+Run 'ttapi <command> --help' or 'ttapi <command> <subcommand> --help' for detailed flags.
 `)
 }
 
 // extractGlobalFlags pulls --profile and --json from anywhere in argv so agents
-// can write either `ttai --json me` or `ttai me --json`.
+// can write either `ttapi --json me` or `ttapi me --json`.
 func extractGlobalFlags(args []string) (string, bool, []string) {
 	profile := auth.DefaultProfile
 	jsonOut := false

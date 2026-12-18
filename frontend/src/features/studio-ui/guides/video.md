@@ -1,9 +1,9 @@
-# Turtle 生视频 API 使用指南（AI Skill）
+# TTAPI 生视频 API 使用指南（AI Skill）
 
-你可以通过 Turtle 标准视频 HTTP API 替用户生成、轮询并下载全部主流视频模型（Muse、MiniMax H3、可灵 3.0、万相 3.0 / 2.7 等）。
+你可以通过 TTAPI 标准视频 HTTP API 替用户生成、轮询并下载全部主流视频模型（Muse、MiniMax H3、可灵 3.0、万相 3.0 / 2.7 等）。
 
 - **主接口地址（推荐）**：`{{GATEWAY_V1}}`
-- **备用代理地址**：`https://api-proxy.turtleligpt.com/v1`
+- **备用代理地址**：`https://api-proxy.ttapi.cloud/v1`
 - **鉴权方式**：请求头携带 `Authorization: Bearer <API Key>`
 
 > **使用说明**
@@ -15,25 +15,25 @@
 
 如果当前还没有用户的 API Key，请直接引导用户完成以下两步，然后把 Key 提供给你：
 
-1. 在 Turtle 面板「视频工作台」顶栏点击 **「接入 AI」**，直接点击复制 API Key（尚未创建时会自动创建一把绑定 **`生视频` 聚合分组** 的通用 API Key，一把 Key 即可调用 Muse、MiniMax H3、可灵 3.0、万相 3.0 / 2.7 等全部视频模型；也可在左侧 **「API 密钥」** 页面管理）。
+1. 在 TTAPI 面板「视频工作台」顶栏点击 **「接入 AI」**，直接点击复制 API Key（尚未创建时会自动创建一把绑定 **`生视频` 聚合分组** 的通用 API Key，一把 Key 即可调用 Muse、MiniMax H3、可灵 3.0、万相 3.0 / 2.7 等全部视频模型；也可在左侧 **「API 密钥」** 页面管理）。
 2. 让用户按自己习惯的方式提供 Key（直接发在对话框里、填入工具配置或通过环境变量读取均可，无需强迫用户手动操作命令行）。
 
-> **安全约定**：用户的 API Key 仅用于向上述 Turtle 网关地址发起请求；切勿把 Key 写入代码仓库、公开文档或转发给第三方服务，也不要向用户索取网页登录密码或 Cookie。
+> **安全约定**：用户的 API Key 仅用于向上述 TTAPI 网关地址发起请求；切勿把 Key 写入代码仓库、公开文档或转发给第三方服务，也不要向用户索取网页登录密码或 Cookie。
 
 ---
 
 ## 二、查询可用模型与参数规格
 
-以下示例用 `$TURTLE_API_BASE` 和 `$TURTLE_VIDEO_API_KEY` 表示网关地址与密钥，实际调用时直接带入即可：
+以下示例用 `$TTAPI_API_BASE` 和 `$TTAPI_VIDEO_API_KEY` 表示网关地址与密钥，实际调用时直接带入即可：
 
 ```sh
-TURTLE_API_BASE='{{GATEWAY_V1}}'
-: "${TURTLE_VIDEO_API_KEY:?请先提供 Turtle 生视频 API Key}"
-CATALOG=$(curl --fail-with-body -sS "$TURTLE_API_BASE/models" -H "Authorization: Bearer $TURTLE_VIDEO_API_KEY") || exit 1
+TTAPI_API_BASE='{{GATEWAY_V1}}'
+: "${TTAPI_VIDEO_API_KEY:?请先提供 TTAPI 生视频 API Key}"
+CATALOG=$(curl --fail-with-body -sS "$TTAPI_API_BASE/models" -H "Authorization: Bearer $TTAPI_VIDEO_API_KEY") || exit 1
 printf '%s\n' "$CATALOG" | jq '.data[].id'
 ```
 
-只使用当前 Key 绑定分组实际返回的模型 ID；下单前先与用户确认模型、画幅、时长与对应分组计价（可在 Turtle 面板「模型广场」核对各模型价格），不要擅自更换模型或延长时长：
+只使用当前 Key 绑定分组实际返回的模型 ID；下单前先与用户确认模型、画幅、时长与对应分组计价（可在 TTAPI 面板「模型广场」核对各模型价格），不要擅自更换模型或延长时长：
 
 | 模型 ID | 时长与画幅参数 | 参考素材与可选参数 |
 | --- | --- | --- |
@@ -79,8 +79,8 @@ BODY=$(printf '%s\n' "$CATALOG" | jq -ce --arg m "$MODEL" --arg size "$SIZE" --a
       | {model:$m, prompt:$p, size:$size, seconds:$n}
     end
 ') || { printf '%s\n' '模型或参数校验未通过；未下单。' >&2; exit 1; }
-printf '%s' "$BODY" | curl --fail-with-body -sS "$TURTLE_API_BASE/videos" \
-  -H "Authorization: Bearer $TURTLE_VIDEO_API_KEY" \
+printf '%s' "$BODY" | curl --fail-with-body -sS "$TTAPI_API_BASE/videos" \
+  -H "Authorization: Bearer $TTAPI_VIDEO_API_KEY" \
   -H 'Content-Type: application/json' --data-binary @-
 ```
 
@@ -93,13 +93,13 @@ printf '%s' "$BODY" | curl --fail-with-body -sS "$TURTLE_API_BASE/videos" \
 
 ```sh
 # 1) 轮询任务状态（退避间隔查询，直至 status 变为 completed 或 failed）
-curl --fail-with-body -sS "$TURTLE_API_BASE/videos/$JOB" \
-  -H "Authorization: Bearer $TURTLE_VIDEO_API_KEY"
+curl --fail-with-body -sS "$TTAPI_API_BASE/videos/$JOB" \
+  -H "Authorization: Bearer $TTAPI_VIDEO_API_KEY"
 
 # 2) 仅当 status 为 completed 后下载成片到本地新文件
-curl --fail -sS "$TURTLE_API_BASE/videos/$JOB/content" \
-  -H "Authorization: Bearer $TURTLE_VIDEO_API_KEY" -o "video-$JOB.mp4"
+curl --fail -sS "$TTAPI_API_BASE/videos/$JOB/content" \
+  -H "Authorization: Bearer $TTAPI_VIDEO_API_KEY" -o "video-$JOB.mp4"
 ```
 
 - `queued`、`processing`、`in_progress`、`running` 都表示进行中，不是失败；下载后校验文件大小与可解码性，切勿把 JSON 错误响应保存为 `.mp4`。
-- 成片仅在短期有效期内可下载，请在完成后尽快取回。账单可在 Turtle 面板「用量」页按对应 API Key 名称核对；401/403 时请核对 Key 是否绑定了有效的视频分组、是否启用及额度状态。
+- 成片仅在短期有效期内可下载，请在完成后尽快取回。账单可在 TTAPI 面板「用量」页按对应 API Key 名称核对；401/403 时请核对 Key 是否绑定了有效的视频分组、是否启用及额度状态。

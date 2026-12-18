@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-var ErrBusy = errors.New("SKILL_STATE_BUSY: another ttai process is updating skill state; retry shortly")
+var ErrBusy = errors.New("SKILL_STATE_BUSY: another ttapi process is updating skill state; retry shortly")
 
 const Hosts = "claude-code (claude), codex, cursor, openclaw, antigravity, agents"
 
@@ -90,7 +90,7 @@ func Target(host, path string) (string, string, error) {
 		if err != nil {
 			return "", "", err
 		}
-		path = filepath.Join(hostRoot, "skills", "ttai-creative", "SKILL.md")
+		path = filepath.Join(hostRoot, "skills", "ttapi-creative", "SKILL.md")
 	} else {
 		host = "custom"
 		// Check Lstat first so an explicit symlink to a file is preserved for checkPath to reject.
@@ -164,7 +164,7 @@ func atomicWrite(path string, b []byte, mode os.FileMode) error {
 		return err
 	}
 	dir := filepath.Dir(path)
-	f, err := os.CreateTemp(dir, ".ttai-*")
+	f, err := os.CreateTemp(dir, ".ttapi-*")
 	if err != nil {
 		return err
 	}
@@ -203,7 +203,7 @@ func writable(path string) bool {
 	if fi, err = os.Lstat(path); err == nil && fi.Mode().Perm()&0222 == 0 {
 		return false
 	}
-	f, err := os.CreateTemp(dir, ".ttai-probe-*")
+	f, err := os.CreateTemp(dir, ".ttapi-probe-*")
 	if err != nil {
 		return false
 	}

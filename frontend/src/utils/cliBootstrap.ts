@@ -14,7 +14,7 @@ export function getCLISkillUrl(origin?: string): string {
 export function resolveCLIBrandName(siteName?: string): string {
   const trimmed = typeof siteName === 'string' ? siteName.trim() : ''
   if (!trimmed || /sub2/i.test(trimmed)) {
-    return 'TTAI'
+    return 'TTAPI'
   }
   return trimmed
 }

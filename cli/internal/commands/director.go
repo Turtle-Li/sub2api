@@ -14,7 +14,7 @@ import (
 )
 
 const directorHelpText = `Usage:
-  ttai director <subcommand> [flags]
+  ttapi director <subcommand> [flags]
 
 Subcommands:
   capabilities    List live AI Director models, synced rate multiplier, presets, and hints
@@ -29,11 +29,11 @@ Notes:
   - Pass --dry-run on storyboard/optimize/assist to run a zero-charge quote without spending balance.
 
 Examples:
-  ttai director capabilities --json
-  ttai director quote --mode storyboard --prompt "暴雨霓虹夜巷发现发光怀表" --shots 4 --json
-  ttai director storyboard --prompt "暴雨霓虹夜巷发现发光怀表" --preset cinematic --shots 4 --board-id <id> --apply --json
-  ttai director optimize --prompt "极简陶瓷咖啡杯清晨特写" --action camera --json
-  ttai director assist --prompt "给当前画布第2镜增加情绪转折建议" --board-id <id> --json
+  ttapi director capabilities --json
+  ttapi director quote --mode storyboard --prompt "暴雨霓虹夜巷发现发光怀表" --shots 4 --json
+  ttapi director storyboard --prompt "暴雨霓虹夜巷发现发光怀表" --preset cinematic --shots 4 --board-id <id> --apply --json
+  ttapi director optimize --prompt "极简陶瓷咖啡杯清晨特写" --action camera --json
+  ttapi director assist --prompt "给当前画布第2镜增加情绪转折建议" --board-id <id> --json
 `
 
 func (a *App) cmdDirector(ctx context.Context, profile string, args []string) (any, error) {
@@ -41,13 +41,13 @@ func (a *App) cmdDirector(ctx context.Context, profile string, args []string) (a
 		return helpOutput{text: directorHelpText}, nil
 	}
 	if len(args) == 0 {
-		return nil, errors.New("usage: ttai director <capabilities|quote|storyboard|optimize|assist>")
+		return nil, errors.New("usage: ttapi director <capabilities|quote|storyboard|optimize|assist>")
 	}
 	api := a.api(profile)
 	switch args[0] {
 	case "capabilities":
 		if hasAnyHelpArg(args[1:]) {
-			return helpOutput{text: "Usage:\n  ttai director capabilities [--json]\n\nFetch live AI Director models, synced rate multiplier, presets, and agent hints.\n"}, nil
+			return helpOutput{text: "Usage:\n  ttapi director capabilities [--json]\n\nFetch live AI Director models, synced rate multiplier, presets, and agent hints.\n"}, nil
 		}
 		return api.doJSONGet(ctx, "/director/capabilities", nil)
 	case "quote":
@@ -59,7 +59,7 @@ func (a *App) cmdDirector(ctx context.Context, profile string, args []string) (a
 	case "assist", "assistant":
 		return a.cmdDirectorExec(ctx, api, "assistant", false, args[1:])
 	default:
-		return nil, fmt.Errorf("unknown director subcommand %q (run `ttai director --help`)", args[0])
+		return nil, fmt.Errorf("unknown director subcommand %q (run `ttapi director --help`)", args[0])
 	}
 }
 
@@ -96,19 +96,19 @@ func (a *App) cmdDirectorExec(ctx context.Context, api *apiHelper, fixedMode str
 	var notes []string
 	switch {
 	case isQuote:
-		usageLine = "ttai director quote --mode <storyboard|optimize|assistant> --prompt TEXT [flags] [--json]"
+		usageLine = "ttapi director quote --mode <storyboard|optimize|assistant> --prompt TEXT [flags] [--json]"
 		notes = []string{"Zero-charge preflight quote. Always billed from permanent balance only."}
 	case fixedMode == "storyboard":
-		usageLine = "ttai director storyboard --prompt TEXT [--preset cinematic|commercial|anime|vlog] [--shots 1-8] [--model ID] [--board-id ID [--apply]] [--out FILE] [--json]"
+		usageLine = "ttapi director storyboard --prompt TEXT [--preset cinematic|commercial|anime|vlog] [--shots 1-8] [--model ID] [--board-id ID [--apply]] [--out FILE] [--json]"
 		notes = []string{
 			"Produces a validated graph_version=4 blueprint + storyboard_request (anchors, shots, narration, packaging).",
 			"Pass --board-id <id> --apply to write directly into a creative canvas, or --out storyboard.json to save for review.",
 		}
 	case fixedMode == "optimize":
-		usageLine = "ttai director optimize (--prompt TEXT | --board-id ID --node NODE_ID) [--action expand|camera|style|custom] [--instruction TEXT] [--model ID] [--json]"
+		usageLine = "ttapi director optimize (--prompt TEXT | --board-id ID --node NODE_ID) [--action expand|camera|style|custom] [--instruction TEXT] [--model ID] [--json]"
 		notes = []string{"Automatically loads scrubbed canvas note anchors when --board-id is supplied."}
 	default:
-		usageLine = "ttai director assist --prompt TEXT [--board-id ID] [--node NODE_ID] [--model ID] [--json]"
+		usageLine = "ttapi director assist --prompt TEXT [--board-id ID] [--node NODE_ID] [--model ID] [--json]"
 		notes = []string{"Provides concise, actionable shot and canvas direction."}
 	}
 

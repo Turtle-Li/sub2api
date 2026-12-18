@@ -3,6 +3,17 @@ import { buildCodexApiKeyAuthConfig } from '@/utils/codexAuthConfig'
 
 export const OPENAI_CC_SWITCH_CODEX_MODEL = 'gpt-6.2-sol'
 export const GROK_CC_SWITCH_MODEL = 'grok-4.5'
+export const DEFAULT_CC_SWITCH_PROVIDER_NAME = 'TTAPI'
+
+const LEGACY_CC_SWITCH_PROVIDER_NAMES = new Set(['sub2api', 'ttai'])
+
+export function resolveCcSwitchProviderName(siteName?: string | null): string {
+  const normalized = (siteName || '').trim()
+  if (!normalized || LEGACY_CC_SWITCH_PROVIDER_NAMES.has(normalized.toLowerCase())) {
+    return DEFAULT_CC_SWITCH_PROVIDER_NAME
+  }
+  return normalized
+}
 
 export type CcSwitchClientType = 'claude' | 'gemini' | 'codex-http' | 'codex-websocket'
 
@@ -169,10 +180,11 @@ export function resolveCcSwitchImportConfig(
 export function buildCcSwitchImportDeeplink(input: CcSwitchImportDeeplinkInput): string {
   const config = resolveCcSwitchImportConfig(input.platform, input.clientType, input.baseUrl)
   const model = config.app === 'codex' ? input.codexModel?.trim() || config.model : config.model
+  const providerName = input.providerName.trim() || DEFAULT_CC_SWITCH_PROVIDER_NAME
   const entries: [string, string][] = [
     ['resource', 'provider'],
     ['app', config.app],
-    ['name', input.providerName],
+    ['name', providerName],
     ['homepage', input.baseUrl],
     ['endpoint', config.endpoint],
     ['apiKey', input.apiKey],
@@ -188,7 +200,7 @@ export function buildCcSwitchImportDeeplink(input: CcSwitchImportDeeplinkInput):
 
   if (config.app === 'codex' && model) {
     const endpoint = withV1Endpoint(config.endpoint)
-    const legacy = buildCodexWebSocketSettings(input.providerName, endpoint, input.apiKey, model)
+    const legacy = buildCodexWebSocketSettings(providerName, endpoint, input.apiKey, model)
     if (input.clientType === 'codex-http' || input.clientType === 'codex-websocket') {
       // The explicit choice sets this provider's transport only, not global feature flags.
       const settings = {
@@ -197,7 +209,7 @@ model = ${JSON.stringify(model)}
 web_search = "live"
 
 [model_providers.custom]
-name = ${JSON.stringify(input.providerName)}
+name = ${JSON.stringify(providerName)}
 base_url = ${JSON.stringify(endpoint)}
 wire_api = "responses"
 supports_websockets = ${input.clientType === 'codex-websocket'}

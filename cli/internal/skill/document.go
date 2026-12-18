@@ -19,7 +19,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/cli/internal/auth"
 	"github.com/Wei-Shaw/sub2api/cli/internal/client"
-	ttaiskill "github.com/Wei-Shaw/sub2api/cli/skills/ttai-creative"
+	ttapiskill "github.com/Wei-Shaw/sub2api/cli/skills/ttapi-creative"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -45,36 +45,48 @@ func hash(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
 // from its fixed description delimiters; the ledger verifies the ENTIRE result.
 func knownRevision(b []byte, origin string) int {
 	var l ledger
-	if json.Unmarshal(ttaiskill.RevisionsJSON, &l) != nil {
+	if json.Unmarshal(ttapiskill.RevisionsJSON, &l) != nil {
 		return 0
 	}
-	s := string(b)
+	raw := string(b)
+	seeds := []string{raw}
 	if origin != "" {
-		s = strings.ReplaceAll(s, origin, "<TTAI_BASE_URL>")
+		seeds = append(seeds,
+			strings.ReplaceAll(raw, origin, "<TTAPI_BASE_URL>"),
+			strings.ReplaceAll(raw, origin, "<TTAI_BASE_URL>"),
+		)
 	}
-	candidates := []string{s}
-	if before, tail, ok := strings.Cut(s, "\ndescription: "); ok {
-		rawLine, after, _ := strings.Cut(tail, "\n")
-		desc := rawLine
-		quoted := false
-		if strings.HasPrefix(rawLine, `"`) && strings.HasSuffix(rawLine, `"`) {
-			if unq, err := strconv.Unquote(rawLine); err == nil {
-				desc = unq
-				quoted = true
-			}
-		}
-		if _, descTail, ok := strings.Cut(desc, "使用本机 ttai CLI 登录 "); ok {
-			if brand, _, ok := strings.Cut(descTail, " 创作工作台"); ok && brand != "" && brand != "TTAI" && len(brand) <= 128 && !strings.ContainsAny(brand, "\r\n\t\x00") {
-				restoredDesc := strings.Replace(desc, "登录 "+brand+" 创作工作台", "登录 TTAI 创作工作台", 1)
-				base := s
-				if quoted {
-					base = before + "\ndescription: " + restoredDesc + "\n" + after
+	candidates := make([]string, 0, len(seeds)*3)
+	for _, s := range seeds {
+		candidates = append(candidates, s)
+		if before, tail, ok := strings.Cut(s, "\ndescription: "); ok {
+			rawLine, after, _ := strings.Cut(tail, "\n")
+			desc := rawLine
+			quoted := false
+			if strings.HasPrefix(rawLine, `"`) && strings.HasSuffix(rawLine, `"`) {
+				if unq, err := strconv.Unquote(rawLine); err == nil {
+					desc = unq
+					quoted = true
 				}
-				candidates = append(
-					candidates,
-					strings.ReplaceAll(base, brand, "TTAI"),
-					strings.NewReplacer("登录 "+brand+" 创作工作台", "登录 TTAI 创作工作台", "# "+brand+" ", "# TTAI ").Replace(base),
-				)
+			}
+			for _, spec := range []struct{ prefix, defBrand string }{
+				{"使用本机 ttapi CLI 登录 ", "TTAPI"},
+				{"使用本机 ttai CLI 登录 ", "TTAI"},
+			} {
+				if _, descTail, ok := strings.Cut(desc, spec.prefix); ok {
+					if brand, _, ok := strings.Cut(descTail, " 创作工作台"); ok && brand != "" && brand != spec.defBrand && len(brand) <= 128 && !strings.ContainsAny(brand, "\r\n\t\x00") {
+						restoredDesc := strings.Replace(desc, "登录 "+brand+" 创作工作台", "登录 "+spec.defBrand+" 创作工作台", 1)
+						base := s
+						if quoted {
+							base = before + "\ndescription: " + restoredDesc + "\n" + after
+						}
+						candidates = append(
+							candidates,
+							strings.ReplaceAll(base, brand, spec.defBrand),
+							strings.NewReplacer("登录 "+brand+" 创作工作台", "登录 "+spec.defBrand+" 创作工作台", "# "+brand+" ", "# "+spec.defBrand+" ").Replace(base),
+						)
+					}
+				}
 			}
 		}
 	}
@@ -276,20 +288,20 @@ func (d *Document) parse(minimum int) error {
 }
 
 func (d Document) rejectUnrenderedPlaceholder() error {
-	if bytes.Contains(d.Bytes, []byte("<TTAI_BASE_URL>")) {
+	if bytes.Contains(d.Bytes, []byte("<TTAPI_BASE_URL>")) || bytes.Contains(d.Bytes, []byte("<TTAI_BASE_URL>")) {
 		return fmt.Errorf("%w: remote skill document still contains unrendered base URL placeholder", errUnavailable)
 	}
 	return nil
 }
 
 func Embedded(topic, origin string) (Document, error) {
-	b := ttaiskill.SkillMD
+	b := ttapiskill.SkillMD
 	if topic != "" {
 		if !slices.Contains(Topics, topic) {
 			return Document{}, errors.New("invalid skill topic")
 		}
 		var err error
-		b, err = ttaiskill.TopicsFS.ReadFile("topics/" + topic + ".md")
+		b, err = ttapiskill.TopicsFS.ReadFile("topics/" + topic + ".md")
 		if err != nil {
 			return Document{}, err
 		}
@@ -299,9 +311,10 @@ func Embedded(topic, origin string) (Document, error) {
 		if err != nil {
 			return Document{}, err
 		}
+		b = bytes.ReplaceAll(b, []byte("<TTAPI_BASE_URL>"), []byte(base))
 		b = bytes.ReplaceAll(b, []byte("<TTAI_BASE_URL>"), []byte(base))
 	}
-	d := Document{Bytes: b, URL: "embedded:ttai-creative", Hints: client.ServerHints{SkillVersion: hash(b)[:12]}}
+	d := Document{Bytes: b, URL: "embedded:ttapi-creative", Hints: client.ServerHints{SkillVersion: hash(b)[:12]}}
 	if topic == "" {
 		if err := d.parse(1); err != nil {
 			return Document{}, err
@@ -328,7 +341,7 @@ func (m Manager) Fetch(ctx context.Context, origin, topic, etag string) (Documen
 		return Document{}, err
 	}
 	req.Header.Set("Accept", "text/markdown, text/plain")
-	req.Header.Set("X-TTAI-CLI-Version", m.Version)
+	req.Header.Set("X-TTAPI-CLI-Version", m.Version)
 	if etag != "" {
 		req.Header.Set("If-None-Match", etag)
 	}

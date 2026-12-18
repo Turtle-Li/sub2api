@@ -63,7 +63,7 @@ func (m Manager) Status(ctx context.Context, origin string, offline bool, latest
 	}
 	seen := map[string]bool{}
 	scan := func(host, dir string) {
-		for _, name := range []string{"ttai-creative", "sub2-creative", "sub2api-creative", "sub2-cli", "sub2api-cli"} {
+		for _, name := range []string{"ttapi-creative", "ttai-creative", "sub2-creative", "sub2api-creative", "sub2-cli", "sub2api-cli"} {
 			path := filepath.Join(dir, "skills", name, "SKILL.md")
 			if seen[path] || s.index(path) >= 0 {
 				continue
@@ -81,7 +81,7 @@ func (m Manager) Status(ctx context.Context, origin string, offline bool, latest
 					rev = d.Revision
 				}
 			}
-			legacy := name != "ttai-creative" || (rev > 0 && rev < r.Latest) || strings.Contains(string(b), "v2.1.0 · AI 导演")
+			legacy := name != "ttapi-creative" || (rev > 0 && rev < r.Latest) || strings.Contains(string(b), "v2.1.0 · AI 导演")
 			r.Unmanaged = append(r.Unmanaged, Copy{path, host, rev, legacy, adoptable})
 			count++
 			if legacy {

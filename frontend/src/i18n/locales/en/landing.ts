@@ -123,10 +123,10 @@ export default {
         toggleUiClassic: 'Classic UI'
       },
       hero: {
-        kicker: 'TTAI · UNIFIED AI WORKBENCH',
+        kicker: 'TTAPI · UNIFIED AI WORKBENCH',
         titleLine1: 'All-in-One AI Studio & CLI Workbench',
         titleLine2: 'Web Studios · Native CLI · Team Wallets',
-        subtitle: 'One unified balance across Infinite Canvas, Video & Image Studios, Voice & BGM, TTAI CLI, and Teams',
+        subtitle: 'One unified balance across Infinite Canvas, Video & Image Studios, Voice & BGM, TTAPI CLI, and Teams',
         cliCta: 'Connect AI CLI',
         secondaryCta: 'Explore Model Plaza',
         statusCta: 'Live Node Status',
@@ -140,14 +140,14 @@ export default {
         caseLuxuryTitle: 'Luxury Caustic TVC',
         caseLuxurySub: 'Image-to-Video · Amber glass & water ripples',
         caseAutoTitle: 'Salt-Flat Concept Coupe',
-        caseAutoSub: 'TTAI CLI · One-prompt automated batch render'
+        caseAutoSub: 'TTAPI CLI · One-prompt automated batch render'
       },
       scenes: {
         cli: {
           tab: 'AI CLI Workbench',
-          title: 'TTAI CLI Agent Workbench',
+          title: 'TTAPI CLI Agent Workbench',
           subtitle: 'Local assets · Live quotes · Batch production',
-          prompt: '"Tell Claude Code, Codex, or Cursor: use TTAI CLI to read local files, quote Seedance 2.5 + TTS rates first, then render 3 clips and export MP4"',
+          prompt: '"Tell Claude Code, Codex, or Cursor: use TTAPI CLI to read local files, quote Seedance 2.5 + TTS rates first, then render 3 clips and export MP4"',
           hint: 'One-click browser or Linux device-code auth with zero static API keys, supporting personal and team wallets',
           cta: 'Set Up AI CLI'
         },
@@ -164,7 +164,7 @@ export default {
           title: 'Cinematic Video Studio',
           subtitle: 'First/last-frame locking & session storyboard control',
           prompt: '"Brushed titanium headphones floating in a sunlit architectural glass atrium, soft rim light and slow commercial orbit"',
-          hint: 'Iterate shot-by-shot in the web studio, or let TTAI CLI quote live 720p/1080p rates before batch rendering',
+          hint: 'Iterate shot-by-shot in the web studio, or let TTAPI CLI quote live 720p/1080p rates before batch rendering',
           cta: 'Open Video Studio'
         },
         image: {
@@ -215,9 +215,9 @@ export default {
         }
       },
       cli: {
-        eyebrow: 'Flagship Feature · TTAI CLI Unified Workbench',
+        eyebrow: 'Flagship Feature · TTAPI CLI Unified Workbench',
         title: 'Bring Full Multimodal Creation & Dev Models Into Your AI Agent',
-        desc: 'Stop re-uploading local assets across separate web tools. Send one prompt to Claude Code, Codex, Cursor, or OpenClaw so TTAI CLI reads local files, syncs live model rates, confirms quotes before spend, and settles cleanly to personal or team wallets.',
+        desc: 'Stop re-uploading local assets across separate web tools. Send one prompt to Claude Code, Codex, Cursor, or OpenClaw so TTAPI CLI reads local files, syncs live model rates, confirms quotes before spend, and settles cleanly to personal or team wallets.',
         ecosystemLabel: 'Works natively with:',
         primaryCta: 'Set Up AI CLI',
         secondaryCta: 'API Keys & MCP',
@@ -233,7 +233,7 @@ export default {
           s2Title: 'Approve via Browser or Linux Short Code',
           s2Desc: 'Desktop terminals authorize over localhost loopback; Linux and remote servers use RFC 8628 10-character verified device codes with zero plaintext API keys.',
           s3Title: 'Read Local Assets & Quote Before Spend',
-          s3Desc: 'Reference local images, scripts, and audio clips directly. TTAI CLI pulls real-time pricing for confirmation before billing personal or team wallets.'
+          s3Desc: 'Reference local images, scripts, and audio clips directly. TTAPI CLI pulls real-time pricing for confirmation before billing personal or team wallets.'
         },
         tabs: {
           director: 'Batch Video',
@@ -306,7 +306,7 @@ export default {
           walletTitle: 'Unified Team Wallet & Corporate Invoicing',
           walletDesc: 'Top up a single shared balance with reusable corporate invoice profiles so members never juggle personal reimbursements.',
           attributionTitle: 'Member, Key & Project Attribution',
-          attributionDesc: 'Set daily or monthly budget caps across API keys and TTAI CLI calls, review spend per project, and export CSV statements.',
+          attributionDesc: 'Set daily or monthly budget caps across API keys and TTAPI CLI calls, review spend per project, and export CSV statements.',
           voicesTitle: 'Shared Voice Library & Ready-to-Use Groups',
           voicesDesc: 'Public pay-as-you-go groups work out of the box, while cloned brand voices and quotas stay shared across the workspace.',
           seatsTitle: 'Invite Links & Enterprise Seat Plans',
@@ -327,19 +327,19 @@ export default {
           row1Scope: 'Canvas · Seedance 2.5 · GPT Image 2.6',
           row1Cap: 'Monthly Cap',
           row2Name: 'Agent Engineering Squad',
-          row2Scope: 'TTAI CLI · Claude / Codex · MCP',
+          row2Scope: 'TTAPI CLI · Claude / Codex · MCP',
           row2Cap: 'Daily Cap',
           row3Name: 'Audio & Brand Director',
           row3Scope: 'Shared Voices · Qwen 3.1 TTS · Suno',
           row3Cap: 'Shared Pool',
           voicePoolTitle: 'Shared Team Voice Library',
-          voicePoolDesc: 'Reuse approved cloned voices directly in Canvas and TTAI CLI'
+          voicePoolDesc: 'Reuse approved cloned voices directly in Canvas and TTAPI CLI'
         }
       },
       models: {
         eyebrow: 'Frontier Model Matrix',
         title: 'Chat, Image, Video & Audio — Synced in One Place',
-        desc: 'Skip maintaining separate vendor accounts. One TTAI workspace unifies top multimodal and coding models and syncs new releases across web studios and CLI.',
+        desc: 'Skip maintaining separate vendor accounts. One TTAPI workspace unifies top multimodal and coding models and syncs new releases across web studios and CLI.',
         plazaBtn: 'Explore Model Plaza & Rates',
         statusBtn: 'Check Live Node Status',
         chat: {
@@ -368,8 +368,8 @@ export default {
         }
       },
       finalCta: {
-        title: 'Start Creating and Building on TTAI',
-        desc: 'Sign in to access Infinite Canvas, Video & Image Studios, one-click TTAI CLI authorization, and Team Workspaces.',
+        title: 'Start Creating and Building on TTAPI',
+        desc: 'Sign in to access Infinite Canvas, Video & Image Studios, one-click TTAPI CLI authorization, and Team Workspaces.',
         primaryGuest: 'Sign In / Get Started',
         primaryAuthed: 'Open Workspace',
         secondaryCli: 'Explore AI CLI Setup'

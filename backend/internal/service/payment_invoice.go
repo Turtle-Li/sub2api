@@ -1938,7 +1938,7 @@ func invoiceFeishuRequestMessage(invoice *dbent.PaymentInvoiceRequest) string {
 		"订单：" + strconv.FormatInt(invoice.OrderID, 10),
 		"申请：" + strconv.FormatInt(invoice.ID, 10),
 		"修订：" + strconv.Itoa(invoice.Revision),
-		"处理入口：https://www.turtleligpt.com/admin/orders/invoices?invoice_status=PENDING",
+		"处理入口：https://ttapi.cloud/admin/orders/invoices?invoice_status=PENDING",
 	}, "\n")
 }
 

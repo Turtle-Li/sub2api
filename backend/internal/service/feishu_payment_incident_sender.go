@@ -207,7 +207,7 @@ func feishuPaymentIncidentMessage(delivery FeishuPaymentDelivery, now time.Time)
 	if delivery.SubjectOrderID > 0 {
 		// The route is deliberately the verified list page. Do not invent a
 		// query or detail route; the numeric id lets operators locate the order.
-		lines = append(lines, "订单："+formatFeishuPaymentOrderID(delivery.SubjectOrderID), "处理入口：https://www.turtleligpt.com/admin/orders")
+		lines = append(lines, "订单："+formatFeishuPaymentOrderID(delivery.SubjectOrderID), "处理入口：https://ttapi.cloud/admin/orders")
 	}
 	return strings.Join(lines, "\n")
 }

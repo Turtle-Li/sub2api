@@ -40,7 +40,7 @@ func checkSkillFrontmatter(t *testing.T, body string) string {
 		Metadata    map[string]any
 	}
 	require.NoError(t, yaml.Unmarshal([]byte(header), &fm))
-	require.Equal(t, "ttai-creative", fm.Name)
+	require.Equal(t, "ttapi-creative", fm.Name)
 	require.Equal(t, strconv.Itoa(latestCLISkill.Revision), fm.Metadata["skill_revision"])
 	require.Equal(t, "2.2.0", fm.Metadata["min_cli_version"])
 	return fm.Description
@@ -65,7 +65,7 @@ func TestCLISkillRevisionLedger(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, cliSkillMarkdown, string(body))
 	require.Equal(t, skillDigest(body), latestCLISkill.TemplateSHA256)
-	require.Contains(t, checkSkillFrontmatter(t, cliSkillMarkdown), "登录 TTAI 创作工作台")
+	require.Contains(t, checkSkillFrontmatter(t, cliSkillMarkdown), "登录 TTAPI 创作工作台")
 	lines := len(strings.Split(strings.TrimSuffix(cliSkillMarkdown, "\n"), "\n"))
 	require.GreaterOrEqual(t, lines, 80)
 	require.LessOrEqual(t, lines, 120)
@@ -92,7 +92,7 @@ func TestCLISkillRevisionLedger(t *testing.T) {
 
 func skillTestRouterWithHandler(t *testing.T, repo service.SettingRepository) (*gin.Engine, *CLIOAuthHandler) {
 	t.Helper()
-	t.Setenv("TTAI_CLI_DIST_DIR", t.TempDir())
+	t.Setenv("TTAPI_CLI_DIST_DIR", t.TempDir())
 	cfg := &config.Config{}
 	cfg.Server.FrontendURL = "https://studio.example.com"
 	settings := service.NewSettingService(repo, cfg)
@@ -128,10 +128,11 @@ func skillRequest(r http.Handler, path string, tags ...string) *httptest.Respons
 
 func checkSkillHeaders(t *testing.T, w *httptest.ResponseRecorder, version string) {
 	t.Helper()
-	require.Equal(t, "2.2.2", w.Header().Get("X-TTAI-CLI-Latest"))
-	require.Equal(t, version, w.Header().Get("X-TTAI-Skill-Version"))
-	require.Equal(t, "4", w.Header().Get("X-TTAI-Skill-Revision"))
-	require.Equal(t, "1", w.Header().Get("X-TTAI-Skill-Min-Revision"))
+	require.Equal(t, "2.2.2", w.Header().Get("X-TTAPI-CLI-Latest"))
+	require.Equal(t, version, w.Header().Get("X-TTAPI-Skill-Version"))
+	require.Equal(t, "5", w.Header().Get("X-TTAPI-Skill-Revision"))
+	require.Equal(t, "1", w.Header().Get("X-TTAPI-Skill-Min-Revision"))
+	require.Empty(t, w.Header().Get("X-TTAI-Skill-Version"))
 	require.Empty(t, w.Header().Get("X-Sub2-Skill-Version"))
 	require.Empty(t, w.Header().Get("X-Sub2-CLI-Latest"))
 }
@@ -141,7 +142,7 @@ func TestCLISkillRenderedVersionAcrossEndpoints(t *testing.T) {
 	r, h := skillTestRouterWithHandler(t, &cliBrandingSettingRepoStub{values: values})
 	var lastETag, lastVersion string
 	for _, tc := range []struct{ brand, base string }{
-		{"TTAI", "https://studio.example.com"},
+		{"TTAPI", "https://studio.example.com"},
 		{"Studio: #1", "https://studio.example.com"},
 		{"Studio: #1", "https://api.example.com"},
 	} {
@@ -153,7 +154,7 @@ func TestCLISkillRenderedVersionAcrossEndpoints(t *testing.T) {
 		require.Contains(t, main.Body.String(), "# "+tc.brand+" Creative CLI Agent Skill")
 		require.Contains(t, checkSkillFrontmatter(t, main.Body.String()), "登录 "+tc.brand+" 创作工作台")
 		require.Contains(t, main.Body.String(), tc.base+"/cli/install.sh")
-		require.NotContains(t, main.Body.String(), "<TTAI_BASE_URL>")
+		require.NotContains(t, main.Body.String(), "<TTAPI_BASE_URL>")
 		digest := skillDigest(main.Body.Bytes())
 		version := digest[:12]
 		require.NotEqual(t, lastVersion, version)
@@ -167,7 +168,7 @@ func TestCLISkillRenderedVersionAcrossEndpoints(t *testing.T) {
 		var m cliPublicManifest
 		require.NoError(t, json.Unmarshal(manifest.Body.Bytes(), &m))
 		require.Equal(t, version, m.SkillVersion)
-		require.Equal(t, 4, m.SkillRevision)
+		require.Equal(t, 5, m.SkillRevision)
 		require.Equal(t, 1, m.SkillMinRevision)
 		require.Equal(t, latestCLISkill.Summary, m.SkillSummary)
 		require.Equal(t, cliSkillTopics, m.SkillTopics)
@@ -176,7 +177,7 @@ func TestCLISkillRenderedVersionAcrossEndpoints(t *testing.T) {
 		probe := skillRequest(r, "/api/v1/cli/v1/probe")
 		require.Equal(t, http.StatusNoContent, probe.Code)
 		checkSkillHeaders(t, probe, version)
-		require.Equal(t, "1.0.0", probe.Header().Get("X-TTAI-CLI-Min-Version"))
+		require.Equal(t, "1.0.0", probe.Header().Get("X-TTAPI-CLI-Min-Version"))
 		caps := skillRequest(r, "/api/v1/cli/v1/capabilities?module=canvas&detail=compact")
 		require.Equal(t, http.StatusOK, caps.Code, caps.Body.String())
 		checkSkillHeaders(t, caps, version)
@@ -203,7 +204,7 @@ func TestCLISkillRenderedVersionAcrossEndpoints(t *testing.T) {
 		require.Equal(t, m.SkillMinRevision, s.MinRevision)
 		require.Equal(t, m.SkillSummary, s.Summary)
 		require.Equal(t, m.SkillURL, s.URL)
-		require.Equal(t, "ttai guide", s.GuideCommand)
+		require.Equal(t, "ttapi guide", s.GuideCommand)
 		require.Equal(t, cliSkillTopics, s.Topics)
 		require.Equal(t, s.Revision, s.AgentPolicy.Revision)
 		require.NotEmpty(t, s.AgentPolicy.Rules)
@@ -227,7 +228,7 @@ func TestCLISkillTopicAndConditionalGET(t *testing.T) {
 			} else {
 				template, err := cliSkillTopicsFS.ReadFile("cli_skill_topics/" + topic + ".md")
 				require.NoError(t, err)
-				require.Equal(t, strings.Replace(string(template), "# TTAI ", "# My Studio ", 1), w.Body.String())
+				require.Equal(t, strings.Replace(string(template), "# TTAPI ", "# My Studio ", 1), w.Body.String())
 				require.NotEqual(t, main.Header().Get("ETag"), w.Header().Get("ETag"))
 			}
 			etag := strconv.Quote(skillDigest(w.Body.Bytes()))
@@ -325,13 +326,13 @@ func TestCLISkillSiteCacheAndDBFailure(t *testing.T) {
 
 		w := skillRequest(r, "/cli/skill.md")
 		require.Equal(t, http.StatusServiceUnavailable, w.Code)
-		require.NotContains(t, w.Body.String(), "<TTAI_BASE_URL>")
+		require.NotContains(t, w.Body.String(), "<TTAPI_BASE_URL>")
 
 		probe := skillRequest(r, "/api/v1/cli/v1/probe")
 		require.Equal(t, http.StatusNoContent, probe.Code)
-		require.Equal(t, "2.2.2", probe.Header().Get("X-TTAI-CLI-Latest"))
-		require.Empty(t, probe.Header().Get("X-TTAI-Skill-Version"))
-		require.Empty(t, probe.Header().Get("X-TTAI-Skill-Revision"))
+		require.Equal(t, "2.2.2", probe.Header().Get("X-TTAPI-CLI-Latest"))
+		require.Empty(t, probe.Header().Get("X-TTAPI-Skill-Version"))
+		require.Empty(t, probe.Header().Get("X-TTAPI-Skill-Revision"))
 	})
 
 	t.Run("caches settings within TTL and serves last-good snapshot on transient DB error", func(t *testing.T) {
@@ -345,7 +346,7 @@ func TestCLISkillSiteCacheAndDBFailure(t *testing.T) {
 
 		w1 := skillRequest(r, "/cli/skill.md")
 		require.Equal(t, http.StatusOK, w1.Code)
-		require.Contains(t, w1.Body.String(), "# TTAI Creative CLI Agent Skill")
+		require.Contains(t, w1.Body.String(), "# TTAPI Creative CLI Agent Skill")
 		require.Contains(t, w1.Body.String(), "https://brand.example.com/cli/install.sh")
 		require.Equal(t, int32(1), repo.calls.Load())
 
@@ -353,7 +354,7 @@ func TestCLISkillSiteCacheAndDBFailure(t *testing.T) {
 		for range 5 {
 			p := skillRequest(r, "/api/v1/cli/v1/probe")
 			require.Equal(t, http.StatusNoContent, p.Code)
-			require.Equal(t, w1.Header().Get("X-TTAI-Skill-Version"), p.Header().Get("X-TTAI-Skill-Version"))
+			require.Equal(t, w1.Header().Get("X-TTAPI-Skill-Version"), p.Header().Get("X-TTAPI-Skill-Version"))
 		}
 		require.Equal(t, int32(1), repo.calls.Load())
 

@@ -81,7 +81,7 @@ func (h *CLIOAuthHandler) configuredURLs(ctx context.Context) (front, api string
 	return front, api, nil
 }
 
-const defaultCLIBrandName = "TTAI"
+const defaultCLIBrandName = "TTAPI"
 
 func (h *CLIOAuthHandler) configuredSiteName(ctx context.Context) string {
 	if h.settings == nil {
@@ -96,7 +96,7 @@ func (h *CLIOAuthHandler) configuredSiteName(ctx context.Context) string {
 
 func cliSiteName(value string) string {
 	rawName := strings.TrimSpace(value)
-	if rawName == "" || strings.Contains(strings.ToLower(rawName), "sub2") {
+	if rawName == "" || strings.Contains(strings.ToLower(rawName), "sub2") || strings.EqualFold(rawName, "ttai") {
 		return ""
 	}
 	return rawName
@@ -291,7 +291,7 @@ func (h *CLIOAuthHandler) ListGrants(c *gin.Context) {
 	}
 	brandClient := h.cliBrandName(c.Request.Context()) + " CLI"
 	for _, g := range grants {
-		if g != nil && (strings.TrimSpace(g.ClientName) == "" || strings.Contains(strings.ToLower(g.ClientName), "sub2")) {
+		if g != nil && (strings.TrimSpace(g.ClientName) == "" || strings.Contains(strings.ToLower(g.ClientName), "sub2") || strings.EqualFold(strings.TrimSpace(g.ClientName), "TTAI CLI")) {
 			g.ClientName = brandClient
 		}
 	}

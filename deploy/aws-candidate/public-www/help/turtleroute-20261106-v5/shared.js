@@ -1,5 +1,5 @@
 import { quoteFor, formatPrice, groupOffers, compareHomepageModels, prioritizeHomepageGroups, publicGroupLabel } from './catalog-pricing.mjs';
-const SITE = 'https://www.turtleligpt.com';
+const SITE = 'https://ttapi.cloud';
 const providerInfo = {
   openai: ['OpenAI', 'O'], anthropic: ['Anthropic', 'A'], deepseek: ['DeepSeek', 'D'],
   kimi: ['Kimi', 'K'], minimax: ['MiniMax', 'M'], zhipu: ['智谱 GLM', 'Z'], gemini: ['Gemini', 'G'],
@@ -254,7 +254,7 @@ function openModel(model) {
 function codeText() {
   const model = state.models.find(item => item.name === 'gpt-6.1-sol')?.name ?? 'YOUR_MODEL_ID';
   if (state.language === 'curl') return [
-    'curl https://api.turtleligpt.com/v1/responses \\',
+    'curl https://api.ttapi.cloud/v1/responses \\',
     '  -H "Authorization: Bearer YOUR_API_KEY" \\',
     '  -H "Content-Type: application/json" \\',
     "  -d '{",
@@ -266,7 +266,7 @@ function codeText() {
     'from openai import OpenAI', '',
     'client = OpenAI(',
     '    api_key="YOUR_API_KEY",',
-    '    base_url="https://api.turtleligpt.com/v1"',
+    '    base_url="https://api.ttapi.cloud/v1"',
     ')', '',
     'response = client.responses.create(',
     '    model="' + model + '",',

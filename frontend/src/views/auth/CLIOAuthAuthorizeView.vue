@@ -126,8 +126,8 @@ import { cliAPI, type CLIAuthorization, type CLIConsentPreview, type CLIScopeMet
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 
-const ALLOWED_CLI_CLIENT_IDS = new Set(['ttai_cli', 'sub2_cli'])
-const ALLOWED_CLI_RESOURCES = new Set(['urn:ttai:cli:v1', 'urn:sub2api:cli:v1'])
+const ALLOWED_CLI_CLIENT_IDS = new Set(['ttapi_cli', 'ttai_cli', 'sub2_cli'])
+const ALLOWED_CLI_RESOURCES = new Set(['urn:ttapi:cli:v1', 'urn:ttai:cli:v1', 'urn:sub2api:cli:v1'])
 
 interface CapabilityGroup {
   key: string

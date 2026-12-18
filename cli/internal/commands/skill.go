@@ -20,14 +20,14 @@ func (a *App) skills(profile string) skill.Manager {
 }
 
 const skillUsage = `Usage:
-  ttai skill install (--host NAME | --path PATH) [--adopt] [--force] [--offline] [--base-url URL] [--json]
-  ttai skill sync [--force] [--base-url URL] [--json]
-  ttai skill status [--offline] [--base-url URL] [--json]
-  ttai skill uninstall (--host NAME | --path PATH | --all) [--force] [--json]
+  ttapi skill install (--host NAME | --path PATH) [--adopt] [--force] [--offline] [--base-url URL] [--json]
+  ttapi skill sync [--force] [--base-url URL] [--json]
+  ttapi skill status [--offline] [--base-url URL] [--json]
+  ttapi skill uninstall (--host NAME | --path PATH | --all) [--force] [--json]
 
 Hosts: ` + skill.Hosts + `.
 Install targets one location. Sync explicitly approves updated names and descriptions.
-Status never writes. Set TTAI_SKILL_AUTOSYNC=0 to disable post-command updates.
+Status never writes. Set TTAPI_SKILL_AUTOSYNC=0 to disable post-command updates.
 `
 
 func (a *App) cmdSkill(ctx context.Context, profile string, args []string) (any, error) {
@@ -40,7 +40,7 @@ func (a *App) cmdSkill(ctx context.Context, profile string, args []string) (any,
 	switch op {
 	case "install", "sync", "status", "uninstall":
 	default:
-		return nil, fmt.Errorf("unknown skill command %q (see ttai skill --help)", op)
+		return nil, fmt.Errorf("unknown skill command %q (see ttapi skill --help)", op)
 	}
 	if op == "install" || op == "uninstall" {
 		fs.StringVar(&o.Host, "host", "", skill.Hosts)
@@ -63,7 +63,7 @@ func (a *App) cmdSkill(ctx context.Context, profile string, args []string) (any,
 	if op == "sync" {
 		fs.BoolVar(&o.PreserveIdentity, "preserve-identity", false, "Mark identity/frontmatter changes for explicit approval instead of overwriting")
 	}
-	if h, shown, err := parseFlagSet(fs, args[1:], "ttai skill "+op+" [flags] [--json]", skillUsage); shown || err != nil {
+	if h, shown, err := parseFlagSet(fs, args[1:], "ttapi skill "+op+" [flags] [--json]", skillUsage); shown || err != nil {
 		return h, err
 	}
 	if fs.NArg() != 0 {

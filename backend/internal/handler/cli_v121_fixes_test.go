@@ -19,7 +19,7 @@ import (
 func TestCLISkillDocsByteIdentical(t *testing.T) {
 	t.Parallel()
 
-	cliSkillRoot := filepath.Join("..", "..", "..", "cli", "skills", "ttai-creative")
+	cliSkillRoot := filepath.Join("..", "..", "..", "cli", "skills", "ttapi-creative")
 	assertNoLegacyBranding := func(name string, raw []byte) {
 		t.Helper()
 		require.NotContains(t, string(raw), "sub2", "%s must not expose sub2 branding", name)
@@ -31,14 +31,14 @@ func TestCLISkillDocsByteIdentical(t *testing.T) {
 	require.NoError(t, err)
 	cliSkill, err := os.ReadFile(filepath.Join(cliSkillRoot, "SKILL.md"))
 	require.NoError(t, err)
-	require.Equal(t, string(backendSkill), string(cliSkill), "backend/internal/handler/cli_skill.md and cli/skills/ttai-creative/SKILL.md must stay byte-identical")
+	require.Equal(t, string(backendSkill), string(cliSkill), "backend/internal/handler/cli_skill.md and cli/skills/ttapi-creative/SKILL.md must stay byte-identical")
 	assertNoLegacyBranding("cli_skill.md", backendSkill)
 
 	backendLedger, err := os.ReadFile(filepath.Join("cli_skill_revisions.json"))
 	require.NoError(t, err)
 	cliLedger, err := os.ReadFile(filepath.Join(cliSkillRoot, "revisions.json"))
 	require.NoError(t, err)
-	require.Equal(t, string(backendLedger), string(cliLedger), "backend/internal/handler/cli_skill_revisions.json and cli/skills/ttai-creative/revisions.json must stay byte-identical")
+	require.Equal(t, string(backendLedger), string(cliLedger), "backend/internal/handler/cli_skill_revisions.json and cli/skills/ttapi-creative/revisions.json must stay byte-identical")
 
 	backendTopicDir := filepath.Join("cli_skill_topics")
 	cliTopicDir := filepath.Join(cliSkillRoot, "topics")

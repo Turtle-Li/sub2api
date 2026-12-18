@@ -64,10 +64,10 @@ describe('HomeView TTAI redesign', () => {
     vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList)
   })
 
-  it('defaults site branding to TTAI even when store holds upstream Sub2API fallback', () => {
+  it('defaults site branding to TTAPI even when store holds upstream Sub2API fallback', () => {
     const wrapper = mountTtaiHome()
 
-    expect(wrapper.get('[data-testid="ttai-home"]').text()).toContain('TTAI')
+    expect(wrapper.get('[data-testid="ttai-home"]').text()).toContain('TTAPI')
     expect(wrapper.get('[data-testid="locale-switcher"]').attributes('data-reload-on-change')).toBe('false')
     const modeTabs = wrapper.findAll('[data-test="hero-mode-tab"]')
     expect(modeTabs).toHaveLength(4)
@@ -84,7 +84,7 @@ describe('HomeView TTAI redesign', () => {
     expect(wrapper.text()).toContain('home.ttai.scenes.canvas.cta')
 
     await tabs[3].trigger('click')
-    expect(wrapper.text()).toContain('ttai director run')
+    expect(wrapper.text()).toContain('ttapi director run')
   })
 
   it('switches flagship CLI workbench terminal tabs across all 4 modes', async () => {
@@ -94,13 +94,13 @@ describe('HomeView TTAI redesign', () => {
     expect(terminalTabs).toHaveLength(4)
 
     await terminalTabs[1].trigger('click')
-    expect(wrapper.find('#cli-workbench').text()).toContain('ttai image generate')
+    expect(wrapper.find('#cli-workbench').text()).toContain('ttapi image generate')
 
     await terminalTabs[2].trigger('click')
-    expect(wrapper.find('#cli-workbench').text()).toContain('ttai voice clone')
+    expect(wrapper.find('#cli-workbench').text()).toContain('ttapi voice clone')
 
     await terminalTabs[3].trigger('click')
-    expect(wrapper.find('#cli-workbench').text()).toContain('ttai login --device')
+    expect(wrapper.find('#cli-workbench').text()).toContain('ttapi login --device')
     expect(wrapper.find('#cli-workbench').text()).toContain('/v1/messages')
   })
 

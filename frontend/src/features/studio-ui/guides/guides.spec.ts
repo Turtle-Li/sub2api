@@ -4,13 +4,13 @@ import { defaultStudioGuideTemplate, studioGuide } from './index'
 describe.each(['image', 'video'] as const)('%s agent handout', kind => {
   const origin = 'https://panel.example'
 
-  it('uses Turtle branding with zero sub2 leakage, standard endpoints, and cloud/list isolation', () => {
+  it('uses TTAPI branding with zero sub2 leakage, standard endpoints, and cloud/list isolation', () => {
     const doc = studioGuide(kind, 'https://gateway.example/api/v1/', origin)
-    expect(doc).toContain("TURTLE_API_BASE='https://gateway.example/v1'")
-    expect(doc).toContain('https://api-proxy.turtleligpt.com/v1')
-    expect(doc).toContain(kind === 'image' ? '$TURTLE_IMAGE_API_KEY' : '$TURTLE_VIDEO_API_KEY')
+    expect(doc).toContain("TTAPI_API_BASE='https://gateway.example/v1'")
+    expect(doc).toContain('https://api-proxy.ttapi.cloud/v1')
+    expect(doc).toContain(kind === 'image' ? '$TTAPI_IMAGE_API_KEY' : '$TTAPI_VIDEO_API_KEY')
     expect(doc).toContain('API 密钥')
-    expect(doc).toContain('Turtle')
+    expect(doc).toContain('TTAPI')
     expect(doc).toContain('聚合分组')
     expect(doc).toContain('云盘')
     // Must not contain any sub/sub2 branding or legacy media-agent endpoints
@@ -24,16 +24,16 @@ describe.each(['image', 'video'] as const)('%s agent handout', kind => {
     if (kind === 'image') {
       expect(doc).toContain('方式 A（推荐）：全平台通用 / 批量异步生图接口')
       expect(doc).toContain('方式 B：单次实时生图 / 改图')
-      expect(doc).toContain('"$TURTLE_API_BASE/images/batches/models"')
-      expect(doc).toContain('"$TURTLE_API_BASE/images/batches"')
-      expect(doc).toContain('"$TURTLE_API_BASE/images/batches/$JOB_ID"')
-      expect(doc).toContain('"$TURTLE_API_BASE/images/batches/$JOB_ID/items"')
-      expect(doc).toContain('"$TURTLE_API_BASE/images/batches/$JOB_ID/items/shot-01/direct"')
-      expect(doc).toContain('"$TURTLE_API_BASE/images/batches/$JOB_ID/result-files"')
+      expect(doc).toContain('"$TTAPI_API_BASE/images/batches/models"')
+      expect(doc).toContain('"$TTAPI_API_BASE/images/batches"')
+      expect(doc).toContain('"$TTAPI_API_BASE/images/batches/$JOB_ID"')
+      expect(doc).toContain('"$TTAPI_API_BASE/images/batches/$JOB_ID/items"')
+      expect(doc).toContain('"$TTAPI_API_BASE/images/batches/$JOB_ID/items/shot-01/direct"')
+      expect(doc).toContain('"$TTAPI_API_BASE/images/batches/$JOB_ID/result-files"')
       expect(doc).toContain('succeeded')
       expect(doc).not.toMatch(/\/items\/(?:shot-01|\{custom_id\})\/(?:content|download-url)\b/)
-      expect(doc).toContain('"$TURTLE_API_BASE/images/generations"')
-      expect(doc).toContain('"$TURTLE_API_BASE/images/edits"')
+      expect(doc).toContain('"$TTAPI_API_BASE/images/generations"')
+      expect(doc).toContain('"$TTAPI_API_BASE/images/edits"')
       expect(doc).toContain('gpt-image-2.6-sunburst')
       expect(doc).toContain('gemini-3-pro-image')
       expect(doc).toContain('wan2.7-image-pro')
@@ -45,10 +45,10 @@ describe.each(['image', 'video'] as const)('%s agent handout', kind => {
       expect(doc).toContain('result_available')
       expect(doc).toContain('inlineData')
     } else {
-      expect(doc).toContain('"$TURTLE_API_BASE/models"')
-      expect(doc).toContain('"$TURTLE_API_BASE/videos"')
-      expect(doc).toContain('"$TURTLE_API_BASE/videos/$JOB"')
-      expect(doc).toContain('"$TURTLE_API_BASE/videos/$JOB/content"')
+      expect(doc).toContain('"$TTAPI_API_BASE/models"')
+      expect(doc).toContain('"$TTAPI_API_BASE/videos"')
+      expect(doc).toContain('"$TTAPI_API_BASE/videos/$JOB"')
+      expect(doc).toContain('"$TTAPI_API_BASE/videos/$JOB/content"')
       expect(doc).toContain('wan/wan3.0-video-prime')
       expect(doc).toContain('wan/wan2.7-t2v')
       expect(doc).toContain('wan/wan2.7-i2v')
@@ -59,12 +59,12 @@ describe.each(['image', 'video'] as const)('%s agent handout', kind => {
       expect(doc).toContain('图1作为开场画面')
       expect(doc).not.toMatch(/seedance-2\.[05].*同传/i)
     }
-    expect(doc).not.toContain(kind === 'image' ? '$TURTLE_VIDEO_API_KEY' : '$TURTLE_IMAGE_API_KEY')
+    expect(doc).not.toContain(kind === 'image' ? '$TTAPI_VIDEO_API_KEY' : '$TTAPI_IMAGE_API_KEY')
   })
 
   it('works on same-origin installations and local development', () => {
-    expect(studioGuide(kind, '', origin)).toContain("TURTLE_API_BASE='https://panel.example/v1'")
-    expect(studioGuide(kind, 'http://[::1]:9090/', origin)).toContain("TURTLE_API_BASE='http://[::1]:9090/v1'")
+    expect(studioGuide(kind, '', origin)).toContain("TTAPI_API_BASE='https://panel.example/v1'")
+    expect(studioGuide(kind, 'http://[::1]:9090/', origin)).toContain("TTAPI_API_BASE='http://[::1]:9090/v1'")
   })
 
   it.each([
@@ -75,7 +75,7 @@ describe.each(['image', 'video'] as const)('%s agent handout', kind => {
     "https://gateway.example/path'name",
     '/not-an-absolute-url',
   ])('does not emit unsafe shell or credential destinations: %s', value => {
-    expect(studioGuide(kind, value, origin)).toContain("TURTLE_API_BASE='https://replace-with-your-gateway.invalid/v1'")
+    expect(studioGuide(kind, value, origin)).toContain("TTAPI_API_BASE='https://replace-with-your-gateway.invalid/v1'")
   })
 
   it('prefers custom markdown override while still resolving {{GATEWAY_V1}} and falling back on blank override', () => {

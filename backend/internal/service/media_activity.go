@@ -368,7 +368,7 @@ func MediaActivityRefundName(r int16) string {
 
 var (
 	mediaActivityURLQueryRe = regexp.MustCompile(`(https?://[^\s?]+)\?[^\s"']+`)
-	mediaActivitySecretRe   = regexp.MustCompile(`(?i)\b(Bearer\s+\S+|sk-[A-Za-z0-9_-]{8,}|s2cli_[a-z]{2}_[A-Za-z0-9_-]{8,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})`)
+	mediaActivitySecretRe   = regexp.MustCompile(`(?i)\b(Bearer\s+\S+|sk-[A-Za-z0-9_-]{8,}|(?:ttapi|ttai|s2cli)_[a-z]{2,4}_[A-Za-z0-9_-]{8,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})`)
 )
 
 // SanitizeMediaActivityErrorDetail strips URL query strings (signed links) and

@@ -331,6 +331,7 @@ describe('user KeysView column settings', () => {
       expect(open).toHaveBeenCalledWith(expect.stringMatching(/^ccswitch:\/\/v1\/import\?/), '_self')
       const params = new URL(open.mock.calls[0][0] as string).searchParams
       expect(params.get('app')).toBe(app)
+      expect(params.get('name')).toBe('TTAPI')
 
       if (webSocket === undefined) {
         expect(params.get('endpoint')).toBe(`${window.location.origin}/antigravity`)
@@ -338,10 +339,38 @@ describe('user KeysView column settings', () => {
       } else {
         const { config } = JSON.parse(atob(params.get('config') || '')) as { config: string }
         const [, provider] = config.split('[model_providers.custom]\n')
+        expect(provider).toContain('name = "TTAPI"\n')
         expect(provider).toContain(`\nsupports_websockets = ${webSocket}\n`)
         expect(provider).toContain(`base_url = "${window.location.origin}/v1"`)
         expect(provider).toContain('experimental_bearer_token = "sk-test-key"')
       }
+    } finally {
+      open.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
+  it('normalizes legacy TTAI site_name to TTAPI when importing to CC Switch', async () => {
+    getPublicSettings.mockResolvedValueOnce({
+      site_name: 'TTAI',
+      api_base_url: 'https://api.ttapi.cloud',
+    })
+    listKeys.mockResolvedValueOnce({
+      items: [{ ...createApiKey(), group_id: 1, group: { id: 1, name: 'Claude group', platform: 'anthropic' } }],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    const wrapper = await mountView()
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+
+    try {
+      await getButtonByText(wrapper, 'keys.importToCcSwitch').trigger('click')
+      expect(open).toHaveBeenCalledTimes(1)
+      const params = new URL(open.mock.calls[0][0] as string).searchParams
+      expect(params.get('name')).toBe('TTAPI')
+      expect(params.get('endpoint')).toBe('https://api.ttapi.cloud')
     } finally {
       open.mockRestore()
       wrapper.unmount()

@@ -47,7 +47,7 @@ func downloadImageFromResultArchive(ctx context.Context, c *client.Client, jobID
 		return 0, "", errors.New("result archive has no downloadable files")
 	}
 
-	tmpDir, err := os.MkdirTemp("", "ttai-img-archive-*")
+	tmpDir, err := os.MkdirTemp("", "ttapi-img-archive-*")
 	if err != nil {
 		return 0, "", err
 	}
