@@ -2,8 +2,8 @@ package service
 
 import (
 	"context"
-	"math"
 	"slices"
+	"strings"
 )
 
 func scopeMusePlazaGroup(group *Group, pg *PlazaGroup) {
@@ -42,9 +42,13 @@ func (s *ModelPlazaService) musePlazaUnitPricing(ctx context.Context, g *Group, 
 		}
 		return pricing
 	case MuseVideoModel:
-		pricing := &PlazaUnitPricing{Unit: "second", Quotes: make([]PlazaUnitQuote, 0, 1)}
-		if price, ok := s.museVideoPlazaUnitPrice(ctx, g); ok {
-			if pg.DisplayCurrency == "CNY" {
+		unit, price, authoredInCNY, ok := s.museVideoPlazaUnitPrice(ctx, g)
+		if unit == "" {
+			unit = "second"
+		}
+		pricing := &PlazaUnitPricing{Unit: unit, Quotes: make([]PlazaUnitQuote, 0, 1)}
+		if ok {
+			if !authoredInCNY && pg.DisplayCurrency == "CNY" {
 				price *= pg.DisplayUSDRate
 			}
 			pricing.Quotes = append(pricing.Quotes, PlazaUnitQuote{Label: VideoBillingResolution720P, Price: price})
@@ -55,29 +59,48 @@ func (s *ModelPlazaService) musePlazaUnitPricing(ctx context.Context, g *Group, 
 	}
 }
 
-func (s *ModelPlazaService) museVideoPlazaUnitPrice(ctx context.Context, g *Group) (float64, bool) {
-	// Native Muse admission requires a configured 720p price, not a catalog or channel fallback.
-	configured := g.GetVideoPriceForModel(MuseVideoModel, VideoBillingResolution720P)
-	if configured == nil || *configured <= 0 || math.IsNaN(*configured) || math.IsInf(*configured, 0) {
-		return 0, false
+func (s *ModelPlazaService) museVideoPlazaUnitPrice(ctx context.Context, g *Group) (unit string, price float64, authoredInCNY bool, ok bool) {
+	strategy, card, rawPrice, admitted := museVideoGroupPricing(g)
+	if !admitted {
+		if card != nil && card.BillingMode == BillingModePerRequest {
+			return "request", 0, false, false
+		}
+		return "second", 0, false, false
+	}
+	if strategy == MuseVideoBillingPerRequest {
+		if s.resolver != nil && s.billingService != nil {
+			resolved := s.resolver.Resolve(ctx, PricingInput{Model: MuseVideoModel, GroupID: &g.ID, Group: g})
+			if resolved.Source == PricingSourceGroup && resolved.Mode == BillingModePerRequest {
+				if resolved.authoredInCNY {
+					return "request", rawPrice, true, true
+				}
+				cost, err := s.billingService.calculatePerRequestCost(resolved, CostInput{
+					Resolver: s.resolver, RequestCount: 1, UsageUnits: 1, SizeTier: VideoBillingResolution720P, RateMultiplier: 1,
+				})
+				if err == nil && finitePositiveVideoCost(cost.TotalCost) {
+					return "request", cost.TotalCost, false, true
+				}
+			}
+		}
+		return "request", rawPrice, card != nil && strings.EqualFold(strings.TrimSpace(card.Currency), PricingCurrencyCNY), true
 	}
 	if s.resolver != nil && s.billingService != nil {
 		resolved := s.resolver.Resolve(ctx, PricingInput{Model: MuseVideoModel, GroupID: &g.ID, Group: g})
 		if resolved.Source == PricingSourceGroup || resolved.Source == PricingSourceChannel {
 			// A token override bypasses per-second billing; don't advertise a seconds quote for it.
 			if resolved.Mode == BillingModeToken {
-				return 0, false
+				return "second", 0, false, false
 			}
 			// As in calculateOpenAIVideoCost, a model-specific group video card wins.
 			if resolved.Source == PricingSourceGroup && resolved.Mode == BillingModeVideo {
 				cost, err := s.billingService.calculatePerRequestCost(resolved, CostInput{
 					Resolver: s.resolver, UsageUnits: 1, SizeTier: VideoBillingResolution720P, RateMultiplier: 1,
 				})
-				if err == nil {
-					return cost.TotalCost, true
+				if err == nil && finitePositiveVideoCost(cost.TotalCost) {
+					return "second", cost.TotalCost, false, true
 				}
 			}
 		}
 	}
-	return *configured, true
+	return "second", rawPrice, false, true
 }

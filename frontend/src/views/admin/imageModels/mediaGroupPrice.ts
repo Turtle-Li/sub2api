@@ -21,6 +21,12 @@ export function isCCVideoModelId(id: string): boolean {
   return CC_VIDEO_MODEL_IDS.has(id.trim().toLowerCase())
 }
 
+export type MuseVideoBillingMode = 'per_second' | 'per_request'
+
+export function isMuseVideoModelId(id: string): boolean {
+  return id.trim().toLowerCase() === 'muse-video'
+}
+
 export interface MediaPriceTarget {
   readonly kind: MediaStudioModelKind
   readonly id: string
@@ -32,13 +38,21 @@ export interface MediaPriceTarget {
 
 type PriceGroup = Pick<AdminGroup, 'id' | 'platform' | 'updated_at' | 'model_pricing' | 'video_model_prices'>
 
+export interface MediaGroupPriceUpdateOptions {
+  readonly billingMode?: MuseVideoBillingMode
+}
+
 export type MediaGroupPrice =
   | { readonly editable: false; readonly reason: string }
   | {
     readonly editable: true
     readonly currency: 'CNY' | 'USD'
+    readonly billingMode?: MuseVideoBillingMode
     readonly values: Readonly<Record<string, number | null>>
-    readonly buildUpdate: (edits: Readonly<Record<string, number>>) => UpdateGroupRequest | null
+    readonly buildUpdate: (
+      edits: Readonly<Record<string, number>>,
+      options?: MediaGroupPriceUpdateOptions,
+    ) => UpdateGroupRequest | null
   }
 
 const normalizeModel = (id: string) => id.trim().toLowerCase()
@@ -93,8 +107,12 @@ export function readMediaGroupPrice(group: PriceGroup, target: MediaPriceTarget)
   const cards = group.model_pricing ?? []
   const id = normalizeModel(target.id)
   const isCCVideo = target.kind === 'video' && isCCVideoModelId(target.id)
+  const isMuseVideo = target.kind === 'video' && isMuseVideoModelId(target.id)
   const matches = cards.filter(card => card.models.some(name => normalizeModel(name) === id))
   const original = matches[0]
+  const serverBillingMode: MuseVideoBillingMode | undefined = isMuseVideo
+    ? (original?.billing_mode === 'per_request' ? 'per_request' : 'per_second')
+    : undefined
   const currency = original
     ? (original.currency || 'USD')
     : (target.kind === 'image' || isCCVideo ? 'CNY' : 'USD')
@@ -102,7 +120,9 @@ export function readMediaGroupPrice(group: PriceGroup, target: MediaPriceTarget)
     ? currency === 'CNY' && (original.billing_mode === 'image' || original.billing_mode === 'per_request')
     : isCCVideo
       ? original.billing_mode === 'video' && currency === 'CNY'
-      : original.billing_mode === 'video' && (currency === 'CNY' || currency === 'USD'))
+      : isMuseVideo
+        ? (original.billing_mode === 'video' || original.billing_mode === 'per_request') && (currency === 'CNY' || currency === 'USD')
+        : original.billing_mode === 'video' && (currency === 'CNY' || currency === 'USD'))
   const wildcard = cards.some(card => card.models.some(name => {
     const pattern = normalizeModel(name)
     return pattern.endsWith('*') && id.startsWith(pattern.slice(0, -1))
@@ -137,28 +157,56 @@ export function readMediaGroupPrice(group: PriceGroup, target: MediaPriceTarget)
     return original?.per_request_price ?? null
   })
   return {
-    editable: true, currency, values,
-    buildUpdate(edits) {
+    editable: true, currency, billingMode: serverBillingMode, values,
+    buildUpdate(edits, options) {
       const entries = changed(values, edits)
-      if (!entries.length) return null
+      const targetMuseMode = isMuseVideo ? (options?.billingMode ?? serverBillingMode ?? 'per_second') : undefined
+      const modeChanged = Boolean(isMuseVideo && targetMuseMode && targetMuseMode !== serverBillingMode)
+      if (!entries.length && !modeChanged) return null
       const card = { ...(original ?? blankCard(group, target, currency)), models: [target.id], intervals: [...intervals] }
-      if (isCCVideo) {
-        // Normalize edited resolution tiers and retire obsolete mixed/legacy
-        // entries for those resolutions while preserving paired ":base"/":step".
-        const targetTierSet = new Set(target.tiers)
-        const editedResolutions = new Set(entries.map(([tier]) => tier.split(':')[0]))
-        card.intervals = card.intervals.filter(interval => {
-          const res = interval.tier_label.split(':')[0]
-          if (!editedResolutions.has(res)) return true
-          return targetTierSet.has(interval.tier_label)
-        })
-        card.per_request_price = null
-      }
-      for (const [tier, amount] of entries) {
-        const index = card.intervals.findIndex(interval => tierMatches(interval, tier))
-        if (index >= 0) card.intervals[index] = { ...card.intervals[index], per_request_price: amount }
-        else if (!isCCVideo && target.kind === 'video' && target.tiers.length === 1 && !intervals.length) card.per_request_price = amount
-        else card.intervals.push(priceInterval(tier, amount, card.intervals.length))
+      if (isMuseVideo && targetMuseMode) {
+        const primaryTier = target.tiers[0]
+        const editedAmount = primaryTier ? edits[primaryTier] : undefined
+        const resolvedAmount = editedAmount !== undefined ? editedAmount : (primaryTier ? values[primaryTier] : null)
+        if (resolvedAmount === null || resolvedAmount === undefined || !isPrice(resolvedAmount)) return null
+        if (targetMuseMode === 'per_request') {
+          card.billing_mode = 'per_request'
+          card.currency = 'CNY'
+          card.per_request_price = resolvedAmount
+          card.intervals = []
+        } else {
+          card.billing_mode = 'video'
+          card.currency = original?.billing_mode === 'video' ? currency : 'USD'
+          if (modeChanged || !card.intervals.length) {
+            card.per_request_price = resolvedAmount
+            card.intervals = []
+          } else {
+            for (const [tier, amount] of entries) {
+              const index = card.intervals.findIndex(interval => tierMatches(interval, tier))
+              if (index >= 0) card.intervals[index] = { ...card.intervals[index], per_request_price: amount }
+              else card.intervals.push(priceInterval(tier, amount, card.intervals.length))
+            }
+          }
+        }
+      } else {
+        if (isCCVideo) {
+          // Normalize edited resolution tiers and retire obsolete mixed/legacy
+          // entries for those resolutions while preserving paired ":base"/":step".
+          const targetTierSet = new Set(target.tiers)
+          const editedResolutions = new Set(entries.map(([tier]) => tier.split(':')[0]))
+          card.intervals = card.intervals.filter(interval => {
+            const res = interval.tier_label.split(':')[0]
+            if (!editedResolutions.has(res)) return true
+            return targetTierSet.has(interval.tier_label)
+          })
+          card.per_request_price = null
+        }
+        for (const [tier, amount] of entries) {
+          const index = card.intervals.findIndex(interval => tierMatches(interval, tier))
+          if (index >= 0) card.intervals[index] = { ...card.intervals[index], per_request_price: amount }
+          else if (!isCCVideo && target.kind === 'video' && target.tiers.length === 1 && !intervals.length) card.per_request_price = amount
+          else card.intervals.push(priceInterval(tier, amount, card.intervals.length))
+        }
       }
       if (!original) return { expected_updated_at, model_pricing: [...cards, card] }
       const otherModels = original.models.filter(name => normalizeModel(name) !== id)

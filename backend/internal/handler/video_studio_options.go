@@ -32,12 +32,27 @@ func (q studioSubmission) validateBooleanOptions(m service.VideoStudioModel) err
 }
 
 func (q studioSubmission) validateMuseOptions(m service.VideoStudioModel) error {
-	if q.NativeSize == "" && q.Resolution == "" && q.Timeout == nil && q.Extra == "" {
+	if q.NativeSize == "" && q.Resolution == "" && q.Timeout == nil && q.Extra == "" && q.VideoMode == "" {
 		return nil
 	}
 	v := m.MuseOptions
 	if v == nil || m.ID != service.MuseVideoModel || len(q.NativeSize) > v.NativeSizeMaxBytes || (q.Size != "" && q.NativeSize != "") || len(q.Resolution) > v.ResolutionMaxBytes || len(q.Extra) > v.ExtraMaxBytes || (q.Timeout != nil && (*q.Timeout < 1 || *q.Timeout > v.TimeoutMax)) {
 		return errors.New("此模型不支持所选高级参数或参数超出范围")
+	}
+	if q.VideoMode != "" {
+		if q.VideoMode != "edit" && q.VideoMode != "extend" {
+			return errors.New("Muse 参考视频模式仅支持 edit（编辑）或 extend（续拍）")
+		}
+		hasVideo := false
+		for _, ref := range q.References {
+			if studioMediaKind(ref) == "video" {
+				hasVideo = true
+				break
+			}
+		}
+		if !hasVideo {
+			return errors.New("视频编辑或续拍模式须先上传参考视频")
+		}
 	}
 	return nil
 }

@@ -133,6 +133,9 @@
         即梦 / Seedance 官方限制：首尾帧与参考素材互斥，不可同次混用。锁定首尾画面选「首尾帧」，多图或{{ referenceKinds.includes('video') ? '音视频' : '音频' }}参考选「参考素材」。
         <template v-if="mode === 'refs'">提示词可用「图1作为开场画面」引导，不保证锁帧。</template>
       </p>
+      <p v-else-if="model.id === 'muse-video'" class="vs-hint">
+        Muse Video 2 支持图片 / 视频 / 音频 / PDF 混合参考（单图或首图作起始帧引导，不支持独立硬锁尾帧）；提示词可用「@Image1 / @Video1 / @Audio1」指代素材，上传参考视频后可在下方选择「编辑」或「续拍」模式。
+      </p>
       <p v-else class="vs-hint">{{ mode === 'frames' ? '用首帧确定开场；想指定结尾时，再加尾帧。' : '按当前顺序参考素材内容，不锁定首帧或尾帧。' }}</p>
       <div v-if="showRefVideoBar" class="vs-ref-video-bar" :class="{ 'is-active': hasReferenceVideo }">
         <div class="vs-ref-video-head">

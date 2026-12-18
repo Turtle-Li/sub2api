@@ -168,6 +168,10 @@
               <dt>提示词扩展</dt>
               <dd>{{ job.parameters.prompt_extend ? '开启' : '关闭' }}</dd>
             </div>
+            <div v-if="job.parameters?.video_mode">
+              <dt>参考视频模式</dt>
+              <dd>{{ job.parameters.video_mode === 'edit' ? '编辑参考视频（不续拍）' : '接尾帧续拍' }}</dd>
+            </div>
             <div v-if="job.parameters?.native_size">
               <dt>原生画布意图</dt>
               <dd>{{ job.parameters.native_size }}</dd>

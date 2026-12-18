@@ -37,7 +37,7 @@ printf '%s\n' "$CATALOG" | jq '.data[].id'
 
 | 模型 ID | 时长与画幅参数 | 参考素材与可选参数 |
 | --- | --- | --- |
-| `muse-video` | 渠道自动决定时长，**省略 `seconds`**；画幅传 `aspect_ratio`（如 `16:9` / `9:16` / `1:1`）或原生 `size`，可选 `resolution` | 参考素材传 `images: ["data:<MIME>;base64,..."]`（最多 10 个，支持图片/视频/音频/PDF；整个请求 ≤ 24 MiB）；可选 `extra`、`timeout`（1–600） |
+| `muse-video` | `seconds`/`duration`（4–30 整数，默认 6）；画幅传 `aspect_ratio`（`16:9` / `9:16` / `1:1` / `4:3` / `3:4` / `21:9`）或原生 `size`，可选 `resolution`；支持按次或按秒计费（以分组价卡为准） | 参考素材传 `images: ["data:<MIME>;base64,..."]`（最多 10 个，支持图片/视频/音频/PDF，单图/首图作起始帧引导，提示词可用 `@Image1` / `@Video1` / `@Audio1`；整个请求 ≤ 24 MiB）；上传参考视频时支持 `video_mode: "edit" \| "extend"`（编辑不续拍 / 接尾帧续拍），可选 `extra`、`timeout`（1–600） |
 | `minimax/h3` | `seconds`（4–15 整数；纯文 `1344x768` 仅选 5–15）、`size`（如 `1344x768` / `768x1344` / `768x768`） | 可传 `media: [{"type":"first_frame"|"last_frame"|"reference_image"|"reference_video"|"reference_audio","url":"data:..."}]`（首尾帧与参考素材不混用；整个请求 ≤ 8 MiB） |
 | `kling-video-v3`（可灵 3.0） | `seconds`（5–15 整数）、`size`（`1280x720` / `720x1280` / `720x720`） | 可传首尾帧 `media: [{"type":"first_frame","url":"data:..."}, {"type":"last_frame","url":"data:..."}]`（整个请求 ≤ 4 MiB） |
 | `wan/wan3.0-video`（万相 3.0） | `seconds`（2–30 整数）、`size`（480P / 720P / 1080P 对应尺寸） | 可传首尾帧 `media`，可选 `seed` 与布尔开关 `audio`、`watermark`、`prompt_extend`（整个请求 ≤ 8 MiB） |
@@ -61,15 +61,17 @@ printf '%s\n' "$CATALOG" | jq '.data[].id'
 
 ## 三、提交视频生成任务（`POST /v1/videos`）
 
-以下为纯文字生视频示例（需 `jq`）。下单前确认 `MODEL` 在 `$CATALOG` 中可用；`muse-video` 留空 `VIDEO_SECONDS`，其他可选时长模型填写已确认的整数秒数：
+以下为纯文字生视频示例（需 `jq`）。下单前确认 `MODEL` 在 `$CATALOG` 中可用；`muse-video` 可填写 `4–30` 整数秒数（留空默认 6 秒），其他可选时长模型填写已确认的整数秒数：
 
 ```sh
 : "${CATALOG:?请先读取模型列表}" "${MODEL:?填写模型 id}" "${SIZE:?填写画幅或尺寸}" "${PROMPT:?填写画面描述}"
 BODY=$(printf '%s\n' "$CATALOG" | jq -ce --arg m "$MODEL" --arg size "$SIZE" --arg sec "${VIDEO_SECONDS:-}" --arg p "$PROMPT" '
   first(.data[] | select(.id == $m))
   | if $m == "muse-video" then
-      select($sec == "")
-      | {model:$m, prompt:$p, aspect_ratio:$size}
+      select($sec == "" or ($sec | test("^[1-9][0-9]*$")))
+      | (if $sec == "" then 6 else ($sec | tonumber) end) as $n
+      | select($n >= 4 and $n <= 30)
+      | {model:$m, prompt:$p, aspect_ratio:$size, duration:$n}
     else
       select($sec | test("^[1-9][0-9]*$"))
       | ($sec | tonumber) as $n

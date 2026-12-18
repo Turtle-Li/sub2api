@@ -210,6 +210,7 @@ import {
   isAutoOptimalVideoModel,
   isBasePlusSecondVideoModel,
   isCCVideoModel,
+  isPerRequestVideoModel,
   isWanVideoModel,
   videoQuoteBaseAndStep,
   videoQuoteComparison,
@@ -518,7 +519,7 @@ function optionUnitRate(model: VideoModel): number | null {
   return videoQuoteUnitRate(model, size, preferredSeconds, optionHasRefVideo(model))
 }
 function optionUnitLabel(model: VideoModel) {
-  if (isAutomatic(model)) return '点/次'
+  if (isAutomatic(model) || isPerRequestVideoModel(model)) return '点/次'
   if (optionBaseAndStep(model)) return '点起'
   return '点/秒'
 }
@@ -554,6 +555,7 @@ function optionPriceValue(model: VideoModel) {
 }
 function optionPriceMeta(model: VideoModel) {
   if (isAutomatic(model)) return '按次计费'
+  if (isPerRequestVideoModel(model)) return '按次计费（4–30s 同价）'
   const pair = optionBaseAndStep(model)
   if (pair) {
     return pair.stepAmount !== null
@@ -582,6 +584,8 @@ function optionCapabilitySummary(model: VideoModel) {
       return `${durationBadge(model)} · 文生/首尾帧 · 最高 1080P`
     case 'kling-4.5-ref':
       return `${durationBadge(model)} · 最多 6 图参考 · 最高 1080P`
+    case 'muse-video':
+      return `${durationBadge(model)} · 音画同步 · 视频编辑/续拍`
   }
   const parts = [durationBadge(model)]
   if (model.supports_frames && model.max_references > 0) parts.push('首尾帧 · 全参多模态')
@@ -614,7 +618,7 @@ function modelDescription(model: VideoModel): string {
     case 'kling-4.5-ref':
       return '可灵 4.5 多图参考专版，支持 4–45 秒长镜头与最多 6 张有序参考图锁定角色、场景与服装一致性（480P / 1080P，起步价含 4 秒、越长单秒越划算）。'
     case 'muse-video':
-      return 'Muse 影视风格视频模型，支持多模态参考与自然语言画质/比例意图，时长由模型自动决定。'
+      return 'Muse Video 2（720P / 24fps 原生音画同步），支持 4–30 秒单段长镜头、6 种画幅、多图/视频/音频/PDF 混合参考（@Image1 / @Video1 / @Audio1），并支持参考视频编辑与接尾帧续拍。'
     case 'wan/wan3.0-video':
     case 'wan/wan3.0-video-prime':
       return '通义万相 3.0，中文提示词理解准确、动态稳定，支持原生配音与长达 30 秒镜头生成。'
@@ -665,6 +669,7 @@ function sizeCapability(model: VideoModel) {
   if (model.id === 'kling-4.5' || model.id === 'kling-4.5-ref') return '480P · 1080P（6 种画幅）'
   if (model.id === 'wan/wan3.0-video') return '480P · 720P · 1080P（多画幅）'
   if (model.id === 'kling-video-v3') return '720P（16:9 · 9:16 · 1:1）'
+  if (model.id === 'muse-video') return `720P（${model.sizes.join(' · ')}）`
   if (model.id === 'minimax/h3' || model.id === 'minimax/h3-fast') return '720P（16:9 · 9:16 · 1:1 · 4:3 · 21:9）'
   return model.sizes.map(s => s.replace(/x/i, ' × ')).join(' · ')
 }
@@ -696,7 +701,10 @@ function optionCapability(model: VideoModel) {
   if (model.supports_audio === true) opts.push('原生配音')
   if (model.supports_watermark === true) opts.push('水印开关')
   if (model.supports_prompt_extend === true) opts.push('提示词扩展')
-  if (model.muse_options) opts.push('原生画布', '画质意图', '等待上限', '补充描述')
+  if (model.muse_options) {
+    if (model.muse_options.video_modes?.length) opts.push('参考视频编辑/续拍')
+    opts.push('原生画布', '画质意图', '等待上限', '补充描述')
+  }
   return opts.join('、') || '标准生成参数'
 }
 
@@ -716,6 +724,7 @@ function priceCapability(model: VideoModel) {
   }
   const pts = `${pointsFormat.format(v)} ${optionUnitLabel(model)}`
   if (isAutomatic(model)) return `${pts}（按次计费，以成片为准）`
+  if (isPerRequestVideoModel(model)) return `${pts}（按次计费，4–30 秒同价，完成后按确认单次价结算）`
   if (isCCVideoModel(model)) {
     return tier ? `${pts}（${tier}，按所选秒数计费，成功后按确认总价结算）` : `${pts}（按所选秒数计费，成功后按确认总价结算）`
   }

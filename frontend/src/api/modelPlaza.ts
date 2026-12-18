@@ -45,12 +45,12 @@ export interface PlazaTimePricing {
 }
 
 export interface PlazaUnitPricing {
-  unit: 'image' | 'second'
+  unit: 'image' | 'second' | 'request'
   /** Already in display units, before the effective media rate. */
   quotes: Array<{ label: string; price: number }>
 }
 
-export type PlazaCompactUnit = 'request' | PlazaUnitPricing['unit']
+export type PlazaCompactUnit = 'request' | 'image' | 'second'
 
 export interface PlazaModel {
   name: string

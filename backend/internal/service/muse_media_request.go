@@ -21,7 +21,9 @@ const (
 	museMaxReferenceBytes = 40 << 20
 	museMaxReferenceTotal = 100 << 20
 	museMaxTextBytes      = 64 << 10
-	// MuseVideoDefaultSeconds is the native prompt default and Studio quote basis, not a delivered runtime.
+	// Muse Video 2 supports 4-30 second clips; default remains 6 seconds.
+	MuseVideoMinSeconds     = 4
+	MuseVideoMaxSeconds     = 30
 	MuseVideoDefaultSeconds = 6
 )
 
@@ -63,6 +65,8 @@ type MuseMediaRequest struct {
 	Size           string `json:"size,omitempty"`
 	AspectRatio    string `json:"aspect_ratio,omitempty"`
 	Duration       int    `json:"duration,omitempty"`
+	Seconds        int    `json:"seconds,omitempty"`
+	VideoMode      string `json:"video_mode,omitempty"`
 	Resolution     string `json:"resolution,omitempty"`
 	Timeout        int    `json:"timeout,omitempty"`
 	Extra          string `json:"extra,omitempty"`
@@ -129,18 +133,32 @@ func ParseMuseMediaRequest(endpoint GrokMediaEndpoint, contentType string, body 
 		return nil, errors.New("timeout for Muse must be between 1 and 600 seconds when specified")
 	}
 	if endpoint.IsMuseVideo() {
-		if req.Duration < 0 {
+		if req.Duration < 0 || req.Seconds < 0 {
 			return nil, errors.New("video duration for Muse must be positive")
 		}
+		if req.Duration > 0 && req.Seconds > 0 && req.Duration != req.Seconds {
+			return nil, errors.New("duration and seconds for Muse cannot have conflicting values")
+		}
+		if req.Duration == 0 && req.Seconds > 0 {
+			req.Duration = req.Seconds
+		}
+		req.Seconds = 0
 		if req.Duration == 0 {
 			req.Duration = MuseVideoDefaultSeconds
+		}
+		if req.Duration < MuseVideoMinSeconds || req.Duration > MuseVideoMaxSeconds {
+			return nil, fmt.Errorf("video duration for Muse must be between %d and %d seconds", MuseVideoMinSeconds, MuseVideoMaxSeconds)
+		}
+		req.VideoMode = strings.ToLower(strings.TrimSpace(req.VideoMode))
+		if req.VideoMode != "" && req.VideoMode != "edit" && req.VideoMode != "extend" {
+			return nil, errors.New("video_mode for Muse must be edit or extend")
 		}
 		if req.Async || req.ResponseFormat != "" || req.N != 0 {
 			return nil, errors.New("async, response_format and n are image parameters")
 		}
 	} else {
-		if req.Duration != 0 || req.Resolution != "" {
-			return nil, errors.New("duration and resolution are video parameters; use size for images")
+		if req.Duration != 0 || req.Seconds != 0 || req.Resolution != "" || req.VideoMode != "" {
+			return nil, errors.New("duration, seconds, video_mode and resolution are video parameters; use size for images")
 		}
 		if req.ResponseFormat == "" {
 			req.ResponseFormat = "url"
@@ -155,6 +173,9 @@ func ParseMuseMediaRequest(endpoint GrokMediaEndpoint, contentType string, body 
 	if err := req.collectReferences(); err != nil {
 		return nil, err
 	}
+	if endpoint.IsMuseVideo() && req.VideoMode != "" && len(req.references) == 0 {
+		return nil, errors.New("video_mode for Muse requires a reference video")
+	}
 	return &req, nil
 }
 
@@ -162,7 +183,7 @@ func (r *MuseMediaRequest) Info() GrokMediaRequestInfo {
 	return GrokMediaRequestInfo{
 		Model: r.Model, Prompt: strings.TrimSpace(strings.Join([]string{r.Prompt, r.Extra, r.Size, r.AspectRatio, r.Resolution}, "\n")),
 		N: 1, SizeTier: NormalizeImageBillingTierOrDefault(r.Size),
-		Resolution: VideoBillingResolution720P, DurationSeconds: max(5, r.Duration),
+		Resolution: VideoBillingResolution720P, DurationSeconds: min(MuseVideoMaxSeconds, max(MuseVideoMinSeconds, r.Duration)),
 	}
 }
 
@@ -310,6 +331,7 @@ func (r *MuseMediaRequest) PrepareReferences(ctx context.Context) ([]string, err
 	defer cancel()
 	var moderationImages []string
 	total := 0
+	hasVideoReference := false
 	for i, value := range r.references {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -326,6 +348,12 @@ func (r *MuseMediaRequest) PrepareReferences(ctx context.Context) ([]string, err
 		if strings.HasPrefix(mediaType, "image/") {
 			moderationImages = append(moderationImages, dataURL)
 		}
+		if strings.HasPrefix(mediaType, "video/") {
+			hasVideoReference = true
+		}
+	}
+	if r.VideoMode != "" && !hasVideoReference {
+		return nil, errors.New("video_mode for Muse requires a reference video")
 	}
 	r.references = nil
 	return moderationImages, nil

@@ -587,7 +587,8 @@ function usesIndependentMediaRate(m: PlazaModel): boolean {
 /** 非 token 行的生效倍率，图片和视频可分别覆盖通用倍率。 */
 function requestRate(m: PlazaModel): number {
   const unit = props.unit ?? billingMode(m)
-  if ((unit === 'second' || unit === BILLING_MODE_VIDEO) && props.videoRateIndependent === true) {
+  const isMuseVideoRequest = unit === 'request' && m.unit_pricing?.unit === 'request' && m.name.trim().toLowerCase() === 'muse-video'
+  if ((unit === 'second' || unit === BILLING_MODE_VIDEO || isMuseVideoRequest) && props.videoRateIndependent === true) {
     return Math.max(0, props.videoRateMultiplier ?? 1)
   }
   return unit === BILLING_MODE_IMAGE && props.imageRateIndependent === true

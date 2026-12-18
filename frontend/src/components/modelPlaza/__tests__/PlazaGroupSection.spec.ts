@@ -140,6 +140,20 @@ describe('PlazaGroupSection 长上下文说明', () => {
     wrapper.unmount()
   })
 
+  it('renders per-request Muse video in the Muse video section with request unit', () => {
+    const wrapper = mountSection(group({
+      catalog_provider: 'muse',
+      models: [
+        { name: 'muse-video', platform: 'openai', official_pricing: null, pricing: null, unit_pricing: { unit: 'request', quotes: [{ label: '720p', price: 0.8 }] } },
+      ],
+    }))
+    const tables = wrapper.findAllComponents(PlazaModelPricingTable)
+    expect(tables).toHaveLength(1)
+    expect(tables[0].props('unit')).toBe('request')
+    expect(wrapper.find('h3').text()).toBe('modelPlaza.detail.museVideoPrices')
+    wrapper.unmount()
+  })
+
   it('分组关闭阶梯且组内有官方阶梯模型时显示说明', () => {
     const wrapper = mountSection(group({ long_context_pricing_enabled: false }))
     expect(wrapper.text()).toContain(NOTE)

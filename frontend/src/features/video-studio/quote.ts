@@ -22,6 +22,10 @@ export function isBasePlusSecondVideoModel(model: Pick<VideoModel, 'id' | 'provi
   return Boolean(model && model.billing_strategy === 'base_plus_second')
 }
 
+export function isPerRequestVideoModel(model: Pick<VideoModel, 'billing_strategy'> | null | undefined): boolean {
+  return Boolean(model && model.billing_strategy === 'per_request')
+}
+
 export interface VideoBasePlusStepQuote {
   readonly minSeconds: number
   readonly baseAmount: number
@@ -96,8 +100,10 @@ export function videoQuoteUnitRate(
   hasReferenceVideo = false,
 ): number | null {
   if (!model || !videoQuoteId(model, hasReferenceVideo) || (model.currency !== 'CNY' && model.currency !== 'USD')) return null
-  if (videoDurationMode(model) === 'automatic') {
-    return videoQuoteAmount(model, size, model.default_seconds, hasReferenceVideo)
+  if (videoDurationMode(model) === 'automatic' || isPerRequestVideoModel(model)) {
+    const targetSec = preferredSeconds ?? model.default_seconds
+    return videoQuoteAmount(model, size, targetSec, hasReferenceVideo)
+      ?? videoQuoteAmount(model, size, model.default_seconds, hasReferenceVideo)
   }
   if (preferredSeconds !== undefined) {
     const selected = videoQuoteAmount(model, size, preferredSeconds, hasReferenceVideo)
@@ -130,7 +136,7 @@ export function videoQuoteComparison(
   if (amount === null || !isOfficialMediaPrice(reference) || reference.unit === 'image') return null
   const modes = reference.comparison_material_modes
   if (modes !== undefined && (!Array.isArray(modes) || !modes.includes(mode))) return null
-  if (reference.unit === 'second' && videoDurationMode(model) === 'automatic') return null
+  if (reference.unit === 'second' && (videoDurationMode(model) === 'automatic' || isPerRequestVideoModel(model))) return null
   const unitAmount = reference.unit === 'video' ? amount : amount / seconds
   return { reference, unitAmount, discount: mediaDiscount(reference.amount, unitAmount) }
 }

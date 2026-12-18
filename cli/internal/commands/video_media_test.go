@@ -398,3 +398,80 @@ func TestCCVideoMediaLimits(t *testing.T) {
 		runVideoCLI(t, app, true, "video", "quote", "--model", tc.model, "--prompt", "waves", "--seconds", tc.seconds)
 	}
 }
+
+func TestMuseVideoCLIMultimodalAndVideoMode(t *testing.T) {
+	pngBytes, err := base64.StdEncoding.DecodeString(minimalQuotePNGBase64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img := videoTestFile(t, "muse.png", string(pngBytes))
+	vid := videoTestFile(t, "muse.mp4", "0000ftypisomtest")
+	aud := videoTestFile(t, "muse.wav", "RIFF0000WAVEtest")
+	pdf := videoTestFile(t, "muse.pdf", "%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n")
+
+	var quoteBody, createBody map[string]any
+	app := newCanvasExportTestApp(t, func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatalf("decode %s: %v", r.URL.Path, err)
+		}
+		switch r.URL.Path {
+		case "/api/v1/cli/v1/video/jobs/quote":
+			quoteBody = body
+			fmt.Fprint(w, `{"code":0,"data":{"quote_id":"`+strings.Repeat("b", 64)+`"}}`)
+		case "/api/v1/cli/v1/video/jobs":
+			createBody = body
+			fmt.Fprint(w, `{"code":0,"data":{"id":"muse-job-1","status":"queued"}}`)
+		default:
+			t.Fatalf("unexpected path %s", r.URL.Path)
+		}
+	})
+
+	runVideoCLI(t, app, true,
+		"video", "generate",
+		"--model", "muse-video",
+		"--prompt", "Edit @Video1 with @Image1 and @Audio1",
+		"--seconds", "30",
+		"--size", "21:9",
+		"--ref-image", img,
+		"--ref-video", vid,
+		"--ref-audio", aud,
+		"--ref-file", pdf,
+		"--video-mode", "EDIT",
+	)
+
+	if quoteBody == nil || createBody == nil {
+		t.Fatalf("expected quote and create requests, got quote=%v create=%v", quoteBody, createBody)
+	}
+	if createBody["seconds"] != float64(30) || createBody["size"] != "21:9" || createBody["video_mode"] != "edit" {
+		t.Fatalf("unexpected create payload metadata: %v", createBody)
+	}
+	refs, _ := createBody["references"].([]any)
+	if len(refs) != 4 {
+		t.Fatalf("expected 4 ordered references, got %d", len(refs))
+	}
+	if !strings.HasPrefix(refs[3].(string), "data:application/pdf;base64,") {
+		t.Fatalf("expected PDF data URL at index 3, got %v", refs[3])
+	}
+	quoteRefs, _ := quoteBody["references"].([]any)
+	if len(quoteRefs) != 4 || quoteRefs[3] != "data:application/pdf;base64,"+minimalQuotePDFBase64 {
+		t.Fatalf("expected lightweight PDF placeholder in quote, got %v", quoteRefs)
+	}
+
+	// Reject invalid Muse CLI invocations before hitting the API.
+	failApp := newCanvasExportTestApp(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("invalid Muse request reached API: %s", r.URL.Path)
+		w.WriteHeader(400)
+	})
+	for _, args := range [][]string{
+		{"video", "quote", "--model", "muse-video", "--prompt", "x", "--seconds", "3"},
+		{"video", "quote", "--model", "muse-video", "--prompt", "x", "--seconds", "31"},
+		{"video", "quote", "--model", "muse-video", "--prompt", "x", "--first-frame", img},
+		{"video", "quote", "--model", "muse-video", "--prompt", "x", "--ref-image", img, "--video-mode", "edit"},
+		{"video", "quote", "--model", "muse-video", "--prompt", "x", "--ref-video", vid, "--video-mode", "loop"},
+		{"video", "quote", "--model", "minimax/h3", "--prompt", "x", "--seconds", "5", "--ref-file", pdf},
+		{"video", "quote", "--model", "minimax/h3", "--prompt", "x", "--seconds", "5", "--ref-video", vid, "--video-mode", "edit"},
+	} {
+		runVideoCLI(t, failApp, false, args...)
+	}
+}

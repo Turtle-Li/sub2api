@@ -95,23 +95,31 @@ func TestListPlazaGroups_MuseVideoRespectsBillingAndAdmission(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
 		mode             BillingMode
-		canAdmit         bool
-		wantSecondsQuote bool
+		addCard          bool
+		canAdmitLegacy   bool
+		wantUnit         string
+		wantQuote        bool
+		wantQuotePrice   float64
+		wantCostDuration int
 	}{
-		{name: "group video card", mode: BillingModeVideo, canAdmit: true, wantSecondsQuote: true},
-		{name: "no admitted video price", mode: BillingModeVideo},
-		{name: "token override is not a seconds quote", mode: BillingModeToken, canAdmit: true},
+		{name: "group video card", mode: BillingModeVideo, addCard: true, canAdmitLegacy: true, wantUnit: "second", wantQuote: true, wantQuotePrice: 0.24 / 6.75, wantCostDuration: 5},
+		{name: "group video card admits without legacy columns", mode: BillingModeVideo, addCard: true, canAdmitLegacy: false, wantUnit: "second", wantQuote: true, wantQuotePrice: 0.24 / 6.75, wantCostDuration: 30},
+		{name: "group per_request card quotes CNY per request", mode: BillingModePerRequest, addCard: true, canAdmitLegacy: false, wantUnit: "request", wantQuote: true, wantQuotePrice: 0.24, wantCostDuration: 30},
+		{name: "no admitted video price", addCard: false, canAdmitLegacy: false, wantUnit: "second", wantQuote: false},
+		{name: "token override is not a seconds quote", mode: BillingModeToken, addCard: true, canAdmitLegacy: true, wantUnit: "second", wantQuote: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ch, group := musePlazaFixture()
-			if !tc.canAdmit {
+			if !tc.canAdmitLegacy {
 				group.VideoPrice720P, group.VideoModelPrices = nil, nil
 			}
-			group.ModelPricing = append(group.ModelPricing, ChannelModelPricing{
-				Platform: PlatformOpenAI, Models: []string{MuseVideoModel}, BillingMode: tc.mode,
-				Currency: PricingCurrencyCNY, PerRequestPrice: testPtrFloat64(0.55),
-				Intervals: []PricingInterval{{TierLabel: VideoBillingResolution720P, PerRequestPrice: testPtrFloat64(0.24)}},
-			})
+			if tc.addCard {
+				group.ModelPricing = append(group.ModelPricing, ChannelModelPricing{
+					Platform: PlatformOpenAI, Models: []string{MuseVideoModel}, BillingMode: tc.mode,
+					Currency: PricingCurrencyCNY, PerRequestPrice: testPtrFloat64(0.55),
+					Intervals: []PricingInterval{{TierLabel: VideoBillingResolution720P, PerRequestPrice: testPtrFloat64(0.24)}},
+				})
+			}
 			svc := newPlazaServiceWithBilling([]Channel{ch}, []Group{group}, map[int64]string{group.ID: PlatformOpenAI}, nil)
 			svc.billingService.currencyPolicy.Store(PricingCurrencySettings{SettlementCurrency: "CNY", USDToCNYRate: 6.75})
 			groups, err := svc.ListGroups(t.Context())
@@ -119,8 +127,8 @@ func TestListPlazaGroups_MuseVideoRespectsBillingAndAdmission(t *testing.T) {
 			require.Len(t, groups, 1)
 			price := plazaModelsByName(groups[0].Models)[MuseVideoModel].UnitPricing
 			require.NotNil(t, price)
-			require.Equal(t, "second", price.Unit)
-			if !tc.wantSecondsQuote {
+			require.Equal(t, tc.wantUnit, price.Unit)
+			if !tc.wantQuote {
 				require.Empty(t, price.Quotes)
 				return
 			}
@@ -129,11 +137,15 @@ func TestListPlazaGroups_MuseVideoRespectsBillingAndAdmission(t *testing.T) {
 			key := &APIKey{Group: &group}
 			gateway := &OpenAIGatewayService{billingService: svc.billingService, resolver: svc.resolver}
 			cost := gateway.calculateOpenAIVideoCost(t.Context(), MuseVideoModel, key, &OpenAIForwardResult{
-				VideoCount: 1, VideoResolution: VideoBillingResolution720P, VideoDurationSeconds: 5,
+				VideoCount: 1, VideoResolution: VideoBillingResolution720P, VideoDurationSeconds: tc.wantCostDuration,
 			}, 1)
 			finalizeUsageCurrency(cost, key, false)
-			require.InDelta(t, 0.24/6.75, price.Quotes[0].Price, 1e-12)
-			require.InDelta(t, cost.ActualCost, 5*price.Quotes[0].Price, 1e-12)
+			require.InDelta(t, tc.wantQuotePrice, price.Quotes[0].Price, 1e-12)
+			if tc.wantUnit == "request" {
+				require.InDelta(t, cost.ActualCost, price.Quotes[0].Price, 1e-12)
+			} else {
+				require.InDelta(t, cost.ActualCost, float64(tc.wantCostDuration)*price.Quotes[0].Price, 1e-12)
+			}
 		})
 	}
 }

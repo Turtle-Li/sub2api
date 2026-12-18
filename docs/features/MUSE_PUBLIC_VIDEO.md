@@ -21,12 +21,7 @@ it returns 202 and the existing task ID instead of starting another generation.
 `Idempotency-Key` (up to 256 bytes) is isolated by group, user, Key and endpoint
 and is routed back to the same upstream account during the receipt lifetime.
 
-Video supports `duration` (default 6), `size`, `aspect_ratio`, `resolution`,
-`timeout` and `extra`. Duration and dimensions are requests to Muse; the
-generated file may differ. Upstream accepts ordered reference images as
-guidance, including an ending composition in the prompt, and has no
-structured `first_frame` / `last_frame` constraint. Image and video endpoints
-still accept text prompts; the Muse group does not serve text conversations.
+Video supports `duration` / `seconds` (`4–30`, default `6`), `video_mode` (`"edit"` or `"extend"`, requires a reference video), `size`, `aspect_ratio` (`16:9` / `9:16` / `1:1` / `4:3` / `3:4` / `21:9`), `resolution`, `timeout` and `extra`. Duration and dimensions are passed to Muse Video 2; the generated file may still vary slightly. Upstream accepts ordered reference images/videos/audios/documents as guidance (with `@Image1` / `@Video1` / `@Audio1` references; first image guides the opening frame) and has no structured `first_frame` / `last_frame` constraint. Image and video endpoints still accept text prompts; the Muse group does not serve text conversations.
 
 Both media APIs accept `images` (which can mix types), `videos`, `audios` and
 `files`, in that order. Items may be public HTTP(S) URLs, data URLs, raw Base64,
@@ -60,11 +55,7 @@ requested size has no price, use the first positive configured tier in 1K, 2K,
 4K order. The authored number is a wallet-unit price, as in Image Studio, and
 is not divided by the exchange rate. The same quote is used for admission
 and settlement. After a pricing change, the durable settlement record keeps
-previously paid tasks readable without a new charge. Video retains the configured 720p rate
-and bills the requested seconds within the supported billing range of 5–15,
-independent of the actual output dimensions. First completed status/content
-observation schedules one video charge. Failed or unobserved tasks do not
-produce a debit under this policy. POST is not automatically replayed.
+previously paid tasks readable without a new charge. Video supports either group `per_request` flat billing (one configured per-request price across `4–30` seconds) or `video` per-second billing at the configured 720p rate across `4–30` seconds, independent of the actual output dimensions. First completed status/content observation schedules one video charge. Failed or unobserved tasks do not produce a debit under this policy. POST is not automatically replayed.
 
 For a confirmed failed video, the status API keeps `error.code=generation_failed`.
 `error.reason=output_timeout` means native Muse explicitly timed out waiting for a new playable output, not that the client timed out while submitting or downloading. Other native error text is not forwarded. For a Studio wallet job, look up its UUID in the `muse_studio.generation_failed` event emitted on the first applied failed settlement, then check the original receipt and ledger. A queued receipt is not a delivery; never replay a customer's generation to diagnose it.

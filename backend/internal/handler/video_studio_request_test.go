@@ -120,7 +120,7 @@ func TestVideoStudioRequestSeparatesRolesAndUsesNativePayloads(t *testing.T) {
 	native, err := service.ParseMuseMediaRequest(service.MuseVideoCreate, "application/json", b)
 	require.NoError(t, err)
 	require.Equal(t, service.MuseVideoDefaultSeconds, native.Duration)
-	require.NotContains(t, string(b), `"duration"`)
+	require.Contains(t, string(b), `"duration":6`)
 	require.NotContains(t, string(b), "first_frame")
 	require.Contains(t, string(b), "images")
 	q.References = []string{"https://media.example/image"}
@@ -143,7 +143,16 @@ func TestVideoStudioH3RejectsKnownLandscapeTextOrderBeforeDispatch(t *testing.T)
 
 func TestVideoStudioMuseAutomaticDurationWireContract(t *testing.T) {
 	ctx := t.Context()
-	m := service.VideoStudioModel{ID: service.MuseVideoModel, MinSeconds: 6, MaxSeconds: 6, DefaultSeconds: 6}
+	m := service.VideoStudioModel{
+		ID: service.MuseVideoModel, MinSeconds: 4, MaxSeconds: 30, DefaultSeconds: 6,
+		Sizes:          []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9"},
+		MaxReferences:  10,
+		ReferenceKinds: []string{"image", "video", "audio", "file"},
+		MuseOptions: &service.VideoStudioMuseOptions{
+			ResolutionMaxBytes: 64, ExtraMaxBytes: 4096, TimeoutMax: 600, NativeSizeMaxBytes: 64,
+			VideoModes: []string{"edit", "extend"},
+		},
+	}
 	const start = `{"request_id":"01636b55-d5ba-46a0-87d8-292de0c73810","quote_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","model":"muse-video","prompt":"pan"`
 	parse := func(field string) (studioSubmission, error) {
 		return decodeStudioSubmission([]byte(start + field + `}`))
@@ -151,15 +160,43 @@ func TestVideoStudioMuseAutomaticDurationWireContract(t *testing.T) {
 	a, err := parse("")
 	require.NoError(t, err)
 	require.Equal(t, service.MuseVideoDefaultSeconds, a.Seconds)
-	require.Equal(t, service.VideoStudioDurationAutomatic, a.parameters().DurationMode)
+	require.Equal(t, service.VideoStudioDurationSelectable, a.parameters().DurationMode)
 	b, err := parse(`,"seconds":6`)
 	require.NoError(t, err)
-	require.Equal(t, a.fingerprint(), b.fingerprint(), "implicit and legacy canonical seconds are the same paid intent")
-	old, err := parse(`,"seconds":5`)
-	require.NoError(t, err, "preserve exact existing-request lookups before validating a new submission")
-	require.NotEqual(t, a.fingerprint(), old.fingerprint())
-	_, err = old.providerBody(ctx, m)
-	require.ErrorContains(t, err, "不能自定义")
+	require.Equal(t, a.fingerprint(), b.fingerprint(), "implicit and canonical default seconds are the same paid intent")
+	longShot, err := parse(`,"seconds":30,"size":"21:9"`)
+	require.NoError(t, err)
+	require.NotEqual(t, a.fingerprint(), longShot.fingerprint())
+	body30, err := longShot.providerBody(ctx, m)
+	require.NoError(t, err)
+	require.Contains(t, string(body30), `"duration":30`)
+	require.Contains(t, string(body30), `"aspect_ratio":"21:9"`)
+
+	tooShort, err := parse(`,"seconds":3`)
+	require.NoError(t, err)
+	_, err = tooShort.providerBody(ctx, m)
+	require.ErrorContains(t, err, "4-30s")
+
+	tooLong, err := parse(`,"seconds":31`)
+	require.NoError(t, err)
+	_, err = tooLong.providerBody(ctx, m)
+	require.ErrorContains(t, err, "4-30s")
+
+	// video_mode requires a reference video
+	editNoVideo, err := parse(`,"seconds":10,"video_mode":"edit"`)
+	require.NoError(t, err)
+	_, err = editNoVideo.providerBody(ctx, m)
+	require.ErrorContains(t, err, "参考视频")
+
+	sampleMP4 := "data:video/mp4;base64," + base64.StdEncoding.EncodeToString([]byte("\x00\x00\x00\x18ftypmp42sample"))
+	editWithVideo, err := parse(`,"seconds":15,"video_mode":"edit","references":["` + sampleMP4 + `"]`)
+	require.NoError(t, err)
+	require.Equal(t, "edit", editWithVideo.parameters().VideoMode)
+	editBody, err := editWithVideo.providerBody(ctx, m)
+	require.NoError(t, err)
+	require.Contains(t, string(editBody), `"video_mode":"edit"`)
+	require.Contains(t, string(editBody), `"duration":15`)
+
 	for _, v := range []string{"0", "-1", "null", `"6"`, "6.5", "true"} {
 		_, err = parse(`,"seconds":` + v)
 		require.Error(t, err, v)

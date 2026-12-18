@@ -102,7 +102,7 @@
               <span v-if="model" class="mp-trigger-price" :title="triggerPriceSub">
                 <span class="mp-trigger-price-main">
                   <strong>{{ triggerUnitRate === null ? '—' : formatPoints(triggerUnitRate) }}</strong>
-                  <span v-if="triggerUnitRate !== null" class="mp-trigger-price-unit">{{ isAutomatic(model) ? '点/次' : triggerBaseAndStep ? '点起' : '点/秒' }}</span>
+                  <span v-if="triggerUnitRate !== null" class="mp-trigger-price-unit">{{ isAutomatic(model) || isPerRequestVideoModel(model) ? '点/次' : triggerBaseAndStep ? '点起' : '点/秒' }}</span>
                 </span>
               </span>
               <svg class="vs-model-trigger-chevron mp-trigger-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
@@ -214,6 +214,18 @@
             @choose="choose"
             @detach-canvas-draft="clearDraft"
           />
+          <div v-if="hasMuseVideoModes && hasReferenceVideo" class="vs-field wb-field" data-testid="muse-video-mode-field">
+            <span class="vs-label-row wb-label-row">
+              <span class="wb-label">参考视频用途</span>
+              <small class="wb-label-meta">Muse Video 2</small>
+            </span>
+            <div class="vs-tristate" role="group" aria-label="参考视频用途">
+              <button type="button" class="vs-tristate-btn" :aria-pressed="museVideoMode === ''" @click="museVideoMode = ''">自动判断</button>
+              <button type="button" class="vs-tristate-btn" :aria-pressed="museVideoMode === 'edit'" @click="museVideoMode = 'edit'">编辑原视频</button>
+              <button type="button" class="vs-tristate-btn" :aria-pressed="museVideoMode === 'extend'" @click="museVideoMode = 'extend'">接尾帧续拍</button>
+            </div>
+            <p class="vs-hint">「编辑原视频」按提示词改写 @Video1（不续拍）；「接尾帧续拍」沿 @Video1 结尾无缝延展。</p>
+          </div>
           <div v-else-if="model && canvasRequiresMedia" class="vs-notice" role="alert">
             <strong>当前模型不支持携带画布约定素材</strong>
             <p>该画布分支约定了固定图片/尾帧输入，纯文字模型无法按原分支提交。请切换支持参考素材的模型，或脱离画布另建独立任务。</p>
@@ -324,6 +336,7 @@ import {
   isAutoOptimalVideoModel,
   isBasePlusSecondVideoModel,
   isCCVideoModel,
+  isPerRequestVideoModel,
   videoQuoteAmount,
   videoQuoteBaseAndStep,
   videoQuoteId,
@@ -437,6 +450,7 @@ const nativeSize = ref('')
 const resolution = ref('')
 const timeout = ref('')
 const extra = ref('')
+const museVideoMode = ref<'' | 'edit' | 'extend'>('')
 const notice = ref('')
 const sliderActive = ref(false)
 const phase = ref('')
@@ -478,6 +492,14 @@ const priceHint = computed(() => {
   if (isWanVideo(m)) return '按核实的实际秒数与分辨率档位结算，多余冻结将释放。'
   if (isH3Video(m)) return '按核实的秒数结算，多余冻结将释放。'
   if (m.id === 'kling-video-v3') return '生成成功后按提交前确认的报价结算。图生画幅以成片为准。'
+  if (m.id === 'muse-video') {
+    if (isPerRequestVideoModel(m)) {
+      return '按次计费（选择 4–30 秒同价），完成时按提交前确认的单次价结算；最终成片时长以实际输出为准，失败自动退还冻结。'
+    }
+    if (!isAutomatic(m)) {
+      return '按所选秒数计费（4–30 秒），完成时按提交前确认的价格结算；最终成片时长以实际输出为准，失败自动退还冻结。'
+    }
+  }
   if (isAutomatic(m)) {
     if (amount.value !== null && Number.isSafeInteger(m.default_seconds) && m.default_seconds > 0) {
       return `按默认档报价（固定 ${m.default_seconds} 个计费秒），完成时结算；成片时长由渠道决定，不按播放时长补扣。`
@@ -532,6 +554,7 @@ const hasSeed = computed(() => !!model.value?.supports_seed)
 const hasAudioOption = computed(() => model.value?.supports_audio === true)
 const hasWatermarkOption = computed(() => model.value?.supports_watermark === true)
 const hasPromptExtendOption = computed(() => model.value?.supports_prompt_extend === true)
+const hasMuseVideoModes = computed(() => Boolean(model.value?.muse_options?.video_modes?.length))
 const hasAdvancedOptions = computed(() =>
   hasSeed.value || hasAudioOption.value || hasWatermarkOption.value || hasPromptExtendOption.value || !!model.value?.muse_options,
 )
@@ -581,6 +604,9 @@ function onAdvancedToggle(event: Event) {
 const pointsFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 4 })
 const formatPoints = (value: number) => pointsFormat.format(value)
 const hasReferenceVideo = computed(() => Boolean(supportsMaterials.value && materials.value?.hasReferenceVideo))
+watch(hasReferenceVideo, (has) => {
+  if (!has && museVideoMode.value) museVideoMode.value = ''
+})
 const quoteSeconds = (m: VideoModel | null) => !m ? 0 : isAutomatic(m) ? m.default_seconds : seconds.value
 const quoteAmount = (m: VideoModel | null, s: number, selectedSize = size.value, refVideo = hasReferenceVideo.value) =>
   videoQuoteAmount(m, selectedSize, s, refVideo)
@@ -603,6 +629,7 @@ const triggerPriceSub = computed(() => {
   if (pickerQuoteState.value === 'unavailable') return '暂时无法核对报价'
   if (triggerUnitRate.value === null) return '当前档位暂无报价'
   if (isAutomatic(m)) return '按次计费'
+  if (isPerRequestVideoModel(m)) return '按次计费（4–30s 同价）'
   const cur = parsedSizes.value.find(item => item.raw === size.value)
   if (triggerBaseAndStep.value) {
     const pair = triggerBaseAndStep.value
@@ -793,7 +820,9 @@ function choose(m: VideoModel) {
     }
   }
   if (!m.muse_options) {
-    nativeSize.value = ''; resolution.value = ''; timeout.value = ''; extra.value = ''
+    nativeSize.value = ''; resolution.value = ''; timeout.value = ''; extra.value = ''; museVideoMode.value = ''
+  } else if (!m.muse_options.video_modes?.length) {
+    museVideoMode.value = ''
   }
   const defaultSizeForModel = (target: VideoModel) =>
     isCCVideoModel(target) && target.sizes?.includes('1280x720') ? '1280x720' : target.sizes?.[0] || ''
@@ -910,7 +939,7 @@ function snapshot(m: VideoModel) {
     m.supports_frames, m.supports_seed, m.supports_audio === true, m.supports_watermark === true, m.supports_prompt_extend === true,
     m.max_references, m.reference_kinds || null, m.muse_options || null,
     rawSeed.value, audioChoice.value, watermarkChoice.value, promptExtendChoice.value,
-    nativeSize.value.trim(), resolution.value.trim(), rawTimeout.value, extra.value.trim(),
+    nativeSize.value.trim(), resolution.value.trim(), rawTimeout.value, extra.value.trim(), museVideoMode.value,
   ])
 }
 function errorInfo(error: unknown) {
@@ -980,6 +1009,7 @@ async function submit() {
       ...(muse && resolution.value.trim() ? { resolution: resolution.value.trim() } : {}),
       ...(muse && rawTimeout.value !== '' ? { timeout: Number(rawTimeout.value) } : {}),
       ...(muse && extra.value.trim() ? { extra: extra.value.trim() } : {}),
+      ...(muse && preparedHasRefVideo && museVideoMode.value ? { video_mode: museVideoMode.value } : {}),
     }
     const maxMiB = videoFrameRequestMiB(model.value) ?? 24
     const wireSize = new Blob([JSON.stringify(body).replace(/[<>&\u2028\u2029]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)]).size
@@ -1037,6 +1067,7 @@ async function submit() {
         ...(body.resolution ? { resolution: body.resolution } : {}),
         ...(body.timeout !== undefined ? { timeout: body.timeout } : {}),
         ...(body.extra ? { has_extra: true } : {}),
+        ...(body.video_mode ? { video_mode: body.video_mode } : {}),
       },
     }
     props.reserve(body.request_id, pendingJob); sentId = body.request_id; phase.value = '正在提交…'

@@ -69,6 +69,7 @@ type studioSubmission struct {
 	Resolution   string              `json:"resolution,omitempty"`
 	Timeout      *int                `json:"timeout,omitempty"`
 	Extra        string              `json:"extra,omitempty"`
+	VideoMode    string              `json:"video_mode,omitempty"`
 	Audio        *bool               `json:"audio,omitempty"`
 	Watermark    *bool               `json:"watermark,omitempty"`
 	PromptExtend *bool               `json:"prompt_extend,omitempty"`
@@ -109,13 +110,12 @@ func (q studioSubmission) parameters() *service.VideoStudioParameters {
 		Resolution:     q.Resolution,
 		Timeout:        q.Timeout,
 		HasExtra:       q.Extra != "",
+		VideoMode:      q.VideoMode,
 		Audio:          q.Audio,
 		Watermark:      q.Watermark,
 		PromptExtend:   q.PromptExtend,
 	}
-	if q.Model == service.MuseVideoModel {
-		p.DurationMode = service.VideoStudioDurationAutomatic
-	} else if service.IsStudioFrameVideoModel(q.Model) {
+	if q.Model == service.MuseVideoModel || service.IsStudioFrameVideoModel(q.Model) {
 		p.DurationMode = service.VideoStudioDurationSelectable
 	}
 	return p
@@ -177,12 +177,13 @@ func decodeStudioSubmissionMode(raw []byte, quoteOnly bool) (studioSubmission, e
 		}
 	}
 	q.Audio, q.Watermark, q.PromptExtend = input.Audio.value, input.Watermark.value, input.PromptExtend.value
-	// Normalize an absent Muse duration before fingerprinting. Explicit historical seconds
-	// keep the original fingerprint for receipt lookups; only new dispatches use today's catalogue.
+	q.VideoMode = strings.ToLower(strings.TrimSpace(q.VideoMode))
+	// Normalize an absent Muse duration before fingerprinting so legacy clients
+	// omitting seconds stay compatible while new clients can pass 4-30 seconds.
 	if input.Seconds == nil && q.Model == service.MuseVideoModel {
 		q.Seconds = service.MuseVideoDefaultSeconds
 	} else if len(input.Seconds) == 0 || json.Unmarshal(input.Seconds, &q.Seconds) != nil || q.Seconds < 1 {
-		return q, errors.New("时长字段无效：Muse 由渠道决定，其他模型须提交正整数秒数")
+		return q, errors.New("时长字段无效：请提交正整数秒数")
 	}
 	q.Prompt = strings.TrimSpace(q.Prompt)
 	if ((!quoteOnly || q.ID != "") && !validStudioID(q.ID)) || !service.ValidVideoStudioPrompt(q.Model, q.Prompt) || ((!quoteOnly || q.Quote != "") && len(q.Quote) != 64) || (!service.IsStudioFrameVideoModel(q.Model) && q.Model != service.MuseVideoModel) {
@@ -263,9 +264,6 @@ func (q studioSubmission) providerBody(ctx context.Context, m service.VideoStudi
 	if q.seedanceConflict() {
 		return nil, errStudioSeedanceConflict
 	}
-	if q.Model == service.MuseVideoModel && q.Seconds != service.MuseVideoDefaultSeconds {
-		return nil, errors.New("成片时长由 Muse 渠道决定，不能自定义秒数")
-	}
 	if q.Model != m.ID || q.Seconds < m.MinSeconds || q.Seconds > m.MaxSeconds || (q.Size != "" && !slices.Contains(m.Sizes, q.Size)) {
 		return nil, formatVideoModelConstraintError(m, q.Seconds, q.Size)
 	}
@@ -307,7 +305,10 @@ func (q studioSubmission) providerBody(ctx context.Context, m service.VideoStudi
 		body["quote_id"] = q.Quote
 	}
 	if q.Model == service.MuseVideoModel {
-		// Omit duration. Muse's adapter applies its own default; the wallet uses that same fixed basis.
+		body["duration"] = q.Seconds
+		if q.VideoMode != "" {
+			body["video_mode"] = q.VideoMode
+		}
 		if q.NativeSize != "" {
 			body["size"] = q.NativeSize
 		}

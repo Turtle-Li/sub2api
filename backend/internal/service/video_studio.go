@@ -21,6 +21,7 @@ type VideoStudioParameters struct {
 	NativeSize     string                  `json:"native_size,omitempty"`
 	Timeout        *int                    `json:"timeout,omitempty"`
 	HasExtra       bool                    `json:"has_extra,omitempty"`
+	VideoMode      string                  `json:"video_mode,omitempty"`
 	MaterialMode   string                  `json:"material_mode"`
 	ReferenceCount int                     `json:"reference_count"`
 	Seed           *int64                  `json:"seed,omitempty"`
@@ -76,6 +77,20 @@ type VideoStudioJobError struct {
 
 func (j VideoStudioJob) Visible(now time.Time) VideoStudioJob {
 	j.MediaArchived = false
+	if j.Status == "uncertain" || j.Status == "review" {
+		j.RetryPolicy, j.ResubmitAllowed = "poll_only", new(bool)
+		j.Message = "提交结果待核实，请查询原任务状态，切勿重复生成"
+		if j.Receipt != "" && IsCCVideoModel(j.Model) {
+			j.Message = VideoReviewMessage
+			j.BillingStatus = "held"
+			j.Charged = new(bool)
+		}
+	}
+	if j.Status == "failed" && j.Error != nil && (j.Error.Code == "upstream_rate_limited" || j.Error.Code == "submission_not_sent") {
+		j.RetryPolicy = "retry_after_delay"
+		j.Charged = new(bool)
+		j.Message = j.Error.Message
+	}
 	if j.Phase == "delivery_delayed" && IsCCVideoModel(j.Model) && j.Status != "completed" && j.Status != "failed" {
 		j.GenerationStatus = "succeeded"
 		j.BillingStatus = "held"
@@ -160,10 +175,11 @@ func (s *APIKeyService) VideoStudioStore() VideoStudioStore {
 }
 
 type VideoStudioMuseOptions struct {
-	ResolutionMaxBytes int `json:"resolution_max_bytes"`
-	ExtraMaxBytes      int `json:"extra_max_bytes"`
-	TimeoutMax         int `json:"timeout_max"`
-	NativeSizeMaxBytes int `json:"native_size_max_bytes"`
+	ResolutionMaxBytes int      `json:"resolution_max_bytes"`
+	ExtraMaxBytes      int      `json:"extra_max_bytes"`
+	TimeoutMax         int      `json:"timeout_max"`
+	NativeSizeMaxBytes int      `json:"native_size_max_bytes"`
+	VideoModes         []string `json:"video_modes,omitempty"`
 }
 
 const VideoStudioMaxReferences = 10
@@ -285,11 +301,17 @@ func studioModel(id string) VideoStudioModel {
 	case MuseVideoModel:
 		m.Provider = "muse"
 		m.ReferenceKinds = append(m.ReferenceKinds, "file")
-		m.MuseOptions = &VideoStudioMuseOptions{ResolutionMaxBytes: 64, ExtraMaxBytes: 4096, TimeoutMax: 600, NativeSizeMaxBytes: 64}
+		m.MuseOptions = &VideoStudioMuseOptions{
+			ResolutionMaxBytes: 64,
+			ExtraMaxBytes:      4096,
+			TimeoutMax:         600,
+			NativeSizeMaxBytes: 64,
+			VideoModes:         []string{"edit", "extend"},
+		}
 		m.Label = "Muse"
-		m.DurationMode = VideoStudioDurationAutomatic
-		m.MinSeconds, m.MaxSeconds, m.DefaultSeconds = MuseVideoDefaultSeconds, MuseVideoDefaultSeconds, MuseVideoDefaultSeconds
-		m.Sizes = []string{"16:9", "9:16", "1:1"}
+		m.DurationMode = VideoStudioDurationSelectable
+		m.MinSeconds, m.MaxSeconds, m.DefaultSeconds = MuseVideoMinSeconds, MuseVideoMaxSeconds, MuseVideoDefaultSeconds
+		m.Sizes = []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9"}
 	case GoodPutH3Model:
 		m.Provider = "h3"
 		m.Label = "H3"
@@ -503,7 +525,29 @@ func (s *OpenAIGatewayService) priceVideoStudioModel(ctx context.Context, k *API
 		return quotes, true
 	}
 	var priceTable any
-	if spec, ok := goodPutWanSpec(m.ID); ok {
+	if m.ID == MuseVideoModel {
+		strategy, _, _, ok := museVideoGroupPricing(k.Group)
+		if !ok {
+			return false
+		}
+		m.BillingStrategy = strategy
+		quotes := make(map[int]float64, m.MaxSeconds-m.MinSeconds+1)
+		for n := m.MinSeconds; n <= m.MaxSeconds; n++ {
+			cost := s.calculateOpenAIVideoCost(ctx, MuseVideoModel, k, &OpenAIForwardResult{
+				VideoCount: 1, VideoDurationSeconds: n, VideoResolution: VideoBillingResolution720P,
+			}, factor)
+			finalizeUsageCurrency(cost, k, false)
+			amount := QuantizeUsageBillingAmount(cost.ActualCost)
+			unit := costCurrency(cost)
+			if !finitePositiveVideoCost(amount) || (m.Currency != "" && m.Currency != unit) {
+				return false
+			}
+			m.Currency = unit
+			quotes[n] = amount
+		}
+		m.Quotes = quotes
+		priceTable = []any{strategy, m.Quotes}
+	} else if spec, ok := goodPutWanSpec(m.ID); ok {
 		m.SizeQuotes = make(map[string]map[int]float64, len(m.Sizes))
 		for _, tier := range spec.tiers {
 			quotes, ok := quoteTier(tier.resolution)

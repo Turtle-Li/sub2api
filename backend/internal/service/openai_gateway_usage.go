@@ -1213,6 +1213,33 @@ func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 	resolution := NormalizeVideoBillingResolutionOrDefault(result.VideoResolution)
 	durationSeconds := normalizeVideoBillingDurationForModel(billingModel, result.VideoDurationSeconds)
 	resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey)
+	if billingModel == MuseVideoModel && resolved != nil && resolved.Source == PricingSourceGroup && resolved.Mode == BillingModePerRequest {
+		gid := apiKey.Group.ID
+		cost, err := s.billingService.CalculateCostUnified(CostInput{
+			Ctx: ctx, Model: billingModel, GroupID: &gid, Group: apiKey.Group,
+			RequestCount: videoCount, UsageUnits: float64(videoCount), SizeTier: resolution,
+			RateMultiplier: multiplier, Resolver: s.resolver, Resolved: resolved,
+			ReasoningEffort: optionalStringValue(result.ReasoningEffort),
+		})
+		if err == nil {
+			cost.BillingMode = string(BillingModePerRequest)
+			return cost
+		}
+	}
+	if billingModel == MuseVideoModel && resolved == nil && apiKey != nil && apiKey.Group != nil {
+		if strategy, card, unitPrice, ok := museVideoGroupPricing(apiKey.Group); ok && strategy == MuseVideoBillingPerRequest {
+			if multiplier < 0 {
+				multiplier = 0
+			}
+			cost := mediaUnitCost(unitPrice*float64(videoCount), multiplier)
+			cost.BillingMode = string(BillingModePerRequest)
+			if card != nil && strings.EqualFold(strings.TrimSpace(card.Currency), PricingCurrencyCNY) {
+				cost.authoredInCNY = true
+			}
+			s.billingService.settleCost(cost)
+			return cost
+		}
+	}
 	if resolved != nil && resolved.Source == PricingSourceGroup && resolved.Mode == BillingModeVideo {
 		gid := apiKey.Group.ID
 		cost, err := s.billingService.CalculateCostUnified(CostInput{

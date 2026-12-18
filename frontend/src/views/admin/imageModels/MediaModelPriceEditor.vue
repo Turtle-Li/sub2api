@@ -5,9 +5,11 @@ import type { AdminGroup } from '@/types'
 import { extractApiErrorCode, extractApiErrorMessage } from '@/utils/apiError'
 import {
   isCCVideoModelId,
+  isMuseVideoModelId,
   readMediaGroupPrice,
   type MediaGroupPrice,
   type MediaPriceTarget,
+  type MuseVideoBillingMode,
 } from './mediaGroupPrice'
 
 const props = defineProps<{
@@ -26,6 +28,8 @@ const fieldIdPrefix = useId()
 const loadedGroup = ref<AdminGroup | null>(null)
 const draftInputs = ref<Record<string, string>>({})
 const editedTiers = ref<Set<string>>(new Set())
+const museBillingMode = ref<MuseVideoBillingMode>('per_second')
+const museBillingModeEdited = ref(false)
 const draftTargetKey = ref<string | null>(null)
 const loading = ref(false)
 const saving = ref(false)
@@ -64,6 +68,18 @@ const tiers = computed<readonly string[]>(() =>
 const isCCVideoTarget = computed(
   () => props.target.kind === 'video' && isCCVideoModelId(props.target.id),
 )
+
+const isMuseVideoTarget = computed(
+  () => props.target.kind === 'video' && isMuseVideoModelId(props.target.id),
+)
+
+const effectiveCurrency = computed(() => {
+  const config = editableConfig.value
+  if (!config) return 'USD'
+  if (!isMuseVideoTarget.value) return config.currency
+  if (museBillingMode.value === 'per_request') return 'CNY'
+  return config.billingMode === 'per_second' ? config.currency : 'USD'
+})
 
 const CC_TIER_LABELS: Readonly<Record<string, string>> = {
   '480p': '480P · 按秒售价',
@@ -172,11 +188,17 @@ const isCCBasePlusStepTarget = computed(
 )
 
 function tierDisplayLabel(tier: string): string {
+  if (isMuseVideoTarget.value) {
+    return museBillingMode.value === 'per_request' ? 'Muse · 按次售价（4–30s 同价）' : 'Muse · 720P 按秒售价（4–30s）'
+  }
   return isCCVideoTarget.value ? (CC_TIER_LABELS[tier] ?? tier) : tier
 }
 
 function tierUnitLabel(tier: string): string {
   if (props.target.kind === 'image') return '每张'
+  if (isMuseVideoTarget.value) {
+    return museBillingMode.value === 'per_request' ? '每次' : '每计费秒'
+  }
   if (tier.endsWith(':base')) return '起（含最短时长）'
   if (tier.endsWith(':step')) return '每续秒'
   if (tier.endsWith(':request')) return '每次'
@@ -185,8 +207,23 @@ function tierUnitLabel(tier: string): string {
 
 const unitLabel = computed(() => {
   if (props.target.kind === 'image') return '每张'
+  if (isMuseVideoTarget.value) {
+    return museBillingMode.value === 'per_request' ? '每次（4–30 秒固定价）' : '每计费秒（4–30 秒）'
+  }
   if (isCCBasePlusStepTarget.value) return '起步价 + 续秒加价'
   return '每计费秒'
+})
+
+const musePricePreview = computed(() => {
+  if (!isMuseVideoTarget.value) return ''
+  const primaryTier = tiers.value[0]
+  if (!primaryTier) return ''
+  const val = parsePositivePrice(draftInputs.value[primaryTier] ?? '')
+  if (val === null) return ''
+  if (museBillingMode.value === 'per_request') {
+    return `1× 实付预览：4s / 6s / 15s / 30s 均固定 ${formatPreviewPrice(val)} 点/次`
+  }
+  return `1× 实付预览：4s = ${formatPreviewPrice(val * 4)} 点 · 6s = ${formatPreviewPrice(val * 6)} 点 · 15s = ${formatPreviewPrice(val * 15)} 点 · 30s = ${formatPreviewPrice(val * 30)} 点`
 })
 
 function formatPreviewPrice(amount: number): string {
@@ -505,11 +542,14 @@ const validEdits = computed<Record<string, number> | null>(() => {
 const updatePayload = computed(() => {
   const config = editableConfig.value
   if (!config || !validEdits.value) return null
-  return config.buildUpdate(validEdits.value)
+  return config.buildUpdate(
+    validEdits.value,
+    isMuseVideoTarget.value ? { billingMode: museBillingMode.value } : undefined,
+  )
 })
 
 const hasPendingEdits = computed(
-  () => draftTargetKey.value === targetKey.value && editedTiers.value.size > 0,
+  () => draftTargetKey.value === targetKey.value && (editedTiers.value.size > 0 || museBillingModeEdited.value),
 )
 
 const preservedDraftEntries = computed(() => {
@@ -581,10 +621,32 @@ function applyLoadedGroup(group: AdminGroup, preserveEdited: boolean): MediaGrou
       nextDrafts[tier] = serverVal === null ? '' : String(serverVal)
     }
   }
+  const serverMode: MuseVideoBillingMode = nextConfig.billingMode ?? 'per_second'
+  if (isMuseVideoTarget.value) {
+    if (canPreserve && museBillingModeEdited.value) {
+      museBillingModeEdited.value = museBillingMode.value !== serverMode
+    } else {
+      museBillingMode.value = serverMode
+      museBillingModeEdited.value = false
+    }
+  } else {
+    museBillingMode.value = 'per_second'
+    museBillingModeEdited.value = false
+  }
   draftInputs.value = nextDrafts
   editedTiers.value = nextEdited
-  draftTargetKey.value = nextEdited.size > 0 ? targetKey.value : null
+  draftTargetKey.value = nextEdited.size > 0 || museBillingModeEdited.value ? targetKey.value : null
   return nextConfig
+}
+
+function onSelectMuseBillingMode(mode: MuseVideoBillingMode) {
+  if (!isMuseVideoTarget.value || museBillingMode.value === mode) return
+  museBillingMode.value = mode
+  savedMessage.value = ''
+  reloadNotice.value = ''
+  const serverMode = editableConfig.value?.billingMode ?? 'per_second'
+  museBillingModeEdited.value = mode !== serverMode
+  draftTargetKey.value = editedTiers.value.size > 0 || museBillingModeEdited.value ? targetKey.value : null
 }
 
 function onTierInput(tier: string, value: string) {
@@ -599,7 +661,7 @@ function onTierInput(tier: string, value: string) {
     nextEdited.add(tier)
   }
   editedTiers.value = nextEdited
-  draftTargetKey.value = nextEdited.size > 0 ? targetKey.value : null
+  draftTargetKey.value = nextEdited.size > 0 || museBillingModeEdited.value ? targetKey.value : null
 }
 
 async function loadGroup(preserveEdited = false) {
@@ -688,6 +750,8 @@ watch(targetKey, () => {
   loadedGroup.value = null
   draftInputs.value = {}
   editedTiers.value = new Set()
+  museBillingMode.value = 'per_second'
+  museBillingModeEdited.value = false
   draftTargetKey.value = null
   loading.value = false
   conflict.value = false
@@ -837,17 +901,57 @@ onBeforeUnmount(() => {
         class="rounded-xl border border-gray-200 bg-gray-50 p-3 text-xs leading-relaxed text-gray-700 dark:border-dark-600 dark:bg-dark-900/50 dark:text-gray-300"
       >
         <p>
-          价卡单位：<strong class="font-semibold">{{ editableConfig.currency }}</strong>（{{ unitLabel }}）。
+          价卡单位：<strong class="font-semibold">{{ effectiveCurrency }}</strong>（{{ unitLabel }}）。
           此处币种仅表示分组价卡单位；分组倍率、用户折扣、回退价与结算规则会影响最终报价，不承诺用户实付金额。
         </p>
         <p class="mt-1 text-gray-600 dark:text-gray-400">
           空白表示当前未配置，留空档位不会发送，也不使用默认猜测值；调价仅影响新报价，不影响已冻结或已入账订单。
+        </p>
+        <p v-if="isMuseVideoTarget" class="mt-1 text-gray-600 dark:text-gray-400">
+          Muse Video 2 支持 4–30 秒生成：选择「按次计费」时无论用户选 4–30 秒均收固定单次价；选择「按秒计费」时按请求秒数线性计价（工作台、模型广场与公开 API 同源生效）。
         </p>
         <p v-if="isCCBasePlusStepTarget" class="mt-1 text-gray-600 dark:text-gray-400">
           用户侧按「起步价（含最短时长）+ 超出秒数 × 续秒加价」线性递增计费，既保证短时长不亏本，又鼓励用户选择更长时长；系统内部自动调度当前最省钱的上游通道。
         </p>
         <p v-else-if="isCCVideoTarget" class="mt-1 text-gray-600 dark:text-gray-400">
           用户侧统一按「每秒售价 × 秒数」计费（时长越长越贵，不对用户做按次封顶）；系统内部调度会自动按上游成本在按秒/按次通道间择优路由。
+        </p>
+      </div>
+
+      <div
+        v-if="isMuseVideoTarget"
+        data-testid="muse-billing-mode-picker"
+        class="space-y-2 rounded-xl border border-indigo-200/80 bg-indigo-50/60 p-3 text-xs text-indigo-950 dark:border-indigo-800/50 dark:bg-indigo-950/25 dark:text-indigo-100"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="font-semibold">Muse 计费方式</span>
+          <div class="inline-flex rounded-lg border border-indigo-200 bg-white p-0.5 dark:border-indigo-700/60 dark:bg-dark-800" role="group" aria-label="Muse 计费方式">
+            <button
+              type="button"
+              data-testid="muse-mode-per-request"
+              class="rounded-md px-2.5 py-1 text-xs font-medium transition"
+              :class="museBillingMode === 'per_request' ? 'bg-indigo-600 text-white shadow-sm' : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white'"
+              :aria-pressed="museBillingMode === 'per_request'"
+              :disabled="loading || saving"
+              @click="onSelectMuseBillingMode('per_request')"
+            >
+              按次计费（4–30s 同价）
+            </button>
+            <button
+              type="button"
+              data-testid="muse-mode-per-second"
+              class="rounded-md px-2.5 py-1 text-xs font-medium transition"
+              :class="museBillingMode === 'per_second' ? 'bg-indigo-600 text-white shadow-sm' : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white'"
+              :aria-pressed="museBillingMode === 'per_second'"
+              :disabled="loading || saving"
+              @click="onSelectMuseBillingMode('per_second')"
+            >
+              按秒计费（4–30s 线性）
+            </button>
+          </div>
+        </div>
+        <p v-if="musePricePreview" data-testid="muse-price-preview" class="font-mono text-[11px] opacity-95">
+          {{ musePricePreview }}
         </p>
       </div>
 
@@ -966,7 +1070,7 @@ onBeforeUnmount(() => {
                 </span>
               </label>
               <span class="shrink-0 text-xs text-gray-500 dark:text-gray-400">
-                {{ editableConfig.currency }} / {{ tierUnitLabel(tier) }}
+                {{ effectiveCurrency }} / {{ tierUnitLabel(tier) }}
               </span>
             </div>
             <input

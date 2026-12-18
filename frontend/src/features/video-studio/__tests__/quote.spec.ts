@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { supportsCombinedVideoMaterials, type VideoModel } from '../api'
 import {
   isBasePlusSecondVideoModel,
+  isPerRequestVideoModel,
   videoQuoteAmount,
   videoQuoteBaseAndStep,
   videoQuoteComparison,
@@ -254,5 +255,40 @@ describe('video quotes for the exact request', () => {
       baseAmount: 6.9,
       stepAmount: 0.3,
     })
+  })
+
+  it('quotes selectable 4-30s Muse Video 2 accurately for both per_request and per_second strategies', () => {
+    const museBase: VideoModel = {
+      id: 'muse-video',
+      label: 'Muse',
+      provider: 'muse',
+      duration_mode: 'selectable',
+      min_seconds: 4,
+      max_seconds: 30,
+      default_seconds: 6,
+      sizes: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'],
+      supports_frames: false,
+      supports_seed: false,
+      max_references: 10,
+      reference_kinds: ['image', 'video', 'audio', 'file'],
+      currency: 'CNY',
+      quote_id: 'm'.repeat(64),
+      quotes: { 4: 0.8, 6: 0.8, 15: 0.8, 30: 0.8 },
+      billing_strategy: 'per_request',
+    }
+
+    expect(isPerRequestVideoModel(museBase)).toBe(true)
+    expect(videoQuoteAmount(museBase, '16:9', 30)).toBe(0.8)
+    expect(videoQuoteUnitRate(museBase, '16:9', 4)).toBe(0.8)
+    expect(videoQuoteUnitRate(museBase, '16:9', 30)).toBe(0.8)
+
+    const musePerSecond: VideoModel = {
+      ...museBase,
+      billing_strategy: 'per_second',
+      quotes: { 4: 0.4, 6: 0.6, 15: 1.5, 30: 3.0 },
+    }
+    expect(isPerRequestVideoModel(musePerSecond)).toBe(false)
+    expect(videoQuoteAmount(musePerSecond, '21:9', 30)).toBe(3.0)
+    expect(videoQuoteUnitRate(musePerSecond, '21:9', 30)).toBe(0.1)
   })
 })

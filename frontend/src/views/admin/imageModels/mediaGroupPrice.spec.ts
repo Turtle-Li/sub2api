@@ -204,4 +204,63 @@ describe('media group price changes', () => {
     expect(readMediaGroupPrice({ ...emptyGroup, model_pricing: [{ ...card, models: ['kling-4.5'], currency: 'USD' }] }, kling45Target).editable).toBe(false)
     expect(readMediaGroupPrice({ ...emptyGroup, model_pricing: [{ ...card, models: ['kling-4.5-ref'], currency: 'USD' }] }, kling45RefTarget).editable).toBe(false)
   })
+
+  it('switches muse-video cleanly between per_second (video/USD) and per_request (per_request/CNY)', () => {
+    const museTarget: MediaPriceTarget = {
+      kind: 'video',
+      id: 'muse-video',
+      groupId: 27,
+      storage: 'model_pricing',
+      tiers: ['720p'],
+    }
+    const perSecondCard: ChannelModelPricing = {
+      ...card,
+      models: ['muse-video'],
+      billing_mode: 'video',
+      currency: 'USD',
+      per_request_price: 0.1,
+      intervals: [],
+    }
+    const museGroup = { id: 27, platform: 'openai', updated_at: timestamp, model_pricing: [perSecondCard] }
+    const fromSeconds = editable(readMediaGroupPrice(museGroup, museTarget))
+    expect(fromSeconds.billingMode).toBe('per_second')
+    expect(fromSeconds.values).toEqual({ '720p': 0.1 })
+
+    const toPerRequest = fromSeconds.buildUpdate({ '720p': 0.8 }, { billingMode: 'per_request' })
+    expect(toPerRequest).toEqual({
+      expected_updated_at: timestamp,
+      model_pricing: [
+        expect.objectContaining({
+          models: ['muse-video'],
+          billing_mode: 'per_request',
+          currency: 'CNY',
+          per_request_price: 0.8,
+          intervals: [],
+        }),
+      ],
+    })
+
+    const perRequestGroup = {
+      ...museGroup,
+      model_pricing: toPerRequest!.model_pricing!,
+    }
+    const fromRequest = editable(readMediaGroupPrice(perRequestGroup, museTarget))
+    expect(fromRequest.billingMode).toBe('per_request')
+    expect(fromRequest.currency).toBe('CNY')
+    expect(fromRequest.values).toEqual({ '720p': 0.8 })
+
+    const backToSeconds = fromRequest.buildUpdate({ '720p': 0.12 }, { billingMode: 'per_second' })
+    expect(backToSeconds).toEqual({
+      expected_updated_at: timestamp,
+      model_pricing: [
+        expect.objectContaining({
+          models: ['muse-video'],
+          billing_mode: 'video',
+          currency: 'USD',
+          per_request_price: 0.12,
+          intervals: [],
+        }),
+      ],
+    })
+  })
 })

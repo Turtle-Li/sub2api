@@ -157,6 +157,8 @@ func detectAndValidateMediaBytes(b []byte, label string) (string, error) {
 		ct = "audio/mpeg"
 	case ct == "audio/wave":
 		ct = "audio/wav"
+	case bytes.HasPrefix(b, []byte("%PDF-")):
+		ct = "application/pdf"
 	}
 	switch ct {
 	case "image/png", "image/jpeg", "image/webp":
@@ -164,7 +166,7 @@ func detectAndValidateMediaBytes(b []byte, label string) (string, error) {
 			return "", fmt.Errorf("invalid image input %q: %w", label, err)
 		}
 		return ct, nil
-	case "audio/wav", "audio/mpeg", "video/mp4", "video/webm":
+	case "audio/wav", "audio/mpeg", "video/mp4", "video/webm", "application/pdf":
 		return ct, nil
 	default:
 		return "", fmt.Errorf("unsupported media input %q (detected %s)", label, ct)
@@ -191,7 +193,7 @@ func (r videoReference) dataURL() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if strings.HasPrefix(ct, r.kind+"/") {
+	if strings.HasPrefix(ct, r.kind+"/") || (r.kind == "file" && ct == "application/pdf") {
 		return "data:" + ct + ";base64," + base64.StdEncoding.EncodeToString(b), nil
 	}
 	return "", fmt.Errorf("unsupported %s reference %q (detected %s)", r.kind, r.path, ct)
@@ -218,7 +220,19 @@ func mixedSeedanceMedia(payload map[string]any, first, last string, refs []video
 }
 
 func addVideoMedia(payload map[string]any, first, last string, refs []videoReference) error {
+	modelName, _ := payload["model"].(string)
+	isMuse := modelName == "muse-video"
 	ccLim, cc := ccVideoLimits(payload["model"])
+	if isMuse && (first != "" || last != "" || payload["first_frame"] != nil || payload["last_frame"] != nil) {
+		return errors.New("muse-video does not support --first-frame/--last-frame; use --ref-image (first image guides opening frame) or --ref-video with --video-mode extend")
+	}
+	if !isMuse {
+		for _, ref := range refs {
+			if ref.kind == "file" {
+				return errors.New("--ref-file (PDF) is only supported for muse-video")
+			}
+		}
+	}
 	if cc {
 		model, _ := payload["model"].(string)
 		if !ccLim.supportsCombined && strings.HasPrefix(model, "seedance-") && mixedSeedanceMedia(payload, first, last, refs) {
@@ -328,6 +342,34 @@ func addVideoMedia(payload map[string]any, first, last string, refs []videoRefer
 	} else if len(refs) > 0 {
 		payload["references"] = materials
 	}
+	if rawMode, exists := payload["video_mode"]; exists {
+		modeStr, ok := rawMode.(string)
+		if !ok {
+			return errors.New("video_mode must be a string (edit or extend)")
+		}
+		mode := strings.ToLower(strings.TrimSpace(modeStr))
+		if mode == "" {
+			delete(payload, "video_mode")
+		} else {
+			if !isMuse {
+				return errors.New("--video-mode is only supported for muse-video")
+			}
+			if mode != "edit" && mode != "extend" {
+				return errors.New("--video-mode must be edit or extend")
+			}
+			hasVideoRef := false
+			for _, item := range materials {
+				if s, ok := item.(string); ok && (strings.HasPrefix(s, "data:video/mp4;base64,") || strings.HasPrefix(s, "data:video/webm;base64,")) {
+					hasVideoRef = true
+					break
+				}
+			}
+			if !hasVideoRef {
+				return errors.New("--video-mode (edit/extend) requires at least one --ref-video")
+			}
+			payload["video_mode"] = mode
+		}
+	}
 	return nil
 }
 
@@ -402,6 +444,7 @@ var (
 	minimalQuoteMP3Base64  = base64.StdEncoding.EncodeToString([]byte{0xff, 0xfb, 0x90, 0x00})
 	minimalQuoteMP4Base64  = base64.StdEncoding.EncodeToString([]byte{0x00, 0x00, 0x00, 0x14, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0x00, 0x00, 0x02, 0x00, 'i', 's', 'o', 'm'})
 	minimalQuoteWebMBase64 = base64.StdEncoding.EncodeToString([]byte{0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x00, 0x00, 0x00})
+	minimalQuotePDFBase64  = base64.StdEncoding.EncodeToString([]byte("%PDF-1.4\n%%EOF\n"))
 )
 
 func lightweightMediaQuoteDataURL(raw string) (string, error) {
@@ -442,6 +485,8 @@ func lightweightMediaQuoteDataURL(raw string) (string, error) {
 		return "data:video/mp4;base64," + minimalQuoteMP4Base64, nil
 	case "video/webm":
 		return "data:video/webm;base64," + minimalQuoteWebMBase64, nil
+	case "application/pdf":
+		return "data:application/pdf;base64," + minimalQuotePDFBase64, nil
 	default:
 		return "", fmt.Errorf("unsupported inline media MIME %q", mimeType)
 	}

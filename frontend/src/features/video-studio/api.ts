@@ -36,6 +36,7 @@ export interface VideoModel {
     readonly extra_max_bytes: number
     readonly timeout_max: number
     readonly native_size_max_bytes: number
+    readonly video_modes?: readonly ('edit' | 'extend')[]
   }
   readonly quotes: Record<string, number>
   readonly size_quotes?: Readonly<Record<string, Readonly<Record<string, number>>>>
@@ -105,7 +106,9 @@ export function videoFrameRequestMiB(model: Pick<VideoModel, 'id'>): number | nu
 }
 
 export function videoDurationMode(model: Pick<VideoModel, 'id' | 'provider' | 'duration_mode'>): VideoDurationMode {
-  if (model.duration_mode === 'automatic' || model.provider === 'muse' || model.id === 'muse-video') return 'automatic'
+  if (model.duration_mode === 'automatic') return 'automatic'
+  if (model.duration_mode === 'selectable') return 'selectable'
+  if (model.provider === 'muse' || model.id === 'muse-video') return 'automatic'
   return 'selectable'
 }
 
@@ -161,6 +164,7 @@ export interface VideoSubmission {
   readonly resolution?: string
   readonly timeout?: number
   readonly extra?: string
+  readonly video_mode?: 'edit' | 'extend'
 }
 
 export interface VideoJobParameters {
@@ -176,6 +180,7 @@ export interface VideoJobParameters {
   readonly native_size?: string
   readonly timeout?: number
   readonly has_extra?: boolean
+  readonly video_mode?: 'edit' | 'extend'
 }
 
 export interface VideoJob {

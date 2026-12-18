@@ -129,6 +129,7 @@ const priceSections = computed<PriceSection[]>(() => {
       { kind: 'request', models: text.filter(perRequest), title: textTitle, unit: 'request' },
       { kind: 'image', models: props.group.models.filter(model => model.unit_pricing?.unit === 'image'), title: t('modelPlaza.detail.museImagePrices'), unit: 'image' },
       { kind: 'video', models: props.group.models.filter(model => model.unit_pricing?.unit === 'second'), title: t('modelPlaza.detail.museVideoPrices'), unit: 'second' },
+      { kind: 'video-request', models: props.group.models.filter(model => model.unit_pricing?.unit === 'request'), title: t('modelPlaza.detail.museVideoPrices'), unit: 'request' },
     ]
     return sections.filter(section => section.models.length > 0)
   }

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -24,6 +25,8 @@ const (
 	MuseVideoStatus                   GrokMediaEndpoint        = "muse_video_status"
 	MuseVideoContent                  GrokMediaEndpoint        = "muse_video_content"
 	OpenAIEndpointCapabilityMuseVideo OpenAIEndpointCapability = "muse_video"
+	MuseVideoBillingPerSecond                                  = "per_second"
+	MuseVideoBillingPerRequest                                 = "per_request"
 	museVideoMaxBytes                                          = 100_000_000
 )
 
@@ -41,13 +44,68 @@ func IsMuseVideoTaskID(id string) bool {
 	return strings.HasPrefix(id, "muse_") && museNativeTaskID.MatchString(strings.TrimPrefix(id, "muse_"))
 }
 
+func museGroupCardPrice(card *ChannelModelPricing, resolution string) (float64, bool) {
+	if card == nil {
+		return 0, false
+	}
+	for _, interval := range card.Intervals {
+		if strings.EqualFold(strings.TrimSpace(interval.TierLabel), resolution) &&
+			interval.PerRequestPrice != nil && finitePositiveVideoCost(*interval.PerRequestPrice) {
+			return *interval.PerRequestPrice, true
+		}
+	}
+	if card.PerRequestPrice != nil && finitePositiveVideoCost(*card.PerRequestPrice) {
+		return *card.PerRequestPrice, true
+	}
+	if card.BillingMode == BillingModePerRequest {
+		for _, interval := range card.Intervals {
+			label := strings.TrimSpace(interval.TierLabel)
+			if (label == "" || strings.EqualFold(label, "default")) &&
+				interval.PerRequestPrice != nil && finitePositiveVideoCost(*interval.PerRequestPrice) {
+				return *interval.PerRequestPrice, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// museVideoGroupPricing resolves Muse's effective billing strategy ("per_request"
+// or "per_second") from explicit group pricing. A token override is rejected so
+// video requests cannot settle as free token calls.
+func museVideoGroupPricing(g *Group) (strategy string, card *ChannelModelPricing, unitPrice float64, ok bool) {
+	if g == nil {
+		return "", nil, 0, false
+	}
+	card = matchGroupModelPricing(g, MuseVideoModel)
+	if card != nil {
+		switch card.BillingMode {
+		case BillingModeToken:
+			return "", card, 0, false
+		case BillingModePerRequest:
+			if price, valid := museGroupCardPrice(card, VideoBillingResolution720P); valid {
+				return MuseVideoBillingPerRequest, card, price, true
+			}
+			return "", card, 0, false
+		case BillingModeVideo:
+			if price, valid := museGroupCardPrice(card, VideoBillingResolution720P); valid {
+				return MuseVideoBillingPerSecond, card, price, true
+			}
+		}
+	}
+	price := g.GetVideoPriceForModel(MuseVideoModel, VideoBillingResolution720P)
+	if price != nil && !math.IsNaN(*price) && !math.IsInf(*price, 0) && *price > 0 {
+		return MuseVideoBillingPerSecond, card, *price, true
+	}
+	return "", card, 0, false
+}
+
 func (s *OpenAIGatewayService) HasMuseVideoPrice(ctx context.Context, key *APIKey) bool {
 	if key == nil || key.Group == nil {
 		return false
 	}
 	key = s.apiKeyWithFreshGroupMediaPricing(ctx, key)
-	price := key.Group.GetVideoPriceForModel(MuseVideoModel, VideoBillingResolution720P)
-	return price != nil && *price > 0
+	_, _, _, ok := museVideoGroupPricing(key.Group)
+	return ok
 }
 
 type museNativeVideoTask struct {

@@ -237,8 +237,8 @@ func enrichCapabilityModelGuide(kind MediaStudioKind, m *CreativeCapabilityModel
 		case MuseVideoModel:
 			g = capabilityModelGuide{
 				Label:   "Muse 视频",
-				Tags:    []string{"性价比高", "6秒成片"},
-				BestFor: "轻量镜头生成与快速创意试拍",
+				Tags:    []string{"性价比高", "4-30秒长镜头", "原生音画同步"},
+				BestFor: "4-30 秒原生音画同步视频生成，支持多图/视频/音频参考与参考视频编辑、续拍",
 			}
 		default:
 			switch {

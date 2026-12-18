@@ -771,8 +771,8 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 		})
 	}
 	var refs []videoReference
-	for _, name := range []string{"ref", "ref-image", "ref-audio", "ref-video"} {
-		fs.Func(name, "Local file or public HTTP(S) URL (repeatable, in input order)", func(path string) error {
+	for _, name := range []string{"ref", "ref-image", "ref-audio", "ref-video", "ref-file"} {
+		fs.Func(name, "Local file or public HTTP(S) URL (repeatable, in input order; --ref-file accepts PDF for muse-video)", func(path string) error {
 			kind := strings.TrimPrefix(name, "ref-")
 			if name == "ref" {
 				kind = "image"
@@ -785,6 +785,7 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 	prompt := fs.String("prompt", "", "Video prompt")
 	seconds := fs.Int("seconds", 0, "Optional target duration in seconds")
 	size := fs.String("size", "", "Optional output size or aspect ratio (WxH|RATIO, omit for model default)")
+	videoMode := fs.String("video-mode", "", "Optional Muse reference video mode: edit (edit @Video1 without continuing) or extend (continue from @Video1 tail frame)")
 	var audioFlag optionalBoolFlag
 	fs.Var(&audioFlag, "audio", "Optional audio toggle (--audio=true or --audio=false; omit to use model default)")
 	var (
@@ -852,6 +853,8 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 			if *seconds < ccLim.minSeconds || *seconds > ccLim.maxSeconds {
 				return nil, fmt.Errorf("%s requires --seconds between %d and %d", payload["model"], ccLim.minSeconds, ccLim.maxSeconds)
 			}
+		} else if payload["model"] == "muse-video" && *seconds != 0 && (*seconds < 4 || *seconds > 30) {
+			return nil, errors.New("muse-video requires --seconds between 4 and 30 (or omit for default 6s)")
 		}
 		if *seconds > 0 {
 			payload["seconds"] = *seconds
@@ -859,6 +862,12 @@ func (a *App) cmdVideoSubmit(ctx context.Context, api *apiHelper, subcmd string,
 		if strings.TrimSpace(*size) != "" {
 			payload["size"] = strings.TrimSpace(*size)
 		}
+	}
+	if mode := strings.ToLower(strings.TrimSpace(*videoMode)); mode != "" {
+		if _, exists := payload["video_mode"]; exists {
+			return nil, errors.New("video_mode already specified by --file")
+		}
+		payload["video_mode"] = mode
 	}
 	if audioFlag.set {
 		payload["audio"] = audioFlag.value

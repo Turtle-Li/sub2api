@@ -115,3 +115,55 @@ func TestMuseReferenceURLRejectsNonPublicAddressesAndUnsafeRedirects(t *testing.
 	require.Error(t, museReferenceHTTP.CheckRedirect(privateRedirect, nil))
 	require.Empty(t, privateRedirect.Header.Get("Referer"))
 }
+
+func TestMuseVideoDurationSecondsAliasAndVideoMode(t *testing.T) {
+	req, err := ParseMuseMediaRequest(MuseVideoCreate, "application/json",
+		[]byte(`{"model":"muse-video","prompt":"cinematic 30s","seconds":30,"aspect_ratio":"21:9"}`))
+	require.NoError(t, err)
+	require.Equal(t, 30, req.Duration)
+	require.Equal(t, 0, req.Seconds)
+	require.Equal(t, 30, req.Info().DurationSeconds)
+
+	req4, err := ParseMuseMediaRequest(MuseVideoCreate, "application/json",
+		[]byte(`{"model":"muse-video","prompt":"short clip","duration":4}`))
+	require.NoError(t, err)
+	require.Equal(t, 4, req4.Info().DurationSeconds)
+
+	for _, bad := range []string{
+		`{"model":"muse-video","prompt":"x","duration":3}`,
+		`{"model":"muse-video","prompt":"x","duration":31}`,
+		`{"model":"muse-video","prompt":"x","duration":10,"seconds":20}`,
+		`{"model":"muse-video","prompt":"x","video_mode":"loop"}`,
+		`{"model":"muse-video","prompt":"x","video_mode":"edit"}`,
+	} {
+		_, err := ParseMuseMediaRequest(MuseVideoCreate, "application/json", []byte(bad))
+		require.Error(t, err, bad)
+	}
+
+	// video_mode with image-only reference must fail after MIME sniffing
+	png := "data:image/png;base64," + museTestPNG(t)
+	imgOnlyBody, err := json.Marshal(map[string]any{
+		"model": "muse-video", "prompt": "edit", "video_mode": "edit", "images": []string{png},
+	})
+	require.NoError(t, err)
+	imgOnlyReq, err := ParseMuseMediaRequest(MuseVideoCreate, "application/json", imgOnlyBody)
+	require.NoError(t, err)
+	_, err = imgOnlyReq.PrepareReferences(t.Context())
+	require.ErrorContains(t, err, "reference video")
+
+	// video_mode with real video reference passes and is forwarded
+	clip := museDataURL([]byte("\x00\x00\x00\x18ftypmp42sample"), "video/mp4")
+	extendBody, err := json.Marshal(map[string]any{
+		"model": "muse-video", "prompt": "continue @Video1", "seconds": 20, "video_mode": "EXTEND", "videos": []string{clip},
+	})
+	require.NoError(t, err)
+	extendReq, err := ParseMuseMediaRequest(MuseVideoCreate, "application/json", extendBody)
+	require.NoError(t, err)
+	_, err = extendReq.PrepareReferences(t.Context())
+	require.NoError(t, err)
+	wire, err := json.Marshal(extendReq)
+	require.NoError(t, err)
+	require.Contains(t, string(wire), `"duration":20`)
+	require.Contains(t, string(wire), `"video_mode":"extend"`)
+	require.NotContains(t, string(wire), `"seconds"`)
+}
