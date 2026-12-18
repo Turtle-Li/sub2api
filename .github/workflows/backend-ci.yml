@@ -48,6 +48,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 deploy/tests/github-deploy-trigger-install-test.py -v
           PYTHONDONTWRITEBYTECODE=1 python3 deploy/tests/github-aws-runner-ssh-workflow-test.py -v
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v deploy.tests.test_backend_ci_gate
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v deploy.tests.test_resolve_standby_input
           /bin/bash deploy/tests/server-release-container-guard-test.sh
           /bin/bash -n deploy/sub2api-maintenance-lock.sh
           /bin/bash deploy/tests/maintenance-lock-test.sh
@@ -90,12 +91,14 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest scripts/fork/test_merge_conflict_kpi.py scripts/fork/test_check_fork_migrations.py
           PYTHONDONTWRITEBYTECODE=1 python3 scripts/fork/check_fork_migrations.py --ci-check
           /bin/bash scripts/fork/test_merge_governance.sh
+          /bin/bash -n scripts/fork/pre-push-fast-check.sh
           /bin/bash deploy/gcp-taiwan-line/tests/transport-config-test.sh
           shellcheck \
             deploy/sub2api-caddy-config-release.sh \
             deploy/sub2api-release-router.sh \
             deploy/sub2api-router-release-lifecycle.sh \
             deploy/tests/caddy-config-release-test.sh \
+            scripts/fork/pre-push-fast-check.sh \
             deploy/gcp-taiwan-line/azure-caddy-listeners.sh \
             deploy/gcp-taiwan-line/gcp-startup-bootstrap.sh \
             deploy/gcp-taiwan-line/gcp-update-bootstrap.sh \
@@ -120,7 +123,7 @@ jobs:
       - name: Rehearse connection-safe cutover through Caddy and HAProxy
         run: python3 deploy/tests/rehearse_release_router.py --pull
 
-  test:
+  regen-check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -137,12 +140,119 @@ jobs:
           go version | grep -q 'go1.27.5'
       - name: Check generated Ent and Wire code
         run: make regen-check
-      - name: Unit tests
+
+  test-unit-other:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: backend/go.sum
+      - name: Verify Go version
+        run: |
+          go version | grep -q 'go1.27.5'
+      - name: Unit tests (all packages except internal/service)
+        run: python3 scripts/fork/go_ci_test_runner.py unit-other
+
+  test-unit-service:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: backend/go.sum
+      - name: Verify Go version
+        run: |
+          go version | grep -q 'go1.27.5'
+      - name: Unit tests (internal/service shard ${{ matrix.shard }}/3)
+        run: |
+          extra=()
+          if [ "${{ matrix.shard }}" = "0" ]; then
+            extra+=(--verify-shards)
+          fi
+          python3 scripts/fork/go_ci_test_runner.py service-shard \
+            --shard "${{ matrix.shard }}" \
+            --total 4 \
+            "${extra[@]}"
+
+  test-integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: backend/go.sum
+      - name: Verify Go version
+        run: |
+          go version | grep -q 'go1.27.5'
+      - name: Integration tests (delta packages & semantic !unit coverage)
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v scripts/fork/test_go_ci_test_runner.py
+          python3 scripts/fork/go_ci_test_runner.py integration --exclude-cmd-server
+
+  test-integration-cmd-server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: backend/go.sum
+      - name: Verify Go version
+        run: |
+          go version | grep -q 'go1.27.5'
+      - name: Integration tests (cmd/server race subprocess matrix + worker handoff)
         working-directory: backend
-        run: make test-unit
-      - name: Integration tests
-        working-directory: backend
-        run: make test-integration
+        run: go test -tags=integration ./cmd/server
+
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    if: always()
+    needs:
+      - regen-check
+      - test-unit-other
+      - test-unit-service
+      - test-integration
+      - test-integration-cmd-server
+    steps:
+      - name: Require every backend test gate to succeed
+        env:
+          RES_REGEN: ${{ needs.regen-check.result }}
+          RES_UNIT_OTHER: ${{ needs.test-unit-other.result }}
+          RES_UNIT_SERVICE: ${{ needs.test-unit-service.result }}
+          RES_INTEGRATION: ${{ needs.test-integration.result }}
+          RES_CMD_SERVER: ${{ needs.test-integration-cmd-server.result }}
+        run: |
+          for pair in \
+            "regen-check:${RES_REGEN}" \
+            "test-unit-other:${RES_UNIT_OTHER}" \
+            "test-unit-service:${RES_UNIT_SERVICE}" \
+            "test-integration:${RES_INTEGRATION}" \
+            "test-integration-cmd-server:${RES_CMD_SERVER}"; do
+            name="${pair%%:*}"
+            result="${pair#*:}"
+            echo "${name}=${result}"
+            if [ "${result}" != "success" ]; then
+              echo "Backend test gate failed: ${name} concluded with '${result}'" >&2
+              exit 1
+            fi
+          done
 
   frontend:
     runs-on: ubuntu-latest
@@ -183,6 +293,9 @@ jobs:
           version: v2.14.0
           args: --build-tags=embed --timeout=30m ./internal/web/... ./internal/server/routes/...
           working-directory: backend
+          # Prevent this narrow 2-package lint from racing and poisoning the
+          # shared full-repo golangci-lint primary cache key.
+          skip-save-cache: true
 
   golangci-lint:
     runs-on: ubuntu-latest
@@ -203,6 +316,9 @@ jobs:
           version: v2.14.0
           args: --timeout=30m
           working-directory: backend
+          # Use a fresh 2-day bucket so the previously polluted 1MB 7-day
+          # primary key is immediately bypassed and full-repo cache is saved.
+          cache-invalidation-interval: 2
 
   release-helpers:
     runs-on: ubuntu-latest

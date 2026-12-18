@@ -2,9 +2,10 @@
 # =============================================================================
 # Sub2API Multi-Stage Dockerfile
 # =============================================================================
-# Stage 1: Build frontend
-# Stage 2: Build Go backend with embedded frontend
-# Stage 3: Final minimal image
+# Stage 1: Build frontend (frontend-builder)
+# Stage 2: Shared Go toolchain & backend dependencies (go-base, backend-deps)
+# Stage 3: Independent builders (vault-agent-builder, cli-builder, cli-manifest, backend-builder)
+# Stage 4: Runtime dependencies & final minimal image
 # =============================================================================
 
 ARG NODE_IMAGE=node:24-alpine
@@ -50,67 +51,52 @@ COPY docs/legal/ /app/docs/legal/
 RUN nice -n 10 pnpm run build
 
 # -----------------------------------------------------------------------------
-# Stage 2: Backend Builder
+# Stage 2: Shared Go Base & Backend Dependencies
 # -----------------------------------------------------------------------------
 # --platform=$BUILDPLATFORM: run the Go toolchain on the native host arch and
 # cross-compile to the target arch below. The binary is CGO_ENABLED=0, so this
 # is a clean pure-Go cross-compile — no QEMU emulation of go mod download / go
 # build (emulated networking here was dropping module fetches with EOF).
-FROM --platform=${BUILDPLATFORM} ${GOLANG_IMAGE} AS backend-builder
-
-ARG VERSION=
-ARG COMMIT=docker
-ARG DATE
+# Dynamic release args (VERSION/COMMIT/DATE) are intentionally deferred to the
+# final build steps so they never bust shared base, module, vault-agent, or CLI
+# binary layers.
+FROM --platform=${BUILDPLATFORM} ${GOLANG_IMAGE} AS go-base
 ARG GOPROXY
 ARG GOSUMDB
-ARG BUILD_GOMAXPROCS
-ARG BUILD_GO_PARALLELISM
-ARG BUILD_GO_MEMORY_LIMIT
-# Populated by buildx from the --platform target (e.g. linux/amd64).
-ARG TARGETOS
-ARG TARGETARCH
 
 ENV GOPROXY=${GOPROXY}
 ENV GOSUMDB=${GOSUMDB}
 
-# Install build dependencies
+# Install build dependencies once for all Go builder stages.
 RUN apk add --no-cache git ca-certificates tzdata
 
+FROM go-base AS backend-deps
 WORKDIR /app/backend
 
-# Copy go mod files first (better caching)
+# Persist downloaded Go modules inside a regular exportable layer (not a
+# cache mount) so BuildKit GHA mode=max caches survive across ephemeral runners.
 COPY backend/go.mod backend/go.sum ./
-# Cache mount keeps the module cache across builds so a transient CDN blip on
-# retry resumes instead of re-fetching every zip from scratch.
-RUN --mount=type=cache,id=sub2api-go-mod,target=/go/pkg/mod,sharing=locked \
-    go mod download
+RUN go mod download
 
-# Copy backend source first
-COPY backend/ ./
+# -----------------------------------------------------------------------------
+# Stage 2b: Vault Agent Builder (std-lib only, decoupled from backend changes)
+# -----------------------------------------------------------------------------
+FROM go-base AS vault-agent-builder
+ARG BUILD_GOMAXPROCS
+ARG BUILD_GO_PARALLELISM
+ARG BUILD_GO_MEMORY_LIMIT
+ARG TARGETOS
+ARG TARGETARCH
 
-# Copy frontend dist from previous stage (must be after backend copy to avoid being overwritten)
-COPY --from=frontend-builder /app/backend/internal/web/dist ./internal/web/dist
-
-# Build the binary (BuildType=release for CI builds, embed frontend)
-# Version precedence: build arg VERSION > exact git tag > cmd/server/VERSION
-RUN --mount=type=cache,id=sub2api-go-mod,target=/go/pkg/mod,sharing=locked \
-    --mount=type=cache,id=sub2api-go-build,target=/root/.cache/go-build,sharing=locked \
-    VERSION_VALUE="${VERSION}" && \
-    if [ -z "${VERSION_VALUE}" ]; then VERSION_VALUE="$(./scripts/resolve-version.sh)"; fi && \
-    DATE_VALUE="${DATE:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" && \
-    CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} GOMAXPROCS="${BUILD_GOMAXPROCS}" GOMEMLIMIT="${BUILD_GO_MEMORY_LIMIT}" nice -n 10 go build \
-    -p "${BUILD_GO_PARALLELISM}" \
-    -tags "embed nodynamic" \
-    -ldflags="-s -w -X main.Version=${VERSION_VALUE} -X main.Commit=${COMMIT} -X main.Date=${DATE_VALUE} -X main.BuildType=release" \
-    -trimpath \
-    -o /app/sub2api \
-    ./cmd/server
+WORKDIR /app/backend
+COPY backend/go.mod backend/go.sum ./
+COPY backend/cmd/sub2api-vault-agent ./cmd/sub2api-vault-agent
 
 # The optional unified-payment credential agent is shipped in the same
 # immutable image but runs as a separate, networkless container. It retains
 # the Sub2 request key only in memory and exposes it through a Unix socket.
-RUN --mount=type=cache,id=sub2api-go-mod,target=/go/pkg/mod,sharing=locked \
-    --mount=type=cache,id=sub2api-go-build,target=/root/.cache/go-build,sharing=locked \
+RUN --network=none \
+    --mount=type=cache,id=sub2api-go-build-vault,target=/root/.cache/go-build,sharing=locked \
     CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} GOMAXPROCS="${BUILD_GOMAXPROCS}" GOMEMLIMIT="${BUILD_GO_MEMORY_LIMIT}" nice -n 10 go build \
     -p "${BUILD_GO_PARALLELISM}" \
     -ldflags="-s -w" \
@@ -118,14 +104,30 @@ RUN --mount=type=cache,id=sub2api-go-mod,target=/go/pkg/mod,sharing=locked \
     -o /app/sub2api-vault-agent \
     ./cmd/sub2api-vault-agent
 
-# Cross-compile the zero-dependency TTAPI Creative CLI for all supported client
-# platforms and generate a SHA-256 checksum manifest for /cli/install.sh and
-# `ttapi update` self-upgrades.
+# -----------------------------------------------------------------------------
+# Stage 2c: TTAPI CLI Dependencies, Builder & Manifest (decoupled from backend & COMMIT/DATE)
+# -----------------------------------------------------------------------------
+FROM go-base AS cli-deps
+WORKDIR /app/cli
+# Persist CLI module dependencies (e.g. go.yaml.in/yaml/v3) inside a regular
+# exportable layer so CLI source edits do not re-download modules on fresh runners.
+COPY cli/go.mod cli/go.sum ./
+RUN go mod download
+
+FROM cli-deps AS cli-builder
+ARG BUILD_GOMAXPROCS
+ARG BUILD_GO_PARALLELISM
+ARG BUILD_GO_MEMORY_LIMIT
+
+# Cross-compile the TTAPI Creative CLI for all supported client platforms.
+# Only CLI_VERSION is baked into binaries, so backend/frontend/COMMIT/DATE
+# changes reuse this cached layer completely; --network=none proves module
+# resolution is satisfied from the cached cli-deps layer.
 COPY cli/ /app/cli/
-RUN --mount=type=cache,id=sub2api-go-build,target=/root/.cache/go-build,sharing=locked \
+RUN --network=none \
+    --mount=type=cache,id=sub2api-go-build-cli,target=/root/.cache/go-build,sharing=locked \
     set -eu && \
     CLI_VERSION="$(tr -d '\r\n ' < /app/cli/VERSION)" && \
-    BUILT_AT="${DATE:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" && \
     mkdir -p /app/cli-dist && \
     cd /app/cli && \
     build_cli() { \
@@ -141,7 +143,19 @@ RUN --mount=type=cache,id=sub2api-go-build,target=/root/.cache/go-build,sharing=
     build_cli darwin amd64 ttapi-darwin-amd64 && \
     build_cli linux amd64 ttapi-linux-amd64 && \
     build_cli linux arm64 ttapi-linux-arm64 && \
-    build_cli windows amd64 ttapi-windows-amd64.exe && \
+    build_cli windows amd64 ttapi-windows-amd64.exe
+
+FROM go-base AS cli-manifest
+COPY --from=cli-builder /app/cli-dist /app/cli-dist
+COPY cli/VERSION /app/cli/VERSION
+ARG COMMIT=docker
+ARG DATE
+
+# Generate SHA-256 checksum manifest for /cli/install.sh and `ttapi update`
+# self-upgrades without recompiling the cached 5-platform binaries.
+RUN set -eu && \
+    CLI_VERSION="$(tr -d '\r\n ' < /app/cli/VERSION)" && \
+    BUILT_AT="${DATE:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" && \
     { \
       printf '{\n  "version": "%s",\n  "commit": "%s",\n  "built_at": "%s",\n  "artifacts": {\n' "${CLI_VERSION}" "${COMMIT}" "${BUILT_AT}"; \
       first=1; \
@@ -160,6 +174,41 @@ RUN --mount=type=cache,id=sub2api-go-build,target=/root/.cache/go-build,sharing=
       done; \
       printf '\n  }\n}\n'; \
     } > /app/cli-dist/manifest.json
+
+# -----------------------------------------------------------------------------
+# Stage 2d: Backend Builder
+# -----------------------------------------------------------------------------
+FROM backend-deps AS backend-builder
+ARG BUILD_GOMAXPROCS
+ARG BUILD_GO_PARALLELISM
+ARG BUILD_GO_MEMORY_LIMIT
+ARG TARGETOS
+ARG TARGETARCH
+
+# Copy backend source first
+COPY backend/ ./
+
+# Copy frontend dist from previous stage (must be after backend copy to avoid being overwritten)
+COPY --from=frontend-builder /app/backend/internal/web/dist ./internal/web/dist
+
+# Defer dynamic release metadata until the final compile step.
+ARG VERSION=
+ARG COMMIT=docker
+ARG DATE
+
+# Build the binary (BuildType=release for CI builds, embed frontend).
+# Uses /go/pkg/mod from the cached backend-deps layer directly.
+RUN --mount=type=cache,id=sub2api-go-build-server,target=/root/.cache/go-build,sharing=locked \
+    VERSION_VALUE="${VERSION}" && \
+    if [ -z "${VERSION_VALUE}" ]; then VERSION_VALUE="$(./scripts/resolve-version.sh)"; fi && \
+    DATE_VALUE="${DATE:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" && \
+    CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} GOMAXPROCS="${BUILD_GOMAXPROCS}" GOMEMLIMIT="${BUILD_GO_MEMORY_LIMIT}" nice -n 10 go build \
+    -p "${BUILD_GO_PARALLELISM}" \
+    -tags "embed nodynamic" \
+    -ldflags="-s -w -X main.Version=${VERSION_VALUE} -X main.Commit=${COMMIT} -X main.Date=${DATE_VALUE} -X main.BuildType=release" \
+    -trimpath \
+    -o /app/sub2api \
+    ./cmd/server
 
 # -----------------------------------------------------------------------------
 # Stage 3: PostgreSQL Client (version-matched with docker-compose)
@@ -250,9 +299,9 @@ FROM image-bridge-runtime
 
 # Copy binary/resources with ownership to avoid extra full-layer chown copy
 COPY --from=backend-builder --chown=sub2api:sub2api /app/sub2api /app/sub2api
-COPY --from=backend-builder --chown=sub2api:sub2api /app/sub2api-vault-agent /app/sub2api-vault-agent
+COPY --from=vault-agent-builder --chown=sub2api:sub2api /app/sub2api-vault-agent /app/sub2api-vault-agent
 COPY --from=backend-builder --chown=sub2api:sub2api /app/backend/resources /app/resources
-COPY --from=backend-builder --chown=sub2api:sub2api /app/cli-dist /app/cli-dist
+COPY --from=cli-manifest --chown=sub2api:sub2api /app/cli-dist /app/cli-dist
 RUN --network=none python3 - <<'PY'
 import hashlib, json, os
 m = json.load(open("/app/cli-dist/manifest.json"))

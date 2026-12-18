@@ -271,7 +271,7 @@ sub2api-src/
 
 ### 6.4 东京 Core（前端 + 后端）发布 SOP（`sub2api-aws-candidate`）
 当改动涉及 `frontend/` 或 `backend/` 时，按以下官方流程发布（生产服务器严禁现场编译）：
-1. **推送并等待 CI 全绿**：推送至 `fork/main`，等待 GitHub Actions `CI` workflow（6/6 jobs）全部 `success`：
+1. **推送前本地快检 + 等待 CI 全绿**：推送前先跑 `bash scripts/fork/pre-push-fast-check.sh` 拦截格式/lint/单测低级错误，再推送至 `fork/main` 并等待 GitHub Actions `CI` workflow（含 `shell`、`docker-bind-mount`、`frontend`、`golangci-lint`、`release-helpers` 及分片并行后端汇总门禁 `test`）全部 `success`：
    ```bash
    FULL_SHA=$(git rev-parse HEAD)
    gh -R Turtle-Li/sub2api run list --commit "${FULL_SHA}" --workflow CI
