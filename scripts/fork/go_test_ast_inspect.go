@@ -8,16 +8,21 @@ import (
 	"flag"
 	"fmt"
 	"go/ast"
+	"go/doc"
 	"go/parser"
 	"go/token"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 type inspectRequest struct {
 	PkgDir               string   `json:"pkg_dir"`
+	AllUnitTestFiles     []string `json:"all_unit_test_files,omitempty"`
 	AllIntegTestFiles    []string `json:"all_integ_test_files"`
 	ExtraTestFiles       []string `json:"extra_test_files"`
 	UnitOnlyNonTestFiles []string `json:"unit_only_non_test_files,omitempty"`
@@ -26,33 +31,83 @@ type inspectRequest struct {
 }
 
 type inspectResult struct {
-	SafeToFilter       bool     `json:"safe_to_filter"`
-	FallbackReason     string   `json:"fallback_reason,omitempty"`
-	DeltaDeclaredTests []string `json:"delta_declared_tests"`
-	ConsumerTests      []string `json:"consumer_tests"`
-	ConsumerFiles      []string `json:"consumer_files"`
-	InitSideEffects    []string `json:"init_side_effects,omitempty"`
-	UnapprovedStubs    []string `json:"unapproved_stubs,omitempty"`
-	NonGoFiles         []string `json:"non_go_files,omitempty"`
-	ReferencedSymbol   []string `json:"referenced_symbols,omitempty"`
+	SafeToFilter               bool     `json:"safe_to_filter"`
+	FallbackReason             string   `json:"fallback_reason,omitempty"`
+	ASTDiscoveryExact          bool     `json:"ast_discovery_exact"`
+	ASTDiscoveryFallbackReason string   `json:"ast_discovery_fallback_reason,omitempty"`
+	UnitRunnableTests          []string `json:"unit_runnable_tests,omitempty"`
+	IntegRunnableTests         []string `json:"integ_runnable_tests,omitempty"`
+	DeltaDeclaredTests         []string `json:"delta_declared_tests"`
+	ConsumerTests              []string `json:"consumer_tests"`
+	ConsumerFiles              []string `json:"consumer_files"`
+	InitSideEffects            []string `json:"init_side_effects,omitempty"`
+	TestMainHarnesses          []string `json:"test_main_harnesses,omitempty"`
+	UnapprovedStubs            []string `json:"unapproved_stubs,omitempty"`
+	NonGoFiles                 []string `json:"non_go_files,omitempty"`
+	ReferencedSymbol           []string `json:"referenced_symbols,omitempty"`
 }
 
 type fileAnalysis struct {
 	name                string
 	pkgName             string
 	hasInitSideEffect   bool
+	hasTestMainHarness  bool
+	astDiscoveryExact   bool
+	astDiscoveryReason  string
 	candidateTests      []string
+	runnableTests       []string
 	definedIdents       map[string]struct{}
 	methodReceiverTypes map[string]struct{}
 	usedIdents          map[string]struct{}
 }
 
+// isTestName mirrors Go's cmd/go/internal/load.isTest rule:
+// name must start with prefix, and if longer, the next rune must not be lowercase.
+func isTestName(name, prefix string) bool {
+	if !strings.HasPrefix(name, prefix) {
+		return false
+	}
+	if len(name) == len(prefix) {
+		return true
+	}
+	r, _ := utf8.DecodeRuneInString(name[len(prefix):])
+	return !unicode.IsLower(r)
+}
+
+func countFieldParams(fl *ast.FieldList) int {
+	if fl == nil {
+		return 0
+	}
+	n := 0
+	for _, f := range fl.List {
+		if len(f.Names) == 0 {
+			n++
+		} else {
+			n += len(f.Names)
+		}
+	}
+	return n
+}
+
+// singleStarSelectorType returns (pkgIdent, typeName, true) if expr is `*pkg.Type`.
+func singleStarSelectorType(expr ast.Expr) (string, string, bool) {
+	star, ok := expr.(*ast.StarExpr)
+	if !ok {
+		return "", "", false
+	}
+	sel, ok := star.X.(*ast.SelectorExpr)
+	if !ok {
+		return "", "", false
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	if !ok {
+		return "", "", false
+	}
+	return pkg.Name, sel.Sel.Name, true
+}
+
 // isCandidateTestFunc returns true for any non-receiver function whose name
-// starts with Test, Fuzz, or Example. It intentionally does NOT hardcode the
-// `testing` package identifier (which may be imported under any alias such as
-// `import tt "testing"`). Exact runnability (including distinguishing ordinary
-// `TestMain(t *tt.T)` from `TestMain(m *testing.M)` and runnable Examples) is
-// proven by intersecting with Go's own compiled `-test.list .` output.
+// starts with Test, Fuzz, or Example.
 func isCandidateTestFunc(fn *ast.FuncDecl) bool {
 	if fn.Recv != nil || fn.Name == nil {
 		return false
@@ -319,9 +374,38 @@ func analyzeFile(path, relName string) (*fileAnalysis, error) {
 	fa := &fileAnalysis{
 		name:                relName,
 		pkgName:             file.Name.Name,
+		astDiscoveryExact:   true,
 		definedIdents:       make(map[string]struct{}),
 		methodReceiverTypes: make(map[string]struct{}),
 		usedIdents:          make(map[string]struct{}),
+	}
+
+	// Collect all local identifiers bound to the stdlib "testing" package.
+	testingAliases := make(map[string]struct{})
+	for _, imp := range file.Imports {
+		if imp.Path == nil {
+			continue
+		}
+		importPath, err := strconv.Unquote(imp.Path.Value)
+		if err != nil || importPath != "testing" {
+			continue
+		}
+		if imp.Name == nil {
+			testingAliases["testing"] = struct{}{}
+		} else if imp.Name.Name == "." {
+			fa.astDiscoveryExact = false
+			fa.astDiscoveryReason = fmt.Sprintf("dot-import of testing in %s", relName)
+		} else if imp.Name.Name != "_" {
+			testingAliases[imp.Name.Name] = struct{}{}
+		}
+	}
+
+	// Collect runnable Example* functions using Go's own go/doc.Examples logic.
+	runnableSet := make(map[string]struct{})
+	for _, ex := range doc.Examples(file) {
+		if ex.Output != "" || ex.EmptyOutput {
+			runnableSet["Example"+ex.Name] = struct{}{}
+		}
 	}
 
 	sameFileFuncs := make(map[string]*ast.FuncDecl)
@@ -352,6 +436,59 @@ func analyzeFile(path, relName string) (*fileAnalysis, error) {
 				fa.hasInitSideEffect = true
 			} else if isCandidateTestFunc(d) {
 				fa.candidateTests = append(fa.candidateTests, d.Name.Name)
+				name := d.Name.Name
+				hasTypeParams := d.Type != nil && d.Type.TypeParams != nil && len(d.Type.TypeParams.List) > 0
+				hasResults := d.Type != nil && d.Type.Results != nil && len(d.Type.Results.List) > 0
+				paramCount := 0
+				if d.Type != nil {
+					paramCount = countFieldParams(d.Type.Params)
+				}
+				switch {
+				case isTestName(name, "Test"):
+					if hasTypeParams || hasResults || paramCount != 1 {
+						fa.astDiscoveryExact = false
+						fa.astDiscoveryReason = fmt.Sprintf("non-standard Test signature %s in %s", name, relName)
+						if name == "TestMain" {
+							fa.hasTestMainHarness = true
+						}
+					} else {
+						pkgIdent, typeName, ok := singleStarSelectorType(d.Type.Params.List[0].Type)
+						_, isTesting := testingAliases[pkgIdent]
+						if ok && isTesting && typeName == "T" {
+							runnableSet[name] = struct{}{}
+						} else if ok && isTesting && typeName == "M" && name == "TestMain" {
+							// Standard TestMain(m *testing.M) harness entry point: not listed by -test.list,
+							// and can alter setup/teardown for every test in the package.
+							fa.hasTestMainHarness = true
+						} else {
+							fa.astDiscoveryExact = false
+							fa.astDiscoveryReason = fmt.Sprintf("unrecognized Test parameter type for %s in %s", name, relName)
+							if name == "TestMain" {
+								fa.hasTestMainHarness = true
+							}
+						}
+					}
+				case isTestName(name, "Fuzz"):
+					if hasTypeParams || hasResults || paramCount != 1 {
+						fa.astDiscoveryExact = false
+						fa.astDiscoveryReason = fmt.Sprintf("non-standard Fuzz signature %s in %s", name, relName)
+					} else {
+						pkgIdent, typeName, ok := singleStarSelectorType(d.Type.Params.List[0].Type)
+						_, isTesting := testingAliases[pkgIdent]
+						if ok && isTesting && typeName == "F" {
+							runnableSet[name] = struct{}{}
+						} else {
+							fa.astDiscoveryExact = false
+							fa.astDiscoveryReason = fmt.Sprintf("unrecognized Fuzz parameter type for %s in %s", name, relName)
+						}
+					}
+				case isTestName(name, "Example"):
+					// Handled via go/doc.Examples above; flag unusual signatures fail-closed.
+					if hasTypeParams || hasResults || paramCount != 0 {
+						fa.astDiscoveryExact = false
+						fa.astDiscoveryReason = fmt.Sprintf("non-standard Example signature %s in %s", name, relName)
+					}
+				}
 			} else if d.Name.Name != "_" {
 				fa.definedIdents[d.Name.Name] = struct{}{}
 			}
@@ -383,6 +520,10 @@ func analyzeFile(path, relName string) (*fileAnalysis, error) {
 		return true
 	})
 
+	for name := range runnableSet {
+		fa.runnableTests = append(fa.runnableTests, name)
+	}
+	sort.Strings(fa.runnableTests)
 	sort.Strings(fa.candidateTests)
 	return fa, nil
 }
@@ -399,6 +540,7 @@ func runInspect(req inspectRequest) (inspectResult, error) {
 
 	res := inspectResult{
 		SafeToFilter:       true,
+		ASTDiscoveryExact:  len(req.AllUnitTestFiles) > 0 && len(req.AllIntegTestFiles) > 0,
 		DeltaDeclaredTests: []string{},
 		ConsumerTests:      []string{},
 		ConsumerFiles:      []string{},
@@ -415,6 +557,7 @@ func runInspect(req inspectRequest) (inspectResult, error) {
 	}
 	checkGoFiles(req.UnitOnlyNonTestFiles)
 	checkGoFiles(req.UnitOnlyTestFiles)
+	checkGoFiles(req.AllUnitTestFiles)
 	checkGoFiles(req.AllIntegTestFiles)
 	checkGoFiles(req.ExtraTestFiles)
 	if !res.SafeToFilter {
@@ -423,29 +566,91 @@ func runInspect(req inspectRequest) (inspectResult, error) {
 		return res, nil
 	}
 
-	// 0. Check unit-only non-test and unit-only test files for init() or package-level
-	// var side effects whose absence in integration could change behavior.
+	// Cache file analyses so files present in both unit and integration sets are parsed once.
+	fileCache := make(map[string]*fileAnalysis, len(req.AllIntegTestFiles)+len(req.AllUnitTestFiles))
+	getAnalysis := func(rel string) (*fileAnalysis, error) {
+		if fa, ok := fileCache[rel]; ok {
+			return fa, nil
+		}
+		fa, err := analyzeFile(filepath.Join(req.PkgDir, rel), rel)
+		if err != nil {
+			return nil, err
+		}
+		fileCache[rel] = fa
+		return fa, nil
+	}
+
+	// 0. Check unit-only non-test and unit-only test files for init(), package-level
+	// var side effects, or a unit-only TestMain(*testing.M) harness whose absence in
+	// integration could change package-wide test behavior.
 	initSideEffectSet := make(map[string]struct{})
-	for _, group := range [][]string{req.UnitOnlyNonTestFiles, req.UnitOnlyTestFiles} {
-		for _, rel := range group {
-			fa, err := analyzeFile(filepath.Join(req.PkgDir, rel), rel)
-			if err != nil {
-				return inspectResult{}, err
-			}
-			if fa.hasInitSideEffect {
-				initSideEffectSet[rel] = struct{}{}
-				res.SafeToFilter = false
-			}
+	testMainHarnessSet := make(map[string]struct{})
+	for _, rel := range req.UnitOnlyNonTestFiles {
+		fa, err := getAnalysis(rel)
+		if err != nil {
+			return inspectResult{}, err
+		}
+		if fa.hasInitSideEffect {
+			initSideEffectSet[rel] = struct{}{}
+			res.SafeToFilter = false
+		}
+	}
+	for _, rel := range req.UnitOnlyTestFiles {
+		fa, err := getAnalysis(rel)
+		if err != nil {
+			return inspectResult{}, err
+		}
+		if fa.hasInitSideEffect {
+			initSideEffectSet[rel] = struct{}{}
+			res.SafeToFilter = false
+		}
+		if fa.hasTestMainHarness {
+			testMainHarnessSet[rel] = struct{}{}
+			res.SafeToFilter = false
 		}
 	}
 
 	analyses := make(map[string]*fileAnalysis, len(req.AllIntegTestFiles))
+	integRunnableSet := make(map[string]struct{})
 	for _, rel := range req.AllIntegTestFiles {
-		fa, err := analyzeFile(filepath.Join(req.PkgDir, rel), rel)
+		fa, err := getAnalysis(rel)
 		if err != nil {
 			return inspectResult{}, err
 		}
 		analyses[rel] = fa
+		if !fa.astDiscoveryExact && res.ASTDiscoveryExact {
+			res.ASTDiscoveryExact = false
+			res.ASTDiscoveryFallbackReason = fa.astDiscoveryReason
+		}
+		for _, name := range fa.runnableTests {
+			integRunnableSet[name] = struct{}{}
+		}
+	}
+
+	unitRunnableSet := make(map[string]struct{})
+	for _, rel := range req.AllUnitTestFiles {
+		fa, err := getAnalysis(rel)
+		if err != nil {
+			return inspectResult{}, err
+		}
+		if !fa.astDiscoveryExact && res.ASTDiscoveryExact {
+			res.ASTDiscoveryExact = false
+			res.ASTDiscoveryFallbackReason = fa.astDiscoveryReason
+		}
+		for _, name := range fa.runnableTests {
+			unitRunnableSet[name] = struct{}{}
+		}
+	}
+
+	if res.ASTDiscoveryExact {
+		for name := range unitRunnableSet {
+			res.UnitRunnableTests = append(res.UnitRunnableTests, name)
+		}
+		for name := range integRunnableSet {
+			res.IntegRunnableTests = append(res.IntegRunnableTests, name)
+		}
+		sort.Strings(res.UnitRunnableTests)
+		sort.Strings(res.IntegRunnableTests)
 	}
 
 	// 1. Inspect all integration-delta test files for init/var side effects,
@@ -466,6 +671,10 @@ func runInspect(req inspectRequest) (inspectResult, error) {
 		}
 		if fa.hasInitSideEffect {
 			initSideEffectSet[rel] = struct{}{}
+			res.SafeToFilter = false
+		}
+		if fa.hasTestMainHarness {
+			testMainHarnessSet[rel] = struct{}{}
 			res.SafeToFilter = false
 		}
 
@@ -523,7 +732,11 @@ func runInspect(req inspectRequest) (inspectResult, error) {
 	for f := range initSideEffectSet {
 		res.InitSideEffects = append(res.InitSideEffects, f)
 	}
+	for f := range testMainHarnessSet {
+		res.TestMainHarnesses = append(res.TestMainHarnesses, f)
+	}
 	sort.Strings(res.InitSideEffects)
+	sort.Strings(res.TestMainHarnesses)
 	sort.Strings(res.UnapprovedStubs)
 	for t := range deltaDeclaredSet {
 		res.DeltaDeclaredTests = append(res.DeltaDeclaredTests, t)
@@ -534,6 +747,9 @@ func runInspect(req inspectRequest) (inspectResult, error) {
 		reasons := []string{}
 		if len(res.InitSideEffects) > 0 {
 			reasons = append(reasons, fmt.Sprintf("init/var side effect in file(s): %v", res.InitSideEffects))
+		}
+		if len(res.TestMainHarnesses) > 0 {
+			reasons = append(reasons, fmt.Sprintf("TestMain(*testing.M) harness differs between unit and integration in file(s): %v", res.TestMainHarnesses))
 		}
 		if len(res.UnapprovedStubs) > 0 {
 			reasons = append(reasons, fmt.Sprintf("unapproved shared stub/method delta file(s): %v", res.UnapprovedStubs))

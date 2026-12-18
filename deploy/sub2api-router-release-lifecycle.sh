@@ -13,20 +13,40 @@ router_reviewed_image_id() {
   printf '%s\n' "$id"
 }
 
-router_healthy_slot() {
-  local slot="$1" network="${SUB2API_RUNTIME_GUARD_NETWORK:-sub2api_default}" ip health
+router_container_instance_identity() {
+  local slot="$1" identity
+  identity="$(docker inspect "$slot" --format '{{.Id}} {{.Image}} {{.State.StartedAt}} {{.RestartCount}}')" \
+    && [ -n "$identity" ] || return 1
+  printf '%s\n' "$identity"
+}
+
+router_slot_container_ip() {
+  local slot="$1" network="${SUB2API_RUNTIME_GUARD_NETWORK:-sub2api_default}" health ip
   health="$(docker inspect "$slot" --format '{{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{end}}')" \
     && [ "$health" = 'true healthy' ] || return 1
   ip="$(docker inspect "$slot" --format "{{with index .NetworkSettings.Networks \"$network\"}}{{.IPAddress}}{{end}}")" \
     && [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  printf '%s\n' "$ip"
+}
+
+router_healthy_slot() {
+  local slot="$1" ip
+  ip="$(router_slot_container_ip "$slot")" || return 1
   sub2api_router ready "$slot" --address "$ip"
 }
 
-router_target_ok() {
-  local container_image
+router_target_identity_ok() {
+  local expected_identity="${1:-}" container_image current_identity
   container_image="$(docker inspect "$NEW_CONTAINER" --format '{{.Image}}')" \
-    && [ "$container_image" = "$ROUTER_IMAGE_ID" ] \
-    && router_healthy_slot "$NEW_CONTAINER"
+    && [ "$container_image" = "$ROUTER_IMAGE_ID" ] || return 1
+  if [ -n "$expected_identity" ]; then
+    current_identity="$(router_container_instance_identity "$NEW_CONTAINER")" \
+      && [ "$current_identity" = "$expected_identity" ] || return 1
+  fi
+}
+
+router_target_ok() {
+  router_target_identity_ok "${1:-}" && router_healthy_slot "$NEW_CONTAINER"
 }
 
 router_wait_target_ready() {
@@ -36,6 +56,34 @@ router_wait_target_ready() {
       return 0
     fi
     [ "$attempt" -eq 6 ] || sleep 2
+  done
+  return 1
+}
+
+router_canary_target_ok() {
+  local expected_errors="$1" expected_green="$2" expected_identity="$3"
+  local attempt ip ready_err recheck_errors
+  # Never retry container identity drift (image, ID, StartedAt, RestartCount),
+  # Docker unhealthy/stopped states, IP/address drift, or HAProxy stats errors.
+  # Only retry the exact transient HAProxy health blip across one inter=2s cycle,
+  # and re-verify error counters + route both between retries and after recovery.
+  for attempt in 1 2 3; do
+    router_target_identity_ok "$expected_identity" || return 1
+    ip="$(router_slot_container_ip "$NEW_CONTAINER")" || return 1
+    if ready_err="$(sub2api_router ready "$NEW_CONTAINER" --address "$ip" 2>&1)"; then
+      recheck_errors="$(sub2api_router errors "$NEW_CONTAINER")" || return 1
+      [ "$recheck_errors" = "$expected_errors" ] && [ "$(sub2api_router status)" = "$expected_green" ] || return 1
+      return 0
+    fi
+    printf '%s\n' "$ready_err" >&2
+    if [ "$ready_err" != "release router: private HAProxy health is not UP for ${NEW_CONTAINER}" ]; then
+      return 1
+    fi
+    if [ "$attempt" -lt 3 ]; then
+      sleep 2
+      recheck_errors="$(sub2api_router errors "$NEW_CONTAINER")" || return 1
+      [ "$recheck_errors" = "$expected_errors" ] && [ "$(sub2api_router status)" = "$expected_green" ] || return 1
+    fi
   done
   return 1
 }
@@ -126,10 +174,18 @@ router_check_local_transaction() {
 }
 
 router_finalize_target() {
-  router_target_ok && router_verify_views && router_origin_ok \
+  local expected_errors="${1:-}" expected_identity="${2:-}" observed
+  router_target_ok "$expected_identity" && router_verify_views && router_origin_ok \
     && [ "$(sub2api_router selected)" = "$NEW_CONTAINER" ] \
     && [ "$(read_runtime_traffic_state)" = accepting ] \
     || die "target failed final serving checks; retained both slots and the router intent"
+  if [ -n "$expected_errors" ]; then
+    router_target_ok "$expected_identity" \
+      || die "target failed pre-handover identity or health check; retained both slots and the router intent"
+    observed="$(sub2api_router errors "$NEW_CONTAINER")" || die "HAProxy canary stats unavailable before background handover"
+    [ "$observed" = "$expected_errors" ] \
+      || die "target failed pre-handover error check; retained both slots and the router intent"
+  fi
   if [ "$ROUTER_LOCAL_PENDING" = true ]; then
     run_node_state commit-local >>"${LOG_DIR}/node-state.log" \
       || die "target owns new traffic, but background handover failed; recover the release-router intent"
@@ -138,12 +194,30 @@ router_finalize_target() {
     || die "target background ownership is not verified; retained both slots"
 
   if [ "$CUTOVER_INCIDENT" = none ]; then
+    if [ -n "$expected_errors" ]; then
+      router_target_ok "$expected_identity" \
+        || die "target failed pre-drain identity or health check; retained both slots and the router intent"
+      observed="$(sub2api_router errors "$NEW_CONTAINER")" || die "HAProxy canary stats unavailable before retiring source"
+      [ "$observed" = "$expected_errors" ] \
+        || die "target failed pre-drain error check; retained both slots and the router intent"
+    fi
     router_start_drain "$OLD_CONTAINER" "$NEW_CONTAINER"
   else
     # Do not kill an old session if the new slot fails after the ownership
     # handover. The emergency intent is sticky; retry 'finish', not fallback.
-    if ! router_target_ok || ! router_origin_ok || ! sub2api_router shutdown-source; then
-      die "emergency source not disconnected: target health or exclusive route could not be proven"
+    if ! router_target_ok "$expected_identity" || ! router_origin_ok; then
+      die "emergency source not disconnected: target health or origin check could not be proven"
+    fi
+    if [ -n "$expected_errors" ]; then
+      observed="$(sub2api_router errors "$NEW_CONTAINER")" \
+        || die "emergency source not disconnected: HAProxy stats unavailable"
+      [ "$observed" = "$expected_errors" ] \
+        || die "emergency source not disconnected: target error count changed before disconnecting source"
+      sub2api_router shutdown-source --expected-errors "$expected_errors" \
+        || die "emergency source not disconnected: target health, error baseline, or exclusive route could not be proven"
+    else
+      sub2api_router shutdown-source \
+        || die "emergency source not disconnected: target health or exclusive route could not be proven"
     fi
     log "emergency source streams interrupted: incident=${CUTOVER_INCIDENT} source=${OLD_CONTAINER} target=${NEW_CONTAINER} revision=${ROUTER_REVISION}"
     docker update --restart=no "$OLD_CONTAINER" >/dev/null \
@@ -159,7 +233,7 @@ router_finalize_target() {
 }
 
 router_promote() {
-  local reconcile="$1" current end share green stage observed baseline reconcile_flag=""
+  local reconcile="$1" current end share green stage observed baseline canary_identity reconcile_flag=""
   local -a stages=(5 25 50 100)
   if [ "$CUTOVER_INCIDENT" != none ]; then
     stages=(100)
@@ -174,6 +248,8 @@ router_promote() {
   share="$current"
   [ "$end" -eq 100 ] || share=$((100 - current))
   baseline="$(sub2api_router errors "$NEW_CONTAINER")" || die "missing HAProxy canary error baseline"
+  canary_identity="$(router_container_instance_identity "$NEW_CONTAINER")" \
+    || die "cannot inspect target container identity before gradual routing"
 
   for stage in "${stages[@]}"; do
     if [ "$stage" -le "$share" ]; then
@@ -184,7 +260,7 @@ router_promote() {
     if [ "$stage" -ne 100 ]; then
       router_healthy_slot "$OLD_CONTAINER" || die "source unhealthy during gradual routing; do not force automatically"
     fi
-    if ! router_target_ok || ! router_verify_views; then
+    if ! router_target_ok "$canary_identity" || ! router_verify_views; then
       die "target/edge check refused this stage; retained the last approved direction"
     fi
     if ! sub2api_router_memory_gate "$APP_DIR" before-switch; then
@@ -197,7 +273,16 @@ router_promote() {
       fi
       die "headroom gate refused this stage; retained the last approved direction"
     fi
-    sub2api_router change "$current" "$green" ${reconcile_flag:+"$reconcile_flag"} \
+    # Re-verify container identity/health first, then error baseline immediately before
+    # changing traffic (and pass --expected-errors so Python also re-checks after ready()).
+    if ! router_target_ok "$canary_identity"; then
+      die "target identity or health check failed before stage ${stage}; retained the last approved direction"
+    fi
+    observed="$(sub2api_router errors "$NEW_CONTAINER")" || die "HAProxy canary stats unavailable before stage ${stage}"
+    if [ "$observed" != "$baseline" ]; then
+      die "canary error count changed before stage ${stage}; no further exposure or connection shutdown; recover the retained intent"
+    fi
+    sub2api_router change "$current" "$green" ${reconcile_flag:+"$reconcile_flag"} --expected-errors "$baseline" \
       || die "route update incomplete; retain both slots and use guarded router recovery"
     log "router stage target=${NEW_CONTAINER} new_request_percent=${stage} incident=${CUTOVER_INCIDENT}"
     current="$green"
@@ -208,7 +293,11 @@ router_promote() {
         sleep 5
         observed="$(sub2api_router errors "$NEW_CONTAINER")" || die "HAProxy canary stats unavailable"
         if [ "$observed" != "$baseline" ] || [ "$(sub2api_router status)" != "$green" ] \
-          || ! router_target_ok || ! router_origin_ok; then
+          || ! router_canary_target_ok "$baseline" "$green" "$canary_identity" || ! router_origin_ok; then
+          die "canary did not pass; no further exposure or connection shutdown; recover the retained intent"
+        fi
+        observed="$(sub2api_router errors "$NEW_CONTAINER")" || die "HAProxy canary stats unavailable"
+        if [ "$observed" != "$baseline" ] || [ "$(sub2api_router status)" != "$green" ]; then
           die "canary did not pass; no further exposure or connection shutdown; recover the retained intent"
         fi
       done
@@ -218,12 +307,24 @@ router_promote() {
   # direction while disk is stale. Reconcile it only after revalidating gates.
   if [ "$reconcile" = true ] && [ "$share" -eq 100 ] \
     && [ "$(sub2api_router status 2>/dev/null || true)" != "$end" ]; then
-    if ! router_target_ok || ! router_verify_views || ! sub2api_router_memory_gate "$APP_DIR" before-switch \
-      || ! sub2api_router change "$end" "$end" --reconcile; then
+    if ! router_target_ok "$canary_identity" || ! router_verify_views || ! sub2api_router_memory_gate "$APP_DIR" before-switch \
+      || ! router_target_ok "$canary_identity"; then
+      die "could not reconcile the current target direction"
+    fi
+    observed="$(sub2api_router errors "$NEW_CONTAINER")" || die "HAProxy canary stats unavailable before reconcile"
+    if [ "$observed" != "$baseline" ] \
+      || ! sub2api_router change "$end" "$end" --reconcile --expected-errors "$baseline"; then
       die "could not reconcile the current target direction"
     fi
   fi
-  router_finalize_target
+  if ! router_target_ok "$canary_identity"; then
+    die "target failed pre-finalization identity or health check; retained both slots and the router intent"
+  fi
+  observed="$(sub2api_router errors "$NEW_CONTAINER")" || die "HAProxy canary stats unavailable before finalization"
+  if [ "$observed" != "$baseline" ]; then
+    die "target failed pre-finalization error check; retained both slots and the router intent"
+  fi
+  router_finalize_target "$baseline" "$canary_identity"
 }
 
 run_router_release() {

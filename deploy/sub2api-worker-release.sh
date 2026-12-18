@@ -9,6 +9,7 @@ APP_DIR="${SUB2API_APP_DIR:-${APP_DIR:-/opt/sub2api}}"
 WORKER_CONTAINER="${SUB2API_WORKER_CONTAINER:-sub2api-worker}"
 WORKER_HEALTH_ADDR="${SUB2API_WORKER_HEALTH_ADDR:-127.0.0.1:18089}"
 HOLD_LOCK="${SUB2API_WORKER_RELEASE_HOLD_LOCK:-true}"
+MAINTENANCE_LOCK_WAIT_SECONDS="${SUB2API_MAINTENANCE_LOCK_WAIT_SECONDS-15}"
 HEALTH_ATTEMPTS="${SUB2API_WORKER_RELEASE_HEALTH_ATTEMPTS:-45}"
 HEALTH_INTERVAL="${SUB2API_WORKER_RELEASE_HEALTH_INTERVAL_SECONDS:-2}"
 NETWORK="${NETWORK:-${SUB2API_RUNTIME_GUARD_NETWORK:-sub2api_default}}"
@@ -285,13 +286,21 @@ case "$WORKER_CONTAINER" in
 esac
 valid_health_addr "$WORKER_HEALTH_ADDR" || die "SUB2API_WORKER_HEALTH_ADDR must be 127.0.0.1, [::1] or localhost with a valid port"
 if [ "$HOLD_LOCK" = true ]; then
+  if ! [[ "$MAINTENANCE_LOCK_WAIT_SECONDS" =~ ^(0|[1-9][0-9]{0,2})$ ]] \
+    || [ "$MAINTENANCE_LOCK_WAIT_SECONDS" -gt 120 ]; then
+    die "SUB2API_MAINTENANCE_LOCK_WAIT_SECONDS must be an integer between 0 and 120"
+  fi
   lock_helper="$SCRIPT_DIR/sub2api-maintenance-lock.sh"
   [ -r "$lock_helper" ] && [ ! -L "$lock_helper" ] || die "maintenance lock helper is missing or unsafe"
   # shellcheck source=sub2api-maintenance-lock.sh
   . "$lock_helper"
   lock_file="${SUB2API_MAINTENANCE_LOCK_FILE:-$SUB2API_MAINTENANCE_LOCK_DEFAULT_FILE}"
   sub2api_maintenance_lock_open "$lock_file" || die "unsafe maintenance lock: $SUB2API_MAINTENANCE_LOCK_ERROR"
-  flock -n 8 || die "production maintenance or runtime recovery is already running"
+  if [ "$MAINTENANCE_LOCK_WAIT_SECONDS" -eq 0 ]; then
+    flock -n 8 || die "production maintenance or runtime recovery is already running"
+  else
+    flock -w "$MAINTENANCE_LOCK_WAIT_SECONDS" 8 || die "production maintenance or runtime recovery is already running"
+  fi
 fi
 
 names="$(container_names)" || die "could not list Docker containers"

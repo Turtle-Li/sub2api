@@ -60,6 +60,7 @@ jobs:
           /bin/bash -n deploy/install-github-deploy-trigger.sh
           /bin/bash -n deploy/sub2api-server-release.sh
           /bin/bash deploy/tests/router-release-lifecycle-test.sh
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v deploy/tests/test_release_router_ready.py
           /bin/bash -n deploy/sub2api-reviewed-refunds-rollout.sh
           /bin/bash deploy/tests/reviewed-refunds-rollout-test.sh
           /bin/bash -n deploy/sub2api-blue-green-release.sh
@@ -198,10 +199,26 @@ jobs:
       - name: Verify Go version
         run: |
           go version | grep -q 'go1.27.5'
-      - name: Integration tests (delta packages & semantic !unit coverage)
+      - name: Integration tests (non-service delta packages)
         run: |
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v scripts/fork/test_go_ci_test_runner.py
-          python3 scripts/fork/go_ci_test_runner.py integration --exclude-cmd-server
+          python3 scripts/fork/go_ci_test_runner.py integration --exclude-cmd-server --scope non-service
+
+  test-integration-service:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: backend/go.sum
+      - name: Verify Go version
+        run: |
+          go version | grep -q 'go1.27.5'
+      - name: Integration tests (internal/service delta & !unit stub coverage)
+        run: python3 scripts/fork/go_ci_test_runner.py integration --exclude-cmd-server --scope service-only
 
   test-integration-cmd-server:
     runs-on: ubuntu-latest
@@ -229,6 +246,7 @@ jobs:
       - test-unit-other
       - test-unit-service
       - test-integration
+      - test-integration-service
       - test-integration-cmd-server
     steps:
       - name: Require every backend test gate to succeed
@@ -237,6 +255,7 @@ jobs:
           RES_UNIT_OTHER: ${{ needs.test-unit-other.result }}
           RES_UNIT_SERVICE: ${{ needs.test-unit-service.result }}
           RES_INTEGRATION: ${{ needs.test-integration.result }}
+          RES_INTEGRATION_SERVICE: ${{ needs.test-integration-service.result }}
           RES_CMD_SERVER: ${{ needs.test-integration-cmd-server.result }}
         run: |
           for pair in \
@@ -244,6 +263,7 @@ jobs:
             "test-unit-other:${RES_UNIT_OTHER}" \
             "test-unit-service:${RES_UNIT_SERVICE}" \
             "test-integration:${RES_INTEGRATION}" \
+            "test-integration-service:${RES_INTEGRATION_SERVICE}" \
             "test-integration-cmd-server:${RES_CMD_SERVER}"; do
             name="${pair%%:*}"
             result="${pair#*:}"

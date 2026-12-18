@@ -113,7 +113,11 @@ jobs:
           case "$VERSION" in
             ''|*[!0-9A-Za-z._+-]*) echo "Invalid release version" >&2; exit 1 ;;
           esac
-          BUILD_DATE=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+          BUILD_DATE=$(TZ=UTC0 git show -s --format=%cd --date=format-local:'%Y-%m-%dT%H:%M:%SZ' "$SOURCE_COMMIT")
+          case "$BUILD_DATE" in
+            [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;;
+            *) echo "Invalid immutable commit build date: $BUILD_DATE" >&2; exit 1 ;;
+          esac
           IMAGE_TAG="sub2api:github-${SOURCE_COMMIT}"
           {
             echo "commit=$SOURCE_COMMIT"

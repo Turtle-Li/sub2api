@@ -196,10 +196,12 @@ def inspect_package_ast(
     approved_stub_files: tuple[str, ...] = APPROVED_SERVICE_STUB_FILES,
     unit_only_non_test_files: list[str] | None = None,
     unit_only_test_files: list[str] | None = None,
+    all_unit_test_files: list[str] | None = None,
 ) -> dict[str, Any]:
     """Run Go's stdlib AST inspector to trace transitive stub dependencies and detect unsafe deltas."""
     req = {
         "pkg_dir": str(pkg_dir),
+        "all_unit_test_files": sorted(all_unit_test_files or []),
         "all_integ_test_files": sorted(all_integ_test_files),
         "extra_test_files": sorted(extra_test_files),
         "unit_only_non_test_files": sorted(unit_only_non_test_files or []),
@@ -235,19 +237,36 @@ def plan_integration_targets(
     service_pkg: str = SERVICE_PKG,
     cmd_server_pkg: str = CMD_SERVER_PKG,
     include_cmd_server: bool = True,
+    scope: str = "all",
     approved_stub_files: tuple[str, ...] = APPROVED_SERVICE_STUB_FILES,
     list_runnable_fn: Callable[[Path, str, str], set[str]] = list_runnable_tests_via_go,
     ast_inspect_fn: Callable[..., dict[str, Any]] = inspect_package_ast,
 ) -> list[dict[str, Any]]:
     """Build deterministic, fail-safe integration test plan from `go list -json` outputs."""
+    if scope not in ("all", "service-only", "non-service"):
+        raise RunnerError(f"unsupported integration scope: {scope!r}")
+
     unit_by_path = {pkg["ImportPath"]: pkg for pkg in unit_pkgs if "ImportPath" in pkg}
     integ_by_path = {pkg["ImportPath"]: pkg for pkg in integ_pkgs if "ImportPath" in pkg}
 
     if not integ_by_path:
         raise RunnerError("no packages returned for integration tag")
 
+    eligible_paths = [
+        p
+        for p in sorted(integ_by_path)
+        if (include_cmd_server or p != cmd_server_pkg)
+        and (scope != "service-only" or p == service_pkg)
+        and (scope != "non-service" or p != service_pkg)
+    ]
+    if not eligible_paths:
+        raise RunnerError(
+            f"no eligible integration packages matched scope={scope!r} "
+            f"(include_cmd_server={include_cmd_server})"
+        )
+
     plan: list[dict[str, Any]] = []
-    for import_path in sorted(integ_by_path):
+    for import_path in eligible_paths:
         integ_pkg = integ_by_path[import_path]
         unit_pkg = unit_by_path.get(import_path)
         integ_test_files = package_test_files(integ_pkg)
@@ -350,6 +369,7 @@ def plan_integration_targets(
             approved_stub_files,
             unit_only_non_test,
             unit_only_test_files,
+            sorted(unit_test_files),
         )
         if not ast_report.get("safe_to_filter", False):
             plan.append(
@@ -361,8 +381,14 @@ def plan_integration_targets(
             )
             continue
 
-        unit_runnable = list_runnable_fn(backend_dir, "unit", import_path)
-        integ_runnable = list_runnable_fn(backend_dir, "integration", import_path)
+        if ast_report.get("ast_discovery_exact") is True and ast_report.get("integ_runnable_tests"):
+            unit_runnable = set(ast_report.get("unit_runnable_tests") or [])
+            integ_runnable = set(ast_report.get("integ_runnable_tests") or [])
+            discovery_label = "Go-AST-verified"
+        else:
+            unit_runnable = list_runnable_fn(backend_dir, "unit", import_path)
+            integ_runnable = list_runnable_fn(backend_dir, "integration", import_path)
+            discovery_label = "Go-verified"
         delta_runnable = integ_runnable - unit_runnable
         # Intersect AST candidates with Go's authoritative integration runnable set
         # so aliased `import tt "testing"`, ordinary `TestMain(t *tt.T)`, and
@@ -395,7 +421,7 @@ def plan_integration_targets(
         consumer_files = ast_report.get("consumer_files") or []
         delta_only_union = delta_runnable | delta_declared
         reason = (
-            f"{len(delta_only_union)} Go-verified integration delta test(s)"
+            f"{len(delta_only_union)} {discovery_label} integration delta test(s)"
             + (
                 f" + {len(consumer_tests - delta_only_union)} AST-tracked !unit-stub consumer test(s) across {len(consumer_files)} file(s)"
                 if (consumer_tests - delta_only_union)
@@ -414,7 +440,7 @@ def plan_integration_targets(
             }
         )
 
-    if not plan:
+    if scope == "all" and not plan:
         raise RunnerError("integration planner produced an empty target list")
     return plan
 
@@ -564,7 +590,12 @@ def run_service_shard(
     )
 
 
-def run_integration(backend_dir: Path, dry_run: bool, exclude_cmd_server: bool = False) -> None:
+def run_integration(
+    backend_dir: Path,
+    dry_run: bool,
+    exclude_cmd_server: bool = False,
+    scope: str = "all",
+) -> None:
     unit_pkgs = _go_list_packages(backend_dir, "unit")
     integ_pkgs = _go_list_packages(backend_dir, "integration")
     plan = plan_integration_targets(
@@ -572,10 +603,15 @@ def run_integration(backend_dir: Path, dry_run: bool, exclude_cmd_server: bool =
         integ_pkgs,
         backend_dir=backend_dir,
         include_cmd_server=not exclude_cmd_server,
+        scope=scope,
     )
 
     whole_pkgs = [entry["pkg"] for entry in plan if entry["mode"] == "whole"]
     filtered_entries = [entry for entry in plan if entry["mode"] == "filtered"]
+
+    if not plan:
+        print(f"No integration delta targets in scope '{scope}'; skipping.", flush=True)
+        return
 
     print(f"Planned {len(plan)} integration target(s):", flush=True)
     for entry in plan:
@@ -623,6 +659,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         help="Exclude cmd/server when it runs in a dedicated parallel CI job",
     )
+    integ_p.add_argument(
+        "--scope",
+        choices=("all", "service-only", "non-service"),
+        default="all",
+        help="Limit integration execution to a disjoint subset of packages for parallel CI jobs",
+    )
     return parser.parse_args(argv)
 
 
@@ -654,6 +696,7 @@ def main(argv: list[str] | None = None) -> int:
                 backend_dir,
                 dry_run=args.dry_run,
                 exclude_cmd_server=args.exclude_cmd_server,
+                scope=args.scope,
             )
     except RunnerError as exc:
         print(f"go_ci_test_runner error: {exc}", file=sys.stderr)

@@ -37,12 +37,28 @@ note() { printf '%s\n' "$*" >>"$events"; }
 log() { printf '%s\n' "$*"; }
 die() { printf '%s\n' "$*" >&2; exit 1; }
 sleep() { :; } # Timeline stages are deterministic here; proxy rehearsal uses real time.
-router_origin_ok() { [ "$FAILURE" != origin ]; }
+router_origin_ok() {
+  if [ -f "$ROOT/canary-error-on-final-origin" ] && [ "$(cat "$ROOT/route")" = 100 ]; then
+    printf '1\n' >"$ROOT/error-count"
+  fi
+  if [ -f "$ROOT/canary-error-on-second-emergency-origin" ] && [ "$(cat "$ROOT/route")" = 100 ]; then
+    local ocalls
+    ocalls="$(cat "$ROOT/origin-calls" 2>/dev/null || printf '0\n')"
+    ocalls=$((ocalls + 1))
+    printf '%s\n' "$ocalls" >"$ROOT/origin-calls"
+    if [ "$ocalls" -eq 2 ]; then
+      printf '1\n' >"$ROOT/error-count"
+    fi
+  fi
+  [ "$FAILURE" != origin ]
+}
 router_verify_views() { [ "$FAILURE" != views ]; }
-router_healthy_slot() { [ "$1" != "$NEW_CONTAINER" ] || [ "$FAILURE" != unhealthy ]; }
 read_runtime_traffic_state() { printf 'accepting\n'; }
 sub2api_router_memory_gate() {
   note "memory $2"
+  if [ -f "$ROOT/canary-error-on-memory-gate" ] && [ "$(cat "$ROOT/route")" = 50 ]; then
+    printf '1\n' >"$ROOT/error-count"
+  fi
   [ "$FAILURE" != memory ]
 }
 router_reviewed_image_id() {
@@ -72,10 +88,86 @@ sub2api_router() {
     status|live) cat "$ROOT/route" ;;
     errors)
       current="$(cat "$ROOT/route")"
-      if [ "$FAILURE" = canary ] && [ "$current" = 5 ]; then printf '1 0 0\n'; else printf '0 0 0\n'; fi
+      if [ -f "$ROOT/error-count" ]; then
+        printf '%s 0 0\n' "$(cat "$ROOT/error-count")"
+      elif [ "$FAILURE" = canary ] && [ "$current" = 5 ]; then
+        printf '1 0 0\n'
+      else
+        printf '0 0 0\n'
+      fi
+      ;;
+    ready)
+      local slot="$1"
+      current="$(cat "$ROOT/route")"
+      if [ "$slot" = "$NEW_CONTAINER" ]; then
+        if [ "$FAILURE" = unhealthy ]; then
+          printf 'release router: private HAProxy health is not UP for %s\n' "$slot" >&2
+          return 1
+        fi
+        if [ -f "$ROOT/canary-error-on-ready" ] && [ "$current" = 50 ]; then
+          local calls
+          calls="$(cat "$ROOT/ready-calls" 2>/dev/null || printf '0\n')"
+          calls=$((calls + 1))
+          printf '%s\n' "$calls" >"$ROOT/ready-calls"
+          if [ "$calls" -eq 3 ]; then
+            printf '1\n' >"$ROOT/error-count"
+          fi
+        fi
+        if [ -f "$ROOT/canary-error-on-pre100-ready" ] && [ "$current" = 50 ]; then
+          local pcalls
+          pcalls="$(cat "$ROOT/pre100-ready-calls" 2>/dev/null || printf '0\n')"
+          pcalls=$((pcalls + 1))
+          printf '%s\n' "$pcalls" >"$ROOT/pre100-ready-calls"
+          # Calls 1..3 are canary observations, call 4 is pre-memory-gate, call 5 is post-memory-gate right before change 50->100.
+          if [ "$pcalls" -eq 5 ]; then
+            printf '1\n' >"$ROOT/error-count"
+          fi
+        fi
+        if [ -f "$ROOT/canary-error-on-predrain-ready" ] && [ "$current" = 100 ]; then
+          local dcalls
+          dcalls="$(cat "$ROOT/predrain-ready-calls" 2>/dev/null || printf '0\n')"
+          dcalls=$((dcalls + 1))
+          printf '%s\n' "$dcalls" >"$ROOT/predrain-ready-calls"
+          # At route=100: call 1 pre-finalization, call 2 finalize start, call 3 pre-handover, call 4 pre-drain.
+          if [ "$dcalls" -eq 4 ]; then
+            printf '1\n' >"$ROOT/error-count"
+          fi
+        fi
+        if [ -f "$ROOT/canary-ready-fault" ] && [ "$current" = 25 ]; then
+          local fault_mode remaining
+          read -r fault_mode remaining <"$ROOT/canary-ready-fault"
+          if [ "$remaining" -gt 0 ]; then
+            printf '%s %s\n' "$fault_mode" "$((remaining - 1))" >"$ROOT/canary-ready-fault"
+            case "$fault_mode" in
+              transient)
+                printf 'release router: private HAProxy health is not UP for %s\n' "$slot" >&2
+                ;;
+              address)
+                printf 'release router: HAProxy address does not match the running container for %s\n' "$slot" >&2
+                ;;
+              stats)
+                printf 'release router: missing or ambiguous HAProxy server stats for %s\n' "$slot" >&2
+                ;;
+            esac
+            return 1
+          fi
+        fi
+      fi
       ;;
     change)
       current="$1"; next="$2"
+      shift 2
+      while [ "$#" -gt 0 ]; do
+        case "$1" in
+          --reconcile) shift ;;
+          --expected-errors)
+            [ "$#" -ge 2 ] || return 1
+            [ "$(sub2api_router errors "$NEW_CONTAINER")" = "$2" ] || return 1
+            shift 2
+            ;;
+          *) return 1 ;;
+        esac
+      done
       [ "$(cat "$ROOT/route")" = "$current" ] || return 1
       note "route $current->$next"
       [ "$next" = 0 ] || printf 'true\n' >"$ROOT/exposed"
@@ -88,6 +180,16 @@ sub2api_router() {
       ;;
     empty) [ "$FAILURE" != sessions ] ;;
     shutdown-source)
+      while [ "$#" -gt 0 ]; do
+        case "$1" in
+          --expected-errors)
+            [ "$#" -ge 2 ] || return 1
+            [ "$(sub2api_router errors "$NEW_CONTAINER")" = "$2" ] || return 1
+            shift 2
+            ;;
+          *) return 1 ;;
+        esac
+      done
       [ "$(route_slot)" = "$NEW_CONTAINER" ] && [ ! -e "$LOCAL_RELEASE_STATE_FILE_HOST" ] || return 1
       note 'disconnect old'
       ;;
@@ -147,8 +249,47 @@ docker() {
       fi
       ;;
     inspect)
-      case "$4" in
-        '{{.Image}}') printf '%s\n' "$PLACEHOLDER_IMAGE" ;;
+      local slot="$2" fmt="$4" route_now
+      route_now="$(cat "$ROOT/route" 2>/dev/null || printf '0\n')"
+      case "$fmt" in
+        '{{.Image}}')
+          if [ "$slot" = "$NEW_CONTAINER" ] && [ -f "$ROOT/canary-image-blip" ] && [ "$route_now" = 25 ]; then
+            local remaining
+            remaining="$(cat "$ROOT/canary-image-blip")"
+            if [ "$remaining" -gt 0 ]; then
+              printf '%s\n' "$((remaining - 1))" >"$ROOT/canary-image-blip"
+              printf 'sha256:%064d\n' 9
+              return 0
+            fi
+          fi
+          printf '%s\n' "$PLACEHOLDER_IMAGE"
+          ;;
+        '{{.Id}} {{.Image}} {{.State.StartedAt}} {{.RestartCount}}')
+          if [ "$slot" = "$NEW_CONTAINER" ] && [ -f "$ROOT/canary-restart" ] && [ "$route_now" = 25 ]; then
+            printf '%s %s 2026-12-18T10:15:00Z 1\n' "$CONTAINER_ID" "$PLACEHOLDER_IMAGE"
+          else
+            printf '%s %s 2026-12-18T10:00:00Z 0\n' "$CONTAINER_ID" "$PLACEHOLDER_IMAGE"
+          fi
+          ;;
+        '{{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{end}}')
+          if [ "$slot" = "$NEW_CONTAINER" ] && [ -f "$ROOT/canary-docker-unhealthy-blip" ] && [ "$route_now" = 25 ]; then
+            local remaining
+            remaining="$(cat "$ROOT/canary-docker-unhealthy-blip")"
+            if [ "$remaining" -gt 0 ]; then
+              printf '%s\n' "$((remaining - 1))" >"$ROOT/canary-docker-unhealthy-blip"
+              printf 'true unhealthy\n'
+              return 0
+            fi
+          fi
+          printf 'true healthy\n'
+          ;;
+        '{{with index .NetworkSettings.Networks'*'{{.IPAddress}}{{end}}')
+          if [ "$slot" = "$NEW_CONTAINER" ]; then
+            printf '172.20.0.6\n'
+          else
+            printf '172.20.0.4\n'
+          fi
+          ;;
         '{{.State.Running}}') cat "$ROOT/source" ;;
         *) die "unexpected docker inspect $*" ;;
       esac
@@ -172,7 +313,14 @@ reset() {
   printf '0\n' >"$ROOT/route"
   printf 'true\n' >"$ROOT/source"
   printf '%s\n' "$OLD_CONTAINER" >"$ROOT/owner"
-  rm -f -- "$ROOT/intent" "$ROOT/exposed" "$ROOT/prepared" "$ROOT/candidate" "$LOCAL_RELEASE_STATE_FILE_HOST"
+  rm -f -- "$ROOT/intent" "$ROOT/exposed" "$ROOT/prepared" "$ROOT/candidate" \
+    "$ROOT/canary-ready-fault" "$ROOT/canary-image-blip" "$ROOT/canary-restart" \
+    "$ROOT/canary-docker-unhealthy-blip" "$ROOT/canary-error-on-ready" \
+    "$ROOT/canary-error-on-memory-gate" "$ROOT/canary-error-on-final-origin" \
+    "$ROOT/canary-error-on-pre100-ready" "$ROOT/canary-error-on-predrain-ready" \
+    "$ROOT/canary-error-on-second-emergency-origin" \
+    "$ROOT/error-count" "$ROOT/ready-calls" "$ROOT/pre100-ready-calls" \
+    "$ROOT/predrain-ready-calls" "$ROOT/origin-calls" "$LOCAL_RELEASE_STATE_FILE_HOST"
   : >"$events"
   FAILURE=none
   CUTOVER_INCIDENT=none
@@ -254,6 +402,103 @@ for failure in identity prepare unhealthy views memory; do
     expect_route 0
   fi
 done
+
+# Transient single HAProxy check blip during canary with zero 5xx recovers without aborting.
+reset
+printf 'transient 1\n' >"$ROOT/canary-ready-fault"
+run_case 0 run_router_release
+expect_route 100
+for step in '0->5' '5->25' '25->50' '50->100'; do has "route $step"; done
+has 'clear-intent'
+
+# Persistent HAProxy health failure during canary still fails closed and retains intent at stage 25.
+reset
+printf 'transient 5\n' >"$ROOT/canary-ready-fault"
+run_case 1 run_router_release
+expect_route 25
+lacks '25->50|disconnect|stop old'
+[ -f "$ROOT/intent" ] || die 'persistent canary health failure must retain the router intent'
+
+# Non-retryable faults (even a single-call transient image mismatch, Docker unhealthy,
+# container restart, HAProxy address mismatch, or missing HAProxy stats) must fail immediately.
+reset
+printf '1\n' >"$ROOT/canary-image-blip"
+run_case 1 run_router_release
+expect_route 25
+lacks '25->50|disconnect|stop old'
+[ -f "$ROOT/intent" ] || die 'transient image drift must fail immediately without retry'
+
+reset
+printf '1\n' >"$ROOT/canary-restart"
+run_case 1 run_router_release
+expect_route 25
+lacks '25->50|disconnect|stop old'
+[ -f "$ROOT/intent" ] || die 'container restart during canary must fail immediately'
+
+reset
+printf '1\n' >"$ROOT/canary-docker-unhealthy-blip"
+run_case 1 run_router_release
+expect_route 25
+lacks '25->50|disconnect|stop old'
+[ -f "$ROOT/intent" ] || die 'Docker unhealthy state during canary must fail immediately without retry'
+
+for non_retry_fault in address stats; do
+  reset
+  printf '%s 1\n' "$non_retry_fault" >"$ROOT/canary-ready-fault"
+  run_case 1 run_router_release
+  expect_route 25
+  lacks '25->50|disconnect|stop old'
+  [ -f "$ROOT/intent" ] || die "non-retryable HAProxy fault (${non_retry_fault}) must fail immediately"
+done
+
+# New 5xx occurring during the final ready check at stage 50 must block 50->100 promotion.
+reset
+printf '1\n' >"$ROOT/canary-error-on-ready"
+run_case 1 run_router_release
+expect_route 50
+lacks '50->100|clear-intent|disconnect|stop old'
+[ -f "$ROOT/intent" ] || die '5xx during final canary check must block 50->100 and retain intent'
+
+# New 5xx occurring during the memory gate before 50->100 must block exposure expansion.
+reset
+printf '1\n' >"$ROOT/canary-error-on-memory-gate"
+run_case 1 run_router_release
+expect_route 50
+lacks '50->100|clear-intent|monitor sub2api-blue|disconnect|stop old'
+[ -f "$ROOT/intent" ] || die '5xx during pre-100 memory gate must block 50->100 and retain intent'
+
+# New 5xx occurring during the final origin probe must block ownership commit, drain, and clear-intent.
+reset
+printf '1\n' >"$ROOT/canary-error-on-final-origin"
+run_case 1 run_router_release
+expect_route 100
+lacks 'commit ownership|monitor sub2api-blue|clear-intent|disconnect|stop old'
+[ -f "$ROOT/intent" ] || die '5xx during final origin probe must block finalization and retain intent'
+
+# New 5xx occurring during the last ready check right before 50->100 must block exposure expansion.
+reset
+printf '1\n' >"$ROOT/canary-error-on-pre100-ready"
+run_case 1 run_router_release
+expect_route 50
+lacks '50->100|clear-intent|monitor sub2api-blue|disconnect|stop old'
+[ -f "$ROOT/intent" ] || die '5xx during final pre-100 ready check must block 50->100'
+
+# New 5xx occurring during the pre-drain ready check must block drain launch and clear-intent.
+reset
+printf '1\n' >"$ROOT/canary-error-on-predrain-ready"
+run_case 1 run_router_release
+expect_route 100
+lacks 'monitor sub2api-blue|clear-intent|disconnect|stop old'
+[ -f "$ROOT/intent" ] || die '5xx during pre-drain ready check must block drain and clear-intent'
+
+# New 5xx occurring during the second emergency origin probe must block shutdown-source, stop old, and clear-intent.
+reset
+CUTOVER_INCIDENT=INC-emergency-origin
+printf '1\n' >"$ROOT/canary-error-on-second-emergency-origin"
+run_case 1 run_router_release
+expect_route 100
+lacks 'disconnect old|stop old|clear-intent'
+[ -f "$ROOT/intent" ] || die '5xx during second emergency origin probe must block disconnect and retain intent'
 
 reset
 FAILURE=canary

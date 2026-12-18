@@ -318,8 +318,242 @@ class GoCITestRunnerUnitTest(unittest.TestCase):
         shard_args = runner.parse_args(["service-shard", "--shard", "0", "--total", "4", "--verify-shards"])
         self.assertEqual(shard_args.shard, 0)
         self.assertTrue(shard_args.verify_shards)
-        integ_args = runner.parse_args(["integration", "--exclude-cmd-server"])
+        integ_args = runner.parse_args(["integration", "--exclude-cmd-server", "--scope", "service-only"])
         self.assertTrue(integ_args.exclude_cmd_server)
+        self.assertEqual(integ_args.scope, "service-only")
+
+    def test_ast_discovery_skips_go_test_compile_and_falls_back_on_dot_import_or_alias(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            mod_dir = _write_temp_go_module(
+                Path(tmp),
+                {
+                    "internal/service/svc.go": "package service\n",
+                    "internal/service/shared_test.go": (
+                        'package service\nimport (\n\t"fmt"\n\ttt "testing"\n)\n'
+                        "func TestSharedUnit(t *tt.T) {}\n"
+                        "func FuzzSeed(f *tt.F) {}\n"
+                        'func Example_shared() {\n\tfmt.Println("ok")\n\t// Output: ok\n}\n'
+                        'func Example_noOutput() {\n\tfmt.Println("skip")\n}\n'
+                    ),
+                    "internal/service/extra_integration_test.go": (
+                        '//go:build integration\npackage service\nimport (\n\t"fmt"\n\ttt "testing"\n)\n'
+                        "func TestMain(t *tt.T) {}\n"
+                        "func TestDeltaOnly(t *tt.T) {}\n"
+                        'func Example_deltaEmpty() {\n\t// Output:\n}\n'
+                        'func Example_deltaIgnored() {\n\tfmt.Println("skip")\n}\n'
+                    ),
+                },
+            )
+            unit_pkgs = runner._go_list_packages(mod_dir, "unit")
+            integ_pkgs = runner._go_list_packages(mod_dir, "integration")
+            svc_pkg = "example.com/testmod/internal/service"
+
+            # Verify AST discovery matches real Go compiler -test.list . exactly,
+            # and plan_integration_targets does not need to invoke list_runnable_fn.
+            compile_calls: list[str] = []
+
+            def fail_if_compiled(backend_dir: Path, tag: str, pkg: str) -> set[str]:
+                compile_calls.append(f"{tag}:{pkg}")
+                return runner.list_runnable_tests_via_go(backend_dir, tag, pkg)
+
+            plan = runner.plan_integration_targets(
+                unit_pkgs,
+                integ_pkgs,
+                backend_dir=mod_dir,
+                service_pkg=svc_pkg,
+                cmd_server_pkg="example.com/testmod/cmd/server",
+                include_cmd_server=False,
+                list_runnable_fn=fail_if_compiled,
+            )
+            self.assertEqual(compile_calls, [])
+            self.assertEqual(len(plan), 1)
+            self.assertEqual(plan[0]["mode"], "filtered")
+            self.assertIn("Go-AST-verified", plan[0]["reason"])
+            selected = set(plan[0]["regex"].removeprefix("^(").removesuffix(")$").split("|"))
+            go_unit = runner.list_runnable_tests_via_go(mod_dir, "unit", svc_pkg)
+            go_integ = runner.list_runnable_tests_via_go(mod_dir, "integration", svc_pkg)
+            self.assertEqual(selected, go_integ - go_unit)
+            self.assertEqual(selected, {"TestMain", "TestDeltaOnly", "Example_deltaEmpty"})
+
+            # Unrecognized parameter type (e.g., type alias) must mark ast_discovery_exact=False fail-closed.
+            (mod_dir / "internal/service/alias_integration_test.go").write_text(
+                '//go:build integration\npackage service\nimport "testing"\n'
+                "type AliasT = testing.T\n"
+                "func TestViaTypeAlias(t *AliasT) {}\n",
+                encoding="utf-8",
+            )
+            ast_alias = runner.inspect_package_ast(
+                mod_dir / "internal/service",
+                ["shared_test.go", "extra_integration_test.go", "alias_integration_test.go"],
+                ["extra_integration_test.go", "alias_integration_test.go"],
+                runner.APPROVED_SERVICE_STUB_FILES,
+                [],
+                [],
+                ["shared_test.go"],
+            )
+            self.assertFalse(ast_alias["ast_discovery_exact"])
+            self.assertIn("TestViaTypeAlias", ast_alias["ast_discovery_fallback_reason"])
+
+            # Valid Go dot-import of testing must mark ast_discovery_exact=False and fall back
+            # cleanly to real Go compiler -test.list . without missing the test.
+            (mod_dir / "internal/service/alias_integration_test.go").unlink()
+            (mod_dir / "internal/service/dot_integration_test.go").write_text(
+                '//go:build integration\npackage service\nimport . "testing"\n'
+                "func TestViaDotImport(t *T) {}\n",
+                encoding="utf-8",
+            )
+            compile_calls.clear()
+            integ_pkgs_dot = runner._go_list_packages(mod_dir, "integration")
+            plan_dot = runner.plan_integration_targets(
+                unit_pkgs,
+                integ_pkgs_dot,
+                backend_dir=mod_dir,
+                service_pkg=svc_pkg,
+                cmd_server_pkg="example.com/testmod/cmd/server",
+                include_cmd_server=False,
+                list_runnable_fn=fail_if_compiled,
+            )
+            self.assertEqual(len(compile_calls), 2)
+            selected_dot = set(plan_dot[0]["regex"].removeprefix("^(").removesuffix(")$").split("|"))
+            self.assertIn("TestViaDotImport", selected_dot)
+
+    def test_plan_integration_targets_scopes_partition_non_cmd_server_targets(self) -> None:
+        unit_pkgs = [
+            {"ImportPath": runner.CMD_SERVER_PKG, "Dir": "/tmp", "TestGoFiles": ["a_test.go"]},
+            {"ImportPath": runner.SERVICE_PKG, "Dir": "/tmp", "TestGoFiles": ["s_test.go"]},
+            {"ImportPath": "github.com/Wei-Shaw/sub2api/internal/middleware", "Dir": "/tmp", "TestGoFiles": []},
+        ]
+        integ_pkgs = [
+            {"ImportPath": runner.CMD_SERVER_PKG, "Dir": "/tmp", "TestGoFiles": ["a_test.go", "b_integration_test.go"]},
+            {"ImportPath": runner.SERVICE_PKG, "Dir": "/tmp", "TestGoFiles": ["s_test.go", "s_integ_test.go"]},
+            {"ImportPath": "github.com/Wei-Shaw/sub2api/internal/middleware", "Dir": "/tmp", "TestGoFiles": ["m_integration_test.go"]},
+        ]
+
+        def fake_ast(*_args: object, **_kwargs: object) -> dict[str, object]:
+            return {
+                "safe_to_filter": True,
+                "ast_discovery_exact": True,
+                "unit_runnable_tests": ["TestUnit"],
+                "integ_runnable_tests": ["TestUnit", "TestServiceInteg"],
+                "delta_declared_tests": ["TestServiceInteg"],
+                "consumer_tests": [],
+                "consumer_files": [],
+            }
+
+        all_plan = runner.plan_integration_targets(
+            unit_pkgs, integ_pkgs, backend_dir=Path("/tmp"), include_cmd_server=False, scope="all", ast_inspect_fn=fake_ast
+        )
+        non_svc = runner.plan_integration_targets(
+            unit_pkgs, integ_pkgs, backend_dir=Path("/tmp"), include_cmd_server=False, scope="non-service", ast_inspect_fn=fake_ast
+        )
+        svc_only = runner.plan_integration_targets(
+            unit_pkgs, integ_pkgs, backend_dir=Path("/tmp"), include_cmd_server=False, scope="service-only", ast_inspect_fn=fake_ast
+        )
+        non_svc_pkgs = {e["pkg"] for e in non_svc}
+        svc_only_pkgs = {e["pkg"] for e in svc_only}
+        self.assertEqual(non_svc_pkgs & svc_only_pkgs, set())
+        self.assertEqual(non_svc_pkgs | svc_only_pkgs, {e["pkg"] for e in all_plan})
+        self.assertEqual(svc_only_pkgs, {runner.SERVICE_PKG})
+        self.assertEqual(non_svc_pkgs, {"github.com/Wei-Shaw/sub2api/internal/middleware"})
+
+    def test_testmain_m_harness_in_delta_or_unit_only_falls_back_whole(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            mod_dir = _write_temp_go_module(
+                Path(tmp),
+                {
+                    "internal/service/svc.go": "package service\n",
+                    "internal/service/shared_test.go": (
+                        'package service\nimport "testing"\nfunc TestShared(t *testing.T) {}\n'
+                    ),
+                    "internal/service/harness_integration_test.go": (
+                        '//go:build integration\npackage service\nimport "testing"\n'
+                        "func TestMain(m *testing.M) { m.Run() }\n"
+                        "func TestFresh(t *testing.T) {}\n"
+                    ),
+                },
+            )
+            unit_pkgs = runner._go_list_packages(mod_dir, "unit")
+            integ_pkgs = runner._go_list_packages(mod_dir, "integration")
+            svc_pkg = "example.com/testmod/internal/service"
+            plan = runner.plan_integration_targets(
+                unit_pkgs,
+                integ_pkgs,
+                backend_dir=mod_dir,
+                service_pkg=svc_pkg,
+                cmd_server_pkg="example.com/testmod/cmd/server",
+                include_cmd_server=False,
+            )
+            self.assertEqual(plan[0]["mode"], "whole")
+            self.assertIn("TestMain(*testing.M)", plan[0]["reason"])
+
+            # Reverse direction: unit-only TestMain(m *testing.M) disappearing in integration must also run whole.
+            (mod_dir / "internal/service/harness_integration_test.go").unlink()
+            (mod_dir / "internal/service/harness_unit_test.go").write_text(
+                '//go:build unit\npackage service\nimport "testing"\n'
+                "func TestMain(m *testing.M) { m.Run() }\n",
+                encoding="utf-8",
+            )
+            unit_pkgs2 = runner._go_list_packages(mod_dir, "unit")
+            integ_pkgs2 = runner._go_list_packages(mod_dir, "integration")
+            plan2 = runner.plan_integration_targets(
+                unit_pkgs2,
+                integ_pkgs2,
+                backend_dir=mod_dir,
+                service_pkg=svc_pkg,
+                cmd_server_pkg="example.com/testmod/cmd/server",
+                include_cmd_server=False,
+            )
+            self.assertEqual(plan2[0]["mode"], "whole")
+            self.assertIn("TestMain(*testing.M)", plan2[0]["reason"])
+
+    def test_split_scopes_allow_legitimate_empty_delta_and_fail_on_missing_pkg(self) -> None:
+        unit_pkgs = [
+            {"ImportPath": runner.SERVICE_PKG, "Dir": "/tmp", "TestGoFiles": ["s_test.go"]},
+            {"ImportPath": "github.com/Wei-Shaw/sub2api/internal/other", "Dir": "/tmp", "TestGoFiles": []},
+        ]
+        integ_pkgs_only_other = [
+            {"ImportPath": runner.SERVICE_PKG, "Dir": "/tmp", "TestGoFiles": ["s_test.go"]},
+            {"ImportPath": "github.com/Wei-Shaw/sub2api/internal/other", "Dir": "/tmp", "TestGoFiles": ["o_integ_test.go"]},
+        ]
+        # service-only has valid service package with zero delta -> returns [] instead of raising.
+        self.assertEqual(
+            runner.plan_integration_targets(
+                unit_pkgs, integ_pkgs_only_other, backend_dir=Path("/tmp"), include_cmd_server=False, scope="service-only"
+            ),
+            [],
+        )
+        # Missing service package in service-only scope still fails closed.
+        with self.assertRaises(runner.RunnerError):
+            runner.plan_integration_targets(
+                unit_pkgs,
+                [{"ImportPath": "github.com/Wei-Shaw/sub2api/internal/other", "Dir": "/tmp", "TestGoFiles": ["o_integ_test.go"]}],
+                backend_dir=Path("/tmp"),
+                include_cmd_server=False,
+                scope="service-only",
+            )
+        # non-service has valid non-service packages with zero delta -> returns [] instead of raising.
+        integ_pkgs_no_other_delta = [
+            {"ImportPath": runner.SERVICE_PKG, "Dir": "/tmp", "TestGoFiles": ["s_test.go", "s_integ_test.go"]},
+            {"ImportPath": "github.com/Wei-Shaw/sub2api/internal/other", "Dir": "/tmp", "TestGoFiles": []},
+        ]
+        self.assertEqual(
+            runner.plan_integration_targets(
+                unit_pkgs, integ_pkgs_no_other_delta, backend_dir=Path("/tmp"), include_cmd_server=False, scope="non-service"
+            ),
+            [],
+        )
+        # non-service + exclude cmd/server when only service and cmd/server exist must fail closed.
+        with self.assertRaises(runner.RunnerError):
+            runner.plan_integration_targets(
+                unit_pkgs,
+                [
+                    {"ImportPath": runner.SERVICE_PKG, "Dir": "/tmp", "TestGoFiles": ["s_test.go"]},
+                    {"ImportPath": runner.CMD_SERVER_PKG, "Dir": "/tmp", "TestGoFiles": ["c_test.go"]},
+                ],
+                backend_dir=Path("/tmp"),
+                include_cmd_server=False,
+                scope="non-service",
+            )
 
     def test_filter_runnable_list_lines_ignores_logs_and_benchmarks(self) -> None:
         stdout = (

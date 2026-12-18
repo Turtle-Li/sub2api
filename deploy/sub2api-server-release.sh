@@ -82,6 +82,9 @@ LOG_DIR="${LOG_ROOT}/${RUN_ID}"
 BUILD_LOG="${LOG_DIR}/build.log"
 SWITCH_LOG="${LOG_DIR}/switch.log"
 LOCK_FILE="${SUB2API_RELEASE_LOCK_FILE:-/var/lock/sub2api-release.lock}"
+# Wait briefly for periodic runtime-guard ticks (~4-5s) before failing on the
+# shared maintenance lock; set to 0 for strict non-blocking contention checks.
+MAINTENANCE_LOCK_WAIT_SECONDS="${SUB2API_MAINTENANCE_LOCK_WAIT_SECONDS-15}"
 MIN_FREE_BYTES="${SUB2API_RELEASE_MIN_FREE_BYTES:-8589934592}"
 BUILD_TIMEOUT_SECONDS="${SUB2API_RELEASE_BUILD_TIMEOUT_SECONDS:-3000}"
 BUILD_GOMAXPROCS="${SUB2API_RELEASE_BUILD_GOMAXPROCS:-1}"
@@ -461,13 +464,22 @@ case "$RUN_ID" in
   *[!A-Za-z0-9._-]*|'') die "invalid release run id" ;;
 esac
 
+if ! [[ "$MAINTENANCE_LOCK_WAIT_SECONDS" =~ ^(0|[1-9][0-9]{0,2})$ ]] \
+  || [ "$MAINTENANCE_LOCK_WAIT_SECONDS" -gt 120 ]; then
+  die "SUB2API_MAINTENANCE_LOCK_WAIT_SECONDS must be an integer between 0 and 120"
+fi
+
 mkdir -p "$LOG_DIR"
 exec 9>"$LOCK_FILE"
 flock -n 9 || die "another production release is already running"
 if ! sub2api_maintenance_lock_open "$MAINTENANCE_LOCK_FILE"; then
   die "unsafe maintenance lock: ${SUB2API_MAINTENANCE_LOCK_ERROR}"
 fi
-flock -n 8 || die "production maintenance or runtime recovery is already running"
+if [ "$MAINTENANCE_LOCK_WAIT_SECONDS" -eq 0 ]; then
+  flock -n 8 || die "production maintenance or runtime recovery is already running"
+else
+  flock -w "$MAINTENANCE_LOCK_WAIT_SECONDS" 8 || die "production maintenance or runtime recovery is already running"
+fi
 [ ! -e "${APP_DIR}/.sub2api-caddy-config-release-transaction.env" ] \
   && [ ! -L "${APP_DIR}/.sub2api-caddy-config-release-transaction.env" ] \
   || die "unfinished Caddy configuration publication exists"

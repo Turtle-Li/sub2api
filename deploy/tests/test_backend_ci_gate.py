@@ -53,10 +53,13 @@ class BackendCIGateTest(unittest.TestCase):
             "test-unit-other",
             "test-unit-service",
             "test-integration",
+            "test-integration-service",
             "test-integration-cmd-server",
         ):
             self.assertIn(f"- {dep}\n", aggregate)
             self.assertIn(f"needs.{dep}.result", aggregate)
+        self.assertIn("--scope non-service", ci_workflow)
+        self.assertIn("--scope service-only", ci_workflow)
         self.assertIn('!= "success"', aggregate)
         # Embedded lint in frontend must never overwrite the shared full-repo golangci-lint cache.
         frontend_section = ci_workflow.split("  frontend:\n", 1)[1].split("\n  golangci-lint:\n", 1)[0]

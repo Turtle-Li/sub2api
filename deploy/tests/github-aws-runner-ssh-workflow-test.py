@@ -78,6 +78,11 @@ class GitHubAwsRunnerSshWorkflowTest(unittest.TestCase):
         self.assertIn("provenance: false", self.workflow)
         self.assertIn("org.opencontainers.image.revision=${{ steps.metadata.outputs.commit }}", self.workflow)
         self.assertIn("org.opencontainers.image.version=${{ steps.metadata.outputs.version }}", self.workflow)
+        self.assertIn(
+            "BUILD_DATE=$(TZ=UTC0 git show -s --format=%cd --date=format-local:'%Y-%m-%dT%H:%M:%SZ' \"$SOURCE_COMMIT\")",
+            self.workflow,
+        )
+        self.assertNotIn("BUILD_DATE=$(date -u", self.workflow)
         self.assertIn("cache-from: type=gha,scope=sub2api-production-linux-amd64", self.workflow)
         self.assertIn("cache-to: type=gha,mode=max,scope=sub2api-production-linux-amd64", self.workflow)
         # SSH credentials must not be materialized before build, archive, and main-tip checks.
