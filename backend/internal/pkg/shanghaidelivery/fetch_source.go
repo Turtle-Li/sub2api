@@ -44,11 +44,82 @@ func ParseFetchAllowedHosts(raw string) ([]string, error) {
 	return hosts, nil
 }
 
+func ParseFetchEnabled(raw string) (set bool, enabled bool, err error) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "":
+		return false, false, nil
+	case "true", "1":
+		return true, true, nil
+	case "false", "0":
+		return true, false, nil
+	default:
+		return false, false, errors.New("invalid fetch enabled flag")
+	}
+}
+
+func (s *Server) fetchEnabled() bool {
+	return s.FetchEnabled || len(s.FetchAllowedHosts) > 0
+}
+
+func blockedFetchHost(host string) bool {
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if h == "" || h == "localhost" || h == "metadata" {
+		return true
+	}
+	for _, suffix := range []string{
+		".localhost",
+		".local",
+		".localdomain",
+		".internal",
+		".arpa",
+		".lan",
+		".home",
+		".ts.net",
+		".corp",
+		".intranet",
+	} {
+		if strings.HasSuffix(h, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+var blockedFetchPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("2001:2::/48"),
+	netip.MustParsePrefix("2001:10::/28"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("fc00::/7"),
+	netip.MustParsePrefix("fe80::/10"),
+}
+
 func publicFetchIPs(ips []netip.Addr) bool {
 	for _, ip := range ips {
 		ip = ip.Unmap()
-		if !ip.IsGlobalUnicast() || ip.IsPrivate() || IsTailnetIP(ip) || ip.Zone() != "" || (ip.Is4() && ip.As4()[0] == 0) || (ip.Is6() && ip.As16()[0]&0xe0 != 0x20) {
+		if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() ||
+			ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() || ip.IsMulticast() ||
+			ip.IsUnspecified() || IsTailnetIP(ip) || ip.Zone() != "" {
 			return false
+		}
+		if ip.Is6() && ip.As16()[0]&0xe0 != 0x20 {
+			return false
+		}
+		for _, prefix := range blockedFetchPrefixes {
+			if prefix.Contains(ip) {
+				return false
+			}
 		}
 	}
 	return len(ips) > 0
@@ -58,7 +129,7 @@ func dialVideo(ctx context.Context, network, addr string) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	host, port, err := net.SplitHostPort(addr)
-	if err != nil || port != "443" || !ValidFetchHost(strings.ToLower(host)) {
+	if err != nil || port != "443" || !ValidFetchHost(strings.ToLower(host)) || blockedFetchHost(host) {
 		return nil, errBlockedIP
 	}
 	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
@@ -101,15 +172,20 @@ func (s *Server) openVideo(ctx context.Context, raw string) (*http.Response, Fet
 			return nil, FetchError{Code: "invalid_url"}
 		}
 		host := strings.ToLower(u.Hostname())
-		allowed := false
-		for _, h := range s.FetchAllowedHosts {
-			if host == h || strings.HasPrefix(h, ".") && strings.HasSuffix(host, h) {
-				allowed = true
-				break
-			}
+		if blockedFetchHost(host) {
+			return nil, FetchError{Code: "ssrf_blocked"}
 		}
-		if !allowed {
-			return nil, FetchError{Code: "host_not_allowed", Host: host}
+		if len(s.FetchAllowedHosts) > 0 {
+			allowed := false
+			for _, h := range s.FetchAllowedHosts {
+				if host == h || strings.HasPrefix(h, ".") && strings.HasSuffix(host, h) {
+					allowed = true
+					break
+				}
+			}
+			if !allowed {
+				return nil, FetchError{Code: "host_not_allowed", Host: host}
+			}
 		}
 		req, e := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 		if e != nil {

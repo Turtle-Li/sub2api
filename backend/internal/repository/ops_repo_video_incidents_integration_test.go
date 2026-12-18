@@ -93,7 +93,7 @@ func TestVideoIncidentHealthTransitions(t *testing.T) {
 	ledger := videoJobLedger{&usageBillingRepository{db: integrationDB}, ccVideoTable}
 	for _, metric := range []string{service.OpsAlertMetricHiAPIVideoIncident, service.OpsAlertMetricMuseVideoIncident, service.OpsAlertMetricCCVideoHealth} {
 		r := &service.OpsAlertRule{MetricType: metric, WindowMinutes: 30, Severity: "P0", Name: "test-video"}
-		require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT id FROM ops_alert_rules WHERE enabled AND notify_email AND notify_feishu AND metric_type=$1`, metric).Scan(&r.ID))
+		require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT id FROM ops_alert_rules WHERE enabled AND NOT notify_email AND notify_feishu AND metric_type=$1`, metric).Scan(&r.ID))
 		scan := func() []*service.OpsAlertEvent {
 			t.Helper()
 			events, err := ops.SyncAdditionalVideoAlerts(ctx, r, nil)

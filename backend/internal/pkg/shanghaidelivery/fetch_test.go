@@ -188,3 +188,76 @@ func TestShanghaiVideoSpoolReservesImageCapacity(t *testing.T) {
 	sparse(filepath.Join(s.Root, ObjectID("image"), "image"), maxPendingBytes-maxFetchPendingBytes)
 	require.False(t, s.reserveObjectLocked(1))
 }
+
+func TestShanghaiFetchOpenPublicHostMode(t *testing.T) {
+	for _, tc := range []struct {
+		raw     string
+		set     bool
+		enabled bool
+		wantErr bool
+	}{
+		{"", false, false, false},
+		{"true", true, true, false},
+		{"1", true, true, false},
+		{"FALSE", true, false, false},
+		{"0", true, false, false},
+		{"yes", false, false, true},
+	} {
+		set, enabled, err := ParseFetchEnabled(tc.raw)
+		if tc.wantErr {
+			require.Error(t, err, tc.raw)
+			continue
+		}
+		require.NoError(t, err, tc.raw)
+		require.Equal(t, tc.set, set, tc.raw)
+		require.Equal(t, tc.enabled, enabled, tc.raw)
+	}
+
+	for _, ip := range []string{"0.0.0.1", "192.0.0.1", "192.0.2.1", "198.18.0.1", "198.51.100.1", "203.0.113.1", "240.0.0.1", "64:ff9b::10.0.0.1", "100::1", "2001:db8::1"} {
+		require.False(t, publicFetchIPs([]netip.Addr{netip.MustParseAddr(ip)}), ip)
+	}
+
+	s := &Server{
+		Root:         t.TempDir(),
+		Controller:   netip.MustParseAddr("100.64.0.2"),
+		ObjectPrefix: "root",
+		COSHost:      "cos.test",
+		FetchEnabled: true,
+	}
+	id := ObjectID("root/video-studio/open-cdn.mp4")
+	endpoint := "/v1/fetch-objects/" + id
+	hits := 0
+	const movie = "0000ftypisomopen-public-cdn"
+	s.FetchHTTP = &http.Client{Transport: videoRoundTrip(func(r *http.Request) (*http.Response, error) {
+		hits++
+		if r.URL.Host == "dream-media.tos-cn-beijing.volces.com" {
+			res := videoResponse(302, "")
+			res.Header.Set("Location", "https://cdn-b.aliyuncs.com/final.mp4")
+			return res, nil
+		}
+		require.Equal(t, "cdn-b.aliyuncs.com", r.URL.Host)
+		return videoResponse(200, movie), nil
+	})}
+	h := s.Control()
+
+	// Internal/reserved suffixes stay hard-blocked without dialing.
+	for _, raw := range []string{
+		"https://metadata.google.internal/computeMetadata",
+		"https://svc.local/video.mp4",
+		"https://node.ts.net/video.mp4",
+		"https://app.localhost/video.mp4",
+		"https://printer.home.arpa/video.mp4",
+	} {
+		out := string(call(t, h, "POST", endpoint, jsonBytes(t, FetchRequest{raw, 100}), 502))
+		require.Contains(t, out, "ssrf_blocked")
+	}
+	require.Zero(t, hits)
+
+	// Any valid public HTTPS CDN host (including cross-CDN redirect) succeeds when video container checks pass.
+	var receipt FetchObjectReceipt
+	raw := call(t, h, "POST", endpoint, jsonBytes(t, FetchRequest{"https://dream-media.tos-cn-beijing.volces.com/clip.mp4", 100}), 200)
+	require.NoError(t, json.Unmarshal(raw, &receipt))
+	require.Equal(t, "video/mp4", receipt.ContentType)
+	require.Equal(t, int64(len(movie)), receipt.Bytes)
+	require.Equal(t, 2, hits)
+}

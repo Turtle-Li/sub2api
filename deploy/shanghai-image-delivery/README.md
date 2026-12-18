@@ -47,16 +47,31 @@ fetch-and-put. Hosting the video workspace or retaining source URLs is forbidden
 ## CC video fetch-and-put (independent, default off)
 
 Only the configured AWS Tailnet peer on the control listener may call these
-routes. Never expose them via Mini ingress. In the local mode-0600 config set
-`IMAGE_DELIVERY_FETCH_ALLOWED_HOSTS=plcdn.meaicc.com` **only after verifying**
-the current CDN. Empty disables the routes (404). Separate exact DNS names
-with commas. A leading dot such as `.meaicc.com` matches subdomains only and
-widens trust; never use an IP, wildcard, scheme, port or path. Invalid entries
-fail startup. The controller cannot change this list.
+routes. Never expose them via Mini ingress. Enable the routes in the local
+mode-0600 config with `IMAGE_DELIVERY_FETCH_ENABLED=true` (recommended) and
+leave `IMAGE_DELIVERY_FETCH_ALLOWED_HOSTS=` empty so changing upstream video
+CDNs do not fall back to slow cross-border transfers. Security is enforced
+without a static CDN allowlist by:
+
+- Tailnet peer pinning (`IMAGE_DELIVERY_AWS_TAILNET_IP` only, never Mini ingress);
+- HTTPS port 443 only with valid FQDN (no raw IP, userinfo, or internal/reserved
+  suffixes such as `.internal`, `.local`, `.localhost`, `.ts.net`, `.arpa`);
+- Per-hop public-only DNS verification (rejecting private, loopback, link-local,
+  CGNAT/Tailnet, reserved, documentation, and NAT64 IP ranges) with pinned-IP
+  dialing and at most three redirects;
+- Video container magic-byte sniffing (`video/mp4`, `video/quicktime`,
+  `video/webm`), 300 MB per-file cap, 3 concurrent fetches, and 1 GiB spool cap.
+
+`IMAGE_DELIVERY_FETCH_ALLOWED_HOSTS` remains an optional extra host restriction
+for backward compatibility (comma-separated exact DNS names or leading-dot
+subdomains; invalid entries fail startup). Setting
+`IMAGE_DELIVERY_FETCH_ENABLED=false` explicitly disables the routes (404) even
+if a host list is present. The controller cannot change these settings.
 
 1. `POST /v1/fetch-objects/{id}` receives `source_url` and `max_bytes` only.
    SHA-256 of the exact COS key identifies the slot. Each HTTPS hop (443,
-   at most three redirects) requires an allowed name and all-public DNS answers;
+   at most three redirects) requires a non-internal FQDN (and optional host
+   restriction when configured) plus all-public DNS answers;
    a separate proxy-free transport dials a checked IP. Only a complete HTTP 200
    video is streamed to `fetch/<id>` and synced. No signed URL is persisted.
    Budget: 240 s total, 45 s idle, 300,000,000 bytes per file, three concurrent
@@ -144,6 +159,7 @@ objects or change image admission. See `docs/features/CC_VIDEO_DELIVERY.md`.
    IMAGE_DELIVERY_COS_HOST=<current private bucket virtual-host name>
    IMAGE_DELIVERY_COS_PREFIX=<current prefix without leading or trailing slash>
    IMAGE_DELIVERY_INGRESS_URL=
+   IMAGE_DELIVERY_FETCH_ENABLED=false
    IMAGE_DELIVERY_FETCH_ALLOWED_HOSTS=
    ```
 

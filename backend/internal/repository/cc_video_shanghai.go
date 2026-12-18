@@ -44,6 +44,9 @@ func (s *batchImageCOSDeliveryStore) fetchControl(ctx context.Context, key, suff
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	res, err := client.Do(req) //nolint:gosec // G704: validated private controller origin and hex object ID only.
 	if err != nil {
+		if verb != http.MethodDelete {
+			slog.Warn("cc_video.shanghai_fetch_fallback", "stage", shanghaiFetchStage(suffix), "reason", "transport_error")
+		}
 		return receipt, errFetchUnavailable
 	}
 	defer func() { _ = res.Body.Close() }()
@@ -68,12 +71,34 @@ func (s *batchImageCOSDeliveryStore) fetchControl(ctx context.Context, key, suff
 		if res.StatusCode == 404 || res.StatusCode == 405 {
 			s.shanghaiFetchUnsupportedUntil.Store(time.Now().Add(batchImageCOSShanghaiNotFoundBackoff).Unix())
 		}
+		if verb != http.MethodDelete {
+			slog.Warn("cc_video.shanghai_fetch_fallback", "stage", shanghaiFetchStage(suffix), "status", res.StatusCode, "code", sanitizeShanghaiFetchFallbackCode(failure.Code))
+		}
 		return receipt, errFetchUnavailable
 	}
 	if decoder.Decode(&receipt) != nil || !receipt.Valid() {
+		if verb != http.MethodDelete {
+			slog.Warn("cc_video.shanghai_fetch_fallback", "stage", shanghaiFetchStage(suffix), "reason", "invalid_receipt")
+		}
 		return receipt, errFetchUnavailable
 	}
 	return receipt, nil
+}
+
+func shanghaiFetchStage(suffix string) string {
+	if suffix == "/publish" {
+		return "publish"
+	}
+	return "stage"
+}
+
+func sanitizeShanghaiFetchFallbackCode(code string) string {
+	switch code {
+	case "upstream_temporary", "upstream_http_4xx", "cos_put_failed", "spool_full", "busy":
+		return code
+	default:
+		return "unknown"
+	}
 }
 
 func (s *batchImageCOSDeliveryStore) FetchAndPutCCVideoViaShanghai(ctx context.Context, key, target string) (shanghaidelivery.FetchObjectReceipt, error) {
