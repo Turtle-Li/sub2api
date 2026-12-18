@@ -3,6 +3,7 @@
 package repository
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -69,7 +70,7 @@ func TestCCVideoMarginHealthRollup(t *testing.T) {
 			require.Contains(t, next.Description, hit.Detail)
 			require.Equal(t, kind, next.Dimensions["incident"])
 			require.Equal(t, dimension, next.Dimensions["dimension"])
-			require.EqualValues(t, 9, next.Dimensions["hit_count"])
+			require.Equal(t, json.Number("9"), next.Dimensions["hit_count"])
 			old, err := ops.GetAlertEventByID(ctx, first.ID)
 			require.NoError(t, err)
 			require.Equal(t, "resolved", old.Status)

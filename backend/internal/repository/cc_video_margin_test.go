@@ -45,7 +45,7 @@ func TestVideoStudioReservationSQLRequiresTargetNotClosedList(t *testing.T) {
 	defer db.Close()
 	ctx := t.Context()
 	store := &apiKeyRepository{sql: db}
-	mock.ExpectQuery(`FROM groups g JOIN users.*lower\(btrim\(m.val\)\) ~ \$2 AND lower\(btrim\(m.val\)\) !~ \$3.*\?\| ARRAY.*video_model_registry_models`).WithArgs(7, service.VideoStudioUnknownVideoPattern, service.VideoStudioNonVideoMarkerPattern).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(9))
+	mock.ExpectQuery(`FROM groups g JOIN users.*'muse-video','muse-image','muse-spark'.*lower\(btrim\(m.val\)\) NOT IN \(SELECT unnest\(ARRAY\[.*video_model_registry_models.*\) AND lower\(btrim\(m.val\)\) ~ \$2 AND lower\(btrim\(m.val\)\) !~ \$3.*\?\| ARRAY.*video_model_registry_models`).WithArgs(7, service.VideoStudioUnknownVideoPattern, service.VideoStudioNonVideoMarkerPattern).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(9))
 	ids, err := store.VideoStudioGroupIDs(ctx, 7)
 	require.NoError(t, err)
 	require.Equal(t, []int64{9}, ids)
@@ -60,7 +60,7 @@ func TestVideoStudioReservationSQLRequiresTargetNotClosedList(t *testing.T) {
 	} {
 		ledger := videoJobLedger{&usageBillingRepository{db: db}, tc.table}
 		job := service.DurableVideoJob{UserID: 7, GroupID: 9, Model: tc.model}
-		mock.ExpectQuery(`FROM groups g JOIN users.*'models'\) \? \$3.*lower\(btrim\(m.val\)\) ~ \$5 AND lower\(btrim\(m.val\)\) !~ \$6.*user_allowed_groups`).WithArgs(7, 9, tc.model, false, service.VideoStudioUnknownVideoPattern, service.VideoStudioNonVideoMarkerPattern).WillReturnRows(sqlmock.NewRows([]string{"ok"}).AddRow(true))
+		mock.ExpectQuery(`FROM groups g JOIN users.*'models'\) \? \$3.*'muse-video','muse-image','muse-spark'.*lower\(btrim\(m.val\)\) NOT IN \(SELECT unnest\(ARRAY\[.*video_model_registry_models.*\) AND lower\(btrim\(m.val\)\) ~ \$5 AND lower\(btrim\(m.val\)\) !~ \$6.*user_allowed_groups`).WithArgs(7, 9, tc.model, false, service.VideoStudioUnknownVideoPattern, service.VideoStudioNonVideoMarkerPattern).WillReturnRows(sqlmock.NewRows([]string{"ok"}).AddRow(true))
 		if tc.table == ccVideoTable {
 			job.Lane = service.VideoLaneCC
 			mock.ExpectExec(`SELECT pg_advisory_xact_lock`).WithArgs("cc-video:7:9").WillReturnResult(sqlmock.NewResult(0, 1))

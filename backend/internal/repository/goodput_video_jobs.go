@@ -613,7 +613,7 @@ func (r videoJobLedger) checkStudioReservation(ctx context.Context, tx *sql.Tx, 
 		 AND NOT ((g.models_list_config->'models') ? 'seedance-2.0-mini' AND NOT ((g.models_list_config->'models') ?| ARRAY(`+videoStudioNonHiAPISQL+`)))
 		 AND (($3='muse-video' AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(g.models_list_config->'models') AS m(val)
 		                                      WHERE NOT (lower(btrim(m.val)) IN ('muse-video','muse-image','muse-spark')
-		                                                 OR (lower(btrim(m.val)) ~ $5 AND lower(btrim(m.val)) !~ $6))))
+		                                                 OR (lower(btrim(m.val)) NOT IN (`+videoStudioKnownModelsSQL+`) AND lower(btrim(m.val)) ~ $5 AND lower(btrim(m.val)) !~ $6))))
 		      OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(g.models_list_config->'models') AS m(val)
 		                    WHERE NOT (lower(btrim(m.val)) IN (`+videoStudioKnownModelsSQL+`)
 		                               OR (lower(btrim(m.val)) ~ $5 AND lower(btrim(m.val)) !~ $6))))
