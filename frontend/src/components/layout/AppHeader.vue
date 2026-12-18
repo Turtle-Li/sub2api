@@ -36,6 +36,7 @@
             <div
               v-for="tab in userTopNavTabs"
               :key="tab.key"
+              :data-test="`top-nav-${tab.key}`"
               class="group/nav relative"
             >
               <router-link
@@ -101,19 +102,17 @@
         class="flex shrink-0 items-center gap-2.5"
         data-test="studio-header-right"
       >
-        <!-- Prominent Direct AI CLI Entry -->
+        <!-- Compact Direct CLI Entry -->
         <router-link
           to="/settings/cli"
-          :title="isEnLocale ? 'Connect AI CLI' : '接入 CLI'"
-          :aria-label="isEnLocale ? 'Connect AI CLI' : '接入 CLI'"
+          :title="isEnLocale ? 'AI CLI Setup' : 'CLI 一键配置'"
+          :aria-label="isEnLocale ? 'AI CLI Setup' : 'CLI 一键配置'"
           data-test="header-ai-cli"
-          class="us-cli-cta inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-[12px] font-semibold transition-all active:scale-[0.98]"
+          class="us-cli-cta inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[12px] font-medium tracking-[0.01em] transition-all active:scale-[0.98]"
           :class="{ 'is-active': route.path.startsWith('/settings/cli') }"
         >
-          <span class="us-cli-cta-dot h-1.5 w-1.5 shrink-0 rounded-full" aria-hidden="true"></span>
-          <Icon name="terminal" size="xs" class="shrink-0" aria-hidden="true" />
-          <span class="hidden sm:inline">{{ isEnLocale ? 'Connect CLI' : '接入 CLI' }}</span>
-          <span class="sm:hidden">CLI</span>
+          <Icon name="terminal" size="xs" class="shrink-0 opacity-85" aria-hidden="true" />
+          <span>CLI</span>
         </router-link>
 
         <!-- Subtle Notification Trigger -->
@@ -1185,8 +1184,21 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
   if (isFeatureFlagEnabled(FeatureFlags.playground)) {
     studioChildren.push({ label: isEn ? 'Model Playground' : '模型调试台', desc: isEn ? 'Instant chat & compare' : '网页多模型即时对话', to: '/playground' })
   }
+
+  const modelsChildren: TopNavChild[] = []
   if (modelPlazaEnabled.value) {
-    studioChildren.push({ label: isEn ? 'Model Plaza' : '模型广场', desc: isEn ? 'Catalog & live pricing' : '全线模型与实时定价', to: { path: '/model-plaza', query: { embedded: '1' } } })
+    modelsChildren.push({
+      label: isEn ? 'Model Plaza' : '模型广场',
+      desc: isEn ? 'Catalog & live pricing' : '全线模型与实时定价',
+      to: { path: '/model-plaza', query: { embedded: '1' } },
+    })
+  }
+  if (channelStatusEnabled.value) {
+    modelsChildren.push({
+      label: isEn ? 'Model Status' : '模型状态',
+      desc: isEn ? 'Live availability & latency' : '实时可用性与延迟监控',
+      to: '/monitor',
+    })
   }
 
   const devChildren: TopNavChild[] = [
@@ -1198,9 +1210,6 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
   }
   if (isFeatureFlagEnabled(FeatureFlags.availableChannels)) {
     devChildren.push({ label: isEn ? 'Channels' : '可用渠道', desc: isEn ? 'Routes & multipliers' : '路由池与倍率查看', to: '/available-channels' })
-  }
-  if (channelStatusEnabled.value) {
-    devChildren.push({ label: isEn ? 'Node Status' : '模型健康状态', desc: isEn ? 'Live latency monitor' : '节点实时监控', to: '/monitor' })
   }
 
   const billingChildren: TopNavChild[] = []
@@ -1227,7 +1236,7 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
     })
   }
 
-  return [
+  const tabs: TopNavTab[] = [
     {
       key: 'overview',
       label: isEn ? 'Workspace' : '工作台',
@@ -1244,10 +1253,24 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
         p.startsWith('/image-studio') ||
         p.startsWith('/creative-canvas') ||
         p.startsWith('/batch-image') ||
-        p.startsWith('/playground') ||
-        p.startsWith('/model-plaza'),
+        p.startsWith('/playground'),
       children: studioChildren,
     },
+  ]
+
+  if (modelsChildren.length > 0) {
+    tabs.push({
+      key: 'models',
+      label: modelPlazaEnabled.value
+        ? (isEn ? 'Model Plaza' : '模型广场')
+        : (isEn ? 'Model Status' : '模型状态'),
+      to: modelsChildren[0].to,
+      active: p.startsWith('/model-plaza') || p.startsWith('/monitor') || p.startsWith('/status'),
+      children: modelsChildren.length > 1 ? modelsChildren : undefined,
+    })
+  }
+
+  tabs.push(
     {
       key: 'developer',
       label: isEn ? 'API & CLI' : 'API 与 CLI',
@@ -1255,7 +1278,6 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
       active:
         p.startsWith('/keys') ||
         p.startsWith('/available-channels') ||
-        p.startsWith('/monitor') ||
         p.startsWith('/settings/cli') ||
         p.startsWith('/settings/mcp'),
       children: devChildren,
@@ -1278,7 +1300,9 @@ const userTopNavTabs = computed<TopNavTab[]>(() => {
         p.startsWith('/redeem'),
       children: billingChildren,
     },
-  ]
+  )
+
+  return tabs
 })
 
 const user = computed(() => authStore.user)
