@@ -149,19 +149,65 @@ func (r *usageLogRepository) hydrateUsageLogTeamWallets(ctx context.Context, log
 		}
 	}
 
+	principalUserIDSet := make(map[int64]struct{})
+	principalUserIDs := make([]int64, 0)
 	for i := range logs {
 		rid := strings.TrimSpace(logs[i].RequestID)
-		if rid == "" {
+		if rid != "" {
+			if info, ok := byReqKey[reqKeyPair{RequestID: rid, APIKeyID: logs[i].APIKeyID}]; ok {
+				tid := info.TeamID
+				logs[i].TeamID = &tid
+				logs[i].TeamName = info.TeamName
+				logs[i].WalletScope = walletScopeTeam
+				continue
+			}
+			if info, ok := byCLIRef[rid]; ok {
+				tid := info.TeamID
+				logs[i].TeamID = &tid
+				logs[i].TeamName = info.TeamName
+				logs[i].WalletScope = walletScopeTeam
+				continue
+			}
+		}
+		if logs[i].UserID > 0 && logs[i].User != nil && service.IsTeamPrincipalEmail(logs[i].User.Email) {
+			if _, seen := principalUserIDSet[logs[i].UserID]; !seen {
+				principalUserIDSet[logs[i].UserID] = struct{}{}
+				principalUserIDs = append(principalUserIDs, logs[i].UserID)
+			}
+		}
+	}
+	if len(principalUserIDs) == 0 {
+		return nil
+	}
+
+	byPrincipal := make(map[int64]teamWalletSummary, len(principalUserIDs))
+	teamRows, err := r.sql.QueryContext(ctx, `
+		SELECT principal_user_id, id, COALESCE(name, '')
+		FROM teams
+		WHERE principal_user_id = ANY($1)`, pq.Array(principalUserIDs))
+	if err != nil {
+		if isUndefinedTableDBError(err) {
+			return nil
+		}
+		return err
+	}
+	defer func() { _ = teamRows.Close() }()
+	for teamRows.Next() {
+		var principalID, tid int64
+		var tname string
+		if scanErr := teamRows.Scan(&principalID, &tid, &tname); scanErr != nil {
+			return scanErr
+		}
+		byPrincipal[principalID] = teamWalletSummary{TeamID: tid, TeamName: tname}
+	}
+	if rowsErr := teamRows.Err(); rowsErr != nil {
+		return rowsErr
+	}
+	for i := range logs {
+		if logs[i].TeamID != nil {
 			continue
 		}
-		if info, ok := byReqKey[reqKeyPair{RequestID: rid, APIKeyID: logs[i].APIKeyID}]; ok {
-			tid := info.TeamID
-			logs[i].TeamID = &tid
-			logs[i].TeamName = info.TeamName
-			logs[i].WalletScope = walletScopeTeam
-			continue
-		}
-		if info, ok := byCLIRef[rid]; ok {
+		if info, ok := byPrincipal[logs[i].UserID]; ok {
 			tid := info.TeamID
 			logs[i].TeamID = &tid
 			logs[i].TeamName = info.TeamName

@@ -125,7 +125,7 @@ func (s *OpenAIGatewayService) BillVoiceEnrollment(ctx context.Context, key *API
 		return errors.New("enrollment settlement unavailable")
 	}
 	mode := "voice_enrollment"
-	log := &UsageLog{UserID: key.UserID, GroupID: key.GroupID, APIKeyID: key.ID, AccountID: a.ID, RequestID: op, Model: mode, MediaType: &mode, BillingMode: &mode, Currency: currency, ActualCost: amount, TotalCost: amount, RateMultiplier: 1, CreatedAt: time.Now()}
+	log := &UsageLog{UserID: ResolveUsageLogActorUserID(key, key.User), GroupID: key.GroupID, APIKeyID: key.ID, AccountID: a.ID, RequestID: op, Model: mode, MediaType: &mode, BillingMode: &mode, Currency: currency, ActualCost: amount, TotalCost: amount, RateMultiplier: 1, CreatedAt: time.Now()}
 	cost := &CostBreakdown{ActualCost: amount, TotalCost: amount, BillingMode: mode, settlementCurrency: currency}
 	_, err := applyUsageBilling(WithPermanentMediaFunding(ctx), op, log, &postUsageBillingParams{APIKey: key, User: key.User, Account: a, Cost: cost, AccountRateMultiplier: a.BillingRateMultiplier(), Platform: a.Platform, DisallowBonusBalance: true}, s.billingDeps(), s.usageBillingRepo)
 	if err != nil {

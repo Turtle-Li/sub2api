@@ -27,20 +27,31 @@
         @sort="(key, order) => $emit('sort', key, order)"
       >
         <template #cell-user="{ row }">
-          <div class="text-sm">
-            <button
-              v-if="row.user?.email"
-              class="font-medium text-primary-600 underline decoration-dashed underline-offset-2 transition-colors hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300"
-              @click="$emit('userClick', row.user_id, row.user?.email)"
-              :title="t('admin.usage.clickToViewBalance')"
-            >
-              {{ row.user.email }}
-            </button>
-            <span v-else class="font-medium text-gray-900 dark:text-white">-</span>
-            <span v-if="row.user?.deleted_at" class="ml-1 inline-flex items-center rounded px-1 py-px text-[10px] font-medium leading-tight bg-rose-100 text-rose-600 ring-1 ring-inset ring-rose-200 dark:bg-rose-500/20 dark:text-rose-400 dark:ring-rose-500/30">
-              {{ t('admin.usage.userDeletedBadge') }}
-            </span>
-            <span class="ml-1 text-gray-500 dark:text-gray-400">#{{ row.user_id }}</span>
+          <div class="space-y-0.5 text-sm">
+            <div class="flex flex-wrap items-center gap-x-1">
+              <button
+                v-if="row.user?.email"
+                class="font-medium text-primary-600 underline decoration-dashed underline-offset-2 transition-colors hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300"
+                @click="$emit('userClick', row.user_id, row.user?.email)"
+                :title="isTeamPrincipalEmail(row.user.email) ? row.user.email : t('admin.usage.clickToViewBalance')"
+              >
+                {{ displayUserLabel(row) }}
+              </button>
+              <span v-else class="font-medium text-gray-900 dark:text-white">-</span>
+              <span v-if="row.user?.deleted_at" class="inline-flex items-center rounded px-1 py-px text-[10px] font-medium leading-tight bg-rose-100 text-rose-600 ring-1 ring-inset ring-rose-200 dark:bg-rose-500/20 dark:text-rose-400 dark:ring-rose-500/30">
+                {{ t('admin.usage.userDeletedBadge') }}
+              </span>
+              <span class="text-gray-500 dark:text-gray-400">#{{ row.user_id }}</span>
+            </div>
+            <div v-if="isTeamWalletRow(row)" class="flex items-center">
+              <WalletScopeBadge
+                scope="team"
+                :team-id="row.team_id"
+                :team-name="row.team_name"
+                :show-personal="false"
+                size="xs"
+              />
+            </div>
           </div>
         </template>
 
@@ -606,6 +617,7 @@ function accountBilled(row: { total_cost?: number | null; account_stats_cost?: n
 import DataTable from '@/components/common/DataTable.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import IpGeoCell from '@/components/common/IpGeoCell.vue'
+import WalletScopeBadge from '@/components/common/WalletScopeBadge.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { fetchBatch, getEntry } from '@/utils/ipGeoLookup'
 import type { AdminUsageLog } from '@/types'
@@ -638,12 +650,31 @@ const emit = defineEmits<{
   sort: [key: string, order: 'asc' | 'desc']
   ipGeoBatchFailed: []
 }>()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const appStore = useAppStore()
 const copiedRequestId = ref<string | null>(null)
 const showAccountBilling = props.showAccountBilling
 const showUpstreamEndpoint = props.showUpstreamEndpoint
 const ipGeoBatchLoading = ref(false)
+
+const TEAM_PRINCIPAL_EMAIL_SUFFIX = '@team.sub2api.invalid'
+
+const isTeamPrincipalEmail = (email?: string | null): boolean => {
+  const normalized = (email || '').trim().toLowerCase()
+  return normalized.startsWith('team-principal-') && normalized.endsWith(TEAM_PRINCIPAL_EMAIL_SUFFIX)
+}
+
+const isTeamWalletRow = (row: AdminUsageLog): boolean =>
+  row.wallet_scope === 'team' ||
+  (row.team_id != null && row.team_id > 0) ||
+  isTeamPrincipalEmail(row.user?.email)
+
+const displayUserLabel = (row: AdminUsageLog): string => {
+  const email = row.user?.email?.trim() || ''
+  if (!isTeamPrincipalEmail(email)) return email
+  const isEn = String(locale?.value || '').toLowerCase().startsWith('en')
+  return isEn ? 'Team Shared Key' : '团队共享 Key'
+}
 
 const showIpGeoToolbar = computed(() => props.columns.some((col) => col.key === 'ip_address'))
 

@@ -3,11 +3,13 @@
 package repository
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -85,5 +87,63 @@ func TestMediaActivityInsertArgsIncludesMetaJSON(t *testing.T) {
 	}
 	if parsed.Instrumental == nil || !*parsed.Instrumental || parsed.DurationSec != 60 || parsed.Style != "cinematic" || !parsed.PersonalFallback {
 		t.Fatalf("unexpected parsed meta: %+v", parsed)
+	}
+}
+
+func TestHydrateUsageLogTeamWallets_RealMemberAndLegacyPrincipalFallback(t *testing.T) {
+	t.Parallel()
+
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	repo := &usageLogRepository{sql: db}
+	logs := []service.UsageLog{
+		{
+			UserID:    42,
+			APIKeyID:  101,
+			RequestID: "req-member-team",
+			User:      &service.User{ID: 42, Email: "alice@example.com"},
+		},
+		{
+			UserID:    200,
+			APIKeyID:  102,
+			RequestID: "req-legacy-service-zero",
+			User:      &service.User{ID: 200, Email: "team-principal-2@team.sub2api.invalid"},
+		},
+		{
+			UserID:    42,
+			APIKeyID:  101,
+			RequestID: "req-personal",
+			User:      &service.User{ID: 42, Email: "alice@example.com"},
+		},
+	}
+
+	mock.ExpectQuery(`SELECT tua\.request_id, tua\.api_key_id, tua\.team_id, COALESCE\(t\.name, ''\)`).
+		WillReturnRows(sqlmock.NewRows([]string{"request_id", "api_key_id", "team_id", "name"}).
+			AddRow("req-member-team", int64(101), int64(2), "Core R&D"))
+	mock.ExpectQuery(`SELECT twl\.ref_id, twl\.team_id, COALESCE\(t\.name, ''\)`).
+		WillReturnRows(sqlmock.NewRows([]string{"ref_id", "team_id", "name"}))
+	mock.ExpectQuery(`SELECT principal_user_id, id, COALESCE\(name, ''\)`).
+		WillReturnRows(sqlmock.NewRows([]string{"principal_user_id", "id", "name"}).
+			AddRow(int64(200), int64(2), "Core R&D"))
+
+	if err := repo.hydrateUsageLogTeamWallets(context.Background(), logs); err != nil {
+		t.Fatalf("hydrateUsageLogTeamWallets failed: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet sqlmock expectations: %v", err)
+	}
+
+	if logs[0].WalletScope != "team" || logs[0].TeamID == nil || *logs[0].TeamID != 2 || logs[0].TeamName != "Core R&D" {
+		t.Fatalf("expected member team log to resolve team metadata, got %+v", logs[0])
+	}
+	if logs[1].WalletScope != "team" || logs[1].TeamID == nil || *logs[1].TeamID != 2 || logs[1].TeamName != "Core R&D" {
+		t.Fatalf("expected legacy principal log to fall back to teams table, got %+v", logs[1])
+	}
+	if logs[2].WalletScope != "personal" || logs[2].TeamID != nil || logs[2].TeamName != "" {
+		t.Fatalf("expected personal log to stay personal, got %+v", logs[2])
 	}
 }

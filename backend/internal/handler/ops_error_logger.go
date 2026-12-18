@@ -1319,8 +1319,8 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			entry.APIKeyID = &apiKey.ID
 			// 有效 key 报错时快照前缀，key 之后被删也保留。
 			entry.APIKeyPrefix = keyPrefix(apiKey.Key, 8)
-			if apiKey.User != nil {
-				entry.UserID = &apiKey.User.ID
+			if actorUserID := opsErrorLogActorUserID(apiKey); actorUserID != nil {
+				entry.UserID = actorUserID
 			}
 			if apiKey.GroupID != nil {
 				entry.GroupID = apiKey.GroupID
@@ -1458,8 +1458,8 @@ func logOpsRecoveredUpstream(c *gin.Context, ops *service.OpsService, finalStatu
 	if apiKey != nil {
 		entry.APIKeyID = &apiKey.ID
 		entry.APIKeyPrefix = keyPrefix(apiKey.Key, 8)
-		if apiKey.User != nil {
-			entry.UserID = &apiKey.User.ID
+		if actorUserID := opsErrorLogActorUserID(apiKey); actorUserID != nil {
+			entry.UserID = actorUserID
 		}
 		if apiKey.GroupID != nil {
 			entry.GroupID = apiKey.GroupID
@@ -1473,6 +1473,27 @@ func logOpsRecoveredUpstream(c *gin.Context, ops *service.OpsService, finalStatu
 	}
 	applyOpsLatencyFieldsFromContext(c, entry)
 	enqueueOpsErrorLog(ops, entry)
+}
+
+func opsErrorLogActorUserID(apiKey *service.APIKey) *int64 {
+	if apiKey == nil {
+		return nil
+	}
+	hasExplicitActor := apiKey.OwnerUserID > 0 ||
+		apiKey.OwnerUser != nil ||
+		(apiKey.Team != nil && apiKey.Team.MemberUserID != nil && *apiKey.Team.MemberUserID > 0)
+	if apiKey.User == nil && !hasExplicitActor {
+		return nil
+	}
+	var fallback int64
+	if apiKey.User != nil {
+		fallback = apiKey.User.ID
+	}
+	actorID := apiKey.EffectiveUsageActorUserID(fallback)
+	if actorID <= 0 {
+		return nil
+	}
+	return &actorID
 }
 
 func opsRequestTypeFromContext(c *gin.Context) *int16 {
@@ -1646,8 +1667,8 @@ func logOpsStreamErrorValue(c *gin.Context, ops *service.OpsService, wireStatus 
 	if apiKey != nil {
 		entry.APIKeyID = &apiKey.ID
 		entry.APIKeyPrefix = keyPrefix(apiKey.Key, 8)
-		if apiKey.User != nil {
-			entry.UserID = &apiKey.User.ID
+		if actorUserID := opsErrorLogActorUserID(apiKey); actorUserID != nil {
+			entry.UserID = actorUserID
 		}
 		if apiKey.GroupID != nil {
 			entry.GroupID = apiKey.GroupID
