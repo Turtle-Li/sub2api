@@ -555,6 +555,15 @@ func probeLocalAudioFile(ctx context.Context, path string) *cliMediaStreamProbe 
 }
 
 func probeTTSFromServerHeadersOrBytes(ctx context.Context, headers http.Header, raw []byte, path string) *cliMediaStreamProbe {
+	// Older servers can label a video-only container's duration as measured
+	// audio. For shared container formats, prefer direct stream evidence.
+	if path != "" && ((len(raw) >= 8 && string(raw[4:8]) == "ftyp") ||
+		bytes.HasPrefix(raw, []byte("OggS")) || bytes.HasPrefix(raw, []byte{0x1a, 0x45, 0xdf, 0xa3})) {
+		if p := probeLocalMediaWithFFprobe(ctx, path); p != nil {
+			return p
+		}
+		path = "" // No second attempt if the local probe failed.
+	}
 	measuredRaw := firstNonEmpty(headers.Get("X-TTAPI-Audio-Measured"), headers.Get("X-TTAI-Audio-Measured"), headers.Get("X-Sub2-Audio-Measured"))
 	audioDurRaw := firstNonEmpty(headers.Get("X-TTAPI-Audio-Duration-Ms"), headers.Get("X-TTAI-Audio-Duration-Ms"), headers.Get("X-Sub2-Audio-Duration-Ms"))
 	containerDurRaw := firstNonEmpty(headers.Get("X-TTAPI-Container-Duration-Ms"), headers.Get("X-TTAI-Container-Duration-Ms"), headers.Get("X-Sub2-Container-Duration-Ms"))

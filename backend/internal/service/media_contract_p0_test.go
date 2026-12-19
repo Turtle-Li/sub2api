@@ -370,7 +370,8 @@ func (w *spyVideoMetaWriter) RecordVideoStudioMediaMetadata(_ context.Context, _
 	return nil
 }
 
-func TestVideoArchiveRaceLoserDoesNotOverwriteWinnerProbe(t *testing.T) {
+func silentMediaContractVideo(t *testing.T) []byte {
+	t.Helper()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not installed")
 	}
@@ -382,6 +383,20 @@ func TestVideoArchiveRaceLoserDoesNotOverwriteWinnerProbe(t *testing.T) {
 	require.NoError(t, err, string(out))
 	clip, err := os.ReadFile(clipPath)
 	require.NoError(t, err)
+	return clip
+}
+
+func TestProbeAudioMediaRejectsVideoOnlyDuration(t *testing.T) {
+	clip := silentMediaContractVideo(t)
+	sha, probe, _ := ProbeAudioMedia(context.Background(), clip, "audio/mp4")
+	require.Equal(t, ComputeBytesSHA256(clip), sha)
+	require.False(t, probe.Measured)
+	require.Zero(t, probe.EffectiveDurationMS())
+	require.Zero(t, BuildTTSTimingUnavailable("test", probe).ActualDurationMS)
+}
+
+func TestVideoArchiveRaceLoserDoesNotOverwriteWinnerProbe(t *testing.T) {
+	clip := silentMediaContractVideo(t)
 
 	// Losing worker (saveWon = false): must NOT call RecordVideoStudioMediaMetadata!
 	loseStore := &stubRaceLosingMediaCloudStore{saveWon: false}

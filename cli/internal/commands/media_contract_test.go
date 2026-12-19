@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -181,6 +182,23 @@ func TestCLIMediaContracts_BareTTSMismatchDoNotRetryAndImageArchiveSHA256(t *tes
 				w.Header().Set("Content-Type", "audio/mpeg")
 				w.Header().Set("X-TTAPI-Content-Sha256", computeCLIBytesSHA256(nonAudio))
 				_, _ = w.Write(nonAudio)
+			case "webp-matching-sha":
+				webp := makeTestWebPVP8XBytes(320, 180)
+				w.Header().Set("Content-Type", "audio/wav")
+				w.Header().Set("X-TTAPI-Content-Sha256", computeCLIBytesSHA256(webp))
+				_, _ = w.Write(webp)
+			case "pcm-error-text":
+				w.Header().Set("Content-Type", "audio/pcm")
+				_, _ = w.Write([]byte("upstream service unavailable"))
+			case "replay-conflicting-status", "replay-wrong-operation":
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("X-Idempotency-Replayed", "true")
+				if body["input"] == "replay-conflicting-status" {
+					w.Header().Del("X-TTAPI-Operation-Id")
+					_, _ = w.Write([]byte(`{"code":0,"data":{"operation_id":"op_bare_1","status":"failed","generation_status":"completed","audio_replayable":false}}`))
+				} else {
+					_, _ = w.Write([]byte(`{"code":0,"data":{"operation_id":"op_other","status":"completed","audio_replayable":false}}`))
+				}
 			case "empty-audio":
 				w.Header().Set("Content-Type", "audio/mpeg")
 				w.WriteHeader(http.StatusOK)
@@ -326,6 +344,10 @@ func TestCLIMediaContracts_BareTTSMismatchDoNotRetryAndImageArchiveSHA256(t *tes
 	checkPostBillingDoNotRetry("problem-json-200", keepPath, "TTS_MALFORMED_REPLAY_RECEIPT")
 	checkPostBillingDoNotRetry("html-200", keepPath, "TTS_INVALID_AUDIO_PAYLOAD")
 	checkPostBillingDoNotRetry("non-audio-matching-sha", keepPath, "TTS_INVALID_AUDIO_PAYLOAD")
+	checkPostBillingDoNotRetry("webp-matching-sha", keepPath, "TTS_INVALID_AUDIO_PAYLOAD")
+	checkPostBillingDoNotRetry("pcm-error-text", keepPath, "TTS_INVALID_AUDIO_PAYLOAD")
+	checkPostBillingDoNotRetry("replay-conflicting-status", keepPath, "TTS_MALFORMED_REPLAY_RECEIPT")
+	checkPostBillingDoNotRetry("replay-wrong-operation", keepPath, "TTS_MALFORMED_REPLAY_RECEIPT")
 	checkPostBillingDoNotRetry("empty-audio", keepPath, "TTS_EMPTY_AUDIO_RESPONSE")
 	checkPostBillingDoNotRetry("truncate-me", keepPath, "TTS_RESPONSE_READ_FAILED")
 	// Writing over an existing directory fails os.Rename -> must still return do_not_retry + op_bare_1.
@@ -461,30 +483,77 @@ func TestCLIMediaContracts_BareTTSMismatchDoNotRetryAndImageArchiveSHA256(t *tes
 	}
 }
 
-func TestProbeLocalWAVFile_StrictValidationAndBoundedRead(t *testing.T) {
-	makePCM16 := func(sampleRate, channels, numSamples int) []byte {
-		blockAlign := channels * 2
-		byteRate := sampleRate * blockAlign
-		dataSize := numSamples * blockAlign
-		buf := make([]byte, 44+dataSize)
-		copy(buf[0:4], "RIFF")
-		binary.LittleEndian.PutUint32(buf[4:8], uint32(36+dataSize))
-		copy(buf[8:12], "WAVE")
-		copy(buf[12:16], "fmt ")
-		binary.LittleEndian.PutUint32(buf[16:20], 16)
-		binary.LittleEndian.PutUint16(buf[20:22], 1)
-		binary.LittleEndian.PutUint16(buf[22:24], uint16(channels))
-		binary.LittleEndian.PutUint32(buf[24:28], uint32(sampleRate))
-		binary.LittleEndian.PutUint32(buf[28:32], uint32(byteRate))
-		binary.LittleEndian.PutUint16(buf[32:34], uint16(blockAlign))
-		binary.LittleEndian.PutUint16(buf[34:36], 16)
-		copy(buf[36:40], "data")
-		binary.LittleEndian.PutUint32(buf[40:44], uint32(dataSize))
-		return buf
+func TestTTSAudioPayloadAcceptsPCMWithoutContainer(t *testing.T) {
+	if reason, ok := validateCLITTSAudioPayload(make([]byte, 512), "audio/pcm", "pcm"); !ok {
+		t.Fatalf("PCM silence rejected: %s", reason)
 	}
+}
 
+func TestTTSVideoOnlyPayloadPreservesDestination(t *testing.T) {
+	for _, tool := range []string{"ffmpeg", "ffprobe"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skip(tool + " not installed")
+		}
+	}
+	video := filepath.Join(t.TempDir(), "silent.mp4")
+	if out, err := exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=navy:s=160x90:d=1:r=24", "-c:v", "mpeg4", video).CombinedOutput(); err != nil {
+		t.Fatalf("make silent video: %v, %s", err, out)
+	}
+	clip, err := os.ReadFile(video)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "audio/mp4")
+		w.Header().Set("X-TTAPI-Operation-Id", "op_silent")
+		w.Header().Set("X-TTAPI-Audio-Measured", "true")
+		w.Header().Set("X-TTAPI-Container-Duration-Ms", "1000")
+		w.Header().Set("X-TTAPI-Content-Sha256", computeCLIBytesSHA256(clip))
+		_, _ = w.Write(clip)
+	}))
+	defer srv.Close()
+	app, stdout, _ := newTestAppWithServer(t, srv.URL)
 	dir := t.TempDir()
-	valid := makePCM16(48000, 2, 24000) // 500ms
+	dest := filepath.Join(dir, "tts.m4a")
+	if err := os.WriteFile(dest, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code := app.Execute(context.Background(), []string{"tts", "generate", "--model", "qwen3-tts-flash", "--voice", "Cherry", "--text", "test", "--out", dest, "--json"})
+	if code == 0 || !strings.Contains(stdout.String(), "TTS_INVALID_AUDIO_PAYLOAD") || !strings.Contains(stdout.String(), "do_not_retry") || !strings.Contains(stdout.String(), "op_silent") {
+		t.Fatalf("expected non-retryable error, got %s", stdout)
+	}
+	if data, err := os.ReadFile(dest); err != nil || string(data) != "keep" {
+		t.Fatalf("original destination lost: %v", err)
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
+		t.Fatalf("unexpected files after rejection: %v, %v", files, err)
+	}
+}
+
+func makeCLITestPCM16(sampleRate, channels, numSamples int) []byte {
+	blockAlign := channels * 2
+	byteRate := sampleRate * blockAlign
+	dataSize := numSamples * blockAlign
+	buf := make([]byte, 44+dataSize)
+	copy(buf[0:4], "RIFF")
+	binary.LittleEndian.PutUint32(buf[4:8], uint32(36+dataSize))
+	copy(buf[8:12], "WAVE")
+	copy(buf[12:16], "fmt ")
+	binary.LittleEndian.PutUint32(buf[16:20], 16)
+	binary.LittleEndian.PutUint16(buf[20:22], 1)
+	binary.LittleEndian.PutUint16(buf[22:24], uint16(channels))
+	binary.LittleEndian.PutUint32(buf[24:28], uint32(sampleRate))
+	binary.LittleEndian.PutUint32(buf[28:32], uint32(byteRate))
+	binary.LittleEndian.PutUint16(buf[32:34], uint16(blockAlign))
+	binary.LittleEndian.PutUint16(buf[34:36], 16)
+	copy(buf[36:40], "data")
+	binary.LittleEndian.PutUint32(buf[40:44], uint32(dataSize))
+	return buf
+}
+
+func TestProbeLocalWAVFile_StrictValidationAndBoundedRead(t *testing.T) {
+	dir := t.TempDir()
+	valid := makeCLITestPCM16(48000, 2, 24000) // 500ms
 	validPath := filepath.Join(dir, "ok.wav")
 	_ = os.WriteFile(validPath, valid, 0o644)
 	p := probeLocalWAVFile(validPath)

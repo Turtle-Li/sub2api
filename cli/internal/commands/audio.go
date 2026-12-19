@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/cli/internal/client"
 )
@@ -227,37 +228,33 @@ func (a *App) cmdTTSSubmit(ctx context.Context, api *apiHelper, args []string, f
 	}
 	isJSONContent := mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")
 	if strings.EqualFold(headers.Get("X-Idempotency-Replayed"), "true") || isJSONContent {
-		var env struct {
-			Data struct {
-				OperationID     string `json:"operation_id"`
-				AudioAssetID    string `json:"audio_asset_id"`
-				AssetSaveStatus string `json:"asset_save_status"`
-				AssetSaveError  string `json:"asset_save_error"`
-			} `json:"data"`
-			OperationID     string `json:"operation_id"`
-			AudioAssetID    string `json:"audio_asset_id"`
-			AssetSaveStatus string `json:"asset_save_status"`
-			AssetSaveError  string `json:"asset_save_error"`
+		var receiptMap map[string]any
+		decodeErr := json.Unmarshal(raw, &receiptMap)
+		data, _ := receiptMap["data"].(map[string]any)
+		field := func(key string) string {
+			nested, _ := data[key].(string)
+			top, _ := receiptMap[key].(string)
+			return firstNonEmpty(nested, top)
 		}
-		if json.Unmarshal(raw, &env) == nil {
+		// Replays normally carry the operation ID in the body, not a header.
+		if decodeErr == nil {
+			opID = firstNonEmpty(opID, field("operation_id"))
+		}
+		if decodeErr == nil && isValidCLITTSReplayReceipt(receiptMap, opID) {
 			if bid := strings.TrimSpace(*boardID); bid != "" {
-				saveStatus := firstNonEmpty(env.Data.AssetSaveStatus, env.AssetSaveStatus)
-				replayedAssetID := firstNonEmpty(env.Data.AudioAssetID, env.AudioAssetID)
+				saveStatus := field("asset_save_status")
+				replayedAssetID := field("audio_asset_id")
 				if strings.EqualFold(saveStatus, "failed") || replayedAssetID == "" {
-					saveErrMsg := firstNonEmpty(env.Data.AssetSaveError, env.AssetSaveError, "canvas audio asset was not saved on original attempt")
-					replayedOpID := firstNonEmpty(env.Data.OperationID, env.OperationID, opID)
+					saveErrMsg := firstNonEmpty(field("asset_save_error"), "canvas audio asset was not saved on original attempt")
 					return nil, &client.APIError{
 						StatusCode:  http.StatusPartialContent,
 						Code:        "TTS_CANVAS_ASSET_SAVE_FAILED",
-						Message:     fmt.Sprintf("replayed TTS operation %s was already billed (binary is not replayable), and saving to canvas %s failed (%s). Do NOT regenerate with a new key; upload the original local audio file via `ttapi canvas audio-upload --board-id %s --kind tts --file <path>`", replayedOpID, bid, saveErrMsg, bid),
-						OperationID: replayedOpID,
+						Message:     fmt.Sprintf("replayed TTS operation %s was already billed (binary is not replayable), and saving to canvas %s failed (%s). Do NOT regenerate with a new key; upload the original local audio file via `ttapi canvas audio-upload --board-id %s --kind tts --file <path>`", opID, bid, saveErrMsg, bid),
+						OperationID: opID,
 						RetryPolicy: "do_not_retry",
 					}
 				}
 			}
-		}
-		var receiptMap map[string]any
-		if json.Unmarshal(raw, &receiptMap) == nil && isValidCLITTSReplayReceipt(receiptMap, opID) {
 			return map[string]any{
 				"replayed":        true,
 				"idempotency_key": key,
@@ -283,11 +280,23 @@ func (a *App) cmdTTSSubmit(ctx context.Context, api *apiHelper, args []string, f
 	if reason, ok := validateCLITTSAudioPayload(raw, mediaType, *format); !ok {
 		return nil, buildPaidTTSPostBillingError("TTS_INVALID_AUDIO_PAYLOAD", http.StatusBadGateway, opID, assetID, reason)
 	}
-	if err := writeBytesAtomic(*outPath, raw); err != nil {
+	var probe *cliMediaStreamProbe
+	err = writeBytesAtomicChecked(*outPath, raw, func(tmpPath string) error {
+		// Probe the exact bytes before publishing them. A missing probe is fine;
+		// a positive finding that a shared container has no audio is not.
+		probe = probeTTSFromServerHeadersOrBytes(ctx, headers, raw, tmpPath)
+		if probe.HasAudio != nil && !*probe.HasAudio {
+			return buildPaidTTSPostBillingError("TTS_INVALID_AUDIO_PAYLOAD", http.StatusBadGateway, opID, assetID, "media container has no audio stream")
+		}
+		return nil
+	})
+	if err != nil {
+		if _, ok := err.(*client.APIError); ok {
+			return nil, err
+		}
 		return nil, buildPaidTTSPostBillingError("TTS_OUTPUT_WRITE_FAILED", http.StatusInternalServerError, opID, assetID, fmt.Sprintf("failed to save local audio file: %v", err))
 	}
 	contentTypeResp := strings.TrimSpace(headers.Get("Content-Type"))
-	probe := probeTTSFromServerHeadersOrBytes(ctx, headers, raw, *outPath)
 	timingSource := firstNonEmpty(headers.Get("X-TTAPI-Timing-Source"), headers.Get("X-TTAI-Timing-Source"), headers.Get("X-Sub2-Timing-Source"), cliTTSTimingSourceUnavailable)
 	ttsTiming := &cliTTSTimingContract{
 		Text:         spoken,
@@ -529,10 +538,16 @@ func isValidCLITTSReplayReceipt(obj map[string]any, headerOpID string) bool {
 	if target["error"] != nil {
 		return false
 	}
-	statusStr, _ := target["status"].(string)
-	genStatusStr, _ := target["generation_status"].(string)
-	completed := strings.EqualFold(strings.TrimSpace(statusStr), "completed") ||
-		strings.EqualFold(strings.TrimSpace(genStatusStr), "completed")
+	completed := false
+	for _, key := range []string{"status", "generation_status"} {
+		if value, exists := target[key]; exists {
+			status, _ := value.(string)
+			if !strings.EqualFold(strings.TrimSpace(status), "completed") {
+				return false
+			}
+			completed = true
+		}
+	}
 	if !completed {
 		return false
 	}
@@ -544,10 +559,13 @@ func isValidCLITTSReplayReceipt(obj map[string]any, headerOpID string) bool {
 	opFromBody, _ := target["operation_id"].(string)
 	opFromTop, _ := obj["operation_id"].(string)
 	assetFromBody, _ := target["audio_asset_id"].(string)
-	if strings.TrimSpace(firstNonEmpty(opFromBody, opFromTop, assetFromBody, headerOpID)) == "" {
-		return false
+	operation := strings.TrimSpace(firstNonEmpty(headerOpID, opFromTop, opFromBody))
+	for _, id := range []string{opFromTop, opFromBody} {
+		if id = strings.TrimSpace(id); id != "" && id != operation {
+			return false
+		}
 	}
-	return true
+	return operation != "" || strings.TrimSpace(assetFromBody) != ""
 }
 
 func validateCLITTSAudioPayload(raw []byte, mediaType, reqFormat string) (string, bool) {
@@ -560,7 +578,7 @@ func validateCLITTSAudioPayload(raw []byte, mediaType, reqFormat string) (string
 		mediaType == "application/xml" ||
 		mediaType == "application/xhtml+xml" ||
 		strings.HasSuffix(mediaType, "+xml") ||
-		strings.HasPrefix(mediaType, "image/") {
+		strings.HasPrefix(mediaType, "image/") || strings.HasPrefix(mediaType, "video/") {
 		return fmt.Sprintf("server returned non-audio Content-Type %q", mediaType), false
 	}
 	trimmed := bytes.TrimSpace(raw)
@@ -580,9 +598,18 @@ func validateCLITTSAudioPayload(raw []byte, mediaType, reqFormat string) (string
 	if (trimmed[0] == '{' || trimmed[0] == '[') && json.Valid(trimmed) {
 		return "server returned JSON document instead of audio", false
 	}
+	// RIFF is shared by WAV, WebP and AVI. Its form type is required even if
+	// the server labels the response audio/wav or the caller requested PCM.
+	if bytes.HasPrefix(raw, []byte("RIFF")) && (len(raw) < 12 || string(raw[8:12]) != "WAVE") {
+		return "server returned a non-WAVE RIFF payload", false
+	}
 	// Raw containerless PCM is only accepted when explicitly requested or declared.
 	cleanFmt := strings.ToLower(strings.TrimSpace(reqFormat))
 	if cleanFmt == "pcm" || mediaType == "audio/pcm" || mediaType == "audio/l16" {
+		sniffed := http.DetectContentType(raw)
+		if strings.HasPrefix(sniffed, "image/") || (strings.HasPrefix(sniffed, "text/") && utf8.Valid(raw)) {
+			return "server returned an image or text instead of PCM samples", false
+		}
 		return "", true
 	}
 	if hasKnownAudioMagic(raw) {
@@ -634,6 +661,10 @@ func buildPaidTTSPostBillingError(code string, statusCode int, opID, assetID, de
 }
 
 func writeBytesAtomic(outPath string, data []byte) error {
+	return writeBytesAtomicChecked(outPath, data, nil)
+}
+
+func writeBytesAtomicChecked(outPath string, data []byte, check func(string) error) error {
 	dir := filepath.Dir(outPath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create output directory: %w", err)
@@ -655,6 +686,11 @@ func writeBytesAtomic(outPath string, data []byte) error {
 	}
 	if err := tmp.Close(); err != nil {
 		return err
+	}
+	if check != nil {
+		if err := check(tmpPath); err != nil {
+			return err
+		}
 	}
 	if err := os.Rename(tmpPath, outPath); err != nil {
 		return err

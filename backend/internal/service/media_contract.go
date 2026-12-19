@@ -626,9 +626,10 @@ func probeAudioStreamsWithFFprobe(ctx context.Context, data []byte) *MediaStream
 		return nil
 	}
 	probe, err := ParseFFprobeStreamJSON(out.Bytes())
-	if err != nil || probe == nil {
+	// A valid container duration (or a video track) is not evidence of audio.
+	// Only an audio stream may supply measured TTS headers and timing.
+	if err != nil || probe == nil || probe.HasAudio == nil || !*probe.HasAudio {
 		return nil
 	}
-	// Audio assets must never masquerade as video; strip incidental cover-art flags already skipped above.
 	return probe
 }
