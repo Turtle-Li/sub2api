@@ -161,6 +161,10 @@ export default defineConfig({
           text: '常见问题与排障',
           items: [
             { text: '高频问题速查总览', link: '/faq/' },
+            { text: '模型维护、临时下线与波动应对', link: '/faq/service-incidents-and-daily-issues' },
+            { text: '对话与编程工具日常问题', link: '/faq/coding-and-chat-daily' },
+            { text: '生图、视频、配音与画布问题', link: '/faq/creative-studio-daily' },
+            { text: '账号安全、扣费与团队问题', link: '/faq/account-security-and-billing-daily' },
             { text: 'HTTP 错误码与 Compact 排障', link: '/faq/error-codes' },
             { text: '客户端接入、网络与环境 FAQ', link: '/faq/client-and-network' },
             { text: '多模态生成、归档与退款 FAQ', link: '/faq/media-and-billing' },
@@ -224,7 +228,7 @@ export default defineConfig({
     },
 
     footer: {
-      message: 'TTAPI 官方文档中心 · 结构化知识库同步驱动',
+      message: 'TTAPI 官方文档中心',
       copyright: '模型可用性与实时售价以 <a href="https://ttapi.cloud/model-plaza" target="_blank" rel="noopener">模型广场</a> 当前展示为准',
     },
   },

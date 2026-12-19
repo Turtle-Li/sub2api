@@ -11,6 +11,7 @@ import {
   Check,
   MessageSquare,
   ArrowUpRight,
+  ArrowDown,
   Radio,
   ThumbsUp,
   ThumbsDown,
@@ -52,10 +53,12 @@ interface ChatMessage {
 
 const props = defineProps<{
   open: boolean
+  initialQuery?: string
 }>()
 
 const emit = defineEmits<{
   (e: 'close'): void
+  (e: 'consumed-initial-query'): void
 }>()
 
 const router = useRouter()
@@ -71,10 +74,71 @@ const COOLDOWN_STORAGE_KEY = `ttapi_support_closed_until:${TTAPI_KB_PROFILE.kbId
 const inputText = ref('')
 const sending = ref(false)
 const copiedWechat = ref(false)
-const activeModeLabel = ref<'AI 知识库就绪' | 'AI 流式推理' | '毫秒级本地知识库' | '对话已主动关闭'>('AI 知识库就绪')
+const isComposing = ref(false)
+let lastCompositionEndAt = 0
+const showScrollBottomBtn = ref(false)
 const messages = ref<ChatMessage[]>([])
+const drawerEl = ref<HTMLElement | null>(null)
 const scrollBox = ref<HTMLElement | null>(null)
 const inputEl = ref<HTMLTextAreaElement | null>(null)
+
+// Smooth streaming drip queue so batched/fallback chunks still flow top-to-bottom naturally
+let streamRafId: number | null = null
+let streamPendingQueue = ''
+let streamTargetMsg: ChatMessage | null = null
+let streamDoneResolvers: Array<() => void> = []
+
+function resetStreamPump() {
+  if (streamRafId !== null && typeof window !== 'undefined') {
+    window.cancelAnimationFrame(streamRafId)
+    streamRafId = null
+  }
+  streamPendingQueue = ''
+  streamTargetMsg = null
+  const resolvers = streamDoneResolvers.splice(0)
+  for (const r of resolvers) r()
+}
+
+function pumpStreamFrame() {
+  streamRafId = null
+  if (!streamTargetMsg || !streamPendingQueue) {
+    const resolvers = streamDoneResolvers.splice(0)
+    for (const r of resolvers) r()
+    return
+  }
+  const backlog = streamPendingQueue.length
+  const step = backlog > 240 ? 22 : backlog > 100 ? 12 : backlog > 36 ? 6 : 3
+  streamTargetMsg.content += streamPendingQueue.slice(0, step)
+  streamPendingQueue = streamPendingQueue.slice(step)
+  updateScrollBottomIndicator()
+  if (streamPendingQueue.length > 0 && typeof window !== 'undefined') {
+    streamRafId = window.requestAnimationFrame(pumpStreamFrame)
+  } else {
+    const resolvers = streamDoneResolvers.splice(0)
+    for (const r of resolvers) r()
+  }
+}
+
+function enqueueStreamText(msg: ChatMessage, text: string) {
+  if (!text) return
+  streamTargetMsg = msg
+  streamPendingQueue += text
+  if (typeof window === 'undefined') {
+    msg.content += streamPendingQueue
+    streamPendingQueue = ''
+    return
+  }
+  if (streamRafId === null) {
+    streamRafId = window.requestAnimationFrame(pumpStreamFrame)
+  }
+}
+
+function waitStreamDrain(): Promise<void> {
+  if (!streamPendingQueue && streamRafId === null) return Promise.resolve()
+  return new Promise((resolve) => {
+    streamDoneResolvers.push(resolve)
+  })
+}
 
 // Anti-proxy short-lived signed session token (bound to IP + UA on edge)
 const sessionToken = ref('')
@@ -110,9 +174,6 @@ function startCooldownTicker() {
       } catch {
         // ignore storage restrictions
       }
-      if (activeModeLabel.value === '对话已主动关闭') {
-        activeModeLabel.value = 'AI 知识库就绪'
-      }
       if (cooldownTimer !== null) {
         window.clearInterval(cooldownTimer)
         cooldownTimer = null
@@ -128,7 +189,6 @@ function activateSessionCooldown(retryAfterSec: number, blockedUntil?: number) {
       : Date.now() + Math.max(60, retryAfterSec || 1800) * 1000
   sessionClosedUntil.value = target
   nowTick.value = Date.now()
-  activeModeLabel.value = '对话已主动关闭'
   if (typeof window !== 'undefined') {
     try {
       window.sessionStorage.setItem(COOLDOWN_STORAGE_KEY, String(target))
@@ -180,7 +240,6 @@ onMounted(() => {
       if (saved > Date.now()) {
         sessionClosedUntil.value = saved
         nowTick.value = Date.now()
-        activeModeLabel.value = '对话已主动关闭'
         startCooldownTicker()
       }
     } catch {
@@ -189,7 +248,24 @@ onMounted(() => {
   }
 })
 
+watch(
+  drawerEl,
+  (el, prev) => {
+    if (prev) {
+      prev.removeEventListener('wheel', handleDrawerWheel)
+    }
+    if (el) {
+      el.addEventListener('wheel', handleDrawerWheel, { passive: false })
+    }
+  },
+  { flush: 'post' }
+)
+
 onBeforeUnmount(() => {
+  if (drawerEl.value) {
+    drawerEl.value.removeEventListener('wheel', handleDrawerWheel)
+  }
+  resetStreamPump()
   if (cooldownTimer !== null && typeof window !== 'undefined') {
     window.clearInterval(cooldownTimer)
     cooldownTimer = null
@@ -205,33 +281,93 @@ const starterQuestions = [
   '加入团队后怎么把 Key 切到团队钱包？',
 ]
 
+function autoResizeInput() {
+  const el = inputEl.value
+  if (!el) return
+  el.style.height = '30px'
+  const nextHeight = Math.min(112, Math.max(30, el.scrollHeight))
+  el.style.height = `${nextHeight}px`
+}
+
+function clearComposer() {
+  inputText.value = ''
+  if (inputEl.value) {
+    inputEl.value.value = ''
+    inputEl.value.style.height = '30px'
+  }
+  void nextTick(() => {
+    if (inputEl.value && inputText.value === '') {
+      inputEl.value.value = ''
+      inputEl.value.style.height = '30px'
+    }
+  })
+}
+
+function updateScrollBottomIndicator() {
+  const box = scrollBox.value
+  if (!box) {
+    showScrollBottomBtn.value = false
+    return
+  }
+  const distanceToBottom = box.scrollHeight - box.scrollTop - box.clientHeight
+  showScrollBottomBtn.value = messages.value.length > 0 && distanceToBottom > 90
+}
+
+function scrollToBottom(smooth = false) {
+  void nextTick(() => {
+    const box = scrollBox.value
+    if (!box) return
+    if (smooth && typeof box.scrollTo === 'function') {
+      box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' })
+    } else {
+      box.scrollTop = box.scrollHeight
+    }
+    showScrollBottomBtn.value = false
+  })
+}
+
+function scrollMessageToTop(msgId: string) {
+  void nextTick(() => {
+    const box = scrollBox.value
+    if (!box) return
+    const target = box.querySelector<HTMLElement>(`[data-msg-id="${msgId}"]`)
+    if (target) {
+      const targetTop = Math.max(0, target.offsetTop - 12)
+      if (typeof box.scrollTo === 'function') {
+        box.scrollTo({ top: targetTop, behavior: 'smooth' })
+      } else {
+        box.scrollTop = targetTop
+      }
+    }
+    updateScrollBottomIndicator()
+  })
+}
+
 watch(
-  () => props.open,
-  async (val) => {
+  () => [props.open, props.initialQuery] as const,
+  async ([val, pendingQ]) => {
     if (val) {
       if (!isSessionClosed.value) {
         void ensureSessionToken()
       }
       await nextTick()
+      autoResizeInput()
+      if (pendingQ && pendingQ.trim() && !isSessionClosed.value && !sending.value) {
+        const q = pendingQ.trim()
+        emit('consumed-initial-query')
+        void sendQuestion(q)
+        return
+      }
       if (!isSessionClosed.value) {
         inputEl.value?.focus()
       }
-      if (messages.value.length > 0) {
-        scrollToBottom()
-      } else if (scrollBox.value) {
+      if (messages.value.length === 0 && scrollBox.value) {
         scrollBox.value.scrollTop = 0
       }
+      updateScrollBottomIndicator()
     }
   }
 )
-
-function scrollToBottom() {
-  void nextTick(() => {
-    if (scrollBox.value) {
-      scrollBox.value.scrollTop = scrollBox.value.scrollHeight
-    }
-  })
-}
 
 function escapeHtml(raw: string): string {
   return raw
@@ -277,6 +413,10 @@ function renderSafeMarkdown(md: string): string {
       htmlParts.push('<div class="tt-chat-gap"></div>')
     } else if (trimmed.startsWith('### ')) {
       htmlParts.push(`<div class="tt-chat-h3">${trimmed.slice(4)}</div>`)
+    } else if (trimmed.startsWith('## ')) {
+      htmlParts.push(`<div class="tt-chat-h2">${trimmed.slice(3)}</div>`)
+    } else if (trimmed.startsWith('# ')) {
+      htmlParts.push(`<div class="tt-chat-h2">${trimmed.slice(2)}</div>`)
     } else if (trimmed.startsWith('&gt; ')) {
       htmlParts.push(`<div class="tt-chat-quote">${trimmed.slice(5)}</div>`)
     } else if (/^[-*]\s+/.test(trimmed)) {
@@ -332,7 +472,7 @@ function runLocalKnowledgeFallback(query: string): {
   if (res.hits.length === 0) {
     return {
       content:
-        '暂未在官方知识库中检索到直接匹配内容。\n\n' +
+        '暂时没有在官方文档中找到直接匹配的说明。\n\n' +
         '建议换个关键词（例如模型名 `Seedance` / `可灵`、错误码 `401/403/429` 或 `CC Switch`），' +
         '或直接联系人工客服微信 **`Turtle_Li`** 并附上脱敏报错信息：[打开排障模板](/faq/support)。',
       citations: [],
@@ -347,7 +487,7 @@ function runLocalKnowledgeFallback(query: string): {
     .slice(0, 480)
 
   const parts: string[] = [
-    `已从官方知识库命中 **${primary.title}**（${primary.category}）：`,
+    `为你找到相关文档 **${primary.title}**（${primary.category}）：`,
     '',
     cleanSnippet + (primary.content.length > 480 ? '…' : ''),
   ]
@@ -369,10 +509,12 @@ function runLocalKnowledgeFallback(query: string): {
 }
 
 async function sendQuestion(rawQuestion?: string) {
-  const text = (rawQuestion ?? inputText.value).trim()
+  const sourceText = rawQuestion !== undefined ? rawQuestion : (inputEl.value?.value ?? inputText.value)
+  const text = sourceText.trim()
   if (!text || sending.value || isSessionClosed.value) return
 
-  inputText.value = ''
+  clearComposer()
+  resetStreamPump()
   sending.value = true
 
   const userMsg: ChatMessage = {
@@ -380,7 +522,7 @@ async function sendQuestion(rawQuestion?: string) {
     role: 'user',
     content: text,
   }
-  const assistantMsg: ChatMessage = {
+  const initialAssistantMsg: ChatMessage = {
     id: `a-${Date.now() + 1}`,
     role: 'assistant',
     content: '',
@@ -393,8 +535,11 @@ async function sendQuestion(rawQuestion?: string) {
     feedbackSubmitted: false,
   }
 
-  messages.value.push(userMsg, assistantMsg)
-  scrollToBottom()
+  messages.value.push(userMsg, initialAssistantMsg)
+  // Always mutate the Vue reactive proxy stored in messages.value (not the raw object)
+  // so every streamed delta renders incrementally in real time.
+  const assistantMsg = messages.value[messages.value.length - 1]
+  scrollMessageToTop(userMsg.id)
 
   const payloadMessages = messages.value
     .filter((m) => m.id !== assistantMsg.id && m.content.trim().length > 0)
@@ -496,12 +641,9 @@ async function sendQuestion(rawQuestion?: string) {
               if (parsed.mode === 'session_closed' || parsed.session_closed) {
                 assistantMsg.mode = 'session_closed'
                 activateSessionCooldown(parsed.retry_after_sec || 1800, parsed.blocked_until)
-              } else {
-                activeModeLabel.value = parsed.mode === 'llm_rag' ? 'AI 流式推理' : '毫秒级本地知识库'
               }
             } else if (currentEvent === 'delta' && typeof parsed.text === 'string') {
-              assistantMsg.content += parsed.text
-              scrollToBottom()
+              enqueueStreamText(assistantMsg, parsed.text)
             }
           } catch {
             // ignore malformed sse fragment
@@ -510,25 +652,28 @@ async function sendQuestion(rawQuestion?: string) {
       }
     }
 
+    await waitStreamDrain()
+
     if (!assistantMsg.content.trim()) {
       const fallback = runLocalKnowledgeFallback(text)
-      assistantMsg.content = fallback.content
       assistantMsg.citations = fallback.citations
       assistantMsg.liveSources = fallback.liveSources
       assistantMsg.mode = 'local_kb'
+      enqueueStreamText(assistantMsg, fallback.content)
+      await waitStreamDrain()
     }
   } catch {
     // Seamless client-side hybrid retrieval fallback (works in static preview / offline)
     const fallback = runLocalKnowledgeFallback(text)
-    assistantMsg.content = fallback.content
     assistantMsg.citations = fallback.citations
     assistantMsg.liveSources = fallback.liveSources
     assistantMsg.mode = 'local_kb'
-    activeModeLabel.value = '毫秒级本地知识库'
+    enqueueStreamText(assistantMsg, fallback.content)
+    await waitStreamDrain()
   } finally {
     assistantMsg.streaming = false
     sending.value = false
-    scrollToBottom()
+    void nextTick(() => updateScrollBottomIndicator())
   }
 }
 
@@ -574,7 +719,9 @@ function handleCitationClick(route: string) {
 }
 
 function clearChat() {
+  resetStreamPump()
   messages.value = []
+  showScrollBottomBtn.value = false
 }
 
 async function copyWechat() {
@@ -590,7 +737,51 @@ async function copyWechat() {
   }
 }
 
+function handleCompositionStart() {
+  isComposing.value = true
+}
+
+function handleCompositionEnd() {
+  isComposing.value = false
+  lastCompositionEndAt = typeof performance !== 'undefined' ? performance.now() : Date.now()
+  autoResizeInput()
+}
+
+function handleDrawerWheel(e: WheelEvent) {
+  const box = scrollBox.value
+  const target = e.target as Node | null
+  // Wheel events on header/footer/empty gaps inside drawer must never scroll the page behind
+  if (!box || !target || !box.contains(target)) {
+    // Allow scrolling inside multi-line textarea if it overflows
+    const ta = inputEl.value
+    if (ta && target && ta.contains(target) && ta.scrollHeight > ta.clientHeight) {
+      const atTop = ta.scrollTop <= 0 && e.deltaY < 0
+      const atBottom = ta.scrollTop + ta.clientHeight >= ta.scrollHeight - 1 && e.deltaY > 0
+      if (atTop || atBottom) {
+        e.preventDefault()
+      }
+      return
+    }
+    e.preventDefault()
+    return
+  }
+
+  const maxScroll = box.scrollHeight - box.clientHeight
+  if (maxScroll <= 0) {
+    e.preventDefault()
+    return
+  }
+  const atTop = box.scrollTop <= 0 && e.deltaY < 0
+  const atBottom = box.scrollTop >= maxScroll - 1 && e.deltaY > 0
+  if (atTop || atBottom) {
+    e.preventDefault()
+  }
+}
+
 function handleKeydown(e: KeyboardEvent) {
+  const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+  const isImeEvent = e.isComposing || isComposing.value || e.keyCode === 229 || now - lastCompositionEndAt < 80
+  if (isImeEvent) return
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault()
     void sendQuestion()
@@ -601,7 +792,13 @@ function handleKeydown(e: KeyboardEvent) {
 <template>
   <Teleport to="body">
     <transition name="tt-drawer-fade">
-      <div v-if="open" class="tt-support-drawer" role="dialog" aria-label="TTAPI AI 智能客服">
+      <div
+        v-if="open"
+        ref="drawerEl"
+        class="tt-support-drawer"
+        role="dialog"
+        aria-label="TTAPI AI 智能客服"
+      >
       <!-- Header -->
       <header class="tt-sd-head">
         <div class="tt-sd-brand">
@@ -609,10 +806,10 @@ function handleKeydown(e: KeyboardEvent) {
             <Sparkles :size="16" />
           </span>
           <div>
-            <div class="tt-sd-title">TTAPI AI 智能客服</div>
-            <div class="tt-sd-status">
-              <span class="tt-sd-dot"></span>
-              <span>{{ activeModeLabel }} · 41 篇文档 / 227 切片</span>
+            <div class="tt-sd-title">TTAPI 智能客服</div>
+            <div v-if="isSessionClosed" class="tt-sd-status is-closed">
+              <span class="tt-sd-dot is-closed"></span>
+              <span>对话已暂时关闭</span>
             </div>
           </div>
         </div>
@@ -633,133 +830,147 @@ function handleKeydown(e: KeyboardEvent) {
       </header>
 
       <!-- Conversation Body -->
-      <div ref="scrollBox" class="tt-sd-body">
-        <!-- Empty / Welcome State -->
-        <div v-if="messages.length === 0" class="tt-sd-welcome">
-          <div class="tt-sd-welcome-card">
-            <p class="tt-sd-welcome-title">你好！我可以帮你查文档、排报错、选模型</p>
-            <p class="tt-sd-welcome-sub">
-              基于 TTAPI 官方结构化知识库实时检索，每条回答均附带原文跳转链接；涉及实时模型价格与渠道健康时自动联动线上只读接口。
-            </p>
-          </div>
-
-          <div v-if="!isSessionClosed" class="tt-sd-starters-label">试试直接问我：</div>
-          <div v-if="!isSessionClosed" class="tt-sd-starters">
-            <button
-              v-for="q in starterQuestions"
-              :key="q"
-              type="button"
-              class="tt-sd-starter-btn"
-              @click="sendQuestion(q)"
-            >
-              <span>{{ q }}</span>
-              <ArrowUpRight :size="14" class="tt-sd-starter-arrow" />
-            </button>
-          </div>
-        </div>
-
-        <!-- Messages -->
-        <div v-else class="tt-sd-messages">
-          <div
-            v-for="msg in messages"
-            :key="msg.id"
-            class="tt-sd-msg"
-            :class="msg.role === 'user' ? 'is-user' : 'is-assistant'"
-          >
-            <div v-if="msg.role === 'user'" class="tt-sd-bubble-user">
-              {{ msg.content }}
+      <div class="tt-sd-body-wrap">
+        <div ref="scrollBox" class="tt-sd-body" @scroll="updateScrollBottomIndicator">
+          <!-- Empty / Welcome State -->
+          <div v-if="messages.length === 0" class="tt-sd-welcome">
+            <div class="tt-sd-welcome-card">
+              <p class="tt-sd-welcome-title">你好！我可以帮你查文档、排报错、选模型</p>
+              <p class="tt-sd-welcome-sub">
+                支持接入配置、模型选型、CLI 与报错排查，回答均附原文链接。
+              </p>
             </div>
 
-            <div v-else class="tt-sd-bubble-ai">
-              <div v-if="msg.liveSources && msg.liveSources.length > 0" class="tt-sd-live-strip">
-                <Radio :size="12" />
-                <span>
-                  已关联实时参考：{{
-                    msg.liveSources
-                      .map((s) => (s === 'catalog' || s === 'pricing' ? '模型目录' : s === 'model-status' || s === 'status' ? '服务状态' : 'CLI 清单'))
-                      .join(' · ')
-                  }}
-                </span>
-              </div>
-
-              <div
-                class="tt-sd-md"
-                v-html="renderSafeMarkdown(msg.content || (msg.streaming ? '正在检索知识库并生成回答…' : ''))"
-              ></div>
-
-              <span v-if="msg.streaming" class="tt-sd-cursor" aria-hidden="true"></span>
-
-              <!-- Grounded Citations -->
-              <div v-if="!msg.streaming && msg.citations && msg.citations.length > 0" class="tt-sd-citations">
-                <div class="tt-sd-cit-label">
-                  <BookOpen :size="12" />
-                  <span>官方文档依据（点击直达）</span>
-                </div>
-                <div class="tt-sd-cit-list">
-                  <button
-                    v-for="cit in msg.citations"
-                    :key="cit.id + cit.route"
-                    type="button"
-                    class="tt-sd-cit-card"
-                    @click="handleCitationClick(cit.route)"
-                  >
-                    <div class="tt-sd-cit-meta">{{ cit.category }}</div>
-                    <div class="tt-sd-cit-title">
-                      {{ cit.title === cit.section ? cit.title : `${cit.title} · ${cit.section}` }}
-                    </div>
-                  </button>
-                </div>
-              </div>
-
-              <!-- Self-Evolution Feedback Bar -->
-              <div
-                v-if="!msg.streaming && msg.content && msg.mode !== 'guardrail_blocked' && msg.mode !== 'session_closed'"
-                class="tt-sd-feedback"
+            <div v-if="!isSessionClosed" class="tt-sd-starters-label">试试直接问我：</div>
+            <div v-if="!isSessionClosed" class="tt-sd-starters">
+              <button
+                v-for="q in starterQuestions"
+                :key="q"
+                type="button"
+                class="tt-sd-starter-btn"
+                @click="sendQuestion(q)"
               >
-                <template v-if="!msg.feedbackSubmitted">
-                  <span class="tt-sd-fb-label">这条回答有帮助吗？</span>
-                  <div class="tt-sd-fb-btns">
+                <span>{{ q }}</span>
+                <ArrowUpRight :size="14" class="tt-sd-starter-arrow" />
+              </button>
+            </div>
+          </div>
+
+          <!-- Messages -->
+          <div v-else class="tt-sd-messages">
+            <div
+              v-for="msg in messages"
+              :key="msg.id"
+              :data-msg-id="msg.id"
+              class="tt-sd-msg"
+              :class="msg.role === 'user' ? 'is-user' : 'is-assistant'"
+            >
+              <div v-if="msg.role === 'user'" class="tt-sd-bubble-user">
+                {{ msg.content }}
+              </div>
+
+              <div v-else class="tt-sd-bubble-ai">
+                <div v-if="msg.liveSources && msg.liveSources.length > 0" class="tt-sd-live-strip">
+                  <Radio :size="12" />
+                  <span>
+                    已同步实时数据：{{
+                      msg.liveSources
+                        .map((s) => (s === 'catalog' || s === 'pricing' ? '模型价格' : s === 'model-status' || s === 'status' ? '服务状态' : 'CLI 版本'))
+                        .join(' · ')
+                    }}
+                  </span>
+                </div>
+
+                <div
+                  class="tt-sd-md"
+                  v-html="renderSafeMarkdown(msg.content || (msg.streaming ? '正在思考…' : ''))"
+                ></div>
+
+                <span v-if="msg.streaming" class="tt-sd-cursor" aria-hidden="true"></span>
+
+                <!-- Grounded Citations -->
+                <div v-if="!msg.streaming && msg.citations && msg.citations.length > 0" class="tt-sd-citations">
+                  <div class="tt-sd-cit-label">
+                    <BookOpen :size="12" />
+                    <span>相关文档</span>
+                  </div>
+                  <div class="tt-sd-cit-list">
                     <button
+                      v-for="cit in msg.citations"
+                      :key="cit.id + cit.route"
                       type="button"
-                      class="tt-sd-fb-btn"
-                      :class="{ 'is-active': msg.feedback === 'up' }"
-                      title="有帮助"
-                      @click="submitFeedback(msg, 'up')"
+                      class="tt-sd-cit-card"
+                      @click="handleCitationClick(cit.route)"
                     >
-                      <ThumbsUp :size="12" />
-                      <span>有帮助</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="tt-sd-fb-btn"
-                      :class="{ 'is-active': msg.feedback === 'down' }"
-                      title="没解决，提交审核优化文档"
-                      @click="submitFeedback(msg, 'down')"
-                    >
-                      <ThumbsDown :size="12" />
-                      <span>没解决</span>
+                      <div class="tt-sd-cit-meta">{{ cit.category }}</div>
+                      <div class="tt-sd-cit-title">
+                        {{ cit.title === cit.section ? cit.title : `${cit.title} · ${cit.section}` }}
+                      </div>
                     </button>
                   </div>
-                </template>
-                <span v-else class="tt-sd-fb-done">
-                  {{ msg.feedback === 'up' ? '感谢反馈！' : '已记录至官方知识库待审核清单，感谢帮助完善文档。' }}
-                </span>
+                </div>
 
-                <div v-if="msg.feedbackOpen && !msg.feedbackSubmitted" class="tt-sd-fb-reasons">
-                  <button
-                    v-for="r in feedbackReasons"
-                    :key="r"
-                    type="button"
-                    class="tt-sd-fb-chip"
-                    @click="submitFeedback(msg, 'down', r)"
-                  >
-                    {{ r }}
-                  </button>
+                <!-- Self-Evolution Feedback Bar -->
+                <div
+                  v-if="!msg.streaming && msg.content && msg.mode !== 'guardrail_blocked' && msg.mode !== 'session_closed'"
+                  class="tt-sd-feedback"
+                >
+                  <template v-if="!msg.feedbackSubmitted">
+                    <span class="tt-sd-fb-label">这条回答有帮助吗？</span>
+                    <div class="tt-sd-fb-btns">
+                      <button
+                        type="button"
+                        class="tt-sd-fb-btn"
+                        :class="{ 'is-active': msg.feedback === 'up' }"
+                        title="有帮助"
+                        @click="submitFeedback(msg, 'up')"
+                      >
+                        <ThumbsUp :size="12" />
+                        <span>有帮助</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="tt-sd-fb-btn"
+                        :class="{ 'is-active': msg.feedback === 'down' }"
+                        title="没解决，提交反馈帮助完善文档"
+                        @click="submitFeedback(msg, 'down')"
+                      >
+                        <ThumbsDown :size="12" />
+                        <span>没解决</span>
+                      </button>
+                    </div>
+                  </template>
+                  <span v-else class="tt-sd-fb-done">
+                    {{ msg.feedback === 'up' ? '感谢反馈！' : '已收到反馈，感谢帮助我们持续改进。' }}
+                  </span>
+
+                  <div v-if="msg.feedbackOpen && !msg.feedbackSubmitted" class="tt-sd-fb-reasons">
+                    <button
+                      v-for="r in feedbackReasons"
+                      :key="r"
+                      type="button"
+                      class="tt-sd-fb-chip"
+                      @click="submitFeedback(msg, 'down', r)"
+                    >
+                      {{ r }}
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
           </div>
         </div>
+
+        <button
+          v-if="showScrollBottomBtn"
+          type="button"
+          class="tt-sd-scroll-bottom"
+          aria-label="滚动到底部"
+          title="滚动到底部"
+          @click="scrollToBottom(true)"
+        >
+          <ArrowDown :size="14" />
+        </button>
       </div>
 
       <!-- Footer Composer & Human Handoff -->
@@ -781,8 +992,11 @@ function handleKeydown(e: KeyboardEvent) {
             rows="1"
             :maxlength="SUPPORT_LIMITS.maxUserChars"
             class="tt-sd-input"
-            placeholder="仅限咨询 TTAPI 接入、模型、CLI 与报错问题（限 400 字）…"
+            placeholder="输入你想问的问题…"
             :disabled="sending"
+            @input="autoResizeInput"
+            @compositionstart="handleCompositionStart"
+            @compositionend="handleCompositionEnd"
             @keydown="handleKeydown"
           ></textarea>
           <button
@@ -792,7 +1006,7 @@ function handleKeydown(e: KeyboardEvent) {
             aria-label="发送问题"
             @click="sendQuestion()"
           >
-            <Send :size="15" />
+            <Send :size="14" />
           </button>
         </div>
 
@@ -834,6 +1048,7 @@ function handleKeydown(e: KeyboardEvent) {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  overscroll-behavior: contain;
 }
 
 .tt-sd-head {
@@ -886,6 +1101,14 @@ function handleKeydown(e: KeyboardEvent) {
   background: #10b981;
 }
 
+.tt-sd-dot.is-closed {
+  background: #f43f5e;
+}
+
+.tt-sd-status.is-closed {
+  color: #fb7185;
+}
+
 .tt-sd-head-actions {
   display: flex;
   align-items: center;
@@ -912,10 +1135,46 @@ function handleKeydown(e: KeyboardEvent) {
   border-color: var(--tt-border-subtle);
 }
 
+.tt-sd-body-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .tt-sd-body {
+  position: relative;
   flex: 1;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   padding: 16px;
+}
+
+.tt-sd-scroll-bottom {
+  position: absolute;
+  right: 16px;
+  bottom: 12px;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: 1px solid var(--tt-border-strong);
+  background: var(--vp-c-bg-elv);
+  color: var(--tt-text-secondary);
+  box-shadow: 0 6px 18px -4px rgba(0, 0, 0, 0.45);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 5;
+  transition: border-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
+}
+
+.tt-sd-scroll-bottom:hover {
+  border-color: var(--vp-c-brand-1);
+  color: var(--vp-c-brand-1);
+  transform: translateY(-1px);
 }
 
 .tt-sd-welcome {
@@ -987,6 +1246,7 @@ function handleKeydown(e: KeyboardEvent) {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  padding-bottom: 120px;
 }
 
 .tt-sd-msg.is-user {
@@ -1035,6 +1295,13 @@ function handleKeydown(e: KeyboardEvent) {
 
 .tt-sd-md :deep(.tt-chat-gap) {
   height: 6px;
+}
+
+.tt-sd-md :deep(.tt-chat-h2) {
+  font-size: 14px;
+  font-weight: 700;
+  margin: 10px 0 5px;
+  color: var(--tt-text-primary);
 }
 
 .tt-sd-md :deep(.tt-chat-h3) {
@@ -1164,7 +1431,7 @@ function handleKeydown(e: KeyboardEvent) {
   display: flex;
   align-items: flex-end;
   gap: 8px;
-  padding: 7px 8px 7px 12px;
+  padding: 6px 8px 6px 12px;
   border-radius: 14px;
   border: 1px solid var(--tt-border-strong);
   background: var(--vp-c-bg-soft);
@@ -1211,21 +1478,32 @@ function handleKeydown(e: KeyboardEvent) {
 
 .tt-sd-input {
   flex: 1;
+  min-width: 0;
   border: none;
   outline: none;
   resize: none;
   background: transparent;
   color: var(--tt-text-primary);
   font-size: 13.5px;
-  line-height: 1.5;
-  max-height: 92px;
+  line-height: 20px;
+  padding: 5px 0;
+  margin: 0;
+  height: 30px;
+  min-height: 30px;
+  max-height: 112px;
+  box-sizing: border-box;
+  overflow-y: auto;
   font-family: inherit;
 }
 
+.tt-sd-input::placeholder {
+  color: var(--tt-text-muted);
+}
+
 .tt-sd-send {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
   border: none;
   background: linear-gradient(135deg, #0284c7, #0d9488);
   color: #ffffff;

@@ -6,6 +6,7 @@
  * collision introduced during an upstream merge.
  */
 export const forkAllowedOverrides: readonly string[] = [
+  'admin.accounts.quotaLimitHint',
   'admin.dashboard.actualSpending',
   'admin.dashboard.batchImage',
   'admin.dashboard.batchImageDesc',

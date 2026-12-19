@@ -781,6 +781,7 @@ func (s *OpenAIGatewayService) billingDeps() *billingDeps {
 		accountRepo:           s.accountRepo,
 		userRepo:              s.userRepo,
 		userSubRepo:           s.userSubRepo,
+		billingService:        s.billingService,
 		billingCacheService:   s.billingCacheService,
 		deferredService:       s.deferredService,
 		balanceNotifyService:  s.balanceNotifyService,

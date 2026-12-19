@@ -29,4 +29,38 @@ describe('QuotaLimitCard daily calls', () => {
     expect(wrapper.emitted('update:dailyRequestLimit')?.[1]).toEqual([null])
     expect(wrapper.find('input[step="1"]').exists()).toBe(false)
   })
+
+  it('supports CNY/USD currency switching and monthly fixed reset day', async () => {
+    const wrapper = mount(QuotaLimitCard, {
+      props: {
+        quotaCurrency: 'CNY',
+        totalLimit: null,
+        dailyLimit: null,
+        dailyRequestLimit: null,
+        weeklyLimit: null,
+        monthlyLimit: 700,
+        dailyResetMode: null,
+        dailyResetHour: null,
+        weeklyResetMode: null,
+        weeklyResetDay: null,
+        weeklyResetHour: null,
+        monthlyResetMode: 'fixed',
+        monthlyResetDay: 1,
+        monthlyResetHour: 0,
+        resetTimezone: 'Asia/Shanghai',
+      },
+      global: { plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh } })] },
+    })
+
+    expect(wrapper.text()).toContain('¥ CNY')
+    expect(wrapper.text()).toContain('人民币')
+    expect(wrapper.text()).toContain('每月 1 号 00:00（Asia/Shanghai）重置')
+
+    await wrapper.get('[data-testid="quota-currency-usd"]').trigger('click')
+    expect(wrapper.emitted('update:quotaCurrency')?.[0]).toEqual(['USD'])
+
+    const monthlyInput = wrapper.get('input[aria-label="月限额"]')
+    await monthlyInput.setValue('800')
+    expect(wrapper.emitted('update:monthlyLimit')?.[0]).toEqual([800])
+  })
 })

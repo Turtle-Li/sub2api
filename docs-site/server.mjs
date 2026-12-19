@@ -159,8 +159,12 @@ async function writeWebResponse(webResp, res) {
   const isSse = (webResp.headers.get('content-type') || '').includes('text/event-stream')
   if (isSse) {
     outHeaders['x-accel-buffering'] = 'no'
+    outHeaders['cache-control'] = 'no-cache, no-store, no-transform'
   }
   res.writeHead(webResp.status, outHeaders)
+  if (isSse && typeof res.flushHeaders === 'function') {
+    res.flushHeaders()
+  }
   if (!webResp.body) {
     res.end()
     return

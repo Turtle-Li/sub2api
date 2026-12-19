@@ -23,7 +23,7 @@ ai_kb: true
 
 ## 支持的四大协议与自动适配
 
-Playground 直接复用你账号下已有的分组与 API 密钥（若尚未建 Key，可在界面引导下快速创建），并支持四套标准上游协议实时切换：
+Playground 直接复用你账号下已有的分组与 API 密钥（若尚未建 Key，可在界面引导下快速创建），并支持四套标准接口协议实时切换：
 
 | 协议模式 | 对应平台 | 典型特点 |
 | :--- | :--- | :--- |
@@ -50,5 +50,5 @@ Playground 直接复用你账号下已有的分组与 API 密钥（若尚未建 
 ## 常见提示说明
 
 ::: info 为什么某个分组在 Playground 里提示 `claude_code_only`？
-部分专用订阅或专属分组为匹配上游客户端策略，仅允许通过 **Claude Code** 客户端发起调用，不允许通过通用网页 Playground 或第三方聊天工具直连。遇到该标识时，请改用对应标准按量分组测试，或直接通过 [CC Switch](/integrations/cc-switch) 导入到 Claude Code 中使用。
+部分专用订阅或专属分组仅允许通过 **Claude Code** 客户端发起调用，不支持通过通用网页 Playground 或第三方聊天工具直连。遇到该标识时，请改用对应标准按量分组测试，或直接通过 [CC Switch](/integrations/cc-switch) 导入到 Claude Code 中使用。
 :::

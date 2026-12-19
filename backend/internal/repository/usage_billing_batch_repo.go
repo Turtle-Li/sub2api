@@ -521,7 +521,7 @@ func applyUsageBillingBatchAccountQuotas(ctx context.Context, tx *sql.Tx, cmds [
 	groups, ids := groupUsageBillingAmounts(cmds, applied, func(cmd *service.UsageBillingCommand) (int64, float64, bool) {
 		return cmd.AccountID, cmd.AccountQuotaCost, service.AccountTypeSupportsQuota(cmd.AccountType)
 	})
-	query := accountQuotaIncrementSQLs[accountQuotaIncrementSQLIndex(true, true)]
+	query := accountQuotaIncrementSQLs[accountQuotaIncrementSQLIndex(true, true, true)]
 	for _, id := range ids {
 		group := groups[id]
 		state, err := queryAccountQuotaIncrementDecimal(ctx, tx, query, id, group.sum)
@@ -539,7 +539,7 @@ func applyUsageBillingBatchAccountQuotas(ctx context.Context, tx *sql.Tx, cmds [
 			}
 		}
 
-		// 日/周维度只在库中设置了对应上限时累加，未累加的维度各条命令看到的都是语句返回值。
+		// 日/周/月维度只在库中设置了对应上限时累加，未累加的维度各条命令看到的都是语句返回值。
 		total := state.totalUsed.Sub(group.sum)
 		daily := state.dailyUsed
 		if state.dailyLimit.IsPositive() {
@@ -548,6 +548,10 @@ func applyUsageBillingBatchAccountQuotas(ctx context.Context, tx *sql.Tx, cmds [
 		weekly := state.weeklyUsed
 		if state.weeklyLimit.IsPositive() {
 			weekly = weekly.Sub(group.sum)
+		}
+		monthly := state.monthlyUsed
+		if state.monthlyLimit.IsPositive() {
+			monthly = monthly.Sub(group.sum)
 		}
 		for _, i := range group.indexes {
 			cost := usageBillingAmount(cmds[i].AccountQuotaCost)
@@ -558,13 +562,18 @@ func applyUsageBillingBatchAccountQuotas(ctx context.Context, tx *sql.Tx, cmds [
 			if state.weeklyLimit.IsPositive() {
 				weekly = weekly.Add(cost)
 			}
+			if state.monthlyLimit.IsPositive() {
+				monthly = monthly.Add(cost)
+			}
 			outcomes[i].Result.QuotaState = &service.AccountQuotaState{
-				TotalUsed:   total.InexactFloat64(),
-				TotalLimit:  state.totalLimit.InexactFloat64(),
-				DailyUsed:   daily.InexactFloat64(),
-				DailyLimit:  state.dailyLimit.InexactFloat64(),
-				WeeklyUsed:  weekly.InexactFloat64(),
-				WeeklyLimit: state.weeklyLimit.InexactFloat64(),
+				TotalUsed:    total.InexactFloat64(),
+				TotalLimit:   state.totalLimit.InexactFloat64(),
+				DailyUsed:    daily.InexactFloat64(),
+				DailyLimit:   state.dailyLimit.InexactFloat64(),
+				WeeklyUsed:   weekly.InexactFloat64(),
+				WeeklyLimit:  state.weeklyLimit.InexactFloat64(),
+				MonthlyUsed:  monthly.InexactFloat64(),
+				MonthlyLimit: state.monthlyLimit.InexactFloat64(),
 			}
 		}
 	}
@@ -573,9 +582,10 @@ func applyUsageBillingBatchAccountQuotas(ctx context.Context, tx *sql.Tx, cmds [
 
 // accountQuotaDecimalState 是账号配额累加语句返回的累加后状态（精确十进制）。
 type accountQuotaDecimalState struct {
-	totalUsed, totalLimit   decimal.Decimal
-	dailyUsed, dailyLimit   decimal.Decimal
-	weeklyUsed, weeklyLimit decimal.Decimal
+	totalUsed, totalLimit     decimal.Decimal
+	dailyUsed, dailyLimit     decimal.Decimal
+	weeklyUsed, weeklyLimit   decimal.Decimal
+	monthlyUsed, monthlyLimit decimal.Decimal
 }
 
 // crossed 判断本次累加 amount 是否让任一设置了上限的维度从未超跨到已超。
@@ -583,7 +593,10 @@ func (s *accountQuotaDecimalState) crossed(amount decimal.Decimal) bool {
 	cross := func(used, limit decimal.Decimal) bool {
 		return limit.IsPositive() && used.GreaterThanOrEqual(limit) && used.Sub(amount).LessThan(limit)
 	}
-	return cross(s.totalUsed, s.totalLimit) || cross(s.dailyUsed, s.dailyLimit) || cross(s.weeklyUsed, s.weeklyLimit)
+	return cross(s.totalUsed, s.totalLimit) ||
+		cross(s.dailyUsed, s.dailyLimit) ||
+		cross(s.weeklyUsed, s.weeklyLimit) ||
+		cross(s.monthlyUsed, s.monthlyLimit)
 }
 
 // queryAccountQuotaIncrementDecimal 执行一条账号配额累加语句，未命中任何行时返回 nil 状态。
@@ -599,6 +612,7 @@ func queryAccountQuotaIncrementDecimal(ctx context.Context, tx *sql.Tx, query st
 			&state.totalUsed, &state.totalLimit,
 			&state.dailyUsed, &state.dailyLimit,
 			&state.weeklyUsed, &state.weeklyLimit,
+			&state.monthlyUsed, &state.monthlyLimit,
 		); err != nil {
 			_ = rows.Close()
 			return nil, err

@@ -81,14 +81,16 @@ func ProvideBatchImageWorkerRuntime(
 			HighResolutionFinalizeRequeue: highResolutionFinalizeRequeue,
 		},
 		SettlementService: &BatchImageSettlementService{
-			Alerts:       alerts,
-			Repo:         repo,
-			BillingRepo:  billingRepo,
-			UsageLogRepo: usageLogRepo,
-			Pricing:      pricing,
-			AuthCache:    authCache,
-			Config:       cfg,
-			MediaCloud:   mediaCloud,
+			Alerts:        alerts,
+			Repo:          repo,
+			AccountRepo:   accountRepo,
+			BillingRepo:   billingRepo,
+			UsageLogRepo:  usageLogRepo,
+			Pricing:       pricing,
+			AuthCache:     authCache,
+			Config:        cfg,
+			MediaCloud:    mediaCloud,
+			BalanceNotify: batchImageBalanceNotifyService(openAIGateway),
 		},
 	}
 	if rewards != nil {
@@ -118,6 +120,13 @@ func ProvideBatchImageWorkerRuntime(
 	}
 	runtime.Start()
 	return runtime
+}
+
+func batchImageBalanceNotifyService(gateway *OpenAIGatewayService) *BalanceNotifyService {
+	if gateway == nil {
+		return nil
+	}
+	return gateway.balanceNotifyService
 }
 
 func batchImageHighResolutionFinalizeConcurrency(cfg *config.Config) int {

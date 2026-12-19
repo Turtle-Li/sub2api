@@ -2927,35 +2927,69 @@ func (a *Account) GetCacheTTLOverrideTarget() string {
 	return "5m"
 }
 
-// GetQuotaLimit 获取 API Key 账号的配额限制（美元）
+const (
+	AccountQuotaCurrencyUSD = "USD"
+	AccountQuotaCurrencyCNY = "CNY"
+)
+
+// GetQuotaCurrency 获取账号配额口径币种："USD"（默认）或 "CNY"
+func (a *Account) GetQuotaCurrency() string {
+	if a == nil {
+		return AccountQuotaCurrencyUSD
+	}
+	if strings.EqualFold(strings.TrimSpace(a.getExtraString("quota_currency")), AccountQuotaCurrencyCNY) {
+		return AccountQuotaCurrencyCNY
+	}
+	return AccountQuotaCurrencyUSD
+}
+
+// GetQuotaCurrencySymbol 返回账号配额口径币种符号："¥" 或 "$"
+func (a *Account) GetQuotaCurrencySymbol() string {
+	if a.GetQuotaCurrency() == AccountQuotaCurrencyCNY {
+		return "¥"
+	}
+	return "$"
+}
+
+// GetQuotaLimit 获取 API Key 账号的总配额限制（单位由 quota_currency 决定，默认美元）
 // 返回 0 表示未启用
 func (a *Account) GetQuotaLimit() float64 {
 	return a.getExtraFloat64("quota_limit")
 }
 
-// GetQuotaUsed 获取 API Key 账号的已用配额（美元）
+// GetQuotaUsed 获取 API Key 账号的已用总配额（单位由 quota_currency 决定，默认美元）
 func (a *Account) GetQuotaUsed() float64 {
 	return a.getExtraFloat64("quota_used")
 }
 
-// GetQuotaDailyLimit 获取日额度限制（美元），0 表示未启用
+// GetQuotaDailyLimit 获取日额度限制，0 表示未启用
 func (a *Account) GetQuotaDailyLimit() float64 {
 	return a.getExtraFloat64("quota_daily_limit")
 }
 
-// GetQuotaDailyUsed 获取当日已用额度（美元）
+// GetQuotaDailyUsed 获取当日已用额度
 func (a *Account) GetQuotaDailyUsed() float64 {
 	return a.getExtraFloat64("quota_daily_used")
 }
 
-// GetQuotaWeeklyLimit 获取周额度限制（美元），0 表示未启用
+// GetQuotaWeeklyLimit 获取周额度限制，0 表示未启用
 func (a *Account) GetQuotaWeeklyLimit() float64 {
 	return a.getExtraFloat64("quota_weekly_limit")
 }
 
-// GetQuotaWeeklyUsed 获取本周已用额度（美元）
+// GetQuotaWeeklyUsed 获取本周已用额度
 func (a *Account) GetQuotaWeeklyUsed() float64 {
 	return a.getExtraFloat64("quota_weekly_used")
+}
+
+// GetQuotaMonthlyLimit 获取月额度限制，0 表示未启用
+func (a *Account) GetQuotaMonthlyLimit() float64 {
+	return a.getExtraFloat64("quota_monthly_limit")
+}
+
+// GetQuotaMonthlyUsed 获取本月已用额度
+func (a *Account) GetQuotaMonthlyUsed() float64 {
+	return a.getExtraFloat64("quota_monthly_used")
 }
 
 // getExtraFloat64 从 Extra 中读取指定 key 的 float64 值
@@ -3069,6 +3103,34 @@ func (a *Account) GetQuotaWeeklyResetHour() int {
 	return a.getExtraInt("quota_weekly_reset_hour")
 }
 
+// GetQuotaMonthlyResetMode 获取月额度重置模式："rolling"（默认，30天滚动）或 "fixed"
+func (a *Account) GetQuotaMonthlyResetMode() string {
+	if m := a.getExtraString("quota_monthly_reset_mode"); m == "fixed" {
+		return "fixed"
+	}
+	return "rolling"
+}
+
+// GetQuotaMonthlyResetDay 获取月配额固定重置日（1-31），默认 1（每月 1 号）
+func (a *Account) GetQuotaMonthlyResetDay() int {
+	if a.Extra == nil {
+		return 1
+	}
+	if _, ok := a.Extra["quota_monthly_reset_day"]; !ok {
+		return 1
+	}
+	day := a.getExtraInt("quota_monthly_reset_day")
+	if day < 1 || day > 31 {
+		return 1
+	}
+	return day
+}
+
+// GetQuotaMonthlyResetHour 获取月配额固定重置的小时（0-23），默认 0
+func (a *Account) GetQuotaMonthlyResetHour() int {
+	return a.getExtraInt("quota_monthly_reset_hour")
+}
+
 // GetQuotaResetTimezone 获取固定重置的时区名（IANA），默认 "UTC"
 func (a *Account) GetQuotaResetTimezone() string {
 	if tz := a.getExtraString("quota_reset_timezone"); tz != "" {
@@ -3080,7 +3142,7 @@ func (a *Account) GetQuotaResetTimezone() string {
 // --- Quota Notification Getters ---
 
 // QuotaNotifyConfig returns the notify configuration for a given quota dimension.
-// dim must be one of quotaDimDaily, quotaDimWeekly, quotaDimTotal.
+// dim must be one of quotaDimDaily, quotaDimWeekly, quotaDimMonthly, quotaDimTotal.
 func (a *Account) QuotaNotifyConfig(dim string) (enabled bool, threshold float64, thresholdType string) {
 	enabled = a.getExtraBool("quota_notify_" + dim + "_enabled")
 	threshold = a.getExtraFloat64("quota_notify_" + dim + "_threshold")
@@ -3115,6 +3177,21 @@ func (a *Account) GetQuotaNotifyWeeklyThreshold() float64 {
 
 func (a *Account) GetQuotaNotifyWeeklyThresholdType() string {
 	_, _, tt := a.QuotaNotifyConfig(quotaDimWeekly)
+	return tt
+}
+
+func (a *Account) GetQuotaNotifyMonthlyEnabled() bool {
+	e, _, _ := a.QuotaNotifyConfig(quotaDimMonthly)
+	return e
+}
+
+func (a *Account) GetQuotaNotifyMonthlyThreshold() float64 {
+	_, t, _ := a.QuotaNotifyConfig(quotaDimMonthly)
+	return t
+}
+
+func (a *Account) GetQuotaNotifyMonthlyThresholdType() string {
+	_, _, tt := a.QuotaNotifyConfig(quotaDimMonthly)
 	return tt
 }
 
@@ -3180,6 +3257,52 @@ func lastFixedWeeklyReset(day, hour int, tz *time.Location, now time.Time) time.
 	return todayReset.AddDate(0, 0, -daysBack)
 }
 
+func daysInMonth(year int, month time.Month) int {
+	return time.Date(year, month+1, 0, 0, 0, 0, 0, time.UTC).Day()
+}
+
+func fixedMonthlyResetPoint(year int, month time.Month, day, hour int, tz *time.Location) time.Time {
+	if day < 1 {
+		day = 1
+	}
+	maxDay := daysInMonth(year, month)
+	if day > maxDay {
+		day = maxDay
+	}
+	return time.Date(year, month, day, hour, 0, 0, 0, tz)
+}
+
+// nextFixedMonthlyReset 计算在 after 之后的下一个每月固定重置时间点（短月自动钳制到月末）
+// day: 1..31
+func nextFixedMonthlyReset(day, hour int, tz *time.Location, after time.Time) time.Time {
+	t := after.In(tz)
+	thisMonth := fixedMonthlyResetPoint(t.Year(), t.Month(), day, hour, tz)
+	if !after.Before(thisMonth) {
+		nextYear, nextMonth := t.Year(), t.Month()+1
+		if nextMonth > time.December {
+			nextYear++
+			nextMonth = time.January
+		}
+		return fixedMonthlyResetPoint(nextYear, nextMonth, day, hour, tz)
+	}
+	return thisMonth
+}
+
+// lastFixedMonthlyReset 计算 now 之前最近一次的每月固定重置时间点（短月自动钳制到月末）
+func lastFixedMonthlyReset(day, hour int, tz *time.Location, now time.Time) time.Time {
+	t := now.In(tz)
+	thisMonth := fixedMonthlyResetPoint(t.Year(), t.Month(), day, hour, tz)
+	if now.Before(thisMonth) {
+		prevYear, prevMonth := t.Year(), t.Month()-1
+		if prevMonth < time.January {
+			prevYear--
+			prevMonth = time.December
+		}
+		return fixedMonthlyResetPoint(prevYear, prevMonth, day, hour, tz)
+	}
+	return thisMonth
+}
+
 // isFixedDailyPeriodExpired 检查日配额是否在固定时间模式下已过期
 func (a *Account) isFixedDailyPeriodExpired(periodStart time.Time) bool {
 	if periodStart.IsZero() {
@@ -3206,9 +3329,35 @@ func (a *Account) isFixedWeeklyPeriodExpired(periodStart time.Time) bool {
 	return periodStart.Before(lastReset)
 }
 
-// ComputeQuotaResetAt 根据当前配置计算并填充 extra 中的 quota_daily_reset_at / quota_weekly_reset_at
+// isFixedMonthlyPeriodExpired 检查月配额是否在固定时间模式下已过期
+func (a *Account) isFixedMonthlyPeriodExpired(periodStart time.Time) bool {
+	if periodStart.IsZero() {
+		return true
+	}
+	tz, err := time.LoadLocation(a.GetQuotaResetTimezone())
+	if err != nil {
+		tz = time.UTC
+	}
+	lastReset := lastFixedMonthlyReset(a.GetQuotaMonthlyResetDay(), a.GetQuotaMonthlyResetHour(), tz, time.Now())
+	return periodStart.Before(lastReset)
+}
+
+// ComputeQuotaResetAt 根据当前配置计算并填充 extra 中的 quota_daily_reset_at / quota_weekly_reset_at / quota_monthly_reset_at
 // 在保存账号配置时调用
 func ComputeQuotaResetAt(extra map[string]any) {
+	if extra == nil {
+		return
+	}
+	if rawCurrency, ok := extra["quota_currency"].(string); ok {
+		normalized := strings.ToUpper(strings.TrimSpace(rawCurrency))
+		switch normalized {
+		case AccountQuotaCurrencyCNY, AccountQuotaCurrencyUSD:
+			extra["quota_currency"] = normalized
+		case "":
+			delete(extra, "quota_currency")
+		}
+	}
+
 	now := time.Now()
 	tzName, _ := extra["quota_reset_timezone"].(string)
 	if tzName == "" {
@@ -3255,11 +3404,30 @@ func ComputeQuotaResetAt(extra map[string]any) {
 	} else {
 		delete(extra, "quota_weekly_reset_at")
 	}
+
+	// 月配额固定重置时间
+	if mode, _ := extra["quota_monthly_reset_mode"].(string); mode == "fixed" {
+		day := 1 // 默认每月 1 号
+		if d, ok := extra["quota_monthly_reset_day"]; ok {
+			day = int(parseExtraFloat64(d))
+		}
+		if day < 1 || day > 31 {
+			day = 1
+		}
+		hour := int(parseExtraFloat64(extra["quota_monthly_reset_hour"]))
+		if hour < 0 || hour > 23 {
+			hour = 0
+		}
+		resetAt := nextFixedMonthlyReset(day, hour, tz, now)
+		extra["quota_monthly_reset_at"] = resetAt.UTC().Format(time.RFC3339)
+	} else {
+		delete(extra, "quota_monthly_reset_at")
+	}
 }
 
 // NormalizeFixedQuotaWindows aligns preserved quota usage with the active fixed reset window.
 //
-// Editing an existing account can switch a daily/weekly quota from rolling to fixed reset
+// Editing an existing account can switch a daily/weekly/monthly quota from rolling to fixed reset
 // while preserving quota_*_used and quota_*_start. If the preserved start belongs to the
 // old rolling window, response mapping treats the usage as expired and the dashboard shows
 // 0 until the next reset. Normalize those stale starts before persisting the edited account.
@@ -3310,15 +3478,46 @@ func NormalizeFixedQuotaWindows(extra map[string]any) {
 			extra["quota_weekly_start"] = lastReset.UTC().Format(time.RFC3339)
 		}
 	}
+
+	if mode, _ := extra["quota_monthly_reset_mode"].(string); mode == "fixed" && parseExtraFloat64(extra["quota_monthly_limit"]) > 0 {
+		day := 1
+		if rawDay, ok := extra["quota_monthly_reset_day"]; ok {
+			day = int(parseExtraFloat64(rawDay))
+		}
+		if day < 1 || day > 31 {
+			day = 1
+		}
+		hour := int(parseExtraFloat64(extra["quota_monthly_reset_hour"]))
+		if hour < 0 || hour > 23 {
+			hour = 0
+		}
+		lastReset := lastFixedMonthlyReset(day, hour, tz, now)
+		start := parseExtraTime(extra["quota_monthly_start"])
+		if start.IsZero() || start.Before(lastReset) {
+			extra["quota_monthly_used"] = 0.0
+			extra["quota_monthly_start"] = lastReset.UTC().Format(time.RFC3339)
+		}
+	}
 }
 
-// ValidateQuotaResetConfig 校验配额固定重置时间配置的合法性
+// ValidateQuotaResetConfig 校验配额币种及固定重置时间配置的合法性
 func ValidateQuotaResetConfig(extra map[string]any) error {
 	if err := validateDailyRequestQuotaConfig(extra); err != nil {
 		return err
 	}
 	if extra == nil {
 		return nil
+	}
+	// 校验配额口径币种
+	if rawCurrency, exists := extra["quota_currency"]; exists && rawCurrency != nil {
+		currency, ok := rawCurrency.(string)
+		if !ok {
+			return errors.New("quota_currency must be 'USD' or 'CNY'")
+		}
+		normalized := strings.ToUpper(strings.TrimSpace(currency))
+		if normalized != "" && normalized != AccountQuotaCurrencyUSD && normalized != AccountQuotaCurrencyCNY {
+			return errors.New("quota_currency must be 'USD' or 'CNY'")
+		}
 	}
 	// 校验时区
 	if tz, ok := extra["quota_reset_timezone"].(string); ok && tz != "" {
@@ -3359,12 +3558,32 @@ func ValidateQuotaResetConfig(extra map[string]any) error {
 			return errors.New("quota_weekly_reset_hour must be between 0 and 23")
 		}
 	}
+	// 月配额重置模式
+	if mode, ok := extra["quota_monthly_reset_mode"].(string); ok {
+		if mode != "rolling" && mode != "fixed" {
+			return errors.New("quota_monthly_reset_mode must be 'rolling' or 'fixed'")
+		}
+	}
+	// 月配额重置日（1-31）
+	if v, ok := extra["quota_monthly_reset_day"]; ok {
+		day := int(parseExtraFloat64(v))
+		if day < 1 || day > 31 {
+			return errors.New("quota_monthly_reset_day must be between 1 and 31")
+		}
+	}
+	// 月配额重置小时
+	if v, ok := extra["quota_monthly_reset_hour"]; ok {
+		hour := int(parseExtraFloat64(v))
+		if hour < 0 || hour > 23 {
+			return errors.New("quota_monthly_reset_hour must be between 0 and 23")
+		}
+	}
 	return nil
 }
 
 // HasAnyQuotaLimit 检查是否配置了任一维度的配额限制
 func (a *Account) HasAnyQuotaLimit() bool {
-	return a.GetQuotaLimit() > 0 || a.GetQuotaDailyLimit() > 0 || a.GetQuotaWeeklyLimit() > 0
+	return a.GetQuotaLimit() > 0 || a.GetQuotaDailyLimit() > 0 || a.GetQuotaWeeklyLimit() > 0 || a.GetQuotaMonthlyLimit() > 0
 }
 
 // isPeriodExpired 检查指定周期（自 periodStart 起经过 dur）是否已过期
@@ -3391,6 +3610,15 @@ func (a *Account) IsWeeklyQuotaPeriodExpired() bool {
 		return a.isFixedWeeklyPeriodExpired(start)
 	}
 	return isPeriodExpired(start, 7*24*time.Hour)
+}
+
+// IsMonthlyQuotaPeriodExpired 检查月配额周期是否已过期（用于显示层判断是否需要将 used 归零）
+func (a *Account) IsMonthlyQuotaPeriodExpired() bool {
+	start := a.getExtraTime("quota_monthly_start")
+	if a.GetQuotaMonthlyResetMode() == "fixed" {
+		return a.isFixedMonthlyPeriodExpired(start)
+	}
+	return isPeriodExpired(start, 30*24*time.Hour)
 }
 
 // IsQuotaExceeded 检查 API Key 账号配额是否已超限（任一维度超限即返回 true）
@@ -3425,6 +3653,19 @@ func (a *Account) IsQuotaExceeded() bool {
 			expired = isPeriodExpired(start, 7*24*time.Hour)
 		}
 		if !expired && a.GetQuotaWeeklyUsed() >= limit {
+			return true
+		}
+	}
+	// 月额度
+	if limit := a.GetQuotaMonthlyLimit(); limit > 0 {
+		start := a.getExtraTime("quota_monthly_start")
+		var expired bool
+		if a.GetQuotaMonthlyResetMode() == "fixed" {
+			expired = a.isFixedMonthlyPeriodExpired(start)
+		} else {
+			expired = isPeriodExpired(start, 30*24*time.Hour)
+		}
+		if !expired && a.GetQuotaMonthlyUsed() >= limit {
 			return true
 		}
 	}

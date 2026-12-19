@@ -2561,15 +2561,20 @@
           </p>
         </div>
         <QuotaLimitCard
+          :quotaCurrency="editQuotaCurrency"
           :totalLimit="editQuotaLimit"
           :dailyLimit="editQuotaDailyLimit"
           :dailyRequestLimit="editQuotaDailyRequestLimit"
           :weeklyLimit="editQuotaWeeklyLimit"
+          :monthlyLimit="editQuotaMonthlyLimit"
           :dailyResetMode="editDailyResetMode"
           :dailyResetHour="editDailyResetHour"
           :weeklyResetMode="editWeeklyResetMode"
           :weeklyResetDay="editWeeklyResetDay"
           :weeklyResetHour="editWeeklyResetHour"
+          :monthlyResetMode="editMonthlyResetMode"
+          :monthlyResetDay="editMonthlyResetDay"
+          :monthlyResetHour="editMonthlyResetHour"
           :resetTimezone="editResetTimezone"
           :quotaNotifyGlobalEnabled="quotaNotifyGlobalEnabled"
           :quotaNotifyDailyEnabled="quotaNotifyState.daily.enabled"
@@ -2578,18 +2583,26 @@
           :quotaNotifyWeeklyEnabled="quotaNotifyState.weekly.enabled"
           :quotaNotifyWeeklyThreshold="quotaNotifyState.weekly.threshold"
           :quotaNotifyWeeklyThresholdType="quotaNotifyState.weekly.thresholdType"
+          :quotaNotifyMonthlyEnabled="quotaNotifyState.monthly.enabled"
+          :quotaNotifyMonthlyThreshold="quotaNotifyState.monthly.threshold"
+          :quotaNotifyMonthlyThresholdType="quotaNotifyState.monthly.thresholdType"
           :quotaNotifyTotalEnabled="quotaNotifyState.total.enabled"
           :quotaNotifyTotalThreshold="quotaNotifyState.total.threshold"
           :quotaNotifyTotalThresholdType="quotaNotifyState.total.thresholdType"
+          @update:quotaCurrency="editQuotaCurrency = $event"
           @update:totalLimit="editQuotaLimit = $event"
           @update:dailyLimit="editQuotaDailyLimit = $event"
           @update:dailyRequestLimit="editQuotaDailyRequestLimit = $event"
           @update:weeklyLimit="editQuotaWeeklyLimit = $event"
+          @update:monthlyLimit="editQuotaMonthlyLimit = $event"
           @update:dailyResetMode="editDailyResetMode = $event"
           @update:dailyResetHour="editDailyResetHour = $event"
           @update:weeklyResetMode="editWeeklyResetMode = $event"
           @update:weeklyResetDay="editWeeklyResetDay = $event"
           @update:weeklyResetHour="editWeeklyResetHour = $event"
+          @update:monthlyResetMode="editMonthlyResetMode = $event"
+          @update:monthlyResetDay="editMonthlyResetDay = $event"
+          @update:monthlyResetHour="editMonthlyResetHour = $event"
           @update:resetTimezone="editResetTimezone = $event"
           @update:quotaNotifyDailyEnabled="quotaNotifyState.daily.enabled = $event"
           @update:quotaNotifyDailyThreshold="quotaNotifyState.daily.threshold = $event"
@@ -2597,6 +2610,9 @@
           @update:quotaNotifyWeeklyEnabled="quotaNotifyState.weekly.enabled = $event"
           @update:quotaNotifyWeeklyThreshold="quotaNotifyState.weekly.threshold = $event"
           @update:quotaNotifyWeeklyThresholdType="quotaNotifyState.weekly.thresholdType = $event"
+          @update:quotaNotifyMonthlyEnabled="quotaNotifyState.monthly.enabled = $event"
+          @update:quotaNotifyMonthlyThreshold="quotaNotifyState.monthly.threshold = $event"
+          @update:quotaNotifyMonthlyThresholdType="quotaNotifyState.monthly.thresholdType = $event"
           @update:quotaNotifyTotalEnabled="quotaNotifyState.total.enabled = $event"
           @update:quotaNotifyTotalThreshold="quotaNotifyState.total.threshold = $event"
           @update:quotaNotifyTotalThresholdType="quotaNotifyState.total.thresholdType = $event"
@@ -2614,15 +2630,20 @@
           </p>
         </div>
         <QuotaLimitCard
+          :quotaCurrency="editQuotaCurrency"
           :totalLimit="editQuotaLimit"
           :dailyLimit="editQuotaDailyLimit"
           :dailyRequestLimit="editQuotaDailyRequestLimit"
           :weeklyLimit="editQuotaWeeklyLimit"
+          :monthlyLimit="editQuotaMonthlyLimit"
           :dailyResetMode="editDailyResetMode"
           :dailyResetHour="editDailyResetHour"
           :weeklyResetMode="editWeeklyResetMode"
           :weeklyResetDay="editWeeklyResetDay"
           :weeklyResetHour="editWeeklyResetHour"
+          :monthlyResetMode="editMonthlyResetMode"
+          :monthlyResetDay="editMonthlyResetDay"
+          :monthlyResetHour="editMonthlyResetHour"
           :resetTimezone="editResetTimezone"
           :quotaNotifyGlobalEnabled="quotaNotifyGlobalEnabled"
           :quotaNotifyDailyEnabled="quotaNotifyState.daily.enabled"
@@ -2631,18 +2652,26 @@
           :quotaNotifyWeeklyEnabled="quotaNotifyState.weekly.enabled"
           :quotaNotifyWeeklyThreshold="quotaNotifyState.weekly.threshold"
           :quotaNotifyWeeklyThresholdType="quotaNotifyState.weekly.thresholdType"
+          :quotaNotifyMonthlyEnabled="quotaNotifyState.monthly.enabled"
+          :quotaNotifyMonthlyThreshold="quotaNotifyState.monthly.threshold"
+          :quotaNotifyMonthlyThresholdType="quotaNotifyState.monthly.thresholdType"
           :quotaNotifyTotalEnabled="quotaNotifyState.total.enabled"
           :quotaNotifyTotalThreshold="quotaNotifyState.total.threshold"
           :quotaNotifyTotalThresholdType="quotaNotifyState.total.thresholdType"
+          @update:quotaCurrency="editQuotaCurrency = $event"
           @update:totalLimit="editQuotaLimit = $event"
           @update:dailyLimit="editQuotaDailyLimit = $event"
           @update:dailyRequestLimit="editQuotaDailyRequestLimit = $event"
           @update:weeklyLimit="editQuotaWeeklyLimit = $event"
+          @update:monthlyLimit="editQuotaMonthlyLimit = $event"
           @update:dailyResetMode="editDailyResetMode = $event"
           @update:dailyResetHour="editDailyResetHour = $event"
           @update:weeklyResetMode="editWeeklyResetMode = $event"
           @update:weeklyResetDay="editWeeklyResetDay = $event"
           @update:weeklyResetHour="editWeeklyResetHour = $event"
+          @update:monthlyResetMode="editMonthlyResetMode = $event"
+          @update:monthlyResetDay="editMonthlyResetDay = $event"
+          @update:monthlyResetHour="editMonthlyResetHour = $event"
           @update:resetTimezone="editResetTimezone = $event"
           @update:quotaNotifyDailyEnabled="quotaNotifyState.daily.enabled = $event"
           @update:quotaNotifyDailyThreshold="quotaNotifyState.daily.threshold = $event"
@@ -2650,6 +2679,9 @@
           @update:quotaNotifyWeeklyEnabled="quotaNotifyState.weekly.enabled = $event"
           @update:quotaNotifyWeeklyThreshold="quotaNotifyState.weekly.threshold = $event"
           @update:quotaNotifyWeeklyThresholdType="quotaNotifyState.weekly.thresholdType = $event"
+          @update:quotaNotifyMonthlyEnabled="quotaNotifyState.monthly.enabled = $event"
+          @update:quotaNotifyMonthlyThreshold="quotaNotifyState.monthly.threshold = $event"
+          @update:quotaNotifyMonthlyThresholdType="quotaNotifyState.monthly.thresholdType = $event"
           @update:quotaNotifyTotalEnabled="quotaNotifyState.total.enabled = $event"
           @update:quotaNotifyTotalThreshold="quotaNotifyState.total.threshold = $event"
           @update:quotaNotifyTotalThresholdType="quotaNotifyState.total.thresholdType = $event"
@@ -3734,7 +3766,7 @@ import {
   OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY,
   isCustomOpenAIBaseUrl
 } from '@/components/account/openaiServiceTierBilling'
-import { VERTEX_LOCATION_OPTIONS } from '@/constants/account'
+import { VERTEX_LOCATION_OPTIONS, type QuotaCurrency } from '@/constants/account'
 import {
   OPENAI_WS_MODE_CTX_POOL,
   OPENAI_WS_MODE_OFF,
@@ -4531,15 +4563,20 @@ adminAPI.settings.getWebSearchEmulationConfig().then(cfg => {
 }).catch(() => { webSearchGlobalEnabled.value = false })
 
 loadQuotaNotifyGlobal()
+const editQuotaCurrency = ref<QuotaCurrency | null>(null)
 const editQuotaLimit = ref<number | null>(null)
 const editQuotaDailyLimit = ref<number | null>(null)
 const editQuotaDailyRequestLimit = ref<number | null>(null)
 const editQuotaWeeklyLimit = ref<number | null>(null)
+const editQuotaMonthlyLimit = ref<number | null>(null)
 const editDailyResetMode = ref<'rolling' | 'fixed' | null>(null)
 const editDailyResetHour = ref<number | null>(null)
 const editWeeklyResetMode = ref<'rolling' | 'fixed' | null>(null)
 const editWeeklyResetDay = ref<number | null>(null)
 const editWeeklyResetHour = ref<number | null>(null)
+const editMonthlyResetMode = ref<'rolling' | 'fixed' | null>(null)
+const editMonthlyResetDay = ref<number | null>(null)
+const editMonthlyResetHour = ref<number | null>(null)
 const editResetTimezone = ref<string | null>(null)
 const codexFingerprintModeOptions = computed(() => [
   { value: 'off' as CodexFingerprintMode, label: t('admin.accounts.openai.codexFingerprintOff') },
@@ -5218,25 +5255,44 @@ const syncFormFromAccount = (newAccount: Account | null) => {
     editQuotaDailyRequestLimit.value = typeof requestLimit === 'number' && requestLimit > 0 ? requestLimit : null
     const weeklyVal = extra?.quota_weekly_limit as number | undefined
     editQuotaWeeklyLimit.value = (weeklyVal && weeklyVal > 0) ? weeklyVal : null
+    const monthlyVal = extra?.quota_monthly_limit as number | undefined
+    editQuotaMonthlyLimit.value = (monthlyVal && monthlyVal > 0) ? monthlyVal : null
+    const rawCurrency = typeof extra?.quota_currency === 'string' ? extra.quota_currency.trim().toUpperCase() : ''
+    const hasMoneyQuotaLimit = Boolean(
+      editQuotaLimit.value || editQuotaDailyLimit.value || editQuotaWeeklyLimit.value || editQuotaMonthlyLimit.value
+    )
+    editQuotaCurrency.value = rawCurrency === 'CNY'
+      ? 'CNY'
+      : rawCurrency === 'USD'
+        ? 'USD'
+        : (hasMoneyQuotaLimit ? 'USD' : null)
     // Load quota reset mode config
     editDailyResetMode.value = (extra?.quota_daily_reset_mode as 'rolling' | 'fixed') || null
     editDailyResetHour.value = (extra?.quota_daily_reset_hour as number) ?? null
     editWeeklyResetMode.value = (extra?.quota_weekly_reset_mode as 'rolling' | 'fixed') || null
     editWeeklyResetDay.value = (extra?.quota_weekly_reset_day as number) ?? null
     editWeeklyResetHour.value = (extra?.quota_weekly_reset_hour as number) ?? null
+    editMonthlyResetMode.value = (extra?.quota_monthly_reset_mode as 'rolling' | 'fixed') || null
+    editMonthlyResetDay.value = (extra?.quota_monthly_reset_day as number) ?? null
+    editMonthlyResetHour.value = (extra?.quota_monthly_reset_hour as number) ?? null
     editResetTimezone.value = (extra?.quota_reset_timezone as string) || null
     // Load quota notify config
     loadQuotaNotifyFromExtra(extra)
   } else {
+    editQuotaCurrency.value = null
     editQuotaLimit.value = null
     editQuotaDailyLimit.value = null
     editQuotaDailyRequestLimit.value = null
     editQuotaWeeklyLimit.value = null
+    editQuotaMonthlyLimit.value = null
     editDailyResetMode.value = null
     editDailyResetHour.value = null
     editWeeklyResetMode.value = null
     editWeeklyResetDay.value = null
     editWeeklyResetHour.value = null
+    editMonthlyResetMode.value = null
+    editMonthlyResetDay.value = null
+    editMonthlyResetHour.value = null
     editResetTimezone.value = null
     resetQuotaNotify()
   }
@@ -5466,6 +5522,13 @@ const syncFormFromAccount = (newAccount: Account | null) => {
     editQuotaLimit.value = typeof bedrockExtra.quota_limit === 'number' ? bedrockExtra.quota_limit : null
     editQuotaDailyLimit.value = typeof bedrockExtra.quota_daily_limit === 'number' ? bedrockExtra.quota_daily_limit : null
     editQuotaWeeklyLimit.value = typeof bedrockExtra.quota_weekly_limit === 'number' ? bedrockExtra.quota_weekly_limit : null
+    editQuotaMonthlyLimit.value = typeof bedrockExtra.quota_monthly_limit === 'number' ? bedrockExtra.quota_monthly_limit : null
+    const bedrockRawCurrency = typeof bedrockExtra.quota_currency === 'string' ? bedrockExtra.quota_currency.trim().toUpperCase() : ''
+    editQuotaCurrency.value = bedrockRawCurrency === 'CNY'
+      ? 'CNY'
+      : bedrockRawCurrency === 'USD'
+        ? 'USD'
+        : ((editQuotaLimit.value || editQuotaDailyLimit.value || editQuotaWeeklyLimit.value || editQuotaMonthlyLimit.value) ? 'USD' : null)
     // Load quota notify for bedrock
     loadQuotaNotifyFromExtra(bedrockExtra)
 
@@ -7068,6 +7131,26 @@ const handleSubmit = async () => {
         delete newExtra.quota_weekly_used
         delete newExtra.quota_weekly_start
       }
+      // Monthly quota
+      if (editQuotaMonthlyLimit.value != null && editQuotaMonthlyLimit.value > 0) {
+        newExtra.quota_monthly_limit = editQuotaMonthlyLimit.value
+      } else {
+        delete newExtra.quota_monthly_limit
+        delete newExtra.quota_monthly_used
+        delete newExtra.quota_monthly_start
+      }
+      // Quota currency
+      const hasAnyMoneyQuotaLimit = Boolean(
+        (editQuotaLimit.value != null && editQuotaLimit.value > 0) ||
+        (editQuotaDailyLimit.value != null && editQuotaDailyLimit.value > 0) ||
+        (editQuotaWeeklyLimit.value != null && editQuotaWeeklyLimit.value > 0) ||
+        (editQuotaMonthlyLimit.value != null && editQuotaMonthlyLimit.value > 0)
+      )
+      if (hasAnyMoneyQuotaLimit && editQuotaCurrency.value) {
+        newExtra.quota_currency = editQuotaCurrency.value
+      } else if (!hasAnyMoneyQuotaLimit) {
+        delete newExtra.quota_currency
+      }
       // Quota reset mode config
       if (editDailyResetMode.value === 'fixed') {
         newExtra.quota_daily_reset_mode = 'fixed'
@@ -7085,7 +7168,16 @@ const handleSubmit = async () => {
         delete newExtra.quota_weekly_reset_day
         delete newExtra.quota_weekly_reset_hour
       }
-      if (editDailyResetMode.value === 'fixed' || editWeeklyResetMode.value === 'fixed') {
+      if (editMonthlyResetMode.value === 'fixed') {
+        newExtra.quota_monthly_reset_mode = 'fixed'
+        newExtra.quota_monthly_reset_day = editMonthlyResetDay.value ?? 1
+        newExtra.quota_monthly_reset_hour = editMonthlyResetHour.value ?? 0
+      } else {
+        delete newExtra.quota_monthly_reset_mode
+        delete newExtra.quota_monthly_reset_day
+        delete newExtra.quota_monthly_reset_hour
+      }
+      if (editDailyResetMode.value === 'fixed' || editWeeklyResetMode.value === 'fixed' || editMonthlyResetMode.value === 'fixed') {
         newExtra.quota_reset_timezone = editResetTimezone.value || 'UTC'
       } else {
         delete newExtra.quota_reset_timezone

@@ -5327,6 +5327,16 @@ const weeklyExpiredExpr = `(
 	END
 )`
 
+// monthlyExpiredExpr is a SQL expression that evaluates to TRUE when monthly quota period has expired.
+// Supports both rolling (30 days / 720 hours from start) and fixed (pre-computed reset_at) modes.
+const monthlyExpiredExpr = `(
+	CASE WHEN COALESCE(extra->>'quota_monthly_reset_mode', 'rolling') = 'fixed'
+	THEN NOW() >= COALESCE((extra->>'quota_monthly_reset_at')::timestamptz, '1970-01-01'::timestamptz)
+	ELSE COALESCE((extra->>'quota_monthly_start')::timestamptz, '1970-01-01'::timestamptz)
+		+ '720 hours'::interval <= NOW()
+	END
+)`
+
 // nextDailyResetAtExpr is a SQL expression to compute the next daily reset_at when a reset occurs.
 // For fixed mode: computes the next future reset time based on NOW(), timezone, and configured hour.
 // This correctly handles long-inactive accounts by jumping directly to the next valid reset point.
@@ -5395,8 +5405,45 @@ const nextWeeklyResetAtExpr = `(
 	ELSE NULL END
 )`
 
-// IncrementQuotaUsed 原子递增账号的配额用量（总/日/周三个维度）
-// 日/周额度在周期过期时自动重置为 0 再递增。
+// nextMonthlyResetAtExpr is a SQL expression to compute the next monthly reset_at when a reset occurs.
+// For fixed mode: clamps configured day (1-31) to each month's last day (e.g. day 31 -> Feb 28/29),
+// matching Go's nextFixedMonthlyReset exactly.
+const nextMonthlyResetAtExpr = `(
+	CASE WHEN COALESCE(extra->>'quota_monthly_reset_mode', 'rolling') = 'fixed'
+	THEN to_char((
+		CASE WHEN NOW() >= (
+			date_trunc('month', NOW() AT TIME ZONE COALESCE(extra->>'quota_reset_timezone', 'UTC'))
+			+ ((LEAST(
+				GREATEST(COALESCE((extra->>'quota_monthly_reset_day')::int, 1), 1),
+				EXTRACT(DAY FROM (date_trunc('month', NOW() AT TIME ZONE COALESCE(extra->>'quota_reset_timezone', 'UTC')) + '1 month'::interval - '1 day'::interval))::int
+			) - 1) || ' days')::interval
+			+ (COALESCE((extra->>'quota_monthly_reset_hour')::int, 0) || ' hours')::interval
+		) AT TIME ZONE COALESCE(extra->>'quota_reset_timezone', 'UTC')
+		-- NOW() is at or past this month's reset point -> next reset is next month
+		THEN (
+			(date_trunc('month', NOW() AT TIME ZONE COALESCE(extra->>'quota_reset_timezone', 'UTC')) + '1 month'::interval)
+			+ ((LEAST(
+				GREATEST(COALESCE((extra->>'quota_monthly_reset_day')::int, 1), 1),
+				EXTRACT(DAY FROM (date_trunc('month', NOW() AT TIME ZONE COALESCE(extra->>'quota_reset_timezone', 'UTC')) + '2 months'::interval - '1 day'::interval))::int
+			) - 1) || ' days')::interval
+			+ (COALESCE((extra->>'quota_monthly_reset_hour')::int, 0) || ' hours')::interval
+		) AT TIME ZONE COALESCE(extra->>'quota_reset_timezone', 'UTC')
+		-- NOW() is before this month's reset point -> next reset is this month
+		ELSE (
+			date_trunc('month', NOW() AT TIME ZONE COALESCE(extra->>'quota_reset_timezone', 'UTC'))
+			+ ((LEAST(
+				GREATEST(COALESCE((extra->>'quota_monthly_reset_day')::int, 1), 1),
+				EXTRACT(DAY FROM (date_trunc('month', NOW() AT TIME ZONE COALESCE(extra->>'quota_reset_timezone', 'UTC')) + '1 month'::interval - '1 day'::interval))::int
+			) - 1) || ' days')::interval
+			+ (COALESCE((extra->>'quota_monthly_reset_hour')::int, 0) || ' hours')::interval
+		) AT TIME ZONE COALESCE(extra->>'quota_reset_timezone', 'UTC')
+		END
+	) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+	ELSE NULL END
+)`
+
+// IncrementQuotaUsed 原子递增账号的配额用量（总/日/周/月四个维度）
+// 日/周/月额度在周期过期时自动重置为 0 再递增。
 // 支持滚动窗口（rolling）和固定时间（fixed）两种重置模式。
 func (r *accountRepository) IncrementQuotaUsed(ctx context.Context, id int64, amount float64) error {
 	rows, err := r.sql.QueryContext(ctx,
@@ -5438,20 +5485,48 @@ func (r *accountRepository) IncrementQuotaUsed(ctx context.Context, id int64, am
 				   THEN jsonb_build_object('quota_weekly_reset_at', `+nextWeeklyResetAtExpr+`)
 				   ELSE '{}'::jsonb END
 			ELSE '{}'::jsonb END
+			-- 月额度：仅在 quota_monthly_limit > 0 时处理
+			|| CASE WHEN COALESCE((extra->>'quota_monthly_limit')::numeric, 0) > 0 THEN
+				jsonb_build_object(
+					'quota_monthly_used',
+					CASE WHEN `+monthlyExpiredExpr+`
+					THEN $1
+					ELSE COALESCE((extra->>'quota_monthly_used')::numeric, 0) + $1 END,
+					'quota_monthly_start',
+					CASE WHEN `+monthlyExpiredExpr+`
+					THEN `+nowUTC+`
+					ELSE COALESCE(extra->>'quota_monthly_start', `+nowUTC+`) END
+				)
+				-- 固定模式重置时更新下次重置时间
+				|| CASE WHEN `+monthlyExpiredExpr+` AND `+nextMonthlyResetAtExpr+` IS NOT NULL
+				   THEN jsonb_build_object('quota_monthly_reset_at', `+nextMonthlyResetAtExpr+`)
+				   ELSE '{}'::jsonb END
+			ELSE '{}'::jsonb END
 		), updated_at = NOW()
 		WHERE id = $2 AND deleted_at IS NULL
 		RETURNING
 			COALESCE((extra->>'quota_used')::numeric, 0),
-			COALESCE((extra->>'quota_limit')::numeric, 0)`,
+			COALESCE((extra->>'quota_limit')::numeric, 0),
+			COALESCE((extra->>'quota_daily_used')::numeric, 0),
+			COALESCE((extra->>'quota_daily_limit')::numeric, 0),
+			COALESCE((extra->>'quota_weekly_used')::numeric, 0),
+			COALESCE((extra->>'quota_weekly_limit')::numeric, 0),
+			COALESCE((extra->>'quota_monthly_used')::numeric, 0),
+			COALESCE((extra->>'quota_monthly_limit')::numeric, 0)`,
 		amount, id)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = rows.Close() }()
 
-	var newUsed, limit float64
+	var totalUsed, totalLimit, dailyUsed, dailyLimit, weeklyUsed, weeklyLimit, monthlyUsed, monthlyLimit float64
 	if rows.Next() {
-		if err := rows.Scan(&newUsed, &limit); err != nil {
+		if err := rows.Scan(
+			&totalUsed, &totalLimit,
+			&dailyUsed, &dailyLimit,
+			&weeklyUsed, &weeklyLimit,
+			&monthlyUsed, &monthlyLimit,
+		); err != nil {
 			return err
 		}
 	}
@@ -5460,7 +5535,11 @@ func (r *accountRepository) IncrementQuotaUsed(ctx context.Context, id int64, am
 	}
 
 	// 任一维度配额刚超限时触发调度快照刷新
-	if limit > 0 && newUsed >= limit && (newUsed-amount) < limit {
+	crossed := (totalLimit > 0 && totalUsed >= totalLimit && (totalUsed-amount) < totalLimit) ||
+		(dailyLimit > 0 && dailyUsed >= dailyLimit && (dailyUsed-amount) < dailyLimit) ||
+		(weeklyLimit > 0 && weeklyUsed >= weeklyLimit && (weeklyUsed-amount) < weeklyLimit) ||
+		(monthlyLimit > 0 && monthlyUsed >= monthlyLimit && (monthlyUsed-amount) < monthlyLimit)
+	if crossed {
 		if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &id, nil, nil); err != nil {
 			logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue quota exceeded failed: account=%d err=%v", id, err)
 		}
@@ -5474,8 +5553,8 @@ func (r *accountRepository) ResetQuotaUsedAndClearRateLimitCooldown(ctx context.
 	result, err := r.sql.ExecContext(ctx,
 		`UPDATE accounts SET extra = (
 			COALESCE(extra, '{}'::jsonb)
-			|| '{"quota_used": 0, "quota_daily_used": 0, "quota_weekly_used": 0, "quota_daily_request_used": 0}'::jsonb
-		) - 'quota_daily_start' - 'quota_weekly_start' - 'quota_daily_reset_at' - 'quota_weekly_reset_at'
+			|| '{"quota_used": 0, "quota_daily_used": 0, "quota_weekly_used": 0, "quota_monthly_used": 0, "quota_daily_request_used": 0}'::jsonb
+		) - 'quota_daily_start' - 'quota_weekly_start' - 'quota_monthly_start' - 'quota_daily_reset_at' - 'quota_weekly_reset_at' - 'quota_monthly_reset_at'
 		  - 'quota_daily_request_start' - 'quota_daily_request_reset_at',
 		rate_limited_at = NULL, rate_limit_reset_at = NULL, updated_at = NOW()
 		WHERE id = $1 AND deleted_at IS NULL`,

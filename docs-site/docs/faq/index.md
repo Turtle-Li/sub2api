@@ -19,11 +19,13 @@ ai_kb: true
 这里整理了 TTAPI 日常最高频的排查路径。你也可以直接按顶部 **`⌘K` / `Ctrl+K`** 搜索具体的模型名称、CLI 命令或 HTTP 状态码。
 
 <DocCardGrid :items="[
+  { title: '模型维护、临时下线与服务波动应对', badge: '维护 / 下线 / 平替', desc: '模型突然搜不到、临时维护、报错 502/503 或网络抖动时的状态自查、同档位替代模型与备用线路。', href: '/faq/service-incidents-and-daily-issues' },
+  { title: '对话与编程工具日常常见问题', badge: 'Codex / Claude / Cursor', desc: '解决 Codex 断连与 Compact 报错、Claude Thinking 冲突、缓存未命中、回答截断与控费建议。', href: '/faq/coding-and-chat-daily' },
+  { title: '生图、视频、配音与画布日常问题', badge: 'Seedance / 可灵 / 画布', desc: '解答 Seedance 真人审核拦截换 portrait、视频长排队退款、批量生图结算、声纹样本与画布重试。', href: '/faq/creative-studio-daily' },
+  { title: '账号、安全、扣费与团队协作问题', badge: '充值 / 安全 / 团队', desc: '覆盖充值到账与开票、永久余额 vs 赠金、Key 泄露止损、免登录查余额、团队预算与 2FA 异常。', href: '/faq/account-security-and-billing-daily' },
   { title: 'HTTP 错误码与 Compact 排障', badge: '401 / 403 / 429', desc: '快速排查认证失败、分组权限不足、限流并发、413 体积超限、502/503 与 Codex Compact 报错。', href: '/faq/error-codes' },
   { title: '客户端接入、网络与环境 FAQ', badge: '客户端 / 代理', desc: '解决 Base URL 重复 /v1、Shell 环境变量覆盖、claude_code_only、Cursor/Cherry 拉模型与 PowerShell 拦截。', href: '/faq/client-and-network' },
-  { title: '多模态生成、归档与退款 FAQ', badge: '视频 / 生图 / 音频', desc: '解答赠金使用范围、Seedance 首尾帧互斥、视频归档延迟、任务失败自动退款与音频防冲突。', href: '/faq/media-and-billing' },
-  { title: '账户余额、团队与返佣 FAQ', badge: '钱包 / 订阅 / 返佣', desc: '说明个人/团队钱包扣费优先级、成员硬预算拦截、订阅不通用、兑换码核销与推广返佣冻结额度。', href: '/faq/account-and-team' },
-  { title: 'CC Switch 导入排障', badge: '一键导入', desc: '解决点击导入无反应、导入后客户端仍走旧配置、环境变量覆盖等常见接入问题。', href: '/integrations/cc-switch#导入无反应怎么办' },
+  { title: '多模态生成、归档与退款 FAQ', badge: '归档 / 退款规则', desc: '解答赠金使用范围、Seedance 首尾帧互斥、视频归档延迟、任务失败自动退款与音频防冲突。', href: '/faq/media-and-billing' },
   { title: '联系人工客服与排障模板', badge: '人工支持', desc: '自助排查未解决时，如何按标准模板提供脱敏信息以便最快定位处理。', href: '/faq/support' }
 ]" />
 
@@ -43,7 +45,7 @@ ai_kb: true
 在 CC Switch 中切换到对应客户端标签页，确认新配置已被勾选为**当前启用状态**，然后**完全退出并重新打开** Codex / Claude Code / 终端窗口。
 
 ### 原来的 `/helpcenter` 旧使用指南去哪了？
-旧版单页使用指南已全面升级为当前独立文档中心 `https://docs.ttapi.cloud`，涵盖模型手册、创意工作台、TTAPI CLI、团队钱包与完整排障指南；原有 `/helpcenter` 链接将自动引导至 [3 分钟快速接入](/guide/quickstart)。
+旧版单页使用指南已全面升级为当前独立文档中心 `https://docs.ttapi.cloud`，涵盖模型手册、创意工作台、TTAPI CLI、团队钱包与完整排障指南；原有 `/helpcenter` 链接已自动跳转到当前官方文档中心。
 
 ### 文档里的价格和线上实时价格不一致以哪个为准？
 请始终以 [模型广场](https://ttapi.cloud/model-plaza) 当前实时页面展示或 `ttapi capabilities` / `quote` 实时报价接口返回为唯一真源。

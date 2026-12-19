@@ -39,6 +39,18 @@ func (s *BillingService) SettlementCurrency() string {
 	return s.currentCurrencyPolicy().SettlementCurrency
 }
 
+// USDToCNYRate returns the active USD->CNY exchange rate configured for the site.
+func (s *BillingService) USDToCNYRate() float64 {
+	if s == nil {
+		return 6.75
+	}
+	rate := s.currentCurrencyPolicy().USDToCNYRate
+	if rate <= 0 {
+		return 6.75
+	}
+	return rate
+}
+
 func (s *BillingService) settleCost(cost *CostBreakdown) {
 	if cost == nil || cost.settlementCurrency != "" {
 		return
@@ -47,6 +59,9 @@ func (s *BillingService) settleCost(cost *CostBreakdown) {
 }
 
 func settleCostWithPolicy(cost *CostBreakdown, policy PricingCurrencySettings) {
+	if policy.USDToCNYRate > 0 {
+		cost.usdToCNYRate = policy.USDToCNYRate
+	}
 	if policy.SettlementCurrency == "CNY" {
 		applyCostBreakdownMultiplier(cost, policy.USDToCNYRate)
 		cost.settlementCurrency = "CNY"
@@ -99,7 +114,8 @@ func costCurrency(cost *CostBreakdown) string {
 }
 
 // Account quota is an upstream admission limit, not a customer wallet. Keep
-// its existing unit so changing wallet denomination cannot exhaust accounts.
+// its existing USD basis so usage_logs.account_stats_cost and legacy USD
+// accounts remain unaffected by wallet denomination changes.
 func accountQuotaBasis(cost *CostBreakdown) float64 {
 	if cost == nil {
 		return 0
@@ -108,6 +124,33 @@ func accountQuotaBasis(cost *CostBreakdown) float64 {
 		return cost.TotalCost / cost.settlementRate
 	}
 	return cost.TotalCost
+}
+
+// costUSDToCNYRate resolves the USD->CNY FX rate for converting an account quota
+// basis when an account tracks its quota in CNY.
+func costUSDToCNYRate(cost *CostBreakdown, fallbackRate float64) float64 {
+	if cost != nil && cost.usdToCNYRate > 0 {
+		return cost.usdToCNYRate
+	}
+	if fallbackRate > 0 {
+		return fallbackRate
+	}
+	if cost != nil && cost.settlementCurrency == "CNY" && cost.settlementRate > 0 {
+		return cost.settlementRate
+	}
+	return 6.75
+}
+
+// accountQuotaCostForAccount converts an upstream USD cost into the account's
+// configured quota currency ("USD" by default, or "CNY" scaled by usdToCNYRate).
+func accountQuotaCostForAccount(usdCost float64, account *Account, usdToCNYRate float64) float64 {
+	if usdCost <= 0 {
+		return 0
+	}
+	if account != nil && account.GetQuotaCurrency() == AccountQuotaCurrencyCNY && usdToCNYRate > 0 {
+		return usdCost * usdToCNYRate
+	}
+	return usdCost
 }
 
 // pricingCardInUSD normalizes only money, before merging partial overrides with

@@ -1,21 +1,38 @@
 <script setup lang="ts">
 import { ref, watch, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { getActivePinia } from 'pinia'
 import QuotaDimensionRow from './QuotaDimensionRow.vue'
-import type { QuotaThresholdType, QuotaResetMode } from '@/constants/account'
+import { useAppStore } from '@/stores/app'
+import { pricingCurrencyFromPublicSettings } from '@/utils/settlementCurrency'
+import {
+  QUOTA_CURRENCY_CNY,
+  QUOTA_CURRENCY_USD,
+  getQuotaCurrencySymbol,
+  normalizeQuotaCurrency,
+  type QuotaCurrency,
+  type QuotaThresholdType,
+  type QuotaResetMode,
+} from '@/constants/account'
 
 const { t } = useI18n()
+const appStore = getActivePinia() ? useAppStore() : null
 
 const props = withDefaults(defineProps<{
+  quotaCurrency?: QuotaCurrency | null
   totalLimit: number | null
   dailyLimit: number | null
   dailyRequestLimit?: number | null
   weeklyLimit: number | null
+  monthlyLimit?: number | null
   dailyResetMode: QuotaResetMode | null
   dailyResetHour: number | null
   weeklyResetMode: QuotaResetMode | null
   weeklyResetDay: number | null
   weeklyResetHour: number | null
+  monthlyResetMode?: QuotaResetMode | null
+  monthlyResetDay?: number | null
+  monthlyResetHour?: number | null
   resetTimezone: string | null
   quotaNotifyGlobalEnabled?: boolean
   quotaNotifyDailyEnabled?: boolean | null
@@ -24,33 +41,49 @@ const props = withDefaults(defineProps<{
   quotaNotifyWeeklyEnabled?: boolean | null
   quotaNotifyWeeklyThreshold?: number | null
   quotaNotifyWeeklyThresholdType?: QuotaThresholdType | null
+  quotaNotifyMonthlyEnabled?: boolean | null
+  quotaNotifyMonthlyThreshold?: number | null
+  quotaNotifyMonthlyThresholdType?: QuotaThresholdType | null
   quotaNotifyTotalEnabled?: boolean | null
   quotaNotifyTotalThreshold?: number | null
   quotaNotifyTotalThresholdType?: QuotaThresholdType | null
 }>(), {
+  quotaCurrency: null,
   quotaNotifyGlobalEnabled: false,
   dailyRequestLimit: null,
+  monthlyLimit: null,
+  monthlyResetMode: null,
+  monthlyResetDay: null,
+  monthlyResetHour: null,
   quotaNotifyDailyEnabled: null,
   quotaNotifyDailyThreshold: null,
   quotaNotifyDailyThresholdType: null,
   quotaNotifyWeeklyEnabled: null,
   quotaNotifyWeeklyThreshold: null,
   quotaNotifyWeeklyThresholdType: null,
+  quotaNotifyMonthlyEnabled: null,
+  quotaNotifyMonthlyThreshold: null,
+  quotaNotifyMonthlyThresholdType: null,
   quotaNotifyTotalEnabled: null,
   quotaNotifyTotalThreshold: null,
   quotaNotifyTotalThresholdType: null,
 })
 
 const emit = defineEmits<{
+  'update:quotaCurrency': [value: QuotaCurrency | null]
   'update:totalLimit': [value: number | null]
   'update:dailyLimit': [value: number | null]
   'update:dailyRequestLimit': [value: number | null]
   'update:weeklyLimit': [value: number | null]
+  'update:monthlyLimit': [value: number | null]
   'update:dailyResetMode': [value: QuotaResetMode | null]
   'update:dailyResetHour': [value: number | null]
   'update:weeklyResetMode': [value: QuotaResetMode | null]
   'update:weeklyResetDay': [value: number | null]
   'update:weeklyResetHour': [value: number | null]
+  'update:monthlyResetMode': [value: QuotaResetMode | null]
+  'update:monthlyResetDay': [value: number | null]
+  'update:monthlyResetHour': [value: number | null]
   'update:resetTimezone': [value: string | null]
   'update:quotaNotifyDailyEnabled': [value: boolean | null]
   'update:quotaNotifyDailyThreshold': [value: number | null]
@@ -58,17 +91,37 @@ const emit = defineEmits<{
   'update:quotaNotifyWeeklyEnabled': [value: boolean | null]
   'update:quotaNotifyWeeklyThreshold': [value: number | null]
   'update:quotaNotifyWeeklyThresholdType': [value: QuotaThresholdType | null]
+  'update:quotaNotifyMonthlyEnabled': [value: boolean | null]
+  'update:quotaNotifyMonthlyThreshold': [value: number | null]
+  'update:quotaNotifyMonthlyThresholdType': [value: QuotaThresholdType | null]
   'update:quotaNotifyTotalEnabled': [value: boolean | null]
   'update:quotaNotifyTotalThreshold': [value: number | null]
   'update:quotaNotifyTotalThresholdType': [value: QuotaThresholdType | null]
 }>()
 
+const sitePricing = computed(() => pricingCurrencyFromPublicSettings(appStore?.cachedPublicSettings))
+
 const enabled = computed(() =>
   (props.totalLimit != null && props.totalLimit > 0) ||
   (props.dailyLimit != null && props.dailyLimit > 0) ||
   (props.dailyRequestLimit != null && props.dailyRequestLimit > 0) ||
-  (props.weeklyLimit != null && props.weeklyLimit > 0)
+  (props.weeklyLimit != null && props.weeklyLimit > 0) ||
+  (props.monthlyLimit != null && props.monthlyLimit > 0)
 )
+
+const effectiveCurrency = computed<QuotaCurrency>(() => {
+  if (props.quotaCurrency) {
+    return normalizeQuotaCurrency(props.quotaCurrency)
+  }
+  return QUOTA_CURRENCY_USD
+})
+
+const currencySymbol = computed(() => getQuotaCurrencySymbol(effectiveCurrency.value))
+
+const cnyExampleFor100USD = computed(() => {
+  const val = 100 * sitePricing.value.usdToCNYRate
+  return Number.isInteger(val) ? String(val) : val.toFixed(0)
+})
 
 const localEnabled = ref(enabled.value)
 const collapsed = ref(false)
@@ -78,21 +131,31 @@ watch(enabled, (val) => {
   localEnabled.value = val
 })
 
-// When toggle is turned off, clear all values and expand
+// When toggle is turned on without explicit currency, default to site settlement currency;
+// when turned off, clear all values and expand.
 watch(localEnabled, (val) => {
-  if (!val) {
-    collapsed.value = false
-    emit('update:totalLimit', null)
-    emit('update:dailyLimit', null)
-    emit('update:dailyRequestLimit', null)
-    emit('update:weeklyLimit', null)
-    emit('update:dailyResetMode', null)
-    emit('update:dailyResetHour', null)
-    emit('update:weeklyResetMode', null)
-    emit('update:weeklyResetDay', null)
-    emit('update:weeklyResetHour', null)
-    emit('update:resetTimezone', null)
+  if (val) {
+    if (!props.quotaCurrency) {
+      emit('update:quotaCurrency', sitePricing.value.settlementCurrency === QUOTA_CURRENCY_CNY ? QUOTA_CURRENCY_CNY : QUOTA_CURRENCY_USD)
+    }
+    return
   }
+  collapsed.value = false
+  emit('update:quotaCurrency', null)
+  emit('update:totalLimit', null)
+  emit('update:dailyLimit', null)
+  emit('update:dailyRequestLimit', null)
+  emit('update:weeklyLimit', null)
+  emit('update:monthlyLimit', null)
+  emit('update:dailyResetMode', null)
+  emit('update:dailyResetHour', null)
+  emit('update:weeklyResetMode', null)
+  emit('update:weeklyResetDay', null)
+  emit('update:weeklyResetHour', null)
+  emit('update:monthlyResetMode', null)
+  emit('update:monthlyResetDay', null)
+  emit('update:monthlyResetHour', null)
+  emit('update:resetTimezone', null)
 })
 
 // Common timezone options
@@ -117,6 +180,9 @@ const dayOptions = [
   { value: 0, key: 'sunday' },
 ]
 
+// Day of month options (1-31)
+const monthDayOptions = Array.from({ length: 31 }, (_, i) => i + 1)
+
 // Precomputed hint strings for the weekly fixed mode
 const weeklyFixedHint = computed(() => {
   const dayKey = dayOptions.find(d => d.value === (props.weeklyResetDay ?? 1))?.key || 'monday'
@@ -126,6 +192,14 @@ const weeklyFixedHint = computed(() => {
     timezone: props.resetTimezone || 'UTC',
   })
 })
+
+const monthlyFixedHint = computed(() =>
+  t('admin.accounts.quotaMonthlyLimitHintFixed', {
+    day: props.monthlyResetDay ?? 1,
+    hour: String(props.monthlyResetHour ?? 0).padStart(2, '0'),
+    timezone: props.resetTimezone || 'UTC',
+  })
+)
 
 const dailyFixedHint = computed(() =>
   t('admin.accounts.quotaDailyLimitHintFixed', {
@@ -144,7 +218,15 @@ const dailyFixedHint = computed(() =>
             <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd" />
           </svg>
           <div>
-            <label class="input-label mb-0 cursor-pointer">{{ t('admin.accounts.quotaLimitToggle') }}</label>
+            <div class="flex items-center gap-2">
+              <label class="input-label mb-0 cursor-pointer">{{ t('admin.accounts.quotaLimitToggle') }}</label>
+              <span
+                v-if="localEnabled"
+                class="inline-flex items-center rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-gray-600 dark:bg-dark-700 dark:text-gray-300"
+              >
+                {{ currencySymbol }} {{ effectiveCurrency }}
+              </span>
+            </div>
             <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.quotaLimitToggleHint') }}
             </p>
@@ -171,12 +253,58 @@ const dailyFixedHint = computed(() =>
       </div>
 
       <!-- Collapsible content -->
-      <div v-if="localEnabled && !collapsed" class="space-y-2 p-4 pt-3">
+      <div v-if="localEnabled && !collapsed" class="space-y-3 p-4 pt-3">
+        <!-- Quota currency selector -->
+        <div class="rounded-md bg-gray-50 p-2.5 dark:bg-dark-700/50">
+          <div class="flex items-center justify-between gap-3 flex-wrap">
+            <label class="text-xs font-medium text-gray-700 dark:text-gray-300">
+              {{ t('admin.accounts.quotaCurrency') }}
+            </label>
+            <div class="inline-flex rounded-md border border-gray-200 bg-white p-0.5 dark:border-dark-600 dark:bg-dark-800">
+              <button
+                type="button"
+                data-testid="quota-currency-cny"
+                @click="emit('update:quotaCurrency', QUOTA_CURRENCY_CNY)"
+                :class="[
+                  'rounded px-2.5 py-1 text-xs font-medium transition-colors',
+                  effectiveCurrency === QUOTA_CURRENCY_CNY
+                    ? 'bg-primary-600 text-white'
+                    : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white'
+                ]"
+              >
+                {{ t('admin.accounts.quotaCurrencyCNY') }}
+              </button>
+              <button
+                type="button"
+                data-testid="quota-currency-usd"
+                @click="emit('update:quotaCurrency', QUOTA_CURRENCY_USD)"
+                :class="[
+                  'rounded px-2.5 py-1 text-xs font-medium transition-colors',
+                  effectiveCurrency === QUOTA_CURRENCY_USD
+                    ? 'bg-primary-600 text-white'
+                    : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white'
+                ]"
+              >
+                {{ t('admin.accounts.quotaCurrencyUSD') }}
+              </button>
+            </div>
+          </div>
+          <p class="mt-1.5 text-[11px] leading-relaxed text-gray-500 dark:text-gray-400">
+            <template v-if="effectiveCurrency === QUOTA_CURRENCY_CNY">
+              {{ t('admin.accounts.quotaCurrencyHintCNY', { rate: sitePricing.usdToCNYRate, example: cnyExampleFor100USD }) }}
+            </template>
+            <template v-else>
+              {{ t('admin.accounts.quotaCurrencyHintUSD') }}
+            </template>
+          </p>
+        </div>
+
         <!-- Daily quota -->
         <QuotaDimensionRow
           dim="daily"
           :label="t('admin.accounts.quotaDailyLimit')"
           :limit="dailyLimit"
+          :currency-symbol="currencySymbol"
           :quota-notify-global-enabled="quotaNotifyGlobalEnabled"
           :notify-enabled="props.quotaNotifyDailyEnabled"
           :notify-threshold="props.quotaNotifyDailyThreshold"
@@ -225,6 +353,7 @@ const dailyFixedHint = computed(() =>
           dim="weekly"
           :label="t('admin.accounts.quotaWeeklyLimit')"
           :limit="weeklyLimit"
+          :currency-symbol="currencySymbol"
           :quota-notify-global-enabled="quotaNotifyGlobalEnabled"
           :notify-enabled="props.quotaNotifyWeeklyEnabled"
           :notify-threshold="props.quotaNotifyWeeklyThreshold"
@@ -248,11 +377,42 @@ const dailyFixedHint = computed(() =>
           @update:reset-timezone="emit('update:resetTimezone', $event)"
         />
 
+        <!-- Monthly quota -->
+        <QuotaDimensionRow
+          dim="monthly"
+          :label="t('admin.accounts.quotaMonthlyLimit')"
+          :limit="monthlyLimit"
+          :currency-symbol="currencySymbol"
+          :quota-notify-global-enabled="quotaNotifyGlobalEnabled"
+          :notify-enabled="props.quotaNotifyMonthlyEnabled"
+          :notify-threshold="props.quotaNotifyMonthlyThreshold"
+          :notify-threshold-type="props.quotaNotifyMonthlyThresholdType"
+          :reset-mode="monthlyResetMode"
+          :reset-hour="monthlyResetHour"
+          :reset-day="monthlyResetDay"
+          :reset-timezone="resetTimezone"
+          :hint-rolling="t('admin.accounts.quotaMonthlyLimitHint')"
+          :hint-fixed="monthlyFixedHint"
+          :hour-options="hourOptions"
+          :day-options="dayOptions"
+          :month-day-options="monthDayOptions"
+          :timezone-options="timezoneOptions"
+          @update:limit="emit('update:monthlyLimit', $event)"
+          @update:notify-enabled="emit('update:quotaNotifyMonthlyEnabled', $event)"
+          @update:notify-threshold="emit('update:quotaNotifyMonthlyThreshold', $event)"
+          @update:notify-threshold-type="emit('update:quotaNotifyMonthlyThresholdType', $event)"
+          @update:reset-mode="emit('update:monthlyResetMode', $event)"
+          @update:reset-hour="emit('update:monthlyResetHour', $event)"
+          @update:reset-day="emit('update:monthlyResetDay', $event)"
+          @update:reset-timezone="emit('update:resetTimezone', $event)"
+        />
+
         <!-- Total quota -->
         <QuotaDimensionRow
           dim="total"
           :label="t('admin.accounts.quotaTotalLimit')"
           :limit="totalLimit"
+          :currency-symbol="currencySymbol"
           :quota-notify-global-enabled="quotaNotifyGlobalEnabled"
           :notify-enabled="props.quotaNotifyTotalEnabled"
           :notify-threshold="props.quotaNotifyTotalThreshold"

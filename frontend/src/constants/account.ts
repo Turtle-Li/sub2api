@@ -14,6 +14,21 @@ export const QUOTA_RESET_MODE_ROLLING = 'rolling' as const
 export const QUOTA_RESET_MODE_FIXED = 'fixed' as const
 export type QuotaResetMode = typeof QUOTA_RESET_MODE_ROLLING | typeof QUOTA_RESET_MODE_FIXED
 
+/** Account quota currency values (must match backend AccountQuotaCurrency* in account.go) */
+export const QUOTA_CURRENCY_USD = 'USD' as const
+export const QUOTA_CURRENCY_CNY = 'CNY' as const
+export type QuotaCurrency = typeof QUOTA_CURRENCY_USD | typeof QUOTA_CURRENCY_CNY
+
+export function normalizeQuotaCurrency(value: unknown): QuotaCurrency {
+  return typeof value === 'string' && value.trim().toUpperCase() === QUOTA_CURRENCY_CNY
+    ? QUOTA_CURRENCY_CNY
+    : QUOTA_CURRENCY_USD
+}
+
+export function getQuotaCurrencySymbol(value?: string | null): '¥' | '$' {
+  return normalizeQuotaCurrency(value) === QUOTA_CURRENCY_CNY ? '¥' : '$'
+}
+
 /** Vertex AI location options for Service Account accounts */
 export const VERTEX_LOCATION_OPTIONS = [
   {

@@ -163,7 +163,7 @@ function createInstantSseResponse(meta: Record<string, unknown>, reply: string, 
     status: 200,
     headers: {
       'content-type': 'text/event-stream; charset=utf-8',
-      'cache-control': 'no-store',
+      'cache-control': 'no-cache, no-store, no-transform',
     },
   })
 }
@@ -575,15 +575,31 @@ export const onRequestPost = async (context: {
     ? await fetchLiveContextBlocks(ttapiOrigin, retrieval.liveIntents)
     : []
 
-  const citations = retrieval.hits.slice(0, 4).map((h) => ({
-    id: h.id,
-    kind: h.kind,
-    title: h.title,
-    section: h.section,
-    category: h.category,
-    url: h.url,
-    route: h.route,
-  }))
+  const seenCitationRoutes = new Set<string>()
+  const citations: Array<{
+    id: string
+    kind: string
+    title: string
+    section: string
+    category: string
+    url: string
+    route: string
+  }> = []
+  for (const h of retrieval.hits) {
+    const key = `${h.route || h.url}::${h.title}`
+    if (seenCitationRoutes.has(key)) continue
+    seenCitationRoutes.add(key)
+    citations.push({
+      id: h.id,
+      kind: h.kind,
+      title: h.title,
+      section: h.section,
+      category: h.category,
+      url: h.url,
+      route: h.route,
+    })
+    if (citations.length >= 4) break
+  }
 
   const apiKey = (context.env?.TTAPI_SUPPORT_API_KEY || '').trim()
   const apiUrl = (context.env?.TTAPI_SUPPORT_API_URL || 'https://ds.turtleligpt.com/v1/chat/completions').trim()
@@ -650,7 +666,7 @@ export const onRequestPost = async (context: {
           )
           controller.enqueue(
             encodeSseEvent('delta', {
-              text: `${fallback}\n\n> 注：智能推理通道暂时繁忙，已为你直接定位官方权威文档片段。`,
+              text: `${fallback}\n\n> 注：当前提问人数较多，已为你直接定位相关官方文档说明。`,
             })
           )
           controller.enqueue(encodeSseEvent('done', { mode: 'fallback_after_upstream_error' }))
@@ -705,7 +721,7 @@ export const onRequestPost = async (context: {
     status: 200,
     headers: {
       'content-type': 'text/event-stream; charset=utf-8',
-      'cache-control': 'no-store',
+      'cache-control': 'no-cache, no-store, no-transform',
       'x-ttapi-kb-id': profile.kbId,
       'x-ttapi-kb-source': retrievalSource,
       'x-ttapi-kb-mode': apiKey ? 'llm_rag' : 'retrieval_only',

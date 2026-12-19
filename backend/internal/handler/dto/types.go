@@ -310,6 +310,7 @@ type Account struct {
 	CustomBaseURL        *string `json:"custom_base_url,omitempty"`
 
 	// API Key 账号配额限制
+	QuotaCurrency          *string  `json:"quota_currency,omitempty"`
 	QuotaDailyRequestLimit *int     `json:"quota_daily_request_limit,omitempty"`
 	QuotaDailyRequestUsed  *int     `json:"quota_daily_request_used,omitempty"`
 	QuotaLimit             *float64 `json:"quota_limit,omitempty"`
@@ -318,24 +319,32 @@ type Account struct {
 	QuotaDailyUsed         *float64 `json:"quota_daily_used,omitempty"`
 	QuotaWeeklyLimit       *float64 `json:"quota_weekly_limit,omitempty"`
 	QuotaWeeklyUsed        *float64 `json:"quota_weekly_used,omitempty"`
+	QuotaMonthlyLimit      *float64 `json:"quota_monthly_limit,omitempty"`
+	QuotaMonthlyUsed       *float64 `json:"quota_monthly_used,omitempty"`
 
 	// 配额固定时间重置配置
-	QuotaDailyResetMode  *string `json:"quota_daily_reset_mode,omitempty"`
-	QuotaDailyResetHour  *int    `json:"quota_daily_reset_hour,omitempty"`
-	QuotaWeeklyResetMode *string `json:"quota_weekly_reset_mode,omitempty"`
-	QuotaWeeklyResetDay  *int    `json:"quota_weekly_reset_day,omitempty"`
-	QuotaWeeklyResetHour *int    `json:"quota_weekly_reset_hour,omitempty"`
-	QuotaResetTimezone   *string `json:"quota_reset_timezone,omitempty"`
-	QuotaDailyResetAt    *string `json:"quota_daily_reset_at,omitempty"`
-	QuotaWeeklyResetAt   *string `json:"quota_weekly_reset_at,omitempty"`
+	QuotaDailyResetMode   *string `json:"quota_daily_reset_mode,omitempty"`
+	QuotaDailyResetHour   *int    `json:"quota_daily_reset_hour,omitempty"`
+	QuotaWeeklyResetMode  *string `json:"quota_weekly_reset_mode,omitempty"`
+	QuotaWeeklyResetDay   *int    `json:"quota_weekly_reset_day,omitempty"`
+	QuotaWeeklyResetHour  *int    `json:"quota_weekly_reset_hour,omitempty"`
+	QuotaMonthlyResetMode *string `json:"quota_monthly_reset_mode,omitempty"`
+	QuotaMonthlyResetDay  *int    `json:"quota_monthly_reset_day,omitempty"`
+	QuotaMonthlyResetHour *int    `json:"quota_monthly_reset_hour,omitempty"`
+	QuotaResetTimezone    *string `json:"quota_reset_timezone,omitempty"`
+	QuotaDailyResetAt     *string `json:"quota_daily_reset_at,omitempty"`
+	QuotaWeeklyResetAt    *string `json:"quota_weekly_reset_at,omitempty"`
+	QuotaMonthlyResetAt   *string `json:"quota_monthly_reset_at,omitempty"`
 
 	// 配额通知配置
-	QuotaNotifyDailyEnabled    *bool    `json:"quota_notify_daily_enabled,omitempty"`
-	QuotaNotifyDailyThreshold  *float64 `json:"quota_notify_daily_threshold,omitempty"`
-	QuotaNotifyWeeklyEnabled   *bool    `json:"quota_notify_weekly_enabled,omitempty"`
-	QuotaNotifyWeeklyThreshold *float64 `json:"quota_notify_weekly_threshold,omitempty"`
-	QuotaNotifyTotalEnabled    *bool    `json:"quota_notify_total_enabled,omitempty"`
-	QuotaNotifyTotalThreshold  *float64 `json:"quota_notify_total_threshold,omitempty"`
+	QuotaNotifyDailyEnabled     *bool    `json:"quota_notify_daily_enabled,omitempty"`
+	QuotaNotifyDailyThreshold   *float64 `json:"quota_notify_daily_threshold,omitempty"`
+	QuotaNotifyWeeklyEnabled    *bool    `json:"quota_notify_weekly_enabled,omitempty"`
+	QuotaNotifyWeeklyThreshold  *float64 `json:"quota_notify_weekly_threshold,omitempty"`
+	QuotaNotifyMonthlyEnabled   *bool    `json:"quota_notify_monthly_enabled,omitempty"`
+	QuotaNotifyMonthlyThreshold *float64 `json:"quota_notify_monthly_threshold,omitempty"`
+	QuotaNotifyTotalEnabled     *bool    `json:"quota_notify_total_enabled,omitempty"`
+	QuotaNotifyTotalThreshold   *float64 `json:"quota_notify_total_threshold,omitempty"`
 
 	// 影子账号关系（spark 维度影子）
 	ParentAccountID *int64 `json:"parent_account_id,omitempty"`
@@ -424,6 +433,7 @@ type AccountListItem struct {
 	CustomBaseURLEnabled    *bool    `json:"custom_base_url_enabled,omitempty"`
 	CustomBaseURL           *string  `json:"custom_base_url,omitempty"`
 
+	QuotaCurrency          *string  `json:"quota_currency,omitempty"`
 	QuotaDailyRequestLimit *int     `json:"quota_daily_request_limit,omitempty"`
 	QuotaDailyRequestUsed  *int     `json:"quota_daily_request_used,omitempty"`
 	QuotaLimit             *float64 `json:"quota_limit,omitempty"`
@@ -432,22 +442,30 @@ type AccountListItem struct {
 	QuotaDailyUsed         *float64 `json:"quota_daily_used,omitempty"`
 	QuotaWeeklyLimit       *float64 `json:"quota_weekly_limit,omitempty"`
 	QuotaWeeklyUsed        *float64 `json:"quota_weekly_used,omitempty"`
+	QuotaMonthlyLimit      *float64 `json:"quota_monthly_limit,omitempty"`
+	QuotaMonthlyUsed       *float64 `json:"quota_monthly_used,omitempty"`
 
-	QuotaDailyResetMode  *string `json:"quota_daily_reset_mode,omitempty"`
-	QuotaDailyResetHour  *int    `json:"quota_daily_reset_hour,omitempty"`
-	QuotaWeeklyResetMode *string `json:"quota_weekly_reset_mode,omitempty"`
-	QuotaWeeklyResetDay  *int    `json:"quota_weekly_reset_day,omitempty"`
-	QuotaWeeklyResetHour *int    `json:"quota_weekly_reset_hour,omitempty"`
-	QuotaResetTimezone   *string `json:"quota_reset_timezone,omitempty"`
-	QuotaDailyResetAt    *string `json:"quota_daily_reset_at,omitempty"`
-	QuotaWeeklyResetAt   *string `json:"quota_weekly_reset_at,omitempty"`
+	QuotaDailyResetMode   *string `json:"quota_daily_reset_mode,omitempty"`
+	QuotaDailyResetHour   *int    `json:"quota_daily_reset_hour,omitempty"`
+	QuotaWeeklyResetMode  *string `json:"quota_weekly_reset_mode,omitempty"`
+	QuotaWeeklyResetDay   *int    `json:"quota_weekly_reset_day,omitempty"`
+	QuotaWeeklyResetHour  *int    `json:"quota_weekly_reset_hour,omitempty"`
+	QuotaMonthlyResetMode *string `json:"quota_monthly_reset_mode,omitempty"`
+	QuotaMonthlyResetDay  *int    `json:"quota_monthly_reset_day,omitempty"`
+	QuotaMonthlyResetHour *int    `json:"quota_monthly_reset_hour,omitempty"`
+	QuotaResetTimezone    *string `json:"quota_reset_timezone,omitempty"`
+	QuotaDailyResetAt     *string `json:"quota_daily_reset_at,omitempty"`
+	QuotaWeeklyResetAt    *string `json:"quota_weekly_reset_at,omitempty"`
+	QuotaMonthlyResetAt   *string `json:"quota_monthly_reset_at,omitempty"`
 
-	QuotaNotifyDailyEnabled    *bool    `json:"quota_notify_daily_enabled,omitempty"`
-	QuotaNotifyDailyThreshold  *float64 `json:"quota_notify_daily_threshold,omitempty"`
-	QuotaNotifyWeeklyEnabled   *bool    `json:"quota_notify_weekly_enabled,omitempty"`
-	QuotaNotifyWeeklyThreshold *float64 `json:"quota_notify_weekly_threshold,omitempty"`
-	QuotaNotifyTotalEnabled    *bool    `json:"quota_notify_total_enabled,omitempty"`
-	QuotaNotifyTotalThreshold  *float64 `json:"quota_notify_total_threshold,omitempty"`
+	QuotaNotifyDailyEnabled     *bool    `json:"quota_notify_daily_enabled,omitempty"`
+	QuotaNotifyDailyThreshold   *float64 `json:"quota_notify_daily_threshold,omitempty"`
+	QuotaNotifyWeeklyEnabled    *bool    `json:"quota_notify_weekly_enabled,omitempty"`
+	QuotaNotifyWeeklyThreshold  *float64 `json:"quota_notify_weekly_threshold,omitempty"`
+	QuotaNotifyMonthlyEnabled   *bool    `json:"quota_notify_monthly_enabled,omitempty"`
+	QuotaNotifyMonthlyThreshold *float64 `json:"quota_notify_monthly_threshold,omitempty"`
+	QuotaNotifyTotalEnabled     *bool    `json:"quota_notify_total_enabled,omitempty"`
+	QuotaNotifyTotalThreshold   *float64 `json:"quota_notify_total_threshold,omitempty"`
 
 	ParentAccountID             *int64 `json:"parent_account_id,omitempty"`
 	QuotaDimension              string `json:"quota_dimension,omitempty"`

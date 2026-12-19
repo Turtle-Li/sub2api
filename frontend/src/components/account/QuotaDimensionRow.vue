@@ -6,27 +6,32 @@ import type { QuotaThresholdType, QuotaResetMode } from '@/constants/account'
 const { t } = useI18n()
 
 const props = withDefaults(defineProps<{
-  dim: 'daily' | 'weekly' | 'total'
+  dim: 'daily' | 'weekly' | 'monthly' | 'total'
   label: string
   limit: number | null
   kind?: 'money' | 'requests'
+  currencySymbol?: string
   resetControls?: boolean
   quotaNotifyGlobalEnabled: boolean
   notifyEnabled: boolean | null
   notifyThreshold: number | null
   notifyThresholdType: QuotaThresholdType | null
-  // Reset mode (only for daily/weekly, null for total)
+  // Reset mode (only for daily/weekly/monthly, null for total)
   resetMode: QuotaResetMode | null
   resetHour: number | null
-  resetDay: number | null  // weekly only
+  resetDay: number | null // weekly (0-6) or monthly (1-31)
   resetTimezone: string | null
   hintRolling: string
   hintFixed: string
   // Shared options passed from parent
   hourOptions: number[]
   dayOptions: { value: number; key: string }[]
+  monthDayOptions?: number[]
   timezoneOptions?: string[]
-}>(), { resetControls: true })
+}>(), {
+  resetControls: true,
+  currencySymbol: '$',
+})
 
 const emit = defineEmits<{
   'update:limit': [value: number | null]
@@ -51,7 +56,7 @@ const onModeChange = (e: Event) => {
   emit('update:resetMode', val)
   if (val === 'fixed') {
     if (props.resetHour == null) emit('update:resetHour', 0)
-    if (props.dim === 'weekly' && props.resetDay == null) emit('update:resetDay', 1)
+    if ((props.dim === 'weekly' || props.dim === 'monthly') && props.resetDay == null) emit('update:resetDay', 1)
     if (!props.resetTimezone) emit('update:resetTimezone', 'UTC')
   }
 }
@@ -80,18 +85,18 @@ function getTimezoneOffsetLabel(tz: string): string {
     <!-- Input row -->
     <div class="flex items-center gap-2">
       <div :class="['relative', quotaNotifyGlobalEnabled ? 'flex-1 min-w-0' : 'flex-1']">
-        <span v-if="kind !== 'requests'" class="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-500 dark:text-gray-400 text-sm">$</span>
+        <span v-if="kind !== 'requests'" class="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-500 dark:text-gray-400 text-sm">{{ currencySymbol }}</span>
         <input :value="limit" @input="onLimitInput" type="number" min="0" :step="kind === 'requests' ? 1 : 0.01" class="input py-1.5 text-sm" :class="{ 'pl-6': kind !== 'requests' }" :aria-label="label" :placeholder="t('admin.accounts.quotaLimitPlaceholder')" />
       </div>
       <QuotaNotifyToggle
         v-if="quotaNotifyGlobalEnabled && limit && limit > 0"
         class="flex-1 min-w-0"
-        :enabled="notifyEnabled" :threshold="notifyThreshold" :threshold-type="notifyThresholdType"
+        :enabled="notifyEnabled" :threshold="notifyThreshold" :threshold-type="notifyThresholdType" :currency-symbol="currencySymbol"
         @update:enabled="emit('update:notifyEnabled', $event)" @update:threshold="emit('update:notifyThreshold', $event)" @update:threshold-type="emit('update:notifyThresholdType', $event)"
       />
     </div>
 
-    <!-- Reset mode row (daily/weekly only) -->
+    <!-- Reset mode row (daily/weekly/monthly only) -->
     <div v-if="hasResetMode" class="mt-1 flex items-center gap-2 flex-wrap">
       <label class="text-xs text-gray-500 dark:text-gray-400 whitespace-nowrap">{{ t('admin.accounts.quotaResetMode') }}</label>
       <select :value="resetMode || 'rolling'" @change="onModeChange" class="input py-1 text-xs w-auto">
@@ -104,6 +109,13 @@ function getTimezoneOffsetLabel(tz: string): string {
           <label class="text-xs text-gray-500 dark:text-gray-400 whitespace-nowrap">{{ t('admin.accounts.quotaWeeklyResetDay') }}</label>
           <select :value="resetDay ?? 1" @change="emit('update:resetDay', Number(($event.target as HTMLSelectElement).value))" class="input py-1 text-xs w-28">
             <option v-for="d in dayOptions" :key="d.value" :value="d.value">{{ t('admin.accounts.dayOfWeek.' + d.key) }}</option>
+          </select>
+        </template>
+        <!-- Monthly: day of month selector (1-31) -->
+        <template v-if="dim === 'monthly'">
+          <label class="text-xs text-gray-500 dark:text-gray-400 whitespace-nowrap">{{ t('admin.accounts.quotaMonthlyResetDay') }}</label>
+          <select :value="resetDay ?? 1" @change="emit('update:resetDay', Number(($event.target as HTMLSelectElement).value))" class="input py-1 text-xs w-24">
+            <option v-for="day in (monthDayOptions || [])" :key="day" :value="day">{{ t('admin.accounts.quotaMonthlyResetDayOption', { day }) }}</option>
           </select>
         </template>
         <label class="text-xs text-gray-500 dark:text-gray-400 whitespace-nowrap">{{ t('admin.accounts.quotaResetHour') }}</label>

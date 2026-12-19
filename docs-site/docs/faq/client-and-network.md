@@ -42,7 +42,7 @@ env | grep -E "OPENAI|ANTHROPIC|GEMINI|TTAPI"
 
 ## 为什么提示 `claude_code_only` 或拒绝非 Claude Code 请求？
 
-部分专属或订阅类 Anthropic 分组为了符合上游客户端策略，开启了 **`claude_code_only`** 限制，仅接受标准 **Claude Code** 客户端请求。如果你需要在通用聊天软件（如 Cherry Studio）、网页 Playground 或自研后端脚本里调用 Claude，请改用不带该限制的标准按量 Anthropic 分组密钥。
+部分专属或订阅类 Anthropic 分组开启了 **`claude_code_only`** 限制，仅接受标准 **Claude Code** 客户端请求。如果你需要在通用聊天软件（如 Cherry Studio）、网页 Playground 或自研后端脚本里调用 Claude，请改用不带该限制的标准按量 Anthropic 分组密钥。
 
 ## 在 Cherry Studio / Cursor 里点击“获取模型列表”为空或失败？
 
@@ -85,3 +85,11 @@ irm "https://ttapi.cloud/cli/install.ps1" | iex
 ## 调用时遇到 `SSL certificate` 或公司内网代理拦截报错怎么办？
 
 部分企业内网或透明代理会替换 HTTPS 证书导致 Node / Python / CLI 校验失败。请确认系统时间准确、尝试切到手机热点或关闭中间人抓包代理排查；在 Python / Node 环境可检查是否误设置了过期的 `HTTPS_PROXY` 或 `NODE_EXTRA_CA_CERTS` 环境变量。
+
+## 国内直连 `api.ttapi.cloud` 偶发波动、或联通/移动连备用线路也失败怎么办？
+
+如果本地网络直连主入口 `https://api.ttapi.cloud` 出现阶段性抖动、超时或 Codex 反复 `Reconnecting...`，可先在客户端将 Base URL 临时切换至官方 **Cloudflare 备用入口**（无需更换 API 密钥）：
+- OpenAI 兼容协议：`https://api-proxy.ttapi.cloud/v1`
+- Anthropic / Gemini 协议：`https://api-proxy.ttapi.cloud`
+
+如果所在地区的 **联通或移动网络** 连备用入口也出现丢包或无法连通，建议配合你本地常用的稳定网络代理环境访问（终端工具需确保开启 TUN 模式或正确配置 `HTTPS_PROXY`）。平台本身不提供也不销售任何网络代理服务；如对本地网络排查或接入方案不确定，欢迎添加客服微信 **`Turtle_Li`** 沟通协助。更多说明见 [模型维护、临时下线与服务波动应对指南](/faq/service-incidents-and-daily-issues)。

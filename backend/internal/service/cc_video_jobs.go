@@ -187,7 +187,15 @@ func (s *OpenAIGatewayService) SubmitCCVideoJob(ctx context.Context, key *APIKey
 	j.Lane = VideoLaneCC
 	j.CCInputCount = inputCount
 	if a.SupportsAccountQuota() && a.HasAnyQuotaLimit() {
-		j.AccountQuotaCost = QuantizeUsageBillingAmount(reference * j.AccountRate)
+		quotaCost := reference * j.AccountRate
+		if strings.EqualFold(strings.TrimSpace(p.Currency), AccountQuotaCurrencyUSD) && a.GetQuotaCurrency() == AccountQuotaCurrencyCNY {
+			rate := 6.75
+			if s.billingService != nil {
+				rate = s.billingService.USDToCNYRate()
+			}
+			quotaCost = accountQuotaCostForAccount(quotaCost, a, rate)
+		}
+		j.AccountQuotaCost = QuantizeUsageBillingAmount(quotaCost)
 		j.AccountQuotaDaily = a.GetQuotaDailyLimit() > 0
 		j.AccountQuotaWeekly = a.GetQuotaWeeklyLimit() > 0
 	}

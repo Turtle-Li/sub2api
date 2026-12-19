@@ -20,14 +20,13 @@ const route = useRoute()
 const copiedPage = ref(false)
 const feedbackChoice = ref<'yes' | 'no' | null>(null)
 const aiDrawerOpen = ref(false)
+const pendingAiQuery = ref('')
 const lightboxSrc = ref('')
 const lightboxAlt = ref('')
 
 const isDocPage = computed(() => frontmatter.value.layout !== 'page' && frontmatter.value.layout !== 'home')
 
 const categoryLabel = computed(() => frontmatter.value.category || '')
-const moduleLabel = computed(() => frontmatter.value.module || '')
-const isKbIndexed = computed(() => frontmatter.value.ai_kb !== false)
 
 watch(
   () => route.path,
@@ -72,14 +71,25 @@ function handleKeydown(event: KeyboardEvent) {
   }
 }
 
+function handleOpenAiSupport(event: Event) {
+  const custom = event as CustomEvent<{ query?: string }>
+  const q = custom?.detail?.query?.trim() || ''
+  if (q) {
+    pendingAiQuery.value = q
+  }
+  aiDrawerOpen.value = true
+}
+
 onMounted(() => {
   document.addEventListener('click', handleDocumentClick)
   document.addEventListener('keydown', handleKeydown)
+  window.addEventListener('ttapi:open-ai-support', handleOpenAiSupport)
 })
 
 onUnmounted(() => {
   document.removeEventListener('click', handleDocumentClick)
   document.removeEventListener('keydown', handleKeydown)
+  window.removeEventListener('ttapi:open-ai-support', handleOpenAiSupport)
 })
 </script>
 
@@ -91,12 +101,6 @@ onUnmounted(() => {
           <span v-if="categoryLabel" class="tt-doc-pill tt-doc-pill--brand">
             <BookOpen :size="12" />
             {{ categoryLabel }}
-          </span>
-          <span v-if="moduleLabel" class="tt-doc-pill">
-            模块：{{ moduleLabel }}
-          </span>
-          <span v-if="isKbIndexed" class="tt-doc-pill tt-doc-pill--kb" title="该文档已纳入结构化知识库索引，供后续 AI 客服精准引用">
-            KB 已收录
           </span>
         </div>
 
@@ -124,7 +128,7 @@ onUnmounted(() => {
         <div class="tt-feedback-row">
           <div>
             <div class="tt-feedback-title">这篇文档解决了你的问题吗？</div>
-            <div class="tt-feedback-sub">你的反馈会帮助我们完善文档与下一阶段 AI 客服知识库</div>
+            <div class="tt-feedback-sub">你的反馈会帮助我们持续完善文档内容</div>
           </div>
           <div class="tt-feedback-btns">
             <button
@@ -178,7 +182,12 @@ onUnmounted(() => {
       </button>
 
       <ClientOnly>
-        <AiSupportDrawer :open="aiDrawerOpen" @close="aiDrawerOpen = false" />
+        <AiSupportDrawer
+          :open="aiDrawerOpen"
+          :initial-query="pendingAiQuery"
+          @close="aiDrawerOpen = false"
+          @consumed-initial-query="pendingAiQuery = ''"
+        />
       </ClientOnly>
 
       <!-- Click-to-zoom image lightbox -->
