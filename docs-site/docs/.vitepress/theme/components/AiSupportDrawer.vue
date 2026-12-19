@@ -505,7 +505,7 @@ async function sendQuestion(rawQuestion?: string) {
     role: 'user',
     content: text,
   }
-  const assistantMsg: ChatMessage = {
+  const initialAssistantMsg: ChatMessage = {
     id: `a-${Date.now() + 1}`,
     role: 'assistant',
     content: '',
@@ -518,7 +518,10 @@ async function sendQuestion(rawQuestion?: string) {
     feedbackSubmitted: false,
   }
 
-  messages.value.push(userMsg, assistantMsg)
+  messages.value.push(userMsg, initialAssistantMsg)
+  // Always mutate the Vue reactive proxy stored in messages.value (not the raw object)
+  // so every streamed delta renders incrementally in real time.
+  const assistantMsg = messages.value[messages.value.length - 1]
   scrollMessageToTop(userMsg.id)
 
   const payloadMessages = messages.value
@@ -727,6 +730,37 @@ function handleCompositionEnd() {
   autoResizeInput()
 }
 
+function handleDrawerWheel(e: WheelEvent) {
+  const box = scrollBox.value
+  const target = e.target as Node | null
+  // Wheel events on header/footer/empty gaps inside drawer must never scroll the page behind
+  if (!box || !target || !box.contains(target)) {
+    // Allow scrolling inside multi-line textarea if it overflows
+    const ta = inputEl.value
+    if (ta && target && ta.contains(target) && ta.scrollHeight > ta.clientHeight) {
+      const atTop = ta.scrollTop <= 0 && e.deltaY < 0
+      const atBottom = ta.scrollTop + ta.clientHeight >= ta.scrollHeight - 1 && e.deltaY > 0
+      if (atTop || atBottom) {
+        e.preventDefault()
+      }
+      return
+    }
+    e.preventDefault()
+    return
+  }
+
+  const maxScroll = box.scrollHeight - box.clientHeight
+  if (maxScroll <= 0) {
+    e.preventDefault()
+    return
+  }
+  const atTop = box.scrollTop <= 0 && e.deltaY < 0
+  const atBottom = box.scrollTop >= maxScroll - 1 && e.deltaY > 0
+  if (atTop || atBottom) {
+    e.preventDefault()
+  }
+}
+
 function handleKeydown(e: KeyboardEvent) {
   const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
   const isImeEvent = e.isComposing || isComposing.value || e.keyCode === 229 || now - lastCompositionEndAt < 80
@@ -741,7 +775,13 @@ function handleKeydown(e: KeyboardEvent) {
 <template>
   <Teleport to="body">
     <transition name="tt-drawer-fade">
-      <div v-if="open" class="tt-support-drawer" role="dialog" aria-label="TTAPI AI 智能客服">
+      <div
+        v-if="open"
+        class="tt-support-drawer"
+        role="dialog"
+        aria-label="TTAPI AI 智能客服"
+        @wheel="handleDrawerWheel"
+      >
       <!-- Header -->
       <header class="tt-sd-head">
         <div class="tt-sd-brand">
@@ -991,6 +1031,7 @@ function handleKeydown(e: KeyboardEvent) {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  overscroll-behavior: contain;
 }
 
 .tt-sd-head {
@@ -1089,6 +1130,8 @@ function handleKeydown(e: KeyboardEvent) {
   position: relative;
   flex: 1;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   padding: 16px;
 }
 

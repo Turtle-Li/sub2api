@@ -383,16 +383,18 @@ onBeforeUnmount(() => {
               @compositionend="onSearchCompositionEnd"
               @keydown="onSearchKeydown"
             />
-            <button
-              v-if="searchQuery"
-              type="button"
-              class="tt-search-clear"
-              aria-label="清空搜索"
-              @click="clearSearch"
-            >
-              <X :size="15" />
-            </button>
-            <span v-else class="tt-search-kbd">⌘ K</span>
+            <div class="tt-search-suffix">
+              <button
+                v-if="searchQuery"
+                type="button"
+                class="tt-search-clear"
+                aria-label="清空搜索"
+                @click="clearSearch"
+              >
+                <X :size="15" />
+              </button>
+              <span v-else class="tt-search-kbd">⌘ K</span>
+            </div>
           </div>
 
           <div
@@ -705,10 +707,12 @@ onBeforeUnmount(() => {
 
 .tt-search-spotlight {
   width: 100%;
+  height: 52px;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 12px 16px;
+  padding: 0 14px 0 16px;
   border-radius: 16px;
   border: 1px solid var(--tt-border-strong);
   background: var(--tt-surface-card);
@@ -732,12 +736,15 @@ onBeforeUnmount(() => {
 .tt-search-input {
   flex: 1;
   min-width: 0;
+  height: 100%;
+  padding: 0;
+  margin: 0;
   border: none;
   outline: none;
   background: transparent;
   color: var(--tt-text-primary);
   font-size: 14.5px;
-  line-height: 1.5;
+  line-height: 22px;
   font-family: inherit;
 }
 
@@ -750,9 +757,18 @@ onBeforeUnmount(() => {
   appearance: none;
 }
 
+.tt-search-suffix {
+  width: 44px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-shrink: 0;
+}
+
 .tt-search-clear {
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   border-radius: 999px;
   border: none;
   background: var(--vp-c-bg-soft);
@@ -772,7 +788,10 @@ onBeforeUnmount(() => {
 
 .tt-search-kbd {
   flex-shrink: 0;
-  padding: 3px 8px;
+  height: 26px;
+  line-height: 24px;
+  padding: 0 8px;
+  box-sizing: border-box;
   border-radius: 7px;
   font-size: 12px;
   font-family: var(--vp-font-family-mono);
@@ -791,6 +810,7 @@ onBeforeUnmount(() => {
   background: var(--vp-c-bg-elv);
   box-shadow: 0 24px 64px -14px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--tt-border-subtle);
   overflow: hidden;
+  overscroll-behavior: contain;
   text-align: left;
   z-index: 40;
 }
@@ -798,6 +818,7 @@ onBeforeUnmount(() => {
 .tt-search-list {
   max-height: 390px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 6px;
   display: flex;
   flex-direction: column;
