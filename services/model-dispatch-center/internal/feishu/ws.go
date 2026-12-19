@@ -53,7 +53,7 @@ func (s *Service) handleLongConnCardAction(ctx context.Context, event *callback.
 	}
 	ref := plugin.Approval{
 		Who:     opID,
-		Channel: "feishu-ws",
+		Channel: "feishu",
 		At:      time.Now().UTC(),
 		ID:      "act_" + plugin.Hash([]byte(eventKey)),
 	}

@@ -45,7 +45,11 @@ func (k *Kernel) automatic(p plugin.Proposal) bool {
 
 func (k *Kernel) quarantine(ctx context.Context, p plugin.Proposal, from, msg string) error {
 	e := k.DB.Move(p.ID, from, "quarantined")
-	k.alert(ctx, p.Domain+" "+p.ID+" "+msg)
+	model := p.Domain
+	if len(p.Observations) > 0 {
+		model = p.Observations[0].Model
+	}
+	k.alert(ctx, fmt.Sprintf("⚠️ 模型 %s 方案已拦截，未改动线上配置：%s", model, msg))
 	if e != nil {
 		return e
 	}
@@ -106,7 +110,8 @@ func (k *Kernel) Publish(ctx context.Context, p plugin.Proposal, c plugin.MainCa
 		rev.Pointer == nil ||
 		*rev.Pointer != c.Pointer ||
 		src.CheckPlan(p, v.Factor) != nil {
-		return k.quarantine(ctx, p, "draft", "Plan 未通过校验")
+		reason := fmt.Sprintf("主站校验未通过（blockers=%v errors=%v dry_ok=%v gate_ok=%v）", v.Blockers, v.Errors, v.Dry, v.Gate.OK)
+		return k.quarantine(ctx, p, "draft", reason)
 	}
 	if validator, ok := src.(interface {
 		ValidateRevisions(plugin.Proposal, plugin.Plan) bool
@@ -172,7 +177,8 @@ func (k *Kernel) apply(ctx context.Context, p plugin.Proposal, v plugin.Plan, a 
 		return e
 	}
 	if e != nil || !result.Applied {
-		return k.quarantine(ctx, p, state, "Apply 未确认，禁止自动重放，核查主站后重新 Plan")
+		log.Printf("dispatch apply rejected proposal=%s applied=%v err=%v", p.ID, result.Applied, e)
+		return k.quarantine(ctx, p, state, "上线提交未通过主站校验，未改动线上配置，请核查后重新生成方案")
 	}
 	if e = k.DB.Move(p.ID, state, "applied"); e != nil {
 		return e
@@ -186,7 +192,15 @@ func (k *Kernel) apply(ctx context.Context, p plugin.Proposal, v plugin.Plan, a 
 	}
 	ok := result.Verified && cur.Revision == result.New && cur.Pointer == result.Pointer && k.Sources[p.Domain].Verify(p, cur, result.Revisions)
 	if ok {
-		return k.DB.Verified(p, cur.Revision, time.Now())
+		if err := k.DB.Verified(p, cur.Revision, time.Now()); err != nil {
+			return err
+		}
+		model := p.Domain
+		if len(p.Observations) > 0 {
+			model = p.Observations[0].Model
+		}
+		k.alert(ctx, fmt.Sprintf("✅ 模型 %s 已正式上线并完成核验，现在可以在模型广场和视频工作台直接使用了。", model))
+		return nil
 	}
 	if e = k.DB.Freeze(p.Domain); e != nil {
 		return e

@@ -177,7 +177,7 @@ func Observe(db *store.Store, source string, snap plugin.UpstreamSnapshot, obs [
 			}
 		}
 		if added > 3 || len(models) > 1 {
-			alerts = append(alerts, "批量新增，整上游冻结 L2")
+			alerts = append(alerts, "检测到上游一次新增了多个视频模型，系统已自动保持人工审批（L2）模式，不会擅自上架，稍后将逐个发送审批卡片供您确认。")
 			if _, e = tx.Exec("INSERT OR REPLACE INTO meta VALUES(?,'l2')", "freeze:"+source); e != nil {
 				return e
 			}

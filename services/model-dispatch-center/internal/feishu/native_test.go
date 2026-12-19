@@ -99,7 +99,7 @@ func TestLongConnCardActionSecurity(t *testing.T) {
 		Allowed:  map[string]bool{"ou_owner1": true},
 		Decide: func(_ context.Context, a Action, ref plugin.Approval) error {
 			decided++
-			if a.Decision != "approve" || ref.Channel != "feishu-ws" || ref.Who != "ou_owner1" || !strings.HasPrefix(ref.ID, "act_") {
+			if a.Decision != "approve" || ref.Channel != "feishu" || ref.Who != "ou_owner1" || !strings.HasPrefix(ref.ID, "act_") {
 				t.Fatalf("unexpected decide args: %+v %+v", a, ref)
 			}
 			return nil

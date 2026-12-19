@@ -203,13 +203,13 @@ func TestLiveSeedance26DiscoveryAndPricing(t *testing.T) {
 	var p26, p26f Payload
 	_ = json.Unmarshal(byModel["seedance-2.6"].Video, &p26)
 	_ = json.Unmarshal(byModel["seedance-2.6-flash"].Video, &p26f)
-	if p26.Updates[0].Tiers["720p"] != "0.54" {
-		t.Fatalf("seedance-2.6 720p want 0.54, got %s", p26.Updates[0].Tiers["720p"])
+	if p26.Updates[0].Tiers["720p"] != "0.54" || p26.Updates[0].Revision != 1 {
+		t.Fatalf("seedance-2.6 720p want 0.54 rev=1, got %s rev=%d", p26.Updates[0].Tiers["720p"], p26.Updates[0].Revision)
 	}
-	if p26f.Updates[0].Tiers["720p"] != "0.29" || len(p26f.SKUs) != 2 {
-		t.Fatalf("seedance-2.6-flash want 0.29 with 2 SKUs, got tier=%s skus=%d", p26f.Updates[0].Tiers["720p"], len(p26f.SKUs))
+	if p26f.Updates[0].Tiers["720p"] != "0.29" || len(p26f.SKUs) != 2 || p26f.Updates[0].Revision != 1 {
+		t.Fatalf("seedance-2.6-flash want 0.29 with 2 SKUs rev=1, got tier=%s skus=%d rev=%d", p26f.Updates[0].Tiers["720p"], len(p26f.SKUs), p26f.Updates[0].Revision)
 	}
-	if !strings.Contains(byModel["seedance-2.6-flash"].Summary, "按次备选/调控 cc-sd2.6-flash-t-720 可盈利区间 12–30s") {
+	if !strings.Contains(byModel["seedance-2.6-flash"].Summary, "内部按次调控/备选 cc-sd2.6-flash-t-720（¥2.9/次）：12–30s 内均满足毛利地板") {
 		t.Fatalf("unexpected flash summary: %s", byModel["seedance-2.6-flash"].Summary)
 	}
 
@@ -286,5 +286,92 @@ func TestAnalyzerDeepSeekJSONObjectAndFallback(t *testing.T) {
 	x, err = (Analyzer{Base: fbSrv.URL + "/v1", Key: "sk-test-1234567890123456", Model: "custom-model", HTTP: fbSrv.Client()}).extract(context.Background(), "4-30s 720p", tmpl, caps)
 	if err != nil || x.Min != 4 || len(seenTypes) != 2 || seenTypes[0] != "json_schema" || seenTypes[1] != "json_object" {
 		t.Fatalf("fallback failed: err=%v types=%v", err, seenTypes)
+	}
+}
+
+func TestSeedance26FlashHybridPerRequestAIOutputStaysL2(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/admin/dispatch/capabilities":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"video_cc": map[string]any{
+						"protocol_adapters": []string{"cc_seedance_v1"},
+						"origins":           []string{origin},
+						"resolutions":       []string{"480p", "720p", "1080p", "4k"},
+						"materials":         []string{"all", "nv"},
+						"ratios":            []string{"16:9", "9:16", "1:1"},
+						"min_seconds_bound": 1,
+						"max_seconds_bound": 60,
+					},
+				},
+			})
+		case "/v1/chat/completions":
+			// Even if AI labels a hybrid per-second + per-request model as per_request,
+			// deterministic per-SKU granularity keeps it at L2 instead of L3 quarantine.
+			out := string(plugin.JSON(map[string]any{
+				"protocol_adapter": "cc_seedance_v1", "billing_granularity": "per_request",
+				"min_seconds": 4, "max_seconds": 30, "default_seconds": 5,
+				"max_reference_images": 10, "max_reference_audios": 5, "max_reference_videos": 0,
+				"max_prompt_chars": 4000, "supports_frames": false, "supports_combined_frames_and_references": false,
+				"supports_media": true, "frame_ref_exclusive": false,
+				"ratios": []string{"16:9", "9:16", "1:1"}, "resolutions": []string{"720p"},
+			}))
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{"message": map[string]string{"content": out}}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	mc := mainclient.New(srv.URL, "adm_sc_test", "secret", "site-1", 5*time.Second, nil)
+	p := &Plugin{
+		Main: mc,
+		AI:   Analyzer{Base: srv.URL + "/v1", Key: "sk-test-1234567890123456", Model: "deepseek-v4.1-flash", HTTP: srv.Client()},
+	}
+	reg := Registry{
+		Models: []Spec{{
+			ID: "seedance-2.5", Family: "seedance", Adapter: "cc_seedance_v1", Origin: origin, Status: "active", Mode: "per_second",
+			Min: 5, Max: 30, Default: 5, Res: []string{"480p", "720p", "1080p", "4k"}, Ratios: []string{"16:9", "9:16", "1:1"},
+			Frames: true, Media: true, Exclusive: true, Images: 30, Audios: 10, Videos: 10, Prompt: 4000,
+		}},
+		SKUs: []SKU{{ID: "cc-sd2.5-720", Model: "seedance-2.5", Res: "720p", Material: "all", Unit: "second", Cost: "0.22", Min: 5, Max: 30, Granularity: "per_second", Low: "0.10", High: "0.50", Status: "active"}},
+	}
+	cat := plugin.MainCatalog{Registry: plugin.JSON(reg), Groups: plugin.JSON([]Group{{ID: 50, Managed: true, Canary: true, Factor: "1", Revision: 2}})}
+	raw := []byte(`{"success":true,"data":[
+		{"model_name":"cc-sd2.5-720","model_price":0.22,"description":"5-30s 720p"},
+		{"model_name":"cc-sd2.6-flash-720","model_price":0.16,"description":"4-30s 720p"},
+		{"model_name":"cc-sd2.6-flash-t-720","model_price":2.9,"description":"4-30s 720p"}
+	]}`)
+	obs, err := p.Normalize(plugin.UpstreamSnapshot{Raw: raw, Catalog: cat})
+	if err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	var newObs []plugin.Observation
+	for _, o := range obs {
+		if o.NewModel {
+			newObs = append(newObs, o)
+		}
+	}
+	proposals, err := p.Propose(context.Background(), newObs, cat)
+	if err != nil || len(proposals) != 1 {
+		t.Fatalf("propose: err=%v len=%d", err, len(proposals))
+	}
+	if proposals[0].Risk != plugin.L2 {
+		t.Fatalf("hybrid flash should stay L2, got %v (%s)", proposals[0].Risk, proposals[0].Summary)
+	}
+	var pl Payload
+	_ = json.Unmarshal(proposals[0].Video, &pl)
+	for _, s := range pl.SKUs {
+		want := "per_second"
+		if s.Unit == "request" {
+			want = "per_request"
+		}
+		if s.Granularity != want {
+			t.Fatalf("sku %s granularity want %s, got %s", s.ID, want, s.Granularity)
+		}
 	}
 }

@@ -310,12 +310,23 @@ func (v *Plugin) Propose(ctx context.Context, obs []plugin.Observation, c plugin
 				} else if x.Min != template.Min || x.Max != template.Max {
 					p.Risk = plugin.L3
 				}
+				hasSecond, hasRequest := false, false
+				for _, sku := range changed {
+					if sku.Unit == "second" {
+						hasSecond = true
+					} else if sku.Unit == "request" {
+						hasRequest = true
+					}
+				}
+				hybrid := hasSecond && hasRequest
 				for _, sku := range changed {
 					sku.Min = x.Min
 					sku.Max = x.Max
 					sku.Granularity = x.Granularity
 					if sku.Unit == "request" {
 						sku.Granularity = "per_request"
+					} else if hybrid {
+						sku.Granularity = "per_second"
 					} else if x.Granularity != "per_second" {
 						p.Risk = plugin.L3
 					}
@@ -346,21 +357,20 @@ func (v *Plugin) Propose(ctx context.Context, obs []plugin.Observation, c plugin
 		slices.SortFunc(payload.SKUs, func(a, b SKU) int { return strings.Compare(a.ID, b.ID) })
 		m := payload.Model
 		var summary strings.Builder
-		fmt.Fprintf(&summary, "%s %s %d–%ds %s\n", id, m.Adapter, m.Min, m.Max, m.Mode)
-		if exceeded {
-			summary.WriteString("超出同家族模板上限：请核实能力证据后再批准。\n")
-		}
+		actionName := "调价"
 		if p.Action == "upsert_model" {
-			fmt.Fprintf(&summary, "人工确认 AI 规格：分辨率 %v · 参考图/音/视频 %d/%d/%d · 画幅 %v\n", m.Res, m.Images, m.Audios, m.Videos, m.Ratios)
-			for _, item := range payload.SKUs {
-				fmt.Fprintf(&summary, "%s %d–%ds 计费粒度 %s\n", item.ID, item.Min, item.Max, item.Granularity)
-			}
+			actionName = "新增模型/新档位"
+		}
+		fmt.Fprintf(&summary, "模型：%s（%s）\n", id, actionName)
+		fmt.Fprintf(&summary, "规格：%d–%d 秒 · 分辨率 %s · 参考图 %d / 音频 %d / 视频 %d\n", m.Min, m.Max, strings.Join(m.Res, "/"), m.Images, m.Audios, m.Videos)
+		if exceeded {
+			summary.WriteString("提示：部分能力范围超出同系列旧模板，请确认无误后再点批准。\n")
 		}
 		for _, g := range groups {
 			if !g.Managed || m.Status == "canary" && !g.Canary {
 				continue
 			}
-			u := Update{ID: g.ID, Owner: "dispatch", Allow: "keep", Tiers: map[string]N{}}
+			u := Update{ID: g.ID, Owner: "dispatch", Allow: "keep", Revision: g.Revision, Tiers: map[string]N{}}
 			var card Card
 			for _, a := range g.Cards {
 				if a.Model == id {
@@ -400,16 +410,17 @@ func (v *Plugin) Propose(ctx context.Context, obs []plugin.Observation, c plugin
 				if price.Step != "" {
 					u.Tiers[res+":base"] = price.Base
 					u.Tiers[res+":step"] = price.Step
+					fmt.Fprintf(&summary, "分组 #%d · %s 建议售价：起步 ¥%s（含 %ds）+ 续秒 ¥%s/秒（主渠道 %s 成本 ¥%s/次）\n", g.ID, res, price.Base, m.Min, price.Step, primary.ID, primary.Cost)
 				} else {
 					u.Tiers[res] = price.Base
+					fmt.Fprintf(&summary, "分组 #%d · %s 建议售价：¥%s / 秒（主渠道 %s 上游成本 ¥%s/秒）\n", g.ID, res, price.Base, primary.ID, primary.Cost)
 				}
-				fmt.Fprintf(&summary, "组 %d %s 主 SKU %s %s/%s · %s\n", g.ID, res, primary.ID, primary.Cost, primary.Unit, primary.Granularity)
 				for _, s := range []int{max(m.Min, min(5, m.Max)), max(m.Min, min(15, m.Max))} {
-					fmt.Fprintf(&summary, "%ds %s\n", s, plugin.Example(price.At(s), primary.at(s)))
+					fmt.Fprintf(&summary, "  • %ds 示例：%s\n", s, plugin.Example(price.At(s), primary.at(s)))
 				}
 				for _, sku := range payload.SKUs {
 					if sku.Res == res && sku.ID != primary.ID {
-						fmt.Fprintf(&summary, "按次备选/调控 %s 可盈利区间 %s\n", sku.ID, window(sku, price, g.Factor))
+						fmt.Fprintf(&summary, "  • 内部按次调控/备选 %s（¥%s/次）：%s 内均满足毛利地板，长秒数自动切按次省成本\n", sku.ID, sku.Cost, window(sku, price, g.Factor))
 					}
 				}
 			}

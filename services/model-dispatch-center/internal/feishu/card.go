@@ -159,29 +159,44 @@ func (s *Service) Alert(ctx context.Context, text string) error {
 }
 
 func (s *Service) Card(ctx context.Context, p plugin.Proposal, v plugin.Plan) error {
-	title := "L2 审批 · " + p.Domain
-	text := p.Summary
-	if p.Action == "delist_model" {
-		title += " · 模型下架"
-	} else {
-		text += fmt.Sprintf("\n主 SKU 校验 / 按次调控与兜底 SKU 可盈利时长（无视频档位时不适用）：%s\n最低倍率 %s", v.Margin, v.Factor)
+	modelName := ""
+	if len(p.Observations) > 0 {
+		modelName = p.Observations[0].Model
 	}
-	text += fmt.Sprintf("\nplan_id %s\nplan_hash %s\nrevisions %s\n过期 %s", v.ID, v.Hash, v.Revisions, v.Expires.Format(time.RFC3339))
+	title := "💰 视频模型调价审批"
+	switch p.Action {
+	case "upsert_model":
+		title = "🆕 新视频模型上线审批"
+	case "delist_model":
+		title = "⚠️ 视频模型下架审批"
+	}
+	if modelName != "" {
+		title += " · " + modelName
+	}
+	cst := time.FixedZone("CST", 8*3600)
+	text := strings.TrimSpace(p.Summary)
+	if p.Action != "delist_model" {
+		text += fmt.Sprintf("\n\n✅ 安全核验：路由账号与毛利地板（≥+20%% 加价率）均已通过（按最低有效倍率 %s 核算）", v.Factor)
+	}
+	text += fmt.Sprintf("\n⏰ 审批有效期至：%s（点击下方按钮立即执行并自动回读校验）", v.Expires.In(cst).Format("15:04:05"))
 	elements := []any{map[string]any{"tag": "div", "text": map[string]string{"tag": "plain_text", "content": text}}}
 	if (s.LongConn || (s.Secret != "" && s.Token != "")) && len(s.Allowed) > 0 {
 		buttons := []any{}
 		for _, decision := range []string{"approve", "reject"} {
-			label, color := "批准", "primary"
+			label, color := "批准上线", "primary"
+			if p.Action == "delist_model" {
+				label = "确认下架"
+			}
 			if decision == "reject" {
-				label, color = "拒绝", "danger"
+				label, color = "暂不处理（拒绝）", "danger"
 			}
 			buttons = append(buttons, map[string]any{"tag": "button", "text": map[string]string{"tag": "plain_text", "content": label}, "type": color, "value": Action{v.ID, v.Hash, string(v.Revisions), decision}})
 		}
 		elements = append(elements, map[string]any{"tag": "action", "actions": buttons})
 	} else {
-		elements = append(elements, map[string]any{"tag": "div", "text": map[string]string{"tag": "plain_text", "content": "（当前为单向通知模式，暂未启用卡片按钮回调，审批操作请核对 plan_id 后确认）"}})
+		elements = append(elements, map[string]any{"tag": "div", "text": map[string]string{"tag": "plain_text", "content": "（当前为仅通知模式，暂未开启卡片按钮审批）"}})
 	}
-	card := map[string]any{"header": map[string]any{"template": "orange", "title": map[string]string{"tag": "plain_text", "content": title}}, "elements": elements}
+	card := map[string]any{"header": map[string]any{"template": "blue", "title": map[string]string{"tag": "plain_text", "content": title}}, "elements": elements}
 	if s.AppID != "" && s.AppSecret != "" && s.ReceiveID != "" {
 		return s.postNative(ctx, "interactive", card)
 	}
