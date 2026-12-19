@@ -97,7 +97,7 @@ func processes(ctx context.Context, q dispatchDB) ([]dispatchProcess, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []dispatchProcess{}
 	for rows.Next() {
 		var p dispatchProcess
@@ -187,7 +187,7 @@ func dispatchGroups(ctx context.Context, q dispatchDB, lock bool) (map[int64]dis
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	groups := map[int64]dispatchGroup{}
 	for rows.Next() {
 		var g dispatchGroup

@@ -665,12 +665,8 @@ func inferMediaPlazaGroupKind(cfg *config.Config, g *Group, imageWallet ImageStu
 	return ""
 }
 
-// projectVideoGroup invokes OpenAIGatewayService.videoStudioModels at factor=1 so
+// projectVideoGroupAt invokes OpenAIGatewayService.videoStudioModels at factor=1 so
 // admission, limits, and tariffs stay single-sourced with Video Studio.
-func (s *ModelPlazaMediaService) projectVideoGroup(ctx context.Context, g *Group, policy MediaStudioPolicy) ([]cachedMediaPlazaModel, error) {
-	return s.projectVideoGroupAt(ctx, g, policy, currentRegistry(), time.Now().UTC())
-}
-
 func (s *ModelPlazaMediaService) projectVideoGroupAt(ctx context.Context, g *Group, policy MediaStudioPolicy, registry *registrySnapshot, now time.Time) ([]cachedMediaPlazaModel, error) {
 	if s.openAIGateway == nil || g == nil || !g.IsActive() || g.IsSubscriptionType() || !GroupAllowsImageGeneration(g) || IsHiAPIVideoGroup(g) {
 		return nil, nil

@@ -574,7 +574,7 @@ func AccountListItemFromAccount(a *Account) *AccountListItem {
 		QuotaNotifyMonthlyEnabled: a.QuotaNotifyMonthlyEnabled, QuotaNotifyMonthlyThreshold: a.QuotaNotifyMonthlyThreshold,
 		QuotaNotifyTotalEnabled: a.QuotaNotifyTotalEnabled, QuotaNotifyTotalThreshold: a.QuotaNotifyTotalThreshold,
 		ParentAccountID: a.ParentAccountID,
-		QuotaDimension: a.QuotaDimension, PoolID: a.PoolID, ParentEmail: a.ParentEmail, ParentPlanType: a.ParentPlanType,
+		QuotaDimension:  a.QuotaDimension, PoolID: a.PoolID, ParentEmail: a.ParentEmail, ParentPlanType: a.ParentPlanType,
 		ParentPrivacyMode: a.ParentPrivacyMode, ParentSubscriptionExpiresAt: a.ParentSubscriptionExpiresAt,
 		ParentChatGPTAccountID: a.ParentChatGPTAccountID, Proxy: a.Proxy, GroupIDs: a.GroupIDs,
 	}

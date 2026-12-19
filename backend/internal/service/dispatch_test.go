@@ -180,14 +180,38 @@ func TestDispatchPlanApplyGuards(t *testing.T) {
 	plan.checkLLM(llm)
 	require.Contains(t, plan.Blockers, "invalid_profit_min_margin")
 }
+
+type testRedisDispatchPubSub struct{ rdb *redis.Client }
+
+func (p testRedisDispatchPubSub) Publish(ctx context.Context, channel, payload string) error {
+	return p.rdb.Publish(ctx, channel, payload).Err()
+}
+func (p testRedisDispatchPubSub) SetNX(ctx context.Context, key string, value any, ttl time.Duration) (bool, error) {
+	return p.rdb.SetNX(ctx, key, value, ttl).Result()
+}
+func (p testRedisDispatchPubSub) Subscribe(ctx context.Context, channels ...string) (<-chan string, func() error) {
+	ps := p.rdb.Subscribe(ctx, channels...)
+	out := make(chan string, 16)
+	go func() {
+		defer close(out)
+		for msg := range ps.Channel() {
+			if msg != nil {
+				out <- msg.Channel
+			}
+		}
+	}()
+	return out, ps.Close
+}
+
 func TestDispatchBroadcastPricingAndQuarantine(t *testing.T) {
 	ctx := t.Context()
 	srv := miniredis.RunT(t)
 	c := redis.NewClient(&redis.Options{Addr: srv.Addr()})
-	defer c.Close()
-	d := NewWorkerDispatchRuntime(nil, c)
+	defer func() { _ = c.Close() }()
+	pubsub := testRedisDispatchPubSub{rdb: c}
+	d := NewWorkerDispatchRuntime(nil, pubsub)
 	sub := c.Subscribe(ctx, "video_registry_changed", "pricing_overrides_changed")
-	defer sub.Close()
+	defer func() { _ = sub.Close() }()
 	_, err := sub.Receive(ctx)
 	require.NoError(t, err)
 	for _, ch := range []string{registryChanged, pricingChanged} {
@@ -197,7 +221,7 @@ func TestDispatchBroadcastPricingAndQuarantine(t *testing.T) {
 		require.Equal(t, ch, m.Channel)
 	}
 	require.True(t, d.ClaimNonce(ctx, "nonce"))
-	require.False(t, NewWorkerDispatchRuntime(nil, c).ClaimNonce(ctx, "nonce"))
+	require.False(t, NewWorkerDispatchRuntime(nil, pubsub).ClaimNonce(ctx, "nonce"))
 	srv.FastForward(5 * time.Minute)
 	require.True(t, d.ClaimNonce(ctx, "nonce"))
 	table := &PricingService{}

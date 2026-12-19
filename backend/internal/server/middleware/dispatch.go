@@ -52,7 +52,7 @@ func DispatchAuth(d *service.DispatchRuntime) gin.HandlerFunc {
 		hash := sha256.Sum256(body)
 		secret := os.Getenv("DISPATCH_HMAC_SECRET")
 		mac := hmac.New(sha256.New, []byte(secret))
-		io.WriteString(mac, strings.Join([]string{strings.ToUpper(r.Method), r.URL.RequestURI(), ts, nonce, hex.EncodeToString(hash[:])}, "\n"))
+		_, _ = io.WriteString(mac, strings.Join([]string{strings.ToUpper(r.Method), r.URL.RequestURI(), ts, nonce, hex.EncodeToString(hash[:])}, "\n"))
 		if secret == "" || !dispatchNonce.MatchString(nonce) || !hmac.Equal([]byte(hex.EncodeToString(mac.Sum(nil))), []byte(r.Header.Get("X-Dispatch-Signature"))) {
 			abortDispatch(c, 401, "DISPATCH_SIGNATURE_INVALID", "Invalid dispatch signature")
 			return

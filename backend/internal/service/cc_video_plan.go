@@ -195,17 +195,6 @@ func IsCCVideoModel(model string) bool {
 	return ok
 }
 
-func ccDefaultResolution(model string) string {
-	spec, ok := ccModelSpecFor(model)
-	if !ok || len(spec.Resolutions) == 0 {
-		return "720p"
-	}
-	if slices.Contains(spec.Resolutions, "720p") {
-		return "720p"
-	}
-	return spec.Resolutions[0]
-}
-
 func ccDefaultSize(model string) string {
 	if spec, ok := ccModelSpecFor(model); ok {
 		return spec.defaultSize()

@@ -31,7 +31,7 @@ func TestImageAdminRoutesRejectAnonymousAndAllScopedPermissions(t *testing.T) {
 	policy := adminaccess.Policy{GlobalPermissions: globalPermissions, Rules: []adminaccess.Rule{{
 		Permissions: permissions, GroupIDs: []int64{2}, AccountTypes: []string{"apikey"}, Platforms: []string{"openai"},
 	}}}
-	key, _, err := settings.CreateScopedAdminKey(context.Background(), service.ScopedAdminKeyInput{Name: "image management denial", Enabled: true, Policy: policy}, 9)
+	key, _, err := settings.CreateScopedAdminKey(context.Background(), service.ScopedAdminKeyInput{Name: "image management denial", Enabled: true, AllowedIPs: []string{"127.0.0.1/32"}, Policy: policy}, 9)
 	require.NoError(t, err)
 	users := service.NewUserService(&scopedRouteUsers{}, nil, nil, nil)
 	auth := middleware.NewAdminAuthMiddleware(nil, users, settings, nil)
@@ -49,6 +49,7 @@ func TestImageAdminRoutesRejectAnonymousAndAllScopedPermissions(t *testing.T) {
 	} {
 		for _, credential := range []string{"", key} {
 			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			req.RemoteAddr = "127.0.0.1:12345"
 			if credential != "" {
 				req.Header.Set("x-api-key", credential)
 			}

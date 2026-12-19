@@ -27,6 +27,7 @@ var forkProviderSet = wire.NewSet(
 	handler.NewForkModelCatalogHandler,
 	repository.NewMediaPublishRepository,
 	service.NewMediaPublishService,
+	NewRedisDispatchPubSub,
 	service.NewDispatchRuntime, provideDispatchHandler,
 	provideForkServerDeps,
 )
@@ -89,6 +90,42 @@ func provideForkWorkers(
 }
 
 type redisInternalNonceStore struct{ rdb *redis.Client }
+
+type redisDispatchPubSub struct{ rdb *redis.Client }
+
+func NewRedisDispatchPubSub(rdb *redis.Client) service.DispatchPubSub {
+	if rdb == nil {
+		return nil
+	}
+	return redisDispatchPubSub{rdb: rdb}
+}
+
+func (p redisDispatchPubSub) Publish(ctx context.Context, channel, payload string) error {
+	return p.rdb.Publish(ctx, channel, payload).Err()
+}
+
+func (p redisDispatchPubSub) SetNX(ctx context.Context, key string, value any, ttl time.Duration) (bool, error) {
+	return p.rdb.SetNX(ctx, key, value, ttl).Result()
+}
+
+func (p redisDispatchPubSub) Subscribe(ctx context.Context, channels ...string) (<-chan string, func() error) {
+	ps := p.rdb.Subscribe(ctx, channels...)
+	out := make(chan string, 16)
+	go func() {
+		defer close(out)
+		for msg := range ps.Channel() {
+			if msg == nil {
+				continue
+			}
+			select {
+			case out <- msg.Channel:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return out, ps.Close
+}
 
 func NewRedisInternalNonceStore(rdb *redis.Client) middleware.InternalNonceStore {
 	if rdb == nil {

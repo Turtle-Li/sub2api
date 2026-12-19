@@ -238,7 +238,7 @@ func TestDispatchDelistPlanDelayedApplyAndPlaza(t *testing.T) {
 	other := *g
 	other.ID = 51
 	other.ModelAllowlist.Models = []string{MuseVideoModel}
-	items, err = s.projectVideoGroup(ctx, &other, MediaStudioPolicy{})
+	items, err = s.projectVideoGroupAt(ctx, &other, MediaStudioPolicy{}, r, approved)
 	require.NoError(t, err)
 	require.Empty(t, items)
 	restored, err := candidateRegistry(r, dispatchProposal{Action: "restore_model", Video: &dispatchVideo{Model: spec}})

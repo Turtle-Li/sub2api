@@ -360,6 +360,9 @@ func TestCCVideoReservationSnapshotAndPollLease(t *testing.T) {
 	wallet(20, 0)
 	exec(`UPDATE accounts SET extra='{"openai_cc_video_supported":true}' WHERE id=$1`, account.ID)
 	require.NoError(t, repo.ReserveVideoJob(ctx, job, true))
+	t.Cleanup(func() {
+		_, _ = integrationDB.Exec(`DELETE FROM cc_video_jobs WHERE id=$1`, job.ID)
+	})
 	wallet(17, 3)
 	require.NoError(t, repo.AttachVideoReceipt(ctx, job.ID, job.PublicID, "native-test"))
 	checkDelay := func() {
@@ -376,7 +379,10 @@ func TestCCVideoReservationSnapshotAndPollLease(t *testing.T) {
 	claimed, err := repo.ClaimVideoJob(ctx)
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
-	require.Equal(t, job.CCPlan, claimed.CCPlan)
+	require.JSONEq(t, job.CCPlan.SpecSnapshot, claimed.CCPlan.SpecSnapshot)
+	wantPlan := job.CCPlan
+	wantPlan.SpecSnapshot = claimed.CCPlan.SpecSnapshot
+	require.Equal(t, wantPlan, claimed.CCPlan)
 	require.Equal(t, service.VideoLaneCC, claimed.Lane)
 	checkDelay()
 	setPrice(0.5)

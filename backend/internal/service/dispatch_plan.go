@@ -521,7 +521,8 @@ func (p *dispatchPlan) auditDispatchTariff(m ccModelSpec, skus []ccSKU, prices m
 			if price+1e-9 < up*(1+target) {
 				p.deny("below_target_markup")
 			}
-			p.Margin["primary_checks"] = append(p.Margin["primary_checks"].([]dispatchMap), dispatchMap{"resolution": res, "has_video": video, "primary_sku": primary.ID, "user_price": price, "upstream_cost": up, "markup_rate": price/up - 1, "gross_margin": 1 - up/price, "min_factor_markup_rate": markup, "ok": meetsCCMarginFloor(cost, units, CCVideoMinMarkupFloor)})
+			checks, _ := p.Margin["primary_checks"].([]dispatchMap)
+			p.Margin["primary_checks"] = append(checks, dispatchMap{"resolution": res, "has_video": video, "primary_sku": primary.ID, "user_price": price, "upstream_cost": up, "markup_rate": price/up - 1, "gross_margin": 1 - up/price, "min_factor_markup_rate": markup, "ok": meetsCCMarginFloor(cost, units, CCVideoMinMarkupFloor)})
 			for _, ratio := range m.Ratios {
 				for sec := m.MinSeconds; sec <= m.MaxSeconds; sec++ {
 					_, _, _, charged, total, valid := t.resolveUserCharge(res, sec, m.MinSeconds, video)
@@ -542,7 +543,8 @@ func (p *dispatchPlan) auditDispatchTariff(m ccModelSpec, skus []ccSKU, prices m
 		p.block("primary_margin_floor")
 	}
 	for _, w := range check.FallbackWindows {
-		p.Margin["fallback_windows"] = append(p.Margin["fallback_windows"].([]dispatchMap), dispatchMap{"resolution": w.Tier, "has_video": w.HasVideo, "sku": w.SKU, "rate": w.Rate, "min_profitable_seconds": w.MinProfitableSeconds, "max_profitable_seconds": w.MaxProfitableSeconds, "always_blocked": w.AlwaysBlocked})
+		windows, _ := p.Margin["fallback_windows"].([]dispatchMap)
+		p.Margin["fallback_windows"] = append(windows, dispatchMap{"resolution": w.Tier, "has_video": w.HasVideo, "sku": w.SKU, "rate": w.Rate, "min_profitable_seconds": w.MinProfitableSeconds, "max_profitable_seconds": w.MaxProfitableSeconds, "always_blocked": w.AlwaysBlocked})
 	}
 }
 

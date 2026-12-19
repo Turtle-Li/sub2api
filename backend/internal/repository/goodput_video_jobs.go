@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -356,6 +357,20 @@ func (r videoJobLedger) scanJob(row *sql.Row) (*service.DurableVideoJob, error) 
 		p.Currency = job.Currency
 		p.Seconds = job.Seconds
 		p.Resolution = job.Resolution
+		p.RegistryRevision = job.RegistryRevision
+		if len(job.SpecSnapshot) > 0 {
+			p.SpecSnapshot = string(job.SpecSnapshot)
+			var snap struct {
+				ModelSpec struct {
+					SpecSHA256      string `json:"spec_sha256"`
+					ProtocolAdapter string `json:"protocol_adapter"`
+				} `json:"model_spec"`
+			}
+			if json.Unmarshal(job.SpecSnapshot, &snap) == nil {
+				p.SpecSHA256 = snap.ModelSpec.SpecSHA256
+				p.ProtocolAdapter = snap.ModelSpec.ProtocolAdapter
+			}
+		}
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

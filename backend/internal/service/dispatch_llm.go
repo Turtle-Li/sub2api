@@ -61,7 +61,7 @@ func (d *DispatchRuntime) compensateLLM(ctx context.Context, l *dispatchLLM, bef
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	live, err := readLLMPublication(ctx, tx, l, true)
 	if err != nil {
 		return err

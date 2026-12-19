@@ -112,7 +112,7 @@ func (d *DispatchRuntime) brokerHTTP(ctx context.Context, a *Account, base strin
 	if err != nil {
 		return nil, 0, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != 200 {
 		return nil, resp.StatusCode, errors.New("upstream refused")
 	}
@@ -181,7 +181,7 @@ func (d *DispatchRuntime) reserveProbe(ctx context.Context, b dispatchProbe, fam
 	if err != nil {
 		return res, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	// A permanent row locks even the empty-ledger case and midnight rollover.
 	var enabled bool
 	if err = tx.QueryRowContext(ctx, `SELECT value='true' FROM settings WHERE key='dispatch_writes_enabled' FOR UPDATE`).Scan(&enabled); err != nil {
@@ -382,7 +382,7 @@ func (s *OpenAIGatewayService) runSmoke(ctx context.Context, a *Account, body []
 			if e != nil {
 				return false
 			}
-			defer f.Close()
+			defer func() { _ = f.Close() }()
 			return f.size > 0
 		}
 		if receipt.Status == "FAILED" {

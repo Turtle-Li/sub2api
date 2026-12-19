@@ -233,8 +233,8 @@ func validateCCSpec(m ccModelSpec) error {
 		(m.ProtocolAdapter == "cc_kling_v1" && (m.MaxReferenceAudios > 0 || m.MaxReferenceVideos > 0 || m.MaxReferenceImages > 6 || m.SupportsFrames && m.MaxReferenceImages > 2)) ||
 		!m.SupportsMedia && (m.SupportsFrames || m.MaxReferenceImages+m.MaxReferenceAudios+m.MaxReferenceVideos > 0) || m.SupportsCombinedFramesAndReferences && !m.SupportsFrames ||
 		!dispatchID.MatchString(m.ID) || !dispatchID.MatchString(m.Family) || !strings.HasPrefix(m.ID, m.Family+"-") || nonVideoStudioMarker.MatchString(m.ID) || slices.Contains(legacyVideoCatalogue[:], m.ID) || m.ID == GoodPutH3FastModel ||
-		m.Origin != CCVideoOrigin || !(m.ProtocolAdapter == "cc_seedance_v1" || m.ProtocolAdapter == "cc_kling_v1") ||
-		!slices.Contains([]string{"draft", "canary", "active", "delisted", "archived"}, m.Status) || !(m.PricingMode == "per_second" || m.PricingMode == "base_plus_second") ||
+		m.Origin != CCVideoOrigin || (m.ProtocolAdapter != "cc_seedance_v1" && m.ProtocolAdapter != "cc_kling_v1") ||
+		!slices.Contains([]string{"draft", "canary", "active", "delisted", "archived"}, m.Status) || (m.PricingMode != "per_second" && m.PricingMode != "base_plus_second") ||
 		m.MinSeconds < 1 || m.MaxSeconds > 120 || m.DefaultSeconds < m.MinSeconds || m.DefaultSeconds > m.MaxSeconds ||
 		len(m.Resolutions) == 0 || len(m.Ratios) == 0 || !subset(m.Resolutions, registryResolutions) || !subset(m.Ratios, ccRatios) ||
 		m.MaxReferenceImages < 0 || m.MaxReferenceImages > CCMaxReferenceImages || m.MaxReferenceAudios < 0 || m.MaxReferenceAudios > CCMaxReferenceAudios || m.MaxReferenceVideos < 0 || m.MaxReferenceVideos > CCMaxReferenceVideos || m.MaxPromptChars < 1 || m.MaxPromptChars > CCMaxPromptChars || m.FrameRefExclusive && m.SupportsCombinedFramesAndReferences {
@@ -266,7 +266,7 @@ func compileRegistry(id string, version int64, p VideoModelRegistryPayload) (*re
 	for _, s := range p.SKUs {
 		m, ok := r.models[s.LogicalModel]
 		if !ok || !dispatchID.MatchString(s.ID) || !slices.Contains(m.Resolutions, s.Resolution) || !subset(s.Ratios, m.Ratios) ||
-			!(s.Material == "all" || s.Material == "nv") || !(s.UpstreamUnit == "second" || s.UpstreamUnit == "request") || s.BillingGranularity != "per_"+s.UpstreamUnit ||
+			(s.Material != "all" && s.Material != "nv") || (s.UpstreamUnit != "second" && s.UpstreamUnit != "request") || s.BillingGranularity != "per_"+s.UpstreamUnit ||
 			!finitePositiveVideoCost(s.UpstreamCost) || s.MinSeconds < m.MinSeconds || s.MaxSeconds > m.MaxSeconds || s.MinSeconds > s.MaxSeconds ||
 			s.BaselineCostMin <= 0 || s.BaselineCostMax < s.BaselineCostMin || !slices.Contains([]string{"active", "canary", "delisted", "archived", "quarantine", "draft"}, s.Status) ||
 			slices.ContainsFunc(r.skus[m.ID], func(x ccSKU) bool { return x.ID == s.ID }) {

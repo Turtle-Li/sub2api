@@ -194,7 +194,7 @@ func (d *DispatchRuntime) apply(ctx context.Context, op string, b dispatchApply)
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	i, err := lockDispatch(ctx, tx, b.Site)
 	if err != nil {
 		return nil, err
@@ -409,7 +409,7 @@ func (d *DispatchRuntime) compensate(ctx context.Context, old, next *registrySna
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	var id string
 	if err = tx.QueryRowContext(ctx, `SELECT active_revision_id FROM video_model_registry_pointer WHERE singleton FOR UPDATE`).Scan(&id); err != nil {
 		return err
