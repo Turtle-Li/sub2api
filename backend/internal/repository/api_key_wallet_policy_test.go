@@ -39,10 +39,10 @@ func expectWalletPolicyPrelude(
 	mock.ExpectQuery(`SELECT EXISTS\s*\(SELECT 1 FROM team_principals WHERE user_id=\$1\)`).
 		WithArgs(userID).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
-	mock.ExpectQuery(`SELECT t\.id, t\.principal_user_id, m\.role, t\.allow_member_create_key, t\.max_api_keys, m\.max_api_keys, m\.allowed_group_ids`).
+	mock.ExpectQuery(`SELECT t\.id, t\.principal_user_id, m\.role, COALESCE\(m\.wallet_enabled, TRUE\), t\.allow_member_create_key, t\.max_api_keys, m\.max_api_keys, m\.allowed_group_ids`).
 		WithArgs(userID).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "principal_user_id", "role", "allow_member_create_key", "max_api_keys", "member_max_api_keys", "allowed_group_ids"}).
-			AddRow(teamID, principalID, memberRole, allowMemberCreate, 100, 20, []byte(memberAllowedGroups)))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "principal_user_id", "role", "wallet_enabled", "allow_member_create_key", "max_api_keys", "member_max_api_keys", "allowed_group_ids"}).
+			AddRow(teamID, principalID, memberRole, true, allowMemberCreate, 100, 20, []byte(memberAllowedGroups)))
 }
 
 func TestSyncUnifiedAPIKeyWalletPolicy_MemberCanToggleFallbackOnExistingActiveBindingWhenCreateDisabled(t *testing.T) {

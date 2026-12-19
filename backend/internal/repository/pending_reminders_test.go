@@ -27,17 +27,21 @@ func TestTeamWorkspaceRepositoryPendingReminders_TeamAndAdmin(t *testing.T) {
 			AddRow(int64(2), "R&D Team", int64(4)))
 	mock.ExpectQuery(`SELECT COUNT\(\*\)\s+FROM payment_invoice_requests\s+WHERE status IN \('PENDING', 'PROCESSING'\)`).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(3)))
+	mock.ExpectQuery(`SELECT COUNT\(\*\)\s+FROM support_kb_gaps\s+WHERE status = 'pending'`).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(2)))
 
 	summary, err := repo.PendingReminders(context.Background(), 42, true, true)
 	require.NoError(t, err)
 	require.NoError(t, mock.ExpectationsWereMet())
 
-	require.Equal(t, int64(7), summary.Total)
+	require.Equal(t, int64(9), summary.Total)
 	require.Equal(t, int64(4), summary.ByPath["/teams"])
 	require.Equal(t, int64(3), summary.ByPath["/admin/orders/invoices"])
 	require.Equal(t, int64(3), summary.ByPath["/admin/orders"])
+	require.Equal(t, int64(2), summary.ByPath["/admin/support-kb"])
 	require.Equal(t, int64(4), summary.Team.ByTeamID[2].PendingVoiceRequests)
 	require.Equal(t, int64(3), summary.Admin.PendingInvoiceRequests)
+	require.Equal(t, int64(2), summary.Admin.PendingSupportKBGaps)
 }
 
 func TestTeamWorkspaceRepositoryPendingReminders_NonAdminSkipsInvoicesAndDegradesOnMissingTable(t *testing.T) {
@@ -71,10 +75,10 @@ func TestTeamWorkspaceRepositoryMembers_RegularMemberSeesAllNonRemovedWithPeerRe
 	repo := &TeamWorkspaceRepository{db: db}
 
 	// readTeamAccess query for actor=42 with role='member'
-	mock.ExpectQuery(`SELECT t\.principal_user_id,t\.owner_user_id,t\.status, CASE WHEN \$3::boolean THEN 'site_admin' ELSE m\.role END FROM teams t`).
+	mock.ExpectQuery(`SELECT t\.principal_user_id,t\.owner_user_id,t\.status,\s+CASE WHEN \$3::boolean THEN 'site_admin' ELSE m\.role END,\s+CASE WHEN \$3::boolean THEN TRUE ELSE COALESCE\(m\.wallet_enabled,TRUE\) END\s+FROM teams t`).
 		WithArgs(int64(2), int64(42), false).
-		WillReturnRows(sqlmock.NewRows([]string{"principal_user_id", "owner_user_id", "status", "role"}).
-			AddRow(int64(200), int64(10), "active", "member"))
+		WillReturnRows(sqlmock.NewRows([]string{"principal_user_id", "owner_user_id", "status", "role", "wallet_enabled"}).
+			AddRow(int64(200), int64(10), "active", "member", true))
 
 	// Members query: non-manager receives all non-removed members (including owner) with CASE redaction for peers.
 	mock.ExpectQuery(`SELECT CASE\s+WHEN \(\$3 AND caller\.role IN \('owner','admin'\)\) OR m\.user_id=\$2 THEN[\s\S]+details_redacted[\s\S]+WHERE m\.team_id=\$1 AND \(\(\$3 AND caller\.role IN \('owner','admin'\)\) OR m\.status<>'removed'\) AND m\.user_id>\$4`).

@@ -14,7 +14,6 @@ type pinTestAccountRepo struct {
 	accounts       map[int64]*Account
 	bulkUpdates    []AccountBulkUpdate
 	bulkPinCalls   int
-	useBulkPin     bool
 	updateExtraErr map[int64]error
 }
 

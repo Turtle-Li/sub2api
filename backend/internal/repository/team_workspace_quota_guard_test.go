@@ -49,12 +49,12 @@ func TestTeamWorkspaceRepository_UpdateBlocksOwnerQuotaElevation(t *testing.T) {
 			mock.ExpectBegin()
 			mock.ExpectQuery(`SELECT t\.principal_user_id,t\.owner_user_id,t\.status.*FOR NO KEY UPDATE OF t`).
 				WithArgs(int64(7), int64(42), false).
-				WillReturnRows(sqlmock.NewRows([]string{"principal_user_id", "owner_user_id", "status", "role"}).
-					AddRow(int64(900), int64(42), "active", "owner"))
+				WillReturnRows(sqlmock.NewRows([]string{"principal_user_id", "owner_user_id", "status", "role", "wallet_enabled"}).
+					AddRow(int64(900), int64(42), "active", "owner", true))
 			mock.ExpectQuery(`SELECT t\.principal_user_id,t\.owner_user_id,t\.status`).
 				WithArgs(int64(7), int64(42), false).
-				WillReturnRows(sqlmock.NewRows([]string{"principal_user_id", "owner_user_id", "status", "role"}).
-					AddRow(int64(900), int64(42), "active", "owner"))
+				WillReturnRows(sqlmock.NewRows([]string{"principal_user_id", "owner_user_id", "status", "role", "wallet_enabled"}).
+					AddRow(int64(900), int64(42), "active", "owner", true))
 			mock.ExpectQuery(`SELECT t\.max_members, t\.max_api_keys, u\.concurrency, u\.rpm_limit`).
 				WithArgs(int64(7)).
 				WillReturnRows(sqlmock.NewRows([]string{"max_members", "max_api_keys", "concurrency", "rpm_limit"}).
@@ -78,12 +78,12 @@ func TestTeamWorkspaceRepository_AdminUpdateQuotasAllowsSiteAdminElevation(t *te
 	mock.ExpectBegin()
 	mock.ExpectQuery(`SELECT t\.principal_user_id,t\.owner_user_id,t\.status.*FOR NO KEY UPDATE OF t`).
 		WithArgs(int64(7), int64(1), true).
-		WillReturnRows(sqlmock.NewRows([]string{"principal_user_id", "owner_user_id", "status", "role"}).
-			AddRow(int64(900), int64(42), "active", "site_admin"))
+		WillReturnRows(sqlmock.NewRows([]string{"principal_user_id", "owner_user_id", "status", "role", "wallet_enabled"}).
+			AddRow(int64(900), int64(42), "active", "site_admin", true))
 	mock.ExpectQuery(`SELECT t\.principal_user_id,t\.owner_user_id,t\.status`).
 		WithArgs(int64(7), int64(1), true).
-		WillReturnRows(sqlmock.NewRows([]string{"principal_user_id", "owner_user_id", "status", "role"}).
-			AddRow(int64(900), int64(42), "active", "site_admin"))
+		WillReturnRows(sqlmock.NewRows([]string{"principal_user_id", "owner_user_id", "status", "role", "wallet_enabled"}).
+			AddRow(int64(900), int64(42), "active", "site_admin", true))
 	mock.ExpectExec(`UPDATE teams SET\s+max_members=COALESCE\(\$2,max_members\)`).
 		WithArgs(int64(7), nil, 300).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -104,7 +104,7 @@ func TestTeamWorkspaceRepository_AdminUpdateQuotasAllowsSiteAdminElevation(t *te
 	mock.ExpectExec(`INSERT INTO team_audit_logs`).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectQuery(`SELECT jsonb_build_object`).
-		WithArgs(int64(7), "site_admin").
+		WithArgs(int64(7), "site_admin", true).
 		WillReturnRows(sqlmock.NewRows([]string{"doc"}).AddRow([]byte(`{"id":7,"concurrency":50,"effective_concurrency":50,"rpm_limit":120,"max_api_keys":300}`)))
 	mock.ExpectCommit()
 

@@ -171,7 +171,7 @@ func TestSupportKBGapHandlersLifecycle(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 
 	var reviewResp struct {
-		Code int                  `json:"code"`
+		Code int                   `json:"code"`
 		Data *service.SupportKBGap `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &reviewResp))

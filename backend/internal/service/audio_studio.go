@@ -786,8 +786,8 @@ func (s *AudioStudioService) GetAssetForUser(ctx context.Context, userID int64, 
 					candidate.ErrorMessage = strings.TrimSpace(status.ErrorMessage)
 					candidate.UpdatedAt = time.Now().UTC()
 					updateErr := s.store.UpdateStatusAndContent(ctx, &candidate)
-					switch {
-					case updateErr == nil:
+					switch updateErr {
+					case nil:
 						asset = &candidate
 					default:
 						latest, reloadErr := s.store.GetByIDForUser(ctx, userID, assetID)

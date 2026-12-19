@@ -5,12 +5,22 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 )
+
+type ccDiscardObjectStore struct {
+	*fakeMediaCloudObjectStore
+}
+
+func (s ccDiscardObjectStore) Put(_ context.Context, _ string, _ string, body io.Reader, _ int64) error {
+	_, err := io.Copy(io.Discard, body)
+	return err
+}
 
 type ccHistoryRepo struct{ APIKeyRepository }
 
@@ -62,10 +72,11 @@ func TestCCVideoDelistedOwnershipPosterExpiryAndArchiveLimit(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, string(b), "lane")
 	require.NotContains(t, string(b), j.Receipt)
-	cloud := NewMediaCloudService(&fakeMediaCloudStore{saveResult: true}, newFakeMediaCloudObjectStore(), nil, gw.cfg)
+	cloud := NewMediaCloudService(&fakeMediaCloudStore{saveResult: true}, ccDiscardObjectStore{newFakeMediaCloudObjectStore()}, nil, gw.cfg)
 	f, err := os.CreateTemp(t.TempDir(), "movie")
 	require.NoError(t, err)
-	defer f.Close()
+	defer func() { _ = f.Close() }()
+	require.NoError(t, f.Truncate(CCVideoArchiveMaxBytes))
 	j.Status = "running"
 	_, err = cloud.ArchiveVideo(t.Context(), j, f, CCVideoArchiveMaxBytes, "video/mp4", nil)
 	require.NoError(t, err)
