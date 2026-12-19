@@ -199,8 +199,22 @@ describe('Unified team keys & concurrency UI', () => {
     })
 
     expect(wrapper.find('[data-testid="wallet-scope-badge-team"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="wallet-scope-icon-team"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('众妙文化')
+    expect(wrapper.text()).not.toContain('团队钱包')
     expect(wrapper.find('[data-testid="wallet-scope-badge-auto-fallback"]').text()).toBe('兜底')
+
+    const unnamedTeamWrapper = mount(WalletScopeBadge, {
+      props: {
+        scope: 'team',
+        billingMode: 'team',
+        teamId: 2,
+      },
+      global: { plugins: [createTestI18n('zh')] },
+    })
+    expect(unnamedTeamWrapper.find('[data-testid="wallet-scope-icon-team"]').exists()).toBe(true)
+    expect(unnamedTeamWrapper.text().trim()).toBe('')
+    expect(unnamedTeamWrapper.find('[data-testid="wallet-scope-badge-team"]').attributes('title')).toContain('团队钱包')
 
     const personalWrapper = mount(WalletScopeBadge, {
       props: {
@@ -209,7 +223,12 @@ describe('Unified team keys & concurrency UI', () => {
       },
       global: { plugins: [createTestI18n('zh')] },
     })
-    expect(personalWrapper.find('[data-testid="wallet-scope-badge-personal"]').text()).toContain('个人钱包')
+    const personalBadge = personalWrapper.find('[data-testid="wallet-scope-badge-personal"]')
+    expect(personalBadge.exists()).toBe(true)
+    expect(personalWrapper.find('[data-testid="wallet-scope-icon-personal"]').exists()).toBe(true)
+    expect(personalBadge.text().trim()).toBe('')
+    expect(personalBadge.attributes('title')).toContain('个人钱包')
+    expect(personalBadge.attributes('aria-label')).toContain('个人钱包')
     expect(personalWrapper.find('[data-testid="wallet-scope-badge-auto-fallback"]').exists()).toBe(false)
   })
 

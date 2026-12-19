@@ -713,9 +713,10 @@ describe('admin UsageView errors tab filter forwarding', () => {
     vm.filters.group_id = 3
     await flushPromises()
 
-    // 切换到「错误请求」标签（第二个 tab 按钮）触发 loadAdminErrors
+    // 切换到「错误请求」标签触发 loadAdminErrors
     const tabs = wrapper.findAll('[data-testid="usage-detail-tab"]')
-    await tabs[1].trigger('click')
+    const errorsTab = tabs.find((tab) => tab.text().includes('usage.tabs.errors')) ?? tabs[2]
+    await errorsTab.trigger('click')
     await flushPromises()
 
     expect(listErrorLogs).toHaveBeenCalledWith(expect.objectContaining({
@@ -767,7 +768,8 @@ describe('admin UsageView ranking tab', () => {
 
     const tabs = wrapper.findAll('[data-testid="usage-detail-tab"]')
     expect(tabs).toHaveLength(4)
-    await tabs[2].trigger('click')
+    const rankingTab = tabs.find((tab) => tab.text().includes('usage.tabs.ranking')) ?? tabs[3]
+    await rankingTab.trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-test="ranking"]').exists()).toBe(true)
 

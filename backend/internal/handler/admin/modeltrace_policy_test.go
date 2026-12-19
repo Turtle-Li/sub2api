@@ -43,7 +43,7 @@ func TestModelTracePolicyHTTPConfiguration(t *testing.T) {
 	server := httptest.NewServer(router)
 	t.Cleanup(server.Close)
 	request, err := http.NewRequest(http.MethodPut, server.URL+"/global-config", strings.NewReader(`{
-		"notify_on_mismatch":true,"pause_on_mismatch":true,"probe_count":3,
+		"notify_on_mismatch":true,"pause_on_mismatch":true,"auto_recover_paused_account":true,"auto_recovery_cooldown_hours":36,"probe_count":3,
 		"notification_cooldown_minutes":30,"allowed_detections":{"gpt-6.1-sol":["gpt-6-astra"],"custom-sol":["gpt-6-sol","gpt-6-astra"]}
 	}`))
 	require.NoError(t, err)
@@ -60,6 +60,8 @@ func TestModelTracePolicyHTTPConfiguration(t *testing.T) {
 	require.NoError(t, json.NewDecoder(response.Body).Decode(&cfg))
 	require.True(t, cfg.NotifyOnMismatch)
 	require.True(t, cfg.PauseOnMismatch)
+	require.True(t, cfg.AutoRecoverPausedAccount)
+	require.Equal(t, 36, cfg.AutoRecoveryCooldownHours)
 	require.Equal(t, 30, cfg.NotificationCooldownMinutes)
 	require.Equal(t, []string{"gpt-6-astra"}, cfg.AllowedDetections["gpt-6.1-sol"])
 	require.Equal(t, []string{"gpt-6-sol", "gpt-6-astra"}, cfg.AllowedDetections["custom-sol"])

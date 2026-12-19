@@ -28,7 +28,7 @@
       >
         <template #cell-user="{ row }">
           <div class="space-y-0.5 text-sm">
-            <div class="flex flex-wrap items-center gap-x-1">
+            <div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
               <button
                 v-if="row.user?.email"
                 class="font-medium text-primary-600 underline decoration-dashed underline-offset-2 transition-colors hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300"
@@ -42,13 +42,11 @@
                 {{ t('admin.usage.userDeletedBadge') }}
               </span>
               <span class="text-gray-500 dark:text-gray-400">#{{ row.user_id }}</span>
-            </div>
-            <div v-if="isTeamWalletRow(row)" class="flex items-center">
               <WalletScopeBadge
-                scope="team"
+                :scope="isTeamWalletRow(row) ? 'team' : 'personal'"
                 :team-id="row.team_id"
                 :team-name="row.team_name"
-                :show-personal="false"
+                :show-personal="true"
                 size="xs"
               />
             </div>

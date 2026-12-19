@@ -42,7 +42,9 @@ type ModelTraceRecord struct {
 	Requests           []ModelTraceRequestRecord `json:"requests,omitempty"`
 	ExpectedModel      string                    `json:"expected_model,omitempty"`
 	MatchStatus        string                    `json:"match_status,omitempty"`
+	MismatchSeverity   string                    `json:"mismatch_severity,omitempty"`
 	AccountPaused      bool                      `json:"account_paused,omitempty"`
+	AccountResumed     bool                      `json:"account_resumed,omitempty"`
 	NotificationStatus string                    `json:"notification_status,omitempty"`
 	ActionError        string                    `json:"action_error,omitempty"`
 }
@@ -88,6 +90,7 @@ type modelTraceTaskKey struct {
 type ModelTraceAccountConfig struct {
 	Enabled   *bool                             `json:"enabled,omitempty"`
 	LastRunAt *time.Time                        `json:"last_run_at,omitempty"`
+	AutoPause *ModelTraceAutoPauseState         `json:"auto_pause,omitempty"`
 	Models    map[string]*ModelTraceModelConfig `json:"models"` // model_id -> config
 }
 
@@ -100,6 +103,8 @@ type ModelTraceGlobalConfig struct {
 	CronExpression              string              `json:"cron_expression"`  // 全局调度周期
 	NotifyOnMismatch            bool                `json:"notify_on_mismatch"`
 	PauseOnMismatch             bool                `json:"pause_on_mismatch"`
+	AutoRecoverPausedAccount    bool                `json:"auto_recover_paused_account"`
+	AutoRecoveryCooldownHours   int                 `json:"auto_recovery_cooldown_hours"`
 	NotificationCooldownMinutes int                 `json:"notification_cooldown_minutes"`
 	AllowedDetections           map[string][]string `json:"allowed_detections"`
 }
@@ -113,6 +118,7 @@ type ModelTraceAccountViewItem struct {
 	Type        string                            `json:"type"`
 	Schedulable bool                              `json:"schedulable"`
 	LastRunAt   *time.Time                        `json:"last_run_at,omitempty"`
+	AutoPause   *ModelTraceAutoPauseState         `json:"auto_pause,omitempty"`
 	Models      map[string]*ModelTraceModelConfig `json:"models"`
 }
 
@@ -139,6 +145,7 @@ type ModelTraceService struct {
 	configLocks  sync.Map // serializes short config/result writes, not upstream requests
 	runMu        sync.Mutex
 	location     *time.Location
+	nowFunc      func() time.Time
 	runnerCancel context.CancelFunc
 	taskCtx      context.Context
 	taskCancel   context.CancelFunc
@@ -161,6 +168,7 @@ func NewModelTraceService(
 		cfg:                cfg,
 		notificationSender: NewFeishuPaymentTextSender(),
 		location:           time.Local,
+		nowFunc:            time.Now,
 		taskCtx:            taskCtx,
 		taskCancel:         taskCancel,
 		tasks:              make(map[modelTraceTaskKey]ModelTraceTask),
@@ -265,6 +273,13 @@ func modelTraceScheduleDue(expression string, now time.Time) bool {
 	return schedule.Next(minute.Add(-time.Minute)).Equal(minute)
 }
 
+func (s *ModelTraceService) now() time.Time {
+	if s != nil && s.nowFunc != nil {
+		return s.nowFunc()
+	}
+	return time.Now()
+}
+
 // GetGlobalConfig returns the system-wide ModelTrace configuration.
 func (s *ModelTraceService) GetGlobalConfig(ctx context.Context) ModelTraceGlobalConfig {
 	def := ModelTraceGlobalConfig{
@@ -273,6 +288,7 @@ func (s *ModelTraceService) GetGlobalConfig(ctx context.Context) ModelTraceGloba
 		IntervalSeconds:             1,
 		ReasoningEffort:             "low",
 		CronExpression:              ModelTraceDefaultCron,
+		AutoRecoveryCooldownHours:   modelTraceDefaultAutoRecoveryCooldownHours,
 		NotificationCooldownMinutes: 60,
 		AllowedDetections:           defaultModelTraceAllowedDetections(),
 	}
@@ -403,6 +419,11 @@ func (s *ModelTraceService) ListMonitors(ctx context.Context) ([]ModelTraceAccou
 		}
 		s.tasksMu.Unlock()
 
+		var autoPause *ModelTraceAutoPauseState
+		if cfg.AutoPause.isActive() && !acc.Schedulable {
+			cp := *cfg.AutoPause
+			autoPause = &cp
+		}
 		items = append(items, ModelTraceAccountViewItem{
 			Enabled:     cfg.IsEnabled(),
 			AccountID:   acc.ID,
@@ -411,6 +432,7 @@ func (s *ModelTraceService) ListMonitors(ctx context.Context) ([]ModelTraceAccou
 			Type:        acc.Type,
 			Schedulable: acc.Schedulable,
 			LastRunAt:   cfg.LastRunAt,
+			AutoPause:   autoPause,
 			Models:      models,
 		})
 	}
@@ -785,8 +807,53 @@ func (s *ModelTraceService) requestCompletion(
 	return text, err
 }
 
+func (s *ModelTraceService) clearAutoPauseIfManuallyResumed(ctx context.Context, accountID int64) bool {
+	mu := s.getConfigLock(accountID)
+	mu.Lock()
+	defer mu.Unlock()
+	account, err := s.accountRepo.GetByID(ctx, accountID)
+	if err != nil || !account.Schedulable {
+		return false
+	}
+	cfg := DecodeModelTraceConfig(account.Extra)
+	if cfg == nil || !cfg.AutoPause.isActive() {
+		return true
+	}
+	cfg.AutoPause = nil
+	if err := s.accountRepo.UpdateExtra(ctx, accountID, map[string]any{ModelTraceExtraKey: cfg}); err != nil {
+		logger.LegacyPrintf("service.modeltrace", "[ModelTrace] failed to clear auto-pause for manually resumed account %d: %v", accountID, err)
+		return false
+	}
+	return true
+}
+
+func modelTraceOrderedModels(cfg *ModelTraceAccountConfig) []string {
+	if cfg == nil || len(cfg.Models) == 0 {
+		return nil
+	}
+	models := make([]string, 0, len(cfg.Models))
+	trigger := ""
+	if cfg.AutoPause.isActive() && cfg.AutoPause.TriggerModel != "" {
+		if _, ok := cfg.Models[cfg.AutoPause.TriggerModel]; ok {
+			trigger = cfg.AutoPause.TriggerModel
+			models = append(models, trigger)
+		}
+	}
+	for modelID := range cfg.Models {
+		if modelID == trigger {
+			continue
+		}
+		models = append(models, modelID)
+	}
+	return models
+}
+
 // RunScheduledCycle probes accounts concurrently and each account's models sequentially.
 func (s *ModelTraceService) RunScheduledCycle(ctx context.Context) {
+	s.runScheduledCycleAt(ctx, s.now().In(s.location))
+}
+
+func (s *ModelTraceService) runScheduledCycleAt(ctx context.Context, now time.Time) {
 	if !s.runMu.TryLock() {
 		logger.LegacyPrintf("service.modeltrace", "[ModelTrace] scheduled cycle skipped: previous cycle is still running")
 		return
@@ -799,7 +866,9 @@ func (s *ModelTraceService) RunScheduledCycle(ctx context.Context) {
 		logger.LegacyPrintf("service.modeltrace", "[ModelTrace] scheduled cycle skipped: global monitoring is disabled")
 		return
 	}
-	if !modelTraceScheduleDue(globalConfig.CronExpression, time.Now().In(s.location)) {
+	regularDue := modelTraceScheduleDue(globalConfig.CronExpression, now)
+	recoveryCheckDue := globalConfig.AutoRecoverPausedAccount && now.Minute()%10 == 0
+	if !regularDue && !recoveryCheckDue {
 		return
 	}
 	leaseCtx, release, acquired := s.leaderLock.try(ctx)
@@ -816,7 +885,7 @@ func (s *ModelTraceService) RunScheduledCycle(ctx context.Context) {
 	}
 
 	var wg sync.WaitGroup
-	logger.LegacyPrintf("service.modeltrace", "[ModelTrace] scheduled cycle started: %d monitored accounts", len(accounts))
+	logger.LegacyPrintf("service.modeltrace", "[ModelTrace] scheduled cycle started: %d monitored accounts (regularDue=%v)", len(accounts), regularDue)
 	for _, acc := range accounts {
 		if !modelTraceAccountSupported(&acc) {
 			continue
@@ -828,6 +897,30 @@ func (s *ModelTraceService) RunScheduledCycle(ctx context.Context) {
 		cfg := DecodeModelTraceConfig(acc.Extra)
 		if cfg == nil || !cfg.IsEnabled() || len(cfg.Models) == 0 {
 			logger.LegacyPrintf("service.modeltrace", "[ModelTrace] account %d skipped: no monitored models", acc.ID)
+			continue
+		}
+		if cfg.AutoPause.isActive() {
+			if acc.Schedulable {
+				// Admin manually re-enabled scheduling; clear stale auto-pause state.
+				if !s.clearAutoPauseIfManuallyResumed(ctx, acc.ID) {
+					continue
+				}
+				cfg.AutoPause = nil
+				if !regularDue {
+					continue
+				}
+			} else {
+				if !globalConfig.AutoRecoverPausedAccount {
+					logger.LegacyPrintf("service.modeltrace", "[ModelTrace] account %d skipped: auto-paused by severe mismatch (auto-recovery disabled)", acc.ID)
+					continue
+				}
+				if now.Before(cfg.AutoPause.NextProbeAt) {
+					logger.LegacyPrintf("service.modeltrace", "[ModelTrace] account %d skipped: auto-paused monitoring until %s", acc.ID, cfg.AutoPause.NextProbeAt.Format(time.RFC3339))
+					continue
+				}
+				logger.LegacyPrintf("service.modeltrace", "[ModelTrace] account %d cooldown elapsed; starting recovery probe", acc.ID)
+			}
+		} else if !regularDue {
 			continue
 		}
 
@@ -853,7 +946,7 @@ func (s *ModelTraceService) runAccountCycle(ctx context.Context, account *Accoun
 	defer unlock()
 	logger.LegacyPrintf("service.modeltrace", "[ModelTrace] account %d started: %d models", account.ID, len(cfg.Models))
 
-	for modelID := range cfg.Models {
+	for _, modelID := range modelTraceOrderedModels(cfg) {
 		select {
 		case <-ctx.Done():
 			logger.LegacyPrintf("service.modeltrace", "[ModelTrace] account %d stopped: %v", account.ID, ctx.Err())
@@ -877,7 +970,8 @@ func (s *ModelTraceService) runAccountCycle(ctx context.Context, account *Accoun
 			logger.LegacyPrintf("service.modeltrace", "[ModelTrace] account %d stopped: account type is no longer supported", account.ID)
 			return
 		}
-		if !s.GetGlobalConfig(ctx).Enabled {
+		globalCfg := s.GetGlobalConfig(ctx)
+		if !globalCfg.Enabled {
 			logger.LegacyPrintf("service.modeltrace", "[ModelTrace] account %d stopped: global monitoring disabled", account.ID)
 			return
 		}
@@ -885,6 +979,12 @@ func (s *ModelTraceService) runAccountCycle(ctx context.Context, account *Accoun
 		if current == nil || !current.IsEnabled() {
 			logger.LegacyPrintf("service.modeltrace", "[ModelTrace] account %d stopped: monitor removed", account.ID)
 			return
+		}
+		if current.AutoPause.isActive() && !latest.Schedulable {
+			if !globalCfg.AutoRecoverPausedAccount || s.now().Before(current.AutoPause.NextProbeAt) {
+				logger.LegacyPrintf("service.modeltrace", "[ModelTrace] account %d stopped: monitoring paused until %s", account.ID, current.AutoPause.NextProbeAt.Format(time.RFC3339))
+				return
+			}
 		}
 		if _, exists := current.Models[modelID]; !exists {
 			logger.LegacyPrintf("service.modeltrace", "[ModelTrace] account %d model %s skipped: model removed", account.ID, modelID)

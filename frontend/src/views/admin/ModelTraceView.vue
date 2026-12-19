@@ -135,6 +135,16 @@
               <RouterLink v-if="account.schedulable === false" to="/admin/accounts" class="text-xs font-medium text-rose-700 underline dark:text-rose-300">
                 {{ t('admin.modelTrace.callsPaused') }}
               </RouterLink>
+              <span
+                v-if="account.auto_pause?.active && account.schedulable === false"
+                class="inline-flex items-center rounded-md bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800 ring-1 ring-inset ring-amber-600/20 dark:bg-amber-900/30 dark:text-amber-300"
+              >
+                {{
+                  globalConfig.auto_recover_paused_account && account.auto_pause.next_probe_at
+                    ? t('admin.modelTrace.autoPauseCooldownBadge', { time: formatDateTime(account.auto_pause.next_probe_at) })
+                    : t('admin.modelTrace.autoPauseManualBadge')
+                }}
+              </span>
 
               <!-- Last run time -->
               <span v-if="account.last_run_at" class="text-xs text-gray-400 dark:text-gray-500">
@@ -498,6 +508,41 @@
               <p class="mt-1 text-xs text-gray-600 dark:text-gray-300">{{ t('admin.modelTrace.pauseHelp') }}</p>
             </div>
             <Toggle id="modeltrace-pause" v-model="globalForm.pause_on_mismatch" :aria-label="t('admin.modelTrace.pauseOnMismatch')" />
+          </div>
+          <div v-if="globalForm.pause_on_mismatch" class="space-y-3 rounded-lg border border-gray-200 bg-gray-50/60 p-3 dark:border-dark-700 dark:bg-dark-900/60">
+            <div class="flex items-center justify-between gap-4">
+              <div>
+                <label for="modeltrace-auto-recover" class="text-sm font-medium text-gray-900 dark:text-white">{{ t('admin.modelTrace.autoRecoverPausedAccount') }}</label>
+                <p class="mt-1 text-xs text-gray-600 dark:text-gray-300">{{ t('admin.modelTrace.autoRecoverHelp') }}</p>
+              </div>
+              <Toggle id="modeltrace-auto-recover" v-model="globalForm.auto_recover_paused_account" :aria-label="t('admin.modelTrace.autoRecoverPausedAccount')" />
+            </div>
+            <div v-if="globalForm.auto_recover_paused_account">
+              <label for="modeltrace-recovery-cooldown" class="block text-sm font-medium text-gray-900 dark:text-white">{{ t('admin.modelTrace.autoRecoveryCooldownHours') }}</label>
+              <div class="mt-1 flex flex-wrap items-center gap-2">
+                <input
+                  id="modeltrace-recovery-cooldown"
+                  v-model.number="globalForm.auto_recovery_cooldown_hours"
+                  type="number"
+                  min="1"
+                  max="168"
+                  class="input w-28 font-mono"
+                />
+                <button
+                  v-for="hours in [24, 36, 48]"
+                  :key="hours"
+                  type="button"
+                  class="rounded-md border px-2.5 py-1 text-xs font-medium transition-colors"
+                  :class="globalForm.auto_recovery_cooldown_hours === hours
+                    ? 'border-primary-500 bg-primary-50 text-primary-700 dark:border-primary-400 dark:bg-primary-950/40 dark:text-primary-300'
+                    : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50 dark:border-dark-600 dark:bg-dark-800 dark:text-gray-300'"
+                  @click="globalForm.auto_recovery_cooldown_hours = hours"
+                >
+                  {{ t('admin.modelTrace.cooldownHoursPreset', { hours }) }}
+                </button>
+              </div>
+              <p class="mt-1 text-xs text-gray-600 dark:text-gray-300">{{ t('admin.modelTrace.autoRecoveryCooldownHelp') }}</p>
+            </div>
           </div>
           <div v-if="globalForm.notify_on_mismatch">
             <label for="modeltrace-cooldown" class="block text-sm font-medium text-gray-900 dark:text-white">{{ t('admin.modelTrace.notificationCooldown') }}</label>
@@ -872,6 +917,8 @@ const globalConfig = ref<ModelTraceGlobalConfig>({
   cron_expression: '*/30 * * * *',
   notify_on_mismatch: false,
   pause_on_mismatch: false,
+  auto_recover_paused_account: false,
+  auto_recovery_cooldown_hours: 24,
   notification_cooldown_minutes: 60,
   allowed_detections: { 'gpt-6.1-sol': ['gpt-6-astra'] }
 })
@@ -886,6 +933,8 @@ const globalForm = reactive<ModelTraceGlobalConfig>({
   cron_expression: '*/30 * * * *',
   notify_on_mismatch: false,
   pause_on_mismatch: false,
+  auto_recover_paused_account: false,
+  auto_recovery_cooldown_hours: 24,
   notification_cooldown_minutes: 60,
   allowed_detections: { 'gpt-6.1-sol': ['gpt-6-astra'] }
 })

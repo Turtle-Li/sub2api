@@ -12,10 +12,12 @@
           var path = window.location.pathname || '';
           var params = new URLSearchParams(window.location.search);
           var uiParam = params.get('ui');
+          var storedVer = window.localStorage.getItem('tr_user_ui_version');
           var uiVer = uiParam === 'next' || uiParam === 'classic'
             ? uiParam
-            : window.localStorage.getItem('tr_user_ui_version');
-          var isNextUserShell = uiVer === 'next' && !path.startsWith('/admin');
+            : (storedVer === 'next' || storedVer === 'classic' ? storedVer : 'next');
+          var isAuthPath = /^\/(login|register|email-verify|forgot-password|reset-password|auth)(\/|$)/.test(path);
+          var isNextUserShell = isAuthPath || (uiVer === 'next' && !path.startsWith('/admin'));
           var savedTheme = window.localStorage.getItem('theme');
           var useDark = isNextUserShell ||
             savedTheme === 'dark' ||

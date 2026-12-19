@@ -1364,5 +1364,8 @@ describe('admin UsageTable user column & team wallet attribution', () => {
     const personalRow = wrapper.get('[data-request-id="req-member-personal"]')
     expect(personalRow.text()).toContain('alice@example.com')
     expect(personalRow.find('[data-testid="wallet-scope-badge-team"]').exists()).toBe(false)
+    expect(personalRow.find('[data-testid="wallet-scope-badge-personal"]').exists()).toBe(true)
+    expect(personalRow.find('[data-testid="wallet-scope-icon-personal"]').exists()).toBe(true)
+    expect(personalRow.text()).not.toContain('个人钱包')
   })
 })

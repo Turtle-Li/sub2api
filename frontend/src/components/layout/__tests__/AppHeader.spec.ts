@@ -1,7 +1,8 @@
 import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { createPinia } from 'pinia'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createI18n } from 'vue-i18n'
+import { __resetUserUiVersionForTest, setUserUiVersion } from '@/composables/useUserUiVersion'
 import enCli from '@/i18n/locales/en/fork/cli'
 import zhCli from '@/i18n/locales/zh/fork/cli'
 import enMembership from '@/i18n/locales/en/fork/membership'
@@ -195,9 +196,15 @@ function mountHeader(
 }
 
 describe('AppHeader subtle member avatar frame & identity pill', () => {
+  beforeEach(() => {
+    setUserUiVersion('classic')
+  })
+
   afterEach(() => {
     shellState.identity = null
     authState.user.avatar_url = ''
+    window.localStorage.clear()
+    __resetUserUiVersionForTest()
   })
 
   it.each(membershipLevels)('renders compact subtle MemberAvatarFrame without LV text or corner badge for Lv.%s', (level) => {
@@ -323,6 +330,10 @@ describe('AppHeader subtle member avatar frame & identity pill', () => {
 })
 
 describe('AppHeader responsive width constraints and keyboard accessibility', () => {
+  beforeEach(() => {
+    setUserUiVersion('classic')
+  })
+
   afterEach(() => {
     shellState.identity = null
     authState.user.username = '测试用户'
@@ -332,6 +343,8 @@ describe('AppHeader responsive width constraints and keyboard accessibility', ()
     routeState.name = 'Dashboard'
     routeState.path = '/dashboard'
     routeState.meta = { title: '仪表盘', description: '' }
+    window.localStorage.clear()
+    __resetUserUiVersionForTest()
   })
 
   it('folds top-bar secondary links into the user menu below sm while keeping all actions, touch targets and membership badge accessible for 320px', async () => {
@@ -608,8 +621,8 @@ describe('AppHeader dropdown quick check-in', () => {
   })
 
   it('renders a compact direct CLI button in the top-right studio header utility bar', async () => {
-    const { setUserUiVersion } = await import('@/composables/useUserUiVersion')
-    setUserUiVersion('next')
+    window.localStorage.clear()
+    __resetUserUiVersionForTest()
     try {
       routeState.path = '/dashboard'
       const wrapper = mountHeader('zh')
@@ -630,14 +643,15 @@ describe('AppHeader dropdown quick check-in', () => {
       expect(activeCliLink.attributes('title')).toBe('AI CLI Setup')
       expect(activeCliLink.classes()).toContain('is-active')
     } finally {
-      setUserUiVersion('classic')
+      window.localStorage.clear()
+      __resetUserUiVersionForTest()
       routeState.path = '/dashboard'
     }
   })
 
   it('groups Model Plaza and Model Status under a dedicated top-level Models nav tab', async () => {
-    const { setUserUiVersion } = await import('@/composables/useUserUiVersion')
-    setUserUiVersion('next')
+    window.localStorage.clear()
+    __resetUserUiVersionForTest()
     try {
       routeState.path = '/model-plaza'
       const wrapper = mountHeader('zh', { enablePlaza: true })
@@ -690,7 +704,8 @@ describe('AppHeader dropdown quick check-in', () => {
       })
       expect(hiddenWrapper.find('[data-test="top-nav-models"]').exists()).toBe(false)
     } finally {
-      setUserUiVersion('classic')
+      window.localStorage.clear()
+      __resetUserUiVersionForTest()
       routeState.path = '/dashboard'
     }
   })

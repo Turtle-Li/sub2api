@@ -155,6 +155,11 @@ func (h *UsageHandler) List(c *gin.Context) {
 		return
 	}
 
+	walletScope, ok := parseOptionalWalletScope(c)
+	if !ok {
+		return
+	}
+
 	var upstreamModelMismatch *bool
 	if raw := strings.TrimSpace(c.Query("upstream_model_mismatch")); raw != "" {
 		value, err := strconv.ParseBool(raw)
@@ -208,6 +213,7 @@ func (h *UsageHandler) List(c *gin.Context) {
 		NativeCompactionV2:    nativeCompactionV2,
 		BillingType:           billingType,
 		BillingMode:           billingMode,
+		WalletScope:           walletScope,
 		UpstreamModelMismatch: upstreamModelMismatch,
 		StartTime:             startTime,
 		EndTime:               endTime,
@@ -221,6 +227,20 @@ func (h *UsageHandler) List(c *gin.Context) {
 	}
 
 	response.Paginated(c, adminUsageLogResponses(c, records), result.Total, page, pageSize)
+}
+
+// parseOptionalWalletScope parses the optional wallet_scope query parameter.
+func parseOptionalWalletScope(c *gin.Context) (string, bool) {
+	raw := strings.ToLower(strings.TrimSpace(c.Query("wallet_scope")))
+	switch raw {
+	case "", "all":
+		return "", true
+	case "personal", "team":
+		return raw, true
+	default:
+		response.BadRequest(c, "Invalid wallet_scope value, use personal, team, or all")
+		return "", false
+	}
 }
 
 // Stats handles getting usage statistics with filters
@@ -309,6 +329,11 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 		return
 	}
 
+	walletScope, ok := parseOptionalWalletScope(c)
+	if !ok {
+		return
+	}
+
 	var upstreamModelMismatch *bool
 	if raw := strings.TrimSpace(c.Query("upstream_model_mismatch")); raw != "" {
 		value, err := strconv.ParseBool(raw)
@@ -370,6 +395,7 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 		NativeCompactionV2:    nativeCompactionV2,
 		BillingType:           billingType,
 		BillingMode:           billingMode,
+		WalletScope:           walletScope,
 		UpstreamModelMismatch: upstreamModelMismatch,
 		StartTime:             &startTime,
 		EndTime:               &endTime,

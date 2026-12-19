@@ -127,6 +127,7 @@ export async function getStats(params: {
   stream?: boolean
   paid_fallback?: boolean | null
   native_compaction_v2?: boolean | null
+  wallet_scope?: 'personal' | 'team' | null
   upstream_model_mismatch?: boolean
   period?: string
   start_date?: string

@@ -10,7 +10,7 @@ export const USER_UI_VERSION_STORAGE_KEY = 'tr_user_ui_version'
  * - Users can still toggle back and forth at any time via the header/user menu or `?ui=classic|next`.
  */
 export const DEFAULT_USER_UI_VERSION: UserUiVersion =
-  import.meta.env.VITE_DEFAULT_USER_UI_VERSION === 'next' ? 'next' : 'classic'
+  import.meta.env.VITE_DEFAULT_USER_UI_VERSION === 'classic' ? 'classic' : 'next'
 
 function parseUiVersion(raw: string | null | undefined): UserUiVersion | null {
   if (raw === 'next' || raw === 'classic') return raw

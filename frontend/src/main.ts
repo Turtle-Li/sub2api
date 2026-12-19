@@ -31,12 +31,15 @@ function initThemeClass() {
     try {
       const uiParam = new URLSearchParams(window.location.search).get('ui')
       if (uiParam === 'next' || uiParam === 'classic') return uiParam
-      return localStorage.getItem('tr_user_ui_version')
+      const stored = localStorage.getItem('tr_user_ui_version')
+      if (stored === 'next' || stored === 'classic') return stored
+      return 'next'
     } catch {
-      return null
+      return 'next'
     }
   })()
-  const isNextUserShell = uiVersion === 'next' && !path.startsWith('/admin')
+  const isAuthPath = /^\/(login|register|email-verify|forgot-password|reset-password|auth)(\/|$)/.test(path)
+  const isNextUserShell = isAuthPath || (uiVersion === 'next' && !path.startsWith('/admin'))
   const savedTheme = localStorage.getItem('theme')
   const shouldUseDark =
     isNextUserShell ||

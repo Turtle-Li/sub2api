@@ -78,6 +78,8 @@ func scopedAdminUsageLogResponse(record *service.UsageLog) gin.H {
 		"billing_tier":                 usage.BillingTier,
 		"account_rate_multiplier":      usage.AccountRateMultiplier,
 		"account_stats_cost":           usage.AccountStatsCost,
+		"team_id":                      usage.TeamID,
+		"wallet_scope":                 usage.WalletScope,
 	}
 }
 
