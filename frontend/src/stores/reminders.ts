@@ -16,6 +16,7 @@ function emptySummary(): PendingRemindersSummary {
     admin: {
       total: 0,
       pending_invoice_requests: 0,
+      pending_support_kb_gaps: 0,
     },
   }
 }
@@ -30,6 +31,7 @@ export const useReminderStore = defineStore('reminders', () => {
   const teamTotalCount = computed(() => summary.value.team?.total || 0)
   const adminTotalCount = computed(() => summary.value.admin?.total || 0)
   const pendingInvoiceCount = computed(() => summary.value.admin?.pending_invoice_requests || 0)
+  const pendingSupportGapCount = computed(() => summary.value.admin?.pending_support_kb_gaps || 0)
 
   function getPathCount(path?: string | null): number {
     if (!path) return 0
@@ -72,6 +74,7 @@ export const useReminderStore = defineStore('reminders', () => {
             admin: {
               total: Number(data.admin?.total || 0),
               pending_invoice_requests: Number(data.admin?.pending_invoice_requests || 0),
+              pending_support_kb_gaps: Number(data.admin?.pending_support_kb_gaps || 0),
             },
           }
           lastFetchedAt.value = Date.now()
@@ -99,6 +102,7 @@ export const useReminderStore = defineStore('reminders', () => {
     teamTotalCount,
     adminTotalCount,
     pendingInvoiceCount,
+    pendingSupportGapCount,
     getPathCount,
     getTeamPendingCount,
     getTeamVoicePendingCount,

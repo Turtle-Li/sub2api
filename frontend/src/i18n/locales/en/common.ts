@@ -165,6 +165,8 @@ export default {
   nav: {
     dashboard: 'Dashboard',
     announcements: 'Announcements',
+    supportKbAudit: 'AI Support Review',
+    supportKbAuditDesc: 'Review unanswered AI support gaps and thumbs-down feedback to evolve the knowledge base',
     apiKeys: 'API Keys',
     batchImage: 'Batch Images',
     usage: 'Usage',

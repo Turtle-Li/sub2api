@@ -20,6 +20,7 @@ type pendingReminderCollector func(ctx context.Context, q teamQueryer, in pendin
 var pendingReminderCollectors = []pendingReminderCollector{
 	collectTeamVoiceQuotaReminders,
 	collectAdminInvoiceReminders,
+	collectAdminSupportGapReminders,
 }
 
 func (r *TeamWorkspaceRepository) PendingReminders(ctx context.Context, actor int64, isSiteAdmin bool, includeTeam bool) (*service.PendingRemindersSummary, error) {

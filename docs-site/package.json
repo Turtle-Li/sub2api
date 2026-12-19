@@ -1,0 +1,29 @@
+{
+  "name": "ttapi-docs-site",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "TTAPI 独立文档中心（docs.ttapi.cloud）与结构化知识库构建管道",
+  "scripts": {
+    "sync:assets": "node scripts/sync-brand-assets.mjs",
+    "docs:dev": "node scripts/sync-brand-assets.mjs && node scripts/export-kb.mjs && vitepress dev docs --host 127.0.0.1 --port 5178",
+    "docs:build": "node scripts/sync-brand-assets.mjs && node scripts/export-kb.mjs && vitepress build docs && node scripts/export-kb.mjs",
+    "docs:preview": "vitepress preview docs --host 127.0.0.1 --port 4178",
+    "kb:export": "node scripts/export-kb.mjs",
+    "kb:validate": "node scripts/export-kb.mjs --check-only",
+    "kb:eval": "node scripts/eval-kb.mjs",
+    "kb:eval:guardrails": "node scripts/eval-guardrails.mjs",
+    "kb:bootstrap:weknora": "node scripts/bootstrap-weknora.mjs",
+    "kb:sync:weknora": "node scripts/sync-to-weknora.mjs",
+    "kb:triage": "node scripts/triage-gaps.mjs",
+    "kb:embed": "node scripts/embed-kb.mjs"
+  },
+  "dependencies": {
+    "lucide-vue-next": "^0.511.0",
+    "vue": "^3.5.43"
+  },
+  "devDependencies": {
+    "gray-matter": "^4.0.3",
+    "vitepress": "^1.6.3"
+  }
+}

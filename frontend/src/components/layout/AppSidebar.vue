@@ -1072,6 +1072,7 @@ const adminNavItems = computed((): NavItem[] => {
     { path: '/admin/modeltrace', label: t('nav.modelTrace'), icon: FingerprintIcon },
     { path: '/admin/plugins', label: t('nav.plugins'), icon: PluginIcon, featureFlag: flagPluginManagement },
     { path: '/admin/announcements', label: t('nav.announcements'), icon: BellIcon },
+    { path: '/admin/support-kb', label: t('nav.supportKbAudit'), icon: ShieldIcon },
     { path: '/admin/proxies', label: t('nav.proxies'), icon: ServerIcon },
     {
       path: '/admin/security-audit',

@@ -140,6 +140,11 @@ var forkPublicV1Routes = httproutes.Registry[PublicV1Scope]{
 	{Name: "channel_monitor_v3_public", Register: func(s PublicV1Scope) {
 		registerChannelMonitorV3PublicRoutes(s.V1, s.Handlers, s.SettingService, s.PanelRateLimiter, s.ExtBridge)
 	}},
+	{Name: "support_kb_gaps_public", Register: func(s PublicV1Scope) {
+		if s.Handlers != nil {
+			registerSupportKBGapPublicRoutes(s.V1, s.Handlers.TeamWorkspace, s.PanelRateLimiter)
+		}
+	}},
 }
 
 var forkUserRoutes = httproutes.Registry[UserScope]{
@@ -174,6 +179,11 @@ var forkAdminRoutes = httproutes.Registry[AdminScope]{
 	{Name: "rewards_admin", Register: func(s AdminScope) { registerRewardsAdminRoutes(s.Admin, s.Handlers.Rewards, s.ExtBridge) }},
 	{Name: "team_admin", Register: func(s AdminScope) { registerTeamAdminRoutes(s.Admin, s.Handlers.TeamWorkspace, s.StepUpAuth) }},
 	{Name: "channel_monitor_v3_admin", Register: func(s AdminScope) { registerChannelMonitorV3AdminRoutes(s.Admin, s.Handlers, s.ExtBridge) }},
+	{Name: "support_kb_gaps_admin", Register: func(s AdminScope) {
+		if s.Handlers != nil {
+			registerSupportKBGapAdminRoutes(s.Admin, s.Handlers.TeamWorkspace)
+		}
+	}},
 }
 
 func RegisterForkRootRoutes(s RootScope)         { forkRootRoutes.Apply(s) }

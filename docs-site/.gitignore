@@ -1,0 +1,7 @@
+node_modules/
+docs/.vitepress/cache/
+docs/.vitepress/dist/
+docs/public/media/
+kb-engine/generated/
+.DS_Store
+*.log

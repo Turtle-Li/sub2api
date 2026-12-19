@@ -822,6 +822,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/support-kb',
+    name: 'AdminSupportKBGaps',
+    component: () => import('@/views/admin/SupportKBGapsView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'AI Support Review',
+      titleKey: 'nav.supportKbAudit',
+      descriptionKey: 'nav.supportKbAuditDesc'
+    }
+  },
+  {
     path: '/admin/proxies',
     name: 'AdminProxies',
     component: () => import('@/views/admin/ProxiesView.vue'),

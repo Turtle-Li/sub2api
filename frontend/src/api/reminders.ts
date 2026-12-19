@@ -28,6 +28,7 @@ export interface PendingRemindersSummary {
   admin: {
     total: number
     pending_invoice_requests: number
+    pending_support_kb_gaps?: number
   }
 }
 
