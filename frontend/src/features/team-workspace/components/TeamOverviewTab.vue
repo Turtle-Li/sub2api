@@ -283,6 +283,24 @@
             </dd>
           </div>
           <div v-if="!isManager && selfMember" class="flex items-center justify-between gap-2">
+            <dt class="text-gray-500 dark:text-gray-400">{{ isEnLocale ? 'Team Wallet Access' : '团队钱包权限' }}</dt>
+            <dd>
+              <span
+                v-if="selfMember.wallet_enabled === false"
+                data-test="overview-self-wallet-disabled-badge"
+                class="inline-flex rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-medium text-gray-600 dark:bg-dark-700 dark:text-gray-300"
+              >
+                {{ t('team.members.walletDisabledBadge') }}
+              </span>
+              <span
+                v-else
+                class="inline-flex rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300"
+              >
+                {{ t('team.members.inviteWalletTagEnabled') }}
+              </span>
+            </dd>
+          </div>
+          <div v-if="!isManager && selfMember" class="flex items-center justify-between gap-2">
             <dt class="text-gray-500 dark:text-gray-400">{{ isEnLocale ? 'My Team Effective Concurrency' : '我的团队生效并发' }}</dt>
             <dd class="font-semibold tabular-nums text-gray-900 dark:text-white">
               {{ selfMemberEffectiveConcurrency || t('team.common.unlimited') }}

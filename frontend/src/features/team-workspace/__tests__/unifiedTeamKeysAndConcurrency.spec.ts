@@ -8,13 +8,14 @@ import TeamKeysTab from '../components/TeamKeysTab.vue'
 import TeamMembersTab from '../components/TeamMembersTab.vue'
 import type { Team, TeamAvailableGroup, TeamKey, TeamMember, TeamProject } from '@/types/team'
 
-const { listKeysMock, updateKeyMock, revokeKeyMock, listInvitationsMock, updateMemberMock, showSuccessMock, showErrorMock } =
+const { listKeysMock, updateKeyMock, revokeKeyMock, listInvitationsMock, updateMemberMock, createInvitationMock, showSuccessMock, showErrorMock } =
   vi.hoisted(() => ({
     listKeysMock: vi.fn(),
     updateKeyMock: vi.fn(),
     revokeKeyMock: vi.fn(),
     listInvitationsMock: vi.fn(),
     updateMemberMock: vi.fn(),
+    createInvitationMock: vi.fn(),
     showSuccessMock: vi.fn(),
     showErrorMock: vi.fn(),
   }))
@@ -31,7 +32,7 @@ vi.mock('@/api/team', () => ({
     freezeMember: vi.fn(),
     unfreezeMember: vi.fn(),
     removeMember: vi.fn(),
-    createInvitation: vi.fn(),
+    createInvitation: createInvitationMock,
     revokeInvitation: vi.fn(),
   },
 }))
@@ -489,5 +490,95 @@ describe('Unified team keys & concurrency UI', () => {
     const preview = wrapper.find('[data-test="member-concurrency-preview"]')
     expect(preview.exists()).toBe(true)
     expect(preview.text()).toContain('12')
+  })
+
+  it('TeamMembersTab supports member wallet_enabled toggle and invite default_wallet_enabled preset (default on, opt-out hides caps)', async () => {
+    updateMemberMock.mockResolvedValue(undefined)
+    createInvitationMock.mockResolvedValue({
+      id: 99,
+      team_id: 2,
+      invite_type: 'link',
+      target_email: '',
+      role: 'member',
+      default_wallet_enabled: false,
+      default_daily_cap: 0,
+      default_monthly_cap: 0,
+      max_uses: 1,
+      used_count: 0,
+      status: 'active',
+      expires_at: '2026-12-25T00:00:00Z',
+      created_by_user_id: 10,
+      revoked_by_user_id: null,
+      revoked_at: null,
+      created_at: '2026-12-19T00:00:00Z',
+      updated_at: '2026-12-19T00:00:00Z',
+      token: 'tok-abc',
+    })
+
+    const membersWithDisabled: TeamMember[] = [
+      baseMembers[0],
+      { ...baseMembers[1], wallet_enabled: false },
+    ]
+    const wrapper = mount(TeamMembersTab, {
+      props: {
+        team: baseTeam,
+        members: membersWithDisabled,
+        availableGroups: baseGroups,
+        writesEnabled: true,
+      },
+      global: {
+        plugins: [createTestI18n('zh')],
+        stubs: {
+          BaseDialog: {
+            props: ['show', 'title'],
+            template: '<div v-if="show" data-test="dialog"><slot /><slot name="footer" /></div>',
+          },
+        },
+      },
+    })
+
+    await flushPromises()
+
+    // 1. Disabled member shows clear disabled badge instead of budget bars
+    const disabledCell = wrapper.find('[data-test="member-wallet-disabled-cell"]')
+    expect(disabledCell.exists()).toBe(true)
+    expect(disabledCell.text()).toContain('团队钱包已禁用')
+
+    // 2. Open policy modal for member #11, toggle wallet_enabled ON and save
+    const policyBtn = wrapper.findAll('tbody tr')[1].findAll('button')[0]
+    await policyBtn.trigger('click')
+    const memberToggle = wrapper.find('[data-test="member-policy-wallet-enabled-toggle"]')
+    expect(memberToggle.exists()).toBe(true)
+    expect(memberToggle.attributes('aria-checked')).toBe('false')
+    await memberToggle.trigger('click')
+    expect(memberToggle.attributes('aria-checked')).toBe('true')
+    await wrapper.find('#member-policy-form').trigger('submit')
+    await flushPromises()
+
+    expect(updateMemberMock).toHaveBeenCalledTimes(1)
+    expect(updateMemberMock.mock.calls[0][2].wallet_enabled).toBe(true)
+
+    // 3. Open invite modal: default_wallet_enabled is ON with budget inputs visible; turning OFF hides caps and submits false
+    const inviteBtn = wrapper.findAll('button').find((b) => b.text().includes('邀请成员'))
+    expect(inviteBtn).toBeDefined()
+    await inviteBtn!.trigger('click')
+    const inviteToggle = wrapper.find('[data-test="invite-default-wallet-enabled-toggle"]')
+    expect(inviteToggle.exists()).toBe(true)
+    expect(inviteToggle.attributes('aria-checked')).toBe('true')
+    expect(wrapper.find('[data-test="invite-default-budget-fields"]').exists()).toBe(true)
+
+    await inviteToggle.trigger('click')
+    expect(inviteToggle.attributes('aria-checked')).toBe('false')
+    expect(wrapper.find('[data-test="invite-default-budget-fields"]').exists()).toBe(false)
+
+    await wrapper.find('#team-invite-form').trigger('submit')
+    await flushPromises()
+
+    expect(createInvitationMock).toHaveBeenCalledTimes(1)
+    expect(createInvitationMock.mock.calls[0][1]).toMatchObject({
+      default_wallet_enabled: false,
+      default_daily_cap: 0,
+      default_monthly_cap: 0,
+    })
   })
 })

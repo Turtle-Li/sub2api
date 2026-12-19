@@ -845,13 +845,17 @@
               <p class="mt-0.5 text-[11px] text-gray-500 dark:text-zinc-400">
                 {{
                   activeTeam
-                    ? (isFormTeamWallet
+                    ? (!myTeamWalletEnabled
                         ? (isEn
-                            ? 'Uses team balance & concurrency pool; reverts to personal if you leave.'
-                            : '使用团队余额与团队并发池；退团或移出后自动切回个人钱包。')
-                        : (isEn
-                            ? 'Uses personal balance & personal concurrency only.'
-                            : '当前走个人余额与个人并发，开启后可共享团队钱包。'))
+                            ? 'Team admin has disabled your team wallet access. Switch off to use personal wallet.'
+                            : '团队管理员暂未开放你的团队钱包使用权限，关闭后可切回个人钱包。')
+                        : (isFormTeamWallet
+                            ? (isEn
+                                ? 'Uses team balance & concurrency pool; reverts to personal if you leave.'
+                                : '使用团队余额与团队并发池；退团或移出后自动切回个人钱包。')
+                            : (isEn
+                                ? 'Uses personal balance & personal concurrency only.'
+                                : '当前走个人余额与个人并发，开启后可共享团队钱包。')))
                     : (isEn
                         ? 'No active team found. Switch off to use personal wallet.'
                         : '当前暂无活跃团队，关闭后将切回个人钱包。')
@@ -2351,18 +2355,27 @@ const activeTeamProjects = computed(() =>
   teamProjects.value.filter((p) => p.status === 'active')
 )
 
+const myTeamWalletEnabled = computed(() => {
+  const team = activeTeam.value
+  if (!team || team.status !== 'active') return false
+  return team.my_wallet_enabled !== false
+})
+
 const canUseTeamWalletForKeys = computed(() => {
   const team = activeTeam.value
   if (!team || team.status !== 'active') return false
   if (!teamWorkspaceWritesEnabled.value) return false
+  if (!myTeamWalletEnabled.value) return false
   if (team.role === 'owner' || team.role === 'admin' || team.role === 'site_admin') return true
   return Boolean(team.allow_member_create_key)
 })
 
-const canSwitchTeamWallet = computed(() => Boolean(activeTeam.value && activeTeam.value.status === 'active' && teamWorkspaceWritesEnabled.value))
+const canSwitchTeamWallet = computed(() =>
+  Boolean(activeTeam.value && activeTeam.value.status === 'active' && teamWorkspaceWritesEnabled.value && myTeamWalletEnabled.value)
+)
 
 const showWalletPolicySection = computed(() => {
-  if (activeTeam.value && activeTeam.value.status === 'active' && teamWorkspaceWritesEnabled.value) {
+  if (activeTeam.value && activeTeam.value.status === 'active' && teamWorkspaceWritesEnabled.value && myTeamWalletEnabled.value) {
     return true
   }
   return showEditModal.value && (formData.value.wallet_billing_mode !== 'personal' || Boolean(selectedKey.value?.team_id))

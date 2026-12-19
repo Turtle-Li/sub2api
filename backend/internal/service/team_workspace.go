@@ -87,6 +87,7 @@ var (
 	ErrUserAlreadyInTeam                = infraerrors.Conflict("TEAM_SINGLE_MEMBERSHIP_ONLY", "每个账号最多只能加入一个团队，请先退出当前团队后再创建或加入新团队。")
 	ErrTeamQuotaElevationForbidden      = infraerrors.Forbidden("TEAM_QUOTA_ELEVATION_FORBIDDEN", "团队总并发、RPM、成员数与 Key 上限由会员等级或平台管理员核定，无法自助调高。")
 	ErrTeamMemberKeyCreateDisabled      = infraerrors.Forbidden("TEAM_MEMBER_KEY_CREATE_DISABLED", "当前团队未向普通成员开放绑定团队密钥，请联系团队管理员开通。")
+	ErrTeamMemberWalletDisabled         = infraerrors.Forbidden("TEAM_MEMBER_WALLET_DISABLED", "团队管理员暂未向你开放团队钱包使用权限，请联系团队管理员开通。")
 	ErrTeamSubscriptionGroupUnsupported = infraerrors.BadRequest("TEAM_SUBSCRIPTION_GROUP_UNSUPPORTED", "订阅制分组不支持「仅团队钱包」模式，请保留个人兜底或更换为标准分组。")
 	ErrTeamExclusiveGroupNotAuthorized  = infraerrors.Forbidden("TEAM_EXCLUSIVE_GROUP_NOT_AUTHORIZED", "当前密钥绑定的专属分组尚未授权给该团队，无法关闭个人兜底（请保留个人兜底，或在管理后台为团队授权该专属分组）。")
 	ErrTeamGroupNotAllowed              = infraerrors.Forbidden("TEAM_GROUP_NOT_ALLOWED", "当前密钥绑定的分组不在团队允许使用范围内，无法切换为「仅团队钱包」模式。")
@@ -236,6 +237,7 @@ func (in TeamUpdate) Validate() error {
 
 type TeamMemberUpdate struct {
 	Role              *string   `json:"role"`
+	WalletEnabled     *bool     `json:"wallet_enabled"`
 	DailyBudgetCap    *float64  `json:"daily_budget_cap"`
 	MonthlyBudgetCap  *float64  `json:"monthly_budget_cap"`
 	AlertThresholdPct *int      `json:"alert_threshold_pct"`
@@ -257,13 +259,14 @@ type TeamProjectInput struct {
 }
 
 type TeamInviteInput struct {
-	InviteType        string  `json:"invite_type"`
-	TargetEmail       string  `json:"target_email"`
-	Role              string  `json:"role"`
-	DefaultDailyCap   float64 `json:"default_daily_cap"`
-	DefaultMonthlyCap float64 `json:"default_monthly_cap"`
-	MaxUses           int     `json:"max_uses"`
-	ExpiresInHours    int     `json:"expires_in_hours"`
+	InviteType           string  `json:"invite_type"`
+	TargetEmail          string  `json:"target_email"`
+	Role                 string  `json:"role"`
+	DefaultWalletEnabled *bool   `json:"default_wallet_enabled"`
+	DefaultDailyCap      float64 `json:"default_daily_cap"`
+	DefaultMonthlyCap    float64 `json:"default_monthly_cap"`
+	MaxUses              int     `json:"max_uses"`
+	ExpiresInHours       int     `json:"expires_in_hours"`
 }
 
 type TeamWalletMutation struct {

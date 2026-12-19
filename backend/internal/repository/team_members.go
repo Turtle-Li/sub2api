@@ -30,6 +30,7 @@ func (r *TeamWorkspaceRepository) Members(ctx context.Context, teamID, actor, af
    LEFT JOIN users u ON u.id=s.assigned_user_id WHERE s.team_id=m.team_id AND s.assigned_user_id=m.user_id AND ` + teamSubscriptionCurrent + `)) || ` + teamBudgetProjection("member", "m.user_id")
 	const peerMemberRowSQL = `jsonb_build_object(
 		'team_id',m.team_id,'user_id',m.user_id,'role',m.role,'status',m.status,
+		'wallet_enabled',FALSE,
 		'email',COALESCE(u.email,''),'username',COALESCE(u.username,''),
 		'details_redacted',TRUE,
 		'daily_budget_cap',0,'monthly_budget_cap',0,'daily_spent',0,'monthly_spent',0,'alert_threshold_pct',0,
@@ -97,10 +98,35 @@ func (r *TeamWorkspaceRepository) UpdateMember(ctx context.Context, teamID, acto
 		if _, err = tx.ExecContext(ctx, `UPDATE team_members SET role=COALESCE($3,role),daily_budget_cap=COALESCE($4,daily_budget_cap),
 			monthly_budget_cap=COALESCE($5,monthly_budget_cap),alert_threshold_pct=COALESCE($6,alert_threshold_pct),
 			concurrency_limit=COALESCE($7,concurrency_limit),rpm_limit=COALESCE($8,rpm_limit),allowed_group_ids=COALESCE($9::jsonb,allowed_group_ids),
-			allowed_models=COALESCE($10::jsonb,allowed_models),max_api_keys=COALESCE($11,max_api_keys),updated_at=NOW()
+			allowed_models=COALESCE($10::jsonb,allowed_models),max_api_keys=COALESCE($11,max_api_keys),
+			wallet_enabled=COALESCE($12,wallet_enabled),updated_at=NOW()
 			WHERE team_id=$1 AND user_id=$2`, teamID, target, input.Role, input.DailyBudgetCap, input.MonthlyBudgetCap, input.AlertThresholdPct,
-			input.ConcurrencyLimit, input.RPMLimit, nullableTeamJSON(groups), nullableTeamJSON(models), input.MaxAPIKeys); err != nil {
+			input.ConcurrencyLimit, input.RPMLimit, nullableTeamJSON(groups), nullableTeamJSON(models), input.MaxAPIKeys, input.WalletEnabled); err != nil {
 			return err
+		}
+		// When disabling a member's team wallet access mid-way, automatically downgrade their unified
+		// user-owned API keys back to personal mode and park active bindings as personal_mode so they
+		// can cleanly re-enable team wallet on individual keys after access is restored.
+		if input.WalletEnabled != nil && !*input.WalletEnabled {
+			if _, err = tx.ExecContext(ctx, `UPDATE api_key_wallet_policies wp
+				SET billing_mode = 'personal', updated_at = NOW()
+				FROM api_keys k
+				WHERE wp.api_key_id = k.id
+				  AND k.user_id = $1
+				  AND wp.billing_mode <> 'personal'`, target); err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(ctx, `UPDATE team_api_key_bindings b
+				SET status = 'suspended', suspension_reason = 'personal_mode', updated_at = NOW()
+				FROM api_keys k
+				WHERE b.api_key_id = k.id
+				  AND b.team_id = $1
+				  AND b.member_user_id = $2
+				  AND b.key_scope = 'member'
+				  AND k.user_id = $2
+				  AND b.status = 'active'`, teamID, target); err != nil {
+				return err
+			}
 		}
 		return teamAudit(ctx, tx, teamID, actor, "member.update", "user", target)
 	})
@@ -360,12 +386,16 @@ func (r *TeamWorkspaceRepository) CreateInvite(ctx context.Context, teamID, acto
 		if a.status != "active" {
 			return service.ErrTeamInactive
 		}
+		defaultWalletEnabled := true
+		if input.DefaultWalletEnabled != nil {
+			defaultWalletEnabled = *input.DefaultWalletEnabled
+		}
 		var id int64
 		if err = tx.QueryRowContext(ctx, `INSERT INTO team_invitations AS i(team_id,token_hash,invite_type,target_email,role,
-			default_daily_cap,default_monthly_cap,max_uses,expires_at,created_by_user_id)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW()+$9*interval '1 hour',$10)
-			RETURNING id,(to_jsonb(i)-'token_hash')||jsonb_build_object('token',$11::text)`, teamID, hash, input.InviteType, input.TargetEmail, input.Role,
-			input.DefaultDailyCap, input.DefaultMonthlyCap, input.MaxUses, input.ExpiresInHours, actor, token).Scan(&id, &doc); err != nil {
+			default_wallet_enabled,default_daily_cap,default_monthly_cap,max_uses,expires_at,created_by_user_id)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW()+$10*interval '1 hour',$11)
+			RETURNING id,(to_jsonb(i)-'token_hash')||jsonb_build_object('token',$12::text)`, teamID, hash, input.InviteType, input.TargetEmail, input.Role,
+			defaultWalletEnabled, input.DefaultDailyCap, input.DefaultMonthlyCap, input.MaxUses, input.ExpiresInHours, actor, token).Scan(&id, &doc); err != nil {
 			return err
 		}
 		return teamAudit(ctx, tx, teamID, actor, "invitation.create", "invitation", id)
@@ -402,7 +432,7 @@ func (r *TeamWorkspaceRepository) PreviewInvite(ctx context.Context, actor int64
 	var doc json.RawMessage
 	err := r.db.QueryRowContext(ctx, `SELECT jsonb_build_object(
 		'team_id',t.id,'team_slug',t.slug,'team_name',t.name,'team_description',t.description,
-		'role',i.role,'invite_type',i.invite_type,'expires_at',i.expires_at,
+		'role',i.role,'invite_type',i.invite_type,'default_wallet_enabled',i.default_wallet_enabled,'expires_at',i.expires_at,
 		'max_uses',i.max_uses,'remaining_uses',GREATEST(i.max_uses-i.used_count,0),
 		'already_member',EXISTS(SELECT 1 FROM team_members m WHERE m.team_id=t.id AND m.user_id=u.id AND m.status='active'),
 		'already_in_other_team',EXISTS(SELECT 1 FROM team_members m JOIN teams ot ON ot.id=m.team_id WHERE m.user_id=u.id AND m.status<>'removed' AND ot.status<>'archived' AND m.team_id<>t.id),
@@ -438,12 +468,13 @@ func (r *TeamWorkspaceRepository) AcceptInvite(ctx context.Context, actor int64,
 			return err
 		}
 		var role, status string
-		err := tx.QueryRowContext(ctx, `SELECT role,status FROM team_members WHERE team_id=$1 AND user_id=$2`, teamID, actor).Scan(&role, &status)
+		var existingWalletEnabled bool
+		err := tx.QueryRowContext(ctx, `SELECT role,status,COALESCE(wallet_enabled,TRUE) FROM team_members WHERE team_id=$1 AND user_id=$2`, teamID, actor).Scan(&role, &status, &existingWalletEnabled)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 		if status == "active" {
-			doc, err = teamDocument(ctx, tx, teamID, role)
+			doc, err = teamDocumentWithWallet(ctx, tx, teamID, role, existingWalletEnabled)
 			return err
 		}
 		if status == "suspended" {
@@ -453,11 +484,12 @@ func (r *TeamWorkspaceRepository) AcceptInvite(ctx context.Context, actor int64,
 			return err
 		}
 		var daily, monthly float64
+		var walletEnabled bool
 		err = tx.QueryRowContext(ctx, `UPDATE team_invitations i SET used_count=used_count+1,updated_at=NOW(),
 			status=CASE WHEN i.used_count+1>=i.max_uses THEN 'exhausted' ELSE i.status END FROM users u
 			WHERE i.id=$1 AND u.id=$2 AND u.status='active' AND u.deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM team_principals p WHERE p.user_id=u.id)
 			AND i.status='active' AND i.expires_at>NOW() AND i.used_count<i.max_uses AND (i.invite_type='link' OR i.target_email=LOWER(u.email))
-			RETURNING i.role,i.default_daily_cap,i.default_monthly_cap`, inviteID, actor).Scan(&role, &daily, &monthly)
+			RETURNING i.role,i.default_daily_cap,i.default_monthly_cap,COALESCE(i.default_wallet_enabled,TRUE)`, inviteID, actor).Scan(&role, &daily, &monthly, &walletEnabled)
 		if errors.Is(err, sql.ErrNoRows) {
 			return service.ErrTeamInviteInvalid
 		}
@@ -479,12 +511,13 @@ func (r *TeamWorkspaceRepository) AcceptInvite(ctx context.Context, actor int64,
 		if members >= maxMembers {
 			return service.ErrTeamConflict
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO team_members(team_id,user_id,role,daily_budget_cap,monthly_budget_cap,concurrency_limit,joined_at)
-			VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(team_id,user_id) DO UPDATE SET role=EXCLUDED.role,status='active',
+		if _, err = tx.ExecContext(ctx, `INSERT INTO team_members(team_id,user_id,role,wallet_enabled,daily_budget_cap,monthly_budget_cap,concurrency_limit,joined_at)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(team_id,user_id) DO UPDATE SET role=EXCLUDED.role,status='active',
+			wallet_enabled=EXCLUDED.wallet_enabled,
 			daily_budget_cap=EXCLUDED.daily_budget_cap,monthly_budget_cap=EXCLUDED.monthly_budget_cap,
 			concurrency_limit=EXCLUDED.concurrency_limit,joined_at=EXCLUDED.joined_at,
 			removed_at=NULL,suspended_at=NULL,updated_at=EXCLUDED.joined_at WHERE team_members.status='removed'`,
-			teamID, actor, role, daily, monthly, service.DefaultTeamMemberConcurrency, now); err != nil {
+			teamID, actor, role, walletEnabled, daily, monthly, service.DefaultTeamMemberConcurrency, now); err != nil {
 			return err
 		}
 		if active != 0 {
@@ -495,7 +528,7 @@ func (r *TeamWorkspaceRepository) AcceptInvite(ctx context.Context, actor int64,
 		if err = teamAudit(ctx, tx, teamID, actor, "invitation.accept", "invitation", inviteID); err != nil {
 			return err
 		}
-		doc, err = teamDocument(ctx, tx, teamID, role)
+		doc, err = teamDocumentWithWallet(ctx, tx, teamID, role, walletEnabled)
 		return err
 	})
 	if err == nil {

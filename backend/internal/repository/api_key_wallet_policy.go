@@ -67,26 +67,30 @@ func (r *apiKeyRepository) SyncUnifiedAPIKeyWalletPolicy(
 			return nil
 		}
 
-		// Team or team_then_personal: validate active team membership, group rules, project & key limits.
+		// Team or team_then_personal: validate active team membership, wallet permission, group rules, project & key limits.
 		var teamID, principalID int64
 		var memberRole string
+		var memberWalletEnabled bool
 		var allowMemberCreate bool
 		var teamMaxKeys, memberMaxKeys int
 		var memberAllowedGroupsRaw []byte
-		err := tx.QueryRowContext(ctx, `SELECT t.id, t.principal_user_id, m.role, t.allow_member_create_key, t.max_api_keys, m.max_api_keys, m.allowed_group_ids
+		err := tx.QueryRowContext(ctx, `SELECT t.id, t.principal_user_id, m.role, COALESCE(m.wallet_enabled, TRUE), t.allow_member_create_key, t.max_api_keys, m.max_api_keys, m.allowed_group_ids
 			FROM team_members m
 			JOIN teams t ON t.id = m.team_id
 			WHERE m.user_id = $1 AND m.status = 'active' AND t.status = 'active' AND t.deleted_at IS NULL
 			ORDER BY m.joined_at ASC, m.id ASC
 			LIMIT 1
 			FOR NO KEY UPDATE OF t`, userID).Scan(
-			&teamID, &principalID, &memberRole, &allowMemberCreate, &teamMaxKeys, &memberMaxKeys, &memberAllowedGroupsRaw,
+			&teamID, &principalID, &memberRole, &memberWalletEnabled, &allowMemberCreate, &teamMaxKeys, &memberMaxKeys, &memberAllowedGroupsRaw,
 		)
 		if errors.Is(err, sql.ErrNoRows) {
 			return service.ErrTeamNotFound
 		}
 		if err != nil {
 			return err
+		}
+		if !memberWalletEnabled {
+			return service.ErrTeamMemberWalletDisabled
 		}
 		var existingTeamID int64
 		var existingStatus, existingReason string

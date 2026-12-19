@@ -34,6 +34,7 @@ func ProvideTeamWorkspaceRepository(db *sql.DB, concurrency *service.Concurrency
 type teamAccess struct {
 	principalID, ownerID int64
 	status, role         string
+	walletEnabled        bool
 }
 
 func (a teamAccess) manager() bool {
@@ -47,7 +48,8 @@ type teamQueryer interface {
 
 func readTeamAccess(ctx context.Context, q teamQueryer, teamID, actor int64, siteAdmin, lock bool) (a teamAccess, err error) {
 	query := `SELECT t.principal_user_id,t.owner_user_id,t.status,
-		CASE WHEN $3::boolean THEN 'site_admin' ELSE m.role END
+		CASE WHEN $3::boolean THEN 'site_admin' ELSE m.role END,
+		CASE WHEN $3::boolean THEN TRUE ELSE COALESCE(m.wallet_enabled,TRUE) END
 		FROM teams t
 		JOIN users u ON u.id=$2 AND u.status='active' AND u.deleted_at IS NULL
 		LEFT JOIN team_members m ON m.team_id=t.id AND m.user_id=u.id AND m.status='active'
@@ -55,7 +57,7 @@ func readTeamAccess(ctx context.Context, q teamQueryer, teamID, actor int64, sit
 	if lock {
 		query += ` FOR NO KEY UPDATE OF t`
 	}
-	err = q.QueryRowContext(ctx, query, teamID, actor, siteAdmin).Scan(&a.principalID, &a.ownerID, &a.status, &a.role)
+	err = q.QueryRowContext(ctx, query, teamID, actor, siteAdmin).Scan(&a.principalID, &a.ownerID, &a.status, &a.role, &a.walletEnabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return a, service.ErrTeamNotFound
 	}
@@ -137,8 +139,12 @@ var teamView = `jsonb_build_object('id',t.id,'slug',t.slug,'name',t.name,'descri
 	'allowed_models',t.allowed_models,'invoice_profile',t.invoice_profile) || ` + teamBudgetProjection("team", "t.id") + ` ELSE '{}'::jsonb END`
 
 func teamDocument(ctx context.Context, q teamQueryer, teamID int64, role string) (json.RawMessage, error) {
+	return teamDocumentWithWallet(ctx, q, teamID, role, true)
+}
+
+func teamDocumentWithWallet(ctx context.Context, q teamQueryer, teamID int64, role string, walletEnabled bool) (json.RawMessage, error) {
 	var doc json.RawMessage
-	err := q.QueryRowContext(ctx, `SELECT `+teamView+` FROM teams t JOIN users u ON u.id=t.principal_user_id WHERE t.id=$1`, teamID, role).Scan(&doc)
+	err := q.QueryRowContext(ctx, `SELECT (`+teamView+`) || jsonb_build_object('my_wallet_enabled',$3::boolean) FROM teams t JOIN users u ON u.id=t.principal_user_id WHERE t.id=$1`, teamID, role, walletEnabled).Scan(&doc)
 	return doc, err
 }
 
@@ -255,7 +261,8 @@ func teamJSONRows(ctx context.Context, q teamQueryer, query string, args ...any)
 
 func (r *TeamWorkspaceRepository) List(ctx context.Context, actor int64, siteAdmin bool, after int64, limit int) ([]json.RawMessage, error) {
 	const roleView = `CASE WHEN $2::boolean THEN 'site_admin' ELSE m.role END`
-	rows, err := r.db.QueryContext(ctx, `SELECT t.principal_user_id, `+strings.ReplaceAll(teamView, "$2::text", "("+roleView+")")+` FROM teams t
+	const walletEnabledView = `CASE WHEN $2::boolean THEN TRUE ELSE COALESCE(m.wallet_enabled,TRUE) END`
+	rows, err := r.db.QueryContext(ctx, `SELECT t.principal_user_id, (`+strings.ReplaceAll(teamView, "$2::text", "("+roleView+")")+`) || jsonb_build_object('my_wallet_enabled',`+walletEnabledView+`) FROM teams t
 		JOIN users u ON u.id=t.principal_user_id JOIN users actor ON actor.id=$1 AND actor.status='active' AND actor.deleted_at IS NULL
 		LEFT JOIN team_members m ON m.team_id=t.id AND m.user_id=actor.id AND m.status='active'
 		WHERE t.id>$3 AND (($2::boolean AND actor.role='admin') OR (NOT $2::boolean AND m.role IS NOT NULL AND t.status<>'archived' AND t.deleted_at IS NULL))
@@ -307,7 +314,7 @@ func (r *TeamWorkspaceRepository) Get(ctx context.Context, teamID, actor int64, 
 	if err != nil {
 		return nil, err
 	}
-	return teamDocument(ctx, r.db, teamID, a.role)
+	return teamDocumentWithWallet(ctx, r.db, teamID, a.role, a.walletEnabled)
 }
 
 func (r *TeamWorkspaceRepository) Update(ctx context.Context, teamID, actor int64, input service.TeamUpdate) (json.RawMessage, error) {

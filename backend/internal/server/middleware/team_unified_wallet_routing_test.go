@@ -181,4 +181,23 @@ func TestResolveAPIKeyUnifiedWalletModes(t *testing.T) {
 		require.Nil(t, resolved)
 		require.Equal(t, http.StatusForbidden, status)
 	})
+
+	t.Run("member wallet disabled fails closed on strict team mode and falls back on team_then_personal", func(t *testing.T) {
+		auth := &stubUnifiedTeamAuth{authorizeErr: service.ErrTeamMemberWalletDisabled}
+
+		strictKey := newTestUnifiedKey(service.WalletBillingModeTeam, 500, 100)
+		strictKey.Team.MemberWalletDisabled = true
+		resolvedStrict, admittedStrict, statusStrict := runResolveOnRoute(http.MethodPost, "/v1/chat/completions", "/v1/chat/completions", strictKey, auth, cfg, false)
+		require.False(t, admittedStrict)
+		require.Nil(t, resolvedStrict)
+		require.Equal(t, http.StatusForbidden, statusStrict)
+
+		fallbackKey := newTestUnifiedKey(service.WalletBillingModeTeamThenPersonal, 500, 100)
+		fallbackKey.Team.MemberWalletDisabled = true
+		resolvedFallback, admittedFallback, statusFallback := runResolveOnRoute(http.MethodPost, "/v1/chat/completions", "/v1/chat/completions", fallbackKey, auth, cfg, false)
+		require.True(t, admittedFallback)
+		require.Equal(t, http.StatusOK, statusFallback)
+		require.Nil(t, resolvedFallback.Team)
+		require.Equal(t, int64(42), resolvedFallback.UserID)
+	})
 }
