@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -136,6 +138,7 @@ func TestSupportKBGapHandlersLifecycle(t *testing.T) {
 
 	// 1. Unconfigured token fails closed (503)
 	t.Setenv(supportGapIngestTokenEnv, "")
+	t.Setenv(supportGapIngestTokenFileEnv, filepath.Join(t.TempDir(), "missing-token"))
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/support/kb-gaps/ingest", bytes.NewBufferString(`{"user_query":"团队钱包能转个人吗"}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -190,4 +193,45 @@ func TestSupportKBGapHandlersLifecycle(t *testing.T) {
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/v1/admin/support-kb/gaps/1", nil))
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Empty(t, stub.items)
+}
+
+func TestSupportKBGapIngestTokenFileFallback(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	stub := newSupportKBGapStoreStub()
+	h := NewTeamWorkspaceHandler(stub, nil, nil, nil)
+	r := gin.New()
+	r.POST("/api/v1/support/kb-gaps/ingest", h.IngestSupportKBGap)
+
+	postWithToken := func(token string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/support/kb-gaps/ingest", bytes.NewBufferString(`{"kb_id":"ttapi","user_query":"文件令牌兜底测试"}`))
+		req.Header.Set("Content-Type", "application/json")
+		if token != "" {
+			req.Header.Set("X-Support-Ingest-Token", token)
+		}
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	tmpDir := t.TempDir()
+	tokenFile := filepath.Join(tmpDir, "support-kb-ingest-token")
+
+	// Empty / missing token file fails closed (503)
+	t.Setenv(supportGapIngestTokenEnv, "")
+	t.Setenv(supportGapIngestTokenFileEnv, tokenFile)
+	require.Equal(t, http.StatusServiceUnavailable, postWithToken("file-secret").Code)
+
+	require.NoError(t, os.WriteFile(tokenFile, []byte("   \n"), 0o600))
+	require.Equal(t, http.StatusServiceUnavailable, postWithToken("file-secret").Code)
+
+	// Valid file-backed token (with trailing newline) succeeds, wrong token returns 401
+	require.NoError(t, os.WriteFile(tokenFile, []byte("file-secret-token\n"), 0o600))
+	require.Equal(t, http.StatusUnauthorized, postWithToken("wrong-token").Code)
+	require.Equal(t, http.StatusOK, postWithToken("file-secret-token").Code)
+
+	// Env token takes precedence over file token when both are configured
+	t.Setenv(supportGapIngestTokenEnv, "env-secret-token")
+	require.Equal(t, http.StatusUnauthorized, postWithToken("file-secret-token").Code)
+	require.Equal(t, http.StatusOK, postWithToken("env-secret-token").Code)
 }

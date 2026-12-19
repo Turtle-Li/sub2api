@@ -13,7 +13,26 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const supportGapIngestTokenEnv = "SUPPORT_KB_INGEST_TOKEN"
+const (
+	supportGapIngestTokenEnv         = "SUPPORT_KB_INGEST_TOKEN"
+	supportGapIngestTokenFileEnv     = "SUPPORT_KB_INGEST_TOKEN_FILE"
+	defaultSupportGapIngestTokenFile = "/app/data/support-kb-ingest-token"
+)
+
+func resolveSupportGapIngestToken() string {
+	if token := strings.TrimSpace(os.Getenv(supportGapIngestTokenEnv)); token != "" {
+		return token
+	}
+	tokenFile := strings.TrimSpace(os.Getenv(supportGapIngestTokenFileEnv))
+	if tokenFile == "" {
+		tokenFile = defaultSupportGapIngestTokenFile
+	}
+	raw, err := os.ReadFile(tokenFile)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(raw))
+}
 
 func (h *TeamWorkspaceHandler) supportGapStore() (service.SupportKBGapStore, bool) {
 	if h == nil || h.repo == nil {
@@ -24,9 +43,9 @@ func (h *TeamWorkspaceHandler) supportGapStore() (service.SupportKBGapStore, boo
 }
 
 // IngestSupportKBGap receives redacted unanswered / thumbs-down events from the docs-site AI support edge gateway.
-// Protected by constant-time comparison against SUPPORT_KB_INGEST_TOKEN (closed by default if unset).
+// Protected by constant-time comparison against SUPPORT_KB_INGEST_TOKEN or SUPPORT_KB_INGEST_TOKEN_FILE (closed by default if unset).
 func (h *TeamWorkspaceHandler) IngestSupportKBGap(c *gin.Context) {
-	expected := strings.TrimSpace(os.Getenv(supportGapIngestTokenEnv))
+	expected := resolveSupportGapIngestToken()
 	if expected == "" {
 		response.Error(c, http.StatusServiceUnavailable, "Support KB gap ingest is not configured")
 		return
