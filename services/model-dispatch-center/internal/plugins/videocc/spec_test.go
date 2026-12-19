@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/mainclient"
 	"github.com/Turtle-Li/sub2api-model-dispatch-center/internal/plugin"
@@ -73,6 +74,164 @@ func TestStrictExtraction(t *testing.T) {
 		server.Close()
 		if (e != nil) != extra {
 			t.Fatal(e)
+		}
+	}
+}
+
+func TestLiveSeedance26DiscoveryAndPricing(t *testing.T) {
+	mainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/admin/dispatch/capabilities" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"video_cc": map[string]any{
+					"protocol_adapters": []string{"cc_seedance_v1", "cc_kling_v1"},
+					"origins":           []string{origin},
+					"resolutions":       []string{"480p", "720p", "1080p", "4k"},
+					"ratios":            []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9"},
+					"materials":         []string{"all", "nv"},
+					"min_seconds_bound": 1,
+					"max_seconds_bound": 120,
+				},
+			},
+		})
+	}))
+	defer mainSrv.Close()
+
+	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatalf("decode ai req: %v", err)
+		}
+		userMsg := req.Messages[len(req.Messages)-1].Content
+		maxImages, maxAudios := 30, 10
+		if strings.Contains(userMsg, "cc-sd2.6-flash") {
+			maxImages, maxAudios = 10, 5
+		}
+		fields := map[string]any{
+			"protocol_adapter":                        "cc_seedance_v1",
+			"billing_granularity":                     "per_second",
+			"min_seconds":                             4,
+			"max_seconds":                             30,
+			"default_seconds":                         5,
+			"max_reference_images":                    maxImages,
+			"max_reference_audios":                    maxAudios,
+			"max_reference_videos":                    0,
+			"max_prompt_chars":                        4000,
+			"supports_frames":                         true,
+			"supports_combined_frames_and_references": false,
+			"supports_media":                          true,
+			"frame_ref_exclusive":                     true,
+			"ratios":                                  []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9"},
+			"resolutions":                             []string{"720p"},
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{"message": map[string]string{"content": string(plugin.JSON(fields))}}},
+		})
+	}))
+	defer aiSrv.Close()
+
+	p := &Plugin{
+		HTTP: mainSrv.Client(),
+		Main: mainclient.New(mainSrv.URL, "adm_sc_testkey_1234567890", strings.Repeat("s", 32), "", 30*time.Second, nil),
+		AI:   Analyzer{Base: aiSrv.URL + "/v1", Key: "sk-test-1234567890123456", Model: "gpt-5-mini", HTTP: aiSrv.Client()},
+	}
+	reg := Registry{
+		Models: []Spec{{
+			ID: "seedance-2.5", Family: "seedance", Adapter: "cc_seedance_v1", Origin: origin, Status: "active", Mode: "per_second",
+			Min: 5, Max: 30, Default: 5, Res: []string{"480p", "720p", "1080p", "4k"}, Ratios: []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9"},
+			Frames: true, Media: true, Exclusive: true, Images: 30, Audios: 10, Videos: 10, Prompt: 4000,
+		}},
+		SKUs: []SKU{
+			{ID: "cc-sd2.5-720", Model: "seedance-2.5", Res: "720p", Material: "all", Unit: "second", Cost: "0.22", Min: 5, Max: 30, Granularity: "per_second", Low: "0.10", High: "0.50", Status: "active"},
+			{ID: "cc-sd2.5-4k", Model: "seedance-2.5", Res: "4k", Material: "all", Unit: "second", Cost: "0.35", Min: 5, Max: 30, Granularity: "per_second", Low: "0.18", High: "0.70", Status: "active"},
+		},
+	}
+	groups := []Group{{ID: 50, Managed: true, Canary: true, Factor: "1", Revision: 1}}
+	cat := plugin.MainCatalog{Registry: plugin.JSON(reg), Groups: plugin.JSON(groups)}
+	raw := []byte(`{"success":true,"data":[
+		{"model_name":"cc-sd2.5-720","model_price":0.22,"description":"5-30s，720p，30图10音频10视频"},
+		{"model_name":"cc-sd2.5-4k","model_price":0.35,"description":"5-30s，4k，30图10音频10视频"},
+		{"model_name":"cc-sd2.6-720","model_price":0.3,"description":"4-30s，720p，30图10音频0视频"},
+		{"model_name":"cc-sd2.6-flash-720","model_price":0.16,"description":"4-30s，720p，10图5音频0视频"},
+		{"model_name":"cc-sd2.6-flash-t-720","model_price":2.9,"description":"4-30s，720p，10图5音频"}
+	]}`)
+	obs, err := p.Normalize(plugin.UpstreamSnapshot{Raw: raw, Catalog: cat})
+	if err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	var newObs []plugin.Observation
+	for _, o := range obs {
+		if o.NewModel {
+			newObs = append(newObs, o)
+		}
+	}
+	if len(newObs) != 3 {
+		t.Fatalf("expected 3 new 2.6 observations, got %d: %+v", len(newObs), newObs)
+	}
+	proposals, err := p.Propose(context.Background(), newObs, cat)
+	if err != nil {
+		t.Fatalf("propose: %v", err)
+	}
+	if len(proposals) != 2 {
+		t.Fatalf("expected 2 proposals (seedance-2.6 & seedance-2.6-flash), got %d", len(proposals))
+	}
+	byModel := map[string]plugin.Proposal{}
+	for _, prop := range proposals {
+		var pl Payload
+		if err := json.Unmarshal(prop.Video, &pl); err != nil {
+			t.Fatalf("unmarshal payload: %v", err)
+		}
+		byModel[pl.Model.ID] = prop
+		if prop.Risk != plugin.L2 || prop.Action != "upsert_model" {
+			t.Fatalf("model %s unexpected risk=%v action=%s summary=%s", pl.Model.ID, prop.Risk, prop.Action, prop.Summary)
+		}
+		for _, sku := range pl.SKUs {
+			if !plugin.Positive(sku.Low) || !plugin.Positive(sku.High) || rat(sku.High).Cmp(rat(sku.Low)) < 0 {
+				t.Fatalf("sku %s missing valid baseline bounds: low=%s high=%s", sku.ID, sku.Low, sku.High)
+			}
+		}
+	}
+	var p26, p26f Payload
+	_ = json.Unmarshal(byModel["seedance-2.6"].Video, &p26)
+	_ = json.Unmarshal(byModel["seedance-2.6-flash"].Video, &p26f)
+	if p26.Updates[0].Tiers["720p"] != "0.54" {
+		t.Fatalf("seedance-2.6 720p want 0.54, got %s", p26.Updates[0].Tiers["720p"])
+	}
+	if p26f.Updates[0].Tiers["720p"] != "0.29" || len(p26f.SKUs) != 2 {
+		t.Fatalf("seedance-2.6-flash want 0.29 with 2 SKUs, got tier=%s skus=%d", p26f.Updates[0].Tiers["720p"], len(p26f.SKUs))
+	}
+	if !strings.Contains(byModel["seedance-2.6-flash"].Summary, "按次备选/调控 cc-sd2.6-flash-t-720 可盈利区间 12–30s") {
+		t.Fatalf("unexpected flash summary: %s", byModel["seedance-2.6-flash"].Summary)
+	}
+
+	// Verify cc-sd2-480 maps to existing seedance-2.0 as per-request (not a bogus per-second seedance-2).
+	reg20 := Registry{
+		Models: []Spec{{ID: "seedance-2.0", Family: "seedance", Adapter: "cc_seedance_v1", Origin: origin, Status: "active", Mode: "base_plus_second", Min: 4, Max: 15, Default: 5, Res: []string{"720p"}, Ratios: []string{"16:9"}}},
+		SKUs:   []SKU{{ID: "cc-sd2-720", Model: "seedance-2.0", Res: "720p", Material: "nv", Unit: "request", Cost: "2.80", Min: 4, Max: 15, Granularity: "per_request", Low: "1.40", High: "5.60", Status: "active"}},
+	}
+	obs20, err := p.Normalize(plugin.UpstreamSnapshot{
+		Raw:     []byte(`{"success":true,"data":[{"model_name":"cc-sd2-480","model_price":1.5,"description":"9 图 / 3 音频 / 4-15s / 480p"},{"model_name":"cc-sd2-720","model_price":2.8,"description":"9 图 / 3 音频 / 4-15s / 720p"}]}`),
+		Catalog: plugin.MainCatalog{Registry: plugin.JSON(reg20)},
+	})
+	if err != nil {
+		t.Fatalf("normalize sd2: %v", err)
+	}
+	for _, o := range obs20 {
+		if o.SKU == "cc-sd2-480" {
+			var d detail
+			_ = json.Unmarshal(o.Detail, &d)
+			if o.Model != "seedance-2.0" || o.NewModel || d.SKU.Unit != "request" {
+				t.Fatalf("cc-sd2-480 misclassified: model=%s new=%v unit=%s", o.Model, o.NewModel, d.SKU.Unit)
+			}
 		}
 	}
 }

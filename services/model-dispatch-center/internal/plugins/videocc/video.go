@@ -132,8 +132,16 @@ func (v *Plugin) Normalize(s plugin.UpstreamSnapshot) ([]plugin.Observation, err
 				stem = strings.TrimSuffix(stem, "-t")
 			}
 			model := strings.Replace(stem, "cc-sd", "seedance-", 1)
+			if model == "seedance-2" {
+				model = "seedance-2.0"
+			} else if strings.HasPrefix(model, "seedance-2-") {
+				model = "seedance-2.0-" + strings.TrimPrefix(model, "seedance-2-")
+			}
 			if strings.HasPrefix(stem, "cc-kling") {
 				model = "kling-" + strings.TrimPrefix(strings.TrimPrefix(stem, "cc-kling"), "-")
+			}
+			if existing, ok := models[model]; ok && existing.Mode == "base_plus_second" {
+				unit = "request"
 			}
 			x = SKU{ID: id, Model: model, Res: res, Material: "all", Unit: unit, Status: "canary", Ratios: []string{}}
 		}
@@ -311,6 +319,17 @@ func (v *Plugin) Propose(ctx context.Context, obs []plugin.Observation, c plugin
 					} else if x.Granularity != "per_second" {
 						p.Risk = plugin.L3
 					}
+					if !plugin.Positive(sku.Low) || !plugin.Positive(sku.High) || rat(sku.High).Cmp(rat(sku.Low)) < 0 {
+						low := ceil(mul(rat(sku.Cost), rat("0.50")), 100)
+						high := ceil(mul(rat(sku.Cost), rat("2.00")), 100)
+						if rat(low).Cmp(rat("0.01")) < 0 {
+							low = "0.01"
+						}
+						if rat(high).Cmp(rat(low)) < 0 {
+							high = low
+						}
+						sku.Low, sku.High = low, high
+					}
 					if !slices.Contains(payload.Model.Res, sku.Res) || !slices.Contains(caps.Video.Materials, sku.Material) {
 						p.Risk = plugin.L3
 					}
@@ -390,7 +409,7 @@ func (v *Plugin) Propose(ctx context.Context, obs []plugin.Observation, c plugin
 				}
 				for _, sku := range payload.SKUs {
 					if sku.Res == res && sku.ID != primary.ID {
-						fmt.Fprintf(&summary, "兜底 %s 可盈利区间 %s\n", sku.ID, window(sku, price, g.Factor))
+						fmt.Fprintf(&summary, "按次备选/调控 %s 可盈利区间 %s\n", sku.ID, window(sku, price, g.Factor))
 					}
 				}
 			}
