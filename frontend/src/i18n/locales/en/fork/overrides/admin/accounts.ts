@@ -95,7 +95,18 @@ export default {
     },
     bulkActions: {
       addToPool: "Add to pool",
+      pin: "Pin",
+      unpin: "Unpin",
+      pinSuccess: "Pinned {count} accounts",
+      unpinSuccess: "Unpinned {count} accounts",
+      pinPartial: "Pin update partially completed: {success} succeeded, {failed} failed",
     },
+    pinAccount: "Pin to top",
+    unpinAccount: "Unpin",
+    pinnedBadge: "Pinned",
+    pinnedSuccess: "Account pinned to the top of the list",
+    unpinnedSuccess: "Account unpinned",
+    pinFailed: "Failed to update pin status",
     openai: {
       codexOAuthRelay: "Codex OAuth relay compatibility",
       codexOAuthRelayDesc: "For verified Codex OAuth relays such as CPR, interpret default responses to Fast requests using the relay contract. Force Fast and Free Fast remain group settings; this affects Fast accounting for every group sharing this account.",

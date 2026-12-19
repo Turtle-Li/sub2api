@@ -2908,6 +2908,72 @@ func (h *AccountHandler) SetSchedulable(c *gin.Context) {
 	response.Success(c, h.buildAccountResponseWithRuntime(c.Request.Context(), account))
 }
 
+// SetPinnedRequest represents the request to pin or unpin an account.
+type SetPinnedRequest struct {
+	Pinned *bool `json:"pinned"`
+}
+
+// SetPinned handles toggling account pinned state for admin list ordering.
+// PUT /api/v1/admin/accounts/:id/pin
+func (h *AccountHandler) SetPinned(c *gin.Context) {
+	accountID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || accountID <= 0 {
+		response.BadRequest(c, "Invalid account ID")
+		return
+	}
+
+	var req SetPinnedRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+	if req.Pinned == nil {
+		response.BadRequest(c, "pinned is required")
+		return
+	}
+
+	account, err := h.adminService.SetAccountPinned(c.Request.Context(), accountID, *req.Pinned)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+
+	response.Success(c, h.buildAccountResponseWithRuntime(c.Request.Context(), account))
+}
+
+// BatchSetPinnedRequest represents the request to pin or unpin multiple accounts.
+type BatchSetPinnedRequest struct {
+	AccountIDs []int64 `json:"account_ids"`
+	Pinned     *bool   `json:"pinned"`
+}
+
+// BatchSetPinned handles pinning or unpinning multiple accounts in one request.
+// POST /api/v1/admin/accounts/batch-pin
+func (h *AccountHandler) BatchSetPinned(c *gin.Context) {
+	var req BatchSetPinnedRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+	if req.Pinned == nil {
+		response.BadRequest(c, "pinned is required")
+		return
+	}
+	accountIDs := normalizeInt64IDList(req.AccountIDs)
+	if len(accountIDs) == 0 {
+		response.BadRequest(c, "account_ids is required")
+		return
+	}
+
+	result, err := h.adminService.BatchSetAccountsPinned(c.Request.Context(), accountIDs, *req.Pinned)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+
+	response.Success(c, result)
+}
+
 // GetAvailableModels handles getting available models for an account
 // GET /api/v1/admin/accounts/:id/models
 func (h *AccountHandler) GetAvailableModels(c *gin.Context) {

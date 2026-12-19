@@ -95,7 +95,18 @@ export default {
     },
     bulkActions: {
       addToPool: "加入账号池",
+      pin: "置顶",
+      unpin: "取消置顶",
+      pinSuccess: "已置顶 {count} 个账号",
+      unpinSuccess: "已取消置顶 {count} 个账号",
+      pinPartial: "置顶操作部分完成：成功 {success} 个，失败 {failed} 个",
     },
+    pinAccount: "置顶账号",
+    unpinAccount: "取消置顶",
+    pinnedBadge: "已置顶",
+    pinnedSuccess: "已置顶，账号将固定显示在列表顶部",
+    unpinnedSuccess: "已取消置顶",
+    pinFailed: "更新置顶状态失败",
     openai: {
       codexOAuthRelay: "Codex OAuth 中继兼容",
       codexOAuthRelayDesc: "仅用于 CPR 等已核验的 Codex OAuth 中继，兼容 Fast 请求的 default 回报。强制与免费 Fast 仍由分组控制；此设置会影响共用该账号的 Fast 请求记账。",

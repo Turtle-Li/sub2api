@@ -138,3 +138,39 @@ func (s *AccountRepoSuite) TestListWithFilters_SortByCurrentUpstreamBillingRateD
 		}
 	}
 }
+
+func (s *AccountRepoSuite) TestListWithFilters_PinnedAccountsAlwaysFirst() {
+	mustCreateAccount(s.T(), s.client, &service.Account{
+		Name:     "a-thirdparty-relay",
+		Platform: service.PlatformOpenAI,
+		Priority: 10,
+	})
+	mustCreateAccount(s.T(), s.client, &service.Account{
+		Name:     "z-real-openai-2",
+		Platform: service.PlatformOpenAI,
+		Priority: 50,
+		Extra:    map[string]any{service.AccountPinnedAtExtraKey: "2026-12-19T08:00:00.000000000Z"},
+	})
+	mustCreateAccount(s.T(), s.client, &service.Account{
+		Name:     "m-real-openai-1",
+		Platform: service.PlatformOpenAI,
+		Priority: 90,
+		Extra:    map[string]any{service.AccountPinnedAtExtraKey: "2026-12-19T09:00:00.000000000Z"},
+	})
+
+	// Default sort (name asc): pinned accounts come first, sorted by name inside the pinned partition.
+	byName, _, err := s.repo.ListWithFilters(s.ctx, pagination.PaginationParams{
+		Page: 1, PageSize: 10, SortBy: "name", SortOrder: "asc",
+	}, service.PlatformOpenAI, "", "", "", 0, "")
+	s.Require().NoError(err)
+	s.Require().Len(byName, 3)
+	s.Require().Equal([]string{"m-real-openai-1", "z-real-openai-2", "a-thirdparty-relay"}, []string{byName[0].Name, byName[1].Name, byName[2].Name})
+
+	// Explicit priority asc: pinned accounts still stay on top, ordered by priority within pinned partition.
+	byPriority, _, err := s.repo.ListWithFilters(s.ctx, pagination.PaginationParams{
+		Page: 1, PageSize: 10, SortBy: "priority", SortOrder: "asc",
+	}, service.PlatformOpenAI, "", "", "", 0, "")
+	s.Require().NoError(err)
+	s.Require().Len(byPriority, 3)
+	s.Require().Equal([]string{"z-real-openai-2", "m-real-openai-1", "a-thirdparty-relay"}, []string{byPriority[0].Name, byPriority[1].Name, byPriority[2].Name})
+}
