@@ -114,7 +114,7 @@ const teamEmptyPredicate = `(
 )`
 
 var teamView = `jsonb_build_object('id',t.id,'slug',t.slug,'name',t.name,'description',t.description,
-	'owner_user_id',t.owner_user_id,'status',t.status,'role',$2::text,'created_at',t.created_at,'updated_at',t.updated_at,
+	'owner_user_id',t.owner_user_id,'status',t.status,'role',$2::text,'allow_member_create_key',t.allow_member_create_key,'created_at',t.created_at,'updated_at',t.updated_at,
 	'owner_email',COALESCE((SELECT ou.email FROM users ou WHERE ou.id=t.owner_user_id AND ou.deleted_at IS NULL),''),
 	'owner_username',COALESCE((SELECT ou.username FROM users ou WHERE ou.id=t.owner_user_id AND ou.deleted_at IS NULL),''),
 	'member_count',(SELECT COUNT(*) FROM team_members tm WHERE tm.team_id=t.id AND tm.status='active'))
@@ -122,7 +122,7 @@ var teamView = `jsonb_build_object('id',t.id,'slug',t.slug,'name',t.name,'descri
 	|| CASE WHEN $2::text IN ('owner','admin','site_admin') THEN jsonb_build_object(
 	'billing_timezone',t.billing_timezone,'pending_billing_timezone',t.pending_billing_timezone,'timezone_effective_at',t.timezone_effective_at,
 	'daily_budget_cap',t.daily_budget_cap,'monthly_budget_cap',t.monthly_budget_cap,'alert_threshold_pct',t.alert_threshold_pct,
-	'low_balance_alert_threshold',t.low_balance_alert_threshold,'allow_member_create_key',t.allow_member_create_key,
+	'low_balance_alert_threshold',t.low_balance_alert_threshold,
 	'max_members',t.max_members,'max_api_keys',t.max_api_keys,'concurrency',u.concurrency,'rpm_limit',u.rpm_limit,
 	'effective_concurrency',CASE WHEN u.concurrency<=0 THEN 0 ELSE GREATEST(u.concurrency,COALESCE((SELECT mt.reference_concurrency FROM user_membership_status ums JOIN membership_tiers mt ON mt.level=ums.level WHERE ums.user_id=t.principal_user_id),u.concurrency)) END,
 	'membership_level',COALESCE((SELECT ums.level FROM user_membership_status ums WHERE ums.user_id=t.principal_user_id),0),

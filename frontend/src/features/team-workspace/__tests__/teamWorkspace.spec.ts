@@ -737,8 +737,8 @@ describe('TeamMembersTab invitation defaults and presets', () => {
   })
 })
 
-describe('TeamOverviewTab pending voice approval reminder banner', () => {
-  it('renders pending voice reminder banner for managers and navigates to voices tab on click', async () => {
+describe('TeamOverviewTab unobtrusive reminders', () => {
+  it('does not render an intrusive top reminder banner inside TeamOverviewTab', async () => {
     const i18n = createI18n({ legacy: false, locale: 'zh', messages: { zh: { team: zhTeam } } })
     const wrapper = mount(TeamOverviewTab, {
       props: {
@@ -766,9 +766,6 @@ describe('TeamOverviewTab pending voice approval reminder banner', () => {
       },
     })
 
-    const banner = wrapper.get('[data-test="overview-pending-voice-reminder"]')
-    expect(banner.text()).toContain('3')
-    await wrapper.get('[data-test="overview-go-voices-approval-btn"]').trigger('click')
-    expect(wrapper.emitted('navigate-voices')).toHaveLength(1)
+    expect(wrapper.find('[data-test="overview-pending-voice-reminder"]').exists()).toBe(false)
   })
 })

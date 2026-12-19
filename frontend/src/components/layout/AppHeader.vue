@@ -48,7 +48,8 @@
                 <ReminderBadge
                   v-if="topNavTabReminderCount(tab) > 0"
                   :count="topNavTabReminderCount(tab)"
-                  class="ml-1"
+                  corner
+                  class="absolute -right-0.5 -top-0.5 !ring-[#0d1018]"
                 />
                 <svg
                   v-if="tab.children?.length"
@@ -75,12 +76,16 @@
                     class="us-top-submenu-item"
                     :class="{ 'is-active': route.path === (typeof child.to === 'string' ? child.to : child.to.path) }"
                   >
-                    <span class="flex items-center justify-between gap-2 text-[12.5px] font-medium">
-                      <span class="truncate">{{ child.label }}</span>
-                      <ReminderBadge
-                        v-if="topNavChildReminderCount(child) > 0"
-                        :count="topNavChildReminderCount(child)"
-                      />
+                    <span class="flex items-center text-[12.5px] font-medium">
+                      <span class="relative inline-flex max-w-full items-center">
+                        <span class="truncate">{{ child.label }}</span>
+                        <ReminderBadge
+                          v-if="topNavChildReminderCount(child) > 0"
+                          :count="topNavChildReminderCount(child)"
+                          corner
+                          class="absolute -right-4 -top-1 !ring-[#151a26]"
+                        />
+                      </span>
                     </span>
                     <span v-if="child.desc" class="mt-0.5 block text-[11px] text-[#8d96ab]">{{ child.desc }}</span>
                   </router-link>

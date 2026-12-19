@@ -88,8 +88,21 @@ func (r *apiKeyRepository) SyncUnifiedAPIKeyWalletPolicy(
 		if err != nil {
 			return err
 		}
-		if memberRole == "member" && !allowMemberCreate {
-			return service.ErrTeamForbidden
+		var existingTeamID int64
+		var existingStatus, existingReason string
+		hasExisting := true
+		err = tx.QueryRowContext(ctx, `SELECT team_id, status, suspension_reason FROM team_api_key_bindings WHERE api_key_id=$1`, keyID).Scan(&existingTeamID, &existingStatus, &existingReason)
+		if errors.Is(err, sql.ErrNoRows) {
+			hasExisting = false
+		} else if err != nil {
+			return err
+		}
+
+		// Allow toggling fallback mode (team <-> team_then_personal) on an already-active binding for this team,
+		// while still enforcing allow_member_create_key when binding a new key or reactivating a parked/revoked one.
+		alreadyActiveInTeam := hasExisting && existingTeamID == teamID && existingStatus == "active"
+		if memberRole == "member" && !allowMemberCreate && !alreadyActiveInTeam {
+			return service.ErrTeamMemberKeyCreateDisabled
 		}
 
 		var memberAllowedGroupIDs []int64
@@ -109,18 +122,24 @@ func (r *apiKeyRepository) SyncUnifiedAPIKeyWalletPolicy(
 			}
 			// Team wallet cannot be billed against personal subscription groups.
 			if subType != "standard" && mode == service.WalletBillingModeTeam {
-				return service.ErrTeamInvalid
+				return service.ErrTeamSubscriptionGroupUnsupported
 			}
 			if subType == "standard" {
-				var teamAllowed bool
-				err = tx.QueryRowContext(ctx, `SELECT (jsonb_array_length(t.allowed_group_ids)=0 OR t.allowed_group_ids @> jsonb_build_array($2::bigint))
-					AND (NOT $3 OR EXISTS(SELECT 1 FROM user_allowed_groups g WHERE g.user_id=$4 AND g.group_id=$2))
-					FROM teams t WHERE t.id=$1`, teamID, *effectiveGroupID, exclusive, principalID).Scan(&teamAllowed)
+				var teamWhitelistAllowed, teamExclusiveAllowed bool
+				err = tx.QueryRowContext(ctx, `SELECT
+					(jsonb_array_length(t.allowed_group_ids)=0 OR t.allowed_group_ids @> jsonb_build_array($2::bigint)),
+					(NOT $3 OR EXISTS(SELECT 1 FROM user_allowed_groups g WHERE g.user_id=$4 AND g.group_id=$2))
+					FROM teams t WHERE t.id=$1`, teamID, *effectiveGroupID, exclusive, principalID).Scan(&teamWhitelistAllowed, &teamExclusiveAllowed)
 				if err != nil {
 					return err
 				}
-				if mode == service.WalletBillingModeTeam && (!teamAllowed || (len(memberAllowedGroupIDs) > 0 && !slices.Contains(memberAllowedGroupIDs, *effectiveGroupID))) {
-					return service.ErrTeamForbidden
+				if mode == service.WalletBillingModeTeam {
+					if !teamExclusiveAllowed {
+						return service.ErrTeamExclusiveGroupNotAuthorized
+					}
+					if !teamWhitelistAllowed || (len(memberAllowedGroupIDs) > 0 && !slices.Contains(memberAllowedGroupIDs, *effectiveGroupID)) {
+						return service.ErrTeamGroupNotAllowed
+					}
 				}
 			}
 		}
@@ -135,20 +154,10 @@ func (r *apiKeyRepository) SyncUnifiedAPIKeyWalletPolicy(
 			}
 		}
 
-		var existingTeamID int64
-		var existingStatus, existingReason string
-		hasExisting := true
-		err = tx.QueryRowContext(ctx, `SELECT team_id, status, suspension_reason FROM team_api_key_bindings WHERE api_key_id=$1`, keyID).Scan(&existingTeamID, &existingStatus, &existingReason)
-		if errors.Is(err, sql.ErrNoRows) {
-			hasExisting = false
-		} else if err != nil {
-			return err
-		}
-
 		if hasExisting && existingTeamID == teamID {
 			// Never allow self-service toggling to clear a moderation or member-freeze hold.
 			if existingStatus == "suspended" && existingReason != "" && existingReason != "personal_mode" {
-				return service.ErrTeamForbidden
+				return service.ErrTeamKeyBindingSuspended
 			}
 			if existingStatus == "revoked" {
 				if _, err := tx.ExecContext(ctx, `SELECT set_config('sub2api.team_key_binding_transition','unified_wallet',true)`); err != nil {

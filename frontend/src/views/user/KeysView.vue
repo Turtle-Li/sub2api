@@ -288,20 +288,20 @@
                   :title="t('keys.ipRestrictionEnabled')"
                 />
               </div>
-              <div class="flex shrink-0 items-center gap-1.5">
+              <div class="wallet-switch-cell flex shrink-0 items-center">
                 <template v-if="canSwitchTeamWallet">
                   <div
                     role="group"
                     :aria-label="isEn ? 'Billing wallet' : '计费钱包'"
                     :data-testid="`key-wallet-switch-btn-${row.id}`"
                     class="inline-flex items-center rounded-lg border border-gray-200/90 bg-gray-100/80 p-0.5 text-[11px] font-medium dark:border-white/10 dark:bg-white/[0.04]"
-                    :class="switchingWalletKeyId === row.id ? 'opacity-60' : ''"
+                    :class="isSwitchingWalletKey(row.id) ? 'opacity-60' : ''"
                   >
                     <button
                       type="button"
                       :data-testid="`key-wallet-personal-btn-${row.id}`"
                       :aria-pressed="!isTeamWalletMode(resolveKeyWalletMode(row))"
-                      :disabled="switchingWalletKeyId === row.id"
+                      :disabled="isSwitchingWalletKey(row.id)"
                       :title="isEn ? 'Personal wallet (personal concurrency only)' : '个人钱包（仅扣个人余额与个人并发）'"
                       class="rounded-md px-2 py-0.5 leading-4 transition-all disabled:cursor-not-allowed"
                       :class="
@@ -309,7 +309,7 @@
                           ? 'bg-white text-gray-900 shadow-xs dark:bg-dark-700 dark:text-white'
                           : 'text-gray-500 hover:text-gray-800 dark:text-zinc-400 dark:hover:text-zinc-200'
                       "
-                      @click.stop="switchKeyWalletMode(row, 'personal')"
+                      @click.stop="handleRowPersonalClick(row)"
                     >
                       {{ isEn ? 'Personal' : '个人' }}
                     </button>
@@ -317,59 +317,27 @@
                       type="button"
                       :data-testid="`key-wallet-team-btn-${row.id}`"
                       :aria-pressed="isTeamWalletMode(resolveKeyWalletMode(row))"
-                      :disabled="switchingWalletKeyId === row.id || (!isTeamWalletMode(resolveKeyWalletMode(row)) && !canUseTeamWalletForKeys)"
-                      :title="
-                        !isTeamWalletMode(resolveKeyWalletMode(row)) && !canUseTeamWalletForKeys
-                          ? (isEn ? 'Team restricts regular members from enabling team keys' : '当前团队未向普通成员开放团队密钥权限')
-                          : (activeTeam?.name
-                              ? (isEn ? `Team wallet (${activeTeam.name})` : `团队钱包（${activeTeam.name}）`)
-                              : (isEn ? 'Team wallet' : '团队钱包'))
-                      "
-                      class="rounded-md px-2 py-0.5 leading-4 transition-all disabled:cursor-not-allowed disabled:opacity-45"
+                      :aria-expanded="walletPopoverKeyId === row.id ? 'true' : 'false'"
+                      :aria-haspopup="isTeamWalletMode(resolveKeyWalletMode(row)) ? 'dialog' : undefined"
+                      :disabled="isSwitchingWalletKey(row.id) || (!isTeamWalletMode(resolveKeyWalletMode(row)) && !canUseTeamWalletForKeys)"
+                      :title="getTeamWalletButtonTitle(row)"
+                      class="relative rounded-md px-2 py-0.5 leading-4 transition-all disabled:cursor-not-allowed disabled:opacity-45"
                       :class="
                         isTeamWalletMode(resolveKeyWalletMode(row))
                           ? 'bg-violet-600 text-white shadow-xs dark:bg-violet-500'
                           : 'text-gray-500 hover:text-gray-800 dark:text-zinc-400 dark:hover:text-zinc-200'
                       "
-                      @click.stop="enableRowTeamWallet(row)"
+                      @click.stop="handleRowTeamClick(row, $event)"
                     >
-                      {{ isEn ? 'Team' : '团队' }}
+                      <span>{{ isEn ? 'Team' : '团队' }}</span>
+                      <span
+                        v-if="resolveKeyWalletMode(row) === 'team_then_personal'"
+                        :data-testid="`key-wallet-fallback-indicator-${row.id}`"
+                        class="pointer-events-none absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-indigo-200/95 ring-1 ring-violet-600/80 dark:bg-violet-200/95 dark:ring-violet-500/80"
+                        aria-hidden="true"
+                      />
                     </button>
                   </div>
-                  <button
-                    v-if="isTeamWalletMode(resolveKeyWalletMode(row))"
-                    type="button"
-                    role="switch"
-                    :data-testid="`key-wallet-fallback-btn-${row.id}`"
-                    :aria-checked="resolveKeyWalletMode(row) === 'team_then_personal'"
-                    :disabled="switchingWalletKeyId === row.id || !canUseTeamWalletForKeys"
-                    :title="
-                      resolveKeyWalletMode(row) === 'team_then_personal'
-                        ? (isEn
-                            ? 'Personal fallback ON: charges team first, falls back to personal if exhausted. Click for strict team only.'
-                            : '已开启个人兜底：优先扣团队，余额或预算不足自动转个人。点击改为仅团队钱包。')
-                        : (isEn
-                            ? 'Personal fallback OFF: strict team wallet only. Click to enable personal fallback.'
-                            : '未开启个人兜底：严格仅团队钱包，不足时直接报错。点击开启个人兜底。')
-                    "
-                    class="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium leading-4 transition-all disabled:cursor-not-allowed disabled:opacity-45"
-                    :class="
-                      resolveKeyWalletMode(row) === 'team_then_personal'
-                        ? 'border-indigo-300/90 bg-indigo-50 text-indigo-700 hover:bg-indigo-100/80 dark:border-indigo-400/35 dark:bg-indigo-500/20 dark:text-indigo-200 dark:hover:bg-indigo-500/30'
-                        : 'border-gray-200/90 bg-white text-gray-500 hover:border-gray-300 hover:text-gray-700 dark:border-white/10 dark:bg-transparent dark:text-zinc-400 dark:hover:border-white/20 dark:hover:text-zinc-200'
-                    "
-                    @click.stop="toggleRowPersonalFallback(row)"
-                  >
-                    <span
-                      class="h-1.5 w-1.5 shrink-0 rounded-full transition-colors"
-                      :class="
-                        resolveKeyWalletMode(row) === 'team_then_personal'
-                          ? 'bg-indigo-500 dark:bg-indigo-300'
-                          : 'bg-gray-300 dark:bg-zinc-600'
-                      "
-                    />
-                    <span>{{ isEn ? 'Fallback' : '兜底' }}</span>
-                  </button>
                 </template>
                 <WalletScopeBadge
                   v-else
@@ -1591,6 +1559,82 @@
         </div>
       </div>
     </Teleport>
+
+    <!-- Lightweight Team Personal-Fallback Popover (Teleported so row alignment never shifts) -->
+    <Teleport to="body">
+      <div
+        v-if="selectedKeyForWalletPopover && walletPopoverPosition"
+        ref="walletPopoverRef"
+        data-testid="key-wallet-fallback-popover"
+        class="fixed z-[100000025] w-[248px] max-w-[calc(100vw-16px)] rounded-xl border border-gray-200/90 bg-white p-3 shadow-xl ring-1 ring-black/5 dark:border-white/10 dark:bg-dark-800 dark:ring-white/10"
+        style="pointer-events: auto !important;"
+        :style="{
+          top: walletPopoverPosition.top !== undefined ? walletPopoverPosition.top + 'px' : undefined,
+          bottom: walletPopoverPosition.bottom !== undefined ? walletPopoverPosition.bottom + 'px' : undefined,
+          left: walletPopoverPosition.left + 'px'
+        }"
+        @click.stop
+      >
+        <div class="flex items-center justify-between gap-3">
+          <div class="min-w-0">
+            <div class="text-xs font-semibold text-gray-900 dark:text-white">
+              {{ isEn ? 'Personal Fallback' : '个人余额兜底' }}
+            </div>
+            <div v-if="activeTeam?.name" class="mt-0.5 truncate text-[10.5px] text-gray-400 dark:text-zinc-500">
+              {{ activeTeam.name }}
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            :data-testid="`key-wallet-fallback-btn-${selectedKeyForWalletPopover.id}`"
+            :aria-checked="resolveKeyWalletMode(selectedKeyForWalletPopover) === 'team_then_personal'"
+            :disabled="
+              isSwitchingWalletKey(selectedKeyForWalletPopover.id) ||
+              (resolveKeyWalletMode(selectedKeyForWalletPopover) === 'team_then_personal' &&
+                Boolean(getStrictTeamBlockReason(selectedKeyForWalletPopover)))
+            "
+            :class="[
+              'relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/40 disabled:cursor-not-allowed disabled:opacity-45',
+              resolveKeyWalletMode(selectedKeyForWalletPopover) === 'team_then_personal'
+                ? 'bg-violet-600 dark:bg-violet-500'
+                : 'bg-gray-200 dark:bg-dark-600'
+            ]"
+            @click="toggleRowPersonalFallback(selectedKeyForWalletPopover)"
+          >
+            <span
+              :class="[
+                'pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition duration-200 ease-in-out',
+                resolveKeyWalletMode(selectedKeyForWalletPopover) === 'team_then_personal'
+                  ? 'translate-x-4'
+                  : 'translate-x-0'
+              ]"
+            />
+          </button>
+        </div>
+        <p class="mt-2 text-[11px] leading-relaxed text-gray-500 dark:text-zinc-400">
+          {{
+            resolveKeyWalletMode(selectedKeyForWalletPopover) === 'team_then_personal'
+              ? (isEn
+                  ? 'Team wallet is charged first; automatically falls back to personal balance when team funds or budget run out.'
+                  : '优先扣团队余额；团队余额或预算不足时，自动切个人余额无感续用。')
+              : (isEn
+                  ? 'Strict team wallet only; requests are rejected if team balance or budget is exhausted.'
+                  : '严格仅扣团队钱包，团队余额或预算不足时直接报错。')
+          }}
+        </p>
+        <p
+          v-if="
+            resolveKeyWalletMode(selectedKeyForWalletPopover) === 'team_then_personal' &&
+            getStrictTeamBlockReason(selectedKeyForWalletPopover)
+          "
+          data-testid="key-wallet-fallback-lock-reason"
+          class="mt-2 rounded-lg bg-amber-50/90 px-2 py-1.5 text-[10.5px] leading-relaxed text-amber-700 dark:bg-amber-500/10 dark:text-amber-300"
+        >
+          {{ getStrictTeamBlockReason(selectedKeyForWalletPopover) }}
+        </p>
+      </div>
+    </Teleport>
   </AppLayout>
 </template>
 
@@ -2285,7 +2329,19 @@ const handleSort = (key: string, order: 'asc' | 'desc') => {
 
 const activeTeam = ref<Team | null>(null)
 const teamProjects = ref<TeamProject[]>([])
-const switchingWalletKeyId = ref<number | null>(null)
+const switchingWalletKeyIds = ref<Set<number>>(new Set())
+const walletPopoverKeyId = ref<number | null>(null)
+const walletPopoverPosition = ref<{ top?: number; bottom?: number; left: number } | null>(null)
+const walletPopoverRef = ref<HTMLElement | null>(null)
+
+const isSwitchingWalletKey = (keyId: number): boolean => switchingWalletKeyIds.value.has(keyId)
+
+const selectedKeyForWalletPopover = computed(() => {
+  if (walletPopoverKeyId.value === null) return null
+  const found = apiKeys.value.find((k) => k.id === walletPopoverKeyId.value) || null
+  if (!found || !isTeamWalletMode(resolveKeyWalletMode(found))) return null
+  return found
+})
 
 const teamWorkspaceWritesEnabled = computed(() =>
   Boolean((publicSettings.value ?? appStore.cachedPublicSettings)?.team_workspace_enabled)
@@ -2360,34 +2416,175 @@ const loadActiveTeamContext = async () => {
   }
 }
 
-const enableRowTeamWallet = (key: ApiKey) => {
+const closeWalletPopover = () => {
+  walletPopoverKeyId.value = null
+  walletPopoverPosition.value = null
+}
+
+const getStrictTeamBlockReason = (key: ApiKey): string | null => {
+  const group = key.group || groups.value.find((g) => g.id === key.group_id)
+  if (!group) return null
+  if (group.subscription_type && group.subscription_type !== 'standard') {
+    return isEn.value
+      ? 'Subscription groups cannot use strict team-only mode. Keep personal fallback enabled or switch to a standard group.'
+      : '当前密钥绑定的是订阅制分组，不支持关闭个人兜底。'
+  }
+  const team = activeTeam.value
+  if (team && team.status === 'active') {
+    if (group.is_exclusive && Array.isArray(team.exclusive_group_ids) && !team.exclusive_group_ids.includes(group.id)) {
+      return isEn.value
+        ? 'This exclusive group is not yet authorized for your team. Keep personal fallback enabled or authorize it in Team Admin.'
+        : '当前专属分组尚未授权给该团队，无法关闭个人兜底（可在管理后台为团队授权该专属分组）。'
+    }
+    if (Array.isArray(team.allowed_group_ids) && team.allowed_group_ids.length > 0 && !team.allowed_group_ids.includes(group.id)) {
+      return isEn.value
+        ? 'This group is outside the team allowed-group list, so strict team-only mode is unavailable.'
+        : '当前分组不在团队允许使用范围内，无法关闭个人兜底。'
+    }
+  }
+  return null
+}
+
+const getTeamWalletButtonTitle = (key: ApiKey): string => {
+  const mode = resolveKeyWalletMode(key)
+  if (!isTeamWalletMode(mode)) {
+    if (!canUseTeamWalletForKeys.value) {
+      return isEn.value ? 'Team restricts regular members from enabling team keys' : '当前团队未向普通成员开放团队密钥权限'
+    }
+    return activeTeam.value?.name
+      ? (isEn.value ? `Switch to team wallet (${activeTeam.value.name}) with auto personal fallback` : `切至团队钱包（${activeTeam.value.name}，默认开启个人兜底）`)
+      : (isEn.value ? 'Switch to team wallet (with personal fallback)' : '切至团队钱包（默认开启个人兜底）')
+  }
+  if (mode === 'team_then_personal') {
+    return isEn.value
+      ? 'Team wallet (personal fallback ON) · Click again to adjust fallback'
+      : '团队钱包（已开启个人兜底）· 再次点击调整兜底'
+  }
+  return isEn.value
+    ? 'Strict team wallet (personal fallback OFF) · Click again to enable fallback'
+    : '仅团队钱包（未开启个人兜底）· 再次点击开启兜底'
+}
+
+const handleRowPersonalClick = (key: ApiKey) => {
+  closeWalletPopover()
+  void switchKeyWalletMode(key, 'personal')
+}
+
+const openWalletPopover = (key: ApiKey, triggerEl: HTMLElement | null) => {
+  if (walletPopoverKeyId.value === key.id) {
+    closeWalletPopover()
+    return
+  }
+  const popoverWidth = 248
+  const popoverEstHeight = 148
+  if (triggerEl && typeof window !== 'undefined') {
+    const rect = triggerEl.getBoundingClientRect()
+    const spaceBelow = window.innerHeight - rect.bottom
+    const spaceAbove = rect.top
+    const idealLeft = rect.right - popoverWidth
+    const left = Math.max(8, Math.min(idealLeft, window.innerWidth - popoverWidth - 8))
+    if (spaceBelow < popoverEstHeight && spaceAbove > spaceBelow) {
+      walletPopoverPosition.value = { bottom: window.innerHeight - rect.top + 6, left }
+    } else {
+      walletPopoverPosition.value = { top: rect.bottom + 6, left }
+    }
+  } else {
+    walletPopoverPosition.value = { top: 80, left: 16 }
+  }
+  walletPopoverKeyId.value = key.id
+}
+
+const handleRowTeamClick = (key: ApiKey, event?: MouseEvent) => {
   const currentMode = resolveKeyWalletMode(key)
-  if (isTeamWalletMode(currentMode) || !canUseTeamWalletForKeys.value) return
-  void switchKeyWalletMode(key, 'team_then_personal')
+  if (!isTeamWalletMode(currentMode)) {
+    if (!canUseTeamWalletForKeys.value) return
+    closeWalletPopover()
+    void switchKeyWalletMode(key, 'team_then_personal')
+    return
+  }
+  const triggerEl = (event?.currentTarget as HTMLElement | null) ?? null
+  openWalletPopover(key, triggerEl)
 }
 
 const toggleRowPersonalFallback = (key: ApiKey) => {
   const currentMode = resolveKeyWalletMode(key)
-  if (!isTeamWalletMode(currentMode) || !canUseTeamWalletForKeys.value) return
+  if (!isTeamWalletMode(currentMode)) return
   const nextMode: WalletBillingMode = currentMode === 'team_then_personal' ? 'team' : 'team_then_personal'
+  if (nextMode === 'team' && getStrictTeamBlockReason(key)) {
+    return
+  }
   void switchKeyWalletMode(key, nextMode)
+}
+
+const patchApiKeyInList = (keyId: number, patch: Partial<ApiKey>) => {
+  const idx = apiKeys.value.findIndex((item) => item.id === keyId)
+  if (idx === -1) return
+  apiKeys.value[idx] = {
+    ...apiKeys.value[idx],
+    ...patch
+  }
 }
 
 const switchKeyWalletMode = async (key: ApiKey, mode: WalletBillingMode) => {
   const currentMode = resolveKeyWalletMode(key)
   if (currentMode === mode) return
-  switchingWalletKeyId.value = key.id
+  const existingIdx = apiKeys.value.findIndex((item) => item.id === key.id)
+  const previousSnapshot = existingIdx >= 0 ? { ...apiKeys.value[existingIdx] } : null
+  const nextBusy = new Set(switchingWalletKeyIds.value)
+  nextBusy.add(key.id)
+  switchingWalletKeyIds.value = nextBusy
+
+  // In-place optimistic update so toggling personal/team/fallback never reloads the whole table
+  const optimisticPatch: Partial<ApiKey> =
+    mode === 'personal'
+      ? {
+          wallet_billing_mode: 'personal',
+          wallet_scope: 'personal',
+          team_id: null,
+          team_name: '',
+          team_default_project_id: null,
+          team_binding_status: undefined
+        }
+      : {
+          wallet_billing_mode: mode,
+          wallet_scope: 'team',
+          team_id: activeTeam.value?.id ?? key.team_id ?? null,
+          team_name: activeTeam.value?.name ?? key.team_name ?? ''
+        }
+  patchApiKeyInList(key.id, optimisticPatch)
+
   try {
-    await keysAPI.update(key.id, { wallet_billing_mode: mode })
+    const updated = await keysAPI.update(key.id, { wallet_billing_mode: mode })
+    if (updated && typeof updated === 'object' && ('wallet_billing_mode' in updated || 'wallet_scope' in updated)) {
+      patchApiKeyInList(key.id, {
+        wallet_billing_mode: updated.wallet_billing_mode ?? mode,
+        wallet_scope: updated.wallet_scope ?? (mode === 'personal' ? 'personal' : 'team'),
+        team_id: updated.team_id !== undefined ? updated.team_id : optimisticPatch.team_id,
+        team_name: updated.team_name !== undefined ? updated.team_name : optimisticPatch.team_name,
+        team_default_project_id:
+          updated.team_default_project_id !== undefined
+            ? updated.team_default_project_id
+            : optimisticPatch.team_default_project_id,
+        team_binding_status:
+          updated.team_binding_status !== undefined
+            ? updated.team_binding_status
+            : optimisticPatch.team_binding_status,
+        updated_at: updated.updated_at ?? key.updated_at
+      })
+    }
     appStore.showSuccess(
       isEn.value ? 'Billing wallet updated' : '扣费钱包策略已切换，立即生效'
     )
-    await loadApiKeys()
   } catch (error: any) {
+    if (previousSnapshot) {
+      patchApiKeyInList(key.id, previousSnapshot)
+    }
     const msg = error?.response?.data?.message || error?.message || t('keys.failedToSave')
     appStore.showError(msg)
   } finally {
-    switchingWalletKeyId.value = null
+    const afterBusy = new Set(switchingWalletKeyIds.value)
+    afterBusy.delete(key.id)
+    switchingWalletKeyIds.value = afterBusy
   }
 }
 
@@ -2489,8 +2686,17 @@ const closeGroupSelector = (event: MouseEvent) => {
     groupSelectorKeyId.value = null
     dropdownPosition.value = null
   }
+  if (!target.closest('.wallet-switch-cell') && !walletPopoverRef.value?.contains(target)) {
+    closeWalletPopover()
+  }
   if (columnDropdownRef.value && !columnDropdownRef.value.contains(target)) {
     showColumnDropdown.value = false
+  }
+}
+
+const handleGlobalKeydown = (event: KeyboardEvent) => {
+  if (event.key === 'Escape' && walletPopoverKeyId.value !== null) {
+    closeWalletPopover()
   }
 }
 
@@ -2812,11 +3018,13 @@ onMounted(() => {
     }
   })
   document.addEventListener('click', closeGroupSelector)
+  document.addEventListener('keydown', handleGlobalKeydown)
   resetTimer = setInterval(() => { now.value = new Date() }, 60000)
 })
 
 onUnmounted(() => {
   document.removeEventListener('click', closeGroupSelector)
+  document.removeEventListener('keydown', handleGlobalKeydown)
   if (resetTimer) clearInterval(resetTimer)
 })
 </script>

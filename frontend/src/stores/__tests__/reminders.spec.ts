@@ -97,5 +97,10 @@ describe('useReminderStore & ReminderBadge', () => {
 
     const dot = mount(ReminderBadge, { props: { count: 4, dot: true } })
     expect(dot.get('[data-reminder-badge="true"]').text()).toBe('')
+
+    const corner = mount(ReminderBadge, { props: { count: 2, corner: true } })
+    const cornerEl = corner.get('[data-reminder-badge="true"]')
+    expect(cornerEl.text()).toBe('2')
+    expect(cornerEl.classes()).toContain('pointer-events-none')
   })
 })

@@ -172,14 +172,21 @@
               :key="tab.id"
               type="button"
               :data-test="`team-tab-${tab.id}`"
-              class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-4 py-2 text-sm font-medium transition-all"
+              class="relative inline-flex items-center whitespace-nowrap rounded-xl px-4 py-2 text-sm font-medium transition-all"
               :class="activeTab === tab.id
                 ? 'bg-white text-gray-900 shadow-sm ring-1 ring-gray-900/5 dark:bg-[#23293a] dark:text-white dark:ring-white/10'
                 : 'text-gray-500 hover:bg-white/60 hover:text-gray-800 dark:text-slate-400 dark:hover:bg-white/[0.05] dark:hover:text-slate-200'"
               @click="activeTab = tab.id"
             >
-              <span>{{ tab.label }}</span>
-              <ReminderBadge v-if="tab.badgeCount && tab.badgeCount > 0" :count="tab.badgeCount" />
+              <span class="relative inline-flex items-center">
+                <span>{{ tab.label }}</span>
+                <ReminderBadge
+                  v-if="tab.badgeCount && tab.badgeCount > 0"
+                  :count="tab.badgeCount"
+                  corner
+                  class="absolute -right-3.5 -top-1"
+                />
+              </span>
             </button>
           </nav>
         </div>
