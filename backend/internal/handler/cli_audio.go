@@ -160,7 +160,11 @@ func (o audioOperation) finishWithLive(c *gin.Context, state string, status int,
 }
 func (o audioOperation) reject(c *gin.Context, err error) {
 	if errors.Is(err, service.ErrInsufficientBalance) {
-		err = infra.New(402, "INSUFFICIENT_BALANCE", "Insufficient permanent balance")
+		msg := strings.TrimSpace(infra.FromError(err).Message)
+		if msg == "" || strings.EqualFold(msg, "insufficient balance") {
+			msg = "当前个人可用永久余额不足（本功能仅支持永久余额，不支持赠金），请先充值后再试。"
+		}
+		err = infra.New(402, "INSUFFICIENT_BALANCE", msg)
 	}
 	e := infra.FromError(err)
 	o.finish(c, "failed", int(e.Code), response.Response{Code: int(e.Code), Reason: e.Reason, Message: e.Message}, "", true)
@@ -259,7 +263,7 @@ func (h *CLIOAuthHandler) CLIEnroll(gw *OpenAIGatewayHandler, quote bool) gin.Ha
 			}
 		}
 		useTeamQuota := teamVoiceStatus != nil && teamVoiceStatus.CanEnrollForTeam()
-		showQuote := func(used, maxCap int, scope string) {
+		showQuote := func(used, maxCap int, scope string, billing gin.H) {
 			resp := gin.H{
 				"target_model":          v.Model,
 				"enrollment_price":      w.VoiceEnrollmentPrice,
@@ -273,6 +277,9 @@ func (h *CLIOAuthHandler) CLIEnroll(gw *OpenAIGatewayHandler, quote bool) gin.Ha
 			}
 			if teamVoiceStatus != nil && teamVoiceStatus.InActiveTeam {
 				resp["team_approved_grants"] = teamVoiceStatus.ApprovedRemaining
+			}
+			if billing != nil {
+				resp["billing"] = billing
 			}
 			response.Success(c, resp)
 		}
@@ -294,7 +301,26 @@ func (h *CLIOAuthHandler) CLIEnroll(gw *OpenAIGatewayHandler, quote bool) gin.Ha
 				o.reject(c, err)
 				return
 			}
-			showQuote(used, limit, "personal")
+			quotaBilling := gin.H{
+				"payer":                 "personal",
+				"sufficient":            false,
+				"funding_source":        "permanent_balance_only",
+				"fell_back_to_personal": false,
+				"insufficient_code":     "VOICE_QUOTA_EXCEEDED",
+				"message":               "当前个人自定义声纹配额已用尽，暂无法新增声纹。",
+			}
+			if teamVoiceStatus != nil && teamVoiceStatus.InActiveTeam {
+				if teamVoiceStatus.TeamRole == "owner" || teamVoiceStatus.TeamRole == "admin" {
+					quotaBilling["payer"] = "team"
+					quotaBilling["insufficient_code"] = "TEAM_VOICE_QUOTA_EXHAUSTED"
+					quotaBilling["message"] = "当前团队共享声纹槽位已满，请在团队工作区管理或清理闲置声纹后再试。"
+				} else {
+					quotaBilling["payer"] = "team"
+					quotaBilling["insufficient_code"] = "TEAM_VOICE_APPROVAL_REQUIRED"
+					quotaBilling["message"] = "当前团队声纹克隆需先由团队管理员审批配额后才能使用团队公账创建。"
+				}
+			}
+			showQuote(used, limit, "personal", quotaBilling)
 			return
 		}
 		g, pool, _, err := o.wallet(c, h, gw, w, v.Model, service.MediaStudioVoiceClone)
@@ -304,8 +330,43 @@ func (h *CLIOAuthHandler) CLIEnroll(gw *OpenAIGatewayHandler, quote bool) gin.Ha
 		}
 		amt, currency, err := gw.gatewayService.EnrollmentSettlement(w)
 		var decision service.CLITeamBillingDecision
+		var quoteBilling gin.H
 		if err == nil {
-			if useTeamQuota {
+			if o.quote {
+				if useTeamQuota {
+					eval, qErr := evaluateCLIQuoteFunding(ctx, o.store, o.user.ID, math.Max(amt, 1e-8), false, v.Model)
+					if qErr != nil {
+						err = qErr
+					} else {
+						if eval.Sufficient && !eval.Decision.IsTeam() {
+							useTeamQuota = false
+						}
+						quoteBilling = buildCLIQuoteBillingPayload(eval, "permanent_balance_only")
+					}
+				} else {
+					// Personal voice quota: strictly evaluate personal permanent balance (never team wallet).
+					eval := service.CLIBillingEvaluation{
+						Decision:    service.CLITeamBillingDecision{ActorUserID: o.user.ID, BillingUserID: o.user.ID},
+						Sufficient:  true,
+						UserMessage: "本次使用个人声纹配额，将从个人永久余额扣费，当前余额充足。",
+					}
+					if amt > 0 {
+						okFund, fundErr := o.store.CanFundCLI(ctx, o.user.ID, amt, false)
+						if fundErr != nil {
+							err = service.ErrAudioWalletUnavailable
+						} else if !okFund {
+							eval.Sufficient = false
+							eval.HTTPStatus = http.StatusPaymentRequired
+							eval.ReasonCode = "INSUFFICIENT_BALANCE"
+							eval.DetailReason = "personal_insufficient"
+							eval.UserMessage = "当前个人可用永久余额不足（个人声纹配额仅支持个人永久余额扣费，不扣团队钱包），请先充值后再试。"
+						}
+					}
+					if err == nil {
+						quoteBilling = buildCLIQuoteBillingPayload(eval, "permanent_balance_only")
+					}
+				}
+			} else if useTeamQuota {
 				decision, err = o.fund(c, amt, v.Model)
 				if err == nil && !decision.IsTeam() {
 					// Team wallet fell back to personal wallet; downgrade to personal voice quota so
@@ -358,9 +419,9 @@ func (h *CLIOAuthHandler) CLIEnroll(gw *OpenAIGatewayHandler, quote bool) gin.Ha
 		}
 		if o.quote {
 			if useTeamQuota {
-				showQuote(teamVoiceStatus.TeamUsedVoices, teamVoiceStatus.TeamMaxVoices, "team")
+				showQuote(teamVoiceStatus.TeamUsedVoices, teamVoiceStatus.TeamMaxVoices, "team", quoteBilling)
 			} else {
-				showQuote(used, limit, "personal")
+				showQuote(used, limit, "personal", quoteBilling)
 			}
 			return
 		}

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"strings"
 
@@ -32,7 +33,37 @@ func (h *CLIOAuthHandler) CLIBGM(audio *AudioStudioHandler, quote bool) gin.Hand
 				audioStudioErr(c, err)
 				return
 			}
-			response.Success(c, q)
+			eval, qErr := evaluateCLIQuoteFunding(c.Request.Context(), op.store, op.user.ID, math.Max(q.EstimatedCost, 1e-8), false, q.Model)
+			if qErr != nil {
+				op.reject(c, qErr)
+				return
+			}
+			billingPayload := buildCLIQuoteBillingPayload(eval, "permanent_balance_only")
+			resp := gin.H{
+				"model":                 q.Model,
+				"provider":              q.Provider,
+				"mode":                  q.Mode,
+				"spare_pool_hit":        q.SparePoolHit,
+				"takes_count":           q.TakesCount,
+				"estimated_cost":        q.EstimatedCost,
+				"pool_miss_cost":        q.PoolMissCost,
+				"currency":              q.Currency,
+				"balance_scope":         "personal",
+				"can_fund":              eval.Sufficient,
+				"funding_source":        q.FundingSource,
+				"bonus_balance_allowed": q.BonusBalanceAllowed,
+				"dry_run":               true,
+				"billing":               billingPayload,
+			}
+			if q.PresetTag != "" {
+				resp["preset_tag"] = q.PresetTag
+			}
+			if billingPayload["payer"] == "team" {
+				resp["personal_balance"] = q.UserBalance
+			} else {
+				resp["user_balance"] = q.UserBalance
+			}
+			response.Success(c, resp)
 			return
 		}
 		op.audioService = audio.audioService

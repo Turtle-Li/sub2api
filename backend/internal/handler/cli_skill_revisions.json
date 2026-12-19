@@ -30,6 +30,12 @@
       "template_sha256": "f1f972f8b35569fde7cd11f123fc412e730f86c19cbe1dec5e4ee684839ad503",
       "summary": "统一站点与 CLI 品牌为 TTAPI（命令 ttapi），保留旧版配置与凭证无感兼容",
       "breaking": false
+    },
+    {
+      "revision": 6,
+      "template_sha256": "e28eb4fd0ec1b41b7af683bc01317d2d24ddc52b51c86f9afdf72afc98f3d4c2",
+      "summary": "补齐团队计费上下文与报价 billing 判定规则，区分团队公账状态与个人余额并完善余额不足提示",
+      "breaking": false
     }
   ]
 }

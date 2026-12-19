@@ -274,20 +274,38 @@ func (h *CLIOAuthHandler) CLITTSWithAudio(gw *OpenAIGatewayHandler, gem *Gateway
 		}
 		priceModel := a.GetMappedModel(mapped)
 		price, currency, e := gw.gatewayService.AudioCharQuote(ctx, o.user, g, a, q.Model, priceModel, mapping, chars)
-		var decision service.CLITeamBillingDecision
-		if e == nil {
-			price = math.Round(price*1e6) / 1e6
-			decision, e = o.fund(c, price, q.Model)
+		if e != nil {
+			o.reject(c, e)
+			return
 		}
+		price = math.Round(price*1e6) / 1e6
+		if o.quote {
+			eval, qErr := evaluateCLIQuoteFunding(ctx, o.store, o.user.ID, math.Max(price, 1e-8), false, q.Model)
+			if qErr != nil {
+				o.reject(c, qErr)
+				return
+			}
+			response.Success(c, gin.H{
+				"model":                 q.Model,
+				"voice":                 q.Voice,
+				"estimated_chars":       chars,
+				"char_counting_rule":    rule,
+				"estimated_max_cost":    price,
+				"currency":              currency,
+				"pricing_revision":      cliHash([]byte(fmt.Sprintf("%s:%d:%s:%s:%s:%.12g", rev, g.ID, q.Model, priceModel, currency, price*1e6/float64(chars)))),
+				"funding_source":        "permanent_balance_only",
+				"bonus_balance_allowed": false,
+				"dry_run":               true,
+				"billing":               buildCLIQuoteBillingPayload(eval, "permanent_balance_only"),
+			})
+			return
+		}
+		decision, e := o.fund(c, price, q.Model)
 		if e != nil {
 			o.reject(c, e)
 			return
 		}
 		ctx = c.Request.Context()
-		if o.quote {
-			response.Success(c, gin.H{"model": q.Model, "voice": q.Voice, "estimated_chars": chars, "char_counting_rule": rule, "estimated_max_cost": price, "currency": currency, "pricing_revision": cliHash([]byte(fmt.Sprintf("%s:%d:%s:%s:%s:%.12g", rev, g.ID, q.Model, priceModel, currency, price*1e6/float64(chars)))), "funding_source": "permanent_balance_only", "bonus_balance_allowed": false, "dry_run": true})
-			return
-		}
 		if decision.IsTeam() {
 			var concSvc *service.ConcurrencyService
 			if gw != nil && gw.concurrencyHelper != nil {

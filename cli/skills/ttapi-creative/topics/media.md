@@ -1,7 +1,7 @@
 # TTAPI 生图与生视频
 
-先查实时模型、渠道、售价、币种与 `skill.agent_policy`。未指定模型时优先推荐并调用同系列最新版本（如 `default_model` 或 `recommended: true`，价格相同时优先新版）。图片可用赠金，视频仅用永久余额。
-以下是分步示例，不是批处理脚本。每次 `generate` 前用相同模型、参数和完整素材执行零扣费 `quote`，展示总价并等用户确认。
+先查实时模型、渠道、售价、币种与 `skill.agent_policy`。未指定模型时优先推荐并调用同系列最新版本（如 `default_model` 或 `recommended: true`，价格相同时优先新版）。图片可用赠金，视频仅用永久余额；若 `ttapi me` 显示 `billing_mode: "team"`，个人余额为 0 属正常，实际是否可支付以 `quote` 返回的 `billing` 字段为准。
+以下是分步示例，不是批处理脚本。每次 `generate` 前用相同模型、参数和完整素材执行零扣费 `quote`，展示总价与 `billing` 状态并等用户确认（若 `billing.sufficient: false`，转达 `billing.message`）。
 
 ```sh
 ttapi capabilities --module image --compact --json

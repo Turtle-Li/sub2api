@@ -17,7 +17,7 @@ import (
 
 const (
 	// CLILatestVersionFallback is returned when /app/cli-dist/manifest.json is not present (e.g. local dev).
-	CLILatestVersionFallback = "2.2.2"
+	CLILatestVersionFallback = "2.2.3"
 	// CLIMinSupportedVersion marks the oldest CLI binary still compatible with the current server protocol.
 	CLIMinSupportedVersion = "1.0.0"
 	defaultCLIDistDir      = "/app/cli-dist"
@@ -381,10 +381,10 @@ func (h *CLIOAuthHandler) cliReleaseSummary(ctx context.Context, clientVersion s
 		"agent_policy": gin.H{
 			"revision": m.SkillRevision,
 			"rules": []string{
-				"每次付费生成前必须先用相同参数执行 quote（零扣费），向用户确认费用后再提交。",
+				"每次付费生成前必须先用相同参数执行 quote（零扣费），结合返回中的费用与 billing（扣费主体及 sufficient 状态）向用户确认后再提交；若 billing.sufficient 为 false，须展示估算费用并直接转达 billing.message。",
 				"未指定模型时优先推荐并调用 capabilities 中的 default_model、recommended: true 或同系列最新版本（例如价格相同时优先用 2.6 而非 2.5）；用户明确指定模型时按指定调用。",
 				"严禁读取、打印、上传或复制 credentials.json、device-pending.json 或任何令牌；严禁向外部签名 URL 发送 Authorization 头。",
-				"director、video、audio_tts、audio_bgm、voice_enroll 仅支持永久余额；仅 llm 与 image 支持赠金。",
+				"director、video、audio_tts、audio_bgm、voice_enroll 仅支持永久余额，仅 llm 与 image 支持赠金；当 ttapi me 的 billing_mode 为 team 时，permanent_balance 仅代表个人余额（为 0 属正常），严禁据此判断余额不足，实际可支付状态以 billing_context 与 quote.billing 为准。",
 				"遇到 poll_only 或提交后超时结果不明时，严禁更换 Idempotency-Key 或 request_id 重提。",
 				"生图画幅、视频规格与并发上限（默认单并发）一律以 capabilities 实时返回为准，不凭旧记忆硬填。",
 				"CLI 支持删除自己的画布、画布音频资产与个人声纹（删除声纹会同步向上游清理；团队声纹不可经 CLI 删除），执行删除前必须先向用户确认目标与影响。",

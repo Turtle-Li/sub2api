@@ -117,6 +117,9 @@ func (a *App) cmdBGMSubmit(ctx context.Context, api *apiHelper, sub string, args
 	if h, shown, err := parseFlagSet(f, args, usageLine); shown || err != nil {
 		return h, err
 	}
+	if (isQuote || *dry) && strings.TrimSpace(*out) != "" {
+		return nil, errors.New("--out cannot be combined with --dry-run")
+	}
 	if f.NArg() != 0 || (strings.TrimSpace(*tag) == "" && strings.TrimSpace(*prompt) == "") {
 		return nil, errors.New("provide --preset-tag or --prompt")
 	}

@@ -247,3 +247,94 @@ func TestLoadActiveCLITeamCached_EpochPreventsStaleRepopulation(t *testing.T) {
 	require.Nil(t, p2)
 	require.Equal(t, 2, store.calls)
 }
+
+func TestEvaluateCLIBilling_FriendlyMessagesAndRoleAwareHints(t *testing.T) {
+	InvalidateAllCLITeamBillingCache()
+	restore := SetCLITeamInflightReadersForTest(zeroBudgetInflightReader{}, &zeroWalletInflightReader{})
+	t.Cleanup(func() {
+		InvalidateAllCLITeamBillingCache()
+		restore()
+	})
+
+	store := &fakeCLITeamStore{
+		profile: &ActiveCLITeamProfile{
+			UserID:          7,
+			TeamID:          10,
+			TeamName:        "内容组",
+			PrincipalUserID: 999,
+			MemberRole:      "member",
+			MemberDailyCap:  30,
+		},
+		live:     CLITeamLiveSpendSnapshot{TeamBalance: 100, MemberDailySpend: 28},
+		personal: map[int64]float64{7: 0},
+	}
+
+	// Member daily budget exceeded -> member-friendly message while preserving ErrCLITeamBudgetExceeded.
+	eval := EvaluateCLIBilling(context.Background(), store, 7, 5, false, "minimax-h3")
+	require.False(t, eval.Sufficient)
+	require.Equal(t, 402, eval.HTTPStatus)
+	require.Equal(t, "TEAM_BUDGET_EXCEEDED", eval.ReasonCode)
+	require.Equal(t, "member_daily_budget_exceeded", eval.DetailReason)
+	require.ErrorIs(t, eval.Err, ErrCLITeamBudgetExceeded)
+	require.Contains(t, eval.UserMessage, "每日个人预算")
+	require.Contains(t, eval.UserMessage, "请联系团队管理员")
+
+	// Fallback enabled when personal permanent balance is 0 -> explains both team reason and personal permanent balance.
+	InvalidateCLITeamBillingCache(7)
+	store.profile.PersonalFallback = true
+	evalFB := EvaluateCLIBilling(context.Background(), store, 7, 5, false, "minimax-h3")
+	require.False(t, evalFB.Sufficient)
+	require.Equal(t, 402, evalFB.HTTPStatus)
+	require.Equal(t, "INSUFFICIENT_BALANCE", evalFB.ReasonCode)
+	require.Equal(t, "personal_fallback_insufficient", evalFB.DetailReason)
+	require.ErrorIs(t, evalFB.Err, ErrInsufficientBalance)
+	require.Contains(t, evalFB.UserMessage, "您的团队每日个人预算已达上限")
+	require.Contains(t, evalFB.UserMessage, "个人可用永久余额同样不足")
+
+	// Manager sees self-service team workspace guidance instead of "contact admin".
+	InvalidateCLITeamBillingCache(7)
+	store.profile.PersonalFallback = false
+	store.profile.MemberRole = "admin"
+	store.profile.MemberDailyCap = 0
+	store.live.TeamBalance = 1
+	evalAdmin := EvaluateCLIBilling(context.Background(), store, 7, 5, false, "minimax-h3")
+	require.False(t, evalAdmin.Sufficient)
+	require.ErrorIs(t, evalAdmin.Err, ErrCLITeamBalanceInsufficient)
+	require.Contains(t, evalAdmin.UserMessage, "请前往「团队工作区」为团队充值")
+}
+
+func TestPeekCLITeamWalletStatus_CoarseOnlyAndInflightAware(t *testing.T) {
+	walletReader := &zeroWalletInflightReader{val: decimal.NewFromInt(10)}
+	restore := SetCLITeamInflightReadersForTest(zeroBudgetInflightReader{}, walletReader)
+	t.Cleanup(restore)
+
+	profile := &ActiveCLITeamProfile{
+		UserID:          7,
+		TeamID:          10,
+		TeamName:        "内容组",
+		PrincipalUserID: 999,
+		MemberDailyCap:  50,
+	}
+	store := &fakeCLITeamStore{
+		profile: profile,
+		live:    CLITeamLiveSpendSnapshot{TeamBalance: 100, MemberDailySpend: 50},
+	}
+
+	st := PeekCLITeamWalletStatus(context.Background(), store, profile)
+	require.True(t, st.TeamWalletEligible)
+	require.Equal(t, CLITeamWalletStatusAvailable, st.TeamWalletStatus)
+	require.NotNil(t, st.MemberBudget)
+	require.True(t, st.MemberBudget.Exhausted)
+	require.Equal(t, 0., *st.MemberBudget.DailyRemaining)
+
+	// Redis inflight consumes the entire balance -> status becomes "empty".
+	walletReader.val = decimal.NewFromInt(100)
+	stEmpty := PeekCLITeamWalletStatus(context.Background(), store, profile)
+	require.Equal(t, CLITeamWalletStatusEmpty, stEmpty.TeamWalletStatus)
+
+	// Missing Redis reader degrades gracefully to "unknown" rather than crashing /me.
+	restoreNil := SetCLITeamInflightReadersForTest(nil, nil)
+	defer restoreNil()
+	stUnknown := PeekCLITeamWalletStatus(context.Background(), store, profile)
+	require.Equal(t, CLITeamWalletStatusUnknown, stUnknown.TeamWalletStatus)
+}

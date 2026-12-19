@@ -1,7 +1,7 @@
 # TTAPI 配音、声纹与配乐
 
-`audio_tts`、`voice_enroll`、`audio_bgm` 均仅用永久余额。先查 `skill.agent_policy`、`unit_price`、`price_unit`、`currency` 和 `ttapi me --json`。
-以下各项独立操作。每笔先按相同参数零扣费报价，确认费用和授权后再执行，不要整段运行。
+`audio_tts`、`voice_enroll`、`audio_bgm` 均仅用永久余额。先查 `skill.agent_policy`、`unit_price`、`price_unit`、`currency` 和 `ttapi me --json`（团队模式下个人余额为 0 属正常，以 `billing_context` 与 `quote.billing` 为准）。
+以下各项独立操作。每笔先按相同参数零扣费报价，确认费用、`billing.sufficient` 状态和授权后再执行，不要整段运行。
 
 ## TTS：先核对计费字符与音色
 

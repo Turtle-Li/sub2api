@@ -2,7 +2,7 @@
 name: ttapi-creative
 description: 使用本机 ttapi CLI 登录 TTAPI 创作工作台、动态拉取实时模型/价格/策略、调用 AI 导演与全链路生图/生视频/配音/声纹/配乐与成片剪辑。
 metadata:
-  skill_revision: "5"
+  skill_revision: "6"
   min_cli_version: "2.2.0"
 ---
 
@@ -89,7 +89,8 @@ ttapi me --json
 - 不公开登录短码，不用 API Key 或网页 JWT 替代 CLI OAuth。凭据不进镜像、不跨实例共享；各实例独立授权。
 - 下载用 CLI 的 `download` 命令；严禁向 COS 或任何外部签名 URL 转发 `Authorization` 或 Bearer 令牌。
 - 仅 `llm` 和 `image` 支持赠金。`director`、`video`、`audio_tts`、`audio_bgm`、`voice_enroll` 仅用永久余额（`permanent_balance_only`）。
-- 核对 `permanent_balance`、`bonus_balance`、`currency`。每次付费前以相同参数和素材执行零扣费 `quote`（或支持的 `--dry-run`），向用户确认费用后才提交；改参数须重新报价确认。
+- 核对 `ttapi me --json` 时先看 `billing_mode` 与 `billing_context`：当 `billing_mode: "team"` 时，`permanent_balance` / `bonus_balance` 仅代表个人余额（`balance_scope: "personal"`），为 `0` 属正常现象，**严禁据此判定余额不足**；团队公账可用状态看 `billing_context.team_wallet_status`（`available` / `empty`）与个人成员配额 `member_budget`。
+- 每次付费前以相同参数和素材执行零扣费 `quote`（或支持的 `--dry-run`），以返回的估算费用、`billing.payer` 与 `billing.sufficient` 为准向用户确认后再提交；若 `billing.sufficient: false` 或遇 `TEAM_BALANCE_INSUFFICIENT` / `TEAM_BUDGET_EXCEEDED` / `TEAM_MODEL_FORBIDDEN` / `INSUFFICIENT_BALANCE`，直接展示估算费用并转达 `billing.message` 或错误提示（如联系团队管理员充值/调整预算或开启个人回退）；改参数须重新报价确认。
 - 遇 `retry_policy: "poll_only"`、提交超时或结果不明，严禁更换 `Idempotency-Key` 或 `request_id` 重提。保留原 ID，只查询或请用户核对。
 
 ## 6. 按任务查阅指南

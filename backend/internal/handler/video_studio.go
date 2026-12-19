@@ -373,10 +373,12 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 			return
 		}
 		if middleware.GetCLIPrincipal(c) != nil {
-			if !cliFunding(c, user, price, false, q.Model) {
-				return
-			}
 			if quoteOnly {
+				eval, qErr := evaluateCLIQuoteFunding(c.Request.Context(), cliQuoteStore(c), user, price, false, q.Model)
+				if qErr != nil {
+					middleware.AbortWithError(c, http.StatusServiceUnavailable, "CLI_FUNDING_UNAVAILABLE", qErr.Error())
+					return
+				}
 				resolution := q.Resolution
 				if resolution == "" {
 					resolution = q.Size
@@ -384,8 +386,22 @@ func (h *OpenAIGatewayHandler) PrepareVideoStudioSubmit(c *gin.Context) {
 				if resolution == "" {
 					resolution = "default"
 				}
-				response.Success(c, gin.H{"model": m.ID, "resolution": resolution, "duration_seconds": q.Seconds, "estimated_max_cost": price, "currency": m.Currency, "pricing_revision": m.QuoteID, "funding_source": "permanent_balance_only", "bonus_balance_allowed": false, "dry_run": true})
+				response.Success(c, gin.H{
+					"model":                 m.ID,
+					"resolution":            resolution,
+					"duration_seconds":      q.Seconds,
+					"estimated_max_cost":    price,
+					"currency":              m.Currency,
+					"pricing_revision":      m.QuoteID,
+					"funding_source":        "permanent_balance_only",
+					"bonus_balance_allowed": false,
+					"dry_run":               true,
+					"billing":               buildCLIQuoteBillingPayload(eval, "permanent_balance_only"),
+				})
 				c.Abort()
+				return
+			}
+			if !cliFunding(c, user, price, false, q.Model) {
 				return
 			}
 			hold := price

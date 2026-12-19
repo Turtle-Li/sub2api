@@ -350,14 +350,20 @@ func (h *CLIOAuthHandler) Me(c *gin.Context) {
 		"expires_at":        g.ExpiresAt,
 		"billing_mode":      "personal",
 	}
-	if teamStore, ok := h.oauth.PaidStore().(service.CLITeamBillingStore); ok {
+	var activeTeam *service.ActiveCLITeamProfile
+	var teamStore service.CLITeamBillingStore
+	if ts, ok := h.oauth.PaidStore().(service.CLITeamBillingStore); ok {
+		teamStore = ts
 		if team, err := service.PeekActiveCLITeamProfile(c.Request.Context(), teamStore, u.ID); err == nil && team != nil {
+			activeTeam = team
 			payload["billing_mode"] = "team"
 			payload["team_id"] = team.TeamID
 			payload["team_name"] = team.TeamName
+			payload["team_role"] = team.NormalizedMemberRole()
 			payload["cli_personal_fallback"] = team.PersonalFallback
 		}
 	}
+	payload["billing_context"] = buildCLIMeBillingContext(c.Request.Context(), teamStore, u, activeTeam)
 	response.Success(c, payload)
 }
 func (h *CLIOAuthHandler) Capabilities(c *gin.Context) {

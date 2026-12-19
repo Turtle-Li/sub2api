@@ -45,42 +45,41 @@ func cliFunding(c *gin.Context, user int64, amount float64, bonus bool, model st
 	v, _ := c.Get(cliWallet)
 	store, _ := v.(service.CLIPaidStore)
 	if store == nil || amount <= 0 || math.IsInf(amount, 0) || math.IsNaN(amount) {
-		middleware.AbortWithError(c, 503, "CLI_QUOTE_UNAVAILABLE", "Cannot confirm quote")
+		middleware.AbortWithError(c, 503, "CLI_QUOTE_UNAVAILABLE", "暂时无法确认本次报价，请稍后重试。")
 		return false
 	}
 	if teamStore, ok := store.(service.CLITeamBillingStore); ok {
-		decision, err := service.ResolveCLIBillingDecisionWithModel(c.Request.Context(), teamStore, user, amount, bonus, model)
-		if err != nil {
-			switch {
-			case errors.Is(err, service.ErrCLITeamModelForbidden):
-				middleware.AbortWithError(c, 403, "TEAM_MODEL_FORBIDDEN", service.ErrCLITeamModelForbidden.Message)
-			case errors.Is(err, service.ErrCLITeamBalanceInsufficient):
-				middleware.AbortWithError(c, 402, "TEAM_BALANCE_INSUFFICIENT", service.ErrCLITeamBalanceInsufficient.Message)
-			case errors.Is(err, service.ErrCLITeamBudgetExceeded):
-				middleware.AbortWithError(c, 402, "TEAM_BUDGET_EXCEEDED", service.ErrCLITeamBudgetExceeded.Message)
-			case errors.Is(err, service.ErrInsufficientBalance):
-				middleware.AbortWithError(c, 402, "INSUFFICIENT_BALANCE", "Insufficient eligible funds")
-			default:
-				middleware.AbortWithError(c, 503, "CLI_FUNDING_UNAVAILABLE", "Cannot confirm available balance")
-			}
+		eval := service.EvaluateCLIBilling(c.Request.Context(), teamStore, user, amount, bonus, model)
+		if eval.Err != nil {
+			abortCLIBillingEval(c, eval)
 			return false
 		}
-		c.Request = c.Request.WithContext(service.WithCLIBillingDecision(c.Request.Context(), decision))
+		c.Request = c.Request.WithContext(service.WithCLIBillingDecision(c.Request.Context(), eval.Decision))
 		SetCLIActivityMeta(c, func(m *CLIActivityMeta) {
-			m.TeamID = decision.TeamID
+			m.TeamID = eval.Decision.TeamID
 		})
 		return true
 	}
 	ok, err := store.CanFundCLI(c.Request.Context(), user, amount, bonus)
 	if err != nil {
-		middleware.AbortWithError(c, 503, "CLI_FUNDING_UNAVAILABLE", "Cannot confirm available balance")
+		middleware.AbortWithError(c, 503, "CLI_FUNDING_UNAVAILABLE", "暂时无法确认账户可用余额，请稍后重试。")
 		return false
 	}
 	if !ok {
-		middleware.AbortWithError(c, 402, "INSUFFICIENT_BALANCE", "Insufficient eligible funds")
+		msg := "当前个人可用永久余额不足（本功能仅支持永久余额，不支持赠金），请先充值后再试。"
+		if bonus {
+			msg = "当前个人可用余额（含赠金）不足，请先充值后再试。"
+		}
+		middleware.AbortWithError(c, 402, "INSUFFICIENT_BALANCE", msg)
 		return false
 	}
 	return true
+}
+
+func cliQuoteStore(c *gin.Context) service.CLIPaidStore {
+	v, _ := c.Get(cliWallet)
+	store, _ := v.(service.CLIPaidStore)
+	return store
 }
 
 // CLIVideoJobReader provides pure read-only video job lookup used when replaying
@@ -510,28 +509,42 @@ func (h *BatchImageHandler) CLIImagePreflight(c *gin.Context) {
 		return
 	}
 	cost := max(price.EstimatedCost, price.HoldAmount)
+	if c.GetBool(cliQuoteOnly) {
+		eval, qErr := evaluateCLIQuoteFunding(c.Request.Context(), cliQuoteStore(c), p.User.ID, cost, true, model)
+		if qErr != nil {
+			middleware.AbortWithError(c, http.StatusServiceUnavailable, "CLI_FUNDING_UNAVAILABLE", qErr.Error())
+			return
+		}
+		revision, _ := json.Marshal(price)
+		response.Success(c, gin.H{
+			"model":                 model,
+			"expected_output_count": n,
+			"estimated_max_cost":    cost,
+			"currency":              price.Currency,
+			"pricing_revision":      cliHash(revision),
+			"funding_source":        "balance_or_bonus",
+			"bonus_balance_allowed": true,
+			"dry_run":               true,
+			"billing":               buildCLIQuoteBillingPayload(eval, "balance_or_bonus"),
+		})
+		c.Abort()
+		return
+	}
 	if !cliFunding(c, p.User.ID, cost, true, model) {
 		return
 	}
-	if !c.GetBool(cliQuoteOnly) {
-		hold := cost
-		SetCLIActivityMeta(c, func(m *CLIActivityMeta) {
-			if model != "" {
-				m.Model = model
-			}
-			if hold > 0 {
-				m.HoldAmount = &hold
-			}
-			if price.Currency != "" {
-				m.Currency = price.Currency
-			}
-		})
-	}
-	if c.GetBool(cliQuoteOnly) {
-		revision, _ := json.Marshal(price)
-		response.Success(c, gin.H{"model": model, "expected_output_count": n, "estimated_max_cost": cost, "currency": price.Currency, "pricing_revision": cliHash(revision), "funding_source": "balance_or_bonus", "bonus_balance_allowed": true, "dry_run": true})
-		c.Abort()
-	}
+	hold := cost
+	SetCLIActivityMeta(c, func(m *CLIActivityMeta) {
+		if model != "" {
+			m.Model = model
+		}
+		if hold > 0 {
+			m.HoldAmount = &hold
+		}
+		if price.Currency != "" {
+			m.Currency = price.Currency
+		}
+	})
 }
 
 func peekModelFieldFromRaw(raw []byte) string {
