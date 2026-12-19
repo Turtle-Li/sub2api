@@ -217,6 +217,15 @@ SHANGHAI_VIDEO_FETCH_ENV_KEYS=(
   BATCH_IMAGE_SHANGHAI_VIDEO_FETCH_ENABLED BATCH_IMAGE_SHANGHAI_VIDEO_FETCH_CANARY_USER_ID
 )
 SHANGHAI_VIDEO_FETCH_OVERRIDE=false
+DISPATCH_CONTROL_ENV_KEYS=(
+  DISPATCH_HMAC_SECRET DISPATCH_VIDEO_ACCOUNT_ID
+)
+DISPATCH_CONTROL_OVERRIDE=false
+for key in "${DISPATCH_CONTROL_ENV_KEYS[@]}"; do
+  if [ "${!key+x}" = x ] && [ -n "${!key}" ]; then
+    DISPATCH_CONTROL_OVERRIDE=true
+  fi
+done
 URL_ALLOWLIST_ENV_KEYS=(
   SECURITY_URL_ALLOWLIST_ENABLED
   SECURITY_URL_ALLOWLIST_ALLOW_INSECURE_HTTP
@@ -1298,6 +1307,9 @@ make_runtime_env_file() {
 	  BATCH_IMAGE_SHANGHAI_VIDEO_FETCH_ENABLED|BATCH_IMAGE_SHANGHAI_VIDEO_FETCH_CANARY_USER_ID)
 		[ "$SHANGHAI_VIDEO_FETCH_OVERRIDE" = false ] || continue
 		;;
+	  DISPATCH_HMAC_SECRET|DISPATCH_VIDEO_ACCOUNT_ID)
+		[ "$DISPATCH_CONTROL_OVERRIDE" = false ] || continue
+		;;
 	  BATCH_IMAGE_DELIVERY_COS_ACCESS_KEY_VAULT_REF|BATCH_IMAGE_DELIVERY_COS_SECRET_ACCESS_KEY_VAULT_REF|BATCH_IMAGE_DELIVERY_COS_VAULT_AGENT_SOCKET)
 		continue
 		;;
@@ -1357,6 +1369,13 @@ make_runtime_env_file() {
 	if [ "$SHANGHAI_VIDEO_FETCH_OVERRIDE" = true ]; then
 	  for key in "${SHANGHAI_VIDEO_FETCH_ENV_KEYS[@]}"; do
 		printf '%s=%s\n' "$key" "${!key}" >>"$output_file"
+	  done
+	fi
+	if [ "$DISPATCH_CONTROL_OVERRIDE" = true ]; then
+	  for key in "${DISPATCH_CONTROL_ENV_KEYS[@]}"; do
+		if [ -n "${!key:-}" ]; then
+		  printf '%s=%s\n' "$key" "${!key}" >>"$output_file"
+		fi
 	  done
 	fi
 	write_batch_image_delivery_cos_overrides "$output_file"
