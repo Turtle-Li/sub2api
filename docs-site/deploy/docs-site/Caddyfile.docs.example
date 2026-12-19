@@ -1,0 +1,16 @@
+# Host-managed site block for the independent TTAPI official documentation hub
+# & AI support gateway (https://docs.ttapi.cloud).
+#
+# Append this block to Tokyo Core's host Caddyfile (/opt/sub2api/Caddyfile)
+# alongside other host-managed routes rather than inside deploy/aws-candidate/Caddyfile,
+# which is contract-locked to Sub2API core slot upstreams only.
+docs.ttapi.cloud {
+	encode zstd gzip
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy http://100.70.222.94:18082 {
+		flush_interval -1
+		header_up Host {host}
+		header_up X-Forwarded-Host {host}
+		header_up X-Forwarded-Proto {scheme}
+	}
+}
