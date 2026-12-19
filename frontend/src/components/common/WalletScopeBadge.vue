@@ -1,77 +1,99 @@
 <template>
   <span class="inline-flex max-w-full flex-wrap items-center gap-1">
-    <span
-      v-if="isTeam"
-      :class="teamBadgeClass"
-      :title="teamTooltip"
-      :aria-label="teamTooltip"
-      data-testid="wallet-scope-badge-team"
-    >
-      <svg
-        :class="iconSizeClass"
-        viewBox="0 0 24 24"
-        fill="none"
-        aria-hidden="true"
-        data-testid="wallet-scope-icon-team"
-      >
-        <circle cx="12" cy="8.25" r="3.1" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.75" />
-        <path
-          d="M6.8 19.2v-1.15a4.6 4.6 0 0 1 4.6-4.6h1.2a4.6 4.6 0 0 1 4.6 4.6v1.15"
-          stroke="currentColor"
-          stroke-width="1.75"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        />
-        <circle cx="5.75" cy="10.2" r="2.05" stroke="currentColor" stroke-width="1.5" opacity="0.78" />
-        <path
-          d="M2.6 18.6v-.65a3.1 3.1 0 0 1 2.45-3.03"
-          stroke="currentColor"
-          stroke-width="1.5"
-          stroke-linecap="round"
-          opacity="0.78"
-        />
-        <circle cx="18.25" cy="10.2" r="2.05" stroke="currentColor" stroke-width="1.5" opacity="0.78" />
-        <path
-          d="M21.4 18.6v-.65a3.1 3.1 0 0 0-2.45-3.03"
-          stroke="currentColor"
-          stroke-width="1.5"
-          stroke-linecap="round"
-          opacity="0.78"
-        />
-      </svg>
-      <span v-if="showTeamLabel" class="min-w-0 truncate">{{ teamLabel }}</span>
+    <template v-if="variant === 'cost-tag'">
       <span
-        v-if="isTeamThenPersonal"
-        class="ml-0.5 shrink-0 rounded bg-amber-500/20 px-1 py-px text-[9px] font-semibold leading-tight text-amber-700 dark:bg-amber-400/20 dark:text-amber-300"
-        data-testid="wallet-scope-badge-auto-fallback"
+        v-if="isTeam"
+        :class="costTagTeamClass"
+        :title="teamTooltip"
+        :aria-label="teamTooltip"
+        data-testid="wallet-scope-badge-team"
       >
-        {{ isEn ? 'Auto' : '兜底' }}
+        {{ isEn ? 'T' : '团' }}
       </span>
-    </span>
-    <span
-      v-else-if="showPersonal"
-      :class="personalBadgeClass"
-      :title="personalTooltip"
-      :aria-label="personalTooltip"
-      data-testid="wallet-scope-badge-personal"
-    >
-      <svg
-        :class="iconSizeClass"
-        viewBox="0 0 24 24"
-        fill="none"
-        aria-hidden="true"
-        data-testid="wallet-scope-icon-personal"
+      <span
+        v-else-if="showPersonal"
+        :class="costTagPersonalClass"
+        :title="personalTooltip"
+        :aria-label="personalTooltip"
+        data-testid="wallet-scope-badge-personal"
       >
-        <circle cx="12" cy="8.4" r="3.45" fill="currentColor" fill-opacity="0.2" stroke="currentColor" stroke-width="1.8" />
-        <path
-          d="M5.4 19.35v-1.1a5.8 5.8 0 0 1 5.8-5.8h1.6a5.8 5.8 0 0 1 5.8 5.8v1.1"
-          stroke="currentColor"
-          stroke-width="1.8"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        />
-      </svg>
-    </span>
+        {{ isEn ? 'P' : '个' }}
+      </span>
+    </template>
+    <template v-else>
+      <span
+        v-if="isTeam"
+        :class="teamBadgeClass"
+        :title="teamTooltip"
+        :aria-label="teamTooltip"
+        data-testid="wallet-scope-badge-team"
+      >
+        <svg
+          :class="iconSizeClass"
+          viewBox="0 0 24 24"
+          fill="none"
+          aria-hidden="true"
+          data-testid="wallet-scope-icon-team"
+        >
+          <circle cx="12" cy="8.25" r="3.1" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.75" />
+          <path
+            d="M6.8 19.2v-1.15a4.6 4.6 0 0 1 4.6-4.6h1.2a4.6 4.6 0 0 1 4.6 4.6v1.15"
+            stroke="currentColor"
+            stroke-width="1.75"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+          <circle cx="5.75" cy="10.2" r="2.05" stroke="currentColor" stroke-width="1.5" opacity="0.78" />
+          <path
+            d="M2.6 18.6v-.65a3.1 3.1 0 0 1 2.45-3.03"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            opacity="0.78"
+          />
+          <circle cx="18.25" cy="10.2" r="2.05" stroke="currentColor" stroke-width="1.5" opacity="0.78" />
+          <path
+            d="M21.4 18.6v-.65a3.1 3.1 0 0 0-2.45-3.03"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            opacity="0.78"
+          />
+        </svg>
+        <span v-if="showTeamLabel" class="min-w-0 truncate">{{ teamLabel }}</span>
+        <span
+          v-if="isTeamThenPersonal"
+          class="ml-0.5 shrink-0 rounded bg-amber-500/20 px-1 py-px text-[9px] font-semibold leading-tight text-amber-700 dark:bg-amber-400/20 dark:text-amber-300"
+          data-testid="wallet-scope-badge-auto-fallback"
+        >
+          {{ isEn ? 'Auto' : '兜底' }}
+        </span>
+      </span>
+      <span
+        v-else-if="showPersonal"
+        :class="personalBadgeClass"
+        :title="personalTooltip"
+        :aria-label="personalTooltip"
+        data-testid="wallet-scope-badge-personal"
+      >
+        <svg
+          :class="iconSizeClass"
+          viewBox="0 0 24 24"
+          fill="none"
+          aria-hidden="true"
+          data-testid="wallet-scope-icon-personal"
+        >
+          <circle cx="12" cy="8.4" r="3.45" fill="currentColor" fill-opacity="0.2" stroke="currentColor" stroke-width="1.8" />
+          <path
+            d="M5.4 19.35v-1.1a5.8 5.8 0 0 1 5.8-5.8h1.6a5.8 5.8 0 0 1 5.8 5.8v1.1"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+      </span>
+    </template>
     <span
       v-if="fallback"
       :class="fallbackBadgeClass"
@@ -100,6 +122,7 @@ const props = withDefaults(
     size?: 'xs' | 'sm'
     showPersonal?: boolean
     iconOnly?: boolean
+    variant?: 'default' | 'cost-tag'
   }>(),
   {
     scope: null,
@@ -110,6 +133,7 @@ const props = withDefaults(
     size: 'xs',
     showPersonal: true,
     iconOnly: false,
+    variant: 'default',
   }
 )
 
@@ -170,6 +194,12 @@ const personalBadgeClass = computed(() => [
   'inline-flex shrink-0 items-center justify-center rounded-full bg-sky-500/10 text-sky-600 ring-1 ring-inset ring-sky-500/20 transition-colors dark:bg-sky-400/12 dark:text-sky-300 dark:ring-sky-400/25',
   props.size === 'sm' ? 'h-5 w-5' : 'h-[18px] w-[18px]',
 ])
+
+const costTagTeamClass =
+  'inline-flex shrink-0 items-center justify-center rounded px-1 py-px font-sans text-[10px] font-semibold leading-tight ring-1 ring-inset bg-violet-100 text-violet-700 ring-violet-200 dark:bg-violet-500/20 dark:text-violet-300 dark:ring-violet-500/30'
+
+const costTagPersonalClass =
+  'inline-flex shrink-0 items-center justify-center rounded px-1 py-px font-sans text-[10px] font-semibold leading-tight ring-1 ring-inset bg-sky-50 text-sky-600 ring-sky-200/80 dark:bg-sky-500/15 dark:text-sky-300 dark:ring-sky-500/25'
 
 const fallbackBadgeClass = computed(() => [
   'inline-flex shrink-0 items-center rounded-md font-medium bg-amber-500/12 text-amber-700 ring-1 ring-inset ring-amber-500/25 dark:bg-amber-500/15 dark:text-amber-300 dark:ring-amber-400/30',

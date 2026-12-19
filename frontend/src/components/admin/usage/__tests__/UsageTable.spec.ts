@@ -1300,13 +1300,14 @@ describe('admin UsageTable user column & team wallet attribution', () => {
     template: `
       <div>
         <div v-for="row in data" :key="row.request_id" :data-request-id="row.request_id">
-          <slot name="cell-user" :row="row" />
+          <div data-cell="user"><slot name="cell-user" :row="row" /></div>
+          <div data-cell="cost"><slot name="cell-cost" :row="row" /></div>
         </div>
       </div>
     `,
   }
 
-  it('shows real member email with team wallet badge for team-billed member usage and masks unbound team principal', () => {
+  it('keeps user column clean and renders compact team/personal cost-tag badges beside billed cost', () => {
     const wrapper = mount(UsageTable, {
       props: {
         data: [
@@ -1337,7 +1338,10 @@ describe('admin UsageTable user column & team wallet attribution', () => {
           },
         ],
         loading: false,
-        columns: [{ key: 'user', label: 'User' }],
+        columns: [
+          { key: 'user', label: 'User' },
+          { key: 'cost', label: 'Cost' },
+        ],
       },
       global: {
         stubs: {
@@ -1350,22 +1354,27 @@ describe('admin UsageTable user column & team wallet attribution', () => {
     })
 
     const teamMemberRow = wrapper.get('[data-request-id="req-member-team"]')
-    expect(teamMemberRow.text()).toContain('alice@example.com')
-    expect(teamMemberRow.text()).toContain('#42')
-    expect(teamMemberRow.find('[data-testid="wallet-scope-badge-team"]').exists()).toBe(true)
-    expect(teamMemberRow.text()).toContain('研发核心组')
+    const teamUserCell = teamMemberRow.get('[data-cell="user"]')
+    const teamCostCell = teamMemberRow.get('[data-cell="cost"]')
+    expect(teamUserCell.text()).toContain('alice@example.com')
+    expect(teamUserCell.text()).toContain('#42')
+    expect(teamUserCell.find('[data-testid="wallet-scope-badge-team"]').exists()).toBe(false)
+    const teamTag = teamCostCell.get('[data-testid="wallet-scope-badge-team"]')
+    expect(teamTag.text().trim()).toBe('团')
+    expect(teamTag.attributes('title')).toContain('研发核心组')
 
     const legacySharedRow = wrapper.get('[data-request-id="req-legacy-shared-key"]')
-    expect(legacySharedRow.text()).not.toContain('team-principal-2@team.sub2api.invalid')
-    expect(legacySharedRow.get('button').attributes('title')).toBe('team-principal-2@team.sub2api.invalid')
-    expect(legacySharedRow.find('[data-testid="wallet-scope-badge-team"]').exists()).toBe(true)
-    expect(legacySharedRow.text()).toContain('研发核心组')
+    expect(legacySharedRow.get('[data-cell="user"]').text()).not.toContain('team-principal-2@team.sub2api.invalid')
+    expect(legacySharedRow.get('[data-cell="user"] button').attributes('title')).toBe('team-principal-2@team.sub2api.invalid')
+    const legacyTag = legacySharedRow.get('[data-cell="cost"] [data-testid="wallet-scope-badge-team"]')
+    expect(legacyTag.text().trim()).toBe('团')
+    expect(legacyTag.attributes('title')).toContain('研发核心组')
 
     const personalRow = wrapper.get('[data-request-id="req-member-personal"]')
-    expect(personalRow.text()).toContain('alice@example.com')
-    expect(personalRow.find('[data-testid="wallet-scope-badge-team"]').exists()).toBe(false)
-    expect(personalRow.find('[data-testid="wallet-scope-badge-personal"]').exists()).toBe(true)
-    expect(personalRow.find('[data-testid="wallet-scope-icon-personal"]').exists()).toBe(true)
-    expect(personalRow.text()).not.toContain('个人钱包')
+    expect(personalRow.get('[data-cell="user"]').text()).toContain('alice@example.com')
+    expect(personalRow.get('[data-cell="user"]').find('[data-testid="wallet-scope-badge-personal"]').exists()).toBe(false)
+    const personalTag = personalRow.get('[data-cell="cost"] [data-testid="wallet-scope-badge-personal"]')
+    expect(personalTag.text().trim()).toBe('个')
+    expect(personalTag.attributes('title')).toContain('个人钱包')
   })
 })
