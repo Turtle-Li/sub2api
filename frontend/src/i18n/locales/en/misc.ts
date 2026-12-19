@@ -90,6 +90,18 @@ export default {
   // Announcements Page
   announcements: {
     title: 'Announcements',
+    centerTitle: 'Message Center',
+    tabAll: 'All',
+    tabMessages: 'Reminders',
+    tabNotices: 'Notices',
+    actionSection: 'Action Required',
+    noticeSection: 'Announcements',
+    actionEmpty: 'All caught up',
+    actionEmptyDescription: 'No pending approvals or actionable alerts right now',
+    releaseBadge: 'Release Notice',
+    previewBadge: 'Preview',
+    queueIndicator: 'Notice {current} of {total}',
+    gotIt: 'Got it',
     description: 'View system announcements',
     unreadOnly: 'Show unread only',
     markRead: 'Mark as read',

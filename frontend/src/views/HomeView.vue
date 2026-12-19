@@ -144,7 +144,11 @@
           >
             {{ t('home.docs') }}
           </a>
-          <LocaleSwitcher :reload-on-change="false" />
+          <LocaleSwitcher
+            :reload-on-change="false"
+            :tone="!isDark && isScrolled ? 'auto' : 'dark'"
+            size="lg"
+          />
 
           <router-link v-if="isAuthenticated" :to="dashboardPath" class="tt-nav-cta">
             <span>{{ t('home.dashboard') }}</span>

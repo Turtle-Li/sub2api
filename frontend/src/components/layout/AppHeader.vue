@@ -131,8 +131,8 @@
           <span>CLI</span>
         </router-link>
 
-        <!-- Subtle Notification Trigger -->
-        <AnnouncementBell class="us-studio-bell shrink-0" />
+        <!-- Unified Message Center Trigger -->
+        <AnnouncementBell variant="studio" class="us-studio-bell shrink-0" />
 
         <!-- Active Subscription Compact Pill (renders only when user has active subscriptions) -->
         <SubscriptionProgressMini v-if="subscriptionFeatureEnabled" class="us-studio-sub shrink-0" />
@@ -459,24 +459,38 @@
                 </router-link>
               </div>
 
-              <!-- Preferences Row: Clean Text Language Switch + Classic UI Toggle -->
+              <!-- Preferences Row: Unified Segmented Language Switch + Classic UI Toggle -->
               <div class="space-y-2 border-t border-white/[0.08] px-3.5 py-3">
                 <div class="flex items-center justify-between">
                   <span class="text-[11.5px] text-[#8d96ab]">{{ isEnLocale ? 'Language' : '界面语言' }}</span>
-                  <div class="inline-flex rounded-full border border-white/[0.1] bg-white/[0.04] p-0.5">
+                  <div
+                    role="group"
+                    :aria-label="isEnLocale ? 'Switch language' : '切换界面语言'"
+                    class="inline-flex h-7 items-center rounded-full border border-white/[0.12] bg-white/[0.045] p-[2.5px] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+                  >
                     <button
                       type="button"
+                      :aria-pressed="!isEnLocale"
                       @click="handleStudioLocale('zh')"
-                      class="rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors"
-                      :class="!isEnLocale ? 'bg-white/[0.14] text-white' : 'text-[#8d96ab] hover:text-white'"
+                      class="inline-flex h-[21px] min-w-[30px] items-center justify-center rounded-full px-2.5 text-[11px] font-semibold transition-all duration-150"
+                      :class="
+                        !isEnLocale
+                          ? 'bg-white/[0.16] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_1px_2px_rgba(0,0,0,0.28)]'
+                          : 'text-[#8d98b0] hover:text-white'
+                      "
                     >
-                      中文
+                      中
                     </button>
                     <button
                       type="button"
+                      :aria-pressed="isEnLocale"
                       @click="handleStudioLocale('en')"
-                      class="rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors"
-                      :class="isEnLocale ? 'bg-white/[0.14] text-white' : 'text-[#8d96ab] hover:text-white'"
+                      class="inline-flex h-[21px] min-w-[30px] items-center justify-center rounded-full px-2.5 text-[11px] font-semibold transition-all duration-150"
+                      :class="
+                        isEnLocale
+                          ? 'bg-white/[0.16] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_1px_2px_rgba(0,0,0,0.28)]'
+                          : 'text-[#8d98b0] hover:text-white'
+                      "
                     >
                       EN
                     </button>

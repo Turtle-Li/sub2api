@@ -3,83 +3,111 @@
     <Transition name="popup-fade">
       <div
         v-if="displayedAnnouncement"
-        class="fixed inset-0 z-[120] flex items-start justify-center overflow-y-auto bg-gradient-to-br from-black/70 via-black/60 to-black/70 p-4 pt-[8vh] backdrop-blur-md"
+        data-test="announcement-popup-overlay"
+        class="fixed inset-0 z-[120] flex items-start justify-center overflow-y-auto bg-black/68 p-4 pt-[7vh] backdrop-blur-sm"
+        @click="handleDismiss"
       >
         <div
-          class="w-full max-w-[680px] overflow-hidden rounded-3xl bg-white shadow-2xl ring-1 ring-black/5 dark:bg-dark-800 dark:ring-white/10"
+          role="dialog"
+          aria-modal="true"
+          :aria-label="displayedAnnouncement.title"
+          data-test="announcement-popup-card"
+          class="relative w-full max-w-[640px] overflow-hidden rounded-2xl border border-gray-200/90 bg-white text-gray-900 shadow-[0_24px_64px_rgba(15,23,42,0.16)] dark:border-white/[0.12] dark:bg-[#121621] dark:text-[#eef2ff] dark:shadow-[0_32px_90px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.08)]"
           @click.stop
         >
-          <!-- Header with warm gradient -->
-          <div class="relative overflow-hidden border-b border-amber-100/80 bg-gradient-to-br from-amber-50/80 via-orange-50/50 to-yellow-50/30 px-8 py-6 dark:border-dark-700/50 dark:from-amber-900/20 dark:via-orange-900/10 dark:to-yellow-900/5">
-            <!-- Decorative background -->
-            <div class="absolute right-0 top-0 h-full w-64 bg-gradient-to-l from-orange-100/30 to-transparent dark:from-orange-900/20"></div>
-            <div class="absolute -right-8 -top-8 h-32 w-32 rounded-full bg-gradient-to-br from-amber-400/20 to-orange-500/20 blur-3xl"></div>
-            <div class="absolute -left-4 -bottom-4 h-24 w-24 rounded-full bg-gradient-to-tr from-yellow-400/20 to-amber-500/20 blur-2xl"></div>
+          <!-- Subtle Top Accent Hairline -->
+          <div
+            class="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-violet-500/50 to-transparent dark:via-violet-400/65"
+            aria-hidden="true"
+          />
 
-            <div class="relative z-10">
-              <!-- Icon and badge -->
-              <div class="mb-3 flex items-center gap-2">
-                <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 text-white shadow-lg shadow-amber-500/30">
-                  <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
-                  </svg>
-                </div>
-                <span class="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-amber-500 to-orange-600 px-2.5 py-1 text-xs font-medium text-white shadow-lg shadow-amber-500/30">
-                  <span class="relative flex h-2 w-2">
-                    <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-white opacity-75"></span>
-                    <span class="relative inline-flex h-2 w-2 rounded-full bg-white"></span>
+          <!-- Top Ambient Radial Wash (Seamless single-canvas card, no harsh 3-band boxes) -->
+          <div
+            class="pointer-events-none absolute inset-x-0 top-0 h-44 bg-[radial-gradient(68%_110%_at_14%_0%,rgba(124,58,237,0.07),transparent_72%)] dark:bg-[radial-gradient(68%_110%_at_14%_0%,rgba(139,92,246,0.17),transparent_74%)]"
+            aria-hidden="true"
+          />
+
+          <!-- Seamless Header + Title -->
+          <div class="relative px-6 pb-4 pt-6 sm:px-8 sm:pt-7">
+            <div class="flex items-start justify-between gap-4">
+              <div class="min-w-0 flex-1">
+                <div class="mb-3 flex flex-wrap items-center gap-2">
+                  <span
+                    class="inline-flex items-center gap-1.5 rounded-full border border-violet-200/90 bg-violet-50/90 px-2.5 py-0.5 text-[11px] font-semibold tracking-[0.01em] text-violet-700 dark:border-violet-400/30 dark:bg-violet-500/[0.14] dark:text-violet-200"
+                  >
+                    <svg
+                      class="h-3 w-3 shrink-0 text-violet-500 dark:text-violet-300"
+                      viewBox="0 0 24 24"
+                      fill="currentColor"
+                      aria-hidden="true"
+                    >
+                      <path d="M12 2L14.6 9.4L22 12L14.6 14.6L12 22L9.4 14.6L2 12L9.4 9.4L12 2Z" />
+                    </svg>
+                    <span>{{ t('announcements.releaseBadge') }}</span>
                   </span>
-                  {{ t('announcements.unread') }}
-                </span>
+
+                  <span
+                    v-if="preview"
+                    class="inline-flex items-center rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-[11px] font-medium text-sky-700 dark:border-sky-400/30 dark:bg-sky-500/[0.12] dark:text-sky-200"
+                  >
+                    {{ t('announcements.previewBadge') }}
+                  </span>
+
+                  <time class="text-[11.5px] text-gray-500 dark:text-[#8d96ab]">
+                    {{ formatRelativeWithDateTime(displayedAnnouncement.created_at) }}
+                  </time>
+                </div>
+
+                <h2 class="text-[21px] font-semibold leading-snug tracking-[-0.025em] text-gray-950 dark:text-white sm:text-[23px]">
+                  {{ displayedAnnouncement.title }}
+                </h2>
               </div>
 
-              <!-- Title -->
-              <h2 class="mb-2 text-2xl font-bold leading-tight text-gray-900 dark:text-white">
-                {{ displayedAnnouncement.title }}
-              </h2>
-
-              <!-- Time -->
-              <div class="flex items-center gap-1.5 text-sm text-gray-600 dark:text-gray-400">
-                <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                  <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-                </svg>
-                <time>{{ formatRelativeWithDateTime(displayedAnnouncement.created_at) }}</time>
-              </div>
-            </div>
-          </div>
-
-          <!-- Body -->
-          <div class="max-h-[50vh] overflow-y-auto bg-white px-8 py-8 dark:bg-dark-800">
-            <div class="relative">
-              <div class="absolute left-0 top-0 bottom-0 w-1 rounded-full bg-gradient-to-b from-amber-500 via-orange-500 to-yellow-500"></div>
-              <div class="pl-6">
-                <div
-                  class="markdown-body prose prose-sm max-w-none dark:prose-invert"
-                  v-html="renderedContent"
-                ></div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Footer -->
-          <div class="border-t border-gray-100 bg-gray-50/50 px-8 py-5 dark:border-dark-700 dark:bg-dark-900/30">
-            <div class="flex items-center justify-end">
+              <!-- Lightweight Close Control -->
               <button
-                @click="handleDismiss"
+                type="button"
+                :aria-label="t('common.close')"
                 data-testid="announcement-popup-dismiss"
-                class="rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 px-6 py-2.5 text-sm font-medium text-white shadow-lg shadow-amber-500/30 transition-all hover:shadow-xl hover:scale-105"
+                @click="handleDismiss"
+                class="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-full border border-gray-200/90 bg-white/85 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:border-white/[0.12] dark:bg-white/[0.05] dark:text-[#9aa4ba] dark:hover:border-white/[0.24] dark:hover:bg-white/[0.1] dark:hover:text-white"
+                :class="preview ? 'h-8 px-3 text-xs font-medium' : 'h-8 w-8'"
               >
-                <span class="flex items-center gap-2">
-                  <svg v-if="preview" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
-                  </svg>
-                  <svg v-else class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
-                  </svg>
-                  {{ preview ? t('common.close') : t('announcements.markRead') }}
-                </span>
+                <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+                </svg>
+                <span v-if="preview">{{ t('common.close') }}</span>
               </button>
             </div>
+          </div>
+
+          <!-- Editorial Markdown Body -->
+          <div
+            class="popup-scroll relative max-h-[60vh] overflow-y-auto px-6 sm:px-8"
+            :class="primaryAction ? 'pb-4 pt-1' : 'pb-7 pt-1'"
+            @click="handleContentClick"
+          >
+            <div
+              class="markdown-body prose prose-sm max-w-none dark:prose-invert"
+              v-html="renderedContent"
+            />
+          </div>
+
+          <!-- Direct Action Strip (Only shown when announcement links to a destination page; zero legacy 'Mark as Read' chrome) -->
+          <div
+            v-if="primaryAction"
+            class="relative flex items-center justify-end px-6 pb-6 pt-2 sm:px-8 sm:pb-7"
+          >
+            <button
+              type="button"
+              data-testid="announcement-popup-action"
+              @click="handlePrimaryAction"
+              class="inline-flex items-center gap-1.5 rounded-full bg-gray-900 px-5 py-2 text-[13px] font-semibold text-white transition-all hover:bg-gray-800 active:scale-[0.98] dark:bg-white dark:text-[#0e1118] dark:hover:bg-[#eaeef6]"
+            >
+              <span>{{ primaryAction.label }}</span>
+              <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" />
+              </svg>
+            </button>
           </div>
         </div>
       </div>
@@ -88,16 +116,24 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, watch } from 'vue'
+import { computed, getCurrentInstance, inject, onBeforeUnmount, onMounted, watch } from 'vue'
+import { routerKey, type Router } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import { useAnnouncementStore } from '@/stores/announcements'
 import { formatRelativeWithDateTime } from '@/utils/format'
+import {
+  extractPrimaryInternalAction,
+  isSafeInternalAnnouncementPath,
+} from '@/utils/announcementContent'
 import type { Announcement, UserAnnouncement } from '@/types'
 import '@/styles/announcement-markdown.css'
 
-type PreviewAnnouncement = Pick<Announcement | UserAnnouncement, 'title' | 'content' | 'created_at'>
+type PreviewAnnouncement = Pick<Announcement | UserAnnouncement, 'title' | 'content' | 'created_at'> & {
+  id?: number
+  read_at?: string | null
+}
 
 const props = withDefaults(defineProps<{
   announcement?: PreviewAnnouncement | null
@@ -113,7 +149,11 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const announcementStore = useAnnouncementStore()
-const displayedAnnouncement = computed(() => (
+const currentInstance = getCurrentInstance()
+const injectedRouter = inject(routerKey, null)
+const autoMarkedIds = new Set<number>()
+
+const displayedAnnouncement = computed<PreviewAnnouncement | null>(() => (
   props.preview ? props.announcement : announcementStore.currentPopup
 ))
 
@@ -129,20 +169,68 @@ const renderedContent = computed(() => {
   return DOMPurify.sanitize(html)
 })
 
+const primaryAction = computed(() => extractPrimaryInternalAction(displayedAnnouncement.value?.content))
+
+function resolveRouter(): Router | undefined {
+  return (
+    injectedRouter ??
+    ((currentInstance?.proxy as { $router?: Router } | null)?.$router) ??
+    (currentInstance?.appContext.config.globalProperties.$router as Router | undefined)
+  )
+}
+
 function handleDismiss() {
   if (props.preview) {
     emit('close')
     return
   }
-  announcementStore.dismissPopup()
+  void announcementStore.dismissPopup()
 }
 
-// Manage body overflow — only set, never unset (bell component handles restore)
+function navigateAndDismiss(to: string) {
+  const targetRouter = resolveRouter()
+  handleDismiss()
+  if (targetRouter && !props.preview) {
+    void targetRouter.push(to)
+  }
+}
+
+function handlePrimaryAction() {
+  if (!primaryAction.value) return
+  navigateAndDismiss(primaryAction.value.to)
+}
+
+function handleContentClick(event: MouseEvent) {
+  const anchor = (event.target as HTMLElement | null)?.closest?.('a')
+  if (!anchor) return
+  const href = anchor.getAttribute('href')
+  if (isSafeInternalAnnouncementPath(href)) {
+    event.preventDefault()
+    navigateAndDismiss(href)
+  }
+}
+
+function handleEscape(event: KeyboardEvent) {
+  if (event.key === 'Escape' && displayedAnnouncement.value) {
+    handleDismiss()
+  }
+}
+
+onMounted(() => {
+  document.addEventListener('keydown', handleEscape)
+})
+
+// Open-as-read: automatically mark non-preview popups read on display so they never nag repeatedly.
+// Body overflow: only set, never unset in non-preview mode (bell component coordinates restore).
 watch(
   displayedAnnouncement,
   (popup) => {
     if (popup) {
       document.body.style.overflow = 'hidden'
+      if (!props.preview && typeof popup.id === 'number' && !popup.read_at && !autoMarkedIds.has(popup.id)) {
+        autoMarkedIds.add(popup.id)
+        void announcementStore.markAsRead(popup.id)
+      }
     } else if (props.preview) {
       document.body.style.overflow = ''
     }
@@ -151,6 +239,7 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  document.removeEventListener('keydown', handleEscape)
   if (props.preview) {
     document.body.style.overflow = ''
   }
@@ -159,11 +248,11 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .popup-fade-enter-active {
-  transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: opacity 0.22s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .popup-fade-leave-active {
-  transition: all 0.2s cubic-bezier(0.4, 0, 1, 1);
+  transition: opacity 0.16s ease;
 }
 
 .popup-fade-enter-from,
@@ -171,31 +260,38 @@ onBeforeUnmount(() => {
   opacity: 0;
 }
 
+.popup-fade-enter-active > div {
+  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.22s ease;
+}
+
+.popup-fade-leave-active > div {
+  transition: transform 0.16s ease, opacity 0.16s ease;
+}
+
 .popup-fade-enter-from > div {
-  transform: scale(0.94) translateY(-12px);
+  transform: scale(0.96) translateY(-10px);
   opacity: 0;
 }
 
 .popup-fade-leave-to > div {
-  transform: scale(0.96) translateY(-8px);
+  transform: scale(0.98) translateY(-4px);
   opacity: 0;
 }
 
-/* Scrollbar Styling */
-.overflow-y-auto::-webkit-scrollbar {
-  width: 8px;
+.popup-scroll::-webkit-scrollbar {
+  width: 6px;
 }
 
-.overflow-y-auto::-webkit-scrollbar-track {
+.popup-scroll::-webkit-scrollbar-track {
   background: transparent;
 }
 
-.overflow-y-auto::-webkit-scrollbar-thumb {
-  background: linear-gradient(to bottom, #cbd5e1, #94a3b8);
-  border-radius: 4px;
+.popup-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.32);
+  border-radius: 999px;
 }
 
-.dark .overflow-y-auto::-webkit-scrollbar-thumb {
-  background: linear-gradient(to bottom, #4b5563, #374151);
+.popup-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.52);
 }
 </style>

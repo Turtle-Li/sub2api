@@ -911,15 +911,10 @@ html[data-active-shell='user']:not([data-active-user-theme='light']) .toast {
   color: var(--tier-night, #d8dfef);
 }
 
-.us-studio-bell button {
-  background: transparent !important;
-  border-radius: 999px !important;
-  color: #9ba5ba !important;
-}
-
-.us-studio-bell button:hover {
-  background: rgba(255, 255, 255, 0.07) !important;
-  color: #ffffff !important;
+.us-studio-bell {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
 }
 
 .us-top-submenu {

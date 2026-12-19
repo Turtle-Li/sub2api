@@ -1,83 +1,117 @@
 <template>
-  <div class="relative" ref="dropdownRef">
+  <div
+    role="group"
+    :aria-label="switcherAriaLabel"
+    data-test="locale-switcher"
+    class="inline-flex shrink-0 items-center rounded-full border transition-colors"
+    :class="[containerSizeClass, containerToneClass]"
+  >
     <button
-      @click="toggleDropdown"
+      v-for="item in orderedLocales"
+      :key="item.code"
+      type="button"
       :disabled="switching"
-      class="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-dark-700"
-      :title="currentLocale?.name"
+      :aria-pressed="isLocaleActive(item.code)"
+      :title="item.name"
+      :data-locale="item.code"
+      :data-test="`locale-option-${item.code}`"
+      @click="selectLocale(item.code)"
+      class="inline-flex items-center justify-center rounded-full font-semibold tracking-[0.01em] transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/70 disabled:cursor-not-allowed disabled:opacity-60"
+      :class="[
+        itemSizeClass,
+        isLocaleActive(item.code) ? activeItemToneClass : inactiveItemToneClass
+      ]"
     >
-      <span class="text-base">{{ currentLocale?.flag }}</span>
-      <span class="hidden sm:inline">{{ currentLocale?.code.toUpperCase() }}</span>
-      <Icon
-        name="chevronDown"
-        size="xs"
-        class="text-gray-400 transition-transform duration-200"
-        :class="{ 'rotate-180': isOpen }"
-      />
+      {{ formatLocaleShortLabel(item.code, item.name) }}
     </button>
-
-    <transition name="dropdown">
-      <div
-        v-if="isOpen"
-        class="absolute right-0 z-50 mt-1 w-32 overflow-hidden rounded-lg border border-gray-200 bg-white shadow-lg dark:border-dark-700 dark:bg-dark-800"
-      >
-        <button
-          v-for="locale in availableLocales"
-          :key="locale.code"
-          :disabled="switching"
-          @click="selectLocale(locale.code)"
-          class="flex w-full items-center gap-2 px-3 py-2 text-sm text-gray-700 transition-colors hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-dark-700"
-          :class="{
-            'bg-primary-50 text-primary-600 dark:bg-primary-900/20 dark:text-primary-400':
-              locale.code === currentLocaleCode
-          }"
-        >
-          <span class="text-base">{{ locale.flag }}</span>
-          <span>{{ locale.name }}</span>
-          <Icon v-if="locale.code === currentLocaleCode" name="check" size="sm" class="ml-auto text-primary-500" />
-        </button>
-      </div>
-    </transition>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import Icon from '@/components/icons/Icon.vue'
 import { setLocale, availableLocales } from '@/i18n'
 
 const props = withDefaults(
   defineProps<{
     reloadOnChange?: boolean
+    tone?: 'auto' | 'dark'
+    size?: 'sm' | 'md' | 'lg'
   }>(),
   {
     reloadOnChange: true,
+    tone: 'auto',
+    size: 'md',
   },
 )
 
 const { locale } = useI18n()
-
-const isOpen = ref(false)
-const dropdownRef = ref<HTMLElement | null>(null)
 const switching = ref(false)
 
-const currentLocaleCode = computed(() => locale.value)
-const currentLocale = computed(() => availableLocales.find((l) => l.code === locale.value))
+const currentLocaleCode = computed(() => String(locale.value || 'en').toLowerCase())
+const isDarkTone = computed(() => props.tone === 'dark')
 
-function toggleDropdown() {
-  isOpen.value = !isOpen.value
+// Keep Chinese first and English second for clean, predictable left-to-right scanning.
+const orderedLocales = computed(() => {
+  const priority = (code: string) => {
+    if (code === 'zh') return 0
+    if (code === 'en') return 1
+    return 2
+  }
+  return [...availableLocales].sort((a, b) => priority(a.code) - priority(b.code))
+})
+
+const switcherAriaLabel = computed(() =>
+  currentLocaleCode.value.startsWith('en') ? 'Switch language' : '切换界面语言',
+)
+
+const containerSizeClass = computed(() => {
+  if (props.size === 'sm') return 'h-7 p-[2.5px]'
+  if (props.size === 'lg') return 'h-[34px] p-[3px]'
+  return 'h-8 p-[3px]'
+})
+
+const itemSizeClass = computed(() => {
+  if (props.size === 'sm') return 'h-[21px] min-w-[28px] px-2 text-[11px]'
+  if (props.size === 'lg') return 'h-[26px] min-w-[34px] px-2.5 text-[12px]'
+  return 'h-6 min-w-[30px] px-2.5 text-[11.5px]'
+})
+
+const containerToneClass = computed(() =>
+  isDarkTone.value
+    ? 'border-white/[0.16] bg-[#0d1220]/50 backdrop-blur-md shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
+    : 'border-gray-200/90 bg-gray-100/85 shadow-[inset_0_1px_0_rgba(255,255,255,0.85)] dark:border-white/[0.14] dark:bg-white/[0.05] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]',
+)
+
+const activeItemToneClass = computed(() =>
+  isDarkTone.value
+    ? 'bg-white/[0.18] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.2),0_1px_2px_rgba(0,0,0,0.3)]'
+    : 'bg-white text-gray-900 shadow-[0_1px_3px_rgba(15,23,42,0.1)] dark:bg-white/[0.16] dark:text-white dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_1px_2px_rgba(0,0,0,0.28)]',
+)
+
+const inactiveItemToneClass = computed(() =>
+  isDarkTone.value
+    ? 'text-[#9aa6be] hover:text-white'
+    : 'text-gray-500 hover:text-gray-900 dark:text-[#8d98b0] dark:hover:text-white',
+)
+
+function isLocaleActive(code: string): boolean {
+  return currentLocaleCode.value === code || currentLocaleCode.value.startsWith(`${code}-`)
+}
+
+function formatLocaleShortLabel(code: string, fallbackName: string): string {
+  if (code === 'zh') return '中'
+  if (code === 'en') return 'EN'
+  return code ? code.toUpperCase() : fallbackName
 }
 
 async function selectLocale(code: string) {
-  if (switching.value || code === currentLocaleCode.value) {
-    isOpen.value = false
+  if (switching.value || isLocaleActive(code)) {
     return
   }
   switching.value = true
   try {
     await setLocale(code)
-    isOpen.value = false
     if (props.reloadOnChange) {
       // 分组名称等内容由后端按请求语言返回，业务页通过整页刷新拉取新语言数据
       window.location.reload()
@@ -86,31 +120,4 @@ async function selectLocale(code: string) {
     switching.value = false
   }
 }
-
-function handleClickOutside(event: MouseEvent) {
-  if (dropdownRef.value && !dropdownRef.value.contains(event.target as Node)) {
-    isOpen.value = false
-  }
-}
-
-onMounted(() => {
-  document.addEventListener('click', handleClickOutside)
-})
-
-onBeforeUnmount(() => {
-  document.removeEventListener('click', handleClickOutside)
-})
 </script>
-
-<style scoped>
-.dropdown-enter-active,
-.dropdown-leave-active {
-  transition: all 0.15s ease;
-}
-
-.dropdown-enter-from,
-.dropdown-leave-to {
-  opacity: 0;
-  transform: scale(0.95) translateY(-4px);
-}
-</style>
