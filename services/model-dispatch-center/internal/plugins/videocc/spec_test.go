@@ -235,3 +235,56 @@ func TestLiveSeedance26DiscoveryAndPricing(t *testing.T) {
 		}
 	}
 }
+
+func TestAnalyzerDeepSeekJSONObjectAndFallback(t *testing.T) {
+	var caps mainclient.Capabilities
+	caps.Video.Adapters = []string{"cc_seedance_v1"}
+	caps.Video.Origins = []string{origin}
+	caps.Video.Max = 120
+	caps.Video.Ratios = []string{"16:9"}
+	caps.Video.Resolutions = []string{"720p"}
+	tmpl := Spec{ID: "seedance-2.5", Adapter: "cc_seedance_v1", Min: 5, Max: 30, Default: 5, Res: []string{"720p"}, Ratios: []string{"16:9"}, Images: 30, Audios: 10, Videos: 10, Prompt: 4000}
+	validJSON := string(plugin.JSON(map[string]any{
+		"protocol_adapter": "cc_seedance_v1", "billing_granularity": "per_second",
+		"min_seconds": 4, "max_seconds": 30, "default_seconds": 5,
+		"max_reference_images": 30, "max_reference_audios": 10, "max_reference_videos": 0,
+		"max_prompt_chars": 4000, "supports_frames": true, "supports_combined_frames_and_references": false,
+		"supports_media": true, "frame_ref_exclusive": true, "ratios": []string{"16:9"}, "resolutions": []string{"720p"},
+	}))
+
+	// 1. DeepSeek model sends json_object directly and handles markdown fence safely.
+	var seenTypes []string
+	dsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Format struct{ Type string } `json:"response_format"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		seenTypes = append(seenTypes, req.Format.Type)
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": "```json\n" + validJSON + "\n```"}}}})
+	}))
+	defer dsSrv.Close()
+	x, err := (Analyzer{Base: dsSrv.URL + "/v1", Key: "sk-test-1234567890123456", Model: "deepseek-v4.1-flash", HTTP: dsSrv.Client()}).extract(context.Background(), "4-30s 720p", tmpl, caps)
+	if err != nil || x.Min != 4 || len(seenTypes) != 1 || seenTypes[0] != "json_object" {
+		t.Fatalf("deepseek json_object failed: err=%v min=%d types=%v", err, x.Min, seenTypes)
+	}
+
+	// 2. Non-deepseek model falls back from json_schema -> json_object on HTTP 400.
+	seenTypes = nil
+	fbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Format struct{ Type string } `json:"response_format"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		seenTypes = append(seenTypes, req.Format.Type)
+		if req.Format.Type == "json_schema" {
+			http.Error(w, "json_schema unsupported", http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": validJSON}}}})
+	}))
+	defer fbSrv.Close()
+	x, err = (Analyzer{Base: fbSrv.URL + "/v1", Key: "sk-test-1234567890123456", Model: "custom-model", HTTP: fbSrv.Client()}).extract(context.Background(), "4-30s 720p", tmpl, caps)
+	if err != nil || x.Min != 4 || len(seenTypes) != 2 || seenTypes[0] != "json_schema" || seenTypes[1] != "json_object" {
+		t.Fatalf("fallback failed: err=%v types=%v", err, seenTypes)
+	}
+}

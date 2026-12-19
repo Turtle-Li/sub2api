@@ -113,8 +113,8 @@ func Load(path string) (c Config, err error) {
 		return c, errors.New("invalid dispatch settings")
 	}
 	ai, ok := endpoint(c.Analyzer.Base)
-	if !ok || ai.Host != u.Host || ai.Path != "/v1" || !strings.HasPrefix(c.Analyzer.Key, "sk-") || len(c.Analyzer.Key) < 16 || c.Analyzer.Model == "" {
-		return c, errors.New("analyzer requires a quota-limited site user key at same-origin /v1")
+	if !ok || ai.Path != "/v1" || !strings.HasPrefix(c.Analyzer.Key, "sk-") || len(c.Analyzer.Key) < 16 || c.Analyzer.Model == "" {
+		return c, errors.New("analyzer requires a quota-limited user sk- key at an HTTPS /v1 endpoint")
 	}
 	if _, ok = endpoint(c.Webhook); !ok || len(c.Token) < 8 || len(c.Signing) < 32 || c.Signing == c.Secret {
 		return c, errors.New("invalid Feishu settings")

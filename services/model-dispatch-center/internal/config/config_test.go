@@ -40,13 +40,21 @@ func TestConfig(t *testing.T) {
 			}
 		}
 	})
+	t.Run("domestic new-api analyzer endpoint", func(t *testing.T) {
+		t.Setenv("AI_ANALYZER_BASE_URL", "https://ds.turtleligpt.com/v1")
+		t.Setenv("AI_ANALYZER_MODEL", "deepseek-v4.1-flash")
+		c, err := Load(f)
+		if err != nil || c.Analyzer.Base != "https://ds.turtleligpt.com/v1" || c.Analyzer.Model != "deepseek-v4.1-flash" {
+			t.Fatal("domestic https analyzer should be allowed", err)
+		}
+	})
 	if e = os.Chmod(f, 0644); e != nil {
 		t.Fatal(e)
 	}
 	if _, e = Load(f); e == nil {
 		t.Fatal("public env")
 	}
-	for k, v := range map[string]string{"AI_ANALYZER_BASE_URL": "https://other.example/v1", "AI_ANALYZER_USER_API_KEY": "adm_sc_fake_value", "HTTP_LISTEN_ADDR": ":9000", "EXECUTION_MODE": "auto", "MAIN_SITE_BASE_URL": "http://site.example"} {
+	for k, v := range map[string]string{"AI_ANALYZER_BASE_URL": "http://ds.turtleligpt.com/v1", "AI_ANALYZER_USER_API_KEY": "adm_sc_fake_value", "HTTP_LISTEN_ADDR": ":9000", "EXECUTION_MODE": "auto", "MAIN_SITE_BASE_URL": "http://site.example"} {
 		t.Run(k, func(t *testing.T) {
 			t.Setenv(k, v)
 			if _, e := Load(""); e == nil {
