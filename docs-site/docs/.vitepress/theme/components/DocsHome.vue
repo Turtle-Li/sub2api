@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vitepress'
 import {
   Search,
   ArrowRight,
@@ -8,7 +10,13 @@ import {
   Clapperboard,
   ShieldAlert,
   BookOpen,
+  X,
+  FileText,
 } from 'lucide-vue-next'
+import kbBundle from '../../../../kb-engine/generated/ttapi-kb.mjs'
+import { HybridKBRetriever } from '../../../../kb-engine/retriever'
+import { TTAPI_KB_PROFILE } from '../../../../kb-engine/profiles/ttapi'
+import type { KBChunk, KBFaqItem } from '../../../../kb-engine/types'
 
 interface BentoCard {
   title: string
@@ -153,19 +161,189 @@ const showcaseCases: ShowcaseCase[] = [
 ]
 
 const hotFaqs = [
+  { q: '模型维护、突然下线或 Seedance 排队很久怎么办？', href: '/faq/service-incidents-and-daily-issues' },
+  { q: 'Codex 断连、报 1013 或长对话 Compact 报错怎么排查？', href: '/faq/coding-and-chat-daily' },
+  { q: 'Seedance 传真人照片被审核拦截怎么办？', href: '/faq/creative-studio-daily' },
+  { q: '为什么账户有钱，生视频或配音却提示余额不足？', href: '/faq/account-security-and-billing-daily' },
   { q: '点击“导入到 CCS”没有反应？', href: '/integrations/cc-switch#导入无反应怎么办' },
   { q: '401 / 403 / 429 报错分别怎么查？', href: '/faq/error-codes' },
-  { q: '为什么部分视频/音频不能用赠金支付？', href: '/models/billing#永久余额与赠金范围' },
-  { q: 'Seedance 首尾帧和参考图为什么不能混用？', href: '/models/video#首尾帧与参考素材互斥规则' },
-  { q: '视频任务卡住或失败会自动退款吗？', href: '/faq/media-and-billing#视频任务失败或超时会自动退款吗' },
-  { q: 'Codex 长上下文 Compact 报错怎么处理？', href: '/faq/error-codes#long-context-compact-报错' },
 ]
 
-function openSearch() {
-  if (typeof document === 'undefined') return
-  const btn = document.querySelector<HTMLButtonElement>('.VPNavBarSearchButton, .DocSearch-Button')
-  btn?.click()
+const router = useRouter()
+
+const homeRetriever = new HybridKBRetriever(
+  kbBundle.chunks as KBChunk[],
+  kbBundle.faqs as KBFaqItem[],
+  TTAPI_KB_PROFILE
+)
+
+interface InlineSearchItem {
+  id: string
+  title: string
+  section: string
+  category: string
+  route: string
+  snippet: string
 }
+
+const searchQuery = ref('')
+const searchOpen = ref(false)
+const activeIndex = ref(0)
+const searchComposing = ref(false)
+let searchLastCompEnd = 0
+const searchWrapRef = ref<HTMLElement | null>(null)
+const searchInputRef = ref<HTMLInputElement | null>(null)
+
+const searchResults = computed<InlineSearchItem[]>(() => {
+  const q = searchQuery.value.trim()
+  if (!q) return []
+  const res = homeRetriever.search(q, { topK: 8 })
+  const seen = new Set<string>()
+  const items: InlineSearchItem[] = []
+  for (const h of res.hits) {
+    const key = h.route || h.id
+    if (seen.has(key)) continue
+    seen.add(key)
+    const rawSnippet = h.content
+      .replace(/^问：.*\n答：/, '')
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/[#>*`]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+    items.push({
+      id: h.id,
+      title: h.title,
+      section: h.section,
+      category: h.category,
+      route: h.route,
+      snippet: rawSnippet.length > 96 ? `${rawSnippet.slice(0, 96)}…` : rawSnippet,
+    })
+  }
+  return items
+})
+
+watch(searchQuery, () => {
+  activeIndex.value = 0
+  if (searchQuery.value.trim().length > 0) {
+    searchOpen.value = true
+  }
+})
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+function highlightMatch(text: string): string {
+  const safe = escapeHtml(text)
+  const terms = searchQuery.value
+    .trim()
+    .split(/\s+/)
+    .filter((t) => t.length > 0)
+    .slice(0, 4)
+  if (terms.length === 0) return safe
+  const pattern = terms
+    .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('|')
+  return safe.replace(new RegExp(`(${pattern})`, 'gi'), '<mark class="tt-search-mark">$1</mark>')
+}
+
+function goResult(routePath: string) {
+  searchOpen.value = false
+  void router.go(routePath)
+}
+
+function clearSearch() {
+  searchQuery.value = ''
+  activeIndex.value = 0
+  searchInputRef.value?.focus()
+}
+
+function askAssistantFromSearch() {
+  const q = searchQuery.value.trim()
+  searchOpen.value = false
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('ttapi:open-ai-support', { detail: { query: q } }))
+  }
+}
+
+function onSearchCompositionStart() {
+  searchComposing.value = true
+}
+
+function onSearchCompositionEnd() {
+  searchComposing.value = false
+  searchLastCompEnd = typeof performance !== 'undefined' ? performance.now() : Date.now()
+}
+
+function onSearchKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape') {
+    searchOpen.value = false
+    searchInputRef.value?.blur()
+    return
+  }
+  const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+  const isImeEvent = e.isComposing || searchComposing.value || e.keyCode === 229 || now - searchLastCompEnd < 80
+  if (isImeEvent) return
+
+  const list = searchResults.value
+  if (e.key === 'ArrowDown') {
+    if (list.length === 0) return
+    e.preventDefault()
+    searchOpen.value = true
+    activeIndex.value = (activeIndex.value + 1) % list.length
+    return
+  }
+  if (e.key === 'ArrowUp') {
+    if (list.length === 0) return
+    e.preventDefault()
+    searchOpen.value = true
+    activeIndex.value = (activeIndex.value - 1 + list.length) % list.length
+    return
+  }
+  if (e.key === 'Enter') {
+    if (list.length > 0) {
+      e.preventDefault()
+      const target = list[activeIndex.value] || list[0]
+      if (target) goResult(target.route)
+    } else if (searchQuery.value.trim()) {
+      e.preventDefault()
+      askAssistantFromSearch()
+    }
+  }
+}
+
+function onOutsideClick(e: MouseEvent) {
+  const target = e.target as Node | null
+  if (!target || !searchWrapRef.value) return
+  if (!searchWrapRef.value.contains(target)) {
+    searchOpen.value = false
+  }
+}
+
+function onGlobalShortcut(e: KeyboardEvent) {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    searchOpen.value = true
+    searchInputRef.value?.focus()
+    searchInputRef.value?.select()
+  }
+}
+
+onMounted(() => {
+  document.addEventListener('mousedown', onOutsideClick)
+  window.addEventListener('keydown', onGlobalShortcut, true)
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener('mousedown', onOutsideClick)
+  window.removeEventListener('keydown', onGlobalShortcut, true)
+})
 </script>
 
 <template>
@@ -176,7 +354,7 @@ function openSearch() {
       <div class="tt-container tt-hero-inner">
         <div class="tt-hero-badge">
           <Sparkles :size="14" />
-          <span>TTAPI 官方文档中心 · 结构化知识库驱动</span>
+          <span>TTAPI 官方文档中心</span>
         </div>
 
         <h1 class="tt-hero-title">
@@ -184,15 +362,81 @@ function openSearch() {
         </h1>
 
         <p class="tt-hero-sub">
-          覆盖 3 分钟客户端/API 接入、全系列对话与多模态模型计费、即梦级创意工作台、TTAPI CLI 自动化、团队钱包路由与常见报错排障。
+          覆盖 3 分钟客户端/API 接入、全系列对话与多模态模型计费、创意工作台、TTAPI CLI 自动化、团队钱包与常见报错排障。
         </p>
 
-        <!-- Centered Spotlight Search Trigger -->
-        <button type="button" class="tt-search-spotlight" @click="openSearch">
-          <Search :size="18" class="tt-search-icon" />
-          <span class="tt-search-placeholder">搜索指南、模型名称（如 Seedance / GPT / Claude）、CLI 命令或报错码…</span>
-          <span class="tt-search-kbd">⌘ K</span>
-        </button>
+        <!-- Inline Spotlight Search with Dropdown Results -->
+        <div ref="searchWrapRef" class="tt-search-wrap" :class="{ 'is-open': searchOpen }">
+          <div class="tt-search-spotlight">
+            <Search :size="18" class="tt-search-icon" />
+            <input
+              ref="searchInputRef"
+              v-model="searchQuery"
+              type="search"
+              autocomplete="off"
+              spellcheck="false"
+              class="tt-search-input"
+              placeholder="搜索指南、模型名称（如 Seedance / GPT / Claude）、CLI 命令或报错码…"
+              aria-label="搜索官方文档"
+              @focus="searchOpen = true"
+              @compositionstart="onSearchCompositionStart"
+              @compositionend="onSearchCompositionEnd"
+              @keydown="onSearchKeydown"
+            />
+            <button
+              v-if="searchQuery"
+              type="button"
+              class="tt-search-clear"
+              aria-label="清空搜索"
+              @click="clearSearch"
+            >
+              <X :size="15" />
+            </button>
+            <span v-else class="tt-search-kbd">⌘ K</span>
+          </div>
+
+          <div
+            v-if="searchOpen && (searchQuery.trim().length > 0)"
+            class="tt-search-dropdown"
+            role="listbox"
+            aria-label="搜索结果"
+          >
+            <div v-if="searchResults.length > 0" class="tt-search-list">
+              <button
+                v-for="(item, idx) in searchResults"
+                :key="item.id + item.route"
+                type="button"
+                role="option"
+                :aria-selected="idx === activeIndex"
+                class="tt-search-item"
+                :class="{ 'is-active': idx === activeIndex }"
+                @mouseenter="activeIndex = idx"
+                @mousedown.prevent="goResult(item.route)"
+              >
+                <div class="tt-search-item-head">
+                  <span class="tt-search-item-cat">
+                    <FileText :size="12" />
+                    {{ item.category }}
+                  </span>
+                  <span class="tt-search-item-title" v-html="highlightMatch(item.title === item.section ? item.title : `${item.title} · ${item.section}`)"></span>
+                </div>
+                <p v-if="item.snippet" class="tt-search-item-snippet" v-html="highlightMatch(item.snippet)"></p>
+              </button>
+            </div>
+
+            <div v-else class="tt-search-empty">
+              未找到与「{{ searchQuery.trim() }}」直接匹配的文档内容，试试换个关键词，或直接向智能客服提问。
+            </div>
+
+            <div class="tt-search-foot">
+              <span class="tt-search-foot-hint">↑↓ 切换 · Enter 打开 · Esc 关闭</span>
+              <button type="button" class="tt-search-ask-btn" @mousedown.prevent="askAssistantFromSearch">
+                <Sparkles :size="13" />
+                <span>直接问智能客服</span>
+              </button>
+            </div>
+          </div>
+        </div>
 
         <div class="tt-quick-pills">
           <span class="tt-quick-label">热门直达：</span>
@@ -228,7 +472,7 @@ function openSearch() {
             <h2>按模块快速查阅</h2>
           </div>
           <p class="tt-section-desc">
-            独立全屏阅读体验，告别窄小窗口。每个板块按“先跑通、再进阶、附排障”编排。
+            每个板块按“快速上手、进阶配置、常见问题”编排，方便随时查阅。
           </p>
         </div>
 
@@ -354,7 +598,7 @@ function openSearch() {
             </div>
             <h2>卡在哪一步？直接定位解决方案</h2>
             <p>
-              所有文档与 FAQ 均按结构化知识库契约维护，自动生成 <code>kb-chunks.json</code>、<code>kb-faq.json</code> 与 <code>llms.txt</code>，为二期 AI 客服提供零幻觉、可溯源的权威底座。
+              整理了客户端接入、接口报错、计费核对与常见使用问题；如果还有疑问，也可以点右下角智能客服直接提问。
             </p>
             <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:18px;">
               <a href="/faq/" class="tt-btn-primary">
@@ -393,6 +637,7 @@ function openSearch() {
 /* Hero */
 .tt-hero {
   position: relative;
+  z-index: 20;
   padding: 72px 0 60px;
   border-bottom: 1px solid var(--tt-border-subtle);
 }
@@ -452,25 +697,31 @@ function openSearch() {
   color: var(--tt-text-secondary);
 }
 
-.tt-search-spotlight {
+.tt-search-wrap {
+  position: relative;
   width: min(680px, 100%);
+  z-index: 30;
+}
+
+.tt-search-spotlight {
+  width: 100%;
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 14px 18px;
+  padding: 12px 16px;
   border-radius: 16px;
   border: 1px solid var(--tt-border-strong);
   background: var(--tt-surface-card);
   box-shadow: var(--tt-shadow-card);
-  cursor: pointer;
-  transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
   text-align: left;
 }
 
+.tt-search-wrap.is-open .tt-search-spotlight,
+.tt-search-spotlight:focus-within,
 .tt-search-spotlight:hover {
   border-color: var(--vp-c-brand-1);
   box-shadow: var(--tt-shadow-hover);
-  transform: translateY(-1px);
 }
 
 .tt-search-icon {
@@ -478,13 +729,45 @@ function openSearch() {
   flex-shrink: 0;
 }
 
-.tt-search-placeholder {
+.tt-search-input {
   flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--tt-text-primary);
   font-size: 14.5px;
+  line-height: 1.5;
+  font-family: inherit;
+}
+
+.tt-search-input::placeholder {
   color: var(--tt-text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+}
+
+.tt-search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.tt-search-clear {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: none;
+  background: var(--vp-c-bg-soft);
+  color: var(--tt-text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.tt-search-clear:hover {
+  color: var(--tt-text-primary);
+  background: var(--vp-c-brand-soft);
 }
 
 .tt-search-kbd {
@@ -496,6 +779,134 @@ function openSearch() {
   color: var(--tt-text-secondary);
   background: var(--vp-c-bg-soft);
   border: 1px solid var(--tt-border-subtle);
+}
+
+.tt-search-dropdown {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  right: 0;
+  border-radius: 16px;
+  border: 1px solid var(--tt-border-strong);
+  background: var(--vp-c-bg-elv);
+  box-shadow: 0 24px 64px -14px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--tt-border-subtle);
+  overflow: hidden;
+  text-align: left;
+  z-index: 40;
+}
+
+.tt-search-list {
+  max-height: 390px;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tt-search-item {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 11px;
+  border: 1px solid transparent;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.tt-search-item:hover,
+.tt-search-item.is-active {
+  background: var(--vp-c-brand-soft);
+  border-color: rgba(56, 189, 248, 0.28);
+}
+
+.tt-search-item-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tt-search-item-cat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--vp-c-brand-1);
+  background: var(--vp-c-bg-soft);
+  border: 1px solid var(--tt-border-subtle);
+  flex-shrink: 0;
+}
+
+.tt-search-item-title {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--tt-text-primary);
+  line-height: 1.4;
+}
+
+.tt-search-item-snippet {
+  margin: 4px 0 0;
+  font-size: 12.2px;
+  line-height: 1.55;
+  color: var(--tt-text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.tt-search-dropdown :deep(.tt-search-mark) {
+  background: rgba(56, 189, 248, 0.22);
+  color: var(--vp-c-brand-1);
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.tt-search-empty {
+  padding: 22px 18px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--tt-text-secondary);
+  text-align: center;
+}
+
+.tt-search-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 14px;
+  border-top: 1px solid var(--tt-border-subtle);
+  background: var(--vp-c-bg-soft);
+}
+
+.tt-search-foot-hint {
+  font-size: 11.5px;
+  color: var(--tt-text-muted);
+}
+
+.tt-search-ask-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  background: var(--vp-c-brand-soft);
+  color: var(--vp-c-brand-1);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.15s ease;
+}
+
+.tt-search-ask-btn:hover {
+  opacity: 0.88;
 }
 
 .tt-quick-pills {

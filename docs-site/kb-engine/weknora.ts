@@ -28,25 +28,50 @@ interface RawWeKnoraChunk {
   metadata?: Record<string, unknown>
 }
 
+function inferCategoryFromRoute(route: string): string {
+  if (route.startsWith('/faq')) return '常见问题'
+  if (route.startsWith('/models')) return '模型与计费'
+  if (route.startsWith('/integrations')) return '客户端与 API'
+  if (route.startsWith('/studio')) return '创意工作台'
+  if (route.startsWith('/cli')) return 'TTAPI CLI'
+  if (route.startsWith('/account')) return '团队与账户'
+  if (route.startsWith('/guide')) return '快速开始'
+  return '官方文档'
+}
+
 function extractDocsUrlFromContent(
   content: string,
   metadata: Record<string, unknown> | undefined,
-  profile: KBProjectProfile
-): { url: string; route: string; category: string } {
+  profile: KBProjectProfile,
+  rawTitle = ''
+): { url: string; route: string; category: string; cleanTitle: string } {
+  const origin = profile.docsOrigin.replace(/\/+$/, '')
   const metaUrl = typeof metadata?.source_url === 'string' ? metadata.source_url : ''
-  const inlineMatch = /SOURCE_URL:\s*(https?:\/\/[^\s\n]+)/i.exec(content)
-  const url = metaUrl || inlineMatch?.[1] || `${profile.docsOrigin}/guide/`
-  const route = url.startsWith(profile.docsOrigin) ? url.slice(profile.docsOrigin.length) || '/' : '/guide/'
+  const inlineMatch = /(?:SOURCE_URL|URL):\s*(https?:\/\/[^\s\n]+)/i.exec(content)
+  const titleRouteMatch = /\(\s*(\/[A-Za-z0-9/_-]+)\s*\)\s*$/.exec(rawTitle.trim())
+  const titleRoute = titleRouteMatch?.[1] || ''
+  const cleanTitle = titleRouteMatch ? rawTitle.trim().slice(0, titleRouteMatch.index).trim() : rawTitle.trim()
+
+  const url =
+    metaUrl ||
+    inlineMatch?.[1] ||
+    (titleRoute ? `${origin}${titleRoute}` : `${origin}/guide/`)
+  const route = url.startsWith(origin)
+    ? url.slice(origin.length) || '/'
+    : titleRoute || '/guide/'
   const category =
     typeof metadata?.category === 'string'
       ? metadata.category
-      : (/CATEGORY:\s*([^\n]+)/i.exec(content)?.[1]?.trim() || '官方文档')
-  return { url, route, category }
+      : (/CATEGORY:\s*([^\n]+)/i.exec(content)?.[1]?.trim() || inferCategoryFromRoute(route))
+  return { url, route, category, cleanTitle: cleanTitle || 'TTAPI 官方文档' }
 }
 
 function stripSyncHeader(content: string): string {
   return content
     .replace(/^SOURCE_URL:[^\n]*\n?/gim, '')
+    .replace(/^TITLE:[^\n]*\n?/gim, '')
+    .replace(/^URL:[^\n]*\n?/gim, '')
+    .replace(/^UPDATED_AT:[^\n]*\n?/gim, '')
     .replace(/^CATEGORY:[^\n]*\n?/gim, '')
     .replace(/^MODULE:[^\n]*\n?/gim, '')
     .trim()
@@ -103,14 +128,19 @@ export async function queryWeKnoraHybridSearch(
       .slice(0, matchCount)
       .map((item, idx) => {
         const rawContent = item.content || ''
-        const { url, route, category } = extractDocsUrlFromContent(rawContent, item.metadata, profile)
-        const title = item.knowledge_title || item.title || 'TTAPI 官方文档'
+        const rawTitle = item.knowledge_title || item.title || 'TTAPI 官方文档'
+        const { url, route, category, cleanTitle } = extractDocsUrlFromContent(
+          rawContent,
+          item.metadata,
+          profile,
+          rawTitle
+        )
         const score = Number(item.score ?? item.similarity ?? 0.5)
         return {
           kind: 'chunk',
           id: item.chunk_id || item.id || `weknora-${idx}`,
-          title,
-          section: title,
+          title: cleanTitle,
+          section: cleanTitle,
           category,
           module: typeof item.metadata?.module === 'string' ? item.metadata.module : 'kb',
           url,

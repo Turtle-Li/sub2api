@@ -48,7 +48,7 @@ export OPENAI_BASE_URL="https://api.ttapi.cloud/v1"
 :::
 
 ::: tip 长上下文与 Compact 说明
-TTAPI 已支持 Codex 远程 Compact 压缩路径（`/v1/responses/compact`），但具体可用性依赖所选分组与上游能力。如遇 Compact 异常，请优先适当降低并发或查看 [Compact 报错排查](/faq/error-codes#long-context-compact-报错)。
+TTAPI 已支持 Codex 远程 Compact 压缩路径（`/v1/responses/compact`），但具体可用性以所选分组支持范围为准。如遇 Compact 异常，请优先适当降低并发或查看 [Compact 报错排查](/faq/error-codes#long-context-compact-报错)。
 :::
 
 ## Claude Code（Anthropic Messages 协议）

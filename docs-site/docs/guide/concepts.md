@@ -36,7 +36,7 @@ ai_kb: true
 
 ## 永久余额 vs 赠金（Bonus Balance）
 
-为了保障高成本上游多模态资源的稳定供给，TTAPI 区分 **永久余额（`permanent_balance`）** 与 **赠金（`bonus_balance`）**：
+为了保障高算力多模态资源的稳定供给，TTAPI 区分 **永久余额（`permanent_balance`）** 与 **赠金（`bonus_balance`）**：
 
 | 业务能力 | 是否可用永久余额 | 是否可用赠金 | 说明 |
 | :--- | :--- | :--- | :--- |
